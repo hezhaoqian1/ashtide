@@ -18,6 +18,7 @@ import type {
   DynamicsCompressorNodeLike,
   GainNodeLike,
   OscillatorNodeLike,
+  ThrottleChangeEventLike,
 } from '../src/audio/index.ts';
 import type { SimEvent } from '../src/sim/types.ts';
 
@@ -1907,6 +1908,525 @@ describe('ProceduralSoundEngine', () => {
       const last = ops[ops.length - 1];
       const prev = ops[ops.length - 2];
       expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes 4-tier throttle ratchet cues via playThrottleChange() and throttle_change events with monotonic pitch steps, 45ms cooldown, and mute/dispose guards', () => {
+    // Headless no-op guard.
+    const headlessEngine = new ProceduralSoundEngine();
+    expect(() => headlessEngine.playThrottleChange(1, 0)).not.toThrow();
+    expect(headlessEngine.playThrottleChange(1, 0)).toBe(false);
+    const sampleEvent: ThrottleChangeEventLike = {
+      type: 'throttle_change',
+      tick: 100,
+      tier: 2,
+      prevTier: 1,
+    };
+    expect(() => headlessEngine.consumeSimEvents([sampleEvent])).not.toThrow();
+
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 808,
+    });
+    // Locked engine before unlock() produces zero voices.
+    expect(engine.playThrottleChange(2, 1)).toBe(false);
+    expect(mockCtx.oscillators.length).toBe(0);
+
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    // Step across all 4 tiers (0 -> 1 -> 2 -> 3): strictly monotonically ascending base pitch [380, 510, 660, 840] Hz.
+    const expectedPitches = [380, 510, 660, 840] as const;
+    const observedBasePitches: number[] = [];
+
+    for (let tier = 0; tier < 4; tier += 1) {
+      const oscStart = mockCtx.oscillators.length;
+      const bufStart = mockCtx.bufferSources.length;
+      const fltStart = mockCtx.filters.length;
+      const gainStart = mockCtx.gains.length;
+
+      const prevTier = tier > 0 ? tier - 1 : 0;
+      expect(engine.playThrottleChange(tier, prevTier)).toBe(true);
+
+      const createdOscs = mockCtx.oscillators.slice(oscStart);
+      const createdBufs = mockCtx.bufferSources.slice(bufStart);
+      const createdFilters = mockCtx.filters.slice(fltStart);
+      const createdGains = mockCtx.gains.slice(gainStart);
+
+      expect(createdOscs.length).toBe(1);
+      expect(createdBufs.length).toBe(1);
+      expect(createdBufs[0]?.buffer).toBe(mockCtx.buffers[0]); // high-passed white noise click
+      expect(createdFilters[0]?.type).toBe('highpass');
+
+      const bodyOsc = createdOscs[0];
+      expect(bodyOsc?.type).toBe('triangle');
+      const startHz = bodyOsc?.frequency.ops[0]?.value ?? 0;
+      observedBasePitches.push(startHz);
+      expect(startHz).toBeCloseTo(expectedPitches[tier] ?? 0, 3);
+      expect((bodyOsc?.stoppedAt ?? 0) - (bodyOsc?.startedAt ?? 0)).toBeCloseTo(0.053, 4);
+
+      const clickBuf = createdBufs[0];
+      expect((clickBuf?.stoppedAt ?? 0) - (clickBuf?.startedAt ?? 0)).toBeCloseTo(0.027, 4);
+
+      // Upward step glides x1.12; steady step (tier 0 -> 0) holds pitch without ramp.
+      const freqRamp = bodyOsc?.frequency.ops.find(
+        (op) => op.op === 'exponentialRampToValueAtTime',
+      );
+      if (tier > prevTier) {
+        expect(freqRamp?.value ?? 0).toBeCloseTo((expectedPitches[tier] ?? 0) * 1.12, 3);
+      } else {
+        expect(freqRamp).toBeUndefined();
+      }
+
+      // Conservative gain cap: every layer and total combined peak <= 0.22.
+      let totalPeak = 0;
+      for (const g of createdGains) {
+        const peak = g.gain.ops[1]?.value ?? 0;
+        expect(peak).toBeGreaterThan(0);
+        expect(peak).toBeLessThanOrEqual(0.22);
+        totalPeak += peak;
+      }
+      expect(totalPeak).toBeLessThanOrEqual(0.22);
+
+      mockCtx.triggerAllEnded();
+      mockCtx.advanceTime(0.06); // > 45ms cooldown
+    }
+
+    expect(observedBasePitches).toEqual([380, 510, 660, 840]);
+    for (let i = 1; i < observedBasePitches.length; i += 1) {
+      expect(observedBasePitches[i] ?? 0).toBeGreaterThan(observedBasePitches[i - 1] ?? 0);
+    }
+
+    // Downward gear step (tier < prevTier) glides x0.90.
+    const downOscIdx = mockCtx.oscillators.length;
+    expect(engine.playThrottleChange(1, 3)).toBe(true);
+    const downOsc = mockCtx.oscillators[downOscIdx];
+    expect(downOsc?.frequency.ops[0]?.value).toBeCloseTo(510, 3);
+    expect(downOsc?.frequency.ops[1]?.value).toBeCloseTo(510 * 0.9, 3);
+
+    // Out-of-range / non-finite tier sanitization clamps safely to 0..3.
+    mockCtx.advanceTime(0.06);
+    const clampLowIdx = mockCtx.oscillators.length;
+    expect(engine.playThrottleChange(-4)).toBe(true);
+    expect(mockCtx.oscillators[clampLowIdx]?.frequency.ops[0]?.value).toBeCloseTo(380, 3);
+
+    mockCtx.advanceTime(0.06);
+    const clampHighIdx = mockCtx.oscillators.length;
+    expect(engine.playThrottleChange(9, 2)).toBe(true);
+    expect(mockCtx.oscillators[clampHighIdx]?.frequency.ops[0]?.value).toBeCloseTo(840, 3);
+    expect(mockCtx.oscillators[clampHighIdx]?.frequency.ops[1]?.value).toBeCloseTo(840 * 1.12, 3);
+
+    mockCtx.advanceTime(0.06);
+    const nanIdx = mockCtx.oscillators.length;
+    expect(engine.playThrottleChange(Number.NaN)).toBe(true);
+    expect(mockCtx.oscillators[nanIdx]?.frequency.ops[0]?.value).toBeCloseTo(380, 3);
+
+    // 45ms throttle cooldown blocks fast scroll spam and re-enables cleanly after 45ms.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.1);
+    expect(engine.playThrottleChange(2, 1)).toBe(true);
+    const nodesAfterRatchet = mockCtx.totalVoiceNodeCount();
+    const throttledBefore = engine.getTelemetry().throttledCount;
+    mockCtx.advanceTime(0.02); // 20ms < 45ms
+    expect(engine.playThrottleChange(3, 2)).toBe(false);
+    mockCtx.advanceTime(0.02); // 40ms < 45ms
+    expect(engine.playThrottleChange(3, 2)).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterRatchet);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 2);
+    mockCtx.advanceTime(0.006); // 46ms >= 45ms
+    expect(engine.playThrottleChange(3, 2)).toBe(true);
+
+    // consumeSimEvents dispatches throttle_change events to throttle ratchet synthesis.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.1);
+    const playedBeforeEvent = engine.getTelemetry().playedCount;
+    const eventOscIdx = mockCtx.oscillators.length;
+    const eventBufIdx = mockCtx.bufferSources.length;
+    engine.consumeSimEvents([{ type: 'throttle_change', tick: 100, tier: 2, prevTier: 1 }]);
+    expect(engine.getTelemetry().playedCount).toBe(playedBeforeEvent + 1);
+    expect(mockCtx.oscillators.length - eventOscIdx).toBe(1);
+    expect(mockCtx.bufferSources.length - eventBufIdx).toBe(1);
+    expect(mockCtx.oscillators[eventOscIdx]?.frequency.ops[0]?.value).toBeCloseTo(660, 3);
+    expect(mockCtx.oscillators[eventOscIdx]?.frequency.ops[1]?.value).toBeCloseTo(660 * 1.12, 3);
+
+    // Muted engine allocates zero nodes for direct call and event dispatch.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.1);
+    engine.setMuted(true);
+    const mutedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playThrottleChange(3, 2)).toBe(false);
+    engine.consumeSimEvents([{ type: 'throttle_change', tick: 101, tier: 1, prevTier: 2 }]);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(mutedNodes);
+    engine.setMuted(false);
+
+    // Disposed engine refuses further throttle ratchet playback cleanly.
+    mockCtx.advanceTime(0.1);
+    engine.dispose();
+    const disposedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playThrottleChange(2, 1)).toBe(false);
+    engine.consumeSimEvents([{ type: 'throttle_change', tick: 102, tier: 3, prevTier: 2 }]);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(disposedNodes);
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes warm dual-tone redline entry cue via playRedlineEnter() with 750ms anti-spam cooldown and mute/dispose guards', () => {
+    // Headless no-op guard.
+    const headlessEngine = new ProceduralSoundEngine();
+    expect(() => headlessEngine.playRedlineEnter()).not.toThrow();
+    expect(headlessEngine.playRedlineEnter()).toBe(false);
+
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 909,
+    });
+    expect(engine.playRedlineEnter()).toBe(false);
+    expect(mockCtx.oscillators.length).toBe(0);
+
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    const oscStart = mockCtx.oscillators.length;
+    const gainStart = mockCtx.gains.length;
+    expect(engine.playRedlineEnter()).toBe(true);
+
+    const createdOscs = mockCtx.oscillators.slice(oscStart);
+    const createdGains = mockCtx.gains.slice(gainStart);
+
+    // Subtle warm dual-tone thermal lock-in: 330Hz triangle + 495Hz fifth sine, 125ms.
+    expect(createdOscs.length).toBe(2);
+    expect(createdOscs[0]?.type).toBe('triangle');
+    expect(createdOscs[0]?.frequency.ops[0]?.value).toBeCloseTo(330, 3);
+    expect((createdOscs[0]?.stoppedAt ?? 0) - (createdOscs[0]?.startedAt ?? 0)).toBeCloseTo(
+      0.13,
+      4,
+    );
+    expect(createdOscs[1]?.type).toBe('sine');
+    expect(createdOscs[1]?.frequency.ops[0]?.value).toBeCloseTo(495, 3);
+    expect((createdOscs[1]?.stoppedAt ?? 0) - (createdOscs[1]?.startedAt ?? 0)).toBeCloseTo(
+      0.13,
+      4,
+    );
+
+    // Gain-capped conservatively <= 0.14 per layer and combined so gunfire is never drowned.
+    let combinedPeak = 0;
+    for (const g of createdGains) {
+      const peak = g.gain.ops[1]?.value ?? 0;
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThanOrEqual(0.14);
+      combinedPeak += peak;
+    }
+    expect(combinedPeak).toBeLessThanOrEqual(0.14);
+
+    // 750ms anti-spam cooldown blocks hovering around the 70% boundary and re-enables after 750ms.
+    const nodesAfterCue = mockCtx.totalVoiceNodeCount();
+    const throttledBefore = engine.getTelemetry().throttledCount;
+    const playedBefore = engine.getTelemetry().playedCount;
+
+    mockCtx.advanceTime(0.15); // 150ms
+    expect(engine.playRedlineEnter()).toBe(false);
+    mockCtx.advanceTime(0.3); // 450ms
+    expect(engine.playRedlineEnter()).toBe(false);
+    mockCtx.advanceTime(0.29); // 740ms < 750ms
+    expect(engine.playRedlineEnter()).toBe(false);
+
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterCue);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 3);
+
+    // Advancing past 750ms (755ms total) re-enables cleanly.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.015); // 755ms >= 750ms
+    expect(engine.playRedlineEnter()).toBe(true);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
+
+    // Muted and disposed guards allocate zero nodes.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.8);
+    engine.setMuted(true);
+    const mutedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playRedlineEnter()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(mutedNodes);
+    engine.setMuted(false);
+
+    engine.dispose();
+    const disposedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playRedlineEnter()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(disposedNodes);
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes ranged acid-spit cue via playSpitterAcidSpit() with 110ms cooldown, ramp hygiene, and locked/muted/disposed guards', () => {
+    // Headless no-op guard.
+    const headlessEngine = new ProceduralSoundEngine();
+    expect(() => headlessEngine.playSpitterAcidSpit()).not.toThrow();
+    expect(headlessEngine.playSpitterAcidSpit()).toBe(false);
+
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 1010,
+    });
+    // Locked engine before unlock() allocates zero nodes.
+    expect(engine.playSpitterAcidSpit()).toBe(false);
+    expect(mockCtx.oscillators.length).toBe(0);
+    expect(mockCtx.bufferSources.length).toBe(0);
+
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    const oscStart = mockCtx.oscillators.length;
+    const bufStart = mockCtx.bufferSources.length;
+    const fltStart = mockCtx.filters.length;
+    const gainStart = mockCtx.gains.length;
+    expect(engine.playSpitterAcidSpit()).toBe(true);
+
+    const createdOscs = mockCtx.oscillators.slice(oscStart);
+    const createdBufs = mockCtx.bufferSources.slice(bufStart);
+    const createdFilters = mockCtx.filters.slice(fltStart);
+    const createdGains = mockCtx.gains.slice(gainStart);
+
+    // Descending liquid-ember triangle chirp: 580Hz -> 240Hz, 75ms (+5ms stop pad).
+    expect(createdOscs.length).toBe(1);
+    const chirpOsc = createdOscs[0];
+    expect(chirpOsc?.type).toBe('triangle');
+    expect(chirpOsc?.frequency.ops[0]?.value).toBeCloseTo(580, 3);
+    expect(chirpOsc?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(chirpOsc?.frequency.ops[1]?.value).toBeCloseTo(240, 3);
+    expect((chirpOsc?.stoppedAt ?? 0) - (chirpOsc?.startedAt ?? 0)).toBeCloseTo(0.08, 4);
+
+    // Pressurized bandpass-filtered noise hiss: 1400Hz -> 520Hz, Q = 2.4, 90ms (+5ms stop pad).
+    expect(createdBufs.length).toBe(1);
+    const hissBuf = createdBufs[0];
+    expect(hissBuf?.buffer).toBe(mockCtx.buffers[0]);
+    expect((hissBuf?.stoppedAt ?? 0) - (hissBuf?.startedAt ?? 0)).toBeCloseTo(0.095, 4);
+
+    expect(createdFilters.length).toBe(1);
+    const hissFilter = createdFilters[0];
+    expect(hissFilter?.type).toBe('bandpass');
+    expect(hissFilter?.Q.value).toBeCloseTo(2.4, 4);
+    expect(hissFilter?.frequency.ops[0]?.value).toBeCloseTo(1400, 3);
+    expect(hissFilter?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(hissFilter?.frequency.ops[1]?.value).toBeCloseTo(520, 3);
+
+    // Gain peaks: 0.065 tone + 0.095 hiss = 0.16 <= 0.18.
+    expect(createdGains.length).toBe(2);
+    const tonePeak = createdGains[0]?.gain.ops[1]?.value ?? 0;
+    const hissPeak = createdGains[1]?.gain.ops[1]?.value ?? 0;
+    expect(tonePeak).toBeCloseTo(0.065, 5);
+    expect(hissPeak).toBeCloseTo(0.095, 5);
+    expect(tonePeak + hissPeak).toBeLessThanOrEqual(0.18);
+
+    // 110ms cooldown blocks rapid spam and allocates zero new nodes.
+    const nodesAfterFirst = mockCtx.totalVoiceNodeCount();
+    const throttledBefore = engine.getTelemetry().throttledCount;
+    const playedBefore = engine.getTelemetry().playedCount;
+
+    mockCtx.advanceTime(0.04); // 40ms < 110ms
+    expect(engine.playSpitterAcidSpit()).toBe(false);
+    mockCtx.advanceTime(0.065); // 105ms < 110ms
+    expect(engine.playSpitterAcidSpit()).toBe(false);
+
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterFirst);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 2);
+
+    // Passing 110ms (112ms total, prior voice still live before 115ms expiry) re-enables and replaces single voice cleanly.
+    const stopsBeforeReplace = hissBuf?.stopCalls ?? 0;
+    mockCtx.advanceTime(0.007); // 112ms >= 110ms
+    expect(engine.playSpitterAcidSpit()).toBe(true);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    expect(hissBuf?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    expect(hissBuf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+
+    // Voice-budget guard: cannot preempt higher-priority active voice under saturated budget.
+    const budgetCtx = new MockAudioContext();
+    const budgetEngine = new ProceduralSoundEngine({
+      contextFactory: () => budgetCtx,
+      maxVoices: 1,
+      seed: 1011,
+    });
+    budgetEngine.unlock();
+    budgetCtx.advanceTime(1.0);
+    expect(budgetEngine.playOverheat(true)).toBe(true); // priority 3 occupies sole voice
+    expect(budgetEngine.playSpitterAcidSpit()).toBe(false); // priority 2 blocked by voice cap
+    expect(budgetEngine.getTelemetry().throttledCount).toBe(1);
+
+    // Muted and disposed guards allocate zero nodes.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.2);
+    engine.setMuted(true);
+    const mutedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playSpitterAcidSpit()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(mutedNodes);
+    engine.setMuted(false);
+
+    engine.dispose();
+    const disposedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playSpitterAcidSpit()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(disposedNodes);
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes biological pod rupture cue via playSplitterRupture() with 90ms cooldown, ramp hygiene, and locked/muted/disposed guards', () => {
+    // Headless no-op guard.
+    const headlessEngine = new ProceduralSoundEngine();
+    expect(() => headlessEngine.playSplitterRupture()).not.toThrow();
+    expect(headlessEngine.playSplitterRupture()).toBe(false);
+
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 1111,
+    });
+    // Locked engine before unlock() allocates zero nodes.
+    expect(engine.playSplitterRupture()).toBe(false);
+    expect(mockCtx.oscillators.length).toBe(0);
+    expect(mockCtx.bufferSources.length).toBe(0);
+
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    const oscStart = mockCtx.oscillators.length;
+    const bufStart = mockCtx.bufferSources.length;
+    const fltStart = mockCtx.filters.length;
+    const gainStart = mockCtx.gains.length;
+    expect(engine.playSplitterRupture()).toBe(true);
+
+    const createdOscs = mockCtx.oscillators.slice(oscStart);
+    const createdBufs = mockCtx.bufferSources.slice(bufStart);
+    const createdFilters = mockCtx.filters.slice(fltStart);
+    const createdGains = mockCtx.gains.slice(gainStart);
+
+    // Short low-mid carapace pop: 240Hz -> 130Hz triangle, 55ms (+5ms stop pad).
+    expect(createdOscs.length).toBe(1);
+    const popOsc = createdOscs[0];
+    expect(popOsc?.type).toBe('triangle');
+    expect(popOsc?.frequency.ops[0]?.value).toBeCloseTo(240, 3);
+    expect(popOsc?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(popOsc?.frequency.ops[1]?.value).toBeCloseTo(130, 3);
+    expect((popOsc?.stoppedAt ?? 0) - (popOsc?.startedAt ?? 0)).toBeCloseTo(0.06, 4);
+
+    // Crisp high-passed spore crackle burst: 1900Hz, 70ms (+5ms stop pad).
+    expect(createdBufs.length).toBe(1);
+    const crackleBuf = createdBufs[0];
+    expect(crackleBuf?.buffer).toBe(mockCtx.buffers[0]);
+    expect((crackleBuf?.stoppedAt ?? 0) - (crackleBuf?.startedAt ?? 0)).toBeCloseTo(0.075, 4);
+
+    expect(createdFilters.length).toBe(1);
+    const crackleFilter = createdFilters[0];
+    expect(crackleFilter?.type).toBe('highpass');
+    expect(crackleFilter?.frequency.ops[0]?.value).toBeCloseTo(1900, 3);
+
+    // Gain peaks: 0.085 carapace pop + 0.075 spore crackle = 0.16 <= 0.18.
+    expect(createdGains.length).toBe(2);
+    const popPeak = createdGains[0]?.gain.ops[1]?.value ?? 0;
+    const cracklePeak = createdGains[1]?.gain.ops[1]?.value ?? 0;
+    expect(popPeak).toBeCloseTo(0.085, 5);
+    expect(cracklePeak).toBeCloseTo(0.075, 5);
+    expect(popPeak + cracklePeak).toBeLessThanOrEqual(0.18);
+
+    // 90ms cooldown blocks rapid spam and allocates zero new nodes.
+    const nodesAfterFirst = mockCtx.totalVoiceNodeCount();
+    const throttledBefore = engine.getTelemetry().throttledCount;
+    const playedBefore = engine.getTelemetry().playedCount;
+
+    mockCtx.advanceTime(0.03); // 30ms < 90ms
+    expect(engine.playSplitterRupture()).toBe(false);
+    mockCtx.advanceTime(0.055); // 85ms < 90ms
+    expect(engine.playSplitterRupture()).toBe(false);
+
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterFirst);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 2);
+
+    // Passing 90ms (92ms total, prior voice still live before 95ms expiry) re-enables and replaces single voice cleanly.
+    const stopsBeforeReplace = crackleBuf?.stopCalls ?? 0;
+    mockCtx.advanceTime(0.007); // 92ms >= 90ms
+    expect(engine.playSplitterRupture()).toBe(true);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore + 1);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    expect(crackleBuf?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    expect(crackleBuf?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+
+    // Voice-budget guard: cannot preempt higher-priority active voice under saturated budget.
+    const budgetCtx = new MockAudioContext();
+    const budgetEngine = new ProceduralSoundEngine({
+      contextFactory: () => budgetCtx,
+      maxVoices: 1,
+      seed: 1112,
+    });
+    budgetEngine.unlock();
+    budgetCtx.advanceTime(1.0);
+    expect(budgetEngine.playOverheat(true)).toBe(true); // priority 3 occupies sole voice
+    expect(budgetEngine.playSplitterRupture()).toBe(false); // priority 2 blocked by voice cap
+    expect(budgetEngine.getTelemetry().throttledCount).toBe(1);
+
+    // Muted and disposed guards allocate zero nodes.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.2);
+    engine.setMuted(true);
+    const mutedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playSplitterRupture()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(mutedNodes);
+    engine.setMuted(false);
+
+    engine.dispose();
+    const disposedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playSplitterRupture()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(disposedNodes);
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
       expect(last?.op).toBe('linearRampToValueAtTime');
       expect(last?.value).toBe(0);
       if (last && prev) {

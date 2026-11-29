@@ -681,10 +681,20 @@ function applyDamageToAsher(
     return;
   }
 
-  const hardnessAtHit =
-    asher.tidebringerId !== undefined
-      ? clamp(sanitizeFinite(asher.hardness, 0, 0, 1), 0, 1)
-      : computeHardness(asher.armor, asher.shield);
+  const computeEffectiveHardness = (target: Asher): number => {
+    if (target.tidebringerId !== undefined) {
+      return clamp(sanitizeFinite(target.hardness, 0, 0, 1), 0, 1);
+    }
+    const computed = computeHardness(target.armor, target.shield);
+    if (target.baseHardness !== undefined && Number.isFinite(target.baseHardness)) {
+      const base = clamp(target.baseHardness, 0, 1);
+      const floor = target.shield > 0 ? base : base * 0.75;
+      return Math.max(floor, computed);
+    }
+    return computed;
+  };
+
+  const hardnessAtHit = computeEffectiveHardness(asher);
   const flashMs = computeHitFlashMs(hardnessAtHit);
 
   const rawDamage = sanitizeFinite(params.rawDamage, 0, 0);
@@ -757,7 +767,7 @@ function applyDamageToAsher(
 
   asher.hp = nextHp;
   if (asher.tidebringerId === undefined) {
-    asher.hardness = computeHardness(asher.armor, asher.shield);
+    asher.hardness = computeEffectiveHardness(asher);
   }
   asher.hitFlashMs = flashMs;
 
@@ -1344,7 +1354,10 @@ function resolveKnockbackPlacement(
   }
 
   const stepY = 2;
-  for (let candY = startY + stepY; candY < maxY - 1e-6; candY += stepY) {
+  // Snap row scan to a single canonical 2px grid after testing exact startY so ALL live moving
+  // ashers (with arbitrary fractional y) share identical kbBlockedRadiusHalfPx saturation slots.
+  const alignedStartY = Math.ceil((startY + 0.5) / stepY) * stepY;
+  for (let candY = alignedStartY; candY < maxY - 1e-6; candY += stepY) {
     const candX = findBestLateralXGrid(
       asher.x,
       candY,
@@ -1377,7 +1390,7 @@ function resolveKnockbackPlacement(
   }
 
   const sampleYs: number[] = [startY];
-  const sampleStepY = Math.max(4, Math.min(10, asher.radius * 0.5));
+  const sampleStepY = Math.max(8, Math.min(16, asher.radius * 0.8));
   for (let cy = startY + sampleStepY; cy < maxY - 1e-6; cy += sampleStepY) {
     sampleYs.push(cy);
   }
@@ -1390,7 +1403,7 @@ function resolveKnockbackPlacement(
     sampleXs.push((world.roadLeft + world.roadRight) * 0.5);
   } else {
     sampleXs.push(minX);
-    const sampleStepX = Math.max(6, Math.min(12, asher.radius * 0.5));
+    const sampleStepX = Math.max(10, Math.min(20, asher.radius * 0.9));
     for (let cx = minX + sampleStepX; cx < maxX - 1e-6; cx += sampleStepX) {
       sampleXs.push(cx);
     }

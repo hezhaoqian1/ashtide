@@ -162,6 +162,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, a.maxShield);
     h = hashFloat64(h, a.armor);
     h = hashFloat64(h, a.hardness);
+    h = hashFloat64(h, a.baseHardness ?? -1);
     h = hashFloat64(h, a.speed);
     h = hashFloat64(h, a.contactDamage);
     h = hashInt32(h, a.reward);

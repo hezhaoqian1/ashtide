@@ -100,7 +100,14 @@ export class HitstopController {
       return;
     }
     if (this.freezeRemainingMs > 0) {
-      const maxAllowedTotalMs = this.config.maxMs * scale;
+      const activeMaxMs =
+        this.activePriority === 4 && config.maxMs === undefined
+          ? Math.max(
+              this.config.maxMs,
+              Number.isFinite(this.config.bossKillMs) ? this.config.bossKillMs : this.config.maxMs,
+            )
+          : this.config.maxMs;
+      const maxAllowedTotalMs = activeMaxMs * scale;
       const maxRemainingMs = Math.max(0, maxAllowedTotalMs - this.activeFreezeElapsedMs);
       if (maxRemainingMs < this.freezeRemainingMs) {
         this.freezeRemainingMs = maxRemainingMs;

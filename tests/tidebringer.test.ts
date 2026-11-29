@@ -26,6 +26,7 @@ import {
   hashSimState,
   isBossCorridorActive,
   isBossEntering,
+  makeDataAsherSpec,
   makeWardenSpec,
   stepSim,
   type Asher,
@@ -1675,5 +1676,65 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(state.cardMods.activeTideArmorShredBonus).toBe(0);
     expect(state.cardMods.pendingDraftChoicesCount).toBe(3);
     expect(state.upgradeChoices.length).toBe(3);
+  });
+
+  it('[Audit P1-3] preserves slag-carapace data-enemy hardness on hit and after shield break instead of wiping to 0.00', () => {
+    const slagSpec = makeDataAsherSpec('slag-carapace', 1);
+    const state = createSimState(7703, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 100,
+        critChance: 0,
+        spreadRad: 0,
+        fireRate: 60,
+        heatPerShot: 0,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '熔壳硬度测验',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: slagSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const slag = state.ashers[0]!;
+    slag.y = 320;
+    slag.vy = 0;
+    expect(slag.hardness).toBeCloseTo(0.9, 6);
+
+    const hitEvents: HitEvent[] = [];
+    for (let t = 0; t < 40 && state.ashers.length > 0; t += 1) {
+      const evs = stepSim(state, { aimX: slag.x, aimY: slag.y, holdFire: true });
+      for (const ev of evs) {
+        if (ev.type === 'hit' && ev.targetId === slag.id) {
+          hitEvents.push(ev);
+        }
+      }
+      if (slag.shield === 0 && hitEvents.some((e) => e.shieldDamage === 0 && e.hpDamage > 0)) {
+        break;
+      }
+    }
+
+    const shieldedHit = hitEvents.find((e) => e.shieldDamage > 0);
+    const bodyHit = hitEvents.find((e) => e.shieldDamage === 0 && e.hpDamage > 0);
+    expect(shieldedHit).toBeDefined();
+    expect(bodyHit).toBeDefined();
+    expect(shieldedHit!.hardness).toBeCloseTo(0.9, 5);
+    expect(shieldedHit!.flashMs).toBeLessThanOrEqual(41);
+    expect(bodyHit!.hardness).toBeGreaterThanOrEqual(0.65);
+    expect(bodyHit!.flashMs).toBeLessThanOrEqual(55);
+    expect(hashSimState(JSON.parse(JSON.stringify(state)) as SimState)).toBe(hashSimState(state));
   });
 });

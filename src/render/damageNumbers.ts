@@ -519,6 +519,37 @@ export class DamageNumberPool {
 
   setBounds(bounds: RenderRoadBounds | null): void {
     this.roadBounds = normalizeRoadBounds(bounds);
+    let movedAny = false;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (!slot || !slot.active || slot.hasBoundsOverride) {
+        continue;
+      }
+      const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
+      if (rect === null) {
+        continue;
+      }
+      const clampedX = clamp(slot.x, rect.minX, rect.maxX);
+      const clampedY = clamp(slot.y, rect.minY, rect.maxY);
+      const clampedStartX = clamp(slot.startX, rect.minX, rect.maxX);
+      const clampedStartY = clamp(slot.startY, rect.minY, rect.maxY);
+      if (
+        clampedX !== slot.x ||
+        clampedY !== slot.y ||
+        clampedStartX !== slot.startX ||
+        clampedStartY !== slot.startY
+      ) {
+        slot.x = clampedX;
+        slot.y = clampedY;
+        slot.startX = clampedStartX;
+        slot.startY = clampedStartY;
+        movedAny = true;
+      }
+    }
+    if (movedAny) {
+      this.collisionsDirty = true;
+      this.snapshotDirty = true;
+    }
   }
 
   setConfig(config: PartialFeelConfig['damageNumbers']): void {

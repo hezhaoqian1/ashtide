@@ -570,6 +570,10 @@ export function spawnAsherFromSpec(
     asher.entranceComplete = entranceComplete;
   }
 
+  if (spec.hardness !== undefined && Number.isFinite(spec.hardness)) {
+    asher.baseHardness = hardness;
+  }
+
   if (spec.tidebringerId !== undefined) {
     asher.tidebringerId = spec.tidebringerId;
     asher.phaseTransitionTicks = 0;

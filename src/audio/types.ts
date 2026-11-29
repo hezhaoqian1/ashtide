@@ -123,6 +123,14 @@ export interface BossWarningEventLike {
   readonly [key: string]: unknown;
 }
 
+export interface ThrottleChangeEventLike {
+  readonly type: 'throttle_change';
+  readonly tick?: number | undefined;
+  readonly tier: number;
+  readonly prevTier?: number | undefined;
+  readonly [key: string]: unknown;
+}
+
 export interface ProceduralSoundEngineOptions {
   readonly contextFactory?: (() => AudioContextLike | null) | undefined;
   readonly settings?: Partial<AudioSettings> | undefined;

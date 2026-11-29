@@ -3369,4 +3369,21 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     expect(adaptSimStateToRenderSnapshot(sim).bossWarningActive).toBe(false);
     expect(adaptSimStateToRenderSnapshot(sim).bossWarningProgress).toBe(0);
   });
+
+  it('[Audit P2-2] HitstopController.setConfig preserves active 115ms boss_kill freeze without truncating to maxMs (60ms)', () => {
+    const hs = new HitstopController({ bossKillMs: 115 });
+    expect(hs.trigger('boss_kill')).toBe(true);
+    expect(hs.remainingMs).toBe(115);
+
+    hs.advance(16);
+    expect(hs.remainingMs).toBeCloseTo(99, 4);
+
+    // Updating config mid-boss_kill freeze must keep bossKillMs upper cap (not truncate to 60ms)
+    hs.setConfig({ scale: 1 });
+    expect(hs.remainingMs).toBeCloseTo(99, 4);
+
+    // Scaling down to 0.5 halves relative to 115ms (57.5 - 16 = 41.5ms)
+    hs.setConfig({ scale: 0.5 });
+    expect(hs.remainingMs).toBeCloseTo(41.5, 4);
+  });
 });

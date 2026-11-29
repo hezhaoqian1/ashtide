@@ -699,6 +699,13 @@ interface SceneTestAccess {
     lifeMs: number;
   }>;
   impactRings: Array<{ active: boolean; endRadius: number; alpha: number }>;
+  hordeSpecialFx: {
+    getActiveSpitsView(): ReadonlyArray<{
+      readonly impactAlpha: number;
+      readonly trailAlpha: number;
+    }>;
+    update(dtMs: number, a11y: AccessibilitySettings): void;
+  };
   hitFlashController: HitFlashController;
   hpTrailMap: Map<number, { ratio: number; holdMs: number }>;
   events: MockEventEmitter;
@@ -2582,13 +2589,16 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     ]);
     expect(s.hitFlashController.getFlashState('777').active).toBe(true);
     expect(s.hpTrailMap.has(777)).toBe(true);
-    // Ranged shot should emit a small defense-line cue rather than a 14-particle kill shatter
+    // Ranged shot should emit a small muzzle cue rather than a 14-particle kill shatter,
+    // and route the traveling acid bolt & single-scaled arrival splash through hordeSpecialFx
     const activeAfterSpit = s.particles.filter((p) => p.active).length;
     expect(activeAfterSpit).toBeLessThan(10);
-    // Impact ring must store plain unscaled 0.72 alpha so renderWorld scales by flashIntensity once (not twice)
-    const spitRing = s.impactRings.find((r) => r.active);
-    expect(spitRing).toBeDefined();
-    expect(spitRing?.alpha).toBeCloseTo(0.72, 4);
+    expect(s.impactRings.find((r) => r.active)).toBeUndefined();
+    const spitBolt = s.hordeSpecialFx.getActiveSpitsView()[0];
+    expect(spitBolt).toBeDefined();
+    expect(spitBolt?.trailAlpha).toBeGreaterThan(0.5);
+    s.hordeSpecialFx.update(180, s.accessibility);
+    expect(s.hordeSpecialFx.getActiveSpitsView()[0]?.impactAlpha).toBeGreaterThan(0.45);
 
     // Breached (removed) asher emitting turret_hit STILL cleans up state and emits full shatter
     s.hitFlashController.trigger('888', 60, false);
@@ -2852,6 +2862,97 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     const firstSpawnBatch = spawnBatchSpy.mock.calls[0]?.[0];
     expect(firstSpawnBatch?.[0]?.entityRadius).toBe(expectedBossVisualR);
     spawnBatchSpy.mockRestore();
+
+    s.events.emit('shutdown');
+  });
+
+  it('[Audit P1-5, P1-8, P2-2] keeps breachFlashMs <= 2 off->on transitions/s with Flash-OFF scaling, triggers redline audio without hasSimThrottle, seeds throttle tier silently, captures throttle pill clicks, and clears bossInputScratch on upgrade', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    // --- P1-5: 5 staggered breaches in 1s must trigger <= 2 off->on transitions (<= 3 Hz) ---
+    const hitTimes = [0, 270, 440, 610, 880];
+    let hitIdx = 0;
+    let offToOnTransitions = 0;
+    let prevOn = false;
+    const rawAccess = scene as unknown as {
+      breachFlashMs: number;
+      breachFlashPeakScale: number;
+      pointerDownLeft: boolean;
+      lastKnownThrottleTier: number | null;
+      bossInputScratch: { pendingSpawns: unknown[]; activeBoss: unknown };
+    };
+    for (let ms = 0; ms <= 1000; ms += 10) {
+      if (hitIdx < hitTimes.length && ms >= hitTimes[hitIdx]!) {
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 10 + hitIdx,
+            targetId: 900 + hitIdx,
+            damage: 8,
+            remainingHp: 92 - hitIdx * 8,
+            sourceX: 270,
+            sourceY: DEFENSE_LINE_Y,
+          },
+        ]);
+        hitIdx += 1;
+      }
+      const nowOn = rawAccess.breachFlashMs > 0;
+      if (nowOn && !prevOn) {
+        offToOnTransitions += 1;
+      }
+      prevOn = nowOn;
+      s.updateVisualEffects(10, 10, 0);
+    }
+    expect(offToOnTransitions).toBeLessThanOrEqual(2);
+
+    // Flash-OFF border alpha must respect breachFlashPeakScale (never brighter than Flash-ON)
+    s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+    rawAccess.breachFlashMs = 190;
+    rawAccess.breachFlashPeakScale = 0.42;
+    const hudLineSpy = vi.spyOn(s.hudGfx, 'lineStyle');
+    s.renderHud();
+    const offBorderCall = hudLineSpy.mock.calls.find((c) => c[1] === 0xf87171);
+    expect(offBorderCall).toBeDefined();
+    expect(offBorderCall?.[2]).toBeLessThanOrEqual(0.45);
+    hudLineSpy.mockRestore();
+
+    // --- P1-8: playRedlineEnter fires even without hasSimThrottle, and starting at tier 2 does not play spurious click ---
+    const redlineSpy = vi.spyOn(s.soundEngine, 'playRedlineEnter');
+    const throttleSfxSpy = vi.spyOn(s.soundEngine, 'playThrottleChange');
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
+    s.sim.turret.overheated = false;
+    s.updateVisualEffects(16.67, 16.67, 0);
+    expect(redlineSpy).toHaveBeenCalledTimes(1);
+
+    // Inject sim throttle starting at tier 2 -> first observation seeds silently without playing sound
+    (s.sim.turret as unknown as Record<string, unknown>)['throttleTier'] = 2;
+    s.updateVisualEffects(16.67, 16.67, 0);
+    expect(throttleSfxSpy).toHaveBeenCalledTimes(0);
+
+    // Clicking [-] button (center x=264, y=933) when throttle controls are active captures click instead of firing
+    rawAccess.pointerDownLeft = false;
+    s.input.emit('pointerdown', {
+      x: 264,
+      y: 933,
+      button: 0,
+      wasTouch: false,
+      rightButtonDown: () => false,
+      leftButtonDown: () => true,
+    });
+    expect(rawAccess.pointerDownLeft).toBe(false);
+    redlineSpy.mockRestore();
+    throttleSfxSpy.mockRestore();
+
+    // --- P2-2: enterUpgradePhase clears bossInputScratch ---
+    rawAccess.bossInputScratch.pendingSpawns = [{}];
+    rawAccess.bossInputScratch.activeBoss = {};
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    expect(rawAccess.bossInputScratch.pendingSpawns).toHaveLength(0);
+    expect(rawAccess.bossInputScratch.activeBoss).toBeNull();
 
     s.events.emit('shutdown');
   });
