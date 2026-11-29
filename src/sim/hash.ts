@@ -75,6 +75,7 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, t.fireCooldown);
   h = hashFloat64(h, t.heat);
   h = hashBool(h, t.overheated);
+  h = hashInt32(h, t.overheatExtraLockTicks);
   h = hashFloat64(h, t.recoil);
   h = hashInt32(h, t.shotsFired);
   h = hashString(h, t.spec.id);
@@ -104,6 +105,7 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, ts.breachedInTide);
   h = hashInt32(h, ts.intermissionTicksLeft);
   h = hashInt32(h, ts.intermissionDurationTicks);
+  h = hashBool(h, ts.pendingUpgradeAfterClear);
   h = hashInt32(h, ts.tideTick);
   h = hashInt32(h, ts.pendingSpawns.length);
   for (let i = 0; i < ts.pendingSpawns.length; i += 1) {
@@ -168,9 +170,12 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.vy);
     h = hashFloat64(h, p.radius);
     h = hashFloat64(h, p.damage);
+    h = hashFloat64(h, p.baseDamage);
     h = hashBool(h, p.isCrit);
     h = hashInt32(h, p.pierceLeft);
     h = hashInt32(h, p.piercedCount);
+    h = hashInt32(h, p.bouncesLeft);
+    h = hashInt32(h, p.bouncedCount);
     h = hashInt32(h, p.lifeTicks);
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
@@ -182,6 +187,30 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, state.killHeatRefund);
   h = hashFloat64(h, state.clearHealAmount);
   h = hashFloat64(h, state.rewardMultiplier);
+
+  const cm = state.cardMods;
+  h = hashFloat64(h, cm.killOverheatCutSec);
+  h = hashFloat64(h, cm.missingHpFireRatePer10Pct);
+  h = hashFloat64(h, cm.missingHpHeatPer10Pct);
+  h = hashFloat64(h, cm.tideRepairMultiplier);
+  h = hashFloat64(h, cm.overheatBlastDamage);
+  h = hashFloat64(h, cm.overheatBlastRadius);
+  h = hashFloat64(h, cm.overheatBlastKnockback);
+  h = hashFloat64(h, cm.overheatBlastArmorShred);
+  h = hashFloat64(h, cm.overheatExtraLockSec);
+  h = hashInt32(h, cm.ricochetBounces);
+  h = hashFloat64(h, cm.ricochetSearchRadius);
+  h = hashFloat64(h, cm.ricochetBouncedDamageMult);
+  h = hashFloat64(h, cm.ricochetDirectDamageMult);
+  h = hashFloat64(h, cm.spawnRateMultiplier);
+  h = hashFloat64(h, cm.enemySpeedMultiplier);
+  h = hashFloat64(h, cm.breachDamageMultiplier);
+  h = hashFloat64(h, cm.cleanClearArmorShredBonus);
+  h = hashFloat64(h, cm.cleanClearDamageBonus);
+  h = hashInt32(h, cm.cleanClearExtraDraftChoices);
+  h = hashFloat64(h, cm.activeTideArmorShredBonus);
+  h = hashFloat64(h, cm.activeTideDamageBonus);
+  h = hashInt32(h, cm.pendingDraftChoicesCount);
 
   h = hashInt32(h, state.appliedUpgrades.length);
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {

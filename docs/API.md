@@ -25,6 +25,7 @@
 | 热量 | `0 ~ maxHeat`（默认 `0 ~ 100`）；持续开火期间累积热量不散热，达到 `maxHeat` 进入过热锁定；仅在过热、主动停火（`holdFire: false`）或潮间休整（`1.6×`）时散热，过热后降至 `maxHeat * overheatUnlockRatio` 解锁 | `DEFAULT_TURRET_SPEC` |
 | 硬度与闪白 | `hardness ∈ [0, 1]`（无甲无盾为 `0`）；受击闪白时长 `flashMs = Math.round(80 * (1 - hardness * 0.55))`（无甲 `80ms`，高甲/带盾更短，下限 `36ms`） | `BASE_HIT_FLASH_MS = 80`, `HIT_FLASH_HARDNESS_FACTOR = 0.55` |
 | 碰撞判定 | 子弹采用连续扫掠线段-圆碰撞；新发射子弹首帧扫掠起点为炮台中心 `(turret.x, turret.y)` 防止贴脸穿模；仅对进入顶栏（`y = 66`）下方可视区（`y + radius > TOP_ENGAGE_Y = 74`）的灰者生效，避免屏幕外或顶栏下堵门秒杀 | `TURRET_MUZZLE_LENGTH = 34`, `TOP_ENGAGE_Y = 74` |
+| 规则卡与潮间节拍 | 系统组 `ROAD_LENGTH = 1000` 换算为逻辑世界像素的比例为 `0.75`（跳弹搜索缩放 `1.15`）；非终潮清场默认自动修复防线 `10` 点耐久（受 `tideRepairMultiplier` 缩放）；清潮后若 `enableUpgrades === true` 且尚有可抽卡，先进入 `POST_CLEAR_PAUSE_TICKS = 36`（`0.6s`）短暂停顿欣赏击杀炸裂，随后弹入 `'upgrade'` 阶段 | `ROAD_TO_WORLD_SCALE = 0.75`, `RICOCHET_SEARCH_SCALE = 1.15`, `DEFAULT_TIDE_CLEAR_REPAIR = 10`, `POST_CLEAR_PAUSE_TICKS = 36` |
 
 ---
 
@@ -33,20 +34,28 @@
 导出自 `src/sim/index.ts`：
 
 - `createSimState(seed: number, options?: CreateSimOptions): SimState`
-  - `CreateSimOptions`: `{ turretSpec?: TurretSpec; totalTides?: number; maxHp?: number; enableUpgrades?: boolean; tideProvider?: (tide: number) => TideConfig }`
-    - `enableUpgrades` 默认 `true`：非终潮肃清后抽取 3 张确定性强化卡进入 `'upgrade'` 阶段；传 `false` 则保持纯潮汐休整/直切模式。
-  - 注意：为保持 `SimState` 纯 JSON / `structuredClone` 可序列化，`createSimState` 通过内部 `WeakMap` 持有自定义 `tideProvider`。若对状态进行了克隆或反序列化，后续调用 `stepSim` 时请显式传入第三个参数 `tideProviderOverride`。
-- `stepSim(state: SimState, input: SimInput, tideProviderOverride?: TideProvider): readonly SimEvent[]`
+  - `CreateSimOptions`: `{ turretSpec?: TurretSpec; totalTides?: number; maxHp?: number; enableUpgrades?: boolean; tideProvider?: (tide: number) => TideConfig; upgradeCards?: readonly UpgradeCardDef[] }`
+    - `enableUpgrades` 默认 `true`：非终潮肃清后先经历 `Math.min(POST_CLEAR_PAUSE_TICKS, intermissionDurationTicks)`（默认 `36` ticks / `0.6s`）短暂停顿，再确定性抽取 `pendingDraftChoicesCount` 张规则卡进入 `'upgrade'` 阶段（若 `intermissionDurationTicks === 0` 则立即进入 `'upgrade'`）；若卡池全部抽光则无缝走常规 `intermission` 进下一潮；传 `false` 则保持纯潮汐休整/直切模式。
+    - `upgradeCards` 可选注入自定义 `UpgradeCardDef[]` 卡池（默认接入系统组 `src/data/cards.ts` 的 6 张真实规则改写卡 `UPGRADE_CARDS`）。
+  - 注意：为保持 `SimState` 纯 JSON / `structuredClone` 可序列化，`createSimState` 通过内部 `WeakMap` 持有自定义 `tideProvider` 与 `upgradeCards`。若对状态进行了克隆或反序列化，后续调用 `stepSim` 时请显式传入第三个参数 `tideProviderOverride` 及（若使用了自定义卡池）第四个参数 `cardPoolOverride`。
+- `stepSim(state: SimState, input: SimInput, tideProviderOverride?: TideProvider, cardPoolOverride?: readonly UpgradeCardDef[]): readonly SimEvent[]`
   - 常规战斗/休整阶段每调用一次推进严格 1 tick，并将本 tick 产生的离散事件写入 `state.lastEvents` 同时作为返回值返回。
-  - 处于 `phase === 'upgrade'` 时：仅当 `input.selectedCardIndex` 为 `0 .. state.upgradeChoices.length - 1` 的合法整数时推进 1 tick，调用 `applyUpgradeCard` 应用所选强化卡并记录到 `appliedUpgrades`、清空 `upgradeChoices` 与场上残留弹体、重置炮台热量/过热/冷却/后坐力（若原先处于过热锁定则同步派发 `overheat(entered: false)`）、派发 `upgrade_picked` 并立刻开启下一潮；传入 `null` / `undefined` / 非法索引时保持暂停且不推进 `tick`。
+  - 处于 `phase === 'upgrade'` 时：仅当 `input.selectedCardIndex` 为 `0 .. state.upgradeChoices.length - 1` 的合法整数时推进 1 tick，调用 `applyUpgradeCard` 应用所选规则卡并记录到 `appliedUpgrades`、清空 `upgradeChoices` 与场上残留弹体、重置炮台热量/过热/延长锁死 ticks/冷却/后坐力（若原先处于过热锁定则同步派发 `overheat(entered: false)`）、派发 `upgrade_picked` 并立刻开启下一潮；传入 `null` / `undefined` / 非法索引时保持暂停且不推进 `tick`。
 - `hashSimState(state: SimState): string`
-  - 返回 8 位十六进制 FNV-1a 状态哈希（`-0` 归一化为 `+0`，覆盖所有确定性状态字段，含强化与选卡状态）。
+  - 返回 8 位十六进制 FNV-1a 状态哈希（`-0` 归一化为 `+0`，覆盖所有确定性状态字段，含 `CardModifiers` 全部 22 个字段、炮台延长锁死 ticks、弹体跳弹字段及清潮待选卡状态）。
 - `initRngState` / `nextUint32` / `nextFloat` / `nextRange`
   - 纯确定性 Mulberry32，直接读写 `state.rngState`。
-- `UPGRADE_POOL` / `rollUpgradeChoices(state, count?)` / `applyUpgradeCard(state, cardId)` / `getUpgradeStackCount(state, cardId)`
-  - 9 张 M0 确定性强化卡（覆盖 `炮体改造` / `弹道附加` / `生存` / `潮汐`），`rollUpgradeChoices` 基于 `state.rngState` 洗牌抽卡，`applyUpgradeCard` 校验叠层上限、即时生效并写入 `state.appliedUpgrades`（调用方无需重复推入）。
+- `UPGRADE_CARDS` / `UPGRADE_POOL` / `createDefaultCardModifiers()` / `mapCardCategory(category)` / `countEligibleUpgrades(state, cardPool?)` / `rollUpgradeChoices(state, count?, cardPool?)` / `applyUpgradeCard(state, cardId, cardPool?)` / `getUpgradeStackCount(state, cardId)`
+  - 直接接入系统组 `src/data/cards.ts` 全部 **6 张真实规则改写卡**（覆盖全部 6 种 `CardEffect['kind']` 规则钩子）：
+    1. `ballistics-trifurcate-prism`（三棱折裂 · `split_projectile`）：齐射弹道折射为 3 束 12° 扇面（中心束直击），单伤 ×0.52，贯穿 -1（最低 0 即命中 1 目标）。
+    2. `chassis-kill-vent`（杀烬急冷 · `kill_heat_vent`）：被动散热降至 52%，每击杀立即排出 11 点热量并在过热锁死时削减 0.45s 锁死（先削 `overheatExtraLockTicks`，余量按 `overheatCoolRate` 折算扣热，触及解锁线即刻解锁）。
+    3. `survival-redline-adrenaline`（濒死狂振 · `missing_hp_overdrive`）：炮体每损失 10% 耐久，开火射速 +22%、单发产热 +3.5%，潮间自动修复量降至 55%。
+    4. `chassis-overheat-blast`（熔芯泄爆 · `overheat_shockwave`）：进入过热瞬间向炮壁前 `380 × ROAD_TO_WORLD_SCALE`（`285 px`）释放热浪震爆（250 伤、200 路距击退、80% 破甲），派发 `overheat_blast` 事件，且过热锁死额外延长 `0.7s`（42 ticks 期间不降温）。
+    5. `ballistics-ricochet-edge`（路障跳弹 · `ricochet_on_hit`）：首次直击伤害降至 64%，命中后向 `114 × 1.15`（`~131 px`）内最近未命中灰者弹跳 1 次并将反弹伤害提升至 114%。
+    6. `tide-blood-surge`（催潮赌注 · `tide_rush_wager`）：刷怪节奏加速至 1.12x、灰者移速 ×1.05、越线破防伤 ×1.30；本潮零失血肃清则下潮激活 +30% 破甲、+42% 伤害超频并令下一次选卡扩为 4 选 1；有失血则清零超频并恢复 3 选 1。
+  - `rollUpgradeChoices` 按 `draftPolicy`（`minTide` / `maxStacks` / `excludedTurrets` / `exclusiveGroup`）筛选并基于 `state.rngState` Fisher-Yates 洗牌抽卡；`applyUpgradeCard` 校验可叠加、执行全部 `effects` 并推入 `state.appliedUpgrades`。
 - `computeHardness(armor: number, shield: number): number` / `computeHitFlashMs(hardness: number): number`
-- `HIGHWAY_LANES` / `SPRINTER_ASHER_SPEC` / `ARMORED_ASHER_SPEC` / `makeWardenSpec(tide)` / `getDefaultTideConfig(tideNumber: number): TideConfig` / `stepTideSpawner(state, events, tideProvider?)`
+- `HIGHWAY_LANES` / `SPRINTER_ASHER_SPEC` / `ARMORED_ASHER_SPEC` / `makeWardenSpec(tide)` / `getDefaultTideConfig(tideNumber: number): TideConfig` / `stepTideSpawner(state, events, tideProvider?, cardPoolOverride?)`
 
 ---
 
@@ -101,24 +110,27 @@ export interface SimState {
   turret: TurretState;            // 炮台位置、朝向、热量、过热、后坐力、规格
   ashers: Asher[];                // 场上存活灰者
   projectiles: Projectile[];      // 飞行中子弹
-  enableUpgrades: boolean;        // 清潮后是否进入三选一强化（默认 true）
-  appliedUpgrades: string[];      // 本局已应用的强化卡 ID 顺序列表
+  enableUpgrades: boolean;        // 清潮后是否进入选卡强化（默认 true）
+  appliedUpgrades: string[];      // 本局已应用的规则卡 ID 顺序列表
   killHeatRefund: number;         // 每次击杀灰者立刻返还的热量（杀烬急冷）
-  clearHealAmount: number;        // 每次清潮（非终潮）额外修复的防线耐久（高危拆解）
+  clearHealAmount: number;        // 每次清潮（非终潮）叠加在默认修复之上的额外修复量
   rewardMultiplier: number;       // 击杀废料奖励倍率（默认 1）
-  upgradeChoices: readonly UpgradeChoiceView[]; // 'upgrade' 阶段填充 3 张候选卡，选卡后清空为 []
+  cardMods: CardModifiers;        // 全部规则改写卡修饰器（22 个纯数值字段，全量参与哈希与序列化）
+  upgradeChoices: readonly UpgradeChoiceView[]; // 'upgrade' 阶段填充 3~4 张候选卡，选卡后清空为 []
   summary: RunSummary | null;     // 局结束时填充
   nextEntityId: number;
   lastEvents: SimEvent[];
 }
 ```
 
-### 实体关键字段
+### 实体与修饰器关键字段
 
-- **`TurretState`**：`x, y, aimAngle, spec (TurretSpec，武器 ID 在 spec.id、热量上限在 spec.maxHeat), fireCooldown, heat, overheated, recoil, shotsFired`
+- **`TurretState`**：`x, y, aimAngle, spec (TurretSpec，武器 ID 在 spec.id、热量上限在 spec.maxHeat), fireCooldown, heat, overheated, overheatExtraLockTicks, recoil, shotsFired`
+- **`TideState`**：`tide, name, isBossTide, totalToSpawn, spawnedCount, killedInTide, breachedInTide, intermissionTicksLeft, intermissionDurationTicks, pendingUpgradeAfterClear, tideTick, pendingSpawns`
 - **`Asher`**：`id, kind, name, archetype, x, y, vx, vy, radius, hp, maxHp, shield, maxShield, armor, hardness, speed, contactDamage, reward, isBoss, formIndex, hitFlashMs`
-- **`Projectile`**：`id, weaponId, x, y, prevX, prevY, vx, vy, radius, damage, isCrit, pierceLeft, piercedCount, hitIds, lifeTicks`
-  - 说明：`isCrit` 在发射时经确定性 RNG 判定，`damage` 在 `isCrit === true` 时已乘以 `critMultiplier`。
+- **`Projectile`**：`id, weaponId, x, y, prevX, prevY, vx, vy, radius, damage, baseDamage, isCrit, pierceLeft, piercedCount, bouncesLeft, bouncedCount, hitIds, lifeTicks`
+  - 说明：`isCrit` 在发射时经确定性 RNG 判定，`baseDamage` 已乘算 `critMultiplier` 与 `1 + activeTideDamageBonus`；装配路障跳弹时初始 `damage = baseDamage * ricochetDirectDamageMult`，弹跳后切换为 `baseDamage * ricochetBouncedDamageMult` 且 `bouncedCount` 递增。
+- **`CardModifiers`**：`killOverheatCutSec, missingHpFireRatePer10Pct, missingHpHeatPer10Pct, tideRepairMultiplier, overheatBlastDamage, overheatBlastRadius, overheatBlastKnockback, overheatBlastArmorShred, overheatExtraLockSec, ricochetBounces, ricochetSearchRadius, ricochetBouncedDamageMult, ricochetDirectDamageMult, spawnRateMultiplier, enemySpeedMultiplier, breachDamageMultiplier, cleanClearArmorShredBonus, cleanClearDamageBonus, cleanClearExtraDraftChoices, activeTideArmorShredBonus, activeTideDamageBonus, pendingDraftChoicesCount`
 - **`UpgradeChoiceView`**：`{ id, name, category, summary }`
 - **`RunSummary`**：`{ outcome: 'victory' | 'defeat', finalTide, kills, score, scrap, elapsedMs }`
 
@@ -131,15 +143,16 @@ export interface SimState {
 | `type` | 字段 | 触发时机与语义 |
 |---|---|---|
 | `fire` | `weaponId, muzzleX, muzzleY, angle, heatRatio` | 炮台完成一次齐射；`muzzleX/Y` 为视觉枪口坐标，`heatRatio ∈ [0, 1]` |
-| `hit` | `targetId, x, y, damage, isCrit, shieldDamage, hpDamage, armorMitigated, hardness, piercedCount, angle, flashMs` | 子弹命中灰者；`x/y` 为扫掠首次撞击点，`damage` 为护甲减伤后总伤，`piercedCount` 首个目标为 `0`、穿透后递增，`flashMs` 驱动受击闪白时长 |
+| `hit` | `targetId, x, y, damage, isCrit, shieldDamage, hpDamage, armorMitigated, hardness, piercedCount, angle, flashMs` | 子弹或过热泄爆命中灰者；`x/y` 为撞击点，`damage` 为破甲与护甲减伤后总伤，`piercedCount` 首个目标为 `0`、穿透后递增，`flashMs` 驱动受击闪白时长 |
 | `kill` | `targetId, kind, x, y, radius, angle, overkillDamage, isCrit, isBoss, isSplit, reward` | 灰者血量归零被击杀；`overkillDamage` 为溢出伤害，`isSplit` 标识裂生原型，`reward` 为乘算 `rewardMultiplier` 后的实际废料 |
-| `overheat` | `entered: boolean` | `entered: true` 进入过热锁定；`entered: false` 冷却或击杀返热解锁可继续开火 |
-| `turret_hit` | `targetId, damage, remainingHp, sourceX, sourceY` | 灰者越过 `defenseLineY`（或远吐命中防线）造成防线扣血 |
+| `overheat` | `entered: boolean` | `entered: true` 进入过热锁定；`entered: false` 冷却或杀烬急冷解锁可继续开火 |
+| `overheat_blast` | `x, y, radius, hitCount` | 装配熔芯泄爆并在过热瞬间引爆炮壁前热浪震爆；`x/y` 为防线中心 `(turret.x, defenseLineY)`，`radius` 为世界像素半径，`hitCount` 为波及灰者数 |
+| `turret_hit` | `targetId, damage, remainingHp, sourceX, sourceY` | 灰者越过 `defenseLineY` 造成防线扣血（已乘算 `breachDamageMultiplier`） |
 | `tide_start` | `tide, totalTides, isBossTide` | 新一潮开始（含第 1 潮初始化与选卡后开启下一潮） |
-| `tide_clear` | `tide` | 当前潮全部灰者清零/结算完毕（非终潮同时结算 `clearHealAmount`） |
+| `tide_clear` | `tide` | 当前潮全部灰者清零/结算完毕（非终潮同时结算清潮修复与催潮赌注超频/槽位） |
 | `boss_spawn` | `bossId, name, formIndex, x, y` | `isBoss === true` 的执潮者生成 |
-| `upgrade_offered` | `tide, choices` | 非终潮肃清且 `enableUpgrades === true` 时进入 `'upgrade'` 阶段，提供确定性抽取的候选强化卡 |
-| `upgrade_picked` | `tide, cardId, cardName, choiceIndex` | 玩家提交合法 `selectedCardIndex` 并即时应用对应强化卡，随后立刻触发下一潮 `tide_start` |
+| `upgrade_offered` | `tide, choices` | 非终潮肃清并完成 `POST_CLEAR_PAUSE_TICKS` 停顿后进入 `'upgrade'` 阶段，提供确定性抽取的 3~4 张候选规则卡 |
+| `upgrade_picked` | `tide, cardId, cardName, choiceIndex` | 玩家提交合法 `selectedCardIndex` 并即时应用对应规则卡，随后立刻触发下一潮 `tide_start` |
 | `run_end` | `outcome: 'victory' \| 'defeat', finalTide, kills, score` | 防线归零失守或全部潮次肃清时触发，同时写入 `state.summary` |
 
 ---

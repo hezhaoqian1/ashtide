@@ -1,3 +1,4 @@
+import type { UpgradeCardDef } from '../data/types.ts';
 import {
   AIM_Y_MIN_OFFSET,
   ARMOR_MITIGATION_SCALE,
@@ -12,6 +13,8 @@ import {
   MAX_AIM_ANGLE,
   MIN_AIM_ANGLE,
   PROJECTILE_DESPAWN_MARGIN,
+  RICOCHET_SEARCH_SCALE,
+  ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_MUZZLE_LENGTH,
@@ -28,7 +31,11 @@ import {
   stepTideSpawner,
   updateTideProgress,
 } from './tide.ts';
-import { applyUpgradeCard } from './upgrades.ts';
+import {
+  applyUpgradeCard,
+  createDefaultCardModifiers,
+  registerUpgradeCards,
+} from './upgrades.ts';
 import type {
   Asher,
   CreateSimOptions,
@@ -118,13 +125,263 @@ function testSweptSegmentCircle(
   };
 }
 
+function applyKillHeatVent(state: SimState, events: SimEvent[]): void {
+  const killRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
+  const cutSec = sanitizeFinite(state.cardMods.killOverheatCutSec, 0, 0, 1_000);
+  if (killRefund <= 0 && cutSec <= 0) {
+    return;
+  }
+
+  const turret = state.turret;
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+  turret.heat = Math.max(0, currentHeat - killRefund);
+
+  if (turret.overheated) {
+    let extraLockTicks = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
+    );
+    if (cutSec > 0) {
+      const cutTicks = cutSec * TICK_RATE;
+      if (extraLockTicks > 0) {
+        const consumedTicks = Math.min(extraLockTicks, cutTicks);
+        extraLockTicks = Math.max(0, Math.round(extraLockTicks - consumedTicks));
+        const remSec = Math.max(0, (cutTicks - consumedTicks) / TICK_RATE);
+        if (remSec > 0) {
+          const overheatCoolRate = sanitizeFinite(
+            turret.spec.overheatCoolRate,
+            DEFAULT_TURRET_SPEC.overheatCoolRate,
+            0,
+            1_000_000,
+          );
+          turret.heat = Math.max(0, turret.heat - overheatCoolRate * remSec);
+        }
+      } else {
+        const overheatCoolRate = sanitizeFinite(
+          turret.spec.overheatCoolRate,
+          DEFAULT_TURRET_SPEC.overheatCoolRate,
+          0,
+          1_000_000,
+        );
+        turret.heat = Math.max(0, turret.heat - overheatCoolRate * cutSec);
+      }
+    }
+    turret.overheatExtraLockTicks = extraLockTicks;
+
+    const unlockThreshold =
+      maxHeat *
+      sanitizeFinite(
+        turret.spec.overheatUnlockRatio,
+        DEFAULT_TURRET_SPEC.overheatUnlockRatio,
+        0,
+        1,
+      );
+    if (turret.overheatExtraLockTicks <= 0 && turret.heat <= unlockThreshold) {
+      turret.overheatExtraLockTicks = 0;
+      turret.overheated = false;
+      events.push({
+        type: 'overheat',
+        tick: state.tick,
+        entered: false,
+      });
+    }
+  }
+}
+
+interface DamageApplication {
+  readonly rawDamage: number;
+  readonly armorShred: number;
+  readonly hitX: number;
+  readonly hitY: number;
+  readonly angle: number;
+  readonly isCrit: boolean;
+  readonly piercedCount: number;
+}
+
+function applyDamageToAsher(
+  state: SimState,
+  asher: Asher,
+  params: DamageApplication,
+  events: SimEvent[],
+): void {
+  const hardnessAtHit = computeHardness(asher.armor, asher.shield);
+  const flashMs = computeHitFlashMs(hardnessAtHit);
+
+  const rawDamage = sanitizeFinite(params.rawDamage, 0, 0);
+  const armorShred = clamp(sanitizeFinite(params.armorShred, 0, 0, 1), 0, 1);
+  const effectiveArmor = sanitizeFinite(asher.armor, 0, 0) * (1 - armorShred);
+  const armorMultiplier =
+    ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effectiveArmor);
+  const mitigatedDamage =
+    rawDamage > 0 ? Math.min(rawDamage, Math.max(1, rawDamage * armorMultiplier)) : 0;
+  const armorMitigated = Math.max(0, rawDamage - mitigatedDamage);
+
+  let shieldDamage = 0;
+  let hpDamage = 0;
+  if (asher.shield > 0) {
+    shieldDamage = Math.min(asher.shield, mitigatedDamage);
+    asher.shield = Math.max(0, asher.shield - shieldDamage);
+    hpDamage = mitigatedDamage - shieldDamage;
+  } else {
+    hpDamage = mitigatedDamage;
+  }
+
+  const hpBefore = asher.hp;
+  asher.hp = Math.max(0, asher.hp - hpDamage);
+  asher.hardness = computeHardness(asher.armor, asher.shield);
+  asher.hitFlashMs = flashMs;
+
+  events.push({
+    type: 'hit',
+    tick: state.tick,
+    targetId: asher.id,
+    x: params.hitX,
+    y: params.hitY,
+    damage: mitigatedDamage,
+    isCrit: params.isCrit,
+    shieldDamage,
+    hpDamage,
+    armorMitigated,
+    hardness: hardnessAtHit,
+    piercedCount: params.piercedCount,
+    angle: params.angle,
+    flashMs,
+  });
+
+  if (asher.hp <= 0) {
+    const overkillDamage = Math.max(0, hpDamage - hpBefore);
+    const rewardMultiplier = sanitizeFinite(state.rewardMultiplier, 1, 0, 1_000);
+    const earnedReward = Math.round(asher.reward * rewardMultiplier);
+    state.kills += 1;
+    state.tideState.killedInTide += 1;
+    state.scrap += earnedReward;
+    state.score += earnedReward * 10;
+
+    events.push({
+      type: 'kill',
+      tick: state.tick,
+      targetId: asher.id,
+      kind: asher.kind,
+      x: asher.x,
+      y: asher.y,
+      radius: asher.radius,
+      angle: params.angle,
+      overkillDamage,
+      isCrit: params.isCrit,
+      isBoss: asher.isBoss,
+      isSplit: asher.archetype === 'splitter',
+      reward: earnedReward,
+    });
+
+    applyKillHeatVent(state, events);
+  }
+}
+
+function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
+  const cm = state.cardMods;
+  const extraLockSec = sanitizeFinite(cm.overheatExtraLockSec, 0, 0, 1_000);
+  state.turret.overheatExtraLockTicks = Math.round(extraLockSec * TICK_RATE);
+
+  const baseBlastDamage = sanitizeFinite(cm.overheatBlastDamage, 0, 0, 1_000_000);
+  if (baseBlastDamage <= 0) {
+    return;
+  }
+
+  const worldRadius =
+    sanitizeFinite(cm.overheatBlastRadius, 0, 0, 10_000) * ROAD_TO_WORLD_SCALE;
+  const worldKnockback =
+    sanitizeFinite(cm.overheatBlastKnockback, 0, 0, 10_000) * ROAD_TO_WORLD_SCALE;
+  const armorShred = clamp(
+    sanitizeFinite(cm.overheatBlastArmorShred, 0, 0, 1) +
+      sanitizeFinite(cm.activeTideArmorShredBonus, 0, 0, 1),
+    0,
+    1,
+  );
+  const activeDamageMult = 1 + sanitizeFinite(cm.activeTideDamageBonus, 0, 0, 100);
+  const rawBlastDamage = baseBlastDamage * activeDamageMult;
+  const blastOriginX = state.turret.x;
+  const blastOriginY = state.world.defenseLineY;
+
+  const targets: Asher[] = [];
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (
+      a.hp > 0 &&
+      a.y + a.radius > TOP_ENGAGE_Y &&
+      blastOriginY - a.y <= worldRadius + a.radius
+    ) {
+      targets.push(a);
+    }
+  }
+  targets.sort((a, b) => a.id - b.id);
+
+  let hitCount = 0;
+  for (let i = 0; i < targets.length; i += 1) {
+    const asher = targets[i]!;
+    if (asher.hp <= 0) {
+      continue;
+    }
+    const dx = asher.x - blastOriginX;
+    const dy = asher.y - blastOriginY;
+    const blastAngle =
+      dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+
+    applyDamageToAsher(
+      state,
+      asher,
+      {
+        rawDamage: rawBlastDamage,
+        armorShred,
+        hitX: asher.x,
+        hitY: asher.y,
+        angle: blastAngle,
+        isCrit: false,
+        piercedCount: 0,
+      },
+      events,
+    );
+    hitCount += 1;
+
+    if (asher.hp > 0 && worldKnockback > 0) {
+      asher.y = Math.min(
+        asher.y,
+        Math.max(TOP_ENGAGE_Y + asher.radius, asher.y - worldKnockback),
+      );
+    }
+  }
+
+  state.ashers = state.ashers.filter((asher) => asher.hp > 0);
+  events.push({
+    type: 'overheat_blast',
+    tick: state.tick,
+    x: blastOriginX,
+    y: blastOriginY,
+    radius: worldRadius,
+    hitCount,
+  });
+}
+
 function fireTurretVolley(state: SimState, events: SimEvent[]): void {
   const turret = state.turret;
   const spec = turret.spec;
+  const cm = state.cardMods;
   const dirX = Math.cos(turret.aimAngle);
   const dirY = Math.sin(turret.aimAngle);
   const muzzleX = turret.x + dirX * TURRET_MUZZLE_LENGTH;
   const muzzleY = turret.y + dirY * TURRET_MUZZLE_LENGTH;
+
+  const activeDamageMult = 1 + sanitizeFinite(cm.activeTideDamageBonus, 0, 0, 100);
+  const ricochetBounces = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(cm.ricochetBounces, 0, 0, 100)),
+  );
+  const ricochetDirectMult = sanitizeFinite(cm.ricochetDirectDamageMult, 1, 0, 100);
 
   const count = Math.max(1, Math.trunc(spec.projectileCount));
   for (let i = 0; i < count; i += 1) {
@@ -143,7 +400,9 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     }
 
     const isCrit = nextFloat(state) < spec.critChance;
-    const damage = isCrit ? spec.damage * spec.critMultiplier : spec.damage;
+    const rawBaseDamage = isCrit ? spec.damage * spec.critMultiplier : spec.damage;
+    const baseDamage = rawBaseDamage * activeDamageMult;
+    const damage = ricochetBounces > 0 ? baseDamage * ricochetDirectMult : baseDamage;
 
     const projId = state.nextEntityId;
     state.nextEntityId += 1;
@@ -159,9 +418,12 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
       vy: Math.sin(shotAngle) * spec.projectileSpeed,
       radius: spec.projectileRadius,
       damage,
+      baseDamage,
       isCrit,
       pierceLeft: Math.max(0, Math.trunc(spec.pierce)),
       piercedCount: 0,
+      bouncesLeft: ricochetBounces,
+      bouncedCount: 0,
       hitIds: [],
       lifeTicks: 0,
     };
@@ -170,18 +432,40 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
   }
 
   const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
-  const heatPerShot = sanitizeFinite(
+  const baseHeatPerShot = sanitizeFinite(
     spec.heatPerShot,
     DEFAULT_TURRET_SPEC.heatPerShot,
     0,
     1_000_000,
   );
   const baseHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-  const fireRate = sanitizeFinite(spec.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.01, 1_000);
-  turret.heat = maxHeat > 0 ? Math.min(maxHeat, baseHeat + heatPerShot) : 0;
+  const baseFireRate = sanitizeFinite(spec.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.01, 1_000);
+
+  const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+  const safeHp = sanitizeFinite(state.hp, safeMaxHp, 0, safeMaxHp);
+  const missingTenPct =
+    safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+  const fireRateMult =
+    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
+  const heatPerShotMult =
+    1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100);
+  const effectiveFireRate = sanitizeFinite(
+    baseFireRate * fireRateMult,
+    baseFireRate,
+    0.01,
+    1_000,
+  );
+  const effectiveHeatPerShot = sanitizeFinite(
+    baseHeatPerShot * heatPerShotMult,
+    baseHeatPerShot,
+    0,
+    1_000_000,
+  );
+
+  turret.heat = maxHeat > 0 ? Math.min(maxHeat, baseHeat + effectiveHeatPerShot) : 0;
   turret.shotsFired += 1;
   turret.recoil = 1;
-  turret.fireCooldown += 1 / fireRate;
+  turret.fireCooldown += 1 / effectiveFireRate;
 
   const heatRatio = maxHeat > 0 ? clamp(turret.heat / maxHeat, 0, 1) : 0;
   events.push({
@@ -202,6 +486,7 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
       tick: state.tick,
       entered: true,
     });
+    triggerOverheatBlast(state, events);
   }
 }
 
@@ -239,28 +524,37 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
     const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
     const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
     if (turret.overheated) {
-      const overheatCoolRate = sanitizeFinite(
-        spec.overheatCoolRate,
-        DEFAULT_TURRET_SPEC.overheatCoolRate,
+      const extraLockTicks = Math.max(
         0,
-        1_000_000,
+        Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
       );
-      turret.heat = Math.max(0, currentHeat - overheatCoolRate * coolMult * FIXED_DT);
-      const unlockThreshold =
-        maxHeat *
-        sanitizeFinite(
-          spec.overheatUnlockRatio,
-          DEFAULT_TURRET_SPEC.overheatUnlockRatio,
+      if (extraLockTicks > 0) {
+        turret.overheatExtraLockTicks = extraLockTicks - 1;
+      } else {
+        turret.overheatExtraLockTicks = 0;
+        const overheatCoolRate = sanitizeFinite(
+          spec.overheatCoolRate,
+          DEFAULT_TURRET_SPEC.overheatCoolRate,
           0,
-          1,
+          1_000_000,
         );
-      if (turret.heat <= unlockThreshold) {
-        turret.overheated = false;
-        events.push({
-          type: 'overheat',
-          tick: state.tick,
-          entered: false,
-        });
+        turret.heat = Math.max(0, currentHeat - overheatCoolRate * coolMult * FIXED_DT);
+        const unlockThreshold =
+          maxHeat *
+          sanitizeFinite(
+            spec.overheatUnlockRatio,
+            DEFAULT_TURRET_SPEC.overheatUnlockRatio,
+            0,
+            1,
+          );
+        if (turret.heat <= unlockThreshold) {
+          turret.overheated = false;
+          events.push({
+            type: 'overheat',
+            tick: state.tick,
+            entered: false,
+          });
+        }
       }
     } else if (currentHeat > 0) {
       const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
@@ -275,6 +569,21 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   const maxX = state.world.width + PROJECTILE_DESPAWN_MARGIN;
   const minY = -8;
   const maxY = state.world.height + PROJECTILE_DESPAWN_MARGIN;
+  const activeArmorShred = clamp(
+    sanitizeFinite(state.cardMods.activeTideArmorShredBonus, 0, 0, 1),
+    0,
+    1,
+  );
+  const ricochetWorldRadius =
+    sanitizeFinite(state.cardMods.ricochetSearchRadius, 0, 0, 10_000) *
+    RICOCHET_SEARCH_SCALE;
+  const ricochetMaxDistSq = ricochetWorldRadius * ricochetWorldRadius;
+  const ricochetBouncedMult = sanitizeFinite(
+    state.cardMods.ricochetBouncedDamageMult,
+    1,
+    0,
+    100,
+  );
 
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const proj = state.projectiles[i]!;
@@ -337,108 +646,85 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
 
       proj.hitIds.push(asher.id);
 
-      const hardnessAtHit = computeHardness(asher.armor, asher.shield);
-      const flashMs = computeHitFlashMs(hardnessAtHit);
-
-      const rawDamage = sanitizeFinite(proj.damage, 0, 0);
-      const armorMultiplier =
-        ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + sanitizeFinite(asher.armor, 0, 0));
-      const mitigatedDamage =
-        rawDamage > 0 ? Math.min(rawDamage, Math.max(1, rawDamage * armorMultiplier)) : 0;
-      const armorMitigated = Math.max(0, rawDamage - mitigatedDamage);
-
-      let shieldDamage = 0;
-      let hpDamage = 0;
-      if (asher.shield > 0) {
-        shieldDamage = Math.min(asher.shield, mitigatedDamage);
-        asher.shield = Math.max(0, asher.shield - shieldDamage);
-        hpDamage = mitigatedDamage - shieldDamage;
-      } else {
-        hpDamage = mitigatedDamage;
-      }
-
-      const hpBefore = asher.hp;
-      asher.hp = Math.max(0, asher.hp - hpDamage);
-      asher.hardness = computeHardness(asher.armor, asher.shield);
-      asher.hitFlashMs = flashMs;
-
-      events.push({
-        type: 'hit',
-        tick: state.tick,
-        targetId: asher.id,
-        x: candidate.hitX,
-        y: candidate.hitY,
-        damage: mitigatedDamage,
-        isCrit: proj.isCrit,
-        shieldDamage,
-        hpDamage,
-        armorMitigated,
-        hardness: hardnessAtHit,
-        piercedCount: proj.piercedCount,
-        angle: shotAngle,
-        flashMs,
-      });
-
-      if (asher.hp <= 0) {
-        const overkillDamage = Math.max(0, hpDamage - hpBefore);
-        const rewardMultiplier = sanitizeFinite(state.rewardMultiplier, 1, 0, 1_000);
-        const earnedReward = Math.round(asher.reward * rewardMultiplier);
-        state.kills += 1;
-        state.tideState.killedInTide += 1;
-        state.scrap += earnedReward;
-        state.score += earnedReward * 10;
-
-        events.push({
-          type: 'kill',
-          tick: state.tick,
-          targetId: asher.id,
-          kind: asher.kind,
-          x: asher.x,
-          y: asher.y,
-          radius: asher.radius,
+      applyDamageToAsher(
+        state,
+        asher,
+        {
+          rawDamage: proj.damage,
+          armorShred: activeArmorShred,
+          hitX: candidate.hitX,
+          hitY: candidate.hitY,
           angle: shotAngle,
-          overkillDamage,
           isCrit: proj.isCrit,
-          isBoss: asher.isBoss,
-          isSplit: asher.archetype === 'splitter',
-          reward: earnedReward,
-        });
-
-        const killRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
-        if (killRefund > 0) {
-          const turret = state.turret;
-          const maxHeat = sanitizeFinite(
-            turret.spec.maxHeat,
-            DEFAULT_TURRET_SPEC.maxHeat,
-            0,
-            1_000_000,
-          );
-          const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-          turret.heat = Math.max(0, currentHeat - killRefund);
-          if (turret.overheated) {
-            const unlockThreshold =
-              maxHeat *
-              sanitizeFinite(
-                turret.spec.overheatUnlockRatio,
-                DEFAULT_TURRET_SPEC.overheatUnlockRatio,
-                0,
-                1,
-              );
-            if (turret.heat <= unlockThreshold) {
-              turret.overheated = false;
-              events.push({
-                type: 'overheat',
-                tick: state.tick,
-                entered: false,
-              });
-            }
-          }
-        }
-      }
+          piercedCount: proj.piercedCount,
+        },
+        events,
+      );
 
       if (proj.pierceLeft > 0) {
         proj.pierceLeft -= 1;
         proj.piercedCount += 1;
+      } else if (proj.bouncesLeft > 0) {
+        let nextTarget: Asher | null = null;
+        let bestDistSq = Number.POSITIVE_INFINITY;
+        for (let m = 0; m < state.ashers.length; m += 1) {
+          const other = state.ashers[m]!;
+          if (
+            other.hp <= 0 ||
+            other.y + other.radius <= TOP_ENGAGE_Y ||
+            proj.hitIds.includes(other.id)
+          ) {
+            continue;
+          }
+          const dx = other.x - candidate.hitX;
+          const dy = other.y - candidate.hitY;
+          const distSq = dx * dx + dy * dy;
+          if (distSq <= ricochetMaxDistSq) {
+            if (
+              distSq < bestDistSq ||
+              (distSq === bestDistSq && nextTarget !== null && other.id < nextTarget.id)
+            ) {
+              bestDistSq = distSq;
+              nextTarget = other;
+            }
+          }
+        }
+
+        if (nextTarget !== null) {
+          const dx = nextTarget.x - candidate.hitX;
+          const dy = nextTarget.y - candidate.hitY;
+          const dist = Math.hypot(dx, dy);
+          const speed = Math.hypot(proj.vx, proj.vy);
+          let nx: number;
+          let ny: number;
+          if (dist > 1e-6) {
+            nx = dx / dist;
+            ny = dy / dist;
+          } else if (speed > 1e-6) {
+            nx = proj.vx / speed;
+            ny = proj.vy / speed;
+          } else {
+            nx = 0;
+            ny = -1;
+          }
+          proj.prevX = candidate.hitX;
+          proj.prevY = candidate.hitY;
+          proj.x = candidate.hitX;
+          proj.y = candidate.hitY;
+          proj.vx = nx * speed;
+          proj.vy = ny * speed;
+          proj.bouncesLeft -= 1;
+          proj.bouncedCount += 1;
+          proj.damage =
+            sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
+          consumed = false;
+          break;
+        }
+
+        proj.x = candidate.hitX;
+        proj.y = candidate.hitY;
+        consumed = true;
+        break;
       } else {
         proj.x = candidate.hitX;
         proj.y = candidate.hitY;
@@ -467,6 +753,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
     return;
   }
 
+  const breachMult = sanitizeFinite(state.cardMods.breachDamageMultiplier, 1, 0, 100);
   const remainingAshers: Asher[] = [];
   for (let i = 0; i < state.ashers.length; i += 1) {
     const asher = state.ashers[i]!;
@@ -474,13 +761,17 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
     asher.y += asher.vy * FIXED_DT;
 
     if (asher.y >= state.world.defenseLineY) {
-      state.hp = Math.max(0, state.hp - asher.contactDamage);
+      const breachDamage =
+        breachMult === 1
+          ? asher.contactDamage
+          : Math.round(asher.contactDamage * breachMult);
+      state.hp = Math.max(0, state.hp - breachDamage);
       state.tideState.breachedInTide += 1;
       events.push({
         type: 'turret_hit',
         tick: state.tick,
         targetId: asher.id,
-        damage: asher.contactDamage,
+        damage: breachDamage,
         remainingHp: state.hp,
         sourceX: asher.x,
         sourceY: asher.y,
@@ -599,6 +890,7 @@ export function createSimState(
       breachedInTide: 0,
       intermissionTicksLeft: 0,
       intermissionDurationTicks: 0,
+      pendingUpgradeAfterClear: false,
       tideTick: 0,
       pendingSpawns: [],
     },
@@ -613,6 +905,7 @@ export function createSimState(
       fireCooldown: 0,
       heat: 0,
       overheated: false,
+      overheatExtraLockTicks: 0,
       recoil: 0,
       shotsFired: 0,
     },
@@ -623,6 +916,7 @@ export function createSimState(
     killHeatRefund: 0,
     clearHealAmount: 0,
     rewardMultiplier: 1,
+    cardMods: createDefaultCardModifiers(),
     upgradeChoices: [],
     summary: null,
     nextEntityId: 1,
@@ -630,6 +924,9 @@ export function createSimState(
   };
 
   tideProviderRegistry.set(state, tideProvider);
+  if (options.upgradeCards !== undefined) {
+    registerUpgradeCards(state, options.upgradeCards);
+  }
 
   const initEvents: SimEvent[] = [];
   beginTide(state, 1, initEvents, tideProvider);
@@ -642,6 +939,7 @@ export function stepSim(
   state: SimState,
   input: SimInput,
   tideProviderOverride?: TideProvider,
+  cardPoolOverride?: readonly UpgradeCardDef[],
 ): readonly SimEvent[] {
   if (state.phase === 'upgrade') {
     const rawIndex = input.selectedCardIndex;
@@ -657,7 +955,7 @@ export function stepSim(
 
     const choiceIndex = rawIndex === 0 ? 0 : rawIndex;
     const chosen = state.upgradeChoices[choiceIndex]!;
-    if (!applyUpgradeCard(state, chosen.id)) {
+    if (!applyUpgradeCard(state, chosen.id, cardPoolOverride)) {
       state.lastEvents = [];
       return state.lastEvents;
     }
@@ -673,6 +971,7 @@ export function stepSim(
     state.projectiles = [];
     state.turret.heat = 0;
     state.turret.overheated = false;
+    state.turret.overheatExtraLockTicks = 0;
     state.turret.fireCooldown = 0;
     state.turret.recoil = 0;
 
@@ -735,7 +1034,7 @@ export function stepSim(
       tideProviderOverride ??
       tideProviderRegistry.get(state) ??
       getDefaultTideConfig;
-    stepTideSpawner(state, events, provider);
+    stepTideSpawner(state, events, provider, cardPoolOverride);
   }
 
   state.lastEvents = events;

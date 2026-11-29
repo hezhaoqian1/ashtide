@@ -1,13 +1,16 @@
+import type { UpgradeCardDef } from '../data/types.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_INTERMISSION_TICKS,
+  DEFAULT_TIDE_CLEAR_REPAIR,
   HIT_FLASH_HARDNESS_FACTOR,
+  POST_CLEAR_PAUSE_TICKS,
   SHIELD_HARDNESS_BONUS,
 } from './constants.ts';
 import { nextRange } from './rng.ts';
-import { rollUpgradeChoices } from './upgrades.ts';
+import { countEligibleUpgrades, rollUpgradeChoices } from './upgrades.ts';
 import type {
   Asher,
   AsherSpec,
@@ -400,6 +403,7 @@ export function buildTideState(config: TideConfig): TideState {
     intermissionDurationTicks: Math.trunc(
       sanitizeFinite(config.intermissionTicks, 0, 0, 1_000_000),
     ),
+    pendingUpgradeAfterClear: false,
     tideTick: 0,
     pendingSpawns,
   };
@@ -425,7 +429,9 @@ export function spawnAsherFromSpec(
   const maxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
   const maxShield = sanitizeFinite(spec.maxShield, 0, 0, 1_000_000_000);
   const armor = sanitizeFinite(spec.armor, 0, 0, 1_000_000);
-  const speed = sanitizeFinite(spec.speed, DEFAULT_ASHER_SPEC.speed, 0, 5_000);
+  const baseSpeed = sanitizeFinite(spec.speed, DEFAULT_ASHER_SPEC.speed, 0, 5_000);
+  const speedMult = sanitizeFinite(state.cardMods.enemySpeedMultiplier, 1, 0.01, 100);
+  const speed = speedMult === 1 ? baseSpeed : baseSpeed * speedMult;
   const contactDamage = sanitizeFinite(spec.contactDamage, 0, 0, 1_000_000);
   const reward = Math.trunc(sanitizeFinite(spec.reward, 0, 0, 1_000_000));
 
@@ -494,6 +500,26 @@ export function beginTide(
   const config = tideProvider(tideNumber);
   state.tide = config.tide;
   state.tideState = buildTideState(config);
+  state.cardMods.pendingDraftChoicesCount = 3;
+
+  const spawnRateMult = sanitizeFinite(state.cardMods.spawnRateMultiplier, 1, 0.01, 100);
+  if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {
+    const scaled = state.tideState.pendingSpawns.map((entry, index) => ({
+      spawnAtTick: Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),
+      order: index,
+      spec: entry.spec,
+      laneX: entry.laneX,
+    }));
+    scaled.sort((a, b) =>
+      a.spawnAtTick !== b.spawnAtTick ? a.spawnAtTick - b.spawnAtTick : a.order - b.order,
+    );
+    state.tideState.pendingSpawns = scaled.map((entry) => ({
+      spawnAtTick: entry.spawnAtTick,
+      spec: entry.spec,
+      laneX: entry.laneX,
+    }));
+  }
+
   state.tideProgress = state.tideState.totalToSpawn === 0 ? 1 : 0;
   state.phase = 'combat';
 
@@ -510,10 +536,30 @@ export function stepTideSpawner(
   state: SimState,
   events: SimEvent[],
   tideProvider: TideProvider = getDefaultTideConfig,
+  cardPoolOverride?: readonly UpgradeCardDef[],
 ): void {
   if (state.phase === 'intermission') {
     state.tideState.intermissionTicksLeft -= 1;
     if (state.tideState.intermissionTicksLeft <= 0) {
+      if (state.tideState.pendingUpgradeAfterClear) {
+        state.tideState.pendingUpgradeAfterClear = false;
+        const draftCount = Math.max(
+          1,
+          Math.trunc(sanitizeFinite(state.cardMods.pendingDraftChoicesCount, 3, 1, 10)),
+        );
+        const choices = rollUpgradeChoices(state, draftCount, cardPoolOverride);
+        if (choices.length > 0) {
+          state.upgradeChoices = choices;
+          state.phase = 'upgrade';
+          events.push({
+            type: 'upgrade_offered',
+            tick: state.tick,
+            tide: state.tide,
+            choices: choices.map((choice) => ({ ...choice })),
+          });
+          return;
+        }
+      }
       beginTide(state, state.tide + 1, events, tideProvider);
     }
     return;
@@ -573,12 +619,48 @@ export function stepTideSpawner(
       });
     } else {
       const clearHeal = sanitizeFinite(state.clearHealAmount, 0, 0, 1_000_000_000);
-      if (clearHeal > 0) {
-        state.hp = Math.min(state.maxHp, state.hp + clearHeal);
+      const repairMult = sanitizeFinite(state.cardMods.tideRepairMultiplier, 1, 0, 100);
+      const totalRepair = Math.round((DEFAULT_TIDE_CLEAR_REPAIR + clearHeal) * repairMult);
+      if (totalRepair > 0 && state.hp > 0) {
+        state.hp = Math.min(state.maxHp, state.hp + totalRepair);
       }
 
-      if (state.enableUpgrades) {
-        const choices = rollUpgradeChoices(state, 3);
+      const cleanClear = ts.breachedInTide === 0;
+      const cm = state.cardMods;
+      const hasWager =
+        cm.cleanClearDamageBonus > 0 ||
+        cm.cleanClearArmorShredBonus > 0 ||
+        cm.cleanClearExtraDraftChoices > 0;
+      if (hasWager) {
+        if (cleanClear) {
+          cm.activeTideArmorShredBonus = clamp(cm.cleanClearArmorShredBonus, 0, 1);
+          cm.activeTideDamageBonus = cm.cleanClearDamageBonus;
+          cm.pendingDraftChoicesCount =
+            3 +
+            Math.max(0, Math.trunc(sanitizeFinite(cm.cleanClearExtraDraftChoices, 0, 0, 10)));
+        } else {
+          cm.activeTideArmorShredBonus = 0;
+          cm.activeTideDamageBonus = 0;
+          cm.pendingDraftChoicesCount = 3;
+        }
+      }
+
+      const draftCount = Math.max(
+        1,
+        Math.trunc(sanitizeFinite(cm.pendingDraftChoicesCount, 3, 1, 10)),
+      );
+      if (state.enableUpgrades && countEligibleUpgrades(state, cardPoolOverride) > 0) {
+        if (ts.intermissionDurationTicks > 0) {
+          state.phase = 'intermission';
+          ts.intermissionTicksLeft = Math.min(
+            POST_CLEAR_PAUSE_TICKS,
+            ts.intermissionDurationTicks,
+          );
+          ts.pendingUpgradeAfterClear = true;
+          return;
+        }
+
+        const choices = rollUpgradeChoices(state, draftCount, cardPoolOverride);
         if (choices.length > 0) {
           state.upgradeChoices = choices;
           state.phase = 'upgrade';
@@ -595,6 +677,7 @@ export function stepTideSpawner(
       if (ts.intermissionDurationTicks > 0) {
         state.phase = 'intermission';
         ts.intermissionTicksLeft = ts.intermissionDurationTicks;
+        ts.pendingUpgradeAfterClear = false;
       } else {
         beginTide(state, state.tide + 1, events, tideProvider);
       }

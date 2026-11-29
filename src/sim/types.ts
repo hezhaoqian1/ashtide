@@ -1,3 +1,5 @@
+import type { UpgradeCardDef } from '../data/types.ts';
+
 export type AsherArchetype =
   | 'crawler'
   | 'sprinter'
@@ -95,6 +97,7 @@ export interface TideState {
   breachedInTide: number;
   intermissionTicksLeft: number;
   intermissionDurationTicks: number;
+  pendingUpgradeAfterClear: boolean;
   tideTick: number;
   pendingSpawns: PendingSpawn[];
 }
@@ -107,6 +110,7 @@ export interface TurretState {
   fireCooldown: number;
   heat: number;
   overheated: boolean;
+  overheatExtraLockTicks: number;
   recoil: number;
   shotsFired: number;
 }
@@ -146,29 +150,48 @@ export interface Projectile {
   vy: number;
   radius: number;
   damage: number;
+  baseDamage: number;
   isCrit: boolean;
   pierceLeft: number;
   piercedCount: number;
+  bouncesLeft: number;
+  bouncedCount: number;
   hitIds: number[];
   lifeTicks: number;
 }
 
 export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐';
 
+export interface CardModifiers {
+  killOverheatCutSec: number;
+  missingHpFireRatePer10Pct: number;
+  missingHpHeatPer10Pct: number;
+  tideRepairMultiplier: number;
+  overheatBlastDamage: number;
+  overheatBlastRadius: number;
+  overheatBlastKnockback: number;
+  overheatBlastArmorShred: number;
+  overheatExtraLockSec: number;
+  ricochetBounces: number;
+  ricochetSearchRadius: number;
+  ricochetBouncedDamageMult: number;
+  ricochetDirectDamageMult: number;
+  spawnRateMultiplier: number;
+  enemySpeedMultiplier: number;
+  breachDamageMultiplier: number;
+  cleanClearArmorShredBonus: number;
+  cleanClearDamageBonus: number;
+  cleanClearExtraDraftChoices: number;
+  activeTideArmorShredBonus: number;
+  activeTideDamageBonus: number;
+  pendingDraftChoicesCount: number;
+}
+
 export interface UpgradeChoiceView {
   readonly id: string;
   readonly name: string;
   readonly category: string;
   readonly summary: string;
-}
-
-export interface UpgradeCardSpec {
-  readonly id: string;
-  readonly name: string;
-  readonly category: UpgradeCategory;
-  readonly summary: string;
-  readonly maxStacks: number | null;
-  readonly apply: (state: SimState) => void;
 }
 
 export interface RunSummary {
@@ -227,6 +250,15 @@ export interface OverheatEvent {
   readonly type: 'overheat';
   readonly tick: number;
   readonly entered: boolean;
+}
+
+export interface OverheatBlastEvent {
+  readonly type: 'overheat_blast';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly hitCount: number;
 }
 
 export interface TurretHitEvent {
@@ -293,6 +325,7 @@ export type SimEvent =
   | HitEvent
   | KillEvent
   | OverheatEvent
+  | OverheatBlastEvent
   | TurretHitEvent
   | TideStartEvent
   | TideClearEvent
@@ -325,6 +358,7 @@ export interface SimState {
   killHeatRefund: number;
   clearHealAmount: number;
   rewardMultiplier: number;
+  cardMods: CardModifiers;
   upgradeChoices: readonly UpgradeChoiceView[];
   summary: RunSummary | null;
   nextEntityId: number;
@@ -339,4 +373,5 @@ export interface CreateSimOptions {
   readonly maxHp?: number;
   readonly enableUpgrades?: boolean;
   readonly tideProvider?: TideProvider;
+  readonly upgradeCards?: readonly UpgradeCardDef[];
 }

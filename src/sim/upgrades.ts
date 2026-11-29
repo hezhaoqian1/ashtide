@@ -1,6 +1,29 @@
-import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
+import { UPGRADE_CARDS } from '../data/cards.ts';
+import type { CardCategory, CardEffect, UpgradeCardDef } from '../data/types.ts';
+import { DEFAULT_TURRET_SPEC } from './constants.ts';
 import { nextFloat } from './rng.ts';
-import type { SimState, UpgradeCardSpec, UpgradeChoiceView } from './types.ts';
+import type {
+  CardModifiers,
+  SimState,
+  UpgradeCategory,
+  UpgradeChoiceView,
+} from './types.ts';
+
+export { UPGRADE_CARDS } from '../data/cards.ts';
+
+export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
+
+const upgradeCardsRegistry = new WeakMap<SimState, readonly UpgradeCardDef[]>();
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+}
 
 function sanitizeFinite(
   value: number,
@@ -24,242 +47,65 @@ function round4(value: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
-export const UPGRADE_POOL: readonly UpgradeCardSpec[] = [
-  {
-    id: 'twin_barrel',
-    name: '双联炮管',
-    category: '炮体改造',
-    summary: '齐射弹丸 +1、紧密扇面扩幅，单发伤害 ×0.78',
-    maxStacks: 3,
-    apply(state: SimState): void {
-      const spec = state.turret.spec;
-      const baseCount = Math.trunc(
-        sanitizeFinite(spec.projectileCount, DEFAULT_TURRET_SPEC.projectileCount, 1, 64),
-      );
-      const baseSpread = sanitizeFinite(
-        spec.spreadRad,
-        DEFAULT_TURRET_SPEC.spreadRad,
-        0,
-        Math.PI / 2,
-      );
-      const baseDamage = sanitizeFinite(
-        spec.damage,
-        DEFAULT_TURRET_SPEC.damage,
-        0,
-        1_000_000_000,
-      );
-      state.turret.spec = {
-        ...spec,
-        projectileCount: baseCount + 1,
-        spreadRad: Math.max(
-          baseSpread,
-          Math.min(0.32, Math.max(0.055, round4(baseSpread + 0.02))),
-        ),
-        damage: baseDamage > 0 ? Math.max(1, round2(baseDamage * 0.78)) : 0,
-      };
-    },
-  },
-  {
-    id: 'pierce_core',
-    name: '穿甲钨芯',
-    category: '弹道附加',
-    summary: '弹丸穿透 +1、弹速 +18%，贯穿纵列灰者',
-    maxStacks: 3,
-    apply(state: SimState): void {
-      const spec = state.turret.spec;
-      const basePierce = Math.trunc(
-        sanitizeFinite(spec.pierce, DEFAULT_TURRET_SPEC.pierce, 0, 1_000),
-      );
-      const baseSpeed = sanitizeFinite(
-        spec.projectileSpeed,
-        DEFAULT_TURRET_SPEC.projectileSpeed,
-        1,
-        100_000,
-      );
-      state.turret.spec = {
-        ...spec,
-        pierce: basePierce + 1,
-        projectileSpeed: Math.max(1, Math.round(baseSpeed * 1.18)),
-      };
-    },
-  },
-  {
-    id: 'crit_overclock',
-    name: '暴击超频',
-    category: '炮体改造',
-    summary: '暴击率 +14%（上限 80%），暴击倍率 +0.45',
-    maxStacks: 3,
-    apply(state: SimState): void {
-      const spec = state.turret.spec;
-      const baseCritChance = sanitizeFinite(
-        spec.critChance,
-        DEFAULT_TURRET_SPEC.critChance,
-        0,
-        1,
-      );
-      const baseCritMult = sanitizeFinite(
-        spec.critMultiplier,
-        DEFAULT_TURRET_SPEC.critMultiplier,
-        1,
-        100,
-      );
-      state.turret.spec = {
-        ...spec,
-        critChance: Math.max(
-          baseCritChance,
-          Math.min(0.8, round4(baseCritChance + 0.14)),
-        ),
-        critMultiplier: round2(baseCritMult + 0.45),
-      };
-    },
-  },
-  {
-    id: 'kill_vent',
-    name: '杀烬急冷',
-    category: '炮体改造',
-    summary: '每次击杀立即返还 14 点热量，过热亦可急冷解锁',
-    maxStacks: 3,
-    apply(state: SimState): void {
-      const baseRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
-      state.killHeatRefund = round2(baseRefund + 14);
-    },
-  },
-  {
-    id: 'heavy_caliber',
-    name: '重口径膛压',
-    category: '炮体改造',
-    summary: '单发伤害 +42%、弹径 +1.5，产热 +0.8、射速 ×0.86',
-    maxStacks: 3,
-    apply(state: SimState): void {
-      const spec = state.turret.spec;
-      const baseDamage = sanitizeFinite(
-        spec.damage,
-        DEFAULT_TURRET_SPEC.damage,
-        0,
-        1_000_000_000,
-      );
-      const baseRadius = sanitizeFinite(
-        spec.projectileRadius,
-        DEFAULT_TURRET_SPEC.projectileRadius,
-        0.5,
-        200,
-      );
-      const baseHeatPerShot = sanitizeFinite(
-        spec.heatPerShot,
-        DEFAULT_TURRET_SPEC.heatPerShot,
-        0,
-        1_000_000,
-      );
-      const baseFireRate = sanitizeFinite(
-        spec.fireRate,
-        DEFAULT_TURRET_SPEC.fireRate,
-        0.01,
-        1_000,
-      );
-      state.turret.spec = {
-        ...spec,
-        damage: baseDamage > 0 ? Math.max(1, round2(baseDamage * 1.42)) : 0,
-        projectileRadius: round2(baseRadius + 1.5),
-        heatPerShot: Math.max(0, round2(baseHeatPerShot + 0.8)),
-        fireRate: Math.min(baseFireRate, Math.max(0.05, round2(baseFireRate * 0.86))),
-      };
-    },
-  },
-  {
-    id: 'rapid_cycling',
-    name: '疾风供弹',
-    category: '炮体改造',
-    summary: '射速 +30%、常规散热 +24%，持续火力更迅猛',
-    maxStacks: 3,
-    apply(state: SimState): void {
-      const spec = state.turret.spec;
-      const baseFireRate = sanitizeFinite(
-        spec.fireRate,
-        DEFAULT_TURRET_SPEC.fireRate,
-        0.01,
-        1_000,
-      );
-      const baseCoolRate = sanitizeFinite(
-        spec.coolRate,
-        DEFAULT_TURRET_SPEC.coolRate,
-        0,
-        1_000_000,
-      );
-      state.turret.spec = {
-        ...spec,
-        fireRate: Math.max(0.01, round2(baseFireRate * 1.3)),
-        coolRate: Math.max(0, round2(baseCoolRate * 1.24)),
-      };
-    },
-  },
-  {
-    id: 'cryo_sink',
-    name: '深冷散热片',
-    category: '生存',
-    summary: '常规与过热散热 +42%，过热解锁线 +12%（上限 60%）更快复火',
-    maxStacks: 2,
-    apply(state: SimState): void {
-      const spec = state.turret.spec;
-      const baseCoolRate = sanitizeFinite(
-        spec.coolRate,
-        DEFAULT_TURRET_SPEC.coolRate,
-        0,
-        1_000_000,
-      );
-      const baseOverheatCoolRate = sanitizeFinite(
-        spec.overheatCoolRate,
-        DEFAULT_TURRET_SPEC.overheatCoolRate,
-        0,
-        1_000_000,
-      );
-      const baseUnlock = sanitizeFinite(
-        spec.overheatUnlockRatio,
-        DEFAULT_TURRET_SPEC.overheatUnlockRatio,
-        0,
-        1,
-      );
-      state.turret.spec = {
-        ...spec,
-        coolRate: Math.max(0, round2(baseCoolRate * 1.42)),
-        overheatCoolRate: Math.max(0, round2(baseOverheatCoolRate * 1.42)),
-        overheatUnlockRatio: Math.max(
-          baseUnlock,
-          Math.min(0.6, round4(baseUnlock + 0.12)),
-        ),
-      };
-    },
-  },
-  {
-    id: 'bulwark_patch',
-    name: '防线焊补',
-    category: '生存',
-    summary: '最大防线耐久 +20，并立即修复 35 点防线耐久',
-    maxStacks: null,
-    apply(state: SimState): void {
-      const baseMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-      const baseHp = sanitizeFinite(state.hp, baseMaxHp, 0, baseMaxHp);
-      state.maxHp = baseMaxHp + 20;
-      state.hp = Math.min(state.maxHp, baseHp + 35);
-    },
-  },
-  {
-    id: 'bounty_salvage',
-    name: '高危拆解',
-    category: '潮汐',
-    summary: '击杀废料奖励 +55%，每潮肃清额外修复 12 点耐久',
-    maxStacks: 3,
-    apply(state: SimState): void {
-      const baseMult = sanitizeFinite(state.rewardMultiplier, 1, 0, 1_000);
-      const baseClearHeal = sanitizeFinite(state.clearHealAmount, 0, 0, 1_000_000_000);
-      state.rewardMultiplier = round4(baseMult + 0.55);
-      state.clearHealAmount = baseClearHeal + 12;
-    },
-  },
-];
+export function createDefaultCardModifiers(): CardModifiers {
+  return {
+    killOverheatCutSec: 0,
+    missingHpFireRatePer10Pct: 0,
+    missingHpHeatPer10Pct: 0,
+    tideRepairMultiplier: 1,
+    overheatBlastDamage: 0,
+    overheatBlastRadius: 0,
+    overheatBlastKnockback: 0,
+    overheatBlastArmorShred: 0,
+    overheatExtraLockSec: 0,
+    ricochetBounces: 0,
+    ricochetSearchRadius: 0,
+    ricochetBouncedDamageMult: 1,
+    ricochetDirectDamageMult: 1,
+    spawnRateMultiplier: 1,
+    enemySpeedMultiplier: 1,
+    breachDamageMultiplier: 1,
+    cleanClearArmorShredBonus: 0,
+    cleanClearDamageBonus: 0,
+    cleanClearExtraDraftChoices: 0,
+    activeTideArmorShredBonus: 0,
+    activeTideDamageBonus: 0,
+    pendingDraftChoicesCount: 3,
+  };
+}
 
-const UPGRADE_MAP = new Map<string, UpgradeCardSpec>(
-  UPGRADE_POOL.map((card) => [card.id, card]),
-);
+export function registerUpgradeCards(
+  state: SimState,
+  cards: readonly UpgradeCardDef[],
+): void {
+  upgradeCardsRegistry.set(state, cards);
+}
+
+export function getRegisteredUpgradeCards(
+  state: SimState,
+): readonly UpgradeCardDef[] | undefined {
+  return upgradeCardsRegistry.get(state);
+}
+
+function resolveCardPool(
+  state: SimState,
+  cardPool?: readonly UpgradeCardDef[],
+): readonly UpgradeCardDef[] {
+  return cardPool ?? upgradeCardsRegistry.get(state) ?? UPGRADE_CARDS;
+}
+
+export function mapCardCategory(category: CardCategory): UpgradeCategory {
+  switch (category) {
+    case 'chassis':
+      return '炮体改造';
+    case 'ballistics':
+      return '弹道附加';
+    case 'survival':
+      return '生存';
+    case 'tide':
+      return '潮汐';
+  }
+}
 
 export function getUpgradeStackCount(state: SimState, cardId: string): number {
   let count = 0;
@@ -271,26 +117,74 @@ export function getUpgradeStackCount(state: SimState, cardId: string): number {
   return count;
 }
 
-function isCardEligible(state: SimState, card: UpgradeCardSpec): boolean {
-  if (card.maxStacks === null) {
-    return true;
+function isCardEligible(
+  state: SimState,
+  card: UpgradeCardDef,
+  pool: readonly UpgradeCardDef[],
+): boolean {
+  const policy = card.draftPolicy;
+  const minTide = Math.trunc(sanitizeFinite(policy.minTide, 1, 1, 1_000));
+  if (state.tide < minTide) {
+    return false;
   }
-  return getUpgradeStackCount(state, card.id) < card.maxStacks;
+
+  const maxStacks = Math.trunc(sanitizeFinite(policy.maxStacks, 1, 0, 1_000));
+  if (getUpgradeStackCount(state, card.id) >= maxStacks) {
+    return false;
+  }
+
+  if (
+    policy.excludedTurrets !== undefined &&
+    policy.excludedTurrets.some((tid) => tid === state.turret.spec.id)
+  ) {
+    return false;
+  }
+
+  if (policy.exclusiveGroup !== undefined) {
+    for (let i = 0; i < pool.length; i += 1) {
+      const other = pool[i]!;
+      if (
+        other.id !== card.id &&
+        other.draftPolicy.exclusiveGroup === policy.exclusiveGroup &&
+        getUpgradeStackCount(state, other.id) > 0
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+export function countEligibleUpgrades(
+  state: SimState,
+  cardPool?: readonly UpgradeCardDef[],
+): number {
+  const pool = resolveCardPool(state, cardPool);
+  let count = 0;
+  for (let i = 0; i < pool.length; i += 1) {
+    if (isCardEligible(state, pool[i]!, pool)) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function rollUpgradeChoices(
   state: SimState,
   count = 3,
+  cardPool?: readonly UpgradeCardDef[],
 ): UpgradeChoiceView[] {
   const targetCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 3;
   if (targetCount === 0) {
     return [];
   }
 
-  const eligible: UpgradeCardSpec[] = [];
-  for (let i = 0; i < UPGRADE_POOL.length; i += 1) {
-    const card = UPGRADE_POOL[i]!;
-    if (isCardEligible(state, card)) {
+  const pool = resolveCardPool(state, cardPool);
+  const eligible: UpgradeCardDef[] = [];
+  for (let i = 0; i < pool.length; i += 1) {
+    const card = pool[i]!;
+    if (isCardEligible(state, card, pool)) {
       eligible.push(card);
     }
   }
@@ -313,19 +207,218 @@ export function rollUpgradeChoices(
     choices.push({
       id: card.id,
       name: card.name,
-      category: card.category,
-      summary: card.summary,
+      category: mapCardCategory(card.category),
+      summary: card.ruleHook.ruleChangeSummary,
     });
   }
   return choices;
 }
 
-export function applyUpgradeCard(state: SimState, cardId: string): boolean {
-  const card = UPGRADE_MAP.get(cardId);
-  if (!card || !isCardEligible(state, card)) {
+function applyCardEffect(state: SimState, effect: CardEffect): void {
+  const cm = state.cardMods;
+
+  switch (effect.kind) {
+    case 'split_projectile': {
+      const spec = state.turret.spec;
+      const baseCount = Math.trunc(
+        sanitizeFinite(spec.projectileCount, DEFAULT_TURRET_SPEC.projectileCount, 1, 64),
+      );
+      const countMult = sanitizeFinite(effect.countMultiplier, 1, 1, 24);
+      const nextCount = Math.min(24, Math.max(1, Math.round(baseCount * countMult)));
+
+      const baseSpread = sanitizeFinite(
+        spec.spreadRad,
+        DEFAULT_TURRET_SPEC.spreadRad,
+        0,
+        Math.PI / 2,
+      );
+      const spreadAddHalfRad =
+        (sanitizeFinite(effect.spreadAddDeg, 0, 0, 120) * Math.PI) / 180 / 2;
+      const nextSpread = Math.max(
+        baseSpread,
+        Math.min(Math.PI / 3, round4(baseSpread + spreadAddHalfRad)),
+      );
+
+      const baseDamage = sanitizeFinite(
+        spec.damage,
+        DEFAULT_TURRET_SPEC.damage,
+        0,
+        1_000_000_000,
+      );
+      const dmgMult = sanitizeFinite(effect.damageMultiplier, 1, 0, 100);
+      const nextDamage = baseDamage > 0 ? Math.max(1, round2(baseDamage * dmgMult)) : 0;
+
+      const basePierce = Math.trunc(
+        sanitizeFinite(spec.pierce, DEFAULT_TURRET_SPEC.pierce, 0, 1_000),
+      );
+      const pierceDelta = Math.trunc(sanitizeFinite(effect.pierceDelta, 0, -100, 100));
+      const nextPierce = Math.max(0, basePierce + pierceDelta);
+
+      state.turret.spec = {
+        ...spec,
+        projectileCount: nextCount,
+        spreadRad: nextSpread,
+        damage: nextDamage,
+        pierce: nextPierce,
+      };
+      break;
+    }
+
+    case 'kill_heat_vent': {
+      const spec = state.turret.spec;
+      const baseCoolRate = sanitizeFinite(
+        spec.coolRate,
+        DEFAULT_TURRET_SPEC.coolRate,
+        0,
+        1_000_000,
+      );
+      const passiveMult = sanitizeFinite(effect.passiveCoolMultiplier, 1, 0, 100);
+      state.turret.spec = {
+        ...spec,
+        coolRate: Math.max(0, round2(baseCoolRate * passiveMult)),
+      };
+
+      const baseRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
+      state.killHeatRefund = round2(
+        baseRefund + sanitizeFinite(effect.heatRefund, 0, 0, 1_000_000),
+      );
+
+      const baseCut = sanitizeFinite(cm.killOverheatCutSec, 0, 0, 1_000);
+      cm.killOverheatCutSec = round2(
+        baseCut + sanitizeFinite(effect.overheatLockCutSec, 0, 0, 1_000),
+      );
+      break;
+    }
+
+    case 'missing_hp_overdrive': {
+      const baseFr = sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
+      cm.missingHpFireRatePer10Pct = round4(
+        baseFr + sanitizeFinite(effect.fireRatePer10PctMissing, 0, 0, 100),
+      );
+
+      const baseHeat = sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100);
+      cm.missingHpHeatPer10Pct = round4(
+        baseHeat + sanitizeFinite(effect.heatPerShotPer10PctMissing, 0, 0, 100),
+      );
+
+      const baseRepairMult = sanitizeFinite(cm.tideRepairMultiplier, 1, 0, 100);
+      cm.tideRepairMultiplier = round4(
+        baseRepairMult * sanitizeFinite(effect.tideRepairMultiplier, 1, 0, 100),
+      );
+      break;
+    }
+
+    case 'overheat_shockwave': {
+      const baseDmg = sanitizeFinite(cm.overheatBlastDamage, 0, 0, 1_000_000);
+      cm.overheatBlastDamage = round2(
+        baseDmg + sanitizeFinite(effect.damage, 0, 0, 1_000_000),
+      );
+
+      const baseRadius = sanitizeFinite(cm.overheatBlastRadius, 0, 0, 10_000);
+      cm.overheatBlastRadius = round2(
+        Math.max(baseRadius, sanitizeFinite(effect.radius, 0, 0, 10_000)),
+      );
+
+      const baseKnockback = sanitizeFinite(cm.overheatBlastKnockback, 0, 0, 10_000);
+      cm.overheatBlastKnockback = round2(
+        baseKnockback + sanitizeFinite(effect.knockback, 0, 0, 10_000),
+      );
+
+      const baseShred = sanitizeFinite(cm.overheatBlastArmorShred, 0, 0, 1);
+      cm.overheatBlastArmorShred = round4(
+        clamp(baseShred + sanitizeFinite(effect.armorShred, 0, 0, 1), 0, 1),
+      );
+
+      const baseExtraLock = sanitizeFinite(cm.overheatExtraLockSec, 0, 0, 1_000);
+      cm.overheatExtraLockSec = round2(
+        baseExtraLock + sanitizeFinite(effect.extraLockSec, 0, 0, 1_000),
+      );
+      break;
+    }
+
+    case 'ricochet_on_hit': {
+      const baseBounces = Math.trunc(sanitizeFinite(cm.ricochetBounces, 0, 0, 100));
+      cm.ricochetBounces =
+        baseBounces + Math.trunc(sanitizeFinite(effect.bounces, 0, 0, 100));
+
+      const baseSearch = sanitizeFinite(cm.ricochetSearchRadius, 0, 0, 10_000);
+      cm.ricochetSearchRadius = round2(
+        Math.max(baseSearch, sanitizeFinite(effect.searchRadius, 0, 0, 10_000)),
+      );
+
+      const baseBouncedMult = sanitizeFinite(cm.ricochetBouncedDamageMult, 1, 0, 100);
+      cm.ricochetBouncedDamageMult = round4(
+        baseBouncedMult * sanitizeFinite(effect.bouncedDamageMultiplier, 1, 0, 100),
+      );
+
+      const baseDirectMult = sanitizeFinite(cm.ricochetDirectDamageMult, 1, 0, 100);
+      cm.ricochetDirectDamageMult = round4(
+        baseDirectMult * sanitizeFinite(effect.directDamageMultiplier, 1, 0, 100),
+      );
+      break;
+    }
+
+    case 'tide_rush_wager': {
+      const baseSpawnMult = sanitizeFinite(cm.spawnRateMultiplier, 1, 0.01, 100);
+      cm.spawnRateMultiplier = round4(
+        baseSpawnMult * sanitizeFinite(effect.spawnRateMultiplier, 1, 0.01, 100),
+      );
+
+      const baseSpeedMult = sanitizeFinite(cm.enemySpeedMultiplier, 1, 0.01, 100);
+      cm.enemySpeedMultiplier = round4(
+        baseSpeedMult * sanitizeFinite(effect.enemySpeedMultiplier, 1, 0.01, 100),
+      );
+
+      const baseBreachMult = sanitizeFinite(cm.breachDamageMultiplier, 1, 0, 100);
+      cm.breachDamageMultiplier = round4(
+        baseBreachMult * sanitizeFinite(effect.breachDamageTakenMultiplier, 1, 0, 100),
+      );
+
+      const baseShredBonus = sanitizeFinite(cm.cleanClearArmorShredBonus, 0, 0, 1);
+      cm.cleanClearArmorShredBonus = round4(
+        clamp(
+          baseShredBonus + sanitizeFinite(effect.cleanClearNextTideArmorShredBonus, 0, 0, 1),
+          0,
+          1,
+        ),
+      );
+
+      const baseDamageBonus = sanitizeFinite(cm.cleanClearDamageBonus, 0, 0, 100);
+      cm.cleanClearDamageBonus = round4(
+        baseDamageBonus + sanitizeFinite(effect.cleanClearNextTideDamageBonus, 0, 0, 100),
+      );
+
+      const baseExtraChoices = Math.trunc(
+        sanitizeFinite(cm.cleanClearExtraDraftChoices, 0, 0, 10),
+      );
+      cm.cleanClearExtraDraftChoices =
+        baseExtraChoices +
+        Math.trunc(sanitizeFinite(effect.cleanClearExtraDraftChoices, 0, 0, 10));
+      break;
+    }
+  }
+}
+
+export function applyUpgradeCard(
+  state: SimState,
+  cardId: string,
+  cardPool?: readonly UpgradeCardDef[],
+): boolean {
+  const pool = resolveCardPool(state, cardPool);
+  let card: UpgradeCardDef | undefined;
+  for (let i = 0; i < pool.length; i += 1) {
+    if (pool[i]!.id === cardId) {
+      card = pool[i]!;
+      break;
+    }
+  }
+  if (!card || !isCardEligible(state, card, pool)) {
     return false;
   }
-  card.apply(state);
+
+  for (let i = 0; i < card.ruleHook.effects.length; i += 1) {
+    applyCardEffect(state, card.ruleHook.effects[i]!);
+  }
   state.appliedUpgrades.push(card.id);
   return true;
 }
