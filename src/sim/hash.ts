@@ -1,0 +1,199 @@
+import type { SimState } from './types.ts';
+
+const FNV_OFFSET_BASIS = 0x811c9dc5;
+const FNV_PRIME = 0x01000193;
+
+const floatBuffer = new ArrayBuffer(8);
+const floatView = new DataView(floatBuffer);
+
+function hashByte(h: number, b: number): number {
+  return Math.imul(h ^ (b & 0xff), FNV_PRIME) >>> 0;
+}
+
+function hashUint32(h: number, value: number): number {
+  const u = value >>> 0;
+  h = hashByte(h, u & 0xff);
+  h = hashByte(h, (u >>> 8) & 0xff);
+  h = hashByte(h, (u >>> 16) & 0xff);
+  h = hashByte(h, (u >>> 24) & 0xff);
+  return h;
+}
+
+function hashInt32(h: number, value: number): number {
+  return hashUint32(h, value | 0);
+}
+
+function hashBool(h: number, value: boolean): number {
+  return hashByte(h, value ? 1 : 0);
+}
+
+function hashFloat64(h: number, value: number): number {
+  const normalized = value === 0 ? 0 : value;
+  floatView.setFloat64(0, normalized, true);
+  h = hashUint32(h, floatView.getUint32(0, true));
+  h = hashUint32(h, floatView.getUint32(4, true));
+  return h;
+}
+
+function hashString(h: number, value: string): number {
+  h = hashUint32(h, value.length);
+  for (let i = 0; i < value.length; i += 1) {
+    h = hashUint32(h, value.charCodeAt(i));
+  }
+  return h;
+}
+
+export function hashSimState(state: SimState): string {
+  let h = FNV_OFFSET_BASIS;
+
+  h = hashInt32(h, state.seed);
+  h = hashUint32(h, state.rngState);
+  h = hashUint32(h, state.tick);
+  h = hashFloat64(h, state.elapsedMs);
+  h = hashString(h, state.phase);
+  h = hashFloat64(h, state.hp);
+  h = hashFloat64(h, state.maxHp);
+  h = hashInt32(h, state.tide);
+  h = hashInt32(h, state.totalTides);
+  h = hashFloat64(h, state.tideProgress);
+  h = hashInt32(h, state.scrap);
+  h = hashInt32(h, state.score);
+  h = hashInt32(h, state.kills);
+  h = hashInt32(h, state.nextEntityId);
+
+  const w = state.world;
+  h = hashFloat64(h, w.width);
+  h = hashFloat64(h, w.height);
+  h = hashFloat64(h, w.roadLeft);
+  h = hashFloat64(h, w.roadRight);
+  h = hashFloat64(h, w.defenseLineY);
+
+  const t = state.turret;
+  h = hashFloat64(h, t.x);
+  h = hashFloat64(h, t.y);
+  h = hashFloat64(h, t.aimAngle);
+  h = hashFloat64(h, t.fireCooldown);
+  h = hashFloat64(h, t.heat);
+  h = hashBool(h, t.overheated);
+  h = hashFloat64(h, t.recoil);
+  h = hashInt32(h, t.shotsFired);
+  h = hashString(h, t.spec.id);
+  h = hashString(h, t.spec.name);
+  h = hashFloat64(h, t.spec.fireRate);
+  h = hashFloat64(h, t.spec.damage);
+  h = hashFloat64(h, t.spec.critChance);
+  h = hashFloat64(h, t.spec.critMultiplier);
+  h = hashFloat64(h, t.spec.projectileSpeed);
+  h = hashFloat64(h, t.spec.projectileRadius);
+  h = hashFloat64(h, t.spec.spreadRad);
+  h = hashInt32(h, t.spec.projectileCount);
+  h = hashInt32(h, t.spec.pierce);
+  h = hashFloat64(h, t.spec.maxHeat);
+  h = hashFloat64(h, t.spec.heatPerShot);
+  h = hashFloat64(h, t.spec.coolRate);
+  h = hashFloat64(h, t.spec.overheatCoolRate);
+  h = hashFloat64(h, t.spec.overheatUnlockRatio);
+
+  const ts = state.tideState;
+  h = hashInt32(h, ts.tide);
+  h = hashString(h, ts.name);
+  h = hashBool(h, ts.isBossTide);
+  h = hashInt32(h, ts.totalToSpawn);
+  h = hashInt32(h, ts.spawnedCount);
+  h = hashInt32(h, ts.killedInTide);
+  h = hashInt32(h, ts.breachedInTide);
+  h = hashInt32(h, ts.intermissionTicksLeft);
+  h = hashInt32(h, ts.intermissionDurationTicks);
+  h = hashInt32(h, ts.tideTick);
+  h = hashInt32(h, ts.pendingSpawns.length);
+  for (let i = 0; i < ts.pendingSpawns.length; i += 1) {
+    const p = ts.pendingSpawns[i]!;
+    h = hashInt32(h, p.spawnAtTick);
+    h = hashString(h, p.spec.id);
+    h = hashString(h, p.spec.name);
+    h = hashString(h, p.spec.archetype);
+    h = hashFloat64(h, p.spec.maxHp);
+    h = hashFloat64(h, p.spec.maxShield);
+    h = hashFloat64(h, p.spec.armor);
+    h = hashFloat64(h, p.spec.speed);
+    h = hashFloat64(h, p.spec.radius);
+    h = hashFloat64(h, p.spec.contactDamage);
+    h = hashInt32(h, p.spec.reward);
+    h = hashBool(h, Boolean(p.spec.isBoss));
+    h = hashInt32(h, p.spec.formIndex ?? 0);
+    if (p.laneX !== null) {
+      h = hashBool(h, true);
+      h = hashFloat64(h, p.laneX);
+    } else {
+      h = hashBool(h, false);
+    }
+  }
+
+  h = hashInt32(h, state.ashers.length);
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    h = hashInt32(h, a.id);
+    h = hashString(h, a.kind);
+    h = hashString(h, a.name);
+    h = hashString(h, a.archetype);
+    h = hashFloat64(h, a.x);
+    h = hashFloat64(h, a.y);
+    h = hashFloat64(h, a.vx);
+    h = hashFloat64(h, a.vy);
+    h = hashFloat64(h, a.radius);
+    h = hashFloat64(h, a.hp);
+    h = hashFloat64(h, a.maxHp);
+    h = hashFloat64(h, a.shield);
+    h = hashFloat64(h, a.maxShield);
+    h = hashFloat64(h, a.armor);
+    h = hashFloat64(h, a.hardness);
+    h = hashFloat64(h, a.speed);
+    h = hashFloat64(h, a.contactDamage);
+    h = hashInt32(h, a.reward);
+    h = hashBool(h, a.isBoss);
+    h = hashInt32(h, a.formIndex);
+    h = hashFloat64(h, a.hitFlashMs);
+  }
+
+  h = hashInt32(h, state.projectiles.length);
+  for (let i = 0; i < state.projectiles.length; i += 1) {
+    const p = state.projectiles[i]!;
+    h = hashInt32(h, p.id);
+    h = hashString(h, p.weaponId);
+    h = hashFloat64(h, p.x);
+    h = hashFloat64(h, p.y);
+    h = hashFloat64(h, p.prevX);
+    h = hashFloat64(h, p.prevY);
+    h = hashFloat64(h, p.vx);
+    h = hashFloat64(h, p.vy);
+    h = hashFloat64(h, p.radius);
+    h = hashFloat64(h, p.damage);
+    h = hashBool(h, p.isCrit);
+    h = hashInt32(h, p.pierceLeft);
+    h = hashInt32(h, p.piercedCount);
+    h = hashInt32(h, p.lifeTicks);
+    h = hashInt32(h, p.hitIds.length);
+    for (let j = 0; j < p.hitIds.length; j += 1) {
+      h = hashInt32(h, p.hitIds[j]!);
+    }
+  }
+
+  h = hashInt32(h, state.upgradeChoices.length);
+  for (let i = 0; i < state.upgradeChoices.length; i += 1) {
+    h = hashString(h, state.upgradeChoices[i]!.id);
+  }
+
+  if (state.summary !== null) {
+    h = hashBool(h, true);
+    h = hashString(h, state.summary.outcome);
+    h = hashInt32(h, state.summary.finalTide);
+    h = hashInt32(h, state.summary.kills);
+    h = hashInt32(h, state.summary.score);
+    h = hashInt32(h, state.summary.scrap);
+    h = hashFloat64(h, state.summary.elapsedMs);
+  } else {
+    h = hashBool(h, false);
+  }
+
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
