@@ -1,0 +1,185 @@
+export type WeaponKind =
+  | 'heavy_cannon'
+  | 'autocannon'
+  | 'scattergun'
+  | 'pierce_lance'
+  | 'boomerang_blade'
+  | 'incendiary_mortar';
+
+export type EnemyArchetype =
+  | 'crawler'
+  | 'rusher'
+  | 'armored'
+  | 'splitter'
+  | 'spitter'
+  | 'boss';
+
+export type BattlePhase = 'combat' | 'upgrade' | 'boss_intro' | 'victory' | 'defeat';
+
+export interface RenderRoadBounds {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+  readonly orientation?: 'vertical' | 'horizontal';
+}
+
+export interface RenderTurretSnapshot {
+  readonly x: number;
+  readonly y: number;
+  readonly aimAngle: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly heat: number;
+  readonly maxHeat: number;
+  readonly overheated: boolean;
+  readonly weaponId: WeaponKind;
+}
+
+export interface RenderEnemySnapshot {
+  readonly id: string;
+  readonly kind: EnemyArchetype;
+  readonly x: number;
+  readonly y: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly radius: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly shield: number;
+  readonly maxShield: number;
+  readonly isBoss?: boolean;
+  readonly hardness?: number;
+}
+
+export interface RenderProjectileSnapshot {
+  readonly id: string;
+  readonly weaponId: WeaponKind;
+  readonly x: number;
+  readonly y: number;
+  readonly prevX: number;
+  readonly prevY: number;
+  readonly radius: number;
+  readonly piercedCount: number;
+  readonly isCrit?: boolean;
+}
+
+export interface RenderWorldSnapshot {
+  readonly tick: number;
+  readonly elapsedMs: number;
+  readonly width: number;
+  readonly height: number;
+  readonly road: RenderRoadBounds;
+  readonly phase: BattlePhase;
+  readonly tide: number;
+  readonly totalTides: number;
+  readonly tideProgress: number;
+  readonly kills: number;
+  readonly turret: RenderTurretSnapshot;
+  readonly enemies: readonly RenderEnemySnapshot[];
+  readonly projectiles: readonly RenderProjectileSnapshot[];
+}
+
+export interface RenderFireEvent {
+  readonly type: 'fire';
+  readonly weaponId: WeaponKind;
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+  readonly recoil?: number;
+  readonly isCrit?: boolean;
+}
+
+export interface RenderHitEvent {
+  readonly type: 'hit';
+  readonly targetId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly damage: number;
+  readonly isCrit: boolean;
+  readonly shieldDamage: number;
+  readonly hpDamage: number;
+  readonly armorMitigated: boolean;
+  readonly hardness: number;
+  readonly piercedCount: number;
+  readonly angle: number;
+}
+
+export interface RenderKillEvent {
+  readonly type: 'kill';
+  readonly targetId: string;
+  readonly kind: EnemyArchetype;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly angle: number;
+  readonly overkillDamage: number;
+  readonly isBoss: boolean;
+  readonly isSplit: boolean;
+}
+
+export interface RenderOverheatEvent {
+  readonly type: 'overheat';
+  readonly x: number;
+  readonly y: number;
+  readonly heat: number;
+  readonly maxHeat: number;
+}
+
+export interface RenderTurretHitEvent {
+  readonly type: 'turret_hit';
+  readonly x: number;
+  readonly y: number;
+  readonly damage: number;
+  readonly angle: number;
+  readonly hpRemaining: number;
+}
+
+export interface RenderTideStartEvent {
+  readonly type: 'tide_start';
+  readonly tide: number;
+  readonly totalTides: number;
+}
+
+export interface RenderTideClearEvent {
+  readonly type: 'tide_clear';
+  readonly tide: number;
+  readonly totalTides: number;
+}
+
+export interface RenderBossSpawnEvent {
+  readonly type: 'boss_spawn';
+  readonly targetId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly tide: number;
+}
+
+export type RenderSimEvent =
+  | RenderFireEvent
+  | RenderHitEvent
+  | RenderKillEvent
+  | RenderOverheatEvent
+  | RenderTurretHitEvent
+  | RenderTideStartEvent
+  | RenderTideClearEvent
+  | RenderBossSpawnEvent;
+
+export interface SimPresentationAdapter<TSimSnapshot, TSimEvent> {
+  toRenderSnapshot(simSnapshot: TSimSnapshot): RenderWorldSnapshot;
+  toRenderEvents(simEvents: readonly TSimEvent[], simSnapshot?: TSimSnapshot): RenderSimEvent[];
+}
+
+export function createIdentityAdapter(): SimPresentationAdapter<
+  RenderWorldSnapshot,
+  RenderSimEvent
+> {
+  return {
+    toRenderSnapshot(simSnapshot: RenderWorldSnapshot): RenderWorldSnapshot {
+      return simSnapshot;
+    },
+    toRenderEvents(simEvents: readonly RenderSimEvent[]): RenderSimEvent[] {
+      return simEvents.slice();
+    },
+  };
+}

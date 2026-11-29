@@ -1,0 +1,304 @@
+import {
+  DEFAULT_ACCESSIBILITY,
+  DEFAULT_FEEL_CONFIG,
+  clamp,
+  normalizeAccessibility,
+  normalizeFeelConfig,
+  sanitizeDtMs,
+} from './config';
+import type { AccessibilitySettings, FeelConfig, PartialFeelConfig } from './config';
+import type { RenderRoadBounds, RenderSimEvent, WeaponKind } from './contracts';
+import { DamageNumberPool } from './damageNumbers';
+import { HitFlashController } from './hitFlash';
+import { HitstopController } from './hitstop';
+import { PALETTE } from './palette';
+import { ParticleBudgetPool } from './particleBudget';
+import { ScreenShakeController } from './screenShake';
+import type { ShakeSample } from './screenShake';
+
+export interface FeedbackPipelineOptions {
+  readonly accessibility?: Partial<AccessibilitySettings> | undefined;
+  readonly feelConfig?: PartialFeelConfig | undefined;
+  readonly roadBounds?: RenderRoadBounds | null | undefined;
+  readonly seed?: number | undefined;
+}
+
+export interface FeedbackStepResult {
+  readonly frozen: boolean;
+  readonly effectiveDtMs: number;
+  readonly shakeOffset: ShakeSample;
+}
+
+export interface OverPenTrailSegment {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly width: number;
+  readonly alpha: number;
+}
+
+const MAX_RECOIL_OFFSET_PX = 10;
+const RECOIL_RETURN_PX_PER_SEC = 62;
+const BOSS_SPAWN_TRAUMA = 0.62;
+
+const WEAPON_RECOIL_PX: Record<WeaponKind, number> = {
+  heavy_cannon: 9,
+  autocannon: 3,
+  scattergun: 7,
+  pierce_lance: 5,
+  boomerang_blade: 4,
+  incendiary_mortar: 6,
+};
+
+function isHeavyWeapon(weaponId: WeaponKind): boolean {
+  return (
+    weaponId === 'heavy_cannon' ||
+    weaponId === 'scattergun' ||
+    weaponId === 'pierce_lance' ||
+    weaponId === 'incendiary_mortar'
+  );
+}
+
+export class FeedbackPipeline {
+  readonly hitFlash: HitFlashController;
+  readonly hitstop: HitstopController;
+  readonly damageNumbers: DamageNumberPool;
+  readonly screenShake: ScreenShakeController;
+  readonly particles: ParticleBudgetPool;
+
+  private currentAccessibility: AccessibilitySettings;
+  private currentFeelConfig: FeelConfig;
+  private currentRecoilOffset = 0;
+
+  constructor(options: FeedbackPipelineOptions = {}) {
+    this.currentAccessibility = normalizeAccessibility(
+      options.accessibility,
+      DEFAULT_ACCESSIBILITY,
+    );
+    this.currentFeelConfig = normalizeFeelConfig(options.feelConfig, DEFAULT_FEEL_CONFIG);
+
+    const baseSeed = options.seed ?? 0x5a17c3d1;
+    this.hitFlash = new HitFlashController(this.currentFeelConfig.hitFlash);
+    this.hitstop = new HitstopController(this.currentFeelConfig.hitstop);
+    this.damageNumbers = new DamageNumberPool(
+      this.currentFeelConfig.damageNumbers,
+      baseSeed,
+      options.roadBounds ?? null,
+    );
+    this.screenShake = new ScreenShakeController(this.currentFeelConfig.screenShake);
+    this.particles = new ParticleBudgetPool(
+      this.currentFeelConfig.particles,
+      (baseSeed ^ 0x9e3779b9) >>> 0,
+    );
+  }
+
+  get accessibility(): AccessibilitySettings {
+    return this.currentAccessibility;
+  }
+
+  get feelConfig(): FeelConfig {
+    return this.currentFeelConfig;
+  }
+
+  get recoilOffset(): number {
+    return this.currentRecoilOffset;
+  }
+
+  get overPenTrails(): readonly OverPenTrailSegment[] {
+    const activeParticles = this.particles.getActive();
+    const trails: OverPenTrailSegment[] = [];
+    for (const p of activeParticles) {
+      if (p.kind !== 'overpen_trail') {
+        continue;
+      }
+      trails.push({
+        x1: p.x,
+        y1: p.y,
+        x2: p.x2,
+        y2: p.y2,
+        width: p.size,
+        alpha: p.alpha,
+      });
+    }
+    return trails;
+  }
+
+  setAccessibility(partial: Partial<AccessibilitySettings>): void {
+    this.currentAccessibility = normalizeAccessibility(partial, this.currentAccessibility);
+  }
+
+  setRoadBounds(bounds: RenderRoadBounds | null): void {
+    this.damageNumbers.setBounds(bounds);
+  }
+
+  setFeelConfig(partial: PartialFeelConfig): void {
+    this.currentFeelConfig = normalizeFeelConfig(partial, this.currentFeelConfig);
+    this.hitFlash.setConfig(this.currentFeelConfig.hitFlash);
+    this.hitstop.setConfig(this.currentFeelConfig.hitstop);
+    this.damageNumbers.setConfig(this.currentFeelConfig.damageNumbers);
+    this.screenShake.setConfig(this.currentFeelConfig.screenShake);
+    this.particles.setConfig(this.currentFeelConfig.particles);
+  }
+
+  ingest(events: readonly RenderSimEvent[]): void {
+    if (events.length === 0) {
+      return;
+    }
+
+    const killedInBatch = new Set<string>();
+    const shakeCfg = this.currentFeelConfig.screenShake;
+
+    for (const event of events) {
+      switch (event.type) {
+        case 'fire': {
+          const heavy = isHeavyWeapon(event.weaponId);
+          const kick =
+            event.recoil !== undefined && Number.isFinite(event.recoil) && event.recoil > 0
+              ? event.recoil
+              : WEAPON_RECOIL_PX[event.weaponId];
+          this.currentRecoilOffset = clamp(
+            Math.max(this.currentRecoilOffset, kick),
+            0,
+            MAX_RECOIL_OFFSET_PX,
+          );
+          this.particles.emitMuzzleFlash(event.x, event.y, event.angle, heavy);
+          const fireTrauma = heavy ? shakeCfg.fireTrauma * 1.35 : shakeCfg.fireTrauma;
+          this.screenShake.addTrauma(
+            fireTrauma,
+            -Math.cos(event.angle),
+            -Math.sin(event.angle),
+            false,
+          );
+          break;
+        }
+        case 'hit': {
+          this.hitFlash.trigger(event.targetId, event.hardness, event.armorMitigated);
+          const hitstopKind = event.isCrit
+            ? 'crit'
+            : event.armorMitigated
+              ? 'armored'
+              : 'normal';
+          this.hitstop.trigger(hitstopKind);
+          this.damageNumbers.spawn({
+            x: event.x,
+            y: event.y,
+            damage: event.damage,
+            isCrit: event.isCrit,
+            armorMitigated: event.armorMitigated,
+          });
+          this.particles.emitHitSparks(event.x, event.y, event.angle, {
+            isCrit: event.isCrit,
+            armorMitigated: event.armorMitigated,
+          });
+          if (Number.isFinite(event.piercedCount) && event.piercedCount > 0) {
+            const trailLen = Math.min(132, 58 + event.piercedCount * 22);
+            const x1 = event.x - Math.cos(event.angle) * trailLen;
+            const y1 = event.y - Math.sin(event.angle) * trailLen;
+            this.particles.emitOverPenTrail(x1, y1, event.x, event.y, event.piercedCount);
+          }
+          const hitTrauma = event.isCrit
+            ? shakeCfg.critTrauma
+            : event.armorMitigated
+              ? shakeCfg.hitTrauma * 0.75
+              : shakeCfg.hitTrauma;
+          this.screenShake.addTrauma(
+            hitTrauma,
+            Math.cos(event.angle),
+            Math.sin(event.angle),
+            false,
+          );
+          break;
+        }
+        case 'kill': {
+          killedInBatch.add(event.targetId);
+          this.hitFlash.clearTarget(event.targetId);
+          this.hitstop.trigger(event.isBoss ? 'boss_kill' : 'kill');
+          const shardColor = PALETTE.enemies[event.kind].shell;
+          this.particles.emitKillBurst(event.x, event.y, event.radius, event.angle, {
+            isBoss: event.isBoss,
+            color: shardColor,
+          });
+          const killTrauma = event.isBoss ? shakeCfg.bossKillTrauma : shakeCfg.killTrauma;
+          this.screenShake.addTrauma(
+            killTrauma,
+            Math.cos(event.angle),
+            Math.sin(event.angle),
+            event.isBoss,
+          );
+          break;
+        }
+        case 'overheat': {
+          this.particles.emitHitSparks(event.x, event.y, -Math.PI / 2, {
+            isCrit: false,
+            armorMitigated: false,
+          });
+          this.screenShake.addTrauma(0.18, 0, 1, false);
+          break;
+        }
+        case 'turret_hit': {
+          this.particles.emitHitSparks(event.x, event.y, event.angle, {
+            isCrit: false,
+            armorMitigated: false,
+          });
+          this.screenShake.addTrauma(
+            shakeCfg.turretHitTrauma,
+            Math.cos(event.angle),
+            Math.sin(event.angle),
+            true,
+          );
+          break;
+        }
+        case 'boss_spawn': {
+          this.screenShake.addTrauma(BOSS_SPAWN_TRAUMA, 0, 1, true);
+          break;
+        }
+        case 'tide_start':
+        case 'tide_clear': {
+          break;
+        }
+      }
+    }
+
+    for (const targetId of killedInBatch) {
+      this.hitFlash.clearTarget(targetId);
+    }
+  }
+
+  step(dtMs: number): FeedbackStepResult {
+    const dt = sanitizeDtMs(dtMs);
+    const hitstopStep = this.hitstop.advance(dt);
+    const effDt = hitstopStep.effectiveDtMs;
+
+    // Hit flash advances in real time so 32ms armored flashes are not stretched by hitstop freezes
+    if (dt > 0) {
+      this.hitFlash.update(dt);
+    }
+
+    if (effDt > 0) {
+      this.damageNumbers.update(effDt);
+      this.particles.update(effDt);
+      this.screenShake.update(effDt);
+      this.currentRecoilOffset = Math.max(
+        0,
+        this.currentRecoilOffset - RECOIL_RETURN_PX_PER_SEC * (effDt / 1000),
+      );
+    }
+
+    const shakeOffset = this.screenShake.sample(this.currentAccessibility);
+    return {
+      frozen: hitstopStep.frozen,
+      effectiveDtMs: effDt,
+      shakeOffset,
+    };
+  }
+
+  reset(): void {
+    this.hitFlash.reset();
+    this.hitstop.reset();
+    this.damageNumbers.clear();
+    this.screenShake.reset();
+    this.particles.clear();
+    this.currentRecoilOffset = 0;
+  }
+}

@@ -1,0 +1,1340 @@
+import { clamp, clamp01 } from './config';
+import type {
+  EnemyArchetype,
+  RenderEnemySnapshot,
+  RenderProjectileSnapshot,
+  RenderRoadBounds,
+  RenderTurretSnapshot,
+  RenderWorldSnapshot,
+  WeaponKind,
+} from './contracts';
+import type { DamageNumberItem } from './damageNumbers';
+import type { FeedbackPipeline } from './feedbackPipeline';
+import { PALETTE } from './palette';
+import type { ParticleItem } from './particleBudget';
+
+export interface RenderCanvasOptions {
+  readonly showMinimalHud?: boolean | undefined;
+  readonly showAimReticle?: boolean | undefined;
+  readonly showEnemyBars?: boolean | undefined;
+}
+
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeRoad(
+  road: RenderRoadBounds,
+  width: number,
+  height: number,
+): RenderRoadBounds {
+  const rawLeft = finiteOr(road.left, 0);
+  const rawRight = finiteOr(road.right, width);
+  const rawTop = finiteOr(road.top, 0);
+  const rawBottom = finiteOr(road.bottom, height);
+  const left = Math.min(rawLeft, rawRight);
+  const right = Math.max(rawLeft, rawRight);
+  const top = Math.min(rawTop, rawBottom);
+  const bottom = Math.max(rawTop, rawBottom);
+  return road.orientation !== undefined
+    ? { left, right, top, bottom, orientation: road.orientation }
+    : { left, right, top, bottom };
+}
+
+function hash01(seed: number): number {
+  let x = (seed | 0) ^ 0x45d9f3b;
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b);
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b);
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function resolveHeatColor(heatRatio: number, overheated: boolean): string {
+  if (overheated || heatRatio >= 1) {
+    return PALETTE.heat.overheat;
+  }
+  if (heatRatio >= 0.75) {
+    return PALETTE.heat.hot;
+  }
+  if (heatRatio >= 0.5) {
+    return PALETTE.heat.warm;
+  }
+  return PALETTE.heat.cool;
+}
+
+function drawRoadEnvironment(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  road: RenderRoadBounds,
+  turret: RenderTurretSnapshot,
+): void {
+  ctx.save();
+  const isHorizontal = road.orientation === 'horizontal';
+  const roadW = Math.max(1, road.right - road.left);
+  const roadH = Math.max(1, road.bottom - road.top);
+
+  // Scorched wasteland outer shoulders
+  ctx.fillStyle = PALETTE.road.void;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.fillStyle = PALETTE.road.shoulder;
+  if (isHorizontal) {
+    ctx.fillRect(0, Math.max(0, road.top - 42), width, roadH + 84);
+  } else {
+    ctx.fillRect(Math.max(0, road.left - 48), 0, roadW + 96, height);
+  }
+
+  // Deterministic shoulder gravel / cinder scree chips
+  ctx.fillStyle = PALETTE.road.crack;
+  for (let i = 0; i < 44; i += 1) {
+    const side = i % 2 === 0 ? 0 : 1;
+    const h1 = hash01(i * 31 + 7);
+    const h2 = hash01(i * 47 + 13);
+    const size = 3 + hash01(i * 61 + 3) * 5;
+    let px: number;
+    let py: number;
+    if (isHorizontal) {
+      px = h1 * width;
+      py =
+        side === 0
+          ? h2 * Math.max(12, road.top - 10)
+          : road.bottom + 10 + h2 * Math.max(12, height - road.bottom - 10);
+    } else {
+      py = h1 * height;
+      px =
+        side === 0
+          ? h2 * Math.max(12, road.left - 12)
+          : road.right + 12 + h2 * Math.max(12, width - road.right - 12);
+    }
+    ctx.beginPath();
+    ctx.moveTo(px - size, py);
+    ctx.lineTo(px, py - size * 0.65);
+    ctx.lineTo(px + size * 0.9, py + size * 0.2);
+    ctx.lineTo(px - size * 0.2, py + size * 0.7);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Concrete roadbed curbs
+  const curbWidth = 10;
+  ctx.fillStyle = PALETTE.road.curb;
+  if (isHorizontal) {
+    ctx.fillRect(road.left, road.top - curbWidth, roadW, curbWidth);
+    ctx.fillRect(road.left, road.bottom, roadW, curbWidth);
+  } else {
+    ctx.fillRect(road.left - curbWidth, road.top, curbWidth, roadH);
+    ctx.fillRect(road.right, road.top, curbWidth, roadH);
+  }
+
+  // Main abandoned wet asphalt road
+  ctx.fillStyle = PALETTE.road.asphalt;
+  ctx.fillRect(road.left, road.top, roadW, roadH);
+
+  // Subtle darker tire-wear tracks
+  ctx.fillStyle = PALETTE.road.shoulder;
+  ctx.save();
+  ctx.globalAlpha = 0.42;
+  if (isHorizontal) {
+    const laneOffset = roadH * 0.24;
+    const rutH = Math.max(14, roadH * 0.12);
+    ctx.fillRect(road.left, road.top + laneOffset - rutH * 0.5, roadW, rutH);
+    ctx.fillRect(road.left, road.bottom - laneOffset - rutH * 0.5, roadW, rutH);
+  } else {
+    const laneOffset = roadW * 0.24;
+    const rutW = Math.max(16, roadW * 0.13);
+    ctx.fillRect(road.left + laneOffset - rutW * 0.5, road.top, rutW, roadH);
+    ctx.fillRect(road.right - laneOffset - rutW * 0.5, road.top, rutW, roadH);
+  }
+  ctx.restore();
+
+  // Inner curb shadow lip
+  ctx.fillStyle = PALETTE.road.crack;
+  if (isHorizontal) {
+    ctx.fillRect(road.left, road.top, roadW, 4);
+    ctx.fillRect(road.left, road.bottom - 4, roadW, 4);
+  } else {
+    ctx.fillRect(road.left, road.top, 4, roadH);
+    ctx.fillRect(road.right - 4, road.top, 4, roadH);
+  }
+
+  // Deterministic weathered asphalt cracks
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let i = 0; i < 8; i += 1) {
+    const t = (i + 0.5) / 8;
+    const jitter = (hash01(i * 19 + 5) - 0.5) * 0.55;
+    const startX = isHorizontal
+      ? road.left + t * roadW
+      : road.left + (0.2 + hash01(i * 29 + 11) * 0.6) * roadW;
+    const startY = isHorizontal
+      ? road.top + (0.2 + hash01(i * 29 + 11) * 0.6) * roadH
+      : road.top + t * roadH;
+
+    ctx.strokeStyle = PALETTE.road.void;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    let cx = startX;
+    let cy = startY;
+    for (let seg = 1; seg <= 3; seg += 1) {
+      const dx = (hash01(i * 97 + seg * 17) - 0.5 + jitter * 0.4) * 34;
+      const dy = (hash01(i * 53 + seg * 23) - 0.5) * 28;
+      cx = Math.max(road.left + 8, Math.min(road.right - 8, cx + dx));
+      cy = Math.max(road.top + 8, Math.min(road.bottom - 8, cy + dy));
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = PALETTE.road.crack;
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  }
+
+  // Faded oxidized edge lines & center dashes
+  ctx.save();
+  ctx.strokeStyle = PALETTE.road.marking;
+  ctx.globalAlpha = 0.36;
+  ctx.lineWidth = 2;
+  if (isHorizontal) {
+    ctx.beginPath();
+    ctx.moveTo(road.left, road.top + 14);
+    ctx.lineTo(road.right, road.top + 14);
+    ctx.moveTo(road.left, road.bottom - 14);
+    ctx.lineTo(road.right, road.bottom - 14);
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.58;
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([28, 26]);
+    const midY = (road.top + road.bottom) * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(road.left + 12, midY);
+    ctx.lineTo(road.right - 12, midY);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(road.left + 14, road.top);
+    ctx.lineTo(road.left + 14, road.bottom);
+    ctx.moveTo(road.right - 14, road.top);
+    ctx.lineTo(road.right - 14, road.bottom);
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.58;
+    ctx.lineWidth = 3.5;
+    ctx.setLineDash([28, 26]);
+    const midX = (road.left + road.right) * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(midX, road.top + 12);
+    ctx.lineTo(midX, road.bottom - 12);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Fortified defense threshold line near turret
+  ctx.globalAlpha = 0.3;
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = PALETTE.turret.trim;
+  ctx.setLineDash([10, 8]);
+  ctx.beginPath();
+  if (isHorizontal) {
+    const safeTurretX = finiteOr(turret.x, road.left + 80);
+    const lineX = Math.max(road.left + 24, Math.min(road.right - 24, safeTurretX + 42));
+    ctx.moveTo(lineX, road.top + 10);
+    ctx.lineTo(lineX, road.bottom - 10);
+  } else {
+    const safeTurretY = finiteOr(turret.y, road.bottom - 80);
+    const lineY = Math.max(road.top + 24, Math.min(road.bottom - 24, safeTurretY - 44));
+    ctx.moveTo(road.left + 10, lineY);
+    ctx.lineTo(road.right - 10, lineY);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawAimSightline(
+  ctx: CanvasRenderingContext2D,
+  turret: RenderTurretSnapshot,
+  maxLength: number,
+): void {
+  const tx = finiteOr(turret.x, 0);
+  const ty = finiteOr(turret.y, 0);
+  const aimAngle = finiteOr(turret.aimAngle, -Math.PI / 2);
+  const dirX = Math.cos(aimAngle);
+  const dirY = Math.sin(aimAngle);
+  const startX = tx + dirX * 34;
+  const startY = ty + dirY * 34;
+  const endX = tx + dirX * maxLength;
+  const endY = ty + dirY * maxLength;
+
+  ctx.save();
+  ctx.strokeStyle = PALETTE.turret.trim;
+  ctx.globalAlpha = 0.18;
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([7, 9]);
+  ctx.beginPath();
+  ctx.moveTo(startX, startY);
+  ctx.lineTo(endX, endY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+function drawAimReticle(
+  ctx: CanvasRenderingContext2D,
+  turret: RenderTurretSnapshot,
+  maxLength: number,
+): void {
+  const tx = finiteOr(turret.x, 0);
+  const ty = finiteOr(turret.y, 0);
+  const aimAngle = finiteOr(turret.aimAngle, -Math.PI / 2);
+  const dirX = Math.cos(aimAngle);
+  const dirY = Math.sin(aimAngle);
+  const dist = Math.min(280, maxLength * 0.42);
+  const rx = tx + dirX * dist;
+  const ry = ty + dirY * dist;
+  const arm = 10;
+  const gap = 4.5;
+
+  const traceCrosshair = (): void => {
+    ctx.beginPath();
+    ctx.moveTo(rx - arm, ry);
+    ctx.lineTo(rx - gap, ry);
+    ctx.moveTo(rx + gap, ry);
+    ctx.lineTo(rx + arm, ry);
+    ctx.moveTo(rx, ry - arm);
+    ctx.lineTo(rx, ry - gap);
+    ctx.moveTo(rx, ry + gap);
+    ctx.lineTo(rx, ry + arm);
+  };
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  // 1.5px dark #101215 outline so reticle stays readable over pure #FFFDF7 hit flash
+  ctx.strokeStyle = PALETTE.damageNumber.stroke;
+  ctx.lineWidth = 3.2;
+  ctx.globalAlpha = 0.78;
+  traceCrosshair();
+  ctx.stroke();
+
+  ctx.strokeStyle = PALETTE.turret.sight;
+  ctx.lineWidth = 1.6;
+  ctx.globalAlpha = 0.92;
+  traceCrosshair();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function traceEnemySilhouette(
+  ctx: CanvasRenderingContext2D,
+  kind: EnemyArchetype,
+  r: number,
+): void {
+  ctx.beginPath();
+  switch (kind) {
+    case 'crawler': {
+      // Rugged asymmetrical tuff-rock hull
+      ctx.moveTo(r * 1.05, 0);
+      ctx.lineTo(r * 0.55, r * 0.82);
+      ctx.lineTo(-r * 0.32, r * 0.94);
+      ctx.lineTo(-r * 0.96, r * 0.48);
+      ctx.lineTo(-r * 0.85, -r * 0.48);
+      ctx.lineTo(-r * 0.24, -r * 0.92);
+      ctx.lineTo(r * 0.58, -r * 0.78);
+      ctx.closePath();
+      break;
+    }
+    case 'rusher': {
+      // Razor-sharp swept arrowhead wedge
+      ctx.moveTo(r * 1.28, 0);
+      ctx.lineTo(-r * 0.25, r * 0.88);
+      ctx.lineTo(-r * 0.95, r * 0.62);
+      ctx.lineTo(-r * 0.55, 0);
+      ctx.lineTo(-r * 0.95, -r * 0.62);
+      ctx.lineTo(-r * 0.25, -r * 0.88);
+      ctx.closePath();
+      break;
+    }
+    case 'armored': {
+      // Heavy chamfered octagonal bastion
+      ctx.moveTo(r * 1.05, -r * 0.42);
+      ctx.lineTo(r * 1.05, r * 0.42);
+      ctx.lineTo(r * 0.46, r * 1.02);
+      ctx.lineTo(-r * 0.52, r * 0.96);
+      ctx.lineTo(-r * 1.02, r * 0.44);
+      ctx.lineTo(-r * 1.02, -r * 0.44);
+      ctx.lineTo(-r * 0.52, -r * 0.96);
+      ctx.lineTo(r * 0.46, -r * 1.02);
+      ctx.closePath();
+      break;
+    }
+    case 'splitter': {
+      // Cleaved twin-lobe carapace
+      ctx.moveTo(r * 0.95, -r * 0.28);
+      ctx.lineTo(r * 0.58, -r * 0.95);
+      ctx.lineTo(-r * 0.55, -r * 0.92);
+      ctx.lineTo(-r * 0.96, -r * 0.26);
+      ctx.lineTo(-r * 0.66, 0);
+      ctx.lineTo(-r * 0.96, r * 0.26);
+      ctx.lineTo(-r * 0.55, r * 0.92);
+      ctx.lineTo(r * 0.58, r * 0.95);
+      ctx.lineTo(r * 0.95, r * 0.28);
+      ctx.lineTo(r * 0.64, 0);
+      ctx.closePath();
+      break;
+    }
+    case 'spitter': {
+      // Tri-fin pressurized emitter hull
+      ctx.moveTo(r * 1.18, 0);
+      ctx.lineTo(r * 0.32, r * 0.66);
+      ctx.lineTo(-r * 0.18, r * 1.04);
+      ctx.lineTo(-r * 0.88, r * 0.58);
+      ctx.lineTo(-r * 0.72, 0);
+      ctx.lineTo(-r * 0.88, -r * 0.58);
+      ctx.lineTo(-r * 0.18, -r * 1.04);
+      ctx.lineTo(r * 0.32, -r * 0.66);
+      ctx.closePath();
+      break;
+    }
+    case 'boss': {
+      // Massive multi-plate tide monolith
+      ctx.moveTo(r * 1.12, -r * 0.38);
+      ctx.lineTo(r * 1.12, r * 0.38);
+      ctx.lineTo(r * 0.62, r * 0.98);
+      ctx.lineTo(-r * 0.1, r * 1.08);
+      ctx.lineTo(-r * 0.76, r * 0.88);
+      ctx.lineTo(-r * 1.1, r * 0.36);
+      ctx.lineTo(-r * 1.1, -r * 0.36);
+      ctx.lineTo(-r * 0.76, -r * 0.88);
+      ctx.lineTo(-r * 0.1, -r * 1.08);
+      ctx.lineTo(r * 0.62, -r * 0.98);
+      ctx.closePath();
+      break;
+    }
+  }
+}
+
+function drawEnemyDetails(
+  ctx: CanvasRenderingContext2D,
+  enemy: RenderEnemySnapshot,
+  r: number,
+): void {
+  const palette = PALETTE.enemies[enemy.kind];
+
+  // Inner charcoal core plate
+  ctx.fillStyle = palette.core;
+  ctx.beginPath();
+  ctx.arc(-r * 0.08, 0, r * 0.48, 0, Math.PI * 2);
+  ctx.fill();
+
+  switch (enemy.kind) {
+    case 'crawler': {
+      // Jagged sulfur dorsal fissures (wider below 50% HP)
+      const wounded = enemy.maxHp > 0 && enemy.hp / enemy.maxHp < 0.5;
+      ctx.strokeStyle = palette.accent;
+      ctx.lineWidth = wounded ? 2.6 : 1.7;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.2, -r * 0.48);
+      ctx.lineTo(r * 0.36, -r * 0.12);
+      ctx.lineTo(r * 0.22, r * 0.14);
+      ctx.lineTo(r * 0.34, r * 0.46);
+      ctx.moveTo(-r * 0.26, -r * 0.42);
+      ctx.lineTo(-r * 0.1, 0);
+      ctx.lineTo(-r * 0.26, r * 0.42);
+      ctx.stroke();
+      break;
+    }
+    case 'rusher': {
+      // High-visibility amber threat spine
+      ctx.fillStyle = palette.accent;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.82, 0);
+      ctx.lineTo(r * 0.05, r * 0.28);
+      ctx.lineTo(-r * 0.22, 0);
+      ctx.lineTo(r * 0.05, -r * 0.28);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'armored': {
+      // Heavy riveted front armor bulwark
+      ctx.fillStyle = palette.accent;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.86, -r * 0.34);
+      ctx.lineTo(r * 0.86, r * 0.34);
+      ctx.lineTo(r * 0.36, r * 0.66);
+      ctx.lineTo(r * 0.12, r * 0.34);
+      ctx.lineTo(r * 0.12, -r * 0.34);
+      ctx.lineTo(r * 0.36, -r * 0.66);
+      ctx.closePath();
+      ctx.fill();
+
+      // Corner rivets
+      ctx.fillStyle = palette.rim;
+      const rivets: readonly (readonly [number, number])[] = [
+        [r * 0.56, -r * 0.32],
+        [r * 0.56, r * 0.32],
+        [-r * 0.46, -r * 0.52],
+        [-r * 0.46, r * 0.52],
+      ];
+      for (const [rx, ry] of rivets) {
+        ctx.beginPath();
+        ctx.arc(rx, ry, Math.max(1.5, r * 0.085), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+    case 'splitter': {
+      // Molten cleavage fracture line
+      ctx.strokeStyle = palette.accent;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.65, 0);
+      ctx.lineTo(-r * 0.15, -r * 0.12);
+      ctx.lineTo(r * 0.22, r * 0.12);
+      ctx.lineTo(r * 0.65, 0);
+      ctx.stroke();
+      break;
+    }
+    case 'spitter': {
+      // Pressurized sulfur-amber dorsal sac
+      ctx.fillStyle = palette.accent;
+      ctx.beginPath();
+      ctx.arc(-r * 0.16, 0, r * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = palette.core;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      break;
+    }
+    case 'boss': {
+      // Furnace core ribs + heavy armor pauldrons
+      ctx.strokeStyle = palette.accent;
+      ctx.lineWidth = 3;
+      for (let i = -1; i <= 1; i += 1) {
+        const xOff = i * r * 0.28;
+        ctx.beginPath();
+        ctx.moveTo(xOff, -r * 0.52);
+        ctx.lineTo(xOff + r * 0.12, 0);
+        ctx.lineTo(xOff, r * 0.52);
+        ctx.stroke();
+      }
+      ctx.fillStyle = palette.accent;
+      ctx.beginPath();
+      ctx.arc(r * 0.45, 0, r * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+  }
+
+  // Ice-gray faceted shield carapace when enemy carries active shield
+  if (enemy.shield > 0 && enemy.maxShield > 0) {
+    const shieldRatio = clamp01(enemy.shield / enemy.maxShield);
+    const shieldR = r + 5;
+    ctx.save();
+    ctx.strokeStyle = palette.shield;
+    ctx.lineWidth = 3 + shieldRatio * 1.5;
+    ctx.globalAlpha = 0.45 + shieldRatio * 0.45;
+    ctx.beginPath();
+    ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
+    ctx.stroke();
+
+    ctx.fillStyle = palette.shield;
+    ctx.globalAlpha = 0.14 + shieldRatio * 0.12;
+    ctx.beginPath();
+    ctx.arc(0, 0, shieldR, -Math.PI * 0.58, Math.PI * 0.58);
+    ctx.lineTo(r * 0.3, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawEnemy(
+  ctx: CanvasRenderingContext2D,
+  enemy: RenderEnemySnapshot,
+  turret: RenderTurretSnapshot,
+  pipeline: FeedbackPipeline,
+  showBars: boolean,
+): void {
+  const ex = finiteOr(enemy.x, 0);
+  const ey = finiteOr(enemy.y, 0);
+  const evx = finiteOr(enemy.vx, 0);
+  const evy = finiteOr(enemy.vy, 0);
+  const tx = finiteOr(turret.x, ex);
+  const ty = finiteOr(turret.y, ey + 1);
+  const r = Math.max(6, finiteOr(enemy.radius, 18));
+  const speedSq = evx * evx + evy * evy;
+  const heading =
+    speedSq > 1e-3 ? Math.atan2(evy, evx) : Math.atan2(ty - ey, tx - ex);
+  const palette = PALETTE.enemies[enemy.kind];
+  const isBoss = enemy.isBoss === true || enemy.kind === 'boss';
+  const flash = pipeline.hitFlash.getFlashState(enemy.id, pipeline.accessibility);
+
+  ctx.save();
+  ctx.translate(ex, ey);
+
+  // Subtle grounded contact shadow
+  ctx.save();
+  ctx.translate(0, r * 0.18);
+  ctx.fillStyle = 'rgba(10, 12, 15, 0.46)';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r * 1.05, r * 0.85, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.rotate(heading);
+
+  // Crisp non-particle rear motion cut line for fast rushers
+  if (enemy.kind === 'rusher' && speedSq > 100) {
+    ctx.save();
+    ctx.globalAlpha = 0.45;
+    ctx.strokeStyle = palette.rim;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.8, 0);
+    ctx.lineTo(-r * 0.8 - 12, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Base shell fill + crisp tuff-white rim
+  traceEnemySilhouette(ctx, enemy.kind, r);
+  ctx.fillStyle = palette.shell;
+  ctx.fill();
+  ctx.lineWidth = isBoss ? 2.6 : 1.9;
+  ctx.strokeStyle = palette.rim;
+  ctx.stroke();
+
+  drawEnemyDetails(ctx, enemy, r);
+
+  // Hit flash layer: pure clean #FFFDF7 silhouette flash (or zero flash + subtle non-flash ring)
+  if (flash.active && flash.alpha > 0) {
+    ctx.save();
+    traceEnemySilhouette(ctx, enemy.kind, r);
+    ctx.globalAlpha = clamp01(flash.alpha);
+    ctx.fillStyle = PALETTE.feedback.hitFlash;
+    ctx.fill();
+    ctx.globalAlpha = clamp01(flash.alpha * 1.05);
+    ctx.lineWidth = isBoss ? 3.2 : 2.4;
+    ctx.strokeStyle = PALETTE.feedback.hitFlash;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+
+  // Accessibility non-flashing 2px cue outline + shrinking target ring when flash is disabled
+  if (flash.active && flash.alpha === 0 && flash.nonFlashCueAlpha > 0) {
+    const cueColor = flash.isHardHit
+      ? PALETTE.feedback.nonFlashHardCue
+      : PALETTE.feedback.nonFlashSoftCue;
+    const shrinkR = 14 - 10 * flash.progress;
+
+    ctx.save();
+    ctx.globalAlpha = clamp01(flash.nonFlashCueAlpha);
+    ctx.strokeStyle = cueColor;
+    ctx.lineWidth = 2;
+
+    // 2px crisp perimeter silhouette ring (non-flashing)
+    ctx.save();
+    ctx.rotate(heading);
+    traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // Instant shrinking hit confirmation ring (14px -> 4px, zero glow)
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(4, shrinkR), 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Compact HP / Shield micro-bars
+  const safeHp = finiteOr(enemy.hp, 0);
+  const safeMaxHp = finiteOr(enemy.maxHp, 0);
+  const safeShield = finiteOr(enemy.shield, 0);
+  const safeMaxShield = finiteOr(enemy.maxShield, 0);
+  if (showBars && (safeHp < safeMaxHp || safeShield > 0 || isBoss)) {
+    const barW = Math.max(28, r * (isBoss ? 2.4 : 1.9));
+    const barH = isBoss ? 6 : 4;
+    const bx = -barW * 0.5;
+    const by = -r - (safeShield > 0 ? 15 : 11);
+    const hpRatio = safeMaxHp > 0 ? clamp01(safeHp / safeMaxHp) : 0;
+
+    ctx.fillStyle = PALETTE.damageNumber.stroke;
+    ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+    ctx.fillStyle = hpRatio < 0.3 ? PALETTE.hud.hpLow : PALETTE.hud.hpFill;
+    ctx.fillRect(bx, by, barW * hpRatio, barH);
+
+    if (safeMaxShield > 0 && safeShield > 0) {
+      const shieldRatio = clamp01(safeShield / safeMaxShield);
+      const sby = by - 5;
+      ctx.fillStyle = PALETTE.damageNumber.stroke;
+      ctx.fillRect(bx - 1, sby - 1, barW + 2, 4);
+      ctx.fillStyle = PALETTE.hud.shieldFill;
+      ctx.fillRect(bx, sby, barW * shieldRatio, 2.5);
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawTurretBarrel(
+  ctx: CanvasRenderingContext2D,
+  weaponId: WeaponKind,
+  recoilOffset: number,
+  heatColor: string,
+): void {
+  const shift = -recoilOffset;
+  ctx.save();
+  ctx.translate(shift, 0);
+
+  switch (weaponId) {
+    case 'autocannon': {
+      ctx.fillStyle = PALETTE.turret.base;
+      ctx.fillRect(4, -9, 32, 6);
+      ctx.fillRect(4, 3, 32, 6);
+      ctx.fillStyle = PALETTE.turret.steel;
+      ctx.fillRect(8, -8, 24, 2);
+      ctx.fillRect(8, 4, 24, 2);
+      ctx.fillStyle = PALETTE.turret.trim;
+      ctx.fillRect(32, -9.5, 5, 7);
+      ctx.fillRect(32, 2.5, 5, 7);
+      break;
+    }
+    case 'scattergun': {
+      ctx.fillStyle = PALETTE.turret.base;
+      ctx.beginPath();
+      ctx.moveTo(4, -7);
+      ctx.lineTo(31, -12);
+      ctx.lineTo(31, 12);
+      ctx.lineTo(4, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.turret.steel;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = PALETTE.turret.trim;
+      ctx.fillRect(28, -12, 4, 24);
+      break;
+    }
+    case 'pierce_lance': {
+      ctx.fillStyle = PALETTE.turret.base;
+      ctx.fillRect(6, -7, 40, 4);
+      ctx.fillRect(6, 3, 40, 4);
+      ctx.fillStyle = PALETTE.projectile.overPen;
+      ctx.fillRect(10, -1.5, 34, 3);
+      ctx.fillStyle = PALETTE.turret.steel;
+      ctx.fillRect(6, -7, 36, 1.5);
+      break;
+    }
+    case 'boomerang_blade': {
+      ctx.strokeStyle = PALETTE.turret.steel;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(16, 0, 14, -Math.PI * 0.45, Math.PI * 0.45);
+      ctx.stroke();
+      ctx.fillStyle = PALETTE.turret.trim;
+      ctx.fillRect(4, -4, 16, 8);
+      break;
+    }
+    case 'incendiary_mortar': {
+      ctx.fillStyle = PALETTE.turret.base;
+      ctx.fillRect(4, -10, 26, 20);
+      ctx.fillStyle = PALETTE.turret.trim;
+      ctx.fillRect(25, -11, 6, 22);
+      ctx.fillStyle = heatColor;
+      ctx.fillRect(10, -6, 10, 12);
+      break;
+    }
+    case 'heavy_cannon': {
+      // Heavy reinforced cannon barrel + muzzle brake
+      ctx.fillStyle = PALETTE.turret.recess;
+      ctx.fillRect(4, -8, 36, 16);
+      ctx.fillStyle = PALETTE.turret.base;
+      ctx.fillRect(6, -6.5, 31, 13);
+      ctx.fillStyle = PALETTE.turret.steel;
+      ctx.fillRect(8, -5, 26, 3);
+      ctx.fillStyle = PALETTE.turret.trim;
+      ctx.fillRect(34, -8.5, 7, 17);
+      ctx.fillStyle = PALETTE.turret.recess;
+      ctx.fillRect(36, -6.5, 2.5, 3.5);
+      ctx.fillRect(36, 3, 2.5, 3.5);
+      break;
+    }
+  }
+
+  // Heat vent indicator strip along breech
+  ctx.fillStyle = heatColor;
+  ctx.fillRect(8, -1.5, 14, 3);
+  ctx.restore();
+}
+
+function drawTurret(
+  ctx: CanvasRenderingContext2D,
+  turret: RenderTurretSnapshot,
+  recoilOffset: number,
+): void {
+  const tx = finiteOr(turret.x, 0);
+  const ty = finiteOr(turret.y, 0);
+  const aimAngle = finiteOr(turret.aimAngle, -Math.PI / 2);
+  const safeRecoil = Math.max(0, finiteOr(recoilOffset, 0));
+  const safeHeat = finiteOr(turret.heat, 0);
+  const safeMaxHeat = finiteOr(turret.maxHeat, 0);
+  const heatRatio = safeMaxHeat > 0 ? clamp01(safeHeat / safeMaxHeat) : 0;
+  const heatColor = resolveHeatColor(heatRatio, turret.overheated);
+
+  ctx.save();
+  ctx.translate(tx, ty);
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(8, 10, 12, 0.55)';
+  ctx.beginPath();
+  ctx.arc(0, 4, 30, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Octagonal static base plinth
+  ctx.beginPath();
+  const baseR = 27;
+  for (let i = 0; i < 8; i += 1) {
+    const a = (Math.PI / 4) * i + Math.PI / 8;
+    const vx = Math.cos(a) * baseR;
+    const vy = Math.sin(a) * baseR;
+    if (i === 0) {
+      ctx.moveTo(vx, vy);
+    } else {
+      ctx.lineTo(vx, vy);
+    }
+  }
+  ctx.closePath();
+  ctx.fillStyle = PALETTE.turret.recess;
+  ctx.fill();
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = PALETTE.turret.base;
+  ctx.stroke();
+
+  // Heat dissipation ring
+  ctx.strokeStyle = PALETTE.turret.recess;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(0, 0, 21, 0, Math.PI * 2);
+  ctx.stroke();
+
+  if (heatRatio > 0.01 || turret.overheated) {
+    ctx.strokeStyle = heatColor;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.arc(
+      0,
+      0,
+      21,
+      -Math.PI / 2,
+      -Math.PI / 2 + Math.PI * 2 * Math.max(0.08, heatRatio),
+    );
+    ctx.stroke();
+  }
+
+  // Rotating turret breech + recoiling barrel
+  ctx.save();
+  ctx.rotate(aimAngle);
+  drawTurretBarrel(ctx, turret.weaponId, safeRecoil, heatColor);
+
+  // Armored breech housing
+  ctx.fillStyle = PALETTE.turret.base;
+  ctx.beginPath();
+  ctx.arc(0, 0, 15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = PALETTE.turret.steel;
+  ctx.stroke();
+
+  // Center sightline core node
+  ctx.fillStyle = turret.overheated ? PALETTE.heat.overheat : PALETTE.turret.sight;
+  ctx.beginPath();
+  ctx.arc(2, 0, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawProjectiles(
+  ctx: CanvasRenderingContext2D,
+  projectiles: readonly RenderProjectileSnapshot[],
+): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  for (const proj of projectiles) {
+    const px = finiteOr(proj.x, 0);
+    const py = finiteOr(proj.y, 0);
+    const prevX = finiteOr(proj.prevX, px);
+    const prevY = finiteOr(proj.prevY, py);
+    const isOverPen = Number.isFinite(proj.piercedCount) && proj.piercedCount > 0;
+    const dx = px - prevX;
+    const dy = py - prevY;
+    const angle = Math.hypot(dx, dy) > 1e-3 ? Math.atan2(dy, dx) : -Math.PI / 2;
+    const r = Math.max(2.5, finiteOr(proj.radius, 4));
+
+    // Tracer streak
+    const isLance = proj.weaponId === 'pierce_lance';
+    ctx.strokeStyle =
+      isOverPen || isLance ? PALETTE.projectile.overPen : PALETTE.projectile.ember;
+    ctx.lineWidth = isOverPen ? r * 1.35 : isLance ? r * 0.95 : r * 1.15;
+    ctx.globalAlpha = proj.weaponId === 'boomerang_blade' ? 0.3 : 0.85;
+    ctx.beginPath();
+    ctx.moveTo(prevX, prevY);
+    ctx.lineTo(px, py);
+    ctx.stroke();
+
+    // Weapon-differentiated projectile silhouette
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(angle);
+    ctx.globalAlpha = 1;
+
+    if (proj.weaponId === 'boomerang_blade') {
+      const spin = (px + py) * 0.08;
+      ctx.rotate(spin);
+      ctx.fillStyle = PALETTE.enemies.rusher.rim;
+      ctx.strokeStyle = isOverPen ? PALETTE.projectile.overPen : PALETTE.projectile.core;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(r * 1.9, 0);
+      ctx.lineTo(0, r * 1.1);
+      ctx.lineTo(-r * 1.9, 0);
+      ctx.lineTo(0, -r * 1.1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (proj.weaponId === 'incendiary_mortar') {
+      ctx.fillStyle = PALETTE.enemies.armored.shell;
+      ctx.strokeStyle = PALETTE.turret.steel;
+      ctx.lineWidth = 1.4;
+      traceRoundedRect(ctx, -r * 1.4, -r * 0.95, r * 2.8, r * 1.9, r * 0.45);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = PALETTE.heat.hot;
+      ctx.beginPath();
+      ctx.arc(r * 0.95, 0, Math.max(2, r * 0.45), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (isLance) {
+      ctx.fillStyle = proj.isCrit ? PALETTE.damageNumber.crit : PALETTE.projectile.core;
+      ctx.beginPath();
+      ctx.moveTo(r * 2.8, 0);
+      ctx.lineTo(-r * 1.6, r * 0.65);
+      ctx.lineTo(-r * 1.0, 0);
+      ctx.lineTo(-r * 1.6, -r * 0.65);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = proj.isCrit ? PALETTE.damageNumber.crit : PALETTE.projectile.core;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 1.9, r * 0.82, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawBackParticles(
+  ctx: CanvasRenderingContext2D,
+  particles: readonly ParticleItem[],
+): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  for (const p of particles) {
+    if (p.kind === 'overpen_trail') {
+      // Ice-white cyan over-penetration filament
+      ctx.save();
+      ctx.globalAlpha = clamp01(p.alpha * 0.4);
+      ctx.strokeStyle = PALETTE.projectile.overPen;
+      ctx.lineWidth = p.size * 2.6;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x2, p.y2);
+      ctx.stroke();
+
+      ctx.globalAlpha = clamp01(p.alpha);
+      ctx.strokeStyle = PALETTE.projectile.core;
+      ctx.lineWidth = Math.max(1.2, p.size * 0.85);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x2, p.y2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (p.kind === 'ash_ring') {
+      // Crisp expanding ash shock ring on enemy kill
+      ctx.save();
+      ctx.globalAlpha = clamp01(p.alpha * 0.9);
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = Math.max(1.5, 4 * p.alpha);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(1, p.size), 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = clamp01(p.alpha * 0.55);
+      ctx.strokeStyle = p.strokeColor;
+      ctx.lineWidth = Math.max(1, 2 * p.alpha);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(1, p.size * 0.72), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawFrontParticles(
+  ctx: CanvasRenderingContext2D,
+  particles: readonly ParticleItem[],
+): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  for (const p of particles) {
+    if (p.kind === 'muzzle_flash') {
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+      ctx.globalAlpha = clamp01(p.alpha);
+
+      // Outer ember cone
+      ctx.fillStyle = p.strokeColor;
+      ctx.beginPath();
+      ctx.moveTo(0, -p.size * 0.52);
+      ctx.lineTo(p.length, 0);
+      ctx.lineTo(0, p.size * 0.52);
+      ctx.closePath();
+      ctx.fill();
+
+      // White-hot inner core
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.moveTo(0, -p.size * 0.28);
+      ctx.lineTo(p.length * 0.65, 0);
+      ctx.lineTo(0, p.size * 0.28);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (p.kind === 'hit_spark') {
+      const len = Math.max(5, p.length * (0.55 + 0.45 * p.alpha));
+      const tx = p.x - Math.cos(p.angle) * len;
+      const ty = p.y - Math.sin(p.angle) * len;
+      const coreW = Math.max(1, p.size);
+      ctx.save();
+      ctx.globalAlpha = clamp01(p.alpha * 0.65);
+      ctx.strokeStyle = p.strokeColor;
+      ctx.lineWidth = coreW + 1.1;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+
+      ctx.globalAlpha = clamp01(p.alpha);
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = coreW;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      ctx.restore();
+    } else if (p.kind === 'shell_shard') {
+      const s = Math.max(1.5, p.size);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+      ctx.globalAlpha = clamp01(p.alpha);
+      ctx.fillStyle = p.color;
+      ctx.strokeStyle = p.strokeColor;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(s * 1.1, 0);
+      ctx.lineTo(0, s * 0.72);
+      ctx.lineTo(-s * 0.95, s * 0.25);
+      ctx.lineTo(-s * 0.55, -s * 0.78);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.restore();
+}
+
+function tierSortOrder(item: DamageNumberItem): number {
+  switch (item.tier) {
+    case 'armored':
+      return 0;
+    case 'normal':
+      return 1;
+    case 'crit':
+      return 2;
+  }
+}
+
+function drawDamageNumbers(
+  ctx: CanvasRenderingContext2D,
+  items: readonly DamageNumberItem[],
+  road: RenderRoadBounds,
+): void {
+  if (items.length === 0) {
+    return;
+  }
+
+  const ordered = items.slice().sort((a, b) => tierSortOrder(a) - tierSortOrder(b));
+  const rawMinX = road.left + 36;
+  const rawMaxX = road.right - 36;
+  const minX = rawMinX <= rawMaxX ? rawMinX : (road.left + road.right) * 0.5;
+  const maxX = rawMinX <= rawMaxX ? rawMaxX : minX;
+  const rawMinY = road.top + 24;
+  const rawMaxY = road.bottom - 24;
+  const minY = rawMinY <= rawMaxY ? rawMinY : (road.top + road.bottom) * 0.5;
+  const maxY = rawMinY <= rawMaxY ? rawMaxY : minY;
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  for (const item of ordered) {
+    const drawX = clamp(finiteOr(item.x, minX), minX, maxX);
+    const drawY = clamp(finiteOr(item.y, minY), minY, maxY);
+    const drawScale = Math.max(0.5, finiteOr(item.scale, 1));
+    ctx.save();
+    ctx.translate(drawX, drawY);
+    ctx.scale(drawScale, drawScale);
+    ctx.globalAlpha = clamp01(item.alpha);
+
+    const weight = item.tier === 'crit' ? 900 : item.tier === 'normal' ? 800 : 700;
+    ctx.font = `${weight} ${item.fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
+
+    if (item.tier === 'crit') {
+      // Heavy warm-obsidian drop shadow for instant figure-ground pop
+      ctx.lineWidth = 6.5;
+      ctx.strokeStyle = PALETTE.damageNumber.critShadow;
+      ctx.strokeText(item.text, 0, 3);
+    }
+
+    ctx.lineWidth = item.tier === 'crit' ? 5.2 : 4;
+    ctx.strokeStyle = item.strokeColor;
+    ctx.strokeText(item.text, 0, 0);
+
+    ctx.fillStyle = item.color;
+    ctx.fillText(item.text, 0, 0);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawMinimalHud(
+  ctx: CanvasRenderingContext2D,
+  snapshot: RenderWorldSnapshot,
+  road: RenderRoadBounds,
+  width: number,
+  pipeline: FeedbackPipeline,
+): void {
+  const pad = 16;
+  const minReadablePanelW = 96;
+  const isHorizontal = road.orientation === 'horizontal';
+  const horizontalMaxW = Math.min(228, Math.max(0, Math.floor((width - pad * 2 - 16) / 2)));
+  const horizontalFitsTop = road.top >= pad + 68 + 8;
+  const leftAvail = isHorizontal
+    ? horizontalFitsTop
+      ? horizontalMaxW
+      : 0
+    : Math.max(0, road.left - pad - 8);
+  const rightAvail = isHorizontal
+    ? horizontalFitsTop
+      ? horizontalMaxW
+      : 0
+    : Math.max(0, width - road.right - pad - 8);
+  const drawLeft = leftAvail >= minReadablePanelW;
+  const drawRight = rightAvail >= minReadablePanelW;
+  const leftW = Math.min(232, leftAvail);
+  const rightW = Math.min(232, rightAvail);
+  const rx = width - pad - rightW;
+
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  // Left shoulder panel: turret HP & heat compact readout (strictly never enters vertical road zone)
+  if (drawLeft) {
+    traceRoundedRect(ctx, pad, pad, leftW, 68, 4);
+    ctx.fillStyle = PALETTE.hud.panelBg;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.hud.panelBorder;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    const safeHp = finiteOr(snapshot.turret.hp, 0);
+    const safeMaxHp = finiteOr(snapshot.turret.maxHp, 0);
+    const safeHeat = finiteOr(snapshot.turret.heat, 0);
+    const safeMaxHeat = finiteOr(snapshot.turret.maxHeat, 0);
+    const hpRatio = safeMaxHp > 0 ? clamp01(safeHp / safeMaxHp) : 0;
+    const heatRatio = safeMaxHeat > 0 ? clamp01(safeHeat / safeMaxHeat) : 0;
+    const barX = pad + 40;
+    const barW = Math.max(24, leftW - 50);
+
+    ctx.fillStyle = PALETTE.hud.textMuted;
+    ctx.font = '700 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText('耐久', pad + 10, pad + 13);
+    ctx.fillStyle = PALETTE.road.void;
+    ctx.fillRect(barX, pad + 15, barW, 10);
+    ctx.fillStyle = hpRatio < 0.3 ? PALETTE.hud.hpLow : PALETTE.hud.hpFill;
+    ctx.fillRect(barX, pad + 15, barW * hpRatio, 10);
+
+    ctx.fillStyle = PALETTE.hud.textMuted;
+    ctx.fillText('热量', pad + 10, pad + 40);
+    ctx.fillStyle = PALETTE.road.void;
+    ctx.fillRect(barX, pad + 42, barW, 10);
+    ctx.fillStyle = resolveHeatColor(heatRatio, snapshot.turret.overheated);
+    ctx.fillRect(barX, pad + 42, barW * heatRatio, 10);
+    // 75% overheat warning tick
+    ctx.fillStyle = PALETTE.turret.sight;
+    ctx.fillRect(barX + barW * 0.75, pad + 40, 1.5, 14);
+
+    if (snapshot.turret.overheated) {
+      ctx.fillStyle = PALETTE.heat.overheat;
+      ctx.font = '800 11px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText('过热锁定', pad + 10, pad + 72);
+    }
+  }
+
+  // Right shoulder panel: 第 X 潮 & kill counter (strictly never enters vertical road zone)
+  if (drawRight) {
+    traceRoundedRect(ctx, rx, pad, rightW, 68, 4);
+    ctx.fillStyle = PALETTE.hud.panelBg;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.hud.panelBorder;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    const safeTide = Math.max(0, Math.round(finiteOr(snapshot.tide, 0)));
+    const safeTotalTides = Math.max(0, Math.round(finiteOr(snapshot.totalTides, 0)));
+    const safeKills = Math.max(0, Math.round(finiteOr(snapshot.kills, 0)));
+
+    ctx.fillStyle = PALETTE.hud.textPrimary;
+    ctx.font = '800 16px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`第 ${safeTide} / ${safeTotalTides} 潮`, rx + 12, pad + 10);
+
+    ctx.fillStyle = PALETTE.hud.textMuted;
+    ctx.font = '700 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`击破 ${safeKills}`, rx + 12, pad + 38);
+
+    const progOffset = Math.min(82, Math.max(58, Math.floor(rightW * 0.56)));
+    const progX = rx + progOffset;
+    const progW = Math.max(16, rightW - progOffset - 10);
+    ctx.fillStyle = PALETTE.road.void;
+    ctx.fillRect(progX, pad + 42, progW, 7);
+    ctx.fillStyle = PALETTE.turret.trim;
+    ctx.fillRect(progX, pad + 42, progW * clamp01(snapshot.tideProgress), 7);
+
+    if (pipeline.hitstop.isFrozen) {
+      ctx.fillStyle = PALETTE.damageNumber.crit;
+      ctx.font = '700 12px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(
+        `顿帧 ${Math.round(pipeline.hitstop.remainingMs)}ms`,
+        width - pad,
+        pad + 74,
+      );
+    }
+  }
+
+  ctx.restore();
+}
+
+export function renderBattleCanvas(
+  ctx: CanvasRenderingContext2D,
+  snapshot: RenderWorldSnapshot,
+  pipeline: FeedbackPipeline,
+  options: RenderCanvasOptions = {},
+): void {
+  const width = Math.max(1, Number.isFinite(snapshot.width) ? snapshot.width : 1280);
+  const height = Math.max(1, Number.isFinite(snapshot.height) ? snapshot.height : 720);
+  const road = sanitizeRoad(snapshot.road, width, height);
+  const showAimReticle = options.showAimReticle !== false;
+  const showEnemyBars = options.showEnemyBars !== false;
+  const showMinimalHud = options.showMinimalHud === true;
+
+  ctx.save();
+
+  // Fill background before camera transform so screen shake never exposes blank margins
+  ctx.fillStyle = PALETTE.road.void;
+  ctx.fillRect(0, 0, width, height);
+
+  const shake = pipeline.screenShake.sample(pipeline.accessibility);
+  const activeParticles = pipeline.particles.getActive();
+  const activeDamageNumbers = pipeline.damageNumbers.getActive();
+  const maxSightLength = Math.hypot(width, height);
+
+  ctx.save();
+  if (shake.offsetX !== 0 || shake.offsetY !== 0 || shake.rotationRad !== 0) {
+    ctx.translate(width * 0.5 + shake.offsetX, height * 0.5 + shake.offsetY);
+    if (shake.rotationRad !== 0) {
+      ctx.rotate(shake.rotationRad);
+    }
+    ctx.translate(-width * 0.5, -height * 0.5);
+  }
+
+  drawRoadEnvironment(ctx, width, height, road, snapshot.turret);
+  drawAimSightline(ctx, snapshot.turret, maxSightLength);
+  drawBackParticles(ctx, activeParticles);
+
+  for (const enemy of snapshot.enemies) {
+    drawEnemy(ctx, enemy, snapshot.turret, pipeline, showEnemyBars);
+  }
+
+  drawTurret(ctx, snapshot.turret, pipeline.recoilOffset);
+  drawProjectiles(ctx, snapshot.projectiles);
+  drawFrontParticles(ctx, activeParticles);
+
+  // Damage numbers always render above enemies, flashes, projectiles, and particles
+  drawDamageNumbers(ctx, activeDamageNumbers, road);
+
+  if (showAimReticle) {
+    drawAimReticle(ctx, snapshot.turret, maxSightLength);
+  }
+  ctx.restore();
+
+  if (showMinimalHud) {
+    drawMinimalHud(ctx, snapshot, road, width, pipeline);
+  }
+
+  ctx.restore();
+}

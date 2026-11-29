@@ -1,0 +1,341 @@
+import type {
+  AsherArchetype,
+  SimEvent,
+  SimPhase,
+  SimState,
+} from '../sim/types';
+import type {
+  BattlePhase,
+  EnemyArchetype,
+  RenderEnemySnapshot,
+  RenderProjectileSnapshot,
+  RenderSimEvent,
+  RenderWorldSnapshot,
+  SimPresentationAdapter,
+  WeaponKind,
+} from './contracts';
+
+export interface SimEventAdapterContext {
+  readonly turretX: number;
+  readonly turretY: number;
+  readonly heat: number;
+  readonly maxHeat: number;
+  readonly tide: number;
+  readonly totalTides: number;
+  readonly enemyKinds?: ReadonlyMap<number, EnemyArchetype>;
+}
+
+function mapWeaponKind(weaponId: string): WeaponKind {
+  switch (weaponId) {
+    case 'heavy_cannon':
+    case 'ridgebreaker':
+      return 'heavy_cannon';
+    case 'scattergun':
+    case 'scatter_gun':
+      return 'scattergun';
+    case 'pierce_lance':
+      return 'pierce_lance';
+    case 'boomerang_blade':
+      return 'boomerang_blade';
+    case 'incendiary_mortar':
+    case 'cinderlob':
+      return 'incendiary_mortar';
+    case 'autocannon':
+    case 'ashrain':
+    default:
+      return 'autocannon';
+  }
+}
+
+function mapEnemyArchetype(archetype: AsherArchetype, isBoss: boolean): EnemyArchetype {
+  if (isBoss || archetype === 'warden') {
+    return 'boss';
+  }
+  switch (archetype) {
+    case 'sprinter':
+      return 'rusher';
+    case 'armored':
+      return 'armored';
+    case 'splitter':
+      return 'splitter';
+    case 'spitter':
+      return 'spitter';
+    case 'crawler':
+      return 'crawler';
+  }
+}
+
+export function mapKillEnemyKind(
+  kind: string,
+  isBoss: boolean,
+  isSplit: boolean,
+): EnemyArchetype {
+  if (isBoss) {
+    return 'boss';
+  }
+  if (isSplit) {
+    return 'splitter';
+  }
+  const normalized = kind.toLowerCase();
+  if (normalized.includes('warden') || normalized.includes('boss')) {
+    return 'boss';
+  }
+  if (normalized.includes('sprinter') || normalized.includes('rusher')) {
+    return 'rusher';
+  }
+  if (normalized.includes('armored') || normalized.includes('shield')) {
+    return 'armored';
+  }
+  if (normalized.includes('splitter')) {
+    return 'splitter';
+  }
+  if (normalized.includes('spitter')) {
+    return 'spitter';
+  }
+  return 'crawler';
+}
+
+function mapBattlePhase(phase: SimPhase): BattlePhase {
+  switch (phase) {
+    case 'upgrade':
+    case 'boss_intro':
+    case 'victory':
+    case 'defeat':
+      return phase;
+    case 'combat':
+    case 'intermission':
+      return 'combat';
+  }
+}
+
+function extractContext(
+  source: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext | undefined,
+): SimEventAdapterContext | undefined {
+  if (!source) {
+    return undefined;
+  }
+  if ('turret' in source) {
+    const enemyKinds = new Map<number, EnemyArchetype>();
+    for (const asher of source.ashers) {
+      enemyKinds.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+    }
+    return {
+      turretX: source.turret.x,
+      turretY: source.turret.y,
+      heat: source.turret.heat,
+      maxHeat: source.turret.spec.maxHeat,
+      tide: source.tide,
+      totalTides: source.totalTides,
+      enemyKinds,
+    };
+  }
+  return source;
+}
+
+export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnapshot {
+  const enemies: RenderEnemySnapshot[] = state.ashers.map((asher) => ({
+    id: String(asher.id),
+    kind: mapEnemyArchetype(asher.archetype, asher.isBoss),
+    x: asher.x,
+    y: asher.y,
+    vx: asher.vx,
+    vy: asher.vy,
+    radius: asher.radius,
+    hp: asher.hp,
+    maxHp: asher.maxHp,
+    shield: asher.shield,
+    maxShield: asher.maxShield,
+    isBoss: asher.isBoss,
+    hardness: asher.hardness,
+  }));
+
+  const projectiles: RenderProjectileSnapshot[] = state.projectiles.map((proj) => ({
+    id: String(proj.id),
+    weaponId: mapWeaponKind(proj.weaponId),
+    x: proj.x,
+    y: proj.y,
+    prevX: proj.prevX,
+    prevY: proj.prevY,
+    radius: proj.radius,
+    piercedCount: proj.piercedCount,
+    isCrit: proj.isCrit,
+  }));
+
+  return {
+    tick: state.tick,
+    elapsedMs: state.elapsedMs,
+    width: state.world.width,
+    height: state.world.height,
+    road: {
+      left: state.world.roadLeft,
+      right: state.world.roadRight,
+      top: 0,
+      bottom: state.world.height,
+      orientation: 'vertical',
+    },
+    phase: mapBattlePhase(state.phase),
+    tide: state.tide,
+    totalTides: state.totalTides,
+    tideProgress: state.tideProgress,
+    kills: state.kills,
+    turret: {
+      x: state.turret.x,
+      y: state.turret.y,
+      aimAngle: state.turret.aimAngle,
+      hp: state.hp,
+      maxHp: state.maxHp,
+      heat: state.turret.heat,
+      maxHeat: state.turret.spec.maxHeat,
+      overheated: state.turret.overheated,
+      weaponId: mapWeaponKind(state.turret.spec.id),
+    },
+    enemies,
+    projectiles,
+  };
+}
+
+export function adaptSimEventsToRenderEvents(
+  events: readonly SimEvent[],
+  stateOrContext?: Pick<SimState, 'turret' | 'tide' | 'totalTides' | 'ashers'> | SimEventAdapterContext,
+): RenderSimEvent[] {
+  const ctx = extractContext(stateOrContext);
+  const out: RenderSimEvent[] = [];
+
+  for (const ev of events) {
+    switch (ev.type) {
+      case 'fire':
+        out.push({
+          type: 'fire',
+          weaponId: mapWeaponKind(ev.weaponId),
+          x: ev.muzzleX,
+          y: ev.muzzleY,
+          angle: ev.angle,
+        });
+        break;
+      case 'hit':
+        out.push({
+          type: 'hit',
+          targetId: String(ev.targetId),
+          x: ev.x,
+          y: ev.y,
+          damage: ev.damage,
+          isCrit: ev.isCrit,
+          shieldDamage: ev.shieldDamage,
+          hpDamage: ev.hpDamage,
+          armorMitigated: ev.armorMitigated > 0,
+          hardness: ev.hardness,
+          piercedCount: ev.piercedCount,
+          angle: ev.angle,
+        });
+        break;
+      case 'kill': {
+        const mappedKind =
+          ctx?.enemyKinds?.get(ev.targetId) ??
+          mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
+        out.push({
+          type: 'kill',
+          targetId: String(ev.targetId),
+          kind: mappedKind,
+          x: ev.x,
+          y: ev.y,
+          radius: ev.radius,
+          angle: ev.angle,
+          overkillDamage: ev.overkillDamage,
+          isBoss: ev.isBoss,
+          isSplit: ev.isSplit,
+        });
+        break;
+      }
+      case 'overheat':
+        if (ev.entered) {
+          out.push({
+            type: 'overheat',
+            x: ctx?.turretX ?? 0,
+            y: ctx?.turretY ?? 0,
+            heat: ctx?.heat ?? 100,
+            maxHeat: ctx?.maxHeat ?? 100,
+          });
+        }
+        break;
+      case 'turret_hit': {
+        const tx = ctx?.turretX ?? ev.sourceX;
+        const ty = ctx?.turretY ?? ev.sourceY;
+        const dx = tx - ev.sourceX;
+        const dy = ty - ev.sourceY;
+        const angle =
+          Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9
+            ? Math.atan2(dy, dx)
+            : Math.PI / 2;
+        out.push({
+          type: 'turret_hit',
+          x: tx,
+          y: ty,
+          damage: ev.damage,
+          angle,
+          hpRemaining: ev.remainingHp,
+        });
+        break;
+      }
+      case 'tide_start':
+        out.push({
+          type: 'tide_start',
+          tide: ev.tide,
+          totalTides: ev.totalTides,
+        });
+        break;
+      case 'tide_clear':
+        out.push({
+          type: 'tide_clear',
+          tide: ev.tide,
+          totalTides: ctx?.totalTides ?? 20,
+        });
+        break;
+      case 'boss_spawn':
+        out.push({
+          type: 'boss_spawn',
+          targetId: String(ev.bossId),
+          x: ev.x,
+          y: ev.y,
+          tide: ctx?.tide ?? 5,
+        });
+        break;
+      case 'run_end':
+        break;
+    }
+  }
+  return out;
+}
+
+export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> {
+  let lastContext: SimEventAdapterContext | undefined;
+  let prevEnemyKinds: ReadonlyMap<number, EnemyArchetype> | undefined;
+
+  return {
+    toRenderSnapshot(simState: SimState): RenderWorldSnapshot {
+      prevEnemyKinds = lastContext?.enemyKinds;
+      lastContext = extractContext(simState);
+      return adaptSimStateToRenderSnapshot(simState);
+    },
+    toRenderEvents(simEvents: readonly SimEvent[], simSnapshot?: SimState): RenderSimEvent[] {
+      const freshCtx = simSnapshot ? extractContext(simSnapshot) : undefined;
+      const mergedKinds = new Map<number, EnemyArchetype>(prevEnemyKinds);
+      if (lastContext?.enemyKinds) {
+        for (const [id, kind] of lastContext.enemyKinds) {
+          mergedKinds.set(id, kind);
+        }
+      }
+      if (freshCtx?.enemyKinds) {
+        for (const [id, kind] of freshCtx.enemyKinds) {
+          mergedKinds.set(id, kind);
+        }
+      }
+      const baseCtx = freshCtx ?? lastContext;
+      const ctx = baseCtx ? { ...baseCtx, enemyKinds: mergedKinds } : undefined;
+      if (freshCtx) {
+        prevEnemyKinds = lastContext?.enemyKinds;
+        lastContext = freshCtx;
+      }
+      return adaptSimEventsToRenderEvents(simEvents, ctx);
+    },
+  };
+}
