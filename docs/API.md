@@ -20,11 +20,11 @@
 | 逻辑世界尺寸 | `540 × 960` 逻辑像素，原点 `(0, 0)` 在左上角，Y 轴向下 | `WORLD_WIDTH = 540`, `WORLD_HEIGHT = 960` |
 | 公路与防线 | 公路水平区间 `[50, 490]`，防线 `y = 820`，炮台中心 `(270, 860)` | `ROAD_LEFT`, `ROAD_RIGHT`, `DEFENSE_LINE_Y`, `TURRET_X`, `TURRET_Y` |
 | 固定时间步长 | `60 Hz`，单 tick `dt = 1 / 60 s`（`16.6667 ms`） | `TICK_RATE = 60`, `FIXED_DT`, `FIXED_DT_MS` |
-| 速度 | 像素/秒（`px/s`） | — |
+| 速度与移速保护 | 像素/秒（`px/s`）；灰者生成时若 `spec.speed` 为负数或非有限值则回退 `DEFAULT_ASHER_SPEC.speed`，仅显式 `0` 保留静止靶标语义，所有移动灰者乘算速度倍率后保底 `>= MIN_MOVING_ASHER_SPEED` 防止顶线外死锁 | `MIN_MOVING_ASHER_SPEED = 4` |
 | 角度 | 弧度（`rad`），`0` 指向右，`-π/2` 指向上；瞄准输入先钳制 `aimY <= turret.y - 16`，最终扇区限位 `[-π + 0.16, -0.16]` | `MIN_AIM_ANGLE`, `MAX_AIM_ANGLE`, `AIM_Y_MIN_OFFSET = 16` |
 | 热量 | `0 ~ maxHeat`（默认 `0 ~ 100`）；持续开火期间累积热量不散热，达到 `maxHeat` 进入过热锁定；仅在过热、主动停火（`holdFire: false`）或潮间休整（`1.6×`）时散热，过热后降至 `maxHeat * overheatUnlockRatio` 解锁 | `DEFAULT_TURRET_SPEC` |
 | 硬度与闪白 | `hardness ∈ [0, 1]`（无甲无盾为 `0`）；受击闪白时长 `flashMs = Math.round(80 * (1 - hardness * 0.55))`（无甲 `80ms`，高甲/带盾更短，下限 `36ms`） | `BASE_HIT_FLASH_MS = 80`, `HIT_FLASH_HARDNESS_FACTOR = 0.55` |
-| 碰撞判定 | 子弹采用连续扫掠线段-圆碰撞；新发射子弹首帧扫掠起点为炮台中心 `(turret.x, turret.y)` 防止贴脸穿模；仅对进入顶栏（`y = 66`）下方可视区（`y + radius > TOP_ENGAGE_Y = 74`）的灰者生效，避免屏幕外或顶栏下堵门秒杀 | `TURRET_MUZZLE_LENGTH = 34`, `TOP_ENGAGE_Y = 74` |
+| 碰撞与同道软分离 | 子弹采用连续扫掠线段-圆碰撞；新发射子弹首帧扫掠起点为炮台中心 `(turret.x, turret.y)` 防止贴脸穿模；仅对进入顶栏（`y = 66`）下方可视区（`y + radius > TOP_ENGAGE_Y = 74`）的灰者生效。每帧推进位移后对存活移动灰者（`vy > 0`）按 `id` 升序执行确定性同道软分离（优先按体型反比横向绕行并严格钳位公路 `[roadLeft + r, roadRight - r]`，对已入场近距对子施加轻微纵向让行且绝不推回不可射击区；绝不扰动 `speed === 0` 静止靶标） | `TURRET_MUZZLE_LENGTH = 34`, `TOP_ENGAGE_Y = 74` |
 | 规则卡与潮间节拍 | 系统组 `ROAD_LENGTH = 1000` 换算为逻辑世界像素的比例为 `0.75`（跳弹搜索缩放 `1.15`）；非终潮清场默认自动修复防线 `10` 点耐久（受 `tideRepairMultiplier` 缩放）；清潮后若 `enableUpgrades === true` 且尚有可抽卡，先进入 `POST_CLEAR_PAUSE_TICKS = 36`（`0.6s`）短暂停顿欣赏击杀炸裂，随后弹入 `'upgrade'` 阶段 | `ROAD_TO_WORLD_SCALE = 0.75`, `RICOCHET_SEARCH_SCALE = 1.15`, `DEFAULT_TIDE_CLEAR_REPAIR = 10`, `POST_CLEAR_PAUSE_TICKS = 36` |
 
 ---
@@ -50,8 +50,8 @@
     1. `ballistics-trifurcate-prism`（三棱折裂 · `split_projectile`）：齐射弹道折射为 3 束 12° 扇面（中心束直击），单伤 ×0.52，贯穿 -1（最低 0 即命中 1 目标）。
     2. `chassis-kill-vent`（杀烬急冷 · `kill_heat_vent`）：被动散热降至 52%，每击杀立即排出 11 点热量并在过热锁死时削减 0.45s 锁死（先削 `overheatExtraLockTicks`，余量按 `overheatCoolRate` 折算扣热，触及解锁线即刻解锁）。
     3. `survival-redline-adrenaline`（濒死狂振 · `missing_hp_overdrive`）：炮体每损失 10% 耐久，开火射速 +22%、单发产热 +3.5%，潮间自动修复量降至 55%。
-    4. `chassis-overheat-blast`（熔芯泄爆 · `overheat_blast`）：进入过热瞬间向炮壁前 `380 × ROAD_TO_WORLD_SCALE`（`285 px`）释放热浪震爆（250 伤、200 路距击退、80% 破甲），派发 `overheat_blast` 事件，且过热锁死额外延长 `0.7s`（42 ticks 期间不降温）。
-    5. `ballistics-ricochet-edge`（路障跳弹 · `ricochet_on_hit`）：首次直击伤害降至 64%，命中后向 `114 × 1.15`（`~131 px`）内最近未命中灰者弹跳 1 次并将反弹伤害提升至 114%。
+    4. `chassis-overheat-blast`（熔芯泄爆 · `overheat_blast`）：进入过热瞬间向炮壁前全路宽横带 `defenseLineY - y <= 380 × ROAD_TO_WORLD_SCALE + r`（`285 px` 纵深）释放热浪震爆（250 伤、200 路距击退、80% 破甲），派发 `overheat_blast` 事件，且过热锁死额外延长 `0.7s`（42 ticks 期间不降温）；存活击退目标按确定性后排优先顺序（`min(originalY, defenseLineY - r)` 升序、原 `y` 升序、`id` 升序）做防叠校验（无重叠保持精确 `targetY` 与原 `x`，重叠时优先公路内最小横向错位、横向已满再向 `+y` 最小退让，并严格约束 `min(targetY, TOP_ENGAGE_Y + r) <= y <= min(originalY, defenseLineY - r)`，避免前排抢占顶行挤叠后排）。
+    5. `ballistics-ricochet-edge`（路障跳弹 · `ricochet_on_hit`）：首次直击伤害降至 64%，命中后向 `114 × 1.15`（`~131 px`）内最近未命中灰者弹跳 1 次并将反弹伤害提升至 114%；锁定目标后解算一阶封闭形式直线速度提前量拦截（预测落点 `y` 钳制不超过 `defenseLineY`，静止目标或无有效正根时退回直指）。
     6. `tide-blood-surge`（催潮赌注 · `tide_rush_wager`）：刷怪节奏加速至 1.12x、灰者移速 ×1.05、越线破防伤 ×1.30；本潮零失血肃清则下潮激活 +30% 破甲、+42% 伤害超频并令下一次选卡扩为 4 选 1；有失血则清零超频并恢复 3 选 1。
   - `rollUpgradeChoices` 按 `draftPolicy`（`minTide` / `maxStacks` / `excludedTurrets` / `exclusiveGroup`）筛选并基于 `state.rngState` Fisher-Yates 洗牌抽卡；仅接纳 `ruleHook.effects` 非空且全部已在 `src/sim` 实现的卡（未实现的新扩展效果卡会自动跳过）；`applyUpgradeCard` 校验可执行与可叠加、执行全部 `effects` 并推入 `state.appliedUpgrades`。
 - `computeHardness(armor: number, shield: number): number` / `computeHitFlashMs(hardness: number): number`
@@ -146,7 +146,7 @@ export interface SimState {
 | `hit` | `targetId, x, y, damage, isCrit, shieldDamage, hpDamage, armorMitigated, hardness, piercedCount, angle, flashMs` | 子弹或过热泄爆命中灰者；`x/y` 为撞击点，`damage` 为破甲与护甲减伤后总伤，`piercedCount` 首个目标为 `0`、穿透后递增，`flashMs` 驱动受击闪白时长 |
 | `kill` | `targetId, kind, x, y, radius, angle, overkillDamage, isCrit, isBoss, isSplit, reward` | 灰者血量归零被击杀；`overkillDamage` 为溢出伤害，`isSplit` 标识裂生原型，`reward` 为乘算 `rewardMultiplier` 后的实际废料 |
 | `overheat` | `entered: boolean` | `entered: true` 进入过热锁定；`entered: false` 冷却或杀烬急冷解锁可继续开火 |
-| `overheat_blast` | `x, y, radius, hitCount` | 装配熔芯泄爆并在过热瞬间引爆炮壁前热浪震爆；`x/y` 为防线中心 `(turret.x, defenseLineY)`，`radius` 为世界像素半径，`hitCount` 为波及灰者数 |
+| `overheat_blast` | `x, y, radius, hitCount` | 装配熔芯泄爆并在过热瞬间引爆炮壁前全路宽横带热浪震爆；`x/y` 为防线中心 `(turret.x, defenseLineY)`，`radius` 为纵深世界像素半径（`defenseLineY - y <= radius + r`），`hitCount` 为波及灰者数 |
 | `turret_hit` | `targetId, damage, remainingHp, sourceX, sourceY` | 灰者越过 `defenseLineY` 造成防线扣血（已乘算 `breachDamageMultiplier`） |
 | `tide_start` | `tide, totalTides, isBossTide` | 新一潮开始（含第 1 潮初始化与选卡后开启下一潮） |
 | `tide_clear` | `tide` | 当前潮全部灰者清零/结算完毕（非终潮同时结算清潮修复与催潮赌注超频/槽位） |

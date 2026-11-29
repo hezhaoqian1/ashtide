@@ -37,6 +37,7 @@ export const RICOCHET_SEARCH_SCALE = 1.15;
 export const INTERMISSION_COOL_MULTIPLIER = 1.6;
 export const PROJECTILE_DESPAWN_MARGIN = 64;
 export const TOP_ENGAGE_Y = 74;
+export const MIN_MOVING_ASHER_SPEED = 4;
 
 export const BASE_HIT_FLASH_MS = 80;
 export const HIT_FLASH_HARDNESS_FACTOR = 0.55;

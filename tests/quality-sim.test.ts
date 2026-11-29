@@ -1,0 +1,1143 @@
+import { describe, expect, it } from 'vitest';
+import { UPGRADE_CARDS } from '../src/data/cards.ts';
+import type { UpgradeCardDef } from '../src/data/types.ts';
+import {
+  ARMORED_ASHER_SPEC,
+  DEFAULT_ASHER_SPEC,
+  DEFAULT_TURRET_SPEC,
+  DEFENSE_LINE_Y,
+  HIGHWAY_LANES,
+  MIN_MOVING_ASHER_SPEED,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  SPRINTER_ASHER_SPEC,
+  TOP_ENGAGE_Y,
+  TURRET_X,
+  applyUpgradeCard,
+  createSimState,
+  getDefaultTideConfig,
+  hashSimState,
+  stepSim,
+  type AsherSpec,
+  type HitEvent,
+  type OverheatBlastEvent,
+  type SimInput,
+  type TideConfig,
+} from '../src/sim/index.ts';
+
+function makeStaticFormationTide(
+  groups: TideConfig['groups'],
+  intermissionTicks = 0,
+): (tide: number) => TideConfig {
+  return (tide: number) => ({
+    tide,
+    name: `质量测试第 ${tide} 潮`,
+    isBossTide: false,
+    intermissionTicks,
+    groups,
+  });
+}
+
+describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () => {
+  it('defect #4: separates moving ashers in default tides 3..6 and late high-density tides without overlapping or leaving road bounds, while leaving stationary targets untouched', () => {
+    for (const targetTide of [3, 4, 5, 6, 8, 10, 20] as const) {
+      const state = createSimState(4000 + targetTide, {
+        totalTides: 1,
+        maxHp: 100_000,
+        enableUpgrades: false,
+        tideProvider: () => ({
+          ...getDefaultTideConfig(targetTide),
+          tide: 1,
+          intermissionTicks: 0,
+        }),
+      });
+      if (targetTide === 20) {
+        expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
+      }
+
+      const wasEngageable = new Set<number>();
+      let sawMultipleEngageable = false;
+      let minObservedRatio = Number.POSITIVE_INFINITY;
+
+      for (let t = 0; t < 2400 && state.phase === 'combat'; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+        const engageable = state.ashers.filter(
+          (a) => a.hp > 0 && a.vy > 0 && a.y + a.radius > TOP_ENGAGE_Y,
+        );
+
+        // Once an asher enters the engageable zone, separation must never push it back above TOP_ENGAGE_Y
+        for (const a of state.ashers) {
+          if (wasEngageable.has(a.id)) {
+            expect(
+              a.y + a.radius,
+              `tide ${targetTide} tick ${state.tick}: asher ${a.id} pushed back above TOP_ENGAGE_Y`,
+            ).toBeGreaterThan(TOP_ENGAGE_Y);
+          }
+          expect(
+            a.x,
+            `tide ${targetTide} tick ${state.tick}: asher ${a.id} exceeded left road bound`,
+          ).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          expect(
+            a.x,
+            `tide ${targetTide} tick ${state.tick}: asher ${a.id} exceeded right road bound`,
+          ).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+        }
+        for (const a of engageable) {
+          wasEngageable.add(a.id);
+        }
+
+        if (engageable.length >= 2) {
+          sawMultipleEngageable = true;
+          for (let i = 0; i < engageable.length; i += 1) {
+            const a = engageable[i]!;
+            for (let j = i + 1; j < engageable.length; j += 1) {
+              const b = engageable[j]!;
+              const dist = Math.hypot(a.x - b.x, a.y - b.y);
+              const minRadius = Math.min(a.radius, b.radius);
+              const ratio = dist / minRadius;
+              if (ratio < minObservedRatio) {
+                minObservedRatio = ratio;
+              }
+              expect(
+                dist,
+                `tide ${targetTide} tick ${state.tick}: ashers ${a.id}(${a.archetype}) & ${b.id}(${b.archetype}) overlapped at dist=${dist.toFixed(2)}`,
+              ).toBeGreaterThanOrEqual(minRadius * 0.85);
+            }
+          }
+        }
+      }
+
+      expect(sawMultipleEngageable).toBe(true);
+      expect(minObservedRatio).toBeGreaterThanOrEqual(0.85);
+    }
+
+    // Compatibility guard: stationary test dummies (speed === 0) must NEVER be displaced
+    const dummyState = createSimState(4099, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, speed: 0, radius: 17, maxHp: 500 },
+          count: 2,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[2]!],
+        },
+      ]),
+    });
+    stepSim(dummyState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(dummyState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(dummyState.ashers.length).toBe(2);
+    dummyState.ashers[0]!.x = 270;
+    dummyState.ashers[0]!.y = 400;
+    dummyState.ashers[1]!.x = 270;
+    dummyState.ashers[1]!.y = 400;
+
+    for (let t = 0; t < 10; t += 1) {
+      stepSim(dummyState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(dummyState.ashers[0]!.x).toBe(270);
+    expect(dummyState.ashers[0]!.y).toBe(400);
+    expect(dummyState.ashers[1]!.x).toBe(270);
+    expect(dummyState.ashers[1]!.y).toBe(400);
+
+    // Edge case: large-radius moving asher (r > TOP_ENGAGE_Y) yielding vertically near y > 0 must never be pushed to y <= 0,
+    // and lone moving asher with non-zero vx must remain clamped within [ROAD_LEFT + r, ROAD_RIGHT - r]
+    const largeState = createSimState(4100, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'giant_a', speed: 4, radius: 80, maxHp: 500 },
+          count: 2,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[2]!],
+        },
+      ]),
+    });
+    stepSim(largeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(largeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(largeState.ashers.length).toBe(2);
+    largeState.ashers[0]!.x = 270;
+    largeState.ashers[0]!.y = 0.4;
+    largeState.ashers[1]!.x = 270;
+    largeState.ashers[1]!.y = 4;
+    stepSim(largeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(largeState.ashers[0]!.y).toBeGreaterThan(0);
+    expect(largeState.ashers[0]!.y + largeState.ashers[0]!.radius).toBeGreaterThan(TOP_ENGAGE_Y);
+
+    const lateralState = createSimState(4101, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...SPRINTER_ASHER_SPEC, id: 'drifter', speed: 60, radius: 14, maxHp: 500 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [ROAD_LEFT + 14],
+        },
+      ]),
+    });
+    stepSim(lateralState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    lateralState.ashers[0]!.vx = -300;
+    for (let t = 0; t < 10; t += 1) {
+      stepSim(lateralState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(lateralState.ashers[0]!.x).toBeGreaterThanOrEqual(ROAD_LEFT + 14);
+      expect(lateralState.ashers[0]!.x).toBeLessThanOrEqual(ROAD_RIGHT - 14);
+    }
+  });
+
+  it('defect #5: prevents overheat_blast knockback from stacking front onto rear ashers or collapsing multiple ashers onto TOP_ENGAGE_Y', () => {
+    // Scenario 1: Two high-HP armored ashers in the same lane (y = 570 and y = 420)
+    // Default overheat_blast knocks y=570 back by 200 * 0.75 = 150 -> ideal y=420 (exact collision with rear armored)
+    const stackState = createSimState(5001, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 1,
+        critChance: 0,
+        heatPerShot: 100,
+        maxHeat: 100,
+      },
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...ARMORED_ASHER_SPEC, maxHp: 1200, maxShield: 0, speed: 0, radius: 20 },
+          count: 2,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[1]!],
+        },
+      ]),
+    });
+    expect(applyUpgradeCard(stackState, 'chassis-overheat-blast')).toBe(true);
+
+    stepSim(stackState, { aimX: TURRET_X, aimY: 120, holdFire: false });
+    stepSim(stackState, { aimX: TURRET_X, aimY: 120, holdFire: false });
+    expect(stackState.ashers.length).toBe(2);
+
+    const front = stackState.ashers[0]!;
+    const rear = stackState.ashers[1]!;
+    front.x = HIGHWAY_LANES[1]!;
+    front.y = 570;
+    rear.x = HIGHWAY_LANES[1]!;
+    rear.y = 420;
+
+    // Aim center (270) so shot misses lane 1 (188) and immediately triggers overheat blast
+    const evs1 = stepSim(stackState, { aimX: TURRET_X, aimY: 120, holdFire: true });
+    const blast1 = evs1.find((e): e is OverheatBlastEvent => e.type === 'overheat_blast');
+    expect(blast1).toBeDefined();
+    expect(blast1?.hitCount).toBe(1);
+    expect(stackState.ashers.length).toBe(2);
+
+    const pairDist1 = Math.hypot(front.x - rear.x, front.y - rear.y);
+    expect(pairDist1).toBeGreaterThanOrEqual(Math.min(front.radius, rear.radius) * 0.95);
+    expect(front.x).toBeGreaterThanOrEqual(ROAD_LEFT + front.radius);
+    expect(front.x).toBeLessThanOrEqual(ROAD_RIGHT - front.radius);
+    expect(front.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + front.radius);
+    expect(front.y).toBeLessThanOrEqual(570);
+    // Untouched rear asher stayed in place
+    expect(rear.x).toBe(HIGHWAY_LANES[1]!);
+    expect(rear.y).toBe(420);
+
+    // Scenario 2: Three high-HP ashers in the same lane hit with huge knockback: 600 (worldKnockback = 450)
+    const heavyKnockbackCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[3]!,
+      id: 'custom-heavy-knockback-blast',
+      ruleHook: {
+        ...UPGRADE_CARDS[3]!.ruleHook,
+        effects: [
+          {
+            kind: 'overheat_blast',
+            damage: 50,
+            radius: 420,
+            knockback: 600,
+            armorShred: 0.5,
+            extraLockSec: 0.5,
+          },
+        ],
+      },
+    };
+    const topClampState = createSimState(5002, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 1,
+        critChance: 0,
+        heatPerShot: 100,
+        maxHeat: 100,
+      },
+      upgradeCards: [heavyKnockbackCard],
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...ARMORED_ASHER_SPEC, maxHp: 1200, maxShield: 0, speed: 0, radius: 20 },
+          count: 3,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[1]!],
+        },
+      ]),
+    });
+    expect(applyUpgradeCard(topClampState, 'custom-heavy-knockback-blast')).toBe(true);
+
+    for (let i = 0; i < 3; i += 1) {
+      stepSim(topClampState, { aimX: TURRET_X, aimY: 120, holdFire: false });
+    }
+    expect(topClampState.ashers.length).toBe(3);
+
+    // All three inside blast radius (820 - 420*0.75 - 20 = 485) and all three ideal targets hit TOP_ENGAGE_Y + 20 = 94
+    const initialYs = [510, 525, 540] as const;
+    for (let i = 0; i < 3; i += 1) {
+      topClampState.ashers[i]!.x = HIGHWAY_LANES[1]!;
+      topClampState.ashers[i]!.y = initialYs[i]!;
+    }
+
+    const evs2 = stepSim(topClampState, { aimX: TURRET_X, aimY: 120, holdFire: true });
+    const blast2 = evs2.find((e): e is OverheatBlastEvent => e.type === 'overheat_blast');
+    expect(blast2).toBeDefined();
+    expect(blast2?.hitCount).toBe(3);
+    expect(topClampState.ashers.length).toBe(3);
+
+    for (let i = 0; i < 3; i += 1) {
+      const a = topClampState.ashers[i]!;
+      expect(a.y + a.radius).toBeGreaterThan(TOP_ENGAGE_Y);
+      expect(a.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + a.radius);
+      expect(a.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - a.radius);
+      expect(a.y).toBeLessThanOrEqual(initialYs[i]!);
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius);
+      for (let j = i + 1; j < 3; j += 1) {
+        const b = topClampState.ashers[j]!;
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        expect(dist).toBeGreaterThanOrEqual(Math.min(a.radius, b.radius) * 0.9);
+      }
+    }
+
+    // Scenario 3: Saturated horizontal row fallback -> retreats toward +y without exceeding originalY or defenseLineY - r
+    const crowdedState = createSimState(5003, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 1,
+        critChance: 0,
+        heatPerShot: 100,
+        maxHeat: 100,
+      },
+      upgradeCards: [heavyKnockbackCard],
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...ARMORED_ASHER_SPEC, maxHp: 1200, maxShield: 0, speed: 0, radius: 22 },
+          count: 12,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[2]!],
+        },
+      ]),
+    });
+    expect(applyUpgradeCard(crowdedState, 'custom-heavy-knockback-blast')).toBe(true);
+    for (let i = 0; i < 12; i += 1) {
+      stepSim(crowdedState, { aimX: TURRET_X, aimY: 120, holdFire: false });
+    }
+    expect(crowdedState.ashers.length).toBe(12);
+    for (let i = 0; i < 12; i += 1) {
+      crowdedState.ashers[i]!.x = 80 + i * 34;
+      crowdedState.ashers[i]!.y = 520;
+    }
+
+    const evs3 = stepSim(crowdedState, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+    expect(evs3.some((e) => e.type === 'overheat_blast')).toBe(true);
+    for (let i = 0; i < crowdedState.ashers.length; i += 1) {
+      const a = crowdedState.ashers[i]!;
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius);
+      expect(a.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + a.radius);
+      expect(a.y).toBeLessThanOrEqual(520);
+      for (let j = i + 1; j < crowdedState.ashers.length; j += 1) {
+        const b = crowdedState.ashers[j]!;
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        expect(dist).toBeGreaterThanOrEqual(Math.min(a.radius, b.radius) * 0.9);
+      }
+    }
+
+    // Scenario 4: Mixed-depth saturated blast (10 front ashers at y=520 + 5 rear ashers at y=100 + 1 barely-engageable at y=60)
+    // Front ashers must not steal the top row and crush rear ashers whose maxY = originalY cannot retreat past 100/60
+    const wideHeavyBlastCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[3]!,
+      id: 'custom-wide-heavy-blast',
+      ruleHook: {
+        ...UPGRADE_CARDS[3]!.ruleHook,
+        effects: [
+          {
+            kind: 'overheat_blast',
+            damage: 20,
+            radius: 1100,
+            knockback: 600,
+            armorShred: 0,
+            extraLockSec: 0.5,
+          },
+        ],
+      },
+    };
+    const mixedDepthState = createSimState(5004, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 1,
+        critChance: 0,
+        heatPerShot: 100,
+        maxHeat: 100,
+      },
+      upgradeCards: [wideHeavyBlastCard],
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...ARMORED_ASHER_SPEC, maxHp: 1200, maxShield: 0, speed: 0, radius: 22 },
+          count: 16,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[2]!],
+        },
+      ]),
+    });
+    expect(applyUpgradeCard(mixedDepthState, 'custom-wide-heavy-blast')).toBe(true);
+    for (let i = 0; i < 16; i += 1) {
+      stepSim(mixedDepthState, { aimX: TURRET_X, aimY: 120, holdFire: false });
+    }
+    expect(mixedDepthState.ashers.length).toBe(16);
+    const origYById = new Map<number, number>();
+    for (let i = 0; i < 10; i += 1) {
+      const a = mixedDepthState.ashers[i]!;
+      a.x = 76 + i * 43;
+      a.y = 520;
+      origYById.set(a.id, 520);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const a = mixedDepthState.ashers[10 + i]!;
+      a.x = 105 + i * 82;
+      a.y = 100;
+      origYById.set(a.id, 100);
+    }
+    // Barely engageable (60 + 22 = 82 > TOP_ENGAGE_Y = 74, yet y < TOP_ENGAGE_Y + 22 = 96)
+    const barely = mixedDepthState.ashers[15]!;
+    barely.x = 270;
+    barely.y = 60;
+    origYById.set(barely.id, 60);
+
+    const evs4 = stepSim(mixedDepthState, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+    expect(evs4.some((e) => e.type === 'overheat_blast')).toBe(true);
+    for (let i = 0; i < mixedDepthState.ashers.length; i += 1) {
+      const a = mixedDepthState.ashers[i]!;
+      const origY = origYById.get(a.id)!;
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius);
+      expect(a.y + a.radius).toBeGreaterThan(TOP_ENGAGE_Y);
+      expect(a.y).toBeLessThanOrEqual(origY);
+      expect(a.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - a.radius);
+      for (let j = i + 1; j < mixedDepthState.ashers.length; j += 1) {
+        const b = mixedDepthState.ashers[j]!;
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        expect(dist).toBeGreaterThanOrEqual((a.radius + b.radius) * 0.96 - 0.1);
+      }
+    }
+
+    // Scenario 5: Pre-breach asher (originalY = 815 > defenseLineY - r = 800) with small knockback overlapping another asher
+    const smallKnockbackCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[3]!,
+      id: 'custom-small-kb-blast',
+      ruleHook: {
+        ...UPGRADE_CARDS[3]!.ruleHook,
+        effects: [
+          {
+            kind: 'overheat_blast',
+            damage: 20,
+            radius: 300,
+            knockback: 10,
+            armorShred: 0,
+            extraLockSec: 0.5,
+          },
+        ],
+      },
+    };
+    const preBreachState = createSimState(5005, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 1,
+        critChance: 0,
+        heatPerShot: 100,
+        maxHeat: 100,
+      },
+      upgradeCards: [smallKnockbackCard],
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...ARMORED_ASHER_SPEC, maxHp: 1200, maxShield: 0, speed: 0, radius: 20 },
+          count: 2,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[1]!],
+        },
+      ]),
+    });
+    expect(applyUpgradeCard(preBreachState, 'custom-small-kb-blast')).toBe(true);
+    stepSim(preBreachState, { aimX: TURRET_X, aimY: 120, holdFire: false });
+    stepSim(preBreachState, { aimX: TURRET_X, aimY: 120, holdFire: false });
+    preBreachState.ashers[0]!.x = HIGHWAY_LANES[1]!;
+    preBreachState.ashers[0]!.y = 815;
+    preBreachState.ashers[1]!.x = HIGHWAY_LANES[1]!;
+    preBreachState.ashers[1]!.y = 807;
+    stepSim(preBreachState, { aimX: TURRET_X, aimY: 120, holdFire: true });
+    for (const a of preBreachState.ashers) {
+      expect(a.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - a.radius);
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius);
+    }
+    expect(
+      Math.hypot(
+        preBreachState.ashers[0]!.x - preBreachState.ashers[1]!.x,
+        preBreachState.ashers[0]!.y - preBreachState.ashers[1]!.y,
+      ),
+    ).toBeGreaterThanOrEqual(40 * 0.96 - 0.1);
+  });
+
+  it('defect #7: applies first-order velocity intercept lead on ricochet_on_hit for fast moving sprinters and slower mortar shells', () => {
+    // Helper: fire 1 shot straight up at target A at (270, 400), positioning moving target B so B reaches (targetBx, targetBy)
+    // right as the primary shot impacts A at (270, 400 + rA + rProj)
+    function runRicochetLeadCase(params: {
+      readonly seed: number;
+      readonly projectileSpeed: number;
+      readonly targetBx: number;
+      readonly targetByAtImpact: number;
+      readonly targetBSpeed: number;
+      readonly damage: number;
+    }): {
+      readonly hitsOnA: HitEvent[];
+      readonly hitsOnB: HitEvent[];
+      readonly ticksAfterImpactToHitB: number;
+      readonly bouncedVy: number | null;
+    } {
+      const targetASpec: AsherSpec = {
+        ...DEFAULT_ASHER_SPEC,
+        id: 'ricochet_anchor',
+        maxHp: 500,
+        armor: 0,
+        speed: 0,
+        radius: 17,
+      };
+      const targetBSpec: AsherSpec = {
+        ...SPRINTER_ASHER_SPEC,
+        id: 'ricochet_runner',
+        maxHp: 500,
+        armor: 0,
+        speed: params.targetBSpeed,
+        radius: 14,
+      };
+      const state = createSimState(params.seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0,
+          damage: params.damage,
+          critChance: 0,
+          pierce: 0,
+          projectileSpeed: params.projectileSpeed,
+          projectileRadius: 5,
+        },
+        tideProvider: makeStaticFormationTide([
+          { spec: targetASpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [270] },
+          { spec: targetBSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [params.targetBx] },
+        ]),
+      });
+      expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+
+      // Spawn both without firing
+      stepSim(state, { aimX: 270, aimY: 400, holdFire: false });
+      expect(state.ashers.length).toBe(2);
+      const targetA = state.ashers.find((a) => a.kind === 'ricochet_anchor')!;
+      const targetB = state.ashers.find((a) => a.kind === 'ricochet_runner')!;
+
+      targetA.x = 270;
+      targetA.y = 400;
+
+      // Measure exact flight ticks to impact A by pre-computing muzzle-to-impact distance:
+      // Muzzle starts at y = 860 - 34 = 826; impact occurs when bullet reaches y = 400 + 17 + 5 = 422
+      const flightTicks = Math.ceil((826 - 422) / (params.projectileSpeed / 60));
+      targetB.x = params.targetBx;
+      // Put B so that on the exact tick A is hit (before B advances at end of impact tick), B sits at targetByAtImpact
+      targetB.y = params.targetByAtImpact - (flightTicks - 1) * (params.targetBSpeed / 60);
+
+      const hitsOnA: HitEvent[] = [];
+      const hitsOnB: HitEvent[] = [];
+      let impactTick = -1;
+      let hitBTick = -1;
+      let bouncedVy: number | null = null;
+
+      for (let t = 0; t < flightTicks + 25; t += 1) {
+        const evs = stepSim(state, { aimX: 270, aimY: 400, holdFire: t === 0 });
+        for (const ev of evs) {
+          if (ev.type === 'hit') {
+            if (ev.targetId === targetA.id) {
+              hitsOnA.push(ev);
+              impactTick = state.tick;
+            } else if (ev.targetId === targetB.id) {
+              hitsOnB.push(ev);
+              hitBTick = state.tick;
+            }
+          }
+        }
+        if (bouncedVy === null) {
+          const bounced = state.projectiles.find((p) => p.bouncedCount > 0);
+          if (bounced) {
+            bouncedVy = bounced.vy;
+          }
+        }
+      }
+
+      return {
+        hitsOnA,
+        hitsOnB,
+        ticksAfterImpactToHitB: impactTick >= 0 && hitBTick >= 0 ? hitBTick - impactTick : -1,
+        bouncedVy,
+      };
+    }
+
+    // Case 1: Default autocannon (940 px/s), A at (270, 400), fast sprinter B at x=396 (dx=126 <= 131.1), speed=143.14
+    // At impact (hitY = 422), B is at y = 422 (pure lateral hop of 126px). Without velocity lead, bullet passes behind B's tail!
+    const fastCase = runRicochetLeadCase({
+      seed: 7001,
+      projectileSpeed: 940,
+      targetBx: 396,
+      targetByAtImpact: 422,
+      targetBSpeed: 143.14,
+      damage: 25,
+    });
+    expect(fastCase.hitsOnA.length).toBe(1);
+    expect(fastCase.hitsOnA[0]!.damage).toBeCloseTo(25 * 0.64, 3);
+    expect(fastCase.hitsOnB.length).toBe(1);
+    expect(fastCase.ticksAfterImpactToHitB).toBeGreaterThan(0);
+    expect(fastCase.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
+    expect(fastCase.hitsOnB[0]!.damage).toBeCloseTo(25 * 1.14, 3);
+    expect(fastCase.bouncedVy).not.toBeNull();
+    expect(fastCase.bouncedVy!).toBeGreaterThan(0);
+
+    // Case 2a: Mortar velocity (640 px/s), B in adjacent lane (353, 400) moving at 110 px/s -> must lead downward & hit cleanly
+    const mortarAdjacent = runRicochetLeadCase({
+      seed: 7002,
+      projectileSpeed: 640,
+      targetBx: 353,
+      targetByAtImpact: 422,
+      targetBSpeed: 110,
+      damage: 60,
+    });
+    expect(mortarAdjacent.hitsOnA.length).toBe(1);
+    expect(mortarAdjacent.hitsOnB.length).toBe(1);
+    expect(mortarAdjacent.ticksAfterImpactToHitB).toBeGreaterThan(0);
+    expect(mortarAdjacent.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
+    expect(mortarAdjacent.hitsOnB[0]!.damage).toBeCloseTo(60 * 1.14, 3);
+    expect(mortarAdjacent.bouncedVy!).toBeGreaterThan(0);
+
+    // Case 2b: Mortar velocity (640 px/s), fast sprinter in adjacent lane (353, y=462) at speed 143.14 -> strictly misses without lead!
+    const mortarFast = runRicochetLeadCase({
+      seed: 7003,
+      projectileSpeed: 640,
+      targetBx: 353,
+      targetByAtImpact: 462,
+      targetBSpeed: 143.14,
+      damage: 60,
+    });
+    expect(mortarFast.hitsOnA.length).toBe(1);
+    expect(mortarFast.hitsOnB.length).toBe(1);
+    expect(mortarFast.ticksAfterImpactToHitB).toBeGreaterThan(0);
+    expect(mortarFast.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
+    expect(mortarFast.hitsOnB[0]!.damage).toBeCloseTo(60 * 1.14, 3);
+
+    // Edge case: target faster than projectile moving away (no positive intercept root) must fall back cleanly without NaN
+    const uncatchable = runRicochetLeadCase({
+      seed: 7004,
+      projectileSpeed: 100,
+      targetBx: 353,
+      targetByAtImpact: 422,
+      targetBSpeed: 300,
+      damage: 25,
+    });
+    expect(uncatchable.hitsOnA.length).toBe(1);
+    expect(Number.isFinite(uncatchable.bouncedVy ?? 0)).toBe(true);
+
+    // Edge case: target near defenseLineY clamps predicted intercept Y at defenseLineY (never overshoots past wall)
+    const nearWallState = createSimState(7005, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 25,
+        critChance: 0,
+        pierce: 0,
+        projectileSpeed: 640,
+        projectileRadius: 5,
+      },
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'wall_anchor', maxHp: 500, speed: 0, radius: 17 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [270],
+        },
+        {
+          spec: { ...SPRINTER_ASHER_SPEC, id: 'wall_runner', maxHp: 500, speed: 140, radius: 14 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [353],
+        },
+      ]),
+    });
+    expect(applyUpgradeCard(nearWallState, 'ballistics-ricochet-edge')).toBe(true);
+    stepSim(nearWallState, { aimX: 270, aimY: 790, holdFire: false });
+    const wallA = nearWallState.ashers.find((a) => a.kind === 'wall_anchor')!;
+    const wallB = nearWallState.ashers.find((a) => a.kind === 'wall_runner')!;
+    wallA.x = 270;
+    wallA.y = 795; // hit on first tick at y = 817
+    wallB.x = 353;
+    wallB.y = 812; // predicted y without clamp would be > 830 > DEFENSE_LINE_Y (820)
+    stepSim(nearWallState, { aimX: 270, aimY: 795, holdFire: true });
+    const nearWallBounced = nearWallState.projectiles.find((p) => p.bouncedCount === 1);
+    expect(nearWallBounced).toBeDefined();
+    // With predY clamped to 820 and hitY near 817, dy <= 3 -> vy stays small and strictly finite
+    expect(Number.isFinite(nearWallBounced!.vy)).toBe(true);
+    expect(nearWallBounced!.vy).toBeLessThan(120);
+
+    // Exact task coordinates at impact: (396, 400) @ 940 px/s & (353, 400) @ 640 px/s
+    const exactFast = runRicochetLeadCase({
+      seed: 7006,
+      projectileSpeed: 940,
+      targetBx: 396,
+      targetByAtImpact: 400,
+      targetBSpeed: 143.14,
+      damage: 25,
+    });
+    expect(exactFast.hitsOnA.length).toBe(1);
+    expect(exactFast.hitsOnB.length).toBe(1);
+    expect(exactFast.ticksAfterImpactToHitB).toBeGreaterThan(0);
+    expect(exactFast.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
+    expect(exactFast.hitsOnB[0]!.damage).toBeCloseTo(25 * 1.14, 3);
+
+    const exactMortar = runRicochetLeadCase({
+      seed: 7007,
+      projectileSpeed: 640,
+      targetBx: 353,
+      targetByAtImpact: 400,
+      targetBSpeed: 110,
+      damage: 60,
+    });
+    expect(exactMortar.hitsOnA.length).toBe(1);
+    expect(exactMortar.hitsOnB.length).toBe(1);
+    expect(exactMortar.ticksAfterImpactToHitB).toBeGreaterThan(0);
+    expect(exactMortar.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
+    expect(exactMortar.hitsOnB[0]!.damage).toBeCloseTo(60 * 1.14, 3);
+
+    // Edge cases: equal speed linear intercept (a === 0), faster target approaching (a > 0), and multi-bounce chain (bounces = 3)
+    const equalSpeedApproaching = runRicochetLeadCase({
+      seed: 7008,
+      projectileSpeed: 300,
+      targetBx: 350,
+      targetByAtImpact: 330,
+      targetBSpeed: 300,
+      damage: 25,
+    });
+    expect(equalSpeedApproaching.hitsOnA.length).toBe(1);
+    expect(equalSpeedApproaching.hitsOnB.length).toBe(1);
+
+    const fasterApproaching = runRicochetLeadCase({
+      seed: 7009,
+      projectileSpeed: 200,
+      targetBx: 300,
+      targetByAtImpact: 330,
+      targetBSpeed: 250,
+      damage: 25,
+    });
+    expect(fasterApproaching.hitsOnA.length).toBe(1);
+    expect(fasterApproaching.hitsOnB.length).toBe(1);
+
+    // Multi-bounce (bounces = 3) across moving sprinters at mortar speed (640 px/s)
+    const multiBounceCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[4]!,
+      id: 'custom-multi-bounce',
+      ruleHook: {
+        ...UPGRADE_CARDS[4]!.ruleHook,
+        effects: [
+          {
+            kind: 'ricochet_on_hit',
+            bounces: 3,
+            searchRadius: 114,
+            bouncedDamageMultiplier: 1.14,
+            directDamageMultiplier: 0.64,
+          },
+        ],
+      },
+    };
+    const chainState = createSimState(7010, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 30,
+        critChance: 0,
+        pierce: 0,
+        projectileSpeed: 640,
+        projectileRadius: 5,
+      },
+      upgradeCards: [multiBounceCard],
+      tideProvider: makeStaticFormationTide([
+        { spec: { ...DEFAULT_ASHER_SPEC, id: 'ch_a', maxHp: 500, speed: 0, radius: 17 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [270] },
+        { spec: { ...SPRINTER_ASHER_SPEC, id: 'ch_b', maxHp: 500, speed: 143.14, radius: 14 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [353] },
+        { spec: { ...SPRINTER_ASHER_SPEC, id: 'ch_c', maxHp: 500, speed: 143.14, radius: 14 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [435] },
+        { spec: { ...SPRINTER_ASHER_SPEC, id: 'ch_d', maxHp: 500, speed: 143.14, radius: 14 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [353] },
+      ]),
+    });
+    expect(applyUpgradeCard(chainState, 'custom-multi-bounce')).toBe(true);
+    stepSim(chainState, { aimX: 270, aimY: 400, holdFire: false });
+    const chainFlight = Math.ceil((826 - 422) / (640 / 60));
+    chainState.ashers[0]!.x = 270;
+    chainState.ashers[0]!.y = 400;
+    chainState.ashers[1]!.x = 353;
+    chainState.ashers[1]!.y = 422 - (chainFlight - 1) * (143.14 / 60);
+    chainState.ashers[2]!.x = 435;
+    chainState.ashers[2]!.y = 422 - (chainFlight - 1) * (143.14 / 60);
+    chainState.ashers[3]!.x = 353;
+    chainState.ashers[3]!.y = 500 - (chainFlight - 1) * (143.14 / 60);
+
+    const chainHitIds = new Set<number>();
+    for (let t = 0; t < chainFlight + 50; t += 1) {
+      const evs = stepSim(chainState, { aimX: 270, aimY: 400, holdFire: t === 0 });
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          chainHitIds.add(ev.targetId);
+        }
+      }
+    }
+    expect(chainHitIds.size).toBe(4);
+
+    // Diagonal target near defenseLineY: predX uses tEffective capped at wall contact time (not unclamped tIntercept)
+    const diagState = createSimState(7011, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 25,
+        critChance: 0,
+        pierce: 0,
+        projectileSpeed: 600,
+        projectileRadius: 5,
+      },
+      tideProvider: makeStaticFormationTide([
+        { spec: { ...DEFAULT_ASHER_SPEC, id: 'diag_a', maxHp: 500, speed: 0, radius: 17 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [270] },
+        { spec: { ...SPRINTER_ASHER_SPEC, id: 'diag_b', maxHp: 500, speed: 120, radius: 14 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [353] },
+      ]),
+    });
+    expect(applyUpgradeCard(diagState, 'ballistics-ricochet-edge')).toBe(true);
+    stepSim(diagState, { aimX: 270, aimY: 795, holdFire: false });
+    const diagA = diagState.ashers.find((a) => a.kind === 'diag_a')!;
+    const diagB = diagState.ashers.find((a) => a.kind === 'diag_b')!;
+    diagA.x = 270;
+    diagA.y = 795; // hit on tick 1 at (270, 817) since 600/60 = 10px >= 826 - 817 = 9px
+    diagB.x = 353;
+    diagB.y = 814; // reaches defenseLineY=820 in tWall = 0.05s
+    diagB.vx = 450; // unclamped tIntercept ~ 0.60s would send predX to ~622 (vy ~ 5.1); capped tEffective=0.05s gives predX=375.5 (vy ~ 17.1)
+    stepSim(diagState, { aimX: 270, aimY: 795, holdFire: true });
+    const diagBounced = diagState.projectiles.find((p) => p.bouncedCount === 1);
+    expect(diagBounced).toBeDefined();
+    expect(diagBounced!.vx).toBeGreaterThan(590);
+    expect(diagBounced!.vy).toBeGreaterThan(12);
+    expect(diagBounced!.vy).toBeLessThan(25);
+  });
+
+  it('defect #9: falls back negative/non-finite asher speeds to default moving speed, enforces moving speed floor, and preserves explicit speed=0 dummies', () => {
+    const state = createSimState(9001, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 80,
+        critChance: 0,
+        projectileSpeed: 1200,
+      },
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'neg_speed', speed: -10, maxHp: 40 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X],
+        },
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'nan_speed', speed: Number.NaN, maxHp: 40 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 10,
+          laneX: [TURRET_X],
+        },
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'inf_speed', speed: Number.NEGATIVE_INFINITY, maxHp: 40 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 20,
+          laneX: [TURRET_X],
+        },
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'pos_inf_speed', speed: Number.POSITIVE_INFINITY, maxHp: 40 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 30,
+          laneX: [TURRET_X],
+        },
+      ]),
+    });
+
+    // Step 1 tick to spawn neg_speed without firing -> must get default moving speed (> 0)
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(state.ashers.length).toBe(1);
+    expect(state.ashers[0]!.speed).toBe(DEFAULT_ASHER_SPEC.speed);
+    expect(state.ashers[0]!.vy).toBe(DEFAULT_ASHER_SPEC.speed);
+
+    // Continue stepping with active tracking fire -> all 4 must enter engageable zone, get killed, and clear the tide
+    let sawAllEngageable = 0;
+    const seenEngageableIds = new Set<number>();
+    for (let t = 0; t < 400 && state.phase === 'combat'; t += 1) {
+      const engageable = state.ashers
+        .filter((a) => a.y + a.radius > TOP_ENGAGE_Y)
+        .sort((a, b) => b.y - a.y || a.id - b.id);
+      const aimX = engageable.length > 0 ? engageable[0]!.x : TURRET_X;
+      const aimY = engageable.length > 0 ? engageable[0]!.y : 200;
+      stepSim(state, { aimX, aimY, holdFire: engageable.length > 0 });
+      for (const a of state.ashers) {
+        if (a.y + a.radius > TOP_ENGAGE_Y && !seenEngageableIds.has(a.id)) {
+          seenEngageableIds.add(a.id);
+          sawAllEngageable += 1;
+        }
+      }
+    }
+
+    expect(sawAllEngageable).toBe(4);
+    expect(state.kills).toBe(4);
+    expect(state.phase).toBe('victory');
+
+    // Tiny positive speed with default speedMult === 1 also respects MIN_MOVING_ASHER_SPEED
+    const tinyNoMultState = createSimState(9004, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'sub_floor', speed: 0.5, maxHp: 40 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X],
+        },
+      ]),
+    });
+    stepSim(tinyNoMultState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(tinyNoMultState.ashers[0]!.speed).toBe(MIN_MOVING_ASHER_SPEED);
+    expect(tinyNoMultState.ashers[0]!.vy).toBe(MIN_MOVING_ASHER_SPEED);
+
+    // Moving speed floor: even tiny positive speed * severe slow multiplier stays >= MIN_MOVING_ASHER_SPEED (4 px/s)
+    expect(MIN_MOVING_ASHER_SPEED).toBe(4);
+    const slowCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[5]!,
+      id: 'custom-severe-slow',
+      ruleHook: {
+        ...UPGRADE_CARDS[5]!.ruleHook,
+        effects: [
+          {
+            kind: 'tide_rush_wager',
+            spawnRateMultiplier: 1,
+            enemySpeedMultiplier: 0.02,
+            breachDamageTakenMultiplier: 1,
+            cleanClearNextTideArmorShredBonus: 0,
+            cleanClearNextTideDamageBonus: 0,
+            cleanClearExtraDraftChoices: 0,
+          },
+        ],
+      },
+    };
+    const slowedState = createSimState(9002, {
+      totalTides: 1,
+      enableUpgrades: false,
+      upgradeCards: [slowCard],
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'tiny_speed', speed: 2, maxHp: 40 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X],
+        },
+      ]),
+    });
+    expect(applyUpgradeCard(slowedState, 'custom-severe-slow')).toBe(true);
+    stepSim(slowedState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(slowedState.ashers[0]!.speed).toBe(MIN_MOVING_ASHER_SPEED);
+    expect(slowedState.ashers[0]!.vy).toBe(MIN_MOVING_ASHER_SPEED);
+
+    // Explicit speed: 0 (and -0) remains stationary dummy
+    const zeroState = createSimState(9003, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'dummy_pos_zero', speed: 0, maxHp: 40 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[0]!],
+        },
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'dummy_neg_zero', speed: -0, maxHp: 40 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[4]!],
+        },
+      ]),
+    });
+    stepSim(zeroState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(zeroState.ashers.length).toBe(2);
+    for (const dummy of zeroState.ashers) {
+      expect(Object.is(dummy.speed, 0)).toBe(true);
+      expect(Object.is(dummy.vy, 0)).toBe(true);
+      const initialY = dummy.y;
+      stepSim(zeroState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(dummy.y).toBe(initialY);
+    }
+  });
+
+  it('maintains 100% tick-by-tick hashSimState determinism with soft separation + ricochet lead + overheat blast anti-stacking', () => {
+    function runCombined(seed: number): {
+      readonly hashes: string[];
+      readonly sawBlast: boolean;
+      readonly sawBounce: boolean;
+      readonly sawLaneShift: boolean;
+      readonly kills: number;
+    } {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          heatPerShot: 14,
+          maxHeat: 100,
+          damage: 26,
+          spreadRad: 0.01,
+        },
+        tideProvider: () => ({
+          ...getDefaultTideConfig(3),
+          tide: 1,
+          intermissionTicks: 0,
+        }),
+      });
+      expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+      expect(applyUpgradeCard(state, 'chassis-overheat-blast')).toBe(true);
+
+      const hashes: string[] = [hashSimState(state)];
+      let sawBlast = false;
+      let sawBounce = false;
+      let sawLaneShift = false;
+
+      for (let t = 0; t < 1200 && state.phase === 'combat'; t += 1) {
+        const engageable = state.ashers
+          .filter((a) => a.y + a.radius > TOP_ENGAGE_Y)
+          .sort((a, b) => b.y - a.y || a.id - b.id);
+        const input: SimInput =
+          engageable.length > 0
+            ? { aimX: engageable[0]!.x, aimY: engageable[0]!.y, holdFire: true }
+            : { aimX: TURRET_X, aimY: 200, holdFire: false };
+        const evs = stepSim(state, input);
+        hashes.push(hashSimState(state));
+
+        if (evs.some((e) => e.type === 'overheat_blast')) {
+          sawBlast = true;
+        }
+        if (state.projectiles.some((p) => p.bouncedCount > 0)) {
+          sawBounce = true;
+        }
+        if (
+          state.ashers.some(
+            (a) => !HIGHWAY_LANES.some((lane) => Math.abs(a.x - lane) < 0.5),
+          )
+        ) {
+          sawLaneShift = true;
+        }
+      }
+
+      return { hashes, sawBlast, sawBounce, sawLaneShift, kills: state.kills };
+    }
+
+    const runA = runCombined(20261129);
+    const runB = runCombined(20261129);
+
+    expect(runA.hashes).toEqual(runB.hashes);
+    expect(runA.kills).toBeGreaterThan(0);
+    expect(runA.sawBlast).toBe(true);
+    expect(runA.sawBounce).toBe(true);
+    expect(runA.sawLaneShift).toBe(true);
+
+    // Mid-run structuredClone parity check
+    const tide3Provider = () => ({
+      ...getDefaultTideConfig(3),
+      tide: 1,
+      intermissionTicks: 0,
+    });
+    const live = createSimState(20261130, {
+      totalTides: 1,
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        heatPerShot: 14,
+        maxHeat: 100,
+        damage: 26,
+        spreadRad: 0.01,
+      },
+      tideProvider: tide3Provider,
+    });
+    expect(applyUpgradeCard(live, 'ballistics-ricochet-edge')).toBe(true);
+    expect(applyUpgradeCard(live, 'chassis-overheat-blast')).toBe(true);
+
+    let cloned: ReturnType<typeof createSimState> | null = null;
+    for (let t = 0; t < 500 && live.phase === 'combat'; t += 1) {
+      if (t === 220) {
+        cloned = structuredClone(live);
+        expect(hashSimState(cloned)).toBe(hashSimState(live));
+      }
+      const engageable = live.ashers
+        .filter((a) => a.y + a.radius > TOP_ENGAGE_Y)
+        .sort((a, b) => b.y - a.y || a.id - b.id);
+      const input: SimInput =
+        engageable.length > 0
+          ? { aimX: engageable[0]!.x, aimY: engageable[0]!.y, holdFire: true }
+          : { aimX: TURRET_X, aimY: 200, holdFire: false };
+      stepSim(live, input);
+      if (cloned !== null) {
+        stepSim(cloned, input, tide3Provider);
+        expect(hashSimState(cloned)).toBe(hashSimState(live));
+      }
+    }
+    expect(cloned).not.toBeNull();
+  });
+});
