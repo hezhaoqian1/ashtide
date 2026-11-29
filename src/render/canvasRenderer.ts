@@ -982,29 +982,42 @@ function drawProjectiles(
 function drawBackParticles(
   ctx: CanvasRenderingContext2D,
   particles: readonly ParticleItem[],
+  flashIntensity: number,
 ): void {
+  const safeFlashIntensity = clamp01(flashIntensity);
   ctx.save();
   ctx.lineCap = 'round';
 
   for (const p of particles) {
     if (p.kind === 'overpen_trail') {
-      // Ice-white cyan over-penetration filament
+      // Ice-white cyan over-penetration filament (muted slate-cyan when flash is disabled)
       ctx.save();
-      ctx.globalAlpha = clamp01(p.alpha * 0.4);
-      ctx.strokeStyle = PALETTE.projectile.overPen;
-      ctx.lineWidth = p.size * 2.6;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x2, p.y2);
-      ctx.stroke();
+      if (safeFlashIntensity > 0) {
+        const intensityScale = 0.25 + 0.75 * safeFlashIntensity;
+        ctx.globalAlpha = clamp01(p.alpha * 0.4 * intensityScale);
+        ctx.strokeStyle = PALETTE.projectile.overPen;
+        ctx.lineWidth = p.size * 2.6;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
 
-      ctx.globalAlpha = clamp01(p.alpha);
-      ctx.strokeStyle = PALETTE.projectile.core;
-      ctx.lineWidth = Math.max(1.2, p.size * 0.85);
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x2, p.y2);
-      ctx.stroke();
+        ctx.globalAlpha = clamp01(p.alpha * intensityScale);
+        ctx.strokeStyle = PALETTE.projectile.core;
+        ctx.lineWidth = Math.max(1.2, p.size * 0.85);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = clamp01(p.alpha * 0.42);
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = Math.max(1.2, p.size * 1.1);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
+      }
       ctx.restore();
     } else if (p.kind === 'ash_ring') {
       // Crisp expanding ash shock ring on enemy kill
@@ -1072,21 +1085,32 @@ function drawFrontParticles(
       const ty = p.y - Math.sin(p.angle) * len;
       const coreW = Math.max(1, p.size);
       ctx.save();
-      ctx.globalAlpha = clamp01(p.alpha * 0.65);
-      ctx.strokeStyle = p.strokeColor;
-      ctx.lineWidth = coreW + 1.1;
-      ctx.beginPath();
-      ctx.moveTo(tx, ty);
-      ctx.lineTo(p.x, p.y);
-      ctx.stroke();
+      if (safeFlashIntensity > 0) {
+        const sparkScale = 0.2 + 0.8 * safeFlashIntensity;
+        ctx.globalAlpha = clamp01(p.alpha * 0.65 * sparkScale);
+        ctx.strokeStyle = p.strokeColor;
+        ctx.lineWidth = coreW + 1.1;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
 
-      ctx.globalAlpha = clamp01(p.alpha);
-      ctx.strokeStyle = p.color;
-      ctx.lineWidth = coreW;
-      ctx.beginPath();
-      ctx.moveTo(tx, ty);
-      ctx.lineTo(p.x, p.y);
-      ctx.stroke();
+        ctx.globalAlpha = clamp01(p.alpha * sparkScale);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = coreW;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = clamp01(p.alpha * 0.45);
+        ctx.strokeStyle = '#C98A3A';
+        ctx.lineWidth = coreW;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      }
       ctx.restore();
     } else if (p.kind === 'shell_shard') {
       const s = Math.max(1.5, p.size);
@@ -1149,6 +1173,7 @@ function drawCanvasCritImpactSlash(
   drawX: number,
   drawY: number,
   slashAlpha: number,
+  flashIntensity = 1,
 ): void {
   if (slashAlpha <= 0.01) {
     return;
@@ -1192,15 +1217,17 @@ function drawCanvasCritImpactSlash(
   ctx.lineTo(ox + c2, oy + s2);
   ctx.stroke();
 
-  ctx.globalAlpha = slashAlpha * 0.95;
-  ctx.strokeStyle = PALETTE.damageNumber.crit;
-  ctx.lineWidth = 1.3;
-  ctx.beginPath();
-  ctx.moveTo(ox - c1 * 0.82, oy - s1 * 0.82);
-  ctx.lineTo(ox + c1 * 0.82, oy + s1 * 0.82);
-  ctx.moveTo(ox - c2 * 0.82, oy - s2 * 0.82);
-  ctx.lineTo(ox + c2 * 0.82, oy + s2 * 0.82);
-  ctx.stroke();
+  if (flashIntensity > 0) {
+    ctx.globalAlpha = slashAlpha * 0.95 * clamp01(flashIntensity);
+    ctx.strokeStyle = PALETTE.damageNumber.crit;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(ox - c1 * 0.82, oy - s1 * 0.82);
+    ctx.lineTo(ox + c1 * 0.82, oy + s1 * 0.82);
+    ctx.moveTo(ox - c2 * 0.82, oy - s2 * 0.82);
+    ctx.lineTo(ox + c2 * 0.82, oy + s2 * 0.82);
+    ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -1209,6 +1236,7 @@ function drawDamageNumbers(
   items: readonly DamageNumberItem[],
   road: RenderRoadBounds,
   pendingSlashes: readonly PendingImpactSlash[] = [],
+  flashIntensity = 1,
 ): void {
   if (items.length === 0 && pendingSlashes.length === 0) {
     return;
@@ -1233,6 +1261,7 @@ function drawDamageNumbers(
       finiteOr(slash.targetX, roadMidX),
       finiteOr(slash.targetY, roadMidY),
       clamp01(finiteOr(slash.alpha, 1)),
+      flashIntensity,
     );
   }
 
@@ -1266,7 +1295,7 @@ function drawDamageNumbers(
       if (slashAlpha > 0.01) {
         const ox = finiteOr(item.originX, drawX);
         const oy = finiteOr(item.originY, drawY);
-        drawCanvasCritImpactSlash(ctx, ox, oy, drawX, drawY, slashAlpha);
+        drawCanvasCritImpactSlash(ctx, ox, oy, drawX, drawY, slashAlpha, flashIntensity);
       }
     }
 
@@ -1588,7 +1617,7 @@ export function renderBattleCanvas(
   ctx.fillRect(0, 0, width, height);
 
   const shake = pipeline.screenShake.sample(pipeline.accessibility);
-  const activeParticles = pipeline.particles.getActive();
+  const activeParticles = pipeline.particles.getActiveView();
   const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
   const pendingCritSlashes = pipeline.damageNumbers.getPendingCritSlashesView();
   const maxSightLength = Math.hypot(width, height);
@@ -1602,9 +1631,13 @@ export function renderBattleCanvas(
     ctx.translate(-width * 0.5, -height * 0.5);
   }
 
+  const effectiveFlashIntensity = pipeline.accessibility.flashEnabled
+    ? pipeline.accessibility.flashIntensity
+    : 0;
+
   drawRoadEnvironment(ctx, width, height, road, snapshot.turret);
   drawAimSightline(ctx, snapshot.turret, maxSightLength);
-  drawBackParticles(ctx, activeParticles);
+  drawBackParticles(ctx, activeParticles, effectiveFlashIntensity);
 
   for (const enemy of snapshot.enemies) {
     drawEnemy(ctx, enemy, snapshot.turret, pipeline, showEnemyBars);
@@ -1619,7 +1652,13 @@ export function renderBattleCanvas(
   );
 
   // Damage numbers always render above enemies, flashes, projectiles, and particles
-  drawDamageNumbers(ctx, activeDamageNumbers, road, pendingCritSlashes);
+  drawDamageNumbers(
+    ctx,
+    activeDamageNumbers,
+    road,
+    pendingCritSlashes,
+    effectiveFlashIntensity,
+  );
 
   if (showAimReticle) {
     drawAimReticle(ctx, snapshot.turret, maxSightLength);

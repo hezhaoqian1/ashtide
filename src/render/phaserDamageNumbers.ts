@@ -99,6 +99,19 @@ function ensureBakedCritBadgeTexture(scene: Phaser.Scene, resolution: number): s
   return key;
 }
 
+function assignPhaserTextResolutionNoUpload(
+  obj: Phaser.GameObjects.Text,
+  resolution: number,
+): void {
+  if (obj.style) {
+    obj.style.resolution = resolution;
+  }
+  const frameSource = (obj as unknown as { frame?: { source?: { resolution: number } } }).frame?.source;
+  if (frameSource) {
+    frameSource.resolution = resolution;
+  }
+}
+
 function syncPhaserTextResolution(obj: Phaser.GameObjects.Text, resolution: number): void {
   if (typeof obj.setResolution === 'function') {
     obj.setResolution(resolution);
@@ -417,7 +430,17 @@ export class PhaserDamageNumberRenderer {
     chosen.boundItemId = itemId;
     this.mainSlotById.set(itemId, chosenIdx);
     if (chosen.appliedResolution !== this.textResolution) {
-      syncPhaserTextResolution(chosen.obj, this.textResolution);
+      const willRedraw =
+        chosen.tier !== tier ||
+        chosen.fontSizePx !== fontSizePx ||
+        chosen.color !== color ||
+        chosen.strokeColor !== strokeColor ||
+        chosen.text !== text;
+      if (willRedraw) {
+        assignPhaserTextResolutionNoUpload(chosen.obj, this.textResolution);
+      } else {
+        syncPhaserTextResolution(chosen.obj, this.textResolution);
+      }
       chosen.appliedResolution = this.textResolution;
     }
     return chosen;

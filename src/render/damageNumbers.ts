@@ -141,7 +141,7 @@ function computeVisualBox(
     case 'crit':
       return {
         boxWidth: Math.max(62, Math.ceil(Math.max(58, len * fontSizePx * 0.68 + 20) * scaleMult + 6)),
-        boxHeight: Math.max(fontSizePx + 24, Math.ceil((Math.max(30, fontSizePx + 4) + 11) * scaleMult + 4)),
+        boxHeight: Math.max(fontSizePx + 32, Math.ceil((Math.max(30, fontSizePx + 4) + 23) * scaleMult + 6)),
       };
     case 'armored':
       return {
@@ -151,7 +151,7 @@ function computeVisualBox(
     case 'normal':
       return {
         boxWidth: Math.max(36, (len * fontSizePx * 0.62 + 10) * scaleMult),
-        boxHeight: (fontSizePx * 0.92 + 4) * scaleMult,
+        boxHeight: Math.ceil((fontSizePx * 1.08 + 4) * scaleMult),
       };
   }
 }
@@ -520,6 +520,7 @@ export class DamageNumberPool {
         }
       }
       this.slots = nextSlots;
+      this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
     if (!this.config.handoffEnabled) {
@@ -834,8 +835,16 @@ export class DamageNumberPool {
     }
 
     const dirSign = useTargetCascade ? resolvedDirX : this.nextRandom() < 0.5 ? -1 : 1;
-    const stepX = Math.max(1, this.config.minSpacingX + 2, Math.ceil(boxWidth * 0.68 + OVERLAP_GAP_X));
-    const stepY = Math.max(1, this.config.minSpacingY + 2, Math.ceil(boxHeight * 0.72 + OVERLAP_GAP_Y));
+    const stepX = Math.max(
+      1,
+      this.config.minSpacingX + 2,
+      Math.ceil(boxWidth * (tier === 'crit' ? 0.92 : 0.72) + OVERLAP_GAP_X),
+    );
+    const stepY = Math.max(
+      1,
+      this.config.minSpacingY + 2,
+      Math.ceil(boxHeight * (tier === 'crit' ? 0.85 : 0.76) + OVERLAP_GAP_Y),
+    );
     const microX = jx * 0.15;
     const microY = jy * 0.15;
     const ringBaseX = safeRect
@@ -992,8 +1001,8 @@ export class DamageNumberPool {
 
     const text = tier === 'crit' ? `${this.config.critBadge}${roundedDamage}` : `${roundedDamage}`;
     const peakVisualScale =
-      tier === 'crit' && tierCfg.popDurationMs > 0
-        ? Math.max(1, tierCfg.popScaleStart)
+      tier !== 'armored' && tierCfg.popDurationMs > 0
+        ? Math.max(1, tierCfg.popScaleStart) * taper.scaleMult
         : taper.scaleMult;
     const { boxWidth, boxHeight } = computeVisualBox(
       tier,
@@ -1082,6 +1091,7 @@ export class DamageNumberPool {
     slot.hasBoundsOverride = hasBoundsOverride;
     slot.overrideBounds = hasBoundsOverride ? effectiveBounds : null;
 
+    this.collisionsDirty = true;
     this.snapshotDirty = true;
 
     return slotToItem(slot);
@@ -1305,7 +1315,7 @@ export class DamageNumberPool {
     const minY = this.config.minSpacingY;
     const partial = this.partialSepScratch;
 
-    for (let pass = 0; pass < 4; pass += 1) {
+    for (let pass = 0; pass < 10; pass += 1) {
       let movedAny = false;
       for (let ai = 0; ai < activeIndices.length; ai += 1) {
         const indexA = activeIndices[ai];

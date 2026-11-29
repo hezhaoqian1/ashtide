@@ -272,16 +272,20 @@ describe('R7 Independent 5-Category Audit Reproduction Suite (A1-A10)', () => {
     expect(Math.abs(oneA.x - oneB.x) >= oneDigitScaledPlateW || Math.abs(oneA.y - oneB.y) >= 58).toBe(true);
 
     // A9: no upward teleport when a shorter-lived top-edge neighbor expires while bottom neighbor is clamped
-    const topPool = new DamageNumberPool(undefined, 101, { left: 230, right: 310, top: 66, bottom: 500, orientation: 'vertical' });
+    const topPool = new DamageNumberPool(
+      { armored: { risePx: 42 } },
+      101,
+      { left: 230, right: 310, top: 66, bottom: 500, orientation: 'vertical' },
+    );
     // Entity-anchored spawns disable reserveRiseHeadroom so rawY rises past flightRect.minY
     topPool.spawn({
       x: 270, y: 90, entityX: 270, entityY: 110, entityRadius: 16,
       damage: 24, isCrit: false, armorMitigated: false, targetId: 'tB',
     });
     topPool.update(100);
-    // Shorter-lived armored neighbor (540ms, risePx=30) rises into top clamp and pushes clamped tB down to ~120.16
+    // Shorter-lived armored neighbor (540ms, risePx=42) rises into top clamp and pushes clamped tB down
     topPool.spawn({
-      x: 270, y: 119.5, entityX: 270, entityY: 165.5, entityRadius: 16,
+      x: 270, y: 126.5, entityX: 270, entityY: 172.5, entityRadius: 16,
       damage: 12, isCrit: false, armorMitigated: true, targetId: 'tA',
     });
     topPool.update(524); // tA age=524ms (16ms left, clamped at 90), tB age=624ms (pushed down to ~120.16)

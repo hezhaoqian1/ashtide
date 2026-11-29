@@ -696,6 +696,8 @@ export class AshtideScene extends Phaser.Scene {
   private hasShownOnboardingHint = false;
   private a11yToastMs = 0;
   private breachFlashMs = 0;
+  private breachFlashCooldownMs = 0;
+  private breachFlashPeakScale = 1;
   private defenseHpTrailRatio = 1;
   private defenseHpTrailHoldMs = 0;
   private readonly cameraShake = new CameraShakeController();
@@ -1667,6 +1669,8 @@ export class AshtideScene extends Phaser.Scene {
     this.hitFlashController.reset();
     this.cameraShake.reset();
     this.breachFlashMs = 0;
+    this.breachFlashCooldownMs = 0;
+    this.breachFlashPeakScale = 1;
     this.defenseHpTrailRatio =
       this.sim.maxHp > 0 ? clamp(this.sim.hp / this.sim.maxHp, 0, 1) : 1;
     this.defenseHpTrailHoldMs = 0;
@@ -2141,7 +2145,15 @@ export class AshtideScene extends Phaser.Scene {
           this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
           this.idStringCache.delete(ev.targetId);
           this.hpTrailMap.delete(ev.targetId);
-          this.breachFlashMs = 260;
+          // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on full red breach flashes
+          if (this.breachFlashCooldownMs <= 0) {
+            this.breachFlashMs = 260;
+            this.breachFlashPeakScale = 1;
+            this.breachFlashCooldownMs = 550;
+          } else {
+            this.breachFlashMs = Math.max(this.breachFlashMs, 160);
+            this.breachFlashPeakScale = Math.min(this.breachFlashPeakScale, 0.32);
+          }
           this.defenseHpTrailHoldMs = DEFENSE_HP_TRAIL_HOLD_MS;
           const breachAngle = Math.atan2(
             this.sim.turret.y - ev.sourceY,
@@ -2250,6 +2262,9 @@ export class AshtideScene extends Phaser.Scene {
 
     if (this.breachFlashMs > 0) {
       this.breachFlashMs = Math.max(0, this.breachFlashMs - rawDtMs);
+    }
+    if (this.breachFlashCooldownMs > 0) {
+      this.breachFlashCooldownMs = Math.max(0, this.breachFlashCooldownMs - rawDtMs);
     }
 
     if (this.bannerTimerMs > 0) {
@@ -2886,7 +2901,8 @@ export class AshtideScene extends Phaser.Scene {
     if (this.breachFlashMs > 0) {
       const breachRatio = this.breachFlashMs / 260;
       if (flashVisible) {
-        const alpha = breachRatio * 0.45 * this.accessibility.flashIntensity;
+        const alpha =
+          breachRatio * 0.45 * this.breachFlashPeakScale * this.accessibility.flashIntensity;
         fx.fillStyle(0xef4444, alpha);
         fx.fillRect(
           this.sim.world.roadLeft,
@@ -2895,8 +2911,8 @@ export class AshtideScene extends Phaser.Scene {
           24,
         );
       } else {
-        // Non-flashing crisp defense-line accent strip when flash is disabled
-        fx.lineStyle(3, 0xf25c2a, 0.72 * breachRatio);
+        // Non-flashing WCAG 1.4.11 (>= 3.0:1) defense-line accent strip when flash is disabled
+        fx.lineStyle(3, 0xfb923c, 0.9 * breachRatio);
         fx.beginPath();
         fx.moveTo(this.sim.world.roadLeft, this.sim.world.defenseLineY);
         fx.lineTo(this.sim.world.roadRight, this.sim.world.defenseLineY);
@@ -3056,7 +3072,14 @@ export class AshtideScene extends Phaser.Scene {
         const len = Math.max(4, p.size * 2.4);
         const dx = (p.vx / speed) * len;
         const dy = (p.vy / speed) * len;
-        fx.lineStyle(2, p.color, p.alpha);
+        const isBrightSpark = p.color === 0xffffff || p.color === 0xfff7ed;
+        const sparkColor = !flashVisible && isBrightSpark ? 0xd99226 : p.color;
+        const sparkAlpha = !flashVisible
+          ? p.alpha * 0.65
+          : isBrightSpark
+            ? p.alpha * (0.2 + 0.8 * flashIntensity)
+            : p.alpha * (0.45 + 0.55 * flashIntensity);
+        fx.lineStyle(2, sparkColor, sparkAlpha);
         fx.beginPath();
         fx.moveTo(p.x, p.y);
         fx.lineTo(p.x - dx, p.y - dy);
@@ -3100,7 +3123,21 @@ export class AshtideScene extends Phaser.Scene {
     const clampedReticleY = clamp(this.aimY, 0, turret.y - AIM_Y_MIN_OFFSET);
 
     if (!overlayActive) {
-      fx.lineStyle(1.6, sightColor, turret.overheated ? 0.9 : 0.78);
+      // Dark outline backing ensures reticle remains >= 3.0:1 even directly over white hit flashes
+      fx.lineStyle(3.6, 0x090b10, 0.92);
+      strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
+      fx.beginPath();
+      fx.moveTo(reticleX - 15.5, clampedReticleY);
+      fx.lineTo(reticleX - 5.5, clampedReticleY);
+      fx.moveTo(reticleX + 5.5, clampedReticleY);
+      fx.lineTo(reticleX + 15.5, clampedReticleY);
+      fx.moveTo(reticleX, clampedReticleY - 15.5);
+      fx.lineTo(reticleX, clampedReticleY - 5.5);
+      fx.moveTo(reticleX, clampedReticleY + 5.5);
+      fx.lineTo(reticleX, clampedReticleY + 15.5);
+      fx.strokePath();
+
+      fx.lineStyle(1.6, sightColor, turret.overheated ? 0.94 : 0.88);
       strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
       fx.beginPath();
       fx.moveTo(reticleX - 15, clampedReticleY);
@@ -3122,9 +3159,10 @@ export class AshtideScene extends Phaser.Scene {
           0,
           1,
         );
-        // WCAG 2.1 SC 2.3.1: keep red overheat pulse strictly below 2.0 Hz (1.83 Hz)
+        // WCAG 2.1 SC 2.3.1: keep red overheat pulse strictly below 2.0 Hz (1.83 Hz) and scale amplitude by flashIntensity
         const pulse = flashVisible
-          ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+          ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
+            flashIntensity
           : 0;
 
         // Dark outer ring backing (radius 18px)
@@ -3531,8 +3569,8 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(barX, barY, barW * hpRatio, barH);
     }
 
-    // Crisp light-slate border
-    g.lineStyle(1.5, 0x94a3b8, 0.55);
+    // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt)
+    g.lineStyle(1.5, 0x94a3b8, 0.85);
     g.strokeRect(barX - 1.5, barY - 1.5, barW + 3, barH + 3);
 
     // Flush 4px bright cyan shield bar directly above HP bar (pixel-flush with HP backing top)
@@ -3599,10 +3637,11 @@ export class AshtideScene extends Phaser.Scene {
     const recoilOffset = renderRecoil * 7.5;
     const flashVisible =
       this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    // WCAG 2.1 SC 2.3.1: cap saturated red overheat pulse strictly below 2.0 Hz (1.83 Hz)
+    // WCAG 2.1 SC 2.3.1: cap saturated red overheat pulse strictly below 2.0 Hz (1.83 Hz) and scale amplitude by flashIntensity
     const hotPulse =
       turret.overheated && flashVisible
-        ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+        ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
+          this.accessibility.flashIntensity
         : 0;
 
     // Overheat radial thermal glow halo around turret (respects flashEnabled baseline)
@@ -3614,7 +3653,8 @@ export class AshtideScene extends Phaser.Scene {
         fx.lineStyle(2.5, 0xff5a5a, (0.45 + 0.38 * hotPulse) * intensity);
         strokePolyRing(fx, turret.x, turret.y, 40 + hotPulse * 3, 20);
       } else {
-        fx.lineStyle(1.8, 0xdc2626, 0.48);
+        // Steady WCAG 1.4.11 (>= 3.0:1) warning ring when flash is disabled
+        fx.lineStyle(2.2, 0xf87171, 0.88);
         strokePolyRing(fx, turret.x, turret.y, 40, 20);
       }
     }
@@ -3752,7 +3792,7 @@ export class AshtideScene extends Phaser.Scene {
     g.clear();
 
     // Top bar backdrop (denser charcoal for crisp HUD contrast during active combat & card draft)
-    g.fillStyle(0x0d1015, 0.94);
+    g.fillStyle(0x0d1015, 1);
     g.fillRect(0, 0, WORLD_WIDTH, 66);
     g.lineStyle(1, 0x6a7380, 1);
     g.beginPath();
@@ -3761,7 +3801,7 @@ export class AshtideScene extends Phaser.Scene {
     g.strokePath();
 
     // Bottom status bar backdrop (compact single-row weapon heat + iconized audio/accessibility toggles)
-    g.fillStyle(0x0d1015, 0.92);
+    g.fillStyle(0x0d1015, 0.96);
     g.fillRect(0, BOTTOM_BAR_TOP_Y, WORLD_WIDTH, WORLD_HEIGHT - BOTTOM_BAR_TOP_Y);
     g.lineStyle(1, 0x6a7380, 1);
     g.beginPath();
@@ -3775,11 +3815,13 @@ export class AshtideScene extends Phaser.Scene {
       const breachFlashVisible =
         this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
       if (breachFlashVisible) {
-        const alpha = breachRatio * 0.45 * this.accessibility.flashIntensity;
+        const alpha =
+          breachRatio * 0.45 * this.breachFlashPeakScale * this.accessibility.flashIntensity;
         g.lineStyle(6, 0xef4444, alpha * 0.9);
         g.strokeRect(3, 3, WORLD_WIDTH - 6, WORLD_HEIGHT - 6);
       } else {
-        g.lineStyle(2, 0xdc2626, 0.48 * breachRatio);
+        // Steady WCAG 1.4.11 (>= 3.0:1) warning frame when flash is disabled
+        g.lineStyle(2.5, 0xf87171, 0.88 * breachRatio);
         g.strokeRect(1, 1, WORLD_WIDTH - 2, WORLD_HEIGHT - 2);
       }
     }
@@ -3817,8 +3859,8 @@ export class AshtideScene extends Phaser.Scene {
         g.lineStyle(5, 0xff3b3b, innerAlpha);
         g.strokeRect(2.5, 2.5, WORLD_WIDTH - 5, WORLD_HEIGHT - 5);
       } else {
-        // Non-flashing low-contrast thin edge strip when flash is disabled
-        g.lineStyle(2, 0xdc2626, 0.52);
+        // Steady WCAG 1.4.11 (>= 3.0:1) thin edge strip when flash is disabled
+        g.lineStyle(2.5, 0xf87171, 0.88);
         g.strokeRect(1, 1, WORLD_WIDTH - 2, WORLD_HEIGHT - 2);
       }
     }
