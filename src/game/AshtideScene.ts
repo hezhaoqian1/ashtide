@@ -2957,7 +2957,7 @@ export class AshtideScene extends Phaser.Scene {
               32,
               flashVisible ? 0x84cc16 : 0x94a3b8,
               210,
-              flashVisible ? 0.72 * this.accessibility.flashIntensity : 0.65,
+              0.72,
             );
             for (let i = 0; i < 4; i += 1) {
               const ang = -Math.PI + (i / 3) * Math.PI + (this.nextVisualRand() - 0.5) * 0.25;
@@ -4182,7 +4182,8 @@ export class AshtideScene extends Phaser.Scene {
     this.drawHorizonHordePresence(g, farFieldActiveCount, flashVisible);
 
     // Pre-arrival Boss center-corridor warning rails & scrolling hazard chevrons
-    const bossWarn = this.bossPresentation.getState().warning;
+    const bossPres = this.bossPresentation.getState();
+    const bossWarn = bossPres.warning;
     if (bossWarn.warningActive && bossWarn.corridorAlpha > 0.01) {
       this.drawBossWarningCorridor(g, bossWarn.corridorLaneX, bossWarn.corridorAlpha, bossWarn.corridorColor, bossWarn.chevronPhase);
     }
@@ -4201,7 +4202,8 @@ export class AshtideScene extends Phaser.Scene {
     const simPartingActive =
       this.sim.tideState.bossWarningTicksLeft > 0 ||
       this.sim.tideState.bossWarningEmitted ||
-      isBossCorridorActive(this.sim);
+      isBossCorridorActive(this.sim) ||
+      bossPres.walkIn.active;
     const partingIntensity =
       !simPartingActive && bossWarn.warningActive ? bossWarn.warningIntensity : 0;
     for (let i = 0; i < activeCount; i += 1) {

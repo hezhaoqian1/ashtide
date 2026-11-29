@@ -18,6 +18,8 @@ import {
   createSimState,
   getDefaultTideConfig,
   hashSimState,
+  makeDataAsherSpec,
+  makeWardenSpec,
   stepSim,
   type AsherSpec,
   type HitEvent,
@@ -1161,5 +1163,334 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       }
     }
     expect(cloned).not.toBeNull();
+  });
+
+  it('P1-B.1: moving ashers steer cleanly around multi-stationary ember-spitter gaps (center, wall-adjacent, and full-road) without dy === 0 deadlock', () => {
+    const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+    const armoredSpec = makeDataAsherSpec('slag-carapace', 1);
+    const expectedStopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+
+    // Scenario A: Two halted ember-spitters at y = 325 with narrow gap (44px < 2*(12+14)*0.98 = 50.96px)
+    // and moving units approaching dead-center from above AND starting directly trapped inside the pocket
+    for (const [label, moverSpec, startOffsetY] of [
+      ['ash-dragger (approach)', draggerSpec, -55],
+      ['ash-dragger (cold-start inside pocket)', draggerSpec, -11],
+      ['slag-carapace (approach)', armoredSpec, -55],
+    ] as const) {
+      const state = createSimState(9101, {
+        totalTides: 1,
+        maxHp: 100_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([
+          {
+            spec: { ...spitterSpec, maxHp: 5000 },
+            count: 2,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [248, 292],
+          },
+          {
+            spec: { ...moverSpec, maxHp: 5000 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+        ]),
+      });
+
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const spitters = state.ashers.filter((a) => a.archetype === 'spitter');
+      const mover = state.ashers.find((a) => a.archetype !== 'spitter')!;
+      expect(spitters.length).toBe(2);
+
+      // Halt both spitters side-by-side at stopY (325) with non-overlapping 44px separation
+      spitters[0]!.x = 248;
+      spitters[0]!.y = expectedStopY;
+      spitters[0]!.vy = 0;
+      spitters[1]!.x = 292;
+      spitters[1]!.y = expectedStopY;
+      spitters[1]!.vy = 0;
+
+      // Place moving unit centered directly above or inside the narrow gap
+      mover.x = 270;
+      mover.y = expectedStopY + startOffsetY;
+
+      let stalledTicks = 0;
+      for (let t = 0; t < 420; t += 1) {
+        const prevY = mover.y;
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (state.ashers.includes(mover)) {
+          expect(mover.y, `${label} tick ${t} moved backward`).toBeGreaterThanOrEqual(prevY - 1e-9);
+          expect(mover.x).toBeGreaterThanOrEqual(ROAD_LEFT + mover.radius - 1e-6);
+          expect(mover.x).toBeLessThanOrEqual(ROAD_RIGHT - mover.radius + 1e-6);
+          if (Math.abs(mover.y - prevY) < 1e-6) {
+            stalledTicks += 1;
+          } else {
+            stalledTicks = 0;
+          }
+          expect(stalledTicks, `${label} deadlocked between two spitters at y=${mover.y.toFixed(2)}`).toBeLessThan(60);
+        }
+        // Stationary spitters remain anchored at stopY
+        for (const s of spitters) {
+          expect(s.y).toBe(expectedStopY);
+          expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
+          expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+        }
+      }
+      // Mover must cleanly clear well past the spitter pair (or even breach defense line)
+      if (state.ashers.includes(mover)) {
+        expect(mover.y, `${label} failed to clear past spitter pair`).toBeGreaterThan(expectedStopY + 70);
+      }
+    }
+
+    // Scenario B: Wall-adjacent 2-spitter pinch (left side sealed by roadLeft, gap too tight for armored)
+    const wallPinchState = createSimState(9102, {
+      totalTides: 1,
+      maxHp: 100_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...spitterSpec, maxHp: 5000 },
+          count: 2,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [76, 118],
+        },
+        {
+          spec: { ...armoredSpec, maxHp: 5000 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [97],
+        },
+      ]),
+    });
+    stepSim(wallPinchState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(wallPinchState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const wallSpitters = wallPinchState.ashers.filter((a) => a.archetype === 'spitter');
+    const wallMover = wallPinchState.ashers.find((a) => a.archetype !== 'spitter')!;
+    wallSpitters[0]!.x = 76;
+    wallSpitters[0]!.y = expectedStopY;
+    wallSpitters[0]!.vy = 0;
+    wallSpitters[1]!.x = 118;
+    wallSpitters[1]!.y = expectedStopY;
+    wallSpitters[1]!.vy = 0;
+    wallMover.x = 97;
+    wallMover.y = expectedStopY - 55;
+
+    for (let t = 0; t < 480; t += 1) {
+      const prevY = wallMover.y;
+      stepSim(wallPinchState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (wallPinchState.ashers.includes(wallMover)) {
+        expect(wallMover.y).toBeGreaterThanOrEqual(prevY - 1e-9);
+        expect(wallMover.x).toBeGreaterThanOrEqual(ROAD_LEFT + wallMover.radius - 1e-6);
+        expect(wallMover.x).toBeLessThanOrEqual(ROAD_RIGHT - wallMover.radius + 1e-6);
+      }
+    }
+    if (wallPinchState.ashers.includes(wallMover)) {
+      expect(wallMover.y).toBeGreaterThan(expectedStopY + 70);
+    }
+
+    // Scenario C: 7-spitter late-tide full-road line at y = 325 must not permanently freeze an armored unit
+    const fullLineXs = [80, 143, 206, 269, 332, 395, 458] as const;
+    const fullLineState = createSimState(9103, {
+      totalTides: 1,
+      maxHp: 100_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...spitterSpec, maxHp: 5000 },
+          count: 7,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [...fullLineXs],
+        },
+        {
+          spec: { ...armoredSpec, maxHp: 5000 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [270],
+        },
+      ]),
+    });
+    for (let i = 0; i < 8; i += 1) {
+      stepSim(fullLineState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    const lineSpitters = fullLineState.ashers.filter((a) => a.archetype === 'spitter');
+    const lineMover = fullLineState.ashers.find((a) => a.archetype !== 'spitter')!;
+    expect(lineSpitters.length).toBe(7);
+    for (let i = 0; i < 7; i += 1) {
+      lineSpitters[i]!.x = fullLineXs[i]!;
+      lineSpitters[i]!.y = expectedStopY;
+      lineSpitters[i]!.vy = 0;
+    }
+    lineMover.x = 270;
+    lineMover.y = expectedStopY - 55;
+
+    for (let t = 0; t < 480; t += 1) {
+      const prevY = lineMover.y;
+      stepSim(fullLineState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (fullLineState.ashers.includes(lineMover)) {
+        expect(lineMover.y).toBeGreaterThanOrEqual(prevY - 1e-9);
+      }
+    }
+    if (fullLineState.ashers.includes(lineMover)) {
+      expect(lineMover.y).toBeGreaterThan(expectedStopY + 70);
+    }
+  });
+
+  it('P1-B.2: resolves simultaneous and arriving stopRange halt overlaps laterally along stopY while keeping Bosses strictly immovable', () => {
+    const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+    const expectedStopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+
+    // Scenario A: Two ember-spitters advance overlapped and hit stopY on the exact same tick (with zero moving ashers remaining!)
+    const runSimultaneousHalt = (seed: number): { hash: string; dist: number; y0: number; y1: number; x0: number; x1: number; rSum: number } => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 100_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([
+          {
+            spec: { ...spitterSpec, maxHp: 5000 },
+            count: 2,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270, 270],
+          },
+        ]),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(state.ashers.length).toBe(2);
+      const s0 = state.ashers[0]!;
+      const s1 = state.ashers[1]!;
+      // Both just 0.3px above stopY and overlapping horizontally -> both halt to vy=0 on the next tick
+      s0.x = 267;
+      s0.y = expectedStopY - 0.3;
+      s0.vy = s0.speed;
+      s1.x = 273;
+      s1.y = expectedStopY - 0.3;
+      s1.vy = s1.speed;
+
+      for (let t = 0; t < 30; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        for (const s of state.ashers) {
+          expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
+          expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+        }
+      }
+
+      return {
+        hash: hashSimState(state),
+        dist: Math.hypot(s0.x - s1.x, s0.y - s1.y),
+        y0: s0.y,
+        y1: s1.y,
+        x0: s0.x,
+        x1: s1.x,
+        rSum: s0.radius + s1.radius,
+      };
+    };
+
+    const simA = runSimultaneousHalt(9201);
+    const simB = runSimultaneousHalt(9201);
+    expect(simA.hash).toBe(simB.hash);
+    expect(simA.y0).toBe(expectedStopY);
+    expect(simA.y1).toBe(expectedStopY);
+    expect(simA.dist).toBeGreaterThanOrEqual(simA.rSum - 1e-3);
+
+    // Scenario B: Arriving spitter halting onto an already-halted spitter pinned against the left road wall
+    const wallHaltState = createSimState(9202, {
+      totalTides: 1,
+      maxHp: 100_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...spitterSpec, maxHp: 5000 },
+          count: 2,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [ROAD_LEFT + 14, ROAD_LEFT + 14],
+        },
+      ]),
+    });
+    stepSim(wallHaltState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(wallHaltState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const w0 = wallHaltState.ashers[0]!;
+    const w1 = wallHaltState.ashers[1]!;
+    w0.x = ROAD_LEFT + w0.radius;
+    w0.y = expectedStopY;
+    w0.vy = 0;
+    w1.x = ROAD_LEFT + w1.radius + 2;
+    w1.y = expectedStopY - 0.3;
+    w1.vy = w1.speed;
+
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(wallHaltState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const s of wallHaltState.ashers) {
+        expect(s.x).toBeGreaterThanOrEqual(ROAD_LEFT + s.radius - 1e-6);
+        expect(s.x).toBeLessThanOrEqual(ROAD_RIGHT - s.radius + 1e-6);
+      }
+    }
+    expect(w0.y).toBe(expectedStopY);
+    expect(w1.y).toBe(expectedStopY);
+    expect(Math.hypot(w0.x - w1.x, w0.y - w1.y)).toBeGreaterThanOrEqual(w0.radius + w1.radius - 1e-3);
+
+    // Scenario C: Halted ember-spitter overlapping a stationary Boss -> spitter slides off, Boss stays 100% immovable
+    const bossSpec = makeWardenSpec(5);
+    const bossOverlapState = createSimState(9203, {
+      totalTides: 1,
+      maxHp: 100_000,
+      enableUpgrades: false,
+      tideProvider: (tide) => ({
+        tide,
+        name: '执潮者与远吐重叠回归',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...bossSpec, maxHp: 50_000, stopRange: spitterSpec.stopRange },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...spitterSpec, maxHp: 5000 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [274],
+          },
+        ],
+      }),
+    });
+    stepSim(bossOverlapState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(bossOverlapState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = bossOverlapState.ashers.find((a) => a.isBoss)!;
+    const spitter = bossOverlapState.ashers.find((a) => !a.isBoss)!;
+    boss.entranceComplete = true;
+    boss.x = 270;
+    boss.y = expectedStopY;
+    boss.vy = 0;
+    boss.stopRange = spitterSpec.stopRange;
+    boss.pressureCooldownTicks = 9999;
+    boss.summonCooldownTicks = 9999;
+    spitter.x = 274;
+    spitter.y = expectedStopY - 0.3;
+    spitter.vy = spitter.speed;
+
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(bossOverlapState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.x).toBe(270);
+      expect(boss.y).toBe(expectedStopY);
+    }
+    expect(spitter.y).toBe(expectedStopY);
+    expect(Math.hypot(boss.x - spitter.x, boss.y - spitter.y)).toBeGreaterThanOrEqual(
+      boss.radius + spitter.radius - 1e-3,
+    );
   });
 });

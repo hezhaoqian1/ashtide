@@ -678,7 +678,7 @@ interface SceneTestAccess {
     elapsedMs: number;
     lifeMs: number;
   }>;
-  impactRings: Array<{ active: boolean; endRadius: number }>;
+  impactRings: Array<{ active: boolean; endRadius: number; alpha: number }>;
   hitFlashController: HitFlashController;
   hpTrailMap: Map<number, { ratio: number; holdMs: number }>;
   events: MockEventEmitter;
@@ -2388,11 +2388,11 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     const s = asAccess(scene);
     scene.create();
 
-    // --- P1-1: Boss spawn frame (bossWarningTicksLeft === 0, Boss entering at y = 20) ---
+    // --- P1-1: Boss spawn frame (bossWarningTicksLeft === 0, bossWarningEmitted === false, Boss entering at y = 20) ---
     s.sim.tide = 5;
     s.sim.phase = 'combat';
     s.sim.tideState.bossWarningTicksLeft = 0;
-    s.sim.tideState.bossWarningEmitted = true;
+    s.sim.tideState.bossWarningEmitted = false;
     s.sim.tideState.pendingSpawns = [];
     const enteringBoss: Asher = {
       id: 500,
@@ -2464,6 +2464,18 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     const gruntCall = drawSpy.mock.calls.find((call) => call[1].id === 501);
     expect(gruntCall).toBeDefined();
     expect(gruntCall?.[2]).toBeCloseTo(290, 4);
+
+    // Also verify zero visual-offset blip across the 4px [148..152] walk-in taper
+    // where entranceComplete === true & isBossCorridorActive === false yet walkIn.active === true
+    drawSpy.mockClear();
+    enteringBoss.y = 150;
+    enteringBoss.entranceComplete = true;
+    s.renderInterp.snap(s.sim);
+    s.updateVisualEffects(16.67, 16.67, 0);
+    s.renderWorld(1);
+    const taperGruntCall = drawSpy.mock.calls.find((call) => call[1].id === 501);
+    expect(taperGruntCall).toBeDefined();
+    expect(taperGruntCall?.[2]).toBeCloseTo(290, 4);
     drawSpy.mockRestore();
 
     // --- P1-2: Living ember-spitter ranged turret_hit must NOT clear flash/hpTrail or emit kill shatter ---
@@ -2485,6 +2497,10 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     for (const p of s.particles) {
       p.active = false;
     }
+    for (const r of s.impactRings) {
+      r.active = false;
+    }
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 0.5 };
 
     s.consumeSimEvents([
       {
@@ -2502,6 +2518,10 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     // Ranged shot should emit a small defense-line cue rather than a 14-particle kill shatter
     const activeAfterSpit = s.particles.filter((p) => p.active).length;
     expect(activeAfterSpit).toBeLessThan(10);
+    // Impact ring must store plain unscaled 0.72 alpha so renderWorld scales by flashIntensity once (not twice)
+    const spitRing = s.impactRings.find((r) => r.active);
+    expect(spitRing).toBeDefined();
+    expect(spitRing?.alpha).toBeCloseTo(0.72, 4);
 
     // Breached (removed) asher emitting turret_hit STILL cleans up state and emits full shatter
     s.hitFlashController.trigger('888', 60, false);
