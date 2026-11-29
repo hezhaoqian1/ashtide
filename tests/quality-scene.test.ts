@@ -663,6 +663,7 @@ interface SceneTestAccess {
   upgradeHeader: MockText;
   upgradeSubHint: MockText;
   a11yToastLabel: MockText;
+  bannerLabel: MockText;
   upgradeCardSlots: unknown[];
   blastBands: Array<{
     active: boolean;
@@ -1356,6 +1357,91 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
     expect(s.cameraShake.getActivePulseCount()).toBe(1);
     expect(s.cameraShake.getTraumaBudgetUsed()).toBeCloseTo(6.5, 2);
   });
+
+  it('Audit Defect #5.3a: CameraShakeController ages already-started pulses and refills traumaBudgetUsed during suspended hitstop freeze', () => {
+    const shake = new CameraShakeController();
+    shake.trigger('kill', Math.PI / 2); // pulse1: duration 145ms
+    // Start pulse1 (sampledOnce becomes true) and advance to 100ms elapsed (45ms remaining)
+    const startOff = shake.sample(16, false);
+    expect(Math.hypot(startOff.x, startOff.y)).toBeGreaterThan(2.0);
+    shake.sample(100, false);
+    expect(shake.getActivePulseCount()).toBe(1);
+
+    // Hitstop starts and queues fresh pulse2 (sampledOnce = false, duration 145ms)
+    shake.trigger('kill', -Math.PI / 2);
+    expect(shake.getActivePulseCount()).toBe(2);
+    const budgetBeforeFreeze = shake.getTraumaBudgetUsed();
+
+    // 3 frozen frames of 20ms (60ms total > 45ms remaining on pulse1)
+    expect(shake.sample(20, true)).toEqual({ x: 0, y: 0 });
+    expect(shake.sample(20, true)).toEqual({ x: 0, y: 0 });
+    expect(shake.sample(20, true)).toEqual({ x: 0, y: 0 });
+
+    // pulse1 MUST have expired cleanly during freeze; ONLY freshly queued pulse2 remains poised!
+    expect(shake.getActivePulseCount()).toBe(1);
+    expect(shake.getTraumaBudgetUsed()).toBeCloseTo(
+      Math.max(0, budgetBeforeFreeze - (MAX_TRAUMA_PER_SEC * 60) / 1000),
+      4,
+    );
+
+    // Unfreezing delivers crisp full recoil from pulse2 alone
+    const postFreeze = shake.sample(16, false);
+    expect(Math.hypot(postFreeze.x, postFreeze.y)).toBeGreaterThan(1.5);
+    expect(Math.hypot(postFreeze.x, postFreeze.y)).toBeLessThanOrEqual(MAX_SHAKE_PX + 1e-6);
+  });
+
+  it('Audit Defect #5.3b: AshtideScene passes rawDt to applyCameraShake during hitstop so pre-hitstop shakes expire cleanly during freeze', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+    // Keep simulation idle (no spontaneous hits) so we isolate pre-hitstop pulse aging
+    s.sim.tideState.pendingSpawns = [];
+    s.sim.ashers = [];
+
+    // Trigger pre-hitstop pulse1 directly (e.g., from an earlier crit: 125ms duration) and advance 96ms live
+    s.cameraShake.trigger('crit', Math.PI / 2);
+    scene.update(16, 16); // marks sampledOnce = true
+    scene.update(64, 48); // elapsedMs = 48
+    scene.update(112, 48); // elapsedMs = 96 (29ms remaining on 125ms pulse1)
+    expect(s.cameraShake.getActivePulseCount()).toBe(1);
+
+    // Now a kill triggers 56ms hitstop + fresh pulse2 (145ms)
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 20,
+        targetId: 99,
+        kind: 'ash_crawler',
+        x: 270,
+        y: 350,
+        radius: 17,
+        angle: -Math.PI / 2,
+        overkillDamage: 10,
+        isCrit: false,
+        isBoss: false,
+        isSplit: false,
+        reward: 10,
+      },
+    ]);
+    expect(s.hitstopController.remainingMs).toBe(56);
+    expect(s.cameraShake.getActivePulseCount()).toBe(2);
+
+    // Step 2 frozen frames (20ms + 20ms = 40ms > 29ms remaining on pulse1, while still frozen with 16ms left)
+    scene.update(132, 20);
+    expect(s.scrollX).toBe(0);
+    expect(s.scrollY).toBe(0);
+    scene.update(152, 20);
+    expect(s.scrollX).toBe(0);
+    expect(s.scrollY).toBe(0);
+    expect(s.hitstopController.isFrozen).toBe(true);
+    // pulse1 MUST already have expired during freeze (only fresh pulse2 remains poised!)
+    expect(s.cameraShake.getActivePulseCount()).toBe(1);
+
+    // Final unfreeze frame (20ms -> 16ms freeze + 4ms live) delivers pulse2 cleanly
+    scene.update(172, 20);
+    expect(s.hitstopController.isFrozen).toBe(false);
+    expect(Math.hypot(s.scrollX, s.scrollY)).toBeGreaterThan(1.5);
+  });
 });
 
 describe('Defect #6: overheat_blast full-road-width horizontal blast band alignment', () => {
@@ -1993,6 +2079,147 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     // Shutdown disposes soundEngine
     s.events.emit('shutdown');
     expect(disposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders all 3 Tide 5 Ironspine Warden forms, aura, telegraphs, surge streaks, and banners with zero expensive Phaser arc/circle calls', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = asAccess(scene);
+
+    // Trigger boss_spawn & boss_phase_change banners
+    s.consumeSimEvents([
+      {
+        type: 'boss_spawn',
+        tick: 181,
+        bossId: 900,
+        name: '铁脊执潮者',
+        formIndex: 1,
+        x: 270,
+        y: 260,
+      },
+    ]);
+    expect(s.bannerLabel.text).toBe('执潮者现身 · 铁脊执潮者');
+
+    const baseBoss: Asher = {
+      id: 900,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      x: 270,
+      y: 340,
+      vx: 0,
+      vy: 30,
+      radius: 28.5,
+      hp: 858,
+      maxHp: 858,
+      shield: 240,
+      maxShield: 240,
+      armor: 0,
+      hardness: 0.9,
+      speed: 30,
+      contactDamage: 35,
+      reward: 65,
+      isBoss: true,
+      formIndex: 1,
+      hitFlashMs: 0,
+      tidebringerId: 'tidebringer-ironspine',
+      escortAuraRadius: 105,
+      escortDamageReduction: 0.25,
+      phaseTransitionTicks: 0,
+      telegraphKind: null,
+      telegraphTicksLeft: 0,
+      telegraphTotalTicks: 0,
+      surgeTicksLeft: 0,
+    };
+
+    const formStates: readonly Partial<Asher>[] = [
+      { formIndex: 1, escortAuraRadius: 105, shield: 240, maxShield: 240 },
+      {
+        formIndex: 2,
+        escortAuraRadius: 0,
+        shield: 0,
+        maxShield: 0,
+        phaseTransitionTicks: 12,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 27,
+        telegraphTotalTicks: 54,
+      },
+      {
+        formIndex: 3,
+        escortAuraRadius: 0,
+        shield: 120,
+        maxShield: 120,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 20,
+        telegraphTotalTicks: 45,
+      },
+      {
+        formIndex: 3,
+        escortAuraRadius: 0,
+        shield: 120,
+        maxShield: 120,
+        telegraphKind: null,
+        surgeTicksLeft: 30,
+      },
+    ];
+
+    for (const override of formStates) {
+      s.sim.ashers = [{ ...baseBoss, ...override }];
+      s.renderWorld(1);
+      expect(s.worldGfx.arcCalls).toBe(0);
+      expect(s.worldGfx.fillCircleCalls).toBe(0);
+      expect(s.worldGfx.strokeCircleCalls).toBe(0);
+      expect(s.worldGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.worldGfx.strokeRoundedRectCalls).toBe(0);
+      expect(s.fxGfx.arcCalls).toBe(0);
+      expect(s.fxGfx.fillCircleCalls).toBe(0);
+      expect(s.fxGfx.strokeCircleCalls).toBe(0);
+    }
+
+    s.consumeSimEvents([
+      {
+        type: 'boss_phase_change',
+        tick: 400,
+        targetId: 900,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        fromForm: 1,
+        toForm: 2,
+        phaseName: '裂脊召潮',
+        shieldGranted: 0,
+      },
+    ]);
+    expect(s.bannerLabel.text).toBe('铁脊执潮者 · 形态二：裂脊召潮');
+
+    s.consumeSimEvents([
+      {
+        type: 'boss_phase_change',
+        tick: 700,
+        targetId: 900,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        fromForm: 2,
+        toForm: 3,
+        phaseName: '灼核碾线',
+        shieldGranted: 120,
+      },
+      {
+        type: 'boss_ability',
+        tick: 760,
+        targetId: 900,
+        kind: 'tidebringer-ironspine',
+        abilityKind: 'heat_flare',
+        phase: 'trigger',
+        x: 270,
+        y: 490,
+        value: 18,
+      },
+    ]);
+    expect(s.bannerLabel.text).toBe('铁脊执潮者 · 形态三：灼核碾线');
+    s.renderWorld(1);
+    expect(s.fxGfx.arcCalls).toBe(0);
+
+    s.events.emit('shutdown');
   });
 });
 

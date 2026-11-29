@@ -324,6 +324,7 @@ interface ActiveReturningBlade {
   readonly pierce: number;
   readonly returnBaseDamage: number;
   readonly armorShred: number;
+  hasBounced: boolean;
   timer: number;
 }
 
@@ -2094,9 +2095,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             const cut = Math.min(overheatLockTimer, mods.killOverheatLockCutSec);
             overheatLockTimer -= cut;
             telemetry.lockSecShavedOnKill += cut;
-            if (overheatLockTimer <= 0) {
+            if (overheatLockTimer <= 1e-9) {
               overheatLockTimer = 0;
               heat = 0;
+              fireCooldown = 0;
             }
           } else {
             const vented = Math.min(heat, mods.killHeatRefund);
@@ -2209,19 +2211,31 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
     const triggerRicochet = (
       originEnemy: ActiveEnemy,
+      originX: number,
+      originY: number,
       baseDamage: number,
       armorShred: number,
       knockback: number,
-    ): void => {
-      if (!mods.hasRicochet || mods.ricochetBounces <= 0) {
-        return;
-      }
+      extraExcludedIds?: readonly number[],
+    ): boolean => {
       ricochetVisitedScratch.length = 0;
+      if (!mods.hasRicochet || mods.ricochetBounces <= 0) {
+        return false;
+      }
       ricochetVisitedScratch.push(originEnemy.id);
+      if (extraExcludedIds !== undefined) {
+        for (let idx = 0; idx < extraExcludedIds.length; idx++) {
+          const id = extraExcludedIds[idx];
+          if (id !== undefined && !ricochetVisitedScratch.includes(id)) {
+            ricochetVisitedScratch.push(id);
+          }
+        }
+      }
 
-      let curX = originEnemy.x;
-      let curY = originEnemy.y;
+      let curX = originX;
+      let curY = originY;
       const searchR = mods.ricochetSearchRadius;
+      let bounced = false;
 
       for (let hop = 0; hop < mods.ricochetBounces; hop++) {
         let nearest: ActiveEnemy | undefined;
@@ -2243,6 +2257,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
 
         if (nearest !== undefined) {
+          bounced = true;
           ricochetVisitedScratch.push(nearest.id);
           curX = nearest.x;
           curY = nearest.y;
@@ -2258,6 +2273,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           break;
         }
       }
+      return bounced;
     };
 
     const effectiveHeatMax = HEAT_MAX + tuningMods.heatCapacityBonus;
@@ -2401,7 +2417,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 break;
               }
               if (mods.hasCounterSalvo) {
-                if (overheatLockTimer <= 0) {
+                const wasNotOverheated = overheatLockTimer <= 0;
+                if (wasNotOverheated) {
                   heat = Math.max(0, heat - mods.counterSalvoHeatRefund);
                 }
                 if (isWithinTurretRange(e, turret.stats.range)) {
@@ -2423,13 +2440,22 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     }
                     firedCounterSalvoThisTick = true;
                     telemetry.counterSalvoHits += 1;
+                    const impactX = e.x;
+                    const impactY = e.y;
                     applyDirectWeaponHit(e, counterBaseDmg, baseArmorShred, counterKb);
                     if (mods.hasRicochet) {
-                      triggerRicochet(e, counterBaseDmg, baseArmorShred, counterKb);
+                      triggerRicochet(
+                        e,
+                        impactX,
+                        impactY,
+                        counterBaseDmg,
+                        baseArmorShred,
+                        counterKb,
+                      );
                     }
                   }
                 }
-                if (overheatLockTimer <= 0) {
+                if (wasNotOverheated) {
                   fireCooldown += mods.counterSalvoFireStaggerSec;
                 }
               }
@@ -2449,11 +2475,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           continue;
         }
         shell.timer -= DT;
-        if (shell.timer <= 0) {
+        if (shell.timer <= 1e-9) {
           const blastCheckR = shell.blastRadius;
           const snapshotLen = enemies.length;
           let epicenterTarget: ActiveEnemy | undefined;
+          let epicenterX = shell.tx;
+          let epicenterY = shell.ty;
           let epicenterDist = Infinity;
+          const blastHitIds: number[] = [];
 
           for (let j = 0; j < snapshotLen; j++) {
             const e = enemies[j];
@@ -2465,13 +2494,24 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               if (dist < epicenterDist) {
                 epicenterDist = dist;
                 epicenterTarget = e;
+                epicenterX = e.x;
+                epicenterY = e.y;
               }
+              blastHitIds.push(e.id);
               applyDirectWeaponHit(e, shell.damage, shell.armorShred, shell.knockback);
             }
           }
 
           if (mods.hasRicochet && epicenterTarget !== undefined) {
-            triggerRicochet(epicenterTarget, shell.damage, shell.armorShred, shell.knockback);
+            triggerRicochet(
+              epicenterTarget,
+              epicenterX,
+              epicenterY,
+              shell.damage,
+              shell.armorShred,
+              shell.knockback,
+              blastHitIds,
+            );
           }
 
           if (shell.burnDps > 0 && shell.burnDurationSec > 0) {
@@ -2498,7 +2538,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           continue;
         }
         blade.timer -= DT;
-        if (blade.timer <= 0) {
+        if (blade.timer <= 1e-9) {
           rayHitsScratch.length = 0;
           const maxProj = blade.apexDist + blade.hitRadius;
           const invApexDist = 1 / Math.max(1, blade.apexDist);
@@ -2524,20 +2564,33 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             rayHitsScratch.sort((a, b) => b.x - a.x || a.id - b.id);
           }
 
-          const maxHits = Math.min(blade.pierce, rayHitsScratch.length);
+          ricochetVisitedScratch.length = 0;
+          let hitsLanded = 0;
 
-          for (let h = 0; h < maxHits; h++) {
-            const hitEnemy = rayHitsScratch[h];
-            if (hitEnemy === undefined || !hitEnemy.alive) {
+          for (let idx = 0; idx < rayHitsScratch.length && hitsLanded < blade.pierce; idx++) {
+            const hitEnemy = rayHitsScratch[idx];
+            if (
+              hitEnemy === undefined ||
+              !hitEnemy.alive ||
+              (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
+            ) {
               continue;
             }
+            const h = hitsLanded;
+            hitsLanded += 1;
             telemetry.returnBladeHits += 1;
             if (h >= 1) {
               telemetry.pierceBonusHits += 1;
             }
+            const impactX = hitEnemy.x;
+            const impactY = hitEnemy.y;
             applyDirectWeaponHit(hitEnemy, blade.returnBaseDamage, blade.armorShred, 0);
-            if (h === 0 && mods.hasRicochet) {
-              triggerRicochet(hitEnemy, blade.returnBaseDamage, blade.armorShred, 0);
+            if (h === 0 && mods.hasRicochet && !blade.hasBounced) {
+              if (
+                triggerRicochet(hitEnemy, impactX, impactY, blade.returnBaseDamage, blade.armorShred, 0)
+              ) {
+                blade.hasBounced = true;
+              }
             }
           }
         } else {
@@ -2581,8 +2634,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       // 6. Turret heat & firing
       if (overheatLockTimer > 0) {
         nonFiringNonOverheatSec = 0;
-        overheatLockTimer = Math.max(0, overheatLockTimer - DT);
-        if (overheatLockTimer === 0) {
+        overheatLockTimer -= DT;
+        if (overheatLockTimer <= 1e-9) {
+          overheatLockTimer = 0;
           heat = 0;
           fireCooldown = 0;
         }
@@ -2893,19 +2947,40 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     rayHitsScratch.sort((a, b) => a.x - b.x || a.id - b.id);
                   }
 
-                  const maxHits = Math.min(effectivePierce, rayHitsScratch.length);
+                  ricochetVisitedScratch.length = 0;
+                  let bladeHasBounced = false;
+                  let hitsLanded = 0;
 
-                  for (let h = 0; h < maxHits; h++) {
-                    const hitEnemy = rayHitsScratch[h];
-                    if (hitEnemy === undefined || !hitEnemy.alive) {
+                  for (
+                    let idx = 0;
+                    idx < rayHitsScratch.length && hitsLanded < effectivePierce;
+                    idx++
+                  ) {
+                    const hitEnemy = rayHitsScratch[idx];
+                    if (
+                      hitEnemy === undefined ||
+                      !hitEnemy.alive ||
+                      (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
+                    ) {
                       continue;
                     }
+                    const h = hitsLanded;
+                    hitsLanded += 1;
                     if (h >= 1) {
                       telemetry.pierceBonusHits += 1;
                     }
+                    const impactX = hitEnemy.x;
+                    const impactY = hitEnemy.y;
                     applyDirectWeaponHit(hitEnemy, baseProjDamage, shotArmorShred, shotKnockback);
                     if (h === 0 && mods.hasRicochet) {
-                      triggerRicochet(hitEnemy, baseProjDamage, shotArmorShred, shotKnockback);
+                      bladeHasBounced = triggerRicochet(
+                        hitEnemy,
+                        impactX,
+                        impactY,
+                        baseProjDamage,
+                        shotArmorShred,
+                        shotKnockback,
+                      );
                     }
                   }
 
@@ -2927,6 +3002,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     pierce: effectivePierce,
                     returnBaseDamage: baseProjDamage * turret.stats.returnDamageMult,
                     armorShred: shotArmorShred,
+                    hasBounced: bladeHasBounced,
                     timer: turret.stats.fuseSec,
                   });
                 }
@@ -2969,16 +3045,29 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     rayHitsScratch.sort((a, b) => a.x - b.x || a.id - b.id);
                   }
 
-                  const maxHits = Math.min(effectivePierce, rayHitsScratch.length);
-                  for (let h = 0; h < maxHits; h++) {
-                    const hitEnemy = rayHitsScratch[h];
-                    if (hitEnemy === undefined || !hitEnemy.alive) {
+                  ricochetVisitedScratch.length = 0;
+                  let hitsLanded = 0;
+                  for (
+                    let idx = 0;
+                    idx < rayHitsScratch.length && hitsLanded < effectivePierce;
+                    idx++
+                  ) {
+                    const hitEnemy = rayHitsScratch[idx];
+                    if (
+                      hitEnemy === undefined ||
+                      !hitEnemy.alive ||
+                      (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
+                    ) {
                       continue;
                     }
+                    const h = hitsLanded;
+                    hitsLanded += 1;
                     if (h >= 1) {
                       telemetry.pierceBonusHits += 1;
                     }
-                    const dist = Math.hypot(hitEnemy.x, hitEnemy.y);
+                    const impactX = hitEnemy.x;
+                    const impactY = hitEnemy.y;
+                    const dist = Math.hypot(impactX, impactY);
                     const distMult = computeDistanceDamageMult(dist, turret.stats);
                     if (turret.stats.farRangeDamageMult < 1) {
                       if (dist <= turret.stats.optimalRangeMax) {
@@ -2990,7 +3079,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     const pelletBaseDmg = baseProjDamage * distMult;
                     applyDirectWeaponHit(hitEnemy, pelletBaseDmg, shotArmorShred, shotKnockback);
                     if (h === 0 && mods.hasRicochet) {
-                      triggerRicochet(hitEnemy, pelletBaseDmg, shotArmorShred, shotKnockback);
+                      triggerRicochet(
+                        hitEnemy,
+                        impactX,
+                        impactY,
+                        pelletBaseDmg,
+                        shotArmorShred,
+                        shotKnockback,
+                      );
                     }
                   }
                 }
@@ -3040,16 +3136,27 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     rayHitsScratch.sort((a, b) => a.x - b.x || a.id - b.id);
                   }
 
-                  const maxHits = Math.min(effectivePierce, rayHitsScratch.length);
                   const unRampedDirectDmg = mods.hasRicochet
                     ? baseProjDamage * mods.ricochetDirectDamageMult
                     : baseProjDamage;
+                  ricochetVisitedScratch.length = 0;
+                  let hitsLanded = 0;
 
-                  for (let h = 0; h < maxHits; h++) {
-                    const hitEnemy = rayHitsScratch[h];
-                    if (hitEnemy === undefined || !hitEnemy.alive) {
+                  for (
+                    let idx = 0;
+                    idx < rayHitsScratch.length && hitsLanded < effectivePierce;
+                    idx++
+                  ) {
+                    const hitEnemy = rayHitsScratch[idx];
+                    if (
+                      hitEnemy === undefined ||
+                      !hitEnemy.alive ||
+                      (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
+                    ) {
                       continue;
                     }
+                    const h = hitsLanded;
+                    hitsLanded += 1;
                     const rampMult = 1 + h * damageRamp;
                     const hitBaseDmg = baseProjDamage * rampMult;
                     const hitDirectDmg = unRampedDirectDmg * rampMult;
@@ -3060,9 +3167,18 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         telemetry.escalatingPierceBonusDamage += hitDirectDmg - unRampedDirectDmg;
                       }
                     }
+                    const impactX = hitEnemy.x;
+                    const impactY = hitEnemy.y;
                     applyDirectWeaponHit(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback);
                     if (h === 0 && mods.hasRicochet) {
-                      triggerRicochet(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback);
+                      triggerRicochet(
+                        hitEnemy,
+                        impactX,
+                        impactY,
+                        hitBaseDmg,
+                        hitArmorShred,
+                        shotKnockback,
+                      );
                     }
                   }
                 }
@@ -3108,15 +3224,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         ) {
           nonFiringNonOverheatSec = 0;
         } else {
+          const prevHoldSec = nonFiringNonOverheatSec;
           nonFiringNonOverheatSec += DT;
-          if (
-            mods.hasFieldRepair &&
-            nonFiringNonOverheatSec + 1e-9 >= mods.fieldRepairHoldDelaySec &&
-            hp > 0 &&
-            hp < effectiveMaxHp
-          ) {
+          const repairDt = Math.min(
+            DT,
+            nonFiringNonOverheatSec - Math.max(prevHoldSec, mods.fieldRepairHoldDelaySec),
+          );
+          if (mods.hasFieldRepair && repairDt > 1e-9 && hp > 0 && hp < effectiveMaxHp) {
             const beforeHp = hp;
-            hp = Math.min(effectiveMaxHp, hp + mods.fieldRepairPerSec * DT);
+            hp = Math.min(effectiveMaxHp, hp + mods.fieldRepairPerSec * repairDt);
             const healed = hp - beforeHp;
             if (healed > 0) {
               telemetry.fieldRepairHp += healed;

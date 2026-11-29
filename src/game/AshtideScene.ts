@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
+import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
@@ -40,7 +41,10 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
   createSimState,
+  createStressSimState,
+  replenishStressAshers,
   stepSim,
+  stressAimForTick,
   type Asher,
   type SimEvent,
   type SimPhase,
@@ -146,12 +150,19 @@ const CJK_NO_LINE_END = /^[（《【]$/;
 
 interface AshtideTelemetryAsher {
   readonly id: number;
+  readonly kind: string;
+  readonly name: string;
+  readonly isBoss: boolean;
+  readonly formIndex: number;
   readonly x: number;
   readonly y: number;
   readonly simX: number;
   readonly simY: number;
   readonly radius: number;
   readonly hp: number;
+  readonly maxHp: number;
+  readonly shield: number;
+  readonly telegraphKind: 'heat_flare' | 'lunge_surge' | null;
   readonly flashing: boolean;
 }
 
@@ -174,6 +185,8 @@ interface AshtidePresentationTelemetry {
   };
   readonly accessibility: AccessibilitySettings;
   readonly ashers: readonly AshtideTelemetryAsher[];
+  readonly projectilesCount: number;
+  readonly stressTargetCount: number;
   readonly damageNumbers: readonly DamageNumberItem[];
   readonly pendingDamageNumbers: number;
   readonly damageOverlaps: number;
@@ -355,6 +368,49 @@ export function formatLockSeconds(ticks: number): string {
   return Math.max(0.1, safeTicks / TICK_RATE).toFixed(1);
 }
 
+function fillAsherBarLayout(
+  asherY: number,
+  radius: number,
+  isBoss: boolean,
+  hasShield: boolean,
+  out: MutableAsherBarLayout,
+): MutableAsherBarLayout {
+  const shH = 4;
+  const overheadBarY = asherY - radius - (isBoss ? 20 : 15);
+  const overheadShY = hasShield ? overheadBarY - shH - 2.5 : null;
+  const overheadTopEdge = overheadShY !== null ? overheadShY - 1 : overheadBarY - 1.5;
+
+  if (overheadTopEdge >= TOP_BAR_SAFE_Y) {
+    out.visible = true;
+    out.barY = overheadBarY;
+    out.shY = overheadShY;
+    out.topEdge = overheadTopEdge;
+    out.flippedBelow = false;
+    return out;
+  }
+
+  const visible = asherY + radius > TOP_BAR_VISIBLE_CULL_Y;
+  const belowBaseY = asherY + radius + 8;
+  if (hasShield) {
+    const shY = Math.max(TOP_BAR_SAFE_Y + 1, belowBaseY);
+    const barY = shY + shH + 2.5;
+    out.visible = visible;
+    out.barY = barY;
+    out.shY = shY;
+    out.topEdge = shY - 1;
+    out.flippedBelow = true;
+    return out;
+  }
+
+  const barY = Math.max(TOP_BAR_SAFE_Y + 1.5, belowBaseY);
+  out.visible = visible;
+  out.barY = barY;
+  out.shY = null;
+  out.topEdge = barY - 1.5;
+  out.flippedBelow = true;
+  return out;
+}
+
 export function computeAsherBarLayout(
   asherY: number,
   radius: number,
@@ -362,48 +418,19 @@ export function computeAsherBarLayout(
   hasShield: boolean,
   out?: MutableAsherBarLayout,
 ): AsherBarLayout {
-  const shH = 4;
-  const overheadBarY = asherY - radius - (isBoss ? 20 : 15);
-  const overheadShY = hasShield ? overheadBarY - shH - 2.5 : null;
-  const overheadTopEdge = overheadShY !== null ? overheadShY - 1 : overheadBarY - 1.5;
-
-  let visible: boolean;
-  let barY: number;
-  let shY: number | null;
-  let topEdge: number;
-  let flippedBelow: boolean;
-
-  if (overheadTopEdge >= TOP_BAR_SAFE_Y) {
-    visible = true;
-    barY = overheadBarY;
-    shY = overheadShY;
-    topEdge = overheadTopEdge;
-    flippedBelow = false;
-  } else {
-    visible = asherY + radius > TOP_BAR_VISIBLE_CULL_Y;
-    const belowBaseY = asherY + radius + 8;
-    flippedBelow = true;
-    if (hasShield) {
-      shY = Math.max(TOP_BAR_SAFE_Y + 1, belowBaseY);
-      barY = shY + shH + 2.5;
-      topEdge = shY - 1;
-    } else {
-      barY = Math.max(TOP_BAR_SAFE_Y + 1.5, belowBaseY);
-      shY = null;
-      topEdge = barY - 1.5;
-    }
-  }
-
-  if (out !== undefined) {
-    out.visible = visible;
-    out.barY = barY;
-    out.shY = shY;
-    out.topEdge = topEdge;
-    out.flippedBelow = flippedBelow;
-    return out;
-  }
-
-  return { visible, barY, shY, topEdge, flippedBelow };
+  return fillAsherBarLayout(
+    asherY,
+    radius,
+    isBoss,
+    hasShield,
+    out ?? {
+      visible: true,
+      barY: 0,
+      shY: null,
+      topEdge: 0,
+      flippedBelow: false,
+    },
+  );
 }
 
 function lerpColor(c1: number, c2: number, t: number): number {
@@ -420,8 +447,26 @@ function lerpColor(c1: number, c2: number, t: number): number {
   return (r << 16) | (g << 8) | b;
 }
 
-// Precomputed unit-circle tables for zero-allocation low-segment polygon disks & rings
+// Precomputed unit-circle & shield-arc tables + reusable hull scratch buffer
+// for zero-allocation, zero-earcut, zero-batchLine WebGL Graphics rendering.
 const UNIT_CIRCLE_CACHE = new Map<number, Float32Array>();
+const HULL_VERTS_SCRATCH = new Float64Array(24);
+const CARAPACE_VERTS_SCRATCH = new Float64Array(12);
+
+function buildUnitArcTable(startA: number, endA: number, segs: number): Float32Array {
+  const pts = Math.max(1, Math.trunc(segs)) + 1;
+  const table = new Float32Array(pts * 2);
+  const step = (endA - startA) / (pts - 1);
+  for (let i = 0; i < pts; i += 1) {
+    const a = startA + i * step;
+    table[i * 2] = Math.cos(a);
+    table[i * 2 + 1] = Math.sin(a);
+  }
+  return table;
+}
+
+const SHIELD_ARC_UNIT_6 = buildUnitArcTable(0.2 * Math.PI, 0.8 * Math.PI, 6);
+const SHIELD_ARC_UNIT_10 = buildUnitArcTable(0.2 * Math.PI, 0.8 * Math.PI, 10);
 
 function getUnitCircleTable(segs: number): Float32Array {
   const count = Math.max(3, Math.trunc(segs));
@@ -439,6 +484,270 @@ function getUnitCircleTable(segs: number): Float32Array {
   return table;
 }
 
+function fillConvexPolyFan(
+  g: Phaser.GameObjects.Graphics,
+  verts: Float64Array,
+  count: number,
+): void {
+  if (count < 3) {
+    return;
+  }
+  if (typeof g.fillTriangle === 'function') {
+    const x0 = verts[0]!;
+    const y0 = verts[1]!;
+    for (let i = 1; i < count - 1; i += 1) {
+      g.fillTriangle(
+        x0,
+        y0,
+        verts[i * 2]!,
+        verts[i * 2 + 1]!,
+        verts[(i + 1) * 2]!,
+        verts[(i + 1) * 2 + 1]!,
+      );
+    }
+    return;
+  }
+  g.beginPath();
+  g.moveTo(verts[0]!, verts[1]!);
+  for (let i = 1; i < count; i += 1) {
+    g.lineTo(verts[i * 2]!, verts[i * 2 + 1]!);
+  }
+  g.closePath();
+  g.fillPath();
+}
+
+function fillTriangleFan(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  verts: Float64Array,
+  count: number,
+): void {
+  if (count < 3) {
+    return;
+  }
+  if (typeof g.fillTriangle === 'function') {
+    let px = verts[0]!;
+    let py = verts[1]!;
+    const firstX = px;
+    const firstY = py;
+    for (let i = 1; i < count; i += 1) {
+      const nx = verts[i * 2]!;
+      const ny = verts[i * 2 + 1]!;
+      g.fillTriangle(cx, cy, px, py, nx, ny);
+      px = nx;
+      py = ny;
+    }
+    g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    return;
+  }
+  g.beginPath();
+  g.moveTo(verts[0]!, verts[1]!);
+  for (let i = 1; i < count; i += 1) {
+    g.lineTo(verts[i * 2]!, verts[i * 2 + 1]!);
+  }
+  g.closePath();
+  g.fillPath();
+}
+
+function fillQuadFast(
+  g: Phaser.GameObjects.Graphics,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): void {
+  if (typeof g.fillTriangle === 'function') {
+    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    return;
+  }
+  g.beginPath();
+  g.moveTo(x0, y0);
+  g.lineTo(x1, y1);
+  g.lineTo(x2, y2);
+  g.lineTo(x3, y3);
+  g.closePath();
+  g.fillPath();
+}
+
+function fillThickLineFast(
+  g: Phaser.GameObjects.Graphics,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  if (typeof g.fillTriangle === 'function') {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-9) {
+      return;
+    }
+    const invLen = (width * 0.5) / Math.sqrt(lenSq);
+    const nx = -dy * invLen;
+    const ny = dx * invLen;
+    g.fillStyle(color, alpha);
+    g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+    g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    return;
+  }
+  g.lineStyle(width, color, alpha);
+  g.beginPath();
+  g.moveTo(x0, y0);
+  g.lineTo(x1, y1);
+  g.strokePath();
+}
+
+function drawPrecomputedArcFast(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  r: number,
+  table: Float32Array,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  const pts = table.length >> 1;
+  if (pts < 2 || r <= 0) {
+    return;
+  }
+  if (typeof g.fillTriangle === 'function') {
+    g.fillStyle(color, alpha);
+    const halfW = width * 0.5;
+    const innerR = Math.max(0.5, r - halfW);
+    const outerR = r + halfW;
+    let prevInX = cx + table[0]! * innerR;
+    let prevInY = cy + table[1]! * innerR;
+    let prevOutX = cx + table[0]! * outerR;
+    let prevOutY = cy + table[1]! * outerR;
+    for (let i = 1; i < pts; i += 1) {
+      const ux = table[i * 2]!;
+      const uy = table[i * 2 + 1]!;
+      const inX = cx + ux * innerR;
+      const inY = cy + uy * innerR;
+      const outX = cx + ux * outerR;
+      const outY = cy + uy * outerR;
+      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      prevInX = inX;
+      prevInY = inY;
+      prevOutX = outX;
+      prevOutY = outY;
+    }
+    return;
+  }
+  g.lineStyle(width, color, alpha);
+  g.beginPath();
+  g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+  for (let i = 1; i < pts; i += 1) {
+    g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+  }
+  g.strokePath();
+}
+
+function drawPrecomputedRingFast(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  r: number,
+  segs: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  if (r <= 0) {
+    return;
+  }
+  const table = getUnitCircleTable(segs);
+  const count = table.length >> 1;
+  if (typeof g.fillTriangle === 'function') {
+    g.fillStyle(color, alpha);
+    const halfW = width * 0.5;
+    const innerR = Math.max(0.5, r - halfW);
+    const outerR = r + halfW;
+    const firstInX = cx + table[0]! * innerR;
+    const firstInY = cy + table[1]! * innerR;
+    const firstOutX = cx + table[0]! * outerR;
+    const firstOutY = cy + table[1]! * outerR;
+    let prevInX = firstInX;
+    let prevInY = firstInY;
+    let prevOutX = firstOutX;
+    let prevOutY = firstOutY;
+    for (let i = 1; i < count; i += 1) {
+      const ux = table[i * 2]!;
+      const uy = table[i * 2 + 1]!;
+      const inX = cx + ux * innerR;
+      const inY = cy + uy * innerR;
+      const outX = cx + ux * outerR;
+      const outY = cy + uy * outerR;
+      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      prevInX = inX;
+      prevInY = inY;
+      prevOutX = outX;
+      prevOutY = outY;
+    }
+    g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
+    g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
+    return;
+  }
+  g.lineStyle(width, color, alpha);
+  strokePolyRing(g, cx, cy, r, segs);
+}
+
+function strokeClosedPolyFast(
+  g: Phaser.GameObjects.Graphics,
+  verts: Float64Array,
+  vCount: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  if (vCount < 3 || width <= 0 || alpha <= 0) {
+    return;
+  }
+  if (typeof g.fillTriangle === 'function') {
+    g.fillStyle(color, alpha);
+    const halfW = width * 0.5;
+    for (let i = 0; i < vCount; i += 1) {
+      const next = i + 1 < vCount ? i + 1 : 0;
+      const x0 = verts[i * 2]!;
+      const y0 = verts[i * 2 + 1]!;
+      const x1 = verts[next * 2]!;
+      const y1 = verts[next * 2 + 1]!;
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      if (!(len > 1e-4)) {
+        continue;
+      }
+      const nx = (-dy / len) * halfW;
+      const ny = (dx / len) * halfW;
+      g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+      g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    }
+    return;
+  }
+  g.lineStyle(width, color, alpha);
+  g.beginPath();
+  g.moveTo(verts[0]!, verts[1]!);
+  for (let i = 1; i < vCount; i += 1) {
+    g.lineTo(verts[i * 2]!, verts[i * 2 + 1]!);
+  }
+  g.closePath();
+  g.strokePath();
+}
+
 function fillPolyDisk(
   g: Phaser.GameObjects.Graphics,
   cx: number,
@@ -451,6 +760,20 @@ function fillPolyDisk(
   }
   const table = getUnitCircleTable(segs);
   const count = table.length >> 1;
+  if (typeof g.fillTriangle === 'function') {
+    const firstX = cx + table[0]! * r;
+    const firstY = cy + table[1]! * r;
+    let px = cx + table[2]! * r;
+    let py = cy + table[3]! * r;
+    for (let i = 2; i < count; i += 1) {
+      const nx = cx + table[i * 2]! * r;
+      const ny = cy + table[i * 2 + 1]! * r;
+      g.fillTriangle(firstX, firstY, px, py, nx, ny);
+      px = nx;
+      py = ny;
+    }
+    return;
+  }
   g.beginPath();
   g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
   for (let i = 1; i < count; i += 1) {
@@ -679,6 +1002,8 @@ function strokePolyRoundedRect(
 export class AshtideScene extends Phaser.Scene {
   private sim!: SimState;
   private runSeed = 20261129;
+  private stressTargetCount = 0;
+  private stressDisableHitstop = false;
 
   private accumulatorMs = 0;
   private currentRenderAlpha = 1;
@@ -790,8 +1115,11 @@ export class AshtideScene extends Phaser.Scene {
   };
 
   private hpTrailMap = new Map<number, HpTrailEntry>();
+  private readonly asherById = new Map<number, Asher>();
+  private asherByIdRef: readonly Asher[] | null = null;
+  private asherByIdTick = -1;
+  private asherByIdLen = -1;
   private aliveIdScratch = new Set<number>();
-  private readonly asherByIdMap = new Map<number, Asher>();
   private readonly idStringCache = new Map<number, string>();
   private readonly killedEntitiesScratch = new Map<
     number,
@@ -815,7 +1143,9 @@ export class AshtideScene extends Phaser.Scene {
   private readonly killBatchPool: MutableKillSampleScratch[] = [];
   private readonly killBatchView: KillSample[] = [];
   private particles: Particle[] = [];
+  private particleCursor = 0;
   private impactRings: ImpactRing[] = [];
+  private impactRingCursor = 0;
   private blastBands: BlastBandEffect[] = [];
   private chainSweeps: ChainSweepEffect[] = [];
   private lastFrameSwarmLodCount = 0;
@@ -868,9 +1198,34 @@ export class AshtideScene extends Phaser.Scene {
     this.createBlastBandPool();
     this.createChainSweepPool();
     this.bindInput();
+    this.readStressQueryConfig();
 
     this.startNewRun(this.runSeed);
     this.mountReadonlyTelemetry();
+  }
+
+  private readStressQueryConfig(): void {
+    this.stressTargetCount = 0;
+    this.stressDisableHitstop = false;
+    const search =
+      typeof window !== 'undefined' && typeof window.location?.search === 'string'
+        ? window.location.search
+        : '';
+    if (search.length <= 1) {
+      return;
+    }
+    const params = new URLSearchParams(search);
+    const rawStress = params.get('stress');
+    if (rawStress === null || rawStress.trim().length === 0) {
+      return;
+    }
+    const parsed = Number.parseInt(rawStress, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return;
+    }
+    this.stressTargetCount = clamp(parsed, 1, 500);
+    const rawNoHitstop = params.get('nohitstop');
+    this.stressDisableHitstop = rawNoHitstop === '1' || rawNoHitstop === 'true';
   }
 
   private syncCameraViewport(): void {
@@ -1006,6 +1361,16 @@ export class AshtideScene extends Phaser.Scene {
     // (including 36ms armored flashes) render their full peak frame, stay intact during hitstop,
     // and damage numbers follow the synchronized "停 → 亮 → 数字" handoff.
     this.updateVisualEffects(rawDt, effDt, frozenDt);
+    // Run target follow right after damageNumberPool.update(effDt) so any hit spawns inside stepSim
+    // flush collisions at most ONCE per frame instead of double-resolving after syncTargetPositions.
+    if (
+      effDt > 0 &&
+      this.sim.phase !== 'upgrade' &&
+      this.sim.phase !== 'victory' &&
+      this.sim.phase !== 'defeat'
+    ) {
+      this.damageNumberPool.syncTargetPositions(this.lookupAsherPosition);
+    }
 
     if (this.sim.phase === 'upgrade') {
       this.accumulatorMs = 0;
@@ -1023,6 +1388,7 @@ export class AshtideScene extends Phaser.Scene {
             holdFire: false,
             selectedCardIndex: chosenIdx,
           });
+          this.syncAsherByIdIndex();
           this.seedHpTrails();
           this.renderInterp.snap(this.sim);
           this.consumeSimEvents(events);
@@ -1049,12 +1415,23 @@ export class AshtideScene extends Phaser.Scene {
 
         this.renderInterp.captureBeforeTick(this.sim);
         this.seedHpTrails();
-        const holdFire = this.computeHoldFire();
-        const events = stepSim(this.sim, {
-          aimX: this.aimX,
-          aimY: this.aimY,
-          holdFire,
-        });
+        const isStressMode = this.stressTargetCount > 0;
+        const simInput = isStressMode
+          ? stressAimForTick(this.sim.tick)
+          : {
+              aimX: this.aimX,
+              aimY: this.aimY,
+              holdFire: this.computeHoldFire(),
+            };
+        if (isStressMode) {
+          this.aimX = simInput.aimX;
+          this.aimY = simInput.aimY;
+        }
+        const events = stepSim(this.sim, simInput);
+        if (isStressMode) {
+          replenishStressAshers(this.sim, this.stressTargetCount);
+        }
+        this.syncAsherByIdIndex();
         this.seedHpTrails();
         this.leftClickBuffered = false;
         const triggeredHitstop = this.consumeSimEvents(events);
@@ -1095,13 +1472,8 @@ export class AshtideScene extends Phaser.Scene {
         ? 1
         : computeRenderAlpha(this.accumulatorMs, FIXED_DT_MS);
 
-    if (effDt > 0 && phaseNow !== 'upgrade' && phaseNow !== 'victory' && phaseNow !== 'defeat') {
-      this.syncAsherLookupIndex();
-      this.damageNumberPool.syncTargetPositions(this.lookupAsherPosition);
-    }
-
     const shakeSuspended = hitstopStep.frozen || this.hitstopController.isFrozen;
-    this.applyCameraShake(effDt, shakeSuspended);
+    this.applyCameraShake(rawDt, shakeSuspended);
     this.renderWorld(this.currentRenderAlpha);
     this.renderHud();
     this.renderOverlays();
@@ -1400,21 +1772,29 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
-  private syncAsherLookupIndex(): void {
-    this.asherByIdMap.clear();
-    for (let i = 0; i < this.sim.ashers.length; i += 1) {
-      const asher = this.sim.ashers[i];
-      if (asher) {
-        this.asherByIdMap.set(asher.id, asher);
+  private syncAsherByIdIndex(): void {
+    this.asherById.clear();
+    const ashers = this.sim.ashers;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i];
+      if (a) {
+        this.asherById.set(a.id, a);
       }
     }
+    this.asherByIdRef = ashers;
+    this.asherByIdTick = this.sim.tick;
+    this.asherByIdLen = ashers.length;
   }
 
   private findAsherById(id: number): Asher | null {
-    if (this.asherByIdMap.size === 0 && this.sim.ashers.length > 0) {
-      this.syncAsherLookupIndex();
+    if (
+      this.asherByIdRef !== this.sim.ashers ||
+      this.asherByIdTick !== this.sim.tick ||
+      this.asherByIdLen !== this.sim.ashers.length
+    ) {
+      this.syncAsherByIdIndex();
     }
-    return this.asherByIdMap.get(id) ?? null;
+    return this.asherById.get(id) ?? null;
   }
 
   private readonly lookupAsherPosition = (
@@ -1451,12 +1831,19 @@ export class AshtideScene extends Phaser.Scene {
         );
         ashers.push({
           id: a.id,
+          kind: a.kind,
+          name: a.name,
+          isBoss: a.isBoss,
+          formIndex: a.formIndex,
           x: rendered.x,
           y: rendered.y,
           simX: a.x,
           simY: a.y,
           radius: a.radius,
           hp: a.hp,
+          maxHp: a.maxHp,
+          shield: a.shield,
+          telegraphKind: a.telegraphKind ?? null,
           flashing: flashState.active,
         });
       }
@@ -1479,6 +1866,8 @@ export class AshtideScene extends Phaser.Scene {
         },
         accessibility: { ...this.accessibility },
         ashers,
+        projectilesCount: this.sim.projectiles.length,
+        stressTargetCount: this.stressTargetCount,
         damageNumbers: active.slice(),
         pendingDamageNumbers: this.damageNumberPool.getPendingCount(),
         damageOverlaps: countDamageNumberOverlaps(active),
@@ -1742,9 +2131,12 @@ export class AshtideScene extends Phaser.Scene {
       this.chainSweeps.length = 0;
 
       this.hpTrailMap.clear();
+      this.asherById.clear();
+      this.asherByIdRef = null;
+      this.asherByIdTick = -1;
+      this.asherByIdLen = -1;
       this.aliveIdScratch.clear();
-      this.asherByIdMap.clear();
-      this.idStringCache.clear();
+        this.idStringCache.clear();
       this.killedEntitiesScratch.clear();
       this.killClusterer.reset();
       this.damageAggregator.clear();
@@ -1777,9 +2169,13 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private startNewRun(seed: number): void {
-    this.sim = createSimState(seed);
+    const isStressMode = this.stressTargetCount > 0;
+    this.sim = isStressMode
+      ? createStressSimState(seed, this.stressTargetCount)
+      : createSimState(seed);
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
+    this.hitstopController.setConfig({ enabled: !isStressMode || !this.stressDisableHitstop });
     this.hitstopController.reset();
     this.hitFlashController.reset();
     this.cameraShake.reset();
@@ -1798,8 +2194,10 @@ export class AshtideScene extends Phaser.Scene {
     this.resetHudThrottleCache();
     this.muzzleFlash.remainingMs = 0;
     this.hpTrailMap.clear();
+    this.syncAsherByIdIndex();
+    this.particleCursor = 0;
+    this.impactRingCursor = 0;
     this.aliveIdScratch.clear();
-    this.asherByIdMap.clear();
     this.idStringCache.clear();
     this.killedEntitiesScratch.clear();
     this.killClusterer.reset();
@@ -1838,8 +2236,11 @@ export class AshtideScene extends Phaser.Scene {
     this.cameras.main.setScroll(0, 0);
     this.seedHpTrails();
     this.renderInterp.snap(this.sim);
-    this.showBanner(`第 ${this.sim.tide} 潮 来袭`, 1500);
-    if (!this.hasShownOnboardingHint) {
+    this.showBanner(
+      isStressMode ? `压测模式 · ${this.stressTargetCount} 灰者` : `第 ${this.sim.tide} 潮 来袭`,
+      1500,
+    );
+    if (!isStressMode && !this.hasShownOnboardingHint) {
       this.hasShownOnboardingHint = true;
       this.onboardingHintMs = ONBOARDING_HINT_MS;
       this.onboardingHintLabel.setAlpha(1);
@@ -2031,22 +2432,24 @@ export class AshtideScene extends Phaser.Scene {
     lifeMs: number,
     alpha = 0.72,
   ): void {
-    if (this.impactRings.length === 0) {
+    const len = this.impactRings.length;
+    if (len === 0) {
       return;
     }
-    let chosen: ImpactRing | null = null;
-    let oldest = this.impactRings[0]!;
-    for (let i = 0; i < this.impactRings.length; i += 1) {
-      const r = this.impactRings[i]!;
+    let target: ImpactRing | null = null;
+    for (let step = 0; step < len; step += 1) {
+      const idx = (this.impactRingCursor + step) % len;
+      const r = this.impactRings[idx]!;
       if (!r.active) {
-        chosen = r;
+        target = r;
+        this.impactRingCursor = (idx + 1) % len;
         break;
       }
-      if (r.elapsedMs > oldest.elapsedMs) {
-        oldest = r;
-      }
     }
-    const target = chosen ?? oldest;
+    if (target === null) {
+      target = this.impactRings[this.impactRingCursor]!;
+      this.impactRingCursor = (this.impactRingCursor + 1) % len;
+    }
     target.active = true;
     target.x = x;
     target.y = y;
@@ -2068,22 +2471,32 @@ export class AshtideScene extends Phaser.Scene {
     lifeMs: number,
     kind: Particle['kind'],
   ): void {
-    if (this.particles.length === 0) {
+    const len = this.particles.length;
+    if (len === 0) {
       return;
     }
-    let chosen: Particle | null = null;
-    let oldest = this.particles[0]!;
-    for (let i = 0; i < this.particles.length; i += 1) {
-      const p = this.particles[i]!;
-      if (!p.active) {
-        chosen = p;
-        break;
+    // O(1) amortized ring allocation (eliminates O(220) full-pool scan on every hit spark)
+    let p = this.particles[this.particleCursor]!;
+    if (p.active) {
+      let found: Particle | null = null;
+      const probeLimit = Math.min(8, len);
+      for (let step = 1; step < probeLimit; step += 1) {
+        const idx = (this.particleCursor + step) % len;
+        const cand = this.particles[idx]!;
+        if (!cand.active) {
+          found = cand;
+          this.particleCursor = (idx + 1) % len;
+          break;
+        }
       }
-      if (p.elapsedMs > oldest.elapsedMs) {
-        oldest = p;
+      if (found !== null) {
+        p = found;
+      } else {
+        this.particleCursor = (this.particleCursor + 1) % len;
       }
+    } else {
+      this.particleCursor = (this.particleCursor + 1) % len;
     }
-    const p = chosen ?? oldest;
     p.active = true;
     p.x = x;
     p.y = y;
@@ -2202,7 +2615,7 @@ export class AshtideScene extends Phaser.Scene {
       return false;
     }
 
-    this.syncAsherLookupIndex();
+    this.syncAsherByIdIndex();
     const killedEntities = this.killedEntitiesScratch;
     killedEntities.clear();
     this.hitBatchView.length = 0;
@@ -2465,6 +2878,66 @@ export class AshtideScene extends Phaser.Scene {
           considerShake('boss_spawn', Math.PI / 2);
           break;
         }
+        case 'boss_phase_change': {
+          const formCn = ev.toForm === 2 ? '二' : ev.toForm === 3 ? '三' : String(ev.toForm);
+          this.showBanner(`${ev.name} · 形态${formCn}：${ev.phaseName}`, 2200);
+          considerShake('boss_phase_change', Math.PI / 2);
+          const boss = this.findAsherById(ev.targetId);
+          if (boss !== null) {
+            this.spawnImpactRing(
+              boss.x,
+              boss.y,
+              boss.radius * 0.85,
+              boss.radius * 3.4,
+              flashVisible ? 0xfbbf24 : 0xd99226,
+              260,
+            );
+          }
+          break;
+        }
+        case 'boss_ability': {
+          if (ev.phase === 'trigger') {
+            if (ev.abilityKind === 'heat_flare') {
+              considerShake('boss_ability', Math.PI / 2);
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                22,
+                115,
+                flashVisible ? 0xf97316 : 0xb8864b,
+                220,
+              );
+              this.spawnImpactRing(
+                this.sim.turret.x,
+                this.sim.turret.y,
+                16,
+                58,
+                flashVisible ? 0xef4444 : 0xb8864b,
+                200,
+              );
+            } else if (ev.abilityKind === 'lunge_surge') {
+              considerShake('boss_ability', Math.PI / 2);
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                20,
+                74,
+                flashVisible ? 0xef4444 : 0xb8864b,
+                180,
+              );
+            } else if (ev.abilityKind === 'summon') {
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                22,
+                64,
+                flashVisible ? 0xf59e0b : 0xb8864b,
+                160,
+              );
+            }
+          }
+          break;
+        }
         case 'run_end': {
           hasRunEnd = true;
           this.endCooldownMs = 300;
@@ -2484,7 +2957,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       const totalPopups =
-        this.damageNumberPool.getActiveView().length + this.damageNumberPool.getPendingCount();
+        this.damageNumberPool.getActiveCount() + this.damageNumberPool.getPendingCount();
       // Sparse bursts flush immediately (0ms delay); sustained dense horde fire coalesces across 65ms window
       const immediateBatch =
         this.hitBatchView.length >= 10
@@ -2780,7 +3253,7 @@ export class AshtideScene extends Phaser.Scene {
       if (this.damageAggregator.pendingCount > 0) {
         const pendingBefore = this.damageAggregator.pendingCount;
         const totalPopups =
-          this.damageNumberPool.getActiveView().length + this.damageNumberPool.getPendingCount();
+          this.damageNumberPool.getActiveCount() + this.damageNumberPool.getPendingCount();
         const flushedHits = this.damageAggregator.flush(effDtMs, totalPopups);
         if (flushedHits.length > 0) {
           this.lastAggregatedHits = pendingBefore;
@@ -2840,6 +3313,9 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
+      const steamDrag = Math.pow(0.35, effDtSec);
+      const shardDrag = Math.pow(0.08, effDtSec);
+      const sparkDrag = Math.pow(0.03, effDtSec);
       for (let i = 0; i < this.particles.length; i += 1) {
         const p = this.particles[i]!;
         if (!p.active) {
@@ -2853,14 +3329,13 @@ export class AshtideScene extends Phaser.Scene {
         p.x += p.vx * effDtSec;
         p.y += p.vy * effDtSec;
         if (p.kind === 'steam') {
-          const drag = Math.pow(0.35, effDtSec);
-          p.vx *= drag;
-          p.vy = p.vy * drag - 36 * effDtSec;
+          p.vx *= steamDrag;
+          p.vy = p.vy * steamDrag - 36 * effDtSec;
           p.rotation += p.vRot * effDtSec;
           const lifeT = clamp(p.elapsedMs / Math.max(1, p.lifeMs), 0, 1);
           p.alpha = (1 - lifeT) * 0.62;
         } else {
-          const drag = p.kind === 'shard' ? Math.pow(0.08, effDtSec) : Math.pow(0.03, effDtSec);
+          const drag = p.kind === 'shard' ? shardDrag : sparkDrag;
           p.vx *= drag;
           p.vy *= drag;
           p.rotation += p.vRot * effDtSec;
@@ -3463,7 +3938,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastFrameSwarmLodCount = swarmLodCount;
     this.lastFrameEliteCount = eliteCount;
 
-    // Draw projectiles at interpolated positions
+    // Draw projectiles at interpolated positions (zero-earcut, zero-batchLine triangle quads)
     for (let i = 0; i < this.sim.projectiles.length; i += 1) {
       const p = this.sim.projectiles[i]!;
       const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
@@ -3477,24 +3952,33 @@ export class AshtideScene extends Phaser.Scene {
       const tailX = px - nx * tailLen;
       const tailY = py - ny * tailLen;
 
-      // Outer tracer glow
+      // Outer tracer glow + bright core head (2 quads, zero earcut / batchLine)
+      const tipR = p.isCrit ? p.radius * 0.9 : p.radius * 0.7;
+      const headX = px + nx * tipR * 1.1;
+      const headY = py + ny * tipR * 1.1;
       const outerColor = isBounced ? 0x38bdf8 : p.isCrit ? 0xfbbf24 : 0xf59e0b;
       const outerWidth = isBounced ? (p.isCrit ? 7 : 5.5) : p.isCrit ? 6 : 4;
-      fx.lineStyle(outerWidth, outerColor, isBounced ? 0.8 : 0.55);
-      fx.beginPath();
-      fx.moveTo(tailX, tailY);
-      fx.lineTo(px, py);
-      fx.strokePath();
+      fillThickLineFast(
+        fx,
+        tailX,
+        tailY,
+        headX,
+        headY,
+        outerWidth,
+        outerColor,
+        isBounced ? 0.8 : 0.55,
+      );
 
-      // Core bolt
-      fx.lineStyle(p.isCrit ? 3 : isBounced ? 2.5 : 2, 0xffffff, 0.96);
-      fx.beginPath();
-      fx.moveTo(px - nx * (tailLen * 0.55), py - ny * (tailLen * 0.55));
-      fx.lineTo(px, py);
-      fx.strokePath();
-
-      fx.fillStyle(isBounced ? 0xe0f2fe : p.isCrit ? 0xfef08a : 0xffffff, 1);
-      fillPolyDisk(fx, px, py, p.isCrit ? p.radius * 0.85 : p.radius * 0.65, 12);
+      fillThickLineFast(
+        fx,
+        px - nx * (tailLen * 0.55),
+        py - ny * (tailLen * 0.55),
+        headX,
+        headY,
+        p.isCrit ? 3.4 : isBounced ? 2.8 : 2.4,
+        isBounced ? 0xe0f2fe : p.isCrit ? 0xfef08a : 0xffffff,
+        0.98,
+      );
     }
 
     // Draw full-road-width overheat thermal blast bands (respects flashEnabled / flashIntensity)
@@ -3569,8 +4053,7 @@ export class AshtideScene extends Phaser.Scene {
       const radius = ring.startRadius + (ring.endRadius - ring.startRadius) * easeOut;
       const ringColor = flashVisible ? ring.color : 0xd4a56a;
       const alpha = (1 - t) * (flashVisible ? ring.alpha * flashIntensity : 0.85);
-      fx.lineStyle(3.5 * (1 - t) + 1, ringColor, alpha);
-      strokePolyRing(fx, ring.x, ring.y, radius, 24);
+      drawPrecomputedRingFast(fx, ring.x, ring.y, radius, 14, 3.5 * (1 - t) + 1, ringColor, alpha);
     }
 
     // Draw merged horde chain-sweep / ash-collapse fractures & smoke puffs
@@ -3591,21 +4074,37 @@ export class AshtideScene extends Phaser.Scene {
       if (sweep.pointCount >= 2) {
         const outerColor = flashVisible ? (isCollapse ? 0xf59e0b : 0xd97706) : 0xb8c4d4;
         const outerAlpha = (flashVisible ? sweep.ringAlpha : 0.82) * fade;
-        fx.lineStyle(isCollapse ? 3.2 : 2.2, outerColor, outerAlpha);
-        fx.beginPath();
-        for (let p = 0; p < sweep.pointCount; p += 1) {
-          const px = sweep.xs[p] ?? sweep.x;
-          const py = sweep.ys[p] ?? sweep.y;
-          if (p === 0) {
-            fx.moveTo(px, py);
-          } else {
-            fx.lineTo(px, py);
+        const outerW = isCollapse ? 3.2 : 2.2;
+        if (typeof fx.fillTriangle === 'function') {
+          for (let p = 1; p < sweep.pointCount; p += 1) {
+            fillThickLineFast(
+              fx,
+              sweep.xs[p - 1] ?? sweep.x,
+              sweep.ys[p - 1] ?? sweep.y,
+              sweep.xs[p] ?? sweep.x,
+              sweep.ys[p] ?? sweep.y,
+              outerW,
+              outerColor,
+              outerAlpha,
+            );
           }
-        }
-        fx.strokePath();
-
-        if (flashVisible && flashIntensity > 0) {
-          fx.lineStyle(1.2, 0xfef3c7, 0.72 * flashIntensity * fade);
+          if (flashVisible && flashIntensity > 0) {
+            const innerAlpha = 0.72 * flashIntensity * fade;
+            for (let p = 1; p < sweep.pointCount; p += 1) {
+              fillThickLineFast(
+                fx,
+                sweep.xs[p - 1] ?? sweep.x,
+                sweep.ys[p - 1] ?? sweep.y,
+                sweep.xs[p] ?? sweep.x,
+                sweep.ys[p] ?? sweep.y,
+                1.2,
+                0xfef3c7,
+                innerAlpha,
+              );
+            }
+          }
+        } else {
+          fx.lineStyle(outerW, outerColor, outerAlpha);
           fx.beginPath();
           for (let p = 0; p < sweep.pointCount; p += 1) {
             const px = sweep.xs[p] ?? sweep.x;
@@ -3617,11 +4116,26 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
           fx.strokePath();
+
+          if (flashVisible && flashIntensity > 0) {
+            fx.lineStyle(1.2, 0xfef3c7, 0.72 * flashIntensity * fade);
+            fx.beginPath();
+            for (let p = 0; p < sweep.pointCount; p += 1) {
+              const px = sweep.xs[p] ?? sweep.x;
+              const py = sweep.ys[p] ?? sweep.y;
+              if (p === 0) {
+                fx.moveTo(px, py);
+              } else {
+                fx.lineTo(px, py);
+              }
+            }
+            fx.strokePath();
+          }
         }
       }
     }
 
-    // Draw particles (sparks, shards, and overheat venting steam)
+    // Draw particles (sparks, shards, and overheat venting steam — zero-earcut / zero-batchLine)
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
       if (!p.active) {
@@ -3639,38 +4153,47 @@ export class AshtideScene extends Phaser.Scene {
           : isBrightSpark
             ? p.alpha * (0.2 + 0.8 * flashIntensity)
             : p.alpha * (0.45 + 0.55 * flashIntensity);
-        fx.lineStyle(2, sparkColor, sparkAlpha);
-        fx.beginPath();
-        fx.moveTo(p.x, p.y);
-        fx.lineTo(p.x - dx, p.y - dy);
-        fx.strokePath();
+        fillThickLineFast(fx, p.x, p.y, p.x - dx, p.y - dy, 2, sparkColor, sparkAlpha);
       } else if (p.kind === 'steam') {
         const lifeT = clamp(p.elapsedMs / Math.max(1, p.lifeMs), 0, 1);
         const steamRadius = p.size * (1 + lifeT * 1.45);
         if (flashVisible) {
           fx.fillStyle(p.color, p.alpha * (0.28 + 0.24 * flashIntensity));
-          fillPolyDisk(fx, p.x, p.y, steamRadius, 12);
-          fx.lineStyle(1.5, 0xf8fafc, p.alpha * (0.38 + 0.34 * flashIntensity));
-          strokePolyRing(fx, p.x, p.y, steamRadius * 0.92, 12);
+          fillPolyDisk(fx, p.x, p.y, steamRadius, 8);
+          drawPrecomputedRingFast(
+            fx,
+            p.x,
+            p.y,
+            steamRadius * 0.92,
+            8,
+            1.5,
+            0xf8fafc,
+            p.alpha * (0.38 + 0.34 * flashIntensity),
+          );
         } else {
           // Low-luminance non-flashing smoke puffs when flash is disabled
           fx.fillStyle(0x64748b, p.alpha * 0.34);
-          fillPolyDisk(fx, p.x, p.y, steamRadius, 12);
-          fx.lineStyle(1.2, 0x94a3b8, p.alpha * 0.38);
-          strokePolyRing(fx, p.x, p.y, steamRadius * 0.92, 12);
+          fillPolyDisk(fx, p.x, p.y, steamRadius, 8);
+          drawPrecomputedRingFast(fx, p.x, p.y, steamRadius * 0.92, 8, 1.2, 0x94a3b8, p.alpha * 0.38);
         }
       } else {
         const half = p.size * 0.5;
         const cos = Math.cos(p.rotation);
         const sin = Math.sin(p.rotation);
+        const hc = half * cos;
+        const hs = half * sin;
         fx.fillStyle(p.color, p.alpha);
-        fx.beginPath();
-        fx.moveTo(p.x + (-half * cos - -half * sin), p.y + (-half * sin + -half * cos));
-        fx.lineTo(p.x + (half * cos - -half * sin), p.y + (half * sin + -half * cos));
-        fx.lineTo(p.x + (half * cos - half * sin), p.y + (half * sin + half * cos));
-        fx.lineTo(p.x + (-half * cos - half * sin), p.y + (-half * sin + half * cos));
-        fx.closePath();
-        fx.fillPath();
+        fillQuadFast(
+          fx,
+          p.x - hc + hs,
+          p.y - hs - hc,
+          p.x + hc + hs,
+          p.y + hs - hc,
+          p.x + hc - hs,
+          p.y + hs + hc,
+          p.x - hc - hs,
+          p.y - hs + hc,
+        );
       }
     }
 
@@ -3792,62 +4315,102 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
-  private traceAsherHull(
-    g: Phaser.GameObjects.Graphics,
+  private writeAsherHullVerts(
     asher: Asher,
     cx: number,
     cy: number,
     r: number,
     stride: number,
-  ): void {
-    g.beginPath();
+    out: Float64Array,
+  ): number {
     if (asher.isBoss || asher.archetype === 'warden') {
-      // Heavy crowned juggernaut with downward mandible prow
-      g.moveTo(cx - r * 0.7, cy - r * 0.92);
-      g.lineTo(cx + r * 0.7, cy - r * 0.92);
-      g.lineTo(cx + r * 1.08, cy - r * 0.34);
-      g.lineTo(cx + r * 1.02, cy + r * 0.38);
-      g.lineTo(cx + r * 0.68, cy + r * 1.08 + stride * 0.45);
-      g.lineTo(cx + r * 0.28, cy + r * 0.78);
-      g.lineTo(cx, cy + r * 1.18);
-      g.lineTo(cx - r * 0.28, cy + r * 0.78);
-      g.lineTo(cx - r * 0.68, cy + r * 1.08 - stride * 0.45);
-      g.lineTo(cx - r * 1.02, cy + r * 0.38);
-      g.lineTo(cx - r * 1.08, cy - r * 0.34);
-    } else if (asher.archetype === 'sprinter') {
-      // Razor forward-pointed dart wedge with twin-fin notched rear thruster & swept side wings
-      g.moveTo(cx - r * 0.52, cy - r * 0.88);
-      g.lineTo(cx, cy - r * 0.64);
-      g.lineTo(cx + r * 0.52, cy - r * 0.88);
-      g.lineTo(cx + r * 1.14, cy - r * 0.16 + stride * 0.55);
-      g.lineTo(cx + r * 0.54, cy + r * 0.36);
-      g.lineTo(cx, cy + r * 1.26);
-      g.lineTo(cx - r * 0.54, cy + r * 0.36);
-      g.lineTo(cx - r * 1.14, cy - r * 0.16 - stride * 0.55);
-    } else if (asher.archetype === 'armored') {
-      // Broad-shouldered hexagonal heavy rammer pointing down
-      g.moveTo(cx - r * 0.72, cy - r * 0.92);
-      g.lineTo(cx + r * 0.72, cy - r * 0.92);
-      g.lineTo(cx + r * 1.12, cy - r * 0.34 + stride * 0.3);
-      g.lineTo(cx + r * 1.04, cy + r * 0.44 + stride * 0.3);
-      g.lineTo(cx + r * 0.46, cy + r * 1.02);
-      g.lineTo(cx, cy + r * 1.12);
-      g.lineTo(cx - r * 0.46, cy + r * 1.02);
-      g.lineTo(cx - r * 1.04, cy + r * 0.44 - stride * 0.3);
-      g.lineTo(cx - r * 1.12, cy - r * 0.34 - stride * 0.3);
-    } else {
-      // Crawler & default: trapezoid-hexagon with downward snout + twin forward pincer horns
-      g.moveTo(cx - r * 0.72, cy - r * 0.88);
-      g.lineTo(cx + r * 0.72, cy - r * 0.88);
-      g.lineTo(cx + r * 0.98, cy - r * 0.16 + stride * 0.45);
-      g.lineTo(cx + r * 0.78, cy + r * 0.94 + stride * 0.65);
-      g.lineTo(cx + r * 0.38, cy + r * 0.7);
-      g.lineTo(cx, cy + r * 1.14);
-      g.lineTo(cx - r * 0.38, cy + r * 0.7);
-      g.lineTo(cx - r * 0.78, cy + r * 0.94 - stride * 0.65);
-      g.lineTo(cx - r * 0.98, cy - r * 0.16 - stride * 0.45);
+      // Heavy crowned juggernaut with downward mandible prow (11 verts)
+      out[0] = cx - r * 0.7;
+      out[1] = cy - r * 0.92;
+      out[2] = cx + r * 0.7;
+      out[3] = cy - r * 0.92;
+      out[4] = cx + r * 1.08;
+      out[5] = cy - r * 0.34;
+      out[6] = cx + r * 1.02;
+      out[7] = cy + r * 0.38;
+      out[8] = cx + r * 0.68;
+      out[9] = cy + r * 1.08 + stride * 0.45;
+      out[10] = cx + r * 0.28;
+      out[11] = cy + r * 0.78;
+      out[12] = cx;
+      out[13] = cy + r * 1.18;
+      out[14] = cx - r * 0.28;
+      out[15] = cy + r * 0.78;
+      out[16] = cx - r * 0.68;
+      out[17] = cy + r * 1.08 - stride * 0.45;
+      out[18] = cx - r * 1.02;
+      out[19] = cy + r * 0.38;
+      out[20] = cx - r * 1.08;
+      out[21] = cy - r * 0.34;
+      return 11;
     }
-    g.closePath();
+    if (asher.archetype === 'sprinter') {
+      // Razor forward-pointed dart wedge with twin-fin notched rear thruster & swept side wings (8 verts)
+      out[0] = cx - r * 0.52;
+      out[1] = cy - r * 0.88;
+      out[2] = cx;
+      out[3] = cy - r * 0.64;
+      out[4] = cx + r * 0.52;
+      out[5] = cy - r * 0.88;
+      out[6] = cx + r * 1.14;
+      out[7] = cy - r * 0.16 + stride * 0.55;
+      out[8] = cx + r * 0.54;
+      out[9] = cy + r * 0.36;
+      out[10] = cx;
+      out[11] = cy + r * 1.26;
+      out[12] = cx - r * 0.54;
+      out[13] = cy + r * 0.36;
+      out[14] = cx - r * 1.14;
+      out[15] = cy - r * 0.16 - stride * 0.55;
+      return 8;
+    }
+    if (asher.archetype === 'armored') {
+      // Broad-shouldered hexagonal heavy rammer pointing down (9 verts)
+      out[0] = cx - r * 0.72;
+      out[1] = cy - r * 0.92;
+      out[2] = cx + r * 0.72;
+      out[3] = cy - r * 0.92;
+      out[4] = cx + r * 1.12;
+      out[5] = cy - r * 0.34 + stride * 0.3;
+      out[6] = cx + r * 1.04;
+      out[7] = cy + r * 0.44 + stride * 0.3;
+      out[8] = cx + r * 0.46;
+      out[9] = cy + r * 1.02;
+      out[10] = cx;
+      out[11] = cy + r * 1.12;
+      out[12] = cx - r * 0.46;
+      out[13] = cy + r * 1.02;
+      out[14] = cx - r * 1.04;
+      out[15] = cy + r * 0.44 - stride * 0.3;
+      out[16] = cx - r * 1.12;
+      out[17] = cy - r * 0.34 - stride * 0.3;
+      return 9;
+    }
+    // Crawler & default: trapezoid-hexagon with downward snout + twin forward pincer horns (9 verts)
+    out[0] = cx - r * 0.72;
+    out[1] = cy - r * 0.88;
+    out[2] = cx + r * 0.72;
+    out[3] = cy - r * 0.88;
+    out[4] = cx + r * 0.98;
+    out[5] = cy - r * 0.16 + stride * 0.45;
+    out[6] = cx + r * 0.78;
+    out[7] = cy + r * 0.94 + stride * 0.65;
+    out[8] = cx + r * 0.38;
+    out[9] = cy + r * 0.7;
+    out[10] = cx;
+    out[11] = cy + r * 1.14;
+    out[12] = cx - r * 0.38;
+    out[13] = cy + r * 0.7;
+    out[14] = cx - r * 0.78;
+    out[15] = cy + r * 0.94 - stride * 0.65;
+    out[16] = cx - r * 0.98;
+    out[17] = cy - r * 0.16 - stride * 0.45;
+    return 9;
   }
 
   private drawHorizonHordePresence(
@@ -3904,17 +4467,26 @@ export class AshtideScene extends Phaser.Scene {
       const halfW = sil.width * 0.5;
       const topY = Math.max(66, sil.y - sil.height * 0.65);
       const botY = sil.y + sil.height * 0.35;
+      HULL_VERTS_SCRATCH[0] = sil.x - halfW * 0.72;
+      HULL_VERTS_SCRATCH[1] = topY;
+      HULL_VERTS_SCRATCH[2] = sil.x + halfW * 0.72;
+      HULL_VERTS_SCRATCH[3] = topY;
+      HULL_VERTS_SCRATCH[4] = sil.x + halfW;
+      HULL_VERTS_SCRATCH[5] = sil.y;
+      HULL_VERTS_SCRATCH[6] = sil.x;
+      HULL_VERTS_SCRATCH[7] = botY;
+      HULL_VERTS_SCRATCH[8] = sil.x - halfW;
+      HULL_VERTS_SCRATCH[9] = sil.y;
       g.fillStyle(sil.isLarge ? 0x171b24 : 0x1e232e, 0.88);
-      g.lineStyle(1.2, sil.isLarge ? 0x94a3b8 : 0x8b95a3, 0.85);
-      g.beginPath();
-      g.moveTo(sil.x - halfW * 0.72, topY);
-      g.lineTo(sil.x + halfW * 0.72, topY);
-      g.lineTo(sil.x + halfW, sil.y);
-      g.lineTo(sil.x, botY);
-      g.lineTo(sil.x - halfW, sil.y);
-      g.closePath();
-      g.fillPath();
-      g.strokePath();
+      fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5);
+      strokeClosedPolyFast(
+        g,
+        HULL_VERTS_SCRATCH,
+        5,
+        1.2,
+        sil.isLarge ? 0x94a3b8 : 0x8b95a3,
+        0.85,
+      );
 
       if (sil.eyeGlowAlpha > 0.02) {
         const eyeY = sil.y + sil.height * 0.04;
@@ -3940,11 +4512,65 @@ export class AshtideScene extends Phaser.Scene {
   ): void {
     const r = asher.radius;
     const isWarden = asher.isBoss || asher.archetype === 'warden';
+    const isIronspine = asher.kind === 'tidebringer-ironspine';
+    const wardenForm = isWarden ? asher.formIndex : 0;
     const isSprinter = !isWarden && asher.archetype === 'sprinter';
     const isArmored = !isWarden && asher.archetype === 'armored';
+    const flashVisible =
+      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+    const stride = lodTier === 'swarm_lod' ? 0 : Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
+    const cx = renderX + stride * 0.38;
+    const cy = renderY;
+
+    // Phase 1 escort_bulwark aura ring (rendered under boss silhouette)
+    const auraRadius = isWarden ? (asher.escortAuraRadius ?? 0) : 0;
+    if (auraRadius > 0) {
+      g.fillStyle(0x38bdf8, 0.06);
+      fillPolyDisk(g, cx, cy, auraRadius, 24);
+      g.lineStyle(1.8, 0x7dd3fc, 0.36);
+      strokePolyRing(g, cx, cy, auraRadius, 24);
+      // 4 cardinal bastion bracket markers
+      g.lineStyle(2.2, 0x93c5fd, 0.55);
+      const tick = 8;
+      g.beginPath();
+      g.moveTo(cx - auraRadius, cy - tick);
+      g.lineTo(cx - auraRadius, cy + tick);
+      g.moveTo(cx + auraRadius, cy - tick);
+      g.lineTo(cx + auraRadius, cy + tick);
+      g.moveTo(cx - tick, cy - auraRadius);
+      g.lineTo(cx + tick, cy - auraRadius);
+      g.moveTo(cx - tick, cy + auraRadius);
+      g.lineTo(cx + tick, cy + auraRadius);
+      g.strokePath();
+    }
+
+    // Active Phase 3 lunge_surge speed streaks behind hull
+    const surgeActive = isWarden && (asher.surgeTicksLeft ?? 0) > 0;
+    if (surgeActive) {
+      g.lineStyle(3.2, flashVisible ? 0xf97316 : 0xc26a26, 0.72);
+      g.beginPath();
+      g.moveTo(cx - r * 0.72, cy - r * 0.9);
+      g.lineTo(cx - r * 0.72, cy - r * 2.55);
+      g.moveTo(cx, cy - r * 1.1);
+      g.lineTo(cx, cy - r * 2.95);
+      g.moveTo(cx + r * 0.72, cy - r * 0.9);
+      g.lineTo(cx + r * 0.72, cy - r * 2.55);
+      g.strokePath();
+      g.lineStyle(1.8, flashVisible ? 0xfbbf24 : 0xd99226, 0.85);
+      g.beginPath();
+      g.moveTo(cx - r * 0.36, cy - r * 0.95);
+      g.lineTo(cx - r * 0.36, cy - r * 2.2);
+      g.moveTo(cx + r * 0.36, cy - r * 0.95);
+      g.lineTo(cx + r * 0.36, cy - r * 2.2);
+      g.strokePath();
+    }
 
     const hullFill = isWarden
-      ? 0x7f1d1d
+      ? isIronspine && wardenForm === 1
+        ? 0x3b4a5e
+        : isIronspine && wardenForm === 2
+          ? 0x4f261c
+          : 0x7f1d1d
       : isSprinter
         ? 0x2c313c
         : isArmored
@@ -3956,7 +4582,13 @@ export class AshtideScene extends Phaser.Scene {
               : 0x4e5460;
     // High-contrast archetype rims aligned with PALETTE.enemies.*.rim (4.87:1 - 12.03:1 vs #25282f asphalt)
     const hullStroke = isWarden
-      ? 0xe6e8ec
+      ? isIronspine && wardenForm === 1
+        ? 0x7dd3fc
+        : isIronspine && wardenForm === 2
+          ? 0xf59e0b
+          : isIronspine && wardenForm === 3
+            ? 0xf97316
+            : 0xe6e8ec
       : isSprinter
         ? 0xf59e0b
         : isArmored || asher.archetype === 'spitter'
@@ -3964,41 +4596,67 @@ export class AshtideScene extends Phaser.Scene {
           : 0xa9aeb5;
     const hullStrokeWidth = isWarden ? 2.5 : 2;
 
-    // 200-entity O(1) swarm LOD fast path: 2-primitive directional wedge for distant routine grunts
+    // 200-entity O(1) swarm LOD fast path: directional wedge for distant routine grunts (zero strokePath when fillTriangle available)
     if (lodTier === 'swarm_lod') {
-      const cx = renderX;
-      const cy = renderY;
-      g.fillStyle(hullFill, 1);
-      g.lineStyle(1.8, hullStroke, 1);
-      g.beginPath();
-      g.moveTo(cx - r * 0.72, cy - r * 0.82);
-      g.lineTo(cx + r * 0.72, cy - r * 0.82);
-      g.lineTo(cx + r * 0.96, cy + r * 0.14);
-      g.lineTo(cx, cy + r * 1.14);
-      g.lineTo(cx - r * 0.96, cy + r * 0.14);
-      g.closePath();
-      g.fillPath();
-      g.strokePath();
+      HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
+      HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
+      HULL_VERTS_SCRATCH[2] = cx + r * 0.72;
+      HULL_VERTS_SCRATCH[3] = cy - r * 0.82;
+      HULL_VERTS_SCRATCH[4] = cx + r * 0.96;
+      HULL_VERTS_SCRATCH[5] = cy + r * 0.14;
+      HULL_VERTS_SCRATCH[6] = cx;
+      HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
+      HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
+      HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
+      if (typeof g.fillTriangle === 'function') {
+        const ro = r + 1.8;
+        CARAPACE_VERTS_SCRATCH[0] = cx - ro * 0.72;
+        CARAPACE_VERTS_SCRATCH[1] = cy - ro * 0.82;
+        CARAPACE_VERTS_SCRATCH[2] = cx + ro * 0.72;
+        CARAPACE_VERTS_SCRATCH[3] = cy - ro * 0.82;
+        CARAPACE_VERTS_SCRATCH[4] = cx + ro * 0.96;
+        CARAPACE_VERTS_SCRATCH[5] = cy + ro * 0.14;
+        CARAPACE_VERTS_SCRATCH[6] = cx;
+        CARAPACE_VERTS_SCRATCH[7] = cy + ro * 1.14;
+        CARAPACE_VERTS_SCRATCH[8] = cx - ro * 0.96;
+        CARAPACE_VERTS_SCRATCH[9] = cy + ro * 0.14;
+        g.fillStyle(hullStroke, 1);
+        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
+        g.fillStyle(hullFill, 1);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5);
+      } else {
+        g.fillStyle(hullFill, 1);
+        g.lineStyle(1.8, hullStroke, 1);
+        g.beginPath();
+        g.moveTo(HULL_VERTS_SCRATCH[0]!, HULL_VERTS_SCRATCH[1]!);
+        g.lineTo(HULL_VERTS_SCRATCH[2]!, HULL_VERTS_SCRATCH[3]!);
+        g.lineTo(HULL_VERTS_SCRATCH[4]!, HULL_VERTS_SCRATCH[5]!);
+        g.lineTo(HULL_VERTS_SCRATCH[6]!, HULL_VERTS_SCRATCH[7]!);
+        g.lineTo(HULL_VERTS_SCRATCH[8]!, HULL_VERTS_SCRATCH[9]!);
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+      }
 
-      const controlledFlash = this.hitFlashController.getFlashState(
-        this.getEntityIdKey(asher.id),
-        this.accessibility,
-        this.flashStateScratch,
-      );
-      if (controlledFlash.active) {
-        const whiteAlpha = clamp(controlledFlash.alpha, 0, 0.94);
-        if (whiteAlpha > 0.01) {
-          g.fillStyle(0xfffdf7, whiteAlpha);
-          g.fillPath();
-        }
-        if (controlledFlash.nonFlashCueAlpha > 0.01) {
-          const cueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
-          const cueColor = controlledFlash.isHardHit ? 0x9fd4e8 : 0xe6e8ec;
-          // Dark backing stroke ensures WCAG 1.4.11 contrast over bright crawler/sprinter rims
-          g.lineStyle(4.0, 0x0d1015, cueAlpha * 0.9);
-          g.strokePath();
-          g.lineStyle(2.2, cueColor, cueAlpha);
-          g.strokePath();
+      if (this.hitFlashController.activeCount > 0) {
+        const controlledFlash = this.hitFlashController.getFlashState(
+          this.getEntityIdKey(asher.id),
+          this.accessibility,
+          this.flashStateScratch,
+        );
+        if (controlledFlash.active) {
+          const whiteAlpha = clamp(controlledFlash.alpha, 0, 0.94);
+          if (whiteAlpha > 0.01) {
+            g.fillStyle(0xfffdf7, whiteAlpha);
+            fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5);
+          }
+          if (controlledFlash.nonFlashCueAlpha > 0.01) {
+            const cueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
+            const cueColor = controlledFlash.isHardHit ? 0x9fd4e8 : 0xe6e8ec;
+            // Dark backing stroke ensures WCAG 1.4.11 contrast over bright crawler/sprinter rims
+            strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, 5, 4.0, 0x0d1015, cueAlpha * 0.9);
+            strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, 5, 2.2, cueColor, cueAlpha);
+          }
         }
       }
 
@@ -4030,14 +4688,9 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
-    const stride = Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
-    const cx = renderX + stride * 0.38;
-    const cy = renderY;
-
-    // Ground shadow conforming to hull
-    g.fillStyle(0x080a0e, 0.48);
-    this.traceAsherHull(g, asher, cx + 2, cy + 5, r, stride);
-    g.fillPath();
+    // Compact ground shadow (1 fillRect command replaces 9 fillTriangles per asher)
+    g.fillStyle(0x080a0e, 0.46);
+    g.fillRect(cx - r * 0.78 + 2, cy - r * 0.72 + 5, r * 1.56, r * 1.48);
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
     if (lodTier === 'elite') {
@@ -4051,103 +4704,281 @@ export class AshtideScene extends Phaser.Scene {
       if (marker !== null) {
         const ringR = r * marker.ringRadiusScale;
         const bracketAlpha = 0.72 + 0.26 * marker.threatUrgency;
-        g.lineStyle(isWarden ? 2.2 : 1.8, marker.rimColor, bracketAlpha);
-        // Compact 4-corner tactical lock brackets (low draw cost, unmistakable at a glance)
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
-        g.beginPath();
-        g.moveTo(cx - b, cy - b + arm);
-        g.lineTo(cx - b, cy - b);
-        g.lineTo(cx - b + arm, cy - b);
-        g.moveTo(cx + b - arm, cy - b);
-        g.lineTo(cx + b, cy - b);
-        g.lineTo(cx + b, cy - b + arm);
-        g.moveTo(cx - b, cy + b - arm);
-        g.lineTo(cx - b, cy + b);
-        g.lineTo(cx - b + arm, cy + b);
-        g.moveTo(cx + b - arm, cy + b);
-        g.lineTo(cx + b, cy + b);
-        g.lineTo(cx + b, cy + b - arm);
-        g.strokePath();
+        const bw = isWarden ? 2.2 : 1.8;
+        if (typeof g.fillTriangle === 'function') {
+          fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bw, marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bw, marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bw, marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bw, marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bw, marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bw, marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bw, marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bw, marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92);
+          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92);
+        } else {
+          g.lineStyle(bw, marker.rimColor, bracketAlpha);
+          g.beginPath();
+          g.moveTo(cx - b, cy - b + arm);
+          g.lineTo(cx - b, cy - b);
+          g.lineTo(cx - b + arm, cy - b);
+          g.moveTo(cx + b - arm, cy - b);
+          g.lineTo(cx + b, cy - b);
+          g.lineTo(cx + b, cy - b + arm);
+          g.moveTo(cx - b, cy + b - arm);
+          g.lineTo(cx - b, cy + b);
+          g.lineTo(cx - b + arm, cy + b);
+          g.moveTo(cx + b - arm, cy + b);
+          g.lineTo(cx + b, cy + b);
+          g.lineTo(cx + b, cy + b - arm);
+          g.strokePath();
 
-        // Top-prow accent chevron for immediate archetype read inside a dense crowd
-        g.lineStyle(1.8, marker.accentColor, 0.92);
-        g.beginPath();
-        g.moveTo(cx - r * 0.46, cy - r * 1.06);
-        g.lineTo(cx, cy - r * 1.28);
-        g.lineTo(cx + r * 0.46, cy - r * 1.06);
-        g.strokePath();
+          g.lineStyle(1.8, marker.accentColor, 0.92);
+          g.beginPath();
+          g.moveTo(cx - r * 0.46, cy - r * 1.06);
+          g.lineTo(cx, cy - r * 1.28);
+          g.lineTo(cx + r * 0.46, cy - r * 1.06);
+          g.strokePath();
+        }
       }
     }
 
+    // Crisp high-contrast hull outline via expanded outer silhouette (zero strokePath when fillTriangle available)
+    let vCount: number;
+    if (typeof g.fillTriangle === 'function') {
+      vCount = this.writeAsherHullVerts(
+        asher,
+        cx,
+        cy,
+        r + hullStrokeWidth,
+        stride,
+        HULL_VERTS_SCRATCH,
+      );
+      g.fillStyle(hullStroke, 1);
+      if (isArmored) {
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount);
+      } else {
+        fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
+      }
+      vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
+    } else {
+      vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
+      strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, vCount, hullStrokeWidth, hullStroke, 1);
+    }
     g.fillStyle(hullFill, 1);
-    g.lineStyle(hullStrokeWidth, hullStroke, 1);
-    this.traceAsherHull(g, asher, cx, cy, r, stride);
-    g.fillPath();
-    g.strokePath();
+    if (isArmored) {
+      fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount);
+    } else {
+      fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
+    }
 
     // Archetype-specific downward-facing armor plates, eyes, and weapons
     if (isWarden) {
-      // Top dorsal crown spikes
-      g.fillStyle(0x3f0c0c, 1);
-      g.lineStyle(1.5, 0xf59e0b, 0.75);
+      const crownFill =
+        isIronspine && wardenForm === 1
+          ? 0x1e293b
+          : isIronspine && wardenForm === 2
+            ? 0x431407
+            : 0x3f0c0c;
+      const crownStroke =
+        isIronspine && wardenForm === 1
+          ? 0x7dd3fc
+          : isIronspine && wardenForm === 2
+            ? 0xf59e0b
+            : 0xf97316;
+
+      // Top dorsal crown spikes (heavier steel crown in Form 1, flared molten horns in Forms 2-3)
+      g.fillStyle(crownFill, 1);
+      g.lineStyle(1.5, crownStroke, 0.85);
+      const crownLift = isIronspine && wardenForm === 3 ? 1.28 : 1.2;
       for (let s = -1; s <= 1; s += 1) {
         const sx = cx + s * r * 0.42;
-        g.beginPath();
-        g.moveTo(sx - r * 0.14, cy - r * 0.86);
-        g.lineTo(sx, cy - r * 1.2);
-        g.lineTo(sx + r * 0.14, cy - r * 0.86);
-        g.closePath();
-        g.fillPath();
-        g.strokePath();
+        if (typeof g.fillTriangle === 'function') {
+          g.fillTriangle(
+            sx - r * 0.15,
+            cy - r * 0.86,
+            sx,
+            cy - r * crownLift,
+            sx + r * 0.15,
+            cy - r * 0.86,
+          );
+          if (isIronspine) {
+            g.beginPath();
+            g.moveTo(sx - r * 0.15, cy - r * 0.86);
+            g.lineTo(sx, cy - r * crownLift);
+            g.lineTo(sx + r * 0.15, cy - r * 0.86);
+            g.closePath();
+            g.strokePath();
+          }
+        } else {
+          g.beginPath();
+          g.moveTo(sx - r * 0.15, cy - r * 0.86);
+          g.lineTo(sx, cy - r * crownLift);
+          g.lineTo(sx + r * 0.15, cy - r * 0.86);
+          g.closePath();
+          g.fillPath();
+          g.strokePath();
+        }
       }
 
-      // Armored steel shoulder pauldrons
-      g.fillStyle(0x64748b, 0.95);
+      // Armored shoulder pauldrons (steel-blue heavy plates in Form 1, cracked amber in Form 2, scorched in Form 3)
+      const pauldronFill =
+        isIronspine && wardenForm === 1
+          ? 0x94a3b8
+          : isIronspine && wardenForm === 2
+            ? 0x78716c
+            : 0x64748b;
+      g.fillStyle(pauldronFill, 0.95);
       g.fillRect(cx - r * 1.06, cy - r * 0.42, r * 0.28, r * 0.76);
       g.fillRect(cx + r * 0.78, cy - r * 0.42, r * 0.28, r * 0.76);
 
-      // Inner dark carapace & pulsing gold-red reactor core
-      g.fillStyle(0x450a0a, 1);
-      g.beginPath();
-      g.moveTo(cx - r * 0.46, cy - r * 0.54);
-      g.lineTo(cx + r * 0.46, cy - r * 0.54);
-      g.lineTo(cx + r * 0.54, cy + r * 0.22);
-      g.lineTo(cx, cy + r * 0.62);
-      g.lineTo(cx - r * 0.54, cy + r * 0.22);
-      g.closePath();
-      g.fillPath();
+      // Inner carapace & form-specific spine / core visual (zero-earcut convex fan)
+      const coreCavityFill =
+        isIronspine && wardenForm === 1
+          ? 0x1e293b
+          : isIronspine && wardenForm === 2
+            ? 0x2c1208
+            : 0x450a0a;
+      CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.46;
+      CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.54;
+      CARAPACE_VERTS_SCRATCH[2] = cx + r * 0.46;
+      CARAPACE_VERTS_SCRATCH[3] = cy - r * 0.54;
+      CARAPACE_VERTS_SCRATCH[4] = cx + r * 0.54;
+      CARAPACE_VERTS_SCRATCH[5] = cy + r * 0.22;
+      CARAPACE_VERTS_SCRATCH[6] = cx;
+      CARAPACE_VERTS_SCRATCH[7] = cy + r * 0.62;
+      CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.54;
+      CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.22;
+      g.fillStyle(coreCavityFill, 1);
+      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
 
-      const wardenFlashVisible =
-        this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-      const coreAlpha = wardenFlashVisible
-        ? 0.55 +
-          0.35 *
-            (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)) *
-            this.accessibility.flashIntensity
-        : 0.72;
-      g.fillStyle(0xf97316, coreAlpha);
-      fillPolyDisk(g, cx, cy - r * 0.04, r * 0.32, 8);
-      g.fillStyle(0xfef08a, 0.95);
-      fillPolyDisk(g, cx, cy - r * 0.04, r * 0.18, 8);
+      // WCAG 2.1 SC 2.3.1: keep core pulse strictly < 2.0 Hz and scale with flashIntensity (constant when off)
+      const corePulse = flashVisible
+        ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)) *
+          this.accessibility.flashIntensity
+        : 0.35;
 
-      // Blazing downward eyes & metallic jaw tusks
-      g.fillStyle(0xfde047, 1);
-      fillPolyDisk(g, cx - r * 0.32, cy + r * 0.42, Math.max(2.6, r * 0.12), 8);
-      fillPolyDisk(g, cx + r * 0.32, cy + r * 0.42, Math.max(2.6, r * 0.12), 8);
-      g.fillStyle(0xffffff, 1);
-      fillPolyDisk(g, cx - r * 0.32, cy + r * 0.45, Math.max(1.2, r * 0.05), 8);
-      fillPolyDisk(g, cx + r * 0.32, cy + r * 0.45, Math.max(1.2, r * 0.05), 8);
+      if (isIronspine && wardenForm === 1) {
+        // Form 1 (铁脊坚壁): sealed steel spine chevron plates with a narrow cyan-amber core vent
+        g.lineStyle(2.2, 0x94a3b8, 0.92);
+        g.beginPath();
+        g.moveTo(cx - r * 0.42, cy - r * 0.28);
+        g.lineTo(cx, cy - r * 0.02);
+        g.lineTo(cx + r * 0.42, cy - r * 0.28);
+        g.moveTo(cx - r * 0.38, cy + r * 0.04);
+        g.lineTo(cx, cy + r * 0.3);
+        g.lineTo(cx + r * 0.38, cy + r * 0.04);
+        g.strokePath();
+        g.fillStyle(0x38bdf8, 0.75);
+        fillPolyDisk(g, cx, cy - r * 0.06, r * 0.16, 8);
+      } else if (isIronspine && wardenForm === 2) {
+        // Form 2 (裂脊召潮): cracked glowing molten-amber dorsal fissures + exposed amber core
+        g.lineStyle(2.2, 0xf59e0b, 0.9);
+        g.beginPath();
+        g.moveTo(cx - r * 0.58, cy - r * 0.48);
+        g.lineTo(cx - r * 0.14, cy - r * 0.06);
+        g.lineTo(cx - r * 0.48, cy + r * 0.3);
+        g.moveTo(cx + r * 0.58, cy - r * 0.48);
+        g.lineTo(cx + r * 0.14, cy - r * 0.06);
+        g.lineTo(cx + r * 0.48, cy + r * 0.3);
+        g.strokePath();
+        g.fillStyle(0xf97316, 0.6 + 0.32 * corePulse);
+        fillPolyDisk(g, cx, cy - r * 0.04, r * 0.34, 8);
+        g.fillStyle(flashVisible ? 0xfef08a : 0xfbbf24, 0.95);
+        fillPolyDisk(g, cx, cy - r * 0.04, r * 0.2, 8);
+      } else {
+        // Form 3 (灼核碾线) & generic wardens: wide exposed incandescent scorched core
+        const coreOuterR = isIronspine && wardenForm === 3 ? r * 0.4 : r * 0.32;
+        const coreInnerR = isIronspine && wardenForm === 3 ? r * 0.24 : r * 0.18;
+        g.fillStyle(isIronspine && wardenForm === 3 ? 0xef4444 : 0xf97316, 0.62 + 0.3 * corePulse);
+        fillPolyDisk(g, cx, cy - r * 0.04, coreOuterR, 8);
+        g.fillStyle(flashVisible ? 0xfef08a : 0xfbbf24, 0.95);
+        fillPolyDisk(g, cx, cy - r * 0.04, coreInnerR, 8);
+      }
+
+      // Blazing downward eyes
+      const eyeR = Math.max(2.6, r * 0.12);
+      g.fillStyle(isIronspine && wardenForm === 1 ? 0x7dd3fc : 0xfde047, 1);
+      fillPolyDisk(g, cx - r * 0.32, cy + r * 0.42, eyeR, 6);
+      fillPolyDisk(g, cx + r * 0.32, cy + r * 0.42, eyeR, 6);
+      const hiSize = Math.max(2, r * 0.1);
+      g.fillStyle(flashVisible ? 0xffffff : 0xfbbf24, 1);
+      g.fillRect(cx - r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize);
+      g.fillRect(cx + r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize);
+
+      // Phase transition stagger barrier ring (0.45s / 0.50s morph invulnerability cue)
+      if ((asher.phaseTransitionTicks ?? 0) > 0) {
+        g.lineStyle(3, flashVisible ? 0xfbbf24 : 0xd99226, 0.85);
+        strokePolyRing(g, cx, cy, r + 9, 8);
+        g.lineStyle(1.6, 0x94a3b8, 0.72);
+        strokePolyRing(g, cx, cy, r + 14, 8);
+      }
+
+      // Boss ability telegraphs: heat_flare (0.9s) & lunge_surge (0.75s)
+      const teleKind = asher.telegraphKind ?? null;
+      const teleTotal = asher.telegraphTotalTicks ?? 0;
+      if (teleKind !== null && teleTotal > 0) {
+        const teleProgress = clamp(1 - (asher.telegraphTicksLeft ?? 0) / teleTotal, 0, 1);
+        const telePulse = flashVisible
+          ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+          : 0;
+        if (teleKind === 'heat_flare') {
+          const warnColor = lerpColor(0xf59e0b, 0xef4444, teleProgress * 0.7 + telePulse * 0.25);
+          const ringR = r + 12 + (1 - teleProgress) * 18;
+          g.lineStyle(2.5, warnColor, 0.55 + teleProgress * 0.38);
+          strokePolyRing(g, cx, cy, ringR, 20);
+          g.lineStyle(3.5, warnColor, 0.92);
+          strokePolyArc(
+            g,
+            cx,
+            cy,
+            r + 10,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * Math.max(0.05, teleProgress),
+            18,
+          );
+        } else if (teleKind === 'lunge_surge') {
+          const chargeColor = lerpColor(0xf97316, 0xef4444, 0.45 + teleProgress * 0.45);
+          // Telegraph ring around bracing boss
+          g.lineStyle(3, chargeColor, 0.85);
+          strokePolyArc(
+            g,
+            cx,
+            cy,
+            r + 10,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * Math.max(0.05, teleProgress),
+            18,
+          );
+          // Forward downward charge chevrons showing impending 2.2x rush path
+          for (let c = 0; c < 3; c += 1) {
+            const cyChev = cy + r + 16 + c * 18;
+            const chevAlpha = clamp(0.35 + teleProgress * 0.6 - c * 0.14, 0.15, 0.95);
+            g.lineStyle(2.8, chargeColor, chevAlpha);
+            g.beginPath();
+            g.moveTo(cx - r * 0.58, cyChev - 8);
+            g.lineTo(cx, cyChev + 4);
+            g.lineTo(cx + r * 0.58, cyChev - 8);
+            g.strokePath();
+          }
+        }
+      }
     } else if (isSprinter) {
-      // Swept wing accent trims & inner fuselage ridge
+      // Swept inner fuselage diamond (2 triangles, zero earcut)
       g.fillStyle(0x1b1f27, 1);
-      g.beginPath();
-      g.moveTo(cx, cy - r * 0.54);
-      g.lineTo(cx + r * 0.42, cy + r * 0.08);
-      g.lineTo(cx, cy + r * 0.94);
-      g.lineTo(cx - r * 0.42, cy + r * 0.08);
-      g.closePath();
-      g.fillPath();
+      fillQuadFast(
+        g,
+        cx,
+        cy - r * 0.54,
+        cx + r * 0.42,
+        cy + r * 0.08,
+        cx,
+        cy + r * 0.94,
+        cx - r * 0.42,
+        cy + r * 0.08,
+      );
 
       // Rear notched thruster ember exhaust
       g.fillStyle(0xf97316, 0.9);
@@ -4155,41 +4986,48 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(0xfef08a, 0.95);
       g.fillRect(cx - r * 0.1, cy - r * 0.74, r * 0.2, r * 0.12);
 
-      // Bright yellow twin forward headlight eyes
+      // Bright yellow twin forward headlight eyes (crisp rects, zero earcut)
       const eyeR = Math.max(2, r * 0.15);
+      const eyeD = eyeR * 2;
+      const hiD = Math.max(1.6, eyeR * 0.9);
       g.fillStyle(0xfef08a, 1);
-      fillPolyDisk(g, cx - r * 0.22, cy + r * 0.34, eyeR, 8);
-      fillPolyDisk(g, cx + r * 0.22, cy + r * 0.34, eyeR, 8);
+      g.fillRect(cx - r * 0.22 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD);
+      g.fillRect(cx + r * 0.22 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD);
       g.fillStyle(0xffffff, 1);
-      fillPolyDisk(g, cx - r * 0.22, cy + r * 0.38, eyeR * 0.45, 8);
-      fillPolyDisk(g, cx + r * 0.22, cy + r * 0.38, eyeR * 0.45, 8);
+      g.fillRect(cx - r * 0.22 - hiD * 0.5, cy + r * 0.38 - hiD * 0.5, hiD, hiD);
+      g.fillRect(cx + r * 0.22 - hiD * 0.5, cy + r * 0.38 - hiD * 0.5, hiD, hiD);
     } else if (isArmored) {
-      // Steel-blue heavy shoulder armor plates (stride-locked with hull flanks)
+      // Steel-blue heavy shoulder armor plates (nested fillRects, zero strokeRect/batchLine)
+      const leftPadX = cx - r * 1.08;
+      const leftPadY = cy - r * 0.38 - stride * 0.3;
+      const rightPadX = cx + r * 0.8;
+      const rightPadY = cy - r * 0.38 + stride * 0.3;
+      const padW = r * 0.28;
+      const padH = r * 0.84;
+      g.fillStyle(0x1e293b, 1);
+      g.fillRect(leftPadX - 1.2, leftPadY - 1.2, padW + 2.4, padH + 2.4);
+      g.fillRect(rightPadX - 1.2, rightPadY - 1.2, padW + 2.4, padH + 2.4);
       g.fillStyle(0x94a3b8, 0.95);
-      g.lineStyle(1.5, 0x1e293b, 1);
-      g.fillRect(cx - r * 1.08, cy - r * 0.38 - stride * 0.3, r * 0.28, r * 0.84);
-      g.strokeRect(cx - r * 1.08, cy - r * 0.38 - stride * 0.3, r * 0.28, r * 0.84);
-      g.fillRect(cx + r * 0.8, cy - r * 0.38 + stride * 0.3, r * 0.28, r * 0.84);
-      g.strokeRect(cx + r * 0.8, cy - r * 0.38 + stride * 0.3, r * 0.28, r * 0.84);
+      g.fillRect(leftPadX, leftPadY, padW, padH);
+      g.fillRect(rightPadX, rightPadY, padW, padH);
 
       // Central reinforced downward-chevron carapace
+      CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.56;
+      CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.68;
+      CARAPACE_VERTS_SCRATCH[2] = cx + r * 0.56;
+      CARAPACE_VERTS_SCRATCH[3] = cy - r * 0.68;
+      CARAPACE_VERTS_SCRATCH[4] = cx + r * 0.56;
+      CARAPACE_VERTS_SCRATCH[5] = cy + r * 0.24;
+      CARAPACE_VERTS_SCRATCH[6] = cx;
+      CARAPACE_VERTS_SCRATCH[7] = cy + r * 0.72;
+      CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.56;
+      CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.24;
       g.fillStyle(0x334155, 1);
-      g.beginPath();
-      g.moveTo(cx - r * 0.56, cy - r * 0.68);
-      g.lineTo(cx + r * 0.56, cy - r * 0.68);
-      g.lineTo(cx + r * 0.56, cy + r * 0.24);
-      g.lineTo(cx, cy + r * 0.72);
-      g.lineTo(cx - r * 0.56, cy + r * 0.24);
-      g.closePath();
-      g.fillPath();
+      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
 
       // Downward-pointing dorsal armor chevron line
-      g.lineStyle(2, 0x64748b, 0.9);
-      g.beginPath();
-      g.moveTo(cx - r * 0.42, cy - r * 0.22);
-      g.lineTo(cx, cy + r * 0.14);
-      g.lineTo(cx + r * 0.42, cy - r * 0.22);
-      g.strokePath();
+      fillThickLineFast(g, cx - r * 0.42, cy - r * 0.22, cx, cy + r * 0.14, 2, 0x64748b, 0.9);
+      fillThickLineFast(g, cx, cy + r * 0.14, cx + r * 0.42, cy - r * 0.22, 2, 0x64748b, 0.9);
 
       // Twin glowing red ocular visors
       g.fillStyle(0xef4444, 1);
@@ -4200,35 +5038,33 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(cx + r * 0.22, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
     } else {
       // Crawler / default: dorsal carapace ridge + downward eyes with white highlights
+      CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.54;
+      CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.68;
+      CARAPACE_VERTS_SCRATCH[2] = cx + r * 0.54;
+      CARAPACE_VERTS_SCRATCH[3] = cy - r * 0.68;
+      CARAPACE_VERTS_SCRATCH[4] = cx + r * 0.62;
+      CARAPACE_VERTS_SCRATCH[5] = cy + r * 0.06;
+      CARAPACE_VERTS_SCRATCH[6] = cx;
+      CARAPACE_VERTS_SCRATCH[7] = cy + r * 0.52;
+      CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.62;
+      CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.06;
       g.fillStyle(0x333842, 1);
-      g.beginPath();
-      g.moveTo(cx - r * 0.54, cy - r * 0.68);
-      g.lineTo(cx + r * 0.54, cy - r * 0.68);
-      g.lineTo(cx + r * 0.62, cy + r * 0.06);
-      g.lineTo(cx, cy + r * 0.52);
-      g.lineTo(cx - r * 0.62, cy + r * 0.06);
-      g.closePath();
-      g.fillPath();
+      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
 
-      // Dorsal carapace chevron ridges pointing downward
-      g.lineStyle(1.5, 0x6b7280, 0.8);
-      g.beginPath();
-      g.moveTo(cx - r * 0.42, cy - r * 0.44);
-      g.lineTo(cx, cy - r * 0.16);
-      g.lineTo(cx + r * 0.42, cy - r * 0.44);
-      g.moveTo(cx - r * 0.36, cy - r * 0.12);
-      g.lineTo(cx, cy + r * 0.14);
-      g.lineTo(cx + r * 0.36, cy - r * 0.12);
-      g.strokePath();
+      // Dorsal carapace chevron ridge pointing downward
+      fillThickLineFast(g, cx - r * 0.4, cy - r * 0.32, cx, cy - r * 0.04, 1.5, 0x6b7280, 0.8);
+      fillThickLineFast(g, cx, cy - r * 0.04, cx + r * 0.4, cy - r * 0.32, 1.5, 0x6b7280, 0.8);
 
-      // Forward-gazing bright orange-red eyes with crisp white highlight dots
+      // Forward-gazing bright orange-red eyes with crisp white highlight dots (crisp rects, zero earcut)
       const eyeR = Math.max(2.3, r * 0.16);
+      const eyeD = eyeR * 2;
+      const hiD = Math.max(1.6, eyeR * 0.88);
       g.fillStyle(0xff5a1f, 1);
-      fillPolyDisk(g, cx - r * 0.32, cy + r * 0.32, eyeR, 8);
-      fillPolyDisk(g, cx + r * 0.32, cy + r * 0.32, eyeR, 8);
+      g.fillRect(cx - r * 0.32 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD);
+      g.fillRect(cx + r * 0.32 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD);
       g.fillStyle(0xffffff, 1);
-      fillPolyDisk(g, cx - r * 0.32, cy + r * 0.36, eyeR * 0.44, 8);
-      fillPolyDisk(g, cx + r * 0.32, cy + r * 0.36, eyeR * 0.44, 8);
+      g.fillRect(cx - r * 0.32 - hiD * 0.5, cy + r * 0.36 - hiD * 0.5, hiD, hiD);
+      g.fillRect(cx + r * 0.32 - hiD * 0.5, cy + r * 0.36 - hiD * 0.5, hiD, hiD);
 
       if (asher.armor > 0) {
         g.fillStyle(0x94a3b8, 0.9);
@@ -4237,49 +5073,47 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Front crescent energy shield arc (bottom / forward face) when shielded
+    // Front crescent energy shield arc (precomputed zero-trig arc ribbon, zero batchLine)
     if (asher.shield > 0) {
       const shieldRadius = r + (isWarden ? 7 : 5);
       const shieldCy = cy + r * 0.08;
-      g.lineStyle(5.5, 0x38bdf8, 0.3);
-      strokePolyArc(g, cx, shieldCy, shieldRadius + 0.5, 0.18 * Math.PI, 0.82 * Math.PI, 12);
-
-      g.lineStyle(2.5, 0x7dd3fc, 0.96);
-      strokePolyArc(g, cx, shieldCy, shieldRadius, 0.2 * Math.PI, 0.8 * Math.PI, 12);
-
-      g.lineStyle(1.5, 0xe0f2fe, 0.9);
-      strokePolyArc(g, cx, shieldCy, shieldRadius - 0.5, 0.36 * Math.PI, 0.64 * Math.PI, 12);
+      const arcTable = isWarden ? SHIELD_ARC_UNIT_10 : SHIELD_ARC_UNIT_6;
+      drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius + 0.5, arcTable, 5.2, 0x38bdf8, 0.3);
+      drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius, arcTable, 2.4, 0x7dd3fc, 0.96);
     }
 
     // Single source of truth: HitFlashController enforces WCAG 2.1 <=3Hz anti-strobe cap,
     // Boss/large 0.65 fill cap, and dark-backed non-flashing contour + shrinking hit ring.
-    const controlledFlash = this.hitFlashController.getFlashState(
-      this.getEntityIdKey(asher.id),
-      this.accessibility,
-      this.flashStateScratch,
-    );
-    if (controlledFlash.active) {
-      const largeCap = isWarden || r >= 32 ? 0.65 : 0.94;
-      const whiteAlpha = clamp(controlledFlash.alpha, 0, largeCap);
-      if (whiteAlpha > 0.01) {
-        g.fillStyle(0xfffdf7, whiteAlpha);
-        this.traceAsherHull(g, asher, cx, cy, r, stride);
-        g.fillPath();
-      }
-      if (controlledFlash.nonFlashCueAlpha > 0.01) {
-        const cueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
-        const cueColor = controlledFlash.isHardHit ? 0x9fd4e8 : 0xe6e8ec;
-        const shrinkRadius = Math.max(4, 4 + 10 * clamp(1 - controlledFlash.progress, 0, 1));
-        g.lineStyle(3.2, 0x0d1015, cueAlpha * 0.72);
-        this.traceAsherHull(g, asher, cx, cy, r + 2.5, stride);
-        g.strokePath();
-        g.lineStyle(2, cueColor, cueAlpha);
-        this.traceAsherHull(g, asher, cx, cy, r + 2.5, stride);
-        g.strokePath();
-        g.lineStyle(3, 0x0d1015, cueAlpha * 0.72);
-        strokePolyRing(g, cx, cy, shrinkRadius, 16);
-        g.lineStyle(1.6, cueColor, cueAlpha);
-        strokePolyRing(g, cx, cy, shrinkRadius, 16);
+    if (this.hitFlashController.activeCount > 0) {
+      const controlledFlash = this.hitFlashController.getFlashState(
+        this.getEntityIdKey(asher.id),
+        this.accessibility,
+        this.flashStateScratch,
+      );
+      if (controlledFlash.active) {
+        const largeCap = isWarden || r >= 32 ? 0.65 : 0.94;
+        const whiteAlpha = clamp(controlledFlash.alpha, 0, largeCap);
+        if (whiteAlpha > 0.01) {
+          g.fillStyle(0xfffdf7, whiteAlpha);
+          fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
+        }
+        if (controlledFlash.nonFlashCueAlpha > 0.01) {
+          const cueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
+          const cueColor = controlledFlash.isHardHit ? 0x9fd4e8 : 0xe6e8ec;
+          const shrinkRadius = Math.max(4, 4 + 10 * clamp(1 - controlledFlash.progress, 0, 1));
+          const cueCount = this.writeAsherHullVerts(
+            asher,
+            cx,
+            cy,
+            r + 2.5,
+            stride,
+            HULL_VERTS_SCRATCH,
+          );
+          strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 3.2, 0x0d1015, cueAlpha * 0.72);
+          strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 2, cueColor, cueAlpha);
+          drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 3, 0x0d1015, cueAlpha * 0.72);
+          drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 1.6, cueColor, cueAlpha);
+        }
       }
     }
 
@@ -4288,7 +5122,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const hasShield = asher.maxShield > 0 && asher.shield > 0;
-    const barLayout = computeAsherBarLayout(
+    const barLayout = fillAsherBarLayout(
       renderY,
       r,
       asher.isBoss,
@@ -4304,12 +5138,10 @@ export class AshtideScene extends Phaser.Scene {
     const barX = renderX - barW / 2;
     const barY = barLayout.barY;
 
-    // 1.5px dark backing
-    g.fillStyle(0x06080c, 0.95);
+    // Outer light-slate rim + dark trough (replaces 2 fillRects + 4-edge strokeRect)
+    g.fillStyle(0x4b5563, 0.9);
     g.fillRect(barX - 1.5, barY - 1.5, barW + 3, barH + 3);
-
-    // Dark trough
-    g.fillStyle(0x111318, 1);
+    g.fillStyle(0x0c0e13, 1);
     g.fillRect(barX, barY, barW, barH);
 
     // Delayed white damage trail
@@ -4332,19 +5164,30 @@ export class AshtideScene extends Phaser.Scene {
     g.lineStyle(1.5, 0x94a3b8, 0.85);
     g.strokeRect(barX - 1.5, barY - 1.5, barW + 3, barH + 3);
 
+    // Phase-gate threshold notch markers on Tidebringer HP bar (data-driven)
+    if (asher.tidebringerId !== undefined) {
+      const tbDef = TIDEBRINGER_BY_ID[asher.tidebringerId];
+      if (tbDef !== undefined) {
+        g.fillStyle(0x06080c, 0.92);
+        for (let pIdx = 1; pIdx < tbDef.phases.length; pIdx += 1) {
+          const ratio = tbDef.phases[pIdx]!.hpThresholdRatio;
+          if (ratio > 0 && ratio < 1) {
+            g.fillRect(barX + barW * ratio - 0.75, barY, 1.5, barH);
+          }
+        }
+      }
+    }
     // Flush 4px bright cyan shield bar directly above HP bar (pixel-flush with HP backing top)
     if (hasShield && barLayout.shY !== null) {
       const shRatio = clamp(asher.shield / asher.maxShield, 0, 1);
       const shH = 4;
       const shY = barLayout.shY;
-      g.fillStyle(0x06080c, 0.95);
+      g.fillStyle(0x5ea3cc, 0.85);
       g.fillRect(barX - 1.5, shY - 1, barW + 3, shH + 2);
       g.fillStyle(0x0c1f2e, 1);
       g.fillRect(barX, shY, barW, shH);
       g.fillStyle(0x38bdf8, 1);
       g.fillRect(barX, shY, barW * shRatio, shH);
-      g.lineStyle(1, 0x7dd3fc, 0.65);
-      g.strokeRect(barX - 1.5, shY - 1, barW + 3, shH + 2);
     }
   }
 

@@ -573,3 +573,124 @@ export interface FieldTuningOfferOptions {
   /** Current effective base armor shred (0..1); when >= 1, armor_penetration tunings are filtered out. */
   readonly currentArmorShred?: number;
 }
+
+export const TIDEBRINGER_IDS = [
+  'tidebringer-ironspine',
+] as const;
+export type TidebringerId = (typeof TIDEBRINGER_IDS)[number];
+
+export type TidebringerPhaseIndex = 1 | 2 | 3;
+
+export interface TidebringerSummonDef {
+  /** Must reference an existing AshlingDef.id in ASHLINGS. */
+  readonly ashlingId: string;
+  /** Escorts spawned immediately upon entering this phase (0 = none). */
+  readonly onEnterCount: number;
+  /** Escorts spawned on each periodic call during this phase (0 = none). */
+  readonly periodicCount: number;
+  /** Seconds between periodic summons (0 when periodicCount === 0). */
+  readonly intervalSec: number;
+  /** Hard cap on total escorts summoned during this phase (anti-stall / perf budget). */
+  readonly maxTotalSummons: number;
+  /** Symmetric lateral flank offset from Tidebringer center (road units, <= LANE_HALF_WIDTH). */
+  readonly flankOffset: number;
+}
+
+/**
+ * Typed oppression mechanics data contract shared by src/sim and tools/balance/sim.ts
+ * (data-contract & validator verified now; simulator combat execution ships in Round 4B).
+ */
+export type TidebringerPressureDef =
+  | {
+      readonly kind: 'escort_bulwark';
+      /** Aura radius in road units around the Tidebringer. */
+      readonly auraRadius: number;
+      /** Flat damage reduction (0..0.75) granted to nearby non-Tidebringer Ashlings. */
+      readonly escortDamageReduction: number;
+    }
+  | {
+      readonly kind: 'heat_flare';
+      /** Seconds between thermal flare pulses. */
+      readonly intervalSec: number;
+      /** Visible charge-up telegraph window before the heat spike hits the turret. */
+      readonly telegraphSec: number;
+      /** Direct heat added to the turret gauge (0..HEAT_MAX). */
+      readonly turretHeatAdd: number;
+    }
+  | {
+      readonly kind: 'lunge_surge';
+      /** Seconds between surge cycles. */
+      readonly intervalSec: number;
+      /** Brief brace telegraph (speed = 0) warning the player before lunging. */
+      readonly telegraphSec: number;
+      /** Active high-speed charge duration (sec). */
+      readonly durationSec: number;
+      /** Forward speed multiplier applied during active surge (> 1). */
+      readonly speedMultiplier: number;
+      /** Knockback resistance override during active surge (0..1). */
+      readonly surgeKnockbackResist: number;
+    }
+  | {
+      readonly kind: 'ranged_barrage';
+      /** Maximum road distance from defense wall at which the barrage fires (must satisfy 2D anti-soft-lock: ceil(hypot(range, LANE_HALF_WIDTH)) <= min turret range, and >= phase.stopRange when stopRange > 0). */
+      readonly range: number;
+      /** Seconds between barrages. */
+      readonly intervalSec: number;
+      /** Visible aim/charge telegraph before bolts launch (sec). */
+      readonly telegraphSec: number;
+      /** Bolts fired per barrage. */
+      readonly projectileCount: number;
+      /** Hull damage per bolt hitting the defense line. */
+      readonly damagePerHit: number;
+    };
+
+export interface TidebringerPhaseDef {
+  /** Maps 1:1 to combat formIndex (1 | 2 | 3) and three-stage silhouette progression. */
+  readonly phaseIndex: TidebringerPhaseIndex;
+  /** Original Chinese phase title displayed on transition banner. */
+  readonly name: string;
+  /** HP ratio in (0, 1] triggering this phase (strictly descending; phase 1 MUST equal 1). */
+  readonly hpThresholdRatio: number;
+  /** Brief morph stagger halt upon entering this phase (sec; 0 for phase 1). */
+  readonly transitionStaggerSec: number;
+  /** Forward movement speed along the highway (road units / sec). */
+  readonly speed: number;
+  /** Hold distance from defense wall in road units (0 = march to breach; must stay reachable in 2D). */
+  readonly stopRange: number;
+  /** Fresh shield granted upon entering this phase as a ratio of effective maxHp (>= 0). */
+  readonly shieldGrantRatio: number;
+  /** Incoming damage reduction while shield > 0 (0..0.9, bypassed by armorShred). */
+  readonly shieldDamageReduction: number;
+  /** Hit-flash hardness (0..1) defining carapace/flesh feedback in this phase. */
+  readonly armorHardness: number;
+  /** Knockback resistance (0..1) in this phase. */
+  readonly knockbackResist: number;
+  readonly summon?: TidebringerSummonDef;
+  readonly pressure?: TidebringerPressureDef;
+}
+
+export interface TidebringerDef {
+  readonly id: TidebringerId;
+  /** Original Chinese Tidebringer name (e.g. 铁脊执潮者). */
+  readonly name: string;
+  /** Concise epithet describing silhouette and theme. */
+  readonly subtitle: string;
+  /** Milestone elite tide number (5, 10, 15, or 20) where this Tidebringer enters. */
+  readonly tideNumber: number;
+  /** Seconds after tide start before entering the highway. */
+  readonly spawnDelaySec: number;
+  /** Unscaled base HP pool shared across all 3 phases (multiplied by tide.hpScale & enemyHpMult). */
+  readonly baseHp: number;
+  /** Collision/silhouette radius in road units (× 0.75 -> px in src/sim). */
+  readonly bodyRadius: number;
+  /** Defense line breach / melee strike damage. */
+  readonly contactDamage: number;
+  /** Melee strike cadence if holding at the defense line (sec). */
+  readonly attackCooldownSec: number;
+  /** Scrap reward granted upon kill. */
+  readonly reward: number;
+  /** Threat weight for tide budgeting. */
+  readonly threatWeight: number;
+  /** Strictly 3 combat phases in descending hpThresholdRatio order. */
+  readonly phases: readonly [TidebringerPhaseDef, TidebringerPhaseDef, TidebringerPhaseDef];
+}

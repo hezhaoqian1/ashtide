@@ -1,6 +1,20 @@
-import type { FieldTuningDef, TideDraftKind, UpgradeCardDef } from '../data/types.ts';
+import type {
+  FieldTuningDef,
+  TideDraftKind,
+  TidebringerId,
+  UpgradeCardDef,
+} from '../data/types.ts';
 
-export type { FieldTuningDef, TideDraftKind } from '../data/types.ts';
+export type {
+  FieldTuningDef,
+  TideDraftKind,
+  TidebringerId,
+  TidebringerPhaseIndex,
+} from '../data/types.ts';
+
+export type BossTelegraphKind = 'heat_flare' | 'lunge_surge' | null;
+export type BossAbilityKind = 'heat_flare' | 'lunge_surge' | 'summon';
+export type BossAbilityPhase = 'telegraph' | 'trigger';
 
 export type AsherArchetype =
   | 'crawler'
@@ -65,6 +79,13 @@ export interface AsherSpec {
   readonly reward: number;
   readonly isBoss?: boolean;
   readonly formIndex?: number;
+  readonly tidebringerId?: TidebringerId;
+  readonly hardness?: number;
+  readonly shieldDamageReduction?: number;
+  readonly kbResist?: number;
+  readonly stopRange?: number;
+  readonly escortAuraRadius?: number;
+  readonly escortDamageReduction?: number;
 }
 
 export interface TideSpawnGroup {
@@ -139,6 +160,20 @@ export interface Asher {
   isBoss: boolean;
   formIndex: number;
   hitFlashMs: number;
+  tidebringerId?: TidebringerId;
+  phaseTransitionTicks?: number;
+  stopRange?: number;
+  shieldDamageReduction?: number;
+  kbResist?: number;
+  escortAuraRadius?: number;
+  escortDamageReduction?: number;
+  pressureCooldownTicks?: number;
+  telegraphKind?: BossTelegraphKind;
+  telegraphTicksLeft?: number;
+  telegraphTotalTicks?: number;
+  surgeTicksLeft?: number;
+  summonCooldownTicks?: number;
+  summonedInPhaseCount?: number;
 }
 
 export interface Projectile {
@@ -302,6 +337,30 @@ export interface BossSpawnEvent {
   readonly y: number;
 }
 
+export interface BossPhaseChangeEvent {
+  readonly type: 'boss_phase_change';
+  readonly tick: number;
+  readonly targetId: number;
+  readonly kind: string;
+  readonly name: string;
+  readonly fromForm: number;
+  readonly toForm: number;
+  readonly phaseName: string;
+  readonly shieldGranted: number;
+}
+
+export interface BossAbilityEvent {
+  readonly type: 'boss_ability';
+  readonly tick: number;
+  readonly targetId: number;
+  readonly kind: string;
+  readonly abilityKind: BossAbilityKind;
+  readonly phase: BossAbilityPhase;
+  readonly x: number;
+  readonly y: number;
+  readonly value: number;
+}
+
 export interface UpgradeOfferedEvent {
   readonly type: 'upgrade_offered';
   readonly tick: number;
@@ -339,6 +398,8 @@ export type SimEvent =
   | TideStartEvent
   | TideClearEvent
   | BossSpawnEvent
+  | BossPhaseChangeEvent
+  | BossAbilityEvent
   | UpgradeOfferedEvent
   | UpgradePickedEvent
   | RunEndEvent;

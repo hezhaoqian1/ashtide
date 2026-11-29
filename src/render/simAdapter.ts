@@ -87,7 +87,11 @@ export function mapKillEnemyKind(
     return 'splitter';
   }
   const normalized = kind.toLowerCase();
-  if (normalized.includes('warden') || normalized.includes('boss')) {
+  if (
+    normalized.includes('warden') ||
+    normalized.includes('boss') ||
+    normalized.includes('tidebringer')
+  ) {
     return 'boss';
   }
   if (
@@ -162,21 +166,41 @@ function extractContext(
 }
 
 export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnapshot {
-  const enemies: RenderEnemySnapshot[] = state.ashers.map((asher) => ({
-    id: String(asher.id),
-    kind: mapEnemyArchetype(asher.archetype, asher.isBoss),
-    x: asher.x,
-    y: asher.y,
-    vx: asher.vx,
-    vy: asher.vy,
-    radius: asher.radius,
-    hp: asher.hp,
-    maxHp: asher.maxHp,
-    shield: asher.shield,
-    maxShield: asher.maxShield,
-    isBoss: asher.isBoss,
-    hardness: asher.hardness,
-  }));
+  const enemies: RenderEnemySnapshot[] = state.ashers.map((asher) => {
+    const teleKind = asher.telegraphKind ?? null;
+    const teleTotal = asher.telegraphTotalTicks ?? 0;
+    const teleLeft = asher.telegraphTicksLeft ?? 0;
+    const telegraphProgress =
+      teleKind !== null && teleTotal > 0
+        ? Math.max(0, Math.min(1, 1 - teleLeft / teleTotal))
+        : 0;
+    const surgeActive = (asher.surgeTicksLeft ?? 0) > 0;
+    const escortAuraRadius = asher.escortAuraRadius ?? 0;
+    const phaseTransitionActive = (asher.phaseTransitionTicks ?? 0) > 0;
+
+    return {
+      id: String(asher.id),
+      kind: mapEnemyArchetype(asher.archetype, asher.isBoss),
+      x: asher.x,
+      y: asher.y,
+      vx: asher.vx,
+      vy: asher.vy,
+      radius: asher.radius,
+      hp: asher.hp,
+      maxHp: asher.maxHp,
+      shield: asher.shield,
+      maxShield: asher.maxShield,
+      isBoss: asher.isBoss,
+      hardness: asher.hardness,
+      ...(asher.formIndex > 0 ? { formIndex: asher.formIndex } : {}),
+      ...(teleKind !== null || asher.isBoss
+        ? { telegraphKind: teleKind, telegraphProgress }
+        : {}),
+      ...(surgeActive || asher.isBoss ? { surgeActive } : {}),
+      ...(escortAuraRadius > 0 || asher.isBoss ? { escortAuraRadius } : {}),
+      ...(phaseTransitionActive || asher.isBoss ? { phaseTransitionActive } : {}),
+    };
+  });
 
   const projectiles: RenderProjectileSnapshot[] = state.projectiles.map((proj) => ({
     id: String(proj.id),
@@ -229,6 +253,13 @@ export function adaptSimEventsToRenderEvents(
 ): RenderSimEvent[] {
   const ctx = extractContext(stateOrContext);
   const out: RenderSimEvent[] = [];
+  const overheatBlastTicks = new Set<number>();
+  for (const ev of events) {
+    if (ev.type === 'overheat_blast') {
+      overheatBlastTicks.add(ev.tick);
+    }
+  }
+  const emittedOverheatTicks = new Set<number>();
 
   for (const ev of events) {
     switch (ev.type) {
@@ -281,7 +312,12 @@ export function adaptSimEventsToRenderEvents(
         break;
       }
       case 'overheat':
-        if (ev.entered) {
+        if (
+          ev.entered &&
+          !overheatBlastTicks.has(ev.tick) &&
+          !emittedOverheatTicks.has(ev.tick)
+        ) {
+          emittedOverheatTicks.add(ev.tick);
           out.push({
             type: 'overheat',
             x: ctx?.turretX ?? 0,
@@ -292,13 +328,16 @@ export function adaptSimEventsToRenderEvents(
         }
         break;
       case 'overheat_blast':
-        out.push({
-          type: 'overheat',
-          x: ev.x,
-          y: ev.y,
-          heat: ctx?.heat ?? 100,
-          maxHeat: ctx?.maxHeat ?? 100,
-        });
+        if (!emittedOverheatTicks.has(ev.tick)) {
+          emittedOverheatTicks.add(ev.tick);
+          out.push({
+            type: 'overheat',
+            x: ev.x,
+            y: ev.y,
+            heat: ctx?.heat ?? 100,
+            maxHeat: ctx?.maxHeat ?? 100,
+          });
+        }
         break;
       case 'turret_hit': {
         const tx = ctx?.turretX ?? ev.sourceX;
@@ -340,6 +379,30 @@ export function adaptSimEventsToRenderEvents(
           x: ev.x,
           y: ev.y,
           tide: ctx?.tide ?? 5,
+        });
+        break;
+      case 'boss_phase_change':
+        out.push({
+          type: 'boss_phase_change',
+          targetId: String(ev.targetId),
+          kind: ev.kind,
+          name: ev.name,
+          fromForm: ev.fromForm,
+          toForm: ev.toForm,
+          phaseName: ev.phaseName,
+          shieldGranted: ev.shieldGranted,
+        });
+        break;
+      case 'boss_ability':
+        out.push({
+          type: 'boss_ability',
+          targetId: String(ev.targetId),
+          kind: ev.kind,
+          abilityKind: ev.abilityKind,
+          phase: ev.phase,
+          x: ev.x,
+          y: ev.y,
+          value: ev.value,
         });
         break;
       case 'upgrade_offered':

@@ -2373,17 +2373,22 @@ function createMockPhaserScene(): {
           target.styleCalls += 1;
           target.lastStyle = style;
           const explicitMetrics = style.metrics as MockPhaserTextMetrics | undefined;
+          const styleRef = target.style as { metrics?: MockPhaserTextMetrics | null };
           if (explicitMetrics && typeof explicitMetrics.fontSize === 'number') {
             target.metrics = { ...explicitMetrics };
-          } else if (updateText) {
-            // Mirrors real Phaser TextStyle.js:430-441: MeasureText only runs when updateText === true
-            target.metrics = measurePx(parseFontPx(style));
+            styleRef.metrics = { ...explicitMetrics };
+          } else if (updateText || !styleRef.metrics) {
+            // Mirrors real Phaser 3.90 TextStyle.js:430-441: MeasureText runs when updateText || !this.metrics
+            const measured = measurePx(parseFontPx(style));
+            target.metrics = measured;
+            styleRef.metrics = { ...measured };
           }
           if (updateText) {
             target.updateTextCalls += 1;
           }
           return target;
         };
+        const initialMeasured = measurePx(parseFontPx(initialStyle));
         const t: MockPhaserTextObj = {
           text: initialText,
           depth: 0,
@@ -2392,13 +2397,14 @@ function createMockPhaserScene(): {
           styleCalls: 0,
           textCalls: 0,
           updateTextCalls: 0,
-          metrics: measurePx(parseFontPx(initialStyle)),
+          metrics: initialMeasured,
           lastStyle: initialStyle ?? null,
           style: {
+            metrics: { ...initialMeasured },
             setStyle(style: Record<string, unknown>, updateText = true) {
               return applyStyleInternal(t, style, updateText);
             },
-          },
+          } as MockPhaserTextObj['style'],
           getTextMetrics() {
             return { ...this.metrics };
           },
@@ -2541,41 +2547,46 @@ describe('PhaserDamageNumberRenderer (稳定 ID 槽位绑定与零纹理抖动)'
       return typeof raw === 'number' && Number.isFinite(raw) ? raw : 26;
     };
 
-    // Replicate Phaser 3.90 TextStyle.setStyle(style, updateText, setDefaults) semantics faithfully:
-    // metrics update ONLY when style.metrics is provided OR updateText === true.
+    // Replicate Phaser 3.90 TextStyle.js:426-446 setStyle(style, updateText, setDefaults) semantics faithfully:
+    // metrics update when style.metrics is provided OR (updateText || !this.metrics).
     const origAddText = mock.scene.add.text;
     mock.scene.add.text = ((x: number, y: number, text: string, style?: Record<string, unknown>) => {
       const obj = origAddText(x, y, text, style) as unknown as Record<string, unknown>;
       const initPx = parsePx(style?.fontSize);
-      let currentMetrics =
+      const initialMetrics =
         style?.metrics !== undefined
           ? { ...(style.metrics as { ascent: number; descent: number; fontSize: number }) }
           : (() => {
               measureCalls += 1;
               return { ascent: initPx - 4, descent: 4, fontSize: initPx };
             })();
-      obj.style = {
+      const styleObj = {
+        metrics: initialMetrics as { ascent: number; descent: number; fontSize: number } | null,
         setStyle(nextStyle: Record<string, unknown>, updateText = true) {
           styleUpdateFlags.push(updateText);
           passedMetrics.push(
             nextStyle.metrics as { ascent: number; descent: number; fontSize: number } | undefined,
           );
+          const wasMetricsNull = !styleObj.metrics;
+          (obj.setStyle as (s: Record<string, unknown>) => unknown)(nextStyle);
           if (nextStyle.metrics !== undefined) {
-            currentMetrics = {
+            styleObj.metrics = {
               ...(nextStyle.metrics as { ascent: number; descent: number; fontSize: number }),
             };
-          } else if (updateText) {
+          } else if (updateText || wasMetricsNull) {
             measureCalls += 1;
             const nextPx = parsePx(nextStyle.fontSize);
-            currentMetrics = { ascent: nextPx - 4, descent: 4, fontSize: nextPx };
+            styleObj.metrics = { ascent: nextPx - 4, descent: 4, fontSize: nextPx };
           }
-          (obj.setStyle as (s: Record<string, unknown>) => unknown)(nextStyle);
           return obj;
         },
         getTextMetrics() {
-          return { ...currentMetrics };
+          return styleObj.metrics
+            ? { ...styleObj.metrics }
+            : { ascent: 0, descent: 0, fontSize: 0 };
         },
       };
+      obj.style = styleObj;
       return obj as unknown as Phaser.GameObjects.Text;
     }) as typeof mock.scene.add.text;
 
@@ -2604,8 +2615,9 @@ describe('PhaserDamageNumberRenderer (稳定 ID 槽位绑定与零纹理抖动)'
       }),
     ]);
 
-    // First-ever armored:20 and crit:30 cache misses MUST pass updateText=true so Phaser measures exact 20px / 30px metrics
-    expect(styleUpdateFlags).toEqual([true, true]);
+    // First-ever armored:20 and crit:30 cache misses null style.metrics and pass updateText=false
+    // so Phaser 3.90 measures exact 20px / 30px metrics while deferring the single GPU upload to setText().
+    expect(styleUpdateFlags).toEqual([false, false]);
     expect(measureCalls).toBe(measureCallsAtBoot + 2);
 
     const styleCallsAfterBurst1 = mainTexts.reduce((acc, t) => acc + t.styleCalls, 0);
@@ -3092,5 +3104,186 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     expect(mainTexts[0]?.text).toBe('220');
     expect(mainTexts[0]?.metrics.fontSize).toBe(28);
     expect(mainTexts[0]?.updateTextCalls).toBe(slot0UpdatesBefore + 1);
+  });
+
+  it('[Audit Defect #5.1a] returns strict ZERO_SHAKE from FeedbackPipeline.step() during hitstop freeze and resumes cleanly on unfreeze', () => {
+    const freezePipe = new FeedbackPipeline({ seed: 501 });
+    freezePipe.ingest([
+      {
+        type: 'hit',
+        targetId: 'e-freeze',
+        x: 270,
+        y: 300,
+        damage: 96,
+        isCrit: true,
+        shieldDamage: 0,
+        hpDamage: 96,
+        armorMitigated: false,
+        hardness: 0.2,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    const frozenStep1 = freezePipe.step(16);
+    expect(frozenStep1.frozen).toBe(true);
+    expect(frozenStep1.shakeOffset).toEqual({ offsetX: 0, offsetY: 0, rotationRad: 0 });
+    const frozenStep2 = freezePipe.step(16);
+    expect(frozenStep2.frozen).toBe(true);
+    expect(frozenStep2.shakeOffset).toEqual({ offsetX: 0, offsetY: 0, rotationRad: 0 });
+    // After freeze expires (48ms crit hitstop), live shake resumes cleanly
+    const unfrozenStep = freezePipe.step(20);
+    expect(unfrozenStep.frozen).toBe(false);
+    expect(Math.hypot(unfrozenStep.shakeOffset.offsetX, unfrozenStep.shakeOffset.offsetY)).toBeGreaterThan(0);
+  });
+
+  it('[Audit Defect #5.1b] caps sustained rapid-fire normal trauma via 1s leaky bucket over 300 frames while preserving heavy punches', () => {
+    // Sustained rapid multi-hit combat: 300 frames of autocannon fire + 3 hits + kills every 15 frames
+    // must NOT saturate > 50% of frames over 2px displacement
+    const sustainPipe = new FeedbackPipeline({ seed: 502 });
+    const frameMs = 1000 / 60;
+    let framesOver2Px = 0;
+
+    for (let f = 0; f < 300; f += 1) {
+      const batch: RenderSimEvent[] = [
+        {
+          type: 'fire',
+          weaponId: 'autocannon',
+          x: 270,
+          y: 826,
+          angle: -Math.PI / 2,
+        },
+        {
+          type: 'hit',
+          targetId: `t-${f}-0`,
+          x: 240,
+          y: 320,
+          damage: 24,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 24,
+          armorMitigated: false,
+          hardness: 0.2,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+        },
+        {
+          type: 'hit',
+          targetId: `t-${f}-1`,
+          x: 270,
+          y: 320,
+          damage: 24,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 24,
+          armorMitigated: false,
+          hardness: 0.2,
+          piercedCount: 1,
+          angle: -Math.PI / 2,
+        },
+        {
+          type: 'hit',
+          targetId: `t-${f}-2`,
+          x: 300,
+          y: 320,
+          damage: 24,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 24,
+          armorMitigated: false,
+          hardness: 0.2,
+          piercedCount: 2,
+          angle: -Math.PI / 2,
+        },
+      ];
+      if (f > 0 && f % 15 === 0) {
+        batch.push({
+          type: 'kill',
+          targetId: `t-${f}-0`,
+          kind: 'crawler',
+          x: 240,
+          y: 320,
+          radius: 17,
+          angle: -Math.PI / 2,
+          overkillDamage: 8,
+          isBoss: false,
+          isSplit: false,
+        });
+      }
+      sustainPipe.ingest(batch);
+      const stepRes = sustainPipe.step(frameMs);
+      const disp = Math.hypot(stepRes.shakeOffset.offsetX, stepRes.shakeOffset.offsetY);
+      if (disp > 2) {
+        framesOver2Px += 1;
+      }
+    }
+
+    expect(framesOver2Px / 300).toBeLessThan(0.25);
+
+    // Heavy impacts (turret_hit / boss_kill) still punch clearly right after sustained combat
+    sustainPipe.step(80); // clear any residual hitstop
+    sustainPipe.ingest([
+      {
+        type: 'turret_hit',
+        x: 270,
+        y: 860,
+        damage: 15,
+        angle: Math.PI / 2,
+        hpRemaining: 85,
+      },
+    ]);
+    const heavyStep = sustainPipe.step(frameMs);
+    expect(sustainPipe.screenShake.isHeavyActive).toBe(true);
+    expect(Math.hypot(heavyStep.shakeOffset.offsetX, heavyStep.shakeOffset.offsetY)).toBeGreaterThan(2.0);
+  });
+
+  it('[Audit Defect #5.2] deduplicates same-tick overheat(entered:true) + overheat_blast into a single overheat RenderSimEvent', () => {
+    const adapter = createSimPresentationAdapter();
+    const sim = createSimState(503);
+    sim.turret.heat = 100;
+
+    // Order A: overheat(entered:true) followed by overheat_blast on the same tick (exact engine.ts emission order)
+    const sameTickBatchA: readonly SimEvent[] = [
+      { type: 'overheat', tick: 42, entered: true },
+      { type: 'overheat_blast', tick: 42, x: 270, y: 820, radius: 135, hitCount: 3 },
+    ];
+    const mappedA = adapter.toRenderEvents(sameTickBatchA, sim);
+    const overheatsA = mappedA.filter((e) => e.type === 'overheat');
+    expect(overheatsA.length).toBe(1);
+    expect(overheatsA[0]).toMatchObject({ type: 'overheat', x: 270, y: 820 });
+
+    // Order B: overheat_blast followed by overheat(entered:true) on the same tick
+    const sameTickBatchB: readonly SimEvent[] = [
+      { type: 'overheat_blast', tick: 43, x: 270, y: 820, radius: 135, hitCount: 2 },
+      { type: 'overheat', tick: 43, entered: true },
+    ];
+    const mappedB = adapter.toRenderEvents(sameTickBatchB, sim);
+    expect(mappedB.filter((e) => e.type === 'overheat').length).toBe(1);
+
+    // Distinct ticks still each emit one overheat event
+    const multiTickBatch: readonly SimEvent[] = [
+      { type: 'overheat', tick: 50, entered: true },
+      { type: 'overheat_blast', tick: 50, x: 270, y: 820, radius: 135, hitCount: 1 },
+      { type: 'overheat', tick: 120, entered: true },
+    ];
+    const mappedMulti = adapter.toRenderEvents(multiTickBatch, sim);
+    expect(mappedMulti.filter((e) => e.type === 'overheat').length).toBe(2);
+  });
+
+  it('routes boss_ability trigger shake through normal trauma batch/rate budgets while boss_phase_change stays heavy', () => {
+    const pipe = new FeedbackPipeline({ seed: 504 });
+    // Multiple non-summon boss_ability triggers in a single batch must be capped by MAX_BATCH_NORMAL_TRAUMA (0.48)
+    pipe.ingest([
+      { type: 'boss_ability', targetId: 'b1', kind: 'tidebringer-ironspine', abilityKind: 'heat_flare', phase: 'trigger', x: 270, y: 490, value: 18 },
+      { type: 'boss_ability', targetId: 'b1', kind: 'tidebringer-ironspine', abilityKind: 'lunge_surge', phase: 'trigger', x: 270, y: 490, value: 2.2 },
+      { type: 'boss_ability', targetId: 'b1', kind: 'tidebringer-ironspine', abilityKind: 'heat_flare', phase: 'trigger', x: 270, y: 490, value: 18 },
+    ]);
+    expect(pipe.screenShake.trauma).toBeLessThanOrEqual(0.48 + 1e-6);
+    expect(pipe.screenShake.isHeavyActive).toBe(false);
+
+    // boss_phase_change stays a crisp heavy punctuation shake
+    pipe.ingest([
+      { type: 'boss_phase_change', targetId: 'b1', kind: 'tidebringer-ironspine', name: '铁脊执潮者', fromForm: 1, toForm: 2, phaseName: '裂脊召潮', shieldGranted: 0 },
+    ]);
+    expect(pipe.screenShake.isHeavyActive).toBe(true);
   });
 });
