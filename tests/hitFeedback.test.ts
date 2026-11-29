@@ -1,5 +1,5 @@
 import type Phaser from 'phaser';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ACCESSIBILITY,
   DEFAULT_FEEL_CONFIG,
@@ -2474,5 +2474,195 @@ describe('PhaserDamageNumberRenderer (稳定 ID 槽位绑定与零纹理抖动)'
     expect(mock.graphics.every((g) => g.destroyed && g.destroyCalls === 1)).toBe(true);
     expect(mock.texts.every((t) => t.destroyed)).toBe(true);
     expect(() => renderer.render([itemZero])).not.toThrow();
+  });
+
+  it('reuses cached (tier, text) slots with zero setStyle/setText churn and accurately caches Phaser TextStyle metrics without poisoning', () => {
+    const mock = createMockPhaserScene();
+    const styleUpdateFlags: boolean[] = [];
+    const passedMetrics: Array<{ ascent: number; descent: number; fontSize: number } | undefined> =
+      [];
+    let measureCalls = 0;
+
+    const parsePx = (raw: unknown): number => {
+      if (typeof raw === 'string') {
+        const parsed = Number.parseInt(raw, 10);
+        return Number.isFinite(parsed) ? parsed : 26;
+      }
+      return typeof raw === 'number' && Number.isFinite(raw) ? raw : 26;
+    };
+
+    // Replicate Phaser 3.90 TextStyle.setStyle(style, updateText, setDefaults) semantics faithfully:
+    // metrics update ONLY when style.metrics is provided OR updateText === true.
+    const origAddText = mock.scene.add.text;
+    mock.scene.add.text = ((x: number, y: number, text: string, style?: Record<string, unknown>) => {
+      const obj = origAddText(x, y, text, style) as unknown as Record<string, unknown>;
+      const initPx = parsePx(style?.fontSize);
+      let currentMetrics =
+        style?.metrics !== undefined
+          ? { ...(style.metrics as { ascent: number; descent: number; fontSize: number }) }
+          : (() => {
+              measureCalls += 1;
+              return { ascent: initPx - 4, descent: 4, fontSize: initPx };
+            })();
+      obj.style = {
+        setStyle(nextStyle: Record<string, unknown>, updateText = true) {
+          styleUpdateFlags.push(updateText);
+          passedMetrics.push(
+            nextStyle.metrics as { ascent: number; descent: number; fontSize: number } | undefined,
+          );
+          if (nextStyle.metrics !== undefined) {
+            currentMetrics = {
+              ...(nextStyle.metrics as { ascent: number; descent: number; fontSize: number }),
+            };
+          } else if (updateText) {
+            measureCalls += 1;
+            const nextPx = parsePx(nextStyle.fontSize);
+            currentMetrics = { ascent: nextPx - 4, descent: 4, fontSize: nextPx };
+          }
+          (obj.setStyle as (s: Record<string, unknown>) => unknown)(nextStyle);
+          return obj;
+        },
+        getTextMetrics() {
+          return { ...currentMetrics };
+        },
+      };
+      return obj as unknown as Phaser.GameObjects.Text;
+    }) as typeof mock.scene.add.text;
+
+    const renderer = new PhaserDamageNumberRenderer(mock.scene, 6);
+    const mainTexts = mock.texts.filter((_, idx) => idx % 2 === 0);
+    // Constructor seeded 'normal:26' metrics once and reused it across all 5 remaining normal slots
+    const measureCallsAtBoot = measureCalls;
+
+    // Burst 1: spawn normal '24' (initialized as normal -> 0 style calls!), armored '12', and crit '48'
+    renderer.render([
+      makeDamageItem({ id: 10, text: '24', tier: 'normal', fontSizePx: 26 }),
+      makeDamageItem({
+        id: 11,
+        text: '12',
+        tier: 'armored',
+        fontSizePx: 20,
+        color: PALETTE.damageNumber.armored,
+      }),
+      makeDamageItem({
+        id: 12,
+        text: '48',
+        tier: 'crit',
+        fontSizePx: 30,
+        color: PALETTE.damageNumber.crit,
+        strokeColor: PALETTE.damageNumber.critStroke,
+      }),
+    ]);
+
+    // First-ever armored:20 and crit:30 cache misses MUST pass updateText=true so Phaser measures exact 20px / 30px metrics
+    expect(styleUpdateFlags).toEqual([true, true]);
+    expect(measureCalls).toBe(measureCallsAtBoot + 2);
+
+    const styleCallsAfterBurst1 = mainTexts.reduce((acc, t) => acc + t.styleCalls, 0);
+    const textCallsAfterBurst1 = mainTexts.reduce((acc, t) => acc + t.textCalls, 0);
+    // Normal '24' skipped setStyle completely (constructor already initialized tier='normal', fontStyle='800')
+    expect(styleCallsAfterBurst1).toBe(2);
+    expect(textCallsAfterBurst1).toBe(3);
+
+    // Frame 2: expire all 3 slots
+    renderer.render([]);
+
+    // Frame 3: spawn brand-new IDs with the exact same repeated combat values ('48' crit, '24' normal, '12' armored)
+    renderer.render([
+      makeDamageItem({ id: 20, text: '24', tier: 'normal', fontSizePx: 26 }),
+      makeDamageItem({
+        id: 21,
+        text: '12',
+        tier: 'armored',
+        fontSizePx: 20,
+        color: PALETTE.damageNumber.armored,
+      }),
+      makeDamageItem({
+        id: 22,
+        text: '48',
+        tier: 'crit',
+        fontSizePx: 30,
+        color: PALETTE.damageNumber.crit,
+        strokeColor: PALETTE.damageNumber.critStroke,
+      }),
+    ]);
+
+    // Exact cache hits: ZERO extra setStyle and ZERO extra setText calls!
+    expect(mainTexts.reduce((acc, t) => acc + t.styleCalls, 0)).toBe(styleCallsAfterBurst1);
+    expect(mainTexts.reduce((acc, t) => acc + t.textCalls, 0)).toBe(textCallsAfterBurst1);
+
+    // Frame 4: spawn a second simultaneous crit ('96') -> allocates a virgin slot, hits 'crit:30' metrics cache, passes updateText=false (single upload!)
+    renderer.render([
+      makeDamageItem({
+        id: 22,
+        text: '48',
+        tier: 'crit',
+        fontSizePx: 30,
+        color: PALETTE.damageNumber.crit,
+        strokeColor: PALETTE.damageNumber.critStroke,
+      }),
+      makeDamageItem({
+        id: 23,
+        text: '96',
+        tier: 'crit',
+        fontSizePx: 30,
+        color: PALETTE.damageNumber.crit,
+        strokeColor: PALETTE.damageNumber.critStroke,
+      }),
+    ]);
+    expect(styleUpdateFlags[styleUpdateFlags.length - 1]).toBe(false);
+    expect(passedMetrics[passedMetrics.length - 1]).toEqual({ ascent: 26, descent: 4, fontSize: 30 });
+    expect(measureCalls).toBe(measureCallsAtBoot + 2); // Cached metrics reused without re-measuring
+
+    // Frame 5: styleChanged && !textChanged (same id=22 keeps text '48' but switches crit -> normal) MUST pass updateText=true with normal:26 metrics
+    renderer.render([makeDamageItem({ id: 22, text: '48', tier: 'normal', fontSizePx: 26 })]);
+    expect(styleUpdateFlags[styleUpdateFlags.length - 1]).toBe(true);
+    expect(passedMetrics[passedMetrics.length - 1]).toEqual({ ascent: 22, descent: 4, fontSize: 26 });
+    expect(measureCalls).toBe(measureCallsAtBoot + 2);
+
+    renderer.destroy();
+  });
+
+  it('defers DamageNumberPool collision passes across advancePendingReveals/update/syncTargetPositions and resolves once on getActive', () => {
+    const pool = new DamageNumberPool(undefined, 0x5a17c3d1, {
+      left: 50,
+      right: 490,
+      top: 66,
+      bottom: 820,
+      orientation: 'vertical',
+    });
+    for (let i = 0; i < 16; i += 1) {
+      pool.spawn({
+        x: 270,
+        y: 520,
+        damage: 250,
+        isCrit: i % 4 === 0,
+        armorMitigated: false,
+        targetId: String(100 + i),
+        entityX: 270,
+        entityY: 520,
+        entityRadius: 17,
+        revealDelayMs: 32,
+      });
+    }
+    const resolveSpy = vi.spyOn(
+      pool as unknown as { resolveActiveCollisions: () => void },
+      'resolveActiveCollisions',
+    );
+
+    // Full hitstop-end frame sequence: advancePendingReveals + update + syncTargetPositions + getActive
+    pool.advancePendingReveals(32);
+    pool.update(16);
+    pool.syncTargetPositions(() => ({ x: 270, y: 522 }));
+    expect(resolveSpy).toHaveBeenCalledTimes(0);
+
+    const active = pool.getActive();
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(active.length).toBe(16);
+    expect(countDamageNumberOverlaps(active)).toBe(0);
+    // Repeated getActive() within same frame reuses cached snapshot with zero extra passes
+    pool.getActive();
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    resolveSpy.mockRestore();
   });
 });

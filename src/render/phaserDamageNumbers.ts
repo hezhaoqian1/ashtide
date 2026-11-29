@@ -101,6 +101,7 @@ export class PhaserDamageNumberRenderer {
   private readonly badgeSlotById = new Map<number, number>();
   private readonly seenIds = new Set<number>();
   private readonly seenCritIds = new Set<number>();
+  private readonly metricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
   private readonly capacity: number;
   private readonly ptA: Point2D = { x: 0, y: 0 };
   private readonly ptB: Point2D = { x: 0, y: 0 };
@@ -116,28 +117,38 @@ export class PhaserDamageNumberRenderer {
 
     this.mainTexts = [];
     this.critBadges = [];
+    let sharedNormalMetrics: Phaser.Types.GameObjects.Text.TextMetrics | undefined;
 
     for (let i = 0; i < this.capacity; i += 1) {
+      const mainStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+        fontFamily: NUMBER_FONT_FAMILY,
+        fontSize: '26px',
+        fontStyle: '800',
+        color: PALETTE.damageNumber.normal,
+        stroke: PALETTE.damageNumber.stroke,
+        strokeThickness: 5,
+        resolution: 2,
+        padding: { left: 4, right: 4, top: 2, bottom: 2 },
+      };
+      if (sharedNormalMetrics !== undefined) {
+        mainStyle.metrics = sharedNormalMetrics;
+      }
       const mainObj = scene.add
-        .text(0, 0, '', {
-          fontFamily: NUMBER_FONT_FAMILY,
-          fontSize: '26px',
-          fontStyle: 'bold',
-          color: PALETTE.damageNumber.normal,
-          stroke: PALETTE.damageNumber.stroke,
-          strokeThickness: 5,
-          resolution: 2,
-          padding: { left: 4, right: 4, top: 2, bottom: 2 },
-        })
+        .text(0, 0, '', mainStyle)
         .setOrigin(0.5, 0.5)
         .setDepth(37)
         .setVisible(false);
+
+      if (sharedNormalMetrics === undefined && typeof mainObj.style?.getTextMetrics === 'function') {
+        sharedNormalMetrics = mainObj.style.getTextMetrics();
+        this.metricsCache.set('normal:26', sharedNormalMetrics);
+      }
 
       this.mainTexts.push({
         obj: mainObj,
         boundItemId: null,
         text: '',
-        tier: null,
+        tier: 'normal',
         fontSizePx: 26,
         color: PALETTE.damageNumber.normal,
         strokeColor: PALETTE.damageNumber.stroke,
@@ -166,20 +177,75 @@ export class PhaserDamageNumberRenderer {
     }
   }
 
-  private acquireMainSlot(itemId: number): PooledMainText | null {
+  private acquireMainSlot(
+    itemId: number,
+    tier: DamageNumberTier,
+    fontSizePx: number,
+    color: string,
+    strokeColor: string,
+    text: string,
+  ): PooledMainText | null {
     const existingIdx = this.mainSlotById.get(itemId);
     if (existingIdx !== undefined) {
       return this.mainTexts[existingIdx] ?? null;
     }
+
+    let exactMatchIdx = -1;
+    let emptyStyleMatchIdx = -1;
+    let styleMatchIdx = -1;
+    let emptyFreeIdx = -1;
+    let firstFreeIdx = -1;
+
     for (let i = 0; i < this.mainTexts.length; i += 1) {
       const candidate = this.mainTexts[i];
-      if (candidate && candidate.boundItemId === null) {
-        candidate.boundItemId = itemId;
-        this.mainSlotById.set(itemId, i);
-        return candidate;
+      if (!candidate || candidate.boundItemId !== null) {
+        continue;
+      }
+      if (firstFreeIdx === -1) {
+        firstFreeIdx = i;
+      }
+      const isEmpty = candidate.text === '';
+      if (isEmpty && emptyFreeIdx === -1) {
+        emptyFreeIdx = i;
+      }
+      if (
+        candidate.tier === tier &&
+        candidate.fontSizePx === fontSizePx &&
+        candidate.color === color &&
+        candidate.strokeColor === strokeColor
+      ) {
+        if (candidate.text === text) {
+          exactMatchIdx = i;
+          break;
+        }
+        if (isEmpty && emptyStyleMatchIdx === -1) {
+          emptyStyleMatchIdx = i;
+        } else if (styleMatchIdx === -1) {
+          styleMatchIdx = i;
+        }
       }
     }
-    return null;
+
+    const chosenIdx =
+      exactMatchIdx !== -1
+        ? exactMatchIdx
+        : emptyStyleMatchIdx !== -1
+          ? emptyStyleMatchIdx
+          : styleMatchIdx !== -1
+            ? styleMatchIdx
+            : emptyFreeIdx !== -1
+              ? emptyFreeIdx
+              : firstFreeIdx;
+    if (chosenIdx === -1) {
+      return null;
+    }
+    const chosen = this.mainTexts[chosenIdx];
+    if (!chosen) {
+      return null;
+    }
+    chosen.boundItemId = itemId;
+    this.mainSlotById.set(itemId, chosenIdx);
+    return chosen;
   }
 
   private acquireCritBadge(itemId: number): Phaser.GameObjects.Text | null {
@@ -474,8 +540,7 @@ export class PhaserDamageNumberRenderer {
       const fontWeight = item.tier === 'crit' ? '900' : item.tier === 'normal' ? '800' : '700';
       const strokeW = item.tier === 'crit' ? 6 : item.tier === 'normal' ? 5 : 4;
       const isCrit = item.tier === 'crit';
-      // Single batched style update avoids 6x redundant Canvas2D rasterizations & WebGL texture uploads
-      obj.setStyle({
+      const stylePayload: Phaser.Types.GameObjects.Text.TextStyle = {
         fontFamily: NUMBER_FONT_FAMILY,
         fontSize: `${fontSizePx}px`,
         fontStyle: fontWeight,
@@ -485,7 +550,24 @@ export class PhaserDamageNumberRenderer {
         shadow: isCrit
           ? { offsetX: 0, offsetY: 2.5, color: PALETTE.damageNumber.critShadow, blur: 0, stroke: true, fill: true }
           : { offsetX: 0, offsetY: 0, color: PALETTE.damageNumber.stroke, blur: 0, stroke: false, fill: false },
-      });
+      };
+      const metricsKey = `${item.tier}:${fontSizePx}`;
+      const cachedMetrics = this.metricsCache.get(metricsKey);
+      if (cachedMetrics !== undefined) {
+        stylePayload.metrics = cachedMetrics;
+      }
+      if (typeof obj.style?.setStyle === 'function') {
+        // On the first unseen (tier, fontSizePx), pass updateText=true so Phaser runs MeasureText(this)
+        // accurately before caching; thereafter pass cached metrics with updateText=!textChanged so
+        // combined style+text updates perform a single Canvas2D/WebGL upload.
+        const shouldUpdateText = !textChanged || cachedMetrics === undefined;
+        obj.style.setStyle(stylePayload, shouldUpdateText, false);
+        if (cachedMetrics === undefined && typeof obj.style.getTextMetrics === 'function') {
+          this.metricsCache.set(metricsKey, obj.style.getTextMetrics());
+        }
+      } else {
+        obj.setStyle(stylePayload);
+      }
       slot.tier = item.tier;
       slot.fontSizePx = fontSizePx;
       slot.color = item.color;
@@ -574,7 +656,15 @@ export class PhaserDamageNumberRenderer {
           continue;
         }
 
-        const slot = this.acquireMainSlot(item.id);
+        const fontSizePx = Math.max(8, finiteOr(item.fontSizePx, 26));
+        const slot = this.acquireMainSlot(
+          item.id,
+          item.tier,
+          fontSizePx,
+          item.color,
+          item.strokeColor,
+          item.text,
+        );
         if (!slot) {
           continue;
         }
@@ -584,7 +674,6 @@ export class PhaserDamageNumberRenderer {
         const scale = Math.max(0.5, finiteOr(item.scale, 1));
         const alpha = clamp01(finiteOr(item.alpha, 1));
         const tiltRad = finiteOr(item.tiltRad, 0);
-        const fontSizePx = Math.max(8, finiteOr(item.fontSizePx, 26));
         const ageMs = finiteOr(item.ageMs, 0);
 
         let textX = cx;
@@ -633,6 +722,7 @@ export class PhaserDamageNumberRenderer {
     this.badgeSlotById.clear();
     this.seenIds.clear();
     this.seenCritIds.clear();
+    this.metricsCache.clear();
     this.baseGfx.destroy();
     this.critGfx.destroy();
     for (let i = 0; i < this.mainTexts.length; i += 1) {

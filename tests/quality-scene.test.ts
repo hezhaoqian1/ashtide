@@ -1735,6 +1735,21 @@ describe('Fixed-timestep render interpolation & zero accumulator truncation', ()
     expect(hs.hitstopController.isFrozen).toBe(true);
     // Legacy bug clamped this down to 8.3333ms; fixed code preserves the exact ~14.3333ms remainder
     expect(hs.accumulatorMs).toBeCloseTo(31.0 - 1000 / 60, 4);
+
+    // Slow frame (50ms) triggering hitstop on tick 1 clamps whole-tick backlog to FIXED_DT_MS so unfreeze never lurches 3-4 ticks
+    const slowScene = new AshtideScene();
+    const ss = asAccess(slowScene);
+    slowScene.create();
+    ss.sim.tideState.pendingSpawns = [];
+    ss.sim.ashers = [
+      makeMockAsher({ id: 778, x: 270, y: 805, vy: 0, speed: 0, hp: 200, maxHp: 200 }),
+    ];
+    ss.aimX = 270;
+    ss.aimY = 300;
+    ss.accumulatorMs = 15.0; // + 50ms = 65ms -> tick 1 consumes 16.6667ms -> raw backlog 48.3333ms clamped to FIXED_DT_MS (16.6667ms)
+    slowScene.update(50, 50);
+    expect(ss.hitstopController.isFrozen).toBe(true);
+    expect(ss.accumulatorMs).toBeCloseTo(1000 / 60, 4);
   });
 });
 

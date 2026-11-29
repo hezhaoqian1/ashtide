@@ -721,8 +721,9 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         if (triggeredHitstop) {
-          // Preserve fractional accumulatorMs cleanly so simulation speed stays steady
-          // and renderAlpha freezes smoothly across hitstop frames.
+          // Preserve fractional sub-tick remainder cleanly at >=60fps while clamping
+          // whole-tick backlog from slow frames (>=33ms) so unfreeze never lurches 3-4 ticks.
+          this.accumulatorMs = Math.min(this.accumulatorMs, FIXED_DT_MS);
           break;
         }
       }
