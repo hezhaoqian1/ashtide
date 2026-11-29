@@ -1,0 +1,27 @@
+export {
+  DEFAULT_AUDIO_SETTINGS,
+  MAX_AUDIO_VOICES,
+  normalizeAudioSettings,
+  resolveAudioWeaponKind,
+} from './types.ts';
+export type {
+  AudioBufferLike,
+  AudioBufferSourceNodeLike,
+  AudioContextLike,
+  AudioContextStateLike,
+  AudioEndedHandler,
+  AudioNodeLike,
+  AudioParamLike,
+  AudioSettings,
+  AudioTelemetrySnapshot,
+  AudioToneShape,
+  AudioWeaponKind,
+  BiquadFilterNodeLike,
+  DynamicsCompressorNodeLike,
+  GainNodeLike,
+  OscillatorNodeLike,
+  PlayHitSoundOptions,
+  ProceduralSoundEngineOptions,
+  AudioScheduledSourceNodeLike,
+} from './types.ts';
+export { MAX_VOICES, ProceduralSoundEngine } from './soundEngine.ts';

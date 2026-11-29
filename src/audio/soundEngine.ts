@@ -1,0 +1,1804 @@
+import type { SimEvent } from '../sim/types.ts';
+import {
+  DEFAULT_AUDIO_SETTINGS,
+  MAX_AUDIO_VOICES,
+  normalizeAudioSettings,
+  resolveAudioWeaponKind,
+} from './types.ts';
+import type {
+  AudioBufferLike,
+  AudioBufferSourceNodeLike,
+  AudioContextLike,
+  AudioNodeLike,
+  AudioParamLike,
+  AudioSettings,
+  AudioTelemetrySnapshot,
+  AudioToneShape,
+  AudioWeaponKind,
+  BiquadFilterNodeLike,
+  DynamicsCompressorNodeLike,
+  GainNodeLike,
+  OscillatorNodeLike,
+  PlayHitSoundOptions,
+  ProceduralSoundEngineOptions,
+} from './types.ts';
+
+export const MAX_VOICES = MAX_AUDIO_VOICES;
+
+const DEFAULT_AUDIO_SEED = 0x41534854;
+const NOISE_BUFFER_SEED_SALT = 0x9e3779b9;
+const MIN_EXP_VALUE = 0.0001;
+const MIN_FREQ_HZ = 20;
+const TAIL_FADE_SEC = 0.005;
+const STOP_PAD_SEC = 0.005;
+const VOICE_EXPIRY_MARGIN_SEC = 0.02;
+const MUTE_RAMP_SEC = 0.015;
+const NOISE_BUFFER_DURATION_SEC = 1.0;
+
+const WEAPON_THROTTLE_MS: Readonly<Record<AudioWeaponKind, number>> = {
+  heavy_cannon: 80,
+  autocannon: 38,
+  scattergun: 70,
+  pierce_lance: 60,
+  boomerang_blade: 70,
+  incendiary_mortar: 80,
+};
+
+const HIT_NORMAL_THROTTLE_MS = 35;
+const HIT_ARMORED_THROTTLE_MS = 40;
+const HIT_CRIT_THROTTLE_MS = 45;
+const KILL_THROTTLE_MS = 45;
+const TURRET_HIT_THROTTLE_MS = 120;
+
+interface AudioContextConstructorLike {
+  new (): AudioContextLike;
+}
+
+interface GlobalAudioScope {
+  readonly AudioContext?: AudioContextConstructorLike;
+  readonly webkitAudioContext?: AudioContextConstructorLike;
+}
+
+type ScheduledSourceEntry =
+  | {
+      readonly kind: 'oscillator';
+      readonly source: OscillatorNodeLike;
+      readonly startTime: number;
+      readonly stopTime: number;
+    }
+  | {
+      readonly kind: 'buffer';
+      readonly source: AudioBufferSourceNodeLike;
+      readonly startTime: number;
+      readonly stopTime: number;
+      readonly bufferOffset: number;
+    };
+
+interface ActiveVoiceHandle {
+  readonly tag: string;
+  readonly priority: number;
+  readonly startedAtSec: number;
+  readonly expiresAtSec: number;
+  release(stopSources?: boolean): void;
+}
+
+interface VoiceSlotSpec {
+  readonly throttleKey: string;
+  readonly throttleMs: number;
+  readonly priority: number;
+  readonly singleVoice?: boolean;
+}
+
+interface PreparedVoiceSlot {
+  readonly throttleKey: string;
+  readonly throttleMs: number;
+  readonly priority: number;
+  readonly nowSec: number;
+  readonly nowMs: number;
+  readonly preemptCandidate: ActiveVoiceHandle | null;
+}
+
+interface ToneLayerSpec {
+  readonly shape: AudioToneShape;
+  readonly startHz: number;
+  readonly endHz?: number | undefined;
+  readonly startOffsetSec?: number | undefined;
+  readonly durationSec: number;
+  readonly attackSec: number;
+  readonly sustainSec?: number | undefined;
+  readonly peakGain: number;
+  readonly filter?: {
+    readonly type: BiquadFilterType;
+    readonly startHz: number;
+    readonly midHz?: number | undefined;
+    readonly midRatio?: number | undefined;
+    readonly endHz?: number | undefined;
+    readonly q: number;
+  } | undefined;
+}
+
+interface NoiseLayerSpec {
+  readonly color: 'white' | 'pink';
+  readonly startOffsetSec?: number | undefined;
+  readonly durationSec: number;
+  readonly attackSec: number;
+  readonly sustainSec?: number | undefined;
+  readonly peakGain: number;
+  readonly filter: {
+    readonly type: BiquadFilterType;
+    readonly startHz: number;
+    readonly midHz?: number | undefined;
+    readonly midRatio?: number | undefined;
+    readonly endHz?: number | undefined;
+    readonly q: number;
+  };
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  if (value >= 1) {
+    return 1;
+  }
+  return value;
+}
+
+function dbToGain(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
+function safeExpValue(value: number): number {
+  if (!Number.isFinite(value) || value < MIN_EXP_VALUE) {
+    return MIN_EXP_VALUE;
+  }
+  return value;
+}
+
+function safeFreqHz(hz: number, maxFreqHz: number): number {
+  if (!Number.isFinite(hz)) {
+    return MIN_FREQ_HZ;
+  }
+  const upper = Number.isFinite(maxFreqHz) && maxFreqHz > MIN_FREQ_HZ ? maxFreqHz : 20000;
+  if (hz < MIN_FREQ_HZ) {
+    return MIN_FREQ_HZ;
+  }
+  if (hz > upper) {
+    return upper;
+  }
+  return hz;
+}
+
+function hashSeed(seed: number): number {
+  const normalized = Number.isFinite(seed) ? Math.trunc(seed) : DEFAULT_AUDIO_SEED;
+  let state = ((normalized >>> 0) ^ 0x9e3779b9) >>> 0;
+  state = Math.imul(state ^ (state >>> 16), 0x85ebca6b) >>> 0;
+  state = Math.imul(state ^ (state >>> 13), 0xc2b2ae35) >>> 0;
+  return (state ^ (state >>> 16)) >>> 0;
+}
+
+function mulberry32Step(state: number): { readonly state: number; readonly value: number } {
+  const nextState = (state + 0x6d2b79f5) >>> 0;
+  let t = nextState;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return {
+    state: nextState,
+    value: ((t ^ (t >>> 14)) >>> 0) / 0x100000000,
+  };
+}
+
+function safeDisconnect(node: AudioNodeLike | null | undefined): void {
+  if (!node) {
+    return;
+  }
+  try {
+    node.disconnect();
+  } catch {
+    // Ignore nodes that are already disconnected or closed.
+  }
+}
+
+function safeStop(source: { stop(when?: number): void } | null | undefined): void {
+  if (!source) {
+    return;
+  }
+  try {
+    source.stop();
+  } catch {
+    // Ignore sources that have not started or already ended.
+  }
+}
+
+function defaultContextFactory(): AudioContextLike | null {
+  const scope = globalThis as unknown as GlobalAudioScope;
+  const Ctor = scope.AudioContext ?? scope.webkitAudioContext;
+  if (typeof Ctor !== 'function') {
+    return null;
+  }
+  try {
+    return new Ctor();
+  } catch {
+    return null;
+  }
+}
+
+export class ProceduralSoundEngine {
+  private readonly contextFactory: () => AudioContextLike | null;
+  private readonly maxVoices: number;
+  private readonly baseSeed: number;
+
+  private rngState: number;
+  private currentSettings: AudioSettings;
+  private lastMasterRampStartTime = 0;
+  private lastMasterRampStartGain: number;
+  private lastMasterRampEndTime = 0;
+  private lastMasterRampEndGain: number;
+
+  private ctx: AudioContextLike | null = null;
+  private voiceBus: GainNodeLike | null = null;
+  private compressor: DynamicsCompressorNodeLike | null = null;
+  private masterGain: GainNodeLike | null = null;
+  private whiteNoiseBuffer: AudioBufferLike | null = null;
+  private pinkNoiseBuffer: AudioBufferLike | null = null;
+
+  private isUnlocked = false;
+  private unlockAttemptToken = 0;
+  private disposed = false;
+  private playedCount = 0;
+  private throttledCount = 0;
+
+  private readonly activeVoiceHandles = new Set<ActiveVoiceHandle>();
+  private readonly lastPlayedMs = new Map<string, number>();
+
+  constructor(options: ProceduralSoundEngineOptions = {}) {
+    this.contextFactory = options.contextFactory ?? defaultContextFactory;
+    this.currentSettings = normalizeAudioSettings(options.settings, DEFAULT_AUDIO_SETTINGS);
+    const initialGain = this.effectiveMasterGain();
+    this.lastMasterRampStartGain = initialGain;
+    this.lastMasterRampEndGain = initialGain;
+
+    const rawMaxVoices = options.maxVoices;
+    this.maxVoices =
+      rawMaxVoices !== undefined && Number.isFinite(rawMaxVoices) && rawMaxVoices >= 1
+        ? Math.floor(rawMaxVoices)
+        : MAX_VOICES;
+
+    const rawSeed = options.seed ?? DEFAULT_AUDIO_SEED;
+    this.baseSeed = hashSeed(rawSeed);
+    this.rngState = this.baseSeed;
+  }
+
+  get settings(): AudioSettings {
+    return { ...this.currentSettings };
+  }
+
+  getSettings(): AudioSettings {
+    return { ...this.currentSettings };
+  }
+
+  unlock(): void {
+    if (this.disposed) {
+      return;
+    }
+
+    if (this.ctx === null) {
+      let created: AudioContextLike | null = null;
+      try {
+        created = this.contextFactory();
+      } catch {
+        created = null;
+      }
+      if (!created || created.state === 'closed') {
+        return;
+      }
+      try {
+        this.initializeGraph(created);
+      } catch {
+        this.teardownGraphReferences();
+        try {
+          void Promise.resolve(created.close()).catch(() => undefined);
+        } catch {
+          // Ignore synchronous close error.
+        }
+        return;
+      }
+    }
+
+    const targetCtx = this.ctx;
+    if (targetCtx === null || targetCtx.state === 'closed') {
+      this.isUnlocked = false;
+      return;
+    }
+
+    const attemptToken = (this.unlockAttemptToken += 1);
+    if (targetCtx.state === 'running') {
+      this.isUnlocked = true;
+      return;
+    }
+
+    // Do not report unlocked or queue voices while context is still suspended/interrupted.
+    this.isUnlocked = false;
+    if (targetCtx.state === 'suspended' || targetCtx.state === 'interrupted') {
+      try {
+        const resumeResult = targetCtx.resume();
+        if ((targetCtx.state as string) === 'running') {
+          this.isUnlocked = true;
+        }
+        void Promise.resolve(resumeResult)
+          .then(() => {
+            if (
+              !this.disposed &&
+              this.ctx === targetCtx &&
+              this.unlockAttemptToken === attemptToken &&
+              targetCtx.state === 'running'
+            ) {
+              this.isUnlocked = true;
+            }
+          })
+          .catch(() => {
+            if (
+              !this.disposed &&
+              this.ctx === targetCtx &&
+              this.unlockAttemptToken === attemptToken &&
+              targetCtx.state !== 'running'
+            ) {
+              this.isUnlocked = false;
+            }
+          });
+      } catch {
+        // Silently swallow synchronous autoplay-policy failure.
+        this.isUnlocked = false;
+      }
+    }
+  }
+
+  setSettings(partial: Partial<AudioSettings>): AudioSettings {
+    const prevEffective = this.effectiveMasterGain();
+    this.currentSettings = normalizeAudioSettings(partial, this.currentSettings);
+    const nextEffective = this.effectiveMasterGain();
+    if (prevEffective !== nextEffective) {
+      this.applyMasterGainRamp();
+    }
+    return this.getSettings();
+  }
+
+  toggleMute(): boolean {
+    this.setMuted(!this.currentSettings.muted);
+    return this.currentSettings.muted;
+  }
+
+  setMuted(muted: boolean): void {
+    this.setSettings({ muted: Boolean(muted) });
+  }
+
+  setMasterVolume(volume: number): void {
+    this.setSettings({ masterVolume: volume });
+  }
+
+  getTelemetry(): AudioTelemetrySnapshot {
+    if (this.ctx !== null) {
+      this.pruneExpiredVoices(this.getSafeCurrentTime());
+    }
+    const unlocked = this.isUnlocked && !this.disposed && this.ctx !== null && this.ctx.state === 'running';
+    return {
+      unlocked,
+      activeVoices: this.activeVoiceHandles.size,
+      maxVoices: this.maxVoices,
+      playedCount: this.playedCount,
+      throttledCount: this.throttledCount,
+      settings: this.getSettings(),
+    };
+  }
+
+  consumeSimEvents(events: readonly SimEvent[]): void {
+    if (events.length === 0 || !this.canSynthesize()) {
+      return;
+    }
+
+    let tideChimedInBatch = false;
+    for (const event of events) {
+      switch (event.type) {
+        case 'fire':
+          this.playFire(event.weaponId, event.heatRatio);
+          break;
+        case 'hit':
+          this.playHit({
+            isCrit: event.isCrit,
+            armorMitigated: event.armorMitigated > 0,
+            hardness: event.hardness,
+          });
+          break;
+        case 'kill':
+          this.playKill(event.isBoss);
+          break;
+        case 'overheat':
+          this.playOverheat(event.entered);
+          break;
+        case 'overheat_blast':
+          this.playOverheatBlast();
+          break;
+        case 'turret_hit':
+          this.playTurretHit();
+          break;
+        case 'boss_spawn':
+          this.playBossSpawn();
+          break;
+        case 'tide_start':
+        case 'tide_clear':
+          if (!tideChimedInBatch) {
+            tideChimedInBatch = true;
+            this.playTideChime();
+          }
+          break;
+        case 'upgrade_picked':
+          this.playUpgradeSelect();
+          break;
+        case 'upgrade_offered':
+        case 'run_end':
+          break;
+      }
+    }
+  }
+
+  playFire(weaponId: string, heatRatio = 0): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const kind = resolveAudioWeaponKind(weaponId);
+    const slot = this.prepareVoiceSlot({
+      throttleKey: `fire:${kind}`,
+      throttleMs: WEAPON_THROTTLE_MS[kind],
+      priority: 1,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    switch (kind) {
+      case 'heavy_cannon': {
+        const base = dbToGain(-6);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 150 * pitch,
+              endHz: 42 * pitch,
+              durationSec: 0.22,
+              attackSec: 0.002,
+              peakGain: base * 0.85,
+            },
+          ],
+          [
+            {
+              color: 'white',
+              durationSec: 0.22,
+              attackSec: 0.002,
+              peakGain: base * 0.65,
+              filter: {
+                type: 'bandpass',
+                startHz: 420 * pitch,
+                q: 1.2,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'autocannon': {
+        const base = dbToGain(-11);
+        const clampedHeat = clamp01(heatRatio);
+        const heatLift = clampedHeat > 0.7 ? 1 + ((clampedHeat - 0.7) / 0.3) * 0.22 : 1;
+        const effectivePitch = pitch * heatLift;
+        return this.renderVoice(
+          [
+            {
+              shape: 'triangle',
+              startHz: 320 * effectivePitch,
+              endHz: 120 * effectivePitch,
+              durationSec: 0.06,
+              attackSec: 0.001,
+              peakGain: base * 0.8,
+            },
+          ],
+          [
+            {
+              color: 'white',
+              durationSec: 0.06,
+              attackSec: 0.001,
+              peakGain: base * 0.55,
+              filter: {
+                type: 'highpass',
+                startHz: 1800 * effectivePitch,
+                q: 0.9,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'scattergun': {
+        const base = dbToGain(-6.5);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 180 * pitch,
+              endHz: 60 * pitch,
+              durationSec: 0.165,
+              attackSec: 0.002,
+              peakGain: base * 0.7,
+            },
+          ],
+          [
+            {
+              color: 'white',
+              durationSec: 0.165,
+              attackSec: 0.002,
+              peakGain: base * 0.85,
+              filter: {
+                type: 'bandpass',
+                startHz: 1100 * pitch,
+                endHz: 450 * pitch,
+                q: 0.7,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'pierce_lance': {
+        const base = dbToGain(-7);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sawtooth',
+              startHz: 1800 * pitch,
+              endHz: 520 * pitch,
+              durationSec: 0.13,
+              attackSec: 0.001,
+              peakGain: base * 0.65,
+              filter: {
+                type: 'highpass',
+                startHz: 900 * pitch,
+                q: 1.0,
+              },
+            },
+            {
+              shape: 'sine',
+              startHz: 2400 * pitch,
+              endHz: 1100 * pitch,
+              durationSec: 0.13,
+              attackSec: 0.001,
+              peakGain: base * 0.55,
+            },
+          ],
+          [],
+          slot,
+        );
+      }
+
+      case 'boomerang_blade': {
+        const base = dbToGain(-8);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 680 * pitch,
+              endHz: 420 * pitch,
+              durationSec: 0.18,
+              attackSec: 0.008,
+              peakGain: base * 0.55,
+            },
+          ],
+          [
+            {
+              color: 'pink',
+              durationSec: 0.18,
+              attackSec: 0.008,
+              peakGain: base * 0.85,
+              filter: {
+                type: 'bandpass',
+                startHz: 420 * pitch,
+                midHz: 1150 * pitch,
+                midRatio: 0.45,
+                endHz: 520 * pitch,
+                q: 2.8,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'incendiary_mortar': {
+        const base = dbToGain(-7);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 190 * pitch,
+              endHz: 75 * pitch,
+              durationSec: 0.11,
+              attackSec: 0.002,
+              peakGain: base * 0.85,
+            },
+          ],
+          [
+            {
+              color: 'white',
+              durationSec: 0.11,
+              attackSec: 0.002,
+              peakGain: base * 0.45,
+              filter: {
+                type: 'highpass',
+                startHz: 3200 * pitch,
+                q: 1.0,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+    }
+  }
+
+  playHit(opts: PlayHitSoundOptions): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    if (opts.isCrit) {
+      const slot = this.prepareVoiceSlot({
+        throttleKey: 'hit:crit',
+        throttleMs: HIT_CRIT_THROTTLE_MS,
+        priority: 2,
+      });
+      if (!slot) {
+        return false;
+      }
+      const pitch = this.nextPitchFactor();
+      const base = dbToGain(-5);
+      return this.renderVoice(
+        [
+          {
+            shape: 'sine',
+            startHz: 160 * pitch,
+            endHz: 65 * pitch,
+            durationSec: 0.135,
+            attackSec: 0.001,
+            peakGain: base * 0.85,
+          },
+          {
+            shape: 'triangle',
+            startHz: 1600 * pitch,
+            endHz: 2400 * pitch,
+            durationSec: 0.135,
+            attackSec: 0.001,
+            peakGain: base * 0.65,
+          },
+        ],
+        [],
+        slot,
+      );
+    }
+
+    if (opts.armorMitigated) {
+      const slot = this.prepareVoiceSlot({
+        throttleKey: 'hit:armored',
+        throttleMs: HIT_ARMORED_THROTTLE_MS,
+        priority: 1,
+      });
+      if (!slot) {
+        return false;
+      }
+      const pitch = this.nextPitchFactor();
+      const base = dbToGain(-8);
+      return this.renderVoice(
+        [
+          {
+            shape: 'sine',
+            startHz: 1480 * pitch,
+            durationSec: 0.085,
+            attackSec: 0.001,
+            peakGain: base * 0.6,
+          },
+          {
+            shape: 'sine',
+            startHz: 2190 * pitch,
+            durationSec: 0.085,
+            attackSec: 0.001,
+            peakGain: base * 0.5,
+          },
+        ],
+        [
+          {
+            color: 'white',
+            durationSec: 0.085,
+            attackSec: 0.001,
+            peakGain: base * 0.45,
+            filter: {
+              type: 'bandpass',
+              startHz: 2600 * pitch,
+              q: 4.5,
+            },
+          },
+        ],
+        slot,
+      );
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'hit:normal',
+      throttleMs: HIT_NORMAL_THROTTLE_MS,
+      priority: 1,
+    });
+    if (!slot) {
+      return false;
+    }
+    const pitch = this.nextPitchFactor();
+    const base = dbToGain(-9);
+    const hardness = opts.hardness !== undefined ? clamp01(opts.hardness) : 0.35;
+    const noiseMix = 0.45 + hardness * 0.2;
+
+    return this.renderVoice(
+      [
+        {
+          shape: 'triangle',
+          startHz: 260 * pitch,
+          endHz: 110 * pitch,
+          durationSec: 0.045,
+          attackSec: 0.001,
+          peakGain: base * 0.8,
+        },
+      ],
+      [
+        {
+          color: 'white',
+          durationSec: 0.045,
+          attackSec: 0.001,
+          peakGain: base * noiseMix,
+          filter: {
+            type: 'bandpass',
+            startHz: 1400 * pitch,
+            q: 1.6,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playKill(isBoss = false): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: isBoss ? 'kill:boss' : 'kill:normal',
+      throttleMs: KILL_THROTTLE_MS,
+      priority: isBoss ? 3 : 2,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const base = dbToGain(-6);
+    const durationSec = isBoss ? 0.32 : 0.17;
+
+    const tones: ToneLayerSpec[] = [
+      {
+        shape: 'sine',
+        startHz: 140 * pitch,
+        endHz: (isBoss ? 42 : 48) * pitch,
+        durationSec,
+        attackSec: 0.002,
+        peakGain: base * (isBoss ? 0.95 : 0.78),
+      },
+    ];
+    if (isBoss) {
+      tones.push({
+        shape: 'sine',
+        startHz: 72 * pitch,
+        endHz: 32 * pitch,
+        durationSec,
+        attackSec: 0.004,
+        peakGain: base * 0.7,
+      });
+    }
+
+    return this.renderVoice(
+      tones,
+      [
+        {
+          color: 'white',
+          durationSec,
+          attackSec: 0.002,
+          peakGain: base * 0.8,
+          filter: {
+            type: 'bandpass',
+            startHz: 1300 * pitch,
+            endHz: 380 * pitch,
+            q: 1.1,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playOverheat(entered: boolean): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'overheat',
+      throttleMs: 0,
+      priority: 3,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    if (entered) {
+      const base = dbToGain(-5.5);
+      return this.renderVoice(
+        [
+          {
+            shape: 'square',
+            startHz: 180,
+            endHz: 90,
+            durationSec: 0.03,
+            attackSec: 0.001,
+            peakGain: base * 0.5,
+          },
+        ],
+        [
+          {
+            color: 'white',
+            durationSec: 0.42,
+            attackSec: 0.005,
+            peakGain: base * 0.85,
+            filter: {
+              type: 'bandpass',
+              startHz: 2400,
+              endHz: 850,
+              q: 2.2,
+            },
+          },
+        ],
+        slot,
+      );
+    }
+
+    const base = dbToGain(-8);
+    return this.renderVoice(
+      [
+        {
+          shape: 'triangle',
+          startHz: 880,
+          endHz: 1320,
+          durationSec: 0.07,
+          attackSec: 0.001,
+          peakGain: base * 0.85,
+        },
+      ],
+      [],
+      slot,
+    );
+  }
+
+  playOverheatBlast(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'overheat_blast',
+      throttleMs: 0,
+      priority: 3,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-5);
+    return this.renderVoice(
+      [
+        {
+          shape: 'sine',
+          startHz: 110,
+          endHz: 34,
+          durationSec: 0.32,
+          attackSec: 0.003,
+          peakGain: base * 0.9,
+        },
+      ],
+      [
+        {
+          color: 'white',
+          durationSec: 0.32,
+          attackSec: 0.003,
+          peakGain: base * 0.75,
+          filter: {
+            type: 'lowpass',
+            startHz: 380,
+            q: 0.9,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playTurretHit(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'turret_hit',
+      throttleMs: TURRET_HIT_THROTTLE_MS,
+      priority: 3,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-5.5);
+    return this.renderVoice(
+      [
+        {
+          shape: 'sine',
+          startHz: 95,
+          endHz: 38,
+          durationSec: 0.24,
+          attackSec: 0.002,
+          peakGain: base * 0.85,
+        },
+        {
+          shape: 'square',
+          startHz: 520,
+          startOffsetSec: 0,
+          durationSec: 0.09,
+          attackSec: 0.002,
+          peakGain: base * 0.48,
+          filter: {
+            type: 'lowpass',
+            startHz: 1100,
+            q: 1.0,
+          },
+        },
+        {
+          shape: 'square',
+          startHz: 390,
+          startOffsetSec: 0.15,
+          durationSec: 0.09,
+          attackSec: 0.002,
+          peakGain: base * 0.48,
+          filter: {
+            type: 'lowpass',
+            startHz: 1100,
+            q: 1.0,
+          },
+        },
+      ],
+      [],
+      slot,
+    );
+  }
+
+  playBossSpawn(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'boss_spawn',
+      throttleMs: 0,
+      priority: 4,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const ctx = this.ctx;
+    const voiceBus = this.voiceBus;
+    const pinkBuffer = this.pinkNoiseBuffer;
+    if (!ctx || !voiceBus || !pinkBuffer) {
+      return false;
+    }
+
+    const now = slot.nowSec;
+    const base = dbToGain(-4);
+    const durationSec = 1.67;
+    const attackSec = 0.22;
+    const sustainSec = 0.9;
+
+    const nodes: AudioNodeLike[] = [];
+    const scheduledSources: ScheduledSourceEntry[] = [];
+
+    try {
+      const hornFilter = ctx.createBiquadFilter();
+      nodes.push(hornFilter);
+      this.configureFilter(hornFilter, {
+        type: 'lowpass',
+        startHz: 240,
+        midHz: 620,
+        midRatio: 0.32,
+        endHz: 200,
+        q: 2.0,
+      }, now, durationSec);
+
+      const hornGain = ctx.createGain();
+      nodes.push(hornGain);
+      const hornEnd = this.scheduleADREnvelope(
+        hornGain.gain,
+        now,
+        base * 0.55,
+        attackSec,
+        durationSec,
+        sustainSec,
+      );
+      hornFilter.connect(hornGain);
+      hornGain.connect(voiceBus);
+
+      const hornFreqs = [55, 55.8] as const;
+      for (const hz of hornFreqs) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        const clampedHz = safeFreqHz(hz, this.getMaxFreqHz());
+        osc.frequency.value = clampedHz;
+        osc.frequency.setValueAtTime(clampedHz, now);
+        osc.connect(hornFilter);
+        scheduledSources.push({
+          kind: 'oscillator',
+          source: osc,
+          startTime: now,
+          stopTime: hornEnd + STOP_PAD_SEC,
+        });
+      }
+
+      const noiseFilter = ctx.createBiquadFilter();
+      nodes.push(noiseFilter);
+      this.configureFilter(noiseFilter, {
+        type: 'lowpass',
+        startHz: 320,
+        q: 1.0,
+      }, now, durationSec);
+
+      const noiseGain = ctx.createGain();
+      nodes.push(noiseGain);
+      const noiseEnd = this.scheduleADREnvelope(
+        noiseGain.gain,
+        now,
+        base * 0.55,
+        attackSec,
+        durationSec,
+        sustainSec,
+      );
+
+      const noiseSource = ctx.createBufferSource();
+      noiseSource.buffer = pinkBuffer;
+      noiseSource.loop = true;
+      noiseSource.connect(noiseFilter);
+      noiseFilter.connect(noiseGain);
+      noiseGain.connect(voiceBus);
+
+      scheduledSources.push({
+        kind: 'buffer',
+        source: noiseSource,
+        startTime: now,
+        stopTime: noiseEnd + STOP_PAD_SEC,
+        bufferOffset: this.nextBufferOffset(pinkBuffer),
+      });
+
+      return this.commitVoice(scheduledSources, nodes, slot);
+    } catch {
+      for (const entry of scheduledSources) {
+        safeDisconnect(entry.source);
+      }
+      for (const node of nodes) {
+        safeDisconnect(node);
+      }
+      return false;
+    }
+  }
+
+  playTideChime(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'tide_chime',
+      throttleMs: 0,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-9);
+    return this.renderVoice(
+      [
+        {
+          shape: 'sine',
+          startHz: 440,
+          durationSec: 0.38,
+          attackSec: 0.01,
+          peakGain: base * 0.7,
+        },
+        {
+          shape: 'sine',
+          startHz: 660,
+          durationSec: 0.38,
+          attackSec: 0.01,
+          peakGain: base * 0.45,
+        },
+      ],
+      [],
+      slot,
+    );
+  }
+
+  playUpgradeSelect(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'upgrade_select',
+      throttleMs: 0,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-8);
+    return this.renderVoice(
+      [
+        {
+          shape: 'triangle',
+          startHz: 520,
+          endHz: 780,
+          durationSec: 0.09,
+          attackSec: 0.001,
+          peakGain: base * 0.85,
+        },
+      ],
+      [],
+      slot,
+    );
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.isUnlocked = false;
+    this.unlockAttemptToken += 1;
+
+    for (const handle of Array.from(this.activeVoiceHandles)) {
+      handle.release(true);
+    }
+    this.activeVoiceHandles.clear();
+    this.lastPlayedMs.clear();
+
+    const ctxToClose = this.ctx;
+    safeDisconnect(this.voiceBus);
+    safeDisconnect(this.compressor);
+    safeDisconnect(this.masterGain);
+    this.teardownGraphReferences();
+
+    if (ctxToClose && ctxToClose.state !== 'closed') {
+      try {
+        void Promise.resolve(ctxToClose.close()).catch(() => undefined);
+      } catch {
+        // Ignore synchronous close error.
+      }
+    }
+  }
+
+  private initializeGraph(ctx: AudioContextLike): void {
+    const now = Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0 ? ctx.currentTime : 0;
+
+    let voiceBus: GainNodeLike | null = null;
+    let compressor: DynamicsCompressorNodeLike | null = null;
+    let masterGain: GainNodeLike | null = null;
+
+    try {
+      voiceBus = ctx.createGain();
+      voiceBus.gain.value = 1;
+      voiceBus.gain.setValueAtTime(1, now);
+
+      compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -10;
+      compressor.threshold.setValueAtTime(-10, now);
+      compressor.knee.value = 12;
+      compressor.knee.setValueAtTime(12, now);
+      compressor.ratio.value = 6;
+      compressor.ratio.setValueAtTime(6, now);
+      compressor.attack.value = 0.003;
+      compressor.attack.setValueAtTime(0.003, now);
+      compressor.release.value = 0.12;
+      compressor.release.setValueAtTime(0.12, now);
+
+      masterGain = ctx.createGain();
+      const initialGain = this.effectiveMasterGain();
+      masterGain.gain.value = initialGain;
+      masterGain.gain.setValueAtTime(initialGain, now);
+      this.lastMasterRampStartTime = now;
+      this.lastMasterRampStartGain = initialGain;
+      this.lastMasterRampEndTime = now;
+      this.lastMasterRampEndGain = initialGain;
+
+      voiceBus.connect(compressor);
+      compressor.connect(masterGain);
+      masterGain.connect(ctx.destination);
+
+      const sampleRate =
+        Number.isFinite(ctx.sampleRate) && ctx.sampleRate >= 1000
+          ? Math.round(ctx.sampleRate)
+          : 44100;
+      const bufferLength = Math.max(256, Math.round(sampleRate * NOISE_BUFFER_DURATION_SEC));
+
+      const whiteBuffer = ctx.createBuffer(1, bufferLength, sampleRate);
+      const pinkBuffer = ctx.createBuffer(1, bufferLength, sampleRate);
+      this.populateNoiseBuffers(whiteBuffer, pinkBuffer);
+
+      this.ctx = ctx;
+      this.voiceBus = voiceBus;
+      this.compressor = compressor;
+      this.masterGain = masterGain;
+      this.whiteNoiseBuffer = whiteBuffer;
+      this.pinkNoiseBuffer = pinkBuffer;
+    } catch (err) {
+      safeDisconnect(voiceBus);
+      safeDisconnect(compressor);
+      safeDisconnect(masterGain);
+      throw err;
+    }
+  }
+
+  private teardownGraphReferences(): void {
+    this.ctx = null;
+    this.voiceBus = null;
+    this.compressor = null;
+    this.masterGain = null;
+    this.whiteNoiseBuffer = null;
+    this.pinkNoiseBuffer = null;
+  }
+
+  private populateNoiseBuffers(
+    whiteBuffer: AudioBufferLike,
+    pinkBuffer: AudioBufferLike,
+  ): void {
+    let localState = (this.baseSeed ^ NOISE_BUFFER_SEED_SALT) >>> 0;
+    const nextLocal = (): number => {
+      const step = mulberry32Step(localState);
+      localState = step.state;
+      return step.value;
+    };
+
+    const whiteData = whiteBuffer.getChannelData(0);
+    for (let i = 0; i < whiteData.length; i += 1) {
+      whiteData[i] = nextLocal() * 2 - 1;
+    }
+
+    const pinkData = pinkBuffer.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    let b3 = 0;
+    let b4 = 0;
+    let b5 = 0;
+    let b6 = 0;
+    for (let i = 0; i < pinkData.length; i += 1) {
+      const white = nextLocal() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.969 * b2 + white * 0.153852;
+      b3 = 0.8665 * b3 + white * 0.3104856;
+      b4 = 0.55 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.016898;
+      const sample = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+      pinkData[i] = sample < -1 ? -1 : sample > 1 ? 1 : sample;
+    }
+  }
+
+  private effectiveMasterGain(): number {
+    return this.currentSettings.muted ? 0 : this.currentSettings.masterVolume;
+  }
+
+  private sampleCurrentMasterGain(now: number): number {
+    if (now <= this.lastMasterRampStartTime) {
+      return this.lastMasterRampStartGain;
+    }
+    if (
+      now >= this.lastMasterRampEndTime ||
+      this.lastMasterRampEndTime <= this.lastMasterRampStartTime
+    ) {
+      return this.lastMasterRampEndGain;
+    }
+    const progress =
+      (now - this.lastMasterRampStartTime) /
+      (this.lastMasterRampEndTime - this.lastMasterRampStartTime);
+    return clamp01(
+      this.lastMasterRampStartGain +
+        (this.lastMasterRampEndGain - this.lastMasterRampStartGain) * progress,
+    );
+  }
+
+  private applyMasterGainRamp(): void {
+    if (!this.ctx || !this.masterGain || this.ctx.state === 'closed') {
+      return;
+    }
+    const now = this.getSafeCurrentTime();
+    const target = this.effectiveMasterGain();
+    const current = this.sampleCurrentMasterGain(now);
+    const rampEnd = now + MUTE_RAMP_SEC;
+
+    try {
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(current, now);
+      this.masterGain.gain.linearRampToValueAtTime(target, rampEnd);
+
+      this.lastMasterRampStartTime = now;
+      this.lastMasterRampStartGain = current;
+      this.lastMasterRampEndTime = rampEnd;
+      this.lastMasterRampEndGain = target;
+    } catch {
+      // Degrade silently so HUD mute/volume toggles never throw into UI handlers.
+    }
+  }
+
+  private canSynthesize(): boolean {
+    return (
+      !this.disposed &&
+      this.isUnlocked &&
+      this.ctx !== null &&
+      this.voiceBus !== null &&
+      this.ctx.state === 'running' &&
+      !this.currentSettings.muted &&
+      this.currentSettings.masterVolume > 0
+    );
+  }
+
+  private getSafeCurrentTime(): number {
+    const raw = this.ctx?.currentTime ?? 0;
+    return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+  }
+
+  private getMaxFreqHz(): number {
+    const sr = this.ctx?.sampleRate ?? 44100;
+    return Number.isFinite(sr) && sr >= 1000 ? sr * 0.45 : 20000;
+  }
+
+  private nextRandom(): number {
+    const step = mulberry32Step(this.rngState);
+    this.rngState = step.state;
+    return step.value;
+  }
+
+  private nextPitchFactor(): number {
+    return 0.95 + this.nextRandom() * 0.1;
+  }
+
+  private nextBufferOffset(buffer: AudioBufferLike): number {
+    if (buffer.sampleRate <= 0 || buffer.length <= 0) {
+      return 0;
+    }
+    const durationSec = buffer.length / buffer.sampleRate;
+    if (!Number.isFinite(durationSec) || durationSec <= 0.01) {
+      return 0;
+    }
+    return this.nextRandom() * durationSec * 0.75;
+  }
+
+  private pruneExpiredVoices(nowSec: number): void {
+    for (const handle of Array.from(this.activeVoiceHandles)) {
+      if (nowSec >= handle.expiresAtSec) {
+        handle.release(false);
+      }
+    }
+  }
+
+  private findPreemptionCandidate(priority: number): ActiveVoiceHandle | null {
+    let candidate: ActiveVoiceHandle | null = null;
+    for (const handle of this.activeVoiceHandles) {
+      if (handle.priority >= priority) {
+        continue;
+      }
+      if (
+        candidate === null ||
+        handle.priority < candidate.priority ||
+        (handle.priority === candidate.priority &&
+          handle.startedAtSec < candidate.startedAtSec) ||
+        (handle.priority === candidate.priority &&
+          handle.startedAtSec === candidate.startedAtSec &&
+          handle.expiresAtSec < candidate.expiresAtSec)
+      ) {
+        candidate = handle;
+      }
+    }
+    return candidate;
+  }
+
+  private prepareVoiceSlot(spec: VoiceSlotSpec): PreparedVoiceSlot | null {
+    const nowSec = this.getSafeCurrentTime();
+    this.pruneExpiredVoices(nowSec);
+
+    const nowMs = nowSec * 1000;
+    if (spec.throttleMs > 0) {
+      const prevMs = this.lastPlayedMs.get(spec.throttleKey);
+      if (prevMs !== undefined && nowMs >= prevMs && nowMs - prevMs < spec.throttleMs) {
+        this.throttledCount += 1;
+        return null;
+      }
+    }
+
+    let preemptCandidate: ActiveVoiceHandle | null = null;
+    if (spec.singleVoice) {
+      for (const handle of this.activeVoiceHandles) {
+        if (handle.tag === spec.throttleKey) {
+          preemptCandidate = handle;
+          break;
+        }
+      }
+    }
+
+    if (preemptCandidate === null && this.activeVoiceHandles.size >= this.maxVoices) {
+      preemptCandidate = this.findPreemptionCandidate(spec.priority);
+      if (preemptCandidate === null) {
+        this.throttledCount += 1;
+        return null;
+      }
+    }
+
+    return {
+      throttleKey: spec.throttleKey,
+      throttleMs: spec.throttleMs,
+      priority: spec.priority,
+      nowSec,
+      nowMs,
+      preemptCandidate,
+    };
+  }
+
+  private scheduleADREnvelope(
+    gainParam: AudioParamLike,
+    startTime: number,
+    peakGain: number,
+    attackSec: number,
+    totalDurationSec: number,
+    sustainSec = 0,
+  ): number {
+    const safeStart = Number.isFinite(startTime) && startTime >= 0 ? startTime : 0;
+    const finiteDuration = Number.isFinite(totalDurationSec) ? totalDurationSec : 0.05;
+    const safeDuration = Math.max(0.012, finiteDuration);
+    const tailSec = Math.min(TAIL_FADE_SEC, safeDuration * 0.25);
+    const finiteAttack = Number.isFinite(attackSec) ? attackSec : 0.001;
+    const safeAttack = Math.max(0.001, Math.min(finiteAttack, safeDuration - tailSec - 0.002));
+    const safePeak = safeExpValue(peakGain);
+    const finiteSustain = Number.isFinite(sustainSec) && sustainSec > 0 ? sustainSec : 0;
+
+    const attackEnd = safeStart + safeAttack;
+    const maxSustainEnd = safeStart + safeDuration - tailSec - 0.001;
+    const sustainEnd = Math.min(maxSustainEnd, attackEnd + finiteSustain);
+    const expEnd = safeStart + safeDuration - tailSec;
+    const endTime = safeStart + safeDuration;
+
+    gainParam.value = 0;
+    gainParam.setValueAtTime(0, safeStart);
+    gainParam.linearRampToValueAtTime(safePeak, attackEnd);
+    if (sustainEnd > attackEnd) {
+      gainParam.setValueAtTime(safePeak, sustainEnd);
+    }
+    gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
+    gainParam.linearRampToValueAtTime(0, endTime);
+
+    return endTime;
+  }
+
+  private scheduleFreqParam(
+    freqParam: AudioParamLike,
+    startTime: number,
+    durationSec: number,
+    startHz: number,
+    endHz?: number,
+    midHz?: number,
+    midRatio = 0.5,
+  ): void {
+    const safeStart = Number.isFinite(startTime) && startTime >= 0 ? startTime : 0;
+    const maxHz = this.getMaxFreqHz();
+    const sHz = safeFreqHz(startHz, maxHz);
+    freqParam.value = sHz;
+    freqParam.setValueAtTime(sHz, safeStart);
+
+    const finiteDur = Number.isFinite(durationSec) ? durationSec : 0.05;
+    const safeDur = Math.max(0.005, finiteDur);
+    if (midHz !== undefined && endHz !== undefined) {
+      const finiteRatio = Number.isFinite(midRatio) ? midRatio : 0.5;
+      const ratio = Math.min(0.85, Math.max(0.15, finiteRatio));
+      const mHz = safeFreqHz(midHz, maxHz);
+      const eHz = safeFreqHz(endHz, maxHz);
+      freqParam.exponentialRampToValueAtTime(mHz, safeStart + safeDur * ratio);
+      freqParam.exponentialRampToValueAtTime(eHz, safeStart + safeDur);
+      return;
+    }
+
+    if (endHz !== undefined) {
+      const eHz = safeFreqHz(endHz, maxHz);
+      freqParam.exponentialRampToValueAtTime(eHz, safeStart + safeDur);
+    }
+  }
+
+  private configureFilter(
+    filter: BiquadFilterNodeLike,
+    spec: {
+      readonly type: BiquadFilterType;
+      readonly startHz: number;
+      readonly midHz?: number | undefined;
+      readonly midRatio?: number | undefined;
+      readonly endHz?: number | undefined;
+      readonly q: number;
+    },
+    startTime: number,
+    durationSec: number,
+  ): void {
+    filter.type = spec.type;
+    const safeQ = Number.isFinite(spec.q) && spec.q > 0 ? spec.q : 1.0;
+    filter.Q.value = safeQ;
+    filter.Q.setValueAtTime(safeQ, startTime);
+    this.scheduleFreqParam(
+      filter.frequency,
+      startTime,
+      durationSec,
+      spec.startHz,
+      spec.endHz,
+      spec.midHz,
+      spec.midRatio,
+    );
+  }
+
+  private renderVoice(
+    tones: readonly ToneLayerSpec[],
+    noises: readonly NoiseLayerSpec[],
+    slot: PreparedVoiceSlot,
+  ): boolean {
+    const ctx = this.ctx;
+    const voiceBus = this.voiceBus;
+    if (!ctx || !voiceBus) {
+      return false;
+    }
+
+    const baseTime = slot.nowSec;
+    const nodes: AudioNodeLike[] = [];
+    const scheduledSources: ScheduledSourceEntry[] = [];
+
+    try {
+      for (const tone of tones) {
+        const offset =
+          tone.startOffsetSec !== undefined && Number.isFinite(tone.startOffsetSec)
+            ? Math.max(0, tone.startOffsetSec)
+            : 0;
+        const startTime = baseTime + offset;
+        const osc = ctx.createOscillator();
+        osc.type = tone.shape;
+        this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
+
+        const gainNode = ctx.createGain();
+        nodes.push(gainNode);
+        const endTime = this.scheduleADREnvelope(
+          gainNode.gain,
+          startTime,
+          tone.peakGain,
+          tone.attackSec,
+          tone.durationSec,
+          tone.sustainSec ?? 0,
+        );
+
+        if (tone.filter) {
+          const filter = ctx.createBiquadFilter();
+          nodes.push(filter);
+          this.configureFilter(filter, tone.filter, startTime, tone.durationSec);
+          osc.connect(filter);
+          filter.connect(gainNode);
+        } else {
+          osc.connect(gainNode);
+        }
+
+        gainNode.connect(voiceBus);
+        scheduledSources.push({
+          kind: 'oscillator',
+          source: osc,
+          startTime,
+          stopTime: endTime + STOP_PAD_SEC,
+        });
+      }
+
+      for (const noise of noises) {
+        const buffer = noise.color === 'pink' ? this.pinkNoiseBuffer : this.whiteNoiseBuffer;
+        if (!buffer) {
+          continue;
+        }
+        const offset =
+          noise.startOffsetSec !== undefined && Number.isFinite(noise.startOffsetSec)
+            ? Math.max(0, noise.startOffsetSec)
+            : 0;
+        const startTime = baseTime + offset;
+        const source: AudioBufferSourceNodeLike = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+
+        const filter = ctx.createBiquadFilter();
+        nodes.push(filter);
+        this.configureFilter(filter, noise.filter, startTime, noise.durationSec);
+
+        const gainNode = ctx.createGain();
+        nodes.push(gainNode);
+        const endTime = this.scheduleADREnvelope(
+          gainNode.gain,
+          startTime,
+          noise.peakGain,
+          noise.attackSec,
+          noise.durationSec,
+          noise.sustainSec ?? 0,
+        );
+
+        source.connect(filter);
+        filter.connect(gainNode);
+        gainNode.connect(voiceBus);
+
+        scheduledSources.push({
+          kind: 'buffer',
+          source,
+          startTime,
+          stopTime: endTime + STOP_PAD_SEC,
+          bufferOffset: this.nextBufferOffset(buffer),
+        });
+      }
+
+      return this.commitVoice(scheduledSources, nodes, slot);
+    } catch {
+      for (const entry of scheduledSources) {
+        safeDisconnect(entry.source);
+      }
+      for (const node of nodes) {
+        safeDisconnect(node);
+      }
+      return false;
+    }
+  }
+
+  private commitVoice(
+    scheduledSources: readonly ScheduledSourceEntry[],
+    nodes: readonly AudioNodeLike[],
+    slot: PreparedVoiceSlot,
+  ): boolean {
+    if (scheduledSources.length === 0) {
+      for (const node of nodes) {
+        safeDisconnect(node);
+      }
+      return false;
+    }
+
+    const startedSources: ScheduledSourceEntry[] = [];
+    try {
+      for (const entry of scheduledSources) {
+        if (entry.kind === 'buffer') {
+          entry.source.start(entry.startTime, entry.bufferOffset);
+        } else {
+          entry.source.start(entry.startTime);
+        }
+        startedSources.push(entry);
+        entry.source.stop(entry.stopTime);
+      }
+    } catch {
+      for (const entry of startedSources) {
+        entry.source.onended = null;
+        safeStop(entry.source);
+        safeDisconnect(entry.source);
+      }
+      for (const entry of scheduledSources) {
+        entry.source.onended = null;
+        safeDisconnect(entry.source);
+      }
+      for (const node of nodes) {
+        safeDisconnect(node);
+      }
+      return false;
+    }
+
+    if (slot.preemptCandidate !== null && this.activeVoiceHandles.has(slot.preemptCandidate)) {
+      slot.preemptCandidate.release(true);
+    }
+
+    if (this.activeVoiceHandles.size >= this.maxVoices) {
+      for (const entry of scheduledSources) {
+        entry.source.onended = null;
+        safeStop(entry.source);
+        safeDisconnect(entry.source);
+      }
+      for (const node of nodes) {
+        safeDisconnect(node);
+      }
+      this.throttledCount += 1;
+      return false;
+    }
+
+    let maxStopTime = 0;
+    for (const entry of scheduledSources) {
+      if (entry.stopTime > maxStopTime) {
+        maxStopTime = entry.stopTime;
+      }
+    }
+
+    let released = false;
+    let remainingSources = scheduledSources.length;
+
+    const handle: ActiveVoiceHandle = {
+      tag: slot.throttleKey,
+      priority: slot.priority,
+      startedAtSec: slot.nowSec,
+      expiresAtSec: maxStopTime + VOICE_EXPIRY_MARGIN_SEC,
+      release: (stopSources = false) => {
+        if (released) {
+          return;
+        }
+        released = true;
+        this.activeVoiceHandles.delete(handle);
+        for (const entry of scheduledSources) {
+          entry.source.onended = null;
+          if (stopSources) {
+            safeStop(entry.source);
+          }
+          safeDisconnect(entry.source);
+        }
+        for (const node of nodes) {
+          safeDisconnect(node);
+        }
+      },
+    };
+
+    this.activeVoiceHandles.add(handle);
+    this.playedCount += 1;
+    if (slot.throttleMs > 0) {
+      this.lastPlayedMs.set(slot.throttleKey, slot.nowMs);
+    }
+
+    for (const entry of scheduledSources) {
+      let sourceEnded = false;
+      entry.source.onended = () => {
+        if (sourceEnded || released) {
+          return;
+        }
+        sourceEnded = true;
+        entry.source.onended = null;
+        safeDisconnect(entry.source);
+        remainingSources -= 1;
+        if (remainingSources <= 0) {
+          handle.release(false);
+        }
+      };
+    }
+
+    return true;
+  }
+}
