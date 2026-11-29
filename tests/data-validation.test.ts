@@ -1662,4 +1662,118 @@ describe('Ashtide game data validation', () => {
       expect(oddShieldFactor).toBeGreaterThan(baseShieldFactor);
     }
   });
+
+  it('guards Post-Horde Audit copy-vs-mechanics integrity (A8 四分裂, A10 shrapnel copy, A15 tuning stack capacity)', () => {
+    // [A8] tide-split-harvest copy must reflect actual splitCount + extraOffspringPerSplit (3 + 1 = 4 -> 四分裂)
+    const husk = ASHLINGS.find((a) => a.id === 'fissure-husk')!;
+    const splitCard = UPGRADE_CARDS.find((c) => c.id === 'tide-split-harvest')!;
+    const splitEff = splitCard.ruleHook.effects.find((e) => e.kind === 'splitter_frenzy_harvest')!;
+    expect((husk.splitCount ?? 0) + splitEff.extraOffspringPerSplit).toBe(4);
+    expect(splitCard.ruleHook.ruleChangeSummary).not.toContain('三分裂');
+    expect(splitCard.ruleHook.playstyleShift).not.toContain('三分裂');
+    expect(splitCard.ruleHook.tradeoffSummary).not.toContain('三分裂');
+    expect(splitCard.ruleHook.ruleChangeSummary).toContain('四分裂');
+
+    // [A10] ballistics-shrapnel-deathburst must not call 30-HP fodder "厚血" and must document ricochet exclusion
+    const shrapnelCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-shrapnel-deathburst')!;
+    expect(shrapnelCard.ruleHook.playstyleShift).not.toContain('厚血痂灰蠕者');
+    expect(shrapnelCard.ruleHook.ruleChangeSummary).toContain('不含跳弹');
+
+    // [A15] validator rejects field tunings whose unconditional early maxStacks cannot sustain 9 tuning tides without starving 3-choice offers
+    const starvedRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) => ({
+        ...t,
+        maxStacks: 2,
+      })),
+    });
+    expect(starvedRes.ok).toBe(false);
+    expect(starvedRes.errors.some((e) => e.includes('unconditional stack capacity'))).toBe(true);
+  });
+
+  it('guards Commit #2 red-team audit regressions ([C1/H2/M1] exclusions, [H6] pigeonhole tuning cap, [L1] NaN tuning count)', () => {
+    // [C1/H2/M1] Structural turret exclusions eliminate catastrophic negative-EV traps
+    expect(UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!.draftPolicy.excludedTurrets).toEqual(
+      expect.arrayContaining(['ashrain', 'cinderlob', 'mawbore', 'tidereel']),
+    );
+    expect(UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!.draftPolicy.excludedTurrets).toEqual(
+      expect.arrayContaining(['ashrain', 'mawbore', 'tidereel']),
+    );
+    expect(UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!.draftPolicy.excludedTurrets).toContain(
+      'ridgebreaker',
+    );
+    expect(UPGRADE_CARDS.find((c) => c.id === 'tide-split-harvest')!.draftPolicy.excludedTurrets).toContain(
+      'ridgebreaker',
+    );
+
+    // [H6] Pigeonhole tuning starvation: [2, 2, 2, Infinity] or [3, 3, 5, 5] can starve 3-choice offers before 9 tuning tides finish
+    const infBypassRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.effect.kind === 'hull_plating' ? { ...t, maxStacks: undefined } : { ...t, maxStacks: 2 },
+      ),
+    });
+    expect(infBypassRes.ok).toBe(false);
+    expect(infBypassRes.errors.some((e) => e.includes('unconditional stack capacity'))).toBe(true);
+
+    const finiteBypassRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) => {
+        if (t.id === 'tuning-barrel-rifling' || t.id === 'tuning-feed-servo') {
+          return { ...t, maxStacks: 3 };
+        }
+        return { ...t, maxStacks: 5 };
+      }),
+    });
+    expect(finiteBypassRes.ok).toBe(false);
+    expect(finiteBypassRes.errors.some((e) => e.includes('unconditional stack capacity'))).toBe(true);
+
+    // [L1] generateFieldTuningOffer must fail-closed when ownedTuningCounts contains NaN / non-finite corrupted counts
+    const nanOffer = generateFieldTuningOffer({
+      tunings: FIELD_TUNINGS,
+      offerCount: 6,
+      rng: createRng(42),
+      tideNumber: 6,
+      currentHp: 50,
+      maxHp: 100,
+      currentArmorShred: 0,
+      ownedTuningCounts: { 'tuning-barrel-rifling': Number.NaN },
+    });
+    expect(nanOffer.some((t) => t.id === 'tuning-barrel-rifling')).toBe(false);
+
+    // [C2] validateGameData enforces optional kill_heat_vent.maxHeatRefundPerSec in [heatRefund, HEAT_MAX]
+    const withKillVentCap = (cap: number | undefined) => {
+      const bundle = cloneBundle();
+      return validateGameData({
+        ...bundle,
+        cards: bundle.cards.map((c) => {
+          if (c.id !== 'chassis-kill-vent') {
+            return c;
+          }
+          const orig = c.ruleHook.effects[0];
+          if (orig === undefined || orig.kind !== 'kill_heat_vent') {
+            return c;
+          }
+          const nextEff =
+            cap === undefined
+              ? {
+                  kind: 'kill_heat_vent' as const,
+                  heatRefund: orig.heatRefund,
+                  overheatLockCutSec: orig.overheatLockCutSec,
+                  passiveCoolMultiplier: orig.passiveCoolMultiplier,
+                }
+              : { ...orig, maxHeatRefundPerSec: cap };
+          return { ...c, ruleHook: { ...c.ruleHook, effects: [nextEff] } };
+        }),
+      });
+    };
+    expect(withKillVentCap(undefined).ok).toBe(true);
+    expect(withKillVentCap(14).ok).toBe(true);
+    expect(withKillVentCap(100).ok).toBe(true);
+    for (const badCap of [0, -5, 1.5, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const badRes = withKillVentCap(badCap);
+      expect(badRes.ok, `bad maxHeatRefundPerSec=${badCap}`).toBe(false);
+      expect(badRes.errors.some((e) => e.includes('maxHeatRefundPerSec'))).toBe(true);
+    }
+  });
 });

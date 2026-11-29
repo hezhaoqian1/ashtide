@@ -587,6 +587,8 @@ vi.mock('phaser', () => ({
       Keyboard: {
         KeyCodes: {
           SPACE: 32,
+          Q: 81,
+          E: 69,
           R: 82,
           M: 77,
           V: 86,
@@ -2918,21 +2920,23 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(offBorderCall?.[2]).toBeLessThanOrEqual(0.45);
     hudLineSpy.mockRestore();
 
-    // --- P1-8: playRedlineEnter fires even without hasSimThrottle, and starting at tier 2 does not play spurious click ---
+    // --- P1-8: playRedlineEnter fires upon entering redline, first tier observation seeds silently, and [-] pill queues downshift without firing ---
     const redlineSpy = vi.spyOn(s.soundEngine, 'playRedlineEnter');
     const throttleSfxSpy = vi.spyOn(s.soundEngine, 'playThrottleChange');
     s.sim.phase = 'combat';
+    // Fresh observation when starting at tier 2 seeds silently without playing a spurious click
+    rawAccess.lastKnownThrottleTier = null;
+    s.sim.turret.throttleTier = 2;
     s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
     s.sim.turret.overheated = false;
+    s.sim.turret.inRedlineZone = true;
     s.updateVisualEffects(16.67, 16.67, 0);
     expect(redlineSpy).toHaveBeenCalledTimes(1);
-
-    // Inject sim throttle starting at tier 2 -> first observation seeds silently without playing sound
-    (s.sim.turret as unknown as Record<string, unknown>)['throttleTier'] = 2;
-    s.updateVisualEffects(16.67, 16.67, 0);
     expect(throttleSfxSpy).toHaveBeenCalledTimes(0);
 
-    // Clicking [-] button (center x=264, y=933) when throttle controls are active captures click instead of firing
+    // Clicking [-] button (center x=264, y=933) captures click (no accidental fire) AND queues a downshift
+    // Dispatching through soundEngine.consumeSimEvents must fire playThrottleChange EXACTLY ONCE (no duplicate call)
+    const consumeAudioSpy = vi.spyOn(s.soundEngine, 'consumeSimEvents');
     rawAccess.pointerDownLeft = false;
     s.input.emit('pointerdown', {
       x: 264,
@@ -2943,6 +2947,16 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       leftButtonDown: () => true,
     });
     expect(rawAccess.pointerDownLeft).toBe(false);
+    scene.update(100, 16.67);
+    expect(s.sim.turret.throttleTier).toBe(1);
+    const forwardedThrottleEvents = consumeAudioSpy.mock.calls
+      .flatMap((c) => c[0])
+      .filter((e) => e.type === 'throttle_change');
+    expect(forwardedThrottleEvents).toHaveLength(1);
+    expect(forwardedThrottleEvents[0]).toMatchObject({ type: 'throttle_change', tier: 1, prevTier: 2 });
+    // Direct call in consumeSimEvents was removed, so unlocked audio plays exactly once via soundEngine.consumeSimEvents
+    expect(throttleSfxSpy).toHaveBeenCalledTimes(0);
+    consumeAudioSpy.mockRestore();
     redlineSpy.mockRestore();
     throttleSfxSpy.mockRestore();
 
@@ -2975,19 +2989,21 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     };
     const ventSpy = vi.spyOn(s.soundEngine, 'playHeatVent');
 
-    // 1. Cold idle: heatTrendLabel and turretTagLabel remain hidden
+    // 1. Cold idle with active 4-tier sim throttle: heatTrendLabel remains hidden, turretTagLabel displays base tier without arrow
     s.sim.phase = 'combat';
     s.sim.turret.heat = 0;
     s.sim.turret.overheated = false;
     s.updateVisualEffects(16.67, 16.67, 0);
     s.renderHud();
     expect(raw.heatTrendLabel.visible).toBe(false);
-    expect(raw.turretTagLabel.visible).toBe(false);
+    expect(raw.turretTagLabel.visible).toBe(true);
+    expect(raw.turretTagLabel.text).toBe('标准');
 
     // 2. Heating into redline (80%): shows rising trend symbol '▲' and dark LED bezel + gold thermal LED
     for (let step = 0; step < 12; step += 1) {
       const before = 60 + step * 1.6;
       s.sim.turret.heat = before + 1.6;
+      s.sim.turret.inRedlineZone = s.sim.turret.heat >= 70 && s.sim.turret.heat <= 90;
       raw.recordSimHeatStep(before, false, 'combat', false);
     }
     s.renderHud();
@@ -3048,13 +3064,103 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     s.renderHud();
     expect(raw.heatTrendLabel.visible).toBe(false);
 
-    // 8. Exposing throttleTier activates turretTagLabel with cached tier + trend string
-    (s.sim.turret as unknown as Record<string, unknown>)['throttleTier'] = 2;
+    // 8. Shifting to throttleTier 2 updates turretTagLabel to cached '急射' label
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.throttleLabel = '急射';
     s.renderHud();
     expect(raw.turretTagLabel.visible).toBe(true);
     expect(raw.turretTagLabel.text.startsWith('急射')).toBe(true);
 
     ventSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
+
+  it('[Audit P1-2] immediately syncs Flash-OFF [B] onto BossDeathFx & Boss warning/phase edge vignettes during 115ms hitstop freeze (effDt=0)', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+    const raw = scene as unknown as {
+      bossDeathFx: {
+        isActive: () => boolean;
+        getActiveRingsView: () => ReadonlyArray<{ isNonFlashSilhouette: boolean }>;
+        getActiveSmokeView: () => ReadonlyArray<{ emberAlpha: number }>;
+      };
+      bossPresentation: {
+        getState: () => {
+          warning: { warningActive: boolean; edgePulseAlpha: number; edgeIsSteady: boolean };
+          bar: { visible: boolean; phaseFlashAlpha: number; phaseFlashIsSteady: boolean };
+        };
+      };
+      lastBossDeathFeedback: { coreGlowAlpha: number; nonFlashCueAlpha: number } | null;
+      drawBossHudAndWarning: (g: unknown) => void;
+    };
+
+    // 1. Trigger Boss kill under Flash-ON -> 115ms hitstop freeze; feedback must be populated immediately!
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 50,
+        targetId: 901,
+        kind: 'warden',
+        x: 270,
+        y: 360,
+        radius: 44,
+        angle: -Math.PI / 2,
+        overkillDamage: 40,
+        isCrit: false,
+        isBoss: true,
+        isSplit: false,
+        reward: 120,
+      },
+    ]);
+    expect(raw.bossDeathFx.isActive()).toBe(true);
+    expect(raw.lastBossDeathFeedback).not.toBeNull();
+    expect(raw.lastBossDeathFeedback!.coreGlowAlpha).toBeGreaterThan(0);
+
+    // Toggle Flash-OFF mid-hitstop (effDtMs = 0) -> rings, smoke & feedback must immediately switch to non-flash!
+    s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+    s.updateVisualEffects(16.67, 0, 16.67);
+    const rings = raw.bossDeathFx.getActiveRingsView();
+    expect(rings.length).toBeGreaterThan(0);
+    expect(rings.every((r) => r.isNonFlashSilhouette)).toBe(true);
+    const smoke = raw.bossDeathFx.getActiveSmokeView();
+    expect(smoke.every((p) => p.emberAlpha <= 0.42 + 1e-6)).toBe(true);
+    expect(raw.lastBossDeathFeedback!.coreGlowAlpha).toBe(0);
+    expect(raw.lastBossDeathFeedback!.nonFlashCueAlpha).toBeGreaterThan(0);
+
+    // 2. Boss warning / phase-change edge vignettes must also switch to steady border when [B] toggled during hitstop
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+    s.sim.tide = 5;
+    s.sim.tideState.tideTick = 90;
+    s.sim.tideState.pendingSpawns = [
+      {
+        spawnAtTick: 180,
+        laneX: 270,
+        spec: {
+          id: 'tidebringer-ironspine',
+          name: '铁脊执潮者',
+          archetype: 'warden',
+          maxHp: 780,
+          maxShield: 240,
+          armor: 18,
+          speed: 38,
+          radius: 44,
+          contactDamage: 50,
+          reward: 120,
+          isBoss: true,
+          formIndex: 1,
+          tidebringerId: 'tidebringer-ironspine',
+        },
+      },
+    ];
+    s.updateVisualEffects(16.67, 16.67, 0);
+    expect(raw.bossPresentation.getState().warning.edgeIsSteady).toBe(false);
+
+    s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+    s.updateVisualEffects(16.67, 0, 16.67);
+    expect(raw.bossPresentation.getState().warning.edgeIsSteady).toBe(true);
+
     s.events.emit('shutdown');
   });
 });

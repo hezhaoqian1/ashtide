@@ -331,7 +331,10 @@ export function runPairMatrix(options: PairMatrixOptions): PairMatrixReport {
     const baseWr = baseWrSum / eligibleCount;
     const baseTide = baseTideSum / eligibleCount;
     const wrDegraded =
-      baseWr <= 0.02 ? s.meanWinRate <= baseWr + 1e-9 : s.meanWinRate < baseWr - 0.01;
+      baseWr <= 0.02
+        ? s.meanWinRate <= baseWr + 1e-9
+        : s.meanWinRate < baseWr - 0.01 ||
+          (s.meanWinRate <= baseWr + 1e-9 && s.meanAvgTide < baseTide - 0.35);
     return wrDegraded && s.meanAvgTide < baseTide - 0.15;
   });
 

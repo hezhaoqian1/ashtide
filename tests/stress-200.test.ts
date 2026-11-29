@@ -1217,4 +1217,13 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
     const fracMedianMs = fracTimingsMs[Math.floor(fracTimingsMs.length / 2)]!;
     expect(fracMedianMs).toBeLessThan(3.5);
   });
+
+  it('[Audit P2-1] aligns stress-mode Boss hitbox radius with colossal visual radius (>= 44px)', () => {
+    const state = createStressSimState(42, 200);
+    const bosses = state.ashers.filter((a) => a.isBoss);
+    expect(bosses.length).toBeGreaterThan(0);
+    for (const boss of bosses) {
+      expect(boss.radius).toBeGreaterThanOrEqual(44);
+    }
+  });
 });

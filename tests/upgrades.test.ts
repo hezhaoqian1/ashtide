@@ -332,9 +332,10 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism')).toBe(false); // maxStacks = 1
     expect(getUpgradeStackCount(state, 'ballistics-trifurcate-prism')).toBe(1);
 
-    expect(state.turret.spec.projectileCount).toBe(3);
-    expect(state.turret.spec.damage).toBeCloseTo(24 * 0.52, 2);
-    expect(state.turret.spec.spreadRad).toBeCloseTo((12 * Math.PI) / 180 / 2, 4);
+    const splitEff = getCardEffect('ballistics-trifurcate-prism', 'split_projectile');
+    expect(state.turret.spec.projectileCount).toBe(splitEff.countMultiplier);
+    expect(state.turret.spec.damage).toBeCloseTo(24 * splitEff.damageMultiplier, 2);
+    expect(state.turret.spec.spreadRad).toBeCloseTo((splitEff.spreadAddDeg * Math.PI) / 180 / 2, 4);
     expect(state.turret.spec.pierce).toBe(0);
 
     // Spawn stationary target dead-center at midfield y = 450
@@ -358,14 +359,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       }
     }
     expect(hits.length).toBe(1);
-    expect(hits[0]!.damage).toBeCloseTo(12.48, 2);
+    expect(hits[0]!.damage).toBeCloseTo(24 * splitEff.damageMultiplier, 2);
 
-    // Verify pierceDelta -1 reduces existing pierce >= 1 by 1 (minimum 0 = 1 target)
+    // Verify pierceDelta reduces existing pierce (minimum 0 = 1 target)
     const piercingState = createSimState(2002, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, pierce: 2 },
     });
     expect(applyUpgradeCard(piercingState, 'ballistics-trifurcate-prism')).toBe(true);
-    expect(piercingState.turret.spec.pierce).toBe(1);
+    expect(piercingState.turret.spec.pierce).toBe(Math.max(0, 2 + splitEff.pierceDelta));
   });
 
   it('executes chassis-kill-vent (杀烬急冷): passive cool reduction, kill heat refund + overheat lock cut on kill without duplicate unlocks', () => {
@@ -551,21 +552,23 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(applyUpgradeCard(halfHpState, 'survival-redline-adrenaline')).toBe(true);
     halfHpState.hp = 50; // 50% missing -> 5 × 10%
 
-    // Single first shot heat check
+    // Single first shot heat check (Net-Heat model: shot heat minus 1 tick of continuous passive cooling)
+    const oneTickCool = DEFAULT_TURRET_SPEC.coolRate * (1 / TICK_RATE);
     stepSim(fullHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
     stepSim(halfHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
-    expect(fullHpState.turret.heat).toBeCloseTo(DEFAULT_TURRET_SPEC.heatPerShot, 4);
+    expect(fullHpState.turret.heat).toBeCloseTo(DEFAULT_TURRET_SPEC.heatPerShot - oneTickCool, 4);
     expect(halfHpState.turret.heat).toBeCloseTo(
-      DEFAULT_TURRET_SPEC.heatPerShot * (1 + 5 * redlineEff.heatPerShotPer10PctMissing),
+      DEFAULT_TURRET_SPEC.heatPerShot * (1 + 5 * redlineEff.heatPerShotPer10PctMissing) -
+        oneTickCool,
       4,
     );
 
-    // Run 60 more ticks of continuous fire -> half HP fires roughly 2x as many shots
+    // Run 60 more ticks of continuous fire -> half HP fires ~1.85x as many shots (7.5 -> ~13.9/s)
     for (let t = 0; t < 60; t += 1) {
       stepSim(fullHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
       stepSim(halfHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
     }
-    expect(halfHpState.turret.shotsFired).toBeGreaterThan(fullHpState.turret.shotsFired + 6);
+    expect(halfHpState.turret.shotsFired).toBeGreaterThanOrEqual(fullHpState.turret.shotsFired + 5);
 
     // Tide clear repair: baseline heals DEFAULT_TIDE_CLEAR_REPAIR, redline scales by tideRepairMultiplier
     const repairProvider = makeCustomTideProvider(
@@ -735,7 +738,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effectiveArmor));
     const unshreddedDamage =
       blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100));
-    expect(expectedArmoredDamage).toBeGreaterThan(unshreddedDamage + 50);
+    expect(expectedArmoredDamage).toBeGreaterThan(unshreddedDamage + 35);
     expect(nearArmored.hp).toBeCloseTo(500 - expectedArmoredDamage, 3);
     expect(nearArmored.y).toBeCloseTo(700 - expectedWorldKnockback, 3);
 
@@ -1634,7 +1637,18 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
   });
 
   it('handles overheat_blast + kill_heat_vent same-tick multi-kill unlock and multi-bounce + pierce custom card synergy', () => {
-    // 1. Overheat blast kills 5 near-wall crawlers on trigger tick -> shaves 42 lock ticks + heat and unlocks ONCE
+    // 1. Overheat blast kills enough near-wall crawlers on trigger tick -> shaves extra lock ticks + heat and unlocks ONCE
+    const blastEffUnlock = getCardEffect('chassis-overheat-blast', 'overheat_blast');
+    const ventEffUnlock = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
+    const maxBurstRefund = ventEffUnlock.maxHeatRefundPerSec ?? 100;
+    const heatRemainingAfterRefund = Math.max(0, 75 - maxBurstRefund);
+    const killsNeeded = Math.max(
+      5,
+      Math.ceil(
+        (blastEffUnlock.extraLockSec + heatRemainingAfterRefund / 46) /
+          Math.max(0.01, ventEffUnlock.overheatLockCutSec),
+      ) + 1,
+    );
     const blastUnlockState = createSimState(7302, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -1650,24 +1664,24 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       tideProvider: makeCustomTideProvider(
         { ...DEFAULT_ASHER_SPEC, maxHp: 60, armor: 0, speed: 0, radius: 17, reward: 10 },
         {
-          count: 6,
+          count: killsNeeded + 1,
           startDelayTicks: 0,
           spawnIntervalTicks: 1,
-          laneX: [105, 188, 352, 435, 105, 435],
+          laneX: [105, 188, 352, 435],
         },
       ),
     });
     expect(applyUpgradeCard(blastUnlockState, 'chassis-overheat-blast')).toBe(true);
     expect(applyUpgradeCard(blastUnlockState, 'chassis-kill-vent')).toBe(true);
 
-    for (let t = 0; t < 6; t += 1) {
+    for (let t = 0; t < killsNeeded + 1; t += 1) {
       stepSim(blastUnlockState, { aimX: TURRET_X, aimY: 120, holdFire: false });
     }
-    expect(blastUnlockState.ashers.length).toBe(6);
-    for (let i = 0; i < 5; i += 1) {
+    expect(blastUnlockState.ashers.length).toBe(killsNeeded + 1);
+    for (let i = 0; i < killsNeeded; i += 1) {
       blastUnlockState.ashers[i]!.y = 700;
     }
-    blastUnlockState.ashers[5]!.y = 200; // far target keeps tide in combat
+    blastUnlockState.ashers[killsNeeded]!.y = 200; // far target keeps tide in combat
 
     // Aim center (misses side lanes) and trigger overheat on tick 1
     const triggerEvs = stepSim(blastUnlockState, { aimX: TURRET_X, aimY: 120, holdFire: true });
@@ -1679,8 +1693,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     expect(enteredCount).toBe(1);
     expect(exitedCount).toBe(1);
-    expect(blastEv?.hitCount).toBe(5);
-    expect(blastUnlockState.kills).toBe(5);
+    expect(blastEv?.hitCount).toBe(killsNeeded);
+    expect(blastUnlockState.kills).toBe(killsNeeded);
     expect(blastUnlockState.turret.overheated).toBe(false);
     expect(blastUnlockState.turret.overheatExtraLockTicks).toBe(0);
     expect(blastUnlockState.turret.heat).toBeLessThanOrEqual(25);
@@ -2333,10 +2347,14 @@ describe('Audit Defects #1 & #6: pierce+ricochet synergy and center-to-center ri
     expect(state.ashers.length).toBe(2);
     const boss = state.ashers.find((a) => a.kind === 'boss_center')!;
     const escort = state.ashers.find((a) => a.kind === 'rear_escort')!;
+    const ricoWorldRadius = ricoEff.searchRadius * 1.15;
+    const inRangeDist = Math.floor(ricoWorldRadius - 12);
+    boss.escortAuraRadius = 0;
+    boss.escortDamageReduction = 0;
     boss.x = 270;
     boss.y = 350;
     escort.x = 270;
-    escort.y = 240;
+    escort.y = 350 - inRangeDist;
 
     for (let t = 0; t < 60; t += 1) {
       stepSim(state, { aimX: 270, aimY: 200, holdFire: t === 0 });
@@ -2654,7 +2672,9 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     const armorMult = (shred: number): number =>
       ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - shred));
 
-    // Cold bore (heat = 0 and heat = 23 < 24%)
+    // Cold bore (heat = 0 and heat just below coldThreshold)
+    const coldPct = eff.coldThreshold;
+    const hotPct = eff.hotThreshold;
     const coldZero = fireSingleHitAtHeat(0);
     expect(coldZero.armorShredBonus).toBeCloseTo(eff.coldArmorShredBonus, 4);
     expect(coldZero.hit.damage).toBeCloseTo(
@@ -2662,31 +2682,32 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
       3,
     );
 
-    const coldEdge = fireSingleHitAtHeat(23.5);
+    const coldEdge = fireSingleHitAtHeat(coldPct - 0.5);
     expect(coldEdge.hit.damage).toBeCloseTo(
       100 * eff.coldDamageMultiplier * armorMult(eff.coldArmorShredBonus),
       3,
     );
 
-    // Scales threshold by maxHeat percentage (heat = 24 on maxHeat = 105 -> 22.86% < 24% -> still cold!)
-    const expandedMaxHeat = fireSingleHitAtHeat(24, 105);
+    // Scales threshold by maxHeat percentage (heat = coldPct on maxHeat = 105 -> < threshold% -> still cold!)
+    const expandedMaxHeat = fireSingleHitAtHeat(coldPct, 105);
     expect(expandedMaxHeat.armorShredBonus).toBeCloseTo(eff.coldArmorShredBonus, 4);
     expect(expandedMaxHeat.hit.damage).toBeCloseTo(
       100 * eff.coldDamageMultiplier * armorMult(eff.coldArmorShredBonus),
       3,
     );
 
-    // Neutral band (heat = 24% and heat = 50%)
-    const neutralLow = fireSingleHitAtHeat(24);
+    // Neutral band (heat = coldPct and heat = hotPct)
+    const neutralLow = fireSingleHitAtHeat(coldPct);
     expect(neutralLow.armorShredBonus).toBe(0);
     expect(neutralLow.hit.damage).toBeCloseTo(100 * armorMult(0), 3);
 
-    const neutralHigh = fireSingleHitAtHeat(50);
+    const neutralHigh = fireSingleHitAtHeat(hotPct);
     expect(neutralHigh.armorShredBonus).toBe(0);
     expect(neutralHigh.hit.damage).toBeCloseTo(100 * armorMult(0), 3);
 
-    // Hot barrel penalty (heat = 55 > 50%)
-    const hotShot = fireSingleHitAtHeat(55);
+    // Hot barrel penalty (heat = hotPct + 2, kept < 70% redline so redline bonus doesn't stack)
+    const hotHeatSample = Math.min(69, hotPct + 2);
+    const hotShot = fireSingleHitAtHeat(hotHeatSample);
     expect(hotShot.armorShredBonus).toBe(0);
     expect(hotShot.hit.damage).toBeCloseTo(100 * eff.hotDamageMultiplier * armorMult(0), 3);
 
@@ -2889,23 +2910,26 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     const nearArmored = chainState.ashers.find((e) => e.kind === 'near_armored')!;
     const farSafe = chainState.ashers.find((e) => e.kind === 'far_safe')!;
 
-    // Place A -> B -> C -> D horizontally at 50px hops (<= 73.5px per hop, > 73.5px for 2 hops)
+    // Place A -> B -> C -> D horizontally at 0.75 * worldRadius hops (<= worldRadius per hop, > worldRadius for 2 hops)
+    const hop = Math.max(8, Math.floor(worldRadius * 0.72));
+    const shrapnelDmg = 200 * eff.maxHpDamageRatio;
+    const lethalHp = Math.max(1, Math.floor(shrapnelDmg - 2));
     a.x = 120;
     a.y = 440;
     a.hp = 50; // killed by direct shot
-    b.x = 170;
+    b.x = 120 + hop;
     b.y = 440;
-    b.hp = 40; // killed by A's layer-1 blast (200 * 0.30 = 60 dmg)
-    c.x = 220;
+    b.hp = lethalHp; // killed by A's layer-1 blast
+    c.x = 120 + hop * 2;
     c.y = 440;
-    c.hp = 40; // killed by B's layer-2 blast (60 dmg)
-    d.x = 270;
+    c.hp = lethalHp; // killed by B's layer-2 blast
+    d.x = 120 + hop * 3;
     d.y = 440;
-    d.hp = 40; // MUST SURVIVE: C is depth 2, cannot trigger layer 3!
+    d.hp = lethalHp; // MUST SURVIVE: C is depth 2, cannot trigger layer 3!
     nearArmored.x = 120;
-    nearArmored.y = 440 - 60; // within 73.5px of A ONLY (distance to B = sqrt(50^2+60^2) = 78.1 > 73.5)
+    nearArmored.y = 440 - Math.max(8, Math.floor(worldRadius * 0.85)); // within worldRadius of A ONLY
     farSafe.x = 435;
-    farSafe.y = 440; // way beyond worldRadius (73.5px)
+    farSafe.y = 440; // way beyond worldRadius
     expect(Math.hypot(nearArmored.x - a.x, nearArmored.y - a.y)).toBeLessThanOrEqual(worldRadius);
     expect(Math.hypot(nearArmored.x - b.x, nearArmored.y - b.y)).toBeGreaterThan(worldRadius);
 
@@ -2921,16 +2945,16 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     }
 
     expect(kills.map((k) => k.kind)).toEqual(['chain_a', 'chain_b', 'chain_c']);
-    expect(d.hp).toBe(40); // Depth cap enforced!
+    expect(d.hp).toBe(lethalHp); // Depth cap enforced!
     expect(farSafe.hp).toBe(200);
-    // Armored neighbor took 60 raw shrapnel damage with 45% armor shred
+    // Armored neighbor took raw shrapnel damage with eff.armorShred
     const expectedArmoredDmg =
       200 *
       eff.maxHpDamageRatio *
       (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - eff.armorShred)));
     expect(nearArmored.hp).toBeCloseTo(500 - expectedArmoredDmg, 3);
-    // All 3 kills triggered kill-vent (10 heat each -> 30 vented)
-    expect(chainState.turret.heat).toBeLessThan(35);
+    // All 3 kills triggered kill-vent (1 shot added +10 heat, passive cooled ~5.12 over 40 ticks, 3 kills vented 3*killHeatRefund = 7.5 -> <= 48.5; 2 kills alone would leave ~49.88)
+    expect(chainState.turret.heat).toBeLessThan(48.5);
   });
 
   it('executes survival-recoil-bulwark (静默自修): exact 1.0s hold-fire delay boundary, 4 HP/s repair, reset guards, and zero tide-clear repair', () => {
@@ -3362,7 +3386,7 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
         name: '爬行灰者',
         archetype: 'crawler',
         hardness: 0,
-        x: bossInitialX + 25,
+        x: bossInitialX + Math.min(25, Math.floor(stateB.cardMods.corpseShrapnelRadius * ROAD_TO_WORLD_SCALE - 2)),
         y: bossInitialY,
         vx: 0,
         vy: 0,
@@ -3484,15 +3508,21 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
       summonCooldownTicks: 999,
       hitFlashMs: 0,
     });
-    // 4 fragile ashers inside overheat blast radius so blast kills them -> kill-vent drops heat & clears extra lock same tick!
-    for (let k = 0; k < 4; k += 1) {
+    // Fragile ashers inside overheat blast radius so blast kills them -> kill-vent drops heat & clears extra lock same tick!
+    const blastEffP2 = getCardEffect('chassis-overheat-blast', 'overheat_blast');
+    const ventEffP2 = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
+    const p2KillsNeeded = Math.max(
+      4,
+      Math.ceil(blastEffP2.extraLockSec / Math.max(0.01, ventEffP2.overheatLockCutSec)) + 2,
+    );
+    for (let k = 0; k < p2KillsNeeded; k += 1) {
       stateB.ashers.push({
         id: 410 + k,
         kind: 'standard',
         name: '爬行灰者',
         archetype: 'crawler',
         hardness: 0,
-        x: HIGHWAY_LANES[k]!,
+        x: HIGHWAY_LANES[k % HIGHWAY_LANES.length]!,
         y: 740,
         vx: 0,
         vy: 0,
@@ -3518,5 +3548,91 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(exitedOverheat).toBe(true);
     expect(stateB.turret.overheated).toBe(false);
     expect(stateB.cardMods.fieldRepairHoldTicks).toBe(0);
+
+    // Verify ee286f3 kill_heat_vent maxHeatRefundPerSec leaky-bucket cap under dense burst kills
+    const capState = createSimState(7203, {
+      maxHp: 100,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 200,
+        spreadRad: 0,
+        pierce: 20,
+        critChance: 0,
+        projectileSpeed: 6000,
+        coolRate: 0,
+        maxHeat: 100,
+        heatPerShot: 0,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(capState, 'chassis-kill-vent')).toBe(true);
+    const refundCap = ventEffP2.maxHeatRefundPerSec ?? 14;
+    capState.turret.heat = 80;
+    for (let k = 0; k < 15; k += 1) {
+      capState.ashers.push({
+        id: 500 + k,
+        kind: 'standard',
+        name: '爬行灰者',
+        archetype: 'crawler',
+        hardness: 0,
+        x: TURRET_X,
+        y: 400 + k * 4,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 10,
+        maxHp: 10,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 1,
+        hitFlashMs: 0,
+      });
+    }
+    for (let t = 0; t < 6; t += 1) {
+      stepSim(capState, { aimX: TURRET_X, aimY: 200, holdFire: t === 0 });
+    }
+    expect(capState.kills).toBe(15);
+    // 15 * 2.5 = 37.5 uncapped, but leaky bucket caps burst refund strictly to <= maxHeatRefundPerSec (14) + 6 ticks refill!
+    const actualVented = 80 - capState.turret.heat;
+    expect(actualVented).toBeGreaterThanOrEqual(refundCap - 0.1);
+    expect(actualVented).toBeLessThanOrEqual(refundCap + (refundCap * 6) / TICK_RATE + 0.1);
+
+    // Kills at heat === 0 must NOT burn killHeatRefundBudget (1:1 parity with tools/balance/sim.ts)
+    capState.turret.heat = 0;
+    capState.turret.fireCooldown = 0;
+    capState.cardMods.killHeatRefundBudget = refundCap;
+    capState.ashers.push({
+      id: 600,
+      kind: 'standard',
+      name: '爬行灰者',
+      archetype: 'crawler',
+      hardness: 0,
+      x: TURRET_X,
+      y: 420,
+      vx: 0,
+      vy: 0,
+      radius: 14,
+      hp: 10,
+      maxHp: 10,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      speed: 0,
+      contactDamage: 10,
+      reward: 10,
+      isBoss: false,
+      formIndex: 1,
+      hitFlashMs: 0,
+    });
+    for (let t = 0; t < 6; t += 1) {
+      stepSim(capState, { aimX: TURRET_X, aimY: 200, holdFire: t === 0 });
+    }
+    expect(capState.kills).toBe(16);
+    expect(capState.cardMods.killHeatRefundBudget).toBeCloseTo(refundCap, 4);
   });
 });

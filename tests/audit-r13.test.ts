@@ -893,6 +893,7 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
         s.sim.phase = 'combat';
         s.sim.turret.heat = sc.heat;
         s.sim.turret.overheated = sc.overheated;
+        s.sim.turret.inRedlineZone = !sc.overheated && sc.heat >= 70 && sc.heat <= 90;
         s.visualTimeMs = 143;
         s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
 

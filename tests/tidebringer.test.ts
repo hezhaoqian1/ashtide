@@ -711,9 +711,9 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     boss.escortDamageReduction = 0;
     boss.phaseTransitionTicks = 27;
     boss.shield = 0;
-    miteLeft.x = TURRET_X - 55;
+    miteLeft.x = TURRET_X - 45;
     miteLeft.y = 400;
-    miteRight.x = TURRET_X + 55;
+    miteRight.x = TURRET_X + 45;
     miteRight.y = 400;
 
     // 1. Firing directly at invulnerable boss must pass straight through with ZERO hit events & ZERO bogus bounces onto mites
@@ -727,14 +727,14 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(miteLeft.hp).toBe(500);
     expect(miteRight.hp).toBe(500);
 
-    // 2. Shooting miteLeft while boss is still invulnerable must ricochet cleanly over to miteRight (110px <= 135.7px), NOT waste the bounce on boss!
+    // 2. Shooting miteLeft while boss is still invulnerable must ricochet cleanly over to miteRight (90px <= searchRadius*1.15), NOT waste the bounce on boss!
     boss.phaseTransitionTicks = 27;
     state.turret.fireCooldown = 0;
     for (let t = 0; t < 20; t += 1) {
       stepSim(state, { aimX: miteLeft.x, aimY: miteLeft.y, holdFire: t === 0 });
     }
-    expect(miteLeft.hp).toBeCloseTo(500 - 65, 3);
-    expect(miteRight.hp).toBeCloseTo(500 - 112, 3);
+    expect(miteLeft.hp).toBeCloseTo(500 - 100 * state.cardMods.ricochetDirectDamageMult, 3);
+    expect(miteRight.hp).toBeCloseTo(500 - 100 * state.cardMods.ricochetBouncedDamageMult, 3);
     expect(boss.hp).toBe(780);
   });
 
@@ -1135,9 +1135,9 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
 
     // Advance Boss to y = 100 (past TOP_ENGAGE_Y=74 so y + 28.5 = 128.5 > 74, still < BOSS_ENGAGE_Y=148)
     boss.y = 100;
-    miteLeft.x = TURRET_X - 55;
+    miteLeft.x = TURRET_X - 45;
     miteLeft.y = 115;
-    miteRight.x = TURRET_X + 55;
+    miteRight.x = TURRET_X + 45;
     miteRight.y = 115;
 
     // 1. Direct continuous firing at entering Boss: 0 hits, 0 damage, advances at exact 1.9x speed, cooldowns stay paused!
@@ -1163,8 +1163,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     for (let t = 0; t < 15; t += 1) {
       stepSim(state, { aimX: miteLeft.x, aimY: miteLeft.y, holdFire: t === 0 });
     }
-    expect(miteLeft.hp).toBeCloseTo(500 - 65, 3);
-    expect(miteRight.hp).toBeCloseTo(500 - 112, 3);
+    expect(miteLeft.hp).toBeCloseTo(500 - 100 * state.cardMods.ricochetDirectDamageMult, 3);
+    expect(miteRight.hp).toBeCloseTo(500 - 100 * state.cardMods.ricochetBouncedDamageMult, 3);
     expect(boss.hp).toBe(780);
     expect(boss.shield).toBe(218);
 

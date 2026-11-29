@@ -22,7 +22,7 @@
 | 固定时间步长 | `60 Hz`，单 tick `dt = 1 / 60 s`（`16.6667 ms`） | `TICK_RATE = 60`, `FIXED_DT`, `FIXED_DT_MS` |
 | 速度与移速保护 | 像素/秒（`px/s`）；灰者生成时若 `spec.speed` 为负数或非有限值则回退 `DEFAULT_ASHER_SPEC.speed`，仅显式 `0` 保留静止靶标语义，所有移动灰者乘算速度倍率后保底 `>= MIN_MOVING_ASHER_SPEED` 防止顶线外死锁 | `MIN_MOVING_ASHER_SPEED = 4` |
 | 角度 | 弧度（`rad`），`0` 指向右，`-π/2` 指向上；瞄准输入先钳制 `aimY <= turret.y - 16`，最终扇区限位 `[-π + 0.16, -0.16]` | `MIN_AIM_ANGLE`, `MAX_AIM_ANGLE`, `AIM_Y_MIN_OFFSET = 16` |
-| 热量 | `0 ~ maxHeat`（默认 `0 ~ 100`）；持续开火期间累积热量不散热，达到 `maxHeat` 进入过热锁定；仅在过热、主动停火（`holdFire: false`）或潮间休整（`1.6×`）时散热，过热后降至 `maxHeat * overheatUnlockRatio` 解锁 | `DEFAULT_TURRET_SPEC` |
+| 热量与 4 档净热量射速 | `0 ~ maxHeat`（默认 `0 ~ 100`）；**净热量持续被动散热口径**：非过热状态下每 tick 持续按 `coolRate * (1 + tuningCoolRateBonus) * coolMult * FIXED_DT` 被动散热（开火时同样持续散热），每档净产热 `= fireRate * fireRateMult * heatPerShot * heatPerShotMult - coolRate`；4 档（`0 省热` / `1 标准` / `2 急射` / `3 超频`）保证全炮型 `0` 档净产热 `<= 0` 可无限连射、`3` 档 `~1.6~2.5s` 冲击红线/过热；热量位于 `[70%, 90%]` 红线区且未过热时享受 `+REDLINE_DAMAGE_BONUS` 增伤；达到 `maxHeat` 进入过热锁死后沿用更快的 `overheatCoolRate` 冷却至 `maxHeat * overheatUnlockRatio` 解锁；主动停火（`holdFire: false`）与潮间休整（`1.6×`）保留全额被动散热 | `DEFAULT_TURRET_SPEC`, `THROTTLE_TIERS`, `REDLINE_MIN_RATIO`, `REDLINE_MAX_RATIO`, `REDLINE_DAMAGE_BONUS`, `getThrottleTierSpec`, `computeNetHeatPerSec`, `isInRedlineZone` |
 | 硬度与闪白 | `hardness ∈ [0, 1]`（无甲无盾为 `0`）；受击闪白时长 `flashMs = Math.round(80 * (1 - hardness * 0.55))`（无甲 `80ms`，高甲/带盾更短，下限 `36ms`） | `BASE_HIT_FLASH_MS = 80`, `HIT_FLASH_HARDNESS_FACTOR = 0.55` |
 | 碰撞与同道软分离 | 子弹采用连续扫掠线段-圆碰撞；新发射子弹首帧扫掠起点为炮台中心 `(turret.x, turret.y)` 防止贴脸穿模；普通灰者对进入顶栏（`y = 66`）下方可视区（`y + radius > TOP_ENGAGE_Y = 74`）生效；`isBoss === true` 执潮者须完整步入画面 `y >= BOSS_ENGAGE_Y = 148` 后才正式接战（入场期间 `1.9×` 速沿中道推进、免疫弹体/贯穿预留/跳弹/过热泄爆，且技能冷却暂停；完成入场后 `entranceComplete = true` 永久解锁，后续被击退亦不重入无敌）。每帧推进位移后对存活移动灰者（`vy > 0`）按 `id` 升序执行确定性同道软分离（优先按体型反比横向绕行并严格钳位公路 `[roadLeft + r, roadRight - r]`，对已入场近距对子施加轻微纵向让行且绝不推回不可射击区；绝不扰动 `speed === 0` 静止靶标） | `TURRET_MUZZLE_LENGTH = 34`, `TOP_ENGAGE_Y = 74`, `BOSS_ENGAGE_Y = 148`, `BOSS_ENTRANCE_SPEED_MULT = 1.9` |
 | 执潮者预警与中道清路 | 待刷执潮者距生成 `<= BOSS_WARNING_LEAD_TICKS = 120`（`2.0s`）时触发单次 `boss_warning` 事件并启动清道倒计时（第 5 潮 `spawnDelaySec = 3` 即 tick 60 触发、倒计时 `120 → 0`）；在预警窗与执潮者入场（`isBossEntering(boss)`）全过程期间，中路 `[centerX - 95, centerX + 95]` 内且 `y < 520` 的存活移动小怪按 `2.2 px/tick` 柔和向两侧车道分流（`id % 2` 确定性破平，严格钳位路宽，不扰动静止靶标），同步新刷非 Boss 小怪若原定 `laneX` 落在 `[centerX - 60, centerX + 60]` 内则确定性改道至外侧车道 `HIGHWAY_LANES[0]` / `HIGHWAY_LANES[4]`（按 `spawnedCount % 2` 交替） | `BOSS_WARNING_LEAD_TICKS = 120`, `BOSS_CORRIDOR_HALF_WIDTH = 95` |
@@ -80,6 +80,8 @@ export interface SimInput {
   readonly aimY: number;                 // 逻辑世界坐标 Y（0..960，内部钳位 <= turret.y - 16）
   readonly holdFire?: boolean;           // 默认 true（自动开火）；false 表示主动停火降温
   readonly selectedCardIndex?: number | null; // phase === 'upgrade' 时传入 0..upgradeChoices.length-1 选卡并开启下一潮
+  readonly throttleTier?: ThrottleTier | null; // 可选：直接设定 0..3 档位（优先于 throttleDelta）
+  readonly throttleDelta?: number;       // 可选：相对增减档位（如滚轮 / Q / E / 底栏 - + 传入 ±1）
 }
 ```
 
@@ -140,7 +142,7 @@ export interface SimState {
 
 ### 实体与修饰器关键字段
 
-- **`TurretState`**：`x, y, aimAngle, spec (TurretSpec，武器 ID 在 spec.id、热量上限在 spec.maxHeat), fireCooldown, heat, overheated, overheatExtraLockTicks, recoil, shotsFired`
+- **`TurretState`**：`x, y, aimAngle, spec (TurretSpec，武器 ID 在 spec.id、热量上限在 spec.maxHeat), fireCooldown, heat, overheated, overheatExtraLockTicks, recoil, shotsFired, throttleTier (0|1|2|3), throttleLabel ('省热'|'标准'|'急射'|'超频'), inRedlineZone, redlineMinRatio (0.70), redlineMaxRatio (0.90), redlineDamageBonus`（全量参与 `hashSimState` 并透传至 `RenderTurretSnapshot`）
 - **`TideState`**：`tide, name, isBossTide, totalToSpawn, spawnedCount, killedInTide, breachedInTide, intermissionTicksLeft, intermissionDurationTicks, pendingUpgradeAfterClear, tideTick, pendingSpawns, bossWarningTicksLeft, bossWarningName, bossWarningEmitted`（全量参与 `hashSimState`）
 - **`Asher`**：`id, kind, name, archetype, x, y, vx, vy, radius, hp, maxHp, shield, maxShield, armor, hardness, speed, contactDamage, reward, isBoss, formIndex, hitFlashMs`，以及执潮者扩展可选字段（全量参与 `hashSimState`）：`entranceComplete?, tidebringerId?, phaseTransitionTicks?, stopRange?, shieldDamageReduction?, kbResist?, escortAuraRadius?, escortDamageReduction?, pressureCooldownTicks?, telegraphKind?, telegraphTicksLeft?, telegraphTotalTicks?, surgeTicksLeft?, summonCooldownTicks?, summonedInPhaseCount?`
 - **`RenderWorldSnapshot`（`src/render/contracts.ts` & `simAdapter.ts`）**：除基础战场与炮台字段外，透传 `bossWarningActive?, bossWarningProgress? (0..1), bossWarningName?, bossCorridorCenterX? (270), bossCorridorHalfWidth? (95)` 供表现层驱动 2s 红边脉动、横幅、号角与中路清道预警箭。
@@ -164,6 +166,7 @@ export interface SimState {
 | `hit` | `targetId, x, y, damage, isCrit, shieldDamage, hpDamage, armorMitigated, hardness, piercedCount, angle, flashMs` | 子弹或过热泄爆命中灰者；`x/y` 为撞击点，`damage` 为破甲与护甲减伤后总伤，`piercedCount` 首个目标为 `0`、穿透后递增，`flashMs` 驱动受击闪白时长 |
 | `kill` | `targetId, kind, x, y, radius, angle, overkillDamage, isCrit, isBoss, isSplit, reward` | 灰者血量归零被击杀；`overkillDamage` 为溢出伤害，`isSplit` 标识裂生原型，`reward` 为乘算 `rewardMultiplier` 后的实际废料 |
 | `overheat` | `entered: boolean` | `entered: true` 进入过热锁定；`entered: false` 冷却或杀烬急冷解锁可继续开火 |
+| `throttle_change` | `tier: ThrottleTier, prevTier: ThrottleTier` | 射速档位在 `0..3` 间发生有效切换时派发（同步透传至 `RenderThrottleChangeEvent` 驱动棘轮音效与底栏切档高光） |
 | `overheat_blast` | `x, y, radius, hitCount` | 装配熔芯泄爆并在过热瞬间引爆炮壁前全路宽横带热浪震爆；`x/y` 为防线中心 `(turret.x, defenseLineY)`，`radius` 为纵深世界像素半径（`defenseLineY - y <= radius + r`），`hitCount` 为波及灰者数 |
 | `turret_hit` | `targetId, damage, remainingHp, sourceX, sourceY` | 灰者越过 `defenseLineY` 造成防线扣血（已乘算 `breachDamageMultiplier × incomingDamageMultiplier`） |
 | `tide_start` | `tide, totalTides, isBossTide` | 新一潮开始（含第 1 潮初始化与选卡后开启下一潮） |

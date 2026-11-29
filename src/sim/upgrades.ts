@@ -109,6 +109,8 @@ function round4(value: number): number {
 export function createDefaultCardModifiers(): CardModifiers {
   return {
     killOverheatCutSec: 0,
+    killHeatRefundMaxPerSec: 0,
+    killHeatRefundBudget: 0,
     missingHpFireRatePer10Pct: 0,
     missingHpHeatPer10Pct: 0,
     tideRepairMultiplier: 1,
@@ -496,6 +498,15 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       cm.killOverheatCutSec = round2(
         baseCut + sanitizeFinite(effect.overheatLockCutSec, 0, 0, 1_000),
       );
+
+      const refundCap = sanitizeFinite(effect.maxHeatRefundPerSec ?? 0, 0, 0, 1_000_000);
+      if (refundCap > 0) {
+        const nextCap = round2(
+          sanitizeFinite(cm.killHeatRefundMaxPerSec, 0, 0, 1_000_000) + refundCap,
+        );
+        cm.killHeatRefundMaxPerSec = nextCap;
+        cm.killHeatRefundBudget = nextCap;
+      }
       break;
     }
 

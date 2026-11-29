@@ -1232,6 +1232,80 @@ export class BossDeathFxController {
     fb.triggeredBlastY = lastBlastY;
 
     // Compute WCAG 2.1 SC 2.3.1 flash-safe single-envelope incandescent core glow or molten-amber non-flash silhouette cue
+    this.populateFeedbackGlowAndCue(fb, flashAllowed, flashIntensity);
+
+    // Check if entire spectacle has completed cleanly
+    if (!this.hasPendingOrActiveWork()) {
+      this.sequenceRunning = false;
+    }
+
+    return fb;
+  }
+
+  /**
+   * Zero-advance accessibility resync (e.g. toggling [B] Flash-OFF during 115ms boss_kill hitstop freeze
+   * or right after triggerBossDeath) without advancing timers, spawning stages, or emitting shakes.
+   */
+  syncAccessibility(
+    accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
+  ): BossDeathStepFeedback {
+    const fb = this.feedbackScratch;
+    fb.secondaryBlastCount = 0;
+    fb.secondaryBlastTriggered = false;
+    fb.shakeImpulse = 0;
+    fb.shakeMagnitude = 0;
+    fb.triggeredStageIndex = -1;
+    fb.triggeredBlastX = this.originX;
+    fb.triggeredBlastY = this.originY;
+    fb.coreGlowAlpha = 0;
+    fb.coreGlowX = this.originX;
+    fb.coreGlowY = this.originY;
+    fb.coreGlowRadius = 0;
+    fb.nonFlashCueAlpha = 0;
+    fb.nonFlashCueColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+    fb.nonFlashCueX = this.originX;
+    fb.nonFlashCueY = this.originY;
+    fb.nonFlashCueRadius = 0;
+
+    if (!this.sequenceRunning) {
+      return fb;
+    }
+
+    const flashIntensity = clamp01(accessibility.flashIntensity);
+    const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
+
+    for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
+      const m = this.blastMeta[i];
+      const slot = this.blastSlots[i];
+      if (m && slot && m.active) {
+        this.syncBlastVisuals(slot, m, flashAllowed, flashIntensity);
+      }
+    }
+    for (let i = 0; i < MAX_SHOCK_RINGS; i += 1) {
+      const m = this.ringMeta[i];
+      const slot = this.ringSlots[i];
+      if (m && slot && m.active) {
+        this.syncRingVisuals(slot, m, flashAllowed, flashIntensity);
+      }
+    }
+    for (let i = 0; i < MAX_SMOKE_PUFFS; i += 1) {
+      const m = this.smokeMeta[i];
+      const slot = this.smokeSlots[i];
+      if (m && slot && m.active) {
+        this.syncSmokeVisuals(slot, m, flashAllowed, flashIntensity);
+      }
+    }
+
+    this.rebuildVisualViews();
+    this.populateFeedbackGlowAndCue(fb, flashAllowed, flashIntensity);
+    return fb;
+  }
+
+  private populateFeedbackGlowAndCue(
+    fb: MutableBossDeathStepFeedback,
+    flashAllowed: boolean,
+    flashIntensity: number,
+  ): void {
     if (flashAllowed) {
       const glowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA * flashIntensity;
       if (this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS) {
@@ -1288,13 +1362,6 @@ export class BossDeathFxController {
       fb.nonFlashCueY = bestNonFlashY;
       fb.nonFlashCueRadius = fb.nonFlashCueAlpha > 0 ? bestNonFlashRadius : 0;
     }
-
-    // Check if entire spectacle has completed cleanly
-    if (!this.hasPendingOrActiveWork()) {
-      this.sequenceRunning = false;
-    }
-
-    return fb;
   }
 
   getActiveExplosionsView(): readonly BossExplosionBlast[] {

@@ -1,4 +1,5 @@
 import {
+  BOSS_MIN_COLOSSAL_RADIUS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
@@ -53,7 +54,7 @@ const STRESS_WARDEN_SPEC: AsherSpec = {
   maxShield: 240,
   armor: 30,
   speed: 28,
-  radius: 26,
+  radius: BOSS_MIN_COLOSSAL_RADIUS,
   isBoss: true,
   formIndex: 1,
 };
