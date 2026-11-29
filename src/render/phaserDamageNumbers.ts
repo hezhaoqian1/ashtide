@@ -21,8 +21,6 @@ function finiteOr(value: number, fallback: number): number {
 const COLOR_CRIT_PLATE_BG = parseHexColor(PALETTE.damageNumber.critPlateBg);
 const COLOR_CRIT_GOLD = parseHexColor(PALETTE.damageNumber.critGold);
 const COLOR_CRIT_ACCENT = parseHexColor(PALETTE.damageNumber.critAccent);
-const COLOR_CRIT_STAR_CORE = 0xfffdf2;
-const COLOR_CRIT_STAR_RIM = 0xff9f1c;
 const COLOR_CRIT_SPARK_CORE = parseHexColor(PALETTE.damageNumber.crit);
 const COLOR_ARMORED_TICK = parseHexColor(PALETTE.damageNumber.armoredTick);
 const COLOR_NORMAL_FILL = parseHexColor(PALETTE.damageNumber.normal);
@@ -30,11 +28,18 @@ const COLOR_STROKE = parseHexColor(PALETTE.damageNumber.stroke);
 
 interface PooledMainText {
   readonly obj: Phaser.GameObjects.Text;
+  boundItemId: number | null;
   text: string;
   tier: DamageNumberTier | null;
   fontSizePx: number;
   color: string;
   strokeColor: string;
+  depth: number;
+}
+
+interface PooledCritBadge {
+  readonly obj: Phaser.GameObjects.Text;
+  boundItemId: number | null;
 }
 
 interface Point2D {
@@ -87,11 +92,15 @@ function traceFlatPoly(
 export class PhaserDamageNumberRenderer {
   // Strict Z-order matching canvasRenderer:
   // baseGfx (36: X-slashes, armored //, normal baseline) -> non-crit texts (37)
-  // -> critGfx (38: crit plates, bevels, starbursts, tab fills) -> crit texts & '暴击' badges (39)
+  // -> critGfx (38: compact chamfered crit plates & tab fills) -> crit texts & '暴击' badges (39)
   private readonly baseGfx: Phaser.GameObjects.Graphics;
   private readonly critGfx: Phaser.GameObjects.Graphics;
   private readonly mainTexts: PooledMainText[];
-  private readonly critBadges: Phaser.GameObjects.Text[];
+  private readonly critBadges: PooledCritBadge[];
+  private readonly mainSlotById = new Map<number, number>();
+  private readonly badgeSlotById = new Map<number, number>();
+  private readonly seenIds = new Set<number>();
+  private readonly seenCritIds = new Set<number>();
   private readonly capacity: number;
   private readonly ptA: Point2D = { x: 0, y: 0 };
   private readonly ptB: Point2D = { x: 0, y: 0 };
@@ -126,17 +135,19 @@ export class PhaserDamageNumberRenderer {
 
       this.mainTexts.push({
         obj: mainObj,
+        boundItemId: null,
         text: '',
         tier: null,
         fontSizePx: 26,
         color: PALETTE.damageNumber.normal,
         strokeColor: PALETTE.damageNumber.stroke,
+        depth: 37,
       });
 
       const badgeObj = scene.add
         .text(0, 0, '暴击', {
           fontFamily: NUMBER_FONT_FAMILY,
-          fontSize: '11px',
+          fontSize: '10px',
           fontStyle: 'bold',
           color: '#FFFDF5',
           stroke: '#1A0B04',
@@ -148,8 +159,43 @@ export class PhaserDamageNumberRenderer {
         .setDepth(39)
         .setVisible(false);
 
-      this.critBadges.push(badgeObj);
+      this.critBadges.push({
+        obj: badgeObj,
+        boundItemId: null,
+      });
     }
+  }
+
+  private acquireMainSlot(itemId: number): PooledMainText | null {
+    const existingIdx = this.mainSlotById.get(itemId);
+    if (existingIdx !== undefined) {
+      return this.mainTexts[existingIdx] ?? null;
+    }
+    for (let i = 0; i < this.mainTexts.length; i += 1) {
+      const candidate = this.mainTexts[i];
+      if (candidate && candidate.boundItemId === null) {
+        candidate.boundItemId = itemId;
+        this.mainSlotById.set(itemId, i);
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  private acquireCritBadge(itemId: number): Phaser.GameObjects.Text | null {
+    const existingIdx = this.badgeSlotById.get(itemId);
+    if (existingIdx !== undefined) {
+      return this.critBadges[existingIdx]?.obj ?? null;
+    }
+    for (let i = 0; i < this.critBadges.length; i += 1) {
+      const candidate = this.critBadges[i];
+      if (candidate && candidate.boundItemId === null) {
+        candidate.boundItemId = itemId;
+        this.badgeSlotById.set(itemId, i);
+        return candidate.obj;
+      }
+    }
+    return null;
   }
 
   private drawArmoredAccent(
@@ -167,7 +213,6 @@ export class PhaserDamageNumberRenderer {
     const slashSkew = 2.6 * scale;
     const gap = 4.2 * scale;
 
-    // Dark backing for readability over white hit flash
     g.lineStyle(3.6 * scale, COLOR_STROKE, alpha * 0.9);
     g.beginPath();
     g.moveTo(baseX - gap - slashSkew, cy + slashH);
@@ -176,7 +221,6 @@ export class PhaserDamageNumberRenderer {
     g.lineTo(baseX + slashSkew, cy - slashH);
     g.strokePath();
 
-    // Cool slate-blue deflection double-slash //
     g.lineStyle(2.0 * scale, COLOR_ARMORED_TICK, alpha * 0.95);
     g.beginPath();
     g.moveTo(baseX - gap - slashSkew, cy + slashH);
@@ -231,60 +275,49 @@ export class PhaserDamageNumberRenderer {
     }
     const g = this.baseGfx;
 
-    // Short directional guide connector from entity crown toward plate underside
     const guideDx = cx - ox;
     const guideDy = cy - oy;
     const guideDist = Math.hypot(guideDx, guideDy);
     if (guideDist > 6) {
-      const leadLen = Math.min(12, guideDist * 0.42);
+      const leadLen = Math.min(10, guideDist * 0.38);
       const ux = guideDx / guideDist;
       const uy = guideDy / guideDist;
-      g.lineStyle(2, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
+      g.lineStyle(1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
       g.beginPath();
       g.moveTo(ox + ux * 3, oy + uy * 3);
       g.lineTo(ox + ux * (3 + leadLen), oy + uy * (3 + leadLen));
       g.strokePath();
     }
 
-    // Crossed razor X-fracture at struck entity edge
-    const arm1 = 16;
+    // Compact diagonal X-fracture at struck entity edge
+    const arm1 = 13;
     const a1 = -0.58;
-    const arm2 = 12;
+    const arm2 = 10;
     const a2 = 0.92;
     const c1 = Math.cos(a1) * arm1;
     const s1 = Math.sin(a1) * arm1;
     const c2 = Math.cos(a2) * arm2;
     const s2 = Math.sin(a2) * arm2;
 
-    g.lineStyle(3.2, COLOR_CRIT_GOLD, slashAlpha * 0.85);
+    g.lineStyle(2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
     g.beginPath();
     g.moveTo(ox - c1, oy - s1);
     g.lineTo(ox + c1, oy + s1);
     g.strokePath();
 
-    g.lineStyle(2.8, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
+    g.lineStyle(2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
     g.beginPath();
     g.moveTo(ox - c2, oy - s2);
     g.lineTo(ox + c2, oy + s2);
     g.strokePath();
 
-    g.lineStyle(1.5, COLOR_CRIT_SPARK_CORE, slashAlpha);
+    g.lineStyle(1.3, COLOR_CRIT_SPARK_CORE, slashAlpha);
     g.beginPath();
     g.moveTo(ox - c1 * 0.85, oy - s1 * 0.85);
     g.lineTo(ox + c1 * 0.85, oy + s1 * 0.85);
     g.moveTo(ox - c2 * 0.85, oy - s2 * 0.85);
     g.lineTo(ox + c2 * 0.85, oy + s2 * 0.85);
     g.strokePath();
-
-    // Tiny hot center spark diamond
-    g.fillStyle(COLOR_CRIT_SPARK_CORE, slashAlpha);
-    g.beginPath();
-    g.moveTo(ox, oy - 3.2);
-    g.lineTo(ox + 3.2, oy);
-    g.lineTo(ox, oy + 3.2);
-    g.lineTo(ox - 3.2, oy);
-    g.closePath();
-    g.fillPath();
   }
 
   private drawCritBackdrop(
@@ -302,12 +335,13 @@ export class PhaserDamageNumberRenderer {
     const buf = this.polyScratch;
     const cos = Math.cos(tiltRad);
     const sin = Math.sin(tiltRad);
-    const plateW = Math.max(76, item.text.length * fontSizePx * 0.66 + 38);
-    const plateH = Math.max(40, fontSizePx + 10);
+    // Compact chamfered crit plate without any '+' lookalike symbol so dense Tide 15 stays clear
+    const plateW = Math.max(54, item.text.length * fontSizePx * 0.62 + 18);
+    const plateH = Math.max(34, fontSizePx + 6);
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;
 
-    // 1. Entity-edge X-impact slash + short directional pointer guide on baseGfx
+    // 1. Entity-edge X-impact slash on baseGfx
     const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * alpha;
     if (slashAlpha > 0.01) {
       const ox = finiteOr(item.originX, cx);
@@ -315,9 +349,9 @@ export class PhaserDamageNumberRenderer {
       this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha);
     }
 
-    // 2. 45-degree chamfered deep-charcoal plate (#120D0A, 0.92 alpha) — zero allocations
-    const cSmall = 5.5;
-    const cBig = 10;
+    // 2. Compact 45-degree chamfered obsidian plate (#120D0A, 0.88 alpha)
+    const cSmall = 4.5;
+    const cBig = 8.5;
     buf[0] = -halfW + cSmall;
     buf[1] = -halfH;
     buf[2] = halfW - cBig;
@@ -335,96 +369,56 @@ export class PhaserDamageNumberRenderer {
     buf[14] = -halfW;
     buf[15] = -halfH + cSmall;
 
-    g.fillStyle(COLOR_CRIT_PLATE_BG, 0.92 * alpha);
+    g.fillStyle(COLOR_CRIT_PLATE_BG, 0.88 * alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
     g.fillPath();
 
-    // Outer 2.2px scorching gold border (#FFE066)
-    const borderW = Math.max(1.8, 2.2 * Math.min(scale, 1.35));
+    // Outer 2px scorching gold border (#FFE066)
+    const borderW = Math.max(1.6, 2.0 * Math.min(scale, 1.3));
     g.lineStyle(borderW, COLOR_CRIT_GOLD, alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
     g.strokePath();
 
-    // Left 3.5px incandescent orange energy bar (#FF6B2B)
-    buf[0] = -halfW + 3.5;
-    buf[1] = -halfH + 6.5;
-    buf[2] = -halfW + 7;
-    buf[3] = -halfH + 6.5;
-    buf[4] = -halfW + 7;
-    buf[5] = halfH - 9.5;
-    buf[6] = -halfW + 3.5;
-    buf[7] = halfH - 9.5;
+    // Left 3px incandescent orange energy bar (#FF6B2B)
+    buf[0] = -halfW + 3;
+    buf[1] = -halfH + 5.5;
+    buf[2] = -halfW + 6;
+    buf[3] = -halfH + 5.5;
+    buf[4] = -halfW + 6;
+    buf[5] = halfH - 8;
+    buf[6] = -halfW + 3;
+    buf[7] = halfH - 8;
     g.fillStyle(COLOR_CRIT_ACCENT, alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 4, this.ptScratch);
     g.fillPath();
 
-    // Protruding diagonal slash gleams at top-right and bottom-left corners
-    projectLocal(cx, cy, halfW - 5, -halfH + 5, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, halfW + 7.5, -halfH - 5, cos, sin, scale, this.ptB);
-    g.lineStyle(2.2, COLOR_CRIT_GOLD, alpha * 0.92);
-    g.beginPath();
-    g.moveTo(this.ptA.x, this.ptA.y);
-    g.lineTo(this.ptB.x, this.ptB.y);
-    g.strokePath();
-    g.lineStyle(1.1, COLOR_CRIT_SPARK_CORE, alpha);
+    // Crisp 5px diagonal corner gleams (compact, zero clutter)
+    projectLocal(cx, cy, halfW - 4, -halfH + 4, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, halfW + 5.5, -halfH - 3.5, cos, sin, scale, this.ptB);
+    g.lineStyle(1.8, COLOR_CRIT_GOLD, alpha * 0.9);
     g.beginPath();
     g.moveTo(this.ptA.x, this.ptA.y);
     g.lineTo(this.ptB.x, this.ptB.y);
     g.strokePath();
 
-    projectLocal(cx, cy, -halfW + 5, halfH - 5, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, -halfW - 7.5, halfH + 5, cos, sin, scale, this.ptB);
-    g.lineStyle(2.2, COLOR_CRIT_ACCENT, alpha * 0.92);
-    g.beginPath();
-    g.moveTo(this.ptA.x, this.ptA.y);
-    g.lineTo(this.ptB.x, this.ptB.y);
-    g.strokePath();
-    g.lineStyle(1.1, COLOR_CRIT_GOLD, alpha);
+    projectLocal(cx, cy, -halfW + 4, halfH - 4, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, -halfW - 5.5, halfH + 3.5, cos, sin, scale, this.ptB);
+    g.lineStyle(1.8, COLOR_CRIT_ACCENT, alpha * 0.9);
     g.beginPath();
     g.moveTo(this.ptA.x, this.ptA.y);
     g.lineTo(this.ptB.x, this.ptB.y);
     g.strokePath();
 
-    // 3. Inside-left pure-vector 4-point starburst emblem (8 sharp vertices)
-    const starCx = -halfW + 19;
-    const starOuter = 8.8;
-    const starInner = 2.9;
-    g.beginPath();
-    for (let k = 0; k < 8; k += 1) {
-      const ang = (k * Math.PI) / 4;
-      const rad = k % 2 === 0 ? starOuter : starInner;
-      projectLocal(
-        cx,
-        cy,
-        starCx + Math.cos(ang) * rad,
-        Math.sin(ang) * rad,
-        cos,
-        sin,
-        scale,
-        this.ptScratch,
-      );
-      if (k === 0) {
-        g.moveTo(this.ptScratch.x, this.ptScratch.y);
-      } else {
-        g.lineTo(this.ptScratch.x, this.ptScratch.y);
-      }
-    }
-    g.closePath();
-    g.fillStyle(COLOR_CRIT_STAR_CORE, alpha);
-    g.fillPath();
-    g.lineStyle(1.4, COLOR_CRIT_STAR_RIM, alpha);
-    g.strokePath();
-
-    // 4. Top-left slanted '暴击' orange-red micro-tab + gold top edge
-    const tabLeft = -halfW + 6;
-    const tabRight = -halfW + 42;
-    const tabTop = -halfH - 11.5;
-    const tabBottom = -halfH + 2.5;
-    buf[0] = tabLeft + 3.5;
+    // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge
+    const tabLeft = -halfW + 5;
+    const tabRight = -halfW + 37;
+    const tabTop = -halfH - 10;
+    const tabBottom = -halfH + 2;
+    buf[0] = tabLeft + 3;
     buf[1] = tabTop;
     buf[2] = tabRight;
     buf[3] = tabTop;
-    buf[4] = tabRight - 3.5;
+    buf[4] = tabRight - 3;
     buf[5] = tabBottom;
     buf[6] = tabLeft;
     buf[7] = tabBottom;
@@ -432,15 +426,14 @@ export class PhaserDamageNumberRenderer {
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 4, this.ptScratch);
     g.fillPath();
 
-    projectLocal(cx, cy, tabLeft + 3.5, tabTop, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
     projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
-    g.lineStyle(1.5, COLOR_CRIT_GOLD, alpha);
+    g.lineStyle(1.4, COLOR_CRIT_GOLD, alpha);
     g.beginPath();
     g.moveTo(this.ptA.x, this.ptA.y);
     g.lineTo(this.ptB.x, this.ptB.y);
     g.strokePath();
 
-    // Position pooled '暴击' badge text on the micro-tab
     projectLocal(
       cx,
       cy,
@@ -455,11 +448,10 @@ export class PhaserDamageNumberRenderer {
     badgeText.setRotation(tiltRad);
     badgeText.setScale(scale);
     badgeText.setAlpha(alpha);
-    badgeText.setDepth(39);
     badgeText.setVisible(true);
 
-    // Center main crit integer slightly right of plate center to balance left starburst
-    projectLocal(cx, cy, 9, 1, cos, sin, scale, outTextPos);
+    // Center main crit integer cleanly inside compact plate (2px right to balance left orange bar)
+    projectLocal(cx, cy, 2, 1, cos, sin, scale, outTextPos);
   }
 
   private applyMainTextStyle(
@@ -467,31 +459,48 @@ export class PhaserDamageNumberRenderer {
     item: DamageNumberItem,
     fontSizePx: number,
   ): void {
+    const styleChanged =
+      slot.tier !== item.tier ||
+      slot.fontSizePx !== fontSizePx ||
+      slot.color !== item.color ||
+      slot.strokeColor !== item.strokeColor;
+    const textChanged = slot.text !== item.text;
+    if (!styleChanged && !textChanged) {
+      return;
+    }
+
     const obj = slot.obj;
-    if (slot.text !== item.text) {
+    if (styleChanged) {
+      const fontWeight = item.tier === 'crit' ? '900' : item.tier === 'normal' ? '800' : '700';
+      const strokeW = item.tier === 'crit' ? 6 : item.tier === 'normal' ? 5 : 4;
+      const isCrit = item.tier === 'crit';
+      // Single batched style update avoids 6x redundant Canvas2D rasterizations & WebGL texture uploads
+      obj.setStyle({
+        fontFamily: NUMBER_FONT_FAMILY,
+        fontSize: `${fontSizePx}px`,
+        fontStyle: fontWeight,
+        color: item.color,
+        stroke: item.strokeColor,
+        strokeThickness: strokeW,
+        shadow: isCrit
+          ? { offsetX: 0, offsetY: 2.5, color: PALETTE.damageNumber.critShadow, blur: 0, stroke: true, fill: true }
+          : { offsetX: 0, offsetY: 0, color: PALETTE.damageNumber.stroke, blur: 0, stroke: false, fill: false },
+      });
+      slot.tier = item.tier;
+      slot.fontSizePx = fontSizePx;
+      slot.color = item.color;
+      slot.strokeColor = item.strokeColor;
+    }
+
+    if (textChanged) {
       obj.setText(item.text);
       slot.text = item.text;
     }
-    if (slot.fontSizePx !== fontSizePx) {
-      obj.setFontSize(fontSizePx);
-      slot.fontSizePx = fontSizePx;
-    }
-    if (slot.color !== item.color) {
-      obj.setColor(item.color);
-      slot.color = item.color;
-    }
-    if (slot.tier !== item.tier || slot.strokeColor !== item.strokeColor) {
-      const fontWeight = item.tier === 'crit' ? '900' : item.tier === 'normal' ? '800' : '700';
-      const strokeW = item.tier === 'crit' ? 7 : item.tier === 'normal' ? 5 : 4;
-      obj.setFontStyle(fontWeight);
-      obj.setStroke(item.strokeColor, strokeW);
-      if (item.tier === 'crit') {
-        obj.setShadow(0, 3, PALETTE.damageNumber.critShadow, 0, true, true);
-      } else {
-        obj.setShadow(0, 0, PALETTE.damageNumber.stroke, 0, false, false);
-      }
-      slot.tier = item.tier;
-      slot.strokeColor = item.strokeColor;
+
+    const targetDepth = item.tier === 'crit' ? 39 : 37;
+    if (slot.depth !== targetDepth) {
+      obj.setDepth(targetDepth);
+      slot.depth = targetDepth;
     }
   }
 
@@ -521,26 +530,54 @@ export class PhaserDamageNumberRenderer {
       );
     }
 
-    let usedMain = 0;
-    let usedBadges = 0;
+    // Pass 1: release only slots whose bound item id expired (or left crit tier for badges)
+    this.seenIds.clear();
+    this.seenCritIds.clear();
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item) {
+        this.seenIds.add(item.id);
+        if (item.tier === 'crit') {
+          this.seenCritIds.add(item.id);
+        }
+      }
+    }
 
-    // Strictly render in armored -> normal -> crit order with zero per-frame allocations
+    for (const [id, idx] of this.mainSlotById) {
+      if (!this.seenIds.has(id)) {
+        const slot = this.mainTexts[idx];
+        if (slot) {
+          slot.boundItemId = null;
+          slot.obj.setVisible(false);
+        }
+        this.mainSlotById.delete(id);
+      }
+    }
+
+    for (const [id, idx] of this.badgeSlotById) {
+      if (!this.seenCritIds.has(id)) {
+        const badge = this.critBadges[idx];
+        if (badge) {
+          badge.boundItemId = null;
+          badge.obj.setVisible(false);
+        }
+        this.badgeSlotById.delete(id);
+      }
+    }
+
+    // Pass 2: render in armored -> normal -> crit order using stable id-bound slots
     for (let t = 0; t < TIER_RENDER_ORDER.length; t += 1) {
       const targetTier = TIER_RENDER_ORDER[t];
       for (let i = 0; i < items.length; i += 1) {
-        if (usedMain >= this.capacity) {
-          break;
-        }
         const item = items[i];
         if (!item || item.tier !== targetTier) {
           continue;
         }
 
-        const slot = this.mainTexts[usedMain];
+        const slot = this.acquireMainSlot(item.id);
         if (!slot) {
           continue;
         }
-        usedMain += 1;
 
         const cx = finiteOr(item.x, 0);
         const cy = finiteOr(item.y, 0);
@@ -559,9 +596,8 @@ export class PhaserDamageNumberRenderer {
         } else if (item.tier === 'normal') {
           this.drawNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
         } else {
-          const badge = this.critBadges[usedBadges];
+          const badge = this.acquireCritBadge(item.id);
           if (badge) {
-            usedBadges += 1;
             this.drawCritBackdrop(
               item,
               fontSizePx,
@@ -583,22 +619,7 @@ export class PhaserDamageNumberRenderer {
         slot.obj.setRotation(tiltRad);
         slot.obj.setScale(scale);
         slot.obj.setAlpha(alpha);
-        slot.obj.setDepth(item.tier === 'crit' ? 39 : 37);
         slot.obj.setVisible(true);
-      }
-    }
-
-    for (let i = usedMain; i < this.mainTexts.length; i += 1) {
-      const slot = this.mainTexts[i];
-      if (slot) {
-        slot.obj.setVisible(false);
-      }
-    }
-
-    for (let i = usedBadges; i < this.critBadges.length; i += 1) {
-      const badge = this.critBadges[i];
-      if (badge) {
-        badge.setVisible(false);
       }
     }
   }
@@ -608,13 +629,17 @@ export class PhaserDamageNumberRenderer {
       return;
     }
     this.destroyed = true;
+    this.mainSlotById.clear();
+    this.badgeSlotById.clear();
+    this.seenIds.clear();
+    this.seenCritIds.clear();
     this.baseGfx.destroy();
     this.critGfx.destroy();
     for (let i = 0; i < this.mainTexts.length; i += 1) {
       this.mainTexts[i]?.obj.destroy();
     }
     for (let i = 0; i < this.critBadges.length; i += 1) {
-      this.critBadges[i]?.destroy();
+      this.critBadges[i]?.obj.destroy();
     }
   }
 }

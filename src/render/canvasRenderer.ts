@@ -1140,57 +1140,48 @@ function drawCanvasCritImpactSlash(
 
   ctx.save();
   if (gDist > 6) {
-    const leadLen = Math.min(12, gDist * 0.42);
+    const leadLen = Math.min(10, gDist * 0.36);
     const ux = gdx / gDist;
     const uy = gdy / gDist;
-    ctx.globalAlpha = slashAlpha * 0.78;
+    ctx.globalAlpha = slashAlpha * 0.72;
     ctx.strokeStyle = PALETTE.damageNumber.critAccent;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.moveTo(ox + ux * 3, oy + uy * 3);
     ctx.lineTo(ox + ux * (3 + leadLen), oy + uy * (3 + leadLen));
     ctx.stroke();
   }
 
-  const c1 = Math.cos(-0.58) * 16;
-  const s1 = Math.sin(-0.58) * 16;
-  const c2 = Math.cos(0.92) * 12;
-  const s2 = Math.sin(0.92) * 12;
+  const c1 = Math.cos(-0.58) * 13;
+  const s1 = Math.sin(-0.58) * 13;
+  const c2 = Math.cos(0.92) * 10;
+  const s2 = Math.sin(0.92) * 10;
 
   ctx.globalAlpha = slashAlpha * 0.85;
   ctx.strokeStyle = PALETTE.damageNumber.critGold;
-  ctx.lineWidth = 3.2;
+  ctx.lineWidth = 2.8;
   ctx.beginPath();
   ctx.moveTo(ox - c1, oy - s1);
   ctx.lineTo(ox + c1, oy + s1);
   ctx.stroke();
 
-  ctx.globalAlpha = slashAlpha * 0.82;
+  ctx.globalAlpha = slashAlpha * 0.8;
   ctx.strokeStyle = PALETTE.damageNumber.critAccent;
-  ctx.lineWidth = 2.8;
+  ctx.lineWidth = 2.2;
   ctx.beginPath();
   ctx.moveTo(ox - c2, oy - s2);
   ctx.lineTo(ox + c2, oy + s2);
   ctx.stroke();
 
-  ctx.globalAlpha = slashAlpha;
+  ctx.globalAlpha = slashAlpha * 0.95;
   ctx.strokeStyle = PALETTE.damageNumber.crit;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1.3;
   ctx.beginPath();
-  ctx.moveTo(ox - c1 * 0.85, oy - s1 * 0.85);
-  ctx.lineTo(ox + c1 * 0.85, oy + s1 * 0.85);
-  ctx.moveTo(ox - c2 * 0.85, oy - s2 * 0.85);
-  ctx.lineTo(ox + c2 * 0.85, oy + s2 * 0.85);
+  ctx.moveTo(ox - c1 * 0.82, oy - s1 * 0.82);
+  ctx.lineTo(ox + c1 * 0.82, oy + s1 * 0.82);
+  ctx.moveTo(ox - c2 * 0.82, oy - s2 * 0.82);
+  ctx.lineTo(ox + c2 * 0.82, oy + s2 * 0.82);
   ctx.stroke();
-
-  ctx.fillStyle = PALETTE.damageNumber.crit;
-  tracePolygon(ctx, [
-    [ox, oy - 3.2],
-    [ox + 3.2, oy],
-    [ox, oy + 3.2],
-    [ox - 3.2, oy],
-  ]);
-  ctx.fill();
   ctx.restore();
 }
 
@@ -1236,7 +1227,9 @@ function drawDamageNumbers(
     const maxX = rawMinX <= rawMaxX ? rawMaxX : roadMidX;
 
     const padY = Math.min(Math.max(24, boxH * 0.5 + 4), roadHeight * 0.25);
-    const rawMinY = road.top + padY;
+    const critTopPad = item.tier === 'crit' ? 18 : 0;
+    const topPadY = Math.min(Math.max(24, boxH * 0.5 + 4) + critTopPad, roadHeight * 0.25);
+    const rawMinY = road.top + topPadY;
     const rawMaxY = road.bottom - padY;
     const minY = rawMinY <= rawMaxY ? rawMinY : roadMidY;
     const maxY = rawMinY <= rawMaxY ? rawMaxY : roadMidY;
@@ -1267,12 +1260,12 @@ function drawDamageNumbers(
     ctx.globalAlpha = drawAlpha;
 
     if (item.tier === 'crit') {
-      const plateW = Math.max(76, item.text.length * fontSizePx * 0.66 + 38);
-      const plateH = Math.max(40, fontSizePx + 10);
+      const plateW = Math.max(54, item.text.length * fontSizePx * 0.62 + 18);
+      const plateH = Math.max(34, fontSizePx + 6);
       const halfW = plateW * 0.5;
       const halfH = plateH * 0.5;
-      const cSmall = 5.5;
-      const cBig = 10;
+      const cSmall = 4.5;
+      const cBig = 8.5;
 
       const platePoly: readonly (readonly [number, number])[] = [
         [-halfW + cSmall, -halfH],
@@ -1285,101 +1278,64 @@ function drawDamageNumbers(
         [-halfW, -halfH + cSmall],
       ];
 
-      // 45-degree chamfered deep-charcoal plate
+      // Compact 45-degree chamfered deep-charcoal plate (no '+' starburst lookalike)
       ctx.save();
-      ctx.globalAlpha = 0.92 * drawAlpha;
+      ctx.globalAlpha = 0.88 * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
       tracePolygon(ctx, platePoly);
       ctx.fill();
       ctx.restore();
 
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2;
       tracePolygon(ctx, platePoly);
       ctx.stroke();
 
       // Left incandescent orange energy bar
       ctx.fillStyle = PALETTE.damageNumber.critAccent;
-      ctx.fillRect(-halfW + 3.5, -halfH + 6.5, 3.5, Math.max(4, plateH - 16));
+      ctx.fillRect(-halfW + 3, -halfH + 5.5, 3, Math.max(4, plateH - 13.5));
 
-      // Protruding diagonal slash gleams
+      // Crisp 5px diagonal corner gleams
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(halfW - 5, -halfH + 5);
-      ctx.lineTo(halfW + 7.5, -halfH - 5);
-      ctx.stroke();
-
-      ctx.strokeStyle = PALETTE.damageNumber.crit;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(halfW - 5, -halfH + 5);
-      ctx.lineTo(halfW + 7.5, -halfH - 5);
+      ctx.moveTo(halfW - 4, -halfH + 4);
+      ctx.lineTo(halfW + 5.5, -halfH - 3.5);
       ctx.stroke();
 
       ctx.strokeStyle = PALETTE.damageNumber.critAccent;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(-halfW + 5, halfH - 5);
-      ctx.lineTo(-halfW - 7.5, halfH + 5);
-      ctx.stroke();
-
-      ctx.strokeStyle = PALETTE.damageNumber.critGold;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(-halfW + 5, halfH - 5);
-      ctx.lineTo(-halfW - 7.5, halfH + 5);
-      ctx.stroke();
-
-      // Inside-left pure-vector 4-point starburst emblem (8 vertices)
-      const starCx = -halfW + 19;
-      const starOuter = 8.8;
-      const starInner = 2.9;
-      ctx.beginPath();
-      for (let k = 0; k < 8; k += 1) {
-        const ang = (k * Math.PI) / 4;
-        const rad = k % 2 === 0 ? starOuter : starInner;
-        const sx = starCx + Math.cos(ang) * rad;
-        const sy = Math.sin(ang) * rad;
-        if (k === 0) {
-          ctx.moveTo(sx, sy);
-        } else {
-          ctx.lineTo(sx, sy);
-        }
-      }
-      ctx.closePath();
-      ctx.fillStyle = '#FFFDF2';
-      ctx.fill();
-      ctx.strokeStyle = '#FF9F1C';
-      ctx.lineWidth = 1.4;
+      ctx.moveTo(-halfW + 4, halfH - 4);
+      ctx.lineTo(-halfW - 5.5, halfH + 3.5);
       ctx.stroke();
 
       // Top-left slanted '暴击' orange-red micro-tab
-      const tabLeft = -halfW + 6;
-      const tabRight = -halfW + 42;
-      const tabTop = -halfH - 11.5;
-      const tabBottom = -halfH + 2.5;
+      const tabLeft = -halfW + 5;
+      const tabRight = -halfW + 37;
+      const tabTop = -halfH - 10;
+      const tabBottom = -halfH + 2;
       ctx.save();
       ctx.globalAlpha = 0.96 * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.critAccent;
       tracePolygon(ctx, [
-        [tabLeft + 3.5, tabTop],
+        [tabLeft + 3, tabTop],
         [tabRight, tabTop],
-        [tabRight - 3.5, tabBottom],
+        [tabRight - 3, tabBottom],
         [tabLeft, tabBottom],
       ]);
       ctx.fill();
       ctx.restore();
 
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(tabLeft + 3.5, tabTop);
+      ctx.moveTo(tabLeft + 3, tabTop);
       ctx.lineTo(tabRight, tabTop);
       ctx.stroke();
 
       ctx.font =
-        '700 11px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
+        '700 10px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#1A0B04';
       const badgeMidX = (tabLeft + tabRight) * 0.5;
@@ -1388,18 +1344,18 @@ function drawDamageNumbers(
       ctx.fillStyle = '#FFFDF5';
       ctx.fillText('暴击', badgeMidX, badgeMidY);
 
-      // Main crit integer
+      // Main crit integer cleanly centered inside compact plate
       ctx.font = `900 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
-      ctx.lineWidth = 7;
+      ctx.lineWidth = 6.5;
       ctx.strokeStyle = PALETTE.damageNumber.critShadow;
-      ctx.strokeText(item.text, 9, 4);
+      ctx.strokeText(item.text, 2, 3.5);
 
-      ctx.lineWidth = 6.2;
+      ctx.lineWidth = 5.8;
       ctx.strokeStyle = item.strokeColor;
-      ctx.strokeText(item.text, 9, 1);
+      ctx.strokeText(item.text, 2, 1);
 
       ctx.fillStyle = item.color;
-      ctx.fillText(item.text, 9, 1);
+      ctx.fillText(item.text, 2, 1);
     } else if (item.tier === 'armored') {
       const numHalfW = Math.max(12, item.text.length * fontSizePx * 0.31);
       const baseX = -(numHalfW + 6);

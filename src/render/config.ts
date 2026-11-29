@@ -160,11 +160,11 @@ export const DEFAULT_FEEL_CONFIG: FeelConfig = {
       popDurationMs: 0,
     },
     crit: {
-      fontSizePx: 34,
-      risePx: 54,
-      lifetimeMs: 840,
-      popScaleStart: 1.42,
-      popDurationMs: 135,
+      fontSizePx: 30,
+      risePx: 50,
+      lifetimeMs: 800,
+      popScaleStart: 1.32,
+      popDurationMs: 125,
     },
   },
   screenShake: {

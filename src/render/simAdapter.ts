@@ -25,17 +25,20 @@ export interface SimEventAdapterContext {
   readonly enemyKinds?: ReadonlyMap<number, EnemyArchetype>;
 }
 
-function mapWeaponKind(weaponId: string): WeaponKind {
-  switch (weaponId) {
+export function mapWeaponKind(weaponId: string): WeaponKind {
+  switch (weaponId.toLowerCase()) {
     case 'heavy_cannon':
     case 'ridgebreaker':
       return 'heavy_cannon';
     case 'scattergun':
     case 'scatter_gun':
+    case 'mawbore':
       return 'scattergun';
     case 'pierce_lance':
+    case 'ashlance':
       return 'pierce_lance';
     case 'boomerang_blade':
+    case 'tidereel':
       return 'boomerang_blade';
     case 'incendiary_mortar':
     case 'cinderlob':
@@ -80,17 +83,33 @@ export function mapKillEnemyKind(
   if (normalized.includes('warden') || normalized.includes('boss')) {
     return 'boss';
   }
-  if (normalized.includes('sprinter') || normalized.includes('rusher')) {
+  if (
+    normalized.includes('sprinter') ||
+    normalized.includes('rusher') ||
+    normalized.includes('dart') ||
+    normalized.includes('mite')
+  ) {
     return 'rusher';
   }
-  if (normalized.includes('armored') || normalized.includes('shield')) {
+  if (
+    normalized.includes('armored') ||
+    normalized.includes('shield') ||
+    normalized.includes('carapace')
+  ) {
     return 'armored';
   }
-  if (normalized.includes('splitter')) {
+  if (
+    normalized.includes('splitter') ||
+    normalized.includes('fissure') ||
+    normalized.includes('husk')
+  ) {
     return 'splitter';
   }
   if (normalized.includes('spitter')) {
     return 'spitter';
+  }
+  if (normalized.includes('crawler') || normalized.includes('dragger')) {
+    return 'crawler';
   }
   return 'crawler';
 }
@@ -257,6 +276,15 @@ export function adaptSimEventsToRenderEvents(
           });
         }
         break;
+      case 'overheat_blast':
+        out.push({
+          type: 'overheat',
+          x: ev.x,
+          y: ev.y,
+          heat: ctx?.heat ?? 100,
+          maxHeat: ctx?.maxHeat ?? 100,
+        });
+        break;
       case 'turret_hit': {
         const tx = ctx?.turretX ?? ev.sourceX;
         const ty = ctx?.turretY ?? ev.sourceY;
@@ -299,6 +327,8 @@ export function adaptSimEventsToRenderEvents(
           tide: ctx?.tide ?? 5,
         });
         break;
+      case 'upgrade_offered':
+      case 'upgrade_picked':
       case 'run_end':
         break;
     }

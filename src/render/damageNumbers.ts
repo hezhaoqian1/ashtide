@@ -54,6 +54,7 @@ export interface DamageNumberItem {
 
 const SAFE_MARGIN_X = 36;
 const SAFE_MARGIN_Y = 24;
+const CRIT_TOP_TAB_CLEARANCE_PX = 18;
 const OVERLAP_GAP_X = 6;
 const OVERLAP_GAP_Y = 4;
 const ENTITY_FOLLOW_MS = 120;
@@ -65,8 +66,8 @@ const CRIT_COMBO_STEP_X = 20;
 const RIGHT_WALL_MIRROR_MARGIN_PX = 104;
 const CRIT_OVERSHOOT_RATIO = 0.62;
 const CRIT_OVERSHOOT_SCALE = 0.94;
-const CRIT_TILT_START_RAD = -0.095;
-const CRIT_TILT_REST_RAD = -0.025;
+const CRIT_TILT_START_RAD = -0.08;
+const CRIT_TILT_REST_RAD = -0.019;
 const CRIT_SLASH_DURATION_MS = 130;
 const EMPTY_PENDING_SLASHES: readonly PendingImpactSlash[] = [];
 
@@ -127,8 +128,8 @@ function computeVisualBox(
   switch (tier) {
     case 'crit':
       return {
-        boxWidth: Math.max(84, len * fontSizePx * 0.68 + 40),
-        boxHeight: fontSizePx + 24,
+        boxWidth: Math.max(58, len * fontSizePx * 0.64 + 20),
+        boxHeight: fontSizePx + 14,
       };
     case 'armored':
       return {
@@ -163,6 +164,7 @@ function computeSafeRect(
   boxHeight: number,
   bounds: RenderRoadBounds | null,
   reserveRiseHeadroom: boolean,
+  extraTopPadPx = 0,
 ): SafeRect | null {
   if (!bounds) {
     return null;
@@ -183,10 +185,13 @@ function computeSafeRect(
 
   const height = bounds.bottom - bounds.top;
   const desiredPadY = Math.max(SAFE_MARGIN_Y, boxHeight * 0.5 + 4);
+  const safeExtraTop =
+    Number.isFinite(extraTopPadPx) && extraTopPadPx > 0 ? extraTopPadPx : 0;
   const padY = Math.min(desiredPadY, height * 0.25);
+  const topPadY = Math.min(desiredPadY + safeExtraTop, height * 0.25);
   const maxY = bounds.bottom - padY;
   const headroom = reserveRiseHeadroom ? Math.max(0, risePx) : 0;
-  const minY = Math.min(maxY, bounds.top + padY + headroom);
+  const minY = Math.min(maxY, bounds.top + topPadY + headroom);
   return { minX, maxX, minY, maxY };
 }
 
@@ -207,11 +212,11 @@ function resolveComboTaper(
     case 0:
       return { scaleMult: 1, alphaMult: 1, riseMult: 1, driftVx: 4 * dirX };
     case 1:
-      return { scaleMult: 0.9, alphaMult: 0.84, riseMult: 0.86, driftVx: 8 * dirX };
+      return { scaleMult: 0.93, alphaMult: 0.9, riseMult: 0.86, driftVx: 8 * dirX };
     case 2:
-      return { scaleMult: 0.82, alphaMult: 0.7, riseMult: 0.74, driftVx: 11 * dirX };
+      return { scaleMult: 0.88, alphaMult: 0.82, riseMult: 0.74, driftVx: 11 * dirX };
     default:
-      return { scaleMult: 0.76, alphaMult: 0.58, riseMult: 0.66, driftVx: 13 * dirX };
+      return { scaleMult: 0.85, alphaMult: 0.78, riseMult: 0.66, driftVx: 13 * dirX };
   }
 }
 
@@ -369,6 +374,7 @@ export class DamageNumberPool {
   private nextId = 1;
   private clockMs = 0;
   private targetComboMap = new Map<string, TargetComboEntry>();
+  private readonly activeIndicesScratch: number[] = [];
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
 
@@ -628,7 +634,14 @@ export class DamageNumberPool {
     chainedFrom: DamageNumberSlot | null,
     tier: DamageNumberTier,
   ): { readonly x: number; readonly y: number; readonly resolvedDirX: 1 | -1 } {
-    const safeRect = computeSafeRect(risePx, boxWidth, boxHeight, bounds, reserveRiseHeadroom);
+    const safeRect = computeSafeRect(
+      risePx,
+      boxWidth,
+      boxHeight,
+      bounds,
+      reserveRiseHeadroom,
+      tier === 'crit' ? CRIT_TOP_TAB_CLEARANCE_PX : 0,
+    );
     const jitterScaleX = useTargetCascade ? Math.min(1.5, this.config.jitterX * 0.1) : this.config.jitterX;
     const jitterScaleY = useTargetCascade ? Math.min(1.2, this.config.jitterY * 0.12) : this.config.jitterY;
     const jx = (this.nextRandom() * 2 - 1) * jitterScaleX;
@@ -675,7 +688,10 @@ export class DamageNumberPool {
       entityAnchor &&
       safeRect &&
       plannedY < safeRect.minY &&
-      Math.abs(safeRect.minY - entityAnchor.y) < entityAnchor.radius + boxHeight * 0.48
+      Math.abs(safeRect.minY - entityAnchor.y) <
+        entityAnchor.radius +
+          boxHeight * 0.48 +
+          (tier === 'crit' && safeRect.minY >= entityAnchor.y ? CRIT_TOP_TAB_CLEARANCE_PX : 0)
     ) {
       // First hit right below the top HUD edge: offset laterally to the open shoulder so
       // the popup never covers the struck enemy's flashing silhouette, and align the combo
@@ -829,7 +845,14 @@ export class DamageNumberPool {
 
   private getSlotFlightRect(slot: DamageNumberSlot): SafeRect | null {
     const effectiveBounds = slot.hasBoundsOverride ? slot.overrideBounds : this.roadBounds;
-    return computeSafeRect(0, slot.boxWidth, slot.boxHeight, effectiveBounds, false);
+    return computeSafeRect(
+      0,
+      slot.boxWidth,
+      slot.boxHeight,
+      effectiveBounds,
+      false,
+      slot.tier === 'crit' ? CRIT_TOP_TAB_CLEARANCE_PX : 0,
+    );
   }
 
   spawn(params: DamageNumberSpawnParams): DamageNumberItem {
@@ -864,9 +887,9 @@ export class DamageNumberPool {
     const originX = anchorEntityX;
     const originY = hasEntityAnchor ? anchorEntityY - safeEntityRadius : safeY;
     const baseAnchorX = anchorEntityX;
-    // Clear overhead HP/shield micro-bars (bar sits at entityY - r - 10) so numerals never look like "-24"
+    // Clear overhead HP + shield micro-bars (bar + boss shield reach entityY - r - 27.5)
     const baseAnchorY = hasEntityAnchor
-      ? anchorEntityY - safeEntityRadius - (tier === 'crit' ? 32 : 26)
+      ? anchorEntityY - safeEntityRadius - (tier === 'crit' ? 38 : 30)
       : safeY;
     const entityAnchor: EntityAnchor | null = hasEntityAnchor
       ? {
@@ -1070,7 +1093,8 @@ export class DamageNumberPool {
   }
 
   private resolveActiveCollisions(): void {
-    const activeIndices: number[] = [];
+    const activeIndices = this.activeIndicesScratch;
+    activeIndices.length = 0;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
       if (slot && slot.active && slot.revealDelayMs <= 0) {
@@ -1084,7 +1108,7 @@ export class DamageNumberPool {
     const minX = this.config.minSpacingX;
     const minY = this.config.minSpacingY;
 
-    for (let pass = 0; pass < 2; pass += 1) {
+    for (let pass = 0; pass < 4; pass += 1) {
       let movedAny = false;
       for (let ai = 0; ai < activeIndices.length; ai += 1) {
         const indexA = activeIndices[ai];
