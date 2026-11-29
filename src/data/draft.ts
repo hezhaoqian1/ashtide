@@ -411,10 +411,13 @@ export function generateFieldTuningOffer(
     return [];
   }
 
-  const tideNum =
-    options.tideNumber !== undefined && Number.isFinite(options.tideNumber)
-      ? options.tideNumber
-      : undefined;
+  if (
+    options.tideNumber !== undefined &&
+    (!Number.isFinite(options.tideNumber) || options.tideNumber < 1)
+  ) {
+    return [];
+  }
+  const tideNum = options.tideNumber;
   const isFullHp =
     options.currentHp !== undefined &&
     options.maxHp !== undefined &&

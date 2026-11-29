@@ -1572,4 +1572,22 @@ describe('Ashtide game data validation', () => {
     ];
     expect(validateGameData(deadBarrage).errors.some((e) => e.includes('shorter than phase stopRange'))).toBe(true);
   });
+
+  it('fails closed in generateFieldTuningOffer on NaN or < 1 tideNumber (F11.3)', () => {
+    const nanOffer = generateFieldTuningOffer({
+      tunings: FIELD_TUNINGS,
+      offerCount: 3,
+      rng: createRng(20261129),
+      tideNumber: Number.NaN,
+    });
+    expect(nanOffer).toEqual([]);
+
+    const zeroOffer = generateFieldTuningOffer({
+      tunings: FIELD_TUNINGS,
+      offerCount: 3,
+      rng: createRng(20261129),
+      tideNumber: 0,
+    });
+    expect(zeroOffer).toEqual([]);
+  });
 });

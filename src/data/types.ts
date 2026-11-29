@@ -597,7 +597,8 @@ export interface TidebringerSummonDef {
 }
 
 /**
- * Typed oppression mechanics executed deterministically by src/sim and tools/balance/sim.ts.
+ * Typed oppression mechanics data contract shared by src/sim and tools/balance/sim.ts
+ * (data-contract & validator verified now; simulator combat execution ships in Round 4B).
  */
 export type TidebringerPressureDef =
   | {
