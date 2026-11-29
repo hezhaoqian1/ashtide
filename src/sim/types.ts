@@ -1,0 +1,307 @@
+export type AsherArchetype =
+  | 'crawler'
+  | 'sprinter'
+  | 'armored'
+  | 'splitter'
+  | 'spitter'
+  | 'warden';
+
+export type SimPhase =
+  | 'combat'
+  | 'intermission'
+  | 'upgrade'
+  | 'boss_intro'
+  | 'victory'
+  | 'defeat';
+
+export interface WorldBounds {
+  readonly width: number;
+  readonly height: number;
+  readonly roadLeft: number;
+  readonly roadRight: number;
+  readonly defenseLineY: number;
+}
+
+export interface SimInput {
+  readonly aimX: number;
+  readonly aimY: number;
+  readonly holdFire?: boolean;
+  readonly selectedCardIndex?: number | null;
+}
+
+export interface TurretSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly fireRate: number;
+  readonly damage: number;
+  readonly critChance: number;
+  readonly critMultiplier: number;
+  readonly projectileSpeed: number;
+  readonly projectileRadius: number;
+  readonly spreadRad: number;
+  readonly projectileCount: number;
+  readonly pierce: number;
+  readonly maxHeat: number;
+  readonly heatPerShot: number;
+  readonly coolRate: number;
+  readonly overheatCoolRate: number;
+  readonly overheatUnlockRatio: number;
+}
+
+export interface AsherSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly archetype: AsherArchetype;
+  readonly maxHp: number;
+  readonly maxShield: number;
+  readonly armor: number;
+  readonly speed: number;
+  readonly radius: number;
+  readonly contactDamage: number;
+  readonly reward: number;
+  readonly isBoss?: boolean;
+  readonly formIndex?: number;
+}
+
+export interface TideSpawnGroup {
+  readonly spec: AsherSpec;
+  readonly count: number;
+  readonly spawnIntervalTicks: number;
+  readonly startDelayTicks?: number;
+  readonly laneX?: readonly number[];
+}
+
+export interface TideConfig {
+  readonly tide: number;
+  readonly name: string;
+  readonly isBossTide: boolean;
+  readonly intermissionTicks: number;
+  readonly groups: readonly TideSpawnGroup[];
+}
+
+export interface PendingSpawn {
+  readonly spawnAtTick: number;
+  readonly spec: AsherSpec;
+  readonly laneX: number | null;
+}
+
+export interface TideState {
+  tide: number;
+  name: string;
+  isBossTide: boolean;
+  totalToSpawn: number;
+  spawnedCount: number;
+  killedInTide: number;
+  breachedInTide: number;
+  intermissionTicksLeft: number;
+  intermissionDurationTicks: number;
+  tideTick: number;
+  pendingSpawns: PendingSpawn[];
+}
+
+export interface TurretState {
+  x: number;
+  y: number;
+  aimAngle: number;
+  spec: TurretSpec;
+  fireCooldown: number;
+  heat: number;
+  overheated: boolean;
+  recoil: number;
+  shotsFired: number;
+}
+
+export interface Asher {
+  id: number;
+  kind: string;
+  name: string;
+  archetype: AsherArchetype;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  hp: number;
+  maxHp: number;
+  shield: number;
+  maxShield: number;
+  armor: number;
+  hardness: number;
+  speed: number;
+  contactDamage: number;
+  reward: number;
+  isBoss: boolean;
+  formIndex: number;
+  hitFlashMs: number;
+}
+
+export interface Projectile {
+  id: number;
+  weaponId: string;
+  x: number;
+  y: number;
+  prevX: number;
+  prevY: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  damage: number;
+  isCrit: boolean;
+  pierceLeft: number;
+  piercedCount: number;
+  hitIds: number[];
+  lifeTicks: number;
+}
+
+export interface UpgradeChoiceView {
+  readonly id: string;
+  readonly name: string;
+  readonly category: string;
+  readonly summary: string;
+}
+
+export interface RunSummary {
+  readonly outcome: 'victory' | 'defeat';
+  readonly finalTide: number;
+  readonly kills: number;
+  readonly score: number;
+  readonly scrap: number;
+  readonly elapsedMs: number;
+}
+
+export interface FireEvent {
+  readonly type: 'fire';
+  readonly tick: number;
+  readonly weaponId: string;
+  readonly muzzleX: number;
+  readonly muzzleY: number;
+  readonly angle: number;
+  readonly heatRatio: number;
+}
+
+export interface HitEvent {
+  readonly type: 'hit';
+  readonly tick: number;
+  readonly targetId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly damage: number;
+  readonly isCrit: boolean;
+  readonly shieldDamage: number;
+  readonly hpDamage: number;
+  readonly armorMitigated: number;
+  readonly hardness: number;
+  readonly piercedCount: number;
+  readonly angle: number;
+  readonly flashMs: number;
+}
+
+export interface KillEvent {
+  readonly type: 'kill';
+  readonly tick: number;
+  readonly targetId: number;
+  readonly kind: string;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly angle: number;
+  readonly overkillDamage: number;
+  readonly isCrit: boolean;
+  readonly isBoss: boolean;
+  readonly isSplit: boolean;
+  readonly reward: number;
+}
+
+export interface OverheatEvent {
+  readonly type: 'overheat';
+  readonly tick: number;
+  readonly entered: boolean;
+}
+
+export interface TurretHitEvent {
+  readonly type: 'turret_hit';
+  readonly tick: number;
+  readonly targetId: number;
+  readonly damage: number;
+  readonly remainingHp: number;
+  readonly sourceX: number;
+  readonly sourceY: number;
+}
+
+export interface TideStartEvent {
+  readonly type: 'tide_start';
+  readonly tick: number;
+  readonly tide: number;
+  readonly totalTides: number;
+  readonly isBossTide: boolean;
+}
+
+export interface TideClearEvent {
+  readonly type: 'tide_clear';
+  readonly tick: number;
+  readonly tide: number;
+}
+
+export interface BossSpawnEvent {
+  readonly type: 'boss_spawn';
+  readonly tick: number;
+  readonly bossId: number;
+  readonly name: string;
+  readonly formIndex: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface RunEndEvent {
+  readonly type: 'run_end';
+  readonly tick: number;
+  readonly outcome: 'victory' | 'defeat';
+  readonly finalTide: number;
+  readonly kills: number;
+  readonly score: number;
+}
+
+export type SimEvent =
+  | FireEvent
+  | HitEvent
+  | KillEvent
+  | OverheatEvent
+  | TurretHitEvent
+  | TideStartEvent
+  | TideClearEvent
+  | BossSpawnEvent
+  | RunEndEvent;
+
+export interface SimState {
+  seed: number;
+  rngState: number;
+  tick: number;
+  elapsedMs: number;
+  phase: SimPhase;
+  world: WorldBounds;
+  hp: number;
+  maxHp: number;
+  tide: number;
+  totalTides: number;
+  tideProgress: number;
+  tideState: TideState;
+  scrap: number;
+  score: number;
+  kills: number;
+  turret: TurretState;
+  ashers: Asher[];
+  projectiles: Projectile[];
+  upgradeChoices: readonly UpgradeChoiceView[];
+  summary: RunSummary | null;
+  nextEntityId: number;
+  lastEvents: SimEvent[];
+}
+
+export type TideProvider = (tide: number) => TideConfig;
+
+export interface CreateSimOptions {
+  readonly turretSpec?: TurretSpec;
+  readonly totalTides?: number;
+  readonly maxHp?: number;
+  readonly tideProvider?: TideProvider;
+}
