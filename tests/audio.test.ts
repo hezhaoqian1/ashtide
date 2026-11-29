@@ -6,7 +6,10 @@ import {
   normalizeAudioSettings,
   resolveAudioWeaponKind,
 } from '../src/audio/index.ts';
-import { REDLINE_WARN_COOLDOWN_MS } from '../src/audio/soundEngine.ts';
+import {
+  HEAT_VENT_COOLDOWN_MS,
+  REDLINE_WARN_COOLDOWN_MS,
+} from '../src/audio/soundEngine.ts';
 import type {
   AudioBufferLike,
   AudioBufferSourceNodeLike,
@@ -2558,6 +2561,408 @@ describe('ProceduralSoundEngine', () => {
     expect(mockCtx.totalVoiceNodeCount()).toBe(disposedNodes);
 
     // Clickless exponential ramp to 0.0001 + 5ms linear tail to exact 0.
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes passive and kill-vent pneumatic cues via playHeatVent() with 260ms anti-spam cooldown, <=0.09 gain cap, independent throttle key, and headless/locked/muted/disposed guards', () => {
+    expect(HEAT_VENT_COOLDOWN_MS).toBe(260);
+
+    // Headless no-op guard.
+    const headlessEngine = new ProceduralSoundEngine();
+    expect(() => headlessEngine.playHeatVent()).not.toThrow();
+    expect(headlessEngine.playHeatVent()).toBe(false);
+    expect(() => headlessEngine.playHeatVent(false)).not.toThrow();
+    expect(headlessEngine.playHeatVent(false)).toBe(false);
+    expect(() => headlessEngine.playHeatVent(true)).not.toThrow();
+    expect(headlessEngine.playHeatVent(true)).toBe(false);
+
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 1313,
+    });
+    // Locked engine before unlock() allocates zero nodes.
+    expect(engine.playHeatVent(false)).toBe(false);
+    expect(engine.playHeatVent(true)).toBe(false);
+    expect(mockCtx.oscillators.length).toBe(0);
+    expect(mockCtx.bufferSources.length).toBe(0);
+    expect(mockCtx.filters.length).toBe(0);
+
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    // Passive [Space] heat vent (isKillVent = false).
+    const passiveOscStart = mockCtx.oscillators.length;
+    const passiveBufStart = mockCtx.bufferSources.length;
+    const passiveFltStart = mockCtx.filters.length;
+    const passiveGainStart = mockCtx.gains.length;
+    expect(engine.playHeatVent(false)).toBe(true);
+
+    const passiveOscs = mockCtx.oscillators.slice(passiveOscStart);
+    const passiveBufs = mockCtx.bufferSources.slice(passiveBufStart);
+    const passiveFilters = mockCtx.filters.slice(passiveFltStart);
+    const passiveGains = mockCtx.gains.slice(passiveGainStart);
+
+    expect(passiveOscs.length).toBe(1);
+    expect(passiveBufs.length).toBe(1);
+    expect(passiveFilters.length).toBe(1);
+    expect(passiveGains.length).toBe(2);
+
+    const passiveValveOsc = passiveOscs[0];
+    expect(passiveValveOsc?.type).toBe('triangle');
+    const passiveValveStartHz = passiveValveOsc?.frequency.ops[0]?.value ?? 0;
+    expect(passiveValveStartHz).toBeCloseTo(1720, 3);
+    expect(passiveValveOsc?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(passiveValveOsc?.frequency.ops[1]?.value).toBeCloseTo(1120, 3);
+    expect((passiveValveOsc?.stoppedAt ?? 0) - (passiveValveOsc?.startedAt ?? 0)).toBeCloseTo(
+      0.029,
+      4,
+    );
+
+    const passiveHissBuf = passiveBufs[0];
+    expect(passiveHissBuf?.buffer).toBe(mockCtx.buffers[0]);
+    const passiveHissDurSec = (passiveHissBuf?.stoppedAt ?? 0) - (passiveHissBuf?.startedAt ?? 0);
+    expect(passiveHissDurSec).toBeCloseTo(0.077, 4); // 72ms burst + 5ms stop pad
+    expect(passiveHissDurSec - 0.005).toBeGreaterThanOrEqual(0.065);
+    expect(passiveHissDurSec - 0.005).toBeLessThanOrEqual(0.09);
+
+    const passiveFilter = passiveFilters[0];
+    expect(passiveFilter?.type).toBe('bandpass');
+    const passiveFilterStartHz = passiveFilter?.frequency.ops[0]?.value ?? 0;
+    expect(passiveFilterStartHz).toBeCloseTo(2800, 3);
+    expect(passiveFilter?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(passiveFilter?.frequency.ops[1]?.value).toBeCloseTo(1350, 3);
+    expect(passiveFilter?.Q.value).toBeCloseTo(2.0, 4);
+
+    let passiveCombinedPeak = 0;
+    for (const g of passiveGains) {
+      const peak = g.gain.ops[1]?.value ?? 0;
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThanOrEqual(0.09);
+      passiveCombinedPeak += peak;
+    }
+    expect(passiveCombinedPeak).toBeCloseTo(0.065, 5);
+    expect(passiveCombinedPeak).toBeLessThanOrEqual(0.09);
+
+    // Strict 260ms anti-spam cooldown prevents sustained cooling chatter.
+    const nodesAfterPassive = mockCtx.totalVoiceNodeCount();
+    const throttledBefore = engine.getTelemetry().throttledCount;
+    const playedBefore = engine.getTelemetry().playedCount;
+
+    mockCtx.advanceTime(0.05); // 50ms < 260ms
+    expect(engine.playHeatVent(false)).toBe(false);
+    mockCtx.advanceTime(0.12); // 170ms < 260ms
+    expect(engine.playHeatVent(true)).toBe(false);
+    mockCtx.advanceTime(0.085); // 255ms < 260ms
+    expect(engine.playHeatVent()).toBe(false);
+
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterPassive);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 3);
+
+    // Independent throttle key: heat_vent cooldown does not block overheat, redline enter, or redline warn pulse.
+    expect(engine.playOverheat(true)).toBe(true);
+    expect(engine.playRedlineEnter()).toBe(true);
+    expect(engine.playRedlineWarnPulse()).toBe(true);
+    const playedAfterOthers = engine.getTelemetry().playedCount;
+
+    // Advancing past 260ms (265ms total since first vent) re-enables immediately even while other thermal cues are on cooldown.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.01); // 265ms >= 260ms
+    const killOscStart = mockCtx.oscillators.length;
+    const killBufStart = mockCtx.bufferSources.length;
+    const killFltStart = mockCtx.filters.length;
+    const killGainStart = mockCtx.gains.length;
+
+    expect(engine.playHeatVent(true)).toBe(true);
+    expect(engine.getTelemetry().playedCount).toBe(playedAfterOthers + 1);
+
+    const killOscs = mockCtx.oscillators.slice(killOscStart);
+    const killBufs = mockCtx.bufferSources.slice(killBufStart);
+    const killFilters = mockCtx.filters.slice(killFltStart);
+    const killGains = mockCtx.gains.slice(killGainStart);
+
+    expect(killOscs.length).toBe(1);
+    expect(killBufs.length).toBe(1);
+    expect(killFilters.length).toBe(1);
+    expect(killGains.length).toBe(2);
+
+    // Kill-vent has a brighter valve pop & brighter bandpass steam hiss than passive vent.
+    const killValveOsc = killOscs[0];
+    expect(killValveOsc?.type).toBe('triangle');
+    const killValveStartHz = killValveOsc?.frequency.ops[0]?.value ?? 0;
+    expect(killValveStartHz).toBeCloseTo(2480, 3);
+    expect(killValveStartHz).toBeGreaterThan(passiveValveStartHz);
+    expect(killValveOsc?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(killValveOsc?.frequency.ops[1]?.value).toBeCloseTo(1480, 3);
+    expect((killValveOsc?.stoppedAt ?? 0) - (killValveOsc?.startedAt ?? 0)).toBeCloseTo(0.037, 4);
+
+    const killHissBuf = killBufs[0];
+    expect(killHissBuf?.buffer).toBe(mockCtx.buffers[0]);
+    const killHissDurSec = (killHissBuf?.stoppedAt ?? 0) - (killHissBuf?.startedAt ?? 0);
+    expect(killHissDurSec).toBeCloseTo(0.093, 4); // 88ms burst + 5ms stop pad
+    expect(killHissDurSec - 0.005).toBeGreaterThanOrEqual(0.065);
+    expect(killHissDurSec - 0.005).toBeLessThanOrEqual(0.09);
+
+    const killFilter = killFilters[0];
+    expect(killFilter?.type).toBe('bandpass');
+    const killFilterStartHz = killFilter?.frequency.ops[0]?.value ?? 0;
+    expect(killFilterStartHz).toBeCloseTo(3600, 3);
+    expect(killFilterStartHz).toBeGreaterThan(passiveFilterStartHz);
+    expect(killFilter?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(killFilter?.frequency.ops[1]?.value).toBeCloseTo(1650, 3);
+    expect(killFilter?.Q.value).toBeCloseTo(2.4, 4);
+
+    let killCombinedPeak = 0;
+    for (const g of killGains) {
+      const peak = g.gain.ops[1]?.value ?? 0;
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThanOrEqual(0.09);
+      killCombinedPeak += peak;
+    }
+    expect(killCombinedPeak).toBeCloseTo(0.088, 5);
+    expect(killCombinedPeak).toBeGreaterThan(passiveCombinedPeak);
+    expect(killCombinedPeak).toBeLessThanOrEqual(0.09);
+
+    // Transient render failure rollback does not poison heat_vent cooldown.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.3);
+    mockCtx.failNextOscillator = true;
+    expect(engine.playHeatVent(false)).toBe(false);
+    expect(engine.playHeatVent(false)).toBe(true);
+
+    // Priority 2 voice-budget guard: cannot preempt priority 3 overheat, can preempt priority 1 gunfire.
+    const budgetCtx = new MockAudioContext();
+    const budgetEngine = new ProceduralSoundEngine({
+      contextFactory: () => budgetCtx,
+      maxVoices: 1,
+      seed: 1314,
+    });
+    budgetEngine.unlock();
+    budgetCtx.advanceTime(1.0);
+    expect(budgetEngine.playOverheat(true)).toBe(true); // priority 3 occupies sole voice
+    expect(budgetEngine.playHeatVent(false)).toBe(false); // priority 2 blocked by cap
+    expect(budgetEngine.playHeatVent(true)).toBe(false);
+    expect(budgetEngine.getTelemetry().throttledCount).toBe(2);
+
+    budgetCtx.triggerAllEnded();
+    budgetCtx.advanceTime(1.0);
+    expect(budgetEngine.playFire('ashrain', 0.85)).toBe(true); // priority 1 occupies sole voice
+    expect(budgetEngine.playHeatVent(false)).toBe(true); // priority 2 preempts priority 1 cleanly
+
+    // Mute, zero masterVolume, and dispose guards allocate zero nodes.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.5);
+    engine.setMuted(true);
+    const mutedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playHeatVent(false)).toBe(false);
+    expect(engine.playHeatVent(true)).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(mutedNodes);
+    engine.setMuted(false);
+
+    engine.setMasterVolume(0);
+    const zeroVolNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playHeatVent(true)).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(zeroVolNodes);
+    engine.setMasterVolume(0.8);
+
+    engine.dispose();
+    const disposedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playHeatVent(false)).toBe(false);
+    expect(engine.playHeatVent(true)).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(disposedNodes);
+
+    // Clickless exponential ramp to 0.0001 + 5ms linear tail to exact 0.
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes distinct, non-clipping fire audio across all 6 weapon kinds (ashrain, ridgebreaker, cinderlob, mawbore, ashlance, tidereel)', () => {
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 1414,
+    });
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    const whiteBuffer = mockCtx.buffers[0];
+    const pinkBuffer = mockCtx.buffers[1];
+    expect(whiteBuffer).toBeDefined();
+    expect(pinkBuffer).toBeDefined();
+
+    const weaponIds = [
+      'ashrain',
+      'ridgebreaker',
+      'cinderlob',
+      'mawbore',
+      'ashlance',
+      'tidereel',
+    ] as const;
+
+    interface WeaponFireProfile {
+      readonly id: (typeof weaponIds)[number];
+      readonly oscShapes: readonly OscillatorType[];
+      readonly oscStartHz: number;
+      readonly filterType: BiquadFilterType | 'none';
+      readonly filterStartHz: number;
+      readonly filterRampCount: number;
+      readonly noiseColor: 'white' | 'pink' | 'none';
+      readonly durationMs: number;
+      readonly combinedPeakGain: number;
+      readonly fingerprint: string;
+    }
+
+    const profiles = new Map<(typeof weaponIds)[number], WeaponFireProfile>();
+
+    // All 6 weapons fire back-to-back at identical timestamp without cross-throttling or erroring.
+    for (const weaponId of weaponIds) {
+      const oscStart = mockCtx.oscillators.length;
+      const bufStart = mockCtx.bufferSources.length;
+      const fltStart = mockCtx.filters.length;
+      const gainStart = mockCtx.gains.length;
+
+      expect(engine.playFire(weaponId, 0.35)).toBe(true);
+      // Each weapon has its own fire:<kind> throttle slot so none blocks another.
+      const createdOscs = mockCtx.oscillators.slice(oscStart);
+      const createdBufs = mockCtx.bufferSources.slice(bufStart);
+      const createdFilters = mockCtx.filters.slice(fltStart);
+      const createdGains = mockCtx.gains.slice(gainStart);
+
+      expect(createdOscs.length).toBeGreaterThanOrEqual(1);
+      expect(createdGains.length).toBeGreaterThanOrEqual(1);
+
+      let combinedPeakGain = 0;
+      for (const g of createdGains) {
+        const peak = g.gain.ops[1]?.value ?? 0;
+        expect(Number.isFinite(peak)).toBe(true);
+        expect(peak).toBeGreaterThan(0);
+        // Individual layer stays well below 0.5 headroom before master compressor.
+        expect(peak).toBeLessThan(0.5);
+        combinedPeakGain += peak;
+      }
+      // Combined peak gain across all simultaneous layers stays cleanly non-clipping (< 0.85 < 1.0).
+      expect(combinedPeakGain).toBeGreaterThan(0.1);
+      expect(combinedPeakGain).toBeLessThan(0.85);
+
+      const firstOsc = createdOscs[0];
+      const oscStartHz = firstOsc?.frequency.ops[0]?.value ?? 0;
+      const durationMs = Math.round(((firstOsc?.stoppedAt ?? 0) - (firstOsc?.startedAt ?? 0) - 0.005) * 1000);
+      const firstFilter = createdFilters[0];
+      const filterType: BiquadFilterType | 'none' = firstFilter?.type ?? 'none';
+      const filterStartHz = firstFilter?.frequency.ops[0]?.value ?? 0;
+      const filterRampCount =
+        firstFilter?.frequency.ops.filter((op) => op.op === 'exponentialRampToValueAtTime')
+          .length ?? 0;
+      const noiseColor: 'white' | 'pink' | 'none' =
+        createdBufs.length === 0
+          ? 'none'
+          : createdBufs[0]?.buffer === pinkBuffer
+            ? 'pink'
+            : 'white';
+      const oscShapes = createdOscs.map((o) => o.type);
+      const fingerprint = [
+        oscShapes.join('+'),
+        filterType,
+        `ramps:${filterRampCount}`,
+        noiseColor,
+        `dur:${durationMs}`,
+      ].join('|');
+
+      profiles.set(weaponId, {
+        id: weaponId,
+        oscShapes,
+        oscStartHz,
+        filterType,
+        filterStartHz,
+        filterRampCount,
+        noiseColor,
+        durationMs,
+        combinedPeakGain,
+        fingerprint,
+      });
+    }
+
+    // All 6 weapons must have pairwise distinct acoustic signatures.
+    const uniqueFingerprints = new Set(Array.from(profiles.values(), (p) => p.fingerprint));
+    expect(uniqueFingerprints.size).toBe(6);
+
+    // Distinctness spot-checks across all 6 weapon identities.
+    const ashrain = profiles.get('ashrain');
+    const ridgebreaker = profiles.get('ridgebreaker');
+    const cinderlob = profiles.get('cinderlob');
+    const mawbore = profiles.get('mawbore');
+    const ashlance = profiles.get('ashlance');
+    const tidereel = profiles.get('tidereel');
+
+    expect(ashrain?.durationMs).toBe(60);
+    expect(ridgebreaker?.durationMs).toBe(220);
+    expect(cinderlob?.durationMs).toBe(110);
+    expect(mawbore?.durationMs).toBe(165);
+    expect(ashlance?.durationMs).toBe(130);
+    expect(tidereel?.durationMs).toBe(180);
+
+    expect(ashrain?.oscShapes).toEqual(['triangle']);
+    expect(ashlance?.oscShapes).toEqual(['sawtooth', 'sine']);
+    expect(ashlance?.noiseColor).toBe('none');
+    expect(tidereel?.noiseColor).toBe('pink');
+    expect(tidereel?.filterRampCount).toBe(2);
+    expect(mawbore?.filterRampCount).toBe(1);
+    expect(cinderlob?.filterType).toBe('highpass');
+    expect(cinderlob?.filterStartHz ?? 0).toBeGreaterThan(2800);
+    expect(ridgebreaker?.filterType).toBe('bandpass');
+    expect(ridgebreaker?.filterStartHz ?? 0).toBeLessThan(600);
+    expect(ashlance?.oscStartHz ?? 0).toBeGreaterThan(1500);
+    expect(ridgebreaker?.combinedPeakGain ?? 0).toBeGreaterThan(ashrain?.combinedPeakGain ?? 1);
+
+    // Extreme heatRatio inputs (including edge/non-finite) via SimEvents never throw or clip.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.3);
+    const extremeHeats = [0, 0.72, 1.0, -0.5, 2.5, Number.NaN] as const;
+    const beforeSimBatch = engine.getTelemetry().playedCount;
+    for (let i = 0; i < weaponIds.length; i += 1) {
+      const weaponId = weaponIds[i] ?? 'ashrain';
+      const heatRatio = extremeHeats[i] ?? 0;
+      expect(() =>
+        engine.consumeSimEvents([
+          {
+            type: 'fire',
+            tick: 500 + i,
+            weaponId,
+            muzzleX: 640,
+            muzzleY: 600,
+            angle: -Math.PI / 2,
+            heatRatio,
+          },
+        ]),
+      ).not.toThrow();
+    }
+    expect(engine.getTelemetry().playedCount - beforeSimBatch).toBe(6);
+
+    // Strict exponential ramp iron law & 5ms anti-click tail across all 6 weapon fire renders.
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     for (const gainNode of mockCtx.gains.slice(2)) {
       const ops = gainNode.gain.ops;

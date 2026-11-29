@@ -26,5 +26,10 @@ export type {
   AudioScheduledSourceNodeLike,
   ThrottleChangeEventLike,
 } from './types.ts';
-export { MAX_VOICES, ProceduralSoundEngine, REDLINE_WARN_COOLDOWN_MS } from './soundEngine.ts';
+export {
+  HEAT_VENT_COOLDOWN_MS,
+  MAX_VOICES,
+  ProceduralSoundEngine,
+  REDLINE_WARN_COOLDOWN_MS,
+} from './soundEngine.ts';
 export type { SoundEngineEvent } from './soundEngine.ts';

@@ -7,6 +7,8 @@ import {
   DEFAULT_REDLINE_MAX_RATIO,
   DEFAULT_REDLINE_MIN_RATIO,
   DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+  HEAT_TREND_DEADBAND_PER_SEC,
+  HEAT_TREND_IDLE_HEAT_RATIO,
   HORDE_ELITE_HARDNESS,
   HORDE_ELITE_RADIUS_PX,
   HORDE_HITSTOP_DENSE_THRESHOLD,
@@ -22,6 +24,8 @@ import {
   resolveHordeHitHitstopKind,
   resolveHordeKillHitstopKind,
   resolveThrottleRedlineState,
+  type HeatTrendKind,
+  type HeatTrendSymbol,
   type HordeHitHitstopInput,
   type HordeKillHitstopInput,
   type MutableOptionalSimThrottleFields,
@@ -31,6 +35,9 @@ import {
 
 const HEAT_TROUGH_BG_HEX = 0x1f242d;
 const HUD_BAR_BG_HEX = 0x13161d;
+const BOTTOM_HUD_BG_HEX = 0x0d1015;
+const TURRET_BUNKER_BG_HEX = 0x181c23;
+const TURRET_LED_BEZEL_BG_HEX = 0x0f172a;
 const DARK_TURRET_BG_HEX = 0x1c212b;
 
 function parseCssHex(cssHex: string): number {
@@ -1158,6 +1165,387 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(cool.barrelGlowAlpha).toBe(0);
       expect(cool.dangerBorderAlpha).toBe(0);
       expect(cool.barrelGlowColor).toBe(0xf59e0b);
+    });
+  });
+
+  describe('7. Heat trend indicator, turret cap thermal LED, and turret-adjacent compact tier pill tag', () => {
+    it('classifies heatTrend across deadband (-1.5..+1.5), rising, cooling, overheated, NaN, and cold-idle suppression', () => {
+      expect(HEAT_TREND_DEADBAND_PER_SEC).toBe(1.5);
+      expect(HEAT_TREND_IDLE_HEAT_RATIO).toBe(0.01);
+
+      const a11y = { flashEnabled: true, flashIntensity: 1 };
+
+      // Deadband edges & interior -> 'steady'
+      for (const delta of [-1.5, -0.5, 0, 0.5, 1.5]) {
+        const warmSteady = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.5, heatDeltaPerSec: delta }),
+          a11y,
+        );
+        const trend: HeatTrendKind = warmSteady.heatTrend;
+        const symbol: HeatTrendSymbol = warmSteady.heatTrendSymbol;
+        expect(trend).toBe('steady');
+        expect(symbol).toBe('◆');
+        expect(warmSteady.heatTrendColor).toBe(0xcbd5e1);
+        expect(warmSteady.heatTrendColorCss).toBe('#cbd5e1');
+      }
+
+      // Steady in redline uses distinct gold highlight
+      const redlineSteady = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.8, heatDeltaPerSec: 0 }),
+        a11y,
+      );
+      expect(redlineSteady.heatTrend).toBe('steady');
+      expect(redlineSteady.heatTrendSymbol).toBe('◆');
+      expect(redlineSteady.heatTrendColor).toBe(0xfde047);
+      expect(redlineSteady.heatTrendColorCss).toBe('#fde047');
+
+      // Rising just past +1.5 deadband in cool/warm/redline -> warm orange
+      const risingCool = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0, heatDeltaPerSec: 1.51 }),
+        a11y,
+      );
+      expect(risingCool.heatTrend).toBe('rising');
+      expect(risingCool.heatTrendSymbol).toBe('▲');
+      expect(risingCool.heatTrendColor).toBe(0xfb923c);
+      expect(risingCool.heatTrendColorCss).toBe('#fb923c');
+
+      const risingRedline = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.82, heatDeltaPerSec: 6 }),
+        a11y,
+      );
+      expect(risingRedline.heatTrend).toBe('rising');
+      expect(risingRedline.heatTrendSymbol).toBe('▲');
+      expect(risingRedline.heatTrendColor).toBe(0xfb923c);
+      expect(risingRedline.heatTrendColorCss).toBe('#fb923c');
+
+      // Rising in danger (>= 90%) or critical -> danger red
+      const risingDangerEdge = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.9, heatDeltaPerSec: 2.0 }),
+        a11y,
+      );
+      expect(risingDangerEdge.heatTrend).toBe('rising');
+      expect(risingDangerEdge.heatTrendSymbol).toBe('▲');
+      expect(risingDangerEdge.heatTrendColor).toBe(0xf87171);
+      expect(risingDangerEdge.heatTrendColorCss).toBe('#f87171');
+
+      const risingCritical = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.95, heatDeltaPerSec: 8 }),
+        a11y,
+      );
+      expect(risingCritical.heatTrend).toBe('rising');
+      expect(risingCritical.heatTrendSymbol).toBe('▲');
+      expect(risingCritical.heatTrendColor).toBe(0xf87171);
+      expect(risingCritical.heatTrendColorCss).toBe('#f87171');
+
+      // Cooling just past -1.5 deadband -> crisp cyan
+      const cooling = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.6, heatDeltaPerSec: -1.51 }),
+        a11y,
+      );
+      expect(cooling.heatTrend).toBe('cooling');
+      expect(cooling.heatTrendSymbol).toBe('▼');
+      expect(cooling.heatTrendColor).toBe(0x7dd3fc);
+      expect(cooling.heatTrendColorCss).toBe('#7dd3fc');
+
+      // Overheated ALWAYS forces 'cooling' even when heatDeltaPerSec is positive or omitted
+      for (const delta of [undefined, 0, 12, -20]) {
+        const overheated = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.85, overheated: true, heatDeltaPerSec: delta }),
+          a11y,
+        );
+        expect(overheated.heatTrend).toBe('cooling');
+        expect(overheated.heatTrendSymbol).toBe('▼');
+        expect(overheated.heatTrendColor).toBe(0x7dd3fc);
+        expect(overheated.heatTrendColorCss).toBe('#7dd3fc');
+      }
+
+      // Cold-idle suppression: heatTrendSymbol === '' when !overheated && heatRatio <= 0.01 && steady
+      for (const ratio of [0, 0.005, 0.01]) {
+        const coldIdle = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: ratio, heatDeltaPerSec: 0 }),
+          a11y,
+        );
+        expect(coldIdle.heatTrend).toBe('steady');
+        expect(coldIdle.heatTrendSymbol).toBe('');
+      }
+
+      // Just above 0.01 steady shows '◆'; cold gun actively cooling or overheated still shows '▼'
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.011, heatDeltaPerSec: 0 }), a11y)
+          .heatTrendSymbol,
+      ).toBe('◆');
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0, heatDeltaPerSec: -4 }), a11y)
+          .heatTrendSymbol,
+      ).toBe('▼');
+      expect(
+        resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0, overheated: true, heatDeltaPerSec: 0 }),
+          a11y,
+        ).heatTrendSymbol,
+      ).toBe('▼');
+
+      // Omitted / NaN / non-finite heatDeltaPerSec defaults cleanly to 0 ('steady')
+      for (const badDelta of [
+        undefined,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        const safe = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.4, heatDeltaPerSec: badDelta }),
+          a11y,
+        );
+        expect(safe.heatTrend).toBe('steady');
+        expect(safe.heatTrendSymbol).toBe('◆');
+      }
+    });
+
+    it('meets WCAG 1.4.3 (>= 4.5:1) for all heatTrendColorCss and turretTagColorCss over #0d1015 and #181c23', () => {
+      const a11y = { flashEnabled: true, flashIntensity: 1 };
+      const scenarios: ReadonlyArray<ThrottleRedlineInput> = [
+        makeRedlineInput({ heatRatio: 0.0, heatDeltaPerSec: 0 }),
+        makeRedlineInput({ heatRatio: 0.3, heatDeltaPerSec: 0, throttleTier: 0 }),
+        makeRedlineInput({ heatRatio: 0.55, heatDeltaPerSec: 5, throttleTier: 1 }),
+        makeRedlineInput({ heatRatio: 0.8, heatDeltaPerSec: 0, throttleTier: 2 }),
+        makeRedlineInput({ heatRatio: 0.8, heatDeltaPerSec: 4, throttleTier: 2 }),
+        makeRedlineInput({ heatRatio: 0.94, heatDeltaPerSec: 4, throttleTier: 3 }),
+        makeRedlineInput({ heatRatio: 0.65, heatDeltaPerSec: -8, throttleTier: 0 }),
+        makeRedlineInput({ heatRatio: 0.9, overheated: true, heatDeltaPerSec: 0, throttleTier: 3 }),
+      ];
+
+      for (const input of scenarios) {
+        const state = resolveThrottleRedlineState(input, a11y);
+
+        const trendHex = parseCssHex(state.heatTrendColorCss);
+        expect(trendHex).toBe(state.heatTrendColor);
+        expect(wcagContrastRatio(trendHex, BOTTOM_HUD_BG_HEX)).toBeGreaterThanOrEqual(4.5);
+        expect(wcagContrastRatio(trendHex, TURRET_BUNKER_BG_HEX)).toBeGreaterThanOrEqual(4.5);
+        expect(wcagContrastRatio(trendHex, HUD_BAR_BG_HEX)).toBeGreaterThanOrEqual(4.5);
+
+        const tagHex = parseCssHex(state.turretTagColorCss);
+        expect(wcagContrastRatio(tagHex, BOTTOM_HUD_BG_HEX)).toBeGreaterThanOrEqual(4.5);
+        expect(wcagContrastRatio(tagHex, TURRET_BUNKER_BG_HEX)).toBeGreaterThanOrEqual(4.5);
+        expect(wcagContrastRatio(tagHex, HUD_BAR_BG_HEX)).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it('progresses turretLedColor across cool/warm/redline/danger/overheated with lum(0%) <= lum(50%) <= lum(100%)', () => {
+      const a11yOff = { flashEnabled: false, flashIntensity: 0 };
+      const a11yZeroIntensity = { flashEnabled: true, flashIntensity: 0 };
+      const a11y50 = { flashEnabled: true, flashIntensity: 0.5 };
+      const a11y100 = { flashEnabled: true, flashIntensity: 1.0 };
+
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly input: ThrottleRedlineInput;
+        readonly expectedFlash: number;
+        readonly expectedSteady: number;
+      }> = [
+        {
+          label: 'cool (0%)',
+          input: makeRedlineInput({ heatRatio: 0 }),
+          expectedFlash: 0x38bdf8,
+          expectedSteady: 0x38bdf8,
+        },
+        {
+          label: 'cool (44.9%)',
+          input: makeRedlineInput({ heatRatio: 0.449 }),
+          expectedFlash: 0x38bdf8,
+          expectedSteady: 0x38bdf8,
+        },
+        {
+          label: 'warm (45%)',
+          input: makeRedlineInput({ heatRatio: 0.45 }),
+          expectedFlash: 0xf59e0b,
+          expectedSteady: 0xf59e0b,
+        },
+        {
+          label: 'warm (69.9%)',
+          input: makeRedlineInput({ heatRatio: 0.699 }),
+          expectedFlash: 0xf59e0b,
+          expectedSteady: 0xf59e0b,
+        },
+        {
+          label: 'redline (70%)',
+          input: makeRedlineInput({ heatRatio: 0.7 }),
+          expectedFlash: 0xfde047,
+          expectedSteady: 0xfbbf24,
+        },
+        {
+          label: 'redline (89.9%)',
+          input: makeRedlineInput({ heatRatio: 0.899 }),
+          expectedFlash: 0xfde047,
+          expectedSteady: 0xfbbf24,
+        },
+        {
+          label: 'danger (90%)',
+          input: makeRedlineInput({ heatRatio: 0.9 }),
+          expectedFlash: 0xfb923c,
+          expectedSteady: 0xe66a2e,
+        },
+        {
+          label: 'danger (96%)',
+          input: makeRedlineInput({ heatRatio: 0.96 }),
+          expectedFlash: 0xfb923c,
+          expectedSteady: 0xe66a2e,
+        },
+        {
+          label: 'overheated',
+          input: makeRedlineInput({ heatRatio: 0.95, overheated: true }),
+          expectedFlash: 0xf87171,
+          expectedSteady: 0xe05d52,
+        },
+      ];
+
+      for (const tc of cases) {
+        const sOff = resolveThrottleRedlineState(tc.input, a11yOff);
+        const sZero = resolveThrottleRedlineState(tc.input, a11yZeroIntensity);
+        const s50 = resolveThrottleRedlineState(tc.input, a11y50);
+        const s100 = resolveThrottleRedlineState(tc.input, a11y100);
+
+        expect(sOff.turretLedColor).toBe(tc.expectedSteady);
+        expect(sZero.turretLedColor).toBe(tc.expectedSteady);
+        expect(s50.turretLedColor).toBe(tc.expectedFlash);
+        expect(s100.turretLedColor).toBe(tc.expectedFlash);
+
+        // Strict luminance monotonicity lum(0%) <= lum(50%) <= lum(100%)
+        const lum0 = relativeLuminance(sOff.turretLedColor);
+        const lum50 = relativeLuminance(s50.turretLedColor);
+        const lum100 = relativeLuminance(s100.turretLedColor);
+        expect(lum50).toBeGreaterThanOrEqual(lum0);
+        expect(lum100).toBeGreaterThanOrEqual(lum50);
+
+        // WCAG 1.4.11 non-text contrast >= 3.0:1 over dark LED bezel #0f172a and turret #1c212b
+        expect(
+          wcagContrastRatio(sOff.turretLedColor, TURRET_LED_BEZEL_BG_HEX),
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          wcagContrastRatio(s100.turretLedColor, TURRET_LED_BEZEL_BG_HEX),
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(wcagContrastRatio(sOff.turretLedColor, DARK_TURRET_BG_HEX)).toBeGreaterThanOrEqual(
+          3.0,
+        );
+        expect(wcagContrastRatio(s100.turretLedColor, DARK_TURRET_BG_HEX)).toBeGreaterThanOrEqual(
+          3.0,
+        );
+      }
+    });
+
+    it('produces empty turretTagText without sim throttle and zero-allocation cached tier+symbol strings with sim throttle', () => {
+      const a11y = { flashEnabled: true, flashIntensity: 1 };
+
+      // Without sim throttle -> always empty '' regardless of heat/trend/overheat
+      for (const inp of [
+        makeRedlineInput({ heatRatio: 0, heatDeltaPerSec: 0 }),
+        makeRedlineInput({ heatRatio: 0.78, heatDeltaPerSec: 6 }),
+        makeRedlineInput({ heatRatio: 0.9, overheated: true, heatDeltaPerSec: -10 }),
+      ]) {
+        const noSim = resolveThrottleRedlineState(inp, a11y);
+        expect(noSim.hasSimThrottle).toBe(false);
+        expect(noSim.turretTagText).toBe('');
+        expect(noSim.turretTagColorCss).toBe('#e2e8f0');
+      }
+
+      const expectedColors = ['#7dd3fc', '#e2e8f0', '#fde047', '#fb923c'] as const;
+      const trendCases: ReadonlyArray<{
+        readonly suffix: string;
+        readonly heatRatio: number;
+        readonly heatDeltaPerSec: number;
+        readonly overheated?: boolean;
+      }> = [
+        { suffix: '', heatRatio: 0, heatDeltaPerSec: 0 },
+        { suffix: ' ▲', heatRatio: 0.55, heatDeltaPerSec: 5 },
+        { suffix: ' ◆', heatRatio: 0.78, heatDeltaPerSec: 0 },
+        { suffix: ' ▼', heatRatio: 0.55, heatDeltaPerSec: -5 },
+        { suffix: ' ▼', heatRatio: 0.85, heatDeltaPerSec: 3, overheated: true },
+      ];
+
+      for (let tier = 0; tier <= 3; tier += 1) {
+        const label = THROTTLE_TIER_LABELS[tier]!;
+        for (const tc of trendCases) {
+          const input = makeRedlineInput({
+            throttleTier: tier,
+            heatRatio: tc.heatRatio,
+            heatDeltaPerSec: tc.heatDeltaPerSec,
+            overheated: tc.overheated ?? false,
+          });
+          const first = resolveThrottleRedlineState(input, a11y);
+          const second = resolveThrottleRedlineState(input, a11y);
+
+          expect(first.turretTagText).toBe(`${label}${tc.suffix}`);
+          expect(Object.is(first.turretTagText, second.turretTagText)).toBe(true);
+          expect(first.turretTagColorCss).toBe(expectedColors[tier]);
+        }
+      }
+    });
+
+    it('overwrites all heatTrend, turretLedColor, and turretTag fields in-place when reusing createThrottleRedlineScratch()', () => {
+      const scratch = createThrottleRedlineScratch();
+      expect(scratch.heatTrend).toBe('steady');
+      expect(scratch.heatTrendSymbol).toBe('');
+      expect(scratch.heatTrendColor).toBe(0xcbd5e1);
+      expect(scratch.heatTrendColorCss).toBe('#cbd5e1');
+      expect(scratch.turretLedColor).toBe(0x38bdf8);
+      expect(scratch.turretTagText).toBe('');
+      expect(scratch.turretTagColorCss).toBe('#e2e8f0');
+
+      // Transition 1: Hot tier-3 danger rising
+      const hotDanger = resolveThrottleRedlineState(
+        makeRedlineInput({
+          throttleTier: 3,
+          heatRatio: 0.94,
+          heatDeltaPerSec: 8,
+        }),
+        { flashEnabled: true, flashIntensity: 1 },
+        scratch,
+      );
+      expect(hotDanger).toBe(scratch);
+      expect(hotDanger.heatTrend).toBe('rising');
+      expect(hotDanger.heatTrendSymbol).toBe('▲');
+      expect(hotDanger.heatTrendColor).toBe(0xf87171);
+      expect(hotDanger.heatTrendColorCss).toBe('#f87171');
+      expect(hotDanger.turretLedColor).toBe(0xfb923c);
+      expect(hotDanger.turretTagText).toBe('超频 ▲');
+      expect(hotDanger.turretTagColorCss).toBe('#fb923c');
+
+      // Transition 2: Overheated steady non-flash tier-0
+      const overheatedSteady = resolveThrottleRedlineState(
+        makeRedlineInput({
+          throttleTier: 0,
+          heatRatio: 0.88,
+          overheated: true,
+          heatDeltaPerSec: 10,
+        }),
+        { flashEnabled: false, flashIntensity: 1 },
+        scratch,
+      );
+      expect(overheatedSteady).toBe(scratch);
+      expect(overheatedSteady.heatTrend).toBe('cooling');
+      expect(overheatedSteady.heatTrendSymbol).toBe('▼');
+      expect(overheatedSteady.heatTrendColor).toBe(0x7dd3fc);
+      expect(overheatedSteady.heatTrendColorCss).toBe('#7dd3fc');
+      expect(overheatedSteady.turretLedColor).toBe(0xe05d52);
+      expect(overheatedSteady.turretTagText).toBe('省热 ▼');
+      expect(overheatedSteady.turretTagColorCss).toBe('#7dd3fc');
+
+      // Transition 3: Cold idle without sim throttle -> resets all fields cleanly
+      const coldIdle = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 0,
+          overheated: false,
+        }),
+        { flashEnabled: true, flashIntensity: 1 },
+        scratch,
+      );
+      expect(coldIdle).toBe(scratch);
+      expect(coldIdle.heatTrend).toBe('steady');
+      expect(coldIdle.heatTrendSymbol).toBe('');
+      expect(coldIdle.heatTrendColor).toBe(0xcbd5e1);
+      expect(coldIdle.heatTrendColorCss).toBe('#cbd5e1');
+      expect(coldIdle.turretLedColor).toBe(0x38bdf8);
+      expect(coldIdle.turretTagText).toBe('');
+      expect(coldIdle.turretTagColorCss).toBe('#e2e8f0');
     });
   });
 });

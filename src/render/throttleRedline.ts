@@ -23,8 +23,12 @@ export const BARREL_GLOW_START_RATIO = 0.45;
 export const BARREL_GLOW_MAX_ALPHA = 0.68;
 export const BARREL_GLOW_PULSE_HZ = REDLINE_PULSE_HZ;
 export const TURRET_DARK_BG_HEX = 0x1c212b;
+export const HEAT_TREND_DEADBAND_PER_SEC = 1.5;
+export const HEAT_TREND_IDLE_HEAT_RATIO = 0.01;
 
 export type HeatZoneKind = 'cool' | 'warm' | 'redline' | 'critical' | 'overheated';
+export type HeatTrendKind = 'rising' | 'steady' | 'cooling';
+export type HeatTrendSymbol = '▲' | '◆' | '▼' | '';
 
 export interface ThrottleRedlineInput {
   readonly heatRatio: number;
@@ -37,6 +41,7 @@ export interface ThrottleRedlineInput {
   readonly redlineMaxRatio?: number;
   readonly redlineDamageBonus?: number;
   readonly switchFlashElapsedMs?: number;
+  readonly heatDeltaPerSec?: number;
 }
 
 export interface ThrottleRedlineState {
@@ -66,6 +71,13 @@ export interface ThrottleRedlineState {
   readonly inDangerZone: boolean;
   readonly dangerBorderColor: number;
   readonly dangerBorderAlpha: number;
+  readonly heatTrend: HeatTrendKind;
+  readonly heatTrendSymbol: HeatTrendSymbol;
+  readonly heatTrendColor: number;
+  readonly heatTrendColorCss: string;
+  readonly turretLedColor: number;
+  readonly turretTagText: string;
+  readonly turretTagColorCss: string;
 }
 
 export interface MutableThrottleRedlineState {
@@ -95,6 +107,13 @@ export interface MutableThrottleRedlineState {
   inDangerZone: boolean;
   dangerBorderColor: number;
   dangerBorderAlpha: number;
+  heatTrend: HeatTrendKind;
+  heatTrendSymbol: HeatTrendSymbol;
+  heatTrendColor: number;
+  heatTrendColorCss: string;
+  turretLedColor: number;
+  turretTagText: string;
+  turretTagColorCss: string;
 }
 
 export type ThrottleRedlineRenderState = ThrottleRedlineState;
@@ -231,6 +250,68 @@ const TURRET_TIER_COLORS: readonly [number, number, number, number] = [
   0xf97316,
 ];
 
+// Heat trend indicator palette (WCAG 1.4.3 >= 4.5:1 over #0d1015 bottom HUD & #181c23 turret bunker).
+const HEAT_TREND_COLOR_RISING = 0xfb923c;
+const HEAT_TREND_COLOR_RISING_CSS = '#fb923c';
+const HEAT_TREND_COLOR_RISING_DANGER = 0xf87171;
+const HEAT_TREND_COLOR_RISING_DANGER_CSS = '#f87171';
+const HEAT_TREND_COLOR_STEADY_REDLINE = 0xfde047;
+const HEAT_TREND_COLOR_STEADY_REDLINE_CSS = '#fde047';
+const HEAT_TREND_COLOR_STEADY_OTHER = 0xcbd5e1;
+const HEAT_TREND_COLOR_STEADY_OTHER_CSS = '#cbd5e1';
+const HEAT_TREND_COLOR_COOLING = 0x7dd3fc;
+const HEAT_TREND_COLOR_COOLING_CSS = '#7dd3fc';
+
+// Turret cap thermal LED palette (WCAG 1.4.11 >= 3.0:1 over dark LED bezel #0f172a & turret #1c212b;
+// flash vs steady pairs enforce strict luminance monotonicity lum(0%) <= lum(50%) <= lum(100%)).
+const TURRET_LED_COLOR_COOL = 0x38bdf8;
+const TURRET_LED_COLOR_WARM = 0xf59e0b;
+const TURRET_LED_COLOR_REDLINE_FLASH = 0xfde047;
+const TURRET_LED_COLOR_REDLINE_STEADY = 0xfbbf24;
+const TURRET_LED_COLOR_DANGER_FLASH = 0xfb923c;
+const TURRET_LED_COLOR_DANGER_STEADY = 0xe66a2e;
+const TURRET_LED_COLOR_OVERHEAT_FLASH = 0xf87171;
+const TURRET_LED_COLOR_OVERHEAT_STEADY = 0xe05d52;
+
+// Turret-adjacent compact tier pill CSS colors (WCAG 1.4.3 >= 4.5:1 over #0d1015 & #181c23).
+const TURRET_TAG_COLORS_CSS: readonly [string, string, string, string] = [
+  '#7dd3fc',
+  '#e2e8f0',
+  '#fde047',
+  '#fb923c',
+];
+
+type TurretTagRow = readonly [string, string, string, string];
+
+// Static pre-built lookup table TURRET_TAG_CACHE[tier][trendIdx] -> zero per-frame string allocation.
+// trendIdx: 0 = idle cold (''), 1 = rising ('▲'), 2 = steady ('◆'), 3 = cooling ('▼').
+const TURRET_TAG_CACHE: readonly [TurretTagRow, TurretTagRow, TurretTagRow, TurretTagRow] = [
+  [
+    THROTTLE_TIER_LABELS[0],
+    `${THROTTLE_TIER_LABELS[0]} ▲`,
+    `${THROTTLE_TIER_LABELS[0]} ◆`,
+    `${THROTTLE_TIER_LABELS[0]} ▼`,
+  ],
+  [
+    THROTTLE_TIER_LABELS[1],
+    `${THROTTLE_TIER_LABELS[1]} ▲`,
+    `${THROTTLE_TIER_LABELS[1]} ◆`,
+    `${THROTTLE_TIER_LABELS[1]} ▼`,
+  ],
+  [
+    THROTTLE_TIER_LABELS[2],
+    `${THROTTLE_TIER_LABELS[2]} ▲`,
+    `${THROTTLE_TIER_LABELS[2]} ◆`,
+    `${THROTTLE_TIER_LABELS[2]} ▼`,
+  ],
+  [
+    THROTTLE_TIER_LABELS[3],
+    `${THROTTLE_TIER_LABELS[3]} ▲`,
+    `${THROTTLE_TIER_LABELS[3]} ◆`,
+    `${THROTTLE_TIER_LABELS[3]} ▼`,
+  ],
+];
+
 const REDLINE_BADGE_CACHE: readonly string[] = Array.from(
   { length: 201 },
   (_, pct) => `红线 +${pct}%`,
@@ -302,6 +383,13 @@ export function createThrottleRedlineScratch(): MutableThrottleRedlineState {
     inDangerZone: false,
     dangerBorderColor: DANGER_BORDER_COLOR_FLASH,
     dangerBorderAlpha: 0,
+    heatTrend: 'steady',
+    heatTrendSymbol: '',
+    heatTrendColor: HEAT_TREND_COLOR_STEADY_OTHER,
+    heatTrendColorCss: HEAT_TREND_COLOR_STEADY_OTHER_CSS,
+    turretLedColor: TURRET_LED_COLOR_COOL,
+    turretTagText: '',
+    turretTagColorCss: TURRET_TAG_COLORS_CSS[1],
   };
 }
 
@@ -528,6 +616,77 @@ export function resolveThrottleRedlineState(
       : DANGER_BORDER_STEADY_ALPHA;
   }
 
+  const heatDeltaPerSec = sanitizeFinite(input.heatDeltaPerSec, 0);
+  let heatTrend: HeatTrendKind;
+  if (overheated) {
+    heatTrend = 'cooling';
+  } else if (heatDeltaPerSec > HEAT_TREND_DEADBAND_PER_SEC) {
+    heatTrend = 'rising';
+  } else if (heatDeltaPerSec < -HEAT_TREND_DEADBAND_PER_SEC) {
+    heatTrend = 'cooling';
+  } else {
+    heatTrend = 'steady';
+  }
+
+  let heatTrendSymbol: HeatTrendSymbol;
+  let trendSlot: 0 | 1 | 2 | 3;
+  if (!overheated && heatRatio <= HEAT_TREND_IDLE_HEAT_RATIO && heatTrend === 'steady') {
+    heatTrendSymbol = '';
+    trendSlot = 0;
+  } else if (heatTrend === 'rising') {
+    heatTrendSymbol = '▲';
+    trendSlot = 1;
+  } else if (heatTrend === 'cooling') {
+    heatTrendSymbol = '▼';
+    trendSlot = 3;
+  } else {
+    heatTrendSymbol = '◆';
+    trendSlot = 2;
+  }
+
+  let heatTrendColor: number;
+  let heatTrendColorCss: string;
+  if (heatTrend === 'cooling') {
+    heatTrendColor = HEAT_TREND_COLOR_COOLING;
+    heatTrendColorCss = HEAT_TREND_COLOR_COOLING_CSS;
+  } else if (heatTrend === 'rising') {
+    if (inDangerZone || inCriticalZone) {
+      heatTrendColor = HEAT_TREND_COLOR_RISING_DANGER;
+      heatTrendColorCss = HEAT_TREND_COLOR_RISING_DANGER_CSS;
+    } else {
+      heatTrendColor = HEAT_TREND_COLOR_RISING;
+      heatTrendColorCss = HEAT_TREND_COLOR_RISING_CSS;
+    }
+  } else if (inRedlineZone) {
+    heatTrendColor = HEAT_TREND_COLOR_STEADY_REDLINE;
+    heatTrendColorCss = HEAT_TREND_COLOR_STEADY_REDLINE_CSS;
+  } else {
+    heatTrendColor = HEAT_TREND_COLOR_STEADY_OTHER;
+    heatTrendColorCss = HEAT_TREND_COLOR_STEADY_OTHER_CSS;
+  }
+
+  let turretLedColor: number;
+  if (overheated) {
+    turretLedColor = flashVisible
+      ? TURRET_LED_COLOR_OVERHEAT_FLASH
+      : TURRET_LED_COLOR_OVERHEAT_STEADY;
+  } else if (inDangerZone || inCriticalZone) {
+    turretLedColor = flashVisible
+      ? TURRET_LED_COLOR_DANGER_FLASH
+      : TURRET_LED_COLOR_DANGER_STEADY;
+  } else if (inRedlineZone) {
+    turretLedColor = flashVisible
+      ? TURRET_LED_COLOR_REDLINE_FLASH
+      : TURRET_LED_COLOR_REDLINE_STEADY;
+  } else if (heatRatio >= WARM_HEAT_THRESHOLD) {
+    turretLedColor = TURRET_LED_COLOR_WARM;
+  } else {
+    turretLedColor = TURRET_LED_COLOR_COOL;
+  }
+
+  const turretTagText = hasSimThrottle ? TURRET_TAG_CACHE[tier][trendSlot] : '';
+  const turretTagColorCss = TURRET_TAG_COLORS_CSS[tier];
+
   state.hasSimThrottle = hasSimThrottle;
   state.tier = tier;
   state.tierLabel = tierLabel;
@@ -554,6 +713,13 @@ export function resolveThrottleRedlineState(
   state.inDangerZone = inDangerZone;
   state.dangerBorderColor = dangerBorderColor;
   state.dangerBorderAlpha = dangerBorderAlpha;
+  state.heatTrend = heatTrend;
+  state.heatTrendSymbol = heatTrendSymbol;
+  state.heatTrendColor = heatTrendColor;
+  state.heatTrendColorCss = heatTrendColorCss;
+  state.turretLedColor = turretLedColor;
+  state.turretTagText = turretTagText;
+  state.turretTagColorCss = turretTagColorCss;
 
   return state;
 }

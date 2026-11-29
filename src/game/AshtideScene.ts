@@ -1135,8 +1135,10 @@ export class AshtideScene extends Phaser.Scene {
   private statsLabel!: Phaser.GameObjects.Text;
   private hpLabel!: Phaser.GameObjects.Text;
   private heatStatusLabel!: Phaser.GameObjects.Text;
+  private heatTrendLabel!: Phaser.GameObjects.Text;
   private redlineBadgeLabel!: Phaser.GameObjects.Text;
   private throttleTierLabel!: Phaser.GameObjects.Text;
+  private turretTagLabel!: Phaser.GameObjects.Text;
   private overheatReticleLabel!: Phaser.GameObjects.Text;
   private audioKeyLabel!: Phaser.GameObjects.Text;
   private shakeKeyLabel!: Phaser.GameObjects.Text;
@@ -1224,6 +1226,7 @@ export class AshtideScene extends Phaser.Scene {
     heatRatio: number;
     overheated: boolean;
     visualTimeMs: number;
+    heatDeltaPerSec?: number;
     throttleTier?: number;
     throttleLabel?: string;
     inRedlineZone?: boolean;
@@ -1240,6 +1243,9 @@ export class AshtideScene extends Phaser.Scene {
     createThrottleRedlineScratch();
   private throttleCacheVisualTimeMs = Number.NaN;
   private throttleCacheHeat = Number.NaN;
+  private throttleCacheHeatDelta = Number.NaN;
+  private smoothedHeatDeltaPerSec = 0;
+  private wasActivelyCooling = false;
   private throttleCacheOverheated = false;
   private throttleCacheTier: number | undefined = undefined;
   private throttleCacheLabel: string | undefined = undefined;
@@ -1536,6 +1542,7 @@ export class AshtideScene extends Phaser.Scene {
             this.seedHpTrails();
             this.renderInterp.snap(this.sim);
             this.consumeSimEvents(events);
+            this.resetHeatTrendTracker();
             this.accumulatorMs = 0;
             const phaseAfterPick = this.getSimPhase();
             if (phaseAfterPick === 'upgrade') {
@@ -1571,10 +1578,26 @@ export class AshtideScene extends Phaser.Scene {
             this.aimX = simInput.aimX;
             this.aimY = simInput.aimY;
           }
+          const heatBeforeTick = this.sim.turret.heat;
+          const overheatedBeforeTick = this.sim.turret.overheated;
+          const phaseBeforeTick = this.sim.phase;
           const events = stepSim(this.sim, simInput);
           if (isStressMode) {
             replenishStressAshers(this.sim, this.stressTargetCount);
           }
+          let hadKillEvent = false;
+          for (let i = 0; i < events.length; i += 1) {
+            if (events[i]?.type === 'kill') {
+              hadKillEvent = true;
+              break;
+            }
+          }
+          this.recordSimHeatStep(
+            heatBeforeTick,
+            overheatedBeforeTick,
+            phaseBeforeTick,
+            hadKillEvent,
+          );
           this.ensureAsherByIdIndex();
           this.seedHpTrails();
           this.leftClickBuffered = false;
@@ -2378,6 +2401,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingFrameShakeFromBossDeath = false;
       this.wasInRedlineZone = false;
       this.wasInDangerZone = false;
+      this.resetHeatTrendTracker();
       this.lastKnownThrottleTier = null;
       this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
       this.throttleCacheVisualTimeMs = Number.NaN;
@@ -2451,13 +2475,16 @@ export class AshtideScene extends Phaser.Scene {
     this.lastBossDeathFeedback = null;
     this.wasInRedlineZone = false;
     this.wasInDangerZone = false;
+    this.resetHeatTrendTracker();
     this.lastKnownThrottleTier = null;
     this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
     this.bossInputScratch.pendingSpawns = [];
     this.bossInputScratch.activeBoss = null;
     this.throttleCacheVisualTimeMs = Number.NaN;
     this.redlineBadgeLabel?.setVisible(false);
+    this.heatTrendLabel?.setVisible(false);
     this.throttleTierLabel?.setVisible(false);
+    this.turretTagLabel?.setVisible(false);
     this.syncDamageNumberTopBound(false);
     this.hideBossHudLabels();
     this.sweepCalloutTimerMs = 0;
@@ -3644,6 +3671,9 @@ export class AshtideScene extends Phaser.Scene {
         this.throttleSwitchFlashMs + rawDtMs,
       );
     }
+    if (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission') {
+      this.resetHeatTrendTracker();
+    }
     const redlineState = this.sampleThrottleRedlineState();
     if (redlineState.hasSimThrottle) {
       if (this.lastKnownThrottleTier === null) {
@@ -4118,6 +4148,30 @@ export class AshtideScene extends Phaser.Scene {
       color: '#fcd34d',
     })
       .setOrigin(1, 0.5)
+      .setDepth(45)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.heatTrendLabel = this.createManagedText(228, 941, '', {
+      fontFamily,
+      fontSize: '11px',
+      fontStyle: 'bold',
+      color: '#cbd5e1',
+    })
+      .setOrigin(0, 0.5)
+      .setDepth(45)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.turretTagLabel = this.createManagedText(TURRET_X + 54, TURRET_Y + 2, '', {
+      fontFamily,
+      fontSize: '12px',
+      fontStyle: 'bold',
+      color: '#e2e8f0',
+      stroke: '#0d1015',
+      strokeThickness: 3,
+    })
+      .setOrigin(0, 0.5)
       .setDepth(45)
       .setScrollFactor(0)
       .setVisible(false);
@@ -6362,12 +6416,13 @@ export class AshtideScene extends Phaser.Scene {
     fillPolyDisk(g, turret.x, turret.y, 15, 16);
     strokePolyRing(g, turret.x, turret.y, 15, 16);
 
-    // Status LED on cap (stays warm red/amber without strobing to pure white)
-    g.fillStyle(
-      turret.overheated ? lerpColor(0xef4444, 0xfbbf24, hotPulse * 0.45) : 0x38bdf8,
-      1,
-    );
-    fillPolyDisk(g, turret.x - cos * 4, turret.y - sin * 4, turret.overheated ? 4.2 : 3.5, 8);
+    // Thermal-aware Status LED on turret cap over a dark bezel (WCAG >= 4.98:1, monotonic 0%<=50%<=100%)
+    const ledX = turret.x - cos * 4;
+    const ledY = turret.y - sin * 4;
+    g.fillStyle(0x0f172a, 1);
+    fillPolyDisk(g, ledX, ledY, turret.overheated ? 5.6 : 4.8, 8);
+    g.fillStyle(redlineState.turretLedColor, 1);
+    fillPolyDisk(g, ledX, ledY, turret.overheated ? 4.0 : 3.4, 8);
 
     // Muzzle flash star (respects flashEnabled / flashIntensity; muted dark ember vent when disabled)
     if (this.muzzleFlash.remainingMs > 0) {
@@ -6643,7 +6698,7 @@ export class AshtideScene extends Phaser.Scene {
     const redlineState = this.sampleThrottleRedlineState();
     const heatBarX = 18;
     const heatBarY = 939;
-    const heatBarW = 220;
+    const heatBarW = 206;
     const heatBarH = 5;
     const rlMinX = heatBarX + heatBarW * redlineState.redlineMinRatio;
     const rlMaxX = heatBarX + heatBarW * redlineState.redlineMaxRatio;
@@ -6699,6 +6754,37 @@ export class AshtideScene extends Phaser.Scene {
       this.redlineBadgeLabel.setVisible(true);
     } else {
       this.redlineBadgeLabel.setVisible(false);
+    }
+
+    if (redlineState.heatTrendSymbol.length > 0) {
+      this.setTextIfChanged(this.heatTrendLabel, redlineState.heatTrendSymbol);
+      this.setColorIfChanged(this.heatTrendLabel, redlineState.heatTrendColorCss);
+      this.heatTrendLabel.setVisible(true);
+    } else {
+      this.heatTrendLabel.setVisible(false);
+    }
+
+    // Compact turret-adjacent tier + net-heat trend pill (activates automatically when sim exposes throttleTier)
+    const showTurretTag =
+      redlineState.hasSimThrottle &&
+      redlineState.turretTagText.length > 0 &&
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission');
+    if (showTurretTag) {
+      const tagBoxX = TURRET_X + 48;
+      const tagBoxY = TURRET_Y - 8;
+      const tagBoxW = 64;
+      const tagBoxH = 20;
+      g.fillStyle(0x0d1015, 0.88);
+      g.fillRect(tagBoxX, tagBoxY, tagBoxW, tagBoxH);
+      g.fillStyle(redlineState.turretTierColor, 0.92);
+      g.fillRect(tagBoxX, tagBoxY, tagBoxW, 1.2);
+      g.fillRect(tagBoxX, tagBoxY + tagBoxH - 1.2, tagBoxW, 1.2);
+      g.fillRect(tagBoxX, tagBoxY, 2.5, tagBoxH);
+      this.setTextIfChanged(this.turretTagLabel, redlineState.turretTagText);
+      this.setColorIfChanged(this.turretTagLabel, redlineState.turretTagColorCss);
+      this.turretTagLabel.setVisible(true);
+    } else {
+      this.turretTagLabel.setVisible(false);
     }
 
     this.drawBottomBarThrottleControls(g, redlineState);
@@ -6891,6 +6977,52 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
+  private resetHeatTrendTracker(): void {
+    this.smoothedHeatDeltaPerSec = 0;
+    this.wasActivelyCooling = false;
+    this.throttleCacheHeatDelta = Number.NaN;
+  }
+
+  private recordSimHeatStep(
+    heatBefore: number,
+    wasOverheated: boolean,
+    phaseBefore: SimPhase,
+    hadKillEvent: boolean,
+  ): void {
+    const phaseNow = this.sim.phase;
+    if (phaseNow !== 'combat' && phaseNow !== 'intermission') {
+      this.resetHeatTrendTracker();
+      return;
+    }
+    const turret = this.sim.turret;
+    const heatAfter = turret.heat;
+    const deltaPerSec = (heatAfter - heatBefore) * TICK_RATE;
+    // Fixed-60Hz EMA tracks thermal trend cleanly across 24Hz/60Hz/120Hz/144Hz displays without 0-tick chatter
+    this.smoothedHeatDeltaPerSec += (deltaPerSec - this.smoothedHeatDeltaPerSec) * 0.22;
+
+    const unlockedFromOverheat = wasOverheated && !turret.overheated;
+    if (unlockedFromOverheat || turret.overheated) {
+      this.wasActivelyCooling = false;
+      return;
+    }
+
+    // 1. Kill-vent refund cue: fires ONLY on a real kill event when killHeatRefund actually lowered heat
+    if (hadKillEvent && this.sim.killHeatRefund > 0 && heatBefore > 0 && heatAfter < heatBefore) {
+      this.soundEngine.playHeatVent(true);
+    } else if (
+      phaseBefore === 'combat' &&
+      phaseNow === 'combat' &&
+      !this.wasActivelyCooling &&
+      heatBefore >= 25 &&
+      deltaPerSec < -4
+    ) {
+      // 2. Passive [Space]/standby cooling hiss: strict single rising edge in combat (no intermission spam)
+      this.soundEngine.playHeatVent(false);
+    }
+
+    this.wasActivelyCooling = phaseNow === 'combat' && deltaPerSec < -4;
+  }
+
   private sampleThrottleRedlineState(): ThrottleRedlineState {
     const turret = this.sim.turret;
     const heatRatio = turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
@@ -6903,9 +7035,11 @@ export class AshtideScene extends Phaser.Scene {
     const bonus = simThrottle?.redlineDamageBonus;
     const flashEnabled = this.accessibility.flashEnabled;
     const flashIntensity = this.accessibility.flashIntensity;
+    const quantizedHeatDelta = Math.round(this.smoothedHeatDeltaPerSec * 2) * 0.5;
     if (
       this.throttleCacheVisualTimeMs === this.visualTimeMs &&
       this.throttleCacheHeat === heatRatio &&
+      this.throttleCacheHeatDelta === quantizedHeatDelta &&
       this.throttleCacheOverheated === turret.overheated &&
       this.throttleCacheTier === tier &&
       this.throttleCacheLabel === label &&
@@ -6921,6 +7055,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.throttleCacheVisualTimeMs = this.visualTimeMs;
     this.throttleCacheHeat = heatRatio;
+    this.throttleCacheHeatDelta = quantizedHeatDelta;
     this.throttleCacheOverheated = turret.overheated;
     this.throttleCacheTier = tier;
     this.throttleCacheLabel = label;
@@ -6936,6 +7071,7 @@ export class AshtideScene extends Phaser.Scene {
     inp.heatRatio = heatRatio;
     inp.overheated = turret.overheated;
     inp.visualTimeMs = this.visualTimeMs;
+    inp.heatDeltaPerSec = quantizedHeatDelta;
     inp.throttleTier = tier;
     inp.throttleLabel = label;
     inp.inRedlineZone = inRedline;

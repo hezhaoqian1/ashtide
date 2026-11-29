@@ -2956,6 +2956,107 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
 
     s.events.emit('shutdown');
   });
+
+  it('wires heatTrendLabel, thermal turret LED bezel, turretTagLabel activation, and non-spammy playHeatVent audio cues cleanly', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    const raw = scene as unknown as {
+      heatTrendLabel: MockText;
+      turretTagLabel: MockText;
+      recordSimHeatStep(
+        heatBefore: number,
+        wasOverheated: boolean,
+        phaseBefore: string,
+        hadKillEvent: boolean,
+      ): void;
+      resetHeatTrendTracker(): void;
+    };
+    const ventSpy = vi.spyOn(s.soundEngine, 'playHeatVent');
+
+    // 1. Cold idle: heatTrendLabel and turretTagLabel remain hidden
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    s.updateVisualEffects(16.67, 16.67, 0);
+    s.renderHud();
+    expect(raw.heatTrendLabel.visible).toBe(false);
+    expect(raw.turretTagLabel.visible).toBe(false);
+
+    // 2. Heating into redline (80%): shows rising trend symbol '▲' and dark LED bezel + gold thermal LED
+    for (let step = 0; step < 12; step += 1) {
+      const before = 60 + step * 1.6;
+      s.sim.turret.heat = before + 1.6;
+      raw.recordSimHeatStep(before, false, 'combat', false);
+    }
+    s.renderHud();
+    expect(raw.heatTrendLabel.visible).toBe(true);
+    expect(raw.heatTrendLabel.text).toBe('▲');
+
+    const worldFillSpy = vi.spyOn(s.worldGfx, 'fillStyle');
+    s.renderWorld(1);
+    expect(worldFillSpy.mock.calls.some((c) => c[0] === 0x0f172a && c[1] === 1)).toBe(true);
+    expect(worldFillSpy.mock.calls.some((c) => c[0] === 0xfde047 && c[1] === 1)).toBe(true);
+    worldFillSpy.mockRestore();
+
+    // 3. Real combat [Space] cooling at -34/s across 30 ticks (with interleaved 120Hz 0-tick render frames):
+    //    must trigger playHeatVent(false) EXACTLY ONCE on rising edge and NEVER misclassify as kill-vent
+    s.sim.killHeatRefund = 0;
+    ventSpy.mockClear();
+    let heat = 80;
+    for (let t = 0; t < 30; t += 1) {
+      const before = heat;
+      heat -= 34 / 60;
+      s.sim.turret.heat = heat;
+      raw.recordSimHeatStep(before, false, 'combat', false);
+      // Interleave 0-tick 120Hz visual frame — must NOT reset rising-edge latch
+      s.updateVisualEffects(8.33, 8.33, 0);
+    }
+    expect(ventSpy).toHaveBeenCalledTimes(1);
+    expect(ventSpy).toHaveBeenCalledWith(false);
+
+    // 4. Intermission automatic cooling at -54.4/s must NOT play any vent cue
+    ventSpy.mockClear();
+    s.sim.phase = 'intermission';
+    s.sim.turret.heat = 59.1;
+    raw.recordSimHeatStep(60, false, 'intermission', false);
+    expect(ventSpy).toHaveBeenCalledTimes(0);
+
+    // 5. Overheat unlock (wasOverheated true -> false at -46/s) must NOT false-fire playHeatVent
+    ventSpy.mockClear();
+    s.sim.phase = 'combat';
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 24.7;
+    raw.recordSimHeatStep(25.5, true, 'combat', false);
+    expect(ventSpy).toHaveBeenCalledTimes(0);
+
+    // 6. Real kill with active killHeatRefund > 0 lowering heat triggers playHeatVent(true)
+    ventSpy.mockClear();
+    s.sim.killHeatRefund = 4;
+    s.sim.turret.heat = 66;
+    raw.recordSimHeatStep(70, false, 'combat', true);
+    expect(ventSpy).toHaveBeenCalledTimes(1);
+    expect(ventSpy).toHaveBeenCalledWith(true);
+
+    // 7. Upgrade -> combat reset clears smoothed heat delta & hides heatTrendLabel at 0% cold start (zero false '▼')
+    s.sim.phase = 'upgrade';
+    s.updateVisualEffects(16.67, 16.67, 0);
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = 0;
+    raw.resetHeatTrendTracker();
+    s.renderHud();
+    expect(raw.heatTrendLabel.visible).toBe(false);
+
+    // 8. Exposing throttleTier activates turretTagLabel with cached tier + trend string
+    (s.sim.turret as unknown as Record<string, unknown>)['throttleTier'] = 2;
+    s.renderHud();
+    expect(raw.turretTagLabel.visible).toBe(true);
+    expect(raw.turretTagLabel.text.startsWith('急射')).toBe(true);
+
+    ventSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
 });
 
 // Keep imported constants referenced cleanly for compile verification
