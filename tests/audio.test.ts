@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_AUDIO_SETTINGS,
   MAX_VOICES,
+  OVERHEAT_MISFIRE_COOLDOWN_MS,
   ProceduralSoundEngine,
   normalizeAudioSettings,
   resolveAudioWeaponKind,
@@ -1125,18 +1126,56 @@ describe('ProceduralSoundEngine', () => {
     mockCtx.triggerAllEnded();
     mockCtx.advanceTime(0.4);
 
-    // Overheat enter (420ms) & exit (70ms), blast (320ms), turret hit (240ms).
+    // Overheat enter (heavy breach-jam slam + 520ms pressurized steam blowoff) & exit (70ms), blast (320ms), turret hit (240ms).
+    const overheatOscStart = mockCtx.oscillators.length;
     const overheatNoiseStart = mockCtx.bufferSources.length;
+    const overheatFilterStart = mockCtx.filters.length;
+    const overheatGainStart = mockCtx.gains.length;
     expect(engine.playOverheat(true)).toBe(true);
-    const overheatNoise = mockCtx.bufferSources[overheatNoiseStart];
-    expect((overheatNoise?.stoppedAt ?? 0) - (overheatNoise?.startedAt ?? 0)).toBeCloseTo(
-      0.425,
+    const overheatOscs = mockCtx.oscillators.slice(overheatOscStart);
+    expect(overheatOscs.length).toBe(2);
+    expect(overheatOscs[0]?.type).toBe('square');
+    expect(overheatOscs[0]?.frequency.ops[0]?.value).toBeCloseTo(180, 3);
+    expect(overheatOscs[0]?.frequency.ops[1]?.value).toBeCloseTo(72, 3);
+    expect((overheatOscs[0]?.stoppedAt ?? 0) - (overheatOscs[0]?.startedAt ?? 0)).toBeCloseTo(
+      0.055,
       4,
     );
+    expect(overheatOscs[1]?.type).toBe('sine');
+    expect(overheatOscs[1]?.frequency.ops[0]?.value).toBeCloseTo(120, 3);
+    expect(overheatOscs[1]?.frequency.ops[1]?.value).toBeCloseTo(46, 3);
+    expect((overheatOscs[1]?.stoppedAt ?? 0) - (overheatOscs[1]?.startedAt ?? 0)).toBeCloseTo(
+      0.1,
+      4,
+    );
+    const overheatNoise = mockCtx.bufferSources[overheatNoiseStart];
+    expect((overheatNoise?.stoppedAt ?? 0) - (overheatNoise?.startedAt ?? 0)).toBeCloseTo(
+      0.525,
+      4,
+    );
+    const overheatFilter = mockCtx.filters[overheatFilterStart];
+    expect(overheatFilter?.type).toBe('bandpass');
+    expect(overheatFilter?.Q.value).toBeCloseTo(2.0, 4);
+    expect(overheatFilter?.frequency.ops[0]?.value).toBeCloseTo(3100, 3);
+    expect(overheatFilter?.frequency.ops[1]?.value).toBeCloseTo(820, 3);
+    const overheatCombinedPeak = mockCtx.gains
+      .slice(overheatGainStart)
+      .reduce((acc, g) => acc + (g.gain.ops[1]?.value ?? 0), 0);
+    expect(overheatCombinedPeak).toBeGreaterThan(0.5);
+    expect(overheatCombinedPeak).toBeLessThan(1.0);
     mockCtx.triggerAllEnded();
-    mockCtx.advanceTime(0.5);
+    mockCtx.advanceTime(0.6);
 
+    const overheatExitOscStart = mockCtx.oscillators.length;
     expect(engine.playOverheat(false)).toBe(true);
+    const overheatExitOsc = mockCtx.oscillators[overheatExitOscStart];
+    expect(overheatExitOsc?.type).toBe('triangle');
+    expect(overheatExitOsc?.frequency.ops[0]?.value).toBeCloseTo(880, 3);
+    expect(overheatExitOsc?.frequency.ops[1]?.value).toBeCloseTo(1320, 3);
+    expect((overheatExitOsc?.stoppedAt ?? 0) - (overheatExitOsc?.startedAt ?? 0)).toBeCloseTo(
+      0.075,
+      4,
+    );
     expect(engine.playOverheatBlast()).toBe(true);
     const turretOscStart = mockCtx.oscillators.length;
     expect(engine.playTurretHit()).toBe(true);
@@ -2091,7 +2130,7 @@ describe('ProceduralSoundEngine', () => {
     }
   });
 
-  it('synthesizes warm dual-tone redline entry cue via playRedlineEnter() with 750ms anti-spam cooldown and mute/dispose guards', () => {
+  it('synthesizes warm rising harmonic redline entry swell via playRedlineEnter() with 750ms anti-spam cooldown and mute/dispose guards', () => {
     // Headless no-op guard.
     const headlessEngine = new ProceduralSoundEngine();
     expect(() => headlessEngine.playRedlineEnter()).not.toThrow();
@@ -2109,26 +2148,49 @@ describe('ProceduralSoundEngine', () => {
     mockCtx.advanceTime(1.0);
 
     const oscStart = mockCtx.oscillators.length;
+    const fltStart = mockCtx.filters.length;
     const gainStart = mockCtx.gains.length;
     expect(engine.playRedlineEnter()).toBe(true);
 
     const createdOscs = mockCtx.oscillators.slice(oscStart);
+    const createdFilters = mockCtx.filters.slice(fltStart);
     const createdGains = mockCtx.gains.slice(gainStart);
 
-    // Subtle warm dual-tone thermal lock-in: 330Hz triangle + 495Hz fifth sine, 125ms.
+    // Warm unmistakable rising turbine swell: 240->440Hz triangle (resonant lowpass 750->2100Hz Q 2.0) + 360->660Hz fifth sine, 210ms (+5ms stop pad = 0.215s).
     expect(createdOscs.length).toBe(2);
-    expect(createdOscs[0]?.type).toBe('triangle');
-    expect(createdOscs[0]?.frequency.ops[0]?.value).toBeCloseTo(330, 3);
-    expect((createdOscs[0]?.stoppedAt ?? 0) - (createdOscs[0]?.startedAt ?? 0)).toBeCloseTo(
-      0.13,
-      4,
-    );
-    expect(createdOscs[1]?.type).toBe('sine');
-    expect(createdOscs[1]?.frequency.ops[0]?.value).toBeCloseTo(495, 3);
-    expect((createdOscs[1]?.stoppedAt ?? 0) - (createdOscs[1]?.startedAt ?? 0)).toBeCloseTo(
-      0.13,
-      4,
-    );
+    expect(createdFilters.length).toBe(1);
+    expect(createdGains.length).toBe(2);
+
+    const osc0 = createdOscs[0];
+    const osc0StartHz = osc0?.frequency.ops[0]?.value ?? 0;
+    const osc0Ramp = osc0?.frequency.ops[1];
+    expect(osc0?.type).toBe('triangle');
+    expect(osc0StartHz).toBeCloseTo(240, 3);
+    expect(osc0Ramp?.op).toBe('exponentialRampToValueAtTime');
+    expect(osc0Ramp?.value).toBeCloseTo(440, 3);
+    expect(osc0Ramp?.value ?? 0).toBeGreaterThan(osc0StartHz);
+    expect((osc0?.stoppedAt ?? 0) - (osc0?.startedAt ?? 0)).toBeCloseTo(0.215, 4);
+
+    const osc1 = createdOscs[1];
+    const osc1StartHz = osc1?.frequency.ops[0]?.value ?? 0;
+    const osc1Ramp = osc1?.frequency.ops[1];
+    expect(osc1?.type).toBe('sine');
+    expect(osc1StartHz).toBeCloseTo(360, 3);
+    expect(osc1Ramp?.op).toBe('exponentialRampToValueAtTime');
+    expect(osc1Ramp?.value).toBeCloseTo(660, 3);
+    expect(osc1Ramp?.value ?? 0).toBeGreaterThan(osc1StartHz);
+    expect((osc1?.stoppedAt ?? 0) - (osc1?.startedAt ?? 0)).toBeCloseTo(0.215, 4);
+
+    // Resonant rising lowpass filter sweep on Osc 0: 750Hz -> 2100Hz, Q = 2.0.
+    const swellFilter = createdFilters[0];
+    expect(swellFilter?.type).toBe('lowpass');
+    expect(swellFilter?.Q.value).toBeCloseTo(2.0, 4);
+    const filterStartHz = swellFilter?.frequency.ops[0]?.value ?? 0;
+    const filterRamp = swellFilter?.frequency.ops[1];
+    expect(filterStartHz).toBeCloseTo(750, 3);
+    expect(filterRamp?.op).toBe('exponentialRampToValueAtTime');
+    expect(filterRamp?.value).toBeCloseTo(2100, 3);
+    expect(filterRamp?.value ?? 0).toBeGreaterThan(filterStartHz);
 
     // Gain-capped conservatively <= 0.14 per layer and combined so gunfire is never drowned.
     let combinedPeak = 0;
@@ -2138,6 +2200,9 @@ describe('ProceduralSoundEngine', () => {
       expect(peak).toBeLessThanOrEqual(0.14);
       combinedPeak += peak;
     }
+    expect(createdGains[0]?.gain.ops[1]?.value).toBeCloseTo(0.082, 5);
+    expect(createdGains[1]?.gain.ops[1]?.value).toBeCloseTo(0.056, 5);
+    expect(combinedPeak).toBeCloseTo(0.138, 5);
     expect(combinedPeak).toBeLessThanOrEqual(0.14);
 
     // 750ms anti-spam cooldown blocks hovering around the 70% boundary and re-enables after 750ms.
@@ -2963,6 +3028,424 @@ describe('ProceduralSoundEngine', () => {
     expect(engine.getTelemetry().playedCount - beforeSimBatch).toBe(6);
 
     // Strict exponential ramp iron law & 5ms anti-click tail across all 6 weapon fire renders.
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('scales playRedlineWarnPulse(heatRatio) with sharper pitch, tighter inter-tick spacing, and faster dynamic cooldown (520ms -> 280ms) from 90% to 100% heat', () => {
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 1515,
+    });
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    // Trigger at heatRatio = 0.91 (urgency = 0.1 -> pitchScale = 1.042, offset = 0.0562s, cooldown = 496ms).
+    const lowOscStart = mockCtx.oscillators.length;
+    const lowFltStart = mockCtx.filters.length;
+    const lowGainStart = mockCtx.gains.length;
+    expect(engine.playRedlineWarnPulse(0.91)).toBe(true);
+
+    const lowOscs = mockCtx.oscillators.slice(lowOscStart);
+    const lowFilters = mockCtx.filters.slice(lowFltStart);
+    const lowGains = mockCtx.gains.slice(lowGainStart);
+    expect(lowOscs.length).toBe(2);
+    expect(lowFilters.length).toBe(2);
+    expect(lowGains.length).toBe(2);
+
+    const lowScale = 1 + 0.1 * 0.42;
+    const lowTick1Start = lowOscs[0]?.frequency.ops[0]?.value ?? 0;
+    const lowTick1End = lowOscs[0]?.frequency.ops[1]?.value ?? 0;
+    const lowTick2Start = lowOscs[1]?.frequency.ops[0]?.value ?? 0;
+    const lowTick2End = lowOscs[1]?.frequency.ops[1]?.value ?? 0;
+    const lowFilter1Hz = lowFilters[0]?.frequency.ops[0]?.value ?? 0;
+    const lowFilter2Hz = lowFilters[1]?.frequency.ops[0]?.value ?? 0;
+    const lowInterTickSec = (lowOscs[1]?.startedAt ?? 0) - (lowOscs[0]?.startedAt ?? 0);
+
+    expect(lowTick1Start).toBeCloseTo(1180 * lowScale, 2);
+    expect(lowTick1End).toBeCloseTo(1420 * lowScale, 2);
+    expect(lowTick2Start).toBeCloseTo(1360 * lowScale, 2);
+    expect(lowTick2End).toBeCloseTo(1680 * lowScale, 2);
+    expect(lowFilter1Hz).toBeCloseTo(1650 * lowScale, 2);
+    expect(lowFilter2Hz).toBeCloseTo(1950 * lowScale, 2);
+    expect(lowInterTickSec).toBeCloseTo(0.058 - 0.1 * 0.018, 5);
+
+    const lowCombinedPeak = lowGains.reduce((acc, g) => acc + (g.gain.ops[1]?.value ?? 0), 0);
+    expect(lowCombinedPeak).toBeGreaterThan(0);
+    expect(lowCombinedPeak).toBeLessThanOrEqual(0.12);
+
+    // At 0.91, dynamic cooldown is 496ms: blocked at 490ms with zero node allocations.
+    const nodesAfterLow = mockCtx.totalVoiceNodeCount();
+    mockCtx.advanceTime(0.49); // 490ms < 496ms
+    expect(engine.playRedlineWarnPulse(0.91)).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterLow);
+
+    // Escalating heat to 0.99 at the same moment (490ms >= 304ms) fires immediately with sharper pitch & tighter spacing.
+    const highOscStart = mockCtx.oscillators.length;
+    const highFltStart = mockCtx.filters.length;
+    const highGainStart = mockCtx.gains.length;
+    expect(engine.playRedlineWarnPulse(0.99)).toBe(true);
+
+    const highOscs = mockCtx.oscillators.slice(highOscStart);
+    const highFilters = mockCtx.filters.slice(highFltStart);
+    const highGains = mockCtx.gains.slice(highGainStart);
+    expect(highOscs.length).toBe(2);
+    expect(highFilters.length).toBe(2);
+    expect(highGains.length).toBe(2);
+
+    const highScale = 1 + 0.9 * 0.42;
+    const highTick1Start = highOscs[0]?.frequency.ops[0]?.value ?? 0;
+    const highTick1End = highOscs[0]?.frequency.ops[1]?.value ?? 0;
+    const highTick2Start = highOscs[1]?.frequency.ops[0]?.value ?? 0;
+    const highTick2End = highOscs[1]?.frequency.ops[1]?.value ?? 0;
+    const highFilter1Hz = highFilters[0]?.frequency.ops[0]?.value ?? 0;
+    const highFilter2Hz = highFilters[1]?.frequency.ops[0]?.value ?? 0;
+    const highInterTickSec = (highOscs[1]?.startedAt ?? 0) - (highOscs[0]?.startedAt ?? 0);
+
+    expect(highTick1Start).toBeCloseTo(1180 * highScale, 2);
+    expect(highTick1End).toBeCloseTo(1420 * highScale, 2);
+    expect(highTick2Start).toBeCloseTo(1360 * highScale, 2);
+    expect(highTick2End).toBeCloseTo(1680 * highScale, 2);
+    expect(highFilter1Hz).toBeCloseTo(1650 * highScale, 2);
+    expect(highFilter2Hz).toBeCloseTo(1950 * highScale, 2);
+    expect(highInterTickSec).toBeCloseTo(0.058 - 0.9 * 0.018, 5);
+
+    // Strictly higher pitch, higher filter centers, and tighter inter-tick spacing at 0.99 vs 0.91.
+    expect(highTick1Start).toBeGreaterThan(lowTick1Start);
+    expect(highTick1End).toBeGreaterThan(lowTick1End);
+    expect(highTick2Start).toBeGreaterThan(lowTick2Start);
+    expect(highTick2End).toBeGreaterThan(lowTick2End);
+    expect(highFilter1Hz).toBeGreaterThan(lowFilter1Hz);
+    expect(highFilter2Hz).toBeGreaterThan(lowFilter2Hz);
+    expect(highInterTickSec).toBeLessThan(lowInterTickSec);
+
+    const highCombinedPeak = highGains.reduce((acc, g) => acc + (g.gain.ops[1]?.value ?? 0), 0);
+    expect(highCombinedPeak).toBeGreaterThan(0);
+    expect(highCombinedPeak).toBeLessThanOrEqual(0.12);
+
+    // At 0.99, dynamic cooldown is 304ms: blocked at 300ms, fires at 308ms.
+    const nodesAfterHigh = mockCtx.totalVoiceNodeCount();
+    mockCtx.advanceTime(0.3); // 300ms < 304ms
+    expect(engine.playRedlineWarnPulse(0.99)).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterHigh);
+    mockCtx.advanceTime(0.008); // 308ms >= 304ms
+    expect(engine.playRedlineWarnPulse(0.99)).toBe(true);
+
+    // Exact endpoint verification: 90% -> 520ms cooldown / 0.058s offset; 100% -> 280ms cooldown / 0.040s offset.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(1.0);
+    const bound90OscStart = mockCtx.oscillators.length;
+    expect(engine.playRedlineWarnPulse(0.9)).toBe(true);
+    expect(mockCtx.oscillators[bound90OscStart]?.frequency.ops[0]?.value).toBeCloseTo(1180, 2);
+    expect(
+      (mockCtx.oscillators[bound90OscStart + 1]?.startedAt ?? 0) -
+        (mockCtx.oscillators[bound90OscStart]?.startedAt ?? 0),
+    ).toBeCloseTo(0.058, 5);
+    const nodesAt90 = mockCtx.totalVoiceNodeCount();
+    mockCtx.advanceTime(0.515); // 515ms < 520ms
+    expect(engine.playRedlineWarnPulse(0.9)).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAt90);
+    mockCtx.advanceTime(0.01); // 525ms >= 520ms
+    expect(engine.playRedlineWarnPulse(0.9)).toBe(true);
+
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(1.0);
+    const bound100OscStart = mockCtx.oscillators.length;
+    expect(engine.playRedlineWarnPulse(1.0)).toBe(true);
+    expect(mockCtx.oscillators[bound100OscStart]?.frequency.ops[0]?.value).toBeCloseTo(
+      1180 * 1.42,
+      2,
+    );
+    expect(
+      (mockCtx.oscillators[bound100OscStart + 1]?.startedAt ?? 0) -
+        (mockCtx.oscillators[bound100OscStart]?.startedAt ?? 0),
+    ).toBeCloseTo(0.04, 5);
+    const nodesAt100 = mockCtx.totalVoiceNodeCount();
+    mockCtx.advanceTime(0.275); // 275ms < 280ms
+    expect(engine.playRedlineWarnPulse(1.0)).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAt100);
+    mockCtx.advanceTime(0.01); // 285ms >= 280ms
+    expect(engine.playRedlineWarnPulse(1.0)).toBe(true);
+
+    // Non-finite heatRatio safely falls back to default 900ms cooldown and base frequencies without throwing.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(1.0);
+    const nanOscStart = mockCtx.oscillators.length;
+    expect(engine.playRedlineWarnPulse(Number.NaN)).toBe(true);
+    expect(mockCtx.oscillators[nanOscStart]?.frequency.ops[0]?.value).toBeCloseTo(1180, 2);
+    mockCtx.advanceTime(0.6); // 600ms < 900ms default
+    expect(engine.playRedlineWarnPulse(Number.NaN)).toBe(false);
+    mockCtx.advanceTime(0.31); // 910ms >= 900ms default
+    expect(engine.playRedlineWarnPulse(Number.NaN)).toBe(true);
+
+    // Clickless exponential ramp to 0.0001 + 5ms linear tail to exact 0.
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes heavy breach-jam slam + pressurized steam blowoff on playOverheat(true) while keeping playOverheat(false) unlock chime crisp', () => {
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 1616,
+    });
+    expect(engine.playOverheat(true)).toBe(false);
+    expect(mockCtx.oscillators.length).toBe(0);
+    expect(mockCtx.bufferSources.length).toBe(0);
+
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    const oscStart = mockCtx.oscillators.length;
+    const bufStart = mockCtx.bufferSources.length;
+    const fltStart = mockCtx.filters.length;
+    const gainStart = mockCtx.gains.length;
+    expect(engine.playOverheat(true)).toBe(true);
+
+    const oscs = mockCtx.oscillators.slice(oscStart);
+    const bufs = mockCtx.bufferSources.slice(bufStart);
+    const filters = mockCtx.filters.slice(fltStart);
+    const gains = mockCtx.gains.slice(gainStart);
+
+    // Heavy metallic breach-jam slam (square 180->72Hz 50ms) + sub-thud (sine 120->46Hz 95ms).
+    expect(oscs.length).toBe(2);
+    expect(oscs[0]?.type).toBe('square');
+    expect(oscs[0]?.frequency.ops[0]?.value).toBeCloseTo(180, 3);
+    expect(oscs[0]?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(oscs[0]?.frequency.ops[1]?.value).toBeCloseTo(72, 3);
+    expect((oscs[0]?.stoppedAt ?? 0) - (oscs[0]?.startedAt ?? 0)).toBeCloseTo(0.055, 4);
+
+    expect(oscs[1]?.type).toBe('sine');
+    expect(oscs[1]?.frequency.ops[0]?.value).toBeCloseTo(120, 3);
+    expect(oscs[1]?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(oscs[1]?.frequency.ops[1]?.value).toBeCloseTo(46, 3);
+    expect((oscs[1]?.stoppedAt ?? 0) - (oscs[1]?.startedAt ?? 0)).toBeCloseTo(0.1, 4);
+
+    // Pressurized steam blowoff hiss (white noise bandpass 3100->820Hz Q 2.0, 520ms).
+    expect(bufs.length).toBe(1);
+    expect(bufs[0]?.buffer).toBe(mockCtx.buffers[0]);
+    expect((bufs[0]?.stoppedAt ?? 0) - (bufs[0]?.startedAt ?? 0)).toBeCloseTo(0.525, 4);
+    expect(filters.length).toBe(1);
+    expect(filters[0]?.type).toBe('bandpass');
+    expect(filters[0]?.Q.value).toBeCloseTo(2.0, 4);
+    expect(filters[0]?.frequency.ops[0]?.value).toBeCloseTo(3100, 3);
+    expect(filters[0]?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(filters[0]?.frequency.ops[1]?.value).toBeCloseTo(820, 3);
+
+    // Non-clipping headroom across all 3 simultaneous layers.
+    expect(gains.length).toBe(3);
+    let combinedPeak = 0;
+    for (const g of gains) {
+      const peak = g.gain.ops[1]?.value ?? 0;
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThan(0.5);
+      combinedPeak += peak;
+    }
+    expect(combinedPeak).toBeLessThan(1.0);
+
+    // Single-voice overheat replacement on entered=false replaces prior steam voice and plays crisp 880->1320Hz 70ms unlock chime.
+    const steamStopsBefore = bufs[0]?.stopCalls ?? 0;
+    const exitOscStart = mockCtx.oscillators.length;
+    const exitBufStart = mockCtx.bufferSources.length;
+    expect(engine.playOverheat(false)).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    expect(bufs[0]?.stopCalls ?? 0).toBeGreaterThan(steamStopsBefore);
+    expect(bufs[0]?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+    expect(mockCtx.bufferSources.length - exitBufStart).toBe(0);
+    const exitOsc = mockCtx.oscillators[exitOscStart];
+    expect(exitOsc?.type).toBe('triangle');
+    expect(exitOsc?.frequency.ops[0]?.value).toBeCloseTo(880, 3);
+    expect(exitOsc?.frequency.ops[1]?.value).toBeCloseTo(1320, 3);
+    expect((exitOsc?.stoppedAt ?? 0) - (exitOsc?.startedAt ?? 0)).toBeCloseTo(0.075, 4);
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(prev?.value).toBeGreaterThanOrEqual(0.0001);
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes dry hollow dead-gun misfire cue via playOverheatMisfireClick() with 320ms cooldown, priority-2 budget rules, and headless/locked/muted/disposed guards', () => {
+    expect(OVERHEAT_MISFIRE_COOLDOWN_MS).toBe(320);
+
+    // Headless no-op guard.
+    const headlessEngine = new ProceduralSoundEngine();
+    expect(() => headlessEngine.playOverheatMisfireClick()).not.toThrow();
+    expect(headlessEngine.playOverheatMisfireClick()).toBe(false);
+
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 1717,
+    });
+    // Locked engine before unlock() allocates zero nodes.
+    expect(engine.playOverheatMisfireClick()).toBe(false);
+    expect(mockCtx.oscillators.length).toBe(0);
+    expect(mockCtx.bufferSources.length).toBe(0);
+    expect(mockCtx.filters.length).toBe(0);
+
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    const oscStart = mockCtx.oscillators.length;
+    const bufStart = mockCtx.bufferSources.length;
+    const fltStart = mockCtx.filters.length;
+    const gainStart = mockCtx.gains.length;
+    expect(engine.playOverheatMisfireClick()).toBe(true);
+
+    const createdOscs = mockCtx.oscillators.slice(oscStart);
+    const createdBufs = mockCtx.bufferSources.slice(bufStart);
+    const createdFilters = mockCtx.filters.slice(fltStart);
+    const createdGains = mockCtx.gains.slice(gainStart);
+
+    // 3-layer dead-gun misfire: triangle striker (340->150Hz, 44ms) + sine bolt thud (145->76Hz, 50ms) + white noise firing-pin click (BP 2600->1200Hz Q 3.2, 22ms).
+    expect(createdOscs.length).toBe(2);
+    expect(createdBufs.length).toBe(1);
+    expect(createdFilters.length).toBe(1);
+    expect(createdGains.length).toBe(3);
+
+    const strikerOsc = createdOscs[0];
+    expect(strikerOsc?.type).toBe('triangle');
+    expect(strikerOsc?.frequency.ops[0]?.value).toBeCloseTo(340, 3);
+    expect(strikerOsc?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(strikerOsc?.frequency.ops[1]?.value).toBeCloseTo(150, 3);
+    expect((strikerOsc?.stoppedAt ?? 0) - (strikerOsc?.startedAt ?? 0)).toBeCloseTo(0.049, 4);
+
+    const boltOsc = createdOscs[1];
+    expect(boltOsc?.type).toBe('sine');
+    expect(boltOsc?.frequency.ops[0]?.value).toBeCloseTo(145, 3);
+    expect(boltOsc?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(boltOsc?.frequency.ops[1]?.value).toBeCloseTo(76, 3);
+    expect((boltOsc?.stoppedAt ?? 0) - (boltOsc?.startedAt ?? 0)).toBeCloseTo(0.055, 4);
+
+    const clickBuf = createdBufs[0];
+    expect(clickBuf?.buffer).toBe(mockCtx.buffers[0]);
+    expect((clickBuf?.stoppedAt ?? 0) - (clickBuf?.startedAt ?? 0)).toBeCloseTo(0.027, 4);
+
+    const clickFilter = createdFilters[0];
+    expect(clickFilter?.type).toBe('bandpass');
+    expect(clickFilter?.Q.value).toBeCloseTo(3.2, 4);
+    expect(clickFilter?.frequency.ops[0]?.value).toBeCloseTo(2600, 3);
+    expect(clickFilter?.frequency.ops[1]?.op).toBe('exponentialRampToValueAtTime');
+    expect(clickFilter?.frequency.ops[1]?.value).toBeCloseTo(1200, 3);
+
+    // Layer gains (0.036 + 0.028 + 0.042 = 0.106) strictly <= 0.11.
+    expect(createdGains[0]?.gain.ops[1]?.value).toBeCloseTo(0.036, 5);
+    expect(createdGains[1]?.gain.ops[1]?.value).toBeCloseTo(0.028, 5);
+    expect(createdGains[2]?.gain.ops[1]?.value).toBeCloseTo(0.042, 5);
+    const combinedPeak = createdGains.reduce((acc, g) => acc + (g.gain.ops[1]?.value ?? 0), 0);
+    expect(combinedPeak).toBeCloseTo(0.106, 5);
+    expect(combinedPeak).toBeLessThanOrEqual(0.11);
+
+    // Strict 320ms cooldown blocks rapid trigger-mashing during overheat lock with zero node allocations.
+    const nodesAfterFirst = mockCtx.totalVoiceNodeCount();
+    const throttledBefore = engine.getTelemetry().throttledCount;
+    const playedBefore = engine.getTelemetry().playedCount;
+
+    mockCtx.advanceTime(0.08); // 80ms < 320ms
+    expect(engine.playOverheatMisfireClick()).toBe(false);
+    mockCtx.advanceTime(0.12); // 200ms < 320ms
+    expect(engine.playOverheatMisfireClick()).toBe(false);
+    mockCtx.advanceTime(0.115); // 315ms < 320ms
+    expect(engine.playOverheatMisfireClick()).toBe(false);
+
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesAfterFirst);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 3);
+
+    // Independent throttle key: overheat_misfire cooldown does not block other thermal cues.
+    expect(engine.playOverheat(true)).toBe(true);
+    expect(engine.playHeatVent(false)).toBe(true);
+    const playedAfterOthers = engine.getTelemetry().playedCount;
+
+    // Advancing past 320ms (325ms total since first click) re-enables cleanly.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.01); // 325ms >= 320ms
+    expect(engine.playOverheatMisfireClick()).toBe(true);
+    expect(engine.getTelemetry().playedCount).toBe(playedAfterOthers + 1);
+
+    // Transient render failure rollback does not poison overheat_misfire cooldown.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.35);
+    mockCtx.failNextOscillator = true;
+    expect(engine.playOverheatMisfireClick()).toBe(false);
+    expect(engine.playOverheatMisfireClick()).toBe(true);
+
+    // Priority-2 voice-budget guard: cannot preempt priority-3 overheat, can preempt priority-1 gunfire.
+    const budgetCtx = new MockAudioContext();
+    const budgetEngine = new ProceduralSoundEngine({
+      contextFactory: () => budgetCtx,
+      maxVoices: 1,
+      seed: 1718,
+    });
+    budgetEngine.unlock();
+    budgetCtx.advanceTime(1.0);
+    expect(budgetEngine.playOverheat(true)).toBe(true); // priority 3 occupies sole voice
+    expect(budgetEngine.playOverheatMisfireClick()).toBe(false); // priority 2 blocked by cap
+    expect(budgetEngine.getTelemetry().throttledCount).toBe(1);
+
+    budgetCtx.triggerAllEnded();
+    budgetCtx.advanceTime(1.0);
+    const fireOscIdx = budgetCtx.oscillators.length;
+    expect(budgetEngine.playFire('ashrain', 0.95)).toBe(true); // priority 1 occupies sole voice
+    const fireOsc = budgetCtx.oscillators[fireOscIdx];
+    const fireStopCallsBefore = fireOsc?.stopCalls ?? 0;
+    expect(budgetEngine.playOverheatMisfireClick()).toBe(true); // priority 2 preempts priority 1 cleanly
+    expect(fireOsc?.stopCalls ?? 0).toBeGreaterThan(fireStopCallsBefore);
+    expect(fireOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+
+    // Mute, zero masterVolume, and dispose guards allocate zero nodes.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.5);
+    engine.setMuted(true);
+    const mutedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playOverheatMisfireClick()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(mutedNodes);
+    engine.setMuted(false);
+
+    engine.setMasterVolume(0);
+    const zeroVolNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playOverheatMisfireClick()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(zeroVolNodes);
+    engine.setMasterVolume(0.8);
+
+    engine.dispose();
+    const disposedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playOverheatMisfireClick()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(disposedNodes);
+
+    // Clickless exponential ramp to 0.0001 + 5ms linear tail to exact 0.
     assertExponentialRampIronLaw(mockCtx.allParamOps);
     for (const gainNode of mockCtx.gains.slice(2)) {
       const ops = gainNode.gain.ops;

@@ -506,15 +506,14 @@ describe('R7 Independent 5-Category Audit Reproduction Suite (A1-A10)', () => {
     expect(hpBorder).toBeDefined();
     expect(contrastRatio(compositeHex(numToHex(hpBorder!.color), '#1f242d', hpBorder!.alpha), '#1f242d')).toBeGreaterThanOrEqual(3.0);
 
-    // Distinct heat bar trough border (>= 2 slate 0x64748b width-1 borders: HP bar + heat bar) passing >= 3.0:1 against both outer #0d1015 & inner #1f242d
-    const slateBorders = s.hudGfx.lines.filter((l) => l.color === 0x64748b && l.width === 1);
-    expect(slateBorders.length).toBeGreaterThanOrEqual(2);
-    const heatBorder = slateBorders[slateBorders.length - 1]!;
-    expect(contrastRatio(compositeHex(numToHex(heatBorder.color), '#0d1015', heatBorder.alpha), '#0d1015')).toBeGreaterThanOrEqual(3.0);
-    expect(contrastRatio(compositeHex(numToHex(heatBorder.color), '#1f242d', heatBorder.alpha), '#1f242d')).toBeGreaterThanOrEqual(3.0);
+    // Distinct heat bar trough border (zero-strokePath drawRectTrimFast 0x64748b fill) passing >= 3.0:1 against both outer #0d1015 & inner #1f242d
+    const heatBorder = s.hudGfx.fills.find((f) => f.color === 0x64748b);
+    expect(heatBorder).toBeDefined();
+    expect(contrastRatio(compositeHex(numToHex(heatBorder!.color), '#0d1015', heatBorder!.alpha), '#0d1015')).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(compositeHex(numToHex(heatBorder!.color), '#1f242d', heatBorder!.alpha), '#1f242d')).toBeGreaterThanOrEqual(3.0);
 
-    // Onboarding pill border 0x758090 vs asphalt #25282f
-    const hintBorder = s.hudGfx.lines.find((l) => l.color === 0x758090 && l.width === 1);
+    // Onboarding pill border 0x758090 (zero-strokePath drawRectTrimFast fill) vs asphalt #25282f
+    const hintBorder = s.hudGfx.fills.find((f) => f.color === 0x758090);
     expect(hintBorder).toBeDefined();
     expect(contrastRatio(compositeHex(numToHex(hintBorder!.color), '#25282f', hintBorder!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
 

@@ -60,6 +60,7 @@ const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
 export const REDLINE_WARN_COOLDOWN_MS = 900;
 export const HEAT_VENT_COOLDOWN_MS = 260;
+export const OVERHEAT_MISFIRE_COOLDOWN_MS = 320;
 const SPITTER_SPIT_THROTTLE_MS = 110;
 const SPLITTER_RUPTURE_THROTTLE_MS = 90;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
@@ -1039,26 +1040,37 @@ export class ProceduralSoundEngine {
       const base = dbToGain(-5.5);
       return this.renderVoice(
         [
+          // Heavier metallic breach-jam slam (square 180Hz -> 72Hz, 50ms)
           {
             shape: 'square',
             startHz: 180,
-            endHz: 90,
-            durationSec: 0.03,
+            endHz: 72,
+            durationSec: 0.05,
             attackSec: 0.001,
-            peakGain: base * 0.5,
+            peakGain: base * 0.46,
+          },
+          // Heavy low breach-lock sub-thud (sine 120Hz -> 46Hz, 95ms)
+          {
+            shape: 'sine',
+            startHz: 120,
+            endHz: 46,
+            durationSec: 0.095,
+            attackSec: 0.002,
+            peakGain: base * 0.54,
           },
         ],
         [
+          // Fuller pressurized steam blowoff hiss (white noise bandpass 3100Hz -> 820Hz, Q = 2.0, 520ms)
           {
             color: 'white',
-            durationSec: 0.42,
+            durationSec: 0.52,
             attackSec: 0.005,
-            peakGain: base * 0.85,
+            peakGain: base * 0.72,
             filter: {
               type: 'bandpass',
-              startHz: 2400,
-              endHz: 850,
-              q: 2.2,
+              startHz: 3100,
+              endHz: 820,
+              q: 2.0,
             },
           },
         ],
@@ -1872,26 +1884,29 @@ export class ProceduralSoundEngine {
 
     return this.renderVoice(
       [
-        // Warm low-mid thermal lock-in fundamental (330Hz triangle, 125ms)
+        // Warm rising turbine hum fundamental (240Hz -> 440Hz triangle, 210ms, resonant lowpass swell)
         {
           shape: 'triangle',
-          startHz: 330,
-          durationSec: 0.125,
-          attackSec: 0.012,
-          peakGain: 0.08,
+          startHz: 240,
+          endHz: 440,
+          durationSec: 0.21,
+          attackSec: 0.015,
+          peakGain: 0.082,
           filter: {
             type: 'lowpass',
-            startHz: 1200,
-            q: 0.7,
+            startHz: 750,
+            endHz: 2100,
+            q: 2.0,
           },
         },
-        // Soft fifth harmonic shimmer (495Hz sine, 125ms)
+        // Exact fifth harmonic rising glide (360Hz -> 660Hz sine, 210ms)
         {
           shape: 'sine',
-          startHz: 495,
-          durationSec: 0.125,
-          attackSec: 0.016,
-          peakGain: 0.055,
+          startHz: 360,
+          endHz: 660,
+          durationSec: 0.21,
+          attackSec: 0.02,
+          peakGain: 0.056,
         },
       ],
       [],
@@ -1899,14 +1914,22 @@ export class ProceduralSoundEngine {
     );
   }
 
-  playRedlineWarnPulse(): boolean {
+  playRedlineWarnPulse(heatRatio?: number): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
 
+    const hasHeatRatio = heatRatio !== undefined && Number.isFinite(heatRatio);
+    const urgency = hasHeatRatio ? clamp01((heatRatio - 0.9) / 0.1) : 0;
+    const throttleMs = hasHeatRatio
+      ? Math.round(520 - urgency * 240)
+      : REDLINE_WARN_COOLDOWN_MS;
+    const pitchScale = hasHeatRatio ? 1 + urgency * 0.42 : 1;
+    const secondTickOffsetSec = hasHeatRatio ? 0.058 - urgency * 0.018 : 0.058;
+
     const slot = this.prepareVoiceSlot({
       throttleKey: 'redline_warn_pulse',
-      throttleMs: REDLINE_WARN_COOLDOWN_MS,
+      throttleMs,
       priority: 2,
       singleVoice: true,
     });
@@ -1916,33 +1939,33 @@ export class ProceduralSoundEngine {
 
     return this.renderVoice(
       [
-        // Tight metallic tick 1: crisp rising thermal chirp (1180Hz -> 1420Hz, 36ms)
+        // Tight metallic tick 1: crisp rising thermal chirp (1180Hz -> 1420Hz scaled by urgency, 36ms)
         {
           shape: 'triangle',
-          startHz: 1180,
-          endHz: 1420,
+          startHz: 1180 * pitchScale,
+          endHz: 1420 * pitchScale,
           startOffsetSec: 0,
           durationSec: 0.036,
           attackSec: 0.002,
           peakGain: 0.052,
           filter: {
             type: 'bandpass',
-            startHz: 1650,
+            startHz: 1650 * pitchScale,
             q: 2.6,
           },
         },
-        // Tight metallic tick 2 (+58ms): stepped-up imminent-overheat chirp (1360Hz -> 1680Hz, 42ms)
+        // Tight metallic tick 2 (+58ms -> +40ms): stepped-up imminent-overheat chirp (1360Hz -> 1680Hz scaled by urgency, 42ms)
         {
           shape: 'triangle',
-          startHz: 1360,
-          endHz: 1680,
-          startOffsetSec: 0.058,
+          startHz: 1360 * pitchScale,
+          endHz: 1680 * pitchScale,
+          startOffsetSec: secondTickOffsetSec,
           durationSec: 0.042,
           attackSec: 0.002,
           peakGain: 0.062,
           filter: {
             type: 'bandpass',
-            startHz: 1950,
+            startHz: 1950 * pitchScale,
             q: 2.8,
           },
         },
@@ -2023,6 +2046,61 @@ export class ProceduralSoundEngine {
             startHz: 2800,
             endHz: 1350,
             q: 2.0,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playOverheatMisfireClick(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'overheat_misfire',
+      throttleMs: OVERHEAT_MISFIRE_COOLDOWN_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    return this.renderVoice(
+      [
+        // Hollow dry striker pin (triangle 340Hz -> 150Hz, 44ms)
+        {
+          shape: 'triangle',
+          startHz: 340,
+          endHz: 150,
+          durationSec: 0.044,
+          attackSec: 0.001,
+          peakGain: 0.036,
+        },
+        // Dull jammed bolt thud (sine 145Hz -> 76Hz, 50ms)
+        {
+          shape: 'sine',
+          startHz: 145,
+          endHz: 76,
+          durationSec: 0.05,
+          attackSec: 0.002,
+          peakGain: 0.028,
+        },
+      ],
+      [
+        // Crisp dry firing-pin click (white noise bandpass 2600Hz -> 1200Hz, Q = 3.2, 22ms)
+        {
+          color: 'white',
+          durationSec: 0.022,
+          attackSec: 0.001,
+          peakGain: 0.042,
+          filter: {
+            type: 'bandpass',
+            startHz: 2600,
+            endHz: 1200,
+            q: 3.2,
           },
         },
       ],

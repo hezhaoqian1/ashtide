@@ -29,6 +29,7 @@ export type {
 export {
   HEAT_VENT_COOLDOWN_MS,
   MAX_VOICES,
+  OVERHEAT_MISFIRE_COOLDOWN_MS,
   ProceduralSoundEngine,
   REDLINE_WARN_COOLDOWN_MS,
 } from './soundEngine.ts';
