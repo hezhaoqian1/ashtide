@@ -95,6 +95,18 @@ let gridNext = new Int32Array(512);
 let neighborScratch = new Int32Array(512);
 let preMoveYScratch = new Float64Array(512);
 let movingPreYScratch = new Float64Array(512);
+const kbGridHead = new Int32Array(GRID_CELL_COUNT);
+let kbGridNext = new Int32Array(512);
+let kbRowScratch = new Int32Array(512);
+let kbRowXScratch = new Float64Array(512);
+let kbRowYScratch = new Float64Array(512);
+let kbRowMinDistSqScratch = new Float64Array(512);
+let kbIntervalStartScratch = new Float64Array(512);
+let kbIntervalEndScratch = new Float64Array(512);
+const KB_BLOCKED_HALF_PX_LEN = 2048;
+const kbBlockedRadiusHalfPx = new Float64Array(KB_BLOCKED_HALF_PX_LEN);
+let statVisitedScratch = new Uint8Array(512);
+let statClusterScratch = new Int32Array(512);
 const movingScratch: Asher[] = [];
 const stationaryScratch: Asher[] = [];
 const sweptCandidatesScratch: SweptHitCandidate[] = [];
@@ -117,6 +129,18 @@ function ensureGridCapacity(size: number): void {
   nextPreMoveY.set(preMoveYScratch);
   preMoveYScratch = nextPreMoveY;
   movingPreYScratch = new Float64Array(cap);
+  const nextKbGrid = new Int32Array(cap);
+  nextKbGrid.fill(-1);
+  nextKbGrid.set(kbGridNext);
+  kbGridNext = nextKbGrid;
+  kbRowScratch = new Int32Array(cap);
+  kbRowXScratch = new Float64Array(cap);
+  kbRowYScratch = new Float64Array(cap);
+  kbRowMinDistSqScratch = new Float64Array(cap);
+  kbIntervalStartScratch = new Float64Array(cap);
+  kbIntervalEndScratch = new Float64Array(cap);
+  statVisitedScratch = new Uint8Array(cap);
+  statClusterScratch = new Int32Array(cap);
 }
 
 function gridCellX(x: number): number {
@@ -972,15 +996,326 @@ function findBestLateralX(
   return bestX;
 }
 
+interface KnockbackRowBandCache {
+  cMinY: number;
+  cMaxY: number;
+  count: number;
+}
+
+function buildKnockbackSpatialGrid(settled: readonly Asher[]): number {
+  kbGridHead.fill(-1);
+  kbBlockedRadiusHalfPx.fill(Number.POSITIVE_INFINITY);
+  let maxRadius = 0;
+  for (let i = settled.length - 1; i >= 0; i -= 1) {
+    const other = settled[i]!;
+    if (other.radius > maxRadius) {
+      maxRadius = other.radius;
+    }
+    const cell = gridCellY(other.y) * GRID_COLS + gridCellX(other.x);
+    kbGridNext[i] = kbGridHead[cell]!;
+    kbGridHead[cell] = i;
+  }
+  return maxRadius;
+}
+
+function insertKnockbackSpatialGrid(
+  idx: number,
+  asher: Asher,
+  maxSettledRadius: number,
+): number {
+  const cell = gridCellY(asher.y) * GRID_COLS + gridCellX(asher.x);
+  kbGridNext[idx] = kbGridHead[cell]!;
+  kbGridHead[cell] = idx;
+  return asher.radius > maxSettledRadius ? asher.radius : maxSettledRadius;
+}
+
+function hasOverlapWithGrid(
+  x: number,
+  y: number,
+  radius: number,
+  settled: readonly Asher[],
+  maxSettledRadius: number,
+): boolean {
+  if (settled.length === 0) {
+    return false;
+  }
+  const searchR = (radius + maxSettledRadius) * KNOCKBACK_OVERLAP_RATIO;
+  const cMinX = gridCellX(x - searchR);
+  const cMaxX = gridCellX(x + searchR);
+  const cMinY = gridCellY(y - searchR);
+  const cMaxY = gridCellY(y + searchR);
+  for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+    const rowOffset = cy * GRID_COLS;
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      let idx = kbGridHead[rowOffset + cx]!;
+      while (idx !== -1) {
+        const other = settled[idx]!;
+        const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+        const dx = x - other.x;
+        const dy = y - other.y;
+        if (dx * dx + dy * dy < minDist * minDist - 1e-6) {
+          return true;
+        }
+        idx = kbGridNext[idx]!;
+      }
+    }
+  }
+  return false;
+}
+
+function minClearanceToGridBounded(
+  x: number,
+  y: number,
+  radius: number,
+  settled: readonly Asher[],
+  maxSettledRadius: number,
+  cutoff: number,
+): number {
+  if (settled.length === 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const searchR = (radius + maxSettledRadius) * KNOCKBACK_OVERLAP_RATIO;
+  const cMinX = gridCellX(x - searchR);
+  const cMaxX = gridCellX(x + searchR);
+  const cMinY = gridCellY(y - searchR);
+  const cMaxY = gridCellY(y + searchR);
+  let minMargin = Number.POSITIVE_INFINITY;
+
+  for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+    const rowOffset = cy * GRID_COLS;
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      let idx = kbGridHead[rowOffset + cx]!;
+      while (idx !== -1) {
+        const other = settled[idx]!;
+        const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+        const dx = x - other.x;
+        const dy = y - other.y;
+        const distSq = dx * dx + dy * dy;
+        const thresh = minDist + cutoff;
+        if (thresh > 0 && distSq < thresh * thresh) {
+          return cutoff - 1;
+        }
+        const margin = Math.sqrt(distSq) - minDist;
+        if (margin < minMargin) {
+          minMargin = margin;
+          if (minMargin < cutoff) {
+            return minMargin;
+          }
+        }
+        idx = kbGridNext[idx]!;
+      }
+    }
+  }
+
+  // Every overlapping unit (margin < 0) is strictly within searchR, so minMargin < 0 is exact global min.
+  if (minMargin < 0) {
+    return minMargin;
+  }
+  // Rare positive-clearance fallback: compute exact clearance against settled.
+  return minClearanceToAshers(x, y, radius, settled);
+}
+
+function findBestLateralXGrid(
+  baseX: number,
+  candY: number,
+  radius: number,
+  asherId: number,
+  settled: readonly Asher[],
+  maxSettledRadius: number,
+  world: SimState['world'],
+  bandCache: KnockbackRowBandCache,
+): number | null {
+  const minX = world.roadLeft + radius;
+  const maxX = world.roadRight - radius;
+  if (minX > maxX) {
+    const midX = (world.roadLeft + world.roadRight) * 0.5;
+    return hasOverlapWithGrid(midX, candY, radius, settled, maxSettledRadius) ? null : midX;
+  }
+  const halfY = candY * 2;
+  const halfIdx =
+    halfY >= 0 && halfY < KB_BLOCKED_HALF_PX_LEN && Math.trunc(halfY) === halfY ? halfY : -1;
+  if (halfIdx >= 0 && radius >= kbBlockedRadiusHalfPx[halfIdx]!) {
+    return null;
+  }
+  const clampedBaseX = clamp(baseX, minX, maxX);
+  if (!hasOverlapWithGrid(clampedBaseX, candY, radius, settled, maxSettledRadius)) {
+    return clampedBaseX;
+  }
+
+  const searchR = (radius + maxSettledRadius) * KNOCKBACK_OVERLAP_RATIO;
+  const cMinY = gridCellY(candY - searchR);
+  const cMaxY = gridCellY(candY + searchR);
+  if (bandCache.cMinY !== cMinY || bandCache.cMaxY !== cMaxY) {
+    let count = 0;
+    for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+      const rowOffset = cy * GRID_COLS;
+      for (let cx = 0; cx < GRID_COLS; cx += 1) {
+        let idx = kbGridHead[rowOffset + cx]!;
+        while (idx !== -1) {
+          const other = settled[idx]!;
+          const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+          kbRowScratch[count] = idx;
+          kbRowXScratch[count] = other.x;
+          kbRowYScratch[count] = other.y;
+          kbRowMinDistSqScratch[count] = minDist * minDist;
+          count += 1;
+          idx = kbGridNext[idx]!;
+        }
+      }
+    }
+    bandCache.cMinY = cMinY;
+    bandCache.cMaxY = cMaxY;
+    bandCache.count = count;
+  }
+
+  let intervalCount = 0;
+  const bandCount = bandCache.count;
+  for (let i = 0; i < bandCount; i += 1) {
+    const dy = candY - kbRowYScratch[i]!;
+    const remSq = kbRowMinDistSqScratch[i]! - dy * dy;
+    if (remSq <= 1e-6) {
+      continue;
+    }
+    const span = Math.sqrt(remSq);
+    const ox = kbRowXScratch[i]!;
+    const left = ox - span;
+    const right = ox + span;
+    if (right < minX || left > maxX) {
+      continue;
+    }
+    kbIntervalStartScratch[intervalCount] = left;
+    kbIntervalEndScratch[intervalCount] = right;
+    intervalCount += 1;
+  }
+
+  if (intervalCount === 0) {
+    return clampedBaseX;
+  }
+
+  // Insertion-sort forbidden X-intervals canonically by ascending (start, end)
+  for (let i = 1; i < intervalCount; i += 1) {
+    const ks = kbIntervalStartScratch[i]!;
+    const ke = kbIntervalEndScratch[i]!;
+    let k = i - 1;
+    while (
+      k >= 0 &&
+      (kbIntervalStartScratch[k]! > ks ||
+        (kbIntervalStartScratch[k]! === ks && kbIntervalEndScratch[k]! > ke))
+    ) {
+      kbIntervalStartScratch[k + 1] = kbIntervalStartScratch[k]!;
+      kbIntervalEndScratch[k + 1] = kbIntervalEndScratch[k]!;
+      k -= 1;
+    }
+    kbIntervalStartScratch[k + 1] = ks;
+    kbIntervalEndScratch[k + 1] = ke;
+  }
+
+  // Merge overlapping forbidden intervals in-place
+  let mergedCount = 0;
+  let curL = kbIntervalStartScratch[0]!;
+  let curR = kbIntervalEndScratch[0]!;
+  for (let i = 1; i < intervalCount; i += 1) {
+    const s = kbIntervalStartScratch[i]!;
+    const e = kbIntervalEndScratch[i]!;
+    if (s <= curR) {
+      if (e > curR) {
+        curR = e;
+      }
+    } else {
+      kbIntervalStartScratch[mergedCount] = curL;
+      kbIntervalEndScratch[mergedCount] = curR;
+      mergedCount += 1;
+      curL = s;
+      curR = e;
+    }
+  }
+  kbIntervalStartScratch[mergedCount] = curL;
+  kbIntervalEndScratch[mergedCount] = curR;
+  mergedCount += 1;
+
+  // Saturated row fast-reject: single merged forbidden span strictly covers [minX, maxX]
+  // Monotonicity: settled only grows during knockback, so any future asher with r >= radius is also blocked at candY.
+  if (
+    mergedCount === 1 &&
+    kbIntervalStartScratch[0]! < minX - 1e-4 &&
+    kbIntervalEndScratch[0]! > maxX + 1e-4
+  ) {
+    if (halfIdx >= 0 && radius < kbBlockedRadiusHalfPx[halfIdx]!) {
+      kbBlockedRadiusHalfPx[halfIdx] = radius;
+    }
+    return null;
+  }
+
+  const midX = (world.roadLeft + world.roadRight) / 2;
+  const preferredDir =
+    clampedBaseX < midX - 1e-3
+      ? 1
+      : clampedBaseX > midX + 1e-3
+        ? -1
+        : asherId % 2 === 0
+          ? 1
+          : -1;
+
+  let bestX: number | null = null;
+  let bestOffset = Number.POSITIVE_INFINITY;
+  let bestPref = -1;
+
+  // Evaluate canonical gap endpoints without allocating closures
+  for (let slot = 0; slot <= mergedCount; slot += 1) {
+    let candA: number;
+    let candB: number;
+    if (slot === 0) {
+      if (!(kbIntervalStartScratch[0]! > minX)) {
+        continue;
+      }
+      candA = minX;
+      candB = kbIntervalStartScratch[0]! - KNOCKBACK_EDGE_EPS;
+    } else if (slot === mergedCount) {
+      if (!(kbIntervalEndScratch[mergedCount - 1]! < maxX)) {
+        continue;
+      }
+      candA = kbIntervalEndScratch[mergedCount - 1]! + KNOCKBACK_EDGE_EPS;
+      candB = maxX;
+    } else {
+      candA = kbIntervalEndScratch[slot - 1]! + KNOCKBACK_EDGE_EPS;
+      candB = kbIntervalStartScratch[slot]! - KNOCKBACK_EDGE_EPS;
+    }
+
+    for (let which = 0; which < 2; which += 1) {
+      const candX = which === 0 ? candA : candB;
+      if (candX < minX || candX > maxX) {
+        continue;
+      }
+      if (hasOverlapWithGrid(candX, candY, radius, settled, maxSettledRadius)) {
+        continue;
+      }
+      const offset = Math.abs(candX - clampedBaseX);
+      const pref = (candX - clampedBaseX) * preferredDir > 0 ? 1 : 0;
+      if (
+        offset < bestOffset - 1e-6 ||
+        (Math.abs(offset - bestOffset) <= 1e-6 &&
+          (pref > bestPref || (pref === bestPref && (bestX === null || candX < bestX))))
+      ) {
+        bestOffset = offset;
+        bestPref = pref;
+        bestX = candX;
+      }
+    }
+  }
+
+  return bestX;
+}
+
 function resolveKnockbackPlacement(
   asher: Asher,
   targetY: number,
   originalY: number,
   settled: readonly Asher[],
+  maxSettledRadius: number,
   world: SimState['world'],
 ): { readonly x: number; readonly y: number } {
   const clampedBaseX = clampRoadX(asher.x, asher.radius, world.roadLeft, world.roadRight);
-  if (!hasOverlapWithAshers(clampedBaseX, targetY, asher.radius, settled)) {
+  if (!hasOverlapWithGrid(clampedBaseX, targetY, asher.radius, settled, maxSettledRadius)) {
     return { x: clampedBaseX, y: targetY };
   }
 
@@ -992,14 +1327,17 @@ function resolveKnockbackPlacement(
     Math.min(originalY, world.defenseLineY - asher.radius),
   );
   const startY = clamp(targetY, minY, maxY);
+  const bandCache: KnockbackRowBandCache = { cMinY: -1, cMaxY: -1, count: 0 };
 
-  const lateralAtTarget = findBestLateralX(
+  const lateralAtTarget = findBestLateralXGrid(
     asher.x,
     startY,
     asher.radius,
     asher.id,
     settled,
+    maxSettledRadius,
     world,
+    bandCache,
   );
   if (lateralAtTarget !== null) {
     return { x: lateralAtTarget, y: startY };
@@ -1007,13 +1345,15 @@ function resolveKnockbackPlacement(
 
   const stepY = 2;
   for (let candY = startY + stepY; candY < maxY - 1e-6; candY += stepY) {
-    const candX = findBestLateralX(
+    const candX = findBestLateralXGrid(
       asher.x,
       candY,
       asher.radius,
       asher.id,
       settled,
+      maxSettledRadius,
       world,
+      bandCache,
     );
     if (candX !== null) {
       return { x: candX, y: candY };
@@ -1021,13 +1361,15 @@ function resolveKnockbackPlacement(
   }
 
   if (maxY > startY + 1e-6) {
-    const candXAtMax = findBestLateralX(
+    const candXAtMax = findBestLateralXGrid(
       asher.x,
       maxY,
       asher.radius,
       asher.id,
       settled,
+      maxSettledRadius,
       world,
+      bandCache,
     );
     if (candXAtMax !== null) {
       return { x: candXAtMax, y: maxY };
@@ -1066,7 +1408,14 @@ function resolveKnockbackPlacement(
     const cy = sampleYs[yi]!;
     for (let xi = 0; xi < sampleXs.length; xi += 1) {
       const cx = sampleXs[xi]!;
-      const clearance = minClearanceToAshers(cx, cy, asher.radius, settled);
+      const clearance = minClearanceToGridBounded(
+        cx,
+        cy,
+        asher.radius,
+        settled,
+        maxSettledRadius,
+        bestClearance - 1e-6,
+      );
       const offset = Math.abs(cx - clampedBaseX);
       if (
         clearance > bestClearance + 1e-6 ||
@@ -1187,6 +1536,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
   }
 
   if (worldKnockback > 0 && knockbackCandidates.length > 0) {
+    ensureGridCapacity(state.ashers.length);
     const settled: Asher[] = [];
     for (let i = 0; i < state.ashers.length; i += 1) {
       const a = state.ashers[i]!;
@@ -1194,6 +1544,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         settled.push(a);
       }
     }
+    let maxSettledRadius = buildKnockbackSpatialGrid(settled);
 
     const defenseLineY = state.world.defenseLineY;
     knockbackCandidates.sort((a, b) => {
@@ -1220,11 +1571,14 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         targetY,
         entry.originalY,
         settled,
+        maxSettledRadius,
         state.world,
       );
       asher.x = placed.x;
       asher.y = placed.y;
+      const settledIdx = settled.length;
       settled.push(asher);
+      maxSettledRadius = insertKnockbackSpatialGrid(settledIdx, asher, maxSettledRadius);
     }
   }
 
@@ -2054,6 +2408,157 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   }
 }
 
+function canStationaryLateralSeparate(asher: Asher): boolean {
+  return !asher.isBoss && asher.speed > 0 && (asher.stopRange ?? 0) > 0;
+}
+
+function separateStationaryRangedAshers(
+  stationary: readonly Asher[],
+  roadLeft: number,
+  roadRight: number,
+  midX: number,
+): void {
+  const stationaryLen = stationary.length;
+  if (stationaryLen < 2) {
+    return;
+  }
+
+  let hasSeparable = false;
+  for (let i = 0; i < stationaryLen; i += 1) {
+    if (canStationaryLateralSeparate(stationary[i]!)) {
+      hasSeparable = true;
+      break;
+    }
+  }
+  if (!hasSeparable) {
+    return;
+  }
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    let hadOverlap = false;
+    for (let i = 0; i < stationaryLen; i += 1) {
+      const a = stationary[i]!;
+      const canA = canStationaryLateralSeparate(a);
+      for (let j = i + 1; j < stationaryLen; j += 1) {
+        const b = stationary[j]!;
+        const canB = canStationaryLateralSeparate(b);
+        if (!canA && !canB) {
+          continue;
+        }
+        const sumR = a.radius + b.radius;
+        if (sumR <= 0) {
+          continue;
+        }
+        const dy = a.y - b.y;
+        if (Math.abs(dy) >= sumR) {
+          continue;
+        }
+        const dx = a.x - b.x;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= sumR * sumR - 1e-6) {
+          continue;
+        }
+        hadOverlap = true;
+
+        const targetAbsDx = Math.sqrt(Math.max(0, sumR * sumR - dy * dy));
+        const weightA = canA && !canB ? 1 : !canA && canB ? 0 : b.radius / sumR;
+        const weightB = canA && !canB ? 0 : !canA && canB ? 1 : a.radius / sumR;
+
+        let dirX: number;
+        let neededDx: number;
+        if (weightA === 1 && weightB === 0) {
+          const canPassLeft = b.x - targetAbsDx >= roadLeft + a.radius - 1e-3;
+          const canPassRight = b.x + targetAbsDx <= roadRight - a.radius + 1e-3;
+          if (!canPassLeft && canPassRight) {
+            dirX = 1;
+            neededDx = Math.max(0, targetAbsDx - dx);
+          } else if (canPassLeft && !canPassRight) {
+            dirX = -1;
+            neededDx = Math.max(0, targetAbsDx + dx);
+          } else {
+            dirX =
+              Math.abs(dx) > 1e-3
+                ? dx > 0
+                  ? 1
+                  : -1
+                : b.x < midX - 1e-3
+                  ? 1
+                  : b.x > midX + 1e-3
+                    ? -1
+                    : (a.id + b.id) % 2 === 0
+                      ? 1
+                      : -1;
+            neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+          }
+        } else if (weightA === 0 && weightB === 1) {
+          const dxBA = -dx;
+          const canPassLeft = a.x - targetAbsDx >= roadLeft + b.radius - 1e-3;
+          const canPassRight = a.x + targetAbsDx <= roadRight - b.radius + 1e-3;
+          let bDirX: number;
+          if (!canPassLeft && canPassRight) {
+            bDirX = 1;
+            neededDx = Math.max(0, targetAbsDx - dxBA);
+          } else if (canPassLeft && !canPassRight) {
+            bDirX = -1;
+            neededDx = Math.max(0, targetAbsDx + dxBA);
+          } else {
+            bDirX =
+              Math.abs(dxBA) > 1e-3
+                ? dxBA > 0
+                  ? 1
+                  : -1
+                : a.x < midX - 1e-3
+                  ? 1
+                  : a.x > midX + 1e-3
+                    ? -1
+                    : (a.id + b.id) % 2 === 0
+                      ? 1
+                      : -1;
+            neededDx = Math.max(0, targetAbsDx - Math.abs(dxBA));
+          }
+          dirX = -bDirX;
+        } else {
+          if (Math.abs(dx) > 1e-3) {
+            dirX = dx > 0 ? 1 : -1;
+          } else {
+            const avgX = (a.x + b.x) * 0.5;
+            dirX =
+              avgX < midX - 1e-3
+                ? 1
+                : avgX > midX + 1e-3
+                  ? -1
+                  : (a.id + b.id) % 2 === 0
+                    ? 1
+                    : -1;
+          }
+          neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+        }
+
+        const pushX = Math.min(MAX_SEPARATION_X_STEP * 1.5, neededDx);
+        if (pushX > 0) {
+          const nextAX = a.x + dirX * pushX * weightA;
+          const nextBX = b.x - dirX * pushX * weightB;
+          const clampedAX =
+            weightA > 0 ? clampRoadX(nextAX, a.radius, roadLeft, roadRight) : a.x;
+          const clampedBX =
+            weightB > 0 ? clampRoadX(nextBX, b.radius, roadLeft, roadRight) : b.x;
+          const blockedA = weightA > 0 ? nextAX - clampedAX : 0;
+          const blockedB = weightB > 0 ? nextBX - clampedBX : 0;
+          if (weightA > 0) {
+            a.x = clampRoadX(clampedAX - blockedB, a.radius, roadLeft, roadRight);
+          }
+          if (weightB > 0) {
+            b.x = clampRoadX(clampedBX - blockedA, b.radius, roadLeft, roadRight);
+          }
+        }
+      }
+    }
+    if (!hadOverlap) {
+      break;
+    }
+  }
+}
+
 function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
   const roadLeft = state.world.roadLeft;
   const roadRight = state.world.roadRight;
@@ -2096,7 +2601,23 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
 
   const movingLen = movingScratch.length;
   const stationaryLen = stationaryScratch.length;
-  if (movingLen === 0 || (movingLen < 2 && stationaryLen === 0)) {
+  if (movingLen + stationaryLen < 2) {
+    movingScratch.length = 0;
+    stationaryScratch.length = 0;
+    return;
+  }
+
+  const midX = (roadLeft + roadRight) / 2;
+  const defenseLineY = state.world.defenseLineY;
+
+  // Sort stationary obstacles in ascending id order once, then resolve lateral overlaps
+  // among halted stopRange > 0 non-boss units (e.g. ember-spitters) while leaving Bosses & speed=0 dummies untouched.
+  if (stationaryLen > 1) {
+    stationaryScratch.sort((a, b) => a.id - b.id);
+    separateStationaryRangedAshers(stationaryScratch, roadLeft, roadRight, midX);
+  }
+
+  if (movingLen === 0) {
     movingScratch.length = 0;
     stationaryScratch.length = 0;
     return;
@@ -2117,9 +2638,6 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
       movingPreYScratch[k + 1] = keyPreY;
     }
   }
-
-  const midX = (roadLeft + roadRight) / 2;
-  const defenseLineY = state.world.defenseLineY;
 
   if (movingLen >= 2) {
     for (let sepPass = 0; sepPass < 3; sepPass += 1) {
@@ -2325,78 +2843,332 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
   }
 
   // Resolve moving ashers steering around stationary units (e.g., Phase-2 Ironspine / halted spitters)
+  // using Minkowski-connected stationary clusters so narrow multi-spitter gaps never cause dy === 0 oscillation,
   // with weightMoving = 1, weightStationary = 0 so stationary targets stay strictly anchored.
   if (stationaryLen > 0) {
-    if (stationaryLen > 1) {
-      stationaryScratch.sort((a, b) => a.id - b.id);
+    let statMinY = Number.POSITIVE_INFINITY;
+    let statMaxY = Number.NEGATIVE_INFINITY;
+    let statMaxR = 0;
+    for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+      const s = stationaryScratch[sIdx]!;
+      if (s.y < statMinY) statMinY = s.y;
+      if (s.y > statMaxY) statMaxY = s.y;
+      if (s.radius > statMaxR) statMaxR = s.radius;
     }
+
     for (let i = 0; i < movingLen; i += 1) {
       const a = movingScratch[i]!;
       if (isBossEntering(a)) {
         continue;
       }
+      const maxReach = (a.radius + statMaxR) * ASHER_SEPARATION_RATIO + 6;
+      if (a.y + maxReach < statMinY || a.y - maxReach > statMaxY) {
+        continue;
+      }
+
       const preYA = movingPreYScratch[i]!;
+      const minRoadX = roadLeft + a.radius;
+      const maxRoadX = roadRight - a.radius;
+
       for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
-        const s = stationaryScratch[sIdx]!;
-        const sumR = a.radius + s.radius;
-        if (sumR <= 0) {
+        statVisitedScratch[sIdx] = 0;
+      }
+
+      for (let seedIdx = 0; seedIdx < stationaryLen; seedIdx += 1) {
+        if (statVisitedScratch[seedIdx] !== 0) {
           continue;
         }
-        const minDist = sumR * ASHER_SEPARATION_RATIO;
-        const dx = a.x - s.x;
-        const dy = a.y - s.y;
-        const distSq = dx * dx + dy * dy;
-        if (distSq >= minDist * minDist) {
+        const seed = stationaryScratch[seedIdx]!;
+        const seedSumR = a.radius + seed.radius;
+        if (seedSumR <= 0) {
+          statVisitedScratch[seedIdx] = 1;
+          continue;
+        }
+        const seedMinDist = seedSumR * ASHER_SEPARATION_RATIO;
+        const seedDx = a.x - seed.x;
+        const seedDy = a.y - seed.y;
+        const seedDirectOverlap = seedDx * seedDx + seedDy * seedDy < seedMinDist * seedMinDist;
+        const seedInBand =
+          stationaryLen >= 2 && a.y >= seed.y - seedMinDist - 6 && a.y <= seed.y + seedMinDist;
+        if (!seedDirectOverlap && !seedInBand) {
           continue;
         }
 
-        const targetAbsDx = Math.sqrt(Math.max(0, minDist * minDist - dy * dy));
-        const canPassLeft = s.x - minDist >= roadLeft + a.radius - 1e-3;
-        const canPassRight = s.x + minDist <= roadRight - a.radius + 1e-3;
-        let dirX: number;
-        let neededDx: number;
-        if (!canPassLeft && canPassRight) {
-          dirX = 1;
-          neededDx = Math.max(0, targetAbsDx - dx);
-        } else if (canPassLeft && !canPassRight) {
-          dirX = -1;
-          neededDx = Math.max(0, targetAbsDx + dx);
+        // Build Minkowski-connected stationary cluster reachable from seedIdx for this moving asher's radius
+        statVisitedScratch[seedIdx] = 1;
+        statClusterScratch[0] = seedIdx;
+        let cLen = 1;
+        let head = 0;
+        while (head < cLen) {
+          const u = stationaryScratch[statClusterScratch[head]!]!;
+          head += 1;
+          const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+          for (let vIdx = 0; vIdx < stationaryLen; vIdx += 1) {
+            if (statVisitedScratch[vIdx] !== 0) {
+              continue;
+            }
+            const v = stationaryScratch[vIdx]!;
+            const vSumR = a.radius + v.radius;
+            if (vSumR <= 0) {
+              statVisitedScratch[vIdx] = 1;
+              continue;
+            }
+            const vMinDist = vSumR * ASHER_SEPARATION_RATIO;
+            const linkDist = uMinDist + vMinDist + 0.5;
+            const ldx = u.x - v.x;
+            const ldy = u.y - v.y;
+            if (ldx * ldx + ldy * ldy < linkDist * linkDist) {
+              statVisitedScratch[vIdx] = 1;
+              statClusterScratch[cLen] = vIdx;
+              cLen += 1;
+            }
+          }
+        }
+
+        if (cLen === 1) {
+          if (!seedDirectOverlap) {
+            continue;
+          }
+          const targetAbsDx = Math.sqrt(Math.max(0, seedMinDist * seedMinDist - seedDy * seedDy));
+          const canPassLeft = seed.x - seedMinDist >= minRoadX - 1e-3;
+          const canPassRight = seed.x + seedMinDist <= maxRoadX + 1e-3;
+          let dirX: number;
+          let neededDx: number;
+          if (!canPassLeft && canPassRight) {
+            dirX = 1;
+            neededDx = Math.max(0, targetAbsDx - seedDx);
+          } else if (canPassLeft && !canPassRight) {
+            dirX = -1;
+            neededDx = Math.max(0, targetAbsDx + seedDx);
+          } else {
+            dirX =
+              Math.abs(seedDx) > 1e-3
+                ? seedDx > 0
+                  ? 1
+                  : -1
+                : seed.x < midX - 1e-3
+                  ? 1
+                  : seed.x > midX + 1e-3
+                    ? -1
+                    : (a.id + seed.id) % 2 === 0
+                      ? 1
+                      : -1;
+            neededDx = Math.max(0, targetAbsDx - Math.abs(seedDx));
+          }
+          const pushX = Math.min(MAX_SEPARATION_X_STEP * 1.5, neededDx);
+          if (pushX > 0) {
+            a.x = clampRoadX(a.x + dirX * pushX, a.radius, roadLeft, roadRight);
+          }
+
+          if (a.y > 0) {
+            const dxAfter = a.x - seed.x;
+            const dyAfter = a.y - seed.y;
+            const distAfterSq = dxAfter * dxAfter + dyAfter * dyAfter;
+            if (distAfterSq < seedMinDist * seedMinDist) {
+              const overlapAfter = seedMinDist - Math.sqrt(distAfterSq);
+              const pushY = Math.min(MAX_SEPARATION_Y_STEP, overlapAfter * 0.5);
+              const dirY = dyAfter >= 0 ? 1 : -1;
+              const origAY = a.y;
+              const aWasEngageable = origAY + a.radius > TOP_ENGAGE_Y;
+              const engageMinAY = aWasEngageable
+                ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5))
+                : Math.min(origAY, 0.01);
+              const minAY = Math.max(preYA, engageMinAY);
+              const maxAY = Math.max(origAY, defenseLineY - 0.5);
+              a.y = clamp(origAY + dirY * pushY, minAY, maxAY);
+            }
+          }
+          continue;
+        }
+
+        // Multi-obstacle cluster (cLen >= 2): compute unified blocking X-span & approach envelope
+        let clusterLeft = Number.POSITIVE_INFINITY;
+        let clusterRight = Number.NEGATIVE_INFINITY;
+        let clusterTopY = Number.POSITIVE_INFINITY;
+        let clusterMaxY = Number.NEGATIVE_INFINITY;
+        let minClusterId = Number.POSITIVE_INFINITY;
+        let hasDirectOverlap = seedDirectOverlap;
+
+        for (let ci = 0; ci < cLen; ci += 1) {
+          const u = stationaryScratch[statClusterScratch[ci]!]!;
+          const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+          const uLeft = u.x - uMinDist;
+          const uRight = u.x + uMinDist;
+          const uTop = u.y - uMinDist;
+          if (uLeft < clusterLeft) clusterLeft = uLeft;
+          if (uRight > clusterRight) clusterRight = uRight;
+          if (uTop < clusterTopY) clusterTopY = uTop;
+          if (u.y > clusterMaxY) clusterMaxY = u.y;
+          if (u.id < minClusterId) minClusterId = u.id;
+          if (!hasDirectOverlap) {
+            const udx = a.x - u.x;
+            const udy = a.y - u.y;
+            if (udx * udx + udy * udy < uMinDist * uMinDist) {
+              hasDirectOverlap = true;
+            }
+          }
+        }
+
+        const inApproachEnvelope =
+          a.x > clusterLeft &&
+          a.x < clusterRight &&
+          a.y >= clusterTopY - 4 &&
+          a.y <= clusterMaxY;
+        if (!hasDirectOverlap && !inApproachEnvelope) {
+          continue;
+        }
+
+        const canPassLeft = clusterLeft >= minRoadX - 1e-3;
+        const canPassRight = clusterRight <= maxRoadX + 1e-3;
+
+        if (canPassLeft || canPassRight) {
+          let dirX: number;
+          if (!canPassLeft && canPassRight) {
+            dirX = 1;
+          } else if (canPassLeft && !canPassRight) {
+            dirX = -1;
+          } else {
+            const distLeft = a.x - clusterLeft;
+            const distRight = clusterRight - a.x;
+            const clusterMidX = (clusterLeft + clusterRight) * 0.5;
+            if (distRight < distLeft - 1e-3) {
+              dirX = 1;
+            } else if (distLeft < distRight - 1e-3) {
+              dirX = -1;
+            } else {
+              dirX =
+                clusterMidX < midX - 1e-3
+                  ? 1
+                  : clusterMidX > midX + 1e-3
+                    ? -1
+                    : (a.id + minClusterId) % 2 === 0
+                      ? 1
+                      : -1;
+            }
+          }
+
+          let neededDx = 0;
+          if (a.y <= clusterMaxY) {
+            neededDx =
+              dirX > 0 ? Math.max(0, clusterRight - a.x) : Math.max(0, a.x - clusterLeft);
+          } else {
+            for (let ci = 0; ci < cLen; ci += 1) {
+              const u = stationaryScratch[statClusterScratch[ci]!]!;
+              const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+              const udx = a.x - u.x;
+              const udy = a.y - u.y;
+              if (udx * udx + udy * udy < uMinDist * uMinDist) {
+                const targetAbsDx = Math.sqrt(Math.max(0, uMinDist * uMinDist - udy * udy));
+                const uNeeded =
+                  dirX > 0 ? Math.max(0, targetAbsDx - udx) : Math.max(0, targetAbsDx + udx);
+                if (uNeeded > neededDx) {
+                  neededDx = uNeeded;
+                }
+              }
+            }
+          }
+
+          const pushX = Math.min(MAX_SEPARATION_X_STEP * 1.5, neededDx);
+          if (pushX > 0) {
+            a.x = clampRoadX(a.x + dirX * pushX, a.radius, roadLeft, roadRight);
+          }
+
+          if (a.y > 0) {
+            let worstOverlap = 0;
+            let worstDirY = 0;
+            for (let ci = 0; ci < cLen; ci += 1) {
+              const u = stationaryScratch[statClusterScratch[ci]!]!;
+              const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+              const dxAfter = a.x - u.x;
+              const dyAfter = a.y - u.y;
+              const distAfterSq = dxAfter * dxAfter + dyAfter * dyAfter;
+              if (distAfterSq < uMinDist * uMinDist) {
+                const overlapAfter = uMinDist - Math.sqrt(distAfterSq);
+                if (overlapAfter > worstOverlap) {
+                  worstOverlap = overlapAfter;
+                  worstDirY = dyAfter >= 0 ? 1 : -1;
+                }
+              }
+            }
+            if (worstOverlap > 0) {
+              const pushY = Math.min(MAX_SEPARATION_Y_STEP, worstOverlap * 0.5);
+              const origAY = a.y;
+              const aWasEngageable = origAY + a.radius > TOP_ENGAGE_Y;
+              const engageMinAY = aWasEngageable
+                ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5))
+                : Math.min(origAY, 0.01);
+              const minAY = Math.max(preYA, engageMinAY);
+              const maxAY = Math.max(origAY, defenseLineY - 0.5);
+              a.y = clamp(origAY + worstDirY * pushY, minAY, maxAY);
+            }
+          }
         } else {
-          dirX =
-            Math.abs(dx) > 1e-3
-              ? dx > 0
-                ? 1
-                : -1
-              : s.x < midX - 1e-3
-                ? 1
-                : s.x > midX + 1e-3
-                  ? -1
-                  : (a.id + s.id) % 2 === 0
-                    ? 1
-                    : -1;
-          neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
-        }
-        const pushX = Math.min(MAX_SEPARATION_X_STEP * 1.5, neededDx);
-        if (pushX > 0) {
-          a.x = clampRoadX(a.x + dirX * pushX, a.radius, roadLeft, roadRight);
-        }
+          // Road-spanning stationary blockade (!canPassLeft && !canPassRight):
+          // steer toward the widest opening without upward Y-freeze so dense late-tide spitter lines never soft-lock.
+          for (let ci = 1; ci < cLen; ci += 1) {
+            const keyIdx = statClusterScratch[ci]!;
+            const keyU = stationaryScratch[keyIdx]!;
+            let k = ci - 1;
+            while (k >= 0) {
+              const prevU = stationaryScratch[statClusterScratch[k]!]!;
+              if (prevU.x > keyU.x || (prevU.x === keyU.x && prevU.id > keyU.id)) {
+                statClusterScratch[k + 1] = statClusterScratch[k]!;
+                k -= 1;
+              } else {
+                break;
+              }
+            }
+            statClusterScratch[k + 1] = keyIdx;
+          }
 
-        if (a.y > 0) {
-          const dxAfter = a.x - s.x;
-          const dyAfter = a.y - s.y;
-          const distAfterSq = dxAfter * dxAfter + dyAfter * dyAfter;
-          if (distAfterSq < minDist * minDist) {
-            const overlapAfter = minDist - Math.sqrt(distAfterSq);
-            const pushY = Math.min(MAX_SEPARATION_Y_STEP, overlapAfter * 0.5);
-            const dirY = dyAfter >= 0 ? 1 : -1;
-            const origAY = a.y;
-            const aWasEngageable = origAY + a.radius > TOP_ENGAGE_Y;
-            const engageMinAY = aWasEngageable
-              ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5))
-              : Math.min(origAY, 0.01);
-            const minAY = Math.max(preYA, engageMinAY);
-            const maxAY = Math.max(origAY, defenseLineY - 0.5);
-            a.y = clamp(origAY + dirY * pushY, minAY, maxAY);
+          const firstU = stationaryScratch[statClusterScratch[0]!]!;
+          const firstMinDist = (a.radius + firstU.radius) * ASHER_SEPARATION_RATIO;
+          let bestGapX = minRoadX;
+          let bestClearance = firstU.x - firstMinDist - minRoadX;
+          let bestGapDist = Math.abs(bestGapX - a.x);
+
+          for (let ci = 0; ci < cLen - 1; ci += 1) {
+            const leftU = stationaryScratch[statClusterScratch[ci]!]!;
+            const rightU = stationaryScratch[statClusterScratch[ci + 1]!]!;
+            const leftEdge = leftU.x + (a.radius + leftU.radius) * ASHER_SEPARATION_RATIO;
+            const rightEdge = rightU.x - (a.radius + rightU.radius) * ASHER_SEPARATION_RATIO;
+            const gapX = clamp((leftEdge + rightEdge) * 0.5, minRoadX, maxRoadX);
+            const clearance = (rightEdge - leftEdge) * 0.5;
+            const gapDist = Math.abs(gapX - a.x);
+            if (
+              clearance > bestClearance + 1e-6 ||
+              (Math.abs(clearance - bestClearance) <= 1e-6 &&
+                (gapDist < bestGapDist - 1e-6 ||
+                  (Math.abs(gapDist - bestGapDist) <= 1e-6 && gapX < bestGapX)))
+            ) {
+              bestClearance = clearance;
+              bestGapX = gapX;
+              bestGapDist = gapDist;
+            }
+          }
+
+          const lastU = stationaryScratch[statClusterScratch[cLen - 1]!]!;
+          const lastMinDist = (a.radius + lastU.radius) * ASHER_SEPARATION_RATIO;
+          const rightClearance = maxRoadX - (lastU.x + lastMinDist);
+          const rightDist = Math.abs(maxRoadX - a.x);
+          if (
+            rightClearance > bestClearance + 1e-6 ||
+            (Math.abs(rightClearance - bestClearance) <= 1e-6 &&
+              (rightDist < bestGapDist - 1e-6 ||
+                (Math.abs(rightDist - bestGapDist) <= 1e-6 && maxRoadX < bestGapX)))
+          ) {
+            bestGapX = maxRoadX;
+          }
+
+          const dxGap = bestGapX - a.x;
+          const pushX = Math.min(MAX_SEPARATION_X_STEP * 1.5, Math.abs(dxGap));
+          if (pushX > 1e-6) {
+            a.x = clampRoadX(
+              a.x + (dxGap > 0 ? pushX : -pushX),
+              a.radius,
+              roadLeft,
+              roadRight,
+            );
           }
         }
       }

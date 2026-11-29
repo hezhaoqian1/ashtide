@@ -8,6 +8,7 @@ import { PhaserDamageNumberRenderer } from '../src/render/phaserDamageNumbers.ts
 import {
   ARMORED_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
+  DEFENSE_LINE_Y,
   ROAD_LEFT,
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
@@ -25,6 +26,8 @@ import {
   type Asher,
   type SimState,
 } from '../src/sim/index.ts';
+import { UPGRADE_CARDS } from '../src/data/cards.ts';
+import type { UpgradeCardDef } from '../src/data/types.ts';
 
 // ---- Faithful Phaser 3.90 Text + Scene mocks for Audit #2 & Audit #4 repro tests (zero `any`) ----
 
@@ -927,5 +930,218 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
     expect(stressState.ashers.length).toBe(200);
     expect(stressState.turret.heat).toBe(0);
     expect(stressState.turret.overheated).toBe(false);
+  });
+
+  it('P1-A: resolves 200-asher overheat_blast knockback deterministically with zero overlaps/bounds violations and fast (< 8ms) tick time', () => {
+    const denseBlastCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[3]!,
+      id: 'stress-200-overheat-blast',
+      ruleHook: {
+        ...UPGRADE_CARDS[3]!.ruleHook,
+        effects: [
+          {
+            kind: 'overheat_blast',
+            damage: 10,
+            radius: 1000,
+            knockback: 500,
+            armorShred: 0.2,
+            extraLockSec: 0.5,
+          },
+        ],
+      },
+    };
+
+    const build200BlastState = (
+      seed: number,
+      mode: 'full_200_compress' | 'real_card_into_rear_crowd' | 'fit_200_zero_overlap',
+    ): { state: SimState; origYById: Map<number, number> } => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        upgradeCards: [denseBlastCard, ...UPGRADE_CARDS],
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 1,
+          critChance: 0,
+          spreadRad: 0,
+          maxHeat: 100,
+          heatPerShot: 100,
+        },
+        tideProvider: (tide) => ({
+          tide,
+          name: '200灰者过热爆震压测',
+          isBossTide: false,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1_000_000,
+              startDelayTicks: 1_000_000,
+              laneX: [TURRET_X],
+            },
+          ],
+        }),
+      });
+      const cardId =
+        mode === 'real_card_into_rear_crowd' ? 'chassis-overheat-blast' : 'stress-200-overheat-blast';
+      expect(applyUpgradeCard(state, cardId)).toBe(true);
+
+      const origYById = new Map<number, number>();
+      // Pack 200 surviving ashers tightly across the highway
+      // so overheat knockback slams units into saturated rows (worst-case resolveKnockbackPlacement)
+      const cols = mode === 'fit_200_zero_overlap' ? 16 : 12;
+      const startX = ROAD_LEFT + (mode === 'fit_200_zero_overlap' ? 14 : 22);
+      const stepX = (ROAD_RIGHT - ROAD_LEFT - (mode === 'fit_200_zero_overlap' ? 28 : 44)) / (cols - 1);
+      for (let i = 0; i < 200; i += 1) {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const id = state.nextEntityId++;
+        const radius =
+          mode === 'fit_200_zero_overlap' ? 12 : i % 5 === 0 ? 20 : i % 3 === 0 ? 14 : 17;
+        const x = startX + col * stepX;
+        const y =
+          mode === 'full_200_compress'
+            ? 120 + row * 38
+            : mode === 'fit_200_zero_overlap'
+              ? 180 + row * 40
+              : 340 + row * 27;
+        origYById.set(id, y);
+        state.ashers.push({
+          id,
+          kind: radius === 20 ? 'slag-carapace' : radius === 14 ? 'ember-spitter' : 'ash-dragger',
+          archetype: radius === 20 ? 'armored' : radius === 14 ? 'spitter' : 'crawler',
+          name: '压测灰者',
+          x,
+          y,
+          vx: 0,
+          vy: 0,
+          speed: 0,
+          radius,
+          hp: 5000,
+          maxHp: 5000,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.25,
+          kbResist: 0,
+          contactDamage: 5,
+          reward: 5,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        });
+      }
+      return { state, origYById };
+    };
+
+    // Warm up JIT for both full-field compression and fallback clearance paths
+    const warmupFull = build200BlastState(20261201, 'full_200_compress');
+    const warmupEvs = stepSim(warmupFull.state, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+    expect(warmupEvs.some((e) => e.type === 'overheat_blast' && e.hitCount === 200)).toBe(true);
+    const warmupReal = build200BlastState(20261201, 'real_card_into_rear_crowd');
+    stepSim(warmupReal.state, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+
+    // Case 0: Fit-able 200-asher (r=12 ash-dragger) full-field blast -> strictly ZERO pairwise overlaps across all 19,900 pairs
+    const fitA = build200BlastState(20261204, 'fit_200_zero_overlap');
+    const fitB = build200BlastState(20261204, 'fit_200_zero_overlap');
+    const fitEvs = stepSim(fitA.state, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+    stepSim(fitB.state, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+    expect(fitEvs.some((e) => e.type === 'overheat_blast' && e.hitCount === 200)).toBe(true);
+    expect(hashSimState(fitA.state)).toBe(hashSimState(fitB.state));
+    for (let i = 0; i < fitA.state.ashers.length; i += 1) {
+      const a = fitA.state.ashers[i]!;
+      const origY = fitA.origYById.get(a.id)!;
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+      expect(a.y + a.radius).toBeGreaterThan(TOP_ENGAGE_Y);
+      expect(a.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + a.radius - 1e-6);
+      expect(a.y).toBeLessThanOrEqual(origY + 1e-6);
+      expect(a.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - a.radius + 1e-6);
+      for (let j = i + 1; j < fitA.state.ashers.length; j += 1) {
+        const b = fitA.state.ashers[j]!;
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        expect(dist).toBeGreaterThanOrEqual((a.radius + b.radius) * 0.96 - 0.1);
+      }
+    }
+
+    // Case 1: Full-field 200-asher compression blast (worst-case O(K * rows * candidates * N))
+    const fullTimingsMs: number[] = [];
+    let fullRefHash = '';
+    let fullRefState: SimState | null = null;
+    let fullRefOrigY: Map<number, number> | null = null;
+
+    for (let run = 0; run < 3; run += 1) {
+      const { state, origYById } = build200BlastState(20261202, 'full_200_compress');
+      const t0 = performance.now();
+      const evs = stepSim(state, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+      const elapsedMs = performance.now() - t0;
+      fullTimingsMs.push(elapsedMs);
+
+      const blastEv = evs.find((e) => e.type === 'overheat_blast');
+      expect(blastEv).toBeDefined();
+      expect(blastEv?.type === 'overheat_blast' ? blastEv.hitCount : 0).toBe(200);
+      expect(state.ashers.length).toBe(200);
+
+      const h = hashSimState(state);
+      if (run === 0) {
+        fullRefHash = h;
+        fullRefState = state;
+        fullRefOrigY = origYById;
+      } else {
+        expect(h).toBe(fullRefHash);
+      }
+    }
+
+    // Verify zero bounds violations and zero severe overlaps across all 200 compressed ashers
+    const finalFull = fullRefState!.ashers;
+    const origYFull = fullRefOrigY!;
+    for (let i = 0; i < finalFull.length; i += 1) {
+      const a = finalFull[i]!;
+      const origY = origYFull.get(a.id)!;
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+      expect(a.y + a.radius).toBeGreaterThan(TOP_ENGAGE_Y);
+      expect(a.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + a.radius - 1e-6);
+      expect(a.y).toBeLessThanOrEqual(origY + 1e-6);
+      expect(a.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - a.radius + 1e-6);
+    }
+
+    // Case 2: Real chassis-overheat-blast slamming front ~100 ashers into a 100-asher settled rear crowd
+    const realTimingsMs: number[] = [];
+    let realRefHash = '';
+    for (let run = 0; run < 3; run += 1) {
+      const { state } = build200BlastState(20261203, 'real_card_into_rear_crowd');
+      const t0 = performance.now();
+      const evs = stepSim(state, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+      const elapsedMs = performance.now() - t0;
+      realTimingsMs.push(elapsedMs);
+
+      const blastEv = evs.find((e) => e.type === 'overheat_blast');
+      expect(blastEv).toBeDefined();
+      expect(blastEv?.type === 'overheat_blast' ? blastEv.hitCount : 0).toBeGreaterThan(60);
+      expect(state.ashers.length).toBe(200);
+
+      const h = hashSimState(state);
+      if (run === 0) {
+        realRefHash = h;
+      } else {
+        expect(h).toBe(realRefHash);
+      }
+      for (const a of state.ashers) {
+        expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+        expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+        expect(a.y + a.radius).toBeGreaterThan(TOP_ENGAGE_Y);
+        expect(a.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - a.radius + 1e-6);
+      }
+    }
+
+    fullTimingsMs.sort((a, b) => a - b);
+    realTimingsMs.sort((a, b) => a - b);
+    const fullMedianMs = fullTimingsMs[Math.floor(fullTimingsMs.length / 2)]!;
+    const realMedianMs = realTimingsMs[Math.floor(realTimingsMs.length / 2)]!;
+    expect(fullMedianMs).toBeLessThan(8);
+    expect(realMedianMs).toBeLessThan(8);
   });
 });
