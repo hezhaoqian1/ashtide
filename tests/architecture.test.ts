@@ -49,7 +49,9 @@ describe('src/sim architecture isolation', () => {
 
   it('uses tide/asher naming consistently without forbidden wave or zombie terminology in src/', () => {
     const files = collectTsFiles(SRC_ROOT);
-    const forbiddenNaming = /(?:^|[^a-z])wave(?:[^a-z]|$)|wave[A-Z0-9_]|[a-z]Wave|\bzombie\b|僵尸/i;
+    // Allow physical/audio compound terms like "shockwave", while forbidding wave/nextWave/waveIndex/zombie/僵尸
+    const forbiddenNaming =
+      /(?:^|[^a-z])(?<!shock)wave(?:[^a-z]|$)|(?<!shock)wave[A-Z0-9_]|[a-z](?<!shock)Wave|\bzombie\b|僵尸/i;
     const violations: string[] = [];
     for (const filePath of files) {
       const source = readFileSync(filePath, 'utf8');
