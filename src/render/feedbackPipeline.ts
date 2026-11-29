@@ -317,6 +317,16 @@ export class FeedbackPipeline {
           this.screenShake.addTrauma(BOSS_SPAWN_TRAUMA, 0, 1, true);
           break;
         }
+        case 'boss_phase_change': {
+          this.screenShake.addTrauma(BOSS_SPAWN_TRAUMA * 0.85, 0, 1, true);
+          break;
+        }
+        case 'boss_ability': {
+          if (event.phase === 'trigger' && event.abilityKind !== 'summon') {
+            pushNormalTrauma(0.32, 0, 1);
+          }
+          break;
+        }
         case 'tide_start':
         case 'tide_clear': {
           break;

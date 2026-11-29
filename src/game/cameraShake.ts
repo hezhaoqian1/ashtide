@@ -17,6 +17,8 @@ export type ShakeImpulseKind =
   | 'crit_kill'
   | 'overheat'
   | 'boss_spawn'
+  | 'boss_phase_change'
+  | 'boss_ability'
   | 'turret_hit'
   | 'overheat_blast';
 
@@ -36,6 +38,8 @@ export const SHAKE_IMPULSE_PRESETS: Readonly<Record<ShakeImpulseKind, ShakeImpul
   crit_kill: { magnitude: 4.2, durationMs: 165 },
   overheat: { magnitude: 2.0, durationMs: 130 },
   boss_spawn: { magnitude: 4.5, durationMs: 195 },
+  boss_phase_change: { magnitude: 5.0, durationMs: 200 },
+  boss_ability: { magnitude: 3.2, durationMs: 145 },
   turret_hit: { magnitude: 5.8, durationMs: 205 },
   overheat_blast: { magnitude: 6.5, durationMs: 215 },
 };

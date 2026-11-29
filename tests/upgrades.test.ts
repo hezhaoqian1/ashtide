@@ -1331,11 +1331,16 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t5.isBossTide).toBe(true);
     const bossGroup = t5.groups.find((g) => g.spec.isBoss);
     expect(bossGroup).toBeDefined();
+    expect(bossGroup?.spec.id).toBe('tidebringer-ironspine');
+    expect(bossGroup?.spec.name).toBe('铁脊执潮者');
     expect(bossGroup?.spec.archetype).toBe('warden');
     expect(bossGroup?.spec.formIndex).toBe(1);
-    expect(bossGroup?.spec.radius).toBe(28);
-    expect(bossGroup?.spec.maxShield).toBeGreaterThan(0);
-    expect(bossGroup?.spec.armor).toBeGreaterThan(0);
+    expect(bossGroup?.spec.maxHp).toBe(858);
+    expect(bossGroup?.spec.maxShield).toBe(240);
+    expect(bossGroup?.spec.radius).toBe(28.5);
+    expect(bossGroup?.spec.hardness).toBe(0.9);
+    expect(bossGroup?.spec.shieldDamageReduction).toBe(0.48);
+    expect(bossGroup?.spec.kbResist).toBe(0.85);
 
     expect(makeWardenSpec(10).formIndex).toBe(2);
     expect(makeWardenSpec(15).formIndex).toBe(3);
@@ -2313,5 +2318,101 @@ describe('Audit Defects #1 & #6: pierce+ricochet synergy and center-to-center ri
     }
     expect(farBoss.hp).toBeCloseTo(1000 - 100 * ricoEff.directDamageMultiplier, 3);
     expect(farEscort.hp).toBe(500);
+  });
+
+  it('orders collectReservedPierceIds by swept-circle entry time so pierce + ricochet never double-hits a larger target', () => {
+    const state = createSimState(9603, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        pierce: 1,
+        damage: 100,
+        spreadRad: 0,
+        critChance: 0,
+        projectileSpeed: 1000,
+        projectileRadius: 5,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '穿透入口时间排序第 1 潮',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'front_crawler', maxHp: 500, armor: 0, speed: 58, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'grazing_sprinter', maxHp: 500, armor: 0, speed: 96, radius: 14 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [251.5],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'wide_warden', maxHp: 500, armor: 0, speed: 32, radius: 28 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [295],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+
+    stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+    const front = state.ashers.find((a) => a.kind === 'front_crawler')!;
+    const sprinter = state.ashers.find((a) => a.kind === 'grazing_sprinter')!;
+    const warden = state.ashers.find((a) => a.kind === 'wide_warden')!;
+
+    front.x = 270;
+    front.y = 500;
+    sprinter.x = 251.5;
+    sprinter.y = 455;
+    warden.x = 295;
+    warden.y = 450;
+
+    // Spawn a single upward bolt directly below front_crawler so entry-time ordering is tested cleanly
+    state.projectiles.push({
+      id: state.nextEntityId++,
+      weaponId: state.turret.spec.id,
+      x: 270,
+      y: 530,
+      prevX: 270,
+      prevY: 530,
+      vx: 0,
+      vy: -1000,
+      radius: 5,
+      damage: 65,
+      baseDamage: 100,
+      isCrit: false,
+      pierceLeft: 1,
+      piercedCount: 0,
+      bouncesLeft: 1,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 1,
+    });
+
+    const hitCounts = new Map<number, number>();
+    for (let t = 0; t < 20; t += 1) {
+      const evs = stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          hitCounts.set(ev.targetId, (hitCounts.get(ev.targetId) ?? 0) + 1);
+        }
+      }
+    }
+
+    // Swept entry-time reserves wide_warden (tEntry=0.0505 < grazing_sprinter tEntry=0.0627),
+    // so piercing parent hits wide_warden ONCE and ricochet child hits grazing_sprinter ONCE!
+    expect(hitCounts.get(front.id)).toBe(1);
+    expect(hitCounts.get(warden.id)).toBe(1);
+    expect(hitCounts.get(sprinter.id)).toBe(1);
   });
 });

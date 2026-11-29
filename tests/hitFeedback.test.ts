@@ -3256,4 +3256,22 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     const mappedMulti = adapter.toRenderEvents(multiTickBatch, sim);
     expect(mappedMulti.filter((e) => e.type === 'overheat').length).toBe(2);
   });
+
+  it('routes boss_ability trigger shake through normal trauma batch/rate budgets while boss_phase_change stays heavy', () => {
+    const pipe = new FeedbackPipeline({ seed: 504 });
+    // Multiple non-summon boss_ability triggers in a single batch must be capped by MAX_BATCH_NORMAL_TRAUMA (0.48)
+    pipe.ingest([
+      { type: 'boss_ability', targetId: 'b1', kind: 'tidebringer-ironspine', abilityKind: 'heat_flare', phase: 'trigger', x: 270, y: 490, value: 18 },
+      { type: 'boss_ability', targetId: 'b1', kind: 'tidebringer-ironspine', abilityKind: 'lunge_surge', phase: 'trigger', x: 270, y: 490, value: 2.2 },
+      { type: 'boss_ability', targetId: 'b1', kind: 'tidebringer-ironspine', abilityKind: 'heat_flare', phase: 'trigger', x: 270, y: 490, value: 18 },
+    ]);
+    expect(pipe.screenShake.trauma).toBeLessThanOrEqual(0.48 + 1e-6);
+    expect(pipe.screenShake.isHeavyActive).toBe(false);
+
+    // boss_phase_change stays a crisp heavy punctuation shake
+    pipe.ingest([
+      { type: 'boss_phase_change', targetId: 'b1', kind: 'tidebringer-ironspine', name: '铁脊执潮者', fromForm: 1, toForm: 2, phaseName: '裂脊召潮', shieldGranted: 0 },
+    ]);
+    expect(pipe.screenShake.isHeavyActive).toBe(true);
+  });
 });

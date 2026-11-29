@@ -50,6 +50,12 @@ export interface RenderEnemySnapshot {
   readonly maxShield: number;
   readonly isBoss?: boolean;
   readonly hardness?: number;
+  readonly formIndex?: number;
+  readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | null;
+  readonly telegraphProgress?: number;
+  readonly surgeActive?: boolean;
+  readonly escortAuraRadius?: number;
+  readonly phaseTransitionActive?: boolean;
 }
 
 export interface RenderProjectileSnapshot {
@@ -158,6 +164,28 @@ export interface RenderBossSpawnEvent {
   readonly tide: number;
 }
 
+export interface RenderBossPhaseChangeEvent {
+  readonly type: 'boss_phase_change';
+  readonly targetId: string;
+  readonly kind: string;
+  readonly name: string;
+  readonly fromForm: number;
+  readonly toForm: number;
+  readonly phaseName: string;
+  readonly shieldGranted: number;
+}
+
+export interface RenderBossAbilityEvent {
+  readonly type: 'boss_ability';
+  readonly targetId: string;
+  readonly kind: string;
+  readonly abilityKind: 'heat_flare' | 'lunge_surge' | 'summon';
+  readonly phase: 'telegraph' | 'trigger';
+  readonly x: number;
+  readonly y: number;
+  readonly value: number;
+}
+
 export type RenderSimEvent =
   | RenderFireEvent
   | RenderHitEvent
@@ -166,7 +194,9 @@ export type RenderSimEvent =
   | RenderTurretHitEvent
   | RenderTideStartEvent
   | RenderTideClearEvent
-  | RenderBossSpawnEvent;
+  | RenderBossSpawnEvent
+  | RenderBossPhaseChangeEvent
+  | RenderBossAbilityEvent;
 
 export interface SimPresentationAdapter<TSimSnapshot, TSimEvent> {
   toRenderSnapshot(simSnapshot: TSimSnapshot): RenderWorldSnapshot;

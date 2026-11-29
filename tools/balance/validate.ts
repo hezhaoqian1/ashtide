@@ -16,6 +16,7 @@ import {
   RULE_CARD_DRAFT_TIDES,
   RULE_TARGETS,
   RULE_TRIGGERS,
+  TIDEBRINGER_IDS,
   TIDE_PHASES,
   TURRET_DELIVERIES,
   TURRET_IDS,
@@ -25,6 +26,7 @@ import type {
   AshlingDef,
   CardEffect,
   FieldTuningDef,
+  TidebringerDef,
   TideDef,
   TurretDef,
   UpgradeCardDef,
@@ -36,6 +38,7 @@ export interface GameDataBundle {
   readonly ashlings: readonly AshlingDef[];
   readonly tides: readonly TideDef[];
   readonly tunings?: readonly FieldTuningDef[];
+  readonly tidebringers?: readonly TidebringerDef[];
 }
 
 export interface ValidationResult {
@@ -1560,6 +1563,325 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
+  // --- 7. Tidebringers (Three-Phase Milestone Encounters) ---
+  if (bundle.tidebringers !== undefined) {
+    if (bundle.tidebringers.length === 0) {
+      errors.push('tidebringers: must define at least 1 Tidebringer when provided');
+    }
+    let minTurretRange = Number.POSITIVE_INFINITY;
+    for (const turret of bundle.turrets) {
+      if (isFiniteNum(turret.stats.range) && turret.stats.range < minTurretRange) {
+        minTurretRange = turret.stats.range;
+      }
+    }
+
+    const tidebringerIds = new Set<string>();
+    const seenTidebringerTides = new Set<number>();
+    for (let i = 0; i < bundle.tidebringers.length; i++) {
+      const tb = bundle.tidebringers[i];
+      if (tb === undefined) {
+        continue;
+      }
+      const tbCtx = `tidebringer[${i}:${tb.id}]`;
+
+      if (!isNonEmptyString(tb.id)) {
+        errors.push(`${tbCtx}: id must be non-empty`);
+      } else {
+        if (!inList(TIDEBRINGER_IDS, tb.id)) {
+          errors.push(
+            `${tbCtx}: id "${tb.id}" is not in TIDEBRINGER_IDS [${TIDEBRINGER_IDS.join(', ')}]`,
+          );
+        }
+        if (tidebringerIds.has(tb.id)) {
+          errors.push(`${tbCtx}: duplicate tidebringer id "${tb.id}"`);
+        }
+        tidebringerIds.add(tb.id);
+        checkOriginality(tb.id, `${tbCtx}.id`, errors);
+      }
+      if (!isNonEmptyString(tb.name)) {
+        errors.push(`${tbCtx}: name must be non-empty`);
+      } else {
+        checkOriginality(tb.name, `${tbCtx}.name`, errors);
+      }
+      if (!isNonEmptyString(tb.subtitle)) {
+        errors.push(`${tbCtx}: subtitle must be non-empty`);
+      } else {
+        checkOriginality(tb.subtitle, `${tbCtx}.subtitle`, errors);
+      }
+      if (
+        !isFiniteNum(tb.tideNumber) ||
+        !Number.isInteger(tb.tideNumber) ||
+        !ELITE_TIDE_NUMBERS.includes(tb.tideNumber)
+      ) {
+        errors.push(
+          `${tbCtx}: tideNumber (${String(tb.tideNumber)}) must be one of elite milestone tides [${ELITE_TIDE_NUMBERS.join(', ')}]`,
+        );
+      } else if (seenTidebringerTides.has(tb.tideNumber)) {
+        errors.push(
+          `${tbCtx}: duplicate tidebringer tideNumber ${tb.tideNumber} (collides in TIDEBRINGER_BY_TIDE)`,
+        );
+      } else {
+        seenTidebringerTides.add(tb.tideNumber);
+      }
+      if (!isFiniteNum(tb.spawnDelaySec) || tb.spawnDelaySec < 0) {
+        errors.push(`${tbCtx}: spawnDelaySec must be >= 0`);
+      }
+      if (!isFiniteNum(tb.baseHp) || tb.baseHp <= 0) {
+        errors.push(`${tbCtx}: baseHp must be > 0`);
+      }
+      if (!isFiniteNum(tb.bodyRadius) || tb.bodyRadius <= 0 || tb.bodyRadius > LANE_HALF_WIDTH) {
+        errors.push(`${tbCtx}: bodyRadius must be in (0, ${LANE_HALF_WIDTH}]`);
+      }
+      if (!isFiniteNum(tb.contactDamage) || tb.contactDamage <= 0) {
+        errors.push(`${tbCtx}: contactDamage must be > 0`);
+      }
+      if (!isFiniteNum(tb.attackCooldownSec) || tb.attackCooldownSec <= 0) {
+        errors.push(`${tbCtx}: attackCooldownSec must be > 0`);
+      }
+      if (!isFiniteNum(tb.reward) || tb.reward < 0) {
+        errors.push(`${tbCtx}: reward must be >= 0`);
+      }
+      if (!isFiniteNum(tb.threatWeight) || tb.threatWeight <= 0) {
+        errors.push(`${tbCtx}: threatWeight must be > 0`);
+      }
+
+      if (tb.phases.length !== 3) {
+        errors.push(`${tbCtx}: must define exactly 3 phases, got ${tb.phases.length}`);
+      }
+      let prevThreshold = Number.POSITIVE_INFINITY;
+      for (let pIdx = 0; pIdx < tb.phases.length; pIdx++) {
+        const phase = tb.phases[pIdx];
+        if (phase === undefined) {
+          continue;
+        }
+        const pCtx = `${tbCtx}.phase[${pIdx + 1}]`;
+        if (phase.phaseIndex !== pIdx + 1) {
+          errors.push(`${pCtx}: phaseIndex must be ${pIdx + 1}, got ${String(phase.phaseIndex)}`);
+        }
+        if (!isNonEmptyString(phase.name)) {
+          errors.push(`${pCtx}: name must be non-empty`);
+        } else {
+          checkOriginality(phase.name, `${pCtx}.name`, errors);
+        }
+        if (
+          !isFiniteNum(phase.hpThresholdRatio) ||
+          phase.hpThresholdRatio <= 0 ||
+          phase.hpThresholdRatio > 1
+        ) {
+          errors.push(`${pCtx}: hpThresholdRatio must be in (0, 1]`);
+        } else {
+          if (pIdx === 0 && phase.hpThresholdRatio !== 1) {
+            errors.push(`${pCtx}: phase 1 hpThresholdRatio must equal 1`);
+          }
+          if (phase.hpThresholdRatio >= prevThreshold) {
+            errors.push(
+              `${pCtx}: hpThresholdRatio (${phase.hpThresholdRatio}) must be strictly less than previous phase (${prevThreshold})`,
+            );
+          }
+          prevThreshold = phase.hpThresholdRatio;
+        }
+        if (!isFiniteNum(phase.transitionStaggerSec) || phase.transitionStaggerSec < 0) {
+          errors.push(`${pCtx}: transitionStaggerSec must be >= 0`);
+        } else if (pIdx === 0 && phase.transitionStaggerSec !== 0) {
+          errors.push(`${pCtx}: phase 1 transitionStaggerSec must be 0`);
+        }
+        if (!isFiniteNum(phase.speed) || phase.speed <= 0) {
+          errors.push(`${pCtx}: speed must be > 0`);
+        }
+        if (!isFiniteNum(phase.stopRange) || phase.stopRange < 0 || phase.stopRange >= ROAD_LENGTH) {
+          errors.push(`${pCtx}: stopRange must be in [0, ${ROAD_LENGTH})`);
+        } else if (phase.stopRange > 0 && Number.isFinite(minTurretRange)) {
+          const reqRange = Math.ceil(Math.hypot(phase.stopRange, LANE_HALF_WIDTH));
+          if (reqRange > minTurretRange) {
+            errors.push(
+              `${pCtx}: stopRange (${phase.stopRange}) requires 2D turret range ${reqRange} > min turret range (${minTurretRange}), causing soft-lock`,
+            );
+          }
+        }
+        if (!isFiniteNum(phase.shieldGrantRatio) || phase.shieldGrantRatio < 0) {
+          errors.push(`${pCtx}: shieldGrantRatio must be >= 0`);
+        }
+        if (
+          !isFiniteNum(phase.shieldDamageReduction) ||
+          phase.shieldDamageReduction < 0 ||
+          phase.shieldDamageReduction > 0.9
+        ) {
+          errors.push(`${pCtx}: shieldDamageReduction must be in [0, 0.9]`);
+        }
+        if (
+          isFiniteNum(phase.shieldGrantRatio) &&
+          phase.shieldGrantRatio === 0 &&
+          isFiniteNum(phase.shieldDamageReduction) &&
+          phase.shieldDamageReduction > 0
+        ) {
+          errors.push(`${pCtx}: shieldDamageReduction > 0 requires shieldGrantRatio > 0`);
+        }
+        if (!isFiniteNum(phase.armorHardness) || phase.armorHardness < 0 || phase.armorHardness > 1) {
+          errors.push(`${pCtx}: armorHardness must be in [0, 1]`);
+        }
+        if (
+          !isFiniteNum(phase.knockbackResist) ||
+          phase.knockbackResist < 0 ||
+          phase.knockbackResist > 1
+        ) {
+          errors.push(`${pCtx}: knockbackResist must be in [0, 1]`);
+        }
+
+        if (phase.summon !== undefined) {
+          const s = phase.summon;
+          if (!isNonEmptyString(s.ashlingId) || !ashlingMap.has(s.ashlingId)) {
+            errors.push(`${pCtx}.summon: ashlingId "${String(s.ashlingId)}" does not exist in ashlings`);
+          }
+          if (!isFiniteNum(s.onEnterCount) || !Number.isInteger(s.onEnterCount) || s.onEnterCount < 0) {
+            errors.push(`${pCtx}.summon: onEnterCount must be an integer >= 0`);
+          }
+          if (
+            !isFiniteNum(s.periodicCount) ||
+            !Number.isInteger(s.periodicCount) ||
+            s.periodicCount < 0
+          ) {
+            errors.push(`${pCtx}.summon: periodicCount must be an integer >= 0`);
+          }
+          if (isFiniteNum(s.onEnterCount) && isFiniteNum(s.periodicCount) && s.onEnterCount + s.periodicCount <= 0) {
+            errors.push(`${pCtx}.summon: must spawn at least 1 escort via onEnterCount or periodicCount`);
+          }
+          if (s.periodicCount > 0) {
+            if (!isFiniteNum(s.intervalSec) || s.intervalSec <= 0) {
+              errors.push(`${pCtx}.summon: intervalSec must be > 0 when periodicCount > 0`);
+            }
+          } else if (!isFiniteNum(s.intervalSec) || s.intervalSec !== 0) {
+            errors.push(`${pCtx}.summon: intervalSec must be 0 when periodicCount === 0`);
+          }
+          const safeOnEnter = isFiniteNum(s.onEnterCount) && s.onEnterCount >= 0 ? s.onEnterCount : 0;
+          const safePeriodic = isFiniteNum(s.periodicCount) && s.periodicCount > 0 ? s.periodicCount : 0;
+          const minRequiredCap = Math.max(1, safeOnEnter + safePeriodic);
+          if (
+            !isFiniteNum(s.maxTotalSummons) ||
+            !Number.isInteger(s.maxTotalSummons) ||
+            s.maxTotalSummons < 1 ||
+            s.maxTotalSummons < minRequiredCap
+          ) {
+            errors.push(
+              `${pCtx}.summon: maxTotalSummons must be an integer >= ${minRequiredCap} (onEnterCount + at least one periodic batch when periodicCount > 0)`,
+            );
+          }
+          if (!isFiniteNum(s.flankOffset) || s.flankOffset < 0 || s.flankOffset > LANE_HALF_WIDTH) {
+            errors.push(`${pCtx}.summon: flankOffset must be in [0, ${LANE_HALF_WIDTH}]`);
+          }
+        }
+
+        if (phase.pressure !== undefined) {
+          const pr = phase.pressure;
+          switch (pr.kind) {
+            case 'escort_bulwark':
+              if (!isFiniteNum(pr.auraRadius) || pr.auraRadius <= 0 || pr.auraRadius > ROAD_LENGTH) {
+                errors.push(`${pCtx}[escort_bulwark]: auraRadius must be in (0, ${ROAD_LENGTH}]`);
+              }
+              if (
+                !isFiniteNum(pr.escortDamageReduction) ||
+                pr.escortDamageReduction <= 0 ||
+                pr.escortDamageReduction > 0.75
+              ) {
+                errors.push(`${pCtx}[escort_bulwark]: escortDamageReduction must be in (0, 0.75]`);
+              }
+              break;
+            case 'heat_flare':
+              if (!isFiniteNum(pr.intervalSec) || pr.intervalSec <= 0) {
+                errors.push(`${pCtx}[heat_flare]: intervalSec must be > 0`);
+              }
+              if (
+                !isFiniteNum(pr.telegraphSec) ||
+                pr.telegraphSec <= 0 ||
+                (isFiniteNum(pr.intervalSec) && pr.telegraphSec >= pr.intervalSec)
+              ) {
+                errors.push(`${pCtx}[heat_flare]: telegraphSec must be in (0, intervalSec)`);
+              }
+              if (
+                !isFiniteNum(pr.turretHeatAdd) ||
+                pr.turretHeatAdd <= 0 ||
+                pr.turretHeatAdd > HEAT_MAX
+              ) {
+                errors.push(`${pCtx}[heat_flare]: turretHeatAdd must be in (0, ${HEAT_MAX}]`);
+              }
+              break;
+            case 'lunge_surge':
+              if (!isFiniteNum(pr.intervalSec) || pr.intervalSec <= 0) {
+                errors.push(`${pCtx}[lunge_surge]: intervalSec must be > 0`);
+              }
+              if (!isFiniteNum(pr.telegraphSec) || pr.telegraphSec <= 0) {
+                errors.push(`${pCtx}[lunge_surge]: telegraphSec must be > 0`);
+              }
+              if (!isFiniteNum(pr.durationSec) || pr.durationSec <= 0) {
+                errors.push(`${pCtx}[lunge_surge]: durationSec must be > 0`);
+              }
+              if (
+                isFiniteNum(pr.intervalSec) &&
+                isFiniteNum(pr.telegraphSec) &&
+                isFiniteNum(pr.durationSec) &&
+                pr.telegraphSec + pr.durationSec >= pr.intervalSec
+              ) {
+                errors.push(`${pCtx}[lunge_surge]: telegraphSec + durationSec must be < intervalSec`);
+              }
+              if (!isFiniteNum(pr.speedMultiplier) || pr.speedMultiplier <= 1) {
+                errors.push(`${pCtx}[lunge_surge]: speedMultiplier must be > 1`);
+              }
+              if (
+                !isFiniteNum(pr.surgeKnockbackResist) ||
+                pr.surgeKnockbackResist < 0 ||
+                pr.surgeKnockbackResist > 1
+              ) {
+                errors.push(`${pCtx}[lunge_surge]: surgeKnockbackResist must be in [0, 1]`);
+              }
+              break;
+            case 'ranged_barrage':
+              if (!isFiniteNum(pr.range) || pr.range <= 0 || pr.range >= ROAD_LENGTH) {
+                errors.push(`${pCtx}[ranged_barrage]: range must be in (0, ${ROAD_LENGTH})`);
+              } else {
+                if (Number.isFinite(minTurretRange)) {
+                  const reqRange = Math.ceil(Math.hypot(pr.range, LANE_HALF_WIDTH));
+                  if (reqRange > minTurretRange) {
+                    errors.push(
+                      `${pCtx}[ranged_barrage]: range (${pr.range}) requires 2D turret range ${reqRange} > min turret range (${minTurretRange}), causing soft-lock`,
+                    );
+                  }
+                }
+                if (isFiniteNum(phase.stopRange) && phase.stopRange > 0 && pr.range < phase.stopRange) {
+                  errors.push(
+                    `${pCtx}[ranged_barrage]: range (${pr.range}) is shorter than phase stopRange (${phase.stopRange}), so barrage can never fire`,
+                  );
+                }
+              }
+              if (!isFiniteNum(pr.intervalSec) || pr.intervalSec <= 0) {
+                errors.push(`${pCtx}[ranged_barrage]: intervalSec must be > 0`);
+              }
+              if (
+                !isFiniteNum(pr.telegraphSec) ||
+                pr.telegraphSec <= 0 ||
+                (isFiniteNum(pr.intervalSec) && pr.telegraphSec >= pr.intervalSec)
+              ) {
+                errors.push(`${pCtx}[ranged_barrage]: telegraphSec must be in (0, intervalSec)`);
+              }
+              if (
+                !isFiniteNum(pr.projectileCount) ||
+                !Number.isInteger(pr.projectileCount) ||
+                pr.projectileCount < 1
+              ) {
+                errors.push(`${pCtx}[ranged_barrage]: projectileCount must be an integer >= 1`);
+              }
+              if (!isFiniteNum(pr.damagePerHit) || pr.damagePerHit <= 0) {
+                errors.push(`${pCtx}[ranged_barrage]: damagePerHit must be > 0`);
+              }
+              break;
+            default: {
+              const unknownPr: never = pr;
+              errors.push(`${pCtx}: unrecognized pressure kind "${String(unknownPr)}"`);
+            }
+          }
+        }
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -1575,10 +1897,11 @@ async function runCli(): Promise<void> {
     ashlings: data.ASHLINGS,
     tides: data.TIDES,
     tunings: data.FIELD_TUNINGS,
+    tidebringers: data.TIDEBRINGERS,
   });
 
   console.log(
-    `[ashtide:validate] turrets=${data.TURRETS.length} cards=${data.UPGRADE_CARDS.length} tunings=${data.FIELD_TUNINGS.length} ashlings=${data.ASHLINGS.length} tides=${data.TIDES.length}`,
+    `[ashtide:validate] turrets=${data.TURRETS.length} cards=${data.UPGRADE_CARDS.length} tunings=${data.FIELD_TUNINGS.length} ashlings=${data.ASHLINGS.length} tidebringers=${data.TIDEBRINGERS.length} tides=${data.TIDES.length}`,
   );
   if (result.warnings.length > 0) {
     console.log(`Warnings (${result.warnings.length}):`);

@@ -563,10 +563,54 @@ function buildFullSimEventBatch(): readonly SimEvent[] {
       type: 'boss_spawn',
       tick: 16,
       bossId: 200,
-      name: '裂灰执潮者',
+      name: '铁脊执潮者',
       formIndex: 1,
       x: 640,
       y: 120,
+    },
+    {
+      type: 'boss_phase_change',
+      tick: 16,
+      targetId: 200,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      fromForm: 1,
+      toForm: 2,
+      phaseName: '裂脊召潮',
+      shieldGranted: 0,
+    },
+    {
+      type: 'boss_ability',
+      tick: 16,
+      targetId: 200,
+      kind: 'tidebringer-ironspine',
+      abilityKind: 'heat_flare',
+      phase: 'trigger',
+      x: 640,
+      y: 260,
+      value: 18,
+    },
+    {
+      type: 'boss_ability',
+      tick: 16,
+      targetId: 200,
+      kind: 'tidebringer-ironspine',
+      abilityKind: 'lunge_surge',
+      phase: 'trigger',
+      x: 640,
+      y: 260,
+      value: 2.2,
+    },
+    {
+      type: 'boss_ability',
+      tick: 16,
+      targetId: 200,
+      kind: 'tidebringer-ironspine',
+      abilityKind: 'summon',
+      phase: 'trigger',
+      x: 640,
+      y: 260,
+      value: 3,
     },
     {
       type: 'tide_start',
@@ -1126,8 +1170,8 @@ describe('ProceduralSoundEngine', () => {
       mockCtx.triggerAllEnded();
       mockCtx.advanceTime(0.25);
     }
-    // 21 events minus upgrade_offered & run_end = 19 sounding events.
-    expect(engine.getTelemetry().playedCount - beforeBatch).toBe(19);
+    // 25 events minus upgrade_offered & run_end = 23 sounding events (including boss_phase_change & 3 boss_ability kinds).
+    expect(engine.getTelemetry().playedCount - beforeBatch).toBe(23);
 
     // Same-tick tide_clear + tide_start deduplicates to a single chime instead of phase-stacking.
     const beforeSameTickTide = engine.getTelemetry().playedCount;

@@ -1,0 +1,728 @@
+import { describe, expect, it } from 'vitest';
+import { TIDEBRINGER_BY_TIDE } from '../src/data/tidebringers.ts';
+import {
+  adaptSimEventsToRenderEvents,
+  adaptSimStateToRenderSnapshot,
+} from '../src/render/simAdapter.ts';
+import {
+  DEFAULT_ASHER_SPEC,
+  DEFAULT_TURRET_SPEC,
+  DEFENSE_LINE_Y,
+  HIGHWAY_LANES,
+  ROAD_TO_WORLD_SCALE,
+  TICK_RATE,
+  TURRET_X,
+  applyUpgradeCard,
+  createSimState,
+  getDefaultTideConfig,
+  hashSimState,
+  makeWardenSpec,
+  stepSim,
+  type Asher,
+  type BossAbilityEvent,
+  type BossPhaseChangeEvent,
+  type BossSpawnEvent,
+  type HitEvent,
+  type KillEvent,
+  type OverheatEvent,
+  type SimEvent,
+  type SimState,
+  type TideConfig,
+  type TurretSpec,
+} from '../src/sim/index.ts';
+
+function makeIronspineSoloTide(
+  extraGroups: TideConfig['groups'] = [],
+  startDelayTicks = 0,
+): (tide: number) => TideConfig {
+  return (tide) => ({
+    tide: tide === 1 ? 5 : tide,
+    name: '铁脊执潮者单测潮',
+    isBossTide: true,
+    intermissionTicks: 0,
+    groups: [
+      {
+        spec: makeWardenSpec(5),
+        count: 1,
+        spawnIntervalTicks: 1,
+        startDelayTicks,
+        laneX: [HIGHWAY_LANES[2]!],
+      },
+      ...extraGroups,
+    ],
+  });
+}
+
+function makePrecisionTurret(overrides: Partial<TurretSpec> = {}): TurretSpec {
+  return {
+    ...DEFAULT_TURRET_SPEC,
+    spreadRad: 0,
+    critChance: 0,
+    projectileSpeed: 6000,
+    fireRate: 10,
+    heatPerShot: 0,
+    maxHeat: 100,
+    coolRate: 0,
+    ...overrides,
+  };
+}
+
+function findBoss(state: SimState): Asher {
+  const boss = state.ashers.find((a) => a.isBoss);
+  if (!boss) {
+    throw new Error('Expected live Tidebringer boss in state.ashers');
+  }
+  return boss;
+}
+
+describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
+  it('spawns tidebringer-ironspine on default Tide 5 with exact data-driven Phase 1 stats and boss_spawn event', () => {
+    const def = TIDEBRINGER_BY_TIDE[5];
+    expect(def).toBeDefined();
+    expect(def?.id).toBe('tidebringer-ironspine');
+
+    const t5 = getDefaultTideConfig(5);
+    expect(t5.isBossTide).toBe(true);
+    const bossGroup = t5.groups.find((g) => g.spec.isBoss);
+    expect(bossGroup).toBeDefined();
+    expect(bossGroup?.startDelayTicks).toBe(Math.round(3 * TICK_RATE));
+    expect(bossGroup?.laneX).toEqual([HIGHWAY_LANES[2]!]);
+
+    const state = createSimState(5001, {
+      totalTides: 5,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: () => getDefaultTideConfig(5),
+    });
+
+    let spawnEvent: BossSpawnEvent | undefined;
+    for (let t = 0; t <= 185; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const found = evs.find((e): e is BossSpawnEvent => e.type === 'boss_spawn');
+      if (found) {
+        spawnEvent = found;
+        break;
+      }
+    }
+
+    expect(spawnEvent).toBeDefined();
+    expect(spawnEvent?.name).toBe('铁脊执潮者');
+    expect(spawnEvent?.formIndex).toBe(1);
+    expect(state.tick).toBe(181);
+
+    const boss = findBoss(state);
+    expect(boss.kind).toBe('tidebringer-ironspine');
+    expect(boss.tidebringerId).toBe('tidebringer-ironspine');
+    expect(boss.name).toBe('铁脊执潮者');
+    expect(boss.maxHp).toBe(858);
+    expect(boss.hp).toBe(858);
+    expect(boss.maxShield).toBe(240);
+    expect(boss.shield).toBe(240);
+    expect(boss.shieldDamageReduction).toBe(0.48);
+    expect(boss.hardness).toBe(0.9);
+    expect(boss.kbResist).toBe(0.85);
+    expect(boss.radius).toBe(28.5);
+    expect(boss.speed).toBe(30);
+    expect(boss.contactDamage).toBe(35);
+    expect(boss.reward).toBe(65);
+    expect(boss.formIndex).toBe(1);
+    expect(boss.stopRange).toBe(0);
+    expect(boss.escortAuraRadius).toBe(140 * ROAD_TO_WORLD_SCALE);
+    expect(boss.escortDamageReduction).toBe(0.25);
+  });
+
+  it('applies Phase 1 shieldDamageReduction with armorShred bypass and escort_bulwark 25% DR inside aura only', () => {
+    const state = createSimState(5002, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeIronspineSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'escort_inside', maxHp: 500, speed: 0, armor: 0 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X - 80],
+        },
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'escort_outside', maxHp: 500, speed: 0, armor: 0 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X + 140],
+        },
+      ]),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    const inside = state.ashers.find((a) => a.kind === 'escort_inside')!;
+    const outside = state.ashers.find((a) => a.kind === 'escort_outside')!;
+
+    boss.x = TURRET_X;
+    boss.y = 320;
+    inside.x = TURRET_X - 80; // dist = 80 <= 105 (inside aura)
+    inside.y = 320;
+    outside.x = TURRET_X + 140; // dist = 140 > 105 (outside aura)
+    outside.y = 320;
+
+    // 1. Hit boss directly with 0% shred -> 48% shield DR => 52 shield damage, hardness 0.9 -> 40ms flash
+    let bossHit: HitEvent | undefined;
+    for (let t = 0; t < 15; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      const h = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+      if (h) {
+        bossHit = h;
+        break;
+      }
+    }
+    expect(bossHit).toBeDefined();
+    expect(bossHit?.shieldDamage).toBeCloseTo(52, 5);
+    expect(bossHit?.hpDamage).toBe(0);
+    expect(bossHit?.armorMitigated).toBeCloseTo(48, 5);
+    expect(bossHit?.hardness).toBe(0.9);
+    expect(bossHit?.flashMs).toBe(Math.round(80 * (1 - 0.9 * 0.55)));
+    expect(boss.shield).toBeCloseTo(188, 5);
+    expect(boss.hp).toBe(858);
+
+    // 2. Hit boss with 50% armorShred -> effective DR = 24% => 76 shield damage
+    state.cardMods.baseArmorShred = 0.5;
+    state.turret.fireCooldown = 0;
+    let shreddedHit: HitEvent | undefined;
+    for (let t = 0; t < 15; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      const h = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+      if (h) {
+        shreddedHit = h;
+        break;
+      }
+    }
+    expect(shreddedHit?.shieldDamage).toBeCloseTo(76, 5);
+    expect(boss.shield).toBeCloseTo(112, 5);
+
+    // 3. Hit escort INSIDE aura -> 25% damage reduction => 75 damage
+    state.cardMods.baseArmorShred = 0;
+    state.turret.fireCooldown = 0;
+    let insideHit: HitEvent | undefined;
+    for (let t = 0; t < 15; t += 1) {
+      const evs = stepSim(state, { aimX: inside.x, aimY: inside.y, holdFire: t === 0 });
+      const h = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === inside.id);
+      if (h) {
+        insideHit = h;
+        break;
+      }
+    }
+    expect(insideHit?.damage).toBeCloseTo(75, 5);
+    expect(inside.hp).toBeCloseTo(425, 5);
+
+    // 4. Hit escort OUTSIDE aura -> 0% reduction => full 100 damage
+    state.turret.fireCooldown = 0;
+    let outsideHit: HitEvent | undefined;
+    for (let t = 0; t < 15; t += 1) {
+      const evs = stepSim(state, { aimX: outside.x, aimY: outside.y, holdFire: t === 0 });
+      const h = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === outside.id);
+      if (h) {
+        outsideHit = h;
+        break;
+      }
+    }
+    expect(outsideHit?.damage).toBeCloseTo(100, 5);
+    expect(outside.hp).toBeCloseTo(400, 5);
+  });
+
+  it('clamps massive 9999-damage burst at 65% HP (558) into Phase 2 with 0.45s invulnerability and never skips Phase 2', () => {
+    const state = createSimState(5003, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeIronspineSoloTide(),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+
+    let phaseEv: BossPhaseChangeEvent | undefined;
+    let summonEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 15; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      const pe = evs.find((e): e is BossPhaseChangeEvent => e.type === 'boss_phase_change');
+      const se = evs.find(
+        (e): e is BossAbilityEvent => e.type === 'boss_ability' && e.abilityKind === 'summon',
+      );
+      if (pe) {
+        phaseEv = pe;
+        summonEv = se;
+        break;
+      }
+    }
+
+    expect(phaseEv).toBeDefined();
+    expect(phaseEv?.fromForm).toBe(1);
+    expect(phaseEv?.toForm).toBe(2);
+    expect(phaseEv?.phaseName).toBe('裂脊召潮');
+    expect(phaseEv?.shieldGranted).toBe(0);
+
+    // Exact 65% clamp: ceil(858 * 0.65) = 558, never skipped to Phase 3 or killed
+    expect(boss.hp).toBe(558);
+    expect(boss.formIndex).toBe(2);
+    expect(boss.shield).toBe(0);
+    expect(boss.maxShield).toBe(0);
+    expect(boss.hardness).toBe(0.45);
+    expect(boss.kbResist).toBe(0.65);
+    expect(boss.stopRange).toBe(440 * ROAD_TO_WORLD_SCALE);
+    expect(boss.escortAuraRadius).toBe(0);
+    expect(boss.escortDamageReduction).toBe(0);
+    expect(boss.phaseTransitionTicks).toBe(27);
+
+    // Entry summon: 3 ash-mites flanked by +-65px, tide counters incremented synchronously
+    expect(summonEv?.value).toBe(3);
+    expect(boss.summonedInPhaseCount).toBe(3);
+    const mites = state.ashers.filter((a) => a.kind === 'ash-mite');
+    expect(mites.length).toBe(3);
+    expect(mites.map((m) => m.x).sort((a, b) => a - b)).toEqual([
+      TURRET_X - 65,
+      TURRET_X,
+      TURRET_X + 65,
+    ]);
+    expect(state.tideState.totalToSpawn).toBe(4);
+    expect(state.tideState.spawnedCount).toBe(4);
+
+    // Remove mites so turret has clear line of sight to test transition invulnerability
+    state.ashers = state.ashers.filter((a) => a.isBoss);
+    const yAtTransition = boss.y;
+
+    // Fire 9999-damage rounds during all 26 remaining invulnerability ticks -> zero movement & zero damage
+    let hitsDuringInvuln = 0;
+    for (let t = 0; t < 26; t += 1) {
+      state.turret.fireCooldown = 0;
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      hitsDuringInvuln += evs.filter(
+        (e) => e.type === 'hit' && e.targetId === boss.id,
+      ).length;
+      expect(boss.hp).toBe(558);
+      expect(boss.y).toBe(yAtTransition);
+    }
+    expect(hitsDuringInvuln).toBe(0);
+    expect(boss.phaseTransitionTicks).toBe(1);
+
+    // Next tick ends transition stagger -> becomes vulnerable again
+    state.projectiles = [];
+    stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    expect(boss.phaseTransitionTicks).toBe(0);
+    expect(boss.formIndex).toBe(2);
+
+    // Firing one 9999-damage burst now hits and clamps at 30% (258 HP) into Phase 3!
+    state.turret.fireCooldown = 0;
+    let postHit = false;
+    for (let t = 0; t < 10 && !postHit; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      postHit = evs.some((e) => e.type === 'hit' && e.targetId === boss.id);
+    }
+    expect(postHit).toBe(true);
+    expect(boss.formIndex).toBe(3);
+    expect(boss.hp).toBe(258); // ceil(858 * 0.30) = 258
+    expect(boss.phaseTransitionTicks).toBe(30); // 0.50s Phase 3 stagger
+  });
+
+  it('holds at Phase 2 stopRange (y=490), caps summoned ash-mites at 7, fires heat_flare (+18 heat -> overheat), and prevents premature tide clear', () => {
+    const state = createSimState(5004, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({ damage: 9999, maxHeat: 100, coolRate: 0 }),
+      tideProvider: makeIronspineSoloTide(),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 460;
+
+    // Trigger Phase 2 with one 9999-damage shot
+    for (let t = 0; t < 15 && boss.formIndex === 1; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(2);
+    expect(boss.summonedInPhaseCount).toBe(3);
+
+    // Set turret heat to 85 so +18 heat_flare pushes it over 100 into overheat!
+    state.turret.heat = 85;
+
+    const abilityEvents: BossAbilityEvent[] = [];
+    let overheatFromFlare = false;
+    let firstTelegraphTick = -1;
+    let firstTriggerTick = -1;
+
+    // Step 15 seconds (900 ticks): covers 0.45s stagger, stopRange hold, heat_flare cycle, and 2 periodic summons (3+2+2=7 cap)
+    for (let t = 0; t < 900; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability') {
+          abilityEvents.push(ev);
+          if (ev.abilityKind === 'heat_flare' && ev.phase === 'telegraph' && firstTelegraphTick < 0) {
+            firstTelegraphTick = ev.tick;
+          }
+          if (ev.abilityKind === 'heat_flare' && ev.phase === 'trigger' && firstTriggerTick < 0) {
+            firstTriggerTick = ev.tick;
+          }
+        } else if (ev.type === 'overheat' && ev.entered) {
+          overheatFromFlare = true;
+        }
+      }
+      // Keep turret un-overheated after first flare test so we inspect stopRange/summons cleanly
+      if (overheatFromFlare && state.turret.overheated) {
+        state.turret.overheated = false;
+        state.turret.heat = 10;
+      }
+    }
+
+    // Stopped exactly at stopY = DEFENSE_LINE_Y - 440 * 0.75 = 490
+    expect(boss.y).toBeCloseTo(DEFENSE_LINE_Y - 440 * ROAD_TO_WORLD_SCALE, 5);
+    expect(boss.vy).toBe(0);
+
+    // Heat flare telegraphed for exact 0.9s (54 ticks) and pushed turret into overheat
+    expect(firstTelegraphTick).toBeGreaterThan(0);
+    expect(firstTriggerTick - firstTelegraphTick).toBe(Math.round(0.9 * TICK_RATE));
+    expect(overheatFromFlare).toBe(true);
+
+    // Periodic summons capped strictly at 7 (entry 3 + periodic 2 + periodic 2 = 7)
+    expect(boss.summonedInPhaseCount).toBe(7);
+    const periodicSummons = abilityEvents.filter((e) => e.abilityKind === 'summon');
+    expect(periodicSummons.length).toBe(2);
+    expect(periodicSummons.every((e) => e.value === 2)).toBe(true);
+    expect(state.tideState.totalToSpawn).toBe(8); // 1 boss + 7 summoned mites
+
+    // Anti-premature-clear check: spawn a fresh Tide 5 solo run, kill boss while entry mites are alive!
+    const clearState = createSimState(5005, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeIronspineSoloTide(),
+    });
+    stepSim(clearState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const clearBoss = findBoss(clearState);
+    clearBoss.x = TURRET_X;
+    clearBoss.y = 320;
+
+    // Trigger Phase 2 -> spawns 3 mites
+    for (let t = 0; t < 15 && clearBoss.formIndex === 1; t += 1) {
+      stepSim(clearState, { aimX: clearBoss.x, aimY: clearBoss.y, holdFire: t === 0 });
+    }
+    // Freeze mites on road so they remain alive while we kill the boss through Phase 2 -> Phase 3 -> dead
+    const liveMites = clearState.ashers.filter((a) => a.kind === 'ash-mite');
+    expect(liveMites.length).toBe(3);
+    for (const m of liveMites) {
+      m.speed = 0;
+      m.vy = 0;
+      m.x = 100;
+      m.y = 300;
+    }
+
+    // Wait out Phase 2 stagger (27 ticks), shoot into Phase 3, wait out Phase 3 stagger (30 ticks), then kill boss
+    for (let t = 0; t < 35; t += 1) {
+      stepSim(clearState, { aimX: clearBoss.x, aimY: clearBoss.y, holdFire: false });
+    }
+    for (let t = 0; t < 15 && clearBoss.formIndex === 2; t += 1) {
+      stepSim(clearState, { aimX: clearBoss.x, aimY: clearBoss.y, holdFire: t === 0 });
+    }
+    expect(clearBoss.formIndex).toBe(3);
+    for (let t = 0; t < 35; t += 1) {
+      stepSim(clearState, { aimX: clearBoss.x, aimY: clearBoss.y, holdFire: false });
+    }
+    let bossKilled = false;
+    let clearedEarly = false;
+    for (let t = 0; t < 20; t += 1) {
+      const evs = stepSim(clearState, { aimX: clearBoss.x, aimY: clearBoss.y, holdFire: t === 0 });
+      if (evs.some((e): e is KillEvent => e.type === 'kill' && e.isBoss)) {
+        bossKilled = true;
+      }
+      if (evs.some((e) => e.type === 'tide_clear')) {
+        clearedEarly = true;
+      }
+    }
+    expect(bossKilled).toBe(true);
+    expect(clearedEarly).toBe(false);
+    expect(clearState.phase).toBe('combat');
+    expect(clearState.ashers.filter((a) => a.kind === 'ash-mite').length).toBe(3);
+
+    // Now kill remaining 3 mites -> tide finally clears!
+    for (let t = 0; t < 120 && clearState.phase === 'combat'; t += 1) {
+      const target = clearState.ashers[0];
+      stepSim(clearState, {
+        aimX: target?.x ?? TURRET_X,
+        aimY: target?.y ?? 200,
+        holdFire: target !== undefined,
+      });
+    }
+    expect(clearState.phase).toBe('victory');
+    expect(clearState.tideProgress).toBe(1);
+  });
+
+  it('executes Phase 3 (120 shield @ 35% DR, 0.50s stagger) and lunge_surge (0.75s pause -> 1.1s @ 2.2x speed & 0.95 KB resist)', () => {
+    const state = createSimState(5006, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({ damage: 9999, heatPerShot: 100, maxHeat: 100 }),
+      tideProvider: makeIronspineSoloTide(),
+    });
+    expect(applyUpgradeCard(state, 'chassis-overheat-blast')).toBe(true);
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 200;
+
+    // Step boss cleanly into Phase 2, clear stagger, then Phase 3
+    for (let t = 0; t < 15 && boss.formIndex === 1; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    state.ashers = state.ashers.filter((a) => a.isBoss);
+    state.turret.overheated = false;
+    state.turret.heat = 0;
+    state.turret.overheatExtraLockTicks = 0;
+    for (let t = 0; t < 28; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    }
+
+    let phase3Ev: BossPhaseChangeEvent | undefined;
+    for (let t = 0; t < 15 && boss.formIndex === 2; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      const pe = evs.find((e): e is BossPhaseChangeEvent => e.type === 'boss_phase_change');
+      if (pe) {
+        phase3Ev = pe;
+      }
+    }
+
+    expect(phase3Ev).toBeDefined();
+    expect(phase3Ev?.fromForm).toBe(2);
+    expect(phase3Ev?.toForm).toBe(3);
+    expect(phase3Ev?.phaseName).toBe('灼核碾线');
+    expect(phase3Ev?.shieldGranted).toBe(120);
+
+    expect(boss.hp).toBe(258);
+    expect(boss.shield).toBe(120);
+    expect(boss.maxShield).toBe(120);
+    expect(boss.shieldDamageReduction).toBe(0.35);
+    expect(boss.hardness).toBe(0.78);
+    expect(boss.kbResist).toBe(0.75);
+    expect(boss.speed).toBe(48);
+    expect(boss.stopRange).toBe(0);
+    expect(boss.phaseTransitionTicks).toBe(30); // 0.50s
+
+    // Wait out 30-tick transition stagger, then watch lunge_surge telegraph (0.75s = 45 ticks) and surge (1.1s = 66 ticks)
+    let teleTick = -1;
+    let triggerTick = -1;
+    let telegraphPauseTicks = 0;
+    let surgeSpeedTicks = 0;
+    let kbResistDuringSurge = 0;
+
+    for (let t = 0; t < 450; t += 1) {
+      const yBefore = boss.y;
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'lunge_surge') {
+          if (ev.phase === 'telegraph' && teleTick < 0) {
+            teleTick = ev.tick;
+          } else if (ev.phase === 'trigger' && triggerTick < 0) {
+            triggerTick = ev.tick;
+          }
+        }
+      }
+      if (teleTick > 0 && triggerTick < 0) {
+        if (Math.abs(boss.y - yBefore) < 1e-6) {
+          telegraphPauseTicks += 1;
+        }
+      }
+      if (triggerTick > 0 && Math.abs(boss.vy - 48 * 2.2) < 1e-3) {
+        surgeSpeedTicks += 1;
+        if (boss.surgeTicksLeft && boss.surgeTicksLeft > 0) {
+          kbResistDuringSurge = Math.max(kbResistDuringSurge, boss.kbResist ?? 0);
+        }
+      }
+      if (triggerTick > 0 && (boss.surgeTicksLeft ?? 0) === 0 && surgeSpeedTicks >= 66) {
+        break;
+      }
+    }
+
+    expect(teleTick).toBeGreaterThan(0);
+    expect(triggerTick - teleTick).toBe(Math.round(0.75 * TICK_RATE)); // 45 ticks
+    expect(telegraphPauseTicks).toBe(45);
+    expect(surgeSpeedTicks).toBe(Math.round(1.1 * TICK_RATE)); // 66 ticks
+    expect(kbResistDuringSurge).toBe(0.95);
+    expect(boss.kbResist).toBe(0.75); // Restored after surge
+
+    // Verify overheat_blast knockback honors 0.95 KB resist during active surge!
+    // Position boss inside overheat_blast radius (DEFENSE_LINE_Y - 120 = 700), set active surge, fire off-lane to trigger blast
+    boss.y = 700;
+    boss.x = HIGHWAY_LANES[0]!;
+    boss.surgeTicksLeft = 20;
+    boss.kbResist = 0.95;
+    boss.hp = 258;
+    boss.shield = 120;
+    state.turret.overheated = false;
+    state.turret.heat = 0;
+    state.turret.overheatExtraLockTicks = 0;
+    state.turret.fireCooldown = 0;
+
+    const yBeforeBlast = boss.y;
+    const blastEvs = stepSim(state, { aimX: HIGHWAY_LANES[4]!, aimY: 200, holdFire: true });
+    expect(blastEvs.some((e): e is OverheatEvent => e.type === 'overheat' && e.entered)).toBe(true);
+    expect(blastEvs.some((e) => e.type === 'overheat_blast')).toBe(true);
+
+    // Expected push: 180 * 0.75 * (1 - 0.95) = 6.75 px upward (minus 1 tick of surge movement = 105.6 / 60 = 1.76 px)
+    const netUpwardShift = yBeforeBlast - boss.y;
+    expect(netUpwardShift).toBeGreaterThan(3);
+    expect(netUpwardShift).toBeLessThan(8);
+  });
+
+  it('maintains byte-identical determinism across full Tide 5 Ironspine battle and forwards presentation adapter fields', () => {
+    function runTide5Battle(seed: number): {
+      readonly hashes: string[];
+      readonly phasesSeen: number[];
+      readonly abilitiesSeen: string[];
+      readonly snapshotChecks: {
+        sawAura: boolean;
+        sawForm2: boolean;
+        sawForm3: boolean;
+        sawTelegraph: boolean;
+        sawTransition: boolean;
+      };
+    } {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        tideProvider: () => getDefaultTideConfig(5),
+      });
+      const hashes: string[] = [hashSimState(state)];
+      const phasesSeen: number[] = [];
+      const abilitiesSeen: string[] = [];
+      const snapshotChecks = {
+        sawAura: false,
+        sawForm2: false,
+        sawForm3: false,
+        sawTelegraph: false,
+        sawTransition: false,
+      };
+
+      for (let t = 0; t < 2400 && state.phase === 'combat'; t += 1) {
+        const engageable = state.ashers
+          .filter((a) => a.hp > 0 && a.y + a.radius > 74)
+          .sort((a, b) => (a.isBoss !== b.isBoss ? (a.isBoss ? -1 : 1) : b.y - a.y));
+        const target = engageable[0];
+        const evs: readonly SimEvent[] = stepSim(state, {
+          aimX: target?.x ?? TURRET_X,
+          aimY: target?.y ?? 250,
+          holdFire: target !== undefined,
+        });
+        hashes.push(hashSimState(state));
+
+        const renderSnap = adaptSimStateToRenderSnapshot(state);
+        const renderEvs = adaptSimEventsToRenderEvents(evs, state);
+        const bossSnap = renderSnap.enemies.find((e) => e.isBoss);
+        if (bossSnap) {
+          if ((bossSnap.escortAuraRadius ?? 0) > 0) snapshotChecks.sawAura = true;
+          if (bossSnap.formIndex === 2) snapshotChecks.sawForm2 = true;
+          if (bossSnap.formIndex === 3) snapshotChecks.sawForm3 = true;
+          if (bossSnap.telegraphKind !== null && bossSnap.telegraphKind !== undefined) {
+            snapshotChecks.sawTelegraph = true;
+          }
+          if (bossSnap.phaseTransitionActive) snapshotChecks.sawTransition = true;
+        }
+
+        for (const rev of renderEvs) {
+          if (rev.type === 'boss_phase_change') {
+            phasesSeen.push(rev.toForm);
+          } else if (rev.type === 'boss_ability') {
+            abilitiesSeen.push(`${rev.abilityKind}:${rev.phase}`);
+          }
+        }
+      }
+
+      // Verify JSON round-trip preserves exact state hash
+      const roundTripped = JSON.parse(JSON.stringify(state)) as SimState;
+      expect(hashSimState(roundTripped)).toBe(hashSimState(state));
+
+      return { hashes, phasesSeen, abilitiesSeen, snapshotChecks };
+    }
+
+    const runA = runTide5Battle(20261129);
+    const runB = runTide5Battle(20261129);
+
+    expect(runA.hashes).toEqual(runB.hashes);
+    expect(runA.phasesSeen).toEqual([2, 3]);
+    expect(runA.abilitiesSeen).toContain('summon:trigger');
+    expect(runA.snapshotChecks.sawAura).toBe(true);
+    expect(runA.snapshotChecks.sawForm2).toBe(true);
+    expect(runA.snapshotChecks.sawForm3).toBe(true);
+    expect(runA.snapshotChecks.sawTransition).toBe(true);
+  });
+
+  it('skips phase-transition-invulnerable Ironspine in projectile collision, pierce reservation, and ricochet targeting', () => {
+    const state = createSimState(5099, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: makePrecisionTurret({ damage: 100, pierce: 1 }),
+      tideProvider: makeIronspineSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'mite_left', maxHp: 500, armor: 0, speed: 0, radius: 13 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X - 55],
+        },
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'mite_right', maxHp: 500, armor: 0, speed: 0, radius: 13 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X + 55],
+        },
+      ]),
+    });
+    expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    const miteLeft = state.ashers.find((a) => a.kind === 'mite_left')!;
+    const miteRight = state.ashers.find((a) => a.kind === 'mite_right')!;
+
+    // Place invulnerable Phase 2 transitioning boss right between two vulnerable mites (closer to miteLeft than miteRight!)
+    boss.x = TURRET_X;
+    boss.y = 400;
+    boss.formIndex = 2;
+    boss.escortAuraRadius = 0;
+    boss.escortDamageReduction = 0;
+    boss.phaseTransitionTicks = 27;
+    boss.shield = 0;
+    miteLeft.x = TURRET_X - 55;
+    miteLeft.y = 400;
+    miteRight.x = TURRET_X + 55;
+    miteRight.y = 400;
+
+    // 1. Firing directly at invulnerable boss must pass straight through with ZERO hit events & ZERO bogus bounces onto mites
+    const directEvents: SimEvent[] = [];
+    for (let t = 0; t < 15; t += 1) {
+      directEvents.push(
+        ...stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 }),
+      );
+    }
+    expect(directEvents.some((e) => e.type === 'hit')).toBe(false);
+    expect(miteLeft.hp).toBe(500);
+    expect(miteRight.hp).toBe(500);
+
+    // 2. Shooting miteLeft while boss is still invulnerable must ricochet cleanly over to miteRight (110px <= 135.7px), NOT waste the bounce on boss!
+    boss.phaseTransitionTicks = 27;
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 20; t += 1) {
+      stepSim(state, { aimX: miteLeft.x, aimY: miteLeft.y, holdFire: t === 0 });
+    }
+    expect(miteLeft.hp).toBeCloseTo(500 - 65, 3);
+    expect(miteRight.hp).toBeCloseTo(500 - 112, 3);
+    expect(boss.hp).toBe(858);
+  });
+});
