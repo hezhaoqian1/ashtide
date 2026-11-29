@@ -13,6 +13,7 @@ export {
   TIDE_PHASES,
   TIDE_DRAFT_KINDS,
   RULE_CARD_DRAFT_TIDES,
+  TIDEBRINGER_IDS,
 } from './types.ts';
 
 export type {
@@ -43,6 +44,12 @@ export type {
   FieldTuningEffect,
   FieldTuningDef,
   FieldTuningOfferOptions,
+  TidebringerId,
+  TidebringerPhaseIndex,
+  TidebringerSummonDef,
+  TidebringerPressureDef,
+  TidebringerPhaseDef,
+  TidebringerDef,
 } from './types.ts';
 
 export { TURRETS, TURRET_BY_ID } from './turrets.ts';
@@ -55,4 +62,9 @@ export {
   generateFieldTuningOffer,
 } from './draft.ts';
 export { ASHLINGS, ASHLING_BY_ID } from './enemies.ts';
+export {
+  TIDEBRINGERS,
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGER_BY_TIDE,
+} from './tidebringers.ts';
 export { TIDES } from './tides.ts';
