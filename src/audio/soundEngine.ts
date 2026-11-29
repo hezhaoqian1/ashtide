@@ -58,6 +58,8 @@ const BOSS_PHASE_CHANGE_THROTTLE_MS = 120;
 const BOSS_DEATH_THROTTLE_MS = 180;
 const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
+const SPITTER_SPIT_THROTTLE_MS = 110;
+const SPLITTER_RUPTURE_THROTTLE_MS = 90;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -1891,6 +1893,97 @@ export class ProceduralSoundEngine {
         },
       ],
       [],
+      slot,
+    );
+  }
+
+  playSpitterAcidSpit(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'spitter_spit',
+      throttleMs: SPITTER_SPIT_THROTTLE_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    return this.renderVoice(
+      [
+        // Brief descending liquid-ember triangle chirp (580Hz -> 240Hz, 75ms)
+        {
+          shape: 'triangle',
+          startHz: 580,
+          endHz: 240,
+          durationSec: 0.075,
+          attackSec: 0.002,
+          peakGain: 0.065,
+        },
+      ],
+      [
+        // Pressurized bandpass-filtered noise hiss (1400Hz -> 520Hz, Q = 2.4, 90ms)
+        {
+          color: 'white',
+          durationSec: 0.09,
+          attackSec: 0.002,
+          peakGain: 0.095,
+          filter: {
+            type: 'bandpass',
+            startHz: 1400,
+            endHz: 520,
+            q: 2.4,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playSplitterRupture(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'splitter_rupture',
+      throttleMs: SPLITTER_RUPTURE_THROTTLE_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    return this.renderVoice(
+      [
+        // Short low-mid carapace pop (240Hz -> 130Hz triangle, 55ms)
+        {
+          shape: 'triangle',
+          startHz: 240,
+          endHz: 130,
+          durationSec: 0.055,
+          attackSec: 0.002,
+          peakGain: 0.085,
+        },
+      ],
+      [
+        // Crisp high-passed spore crackle burst (1900Hz, 70ms)
+        {
+          color: 'white',
+          durationSec: 0.07,
+          attackSec: 0.001,
+          peakGain: 0.075,
+          filter: {
+            type: 'highpass',
+            startHz: 1900,
+            q: 1.4,
+          },
+        },
+      ],
       slot,
     );
   }
