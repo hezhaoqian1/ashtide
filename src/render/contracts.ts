@@ -16,6 +16,8 @@ export type EnemyArchetype =
 
 export type BattlePhase = 'combat' | 'upgrade' | 'boss_intro' | 'victory' | 'defeat';
 
+export type RenderThrottleTier = 0 | 1 | 2 | 3;
+
 export interface RenderRoadBounds {
   readonly left: number;
   readonly right: number;
@@ -34,6 +36,12 @@ export interface RenderTurretSnapshot {
   readonly maxHeat: number;
   readonly overheated: boolean;
   readonly weaponId: WeaponKind;
+  readonly throttleTier?: RenderThrottleTier;
+  readonly throttleLabel?: string;
+  readonly inRedlineZone?: boolean;
+  readonly redlineMinRatio?: number;
+  readonly redlineMaxRatio?: number;
+  readonly redlineDamageBonus?: number;
 }
 
 export interface RenderEnemySnapshot {
@@ -141,6 +149,12 @@ export interface RenderOverheatEvent {
   readonly maxHeat: number;
 }
 
+export interface RenderThrottleChangeEvent {
+  readonly type: 'throttle_change';
+  readonly tier: RenderThrottleTier;
+  readonly prevTier: RenderThrottleTier;
+}
+
 export interface RenderTurretHitEvent {
   readonly type: 'turret_hit';
   readonly x: number;
@@ -206,6 +220,7 @@ export type RenderSimEvent =
   | RenderHitEvent
   | RenderKillEvent
   | RenderOverheatEvent
+  | RenderThrottleChangeEvent
   | RenderTurretHitEvent
   | RenderTideStartEvent
   | RenderTideClearEvent

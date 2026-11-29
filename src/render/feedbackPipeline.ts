@@ -358,6 +358,7 @@ export class FeedbackPipeline {
           }
           break;
         }
+        case 'throttle_change':
         case 'tide_start':
         case 'tide_clear': {
           break;

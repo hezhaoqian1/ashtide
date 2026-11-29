@@ -241,6 +241,15 @@ interface AshtidePresentationTelemetry {
     readonly scrapCount: number;
     readonly deathFxActive: boolean;
   };
+  readonly turret: {
+    readonly heat: number;
+    readonly maxHeat: number;
+    readonly overheated: boolean;
+    readonly throttleTier: number;
+    readonly throttleLabel: string;
+    readonly inRedlineZone: boolean;
+    readonly redlineDamageBonus: number;
+  };
 }
 
 declare global {
@@ -1253,6 +1262,7 @@ export class AshtideScene extends Phaser.Scene {
   private wasInRedlineZone = false;
   private lastKnownThrottleTier: number | null = null;
   private throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+  private pendingThrottleDelta = 0;
   private readonly horizonHordeScratch = createHorizonHordeScratch();
   private readonly eliteMarkerScratch: MutableEliteMarkerSpec = {
     badgeKind: 'armor_chevron',
@@ -1536,12 +1546,17 @@ export class AshtideScene extends Phaser.Scene {
           this.renderInterp.captureBeforeTick(this.sim);
           this.seedHpTrails();
           const isStressMode = this.stressTargetCount > 0;
+          const throttleDelta = this.pendingThrottleDelta;
+          this.pendingThrottleDelta = 0;
           const simInput = isStressMode
-            ? stressAimForTick(this.sim.tick)
+            ? throttleDelta !== 0
+              ? { ...stressAimForTick(this.sim.tick), throttleDelta }
+              : stressAimForTick(this.sim.tick)
             : {
                 aimX: this.aimX,
                 aimY: this.aimY,
                 holdFire: this.computeHoldFire(),
+                ...(throttleDelta !== 0 ? { throttleDelta } : {}),
               };
           if (isStressMode) {
             this.aimX = simInput.aimX;
@@ -1565,6 +1580,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (phaseAfterTick === 'victory' || phaseAfterTick === 'defeat') {
             this.accumulatorMs = 0;
+            this.pendingThrottleDelta = 0;
             this.pendingFrameShakeMag = 0;
             this.pendingFrameShakeSuppressed = true;
             this.hitstopController.reset();
@@ -1660,6 +1676,7 @@ export class AshtideScene extends Phaser.Scene {
   private enterUpgradePhase(): void {
     this.upgradeInputLockMs = UPGRADE_INPUT_LOCK_MS;
     this.pendingCardIndex = null;
+    this.pendingThrottleDelta = 0;
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
     this.hitstopController.reset();
@@ -2062,6 +2079,15 @@ export class AshtideScene extends Phaser.Scene {
           scrapCount: this.bossDeathFx.getActiveScrapView().length,
           deathFxActive: this.bossDeathFx.isActive(),
         },
+        turret: {
+          heat: this.sim.turret.heat,
+          maxHeat: this.sim.turret.spec.maxHeat,
+          overheated: this.sim.turret.overheated,
+          throttleTier: this.sim.turret.throttleTier,
+          throttleLabel: this.sim.turret.throttleLabel,
+          inRedlineZone: this.sim.turret.inRedlineZone,
+          redlineDamageBonus: this.sim.turret.redlineDamageBonus,
+        },
       };
     };
 
@@ -2109,6 +2135,27 @@ export class AshtideScene extends Phaser.Scene {
           key.off('down', onCardKeyDown);
         });
       }
+
+      // PC Q (-1) / E (+1) manual fire-rate throttle tier bindings
+      const keyCodes = Phaser.Input.Keyboard.KeyCodes as Partial<
+        typeof Phaser.Input.Keyboard.KeyCodes
+      >;
+      const throttleDownKey = keyboard.addKey(keyCodes.Q ?? 81);
+      const throttleUpKey = keyboard.addKey(keyCodes.E ?? 69);
+      const onThrottleDown = (): void => {
+        this.soundEngine.unlock();
+        this.queueThrottleDelta(-1);
+      };
+      const onThrottleUp = (): void => {
+        this.soundEngine.unlock();
+        this.queueThrottleDelta(1);
+      };
+      throttleDownKey.on('down', onThrottleDown);
+      throttleUpKey.on('down', onThrottleUp);
+      keyDownCleanups.push(() => {
+        throttleDownKey.off('down', onThrottleDown);
+        throttleUpKey.off('down', onThrottleUp);
+      });
     }
 
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
@@ -2153,13 +2200,16 @@ export class AshtideScene extends Phaser.Scene {
       if (
         isLeftClick &&
         this.sim !== undefined &&
-        this.sampleThrottleRedlineState().hasSimThrottle &&
-        hitTestThrottleControl(lx, ly, DEFAULT_THROTTLE_CONTROLS_LAYOUT) !== null
+        this.sampleThrottleRedlineState().hasSimThrottle
       ) {
-        this.pillPointerCaptured = true;
-        this.pointerDownLeft = false;
-        this.leftClickBuffered = false;
-        return;
+        const throttleHit = hitTestThrottleControl(lx, ly, DEFAULT_THROTTLE_CONTROLS_LAYOUT);
+        if (throttleHit !== null) {
+          this.queueThrottleDelta(throttleHit === 'up' ? 1 : -1);
+          this.pillPointerCaptured = true;
+          this.pointerDownLeft = false;
+          this.leftClickBuffered = false;
+          return;
+        }
       }
 
       this.aimX = lx;
@@ -2259,12 +2309,26 @@ export class AshtideScene extends Phaser.Scene {
     const handleContextMenu = (event: Event): void => {
       event.preventDefault();
     };
+    const handleWheel = (event: Event): void => {
+      if (!this.sim || (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')) {
+        return;
+      }
+      const wheelEvent = event as WheelEvent;
+      if (!Number.isFinite(wheelEvent.deltaY) || wheelEvent.deltaY === 0) {
+        return;
+      }
+      wheelEvent.preventDefault();
+      this.soundEngine.unlock();
+      // Wheel up (deltaY < 0) upshifts (+1); wheel down (deltaY > 0) downshifts (-1)
+      this.queueThrottleDelta(wheelEvent.deltaY < 0 ? 1 : -1);
+    };
     const canvas = this.game?.canvas ?? null;
     window.addEventListener('blur', handleBlur);
     window.addEventListener('pointercancel', clearPointerButtons);
     window.addEventListener('keydown', handleAudioUnlock);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     canvas?.addEventListener('contextmenu', handleContextMenu);
+    canvas?.addEventListener('wheel', handleWheel, { passive: false });
 
     this.cleanupInputListeners = () => {
       window.removeEventListener('blur', handleBlur);
@@ -2272,6 +2336,7 @@ export class AshtideScene extends Phaser.Scene {
       window.removeEventListener('keydown', handleAudioUnlock);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       canvas?.removeEventListener('contextmenu', handleContextMenu);
+      canvas?.removeEventListener('wheel', handleWheel);
 
       this.input.off('pointermove', handlePointerMove);
       this.input.off('pointerdown', handlePointerDown);
@@ -2351,12 +2416,24 @@ export class AshtideScene extends Phaser.Scene {
       this.wasInRedlineZone = false;
       this.lastKnownThrottleTier = null;
       this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+      this.pendingThrottleDelta = 0;
       this.throttleCacheVisualTimeMs = Number.NaN;
     };
 
     this.cleanupSceneLifecycle = handleSceneCleanup;
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
     this.events.once(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
+  }
+
+  private queueThrottleDelta(delta: number): void {
+    if (!this.sim || (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')) {
+      return;
+    }
+    const step = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+    if (step === 0) {
+      return;
+    }
+    this.pendingThrottleDelta = clamp(this.pendingThrottleDelta + step, -3, 3);
   }
 
   private destroySceneDisplayObjects(): void {
@@ -2421,6 +2498,7 @@ export class AshtideScene extends Phaser.Scene {
     this.wasInRedlineZone = false;
     this.lastKnownThrottleTier = null;
     this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+    this.pendingThrottleDelta = 0;
     this.bossInputScratch.pendingSpawns = [];
     this.bossInputScratch.activeBoss = null;
     this.throttleCacheVisualTimeMs = Number.NaN;
@@ -3048,6 +3126,7 @@ export class AshtideScene extends Phaser.Scene {
               (this.sim.tick ^ (ev.targetId * 2654435761)) >>> 0,
               this.accessibility,
             );
+            this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.accessibility);
           } else if (ev.kind === 'fissure-husk') {
             this.hordeSpecialFx.triggerSplitterRupture(
               ev.x,
@@ -3065,6 +3144,11 @@ export class AshtideScene extends Phaser.Scene {
             this.overheatSteamTimerMs = 0;
             this.emitOverheatSteam();
           }
+          break;
+        }
+        case 'throttle_change': {
+          this.lastKnownThrottleTier = ev.tier;
+          this.throttleSwitchFlashMs = 0;
           break;
         }
         case 'overheat_blast': {
@@ -3768,30 +3852,6 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      // Advance Boss presentation (2s pre-arrival warning, walk-in, top HP bar, phase transitions)
-      if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
-        let activeBoss: Asher | null = null;
-        for (let i = 0; i < this.sim.ashers.length; i += 1) {
-          const a = this.sim.ashers[i]!;
-          if (a.isBoss && a.hp > 0) {
-            activeBoss = a;
-            break;
-          }
-        }
-        this.bossInputScratch.tide = this.sim.tide;
-        this.bossInputScratch.tideTick = this.sim.tideState.tideTick;
-        this.bossInputScratch.pendingSpawns = this.sim.tideState.pendingSpawns;
-        this.bossInputScratch.activeBoss = activeBoss;
-        const bossState = this.bossPresentation.update(
-          this.bossInputScratch as BossPresentationInput,
-          effDtMs,
-          this.accessibility,
-        );
-        if (bossState.warning.justTriggeredWarningHorn && !this.sim.tideState.bossWarningEmitted) {
-          this.soundEngine.playBossWarningHorn();
-        }
-      }
-
       // Advance Boss death multi-stage explosion & scattered metallic scrap debris field
       if (
         (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
@@ -3809,6 +3869,36 @@ export class AshtideScene extends Phaser.Scene {
         }
       } else {
         this.lastBossDeathFeedback = null;
+      }
+    } else if (
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
+      this.bossDeathFx.isActive()
+    ) {
+      // Keep active BossDeathFx visuals synced with [B] Flash-OFF toggles during 115ms boss_kill hitstop (effDtMs === 0)
+      this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.accessibility);
+    }
+
+    // Keep Boss presentation (pre-arrival warning, walk-in, top HP bar, phase transitions) synced with [B] even during hitstop (effDtMs === 0)
+    if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
+      let activeBoss: Asher | null = null;
+      for (let i = 0; i < this.sim.ashers.length; i += 1) {
+        const a = this.sim.ashers[i]!;
+        if (a.isBoss && a.hp > 0) {
+          activeBoss = a;
+          break;
+        }
+      }
+      this.bossInputScratch.tide = this.sim.tide;
+      this.bossInputScratch.tideTick = this.sim.tideState.tideTick;
+      this.bossInputScratch.pendingSpawns = this.sim.tideState.pendingSpawns;
+      this.bossInputScratch.activeBoss = activeBoss;
+      const bossState = this.bossPresentation.update(
+        this.bossInputScratch as BossPresentationInput,
+        effDtMs,
+        this.accessibility,
+      );
+      if (bossState.warning.justTriggeredWarningHorn && !this.sim.tideState.bossWarningEmitted) {
+        this.soundEngine.playBossWarningHorn();
       }
     }
 
@@ -4122,7 +4212,7 @@ export class AshtideScene extends Phaser.Scene {
     this.onboardingHintLabel = this.createManagedText(
       WORLD_WIDTH / 2,
       796,
-      '鼠标瞄准 · 空格停火',
+      '鼠标瞄准 · 滚轮/Q/E 换档 · 空格停火',
       {
         fontFamily,
         fontSize: '11px',
@@ -6124,8 +6214,22 @@ export class AshtideScene extends Phaser.Scene {
     const baseStroke = turret.overheated ? 0xfca5a5 : 0x111827;
     g.fillStyle(baseFill, 1);
     g.lineStyle(2, baseStroke, 1);
-    fillPolyDisk(g, turret.x, turret.y, 24, 16);
-    strokePolyRing(g, turret.x, turret.y, 24, 16);
+    if (typeof (g as unknown as { fillTriangle?: unknown }).fillTriangle === 'function') {
+      fillPolyDisk(g, turret.x, turret.y, 24, 16);
+      strokePolyRing(g, turret.x, turret.y, 24, 16);
+    } else {
+      g.beginPath();
+      for (let i = 0; i < 16; i += 1) {
+        const a = (i / 16) * Math.PI * 2;
+        const px = turret.x + Math.cos(a) * 24;
+        const py = turret.y + Math.sin(a) * 24;
+        if (i === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+    }
 
     // Twin-jacketed autocannon barrel with interpolated recoil
     const barrelStart = 6 - recoilOffset;
@@ -6176,8 +6280,22 @@ export class AshtideScene extends Phaser.Scene {
     const capStroke = turret.overheated ? 0xfecaca : 0x0f172a;
     g.fillStyle(capColor, 1);
     g.lineStyle(2, capStroke, 1);
-    fillPolyDisk(g, turret.x, turret.y, 15, 16);
-    strokePolyRing(g, turret.x, turret.y, 15, 16);
+    if (typeof (g as unknown as { fillTriangle?: unknown }).fillTriangle === 'function') {
+      fillPolyDisk(g, turret.x, turret.y, 15, 16);
+      strokePolyRing(g, turret.x, turret.y, 15, 16);
+    } else {
+      g.beginPath();
+      for (let i = 0; i < 16; i += 1) {
+        const a = (i / 16) * Math.PI * 2;
+        const px = turret.x + Math.cos(a) * 15;
+        const py = turret.y + Math.sin(a) * 15;
+        if (i === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+    }
 
     // Status LED on cap (stays warm red/amber without strobing to pure white)
     g.fillStyle(
@@ -6310,9 +6428,9 @@ export class AshtideScene extends Phaser.Scene {
           ? this.onboardingHintMs / ONBOARDING_FADE_MS
           : 1;
       g.fillStyle(0x0d1015, 0.86 * hintFade);
-      fillPolyRoundedRect(g, WORLD_WIDTH / 2 - 76, 786, 152, 20, 6);
+      fillPolyRoundedRect(g, WORLD_WIDTH / 2 - 118, 786, 236, 20, 6);
       g.lineStyle(1, 0x758090, 0.96 * hintFade);
-      strokePolyRoundedRect(g, WORLD_WIDTH / 2 - 76, 786, 152, 20, 6);
+      strokePolyRoundedRect(g, WORLD_WIDTH / 2 - 118, 786, 236, 20, 6);
     }
 
     const remainingAshers =
@@ -7107,8 +7225,8 @@ export class AshtideScene extends Phaser.Scene {
     if (warning.warningActive && warning.edgePulseAlpha > 0.01) {
       const ea = warning.edgePulseAlpha;
       const ec = warning.edgeColor;
-      const bandW = warning.edgeIsSteady ? 8 : 16;
-      if (warning.edgeIsSteady) {
+      const bandW = warning.edgeIsSteady || !flashVisible ? 8 : 16;
+      if (warning.edgeIsSteady || !flashVisible) {
         const steadyStrokeAlpha = clamp(ea * 1.32, 0, 0.72);
         g.fillStyle(0x11070a, steadyStrokeAlpha * 0.35);
         g.fillRect(0, 66, bandW, BOTTOM_BAR_TOP_Y - 66);
@@ -7255,7 +7373,7 @@ export class AshtideScene extends Phaser.Scene {
       // Phase-switch edge flash burst (monotonic 0% < 50% < 100% luminance, WCAG >= 3.0:1 across all modes)
       if (bar.phaseFlashAlpha > 0.02) {
         const pfa = bar.phaseFlashAlpha;
-        if (bar.phaseFlashIsSteady) {
+        if (bar.phaseFlashIsSteady || !flashVisible) {
           const steadyPhaseAlpha = clamp(pfa * 1.32, 0, 0.72);
           g.lineStyle(3, 0xd97706, steadyPhaseAlpha);
           g.strokeRect(panelX - 2, panelY - 2, panelW + 4, panelH + 4);

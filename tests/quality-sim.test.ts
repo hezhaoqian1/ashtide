@@ -1667,4 +1667,44 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       ).toBeLessThan(maxAllowedPen);
     }
   });
+
+  it('[Audit P1-3] prevents severe moving-vs-moving crushing (< 0.55 sumR) in natural Tide 19 spitter bottlenecks & Tide 20 Boss flanks', () => {
+    for (const targetTide of [19, 20] as const) {
+      const state = createSimState(42, {
+        totalTides: 20,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: (t) => getDefaultTideConfig(t === 1 ? targetTide : t),
+      });
+      state.tide = targetTide;
+
+      let minMoverRatio = 1;
+      let worstInfo = '';
+      const simTicks = targetTide === 19 ? 900 : 420;
+      for (let tick = 0; tick < simTicks; tick += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 100, holdFire: false });
+        const movers = state.ashers.filter(
+          (a) => a.hp > 0 && a.vy > 0 && a.y + a.radius > TOP_ENGAGE_Y,
+        );
+        for (let i = 0; i < movers.length; i += 1) {
+          const a = movers[i]!;
+          for (let j = i + 1; j < movers.length; j += 1) {
+            const b = movers[j]!;
+            const sumR = a.radius + b.radius;
+            const dist = Math.hypot(a.x - b.x, a.y - b.y);
+            const ratio = dist / sumR;
+            if (ratio < minMoverRatio) {
+              minMoverRatio = ratio;
+              worstInfo = `T${targetTide} tick=${state.tick} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+            }
+          }
+        }
+      }
+
+      expect(
+        minMoverRatio,
+        `Severe moving-vs-moving crush in Tide ${targetTide}: ${worstInfo}`,
+      ).toBeGreaterThanOrEqual(0.55);
+    }
+  });
 });

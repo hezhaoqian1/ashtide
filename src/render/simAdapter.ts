@@ -257,6 +257,12 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
       maxHeat: state.turret.spec.maxHeat,
       overheated: state.turret.overheated,
       weaponId: mapWeaponKind(state.turret.spec.id),
+      throttleTier: state.turret.throttleTier,
+      throttleLabel: state.turret.throttleLabel,
+      inRedlineZone: state.turret.inRedlineZone,
+      redlineMinRatio: state.turret.redlineMinRatio,
+      redlineMaxRatio: state.turret.redlineMaxRatio,
+      redlineDamageBonus: state.turret.redlineDamageBonus,
     },
     enemies,
     projectiles,
@@ -347,6 +353,13 @@ export function adaptSimEventsToRenderEvents(
             maxHeat: ctx?.maxHeat ?? 100,
           });
         }
+        break;
+      case 'throttle_change':
+        out.push({
+          type: 'throttle_change',
+          tier: ev.tier,
+          prevTier: ev.prevTier,
+        });
         break;
       case 'overheat_blast':
         if (!emittedOverheatTicks.has(ev.tick)) {

@@ -551,12 +551,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(applyUpgradeCard(halfHpState, 'survival-redline-adrenaline')).toBe(true);
     halfHpState.hp = 50; // 50% missing -> 5 × 10%
 
-    // Single first shot heat check
+    // Single first shot heat check (Net-Heat model: shot heat minus 1 tick of continuous passive cooling)
+    const oneTickCool = DEFAULT_TURRET_SPEC.coolRate * (1 / TICK_RATE);
     stepSim(fullHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
     stepSim(halfHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
-    expect(fullHpState.turret.heat).toBeCloseTo(DEFAULT_TURRET_SPEC.heatPerShot, 4);
+    expect(fullHpState.turret.heat).toBeCloseTo(DEFAULT_TURRET_SPEC.heatPerShot - oneTickCool, 4);
     expect(halfHpState.turret.heat).toBeCloseTo(
-      DEFAULT_TURRET_SPEC.heatPerShot * (1 + 5 * redlineEff.heatPerShotPer10PctMissing),
+      DEFAULT_TURRET_SPEC.heatPerShot * (1 + 5 * redlineEff.heatPerShotPer10PctMissing) -
+        oneTickCool,
       4,
     );
 

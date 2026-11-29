@@ -15,6 +15,7 @@ import {
   DEFAULT_AIM_ANGLE,
   DEFAULT_MAX_HP,
   DEFAULT_MAX_TIDES,
+  DEFAULT_THROTTLE_TIER,
   DEFAULT_TURRET_SPEC,
   DEFAULT_WORLD_BOUNDS,
   FIXED_DT,
@@ -24,6 +25,9 @@ import {
   MIN_AIM_ANGLE,
   MIN_MOVING_ASHER_SPEED,
   PROJECTILE_DESPAWN_MARGIN,
+  REDLINE_DAMAGE_BONUS,
+  REDLINE_MAX_RATIO,
+  REDLINE_MIN_RATIO,
   RICOCHET_SEARCH_SCALE,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
@@ -31,6 +35,9 @@ import {
   TURRET_MUZZLE_LENGTH,
   TURRET_X,
   TURRET_Y,
+  clampThrottleTier,
+  getThrottleTierSpec,
+  isInRedlineZone,
 } from './constants.ts';
 import { initRngState, nextFloat, nextRange } from './rng.ts';
 import {
@@ -65,6 +72,7 @@ import type {
   TideDraftKind,
   TideProvider,
   TurretSpec,
+  TurretState,
 } from './types.ts';
 
 const FIRE_COOLDOWN_EPS = 1e-9;
@@ -325,6 +333,7 @@ function applyKillHeatVent(state: SimState, events: SimEvent[]): void {
       });
     }
   }
+  syncTurretThrottleDerived(turret);
 }
 
 interface DamageApplication {
@@ -1605,10 +1614,83 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
   });
 }
 
+function syncTurretThrottleDerived(turret: TurretState): void {
+  const tier = clampThrottleTier(turret.throttleTier);
+  const tierSpec = getThrottleTierSpec(tier);
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const minRatio = clamp(
+    sanitizeFinite(turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
+    0,
+    1,
+  );
+  const maxRatio = clamp(
+    sanitizeFinite(turret.redlineMaxRatio, REDLINE_MAX_RATIO, 0, 1),
+    minRatio,
+    1,
+  );
+  const bonus = sanitizeFinite(turret.redlineDamageBonus, REDLINE_DAMAGE_BONUS, 0, 10);
+  turret.throttleTier = tier;
+  turret.throttleLabel = tierSpec.label;
+  turret.redlineMinRatio = minRatio;
+  turret.redlineMaxRatio = maxRatio;
+  turret.redlineDamageBonus = bonus;
+  turret.inRedlineZone = isInRedlineZone(
+    turret.heat,
+    maxHeat,
+    turret.overheated,
+    minRatio,
+    maxRatio,
+  );
+}
+
+function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent[]): void {
+  const turret = state.turret;
+  const prevTier = clampThrottleTier(turret.throttleTier);
+  let nextTier = prevTier;
+
+  if (input.throttleTier !== undefined && input.throttleTier !== null) {
+    nextTier = clampThrottleTier(input.throttleTier);
+  } else if (
+    input.throttleDelta !== undefined &&
+    Number.isFinite(input.throttleDelta) &&
+    input.throttleDelta !== 0
+  ) {
+    const delta = Math.trunc(input.throttleDelta);
+    if (delta !== 0) {
+      nextTier = clampThrottleTier(prevTier + delta);
+    }
+  }
+
+  turret.throttleTier = nextTier;
+  if (nextTier !== prevTier && turret.fireCooldown > 0) {
+    const prevSpec = getThrottleTierSpec(prevTier);
+    const nextSpec = getThrottleTierSpec(nextTier);
+    if (prevSpec.fireRateMult > 0 && nextSpec.fireRateMult > 0) {
+      turret.fireCooldown *= prevSpec.fireRateMult / nextSpec.fireRateMult;
+    }
+  }
+  syncTurretThrottleDerived(turret);
+
+  if (nextTier !== prevTier) {
+    events.push({
+      type: 'throttle_change',
+      tick: state.tick,
+      tier: nextTier,
+      prevTier,
+    });
+  }
+}
+
 function fireTurretVolley(state: SimState, events: SimEvent[]): void {
   const turret = state.turret;
   const spec = turret.spec;
   const cm = state.cardMods;
+  const tierSpec = getThrottleTierSpec(turret.throttleTier);
   const dirX = Math.cos(turret.aimAngle);
   const dirY = Math.sin(turret.aimAngle);
   const muzzleX = turret.x + dirX * TURRET_MUZZLE_LENGTH;
@@ -1625,6 +1707,26 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
   const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
   const baseHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
   const shotHeatPct = maxHeat > 0 ? clamp((baseHeat / maxHeat) * 100, 0, 100) : 0;
+  const redlineMinRatio = clamp(
+    sanitizeFinite(turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
+    0,
+    1,
+  );
+  const redlineMaxRatio = clamp(
+    sanitizeFinite(turret.redlineMaxRatio, REDLINE_MAX_RATIO, 0, 1),
+    redlineMinRatio,
+    1,
+  );
+  const redlineBonus = sanitizeFinite(turret.redlineDamageBonus, REDLINE_DAMAGE_BONUS, 0, 10);
+  const inRedline = isInRedlineZone(
+    baseHeat,
+    maxHeat,
+    turret.overheated,
+    redlineMinRatio,
+    redlineMaxRatio,
+  );
+  const redlineDamageMult = inRedline ? 1 + redlineBonus : 1;
+
   const coldThreshold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
   const hotThreshold = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
   let coldBoreDamageMult = 1;
@@ -1659,7 +1761,8 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     const isCrit = nextFloat(state) < spec.critChance;
     const rawBaseDamage =
       (isCrit ? spec.damage * spec.critMultiplier : spec.damage) * tuningDamageMult;
-    const baseDamage = rawBaseDamage * activeDamageMult * coldBoreDamageMult;
+    const baseDamage =
+      rawBaseDamage * activeDamageMult * coldBoreDamageMult * redlineDamageMult;
     const damage = ricochetBounces > 0 ? baseDamage * ricochetDirectMult : baseDamage;
 
     const projId = state.nextEntityId;
@@ -1704,10 +1807,12 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
   const tuningFireRateMult = 1 + sanitizeFinite(cm.tuningFireRateBonus, 0, 0, 100);
   const fireRateMult =
+    tierSpec.fireRateMult *
     tuningFireRateMult *
     (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100));
   const heatPerShotMult =
-    1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100);
+    tierSpec.heatPerShotMult *
+    (1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100));
   const effectiveFireRate = sanitizeFinite(
     baseFireRate * fireRateMult,
     baseFireRate,
@@ -1748,11 +1853,13 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     });
     triggerOverheatBlast(state, events);
   }
+  syncTurretThrottleDerived(turret);
 }
 
 function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void {
   const turret = state.turret;
   const spec = turret.spec;
+  updateTurretThrottle(state, input, events);
   const wantsFire = state.phase === 'combat' && input.holdFire !== false;
 
   if (turret.fireCooldown > 0) {
@@ -1779,12 +1886,13 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
     }
   }
 
-  if (!firedThisTick && (turret.overheated || !wantsFire)) {
-    const coolMult =
-      state.phase === 'intermission' ? INTERMISSION_COOL_MULTIPLIER : 1;
-    const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
-    const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-    if (turret.overheated) {
+  const coolMult =
+    state.phase === 'intermission' ? INTERMISSION_COOL_MULTIPLIER : 1;
+  const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
+  const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+
+  if (turret.overheated) {
+    if (!firedThisTick) {
       const extraLockTicks = Math.max(
         0,
         Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
@@ -1817,12 +1925,15 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
           });
         }
       }
-    } else if (currentHeat > 0) {
-      const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
-      const tuningCoolMult = 1 + sanitizeFinite(state.cardMods.tuningCoolRateBonus, 0, 0, 100);
-      turret.heat = Math.max(0, currentHeat - coolRate * tuningCoolMult * coolMult * FIXED_DT);
     }
+  } else if (currentHeat > 0) {
+    // Net-Heat rule: passive cooling runs continuously every non-overheated tick, including while firing.
+    const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
+    const tuningCoolMult = 1 + sanitizeFinite(state.cardMods.tuningCoolRateBonus, 0, 0, 100);
+    turret.heat = Math.max(0, currentHeat - coolRate * tuningCoolMult * coolMult * FIXED_DT);
   }
+
+  syncTurretThrottleDerived(turret);
 
   const repairPerSec = sanitizeFinite(state.cardMods.fieldRepairPerSec, 0, 0, 1_000_000);
   if (repairPerSec > 0) {
@@ -2765,8 +2876,9 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
   const statStepX = movingLen >= 2 ? MAX_SEPARATION_X_STEP * 0.8 : MAX_SEPARATION_X_STEP * 1.5;
   const deepStatStepX = movingLen >= 2 ? MAX_SEPARATION_X_STEP * 1.35 : MAX_SEPARATION_X_STEP * 1.5;
 
-  for (let sepPass = 0; sepPass < 4; sepPass += 1) {
+  for (let sepPass = 0; sepPass < 6; sepPass += 1) {
     let hadDeepOverlap = false;
+    let hadSevereCrush = false;
 
     for (let i = 0; i < movingLen; i += 1) {
       statPushDirScratch[i] = 0;
@@ -3220,6 +3332,31 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
             let bestGapX = minRoadX;
             let bestClearance = firstU.x - firstMinDist - minRoadX;
             let bestGapDist = Math.abs(bestGapX - a.x);
+            // Distribute movers across any reasonably passable gap closest to a.x instead of
+            // funneling the entire 440px road into a single bottleneck gap.
+            const considerGap = (candX: number, candClearance: number): void => {
+              const candDist = Math.abs(candX - a.x);
+              const candPassable = candClearance >= -2;
+              const bestPassable = bestClearance >= -2;
+              if (!candPassable && bestPassable) {
+                return;
+              }
+              const similarClearance =
+                !candPassable && !bestPassable && Math.abs(candClearance - bestClearance) <= 4;
+              const prefer =
+                (candPassable && !bestPassable) ||
+                ((candPassable && bestPassable) || similarClearance
+                  ? candDist < bestGapDist - 1e-6 ||
+                    (Math.abs(candDist - bestGapDist) <= 1e-6 &&
+                      (candClearance > bestClearance + 1e-6 ||
+                        (Math.abs(candClearance - bestClearance) <= 1e-6 && candX < bestGapX)))
+                  : candClearance > bestClearance + 1e-6);
+              if (prefer) {
+                bestClearance = candClearance;
+                bestGapX = candX;
+                bestGapDist = candDist;
+              }
+            };
 
             for (let ci = 0; ci < cLen - 1; ci += 1) {
               const leftU = stationaryScratch[statClusterScratch[ci]!]!;
@@ -3228,31 +3365,13 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
               const rightEdge = rightU.x - (a.radius + rightU.radius) * ASHER_SEPARATION_RATIO;
               const gapX = clamp((leftEdge + rightEdge) * 0.5, minRoadX, maxRoadX);
               const clearance = (rightEdge - leftEdge) * 0.5;
-              const gapDist = Math.abs(gapX - a.x);
-              if (
-                clearance > bestClearance + 1e-6 ||
-                (Math.abs(clearance - bestClearance) <= 1e-6 &&
-                  (gapDist < bestGapDist - 1e-6 ||
-                    (Math.abs(gapDist - bestGapDist) <= 1e-6 && gapX < bestGapX)))
-              ) {
-                bestClearance = clearance;
-                bestGapX = gapX;
-                bestGapDist = gapDist;
-              }
+              considerGap(gapX, clearance);
             }
 
             const lastU = stationaryScratch[statClusterScratch[cLen - 1]!]!;
             const lastMinDist = (a.radius + lastU.radius) * ASHER_SEPARATION_RATIO;
             const rightClearance = maxRoadX - (lastU.x + lastMinDist);
-            const rightDist = Math.abs(maxRoadX - a.x);
-            if (
-              rightClearance > bestClearance + 1e-6 ||
-              (Math.abs(rightClearance - bestClearance) <= 1e-6 &&
-                (rightDist < bestGapDist - 1e-6 ||
-                  (Math.abs(rightDist - bestGapDist) <= 1e-6 && maxRoadX < bestGapX)))
-            ) {
-              bestGapX = maxRoadX;
-            }
+            considerGap(maxRoadX, rightClearance);
 
             const dxGap = bestGapX - a.x;
             const pushX = Math.min(statStepX, Math.abs(dxGap));
@@ -3485,14 +3604,14 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
           // Smooth Y-yield whenever horizontal separation couldn't clear overlap,
           // bounded to [preMoveY, computeMaxForwardY] so separation NEVER drives units backward
           // and NEVER cascades multi-pair "crowd surfing" forward speed spikes (and keeps Bosses strictly un-pushed).
-          if (a.y > 0 && b.y > 0) {
+          if (a.y > -a.radius * 0.5 && b.y > -b.radius * 0.5) {
             const dxAfter = a.x - b.x;
             const dyAfter = a.y - b.y;
             const distAfterSq = dxAfter * dxAfter + dyAfter * dyAfter;
             if (distAfterSq < minDist * minDist) {
               const distAfter = Math.sqrt(distAfterSq);
               const overlapAfter = minDist - distAfter;
-              const deepAfter = distAfterSq < (minDist * 0.75) * (minDist * 0.75);
+              const deepAfter = distAfterSq < (minDist * 0.78) * (minDist * 0.78);
               const pushY = Math.min(
                 deepAfter ? MAX_SEPARATION_Y_STEP * 1.6 : MAX_SEPARATION_Y_STEP,
                 overlapAfter * (deepAfter ? 0.75 : 0.4),
@@ -3516,28 +3635,47 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
 
               const engageMinAY = aWasEngageable
                 ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5))
-                : Math.min(origAY, 0.01);
+                : Math.min(origAY, preYA);
               const engageMinBY = bWasEngageable
                 ? Math.min(origBY, Math.max(0.01, TOP_ENGAGE_Y - b.radius + 0.5))
-                : Math.min(origBY, 0.01);
+                : Math.min(origBY, preYB);
               const minAY = a.isBoss ? origAY : Math.max(preYA, engageMinAY);
               const minBY = b.isBoss ? origBY : Math.max(preYB, engageMinBY);
               const maxAY = computeMaxForwardY(a, preYA, origAY, defenseLineY);
               const maxBY = computeMaxForwardY(b, preYB, origBY, defenseLineY);
 
-              const nextAY = origAY + dirY * pushY * weightA;
-              const nextBY = origBY - dirY * pushY * weightB;
+              // Traffic-braking queue yield: never push any mover backward below preY,
+              // but allow a trailing mover colliding into a slower/blocked front unit to brake
+              // cleanly back to preY (0 forward progress) instead of telescoping through the front unit.
+              const shouldBrake =
+                distAfterSq < (minDist * 0.96) * (minDist * 0.96) &&
+                (deepAfter || Math.abs(dyAfter) >= Math.abs(dxAfter) * 0.35);
+              const brakeA =
+                shouldBrake && dirY < 0 && !a.isBoss
+                  ? Math.min(overlapAfter, Math.max(pushY * weightA, origAY - minAY))
+                  : pushY * weightA;
+              const brakeB =
+                shouldBrake && dirY > 0 && !b.isBoss
+                  ? Math.min(overlapAfter, Math.max(pushY * weightB, origBY - minBY))
+                  : pushY * weightB;
+
+              const nextAY = origAY + (dirY < 0 ? -brakeA : brakeA);
+              const nextBY = origBY + (dirY > 0 ? -brakeB : brakeB);
               const clampedAY = clamp(nextAY, minAY, maxAY);
               const clampedBY = clamp(nextBY, minBY, maxBY);
               const blockedAY = nextAY - clampedAY;
               const blockedBY = nextBY - clampedBY;
               a.y = weightA > 0 && !a.isBoss ? clamp(clampedAY - blockedBY, minAY, maxAY) : origAY;
               b.y = weightB > 0 && !b.isBoss ? clamp(clampedBY - blockedAY, minBY, maxBY) : origBY;
-              if (!hadDeepOverlap) {
+              if (!hadDeepOverlap || !hadSevereCrush) {
                 const finalDx = a.x - b.x;
                 const finalDy = a.y - b.y;
-                if (finalDx * finalDx + finalDy * finalDy < (minDist * 0.7) * (minDist * 0.7)) {
+                const finalDistSq = finalDx * finalDx + finalDy * finalDy;
+                if (finalDistSq < (minDist * 0.72) * (minDist * 0.72)) {
                   hadDeepOverlap = true;
+                }
+                if (finalDistSq < (minDist * 0.64) * (minDist * 0.64)) {
+                  hadSevereCrush = true;
                 }
               }
             }
@@ -3546,7 +3684,7 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
       }
     }
 
-    if (!hadDeepOverlap) {
+    if (!hadDeepOverlap || (sepPass >= 3 && !hadSevereCrush)) {
       break;
     }
   }
@@ -3588,6 +3726,7 @@ function applyTurretHeatFlare(
     });
     triggerOverheatBlast(state, events);
   }
+  syncTurretThrottleDerived(turret);
 }
 
 function stepTidebringerAbilities(state: SimState, events: SimEvent[]): void {
@@ -4044,6 +4183,12 @@ export function createSimState(
       overheatExtraLockTicks: 0,
       recoil: 0,
       shotsFired: 0,
+      throttleTier: DEFAULT_THROTTLE_TIER,
+      throttleLabel: getThrottleTierSpec(DEFAULT_THROTTLE_TIER).label,
+      inRedlineZone: false,
+      redlineMinRatio: REDLINE_MIN_RATIO,
+      redlineMaxRatio: REDLINE_MAX_RATIO,
+      redlineDamageBonus: REDLINE_DAMAGE_BONUS,
     },
     ashers: [],
     projectiles: [],
@@ -4122,6 +4267,7 @@ export function stepSim(
     state.turret.overheatExtraLockTicks = 0;
     state.turret.fireCooldown = 0;
     state.turret.recoil = 0;
+    syncTurretThrottleDerived(state.turret);
     state.cardMods.fieldRepairHoldTicks = 0;
 
     if (wasOverheated) {

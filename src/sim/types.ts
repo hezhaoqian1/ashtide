@@ -40,11 +40,24 @@ export interface WorldBounds {
   readonly defenseLineY: number;
 }
 
+export type ThrottleTier = 0 | 1 | 2 | 3;
+export type ThrottleTierId = 'cool' | 'standard' | 'rapid' | 'overclock';
+
+export interface ThrottleTierSpec {
+  readonly tier: ThrottleTier;
+  readonly id: ThrottleTierId;
+  readonly label: string;
+  readonly fireRateMult: number;
+  readonly heatPerShotMult: number;
+}
+
 export interface SimInput {
   readonly aimX: number;
   readonly aimY: number;
   readonly holdFire?: boolean;
   readonly selectedCardIndex?: number | null;
+  readonly throttleTier?: ThrottleTier | null;
+  readonly throttleDelta?: number;
 }
 
 export interface TurretSpec {
@@ -142,6 +155,12 @@ export interface TurretState {
   overheatExtraLockTicks: number;
   recoil: number;
   shotsFired: number;
+  throttleTier: ThrottleTier;
+  throttleLabel: string;
+  inRedlineZone: boolean;
+  redlineMinRatio: number;
+  redlineMaxRatio: number;
+  redlineDamageBonus: number;
 }
 
 export interface Asher {
@@ -322,6 +341,13 @@ export interface OverheatEvent {
   readonly entered: boolean;
 }
 
+export interface ThrottleChangeEvent {
+  readonly type: 'throttle_change';
+  readonly tick: number;
+  readonly tier: ThrottleTier;
+  readonly prevTier: ThrottleTier;
+}
+
 export interface OverheatBlastEvent {
   readonly type: 'overheat_blast';
   readonly tick: number;
@@ -431,6 +457,7 @@ export type SimEvent =
   | HitEvent
   | KillEvent
   | OverheatEvent
+  | ThrottleChangeEvent
   | OverheatBlastEvent
   | TurretHitEvent
   | TideStartEvent

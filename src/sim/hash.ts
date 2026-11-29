@@ -78,6 +78,12 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, t.overheatExtraLockTicks);
   h = hashFloat64(h, t.recoil);
   h = hashInt32(h, t.shotsFired);
+  h = hashInt32(h, t.throttleTier);
+  h = hashString(h, t.throttleLabel);
+  h = hashBool(h, t.inRedlineZone);
+  h = hashFloat64(h, t.redlineMinRatio);
+  h = hashFloat64(h, t.redlineMaxRatio);
+  h = hashFloat64(h, t.redlineDamageBonus);
   h = hashString(h, t.spec.id);
   h = hashString(h, t.spec.name);
   h = hashFloat64(h, t.spec.fireRate);
