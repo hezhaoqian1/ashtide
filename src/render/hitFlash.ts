@@ -22,10 +22,12 @@ interface HitFlashEntry {
   durationMs: number;
   isHardHit: boolean;
   peakScale: number;
+  suppressedStrobe: boolean;
 }
 
-const RAPID_HIT_WINDOW_MS = 140;
-const RAPID_HIT_PEAK_SCALE = 0.65;
+// WCAG 2.1 SC 2.3.1: strictly cap full-bright white flashes on a single target to <= 3 Hz (>= 340ms spacing)
+const RAPID_HIT_WINDOW_MS = 340;
+const RAPID_HIT_PEAK_SCALE = 0.14;
 
 const INACTIVE_FLASH_STATE: HitFlashState = {
   active: false,
@@ -40,6 +42,7 @@ export class HitFlashController {
   private config: HitFlashConfig;
   private readonly entries = new Map<string, HitFlashEntry>();
   private readonly lastTriggerMs = new Map<string, number>();
+  private readonly lastBrightFlashMs = new Map<string, number>();
   private clockMs = 0;
 
   constructor(config?: Partial<HitFlashConfig>) {
@@ -69,21 +72,27 @@ export class HitFlashController {
         : armorMitigated || clamp01(hardness) >= 0.6;
     const prevTrigger = this.lastTriggerMs.get(targetId);
     const isSameFrame = existing !== undefined && prevTrigger === this.clockMs;
+    const prevBright = this.lastBrightFlashMs.get(targetId);
     const isRapidRepeat =
       !isSameFrame &&
-      prevTrigger !== undefined &&
-      this.clockMs - prevTrigger < RAPID_HIT_WINDOW_MS;
+      prevBright !== undefined &&
+      this.clockMs - prevBright < RAPID_HIT_WINDOW_MS;
     const peakScale = isSameFrame
       ? existing.peakScale
       : isRapidRepeat
         ? RAPID_HIT_PEAK_SCALE
         : 1;
+    const suppressedStrobe = isSameFrame ? existing.suppressedStrobe : isRapidRepeat;
     this.lastTriggerMs.set(targetId, this.clockMs);
+    if (!isSameFrame && !isRapidRepeat) {
+      this.lastBrightFlashMs.set(targetId, this.clockMs);
+    }
     this.entries.set(targetId, {
       elapsedMs: 0,
       durationMs,
       isHardHit,
       peakScale,
+      suppressedStrobe,
     });
     return durationMs;
   }
@@ -91,6 +100,7 @@ export class HitFlashController {
   clearTarget(targetId: string): void {
     this.entries.delete(targetId);
     this.lastTriggerMs.delete(targetId);
+    this.lastBrightFlashMs.delete(targetId);
   }
 
   update(dtMs: number): void {
@@ -112,6 +122,13 @@ export class HitFlashController {
         }
       }
     }
+    if (this.lastBrightFlashMs.size > 0) {
+      for (const [targetId, brightTime] of this.lastBrightFlashMs) {
+        if (this.clockMs - brightTime >= RAPID_HIT_WINDOW_MS && !this.entries.has(targetId)) {
+          this.lastBrightFlashMs.delete(targetId);
+        }
+      }
+    }
   }
 
   getFlashState(
@@ -130,7 +147,11 @@ export class HitFlashController {
     const alpha = flashAllowed
       ? this.config.maxAlpha * entry.peakScale * intensity * falloff
       : 0;
-    const nonFlashCueAlpha = flashAllowed ? 0 : this.config.nonFlashCueAlpha * (1 - progress);
+    const nonFlashCueAlpha = !flashAllowed
+      ? this.config.nonFlashCueAlpha * (1 - progress)
+      : entry.suppressedStrobe
+        ? this.config.nonFlashCueAlpha * 0.78 * (1 - progress)
+        : 0;
 
     return {
       active: true,
@@ -145,6 +166,7 @@ export class HitFlashController {
   reset(): void {
     this.entries.clear();
     this.lastTriggerMs.clear();
+    this.lastBrightFlashMs.clear();
     this.clockMs = 0;
   }
 

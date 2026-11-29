@@ -15,6 +15,12 @@ import type {
   WeaponKind,
 } from './contracts';
 
+export interface SimEnemyAnchor {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
 export interface SimEventAdapterContext {
   readonly turretX: number;
   readonly turretY: number;
@@ -23,6 +29,7 @@ export interface SimEventAdapterContext {
   readonly tide: number;
   readonly totalTides: number;
   readonly enemyKinds?: ReadonlyMap<number, EnemyArchetype>;
+  readonly enemyAnchors?: ReadonlyMap<number, SimEnemyAnchor>;
 }
 
 export function mapWeaponKind(weaponId: string): WeaponKind {
@@ -135,8 +142,10 @@ function extractContext(
   }
   if ('turret' in source) {
     const enemyKinds = new Map<number, EnemyArchetype>();
+    const enemyAnchors = new Map<number, SimEnemyAnchor>();
     for (const asher of source.ashers) {
       enemyKinds.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+      enemyAnchors.set(asher.id, { x: asher.x, y: asher.y, radius: asher.radius });
     }
     return {
       turretX: source.turret.x,
@@ -146,6 +155,7 @@ function extractContext(
       tide: source.tide,
       totalTides: source.totalTides,
       enemyKinds,
+      enemyAnchors,
     };
   }
   return source;
@@ -231,7 +241,8 @@ export function adaptSimEventsToRenderEvents(
           angle: ev.angle,
         });
         break;
-      case 'hit':
+      case 'hit': {
+        const anchor = ctx?.enemyAnchors?.get(ev.targetId);
         out.push({
           type: 'hit',
           targetId: String(ev.targetId),
@@ -245,8 +256,12 @@ export function adaptSimEventsToRenderEvents(
           hardness: ev.hardness,
           piercedCount: ev.piercedCount,
           angle: ev.angle,
+          ...(anchor !== undefined
+            ? { entityX: anchor.x, entityY: anchor.y, entityRadius: anchor.radius }
+            : {}),
         });
         break;
+      }
       case 'kill': {
         const mappedKind =
           ctx?.enemyKinds?.get(ev.targetId) ??
@@ -338,20 +353,39 @@ export function adaptSimEventsToRenderEvents(
 
 export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> {
   let lastContext: SimEventAdapterContext | undefined;
+  let lastContextTick: number | undefined;
   let prevEnemyKinds: ReadonlyMap<number, EnemyArchetype> | undefined;
+  let prevEnemyAnchors: ReadonlyMap<number, SimEnemyAnchor> | undefined;
 
   return {
     toRenderSnapshot(simState: SimState): RenderWorldSnapshot {
       prevEnemyKinds = lastContext?.enemyKinds;
+      prevEnemyAnchors = lastContext?.enemyAnchors;
       lastContext = extractContext(simState);
+      lastContextTick = simState.tick;
       return adaptSimStateToRenderSnapshot(simState);
     },
     toRenderEvents(simEvents: readonly SimEvent[], simSnapshot?: SimState): RenderSimEvent[] {
+      if (simEvents.length === 0) {
+        if (simSnapshot && simSnapshot.tick !== lastContextTick) {
+          prevEnemyKinds = lastContext?.enemyKinds;
+          prevEnemyAnchors = lastContext?.enemyAnchors;
+          lastContext = extractContext(simSnapshot);
+          lastContextTick = simSnapshot.tick;
+        }
+        return [];
+      }
       const freshCtx = simSnapshot ? extractContext(simSnapshot) : undefined;
       const mergedKinds = new Map<number, EnemyArchetype>(prevEnemyKinds);
+      const mergedAnchors = new Map<number, SimEnemyAnchor>(prevEnemyAnchors);
       if (lastContext?.enemyKinds) {
         for (const [id, kind] of lastContext.enemyKinds) {
           mergedKinds.set(id, kind);
+        }
+      }
+      if (lastContext?.enemyAnchors) {
+        for (const [id, anchor] of lastContext.enemyAnchors) {
+          mergedAnchors.set(id, anchor);
         }
       }
       if (freshCtx?.enemyKinds) {
@@ -359,11 +393,26 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
           mergedKinds.set(id, kind);
         }
       }
+      if (freshCtx?.enemyAnchors) {
+        for (const [id, anchor] of freshCtx.enemyAnchors) {
+          mergedAnchors.set(id, anchor);
+        }
+      }
+      // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
+      for (const ev of simEvents) {
+        if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
+          mergedAnchors.set(ev.targetId, { x: ev.x, y: ev.y, radius: ev.radius });
+        }
+      }
       const baseCtx = freshCtx ?? lastContext;
-      const ctx = baseCtx ? { ...baseCtx, enemyKinds: mergedKinds } : undefined;
+      const ctx = baseCtx
+        ? { ...baseCtx, enemyKinds: mergedKinds, enemyAnchors: mergedAnchors }
+        : undefined;
       if (freshCtx) {
         prevEnemyKinds = lastContext?.enemyKinds;
+        prevEnemyAnchors = lastContext?.enemyAnchors;
         lastContext = freshCtx;
+        lastContextTick = simSnapshot?.tick;
       }
       return adaptSimEventsToRenderEvents(simEvents, ctx);
     },

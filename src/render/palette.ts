@@ -101,8 +101,8 @@ export const PALETTE = {
     critShadow: '#1A1008',
   },
   hud: {
-    panelBg: 'rgba(24, 26, 29, 0.86)',
-    panelBorder: '#3D424A',
+    panelBg: 'rgba(16, 18, 22, 0.90)',
+    panelBorder: '#6A7380',
     textPrimary: '#F4EFE6',
     textMuted: '#9FB0C2',
     hpFill: '#D9CBB5',

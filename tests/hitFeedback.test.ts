@@ -789,27 +789,27 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
     expect(normal.lifetimeMs).toBe(680);
 
     expect(crit.tier).toBe('crit');
-    expect(crit.fontSizePx).toBe(30);
+    expect(crit.fontSizePx).toBe(28);
     expect(crit.color).toBe(PALETTE.damageNumber.crit);
     expect(crit.strokeColor).toBe(PALETTE.damageNumber.critStroke);
     expect(crit.text).toBe('162');
-    expect(crit.scale).toBeCloseTo(1.32, 5);
+    expect(crit.scale).toBeCloseTo(1.28, 5);
     expect(crit.tiltRad).toBeLessThan(0);
     expect(crit.slashAlpha).toBe(1);
-    expect(crit.lifetimeMs).toBe(800);
+    expect(crit.lifetimeMs).toBe(720);
 
-    // Crit spring overshoot: 1.32 -> dip below 1.0 (~0.94) -> settle to 1.0 by 125ms
+    // Crit spring overshoot: 1.28 -> dip below 1.0 (~0.94) -> settle to 1.0 by 120ms
     const startY = crit.y;
-    pool.update(78);
+    pool.update(76);
     const midCrit = pool.getActive().find((item) => item.id === crit.id);
     expect(midCrit).toBeDefined();
     if (!midCrit) {
-      throw new Error('Expected active crit damage number at 78ms');
+      throw new Error('Expected active crit damage number at 76ms');
     }
     expect(midCrit.scale).toBeLessThan(1);
     expect(midCrit.scale).toBeGreaterThanOrEqual(0.93);
 
-    pool.update(52); // 130ms total (past 125ms pop & 130ms X-slash)
+    pool.update(54); // 130ms total (past 120ms pop & 130ms X-slash)
     const updatedCrit = pool.getActive().find((item) => item.id === crit.id);
     expect(updatedCrit).toBeDefined();
     if (!updatedCrit) {
@@ -819,12 +819,12 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
     expect(updatedCrit.y).toBeLessThan(startY);
     expect(updatedCrit.slashAlpha).toBe(0);
 
-    // Armored expires at 540ms while crit stays visible until 800ms
+    // Armored expires at 540ms while crit stays visible until 720ms
     pool.update(420); // 550ms total
     expect(pool.getActive().some((item) => item.id === armored.id)).toBe(false);
     expect(pool.getActive().some((item) => item.id === crit.id)).toBe(true);
 
-    pool.update(260); // 810ms total
+    pool.update(180); // 730ms total
     expect(pool.getActive().length).toBe(0);
 
     // Zero popDurationMs starts at scale=1 even when popScaleStart > 1
@@ -1231,7 +1231,7 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
       entityRadius: 17,
     });
     expect(critFinisher.alpha).toBeCloseTo(1, 5);
-    expect(critFinisher.scale).toBeCloseTo(1.32, 5);
+    expect(critFinisher.scale).toBeCloseTo(1.28, 5);
     pool.update(140);
     const settledFinisher = pool.getActive().find((i) => i.id === critFinisher.id);
     expect(settledFinisher?.alpha).toBeCloseTo(1, 5);
@@ -1358,7 +1358,7 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
     const revealed = pool.getActive();
     expect(revealed.length).toBe(1);
     expect(revealed[0]?.originY).toBeCloseTo(360 - 17, 4);
-    expect(revealed[0]?.scale).toBeCloseTo(1.32, 5);
+    expect(revealed[0]?.scale).toBeCloseTo(1.28, 5);
     expect(revealed[0]?.slashAlpha).toBeCloseTo(1 - 52 / 130, 5);
 
     // Remaining 78ms brings total X-slash lifetime to exact 130ms (52 + 78 = 130 -> alpha 0)
@@ -1648,7 +1648,7 @@ describe('ScreenShakeController (创伤平方衰减与无障碍归零)', () => {
     expect(Math.hypot(afterSustained.offsetX - beforeSustained.offsetX, afterSustained.offsetY - beforeSustained.offsetY)).toBeLessThan(0.5);
 
     // Rapid-hit flash anti-flicker: same-frame multi-pellet shotgun preserves full first-hit peak,
-    // cross-frame hits within 140ms attenuate to 65%, and clearTarget() resets the repeat window.
+    // cross-frame hits within 340ms attenuate to 14%, and clearTarget() resets the repeat window.
     const rapidFlash = new HitFlashController();
     rapidFlash.trigger('boss-tank', 0.5, false);
     const firstPeak = rapidFlash.getFlashState('boss-tank').alpha;
@@ -1659,12 +1659,13 @@ describe('ScreenShakeController (创伤平方衰减与无障碍归零)', () => {
     rapidFlash.update(60);
     rapidFlash.trigger('boss-tank', 0.5, false);
     const repeatPeak = rapidFlash.getFlashState('boss-tank').alpha;
-    expect(repeatPeak).toBeLessThan(firstPeak * 0.72);
+    expect(repeatPeak).toBeLessThanOrEqual(0.16);
     // Same-frame extra pellet during attenuated repeat keeps attenuated peak (no double drop)
     rapidFlash.trigger('boss-tank', 0.5, false);
     expect(rapidFlash.getFlashState('boss-tank').alpha).toBeCloseTo(repeatPeak, 4);
 
-    rapidFlash.update(150);
+    // After WCAG 340ms anti-strobe window clears, full bright peak restores cleanly
+    rapidFlash.update(350);
     rapidFlash.trigger('boss-tank', 0.5, false);
     expect(rapidFlash.getFlashState('boss-tank').alpha).toBeCloseTo(firstPeak, 4);
 
@@ -1844,7 +1845,7 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
     if (!critPopup) {
       throw new Error('Expected revealed crit popup immediately after freeze handoff');
     }
-    expect(critPopup.scale).toBeCloseTo(1.32, 5);
+    expect(critPopup.scale).toBeCloseTo(1.28, 5);
 
     const liveStep = pipeline.step(16);
     expect(liveStep.frozen).toBe(false);
@@ -2251,6 +2252,12 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
   });
 });
 
+interface MockPhaserTextMetrics {
+  ascent: number;
+  descent: number;
+  fontSize: number;
+}
+
 interface MockPhaserTextObj {
   text: string;
   depth: number;
@@ -2258,7 +2265,13 @@ interface MockPhaserTextObj {
   destroyed: boolean;
   styleCalls: number;
   textCalls: number;
+  updateTextCalls: number;
+  metrics: MockPhaserTextMetrics;
   lastStyle: Record<string, unknown> | null;
+  style: {
+    setStyle(style: Record<string, unknown>, updateText?: boolean): MockPhaserTextObj;
+  };
+  getTextMetrics(): MockPhaserTextMetrics;
   setOrigin(x: number, y: number): MockPhaserTextObj;
   setDepth(depth: number): MockPhaserTextObj;
   setVisible(visible: boolean): MockPhaserTextObj;
@@ -2342,7 +2355,35 @@ function createMockPhaserScene(): {
         graphics.push(g);
         return g;
       },
-      text(_x: number, _y: number, initialText: string): MockPhaserTextObj {
+      text(_x: number, _y: number, initialText: string, initialStyle?: Record<string, unknown>): MockPhaserTextObj {
+        const parseFontPx = (styleObj?: Record<string, unknown>): number => {
+          const raw = typeof styleObj?.fontSize === 'string' ? Number.parseFloat(styleObj.fontSize) : 26;
+          return Number.isFinite(raw) && raw > 0 ? raw : 26;
+        };
+        const measurePx = (px: number): MockPhaserTextMetrics => ({
+          ascent: Math.round(px * 0.8),
+          descent: Math.round(px * 0.2),
+          fontSize: px,
+        });
+        const applyStyleInternal = (
+          target: MockPhaserTextObj,
+          style: Record<string, unknown>,
+          updateText: boolean,
+        ): MockPhaserTextObj => {
+          target.styleCalls += 1;
+          target.lastStyle = style;
+          const explicitMetrics = style.metrics as MockPhaserTextMetrics | undefined;
+          if (explicitMetrics && typeof explicitMetrics.fontSize === 'number') {
+            target.metrics = { ...explicitMetrics };
+          } else if (updateText) {
+            // Mirrors real Phaser TextStyle.js:430-441: MeasureText only runs when updateText === true
+            target.metrics = measurePx(parseFontPx(style));
+          }
+          if (updateText) {
+            target.updateTextCalls += 1;
+          }
+          return target;
+        };
         const t: MockPhaserTextObj = {
           text: initialText,
           depth: 0,
@@ -2350,7 +2391,17 @@ function createMockPhaserScene(): {
           destroyed: false,
           styleCalls: 0,
           textCalls: 0,
-          lastStyle: null,
+          updateTextCalls: 0,
+          metrics: measurePx(parseFontPx(initialStyle)),
+          lastStyle: initialStyle ?? null,
+          style: {
+            setStyle(style: Record<string, unknown>, updateText = true) {
+              return applyStyleInternal(t, style, updateText);
+            },
+          },
+          getTextMetrics() {
+            return { ...this.metrics };
+          },
           setOrigin() {
             return this;
           },
@@ -2363,12 +2414,11 @@ function createMockPhaserScene(): {
             return this;
           },
           setStyle(style: Record<string, unknown>) {
-            this.styleCalls += 1;
-            this.lastStyle = style;
-            return this;
+            return applyStyleInternal(this, style, true);
           },
           setText(next: string) {
             this.textCalls += 1;
+            this.updateTextCalls += 1;
             this.text = next;
             return this;
           },
@@ -2474,5 +2524,243 @@ describe('PhaserDamageNumberRenderer (稳定 ID 槽位绑定与零纹理抖动)'
     expect(mock.graphics.every((g) => g.destroyed && g.destroyCalls === 1)).toBe(true);
     expect(mock.texts.every((t) => t.destroyed)).toBe(true);
     expect(() => renderer.render([itemZero])).not.toThrow();
+  });
+});
+
+function hexToRelativeLuminance(hex: string): number {
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  const r = Number.parseInt(clean.slice(0, 2), 16) / 255;
+  const g = Number.parseInt(clean.slice(2, 4), 16) / 255;
+  const b = Number.parseInt(clean.slice(4, 6), 16) / 255;
+  const lin = (c: number): number =>
+    c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const l1 = hexToRelativeLuminance(hexA);
+  const l2 = hexToRelativeLuminance(hexB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比度/纹理上传)', () => {
+  it('[P0 2.1] prevents >=3Hz photosensitive white-flash strobing on a single target (4-9.2Hz hits)', () => {
+    const flash = new HitFlashController();
+    // 5 Hz sustained fire (200ms interval): previously bypassed 140ms window and pulsed 0.94 alpha 5x/sec!
+    let brightFlashesInOneSec = 0;
+    for (let i = 0; i < 6; i += 1) {
+      flash.trigger('boss-strobe', 0.88, true);
+      const state = flash.getFlashState('boss-strobe', DEFAULT_ACCESSIBILITY);
+      if (state.alpha >= 0.25) {
+        brightFlashesInOneSec += 1;
+      }
+      flash.update(200);
+    }
+    // WCAG 2.1 SC 2.3.1: strictly <= 3 bright flashes per second on the same target
+    expect(brightFlashesInOneSec).toBeLessThanOrEqual(3);
+
+    // 9.2 Hz autocannon hits (109ms interval) within 340ms repeat window must suppress white strobe to <= 0.16 alpha
+    const fastFlash = new HitFlashController();
+    fastFlash.trigger('armored-fast', 0.88, true);
+    expect(fastFlash.getFlashState('armored-fast').alpha).toBeGreaterThan(0.8);
+    fastFlash.update(109);
+    fastFlash.trigger('armored-fast', 0.88, true);
+    const suppressed = fastFlash.getFlashState('armored-fast');
+    expect(suppressed.active).toBe(true);
+    expect(suppressed.alpha).toBeLessThanOrEqual(0.16);
+    expect(suppressed.nonFlashCueAlpha).toBeGreaterThan(0);
+  });
+
+  it('[P0 3.1] forwards entityX/entityY/entityRadius through simAdapter -> FeedbackPipeline so HP-bar clearance & top shoulder offset work', () => {
+    const sim = createSimState(20261129);
+    sim.ashers.push({
+      id: 77,
+      kind: 'crawler',
+      name: '蠕行灰者',
+      archetype: 'crawler',
+      x: 270,
+      y: 74,
+      vx: 0,
+      vy: 42,
+      radius: 18,
+      hp: 60,
+      maxHp: 60,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.3,
+      speed: 42,
+      contactDamage: 12,
+      reward: 10,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    const adapter = createSimPresentationAdapter();
+    adapter.toRenderSnapshot(sim);
+    const renderEvents = adapter.toRenderEvents(
+      [
+        {
+          type: 'hit',
+          tick: 1,
+          targetId: 77,
+          x: 270,
+          y: 74,
+          damage: 48,
+          isCrit: true,
+          shieldDamage: 0,
+          hpDamage: 48,
+          armorMitigated: 0,
+          hardness: 0.3,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 70,
+        },
+      ],
+      sim,
+    );
+
+    const hitEv = renderEvents[0];
+    expect(hitEv?.type).toBe('hit');
+    if (hitEv && hitEv.type === 'hit') {
+      expect(hitEv.entityX).toBe(270);
+      expect(hitEv.entityY).toBe(74);
+      expect(hitEv.entityRadius).toBe(18);
+    }
+
+    const pipe = new FeedbackPipeline({
+      seed: 11,
+      roadBounds: { left: 50, right: 490, top: 66, bottom: 820, orientation: 'vertical' },
+      feelConfig: { hitstop: { enabled: false } },
+      accessibility: { flashEnabled: false },
+    });
+    pipe.ingest(renderEvents);
+    const crit = pipe.damageNumbers.getActive()[0];
+    expect(crit).toBeDefined();
+    // Must laterally clear the top-edge entity rather than sitting on top of x=270!
+    expect(Math.abs((crit?.x ?? 270) - 270)).toBeGreaterThanOrEqual(18 + (crit?.boxWidth ?? 58) * 0.5);
+  });
+
+  it('[P1 1.1] caps single-batch multi-hit normal shake and restricts full roll to heavy impacts', () => {
+    const pipe = new FeedbackPipeline({ seed: 9 });
+    // Single-tick pierce/AOE batch: 4 regular hits + 2 regular kills must NOT instantly max trauma to 1.0
+    pipe.ingest([
+      { type: 'hit', targetId: 'e1', x: 200, y: 300, damage: 30, isCrit: false, shieldDamage: 0, hpDamage: 30, armorMitigated: false, hardness: 0.3, piercedCount: 0, angle: -Math.PI / 2 },
+      { type: 'hit', targetId: 'e2', x: 240, y: 300, damage: 30, isCrit: false, shieldDamage: 0, hpDamage: 30, armorMitigated: false, hardness: 0.3, piercedCount: 1, angle: -Math.PI / 2 },
+      { type: 'hit', targetId: 'e3', x: 280, y: 300, damage: 30, isCrit: false, shieldDamage: 0, hpDamage: 30, armorMitigated: false, hardness: 0.3, piercedCount: 2, angle: -Math.PI / 2 },
+      { type: 'hit', targetId: 'e4', x: 320, y: 300, damage: 30, isCrit: false, shieldDamage: 0, hpDamage: 30, armorMitigated: false, hardness: 0.3, piercedCount: 3, angle: -Math.PI / 2 },
+      { type: 'kill', targetId: 'e1', kind: 'crawler', x: 200, y: 300, radius: 18, angle: -Math.PI / 2, overkillDamage: 5, isBoss: false, isSplit: false },
+      { type: 'kill', targetId: 'e2', kind: 'crawler', x: 240, y: 300, radius: 18, angle: -Math.PI / 2, overkillDamage: 5, isBoss: false, isSplit: false },
+    ]);
+    expect(pipe.screenShake.trauma).toBeLessThanOrEqual(0.55);
+
+    // Non-heavy max trauma caps camera rotation to <= 25% of maxRotationRad
+    const shake = new ScreenShakeController();
+    shake.addTrauma(1.0, 1, 0, false);
+    for (let i = 0; i < 20; i += 1) {
+      const s = shake.sample(DEFAULT_ACCESSIBILITY);
+      expect(Math.abs(s.rotationRad)).toBeLessThanOrEqual(
+        DEFAULT_FEEL_CONFIG.screenShake.maxRotationRad * 0.25 + 1e-6,
+      );
+      shake.update(10);
+    }
+  });
+
+  it('[P1 2.3] emits zero bright muzzle_flash cones when flashEnabled is false', () => {
+    const pipe = new FeedbackPipeline({
+      seed: 19,
+      accessibility: { flashEnabled: false, flashIntensity: 0 },
+    });
+    pipe.ingest([{ type: 'fire', weaponId: 'autocannon', x: 270, y: 820, angle: -Math.PI / 2 }]);
+    const muzzleFlashes = pipe.particles.getActive().filter((p) => p.kind === 'muzzle_flash');
+    expect(muzzleFlashes.length).toBe(0);
+  });
+
+  it('[P1 3.2 & 3.3 & 5.1 & 5.2] enforces full crit/armored collision boxes, WCAG AA HUD border, and high-contrast 11px crit badge', () => {
+    const pool = new DamageNumberPool(undefined, 20261129, {
+      left: 50,
+      right: 490,
+      top: 66,
+      bottom: 820,
+      orientation: 'vertical',
+    });
+    const crit = pool.spawn({
+      x: 270,
+      y: 400,
+      damage: 192,
+      isCrit: true,
+      armorMitigated: false,
+      targetId: 't1',
+    });
+    // Crit boxHeight must cover top '暴击' tab & bevel clearance (>= fontSizePx + 24)
+    expect(crit.boxHeight).toBeGreaterThanOrEqual(crit.fontSizePx + 24);
+
+    const armored = pool.spawn({
+      x: 180,
+      y: 400,
+      damage: 12,
+      isCrit: false,
+      armorMitigated: true,
+      targetId: 't2',
+    });
+    // Armored boxWidth must include left '//' deflection ticks (>= 50px for 2-digit)
+    expect(armored.boxWidth).toBeGreaterThanOrEqual(50);
+
+    // WCAG 1.4.11 UI border contrast >= 3.0:1 against deep asphalt #25282D
+    expect(contrastRatio(PALETTE.hud.panelBorder, PALETTE.road.asphalt)).toBeGreaterThanOrEqual(3.0);
+
+    // Crit badge text uses crisp 11px dark text (#120D0A) on critAccent (#FF6B2B) -> 6.73:1 >= 4.5:1 AA
+    expect(contrastRatio(PALETTE.damageNumber.critPlateBg, PALETTE.damageNumber.critAccent)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('[P1 4.2] reuses same-tier free slots and caches font metrics for single-upload cross-tier reuse', () => {
+    const mock = createMockPhaserScene();
+    const renderer = new PhaserDamageNumberRenderer(mock.scene, 4);
+    const mainTexts = mock.texts.filter((_, idx) => idx % 2 === 0);
+
+    // Frame 1: TIER_RENDER_ORDER renders normal first (slot 0 = normal id 2), then crit (slot 1 = crit id 1)
+    const c1 = makeDamageItem({ id: 1, text: '88', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
+    const n1 = makeDamageItem({ id: 2, text: '24', tier: 'normal', fontSizePx: 26 });
+    renderer.render([c1, n1]);
+    expect(mainTexts[0]?.metrics.fontSize).toBe(26);
+    expect(mainTexts[1]?.metrics.fontSize).toBe(28);
+
+    // Frame 2: both expire
+    renderer.render([]);
+    const styleCallsBefore = mainTexts.reduce((sum, t) => sum + t.styleCalls, 0);
+    const textCallsBefore = mainTexts.reduce((sum, t) => sum + t.textCalls, 0);
+    const updatesBefore = mainTexts.reduce((sum, t) => sum + t.updateTextCalls, 0);
+
+    // Case A (same-tier + same-text): picks previously-crit slot 1 with 0 styleCalls, 0 textCalls, 0 GPU uploads
+    const c2 = makeDamageItem({ id: 3, text: '88', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
+    renderer.render([c2]);
+    expect(mainTexts.reduce((sum, t) => sum + t.styleCalls, 0)).toBe(styleCallsBefore);
+    expect(mainTexts.reduce((sum, t) => sum + t.textCalls, 0)).toBe(textCallsBefore);
+    expect(mainTexts.reduce((sum, t) => sum + t.updateTextCalls, 0)).toBe(updatesBefore);
+    expect(mainTexts[1]?.visible).toBe(true);
+    expect(mainTexts[0]?.visible).toBe(false);
+
+    // Case B (same-tier + different-text): still picks slot 1 with 0 styleCalls and exactly 1 GPU upload
+    renderer.render([]);
+    const c3 = makeDamageItem({ id: 4, text: '96', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
+    renderer.render([c3]);
+    expect(mainTexts.reduce((sum, t) => sum + t.styleCalls, 0)).toBe(styleCallsBefore);
+    expect(mainTexts.reduce((sum, t) => sum + t.textCalls, 0)).toBe(textCallsBefore + 1);
+    expect(mainTexts.reduce((sum, t) => sum + t.updateTextCalls, 0)).toBe(updatesBefore + 1);
+    expect(mainTexts[1]?.visible).toBe(true);
+
+    // Case C (cross-tier reuse after crit metrics were cached): slot 0 (normal 26px) converts to crit 28px
+    // via deferred style.setStyle({ ...nextStyle, metrics }, false) + setText() -> 1 GPU upload & fresh 28px metrics!
+    renderer.render([]);
+    const slot0UpdatesBefore = mainTexts[0]!.updateTextCalls;
+    const c4 = makeDamageItem({ id: 5, text: '96', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
+    const c5 = makeDamageItem({ id: 6, text: '144', tier: 'crit', fontSizePx: 28, color: PALETTE.damageNumber.crit, strokeColor: PALETTE.damageNumber.critStroke });
+    renderer.render([c4, c5]);
+    expect(mainTexts[0]?.visible).toBe(true);
+    expect(mainTexts[0]?.text).toBe('144');
+    expect(mainTexts[0]?.metrics.fontSize).toBe(28);
+    expect(mainTexts[0]?.updateTextCalls).toBe(slot0UpdatesBefore + 1);
   });
 });

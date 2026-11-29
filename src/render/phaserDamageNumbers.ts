@@ -32,6 +32,7 @@ interface PooledMainText {
   text: string;
   tier: DamageNumberTier | null;
   fontSizePx: number;
+  fontWeight: string;
   color: string;
   strokeColor: string;
   depth: number;
@@ -101,6 +102,7 @@ export class PhaserDamageNumberRenderer {
   private readonly badgeSlotById = new Map<number, number>();
   private readonly seenIds = new Set<number>();
   private readonly seenCritIds = new Set<number>();
+  private readonly fontMetricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
   private readonly capacity: number;
   private readonly ptA: Point2D = { x: 0, y: 0 };
   private readonly ptB: Point2D = { x: 0, y: 0 };
@@ -139,6 +141,7 @@ export class PhaserDamageNumberRenderer {
         text: '',
         tier: null,
         fontSizePx: 26,
+        fontWeight: 'bold',
         color: PALETTE.damageNumber.normal,
         strokeColor: PALETTE.damageNumber.stroke,
         depth: 37,
@@ -147,11 +150,9 @@ export class PhaserDamageNumberRenderer {
       const badgeObj = scene.add
         .text(0, 0, '暴击', {
           fontFamily: NUMBER_FONT_FAMILY,
-          fontSize: '10px',
+          fontSize: '11px',
           fontStyle: 'bold',
-          color: '#FFFDF5',
-          stroke: '#1A0B04',
-          strokeThickness: 3,
+          color: PALETTE.damageNumber.critPlateBg,
           resolution: 2,
           padding: { left: 2, right: 2, top: 1, bottom: 1 },
         })
@@ -166,20 +167,48 @@ export class PhaserDamageNumberRenderer {
     }
   }
 
-  private acquireMainSlot(itemId: number): PooledMainText | null {
+  private acquireMainSlot(
+    itemId: number,
+    tier: DamageNumberTier,
+    text: string,
+  ): PooledMainText | null {
     const existingIdx = this.mainSlotById.get(itemId);
     if (existingIdx !== undefined) {
       return this.mainTexts[existingIdx] ?? null;
     }
+    let exactMatchIdx = -1;
+    let sameTierIdx = -1;
+    let firstFreeIdx = -1;
     for (let i = 0; i < this.mainTexts.length; i += 1) {
       const candidate = this.mainTexts[i];
-      if (candidate && candidate.boundItemId === null) {
-        candidate.boundItemId = itemId;
-        this.mainSlotById.set(itemId, i);
-        return candidate;
+      if (!candidate || candidate.boundItemId !== null) {
+        continue;
+      }
+      if (firstFreeIdx === -1) {
+        firstFreeIdx = i;
+      }
+      if (candidate.tier === tier) {
+        if (sameTierIdx === -1) {
+          sameTierIdx = i;
+        }
+        if (candidate.text === text) {
+          exactMatchIdx = i;
+          break;
+        }
       }
     }
-    return null;
+    const chosenIdx =
+      exactMatchIdx !== -1 ? exactMatchIdx : sameTierIdx !== -1 ? sameTierIdx : firstFreeIdx;
+    if (chosenIdx === -1) {
+      return null;
+    }
+    const chosen = this.mainTexts[chosenIdx];
+    if (!chosen) {
+      return null;
+    }
+    chosen.boundItemId = itemId;
+    this.mainSlotById.set(itemId, chosenIdx);
+    return chosen;
   }
 
   private acquireCritBadge(itemId: number): Phaser.GameObjects.Text | null {
@@ -335,9 +364,9 @@ export class PhaserDamageNumberRenderer {
     const buf = this.polyScratch;
     const cos = Math.cos(tiltRad);
     const sin = Math.sin(tiltRad);
-    // Compact chamfered crit plate without any '+' lookalike symbol so dense Tide 15 stays clear
-    const plateW = Math.max(54, item.text.length * fontSizePx * 0.62 + 18);
-    const plateH = Math.max(34, fontSizePx + 6);
+    // Lean translucent chamfered crit plate without any '+' lookalike so Tide 15 swarms stay clear
+    const plateW = Math.max(46, item.text.length * fontSizePx * 0.56 + 13);
+    const plateH = Math.max(30, fontSizePx + 4);
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;
 
@@ -349,9 +378,9 @@ export class PhaserDamageNumberRenderer {
       this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha);
     }
 
-    // 2. Compact 45-degree chamfered obsidian plate (#120D0A, 0.88 alpha)
-    const cSmall = 4.5;
-    const cBig = 8.5;
+    // 2. Lean translucent 45-degree chamfered obsidian plate (#120D0A, 0.72 alpha so trailing ashers show through)
+    const cSmall = 4;
+    const cBig = 7.5;
     buf[0] = -halfW + cSmall;
     buf[1] = -halfH;
     buf[2] = halfW - cBig;
@@ -369,51 +398,51 @@ export class PhaserDamageNumberRenderer {
     buf[14] = -halfW;
     buf[15] = -halfH + cSmall;
 
-    g.fillStyle(COLOR_CRIT_PLATE_BG, 0.88 * alpha);
+    g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
     g.fillPath();
 
-    // Outer 2px scorching gold border (#FFE066)
-    const borderW = Math.max(1.6, 2.0 * Math.min(scale, 1.3));
+    // Outer 1.8px scorching gold border (#FFE066)
+    const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
     g.lineStyle(borderW, COLOR_CRIT_GOLD, alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
     g.strokePath();
 
-    // Left 3px incandescent orange energy bar (#FF6B2B)
-    buf[0] = -halfW + 3;
-    buf[1] = -halfH + 5.5;
-    buf[2] = -halfW + 6;
-    buf[3] = -halfH + 5.5;
-    buf[4] = -halfW + 6;
-    buf[5] = halfH - 8;
-    buf[6] = -halfW + 3;
-    buf[7] = halfH - 8;
+    // Left 2.8px incandescent orange energy bar (#FF6B2B)
+    buf[0] = -halfW + 2.5;
+    buf[1] = -halfH + 4.5;
+    buf[2] = -halfW + 5.3;
+    buf[3] = -halfH + 4.5;
+    buf[4] = -halfW + 5.3;
+    buf[5] = halfH - 7;
+    buf[6] = -halfW + 2.5;
+    buf[7] = halfH - 7;
     g.fillStyle(COLOR_CRIT_ACCENT, alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 4, this.ptScratch);
     g.fillPath();
 
-    // Crisp 5px diagonal corner gleams (compact, zero clutter)
-    projectLocal(cx, cy, halfW - 4, -halfH + 4, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, halfW + 5.5, -halfH - 3.5, cos, sin, scale, this.ptB);
-    g.lineStyle(1.8, COLOR_CRIT_GOLD, alpha * 0.9);
+    // Crisp 4.5px diagonal corner gleams
+    projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
+    g.lineStyle(1.6, COLOR_CRIT_GOLD, alpha * 0.88);
     g.beginPath();
     g.moveTo(this.ptA.x, this.ptA.y);
     g.lineTo(this.ptB.x, this.ptB.y);
     g.strokePath();
 
-    projectLocal(cx, cy, -halfW + 4, halfH - 4, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, -halfW - 5.5, halfH + 3.5, cos, sin, scale, this.ptB);
-    g.lineStyle(1.8, COLOR_CRIT_ACCENT, alpha * 0.9);
+    projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
+    g.lineStyle(1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
     g.beginPath();
     g.moveTo(this.ptA.x, this.ptA.y);
     g.lineTo(this.ptB.x, this.ptB.y);
     g.strokePath();
 
-    // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge
-    const tabLeft = -halfW + 5;
-    const tabRight = -halfW + 37;
-    const tabTop = -halfH - 10;
-    const tabBottom = -halfH + 2;
+    // 3. Top-left slanted '暴击' orange-red micro-tab (11px dark text #120D0A -> 6.73:1 WCAG AA)
+    const tabLeft = -halfW + 3;
+    const tabRight = -halfW + 39;
+    const tabTop = -halfH - 11;
+    const tabBottom = -halfH + 1.5;
     buf[0] = tabLeft + 3;
     buf[1] = tabTop;
     buf[2] = tabRight;
@@ -472,10 +501,12 @@ export class PhaserDamageNumberRenderer {
     const obj = slot.obj;
     if (styleChanged) {
       const fontWeight = item.tier === 'crit' ? '900' : item.tier === 'normal' ? '800' : '700';
+      const fontChanged = slot.fontSizePx !== fontSizePx || slot.fontWeight !== fontWeight;
+      const metricsKey = `${fontWeight}:${fontSizePx}`;
+      const cachedMetrics = this.fontMetricsCache.get(metricsKey);
       const strokeW = item.tier === 'crit' ? 6 : item.tier === 'normal' ? 5 : 4;
       const isCrit = item.tier === 'crit';
-      // Single batched style update avoids 6x redundant Canvas2D rasterizations & WebGL texture uploads
-      obj.setStyle({
+      const nextStyle: Phaser.Types.GameObjects.Text.TextStyle = {
         fontFamily: NUMBER_FONT_FAMILY,
         fontSize: `${fontSizePx}px`,
         fontStyle: fontWeight,
@@ -485,9 +516,32 @@ export class PhaserDamageNumberRenderer {
         shadow: isCrit
           ? { offsetX: 0, offsetY: 2.5, color: PALETTE.damageNumber.critShadow, blur: 0, stroke: true, fill: true }
           : { offsetX: 0, offsetY: 0, color: PALETTE.damageNumber.stroke, blur: 0, stroke: false, fill: false },
-      });
+      };
+      // When text also changes, defer rasterization to setText() so GPU texture uploads once instead of twice.
+      // Because Phaser TextStyle.setStyle(..., false) skips MeasureText(), supply cached metrics when font size/weight
+      // changes (and measure once on first-ever miss per tier) so reused slots never clip taller crit numerals.
+      if (textChanged && obj.style && typeof obj.style.setStyle === 'function') {
+        if (!fontChanged) {
+          obj.style.setStyle(nextStyle, false);
+        } else if (cachedMetrics) {
+          obj.style.setStyle({ ...nextStyle, metrics: cachedMetrics }, false);
+        } else {
+          obj.setStyle(nextStyle);
+          if (typeof obj.getTextMetrics === 'function') {
+            this.fontMetricsCache.set(metricsKey, obj.getTextMetrics());
+          }
+        }
+      } else if (fontChanged && cachedMetrics) {
+        obj.setStyle({ ...nextStyle, metrics: cachedMetrics });
+      } else {
+        obj.setStyle(nextStyle);
+        if (fontChanged && typeof obj.getTextMetrics === 'function') {
+          this.fontMetricsCache.set(metricsKey, obj.getTextMetrics());
+        }
+      }
       slot.tier = item.tier;
       slot.fontSizePx = fontSizePx;
+      slot.fontWeight = fontWeight;
       slot.color = item.color;
       slot.strokeColor = item.strokeColor;
     }
@@ -574,7 +628,7 @@ export class PhaserDamageNumberRenderer {
           continue;
         }
 
-        const slot = this.acquireMainSlot(item.id);
+        const slot = this.acquireMainSlot(item.id, item.tier, item.text);
         if (!slot) {
           continue;
         }
@@ -633,6 +687,7 @@ export class PhaserDamageNumberRenderer {
     this.badgeSlotById.clear();
     this.seenIds.clear();
     this.seenCritIds.clear();
+    this.fontMetricsCache.clear();
     this.baseGfx.destroy();
     this.critGfx.destroy();
     for (let i = 0; i < this.mainTexts.length; i += 1) {

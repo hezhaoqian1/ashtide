@@ -128,12 +128,12 @@ function computeVisualBox(
   switch (tier) {
     case 'crit':
       return {
-        boxWidth: Math.max(58, len * fontSizePx * 0.64 + 20),
-        boxHeight: fontSizePx + 14,
+        boxWidth: Math.max(54, len * fontSizePx * 0.62 + 18),
+        boxHeight: fontSizePx + 24,
       };
     case 'armored':
       return {
-        boxWidth: Math.max(36, (len * fontSizePx * 0.62 + 16) * scaleMult),
+        boxWidth: Math.max(50, (len * fontSizePx * 0.62 + 26) * scaleMult),
         boxHeight: (fontSizePx * 0.92 + 4) * scaleMult,
       };
     case 'normal':
@@ -568,15 +568,14 @@ export class DamageNumberPool {
       if (!other || !other.active) {
         continue;
       }
-      const { reqX, reqY } = requiredSpacing(
-        boxWidth,
-        boxHeight,
-        other.boxWidth,
-        other.boxHeight,
-        minX,
-        minY,
-      );
-      if (Math.abs(x - other.x) < reqX && Math.abs(y - other.y) < reqY) {
+      const halfSumX = (boxWidth + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
+      const reqX = minX > halfSumX ? minX : halfSumX;
+      if (Math.abs(x - other.x) >= reqX) {
+        continue;
+      }
+      const halfSumY = (boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+      const reqY = minY > halfSumY ? minY : halfSumY;
+      if (Math.abs(y - other.y) < reqY) {
         return true;
       }
     }
@@ -601,16 +600,12 @@ export class DamageNumberPool {
       if (!other || !other.active) {
         continue;
       }
-      const { reqX, reqY } = requiredSpacing(
-        boxWidth,
-        boxHeight,
-        other.boxWidth,
-        other.boxHeight,
-        minX,
-        minY,
-      );
-      const nx = (x - other.x) / Math.max(1, reqX);
-      const ny = (y - other.y) / Math.max(1, reqY);
+      const halfSumX = (boxWidth + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
+      const reqX = minX > halfSumX ? minX : halfSumX;
+      const halfSumY = (boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+      const reqY = minY > halfSumY ? minY : halfSumY;
+      const nx = (x - other.x) / (reqX > 1 ? reqX : 1);
+      const ny = (y - other.y) / (reqY > 1 ? reqY : 1);
       const distSq = nx * nx + ny * ny;
       if (distSq < best) {
         best = distSq;
@@ -780,14 +775,15 @@ export class DamageNumberPool {
       ? clamp(anchorY + microY, safeRect.minY, safeRect.maxY)
       : anchorY + microY;
 
-    for (let ring = 1; ring <= 12; ring += 1) {
+    for (let ring = 1; ring <= 8; ring += 1) {
       for (let gy = -ring; gy <= ring; gy += 1) {
         for (let magX = 0; magX <= ring; magX += 1) {
           if (Math.max(magX, Math.abs(gy)) !== ring) {
             continue;
           }
-          const gxCandidates = magX === 0 ? [0] : [magX * dirSign, -magX * dirSign];
-          for (const gx of gxCandidates) {
+          const sideCount = magX === 0 ? 1 : 2;
+          for (let s = 0; s < sideCount; s += 1) {
+            const gx = magX === 0 ? 0 : s === 0 ? magX * dirSign : -magX * dirSign;
             const tx = ringBaseX + gx * stepX;
             const ty = ringBaseY + gy * stepY;
             if (
@@ -1122,19 +1118,18 @@ export class DamageNumberPool {
           if (!b) {
             continue;
           }
-          const { reqX, reqY } = requiredSpacing(
-            a.boxWidth,
-            a.boxHeight,
-            b.boxWidth,
-            b.boxHeight,
-            minX,
-            minY,
-          );
+          const halfSumX = (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
+          const reqX = minX > halfSumX ? minX : halfSumX;
           const dx = b.x - a.x;
-          const dy = b.y - a.y;
           const absDx = Math.abs(dx);
+          if (absDx >= reqX) {
+            continue;
+          }
+          const halfSumY = (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+          const reqY = minY > halfSumY ? minY : halfSumY;
+          const dy = b.y - a.y;
           const absDy = Math.abs(dy);
-          if (absDx >= reqX || absDy >= reqY) {
+          if (absDy >= reqY) {
             continue;
           }
 
@@ -1149,92 +1144,88 @@ export class DamageNumberPool {
 
           const needX = reqX - absDx + 1;
           const needY = reqY - absDy + 1;
-
-          const trySeparateX = (): boolean => {
-            if (!canSepX) {
-              return false;
-            }
-            const sign =
-              dx > 1e-4
-                ? 1
-                : dx < -1e-4
-                  ? -1
-                  : b.driftVx !== a.driftVx
-                    ? b.driftVx > a.driftVx
-                      ? 1
-                      : -1
-                    : b.id > a.id
-                      ? 1
-                      : -1;
-            const half = needX * 0.5;
-            const prevAx = a.x;
-            const prevBx = b.x;
-            let nextAx = prevAx - sign * half;
-            let nextBx = prevBx + sign * half;
-            if (rectA) {
-              const clampedA = clamp(nextAx, rectA.minX, rectA.maxX);
-              const remA = nextAx - clampedA;
-              nextAx = clampedA;
-              nextBx -= remA;
-            }
-            if (rectB) {
-              const clampedB = clamp(nextBx, rectB.minX, rectB.maxX);
-              const remB = nextBx - clampedB;
-              nextBx = clampedB;
-              nextAx -= remB;
-              if (rectA) {
-                nextAx = clamp(nextAx, rectA.minX, rectA.maxX);
-              }
-            }
-            if (Math.abs(nextBx - nextAx) >= reqX - 1e-4) {
-              a.sepOffsetX += nextAx - prevAx;
-              b.sepOffsetX += nextBx - prevBx;
-              a.x = nextAx;
-              b.x = nextBx;
-              return true;
-            }
-            return false;
-          };
-
-          const trySeparateY = (): boolean => {
-            if (!canSepY) {
-              return false;
-            }
-            const sign = dy > 1e-4 ? 1 : dy < -1e-4 ? -1 : b.id > a.id ? -1 : 1;
-            const half = needY * 0.5;
-            const prevAy = a.y;
-            const prevBy = b.y;
-            let nextAy = prevAy - sign * half;
-            let nextBy = prevBy + sign * half;
-            if (rectA) {
-              const clampedA = clamp(nextAy, rectA.minY, rectA.maxY);
-              const remA = nextAy - clampedA;
-              nextAy = clampedA;
-              nextBy -= remA;
-            }
-            if (rectB) {
-              const clampedB = clamp(nextBy, rectB.minY, rectB.maxY);
-              const remB = nextBy - clampedB;
-              nextBy = clampedB;
-              nextAy -= remB;
-              if (rectA) {
-                nextAy = clamp(nextAy, rectA.minY, rectA.maxY);
-              }
-            }
-            if (Math.abs(nextBy - nextAy) >= reqY - 1e-4) {
-              a.sepOffsetY += nextAy - prevAy;
-              b.sepOffsetY += nextBy - prevBy;
-              a.y = nextAy;
-              b.y = nextBy;
-              return true;
-            }
-            return false;
-          };
-
           const preferX = !canSepY || (canSepX && needX <= needY * 1.15);
-          const resolved = preferX
-            ? trySeparateX() || trySeparateY()
-            : trySeparateY() || trySeparateX();
+
+          let resolved = false;
+          for (let attempt = 0; attempt < 2 && !resolved; attempt += 1) {
+            const doX = attempt === 0 ? preferX : !preferX;
+            if (doX) {
+              if (!canSepX) {
+                continue;
+              }
+              const sign =
+                dx > 1e-4
+                  ? 1
+                  : dx < -1e-4
+                    ? -1
+                    : b.driftVx !== a.driftVx
+                      ? b.driftVx > a.driftVx
+                        ? 1
+                        : -1
+                      : b.id > a.id
+                        ? 1
+                        : -1;
+              const half = needX * 0.5;
+              const prevAx = a.x;
+              const prevBx = b.x;
+              let nextAx = prevAx - sign * half;
+              let nextBx = prevBx + sign * half;
+              if (rectA) {
+                const clampedA = clamp(nextAx, rectA.minX, rectA.maxX);
+                const remA = nextAx - clampedA;
+                nextAx = clampedA;
+                nextBx -= remA;
+              }
+              if (rectB) {
+                const clampedB = clamp(nextBx, rectB.minX, rectB.maxX);
+                const remB = nextBx - clampedB;
+                nextBx = clampedB;
+                nextAx -= remB;
+                if (rectA) {
+                  nextAx = clamp(nextAx, rectA.minX, rectA.maxX);
+                }
+              }
+              if (Math.abs(nextBx - nextAx) >= reqX - 1e-4) {
+                a.sepOffsetX += nextAx - prevAx;
+                b.sepOffsetX += nextBx - prevBx;
+                a.x = nextAx;
+                b.x = nextBx;
+                resolved = true;
+              }
+            } else {
+              if (!canSepY) {
+                continue;
+              }
+              const sign = dy > 1e-4 ? 1 : dy < -1e-4 ? -1 : b.id > a.id ? -1 : 1;
+              const half = needY * 0.5;
+              const prevAy = a.y;
+              const prevBy = b.y;
+              let nextAy = prevAy - sign * half;
+              let nextBy = prevBy + sign * half;
+              if (rectA) {
+                const clampedA = clamp(nextAy, rectA.minY, rectA.maxY);
+                const remA = nextAy - clampedA;
+                nextAy = clampedA;
+                nextBy -= remA;
+              }
+              if (rectB) {
+                const clampedB = clamp(nextBy, rectB.minY, rectB.maxY);
+                const remB = nextBy - clampedB;
+                nextBy = clampedB;
+                nextAy -= remB;
+                if (rectA) {
+                  nextAy = clamp(nextAy, rectA.minY, rectA.maxY);
+                }
+              }
+              if (Math.abs(nextBy - nextAy) >= reqY - 1e-4) {
+                a.sepOffsetY += nextAy - prevAy;
+                b.sepOffsetY += nextBy - prevBy;
+                a.y = nextAy;
+                b.y = nextBy;
+                resolved = true;
+              }
+            }
+          }
           if (resolved) {
             movedAny = true;
           }

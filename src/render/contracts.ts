@@ -103,6 +103,9 @@ export interface RenderHitEvent {
   readonly hardness: number;
   readonly piercedCount: number;
   readonly angle: number;
+  readonly entityX?: number;
+  readonly entityY?: number;
+  readonly entityRadius?: number;
 }
 
 export interface RenderKillEvent {
