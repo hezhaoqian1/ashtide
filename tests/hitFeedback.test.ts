@@ -1010,6 +1010,234 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
     expect(maxSimultaneousActive).toBe(3);
     expect(sawCrit).toBe(true);
 
+    // 3b. Consecutive non-crit hits climb cleanly upper-right (+15px X step) with tapered scale & opacity
+    pool.clear();
+    const hit0 = pool.spawn({
+      x: 240,
+      y: 340,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'stair-target',
+      entityX: 240,
+      entityY: 340,
+      entityRadius: 17,
+    });
+    pool.update(133);
+    const hit1 = pool.spawn({
+      x: 240,
+      y: 348,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'stair-target',
+      entityX: 240,
+      entityY: 348,
+      entityRadius: 17,
+    });
+    pool.update(133);
+    const hit2 = pool.spawn({
+      x: 240,
+      y: 356,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'stair-target',
+      entityX: 240,
+      entityY: 356,
+      entityRadius: 17,
+    });
+    const stairActive = pool.getActive();
+    expect(stairActive.length).toBe(3);
+    expect(countDamageNumberOverlaps(stairActive)).toBe(0);
+    const live0 = stairActive.find((i) => i.id === hit0.id);
+    const live1 = stairActive.find((i) => i.id === hit1.id);
+    const live2 = stairActive.find((i) => i.id === hit2.id);
+    if (!live0 || !live1 || !live2) {
+      throw new Error('Expected all 3 staircase combo items active');
+    }
+    // Strictly climbing upper-right: x0 < x1 < x2 and y0 > y1 > y2
+    expect(live1.x - live0.x).toBeGreaterThanOrEqual(10);
+    expect(live1.x - live0.x).toBeLessThanOrEqual(24);
+    expect(live2.x - live1.x).toBeGreaterThanOrEqual(10);
+    expect(live2.x - live1.x).toBeLessThanOrEqual(24);
+    expect(live1.y).toBeLessThan(live0.y);
+    expect(live2.y).toBeLessThan(live1.y);
+    // Progressive opacity and resting-scale taper (hit0 > hit1 > hit2)
+    expect(live0.alpha).toBeCloseTo(1, 5);
+    expect(live1.alpha).toBeCloseTo(0.84, 5);
+    expect(live2.alpha).toBeCloseTo(0.7, 5);
+    pool.update(100); // Let pop settle so resting scales reflect 1.0 -> 0.90 -> 0.82
+    const settled = pool.getActive();
+    const s0 = settled.find((i) => i.id === hit0.id);
+    const s1 = settled.find((i) => i.id === hit1.id);
+    const s2 = settled.find((i) => i.id === hit2.id);
+    expect(s0?.scale).toBeCloseTo(1, 5);
+    expect(s1?.scale).toBeCloseTo(0.9, 5);
+    expect(s2?.scale).toBeCloseTo(0.82, 5);
+
+    // 3c. Near the right road wall, cascade cleanly mirrors upper-left so it never clips the wall
+    pool.clear();
+    const wall0 = pool.spawn({
+      x: 440,
+      y: 340,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'wall-target',
+      entityX: 440,
+      entityY: 340,
+      entityRadius: 17,
+    });
+    const wall1 = pool.spawn({
+      x: 440,
+      y: 340,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'wall-target',
+      entityX: 440,
+      entityY: 340,
+      entityRadius: 17,
+    });
+    expect(wall1.x).toBeLessThan(wall0.x - 10);
+    expect(wall1.y).toBeLessThan(wall0.y);
+    expect(countDamageNumberOverlaps(pool.getActive())).toBe(0);
+
+    // 3d. Crit on combo hit #3 never shrinks or dims (always stays 100% alpha & 1.0 resting scale)
+    pool.clear();
+    pool.spawn({
+      x: 240,
+      y: 360,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'crit-combo',
+      entityX: 240,
+      entityY: 360,
+      entityRadius: 17,
+    });
+    pool.update(133);
+    pool.spawn({
+      x: 240,
+      y: 368,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'crit-combo',
+      entityX: 240,
+      entityY: 368,
+      entityRadius: 17,
+    });
+    pool.update(133);
+    const critFinisher = pool.spawn({
+      x: 240,
+      y: 376,
+      damage: 48,
+      isCrit: true,
+      armorMitigated: false,
+      targetId: 'crit-combo',
+      entityX: 240,
+      entityY: 376,
+      entityRadius: 17,
+    });
+    expect(critFinisher.alpha).toBeCloseTo(1, 5);
+    expect(critFinisher.scale).toBeCloseTo(1.42, 5);
+    pool.update(140);
+    const settledFinisher = pool.getActive().find((i) => i.id === critFinisher.id);
+    expect(settledFinisher?.alpha).toBeCloseTo(1, 5);
+    expect(settledFinisher?.scale).toBeCloseTo(1, 5);
+
+    // 3e. Top-edge right-midlane combo (x=340, y=85): shoulder-offset aligns comboDirX so follow-ups
+    // continue away from the enemy into open mid-road instead of bouncing back onto the enemy face
+    pool.clear();
+    const topRight0 = pool.spawn({
+      x: 340,
+      y: 85,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'top-mid-right',
+      entityX: 340,
+      entityY: 85,
+      entityRadius: 17,
+    });
+    pool.update(133);
+    const topRight1 = pool.spawn({
+      x: 340,
+      y: 93,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'top-mid-right',
+      entityX: 340,
+      entityY: 93,
+      entityRadius: 17,
+    });
+    pool.update(133);
+    const topRight2 = pool.spawn({
+      x: 340,
+      y: 101,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'top-mid-right',
+      entityX: 340,
+      entityY: 101,
+      entityRadius: 17,
+    });
+    expect(topRight0.x).toBeLessThan(340 - 17);
+    expect(topRight1.x).toBeLessThan(topRight0.x);
+    expect(topRight2.x).toBeLessThan(topRight1.x);
+    expect(Math.abs(topRight1.x - 340)).toBeGreaterThanOrEqual(17 + topRight1.boxWidth * 0.5);
+    expect(Math.abs(topRight2.x - 340)).toBeGreaterThanOrEqual(17 + topRight2.boxWidth * 0.5);
+    expect(countDamageNumberOverlaps(pool.getActive())).toBe(0);
+
+    // 3f. Armored multi-hit staircase stays tight (+15px X step) with zero jitter-induced false-overlap jumps
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const armorPool = new DamageNumberPool(undefined, seed * 997, portraitRoad);
+      const a0 = armorPool.spawn({
+        x: 200,
+        y: 480,
+        damage: 14,
+        isCrit: false,
+        armorMitigated: true,
+        targetId: 'armored-stair',
+        entityX: 200,
+        entityY: 480,
+        entityRadius: 20,
+      });
+      const a1 = armorPool.spawn({
+        x: 200,
+        y: 480,
+        damage: 14,
+        isCrit: false,
+        armorMitigated: true,
+        targetId: 'armored-stair',
+        entityX: 200,
+        entityY: 480,
+        entityRadius: 20,
+      });
+      const a2 = armorPool.spawn({
+        x: 200,
+        y: 480,
+        damage: 14,
+        isCrit: false,
+        armorMitigated: true,
+        targetId: 'armored-stair',
+        entityX: 200,
+        entityY: 480,
+        entityRadius: 20,
+      });
+      expect(a1.x - a0.x).toBeGreaterThanOrEqual(12);
+      expect(a1.x - a0.x).toBeLessThanOrEqual(18);
+      expect(a2.x - a1.x).toBeGreaterThanOrEqual(12);
+      expect(a2.x - a1.x).toBeLessThanOrEqual(18);
+      expect(a0.y - a1.y).toBeGreaterThanOrEqual(26);
+      expect(a0.y - a1.y).toBeLessThanOrEqual(32);
+      expect(countDamageNumberOverlaps(armorPool.getActive())).toBe(0);
+    }
+
     // 4. Pending handoff locks 100% to moving enemy and keeps crit X-slash continuous over exact 130ms
     pool.clear();
     pool.spawn({

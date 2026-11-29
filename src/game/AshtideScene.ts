@@ -33,6 +33,11 @@ const MAX_FRAME_DELTA_MS = 50;
 const MAX_TICKS_PER_FRAME = 4;
 const MAX_PARTICLES = 180;
 const MAX_IMPACT_RINGS = 24;
+const ONBOARDING_HINT_MS = 4200;
+const ONBOARDING_FADE_MS = 800;
+const A11Y_TOAST_MS = 1100;
+const SHAKE_PILL = { x: 432, y: 917, w: 44, h: 32 } as const;
+const FLASH_PILL = { x: 482, y: 917, w: 44, h: 32 } as const;
 
 interface AshtideTelemetryAsher {
   readonly id: number;
@@ -140,6 +145,7 @@ export class AshtideScene extends Phaser.Scene {
   private pointerDownLeft = false;
   private pointerDownRight = false;
   private leftClickBuffered = false;
+  private pillPointerCaptured = false;
   private spaceKey!: Phaser.Input.Keyboard.Key;
   private restartKey!: Phaser.Input.Keyboard.Key;
   private shakeToggleKey!: Phaser.Input.Keyboard.Key;
@@ -158,13 +164,19 @@ export class AshtideScene extends Phaser.Scene {
   private statsLabel!: Phaser.GameObjects.Text;
   private hpLabel!: Phaser.GameObjects.Text;
   private heatStatusLabel!: Phaser.GameObjects.Text;
-  private controlHintLabel!: Phaser.GameObjects.Text;
+  private shakeKeyLabel!: Phaser.GameObjects.Text;
+  private flashKeyLabel!: Phaser.GameObjects.Text;
+  private onboardingHintLabel!: Phaser.GameObjects.Text;
+  private a11yToastLabel!: Phaser.GameObjects.Text;
   private bannerLabel!: Phaser.GameObjects.Text;
   private overlayTitle!: Phaser.GameObjects.Text;
   private overlayStats!: Phaser.GameObjects.Text;
   private overlayHint!: Phaser.GameObjects.Text;
 
   private bannerTimerMs = 0;
+  private onboardingHintMs = 0;
+  private hasShownOnboardingHint = false;
+  private a11yToastMs = 0;
   private breachFlashMs = 0;
   private shakeIntensity = 0;
   private shakeTimeMs = 0;
@@ -307,6 +319,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
+    this.pillPointerCaptured = false;
     this.input.keyboard?.resetKeys();
   }
 
@@ -317,18 +330,38 @@ export class AshtideScene extends Phaser.Scene {
     return `${Math.round(intensity * 100)}%`;
   }
 
-  private updateControlHint(): void {
-    const shakeText = this.formatAccessibilityLevel(
-      this.accessibility.shakeEnabled,
-      this.accessibility.shakeIntensity,
-    );
-    const flashText = this.formatAccessibilityLevel(
-      this.accessibility.flashEnabled,
-      this.accessibility.flashIntensity,
-    );
-    this.controlHintLabel.setText(
-      `鼠标瞄准 · 空格停火 · [V]震屏${shakeText} · [B]闪白${flashText}`,
-    );
+  private showA11yToast(message: string): void {
+    this.a11yToastLabel.setText(message);
+    this.a11yToastLabel.setAlpha(1);
+    this.a11yToastLabel.setVisible(true);
+    this.a11yToastMs = A11Y_TOAST_MS;
+  }
+
+  private isPointInRect(
+    px: number,
+    py: number,
+    rect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+  ): boolean {
+    return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
+  }
+
+  private tryHandleAccessibilityPillClick(px: number, py: number): boolean {
+    if (this.isPointInRect(px, py, SHAKE_PILL)) {
+      this.cycleShakeAccessibility();
+      return true;
+    }
+    if (this.isPointInRect(px, py, FLASH_PILL)) {
+      this.cycleFlashAccessibility();
+      return true;
+    }
+    return false;
+  }
+
+  private syncAccessibilityKeyColors(): void {
+    const shakeActive = this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0;
+    const flashActive = this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+    this.shakeKeyLabel.setColor(shakeActive ? '#9fb0c2' : '#5a6270');
+    this.flashKeyLabel.setColor(flashActive ? '#9fb0c2' : '#5a6270');
   }
 
   private cycleShakeAccessibility(): void {
@@ -340,7 +373,10 @@ export class AshtideScene extends Phaser.Scene {
     } else {
       this.accessibility = { ...this.accessibility, shakeEnabled: true, shakeIntensity: 1 };
     }
-    this.updateControlHint();
+    this.syncAccessibilityKeyColors();
+    this.showA11yToast(
+      `震屏 ${this.formatAccessibilityLevel(this.accessibility.shakeEnabled, this.accessibility.shakeIntensity)}`,
+    );
   }
 
   private cycleFlashAccessibility(): void {
@@ -351,7 +387,10 @@ export class AshtideScene extends Phaser.Scene {
     } else {
       this.accessibility = { ...this.accessibility, flashEnabled: true, flashIntensity: 1 };
     }
-    this.updateControlHint();
+    this.syncAccessibilityKeyColors();
+    this.showA11yToast(
+      `闪白 ${this.formatAccessibilityLevel(this.accessibility.flashEnabled, this.accessibility.flashIntensity)}`,
+    );
   }
 
   private findAsherById(id: number): Asher | null {
@@ -435,6 +474,12 @@ export class AshtideScene extends Phaser.Scene {
     this.flashToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.B);
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (this.pillPointerCaptured) {
+        if (!pointer.leftButtonDown()) {
+          this.pillPointerCaptured = false;
+        }
+        return;
+      }
       this.aimX = pointer.x;
       this.aimY = pointer.y;
       this.pointerDownRight = pointer.rightButtonDown();
@@ -442,9 +487,14 @@ export class AshtideScene extends Phaser.Scene {
     });
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      const isRightClick = pointer.rightButtonDown() || pointer.button === 2;
+      if (!isRightClick && this.tryHandleAccessibilityPillClick(pointer.x, pointer.y)) {
+        this.pillPointerCaptured = true;
+        return;
+      }
+
       this.aimX = pointer.x;
       this.aimY = pointer.y;
-      const isRightClick = pointer.rightButtonDown() || pointer.button === 2;
       if (isRightClick) {
         this.pointerDownRight = true;
       } else {
@@ -463,10 +513,12 @@ export class AshtideScene extends Phaser.Scene {
     });
 
     const syncPointerRelease = (pointer: Phaser.Input.Pointer): void => {
+      this.pillPointerCaptured = false;
       this.pointerDownRight = pointer.rightButtonDown();
       this.pointerDownLeft = pointer.leftButtonDown();
     };
     const clearPointerButtons = (): void => {
+      this.pillPointerCaptured = false;
       this.pointerDownLeft = false;
       this.pointerDownRight = false;
       this.leftClickBuffered = false;
@@ -536,6 +588,12 @@ export class AshtideScene extends Phaser.Scene {
 
     this.cameras.main.setScroll(0, 0);
     this.showBanner(`第 ${this.sim.tide} 潮 来袭`, 1500);
+    if (!this.hasShownOnboardingHint) {
+      this.hasShownOnboardingHint = true;
+      this.onboardingHintMs = ONBOARDING_HINT_MS;
+      this.onboardingHintLabel.setAlpha(1);
+      this.onboardingHintLabel.setVisible(true);
+    }
     this.consumeSimEvents(this.sim.lastEvents);
   }
 
@@ -883,6 +941,27 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
+    if (this.onboardingHintMs > 0) {
+      this.onboardingHintMs = Math.max(0, this.onboardingHintMs - rawDtMs);
+      const fade =
+        this.onboardingHintMs < ONBOARDING_FADE_MS
+          ? this.onboardingHintMs / ONBOARDING_FADE_MS
+          : 1;
+      this.onboardingHintLabel.setAlpha(fade);
+      if (this.onboardingHintMs <= 0) {
+        this.onboardingHintLabel.setVisible(false);
+      }
+    }
+
+    if (this.a11yToastMs > 0) {
+      this.a11yToastMs = Math.max(0, this.a11yToastMs - rawDtMs);
+      const fade = this.a11yToastMs < 300 ? this.a11yToastMs / 300 : 1;
+      this.a11yToastLabel.setAlpha(fade);
+      if (this.a11yToastMs <= 0) {
+        this.a11yToastLabel.setVisible(false);
+      }
+    }
+
     // Hit flash advances in real time so hardness durations remain exact during hitstop
     for (const [id, flash] of this.visualFlashMap) {
       flash.remainingMs -= rawDtMs;
@@ -1121,26 +1200,63 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0);
 
     this.heatStatusLabel = this.add
-      .text(WORLD_WIDTH / 2, 916, '', {
+      .text(18, 924, '', {
         fontFamily,
         fontSize: '13px',
         fontStyle: 'bold',
         color: '#cbd5e1',
       })
-      .setOrigin(0.5, 0.5)
+      .setOrigin(0, 0.5)
       .setDepth(45)
       .setScrollFactor(0);
 
-    this.controlHintLabel = this.add
-      .text(WORLD_WIDTH / 2, 942, '', {
+    this.shakeKeyLabel = this.add
+      .text(SHAKE_PILL.x + SHAKE_PILL.w - 8, SHAKE_PILL.y + SHAKE_PILL.h * 0.5, 'V', {
         fontFamily,
-        fontSize: '12px',
+        fontSize: '10px',
+        fontStyle: 'bold',
         color: '#9fb0c2',
       })
       .setOrigin(0.5, 0.5)
       .setDepth(45)
       .setScrollFactor(0);
-    this.updateControlHint();
+
+    this.flashKeyLabel = this.add
+      .text(FLASH_PILL.x + FLASH_PILL.w - 8, FLASH_PILL.y + FLASH_PILL.h * 0.5, 'B', {
+        fontFamily,
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#9fb0c2',
+      })
+      .setOrigin(0.5, 0.5)
+      .setDepth(45)
+      .setScrollFactor(0);
+
+    this.onboardingHintLabel = this.add
+      .text(WORLD_WIDTH / 2, 796, '鼠标瞄准 · 空格停火', {
+        fontFamily,
+        fontSize: '11px',
+        color: '#cbd5e1',
+      })
+      .setOrigin(0.5, 0.5)
+      .setDepth(45)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.a11yToastLabel = this.add
+      .text(WORLD_WIDTH - 14, 892, '', {
+        fontFamily,
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#f4efe6',
+        stroke: '#0d1015',
+        strokeThickness: 3,
+      })
+      .setOrigin(1, 0.5)
+      .setDepth(66)
+      .setScrollFactor(0)
+      .setVisible(false);
+    this.syncAccessibilityKeyColors();
 
     this.bannerLabel = this.add
       .text(WORLD_WIDTH / 2, 138, '', {
@@ -1578,9 +1694,26 @@ export class AshtideScene extends Phaser.Scene {
     g.lineTo(WORLD_WIDTH, 66);
     g.strokePath();
 
-    // Bottom status bar backdrop
-    g.fillStyle(0x0d1015, 0.82);
-    g.fillRect(0, 902, WORLD_WIDTH, 58);
+    // Bottom status bar backdrop (compact single-row weapon heat + iconized accessibility toggles)
+    g.fillStyle(0x0d1015, 0.86);
+    g.fillRect(0, 906, WORLD_WIDTH, 54);
+    g.lineStyle(1, 0x2a303b, 0.9);
+    g.beginPath();
+    g.moveTo(0, 906);
+    g.lineTo(WORLD_WIDTH, 906);
+    g.strokePath();
+
+    // First-run-only onboarding micro-pill backdrop above defense line (clear of turret bunker)
+    if (this.onboardingHintMs > 0) {
+      const hintFade =
+        this.onboardingHintMs < ONBOARDING_FADE_MS
+          ? this.onboardingHintMs / ONBOARDING_FADE_MS
+          : 1;
+      g.fillStyle(0x0d1015, 0.76 * hintFade);
+      g.fillRoundedRect(WORLD_WIDTH / 2 - 76, 786, 152, 20, 6);
+      g.lineStyle(1, 0x3d424a, 0.8 * hintFade);
+      g.strokeRoundedRect(WORLD_WIDTH / 2 - 76, 786, 152, 20, 6);
+    }
 
     const remainingAshers =
       this.sim.tideState.pendingSpawns.length + this.sim.ashers.length;
@@ -1612,21 +1745,21 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRoundedRect(hpBarX, hpBarY, hpBarW * hpRatio, hpBarH, 3);
     }
 
-    // Heat readout
-    const heatPct = Math.round(
+    // Heat readout + compact 4-stage micro heat bar
+    const heatRatio =
       this.sim.turret.spec.maxHeat > 0
-        ? (this.sim.turret.heat / this.sim.turret.spec.maxHeat) * 100
-        : 0,
-    );
+        ? clamp(this.sim.turret.heat / this.sim.turret.spec.maxHeat, 0, 1)
+        : 0;
+    const heatPct = Math.round(heatRatio * 100);
     const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
     const manualPause =
       this.pointerDownRight || ((this.spaceKey?.isDown ?? false) && !leftHeld);
     const autoStandby = !manualPause && !this.computeHoldFire();
     if (this.sim.turret.overheated) {
-      this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 过热锁定！散热中 ${heatPct}%`);
+      this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 过热锁定 ${heatPct}%`);
       this.heatStatusLabel.setColor('#f87171');
     } else if (manualPause) {
-      this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 主动停火散热 ${heatPct}%`);
+      this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 停火散热 ${heatPct}%`);
       this.heatStatusLabel.setColor('#60a5fa');
     } else if (autoStandby) {
       this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 待命散热 ${heatPct}%`);
@@ -1634,6 +1767,136 @@ export class AshtideScene extends Phaser.Scene {
     } else {
       this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 热量 ${heatPct}%`);
       this.heatStatusLabel.setColor(heatPct >= 75 ? '#fbbf24' : '#cbd5e1');
+    }
+
+    const heatBarX = 18;
+    const heatBarY = 939;
+    const heatBarW = 220;
+    const heatBarH = 5;
+    g.fillStyle(0x1f242d, 1);
+    g.fillRoundedRect(heatBarX, heatBarY, heatBarW, heatBarH, 2.5);
+    if (heatRatio > 0.005) {
+      const barColor = this.sim.turret.overheated
+        ? 0xff3b1f
+        : heatRatio >= 0.75
+          ? 0xf25c2a
+          : heatRatio >= 0.5
+            ? 0xf2a649
+            : 0x38bdf8;
+      g.fillStyle(barColor, 1);
+      g.fillRoundedRect(heatBarX, heatBarY, Math.max(5, heatBarW * heatRatio), heatBarH, 2.5);
+    }
+    // 75% overheat warning tick
+    g.fillStyle(0x9fb0c2, 0.7);
+    g.fillRect(heatBarX + heatBarW * 0.75, heatBarY - 1.5, 1.5, heatBarH + 3);
+
+    this.drawAccessibilityIconPills(g);
+  }
+
+  private resolveAccessibilityTier(enabled: boolean, intensity: number): 0 | 1 | 2 {
+    if (!enabled || intensity <= 0) {
+      return 0;
+    }
+    return intensity >= 0.75 ? 2 : 1;
+  }
+
+  private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
+    const shakeTier = this.resolveAccessibilityTier(
+      this.accessibility.shakeEnabled,
+      this.accessibility.shakeIntensity,
+    );
+    const flashTier = this.resolveAccessibilityTier(
+      this.accessibility.flashEnabled,
+      this.accessibility.flashIntensity,
+    );
+
+    // 1. Shake icon pill [V]
+    const sx = SHAKE_PILL.x;
+    const sy = SHAKE_PILL.y;
+    const sw = SHAKE_PILL.w;
+    const sh = SHAKE_PILL.h;
+    const shakeIconColor = shakeTier === 2 ? 0xf4efe6 : shakeTier === 1 ? 0xf2a649 : 0x5a6270;
+    g.fillStyle(0x181c23, 0.94);
+    g.fillRoundedRect(sx, sy, sw, sh, 6);
+    g.lineStyle(1.2, shakeTier > 0 ? 0x3d424a : 0x262b33, 1);
+    g.strokeRoundedRect(sx, sy, sw, sh, 6);
+
+    const scx = sx + 15;
+    const scy = sy + 13;
+    // Central vibration diamond
+    g.fillStyle(shakeIconColor, 1);
+    g.beginPath();
+    g.moveTo(scx, scy - 4.5);
+    g.lineTo(scx + 4.5, scy);
+    g.lineTo(scx, scy + 4.5);
+    g.lineTo(scx - 4.5, scy);
+    g.closePath();
+    g.fillPath();
+    // Dual motion arcs flanking the diamond
+    g.lineStyle(1.5, shakeIconColor, shakeTier > 0 ? 0.9 : 0.45);
+    g.beginPath();
+    g.moveTo(scx - 7, scy - 4.5);
+    g.lineTo(scx - 9.5, scy);
+    g.lineTo(scx - 7, scy + 4.5);
+    g.moveTo(scx + 7, scy - 4.5);
+    g.lineTo(scx + 9.5, scy);
+    g.lineTo(scx + 7, scy + 4.5);
+    g.strokePath();
+    if (shakeTier === 0) {
+      g.lineStyle(1.8, 0xf25c2a, 0.95);
+      g.beginPath();
+      g.moveTo(scx - 9, scy + 7);
+      g.lineTo(scx + 9, scy - 7);
+      g.strokePath();
+    }
+    // 2 intensity pips under shake icon
+    for (let p = 0; p < 2; p += 1) {
+      g.fillStyle(p < shakeTier ? shakeIconColor : 0x2c323c, 1);
+      g.fillRect(scx - 5 + p * 6, sy + 24, 4, 2.2);
+    }
+
+    // 2. Flash icon pill [B]
+    const fx = FLASH_PILL.x;
+    const fy = FLASH_PILL.y;
+    const fw = FLASH_PILL.w;
+    const fh = FLASH_PILL.h;
+    const flashIconColor = flashTier === 2 ? 0xfff5c0 : flashTier === 1 ? 0xe89b3c : 0x5a6270;
+    g.fillStyle(0x181c23, 0.94);
+    g.fillRoundedRect(fx, fy, fw, fh, 6);
+    g.lineStyle(1.2, flashTier > 0 ? 0x3d424a : 0x262b33, 1);
+    g.strokeRoundedRect(fx, fy, fw, fh, 6);
+
+    const fcx = fx + 15;
+    const fcy = fy + 13;
+    // Crisp 8-vertex 4-point vector starburst
+    const outerR = 7;
+    const innerR = 2.3;
+    g.fillStyle(flashIconColor, 1);
+    g.beginPath();
+    for (let k = 0; k < 8; k += 1) {
+      const ang = (k * Math.PI) / 4;
+      const rad = k % 2 === 0 ? outerR : innerR;
+      const vx = fcx + Math.cos(ang) * rad;
+      const vy = fcy + Math.sin(ang) * rad;
+      if (k === 0) {
+        g.moveTo(vx, vy);
+      } else {
+        g.lineTo(vx, vy);
+      }
+    }
+    g.closePath();
+    g.fillPath();
+    if (flashTier === 0) {
+      g.lineStyle(1.8, 0xf25c2a, 0.95);
+      g.beginPath();
+      g.moveTo(fcx - 9, fcy + 7);
+      g.lineTo(fcx + 9, fcy - 7);
+      g.strokePath();
+    }
+    // 2 intensity pips under flash icon
+    for (let p = 0; p < 2; p += 1) {
+      g.fillStyle(p < flashTier ? flashIconColor : 0x2c323c, 1);
+      g.fillRect(fcx - 5 + p * 6, fy + 24, 4, 2.2);
     }
   }
 

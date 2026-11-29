@@ -206,7 +206,7 @@
   1. **实体冠部直出（避开血条与本体）**：优先绑定受击灰者实时中心与半径 `(entityX, entityY, entityRadius)`，基准锚点落在 `entityY - entityRadius - 26`（普通/护甲）与 `entityY - entityRadius - 32`（暴击），完整越过灰者头顶血条（`entityY - r - 10`），彻底杜绝血条贴字造成「`-24`」误读。
   2. **顶部边缘侧向避让**：当灰者刚进入道路顶端、顶部安全区钳位会把铭牌压回灰者脸部时，自动向道路开阔侧偏移 `entityRadius + boxWidth * 0.5 + 10`，保证数字永远从实体侧肩干净冒出、绝不遮盖受击闪白。
   3. **起飞跟随与待显露锁定**：`revealDelayMs > 0` 期间 `1:1` 紧跟移动中的灰者；显露后前 `120ms` 按 `0.55×` 轻随发射惯性，随后脱钩按 `easeOutQuart` 疾升悬停，提供充裕可读窗口又不拖沓。
-  4. **同目标连击冠弧扇散 + 全程零重叠**：`520ms` 窗口内连续命中同一 `targetId` 按确定性冠弧序列错开（第 1 发正中冠顶、第 2 发左肩上飘、第 3 发右肩更高、第 4 发交替外扩），结合字宽感知包围盒（`boxWidth × boxHeight + 8×6px` 安全间隙）与每帧双遍飞行排斥（`resolveActiveCollisions`），保障任意连击全程 `countDamageNumberOverlaps === 0`。
+  4. **同目标右上阶梯连击递进 + 渐小渐淡 + 全程零重叠**：`520ms` 窗口内连续命中同一 `targetId` 时，后续数字串联前发实时位置按统一**右上阶梯**递进（水平 `+15px`、垂直净空步进，贴右路沿 `x > right - 104` 自动镜像为左上阶梯；贴顶 HUD 时顺沿同侧平滑横移，绝不折返挤回击杀圈），同时非暴击连击逐发微缩并递减透明度（第 1 发 `1.00× / 100%` → 第 2 发 `0.90× / 84%` → 第 3 发 `0.82× / 70%` → 第 4 发+ `0.76× / 58%`；**暴击永不缩淡，恒保持 `1.00× / 100%` 压轴权重**），结合每帧双遍飞行排斥保障全程 `countDamageNumberOverlaps === 0`。
   5. **对象池硬上限**：活跃飘字上限 `64` 条；满池时优先回收最老非暴击槽位，保护暴击与刚入队待显露的高价值反馈。
 
 ---
@@ -323,6 +323,7 @@ const offsetY = vy * amp;
 | 2026-11-29 | R0.1 数学审查修正 | 顿帧升级配额与优先级 | `3级优先级/不扣已冻时长 → 4级(1<2<3<4) + Math.min(60, newDurationMs) - activeFreezeElapsedMs` | 修复同帧暴击击杀不升级、中途升级超 `60ms` 或拉长低档至 `60ms` 缺陷 |
 | 2026-11-29 | R1 伤害数字重做 | 字号、实体锚定、暴击铭牌、防重叠 | `22/18/32px → 26/20/34px; 620/500/780ms → 680/540/840ms; 纯文字暴击 → 45°切角黑金铭牌+矢量星芒+「暴击」斜标+冠弧扇散+血条净空(-26/-32px)+顶边侧让` | 针对 15:39 截图数字过小、位置偏、连击叠加与暴击不够醒目问题全面重构；初稿 16:23 实测发现普通数字与头顶血条贴边易误读为“-24”且顶边暴击牌压身，随即抬高血条净空并加入顶边侧向避让与 `38→34px` 比例收敛 |
 | 2026-11-29 | R2 停→亮→数字咬合 | 顿帧/闪白/数字交接时序 | `场景固定40ms顿帧+数字0ms同帧叠出 → 接入HitstopController(30/32/48/56/60ms)+闪白^1.35利落衰减+computeDamageNumberHandoffMs(32/36/44/52/60ms, 双关0ms)` | 解决数字与闪白、顿帧各走各的导致的视觉打架，形成“停（顿帧）→ 亮（闪白峰值+0ms暴击X斩光）→ 数字（解冻瞬间峰值炸出）”三拍咬合节奏 |
+| 2026-11-29 | R3 连击阶梯与底栏瘦身 | 同目标连击递进 + 底部无障碍图标化 | `左右交替冠弧(等大等亮) → 右上阶梯(+15px/发, 贴右壁镜像左上) + 尺寸/透明递减(1.0/100% → 0.90/84% → 0.82/70%, 暴击恒1.0); 底部双行文字 → 单行热槽 + [V]/[B]矢量图标药丸 + 仅首局4.2s操作提示` | 解决 16:51 截图三连击挤在击杀圈周围像一团且底部提示文字过多问题，让连击一眼读出“打上去了”的递进节奏并释放实战底部视野 |
 
 ---
 
@@ -499,8 +500,8 @@ export interface AudioSettings {
 | `QA-06` | **一屏 HUD 与原创性** | `x ∈ [280, 1000]` 路面无常驻 HUD 遮挡；全中文术语（灰者/第 X 潮/执潮者）；无霓虹赛博、无绿皮僵尸、无红蓝门套路 |
 
 ### 11.2 当前 `src/render/` 代码对齐状态
-截至本文档 R2 对齐，核心渲染与打击反馈已全部收口并与 `AshtideScene.ts` 实机联调通过：
-- **已完成对齐**：`palette.ts`（六原型、黑金暴击铭牌与无障碍色）、`config.ts`（三档字号 `26/20/34px` + `computeDamageNumberHandoffMs` 三拍时序公式）、`hitFlash.ts`（防缩短刷新 + `^1.35` 衰减曲线）、`hitstop.ts`（冻结结束后起算冷却 + `Math.min(60, durationMs) - elapsed` 分级硬顶，已接入 `AshtideScene.ts`）、`feedbackPipeline.ts`（`hitFlash` 与 `advancePendingReveals` 走实机时钟保真）、`damageNumbers.ts`（实体直出避血条 + 顶边侧让 + 连击冠弧扇散 + 双遍飞行防重叠 + 连续 130ms X 斩光）、`phaserDamageNumbers.ts`（零 GC 分层渲染：`baseGfx 36 → 普通字 37 → critGfx 38 → 暴击字 39`）、`screenShake.ts`、`particleBudget.ts`、`canvasRenderer.ts`、`previewFixtures.ts`。
+截至本文档 R3 对齐，核心渲染与打击反馈已全部收口并与 `AshtideScene.ts` 实机联调通过：
+- **已完成对齐**：`palette.ts`（六原型、黑金暴击铭牌与无障碍色）、`config.ts`（三档字号 `26/20/34px` + `computeDamageNumberHandoffMs` 三拍时序公式）、`hitFlash.ts`（防缩短刷新 + `^1.35` 衰减曲线）、`hitstop.ts`（冻结结束后起算冷却 + `Math.min(60, durationMs) - elapsed` 分级硬顶，已接入 `AshtideScene.ts`）、`feedbackPipeline.ts`（`hitFlash` 与 `advancePendingReveals` 走实机时钟保真）、`damageNumbers.ts`（实体直出避血条 + 顶边侧让对齐连击方向 + 右上阶梯连击递进/渐小渐淡 + 双遍飞行防重叠 + 连续 130ms X 斩光）、`phaserDamageNumbers.ts`（零 GC 分层渲染：`baseGfx 36 → 普通字 37 → critGfx 38 → 暴击字 39`）、`AshtideScene.ts`（单行热槽 + `[V]`/`[B]` 可点击矢量图标药丸 + 仅首局 4.2s 操作提示）、`screenShake.ts`、`particleBudget.ts`、`canvasRenderer.ts`、`previewFixtures.ts`。
 
 | 目标文件 | 待实测确认项 | 验收方式 | 风险等级 |
 |---|---|---|---|

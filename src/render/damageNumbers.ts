@@ -54,12 +54,15 @@ export interface DamageNumberItem {
 
 const SAFE_MARGIN_X = 36;
 const SAFE_MARGIN_Y = 24;
-const OVERLAP_GAP_X = 8;
-const OVERLAP_GAP_Y = 6;
+const OVERLAP_GAP_X = 6;
+const OVERLAP_GAP_Y = 4;
 const ENTITY_FOLLOW_MS = 120;
 const ENTITY_FOLLOW_RATIO = 0.55;
 const COMBO_WINDOW_MS = 520;
 const MAX_COMBO_ENTRIES = 128;
+const COMBO_STEP_X = 15;
+const CRIT_COMBO_STEP_X = 20;
+const RIGHT_WALL_MIRROR_MARGIN_PX = 104;
 const CRIT_OVERSHOOT_RATIO = 0.62;
 const CRIT_OVERSHOOT_SCALE = 0.94;
 const CRIT_TILT_START_RAD = -0.095;
@@ -77,11 +80,13 @@ interface SafeRect {
 interface TargetComboEntry {
   count: number;
   lastSpawnTimeMs: number;
+  dirX: 1 | -1;
 }
 
-interface ComboFanSpec {
-  readonly fanX: number;
-  readonly fanY: number;
+interface ComboTaperSpec {
+  readonly scaleMult: number;
+  readonly alphaMult: number;
+  readonly riseMult: number;
   readonly driftVx: number;
 }
 
@@ -116,6 +121,7 @@ function computeVisualBox(
   tier: DamageNumberTier,
   text: string,
   fontSizePx: number,
+  scaleMult = 1,
 ): { readonly boxWidth: number; readonly boxHeight: number } {
   const len = Math.max(1, text.length);
   switch (tier) {
@@ -126,13 +132,13 @@ function computeVisualBox(
       };
     case 'armored':
       return {
-        boxWidth: Math.max(46, len * fontSizePx * 0.66 + 22),
-        boxHeight: fontSizePx + 8,
+        boxWidth: Math.max(36, (len * fontSizePx * 0.62 + 16) * scaleMult),
+        boxHeight: (fontSizePx * 0.92 + 4) * scaleMult,
       };
     case 'normal':
       return {
-        boxWidth: Math.max(46, len * fontSizePx * 0.68 + 16),
-        boxHeight: fontSizePx + 10,
+        boxWidth: Math.max(36, (len * fontSizePx * 0.62 + 10) * scaleMult),
+        boxHeight: (fontSizePx * 0.92 + 4) * scaleMult,
       };
   }
 }
@@ -184,25 +190,28 @@ function computeSafeRect(
   return { minX, maxX, minY, maxY };
 }
 
-function resolveComboFan(comboIndex: number): ComboFanSpec {
+function resolveComboTaper(
+  tier: DamageNumberTier,
+  comboIndex: number,
+  dirX: 1 | -1,
+): ComboTaperSpec {
+  if (tier === 'crit') {
+    return {
+      scaleMult: 1,
+      alphaMult: 1,
+      riseMult: 1,
+      driftVx: comboIndex > 0 ? 8 * dirX : 4 * dirX,
+    };
+  }
   switch (comboIndex) {
     case 0:
-      return { fanX: 0, fanY: 0, driftVx: 6 };
+      return { scaleMult: 1, alphaMult: 1, riseMult: 1, driftVx: 4 * dirX };
     case 1:
-      return { fanX: -40, fanY: -10, driftVx: -22 };
+      return { scaleMult: 0.9, alphaMult: 0.84, riseMult: 0.86, driftVx: 8 * dirX };
     case 2:
-      return { fanX: 42, fanY: -18, driftVx: 22 };
-    case 3:
-      return { fanX: -46, fanY: -30, driftVx: -24 };
-    default: {
-      const extra = comboIndex - 3;
-      const sign = comboIndex % 2 === 0 ? 1 : -1;
-      return {
-        fanX: sign * Math.min(84, 48 + extra * 8),
-        fanY: -30 - Math.min(48, extra * 12),
-        driftVx: sign * 24,
-      };
-    }
+      return { scaleMult: 0.82, alphaMult: 0.7, riseMult: 0.74, driftVx: 11 * dirX };
+    default:
+      return { scaleMult: 0.76, alphaMult: 0.58, riseMult: 0.66, driftVx: 13 * dirX };
   }
 }
 
@@ -263,6 +272,8 @@ interface DamageNumberSlot {
   strokeColor: string;
   popScaleStart: number;
   popDurationMs: number;
+  comboScaleMult: number;
+  comboAlphaMult: number;
   scale: number;
   alpha: number;
   ageMs: number;
@@ -303,6 +314,8 @@ function createEmptySlot(): DamageNumberSlot {
     strokeColor: PALETTE.damageNumber.stroke,
     popScaleStart: 1,
     popDurationMs: 0,
+    comboScaleMult: 1,
+    comboAlphaMult: 1,
     scale: 1,
     alpha: 1,
     ageMs: 0,
@@ -480,30 +493,56 @@ export class DamageNumberPool {
     }
   }
 
-  private consumeTargetComboIndex(targetId: string | null): number {
+  private consumeTargetCombo(
+    targetId: string | null,
+    anchorX: number,
+    bounds: RenderRoadBounds | null,
+  ): { readonly comboIndex: number; readonly dirX: 1 | -1 } {
+    const defaultDirX: 1 | -1 =
+      bounds !== null && anchorX > bounds.right - RIGHT_WALL_MIRROR_MARGIN_PX ? -1 : 1;
     if (targetId === null) {
-      return 0;
+      return { comboIndex: 0, dirX: defaultDirX };
     }
     const existing = this.targetComboMap.get(targetId);
-    let comboIndex = 0;
     if (existing && this.clockMs - existing.lastSpawnTimeMs <= COMBO_WINDOW_MS) {
-      comboIndex = existing.count;
+      const comboIndex = existing.count;
       existing.count = comboIndex + 1;
       existing.lastSpawnTimeMs = this.clockMs;
-    } else {
-      if (this.targetComboMap.size >= MAX_COMBO_ENTRIES) {
-        this.purgeStaleCombos();
-        while (this.targetComboMap.size >= MAX_COMBO_ENTRIES) {
-          const oldestKey = this.targetComboMap.keys().next().value;
-          if (oldestKey === undefined) {
-            break;
-          }
-          this.targetComboMap.delete(oldestKey);
-        }
-      }
-      this.targetComboMap.set(targetId, { count: 1, lastSpawnTimeMs: this.clockMs });
+      return { comboIndex, dirX: existing.dirX };
     }
-    return comboIndex;
+    if (this.targetComboMap.size >= MAX_COMBO_ENTRIES) {
+      this.purgeStaleCombos();
+      while (this.targetComboMap.size >= MAX_COMBO_ENTRIES) {
+        const oldestKey = this.targetComboMap.keys().next().value;
+        if (oldestKey === undefined) {
+          break;
+        }
+        this.targetComboMap.delete(oldestKey);
+      }
+    }
+    this.targetComboMap.set(targetId, {
+      count: 1,
+      lastSpawnTimeMs: this.clockMs,
+      dirX: defaultDirX,
+    });
+    return { comboIndex: 0, dirX: defaultDirX };
+  }
+
+  private findLatestTargetSlot(targetId: string, ignoreIndex: number): DamageNumberSlot | null {
+    let latest: DamageNumberSlot | null = null;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      if (i === ignoreIndex) {
+        continue;
+      }
+      const candidate = this.slots[i];
+      if (!candidate || !candidate.active || candidate.targetId !== targetId) {
+        continue;
+      }
+      if (latest === null || candidate.id > latest.id) {
+        latest = candidate;
+      }
+    }
+    return latest;
   }
 
   private hasOverlap(
@@ -577,9 +616,8 @@ export class DamageNumberPool {
   private resolvePosition(
     baseX: number,
     baseY: number,
-    fanX: number,
-    fanY: number,
-    useTargetFan: boolean,
+    comboDirX: 1 | -1,
+    useTargetCascade: boolean,
     risePx: number,
     boxWidth: number,
     boxHeight: number,
@@ -587,44 +625,83 @@ export class DamageNumberPool {
     bounds: RenderRoadBounds | null,
     reserveRiseHeadroom: boolean,
     entityAnchor: EntityAnchor | null,
-  ): { readonly x: number; readonly y: number } {
+    chainedFrom: DamageNumberSlot | null,
+    tier: DamageNumberTier,
+  ): { readonly x: number; readonly y: number; readonly resolvedDirX: 1 | -1 } {
     const safeRect = computeSafeRect(risePx, boxWidth, boxHeight, bounds, reserveRiseHeadroom);
-    const jitterScaleX = useTargetFan ? Math.min(3, this.config.jitterX * 0.2) : this.config.jitterX;
-    const jitterScaleY = useTargetFan ? Math.min(2, this.config.jitterY * 0.2) : this.config.jitterY;
+    const jitterScaleX = useTargetCascade ? Math.min(1.5, this.config.jitterX * 0.1) : this.config.jitterX;
+    const jitterScaleY = useTargetCascade ? Math.min(1.2, this.config.jitterY * 0.12) : this.config.jitterY;
     const jx = (this.nextRandom() * 2 - 1) * jitterScaleX;
     const jy = (this.nextRandom() * 2 - 1) * jitterScaleY;
 
-    let plannedX = baseX + fanX;
-    const plannedY = baseY + fanY;
+    let plannedX = baseX;
+    let plannedY = baseY;
+    let resolvedDirX: 1 | -1 = comboDirX;
 
-    // When an enemy is struck right below the top HUD edge, top-clamping would push the popup
-    // down onto the enemy's own silhouette. Offset laterally to the open shoulder instead.
-    if (
+    if (chainedFrom !== null) {
+      // Consecutive hits on the same target climb cleanly along an upper-right diagonal
+      // (+15px right per step, mirroring to upper-left along the right wall).
+      const { reqX, reqY } = requiredSpacing(
+        boxWidth,
+        boxHeight,
+        chainedFrom.boxWidth,
+        chainedFrom.boxHeight,
+        this.config.minSpacingX,
+        this.config.minSpacingY,
+      );
+      const diagStepX = (tier === 'crit' ? CRIT_COMBO_STEP_X : COMBO_STEP_X) * comboDirX;
+      // Add jitterScaleY headroom so random vertical micro-jitter can never trigger a false overlap
+      const diagStepY = Math.ceil(reqY + jitterScaleY) + 1;
+      const candidateX = chainedFrom.x + diagStepX;
+      const candidateY = chainedFrom.y - diagStepY;
+
+      if (safeRect && candidateY < safeRect.minY) {
+        // Near the top HUD edge where climbing higher would clip: continue smoothly sideways
+        // along the same cascade direction instead of dropping back onto the enemy/kill ring.
+        const sideStepX = (Math.ceil(reqX + jitterScaleX) + 1) * comboDirX;
+        const sideX = chainedFrom.x + sideStepX;
+        if (sideX >= safeRect.minX && sideX <= safeRect.maxX) {
+          plannedX = sideX;
+          plannedY = Math.max(safeRect.minY, chainedFrom.y - 4);
+        } else {
+          plannedX = clamp(chainedFrom.x - sideStepX, safeRect.minX, safeRect.maxX);
+          plannedY = Math.max(safeRect.minY, chainedFrom.y - 4);
+        }
+      } else {
+        plannedX = candidateX;
+        plannedY = candidateY;
+      }
+    } else if (
       entityAnchor &&
       safeRect &&
       plannedY < safeRect.minY &&
       Math.abs(safeRect.minY - entityAnchor.y) < entityAnchor.radius + boxHeight * 0.48
     ) {
+      // First hit right below the top HUD edge: offset laterally to the open shoulder so
+      // the popup never covers the struck enemy's flashing silhouette, and align the combo
+      // cascade direction with the chosen shoulder so subsequent hits never bounce back onto the enemy.
       const roadMidX = (safeRect.minX + safeRect.maxX) * 0.5;
       const clearOffsetX = entityAnchor.radius + boxWidth * 0.5 + 10;
-      const preferredSide =
+      const preferredSide: 1 | -1 =
         entityAnchor.x > roadMidX + 8
           ? -1
           : entityAnchor.x < roadMidX - 8
             ? 1
-            : fanX < 0
-              ? -1
-              : 1;
+            : comboDirX;
       const preferredX = entityAnchor.x + preferredSide * clearOffsetX;
       const oppositeX = entityAnchor.x - preferredSide * clearOffsetX;
       const preferredFits = preferredX >= safeRect.minX && preferredX <= safeRect.maxX;
       const oppositeFits = oppositeX >= safeRect.minX && oppositeX <= safeRect.maxX;
-      const sideBaseX = preferredFits
-        ? preferredX
-        : oppositeFits
-          ? oppositeX
-          : clamp(preferredX, safeRect.minX, safeRect.maxX);
-      plannedX = sideBaseX + (useTargetFan ? fanX * 0.25 : 0);
+      if (preferredFits) {
+        plannedX = preferredX;
+        resolvedDirX = preferredSide;
+      } else if (oppositeFits) {
+        plannedX = oppositeX;
+        resolvedDirX = preferredSide === 1 ? -1 : 1;
+      } else {
+        plannedX = clamp(preferredX, safeRect.minX, safeRect.maxX);
+        resolvedDirX = preferredSide;
+      }
     }
 
     const anchorX = safeRect ? clamp(plannedX, safeRect.minX, safeRect.maxX) : plannedX;
@@ -633,26 +710,25 @@ export class DamageNumberPool {
     const initialY = safeRect ? clamp(plannedY + jy, safeRect.minY, safeRect.maxY) : plannedY + jy;
 
     if (!this.hasOverlap(initialX, initialY, boxWidth, boxHeight, ignoreIndex)) {
-      return { x: initialX, y: initialY };
+      return { x: initialX, y: initialY, resolvedDirX };
     }
 
     let fallbackX = initialX;
     let fallbackY = initialY;
     let bestClearance = this.minClearanceSq(initialX, initialY, boxWidth, boxHeight, ignoreIndex);
 
-    // For target-anchored crown combos, try gentle directional nudges outward/upward first
-    if (useTargetFan) {
-      const fanSign = fanX < 0 ? -1 : 1;
-      const fanStepX = Math.max(14, boxWidth * 0.32);
-      const fanStepY = Math.max(10, boxHeight * 0.34);
+    // For target-anchored combo cascades, try gentle nudges strictly along the same diagonal first
+    if (useTargetCascade) {
+      const fanStepX = Math.max(15, Math.ceil(boxWidth * 0.55));
+      const fanStepY = Math.max(14, Math.ceil(boxHeight * 0.55));
       const candidates: ReadonlyArray<readonly [number, number]> = [
-        [fanSign * fanStepX, 0],
-        [fanSign * fanStepX, -fanStepY * 0.6],
+        [resolvedDirX * COMBO_STEP_X, -fanStepY],
+        [resolvedDirX * fanStepX, -fanStepY * 0.5],
+        [resolvedDirX * fanStepX, 0],
         [0, -fanStepY],
-        [fanSign * fanStepX * 1.6, -fanStepY * 0.5],
-        [-fanSign * fanStepX * 1.4, -fanStepY * 0.4],
-        [fanSign * fanStepX * 2.2, -fanStepY],
-        [-fanSign * fanStepX * 2.0, -fanStepY],
+        [resolvedDirX * fanStepX * 1.5, -fanStepY],
+        [resolvedDirX * fanStepX * 2, 0],
+        [-resolvedDirX * fanStepX, -fanStepY * 0.5],
         [0, -fanStepY * 1.8],
       ];
       for (const [ox, oy] of candidates) {
@@ -665,7 +741,7 @@ export class DamageNumberPool {
           continue;
         }
         if (!this.hasOverlap(tx, ty, boxWidth, boxHeight, ignoreIndex)) {
-          return { x: tx, y: ty };
+          return { x: tx, y: ty, resolvedDirX };
         }
         const clearance = this.minClearanceSq(tx, ty, boxWidth, boxHeight, ignoreIndex);
         if (clearance > bestClearance) {
@@ -676,7 +752,7 @@ export class DamageNumberPool {
       }
     }
 
-    const dirSign = useTargetFan ? (fanX < 0 ? -1 : 1) : this.nextRandom() < 0.5 ? -1 : 1;
+    const dirSign = useTargetCascade ? resolvedDirX : this.nextRandom() < 0.5 ? -1 : 1;
     const stepX = Math.max(1, this.config.minSpacingX + 2, Math.ceil(boxWidth * 0.68 + OVERLAP_GAP_X));
     const stepY = Math.max(1, this.config.minSpacingY + 2, Math.ceil(boxHeight * 0.72 + OVERLAP_GAP_Y));
     const microX = jx * 0.15;
@@ -708,7 +784,7 @@ export class DamageNumberPool {
               continue;
             }
             if (!this.hasOverlap(tx, ty, boxWidth, boxHeight, ignoreIndex)) {
-              return { x: tx, y: ty };
+              return { x: tx, y: ty, resolvedDirX };
             }
             const clearance = this.minClearanceSq(tx, ty, boxWidth, boxHeight, ignoreIndex);
             if (clearance > bestClearance) {
@@ -721,7 +797,7 @@ export class DamageNumberPool {
       }
     }
 
-    return { x: fallbackX, y: fallbackY };
+    return { x: fallbackX, y: fallbackY, resolvedDirX };
   }
 
   private tierSpec(tier: DamageNumberTier): {
@@ -800,34 +876,60 @@ export class DamageNumberPool {
         }
       : null;
 
-    const comboIndex = this.consumeTargetComboIndex(targetId);
-    const fan = targetId !== null ? resolveComboFan(comboIndex) : { fanX: 0, fanY: 0, driftVx: 0 };
-
-    const text = tier === 'crit' ? `${this.config.critBadge}${roundedDamage}` : `${roundedDamage}`;
-    const { boxWidth, boxHeight } = computeVisualBox(tier, text, tierCfg.fontSizePx);
-
-    const slotIndex = this.allocateSlotIndex();
-    const slot = this.slots[slotIndex] ?? createEmptySlot();
-    this.slots[slotIndex] = slot;
     const hasBoundsOverride = params.bounds !== undefined;
     const effectiveBounds = hasBoundsOverride
       ? normalizeRoadBounds(params.bounds)
       : this.roadBounds;
 
+    const { comboIndex, dirX: comboDirX } = this.consumeTargetCombo(
+      targetId,
+      baseAnchorX,
+      effectiveBounds,
+    );
+    const taper =
+      targetId !== null
+        ? resolveComboTaper(tier, comboIndex, comboDirX)
+        : { scaleMult: 1, alphaMult: 1, riseMult: 1, driftVx: 0 };
+
+    const text = tier === 'crit' ? `${this.config.critBadge}${roundedDamage}` : `${roundedDamage}`;
+    const { boxWidth, boxHeight } = computeVisualBox(
+      tier,
+      text,
+      tierCfg.fontSizePx,
+      taper.scaleMult,
+    );
+
+    const slotIndex = this.allocateSlotIndex();
+    const slot = this.slots[slotIndex] ?? createEmptySlot();
+    this.slots[slotIndex] = slot;
+    const chainedFrom =
+      targetId !== null && comboIndex > 0 ? this.findLatestTargetSlot(targetId, slotIndex) : null;
+    const effectiveRisePx = tierCfg.risePx * taper.riseMult;
+
     const pos = this.resolvePosition(
       baseAnchorX,
       baseAnchorY,
-      fan.fanX,
-      fan.fanY,
+      comboDirX,
       targetId !== null,
-      tierCfg.risePx,
+      effectiveRisePx,
       boxWidth,
       boxHeight,
       slotIndex,
       effectiveBounds,
       !hasEntityAnchor,
       entityAnchor,
+      chainedFrom,
+      tier,
     );
+
+    if (targetId !== null && pos.resolvedDirX !== comboDirX) {
+      const entry = this.targetComboMap.get(targetId);
+      if (entry) {
+        entry.dirX = pos.resolvedDirX;
+      }
+    }
+    const resolvedDriftVx =
+      pos.resolvedDirX === comboDirX ? taper.driftVx : -taper.driftVx;
 
     const safeRevealDelayMs =
       this.config.handoffEnabled &&
@@ -848,8 +950,8 @@ export class DamageNumberPool {
     slot.y = pos.y;
     slot.originX = originX;
     slot.originY = originY;
-    slot.risePx = tierCfg.risePx;
-    slot.driftVx = fan.driftVx;
+    slot.risePx = effectiveRisePx;
+    slot.driftVx = resolvedDriftVx;
     slot.sepOffsetX = 0;
     slot.sepOffsetY = 0;
     slot.tier = tier;
@@ -858,8 +960,10 @@ export class DamageNumberPool {
     slot.strokeColor = strokeColor;
     slot.popScaleStart = tierCfg.popScaleStart;
     slot.popDurationMs = tierCfg.popDurationMs;
-    slot.scale = tierCfg.popDurationMs > 0 ? tierCfg.popScaleStart : 1;
-    slot.alpha = 1;
+    slot.comboScaleMult = taper.scaleMult;
+    slot.comboAlphaMult = taper.alphaMult;
+    slot.scale = (tierCfg.popDurationMs > 0 ? tierCfg.popScaleStart : 1) * taper.scaleMult;
+    slot.alpha = taper.alphaMult;
     slot.ageMs = 0;
     slot.lifetimeMs = tierCfg.lifetimeMs;
     slot.targetId = targetId;
@@ -1178,24 +1282,26 @@ export class DamageNumberPool {
       slot.x = rect ? clamp(rawX, rect.minX, rect.maxX) : rawX;
       slot.y = rect ? clamp(rawY, rect.minY, rect.maxY) : rawY;
 
+      let popScale: number;
       if (slot.popDurationMs > 0 && slot.ageMs < slot.popDurationMs) {
         const popT = clamp01(slot.ageMs / slot.popDurationMs);
         if (slot.tier === 'crit' && slot.popScaleStart > 1) {
           if (popT <= CRIT_OVERSHOOT_RATIO) {
             const u = popT / CRIT_OVERSHOOT_RATIO;
             const eased = 1 - Math.pow(1 - u, 2);
-            slot.scale = slot.popScaleStart + (CRIT_OVERSHOOT_SCALE - slot.popScaleStart) * eased;
+            popScale = slot.popScaleStart + (CRIT_OVERSHOOT_SCALE - slot.popScaleStart) * eased;
           } else {
             const u = (popT - CRIT_OVERSHOOT_RATIO) / (1 - CRIT_OVERSHOOT_RATIO);
             const eased = 1 - Math.pow(1 - u, 2);
-            slot.scale = CRIT_OVERSHOOT_SCALE + (1 - CRIT_OVERSHOOT_SCALE) * eased;
+            popScale = CRIT_OVERSHOOT_SCALE + (1 - CRIT_OVERSHOOT_SCALE) * eased;
           }
         } else {
-          slot.scale = 1 + (slot.popScaleStart - 1) * Math.pow(1 - popT, 2);
+          popScale = 1 + (slot.popScaleStart - 1) * Math.pow(1 - popT, 2);
         }
       } else {
-        slot.scale = 1;
+        popScale = 1;
       }
+      slot.scale = popScale * slot.comboScaleMult;
 
       if (slot.tier === 'crit') {
         const tiltDuration = slot.popDurationMs > 0 ? slot.popDurationMs * 1.4 : 180;
@@ -1212,11 +1318,11 @@ export class DamageNumberPool {
       }
 
       const fadeStart = slot.tier === 'crit' ? critFadeStart : baseFadeStart;
-      if (progress <= fadeStart || fadeStart >= 1) {
-        slot.alpha = 1;
-      } else {
-        slot.alpha = clamp01(1 - (progress - fadeStart) / (1 - fadeStart));
-      }
+      const baseAlpha =
+        progress <= fadeStart || fadeStart >= 1
+          ? 1
+          : clamp01(1 - (progress - fadeStart) / (1 - fadeStart));
+      slot.alpha = baseAlpha * slot.comboAlphaMult;
     }
 
     if (changed) {
