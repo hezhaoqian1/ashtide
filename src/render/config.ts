@@ -172,8 +172,8 @@ export const DEFAULT_FEEL_CONFIG: FeelConfig = {
   screenShake: {
     decayPerSec: 3.8,
     normalMaxOffsetPx: 7,
-    heavyMaxOffsetPx: 11,
-    maxRotationRad: 0.015,
+    heavyMaxOffsetPx: 8.2,
+    maxRotationRad: 0.003,
     directionalBias: 0.45,
     heavyTraumaThreshold: 0.72,
     fireTrauma: 0,

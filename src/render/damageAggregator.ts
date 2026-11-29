@@ -6,6 +6,16 @@ export const MAX_BUCKETS = 32;
 
 const MAX_RAW_STAGING = 32;
 const BADGE_CACHE_LIMIT = 64;
+// Sustained-horde saturation backpressure: keeps <= ~16 popups & <= ~6 crit plates on screen
+// so the 200-entity horde behind them stays clearly readable with zero overlaps & 100% damage conservation.
+const SATURATED_ACTIVE_THRESHOLD = 19;
+const SATURATED_WINDOW_MS = 250;
+const SATURATED_MAX_EMIT = 3;
+const BUSY_ACTIVE_THRESHOLD = 14;
+const BUSY_MAX_EMIT = 4;
+const CRIT_PLATE_THROTTLE_ACTIVE = 12;
+const MAX_CRIT_SLOTS_WHEN_BUSY = 2;
+const EMPTY_AGGREGATED_OUTPUT: readonly AggregatedDamageSpawn[] = Object.freeze([]);
 
 const TIER_CRIT = 0;
 const TIER_NORMAL = 1;
@@ -652,7 +662,7 @@ export class DenseDamageAggregator {
       orderSeq += 1;
     }
 
-    this.emitCappedBuckets(this.batchBuckets, bucketCount);
+    this.emitCappedBuckets(this.batchBuckets, bucketCount, safeActive);
 
     for (let i = 0; i < bucketCount; i += 1) {
       const bucket = this.batchBuckets[i];
@@ -729,61 +739,46 @@ export class DenseDamageAggregator {
   }
 
   flush(dtMs: number, activePopupCount = 0): readonly AggregatedDamageSpawn[] {
-    const out = this.outputView;
-    out.length = 0;
-
     if (this.pendingHitCount === 0) {
       this.elapsedWindowMs = 0;
-      return out;
+      return EMPTY_AGGREGATED_OUTPUT;
     }
 
     const dt = sanitizeDtMs(dtMs);
     const safeActive = sanitizeActiveCount(activePopupCount);
     const denseActive = safeActive >= this.currentConfig.denseActiveThreshold;
 
-    const bpThreshold = this.currentConfig.backpressureThreshold ?? 21;
-    const bpWindowMs = this.currentConfig.backpressureWindowMs ?? 220;
-    const effectiveWindowMs =
-      safeActive >= bpThreshold
-        ? Math.max(this.currentConfig.windowMs, bpWindowMs)
-        : this.currentConfig.windowMs;
-    const effectiveMaxEmit =
-      safeActive >= this.currentConfig.denseActiveThreshold
-        ? Math.min(this.currentConfig.maxEmitPerFlush, 3)
-        : this.currentConfig.maxEmitPerFlush;
+    const bpThreshold = this.currentConfig.backpressureThreshold ?? SATURATED_ACTIVE_THRESHOLD;
+    const bpWindowMs = this.currentConfig.backpressureWindowMs ?? SATURATED_WINDOW_MS;
 
-    if (denseActive && effectiveWindowMs > 0) {
+    if (denseActive && this.currentConfig.windowMs > 0) {
+      const effectiveWindowMs =
+        safeActive >= bpThreshold
+          ? Math.max(this.currentConfig.windowMs, bpWindowMs)
+          : this.currentConfig.windowMs;
       this.elapsedWindowMs += dt;
       if (this.elapsedWindowMs < effectiveWindowMs) {
-        return out;
+        return EMPTY_AGGREGATED_OUTPUT;
       }
     }
 
-    return this.emitPending(denseActive, effectiveMaxEmit);
+    this.outputView.length = 0;
+    return this.emitPending(denseActive, safeActive);
   }
 
   flushNow(activePopupCount = 0): readonly AggregatedDamageSpawn[] {
-    const out = this.outputView;
-    out.length = 0;
-
     if (this.pendingHitCount === 0) {
       this.elapsedWindowMs = 0;
-      return out;
+      return EMPTY_AGGREGATED_OUTPUT;
     }
 
+    this.outputView.length = 0;
     const safeActive = sanitizeActiveCount(activePopupCount);
     const denseActive = safeActive >= this.currentConfig.denseActiveThreshold;
-    const effectiveMaxEmit =
-      safeActive >= 18
-        ? Math.min(this.currentConfig.maxEmitPerFlush, 3)
-        : this.currentConfig.maxEmitPerFlush;
-    return this.emitPending(denseActive, effectiveMaxEmit);
+    return this.emitPending(denseActive, safeActive);
   }
 
-  private emitPending(
-    denseActive: boolean,
-    maxEmitCap = this.currentConfig.maxEmitPerFlush,
-  ): readonly AggregatedDamageSpawn[] {
+  private emitPending(denseActive: boolean, safeActive: number): readonly AggregatedDamageSpawn[] {
     const out = this.outputView;
     const bufferedMs = this.elapsedWindowMs;
     const isDense =
@@ -816,7 +811,7 @@ export class DenseDamageAggregator {
       this.promotePendingRawToBuckets();
     }
 
-    this.emitCappedBuckets(this.pendingBuckets, this.pendingBucketCount, maxEmitCap);
+    this.emitCappedBuckets(this.pendingBuckets, this.pendingBucketCount, safeActive);
     if (bufferedMs > 0) {
       for (let i = 0; i < out.length; i += 1) {
         const slot = this.outputPool[i];
@@ -1062,7 +1057,7 @@ export class DenseDamageAggregator {
   private emitCappedBuckets(
     buckets: ClusterBucket[],
     bucketCount: number,
-    maxEmitCap = this.currentConfig.maxEmitPerFlush,
+    safeActive = 0,
   ): void {
     const out = this.outputView;
     out.length = 0;
@@ -1076,8 +1071,31 @@ export class DenseDamageAggregator {
     }
     sortIndicesInPlace(sortIndices, bucketCount, buckets);
 
-    const cap = Math.max(1, Math.min(this.currentConfig.maxEmitPerFlush, maxEmitCap));
-    if (bucketCount <= cap) {
+    const baseCap = this.currentConfig.maxEmitPerFlush;
+    const bpThreshold = this.currentConfig.backpressureThreshold ?? SATURATED_ACTIVE_THRESHOLD;
+    const cap =
+      safeActive >= bpThreshold || safeActive >= SATURATED_ACTIVE_THRESHOLD
+        ? Math.min(baseCap, SATURATED_MAX_EMIT)
+        : safeActive >= BUSY_ACTIVE_THRESHOLD
+          ? Math.min(baseCap, BUSY_MAX_EMIT)
+          : baseCap;
+    const critSlotLimit =
+      safeActive >= BUSY_ACTIVE_THRESHOLD
+        ? 1
+        : safeActive >= CRIT_PLATE_THROTTLE_ACTIVE
+          ? MAX_CRIT_SLOTS_WHEN_BUSY
+          : cap;
+
+    let critBucketTotal = 0;
+    if (critSlotLimit < cap) {
+      for (let i = 0; i < bucketCount; i += 1) {
+        if (buckets[i]?.tier === TIER_CRIT) {
+          critBucketTotal += 1;
+        }
+      }
+    }
+
+    if (bucketCount <= cap && critBucketTotal <= critSlotLimit) {
       for (let i = 0; i < bucketCount; i += 1) {
         const idx = sortIndices[i];
         const bucket = idx !== undefined ? buckets[idx] : undefined;
@@ -1104,6 +1122,7 @@ export class DenseDamageAggregator {
     let hasCritKept = false;
     let hasNormalKept = false;
     let hasArmoredKept = false;
+    let keptCritCount = 0;
 
     // Pass 1: reserve at least one kept slot per present tier (crit -> normal -> armored)
     // so every tier stays pure and never dilutes into another tier during overflow folding.
@@ -1119,6 +1138,7 @@ export class DenseDamageAggregator {
       if (bucket.tier === TIER_CRIT && !hasCritKept) {
         bucket.kept = true;
         hasCritKept = true;
+        keptCritCount += 1;
         keptIndices.push(idx);
       } else if (bucket.tier === TIER_NORMAL && !hasNormalKept) {
         bucket.kept = true;
@@ -1131,7 +1151,7 @@ export class DenseDamageAggregator {
       }
     }
 
-    // Pass 2: fill remaining emission budget prioritizing crits first, then normals, then armored.
+    // Pass 2: fill remaining emission budget prioritizing crits (up to critSlotLimit when busy) then normals/armored.
     for (let i = 0; i < bucketCount && keptIndices.length < cap; i += 1) {
       const idx = sortIndices[i];
       if (idx === undefined) {
@@ -1141,7 +1161,13 @@ export class DenseDamageAggregator {
       if (!bucket || bucket.kept) {
         continue;
       }
+      if (bucket.tier === TIER_CRIT && keptCritCount >= critSlotLimit) {
+        continue;
+      }
       bucket.kept = true;
+      if (bucket.tier === TIER_CRIT) {
+        keptCritCount += 1;
+      }
       keptIndices.push(idx);
     }
 

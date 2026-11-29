@@ -74,7 +74,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第6潮·重甲前锋',
     phase: 'branching',
     isEliteTide: false,
-    hpScale: 1.18,
+    hpScale: 1.14,
     groups: [
       { ashlingId: 'slag-carapace', count: 2, startDelaySec: 0, intervalSec: 10.5 },
       { ashlingId: 'fissure-husk', count: 4, startDelaySec: 2.5, intervalSec: 4.8 },
@@ -87,7 +87,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第7潮·双线夹袭',
     phase: 'branching',
     isEliteTide: false,
-    hpScale: 1.24,
+    hpScale: 1.19,
     groups: [
       { ashlingId: 'cinder-dart', count: 9, startDelaySec: 0, intervalSec: 2.6 },
       { ashlingId: 'ember-spitter', count: 4, startDelaySec: 3.5, intervalSec: 5.5 },
@@ -100,7 +100,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第8潮·焦壳压境',
     phase: 'branching',
     isEliteTide: false,
-    hpScale: 1.3,
+    hpScale: 1.24,
     groups: [
       { ashlingId: 'slag-carapace', count: 3, startDelaySec: 0, intervalSec: 8.5 },
       { ashlingId: 'ash-dragger', count: 6, startDelaySec: 1.5, intervalSec: 3.8 },
@@ -113,7 +113,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第9潮·裂潮翻涌',
     phase: 'branching',
     isEliteTide: false,
-    hpScale: 1.36,
+    hpScale: 1.29,
     groups: [
       { ashlingId: 'fissure-husk', count: 6, startDelaySec: 0, intervalSec: 4.0 },
       { ashlingId: 'cinder-dart', count: 6, startDelaySec: 3.0, intervalSec: 3.6 },
@@ -126,7 +126,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第10潮·执潮再临·断路',
     phase: 'branching',
     isEliteTide: true,
-    hpScale: 1.44,
+    hpScale: 1.35,
     groups: [
       { ashlingId: 'slag-carapace', count: 3, startDelaySec: 0, intervalSec: 9.0 },
       { ashlingId: 'fissure-husk', count: 4, startDelaySec: 3.0, intervalSec: 5.5 },
@@ -140,7 +140,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第11潮·急灰奔袭',
     phase: 'branching',
     isEliteTide: false,
-    hpScale: 1.48,
+    hpScale: 1.4,
     groups: [
       { ashlingId: 'cinder-dart', count: 11, startDelaySec: 0, intervalSec: 2.3 },
       { ashlingId: 'fissure-husk', count: 4, startDelaySec: 3.0, intervalSec: 5.2 },
@@ -153,7 +153,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第12潮·酸雨铁幕',
     phase: 'branching',
     isEliteTide: false,
-    hpScale: 1.52,
+    hpScale: 1.45,
     groups: [
       { ashlingId: 'slag-carapace', count: 4, startDelaySec: 0, intervalSec: 7.5 },
       { ashlingId: 'ember-spitter', count: 5, startDelaySec: 2.5, intervalSec: 5.2 },
@@ -171,7 +171,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第13潮·灰幕合围',
     phase: 'endgame',
     isEliteTide: false,
-    hpScale: 1.56,
+    hpScale: 1.5,
     groups: [
       { ashlingId: 'slag-carapace', count: 3, startDelaySec: 0, intervalSec: 9.2 },
       { ashlingId: 'fissure-husk', count: 5, startDelaySec: 2.0, intervalSec: 5.2 },
@@ -185,7 +185,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第14潮·裂殖狂潮',
     phase: 'endgame',
     isEliteTide: false,
-    hpScale: 1.66,
+    hpScale: 1.58,
     groups: [
       { ashlingId: 'fissure-husk', count: 7, startDelaySec: 0, intervalSec: 4.0 },
       { ashlingId: 'ash-dragger', count: 6, startDelaySec: 1.5, intervalSec: 4.6 },
@@ -198,7 +198,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第15潮·执潮三现·蚀壁',
     phase: 'endgame',
     isEliteTide: true,
-    hpScale: 1.78,
+    hpScale: 1.68,
     groups: [
       { ashlingId: 'slag-carapace', count: 4, startDelaySec: 0, intervalSec: 8.2 },
       { ashlingId: 'fissure-husk', count: 5, startDelaySec: 2.5, intervalSec: 5.6 },
@@ -212,7 +212,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第16潮·残路急焚',
     phase: 'endgame',
     isEliteTide: false,
-    hpScale: 1.88,
+    hpScale: 1.8,
     groups: [
       { ashlingId: 'cinder-dart', count: 13, startDelaySec: 0, intervalSec: 2.3 },
       { ashlingId: 'fissure-husk', count: 5, startDelaySec: 2.5, intervalSec: 5.4 },
@@ -226,7 +226,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第17潮·重壳碾压',
     phase: 'endgame',
     isEliteTide: false,
-    hpScale: 1.98,
+    hpScale: 1.94,
     groups: [
       { ashlingId: 'slag-carapace', count: 5, startDelaySec: 0, intervalSec: 7.4 },
       { ashlingId: 'ash-dragger', count: 5, startDelaySec: 2.0, intervalSec: 5.6 },
@@ -240,7 +240,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第18潮·灰洪崩堤',
     phase: 'endgame',
     isEliteTide: false,
-    hpScale: 2.1,
+    hpScale: 2.12,
     groups: [
       { ashlingId: 'slag-carapace', count: 4, startDelaySec: 0, intervalSec: 8.6 },
       { ashlingId: 'fissure-husk', count: 6, startDelaySec: 2.0, intervalSec: 5.2 },
@@ -254,7 +254,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第19潮·终烬前夜',
     phase: 'endgame',
     isEliteTide: false,
-    hpScale: 2.22,
+    hpScale: 2.26,
     groups: [
       { ashlingId: 'slag-carapace', count: 5, startDelaySec: 0, intervalSec: 7.8 },
       { ashlingId: 'fissure-husk', count: 6, startDelaySec: 2.0, intervalSec: 5.5 },
@@ -268,7 +268,7 @@ export const TIDES: readonly TideDef[] = [
     label: '第20潮·执潮终临·灰尽公路',
     phase: 'endgame',
     isEliteTide: true,
-    hpScale: 2.4,
+    hpScale: 2.44,
     groups: [
       { ashlingId: 'slag-carapace', count: 6, startDelaySec: 0, intervalSec: 7.5 },
       { ashlingId: 'fissure-husk', count: 6, startDelaySec: 3.0, intervalSec: 6.2 },

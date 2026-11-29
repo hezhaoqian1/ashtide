@@ -107,6 +107,9 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, ts.intermissionDurationTicks);
   h = hashBool(h, ts.pendingUpgradeAfterClear);
   h = hashInt32(h, ts.tideTick);
+  h = hashInt32(h, ts.bossWarningTicksLeft);
+  h = hashString(h, ts.bossWarningName);
+  h = hashBool(h, ts.bossWarningEmitted);
   h = hashInt32(h, ts.pendingSpawns.length);
   for (let i = 0; i < ts.pendingSpawns.length; i += 1) {
     const p = ts.pendingSpawns[i]!;
@@ -162,6 +165,7 @@ export function hashSimState(state: SimState): string {
     h = hashBool(h, a.isBoss);
     h = hashInt32(h, a.formIndex);
     h = hashFloat64(h, a.hitFlashMs);
+    h = hashBool(h, a.entranceComplete === true);
     h = hashString(h, a.tidebringerId ?? '');
     h = hashInt32(h, a.phaseTransitionTicks ?? 0);
     h = hashFloat64(h, a.stopRange ?? 0);
@@ -197,6 +201,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, p.piercedCount);
     h = hashInt32(h, p.bouncesLeft);
     h = hashInt32(h, p.bouncedCount);
+    h = hashFloat64(h, p.armorShredBonus ?? 0);
     h = hashInt32(h, p.lifeTicks);
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
@@ -236,12 +241,35 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.tuningFireRateBonus);
   h = hashFloat64(h, cm.tuningCoolRateBonus);
   h = hashFloat64(h, cm.baseArmorShred);
+  h = hashFloat64(h, cm.coldBoreColdThreshold);
+  h = hashFloat64(h, cm.coldBoreColdDamageMult);
+  h = hashFloat64(h, cm.coldBoreColdArmorShredBonus);
+  h = hashFloat64(h, cm.coldBoreHotThreshold);
+  h = hashFloat64(h, cm.coldBoreHotDamageMult);
+  h = hashFloat64(h, cm.corpseShrapnelRadius);
+  h = hashFloat64(h, cm.corpseShrapnelMaxHpRatio);
+  h = hashFloat64(h, cm.corpseShrapnelArmorShred);
+  h = hashFloat64(h, cm.corpseHealthyThreshold);
+  h = hashFloat64(h, cm.corpseHealthyDamageMult);
+  h = hashFloat64(h, cm.fieldRepairHoldDelaySec);
+  h = hashFloat64(h, cm.fieldRepairPerSec);
+  h = hashInt32(h, cm.fieldRepairHoldTicks);
+  h = hashFloat64(h, cm.enemyHpMultiplier);
+  h = hashFloat64(h, cm.incomingDamageMultiplier);
 
   h = hashString(h, state.activeDraftKind ?? '');
 
   h = hashInt32(h, state.appliedUpgrades.length);
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
     h = hashString(h, state.appliedUpgrades[i]!);
+  }
+
+  const ownedTuningKeys = Object.keys(state.ownedTuningCounts).sort();
+  h = hashInt32(h, ownedTuningKeys.length);
+  for (let i = 0; i < ownedTuningKeys.length; i += 1) {
+    const key = ownedTuningKeys[i]!;
+    h = hashString(h, key);
+    h = hashInt32(h, state.ownedTuningCounts[key] ?? 0);
   }
 
   h = hashInt32(h, state.upgradeChoices.length);

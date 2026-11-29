@@ -125,19 +125,6 @@ function ensureBakedCritBadgeTexture(scene: Phaser.Scene, resolution: number): s
   return key;
 }
 
-function assignPhaserTextResolutionNoUpload(
-  obj: Phaser.GameObjects.Text,
-  resolution: number,
-): void {
-  if (obj.style) {
-    obj.style.resolution = resolution;
-  }
-  const frameSource = (obj as unknown as { frame?: { source?: { resolution: number } } }).frame?.source;
-  if (frameSource) {
-    frameSource.resolution = resolution;
-  }
-}
-
 function syncPhaserTextResolution(obj: Phaser.GameObjects.Text, resolution: number): void {
   if (typeof obj.setResolution === 'function') {
     obj.setResolution(resolution);
@@ -549,7 +536,7 @@ export class PhaserDamageNumberRenderer {
         chosen.strokeColor !== strokeColor ||
         chosen.text !== text;
       if (willRedraw) {
-        assignPhaserTextResolutionNoUpload(chosen.obj, this.textResolution);
+        setPhaserTextResolutionFieldsOnly(chosen.obj, this.textResolution);
       } else {
         syncPhaserTextResolution(chosen.obj, this.textResolution);
       }
@@ -887,8 +874,8 @@ export class PhaserDamageNumberRenderer {
     );
     const bx = this.ptScratch.x;
     const by = this.ptScratch.y;
+    const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
     const badgeObj = badgeSlot.obj;
-    const effScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
     if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
       badgeObj.setPosition(bx, by);
       badgeSlot.lastX = bx;
@@ -898,9 +885,9 @@ export class PhaserDamageNumberRenderer {
       badgeObj.setRotation(tiltRad);
       badgeSlot.lastRotation = tiltRad;
     }
-    if (badgeSlot.lastScale !== effScale) {
-      badgeObj.setScale(effScale);
-      badgeSlot.lastScale = effScale;
+    if (badgeSlot.lastScale !== badgeScale) {
+      badgeObj.setScale(badgeScale);
+      badgeSlot.lastScale = badgeScale;
     }
     if (badgeSlot.lastAlpha !== alpha) {
       badgeObj.setAlpha(alpha);

@@ -692,7 +692,7 @@ describe('Headless balance simulator', () => {
     expect(counterNoSnipe.telemetry.counterSalvoHits).toBe(1);
     expect(counterNoSnipe.telemetry.totalKills).toBe(1);
 
-    // 5. corridor_chokepoint_compression (1.22x HP) & mutual_fragility_pact (0.80x HP) real HP scaling
+    // 5. corridor_chokepoint_compression (1.26x HP) & mutual_fragility_pact (0.82x HP) real HP scaling
     const exact155Turret: TurretDef = {
       ...ridgeBase,
       stats: { ...ridgeBase.stats, damage: 155, fireRate: 1, critChance: 0, heatPerShot: 1, knockback: 0 },
@@ -845,7 +845,25 @@ describe('Headless balance simulator', () => {
       profile: 'tactical',
     });
 
-    const expectedPairs = (UPGRADE_CARDS.length * (UPGRADE_CARDS.length - 1)) / 2;
+    const turretIds = TURRETS.map((t) => t.id);
+    let expectedPairs = 0;
+    for (let i = 0; i < UPGRADE_CARDS.length; i++) {
+      const a = UPGRADE_CARDS[i]!;
+      const exclA = a.draftPolicy.excludedTurrets ?? [];
+      for (let j = i + 1; j < UPGRADE_CARDS.length; j++) {
+        const b = UPGRADE_CARDS[j]!;
+        if (
+          a.draftPolicy.exclusiveGroup !== undefined &&
+          a.draftPolicy.exclusiveGroup === b.draftPolicy.exclusiveGroup
+        ) {
+          continue;
+        }
+        const exclB = b.draftPolicy.excludedTurrets ?? [];
+        if (turretIds.some((tid) => !exclA.includes(tid) && !exclB.includes(tid))) {
+          expectedPairs += 1;
+        }
+      }
+    }
     expect(r1.singles.length).toBe(UPGRADE_CARDS.length);
     expect(r1.pairs.length).toBe(expectedPairs);
     expect(r1.fingerprintHash).toBe(r2.fingerprintHash);
@@ -1307,9 +1325,11 @@ describe('Headless balance simulator', () => {
       ],
       enableDraft: false,
     });
+    const fragCard = findCardByEffectKind('mutual_fragility_pact');
+    const fragEff = fragCard.ruleHook.effects.find((e) => e.kind === 'mutual_fragility_pact')!;
     expect(fragOhRes.won).toBe(false);
     expect(fragOhRes.telemetry.overheats).toBe(1);
-    expect(fragOhRes.telemetry.hullDamageTaken).toBeCloseTo(5 * 1.8, 5);
+    expect(fragOhRes.telemetry.hullDamageTaken).toBeCloseTo(5 * fragEff.incomingDamageMultiplier, 5);
 
     // 6b. barrier wiped on overheat: earn barrier on target 1 (stop firing while no targets exist), then overheat on target 2
     const wipeTurret: TurretDef = {
@@ -2157,6 +2177,122 @@ describe('Headless balance simulator', () => {
       });
       expect(f115Res.telemetry.counterSalvoHits).toBeGreaterThan(0);
       expect(f115Res.telemetry.fieldRepairHp).toBe(0);
+    });
+  });
+
+  describe('Round 4 Q2 balance & anti-trap invariants (F1, F2, F3, F8)', () => {
+    it('[F1] 10 rule cards outperform 9 field tunings on ace and 0-card tuning stacking stays < 35%', () => {
+      const cardsOnly = runBatch({
+        data: { ...DATA, tunings: [] },
+        runs: 180,
+        baseSeed: 20261129,
+        profile: 'ace',
+        turretFilter: 'all',
+        enableDraft: true,
+      });
+      const tuningsOnly = runBatch({
+        data: { ...DATA, cards: [] },
+        runs: 180,
+        baseSeed: 20261129,
+        profile: 'ace',
+        turretFilter: 'all',
+        enableDraft: true,
+      });
+      expect(cardsOnly.overallWinRate).toBeGreaterThan(tuningsOnly.overallWinRate);
+      expect(tuningsOnly.overallWinRate).toBeLessThan(0.35);
+    });
+
+    it('[F2] no single rule card dominates ace draft pickRateWhenOffered above 74%', () => {
+      const aceSummary = runBatch({
+        data: DATA,
+        runs: 360,
+        baseSeed: 20261129,
+        profile: 'ace',
+        turretFilter: 'all',
+        enableDraft: true,
+      });
+      const maxPickRate = Math.max(...aceSummary.byCard.map((c) => c.pickRateWhenOffered));
+      expect(maxPickRate).toBeLessThanOrEqual(0.74);
+    });
+
+    it('[F3] chassis-charge-capacitor is actively picked (>= 5% ace pick rate) on every eligible turret', () => {
+      const chargeCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')!;
+      const excluded = new Set(chargeCard.draftPolicy.excludedTurrets ?? []);
+      const eligible = TURRETS.filter((t) => !excluded.has(t.id));
+      expect(eligible.length).toBeGreaterThanOrEqual(2);
+      for (const turret of eligible) {
+        const res = runBatch({
+          data: DATA,
+          runs: 60,
+          baseSeed: 20261129,
+          profile: 'ace',
+          turretFilter: turret.id,
+          enableDraft: true,
+        });
+        const cardStats = res.byCard.find((c) => c.cardId === chargeCard.id)!;
+        expect(cardStats.pickRateWhenOffered).toBeGreaterThanOrEqual(0.05);
+      }
+    });
+
+    it('[F8] ballistics-sniper-horizon AI must NOT ignore a lethal melee threat at x=250 to snipe far bait', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const f8Turret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 100,
+          fireRate: 0.25,
+          pierce: 1,
+          critChance: 0,
+          knockback: 0,
+          spreadDeg: 0,
+        },
+        hull: { maxHp: 50, tideClearRepair: 0 },
+      };
+      const lethalDragger: AshlingDef = {
+        ...draggerBase,
+        hp: 200,
+        speed: 180,
+        contactDamage: 100,
+      };
+      const farBait: AshlingDef = {
+        ...dartBase,
+        hp: 200,
+        speed: 100,
+        contactDamage: 1,
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? f8Turret : t)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ash-dragger' ? lethalDragger : a.id === 'cinder-dart' ? farBait : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·远界近威胁复现',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'cinder-dart', count: 1, startDelaySec: 3.0, intervalSec: 1 },
+              ],
+            },
+          ],
+        },
+        turretId: 'ridgebreaker',
+        seed: 2,
+        profile: 'ace',
+        startingCardIds: ['ballistics-sniper-horizon'],
+        enableDraft: false,
+      });
+      expect(res.won).toBe(true);
+      // Lethal 100-dmg dragger must NEVER breach; only minor nibbles from the 1-dmg bait are allowed under close 0.66x penalty
+      expect(res.telemetry.hullDamageTaken).toBeLessThan(20);
     });
   });
 });

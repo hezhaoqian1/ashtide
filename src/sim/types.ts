@@ -123,6 +123,9 @@ export interface TideState {
   pendingUpgradeAfterClear: boolean;
   tideTick: number;
   pendingSpawns: PendingSpawn[];
+  bossWarningTicksLeft: number;
+  bossWarningName: string;
+  bossWarningEmitted: boolean;
 }
 
 export interface TurretState {
@@ -160,6 +163,7 @@ export interface Asher {
   isBoss: boolean;
   formIndex: number;
   hitFlashMs: number;
+  entranceComplete?: boolean;
   tidebringerId?: TidebringerId;
   phaseTransitionTicks?: number;
   stopRange?: number;
@@ -193,6 +197,7 @@ export interface Projectile {
   piercedCount: number;
   bouncesLeft: number;
   bouncedCount: number;
+  armorShredBonus?: number;
   hitIds: number[];
   lifeTicks: number;
 }
@@ -226,6 +231,21 @@ export interface CardModifiers {
   tuningFireRateBonus: number;
   tuningCoolRateBonus: number;
   baseArmorShred: number;
+  coldBoreColdThreshold: number;
+  coldBoreColdDamageMult: number;
+  coldBoreColdArmorShredBonus: number;
+  coldBoreHotThreshold: number;
+  coldBoreHotDamageMult: number;
+  corpseShrapnelRadius: number;
+  corpseShrapnelMaxHpRatio: number;
+  corpseShrapnelArmorShred: number;
+  corpseHealthyThreshold: number;
+  corpseHealthyDamageMult: number;
+  fieldRepairHoldDelaySec: number;
+  fieldRepairPerSec: number;
+  fieldRepairHoldTicks: number;
+  enemyHpMultiplier: number;
+  incomingDamageMultiplier: number;
 }
 
 export interface UpgradeChoiceView {
@@ -327,6 +347,16 @@ export interface TideClearEvent {
   readonly tide: number;
 }
 
+export interface BossWarningEvent {
+  readonly type: 'boss_warning';
+  readonly tick: number;
+  readonly tide: number;
+  readonly name: string;
+  readonly leadTicks: number;
+  readonly corridorCenterX: number;
+  readonly corridorHalfWidth: number;
+}
+
 export interface BossSpawnEvent {
   readonly type: 'boss_spawn';
   readonly tick: number;
@@ -397,6 +427,7 @@ export type SimEvent =
   | TurretHitEvent
   | TideStartEvent
   | TideClearEvent
+  | BossWarningEvent
   | BossSpawnEvent
   | BossPhaseChangeEvent
   | BossAbilityEvent
@@ -425,6 +456,7 @@ export interface SimState {
   projectiles: Projectile[];
   enableUpgrades: boolean;
   appliedUpgrades: string[];
+  ownedTuningCounts: Record<string, number>;
   killHeatRefund: number;
   clearHealAmount: number;
   rewardMultiplier: number;

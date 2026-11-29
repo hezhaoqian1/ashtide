@@ -1,3 +1,5 @@
+import { BOSS_CORRIDOR_HALF_WIDTH, BOSS_WARNING_LEAD_TICKS } from '../sim/constants';
+import { isBossEntering } from '../sim/tide';
 import type {
   AsherArchetype,
   SimEvent,
@@ -177,6 +179,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
     const surgeActive = (asher.surgeTicksLeft ?? 0) > 0;
     const escortAuraRadius = asher.escortAuraRadius ?? 0;
     const phaseTransitionActive = (asher.phaseTransitionTicks ?? 0) > 0;
+    const entranceActive = isBossEntering(asher);
 
     return {
       id: String(asher.id),
@@ -199,6 +202,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
       ...(surgeActive || asher.isBoss ? { surgeActive } : {}),
       ...(escortAuraRadius > 0 || asher.isBoss ? { escortAuraRadius } : {}),
       ...(phaseTransitionActive || asher.isBoss ? { phaseTransitionActive } : {}),
+      ...(entranceActive || asher.isBoss ? { entranceActive } : {}),
     };
   });
 
@@ -213,6 +217,18 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
     piercedCount: proj.piercedCount,
     isCrit: proj.isCrit,
   }));
+
+  const bossWarningActive =
+    state.phase === 'combat' &&
+    (state.tideState.bossWarningTicksLeft > 0 ||
+      state.tideState.bossWarningName.length > 0);
+  const bossWarningProgress = bossWarningActive
+    ? Math.max(
+        0,
+        Math.min(1, 1 - state.tideState.bossWarningTicksLeft / BOSS_WARNING_LEAD_TICKS),
+      )
+    : 0;
+  const bossCorridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
 
   return {
     tick: state.tick,
@@ -244,6 +260,11 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
     },
     enemies,
     projectiles,
+    bossWarningActive,
+    bossWarningProgress,
+    bossWarningName: bossWarningActive ? state.tideState.bossWarningName : '',
+    bossCorridorCenterX,
+    bossCorridorHalfWidth: BOSS_CORRIDOR_HALF_WIDTH,
   };
 }
 
@@ -370,6 +391,16 @@ export function adaptSimEventsToRenderEvents(
           type: 'tide_clear',
           tide: ev.tide,
           totalTides: ctx?.totalTides ?? 20,
+        });
+        break;
+      case 'boss_warning':
+        out.push({
+          type: 'boss_warning',
+          tide: ev.tide,
+          name: ev.name,
+          leadTicks: ev.leadTicks,
+          corridorCenterX: ev.corridorCenterX,
+          corridorHalfWidth: ev.corridorHalfWidth,
         });
         break;
       case 'boss_spawn':

@@ -43,7 +43,8 @@ export interface OverPenTrailSegment {
 const MAX_RECOIL_OFFSET_PX = 10;
 const RECOIL_RETURN_PX_PER_SEC = 62;
 const BOSS_SPAWN_TRAUMA = 0.62;
-const MAX_NORMAL_TRAUMA_PER_SEC = 1.6;
+const MAX_NORMAL_TRAUMA_PER_SEC = 1.45;
+const MAX_HEAVY_TRAUMA_PER_SEC = 1.2;
 const ZERO_SHAKE: ShakeSample = {
   offsetX: 0,
   offsetY: 0,
@@ -79,6 +80,7 @@ export class FeedbackPipeline {
   private currentFeelConfig: FeelConfig;
   private currentRecoilOffset = 0;
   private normalTraumaBudgetUsed = 0;
+  private heavyTraumaBudgetUsed = 0;
 
   constructor(options: FeedbackPipelineOptions = {}) {
     this.currentAccessibility = normalizeAccessibility(
@@ -177,8 +179,11 @@ export class FeedbackPipeline {
     const flashVisible =
       this.currentAccessibility.flashEnabled && this.currentAccessibility.flashIntensity > 0;
     const MAX_BATCH_NORMAL_TRAUMA = 0.48;
+    const MAX_BATCH_HEAVY_TRAUMA = 0.85;
     let batchNormalTraumaAdded = 0;
     let batchNormalEventCount = 0;
+    let batchHeavyTraumaAdded = 0;
+    let batchHeavyEventCount = 0;
     let batchMaxHeavyTrauma = 0;
     let batchHeavyDirX = 0;
     let batchHeavyDirY = 1;
@@ -209,6 +214,28 @@ export class FeedbackPipeline {
           this.normalTraumaBudgetUsed + applied,
         );
         this.screenShake.addTrauma(applied, dirX, dirY, false);
+      }
+    };
+    const pushHeavyTrauma = (amount: number, dirX: number, dirY: number): void => {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return;
+      }
+      batchHeavyEventCount += 1;
+      const remainingSecBudget = Math.max(
+        0,
+        MAX_HEAVY_TRAUMA_PER_SEC - this.heavyTraumaBudgetUsed,
+      );
+      const secBudgetFactor = remainingSecBudget / MAX_HEAVY_TRAUMA_PER_SEC;
+      const attenuated = (amount / Math.sqrt(batchHeavyEventCount)) * secBudgetFactor;
+      const remainingBatchBudget = Math.max(0, MAX_BATCH_HEAVY_TRAUMA - batchHeavyTraumaAdded);
+      const applied = Math.min(attenuated, remainingBatchBudget, remainingSecBudget);
+      if (applied > 0) {
+        batchHeavyTraumaAdded += applied;
+        this.heavyTraumaBudgetUsed = Math.min(
+          MAX_HEAVY_TRAUMA_PER_SEC,
+          this.heavyTraumaBudgetUsed + applied,
+        );
+        this.screenShake.addTrauma(applied, dirX, dirY, true);
       }
     };
 
@@ -339,7 +366,7 @@ export class FeedbackPipeline {
     }
 
     if (batchMaxHeavyTrauma > 0) {
-      this.screenShake.addTrauma(batchMaxHeavyTrauma, batchHeavyDirX, batchHeavyDirY, true);
+      pushHeavyTrauma(batchMaxHeavyTrauma, batchHeavyDirX, batchHeavyDirY);
     }
 
     for (const targetId of killedInBatch) {
@@ -362,6 +389,12 @@ export class FeedbackPipeline {
         this.normalTraumaBudgetUsed = Math.max(
           0,
           this.normalTraumaBudgetUsed - (MAX_NORMAL_TRAUMA_PER_SEC * dt) / 1000,
+        );
+      }
+      if (this.heavyTraumaBudgetUsed > 0) {
+        this.heavyTraumaBudgetUsed = Math.max(
+          0,
+          this.heavyTraumaBudgetUsed - (MAX_HEAVY_TRAUMA_PER_SEC * dt) / 1000,
         );
       }
     }
@@ -397,5 +430,6 @@ export class FeedbackPipeline {
     this.particles.clear();
     this.currentRecoilOffset = 0;
     this.normalTraumaBudgetUsed = 0;
+    this.heavyTraumaBudgetUsed = 0;
   }
 }

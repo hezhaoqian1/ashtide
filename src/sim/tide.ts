@@ -5,6 +5,10 @@ import type { FieldTuningDef, TidebringerDef, UpgradeCardDef } from '../data/typ
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
+  BOSS_CORRIDOR_HALF_WIDTH,
+  BOSS_ENGAGE_Y,
+  BOSS_ENTRANCE_SPEED_MULT,
+  BOSS_WARNING_LEAD_TICKS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_INTERMISSION_TICKS,
   DEFAULT_TIDE_CLEAR_REPAIR,
@@ -34,6 +38,32 @@ import type {
 } from './types.ts';
 
 export const HIGHWAY_LANES: readonly number[] = [105, 188, 270, 352, 435];
+
+const BOSS_SPAWN_SHIFT_HALF_WIDTH = 60;
+
+export function isBossEntering(
+  asher: Pick<Asher, 'isBoss' | 'entranceComplete' | 'y'>,
+): boolean {
+  return asher.isBoss && asher.entranceComplete !== true && asher.y < BOSS_ENGAGE_Y;
+}
+
+export function isBossCorridorActive(
+  state: Pick<SimState, 'tideState' | 'ashers'>,
+): boolean {
+  if (
+    state.tideState.bossWarningTicksLeft > 0 ||
+    state.tideState.bossWarningName.length > 0
+  ) {
+    return true;
+  }
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const asher = state.ashers[i]!;
+    if (asher.hp > 0 && isBossEntering(asher)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export const SPRINTER_ASHER_SPEC: AsherSpec = {
   id: 'ash_sprinter',
@@ -520,6 +550,9 @@ export function buildTideState(config: TideConfig): TideState {
     pendingUpgradeAfterClear: false,
     tideTick: 0,
     pendingSpawns,
+    bossWarningTicksLeft: 0,
+    bossWarningName: '',
+    bossWarningEmitted: false,
   };
 }
 
@@ -541,8 +574,17 @@ export function spawnAsherFromSpec(
   overrideY?: number,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
-  const maxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
-  const maxShield = sanitizeFinite(spec.maxShield, 0, 0, 1_000_000_000);
+  const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
+  const baseMaxShield = sanitizeFinite(spec.maxShield, 0, 0, 1_000_000_000);
+  const hpMult = sanitizeFinite(state.cardMods.enemyHpMultiplier, 1, 0.01, 100);
+  const maxHp =
+    hpMult === 1 ? baseMaxHp : Math.max(1, Math.round(baseMaxHp * hpMult));
+  const maxShield =
+    hpMult === 1
+      ? baseMaxShield
+      : baseMaxShield > 0
+        ? Math.round(baseMaxShield * hpMult)
+        : 0;
   const armor = sanitizeFinite(spec.armor, 0, 0, 1_000_000);
   const rawSpeed =
     !Number.isFinite(spec.speed) || spec.speed < 0
@@ -572,6 +614,11 @@ export function spawnAsherFromSpec(
   state.nextEntityId += 1;
 
   const isBoss = Boolean(spec.isBoss);
+  const entranceComplete = isBoss ? y >= BOSS_ENGAGE_Y : undefined;
+  const initialVy =
+    isBoss && entranceComplete === false && speed > 0
+      ? speed * BOSS_ENTRANCE_SPEED_MULT
+      : speed;
   const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
   const hardness =
     spec.hardness !== undefined && Number.isFinite(spec.hardness)
@@ -586,7 +633,7 @@ export function spawnAsherFromSpec(
     x,
     y,
     vx: 0,
-    vy: speed,
+    vy: initialVy,
     radius,
     hp: maxHp,
     maxHp,
@@ -601,6 +648,10 @@ export function spawnAsherFromSpec(
     formIndex,
     hitFlashMs: 0,
   };
+
+  if (isBoss) {
+    asher.entranceComplete = entranceComplete;
+  }
 
   if (spec.tidebringerId !== undefined) {
     asher.tidebringerId = spec.tidebringerId;
@@ -687,6 +738,7 @@ export function beginTide(
   state.tide = config.tide;
   state.tideState = buildTideState(config);
   state.cardMods.pendingDraftChoicesCount = 3;
+  state.cardMods.fieldRepairHoldTicks = 0;
 
   const spawnRateMult = sanitizeFinite(state.cardMods.spawnRateMultiplier, 1, 0.01, 100);
   if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {
@@ -716,6 +768,58 @@ export function beginTide(
     totalTides: state.totalTides,
     isBossTide: state.tideState.isBossTide,
   });
+}
+
+function findNextPendingBoss(pendingSpawns: readonly PendingSpawn[]): PendingSpawn | null {
+  for (let i = 0; i < pendingSpawns.length; i += 1) {
+    const entry = pendingSpawns[i]!;
+    if (entry.spec.isBoss) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function updateBossWarningState(state: SimState, events: SimEvent[]): void {
+  const ts = state.tideState;
+  const nextBoss = findNextPendingBoss(ts.pendingSpawns);
+  if (nextBoss === null) {
+    ts.bossWarningTicksLeft = 0;
+    ts.bossWarningName = '';
+    ts.bossWarningEmitted = false;
+    return;
+  }
+
+  const ticksUntil = nextBoss.spawnAtTick - ts.tideTick;
+  if (ticksUntil > BOSS_WARNING_LEAD_TICKS) {
+    ts.bossWarningTicksLeft = 0;
+    ts.bossWarningName = '';
+    ts.bossWarningEmitted = false;
+    return;
+  }
+
+  if (ticksUntil <= 0 && !ts.bossWarningEmitted) {
+    ts.bossWarningTicksLeft = 0;
+    ts.bossWarningName = '';
+    return;
+  }
+
+  const clampedTicksLeft = Math.max(0, ticksUntil);
+  ts.bossWarningTicksLeft = clampedTicksLeft;
+  ts.bossWarningName = nextBoss.spec.name;
+
+  if (!ts.bossWarningEmitted) {
+    ts.bossWarningEmitted = true;
+    events.push({
+      type: 'boss_warning',
+      tick: state.tick,
+      tide: state.tide,
+      name: nextBoss.spec.name,
+      leadTicks: clampedTicksLeft,
+      corridorCenterX: (state.world.roadLeft + state.world.roadRight) * 0.5,
+      corridorHalfWidth: BOSS_CORRIDOR_HALF_WIDTH,
+    });
+  }
 }
 
 export function stepTideSpawner(
@@ -766,6 +870,9 @@ export function stepTideSpawner(
 
   const ts = state.tideState;
   const currentTideTick = ts.tideTick;
+  const corridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  let corridorActive = isBossCorridorActive(state);
+  let bossSpawnedThisTick = false;
 
   let spawnIndex = 0;
   while (
@@ -773,8 +880,22 @@ export function stepTideSpawner(
     ts.pendingSpawns[spawnIndex]!.spawnAtTick <= currentTideTick
   ) {
     const entry = ts.pendingSpawns[spawnIndex]!;
-    spawnAsherFromSpec(state, entry.spec, entry.laneX, events);
+    let effectiveLaneX = entry.laneX;
+    if (
+      !entry.spec.isBoss &&
+      corridorActive &&
+      effectiveLaneX !== null &&
+      Math.abs(effectiveLaneX - corridorCenterX) <= BOSS_SPAWN_SHIFT_HALF_WIDTH
+    ) {
+      effectiveLaneX =
+        ts.spawnedCount % 2 === 0 ? HIGHWAY_LANES[0]! : HIGHWAY_LANES[4]!;
+    }
+    spawnAsherFromSpec(state, entry.spec, effectiveLaneX, events);
     ts.spawnedCount += 1;
+    if (entry.spec.isBoss) {
+      bossSpawnedThisTick = true;
+      corridorActive = isBossCorridorActive(state);
+    }
     spawnIndex += 1;
   }
 
@@ -784,6 +905,11 @@ export function stepTideSpawner(
     ts.pendingSpawns.splice(0, spawnIndex);
   }
 
+  if (bossSpawnedThisTick) {
+    ts.bossWarningEmitted = false;
+  }
+
+  updateBossWarningState(state, events);
   updateTideProgress(state);
 
   if (ts.pendingSpawns.length === 0 && state.ashers.length === 0) {

@@ -5,10 +5,16 @@ import {
   adaptSimStateToRenderSnapshot,
 } from '../src/render/simAdapter.ts';
 import {
+  BOSS_CORRIDOR_HALF_WIDTH,
+  BOSS_ENGAGE_Y,
+  BOSS_ENTRANCE_SPEED_MULT,
+  BOSS_WARNING_LEAD_TICKS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
   HIGHWAY_LANES,
+  ROAD_LEFT,
+  ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TURRET_X,
@@ -16,12 +22,15 @@ import {
   createSimState,
   getDefaultTideConfig,
   hashSimState,
+  isBossCorridorActive,
+  isBossEntering,
   makeWardenSpec,
   stepSim,
   type Asher,
   type BossAbilityEvent,
   type BossPhaseChangeEvent,
   type BossSpawnEvent,
+  type BossWarningEvent,
   type HitEvent,
   type KillEvent,
   type OverheatEvent,
@@ -876,5 +885,535 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     }
     expect(spitter.vy).toBeGreaterThan(0);
     expect(spitter.y).toBeGreaterThan(220);
+  });
+
+  it('emits boss_warning at tick 60 on Tide 5, drives RenderSnapshot warning progress 0->1, and parts center-lane escorts before Boss arrives', () => {
+    const state = createSimState(5201, {
+      totalTides: 5,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: () => getDefaultTideConfig(5),
+    });
+
+    const warnings: BossWarningEvent[] = [];
+    const renderWarnings: ReturnType<typeof adaptSimEventsToRenderEvents> = [];
+    const progressSamples: number[] = [];
+    let progressAtTick60 = -1;
+    let progressAtTick120 = -1;
+    let progressAtTick180 = -1;
+    let warningActiveBefore60 = false;
+    let warningActiveAt181 = true;
+
+    for (let t = 0; t < 181; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const snap = adaptSimStateToRenderSnapshot(state);
+      const rev = adaptSimEventsToRenderEvents(evs, state);
+
+      for (const e of evs) {
+        if (e.type === 'boss_warning') {
+          warnings.push(e);
+        }
+      }
+      for (const r of rev) {
+        if (r.type === 'boss_warning') {
+          renderWarnings.push(r);
+        }
+      }
+
+      if (state.tick < 60 && snap.bossWarningActive) {
+        warningActiveBefore60 = true;
+      }
+      if (state.tick >= 60 && state.tick <= 180) {
+        expect(snap.bossWarningActive).toBe(true);
+        expect(snap.bossWarningName).toBe('铁脊执潮者');
+        expect(snap.bossCorridorCenterX).toBe(TURRET_X);
+        expect(snap.bossCorridorHalfWidth).toBe(BOSS_CORRIDOR_HALF_WIDTH);
+        progressSamples.push(snap.bossWarningProgress ?? -1);
+        if (state.tick === 60) {
+          progressAtTick60 = snap.bossWarningProgress ?? -1;
+        } else if (state.tick === 120) {
+          progressAtTick120 = snap.bossWarningProgress ?? -1;
+        } else if (state.tick === 180) {
+          progressAtTick180 = snap.bossWarningProgress ?? -1;
+        }
+      }
+      if (state.tick === 181) {
+        warningActiveAt181 = Boolean(snap.bossWarningActive);
+      }
+    }
+
+    expect(warningActiveBefore60).toBe(false);
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toEqual({
+      type: 'boss_warning',
+      tick: 60,
+      tide: 5,
+      name: '铁脊执潮者',
+      leadTicks: BOSS_WARNING_LEAD_TICKS,
+      corridorCenterX: TURRET_X,
+      corridorHalfWidth: BOSS_CORRIDOR_HALF_WIDTH,
+    });
+    expect(renderWarnings).toEqual([
+      {
+        type: 'boss_warning',
+        tide: 5,
+        name: '铁脊执潮者',
+        leadTicks: BOSS_WARNING_LEAD_TICKS,
+        corridorCenterX: TURRET_X,
+        corridorHalfWidth: BOSS_CORRIDOR_HALF_WIDTH,
+      },
+    ]);
+    expect(progressAtTick60).toBe(0);
+    expect(progressAtTick120).toBeCloseTo(0.5, 6);
+    expect(progressAtTick180).toBe(1);
+    for (let i = 1; i < progressSamples.length; i += 1) {
+      expect(progressSamples[i]!).toBeGreaterThan(progressSamples[i - 1]!);
+    }
+    expect(warningActiveAt181).toBe(false);
+
+    // Every moving Tide 5 escort in y < 520 has parted out of the center corridor before Boss spawns at tick 181
+    const boss = findBoss(state);
+    expect(isBossEntering(boss)).toBe(true);
+    expect(isBossCorridorActive(state)).toBe(true);
+    const escorts = state.ashers.filter((a) => !a.isBoss && a.y < 520);
+    expect(escorts.length).toBeGreaterThan(0);
+    for (const escort of escorts) {
+      expect(Math.abs(escort.x - TURRET_X)).toBeGreaterThanOrEqual(BOSS_CORRIDOR_HALF_WIDTH);
+      expect(escort.x).toBeGreaterThanOrEqual(ROAD_LEFT + escort.radius - 1e-6);
+      expect(escort.x).toBeLessThanOrEqual(ROAD_RIGHT - escort.radius + 1e-6);
+    }
+
+    // Verify center-lane escorts (x=270), outer-flank spawn shifting, stationary dummy safety, and y >= 520 non-displacement
+    const customState = createSimState(5202, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: makeIronspineSoloTide(
+        [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'center_early', speed: 40, radius: 17 },
+            count: 2,
+            spawnIntervalTicks: 10,
+            startDelayTicks: 10,
+            laneX: [TURRET_X, TURRET_X],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'stationary_center', speed: 0, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 10,
+            laneX: [TURRET_X],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'deep_center', speed: 40, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 10,
+            laneX: [TURRET_X],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'warning_shifted', speed: 40, radius: 17 },
+            count: 6,
+            spawnIntervalTicks: 25,
+            startDelayTicks: 90,
+            laneX: [TURRET_X, TURRET_X + 35, TURRET_X - 45, TURRET_X, TURRET_X + 60, TURRET_X - 60],
+          },
+        ],
+        180,
+      ),
+    });
+
+    const shiftedSpawnXs: number[] = [];
+    const seenShiftedIds = new Set<number>();
+
+    for (let t = 0; t < 225; t += 1) {
+      stepSim(customState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (customState.tick === 25) {
+        // Place stationary_center at y=220 and deep_center at y=540 (>= 520)
+        const stationary = customState.ashers.find((a) => a.kind === 'stationary_center')!;
+        const deep = customState.ashers.find((a) => a.kind === 'deep_center')!;
+        stationary.x = TURRET_X;
+        stationary.y = 220;
+        deep.x = TURRET_X;
+        deep.y = 540;
+      }
+      for (const a of customState.ashers) {
+        if (a.kind === 'warning_shifted' && !seenShiftedIds.has(a.id)) {
+          seenShiftedIds.add(a.id);
+          shiftedSpawnXs.push(a.x);
+        }
+      }
+    }
+
+    // Center-lane moving escorts parted symmetrically outward to >= 95px from center (one left, one right by id % 2)
+    const partedCenter = customState.ashers.filter((a) => a.kind === 'center_early');
+    expect(partedCenter.length).toBe(2);
+    for (const c of partedCenter) {
+      expect(Math.abs(c.x - TURRET_X)).toBeGreaterThanOrEqual(BOSS_CORRIDOR_HALF_WIDTH);
+    }
+    expect(partedCenter.some((c) => c.x < TURRET_X - BOSS_CORRIDOR_HALF_WIDTH)).toBe(true);
+    expect(partedCenter.some((c) => c.x > TURRET_X + BOSS_CORRIDOR_HALF_WIDTH)).toBe(true);
+
+    // Stationary center target and deep (y >= 520) asher remain strictly untouched laterally
+    const stationary = customState.ashers.find((a) => a.kind === 'stationary_center')!;
+    expect(stationary.x).toBe(TURRET_X);
+    const deep = customState.ashers.find((a) => a.kind === 'deep_center');
+    if (deep) {
+      expect(deep.x).toBe(TURRET_X);
+    }
+
+    // All 6 center-corridor spawns (4 during warning + 2 during Boss entrance) shifted cleanly to outer flank lanes
+    expect(shiftedSpawnXs.length).toBe(6);
+    for (const sx of shiftedSpawnXs) {
+      expect(sx === HIGHWAY_LANES[0] || sx === HIGHWAY_LANES[4]).toBe(true);
+    }
+    // spawnedCount before warning_shifted[0..3] = 4,5,6,7 (even,odd,even,odd), then Boss spawns at 8, so warning_shifted[4..5] = 9,10 (odd,even)
+    expect(shiftedSpawnXs).toEqual([
+      HIGHWAY_LANES[0],
+      HIGHWAY_LANES[4],
+      HIGHWAY_LANES[0],
+      HIGHWAY_LANES[4],
+      HIGHWAY_LANES[4],
+      HIGHWAY_LANES[0],
+    ]);
+  });
+
+  it('guards Boss entrance until y >= BOSS_ENGAGE_Y (148) with 1.9x speed, full invulnerability, paused abilities, and permanent post-arrival engagement', () => {
+    const state = createSimState(5203, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({
+        damage: 100,
+        pierce: 1,
+        fireRate: 15,
+        heatPerShot: 0,
+      }),
+      tideProvider: makeIronspineSoloTide(
+        [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'mite_left', maxHp: 500, armor: 0, speed: 0, radius: 13 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X - 55],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'mite_right', maxHp: 500, armor: 0, speed: 0, radius: 13 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X + 55],
+          },
+        ],
+        0,
+      ),
+    });
+    expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+    expect(applyUpgradeCard(state, 'chassis-overheat-blast')).toBe(true);
+
+    // Tick 1: spawns Boss at y = -28.5 with entranceActive = true and 1.9x march-in velocity
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    const miteLeft = state.ashers.find((a) => a.kind === 'mite_left')!;
+    const miteRight = state.ashers.find((a) => a.kind === 'mite_right')!;
+
+    expect(boss.y).toBe(-boss.radius);
+    expect(boss.entranceComplete).toBe(false);
+    expect(isBossEntering(boss)).toBe(true);
+    expect(boss.vy).toBeCloseTo(boss.speed * BOSS_ENTRANCE_SPEED_MULT, 6);
+    expect(adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss)?.entranceActive).toBe(
+      true,
+    );
+
+    // Verify abilities stay paused while entering (even with synthetic active cooldowns)
+    boss.pressureCooldownTicks = 5;
+    boss.summonCooldownTicks = 5;
+
+    // Advance Boss to y = 100 (past TOP_ENGAGE_Y=74 so y + 28.5 = 128.5 > 74, still < BOSS_ENGAGE_Y=148)
+    boss.y = 100;
+    miteLeft.x = TURRET_X - 55;
+    miteLeft.y = 115;
+    miteRight.x = TURRET_X + 55;
+    miteRight.y = 115;
+
+    // 1. Direct continuous firing at entering Boss: 0 hits, 0 damage, advances at exact 1.9x speed, cooldowns stay paused!
+    let hitsWhileEntering = 0;
+    const yStart = boss.y;
+    for (let t = 0; t < 20; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      hitsWhileEntering += evs.filter((e) => e.type === 'hit' && e.targetId === boss.id).length;
+      expect(isBossEntering(boss)).toBe(true);
+      expect(boss.entranceComplete).toBe(false);
+      expect(boss.pressureCooldownTicks).toBe(5);
+      expect(boss.summonCooldownTicks).toBe(5);
+    }
+    expect(hitsWhileEntering).toBe(0);
+    expect(boss.hp).toBe(858);
+    expect(boss.shield).toBe(240);
+    // 20 ticks * (30 * 1.9 / 60) = 20 * 0.95 = 19 px
+    expect(boss.y).toBeCloseTo(yStart + 20 * ((boss.speed * BOSS_ENTRANCE_SPEED_MULT) / TICK_RATE), 4);
+
+    // 2. Shooting miteLeft while entering Boss sits directly between mites ricochets over to miteRight (0 bounce wasted on Boss!)
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15; t += 1) {
+      stepSim(state, { aimX: miteLeft.x, aimY: miteLeft.y, holdFire: t === 0 });
+    }
+    expect(miteLeft.hp).toBeCloseTo(500 - 65, 3);
+    expect(miteRight.hp).toBeCloseTo(500 - 112, 3);
+    expect(boss.hp).toBe(858);
+    expect(boss.shield).toBe(240);
+
+    // 3. Even a full-road overheat_blast skips entering Boss completely (0 damage, 0 knockback)
+    state.cardMods.overheatBlastRadius = 2000;
+    state.turret.spec = { ...state.turret.spec, heatPerShot: 100, maxHeat: 100 };
+    state.turret.heat = 0;
+    state.turret.overheated = false;
+    state.turret.fireCooldown = 0;
+    state.projectiles = [];
+    const yBeforeBlast = boss.y;
+    expect(yBeforeBlast).toBeLessThan(BOSS_ENGAGE_Y - 2);
+    const blastEvs = stepSim(state, { aimX: HIGHWAY_LANES[0]!, aimY: 200, holdFire: true });
+    expect(blastEvs.some((e) => e.type === 'overheat_blast')).toBe(true);
+    expect(blastEvs.some((e) => e.type === 'hit' && e.targetId === boss.id)).toBe(false);
+    expect(boss.shield).toBe(240);
+    expect(boss.hp).toBe(858);
+    expect(boss.y).toBeGreaterThan(yBeforeBlast); // Kept advancing, not knocked back!
+
+    // Clear blast overheat & mites, advance Boss until crossing BOSS_ENGAGE_Y (148)
+    state.ashers = state.ashers.filter((a) => a.isBoss);
+    state.projectiles = [];
+    state.turret.overheated = false;
+    state.turret.overheatExtraLockTicks = 0;
+    state.turret.heat = 0;
+    state.turret.spec = { ...state.turret.spec, heatPerShot: 0 };
+
+    let arrivedTick = -1;
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (boss.entranceComplete === true) {
+        arrivedTick = state.tick;
+        break;
+      }
+    }
+    expect(arrivedTick).toBeGreaterThan(0);
+    expect(boss.y).toBe(BOSS_ENGAGE_Y);
+    expect(boss.entranceComplete).toBe(true);
+    expect(isBossEntering(boss)).toBe(false);
+    expect(boss.vy).toBe(boss.speed);
+    expect(adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss)?.entranceActive).toBe(
+      false,
+    );
+
+    // 4. Immediately takes full hits cleanly on arrival!
+    state.turret.fireCooldown = 0;
+    let firstPostArrivalHit: HitEvent | undefined;
+    for (let t = 0; t < 15 && !firstPostArrivalHit; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      firstPostArrivalHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+    }
+    expect(firstPostArrivalHit).toBeDefined();
+    expect(boss.shield).toBeLessThan(240);
+
+    // 5. Even if knocked back slightly above BOSS_ENGAGE_Y later, Boss stays permanently engaged!
+    boss.y = BOSS_ENGAGE_Y - 18;
+    expect(boss.entranceComplete).toBe(true);
+    expect(isBossEntering(boss)).toBe(false);
+    expect(adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss)?.entranceActive).toBe(
+      false,
+    );
+    const shieldBeforeKnockbackShot = boss.shield;
+    state.turret.fireCooldown = 0;
+    let knockedBackHit: HitEvent | undefined;
+    for (let t = 0; t < 15 && !knockedBackHit; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      knockedBackHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+    }
+    expect(knockedBackHit).toBeDefined();
+    expect(boss.shield).toBeLessThan(shieldBeforeKnockbackShot);
+  });
+
+  it('hashes all boss warning and entrance fields deterministically with JSON round-trip equality', () => {
+    const runWarningAndEntrance = (seed: number) => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 10_000,
+        tideProvider: () => getDefaultTideConfig(5),
+      });
+      const hashes: string[] = [hashSimState(state)];
+      for (let t = 0; t < 400; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: t >= 220 });
+        hashes.push(hashSimState(state));
+        if (state.tick === 120 || state.tick === 250) {
+          // Verify JSON round-trip preserves exact hash mid-warning (120) and mid-entrance (250)
+          const cloned = JSON.parse(JSON.stringify(state)) as SimState;
+          expect(hashSimState(cloned)).toBe(hashSimState(state));
+        }
+      }
+      return { state, hashes };
+    };
+
+    const a = runWarningAndEntrance(5204);
+    const b = runWarningAndEntrance(5204);
+    expect(a.hashes).toEqual(b.hashes);
+
+    // Mutating each new field must alter hashSimState
+    const probe = createSimState(5205, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: makeIronspineSoloTide([], 0),
+    });
+    stepSim(probe, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const baseHash = hashSimState(probe);
+
+    const diffTicks = JSON.parse(JSON.stringify(probe)) as SimState;
+    diffTicks.tideState.bossWarningTicksLeft = 42;
+    expect(hashSimState(diffTicks)).not.toBe(baseHash);
+
+    const diffName = JSON.parse(JSON.stringify(probe)) as SimState;
+    diffName.tideState.bossWarningName = '铁脊执潮者';
+    expect(hashSimState(diffName)).not.toBe(baseHash);
+
+    const diffEmitted = JSON.parse(JSON.stringify(probe)) as SimState;
+    diffEmitted.tideState.bossWarningEmitted = true;
+    expect(hashSimState(diffEmitted)).not.toBe(baseHash);
+
+    const diffEntrance = JSON.parse(JSON.stringify(probe)) as SimState;
+    diffEntrance.ashers.find((x) => x.isBoss)!.entranceComplete = true;
+    expect(hashSimState(diffEntrance)).not.toBe(baseHash);
+  });
+
+  it('[Audit BUG 1 P1] steers moving ashers around wall-side stationary obstacles without pinning deadlock or sprinter bulldoze overlap', () => {
+    // Case A: Halted Phase-2 Ironspine Boss near left wall (x = 95, r = 28.5) + crawler approaching on narrow left side (x = 88, r = 17)
+    const crawlerState = createSimState(5301, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: makeIronspineSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'left_crawler', maxHp: 500, speed: 58, radius: 17 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [88],
+        },
+      ]),
+    });
+    stepSim(crawlerState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const bossA = findBoss(crawlerState);
+    const crawler = crawlerState.ashers.find((a) => a.kind === 'left_crawler')!;
+    bossA.entranceComplete = true;
+    bossA.formIndex = 2;
+    bossA.stopRange = DEFENSE_LINE_Y - 360;
+    bossA.x = 95;
+    bossA.y = 360;
+    bossA.vy = 0;
+    bossA.pressureCooldownTicks = 9999;
+    bossA.summonCooldownTicks = 9999;
+    bossA.summonedInPhaseCount = 7;
+
+    crawler.x = 88;
+    crawler.y = 300;
+    crawler.vy = 58;
+
+    let minCrawlerDist = Number.POSITIVE_INFINITY;
+    for (let t = 0; t < 240; t += 1) {
+      stepSim(crawlerState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const d = Math.hypot(crawler.x - bossA.x, crawler.y - bossA.y);
+      if (d < minCrawlerDist) minCrawlerDist = d;
+    }
+    expect(bossA.x).toBe(95);
+    expect(bossA.y).toBe(360);
+    // Crawler must steer right around Boss and advance well past y = 420 (not pinned dead at y = 326.85)
+    expect(crawler.y).toBeGreaterThan(420);
+    expect(minCrawlerDist).toBeGreaterThanOrEqual((bossA.radius + crawler.radius) * 0.9);
+
+    // Case B: Halted spitter near left wall (x = 95, r = 17) + armored (x = 85, r = 20, speed = 44)
+    const armoredState = createSimState(5302, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: () => ({
+        tide: 1,
+        name: '靠墙静止绕行测试',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'wall_spitter', archetype: 'spitter', maxHp: 500, speed: 50, radius: 17, stopRange: DEFENSE_LINE_Y - 520 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [95],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'wall_armored', archetype: 'armored', maxHp: 500, speed: 44, radius: 20 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [85],
+          },
+        ],
+      }),
+    });
+    stepSim(armoredState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const spitter = armoredState.ashers.find((a) => a.kind === 'wall_spitter')!;
+    const armored = armoredState.ashers.find((a) => a.kind === 'wall_armored')!;
+    spitter.x = 95;
+    spitter.y = 520;
+    spitter.vy = 0;
+    armored.x = 85;
+    armored.y = 460;
+    armored.vy = 44;
+
+    for (let t = 0; t < 240; t += 1) {
+      stepSim(armoredState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(spitter.x).toBe(95);
+    expect(spitter.y).toBe(520);
+    expect(armored.y).toBeGreaterThan(570);
+
+    // Case C: Fast sprinter (r = 14, speed = 96) approaching Boss (x = 95, y = 360) from x = 88 must NOT bulldoze through Boss hitbox
+    const sprinterState = createSimState(5303, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: makeIronspineSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'left_sprinter', archetype: 'sprinter', maxHp: 500, speed: 96, radius: 14 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [88],
+        },
+      ]),
+    });
+    stepSim(sprinterState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const bossC = findBoss(sprinterState);
+    const sprinter = sprinterState.ashers.find((a) => a.kind === 'left_sprinter')!;
+    bossC.entranceComplete = true;
+    bossC.formIndex = 2;
+    bossC.stopRange = DEFENSE_LINE_Y - 360;
+    bossC.x = 95;
+    bossC.y = 360;
+    bossC.vy = 0;
+    bossC.pressureCooldownTicks = 9999;
+    bossC.summonCooldownTicks = 9999;
+    bossC.summonedInPhaseCount = 7;
+
+    sprinter.x = 88;
+    sprinter.y = 300;
+    sprinter.vy = 96;
+
+    let minSprinterDist = Number.POSITIVE_INFINITY;
+    for (let t = 0; t < 150; t += 1) {
+      stepSim(sprinterState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const d = Math.hypot(sprinter.x - bossC.x, sprinter.y - bossC.y);
+      if (d < minSprinterDist) minSprinterDist = d;
+    }
+    expect(sprinter.y).toBeGreaterThan(420);
+    expect(minSprinterDist).toBeGreaterThanOrEqual((bossC.radius + sprinter.radius) * 0.9);
   });
 });

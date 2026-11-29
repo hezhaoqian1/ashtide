@@ -463,10 +463,6 @@ export class DamageNumberPool {
   };
   private readonly flightRectScratchA: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   private readonly flightRectScratchB: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
-  private readonly activeViewPool: MutableDamageNumberItem[] = [];
-  private readonly activeViewScratch: DamageNumberItem[] = [];
-  private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
-  private readonly pendingSlashScratch: PendingImpactSlash[] = [];
   private packedOx: Float64Array;
   private packedOy: Float64Array;
   private packedReqX: Float64Array;
@@ -485,6 +481,10 @@ export class DamageNumberPool {
   private colMinY: Float64Array;
   private colMaxY: Float64Array;
   private colHasRect: Uint8Array;
+  private readonly activeViewPool: MutableDamageNumberItem[] = [];
+  private readonly activeViewScratch: DamageNumberItem[] = [];
+  private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
+  private readonly pendingSlashScratch: PendingImpactSlash[] = [];
   private collisionsDirty = false;
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
@@ -552,7 +552,6 @@ export class DamageNumberPool {
         }
       }
       this.slots = nextSlots;
-      this.collisionsDirty = true;
       this.packedOx = new Float64Array(nextCapacity);
       this.packedOy = new Float64Array(nextCapacity);
       this.packedReqX = new Float64Array(nextCapacity);
@@ -565,6 +564,7 @@ export class DamageNumberPool {
       this.colMinY = new Float64Array(nextCapacity);
       this.colMaxY = new Float64Array(nextCapacity);
       this.colHasRect = new Uint8Array(nextCapacity);
+      this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
     if (!this.config.handoffEnabled) {
@@ -871,7 +871,7 @@ export class DamageNumberPool {
     entityAnchor: EntityAnchor | null,
     chainedFrom: DamageNumberSlot | null,
     tier: DamageNumberTier,
-  ): { readonly x: number; readonly y: number; readonly resolvedDirX: 1 | -1 } {
+  ): { readonly x: number; readonly y: number; readonly resolvedDirX: 1 | -1; readonly hadOverlap: boolean } {
     const safeRect = computeSafeRect(
       risePx,
       boxWidth,
@@ -965,11 +965,11 @@ export class DamageNumberPool {
 
     const packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
     if (packedCount === 0) {
-      return { x: initialX, y: initialY, resolvedDirX };
+      return { x: initialX, y: initialY, resolvedDirX, hadOverlap: false };
     }
 
     if (!this.hasPackedOverlapFast(initialX, initialY)) {
-      return { x: initialX, y: initialY, resolvedDirX };
+      return { x: initialX, y: initialY, resolvedDirX, hadOverlap: false };
     }
 
     // For target-anchored combo cascades, try gentle nudges strictly along the same diagonal first
@@ -998,7 +998,7 @@ export class DamageNumberPool {
           continue;
         }
         if (!this.hasPackedOverlapFast(tx, ty)) {
-          return { x: tx, y: ty, resolvedDirX };
+          return { x: tx, y: ty, resolvedDirX, hadOverlap: false };
         }
       }
     }
@@ -1045,7 +1045,7 @@ export class DamageNumberPool {
           if (magX === 0) {
             if (!safeRect || (ringBaseX >= safeRect.minX && ringBaseX <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(ringBaseX, ty)) {
-                return { x: ringBaseX, y: ty, resolvedDirX };
+                return { x: ringBaseX, y: ty, resolvedDirX, hadOverlap: false };
               }
             }
           } else {
@@ -1053,13 +1053,13 @@ export class DamageNumberPool {
             const tx1 = ringBaseX + gx1 * stepX;
             if (!safeRect || (tx1 >= safeRect.minX && tx1 <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(tx1, ty)) {
-                return { x: tx1, y: ty, resolvedDirX };
+                return { x: tx1, y: ty, resolvedDirX, hadOverlap: false };
               }
             }
             const tx2 = ringBaseX - gx1 * stepX;
             if (!safeRect || (tx2 >= safeRect.minX && tx2 <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(tx2, ty)) {
-                return { x: tx2, y: ty, resolvedDirX };
+                return { x: tx2, y: ty, resolvedDirX, hadOverlap: false };
               }
             }
           }
@@ -1137,7 +1137,7 @@ export class DamageNumberPool {
       }
     }
 
-    return { x: fallbackX, y: fallbackY, resolvedDirX };
+    return { x: fallbackX, y: fallbackY, resolvedDirX, hadOverlap: true };
   }
 
   private tierSpec(tier: DamageNumberTier): {
@@ -1366,7 +1366,7 @@ export class DamageNumberPool {
     slot.hasBoundsOverride = hasBoundsOverride;
     slot.overrideBounds = hasBoundsOverride ? effectiveBounds : null;
 
-    if (safeRevealDelayMs <= 0) {
+    if (safeRevealDelayMs <= 0 && pos.hadOverlap) {
       this.collisionsDirty = true;
     }
     this.snapshotDirty = true;
