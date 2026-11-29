@@ -184,6 +184,9 @@ export interface BossDeathStepFeedback {
   readonly coreGlowRadius: number;
   readonly nonFlashCueAlpha: number;
   readonly nonFlashCueColor: number;
+  readonly nonFlashCueX: number;
+  readonly nonFlashCueY: number;
+  readonly nonFlashCueRadius: number;
 }
 
 interface MutableBossExplosionBlast {
@@ -302,6 +305,9 @@ interface MutableBossDeathStepFeedback {
   coreGlowRadius: number;
   nonFlashCueAlpha: number;
   nonFlashCueColor: number;
+  nonFlashCueX: number;
+  nonFlashCueY: number;
+  nonFlashCueRadius: number;
 }
 
 interface ScheduledDetonation {
@@ -1018,6 +1024,9 @@ export class BossDeathFxController {
     coreGlowRadius: 0,
     nonFlashCueAlpha: 0,
     nonFlashCueColor: BOSS_DEATH_NON_FLASH_RING_COLOR,
+    nonFlashCueX: 0,
+    nonFlashCueY: 0,
+    nonFlashCueRadius: 0,
   };
 
   private sequenceRunning = false;
@@ -1148,6 +1157,9 @@ export class BossDeathFxController {
     fb.coreGlowRadius = 0;
     fb.nonFlashCueAlpha = 0;
     fb.nonFlashCueColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+    fb.nonFlashCueX = this.originX;
+    fb.nonFlashCueY = this.originY;
+    fb.nonFlashCueRadius = 0;
 
     if (!this.sequenceRunning) {
       return fb;
@@ -1216,6 +1228,9 @@ export class BossDeathFxController {
     let bestGlowY = this.originY;
     let bestGlowRadius = 0;
     let bestNonFlashAlpha = 0;
+    let bestNonFlashX = this.originX;
+    let bestNonFlashY = this.originY;
+    let bestNonFlashRadius = 0;
 
     for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
       const m = this.blastMeta[i];
@@ -1234,6 +1249,9 @@ export class BossDeathFxController {
         const cueAlpha = slot.alpha * 0.72;
         if (cueAlpha > bestNonFlashAlpha) {
           bestNonFlashAlpha = cueAlpha;
+          bestNonFlashX = slot.x;
+          bestNonFlashY = slot.y;
+          bestNonFlashRadius = slot.radius * 1.15;
         }
       }
     }
@@ -1245,12 +1263,18 @@ export class BossDeathFxController {
       fb.coreGlowY = bestGlowY;
       fb.coreGlowRadius = fb.coreGlowAlpha > 0 ? bestGlowRadius : 0;
       fb.nonFlashCueAlpha = 0;
+      fb.nonFlashCueX = this.originX;
+      fb.nonFlashCueY = this.originY;
+      fb.nonFlashCueRadius = 0;
     } else {
       fb.coreGlowAlpha = 0;
       fb.coreGlowX = this.originX;
       fb.coreGlowY = this.originY;
       fb.coreGlowRadius = 0;
       fb.nonFlashCueAlpha = clamp(bestNonFlashAlpha, 0, 0.76);
+      fb.nonFlashCueX = bestNonFlashX;
+      fb.nonFlashCueY = bestNonFlashY;
+      fb.nonFlashCueRadius = fb.nonFlashCueAlpha > 0 ? bestNonFlashRadius : 0;
     }
 
     // Check if entire spectacle has completed cleanly
@@ -1340,6 +1364,9 @@ export class BossDeathFxController {
     fb.coreGlowRadius = 0;
     fb.nonFlashCueAlpha = 0;
     fb.nonFlashCueColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+    fb.nonFlashCueX = 0;
+    fb.nonFlashCueY = 0;
+    fb.nonFlashCueRadius = 0;
   }
 
   private hasPendingOrActiveWork(): boolean {

@@ -16,3 +16,4 @@ export * from './damageAggregator';
 export * from './hordeVisuals';
 export * from './bossPresentation';
 export * from './bossDeathFx';
+export * from './throttleRedline';

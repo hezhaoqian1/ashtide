@@ -24,6 +24,7 @@ export type {
   PlayHitSoundOptions,
   ProceduralSoundEngineOptions,
   AudioScheduledSourceNodeLike,
+  ThrottleChangeEventLike,
 } from './types.ts';
 export { MAX_VOICES, ProceduralSoundEngine } from './soundEngine.ts';
 export type { SoundEngineEvent } from './soundEngine.ts';

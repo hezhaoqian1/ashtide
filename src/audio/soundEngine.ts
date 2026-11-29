@@ -22,9 +22,10 @@ import type {
   OscillatorNodeLike,
   PlayHitSoundOptions,
   ProceduralSoundEngineOptions,
+  ThrottleChangeEventLike,
 } from './types.ts';
 
-export type SoundEngineEvent = SimEvent | BossWarningEventLike;
+export type SoundEngineEvent = SimEvent | BossWarningEventLike | ThrottleChangeEventLike;
 
 export const MAX_VOICES = MAX_AUDIO_VOICES;
 
@@ -55,6 +56,9 @@ const TURRET_HIT_THROTTLE_MS = 120;
 const BOSS_WARNING_THROTTLE_MS = 1000;
 const BOSS_PHASE_CHANGE_THROTTLE_MS = 120;
 const BOSS_DEATH_THROTTLE_MS = 180;
+const THROTTLE_CHANGE_THROTTLE_MS = 45;
+const REDLINE_ENTER_THROTTLE_MS = 750;
+const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
   new (): AudioContextLike;
@@ -148,6 +152,23 @@ function clamp01(value: number): number {
     return 1;
   }
   return value;
+}
+
+function sanitizeThrottleTier(value: number, fallback: 0 | 1 | 2 | 3 = 0): 0 | 1 | 2 | 3 {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  const rounded = Math.round(value);
+  if (rounded <= 0) {
+    return 0;
+  }
+  if (rounded === 1) {
+    return 1;
+  }
+  if (rounded === 2) {
+    return 2;
+  }
+  return 3;
 }
 
 function dbToGain(db: number): number {
@@ -448,6 +469,9 @@ export class ProceduralSoundEngine {
           break;
         case 'upgrade_picked':
           this.playUpgradeSelect();
+          break;
+        case 'throttle_change':
+          this.playThrottleChange(event.tier, event.prevTier);
           break;
         case 'upgrade_offered':
         case 'run_end':
@@ -1763,6 +1787,107 @@ export class ProceduralSoundEngine {
           durationSec: 0.09,
           attackSec: 0.001,
           peakGain: base * 0.85,
+        },
+      ],
+      [],
+      slot,
+    );
+  }
+
+  playThrottleChange(tier: number, prevTier?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const clampedTier = sanitizeThrottleTier(tier, 0);
+    const clampedPrevTier =
+      prevTier !== undefined ? sanitizeThrottleTier(prevTier, clampedTier) : clampedTier;
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'throttle_change',
+      throttleMs: THROTTLE_CHANGE_THROTTLE_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const baseHz = THROTTLE_TIER_PITCH_HZ[clampedTier];
+    const endHz =
+      clampedTier > clampedPrevTier
+        ? baseHz * 1.12
+        : clampedTier < clampedPrevTier
+          ? baseHz * 0.9
+          : undefined;
+
+    return this.renderVoice(
+      [
+        // Crisp pitch-stepped industrial resonant body (48ms)
+        {
+          shape: 'triangle',
+          startHz: baseHz,
+          endHz,
+          durationSec: 0.048,
+          attackSec: 0.002,
+          peakGain: 0.13,
+        },
+      ],
+      [
+        // Tactile high-passed steel ratchet click transient (22ms)
+        {
+          color: 'white',
+          durationSec: 0.022,
+          attackSec: 0.001,
+          peakGain: 0.08,
+          filter: {
+            type: 'highpass',
+            startHz: 2400 + clampedTier * 300,
+            q: 1.5,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playRedlineEnter(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'redline_enter',
+      throttleMs: REDLINE_ENTER_THROTTLE_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    return this.renderVoice(
+      [
+        // Warm low-mid thermal lock-in fundamental (330Hz triangle, 125ms)
+        {
+          shape: 'triangle',
+          startHz: 330,
+          durationSec: 0.125,
+          attackSec: 0.012,
+          peakGain: 0.08,
+          filter: {
+            type: 'lowpass',
+            startHz: 1200,
+            q: 0.7,
+          },
+        },
+        // Soft fifth harmonic shimmer (495Hz sine, 125ms)
+        {
+          shape: 'sine',
+          startHz: 495,
+          durationSec: 0.125,
+          attackSec: 0.016,
+          peakGain: 0.055,
         },
       ],
       [],

@@ -1,0 +1,809 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_REDLINE_DAMAGE_BONUS,
+  DEFAULT_REDLINE_MAX_RATIO,
+  DEFAULT_REDLINE_MIN_RATIO,
+  DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+  HORDE_ELITE_HARDNESS,
+  HORDE_ELITE_RADIUS_PX,
+  HORDE_HITSTOP_DENSE_THRESHOLD,
+  HORDE_MULTIKILL_THRESHOLD,
+  OVERDRIVE_SHIMMER_HZ,
+  REDLINE_PULSE_HZ,
+  THROTTLE_SWITCH_FLASH_MS,
+  THROTTLE_TIER_LABELS,
+  createThrottleRedlineScratch,
+  hitTestThrottleControl,
+  readOptionalTurretThrottle,
+  resolveHordeHitHitstopKind,
+  resolveHordeKillHitstopKind,
+  resolveThrottleRedlineState,
+  type HordeHitHitstopInput,
+  type HordeKillHitstopInput,
+  type MutableOptionalSimThrottleFields,
+  type ThrottleRedlineInput,
+} from '../src/render/throttleRedline';
+
+const HEAT_TROUGH_BG_HEX = 0x1f242d;
+const HUD_BAR_BG_HEX = 0x13161d;
+
+function parseCssHex(cssHex: string): number {
+  const match = /^#([0-9a-fA-F]{6})$/.exec(cssHex.trim());
+  if (!match || !match[1]) {
+    throw new Error(`Invalid CSS hex color: ${cssHex}`);
+  }
+  return Number.parseInt(match[1], 16);
+}
+
+function srgbChannelToLinear(channel8Bit: number): number {
+  const s = channel8Bit / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(hex: number): number {
+  const r = (hex >> 16) & 0xff;
+  const g = (hex >> 8) & 0xff;
+  const b = hex & 0xff;
+  return (
+    0.2126 * srgbChannelToLinear(r) +
+    0.7152 * srgbChannelToLinear(g) +
+    0.0722 * srgbChannelToLinear(b)
+  );
+}
+
+function wcagContrastRatio(fgHex: number, bgHex: number): number {
+  const l1 = relativeLuminance(fgHex);
+  const l2 = relativeLuminance(bgHex);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function makeRedlineInput(overrides: Partial<ThrottleRedlineInput> = {}): ThrottleRedlineInput {
+  return {
+    heatRatio: 0.25,
+    overheated: false,
+    visualTimeMs: 1000,
+    ...overrides,
+  };
+}
+
+function makeKillHitstopInput(
+  overrides: Partial<HordeKillHitstopInput> = {},
+): HordeKillHitstopInput {
+  return {
+    activeAsherCount: 8,
+    isBoss: false,
+    isCrit: false,
+    radius: 17,
+    kind: 'crawler',
+    sameTickKillCount: 1,
+    ...overrides,
+  };
+}
+
+function makeHitHitstopInput(overrides: Partial<HordeHitHitstopInput> = {}): HordeHitHitstopInput {
+  return {
+    activeAsherCount: 8,
+    isCrit: false,
+    armorMitigated: false,
+    hardness: 0.1,
+    ...overrides,
+  };
+}
+
+describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and dense-horde hitstop gating', () => {
+  describe('1. Heat zones, boundary clamping, NaN safety, and zero-GC scratch reuse', () => {
+    it('classifies cool, warm, redline [0.70..0.90], critical (>0.90), and overheated zones accurately', () => {
+      const a11y = { flashEnabled: true, flashIntensity: 1 };
+
+      const coolZero = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0 }), a11y);
+      expect(coolZero.zone).toBe('cool');
+      expect(coolZero.inRedlineZone).toBe(false);
+      expect(coolZero.inCriticalZone).toBe(false);
+      expect(coolZero.barFillColor).toBe(0x38bdf8);
+
+      const coolEdge = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.449 }), a11y);
+      expect(coolEdge.zone).toBe('cool');
+
+      const warmStart = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.45 }), a11y);
+      expect(warmStart.zone).toBe('warm');
+      expect(warmStart.inRedlineZone).toBe(false);
+      expect(warmStart.inCriticalZone).toBe(false);
+      expect(warmStart.barFillColor).toBe(0xf2a649);
+
+      const warmEnd = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.699 }), a11y);
+      expect(warmEnd.zone).toBe('warm');
+
+      const redlineMin = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: DEFAULT_REDLINE_MIN_RATIO, throttleTier: 2 }),
+        a11y,
+      );
+      expect(redlineMin.zone).toBe('redline');
+      expect(redlineMin.inRedlineZone).toBe(true);
+      expect(redlineMin.inCriticalZone).toBe(false);
+      expect(redlineMin.redlineBadgeText).toBe('红线 +28%');
+
+      const redlineMax = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: DEFAULT_REDLINE_MAX_RATIO, throttleTier: 2 }),
+        a11y,
+      );
+      expect(redlineMax.zone).toBe('redline');
+      expect(redlineMax.inRedlineZone).toBe(true);
+      expect(redlineMax.inCriticalZone).toBe(false);
+
+      const criticalStart = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.901, throttleTier: 3 }),
+        a11y,
+      );
+      expect(criticalStart.zone).toBe('critical');
+      expect(criticalStart.inRedlineZone).toBe(false);
+      expect(criticalStart.inCriticalZone).toBe(true);
+      expect(criticalStart.barFillColor).toBe(0xf87171);
+      expect(criticalStart.redlineBadgeText).toBe('临界');
+
+      const overheated = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 0.8,
+          overheated: true,
+          throttleTier: 3,
+          inRedlineZone: true,
+        }),
+        a11y,
+      );
+      expect(overheated.zone).toBe('overheated');
+      expect(overheated.inRedlineZone).toBe(false);
+      expect(overheated.inCriticalZone).toBe(false);
+      expect(overheated.barFillColor).toBe(0xef4444);
+      expect(overheated.redlineBadgeText).toBe('');
+      expect(overheated.redlineGlowAlpha).toBe(0);
+      expect(overheated.overdriveShimmerAlpha).toBe(0);
+    });
+
+    it('resolves all 4 throttle tiers, defaults safely without sim throttle, and honors explicit label/bonus', () => {
+      const a11y = { flashEnabled: true, flashIntensity: 1 };
+
+      const noSim = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.8 }), a11y);
+      expect(noSim.hasSimThrottle).toBe(false);
+      expect(noSim.tier).toBe(1);
+      expect(noSim.tierLabel).toBe(THROTTLE_TIER_LABELS[1]);
+      expect(noSim.turretTierColor).toBe(0xe2e8f0);
+      expect(noSim.inRedlineZone).toBe(true);
+      expect(noSim.redlineBadgeText).toBe('');
+      expect(noSim.overdriveShimmerAlpha).toBe(0);
+
+      const expectedTierColors = [0x7dd3fc, 0xe2e8f0, 0xfbbf24, 0xf97316] as const;
+      for (let tier = 0; tier <= 3; tier += 1) {
+        const state = resolveThrottleRedlineState(
+          makeRedlineInput({ throttleTier: tier, heatRatio: 0.5 }),
+          a11y,
+        );
+        expect(state.hasSimThrottle).toBe(true);
+        expect(state.tier).toBe(tier);
+        expect(state.tierLabel).toBe(THROTTLE_TIER_LABELS[tier]);
+        expect(state.turretTierColor).toBe(expectedTierColors[tier]);
+        if (tier === 3) {
+          expect(state.overdriveShimmerAlpha).toBeGreaterThan(0);
+          expect(state.overdriveShimmerAlpha).toBeLessThanOrEqual(0.3);
+        } else {
+          expect(state.overdriveShimmerAlpha).toBe(0);
+        }
+      }
+
+      // Clamping out-of-range tiers and custom label / custom damage bonus
+      const clampedLow = resolveThrottleRedlineState(
+        makeRedlineInput({ throttleTier: -5, throttleLabel: '  节能  ' }),
+        a11y,
+      );
+      expect(clampedLow.tier).toBe(0);
+      expect(clampedLow.tierLabel).toBe('节能');
+
+      const clampedHigh = resolveThrottleRedlineState(
+        makeRedlineInput({
+          throttleTier: 99,
+          heatRatio: 0.82,
+          redlineDamageBonus: 0.35,
+        }),
+        a11y,
+      );
+      expect(clampedHigh.tier).toBe(3);
+      expect(clampedHigh.redlineBadgeText).toBe('红线 +35%');
+
+      // Explicit inRedlineZone override when not overheated
+      const explicitRedline = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.68, throttleTier: 2, inRedlineZone: true }),
+        a11y,
+      );
+      expect(explicitRedline.inRedlineZone).toBe(true);
+      expect(explicitRedline.zone).toBe('redline');
+      expect(explicitRedline.redlineBadgeText).toBe('红线 +28%');
+
+      const explicitExcluded = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.8, throttleTier: 2, inRedlineZone: false }),
+        a11y,
+      );
+      expect(explicitExcluded.inRedlineZone).toBe(false);
+      expect(explicitExcluded.zone).toBe('warm');
+      expect(explicitExcluded.redlineBadgeText).toBe('');
+    });
+
+    it('clamps NaN, non-finite, and out-of-bounds values cleanly without propagating NaN', () => {
+      const state = resolveThrottleRedlineState(
+        {
+          heatRatio: Number.NaN,
+          overheated: false,
+          visualTimeMs: Number.NaN,
+          throttleTier: Number.NaN,
+          redlineMinRatio: Number.NaN,
+          redlineMaxRatio: Number.POSITIVE_INFINITY,
+          redlineDamageBonus: Number.NaN,
+          switchFlashElapsedMs: Number.NaN,
+        },
+        { flashEnabled: true, flashIntensity: Number.NaN },
+      );
+
+      expect(state.hasSimThrottle).toBe(false);
+      expect(state.tier).toBe(1);
+      expect(state.heatRatio).toBe(0);
+      expect(state.redlineMinRatio).toBe(DEFAULT_REDLINE_MIN_RATIO);
+      expect(state.redlineMaxRatio).toBe(DEFAULT_REDLINE_MAX_RATIO);
+      expect(state.redlineDamageBonus).toBe(DEFAULT_REDLINE_DAMAGE_BONUS);
+      expect(state.zone).toBe('cool');
+      expect(Number.isFinite(state.redlineGlowAlpha)).toBe(true);
+      expect(Number.isFinite(state.overdriveShimmerAlpha)).toBe(true);
+      expect(Number.isFinite(state.switchFlashAlpha)).toBe(true);
+      expect(state.switchFlashAlpha).toBe(0);
+      expect(state.switchSteadyRimAlpha).toBe(0);
+
+      // Inverted min/max normalizes so min <= max
+      const inverted = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 1.5, redlineMinRatio: 0.92, redlineMaxRatio: 0.72 }),
+        { flashEnabled: true, flashIntensity: 2.5 },
+      );
+      expect(inverted.heatRatio).toBe(1);
+      expect(inverted.redlineMinRatio).toBe(0.72);
+      expect(inverted.redlineMaxRatio).toBe(0.92);
+      expect(inverted.zone).toBe('critical');
+    });
+
+    it('reuses createThrottleRedlineScratch() in-place (zero-GC) and overwrites all stale fields', () => {
+      const scratch = createThrottleRedlineScratch();
+
+      const hot = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 0.82,
+          throttleTier: 3,
+          visualTimeMs: 450,
+          switchFlashElapsedMs: 30,
+        }),
+        { flashEnabled: true, flashIntensity: 1 },
+        scratch,
+      );
+      expect(hot).toBe(scratch);
+      expect(hot.hasSimThrottle).toBe(true);
+      expect(hot.inRedlineZone).toBe(true);
+      expect(hot.redlineGlowAlpha).toBeGreaterThan(0);
+      expect(hot.overdriveShimmerAlpha).toBeGreaterThan(0);
+      expect(hot.switchFlashAlpha).toBeGreaterThan(0);
+      expect(hot.redlineBadgeText).toBe('红线 +28%');
+
+      const cool = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 0.1,
+          visualTimeMs: 900,
+        }),
+        { flashEnabled: false, flashIntensity: 1 },
+        scratch,
+      );
+      expect(cool).toBe(scratch);
+      expect(cool.hasSimThrottle).toBe(false);
+      expect(cool.tier).toBe(1);
+      expect(cool.zone).toBe('cool');
+      expect(cool.inRedlineZone).toBe(false);
+      expect(cool.redlineGlowAlpha).toBe(0);
+      expect(cool.redlineSteadyBorderAlpha).toBe(0);
+      expect(cool.overdriveShimmerAlpha).toBe(0);
+      expect(cool.switchFlashAlpha).toBe(0);
+      expect(cool.switchSteadyRimAlpha).toBe(0);
+      expect(cool.redlineBadgeText).toBe('');
+    });
+  });
+
+  describe('2. WCAG 2.1 SC 2.3.1 pulse safety, WCAG 1.4.11 / AA contrast, and flash accessibility', () => {
+    it('keeps REDLINE_PULSE_HZ and OVERDRIVE_SHIMMER_HZ strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1)', () => {
+      expect(REDLINE_PULSE_HZ).toBeGreaterThan(0);
+      expect(REDLINE_PULSE_HZ).toBeLessThan(2.0);
+      expect(OVERDRIVE_SHIMMER_HZ).toBeGreaterThan(0);
+      expect(OVERDRIVE_SHIMMER_HZ).toBeLessThan(2.0);
+
+      const scratch = createThrottleRedlineScratch();
+      const durationSec = 4;
+      const stepMs = 10;
+      const sampleCount = (durationSec * 1000) / stepMs;
+      const redlineSamples: number[] = [];
+      const shimmerSamples: number[] = [];
+
+      for (let s = 0; s <= sampleCount; s += 1) {
+        const res = resolveThrottleRedlineState(
+          makeRedlineInput({
+            heatRatio: 0.8,
+            throttleTier: 3,
+            visualTimeMs: s * stepMs,
+          }),
+          { flashEnabled: true, flashIntensity: 1 },
+          scratch,
+        );
+        expect(res.redlineGlowAlpha).toBeGreaterThanOrEqual(0);
+        expect(res.redlineGlowAlpha).toBeLessThanOrEqual(0.52);
+        expect(res.overdriveShimmerAlpha).toBeGreaterThanOrEqual(0);
+        expect(res.overdriveShimmerAlpha).toBeLessThanOrEqual(0.3);
+        redlineSamples.push(res.redlineGlowAlpha);
+        shimmerSamples.push(res.overdriveShimmerAlpha);
+      }
+
+      const countLocalPeaks = (samples: readonly number[]): number => {
+        let peaks = 0;
+        for (let i = 1; i < samples.length - 1; i += 1) {
+          const prev = samples[i - 1] ?? 0;
+          const curr = samples[i] ?? 0;
+          const next = samples[i + 1] ?? 0;
+          if (curr > prev && curr >= next) {
+            peaks += 1;
+          }
+        }
+        return peaks;
+      };
+
+      const redlineHz = countLocalPeaks(redlineSamples) / durationSec;
+      const shimmerHz = countLocalPeaks(shimmerSamples) / durationSec;
+
+      expect(redlineHz).toBeGreaterThan(1.0);
+      expect(redlineHz).toBeLessThan(2.0);
+      expect(shimmerHz).toBeGreaterThan(0.8);
+      expect(shimmerHz).toBeLessThan(2.0);
+    });
+
+    it('meets WCAG 1.4.11 (>= 3.0:1) for bar fills & brackets and WCAG AA (>= 4.5:1) for badge CSS', () => {
+      const scenarios: ReadonlyArray<{
+        readonly input: ThrottleRedlineInput;
+        readonly flashEnabled: boolean;
+      }> = [
+        { input: makeRedlineInput({ heatRatio: 0.2, throttleTier: 0 }), flashEnabled: true },
+        { input: makeRedlineInput({ heatRatio: 0.55, throttleTier: 1 }), flashEnabled: true },
+        { input: makeRedlineInput({ heatRatio: 0.8, throttleTier: 2 }), flashEnabled: true },
+        { input: makeRedlineInput({ heatRatio: 0.8, throttleTier: 2 }), flashEnabled: false },
+        { input: makeRedlineInput({ heatRatio: 0.95, throttleTier: 3 }), flashEnabled: true },
+        {
+          input: makeRedlineInput({ heatRatio: 0.9, overheated: true, throttleTier: 3 }),
+          flashEnabled: true,
+        },
+      ];
+
+      for (const scenario of scenarios) {
+        const state = resolveThrottleRedlineState(scenario.input, {
+          flashEnabled: scenario.flashEnabled,
+          flashIntensity: 1,
+        });
+
+        // WCAG 1.4.11 non-text contrast >= 3.0:1 vs #1f242d trough and #13161d HUD bar
+        expect(wcagContrastRatio(state.barFillColor, HEAT_TROUGH_BG_HEX)).toBeGreaterThanOrEqual(
+          3.0,
+        );
+        expect(wcagContrastRatio(state.barFillColor, HUD_BAR_BG_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(
+          wcagContrastRatio(state.redlineBracketColor, HEAT_TROUGH_BG_HEX),
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          wcagContrastRatio(state.redlineBracketColor, HUD_BAR_BG_HEX),
+        ).toBeGreaterThanOrEqual(3.0);
+
+        // WCAG AA text contrast >= 4.5:1 vs #13161d HUD bar
+        const badgeHex = parseCssHex(state.redlineBadgeColorCss);
+        expect(wcagContrastRatio(badgeHex, HUD_BAR_BG_HEX)).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it('replaces pulsing glow and switch flash with steady high-contrast cues when flashEnabled is false', () => {
+      const scratch = createThrottleRedlineScratch();
+      const observedSteadyBorders: number[] = [];
+
+      for (let t = 0; t <= 1200; t += 60) {
+        const state = resolveThrottleRedlineState(
+          makeRedlineInput({
+            heatRatio: 0.8,
+            throttleTier: 3,
+            visualTimeMs: t,
+            switchFlashElapsedMs: 45,
+          }),
+          { flashEnabled: false, flashIntensity: 1 },
+          scratch,
+        );
+
+        expect(state.redlineGlowAlpha).toBe(0);
+        expect(state.redlineSteadyBorderAlpha).toBe(0.88);
+        expect(state.redlineBracketColor).toBe(0xd99226);
+        expect(state.overdriveShimmerAlpha).toBe(0);
+        expect(state.switchFlashAlpha).toBe(0);
+        expect(state.switchSteadyRimAlpha).toBe(0.85);
+        observedSteadyBorders.push(state.redlineSteadyBorderAlpha);
+      }
+
+      expect(Math.max(...observedSteadyBorders) - Math.min(...observedSteadyBorders)).toBe(0);
+
+      // Outside the switch window, steady rim turns off cleanly
+      const expired = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 0.8,
+          throttleTier: 3,
+          switchFlashElapsedMs: THROTTLE_SWITCH_FLASH_MS,
+        }),
+        { flashEnabled: false, flashIntensity: 1 },
+      );
+      expect(expired.switchSteadyRimAlpha).toBe(0);
+      expect(expired.switchFlashAlpha).toBe(0);
+    });
+
+    it('scales glow, overdrive shimmer, and switch flash linearly with flashIntensity = 0.5', () => {
+      const input = makeRedlineInput({
+        heatRatio: 0.82,
+        throttleTier: 3,
+        visualTimeMs: 320,
+        switchFlashElapsedMs: 60,
+      });
+
+      const full = resolveThrottleRedlineState(input, { flashEnabled: true, flashIntensity: 1 });
+      const half = resolveThrottleRedlineState(input, { flashEnabled: true, flashIntensity: 0.5 });
+      const zero = resolveThrottleRedlineState(input, { flashEnabled: true, flashIntensity: 0 });
+
+      expect(full.redlineGlowAlpha).toBeGreaterThan(0);
+      expect(half.redlineGlowAlpha).toBeCloseTo(full.redlineGlowAlpha * 0.5, 6);
+      expect(zero.redlineGlowAlpha).toBe(0);
+
+      expect(full.overdriveShimmerAlpha).toBeGreaterThan(0);
+      expect(half.overdriveShimmerAlpha).toBeCloseTo(full.overdriveShimmerAlpha * 0.5, 6);
+      expect(zero.overdriveShimmerAlpha).toBe(0);
+
+      expect(full.switchFlashAlpha).toBeGreaterThan(0);
+      expect(full.switchFlashAlpha).toBeLessThanOrEqual(0.65);
+      expect(half.switchFlashAlpha).toBeCloseTo(full.switchFlashAlpha * 0.5, 6);
+      expect(zero.switchFlashAlpha).toBe(0);
+
+      // Linear switch flash decay from 0ms -> 90ms -> 180ms
+      const start = resolveThrottleRedlineState(
+        makeRedlineInput({ switchFlashElapsedMs: 0 }),
+        { flashEnabled: true, flashIntensity: 1 },
+      );
+      const mid = resolveThrottleRedlineState(
+        makeRedlineInput({ switchFlashElapsedMs: THROTTLE_SWITCH_FLASH_MS / 2 }),
+        { flashEnabled: true, flashIntensity: 1 },
+      );
+      const end = resolveThrottleRedlineState(
+        makeRedlineInput({ switchFlashElapsedMs: THROTTLE_SWITCH_FLASH_MS }),
+        { flashEnabled: true, flashIntensity: 1 },
+      );
+      expect(start.switchFlashAlpha).toBeCloseTo(0.65, 6);
+      expect(mid.switchFlashAlpha).toBeCloseTo(0.325, 6);
+      expect(end.switchFlashAlpha).toBe(0);
+      expect(start.switchSteadyRimAlpha).toBe(0);
+    });
+  });
+
+  describe('3. Non-occluding bottom-bar throttle controls layout & hit-testing', () => {
+    it('places down/badge/up cleanly between heat bar (x<=238) and AUDIO_PILL (x>=382) below y=906', () => {
+      const { down, badge, up } = DEFAULT_THROTTLE_CONTROLS_LAYOUT;
+      const heatBarEndX = 238;
+      const audioPillStartX = 382;
+      const bottomHudStartY = 906;
+
+      for (const rect of [down, badge, up]) {
+        expect(rect.x).toBeGreaterThan(heatBarEndX);
+        expect(rect.x + rect.w).toBeLessThan(audioPillStartX);
+        expect(rect.y).toBeGreaterThanOrEqual(bottomHudStartY);
+        expect(rect.w).toBeGreaterThan(0);
+        expect(rect.h).toBeGreaterThan(0);
+      }
+
+      // Strictly ordered with non-overlapping horizontal gaps
+      expect(down.x + down.w).toBeLessThan(badge.x);
+      expect(badge.x + badge.w).toBeLessThan(up.x);
+    });
+
+    it('hit-tests down/up inclusive corners and edges while rejecting badge, outside, and NaN points', () => {
+      const { down, badge, up } = DEFAULT_THROTTLE_CONTROLS_LAYOUT;
+
+      // Inclusive corners of down
+      expect(hitTestThrottleControl(down.x, down.y)).toBe('down');
+      expect(hitTestThrottleControl(down.x + down.w, down.y)).toBe('down');
+      expect(hitTestThrottleControl(down.x, down.y + down.h)).toBe('down');
+      expect(hitTestThrottleControl(down.x + down.w, down.y + down.h)).toBe('down');
+
+      // Inclusive corners of up
+      expect(hitTestThrottleControl(up.x, up.y)).toBe('up');
+      expect(hitTestThrottleControl(up.x + up.w, up.y)).toBe('up');
+      expect(hitTestThrottleControl(up.x, up.y + up.h)).toBe('up');
+      expect(hitTestThrottleControl(up.x + up.w, up.y + up.h)).toBe('up');
+
+      // Just outside edges and inside non-interactive badge / neighboring HUD elements
+      expect(hitTestThrottleControl(down.x - 0.5, down.y + 10)).toBeNull();
+      expect(hitTestThrottleControl(down.x + down.w + 0.5, down.y + 10)).toBeNull();
+      expect(hitTestThrottleControl(badge.x + badge.w * 0.5, badge.y + badge.h * 0.5)).toBeNull();
+      expect(hitTestThrottleControl(up.x - 0.5, up.y + 10)).toBeNull();
+      expect(hitTestThrottleControl(up.x + up.w + 0.5, up.y + 10)).toBeNull();
+      expect(hitTestThrottleControl(up.x + 10, up.y - 0.5)).toBeNull();
+      expect(hitTestThrottleControl(up.x + 10, up.y + up.h + 0.5)).toBeNull();
+      expect(hitTestThrottleControl(200, 930)).toBeNull();
+      expect(hitTestThrottleControl(390, 930)).toBeNull();
+      expect(hitTestThrottleControl(270, 500)).toBeNull();
+
+      // NaN / Infinity safety
+      expect(hitTestThrottleControl(Number.NaN, 930)).toBeNull();
+      expect(hitTestThrottleControl(260, Number.NaN)).toBeNull();
+      expect(hitTestThrottleControl(Number.POSITIVE_INFINITY, 930)).toBeNull();
+      expect(hitTestThrottleControl(260, Number.NEGATIVE_INFINITY)).toBeNull();
+    });
+  });
+
+  describe('4. Forward-compatible sim duck-typed reader (readOptionalTurretThrottle)', () => {
+    it('returns null for current sim turret snapshots without throttleTier and for invalid inputs', () => {
+      const legacySimTurret = {
+        x: 270,
+        y: 860,
+        aimAngle: -Math.PI / 2,
+        heat: 42,
+        maxHeat: 100,
+        overheated: false,
+      };
+
+      expect(readOptionalTurretThrottle(legacySimTurret)).toBeNull();
+      expect(readOptionalTurretThrottle(null)).toBeNull();
+      expect(readOptionalTurretThrottle(undefined)).toBeNull();
+      expect(readOptionalTurretThrottle(123)).toBeNull();
+      expect(readOptionalTurretThrottle('turret')).toBeNull();
+      expect(readOptionalTurretThrottle([])).toBeNull();
+      expect(readOptionalTurretThrottle({ throttleTier: Number.NaN })).toBeNull();
+      expect(readOptionalTurretThrottle({ throttleTier: Number.POSITIVE_INFINITY })).toBeNull();
+      expect(readOptionalTurretThrottle({ throttleTier: '2' })).toBeNull();
+    });
+
+    it('extracts and clamps optional throttle fields cleanly and supports zero-GC out reuse', () => {
+      const extracted = readOptionalTurretThrottle({
+        x: 270,
+        y: 860,
+        throttleTier: 2,
+        throttleLabel: '急射',
+        inRedlineZone: true,
+        redlineMinRatio: 0.7,
+        redlineMaxRatio: 0.9,
+        redlineDamageBonus: 0.28,
+      });
+
+      expect(extracted).toEqual({
+        throttleTier: 2,
+        throttleLabel: '急射',
+        inRedlineZone: true,
+        redlineMinRatio: 0.7,
+        redlineMaxRatio: 0.9,
+        redlineDamageBonus: 0.28,
+      });
+
+      const clamped = readOptionalTurretThrottle({
+        throttleTier: 7,
+        throttleLabel: '   ',
+        inRedlineZone: 'yes',
+        redlineMinRatio: -0.3,
+        redlineMaxRatio: 1.4,
+        redlineDamageBonus: -0.5,
+      });
+      expect(clamped).toEqual({
+        throttleTier: 3,
+        redlineMinRatio: 0,
+        redlineMaxRatio: 1,
+        redlineDamageBonus: 0,
+      });
+
+      // Reuse out scratch and confirm absent optional fields are cleared
+      const out: MutableOptionalSimThrottleFields = {};
+      const first = readOptionalTurretThrottle(
+        {
+          throttleTier: 3,
+          throttleLabel: '超频',
+          inRedlineZone: true,
+          redlineMinRatio: 0.72,
+          redlineMaxRatio: 0.88,
+          redlineDamageBonus: 0.3,
+        },
+        out,
+      );
+      expect(first).toBe(out);
+      expect(first?.throttleLabel).toBe('超频');
+
+      const second = readOptionalTurretThrottle({ throttleTier: 0 }, out);
+      expect(second).toBe(out);
+      expect(second?.throttleTier).toBe(0);
+      expect(second?.throttleLabel).toBeUndefined();
+      expect(second?.inRedlineZone).toBeUndefined();
+      expect(second?.redlineMinRatio).toBeUndefined();
+      expect(second?.redlineMaxRatio).toBeUndefined();
+      expect(second?.redlineDamageBonus).toBeUndefined();
+    });
+  });
+
+  describe('5. Dense-horde hitstop gating (resolveHordeKillHitstopKind & resolveHordeHitHitstopKind)', () => {
+    it('preserves 100% sparse hitstop feel below activeAsherCount < 16', () => {
+      expect(HORDE_HITSTOP_DENSE_THRESHOLD).toBe(16);
+
+      for (const count of [0, 1, 10, HORDE_HITSTOP_DENSE_THRESHOLD - 1]) {
+        expect(
+          resolveHordeKillHitstopKind(makeKillHitstopInput({ activeAsherCount: count })),
+        ).toBe('kill');
+        expect(
+          resolveHordeKillHitstopKind(
+            makeKillHitstopInput({ activeAsherCount: count, isBoss: true }),
+          ),
+        ).toBe('boss_kill');
+
+        expect(resolveHordeHitHitstopKind(makeHitHitstopInput({ activeAsherCount: count }))).toBe(
+          'normal',
+        );
+        expect(
+          resolveHordeHitHitstopKind(
+            makeHitHitstopInput({ activeAsherCount: count, armorMitigated: true }),
+          ),
+        ).toBe('armored');
+        expect(
+          resolveHordeHitHitstopKind(makeHitHitstopInput({ activeAsherCount: count, isCrit: true })),
+        ).toBe('crit');
+      }
+    });
+
+    it('gates routine grunt kills in dense hordes (>=16) while preserving boss, crit, multi-kill, and elite kills', () => {
+      // Routine grunts suppressed at activeAsherCount >= 16
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({
+            activeAsherCount: HORDE_HITSTOP_DENSE_THRESHOLD,
+            kind: 'crawler',
+            radius: HORDE_ELITE_RADIUS_PX - 1,
+            sameTickKillCount: HORDE_MULTIKILL_THRESHOLD - 1,
+          }),
+        ),
+      ).toBeNull();
+
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({
+            activeAsherCount: 80,
+            kind: 'sprinter',
+            radius: 15,
+            sameTickKillCount: 1,
+          }),
+        ),
+      ).toBeNull();
+
+      // Boss always gets 'boss_kill'
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({
+            activeAsherCount: 120,
+            isBoss: true,
+            isCrit: false,
+            radius: 12,
+            kind: 'crawler',
+            sameTickKillCount: 1,
+          }),
+        ),
+      ).toBe('boss_kill');
+
+      // Crit kill in dense horde -> 'kill'
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({ activeAsherCount: 64, isCrit: true }),
+        ),
+      ).toBe('kill');
+
+      // Multi-kill (>= 3) in dense horde -> 'kill'
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({
+            activeAsherCount: 64,
+            sameTickKillCount: HORDE_MULTIKILL_THRESHOLD,
+          }),
+        ),
+      ).toBe('kill');
+
+      // Large elite radius (>= 21px) in dense horde -> 'kill'
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({
+            activeAsherCount: 64,
+            radius: HORDE_ELITE_RADIUS_PX,
+          }),
+        ),
+      ).toBe('kill');
+
+      // Elite & Tidebringer kinds in dense horde -> 'kill'
+      for (const eliteKind of [
+        'slag-carapace',
+        'armored',
+        'warden',
+        'tidebringer-maw',
+        'tidebringer-colossus',
+      ]) {
+        expect(
+          resolveHordeKillHitstopKind(
+            makeKillHitstopInput({
+              activeAsherCount: 64,
+              kind: eliteKind,
+              radius: 16,
+              sameTickKillCount: 1,
+            }),
+          ),
+        ).toBe('kill');
+      }
+    });
+
+    it('gates routine grunt hits in dense hordes (>=16) while preserving crit, armor-mitigated, and elite-hardness hits', () => {
+      // Routine soft hits suppressed in dense horde
+      expect(
+        resolveHordeHitHitstopKind(
+          makeHitHitstopInput({
+            activeAsherCount: HORDE_HITSTOP_DENSE_THRESHOLD,
+            hardness: HORDE_ELITE_HARDNESS - 0.01,
+          }),
+        ),
+      ).toBeNull();
+
+      // High-hardness elite hits trigger 'armored'
+      expect(
+        resolveHordeHitHitstopKind(
+          makeHitHitstopInput({
+            activeAsherCount: 50,
+            hardness: HORDE_ELITE_HARDNESS,
+          }),
+        ),
+      ).toBe('armored');
+
+      // Armor-mitigated hits always trigger 'armored'
+      expect(
+        resolveHordeHitHitstopKind(
+          makeHitHitstopInput({
+            activeAsherCount: 100,
+            armorMitigated: true,
+            hardness: 0.1,
+          }),
+        ),
+      ).toBe('armored');
+
+      // Crits always trigger 'crit' (takes precedence over armorMitigated)
+      expect(
+        resolveHordeHitHitstopKind(
+          makeHitHitstopInput({
+            activeAsherCount: 100,
+            isCrit: true,
+            armorMitigated: true,
+            hardness: 0.8,
+          }),
+        ),
+      ).toBe('crit');
+
+      // NaN safety
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({
+            activeAsherCount: Number.NaN,
+            radius: Number.NaN,
+            sameTickKillCount: Number.NaN,
+          }),
+        ),
+      ).toBe('kill');
+      expect(
+        resolveHordeHitHitstopKind(
+          makeHitHitstopInput({
+            activeAsherCount: 30,
+            hardness: Number.NaN,
+          }),
+        ),
+      ).toBeNull();
+    });
+  });
+});
