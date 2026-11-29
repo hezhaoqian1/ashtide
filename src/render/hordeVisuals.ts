@@ -9,13 +9,34 @@ export const DEFAULT_DEFENSE_LINE_Y = 820;
 export const MAX_HORIZON_DUST_PUFFS = 14;
 export const MAX_HORIZON_SILHOUETTES = 22;
 export const MAX_HORIZON_HAZE_ALPHA = 0.42;
+export const MAX_HORIZON_SILHOUETTE_FILL_ALPHA = 0.48;
+export const MAX_HORIZON_SILHOUETTE_RIM_ALPHA = 0.62;
+export const MAX_HORIZON_EYE_GLOW_ALPHA = 0.48;
+export const MAX_HORIZON_MUTED_EYE_GLOW_ALPHA = 0.08;
 export const HORIZON_EYE_PULSE_MAX_HZ = 1.5;
 
 export const SWARM_LOD_ACTIVE_THRESHOLD = 36;
 export const NEAR_BREACH_DETAIL_OFFSET_Y = 220;
-export const STANDARD_FULL_HP_BAR_MAX_ACTIVE = 28;
+export const DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD = 12;
+export const STANDARD_FULL_HP_BAR_MAX_ACTIVE = 11;
 export const SWARM_LOD_HP_BAR_MIN_Y = 150;
 export const ELITE_ARMOR_THRESHOLD = 12;
+
+export const TOP_HUD_EMERGENCE_SHADOW_COLOR = 0x090c11;
+
+export interface TopHudEmergenceShadowBand {
+  readonly y: number;
+  readonly height: number;
+  readonly colorHex: number;
+  readonly alpha: number;
+}
+
+export const TOP_HUD_EMERGENCE_SHADOW_BANDS: readonly TopHudEmergenceShadowBand[] = Object.freeze([
+  Object.freeze({ y: 66, height: 3, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.48 }),
+  Object.freeze({ y: 69, height: 3, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.28 }),
+  Object.freeze({ y: 72, height: 4, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.12 }),
+  Object.freeze({ y: 76, height: 4, colorHex: TOP_HUD_EMERGENCE_SHADOW_COLOR, alpha: 0.04 }),
+]);
 
 export const HORIZON_DUST_COLORS = [0x4b5563, 0x64748b, 0x78716c] as const;
 
@@ -51,6 +72,8 @@ export interface HorizonSilhouette {
   y: number;
   width: number;
   height: number;
+  fillAlpha: number;
+  rimAlpha: number;
   eyeGlowAlpha: number;
   isLarge: boolean;
 }
@@ -140,6 +163,8 @@ function ensureScratchCapacity(state: HorizonHordeState): void {
       y: 0,
       width: 0,
       height: 0,
+      fillAlpha: 0,
+      rimAlpha: 0,
       eyeGlowAlpha: 0,
       isLarge: false,
     });
@@ -165,6 +190,8 @@ export function createHorizonHordeScratch(): HorizonHordeState {
       y: 0,
       width: 0,
       height: 0,
+      fillAlpha: 0,
+      rimAlpha: 0,
       eyeGlowAlpha: 0,
       isLarge: false,
     });
@@ -223,6 +250,8 @@ export function computeHorizonHordeState(
     for (let i = 0; i < MAX_HORIZON_SILHOUETTES; i += 1) {
       const silhouette = state.silhouettes[i];
       if (silhouette) {
+        silhouette.fillAlpha = 0;
+        silhouette.rimAlpha = 0;
         silhouette.eyeGlowAlpha = 0;
       }
     }
@@ -292,7 +321,7 @@ export function computeHorizonHordeState(
   const crowdMarginX = Math.min(12, roadWidth * 0.06);
   const crowdSpanX = Math.max(8, roadWidth - crowdMarginX * 2);
   const crowdMaxY = horizonY + HORIZON_SILHOUETTE_DEPTH_SPAN;
-  const mutedEyeGlow = clamp(0.06 + 0.05 * pressure, 0, 0.11);
+  const mutedEyeGlow = clamp(0.04 + 0.04 * pressure, 0, MAX_HORIZON_MUTED_EYE_GLOW_ALPHA);
 
   for (let i = 0; i < silhouetteCount; i += 1) {
     const silhouette = state.silhouettes[i];
@@ -329,6 +358,15 @@ export function computeHorizonHordeState(
     silhouette.y = y;
     silhouette.width = width;
     silhouette.height = height;
+    // Recessed atmospheric silhouette fill & rim ceilings keep horizon figures unmistakably background depth
+    silhouette.fillAlpha = clamp(
+      (0.18 + 0.30 * pressure) * (0.64 + 0.36 * depthNorm) * (isLarge ? 1.0 : 0.85),
+      0,
+      MAX_HORIZON_SILHOUETTE_FILL_ALPHA,
+    );
+    silhouette.rimAlpha = isLarge
+      ? clamp((0.24 + 0.38 * pressure) * (0.88 + 0.12 * depthNorm), 0, MAX_HORIZON_SILHOUETTE_RIM_ALPHA)
+      : clamp((0.14 + 0.24 * pressure) * (0.62 + 0.38 * depthNorm), 0, MAX_HORIZON_SILHOUETTE_RIM_ALPHA);
     silhouette.isLarge = isLarge;
 
     if (!flashEnabled || flashIntensity <= 0) {
@@ -338,11 +376,11 @@ export function computeHorizonHordeState(
       const pulseHz = Math.min(HORIZON_EYE_PULSE_MAX_HZ, 0.65 + ((i * 7) % 11) * 0.06);
       const pulsePhase = i * 1.37;
       const pulse = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * pulseHz + pulsePhase);
-      const activeGlow = (0.24 + 0.34 * pulse) * (0.65 + 0.35 * pressure);
+      const activeGlow = (0.16 + 0.32 * pulse) * (0.65 + 0.35 * pressure);
       silhouette.eyeGlowAlpha = clamp(
         mutedEyeGlow + (activeGlow - mutedEyeGlow) * flashIntensity,
         0,
-        0.58,
+        MAX_HORIZON_EYE_GLOW_ALPHA,
       );
     }
   }
@@ -350,6 +388,8 @@ export function computeHorizonHordeState(
   for (let i = silhouetteCount; i < MAX_HORIZON_SILHOUETTES; i += 1) {
     const silhouette = state.silhouettes[i];
     if (silhouette) {
+      silhouette.fillAlpha = 0;
+      silhouette.rimAlpha = 0;
       silhouette.eyeGlowAlpha = 0;
     }
   }
@@ -482,12 +522,26 @@ export function getEliteVisualMarker(
   };
 }
 
+function isEliteArchetype(archetype: HordeArchetype): boolean {
+  return (
+    archetype === 'warden' ||
+    archetype === 'armored' ||
+    archetype === 'splitter' ||
+    archetype === 'spitter'
+  );
+}
+
 export function shouldDrawEntityHealthBar(
   entity: HordeEntitySnapshot,
   lodTier: EntityLodTier,
   activeCount: number,
 ): boolean {
-  if (lodTier === 'elite' || entity.isBoss || sanitizeNonNegative(entity.shield) > 0) {
+  if (
+    lodTier === 'elite' ||
+    entity.isBoss ||
+    isEliteArchetype(entity.archetype) ||
+    sanitizeNonNegative(entity.shield) > 0
+  ) {
     return true;
   }
 
@@ -496,7 +550,7 @@ export function shouldDrawEntityHealthBar(
   const safeCount = sanitizeNonNegative(activeCount);
 
   if (lodTier === 'standard') {
-    return safeHp < safeMaxHp || safeCount <= STANDARD_FULL_HP_BAR_MAX_ACTIVE;
+    return safeHp < safeMaxHp || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD;
   }
 
   const safeY = sanitizeFinite(entity.y, 0);

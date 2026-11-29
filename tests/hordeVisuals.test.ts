@@ -5,11 +5,19 @@ import {
   DEFAULT_HORIZON_Y,
   DEFAULT_ROAD_LEFT,
   DEFAULT_ROAD_RIGHT,
+  DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD,
   HORIZON_DUST_COLORS,
   HORIZON_EYE_PULSE_MAX_HZ,
   MAX_HORIZON_DUST_PUFFS,
+  MAX_HORIZON_EYE_GLOW_ALPHA,
   MAX_HORIZON_HAZE_ALPHA,
+  MAX_HORIZON_MUTED_EYE_GLOW_ALPHA,
   MAX_HORIZON_SILHOUETTES,
+  MAX_HORIZON_SILHOUETTE_FILL_ALPHA,
+  MAX_HORIZON_SILHOUETTE_RIM_ALPHA,
+  STANDARD_FULL_HP_BAR_MAX_ACTIVE,
+  TOP_HUD_EMERGENCE_SHADOW_BANDS,
+  TOP_HUD_EMERGENCE_SHADOW_COLOR,
   classifyHordeEntityLod,
   computeHorizonHordeState,
   createHorizonHordeScratch,
@@ -471,11 +479,13 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
       expect(swarmLodCount).toBe(135);
       expect(skippedUndamagedFarBars).toBeGreaterThan(100);
 
-      // Low active count keeps routine grunts at 'standard' and allows full-HP bars <= 28
+      // Sparse active count (< 12) allows full-HP routine fodder bars; dense horde (>= 12) declutters them
       const farGrunt = makeEntity({ archetype: 'crawler', y: 120, hp: 60, maxHp: 60 });
       expect(classifyHordeEntityLod(farGrunt, 36, DEFAULT_DEFENSE_LINE_Y)).toBe('standard');
-      expect(shouldDrawEntityHealthBar(farGrunt, 'standard', 28)).toBe(true);
-      expect(shouldDrawEntityHealthBar(farGrunt, 'standard', 29)).toBe(false);
+      expect(DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD).toBe(12);
+      expect(STANDARD_FULL_HP_BAR_MAX_ACTIVE).toBe(11);
+      expect(shouldDrawEntityHealthBar(farGrunt, 'standard', 11)).toBe(true);
+      expect(shouldDrawEntityHealthBar(farGrunt, 'standard', 12)).toBe(false);
 
       // Shielded entity always draws its health/shield bar
       const shieldedGrunt = makeEntity({
@@ -562,6 +572,175 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
 
       expect(totalChecksum).toBeGreaterThan(0);
       expect(elapsedPerFrameMs).toBeLessThan(2);
+    });
+  });
+
+  describe('5. Dense-horde undamaged fodder HP-bar declutter', () => {
+    it('shows full-HP fodder bars when sparse (< 12) and hides untouched fodder bars when dense (>= 12)', () => {
+      const fodderArchetypes: readonly HordeArchetype[] = ['crawler', 'sprinter'];
+
+      for (const archetype of fodderArchetypes) {
+        const untouched = makeEntity({ archetype, y: 110, hp: 40, maxHp: 40, shield: 0, isBoss: false });
+        const damaged = makeEntity({ archetype, y: 110, hp: 39, maxHp: 40, shield: 0, isBoss: false });
+        const shielded = makeEntity({
+          archetype,
+          y: 110,
+          hp: 40,
+          maxHp: 40,
+          shield: 10,
+          maxShield: 10,
+          isBoss: false,
+        });
+
+        // Sparse counts (< 12) keep full-HP fodder bars visible
+        for (const sparseCount of [1, 5, 11]) {
+          expect(shouldDrawEntityHealthBar(untouched, 'standard', sparseCount)).toBe(true);
+          expect(shouldDrawEntityHealthBar(damaged, 'standard', sparseCount)).toBe(true);
+          expect(shouldDrawEntityHealthBar(shielded, 'standard', sparseCount)).toBe(true);
+        }
+
+        // Dense counts (>= 12) suppress untouched fodder bars while retaining damaged & shielded targets
+        for (const denseCount of [12, 17, 25, 30, 36]) {
+          expect(shouldDrawEntityHealthBar(untouched, 'standard', denseCount)).toBe(false);
+          expect(shouldDrawEntityHealthBar(damaged, 'standard', denseCount)).toBe(true);
+          expect(shouldDrawEntityHealthBar(shielded, 'standard', denseCount)).toBe(true);
+        }
+      }
+    });
+
+    it('always keeps HP bars visible for Boss, warden, armored, splitter, and spitter even at full HP in dense hordes', () => {
+      const protectedCases: readonly HordeEntitySnapshot[] = [
+        makeEntity({ archetype: 'warden', isBoss: true, hp: 800, maxHp: 800 }),
+        makeEntity({ archetype: 'warden', isBoss: false, hp: 300, maxHp: 300 }),
+        makeEntity({ archetype: 'crawler', isBoss: true, hp: 500, maxHp: 500 }),
+        makeEntity({ archetype: 'armored', isBoss: false, hp: 140, maxHp: 140, armor: 18 }),
+        makeEntity({ archetype: 'splitter', isBoss: false, hp: 110, maxHp: 110 }),
+        makeEntity({ archetype: 'spitter', isBoss: false, hp: 90, maxHp: 90 }),
+      ];
+
+      for (const entity of protectedCases) {
+        const tier = classifyHordeEntityLod(entity, 24, DEFAULT_DEFENSE_LINE_Y);
+        expect(tier).toBe('elite');
+        for (const count of [1, 12, 24, 30, 200]) {
+          expect(shouldDrawEntityHealthBar(entity, 'elite', count)).toBe(true);
+          expect(shouldDrawEntityHealthBar(entity, 'standard', count)).toBe(true);
+        }
+      }
+    });
+  });
+
+  describe('6. Recessed horizon silhouette alpha & contrast ceilings', () => {
+    it('bounds distant silhouette fill, rim, and eye-glow alphas for atmospheric background depth and zeroes inactive slots', () => {
+      const scratch = createHorizonHordeScratch();
+      const moderate = computeHorizonHordeState(
+        makeHorizonInput({ remainingReserve: 24, farFieldActiveCount: 4, visualTimeMs: 1200 }),
+        scratch,
+      );
+
+      expect(moderate.silhouetteCount).toBeGreaterThan(0);
+      expect(moderate.silhouetteCount).toBeLessThan(MAX_HORIZON_SILHOUETTES);
+
+      for (let i = 0; i < moderate.silhouetteCount; i += 1) {
+        const sil = moderate.silhouettes[i]!;
+        expect(sil.fillAlpha).toBeGreaterThan(0);
+        expect(sil.fillAlpha).toBeLessThanOrEqual(MAX_HORIZON_SILHOUETTE_FILL_ALPHA);
+        expect(sil.rimAlpha).toBeGreaterThan(0);
+        expect(sil.rimAlpha).toBeLessThanOrEqual(MAX_HORIZON_SILHOUETTE_RIM_ALPHA);
+        expect(sil.eyeGlowAlpha).toBeLessThanOrEqual(MAX_HORIZON_EYE_GLOW_ALPHA);
+        if (!sil.isLarge) {
+          // Routine small horizon shapes stay deeply recessed so they never read as active shootable units
+          expect(sil.rimAlpha).toBeLessThanOrEqual(0.4);
+        }
+      }
+
+      // Unused slots beyond silhouetteCount are cleanly zeroed in-place
+      for (let i = moderate.silhouetteCount; i < MAX_HORIZON_SILHOUETTES; i += 1) {
+        const sil = moderate.silhouettes[i]!;
+        expect(sil.fillAlpha).toBe(0);
+        expect(sil.rimAlpha).toBe(0);
+        expect(sil.eyeGlowAlpha).toBe(0);
+      }
+
+      // Peak pressure still preserves a subtle large-silhouette backlit ridge & capped eye glow
+      const peak = computeHorizonHordeState(
+        makeHorizonInput({ remainingReserve: 90, farFieldActiveCount: 15, visualTimeMs: 500 }),
+        scratch,
+      );
+      let maxFill = 0;
+      let maxLargeRim = 0;
+      let maxSmallRim = 0;
+      let maxEye = 0;
+      for (let i = 0; i < peak.silhouetteCount; i += 1) {
+        const sil = peak.silhouettes[i]!;
+        maxFill = Math.max(maxFill, sil.fillAlpha);
+        maxEye = Math.max(maxEye, sil.eyeGlowAlpha);
+        if (sil.isLarge) {
+          maxLargeRim = Math.max(maxLargeRim, sil.rimAlpha);
+        } else {
+          maxSmallRim = Math.max(maxSmallRim, sil.rimAlpha);
+        }
+      }
+      expect(maxFill).toBeLessThanOrEqual(MAX_HORIZON_SILHOUETTE_FILL_ALPHA);
+      expect(maxFill).toBeLessThan(0.55);
+      expect(maxSmallRim).toBeLessThanOrEqual(0.4);
+      expect(maxLargeRim).toBeGreaterThanOrEqual(0.58);
+      expect(maxLargeRim).toBeLessThanOrEqual(MAX_HORIZON_SILHOUETTE_RIM_ALPHA);
+      expect(maxEye).toBeLessThanOrEqual(MAX_HORIZON_EYE_GLOW_ALPHA);
+
+      // Muted flash-off mode stays strictly <= MAX_HORIZON_MUTED_EYE_GLOW_ALPHA
+      const muted = computeHorizonHordeState(
+        makeHorizonInput({
+          remainingReserve: 90,
+          farFieldActiveCount: 15,
+          visualTimeMs: 500,
+          flashEnabled: false,
+        }),
+        scratch,
+      );
+      for (let i = 0; i < muted.silhouetteCount; i += 1) {
+        expect(muted.silhouettes[i]!.eyeGlowAlpha).toBeLessThanOrEqual(MAX_HORIZON_MUTED_EYE_GLOW_ALPHA);
+      }
+
+      // Returning to empty reserve clears all silhouette alphas cleanly in-place
+      const cleared = computeHorizonHordeState(
+        makeHorizonInput({ remainingReserve: 0, farFieldActiveCount: 0, visualTimeMs: 1600 }),
+        scratch,
+      );
+      expect(cleared.silhouetteCount).toBe(0);
+      for (let i = 0; i < MAX_HORIZON_SILHOUETTES; i += 1) {
+        expect(cleared.silhouettes[i]!.fillAlpha).toBe(0);
+        expect(cleared.silhouettes[i]!.rimAlpha).toBe(0);
+        expect(cleared.silhouettes[i]!.eyeGlowAlpha).toBe(0);
+      }
+    });
+  });
+
+  describe('7. Pure zero-GC TOP_HUD_EMERGENCE_SHADOW_BANDS spec', () => {
+    it('exports a deeply frozen contiguous band array spanning y=66..80 in #090c11 with monotonically decreasing alpha', () => {
+      expect(Object.isFrozen(TOP_HUD_EMERGENCE_SHADOW_BANDS)).toBe(true);
+      expect(TOP_HUD_EMERGENCE_SHADOW_BANDS.length).toBeGreaterThanOrEqual(3);
+      expect(TOP_HUD_EMERGENCE_SHADOW_BANDS.length).toBeLessThanOrEqual(4);
+      expect(TOP_HUD_EMERGENCE_SHADOW_COLOR).toBe(0x090c11);
+
+      const first = TOP_HUD_EMERGENCE_SHADOW_BANDS[0]!;
+      const last = TOP_HUD_EMERGENCE_SHADOW_BANDS[TOP_HUD_EMERGENCE_SHADOW_BANDS.length - 1]!;
+      expect(first.y).toBe(66);
+      expect(last.y + last.height).toBe(80);
+
+      for (let i = 0; i < TOP_HUD_EMERGENCE_SHADOW_BANDS.length; i += 1) {
+        const band = TOP_HUD_EMERGENCE_SHADOW_BANDS[i]!;
+        expect(Object.isFrozen(band)).toBe(true);
+        expect(band.height).toBeGreaterThan(0);
+        expect(band.colorHex).toBe(0x090c11);
+        expect(band.alpha).toBeGreaterThan(0);
+        expect(band.alpha).toBeLessThan(1);
+
+        if (i > 0) {
+          const prev = TOP_HUD_EMERGENCE_SHADOW_BANDS[i - 1]!;
+          expect(band.y).toBe(prev.y + prev.height);
+          expect(band.alpha).toBeLessThan(prev.alpha);
+        }
+      }
     });
   });
 });

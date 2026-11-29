@@ -1615,7 +1615,9 @@ export class BossDeathFxController {
       slot.isNonFlashSilhouette = true;
       slot.color = BOSS_DEATH_NON_FLASH_RING_COLOR;
       slot.innerColor = SCRAP_RIM_COLORS[2];
-      slot.alpha = 0.76 * Math.pow(1 - progress, 1.25);
+      // 0xd4a56a @ 0.58 over #25282f = 3.19:1 (WCAG >= 3.0:1); exponent 1.3 matches flash decay
+      // so lum(0%) <= lum(50%) <= lum(100%) holds across the entire progress in [0, 1] lifetime.
+      slot.alpha = 0.58 * Math.pow(1 - progress, 1.3);
     }
   }
 

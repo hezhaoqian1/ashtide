@@ -19,6 +19,10 @@ export const DEFAULT_REDLINE_DAMAGE_BONUS = 0.28;
 export const REDLINE_PULSE_HZ = 1.75;
 export const OVERDRIVE_SHIMMER_HZ = 1.4;
 export const THROTTLE_SWITCH_FLASH_MS = 180;
+export const BARREL_GLOW_START_RATIO = 0.45;
+export const BARREL_GLOW_MAX_ALPHA = 0.68;
+export const BARREL_GLOW_PULSE_HZ = REDLINE_PULSE_HZ;
+export const TURRET_DARK_BG_HEX = 0x1c212b;
 
 export type HeatZoneKind = 'cool' | 'warm' | 'redline' | 'critical' | 'overheated';
 
@@ -57,6 +61,11 @@ export interface ThrottleRedlineState {
   readonly overdriveShimmerAlpha: number;
   readonly switchFlashAlpha: number;
   readonly switchSteadyRimAlpha: number;
+  readonly barrelGlowColor: number;
+  readonly barrelGlowAlpha: number;
+  readonly inDangerZone: boolean;
+  readonly dangerBorderColor: number;
+  readonly dangerBorderAlpha: number;
 }
 
 export interface MutableThrottleRedlineState {
@@ -81,7 +90,15 @@ export interface MutableThrottleRedlineState {
   overdriveShimmerAlpha: number;
   switchFlashAlpha: number;
   switchSteadyRimAlpha: number;
+  barrelGlowColor: number;
+  barrelGlowAlpha: number;
+  inDangerZone: boolean;
+  dangerBorderColor: number;
+  dangerBorderAlpha: number;
 }
+
+export type ThrottleRedlineRenderState = ThrottleRedlineState;
+export type MutableThrottleRedlineRenderState = MutableThrottleRedlineState;
 
 export interface ThrottleButtonRect {
   readonly x: number;
@@ -170,6 +187,43 @@ const OVERDRIVE_SHIMMER_MAX_ALPHA = 0.3;
 const SWITCH_FLASH_MAX_ALPHA = 0.65;
 const SWITCH_STEADY_RIM_ALPHA = 0.85;
 
+// Peripheral turret barrel thermal glow & imminent-overheat collar palette.
+// Every flash & steady tone meets blended WCAG 1.4.11 >= 3.0:1 over the recessed 0x11151d thermal vent slot
+// across redline, danger, and overheat with strict luminance monotonicity lum(0%) <= lum(50%) <= lum(100%).
+const BARREL_GLOW_COLOR_WARM_FLASH = 0xf59e0b;
+const BARREL_GLOW_COLOR_WARM_STEADY = 0xd99226;
+const BARREL_GLOW_COLOR_REDLINE_FLASH = 0xfbbf24;
+const BARREL_GLOW_COLOR_REDLINE_STEADY = 0xe5a535;
+const BARREL_GLOW_COLOR_DANGER_FLASH = 0xfb923c;
+const BARREL_GLOW_COLOR_DANGER_STEADY = 0xf58c42;
+const BARREL_GLOW_COLOR_OVERHEAT_FLASH = 0xf87171;
+const BARREL_GLOW_COLOR_OVERHEAT_STEADY = 0xf27a7a;
+
+const BARREL_GLOW_WARM_END_STEADY_ALPHA = 0.5;
+const BARREL_GLOW_REDLINE_START_STEADY_ALPHA = 0.52;
+const BARREL_GLOW_REDLINE_END_STEADY_ALPHA = 0.57;
+const BARREL_GLOW_DANGER_START_STEADY_ALPHA = 0.58;
+const BARREL_GLOW_DANGER_END_STEADY_ALPHA = 0.6;
+const BARREL_GLOW_OVERHEAT_STEADY_BASE = 0.605;
+const BARREL_GLOW_OVERHEAT_STEADY_SPAN = 0.01;
+const BARREL_GLOW_FLASH_BOOST_RATIO = 0.06;
+const BARREL_GLOW_PULSE_REDLINE_SWING = 0.04;
+const BARREL_GLOW_PULSE_DANGER_SWING = 0.045;
+const BARREL_GLOW_PULSE_OVERHEAT_SWING = 0.05;
+
+const DANGER_BORDER_COLOR_FLASH = 0xfb923c;
+const DANGER_BORDER_COLOR_STEADY = 0xe66a2e;
+const DANGER_BORDER_OVERHEAT_COLOR_FLASH = 0xf87171;
+const DANGER_BORDER_OVERHEAT_COLOR_STEADY = 0xe05d52;
+
+const DANGER_BORDER_STEADY_ALPHA = 0.8;
+const DANGER_BORDER_FLASH_BOOST = 0.08;
+const DANGER_BORDER_PULSE_SWING = 0.08;
+const DANGER_BORDER_OVERHEAT_STEADY_ALPHA = 0.84;
+const DANGER_BORDER_OVERHEAT_FLASH_BOOST = 0.06;
+const DANGER_BORDER_OVERHEAT_PULSE_SWING = 0.08;
+const DANGER_BORDER_MAX_ALPHA = 0.98;
+
 const TURRET_TIER_COLORS: readonly [number, number, number, number] = [
   0x7dd3fc,
   0xe2e8f0,
@@ -243,6 +297,11 @@ export function createThrottleRedlineScratch(): MutableThrottleRedlineState {
     overdriveShimmerAlpha: 0,
     switchFlashAlpha: 0,
     switchSteadyRimAlpha: 0,
+    barrelGlowColor: BARREL_GLOW_COLOR_WARM_FLASH,
+    barrelGlowAlpha: 0,
+    inDangerZone: false,
+    dangerBorderColor: DANGER_BORDER_COLOR_FLASH,
+    dangerBorderAlpha: 0,
   };
 }
 
@@ -282,6 +341,7 @@ export function resolveThrottleRedlineState(
       ? input.inRedlineZone
       : heatRatio >= redlineMinRatio && heatRatio <= redlineMaxRatio;
   const inCriticalZone = !overheated && !inRedlineZone && heatRatio > redlineMaxRatio;
+  const inDangerZone = !overheated && heatRatio >= redlineMaxRatio;
 
   let zone: HeatZoneKind;
   if (overheated) {
@@ -315,11 +375,15 @@ export function resolveThrottleRedlineState(
     redlineBracketAlpha = 0.78;
   }
 
+  const redlinePulse =
+    flashVisible && (inRedlineZone || inDangerZone || overheated)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * REDLINE_PULSE_HZ)
+      : 0;
+
   let redlineGlowAlpha = 0;
   if (inRedlineZone && flashVisible) {
-    const pulse = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * REDLINE_PULSE_HZ);
     redlineGlowAlpha = clamp(
-      (REDLINE_GLOW_BASE_ALPHA + REDLINE_GLOW_SWING_ALPHA * pulse) * flashIntensity,
+      (REDLINE_GLOW_BASE_ALPHA + REDLINE_GLOW_SWING_ALPHA * redlinePulse) * flashIntensity,
       0,
       REDLINE_GLOW_MAX_ALPHA,
     );
@@ -372,6 +436,98 @@ export function resolveThrottleRedlineState(
     }
   }
 
+  let barrelGlowColor: number;
+  if (overheated) {
+    barrelGlowColor = flashVisible
+      ? BARREL_GLOW_COLOR_OVERHEAT_FLASH
+      : BARREL_GLOW_COLOR_OVERHEAT_STEADY;
+  } else if (inDangerZone) {
+    barrelGlowColor = flashVisible
+      ? BARREL_GLOW_COLOR_DANGER_FLASH
+      : BARREL_GLOW_COLOR_DANGER_STEADY;
+  } else if (inRedlineZone) {
+    barrelGlowColor = flashVisible
+      ? BARREL_GLOW_COLOR_REDLINE_FLASH
+      : BARREL_GLOW_COLOR_REDLINE_STEADY;
+  } else {
+    barrelGlowColor = flashVisible
+      ? BARREL_GLOW_COLOR_WARM_FLASH
+      : BARREL_GLOW_COLOR_WARM_STEADY;
+  }
+
+  let barrelGlowAlpha = 0;
+  if (overheated || heatRatio >= BARREL_GLOW_START_RATIO) {
+    let steadyGlowAlpha: number;
+    if (overheated) {
+      steadyGlowAlpha =
+        BARREL_GLOW_OVERHEAT_STEADY_BASE + heatRatio * BARREL_GLOW_OVERHEAT_STEADY_SPAN;
+    } else if (heatRatio >= redlineMaxRatio) {
+      const dangerT = clamp01((heatRatio - redlineMaxRatio) / Math.max(0.01, 1 - redlineMaxRatio));
+      steadyGlowAlpha =
+        BARREL_GLOW_DANGER_START_STEADY_ALPHA +
+        dangerT * (BARREL_GLOW_DANGER_END_STEADY_ALPHA - BARREL_GLOW_DANGER_START_STEADY_ALPHA);
+    } else if (heatRatio >= redlineMinRatio) {
+      const rlT = clamp01(
+        (heatRatio - redlineMinRatio) / Math.max(0.01, redlineMaxRatio - redlineMinRatio),
+      );
+      steadyGlowAlpha =
+        BARREL_GLOW_REDLINE_START_STEADY_ALPHA +
+        rlT * (BARREL_GLOW_REDLINE_END_STEADY_ALPHA - BARREL_GLOW_REDLINE_START_STEADY_ALPHA);
+    } else {
+      const warmT = clamp01(
+        (heatRatio - BARREL_GLOW_START_RATIO) /
+          Math.max(0.01, redlineMinRatio - BARREL_GLOW_START_RATIO),
+      );
+      steadyGlowAlpha = warmT * BARREL_GLOW_WARM_END_STEADY_ALPHA;
+    }
+    if (flashVisible) {
+      let pulseSwing = 0;
+      if (overheated) {
+        pulseSwing = BARREL_GLOW_PULSE_OVERHEAT_SWING;
+      } else if (inDangerZone) {
+        pulseSwing = BARREL_GLOW_PULSE_DANGER_SWING;
+      } else if (inRedlineZone) {
+        pulseSwing = BARREL_GLOW_PULSE_REDLINE_SWING;
+      }
+      barrelGlowAlpha = clamp(
+        steadyGlowAlpha * (1 + BARREL_GLOW_FLASH_BOOST_RATIO * flashIntensity) +
+          pulseSwing * redlinePulse * flashIntensity,
+        0,
+        BARREL_GLOW_MAX_ALPHA,
+      );
+    } else {
+      barrelGlowAlpha = steadyGlowAlpha;
+    }
+  }
+
+  let dangerBorderColor = flashVisible ? DANGER_BORDER_COLOR_FLASH : DANGER_BORDER_COLOR_STEADY;
+  let dangerBorderAlpha = 0;
+  if (overheated) {
+    dangerBorderColor = flashVisible
+      ? DANGER_BORDER_OVERHEAT_COLOR_FLASH
+      : DANGER_BORDER_OVERHEAT_COLOR_STEADY;
+    dangerBorderAlpha = flashVisible
+      ? clamp(
+          DANGER_BORDER_OVERHEAT_STEADY_ALPHA +
+            (DANGER_BORDER_OVERHEAT_FLASH_BOOST +
+              DANGER_BORDER_OVERHEAT_PULSE_SWING * redlinePulse) *
+              flashIntensity,
+          0,
+          DANGER_BORDER_MAX_ALPHA,
+        )
+      : DANGER_BORDER_OVERHEAT_STEADY_ALPHA;
+  } else if (inDangerZone) {
+    dangerBorderAlpha = flashVisible
+      ? clamp(
+          DANGER_BORDER_STEADY_ALPHA +
+            (DANGER_BORDER_FLASH_BOOST + DANGER_BORDER_PULSE_SWING * redlinePulse) *
+              flashIntensity,
+          0,
+          DANGER_BORDER_MAX_ALPHA,
+        )
+      : DANGER_BORDER_STEADY_ALPHA;
+  }
+
   state.hasSimThrottle = hasSimThrottle;
   state.tier = tier;
   state.tierLabel = tierLabel;
@@ -393,6 +549,11 @@ export function resolveThrottleRedlineState(
   state.overdriveShimmerAlpha = overdriveShimmerAlpha;
   state.switchFlashAlpha = switchFlashAlpha;
   state.switchSteadyRimAlpha = switchSteadyRimAlpha;
+  state.barrelGlowColor = barrelGlowColor;
+  state.barrelGlowAlpha = barrelGlowAlpha;
+  state.inDangerZone = inDangerZone;
+  state.dangerBorderColor = dangerBorderColor;
+  state.dangerBorderAlpha = dangerBorderAlpha;
 
   return state;
 }

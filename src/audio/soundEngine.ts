@@ -58,6 +58,7 @@ const BOSS_PHASE_CHANGE_THROTTLE_MS = 120;
 const BOSS_DEATH_THROTTLE_MS = 180;
 const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
+export const REDLINE_WARN_COOLDOWN_MS = 900;
 const SPITTER_SPIT_THROTTLE_MS = 110;
 const SPLITTER_RUPTURE_THROTTLE_MS = 90;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
@@ -1890,6 +1891,59 @@ export class ProceduralSoundEngine {
           durationSec: 0.125,
           attackSec: 0.016,
           peakGain: 0.055,
+        },
+      ],
+      [],
+      slot,
+    );
+  }
+
+  playRedlineWarnPulse(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'redline_warn_pulse',
+      throttleMs: REDLINE_WARN_COOLDOWN_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    return this.renderVoice(
+      [
+        // Tight metallic tick 1: crisp rising thermal chirp (1180Hz -> 1420Hz, 36ms)
+        {
+          shape: 'triangle',
+          startHz: 1180,
+          endHz: 1420,
+          startOffsetSec: 0,
+          durationSec: 0.036,
+          attackSec: 0.002,
+          peakGain: 0.052,
+          filter: {
+            type: 'bandpass',
+            startHz: 1650,
+            q: 2.6,
+          },
+        },
+        // Tight metallic tick 2 (+58ms): stepped-up imminent-overheat chirp (1360Hz -> 1680Hz, 42ms)
+        {
+          shape: 'triangle',
+          startHz: 1360,
+          endHz: 1680,
+          startOffsetSec: 0.058,
+          durationSec: 0.042,
+          attackSec: 0.002,
+          peakGain: 0.062,
+          filter: {
+            type: 'bandpass',
+            startHz: 1950,
+            q: 2.8,
+          },
         },
       ],
       [],

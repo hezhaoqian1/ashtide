@@ -16,6 +16,7 @@ import {
   KillClusterer,
   SCRAP_MOLTEN_COLOR,
   THROTTLE_SWITCH_FLASH_MS,
+  TOP_HUD_EMERGENCE_SHADOW_BANDS,
   classifyHordeEntityLod,
   computeBossVisualRadius,
   computeBossWalkInRenderY,
@@ -1062,6 +1063,17 @@ export class AshtideScene extends Phaser.Scene {
   private pendingFrameShakeAngle = Math.PI / 2;
   private pendingFrameShakeDurationMs = 150;
   private pendingFrameShakeSuppressed = false;
+  private pendingFrameShakeFromBossDeath = false;
+  private readonly horizonInputScratch = {
+    remainingReserve: 0,
+    farFieldActiveCount: 0,
+    visualTimeMs: 0,
+    roadLeft: ROAD_LEFT,
+    roadRight: ROAD_RIGHT,
+    horizonY: 66,
+    flashEnabled: true,
+    flashIntensity: 1,
+  };
   private readonly renderInterp = new RenderInterpolationTracker();
   private readonly interpPosScratch: Vec2 = { x: 0, y: 0 };
   private readonly lookupPosScratch: Vec2 = { x: 0, y: 0 };
@@ -1112,6 +1124,8 @@ export class AshtideScene extends Phaser.Scene {
   private worldGfx!: Phaser.GameObjects.Graphics;
   private fxGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
+  private a11yPillsGfx!: Phaser.GameObjects.Graphics;
+  private lastA11yPillsKey = -1;
   private overlayGfx!: Phaser.GameObjects.Graphics;
 
   private tideLabel!: Phaser.GameObjects.Text;
@@ -1249,6 +1263,7 @@ export class AshtideScene extends Phaser.Scene {
     hardness: 0,
   };
   private wasInRedlineZone = false;
+  private wasInDangerZone = false;
   private lastKnownThrottleTier = 1;
   private throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
   private readonly horizonHordeScratch = createHorizonHordeScratch();
@@ -1300,6 +1315,8 @@ export class AshtideScene extends Phaser.Scene {
     this.worldGfx = this.add.graphics().setDepth(10);
     this.fxGfx = this.add.graphics().setDepth(20);
     this.hudGfx = this.add.graphics().setDepth(40).setScrollFactor(0);
+    this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
+    this.lastA11yPillsKey = -1;
     this.overlayGfx = this.add.graphics().setDepth(60).setScrollFactor(0);
 
     this.createHud();
@@ -1482,51 +1499,58 @@ export class AshtideScene extends Phaser.Scene {
     // Age prior-frame visual effects before simulating this frame so fresh flashes
     // (including 36ms armored flashes) render their full peak frame, stay intact during hitstop,
     // and damage numbers follow the synchronized "停 → 亮 → 数字" handoff.
-    this.updateVisualEffects(rawDt, effDt, frozenDt);
+    // Open frame-wide shake coalescing BEFORE updateVisualEffects so delayed kill-cluster flushes,
+    // Boss death stages, and multi-tick sim events emit at most ONE cameraShake.addImpulse per frame.
+    this.frameShakeActive = true;
+    this.pendingFrameShakeMag = 0;
+    this.pendingFrameShakeAngle = Math.PI / 2;
+    this.pendingFrameShakeDurationMs = 150;
+    this.pendingFrameShakeSuppressed = false;
+    this.pendingFrameShakeFromBossDeath = false;
 
-    if (this.sim.phase === 'upgrade') {
-      this.accumulatorMs = 0;
-      this.leftClickBuffered = false;
-      if (this.pendingCardIndex !== null) {
-        const chosenIdx = this.pendingCardIndex;
-        this.pendingCardIndex = null;
-        const choices: readonly UpgradeChoiceView[] = this.sim.upgradeChoices;
-        const picked = chosenIdx >= 0 && chosenIdx < choices.length ? choices[chosenIdx] : undefined;
-        if (picked !== undefined) {
-          this.seedHpTrails();
-          const events = stepSim(this.sim, {
-            aimX: this.aimX,
-            aimY: this.aimY,
-            holdFire: false,
-            selectedCardIndex: chosenIdx,
-          });
-          this.syncAsherByIdIndex();
-          this.seedHpTrails();
-          this.renderInterp.snap(this.sim);
-          this.consumeSimEvents(events);
-          this.accumulatorMs = 0;
-          const phaseAfterPick = this.getSimPhase();
-          if (phaseAfterPick === 'upgrade') {
-            this.enterUpgradePhase();
-          } else if (phaseAfterPick === 'victory' || phaseAfterPick === 'defeat') {
-            this.hitstopController.reset();
-            this.cameraShake.reset();
-            this.cameras.main.setScroll(0, 0);
+    try {
+      this.updateVisualEffects(rawDt, effDt, frozenDt);
+
+      if (this.sim.phase === 'upgrade') {
+        this.accumulatorMs = 0;
+        this.leftClickBuffered = false;
+        this.pendingFrameShakeMag = 0;
+        this.pendingFrameShakeSuppressed = true;
+        if (this.pendingCardIndex !== null) {
+          const chosenIdx = this.pendingCardIndex;
+          this.pendingCardIndex = null;
+          const choices: readonly UpgradeChoiceView[] = this.sim.upgradeChoices;
+          const picked =
+            chosenIdx >= 0 && chosenIdx < choices.length ? choices[chosenIdx] : undefined;
+          if (picked !== undefined) {
+            this.seedHpTrails();
+            const events = stepSim(this.sim, {
+              aimX: this.aimX,
+              aimY: this.aimY,
+              holdFire: false,
+              selectedCardIndex: chosenIdx,
+            });
+            this.ensureAsherByIdIndex();
+            this.seedHpTrails();
             this.renderInterp.snap(this.sim);
+            this.consumeSimEvents(events);
+            this.accumulatorMs = 0;
+            const phaseAfterPick = this.getSimPhase();
+            if (phaseAfterPick === 'upgrade') {
+              this.enterUpgradePhase();
+            } else if (phaseAfterPick === 'victory' || phaseAfterPick === 'defeat') {
+              this.hitstopController.reset();
+              this.cameraShake.reset();
+              this.cameras.main.setScroll(0, 0);
+              this.renderInterp.snap(this.sim);
+            }
           }
         }
-      }
-      this.prevPhase = this.getSimPhase();
-    } else if (!hitstopStep.frozen && effDt > 0) {
-      this.accumulatorMs += effDt;
-      let ticksRan = 0;
-      this.frameShakeActive = true;
-      this.pendingFrameShakeMag = 0;
-      this.pendingFrameShakeAngle = Math.PI / 2;
-      this.pendingFrameShakeDurationMs = 150;
-      this.pendingFrameShakeSuppressed = false;
+        this.prevPhase = this.getSimPhase();
+      } else if (!hitstopStep.frozen && effDt > 0) {
+        this.accumulatorMs += effDt;
+        let ticksRan = 0;
 
-      try {
         while (this.accumulatorMs >= FIXED_DT_MS && ticksRan < MAX_TICKS_PER_FRAME) {
           this.accumulatorMs -= FIXED_DT_MS;
           ticksRan += 1;
@@ -1549,7 +1573,7 @@ export class AshtideScene extends Phaser.Scene {
           if (isStressMode) {
             replenishStressAshers(this.sim, this.stressTargetCount);
           }
-          this.syncAsherByIdIndex();
+          this.ensureAsherByIdIndex();
           this.seedHpTrails();
           this.leftClickBuffered = false;
           const triggeredHitstop = this.consumeSimEvents(events);
@@ -1583,36 +1607,35 @@ export class AshtideScene extends Phaser.Scene {
             break;
           }
         }
-      } finally {
-        this.frameShakeActive = false;
-      }
 
-      const phaseAfterTicks = this.getSimPhase();
-      if (
-        this.pendingFrameShakeMag > 0 &&
-        !this.pendingFrameShakeSuppressed &&
-        phaseAfterTicks !== 'upgrade' &&
-        phaseAfterTicks !== 'victory' &&
-        phaseAfterTicks !== 'defeat'
-      ) {
-        this.cameraShake.addImpulse(
-          this.pendingFrameShakeMag,
-          this.pendingFrameShakeAngle,
-          this.pendingFrameShakeDurationMs,
-        );
+        if (this.accumulatorMs > FIXED_DT_MS * MAX_TICKS_PER_FRAME) {
+          this.accumulatorMs = 0;
+        }
+        this.prevPhase = this.getSimPhase();
+      } else {
+        this.prevPhase = this.getSimPhase();
       }
-      this.pendingFrameShakeMag = 0;
-      this.pendingFrameShakeSuppressed = false;
-
-      if (this.accumulatorMs > FIXED_DT_MS * MAX_TICKS_PER_FRAME) {
-        this.accumulatorMs = 0;
-      }
-      this.prevPhase = phaseAfterTicks;
-    } else {
-      this.prevPhase = this.getSimPhase();
+    } finally {
+      this.frameShakeActive = false;
     }
 
     const phaseNow = this.getSimPhase();
+    if (
+      this.pendingFrameShakeMag > 0 &&
+      (!this.pendingFrameShakeSuppressed || this.pendingFrameShakeFromBossDeath) &&
+      phaseNow !== 'upgrade' &&
+      phaseNow !== 'victory' &&
+      phaseNow !== 'defeat'
+    ) {
+      this.cameraShake.addImpulse(
+        this.pendingFrameShakeMag,
+        this.pendingFrameShakeAngle,
+        this.pendingFrameShakeDurationMs,
+      );
+    }
+    this.pendingFrameShakeMag = 0;
+    this.pendingFrameShakeSuppressed = false;
+    this.pendingFrameShakeFromBossDeath = false;
     this.currentRenderAlpha =
       phaseNow === 'upgrade' || phaseNow === 'victory' || phaseNow === 'defeat'
         ? 1
@@ -1944,7 +1967,7 @@ export class AshtideScene extends Phaser.Scene {
     this.asherByIdLen = ashers.length;
   }
 
-  private findAsherById(id: number): Asher | null {
+  private ensureAsherByIdIndex(): void {
     if (
       this.asherByIdRef !== this.sim.ashers ||
       this.asherByIdTick !== this.sim.tick ||
@@ -1952,6 +1975,10 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       this.syncAsherByIdIndex();
     }
+  }
+
+  private findAsherById(id: number): Asher | null {
+    this.ensureAsherByIdIndex();
     return this.asherById.get(id) ?? null;
   }
 
@@ -2319,7 +2346,9 @@ export class AshtideScene extends Phaser.Scene {
       this.frameShakeActive = false;
       this.pendingFrameShakeMag = 0;
       this.pendingFrameShakeSuppressed = false;
+      this.pendingFrameShakeFromBossDeath = false;
       this.wasInRedlineZone = false;
+      this.wasInDangerZone = false;
       this.lastKnownThrottleTier = 1;
       this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
       this.throttleCacheVisualTimeMs = Number.NaN;
@@ -2344,6 +2373,8 @@ export class AshtideScene extends Phaser.Scene {
     destroyIfPresent(this.worldGfx);
     destroyIfPresent(this.fxGfx);
     destroyIfPresent(this.hudGfx);
+    destroyIfPresent(this.a11yPillsGfx);
+    this.lastA11yPillsKey = -1;
     destroyIfPresent(this.overlayGfx);
 
     for (let i = 0; i < this.managedTexts.length; i += 1) {
@@ -2377,7 +2408,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetHudThrottleCache();
     this.muzzleFlash.remainingMs = 0;
     this.hpTrailMap.clear();
-    this.syncAsherByIdIndex();
+    this.ensureAsherByIdIndex();
     this.particleCursor = 0;
     this.impactRingCursor = 0;
     this.aliveIdScratch.clear();
@@ -2390,6 +2421,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hordeSpecialFx.reset();
     this.lastBossDeathFeedback = null;
     this.wasInRedlineZone = false;
+    this.wasInDangerZone = false;
     this.lastKnownThrottleTier = 1;
     this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
     this.throttleCacheVisualTimeMs = Number.NaN;
@@ -2810,7 +2842,7 @@ export class AshtideScene extends Phaser.Scene {
       return false;
     }
 
-    this.syncAsherByIdIndex();
+    this.ensureAsherByIdIndex();
     const killedEntities = this.killedEntitiesScratch;
     killedEntities.clear();
     this.hitBatchView.length = 0;
@@ -3281,6 +3313,7 @@ export class AshtideScene extends Phaser.Scene {
       if (this.frameShakeActive) {
         this.pendingFrameShakeSuppressed = true;
         this.pendingFrameShakeMag = 0;
+        this.pendingFrameShakeFromBossDeath = false;
       }
     } else if (
       pendingShakeMag > 0 &&
@@ -3288,19 +3321,40 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase !== 'victory' &&
       this.sim.phase !== 'defeat'
     ) {
-      if (this.frameShakeActive) {
-        if (pendingShakeMag > this.pendingFrameShakeMag) {
-          this.pendingFrameShakeMag = pendingShakeMag;
-          this.pendingFrameShakeAngle = pendingShakeAngle;
-          this.pendingFrameShakeDurationMs = pendingShakeDurationMs;
-        }
-      } else {
-        this.cameraShake.addImpulse(pendingShakeMag, pendingShakeAngle, pendingShakeDurationMs);
-      }
+      this.recordFrameShake(pendingShakeMag, pendingShakeAngle, pendingShakeDurationMs, false);
     }
 
     this.dispatchAudioEvents(events, hasUpgradePicked);
     return triggeredHitstop;
+  }
+
+  private recordFrameShake(
+    mag: number,
+    angle: number,
+    durationMs: number,
+    fromBossDeath: boolean,
+  ): void {
+    if (mag <= 0) {
+      return;
+    }
+    if (!this.frameShakeActive) {
+      this.cameraShake.addImpulse(mag, angle, durationMs);
+      return;
+    }
+    if (fromBossDeath) {
+      if (!this.pendingFrameShakeFromBossDeath || mag > this.pendingFrameShakeMag) {
+        this.pendingFrameShakeMag = mag;
+        this.pendingFrameShakeAngle = angle;
+        this.pendingFrameShakeDurationMs = durationMs;
+        this.pendingFrameShakeFromBossDeath = true;
+      }
+      return;
+    }
+    if (!this.pendingFrameShakeFromBossDeath && mag > this.pendingFrameShakeMag) {
+      this.pendingFrameShakeMag = mag;
+      this.pendingFrameShakeAngle = angle;
+      this.pendingFrameShakeDurationMs = durationMs;
+    }
   }
 
   private dispatchKillClusters(
@@ -3425,7 +3479,12 @@ export class AshtideScene extends Phaser.Scene {
       if (coalesceShake !== undefined) {
         coalesceShake(maxClusterShakeMag, maxClusterShakeAngle, maxClusterShakeDuration);
       } else {
-        this.cameraShake.addImpulse(maxClusterShakeMag, maxClusterShakeAngle, maxClusterShakeDuration);
+        this.recordFrameShake(
+          maxClusterShakeMag,
+          maxClusterShakeAngle,
+          maxClusterShakeDuration,
+          false,
+        );
       }
     }
   }
@@ -3453,6 +3512,16 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerLabel.setAlpha(1);
     this.bannerTimerMs = durationMs;
     this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+    // Keep any already-active sweep callout cleanly below the newly displayed banner plate
+    if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
+      const minY = this.getBannerPlateBottomY() + 18;
+      if (this.sweepCalloutLabel.y < minY) {
+        this.sweepCalloutLabel.setPosition(
+          this.sweepCalloutLabel.x,
+          clamp(minY, minY, DEFENSE_LINE_Y - 30),
+        );
+      }
+    }
   }
 
   private setTextIfChanged(label: Phaser.GameObjects.Text, next: string): void {
@@ -3551,6 +3620,14 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.wasInRedlineZone = redlineState.inRedlineZone;
+    if (
+      !this.wasInDangerZone &&
+      redlineState.inDangerZone &&
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
+    ) {
+      this.soundEngine.playRedlineWarnPulse();
+    }
+    this.wasInDangerZone = redlineState.inDangerZone;
 
     // Synchronized "停 → 亮 → 数字" handoff: pending reveal counts down during hitstop freeze,
     // while hit-flash decay pauses during freeze so short 32-36ms armored flashes stay intact.
@@ -3764,7 +3841,7 @@ export class AshtideScene extends Phaser.Scene {
           this.sim.phase !== 'victory' &&
           this.sim.phase !== 'defeat'
         ) {
-          this.cameraShake.addImpulse(deathFb.shakeMagnitude, Math.PI / 2, 180);
+          this.recordFrameShake(deathFb.shakeMagnitude, Math.PI / 2, 180, true);
         }
       } else {
         this.lastBossDeathFeedback = null;
@@ -4030,7 +4107,7 @@ export class AshtideScene extends Phaser.Scene {
       strokeThickness: 4,
     })
       .setOrigin(0.5, 0.5)
-      .setDepth(38)
+      .setDepth(47)
       .setVisible(false);
 
     this.audioKeyLabel = this.createManagedText(
@@ -4351,8 +4428,8 @@ export class AshtideScene extends Phaser.Scene {
     if (this.breachFlashMs > 0) {
       const breachRatio = this.breachFlashMs / 260;
       if (flashVisible) {
-        const alpha =
-          breachRatio * 0.45 * this.breachFlashPeakScale * this.accessibility.flashIntensity;
+        const flashIntensity = this.accessibility.flashIntensity;
+        const alpha = breachRatio * 0.45 * this.breachFlashPeakScale * flashIntensity;
         fx.fillStyle(0xef4444, alpha);
         fx.fillRect(
           this.sim.world.roadLeft,
@@ -4360,9 +4437,16 @@ export class AshtideScene extends Phaser.Scene {
           this.sim.world.roadRight - this.sim.world.roadLeft,
           24,
         );
+        // Monotonic crisp defense-line accent strip (>= 4.20:1, strictly >= 0% steady luminance)
+        const lineAlpha = (0.74 + 0.2 * flashIntensity) * breachRatio;
+        fx.lineStyle(3, 0xfb923c, lineAlpha);
+        fx.beginPath();
+        fx.moveTo(this.sim.world.roadLeft, this.sim.world.defenseLineY);
+        fx.lineTo(this.sim.world.roadRight, this.sim.world.defenseLineY);
+        fx.strokePath();
       } else {
-        // Non-flashing WCAG 1.4.11 (>= 3.0:1) defense-line accent strip when flash is disabled
-        fx.lineStyle(3, 0xfb923c, 0.9 * breachRatio);
+        // Non-flashing WCAG 1.4.11 (>= 3.40:1 vs #25282f, 3.84:1 vs #16181d) defense-line accent strip
+        fx.lineStyle(3, 0xe58635, 0.7 * breachRatio);
         fx.beginPath();
         fx.moveTo(this.sim.world.roadLeft, this.sim.world.defenseLineY);
         fx.lineTo(this.sim.world.roadRight, this.sim.world.defenseLineY);
@@ -4535,41 +4619,43 @@ export class AshtideScene extends Phaser.Scene {
       const trailSpan = Math.max(0, band.startY - frontY);
       const curtainH = Math.min(trailSpan, 96);
       if (curtainH > 0) {
-        fx.fillStyle(0xff5a1f, (flashVisible ? 0.24 * flashIntensity : 0.14) * fade);
+        const curtainAlpha = flashVisible ? 0.14 + 0.1 * flashIntensity : 0.14;
+        fx.fillStyle(0xff5a1f, curtainAlpha * fade);
         fx.fillRect(band.leftX, frontY, bandW, curtainH);
       }
       const wakeH = Math.min(trailSpan, 34);
       if (wakeH > 0) {
-        fx.fillStyle(0xf97316, (flashVisible ? 0.44 * flashIntensity : 0.22) * fade);
+        const wakeAlpha = flashVisible ? 0.22 + 0.22 * flashIntensity : 0.22;
+        fx.fillStyle(0xf97316, wakeAlpha * fade);
         fx.fillRect(band.leftX, frontY, bandW, wakeH);
       }
 
       if (flashVisible) {
-        // Incandescent orange-to-white leading heat wall scaled by flashIntensity
-        fx.fillStyle(0xff6b1a, 0.85 * flashIntensity * fade);
+        // Incandescent orange-to-white leading heat wall scaled monotonically by flashIntensity
+        fx.fillStyle(0xff6b1a, (0.45 + 0.4 * flashIntensity) * fade);
         fx.fillRect(band.leftX, frontY - 4, bandW, 10);
-        fx.fillStyle(0xfef08a, 0.92 * flashIntensity * fade);
+        fx.fillStyle(0xfef08a, (0.52 + 0.4 * flashIntensity) * fade);
         fx.fillRect(band.leftX, frontY - 2, bandW, 5);
-        fx.lineStyle(2.5, 0xfff7ed, 0.98 * flashIntensity * fade);
+        fx.lineStyle(2.5, 0xfff7ed, (0.34 + 0.58 * flashIntensity) * fade);
         fx.beginPath();
         fx.moveTo(band.leftX, frontY);
         fx.lineTo(band.rightX, frontY);
         fx.strokePath();
 
-        // Road-edge containment ticks highlighting full 5-lane width
+        // Road-edge containment ticks highlighting full 5-lane width (strictly >= 0% steady luminance)
         const edgeTickH = Math.min(trailSpan + 6, 28);
-        fx.fillStyle(0xfff7ed, 0.78 * flashIntensity * fade);
+        fx.fillStyle(0xfef3c7, (0.64 + 0.18 * flashIntensity) * fade);
         fx.fillRect(band.leftX, frontY - 4, 4, edgeTickH);
         fx.fillRect(band.rightX - 4, frontY - 4, 4, edgeTickH);
       } else {
-        // Non-flashing WCAG 1.4.11 (>= 3.0:1) amber thermal front perimeter when flash is disabled
-        fx.lineStyle(2.2, 0xf59e0b, 0.82 * fade);
+        // Non-flashing WCAG 1.4.11 (>= 3.24:1) amber thermal front perimeter when flash is disabled
+        fx.lineStyle(2.2, 0xf59e0b, 0.62 * fade);
         fx.beginPath();
         fx.moveTo(band.leftX, frontY);
         fx.lineTo(band.rightX, frontY);
         fx.strokePath();
         const edgeTickH = Math.min(trailSpan + 6, 24);
-        fx.fillStyle(0xf59e0b, 0.72 * fade);
+        fx.fillStyle(0xf59e0b, 0.58 * fade);
         fx.fillRect(band.leftX, frontY - 2, 3, edgeTickH);
         fx.fillRect(band.rightX - 3, frontY - 2, 3, edgeTickH);
       }
@@ -4587,9 +4673,25 @@ export class AshtideScene extends Phaser.Scene {
       const t = clamp(ring.elapsedMs / Math.max(1, ring.lifeMs), 0, 1);
       const easeOut = 1 - (1 - t) * (1 - t);
       const radius = ring.startRadius + (ring.endRadius - ring.startRadius) * easeOut;
-      const ringColor = flashVisible ? ring.color : 0xd4a56a;
-      // Non-flash ochre 0xd4a56a @ 0.56 over #25282f = 3.12:1 (WCAG 1.4.11 >= 3.0:1) without exceeding 100% alpha
-      const alpha = (1 - t) * (flashVisible ? ring.alpha * flashIntensity : 0.56);
+      const ringColor = flashVisible
+        ? ring.color === 0xef4444
+          ? 0xf87171
+          : ring.color === 0xf97316
+            ? 0xfb923c
+            : ring.color
+        : 0xd4a56a;
+      // Non-flash ochre 0xd4a56a @ 0.56 over #25282f = 3.12:1 (lum 0.1688);
+      // flash tiers interpolate monotonically from WCAG-passing floor (>= 0.186 lum) up to ring.alpha (honoring cluster.ringAlpha).
+      let alpha: number;
+      if (flashVisible) {
+        const isWarmDark =
+          ringColor === 0xf87171 || ringColor === 0xfb923c || ringColor === 0xf59e0b;
+        const floorAlpha = isWarmDark ? Math.min(ring.alpha, 0.64) : Math.min(ring.alpha, 0.48);
+        const peakAlpha = isWarmDark ? Math.max(ring.alpha, 0.76) : ring.alpha;
+        alpha = (1 - t) * (floorAlpha + (peakAlpha - floorAlpha) * flashIntensity);
+      } else {
+        alpha = (1 - t) * 0.56;
+      }
       drawPrecomputedRingFast(fx, ring.x, ring.y, radius, 14, 3.5 * (1 - t) + 1, ringColor, alpha);
     }
 
@@ -4610,8 +4712,12 @@ export class AshtideScene extends Phaser.Scene {
       // Crisp chain fracture arcs connecting fallen coordinates in the cluster
       if (sweep.pointCount >= 2) {
         const outerWidth = isCollapse ? 3.2 : 2.2;
-        const outerColor = flashVisible ? (isCollapse ? 0xf59e0b : 0xd97706) : 0xb8c4d4;
-        const outerAlpha = (flashVisible ? sweep.ringAlpha * flashIntensity : 0.72) * fade;
+        const outerColor = flashVisible ? 0xf59e0b : 0x94a3b8;
+        // 0%: 0x94a3b8 @ 0.62 -> lum 0.1722 (CR 3.12:1); 50%..100%: 0xf59e0b @ 0.66..0.80 -> lum 0.220..0.298
+        const outerAlpha =
+          (flashVisible
+            ? 0.62 + (Math.max(0.8, sweep.ringAlpha) - 0.62) * flashIntensity
+            : 0.62) * fade;
         if (typeof fx.fillTriangle === 'function') {
           for (let p = 1; p < sweep.pointCount; p += 1) {
             fillThickLineFast(
@@ -4841,7 +4947,21 @@ export class AshtideScene extends Phaser.Scene {
         const baseMinReticleY = this.bossBarBoundsApplied ? 124 : 82;
         const minReticleLabelY =
           bannerBottom > 0 ? Math.max(baseMinReticleY, bannerBottom + 16) : baseMinReticleY;
-        const labelY = clamp(clampedReticleY + 28, minReticleLabelY, WORLD_HEIGHT - 68);
+        let labelY = clamp(clampedReticleY + 28, minReticleLabelY, WORLD_HEIGHT - 68);
+        // Clear opaque Boss Warning banner (y = 216..284) so overheat countdown stays unobstructed
+        const activeBossWarn = this.bossPresentation.getState().warning;
+        if (
+          activeBossWarn.warningActive &&
+          activeBossWarn.bannerAlpha > 0.02 &&
+          labelY > 202 &&
+          labelY < 298
+        ) {
+          const aboveY = clampedReticleY - 28;
+          labelY =
+            clampedReticleY < 250 && aboveY >= minReticleLabelY && aboveY <= 202
+              ? aboveY
+              : 298;
+        }
         if (turret.overheatExtraLockTicks > 0) {
           const lockSec = formatLockSeconds(turret.overheatExtraLockTicks);
           if (this.lastReticleLocked !== true || this.lastReticleLockSec !== lockSec) {
@@ -4979,17 +5099,16 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean,
   ): void {
     const reserveCount = this.sim.tideState.pendingSpawns.length;
+    this.horizonInputScratch.remainingReserve = reserveCount;
+    this.horizonInputScratch.farFieldActiveCount = farFieldActiveCount;
+    this.horizonInputScratch.visualTimeMs = this.visualTimeMs;
+    this.horizonInputScratch.roadLeft = this.sim.world.roadLeft;
+    this.horizonInputScratch.roadRight = this.sim.world.roadRight;
+    this.horizonInputScratch.horizonY = 66;
+    this.horizonInputScratch.flashEnabled = flashVisible;
+    this.horizonInputScratch.flashIntensity = this.accessibility.flashIntensity;
     const state = computeHorizonHordeState(
-      {
-        remainingReserve: reserveCount,
-        farFieldActiveCount,
-        visualTimeMs: this.visualTimeMs,
-        roadLeft: this.sim.world.roadLeft,
-        roadRight: this.sim.world.roadRight,
-        horizonY: 66,
-        flashEnabled: flashVisible,
-        flashIntensity: this.accessibility.flashIntensity,
-      },
+      this.horizonInputScratch,
       this.horizonHordeScratch,
     );
     if (state.pressure <= 0.02) {
@@ -5041,12 +5160,12 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH[7] = botY;
         HULL_VERTS_SCRATCH[8] = sil.x - halfW;
         HULL_VERTS_SCRATCH[9] = sil.y;
-        g.fillStyle(fillColor, 0.88);
+        g.fillStyle(fillColor, sil.fillAlpha);
         fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5);
-        strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, 5, 1.2, rimColor, 0.85);
+        strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, 5, 1.2, rimColor, sil.rimAlpha);
       } else {
-        g.fillStyle(fillColor, 0.88);
-        g.lineStyle(1.2, rimColor, 0.85);
+        g.fillStyle(fillColor, sil.fillAlpha);
+        g.lineStyle(1.2, rimColor, sil.rimAlpha);
         g.beginPath();
         g.moveTo(sil.x - halfW * 0.72, topY);
         g.lineTo(sil.x + halfW * 0.72, topY);
@@ -5488,11 +5607,12 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(coreCavityFill, 1);
       fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
 
-      // WCAG 2.1 SC 2.3.1: keep core pulse strictly < 2.0 Hz and scale amplitude by flashIntensity
-      const corePulse = flashVisible
-        ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)) *
-          this.accessibility.flashIntensity
-        : 0.35;
+      // WCAG 2.1 SC 2.3.1: keep core pulse strictly < 2.0 Hz and monotonic 0% <= 50% <= 100%
+      const corePulse =
+        0.35 +
+        0.65 *
+          (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)) *
+          (flashVisible ? this.accessibility.flashIntensity : 0);
 
       if (isIronspine && wardenForm === 1) {
         // Form 1 (铁脊坚壁): sealed steel spine chevron plates with a narrow cyan-amber core vent
@@ -5981,17 +6101,18 @@ export class AshtideScene extends Phaser.Scene {
           this.accessibility.flashIntensity
         : 0;
 
-    // Overheat radial thermal glow halo around turret (respects flashEnabled baseline)
+    // Overheat radial thermal glow halo around turret (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1 vs #2f343e)
     if (turret.overheated) {
       if (flashVisible) {
         const intensity = this.accessibility.flashIntensity;
+        const ringAlpha = 0.78 + 0.17 * intensity * (0.5 + 0.5 * hotPulse);
         fx.fillStyle(0xef4444, (0.14 + 0.14 * hotPulse) * intensity);
         fillPolyDisk(fx, turret.x, turret.y, 46 + hotPulse * 6, 16);
-        fx.lineStyle(2.5, 0xff5a5a, (0.45 + 0.38 * hotPulse) * intensity);
+        fx.lineStyle(2.5, 0xf87171, ringAlpha);
         strokePolyRing(fx, turret.x, turret.y, 40 + hotPulse * 3, 20);
       } else {
-        // Steady WCAG 1.4.11 (>= 3.0:1) warning ring when flash is disabled
-        fx.lineStyle(2.2, 0xf87171, 0.88);
+        // Steady WCAG 1.4.11 (3.15:1 vs #2f343e, lum 0.2147 <= 50% lum 0.248) warning ring when flash disabled
+        fx.lineStyle(2.2, 0xf07878, 0.74);
         strokePolyRing(fx, turret.x, turret.y, 40, 20);
       }
     }
@@ -6007,16 +6128,21 @@ export class AshtideScene extends Phaser.Scene {
     g.lineStyle(4.5, 0x161920, 0.9);
     strokePolyArc(g, turret.x, turret.y, arcRadius, arcStart, arcEnd, 16);
 
-    // 70%..90% redline sweet-spot bracket on the turret arc (WCAG 1.4.11 >= 3.0:1)
+    // 70%..90% redline sweet-spot bracket on the turret arc (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1)
     const rlArcStart = arcStart + arcSpan * redlineState.redlineMinRatio;
     const rlArcEnd = arcStart + arcSpan * redlineState.redlineMaxRatio;
-    if (redlineState.redlineGlowAlpha > 0.01) {
-      fx.lineStyle(7.5, redlineState.redlineBracketColor, redlineState.redlineGlowAlpha);
-      strokePolyArc(fx, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8);
-    } else if (redlineState.redlineSteadyBorderAlpha > 0.01) {
-      // WCAG 1.4.11: 0xd99226 @ 0.82 over #22262e inner bunker = 4.41:1 (>= 3.0:1)
-      g.lineStyle(6.5, redlineState.redlineBracketColor, 0.82);
+    if (redlineState.inRedlineZone) {
+      // Always paint crisp steady base arc (0%: 0xd99226@0.78 = 4.01:1; flash: 0xfbbf24@0.82)
+      g.lineStyle(
+        6.5,
+        flashVisible ? 0xfbbf24 : redlineState.redlineBracketColor,
+        flashVisible ? 0.82 : 0.78,
+      );
       strokePolyArc(g, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8);
+      if (redlineState.redlineGlowAlpha > 0.01) {
+        fx.lineStyle(7.5, redlineState.redlineBracketColor, redlineState.redlineGlowAlpha);
+        strokePolyArc(fx, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8);
+      }
     }
 
     if (heatRatio > 0.005) {
@@ -6086,6 +6212,20 @@ export class AshtideScene extends Phaser.Scene {
     fillPolyDisk(g, turret.x, turret.y, 24, 16);
     strokePolyRing(g, turret.x, turret.y, 24, 16);
 
+    // Imminent-overheat (>=90%) peripheral danger collar around turret base (WCAG >= 3.0:1, zero strokePath)
+    if (redlineState.inDangerZone && redlineState.dangerBorderAlpha > 0.01) {
+      drawPrecomputedRingFast(
+        fx,
+        turret.x,
+        turret.y,
+        26.5,
+        16,
+        2.2,
+        redlineState.dangerBorderColor,
+        redlineState.dangerBorderAlpha,
+      );
+    }
+
     // Twin-jacketed autocannon barrel with interpolated recoil
     const barrelStart = 6 - recoilOffset;
     const barrelEnd = TURRET_MUZZLE_LENGTH - recoilOffset;
@@ -6109,6 +6249,49 @@ export class AshtideScene extends Phaser.Scene {
       jacketColor,
       jacketStroke,
     );
+    // Progressive barrel thermal glow core over a recessed dark thermal-vent slot (0x11151d)
+    // Guarantees blended WCAG 1.4.11 >= 3.0:1 across redline, danger, and overheat for 0%/50%/100% flash
+    if (redlineState.barrelGlowAlpha > 0.01) {
+      const slotStart = barrelStart + 3;
+      const slotEnd = barrelEnd - 8;
+      const slotHalfW = 4.4;
+      const sx0 = turret.x + cos * slotStart;
+      const sy0 = turret.y + sin * slotStart;
+      const sx1 = turret.x + cos * slotEnd;
+      const sy1 = turret.y + sin * slotEnd;
+      g.fillStyle(0x11151d, 1);
+      fillQuadFast(
+        g,
+        sx0 - perpX * slotHalfW,
+        sy0 - perpY * slotHalfW,
+        sx1 - perpX * slotHalfW,
+        sy1 - perpY * slotHalfW,
+        sx1 + perpX * slotHalfW,
+        sy1 + perpY * slotHalfW,
+        sx0 + perpX * slotHalfW,
+        sy0 + perpY * slotHalfW,
+      );
+
+      const glowStart = barrelStart + 4;
+      const glowEnd = barrelEnd - 9;
+      const glowHalfW = 3.2;
+      const gx0 = turret.x + cos * glowStart;
+      const gy0 = turret.y + sin * glowStart;
+      const gx1 = turret.x + cos * glowEnd;
+      const gy1 = turret.y + sin * glowEnd;
+      fx.fillStyle(redlineState.barrelGlowColor, redlineState.barrelGlowAlpha);
+      fillQuadFast(
+        fx,
+        gx0 - perpX * glowHalfW,
+        gy0 - perpY * glowHalfW,
+        gx1 - perpX * glowHalfW,
+        gy1 - perpY * glowHalfW,
+        gx1 + perpX * glowHalfW,
+        gy1 + perpY * glowHalfW,
+        gx0 + perpX * glowHalfW,
+        gy0 + perpY * glowHalfW,
+      );
+    }
     // Inner muzzle barrel
     const barrelColor = turret.overheated
       ? lerpColor(0xdc2626, 0xfef08a, 0.25 + 0.35 * hotPulse)
@@ -6192,6 +6375,17 @@ export class AshtideScene extends Phaser.Scene {
     g.lineTo(WORLD_WIDTH, 66);
     g.strokePath();
 
+    // Soft downward emergence shadow under top HUD rim (y=66..80) so incoming hordes emerge smoothly
+    if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
+      const roadLeft = this.sim.world.roadLeft;
+      const roadW = this.sim.world.roadRight - roadLeft;
+      for (let i = 0; i < TOP_HUD_EMERGENCE_SHADOW_BANDS.length; i += 1) {
+        const band = TOP_HUD_EMERGENCE_SHADOW_BANDS[i]!;
+        g.fillStyle(band.colorHex, band.alpha);
+        g.fillRect(roadLeft, band.y, roadW, band.height);
+      }
+    }
+
     // Bottom status bar backdrop (compact single-row weapon heat + iconized audio/accessibility toggles)
     g.fillStyle(0x0d1015, 0.96);
     g.fillRect(0, BOTTOM_BAR_TOP_Y, WORLD_WIDTH, WORLD_HEIGHT - BOTTOM_BAR_TOP_Y);
@@ -6201,24 +6395,25 @@ export class AshtideScene extends Phaser.Scene {
     g.lineTo(WORLD_WIDTH, BOTTOM_BAR_TOP_Y);
     g.strokePath();
 
-    // Viewport-locked defense breach edge frame (scrollFactor=0 so camera shake never detaches it from screen edges)
+    // Viewport-locked defense breach edge frame (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1 vs #181a1f)
     if (this.breachFlashMs > 0) {
       const breachRatio = this.breachFlashMs / 260;
       const breachFlashVisible =
         this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
       if (breachFlashVisible) {
-        const alpha =
-          breachRatio * 0.45 * this.breachFlashPeakScale * this.accessibility.flashIntensity;
-        g.lineStyle(6, 0xef4444, alpha * 0.9);
+        const flashScale = this.accessibility.flashIntensity;
+        // Scale only the flash surge by breachFlashPeakScale so repeat anti-strobe breaches stay >= 0% steady luminance & WCAG >= 3.0:1
+        const alpha = (0.74 + 0.18 * flashScale * this.breachFlashPeakScale) * breachRatio;
+        g.lineStyle(6, 0xf87171, alpha);
         g.strokeRect(3, 3, WORLD_WIDTH - 6, WORLD_HEIGHT - 6);
       } else {
-        // Steady WCAG 1.4.11 (>= 3.0:1) warning frame when flash is disabled
-        g.lineStyle(2.5, 0xf87171, 0.88 * breachRatio);
+        // Steady WCAG 1.4.11 (3.15:1 vs #181a1f, lum 0.1398 <= 50% lum 0.1903) warning frame
+        g.lineStyle(2.5, 0xe0665c, 0.7 * breachRatio);
         g.strokeRect(1, 1, WORLD_WIDTH - 2, WORLD_HEIGHT - 2);
       }
     }
 
-    // Full-screen 4-edge red overheat alert border (respects flashEnabled accessibility baseline)
+    // Full-screen 4-edge red overheat alert border (monotonic 0% <= 50% <= 100%, arbitrates side bands vs Boss warning)
     if (
       this.sim.turret.overheated &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
@@ -6227,32 +6422,36 @@ export class AshtideScene extends Phaser.Scene {
         this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0
           ? this.accessibility.flashIntensity
           : 0;
+      const bossWarnOwnsPerimeter = this.bossPresentation.getState().warning.warningActive;
       if (flashScale > 0) {
         const pulse = 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS);
         const outerAlpha = (0.18 + 0.14 * pulse) * flashScale;
         const softAlpha = (0.08 + 0.06 * pulse) * flashScale;
-        const innerAlpha = (0.65 + 0.3 * pulse) * flashScale;
+        const innerAlpha = 0.74 + 0.21 * flashScale * (0.5 + 0.5 * pulse);
 
-        // Soft inner feather band (10px inward from the 18px band)
-        g.fillStyle(0xef4444, softAlpha);
-        g.fillRect(18, 18, WORLD_WIDTH - 36, 10);
-        g.fillRect(18, WORLD_HEIGHT - 28, WORLD_WIDTH - 36, 10);
-        g.fillRect(18, 28, 10, WORLD_HEIGHT - 56);
-        g.fillRect(WORLD_WIDTH - 28, 28, 10, WORLD_HEIGHT - 56);
+        // Arbitrate perimeter vignette bands so Boss warning + overheat never double-stack saturated red to 52%
+        if (!bossWarnOwnsPerimeter) {
+          // Soft inner feather band (10px inward from the 18px band)
+          g.fillStyle(0xef4444, softAlpha);
+          g.fillRect(18, 18, WORLD_WIDTH - 36, 10);
+          g.fillRect(18, WORLD_HEIGHT - 28, WORLD_WIDTH - 36, 10);
+          g.fillRect(18, 28, 10, WORLD_HEIGHT - 56);
+          g.fillRect(WORLD_WIDTH - 28, 28, 10, WORLD_HEIGHT - 56);
 
-        // 18px red glow vignette band along all 4 edges
-        g.fillStyle(0xef4444, outerAlpha);
-        g.fillRect(0, 0, WORLD_WIDTH, 18);
-        g.fillRect(0, WORLD_HEIGHT - 18, WORLD_WIDTH, 18);
-        g.fillRect(0, 18, 18, WORLD_HEIGHT - 36);
-        g.fillRect(WORLD_WIDTH - 18, 18, 18, WORLD_HEIGHT - 36);
+          // 18px red glow vignette band along all 4 edges
+          g.fillStyle(0xef4444, outerAlpha);
+          g.fillRect(0, 0, WORLD_WIDTH, 18);
+          g.fillRect(0, WORLD_HEIGHT - 18, WORLD_WIDTH, 18);
+          g.fillRect(0, 18, 18, WORLD_HEIGHT - 36);
+          g.fillRect(WORLD_WIDTH - 18, 18, 18, WORLD_HEIGHT - 36);
+        }
 
-        // 5px bright pulsing crimson frame
-        g.lineStyle(5, 0xff3b3b, innerAlpha);
+        // 5px bright pulsing crimson-coral frame (strictly >= 0% steady luminance at every trough)
+        g.lineStyle(5, 0xf87171, innerAlpha);
         g.strokeRect(2.5, 2.5, WORLD_WIDTH - 5, WORLD_HEIGHT - 5);
       } else {
-        // Steady WCAG 1.4.11 (>= 3.0:1) thin edge strip when flash is disabled
-        g.lineStyle(2.5, 0xf87171, 0.88);
+        // Steady WCAG 1.4.11 (3.15:1 vs #181a1f, lum 0.1398 <= 50% trough lum 0.2156) thin edge strip
+        g.lineStyle(2.5, 0xe0665c, 0.7);
         g.strokeRect(1, 1, WORLD_WIDTH - 2, WORLD_HEIGHT - 2);
       }
     }
@@ -6429,13 +6628,22 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
-    // Active redline glow (flash-safe < 2Hz pulse) OR steady crisp border when flash disabled
-    if (redlineState.redlineGlowAlpha > 0.01) {
-      g.fillStyle(redlineState.redlineBracketColor, redlineState.redlineGlowAlpha);
-      g.fillRect(rlMinX - 1, heatBarY - 2, rlWidth + 2, heatBarH + 4);
-    } else if (redlineState.redlineSteadyBorderAlpha > 0.01) {
-      g.lineStyle(1.5, redlineState.redlineBracketColor, redlineState.redlineSteadyBorderAlpha);
-      g.strokeRect(rlMinX - 1, heatBarY - 1.5, rlWidth + 2, heatBarH + 3);
+    // Active redline indicator: crisp steady border always drawn (pure fillRect, zero strokeRect),
+    // with < 2Hz glow layered additively on top when flash enabled (monotonic 0% <= 50% <= 100%)
+    if (redlineState.inRedlineZone) {
+      const flashVisibleNow =
+        this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+      const borderColor = flashVisibleNow ? 0xfbbf24 : redlineState.redlineBracketColor;
+      const borderAlpha = flashVisibleNow ? 0.82 : 0.78;
+      g.fillStyle(borderColor, borderAlpha);
+      g.fillRect(rlMinX - 1, heatBarY - 2, rlWidth + 2, 1.5);
+      g.fillRect(rlMinX - 1, heatBarY + heatBarH + 0.5, rlWidth + 2, 1.5);
+      g.fillRect(rlMinX - 1, heatBarY - 2, 1.5, heatBarH + 4);
+      g.fillRect(rlMaxX - 0.5, heatBarY - 2, 1.5, heatBarH + 4);
+      if (redlineState.redlineGlowAlpha > 0.01) {
+        g.fillStyle(redlineState.redlineBracketColor, redlineState.redlineGlowAlpha);
+        g.fillRect(rlMinX - 1, heatBarY - 2, rlWidth + 2, heatBarH + 4);
+      }
     }
 
     // Twin 70% & 90% redline sweet-spot calibration brackets
@@ -6453,7 +6661,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.drawBottomBarThrottleControls(g, redlineState);
-    this.drawAccessibilityIconPills(g);
+    this.syncAccessibilityIconPills();
     this.drawBossHudAndWarning(g);
     this.drawBannerPlate(g);
   }
@@ -6495,6 +6703,16 @@ export class AshtideScene extends Phaser.Scene {
     const plateH = 34;
     const plateX = (WORLD_WIDTH - plateW) * 0.5;
     const plateY = bannerY - plateH * 0.5;
+    // Keep any already-active sweep callout clear if Boss bar shifts the banner down mid-lifetime
+    if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
+      const minCalloutY = plateY + plateH + 18;
+      if (this.sweepCalloutLabel.y < minCalloutY) {
+        this.sweepCalloutLabel.setPosition(
+          this.sweepCalloutLabel.x,
+          clamp(minCalloutY, minCalloutY, DEFENSE_LINE_Y - 30),
+        );
+      }
+    }
     const trimColor = this.bossBarBoundsApplied ? 0xf59e0b : 0x94a3b8;
     // Sleek dark armored strip with high-contrast top/bottom trim (zero strokeRect)
     g.fillStyle(0x0c0e13, 0.86 * alpha);
@@ -7094,6 +7312,10 @@ export class AshtideScene extends Phaser.Scene {
         this.bannerLabel.setVisible(false);
         this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
       }
+      // Keep any already-active sweep callout cleanly below the opaque Boss Warning plate (y=216..284)
+      if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible && this.sweepCalloutLabel.y < 298) {
+        this.sweepCalloutLabel.setPosition(this.sweepCalloutLabel.x, 298);
+      }
     } else {
       this.bossWarningTitleLabel.setVisible(false);
       this.bossWarningSubLabel.setVisible(false);
@@ -7229,6 +7451,25 @@ export class AshtideScene extends Phaser.Scene {
       return 0;
     }
     return intensity >= 0.75 ? 2 : 1;
+  }
+
+  private syncAccessibilityIconPills(): void {
+    const audioMuted = this.audioMuted ? 1 : 0;
+    const shakeTier = this.resolveAccessibilityTier(
+      this.accessibility.shakeEnabled,
+      this.accessibility.shakeIntensity,
+    );
+    const flashTier = this.resolveAccessibilityTier(
+      this.accessibility.flashEnabled,
+      this.accessibility.flashIntensity,
+    );
+    const key = (audioMuted << 4) | (shakeTier << 2) | flashTier;
+    if (this.lastA11yPillsKey === key || !this.a11yPillsGfx) {
+      return;
+    }
+    this.lastA11yPillsKey = key;
+    this.a11yPillsGfx.clear();
+    this.drawAccessibilityIconPills(this.a11yPillsGfx);
   }
 
   private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
