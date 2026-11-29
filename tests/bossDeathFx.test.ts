@@ -576,4 +576,75 @@ describe('BossDeathFxController: multi-stage spectacle, bouncing scrap field, an
     expect(lerpHexColor(0x000000, 0xffffff, 1)).toBe(0xffffff);
     expect(lerpHexColor(0x204060, 0x4080c0, 0.5)).toBe(0x306090);
   });
+
+  it('[Audit P1-3] keeps composite flash alpha <= 0.62, high-luminance peaks <= 2 in 1s (<= 3 Hz WCAG 2.1 SC 2.3.1), monotonic coreGlow decay, and coreGlowRadius <= 155 across 0..600ms', () => {
+    const sampleCompositeCurve = (flashIntensity: number) => {
+      const fx = new BossDeathFxController();
+      fx.triggerBossDeath(270, 380, 44, ROAD_BOUNDS, 202605, makeA11y({ flashEnabled: true, flashIntensity }));
+
+      const samples: Array<{
+        t: number;
+        coreGlowAlpha: number;
+        coreGlowRadius: number;
+        compositeAlpha: number;
+      }> = [];
+
+      const a11y = makeA11y({ flashEnabled: true, flashIntensity });
+      for (let t = 0; t <= 600; t += 16) {
+        const fb = fx.update(t === 0 ? 0 : 16, a11y);
+        let transmittance = 1 - fb.coreGlowAlpha;
+        for (const blast of fx.getActiveExplosionsView()) {
+          transmittance *= 1 - blast.flashAlpha;
+        }
+        const compositeAlpha = 1 - transmittance;
+        samples.push({
+          t,
+          coreGlowAlpha: fb.coreGlowAlpha,
+          coreGlowRadius: fb.coreGlowRadius,
+          compositeAlpha,
+        });
+      }
+      return samples;
+    };
+
+    const fullSamples = sampleCompositeCurve(1);
+    let maxComposite = 0;
+    let maxRadius = 0;
+    let highLuminancePeaks = 0;
+    let monotonicViolations = 0;
+    let prevCoreGlow = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < fullSamples.length; i += 1) {
+      const s = fullSamples[i]!;
+      if (s.compositeAlpha > maxComposite) {
+        maxComposite = s.compositeAlpha;
+      }
+      if (s.coreGlowRadius > maxRadius) {
+        maxRadius = s.coreGlowRadius;
+      }
+      // coreGlowAlpha must follow a single smooth monotonic incandescent decay (never dipping & re-spiking)
+      if (s.coreGlowAlpha > prevCoreGlow + 1e-9) {
+        monotonicViolations += 1;
+      }
+      prevCoreGlow = s.coreGlowAlpha;
+
+      // Count local high-luminance peaks (> 0.35) across the 0..600ms window
+      const prevComp = i > 0 ? fullSamples[i - 1]!.compositeAlpha : 0;
+      const nextComp = i < fullSamples.length - 1 ? fullSamples[i + 1]!.compositeAlpha : 0;
+      if (s.compositeAlpha > 0.35 && s.compositeAlpha >= prevComp && s.compositeAlpha > nextComp) {
+        highLuminancePeaks += 1;
+      }
+    }
+
+    expect(maxComposite).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA + 1e-9);
+    expect(highLuminancePeaks).toBeGreaterThanOrEqual(1);
+    expect(highLuminancePeaks).toBeLessThanOrEqual(2);
+    expect(maxRadius).toBeLessThanOrEqual(155);
+    expect(monotonicViolations).toBe(0);
+
+    // Partial flashIntensity=0.5 must also respect scaled composite ceiling (<= 0.31)
+    const halfSamples = sampleCompositeCurve(0.5);
+    const maxHalfComposite = Math.max(...halfSamples.map((s) => s.compositeAlpha));
+    expect(maxHalfComposite).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA * 0.5 + 1e-9);
+  });
 });
