@@ -235,6 +235,7 @@ interface DamageApplication {
   readonly angle: number;
   readonly isCrit: boolean;
   readonly piercedCount: number;
+  readonly shrapnelDepth?: number;
 }
 
 function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
@@ -567,6 +568,71 @@ function applyDamageToAsher(
     });
 
     applyKillHeatVent(state, events);
+
+    const shrapnelDepth = Math.max(0, Math.trunc(params.shrapnelDepth ?? 0));
+    const shrapnelRatio = sanitizeFinite(
+      state.cardMods.corpseShrapnelMaxHpRatio,
+      0,
+      0,
+      100,
+    );
+    const shrapnelRadius =
+      sanitizeFinite(state.cardMods.corpseShrapnelRadius, 0, 0, 10_000) *
+      ROAD_TO_WORLD_SCALE;
+    if (shrapnelRatio > 0 && shrapnelRadius > 0 && shrapnelDepth < 2) {
+      const shrapnelDamage = sanitizeFinite(asher.maxHp, 0, 0) * shrapnelRatio;
+      if (shrapnelDamage > 0) {
+        const shrapnelShred = clamp(
+          sanitizeFinite(state.cardMods.corpseShrapnelArmorShred, 0, 0, 1),
+          0,
+          1,
+        );
+        const maxDistSq = shrapnelRadius * shrapnelRadius;
+        const blastTargets: Asher[] = [];
+        for (let m = 0; m < state.ashers.length; m += 1) {
+          const other = state.ashers[m]!;
+          if (
+            other.id === asher.id ||
+            other.hp <= 0 ||
+            (other.phaseTransitionTicks ?? 0) > 0 ||
+            other.y + other.radius <= TOP_ENGAGE_Y
+          ) {
+            continue;
+          }
+          const dx = other.x - asher.x;
+          const dy = other.y - asher.y;
+          if (dx * dx + dy * dy <= maxDistSq) {
+            blastTargets.push(other);
+          }
+        }
+        blastTargets.sort((a, b) => a.id - b.id);
+        for (let m = 0; m < blastTargets.length; m += 1) {
+          const other = blastTargets[m]!;
+          if (other.hp <= 0 || (other.phaseTransitionTicks ?? 0) > 0) {
+            continue;
+          }
+          const dx = other.x - asher.x;
+          const dy = other.y - asher.y;
+          const shrapnelAngle =
+            dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : params.angle;
+          applyDamageToAsher(
+            state,
+            other,
+            {
+              rawDamage: shrapnelDamage,
+              armorShred: shrapnelShred,
+              hitX: other.x,
+              hitY: other.y,
+              angle: shrapnelAngle,
+              isCrit: false,
+              piercedCount: 0,
+              shrapnelDepth: shrapnelDepth + 1,
+            },
+            events,
+          );
+        }
+      }
+    }
   }
 }
 
@@ -948,6 +1014,24 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
   );
   const ricochetDirectMult = sanitizeFinite(cm.ricochetDirectDamageMult, 1, 0, 100);
 
+  const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
+  const baseHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+  const shotHeatPct = maxHeat > 0 ? clamp((baseHeat / maxHeat) * 100, 0, 100) : 0;
+  const coldThreshold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
+  const hotThreshold = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
+  let coldBoreDamageMult = 1;
+  let projArmorShredBonus = 0;
+  if (coldThreshold > 0 && shotHeatPct < coldThreshold) {
+    coldBoreDamageMult = sanitizeFinite(cm.coldBoreColdDamageMult, 1, 0, 100);
+    projArmorShredBonus = clamp(
+      sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1),
+      0,
+      1,
+    );
+  } else if (hotThreshold < 100 && shotHeatPct > hotThreshold) {
+    coldBoreDamageMult = sanitizeFinite(cm.coldBoreHotDamageMult, 1, 0, 100);
+  }
+
   const count = Math.max(1, Math.trunc(spec.projectileCount));
   for (let i = 0; i < count; i += 1) {
     let shotAngle = turret.aimAngle;
@@ -967,7 +1051,7 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     const isCrit = nextFloat(state) < spec.critChance;
     const rawBaseDamage =
       (isCrit ? spec.damage * spec.critMultiplier : spec.damage) * tuningDamageMult;
-    const baseDamage = rawBaseDamage * activeDamageMult;
+    const baseDamage = rawBaseDamage * activeDamageMult * coldBoreDamageMult;
     const damage = ricochetBounces > 0 ? baseDamage * ricochetDirectMult : baseDamage;
 
     const projId = state.nextEntityId;
@@ -990,6 +1074,7 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
       piercedCount: 0,
       bouncesLeft: ricochetBounces,
       bouncedCount: 0,
+      armorShredBonus: projArmorShredBonus,
       hitIds: [],
       lifeTicks: 0,
     };
@@ -997,14 +1082,12 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     state.projectiles.push(projectile);
   }
 
-  const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
   const baseHeatPerShot = sanitizeFinite(
     spec.heatPerShot,
     DEFAULT_TURRET_SPEC.heatPerShot,
     0,
     1_000_000,
   );
-  const baseHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
   const baseFireRate = sanitizeFinite(spec.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.01, 1_000);
 
   const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
@@ -1072,6 +1155,7 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
     }
   }
 
+  const wasOverheated = turret.overheated;
   let firedThisTick = false;
   if (wantsFire && !turret.overheated) {
     let shots = 0;
@@ -1128,6 +1212,48 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
       const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
       const tuningCoolMult = 1 + sanitizeFinite(state.cardMods.tuningCoolRateBonus, 0, 0, 100);
       turret.heat = Math.max(0, currentHeat - coolRate * tuningCoolMult * coolMult * FIXED_DT);
+    }
+  }
+
+  const repairPerSec = sanitizeFinite(state.cardMods.fieldRepairPerSec, 0, 0, 1_000_000);
+  if (repairPerSec > 0) {
+    let hasEngageableAsher = false;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const asher = state.ashers[i]!;
+      if (asher.hp > 0 && asher.y + asher.radius > TOP_ENGAGE_Y) {
+        hasEngageableAsher = true;
+        break;
+      }
+    }
+    if (
+      state.phase !== 'combat' ||
+      wasOverheated ||
+      turret.overheated ||
+      firedThisTick ||
+      wantsFire ||
+      !hasEngageableAsher
+    ) {
+      state.cardMods.fieldRepairHoldTicks = 0;
+    } else {
+      const holdDelaySec = sanitizeFinite(
+        state.cardMods.fieldRepairHoldDelaySec,
+        1,
+        0,
+        1_000,
+      );
+      const prevTicks = Math.max(
+        0,
+        Math.trunc(sanitizeFinite(state.cardMods.fieldRepairHoldTicks, 0, 0, 1_000_000_000)),
+      );
+      const nextTicks = prevTicks + 1;
+      state.cardMods.fieldRepairHoldTicks = nextTicks;
+      const prevSec = prevTicks * FIXED_DT;
+      const nextSec = nextTicks * FIXED_DT;
+      const repairDt = Math.min(FIXED_DT, nextSec - Math.max(prevSec, holdDelaySec));
+      if (repairDt > 1e-9 && state.hp > 0 && state.hp < state.maxHp) {
+        const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+        state.hp = Math.min(safeMaxHp, state.hp + repairPerSec * repairDt);
+      }
     }
   }
 }
@@ -1416,12 +1542,39 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
 
       proj.hitIds.push(asher.id);
 
+      let hitRawDamage = proj.damage;
+      const healthyThreshold = clamp(
+        sanitizeFinite(state.cardMods.corpseHealthyThreshold, 1, 0, 1),
+        0,
+        1,
+      );
+      const healthyMult = sanitizeFinite(
+        state.cardMods.corpseHealthyDamageMult,
+        1,
+        0,
+        100,
+      );
+      if (
+        proj.bouncedCount === 0 &&
+        healthyMult !== 1 &&
+        asher.maxHp > 0 &&
+        asher.hp / asher.maxHp > healthyThreshold
+      ) {
+        hitRawDamage *= healthyMult;
+      }
+
+      const hitArmorShred = clamp(
+        activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1),
+        0,
+        1,
+      );
+
       applyDamageToAsher(
         state,
         asher,
         {
-          rawDamage: proj.damage,
-          armorShred: activeArmorShred,
+          rawDamage: hitRawDamage,
+          armorShred: hitArmorShred,
           hitX: candidate.hitX,
           hitY: candidate.hitY,
           angle: shotAngle,
@@ -1467,6 +1620,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
               piercedCount: 0,
               bouncesLeft: proj.bouncesLeft - 1,
               bouncedCount: proj.bouncedCount + 1,
+              armorShredBonus: proj.armorShredBonus ?? 0,
               hitIds: childExcludeIds,
               lifeTicks: 0,
             });
@@ -1865,6 +2019,8 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
   stepTidebringerAbilities(state, events);
 
   const breachMult = sanitizeFinite(state.cardMods.breachDamageMultiplier, 1, 0, 100);
+  const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
+  const effectiveBreachMult = breachMult * incomingMult;
   const remainingAshers: Asher[] = [];
   for (let i = 0; i < state.ashers.length; i += 1) {
     const asher = state.ashers[i]!;
@@ -1893,9 +2049,9 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
 
     if (asher.y >= state.world.defenseLineY) {
       const breachDamage =
-        breachMult === 1
+        effectiveBreachMult === 1
           ? asher.contactDamage
-          : Math.round(asher.contactDamage * breachMult);
+          : Math.round(asher.contactDamage * effectiveBreachMult);
       state.hp = Math.max(0, state.hp - breachDamage);
       state.tideState.breachedInTide += 1;
       events.push({
@@ -2045,6 +2201,7 @@ export function createSimState(
     projectiles: [],
     enableUpgrades: options.enableUpgrades ?? true,
     appliedUpgrades: [],
+    ownedTuningCounts: {},
     killHeatRefund: 0,
     clearHealAmount: 0,
     rewardMultiplier: 1,
@@ -2117,6 +2274,7 @@ export function stepSim(
     state.turret.overheatExtraLockTicks = 0;
     state.turret.fireCooldown = 0;
     state.turret.recoil = 0;
+    state.cardMods.fieldRepairHoldTicks = 0;
 
     if (wasOverheated) {
       events.push({

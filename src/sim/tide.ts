@@ -541,8 +541,17 @@ export function spawnAsherFromSpec(
   overrideY?: number,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
-  const maxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
-  const maxShield = sanitizeFinite(spec.maxShield, 0, 0, 1_000_000_000);
+  const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
+  const baseMaxShield = sanitizeFinite(spec.maxShield, 0, 0, 1_000_000_000);
+  const hpMult = sanitizeFinite(state.cardMods.enemyHpMultiplier, 1, 0.01, 100);
+  const maxHp =
+    hpMult === 1 ? baseMaxHp : Math.max(1, Math.round(baseMaxHp * hpMult));
+  const maxShield =
+    hpMult === 1
+      ? baseMaxShield
+      : baseMaxShield > 0
+        ? Math.round(baseMaxShield * hpMult)
+        : 0;
   const armor = sanitizeFinite(spec.armor, 0, 0, 1_000_000);
   const rawSpeed =
     !Number.isFinite(spec.speed) || spec.speed < 0
@@ -687,6 +696,7 @@ export function beginTide(
   state.tide = config.tide;
   state.tideState = buildTideState(config);
   state.cardMods.pendingDraftChoicesCount = 3;
+  state.cardMods.fieldRepairHoldTicks = 0;
 
   const spawnRateMult = sanitizeFinite(state.cardMods.spawnRateMultiplier, 1, 0.01, 100);
   if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {
