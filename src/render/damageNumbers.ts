@@ -17,6 +17,7 @@ export interface DamageNumberSpawnParams {
   readonly entityRadius?: number | undefined;
   readonly bounds?: RenderRoadBounds | null | undefined;
   readonly revealDelayMs?: number | undefined;
+  readonly badgeSuffix?: string | undefined;
 }
 
 export interface PendingImpactSlash {
@@ -140,8 +141,8 @@ function computeVisualBox(
   switch (tier) {
     case 'crit':
       return {
-        boxWidth: Math.max(62, len * fontSizePx * 0.68 + 24),
-        boxHeight: fontSizePx + 24,
+        boxWidth: Math.max(62, Math.ceil(Math.max(58, len * fontSizePx * 0.68 + 20) * scaleMult + 6)),
+        boxHeight: Math.max(fontSizePx + 32, Math.ceil((Math.max(30, fontSizePx + 4) + 23) * scaleMult + 6)),
       };
     case 'armored':
       return {
@@ -151,7 +152,7 @@ function computeVisualBox(
     case 'normal':
       return {
         boxWidth: Math.max(36, (len * fontSizePx * 0.62 + 10) * scaleMult),
-        boxHeight: (fontSizePx * 0.92 + 4) * scaleMult,
+        boxHeight: Math.ceil((fontSizePx * 1.08 + 4) * scaleMult),
       };
   }
 }
@@ -390,6 +391,63 @@ function slotToItem(slot: DamageNumberSlot): DamageNumberItem {
   };
 }
 
+interface MutableDamageNumberItem {
+  id: number;
+  text: string;
+  damage: number;
+  x: number;
+  y: number;
+  tier: DamageNumberTier;
+  fontSizePx: number;
+  color: string;
+  strokeColor: string;
+  scale: number;
+  alpha: number;
+  ageMs: number;
+  lifetimeMs: number;
+  targetId: string | null;
+  originX: number;
+  originY: number;
+  comboIndex: number;
+  boxWidth: number;
+  boxHeight: number;
+  tiltRad: number;
+  slashAlpha: number;
+}
+
+interface MutablePendingImpactSlash {
+  id: number;
+  originX: number;
+  originY: number;
+  targetX: number;
+  targetY: number;
+  alpha: number;
+}
+
+function copySlotToItem(slot: DamageNumberSlot, out: MutableDamageNumberItem): void {
+  out.id = slot.id;
+  out.text = slot.text;
+  out.damage = slot.damage;
+  out.x = slot.x;
+  out.y = slot.y;
+  out.tier = slot.tier;
+  out.fontSizePx = slot.fontSizePx;
+  out.color = slot.color;
+  out.strokeColor = slot.strokeColor;
+  out.scale = slot.scale;
+  out.alpha = slot.alpha;
+  out.ageMs = slot.ageMs;
+  out.lifetimeMs = slot.lifetimeMs;
+  out.targetId = slot.targetId;
+  out.originX = slot.originX;
+  out.originY = slot.originY;
+  out.comboIndex = slot.comboIndex;
+  out.boxWidth = slot.boxWidth;
+  out.boxHeight = slot.boxHeight;
+  out.tiltRad = slot.tiltRad;
+  out.slashAlpha = slot.slashAlpha;
+}
+
 export class DamageNumberPool {
   private config: DamageNumbersConfig;
   private slots: DamageNumberSlot[];
@@ -423,6 +481,10 @@ export class DamageNumberPool {
   private colMinY: Float64Array;
   private colMaxY: Float64Array;
   private colHasRect: Uint8Array;
+  private readonly activeViewPool: MutableDamageNumberItem[] = [];
+  private readonly activeViewScratch: DamageNumberItem[] = [];
+  private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
+  private readonly pendingSlashScratch: PendingImpactSlash[] = [];
   private collisionsDirty = false;
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
@@ -502,6 +564,7 @@ export class DamageNumberPool {
       this.colMinY = new Float64Array(nextCapacity);
       this.colMaxY = new Float64Array(nextCapacity);
       this.colHasRect = new Uint8Array(nextCapacity);
+      this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
     if (!this.config.handoffEnabled) {
@@ -808,7 +871,7 @@ export class DamageNumberPool {
     entityAnchor: EntityAnchor | null,
     chainedFrom: DamageNumberSlot | null,
     tier: DamageNumberTier,
-  ): { readonly x: number; readonly y: number; readonly resolvedDirX: 1 | -1 } {
+  ): { readonly x: number; readonly y: number; readonly resolvedDirX: 1 | -1; readonly hadOverlap: boolean } {
     const safeRect = computeSafeRect(
       risePx,
       boxWidth,
@@ -902,11 +965,11 @@ export class DamageNumberPool {
 
     const packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
     if (packedCount === 0) {
-      return { x: initialX, y: initialY, resolvedDirX };
+      return { x: initialX, y: initialY, resolvedDirX, hadOverlap: false };
     }
 
     if (!this.hasPackedOverlapFast(initialX, initialY)) {
-      return { x: initialX, y: initialY, resolvedDirX };
+      return { x: initialX, y: initialY, resolvedDirX, hadOverlap: false };
     }
 
     // For target-anchored combo cascades, try gentle nudges strictly along the same diagonal first
@@ -935,14 +998,22 @@ export class DamageNumberPool {
           continue;
         }
         if (!this.hasPackedOverlapFast(tx, ty)) {
-          return { x: tx, y: ty, resolvedDirX };
+          return { x: tx, y: ty, resolvedDirX, hadOverlap: false };
         }
       }
     }
 
     const dirSign = useTargetCascade ? resolvedDirX : this.nextRandom() < 0.5 ? -1 : 1;
-    const stepX = Math.max(1, this.config.minSpacingX + 2, Math.ceil(boxWidth * 0.68 + OVERLAP_GAP_X));
-    const stepY = Math.max(1, this.config.minSpacingY + 2, Math.ceil(boxHeight * 0.72 + OVERLAP_GAP_Y));
+    const stepX = Math.max(
+      1,
+      this.config.minSpacingX + 2,
+      Math.ceil(boxWidth * (tier === 'crit' ? 0.92 : 0.72) + OVERLAP_GAP_X),
+    );
+    const stepY = Math.max(
+      1,
+      this.config.minSpacingY + 2,
+      Math.ceil(boxHeight * (tier === 'crit' ? 0.85 : 0.76) + OVERLAP_GAP_Y),
+    );
     const microX = jx * 0.15;
     const microY = jy * 0.15;
     const ringBaseX = safeRect
@@ -974,7 +1045,7 @@ export class DamageNumberPool {
           if (magX === 0) {
             if (!safeRect || (ringBaseX >= safeRect.minX && ringBaseX <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(ringBaseX, ty)) {
-                return { x: ringBaseX, y: ty, resolvedDirX };
+                return { x: ringBaseX, y: ty, resolvedDirX, hadOverlap: false };
               }
             }
           } else {
@@ -982,13 +1053,13 @@ export class DamageNumberPool {
             const tx1 = ringBaseX + gx1 * stepX;
             if (!safeRect || (tx1 >= safeRect.minX && tx1 <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(tx1, ty)) {
-                return { x: tx1, y: ty, resolvedDirX };
+                return { x: tx1, y: ty, resolvedDirX, hadOverlap: false };
               }
             }
             const tx2 = ringBaseX - gx1 * stepX;
             if (!safeRect || (tx2 >= safeRect.minX && tx2 <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(tx2, ty)) {
-                return { x: tx2, y: ty, resolvedDirX };
+                return { x: tx2, y: ty, resolvedDirX, hadOverlap: false };
               }
             }
           }
@@ -1066,7 +1137,7 @@ export class DamageNumberPool {
       }
     }
 
-    return { x: fallbackX, y: fallbackY, resolvedDirX };
+    return { x: fallbackX, y: fallbackY, resolvedDirX, hadOverlap: true };
   }
 
   private tierSpec(tier: DamageNumberTier): {
@@ -1119,6 +1190,23 @@ export class DamageNumberPool {
 
   spawn(params: DamageNumberSpawnParams): DamageNumberItem {
     this.flushCollisions();
+    return this.spawnInternal(params);
+  }
+
+  spawnBatch(batch: readonly DamageNumberSpawnParams[]): void {
+    if (batch.length === 0) {
+      return;
+    }
+    this.flushCollisions();
+    for (let i = 0; i < batch.length; i += 1) {
+      const params = batch[i];
+      if (params) {
+        this.spawnInternal(params);
+      }
+    }
+  }
+
+  private spawnInternal(params: DamageNumberSpawnParams): DamageNumberItem {
     const safeX = Number.isFinite(params.x) ? params.x : 0;
     const safeY = Number.isFinite(params.y) ? params.y : 0;
     const safeDamage = Number.isFinite(params.damage) && params.damage > 0 ? params.damage : 0;
@@ -1177,12 +1265,23 @@ export class DamageNumberPool {
         ? resolveComboTaper(tier, comboIndex, comboDirX)
         : { scaleMult: 1, alphaMult: 1, riseMult: 1, driftVx: 0 };
 
-    const text = tier === 'crit' ? `${this.config.critBadge}${roundedDamage}` : `${roundedDamage}`;
+    const suffix =
+      typeof params.badgeSuffix === 'string' && params.badgeSuffix.length > 0
+        ? params.badgeSuffix
+        : '';
+    const text =
+      tier === 'crit'
+        ? `${this.config.critBadge}${roundedDamage}${suffix}`
+        : `${roundedDamage}${suffix}`;
+    const peakVisualScale =
+      tier !== 'armored' && tierCfg.popDurationMs > 0
+        ? Math.max(1, tierCfg.popScaleStart) * taper.scaleMult
+        : taper.scaleMult;
     const { boxWidth, boxHeight } = computeVisualBox(
       tier,
       text,
       tierCfg.fontSizePx,
-      taper.scaleMult,
+      peakVisualScale,
     );
 
     const slotIndex = this.allocateSlotIndex();
@@ -1265,6 +1364,9 @@ export class DamageNumberPool {
     slot.hasBoundsOverride = hasBoundsOverride;
     slot.overrideBounds = hasBoundsOverride ? effectiveBounds : null;
 
+    if (pos.hadOverlap) {
+      this.collisionsDirty = true;
+    }
     this.snapshotDirty = true;
 
     return slotToItem(slot);
@@ -1512,7 +1614,7 @@ export class DamageNumberPool {
     const minY = this.config.minSpacingY;
     const partial = this.partialSepScratch;
 
-    for (let pass = 0; pass < 4; pass += 1) {
+    for (let pass = 0; pass < 16; pass += 1) {
       let movedAny = false;
       for (let ai = 0; ai < activeLen; ai += 1) {
         const a = this.slots[activeIndices[ai]!]!;
@@ -1655,6 +1757,13 @@ export class DamageNumberPool {
       const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
       slot.x = rect ? clamp(rawX, rect.minX, rect.maxX) : rawX;
       slot.y = rect ? clamp(rawY, rect.minY, rect.maxY) : rawY;
+      // Absorb clamp deficit into sepOffset so expiring a top/side neighbor never causes a sudden teleport
+      if (slot.x !== rawX) {
+        slot.sepOffsetX += slot.x - rawX;
+      }
+      if (slot.y !== rawY) {
+        slot.sepOffsetY += slot.y - rawY;
+      }
 
       let popScale: number;
       if (slot.popDurationMs > 0 && slot.ageMs < slot.popDurationMs) {
@@ -1720,6 +1829,81 @@ export class DamageNumberPool {
     this.cachedSnapshot = active;
     this.snapshotDirty = false;
     return this.cachedSnapshot;
+  }
+
+  getActiveView(): readonly DamageNumberItem[] {
+    this.flushCollisions();
+    const out = this.activeViewScratch;
+    out.length = 0;
+    let poolIdx = 0;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (!slot || !slot.active || slot.revealDelayMs > 0) {
+        continue;
+      }
+      let item = this.activeViewPool[poolIdx];
+      if (item === undefined) {
+        item = slotToItem(slot) as MutableDamageNumberItem;
+        this.activeViewPool.push(item);
+      } else {
+        copySlotToItem(slot, item);
+      }
+      out.push(item);
+      poolIdx += 1;
+    }
+    return out;
+  }
+
+  getPendingCritSlashesView(): readonly PendingImpactSlash[] {
+    const out = this.pendingSlashScratch;
+    out.length = 0;
+    let poolIdx = 0;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (
+        !slot ||
+        !slot.active ||
+        slot.revealDelayMs <= 0 ||
+        slot.tier !== 'crit' ||
+        slot.slashElapsedMs >= CRIT_SLASH_DURATION_MS
+      ) {
+        continue;
+      }
+      let slash = this.pendingSlashPool[poolIdx];
+      const alpha = clamp01(1 - slot.slashElapsedMs / CRIT_SLASH_DURATION_MS);
+      if (slash === undefined) {
+        slash = {
+          id: slot.id,
+          originX: slot.originX,
+          originY: slot.originY,
+          targetX: slot.x,
+          targetY: slot.y,
+          alpha,
+        };
+        this.pendingSlashPool.push(slash);
+      } else {
+        slash.id = slot.id;
+        slash.originX = slot.originX;
+        slash.originY = slot.originY;
+        slash.targetX = slot.x;
+        slash.targetY = slot.y;
+        slash.alpha = alpha;
+      }
+      out.push(slash);
+      poolIdx += 1;
+    }
+    return out;
+  }
+
+  getActiveCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (slot && slot.active && slot.revealDelayMs <= 0) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   getPendingCount(): number {

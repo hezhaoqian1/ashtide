@@ -11,3 +11,6 @@ export * from './canvasRenderer';
 export * from './previewFixtures';
 export * from './simAdapter';
 export * from './viewportScale';
+export * from './killCluster';
+export * from './damageAggregator';
+export * from './hordeVisuals';

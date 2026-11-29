@@ -523,28 +523,45 @@ describe('R6 Strict Quality Audit Reproduction Suite', () => {
       piercedCount: 0,
     };
 
-    // Hit #1 (t=0) then advance 133ms (7.5 Hz rapid fire)
+    // Hit #1 (t=0): first hit delivers full bright flash peak (> 0.8), then advance 133ms (7.5 Hz rapid fire)
     s.consumeSimEvents([armoredHit]);
-    s.updateVisualEffects(133, 133, 0);
-
-    // Hit #2 (t=133ms < 340ms WCAG window): hitFlashController suppresses to 0.14x with 42ms duration
-    s.consumeSimEvents([armoredHit]);
-    s.updateVisualEffects(40, 40, 0);
     s.renderWorld(1);
-    const whiteAlphaAt40 = Math.max(
+    const hit1Peak = Math.max(
       0,
       ...s.worldGfx.fills.filter((f) => f.color === 0xfffdf7).map((f) => f.alpha),
     );
+    expect(hit1Peak).toBeGreaterThan(0.8);
+    s.updateVisualEffects(133, 133, 0);
 
-    // Advance 3ms -> t=43ms: hitFlashController expires (42ms), visualFlashMap still has 15ms!
-    // Must stay <= whiteAlphaAt40 (monotonic decay to 0, ZERO fallback spike!)
-    s.updateVisualEffects(3, 3, 0);
+    // Hit #2 (t=133ms < 340ms WCAG window): must be suppressed to <= 0.16 peak with non-flash contour cue!
+    s.consumeSimEvents([armoredHit]);
+    s.renderWorld(1);
+    const hit2Peak = Math.max(
+      0,
+      ...s.worldGfx.fills.filter((f) => f.color === 0xfffdf7).map((f) => f.alpha),
+    );
+    expect(hit2Peak).toBeGreaterThan(0.05);
+    expect(hit2Peak).toBeLessThanOrEqual(0.16);
+    expect(s.worldGfx.lines.some((l) => l.color === 0x9fd4e8)).toBe(true);
+
+    // Mid-flash (t=20ms): monotonically decays strictly below hit2Peak
+    s.updateVisualEffects(20, 20, 0);
+    s.renderWorld(1);
+    const whiteAlphaAt20 = Math.max(
+      0,
+      ...s.worldGfx.fills.filter((f) => f.color === 0xfffdf7).map((f) => f.alpha),
+    );
+    expect(whiteAlphaAt20).toBeGreaterThan(0.01);
+    expect(whiteAlphaAt20).toBeLessThan(hit2Peak);
+
+    // Advance 23ms -> t=43ms: past 42ms duration -> cleanly 0, ZERO fallback re-ignition spike!
+    s.updateVisualEffects(23, 23, 0);
     s.renderWorld(1);
     const whiteAlphaAt43 = Math.max(
       0,
       ...s.worldGfx.fills.filter((f) => f.color === 0xfffdf7).map((f) => f.alpha),
     );
-    expect(whiteAlphaAt43).toBeLessThanOrEqual(whiteAlphaAt40 + 1e-6);
+    expect(whiteAlphaAt43).toBe(0);
   });
 
   it('[R6 P0 #3] keeps overheat turret halo and reticle pulse frequencies strictly below 3 Hz WCAG threshold', () => {

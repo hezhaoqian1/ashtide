@@ -108,24 +108,16 @@ export class ScreenShakeController {
     const maxAmpPx =
       (this.config.normalMaxOffsetPx * normalPower + extraHeavyPx * heavyPower) * intensity;
 
-    const noiseX = Math.sin(this.phase * 1.37) * 0.65 + Math.cos(this.phase * 2.41) * 0.35;
-    const noiseY = Math.cos(this.phase * 1.73) * 0.65 + Math.sin(this.phase * 2.89) * 0.35;
-    const biasWeight = clamp01(this.config.directionalBias);
-
-    let vx = noiseX * (1 - biasWeight) + this.biasX * biasWeight;
-    let vy = noiseY * (1 - biasWeight) + this.biasY * biasWeight;
-    const mag = Math.hypot(vx, vy);
-    if (mag > 1) {
-      vx /= mag;
-      vy /= mag;
-    }
-
-    const offsetX = vx * maxAmpPx;
-    const offsetY = vy * maxAmpPx;
+    // Linear directional damped oscillation along the recoil/impact axis (zero circular Lissajous swirl)
+    const biasLen = Math.hypot(this.biasX, this.biasY);
+    const axisX = biasLen > 1e-6 ? this.biasX / biasLen : 0;
+    const axisY = biasLen > 1e-6 ? this.biasY / biasLen : 1;
+    const osc = Math.cos(this.phase * 1.65);
+    const offsetX = axisX * osc * maxAmpPx;
+    const offsetY = axisY * osc * maxAmpPx;
     const rotNoise = clamp(Math.sin(this.phase * 1.91), -1, 1);
-    // Reserve full roll authority for heavy impacts; cap routine fire/hit roll to 25% to prevent edge nausea
-    const rotPower = Math.min(1, normalPower * 0.25 + heavyPower * 0.75);
-    const rotationRad = rotNoise * this.config.maxRotationRad * rotPower * intensity;
+    // Reserve camera roll exclusively for heavy impacts (zero routine non-heavy roll)
+    const rotationRad = rotNoise * this.config.maxRotationRad * heavyPower * intensity;
 
     return {
       offsetX: offsetX === 0 ? 0 : offsetX,

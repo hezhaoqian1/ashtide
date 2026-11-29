@@ -43,7 +43,7 @@ export interface OverPenTrailSegment {
 const MAX_RECOIL_OFFSET_PX = 10;
 const RECOIL_RETURN_PX_PER_SEC = 62;
 const BOSS_SPAWN_TRAUMA = 0.62;
-const MAX_NORMAL_TRAUMA_PER_SEC = 1.6;
+const MAX_NORMAL_TRAUMA_PER_SEC = 1.45;
 const ZERO_SHAKE: ShakeSample = {
   offsetX: 0,
   offsetY: 0,
