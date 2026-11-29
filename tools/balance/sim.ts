@@ -70,6 +70,16 @@ export interface RunTelemetry {
   readonly chokepointTides: number;
   readonly offspringHarvestStacks: number;
   readonly fragilityPactTides: number;
+  readonly peakConcurrent: number;
+}
+
+export interface TideRunStats {
+  readonly tideNumber: number;
+  readonly cleared: boolean;
+  readonly avgConcurrent: number;
+  readonly peakConcurrent: number;
+  readonly hullDamageTaken: number;
+  readonly durationSec: number;
 }
 
 export interface RunResult {
@@ -83,6 +93,7 @@ export interface RunResult {
   readonly cardsPicked: readonly string[];
   readonly cardsOffered: readonly string[];
   readonly telemetry: RunTelemetry;
+  readonly tideStats: readonly TideRunStats[];
 }
 
 export interface SimulateRunOptions {
@@ -129,6 +140,17 @@ export interface CardBatchStats {
   readonly winRateWhenPicked: number;
 }
 
+export interface TideBatchStats {
+  readonly tideNumber: number;
+  readonly runsReached: number;
+  readonly clearRate: number;
+  readonly avgConcurrent: number;
+  readonly avgPeakConcurrent: number;
+  readonly maxPeakConcurrent: number;
+  readonly avgHullDmg: number;
+  readonly hullDmgRate: number;
+}
+
 export interface BatchSummary {
   readonly runs: number;
   readonly baseSeed: number;
@@ -138,6 +160,8 @@ export interface BatchSummary {
   readonly avgTideReached: number;
   /** Length 20: fraction of runs that cleared Tide 1..20 (index 0 = Tide 1 cleared). */
   readonly tideSurvivalCurve: readonly number[];
+  readonly byTide: readonly TideBatchStats[];
+  readonly globalPeakConcurrent: number;
   readonly byTurret: readonly TurretBatchStats[];
   readonly byCard: readonly CardBatchStats[];
   readonly fingerprintHash: string;
@@ -369,6 +393,7 @@ interface MutableTelemetry {
   chokepointTides: number;
   offspringHarvestStacks: number;
   fragilityPactTides: number;
+  peakConcurrent: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -1200,18 +1225,18 @@ function scoreCardForAi(
       case 'splitter_frenzy_harvest':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.55;
+            score += 0.45;
             break;
           case 'delayed_mortar':
           case 'breach_scatter':
           case 'returning_blade':
-            score += 0.5;
+            score += 0.42;
             break;
           case 'escalating_lance':
-            score += 0.38;
+            score += 0.34;
             break;
           case 'pierce_slug':
-            score += 0.3;
+            score += 0.26;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1219,7 +1244,7 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('kill_heat_vent') || ownedKinds.has('corpse_shrapnel_burst')) {
-          score += 0.18;
+          score += 0.1;
         }
         break;
       case 'mutual_fragility_pact':
@@ -1876,8 +1901,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     chokepointTides: 0,
     offspringHarvestStacks: 0,
     fragilityPactTides: 0,
+    peakConcurrent: 0,
   };
 
+  const tideStats: TideRunStats[] = [];
   const rayHitsScratch: ActiveEnemy[] = [];
   const ricochetVisitedScratch: number[] = [];
   let nextEnemyId = 1;
@@ -1890,6 +1917,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       continue;
     }
     tideReached = tide.tideNumber;
+    const tideHullDmgStart = telemetry.hullDamageTaken;
+    let tideTicks = 0;
+    let tideConcSum = 0;
+    let tidePeakConc = 0;
 
     if (overclockDamageBonus > 0 || overclockArmorShredBonus > 0) {
       telemetry.wagerOverclockTides += 1;
@@ -2467,6 +2498,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
       }
       if (hp <= 0) {
+        let livingNow = 0;
+        for (let i = 0; i < enemies.length; i++) {
+          const e = enemies[i];
+          if (e !== undefined && e.alive) {
+            livingNow += 1;
+          }
+        }
+        tideTicks += 1;
+        tideConcSum += livingNow;
+        if (livingNow > tidePeakConc) {
+          tidePeakConc = livingNow;
+        }
+        if (livingNow > telemetry.peakConcurrent) {
+          telemetry.peakConcurrent = livingNow;
+        }
         break;
       }
 
@@ -3259,6 +3305,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         enemies.length = writeIdx;
       }
 
+      // 7b. Sample living concurrent enemy count for horde-density telemetry
+      tideTicks += 1;
+      tideConcSum += enemies.length;
+      if (enemies.length > tidePeakConc) {
+        tidePeakConc = enemies.length;
+      }
+
       // 8. Check tide clear
       if (nextSpawnIdx >= spawnQueue.length && enemies.length === 0) {
         break;
@@ -3267,8 +3320,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       tideElapsed += DT;
     }
 
+    const tideCleared = hp > 0 && nextSpawnIdx >= spawnQueue.length && enemies.length === 0;
+    if (tidePeakConc > telemetry.peakConcurrent) {
+      telemetry.peakConcurrent = tidePeakConc;
+    }
+    tideStats.push({
+      tideNumber: tide.tideNumber,
+      cleared: tideCleared,
+      avgConcurrent: tideTicks > 0 ? tideConcSum / tideTicks : 0,
+      peakConcurrent: tidePeakConc,
+      hullDamageTaken: telemetry.hullDamageTaken - tideHullDmgStart,
+      durationSec: tideTicks * DT,
+    });
+
     // Timeout or hull destroyed => defeat
-    if (hp <= 0 || nextSpawnIdx < spawnQueue.length || enemies.length > 0) {
+    if (!tideCleared) {
       hp = Math.max(0, hp);
       break;
     }
@@ -3437,6 +3503,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     cardsPicked,
     cardsOffered: Array.from(cardsOfferedSet).sort(),
     telemetry,
+    tideStats,
   };
 }
 
@@ -3458,6 +3525,27 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
 
   const tideCount = data.tides.length;
   const tideClearCounts = new Array<number>(tideCount).fill(0);
+  interface TideAccum {
+    readonly tideNumber: number;
+    runsReached: number;
+    runsCleared: number;
+    avgConcSum: number;
+    peakConcSum: number;
+    maxPeakConc: number;
+    hullDmgSum: number;
+    hullDmgRuns: number;
+  }
+  const tideAccums: TideAccum[] = data.tides.map((td) => ({
+    tideNumber: td.tideNumber,
+    runsReached: 0,
+    runsCleared: 0,
+    avgConcSum: 0,
+    peakConcSum: 0,
+    maxPeakConc: 0,
+    hullDmgSum: 0,
+    hullDmgRuns: 0,
+  }));
+  let globalPeakConcurrent = 0;
 
   interface TurretAccum {
     runs: number;
@@ -3544,6 +3632,28 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
     totalTideReached += res.tideReached;
     for (let t = 0; t < res.tidesCleared && t < tideCount; t++) {
       tideClearCounts[t] = (tideClearCounts[t] ?? 0) + 1;
+    }
+    if (res.telemetry.peakConcurrent > globalPeakConcurrent) {
+      globalPeakConcurrent = res.telemetry.peakConcurrent;
+    }
+    for (let t = 0; t < res.tideStats.length && t < tideAccums.length; t++) {
+      const ts = res.tideStats[t];
+      const acc = tideAccums[t];
+      if (ts !== undefined && acc !== undefined) {
+        acc.runsReached += 1;
+        if (ts.cleared) {
+          acc.runsCleared += 1;
+        }
+        acc.avgConcSum += ts.avgConcurrent;
+        acc.peakConcSum += ts.peakConcurrent;
+        if (ts.peakConcurrent > acc.maxPeakConc) {
+          acc.maxPeakConc = ts.peakConcurrent;
+        }
+        acc.hullDmgSum += ts.hullDamageTaken;
+        if (ts.hullDamageTaken > 0) {
+          acc.hullDmgRuns += 1;
+        }
+      }
     }
 
     const ta = turretAccums.get(turret.id);
@@ -3636,6 +3746,16 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
   }
 
   const tideSurvivalCurve = tideClearCounts.map((c) => c / runs);
+  const byTide: TideBatchStats[] = tideAccums.map((acc) => ({
+    tideNumber: acc.tideNumber,
+    runsReached: acc.runsReached,
+    clearRate: acc.runsCleared / runs,
+    avgConcurrent: acc.runsReached > 0 ? acc.avgConcSum / acc.runsReached : 0,
+    avgPeakConcurrent: acc.runsReached > 0 ? acc.peakConcSum / acc.runsReached : 0,
+    maxPeakConcurrent: acc.maxPeakConc,
+    avgHullDmg: acc.runsReached > 0 ? acc.hullDmgSum / acc.runsReached : 0,
+    hullDmgRate: acc.runsReached > 0 ? acc.hullDmgRuns / acc.runsReached : 0,
+  }));
 
   return {
     runs,
@@ -3645,6 +3765,8 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
     overallWinRate: totalWins / runs,
     avgTideReached: totalTideReached / runs,
     tideSurvivalCurve,
+    byTide,
+    globalPeakConcurrent,
     byTurret,
     byCard,
     fingerprintHash: hashString(fingerprintParts.join('\n')),
@@ -3663,7 +3785,7 @@ export function formatBatchSummaryMarkdown(summary: BatchSummary, elapsedMs?: nu
     `- **Runs**: ${summary.runs} | **Seed**: ${summary.baseSeed} | **Profile**: \`${summary.profile}\` | **Turret**: \`${summary.turretFilter}\``,
   );
   lines.push(
-    `- **Overall Win Rate**: ${formatPct(summary.overallWinRate)} | **Avg Tide Reached**: ${summary.avgTideReached.toFixed(2)} | **Fingerprint**: \`${summary.fingerprintHash}\`${elapsedMs !== undefined ? ` | **Elapsed**: ${elapsedMs.toFixed(0)}ms` : ''}`,
+    `- **Overall Win Rate**: ${formatPct(summary.overallWinRate)} | **Avg Tide Reached**: ${summary.avgTideReached.toFixed(2)} | **Global Peak Concurrent**: ${summary.globalPeakConcurrent} | **Fingerprint**: \`${summary.fingerprintHash}\`${elapsedMs !== undefined ? ` | **Elapsed**: ${elapsedMs.toFixed(0)}ms` : ''}`,
   );
   lines.push('');
   lines.push('### Per-Turret Breakdown');
@@ -3678,19 +3800,14 @@ export function formatBatchSummaryMarkdown(summary: BatchSummary, elapsedMs?: nu
     );
   }
   lines.push('');
-  lines.push('### Tide 1..20 Clear Curve');
+  lines.push('### Tide 1..20 Clear Curve & Horde Concurrency');
   lines.push('');
-  lines.push('| Tide | Clear Rate | Tide | Clear Rate |');
-  lines.push('| ---: | ---: | ---: | ---: |');
-  const half = Math.ceil(summary.tideSurvivalCurve.length / 2);
-  for (let i = 0; i < half; i++) {
-    const leftRate = summary.tideSurvivalCurve[i] ?? 0;
-    const rightIdx = i + half;
-    const rightCell =
-      rightIdx < summary.tideSurvivalCurve.length
-        ? `${rightIdx + 1} | ${formatPct(summary.tideSurvivalCurve[rightIdx] ?? 0)}`
-        : '— | —';
-    lines.push(`| ${i + 1} | ${formatPct(leftRate)} | ${rightCell} |`);
+  lines.push('| Tide | Clear% | Avg Conc | Avg Peak | Max Peak | Avg Hull Dmg | Dmg% |');
+  lines.push('| ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const td of summary.byTide) {
+    lines.push(
+      `| ${td.tideNumber} | ${formatPct(td.clearRate)} | ${td.avgConcurrent.toFixed(1)} | ${td.avgPeakConcurrent.toFixed(1)} | ${td.maxPeakConcurrent} | ${td.avgHullDmg.toFixed(1)} | ${formatPct(td.hullDmgRate)} |`,
+    );
   }
   lines.push('');
   lines.push('### Card Draft & Win Telemetry');
