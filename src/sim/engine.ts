@@ -49,6 +49,11 @@ import type {
 
 const FIRE_COOLDOWN_EPS = 1e-9;
 const MAX_SHOTS_PER_TICK = 4;
+const ASHER_SEPARATION_RATIO = 0.98;
+const MAX_SEPARATION_X_STEP = 2.6;
+const MAX_SEPARATION_Y_STEP = 1.2;
+const KNOCKBACK_OVERLAP_RATIO = 0.96;
+const KNOCKBACK_EDGE_EPS = 0.01;
 
 const tideProviderRegistry = new WeakMap<SimState, TideProvider>();
 
@@ -60,6 +65,20 @@ function clamp(value: number, min: number, max: number): number {
     return max;
   }
   return value;
+}
+
+function clampRoadX(
+  x: number,
+  radius: number,
+  roadLeft: number,
+  roadRight: number,
+): number {
+  const minX = roadLeft + radius;
+  const maxX = roadRight - radius;
+  if (minX > maxX) {
+    return (roadLeft + roadRight) * 0.5;
+  }
+  return clamp(x, minX, maxX);
 }
 
 function updateTurretAim(state: SimState, input: SimInput): void {
@@ -283,6 +302,236 @@ function applyDamageToAsher(
   }
 }
 
+function hasOverlapWithAshers(
+  x: number,
+  y: number,
+  radius: number,
+  others: readonly Asher[],
+): boolean {
+  for (let i = 0; i < others.length; i += 1) {
+    const other = others[i]!;
+    const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+    const dx = x - other.x;
+    const dy = y - other.y;
+    if (dx * dx + dy * dy < minDist * minDist - 1e-6) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function minClearanceToAshers(
+  x: number,
+  y: number,
+  radius: number,
+  others: readonly Asher[],
+): number {
+  let minMargin = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < others.length; i += 1) {
+    const other = others[i]!;
+    const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+    const margin = Math.hypot(x - other.x, y - other.y) - minDist;
+    if (margin < minMargin) {
+      minMargin = margin;
+    }
+  }
+  return minMargin;
+}
+
+function findBestLateralX(
+  baseX: number,
+  candY: number,
+  radius: number,
+  asherId: number,
+  settled: readonly Asher[],
+  world: SimState['world'],
+): number | null {
+  const minX = world.roadLeft + radius;
+  const maxX = world.roadRight - radius;
+  if (minX > maxX) {
+    const midX = (world.roadLeft + world.roadRight) * 0.5;
+    return hasOverlapWithAshers(midX, candY, radius, settled) ? null : midX;
+  }
+  const clampedBaseX = clamp(baseX, minX, maxX);
+  if (!hasOverlapWithAshers(clampedBaseX, candY, radius, settled)) {
+    return clampedBaseX;
+  }
+
+  const candidates: number[] = [minX, maxX];
+  for (let i = 0; i < settled.length; i += 1) {
+    const other = settled[i]!;
+    const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+    const dy = candY - other.y;
+    if (Math.abs(dy) >= minDist) {
+      continue;
+    }
+    const span =
+      Math.sqrt(Math.max(0, minDist * minDist - dy * dy)) + KNOCKBACK_EDGE_EPS;
+    const leftX = other.x - span;
+    const rightX = other.x + span;
+    if (leftX >= minX && leftX <= maxX) {
+      candidates.push(leftX);
+    }
+    if (rightX >= minX && rightX <= maxX) {
+      candidates.push(rightX);
+    }
+  }
+
+  const midX = (world.roadLeft + world.roadRight) / 2;
+  const preferredDir =
+    clampedBaseX < midX - 1e-3
+      ? 1
+      : clampedBaseX > midX + 1e-3
+        ? -1
+        : asherId % 2 === 0
+          ? 1
+          : -1;
+
+  let bestX: number | null = null;
+  let bestOffset = Number.POSITIVE_INFINITY;
+  let bestPref = -1;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candX = candidates[i]!;
+    if (hasOverlapWithAshers(candX, candY, radius, settled)) {
+      continue;
+    }
+    const offset = Math.abs(candX - clampedBaseX);
+    const pref = (candX - clampedBaseX) * preferredDir > 0 ? 1 : 0;
+    if (
+      offset < bestOffset - 1e-6 ||
+      (Math.abs(offset - bestOffset) <= 1e-6 &&
+        (pref > bestPref || (pref === bestPref && (bestX === null || candX < bestX))))
+    ) {
+      bestOffset = offset;
+      bestPref = pref;
+      bestX = candX;
+    }
+  }
+
+  return bestX;
+}
+
+function resolveKnockbackPlacement(
+  asher: Asher,
+  targetY: number,
+  originalY: number,
+  settled: readonly Asher[],
+  world: SimState['world'],
+): { readonly x: number; readonly y: number } {
+  if (!hasOverlapWithAshers(asher.x, targetY, asher.radius, settled)) {
+    return { x: asher.x, y: targetY };
+  }
+
+  const minX = world.roadLeft + asher.radius;
+  const maxX = world.roadRight - asher.radius;
+  const minY = Math.min(targetY, TOP_ENGAGE_Y + asher.radius);
+  const maxY = Math.max(
+    minY,
+    Math.min(originalY, world.defenseLineY - asher.radius),
+  );
+  const startY = clamp(targetY, minY, maxY);
+
+  const lateralAtTarget = findBestLateralX(
+    asher.x,
+    startY,
+    asher.radius,
+    asher.id,
+    settled,
+    world,
+  );
+  if (lateralAtTarget !== null) {
+    return { x: lateralAtTarget, y: startY };
+  }
+
+  const stepY = 2;
+  for (let candY = startY + stepY; candY < maxY - 1e-6; candY += stepY) {
+    const candX = findBestLateralX(
+      asher.x,
+      candY,
+      asher.radius,
+      asher.id,
+      settled,
+      world,
+    );
+    if (candX !== null) {
+      return { x: candX, y: candY };
+    }
+  }
+
+  if (maxY > startY + 1e-6) {
+    const candXAtMax = findBestLateralX(
+      asher.x,
+      maxY,
+      asher.radius,
+      asher.id,
+      settled,
+      world,
+    );
+    if (candXAtMax !== null) {
+      return { x: candXAtMax, y: maxY };
+    }
+  }
+
+  const clampedBaseX = clampRoadX(
+    asher.x,
+    asher.radius,
+    world.roadLeft,
+    world.roadRight,
+  );
+  const sampleYs: number[] = [startY];
+  const sampleStepY = Math.max(4, Math.min(10, asher.radius * 0.5));
+  for (let cy = startY + sampleStepY; cy < maxY - 1e-6; cy += sampleStepY) {
+    sampleYs.push(cy);
+  }
+  if (maxY > startY + 1e-6) {
+    sampleYs.push(maxY);
+  }
+
+  const sampleXs: number[] = [];
+  if (minX > maxX) {
+    sampleXs.push((world.roadLeft + world.roadRight) * 0.5);
+  } else {
+    sampleXs.push(minX);
+    const sampleStepX = Math.max(6, Math.min(12, asher.radius * 0.5));
+    for (let cx = minX + sampleStepX; cx < maxX - 1e-6; cx += sampleStepX) {
+      sampleXs.push(cx);
+    }
+    if (maxX > minX + 1e-6) {
+      sampleXs.push(maxX);
+    }
+  }
+
+  let bestX = clampedBaseX;
+  let bestY = startY;
+  let bestClearance = Number.NEGATIVE_INFINITY;
+  let bestOffset = Number.POSITIVE_INFINITY;
+
+  for (let yi = 0; yi < sampleYs.length; yi += 1) {
+    const cy = sampleYs[yi]!;
+    for (let xi = 0; xi < sampleXs.length; xi += 1) {
+      const cx = sampleXs[xi]!;
+      const clearance = minClearanceToAshers(cx, cy, asher.radius, settled);
+      const offset = Math.abs(cx - clampedBaseX);
+      if (
+        clearance > bestClearance + 1e-6 ||
+        (Math.abs(clearance - bestClearance) <= 1e-6 &&
+          (cy < bestY - 1e-6 ||
+            (Math.abs(cy - bestY) <= 1e-6 &&
+              (offset < bestOffset - 1e-6 ||
+                (Math.abs(offset - bestOffset) <= 1e-6 && cx < bestX)))))
+      ) {
+        bestClearance = clearance;
+        bestOffset = offset;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+  }
+
+  return { x: bestX, y: bestY };
+}
+
 function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
   const cm = state.cardMods;
   const extraLockSec = sanitizeFinite(cm.overheatExtraLockSec, 0, 0, 1_000);
@@ -321,6 +570,8 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
   }
   targets.sort((a, b) => a.id - b.id);
 
+  const hitSet = new Set<number>();
+  const knockbackCandidates: Array<{ readonly asher: Asher; readonly originalY: number }> = [];
   let hitCount = 0;
   for (let i = 0; i < targets.length; i += 1) {
     const asher = targets[i]!;
@@ -349,14 +600,55 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
     hitCount += 1;
 
     if (asher.hp > 0 && worldKnockback > 0) {
-      asher.y = Math.min(
-        asher.y,
-        Math.max(TOP_ENGAGE_Y + asher.radius, asher.y - worldKnockback),
-      );
+      hitSet.add(asher.id);
+      knockbackCandidates.push({ asher, originalY: asher.y });
     }
   }
 
   state.ashers = state.ashers.filter((asher) => asher.hp > 0);
+
+  if (worldKnockback > 0 && knockbackCandidates.length > 0) {
+    const settled: Asher[] = [];
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      if (!hitSet.has(a.id)) {
+        settled.push(a);
+      }
+    }
+
+    const defenseLineY = state.world.defenseLineY;
+    knockbackCandidates.sort((a, b) => {
+      const maxYA = Math.min(a.originalY, defenseLineY - a.asher.radius);
+      const maxYB = Math.min(b.originalY, defenseLineY - b.asher.radius);
+      if (maxYA !== maxYB) {
+        return maxYA - maxYB;
+      }
+      if (a.originalY !== b.originalY) {
+        return a.originalY - b.originalY;
+      }
+      return a.asher.id - b.asher.id;
+    });
+
+    for (let i = 0; i < knockbackCandidates.length; i += 1) {
+      const entry = knockbackCandidates[i]!;
+      const asher = entry.asher;
+      const targetY = Math.min(
+        entry.originalY,
+        Math.max(TOP_ENGAGE_Y + asher.radius, entry.originalY - worldKnockback),
+      );
+      const placed = resolveKnockbackPlacement(
+        asher,
+        targetY,
+        entry.originalY,
+        settled,
+        state.world,
+      );
+      asher.x = placed.x;
+      asher.y = placed.y;
+      settled.push(asher);
+    }
+  }
+
   events.push({
     type: 'overheat_blast',
     tick: state.tick,
@@ -563,6 +855,76 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
   }
 }
 
+function computeRicochetDirection(
+  originX: number,
+  originY: number,
+  target: Asher,
+  projVx: number,
+  projVy: number,
+  speed: number,
+  defenseLineY: number,
+): { readonly nx: number; readonly ny: number } {
+  const rx = target.x - originX;
+  const ry = target.y - originY;
+  const tvx = target.vx;
+  const tvy = target.vy;
+
+  let aimDx = rx;
+  let aimDy = ry;
+
+  if ((tvx !== 0 || tvy !== 0) && speed > 1e-6) {
+    const a = tvx * tvx + tvy * tvy - speed * speed;
+    const b = 2 * (rx * tvx + ry * tvy);
+    const c = rx * rx + ry * ry;
+    let tIntercept: number | null = null;
+
+    if (Math.abs(a) > 1e-6) {
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const sqrtDisc = Math.sqrt(disc);
+        const t1 = (-b - sqrtDisc) / (2 * a);
+        const t2 = (-b + sqrtDisc) / (2 * a);
+        if (t1 > 0 && t2 > 0) {
+          tIntercept = Math.min(t1, t2);
+        } else if (t1 > 0) {
+          tIntercept = t1;
+        } else if (t2 > 0) {
+          tIntercept = t2;
+        }
+      }
+    } else if (b < -1e-6) {
+      const tLinear = -c / b;
+      if (tLinear > 0) {
+        tIntercept = tLinear;
+      }
+    }
+
+    if (tIntercept !== null && Number.isFinite(tIntercept)) {
+      let tEffective = tIntercept;
+      if (tvy > 0 && target.y + tvy * tEffective > defenseLineY) {
+        tEffective = Math.max(0, (defenseLineY - target.y) / tvy);
+      }
+      const predX = target.x + tvx * tEffective;
+      const predY = Math.min(defenseLineY, target.y + tvy * tEffective);
+      aimDx = predX - originX;
+      aimDy = predY - originY;
+    }
+  }
+
+  const aimDist = Math.hypot(aimDx, aimDy);
+  if (aimDist > 1e-6) {
+    return { nx: aimDx / aimDist, ny: aimDy / aimDist };
+  }
+  const directDist = Math.hypot(rx, ry);
+  if (directDist > 1e-6) {
+    return { nx: rx / directDist, ny: ry / directDist };
+  }
+  if (speed > 1e-6) {
+    return { nx: projVx / speed, ny: projVy / speed };
+  }
+  return { nx: 0, ny: -1 };
+}
+
 function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   const survivingProjectiles: Projectile[] = [];
   const minX = -PROJECTILE_DESPAWN_MARGIN;
@@ -691,22 +1053,16 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
         }
 
         if (nextTarget !== null) {
-          const dx = nextTarget.x - candidate.hitX;
-          const dy = nextTarget.y - candidate.hitY;
-          const dist = Math.hypot(dx, dy);
           const speed = Math.hypot(proj.vx, proj.vy);
-          let nx: number;
-          let ny: number;
-          if (dist > 1e-6) {
-            nx = dx / dist;
-            ny = dy / dist;
-          } else if (speed > 1e-6) {
-            nx = proj.vx / speed;
-            ny = proj.vy / speed;
-          } else {
-            nx = 0;
-            ny = -1;
-          }
+          const { nx, ny } = computeRicochetDirection(
+            candidate.hitX,
+            candidate.hitY,
+            nextTarget,
+            proj.vx,
+            proj.vy,
+            speed,
+            state.world.defenseLineY,
+          );
           proj.prevX = candidate.hitX;
           proj.prevY = candidate.hitY;
           proj.x = candidate.hitX;
@@ -748,6 +1104,125 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   state.ashers = state.ashers.filter((asher) => asher.hp > 0);
 }
 
+function separateMovingAshers(state: SimState): void {
+  const roadLeft = state.world.roadLeft;
+  const roadRight = state.world.roadRight;
+  const moving: Asher[] = [];
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const asher = state.ashers[i]!;
+    if (asher.hp > 0 && asher.vy > 0) {
+      asher.x = clampRoadX(asher.x, asher.radius, roadLeft, roadRight);
+      moving.push(asher);
+    }
+  }
+  if (moving.length < 2) {
+    return;
+  }
+
+  moving.sort((a, b) => a.id - b.id);
+
+  const midX = (roadLeft + roadRight) / 2;
+  const defenseLineY = state.world.defenseLineY;
+
+  for (let i = 0; i < moving.length; i += 1) {
+    const a = moving[i]!;
+
+    for (let j = i + 1; j < moving.length; j += 1) {
+      const b = moving[j]!;
+      const sumR = a.radius + b.radius;
+      if (sumR <= 0) {
+        continue;
+      }
+      const minDist = sumR * ASHER_SEPARATION_RATIO;
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq >= minDist * minDist) {
+        continue;
+      }
+
+      const weightA = b.radius / sumR;
+      const weightB = a.radius / sumR;
+
+      let dirX: number;
+      if (Math.abs(dx) > 1e-3) {
+        dirX = dx > 0 ? 1 : -1;
+      } else {
+        const avgX = (a.x + b.x) * 0.5;
+        const wideSideDir =
+          avgX < midX - 1e-3
+            ? 1
+            : avgX > midX + 1e-3
+              ? -1
+              : (a.id + b.id) % 2 === 0
+                ? 1
+                : -1;
+        const aIsLighterOrFaster =
+          a.radius !== b.radius
+            ? a.radius < b.radius
+            : a.vy !== b.vy
+              ? a.vy > b.vy
+              : a.y !== b.y
+                ? a.y < b.y
+                : true;
+        dirX = aIsLighterOrFaster ? wideSideDir : -wideSideDir;
+      }
+
+      const targetAbsDx = Math.sqrt(Math.max(0, minDist * minDist - dy * dy));
+      const neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+      const pushX = Math.min(MAX_SEPARATION_X_STEP, neededDx);
+
+      if (pushX > 0) {
+        const nextAX = a.x + dirX * pushX * weightA;
+        const nextBX = b.x - dirX * pushX * weightB;
+        const clampedAX = clampRoadX(nextAX, a.radius, roadLeft, roadRight);
+        const clampedBX = clampRoadX(nextBX, b.radius, roadLeft, roadRight);
+        const blockedA = nextAX - clampedAX;
+        const blockedB = nextBX - clampedBX;
+        a.x = clampRoadX(clampedAX - blockedB, a.radius, roadLeft, roadRight);
+        b.x = clampRoadX(clampedBX - blockedA, b.radius, roadLeft, roadRight);
+      }
+
+      if (a.y > 0 && b.y > 0) {
+        const dxAfter = a.x - b.x;
+        const dyAfter = a.y - b.y;
+        const distAfter = Math.hypot(dxAfter, dyAfter);
+        if (distAfter < minDist && Math.abs(dyAfter) < minDist * 0.45) {
+          const overlapAfter = minDist - distAfter;
+          const pushY = Math.min(MAX_SEPARATION_Y_STEP, overlapAfter * 0.35);
+          const dirY =
+            Math.abs(dyAfter) > 1e-3
+              ? dyAfter > 0
+                ? 1
+                : -1
+              : a.vy !== b.vy
+                ? a.vy > b.vy
+                  ? 1
+                  : -1
+                : 1;
+
+          const origAY = a.y;
+          const origBY = b.y;
+          const aWasEngageable = origAY + a.radius > TOP_ENGAGE_Y;
+          const bWasEngageable = origBY + b.radius > TOP_ENGAGE_Y;
+
+          const minAY = aWasEngageable
+            ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5))
+            : Math.min(origAY, 0.01);
+          const minBY = bWasEngageable
+            ? Math.min(origBY, Math.max(0.01, TOP_ENGAGE_Y - b.radius + 0.5))
+            : Math.min(origBY, 0.01);
+          const maxAY = Math.max(origAY, defenseLineY - 0.5);
+          const maxBY = Math.max(origBY, defenseLineY - 0.5);
+
+          a.y = clamp(origAY + dirY * pushY * weightA, minAY, maxAY);
+          b.y = clamp(origBY - dirY * pushY * weightB, minBY, maxBY);
+        }
+      }
+    }
+  }
+}
+
 function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
   if (state.phase !== 'combat') {
     return;
@@ -782,6 +1257,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
   }
 
   state.ashers = remainingAshers;
+  separateMovingAshers(state);
   updateTideProgress(state);
 
   if (state.hp <= 0) {

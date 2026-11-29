@@ -13,6 +13,42 @@ export { UPGRADE_CARDS } from '../data/cards.ts';
 
 export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
 
+const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
+  'split_projectile',
+  'kill_heat_vent',
+  'missing_hp_overdrive',
+  'overheat_blast',
+  'ricochet_on_hit',
+  'tide_rush_wager',
+] as const satisfies readonly CardEffect['kind'][];
+
+type ImplementedCardEffectKind = (typeof IMPLEMENTED_CARD_EFFECT_KIND_LIST)[number];
+type ImplementedCardEffect = Extract<
+  CardEffect,
+  { readonly kind: ImplementedCardEffectKind }
+>;
+
+const IMPLEMENTED_CARD_EFFECT_KINDS: ReadonlySet<string> = new Set(
+  IMPLEMENTED_CARD_EFFECT_KIND_LIST,
+);
+
+function isImplementedCardEffect(effect: CardEffect): effect is ImplementedCardEffect {
+  return IMPLEMENTED_CARD_EFFECT_KINDS.has(effect.kind);
+}
+
+function isCardImplemented(card: UpgradeCardDef): boolean {
+  const effects = card.ruleHook.effects;
+  if (effects.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < effects.length; i += 1) {
+    if (!isImplementedCardEffect(effects[i]!)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const upgradeCardsRegistry = new WeakMap<SimState, readonly UpgradeCardDef[]>();
 
 function clamp(value: number, min: number, max: number): number {
@@ -81,12 +117,6 @@ export function registerUpgradeCards(
   upgradeCardsRegistry.set(state, cards);
 }
 
-export function getRegisteredUpgradeCards(
-  state: SimState,
-): readonly UpgradeCardDef[] | undefined {
-  return upgradeCardsRegistry.get(state);
-}
-
 function resolveCardPool(
   state: SimState,
   cardPool?: readonly UpgradeCardDef[],
@@ -122,6 +152,10 @@ function isCardEligible(
   card: UpgradeCardDef,
   pool: readonly UpgradeCardDef[],
 ): boolean {
+  if (!isCardImplemented(card)) {
+    return false;
+  }
+
   const policy = card.draftPolicy;
   const minTide = Math.trunc(sanitizeFinite(policy.minTide, 1, 1, 1_000));
   if (state.tide < minTide) {
@@ -214,7 +248,7 @@ export function rollUpgradeChoices(
   return choices;
 }
 
-function applyCardEffect(state: SimState, effect: CardEffect): void {
+function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
   const cm = state.cardMods;
 
   switch (effect.kind) {
@@ -308,7 +342,7 @@ function applyCardEffect(state: SimState, effect: CardEffect): void {
       break;
     }
 
-    case 'overheat_shockwave': {
+    case 'overheat_blast': {
       const baseDmg = sanitizeFinite(cm.overheatBlastDamage, 0, 0, 1_000_000);
       cm.overheatBlastDamage = round2(
         baseDmg + sanitizeFinite(effect.damage, 0, 0, 1_000_000),
@@ -396,6 +430,11 @@ function applyCardEffect(state: SimState, effect: CardEffect): void {
         Math.trunc(sanitizeFinite(effect.cleanClearExtraDraftChoices, 0, 0, 10));
       break;
     }
+
+    default: {
+      const _exhaustive: never = effect;
+      void _exhaustive;
+    }
   }
 }
 
@@ -417,7 +456,10 @@ export function applyUpgradeCard(
   }
 
   for (let i = 0; i < card.ruleHook.effects.length; i += 1) {
-    applyCardEffect(state, card.ruleHook.effects[i]!);
+    const effect = card.ruleHook.effects[i]!;
+    if (isImplementedCardEffect(effect)) {
+      applyCardEffect(state, effect);
+    }
   }
   state.appliedUpgrades.push(card.id);
   return true;

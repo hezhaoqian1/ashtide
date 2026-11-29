@@ -1,0 +1,240 @@
+export const MAX_SHAKE_PX = 6.5;
+export const MAX_TRAUMA_PER_SEC = 12.0;
+
+const MIN_PULSE_DURATION_MS = 120;
+const MAX_PULSE_DURATION_MS = 220;
+const ORTHO_BIAS_RATIO = 0.12;
+const DAMPING_RATE_PER_SEC = 16;
+const ANGULAR_FREQ_RAD_PER_SEC = 58;
+const MAX_ACTIVE_PULSES = 6;
+const MIN_EFFECTIVE_AMPLITUDE = 0.05;
+const ZERO_SNAP_EPSILON = 0.01;
+const DEFAULT_VERTICAL_ANGLE = Math.PI / 2;
+
+export type ShakeImpulseKind =
+  | 'crit'
+  | 'kill'
+  | 'crit_kill'
+  | 'overheat'
+  | 'boss_spawn'
+  | 'turret_hit'
+  | 'overheat_blast';
+
+export interface ShakeImpulsePreset {
+  readonly magnitude: number;
+  readonly durationMs: number;
+}
+
+export interface ShakeOffset {
+  readonly x: number;
+  readonly y: number;
+}
+
+export const SHAKE_IMPULSE_PRESETS: Readonly<Record<ShakeImpulseKind, ShakeImpulsePreset>> = {
+  crit: { magnitude: 2.2, durationMs: 125 },
+  kill: { magnitude: 3.0, durationMs: 145 },
+  crit_kill: { magnitude: 4.2, durationMs: 165 },
+  overheat: { magnitude: 2.0, durationMs: 130 },
+  boss_spawn: { magnitude: 4.5, durationMs: 195 },
+  turret_hit: { magnitude: 5.8, durationMs: 205 },
+  overheat_blast: { magnitude: 6.5, durationMs: 215 },
+};
+
+interface DampedPulseSlot {
+  active: boolean;
+  sampledOnce: boolean;
+  amplitude: number;
+  axisX: number;
+  axisY: number;
+  elapsedMs: number;
+  durationMs: number;
+}
+
+function clampValue(value: number, min: number, max: number): number {
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+}
+
+/**
+ * Anti-motion-sickness directional damped impulse camera shake controller.
+ *
+ * Design invariants:
+ * - Zero Phaser / DOM dependencies for deterministic unit testing.
+ * - Directional damped cosine recoil (`exp(-decay * t) * cos(omega * t)`) with a small
+ *   in-phase orthogonal micro-offset — strictly linear per pulse, zero circular Lissajous spin.
+ * - Hard displacement cap (`MAX_SHAKE_PX = 6.5`) and 1-second leaky-bucket trauma budget
+ *   that smoothly compresses rapid kill streaks so continuous shaking cannot occur.
+ * - Strict `{ x: 0, y: 0 }` output whenever `suspended === true` (hitstop / upgrade / end overlays).
+ */
+export class CameraShakeController {
+  private readonly pulses: DampedPulseSlot[] = [];
+  private traumaBudgetUsed = 0;
+  private orthoSign = 1;
+
+  public constructor() {
+    for (let i = 0; i < MAX_ACTIVE_PULSES; i += 1) {
+      this.pulses.push({
+        active: false,
+        sampledOnce: false,
+        amplitude: 0,
+        axisX: 0,
+        axisY: 1,
+        elapsedMs: 0,
+        durationMs: MIN_PULSE_DURATION_MS,
+      });
+    }
+  }
+
+  public trigger(kind: ShakeImpulseKind, dirAngleRad = DEFAULT_VERTICAL_ANGLE): number {
+    const preset = SHAKE_IMPULSE_PRESETS[kind];
+    return this.addImpulse(preset.magnitude, dirAngleRad, preset.durationMs);
+  }
+
+  public addImpulse(
+    rawMagnitude: number,
+    dirAngleRad = DEFAULT_VERTICAL_ANGLE,
+    durationMs = 150,
+  ): number {
+    if (!Number.isFinite(rawMagnitude) || rawMagnitude <= 0) {
+      return 0;
+    }
+
+    const cappedMag = Math.min(rawMagnitude, MAX_SHAKE_PX);
+    const remainingBudget = Math.max(0, MAX_TRAUMA_PER_SEC - this.traumaBudgetUsed);
+    const budgetFactor = remainingBudget / MAX_TRAUMA_PER_SEC;
+    const applied = Math.min(cappedMag * budgetFactor, remainingBudget);
+
+    if (applied < MIN_EFFECTIVE_AMPLITUDE) {
+      return 0;
+    }
+
+    this.traumaBudgetUsed = Math.min(MAX_TRAUMA_PER_SEC, this.traumaBudgetUsed + applied);
+
+    const safeAngle = Number.isFinite(dirAngleRad) ? dirAngleRad : DEFAULT_VERTICAL_ANGLE;
+    const safeDuration = Number.isFinite(durationMs)
+      ? clampValue(durationMs, MIN_PULSE_DURATION_MS, MAX_PULSE_DURATION_MS)
+      : 150;
+
+    const cos = Math.cos(safeAngle);
+    const sin = Math.sin(safeAngle);
+    const sign = this.orthoSign;
+    this.orthoSign = -this.orthoSign;
+
+    // Combine primary impact axis with tiny in-phase orthogonal bias and normalize
+    const rawX = cos - sin * ORTHO_BIAS_RATIO * sign;
+    const rawY = sin + cos * ORTHO_BIAS_RATIO * sign;
+    const norm = Math.hypot(rawX, rawY) || 1;
+
+    const slot = this.acquireSlot();
+    slot.active = true;
+    slot.sampledOnce = false;
+    slot.amplitude = applied;
+    slot.axisX = rawX / norm;
+    slot.axisY = rawY / norm;
+    slot.elapsedMs = 0;
+    slot.durationMs = safeDuration;
+
+    return applied;
+  }
+
+  public sample(dtMs: number, suspended = false): ShakeOffset {
+    if (suspended) {
+      return { x: 0, y: 0 };
+    }
+
+    const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
+    if (this.traumaBudgetUsed > 0 && safeDt > 0) {
+      this.traumaBudgetUsed = Math.max(
+        0,
+        this.traumaBudgetUsed - (MAX_TRAUMA_PER_SEC * safeDt) / 1000,
+      );
+    }
+
+    let sumX = 0;
+    let sumY = 0;
+
+    for (let i = 0; i < this.pulses.length; i += 1) {
+      const pulse = this.pulses[i]!;
+      if (!pulse.active) {
+        continue;
+      }
+
+      if (!pulse.sampledOnce) {
+        if (safeDt >= pulse.durationMs) {
+          pulse.active = false;
+          continue;
+        }
+        pulse.sampledOnce = true;
+      } else {
+        pulse.elapsedMs += safeDt;
+        if (pulse.elapsedMs >= pulse.durationMs) {
+          pulse.active = false;
+          continue;
+        }
+      }
+
+      const progress = pulse.elapsedMs / pulse.durationMs;
+      const tSec = pulse.elapsedMs / 1000;
+      const tailFade = progress > 0.75 ? (1 - progress) / 0.25 : 1;
+      const envelope = Math.exp(-DAMPING_RATE_PER_SEC * tSec) * tailFade;
+      const displacement =
+        pulse.amplitude * envelope * Math.cos(ANGULAR_FREQ_RAD_PER_SEC * tSec);
+
+      sumX += pulse.axisX * displacement;
+      sumY += pulse.axisY * displacement;
+    }
+
+    const mag = Math.hypot(sumX, sumY);
+    if (mag < ZERO_SNAP_EPSILON) {
+      return { x: 0, y: 0 };
+    }
+    if (mag > MAX_SHAKE_PX) {
+      const scale = MAX_SHAKE_PX / mag;
+      return { x: sumX * scale, y: sumY * scale };
+    }
+    return { x: sumX, y: sumY };
+  }
+
+  public reset(): void {
+    this.traumaBudgetUsed = 0;
+    this.orthoSign = 1;
+    for (let i = 0; i < this.pulses.length; i += 1) {
+      const pulse = this.pulses[i]!;
+      pulse.active = false;
+      pulse.sampledOnce = false;
+    }
+  }
+
+  public getActivePulseCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.pulses.length; i += 1) {
+      if (this.pulses[i]!.active) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  public getTraumaBudgetUsed(): number {
+    return this.traumaBudgetUsed;
+  }
+
+  private acquireSlot(): DampedPulseSlot {
+    let oldest = this.pulses[0]!;
+    for (let i = 0; i < this.pulses.length; i += 1) {
+      const slot = this.pulses[i]!;
+      if (!slot.active) {
+        return slot;
+      }
+      if (slot.elapsedMs > oldest.elapsedMs) {
+        oldest = slot;
+      }
+    }
+    return oldest;
+  }
+}

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ASHLINGS, TIDES, TURRETS, UPGRADE_CARDS } from '../src/data/index.ts';
-import type { CardEffect, UpgradeCardDef } from '../src/data/index.ts';
+import type { CardEffect, TurretId, UpgradeCardDef } from '../src/data/index.ts';
 import { runPairMatrix } from '../tools/balance/pair-matrix.ts';
 import { createRng, hashString } from '../tools/balance/rng.ts';
 import { runBatch, simulateRun } from '../tools/balance/sim.ts';
@@ -79,10 +79,10 @@ describe('Headless balance simulator', () => {
     expect(runA.fingerprintHash).not.toBe(runDiff.fingerprintHash);
   });
 
-  it('demonstrates genuine mechanical differentiation across the 3 turrets', () => {
+  it('demonstrates genuine mechanical differentiation across all 6 turrets', () => {
     const batch = runBatch({
       data: DATA,
-      runs: 24,
+      runs: 36,
       baseSeed: 13579,
       profile: 'tactical',
       turretFilter: 'all',
@@ -92,19 +92,87 @@ describe('Headless balance simulator', () => {
     const ridge = batch.byTurret.find((t) => t.turretId === 'ridgebreaker');
     const rain = batch.byTurret.find((t) => t.turretId === 'ashrain');
     const lob = batch.byTurret.find((t) => t.turretId === 'cinderlob');
+    const maw = batch.byTurret.find((t) => t.turretId === 'mawbore');
+    const lance = batch.byTurret.find((t) => t.turretId === 'ashlance');
+    const reel = batch.byTurret.find((t) => t.turretId === 'tidereel');
 
+    expect(batch.byTurret.length).toBe(6);
     expect(ridge).toBeDefined();
     expect(rain).toBeDefined();
     expect(lob).toBeDefined();
-    if (ridge === undefined || rain === undefined || lob === undefined) {
+    expect(maw).toBeDefined();
+    expect(lance).toBeDefined();
+    expect(reel).toBeDefined();
+    if (
+      ridge === undefined ||
+      rain === undefined ||
+      lob === undefined ||
+      maw === undefined ||
+      lance === undefined ||
+      reel === undefined
+    ) {
       return;
     }
 
+    // ridgebreaker: non-escalating pierce slug
     expect(ridge.avgPierceBonusHits).toBeGreaterThan(0);
-    expect(rain.avgShotsFired).toBeGreaterThan(ridge.avgShotsFired * 2);
-    expect(lob.avgBurnDamage).toBeGreaterThan(0);
+    expect(ridge.avgEscalatingPierceBonusDamage).toBe(0);
     expect(ridge.avgBurnDamage).toBe(0);
+    expect(ridge.avgCloseRangePelletHits).toBe(0);
+    expect(ridge.avgReturnBladeHits).toBe(0);
+
+    // ashrain: high-volume rapid stream
+    expect(rain.avgShotsFired).toBeGreaterThan(ridge.avgShotsFired * 2);
     expect(rain.avgBurnDamage).toBe(0);
+    expect(rain.avgEscalatingPierceBonusDamage).toBe(0);
+    expect(rain.avgReturnBladeHits).toBe(0);
+
+    // cinderlob: delayed mortar with burn zones
+    expect(lob.avgBurnDamage).toBeGreaterThan(0);
+    expect(lob.avgReturnBladeHits).toBe(0);
+    expect(lob.avgEscalatingPierceBonusDamage).toBe(0);
+
+    // mawbore: wide scatter with both close-range full hits and far-range falloff hits
+    expect(maw.avgCloseRangePelletHits).toBeGreaterThan(0);
+    expect(maw.avgFalloffPelletHits).toBeGreaterThan(0);
+    expect(maw.avgBurnDamage).toBe(0);
+    expect(maw.avgEscalatingPierceBonusDamage).toBe(0);
+    expect(maw.avgReturnBladeHits).toBe(0);
+
+    // ashlance: escalating pierce damage ramp along columns
+    expect(lance.avgPierceBonusHits).toBeGreaterThan(0);
+    expect(lance.avgEscalatingPierceBonusDamage).toBeGreaterThan(0);
+    expect(lance.avgBurnDamage).toBe(0);
+    expect(lance.avgCloseRangePelletHits).toBe(0);
+    expect(lance.avgReturnBladeHits).toBe(0);
+
+    // tidereel: delayed flank-offset returning sawblades
+    expect(reel.avgReturnBladeHits).toBeGreaterThan(0);
+    expect(reel.avgBurnDamage).toBe(0);
+    expect(reel.avgEscalatingPierceBonusDamage).toBe(0);
+    expect(reel.avgCloseRangePelletHits).toBe(0);
+  });
+
+  it('continues returning tidereel blades during overheat lock and shaves lock time with kill_heat_vent', () => {
+    const ventCard = findCardByEffectKind('kill_heat_vent');
+    let totalReturnHits = 0;
+    let totalLockShaved = 0;
+
+    for (let s = 0; s < 16; s++) {
+      const res = simulateRun({
+        data: DATA,
+        turretId: 'tidereel',
+        seed: 2000 + s,
+        profile: 'novice',
+        startingCardIds: [ventCard.id],
+        enableDraft: false,
+      });
+      totalReturnHits += res.telemetry.returnBladeHits;
+      totalLockShaved += res.telemetry.lockSecShavedOnKill;
+    }
+
+    expect(totalReturnHits).toBeGreaterThan(0);
+    expect(totalLockShaved).toBeGreaterThan(0);
   });
 
   it('produces a positive skill gradient (ace outperforms novice on identical seeds)', () => {
@@ -138,7 +206,7 @@ describe('Headless balance simulator', () => {
     const seeds = [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008];
 
     const sumTelemetry = (
-      turretId: 'ridgebreaker' | 'ashrain' | 'cinderlob',
+      turretId: TurretId,
       cardIds: readonly string[],
       profile: 'novice' | 'tactical' | 'ace' = 'tactical',
     ) => {
@@ -212,10 +280,11 @@ describe('Headless balance simulator', () => {
     expect(baseRidgeNovice.overdriveActiveTicks).toBe(0);
     expect(withOverdrive.overdriveActiveTicks).toBeGreaterThan(0);
     expect(withOverdrive.shotsFired).not.toBe(baseRidgeNovice.shotsFired);
+    expect(baseRidgeNovice.hullRepaired).toBeGreaterThan(0);
     expect(withOverdrive.hullRepaired).toBeLessThanOrEqual(baseRidgeNovice.hullRepaired);
 
-    // 4. overheat_shockwave
-    const shockCard = findCardByEffectKind('overheat_shockwave');
+    // 4. overheat_blast
+    const shockCard = findCardByEffectKind('overheat_blast');
     const withShock = sumTelemetry('ashrain', [shockCard.id], 'tactical');
     expect(baseRain.shockwaveHits).toBe(0);
     expect(withShock.shockwaveHits).toBeGreaterThan(0);
@@ -311,7 +380,7 @@ describe('Headless balance simulator', () => {
         ...templateCard.ruleHook,
         effects: [
           {
-            kind: 'overheat_shockwave',
+            kind: 'overheat_blast',
             damage: 50000,
             radius: 1000,
             knockback: 500,

@@ -6,6 +6,7 @@ import {
   DEFAULT_INTERMISSION_TICKS,
   DEFAULT_TIDE_CLEAR_REPAIR,
   HIT_FLASH_HARDNESS_FACTOR,
+  MIN_MOVING_ASHER_SPEED,
   POST_CLEAR_PAUSE_TICKS,
   SHIELD_HARDNESS_BONUS,
 } from './constants.ts';
@@ -429,9 +430,19 @@ export function spawnAsherFromSpec(
   const maxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
   const maxShield = sanitizeFinite(spec.maxShield, 0, 0, 1_000_000_000);
   const armor = sanitizeFinite(spec.armor, 0, 0, 1_000_000);
-  const baseSpeed = sanitizeFinite(spec.speed, DEFAULT_ASHER_SPEC.speed, 0, 5_000);
+  const rawSpeed =
+    !Number.isFinite(spec.speed) || spec.speed < 0
+      ? DEFAULT_ASHER_SPEC.speed
+      : spec.speed;
+  const baseSpeed = sanitizeFinite(rawSpeed, DEFAULT_ASHER_SPEC.speed, 0, 5_000);
   const speedMult = sanitizeFinite(state.cardMods.enemySpeedMultiplier, 1, 0.01, 100);
-  const speed = speedMult === 1 ? baseSpeed : baseSpeed * speedMult;
+  const speed =
+    baseSpeed === 0
+      ? 0
+      : Math.max(
+          MIN_MOVING_ASHER_SPEED,
+          speedMult === 1 ? baseSpeed : baseSpeed * speedMult,
+        );
   const contactDamage = sanitizeFinite(spec.contactDamage, 0, 0, 1_000_000);
   const reward = Math.trunc(sanitizeFinite(spec.reward, 0, 0, 1_000_000));
 

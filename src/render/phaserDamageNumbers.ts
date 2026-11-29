@@ -696,5 +696,7 @@ export class PhaserDamageNumberRenderer {
     for (let i = 0; i < this.critBadges.length; i += 1) {
       this.critBadges[i]?.obj.destroy();
     }
+    this.mainTexts.length = 0;
+    this.critBadges.length = 0;
   }
 }

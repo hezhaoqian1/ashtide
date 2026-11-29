@@ -4,14 +4,14 @@
  * Pure erasable TypeScript; executes directly under Node 26+.
  */
 
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { getCliArgs, isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
 import { HEAT_MAX, ROAD_LENGTH, TURRET_IDS } from '../../src/data/types.ts';
 import type {
   AshlingDef,
   TideDef,
   TurretDef,
   TurretId,
+  TurretStats,
   UpgradeCardDef,
 } from '../../src/data/types.ts';
 import { createRng, hashString } from './rng.ts';
@@ -35,6 +35,10 @@ export interface RunTelemetry {
   readonly ricochetHits: number;
   readonly burnDamage: number;
   readonly pierceBonusHits: number;
+  readonly closeRangePelletHits: number;
+  readonly falloffPelletHits: number;
+  readonly escalatingPierceBonusDamage: number;
+  readonly returnBladeHits: number;
   readonly cleanTideClears: number;
   readonly totalKills: number;
   readonly hullDamageTaken: number;
@@ -83,6 +87,10 @@ export interface TurretBatchStats {
   readonly avgShotsFired: number;
   readonly avgOverheats: number;
   readonly avgPierceBonusHits: number;
+  readonly avgCloseRangePelletHits: number;
+  readonly avgFalloffPelletHits: number;
+  readonly avgEscalatingPierceBonusDamage: number;
+  readonly avgReturnBladeHits: number;
   readonly avgBurnDamage: number;
   readonly avgShockwaveHits: number;
   readonly avgRicochetHits: number;
@@ -197,6 +205,18 @@ interface ActiveBurnZone {
   remainingSec: number;
 }
 
+interface ActiveReturningBlade {
+  readonly apexDist: number;
+  readonly cosA: number;
+  readonly sinA: number;
+  readonly flankOffset: number;
+  readonly hitRadius: number;
+  readonly pierce: number;
+  readonly returnBaseDamage: number;
+  readonly armorShred: number;
+  timer: number;
+}
+
 interface SpawnEvent {
   readonly spawnTime: number;
   readonly order: number;
@@ -210,6 +230,10 @@ interface MutableTelemetry {
   ricochetHits: number;
   burnDamage: number;
   pierceBonusHits: number;
+  closeRangePelletHits: number;
+  falloffPelletHits: number;
+  escalatingPierceBonusDamage: number;
+  returnBladeHits: number;
   cleanTideClears: number;
   totalKills: number;
   hullDamageTaken: number;
@@ -230,6 +254,18 @@ function clamp(value: number, min: number, max: number): number {
     return max;
   }
   return value;
+}
+
+function computeDistanceDamageMult(dist: number, stats: TurretStats): number {
+  if (stats.farRangeDamageMult >= 1 || dist <= stats.optimalRangeMax) {
+    return 1;
+  }
+  const span = stats.range - stats.optimalRangeMax;
+  if (span <= 0) {
+    return stats.farRangeDamageMult;
+  }
+  const t = clamp((dist - stats.optimalRangeMax) / span, 0, 1);
+  return 1 - t * (1 - stats.farRangeDamageMult);
 }
 
 function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
@@ -296,7 +332,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
           mods.heatPerShotPer10PctMissing += effect.heatPerShotPer10PctMissing;
           mods.tideRepairMult *= effect.tideRepairMultiplier;
           break;
-        case 'overheat_shockwave':
+        case 'overheat_blast':
           mods.hasOverheatShockwave = true;
           mods.shockwaveDamage += effect.damage;
           mods.shockwaveRadius = Math.max(mods.shockwaveRadius, effect.radius);
@@ -356,55 +392,130 @@ function scoreCardForAi(
   for (const eff of card.ruleHook.effects) {
     switch (eff.kind) {
       case 'split_projectile':
-        if (turret.delivery === 'delayed_mortar') {
-          score += 0.65;
-        } else if (turret.delivery === 'rapid_stream') {
-          score += 0.5;
-        } else {
-          score += 0.35;
+        switch (turret.delivery) {
+          case 'delayed_mortar':
+            score += 0.65;
+            break;
+          case 'breach_scatter':
+            score += 0.6;
+            break;
+          case 'returning_blade':
+            score += 0.55;
+            break;
+          case 'rapid_stream':
+            score += 0.5;
+            break;
+          case 'escalating_lance':
+            score += 0.4;
+            break;
+          case 'pierce_slug':
+            score += 0.35;
+            break;
+          default: {
+            const _exhaustive: never = turret.delivery;
+            void _exhaustive;
+          }
         }
         if (ownedKinds.has('ricochet_on_hit')) {
           score += 0.3;
         }
         break;
       case 'kill_heat_vent':
-        if (turret.delivery === 'rapid_stream') {
-          score += 0.7;
-        } else if (turret.delivery === 'pierce_slug') {
-          score += 0.55;
-        } else {
-          score += 0.45;
+        switch (turret.delivery) {
+          case 'rapid_stream':
+            score += 0.7;
+            break;
+          case 'breach_scatter':
+            score += 0.65;
+            break;
+          case 'returning_blade':
+            score += 0.6;
+            break;
+          case 'pierce_slug':
+          case 'escalating_lance':
+            score += 0.55;
+            break;
+          case 'delayed_mortar':
+            score += 0.45;
+            break;
+          default: {
+            const _exhaustive: never = turret.delivery;
+            void _exhaustive;
+          }
         }
-        if (ownedKinds.has('overheat_shockwave')) {
+        if (ownedKinds.has('overheat_blast')) {
           score += 0.25;
         }
         break;
       case 'missing_hp_overdrive':
-        if (profile === 'ace') {
-          score += turret.delivery === 'rapid_stream' ? 0.35 : 0.25;
-        } else {
-          score += 0.3;
+        switch (turret.delivery) {
+          case 'breach_scatter':
+            score += 0.45;
+            break;
+          case 'rapid_stream':
+            score += profile === 'ace' ? 0.35 : 0.3;
+            break;
+          case 'pierce_slug':
+          case 'delayed_mortar':
+          case 'escalating_lance':
+          case 'returning_blade':
+            score += profile === 'ace' ? 0.25 : 0.3;
+            break;
+          default: {
+            const _exhaustive: never = turret.delivery;
+            void _exhaustive;
+          }
         }
         break;
-      case 'overheat_shockwave':
-        if (turret.delivery === 'rapid_stream') {
-          score += 0.6;
-        } else if (turret.delivery === 'delayed_mortar') {
-          score += 0.55;
-        } else {
-          score += 0.45;
+      case 'overheat_blast':
+        switch (turret.delivery) {
+          case 'rapid_stream':
+            score += 0.6;
+            break;
+          case 'delayed_mortar':
+          case 'returning_blade':
+            score += 0.55;
+            break;
+          case 'breach_scatter':
+            score += 0.5;
+            break;
+          case 'pierce_slug':
+          case 'escalating_lance':
+            score += 0.45;
+            break;
+          default: {
+            const _exhaustive: never = turret.delivery;
+            void _exhaustive;
+          }
         }
         if (ownedKinds.has('kill_heat_vent')) {
           score += 0.3;
         }
         break;
       case 'ricochet_on_hit':
-        if (turret.delivery === 'pierce_slug') {
-          score += 0.65;
-        } else if (turret.delivery === 'rapid_stream') {
-          score += 0.55;
-        } else {
-          score += 0.35;
+        switch (turret.delivery) {
+          case 'pierce_slug':
+            score += 0.65;
+            break;
+          case 'escalating_lance':
+            score += 0.6;
+            break;
+          case 'rapid_stream':
+            score += 0.55;
+            break;
+          case 'returning_blade':
+            score += 0.5;
+            break;
+          case 'breach_scatter':
+            score += 0.45;
+            break;
+          case 'delayed_mortar':
+            score += 0.35;
+            break;
+          default: {
+            const _exhaustive: never = turret.delivery;
+            void _exhaustive;
+          }
         }
         if (ownedKinds.has('split_projectile')) {
           score += 0.3;
@@ -487,6 +598,7 @@ function selectTargetForTurret(
   profile: SkillProfile,
   effectivePierce: number,
   effectiveBlastRadius: number,
+  lineScratch: ActiveEnemy[],
 ): { readonly target: ActiveEnemy; readonly aimX: number; readonly aimY: number } | undefined {
   const range = turret.stats.range;
   let bestEnemy: ActiveEnemy | undefined;
@@ -516,7 +628,27 @@ function selectTargetForTurret(
       if (e === undefined || !e.alive || e.x > range) {
         continue;
       }
-      const score = enemyThreatScore(e, profile);
+      let score = enemyThreatScore(e, profile);
+      switch (turret.delivery) {
+        case 'breach_scatter': {
+          if (e.x > e.def.attackRange + 20) {
+            const dist = Math.hypot(e.x, e.y);
+            const distMult = computeDistanceDamageMult(dist, turret.stats);
+            score *= 0.65 + 0.35 * distMult;
+          }
+          break;
+        }
+        case 'pierce_slug':
+        case 'rapid_stream':
+        case 'delayed_mortar':
+        case 'escalating_lance':
+        case 'returning_blade':
+          break;
+        default: {
+          const _exhaustive: never = turret.delivery;
+          void _exhaustive;
+        }
+      }
       if (score > bestScore) {
         bestScore = score;
         bestEnemy = e;
@@ -536,92 +668,270 @@ function selectTargetForTurret(
     return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
   }
 
-  // Ace profile: weapon-aware aiming
-  if (turret.delivery === 'pierce_slug' && effectivePierce > 1) {
-    let bestLineScore = -Infinity;
-    for (let i = 0; i < enemies.length; i++) {
-      const cand = enemies[i];
-      if (cand === undefined || !cand.alive || cand.x > range) {
-        continue;
-      }
-      const len = Math.hypot(cand.x, cand.y);
-      if (len <= 1e-6) {
-        continue;
-      }
-      const cosA = cand.x / len;
-      const sinA = cand.y / len;
-      let lineScore = 0;
-      let hitsCount = 0;
-      for (let j = 0; j < enemies.length; j++) {
-        const other = enemies[j];
-        if (other === undefined || !other.alive) {
-          continue;
-        }
-        const proj = other.x * cosA + other.y * sinA;
-        if (proj < 0 || proj > range) {
-          continue;
-        }
-        const perp = Math.abs(-other.x * sinA + other.y * cosA);
-        if (perp <= RAY_HIT_RADIUS) {
-          lineScore += enemyThreatScore(other, 'ace');
-          hitsCount += 1;
-          if (hitsCount >= effectivePierce) {
-            break;
+  // Ace profile: exhaustive weapon-aware aiming
+  switch (turret.delivery) {
+    case 'pierce_slug': {
+      if (effectivePierce > 1) {
+        let bestLineScore = -Infinity;
+        for (let i = 0; i < enemies.length; i++) {
+          const cand = enemies[i];
+          if (cand === undefined || !cand.alive || cand.x > range) {
+            continue;
+          }
+          const len = Math.hypot(cand.x, cand.y);
+          if (len <= 1e-6) {
+            continue;
+          }
+          const cosA = cand.x / len;
+          const sinA = cand.y / len;
+          let lineScore = 0;
+          let hitsCount = 0;
+          for (let j = 0; j < enemies.length; j++) {
+            const other = enemies[j];
+            if (other === undefined || !other.alive) {
+              continue;
+            }
+            const proj = other.x * cosA + other.y * sinA;
+            if (proj < 0 || proj > range) {
+              continue;
+            }
+            const perp = Math.abs(-other.x * sinA + other.y * cosA);
+            if (perp <= RAY_HIT_RADIUS) {
+              lineScore += enemyThreatScore(other, 'ace');
+              hitsCount += 1;
+              if (hitsCount >= effectivePierce) {
+                break;
+              }
+            }
+          }
+          if (lineScore > bestLineScore) {
+            bestLineScore = lineScore;
+            bestEnemy = cand;
           }
         }
+        if (bestEnemy === undefined) {
+          return undefined;
+        }
+        return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
       }
-      if (lineScore > bestLineScore) {
-        bestLineScore = lineScore;
-        bestEnemy = cand;
-      }
+      break;
     }
-    if (bestEnemy === undefined) {
-      return undefined;
-    }
-    return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
-  }
 
-  if (turret.delivery === 'delayed_mortar') {
-    const fuse = turret.stats.fuseSec;
-    const speedMult = mods.wagerEnemySpeedMult;
-    const blastCheckR = effectiveBlastRadius;
-    let bestClusterScore = -Infinity;
-    let bestAimX = 0;
-    let bestAimY = 0;
-
-    for (let i = 0; i < enemies.length; i++) {
-      const cand = enemies[i];
-      if (cand === undefined || !cand.alive || cand.x > range) {
-        continue;
-      }
-      const predX = Math.max(cand.def.attackRange, cand.x - cand.def.speed * speedMult * fuse * 0.95);
-      const predY = cand.y;
-      let clusterScore = 0;
-      for (let j = 0; j < enemies.length; j++) {
-        const other = enemies[j];
-        if (other === undefined || !other.alive) {
+    case 'escalating_lance': {
+      let bestLineScore = -Infinity;
+      const ramp = turret.stats.pierceDamageRamp;
+      for (let i = 0; i < enemies.length; i++) {
+        const cand = enemies[i];
+        if (cand === undefined || !cand.alive || cand.x > range) {
           continue;
         }
-        const ox = Math.max(other.def.attackRange, other.x - other.def.speed * speedMult * fuse * 0.95);
-        const dist = Math.hypot(ox - predX, other.y - predY);
-        if (dist <= blastCheckR) {
-          clusterScore += enemyThreatScore(other, 'ace');
+        const len = Math.hypot(cand.x, cand.y);
+        if (len <= 1e-6) {
+          continue;
+        }
+        const cosA = cand.x / len;
+        const sinA = cand.y / len;
+        lineScratch.length = 0;
+        for (let j = 0; j < enemies.length; j++) {
+          const other = enemies[j];
+          if (other === undefined || !other.alive) {
+            continue;
+          }
+          const proj = other.x * cosA + other.y * sinA;
+          if (proj < 0 || proj > range) {
+            continue;
+          }
+          const perp = Math.abs(-other.x * sinA + other.y * cosA);
+          if (perp <= RAY_HIT_RADIUS) {
+            lineScratch.push(other);
+          }
+        }
+        if (lineScratch.length > 1) {
+          lineScratch.sort((a, b) => a.x - b.x || a.id - b.id);
+        }
+        const maxHits = Math.min(effectivePierce, lineScratch.length);
+        let lineScore = 0;
+        for (let h = 0; h < maxHits; h++) {
+          const hit = lineScratch[h];
+          if (hit === undefined) {
+            continue;
+          }
+          lineScore += enemyThreatScore(hit, 'ace') * (1 + h * ramp);
+        }
+        if (lineScore > bestLineScore) {
+          bestLineScore = lineScore;
+          bestEnemy = cand;
         }
       }
-      if (clusterScore > bestClusterScore) {
-        bestClusterScore = clusterScore;
-        bestEnemy = cand;
-        bestAimX = predX;
-        bestAimY = predY;
+      if (bestEnemy === undefined) {
+        return undefined;
       }
+      return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
     }
-    if (bestEnemy === undefined) {
-      return undefined;
+
+    case 'delayed_mortar': {
+      const fuse = turret.stats.fuseSec;
+      const speedMult = mods.wagerEnemySpeedMult;
+      const blastCheckR = effectiveBlastRadius;
+      let bestClusterScore = -Infinity;
+      let bestAimX = 0;
+      let bestAimY = 0;
+
+      for (let i = 0; i < enemies.length; i++) {
+        const cand = enemies[i];
+        if (cand === undefined || !cand.alive || cand.x > range) {
+          continue;
+        }
+        const predX = Math.max(
+          cand.def.attackRange,
+          cand.x - cand.def.speed * speedMult * fuse * 0.95,
+        );
+        const predY = cand.y;
+        let clusterScore = 0;
+        for (let j = 0; j < enemies.length; j++) {
+          const other = enemies[j];
+          if (other === undefined || !other.alive) {
+            continue;
+          }
+          const ox = Math.max(
+            other.def.attackRange,
+            other.x - other.def.speed * speedMult * fuse * 0.95,
+          );
+          const dist = Math.hypot(ox - predX, other.y - predY);
+          if (dist <= blastCheckR) {
+            clusterScore += enemyThreatScore(other, 'ace');
+          }
+        }
+        if (clusterScore > bestClusterScore) {
+          bestClusterScore = clusterScore;
+          bestEnemy = cand;
+          bestAimX = predX;
+          bestAimY = predY;
+        }
+      }
+      if (bestEnemy === undefined) {
+        return undefined;
+      }
+      return { target: bestEnemy, aimX: bestAimX, aimY: bestAimY };
     }
-    return { target: bestEnemy, aimX: bestAimX, aimY: bestAimY };
+
+    case 'breach_scatter': {
+      const halfConeRad = ((turret.stats.spreadDeg + mods.spreadAddDeg) * 0.5) * DEG_TO_RAD;
+      let bestConeScore = -Infinity;
+      for (let i = 0; i < enemies.length; i++) {
+        const cand = enemies[i];
+        if (cand === undefined || !cand.alive || cand.x > range) {
+          continue;
+        }
+        const candAngle = Math.atan2(cand.y, cand.x);
+        let coneScore = 0;
+        for (let j = 0; j < enemies.length; j++) {
+          const other = enemies[j];
+          if (other === undefined || !other.alive || other.x > range) {
+            continue;
+          }
+          const dist = Math.hypot(other.x, other.y);
+          if (dist > range) {
+            continue;
+          }
+          const angDiff = Math.abs(Math.atan2(other.y, other.x) - candAngle);
+          const targetAngularRadius = Math.atan2(RAY_HIT_RADIUS, Math.max(1, dist));
+          if (angDiff <= halfConeRad + targetAngularRadius) {
+            const distMult = computeDistanceDamageMult(dist, turret.stats);
+            const isAttacking = other.x <= other.def.attackRange + 20;
+            const isSpitter = other.def.archetype === 'spitter';
+            const weight = isAttacking ? 1.4 : isSpitter ? Math.max(1.0, distMult) : distMult;
+            coneScore += enemyThreatScore(other, 'ace') * weight;
+          }
+        }
+        if (coneScore > bestConeScore) {
+          bestConeScore = coneScore;
+          bestEnemy = cand;
+        }
+      }
+      if (bestEnemy === undefined) {
+        return undefined;
+      }
+      return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
+    }
+
+    case 'returning_blade': {
+      const bladeRadius = effectiveBlastRadius > 0 ? effectiveBlastRadius : RAY_HIT_RADIUS;
+      const fuse = turret.stats.fuseSec;
+      const speedMult = mods.wagerEnemySpeedMult;
+      const retMult = turret.stats.returnDamageMult;
+      let bestBladeScore = -Infinity;
+
+      for (let i = 0; i < enemies.length; i++) {
+        const cand = enemies[i];
+        if (cand === undefined || !cand.alive || cand.x > range) {
+          continue;
+        }
+        const len = Math.hypot(cand.x, cand.y);
+        if (len <= 1e-6) {
+          continue;
+        }
+        const cosA = cand.x / len;
+        const sinA = cand.y / len;
+        const apexDist = range;
+        const apexY = sinA * apexDist;
+        const flankSign = Math.abs(apexY) > 10 ? (apexY > 0 ? -1 : 1) : 1;
+        const flankOffset = flankSign * bladeRadius;
+
+        let outboundHits = 0;
+        let returnHits = 0;
+        let bladeScore = 0;
+        for (let j = 0; j < enemies.length; j++) {
+          const other = enemies[j];
+          if (other === undefined || !other.alive) {
+            continue;
+          }
+          const proj = other.x * cosA + other.y * sinA;
+          if (outboundHits < effectivePierce && proj >= 0 && proj <= apexDist + bladeRadius) {
+            const perp = Math.abs(-other.x * sinA + other.y * cosA);
+            if (perp <= bladeRadius) {
+              bladeScore += enemyThreatScore(other, 'ace');
+              outboundHits += 1;
+            }
+          }
+          if (returnHits < effectivePierce) {
+            const predX = Math.max(
+              other.def.attackRange,
+              other.x - other.def.speed * speedMult * fuse,
+            );
+            const rProj = predX * cosA + other.y * sinA;
+            if (rProj >= 0 && rProj <= apexDist + bladeRadius) {
+              const t = clamp(rProj / Math.max(1, apexDist), 0, 1);
+              const arcY = flankOffset * 4 * t * (1 - t);
+              const signedPerp = -predX * sinA + other.y * cosA;
+              if (Math.abs(signedPerp - arcY) <= bladeRadius) {
+                bladeScore += enemyThreatScore(other, 'ace') * retMult;
+                returnHits += 1;
+              }
+            }
+          }
+        }
+        if (bladeScore > bestBladeScore) {
+          bestBladeScore = bladeScore;
+          bestEnemy = cand;
+        }
+      }
+      if (bestEnemy === undefined) {
+        return undefined;
+      }
+      return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
+    }
+
+    case 'rapid_stream':
+      break;
+
+    default: {
+      const _exhaustive: never = turret.delivery;
+      void _exhaustive;
+    }
   }
 
-  // Ace rapid_stream (or single-pierce direct weapon)
+  // Fallback for rapid_stream (or single-pierce pierce_slug)
   let bestScore = -Infinity;
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
@@ -702,6 +1012,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     ricochetHits: 0,
     burnDamage: 0,
     pierceBonusHits: 0,
+    closeRangePelletHits: 0,
+    falloffPelletHits: 0,
+    escalatingPierceBonusDamage: 0,
+    returnBladeHits: 0,
     cleanTideClears: 0,
     totalKills: 0,
     hullDamageTaken: 0,
@@ -764,6 +1078,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     const enemies: ActiveEnemy[] = [];
     const shells: ActiveMortarShell[] = [];
     const burnZones: ActiveBurnZone[] = [];
+    const returningBlades: ActiveReturningBlade[] = [];
 
     let nextSpawnIdx = 0;
     let tideElapsed = 0;
@@ -1059,6 +1374,65 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
       shells.length = shellWrite;
 
+      // 3b. Update active returning blades (still return and cut even during overheat lock)
+      let bladeWrite = 0;
+      for (let i = 0; i < returningBlades.length; i++) {
+        const blade = returningBlades[i];
+        if (blade === undefined) {
+          continue;
+        }
+        blade.timer -= DT;
+        if (blade.timer <= 0) {
+          rayHitsScratch.length = 0;
+          const maxProj = blade.apexDist + blade.hitRadius;
+          const invApexDist = 1 / Math.max(1, blade.apexDist);
+          for (let j = 0; j < enemies.length; j++) {
+            const e = enemies[j];
+            if (e === undefined || !e.alive) {
+              continue;
+            }
+            const proj = e.x * blade.cosA + e.y * blade.sinA;
+            if (proj < 0 || proj > maxProj) {
+              continue;
+            }
+            const t = clamp(proj * invApexDist, 0, 1);
+            const arcY = blade.flankOffset * 4 * t * (1 - t);
+            const signedPerp = -e.x * blade.sinA + e.y * blade.cosA;
+            if (Math.abs(signedPerp - arcY) <= blade.hitRadius) {
+              rayHitsScratch.push(e);
+            }
+          }
+
+          if (rayHitsScratch.length > 1) {
+            // Return pass cuts from apex back toward the turret wall
+            rayHitsScratch.sort((a, b) => b.x - a.x || a.id - b.id);
+          }
+
+          const maxHits = Math.min(blade.pierce, rayHitsScratch.length);
+          const returnDirectDmg = mods.hasRicochet
+            ? blade.returnBaseDamage * mods.ricochetDirectDamageMult
+            : blade.returnBaseDamage;
+
+          for (let h = 0; h < maxHits; h++) {
+            const hitEnemy = rayHitsScratch[h];
+            if (hitEnemy === undefined || !hitEnemy.alive) {
+              continue;
+            }
+            telemetry.returnBladeHits += 1;
+            if (h >= 1) {
+              telemetry.pierceBonusHits += 1;
+            }
+            applyDamage(hitEnemy, returnDirectDmg, blade.armorShred, 0, true, false);
+            if (h === 0 && mods.hasRicochet) {
+              triggerRicochet(hitEnemy, blade.returnBaseDamage, blade.armorShred, 0);
+            }
+          }
+        } else {
+          returningBlades[bladeWrite++] = blade;
+        }
+      }
+      returningBlades.length = bladeWrite;
+
       // 4. Update active burn zones
       let zoneWrite = 0;
       for (let i = 0; i < burnZones.length; i++) {
@@ -1106,6 +1480,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         if (profile !== 'novice') {
           let nearestX = Infinity;
           let attackingNow = false;
+          let spitterInRange = false;
           let enemiesInShockwave = 0;
           for (let i = 0; i < enemies.length; i++) {
             const e = enemies[i];
@@ -1117,6 +1492,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
             if (e.x <= e.def.attackRange + 8) {
               attackingNow = true;
+            }
+            if (e.def.archetype === 'spitter' && e.x <= turret.stats.range) {
+              spitterInRange = true;
             }
             if (mods.hasOverheatShockwave && e.x <= mods.shockwaveRadius) {
               enemiesInShockwave += 1;
@@ -1133,11 +1511,18 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
           if (wantsShockwaveDetonation || emergencyThreat) {
             isVenting = false;
+          } else if (
+            !spitterInRange &&
+            turret.stats.farRangeDamageMult < 1 &&
+            nearestX > turret.stats.optimalRangeMax * (profile === 'ace' ? 1.0 : 1.45)
+          ) {
+            // Tactical/Ace hold fire on close-range falloff weapons until melee threats approach the kill zone
+            isVenting = true;
           } else {
-            const highHeatThreshold =
-              profile === 'ace' && turret.stats.heatSpreadDeg >= 4 && nearestX > 460 ? 74 : 88;
-            const resumeHeatThreshold =
-              profile === 'ace' && turret.stats.heatSpreadDeg >= 4 && nearestX > 460 ? 46 : 60;
+            const conserveSpreadHeat =
+              profile === 'ace' && turret.stats.heatSpreadDeg >= 7 && nearestX > 460;
+            const highHeatThreshold = conserveSpreadHeat ? 74 : 88;
+            const resumeHeatThreshold = conserveSpreadHeat ? 46 : 60;
             if (heat >= highHeatThreshold) {
               isVenting = true;
             } else if (isVenting && heat <= resumeHeatThreshold) {
@@ -1165,6 +1550,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               profile,
               effectivePierce,
               effectiveBlastRadius,
+              rayHitsScratch,
             );
             if (targetInfo === undefined) {
               if (fireCooldown < 0) {
@@ -1192,101 +1578,303 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             // Add heat before hit resolution so kill_heat_vent can save an aggressive finishing shot
             heat += turret.stats.heatPerShot * heatPerShotScale;
 
-            if (turret.delivery === 'delayed_mortar') {
-              const baseDist = Math.hypot(targetInfo.aimX, targetInfo.aimY);
-              const jitterRad = rng.range(-aimJitterDeg, aimJitterDeg) * DEG_TO_RAD;
-              const spreadRad = rng.range(-currentSpreadDeg * 0.5, currentSpreadDeg * 0.5) * DEG_TO_RAD;
-              const centerAngle = Math.atan2(targetInfo.aimY, targetInfo.aimX) + jitterRad + spreadRad;
-              const fanSpanDeg = mods.spreadAddDeg > 0 ? mods.spreadAddDeg : currentSpreadDeg;
-              const burnDpsScaled =
-                turret.stats.burnDps * mods.splitDamageMult * (1 + activeOverclockDamageBonus);
+            switch (turret.delivery) {
+              case 'delayed_mortar': {
+                const baseDist = Math.hypot(targetInfo.aimX, targetInfo.aimY);
+                const jitterRad = rng.range(-aimJitterDeg, aimJitterDeg) * DEG_TO_RAD;
+                const spreadRad = rng.range(-currentSpreadDeg * 0.5, currentSpreadDeg * 0.5) * DEG_TO_RAD;
+                const centerAngle = Math.atan2(targetInfo.aimY, targetInfo.aimX) + jitterRad + spreadRad;
+                const fanSpanDeg = mods.spreadAddDeg > 0 ? mods.spreadAddDeg : currentSpreadDeg;
+                const burnDpsScaled =
+                  turret.stats.burnDps * mods.splitDamageMult * (1 + activeOverclockDamageBonus);
 
-              for (let p = 0; p < projCount; p++) {
-                const fanOffsetDeg =
-                  projCount > 1 ? (p / (projCount - 1) - 0.5) * fanSpanDeg : 0;
-                const angle = centerAngle + fanOffsetDeg * DEG_TO_RAD;
-                const distJitter = projCount > 1 ? rng.range(-18, 18) : 0;
-                const landingDist = clamp(baseDist + distJitter, 10, turret.stats.range);
-                const tx = clamp(Math.cos(angle) * landingDist, 0, ROAD_LENGTH);
-                const ty = clamp(Math.sin(angle) * landingDist, -CORRIDOR_HALF_WIDTH, CORRIDOR_HALF_WIDTH);
+                for (let p = 0; p < projCount; p++) {
+                  const fanOffsetDeg =
+                    projCount > 1 ? (p / (projCount - 1) - 0.5) * fanSpanDeg : 0;
+                  const angle = centerAngle + fanOffsetDeg * DEG_TO_RAD;
+                  const distJitter = projCount > 1 ? rng.range(-18, 18) : 0;
+                  const landingDist = clamp(baseDist + distJitter, 10, turret.stats.range);
+                  const tx = clamp(Math.cos(angle) * landingDist, 0, ROAD_LENGTH);
+                  const ty = clamp(Math.sin(angle) * landingDist, -CORRIDOR_HALF_WIDTH, CORRIDOR_HALF_WIDTH);
 
-                shells.push({
-                  tx,
-                  ty,
-                  timer: turret.stats.fuseSec,
-                  blastRadius: effectiveBlastRadius,
-                  damage: baseProjDamage,
-                  armorShred: baseArmorShred,
-                  knockback: turret.stats.knockback,
-                  burnDps: burnDpsScaled,
-                  burnDurationSec: turret.stats.burnDurationSec,
-                });
+                  shells.push({
+                    tx,
+                    ty,
+                    timer: turret.stats.fuseSec,
+                    blastRadius: effectiveBlastRadius,
+                    damage: baseProjDamage,
+                    armorShred: baseArmorShred,
+                    knockback: turret.stats.knockback,
+                    burnDps: burnDpsScaled,
+                    burnDurationSec: turret.stats.burnDurationSec,
+                  });
+                }
+                break;
               }
-            } else {
-              // Direct ray delivery: pierce_slug or rapid_stream
-              const baseAimAngle =
-                Math.atan2(targetInfo.aimY, targetInfo.aimX) +
-                rng.range(-aimJitterDeg, aimJitterDeg) * DEG_TO_RAD;
-              const fanSpanDeg =
-                projCount > 1
-                  ? mods.spreadAddDeg > 0
-                    ? mods.spreadAddDeg
-                    : Math.max(currentSpreadDeg, 4)
-                  : 0;
 
-              for (let p = 0; p < projCount; p++) {
-                const fanOffsetDeg =
-                  projCount > 1 ? (p / (projCount - 1) - 0.5) * fanSpanDeg : 0;
-                const jitterSpreadDeg = rng.range(-currentSpreadDeg * 0.5, currentSpreadDeg * 0.5);
-                const rayAngle = baseAimAngle + (fanOffsetDeg + jitterSpreadDeg) * DEG_TO_RAD;
-                const cosA = Math.cos(rayAngle);
-                const sinA = Math.sin(rayAngle);
+              case 'returning_blade': {
+                const baseAimAngle =
+                  Math.atan2(targetInfo.aimY, targetInfo.aimX) +
+                  rng.range(-aimJitterDeg, aimJitterDeg) * DEG_TO_RAD;
+                const fanSpanDeg =
+                  projCount > 1
+                    ? mods.spreadAddDeg > 0
+                      ? mods.spreadAddDeg
+                      : Math.max(currentSpreadDeg, 4)
+                    : 0;
+                const bladeRadius = effectiveBlastRadius > 0 ? effectiveBlastRadius : RAY_HIT_RADIUS;
+                const apexDist = turret.stats.range;
+                const maxProj = apexDist + bladeRadius;
 
-                rayHitsScratch.length = 0;
-                for (let j = 0; j < enemies.length; j++) {
-                  const e = enemies[j];
-                  if (e === undefined || !e.alive) {
-                    continue;
+                for (let p = 0; p < projCount; p++) {
+                  const fanOffsetDeg =
+                    projCount > 1 ? (p / (projCount - 1) - 0.5) * fanSpanDeg : 0;
+                  const jitterSpreadDeg = rng.range(-currentSpreadDeg * 0.5, currentSpreadDeg * 0.5);
+                  const rayAngle = baseAimAngle + (fanOffsetDeg + jitterSpreadDeg) * DEG_TO_RAD;
+                  const cosA = Math.cos(rayAngle);
+                  const sinA = Math.sin(rayAngle);
+
+                  rayHitsScratch.length = 0;
+                  for (let j = 0; j < enemies.length; j++) {
+                    const e = enemies[j];
+                    if (e === undefined || !e.alive) {
+                      continue;
+                    }
+                    const proj = e.x * cosA + e.y * sinA;
+                    if (proj < 0 || proj > maxProj) {
+                      continue;
+                    }
+                    const perp = Math.abs(-e.x * sinA + e.y * cosA);
+                    if (perp <= bladeRadius) {
+                      rayHitsScratch.push(e);
+                    }
                   }
-                  const proj = e.x * cosA + e.y * sinA;
-                  if (proj < 0 || proj > turret.stats.range) {
-                    continue;
+
+                  if (rayHitsScratch.length > 1) {
+                    rayHitsScratch.sort((a, b) => a.x - b.x || a.id - b.id);
                   }
-                  const perp = Math.abs(-e.x * sinA + e.y * cosA);
-                  if (perp <= RAY_HIT_RADIUS) {
-                    rayHitsScratch.push(e);
+
+                  const maxHits = Math.min(effectivePierce, rayHitsScratch.length);
+                  const outboundDirectDmg = mods.hasRicochet
+                    ? baseProjDamage * mods.ricochetDirectDamageMult
+                    : baseProjDamage;
+
+                  for (let h = 0; h < maxHits; h++) {
+                    const hitEnemy = rayHitsScratch[h];
+                    if (hitEnemy === undefined || !hitEnemy.alive) {
+                      continue;
+                    }
+                    if (h >= 1) {
+                      telemetry.pierceBonusHits += 1;
+                    }
+                    applyDamage(
+                      hitEnemy,
+                      outboundDirectDmg,
+                      baseArmorShred,
+                      turret.stats.knockback,
+                      true,
+                      false,
+                    );
+                    if (h === 0 && mods.hasRicochet) {
+                      triggerRicochet(
+                        hitEnemy,
+                        baseProjDamage,
+                        baseArmorShred,
+                        turret.stats.knockback,
+                      );
+                    }
+                  }
+
+                  const apexY = sinA * apexDist;
+                  const flankSign =
+                    Math.abs(apexY) > 10
+                      ? apexY > 0
+                        ? -1
+                        : 1
+                      : (telemetry.shotsFired + p) % 2 === 0
+                        ? 1
+                        : -1;
+                  returningBlades.push({
+                    apexDist,
+                    cosA,
+                    sinA,
+                    flankOffset: flankSign * bladeRadius,
+                    hitRadius: bladeRadius,
+                    pierce: effectivePierce,
+                    returnBaseDamage: baseProjDamage * turret.stats.returnDamageMult,
+                    armorShred: baseArmorShred,
+                    timer: turret.stats.fuseSec,
+                  });
+                }
+                break;
+              }
+
+              case 'breach_scatter': {
+                const baseAimAngle =
+                  Math.atan2(targetInfo.aimY, targetInfo.aimX) +
+                  rng.range(-aimJitterDeg, aimJitterDeg) * DEG_TO_RAD;
+                const fanSpanDeg = currentSpreadDeg + mods.spreadAddDeg;
+                const stepDeg = projCount > 1 ? fanSpanDeg / (projCount - 1) : 0;
+
+                for (let p = 0; p < projCount; p++) {
+                  const fanOffsetDeg =
+                    projCount > 1 ? (p / (projCount - 1) - 0.5) * fanSpanDeg : 0;
+                  const pelletJitterDeg =
+                    stepDeg > 0 ? rng.range(-stepDeg * 0.25, stepDeg * 0.25) : 0;
+                  const rayAngle = baseAimAngle + (fanOffsetDeg + pelletJitterDeg) * DEG_TO_RAD;
+                  const cosA = Math.cos(rayAngle);
+                  const sinA = Math.sin(rayAngle);
+
+                  rayHitsScratch.length = 0;
+                  for (let j = 0; j < enemies.length; j++) {
+                    const e = enemies[j];
+                    if (e === undefined || !e.alive) {
+                      continue;
+                    }
+                    const proj = e.x * cosA + e.y * sinA;
+                    if (proj < 0 || proj > turret.stats.range) {
+                      continue;
+                    }
+                    const perp = Math.abs(-e.x * sinA + e.y * cosA);
+                    if (perp <= RAY_HIT_RADIUS) {
+                      rayHitsScratch.push(e);
+                    }
+                  }
+
+                  if (rayHitsScratch.length > 1) {
+                    rayHitsScratch.sort((a, b) => a.x - b.x || a.id - b.id);
+                  }
+
+                  const maxHits = Math.min(effectivePierce, rayHitsScratch.length);
+                  for (let h = 0; h < maxHits; h++) {
+                    const hitEnemy = rayHitsScratch[h];
+                    if (hitEnemy === undefined || !hitEnemy.alive) {
+                      continue;
+                    }
+                    if (h >= 1) {
+                      telemetry.pierceBonusHits += 1;
+                    }
+                    const dist = Math.hypot(hitEnemy.x, hitEnemy.y);
+                    const distMult = computeDistanceDamageMult(dist, turret.stats);
+                    if (turret.stats.farRangeDamageMult < 1) {
+                      if (dist <= turret.stats.optimalRangeMax) {
+                        telemetry.closeRangePelletHits += 1;
+                      } else {
+                        telemetry.falloffPelletHits += 1;
+                      }
+                    }
+                    const pelletBaseDmg = baseProjDamage * distMult;
+                    const directDmg = mods.hasRicochet
+                      ? pelletBaseDmg * mods.ricochetDirectDamageMult
+                      : pelletBaseDmg;
+                    applyDamage(
+                      hitEnemy,
+                      directDmg,
+                      baseArmorShred,
+                      turret.stats.knockback,
+                      true,
+                      false,
+                    );
+                    if (h === 0 && mods.hasRicochet) {
+                      triggerRicochet(
+                        hitEnemy,
+                        pelletBaseDmg,
+                        baseArmorShred,
+                        turret.stats.knockback,
+                      );
+                    }
                   }
                 }
+                break;
+              }
 
-                if (rayHitsScratch.length > 1) {
-                  rayHitsScratch.sort((a, b) => a.x - b.x || a.id - b.id);
+              case 'pierce_slug':
+              case 'rapid_stream':
+              case 'escalating_lance': {
+                const baseAimAngle =
+                  Math.atan2(targetInfo.aimY, targetInfo.aimX) +
+                  rng.range(-aimJitterDeg, aimJitterDeg) * DEG_TO_RAD;
+                const fanSpanDeg =
+                  projCount > 1
+                    ? mods.spreadAddDeg > 0
+                      ? mods.spreadAddDeg
+                      : Math.max(currentSpreadDeg, 4)
+                    : 0;
+                const damageRamp = turret.stats.pierceDamageRamp;
+                const shredRamp = turret.stats.pierceArmorShredRamp;
+
+                for (let p = 0; p < projCount; p++) {
+                  const fanOffsetDeg =
+                    projCount > 1 ? (p / (projCount - 1) - 0.5) * fanSpanDeg : 0;
+                  const jitterSpreadDeg = rng.range(-currentSpreadDeg * 0.5, currentSpreadDeg * 0.5);
+                  const rayAngle = baseAimAngle + (fanOffsetDeg + jitterSpreadDeg) * DEG_TO_RAD;
+                  const cosA = Math.cos(rayAngle);
+                  const sinA = Math.sin(rayAngle);
+
+                  rayHitsScratch.length = 0;
+                  for (let j = 0; j < enemies.length; j++) {
+                    const e = enemies[j];
+                    if (e === undefined || !e.alive) {
+                      continue;
+                    }
+                    const proj = e.x * cosA + e.y * sinA;
+                    if (proj < 0 || proj > turret.stats.range) {
+                      continue;
+                    }
+                    const perp = Math.abs(-e.x * sinA + e.y * cosA);
+                    if (perp <= RAY_HIT_RADIUS) {
+                      rayHitsScratch.push(e);
+                    }
+                  }
+
+                  if (rayHitsScratch.length > 1) {
+                    rayHitsScratch.sort((a, b) => a.x - b.x || a.id - b.id);
+                  }
+
+                  const maxHits = Math.min(effectivePierce, rayHitsScratch.length);
+                  const unRampedDirectDmg = mods.hasRicochet
+                    ? baseProjDamage * mods.ricochetDirectDamageMult
+                    : baseProjDamage;
+
+                  for (let h = 0; h < maxHits; h++) {
+                    const hitEnemy = rayHitsScratch[h];
+                    if (hitEnemy === undefined || !hitEnemy.alive) {
+                      continue;
+                    }
+                    const rampMult = 1 + h * damageRamp;
+                    const hitBaseDmg = baseProjDamage * rampMult;
+                    const hitDirectDmg = unRampedDirectDmg * rampMult;
+                    const hitArmorShred = Math.min(1, baseArmorShred + h * shredRamp);
+                    if (h >= 1) {
+                      telemetry.pierceBonusHits += 1;
+                      if (damageRamp > 0) {
+                        telemetry.escalatingPierceBonusDamage += hitDirectDmg - unRampedDirectDmg;
+                      }
+                    }
+                    applyDamage(
+                      hitEnemy,
+                      hitDirectDmg,
+                      hitArmorShred,
+                      turret.stats.knockback,
+                      true,
+                      false,
+                    );
+                    if (h === 0 && mods.hasRicochet) {
+                      triggerRicochet(
+                        hitEnemy,
+                        hitBaseDmg,
+                        hitArmorShred,
+                        turret.stats.knockback,
+                      );
+                    }
+                  }
                 }
+                break;
+              }
 
-                const maxHits = Math.min(effectivePierce, rayHitsScratch.length);
-                const directDmg = mods.hasRicochet
-                  ? baseProjDamage * mods.ricochetDirectDamageMult
-                  : baseProjDamage;
-
-                for (let h = 0; h < maxHits; h++) {
-                  const hitEnemy = rayHitsScratch[h];
-                  if (hitEnemy === undefined || !hitEnemy.alive) {
-                    continue;
-                  }
-                  if (h >= 1) {
-                    telemetry.pierceBonusHits += 1;
-                  }
-                  applyDamage(
-                    hitEnemy,
-                    directDmg,
-                    baseArmorShred,
-                    turret.stats.knockback,
-                    true,
-                    false,
-                  );
-                  if (h === 0 && mods.hasRicochet) {
-                    triggerRicochet(hitEnemy, baseProjDamage, baseArmorShred, turret.stats.knockback);
-                  }
-                }
+              default: {
+                const _exhaustive: never = turret.delivery;
+                void _exhaustive;
               }
             }
 
@@ -1437,6 +2025,10 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
     shotsSum: number;
     overheatsSum: number;
     pierceSum: number;
+    closeRangePelletSum: number;
+    falloffPelletSum: number;
+    escalatingDmgSum: number;
+    returnBladeSum: number;
     burnSum: number;
     shockwaveSum: number;
     ricochetSum: number;
@@ -1454,6 +2046,10 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
       shotsSum: 0,
       overheatsSum: 0,
       pierceSum: 0,
+      closeRangePelletSum: 0,
+      falloffPelletSum: 0,
+      escalatingDmgSum: 0,
+      returnBladeSum: 0,
       burnSum: 0,
       shockwaveSum: 0,
       ricochetSum: 0,
@@ -1519,6 +2115,10 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
       ta.shotsSum += res.telemetry.shotsFired;
       ta.overheatsSum += res.telemetry.overheats;
       ta.pierceSum += res.telemetry.pierceBonusHits;
+      ta.closeRangePelletSum += res.telemetry.closeRangePelletHits;
+      ta.falloffPelletSum += res.telemetry.falloffPelletHits;
+      ta.escalatingDmgSum += res.telemetry.escalatingPierceBonusDamage;
+      ta.returnBladeSum += res.telemetry.returnBladeHits;
       ta.burnSum += res.telemetry.burnDamage;
       ta.shockwaveSum += res.telemetry.shockwaveHits;
       ta.ricochetSum += res.telemetry.ricochetHits;
@@ -1544,7 +2144,7 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
     }
 
     fingerprintParts.push(
-      `${res.seed}:${res.turretId}:${res.won ? 1 : 0}:${res.tideReached}:${res.tidesCleared}:${res.remainingHp.toFixed(1)}:${res.cardsPicked.join(',')}:${res.telemetry.shotsFired}:${res.telemetry.overheats}:${res.telemetry.totalKills}:${res.telemetry.burnDamage.toFixed(1)}:${res.telemetry.shockwaveHits}:${res.telemetry.ricochetHits}:${res.telemetry.pierceBonusHits}`,
+      `${res.seed}:${res.turretId}:${res.won ? 1 : 0}:${res.tideReached}:${res.tidesCleared}:${res.remainingHp.toFixed(1)}:${res.cardsPicked.join(',')}:${res.telemetry.shotsFired}:${res.telemetry.overheats}:${res.telemetry.totalKills}:${res.telemetry.burnDamage.toFixed(1)}:${res.telemetry.shockwaveHits}:${res.telemetry.ricochetHits}:${res.telemetry.pierceBonusHits}:${res.telemetry.closeRangePelletHits}:${res.telemetry.falloffPelletHits}:${res.telemetry.escalatingPierceBonusDamage.toFixed(1)}:${res.telemetry.returnBladeHits}`,
     );
   }
 
@@ -1564,6 +2164,10 @@ export function runBatch(options: RunBatchOptions): BatchSummary {
       avgShotsFired: ta.shotsSum / ta.runs,
       avgOverheats: ta.overheatsSum / ta.runs,
       avgPierceBonusHits: ta.pierceSum / ta.runs,
+      avgCloseRangePelletHits: ta.closeRangePelletSum / ta.runs,
+      avgFalloffPelletHits: ta.falloffPelletSum / ta.runs,
+      avgEscalatingPierceBonusDamage: ta.escalatingDmgSum / ta.runs,
+      avgReturnBladeHits: ta.returnBladeSum / ta.runs,
       avgBurnDamage: ta.burnSum / ta.runs,
       avgShockwaveHits: ta.shockwaveSum / ta.runs,
       avgRicochetHits: ta.ricochetSum / ta.runs,
@@ -1623,12 +2227,12 @@ export function formatBatchSummaryMarkdown(summary: BatchSummary, elapsedMs?: nu
   lines.push('### Per-Turret Breakdown');
   lines.push('');
   lines.push(
-    '| Turret | Runs | Win Rate | Avg Tide | Avg Shots | Overheats | Pierce Hits | Burn Dmg | Shockwave Hits | Ricochet Hits |',
+    '| Turret | Runs | Win Rate | Avg Tide | Avg Shots | Overheats | Pierce Hits | Close/Falloff | Esc Dmg | Return Hits | Burn Dmg | Ricochet Hits |',
   );
-  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const t of summary.byTurret) {
     lines.push(
-      `| \`${t.turretId}\` | ${t.runs} | ${formatPct(t.winRate)} | ${t.avgTideReached.toFixed(2)} | ${t.avgShotsFired.toFixed(1)} | ${t.avgOverheats.toFixed(2)} | ${t.avgPierceBonusHits.toFixed(1)} | ${t.avgBurnDamage.toFixed(0)} | ${t.avgShockwaveHits.toFixed(1)} | ${t.avgRicochetHits.toFixed(1)} |`,
+      `| \`${t.turretId}\` | ${t.runs} | ${formatPct(t.winRate)} | ${t.avgTideReached.toFixed(2)} | ${t.avgShotsFired.toFixed(1)} | ${t.avgOverheats.toFixed(2)} | ${t.avgPierceBonusHits.toFixed(1)} | ${t.avgCloseRangePelletHits.toFixed(0)}/${t.avgFalloffPelletHits.toFixed(0)} | ${t.avgEscalatingPierceBonusDamage.toFixed(0)} | ${t.avgReturnBladeHits.toFixed(1)} | ${t.avgBurnDamage.toFixed(0)} | ${t.avgRicochetHits.toFixed(1)} |`,
     );
   }
   lines.push('');
@@ -1692,7 +2296,7 @@ function parseCliArgs(argv: readonly string[]): {
     } else if (arg.startsWith('--turret=')) {
       const val = arg.slice('--turret='.length);
       if (val !== 'all' && !(TURRET_IDS as readonly string[]).includes(val)) {
-        throw new Error(`Invalid --turret value: ${val}`);
+        throw new Error(`Invalid --turret value: ${val} (expected all|${TURRET_IDS.join('|')})`);
       }
       turret = val as TurretId | 'all';
     }
@@ -1701,21 +2305,8 @@ function parseCliArgs(argv: readonly string[]): {
   return { runs, seed, profile, turret };
 }
 
-function isExecutedDirectly(metaUrl: string): boolean {
-  const entryArg = process.argv[1];
-  if (entryArg === undefined) {
-    return false;
-  }
-  const modulePath = resolve(fileURLToPath(metaUrl));
-  const invokedPath = resolve(entryArg);
-  if (process.platform === 'win32') {
-    return modulePath.toLowerCase() === invokedPath.toLowerCase();
-  }
-  return modulePath === invokedPath;
-}
-
 async function runCli(): Promise<void> {
-  const args = parseCliArgs(process.argv.slice(2));
+  const args = parseCliArgs(getCliArgs());
   const dataModule = await import('../../src/data/index.ts');
   const data: GameDataBundle = {
     turrets: dataModule.TURRETS,
@@ -1740,6 +2331,6 @@ async function runCli(): Promise<void> {
 if (isExecutedDirectly(import.meta.url)) {
   void runCli().catch((err: unknown) => {
     console.error(err);
-    process.exitCode = 1;
+    setCliExitCode(1);
   });
 }
