@@ -28,6 +28,7 @@ import {
   stepTideSpawner,
   updateTideProgress,
 } from './tide.ts';
+import { applyUpgradeCard } from './upgrades.ts';
 import type {
   Asher,
   CreateSimOptions,
@@ -36,6 +37,7 @@ import type {
   SimInput,
   SimState,
   TideProvider,
+  TurretSpec,
 } from './types.ts';
 
 const FIRE_COOLDOWN_EPS = 1e-9;
@@ -167,12 +169,19 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     state.projectiles.push(projectile);
   }
 
-  const maxHeat = Math.max(0, spec.maxHeat);
-  const heatPerShot = Math.max(0, spec.heatPerShot);
-  turret.heat = maxHeat > 0 ? Math.min(maxHeat, turret.heat + heatPerShot) : 0;
+  const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
+  const heatPerShot = sanitizeFinite(
+    spec.heatPerShot,
+    DEFAULT_TURRET_SPEC.heatPerShot,
+    0,
+    1_000_000,
+  );
+  const baseHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+  const fireRate = sanitizeFinite(spec.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.01, 1_000);
+  turret.heat = maxHeat > 0 ? Math.min(maxHeat, baseHeat + heatPerShot) : 0;
   turret.shotsFired += 1;
   turret.recoil = 1;
-  turret.fireCooldown += 1 / Math.max(0.01, spec.fireRate);
+  turret.fireCooldown += 1 / fireRate;
 
   const heatRatio = maxHeat > 0 ? clamp(turret.heat / maxHeat, 0, 1) : 0;
   events.push({
@@ -227,11 +236,24 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
   if (!firedThisTick && (turret.overheated || !wantsFire)) {
     const coolMult =
       state.phase === 'intermission' ? INTERMISSION_COOL_MULTIPLIER : 1;
-    const maxHeat = Math.max(0, spec.maxHeat);
+    const maxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
+    const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
     if (turret.overheated) {
-      const overheatCoolRate = Math.max(0, spec.overheatCoolRate);
-      turret.heat = Math.max(0, turret.heat - overheatCoolRate * coolMult * FIXED_DT);
-      const unlockThreshold = maxHeat * clamp(spec.overheatUnlockRatio, 0, 1);
+      const overheatCoolRate = sanitizeFinite(
+        spec.overheatCoolRate,
+        DEFAULT_TURRET_SPEC.overheatCoolRate,
+        0,
+        1_000_000,
+      );
+      turret.heat = Math.max(0, currentHeat - overheatCoolRate * coolMult * FIXED_DT);
+      const unlockThreshold =
+        maxHeat *
+        sanitizeFinite(
+          spec.overheatUnlockRatio,
+          DEFAULT_TURRET_SPEC.overheatUnlockRatio,
+          0,
+          1,
+        );
       if (turret.heat <= unlockThreshold) {
         turret.overheated = false;
         events.push({
@@ -240,9 +262,9 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
           entered: false,
         });
       }
-    } else if (turret.heat > 0) {
-      const coolRate = Math.max(0, spec.coolRate);
-      turret.heat = Math.max(0, turret.heat - coolRate * coolMult * FIXED_DT);
+    } else if (currentHeat > 0) {
+      const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
+      turret.heat = Math.max(0, currentHeat - coolRate * coolMult * FIXED_DT);
     }
   }
 }
@@ -359,10 +381,12 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
 
       if (asher.hp <= 0) {
         const overkillDamage = Math.max(0, hpDamage - hpBefore);
+        const rewardMultiplier = sanitizeFinite(state.rewardMultiplier, 1, 0, 1_000);
+        const earnedReward = Math.round(asher.reward * rewardMultiplier);
         state.kills += 1;
         state.tideState.killedInTide += 1;
-        state.scrap += asher.reward;
-        state.score += asher.reward * 10;
+        state.scrap += earnedReward;
+        state.score += earnedReward * 10;
 
         events.push({
           type: 'kill',
@@ -377,8 +401,39 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
           isCrit: proj.isCrit,
           isBoss: asher.isBoss,
           isSplit: asher.archetype === 'splitter',
-          reward: asher.reward,
+          reward: earnedReward,
         });
+
+        const killRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
+        if (killRefund > 0) {
+          const turret = state.turret;
+          const maxHeat = sanitizeFinite(
+            turret.spec.maxHeat,
+            DEFAULT_TURRET_SPEC.maxHeat,
+            0,
+            1_000_000,
+          );
+          const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+          turret.heat = Math.max(0, currentHeat - killRefund);
+          if (turret.overheated) {
+            const unlockThreshold =
+              maxHeat *
+              sanitizeFinite(
+                turret.spec.overheatUnlockRatio,
+                DEFAULT_TURRET_SPEC.overheatUnlockRatio,
+                0,
+                1,
+              );
+            if (turret.heat <= unlockThreshold) {
+              turret.overheated = false;
+              events.push({
+                type: 'overheat',
+                tick: state.tick,
+                entered: false,
+              });
+            }
+          }
+        }
       }
 
       if (proj.pierceLeft > 0) {
@@ -460,6 +515,54 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
   }
 }
 
+function sanitizeTurretSpec(raw: TurretSpec): TurretSpec {
+  return {
+    id: raw.id,
+    name: raw.name,
+    fireRate: sanitizeFinite(raw.fireRate, DEFAULT_TURRET_SPEC.fireRate, 0.01, 1_000),
+    damage: sanitizeFinite(raw.damage, DEFAULT_TURRET_SPEC.damage, 0, 1_000_000_000),
+    critChance: sanitizeFinite(raw.critChance, DEFAULT_TURRET_SPEC.critChance, 0, 1),
+    critMultiplier: sanitizeFinite(
+      raw.critMultiplier,
+      DEFAULT_TURRET_SPEC.critMultiplier,
+      1,
+      100,
+    ),
+    projectileSpeed: sanitizeFinite(
+      raw.projectileSpeed,
+      DEFAULT_TURRET_SPEC.projectileSpeed,
+      1,
+      100_000,
+    ),
+    projectileRadius: sanitizeFinite(
+      raw.projectileRadius,
+      DEFAULT_TURRET_SPEC.projectileRadius,
+      0.5,
+      200,
+    ),
+    spreadRad: sanitizeFinite(raw.spreadRad, DEFAULT_TURRET_SPEC.spreadRad, 0, Math.PI / 2),
+    projectileCount: Math.trunc(
+      sanitizeFinite(raw.projectileCount, DEFAULT_TURRET_SPEC.projectileCount, 1, 64),
+    ),
+    pierce: Math.trunc(sanitizeFinite(raw.pierce, DEFAULT_TURRET_SPEC.pierce, 0, 1_000)),
+    maxHeat: sanitizeFinite(raw.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000),
+    heatPerShot: sanitizeFinite(raw.heatPerShot, DEFAULT_TURRET_SPEC.heatPerShot, 0, 1_000_000),
+    coolRate: sanitizeFinite(raw.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000),
+    overheatCoolRate: sanitizeFinite(
+      raw.overheatCoolRate,
+      DEFAULT_TURRET_SPEC.overheatCoolRate,
+      0,
+      1_000_000,
+    ),
+    overheatUnlockRatio: sanitizeFinite(
+      raw.overheatUnlockRatio,
+      DEFAULT_TURRET_SPEC.overheatUnlockRatio,
+      0,
+      1,
+    ),
+  };
+}
+
 export function createSimState(
   seed: number,
   options: CreateSimOptions = {},
@@ -470,7 +573,7 @@ export function createSimState(
     sanitizeFinite(options.totalTides ?? DEFAULT_MAX_TIDES, DEFAULT_MAX_TIDES, 1, 1_000),
   );
   const turretSpec = options.turretSpec
-    ? { ...options.turretSpec }
+    ? sanitizeTurretSpec(options.turretSpec)
     : { ...DEFAULT_TURRET_SPEC };
   const tideProvider = options.tideProvider ?? getDefaultTideConfig;
 
@@ -515,6 +618,11 @@ export function createSimState(
     },
     ashers: [],
     projectiles: [],
+    enableUpgrades: options.enableUpgrades ?? true,
+    appliedUpgrades: [],
+    killHeatRefund: 0,
+    clearHealAmount: 0,
+    rewardMultiplier: 1,
     upgradeChoices: [],
     summary: null,
     nextEntityId: 1,
@@ -535,10 +643,69 @@ export function stepSim(
   input: SimInput,
   tideProviderOverride?: TideProvider,
 ): readonly SimEvent[] {
+  if (state.phase === 'upgrade') {
+    const rawIndex = input.selectedCardIndex;
+    if (
+      typeof rawIndex !== 'number' ||
+      !Number.isInteger(rawIndex) ||
+      rawIndex < 0 ||
+      rawIndex >= state.upgradeChoices.length
+    ) {
+      state.lastEvents = [];
+      return state.lastEvents;
+    }
+
+    const choiceIndex = rawIndex === 0 ? 0 : rawIndex;
+    const chosen = state.upgradeChoices[choiceIndex]!;
+    if (!applyUpgradeCard(state, chosen.id)) {
+      state.lastEvents = [];
+      return state.lastEvents;
+    }
+
+    state.tick += 1;
+    state.elapsedMs = Math.round((state.tick * 1000) / TICK_RATE);
+
+    const events: SimEvent[] = [];
+    const clearedTide = state.tide;
+
+    const wasOverheated = state.turret.overheated;
+    state.upgradeChoices = [];
+    state.projectiles = [];
+    state.turret.heat = 0;
+    state.turret.overheated = false;
+    state.turret.fireCooldown = 0;
+    state.turret.recoil = 0;
+
+    if (wasOverheated) {
+      events.push({
+        type: 'overheat',
+        tick: state.tick,
+        entered: false,
+      });
+    }
+
+    events.push({
+      type: 'upgrade_picked',
+      tick: state.tick,
+      tide: clearedTide,
+      cardId: chosen.id,
+      cardName: chosen.name,
+      choiceIndex,
+    });
+
+    const provider =
+      tideProviderOverride ??
+      tideProviderRegistry.get(state) ??
+      getDefaultTideConfig;
+    beginTide(state, clearedTide + 1, events, provider);
+
+    state.lastEvents = events;
+    return events;
+  }
+
   if (
     state.phase === 'victory' ||
     state.phase === 'defeat' ||
-    state.phase === 'upgrade' ||
     state.phase === 'boss_intro'
   ) {
     state.lastEvents = [];

@@ -7,6 +7,7 @@ import {
   SHIELD_HARDNESS_BONUS,
 } from './constants.ts';
 import { nextRange } from './rng.ts';
+import { rollUpgradeChoices } from './upgrades.ts';
 import type {
   Asher,
   AsherSpec,
@@ -15,8 +16,66 @@ import type {
   SimState,
   TideConfig,
   TideProvider,
+  TideSpawnGroup,
   TideState,
 } from './types.ts';
+
+export const HIGHWAY_LANES: readonly number[] = [105, 188, 270, 352, 435];
+
+export const SPRINTER_ASHER_SPEC: AsherSpec = {
+  id: 'ash_sprinter',
+  name: '疾冲灰者',
+  archetype: 'sprinter',
+  maxHp: 36,
+  maxShield: 0,
+  armor: 0,
+  speed: 96,
+  radius: 14,
+  contactDamage: 10,
+  reward: 12,
+};
+
+export const ARMORED_ASHER_SPEC: AsherSpec = {
+  id: 'ash_armored',
+  name: '覆甲灰者',
+  archetype: 'armored',
+  maxHp: 105,
+  maxShield: 45,
+  armor: 24,
+  speed: 44,
+  radius: 20,
+  contactDamage: 18,
+  reward: 20,
+};
+
+const WARDEN_NAMES = [
+  '裂灰执潮者',
+  '焦铁执潮者',
+  '蚀骨执潮者',
+  '烬渊执潮者',
+] as const;
+
+export function makeWardenSpec(tideNumber: number): AsherSpec {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 5, 1, 1_000)));
+  const formIndex = Math.max(1, Math.min(4, Math.floor(tide / 5)));
+  const extraTides = Math.max(0, tide - 5);
+  const name = WARDEN_NAMES[formIndex - 1] ?? WARDEN_NAMES[WARDEN_NAMES.length - 1]!;
+
+  return {
+    id: `ash_warden_${formIndex}`,
+    name,
+    archetype: 'warden',
+    maxHp: Math.round(420 + (formIndex - 1) * 280 + extraTides * 24),
+    maxShield: Math.round(140 + (formIndex - 1) * 110),
+    armor: Math.round(28 + (formIndex - 1) * 12),
+    speed: Number((32 + (formIndex - 1) * 3.5).toFixed(2)),
+    radius: 28,
+    contactDamage: 35,
+    reward: 65 + (formIndex - 1) * 35,
+    isBoss: true,
+    formIndex,
+  };
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (value < min) {
@@ -36,10 +95,8 @@ export function sanitizeFinite(
 ): number {
   const safe = Number.isFinite(value) ? value : fallback;
   const lowered = safe < min ? min : safe;
-  if (max !== undefined && lowered > max) {
-    return max;
-  }
-  return lowered;
+  const clamped = max !== undefined && lowered > max ? max : lowered;
+  return clamped === 0 ? 0 : clamped;
 }
 
 export function computeHardness(armor: number, shield: number): number {
@@ -56,36 +113,236 @@ export function computeHitFlashMs(hardness: number): number {
   return Math.round(BASE_HIT_FLASH_MS * (1 - clamped * HIT_FLASH_HARDNESS_FACTOR));
 }
 
-export function getDefaultTideConfig(tideNumber: number): TideConfig {
-  const tide = Math.max(1, Math.trunc(tideNumber));
-  const count = Math.round(7 + tide * 2.5);
-  const spawnIntervalTicks = Math.max(24, Math.round(68 - (tide - 1) * 2.2));
+function scaleAsherSpec(spec: AsherSpec, tide: number): AsherSpec {
+  if (tide <= 1) {
+    return spec;
+  }
   const hpScale = 1 + (tide - 1) * 0.14;
-  const speedScale = 1 + Math.min(0.45, (tide - 1) * 0.025);
+  const shieldScale = 1 + (tide - 1) * 0.12;
+  const speedScale = 1 + Math.min(0.42, (tide - 1) * 0.022);
 
-  const spec: AsherSpec =
-    tide === 1
-      ? DEFAULT_ASHER_SPEC
-      : {
-          ...DEFAULT_ASHER_SPEC,
-          maxHp: Math.round(DEFAULT_ASHER_SPEC.maxHp * hpScale),
-          speed: Number((DEFAULT_ASHER_SPEC.speed * speedScale).toFixed(2)),
-          reward: DEFAULT_ASHER_SPEC.reward + Math.floor((tide - 1) * 1.5),
-        };
+  return {
+    ...spec,
+    maxHp: Math.round(spec.maxHp * hpScale),
+    maxShield: spec.maxShield > 0 ? Math.round(spec.maxShield * shieldScale) : 0,
+    speed: Number((spec.speed * speedScale).toFixed(2)),
+    reward: spec.reward + Math.floor((tide - 1) * 1.5),
+  };
+}
+
+function rotateLanes(offset: number): readonly number[] {
+  const len = HIGHWAY_LANES.length;
+  const start = ((offset % len) + len) % len;
+  const lanes: number[] = [];
+  for (let i = 0; i < len; i += 1) {
+    lanes.push(HIGHWAY_LANES[(start + i) % len]!);
+  }
+  return lanes;
+}
+
+const TIDE_1_LANES: readonly number[] = [
+  HIGHWAY_LANES[2]!,
+  HIGHWAY_LANES[1]!,
+  HIGHWAY_LANES[3]!,
+  HIGHWAY_LANES[0]!,
+  HIGHWAY_LANES[4]!,
+  HIGHWAY_LANES[2]!,
+  HIGHWAY_LANES[1]!,
+  HIGHWAY_LANES[3]!,
+];
+
+export function getDefaultTideConfig(tideNumber: number): TideConfig {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 1, 1, 1_000)));
+  const isBossTide = tide % 5 === 0;
+  const crawlerSpec = scaleAsherSpec(DEFAULT_ASHER_SPEC, tide);
+  const sprinterSpec = scaleAsherSpec(SPRINTER_ASHER_SPEC, tide);
+  const armoredSpec = scaleAsherSpec(ARMORED_ASHER_SPEC, tide);
+
+  let groups: TideSpawnGroup[];
+
+  if (tide === 1) {
+    groups = [
+      {
+        spec: DEFAULT_ASHER_SPEC,
+        count: 8,
+        spawnIntervalTicks: 44,
+        startDelayTicks: 16,
+        laneX: TIDE_1_LANES,
+      },
+    ];
+  } else if (tide === 2) {
+    groups = [
+      {
+        spec: crawlerSpec,
+        count: 7,
+        spawnIntervalTicks: 46,
+        startDelayTicks: 16,
+        laneX: [
+          HIGHWAY_LANES[1]!,
+          HIGHWAY_LANES[3]!,
+          HIGHWAY_LANES[2]!,
+          HIGHWAY_LANES[0]!,
+          HIGHWAY_LANES[4]!,
+        ],
+      },
+      {
+        spec: sprinterSpec,
+        count: 4,
+        spawnIntervalTicks: 64,
+        startDelayTicks: 90,
+        laneX: [
+          HIGHWAY_LANES[0]!,
+          HIGHWAY_LANES[4]!,
+          HIGHWAY_LANES[1]!,
+          HIGHWAY_LANES[3]!,
+        ],
+      },
+    ];
+  } else if (tide === 3) {
+    groups = [
+      {
+        spec: crawlerSpec,
+        count: 7,
+        spawnIntervalTicks: 46,
+        startDelayTicks: 16,
+        laneX: [
+          HIGHWAY_LANES[2]!,
+          HIGHWAY_LANES[0]!,
+          HIGHWAY_LANES[4]!,
+          HIGHWAY_LANES[1]!,
+          HIGHWAY_LANES[3]!,
+        ],
+      },
+      {
+        spec: sprinterSpec,
+        count: 5,
+        spawnIntervalTicks: 58,
+        startDelayTicks: 72,
+        laneX: [
+          HIGHWAY_LANES[4]!,
+          HIGHWAY_LANES[0]!,
+          HIGHWAY_LANES[3]!,
+          HIGHWAY_LANES[1]!,
+          HIGHWAY_LANES[2]!,
+        ],
+      },
+      {
+        spec: armoredSpec,
+        count: 2,
+        spawnIntervalTicks: 130,
+        startDelayTicks: 110,
+        laneX: [HIGHWAY_LANES[1]!, HIGHWAY_LANES[3]!],
+      },
+    ];
+  } else if (tide === 4) {
+    groups = [
+      {
+        spec: crawlerSpec,
+        count: 8,
+        spawnIntervalTicks: 42,
+        startDelayTicks: 16,
+        laneX: [
+          HIGHWAY_LANES[0]!,
+          HIGHWAY_LANES[2]!,
+          HIGHWAY_LANES[4]!,
+          HIGHWAY_LANES[1]!,
+          HIGHWAY_LANES[3]!,
+        ],
+      },
+      {
+        spec: sprinterSpec,
+        count: 6,
+        spawnIntervalTicks: 50,
+        startDelayTicks: 56,
+        laneX: [
+          HIGHWAY_LANES[3]!,
+          HIGHWAY_LANES[1]!,
+          HIGHWAY_LANES[4]!,
+          HIGHWAY_LANES[0]!,
+          HIGHWAY_LANES[2]!,
+        ],
+      },
+      {
+        spec: armoredSpec,
+        count: 3,
+        spawnIntervalTicks: 105,
+        startDelayTicks: 95,
+        laneX: [HIGHWAY_LANES[2]!, HIGHWAY_LANES[0]!, HIGHWAY_LANES[4]!],
+      },
+    ];
+  } else if (isBossTide) {
+    groups = [
+      {
+        spec: crawlerSpec,
+        count: Math.min(14, 5 + Math.floor(tide * 0.6)),
+        spawnIntervalTicks: Math.max(28, 46 - tide),
+        startDelayTicks: 18,
+        laneX: [
+          HIGHWAY_LANES[0]!,
+          HIGHWAY_LANES[4]!,
+          HIGHWAY_LANES[1]!,
+          HIGHWAY_LANES[3]!,
+        ],
+      },
+      {
+        spec: sprinterSpec,
+        count: Math.min(10, 3 + Math.floor(tide * 0.4)),
+        spawnIntervalTicks: Math.max(34, 58 - tide),
+        startDelayTicks: 84,
+        laneX: [
+          HIGHWAY_LANES[4]!,
+          HIGHWAY_LANES[0]!,
+          HIGHWAY_LANES[3]!,
+          HIGHWAY_LANES[1]!,
+        ],
+      },
+      {
+        spec: armoredSpec,
+        count: Math.min(6, 1 + Math.floor(tide / 5)),
+        spawnIntervalTicks: 120,
+        startDelayTicks: 120,
+        laneX: [HIGHWAY_LANES[1]!, HIGHWAY_LANES[3]!],
+      },
+      {
+        spec: makeWardenSpec(tide),
+        count: 1,
+        spawnIntervalTicks: 1,
+        startDelayTicks: 90,
+        laneX: [HIGHWAY_LANES[2]!],
+      },
+    ];
+  } else {
+    groups = [
+      {
+        spec: crawlerSpec,
+        count: Math.min(20, Math.round(6 + tide * 0.85)),
+        spawnIntervalTicks: Math.max(24, Math.round(46 - (tide - 1) * 1.4)),
+        startDelayTicks: 16,
+        laneX: rotateLanes(tide),
+      },
+      {
+        spec: sprinterSpec,
+        count: Math.min(14, Math.round(3 + tide * 0.65)),
+        spawnIntervalTicks: Math.max(28, Math.round(60 - (tide - 2) * 1.6)),
+        startDelayTicks: 52,
+        laneX: rotateLanes(tide + 2),
+      },
+      {
+        spec: armoredSpec,
+        count: Math.min(9, Math.round(1 + (tide - 2) * 0.5)),
+        spawnIntervalTicks: Math.max(64, Math.round(115 - (tide - 3) * 3)),
+        startDelayTicks: 90,
+        laneX: rotateLanes(tide + 4),
+      },
+    ];
+  }
 
   return {
     tide,
     name: `第 ${tide} 潮`,
-    isBossTide: tide % 5 === 0,
+    isBossTide,
     intermissionTicks: DEFAULT_INTERMISSION_TICKS,
-    groups: [
-      {
-        spec,
-        count,
-        spawnIntervalTicks,
-        startDelayTicks: 16,
-      },
-    ],
+    groups,
   };
 }
 
@@ -104,10 +361,11 @@ export function buildTideState(config: TideConfig): TideState {
     const interval = Math.trunc(sanitizeFinite(group.spawnIntervalTicks, 1, 1, 1_000_000));
     const count = Math.trunc(sanitizeFinite(group.count, 0, 0, 10_000));
     for (let i = 0; i < count; i += 1) {
-      const laneX =
+      const rawLaneX =
         group.laneX && group.laneX.length > 0
           ? group.laneX[i % group.laneX.length]!
           : null;
+      const laneX = rawLaneX !== null && Number.isFinite(rawLaneX) ? rawLaneX : null;
       indexed.push({
         spawnAtTick: delay + i * interval,
         order,
@@ -313,11 +571,33 @@ export function stepTideSpawner(
         kills: state.kills,
         score: state.score,
       });
-    } else if (ts.intermissionDurationTicks > 0) {
-      state.phase = 'intermission';
-      ts.intermissionTicksLeft = ts.intermissionDurationTicks;
     } else {
-      beginTide(state, state.tide + 1, events, tideProvider);
+      const clearHeal = sanitizeFinite(state.clearHealAmount, 0, 0, 1_000_000_000);
+      if (clearHeal > 0) {
+        state.hp = Math.min(state.maxHp, state.hp + clearHeal);
+      }
+
+      if (state.enableUpgrades) {
+        const choices = rollUpgradeChoices(state, 3);
+        if (choices.length > 0) {
+          state.upgradeChoices = choices;
+          state.phase = 'upgrade';
+          events.push({
+            type: 'upgrade_offered',
+            tick: state.tick,
+            tide: state.tide,
+            choices: choices.map((choice) => ({ ...choice })),
+          });
+          return;
+        }
+      }
+
+      if (ts.intermissionDurationTicks > 0) {
+        state.phase = 'intermission';
+        ts.intermissionTicksLeft = ts.intermissionDurationTicks;
+      } else {
+        beginTide(state, state.tide + 1, events, tideProvider);
+      }
     }
   }
 }

@@ -153,11 +153,22 @@ export interface Projectile {
   lifeTicks: number;
 }
 
+export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐';
+
 export interface UpgradeChoiceView {
   readonly id: string;
   readonly name: string;
   readonly category: string;
   readonly summary: string;
+}
+
+export interface UpgradeCardSpec {
+  readonly id: string;
+  readonly name: string;
+  readonly category: UpgradeCategory;
+  readonly summary: string;
+  readonly maxStacks: number | null;
+  readonly apply: (state: SimState) => void;
 }
 
 export interface RunSummary {
@@ -252,6 +263,22 @@ export interface BossSpawnEvent {
   readonly y: number;
 }
 
+export interface UpgradeOfferedEvent {
+  readonly type: 'upgrade_offered';
+  readonly tick: number;
+  readonly tide: number;
+  readonly choices: readonly UpgradeChoiceView[];
+}
+
+export interface UpgradePickedEvent {
+  readonly type: 'upgrade_picked';
+  readonly tick: number;
+  readonly tide: number;
+  readonly cardId: string;
+  readonly cardName: string;
+  readonly choiceIndex: number;
+}
+
 export interface RunEndEvent {
   readonly type: 'run_end';
   readonly tick: number;
@@ -270,6 +297,8 @@ export type SimEvent =
   | TideStartEvent
   | TideClearEvent
   | BossSpawnEvent
+  | UpgradeOfferedEvent
+  | UpgradePickedEvent
   | RunEndEvent;
 
 export interface SimState {
@@ -291,6 +320,11 @@ export interface SimState {
   turret: TurretState;
   ashers: Asher[];
   projectiles: Projectile[];
+  enableUpgrades: boolean;
+  appliedUpgrades: string[];
+  killHeatRefund: number;
+  clearHealAmount: number;
+  rewardMultiplier: number;
   upgradeChoices: readonly UpgradeChoiceView[];
   summary: RunSummary | null;
   nextEntityId: number;
@@ -303,5 +337,6 @@ export interface CreateSimOptions {
   readonly turretSpec?: TurretSpec;
   readonly totalTides?: number;
   readonly maxHp?: number;
+  readonly enableUpgrades?: boolean;
   readonly tideProvider?: TideProvider;
 }

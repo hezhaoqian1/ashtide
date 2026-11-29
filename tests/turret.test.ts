@@ -352,6 +352,7 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
 
     const state = createSimState(606, {
       totalTides: 2,
+      enableUpgrades: false,
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
         spreadRad: 0,
@@ -536,6 +537,7 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
     // 1. Multi-pellet spread + zero-heat weapon
     const shotgunState = createSimState(812, {
       totalTides: 2,
+      enableUpgrades: false,
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
         id: 'scatter_gun',

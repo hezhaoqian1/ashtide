@@ -36,7 +36,12 @@ function runScriptedSimulation(seed: number, totalTicks: number): RunResult {
   let killCount = 0;
 
   for (let t = 0; t < totalTicks; t += 1) {
-    const events = stepSim(state, scriptedInputForTick(t));
+    const baseInput = scriptedInputForTick(t);
+    const input: SimInput =
+      state.phase === 'upgrade' && state.upgradeChoices.length > 0
+        ? { ...baseInput, selectedCardIndex: t % state.upgradeChoices.length }
+        : baseInput;
+    const events = stepSim(state, input);
     hashes.push(hashSimState(state));
     for (const ev of events) {
       if (ev.type === 'fire') {

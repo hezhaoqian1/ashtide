@@ -178,9 +178,23 @@ export function hashSimState(state: SimState): string {
     }
   }
 
+  h = hashBool(h, state.enableUpgrades);
+  h = hashFloat64(h, state.killHeatRefund);
+  h = hashFloat64(h, state.clearHealAmount);
+  h = hashFloat64(h, state.rewardMultiplier);
+
+  h = hashInt32(h, state.appliedUpgrades.length);
+  for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+    h = hashString(h, state.appliedUpgrades[i]!);
+  }
+
   h = hashInt32(h, state.upgradeChoices.length);
   for (let i = 0; i < state.upgradeChoices.length; i += 1) {
-    h = hashString(h, state.upgradeChoices[i]!.id);
+    const choice = state.upgradeChoices[i]!;
+    h = hashString(h, choice.id);
+    h = hashString(h, choice.name);
+    h = hashString(h, choice.category);
+    h = hashString(h, choice.summary);
   }
 
   if (state.summary !== null) {
