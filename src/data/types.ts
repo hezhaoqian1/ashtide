@@ -7,6 +7,8 @@
 
 export const ROAD_LENGTH = 1000;
 export const HEAT_MAX = 100;
+/** Half-width of the active spawn corridor along the highway lateral axis (y ∈ [-LANE_HALF_WIDTH, +LANE_HALF_WIDTH]). */
+export const LANE_HALF_WIDTH = 95;
 
 export const TURRET_IDS = [
   'ridgebreaker',
@@ -193,6 +195,8 @@ export type CardEffect =
       readonly armorShred: number;
       /** Additional seconds added to overheat lock duration after detonating. */
       readonly extraLockSec: number;
+      /** Optional passive heat-per-shot multiplier (> 1) so disciplined hold-below-overheat players still pay a real thermal tax. */
+      readonly heatPerShotMultiplier?: number;
     }
   | {
       readonly kind: 'ricochet_on_hit';
@@ -219,6 +223,168 @@ export type CardEffect =
       readonly cleanClearNextTideDamageBonus: number;
       /** Reward for zero-breach tide clear: extra choice slots in the next draft. */
       readonly cleanClearExtraDraftChoices: number;
+    }
+  | {
+      readonly kind: 'cold_bore_burst';
+      /** Heat threshold (0..HEAT_MAX) below which shots receive the cold-bore bonus. */
+      readonly coldThreshold: number;
+      /** Damage multiplier when firing below coldThreshold (> 1). */
+      readonly coldDamageMultiplier: number;
+      /** Bonus armor shred added when firing below coldThreshold. */
+      readonly coldArmorShredBonus: number;
+      /** Heat threshold above which shots suffer the hot-barrel penalty. */
+      readonly hotThreshold: number;
+      /** Damage multiplier when firing above hotThreshold (< 1). */
+      readonly hotDamageMultiplier: number;
+      /** Passive cooling rate multiplier (< 1) so maintaining cold-bore taps incurs genuine heat-economy cost. */
+      readonly passiveCoolMultiplier: number;
+    }
+  | {
+      readonly kind: 'charge_release_cadence';
+      /** Fire rate multiplier (< 1 slows firing into heavy charge shots). */
+      readonly fireRateMultiplier: number;
+      /** Damage multiplier per charged shot (> 1). */
+      readonly damageMultiplier: number;
+      /** Bonus pierce added per charged shot. */
+      readonly pierceBonus: number;
+      /** Knockback multiplier per charged shot (> 1). */
+      readonly knockbackMultiplier: number;
+      /** Heat-per-shot multiplier (> 1). */
+      readonly heatPerShotMultiplier: number;
+    }
+  | {
+      readonly kind: 'alternating_salvo_polarity';
+      /** Odd-shot damage multiplier (< 1, armor-cracking shot). */
+      readonly oddDamageMultiplier: number;
+      /** Odd-shot bonus armor shred (> 0). */
+      readonly oddArmorShredBonus: number;
+      /** Odd-shot knockback multiplier (e.g. 0 disables shove on breaker shot). */
+      readonly oddKnockbackMultiplier: number;
+      /** Even-shot damage multiplier (> 1, concussive follow-up). */
+      readonly evenDamageMultiplier: number;
+      /** Even-shot knockback multiplier (> 1, scales proportionally with each turret's native knockback). */
+      readonly evenKnockbackMultiplier: number;
+      /** Even-shot armor shred multiplier (e.g. 0 strips shred on shove shot). */
+      readonly evenArmorShredMultiplier: number;
+    }
+  | {
+      readonly kind: 'corpse_shrapnel_burst';
+      /** Blast radius around killed Ashling. */
+      readonly radius: number;
+      /** Fraction of the killed Ashling's max HP dealt as AoE shrapnel damage. */
+      readonly maxHpDamageRatio: number;
+      /** Armor shred applied by corpse shrapnel. */
+      readonly armorShred: number;
+      /** Target current-HP ratio threshold above which direct hits suffer opening penalty. */
+      readonly healthyTargetThreshold: number;
+      /** Direct damage multiplier against enemies above healthyTargetThreshold (< 1). */
+      readonly healthyTargetDamageMultiplier: number;
+    }
+  | {
+      readonly kind: 'impact_snare_anchor';
+      /** Movement speed multiplier applied to snared enemies (< 1, e.g. 0.58 = 42% slow). */
+      readonly slowSpeedMultiplier: number;
+      /** Snare duration in seconds (refreshed on hit, non-stacking). */
+      readonly durationSec: number;
+      /** Global knockback multiplier (0 disables all knockback). */
+      readonly knockbackMultiplier: number;
+      /** Direct hit damage multiplier (< 1). */
+      readonly directDamageMultiplier: number;
+    }
+  | {
+      readonly kind: 'long_range_acceleration';
+      /** Distance beyond which projectiles gain bonus damage and crit power. */
+      readonly farThreshold: number;
+      /** Damage multiplier beyond farThreshold (> 1). */
+      readonly farDamageMultiplier: number;
+      /** Bonus crit chance added beyond farThreshold. */
+      readonly farCritChanceBonus: number;
+      /** Distance closer than which projectiles suffer close-range penalty. */
+      readonly nearThreshold: number;
+      /** Damage multiplier inside nearThreshold (< 1). */
+      readonly nearDamageMultiplier: number;
+    }
+  | {
+      readonly kind: 'regenerating_aegis_plate';
+      /** Seconds without taking damage required to regenerate the single-hit aegis plate. */
+      readonly rechargeSec: number;
+      /** Permanent max hull HP multiplier (< 1, e.g. 0.70 = -30% max HP). */
+      readonly maxHpMultiplier: number;
+    }
+  | {
+      readonly kind: 'hold_fire_field_repair';
+      /** Continuous non-firing, non-overheated delay before field welding begins (sec). */
+      readonly holdDelaySec: number;
+      /** Hull HP repaired per second while actively holding fire. */
+      readonly repairPerSec: number;
+      /** Multiplier on automatic between-tide hull repair (0 disables between-tide heal). */
+      readonly tideRepairMultiplier: number;
+    }
+  | {
+      readonly kind: 'hit_triggered_counter_salvo';
+      /** Number of free zero-heat counter shots fired at the attacker on taking hull damage. */
+      readonly counterShots: number;
+      /** Heat immediately vented when taking hull damage. */
+      readonly heatRefundOnHit: number;
+      /** Recoil stagger delay (sec) added to normal fire cooldown upon taking hull damage. */
+      readonly fireStaggerSec: number;
+    }
+  | {
+      readonly kind: 'manual_vent_barrier';
+      /** Minimum heat reached before pausing to qualify for a disciplined vent. */
+      readonly minPeakHeat: number;
+      /** Cool-down target heat threshold that completes the vent and awards barrier. */
+      readonly coolTargetHeat: number;
+      /** Temporary barrier HP gained on completing a disciplined manual vent (capped per tide). */
+      readonly barrierGrant: number;
+      /** Maximum temporary barrier pool allowed at once. */
+      readonly maxBarrier: number;
+      /** Self-inflicted hull burn damage whenever the player slips into overheat. */
+      readonly overheatSelfDamage: number;
+    }
+  | {
+      readonly kind: 'armor_break_salvage_surge';
+      /** Extra armored Ashlings appended to each tide starting from minExtraTide. */
+      readonly extraArmoredPerTide: number;
+      /** Earliest tide number that receives extra armored Ashlings. */
+      readonly minExtraTide: number;
+      /** Corrosive pulse radius upon breaking any enemy shield. */
+      readonly pulseRadius: number;
+      /** Fraction of remaining shield stripped from nearby Ashlings by the pulse. */
+      readonly nearbyShieldStripRatio: number;
+      /** Hull HP salvaged upon breaking any enemy shield. */
+      readonly hullHealOnBreak: number;
+    }
+  | {
+      readonly kind: 'corridor_chokepoint_compression';
+      /** Multiplier applied to corridor spawn half-width (< 1 compresses into a tight lane). */
+      readonly spawnWidthMultiplier: number;
+      /** Global Ashling HP and shield multiplier (> 1 trade-off). */
+      readonly enemyHpMultiplier: number;
+    }
+  | {
+      readonly kind: 'splitter_frenzy_harvest';
+      /** Extra offspring spawned whenever a splitter Ashling dies. */
+      readonly extraOffspringPerSplit: number;
+      /** Extra splitter Ashlings appended per tide starting from minExtraTide. */
+      readonly extraSplittersPerTide: number;
+      /** Earliest tide number receiving extra splitters. */
+      readonly minExtraTide: number;
+      /** Crit chance bonus gained per offspring killed during the current tide. */
+      readonly critChancePerOffspringKill: number;
+      /** Crit damage multiplier bonus gained per offspring killed during the current tide. */
+      readonly critMultPerOffspringKill: number;
+      /** Maximum stacks per tide (resets each tide). */
+      readonly maxStacksPerTide: number;
+    }
+  | {
+      readonly kind: 'mutual_fragility_pact';
+      /** Global Ashling HP and shield multiplier (< 1 makes all enemies fragile). */
+      readonly enemyHpMultiplier: number;
+      /** Global incoming hull damage multiplier (> 1 makes mistakes lethal). */
+      readonly incomingDamageMultiplier: number;
+      /** Global Ashling movement speed multiplier (> 1 raises pace). */
+      readonly enemySpeedMultiplier: number;
     };
 
 export interface RuleHook {
@@ -302,11 +468,108 @@ export interface TideSpawnGroup {
 
 export interface TideDef {
   readonly tideNumber: number;
-  /** Original Chinese tide name (波次统称「潮」). */
+  /** Original Chinese tide name (「潮」). */
   readonly label: string;
   readonly phase: TidePhase;
   readonly isEliteTide: boolean;
   /** Scalar applied to Ashling HP/shield on this tide to shape difficulty progression. */
   readonly hpScale: number;
   readonly groups: readonly TideSpawnGroup[];
+}
+
+export interface DraftRng {
+  /** Returns deterministic float in [0, 1). */
+  next(): number;
+}
+
+export interface DraftOfferOptions {
+  readonly cards: readonly UpgradeCardDef[];
+  readonly turretId: TurretId;
+  readonly tideNumber: number;
+  readonly ownedStacks: ReadonlyMap<string, number>;
+  readonly ownedExclusiveGroups?: ReadonlySet<string>;
+  readonly offerCount: number;
+  readonly rng: DraftRng;
+  /** Maximum allowed powerBudget spread (max - min) within a single offer when eligible pool allows. Default 2. */
+  readonly maxBudgetSpread?: number;
+}
+
+export interface DraftOfferResult {
+  readonly choices: readonly UpgradeCardDef[];
+  readonly budgetSpread: number;
+  readonly distinctCategories: number;
+  readonly distinctRuleTargets: number;
+}
+
+export const TIDE_DRAFT_KINDS = ['rule_card', 'field_tuning'] as const;
+export type TideDraftKind = (typeof TIDE_DRAFT_KINDS)[number];
+
+/**
+ * Cleared tide numbers (1..19) that reward a full rule-rewriting UpgradeCardDef 3-choice draft.
+ * Includes Tide 1 (immediate build branching), every Tidebringer milestone (5, 10, 15),
+ * and rhythmic 2-3 tide intervals (3, 8, 13, 18) for 8 total rule cards per 20-tide run.
+ * All remaining 11 cleared tides (2, 4, 6, 7, 9, 11, 12, 14, 16, 17, 19) offer a 3-choice FieldTuningDef draft.
+ */
+export const RULE_CARD_DRAFT_TIDES: readonly number[] = [1, 3, 5, 8, 10, 13, 15, 18];
+
+export type FieldTuningEffect =
+  | {
+      readonly kind: 'barrel_damage';
+      /** Additive base-damage ratio bonus (e.g. 0.04 = +4%). */
+      readonly damageBonusRatio: number;
+    }
+  | {
+      readonly kind: 'fire_cadence';
+      /** Additive fire-rate ratio bonus (e.g. 0.045 = +4.5%). */
+      readonly fireRateBonusRatio: number;
+      /** Optional heat-per-shot multiplier (e.g. 0.97 = -3% heat/shot) so cadence tunings stay valuable on heat-limited turrets. */
+      readonly heatPerShotMultiplier?: number;
+    }
+  | {
+      readonly kind: 'cooling_capacity';
+      /** Additive passive cooling ratio bonus (e.g. 0.03 = +3%). */
+      readonly coolRateBonusRatio: number;
+      /** Flat heat ceiling bonus added to HEAT_MAX (e.g. 2 -> 102). */
+      readonly heatCapacityBonus: number;
+    }
+  | {
+      readonly kind: 'hull_repair';
+      /** Immediate emergency hull repair applied on pick (unaffected by tideRepairMultiplier). */
+      readonly instantRepair: number;
+    }
+  | {
+      readonly kind: 'hull_plating';
+      /** Flat bonus added to base max hull HP (scaled by maxHpMultiplier); heals the realized max-HP increase. */
+      readonly maxHpBonus: number;
+      readonly instantRepair: number;
+    }
+  | {
+      readonly kind: 'armor_penetration';
+      /** Additive armor-shred bonus (clamped to 1.0). */
+      readonly armorShredBonus: number;
+    };
+
+export interface FieldTuningDef {
+  readonly id: string;
+  /** Original Chinese field-maintenance upgrade name. */
+  readonly name: string;
+  /** Concise single-line player-facing description of the concrete stat/hull gain. */
+  readonly summary: string;
+  /** Earliest next tide number on which this tuning may be offered (defaults to 1). */
+  readonly minTide?: number;
+  readonly effect: FieldTuningEffect;
+}
+
+export interface FieldTuningOfferOptions {
+  readonly tunings: readonly FieldTuningDef[];
+  readonly offerCount: number;
+  readonly rng: DraftRng;
+  /** Upcoming tide number (e.g. clearedTide + 1) used to filter minTide-gated tunings. */
+  readonly tideNumber?: number;
+  /** Current turret hull HP; when >= maxHp, pure hull_repair tunings are filtered out to prevent dead slots. */
+  readonly currentHp?: number;
+  /** Current effective max turret hull HP. */
+  readonly maxHp?: number;
+  /** Current effective base armor shred (0..1); when >= 1, armor_penetration tunings are filtered out. */
+  readonly currentArmorShred?: number;
 }

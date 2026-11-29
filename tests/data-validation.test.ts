@@ -1,5 +1,19 @@
 import { describe, it, expect } from 'vitest';
-import { ASHLINGS, TIDES, TURRETS, TURRET_IDS, UPGRADE_CARDS } from '../src/data/index.ts';
+import {
+  ASHLINGS,
+  FIELD_TUNINGS,
+  RULE_CARD_DRAFT_TIDES,
+  TIDES,
+  TURRETS,
+  TURRET_IDS,
+  UPGRADE_CARDS,
+} from '../src/data/index.ts';
+import {
+  filterEligibleCards,
+  generateDraftOffer,
+  generateFieldTuningOffer,
+  getTideDraftKind,
+} from '../src/data/draft.ts';
 import type {
   AshlingDef,
   CardEffect,
@@ -7,6 +21,7 @@ import type {
   TurretDef,
   UpgradeCardDef,
 } from '../src/data/index.ts';
+import { createRng } from '../tools/balance/rng.ts';
 import { validateGameData } from '../tools/balance/validate.ts';
 import type { GameDataBundle } from '../tools/balance/validate.ts';
 
@@ -48,15 +63,17 @@ function makeFillerCard(id: string, summary: string, effect: CardEffect): Upgrad
 }
 
 describe('Ashtide game data validation', () => {
-  it('accepts the real src/data/index.ts bundle with 0 errors and all 6 turrets', () => {
+  it('accepts the real src/data/index.ts bundle with 0 errors, all 6 turrets, and all 20 unique cards', () => {
     const bundle: GameDataBundle = {
       turrets: TURRETS,
       cards: UPGRADE_CARDS,
       ashlings: ASHLINGS,
       tides: TIDES,
+      tunings: FIELD_TUNINGS,
     };
     expect(TURRETS.length).toBe(6);
     expect(TURRETS.map((t) => t.id)).toEqual([...TURRET_IDS]);
+    expect(UPGRADE_CARDS.length).toBe(20);
     const result = validateGameData(bundle);
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
@@ -464,16 +481,30 @@ describe('Ashtide game data validation', () => {
     expect(shortRes.ok).toBe(false);
     expect(shortRes.errors.some((e) => e.includes('soft-lock'))).toBe(true);
 
-    // Boundary: range === spitter.attackRange is reachable and accepted
-    const exactRangeBundle = cloneBundle();
-    exactRangeBundle.turrets[mawIdx] = {
+    // Boundary: 1D range === spitter.attackRange (660) STILL soft-locks in 2D when spitter spawns off-center (|y| <= 95 -> hypot(660, 95) = 666.8)
+    const exact1dBundle = cloneBundle();
+    exact1dBundle.turrets[mawIdx] = {
       ...mawBase,
       stats: {
         ...mawBase.stats,
         range: spitter.attackRange,
       },
     };
-    expect(validateGameData(exactRangeBundle).ok).toBe(true);
+    const exact1dRes = validateGameData(exact1dBundle);
+    expect(exact1dRes.ok).toBe(false);
+    expect(exact1dRes.errors.some((e) => e.includes('soft-lock'))).toBe(true);
+
+    // Exact 2D worst-case hypotenuse boundary: ceil(hypot(attackRange, 95)) = 667 is reachable across the entire road width
+    const exact2dRange = Math.ceil(Math.hypot(spitter.attackRange, 95));
+    const exact2dBundle = cloneBundle();
+    exact2dBundle.turrets[mawIdx] = {
+      ...mawBase,
+      stats: {
+        ...mawBase.stats,
+        range: exact2dRange,
+      },
+    };
+    expect(validateGameData(exact2dBundle).ok).toBe(true);
   });
 
   it('rejects out-of-bounds values for new TurretStats fields (falloff, pierce ramp, return mult)', () => {
@@ -507,5 +538,773 @@ describe('Ashtide game data validation', () => {
       expect(res.ok).toBe(false);
       expect(res.errors.some((e) => e.includes(c.match))).toBe(true);
     }
+  });
+
+  it('enforces no-second-copy-in-same-family guard across all card effect kinds', () => {
+    // 1. Second card reusing kill_heat_vent (different id, targetRule, trigger so only family guard catches it)
+    const dupVentBundle = cloneBundle();
+    dupVentBundle.cards.push({
+      ...makeFillerCard('chassis-kill-vent-copy', '击杀后排热并延长被动散热惩罚', {
+        kind: 'kill_heat_vent',
+        heatRefund: 9,
+        overheatLockCutSec: 0.3,
+        passiveCoolMultiplier: 0.6,
+      }),
+      ruleHook: {
+        targetRule: 'damage_scaling_condition',
+        trigger: 'on_tide_clear',
+        ruleChangeSummary: '击杀后排热并降低被动冷却效率',
+        playstyleShift: '迫使玩家高频收割残血目标维持热量循环',
+        tradeoffSummary: '被动冷却速度大幅降低',
+        effects: [
+          {
+            kind: 'kill_heat_vent',
+            heatRefund: 9,
+            overheatLockCutSec: 0.3,
+            passiveCoolMultiplier: 0.6,
+          },
+        ],
+      },
+    });
+    const ventRes = validateGameData(dupVentBundle);
+    expect(ventRes.ok).toBe(false);
+    expect(ventRes.errors.some((e) => e.includes('duplicate mechanic family'))).toBe(true);
+
+    // 2. Second card reusing cold_bore_burst
+    const dupColdBundle = cloneBundle();
+    dupColdBundle.cards.push({
+      ...makeFillerCard('chassis-cold-bore-copy', '低温开火高穿高伤，高温大幅掉伤', {
+        kind: 'cold_bore_burst',
+        coldThreshold: 30,
+        coldDamageMultiplier: 1.5,
+        coldArmorShredBonus: 0.2,
+        hotThreshold: 60,
+        hotDamageMultiplier: 0.75,
+        passiveCoolMultiplier: 0.85,
+      }),
+      ruleHook: {
+        targetRule: 'fire_cadence',
+        trigger: 'passive_threshold',
+        ruleChangeSummary: '低温开火高穿高伤，高温大幅掉伤',
+        playstyleShift: '迫使玩家在低热段点射并在升温前停火冷却',
+        tradeoffSummary: '高热段伤害严重折损',
+        effects: [
+          {
+            kind: 'cold_bore_burst',
+            coldThreshold: 30,
+            coldDamageMultiplier: 1.5,
+            coldArmorShredBonus: 0.2,
+            hotThreshold: 60,
+            hotDamageMultiplier: 0.75,
+            passiveCoolMultiplier: 0.85,
+          },
+        ],
+      },
+    });
+    const coldRes = validateGameData(dupColdBundle);
+    expect(coldRes.ok).toBe(false);
+    expect(coldRes.errors.some((e) => e.includes('duplicate mechanic family'))).toBe(true);
+  });
+
+  it('enforces playstyleShift quality gate (must be at least 12 non-whitespace characters)', () => {
+    for (const stub of ['提升输出', '   提升输出   ', '恰好十一个字整整整整整']) {
+      expect(stub.trim().length).toBeLessThan(12);
+      const bundle = cloneBundle();
+      const first = bundle.cards[0];
+      expect(first).toBeDefined();
+      if (first === undefined) {
+        continue;
+      }
+      bundle.cards[0] = {
+        ...first,
+        ruleHook: {
+          ...first.ruleHook,
+          playstyleShift: stub,
+        },
+      };
+      const res = validateGameData(bundle);
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => e.includes('playstyleShift') && e.includes('12'))).toBe(true);
+    }
+
+    // Exact boundary: 12 non-whitespace characters passes
+    const exact12 = '恰好十二个字的玩法变化说明'.slice(0, 12);
+    expect(exact12.length).toBe(12);
+    const okBundle = cloneBundle();
+    const first = okBundle.cards[0];
+    if (first !== undefined) {
+      okBundle.cards[0] = {
+        ...first,
+        ruleHook: {
+          ...first.ruleHook,
+          playstyleShift: exact12,
+        },
+      };
+      expect(validateGameData(okBundle).ok).toBe(true);
+    }
+  });
+
+  it('rejects missing downsides and invalid bounds across all 14 new CardEffect kinds', () => {
+    const cases: readonly { readonly label: string; readonly effect: CardEffect; readonly match: string }[] = [
+      {
+        label: 'cold_bore_burst no hot penalty',
+        effect: {
+          kind: 'cold_bore_burst',
+          coldThreshold: 25,
+          coldDamageMultiplier: 1.7,
+          coldArmorShredBonus: 0.3,
+          hotThreshold: 55,
+          hotDamageMultiplier: 1.0,
+          passiveCoolMultiplier: 0.85,
+        },
+        match: 'hotDamageMultiplier',
+      },
+      {
+        label: 'cold_bore_burst no passive cool penalty',
+        effect: {
+          kind: 'cold_bore_burst',
+          coldThreshold: 25,
+          coldDamageMultiplier: 1.7,
+          coldArmorShredBonus: 0.3,
+          hotThreshold: 55,
+          hotDamageMultiplier: 0.7,
+          passiveCoolMultiplier: 1.0,
+        },
+        match: 'passiveCoolMultiplier',
+      },
+      {
+        label: 'cold_bore_burst inverted thresholds',
+        effect: {
+          kind: 'cold_bore_burst',
+          coldThreshold: 60,
+          coldDamageMultiplier: 1.7,
+          coldArmorShredBonus: 0.3,
+          hotThreshold: 50,
+          hotDamageMultiplier: 0.75,
+          passiveCoolMultiplier: 0.85,
+        },
+        match: 'coldThreshold',
+      },
+      {
+        label: 'charge_release_cadence no fireRate penalty',
+        effect: {
+          kind: 'charge_release_cadence',
+          fireRateMultiplier: 1.0,
+          damageMultiplier: 2.0,
+          pierceBonus: 2,
+          knockbackMultiplier: 1.5,
+          heatPerShotMultiplier: 1.6,
+        },
+        match: 'fireRateMultiplier',
+      },
+      {
+        label: 'charge_release_cadence no heat penalty',
+        effect: {
+          kind: 'charge_release_cadence',
+          fireRateMultiplier: 0.5,
+          damageMultiplier: 2.0,
+          pierceBonus: 2,
+          knockbackMultiplier: 1.5,
+          heatPerShotMultiplier: 1.0,
+        },
+        match: 'heatPerShotMultiplier',
+      },
+      {
+        label: 'alternating_salvo_polarity no odd damage penalty',
+        effect: {
+          kind: 'alternating_salvo_polarity',
+          oddDamageMultiplier: 1.0,
+          oddArmorShredBonus: 0.4,
+          oddKnockbackMultiplier: 0,
+          evenDamageMultiplier: 1.4,
+          evenKnockbackMultiplier: 2.1,
+          evenArmorShredMultiplier: 0,
+        },
+        match: 'oddDamageMultiplier',
+      },
+      {
+        label: 'alternating_salvo_polarity no even shred penalty',
+        effect: {
+          kind: 'alternating_salvo_polarity',
+          oddDamageMultiplier: 0.8,
+          oddArmorShredBonus: 0.4,
+          oddKnockbackMultiplier: 0,
+          evenDamageMultiplier: 1.4,
+          evenKnockbackMultiplier: 2.1,
+          evenArmorShredMultiplier: 1.0,
+        },
+        match: 'evenArmorShredMultiplier',
+      },
+      {
+        label: 'corpse_shrapnel_burst no healthy penalty',
+        effect: {
+          kind: 'corpse_shrapnel_burst',
+          radius: 100,
+          maxHpDamageRatio: 0.35,
+          armorShred: 0.4,
+          healthyTargetThreshold: 0.6,
+          healthyTargetDamageMultiplier: 1.0,
+        },
+        match: 'healthyTargetDamageMultiplier',
+      },
+      {
+        label: 'impact_snare_anchor no knockback penalty',
+        effect: {
+          kind: 'impact_snare_anchor',
+          slowSpeedMultiplier: 0.6,
+          durationSec: 2.0,
+          knockbackMultiplier: 1.0,
+          directDamageMultiplier: 0.85,
+        },
+        match: 'knockbackMultiplier',
+      },
+      {
+        label: 'impact_snare_anchor no direct damage penalty',
+        effect: {
+          kind: 'impact_snare_anchor',
+          slowSpeedMultiplier: 0.6,
+          durationSec: 2.0,
+          knockbackMultiplier: 0,
+          directDamageMultiplier: 1.0,
+        },
+        match: 'directDamageMultiplier',
+      },
+      {
+        label: 'long_range_acceleration no near penalty',
+        effect: {
+          kind: 'long_range_acceleration',
+          farThreshold: 500,
+          farDamageMultiplier: 1.5,
+          farCritChanceBonus: 0.2,
+          nearThreshold: 300,
+          nearDamageMultiplier: 1.0,
+        },
+        match: 'nearDamageMultiplier',
+      },
+      {
+        label: 'regenerating_aegis_plate no maxHp penalty',
+        effect: {
+          kind: 'regenerating_aegis_plate',
+          rechargeSec: 8,
+          maxHpMultiplier: 1.0,
+        },
+        match: 'maxHpMultiplier',
+      },
+      {
+        label: 'hold_fire_field_repair no tideRepair penalty',
+        effect: {
+          kind: 'hold_fire_field_repair',
+          holdDelaySec: 0.8,
+          repairPerSec: 6,
+          tideRepairMultiplier: 1.0,
+        },
+        match: 'tideRepairMultiplier',
+      },
+      {
+        label: 'hit_triggered_counter_salvo no stagger penalty',
+        effect: {
+          kind: 'hit_triggered_counter_salvo',
+          counterShots: 2,
+          heatRefundOnHit: 15,
+          fireStaggerSec: 0,
+        },
+        match: 'fireStaggerSec',
+      },
+      {
+        label: 'manual_vent_barrier no overheat self-damage',
+        effect: {
+          kind: 'manual_vent_barrier',
+          minPeakHeat: 60,
+          coolTargetHeat: 20,
+          barrierGrant: 20,
+          maxBarrier: 32,
+          overheatSelfDamage: 0,
+        },
+        match: 'overheatSelfDamage',
+      },
+      {
+        label: 'armor_break_salvage_surge no extra armored downside',
+        effect: {
+          kind: 'armor_break_salvage_surge',
+          extraArmoredPerTide: 0,
+          minExtraTide: 5,
+          pulseRadius: 150,
+          nearbyShieldStripRatio: 0.5,
+          hullHealOnBreak: 6,
+        },
+        match: 'extraArmoredPerTide',
+      },
+      {
+        label: 'corridor_chokepoint_compression no enemyHp downside',
+        effect: {
+          kind: 'corridor_chokepoint_compression',
+          spawnWidthMultiplier: 0.55,
+          enemyHpMultiplier: 1.0,
+        },
+        match: 'enemyHpMultiplier',
+      },
+      {
+        label: 'long_range_acceleration inverted thresholds',
+        effect: {
+          kind: 'long_range_acceleration',
+          farThreshold: 300,
+          farDamageMultiplier: 1.5,
+          farCritChanceBonus: 0.2,
+          nearThreshold: 400,
+          nearDamageMultiplier: 0.7,
+        },
+        match: 'nearThreshold',
+      },
+      {
+        label: 'manual_vent_barrier inverted heat thresholds',
+        effect: {
+          kind: 'manual_vent_barrier',
+          minPeakHeat: 40,
+          coolTargetHeat: 40,
+          barrierGrant: 20,
+          maxBarrier: 32,
+          overheatSelfDamage: 10,
+        },
+        match: 'coolTargetHeat',
+      },
+      {
+        label: 'manual_vent_barrier maxBarrier below barrierGrant',
+        effect: {
+          kind: 'manual_vent_barrier',
+          minPeakHeat: 60,
+          coolTargetHeat: 20,
+          barrierGrant: 25,
+          maxBarrier: 20,
+          overheatSelfDamage: 10,
+        },
+        match: 'maxBarrier',
+      },
+      {
+        label: 'armor_break_salvage_surge minExtraTide out of range',
+        effect: {
+          kind: 'armor_break_salvage_surge',
+          extraArmoredPerTide: 1,
+          minExtraTide: 21,
+          pulseRadius: 150,
+          nearbyShieldStripRatio: 0.5,
+          hullHealOnBreak: 6,
+        },
+        match: 'minExtraTide',
+      },
+      {
+        label: 'splitter_frenzy_harvest no extra offspring downside',
+        effect: {
+          kind: 'splitter_frenzy_harvest',
+          extraOffspringPerSplit: 0,
+          extraSplittersPerTide: 1,
+          minExtraTide: 3,
+          critChancePerOffspringKill: 0.04,
+          critMultPerOffspringKill: 0.1,
+          maxStacksPerTide: 10,
+        },
+        match: 'extraOffspringPerSplit',
+      },
+      {
+        label: 'splitter_frenzy_harvest no extra splitters downside',
+        effect: {
+          kind: 'splitter_frenzy_harvest',
+          extraOffspringPerSplit: 1,
+          extraSplittersPerTide: 0,
+          minExtraTide: 3,
+          critChancePerOffspringKill: 0.04,
+          critMultPerOffspringKill: 0.1,
+          maxStacksPerTide: 10,
+        },
+        match: 'extraSplittersPerTide',
+      },
+      {
+        label: 'splitter_frenzy_harvest zero crit harvest reward',
+        effect: {
+          kind: 'splitter_frenzy_harvest',
+          extraOffspringPerSplit: 1,
+          extraSplittersPerTide: 1,
+          minExtraTide: 3,
+          critChancePerOffspringKill: 0,
+          critMultPerOffspringKill: 0,
+          maxStacksPerTide: 10,
+        },
+        match: 'critChancePerOffspringKill',
+      },
+      {
+        label: 'mutual_fragility_pact no incoming damage downside',
+        effect: {
+          kind: 'mutual_fragility_pact',
+          enemyHpMultiplier: 0.8,
+          incomingDamageMultiplier: 1.0,
+          enemySpeedMultiplier: 1.08,
+        },
+        match: 'incomingDamageMultiplier',
+      },
+      {
+        label: 'mutual_fragility_pact no enemy speed downside',
+        effect: {
+          kind: 'mutual_fragility_pact',
+          enemyHpMultiplier: 0.8,
+          incomingDamageMultiplier: 1.6,
+          enemySpeedMultiplier: 1.0,
+        },
+        match: 'enemySpeedMultiplier',
+      },
+    ];
+
+    for (const c of cases) {
+      const bundle = cloneBundle();
+      const idx = bundle.cards.findIndex((card) =>
+        card.ruleHook.effects.some((e) => e.kind === c.effect.kind),
+      );
+      expect(idx, `expected real card with kind ${c.effect.kind}`).toBeGreaterThanOrEqual(0);
+      const original = bundle.cards[idx];
+      if (original === undefined) {
+        continue;
+      }
+      bundle.cards[idx] = {
+        ...original,
+        ruleHook: {
+          ...original.ruleHook,
+          effects: [c.effect],
+        },
+      };
+      const res = validateGameData(bundle);
+      expect(res.ok, c.label).toBe(false);
+      expect(
+        res.errors.some((e) => e.includes(c.match)),
+        `${c.label}: expected error matching "${c.match}", got ${JSON.stringify(res.errors)}`,
+      ).toBe(true);
+    }
+
+    // Also reject empty or forbidden-term draftPolicy.exclusiveGroup
+    for (const badGroup of ['', '   ', 'zombie-group']) {
+      const bundle = cloneBundle();
+      const first = bundle.cards[0];
+      if (first !== undefined) {
+        bundle.cards[0] = {
+          ...first,
+          draftPolicy: {
+            ...first.draftPolicy,
+            exclusiveGroup: badGroup,
+          },
+        };
+        const res = validateGameData(bundle);
+        expect(res.ok, `exclusiveGroup="${badGroup}"`).toBe(false);
+      }
+    }
+  });
+
+  it('generates deterministic, policy-compliant, high-parity, diverse draft offers from src/data/draft.ts', () => {
+    // 1. Determinism for identical seeds
+    const offerA = generateDraftOffer({
+      cards: UPGRADE_CARDS,
+      turretId: 'ridgebreaker',
+      tideNumber: 6,
+      ownedStacks: new Map(),
+      offerCount: 3,
+      rng: createRng(20261129),
+    });
+    const offerB = generateDraftOffer({
+      cards: UPGRADE_CARDS,
+      turretId: 'ridgebreaker',
+      tideNumber: 6,
+      ownedStacks: new Map(),
+      offerCount: 3,
+      rng: createRng(20261129),
+    });
+    expect(offerA.choices.map((c) => c.id)).toEqual(offerB.choices.map((c) => c.id));
+    expect(offerA.budgetSpread).toBe(offerB.budgetSpread);
+    expect(offerA.distinctCategories).toBe(offerB.distinctCategories);
+    expect(offerA.distinctRuleTargets).toBe(offerB.distinctRuleTargets);
+
+    // 2. Respects minTide, maxStacks, excludedTurrets, and ownedExclusiveGroups
+    const base0 = UPGRADE_CARDS[0];
+    const base1 = UPGRADE_CARDS[1];
+    const base2 = UPGRADE_CARDS[2];
+    const base3 = UPGRADE_CARDS[3];
+    expect(base0).toBeDefined();
+    expect(base1).toBeDefined();
+    expect(base2).toBeDefined();
+    expect(base3).toBeDefined();
+    if (
+      base0 === undefined ||
+      base1 === undefined ||
+      base2 === undefined ||
+      base3 === undefined
+    ) {
+      return;
+    }
+
+    const gatedCards: UpgradeCardDef[] = [
+      { ...base0, id: 'gated-min-tide', draftPolicy: { ...base0.draftPolicy, minTide: 10 } },
+      { ...base1, id: 'gated-excluded', draftPolicy: { ...base1.draftPolicy, excludedTurrets: ['mawbore'] } },
+      { ...base2, id: 'gated-exclusive', draftPolicy: { ...base2.draftPolicy, exclusiveGroup: 'grp-alpha' } },
+      ...UPGRADE_CARDS.slice(3),
+    ];
+
+    const ownedStacks = new Map<string, number>([[base3.id, base3.draftPolicy.maxStacks]]);
+    const ownedGroups = new Set<string>(['grp-alpha']);
+
+    const eligible = filterEligibleCards(gatedCards, 'mawbore', 3, ownedStacks, ownedGroups);
+    const eligibleIds = new Set(eligible.map((c) => c.id));
+    expect(eligibleIds.has('gated-min-tide')).toBe(false);
+    expect(eligibleIds.has('gated-excluded')).toBe(false);
+    expect(eligibleIds.has('gated-exclusive')).toBe(false);
+    expect(eligibleIds.has(base3.id)).toBe(false);
+
+    for (let s = 0; s < 30; s++) {
+      const offer = generateDraftOffer({
+        cards: gatedCards,
+        turretId: 'mawbore',
+        tideNumber: 3,
+        ownedStacks,
+        ownedExclusiveGroups: ownedGroups,
+        offerCount: 3,
+        rng: createRng(500 + s),
+      });
+      for (const c of offer.choices) {
+        expect(eligibleIds.has(c.id)).toBe(true);
+      }
+    }
+
+    // 3. Tight powerBudget spread <= 2 and distinctCategories >= 2 on the real 20-card pool
+    const rng = createRng(987654);
+    for (let i = 0; i < 60; i++) {
+      const tideNumber = 1 + (i % 19);
+      const turretId = TURRET_IDS[i % TURRET_IDS.length] ?? 'ridgebreaker';
+      const offer = generateDraftOffer({
+        cards: UPGRADE_CARDS,
+        turretId,
+        tideNumber,
+        ownedStacks: new Map(),
+        offerCount: 3,
+        rng,
+      });
+      expect(offer.choices.length).toBe(3);
+      expect(offer.budgetSpread).toBeLessThanOrEqual(2);
+      expect(offer.distinctCategories).toBeGreaterThanOrEqual(2);
+      expect(new Set(offer.choices.map((c) => c.id)).size).toBe(3);
+    }
+  });
+
+  it('rejects dead-on-arrival minTide for archetype-dependent cards and disguised blind-fire DPS stat-sticks', () => {
+    // 1. armor_break_salvage_surge offered before the earliest armored Ashling tide (Tide 5)
+    const earlyArmorBundle = cloneBundle();
+    const armorIdx = earlyArmorBundle.cards.findIndex((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'armor_break_salvage_surge'),
+    );
+    expect(armorIdx).toBeGreaterThanOrEqual(0);
+    const armorCard = earlyArmorBundle.cards[armorIdx];
+    if (armorCard !== undefined) {
+      earlyArmorBundle.cards[armorIdx] = {
+        ...armorCard,
+        draftPolicy: { ...armorCard.draftPolicy, minTide: 3 },
+      };
+      const res = validateGameData(earlyArmorBundle);
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => e.includes('minTide') && e.includes('armored'))).toBe(true);
+    }
+
+    // 2. splitter_frenzy_harvest offered before the earliest splitter Ashling tide (Tide 3)
+    const earlySplitterBundle = cloneBundle();
+    const splitterIdx = earlySplitterBundle.cards.findIndex((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'splitter_frenzy_harvest'),
+    );
+    expect(splitterIdx).toBeGreaterThanOrEqual(0);
+    const splitterCard = earlySplitterBundle.cards[splitterIdx];
+    if (splitterCard !== undefined) {
+      earlySplitterBundle.cards[splitterIdx] = {
+        ...splitterCard,
+        draftPolicy: { ...splitterCard.draftPolicy, minTide: 2 },
+      };
+      const res = validateGameData(earlySplitterBundle);
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => e.includes('minTide') && e.includes('splitter'))).toBe(true);
+    }
+
+    // 3. alternating_salvo_polarity average raw DPS > 1.0 (disguised blind-fire stat upgrade)
+    const statPolarityBundle = cloneBundle();
+    const polIdx = statPolarityBundle.cards.findIndex((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'alternating_salvo_polarity'),
+    );
+    expect(polIdx).toBeGreaterThanOrEqual(0);
+    const polCard = statPolarityBundle.cards[polIdx];
+    if (polCard !== undefined) {
+      statPolarityBundle.cards[polIdx] = {
+        ...polCard,
+        ruleHook: {
+          ...polCard.ruleHook,
+          effects: [
+            {
+              kind: 'alternating_salvo_polarity',
+              oddDamageMultiplier: 0.78,
+              oddArmorShredBonus: 0.45,
+              oddKnockbackMultiplier: 0,
+              evenDamageMultiplier: 1.38,
+              evenKnockbackMultiplier: 2.1,
+              evenArmorShredMultiplier: 0,
+            },
+          ],
+        },
+      };
+      const res = validateGameData(statPolarityBundle);
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => e.includes('alternating_salvo_polarity') && e.includes('average'))).toBe(true);
+    }
+
+    // 4. charge_release_cadence single-target DPS > 1.0 (fireRateMultiplier * damageMultiplier > 1)
+    const statChargeBundle = cloneBundle();
+    const chgIdx = statChargeBundle.cards.findIndex((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'charge_release_cadence'),
+    );
+    expect(chgIdx).toBeGreaterThanOrEqual(0);
+    const chgCard = statChargeBundle.cards[chgIdx];
+    if (chgCard !== undefined) {
+      statChargeBundle.cards[chgIdx] = {
+        ...chgCard,
+        ruleHook: {
+          ...chgCard.ruleHook,
+          effects: [
+            {
+              kind: 'charge_release_cadence',
+              fireRateMultiplier: 0.52,
+              damageMultiplier: 1.96,
+              pierceBonus: 2,
+              knockbackMultiplier: 1.5,
+              heatPerShotMultiplier: 2.1,
+            },
+          ],
+        },
+      };
+      const res = validateGameData(statChargeBundle);
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => e.includes('charge_release_cadence') && e.includes('single-target'))).toBe(true);
+    }
+  });
+
+  it('handles draft.ts edge cases (NaN inputs, Infinity spread, exclusiveGroup self-stacking parity)', () => {
+    const c0 = UPGRADE_CARDS[0];
+    const c1 = UPGRADE_CARDS[1];
+    const c2 = UPGRADE_CARDS[2];
+    expect(c0 && c1 && c2).toBeTruthy();
+    if (!c0 || !c1 || !c2) {
+      return;
+    }
+
+    // 1. exclusiveGroup self-stacking parity: owning 1 stack of a maxStacks=2 card in group 'grp'
+    // allows re-drafting THAT card while blocking OTHER cards in 'grp', whether ownedExclusiveGroups is passed or omitted.
+    const stackA: UpgradeCardDef = {
+      ...c0,
+      id: 'ex-stack-a',
+      draftPolicy: { minTide: 1, maxStacks: 2, powerBudget: 5, exclusiveGroup: 'grp-shared' },
+    };
+    const siblingB: UpgradeCardDef = {
+      ...c1,
+      id: 'ex-sibling-b',
+      draftPolicy: { minTide: 1, maxStacks: 2, powerBudget: 5, exclusiveGroup: 'grp-shared' },
+    };
+    const neutralC: UpgradeCardDef = {
+      ...c2,
+      id: 'ex-neutral-c',
+      draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 9 },
+    };
+    const pool = [stackA, siblingB, neutralC];
+    const stacks = new Map<string, number>([['ex-stack-a', 1]]);
+    const groups = new Set<string>(['grp-shared']);
+
+    const withoutGroups = filterEligibleCards(pool, 'ridgebreaker', 5, stacks).map((c) => c.id);
+    const withGroups = filterEligibleCards(pool, 'ridgebreaker', 5, stacks, groups).map((c) => c.id);
+    expect(withoutGroups).toEqual(['ex-stack-a', 'ex-neutral-c']);
+    expect(withGroups).toEqual(['ex-stack-a', 'ex-neutral-c']);
+
+    // 2. NaN tideNumber and NaN ownedStacks fail safely (exclude card rather than leaking)
+    expect(filterEligibleCards(pool, 'ridgebreaker', Number.NaN, new Map())).toEqual([]);
+    const nanStacks = new Map<string, number>([['ex-stack-a', Number.NaN]]);
+    expect(
+      filterEligibleCards(pool, 'ridgebreaker', 5, nanStacks).some((c) => c.id === 'ex-stack-a'),
+    ).toBe(false);
+
+    // 3. maxBudgetSpread: Infinity accepts wide-spread pools without error
+    const wideOffer = generateDraftOffer({
+      cards: [stackA, neutralC],
+      turretId: 'ridgebreaker',
+      tideNumber: 5,
+      ownedStacks: new Map(),
+      offerCount: 2,
+      maxBudgetSpread: Number.POSITIVE_INFINITY,
+      rng: createRng(77),
+    });
+    expect(wideOffer.choices.length).toBe(2);
+    expect(wideOffer.budgetSpread).toBe(4);
+
+    // 4. Two-tier tide draft schedule (8 rule-card tides including elite 5/10/15, 11 field-tuning tides)
+    expect(RULE_CARD_DRAFT_TIDES.length).toBe(8);
+    expect(getTideDraftKind(1)).toBe('rule_card');
+    expect(getTideDraftKind(5)).toBe('rule_card');
+    expect(getTideDraftKind(10)).toBe('rule_card');
+    expect(getTideDraftKind(15)).toBe('rule_card');
+    expect(getTideDraftKind(2)).toBe('field_tuning');
+    expect(getTideDraftKind(4)).toBe('field_tuning');
+
+    const tuningOfferA = generateFieldTuningOffer({
+      tunings: FIELD_TUNINGS,
+      offerCount: 3,
+      rng: createRng(20261129),
+    });
+    const tuningOfferB = generateFieldTuningOffer({
+      tunings: FIELD_TUNINGS,
+      offerCount: 3,
+      rng: createRng(20261129),
+    });
+    expect(tuningOfferA.map((t) => t.id)).toEqual(tuningOfferB.map((t) => t.id));
+    expect(tuningOfferA.length).toBe(3);
+    expect(new Set(tuningOfferA.map((t) => t.id)).size).toBe(3);
+
+    // 4b. State-aware field-tuning offer filtering: excludes hull_repair at full HP & armor_penetration before minTide / at capped shred
+    for (let s = 1; s <= 25; s++) {
+      const earlyFullHpOffer = generateFieldTuningOffer({
+        tunings: FIELD_TUNINGS,
+        offerCount: 3,
+        rng: createRng(s),
+        tideNumber: 3,
+        currentHp: 100,
+        maxHp: 100,
+        currentArmorShred: 0.25,
+      });
+      expect(earlyFullHpOffer.length).toBe(3);
+      expect(earlyFullHpOffer.some((t) => t.effect.kind === 'hull_repair')).toBe(false);
+      expect(earlyFullHpOffer.some((t) => t.effect.kind === 'armor_penetration')).toBe(false);
+
+      const cappedShredOffer = generateFieldTuningOffer({
+        tunings: FIELD_TUNINGS,
+        offerCount: 3,
+        rng: createRng(100 + s),
+        tideNumber: 12,
+        currentHp: 60,
+        maxHp: 100,
+        currentArmorShred: 1.0,
+      });
+      expect(cappedShredOffer.length).toBe(3);
+      expect(cappedShredOffer.some((t) => t.effect.kind === 'armor_penetration')).toBe(false);
+    }
+
+    // 5. Rejects invalid field tunings in validateGameData
+    const badTuningBundle = {
+      ...cloneBundle(),
+      tunings: [
+        ...FIELD_TUNINGS.slice(0, 2),
+        {
+          id: 'tuning-broken',
+          name: '测试僵尸改装',
+          summary: '非法数值',
+          effect: { kind: 'barrel_damage' as const, damageBonusRatio: 0.9 },
+        },
+      ],
+    };
+    const badTuningRes = validateGameData(badTuningBundle);
+    expect(badTuningRes.ok).toBe(false);
+    expect(badTuningRes.errors.some((e) => e.includes('damageBonusRatio'))).toBe(true);
+    expect(badTuningRes.errors.some((e) => e.includes('forbidden clone term'))).toBe(true);
   });
 });

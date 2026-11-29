@@ -1,0 +1,345 @@
+/**
+ * Deterministic 3-choice draft quality & fairness auditor for Ashtide (灰潮).
+ * Evaluates powerBudget parity, category/ruleTarget diversity, and card offer fairness
+ * across all turrets, RULE_CARD_DRAFT_TIDES milestone next-tides, and randomized owned-card prefixes.
+ * Pure erasable TypeScript; executes directly under Node 26+.
+ */
+
+import { getCliArgs, isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
+import { filterEligibleCards, generateDraftOffer } from '../../src/data/draft.ts';
+import { RULE_CARD_DRAFT_TIDES } from '../../src/data/types.ts';
+import type { CardCategory, TurretId, UpgradeCardDef } from '../../src/data/types.ts';
+import { createRng, hashString } from './rng.ts';
+import type { GameDataBundle } from './validate.ts';
+
+export interface DraftAuditOptions {
+  readonly data: GameDataBundle;
+  /** Number of draft offers simulated per turret. Default 500. */
+  readonly offersPerTurret?: number;
+  /** Deterministic PRNG seed. Default 20261129. */
+  readonly baseSeed?: number;
+}
+
+export interface CardOfferDistribution {
+  readonly cardId: string;
+  readonly name: string;
+  readonly category: CardCategory;
+  readonly powerBudget: number;
+  readonly minTide: number;
+  readonly offerCount: number;
+  readonly offerShare: number;
+}
+
+export interface TurretDraftAuditStats {
+  readonly turretId: TurretId;
+  readonly offers: number;
+  readonly threeChoiceOffers: number;
+  readonly meanBudgetSpread: number;
+  readonly maxBudgetSpread: number;
+  readonly budgetSpreadLe2Rate: number;
+  readonly distinctCategoriesGe2Rate: number;
+  readonly distinctRuleTargetsGe2Rate: number;
+}
+
+export interface DraftAuditReport {
+  readonly offersPerTurret: number;
+  readonly totalOffers: number;
+  readonly threeChoiceOffers: number;
+  readonly baseSeed: number;
+  readonly meanBudgetSpread: number;
+  readonly maxBudgetSpread: number;
+  readonly budgetSpreadLe2Rate: number;
+  readonly distinctCategoriesGe2Rate: number;
+  readonly distinctRuleTargetsGe2Rate: number;
+  readonly minCardOffers: number;
+  readonly maxCardOffers: number;
+  readonly zeroOfferCardIds: readonly string[];
+  readonly byTurret: readonly TurretDraftAuditStats[];
+  readonly byCard: readonly CardOfferDistribution[];
+  readonly fingerprintHash: string;
+}
+
+const RULE_DRAFT_NEXT_TIDES: readonly number[] = RULE_CARD_DRAFT_TIDES.map((t) => t + 1);
+const MAX_SIMULATED_OWNED_PREFIX = RULE_CARD_DRAFT_TIDES.length - 1;
+const DEFAULT_OFFER_COUNT = 3;
+
+export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
+  const { data } = options;
+  const offersPerTurret = options.offersPerTurret ?? 500;
+  const baseSeed = options.baseSeed ?? 20261129;
+
+  if (!Number.isInteger(offersPerTurret) || offersPerTurret < 1) {
+    throw new RangeError(
+      `runDraftAudit: offersPerTurret must be an integer >= 1, got ${offersPerTurret}`,
+    );
+  }
+  if (!Number.isFinite(baseSeed)) {
+    throw new RangeError(`runDraftAudit: baseSeed must be finite, got ${baseSeed}`);
+  }
+
+  const rng = createRng(Math.trunc(baseSeed));
+
+  const cardOfferCounts = new Map<string, number>();
+  for (const card of data.cards) {
+    cardOfferCounts.set(card.id, 0);
+  }
+
+  const byTurret: TurretDraftAuditStats[] = [];
+  let totalOffers = 0;
+  let totalThreeChoice = 0;
+  let totalBudgetSpreadSum = 0;
+  let globalMaxBudgetSpread = 0;
+  let totalBudgetSpreadLe2 = 0;
+  let totalDistinctCategoriesGe2 = 0;
+  let totalDistinctRuleTargetsGe2 = 0;
+  let totalCardSlotsOffered = 0;
+
+  const fingerprintParts: string[] = [
+    `draft-audit-v1|offers=${offersPerTurret}|seed=${Math.trunc(baseSeed)}|turrets=${data.turrets.length}|cards=${data.cards.length}`,
+  ];
+
+  for (const turret of data.turrets) {
+    let turretThreeChoice = 0;
+    let turretBudgetSpreadSum = 0;
+    let turretMaxBudgetSpread = 0;
+    let turretBudgetSpreadLe2 = 0;
+    let turretDistinctCatGe2 = 0;
+    let turretDistinctTargetGe2 = 0;
+
+    for (let i = 0; i < offersPerTurret; i++) {
+      const slotIdx = i % RULE_DRAFT_NEXT_TIDES.length;
+      const tideNumber = RULE_DRAFT_NEXT_TIDES[slotIdx] ?? 2;
+      const ownedStacks = new Map<string, number>();
+      const ownedExclusiveGroups = new Set<string>();
+
+      const maxPrefix = Math.min(slotIdx, MAX_SIMULATED_OWNED_PREFIX);
+      const targetOwnedCount = maxPrefix > 0 ? rng.int(0, maxPrefix) : 0;
+
+      const prefixTide = Math.max(1, tideNumber - 1);
+      for (let ownedIdx = 0; ownedIdx < targetOwnedCount; ownedIdx++) {
+        const eligibleForPrefix = filterEligibleCards(
+          data.cards,
+          turret.id,
+          prefixTide,
+          ownedStacks,
+          ownedExclusiveGroups,
+        );
+        if (eligibleForPrefix.length <= DEFAULT_OFFER_COUNT) {
+          break;
+        }
+        const picked: UpgradeCardDef = rng.pick(eligibleForPrefix);
+        ownedStacks.set(picked.id, (ownedStacks.get(picked.id) ?? 0) + 1);
+        if (picked.draftPolicy.exclusiveGroup !== undefined) {
+          ownedExclusiveGroups.add(picked.draftPolicy.exclusiveGroup);
+        }
+      }
+
+      const offer = generateDraftOffer({
+        cards: data.cards,
+        turretId: turret.id,
+        tideNumber,
+        ownedStacks,
+        ownedExclusiveGroups,
+        offerCount: DEFAULT_OFFER_COUNT,
+        rng,
+      });
+
+      totalOffers += 1;
+      for (const choice of offer.choices) {
+        cardOfferCounts.set(choice.id, (cardOfferCounts.get(choice.id) ?? 0) + 1);
+        totalCardSlotsOffered += 1;
+      }
+
+      if (offer.choices.length === DEFAULT_OFFER_COUNT) {
+        totalThreeChoice += 1;
+        turretThreeChoice += 1;
+
+        totalBudgetSpreadSum += offer.budgetSpread;
+        turretBudgetSpreadSum += offer.budgetSpread;
+
+        if (offer.budgetSpread > globalMaxBudgetSpread) {
+          globalMaxBudgetSpread = offer.budgetSpread;
+        }
+        if (offer.budgetSpread > turretMaxBudgetSpread) {
+          turretMaxBudgetSpread = offer.budgetSpread;
+        }
+
+        if (offer.budgetSpread <= 2) {
+          totalBudgetSpreadLe2 += 1;
+          turretBudgetSpreadLe2 += 1;
+        }
+        if (offer.distinctCategories >= 2) {
+          totalDistinctCategoriesGe2 += 1;
+          turretDistinctCatGe2 += 1;
+        }
+        if (offer.distinctRuleTargets >= 2) {
+          totalDistinctRuleTargetsGe2 += 1;
+          turretDistinctTargetGe2 += 1;
+        }
+      }
+
+      fingerprintParts.push(
+        `${turret.id}:${i}:T${tideNumber}:${offer.choices.map((c) => c.id).join(',')}:${offer.budgetSpread}:${offer.distinctCategories}:${offer.distinctRuleTargets}`,
+      );
+    }
+
+    byTurret.push({
+      turretId: turret.id,
+      offers: offersPerTurret,
+      threeChoiceOffers: turretThreeChoice,
+      meanBudgetSpread: turretThreeChoice > 0 ? turretBudgetSpreadSum / turretThreeChoice : 0,
+      maxBudgetSpread: turretMaxBudgetSpread,
+      budgetSpreadLe2Rate: turretThreeChoice > 0 ? turretBudgetSpreadLe2 / turretThreeChoice : 0,
+      distinctCategoriesGe2Rate: turretThreeChoice > 0 ? turretDistinctCatGe2 / turretThreeChoice : 0,
+      distinctRuleTargetsGe2Rate:
+        turretThreeChoice > 0 ? turretDistinctTargetGe2 / turretThreeChoice : 0,
+    });
+  }
+
+  const byCard: CardOfferDistribution[] = [];
+  const zeroOfferCardIds: string[] = [];
+  let minCardOffers = data.cards.length > 0 ? Number.POSITIVE_INFINITY : 0;
+  let maxCardOffers = 0;
+
+  for (const card of data.cards) {
+    const count = cardOfferCounts.get(card.id) ?? 0;
+    if (count < minCardOffers) {
+      minCardOffers = count;
+    }
+    if (count > maxCardOffers) {
+      maxCardOffers = count;
+    }
+    if (count === 0) {
+      zeroOfferCardIds.push(card.id);
+    }
+    byCard.push({
+      cardId: card.id,
+      name: card.name,
+      category: card.category,
+      powerBudget: card.draftPolicy.powerBudget,
+      minTide: card.draftPolicy.minTide,
+      offerCount: count,
+      offerShare: totalCardSlotsOffered > 0 ? count / totalCardSlotsOffered : 0,
+    });
+  }
+
+  byCard.sort((a, b) => b.offerCount - a.offerCount || a.cardId.localeCompare(b.cardId));
+
+  return {
+    offersPerTurret,
+    totalOffers,
+    threeChoiceOffers: totalThreeChoice,
+    baseSeed: Math.trunc(baseSeed),
+    meanBudgetSpread: totalThreeChoice > 0 ? totalBudgetSpreadSum / totalThreeChoice : 0,
+    maxBudgetSpread: globalMaxBudgetSpread,
+    budgetSpreadLe2Rate: totalThreeChoice > 0 ? totalBudgetSpreadLe2 / totalThreeChoice : 0,
+    distinctCategoriesGe2Rate:
+      totalThreeChoice > 0 ? totalDistinctCategoriesGe2 / totalThreeChoice : 0,
+    distinctRuleTargetsGe2Rate:
+      totalThreeChoice > 0 ? totalDistinctRuleTargetsGe2 / totalThreeChoice : 0,
+    minCardOffers,
+    maxCardOffers,
+    zeroOfferCardIds,
+    byTurret,
+    byCard,
+    fingerprintHash: hashString(fingerprintParts.join('\n')),
+  };
+}
+
+function fmtPct(rate: number): string {
+  return `${(rate * 100).toFixed(1)}%`;
+}
+
+export function formatDraftAuditMarkdown(report: DraftAuditReport, elapsedMs?: number): string {
+  const lines: string[] = [];
+  lines.push('## Ashtide 3-Choice Draft Quality & Fairness Audit');
+  lines.push('');
+  lines.push(
+    `- **Offers / Turret**: ${report.offersPerTurret} | **Total Offers**: ${report.totalOffers} (3-choice: ${report.threeChoiceOffers}) | **Seed**: ${report.baseSeed} | **Fingerprint**: \`${report.fingerprintHash}\`${elapsedMs !== undefined ? ` | **Elapsed**: ${elapsedMs.toFixed(0)}ms` : ''}`,
+  );
+  lines.push(
+    `- **Budget Parity**: mean spread **${report.meanBudgetSpread.toFixed(2)}**, max **${report.maxBudgetSpread}**, spread <= 2: **${fmtPct(report.budgetSpreadLe2Rate)}** (target >= 95.0%)`,
+  );
+  lines.push(
+    `- **Offer Diversity**: distinctCategories >= 2: **${fmtPct(report.distinctCategoriesGe2Rate)}** | distinctRuleTargets >= 2: **${fmtPct(report.distinctRuleTargetsGe2Rate)}** (target >= 95.0%)`,
+  );
+  lines.push(
+    `- **Card Fairness**: min offers = **${report.minCardOffers}**, max offers = **${report.maxCardOffers}**, zero-offer cards = **${report.zeroOfferCardIds.length}**`,
+  );
+  lines.push('');
+  lines.push('### Per-Turret Draft Quality');
+  lines.push('');
+  lines.push(
+    '| Turret | Offers | Mean Spread | Max Spread | Spread <= 2 | Cat >= 2 | Target >= 2 |',
+  );
+  lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const t of report.byTurret) {
+    lines.push(
+      `| \`${t.turretId}\` | ${t.threeChoiceOffers}/${t.offers} | ${t.meanBudgetSpread.toFixed(2)} | ${t.maxBudgetSpread} | ${fmtPct(t.budgetSpreadLe2Rate)} | ${fmtPct(t.distinctCategoriesGe2Rate)} | ${fmtPct(t.distinctRuleTargetsGe2Rate)} |`,
+    );
+  }
+  lines.push('');
+  lines.push('### Card Offer Distribution');
+  lines.push('');
+  lines.push('| Card ID | Name | Category | Budget | Min Tide | Offer Count | Share |');
+  lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: |');
+  for (const c of report.byCard) {
+    lines.push(
+      `| \`${c.cardId}\` | ${c.name} | \`${c.category}\` | ${c.powerBudget} | T${c.minTide} | ${c.offerCount} | ${fmtPct(c.offerShare)} |`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function parseCliArgs(argv: readonly string[]): { offers: number; seed: number } {
+  let offers = 500;
+  let seed = 20261129;
+
+  for (const arg of argv) {
+    if (arg.startsWith('--offers=')) {
+      const raw = arg.slice('--offers='.length);
+      const val = Number(raw);
+      if (raw.length === 0 || !Number.isInteger(val) || val < 1) {
+        throw new Error(`Invalid --offers value: ${arg}`);
+      }
+      offers = val;
+    } else if (arg.startsWith('--seed=')) {
+      const raw = arg.slice('--seed='.length);
+      const val = Number(raw);
+      if (raw.length === 0 || !Number.isFinite(val)) {
+        throw new Error(`Invalid --seed value: ${arg}`);
+      }
+      seed = Math.trunc(val);
+    }
+  }
+
+  return { offers, seed };
+}
+
+async function runCli(): Promise<void> {
+  const args = parseCliArgs(getCliArgs());
+  const dataModule = await import('../../src/data/index.ts');
+  const data: GameDataBundle = {
+    turrets: dataModule.TURRETS,
+    cards: dataModule.UPGRADE_CARDS,
+    ashlings: dataModule.ASHLINGS,
+    tides: dataModule.TIDES,
+  };
+
+  const t0 = performance.now();
+  const report = runDraftAudit({
+    data,
+    offersPerTurret: args.offers,
+    baseSeed: args.seed,
+  });
+  const elapsedMs = performance.now() - t0;
+
+  console.log(formatDraftAuditMarkdown(report, elapsedMs));
+}
+
+if (isExecutedDirectly(import.meta.url)) {
+  void runCli().catch((err: unknown) => {
+    console.error(err);
+    setCliExitCode(1);
+  });
+}
