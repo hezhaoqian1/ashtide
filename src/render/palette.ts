@@ -91,8 +91,13 @@ export const PALETTE = {
   damageNumber: {
     normal: '#F7F2E8',
     armored: '#9FB0C2',
-    crit: '#FFE066',
-    stroke: '#101215',
+    armoredTick: '#7AA6B8',
+    crit: '#FFF5C0',
+    critGold: '#FFE066',
+    critAccent: '#FF6B2B',
+    critPlateBg: '#120D0A',
+    critStroke: '#260A02',
+    stroke: '#0E1116',
     critShadow: '#1A1008',
   },
   hud: {

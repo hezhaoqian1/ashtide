@@ -43,6 +43,7 @@ export class ScreenShakeController {
     if (!Number.isFinite(amount) || amount <= 0) {
       return;
     }
+    const wasZero = this.currentTrauma === 0;
     this.currentTrauma = clamp01(this.currentTrauma + amount);
     if (heavy === true || (heavy === undefined && amount >= this.config.heavyTraumaThreshold)) {
       this.heavyTrauma = Math.min(this.currentTrauma, clamp01(this.heavyTrauma + amount));
@@ -68,7 +69,10 @@ export class ScreenShakeController {
       }
     }
 
-    this.phase += 1.17;
+    // Only randomize phase on wake from rest; during active trauma keep continuous 8.3-17.5Hz motion
+    if (wasZero) {
+      this.phase += 1.17;
+    }
   }
 
   update(dtMs: number): void {

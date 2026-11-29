@@ -8,7 +8,7 @@ import type {
   RenderWorldSnapshot,
   WeaponKind,
 } from './contracts';
-import type { DamageNumberItem } from './damageNumbers';
+import type { DamageNumberItem, PendingImpactSlash } from './damageNumbers';
 import type { FeedbackPipeline } from './feedbackPipeline';
 import { PALETTE } from './palette';
 import type { ParticleItem } from './particleBudget';
@@ -1104,24 +1104,101 @@ function tierSortOrder(item: DamageNumberItem): number {
   }
 }
 
+function tracePolygon(
+  ctx: CanvasRenderingContext2D,
+  points: readonly (readonly [number, number])[],
+): void {
+  ctx.beginPath();
+  for (let i = 0; i < points.length; i += 1) {
+    const pt = points[i];
+    if (!pt) {
+      continue;
+    }
+    if (i === 0) {
+      ctx.moveTo(pt[0], pt[1]);
+    } else {
+      ctx.lineTo(pt[0], pt[1]);
+    }
+  }
+  ctx.closePath();
+}
+
+function drawCanvasCritImpactSlash(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
+  drawX: number,
+  drawY: number,
+  slashAlpha: number,
+): void {
+  if (slashAlpha <= 0.01) {
+    return;
+  }
+  const gdx = drawX - ox;
+  const gdy = drawY - oy;
+  const gDist = Math.hypot(gdx, gdy);
+
+  ctx.save();
+  if (gDist > 6) {
+    const leadLen = Math.min(10, gDist * 0.36);
+    const ux = gdx / gDist;
+    const uy = gdy / gDist;
+    ctx.globalAlpha = slashAlpha * 0.72;
+    ctx.strokeStyle = PALETTE.damageNumber.critAccent;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(ox + ux * 3, oy + uy * 3);
+    ctx.lineTo(ox + ux * (3 + leadLen), oy + uy * (3 + leadLen));
+    ctx.stroke();
+  }
+
+  const c1 = Math.cos(-0.58) * 13;
+  const s1 = Math.sin(-0.58) * 13;
+  const c2 = Math.cos(0.92) * 10;
+  const s2 = Math.sin(0.92) * 10;
+
+  ctx.globalAlpha = slashAlpha * 0.85;
+  ctx.strokeStyle = PALETTE.damageNumber.critGold;
+  ctx.lineWidth = 2.8;
+  ctx.beginPath();
+  ctx.moveTo(ox - c1, oy - s1);
+  ctx.lineTo(ox + c1, oy + s1);
+  ctx.stroke();
+
+  ctx.globalAlpha = slashAlpha * 0.8;
+  ctx.strokeStyle = PALETTE.damageNumber.critAccent;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(ox - c2, oy - s2);
+  ctx.lineTo(ox + c2, oy + s2);
+  ctx.stroke();
+
+  ctx.globalAlpha = slashAlpha * 0.95;
+  ctx.strokeStyle = PALETTE.damageNumber.crit;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  ctx.moveTo(ox - c1 * 0.82, oy - s1 * 0.82);
+  ctx.lineTo(ox + c1 * 0.82, oy + s1 * 0.82);
+  ctx.moveTo(ox - c2 * 0.82, oy - s2 * 0.82);
+  ctx.lineTo(ox + c2 * 0.82, oy + s2 * 0.82);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawDamageNumbers(
   ctx: CanvasRenderingContext2D,
   items: readonly DamageNumberItem[],
   road: RenderRoadBounds,
+  pendingSlashes: readonly PendingImpactSlash[] = [],
 ): void {
-  if (items.length === 0) {
+  if (items.length === 0 && pendingSlashes.length === 0) {
     return;
   }
 
   const ordered = items.slice().sort((a, b) => tierSortOrder(a) - tierSortOrder(b));
-  const rawMinX = road.left + 36;
-  const rawMaxX = road.right - 36;
-  const minX = rawMinX <= rawMaxX ? rawMinX : (road.left + road.right) * 0.5;
-  const maxX = rawMinX <= rawMaxX ? rawMaxX : minX;
-  const rawMinY = road.top + 24;
-  const rawMaxY = road.bottom - 24;
-  const minY = rawMinY <= rawMaxY ? rawMinY : (road.top + road.bottom) * 0.5;
-  const maxY = rawMinY <= rawMaxY ? rawMaxY : minY;
+  const roadHeight = Math.max(0, road.bottom - road.top);
+  const roadMidX = (road.left + road.right) * 0.5;
+  const roadMidY = (road.top + road.bottom) * 0.5;
 
   ctx.save();
   ctx.textAlign = 'center';
@@ -1129,31 +1206,224 @@ function drawDamageNumbers(
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
+  for (const slash of pendingSlashes) {
+    drawCanvasCritImpactSlash(
+      ctx,
+      finiteOr(slash.originX, roadMidX),
+      finiteOr(slash.originY, roadMidY),
+      finiteOr(slash.targetX, roadMidX),
+      finiteOr(slash.targetY, roadMidY),
+      clamp01(finiteOr(slash.alpha, 1)),
+    );
+  }
+
   for (const item of ordered) {
+    const boxW = Math.max(46, finiteOr(item.boxWidth, 46));
+    const boxH = Math.max(24, finiteOr(item.boxHeight, 36));
+    const padX = Math.max(36, boxW * 0.5 + 4);
+    const rawMinX = road.left + padX;
+    const rawMaxX = road.right - padX;
+    const minX = rawMinX <= rawMaxX ? rawMinX : roadMidX;
+    const maxX = rawMinX <= rawMaxX ? rawMaxX : roadMidX;
+
+    const padY = Math.min(Math.max(24, boxH * 0.5 + 4), roadHeight * 0.25);
+    const critTopPad = item.tier === 'crit' ? 18 : 0;
+    const topPadY = Math.min(Math.max(24, boxH * 0.5 + 4) + critTopPad, roadHeight * 0.25);
+    const rawMinY = road.top + topPadY;
+    const rawMaxY = road.bottom - padY;
+    const minY = rawMinY <= rawMaxY ? rawMinY : roadMidY;
+    const maxY = rawMinY <= rawMaxY ? rawMaxY : roadMidY;
+
     const drawX = clamp(finiteOr(item.x, minX), minX, maxX);
     const drawY = clamp(finiteOr(item.y, minY), minY, maxY);
     const drawScale = Math.max(0.5, finiteOr(item.scale, 1));
-    ctx.save();
-    ctx.translate(drawX, drawY);
-    ctx.scale(drawScale, drawScale);
-    ctx.globalAlpha = clamp01(item.alpha);
+    const drawAlpha = clamp01(finiteOr(item.alpha, 1));
+    const drawTilt = finiteOr(item.tiltRad, 0);
+    const fontSizePx = Math.max(8, finiteOr(item.fontSizePx, 26));
 
-    const weight = item.tier === 'crit' ? 900 : item.tier === 'normal' ? 800 : 700;
-    ctx.font = `${weight} ${item.fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
-
+    // Crit entity-edge impact X-slash (world space, first 130ms)
     if (item.tier === 'crit') {
-      // Heavy warm-obsidian drop shadow for instant figure-ground pop
-      ctx.lineWidth = 6.5;
-      ctx.strokeStyle = PALETTE.damageNumber.critShadow;
-      ctx.strokeText(item.text, 0, 3);
+      const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * drawAlpha;
+      if (slashAlpha > 0.01) {
+        const ox = finiteOr(item.originX, drawX);
+        const oy = finiteOr(item.originY, drawY);
+        drawCanvasCritImpactSlash(ctx, ox, oy, drawX, drawY, slashAlpha);
+      }
     }
 
-    ctx.lineWidth = item.tier === 'crit' ? 5.2 : 4;
-    ctx.strokeStyle = item.strokeColor;
-    ctx.strokeText(item.text, 0, 0);
+    ctx.save();
+    ctx.translate(drawX, drawY);
+    if (drawTilt !== 0) {
+      ctx.rotate(drawTilt);
+    }
+    ctx.scale(drawScale, drawScale);
+    ctx.globalAlpha = drawAlpha;
 
-    ctx.fillStyle = item.color;
-    ctx.fillText(item.text, 0, 0);
+    if (item.tier === 'crit') {
+      const plateW = Math.max(54, item.text.length * fontSizePx * 0.62 + 18);
+      const plateH = Math.max(34, fontSizePx + 6);
+      const halfW = plateW * 0.5;
+      const halfH = plateH * 0.5;
+      const cSmall = 4.5;
+      const cBig = 8.5;
+
+      const platePoly: readonly (readonly [number, number])[] = [
+        [-halfW + cSmall, -halfH],
+        [halfW - cBig, -halfH],
+        [halfW, -halfH + cBig],
+        [halfW, halfH - cSmall],
+        [halfW - cSmall, halfH],
+        [-halfW + cBig, halfH],
+        [-halfW, halfH - cBig],
+        [-halfW, -halfH + cSmall],
+      ];
+
+      // Compact 45-degree chamfered deep-charcoal plate (no '+' starburst lookalike)
+      ctx.save();
+      ctx.globalAlpha = 0.88 * drawAlpha;
+      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+      tracePolygon(ctx, platePoly);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = PALETTE.damageNumber.critGold;
+      ctx.lineWidth = 2;
+      tracePolygon(ctx, platePoly);
+      ctx.stroke();
+
+      // Left incandescent orange energy bar
+      ctx.fillStyle = PALETTE.damageNumber.critAccent;
+      ctx.fillRect(-halfW + 3, -halfH + 5.5, 3, Math.max(4, plateH - 13.5));
+
+      // Crisp 5px diagonal corner gleams
+      ctx.strokeStyle = PALETTE.damageNumber.critGold;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(halfW - 4, -halfH + 4);
+      ctx.lineTo(halfW + 5.5, -halfH - 3.5);
+      ctx.stroke();
+
+      ctx.strokeStyle = PALETTE.damageNumber.critAccent;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-halfW + 4, halfH - 4);
+      ctx.lineTo(-halfW - 5.5, halfH + 3.5);
+      ctx.stroke();
+
+      // Top-left slanted '暴击' orange-red micro-tab
+      const tabLeft = -halfW + 5;
+      const tabRight = -halfW + 37;
+      const tabTop = -halfH - 10;
+      const tabBottom = -halfH + 2;
+      ctx.save();
+      ctx.globalAlpha = 0.96 * drawAlpha;
+      ctx.fillStyle = PALETTE.damageNumber.critAccent;
+      tracePolygon(ctx, [
+        [tabLeft + 3, tabTop],
+        [tabRight, tabTop],
+        [tabRight - 3, tabBottom],
+        [tabLeft, tabBottom],
+      ]);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = PALETTE.damageNumber.critGold;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(tabLeft + 3, tabTop);
+      ctx.lineTo(tabRight, tabTop);
+      ctx.stroke();
+
+      ctx.font =
+        '700 10px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#1A0B04';
+      const badgeMidX = (tabLeft + tabRight) * 0.5;
+      const badgeMidY = (tabTop + tabBottom) * 0.5;
+      ctx.strokeText('暴击', badgeMidX, badgeMidY);
+      ctx.fillStyle = '#FFFDF5';
+      ctx.fillText('暴击', badgeMidX, badgeMidY);
+
+      // Main crit integer cleanly centered inside compact plate
+      ctx.font = `900 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
+      ctx.lineWidth = 6.5;
+      ctx.strokeStyle = PALETTE.damageNumber.critShadow;
+      ctx.strokeText(item.text, 2, 3.5);
+
+      ctx.lineWidth = 5.8;
+      ctx.strokeStyle = item.strokeColor;
+      ctx.strokeText(item.text, 2, 1);
+
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, 2, 1);
+    } else if (item.tier === 'armored') {
+      const numHalfW = Math.max(12, item.text.length * fontSizePx * 0.31);
+      const baseX = -(numHalfW + 6);
+      const slashH = 6.2;
+      const slashSkew = 2.6;
+      const gap = 4.2;
+
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.moveTo(baseX - gap - slashSkew, slashH);
+      ctx.lineTo(baseX - gap + slashSkew, -slashH);
+      ctx.moveTo(baseX - slashSkew, slashH);
+      ctx.lineTo(baseX + slashSkew, -slashH);
+      ctx.stroke();
+
+      ctx.strokeStyle = PALETTE.damageNumber.armoredTick;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(baseX - gap - slashSkew, slashH);
+      ctx.lineTo(baseX - gap + slashSkew, -slashH);
+      ctx.moveTo(baseX - slashSkew, slashH);
+      ctx.lineTo(baseX + slashSkew, -slashH);
+      ctx.stroke();
+
+      ctx.font = `700 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = item.strokeColor;
+      ctx.strokeText(item.text, 4, 0);
+
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, 4, 0);
+    } else {
+      // Normal hit: first 100ms crisp 2px warm bone-white short baseline
+      if (Number.isFinite(item.ageMs) && item.ageMs < 100) {
+        const baseAlpha = clamp01(1 - item.ageMs / 100) * drawAlpha;
+        if (baseAlpha > 0.01) {
+          const halfLineW = Math.max(10, item.text.length * fontSizePx * 0.25);
+          const lineY = fontSizePx * 0.54;
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * 0.85;
+          ctx.strokeStyle = PALETTE.damageNumber.stroke;
+          ctx.lineWidth = 3.4;
+          ctx.beginPath();
+          ctx.moveTo(-halfLineW, lineY);
+          ctx.lineTo(halfLineW, lineY);
+          ctx.stroke();
+
+          ctx.globalAlpha = baseAlpha * 0.95;
+          ctx.strokeStyle = PALETTE.damageNumber.normal;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-halfLineW, lineY);
+          ctx.lineTo(halfLineW, lineY);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      ctx.font = `800 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
+      ctx.lineWidth = 4.6;
+      ctx.strokeStyle = item.strokeColor;
+      ctx.strokeText(item.text, 0, 0);
+
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, 0, 0);
+    }
+
     ctx.restore();
   }
 
@@ -1301,6 +1571,7 @@ export function renderBattleCanvas(
   const shake = pipeline.screenShake.sample(pipeline.accessibility);
   const activeParticles = pipeline.particles.getActive();
   const activeDamageNumbers = pipeline.damageNumbers.getActive();
+  const pendingCritSlashes = pipeline.damageNumbers.getPendingCritSlashes();
   const maxSightLength = Math.hypot(width, height);
 
   ctx.save();
@@ -1325,7 +1596,7 @@ export function renderBattleCanvas(
   drawFrontParticles(ctx, activeParticles);
 
   // Damage numbers always render above enemies, flashes, projectiles, and particles
-  drawDamageNumbers(ctx, activeDamageNumbers, road);
+  drawDamageNumbers(ctx, activeDamageNumbers, road, pendingCritSlashes);
 
   if (showAimReticle) {
     drawAimReticle(ctx, snapshot.turret, maxSightLength);

@@ -21,7 +21,7 @@ interface MockGraphicsOp {
   readonly args: readonly number[];
 }
 
-const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
+const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
   class MockEventEmitter {
     private readonly listeners = new Map<string, Array<{ fn: ListenerFn; once: boolean }>>();
 
@@ -80,20 +80,10 @@ const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
 
   class MockTextureManager {
     public readonly keys = new Map<string, { width: number; height: number }>();
-    public addCanvasCalls = 0;
     public generateTextureCalls = 0;
 
     public exists(key: string): boolean {
       return this.keys.has(key);
-    }
-
-    public addCanvas(key: string, source: { width: number; height: number }): object {
-      if (this.keys.has(key)) {
-        throw new Error(`Duplicate texture key: ${key}`);
-      }
-      this.addCanvasCalls += 1;
-      this.keys.set(key, { width: source.width, height: source.height });
-      return {};
     }
 
     public registerGenerated(key: string, width: number, height: number): void {
@@ -103,30 +93,6 @@ const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
 
     public remove(key: string): void {
       this.keys.delete(key);
-    }
-  }
-
-  class MockBitmapFontCache {
-    public readonly entries = new Map<string, unknown>();
-    public addCalls = 0;
-
-    public exists(key: string): boolean {
-      return this.entries.has(key);
-    }
-
-    public add(key: string, data: unknown): this {
-      this.addCalls += 1;
-      this.entries.set(key, data);
-      return this;
-    }
-
-    public get(key: string): unknown {
-      return this.entries.get(key);
-    }
-
-    public remove(key: string): this {
-      this.entries.delete(key);
-      return this;
     }
   }
 
@@ -306,10 +272,13 @@ const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
     public visible = true;
     public alpha = 1;
     public scale = 1;
+    public rotation = 0;
+    public destroyed = false;
     public setTextCalls = 0;
     public setColorCalls = 0;
     public setFontSizeCalls = 0;
     public setStrokeCalls = 0;
+    public setStyleCalls = 0;
     public readonly context = {
       measureText: (s: string): { width: number } => ({ width: s.length * 10 }),
     };
@@ -359,6 +328,11 @@ const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
       return this;
     }
 
+    public setRotation(r: number): this {
+      this.rotation = r;
+      return this;
+    }
+
     public setPosition(x: number, y: number): this {
       this.x = x;
       this.y = y;
@@ -390,63 +364,34 @@ const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
       return this;
     }
 
+    public setStyle(style: {
+      color?: string;
+      fontSize?: string;
+      stroke?: string;
+      strokeThickness?: number;
+    }): this {
+      this.setStyleCalls += 1;
+      if (style.color !== undefined) {
+        this.style.color = style.color;
+      }
+      if (style.fontSize !== undefined) {
+        this.style.fontSize = style.fontSize;
+      }
+      if (style.stroke !== undefined) {
+        this.style.stroke = style.stroke;
+      }
+      if (style.strokeThickness !== undefined) {
+        this.style.strokeThickness = style.strokeThickness;
+      }
+      return this;
+    }
+
     public setLineSpacing(_v: number): this {
       return this;
     }
-  }
 
-  class MockBitmapText {
-    public x: number;
-    public y: number;
-    public readonly font: string;
-    public text: string;
-    public depth = 0;
-    public visible = true;
-    public alpha = 1;
-    public scale = 1;
-    public setTextCalls = 0;
-
-    public constructor(x: number, y: number, font: string, text = '') {
-      this.x = x;
-      this.y = y;
-      this.font = font;
-      this.text = text;
-    }
-
-    public setOrigin(_x: number, _y?: number): this {
-      return this;
-    }
-
-    public setDepth(d: number): this {
-      this.depth = d;
-      return this;
-    }
-
-    public setVisible(v: boolean): this {
-      this.visible = v;
-      return this;
-    }
-
-    public setAlpha(a: number): this {
-      this.alpha = a;
-      return this;
-    }
-
-    public setScale(s: number): this {
-      this.scale = s;
-      return this;
-    }
-
-    public setPosition(x: number, y: number): this {
-      this.x = x;
-      this.y = y;
-      return this;
-    }
-
-    public setText(next: string): this {
-      this.setTextCalls += 1;
-      this.text = next;
-      return this;
+    public destroy(): void {
+      this.destroyed = true;
     }
   }
 
@@ -491,45 +436,12 @@ const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
     }
   }
 
-  class MockCanvas2DContext {
-    public font = '';
-    public fillStyle = '';
-    public strokeStyle = '';
-    public lineWidth = 1;
-    public lineJoin = 'miter';
-    public lineCap = 'butt';
-    public miterLimit = 10;
-    public textAlign = 'start';
-    public textBaseline = 'alphabetic';
-    public readonly drawnGlyphs: string[] = [];
-
-    public clearRect(_x: number, _y: number, _w: number, _h: number): void {}
-
-    public measureText(text: string): { width: number } {
-      const sizeMatch = /(\d+)px/.exec(this.font);
-      const px = sizeMatch !== null ? Number(sizeMatch[1]) : 26;
-      return { width: Math.round(text.length * px * 0.62) };
-    }
-
-    public strokeText(text: string, _x: number, _y: number): void {
-      this.drawnGlyphs.push(`stroke:${text}`);
-    }
-
-    public fillText(text: string, _x: number, _y: number): void {
-      this.drawnGlyphs.push(`fill:${text}`);
-    }
-  }
-
   class MockSceneBase {
     public readonly events = new MockEventEmitter();
     public readonly textures = new MockTextureManager();
-    public readonly cache = {
-      bitmapFont: new MockBitmapFontCache(),
-    };
     public readonly createdGraphics: MockGraphics[] = [];
     public readonly createdImages: MockImage[] = [];
     public readonly createdTexts: MockText[] = [];
-    public readonly createdBitmapTexts: MockBitmapText[] = [];
     public readonly createdKeys: MockKey[] = [];
     public disableContextMenuCalls = 0;
     public scrollX = 0;
@@ -569,14 +481,6 @@ const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
         this.createdTexts.push(t);
         return t;
       },
-      bitmapText: (x: number, y: number, font: string, text?: string): MockBitmapText => {
-        if (!this.cache.bitmapFont.exists(font)) {
-          throw new Error(`Invalid BitmapText key: ${font}`);
-        }
-        const bt = new MockBitmapText(x, y, font, text ?? '');
-        this.createdBitmapTexts.push(bt);
-        return bt;
-      },
     };
 
     public readonly input = Object.assign(new MockEventEmitter(), {
@@ -603,19 +507,16 @@ const { MockSceneBase, MockDomTarget, MockCanvas2DContext } = vi.hoisted(() => {
     public update(_time: number, _delta: number): void {}
   }
 
-  return { MockSceneBase, MockDomTarget, MockCanvas2DContext };
+  return { MockSceneBase, MockDomTarget };
 });
 
 type MockSceneInstance = InstanceType<typeof MockSceneBase>;
 type MockEventEmitter = MockSceneInstance['events'];
 type MockTextureManager = MockSceneInstance['textures'];
-type MockBitmapFontCache = MockSceneInstance['cache']['bitmapFont'];
 type MockGraphics = MockSceneInstance['createdGraphics'][number];
 type MockImage = MockSceneInstance['createdImages'][number];
 type MockText = MockSceneInstance['createdTexts'][number];
-type MockBitmapText = MockSceneInstance['createdBitmapTexts'][number];
 type MockDomTarget = InstanceType<typeof MockDomTarget>;
-type MockCanvas2DContext = InstanceType<typeof MockCanvas2DContext>;
 
 vi.mock('phaser', () => ({
   default: {
@@ -628,6 +529,8 @@ vi.mock('phaser', () => ({
         KeyCodes: {
           SPACE: 32,
           R: 82,
+          V: 86,
+          B: 66,
           ONE: 49,
           TWO: 50,
           THREE: 51,
@@ -655,51 +558,39 @@ import {
   SHAKE_IMPULSE_PRESETS,
 } from '../src/game/cameraShake.ts';
 import {
+  RenderInterpolationTracker,
+  computeRenderAlpha,
+  lerpAngleRad,
+  lerpScalar,
+} from '../src/game/renderInterpolation.ts';
+import {
   AshtideScene,
-  DAMAGE_CRIT_FONT_KEY,
-  DAMAGE_NORMAL_FONT_KEY,
   STATIC_HIGHWAY_TEXTURE_KEY,
   computeAsherBarLayout,
   formatLockSeconds,
   quantizeHudPercent,
 } from '../src/game/AshtideScene.ts';
+import type { AccessibilitySettings, DamageNumberPool, HitstopController } from '../src/render/index.ts';
 
 // Narrow structural inspection view for white-box scene verification without `any`
 interface SceneTestAccess {
   sim: SimState;
-  hitstopMs: number;
+  accumulatorMs: number;
+  currentRenderAlpha: number;
+  hitstopController: HitstopController;
+  renderInterp: RenderInterpolationTracker;
   visualTimeMs: number;
   aimX: number;
   aimY: number;
+  accessibility: AccessibilitySettings;
   cameraShake: CameraShakeController;
+  damageNumberPool: DamageNumberPool;
   worldGfx: MockGraphics;
   fxGfx: MockGraphics;
   hudGfx: MockGraphics;
   overlayGfx: MockGraphics;
   heatStatusLabel: MockText;
   overheatReticleLabel: MockText;
-  damageNormalPool: Array<{
-    text: MockBitmapText;
-    active: boolean;
-    elapsedMs: number;
-    durationMs: number;
-    startX: number;
-    startY: number;
-    vx: number;
-    risePx: number;
-    isCrit: boolean;
-  }>;
-  damageCritPool: Array<{
-    text: MockBitmapText;
-    active: boolean;
-    elapsedMs: number;
-    durationMs: number;
-    startX: number;
-    startY: number;
-    vx: number;
-    risePx: number;
-    isCrit: boolean;
-  }>;
   upgradeCardSlots: unknown[];
   blastBands: Array<{
     active: boolean;
@@ -711,37 +602,36 @@ interface SceneTestAccess {
     lifeMs: number;
   }>;
   impactRings: Array<{ active: boolean; endRadius: number }>;
-  visualFlashMap: Map<number, { remainingMs: number; totalMs: number; isCrit: boolean }>;
-  lastAsherBounds: Map<number, { x: number; y: number; radius: number }>;
-  hitNumberStreak: Map<number, { count: number; lastTimeMs: number }>;
+  visualFlashMap: Map<number, { remainingMs: number; totalMs: number; isCrit: boolean; isHardHit: boolean }>;
   hpTrailMap: Map<number, { ratio: number; holdMs: number }>;
   events: MockEventEmitter;
   input: MockEventEmitter;
   textures: MockTextureManager;
-  cache: { bitmapFont: MockBitmapFontCache };
+  damageNumberRenderer: {
+    baseGfx: MockGraphics;
+    critGfx: MockGraphics;
+    mainTexts: Array<{ obj: MockText }>;
+    critBadges: Array<{ obj: MockText }>;
+  };
   createdGraphics: MockGraphics[];
   createdImages: MockImage[];
   createdTexts: MockText[];
-  createdBitmapTexts: MockBitmapText[];
-  createdKeys: Array<{ listenerCount(event: string): number }>;
+  createdKeys: Array<{ isDown: boolean; listenerCount(event: string): number }>;
+  spaceKey: { isDown: boolean };
   particles: Array<{ active: boolean }>;
   disableContextMenuCalls: number;
   scrollX: number;
   scrollY: number;
   canvasTarget: MockDomTarget;
   consumeSimEvents(events: readonly SimEvent[]): boolean;
-  spawnDamageNumber(
-    targetId: number,
-    fallbackX: number,
-    fallbackY: number,
-    damage: number,
-    isCrit: boolean,
-  ): void;
-  updateVisualEffects(dtMs: number, freezeHitFlash?: boolean): void;
-  renderWorld(): void;
+  updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+  renderWorld(renderAlpha?: number): void;
   renderHud(): void;
   renderOverlays(): void;
-  drawAsher(g: MockGraphics, asher: Asher): void;
+  drawAsher(g: MockGraphics, asher: Asher, renderX?: number, renderY?: number): void;
+  startNewRun(seed: number): void;
+  cycleShakeAccessibility(): void;
+  cycleFlashAccessibility(): void;
 }
 
 function asAccess(scene: AshtideScene): SceneTestAccess {
@@ -776,14 +666,7 @@ function makeMockAsher(overrides: Partial<Asher> = {}): Asher {
 }
 
 let mockWindow: MockDomTarget;
-let mockDocument: MockDomTarget & {
-  hidden: boolean;
-  createElement: (tag: string) => {
-    width: number;
-    height: number;
-    getContext: (kind: string) => MockCanvas2DContext | null;
-  };
-};
+let mockDocument: MockDomTarget & { hidden: boolean };
 let origWindow: unknown;
 let origDocument: unknown;
 
@@ -794,12 +677,6 @@ beforeEach(() => {
   mockWindow = new MockDomTarget();
   mockDocument = Object.assign(new MockDomTarget(), {
     hidden: false,
-    createElement: (_tag: string) => ({
-      width: 0,
-      height: 0,
-      getContext: (kind: string): MockCanvas2DContext | null =>
-        kind === '2d' ? new MockCanvas2DContext() : null,
-    }),
   });
 
   (globalThis as Record<string, unknown>).window = mockWindow;
@@ -938,137 +815,93 @@ describe('Defect #3: CameraShakeController anti-motion-sickness & budget contrac
   });
 });
 
-describe('Defect #1: BitmapFont damage pools, zero runtime style switching, top-bar clamp & HUD throttling', () => {
-  it('bakes two BitmapFonts once, splits damage pools 36+16 with zero style switching, and survives restart without duplicate registration', () => {
+describe('Defect #1: Integrated DamageNumberPool + PhaserDamageNumberRenderer, top-HUD clearance & HUD throttling', () => {
+  it('renders damage numbers via dev-juice DamageNumberPool with zero top-HUD clipping, zero overlaps, and clean telemetry', () => {
     const scene = new AshtideScene();
     const s = asAccess(scene);
     scene.create();
 
-    expect(s.textures.exists(DAMAGE_NORMAL_FONT_KEY)).toBe(true);
-    expect(s.textures.exists(DAMAGE_CRIT_FONT_KEY)).toBe(true);
-    expect(s.cache.bitmapFont.exists(DAMAGE_NORMAL_FONT_KEY)).toBe(true);
-    expect(s.cache.bitmapFont.exists(DAMAGE_CRIT_FONT_KEY)).toBe(true);
-    expect(s.damageNormalPool.length).toBe(36);
-    expect(s.damageCritPool.length).toBe(16);
+    const targetTop = makeMockAsher({ id: 7, x: 270, y: 92, radius: 17 });
+    const targetMid = makeMockAsher({ id: 8, x: 270, y: 260, radius: 17 });
+    s.sim.ashers = [targetTop, targetMid];
 
-    // Every normal slot uses normal font at depth 35; every crit slot uses crit font at depth 37
-    for (const slot of s.damageNormalPool) {
-      expect(slot.text.font).toBe(DAMAGE_NORMAL_FONT_KEY);
-      expect(slot.text.depth).toBe(35);
-    }
-    for (const slot of s.damageCritPool) {
-      expect(slot.text.font).toBe(DAMAGE_CRIT_FONT_KEY);
-      expect(slot.text.depth).toBe(37);
-    }
+    // Spawn interleaved normal, armored, and crit hits near top HUD and mid road
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 1,
+        targetId: 7,
+        x: 270,
+        y: 92,
+        damage: 24,
+        isCrit: false,
+        shieldDamage: 0,
+        hpDamage: 24,
+        armorMitigated: 0,
+        hardness: 0,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+        flashMs: 80,
+      },
+      {
+        type: 'hit',
+        tick: 1,
+        targetId: 7,
+        x: 270,
+        y: 92,
+        damage: 96,
+        isCrit: true,
+        shieldDamage: 0,
+        hpDamage: 96,
+        armorMitigated: 0,
+        hardness: 0,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+        flashMs: 80,
+      },
+      {
+        type: 'hit',
+        tick: 1,
+        targetId: 8,
+        x: 270,
+        y: 260,
+        damage: 18,
+        isCrit: false,
+        shieldDamage: 0,
+        hpDamage: 18,
+        armorMitigated: 6,
+        hardness: 0.85,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+        flashMs: 36,
+      },
+    ]);
 
-    const canvasAddCountBeforeRestart = s.textures.addCanvasCalls;
-    const fontAddCountBeforeRestart = s.cache.bitmapFont.addCalls;
+    // Advance past hitstop & handoff reveal window so all spawned numbers are active
+    s.updateVisualEffects(80, 0, 80);
+    s.updateVisualEffects(16, 16, 0);
+    s.renderWorld();
 
-    // Interleaved normal & crit spawns never mutate font/color/stroke
-    for (let i = 0; i < 45; i += 1) {
-      s.spawnDamageNumber(1, 270, 260, i % 3 === 0 ? 96 : 24, i % 3 === 0);
-    }
-    expect(s.damageNormalPool.some((slot) => slot.active && slot.text.text === '24')).toBe(true);
-    expect(s.damageCritPool.some((slot) => slot.active && slot.text.text === '96!')).toBe(true);
+    const active = s.damageNumberPool.getActive();
+    expect(active.length).toBe(3);
+    expect(active.some((item) => item.tier === 'crit' && item.text === '96')).toBe(true);
+    expect(active.some((item) => item.tier === 'normal' && item.text === '24')).toBe(true);
+    expect(active.some((item) => item.tier === 'armored' && item.text === '18')).toBe(true);
 
-    // Restarting scene reuses existing BitmapFonts without re-adding
-    s.events.emit('shutdown');
-    scene.create();
-    expect(s.textures.addCanvasCalls).toBe(canvasAddCountBeforeRestart);
-    expect(s.cache.bitmapFont.addCalls).toBe(fontAddCountBeforeRestart);
-
-    // Verify baked glyph xAdvance provides > 0.5 * strokeWidth separation so neighbor strokes never bite into prior glyph fill
-    interface FontCacheInspect {
-      readonly data: {
-        readonly chars: Record<number, { readonly xAdvance: number; readonly width: number }>;
-      };
-    }
-    const critEntry = s.cache.bitmapFont.get(DAMAGE_CRIT_FONT_KEY) as FontCacheInspect;
-    const digit4 = critEntry.data.chars['4'.charCodeAt(0)]!;
-    // Mock measureText('4') at 40px = Math.round(40 * 0.62) = 25; 7px stroke half = 3.5 -> xAdvance must be >= 29
-    expect(digit4.xAdvance).toBeGreaterThanOrEqual(29);
-
-    // Non-finite damage safely formats as '0' instead of 'NaN'
-    s.spawnDamageNumber(555, 270, 300, Number.NaN, false);
-    expect(s.damageNormalPool.some((slot) => slot.active && slot.text.text === '0')).toBe(true);
-  });
-
-  it('gracefully registers fallback BitmapFonts when canvas.getContext(2d) returns null', () => {
-    mockDocument.createElement = (_tag: string) => ({
-      width: 0,
-      height: 0,
-      getContext: (): MockCanvas2DContext | null => null,
-    });
-
-    const scene = new AshtideScene();
-    const s = asAccess(scene);
-    expect(() => scene.create()).not.toThrow();
-    expect(s.textures.exists(DAMAGE_NORMAL_FONT_KEY)).toBe(true);
-    expect(s.textures.exists(DAMAGE_CRIT_FONT_KEY)).toBe(true);
-    expect(s.cache.bitmapFont.exists(DAMAGE_NORMAL_FONT_KEY)).toBe(true);
-    expect(s.cache.bitmapFont.exists(DAMAGE_CRIT_FONT_KEY)).toBe(true);
-    expect(s.damageNormalPool.length).toBe(36);
-    expect(s.damageCritPool.length).toBe(16);
-  });
-
-  it('clamps floating damage safely below top HUD bar (normal >= 84, crit >= 94) and prevents vertical catch-up / top-wall overlap', () => {
-    const scene = new AshtideScene();
-    const s = asAccess(scene);
-    scene.create();
-
-    // Spawn near top of road (y = 82) for both normal and crit
-    s.spawnDamageNumber(7, 270, 82, 24, false);
-    s.spawnDamageNumber(8, 270, 82, 88, true);
-
-    for (let step = 0; step < 35; step += 1) {
-      s.updateVisualEffects(16, false);
-      for (const slot of s.damageNormalPool) {
-        if (slot.active) {
-          expect(slot.text.y).toBeGreaterThanOrEqual(84);
-        }
-      }
-      for (const slot of s.damageCritPool) {
-        if (slot.active) {
-          expect(slot.text.y).toBeGreaterThanOrEqual(94);
-        }
+    // Every active number (including tall crit plates with 暴击 tab) stays safely below y=66 top HUD bar
+    for (let step = 0; step < 30; step += 1) {
+      s.updateVisualEffects(16, 16, 0);
+      for (const item of s.damageNumberPool.getActive()) {
+        const topClearance = item.tier === 'crit' ? 100 : 84;
+        expect(item.y).toBeGreaterThanOrEqual(topClearance);
       }
     }
 
-    // Top-wall pile-up check: hit #1 pinned at top clamp; hit #2 spawned near same anchor must fan out horizontally instead of rising directly onto hit #1
-    const topScene = new AshtideScene();
-    const ts = asAccess(topScene);
-    topScene.create();
-    ts.spawnDamageNumber(30, 270, 86, 24, false);
-    const top1 = ts.damageNormalPool.find((slot) => slot.active)!;
-    ts.visualTimeMs += 120;
-    ts.updateVisualEffects(120, false);
-    ts.spawnDamageNumber(31, 270, 112, 24, false);
-    const top2 = ts.damageNormalPool.find((slot) => slot.active && slot !== top1)!;
-    ts.visualTimeMs += 180;
-    ts.updateVisualEffects(180, false);
-    const topDx = Math.abs(top2.text.x - top1.text.x);
-    const topDy = Math.abs(top2.text.y - top1.text.y);
-    expect(topDx >= 46 || topDy >= 28).toBe(true);
-
-    // Overlap check: spawn hit #1, advance 300ms (past legacy 240ms window, still < 520 * 0.85 = 442ms)
-    const scene2 = new AshtideScene();
-    const s2 = asAccess(scene2);
-    scene2.create();
-
-    s2.spawnDamageNumber(99, 270, 320, 24, false);
-    const firstSlot = s2.damageNormalPool.find((slot) => slot.active)!;
-    s2.visualTimeMs += 300;
-    s2.updateVisualEffects(300, false);
-    expect(firstSlot.active).toBe(true);
-    const firstX = firstSlot.text.x;
-    const firstY = firstSlot.text.y;
-
-    // Spawn second hit right where the risen first slot currently sits
-    s2.spawnDamageNumber(100, firstX, firstY, 48, true);
-    const secondSlot = s2.damageCritPool.find((slot) => slot.active)!;
-    const dx = Math.abs(secondSlot.text.x - firstX);
-    const dy = Math.abs(secondSlot.text.y - firstY);
-    expect(dx >= 56 || dy >= 36).toBe(true);
+    const telemetry = (mockWindow as unknown as {
+      __ashtideTelemetry?: () => { damageOverlaps: number; renderAlpha: number };
+    }).__ashtideTelemetry?.();
+    expect(telemetry).toBeDefined();
+    expect(telemetry?.damageOverlaps).toBe(0);
   });
 
   it('quantizes heat/overheat HUD percentages in 2% steps and avoids 0.0s lock readout on final frames', () => {
@@ -1210,7 +1043,9 @@ describe('Defect #2: Static highway baking & zero 101-seg arc/circle/roundedRect
     s.renderWorld();
     s.renderHud();
 
-    for (const gfx of [s.worldGfx, s.fxGfx, s.hudGfx]) {
+    const activeGraphics = s.createdGraphics.filter((g) => !g.destroyed);
+    expect(activeGraphics.length).toBeGreaterThanOrEqual(6); // world, fx, hud, overlay + damageNumberRenderer baseGfx/critGfx
+    for (const gfx of activeGraphics) {
       expect(gfx.fillCircleCalls).toBe(0);
       expect(gfx.strokeCircleCalls).toBe(0);
       expect(gfx.arcCalls).toBe(0);
@@ -1309,8 +1144,8 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
         flashMs: 36,
       },
     ]);
-    // Hit triggered 40ms hitstop and 36ms armored flash
-    expect(s.hitstopMs).toBe(40);
+    // Hit triggered 32ms normal hitstop (HitstopController) and 36ms armored flash
+    expect(s.hitstopController.remainingMs).toBe(32);
     expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
 
     // Advance two frames during hitstop (16ms + 16ms = 32ms): flash MUST remain 100% full (36ms) and camera scroll MUST be (0,0)
@@ -1320,25 +1155,19 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
     expect(s.scrollY).toBe(0);
 
     scene.update(32, 16);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
-    expect(s.scrollX).toBe(0);
-    expect(s.scrollY).toBe(0);
-
-    // Final hitstop frame (remaining 8ms -> 0): flash STILL frozen at 36ms!
-    scene.update(48, 16);
-    expect(s.hitstopMs).toBe(0);
+    expect(s.hitstopController.remainingMs).toBe(0);
     expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
     // Next frame after hitstop ends: flash begins decaying cleanly
-    scene.update(64, 16);
+    scene.update(48, 16);
     expect(s.visualFlashMap.get(42)?.remainingMs).toBeCloseTo(20, 1);
     // And since only fire + non-crit hit occurred, camera still did NOT shake!
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
-    // Trigger high-value shake, verify active movement, then switch to upgrade -> immediately zeroes
+    // Trigger high-value shake, verify active movement & accessibility scaling, then switch to upgrade -> immediately zeroes
     s.consumeSimEvents([
       {
         type: 'overheat_blast',
@@ -1349,12 +1178,31 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
         hitCount: 3,
       },
     ]);
-    scene.update(80, 16);
+    scene.update(64, 16);
     expect(Math.hypot(s.scrollX, s.scrollY)).toBeGreaterThan(0.5);
     expect(Math.hypot(s.scrollX, s.scrollY)).toBeLessThanOrEqual(MAX_SHAKE_PX + 1e-6);
 
+    // Cycling shake accessibility 100% -> 50% -> 0% disables shake cleanly
+    s.cycleShakeAccessibility();
+    expect(s.accessibility.shakeIntensity).toBe(0.5);
+    s.cycleShakeAccessibility();
+    expect(s.accessibility.shakeEnabled).toBe(false);
+    expect(s.scrollX).toBe(0);
+    expect(s.scrollY).toBe(0);
+    // Restore to 100% and verify upgrade overlay zeroes shake
+    s.cycleShakeAccessibility();
+    s.consumeSimEvents([
+      {
+        type: 'overheat_blast',
+        tick: 12,
+        x: 270,
+        y: DEFENSE_LINE_Y,
+        radius: 260,
+        hitCount: 3,
+      },
+    ]);
     s.sim.phase = 'upgrade';
-    scene.update(96, 16);
+    scene.update(80, 16);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
   });
@@ -1462,7 +1310,7 @@ describe('Defect #6: overheat_blast full-road-width horizontal blast band alignm
     expect(s.impactRings.some((r) => r.active && r.endRadius >= blastRadius * 0.5)).toBe(false);
 
     // Advance band to peak arrival and render: verify full-road-width fillRect & leading line at exact endY
-    s.updateVisualEffects(activeBand!.lifeMs * 0.7, false);
+    s.updateVisualEffects(activeBand!.lifeMs * 0.7, activeBand!.lifeMs * 0.7, 0);
     s.renderWorld();
     const fullWidthRects = s.fxGfx.ops.filter(
       (o) =>
@@ -1591,10 +1439,14 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       expect(prevented).toBe(true);
 
       // Seed maps so we verify they are actually cleared on shutdown
-      s.visualFlashMap.set(1, { remainingMs: 50, totalMs: 50, isCrit: false });
-      s.lastAsherBounds.set(1, { x: 100, y: 100, radius: 17 });
-      s.hitNumberStreak.set(1, { count: 2, lastTimeMs: 10 });
+      s.visualFlashMap.set(1, { remainingMs: 50, totalMs: 50, isCrit: false, isHardHit: false });
       s.hpTrailMap.set(1, { ratio: 0.8, holdMs: 50 });
+
+      const rendererBeforeShutdown = s.damageNumberRenderer;
+      const pooledMainObjs = rendererBeforeShutdown.mainTexts.map((slot) => slot.obj);
+      const pooledBadgeObjs = rendererBeforeShutdown.critBadges.map((slot) => slot.obj);
+      expect(pooledMainObjs.length).toBeGreaterThan(0);
+      expect(pooledBadgeObjs.length).toBeGreaterThan(0);
 
       // Simulate scene.restart() triggering SHUTDOWN
       s.events.emit('shutdown');
@@ -1610,25 +1462,43 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       expect(s.input.listenerCount('pointerup')).toBe(0);
       expect(s.input.listenerCount('pointerupoutside')).toBe(0);
       expect(s.input.listenerCount('gameout')).toBe(0);
+      expect(
+        (mockWindow as unknown as { __ashtideTelemetry?: unknown }).__ashtideTelemetry,
+      ).toBeUndefined();
       for (const key of s.createdKeys) {
         expect(key.listenerCount('down')).toBe(0);
       }
 
+      // PhaserDamageNumberRenderer graphics & pooled Texts must be destroyed and array references cleared
+      expect(rendererBeforeShutdown.baseGfx.destroyed).toBe(true);
+      expect(rendererBeforeShutdown.critGfx.destroyed).toBe(true);
+      expect(pooledMainObjs.every((t) => t.destroyed)).toBe(true);
+      expect(pooledBadgeObjs.every((t) => t.destroyed)).toBe(true);
+      expect(rendererBeforeShutdown.mainTexts.length).toBe(0);
+      expect(rendererBeforeShutdown.critBadges.length).toBe(0);
+
       // Pools and maps must not retain destroyed references
-      expect(s.damageNormalPool.length).toBe(0);
-      expect(s.damageCritPool.length).toBe(0);
       expect(s.upgradeCardSlots.length).toBe(0);
       expect(s.visualFlashMap.size).toBe(0);
-      expect(s.lastAsherBounds.size).toBe(0);
-      expect(s.hitNumberStreak.size).toBe(0);
       expect(s.hpTrailMap.size).toBe(0);
+      expect(s.damageNumberPool.getActive().length).toBe(0);
+      expect(s.renderInterp.getTrackedAsherCount()).toBe(0);
     }
 
-    // Re-entering create() directly without a prior SHUTDOWN must NOT wipe freshly created pools or duplicate listeners
+    // Re-entering create() directly without a prior SHUTDOWN must destroy prior renderer & NOT wipe freshly created pools or duplicate listeners
     scene.create();
+    const firstRenderer = s.damageNumberRenderer;
+    const firstPooledMain = firstRenderer.mainTexts.map((slot) => slot.obj);
+    const firstPooledBadges = firstRenderer.critBadges.map((slot) => slot.obj);
     scene.create();
-    expect(s.damageNormalPool.length).toBe(36);
-    expect(s.damageCritPool.length).toBe(16);
+    expect(firstRenderer.baseGfx.destroyed).toBe(true);
+    expect(firstRenderer.critGfx.destroyed).toBe(true);
+    expect(firstPooledMain.every((t) => t.destroyed)).toBe(true);
+    expect(firstPooledBadges.every((t) => t.destroyed)).toBe(true);
+    expect(firstRenderer.mainTexts.length).toBe(0);
+    expect(firstRenderer.critBadges.length).toBe(0);
+    expect(s.damageNumberRenderer.baseGfx.destroyed).toBe(false);
+    expect(s.damageNumberRenderer.critGfx.destroyed).toBe(false);
     expect(s.upgradeCardSlots.length).toBe(4);
     expect(s.particles.length).toBe(220);
     expect(s.impactRings.length).toBe(24);
@@ -1640,6 +1510,9 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
     expect(s.events.listenerCount('destroy')).toBe(1);
 
     // Also verify DESTROY path cleans up identically
+    const activeRendererBeforeDestroy = s.damageNumberRenderer;
+    const destroyPooledMain = activeRendererBeforeDestroy.mainTexts.map((slot) => slot.obj);
+    const destroyPooledBadges = activeRendererBeforeDestroy.critBadges.map((slot) => slot.obj);
     s.events.emit('destroy');
     expect(mockWindow.count('blur')).toBe(0);
     expect(mockWindow.count('pointercancel')).toBe(0);
@@ -1648,9 +1521,220 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
     expect(s.events.listenerCount('shutdown')).toBe(0);
     expect(s.events.listenerCount('destroy')).toBe(0);
     expect(s.input.listenerCount('pointerdown')).toBe(0);
-    expect(s.damageNormalPool.length).toBe(0);
-    expect(s.damageCritPool.length).toBe(0);
     expect(s.upgradeCardSlots.length).toBe(0);
+    expect(activeRendererBeforeDestroy.baseGfx.destroyed).toBe(true);
+    expect(activeRendererBeforeDestroy.critGfx.destroyed).toBe(true);
+    expect(destroyPooledMain.every((t) => t.destroyed)).toBe(true);
+    expect(destroyPooledBadges.every((t) => t.destroyed)).toBe(true);
+    expect(activeRendererBeforeDestroy.mainTexts.length).toBe(0);
+    expect(activeRendererBeforeDestroy.critBadges.length).toBe(0);
+  });
+});
+
+describe('Fixed-timestep render interpolation & zero accumulator truncation', () => {
+  it('computes clamped render alpha, safe NaN/huge-angle scalar & angle lerp, and tick-1 muzzle/ricochet projectile interpolation', () => {
+    expect(computeRenderAlpha(0, 16.6667)).toBe(0);
+    expect(computeRenderAlpha(8.33335, 16.6667)).toBeCloseTo(0.5, 4);
+    expect(computeRenderAlpha(16.6667, 16.6667)).toBe(1);
+    expect(computeRenderAlpha(25, 16.6667)).toBe(1);
+    expect(computeRenderAlpha(-5, 16.6667)).toBe(0);
+    expect(computeRenderAlpha(Number.NaN, 16.6667)).toBe(1);
+
+    expect(lerpScalar(100, 110, 0.25)).toBeCloseTo(102.5, 6);
+    expect(lerpScalar(100, 110, Number.NaN)).toBe(110);
+    expect(lerpScalar(Number.NaN, 110, 0.5)).toBe(110);
+    expect(lerpAngleRad(Math.PI - 0.1, -Math.PI + 0.1, 0.5)).toBeCloseTo(Math.PI, 4);
+    expect(lerpAngleRad(-Math.PI + 0.1, Math.PI - 0.1, 0.5)).toBeCloseTo(-Math.PI, 4);
+    expect(Number.isFinite(lerpAngleRad(0, 1.2, Number.NaN))).toBe(true);
+    expect(lerpAngleRad(0, 1.2, Number.NaN)).toBeCloseTo(1.2, 6);
+    // Huge finite angle must complete in O(1) without infinite loop or NaN
+    expect(Number.isFinite(lerpAngleRad(0, 1e16, 0.5))).toBe(true);
+
+    // Tick-1 newly fired projectile: sim sets prevY=turret.y (860), y=muzzleY + vy*FIXED_DT (826 - 940/60)
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+    const tracker = new RenderInterpolationTracker();
+    tracker.captureBeforeTick(s.sim);
+
+    const stepDist = 940 / 60;
+    const newlyFired = {
+      id: 9001,
+      weaponId: 'autocannon',
+      x: 270,
+      y: 826 - stepDist,
+      prevX: 270,
+      prevY: 860, // turret center (34px behind muzzle!)
+      vx: 0,
+      vy: -940,
+      radius: 4,
+      damage: 24,
+      baseDamage: 24,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 1,
+    };
+    const out = { x: 0, y: 0 };
+    // At alpha=0, bolt MUST start cleanly at exact muzzle (y=826), NEVER behind muzzle at turret center (860)
+    tracker.getProjectilePos(newlyFired, 0, out);
+    expect(out.x).toBeCloseTo(270, 5);
+    expect(out.y).toBeCloseTo(826, 5);
+    // At alpha=0.5, bolt travels exact 0.5 * stepDist (1x speed, matching tick 2)
+    tracker.getProjectilePos(newlyFired, 0.5, out);
+    expect(out.y).toBeCloseTo(826 - stepDist * 0.5, 5);
+
+    // Tick-1 point-blank ricochet (bouncedCount > 0): stays anchored at bounce point prevX/prevY rather than projecting backwards
+    const tick1Bounce = {
+      ...newlyFired,
+      id: 9002,
+      x: 310,
+      y: 780,
+      prevX: 270,
+      prevY: 800,
+      vx: 940,
+      vy: -200,
+      bouncedCount: 1,
+    };
+    tracker.getProjectilePos(tick1Bounce, 0, out);
+    expect(out.x).toBeCloseTo(270, 5);
+    expect(out.y).toBeCloseTo(800, 5);
+    tracker.getProjectilePos(tick1Bounce, 0.5, out);
+    expect(out.x).toBeCloseTo(290, 5);
+    expect(out.y).toBeCloseTo(790, 5);
+  });
+
+  it('keeps rendered y strictly constant during hitstop freeze, resumes continuously on unfreeze, and snaps cleanly across run resets', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    const telemetryFn = (mockWindow as unknown as {
+      __ashtideTelemetry?: () => {
+        renderAlpha: number;
+        ashers: ReadonlyArray<{ id: number; y: number; simY: number }>;
+      };
+    }).__ashtideTelemetry!;
+
+    s.spaceKey.isDown = true;
+    s.sim.tideState.pendingSpawns = [];
+    s.sim.ashers = [makeMockAsher({ id: 1, x: 270, y: 200, vx: 0, vy: 60, speed: 60 })];
+    s.renderInterp.snap(s.sim);
+
+    // Advance 1.5 ticks (25ms): tick 1 moves simY 200 -> 201, remainder = 8.3333ms (alpha = 0.5) -> rendered y = 200.5
+    scene.update(25, 25);
+    const beforeFreeze = telemetryFn().ashers.find((a) => a.id === 1)!;
+    expect(beforeFreeze.simY).toBeCloseTo(201, 4);
+    expect(beforeFreeze.y).toBeCloseTo(200.5, 3);
+
+    // Trigger 32ms hitstop and advance two 14ms frozen frames: rendered y MUST stay strictly frozen at 200.5
+    s.hitstopController.trigger('normal');
+    scene.update(39, 14);
+    const frozen1 = telemetryFn().ashers.find((a) => a.id === 1)!;
+    expect(frozen1.y).toBeCloseTo(beforeFreeze.y, 6);
+
+    scene.update(53, 14);
+    const frozen2 = telemetryFn().ashers.find((a) => a.id === 1)!;
+    expect(frozen2.y).toBeCloseTo(beforeFreeze.y, 6);
+
+    // Unfreeze with 14ms frame (4ms left of freeze -> 10ms effDt): advances proportionally by 60 * 0.010 = +0.6px to 201.1
+    scene.update(67, 14);
+    const afterUnfreeze = telemetryFn().ashers.find((a) => a.id === 1)!;
+    expect(afterUnfreeze.y).toBeCloseTo(beforeFreeze.y + 60 * 0.01, 3);
+
+    // Restart run via startNewRun: renderInterp.snap() clears old ID #1 (y=201) so new ID #1 never trails from prior run
+    s.startNewRun(20261130);
+    s.sim.tideState.pendingSpawns = [];
+    s.sim.ashers = [makeMockAsher({ id: 1, x: 270, y: 120, vx: 0, vy: 60, speed: 60 })];
+    const snapped = { x: 0, y: 0 };
+    // Even before any new tick, old y=201 is gone (back-projected from 120, NOT lerped from 201!)
+    s.renderInterp.getAsherPos(s.sim.ashers[0]!, 0, snapped);
+    expect(snapped.y).toBeCloseTo(119, 4);
+    expect(Math.abs(snapped.y - 201)).toBeGreaterThan(70);
+  });
+
+  it('produces near-zero per-frame displacement CV at both 59.94Hz and 144Hz and never truncates accumulatorMs on hitstop', () => {
+    const measureSimulatedHz = (targetHz: number): {
+      cv: number;
+      zeroFrames: number;
+      doubleJumpFrames: number;
+      meanDy: number;
+    } => {
+      const scene = new AshtideScene();
+      const s = asAccess(scene);
+      scene.create();
+
+      // Hold space so turret never fires; place a single constant-speed crawler (vy = 58 px/s) on center lane
+      s.spaceKey.isDown = true;
+      s.sim.tideState.pendingSpawns = [];
+      const crawler = makeMockAsher({ id: 501, x: 270, y: 120, vx: 0, vy: 58, speed: 58 });
+      s.sim.ashers = [crawler];
+      s.renderInterp.snap(s.sim);
+
+      const stepMs = 1000 / targetHz;
+      const ys: number[] = [];
+      const totalFrames = Math.round(targetHz * 3.0);
+      const telemetryFn = (mockWindow as unknown as {
+        __ashtideTelemetry?: () => { ashers: ReadonlyArray<{ id: number; y: number }> };
+      }).__ashtideTelemetry!;
+
+      let now = 0;
+      for (let f = 0; f < totalFrames; f += 1) {
+        now += stepMs;
+        scene.update(now, stepMs);
+        const snap = telemetryFn();
+        const a = snap.ashers.find((e) => e.id === 501);
+        if (a !== undefined && f >= 5) {
+          ys.push(a.y);
+        }
+      }
+
+      const dys: number[] = [];
+      for (let i = 1; i < ys.length; i += 1) {
+        dys.push(ys[i]! - ys[i - 1]!);
+      }
+      const mean = dys.reduce((acc, v) => acc + v, 0) / dys.length;
+      const variance = dys.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) / dys.length;
+      const std = Math.sqrt(variance);
+      return {
+        cv: std / mean,
+        zeroFrames: dys.filter((d) => Math.abs(d) < 0.05).length,
+        doubleJumpFrames: dys.filter((d) => d > mean * 1.6).length,
+        meanDy: mean,
+      };
+    };
+
+    const res60 = measureSimulatedHz(59.94);
+    expect(res60.meanDy).toBeCloseTo(58 / 59.94, 3);
+    expect(res60.cv).toBeLessThan(0.001);
+    expect(res60.zeroFrames).toBe(0);
+    expect(res60.doubleJumpFrames).toBe(0);
+
+    const res144 = measureSimulatedHz(144);
+    expect(res144.meanDy).toBeCloseTo(58 / 144, 3);
+    expect(res144.cv).toBeLessThan(0.001);
+    expect(res144.zeroFrames).toBe(0);
+    expect(res144.doubleJumpFrames).toBe(0);
+
+    // Verify hitstop trigger NEVER truncates fractional accumulatorMs (legacy line 352 bug)
+    const hitScene = new AshtideScene();
+    const hs = asAccess(hitScene);
+    hitScene.create();
+    hs.sim.tideState.pendingSpawns = [];
+    // Place an enemy right in front of turret muzzle (muzzle y=826, bullet moves ~15.7px/tick -> hits y=805 on tick 1)
+    hs.sim.ashers = [
+      makeMockAsher({ id: 777, x: 270, y: 805, vy: 0, speed: 0, hp: 200, maxHp: 200 }),
+    ];
+    hs.aimX = 270;
+    hs.aimY = 300;
+    hs.accumulatorMs = 15.0; // + 16.0ms = 31.0ms -> 1 tick consumes 16.6667ms -> leaves ~14.3333ms (> FIXED_DT_MS * 0.5!)
+    hitScene.update(16, 16);
+    expect(hs.hitstopController.isFrozen).toBe(true);
+    // Legacy bug clamped this down to 8.3333ms; fixed code preserves the exact ~14.3333ms remainder
+    expect(hs.accumulatorMs).toBeCloseTo(31.0 - 1000 / 60, 4);
   });
 });
 
