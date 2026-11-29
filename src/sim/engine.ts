@@ -1,4 +1,4 @@
-import type { UpgradeCardDef } from '../data/types.ts';
+import type { FieldTuningDef, UpgradeCardDef } from '../data/types.ts';
 import {
   AIM_Y_MIN_OFFSET,
   ARMOR_MITIGATION_SCALE,
@@ -32,8 +32,10 @@ import {
   updateTideProgress,
 } from './tide.ts';
 import {
+  applyFieldTuning,
   applyUpgradeCard,
   createDefaultCardModifiers,
+  registerFieldTunings,
   registerUpgradeCards,
 } from './upgrades.ts';
 import type {
@@ -43,6 +45,7 @@ import type {
   SimEvent,
   SimInput,
   SimState,
+  TideDraftKind,
   TideProvider,
   TurretSpec,
 } from './types.ts';
@@ -548,6 +551,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
     sanitizeFinite(cm.overheatBlastKnockback, 0, 0, 10_000) * ROAD_TO_WORLD_SCALE;
   const armorShred = clamp(
     sanitizeFinite(cm.overheatBlastArmorShred, 0, 0, 1) +
+      sanitizeFinite(cm.baseArmorShred, 0, 0, 1) +
       sanitizeFinite(cm.activeTideArmorShredBonus, 0, 0, 1),
     0,
     1,
@@ -669,6 +673,7 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
   const muzzleY = turret.y + dirY * TURRET_MUZZLE_LENGTH;
 
   const activeDamageMult = 1 + sanitizeFinite(cm.activeTideDamageBonus, 0, 0, 100);
+  const tuningDamageMult = 1 + sanitizeFinite(cm.tuningDamageBonus, 0, 0, 100);
   const ricochetBounces = Math.max(
     0,
     Math.trunc(sanitizeFinite(cm.ricochetBounces, 0, 0, 100)),
@@ -692,7 +697,8 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     }
 
     const isCrit = nextFloat(state) < spec.critChance;
-    const rawBaseDamage = isCrit ? spec.damage * spec.critMultiplier : spec.damage;
+    const rawBaseDamage =
+      (isCrit ? spec.damage * spec.critMultiplier : spec.damage) * tuningDamageMult;
     const baseDamage = rawBaseDamage * activeDamageMult;
     const damage = ricochetBounces > 0 ? baseDamage * ricochetDirectMult : baseDamage;
 
@@ -737,8 +743,10 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
   const safeHp = sanitizeFinite(state.hp, safeMaxHp, 0, safeMaxHp);
   const missingTenPct =
     safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+  const tuningFireRateMult = 1 + sanitizeFinite(cm.tuningFireRateBonus, 0, 0, 100);
   const fireRateMult =
-    1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100);
+    tuningFireRateMult *
+    (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100));
   const heatPerShotMult =
     1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100);
   const effectiveFireRate = sanitizeFinite(
@@ -850,7 +858,8 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
       }
     } else if (currentHeat > 0) {
       const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
-      turret.heat = Math.max(0, currentHeat - coolRate * coolMult * FIXED_DT);
+      const tuningCoolMult = 1 + sanitizeFinite(state.cardMods.tuningCoolRateBonus, 0, 0, 100);
+      turret.heat = Math.max(0, currentHeat - coolRate * tuningCoolMult * coolMult * FIXED_DT);
     }
   }
 }
@@ -932,7 +941,8 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   const minY = -8;
   const maxY = state.world.height + PROJECTILE_DESPAWN_MARGIN;
   const activeArmorShred = clamp(
-    sanitizeFinite(state.cardMods.activeTideArmorShredBonus, 0, 0, 1),
+    sanitizeFinite(state.cardMods.baseArmorShred, 0, 0, 1) +
+      sanitizeFinite(state.cardMods.activeTideArmorShredBonus, 0, 0, 1),
     0,
     1,
   );
@@ -1394,6 +1404,7 @@ export function createSimState(
     rewardMultiplier: 1,
     cardMods: createDefaultCardModifiers(),
     upgradeChoices: [],
+    activeDraftKind: null,
     summary: null,
     nextEntityId: 1,
     lastEvents: [],
@@ -1402,6 +1413,9 @@ export function createSimState(
   tideProviderRegistry.set(state, tideProvider);
   if (options.upgradeCards !== undefined) {
     registerUpgradeCards(state, options.upgradeCards);
+  }
+  if (options.fieldTunings !== undefined) {
+    registerFieldTunings(state, options.fieldTunings);
   }
 
   const initEvents: SimEvent[] = [];
@@ -1416,6 +1430,7 @@ export function stepSim(
   input: SimInput,
   tideProviderOverride?: TideProvider,
   cardPoolOverride?: readonly UpgradeCardDef[],
+  tuningPoolOverride?: readonly FieldTuningDef[],
 ): readonly SimEvent[] {
   if (state.phase === 'upgrade') {
     const rawIndex = input.selectedCardIndex;
@@ -1431,7 +1446,12 @@ export function stepSim(
 
     const choiceIndex = rawIndex === 0 ? 0 : rawIndex;
     const chosen = state.upgradeChoices[choiceIndex]!;
-    if (!applyUpgradeCard(state, chosen.id, cardPoolOverride)) {
+    const chosenKind: TideDraftKind = chosen.kind ?? state.activeDraftKind ?? 'rule_card';
+    const applied =
+      chosenKind === 'field_tuning'
+        ? applyFieldTuning(state, chosen.id, tuningPoolOverride)
+        : applyUpgradeCard(state, chosen.id, cardPoolOverride);
+    if (!applied) {
       state.lastEvents = [];
       return state.lastEvents;
     }
@@ -1444,6 +1464,7 @@ export function stepSim(
 
     const wasOverheated = state.turret.overheated;
     state.upgradeChoices = [];
+    state.activeDraftKind = null;
     state.projectiles = [];
     state.turret.heat = 0;
     state.turret.overheated = false;
@@ -1463,6 +1484,7 @@ export function stepSim(
       type: 'upgrade_picked',
       tick: state.tick,
       tide: clearedTide,
+      draftKind: chosenKind,
       cardId: chosen.id,
       cardName: chosen.name,
       choiceIndex,
@@ -1510,7 +1532,7 @@ export function stepSim(
       tideProviderOverride ??
       tideProviderRegistry.get(state) ??
       getDefaultTideConfig;
-    stepTideSpawner(state, events, provider, cardPoolOverride);
+    stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
   }
 
   state.lastEvents = events;

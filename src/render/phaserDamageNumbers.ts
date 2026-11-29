@@ -118,6 +118,7 @@ export class PhaserDamageNumberRenderer {
     this.mainTexts = [];
     this.critBadges = [];
     let sharedNormalMetrics: Phaser.Types.GameObjects.Text.TextMetrics | undefined;
+    let sharedBadgeMetrics: Phaser.Types.GameObjects.Text.TextMetrics | undefined;
 
     for (let i = 0; i < this.capacity; i += 1) {
       const mainStyle: Phaser.Types.GameObjects.Text.TextStyle = {
@@ -155,20 +156,28 @@ export class PhaserDamageNumberRenderer {
         depth: 37,
       });
 
+      const badgeStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+        fontFamily: NUMBER_FONT_FAMILY,
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#FFFDF5',
+        stroke: '#1A0B04',
+        strokeThickness: 3,
+        resolution: 2,
+        padding: { left: 2, right: 2, top: 1, bottom: 1 },
+      };
+      if (sharedBadgeMetrics !== undefined) {
+        badgeStyle.metrics = sharedBadgeMetrics;
+      }
       const badgeObj = scene.add
-        .text(0, 0, '暴击', {
-          fontFamily: NUMBER_FONT_FAMILY,
-          fontSize: '10px',
-          fontStyle: 'bold',
-          color: '#FFFDF5',
-          stroke: '#1A0B04',
-          strokeThickness: 3,
-          resolution: 2,
-          padding: { left: 2, right: 2, top: 1, bottom: 1 },
-        })
+        .text(0, 0, '暴击', badgeStyle)
         .setOrigin(0.5, 0.5)
         .setDepth(39)
         .setVisible(false);
+
+      if (sharedBadgeMetrics === undefined && typeof badgeObj.style?.getTextMetrics === 'function') {
+        sharedBadgeMetrics = badgeObj.style.getTextMetrics();
+      }
 
       this.critBadges.push({
         obj: badgeObj,

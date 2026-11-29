@@ -1,5 +1,9 @@
 import Phaser from 'phaser';
 import {
+  ProceduralSoundEngine,
+  type AudioTelemetrySnapshot,
+} from '../audio/index.ts';
+import {
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
   HitstopController,
@@ -28,6 +32,7 @@ import {
   type SimEvent,
   type SimPhase,
   type SimState,
+  type TideDraftKind,
   type UpgradeChoiceView,
 } from '../sim/index.ts';
 import {
@@ -60,6 +65,7 @@ const ONBOARDING_HINT_MS = 4200;
 const ONBOARDING_FADE_MS = 800;
 const A11Y_TOAST_MS = 1100;
 const BOTTOM_BAR_TOP_Y = 906;
+const MUTE_PILL = { x: 382, y: 917, w: 44, h: 32 } as const;
 const SHAKE_PILL = { x: 432, y: 917, w: 44, h: 32 } as const;
 const FLASH_PILL = { x: 482, y: 917, w: 44, h: 32 } as const;
 const UPGRADE_INPUT_LOCK_MS = 240;
@@ -93,10 +99,12 @@ interface AshtidePresentationTelemetry {
   readonly tick: number;
   readonly tide: number;
   readonly phase: SimPhase;
+  readonly activeDraftKind: TideDraftKind | null;
   readonly kills: number;
   readonly hitstopMs: number;
   readonly renderAlpha: number;
   readonly accessibility: AccessibilitySettings;
+  readonly audio: AudioTelemetrySnapshot;
   readonly ashers: readonly AshtideTelemetryAsher[];
   readonly damageNumbers: readonly DamageNumberItem[];
   readonly pendingDamageNumbers: number;
@@ -525,12 +533,14 @@ export class AshtideScene extends Phaser.Scene {
   private pillPointerCaptured = false;
   private spaceKey!: Phaser.Input.Keyboard.Key;
   private restartKey!: Phaser.Input.Keyboard.Key;
+  private muteToggleKey!: Phaser.Input.Keyboard.Key;
   private shakeToggleKey!: Phaser.Input.Keyboard.Key;
   private flashToggleKey!: Phaser.Input.Keyboard.Key;
   private cleanupInputListeners: (() => void) | null = null;
   private cleanupSceneLifecycle: (() => void) | null = null;
   private cleanupTelemetry: (() => void) | null = null;
 
+  private highwayImage: Phaser.GameObjects.Image | null = null;
   private worldGfx!: Phaser.GameObjects.Graphics;
   private fxGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
@@ -542,6 +552,7 @@ export class AshtideScene extends Phaser.Scene {
   private hpLabel!: Phaser.GameObjects.Text;
   private heatStatusLabel!: Phaser.GameObjects.Text;
   private overheatReticleLabel!: Phaser.GameObjects.Text;
+  private muteKeyLabel!: Phaser.GameObjects.Text;
   private shakeKeyLabel!: Phaser.GameObjects.Text;
   private flashKeyLabel!: Phaser.GameObjects.Text;
   private onboardingHintLabel!: Phaser.GameObjects.Text;
@@ -567,6 +578,8 @@ export class AshtideScene extends Phaser.Scene {
   private pendingCardIndex: number | null = null;
   private hoveredUpgradeIndex = -1;
   private accessibility: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY };
+  private audioMuted = false;
+  private soundEngine!: ProceduralSoundEngine;
   private lastHeatSpecName = '';
   private lastHeatMode = '';
   private lastHeatLockSec = '';
@@ -608,6 +621,11 @@ export class AshtideScene extends Phaser.Scene {
     this.overlayGfx = this.add.graphics().setDepth(60).setScrollFactor(0);
 
     this.createHud();
+    this.soundEngine = new ProceduralSoundEngine({
+      seed: this.runSeed,
+      settings: { muted: this.audioMuted },
+    });
+    this.syncAccessibilityKeyColors();
     this.damageNumberPool = new DamageNumberPool(undefined, 0x5a17c3d1, {
       left: ROAD_LEFT,
       right: ROAD_RIGHT,
@@ -981,6 +999,10 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private tryHandleAccessibilityPillClick(px: number, py: number): boolean {
+    if (this.isPointInRect(px, py, MUTE_PILL)) {
+      this.toggleAudioMute();
+      return true;
+    }
     if (this.isPointInRect(px, py, SHAKE_PILL)) {
       this.cycleShakeAccessibility();
       return true;
@@ -993,10 +1015,20 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private syncAccessibilityKeyColors(): void {
+    const audioActive = !this.audioMuted;
     const shakeActive = this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0;
     const flashActive = this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+    this.setColorIfChanged(this.muteKeyLabel, audioActive ? '#9fb0c2' : '#5a6270');
     this.setColorIfChanged(this.shakeKeyLabel, shakeActive ? '#9fb0c2' : '#5a6270');
     this.setColorIfChanged(this.flashKeyLabel, flashActive ? '#9fb0c2' : '#5a6270');
+  }
+
+  private toggleAudioMute(): void {
+    this.soundEngine?.unlock();
+    const muted = this.soundEngine ? this.soundEngine.toggleMute() : !this.audioMuted;
+    this.audioMuted = muted;
+    this.syncAccessibilityKeyColors();
+    this.showA11yToast(muted ? '音效 关' : '音效 开');
   }
 
   private cycleShakeAccessibility(): void {
@@ -1083,10 +1115,12 @@ export class AshtideScene extends Phaser.Scene {
         tick: this.sim.tick,
         tide: this.sim.tide,
         phase: this.sim.phase,
+        activeDraftKind: this.sim.activeDraftKind,
         kills: this.sim.kills,
         hitstopMs: this.hitstopController.remainingMs,
         renderAlpha: this.currentRenderAlpha,
         accessibility: { ...this.accessibility },
+        audio: this.soundEngine.getTelemetry(),
         ashers,
         damageNumbers: active.slice(),
         pendingDamageNumbers: this.damageNumberPool.getPendingCount(),
@@ -1109,6 +1143,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.spaceKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.restartKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.R);
+    this.muteToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.M);
     this.shakeToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.V);
     this.flashToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.B);
 
@@ -1159,6 +1194,7 @@ export class AshtideScene extends Phaser.Scene {
     };
 
     const handlePointerDown = (pointer: Phaser.Input.Pointer): void => {
+      this.soundEngine?.unlock();
       const isRightClick = pointer.rightButtonDown() || pointer.button === 2;
       const isLeftClick = !isRightClick && (pointer.button === 0 || pointer.wasTouch);
 
@@ -1228,6 +1264,9 @@ export class AshtideScene extends Phaser.Scene {
         this.startNewRun(this.runSeed);
       }
     };
+    const handleMuteToggleDown = (): void => {
+      this.toggleAudioMute();
+    };
     const handleShakeToggleDown = (): void => {
       this.cycleShakeAccessibility();
     };
@@ -1241,11 +1280,18 @@ export class AshtideScene extends Phaser.Scene {
     this.input.on('pointerupoutside', syncPointerRelease);
     this.input.on(Phaser.Input.Events.GAME_OUT, clearPointerButtons);
     this.restartKey.on('down', handleRestartDown);
+    this.muteToggleKey.on('down', handleMuteToggleDown);
     this.shakeToggleKey.on('down', handleShakeToggleDown);
     this.flashToggleKey.on('down', handleFlashToggleDown);
 
     const handleBlur = (): void => {
       this.resetHeldInputs();
+    };
+    const handleAudioUnlock = (event: Event): void => {
+      if ((event as { readonly repeat?: boolean }).repeat === true) {
+        return;
+      }
+      this.soundEngine?.unlock();
     };
     const handleVisibilityChange = (): void => {
       if (document.hidden) {
@@ -1258,12 +1304,14 @@ export class AshtideScene extends Phaser.Scene {
     const canvas = this.game?.canvas ?? null;
     window.addEventListener('blur', handleBlur);
     window.addEventListener('pointercancel', clearPointerButtons);
+    window.addEventListener('keydown', handleAudioUnlock);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     canvas?.addEventListener('contextmenu', handleContextMenu);
 
     this.cleanupInputListeners = () => {
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('pointercancel', clearPointerButtons);
+      window.removeEventListener('keydown', handleAudioUnlock);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       canvas?.removeEventListener('contextmenu', handleContextMenu);
 
@@ -1273,6 +1321,7 @@ export class AshtideScene extends Phaser.Scene {
       this.input.off('pointerupoutside', syncPointerRelease);
       this.input.off(Phaser.Input.Events.GAME_OUT, clearPointerButtons);
       this.restartKey?.off('down', handleRestartDown);
+      this.muteToggleKey?.off('down', handleMuteToggleDown);
       this.shakeToggleKey?.off('down', handleShakeToggleDown);
       this.flashToggleKey?.off('down', handleFlashToggleDown);
       for (let i = 0; i < keyDownCleanups.length; i += 1) {
@@ -1291,6 +1340,8 @@ export class AshtideScene extends Phaser.Scene {
       this.cleanupTelemetry?.();
       this.cleanupTelemetry = null;
       this.damageNumberRenderer?.destroy();
+      this.soundEngine?.dispose();
+      this.destroySceneDisplayObjects();
 
       this.pointerDownLeft = false;
       this.pointerDownRight = false;
@@ -1841,7 +1892,29 @@ export class AshtideScene extends Phaser.Scene {
       this.cameraShake.trigger(pendingShakeKind, pendingShakeAngle);
     }
 
+    this.dispatchAudioEvents(events, hasUpgradePicked);
+
     return triggeredHitstop;
+  }
+
+  private dispatchAudioEvents(events: readonly SimEvent[], hasUpgradePicked: boolean): void {
+    if (!this.soundEngine || events.length === 0) {
+      return;
+    }
+    if (!hasUpgradePicked) {
+      this.soundEngine.consumeSimEvents(events);
+      return;
+    }
+    const filtered: SimEvent[] = [];
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]!;
+      if (ev.type !== 'tide_start') {
+        filtered.push(ev);
+      }
+    }
+    if (filtered.length > 0) {
+      this.soundEngine.consumeSimEvents(filtered);
+    }
   }
 
   private showBanner(message: string, durationMs: number): void {
@@ -2046,6 +2119,41 @@ export class AshtideScene extends Phaser.Scene {
     this.cameras.main.setScroll(offset.x * scale, offset.y * scale);
   }
 
+  private destroySceneDisplayObjects(): void {
+    this.highwayImage?.destroy();
+    this.highwayImage = null;
+    this.worldGfx?.destroy();
+    this.fxGfx?.destroy();
+    this.hudGfx?.destroy();
+    this.overlayGfx?.destroy();
+
+    this.tideLabel?.destroy();
+    this.remainLabel?.destroy();
+    this.statsLabel?.destroy();
+    this.hpLabel?.destroy();
+    this.heatStatusLabel?.destroy();
+    this.overheatReticleLabel?.destroy();
+    this.muteKeyLabel?.destroy();
+    this.shakeKeyLabel?.destroy();
+    this.flashKeyLabel?.destroy();
+    this.onboardingHintLabel?.destroy();
+    this.a11yToastLabel?.destroy();
+    this.bannerLabel?.destroy();
+    this.overlayTitle?.destroy();
+    this.overlayStats?.destroy();
+    this.overlayHint?.destroy();
+    this.upgradeHeader?.destroy();
+    this.upgradeSubHint?.destroy();
+
+    for (let i = 0; i < this.upgradeCardSlots.length; i += 1) {
+      const slot = this.upgradeCardSlots[i]!;
+      slot.badgeText?.destroy();
+      slot.categoryText?.destroy();
+      slot.titleText?.destroy();
+      slot.summaryText?.destroy();
+    }
+  }
+
   private createStaticHighway(): void {
     if (!this.textures.exists(STATIC_HIGHWAY_TEXTURE_KEY)) {
       const tmpGfx = this.add.graphics();
@@ -2053,7 +2161,10 @@ export class AshtideScene extends Phaser.Scene {
       tmpGfx.generateTexture(STATIC_HIGHWAY_TEXTURE_KEY, WORLD_WIDTH, WORLD_HEIGHT);
       tmpGfx.destroy();
     }
-    this.add.image(0, 0, STATIC_HIGHWAY_TEXTURE_KEY).setOrigin(0, 0).setDepth(0);
+    this.highwayImage = this.add
+      .image(0, 0, STATIC_HIGHWAY_TEXTURE_KEY)
+      .setOrigin(0, 0)
+      .setDepth(0);
   }
 
   private paintStaticHighway(g: Phaser.GameObjects.Graphics): void {
@@ -2242,6 +2353,17 @@ export class AshtideScene extends Phaser.Scene {
       .setOrigin(0.5, 0.5)
       .setDepth(38)
       .setVisible(false);
+
+    this.muteKeyLabel = this.add
+      .text(MUTE_PILL.x + MUTE_PILL.w - 8, MUTE_PILL.y + MUTE_PILL.h * 0.5, 'M', {
+        fontFamily,
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#9fb0c2',
+      })
+      .setOrigin(0.5, 0.5)
+      .setDepth(45)
+      .setScrollFactor(0);
 
     this.shakeKeyLabel = this.add
       .text(SHAKE_PILL.x + SHAKE_PILL.w - 8, SHAKE_PILL.y + SHAKE_PILL.h * 0.5, 'V', {
@@ -3348,7 +3470,12 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.tideState.pendingSpawns.length + this.sim.ashers.length;
 
     if (this.sim.phase === 'upgrade') {
-      this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮肃清 · 强化选择`);
+      const draftLabel =
+        this.sim.activeDraftKind === 'field_tuning' ||
+        this.sim.upgradeChoices[0]?.kind === 'field_tuning'
+          ? '野战整备'
+          : '规则改写';
+      this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮肃清 · ${draftLabel}`);
       const nextTide = Math.min(this.sim.totalTides, this.sim.tide + 1);
       this.setTextIfChanged(this.remainLabel, `下一潮：第 ${nextTide} / ${this.sim.totalTides} 潮`);
     } else if (this.sim.phase === 'intermission') {
@@ -3490,6 +3617,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
+    const audioActive = !this.audioMuted;
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
       this.accessibility.shakeIntensity,
@@ -3498,6 +3626,46 @@ export class AshtideScene extends Phaser.Scene {
       this.accessibility.flashEnabled,
       this.accessibility.flashIntensity,
     );
+
+    // 0. Audio mute icon pill [M]
+    const mx = MUTE_PILL.x;
+    const my = MUTE_PILL.y;
+    const mw = MUTE_PILL.w;
+    const mh = MUTE_PILL.h;
+    const audioIconColor = audioActive ? 0x38bdf8 : 0x5a6270;
+    g.fillStyle(0x181c23, 0.94);
+    fillPolyRoundedRect(g, mx, my, mw, mh, 6);
+    g.lineStyle(1.2, audioActive ? 0x3d424a : 0x262b33, 1);
+    strokePolyRoundedRect(g, mx, my, mw, mh, 6);
+
+    const mcx = mx + 14;
+    const mcy = my + 13;
+    // Crisp vector speaker cone
+    g.fillStyle(audioIconColor, 1);
+    g.beginPath();
+    g.moveTo(mcx - 6, mcy - 2.6);
+    g.lineTo(mcx - 2.5, mcy - 2.6);
+    g.lineTo(mcx + 1.5, mcy - 6);
+    g.lineTo(mcx + 1.5, mcy + 6);
+    g.lineTo(mcx - 2.5, mcy + 2.6);
+    g.lineTo(mcx - 6, mcy + 2.6);
+    g.closePath();
+    g.fillPath();
+
+    if (audioActive) {
+      g.lineStyle(1.5, audioIconColor, 0.92);
+      strokePolyArc(g, mcx + 1.5, mcy, 4.2, -0.62, 0.62, 5);
+      strokePolyArc(g, mcx + 1.5, mcy, 7.2, -0.7, 0.7, 6);
+    } else {
+      g.lineStyle(1.8, 0xf25c2a, 0.95);
+      g.beginPath();
+      g.moveTo(mcx - 8, mcy + 7);
+      g.lineTo(mcx + 9, mcy - 7);
+      g.strokePath();
+    }
+    // Single active status bar under speaker icon
+    g.fillStyle(audioActive ? audioIconColor : 0x2c323c, 1);
+    g.fillRect(mcx - 4, my + 24, 10, 2.2);
 
     // 1. Shake icon pill [V]
     const sx = SHAKE_PILL.x;
@@ -3597,6 +3765,18 @@ export class AshtideScene extends Phaser.Scene {
     const raw = category.trim();
     const lower = raw.toLowerCase();
     const isAsciiOnly = /^[a-z0-9_\-\s]+$/i.test(raw);
+    if (
+      raw.includes('整备') ||
+      raw.includes('野战') ||
+      lower.includes('tuning') ||
+      lower.includes('field')
+    ) {
+      return {
+        colorHex: 0x14b8a6,
+        colorCss: '#2dd4bf',
+        label: isAsciiOnly || raw.length === 0 ? '野战整备' : raw,
+      };
+    }
     if (
       raw.includes('炮') ||
       lower.includes('turret') ||
@@ -3706,20 +3886,28 @@ export class AshtideScene extends Phaser.Scene {
     const choices: readonly UpgradeChoiceView[] = this.sim.upgradeChoices;
     const displayCount = Math.min(UPGRADE_CARD_COUNT, choices.length);
     const layout = this.getUpgradeCardLayout(displayCount);
-    const headerSuffix =
-      displayCount >= 4
-        ? '四选一强化'
+    const isFieldTuning =
+      this.sim.activeDraftKind === 'field_tuning' || choices[0]?.kind === 'field_tuning';
+    const headerSuffix = isFieldTuning
+      ? displayCount >= 4
+        ? '四选一野战整备'
+        : '野战整备'
+      : displayCount >= 4
+        ? '四选一规则改写'
         : displayCount === 3
-          ? '三选一强化'
+          ? '三选一规则改写'
           : '战利品强化';
     const keyHintIdx = clamp(displayCount, 1, UPGRADE_KEY_HINTS.length) - 1;
     const keyHintList = UPGRADE_KEY_HINTS[keyHintIdx]!;
 
     this.setTextIfChanged(this.upgradeHeader, `第 ${this.sim.tide} 潮肃清 · ${headerSuffix}`);
+    this.setColorIfChanged(this.upgradeHeader, isFieldTuning ? '#5eead4' : '#fef3c7');
     this.upgradeHeader.setVisible(true);
     this.setTextIfChanged(
       this.upgradeSubHint,
-      `点击卡片或按数字键 ${keyHintList} 装配强化`,
+      isFieldTuning
+        ? `点击卡片或按数字键 ${keyHintList} 进行野战整备`
+        : `点击卡片或按数字键 ${keyHintList} 装配规则强化`,
     );
     this.upgradeSubHint.setAlpha(this.upgradeInputLockMs > 0 ? 0.55 : 0.95);
     this.upgradeSubHint.setVisible(true);

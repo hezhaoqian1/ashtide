@@ -29,15 +29,57 @@ function priorityFor(kind: HitstopKind): number {
   }
 }
 
+const DEFAULT_MAX_FROZEN_MS_PER_SEC = 135;
+const NORMAL_PRIORITY_RESERVE_MS = 38;
+
 export class HitstopController {
   private config: HitstopConfig;
   private freezeRemainingMs = 0;
   private activeFreezeElapsedMs = 0;
   private activePriority = 0;
   private cooldownSinceFreezeEndMs = Number.POSITIVE_INFINITY;
+  private budgetRemainingMs = DEFAULT_MAX_FROZEN_MS_PER_SEC;
 
   constructor(config?: Partial<HitstopConfig>) {
     this.config = normalizeFeelConfig({ hitstop: config }, DEFAULT_FEEL_CONFIG).hitstop;
+    this.budgetRemainingMs = this.getBudgetCapacityMs();
+  }
+
+  private getBudgetRatePerSecMs(): number {
+    const raw = this.config.maxFrozenMsPerSec ?? DEFAULT_MAX_FROZEN_MS_PER_SEC;
+    if (raw === Number.POSITIVE_INFINITY) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const scale = clamp01(this.config.scale);
+    if (!Number.isFinite(raw) || raw <= 0 || scale <= 0) {
+      return 0;
+    }
+    return raw * scale;
+  }
+
+  private getBudgetCapacityMs(): number {
+    const rate = this.getBudgetRatePerSecMs();
+    if (rate === Number.POSITIVE_INFINITY) {
+      return Number.POSITIVE_INFINITY;
+    }
+    if (rate <= 0) {
+      return 0;
+    }
+    const scale = clamp01(this.config.scale);
+    return Math.max(rate, this.config.maxMs * scale);
+  }
+
+  private refillBudget(liveDtMs: number): void {
+    if (liveDtMs <= 0) {
+      return;
+    }
+    const capacity = this.getBudgetCapacityMs();
+    if (capacity === Number.POSITIVE_INFINITY) {
+      this.budgetRemainingMs = Number.POSITIVE_INFINITY;
+      return;
+    }
+    const ratePerSec = this.getBudgetRatePerSecMs();
+    this.budgetRemainingMs = Math.min(capacity, this.budgetRemainingMs + (liveDtMs * ratePerSec) / 1000);
   }
 
   setConfig(config: Partial<HitstopConfig>): void {
@@ -45,6 +87,8 @@ export class HitstopController {
       { hitstop: config },
       { ...DEFAULT_FEEL_CONFIG, hitstop: this.config },
     ).hitstop;
+    const capacity = this.getBudgetCapacityMs();
+    this.budgetRemainingMs = Math.min(this.budgetRemainingMs, capacity);
     const scale = clamp01(this.config.scale);
     if (!this.config.enabled || scale <= 0) {
       this.freezeRemainingMs = 0;
@@ -110,8 +154,15 @@ export class HitstopController {
       // Same-frame or in-freeze higher-priority escalation: never stack additively past durationMs
       const maxRemaining = Math.max(0, durationMs - this.activeFreezeElapsedMs);
       if (rank > this.activePriority && maxRemaining > this.freezeRemainingMs) {
+        const deltaMs = maxRemaining - this.freezeRemainingMs;
+        if (rank < 4 && this.budgetRemainingMs < deltaMs) {
+          return false;
+        }
         this.freezeRemainingMs = maxRemaining;
         this.activePriority = rank;
+        if (this.budgetRemainingMs !== Number.POSITIVE_INFINITY) {
+          this.budgetRemainingMs = Math.max(0, this.budgetRemainingMs - deltaMs);
+        }
         return true;
       }
       return false;
@@ -123,10 +174,25 @@ export class HitstopController {
       return false;
     }
 
+    if (this.budgetRemainingMs !== Number.POSITIVE_INFINITY && rank < 4) {
+      const scale = clamp01(this.config.scale);
+      const capacity = this.getBudgetCapacityMs();
+      const reserveMs =
+        rank === 1
+          ? Math.min(NORMAL_PRIORITY_RESERVE_MS * scale, Math.max(0, capacity - durationMs))
+          : 0;
+      if (this.budgetRemainingMs < durationMs + reserveMs) {
+        return false;
+      }
+    }
+
     this.freezeRemainingMs = durationMs;
     this.activeFreezeElapsedMs = 0;
     this.activePriority = rank;
     this.cooldownSinceFreezeEndMs = 0;
+    if (this.budgetRemainingMs !== Number.POSITIVE_INFINITY) {
+      this.budgetRemainingMs = Math.max(0, this.budgetRemainingMs - durationMs);
+    }
     return true;
   }
 
@@ -135,6 +201,7 @@ export class HitstopController {
 
     if (this.freezeRemainingMs <= 0) {
       this.cooldownSinceFreezeEndMs += dt;
+      this.refillBudget(dt);
       return {
         frozen: false,
         freezeRemainingMs: 0,
@@ -171,6 +238,7 @@ export class HitstopController {
     this.activeFreezeElapsedMs = 0;
     this.activePriority = 0;
     this.cooldownSinceFreezeEndMs = effectiveDtMs;
+    this.refillBudget(effectiveDtMs);
     return {
       frozen: false,
       freezeRemainingMs: 0,
@@ -191,5 +259,6 @@ export class HitstopController {
     this.activeFreezeElapsedMs = 0;
     this.activePriority = 0;
     this.cooldownSinceFreezeEndMs = Number.POSITIVE_INFINITY;
+    this.budgetRemainingMs = this.getBudgetCapacityMs();
   }
 }

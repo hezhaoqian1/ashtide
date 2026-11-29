@@ -2665,4 +2665,131 @@ describe('PhaserDamageNumberRenderer (稳定 ID 槽位绑定与零纹理抖动)'
     expect(resolveSpy).toHaveBeenCalledTimes(1);
     resolveSpy.mockRestore();
   });
+
+  it('caps sustained HitstopController freeze ratio under dense rapid-fire combat while preserving high-priority crit/kill/boss_kill impacts', () => {
+    const ctrl = new HitstopController();
+    const frameMs = 1000 / 60;
+    const totalFrames = 600; // 10 seconds of dense Tide 12/20 multi-beam combat
+    let frozenMsTotal = 0;
+    const frozenHistory: number[] = [];
+    let peakFrozenIn1s = 0;
+    let priorityTriggers = 0;
+
+    for (let f = 0; f < totalFrames; f += 1) {
+      const step = ctrl.advance(frameMs);
+      const frozenThisFrame = Math.max(0, frameMs - step.effectiveDtMs);
+      frozenMsTotal += frozenThisFrame;
+      frozenHistory.push(frozenThisFrame);
+      if (frozenHistory.length > 60) {
+        frozenHistory.shift();
+      }
+      const rolling1s = frozenHistory.reduce((acc, v) => acc + v, 0);
+      if (rolling1s > peakFrozenIn1s) {
+        peakFrozenIn1s = rolling1s;
+      }
+
+      if (!step.frozen) {
+        // Dense multi-beam rapid fire: normal/armored hits every other live frame, crit every 6th, kill every 10th
+        if (f % 10 === 0) {
+          if (ctrl.trigger('kill')) {
+            priorityTriggers += 1;
+          }
+        } else if (f % 6 === 0) {
+          if (ctrl.trigger('crit')) {
+            priorityTriggers += 1;
+          }
+        } else if (f % 2 === 0) {
+          ctrl.trigger(f % 4 === 0 ? 'armored' : 'normal');
+        }
+      }
+    }
+
+    const totalWallMs = totalFrames * frameMs;
+    const frozenRatio = frozenMsTotal / totalWallMs;
+
+    // Must stay within smooth budget (<= 15% sustained, <= 220ms peak in any 1s window)
+    expect(frozenRatio).toBeLessThanOrEqual(0.15);
+    expect(peakFrozenIn1s).toBeLessThanOrEqual(220);
+    // High-priority crit/kill hits must still punctuate combat cleanly (not starved by normal spam)
+    expect(priorityTriggers).toBeGreaterThanOrEqual(15);
+
+    // Boss kill must ALWAYS punch through even when budget is near-empty (after cooldown clears)
+    ctrl.advance(60);
+    ctrl.advance(50);
+    expect(ctrl.trigger('boss_kill')).toBe(true);
+    expect(ctrl.remainingMs).toBe(60);
+  });
+
+  it('shares crit badge TextMetrics at boot so only 1 MeasureText runs across the crit badge pool', () => {
+    let badgeMeasureCalls = 0;
+    const badgeMetricsPassed: Array<unknown> = [];
+    const mockScene = {
+      add: {
+        graphics: () => ({
+          setDepth() {
+            return this;
+          },
+          clear() {
+            return this;
+          },
+          fillStyle() {
+            return this;
+          },
+          lineStyle() {
+            return this;
+          },
+          beginPath() {
+            return this;
+          },
+          moveTo() {
+            return this;
+          },
+          lineTo() {
+            return this;
+          },
+          closePath() {
+            return this;
+          },
+          fillPath() {
+            return this;
+          },
+          strokePath() {
+            return this;
+          },
+          destroy() {},
+        }),
+        text: (_x: number, _y: number, text: string, initStyle?: { metrics?: unknown }) => {
+          const isBadge = text === '暴击';
+          if (isBadge) {
+            badgeMetricsPassed.push(initStyle?.metrics);
+            if (!initStyle?.metrics) {
+              badgeMeasureCalls += 1;
+            }
+          }
+          const metrics = initStyle?.metrics ?? { ascent: 10, descent: 2, fontSize: 12 };
+          return {
+            style: {
+              getTextMetrics: () => metrics,
+              setStyle: () => {},
+            },
+            setOrigin() {
+              return this;
+            },
+            setDepth() {
+              return this;
+            },
+            setVisible() {
+              return this;
+            },
+            destroy() {},
+          };
+        },
+      },
+    } as unknown as Phaser.Scene;
+
+    const renderer = new PhaserDamageNumberRenderer(mockScene, 16);
+    expect(badgeMeasureCalls).toBe(1);
+    expect(badgeMetricsPassed.slice(1).every((m) => m !== undefined)).toBe(true);
+    renderer.destroy();
+  });
 });
