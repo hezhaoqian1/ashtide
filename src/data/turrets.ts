@@ -17,7 +17,7 @@ const RIDGEBREAKER: TurretDef = {
     heatSpreadDeg: 0,
     heatPerShot: 22,
     coolPerSec: 17.6,
-    overheatLockSec: 2.5,
+    overheatLockSec: 1.9,
     knockback: 50,
     armorShred: 0.68,
     critChance: 0.17,
@@ -48,7 +48,7 @@ const RIDGEBREAKER: TurretDef = {
   ],
   weaknesses: [
     '低射速（1.2/s）导致对掠灰疾足与裂灰幼体严重溢出伤害且转火吃力',
-    '单发产热高（22/发），无脑连射极易在错位时触发 2.5 秒过热锁死',
+    '单发产热高（22/发），无脑连射极易在错位时触发 1.9 秒过热锁死',
     '缺乏横向范围覆盖，面对分散多线快冲时容错极低',
   ],
 };
@@ -70,7 +70,7 @@ const ASHRAIN: TurretDef = {
     heatSpreadDeg: 8.2,
     heatPerShot: 2.7,
     coolPerSec: 19,
-    overheatLockSec: 2.0,
+    overheatLockSec: 1.45,
     knockback: 6,
     armorShred: 0.24,
     critChance: 0.12,
@@ -97,7 +97,7 @@ const ASHRAIN: TurretDef = {
   strengths: [
     '9.2/s 极速火力几乎零伤害溢出，瞬间转火收割掠灰疾足与裂灰幼体',
     '高频命中天然放大弹道触发卡收益（跳弹、击杀散热节奏顺滑）',
-    '较高被动散热（19/s）与较短过热锁死（2.0s），控热容错更灵活',
+    '较高被动散热（19/s）与较短过热锁死（1.45s），控热容错更灵活',
   ],
   weaknesses: [
     '低破甲（24%）且单发无贯穿，面对熔甲重灰护甲减伤时输出锐减',
@@ -123,7 +123,7 @@ const CINDERLOB: TurretDef = {
     heatSpreadDeg: 3.8,
     heatPerShot: 24,
     coolPerSec: 17.2,
-    overheatLockSec: 2.6,
+    overheatLockSec: 2.0,
     knockback: 24,
     armorShred: 0.35,
     critChance: 0.1,
@@ -154,7 +154,7 @@ const CINDERLOB: TurretDef = {
   ],
   weaknesses: [
     '0.42 秒固定引信延迟易被掠灰疾足跑出爆心，容错依赖提前量预判',
-    '射速最慢（0.96/s）且过热锁死偏长（2.6s），空窗期被贴脸极为致命',
+    '射速最慢（0.96/s）且过热锁死偏长（2.0s），空窗期被贴脸极为致命',
     '炮体耐久偏低（98 HP），一旦漏怪进入火区盲区极易大失血',
   ],
 };
@@ -176,7 +176,7 @@ const MAWBORE: TurretDef = {
     heatSpreadDeg: 4.5,
     heatPerShot: 18,
     coolPerSec: 18,
-    overheatLockSec: 2.25,
+    overheatLockSec: 1.65,
     knockback: 6,
     armorShred: 0.46,
     critChance: 0.13,
@@ -229,7 +229,7 @@ const ASHLANCE: TurretDef = {
     heatSpreadDeg: 0,
     heatPerShot: 11.2,
     coolPerSec: 17.5,
-    overheatLockSec: 2.8,
+    overheatLockSec: 2.2,
     knockback: 4,
     armorShred: 0.39,
     critChance: 0.16,
@@ -260,7 +260,7 @@ const ASHLANCE: TurretDef = {
   ],
   weaknesses: [
     '首目标基础伤偏低（49）且初始破甲仅 39%，面对孤立贴脸目标单挑效率远逊重轨炮',
-    '几乎无击退能力且过热锁死长达 2.8 秒，一旦失控过热极易被高速掠灰疾足贴脸破防',
+    '几乎无击退能力且过热锁死长达 2.2 秒，一旦失控过热极易被高速掠灰疾足贴脸破防',
     '98 炮体耐久偏脆，错失纵列连穿窗口时极易被群殴重创',
   ],
 };
@@ -282,7 +282,7 @@ const TIDEREEL: TurretDef = {
     heatSpreadDeg: 2.8,
     heatPerShot: 14.0,
     coolPerSec: 16.5,
-    overheatLockSec: 2.8,
+    overheatLockSec: 2.2,
     knockback: 11,
     armorShred: 0.41,
     critChance: 0.14,
@@ -314,7 +314,7 @@ const TIDEREEL: TurretDef = {
   weaknesses: [
     '0.45 秒折返延迟导致高速掠灰疾足极易冲离回程弧线，单段去程直伤（36）偏温和',
     '900 射程与 11 轻击退面对多线重甲冲线时缺乏硬控推回手段',
-    '过热锁死长达 2.8 秒，一旦失手拉爆热量槽便会陷入漫长停火真空',
+    '过热锁死长达 2.2 秒，一旦失手拉爆热量槽便会陷入漫长停火真空',
   ],
 };
 

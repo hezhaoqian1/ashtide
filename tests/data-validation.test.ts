@@ -1244,8 +1244,8 @@ describe('Ashtide game data validation', () => {
     expect(wideOffer.choices.length).toBe(2);
     expect(wideOffer.budgetSpread).toBe(4);
 
-    // 4. Two-tier tide draft schedule (8 rule-card tides including elite 5/10/15, 11 field-tuning tides)
-    expect(RULE_CARD_DRAFT_TIDES.length).toBe(8);
+    // 4. Two-tier tide draft schedule (10 rule-card tides including elite 5/10/15, 9 field-tuning tides)
+    expect(RULE_CARD_DRAFT_TIDES.length).toBe(10);
     expect(getTideDraftKind(1)).toBe('rule_card');
     expect(getTideDraftKind(5)).toBe('rule_card');
     expect(getTideDraftKind(10)).toBe('rule_card');
@@ -1589,5 +1589,77 @@ describe('Ashtide game data validation', () => {
       tideNumber: 0,
     });
     expect(zeroOffer).toEqual([]);
+  });
+
+  it('guards Round 4 Q2 contract invariants (F1 tuning maxStacks, F4 polarity minTide & odd shield damage)', () => {
+    // [F1] generateFieldTuningOffer filters out tunings that have reached their maxStacks cap
+    const cappedTuning = FIELD_TUNINGS.find((t) => t.effect.kind === 'barrel_damage')!;
+    expect(cappedTuning.maxStacks).toBeDefined();
+    const maxCap = cappedTuning.maxStacks ?? 1;
+    for (let s = 1; s <= 15; s++) {
+      const offer = generateFieldTuningOffer({
+        tunings: FIELD_TUNINGS,
+        offerCount: 3,
+        rng: createRng(s),
+        tideNumber: 10,
+        ownedTuningCounts: { [cappedTuning.id]: maxCap },
+      });
+      expect(offer.some((t) => t.id === cappedTuning.id)).toBe(false);
+    }
+
+    // Invalid FieldTuningDef.maxStacks (0, -1, 1.5, NaN) must be rejected by validator & fail-closed in draft
+    for (const badStacks of [0, -1, 1.5, Number.NaN]) {
+      const badRes = validateGameData({
+        ...cloneBundle(),
+        tunings: FIELD_TUNINGS.map((t) =>
+          t.id === cappedTuning.id ? { ...t, maxStacks: badStacks } : t,
+        ),
+      });
+      expect(badRes.ok).toBe(false);
+      expect(badRes.errors.some((e) => e.includes('maxStacks'))).toBe(true);
+    }
+    const nanCapTunings = FIELD_TUNINGS.map((t) =>
+      t.id === cappedTuning.id ? { ...t, maxStacks: Number.NaN } : t,
+    );
+    expect(
+      generateFieldTuningOffer({
+        tunings: nanCapTunings,
+        offerCount: 3,
+        rng: createRng(7),
+        tideNumber: 10,
+      }).some((t) => t.id === cappedTuning.id),
+    ).toBe(false);
+
+    // [F4] alternating_salvo_polarity must gate minTide >= earliest armored tide (5) and strictly beat baseline shield dmg on every eligible turret
+    const polarityCard = UPGRADE_CARDS.find((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'alternating_salvo_polarity'),
+    )!;
+    expect(polarityCard.draftPolicy.minTide).toBeGreaterThanOrEqual(5);
+
+    const earlyPolarityBundle = cloneBundle();
+    earlyPolarityBundle.cards = earlyPolarityBundle.cards.map((c) =>
+      c.id === polarityCard.id
+        ? { ...c, draftPolicy: { ...c.draftPolicy, minTide: 2 } }
+        : c,
+    );
+    const earlyRes = validateGameData(earlyPolarityBundle);
+    expect(earlyRes.ok).toBe(false);
+    expect(earlyRes.errors.some((e) => e.includes('earliest armored tide'))).toBe(true);
+
+    const polarityEff = polarityCard.ruleHook.effects.find(
+      (e) => e.kind === 'alternating_salvo_polarity',
+    )!;
+    const slag = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+    const excluded = new Set(polarityCard.draftPolicy.excludedTurrets ?? []);
+    for (const turret of TURRETS) {
+      if (excluded.has(turret.id)) {
+        continue;
+      }
+      const baseShieldFactor = 1 - slag.shieldDamageReduction * (1 - turret.stats.armorShred);
+      const oddShred = Math.min(1, turret.stats.armorShred + polarityEff.oddArmorShredBonus);
+      const oddShieldFactor =
+        polarityEff.oddDamageMultiplier * (1 - slag.shieldDamageReduction * (1 - oddShred));
+      expect(oddShieldFactor).toBeGreaterThan(baseShieldFactor);
+    }
   });
 });

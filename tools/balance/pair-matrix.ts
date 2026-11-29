@@ -210,6 +210,14 @@ export function runPairMatrix(options: PairMatrixOptions): PairMatrixReport {
       ) {
         continue;
       }
+      const exclA = cardA.draftPolicy.excludedTurrets ?? [];
+      const exclB = cardB.draftPolicy.excludedTurrets ?? [];
+      const hasSharedTurret = turretIds.some(
+        (tid) => !exclA.includes(tid) && !exclB.includes(tid),
+      );
+      if (!hasSharedTurret) {
+        continue;
+      }
       const combo = evaluateCombo(
         data,
         [cardA, cardB],

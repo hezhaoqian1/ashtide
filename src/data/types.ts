@@ -507,10 +507,10 @@ export type TideDraftKind = (typeof TIDE_DRAFT_KINDS)[number];
 /**
  * Cleared tide numbers (1..19) that reward a full rule-rewriting UpgradeCardDef 3-choice draft.
  * Includes Tide 1 (immediate build branching), every Tidebringer milestone (5, 10, 15),
- * and rhythmic 2-3 tide intervals (3, 8, 13, 18) for 8 total rule cards per 20-tide run.
- * All remaining 11 cleared tides (2, 4, 6, 7, 9, 11, 12, 14, 16, 17, 19) offer a 3-choice FieldTuningDef draft.
+ * and rhythmic intervals (3, 7, 9, 12, 14, 18) for 10 total rule cards per 20-tide run.
+ * All remaining 9 cleared tides (2, 4, 6, 8, 11, 13, 16, 17, 19) offer a 3-choice FieldTuningDef draft.
  */
-export const RULE_CARD_DRAFT_TIDES: readonly number[] = [1, 3, 5, 8, 10, 13, 15, 18];
+export const RULE_CARD_DRAFT_TIDES: readonly number[] = [1, 3, 5, 7, 9, 10, 12, 14, 15, 18];
 
 export type FieldTuningEffect =
   | {
@@ -557,6 +557,8 @@ export interface FieldTuningDef {
   readonly summary: string;
   /** Earliest next tide number on which this tuning may be offered (defaults to 1). */
   readonly minTide?: number;
+  /** Optional per-run stack cap so minor maintenance picks never overpower rule-changing cards (undefined = unlimited). */
+  readonly maxStacks?: number;
   readonly effect: FieldTuningEffect;
 }
 
@@ -572,6 +574,8 @@ export interface FieldTuningOfferOptions {
   readonly maxHp?: number;
   /** Current effective base armor shred (0..1); when >= 1, armor_penetration tunings are filtered out. */
   readonly currentArmorShred?: number;
+  /** Optional per-tuning stack counts already taken this run; tunings at or above maxStacks are filtered out. */
+  readonly ownedTuningCounts?: Readonly<Record<string, number>> | ReadonlyMap<string, number>;
 }
 
 export const TIDEBRINGER_IDS = [
