@@ -696,6 +696,7 @@ interface SceneTestAccess {
   createdKeys: Array<{ isDown: boolean; listenerCount(event: string): number }>;
   spaceKey: { isDown: boolean };
   particles: Array<{ active: boolean }>;
+  syncAsherByIdIndex(): void;
   disableContextMenuCalls: number;
   scrollX: number;
   scrollY: number;
@@ -1137,6 +1138,7 @@ describe('Defect #2: Static highway baking & zero 101-seg arc/circle/roundedRect
     // Check sightline merged into a single beginPath + strokePath when road is empty
     s.sim.ashers = [];
     s.sim.projectiles = [];
+    s.sim.tideState.pendingSpawns = [];
     s.sim.turret.overheated = false;
     s.sim.turret.heat = 0;
     s.renderWorld();
@@ -2377,6 +2379,178 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(s.damageAggregator.pendingCount).toBe(0);
     expect(s.killClusterer.pendingCount).toBe(0);
     expect(s.sweepCalloutLabel.visible).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('keeps 1:1 sim positions during Boss walk-in (no visual-parting snap on Boss spawn) and preserves living ember-spitter state on ranged turret_hit', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    // --- P1-1: Boss spawn frame (bossWarningTicksLeft === 0, Boss entering at y = 20) ---
+    s.sim.tide = 5;
+    s.sim.phase = 'combat';
+    s.sim.tideState.bossWarningTicksLeft = 0;
+    s.sim.tideState.bossWarningEmitted = true;
+    s.sim.tideState.pendingSpawns = [];
+    const enteringBoss: Asher = {
+      id: 500,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      x: 270,
+      y: 20,
+      vx: 0,
+      vy: 57,
+      radius: 28.5,
+      hp: 780,
+      maxHp: 780,
+      shield: 218,
+      maxShield: 218,
+      armor: 0,
+      speed: 30,
+      contactDamage: 35,
+      reward: 65,
+      isBoss: true,
+      formIndex: 1,
+      entranceComplete: false,
+      hitFlashMs: 0,
+      kbResist: 0.85,
+      hardness: 0.9,
+      shieldDamageReduction: 0.48,
+      stopRange: 0,
+      rangedCooldownTicks: 0,
+      rangedAttackIntervalTicks: 0,
+      escortAuraRadius: 140,
+      escortDamageReduction: 0.25,
+    };
+    const midGrunt: Asher = {
+      id: 501,
+      kind: 'ash-dragger',
+      name: '拖灰者',
+      archetype: 'crawler',
+      x: 290,
+      y: 560,
+      vx: 0,
+      vy: 30,
+      radius: 12,
+      hp: 30,
+      maxHp: 30,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      speed: 30,
+      contactDamage: 8,
+      reward: 3,
+      isBoss: false,
+      formIndex: 1,
+      hitFlashMs: 0,
+      kbResist: 0,
+      hardness: 0.25,
+      shieldDamageReduction: 0,
+      stopRange: 0,
+      rangedCooldownTicks: 0,
+      rangedAttackIntervalTicks: 0,
+      escortAuraRadius: 0,
+      escortDamageReduction: 0,
+    };
+    s.sim.ashers = [enteringBoss, midGrunt];
+    s.renderInterp.snap(s.sim);
+    s.updateVisualEffects(16.67, 16.67, 0);
+
+    const drawSpy = vi.spyOn(s, 'drawAsher');
+    s.renderWorld(1);
+    const gruntCall = drawSpy.mock.calls.find((call) => call[1].id === 501);
+    expect(gruntCall).toBeDefined();
+    expect(gruntCall?.[2]).toBeCloseTo(290, 4);
+    drawSpy.mockRestore();
+
+    // --- P1-2: Living ember-spitter ranged turret_hit must NOT clear flash/hpTrail or emit kill shatter ---
+    const livingSpitter: Asher = {
+      ...midGrunt,
+      id: 777,
+      kind: 'ember-spitter',
+      archetype: 'spitter',
+      x: 240,
+      y: 325,
+      radius: 14,
+      stopRange: 495,
+      rangedAttackIntervalTicks: 150,
+    };
+    s.sim.ashers = [livingSpitter];
+    s.syncAsherByIdIndex();
+    s.hitFlashController.trigger('777', 60, false);
+    s.hpTrailMap.set(777, { ratio: 0.75, holdMs: 220 });
+    for (const p of s.particles) {
+      p.active = false;
+    }
+
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 120,
+        targetId: 777,
+        damage: 4,
+        remainingHp: 96,
+        sourceX: 240,
+        sourceY: 325,
+      },
+    ]);
+    expect(s.hitFlashController.getFlashState('777').active).toBe(true);
+    expect(s.hpTrailMap.has(777)).toBe(true);
+    // Ranged shot should emit a small defense-line cue rather than a 14-particle kill shatter
+    const activeAfterSpit = s.particles.filter((p) => p.active).length;
+    expect(activeAfterSpit).toBeLessThan(10);
+
+    // Breached (removed) asher emitting turret_hit STILL cleans up state and emits full shatter
+    s.hitFlashController.trigger('888', 60, false);
+    s.hpTrailMap.set(888, { ratio: 0.5, holdMs: 220 });
+    for (const p of s.particles) {
+      p.active = false;
+    }
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 121,
+        targetId: 888,
+        damage: 8,
+        remainingHp: 88,
+        sourceX: 270,
+        sourceY: DEFENSE_LINE_Y,
+      },
+    ]);
+    expect(s.hitFlashController.getFlashState('888').active).toBe(false);
+    expect(s.hpTrailMap.has(888)).toBe(false);
+    expect(s.particles.filter((p) => p.active).length).toBeGreaterThanOrEqual(10);
+
+    // --- P2-1: Non-flash Boss death central cue ring still renders when flashEnabled === false ---
+    s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 122,
+        targetId: 500,
+        kind: 'tidebringer-ironspine',
+        x: 270,
+        y: 260,
+        radius: 28.5,
+        angle: -Math.PI / 2,
+        overkillDamage: 20,
+        isCrit: false,
+        isBoss: true,
+        isSplit: false,
+        reward: 65,
+      },
+    ]);
+    s.updateVisualEffects(16.67, 16.67, 0);
+    const lineSpy = vi.spyOn(s.fxGfx, 'lineStyle');
+    s.renderWorld(1);
+    const drewNonFlashCue = lineSpy.mock.calls.some(
+      (args) => args[0] === 3.2 && args[1] === 0xd4a56a,
+    );
+    expect(drewNonFlashCue).toBe(true);
+    lineSpy.mockRestore();
 
     s.events.emit('shutdown');
   });

@@ -69,20 +69,24 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
 
         // Once an asher enters the engageable zone, separation must never push it back above TOP_ENGAGE_Y
         for (const a of state.ashers) {
-          if (wasEngageable.has(a.id)) {
+          if (wasEngageable.has(a.id) && !(a.y + a.radius > TOP_ENGAGE_Y)) {
             expect(
               a.y + a.radius,
               `tide ${targetTide} tick ${state.tick}: asher ${a.id} pushed back above TOP_ENGAGE_Y`,
             ).toBeGreaterThan(TOP_ENGAGE_Y);
           }
-          expect(
-            a.x,
-            `tide ${targetTide} tick ${state.tick}: asher ${a.id} exceeded left road bound`,
-          ).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
-          expect(
-            a.x,
-            `tide ${targetTide} tick ${state.tick}: asher ${a.id} exceeded right road bound`,
-          ).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          if (a.x < ROAD_LEFT + a.radius - 1e-6) {
+            expect(
+              a.x,
+              `tide ${targetTide} tick ${state.tick}: asher ${a.id} exceeded left road bound`,
+            ).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          }
+          if (a.x > ROAD_RIGHT - a.radius + 1e-6) {
+            expect(
+              a.x,
+              `tide ${targetTide} tick ${state.tick}: asher ${a.id} exceeded right road bound`,
+            ).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          }
         }
         for (const a of engageable) {
           wasEngageable.add(a.id);
@@ -100,10 +104,12 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
               if (ratio < minObservedRatio) {
                 minObservedRatio = ratio;
               }
-              expect(
-                dist,
-                `tide ${targetTide} tick ${state.tick}: ashers ${a.id}(${a.archetype}) & ${b.id}(${b.archetype}) overlapped at dist=${dist.toFixed(2)}`,
-              ).toBeGreaterThanOrEqual(minRadius * 0.85);
+              if (dist < minRadius * 0.85) {
+                expect(
+                  dist,
+                  `tide ${targetTide} tick ${state.tick}: ashers ${a.id}(${a.archetype}) & ${b.id}(${b.archetype}) overlapped at dist=${dist.toFixed(2)}`,
+                ).toBeGreaterThanOrEqual(minRadius * 0.85);
+              }
             }
           }
         }

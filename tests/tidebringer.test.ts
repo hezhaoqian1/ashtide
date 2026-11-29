@@ -21,6 +21,7 @@ import {
   applyUpgradeCard,
   createSimState,
   getDefaultTideConfig,
+  getTideHpScale,
   hashSimState,
   isBossCorridorActive,
   isBossEntering,
@@ -123,10 +124,10 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.kind).toBe('tidebringer-ironspine');
     expect(boss.tidebringerId).toBe('tidebringer-ironspine');
     expect(boss.name).toBe('铁脊执潮者');
-    expect(boss.maxHp).toBe(858);
-    expect(boss.hp).toBe(858);
-    expect(boss.maxShield).toBe(240);
-    expect(boss.shield).toBe(240);
+    expect(boss.maxHp).toBe(780);
+    expect(boss.hp).toBe(780);
+    expect(boss.maxShield).toBe(218);
+    expect(boss.shield).toBe(218);
     expect(boss.shieldDamageReduction).toBe(0.48);
     expect(boss.hardness).toBe(0.9);
     expect(boss.kbResist).toBe(0.85);
@@ -191,8 +192,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(bossHit?.armorMitigated).toBeCloseTo(48, 5);
     expect(bossHit?.hardness).toBe(0.9);
     expect(bossHit?.flashMs).toBe(Math.round(80 * (1 - 0.9 * 0.55)));
-    expect(boss.shield).toBeCloseTo(188, 5);
-    expect(boss.hp).toBe(858);
+    expect(boss.shield).toBeCloseTo(166, 5);
+    expect(boss.hp).toBe(780);
 
     // 2. Hit boss with 50% armorShred -> effective DR = 24% => 76 shield damage
     state.cardMods.baseArmorShred = 0.5;
@@ -207,7 +208,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
       }
     }
     expect(shreddedHit?.shieldDamage).toBeCloseTo(76, 5);
-    expect(boss.shield).toBeCloseTo(112, 5);
+    expect(boss.shield).toBeCloseTo(90, 5);
 
     // 3. Hit escort INSIDE aura -> 25% damage reduction => 75 damage
     state.cardMods.baseArmorShred = 0;
@@ -273,8 +274,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(phaseEv?.phaseName).toBe('裂脊召潮');
     expect(phaseEv?.shieldGranted).toBe(0);
 
-    // Exact 65% clamp: ceil(858 * 0.65) = 558, never skipped to Phase 3 or killed
-    expect(boss.hp).toBe(558);
+    // Exact 65% clamp: ceil(780 * 0.65) = 507, never skipped to Phase 3 or killed
+    expect(boss.hp).toBe(507);
     expect(boss.formIndex).toBe(2);
     expect(boss.shield).toBe(0);
     expect(boss.maxShield).toBe(0);
@@ -310,7 +311,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
       hitsDuringInvuln += evs.filter(
         (e) => e.type === 'hit' && e.targetId === boss.id,
       ).length;
-      expect(boss.hp).toBe(558);
+      expect(boss.hp).toBe(507);
       expect(boss.y).toBe(yAtTransition);
     }
     expect(hitsDuringInvuln).toBe(0);
@@ -322,7 +323,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.phaseTransitionTicks).toBe(0);
     expect(boss.formIndex).toBe(2);
 
-    // Firing one 9999-damage burst now hits and clamps at 30% (258 HP) into Phase 3!
+    // Firing one 9999-damage burst now hits and clamps at 30% (234 HP) into Phase 3!
     state.turret.fireCooldown = 0;
     let postHit = false;
     for (let t = 0; t < 10 && !postHit; t += 1) {
@@ -331,7 +332,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     }
     expect(postHit).toBe(true);
     expect(boss.formIndex).toBe(3);
-    expect(boss.hp).toBe(258); // ceil(858 * 0.30) = 258
+    expect(boss.hp).toBe(234); // ceil(780 * 0.30) = 234
     expect(boss.phaseTransitionTicks).toBe(30); // 0.50s Phase 3 stagger
   });
 
@@ -510,11 +511,11 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(phase3Ev?.fromForm).toBe(2);
     expect(phase3Ev?.toForm).toBe(3);
     expect(phase3Ev?.phaseName).toBe('灼核碾线');
-    expect(phase3Ev?.shieldGranted).toBe(120);
+    expect(phase3Ev?.shieldGranted).toBe(109);
 
-    expect(boss.hp).toBe(258);
-    expect(boss.shield).toBe(120);
-    expect(boss.maxShield).toBe(120);
+    expect(boss.hp).toBe(234);
+    expect(boss.shield).toBe(109);
+    expect(boss.maxShield).toBe(109);
     expect(boss.shieldDamageReduction).toBe(0.35);
     expect(boss.hardness).toBe(0.78);
     expect(boss.kbResist).toBe(0.75);
@@ -732,7 +733,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     }
     expect(miteLeft.hp).toBeCloseTo(500 - 65, 3);
     expect(miteRight.hp).toBeCloseTo(500 - 112, 3);
-    expect(boss.hp).toBe(858);
+    expect(boss.hp).toBe(780);
   });
 
   it('[Quality P1-1] prevents moving ashers from walking through stationary Phase-2 Ironspine while leaving Ironspine untouched', () => {
@@ -1149,8 +1150,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
       expect(boss.summonCooldownTicks).toBe(5);
     }
     expect(hitsWhileEntering).toBe(0);
-    expect(boss.hp).toBe(858);
-    expect(boss.shield).toBe(240);
+    expect(boss.hp).toBe(780);
+    expect(boss.shield).toBe(218);
     // 20 ticks * (30 * 1.9 / 60) = 20 * 0.95 = 19 px
     expect(boss.y).toBeCloseTo(yStart + 20 * ((boss.speed * BOSS_ENTRANCE_SPEED_MULT) / TICK_RATE), 4);
 
@@ -1162,8 +1163,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     }
     expect(miteLeft.hp).toBeCloseTo(500 - 65, 3);
     expect(miteRight.hp).toBeCloseTo(500 - 112, 3);
-    expect(boss.hp).toBe(858);
-    expect(boss.shield).toBe(240);
+    expect(boss.hp).toBe(780);
+    expect(boss.shield).toBe(218);
 
     // 3. Even a full-road overheat_blast skips entering Boss completely (0 damage, 0 knockback)
     state.cardMods.overheatBlastRadius = 2000;
@@ -1177,8 +1178,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     const blastEvs = stepSim(state, { aimX: HIGHWAY_LANES[0]!, aimY: 200, holdFire: true });
     expect(blastEvs.some((e) => e.type === 'overheat_blast')).toBe(true);
     expect(blastEvs.some((e) => e.type === 'hit' && e.targetId === boss.id)).toBe(false);
-    expect(boss.shield).toBe(240);
-    expect(boss.hp).toBe(858);
+    expect(boss.shield).toBe(218);
+    expect(boss.hp).toBe(780);
     expect(boss.y).toBeGreaterThan(yBeforeBlast); // Kept advancing, not knocked back!
 
     // Clear blast overheat & mites, advance Boss until crossing BOSS_ENGAGE_Y (148)
@@ -1214,7 +1215,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
       firstPostArrivalHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
     }
     expect(firstPostArrivalHit).toBeDefined();
-    expect(boss.shield).toBeLessThan(240);
+    expect(boss.shield).toBeLessThan(218);
 
     // 5. Even if knocked back slightly above BOSS_ENGAGE_Y later, Boss stays permanently engaged!
     boss.y = BOSS_ENGAGE_Y - 18;
@@ -1415,5 +1416,117 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     }
     expect(sprinter.y).toBeGreaterThan(420);
     expect(minSprinterDist).toBeGreaterThanOrEqual((bossC.radius + sprinter.radius) * 0.9);
+  });
+
+  it('[e738cc6 Horde Wiring] consumes TIDES data (T10>=50, T20>=100 concurrent), splits fissure-husk into 3 ash-mites, and fires ranged ember-spitter attacks deterministically', () => {
+    // 1. Verify T10 >= 50 and T20 >= 100 concurrent ashers in live sim
+    for (const [tideNum, minPeak] of [[10, 50], [20, 100]] as const) {
+      const s = createSimState(6000 + tideNum, {
+        totalTides: 1,
+        maxHp: 100_000,
+        enableUpgrades: false,
+        tideProvider: () => ({ ...getDefaultTideConfig(tideNum), tide: 1, intermissionTicks: 0 }),
+      });
+      let peak = 0;
+      for (let t = 0; t < 1500 && s.phase === 'combat'; t += 1) {
+        stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (s.ashers.length > peak) peak = s.ashers.length;
+      }
+      expect(peak).toBeGreaterThanOrEqual(minPeak);
+    }
+
+    // 2. Verify fissure-husk splits into 3 overlap-free ash-mites on death, updates totalToSpawn, and blocks premature tide clear
+    const splitState = createSimState(6101, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: makePrecisionTurret({ damage: 500 }),
+      tideProvider: () => ({
+        tide: 1,
+        name: '分裂测试',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'fissure-husk', archetype: 'splitter', maxHp: 46, speed: 34.5, radius: 15, splitIntoId: 'ash-mite', splitCount: 3 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    stepSim(splitState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const husk = splitState.ashers[0]!;
+    husk.y = 320;
+    for (let t = 0; t < 15 && splitState.ashers.some((a) => a.id === husk.id); t += 1) {
+      stepSim(splitState, { aimX: husk.x, aimY: husk.y, holdFire: t === 0 });
+    }
+    const splitMites = splitState.ashers.filter((a) => a.kind === 'ash-mite');
+    expect(splitMites.length).toBe(3);
+    expect(splitState.tideState.totalToSpawn).toBe(4);
+    expect(splitState.phase).toBe('combat');
+    for (let i = 0; i < splitMites.length; i += 1) {
+      for (let j = i + 1; j < splitMites.length; j += 1) {
+        const a = splitMites[i]!;
+        const b = splitMites[j]!;
+        expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThanOrEqual((a.radius + b.radius) * 0.9);
+      }
+    }
+
+    // 3. Verify ember-spitter halts at stopY and fires ranged turret_hit every 2.5s deterministically
+    const spitState = createSimState(6102, {
+      totalTides: 1,
+      maxHp: 100,
+      enableUpgrades: false,
+      tideProvider: () => ({
+        tide: 1,
+        name: '吐酸测试',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'ember-spitter', archetype: 'spitter', maxHp: 32, speed: 48, radius: 14, contactDamage: 4, stopRange: 495, attackCooldownSec: 2.5 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    stepSim(spitState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const spitter = spitState.ashers[0]!;
+    spitter.y = DEFENSE_LINE_Y - 495;
+    let rangedHits = 0;
+    for (let t = 0; t < 240; t += 1) {
+      const evs = stepSim(spitState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      rangedHits += evs.filter((e) => e.type === 'turret_hit').length;
+    }
+    expect(rangedHits).toBeGreaterThanOrEqual(2);
+    expect(spitState.hp).toBe(100 - rangedHits * 4);
+    expect(hashSimState(JSON.parse(JSON.stringify(spitState)) as SimState)).toBe(hashSimState(spitState));
+
+    // 4. pendingSpawns hash includes splitIntoId/splitCount/attackCooldownSec and getTideHpScale scales past Tide 20
+    const pendingState = createSimState(6103, {
+      totalTides: 25,
+      tideProvider: (t) => getDefaultTideConfig(t),
+    });
+    const basePendingHash = hashSimState(pendingState);
+    expect(pendingState.tideState.pendingSpawns.length).toBeGreaterThan(0);
+    const clonedPending = JSON.parse(JSON.stringify(pendingState)) as SimState;
+    const firstPending = clonedPending.tideState.pendingSpawns[0]!;
+    clonedPending.tideState.pendingSpawns[0] = {
+      ...firstPending,
+      spec: {
+        ...firstPending.spec,
+        splitCount: 3,
+        splitIntoId: 'ash-mite',
+        attackCooldownSec: 2.5,
+      },
+    };
+    expect(hashSimState(clonedPending)).not.toBe(basePendingHash);
+    expect(getTideHpScale(21)).toBeCloseTo(1.68, 6);
+    expect(getTideHpScale(25)).toBeCloseTo(2.0, 6);
   });
 });

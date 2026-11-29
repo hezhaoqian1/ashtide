@@ -64,6 +64,7 @@ import {
   WORLD_WIDTH,
   createSimState,
   createStressSimState,
+  isBossCorridorActive,
   isBossEntering,
   replenishStressAshers,
   stepSim,
@@ -3011,9 +3012,13 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'turret_hit': {
-          this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
-          this.idStringCache.delete(ev.targetId);
-          this.hpTrailMap.delete(ev.targetId);
+          const livingAttacker = this.findAsherById(ev.targetId);
+          if (livingAttacker === null) {
+            // Breached enemy was removed from sim: clean up per-entity render state
+            this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
+            this.idStringCache.delete(ev.targetId);
+            this.hpTrailMap.delete(ev.targetId);
+          }
           // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on full red breach flashes
           if (this.breachFlashCooldownMs <= 0) {
             this.breachFlashMs = 260;
@@ -3029,7 +3034,36 @@ export class AshtideScene extends Phaser.Scene {
             this.sim.turret.x - ev.sourceX,
           );
           considerShake('turret_hit', breachAngle);
-          this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
+          if (livingAttacker === null) {
+            this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
+          } else {
+            // Living ranged attacker (e.g. ember-spitter): show impact at defense line without destroying the attacker
+            const hitX = clamp(ev.sourceX, this.sim.world.roadLeft + 24, this.sim.world.roadRight - 24);
+            const hitY = this.sim.world.defenseLineY;
+            this.spawnImpactRing(
+              hitX,
+              hitY,
+              8,
+              32,
+              flashVisible ? 0x84cc16 : 0x94a3b8,
+              210,
+              flashVisible ? 0.72 * this.accessibility.flashIntensity : 0.65,
+            );
+            for (let i = 0; i < 4; i += 1) {
+              const ang = -Math.PI + (i / 3) * Math.PI + (this.nextVisualRand() - 0.5) * 0.25;
+              const spd = 70 + this.nextVisualRand() * 90;
+              this.spawnParticle(
+                hitX,
+                hitY,
+                Math.cos(ang) * spd,
+                Math.sin(ang) * spd,
+                3 + this.nextVisualRand() * 2,
+                flashVisible ? 0xa3e635 : 0x94a3b8,
+                200 + this.nextVisualRand() * 120,
+                'spark',
+              );
+            }
+          }
           break;
         }
         case 'tide_start': {
@@ -4307,9 +4341,12 @@ export class AshtideScene extends Phaser.Scene {
     let swarmLodCount = 0;
     let eliteCount = 0;
     let nearStandardGruntBudget = activeCount > 60 ? 24 : activeCount;
-    // When sim physically parts grunts (bossWarningTicksLeft > 0), render true sim positions 1:1
-    // so hitboxes stay exact; only fall back to visual-only parting when sim warning isn't driving it.
-    const simPartingActive = this.sim.tideState.bossWarningTicksLeft > 0;
+    // When sim physically drives Boss warning/corridor parting, render true sim positions 1:1
+    // across warning, Boss walk-in, and the 4px walk-in taper so hitboxes stay exact with zero snap.
+    const simPartingActive =
+      this.sim.tideState.bossWarningTicksLeft > 0 ||
+      this.sim.tideState.bossWarningEmitted ||
+      isBossCorridorActive(this.sim);
     const partingIntensity =
       !simPartingActive && bossWarn.warningActive ? bossWarn.warningIntensity : 0;
     for (let i = 0; i < activeCount; i += 1) {

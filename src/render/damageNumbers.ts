@@ -1035,16 +1035,27 @@ export class DamageNumberPool {
     }
 
     const dirSign = useTargetCascade ? resolvedDirX : this.nextRandom() < 0.5 ? -1 : 1;
-    const stepX = Math.max(
+    const rawStepX = Math.max(
       1,
       this.config.minSpacingX + 2,
       Math.ceil(boxWidth * (tier === 'crit' ? 0.92 : 0.72) + OVERLAP_GAP_X),
     );
-    const stepY = Math.max(
+    const rawStepY = Math.max(
       1,
       this.config.minSpacingY + 2,
       Math.ceil(boxHeight * (tier === 'crit' ? 0.85 : 0.76) + OVERLAP_GAP_Y),
     );
+    // Bound grid stride to <= 1/4 of available safeRect span so wide aggregated crit plates
+    // (e.g. 200px wide on a 460px road) can still explore left/center/right columns instead of
+    // collapsing maxValidMagX to 0.
+    const stepX =
+      safeRect && safeRect.maxX - safeRect.minX > 1
+        ? Math.max(1, Math.min(rawStepX, Math.max(24, Math.floor((safeRect.maxX - safeRect.minX) * 0.25))))
+        : rawStepX;
+    const stepY =
+      safeRect && safeRect.maxY - safeRect.minY > 1
+        ? Math.max(1, Math.min(rawStepY, Math.max(20, Math.floor((safeRect.maxY - safeRect.minY) * 0.25))))
+        : rawStepY;
     const microX = jx * 0.15;
     const microY = jy * 0.15;
     const ringBaseX = safeRect

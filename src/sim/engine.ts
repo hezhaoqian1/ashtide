@@ -41,6 +41,7 @@ import {
   getTideHpScale,
   isBossCorridorActive,
   isBossEntering,
+  makeDataAsherSpec,
   makeSummonedAsherSpec,
   sanitizeFinite,
   spawnAsherFromSpec,
@@ -467,6 +468,94 @@ function spawnTidebringerSummons(
   return count;
 }
 
+function spawnSplitOffspring(
+  state: SimState,
+  parent: Asher,
+  events: SimEvent[],
+): number {
+  const childId = parent.splitIntoId;
+  const count = Math.max(0, Math.trunc(sanitizeFinite(parent.splitCount ?? 0, 0, 0, 12)));
+  if (!childId || count <= 0) {
+    return 0;
+  }
+
+  const childSpec = makeDataAsherSpec(childId, getTideHpScale(state.tide));
+  const minY = TOP_ENGAGE_Y + childSpec.radius + 4;
+  const maxY = state.world.defenseLineY - childSpec.radius - 18;
+  const baseY = clamp(parent.y, minY, maxY);
+
+  const occupied: Asher[] = [];
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const existing = state.ashers[i]!;
+    if (existing.hp > 0 && existing.id !== parent.id) {
+      occupied.push(existing);
+    }
+  }
+
+  const spreadStep = childSpec.radius * 2.4;
+  for (let i = 0; i < count; i += 1) {
+    const offsetIndex = count > 1 ? i - (count - 1) * 0.5 : 0;
+    const desiredX = clampRoadX(
+      parent.x + offsetIndex * spreadStep,
+      childSpec.radius,
+      state.world.roadLeft,
+      state.world.roadRight,
+    );
+    const candidateRows = [
+      clamp(baseY + (i % 2 === 0 ? -4 : 6), minY, maxY),
+      clamp(baseY - childSpec.radius * 2.2, minY, maxY),
+      clamp(baseY + childSpec.radius * 2.2, minY, maxY),
+    ];
+
+    let spawnX = desiredX;
+    let spawnY = candidateRows[0]!;
+    let placed = false;
+    for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
+      const rowY = candidateRows[rIdx]!;
+      const clearX = findBestLateralX(
+        desiredX,
+        rowY,
+        childSpec.radius,
+        parent.id + i + 1,
+        occupied,
+        state.world,
+      );
+      if (clearX !== null) {
+        spawnX = clearX;
+        spawnY = rowY;
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed) {
+      let bestMargin = Number.NEGATIVE_INFINITY;
+      const minX = state.world.roadLeft + childSpec.radius;
+      const maxX = state.world.roadRight - childSpec.radius;
+      for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
+        const rowY = candidateRows[rIdx]!;
+        for (let step = 0; step <= 8; step += 1) {
+          const cx = minX + ((maxX - minX) * step) / 8;
+          const margin = minClearanceToAshers(cx, rowY, childSpec.radius, occupied);
+          if (margin > bestMargin) {
+            bestMargin = margin;
+            spawnX = cx;
+            spawnY = rowY;
+          }
+        }
+      }
+    }
+
+    const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
+    occupied.push(spawned);
+  }
+
+  state.tideState.totalToSpawn += count;
+  state.tideState.spawnedCount += count;
+  updateTideProgress(state);
+  return count;
+}
+
 function transitionTidebringerPhase(
   state: SimState,
   asher: Asher,
@@ -765,6 +854,10 @@ function applyDamageToAsher(
           );
         }
       }
+    }
+
+    if (asher.splitIntoId !== undefined && (asher.splitCount ?? 0) > 0) {
+      spawnSplitOffspring(state, asher, events);
     }
   }
 }
@@ -2029,20 +2122,22 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
   const defenseLineY = state.world.defenseLineY;
 
   if (movingLen >= 2) {
-    // Insert into deterministic uniform spatial grid (reverse insert preserves ascending index order per cell)
-    gridHead.fill(-1);
-    let maxRadius = 0;
-    for (let i = movingLen - 1; i >= 0; i -= 1) {
-      const a = movingScratch[i]!;
-      if (a.radius > maxRadius) {
-        maxRadius = a.radius;
+    for (let sepPass = 0; sepPass < 3; sepPass += 1) {
+      let hadDeepOverlap = false;
+      // Insert into deterministic uniform spatial grid (reverse insert preserves ascending index order per cell)
+      gridHead.fill(-1);
+      let maxRadius = 0;
+      for (let i = movingLen - 1; i >= 0; i -= 1) {
+        const a = movingScratch[i]!;
+        if (a.radius > maxRadius) {
+          maxRadius = a.radius;
+        }
+        const cell = gridCellY(a.y) * GRID_COLS + gridCellX(a.x);
+        gridNext[i] = gridHead[cell]!;
+        gridHead[cell] = i;
       }
-      const cell = gridCellY(a.y) * GRID_COLS + gridCellX(a.x);
-      gridNext[i] = gridHead[cell]!;
-      gridHead[cell] = i;
-    }
 
-    for (let i = 0; i < movingLen; i += 1) {
+      for (let i = 0; i < movingLen; i += 1) {
       const a = movingScratch[i]!;
       const preYA = movingPreYScratch[i]!;
       const searchDist =
@@ -2141,7 +2236,9 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
 
       const targetAbsDx = Math.sqrt(Math.max(0, minDist * minDist - dy * dy));
       const neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
-      const pushX = Math.min(MAX_SEPARATION_X_STEP, neededDx);
+      const deepOverlap = distSq < (minDist * 0.75) * (minDist * 0.75);
+      const maxPushX = deepOverlap ? MAX_SEPARATION_X_STEP * 1.6 : MAX_SEPARATION_X_STEP;
+      const pushX = Math.min(maxPushX, neededDx);
 
       if (pushX > 0) {
         const nextAX = a.x + dirX * pushX * weightA;
@@ -2169,7 +2266,11 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
         if (distAfterSq < minDist * minDist) {
           const distAfter = Math.sqrt(distAfterSq);
           const overlapAfter = minDist - distAfter;
-          const pushY = Math.min(MAX_SEPARATION_Y_STEP, overlapAfter * 0.4);
+          const deepAfter = distAfterSq < (minDist * 0.75) * (minDist * 0.75);
+          const pushY = Math.min(
+            deepAfter ? MAX_SEPARATION_Y_STEP * 1.6 : MAX_SEPARATION_Y_STEP,
+            overlapAfter * (deepAfter ? 0.75 : 0.4),
+          );
           const dirY =
             Math.abs(dyAfter) > 1e-3
               ? dyAfter > 0
@@ -2198,11 +2299,28 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
           const maxAY = Math.max(origAY, defenseLineY - 0.5);
           const maxBY = Math.max(origBY, defenseLineY - 0.5);
 
-          a.y = clamp(origAY + dirY * pushY * weightA, minAY, maxAY);
-          b.y = clamp(origBY - dirY * pushY * weightB, minBY, maxBY);
+          const nextAY = origAY + dirY * pushY * weightA;
+          const nextBY = origBY - dirY * pushY * weightB;
+          const clampedAY = clamp(nextAY, minAY, maxAY);
+          const clampedBY = clamp(nextBY, minBY, maxBY);
+          const blockedAY = nextAY - clampedAY;
+          const blockedBY = nextBY - clampedBY;
+          a.y = weightA > 0 ? clamp(clampedAY - blockedBY, minAY, maxAY) : clampedAY;
+          b.y = weightB > 0 ? clamp(clampedBY - blockedAY, minBY, maxBY) : clampedBY;
+          if (!hadDeepOverlap) {
+            const finalDx = a.x - b.x;
+            const finalDy = a.y - b.y;
+            if (finalDx * finalDx + finalDy * finalDy < (minDist * 0.7) * (minDist * 0.7)) {
+              hadDeepOverlap = true;
+            }
+          }
         }
       }
     }
+    }
+      if (!hadDeepOverlap) {
+        break;
+      }
     }
   }
 
@@ -2571,6 +2689,30 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
       const stopY = state.world.defenseLineY - asher.stopRange!;
       if (asher.y >= stopY) {
         asher.vy = 0;
+        if (!asher.isBoss && (asher.rangedAttackIntervalTicks ?? 0) > 0) {
+          const nextCd = (asher.rangedCooldownTicks ?? asher.rangedAttackIntervalTicks!) - 1;
+          if (nextCd <= 0) {
+            asher.rangedCooldownTicks = asher.rangedAttackIntervalTicks!;
+            const spitDamage =
+              effectiveBreachMult === 1
+                ? asher.contactDamage
+                : Math.round(asher.contactDamage * effectiveBreachMult);
+            if (spitDamage > 0) {
+              state.hp = Math.max(0, state.hp - spitDamage);
+              events.push({
+                type: 'turret_hit',
+                tick: state.tick,
+                targetId: asher.id,
+                damage: spitDamage,
+                remainingHp: state.hp,
+                sourceX: asher.x,
+                sourceY: asher.y,
+              });
+            }
+          } else {
+            asher.rangedCooldownTicks = nextCd;
+          }
+        }
       } else {
         if (asher.tidebringerId === undefined && asher.vy === 0 && asher.speed > 0) {
           asher.vy = asher.speed;
