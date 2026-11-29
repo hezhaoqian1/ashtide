@@ -3,6 +3,9 @@ import {
   ASHLINGS,
   FIELD_TUNINGS,
   RULE_CARD_DRAFT_TIDES,
+  TIDEBRINGERS,
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGER_BY_TIDE,
   TIDES,
   TURRETS,
   TURRET_IDS,
@@ -17,6 +20,7 @@ import {
 import type {
   AshlingDef,
   CardEffect,
+  TidebringerDef,
   TideDef,
   TurretDef,
   UpgradeCardDef,
@@ -30,12 +34,14 @@ function cloneBundle(): {
   cards: UpgradeCardDef[];
   ashlings: AshlingDef[];
   tides: TideDef[];
+  tidebringers: TidebringerDef[];
 } {
   return {
     turrets: [...TURRETS],
     cards: [...UPGRADE_CARDS],
     ashlings: [...ASHLINGS],
     tides: [...TIDES],
+    tidebringers: [...TIDEBRINGERS],
   };
 }
 
@@ -1306,5 +1312,264 @@ describe('Ashtide game data validation', () => {
     expect(badTuningRes.ok).toBe(false);
     expect(badTuningRes.errors.some((e) => e.includes('damageBonusRatio'))).toBe(true);
     expect(badTuningRes.errors.some((e) => e.includes('forbidden clone term'))).toBe(true);
+  });
+
+  it('validates Tidebringer #1 (铁脊执潮者) contract, lookups, 3-phase invariants, 2D anti-soft-lock, and originality', () => {
+    expect(TIDEBRINGERS.length).toBeGreaterThanOrEqual(1);
+    const ironspine = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    expect(ironspine).toBeDefined();
+    expect(ironspine.tideNumber).toBe(5);
+    expect(TIDEBRINGER_BY_TIDE[5]).toBe(ironspine);
+    expect(ironspine.phases.length).toBe(3);
+    expect(ironspine.phases.map((p) => p.phaseIndex)).toEqual([1, 2, 3]);
+    expect(ironspine.phases[0].hpThresholdRatio).toBe(1);
+    expect(ironspine.phases[1].hpThresholdRatio).toBeLessThan(ironspine.phases[0].hpThresholdRatio);
+    expect(ironspine.phases[2].hpThresholdRatio).toBeLessThan(ironspine.phases[1].hpThresholdRatio);
+
+    // Full real bundle with Tidebringers passes cleanly
+    const okRes = validateGameData({
+      turrets: TURRETS,
+      cards: UPGRADE_CARDS,
+      ashlings: ASHLINGS,
+      tides: TIDES,
+      tunings: FIELD_TUNINGS,
+      tidebringers: TIDEBRINGERS,
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.errors).toEqual([]);
+
+    // 1. Rejects non-elite tideNumber
+    const badTideNum = cloneBundle();
+    badTideNum.tidebringers = [{ ...ironspine, tideNumber: 4 }];
+    const tideNumRes = validateGameData(badTideNum);
+    expect(tideNumRes.ok).toBe(false);
+    expect(tideNumRes.errors.some((e) => e.includes('tideNumber'))).toBe(true);
+
+    // 2. Rejects non-descending phase hpThresholdRatio
+    const badThresholds = cloneBundle();
+    badThresholds.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          { ...ironspine.phases[1], hpThresholdRatio: 0.3 },
+          { ...ironspine.phases[2], hpThresholdRatio: 0.5 },
+        ],
+      },
+    ];
+    const threshRes = validateGameData(badThresholds);
+    expect(threshRes.ok).toBe(false);
+    expect(threshRes.errors.some((e) => e.includes('strictly less'))).toBe(true);
+
+    // 3. Rejects 2D soft-lock stopRange (> 754 for min turret range 760 with lane half-width 95)
+    const badStopRange = cloneBundle();
+    badStopRange.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          { ...ironspine.phases[1], stopRange: 755 },
+          ironspine.phases[2],
+        ],
+      },
+    ];
+    const stopRes = validateGameData(badStopRange);
+    expect(stopRes.ok).toBe(false);
+    expect(stopRes.errors.some((e) => e.includes('soft-lock'))).toBe(true);
+
+    // 4. Rejects broken summon.ashlingId reference
+    const badSummon = cloneBundle();
+    badSummon.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          {
+            ...ironspine.phases[1],
+            summon: { ...ironspine.phases[1].summon!, ashlingId: 'nonexistent-ashling' },
+          },
+          ironspine.phases[2],
+        ],
+      },
+    ];
+    const summonRes = validateGameData(badSummon);
+    expect(summonRes.ok).toBe(false);
+    expect(summonRes.errors.some((e) => e.includes('does not exist in ashlings'))).toBe(true);
+
+    // 5. Rejects forbidden terminology in Tidebringer name/phase names
+    const badName = cloneBundle();
+    badName.tidebringers = [{ ...ironspine, name: '铁脊 Boss' }];
+    const nameRes = validateGameData(badName);
+    expect(nameRes.ok).toBe(false);
+    expect(nameRes.errors.some((e) => e.includes('forbidden clone term'))).toBe(true);
+
+    // 6. Rejects empty tidebringers array, unregistered TIDEBRINGER_IDS, and duplicate id / tideNumber
+    const emptyTb = cloneBundle();
+    emptyTb.tidebringers = [];
+    const emptyTbRes = validateGameData(emptyTb);
+    expect(emptyTbRes.ok).toBe(false);
+    expect(emptyTbRes.errors.some((e) => e.includes('at least 1 Tidebringer'))).toBe(true);
+
+    const unknownIdTb = cloneBundle();
+    unknownIdTb.tidebringers = [{ ...ironspine, id: 'tidebringer-unregistered' as TidebringerDef['id'] }];
+    const unknownIdRes = validateGameData(unknownIdTb);
+    expect(unknownIdRes.ok).toBe(false);
+    expect(unknownIdRes.errors.some((e) => e.includes('TIDEBRINGER_IDS'))).toBe(true);
+
+    const dupIdAndTideTb = cloneBundle();
+    dupIdAndTideTb.tidebringers = [ironspine, { ...ironspine }];
+    const dupIdAndTideRes = validateGameData(dupIdAndTideTb);
+    expect(dupIdAndTideRes.ok).toBe(false);
+    expect(dupIdAndTideRes.errors.some((e) => e.includes('duplicate tidebringer id'))).toBe(true);
+    expect(dupIdAndTideRes.errors.some((e) => e.includes('duplicate tidebringer tideNumber'))).toBe(true);
+
+    const dupTideOnlyTb = cloneBundle();
+    dupTideOnlyTb.tidebringers = [
+      ironspine,
+      { ...ironspine, id: 'tidebringer-second' as TidebringerDef['id'] },
+    ];
+    const dupTideOnlyRes = validateGameData(dupTideOnlyTb);
+    expect(dupTideOnlyRes.ok).toBe(false);
+    expect(dupTideOnlyRes.errors.some((e) => e.includes('duplicate tidebringer tideNumber'))).toBe(true);
+
+    // 7. Rejects dead periodic summon cap (maxTotalSummons === onEnterCount when periodicCount > 0), direct NaN cap, & NaN-masked negative cap
+    const deadPeriodic = cloneBundle();
+    deadPeriodic.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          {
+            ...ironspine.phases[1],
+            summon: { ...ironspine.phases[1].summon!, maxTotalSummons: ironspine.phases[1].summon!.onEnterCount },
+          },
+          ironspine.phases[2],
+        ],
+      },
+    ];
+    const deadPeriodicRes = validateGameData(deadPeriodic);
+    expect(deadPeriodicRes.ok).toBe(false);
+    expect(deadPeriodicRes.errors.some((e) => e.includes('maxTotalSummons'))).toBe(true);
+
+    const directNanCap = cloneBundle();
+    directNanCap.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          {
+            ...ironspine.phases[1],
+            summon: { ...ironspine.phases[1].summon!, maxTotalSummons: Number.NaN },
+          },
+          ironspine.phases[2],
+        ],
+      },
+    ];
+    const directNanCapRes = validateGameData(directNanCap);
+    expect(directNanCapRes.ok).toBe(false);
+    expect(directNanCapRes.errors.some((e) => e.includes('maxTotalSummons'))).toBe(true);
+
+    const nanMaskCap = cloneBundle();
+    nanMaskCap.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          {
+            ...ironspine.phases[1],
+            summon: { ...ironspine.phases[1].summon!, onEnterCount: Number.NaN, maxTotalSummons: -5 },
+          },
+          ironspine.phases[2],
+        ],
+      },
+    ];
+    const nanMaskRes = validateGameData(nanMaskCap);
+    expect(nanMaskRes.ok).toBe(false);
+    expect(nanMaskRes.errors.some((e) => e.includes('maxTotalSummons'))).toBe(true);
+
+    // 8. Rejects shieldDamageReduction > 0 without shieldGrantRatio, bad lunge_surge window, and unreachable ranged_barrage
+    const orphanDr = cloneBundle();
+    orphanDr.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          { ...ironspine.phases[1], shieldGrantRatio: 0, shieldDamageReduction: 0.4 },
+          ironspine.phases[2],
+        ],
+      },
+    ];
+    expect(validateGameData(orphanDr).errors.some((e) => e.includes('shieldGrantRatio > 0'))).toBe(true);
+
+    const badLunge = cloneBundle();
+    badLunge.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          ironspine.phases[1],
+          {
+            ...ironspine.phases[2],
+            pressure: {
+              kind: 'lunge_surge',
+              intervalSec: 1.5,
+              telegraphSec: 0.8,
+              durationSec: 0.8,
+              speedMultiplier: 2,
+              surgeKnockbackResist: 0.9,
+            },
+          },
+        ],
+      },
+    ];
+    expect(validateGameData(badLunge).errors.some((e) => e.includes('telegraphSec + durationSec'))).toBe(true);
+
+    const softlockBarrage = cloneBundle();
+    softlockBarrage.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          {
+            ...ironspine.phases[1],
+            stopRange: 440,
+            pressure: {
+              kind: 'ranged_barrage',
+              range: 755,
+              intervalSec: 4,
+              telegraphSec: 0.8,
+              projectileCount: 3,
+              damagePerHit: 5,
+            },
+          },
+          ironspine.phases[2],
+        ],
+      },
+    ];
+    expect(validateGameData(softlockBarrage).errors.some((e) => e.includes('soft-lock'))).toBe(true);
+
+    const deadBarrage = cloneBundle();
+    deadBarrage.tidebringers = [
+      {
+        ...ironspine,
+        phases: [
+          ironspine.phases[0],
+          {
+            ...ironspine.phases[1],
+            stopRange: 500,
+            pressure: {
+              kind: 'ranged_barrage',
+              range: 400,
+              intervalSec: 4,
+              telegraphSec: 0.8,
+              projectileCount: 3,
+              damagePerHit: 5,
+            },
+          },
+          ironspine.phases[2],
+        ],
+      },
+    ];
+    expect(validateGameData(deadBarrage).errors.some((e) => e.includes('shorter than phase stopRange'))).toBe(true);
   });
 });
