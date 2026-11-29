@@ -229,6 +229,13 @@ export function adaptSimEventsToRenderEvents(
 ): RenderSimEvent[] {
   const ctx = extractContext(stateOrContext);
   const out: RenderSimEvent[] = [];
+  const overheatBlastTicks = new Set<number>();
+  for (const ev of events) {
+    if (ev.type === 'overheat_blast') {
+      overheatBlastTicks.add(ev.tick);
+    }
+  }
+  const emittedOverheatTicks = new Set<number>();
 
   for (const ev of events) {
     switch (ev.type) {
@@ -281,7 +288,12 @@ export function adaptSimEventsToRenderEvents(
         break;
       }
       case 'overheat':
-        if (ev.entered) {
+        if (
+          ev.entered &&
+          !overheatBlastTicks.has(ev.tick) &&
+          !emittedOverheatTicks.has(ev.tick)
+        ) {
+          emittedOverheatTicks.add(ev.tick);
           out.push({
             type: 'overheat',
             x: ctx?.turretX ?? 0,
@@ -292,13 +304,16 @@ export function adaptSimEventsToRenderEvents(
         }
         break;
       case 'overheat_blast':
-        out.push({
-          type: 'overheat',
-          x: ev.x,
-          y: ev.y,
-          heat: ctx?.heat ?? 100,
-          maxHeat: ctx?.maxHeat ?? 100,
-        });
+        if (!emittedOverheatTicks.has(ev.tick)) {
+          emittedOverheatTicks.add(ev.tick);
+          out.push({
+            type: 'overheat',
+            x: ev.x,
+            y: ev.y,
+            heat: ctx?.heat ?? 100,
+            maxHeat: ctx?.maxHeat ?? 100,
+          });
+        }
         break;
       case 'turret_hit': {
         const tx = ctx?.turretX ?? ev.sourceX;

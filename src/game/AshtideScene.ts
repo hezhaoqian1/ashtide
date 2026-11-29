@@ -976,7 +976,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const shakeSuspended = hitstopStep.frozen || this.hitstopController.isFrozen;
-    this.applyCameraShake(effDt, shakeSuspended);
+    this.applyCameraShake(rawDt, shakeSuspended);
     this.renderWorld(this.currentRenderAlpha);
     this.renderHud();
     this.renderOverlays();

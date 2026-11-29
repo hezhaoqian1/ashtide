@@ -1356,6 +1356,91 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
     expect(s.cameraShake.getActivePulseCount()).toBe(1);
     expect(s.cameraShake.getTraumaBudgetUsed()).toBeCloseTo(6.5, 2);
   });
+
+  it('Audit Defect #5.3a: CameraShakeController ages already-started pulses and refills traumaBudgetUsed during suspended hitstop freeze', () => {
+    const shake = new CameraShakeController();
+    shake.trigger('kill', Math.PI / 2); // pulse1: duration 145ms
+    // Start pulse1 (sampledOnce becomes true) and advance to 100ms elapsed (45ms remaining)
+    const startOff = shake.sample(16, false);
+    expect(Math.hypot(startOff.x, startOff.y)).toBeGreaterThan(2.0);
+    shake.sample(100, false);
+    expect(shake.getActivePulseCount()).toBe(1);
+
+    // Hitstop starts and queues fresh pulse2 (sampledOnce = false, duration 145ms)
+    shake.trigger('kill', -Math.PI / 2);
+    expect(shake.getActivePulseCount()).toBe(2);
+    const budgetBeforeFreeze = shake.getTraumaBudgetUsed();
+
+    // 3 frozen frames of 20ms (60ms total > 45ms remaining on pulse1)
+    expect(shake.sample(20, true)).toEqual({ x: 0, y: 0 });
+    expect(shake.sample(20, true)).toEqual({ x: 0, y: 0 });
+    expect(shake.sample(20, true)).toEqual({ x: 0, y: 0 });
+
+    // pulse1 MUST have expired cleanly during freeze; ONLY freshly queued pulse2 remains poised!
+    expect(shake.getActivePulseCount()).toBe(1);
+    expect(shake.getTraumaBudgetUsed()).toBeCloseTo(
+      Math.max(0, budgetBeforeFreeze - (MAX_TRAUMA_PER_SEC * 60) / 1000),
+      4,
+    );
+
+    // Unfreezing delivers crisp full recoil from pulse2 alone
+    const postFreeze = shake.sample(16, false);
+    expect(Math.hypot(postFreeze.x, postFreeze.y)).toBeGreaterThan(1.5);
+    expect(Math.hypot(postFreeze.x, postFreeze.y)).toBeLessThanOrEqual(MAX_SHAKE_PX + 1e-6);
+  });
+
+  it('Audit Defect #5.3b: AshtideScene passes rawDt to applyCameraShake during hitstop so pre-hitstop shakes expire cleanly during freeze', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+    // Keep simulation idle (no spontaneous hits) so we isolate pre-hitstop pulse aging
+    s.sim.tideState.pendingSpawns = [];
+    s.sim.ashers = [];
+
+    // Trigger pre-hitstop pulse1 directly (e.g., from an earlier crit: 125ms duration) and advance 96ms live
+    s.cameraShake.trigger('crit', Math.PI / 2);
+    scene.update(16, 16); // marks sampledOnce = true
+    scene.update(64, 48); // elapsedMs = 48
+    scene.update(112, 48); // elapsedMs = 96 (29ms remaining on 125ms pulse1)
+    expect(s.cameraShake.getActivePulseCount()).toBe(1);
+
+    // Now a kill triggers 56ms hitstop + fresh pulse2 (145ms)
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 20,
+        targetId: 99,
+        kind: 'ash_crawler',
+        x: 270,
+        y: 350,
+        radius: 17,
+        angle: -Math.PI / 2,
+        overkillDamage: 10,
+        isCrit: false,
+        isBoss: false,
+        isSplit: false,
+        reward: 10,
+      },
+    ]);
+    expect(s.hitstopController.remainingMs).toBe(56);
+    expect(s.cameraShake.getActivePulseCount()).toBe(2);
+
+    // Step 2 frozen frames (20ms + 20ms = 40ms > 29ms remaining on pulse1, while still frozen with 16ms left)
+    scene.update(132, 20);
+    expect(s.scrollX).toBe(0);
+    expect(s.scrollY).toBe(0);
+    scene.update(152, 20);
+    expect(s.scrollX).toBe(0);
+    expect(s.scrollY).toBe(0);
+    expect(s.hitstopController.isFrozen).toBe(true);
+    // pulse1 MUST already have expired during freeze (only fresh pulse2 remains poised!)
+    expect(s.cameraShake.getActivePulseCount()).toBe(1);
+
+    // Final unfreeze frame (20ms -> 16ms freeze + 4ms live) delivers pulse2 cleanly
+    scene.update(172, 20);
+    expect(s.hitstopController.isFrozen).toBe(false);
+    expect(Math.hypot(s.scrollX, s.scrollY)).toBeGreaterThan(1.5);
+  });
 });
 
 describe('Defect #6: overheat_blast full-road-width horizontal blast band alignment', () => {

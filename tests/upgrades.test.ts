@@ -2065,3 +2065,253 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(wagerTuningState.tide).toBe(3);
   });
 });
+
+describe('Audit Defects #1 & #6: pierce+ricochet synergy and center-to-center ricochet reach', () => {
+  it('Audit Defect #1 [P0]: piercing projectile with ballistics-ricochet-edge ricochets to flanking target on first hit while continuing forward and staying deterministic', () => {
+    const ricoEff = getCardEffect('ballistics-ricochet-edge', 'ricochet_on_hit');
+
+    function runPierceRicochet(seed: number): {
+      readonly target1Hp: number;
+      readonly target2Hp: number;
+      readonly target3Hp: number;
+      readonly target4Hp: number;
+      readonly sawChildBounce: boolean;
+      readonly hashes: string[];
+    } {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          pierce: 2,
+          damage: 100,
+          spreadRad: 0,
+          critChance: 0,
+          projectileSpeed: 960,
+          projectileRadius: 5,
+        },
+        tideProvider: () => ({
+          tide: 1,
+          name: '贯穿跳弹测试第 1 潮',
+          isBossTide: false,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'primary', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [270],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'flanker', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [330],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'collinear_rear', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [270],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'rear_flanker', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [330],
+            },
+          ],
+        }),
+      });
+      expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+
+      // Spawn all 4 stationary targets without firing and pin exact coordinates
+      stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+      expect(state.ashers.length).toBe(4);
+      const t1 = state.ashers.find((a) => a.kind === 'primary')!;
+      const t2 = state.ashers.find((a) => a.kind === 'flanker')!;
+      const t3 = state.ashers.find((a) => a.kind === 'collinear_rear')!;
+      const t4 = state.ashers.find((a) => a.kind === 'rear_flanker')!;
+      t1.x = 270;
+      t1.y = 400;
+      t2.x = 330;
+      t2.y = 400;
+      t3.x = 270;
+      t3.y = 260;
+      t4.x = 330;
+      t4.y = 260;
+
+      const hashes: string[] = [hashSimState(state)];
+      let sawChildBounce = false;
+
+      // Fire 1 straight-up shot at (270, 200) and let both pierced bolt and ricochet finish flight
+      for (let t = 0; t < 60; t += 1) {
+        stepSim(state, { aimX: 270, aimY: 200, holdFire: t === 0 });
+        hashes.push(hashSimState(state));
+        if (
+          state.projectiles.some(
+            (p) => p.bouncedCount === 1 && p.bouncesLeft === 0 && p.pierceLeft === 0,
+          )
+        ) {
+          sawChildBounce = true;
+        }
+      }
+
+      return {
+        target1Hp: t1.hp,
+        target2Hp: t2.hp,
+        target3Hp: t3.hp,
+        target4Hp: t4.hp,
+        sawChildBounce,
+        hashes,
+      };
+    }
+
+    const runA = runPierceRicochet(9101);
+    const runB = runPierceRicochet(9101);
+
+    // Primary struck directly with directDamageMultiplier (0.65 -> 65 dmg)
+    expect(runA.target1Hp).toBeCloseTo(500 - 100 * ricoEff.directDamageMultiplier, 3);
+    // Flanking Target #2 at (330, 400) struck by ricochet child with bouncedDamageMultiplier (1.12 -> 112 dmg)
+    expect(runA.target2Hp).toBeCloseTo(500 - 100 * ricoEff.bouncedDamageMultiplier, 3);
+    expect(runA.sawChildBounce).toBe(true);
+    // Collinear Target #3 at (270, 260) struck by continuing pierced bolt (0.65 -> 65 dmg)
+    expect(runA.target3Hp).toBeCloseTo(500 - 100 * ricoEff.directDamageMultiplier, 3);
+    // Target #4 near Target #3 takes 0 damage because continuing bolt's bouncesLeft was consumed on hit #1
+    expect(runA.target4Hp).toBe(500);
+    // Byte-identical tick-by-tick state hash determinism
+    expect(runA.hashes).toEqual(runB.hashes);
+  });
+
+  it('Audit Defect #6 [P2]: measures ricochet search eligibility from struck target center (asher.x, asher.y) rather than front impact rim', () => {
+    const ricoEff = getCardEffect('ballistics-ricochet-edge', 'ricochet_on_hit');
+
+    // Boss (r=28) at (270, 350) + rear escort (r=17) at (270, 240):
+    // Center-to-center distance = 110px <= 118 * 1.15 (135.7px), whereas front impact rim is at y=383 (143px > 135.7px).
+    const state = createSimState(9601, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        pierce: 0,
+        damage: 100,
+        spreadRad: 0,
+        critChance: 0,
+        projectileSpeed: 960,
+        projectileRadius: 5,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '首领跳弹测距第 1 潮',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: {
+              ...makeWardenSpec(5),
+              id: 'boss_center',
+              maxHp: 1000,
+              maxShield: 0,
+              armor: 0,
+              speed: 0,
+              radius: 28,
+              isBoss: true,
+            },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'rear_escort', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+
+    stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+    expect(state.ashers.length).toBe(2);
+    const boss = state.ashers.find((a) => a.kind === 'boss_center')!;
+    const escort = state.ashers.find((a) => a.kind === 'rear_escort')!;
+    boss.x = 270;
+    boss.y = 350;
+    escort.x = 270;
+    escort.y = 240;
+
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(state, { aimX: 270, aimY: 200, holdFire: t === 0 });
+    }
+
+    expect(boss.hp).toBeCloseTo(1000 - 100 * ricoEff.directDamageMultiplier, 3);
+    expect(escort.hp).toBeCloseTo(500 - 100 * ricoEff.bouncedDamageMultiplier, 3);
+
+    // Escort placed strictly outside center-to-center radius (140px > 135.7px) must NOT be hit
+    const outOfRangeState = createSimState(9602, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        pierce: 0,
+        damage: 100,
+        spreadRad: 0,
+        critChance: 0,
+        projectileSpeed: 960,
+        projectileRadius: 5,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '首领跳弹越界第 1 潮',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: {
+              ...makeWardenSpec(5),
+              id: 'boss_center',
+              maxHp: 1000,
+              maxShield: 0,
+              armor: 0,
+              speed: 0,
+              radius: 28,
+              isBoss: true,
+            },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'far_escort', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(outOfRangeState, 'ballistics-ricochet-edge')).toBe(true);
+    stepSim(outOfRangeState, { aimX: 270, aimY: 200, holdFire: false });
+    const farBoss = outOfRangeState.ashers.find((a) => a.kind === 'boss_center')!;
+    const farEscort = outOfRangeState.ashers.find((a) => a.kind === 'far_escort')!;
+    farBoss.x = 270;
+    farBoss.y = 350;
+    farEscort.x = 270;
+    farEscort.y = 210; // 140px > 135.7px
+
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(outOfRangeState, { aimX: 270, aimY: 200, holdFire: t === 0 });
+    }
+    expect(farBoss.hp).toBeCloseTo(1000 - 100 * ricoEff.directDamageMultiplier, 3);
+    expect(farEscort.hp).toBe(500);
+  });
+});

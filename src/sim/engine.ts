@@ -934,6 +934,118 @@ function computeRicochetDirection(
   return { nx: 0, ny: -1 };
 }
 
+function findRicochetTarget(
+  state: SimState,
+  sourceAsher: Asher,
+  excludeIds: readonly number[],
+  ricochetMaxDistSq: number,
+): Asher | null {
+  let nextTarget: Asher | null = null;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (let m = 0; m < state.ashers.length; m += 1) {
+    const other = state.ashers[m]!;
+    if (
+      other.hp <= 0 ||
+      other.y + other.radius <= TOP_ENGAGE_Y ||
+      excludeIds.includes(other.id)
+    ) {
+      continue;
+    }
+    const dx = other.x - sourceAsher.x;
+    const dy = other.y - sourceAsher.y;
+    const distSq = dx * dx + dy * dy;
+    if (distSq <= ricochetMaxDistSq) {
+      if (
+        distSq < bestDistSq ||
+        (distSq === bestDistSq && nextTarget !== null && other.id < nextTarget.id)
+      ) {
+        bestDistSq = distSq;
+        nextTarget = other;
+      }
+    }
+  }
+  return nextTarget;
+}
+
+function collectReservedPierceIds(
+  state: SimState,
+  proj: Projectile,
+  candidate: SweptHitCandidate,
+): number[] {
+  if (proj.pierceLeft <= 0) {
+    return [];
+  }
+  const speedSq = proj.vx * proj.vx + proj.vy * proj.vy;
+  if (speedSq <= 1e-9) {
+    return [];
+  }
+  const rayHits: Array<{ readonly id: number; readonly along: number }> = [];
+  for (let m = 0; m < state.ashers.length; m += 1) {
+    const other = state.ashers[m]!;
+    if (
+      other.hp <= 0 ||
+      other.y + other.radius <= TOP_ENGAGE_Y ||
+      proj.hitIds.includes(other.id)
+    ) {
+      continue;
+    }
+    const dx = other.x - candidate.hitX;
+    const dy = other.y - candidate.hitY;
+    const projDot = dx * proj.vx + dy * proj.vy;
+    if (projDot <= 0) {
+      continue;
+    }
+    const t = projDot / speedSq;
+    const closestX = candidate.hitX + proj.vx * t;
+    const closestY = candidate.hitY + proj.vy * t;
+    const perpDx = other.x - closestX;
+    const perpDy = other.y - closestY;
+    const combinedR = proj.radius + other.radius;
+    if (perpDx * perpDx + perpDy * perpDy <= combinedR * combinedR) {
+      rayHits.push({ id: other.id, along: t });
+    }
+  }
+  if (rayHits.length === 0) {
+    return [];
+  }
+  rayHits.sort((a, b) => (a.along !== b.along ? a.along - b.along : a.id - b.id));
+  const limit = Math.min(proj.pierceLeft, rayHits.length);
+  const reserved: number[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    reserved.push(rayHits[i]!.id);
+  }
+  return reserved;
+}
+
+function resolveRicochetVelocity(
+  state: SimState,
+  proj: Projectile,
+  candidate: SweptHitCandidate,
+  excludeIds: readonly number[],
+  ricochetMaxDistSq: number,
+): { readonly vx: number; readonly vy: number } | null {
+  const nextTarget = findRicochetTarget(
+    state,
+    candidate.asher,
+    excludeIds,
+    ricochetMaxDistSq,
+  );
+  if (nextTarget === null) {
+    return null;
+  }
+  const speed = Math.hypot(proj.vx, proj.vy);
+  const { nx, ny } = computeRicochetDirection(
+    candidate.hitX,
+    candidate.hitY,
+    nextTarget,
+    proj.vx,
+    proj.vy,
+    speed,
+    state.world.defenseLineY,
+  );
+  return { vx: nx * speed, vy: ny * speed };
+}
+
 function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   const survivingProjectiles: Projectile[] = [];
   const minX = -PROJECTILE_DESPAWN_MARGIN;
@@ -1008,6 +1120,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
 
     const shotAngle = Math.atan2(proj.vy, proj.vx);
     let consumed = false;
+    const spawnedRicochets: Projectile[] = [];
 
     for (let k = 0; k < candidates.length; k += 1) {
       const candidate = candidates[k]!;
@@ -1034,51 +1147,65 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
       );
 
       if (proj.pierceLeft > 0) {
+        if (proj.bouncesLeft > 0) {
+          const reservedPierceIds = collectReservedPierceIds(state, proj, candidate);
+          const childExcludeIds =
+            reservedPierceIds.length > 0
+              ? [...proj.hitIds, ...reservedPierceIds]
+              : [...proj.hitIds];
+          const ricochetVel = resolveRicochetVelocity(
+            state,
+            proj,
+            candidate,
+            childExcludeIds,
+            ricochetMaxDistSq,
+          );
+          if (ricochetVel !== null) {
+            const childId = state.nextEntityId;
+            state.nextEntityId += 1;
+            const childDamage =
+              sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
+            spawnedRicochets.push({
+              id: childId,
+              weaponId: proj.weaponId,
+              x: candidate.hitX,
+              y: candidate.hitY,
+              prevX: candidate.hitX,
+              prevY: candidate.hitY,
+              vx: ricochetVel.vx,
+              vy: ricochetVel.vy,
+              radius: proj.radius,
+              damage: childDamage,
+              baseDamage: proj.baseDamage,
+              isCrit: proj.isCrit,
+              pierceLeft: 0,
+              piercedCount: 0,
+              bouncesLeft: proj.bouncesLeft - 1,
+              bouncedCount: proj.bouncedCount + 1,
+              hitIds: childExcludeIds,
+              lifeTicks: 0,
+            });
+            proj.bouncesLeft = 0;
+          }
+        }
         proj.pierceLeft -= 1;
         proj.piercedCount += 1;
       } else if (proj.bouncesLeft > 0) {
-        let nextTarget: Asher | null = null;
-        let bestDistSq = Number.POSITIVE_INFINITY;
-        for (let m = 0; m < state.ashers.length; m += 1) {
-          const other = state.ashers[m]!;
-          if (
-            other.hp <= 0 ||
-            other.y + other.radius <= TOP_ENGAGE_Y ||
-            proj.hitIds.includes(other.id)
-          ) {
-            continue;
-          }
-          const dx = other.x - candidate.hitX;
-          const dy = other.y - candidate.hitY;
-          const distSq = dx * dx + dy * dy;
-          if (distSq <= ricochetMaxDistSq) {
-            if (
-              distSq < bestDistSq ||
-              (distSq === bestDistSq && nextTarget !== null && other.id < nextTarget.id)
-            ) {
-              bestDistSq = distSq;
-              nextTarget = other;
-            }
-          }
-        }
+        const ricochetVel = resolveRicochetVelocity(
+          state,
+          proj,
+          candidate,
+          proj.hitIds,
+          ricochetMaxDistSq,
+        );
 
-        if (nextTarget !== null) {
-          const speed = Math.hypot(proj.vx, proj.vy);
-          const { nx, ny } = computeRicochetDirection(
-            candidate.hitX,
-            candidate.hitY,
-            nextTarget,
-            proj.vx,
-            proj.vy,
-            speed,
-            state.world.defenseLineY,
-          );
+        if (ricochetVel !== null) {
           proj.prevX = candidate.hitX;
           proj.prevY = candidate.hitY;
           proj.x = candidate.hitX;
           proj.y = candidate.hitY;
-          proj.vx = nx * speed;
-          proj.vy = ny * speed;
+          proj.vx = ricochetVel.vx;
+          proj.vy = ricochetVel.vy;
           proj.bouncesLeft -= 1;
           proj.bouncedCount += 1;
           proj.damage =
@@ -1107,6 +1234,17 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
       proj.y <= maxY
     ) {
       survivingProjectiles.push(proj);
+    }
+    for (let s = 0; s < spawnedRicochets.length; s += 1) {
+      const child = spawnedRicochets[s]!;
+      if (
+        child.x >= minX &&
+        child.x <= maxX &&
+        child.y >= minY &&
+        child.y <= maxY
+      ) {
+        survivingProjectiles.push(child);
+      }
     }
   }
 

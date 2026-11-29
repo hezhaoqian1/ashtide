@@ -43,6 +43,12 @@ export interface OverPenTrailSegment {
 const MAX_RECOIL_OFFSET_PX = 10;
 const RECOIL_RETURN_PX_PER_SEC = 62;
 const BOSS_SPAWN_TRAUMA = 0.62;
+const MAX_NORMAL_TRAUMA_PER_SEC = 1.6;
+const ZERO_SHAKE: ShakeSample = {
+  offsetX: 0,
+  offsetY: 0,
+  rotationRad: 0,
+};
 
 const WEAPON_RECOIL_PX: Record<WeaponKind, number> = {
   heavy_cannon: 9,
@@ -72,6 +78,7 @@ export class FeedbackPipeline {
   private currentAccessibility: AccessibilitySettings;
   private currentFeelConfig: FeelConfig;
   private currentRecoilOffset = 0;
+  private normalTraumaBudgetUsed = 0;
 
   constructor(options: FeedbackPipelineOptions = {}) {
     this.currentAccessibility = normalizeAccessibility(
@@ -177,11 +184,20 @@ export class FeedbackPipeline {
         return;
       }
       batchNormalEventCount += 1;
-      const attenuated = amount / Math.sqrt(batchNormalEventCount);
-      const remainingBudget = Math.max(0, MAX_BATCH_NORMAL_TRAUMA - batchNormalTraumaAdded);
-      const applied = Math.min(attenuated, remainingBudget);
+      const remainingSecBudget = Math.max(
+        0,
+        MAX_NORMAL_TRAUMA_PER_SEC - this.normalTraumaBudgetUsed,
+      );
+      const secBudgetFactor = remainingSecBudget / MAX_NORMAL_TRAUMA_PER_SEC;
+      const attenuated = (amount / Math.sqrt(batchNormalEventCount)) * secBudgetFactor;
+      const remainingBatchBudget = Math.max(0, MAX_BATCH_NORMAL_TRAUMA - batchNormalTraumaAdded);
+      const applied = Math.min(attenuated, remainingBatchBudget, remainingSecBudget);
       if (applied > 0) {
         batchNormalTraumaAdded += applied;
+        this.normalTraumaBudgetUsed = Math.min(
+          MAX_NORMAL_TRAUMA_PER_SEC,
+          this.normalTraumaBudgetUsed + applied,
+        );
         this.screenShake.addTrauma(applied, dirX, dirY, false);
       }
     };
@@ -319,10 +335,17 @@ export class FeedbackPipeline {
     const effDt = hitstopStep.effectiveDtMs;
     const frozenDt = Math.max(0, dt - effDt);
 
-    // Hit flash and damage-number reveal countdowns advance in real time so 32ms armored flashes
-    // remain accurate and numbers emerge right as hitstop ends ("停 → 亮 → 数字").
+    // Hit flash, normal-trauma leaky bucket, and damage-number reveal countdowns advance in real
+    // time so 32ms armored flashes stay accurate, sustained combat trauma stays bounded, and
+    // numbers emerge right as hitstop ends ("停 → 亮 → 数字").
     if (dt > 0) {
       this.hitFlash.update(dt);
+      if (this.normalTraumaBudgetUsed > 0) {
+        this.normalTraumaBudgetUsed = Math.max(
+          0,
+          this.normalTraumaBudgetUsed - (MAX_NORMAL_TRAUMA_PER_SEC * dt) / 1000,
+        );
+      }
     }
     if (frozenDt > 0) {
       this.damageNumbers.advancePendingReveals(frozenDt);
@@ -338,7 +361,9 @@ export class FeedbackPipeline {
       );
     }
 
-    const shakeOffset = this.screenShake.sample(this.currentAccessibility);
+    const shakeOffset = hitstopStep.frozen
+      ? ZERO_SHAKE
+      : this.screenShake.sample(this.currentAccessibility);
     return {
       frozen: hitstopStep.frozen,
       effectiveDtMs: effDt,
@@ -353,5 +378,6 @@ export class FeedbackPipeline {
     this.screenShake.reset();
     this.particles.clear();
     this.currentRecoilOffset = 0;
+    this.normalTraumaBudgetUsed = 0;
   }
 }

@@ -3093,4 +3093,167 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     expect(mainTexts[0]?.metrics.fontSize).toBe(28);
     expect(mainTexts[0]?.updateTextCalls).toBe(slot0UpdatesBefore + 1);
   });
+
+  it('[Audit Defect #5.1a] returns strict ZERO_SHAKE from FeedbackPipeline.step() during hitstop freeze and resumes cleanly on unfreeze', () => {
+    const freezePipe = new FeedbackPipeline({ seed: 501 });
+    freezePipe.ingest([
+      {
+        type: 'hit',
+        targetId: 'e-freeze',
+        x: 270,
+        y: 300,
+        damage: 96,
+        isCrit: true,
+        shieldDamage: 0,
+        hpDamage: 96,
+        armorMitigated: false,
+        hardness: 0.2,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    const frozenStep1 = freezePipe.step(16);
+    expect(frozenStep1.frozen).toBe(true);
+    expect(frozenStep1.shakeOffset).toEqual({ offsetX: 0, offsetY: 0, rotationRad: 0 });
+    const frozenStep2 = freezePipe.step(16);
+    expect(frozenStep2.frozen).toBe(true);
+    expect(frozenStep2.shakeOffset).toEqual({ offsetX: 0, offsetY: 0, rotationRad: 0 });
+    // After freeze expires (48ms crit hitstop), live shake resumes cleanly
+    const unfrozenStep = freezePipe.step(20);
+    expect(unfrozenStep.frozen).toBe(false);
+    expect(Math.hypot(unfrozenStep.shakeOffset.offsetX, unfrozenStep.shakeOffset.offsetY)).toBeGreaterThan(0);
+  });
+
+  it('[Audit Defect #5.1b] caps sustained rapid-fire normal trauma via 1s leaky bucket over 300 frames while preserving heavy punches', () => {
+    // Sustained rapid multi-hit combat: 300 frames of autocannon fire + 3 hits + kills every 15 frames
+    // must NOT saturate > 50% of frames over 2px displacement
+    const sustainPipe = new FeedbackPipeline({ seed: 502 });
+    const frameMs = 1000 / 60;
+    let framesOver2Px = 0;
+
+    for (let f = 0; f < 300; f += 1) {
+      const batch: RenderSimEvent[] = [
+        {
+          type: 'fire',
+          weaponId: 'autocannon',
+          x: 270,
+          y: 826,
+          angle: -Math.PI / 2,
+        },
+        {
+          type: 'hit',
+          targetId: `t-${f}-0`,
+          x: 240,
+          y: 320,
+          damage: 24,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 24,
+          armorMitigated: false,
+          hardness: 0.2,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+        },
+        {
+          type: 'hit',
+          targetId: `t-${f}-1`,
+          x: 270,
+          y: 320,
+          damage: 24,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 24,
+          armorMitigated: false,
+          hardness: 0.2,
+          piercedCount: 1,
+          angle: -Math.PI / 2,
+        },
+        {
+          type: 'hit',
+          targetId: `t-${f}-2`,
+          x: 300,
+          y: 320,
+          damage: 24,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 24,
+          armorMitigated: false,
+          hardness: 0.2,
+          piercedCount: 2,
+          angle: -Math.PI / 2,
+        },
+      ];
+      if (f > 0 && f % 15 === 0) {
+        batch.push({
+          type: 'kill',
+          targetId: `t-${f}-0`,
+          kind: 'crawler',
+          x: 240,
+          y: 320,
+          radius: 17,
+          angle: -Math.PI / 2,
+          overkillDamage: 8,
+          isBoss: false,
+          isSplit: false,
+        });
+      }
+      sustainPipe.ingest(batch);
+      const stepRes = sustainPipe.step(frameMs);
+      const disp = Math.hypot(stepRes.shakeOffset.offsetX, stepRes.shakeOffset.offsetY);
+      if (disp > 2) {
+        framesOver2Px += 1;
+      }
+    }
+
+    expect(framesOver2Px / 300).toBeLessThan(0.25);
+
+    // Heavy impacts (turret_hit / boss_kill) still punch clearly right after sustained combat
+    sustainPipe.step(80); // clear any residual hitstop
+    sustainPipe.ingest([
+      {
+        type: 'turret_hit',
+        x: 270,
+        y: 860,
+        damage: 15,
+        angle: Math.PI / 2,
+        hpRemaining: 85,
+      },
+    ]);
+    const heavyStep = sustainPipe.step(frameMs);
+    expect(sustainPipe.screenShake.isHeavyActive).toBe(true);
+    expect(Math.hypot(heavyStep.shakeOffset.offsetX, heavyStep.shakeOffset.offsetY)).toBeGreaterThan(2.0);
+  });
+
+  it('[Audit Defect #5.2] deduplicates same-tick overheat(entered:true) + overheat_blast into a single overheat RenderSimEvent', () => {
+    const adapter = createSimPresentationAdapter();
+    const sim = createSimState(503);
+    sim.turret.heat = 100;
+
+    // Order A: overheat(entered:true) followed by overheat_blast on the same tick (exact engine.ts emission order)
+    const sameTickBatchA: readonly SimEvent[] = [
+      { type: 'overheat', tick: 42, entered: true },
+      { type: 'overheat_blast', tick: 42, x: 270, y: 820, radius: 135, hitCount: 3 },
+    ];
+    const mappedA = adapter.toRenderEvents(sameTickBatchA, sim);
+    const overheatsA = mappedA.filter((e) => e.type === 'overheat');
+    expect(overheatsA.length).toBe(1);
+    expect(overheatsA[0]).toMatchObject({ type: 'overheat', x: 270, y: 820 });
+
+    // Order B: overheat_blast followed by overheat(entered:true) on the same tick
+    const sameTickBatchB: readonly SimEvent[] = [
+      { type: 'overheat_blast', tick: 43, x: 270, y: 820, radius: 135, hitCount: 2 },
+      { type: 'overheat', tick: 43, entered: true },
+    ];
+    const mappedB = adapter.toRenderEvents(sameTickBatchB, sim);
+    expect(mappedB.filter((e) => e.type === 'overheat').length).toBe(1);
+
+    // Distinct ticks still each emit one overheat event
+    const multiTickBatch: readonly SimEvent[] = [
+      { type: 'overheat', tick: 50, entered: true },
+      { type: 'overheat_blast', tick: 50, x: 270, y: 820, radius: 135, hitCount: 1 },
+      { type: 'overheat', tick: 120, entered: true },
+    ];
+    const mappedMulti = adapter.toRenderEvents(multiTickBatch, sim);
+    expect(mappedMulti.filter((e) => e.type === 'overheat').length).toBe(2);
+  });
 });
