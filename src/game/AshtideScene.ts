@@ -3,13 +3,25 @@ import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/ind
 import {
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
+  DenseDamageAggregator,
   HitFlashController,
   HitstopController,
+  KillClusterer,
+  classifyHordeEntityLod,
   computeDamageNumberHandoffMs,
+  computeHorizonHordeState,
   computeTextResolution,
   countDamageNumberOverlaps,
+  createHorizonHordeScratch,
+  getEliteVisualMarker,
+  shouldDrawEntityHealthBar,
   type AccessibilitySettings,
   type DamageNumberItem,
+  type DamageNumberSpawnParams,
+  type EntityLodTier,
+  type KillBurstTier,
+  type KillClusterOutput,
+  type KillSample,
   type MutableHitFlashState,
 } from '../render/index.ts';
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
@@ -163,6 +175,17 @@ interface AshtidePresentationTelemetry {
   readonly damageNumbers: readonly DamageNumberItem[];
   readonly pendingDamageNumbers: number;
   readonly damageOverlaps: number;
+  readonly horde: {
+    readonly activeCount: number;
+    readonly reserveCount: number;
+    readonly horizonPressure: number;
+    readonly swarmLodCount: number;
+    readonly eliteCount: number;
+    readonly lastKillClusterTier: KillBurstTier | null;
+    readonly lastKillClusterCount: number;
+    readonly lastAggregatedHits: number;
+    readonly lastAggregatedSpawns: number;
+  };
 }
 
 declare global {
@@ -206,6 +229,44 @@ interface BlastBandEffect {
   endY: number;
   elapsedMs: number;
   lifeMs: number;
+}
+
+interface ChainSweepEffect {
+  active: boolean;
+  tier: KillBurstTier;
+  x: number;
+  y: number;
+  spanRadius: number;
+  ringAlpha: number;
+  pointCount: number;
+  readonly xs: Float64Array;
+  readonly ys: Float64Array;
+  elapsedMs: number;
+  lifeMs: number;
+}
+
+interface MutableDamageSpawnScratch {
+  x: number;
+  y: number;
+  damage: number;
+  isCrit: boolean;
+  armorMitigated: boolean;
+  targetId: string;
+  entityX: number;
+  entityY: number;
+  entityRadius: number;
+  revealDelayMs: number;
+}
+
+interface MutableKillSampleScratch {
+  x: number;
+  y: number;
+  radius: number;
+  kind: string;
+  isBoss: boolean;
+  overkillDamage: number;
+  angle: number;
+  isCrit: boolean;
 }
 
 interface HpTrailEntry {
@@ -684,6 +745,7 @@ export class AshtideScene extends Phaser.Scene {
   private onboardingHintLabel!: Phaser.GameObjects.Text;
   private a11yToastLabel!: Phaser.GameObjects.Text;
   private bannerLabel!: Phaser.GameObjects.Text;
+  private sweepCalloutLabel!: Phaser.GameObjects.Text;
   private overlayTitle!: Phaser.GameObjects.Text;
   private overlayStats!: Phaser.GameObjects.Text;
   private overlayHint!: Phaser.GameObjects.Text;
@@ -692,6 +754,7 @@ export class AshtideScene extends Phaser.Scene {
   private upgradeCardSlots: UpgradeCardSlot[] = [];
 
   private bannerTimerMs = 0;
+  private sweepCalloutTimerMs = 0;
   private onboardingHintMs = 0;
   private hasShownOnboardingHint = false;
   private a11yToastMs = 0;
@@ -725,6 +788,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private hpTrailMap = new Map<number, HpTrailEntry>();
   private aliveIdScratch = new Set<number>();
+  private readonly asherByIdMap = new Map<number, Asher>();
   private readonly idStringCache = new Map<number, string>();
   private readonly killedEntitiesScratch = new Map<
     number,
@@ -732,9 +796,23 @@ export class AshtideScene extends Phaser.Scene {
   >();
   private damageNumberPool!: DamageNumberPool;
   private damageNumberRenderer!: PhaserDamageNumberRenderer;
+  private readonly killClusterer = new KillClusterer();
+  private readonly damageAggregator = new DenseDamageAggregator();
+  private readonly horizonHordeScratch = createHorizonHordeScratch();
+  private readonly hitBatchPool: MutableDamageSpawnScratch[] = [];
+  private readonly hitBatchView: DamageNumberSpawnParams[] = [];
+  private readonly killBatchPool: MutableKillSampleScratch[] = [];
+  private readonly killBatchView: KillSample[] = [];
   private particles: Particle[] = [];
   private impactRings: ImpactRing[] = [];
   private blastBands: BlastBandEffect[] = [];
+  private chainSweeps: ChainSweepEffect[] = [];
+  private lastFrameSwarmLodCount = 0;
+  private lastFrameEliteCount = 0;
+  private lastKillClusterTier: KillBurstTier | null = null;
+  private lastKillClusterCount = 0;
+  private lastAggregatedHits = 0;
+  private lastAggregatedSpawns = 0;
   private visualRandState = 0x5a17f321;
 
   public constructor() {
@@ -777,6 +855,7 @@ export class AshtideScene extends Phaser.Scene {
     this.createParticlePool();
     this.createImpactRingPool();
     this.createBlastBandPool();
+    this.createChainSweepPool();
     this.bindInput();
 
     this.startNewRun(this.runSeed);
@@ -1006,6 +1085,7 @@ export class AshtideScene extends Phaser.Scene {
         : computeRenderAlpha(this.accumulatorMs, FIXED_DT_MS);
 
     if (effDt > 0 && phaseNow !== 'upgrade' && phaseNow !== 'victory' && phaseNow !== 'defeat') {
+      this.syncAsherLookupIndex();
       this.damageNumberPool.syncTargetPositions(this.lookupAsherPosition);
     }
 
@@ -1051,6 +1131,8 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownLeft = false;
     this.bannerTimerMs = 0;
     this.bannerLabel.setVisible(false);
+    this.sweepCalloutTimerMs = 0;
+    this.sweepCalloutLabel.setVisible(false);
     this.onboardingHintLabel.setVisible(false);
     this.hoveredUpgradeIndex = this.hitTestUpgradeCard(this.aimX, this.aimY);
     this.prevPhase = 'upgrade';
@@ -1307,14 +1389,21 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
-  private findAsherById(id: number): Asher | null {
+  private syncAsherLookupIndex(): void {
+    this.asherByIdMap.clear();
     for (let i = 0; i < this.sim.ashers.length; i += 1) {
       const asher = this.sim.ashers[i];
-      if (asher && asher.id === id) {
-        return asher;
+      if (asher) {
+        this.asherByIdMap.set(asher.id, asher);
       }
     }
-    return null;
+  }
+
+  private findAsherById(id: number): Asher | null {
+    if (this.asherByIdMap.size === 0 && this.sim.ashers.length > 0) {
+      this.syncAsherLookupIndex();
+    }
+    return this.asherByIdMap.get(id) ?? null;
   }
 
   private readonly lookupAsherPosition = (
@@ -1382,6 +1471,17 @@ export class AshtideScene extends Phaser.Scene {
         damageNumbers: active.slice(),
         pendingDamageNumbers: this.damageNumberPool.getPendingCount(),
         damageOverlaps: countDamageNumberOverlaps(active),
+        horde: {
+          activeCount: this.sim.ashers.length,
+          reserveCount: this.sim.tideState.pendingSpawns.length,
+          horizonPressure: this.horizonHordeScratch.pressure,
+          swarmLodCount: this.lastFrameSwarmLodCount,
+          eliteCount: this.lastFrameEliteCount,
+          lastKillClusterTier: this.lastKillClusterTier,
+          lastKillClusterCount: this.lastKillClusterCount,
+          lastAggregatedHits: this.lastAggregatedHits,
+          lastAggregatedSpawns: this.lastAggregatedSpawns,
+        },
       };
     };
 
@@ -1628,11 +1728,15 @@ export class AshtideScene extends Phaser.Scene {
       this.particles.length = 0;
       this.impactRings.length = 0;
       this.blastBands.length = 0;
+      this.chainSweeps.length = 0;
 
       this.hpTrailMap.clear();
       this.aliveIdScratch.clear();
+      this.asherByIdMap.clear();
       this.idStringCache.clear();
       this.killedEntitiesScratch.clear();
+      this.killClusterer.reset();
+      this.damageAggregator.clear();
     };
 
     this.cleanupSceneLifecycle = handleSceneCleanup;
@@ -1684,8 +1788,19 @@ export class AshtideScene extends Phaser.Scene {
     this.muzzleFlash.remainingMs = 0;
     this.hpTrailMap.clear();
     this.aliveIdScratch.clear();
+    this.asherByIdMap.clear();
     this.idStringCache.clear();
     this.killedEntitiesScratch.clear();
+    this.killClusterer.reset();
+    this.damageAggregator.clear();
+    this.sweepCalloutTimerMs = 0;
+    this.sweepCalloutLabel.setVisible(false);
+    this.lastFrameSwarmLodCount = 0;
+    this.lastFrameEliteCount = 0;
+    this.lastKillClusterTier = null;
+    this.lastKillClusterCount = 0;
+    this.lastAggregatedHits = 0;
+    this.lastAggregatedSpawns = 0;
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
@@ -1704,6 +1819,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     for (let i = 0; i < this.blastBands.length; i += 1) {
       this.blastBands[i]!.active = false;
+    }
+    for (let i = 0; i < this.chainSweeps.length; i += 1) {
+      this.chainSweeps[i]!.active = false;
     }
 
     this.cameras.main.setScroll(0, 0);
@@ -1771,6 +1889,92 @@ export class AshtideScene extends Phaser.Scene {
         elapsedMs: 0,
         lifeMs: 340,
       });
+    }
+  }
+
+  private createChainSweepPool(): void {
+    this.chainSweeps = [];
+    for (let i = 0; i < 6; i += 1) {
+      this.chainSweeps.push({
+        active: false,
+        tier: 'sweep',
+        x: 0,
+        y: 0,
+        spanRadius: 40,
+        ringAlpha: 0.7,
+        pointCount: 0,
+        xs: new Float64Array(6),
+        ys: new Float64Array(6),
+        elapsedMs: 0,
+        lifeMs: 260,
+      });
+    }
+  }
+
+  private spawnChainSweep(cluster: KillClusterOutput): void {
+    if (this.chainSweeps.length === 0) {
+      return;
+    }
+    let chosen: ChainSweepEffect | null = null;
+    let oldest = this.chainSweeps[0]!;
+    for (let i = 0; i < this.chainSweeps.length; i += 1) {
+      const s = this.chainSweeps[i]!;
+      if (!s.active) {
+        chosen = s;
+        break;
+      }
+      if (s.elapsedMs > oldest.elapsedMs) {
+        oldest = s;
+      }
+    }
+    const target = chosen ?? oldest;
+    target.active = true;
+    target.tier = cluster.tier;
+    target.x = cluster.x;
+    target.y = cluster.y;
+    target.spanRadius = cluster.spanRadius;
+    target.ringAlpha =
+      cluster.ringAlpha > 0 ? cluster.ringAlpha : cluster.tier === 'collapse' ? 0.56 : 0.46;
+    const ptCount = Math.min(6, cluster.chainPointCount);
+    target.pointCount = ptCount;
+    for (let i = 0; i < ptCount; i += 1) {
+      target.xs[i] = cluster.chainPointsX[i] ?? cluster.x;
+      target.ys[i] = cluster.chainPointsY[i] ?? cluster.y;
+    }
+    target.elapsedMs = 0;
+    target.lifeMs = cluster.tier === 'collapse' ? 320 : 240;
+  }
+
+  private emitAshCollapsePlume(cluster: KillClusterOutput, flashVisible: boolean): void {
+    const count = Math.max(4, cluster.particleBudget);
+    const isCollapse = cluster.tier === 'collapse';
+    const palette = isCollapse ? SHATTER_PALETTE_CRIT : SHATTER_PALETTE_NORMAL;
+    const baseSpread = Math.min(48, cluster.spanRadius * 0.45);
+    for (let i = 0; i < count; i += 1) {
+      const frac = i / count;
+      const dir = cluster.angle + frac * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.4;
+      const speed = (isCollapse ? 115 : 85) + this.nextVisualRand() * (isCollapse ? 210 : 145);
+      const offsetR = this.nextVisualRand() * baseSpread;
+      const ox = cluster.x + Math.cos(dir) * offsetR;
+      const oy = cluster.y + Math.sin(dir) * offsetR;
+      const isEmber = i % 3 === 0;
+      const color = isEmber
+        ? flashVisible
+          ? isCollapse
+            ? 0xfbbf24
+            : 0xf59e0b
+          : 0xc98a3a
+        : palette[i % palette.length]!;
+      this.spawnParticle(
+        ox,
+        oy,
+        Math.cos(dir) * speed,
+        Math.sin(dir) * speed,
+        (isCollapse ? 4.5 : 3.5) + this.nextVisualRand() * 4,
+        color,
+        (isCollapse ? 280 : 220) + this.nextVisualRand() * 190,
+        isEmber ? 'spark' : 'shard',
+      );
     }
   }
 
@@ -1947,8 +2151,17 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private emitKillShatter(x: number, y: number, radius: number, angle: number, isCrit: boolean): void {
-    const count = isCrit ? 18 : 13;
+  private emitKillShatter(
+    x: number,
+    y: number,
+    radius: number,
+    angle: number,
+    isCrit: boolean,
+    maxParticles?: number,
+  ): void {
+    const defaultCount = isCrit ? 18 : 13;
+    const count =
+      maxParticles !== undefined ? Math.max(1, Math.min(defaultCount, maxParticles)) : defaultCount;
     const palette = isCrit ? SHATTER_PALETTE_CRIT : SHATTER_PALETTE_NORMAL;
     for (let i = 0; i < count; i += 1) {
       const dir =
@@ -1975,11 +2188,15 @@ export class AshtideScene extends Phaser.Scene {
       return false;
     }
 
+    this.syncAsherLookupIndex();
     const killedEntities = this.killedEntitiesScratch;
     killedEntities.clear();
+    this.hitBatchView.length = 0;
+    this.killBatchView.length = 0;
     let triggeredHitstop = false;
     let hasUpgradePicked = false;
     let hasRunEnd = false;
+    let sparkBurstsThisTick = 0;
     let pendingShakeKind: ShakeImpulseKind | null = null;
     let pendingShakeAngle = Math.PI / 2;
     let pendingShakeMag = 0;
@@ -2028,7 +2245,7 @@ export class AshtideScene extends Phaser.Scene {
     const flashVisible =
       this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
 
-    // Pass 2: dispatch visual feedback, directional anti-nausea shake, and synchronized damage numbers.
+    // Pass 2: dispatch visual feedback, directional anti-nausea shake, and collect hit/kill batches.
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i]!;
       switch (ev.type) {
@@ -2074,19 +2291,41 @@ export class AshtideScene extends Phaser.Scene {
             isCrit: ev.isCrit,
             armorMitigated: ev.armorMitigated > 0,
           });
-          this.damageNumberPool.spawn({
-            x: ev.x,
-            y: ev.y,
-            damage: ev.damage,
-            isCrit: ev.isCrit,
-            armorMitigated: ev.armorMitigated > 0,
-            targetId: targetKey,
-            entityX,
-            entityY,
-            entityRadius,
-            revealDelayMs,
-          });
-          this.emitHitSparks(ev.x, ev.y, ev.angle, ev.isCrit, flashVisible);
+          const hitIdx = this.hitBatchView.length;
+          let hitSlot = this.hitBatchPool[hitIdx];
+          if (hitSlot === undefined) {
+            hitSlot = {
+              x: ev.x,
+              y: ev.y,
+              damage: ev.damage,
+              isCrit: ev.isCrit,
+              armorMitigated: ev.armorMitigated > 0,
+              targetId: targetKey,
+              entityX,
+              entityY,
+              entityRadius,
+              revealDelayMs,
+            };
+            this.hitBatchPool.push(hitSlot);
+          } else {
+            hitSlot.x = ev.x;
+            hitSlot.y = ev.y;
+            hitSlot.damage = ev.damage;
+            hitSlot.isCrit = ev.isCrit;
+            hitSlot.armorMitigated = ev.armorMitigated > 0;
+            hitSlot.targetId = targetKey;
+            hitSlot.entityX = entityX;
+            hitSlot.entityY = entityY;
+            hitSlot.entityRadius = entityRadius;
+            hitSlot.revealDelayMs = revealDelayMs;
+          }
+          this.hitBatchView.push(hitSlot);
+
+          // Cap per-tick hit-spark emissions during 50-enemy AoE blasts while always preserving crits
+          if (ev.isCrit || sparkBurstsThisTick < 8) {
+            this.emitHitSparks(ev.x, ev.y, ev.angle, ev.isCrit, flashVisible);
+            sparkBurstsThisTick += 1;
+          }
           if (ev.isCrit) {
             considerShake('crit', ev.angle);
           }
@@ -2096,16 +2335,31 @@ export class AshtideScene extends Phaser.Scene {
           this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
           this.idStringCache.delete(ev.targetId);
           this.hpTrailMap.delete(ev.targetId);
-          this.emitKillShatter(ev.x, ev.y, ev.radius, ev.angle, ev.isCrit);
-          this.spawnImpactRing(
-            ev.x,
-            ev.y,
-            ev.radius * 0.6,
-            ev.radius * (ev.isCrit ? 2.9 : 2.3),
-            ev.isCrit ? 0xffe14d : 0xf8fafc,
-            ev.isCrit ? 175 : 140,
-          );
-          considerShake(ev.isCrit ? 'crit_kill' : 'kill', ev.angle);
+          const killIdx = this.killBatchView.length;
+          let killSlot = this.killBatchPool[killIdx];
+          if (killSlot === undefined) {
+            killSlot = {
+              x: ev.x,
+              y: ev.y,
+              radius: ev.radius,
+              kind: ev.kind,
+              isBoss: ev.isBoss,
+              overkillDamage: ev.overkillDamage,
+              angle: ev.angle,
+              isCrit: ev.isCrit,
+            };
+            this.killBatchPool.push(killSlot);
+          } else {
+            killSlot.x = ev.x;
+            killSlot.y = ev.y;
+            killSlot.radius = ev.radius;
+            killSlot.kind = ev.kind;
+            killSlot.isBoss = ev.isBoss;
+            killSlot.overkillDamage = ev.overkillDamage;
+            killSlot.angle = ev.angle;
+            killSlot.isCrit = ev.isCrit;
+          }
+          this.killBatchView.push(killSlot);
           break;
         }
         case 'overheat': {
@@ -2204,6 +2458,95 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
+    if (this.hitBatchView.length > 0) {
+      const aggregated = this.damageAggregator.aggregateBatch(
+        this.hitBatchView,
+        this.damageNumberPool.getActiveView().length,
+      );
+      this.lastAggregatedHits = this.hitBatchView.length;
+      this.lastAggregatedSpawns = aggregated.length;
+      for (let i = 0; i < aggregated.length; i += 1) {
+        const spawn = aggregated[i];
+        if (spawn) {
+          this.damageNumberPool.spawn(spawn);
+        }
+      }
+      this.hitBatchView.length = 0;
+    }
+
+    if (this.killBatchView.length > 0) {
+      const clusters = this.killClusterer.clusterBatch(this.killBatchView, this.accessibility);
+      const primaryCluster = clusters[0];
+      if (primaryCluster) {
+        this.lastKillClusterTier = primaryCluster.tier;
+        this.lastKillClusterCount = primaryCluster.count;
+      }
+      let calloutApplied = false;
+      for (let i = 0; i < clusters.length; i += 1) {
+        const cluster = clusters[i];
+        if (!cluster) {
+          continue;
+        }
+        const clusterCritOrBoss = cluster.hasCrit || cluster.isBoss;
+        if (cluster.tier === 'single') {
+          const isSoloKill = clusters.length === 1 && cluster.count === 1;
+          this.emitKillShatter(
+            cluster.x,
+            cluster.y,
+            Math.min(30, cluster.spanRadius),
+            cluster.angle,
+            clusterCritOrBoss,
+            isSoloKill ? undefined : cluster.particleBudget,
+          );
+          if (cluster.ringCount > 0) {
+            this.spawnImpactRing(
+              cluster.x,
+              cluster.y,
+              cluster.spanRadius * 0.55,
+              cluster.ringRadius,
+              clusterCritOrBoss ? 0xffe14d : 0xf8fafc,
+              clusterCritOrBoss ? 175 : 140,
+            );
+          }
+          if (cluster.shakePower > 0) {
+            considerShake(clusterCritOrBoss ? 'crit_kill' : 'kill', cluster.angle);
+          }
+        } else {
+          // Merged horde sweep / mass ash-collapse detonation (hard-capped particles + chain fracture)
+          this.emitAshCollapsePlume(cluster, flashVisible);
+          if (cluster.ringCount > 0) {
+            this.spawnImpactRing(
+              cluster.x,
+              cluster.y,
+              Math.max(12, cluster.spanRadius * 0.35),
+              cluster.ringRadius,
+              cluster.tier === 'collapse' ? 0xf59e0b : 0xfbbf24,
+              cluster.tier === 'collapse' ? 240 : 185,
+            );
+          }
+          this.spawnChainSweep(cluster);
+          if (cluster.shakePower > 0) {
+            considerShake(
+              cluster.tier === 'collapse' ? 'overheat_blast' : 'crit_kill',
+              cluster.angle,
+            );
+          }
+          if (!calloutApplied && cluster.calloutText !== null && this.sweepCalloutLabel) {
+            calloutApplied = true;
+            this.setTextIfChanged(this.sweepCalloutLabel, cluster.calloutText);
+            this.sweepCalloutLabel.setPosition(
+              clamp(cluster.x, ROAD_LEFT + 64, ROAD_RIGHT - 64),
+              clamp(cluster.y - 26, 94, DEFENSE_LINE_Y - 40),
+            );
+            this.sweepCalloutLabel.setAlpha(1);
+            this.sweepCalloutLabel.setVisible(true);
+            this.sweepCalloutTimerMs = cluster.tier === 'collapse' ? 760 : 620;
+          }
+        }
+      }
+      this.killBatchView.length = 0;
+    }
+
     if (
       pendingShakeKind !== null &&
       !hasRunEnd &&
@@ -2273,6 +2616,15 @@ export class AshtideScene extends Phaser.Scene {
       this.bannerLabel.setAlpha(fade);
       if (this.bannerTimerMs <= 0) {
         this.bannerLabel.setVisible(false);
+      }
+    }
+
+    if (this.sweepCalloutTimerMs > 0) {
+      this.sweepCalloutTimerMs = Math.max(0, this.sweepCalloutTimerMs - rawDtMs);
+      const fade = this.sweepCalloutTimerMs < 240 ? this.sweepCalloutTimerMs / 240 : 1;
+      this.sweepCalloutLabel.setAlpha(fade);
+      if (this.sweepCalloutTimerMs <= 0) {
+        this.sweepCalloutLabel.setVisible(false);
       }
     }
 
@@ -2428,6 +2780,17 @@ export class AshtideScene extends Phaser.Scene {
         band.elapsedMs += effDtMs;
         if (band.elapsedMs >= band.lifeMs) {
           band.active = false;
+        }
+      }
+
+      for (let i = 0; i < this.chainSweeps.length; i += 1) {
+        const sweep = this.chainSweeps[i]!;
+        if (!sweep.active) {
+          continue;
+        }
+        sweep.elapsedMs += effDtMs;
+        if (sweep.elapsedMs >= sweep.lifeMs) {
+          sweep.active = false;
         }
       }
     }
@@ -2748,6 +3111,18 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
+    this.sweepCalloutLabel = this.createManagedText(WORLD_WIDTH / 2, 260, '', {
+      fontFamily,
+      fontSize: '15px',
+      fontStyle: 'bold',
+      color: '#fde68a',
+      stroke: '#0d1015',
+      strokeThickness: 4,
+    })
+      .setOrigin(0.5, 0.5)
+      .setDepth(46)
+      .setVisible(false);
+
     this.overlayTitle = this.createManagedText(WORLD_WIDTH / 2, 390, '', {
       fontFamily,
       fontSize: '36px',
@@ -2944,12 +3319,33 @@ export class AshtideScene extends Phaser.Scene {
     }
     g.strokePath();
 
-    // Draw ashers (灰者) at interpolated positions
-    for (let i = 0; i < this.sim.ashers.length; i += 1) {
+    // Horizon horde presence (rolling ash haze, dust plumes & looming distant silhouette mass)
+    const activeCount = this.sim.ashers.length;
+    let farFieldActiveCount = 0;
+    for (let i = 0; i < activeCount; i += 1) {
+      const a = this.sim.ashers[i]!;
+      if (a.y < 240) {
+        farFieldActiveCount += 1;
+      }
+    }
+    this.drawHorizonHordePresence(g, farFieldActiveCount, flashVisible);
+
+    // Draw ashers (灰者) at interpolated positions with O(1) 200-entity LOD & near-field elite clarity
+    let swarmLodCount = 0;
+    let eliteCount = 0;
+    for (let i = 0; i < activeCount; i += 1) {
       const asher = this.sim.ashers[i]!;
       const pos = this.renderInterp.getAsherPos(asher, renderAlpha, this.interpPosScratch);
-      this.drawAsher(g, asher, pos.x, pos.y);
+      const lodTier = classifyHordeEntityLod(asher, activeCount, this.sim.world.defenseLineY);
+      if (lodTier === 'swarm_lod') {
+        swarmLodCount += 1;
+      } else if (lodTier === 'elite') {
+        eliteCount += 1;
+      }
+      this.drawAsher(g, asher, pos.x, pos.y, activeCount, lodTier);
     }
+    this.lastFrameSwarmLodCount = swarmLodCount;
+    this.lastFrameEliteCount = eliteCount;
 
     // Draw projectiles at interpolated positions
     for (let i = 0; i < this.sim.projectiles.length; i += 1) {
@@ -3059,6 +3455,54 @@ export class AshtideScene extends Phaser.Scene {
       const alpha = (1 - t) * (flashVisible ? 0.9 * flashIntensity : 0.45);
       fx.lineStyle(3.5 * (1 - t) + 1, ringColor, alpha);
       strokePolyRing(fx, ring.x, ring.y, radius, 24);
+    }
+
+    // Draw merged horde chain-sweep / ash-collapse fractures & smoke puffs
+    for (let i = 0; i < this.chainSweeps.length; i += 1) {
+      const sweep = this.chainSweeps[i]!;
+      if (!sweep.active) {
+        continue;
+      }
+      const t = clamp(sweep.elapsedMs / Math.max(1, sweep.lifeMs), 0, 1);
+      const fade = 1 - t;
+      const isCollapse = sweep.tier === 'collapse';
+      // Expanding dark ash cloud core
+      const cloudR = sweep.spanRadius * (0.45 + 0.65 * (1 - fade * fade));
+      fx.fillStyle(0x1f242d, (isCollapse ? 0.34 : 0.22) * fade);
+      fillPolyDisk(fx, sweep.x, sweep.y, cloudR, 12);
+
+      // Crisp chain fracture arcs connecting fallen coordinates in the cluster
+      if (sweep.pointCount >= 2) {
+        const outerColor = flashVisible ? (isCollapse ? 0xf59e0b : 0xd97706) : 0x94a3b8;
+        const outerAlpha = (flashVisible ? sweep.ringAlpha : Math.min(0.42, sweep.ringAlpha)) * fade;
+        fx.lineStyle(isCollapse ? 3.2 : 2.2, outerColor, outerAlpha);
+        fx.beginPath();
+        for (let p = 0; p < sweep.pointCount; p += 1) {
+          const px = sweep.xs[p] ?? sweep.x;
+          const py = sweep.ys[p] ?? sweep.y;
+          if (p === 0) {
+            fx.moveTo(px, py);
+          } else {
+            fx.lineTo(px, py);
+          }
+        }
+        fx.strokePath();
+
+        if (flashVisible && flashIntensity > 0) {
+          fx.lineStyle(1.2, 0xfef3c7, 0.72 * flashIntensity * fade);
+          fx.beginPath();
+          for (let p = 0; p < sweep.pointCount; p += 1) {
+            const px = sweep.xs[p] ?? sweep.x;
+            const py = sweep.ys[p] ?? sweep.y;
+            if (p === 0) {
+              fx.moveTo(px, py);
+            } else {
+              fx.lineTo(px, py);
+            }
+          }
+          fx.strokePath();
+        }
+      }
     }
 
     // Draw particles (sparks, shards, and overheat venting steam)
@@ -3289,23 +3733,93 @@ export class AshtideScene extends Phaser.Scene {
     g.closePath();
   }
 
+  private drawHorizonHordePresence(
+    g: Phaser.GameObjects.Graphics,
+    farFieldActiveCount: number,
+    flashVisible: boolean,
+  ): void {
+    const reserveCount = this.sim.tideState.pendingSpawns.length;
+    const state = computeHorizonHordeState(
+      {
+        remainingReserve: reserveCount,
+        farFieldActiveCount,
+        visualTimeMs: this.visualTimeMs,
+        roadLeft: this.sim.world.roadLeft,
+        roadRight: this.sim.world.roadRight,
+        horizonY: 66,
+        flashEnabled: flashVisible,
+        flashIntensity: this.accessibility.flashIntensity,
+      },
+      this.horizonHordeScratch,
+    );
+    if (state.pressure <= 0.02) {
+      return;
+    }
+
+    const roadLeft = this.sim.world.roadLeft;
+    const roadW = this.sim.world.roadRight - roadLeft;
+    // Layered dark ash haze along highway crest signaling approaching mass
+    if (state.hazeAlpha > 0.005) {
+      g.fillStyle(0x161920, state.hazeAlpha * 0.95);
+      g.fillRect(roadLeft, 66, roadW, 26);
+      g.fillStyle(0x2d241e, state.hazeAlpha * 0.52);
+      g.fillRect(roadLeft, 92, roadW, 24);
+      g.fillStyle(0x1e2128, state.hazeAlpha * 0.28);
+      g.fillRect(roadLeft, 116, roadW, 20);
+    }
+
+    // Rolling muted ash-dust clouds kicked up by incoming swarm
+    for (let i = 0; i < state.dustPuffCount; i += 1) {
+      const puff = state.dustPuffs[i];
+      if (!puff || puff.alpha <= 0.005) {
+        continue;
+      }
+      g.fillStyle(puff.colorHex, puff.alpha);
+      fillPolyDisk(g, puff.x, puff.y, puff.radius, 8);
+    }
+
+    // Distant looming silhouette crowd cresting the horizon
+    for (let i = 0; i < state.silhouetteCount; i += 1) {
+      const sil = state.silhouettes[i];
+      if (!sil) {
+        continue;
+      }
+      const halfW = sil.width * 0.5;
+      const topY = Math.max(66, sil.y - sil.height * 0.65);
+      const botY = sil.y + sil.height * 0.35;
+      g.fillStyle(sil.isLarge ? 0x171b24 : 0x1e232e, 0.78);
+      g.beginPath();
+      g.moveTo(sil.x - halfW * 0.72, topY);
+      g.lineTo(sil.x + halfW * 0.72, topY);
+      g.lineTo(sil.x + halfW, sil.y);
+      g.lineTo(sil.x, botY);
+      g.lineTo(sil.x - halfW, sil.y);
+      g.closePath();
+      g.fillPath();
+
+      if (sil.eyeGlowAlpha > 0.02) {
+        const eyeY = sil.y + sil.height * 0.04;
+        const eyeSpan = Math.max(2, halfW * 0.34);
+        g.fillStyle(sil.isLarge ? 0xf59e0b : 0xf97316, sil.eyeGlowAlpha);
+        g.fillRect(sil.x - eyeSpan - 0.8, eyeY, 1.6, 1.6);
+        g.fillRect(sil.x + eyeSpan - 0.8, eyeY, 1.6, 1.6);
+      }
+    }
+  }
+
   private drawAsher(
     g: Phaser.GameObjects.Graphics,
     asher: Asher,
     renderX = asher.x,
     renderY = asher.y,
+    activeCount = this.sim.ashers.length,
+    lodTier: EntityLodTier = classifyHordeEntityLod(
+      asher,
+      activeCount,
+      this.sim.world.defenseLineY,
+    ),
   ): void {
     const r = asher.radius;
-    const stride = Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
-    const cx = renderX + stride * 0.38;
-    const cy = renderY;
-
-    // Ground shadow conforming to hull
-    g.fillStyle(0x080a0e, 0.48);
-    this.traceAsherHull(g, asher, cx + 2, cy + 5, r, stride);
-    g.fillPath();
-
-    // Archetype hull fill & outline
     const isWarden = asher.isBoss || asher.archetype === 'warden';
     const isSprinter = !isWarden && asher.archetype === 'sprinter';
     const isArmored = !isWarden && asher.archetype === 'armored';
@@ -3330,6 +3844,115 @@ export class AshtideScene extends Phaser.Scene {
           ? 0x8b95a3
           : 0xa9aeb5;
     const hullStrokeWidth = isWarden ? 2.5 : 2;
+
+    // 200-entity O(1) swarm LOD fast path: 2-primitive directional wedge for distant routine grunts
+    if (lodTier === 'swarm_lod') {
+      const cx = renderX;
+      const cy = renderY;
+      g.fillStyle(hullFill, 1);
+      g.lineStyle(1.8, hullStroke, 1);
+      g.beginPath();
+      g.moveTo(cx - r * 0.72, cy - r * 0.82);
+      g.lineTo(cx + r * 0.72, cy - r * 0.82);
+      g.lineTo(cx + r * 0.96, cy + r * 0.14);
+      g.lineTo(cx, cy + r * 1.14);
+      g.lineTo(cx - r * 0.96, cy + r * 0.14);
+      g.closePath();
+      g.fillPath();
+      g.strokePath();
+
+      const controlledFlash = this.hitFlashController.getFlashState(
+        this.getEntityIdKey(asher.id),
+        this.accessibility,
+        this.flashStateScratch,
+      );
+      if (controlledFlash.active) {
+        const whiteAlpha = clamp(controlledFlash.alpha, 0, 0.94);
+        if (whiteAlpha > 0.01) {
+          g.fillStyle(0xfffdf7, whiteAlpha);
+          g.fillPath();
+        }
+        if (controlledFlash.nonFlashCueAlpha > 0.01) {
+          const cueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
+          const cueColor = controlledFlash.isHardHit ? 0x9fd4e8 : 0xe6e8ec;
+          g.lineStyle(2.2, cueColor, cueAlpha);
+          g.strokePath();
+        }
+      }
+
+      if (shouldDrawEntityHealthBar(asher, lodTier, activeCount)) {
+        const barLayout = computeAsherBarLayout(
+          renderY,
+          r,
+          false,
+          false,
+          this.barLayoutScratch,
+        );
+        if (barLayout.visible) {
+          const barW = Math.max(28, r * 2);
+          const barH = 4;
+          const barX = renderX - barW * 0.5;
+          const barY = barLayout.barY;
+          const hpRatio = asher.maxHp > 0 ? clamp(asher.hp / asher.maxHp, 0, 1) : 0;
+          g.fillStyle(0x06080c, 0.92);
+          g.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+          if (hpRatio > 0) {
+            g.fillStyle(hpRatio > 0.5 ? 0xf43f5e : hpRatio >= 0.25 ? 0xf97316 : 0xfacc15, 1);
+            g.fillRect(barX, barY, barW * hpRatio, barH);
+          }
+        }
+      }
+      return;
+    }
+
+    const stride = Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
+    const cx = renderX + stride * 0.38;
+    const cy = renderY;
+
+    // Ground shadow conforming to hull
+    g.fillStyle(0x080a0e, 0.48);
+    this.traceAsherHull(g, asher, cx + 2, cy + 5, r, stride);
+    g.fillPath();
+
+    // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f)
+    if (lodTier === 'elite') {
+      const marker = getEliteVisualMarker(
+        asher.archetype,
+        asher.isBoss,
+        cy,
+        this.sim.world.defenseLineY,
+      );
+      if (marker !== null) {
+        const ringR = r * marker.ringRadiusScale;
+        const bracketAlpha = 0.72 + 0.26 * marker.threatUrgency;
+        g.lineStyle(isWarden ? 2.2 : 1.8, marker.rimColor, bracketAlpha);
+        // Compact 4-corner tactical lock brackets (low draw cost, unmistakable at a glance)
+        const b = ringR * 0.96;
+        const arm = Math.max(5, ringR * 0.34);
+        g.beginPath();
+        g.moveTo(cx - b, cy - b + arm);
+        g.lineTo(cx - b, cy - b);
+        g.lineTo(cx - b + arm, cy - b);
+        g.moveTo(cx + b - arm, cy - b);
+        g.lineTo(cx + b, cy - b);
+        g.lineTo(cx + b, cy - b + arm);
+        g.moveTo(cx - b, cy + b - arm);
+        g.lineTo(cx - b, cy + b);
+        g.lineTo(cx - b + arm, cy + b);
+        g.moveTo(cx + b - arm, cy + b);
+        g.lineTo(cx + b, cy + b);
+        g.lineTo(cx + b, cy + b - arm);
+        g.strokePath();
+
+        // Top-prow accent chevron for immediate archetype read inside a dense crowd
+        g.lineStyle(1.8, marker.accentColor, 0.92);
+        g.beginPath();
+        g.moveTo(cx - r * 0.46, cy - r * 1.06);
+        g.lineTo(cx, cy - r * 1.28);
+        g.lineTo(cx + r * 0.46, cy - r * 1.06);
+        g.strokePath();
+      }
+    }
 
     g.fillStyle(hullFill, 1);
     g.lineStyle(hullStrokeWidth, hullStroke, 1);
@@ -3528,6 +4151,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // High-contrast HP bar + delayed white damage trail + shield bar (top-HUD-safe placement)
+    if (!shouldDrawEntityHealthBar(asher, lodTier, activeCount)) {
+      return;
+    }
     const hasShield = asher.maxShield > 0 && asher.shield > 0;
     const barLayout = computeAsherBarLayout(
       renderY,
