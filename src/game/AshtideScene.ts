@@ -42,6 +42,7 @@ import {
   WORLD_WIDTH,
   createSimState,
   createStressSimState,
+  isBossEntering,
   replenishStressAshers,
   stepSim,
   stressAimForTick,
@@ -1432,6 +1433,10 @@ export class AshtideScene extends Phaser.Scene {
           this.hitstopController.reset();
           this.cameraShake.reset();
           this.cameras.main.setScroll(0, 0);
+          this.damageAggregator.clear();
+          this.killClusterer.reset();
+          this.sweepCalloutTimerMs = 0;
+          this.sweepCalloutLabel.setVisible(false);
           this.renderInterp.snap(this.sim);
           break;
         }
@@ -1500,6 +1505,8 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownLeft = false;
     this.bannerTimerMs = 0;
     this.bannerLabel.setVisible(false);
+    this.damageAggregator.clear();
+    this.killClusterer.reset();
     this.sweepCalloutTimerMs = 0;
     this.sweepCalloutLabel.setVisible(false);
     this.onboardingHintLabel.setVisible(false);
@@ -1626,7 +1633,12 @@ export class AshtideScene extends Phaser.Scene {
   private hasEngageableAsher(): boolean {
     for (let i = 0; i < this.sim.ashers.length; i += 1) {
       const a = this.sim.ashers[i]!;
-      if (a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y) {
+      if (
+        a.hp > 0 &&
+        !isBossEntering(a) &&
+        !((a.phaseTransitionTicks ?? 0) > 0) &&
+        a.y + a.radius > TOP_ENGAGE_Y
+      ) {
         return true;
       }
     }
@@ -2930,49 +2942,57 @@ export class AshtideScene extends Phaser.Scene {
           this.hitstopController.reset();
           this.cameraShake.reset();
           this.cameras.main.setScroll(0, 0);
+          this.damageAggregator.clear();
+          this.killClusterer.reset();
+          this.sweepCalloutTimerMs = 0;
+          this.sweepCalloutLabel.setVisible(false);
           break;
         }
       }
     }
 
     if (this.hitBatchView.length > 0) {
-      for (let i = 0; i < this.hitBatchView.length; i += 1) {
-        const hit = this.hitBatchView[i];
-        if (hit) {
-          this.damageAggregator.enqueue(hit);
+      if (!hasRunEnd && this.sim.phase !== 'upgrade' && this.sim.phase !== 'victory' && this.sim.phase !== 'defeat') {
+        for (let i = 0; i < this.hitBatchView.length; i += 1) {
+          const hit = this.hitBatchView[i];
+          if (hit) {
+            this.damageAggregator.enqueue(hit);
+          }
         }
-      }
-      const totalPopups =
-        this.damageNumberPool.getActiveCount() + this.damageNumberPool.getPendingCount();
-      // Sparse bursts and clean-screen AoE blasts flush immediately (0ms delay when totalPopups < denseActiveThreshold);
-      // sustained dense horde fire coalesces across the adaptive temporal window so popups never bury the horde.
-      const immediateBatch = this.damageAggregator.flush(0, totalPopups);
-      if (immediateBatch.length > 0) {
-        this.lastAggregatedHits = this.hitBatchView.length;
-        this.lastAggregatedSpawns = immediateBatch.length;
-        this.damageNumberPool.spawnBatch(immediateBatch);
+        const totalPopups =
+          this.damageNumberPool.getActiveCount() + this.damageNumberPool.getPendingCount();
+        // Sparse bursts and clean-screen AoE blasts flush immediately (0ms delay when totalPopups < denseActiveThreshold);
+        // sustained dense horde fire coalesces across the adaptive temporal window so popups never bury the horde.
+        const immediateBatch = this.damageAggregator.flush(0, totalPopups);
+        if (immediateBatch.length > 0) {
+          this.lastAggregatedHits = this.hitBatchView.length;
+          this.lastAggregatedSpawns = immediateBatch.length;
+          this.damageNumberPool.spawnBatch(immediateBatch);
+        }
       }
       this.hitBatchView.length = 0;
     }
 
     if (this.killBatchView.length > 0) {
-      let hasBossKill = false;
-      for (let i = 0; i < this.killBatchView.length; i += 1) {
-        const kill = this.killBatchView[i];
-        if (kill) {
-          if (kill.isBoss) {
-            hasBossKill = true;
+      if (!hasRunEnd && this.sim.phase !== 'upgrade' && this.sim.phase !== 'victory' && this.sim.phase !== 'defeat') {
+        let hasBossKill = false;
+        for (let i = 0; i < this.killBatchView.length; i += 1) {
+          const kill = this.killBatchView[i];
+          if (kill) {
+            if (kill.isBoss) {
+              hasBossKill = true;
+            }
+            this.killClusterer.push(kill);
           }
-          this.killClusterer.push(kill);
+        }
+        // Flush immediately for boss kills, mass collapse (>=8 kills), or isolated single kills;
+        // multi-tick piercing chains (2-7 kills) coalesce smoothly across the 55ms merge window.
+        if (hasBossKill || this.killClusterer.pendingCount >= 8 || this.killClusterer.pendingCount === 1) {
+          const clusters = this.killClusterer.flushNow(this.accessibility);
+          this.dispatchKillClusters(clusters, flashVisible, hasRunEnd, considerCustomShake);
         }
       }
       this.killBatchView.length = 0;
-      // Flush immediately for boss kills, mass collapse (>=8 kills), or isolated single kills;
-      // multi-tick piercing chains (2-7 kills) coalesce smoothly across the 55ms merge window.
-      if (hasBossKill || this.killClusterer.pendingCount >= 8 || this.killClusterer.pendingCount === 1) {
-        const clusters = this.killClusterer.flushNow(this.accessibility);
-        this.dispatchKillClusters(clusters, flashVisible, hasRunEnd, considerCustomShake);
-      }
     }
 
     if (
@@ -3233,24 +3253,26 @@ export class AshtideScene extends Phaser.Scene {
 
       this.damageNumberPool.update(effDtMs);
 
-      // Flush temporal horde damage aggregator (65ms window) & kill clusterer (55ms window)
-      if (this.damageAggregator.pendingCount > 0) {
-        const pendingBefore = this.damageAggregator.pendingCount;
-        const totalPopups =
-          this.damageNumberPool.getActiveCount() + this.damageNumberPool.getPendingCount();
-        const flushedHits = this.damageAggregator.flush(effDtMs, totalPopups);
-        if (flushedHits.length > 0) {
-          this.lastAggregatedHits = pendingBefore;
-          this.lastAggregatedSpawns = flushedHits.length;
-          this.damageNumberPool.spawnBatch(flushedHits);
+      // Flush temporal horde damage aggregator (65ms window) & kill clusterer (55ms window) only during active combat/intermission
+      if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
+        if (this.damageAggregator.pendingCount > 0) {
+          const pendingBefore = this.damageAggregator.pendingCount;
+          const totalPopups =
+            this.damageNumberPool.getActiveCount() + this.damageNumberPool.getPendingCount();
+          const flushedHits = this.damageAggregator.flush(effDtMs, totalPopups);
+          if (flushedHits.length > 0) {
+            this.lastAggregatedHits = pendingBefore;
+            this.lastAggregatedSpawns = flushedHits.length;
+            this.damageNumberPool.spawnBatch(flushedHits);
+          }
         }
-      }
-      if (this.killClusterer.pendingCount > 0) {
-        const flushedClusters = this.killClusterer.flushReady(effDtMs, this.accessibility);
-        if (flushedClusters.length > 0) {
-          const flashVisibleNow =
-            this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-          this.dispatchKillClusters(flushedClusters, flashVisibleNow, false);
+        if (this.killClusterer.pendingCount > 0) {
+          const flushedClusters = this.killClusterer.flushReady(effDtMs, this.accessibility);
+          if (flushedClusters.length > 0) {
+            const flashVisibleNow =
+              this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+            this.dispatchKillClusters(flushedClusters, flashVisibleNow, false);
+          }
         }
       }
 
@@ -4952,6 +4974,12 @@ export class AshtideScene extends Phaser.Scene {
         strokePolyRing(g, cx, cy, r + 9, 8);
         g.lineStyle(1.6, 0x94a3b8, 0.72);
         strokePolyRing(g, cx, cy, r + 14, 8);
+      } else if (isBossEntering(asher)) {
+        // Boss march-in invulnerability barrier cue until crossing BOSS_ENGAGE_Y (y = 148)
+        g.lineStyle(2.6, flashVisible ? 0x7dd3fc : 0x5ea9cf, 0.78);
+        strokePolyRing(g, cx, cy, r + 8, 8);
+        g.lineStyle(1.4, 0xfbbf24, 0.65);
+        strokePolyRing(g, cx, cy, r + 13, 8);
       }
 
       // Boss ability telegraphs: heat_flare (0.9s) & lunge_surge (0.75s)

@@ -1284,4 +1284,136 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     diffEntrance.ashers.find((x) => x.isBoss)!.entranceComplete = true;
     expect(hashSimState(diffEntrance)).not.toBe(baseHash);
   });
+
+  it('[Audit BUG 1 P1] steers moving ashers around wall-side stationary obstacles without pinning deadlock or sprinter bulldoze overlap', () => {
+    // Case A: Halted Phase-2 Ironspine Boss near left wall (x = 95, r = 28.5) + crawler approaching on narrow left side (x = 88, r = 17)
+    const crawlerState = createSimState(5301, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: makeIronspineSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'left_crawler', maxHp: 500, speed: 58, radius: 17 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [88],
+        },
+      ]),
+    });
+    stepSim(crawlerState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const bossA = findBoss(crawlerState);
+    const crawler = crawlerState.ashers.find((a) => a.kind === 'left_crawler')!;
+    bossA.entranceComplete = true;
+    bossA.formIndex = 2;
+    bossA.stopRange = DEFENSE_LINE_Y - 360;
+    bossA.x = 95;
+    bossA.y = 360;
+    bossA.vy = 0;
+    bossA.pressureCooldownTicks = 9999;
+    bossA.summonCooldownTicks = 9999;
+    bossA.summonedInPhaseCount = 7;
+
+    crawler.x = 88;
+    crawler.y = 300;
+    crawler.vy = 58;
+
+    let minCrawlerDist = Number.POSITIVE_INFINITY;
+    for (let t = 0; t < 240; t += 1) {
+      stepSim(crawlerState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const d = Math.hypot(crawler.x - bossA.x, crawler.y - bossA.y);
+      if (d < minCrawlerDist) minCrawlerDist = d;
+    }
+    expect(bossA.x).toBe(95);
+    expect(bossA.y).toBe(360);
+    // Crawler must steer right around Boss and advance well past y = 420 (not pinned dead at y = 326.85)
+    expect(crawler.y).toBeGreaterThan(420);
+    expect(minCrawlerDist).toBeGreaterThanOrEqual((bossA.radius + crawler.radius) * 0.9);
+
+    // Case B: Halted spitter near left wall (x = 95, r = 17) + armored (x = 85, r = 20, speed = 44)
+    const armoredState = createSimState(5302, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: () => ({
+        tide: 1,
+        name: '靠墙静止绕行测试',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'wall_spitter', archetype: 'spitter', maxHp: 500, speed: 50, radius: 17, stopRange: DEFENSE_LINE_Y - 520 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [95],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'wall_armored', archetype: 'armored', maxHp: 500, speed: 44, radius: 20 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [85],
+          },
+        ],
+      }),
+    });
+    stepSim(armoredState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const spitter = armoredState.ashers.find((a) => a.kind === 'wall_spitter')!;
+    const armored = armoredState.ashers.find((a) => a.kind === 'wall_armored')!;
+    spitter.x = 95;
+    spitter.y = 520;
+    spitter.vy = 0;
+    armored.x = 85;
+    armored.y = 460;
+    armored.vy = 44;
+
+    for (let t = 0; t < 240; t += 1) {
+      stepSim(armoredState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(spitter.x).toBe(95);
+    expect(spitter.y).toBe(520);
+    expect(armored.y).toBeGreaterThan(570);
+
+    // Case C: Fast sprinter (r = 14, speed = 96) approaching Boss (x = 95, y = 360) from x = 88 must NOT bulldoze through Boss hitbox
+    const sprinterState = createSimState(5303, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: makeIronspineSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'left_sprinter', archetype: 'sprinter', maxHp: 500, speed: 96, radius: 14 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [88],
+        },
+      ]),
+    });
+    stepSim(sprinterState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const bossC = findBoss(sprinterState);
+    const sprinter = sprinterState.ashers.find((a) => a.kind === 'left_sprinter')!;
+    bossC.entranceComplete = true;
+    bossC.formIndex = 2;
+    bossC.stopRange = DEFENSE_LINE_Y - 360;
+    bossC.x = 95;
+    bossC.y = 360;
+    bossC.vy = 0;
+    bossC.pressureCooldownTicks = 9999;
+    bossC.summonCooldownTicks = 9999;
+    bossC.summonedInPhaseCount = 7;
+
+    sprinter.x = 88;
+    sprinter.y = 300;
+    sprinter.vy = 96;
+
+    let minSprinterDist = Number.POSITIVE_INFINITY;
+    for (let t = 0; t < 150; t += 1) {
+      stepSim(sprinterState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const d = Math.hypot(sprinter.x - bossC.x, sprinter.y - bossC.y);
+      if (d < minSprinterDist) minSprinterDist = d;
+    }
+    expect(sprinter.y).toBeGreaterThan(420);
+    expect(minSprinterDist).toBeGreaterThanOrEqual((bossC.radius + sprinter.radius) * 0.9);
+  });
 });

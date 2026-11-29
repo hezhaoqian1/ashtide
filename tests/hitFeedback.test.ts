@@ -10,6 +10,7 @@ import {
   PALETTE,
   ParticleBudgetPool,
   ScreenShakeController,
+  adaptSimStateToRenderSnapshot,
   clamp01,
   computeDamageNumberHandoffMs,
   countDamageNumberOverlaps,
@@ -3285,5 +3286,57 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
       { type: 'boss_phase_change', targetId: 'b1', kind: 'tidebringer-ironspine', name: '铁脊执潮者', fromForm: 1, toForm: 2, phaseName: '裂脊召潮', shieldGranted: 0 },
     ]);
     expect(pipe.screenShake.isHeavyActive).toBe(true);
+  });
+
+  it('[Audit BUG 3 P1] rate-limits rapid multi-breach heavy trauma and caps heavy offset/camera roll to anti-nausea comfort bounds', () => {
+    const pipe = new FeedbackPipeline({ seed: 505 });
+    const frameMs = 1000 / 60;
+    let maxTrauma = 0;
+    let maxPx = 0;
+    let maxRotDeg = 0;
+
+    // 6 ashers breaching the defense line 5 frames (83ms) apart over 0.42s
+    for (let frame = 0; frame < 60; frame += 1) {
+      if (frame < 30 && frame % 5 === 0) {
+        pipe.ingest([
+          {
+            type: 'turret_hit',
+            x: 270,
+            y: 860,
+            damage: 12,
+            angle: Math.PI / 2,
+            hpRemaining: Math.max(0, 100 - ((frame / 5) + 1) * 12),
+          },
+        ]);
+      }
+      const step = pipe.step(frameMs);
+      if (pipe.screenShake.trauma > maxTrauma) {
+        maxTrauma = pipe.screenShake.trauma;
+      }
+      const px = Math.hypot(step.shakeOffset.offsetX, step.shakeOffset.offsetY);
+      if (px > maxPx) {
+        maxPx = px;
+      }
+      const rotDeg = (Math.abs(step.shakeOffset.rotationRad) * 180) / Math.PI;
+      if (rotDeg > maxRotDeg) {
+        maxRotDeg = rotDeg;
+      }
+    }
+
+    expect(maxTrauma).toBeLessThan(0.85);
+    expect(maxPx).toBeLessThanOrEqual(7.0);
+    expect(maxRotDeg).toBeLessThanOrEqual(0.25);
+  });
+
+  it('[Boss Entrance P2] suppresses stale bossWarningActive in RenderWorldSnapshot after defeat during Tide 5 warning window', () => {
+    const sim = createSimState(506);
+    sim.tideState.bossWarningTicksLeft = 80;
+    sim.tideState.bossWarningName = '铁脊执潮者';
+    sim.phase = 'combat';
+    expect(adaptSimStateToRenderSnapshot(sim).bossWarningActive).toBe(true);
+
+    sim.phase = 'defeat';
+    expect(adaptSimStateToRenderSnapshot(sim).bossWarningActive).toBe(false);
+    expect(adaptSimStateToRenderSnapshot(sim).bossWarningProgress).toBe(0);
   });
 });

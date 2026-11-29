@@ -2232,20 +2232,32 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
           continue;
         }
 
-        const dirX =
-          Math.abs(dx) > 1e-3
-            ? dx > 0
-              ? 1
-              : -1
-            : s.x < midX - 1e-3
-              ? 1
-              : s.x > midX + 1e-3
-                ? -1
-                : (a.id + s.id) % 2 === 0
-                  ? 1
-                  : -1;
         const targetAbsDx = Math.sqrt(Math.max(0, minDist * minDist - dy * dy));
-        const neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+        const canPassLeft = s.x - minDist >= roadLeft + a.radius - 1e-3;
+        const canPassRight = s.x + minDist <= roadRight - a.radius + 1e-3;
+        let dirX: number;
+        let neededDx: number;
+        if (!canPassLeft && canPassRight) {
+          dirX = 1;
+          neededDx = Math.max(0, targetAbsDx - dx);
+        } else if (canPassLeft && !canPassRight) {
+          dirX = -1;
+          neededDx = Math.max(0, targetAbsDx + dx);
+        } else {
+          dirX =
+            Math.abs(dx) > 1e-3
+              ? dx > 0
+                ? 1
+                : -1
+              : s.x < midX - 1e-3
+                ? 1
+                : s.x > midX + 1e-3
+                  ? -1
+                  : (a.id + s.id) % 2 === 0
+                    ? 1
+                    : -1;
+          neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+        }
         const pushX = Math.min(MAX_SEPARATION_X_STEP * 1.5, neededDx);
         if (pushX > 0) {
           a.x = clampRoadX(a.x + dirX * pushX, a.radius, roadLeft, roadRight);

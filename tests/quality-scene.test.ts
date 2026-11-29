@@ -664,6 +664,10 @@ interface SceneTestAccess {
   upgradeSubHint: MockText;
   a11yToastLabel: MockText;
   bannerLabel: MockText;
+  sweepCalloutLabel: MockText;
+  sweepCalloutTimerMs: number;
+  damageAggregator: { readonly pendingCount: number };
+  killClusterer: { readonly pendingCount: number };
   upgradeCardSlots: unknown[];
   blastBands: Array<{
     active: boolean;
@@ -698,6 +702,9 @@ interface SceneTestAccess {
   canvasTarget: MockDomTarget;
   consumeSimEvents(events: readonly SimEvent[]): boolean;
   updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+  hasEngageableAsher(): boolean;
+  computeHoldFire(): boolean;
+  enterUpgradePhase(): void;
   renderWorld(renderAlpha?: number): void;
   renderHud(): void;
   renderOverlays(): void;
@@ -2218,6 +2225,158 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(s.bannerLabel.text).toBe('铁脊执潮者 · 形态三：灼核碾线');
     s.renderWorld(1);
     expect(s.fxGfx.arcCalls).toBe(0);
+
+    s.events.emit('shutdown');
+  });
+
+  it('[Audit BUG 2 P1] ignores entering and phase-transitioning invulnerable bosses in auto-fire hasEngageableAsher and renders an entry invulnerability barrier ring', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    const enteringBoss = makeMockAsher({
+      id: 950,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      tidebringerId: 'tidebringer-ironspine',
+      isBoss: true,
+      entranceComplete: false,
+      formIndex: 1,
+      x: 270,
+      y: 90, // below TOP_ENGAGE_Y (74) so y + r > 74, but still < BOSS_ENGAGE_Y (148)
+      radius: 28.5,
+      hp: 858,
+      maxHp: 858,
+      phaseTransitionTicks: 0,
+    });
+    s.sim.phase = 'combat';
+    s.sim.ashers = [enteringBoss];
+
+    // Auto-fire must NOT waste volleys/heat on an invulnerable entering boss
+    expect(s.hasEngageableAsher()).toBe(false);
+    expect(s.computeHoldFire()).toBe(false);
+
+    // Draw entering boss vs engaged boss: entering boss must draw an unmistakable entry barrier ring
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, enteringBoss, enteringBoss.x, enteringBoss.y);
+    const enteringOps = s.worldGfx.ops.length;
+
+    const engagedBoss: Asher = { ...enteringBoss, entranceComplete: true, y: 200 };
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, engagedBoss, engagedBoss.x, engagedBoss.y);
+    const engagedOps = s.worldGfx.ops.length;
+    expect(enteringOps).toBeGreaterThan(engagedOps);
+
+    // Engaged boss IS engageable
+    s.sim.ashers = [engagedBoss];
+    expect(s.hasEngageableAsher()).toBe(true);
+    expect(s.computeHoldFire()).toBe(true);
+
+    // Phase-transitioning invulnerable boss is NOT engageable for auto-fire
+    s.sim.ashers = [{ ...engagedBoss, phaseTransitionTicks: 30 }];
+    expect(s.hasEngageableAsher()).toBe(false);
+    expect(s.computeHoldFire()).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('[Audit BUG 4 P2] clears deferred damageAggregator and killClusterer buffers on upgrade and run_end so stale popups/callouts never leak onto overlays', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    // Seed 14 active popups so damageAggregator holds incoming hits in its 65ms temporal buffer
+    for (let i = 0; i < 14; i += 1) {
+      s.damageNumberPool.spawn({
+        x: 120 + (i % 5) * 60,
+        y: 200 + Math.floor(i / 5) * 60,
+        damage: 25,
+        isCrit: false,
+        armorMitigated: false,
+      });
+    }
+
+    // Consume a tide-clearing 6-kill volley (2-7 kills deferred in killClusterer 55ms window, hits deferred in damageAggregator)
+    const clearingEvents: SimEvent[] = [];
+    for (let k = 0; k < 6; k += 1) {
+      clearingEvents.push(
+        {
+          type: 'hit',
+          tick: 500,
+          targetId: 700 + k,
+          damage: 40,
+          shieldDamage: 0,
+          hpDamage: 40,
+          armorMitigated: 0,
+          hardness: 0.2,
+          flashMs: 65,
+          isCrit: true,
+          x: 200 + k * 24,
+          y: 320,
+          angle: -Math.PI / 2,
+          piercedCount: k,
+        },
+        {
+          type: 'kill',
+          tick: 500,
+          targetId: 700 + k,
+          kind: 'ash_crawler',
+          x: 200 + k * 24,
+          y: 320,
+          radius: 17,
+          angle: -Math.PI / 2,
+          overkillDamage: 8,
+          isCrit: true,
+          isBoss: false,
+          isSplit: false,
+          reward: 10,
+        },
+      );
+    }
+    s.consumeSimEvents(clearingEvents);
+    expect(s.damageAggregator.pendingCount).toBeGreaterThan(0);
+    expect(s.killClusterer.pendingCount).toBe(6);
+
+    // Transition to upgrade phase: deferred buffers must be cleared immediately & stay silent across subsequent frames
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    expect(s.damageAggregator.pendingCount).toBe(0);
+    expect(s.killClusterer.pendingCount).toBe(0);
+    const activeAfterEnter = s.damageNumberPool.getActiveCount();
+    const pendingAfterEnter = s.damageNumberPool.getPendingCount();
+
+    for (let f = 0; f < 10; f += 1) {
+      s.updateVisualEffects(16.67, 16.67, 0);
+    }
+    expect(s.sweepCalloutLabel.visible).toBe(false);
+    expect(s.sweepCalloutTimerMs).toBe(0);
+    expect(s.damageNumberPool.getActiveCount() + s.damageNumberPool.getPendingCount()).toBeLessThanOrEqual(
+      activeAfterEnter + pendingAfterEnter,
+    );
+
+    // Repeat for run_end -> defeat transition
+    s.sim.phase = 'combat';
+    for (let i = 0; i < 14; i += 1) {
+      s.damageNumberPool.spawn({
+        x: 120 + (i % 5) * 60,
+        y: 220 + Math.floor(i / 5) * 60,
+        damage: 25,
+        isCrit: false,
+        armorMitigated: false,
+      });
+    }
+    s.consumeSimEvents([
+      ...clearingEvents,
+      { type: 'run_end', tick: 501, outcome: 'defeat', finalTide: 5, kills: 50, score: 5000 },
+    ]);
+    s.sim.phase = 'defeat';
+    for (let f = 0; f < 10; f += 1) {
+      s.updateVisualEffects(16.67, 16.67, 0);
+    }
+    expect(s.damageAggregator.pendingCount).toBe(0);
+    expect(s.killClusterer.pendingCount).toBe(0);
+    expect(s.sweepCalloutLabel.visible).toBe(false);
 
     s.events.emit('shutdown');
   });

@@ -219,8 +219,9 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
   }));
 
   const bossWarningActive =
-    state.tideState.bossWarningTicksLeft > 0 ||
-    state.tideState.bossWarningName.length > 0;
+    state.phase === 'combat' &&
+    (state.tideState.bossWarningTicksLeft > 0 ||
+      state.tideState.bossWarningName.length > 0);
   const bossWarningProgress = bossWarningActive
     ? Math.max(
         0,
