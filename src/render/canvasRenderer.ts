@@ -661,9 +661,15 @@ function drawEnemy(
     ctx.strokeStyle = cueColor;
     ctx.lineWidth = 2;
 
-    // 2px crisp perimeter silhouette ring (non-flashing)
+    // 2px crisp perimeter silhouette ring (non-flashing) with dark outer backing for contrast over armored plates
     ctx.save();
     ctx.rotate(heading);
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 3.4;
+    traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
+    ctx.stroke();
+    ctx.strokeStyle = cueColor;
+    ctx.lineWidth = 2;
     traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
     ctx.stroke();
     ctx.restore();
@@ -1268,7 +1274,7 @@ function drawDamageNumbers(
     ctx.globalAlpha = drawAlpha;
 
     if (item.tier === 'crit') {
-      const plateW = Math.max(46, item.text.length * fontSizePx * 0.56 + 13);
+      const plateW = Math.max(58, item.text.length * fontSizePx * 0.68 + 20);
       const plateH = Math.max(30, fontSizePx + 4);
       const halfW = plateW * 0.5;
       const halfH = plateH * 0.5;

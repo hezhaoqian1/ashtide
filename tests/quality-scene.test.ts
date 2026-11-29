@@ -570,7 +570,12 @@ import {
   formatLockSeconds,
   quantizeHudPercent,
 } from '../src/game/AshtideScene.ts';
-import type { AccessibilitySettings, DamageNumberPool, HitstopController } from '../src/render/index.ts';
+import type {
+  AccessibilitySettings,
+  DamageNumberPool,
+  HitFlashController,
+  HitstopController,
+} from '../src/render/index.ts';
 
 // Narrow structural inspection view for white-box scene verification without `any`
 interface SceneTestAccess {
@@ -602,7 +607,7 @@ interface SceneTestAccess {
     lifeMs: number;
   }>;
   impactRings: Array<{ active: boolean; endRadius: number }>;
-  visualFlashMap: Map<number, { remainingMs: number; totalMs: number; isCrit: boolean; isHardHit: boolean }>;
+  hitFlashController: HitFlashController;
   hpTrailMap: Map<number, { ratio: number; holdMs: number }>;
   events: MockEventEmitter;
   input: MockEventEmitter;
@@ -1144,25 +1149,28 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
         flashMs: 36,
       },
     ]);
-    // Hit triggered 32ms normal hitstop (HitstopController) and 36ms armored flash
+    // Hit triggered 32ms normal hitstop (HitstopController) and hitFlashController flash
     expect(s.hitstopController.remainingMs).toBe(32);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
+    expect(s.hitFlashController.getFlashState('42').active).toBe(true);
+    expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
 
-    // Advance two frames during hitstop (16ms + 16ms = 32ms): flash MUST remain 100% full (36ms) and camera scroll MUST be (0,0)
+    // Advance two frames during hitstop (16ms + 16ms = 32ms): flash MUST remain 100% frozen (progress === 0) and camera scroll MUST be (0,0)
     scene.update(16, 16);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
+    expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
     scene.update(32, 16);
     expect(s.hitstopController.remainingMs).toBe(0);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
+    expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
     // Next frame after hitstop ends: flash begins decaying cleanly
     scene.update(48, 16);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBeCloseTo(20, 1);
+    const afterUnfreeze = s.hitFlashController.getFlashState('42');
+    expect(afterUnfreeze.active).toBe(true);
+    expect(afterUnfreeze.progress).toBeGreaterThan(0);
     // And since only fire + non-crit hit occurred, camera still did NOT shake!
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
@@ -1438,8 +1446,8 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       });
       expect(prevented).toBe(true);
 
-      // Seed maps so we verify they are actually cleared on shutdown
-      s.visualFlashMap.set(1, { remainingMs: 50, totalMs: 50, isCrit: false, isHardHit: false });
+      // Seed flash controller and trail map so we verify they are actually cleared on shutdown
+      s.hitFlashController.trigger('1', 0.5, false);
       s.hpTrailMap.set(1, { ratio: 0.8, holdMs: 50 });
 
       const rendererBeforeShutdown = s.damageNumberRenderer;
@@ -1479,7 +1487,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
 
       // Pools and maps must not retain destroyed references
       expect(s.upgradeCardSlots.length).toBe(0);
-      expect(s.visualFlashMap.size).toBe(0);
+      expect(s.hitFlashController.activeCount).toBe(0);
       expect(s.hpTrailMap.size).toBe(0);
       expect(s.damageNumberPool.getActive().length).toBe(0);
       expect(s.renderInterp.getTrackedAsherCount()).toBe(0);

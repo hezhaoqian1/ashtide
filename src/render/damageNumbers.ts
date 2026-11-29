@@ -128,7 +128,7 @@ function computeVisualBox(
   switch (tier) {
     case 'crit':
       return {
-        boxWidth: Math.max(54, len * fontSizePx * 0.62 + 18),
+        boxWidth: Math.max(62, len * fontSizePx * 0.68 + 24),
         boxHeight: fontSizePx + 24,
       };
     case 'armored':
@@ -1147,6 +1147,10 @@ export class DamageNumberPool {
           const preferX = !canSepY || (canSepX && needX <= needY * 1.15);
 
           let resolved = false;
+          let bestPartialGain = 0;
+          let bestPartialAxis: 'x' | 'y' | null = null;
+          let bestPartialA = 0;
+          let bestPartialB = 0;
           for (let attempt = 0; attempt < 2 && !resolved; attempt += 1) {
             const doX = attempt === 0 ? preferX : !preferX;
             if (doX) {
@@ -1185,12 +1189,21 @@ export class DamageNumberPool {
                   nextAx = clamp(nextAx, rectA.minX, rectA.maxX);
                 }
               }
-              if (Math.abs(nextBx - nextAx) >= reqX - 1e-4) {
+              const achievedX = Math.abs(nextBx - nextAx);
+              if (achievedX >= reqX - 1e-4) {
                 a.sepOffsetX += nextAx - prevAx;
                 b.sepOffsetX += nextBx - prevBx;
                 a.x = nextAx;
                 b.x = nextBx;
                 resolved = true;
+              } else {
+                const gainX = achievedX - absDx;
+                if (gainX > bestPartialGain + 1e-4) {
+                  bestPartialGain = gainX;
+                  bestPartialAxis = 'x';
+                  bestPartialA = nextAx;
+                  bestPartialB = nextBx;
+                }
               }
             } else {
               if (!canSepY) {
@@ -1217,14 +1230,37 @@ export class DamageNumberPool {
                   nextAy = clamp(nextAy, rectA.minY, rectA.maxY);
                 }
               }
-              if (Math.abs(nextBy - nextAy) >= reqY - 1e-4) {
+              const achievedY = Math.abs(nextBy - nextAy);
+              if (achievedY >= reqY - 1e-4) {
                 a.sepOffsetY += nextAy - prevAy;
                 b.sepOffsetY += nextBy - prevBy;
                 a.y = nextAy;
                 b.y = nextBy;
                 resolved = true;
+              } else {
+                const gainY = achievedY - absDy;
+                if (gainY > bestPartialGain + 1e-4) {
+                  bestPartialGain = gainY;
+                  bestPartialAxis = 'y';
+                  bestPartialA = nextAy;
+                  bestPartialB = nextBy;
+                }
               }
             }
+          }
+          if (!resolved && bestPartialAxis !== null) {
+            if (bestPartialAxis === 'x') {
+              a.sepOffsetX += bestPartialA - a.x;
+              b.sepOffsetX += bestPartialB - b.x;
+              a.x = bestPartialA;
+              b.x = bestPartialB;
+            } else {
+              a.sepOffsetY += bestPartialA - a.y;
+              b.sepOffsetY += bestPartialB - b.y;
+              a.y = bestPartialA;
+              b.y = bestPartialB;
+            }
+            resolved = true;
           }
           if (resolved) {
             movedAny = true;

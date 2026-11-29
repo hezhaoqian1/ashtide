@@ -36,11 +36,24 @@ interface PooledMainText {
   color: string;
   strokeColor: string;
   depth: number;
+  appliedResolution: number;
 }
 
 interface PooledCritBadge {
   readonly obj: Phaser.GameObjects.Text;
   boundItemId: number | null;
+  appliedResolution: number;
+}
+
+function syncPhaserTextResolution(obj: Phaser.GameObjects.Text, resolution: number): void {
+  if (typeof obj.setResolution === 'function') {
+    obj.setResolution(resolution);
+  }
+  // Phaser 3.90 TextStyle.setResolution skips frame.source.resolution, causing 2x oversized text in Canvas fallback
+  const frameSource = (obj as unknown as { frame?: { source?: { resolution: number } } }).frame?.source;
+  if (frameSource) {
+    frameSource.resolution = resolution;
+  }
 }
 
 interface Point2D {
@@ -104,6 +117,7 @@ export class PhaserDamageNumberRenderer {
   private readonly seenCritIds = new Set<number>();
   private readonly fontMetricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
   private readonly capacity: number;
+  private textResolution: number;
   private readonly ptA: Point2D = { x: 0, y: 0 };
   private readonly ptB: Point2D = { x: 0, y: 0 };
   private readonly ptScratch: Point2D = { x: 0, y: 0 };
@@ -111,8 +125,16 @@ export class PhaserDamageNumberRenderer {
   private readonly polyScratch = new Float64Array(16);
   private destroyed = false;
 
-  constructor(scene: Phaser.Scene, capacity = DEFAULT_FEEL_CONFIG.damageNumbers.maxActive) {
+  constructor(
+    scene: Phaser.Scene,
+    capacity = DEFAULT_FEEL_CONFIG.damageNumbers.maxActive,
+    textResolution = 2,
+  ) {
     this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
+    this.textResolution = Math.max(
+      1,
+      Math.min(4, Math.round(Number.isFinite(textResolution) ? textResolution : 2)),
+    );
     this.baseGfx = scene.add.graphics().setDepth(36);
     this.critGfx = scene.add.graphics().setDepth(38);
 
@@ -128,7 +150,7 @@ export class PhaserDamageNumberRenderer {
           color: PALETTE.damageNumber.normal,
           stroke: PALETTE.damageNumber.stroke,
           strokeThickness: 5,
-          resolution: 2,
+          resolution: this.textResolution,
           padding: { left: 4, right: 4, top: 2, bottom: 2 },
         })
         .setOrigin(0.5, 0.5)
@@ -145,6 +167,7 @@ export class PhaserDamageNumberRenderer {
         color: PALETTE.damageNumber.normal,
         strokeColor: PALETTE.damageNumber.stroke,
         depth: 37,
+        appliedResolution: this.textResolution,
       });
 
       const badgeObj = scene.add
@@ -153,7 +176,7 @@ export class PhaserDamageNumberRenderer {
           fontSize: '11px',
           fontStyle: 'bold',
           color: PALETTE.damageNumber.critPlateBg,
-          resolution: 2,
+          resolution: this.textResolution,
           padding: { left: 2, right: 2, top: 1, bottom: 1 },
         })
         .setOrigin(0.5, 0.5)
@@ -163,7 +186,35 @@ export class PhaserDamageNumberRenderer {
       this.critBadges.push({
         obj: badgeObj,
         boundItemId: null,
+        appliedResolution: this.textResolution,
       });
+    }
+  }
+
+  setTextResolution(resolution: number): void {
+    if (this.destroyed || !Number.isFinite(resolution)) {
+      return;
+    }
+    const next = Math.max(1, Math.min(4, Math.round(resolution)));
+    if (next === this.textResolution) {
+      return;
+    }
+    this.textResolution = next;
+    this.fontMetricsCache.clear();
+    // Lazily update only currently visible slots now; hidden slots upgrade when acquired, avoiding 128-texture stalls
+    for (let i = 0; i < this.mainTexts.length; i += 1) {
+      const slot = this.mainTexts[i];
+      if (slot && slot.boundItemId !== null && slot.appliedResolution !== next) {
+        syncPhaserTextResolution(slot.obj, next);
+        slot.appliedResolution = next;
+      }
+    }
+    for (let i = 0; i < this.critBadges.length; i += 1) {
+      const badge = this.critBadges[i];
+      if (badge && badge.boundItemId !== null && badge.appliedResolution !== next) {
+        syncPhaserTextResolution(badge.obj, next);
+        badge.appliedResolution = next;
+      }
     }
   }
 
@@ -208,6 +259,10 @@ export class PhaserDamageNumberRenderer {
     }
     chosen.boundItemId = itemId;
     this.mainSlotById.set(itemId, chosenIdx);
+    if (chosen.appliedResolution !== this.textResolution) {
+      syncPhaserTextResolution(chosen.obj, this.textResolution);
+      chosen.appliedResolution = this.textResolution;
+    }
     return chosen;
   }
 
@@ -221,6 +276,10 @@ export class PhaserDamageNumberRenderer {
       if (candidate && candidate.boundItemId === null) {
         candidate.boundItemId = itemId;
         this.badgeSlotById.set(itemId, i);
+        if (candidate.appliedResolution !== this.textResolution) {
+          syncPhaserTextResolution(candidate.obj, this.textResolution);
+          candidate.appliedResolution = this.textResolution;
+        }
         return candidate.obj;
       }
     }
@@ -364,8 +423,8 @@ export class PhaserDamageNumberRenderer {
     const buf = this.polyScratch;
     const cos = Math.cos(tiltRad);
     const sin = Math.sin(tiltRad);
-    // Lean translucent chamfered crit plate without any '+' lookalike so Tide 15 swarms stay clear
-    const plateW = Math.max(46, item.text.length * fontSizePx * 0.56 + 13);
+    // Lean translucent chamfered crit plate without any '+' lookalike, wide enough for 900-weight 28px + 6px stroke
+    const plateW = Math.max(58, item.text.length * fontSizePx * 0.68 + 20);
     const plateH = Math.max(30, fontSizePx + 4);
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;

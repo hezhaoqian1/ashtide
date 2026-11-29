@@ -10,3 +10,4 @@ export * from './feedbackPipeline';
 export * from './canvasRenderer';
 export * from './previewFixtures';
 export * from './simAdapter';
+export * from './viewportScale';
