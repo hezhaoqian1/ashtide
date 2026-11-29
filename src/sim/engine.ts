@@ -9,6 +9,9 @@ import type {
 import {
   AIM_Y_MIN_OFFSET,
   ARMOR_MITIGATION_SCALE,
+  BOSS_CORRIDOR_HALF_WIDTH,
+  BOSS_ENGAGE_Y,
+  BOSS_ENTRANCE_SPEED_MULT,
   DEFAULT_AIM_ANGLE,
   DEFAULT_MAX_HP,
   DEFAULT_MAX_TIDES,
@@ -36,6 +39,8 @@ import {
   computeHitFlashMs,
   getDefaultTideConfig,
   getTideHpScale,
+  isBossCorridorActive,
+  isBossEntering,
   makeSummonedAsherSpec,
   sanitizeFinite,
   spawnAsherFromSpec,
@@ -68,6 +73,12 @@ const MAX_SEPARATION_X_STEP = 2.6;
 const MAX_SEPARATION_Y_STEP = 1.2;
 const KNOCKBACK_OVERLAP_RATIO = 0.96;
 const KNOCKBACK_EDGE_EPS = 0.01;
+const BOSS_PARTING_MAX_Y = 520;
+const BOSS_PARTING_MAX_STEP_X = 2.2;
+
+function isAsherInvulnerable(asher: Asher): boolean {
+  return (asher.phaseTransitionTicks ?? 0) > 0 || isBossEntering(asher);
+}
 
 // Deterministic fixed-cell uniform spatial grid (zero per-tick allocation via flat typed arrays)
 const GRID_CELL_SIZE = 64;
@@ -306,7 +317,7 @@ function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
   let bestDr = 0;
   for (let i = 0; i < state.ashers.length; i += 1) {
     const other = state.ashers[i]!;
-    if (!other.isBoss || other.hp <= 0) {
+    if (!other.isBoss || other.hp <= 0 || isBossEntering(other)) {
       continue;
     }
     const auraRadius = sanitizeFinite(other.escortAuraRadius ?? 0, 0, 0, 10_000);
@@ -491,7 +502,7 @@ function applyDamageToAsher(
   params: DamageApplication,
   events: SimEvent[],
 ): void {
-  if ((asher.phaseTransitionTicks ?? 0) > 0) {
+  if (isAsherInvulnerable(asher)) {
     return;
   }
 
@@ -888,6 +899,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
     const a = state.ashers[i]!;
     if (
       a.hp > 0 &&
+      !isAsherInvulnerable(a) &&
       a.y + a.radius > TOP_ENGAGE_Y &&
       blastOriginY - a.y <= worldRadius + a.radius
     ) {
@@ -905,7 +917,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
   let hitCount = 0;
   for (let i = 0; i < targets.length; i += 1) {
     const asher = targets[i]!;
-    if (asher.hp <= 0 || (asher.phaseTransitionTicks ?? 0) > 0) {
+    if (asher.hp <= 0 || isAsherInvulnerable(asher)) {
       continue;
     }
     const dx = asher.x - blastOriginX;
@@ -929,7 +941,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
     );
     hitCount += 1;
 
-    if (asher.hp > 0 && worldKnockback > 0 && (asher.phaseTransitionTicks ?? 0) <= 0) {
+    if (asher.hp > 0 && worldKnockback > 0 && !isAsherInvulnerable(asher)) {
       const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
       const effectivePush = worldKnockback * (1 - kbResist);
       if (effectivePush > 0) {
@@ -1288,7 +1300,7 @@ function findRicochetTarget(
         const other = ashers[idx]!;
         if (
           other.hp > 0 &&
-          (other.phaseTransitionTicks ?? 0) <= 0 &&
+          !isAsherInvulnerable(other) &&
           !hasHitId(excludeIds, other.id)
         ) {
           const dx = other.x - sourceAsher.x;
@@ -1328,7 +1340,7 @@ function collectReservedPierceIds(
     const other = state.ashers[m]!;
     if (
       other.hp <= 0 ||
-      (other.phaseTransitionTicks ?? 0) > 0 ||
+      isAsherInvulnerable(other) ||
       other.y + other.radius <= TOP_ENGAGE_Y ||
       hasHitId(proj.hitIds, other.id)
     ) {
@@ -1445,7 +1457,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
       const asher = ashers[j]!;
       if (
         asher.hp <= 0 ||
-        (asher.phaseTransitionTicks ?? 0) > 0 ||
+        isAsherInvulnerable(asher) ||
         asher.y + asher.radius <= TOP_ENGAGE_Y
       ) {
         continue;
@@ -1469,7 +1481,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
       const asher = ashers[j]!;
       if (
         asher.hp <= 0 ||
-        (asher.phaseTransitionTicks ?? 0) > 0 ||
+        isAsherInvulnerable(asher) ||
         asher.y + asher.radius <= TOP_ENGAGE_Y
       ) {
         continue;
@@ -1520,7 +1532,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
             const asher = ashers[idx]!;
             if (
               asher.hp > 0 &&
-              (asher.phaseTransitionTicks ?? 0) <= 0 &&
+              !isAsherInvulnerable(asher) &&
               !hasHitId(proj.hitIds, asher.id)
             ) {
               if (
@@ -1569,7 +1581,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
       for (let k = 0; k < candidates.length; k += 1) {
         const candidate = candidates[k]!;
         const asher = candidate.asher;
-        if (asher.hp <= 0 || (asher.phaseTransitionTicks ?? 0) > 0) {
+        if (asher.hp <= 0 || isAsherInvulnerable(asher)) {
           continue;
         }
 
@@ -1853,8 +1865,12 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
         continue;
       }
 
-      const weightA = b.radius / sumR;
-      const weightB = a.radius / sumR;
+      const aEntering = isBossEntering(a);
+      const bEntering = isBossEntering(b);
+      const weightA =
+        aEntering && !bEntering ? 0 : bEntering && !aEntering ? 1 : b.radius / sumR;
+      const weightB =
+        aEntering && !bEntering ? 1 : bEntering && !aEntering ? 0 : a.radius / sumR;
 
       let dirX: number;
       if (Math.abs(dx) > 1e-3) {
@@ -1891,8 +1907,14 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
         const clampedBX = clampRoadX(nextBX, b.radius, roadLeft, roadRight);
         const blockedA = nextAX - clampedAX;
         const blockedB = nextBX - clampedBX;
-        a.x = clampRoadX(clampedAX - blockedB, a.radius, roadLeft, roadRight);
-        b.x = clampRoadX(clampedBX - blockedA, b.radius, roadLeft, roadRight);
+        a.x =
+          weightA > 0
+            ? clampRoadX(clampedAX - blockedB, a.radius, roadLeft, roadRight)
+            : clampedAX;
+        b.x =
+          weightB > 0
+            ? clampRoadX(clampedBX - blockedA, b.radius, roadLeft, roadRight)
+            : clampedBX;
       }
 
       // Smooth Y-yield whenever horizontal separation couldn't clear overlap (no 0.45 dead zone),
@@ -1988,6 +2010,12 @@ function stepTidebringerAbilities(state: SimState, events: SimEvent[]): void {
     if ((asher.phaseTransitionTicks ?? 0) > 0) {
       asher.vx = 0;
       asher.vy = 0;
+      continue;
+    }
+
+    if (isBossEntering(asher)) {
+      asher.vx = 0;
+      asher.vy = asher.speed > 0 ? asher.speed * BOSS_ENTRANCE_SPEED_MULT : 0;
       continue;
     }
 
@@ -2144,6 +2172,40 @@ function stepTidebringerAbilities(state: SimState, events: SimEvent[]): void {
   }
 }
 
+function steerAshersOutOfBossCorridor(state: SimState): void {
+  if (!isBossCorridorActive(state)) {
+    return;
+  }
+
+  const roadLeft = state.world.roadLeft;
+  const roadRight = state.world.roadRight;
+  const centerX = (roadLeft + roadRight) * 0.5;
+  const ashers = state.ashers;
+
+  for (let i = 0; i < ashers.length; i += 1) {
+    const asher = ashers[i]!;
+    if (
+      asher.isBoss ||
+      asher.hp <= 0 ||
+      !(asher.vy > 0) ||
+      !(asher.y < BOSS_PARTING_MAX_Y)
+    ) {
+      continue;
+    }
+    const clearance = BOSS_CORRIDOR_HALF_WIDTH + asher.radius;
+    const dx = asher.x - centerX;
+    const absDx = Math.abs(dx);
+    if (absDx >= clearance) {
+      continue;
+    }
+    const dir =
+      dx < 0 ? -1 : dx > 0 ? 1 : asher.id % 2 === 0 ? -1 : 1;
+    const needed = clearance - absDx;
+    const step = needed < BOSS_PARTING_MAX_STEP_X ? needed : BOSS_PARTING_MAX_STEP_X;
+    asher.x = clampRoadX(asher.x + dir * step, asher.radius, roadLeft, roadRight);
+  }
+}
+
 function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
   if (state.phase !== 'combat') {
     return;
@@ -2167,6 +2229,17 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
     if ((asher.phaseTransitionTicks ?? 0) > 0) {
       asher.vx = 0;
       asher.vy = 0;
+    } else if (isBossEntering(asher)) {
+      const entranceVy =
+        asher.speed > 0 ? asher.speed * BOSS_ENTRANCE_SPEED_MULT : 0;
+      asher.vx = 0;
+      asher.vy = entranceVy;
+      asher.y += entranceVy * FIXED_DT;
+      if (asher.y >= BOSS_ENGAGE_Y) {
+        asher.y = BOSS_ENGAGE_Y;
+        asher.entranceComplete = true;
+        asher.vy = asher.speed;
+      }
     } else if ((asher.stopRange ?? 0) > 0) {
       const stopY = state.world.defenseLineY - asher.stopRange!;
       if (asher.y >= stopY) {
@@ -2207,6 +2280,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
   }
 
   ashers.length = writeIdx;
+  steerAshersOutOfBossCorridor(state);
   separateMovingAshers(state, preMoveYScratch);
   updateTideProgress(state);
 
@@ -2319,6 +2393,9 @@ export function createSimState(
       pendingUpgradeAfterClear: false,
       tideTick: 0,
       pendingSpawns: [],
+      bossWarningTicksLeft: 0,
+      bossWarningName: '',
+      bossWarningEmitted: false,
     },
     scrap: 0,
     score: 0,
@@ -2462,6 +2539,12 @@ export function stepSim(
     }
     if ((asher.phaseTransitionTicks ?? 0) > 0) {
       asher.phaseTransitionTicks = Math.max(0, asher.phaseTransitionTicks! - 1);
+    }
+    if (asher.isBoss && asher.entranceComplete !== true && asher.y >= BOSS_ENGAGE_Y) {
+      asher.entranceComplete = true;
+      if ((asher.phaseTransitionTicks ?? 0) <= 0 && (asher.surgeTicksLeft ?? 0) <= 0) {
+        asher.vy = asher.speed;
+      }
     }
   }
 

@@ -107,6 +107,9 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, ts.intermissionDurationTicks);
   h = hashBool(h, ts.pendingUpgradeAfterClear);
   h = hashInt32(h, ts.tideTick);
+  h = hashInt32(h, ts.bossWarningTicksLeft);
+  h = hashString(h, ts.bossWarningName);
+  h = hashBool(h, ts.bossWarningEmitted);
   h = hashInt32(h, ts.pendingSpawns.length);
   for (let i = 0; i < ts.pendingSpawns.length; i += 1) {
     const p = ts.pendingSpawns[i]!;
@@ -162,6 +165,7 @@ export function hashSimState(state: SimState): string {
     h = hashBool(h, a.isBoss);
     h = hashInt32(h, a.formIndex);
     h = hashFloat64(h, a.hitFlashMs);
+    h = hashBool(h, a.entranceComplete === true);
     h = hashString(h, a.tidebringerId ?? '');
     h = hashInt32(h, a.phaseTransitionTicks ?? 0);
     h = hashFloat64(h, a.stopRange ?? 0);

@@ -164,6 +164,10 @@ export function createStressSimState(
     const asher = spawnAsherFromSpec(state, spec, laneX, initSpawnEvents);
     const rawY = minY + row * rowSpan + jitterY;
     asher.y = rawY < minY ? minY : rawY > maxY ? maxY : rawY;
+    if (asher.isBoss) {
+      asher.entranceComplete = true;
+      asher.vy = asher.speed;
+    }
   }
 
   state.tideState.totalToSpawn = safeCount;
@@ -204,6 +208,10 @@ export function replenishStressAshers(
     const laneX = nextRange(state, minX, maxX);
     const asher = spawnAsherFromSpec(state, spec, laneX, silentEvents);
     asher.y = spawnTopY + nextRange(state, 0, 64);
+    if (asher.isBoss) {
+      asher.entranceComplete = true;
+      asher.vy = asher.speed;
+    }
   }
 
   return deficit;

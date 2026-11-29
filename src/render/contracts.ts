@@ -56,6 +56,7 @@ export interface RenderEnemySnapshot {
   readonly surgeActive?: boolean;
   readonly escortAuraRadius?: number;
   readonly phaseTransitionActive?: boolean;
+  readonly entranceActive?: boolean;
 }
 
 export interface RenderProjectileSnapshot {
@@ -84,6 +85,11 @@ export interface RenderWorldSnapshot {
   readonly turret: RenderTurretSnapshot;
   readonly enemies: readonly RenderEnemySnapshot[];
   readonly projectiles: readonly RenderProjectileSnapshot[];
+  readonly bossWarningActive?: boolean;
+  readonly bossWarningProgress?: number;
+  readonly bossWarningName?: string;
+  readonly bossCorridorCenterX?: number;
+  readonly bossCorridorHalfWidth?: number;
 }
 
 export interface RenderFireEvent {
@@ -156,6 +162,15 @@ export interface RenderTideClearEvent {
   readonly totalTides: number;
 }
 
+export interface RenderBossWarningEvent {
+  readonly type: 'boss_warning';
+  readonly tide: number;
+  readonly name: string;
+  readonly leadTicks: number;
+  readonly corridorCenterX: number;
+  readonly corridorHalfWidth: number;
+}
+
 export interface RenderBossSpawnEvent {
   readonly type: 'boss_spawn';
   readonly targetId: string;
@@ -194,6 +209,7 @@ export type RenderSimEvent =
   | RenderTurretHitEvent
   | RenderTideStartEvent
   | RenderTideClearEvent
+  | RenderBossWarningEvent
   | RenderBossSpawnEvent
   | RenderBossPhaseChangeEvent
   | RenderBossAbilityEvent;
