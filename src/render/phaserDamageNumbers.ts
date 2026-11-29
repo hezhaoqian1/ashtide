@@ -534,6 +534,7 @@ export class PhaserDamageNumberRenderer {
     cx: number,
     cy: number,
     slashAlpha: number,
+    flashIntensity = 1,
   ): void {
     if (slashAlpha <= 0.01) {
       return;
@@ -576,13 +577,16 @@ export class PhaserDamageNumberRenderer {
     g.lineTo(ox + c2, oy + s2);
     g.strokePath();
 
-    g.lineStyle(1.3, COLOR_CRIT_SPARK_CORE, slashAlpha);
-    g.beginPath();
-    g.moveTo(ox - c1 * 0.85, oy - s1 * 0.85);
-    g.lineTo(ox + c1 * 0.85, oy + s1 * 0.85);
-    g.moveTo(ox - c2 * 0.85, oy - s2 * 0.85);
-    g.lineTo(ox + c2 * 0.85, oy + s2 * 0.85);
-    g.strokePath();
+    const safeFlash = clamp01(flashIntensity);
+    if (safeFlash > 0) {
+      g.lineStyle(1.3, COLOR_CRIT_SPARK_CORE, slashAlpha * safeFlash);
+      g.beginPath();
+      g.moveTo(ox - c1 * 0.85, oy - s1 * 0.85);
+      g.lineTo(ox + c1 * 0.85, oy + s1 * 0.85);
+      g.moveTo(ox - c2 * 0.85, oy - s2 * 0.85);
+      g.lineTo(ox + c2 * 0.85, oy + s2 * 0.85);
+      g.strokePath();
+    }
   }
 
   private drawCritBackdrop(
@@ -595,6 +599,7 @@ export class PhaserDamageNumberRenderer {
     tiltRad: number,
     badge: PooledCritBadge,
     outTextPos: Point2D,
+    flashIntensity: number,
   ): void {
     const g = this.critGfx;
     const buf = this.polyScratch;
@@ -611,7 +616,7 @@ export class PhaserDamageNumberRenderer {
     if (slashAlpha > 0.01) {
       const ox = finiteOr(item.originX, cx);
       const oy = finiteOr(item.originY, cy);
-      this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha);
+      this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha, flashIntensity);
     }
 
     // 2. Slim translucent 45-degree chamfered obsidian plate (#120D0A, 0.72 alpha)
@@ -792,11 +797,13 @@ export class PhaserDamageNumberRenderer {
   render(
     items: readonly DamageNumberItem[],
     pendingSlashes: readonly PendingImpactSlash[] = [],
+    flashIntensity = 1,
   ): void {
     if (this.destroyed) {
       return;
     }
 
+    const safeFlashIntensity = clamp01(finiteOr(flashIntensity, 1));
     this.baseGfx.clear();
     this.critGfx.clear();
 
@@ -812,6 +819,7 @@ export class PhaserDamageNumberRenderer {
         finiteOr(slash.targetX, 0),
         finiteOr(slash.targetY, 0),
         clamp01(finiteOr(slash.alpha, 1)),
+        safeFlashIntensity,
       );
     }
 
@@ -900,6 +908,7 @@ export class PhaserDamageNumberRenderer {
               tiltRad,
               badge,
               this.ptTextOut,
+              safeFlashIntensity,
             );
             textX = this.ptTextOut.x;
             textY = this.ptTextOut.y;

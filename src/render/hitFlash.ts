@@ -35,8 +35,10 @@ interface HitFlashEntry {
 }
 
 // WCAG 2.1 SC 2.3.1: strictly cap full-bright white flashes on a single target to <= 3 Hz (>= 340ms spacing)
+// and cap concurrent horde-wide full-white flashes so 20-enemy AoE bursts never strobe the whole screen.
 const RAPID_HIT_WINDOW_MS = 340;
 const RAPID_HIT_PEAK_SCALE = 0.14;
+const MAX_CONCURRENT_BRIGHT_FLASHES = 8;
 
 const INACTIVE_FLASH_STATE: HitFlashState = {
   active: false,
@@ -86,14 +88,28 @@ export class HitFlashController {
       !isSameFrame &&
       prevBright !== undefined &&
       this.clockMs - prevBright < RAPID_HIT_WINDOW_MS;
+    let hordeBrightSaturated = false;
+    if (!isSameFrame && !isRapidRepeat && this.entries.size >= MAX_CONCURRENT_BRIGHT_FLASHES) {
+      let brightCount = 0;
+      for (const activeEntry of this.entries.values()) {
+        if (activeEntry !== existing && activeEntry.peakScale > 0.5) {
+          brightCount += 1;
+          if (brightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
+            hordeBrightSaturated = true;
+            break;
+          }
+        }
+      }
+    }
+    const suppressBright = isRapidRepeat || hordeBrightSaturated;
     const peakScale = isSameFrame
       ? existing.peakScale
-      : isRapidRepeat
+      : suppressBright
         ? RAPID_HIT_PEAK_SCALE
         : 1;
-    const suppressedStrobe = isSameFrame ? existing.suppressedStrobe : isRapidRepeat;
+    const suppressedStrobe = isSameFrame ? existing.suppressedStrobe : suppressBright;
     this.lastTriggerMs.set(targetId, this.clockMs);
-    if (!isSameFrame && !isRapidRepeat) {
+    if (!isSameFrame && !suppressBright) {
       this.lastBrightFlashMs.set(targetId, this.clockMs);
     }
     if (existing !== undefined) {

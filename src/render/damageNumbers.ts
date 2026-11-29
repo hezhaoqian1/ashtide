@@ -17,6 +17,7 @@ export interface DamageNumberSpawnParams {
   readonly entityRadius?: number | undefined;
   readonly bounds?: RenderRoadBounds | null | undefined;
   readonly revealDelayMs?: number | undefined;
+  readonly badgeSuffix?: string | undefined;
 }
 
 export interface PendingImpactSlash {
@@ -941,6 +942,23 @@ export class DamageNumberPool {
 
   spawn(params: DamageNumberSpawnParams): DamageNumberItem {
     this.flushCollisions();
+    return this.spawnInternal(params);
+  }
+
+  spawnBatch(batch: readonly DamageNumberSpawnParams[]): void {
+    if (batch.length === 0) {
+      return;
+    }
+    this.flushCollisions();
+    for (let i = 0; i < batch.length; i += 1) {
+      const params = batch[i];
+      if (params) {
+        this.spawnInternal(params);
+      }
+    }
+  }
+
+  private spawnInternal(params: DamageNumberSpawnParams): DamageNumberItem {
     const safeX = Number.isFinite(params.x) ? params.x : 0;
     const safeY = Number.isFinite(params.y) ? params.y : 0;
     const safeDamage = Number.isFinite(params.damage) && params.damage > 0 ? params.damage : 0;
@@ -999,7 +1017,14 @@ export class DamageNumberPool {
         ? resolveComboTaper(tier, comboIndex, comboDirX)
         : { scaleMult: 1, alphaMult: 1, riseMult: 1, driftVx: 0 };
 
-    const text = tier === 'crit' ? `${this.config.critBadge}${roundedDamage}` : `${roundedDamage}`;
+    const suffix =
+      typeof params.badgeSuffix === 'string' && params.badgeSuffix.length > 0
+        ? params.badgeSuffix
+        : '';
+    const text =
+      tier === 'crit'
+        ? `${this.config.critBadge}${roundedDamage}${suffix}`
+        : `${roundedDamage}${suffix}`;
     const peakVisualScale =
       tier !== 'armored' && tierCfg.popDurationMs > 0
         ? Math.max(1, tierCfg.popScaleStart) * taper.scaleMult

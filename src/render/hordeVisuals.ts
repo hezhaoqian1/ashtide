@@ -292,7 +292,7 @@ export function computeHorizonHordeState(
   const crowdMarginX = Math.min(12, roadWidth * 0.06);
   const crowdSpanX = Math.max(8, roadWidth - crowdMarginX * 2);
   const crowdMaxY = horizonY + HORIZON_SILHOUETTE_DEPTH_SPAN;
-  const mutedEyeGlow = clamp(0.05 + 0.04 * pressure, 0, 0.1);
+  const mutedEyeGlow = clamp(0.06 + 0.05 * pressure, 0, 0.11);
 
   for (let i = 0; i < silhouetteCount; i += 1) {
     const silhouette = state.silhouettes[i];
@@ -338,7 +338,7 @@ export function computeHorizonHordeState(
       const pulseHz = Math.min(HORIZON_EYE_PULSE_MAX_HZ, 0.65 + ((i * 7) % 11) * 0.06);
       const pulsePhase = i * 1.37;
       const pulse = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * pulseHz + pulsePhase);
-      const activeGlow = (0.18 + 0.34 * pulse) * (0.55 + 0.45 * pressure);
+      const activeGlow = (0.24 + 0.34 * pulse) * (0.65 + 0.35 * pressure);
       silhouette.eyeGlowAlpha = clamp(
         mutedEyeGlow + (activeGlow - mutedEyeGlow) * flashIntensity,
         0,
@@ -403,57 +403,83 @@ function computeThreatUrgency(y: number, defenseLineY: number): number {
   return clamp01(0.25 * norm + 0.75 * smoothstep01(norm));
 }
 
+export interface MutableEliteMarkerSpec {
+  badgeKind: EliteBadgeKind;
+  rimColor: number;
+  accentColor: number;
+  ringRadiusScale: number;
+  rimWidthPx?: number;
+  threatUrgency: number;
+}
+
 export function getEliteVisualMarker(
   archetype: HordeArchetype,
   isBoss: boolean,
   y: number,
   defenseLineY = DEFAULT_DEFENSE_LINE_Y,
+  out?: MutableEliteMarkerSpec,
 ): EliteMarkerSpec | null {
   const threatUrgency = computeThreatUrgency(y, defenseLineY);
 
+  let badgeKind: EliteBadgeKind;
+  let rimColor: number;
+  let accentColor: number;
+  let ringRadiusScale: number;
+  let rimWidthPx: number;
+
   if (isBoss || archetype === 'warden') {
-    return {
-      badgeKind: 'boss_crown',
-      rimColor: 0xe6e8ec,
-      accentColor: 0xf59e0b,
-      ringRadiusScale: 1.28,
-      rimWidthPx: 2.6 + threatUrgency * 0.6,
-      threatUrgency,
-    };
+    badgeKind = 'boss_crown';
+    rimColor = 0xe6e8ec;
+    accentColor = 0xf59e0b;
+    ringRadiusScale = 1.28;
+    rimWidthPx = 2.6 + threatUrgency * 0.6;
+  } else {
+    switch (archetype) {
+      case 'armored':
+        badgeKind = 'armor_chevron';
+        rimColor = 0xb8c4d4;
+        accentColor = 0xf59e0b;
+        ringRadiusScale = 1.18;
+        rimWidthPx = 2.2 + threatUrgency * 0.4;
+        break;
+      case 'splitter':
+        badgeKind = 'split_seam';
+        rimColor = 0xfbbf24;
+        accentColor = 0xf97316;
+        ringRadiusScale = 1.16;
+        rimWidthPx = 2.0 + threatUrgency * 0.4;
+        break;
+      case 'spitter':
+        badgeKind = 'acid_spine';
+        rimColor = 0xa3e635;
+        accentColor = 0xd9f99d;
+        ringRadiusScale = 1.16;
+        rimWidthPx = 2.0 + threatUrgency * 0.4;
+        break;
+      case 'crawler':
+      case 'sprinter':
+        return null;
+    }
   }
 
-  switch (archetype) {
-    case 'armored':
-      return {
-        badgeKind: 'armor_chevron',
-        rimColor: 0xb8c4d4,
-        accentColor: 0xf59e0b,
-        ringRadiusScale: 1.18,
-        rimWidthPx: 2.2 + threatUrgency * 0.4,
-        threatUrgency,
-      };
-    case 'splitter':
-      return {
-        badgeKind: 'split_seam',
-        rimColor: 0xfbbf24,
-        accentColor: 0xf97316,
-        ringRadiusScale: 1.16,
-        rimWidthPx: 2.0 + threatUrgency * 0.4,
-        threatUrgency,
-      };
-    case 'spitter':
-      return {
-        badgeKind: 'acid_spine',
-        rimColor: 0xa3e635,
-        accentColor: 0xd9f99d,
-        ringRadiusScale: 1.16,
-        rimWidthPx: 2.0 + threatUrgency * 0.4,
-        threatUrgency,
-      };
-    case 'crawler':
-    case 'sprinter':
-      return null;
+  if (out !== undefined) {
+    out.badgeKind = badgeKind;
+    out.rimColor = rimColor;
+    out.accentColor = accentColor;
+    out.ringRadiusScale = ringRadiusScale;
+    out.rimWidthPx = rimWidthPx;
+    out.threatUrgency = threatUrgency;
+    return out as EliteMarkerSpec;
   }
+
+  return {
+    badgeKind,
+    rimColor,
+    accentColor,
+    ringRadiusScale,
+    rimWidthPx,
+    threatUrgency,
+  };
 }
 
 export function shouldDrawEntityHealthBar(
