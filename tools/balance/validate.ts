@@ -126,6 +126,17 @@ function validateCardEffect(
       if (!isFiniteNum(effect.heatRefund) || effect.heatRefund <= 0 || effect.heatRefund > HEAT_MAX) {
         errors.push(`${cardContext}[kill_heat_vent]: heatRefund must be in (0, ${HEAT_MAX}]`);
       }
+      if (
+        effect.maxHeatRefundPerSec !== undefined &&
+        (!isFiniteNum(effect.maxHeatRefundPerSec) ||
+          effect.maxHeatRefundPerSec <= 0 ||
+          effect.maxHeatRefundPerSec > HEAT_MAX ||
+          (isFiniteNum(effect.heatRefund) && effect.maxHeatRefundPerSec < effect.heatRefund))
+      ) {
+        errors.push(
+          `${cardContext}[kill_heat_vent]: optional maxHeatRefundPerSec must be in [heatRefund, ${HEAT_MAX}]`,
+        );
+      }
       if (!isFiniteNum(effect.overheatLockCutSec) || effect.overheatLockCutSec < 0) {
         errors.push(`${cardContext}[kill_heat_vent]: overheatLockCutSec must be >= 0`);
       }
@@ -1471,6 +1482,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       errors.push('tunings: must define at least 3 field tunings for 3-choice maintenance drafts');
     }
     let unconditionalEarlyCount = 0;
+    const unconditionalEarlyCapacities: number[] = [];
     for (let i = 0; i < bundle.tunings.length; i++) {
       const tuning = bundle.tunings[i];
       if (tuning === undefined) {
@@ -1516,6 +1528,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       const eff = tuning.effect;
       if ((tuning.minTide ?? 1) <= 1 && eff.kind !== 'hull_repair' && eff.kind !== 'armor_penetration') {
         unconditionalEarlyCount += 1;
+        if (tuning.maxStacks === undefined) {
+          unconditionalEarlyCapacities.push(Number.POSITIVE_INFINITY);
+        } else if (isFiniteNum(tuning.maxStacks) && Number.isInteger(tuning.maxStacks) && tuning.maxStacks >= 1) {
+          unconditionalEarlyCapacities.push(tuning.maxStacks);
+        }
       }
       switch (eff.kind) {
         case 'barrel_damage':
@@ -1575,6 +1592,22 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       errors.push(
         `tunings: must have at least 3 unconditionally eligible early full-HP tunings (got ${unconditionalEarlyCount})`,
       );
+    }
+    const tuningTideCount = Math.max(0, EXPECTED_TIDE_COUNT - 1 - RULE_CARD_DRAFT_TIDES.length);
+    if (unconditionalEarlyCapacities.length >= 3) {
+      // Exact pigeonhole condition: sorting capacities c_1 <= ... <= c_k, worst-case greedy depletion
+      // across (tuningTideCount - 1) prior picks still leaves >= 3 options on the final tuning tide
+      // iff sum_{i=0}^{k-3} c_i >= tuningTideCount.
+      const sortedCaps = [...unconditionalEarlyCapacities].sort((a, b) => a - b);
+      let worstCaseDepletableCapacity = 0;
+      for (let i = 0; i < sortedCaps.length - 2; i++) {
+        worstCaseDepletableCapacity += sortedCaps[i] ?? 0;
+      }
+      if (worstCaseDepletableCapacity < tuningTideCount) {
+        errors.push(
+          `tunings: worst-case unconditional stack capacity (${worstCaseDepletableCapacity}, sum of smallest ${sortedCaps.length - 2} early unconditional tunings) must be >= ${tuningTideCount} to prevent 3-choice offer starvation`,
+        );
+      }
     }
   }
 

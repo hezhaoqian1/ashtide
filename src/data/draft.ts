@@ -429,13 +429,19 @@ export function generateFieldTuningOffer(
     Number.isFinite(options.currentArmorShred) &&
     options.currentArmorShred >= 1 - 1e-6;
 
-  const getOwnedTuningCount = (id: string): number => {
+  const getOwnedTuningCount = (id: string): number | null => {
     const counts = options.ownedTuningCounts;
     if (counts === undefined) {
       return 0;
     }
     const raw = counts instanceof Map ? counts.get(id) : (counts as Readonly<Record<string, number>>)[id];
-    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+    if (raw === undefined) {
+      return 0;
+    }
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      return null;
+    }
+    return raw;
   };
 
   const seen = new Set<string>();
@@ -450,9 +456,13 @@ export function generateFieldTuningOffer(
     if (tideNum !== undefined && tideNum < minTide) {
       continue;
     }
+    const ownedCount = getOwnedTuningCount(tuning.id);
+    if (ownedCount === null) {
+      continue;
+    }
     if (
       tuning.maxStacks !== undefined &&
-      (!Number.isFinite(tuning.maxStacks) || getOwnedTuningCount(tuning.id) >= tuning.maxStacks)
+      (!Number.isFinite(tuning.maxStacks) || ownedCount >= tuning.maxStacks)
     ) {
       continue;
     }
