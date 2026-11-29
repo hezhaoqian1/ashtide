@@ -29,6 +29,8 @@ export interface DamageAggregatorConfig {
   readonly clusterRadiusPx: number;
   readonly maxEmitPerFlush: number;
   readonly windowMs: number;
+  readonly backpressureThreshold?: number;
+  readonly backpressureWindowMs?: number;
 }
 
 export const DEFAULT_DAMAGE_AGGREGATOR_CONFIG: DamageAggregatorConfig = {
@@ -139,13 +141,22 @@ export function normalizeDamageAggregatorConfig(
     MAX_BUCKETS,
   );
   const windowMs = clamp(finiteOr(partial?.windowMs, base.windowMs), 0, 1000);
-  return {
+  const rawBpThreshold = partial?.backpressureThreshold ?? base.backpressureThreshold;
+  const rawBpWindowMs = partial?.backpressureWindowMs ?? base.backpressureWindowMs;
+  const out: DamageAggregatorConfig = {
     burstThreshold,
     denseActiveThreshold,
     clusterRadiusPx,
     maxEmitPerFlush,
     windowMs,
+    ...(rawBpThreshold !== undefined
+      ? { backpressureThreshold: Math.max(0, Math.floor(finiteOr(rawBpThreshold, 21))) }
+      : {}),
+    ...(rawBpWindowMs !== undefined
+      ? { backpressureWindowMs: clamp(finiteOr(rawBpWindowMs, 220), 0, 1000) }
+      : {}),
   };
+  return out;
 }
 
 function sanitizeActiveCount(activePopupCount: number): number {
@@ -737,10 +748,13 @@ export class DenseDamageAggregator {
     const safeActive = sanitizeActiveCount(activePopupCount);
     const denseActive = safeActive >= this.currentConfig.denseActiveThreshold;
 
+    const bpThreshold = this.currentConfig.backpressureThreshold ?? SATURATED_ACTIVE_THRESHOLD;
+    const bpWindowMs = this.currentConfig.backpressureWindowMs ?? SATURATED_WINDOW_MS;
+
     if (denseActive && this.currentConfig.windowMs > 0) {
       const effectiveWindowMs =
-        safeActive >= SATURATED_ACTIVE_THRESHOLD
-          ? Math.max(this.currentConfig.windowMs, SATURATED_WINDOW_MS)
+        safeActive >= bpThreshold
+          ? Math.max(this.currentConfig.windowMs, bpWindowMs)
           : this.currentConfig.windowMs;
       this.elapsedWindowMs += dt;
       if (this.elapsedWindowMs < effectiveWindowMs) {
@@ -766,6 +780,7 @@ export class DenseDamageAggregator {
 
   private emitPending(denseActive: boolean, safeActive: number): readonly AggregatedDamageSpawn[] {
     const out = this.outputView;
+    const bufferedMs = this.elapsedWindowMs;
     const isDense =
       denseActive ||
       this.pendingClustered ||
@@ -779,6 +794,9 @@ export class DenseDamageAggregator {
         }
         const slot = this.acquireOutputSlot(i);
         copyRawHitToOutput(raw, slot);
+        if (bufferedMs > 0 && slot.revealDelayMs !== undefined) {
+          slot.revealDelayMs = Math.max(0, slot.revealDelayMs - bufferedMs);
+        }
         out.push(slot);
         clearRawHit(raw);
       }
@@ -794,6 +812,14 @@ export class DenseDamageAggregator {
     }
 
     this.emitCappedBuckets(this.pendingBuckets, this.pendingBucketCount, safeActive);
+    if (bufferedMs > 0) {
+      for (let i = 0; i < out.length; i += 1) {
+        const slot = this.outputPool[i];
+        if (slot && slot.revealDelayMs !== undefined) {
+          slot.revealDelayMs = Math.max(0, slot.revealDelayMs - bufferedMs);
+        }
+      }
+    }
 
     for (let i = 0; i < this.pendingBucketCount; i += 1) {
       const bucket = this.pendingBuckets[i];
@@ -1046,8 +1072,9 @@ export class DenseDamageAggregator {
     sortIndicesInPlace(sortIndices, bucketCount, buckets);
 
     const baseCap = this.currentConfig.maxEmitPerFlush;
+    const bpThreshold = this.currentConfig.backpressureThreshold ?? SATURATED_ACTIVE_THRESHOLD;
     const cap =
-      safeActive >= SATURATED_ACTIVE_THRESHOLD
+      safeActive >= bpThreshold || safeActive >= SATURATED_ACTIVE_THRESHOLD
         ? Math.min(baseCap, SATURATED_MAX_EMIT)
         : safeActive >= BUSY_ACTIVE_THRESHOLD
           ? Math.min(baseCap, BUSY_MAX_EMIT)

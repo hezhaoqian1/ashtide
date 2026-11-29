@@ -21,6 +21,7 @@ import {
   applyUpgradeCard,
   createSimState,
   getDefaultTideConfig,
+  getTideHpScale,
   hashSimState,
   isBossCorridorActive,
   isBossEntering,
@@ -1505,5 +1506,27 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(rangedHits).toBeGreaterThanOrEqual(2);
     expect(spitState.hp).toBe(100 - rangedHits * 4);
     expect(hashSimState(JSON.parse(JSON.stringify(spitState)) as SimState)).toBe(hashSimState(spitState));
+
+    // 4. pendingSpawns hash includes splitIntoId/splitCount/attackCooldownSec and getTideHpScale scales past Tide 20
+    const pendingState = createSimState(6103, {
+      totalTides: 25,
+      tideProvider: (t) => getDefaultTideConfig(t),
+    });
+    const basePendingHash = hashSimState(pendingState);
+    expect(pendingState.tideState.pendingSpawns.length).toBeGreaterThan(0);
+    const clonedPending = JSON.parse(JSON.stringify(pendingState)) as SimState;
+    const firstPending = clonedPending.tideState.pendingSpawns[0]!;
+    clonedPending.tideState.pendingSpawns[0] = {
+      ...firstPending,
+      spec: {
+        ...firstPending.spec,
+        splitCount: 3,
+        splitIntoId: 'ash-mite',
+        attackCooldownSec: 2.5,
+      },
+    };
+    expect(hashSimState(clonedPending)).not.toBe(basePendingHash);
+    expect(getTideHpScale(21)).toBeCloseTo(1.68, 6);
+    expect(getTideHpScale(25)).toBeCloseTo(2.0, 6);
   });
 });

@@ -1517,4 +1517,401 @@ describe('ProceduralSoundEngine', () => {
     expect(() => engineA.unlock()).not.toThrow();
     expect(engineA.getTelemetry().unlocked).toBe(false);
   });
+
+  it('synthesizes low-frequency Tide 5 boss pre-arrival war-horn via playBossWarningHorn() and boss_warning event with cooldown and preemption safety', () => {
+    // Headless no-op check.
+    const headlessEngine = new ProceduralSoundEngine();
+    expect(() => headlessEngine.playBossWarningHorn()).not.toThrow();
+    expect(headlessEngine.playBossWarningHorn()).toBe(false);
+    expect(() =>
+      headlessEngine.consumeSimEvents([{ type: 'boss_warning', tick: 120, tide: 5 }]),
+    ).not.toThrow();
+
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 505,
+    });
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    const oscStart = mockCtx.oscillators.length;
+    const fltStart = mockCtx.filters.length;
+    const gainStart = mockCtx.gains.length;
+    const bufStart = mockCtx.bufferSources.length;
+
+    expect(engine.playBossWarningHorn()).toBe(true);
+
+    const createdOscs = mockCtx.oscillators.slice(oscStart);
+    const createdFilters = mockCtx.filters.slice(fltStart);
+    const createdGains = mockCtx.gains.slice(gainStart);
+    const createdBufs = mockCtx.bufferSources.slice(bufStart);
+
+    // 4-voice detuned chord: 55 Hz + 55.6 Hz sawtooth, 82.5 Hz fifth triangle, 110 Hz octave triangle.
+    expect(createdOscs.length).toBe(4);
+    expect(createdOscs.map((o) => o.type)).toEqual(['sawtooth', 'sawtooth', 'triangle', 'triangle']);
+    expect(createdOscs.map((o) => o.frequency.value)).toEqual([55, 55.6, 82.5, 110]);
+
+    // All 4 chord oscillators route into the same dark sweeping low-pass filter (180 -> 420 -> 140 Hz, 1.05s).
+    const hornFilter = createdFilters[0];
+    expect(hornFilter).toBeDefined();
+    expect(hornFilter?.type).toBe('lowpass');
+    for (const osc of createdOscs) {
+      expect(osc.connections).toContain(hornFilter);
+      expect((osc.stoppedAt ?? 0) - (osc.startedAt ?? 0)).toBeCloseTo(1.055, 4);
+    }
+
+    const filterStartOp = hornFilter?.frequency.ops.find((op) => op.op === 'setValueAtTime');
+    const filterRamps =
+      hornFilter?.frequency.ops.filter((op) => op.op === 'exponentialRampToValueAtTime') ?? [];
+    expect(filterStartOp?.value).toBeCloseTo(180, 3);
+    expect(filterRamps.length).toBe(2);
+    expect(filterRamps[0]?.value).toBeCloseTo(420, 3);
+    expect(filterRamps[1]?.value).toBeCloseTo(140, 3);
+    expect((filterRamps[1]?.time ?? 0) - (filterStartOp?.time ?? 0)).toBeCloseTo(1.05, 4);
+
+    // Slow dramatic 140ms attack + ~910ms heavy decay tail (905ms exp + 5ms anti-click linear ramp to 0).
+    const hornGain = createdGains[0];
+    expect(hornGain).toBeDefined();
+    const gainOps = hornGain?.gain.ops ?? [];
+    expect(gainOps[0]?.op).toBe('setValueAtTime');
+    expect(gainOps[0]?.value).toBe(0);
+    expect(gainOps[1]?.op).toBe('linearRampToValueAtTime');
+    expect((gainOps[1]?.time ?? 0) - (gainOps[0]?.time ?? 0)).toBeCloseTo(0.14, 4);
+    expect(gainOps[2]?.op).toBe('exponentialRampToValueAtTime');
+    expect((gainOps[2]?.time ?? 0) - (gainOps[1]?.time ?? 0)).toBeCloseTo(0.905, 4);
+    expect(gainOps[3]?.op).toBe('linearRampToValueAtTime');
+    expect(gainOps[3]?.value).toBe(0);
+    expect((gainOps[3]?.time ?? 0) - (gainOps[2]?.time ?? 0)).toBeCloseTo(0.005, 5);
+
+    // Pink air-pressure breath layer routed through dark lowpass (< 420 Hz) and cleanly gain-capped.
+    expect(createdBufs.length).toBe(1);
+    expect(createdBufs[0]?.buffer).toBe(mockCtx.buffers[1]);
+    expect(createdFilters[1]?.type).toBe('lowpass');
+    const hornPeak = gainOps[1]?.value ?? 0;
+    const airPeak = createdGains[1]?.gain.ops[1]?.value ?? 0;
+    expect(hornPeak * createdOscs.length + airPeak).toBeLessThan(0.85);
+
+    // Cooldown / rate-limit blocks stacking within 1000ms and allocates zero new nodes.
+    const nodesBeforeCooldown = mockCtx.totalVoiceNodeCount();
+    const throttledBefore = engine.getTelemetry().throttledCount;
+    mockCtx.advanceTime(0.4);
+    expect(engine.playBossWarningHorn()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(nodesBeforeCooldown);
+    expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 1);
+
+    // Triggering via boss_warning SimEvent right after cooldown (t + 1.01s, while prior tail is still alive)
+    // replaces prior single-voice horn cleanly without stacking or exceeding activeVoices === 1.
+    const firstHornOsc = createdOscs[0];
+    const stopsBeforeReplace = firstHornOsc?.stopCalls ?? 0;
+    mockCtx.advanceTime(0.61); // 1.01s since first horn
+    const playedBeforeEvent = engine.getTelemetry().playedCount;
+    engine.consumeSimEvents([
+      { type: 'boss_warning', tick: 300, tide: 5, name: '铁脊执潮者' },
+      { type: 'boss_warning', tick: 300, tide: 5, name: '铁脊执潮者' },
+    ]);
+    expect(engine.getTelemetry().playedCount - playedBeforeEvent).toBe(1);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    expect(firstHornOsc?.stopCalls ?? 0).toBeGreaterThan(stopsBeforeReplace);
+    expect(firstHornOsc?.disconnectCount ?? 0).toBeGreaterThanOrEqual(1);
+
+    // Muted engine skips boss_warning allocation completely.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(1.5);
+    engine.setMuted(true);
+    const mutedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playBossWarningHorn()).toBe(false);
+    engine.consumeSimEvents([{ type: 'boss_warning', tick: 350, tide: 5 }]);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(mutedNodes);
+    engine.setMuted(false);
+
+    // Render failure rollback does not poison boss_warning cooldown.
+    mockCtx.advanceTime(1.5);
+    mockCtx.failNextOscillator = true;
+    expect(engine.playBossWarningHorn()).toBe(false);
+    expect(engine.playBossWarningHorn()).toBe(true);
+
+    // Priority 4 preemption cuts through saturated 16-voice combat cap.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(1.5);
+    // Batch 0: 3 long-duration voices (exp >= 0.190s).
+    expect(engine.playFire('ridgebreaker')).toBe(true);
+    expect(engine.playFire('mawbore')).toBe(true);
+    expect(engine.playFire('tidereel')).toBe(true);
+    // Batch 1 (+82ms): 6 voices (all exp >= 0.192s).
+    mockCtx.advanceTime(0.082);
+    expect(engine.playFire('ridgebreaker')).toBe(true);
+    expect(engine.playFire('tidereel')).toBe(true);
+    expect(engine.playFire('mawbore')).toBe(true);
+    expect(engine.playFire('ashlance')).toBe(true);
+    expect(engine.playFire('cinderlob')).toBe(true);
+    expect(engine.playHit({ isCrit: false, armorMitigated: true })).toBe(true);
+    // Batch 2 (+164ms): 7 voices -> exact 16 active voices.
+    mockCtx.advanceTime(0.082);
+    expect(engine.playFire('ridgebreaker')).toBe(true);
+    expect(engine.playFire('tidereel')).toBe(true);
+    expect(engine.playFire('mawbore')).toBe(true);
+    expect(engine.playFire('ashlance')).toBe(true);
+    expect(engine.playFire('cinderlob')).toBe(true);
+    expect(engine.playHit({ isCrit: false, armorMitigated: true })).toBe(true);
+    expect(engine.playHit({ isCrit: false, armorMitigated: false })).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
+    expect(engine.playBossWarningHorn()).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(MAX_VOICES);
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes weighty metallic boss_phase_change audio with distinct Form 3 rising molten hum', () => {
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 606,
+    });
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    // Form 2 transition: deep sub drop + armored growl + metallic armor-shear clang + white crunch + pink rumble.
+    const f2OscStart = mockCtx.oscillators.length;
+    const f2BufStart = mockCtx.bufferSources.length;
+    const f2FltStart = mockCtx.filters.length;
+
+    engine.consumeSimEvents([
+      {
+        type: 'boss_phase_change',
+        tick: 400,
+        targetId: 200,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        fromForm: 1,
+        toForm: 2,
+        phaseName: '裂脊召潮',
+        shieldGranted: 0,
+      },
+    ]);
+
+    const f2Oscs = mockCtx.oscillators.slice(f2OscStart);
+    const f2Bufs = mockCtx.bufferSources.slice(f2BufStart);
+    const f2Filters = mockCtx.filters.slice(f2FltStart);
+
+    expect(f2Oscs.length).toBe(4);
+    expect(f2Bufs.length).toBe(2);
+    expect(f2Bufs[0]?.buffer).toBe(mockCtx.buffers[0]); // white armor-shear crunch
+    expect(f2Bufs[1]?.buffer).toBe(mockCtx.buffers[1]); // pink low armor rumble
+
+    // Deep pitch-drop sub impact (84 Hz -> 30 Hz).
+    const f2Sub = f2Oscs[0];
+    expect(f2Sub?.type).toBe('sine');
+    expect(f2Sub?.frequency.ops[0]?.value).toBeCloseTo(84, 3);
+    expect(f2Sub?.frequency.ops[1]?.value).toBeCloseTo(30, 3);
+
+    // Metallic armor-shear filters include bandpass clang + highpass steel ring.
+    expect(f2Filters.some((f) => f.type === 'bandpass' && f.Q.value >= 3.0)).toBe(true);
+    expect(f2Filters.some((f) => f.type === 'highpass')).toBe(true);
+
+    // Form 2 has no upward-rising molten hum oscillators.
+    const f2RisingOscs = f2Oscs.filter((osc) => {
+      const start = osc.frequency.ops[0]?.value ?? 0;
+      const end = osc.frequency.ops[1]?.value ?? start;
+      return end > start;
+    });
+    expect(f2RisingOscs.length).toBe(0);
+
+    // Throttle prevents double-triggering within 120ms.
+    mockCtx.advanceTime(0.06);
+    expect(engine.playBossPhaseChange(3)).toBe(false);
+
+    // Form 3 transition: includes all Form 2 impact/shear layers PLUS 2 rising molten hum oscillators.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.2);
+    const f3OscStart = mockCtx.oscillators.length;
+    const f3BufStart = mockCtx.bufferSources.length;
+
+    engine.consumeSimEvents([
+      {
+        type: 'boss_phase_change',
+        tick: 520,
+        targetId: 200,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        fromForm: 2,
+        toForm: 3,
+        phaseName: '熔脊狂潮',
+        shieldGranted: 0,
+      },
+    ]);
+
+    const f3Oscs = mockCtx.oscillators.slice(f3OscStart);
+    const f3Bufs = mockCtx.bufferSources.slice(f3BufStart);
+    expect(f3Oscs.length).toBe(6);
+    expect(f3Bufs.length).toBe(2);
+
+    const f3RisingOscs = f3Oscs.filter((osc) => {
+      const start = osc.frequency.ops[0]?.value ?? 0;
+      const end = osc.frequency.ops[1]?.value ?? start;
+      return end > start;
+    });
+    expect(f3RisingOscs.length).toBe(2);
+    expect(f3RisingOscs[0]?.frequency.ops[0]?.value).toBeCloseTo(74, 3);
+    expect(f3RisingOscs[0]?.frequency.ops[1]?.value).toBeCloseTo(148, 3);
+    expect(f3RisingOscs[1]?.frequency.ops[0]?.value).toBeCloseTo(111, 3);
+    expect(f3RisingOscs[1]?.frequency.ops[1]?.value).toBeCloseTo(222, 3);
+
+    // Form 3 total voice span exceeds Form 2 due to the rising molten hum tail.
+    const f2MaxEnd = Math.max(...f2Oscs.map((o) => (o.stoppedAt ?? 0) - (f2Sub?.startedAt ?? 0)));
+    const f3BaseTime = f3Oscs[0]?.startedAt ?? 0;
+    const f3MaxEnd = Math.max(...f3Oscs.map((o) => (o.stoppedAt ?? 0) - f3BaseTime));
+    expect(f3MaxEnd).toBeGreaterThan(f2MaxEnd + 0.15);
+
+    // Non-finite form index safely degrades to Form 2 without throwing.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.3);
+    expect(engine.playBossPhaseChange(Number.NaN)).toBe(true);
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
+
+  it('synthesizes colossal boss death detonation with sub-bass drop, secondary blast crack, and metallic debris clatter cleanly gain-capped', () => {
+    const headlessEngine = new ProceduralSoundEngine();
+    expect(headlessEngine.playBossDeathExplosion()).toBe(false);
+
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 707,
+    });
+    engine.unlock();
+    mockCtx.advanceTime(2.0);
+
+    // Direct playBossDeathExplosion() verification.
+    const oscStart = mockCtx.oscillators.length;
+    const bufStart = mockCtx.bufferSources.length;
+    const fltStart = mockCtx.filters.length;
+    const gainStart = mockCtx.gains.length;
+
+    expect(engine.playBossDeathExplosion()).toBe(true);
+
+    const oscs = mockCtx.oscillators.slice(oscStart);
+    const bufs = mockCtx.bufferSources.slice(bufStart);
+    const filters = mockCtx.filters.slice(fltStart);
+    const gains = mockCtx.gains.slice(gainStart);
+    const baseTime = 2.0;
+
+    expect(oscs.length).toBe(6);
+    expect(bufs.length).toBe(3);
+
+    // Primary heavy sub-bass drop: 68 Hz -> 26 Hz sine.
+    const subDrop = oscs[0];
+    expect(subDrop?.type).toBe('sine');
+    expect(subDrop?.startedAt).toBeCloseTo(baseTime, 5);
+    expect(subDrop?.frequency.ops[0]?.value).toBeCloseTo(68, 3);
+    expect(subDrop?.frequency.ops[1]?.value).toBeCloseTo(26, 3);
+
+    // Broadband explosion rumble burst (pink lowpass) + initial white detonation crack.
+    expect(bufs[0]?.buffer).toBe(mockCtx.buffers[1]); // pink
+    expect(bufs[0]?.startedAt).toBeCloseTo(baseTime, 5);
+    expect((bufs[0]?.stoppedAt ?? 0) - baseTime).toBeGreaterThan(0.55);
+    expect(bufs[1]?.buffer).toBe(mockCtx.buffers[0]); // white
+
+    // Staggered secondary blast crack at +140ms (osc punch + white noise crack).
+    const secondaryOsc = oscs[2];
+    const secondaryNoise = bufs[2];
+    expect((secondaryOsc?.startedAt ?? 0) - baseTime).toBeCloseTo(0.14, 4);
+    expect((secondaryNoise?.startedAt ?? 0) - baseTime).toBeCloseTo(0.14, 4);
+    expect(secondaryNoise?.buffer).toBe(mockCtx.buffers[0]);
+
+    // Brief metallic debris clatter transients at +260ms..+480ms routed through high-pass filters.
+    const clatterOscs = oscs.slice(3, 6);
+    expect(clatterOscs.length).toBe(3);
+    for (const clink of clatterOscs) {
+      const offsetSec = (clink.startedAt ?? 0) - baseTime;
+      const durSec = (clink.stoppedAt ?? 0) - (clink.startedAt ?? 0);
+      expect(offsetSec).toBeGreaterThanOrEqual(0.26 - 1e-6);
+      expect(offsetSec).toBeLessThanOrEqual(0.48 + 1e-6);
+      expect(durSec).toBeLessThanOrEqual(0.11);
+      const attachedFilter = clink.connections.find((node) =>
+        filters.includes(node as MockBiquadFilterNode),
+      ) as MockBiquadFilterNode | undefined;
+      expect(attachedFilter?.type).toBe('highpass');
+      expect(attachedFilter?.frequency.ops[0]?.value ?? 0).toBeGreaterThanOrEqual(1000);
+    }
+
+    // Clean gain-capping: every individual layer peak < 0.5 and simultaneous t=0 layers sum < 1.0.
+    const layerPeaks = gains.map((g) => g.gain.ops[1]?.value ?? 0);
+    for (const peak of layerPeaks) {
+      expect(peak).toBeGreaterThan(0);
+      expect(peak).toBeLessThan(0.5);
+    }
+    // Gains order from renderVoice: 6 tone gains [0..5], then 3 noise gains [6..8].
+    // Simultaneous t=0 layers: tone[0] + noise[0] (idx 6) + noise[1] (idx 7).
+    const initialSimultaneousPeak =
+      (layerPeaks[0] ?? 0) + (layerPeaks[6] ?? 0) + (layerPeaks[7] ?? 0);
+    expect(initialSimultaneousPeak).toBeLessThan(1.0);
+
+    // Throttle blocks rapid duplicate boss death detonation within 180ms.
+    mockCtx.advanceTime(0.1);
+    expect(engine.playKill(true)).toBe(false);
+
+    // kill SimEvent with isBoss: true routes cleanly to the same colossal boss death recipe after cooldown.
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.2);
+    const killEventOscStart = mockCtx.oscillators.length;
+    const killEventBufStart = mockCtx.bufferSources.length;
+    engine.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 900,
+        targetId: 200,
+        kind: 'tidebringer-ironspine',
+        x: 640,
+        y: 260,
+        radius: 48,
+        angle: -Math.PI / 2,
+        overkillDamage: 40,
+        isCrit: true,
+        isBoss: true,
+        isSplit: false,
+        reward: 120,
+      },
+    ]);
+    expect(mockCtx.oscillators.length - killEventOscStart).toBe(6);
+    expect(mockCtx.bufferSources.length - killEventBufStart).toBe(3);
+    expect(mockCtx.oscillators[killEventOscStart]?.frequency.ops[0]?.value).toBeCloseTo(68, 3);
+    expect(mockCtx.oscillators[killEventOscStart]?.frequency.ops[1]?.value).toBeCloseTo(26, 3);
+
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    for (const gainNode of mockCtx.gains.slice(2)) {
+      const ops = gainNode.gain.ops;
+      const last = ops[ops.length - 1];
+      const prev = ops[ops.length - 2];
+      expect(prev?.op).toBe('exponentialRampToValueAtTime');
+      expect(last?.op).toBe('linearRampToValueAtTime');
+      expect(last?.value).toBe(0);
+      if (last && prev) {
+        expect(last.time - prev.time).toBeCloseTo(0.005, 5);
+      }
+    }
+  });
 });

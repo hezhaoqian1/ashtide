@@ -528,6 +528,20 @@ export class PhaserDamageNumberRenderer {
     }
     chosen.boundItemId = itemId;
     this.mainSlotById.set(itemId, chosenIdx);
+    if (chosen.appliedResolution !== this.textResolution) {
+      const willRedraw =
+        chosen.tier !== tier ||
+        chosen.fontSizePx !== fontSizePx ||
+        chosen.color !== color ||
+        chosen.strokeColor !== strokeColor ||
+        chosen.text !== text;
+      if (willRedraw) {
+        setPhaserTextResolutionFieldsOnly(chosen.obj, this.textResolution);
+      } else {
+        syncPhaserTextResolution(chosen.obj, this.textResolution);
+      }
+      chosen.appliedResolution = this.textResolution;
+    }
     return chosen;
   }
 
@@ -677,9 +691,9 @@ export class PhaserDamageNumberRenderer {
 
     fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
     fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
-
     const safeFlash = clamp01(flashIntensity);
     if (safeFlash > 0) {
+      const coreAlpha = slashAlpha * safeFlash;
       fillThickSegment(
         g,
         ox - c1 * 0.85,
@@ -688,7 +702,7 @@ export class PhaserDamageNumberRenderer {
         oy + s1 * 0.85,
         1.3,
         COLOR_CRIT_SPARK_CORE,
-        slashAlpha * safeFlash,
+        coreAlpha,
       );
       fillThickSegment(
         g,
@@ -698,7 +712,7 @@ export class PhaserDamageNumberRenderer {
         oy + s2 * 0.85,
         1.3,
         COLOR_CRIT_SPARK_CORE,
-        slashAlpha * safeFlash,
+        coreAlpha,
       );
     }
   }

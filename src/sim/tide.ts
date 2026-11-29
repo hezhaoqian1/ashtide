@@ -106,6 +106,9 @@ export function getTideHpScale(tideNumber: number): number {
       return sanitizeFinite(entry.hpScale, 1, 0.1, 100);
     }
   }
+  if (tide > 20) {
+    return 1.6 + (tide - 20) * 0.08;
+  }
   return 1;
 }
 

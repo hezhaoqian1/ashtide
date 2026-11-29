@@ -14,3 +14,5 @@ export * from './viewportScale';
 export * from './killCluster';
 export * from './damageAggregator';
 export * from './hordeVisuals';
+export * from './bossPresentation';
+export * from './bossDeathFx';

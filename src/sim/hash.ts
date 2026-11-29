@@ -133,6 +133,9 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.spec.stopRange ?? 0);
     h = hashFloat64(h, p.spec.escortAuraRadius ?? 0);
     h = hashFloat64(h, p.spec.escortDamageReduction ?? 0);
+    h = hashString(h, p.spec.splitIntoId ?? '');
+    h = hashInt32(h, p.spec.splitCount ?? 0);
+    h = hashFloat64(h, p.spec.attackCooldownSec ?? 0);
     if (p.laneX !== null) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
