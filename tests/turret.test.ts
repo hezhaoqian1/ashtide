@@ -6,6 +6,7 @@ import {
   DEFENSE_LINE_Y,
   MAX_AIM_ANGLE,
   MIN_AIM_ANGLE,
+  TOP_ENGAGE_Y,
   TURRET_X,
   TURRET_Y,
   createSimState,
@@ -447,7 +448,7 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
   });
 
   it('accumulates heat across continuous auto-fire without cooling between shots, including slow heavy cannons', () => {
-    // Default autocannon: 100 / 5.5 = 18.18 -> must overheat on shot 19 (not 45)
+    // Default autocannon: 100 / 2.8 = 35.71 -> must overheat on shot 36 (not 70+)
     const autoState = createSimState(808, {
       tideProvider: singleTargetTideProvider(
         { ...DEFAULT_ASHER_SPEC, maxHp: 50000, speed: 0 },
@@ -456,7 +457,7 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
     });
 
     let overheatTick = -1;
-    for (let t = 0; t < 200; t += 1) {
+    for (let t = 0; t < 400; t += 1) {
       const evs = stepSim(autoState, { aimX: TURRET_X, aimY: 200, holdFire: true });
       if (evs.some((e) => e.type === 'overheat' && e.entered)) {
         overheatTick = autoState.tick;
@@ -464,7 +465,7 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
       }
     }
     expect(overheatTick).toBeGreaterThan(0);
-    expect(autoState.turret.shotsFired).toBe(19);
+    expect(autoState.turret.shotsFired).toBe(36);
     expect(autoState.turret.overheated).toBe(true);
 
     // Slow heavy cannon (fireRate: 2, heatPerShot: 12, coolRate: 28):
@@ -658,17 +659,48 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
     }
     expect(sawHit).toBe(true);
 
-    // Offscreen ashers (y + radius <= 0) must not be spawn-camped before entering the screen
+    // Offscreen or top-HUD-occluded ashers (y + radius <= TOP_ENGAGE_Y) must not be spawn-camped
     const offscreenState = createSimState(815, {
-      turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, projectileSpeed: 12000 },
+      turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, projectileSpeed: 12000, critChance: 0 },
       tideProvider: singleTargetTideProvider(
-        { ...DEFAULT_ASHER_SPEC, speed: 0, radius: 17 },
+        { ...DEFAULT_ASHER_SPEC, maxHp: 200, speed: 0, radius: 17 },
         { startDelayTicks: 0, laneX: [TURRET_X] },
       ),
     });
     stepSim(offscreenState, { aimX: TURRET_X, aimY: 0, holdFire: false });
     expect(offscreenState.ashers[0]!.y).toBe(-17);
-    const campEvents = stepSim(offscreenState, { aimX: TURRET_X, aimY: 0, holdFire: true });
-    expect(campEvents.filter((e) => e.type === 'hit').length).toBe(0);
+    let campHits = 0;
+    for (let t = 0; t < 10; t += 1) {
+      const evs = stepSim(offscreenState, { aimX: TURRET_X, aimY: 0, holdFire: t === 0 });
+      campHits += evs.filter((e) => e.type === 'hit').length;
+    }
+    expect(campHits).toBe(0);
+    expect(offscreenState.projectiles.length).toBe(0);
+
+    // Exactly at TOP_ENGAGE_Y boundary (y + radius === TOP_ENGAGE_Y) must still not be hit across full flight
+    const boundaryY = TOP_ENGAGE_Y - 17;
+    offscreenState.ashers[0]!.y = boundaryY;
+    offscreenState.turret.fireCooldown = 0;
+    let boundaryHits = 0;
+    for (let t = 0; t < 10; t += 1) {
+      const evs = stepSim(offscreenState, { aimX: TURRET_X, aimY: boundaryY, holdFire: t === 0 });
+      boundaryHits += evs.filter((e) => e.type === 'hit').length;
+    }
+    expect(boundaryHits).toBe(0);
+    expect(offscreenState.projectiles.length).toBe(0);
+
+    // Pushing just past TOP_ENGAGE_Y (y + radius > TOP_ENGAGE_Y) immediately enables hits
+    offscreenState.ashers[0]!.y = boundaryY + 2;
+    offscreenState.turret.fireCooldown = 0;
+    let engagedHitCount = 0;
+    for (let t = 0; t < 10; t += 1) {
+      const evs = stepSim(offscreenState, {
+        aimX: TURRET_X,
+        aimY: boundaryY + 2,
+        holdFire: t === 0,
+      });
+      engagedHitCount += evs.filter((e) => e.type === 'hit').length;
+    }
+    expect(engagedHitCount).toBe(1);
   });
 });

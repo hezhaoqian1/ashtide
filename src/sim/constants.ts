@@ -32,6 +32,7 @@ export const DEFAULT_MAX_HP = 100;
 export const DEFAULT_INTERMISSION_TICKS = 150;
 export const INTERMISSION_COOL_MULTIPLIER = 1.6;
 export const PROJECTILE_DESPAWN_MARGIN = 64;
+export const TOP_ENGAGE_Y = 74;
 
 export const BASE_HIT_FLASH_MS = 80;
 export const HIT_FLASH_HARDNESS_FACTOR = 0.55;
@@ -52,9 +53,9 @@ export const DEFAULT_TURRET_SPEC: TurretSpec = {
   projectileCount: 1,
   pierce: 0,
   maxHeat: 100,
-  heatPerShot: 5.5,
-  coolRate: 28,
-  overheatCoolRate: 38,
+  heatPerShot: 2.8,
+  coolRate: 34,
+  overheatCoolRate: 46,
   overheatUnlockRatio: 0.25,
 };
 

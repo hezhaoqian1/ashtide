@@ -24,7 +24,7 @@
 | 角度 | 弧度（`rad`），`0` 指向右，`-π/2` 指向上；瞄准输入先钳制 `aimY <= turret.y - 16`，最终扇区限位 `[-π + 0.16, -0.16]` | `MIN_AIM_ANGLE`, `MAX_AIM_ANGLE`, `AIM_Y_MIN_OFFSET = 16` |
 | 热量 | `0 ~ maxHeat`（默认 `0 ~ 100`）；持续开火期间累积热量不散热，达到 `maxHeat` 进入过热锁定；仅在过热、主动停火（`holdFire: false`）或潮间休整（`1.6×`）时散热，过热后降至 `maxHeat * overheatUnlockRatio` 解锁 | `DEFAULT_TURRET_SPEC` |
 | 硬度与闪白 | `hardness ∈ [0, 1]`（无甲无盾为 `0`）；受击闪白时长 `flashMs = Math.round(80 * (1 - hardness * 0.55))`（无甲 `80ms`，高甲/带盾更短，下限 `36ms`） | `BASE_HIT_FLASH_MS = 80`, `HIT_FLASH_HARDNESS_FACTOR = 0.55` |
-| 碰撞判定 | 子弹采用连续扫掠线段-圆碰撞；新发射子弹首帧扫掠起点为炮台中心 `(turret.x, turret.y)`，防止贴脸灰者穿模 | `TURRET_MUZZLE_LENGTH = 34` |
+| 碰撞判定 | 子弹采用连续扫掠线段-圆碰撞；新发射子弹首帧扫掠起点为炮台中心 `(turret.x, turret.y)` 防止贴脸穿模；仅对进入顶栏（`y = 66`）下方可视区（`y + radius > TOP_ENGAGE_Y = 74`）的灰者生效，避免屏幕外或顶栏下堵门秒杀 | `TURRET_MUZZLE_LENGTH = 34`, `TOP_ENGAGE_Y = 74` |
 
 ---
 

@@ -6,6 +6,7 @@ import {
   ROAD_LEFT,
   ROAD_RIGHT,
   TICK_RATE,
+  TOP_ENGAGE_Y,
   TURRET_MUZZLE_LENGTH,
   TURRET_X,
   TURRET_Y,
@@ -26,6 +27,18 @@ const HITSTOP_PRIORITY_GATE_MS = 160;
 const DAMAGE_TEXT_POOL_SIZE = 48;
 const DAMAGE_FLOAT_DURATION_MS = 500;
 const MAX_PARTICLES = 180;
+const MAX_IMPACT_RINGS = 24;
+
+interface ImpactRing {
+  active: boolean;
+  x: number;
+  y: number;
+  startRadius: number;
+  endRadius: number;
+  color: number;
+  elapsedMs: number;
+  lifeMs: number;
+}
 
 interface DamageTextSlot {
   text: Phaser.GameObjects.Text;
@@ -143,6 +156,7 @@ export class AshtideScene extends Phaser.Scene {
   private visualFlashMap = new Map<number, VisualFlash>();
   private damagePool: DamageTextSlot[] = [];
   private particles: Particle[] = [];
+  private impactRings: ImpactRing[] = [];
   private visualRandState = 0x5a17f321;
 
   public constructor() {
@@ -162,6 +176,7 @@ export class AshtideScene extends Phaser.Scene {
     this.createHud();
     this.createDamagePool();
     this.createParticlePool();
+    this.createImpactRingPool();
     this.bindInput();
 
     this.startNewRun(this.runSeed);
@@ -187,13 +202,13 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       this.accumulatorMs += rawDt;
-      const holdFire = this.computeHoldFire();
       let ticksRan = 0;
 
       while (this.accumulatorMs >= FIXED_DT_MS && ticksRan < MAX_TICKS_PER_FRAME) {
         this.accumulatorMs -= FIXED_DT_MS;
         ticksRan += 1;
 
+        const holdFire = this.computeHoldFire();
         const events = stepSim(this.sim, {
           aimX: this.aimX,
           aimY: this.aimY,
@@ -226,6 +241,16 @@ export class AshtideScene extends Phaser.Scene {
     return ((t ^ (t >>> 14)) >>> 0) / 0x100000000;
   }
 
+  private hasEngageableAsher(): boolean {
+    for (let i = 0; i < this.sim.ashers.length; i += 1) {
+      const a = this.sim.ashers[i]!;
+      if (a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private computeHoldFire(): boolean {
     const spaceHeld = this.spaceKey?.isDown ?? false;
     const rightHeld = this.pointerDownRight;
@@ -236,7 +261,11 @@ export class AshtideScene extends Phaser.Scene {
     if (spaceHeld && !leftHeld) {
       return false;
     }
-    return true;
+    if (leftHeld) {
+      return true;
+    }
+    // In hands-free auto-fire mode, hold fire when the road is clear so the barrel cools instead of wasting heat
+    return this.hasEngageableAsher();
   }
 
   private resetHeldInputs(): void {
@@ -348,6 +377,9 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.particles.length; i += 1) {
       this.particles[i]!.active = false;
     }
+    for (let i = 0; i < this.impactRings.length; i += 1) {
+      this.impactRings[i]!.active = false;
+    }
 
     this.cameras.main.setScroll(0, 0);
     this.showBanner(`第 ${this.sim.tide} 潮 来袭`, 1500);
@@ -405,6 +437,53 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private createImpactRingPool(): void {
+    this.impactRings = [];
+    for (let i = 0; i < MAX_IMPACT_RINGS; i += 1) {
+      this.impactRings.push({
+        active: false,
+        x: 0,
+        y: 0,
+        startRadius: 8,
+        endRadius: 36,
+        color: 0xffffff,
+        elapsedMs: 0,
+        lifeMs: 140,
+      });
+    }
+  }
+
+  private spawnImpactRing(
+    x: number,
+    y: number,
+    startRadius: number,
+    endRadius: number,
+    color: number,
+    lifeMs: number,
+  ): void {
+    let chosen: ImpactRing | null = null;
+    let oldest = this.impactRings[0]!;
+    for (let i = 0; i < this.impactRings.length; i += 1) {
+      const r = this.impactRings[i]!;
+      if (!r.active) {
+        chosen = r;
+        break;
+      }
+      if (r.elapsedMs > oldest.elapsedMs) {
+        oldest = r;
+      }
+    }
+    const target = chosen ?? oldest;
+    target.active = true;
+    target.x = x;
+    target.y = y;
+    target.startRadius = startRadius;
+    target.endRadius = endRadius;
+    target.color = color;
+    target.elapsedMs = 0;
+    target.lifeMs = lifeMs;
+  }
+
   private spawnDamageNumber(x: number, y: number, damage: number, isCrit: boolean): void {
     let chosen: DamageTextSlot | null = null;
     let oldest: DamageTextSlot = this.damagePool[0]!;
@@ -426,17 +505,17 @@ export class AshtideScene extends Phaser.Scene {
     target.elapsedMs = 0;
     target.durationMs = DAMAGE_FLOAT_DURATION_MS;
     target.startX = x + jitterX;
-    target.startY = y - 10;
+    target.startY = Math.max(82, y - 10);
     target.vx = (this.nextVisualRand() - 0.5) * 28;
     target.risePx = isCrit ? 58 : 42;
     target.isCrit = isCrit;
 
     target.text.setText(isCrit ? `${rounded}!` : `${rounded}`);
-    target.text.setFontSize(isCrit ? 28 : 18);
-    target.text.setColor(isCrit ? '#ffd84a' : '#f8fafc');
-    target.text.setStroke(isCrit ? '#4a1d06' : '#0f172a', isCrit ? 5 : 4);
+    target.text.setFontSize(isCrit ? 34 : 22);
+    target.text.setColor(isCrit ? '#ffe14d' : '#ffffff');
+    target.text.setStroke(isCrit ? '#5c1904' : '#090d16', isCrit ? 6 : 5);
     target.text.setPosition(target.startX, target.startY);
-    target.text.setScale(isCrit ? 1.38 : 1.05);
+    target.text.setScale(isCrit ? 1.45 : 1.12);
     target.text.setAlpha(1);
     target.text.setDepth(isCrit ? 37 : 35);
     target.text.setVisible(true);
@@ -568,6 +647,14 @@ export class AshtideScene extends Phaser.Scene {
         case 'kill': {
           this.visualFlashMap.delete(ev.targetId);
           this.emitKillShatter(ev.x, ev.y, ev.radius, ev.angle, ev.isCrit);
+          this.spawnImpactRing(
+            ev.x,
+            ev.y,
+            ev.radius * 0.6,
+            ev.radius * (ev.isCrit ? 2.9 : 2.3),
+            ev.isCrit ? 0xffe14d : 0xf8fafc,
+            ev.isCrit ? 175 : 140,
+          );
           this.addShake(ev.isCrit ? 5.6 : 4.2);
           shouldTriggerHitstop = true;
           hasPriorityImpact = true;
@@ -575,7 +662,6 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'overheat': {
           if (ev.entered) {
-            this.showBanner('炮管过热 · 冷却中', 1100);
             this.addShake(2.4);
           }
           break;
@@ -677,10 +763,10 @@ export class AshtideScene extends Phaser.Scene {
       slot.text.setPosition(x, y);
 
       if (slot.isCrit) {
-        const popScale = t < 0.18 ? 1.38 - (t / 0.18) * 0.32 : 1.06 - t * 0.08;
+        const popScale = t < 0.18 ? 1.45 - (t / 0.18) * 0.39 : 1.06 - t * 0.08;
         slot.text.setScale(popScale);
       } else {
-        slot.text.setScale(1.05 - t * 0.1);
+        slot.text.setScale(1.12 - t * 0.16);
       }
 
       const alpha = t < 0.62 ? 1 : 1 - (t - 0.62) / 0.38;
@@ -704,6 +790,17 @@ export class AshtideScene extends Phaser.Scene {
       p.vy *= drag;
       p.rotation += p.vRot * dtSec;
       p.alpha = 1 - p.elapsedMs / p.lifeMs;
+    }
+
+    for (let i = 0; i < this.impactRings.length; i += 1) {
+      const ring = this.impactRings[i]!;
+      if (!ring.active) {
+        continue;
+      }
+      ring.elapsedMs += dtMs;
+      if (ring.elapsedMs >= ring.lifeMs) {
+        ring.active = false;
+      }
     }
 
     if (this.shakeIntensity > 0.05) {
@@ -910,13 +1007,13 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0);
 
     this.bannerLabel = this.add
-      .text(WORLD_WIDTH / 2, 230, '', {
+      .text(WORLD_WIDTH / 2, 138, '', {
         fontFamily,
-        fontSize: '26px',
+        fontSize: '24px',
         fontStyle: 'bold',
         color: '#fef3c7',
         stroke: '#111827',
-        strokeThickness: 6,
+        strokeThickness: 5,
       })
       .setOrigin(0.5, 0.5)
       .setDepth(50)
@@ -1060,6 +1157,20 @@ export class AshtideScene extends Phaser.Scene {
 
     // Draw turret + heat arc
     this.drawTurret(g, fx);
+
+    // Draw kill impact blast rings
+    for (let i = 0; i < this.impactRings.length; i += 1) {
+      const ring = this.impactRings[i]!;
+      if (!ring.active) {
+        continue;
+      }
+      const t = clamp(ring.elapsedMs / Math.max(1, ring.lifeMs), 0, 1);
+      const easeOut = 1 - (1 - t) * (1 - t);
+      const radius = ring.startRadius + (ring.endRadius - ring.startRadius) * easeOut;
+      const alpha = (1 - t) * 0.9;
+      fx.lineStyle(3.5 * (1 - t) + 1, ring.color, alpha);
+      fx.strokeCircle(ring.x, ring.y, radius);
+    }
 
     // Draw particles
     for (let i = 0; i < this.particles.length; i += 1) {
@@ -1336,13 +1447,19 @@ export class AshtideScene extends Phaser.Scene {
         ? (this.sim.turret.heat / this.sim.turret.spec.maxHeat) * 100
         : 0,
     );
-    const holdingPause = !this.computeHoldFire();
+    const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
+    const manualPause =
+      this.pointerDownRight || ((this.spaceKey?.isDown ?? false) && !leftHeld);
+    const autoStandby = !manualPause && !this.computeHoldFire();
     if (this.sim.turret.overheated) {
       this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 过热锁定！散热中 ${heatPct}%`);
       this.heatStatusLabel.setColor('#f87171');
-    } else if (holdingPause) {
+    } else if (manualPause) {
       this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 主动停火散热 ${heatPct}%`);
       this.heatStatusLabel.setColor('#60a5fa');
+    } else if (autoStandby) {
+      this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 待命散热 ${heatPct}%`);
+      this.heatStatusLabel.setColor('#93c5fd');
     } else {
       this.heatStatusLabel.setText(`${this.sim.turret.spec.name} · 热量 ${heatPct}%`);
       this.heatStatusLabel.setColor(heatPct >= 75 ? '#fbbf24' : '#cbd5e1');

@@ -13,6 +13,7 @@ import {
   MIN_AIM_ANGLE,
   PROJECTILE_DESPAWN_MARGIN,
   TICK_RATE,
+  TOP_ENGAGE_Y,
   TURRET_MUZZLE_LENGTH,
   TURRET_X,
   TURRET_Y,
@@ -266,7 +267,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     const candidates: SweptHitCandidate[] = [];
     for (let j = 0; j < state.ashers.length; j += 1) {
       const asher = state.ashers[j]!;
-      if (asher.hp <= 0 || asher.y + asher.radius <= 0) {
+      if (asher.hp <= 0 || asher.y + asher.radius <= TOP_ENGAGE_Y) {
         continue;
       }
       if (proj.hitIds.includes(asher.id)) {
