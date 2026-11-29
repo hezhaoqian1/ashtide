@@ -35,11 +35,36 @@ interface PooledMainText {
   color: string;
   strokeColor: string;
   depth: number;
+  appliedResolution: number;
 }
 
 interface PooledCritBadge {
   readonly obj: Phaser.GameObjects.Text;
   boundItemId: number | null;
+  appliedResolution: number;
+}
+
+function syncPhaserTextResolution(obj: Phaser.GameObjects.Text, resolution: number): void {
+  if (typeof obj.setResolution === 'function') {
+    obj.setResolution(resolution);
+  }
+  // Phaser 3.90 TextStyle.setResolution skips frame.source.resolution, causing 2x oversized text in Canvas fallback
+  const frameSource = (obj as unknown as { frame?: { source?: { resolution: number } } }).frame?.source;
+  if (frameSource) {
+    frameSource.resolution = resolution;
+  }
+}
+
+function readTextMetrics(
+  obj: Phaser.GameObjects.Text,
+): Phaser.Types.GameObjects.Text.TextMetrics | undefined {
+  if (typeof obj.style?.getTextMetrics === 'function') {
+    return obj.style.getTextMetrics();
+  }
+  if (typeof obj.getTextMetrics === 'function') {
+    return obj.getTextMetrics();
+  }
+  return undefined;
 }
 
 interface Point2D {
@@ -103,6 +128,7 @@ export class PhaserDamageNumberRenderer {
   private readonly seenCritIds = new Set<number>();
   private readonly metricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
   private readonly capacity: number;
+  private textResolution: number;
   private readonly ptA: Point2D = { x: 0, y: 0 };
   private readonly ptB: Point2D = { x: 0, y: 0 };
   private readonly ptScratch: Point2D = { x: 0, y: 0 };
@@ -110,8 +136,16 @@ export class PhaserDamageNumberRenderer {
   private readonly polyScratch = new Float64Array(16);
   private destroyed = false;
 
-  constructor(scene: Phaser.Scene, capacity = DEFAULT_FEEL_CONFIG.damageNumbers.maxActive) {
+  constructor(
+    scene: Phaser.Scene,
+    capacity = DEFAULT_FEEL_CONFIG.damageNumbers.maxActive,
+    textResolution = 2,
+  ) {
     this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
+    this.textResolution = Math.max(
+      1,
+      Math.min(4, Math.round(Number.isFinite(textResolution) ? textResolution : 2)),
+    );
     this.baseGfx = scene.add.graphics().setDepth(36);
     this.critGfx = scene.add.graphics().setDepth(38);
 
@@ -128,7 +162,7 @@ export class PhaserDamageNumberRenderer {
         color: PALETTE.damageNumber.normal,
         stroke: PALETTE.damageNumber.stroke,
         strokeThickness: 5,
-        resolution: 2,
+        resolution: this.textResolution,
         padding: { left: 4, right: 4, top: 2, bottom: 2 },
       };
       if (sharedNormalMetrics !== undefined) {
@@ -140,9 +174,12 @@ export class PhaserDamageNumberRenderer {
         .setDepth(37)
         .setVisible(false);
 
-      if (sharedNormalMetrics === undefined && typeof mainObj.style?.getTextMetrics === 'function') {
-        sharedNormalMetrics = mainObj.style.getTextMetrics();
-        this.metricsCache.set('normal:26', sharedNormalMetrics);
+      if (sharedNormalMetrics === undefined) {
+        const measured = readTextMetrics(mainObj);
+        if (measured !== undefined) {
+          sharedNormalMetrics = measured;
+          this.metricsCache.set('normal:26', sharedNormalMetrics);
+        }
       }
 
       this.mainTexts.push({
@@ -154,16 +191,15 @@ export class PhaserDamageNumberRenderer {
         color: PALETTE.damageNumber.normal,
         strokeColor: PALETTE.damageNumber.stroke,
         depth: 37,
+        appliedResolution: this.textResolution,
       });
 
       const badgeStyle: Phaser.Types.GameObjects.Text.TextStyle = {
         fontFamily: NUMBER_FONT_FAMILY,
-        fontSize: '10px',
+        fontSize: '11px',
         fontStyle: 'bold',
-        color: '#FFFDF5',
-        stroke: '#1A0B04',
-        strokeThickness: 3,
-        resolution: 2,
+        color: PALETTE.damageNumber.critPlateBg,
+        resolution: this.textResolution,
         padding: { left: 2, right: 2, top: 1, bottom: 1 },
       };
       if (sharedBadgeMetrics !== undefined) {
@@ -175,14 +211,42 @@ export class PhaserDamageNumberRenderer {
         .setDepth(39)
         .setVisible(false);
 
-      if (sharedBadgeMetrics === undefined && typeof badgeObj.style?.getTextMetrics === 'function') {
-        sharedBadgeMetrics = badgeObj.style.getTextMetrics();
+      if (sharedBadgeMetrics === undefined) {
+        sharedBadgeMetrics = readTextMetrics(badgeObj);
       }
 
       this.critBadges.push({
         obj: badgeObj,
         boundItemId: null,
+        appliedResolution: this.textResolution,
       });
+    }
+  }
+
+  setTextResolution(resolution: number): void {
+    if (this.destroyed || !Number.isFinite(resolution)) {
+      return;
+    }
+    const next = Math.max(1, Math.min(4, Math.round(resolution)));
+    if (next === this.textResolution) {
+      return;
+    }
+    this.textResolution = next;
+    this.metricsCache.clear();
+    // Lazily update only currently visible slots now; hidden slots upgrade when acquired, avoiding 128-texture stalls
+    for (let i = 0; i < this.mainTexts.length; i += 1) {
+      const slot = this.mainTexts[i];
+      if (slot && slot.boundItemId !== null && slot.appliedResolution !== next) {
+        syncPhaserTextResolution(slot.obj, next);
+        slot.appliedResolution = next;
+      }
+    }
+    for (let i = 0; i < this.critBadges.length; i += 1) {
+      const badge = this.critBadges[i];
+      if (badge && badge.boundItemId !== null && badge.appliedResolution !== next) {
+        syncPhaserTextResolution(badge.obj, next);
+        badge.appliedResolution = next;
+      }
     }
   }
 
@@ -254,6 +318,10 @@ export class PhaserDamageNumberRenderer {
     }
     chosen.boundItemId = itemId;
     this.mainSlotById.set(itemId, chosenIdx);
+    if (chosen.appliedResolution !== this.textResolution) {
+      syncPhaserTextResolution(chosen.obj, this.textResolution);
+      chosen.appliedResolution = this.textResolution;
+    }
     return chosen;
   }
 
@@ -267,6 +335,10 @@ export class PhaserDamageNumberRenderer {
       if (candidate && candidate.boundItemId === null) {
         candidate.boundItemId = itemId;
         this.badgeSlotById.set(itemId, i);
+        if (candidate.appliedResolution !== this.textResolution) {
+          syncPhaserTextResolution(candidate.obj, this.textResolution);
+          candidate.appliedResolution = this.textResolution;
+        }
         return candidate.obj;
       }
     }
@@ -410,9 +482,9 @@ export class PhaserDamageNumberRenderer {
     const buf = this.polyScratch;
     const cos = Math.cos(tiltRad);
     const sin = Math.sin(tiltRad);
-    // Compact chamfered crit plate without any '+' lookalike symbol so dense Tide 15 stays clear
-    const plateW = Math.max(54, item.text.length * fontSizePx * 0.62 + 18);
-    const plateH = Math.max(34, fontSizePx + 6);
+    // Lean translucent chamfered crit plate without any '+' lookalike, wide enough for 900-weight 28px + 6px stroke
+    const plateW = Math.max(58, item.text.length * fontSizePx * 0.68 + 20);
+    const plateH = Math.max(30, fontSizePx + 4);
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;
 
@@ -424,9 +496,9 @@ export class PhaserDamageNumberRenderer {
       this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha);
     }
 
-    // 2. Compact 45-degree chamfered obsidian plate (#120D0A, 0.88 alpha)
-    const cSmall = 4.5;
-    const cBig = 8.5;
+    // 2. Slim translucent 45-degree chamfered obsidian plate (#120D0A, 0.72 alpha)
+    const cSmall = 4;
+    const cBig = 7.5;
     buf[0] = -halfW + cSmall;
     buf[1] = -halfH;
     buf[2] = halfW - cBig;
@@ -444,51 +516,51 @@ export class PhaserDamageNumberRenderer {
     buf[14] = -halfW;
     buf[15] = -halfH + cSmall;
 
-    g.fillStyle(COLOR_CRIT_PLATE_BG, 0.88 * alpha);
+    g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
     g.fillPath();
 
-    // Outer 2px scorching gold border (#FFE066)
-    const borderW = Math.max(1.6, 2.0 * Math.min(scale, 1.3));
+    // Outer scorching gold border (#FFE066)
+    const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
     g.lineStyle(borderW, COLOR_CRIT_GOLD, alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
     g.strokePath();
 
-    // Left 3px incandescent orange energy bar (#FF6B2B)
-    buf[0] = -halfW + 3;
-    buf[1] = -halfH + 5.5;
-    buf[2] = -halfW + 6;
-    buf[3] = -halfH + 5.5;
-    buf[4] = -halfW + 6;
-    buf[5] = halfH - 8;
-    buf[6] = -halfW + 3;
-    buf[7] = halfH - 8;
+    // Left 2.8px incandescent orange energy bar (#FF6B2B)
+    buf[0] = -halfW + 2.5;
+    buf[1] = -halfH + 4.5;
+    buf[2] = -halfW + 5.3;
+    buf[3] = -halfH + 4.5;
+    buf[4] = -halfW + 5.3;
+    buf[5] = halfH - 7;
+    buf[6] = -halfW + 2.5;
+    buf[7] = halfH - 7;
     g.fillStyle(COLOR_CRIT_ACCENT, alpha);
     traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 4, this.ptScratch);
     g.fillPath();
 
-    // Crisp 5px diagonal corner gleams (compact, zero clutter)
-    projectLocal(cx, cy, halfW - 4, -halfH + 4, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, halfW + 5.5, -halfH - 3.5, cos, sin, scale, this.ptB);
-    g.lineStyle(1.8, COLOR_CRIT_GOLD, alpha * 0.9);
+    // Crisp diagonal corner gleams (compact, zero clutter)
+    projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
+    g.lineStyle(1.6, COLOR_CRIT_GOLD, alpha * 0.88);
     g.beginPath();
     g.moveTo(this.ptA.x, this.ptA.y);
     g.lineTo(this.ptB.x, this.ptB.y);
     g.strokePath();
 
-    projectLocal(cx, cy, -halfW + 4, halfH - 4, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, -halfW - 5.5, halfH + 3.5, cos, sin, scale, this.ptB);
-    g.lineStyle(1.8, COLOR_CRIT_ACCENT, alpha * 0.9);
+    projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
+    g.lineStyle(1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
     g.beginPath();
     g.moveTo(this.ptA.x, this.ptA.y);
     g.lineTo(this.ptB.x, this.ptB.y);
     g.strokePath();
 
-    // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge
-    const tabLeft = -halfW + 5;
-    const tabRight = -halfW + 37;
-    const tabTop = -halfH - 10;
-    const tabBottom = -halfH + 2;
+    // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
+    const tabLeft = -halfW + 3;
+    const tabRight = -halfW + 39;
+    const tabTop = -halfH - 11;
+    const tabBottom = -halfH + 1.5;
     buf[0] = tabLeft + 3;
     buf[1] = tabTop;
     buf[2] = tabRight;
@@ -571,8 +643,11 @@ export class PhaserDamageNumberRenderer {
         // combined style+text updates perform a single Canvas2D/WebGL upload.
         const shouldUpdateText = !textChanged || cachedMetrics === undefined;
         obj.style.setStyle(stylePayload, shouldUpdateText, false);
-        if (cachedMetrics === undefined && typeof obj.style.getTextMetrics === 'function') {
-          this.metricsCache.set(metricsKey, obj.style.getTextMetrics());
+        if (cachedMetrics === undefined) {
+          const measured = readTextMetrics(obj);
+          if (measured !== undefined) {
+            this.metricsCache.set(metricsKey, measured);
+          }
         }
       } else {
         obj.setStyle(stylePayload);

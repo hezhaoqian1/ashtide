@@ -123,7 +123,9 @@ export class ScreenShakeController {
     const offsetX = vx * maxAmpPx;
     const offsetY = vy * maxAmpPx;
     const rotNoise = clamp(Math.sin(this.phase * 1.91), -1, 1);
-    const rotationRad = rotNoise * this.config.maxRotationRad * normalPower * intensity;
+    // Reserve full roll authority for heavy impacts; cap routine fire/hit roll to 25% to prevent edge nausea
+    const rotPower = Math.min(1, normalPower * 0.25 + heavyPower * 0.75);
+    const rotationRad = rotNoise * this.config.maxRotationRad * rotPower * intensity;
 
     return {
       offsetX: offsetX === 0 ? 0 : offsetX,

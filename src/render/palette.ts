@@ -82,7 +82,7 @@ export const PALETTE = {
   feedback: {
     hitFlash: '#FFFDF7',
     nonFlashSoftCue: '#E6E8EC',
-    nonFlashHardCue: '#7AA6B8',
+    nonFlashHardCue: '#9FD4E8',
     ashRingOuter: '#D9CBB5',
     ashRingInner: '#6C6658',
     shellShardFill: '#8D8980',
@@ -101,8 +101,8 @@ export const PALETTE = {
     critShadow: '#1A1008',
   },
   hud: {
-    panelBg: 'rgba(24, 26, 29, 0.86)',
-    panelBorder: '#3D424A',
+    panelBg: 'rgba(16, 18, 22, 0.90)',
+    panelBorder: '#6A7380',
     textPrimary: '#F4EFE6',
     textMuted: '#9FB0C2',
     hpFill: '#D9CBB5',

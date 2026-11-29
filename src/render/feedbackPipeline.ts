@@ -169,6 +169,22 @@ export class FeedbackPipeline {
     const activeHitstopMs = this.hitstop.remainingMs;
     const flashVisible =
       this.currentAccessibility.flashEnabled && this.currentAccessibility.flashIntensity > 0;
+    const MAX_BATCH_NORMAL_TRAUMA = 0.48;
+    let batchNormalTraumaAdded = 0;
+    let batchNormalEventCount = 0;
+    const pushNormalTrauma = (amount: number, dirX: number, dirY: number): void => {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return;
+      }
+      batchNormalEventCount += 1;
+      const attenuated = amount / Math.sqrt(batchNormalEventCount);
+      const remainingBudget = Math.max(0, MAX_BATCH_NORMAL_TRAUMA - batchNormalTraumaAdded);
+      const applied = Math.min(attenuated, remainingBudget);
+      if (applied > 0) {
+        batchNormalTraumaAdded += applied;
+        this.screenShake.addTrauma(applied, dirX, dirY, false);
+      }
+    };
 
     for (const event of events) {
       switch (event.type) {
@@ -183,14 +199,11 @@ export class FeedbackPipeline {
             0,
             MAX_RECOIL_OFFSET_PX,
           );
-          this.particles.emitMuzzleFlash(event.x, event.y, event.angle, heavy);
+          if (flashVisible) {
+            this.particles.emitMuzzleFlash(event.x, event.y, event.angle, heavy);
+          }
           const fireTrauma = heavy ? shakeCfg.fireTrauma * 1.35 : shakeCfg.fireTrauma;
-          this.screenShake.addTrauma(
-            fireTrauma,
-            -Math.cos(event.angle),
-            -Math.sin(event.angle),
-            false,
-          );
+          pushNormalTrauma(fireTrauma, -Math.cos(event.angle), -Math.sin(event.angle));
           break;
         }
         case 'hit': {
@@ -220,6 +233,9 @@ export class FeedbackPipeline {
             isCrit: event.isCrit,
             armorMitigated: event.armorMitigated,
             targetId: event.targetId,
+            entityX: event.entityX,
+            entityY: event.entityY,
+            entityRadius: event.entityRadius,
             revealDelayMs,
           });
           this.particles.emitHitSparks(event.x, event.y, event.angle, {
@@ -237,12 +253,7 @@ export class FeedbackPipeline {
             : event.armorMitigated
               ? shakeCfg.hitTrauma * 0.75
               : shakeCfg.hitTrauma;
-          this.screenShake.addTrauma(
-            hitTrauma,
-            Math.cos(event.angle),
-            Math.sin(event.angle),
-            false,
-          );
+          pushNormalTrauma(hitTrauma, Math.cos(event.angle), Math.sin(event.angle));
           break;
         }
         case 'kill': {
@@ -253,12 +264,16 @@ export class FeedbackPipeline {
             color: shardColor,
           });
           const killTrauma = event.isBoss ? shakeCfg.bossKillTrauma : shakeCfg.killTrauma;
-          this.screenShake.addTrauma(
-            killTrauma,
-            Math.cos(event.angle),
-            Math.sin(event.angle),
-            event.isBoss,
-          );
+          if (event.isBoss) {
+            this.screenShake.addTrauma(
+              killTrauma,
+              Math.cos(event.angle),
+              Math.sin(event.angle),
+              true,
+            );
+          } else {
+            pushNormalTrauma(killTrauma, Math.cos(event.angle), Math.sin(event.angle));
+          }
           break;
         }
         case 'overheat': {
@@ -266,7 +281,7 @@ export class FeedbackPipeline {
             isCrit: false,
             armorMitigated: false,
           });
-          this.screenShake.addTrauma(0.18, 0, 1, false);
+          pushNormalTrauma(0.18, 0, 1);
           break;
         }
         case 'turret_hit': {

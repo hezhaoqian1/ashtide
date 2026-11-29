@@ -140,12 +140,12 @@ function computeVisualBox(
   switch (tier) {
     case 'crit':
       return {
-        boxWidth: Math.max(58, len * fontSizePx * 0.64 + 20),
-        boxHeight: fontSizePx + 14,
+        boxWidth: Math.max(62, len * fontSizePx * 0.68 + 24),
+        boxHeight: fontSizePx + 24,
       };
     case 'armored':
       return {
-        boxWidth: Math.max(36, (len * fontSizePx * 0.62 + 16) * scaleMult),
+        boxWidth: Math.max(50, (len * fontSizePx * 0.62 + 26) * scaleMult),
         boxHeight: (fontSizePx * 0.92 + 4) * scaleMult,
       };
     case 'normal':
@@ -1107,10 +1107,18 @@ export class DamageNumberPool {
     }
   }
 
+  private readonly partialSepScratch = {
+    gain: 0,
+    axis: 0 as 0 | 1 | 2,
+    nextA: 0,
+    nextB: 0,
+  };
+
   private separatePairX(
     a: DamageNumberSlot,
     b: DamageNumberSlot,
     dx: number,
+    absDx: number,
     reqX: number,
     needX: number,
     rectA: SafeRect | null,
@@ -1148,12 +1156,20 @@ export class DamageNumberPool {
         nextAx = clamp(nextAx, rectA.minX, rectA.maxX);
       }
     }
-    if (Math.abs(nextBx - nextAx) >= reqX - 1e-4) {
+    const achievedX = Math.abs(nextBx - nextAx);
+    if (achievedX >= reqX - 1e-4) {
       a.sepOffsetX += nextAx - prevAx;
       b.sepOffsetX += nextBx - prevBx;
       a.x = nextAx;
       b.x = nextBx;
       return true;
+    }
+    const gainX = achievedX - absDx;
+    if (gainX > this.partialSepScratch.gain + 1e-4) {
+      this.partialSepScratch.gain = gainX;
+      this.partialSepScratch.axis = 1;
+      this.partialSepScratch.nextA = nextAx;
+      this.partialSepScratch.nextB = nextBx;
     }
     return false;
   }
@@ -1162,6 +1178,7 @@ export class DamageNumberPool {
     a: DamageNumberSlot,
     b: DamageNumberSlot,
     dy: number,
+    absDy: number,
     reqY: number,
     needY: number,
     rectA: SafeRect | null,
@@ -1188,12 +1205,20 @@ export class DamageNumberPool {
         nextAy = clamp(nextAy, rectA.minY, rectA.maxY);
       }
     }
-    if (Math.abs(nextBy - nextAy) >= reqY - 1e-4) {
+    const achievedY = Math.abs(nextBy - nextAy);
+    if (achievedY >= reqY - 1e-4) {
       a.sepOffsetY += nextAy - prevAy;
       b.sepOffsetY += nextBy - prevBy;
       a.y = nextAy;
       b.y = nextBy;
       return true;
+    }
+    const gainY = achievedY - absDy;
+    if (gainY > this.partialSepScratch.gain + 1e-4) {
+      this.partialSepScratch.gain = gainY;
+      this.partialSepScratch.axis = 2;
+      this.partialSepScratch.nextA = nextAy;
+      this.partialSepScratch.nextB = nextBy;
     }
     return false;
   }
@@ -1213,6 +1238,7 @@ export class DamageNumberPool {
 
     const minX = this.config.minSpacingX;
     const minY = this.config.minSpacingY;
+    const partial = this.partialSepScratch;
 
     for (let pass = 0; pass < 4; pass += 1) {
       let movedAny = false;
@@ -1229,12 +1255,15 @@ export class DamageNumberPool {
             continue;
           }
           const reqX = Math.max(minX, (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X);
-          const reqY = Math.max(minY, (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y);
           const dx = b.x - a.x;
-          const dy = b.y - a.y;
           const absDx = Math.abs(dx);
+          if (absDx >= reqX) {
+            continue;
+          }
+          const reqY = Math.max(minY, (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y);
+          const dy = b.y - a.y;
           const absDy = Math.abs(dy);
-          if (absDx >= reqX || absDy >= reqY) {
+          if (absDy >= reqY) {
             continue;
           }
 
@@ -1250,12 +1279,29 @@ export class DamageNumberPool {
           const needX = reqX - absDx + 1;
           const needY = reqY - absDy + 1;
 
+          partial.gain = 0;
+          partial.axis = 0;
           const preferX = !canSepY || (canSepX && needX <= needY * 1.15);
-          const resolved = preferX
-            ? (canSepX && this.separatePairX(a, b, dx, reqX, needX, rectA, rectB)) ||
-              (canSepY && this.separatePairY(a, b, dy, reqY, needY, rectA, rectB))
-            : (canSepY && this.separatePairY(a, b, dy, reqY, needY, rectA, rectB)) ||
-              (canSepX && this.separatePairX(a, b, dx, reqX, needX, rectA, rectB));
+          let resolved = preferX
+            ? (canSepX && this.separatePairX(a, b, dx, absDx, reqX, needX, rectA, rectB)) ||
+              (canSepY && this.separatePairY(a, b, dy, absDy, reqY, needY, rectA, rectB))
+            : (canSepY && this.separatePairY(a, b, dy, absDy, reqY, needY, rectA, rectB)) ||
+              (canSepX && this.separatePairX(a, b, dx, absDx, reqX, needX, rectA, rectB));
+
+          if (!resolved && partial.axis !== 0) {
+            if (partial.axis === 1) {
+              a.sepOffsetX += partial.nextA - a.x;
+              b.sepOffsetX += partial.nextB - b.x;
+              a.x = partial.nextA;
+              b.x = partial.nextB;
+            } else {
+              a.sepOffsetY += partial.nextA - a.y;
+              b.sepOffsetY += partial.nextB - b.y;
+              a.y = partial.nextA;
+              b.y = partial.nextB;
+            }
+            resolved = true;
+          }
           if (resolved) {
             movedAny = true;
           }

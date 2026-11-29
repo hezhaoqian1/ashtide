@@ -88,7 +88,10 @@ export class HitstopController {
       { ...DEFAULT_FEEL_CONFIG, hitstop: this.config },
     ).hitstop;
     const capacity = this.getBudgetCapacityMs();
-    this.budgetRemainingMs = Math.min(this.budgetRemainingMs, capacity);
+    this.budgetRemainingMs =
+      capacity === Number.POSITIVE_INFINITY
+        ? Number.POSITIVE_INFINITY
+        : Math.min(this.budgetRemainingMs, capacity);
     const scale = clamp01(this.config.scale);
     if (!this.config.enabled || scale <= 0) {
       this.freezeRemainingMs = 0;

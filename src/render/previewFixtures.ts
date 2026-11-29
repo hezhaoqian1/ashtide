@@ -426,8 +426,9 @@ export function createHitMomentPreviewFrame(
   pipeline.step(48);
   pipeline.step(46);
 
-  // Beat 2: Follow-up strike refreshes 3-tier flashes (32ms hard / 62ms mid / 100ms soft) and
-  // lands the lethal blow on crawler-2, locking the showcase on a clean kill freeze frame.
+  // Beat 2: Stage fresh 3-tier flashes (32ms hard / 62ms mid / 100ms soft) independent of Beat 1's
+  // WCAG anti-strobe window, and land the lethal blow on crawler-2 to lock the showcase freeze frame.
+  pipeline.hitFlash.reset();
   pipeline.hitFlash.trigger('armored-1', 1, true);
   pipeline.step(10);
 

@@ -632,15 +632,16 @@ function drawEnemy(
 
   drawEnemyDetails(ctx, enemy, r);
 
-  // Hit flash layer: pure clean #FFFDF7 silhouette flash (or zero flash + subtle non-flash ring)
+  // Hit flash layer: pure clean #FFFDF7 silhouette flash (large/boss targets capped at 0.65 to avoid glare)
   if (flash.active && flash.alpha > 0) {
+    const cappedAlpha = isBoss || r >= 32 ? Math.min(flash.alpha, 0.65) : clamp01(flash.alpha);
     ctx.save();
     traceEnemySilhouette(ctx, enemy.kind, r);
-    ctx.globalAlpha = clamp01(flash.alpha);
+    ctx.globalAlpha = cappedAlpha;
     ctx.fillStyle = PALETTE.feedback.hitFlash;
     ctx.fill();
-    ctx.globalAlpha = clamp01(flash.alpha * 1.05);
-    ctx.lineWidth = isBoss ? 3.2 : 2.4;
+    ctx.globalAlpha = cappedAlpha;
+    ctx.lineWidth = isBoss ? 3.0 : 2.2;
     ctx.strokeStyle = PALETTE.feedback.hitFlash;
     ctx.stroke();
     ctx.restore();
@@ -648,29 +649,42 @@ function drawEnemy(
 
   ctx.restore();
 
-  // Accessibility non-flashing 2px cue outline + shrinking target ring when flash is disabled
-  if (flash.active && flash.alpha === 0 && flash.nonFlashCueAlpha > 0) {
+  // Accessibility non-flashing 2px cue outline + dark-backed shrinking target ring when flash is disabled or throttled
+  if (flash.active && flash.nonFlashCueAlpha > 0) {
     const cueColor = flash.isHardHit
       ? PALETTE.feedback.nonFlashHardCue
       : PALETTE.feedback.nonFlashSoftCue;
-    const shrinkR = 14 - 10 * flash.progress;
+    const shrinkR = Math.max(4, 14 - 10 * flash.progress);
 
     ctx.save();
     ctx.globalAlpha = clamp01(flash.nonFlashCueAlpha);
     ctx.strokeStyle = cueColor;
     ctx.lineWidth = 2;
 
-    // 2px crisp perimeter silhouette ring (non-flashing)
+    // 2px crisp perimeter silhouette ring (non-flashing) with dark outer backing for contrast over armored plates
     ctx.save();
     ctx.rotate(heading);
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 3.4;
+    traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
+    ctx.stroke();
+    ctx.strokeStyle = cueColor;
+    ctx.lineWidth = 2;
     traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
     ctx.stroke();
     ctx.restore();
 
-    // Instant shrinking hit confirmation ring (14px -> 4px, zero glow)
-    ctx.lineWidth = 1.6;
+    // Instant shrinking hit confirmation ring with dark outer backing for >= 3:1 contrast over armored plates
+    ctx.lineWidth = 3.4;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
     ctx.beginPath();
-    ctx.arc(0, 0, Math.max(4, shrinkR), 0, Math.PI * 2);
+    ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = cueColor;
+    ctx.beginPath();
+    ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -1260,12 +1274,12 @@ function drawDamageNumbers(
     ctx.globalAlpha = drawAlpha;
 
     if (item.tier === 'crit') {
-      const plateW = Math.max(54, item.text.length * fontSizePx * 0.62 + 18);
-      const plateH = Math.max(34, fontSizePx + 6);
+      const plateW = Math.max(58, item.text.length * fontSizePx * 0.68 + 20);
+      const plateH = Math.max(30, fontSizePx + 4);
       const halfW = plateW * 0.5;
       const halfH = plateH * 0.5;
-      const cSmall = 4.5;
-      const cBig = 8.5;
+      const cSmall = 4;
+      const cBig = 7.5;
 
       const platePoly: readonly (readonly [number, number])[] = [
         [-halfW + cSmall, -halfH],
@@ -1278,43 +1292,43 @@ function drawDamageNumbers(
         [-halfW, -halfH + cSmall],
       ];
 
-      // Compact 45-degree chamfered deep-charcoal plate (no '+' starburst lookalike)
+      // Lean translucent 45-degree chamfered obsidian plate (0.72 alpha so trailing ashers show through)
       ctx.save();
-      ctx.globalAlpha = 0.88 * drawAlpha;
+      ctx.globalAlpha = 0.72 * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
       tracePolygon(ctx, platePoly);
       ctx.fill();
       ctx.restore();
 
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.8;
       tracePolygon(ctx, platePoly);
       ctx.stroke();
 
       // Left incandescent orange energy bar
       ctx.fillStyle = PALETTE.damageNumber.critAccent;
-      ctx.fillRect(-halfW + 3, -halfH + 5.5, 3, Math.max(4, plateH - 13.5));
+      ctx.fillRect(-halfW + 2.5, -halfH + 4.5, 2.8, Math.max(4, plateH - 11.5));
 
-      // Crisp 5px diagonal corner gleams
+      // Crisp 4.5px diagonal corner gleams
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(halfW - 4, -halfH + 4);
-      ctx.lineTo(halfW + 5.5, -halfH - 3.5);
+      ctx.moveTo(halfW - 3.5, -halfH + 3.5);
+      ctx.lineTo(halfW + 4.5, -halfH - 3);
       ctx.stroke();
 
       ctx.strokeStyle = PALETTE.damageNumber.critAccent;
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(-halfW + 4, halfH - 4);
-      ctx.lineTo(-halfW - 5.5, halfH + 3.5);
+      ctx.moveTo(-halfW + 3.5, halfH - 3.5);
+      ctx.lineTo(-halfW - 4.5, halfH + 3);
       ctx.stroke();
 
-      // Top-left slanted '暴击' orange-red micro-tab
-      const tabLeft = -halfW + 5;
-      const tabRight = -halfW + 37;
-      const tabTop = -halfH - 10;
-      const tabBottom = -halfH + 2;
+      // Top-left slanted '暴击' orange-red micro-tab (11px dark #120D0A text -> 6.73:1 WCAG AA)
+      const tabLeft = -halfW + 3;
+      const tabRight = -halfW + 39;
+      const tabTop = -halfH - 11;
+      const tabBottom = -halfH + 1.5;
       ctx.save();
       ctx.globalAlpha = 0.96 * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.critAccent;
@@ -1335,13 +1349,10 @@ function drawDamageNumbers(
       ctx.stroke();
 
       ctx.font =
-        '700 10px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = '#1A0B04';
+        '800 11px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
       const badgeMidX = (tabLeft + tabRight) * 0.5;
-      const badgeMidY = (tabTop + tabBottom) * 0.5;
-      ctx.strokeText('暴击', badgeMidX, badgeMidY);
-      ctx.fillStyle = '#FFFDF5';
+      const badgeMidY = (tabTop + tabBottom) * 0.5 + 0.5;
+      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
       ctx.fillText('暴击', badgeMidX, badgeMidY);
 
       // Main crit integer cleanly centered inside compact plate
@@ -1499,9 +1510,12 @@ function drawMinimalHud(
     ctx.fillRect(barX + barW * 0.75, pad + 40, 1.5, 14);
 
     if (snapshot.turret.overheated) {
-      ctx.fillStyle = PALETTE.heat.overheat;
+      traceRoundedRect(ctx, pad + 8, pad + 52, 62, 14, 3);
+      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+      ctx.fill();
+      ctx.fillStyle = '#FF6347';
       ctx.font = '800 11px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText('过热锁定', pad + 10, pad + 72);
+      ctx.fillText('过热锁定', pad + 14, pad + 54);
     }
   }
 

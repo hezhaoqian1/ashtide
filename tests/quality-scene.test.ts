@@ -232,6 +232,10 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
       return this;
     }
 
+    public setScale(_x: number, _y?: number): this {
+      return this;
+    }
+
     public destroy(): void {
       this.destroyed = true;
     }
@@ -244,6 +248,8 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
     public originX = 0.5;
     public originY = 0.5;
     public depth = 0;
+    public displayWidth = 0;
+    public displayHeight = 0;
     public destroyed = false;
 
     public constructor(x: number, y: number, textureKey: string) {
@@ -263,6 +269,12 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
       return this;
     }
 
+    public setDisplaySize(w: number, h: number): this {
+      this.displayWidth = w;
+      this.displayHeight = h;
+      return this;
+    }
+
     public destroy(): void {
       this.destroyed = true;
     }
@@ -272,7 +284,18 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
     public x: number;
     public y: number;
     public text: string;
-    public style: { color: string; fontSize: string; stroke: string; strokeThickness: number };
+    public style: {
+      color: string;
+      fontSize: string;
+      stroke: string;
+      strokeThickness: number;
+      resolution: number;
+      setStyle: (
+        next: { color?: string; fontSize?: string; stroke?: string; strokeThickness?: number },
+        _update?: boolean,
+      ) => MockText;
+    };
+    public frame: { source: { resolution: number } };
     public depth = 0;
     public visible = true;
     public alpha = 1;
@@ -292,17 +315,36 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
       x: number,
       y: number,
       text: string,
-      style: { color?: string; fontSize?: string; stroke?: string; strokeThickness?: number } = {},
+      style: {
+        color?: string;
+        fontSize?: string;
+        stroke?: string;
+        strokeThickness?: number;
+        resolution?: number;
+      } = {},
     ) {
       this.x = x;
       this.y = y;
       this.text = text;
+      const initialRes = style.resolution ?? 1;
+      this.frame = { source: { resolution: initialRes } };
       this.style = {
         color: style.color ?? '#ffffff',
         fontSize: style.fontSize ?? '16px',
         stroke: style.stroke ?? '#000000',
         strokeThickness: style.strokeThickness ?? 0,
+        resolution: initialRes,
+        setStyle: (next) => this.setStyle(next),
       };
+    }
+
+    public setResolution(res: number): this {
+      this.style.resolution = res;
+      return this;
+    }
+
+    public getTextMetrics(): { ascent: number; descent: number; fontSize: number } {
+      return { ascent: 16, descent: 4, fontSize: 20 };
     }
 
     public setOrigin(_x: number, _y?: number): this {
@@ -443,6 +485,10 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
 
   class MockSceneBase {
     public readonly events = new MockEventEmitter();
+    public readonly scale = Object.assign(new MockEventEmitter(), {
+      width: 540,
+      height: 960,
+    });
     public readonly textures = new MockTextureManager();
     public readonly createdGraphics: MockGraphics[] = [];
     public readonly createdImages: MockImage[] = [];
@@ -457,6 +503,9 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
     public readonly cameras = {
       main: {
         setBackgroundColor: (_c: string): void => {},
+        setViewport: (_x: number, _y: number, _w: number, _h: number): void => {},
+        setOrigin: (_x: number, _y?: number): void => {},
+        setZoom: (_x: number, _y?: number): void => {},
         setScroll: (x: number, y: number): void => {
           this.scrollX = x;
           this.scrollY = y;
@@ -526,6 +575,11 @@ type MockDomTarget = InstanceType<typeof MockDomTarget>;
 vi.mock('phaser', () => ({
   default: {
     Scene: MockSceneBase,
+    Scale: {
+      Events: {
+        RESIZE: 'resize',
+      },
+    },
     Input: {
       Events: {
         GAME_OUT: 'gameout',
@@ -577,7 +631,12 @@ import {
   quantizeHudPercent,
 } from '../src/game/AshtideScene.ts';
 import type { ProceduralSoundEngine } from '../src/audio/index.ts';
-import type { AccessibilitySettings, DamageNumberPool, HitstopController } from '../src/render/index.ts';
+import type {
+  AccessibilitySettings,
+  DamageNumberPool,
+  HitFlashController,
+  HitstopController,
+} from '../src/render/index.ts';
 
 // Narrow structural inspection view for white-box scene verification without `any`
 interface SceneTestAccess {
@@ -600,7 +659,7 @@ interface SceneTestAccess {
   overlayGfx: MockGraphics;
   heatStatusLabel: MockText;
   overheatReticleLabel: MockText;
-  muteKeyLabel: MockText;
+  audioKeyLabel: MockText;
   upgradeHeader: MockText;
   upgradeSubHint: MockText;
   a11yToastLabel: MockText;
@@ -615,7 +674,7 @@ interface SceneTestAccess {
     lifeMs: number;
   }>;
   impactRings: Array<{ active: boolean; endRadius: number }>;
-  visualFlashMap: Map<number, { remainingMs: number; totalMs: number; isCrit: boolean; isHardHit: boolean }>;
+  hitFlashController: HitFlashController;
   hpTrailMap: Map<number, { ratio: number; holdMs: number }>;
   events: MockEventEmitter;
   input: MockEventEmitter;
@@ -1158,25 +1217,28 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
         flashMs: 36,
       },
     ]);
-    // Hit triggered 32ms normal hitstop (HitstopController) and 36ms armored flash
+    // Hit triggered 32ms normal hitstop (HitstopController) and hitFlashController flash
     expect(s.hitstopController.remainingMs).toBe(32);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
+    expect(s.hitFlashController.getFlashState('42').active).toBe(true);
+    expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
 
-    // Advance two frames during hitstop (16ms + 16ms = 32ms): flash MUST remain 100% full (36ms) and camera scroll MUST be (0,0)
+    // Advance two frames during hitstop (16ms + 16ms = 32ms): flash MUST remain 100% frozen (progress === 0) and camera scroll MUST be (0,0)
     scene.update(16, 16);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
+    expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
     scene.update(32, 16);
     expect(s.hitstopController.remainingMs).toBe(0);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBe(36);
+    expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
     // Next frame after hitstop ends: flash begins decaying cleanly
     scene.update(48, 16);
-    expect(s.visualFlashMap.get(42)?.remainingMs).toBeCloseTo(20, 1);
+    const afterUnfreeze = s.hitFlashController.getFlashState('42');
+    expect(afterUnfreeze.active).toBe(true);
+    expect(afterUnfreeze.progress).toBeGreaterThan(0);
     // And since only fire + non-crit hit occurred, camera still did NOT shake!
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
@@ -1453,8 +1515,8 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       });
       expect(prevented).toBe(true);
 
-      // Seed maps so we verify they are actually cleared on shutdown
-      s.visualFlashMap.set(1, { remainingMs: 50, totalMs: 50, isCrit: false, isHardHit: false });
+      // Seed flash controller and trail map so we verify they are actually cleared on shutdown
+      s.hitFlashController.trigger('1', 0.5, false);
       s.hpTrailMap.set(1, { ratio: 0.8, holdMs: 50 });
 
       const rendererBeforeShutdown = s.damageNumberRenderer;
@@ -1495,7 +1557,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
 
       // Pools and maps must not retain destroyed references
       expect(s.upgradeCardSlots.length).toBe(0);
-      expect(s.visualFlashMap.size).toBe(0);
+      expect(s.hitFlashController.activeCount).toBe(0);
       expect(s.hpTrailMap.size).toBe(0);
       expect(s.damageNumberPool.getActive().length).toBe(0);
       expect(s.renderInterp.getTrackedAsherCount()).toBe(0);
@@ -1509,7 +1571,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
     const firstGraphicsSnapshot = [s.worldGfx, s.fxGfx, s.hudGfx, s.overlayGfx];
     const firstImageSnapshot = s.createdImages[s.createdImages.length - 1]!;
     const firstTextStartIdx = s.createdTexts.length - (15 + 16 + 128);
-    const firstHudTexts = [s.heatStatusLabel, s.overheatReticleLabel, s.muteKeyLabel, s.upgradeHeader, s.upgradeSubHint, s.a11yToastLabel];
+    const firstHudTexts = [s.heatStatusLabel, s.overheatReticleLabel, s.audioKeyLabel, s.upgradeHeader, s.upgradeSubHint, s.a11yToastLabel];
     expect(firstTextStartIdx).toBeGreaterThanOrEqual(0);
     scene.create();
     expect(firstGraphicsSnapshot.every((g) => g.destroyed)).toBe(true);
@@ -1869,16 +1931,16 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     });
     expect(s.audioMuted).toBe(true);
     expect(s.soundEngine.getSettings().muted).toBe(true);
-    expect(s.muteKeyLabel.style.color).toBe('#5a6270');
-    expect(s.a11yToastLabel.text).toBe('音效 关');
+    expect(s.audioKeyLabel.style.color).toBe('#8490a3');
+    expect(s.a11yToastLabel.text).toBe('音效 静音');
     expect(s.sim.phase).toBe('upgrade');
 
     // Toggle back on
     s.toggleAudioMute();
     expect(s.audioMuted).toBe(false);
     expect(s.soundEngine.getSettings().muted).toBe(false);
-    expect(s.muteKeyLabel.style.color).toBe('#9fb0c2');
-    expect(s.a11yToastLabel.text).toBe('音效 开');
+    expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
+    expect(s.a11yToastLabel.text).toBe('音效 开启');
 
     // Normal combat event batch forwards directly to soundEngine
     const fireBatch: readonly SimEvent[] = [
