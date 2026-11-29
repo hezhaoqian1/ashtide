@@ -39,10 +39,65 @@ interface PooledMainText {
   appliedResolution: number;
 }
 
+type CritBadgeDisplayObj = Phaser.GameObjects.Text | Phaser.GameObjects.Image;
+
 interface PooledCritBadge {
-  readonly obj: Phaser.GameObjects.Text;
+  readonly obj: CritBadgeDisplayObj;
+  readonly isBakedImage: boolean;
   boundItemId: number | null;
   appliedResolution: number;
+}
+
+const CRIT_BADGE_LOGICAL_W = 34;
+const CRIT_BADGE_LOGICAL_H = 14;
+const CRIT_BADGE_TEX_PREFIX = 'ashtide-crit-badge-r';
+
+function ensureBakedCritBadgeTexture(scene: Phaser.Scene, resolution: number): string | null {
+  const textures = scene.textures as
+    | {
+        exists?: (key: string) => boolean;
+        createCanvas?: (
+          key: string,
+          width: number,
+          height: number,
+        ) => { getContext?: () => CanvasRenderingContext2D | null; refresh?: () => void } | null;
+        remove?: (key: string) => unknown;
+      }
+    | undefined;
+  const add = scene.add as { image?: Phaser.GameObjects.GameObjectFactory['image'] } | undefined;
+  if (
+    !textures ||
+    typeof textures.createCanvas !== 'function' ||
+    typeof textures.exists !== 'function' ||
+    !add ||
+    typeof add.image !== 'function'
+  ) {
+    return null;
+  }
+  const key = `${CRIT_BADGE_TEX_PREFIX}${resolution}`;
+  if (textures.exists(key)) {
+    return key;
+  }
+  const canvasTex = textures.createCanvas(
+    key,
+    Math.max(1, Math.round(CRIT_BADGE_LOGICAL_W * resolution)),
+    Math.max(1, Math.round(CRIT_BADGE_LOGICAL_H * resolution)),
+  );
+  const ctx = canvasTex?.getContext?.();
+  if (!ctx) {
+    if (typeof textures.remove === 'function' && textures.exists(key)) {
+      textures.remove(key);
+    }
+    return null;
+  }
+  ctx.clearRect(0, 0, CRIT_BADGE_LOGICAL_W * resolution, CRIT_BADGE_LOGICAL_H * resolution);
+  ctx.font = `bold ${11 * resolution}px ${NUMBER_FONT_FAMILY}`;
+  ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('暴击', (CRIT_BADGE_LOGICAL_W * resolution) * 0.5, (CRIT_BADGE_LOGICAL_H * resolution) * 0.54);
+  canvasTex?.refresh?.();
+  return key;
 }
 
 function syncPhaserTextResolution(obj: Phaser.GameObjects.Text, resolution: number): void {
@@ -107,6 +162,7 @@ export class PhaserDamageNumberRenderer {
   // Strict Z-order matching canvasRenderer:
   // baseGfx (36: X-slashes, armored //, normal baseline) -> non-crit texts (37)
   // -> critGfx (38: compact chamfered crit plates & tab fills) -> crit texts & '暴击' badges (39)
+  private readonly scene: Phaser.Scene;
   private readonly baseGfx: Phaser.GameObjects.Graphics;
   private readonly critGfx: Phaser.GameObjects.Graphics;
   private readonly mainTexts: PooledMainText[];
@@ -118,6 +174,8 @@ export class PhaserDamageNumberRenderer {
   private readonly fontMetricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
   private readonly capacity: number;
   private textResolution: number;
+  private bakedBadgeTexKey: string | null = null;
+  private bakedBadgeTexRes: number;
   private readonly ptA: Point2D = { x: 0, y: 0 };
   private readonly ptB: Point2D = { x: 0, y: 0 };
   private readonly ptScratch: Point2D = { x: 0, y: 0 };
@@ -130,6 +188,7 @@ export class PhaserDamageNumberRenderer {
     capacity = DEFAULT_FEEL_CONFIG.damageNumbers.maxActive,
     textResolution = 2,
   ) {
+    this.scene = scene;
     this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
     this.textResolution = Math.max(
       1,
@@ -137,6 +196,8 @@ export class PhaserDamageNumberRenderer {
     );
     this.baseGfx = scene.add.graphics().setDepth(36);
     this.critGfx = scene.add.graphics().setDepth(38);
+    this.bakedBadgeTexKey = ensureBakedCritBadgeTexture(scene, this.textResolution);
+    this.bakedBadgeTexRes = this.textResolution;
 
     this.mainTexts = [];
     this.critBadges = [];
@@ -170,25 +231,56 @@ export class PhaserDamageNumberRenderer {
         appliedResolution: this.textResolution,
       });
 
-      const badgeObj = scene.add
-        .text(0, 0, '暴击', {
-          fontFamily: NUMBER_FONT_FAMILY,
-          fontSize: '11px',
-          fontStyle: 'bold',
-          color: PALETTE.damageNumber.critPlateBg,
-          resolution: this.textResolution,
-          padding: { left: 2, right: 2, top: 1, bottom: 1 },
-        })
-        .setOrigin(0.5, 0.5)
-        .setDepth(39)
-        .setVisible(false);
+      if (this.bakedBadgeTexKey !== null) {
+        const badgeImg = scene.add
+          .image(0, 0, this.bakedBadgeTexKey)
+          .setOrigin(0.5, 0.5)
+          .setDepth(39)
+          .setVisible(false);
+        this.critBadges.push({
+          obj: badgeImg,
+          isBakedImage: true,
+          boundItemId: null,
+          appliedResolution: this.textResolution,
+        });
+      } else {
+        const badgeObj = scene.add
+          .text(0, 0, '暴击', {
+            fontFamily: NUMBER_FONT_FAMILY,
+            fontSize: '11px',
+            fontStyle: 'bold',
+            color: PALETTE.damageNumber.critPlateBg,
+            resolution: this.textResolution,
+            padding: { left: 2, right: 2, top: 1, bottom: 1 },
+          })
+          .setOrigin(0.5, 0.5)
+          .setDepth(39)
+          .setVisible(false);
 
-      this.critBadges.push({
-        obj: badgeObj,
-        boundItemId: null,
-        appliedResolution: this.textResolution,
-      });
+        this.critBadges.push({
+          obj: badgeObj,
+          isBakedImage: false,
+          boundItemId: null,
+          appliedResolution: this.textResolution,
+        });
+      }
     }
+  }
+
+  private syncBadgeResolution(badge: PooledCritBadge): void {
+    if (badge.isBakedImage) {
+      if (this.bakedBadgeTexKey === null || badge.appliedResolution === this.bakedBadgeTexRes) {
+        return;
+      }
+      (badge.obj as Phaser.GameObjects.Image).setTexture(this.bakedBadgeTexKey);
+      badge.appliedResolution = this.bakedBadgeTexRes;
+      return;
+    }
+    if (badge.appliedResolution === this.textResolution) {
+      return;
+    }
+    syncPhaserTextResolution(badge.obj as Phaser.GameObjects.Text, this.textResolution);
+    badge.appliedResolution = this.textResolution;
   }
 
   setTextResolution(resolution: number): void {
@@ -201,6 +293,13 @@ export class PhaserDamageNumberRenderer {
     }
     this.textResolution = next;
     this.fontMetricsCache.clear();
+    if (this.bakedBadgeTexKey !== null) {
+      const nextKey = ensureBakedCritBadgeTexture(this.scene, next);
+      if (nextKey !== null) {
+        this.bakedBadgeTexKey = nextKey;
+        this.bakedBadgeTexRes = next;
+      }
+    }
     // Lazily update only currently visible slots now; hidden slots upgrade when acquired, avoiding 128-texture stalls
     for (let i = 0; i < this.mainTexts.length; i += 1) {
       const slot = this.mainTexts[i];
@@ -211,9 +310,8 @@ export class PhaserDamageNumberRenderer {
     }
     for (let i = 0; i < this.critBadges.length; i += 1) {
       const badge = this.critBadges[i];
-      if (badge && badge.boundItemId !== null && badge.appliedResolution !== next) {
-        syncPhaserTextResolution(badge.obj, next);
-        badge.appliedResolution = next;
+      if (badge && badge.boundItemId !== null) {
+        this.syncBadgeResolution(badge);
       }
     }
   }
@@ -266,21 +364,18 @@ export class PhaserDamageNumberRenderer {
     return chosen;
   }
 
-  private acquireCritBadge(itemId: number): Phaser.GameObjects.Text | null {
+  private acquireCritBadge(itemId: number): PooledCritBadge | null {
     const existingIdx = this.badgeSlotById.get(itemId);
     if (existingIdx !== undefined) {
-      return this.critBadges[existingIdx]?.obj ?? null;
+      return this.critBadges[existingIdx] ?? null;
     }
     for (let i = 0; i < this.critBadges.length; i += 1) {
       const candidate = this.critBadges[i];
       if (candidate && candidate.boundItemId === null) {
         candidate.boundItemId = itemId;
         this.badgeSlotById.set(itemId, i);
-        if (candidate.appliedResolution !== this.textResolution) {
-          syncPhaserTextResolution(candidate.obj, this.textResolution);
-          candidate.appliedResolution = this.textResolution;
-        }
-        return candidate.obj;
+        this.syncBadgeResolution(candidate);
+        return candidate;
       }
     }
     return null;
@@ -416,7 +511,7 @@ export class PhaserDamageNumberRenderer {
     scale: number,
     alpha: number,
     tiltRad: number,
-    badgeText: Phaser.GameObjects.Text,
+    badge: PooledCritBadge,
     outTextPos: Point2D,
   ): void {
     const g = this.critGfx;
@@ -532,11 +627,12 @@ export class PhaserDamageNumberRenderer {
       scale,
       this.ptScratch,
     );
-    badgeText.setPosition(this.ptScratch.x, this.ptScratch.y);
-    badgeText.setRotation(tiltRad);
-    badgeText.setScale(scale);
-    badgeText.setAlpha(alpha);
-    badgeText.setVisible(true);
+    const badgeObj = badge.obj;
+    badgeObj.setPosition(this.ptScratch.x, this.ptScratch.y);
+    badgeObj.setRotation(tiltRad);
+    badgeObj.setScale(badge.isBakedImage ? scale / badge.appliedResolution : scale);
+    badgeObj.setAlpha(alpha);
+    badgeObj.setVisible(true);
 
     // Center main crit integer cleanly inside compact plate (2px right to balance left orange bar)
     projectLocal(cx, cy, 2, 1, cos, sin, scale, outTextPos);

@@ -30,6 +30,13 @@ export interface ShakeOffset {
   readonly y: number;
 }
 
+export interface MutableShakeOffset {
+  x: number;
+  y: number;
+}
+
+const ZERO_SHAKE_OFFSET: ShakeOffset = Object.freeze({ x: 0, y: 0 });
+
 export const SHAKE_IMPULSE_PRESETS: Readonly<Record<ShakeImpulseKind, ShakeImpulsePreset>> = {
   crit: { magnitude: 2.2, durationMs: 125 },
   kill: { magnitude: 3.0, durationMs: 145 },
@@ -142,9 +149,14 @@ export class CameraShakeController {
     return applied;
   }
 
-  public sample(dtMs: number, suspended = false): ShakeOffset {
+  public sample(dtMs: number, suspended = false, out?: MutableShakeOffset): ShakeOffset {
     if (suspended) {
-      return { x: 0, y: 0 };
+      if (out !== undefined) {
+        out.x = 0;
+        out.y = 0;
+        return out;
+      }
+      return ZERO_SHAKE_OFFSET;
     }
 
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
@@ -191,13 +203,26 @@ export class CameraShakeController {
 
     const mag = Math.hypot(sumX, sumY);
     if (mag < ZERO_SNAP_EPSILON) {
-      return { x: 0, y: 0 };
+      if (out !== undefined) {
+        out.x = 0;
+        out.y = 0;
+        return out;
+      }
+      return ZERO_SHAKE_OFFSET;
     }
+    let rx = sumX;
+    let ry = sumY;
     if (mag > MAX_SHAKE_PX) {
       const scale = MAX_SHAKE_PX / mag;
-      return { x: sumX * scale, y: sumY * scale };
+      rx = sumX * scale;
+      ry = sumY * scale;
     }
-    return { x: sumX, y: sumY };
+    if (out !== undefined) {
+      out.x = rx;
+      out.y = ry;
+      return out;
+    }
+    return { x: rx, y: ry };
   }
 
   public reset(): void {

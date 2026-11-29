@@ -17,6 +17,15 @@ export interface HitFlashState {
   readonly isHardHit: boolean;
 }
 
+export interface MutableHitFlashState {
+  active: boolean;
+  alpha: number;
+  nonFlashCueAlpha: number;
+  progress: number;
+  durationMs: number;
+  isHardHit: boolean;
+}
+
 interface HitFlashEntry {
   elapsedMs: number;
   durationMs: number;
@@ -87,13 +96,21 @@ export class HitFlashController {
     if (!isSameFrame && !isRapidRepeat) {
       this.lastBrightFlashMs.set(targetId, this.clockMs);
     }
-    this.entries.set(targetId, {
-      elapsedMs: 0,
-      durationMs,
-      isHardHit,
-      peakScale,
-      suppressedStrobe,
-    });
+    if (existing !== undefined) {
+      existing.elapsedMs = 0;
+      existing.durationMs = durationMs;
+      existing.isHardHit = isHardHit;
+      existing.peakScale = peakScale;
+      existing.suppressedStrobe = suppressedStrobe;
+    } else {
+      this.entries.set(targetId, {
+        elapsedMs: 0,
+        durationMs,
+        isHardHit,
+        peakScale,
+        suppressedStrobe,
+      });
+    }
     return durationMs;
   }
 
@@ -134,9 +151,19 @@ export class HitFlashController {
   getFlashState(
     targetId: string,
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
+    out?: MutableHitFlashState,
   ): HitFlashState {
     const entry = this.entries.get(targetId);
     if (!entry) {
+      if (out !== undefined) {
+        out.active = false;
+        out.alpha = 0;
+        out.nonFlashCueAlpha = 0;
+        out.progress = 1;
+        out.durationMs = 0;
+        out.isHardHit = false;
+        return out;
+      }
       return INACTIVE_FLASH_STATE;
     }
 
@@ -152,6 +179,16 @@ export class HitFlashController {
       : entry.suppressedStrobe
         ? this.config.nonFlashCueAlpha * 0.78 * (1 - progress)
         : 0;
+
+    if (out !== undefined) {
+      out.active = true;
+      out.alpha = alpha <= 0 ? 0 : alpha;
+      out.nonFlashCueAlpha = nonFlashCueAlpha <= 0 ? 0 : nonFlashCueAlpha;
+      out.progress = progress;
+      out.durationMs = entry.durationMs;
+      out.isHardHit = entry.isHardHit;
+      return out;
+    }
 
     return {
       active: true,

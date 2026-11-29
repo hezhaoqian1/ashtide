@@ -128,8 +128,8 @@ function computeVisualBox(
   switch (tier) {
     case 'crit':
       return {
-        boxWidth: Math.max(62, len * fontSizePx * 0.68 + 24),
-        boxHeight: fontSizePx + 24,
+        boxWidth: Math.max(62, Math.ceil(Math.max(58, len * fontSizePx * 0.68 + 20) * scaleMult + 6)),
+        boxHeight: Math.max(fontSizePx + 24, Math.ceil((Math.max(30, fontSizePx + 4) + 11) * scaleMult + 4)),
       };
     case 'armored':
       return {
@@ -158,6 +158,13 @@ function requiredSpacing(
   };
 }
 
+interface MutableSafeRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
 function computeSafeRect(
   risePx: number,
   boxWidth: number,
@@ -165,6 +172,7 @@ function computeSafeRect(
   bounds: RenderRoadBounds | null,
   reserveRiseHeadroom: boolean,
   extraTopPadPx = 0,
+  out?: MutableSafeRect,
 ): SafeRect | null {
   if (!bounds) {
     return null;
@@ -192,6 +200,13 @@ function computeSafeRect(
   const maxY = bounds.bottom - padY;
   const headroom = reserveRiseHeadroom ? Math.max(0, risePx) : 0;
   const minY = Math.min(maxY, bounds.top + topPadY + headroom);
+  if (out !== undefined) {
+    out.minX = minX;
+    out.maxX = maxX;
+    out.minY = minY;
+    out.maxY = maxY;
+    return out;
+  }
   return { minX, maxX, minY, maxY };
 }
 
@@ -366,6 +381,63 @@ function slotToItem(slot: DamageNumberSlot): DamageNumberItem {
   };
 }
 
+interface MutableDamageNumberItem {
+  id: number;
+  text: string;
+  damage: number;
+  x: number;
+  y: number;
+  tier: DamageNumberTier;
+  fontSizePx: number;
+  color: string;
+  strokeColor: string;
+  scale: number;
+  alpha: number;
+  ageMs: number;
+  lifetimeMs: number;
+  targetId: string | null;
+  originX: number;
+  originY: number;
+  comboIndex: number;
+  boxWidth: number;
+  boxHeight: number;
+  tiltRad: number;
+  slashAlpha: number;
+}
+
+interface MutablePendingImpactSlash {
+  id: number;
+  originX: number;
+  originY: number;
+  targetX: number;
+  targetY: number;
+  alpha: number;
+}
+
+function copySlotToItem(slot: DamageNumberSlot, out: MutableDamageNumberItem): void {
+  out.id = slot.id;
+  out.text = slot.text;
+  out.damage = slot.damage;
+  out.x = slot.x;
+  out.y = slot.y;
+  out.tier = slot.tier;
+  out.fontSizePx = slot.fontSizePx;
+  out.color = slot.color;
+  out.strokeColor = slot.strokeColor;
+  out.scale = slot.scale;
+  out.alpha = slot.alpha;
+  out.ageMs = slot.ageMs;
+  out.lifetimeMs = slot.lifetimeMs;
+  out.targetId = slot.targetId;
+  out.originX = slot.originX;
+  out.originY = slot.originY;
+  out.comboIndex = slot.comboIndex;
+  out.boxWidth = slot.boxWidth;
+  out.boxHeight = slot.boxHeight;
+  out.tiltRad = slot.tiltRad;
+  out.slashAlpha = slot.slashAlpha;
+}
+
 export class DamageNumberPool {
   private config: DamageNumbersConfig;
   private slots: DamageNumberSlot[];
@@ -375,6 +447,12 @@ export class DamageNumberPool {
   private clockMs = 0;
   private targetComboMap = new Map<string, TargetComboEntry>();
   private readonly activeIndicesScratch: number[] = [];
+  private readonly rectScratchA: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private readonly rectScratchB: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private readonly activeViewPool: MutableDamageNumberItem[] = [];
+  private readonly activeViewScratch: DamageNumberItem[] = [];
+  private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
+  private readonly pendingSlashScratch: PendingImpactSlash[] = [];
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
 
@@ -839,7 +917,7 @@ export class DamageNumberPool {
     }
   }
 
-  private getSlotFlightRect(slot: DamageNumberSlot): SafeRect | null {
+  private getSlotFlightRect(slot: DamageNumberSlot, out: MutableSafeRect): SafeRect | null {
     const effectiveBounds = slot.hasBoundsOverride ? slot.overrideBounds : this.roadBounds;
     return computeSafeRect(
       0,
@@ -848,6 +926,7 @@ export class DamageNumberPool {
       effectiveBounds,
       false,
       slot.tier === 'crit' ? CRIT_TOP_TAB_CLEARANCE_PX : 0,
+      out,
     );
   }
 
@@ -911,11 +990,15 @@ export class DamageNumberPool {
         : { scaleMult: 1, alphaMult: 1, riseMult: 1, driftVx: 0 };
 
     const text = tier === 'crit' ? `${this.config.critBadge}${roundedDamage}` : `${roundedDamage}`;
+    const peakVisualScale =
+      tier === 'crit' && tierCfg.popDurationMs > 0
+        ? Math.max(1, tierCfg.popScaleStart)
+        : taper.scaleMult;
     const { boxWidth, boxHeight } = computeVisualBox(
       tier,
       text,
       tierCfg.fontSizePx,
-      taper.scaleMult,
+      peakVisualScale,
     );
 
     const slotIndex = this.allocateSlotIndex();
@@ -1032,7 +1115,7 @@ export class DamageNumberPool {
       const followRatio = isPending ? 1 : ENTITY_FOLLOW_RATIO;
       const followDx = dx * followRatio;
       const followDy = dy * followRatio;
-      const rect = this.getSlotFlightRect(slot);
+      const rect = this.getSlotFlightRect(slot, this.rectScratchA);
 
       slot.originX += followDx;
       slot.originY += followDy;
@@ -1133,8 +1216,8 @@ export class DamageNumberPool {
             continue;
           }
 
-          const rectA = this.getSlotFlightRect(a);
-          const rectB = this.getSlotFlightRect(b);
+          const rectA = this.getSlotFlightRect(a, this.rectScratchA);
+          const rectB = this.getSlotFlightRect(b, this.rectScratchB);
           const canSepX =
             (rectA === null || rectA.maxX - rectA.minX >= 1) &&
             (rectB === null || rectB.maxX - rectB.minX >= 1);
@@ -1329,9 +1412,16 @@ export class DamageNumberPool {
 
       const rawX = slot.startX + driftDist + slot.sepOffsetX;
       const rawY = slot.startY - slot.risePx * easedRise + slot.sepOffsetY;
-      const rect = this.getSlotFlightRect(slot);
+      const rect = this.getSlotFlightRect(slot, this.rectScratchA);
       slot.x = rect ? clamp(rawX, rect.minX, rect.maxX) : rawX;
       slot.y = rect ? clamp(rawY, rect.minY, rect.maxY) : rawY;
+      // Absorb clamp deficit into sepOffset so expiring a top/side neighbor never causes a sudden teleport
+      if (slot.x !== rawX) {
+        slot.sepOffsetX += slot.x - rawX;
+      }
+      if (slot.y !== rawY) {
+        slot.sepOffsetY += slot.y - rawY;
+      }
 
       let popScale: number;
       if (slot.popDurationMs > 0 && slot.ageMs < slot.popDurationMs) {
@@ -1396,6 +1486,69 @@ export class DamageNumberPool {
     this.cachedSnapshot = active;
     this.snapshotDirty = false;
     return this.cachedSnapshot;
+  }
+
+  getActiveView(): readonly DamageNumberItem[] {
+    const out = this.activeViewScratch;
+    out.length = 0;
+    let poolIdx = 0;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (!slot || !slot.active || slot.revealDelayMs > 0) {
+        continue;
+      }
+      let item = this.activeViewPool[poolIdx];
+      if (item === undefined) {
+        item = slotToItem(slot) as MutableDamageNumberItem;
+        this.activeViewPool.push(item);
+      } else {
+        copySlotToItem(slot, item);
+      }
+      out.push(item);
+      poolIdx += 1;
+    }
+    return out;
+  }
+
+  getPendingCritSlashesView(): readonly PendingImpactSlash[] {
+    const out = this.pendingSlashScratch;
+    out.length = 0;
+    let poolIdx = 0;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (
+        !slot ||
+        !slot.active ||
+        slot.revealDelayMs <= 0 ||
+        slot.tier !== 'crit' ||
+        slot.slashElapsedMs >= CRIT_SLASH_DURATION_MS
+      ) {
+        continue;
+      }
+      let slash = this.pendingSlashPool[poolIdx];
+      const alpha = clamp01(1 - slot.slashElapsedMs / CRIT_SLASH_DURATION_MS);
+      if (slash === undefined) {
+        slash = {
+          id: slot.id,
+          originX: slot.originX,
+          originY: slot.originY,
+          targetX: slot.x,
+          targetY: slot.y,
+          alpha,
+        };
+        this.pendingSlashPool.push(slash);
+      } else {
+        slash.id = slot.id;
+        slash.originX = slot.originX;
+        slash.originY = slot.originY;
+        slash.targetX = slot.x;
+        slash.targetY = slot.y;
+        slash.alpha = alpha;
+      }
+      out.push(slash);
+      poolIdx += 1;
+    }
+    return out;
   }
 
   getPendingCount(): number {

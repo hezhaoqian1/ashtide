@@ -72,6 +72,7 @@ export class FeedbackPipeline {
   private currentAccessibility: AccessibilitySettings;
   private currentFeelConfig: FeelConfig;
   private currentRecoilOffset = 0;
+  private normalTraumaBudgetUsed = 0;
 
   constructor(options: FeedbackPipelineOptions = {}) {
     this.currentAccessibility = normalizeAccessibility(
@@ -170,6 +171,7 @@ export class FeedbackPipeline {
     const flashVisible =
       this.currentAccessibility.flashEnabled && this.currentAccessibility.flashIntensity > 0;
     const MAX_BATCH_NORMAL_TRAUMA = 0.48;
+    const MAX_NORMAL_TRAUMA_PER_SEC = 1.45;
     let batchNormalTraumaAdded = 0;
     let batchNormalEventCount = 0;
     const pushNormalTrauma = (amount: number, dirX: number, dirY: number): void => {
@@ -178,10 +180,12 @@ export class FeedbackPipeline {
       }
       batchNormalEventCount += 1;
       const attenuated = amount / Math.sqrt(batchNormalEventCount);
-      const remainingBudget = Math.max(0, MAX_BATCH_NORMAL_TRAUMA - batchNormalTraumaAdded);
-      const applied = Math.min(attenuated, remainingBudget);
+      const batchRemaining = Math.max(0, MAX_BATCH_NORMAL_TRAUMA - batchNormalTraumaAdded);
+      const secRemaining = Math.max(0, MAX_NORMAL_TRAUMA_PER_SEC - this.normalTraumaBudgetUsed);
+      const applied = Math.min(attenuated, batchRemaining, secRemaining);
       if (applied > 0) {
         batchNormalTraumaAdded += applied;
+        this.normalTraumaBudgetUsed += applied;
         this.screenShake.addTrauma(applied, dirX, dirY, false);
       }
     };
@@ -332,6 +336,12 @@ export class FeedbackPipeline {
       this.damageNumbers.update(effDt);
       this.particles.update(effDt);
       this.screenShake.update(effDt);
+      if (this.normalTraumaBudgetUsed > 0) {
+        this.normalTraumaBudgetUsed = Math.max(
+          0,
+          this.normalTraumaBudgetUsed - 1.45 * (effDt / 1000),
+        );
+      }
       this.currentRecoilOffset = Math.max(
         0,
         this.currentRecoilOffset - RECOIL_RETURN_PX_PER_SEC * (effDt / 1000),
@@ -353,5 +363,6 @@ export class FeedbackPipeline {
     this.screenShake.reset();
     this.particles.clear();
     this.currentRecoilOffset = 0;
+    this.normalTraumaBudgetUsed = 0;
   }
 }

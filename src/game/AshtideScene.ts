@@ -10,6 +10,7 @@ import {
   countDamageNumberOverlaps,
   type AccessibilitySettings,
   type DamageNumberItem,
+  type MutableHitFlashState,
 } from '../render/index.ts';
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
 import {
@@ -36,6 +37,7 @@ import {
 import {
   CameraShakeController,
   SHAKE_IMPULSE_PRESETS,
+  type MutableShakeOffset,
   type ShakeImpulseKind,
 } from './cameraShake.ts';
 import {
@@ -242,6 +244,14 @@ export interface AsherBarLayout {
   readonly flippedBelow: boolean;
 }
 
+export interface MutableAsherBarLayout {
+  visible: boolean;
+  barY: number;
+  shY: number | null;
+  topEdge: number;
+  flippedBelow: boolean;
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (value < min) {
     return min;
@@ -277,44 +287,50 @@ export function computeAsherBarLayout(
   radius: number,
   isBoss: boolean,
   hasShield: boolean,
+  out?: MutableAsherBarLayout,
 ): AsherBarLayout {
   const shH = 4;
   const overheadBarY = asherY - radius - (isBoss ? 20 : 15);
   const overheadShY = hasShield ? overheadBarY - shH - 2.5 : null;
   const overheadTopEdge = overheadShY !== null ? overheadShY - 1 : overheadBarY - 1.5;
 
+  let visible: boolean;
+  let barY: number;
+  let shY: number | null;
+  let topEdge: number;
+  let flippedBelow: boolean;
+
   if (overheadTopEdge >= TOP_BAR_SAFE_Y) {
-    return {
-      visible: true,
-      barY: overheadBarY,
-      shY: overheadShY,
-      topEdge: overheadTopEdge,
-      flippedBelow: false,
-    };
+    visible = true;
+    barY = overheadBarY;
+    shY = overheadShY;
+    topEdge = overheadTopEdge;
+    flippedBelow = false;
+  } else {
+    visible = asherY + radius > TOP_BAR_VISIBLE_CULL_Y;
+    const belowBaseY = asherY + radius + 8;
+    flippedBelow = true;
+    if (hasShield) {
+      shY = Math.max(TOP_BAR_SAFE_Y + 1, belowBaseY);
+      barY = shY + shH + 2.5;
+      topEdge = shY - 1;
+    } else {
+      barY = Math.max(TOP_BAR_SAFE_Y + 1.5, belowBaseY);
+      shY = null;
+      topEdge = barY - 1.5;
+    }
   }
 
-  const visible = asherY + radius > TOP_BAR_VISIBLE_CULL_Y;
-  const belowBaseY = asherY + radius + 8;
-  if (hasShield) {
-    const shY = Math.max(TOP_BAR_SAFE_Y + 1, belowBaseY);
-    const barY = shY + shH + 2.5;
-    return {
-      visible,
-      barY,
-      shY,
-      topEdge: shY - 1,
-      flippedBelow: true,
-    };
+  if (out !== undefined) {
+    out.visible = visible;
+    out.barY = barY;
+    out.shY = shY;
+    out.topEdge = topEdge;
+    out.flippedBelow = flippedBelow;
+    return out;
   }
 
-  const barY = Math.max(TOP_BAR_SAFE_Y + 1.5, belowBaseY);
-  return {
-    visible,
-    barY,
-    shY: null,
-    topEdge: barY - 1.5,
-    flippedBelow: true,
-  };
+  return { visible, barY, shY, topEdge, flippedBelow };
 }
 
 function lerpColor(c1: number, c2: number, t: number): number {
@@ -599,6 +615,22 @@ export class AshtideScene extends Phaser.Scene {
   private readonly interpPosScratch: Vec2 = { x: 0, y: 0 };
   private readonly lookupPosScratch: Vec2 = { x: 0, y: 0 };
   private readonly telemetryPosScratch: Vec2 = { x: 0, y: 0 };
+  private readonly shakeOffsetScratch: MutableShakeOffset = { x: 0, y: 0 };
+  private readonly flashStateScratch: MutableHitFlashState = {
+    active: false,
+    alpha: 0,
+    nonFlashCueAlpha: 0,
+    progress: 1,
+    durationMs: 0,
+    isHardHit: false,
+  };
+  private readonly barLayoutScratch: MutableAsherBarLayout = {
+    visible: false,
+    barY: 0,
+    shY: null,
+    topEdge: 0,
+    flippedBelow: false,
+  };
   private soundEngine = new ProceduralSoundEngine();
   private soundEngineDisposed = false;
   private audioMuted = false;
@@ -2338,7 +2370,7 @@ export class AshtideScene extends Phaser.Scene {
       this.cameras.main.setScroll(0, 0);
       return;
     }
-    const offset = this.cameraShake.sample(dtMs, suspended);
+    const offset = this.cameraShake.sample(dtMs, suspended, this.shakeOffsetScratch);
     const scale = this.accessibility.shakeIntensity;
     this.cameras.main.setScroll(offset.x * scale, offset.y * scale);
   }
@@ -2971,10 +3003,18 @@ export class AshtideScene extends Phaser.Scene {
       } else if (p.kind === 'steam') {
         const lifeT = clamp(p.elapsedMs / Math.max(1, p.lifeMs), 0, 1);
         const steamRadius = p.size * (1 + lifeT * 1.45);
-        fx.fillStyle(p.color, p.alpha * 0.52);
-        fillPolyDisk(fx, p.x, p.y, steamRadius, 12);
-        fx.lineStyle(1.5, 0xf8fafc, p.alpha * 0.72);
-        strokePolyRing(fx, p.x, p.y, steamRadius * 0.92, 12);
+        if (flashVisible) {
+          fx.fillStyle(p.color, p.alpha * (0.28 + 0.24 * flashIntensity));
+          fillPolyDisk(fx, p.x, p.y, steamRadius, 12);
+          fx.lineStyle(1.5, 0xf8fafc, p.alpha * (0.38 + 0.34 * flashIntensity));
+          strokePolyRing(fx, p.x, p.y, steamRadius * 0.92, 12);
+        } else {
+          // Low-luminance non-flashing smoke puffs when flash is disabled
+          fx.fillStyle(0x64748b, p.alpha * 0.34);
+          fillPolyDisk(fx, p.x, p.y, steamRadius, 12);
+          fx.lineStyle(1.2, 0x94a3b8, p.alpha * 0.38);
+          strokePolyRing(fx, p.x, p.y, steamRadius * 0.92, 12);
+        }
       } else {
         const half = p.size * 0.5;
         const cos = Math.cos(p.rotation);
@@ -3087,8 +3127,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.damageNumberRenderer.render(
-      this.damageNumberPool.getActive(),
-      this.damageNumberPool.getPendingCritSlashes(),
+      this.damageNumberPool.getActiveView(),
+      this.damageNumberPool.getPendingCritSlashesView(),
     );
   }
 
@@ -3182,7 +3222,14 @@ export class AshtideScene extends Phaser.Scene {
             : asher.archetype === 'spitter'
               ? 0x45594c
               : 0x4e5460;
-    const hullStroke = isSprinter ? 0xf59e0b : isWarden ? 0x1c0707 : 0x0e1015;
+    // High-contrast archetype rims aligned with PALETTE.enemies.*.rim (4.87:1 - 12.03:1 vs #25282f asphalt)
+    const hullStroke = isWarden
+      ? 0xe6e8ec
+      : isSprinter
+        ? 0xf59e0b
+        : isArmored || asher.archetype === 'spitter'
+          ? 0x8b95a3
+          : 0xa9aeb5;
     const hullStrokeWidth = isWarden ? 2.5 : 2;
 
     g.fillStyle(hullFill, 1);
@@ -3354,6 +3401,7 @@ export class AshtideScene extends Phaser.Scene {
     const controlledFlash = this.hitFlashController.getFlashState(
       this.getEntityIdKey(asher.id),
       this.accessibility,
+      this.flashStateScratch,
     );
     if (controlledFlash.active) {
       const largeCap = isWarden || r >= 32 ? 0.65 : 0.94;
@@ -3382,7 +3430,13 @@ export class AshtideScene extends Phaser.Scene {
 
     // High-contrast HP bar + delayed white damage trail + shield bar (top-HUD-safe placement)
     const hasShield = asher.maxShield > 0 && asher.shield > 0;
-    const barLayout = computeAsherBarLayout(renderY, r, asher.isBoss, hasShield);
+    const barLayout = computeAsherBarLayout(
+      renderY,
+      r,
+      asher.isBoss,
+      hasShield,
+      this.barLayoutScratch,
+    );
     if (!barLayout.visible) {
       return;
     }
@@ -3639,7 +3693,7 @@ export class AshtideScene extends Phaser.Scene {
     // Top bar backdrop (denser charcoal for crisp HUD contrast during active combat & card draft)
     g.fillStyle(0x0d1015, 0.94);
     g.fillRect(0, 0, WORLD_WIDTH, 66);
-    g.lineStyle(1, 0x6a7380, 0.85);
+    g.lineStyle(1, 0x6a7380, 1);
     g.beginPath();
     g.moveTo(0, 66);
     g.lineTo(WORLD_WIDTH, 66);
@@ -3648,7 +3702,7 @@ export class AshtideScene extends Phaser.Scene {
     // Bottom status bar backdrop (compact single-row weapon heat + iconized audio/accessibility toggles)
     g.fillStyle(0x0d1015, 0.92);
     g.fillRect(0, BOTTOM_BAR_TOP_Y, WORLD_WIDTH, WORLD_HEIGHT - BOTTOM_BAR_TOP_Y);
-    g.lineStyle(1, 0x6a7380, 0.85);
+    g.lineStyle(1, 0x6a7380, 1);
     g.beginPath();
     g.moveTo(0, BOTTOM_BAR_TOP_Y);
     g.lineTo(WORLD_WIDTH, BOTTOM_BAR_TOP_Y);
@@ -3721,7 +3775,7 @@ export class AshtideScene extends Phaser.Scene {
           : 1;
       g.fillStyle(0x0d1015, 0.86 * hintFade);
       fillPolyRoundedRect(g, WORLD_WIDTH / 2 - 76, 786, 152, 20, 6);
-      g.lineStyle(1, 0x6a7380, 0.88 * hintFade);
+      g.lineStyle(1, 0x758090, 0.96 * hintFade);
       strokePolyRoundedRect(g, WORLD_WIDTH / 2 - 76, 786, 152, 20, 6);
     }
 
@@ -3778,7 +3832,7 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(hpColor, 1);
       g.fillRect(hpBarX, hpBarY, fillW, hpBarH);
     }
-    g.lineStyle(1, 0x4b5563, 0.7);
+    g.lineStyle(1, 0x64748b, 0.95);
     g.strokeRect(hpBarX, hpBarY, hpBarW, hpBarH);
 
     // Heat readout throttled to 2% steps, mode transitions, and exact 0% / 100% endpoints
@@ -3851,6 +3905,8 @@ export class AshtideScene extends Phaser.Scene {
     const heatBarH = 5;
     g.fillStyle(0x1f242d, 1);
     fillPolyRoundedRect(g, heatBarX, heatBarY, heatBarW, heatBarH, 2.5);
+    g.lineStyle(1, 0x64748b, 0.95);
+    strokePolyRoundedRect(g, heatBarX, heatBarY, heatBarW, heatBarH, 2.5);
     if (heatRatio > 0.005) {
       const barColor = this.sim.turret.overheated
         ? 0xff3b1f
@@ -3952,8 +4008,8 @@ export class AshtideScene extends Phaser.Scene {
     g.lineTo(scx - 4.5, scy);
     g.closePath();
     g.fillPath();
-    // Dual motion brackets flanking the diamond
-    g.lineStyle(1.5, shakeIconColor, shakeTier > 0 ? 0.9 : 0.6);
+    // Dual motion brackets flanking the diamond (0.78 muted alpha -> 3.76:1 WCAG 1.4.11 on #181c23)
+    g.lineStyle(1.5, shakeIconColor, shakeTier > 0 ? 0.9 : 0.78);
     g.beginPath();
     g.moveTo(scx - 7, scy - 4.5);
     g.lineTo(scx - 9.5, scy);

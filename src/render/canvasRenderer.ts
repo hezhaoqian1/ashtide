@@ -1032,16 +1032,21 @@ function drawBackParticles(
 function drawFrontParticles(
   ctx: CanvasRenderingContext2D,
   particles: readonly ParticleItem[],
+  flashIntensity: number,
 ): void {
+  const safeFlashIntensity = clamp01(flashIntensity);
   ctx.save();
   ctx.lineCap = 'round';
 
   for (const p of particles) {
     if (p.kind === 'muzzle_flash') {
+      if (safeFlashIntensity <= 0) {
+        continue;
+      }
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.angle);
-      ctx.globalAlpha = clamp01(p.alpha);
+      ctx.globalAlpha = clamp01(p.alpha * safeFlashIntensity);
 
       // Outer ember cone
       ctx.fillStyle = p.strokeColor;
@@ -1584,8 +1589,8 @@ export function renderBattleCanvas(
 
   const shake = pipeline.screenShake.sample(pipeline.accessibility);
   const activeParticles = pipeline.particles.getActive();
-  const activeDamageNumbers = pipeline.damageNumbers.getActive();
-  const pendingCritSlashes = pipeline.damageNumbers.getPendingCritSlashes();
+  const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
+  const pendingCritSlashes = pipeline.damageNumbers.getPendingCritSlashesView();
   const maxSightLength = Math.hypot(width, height);
 
   ctx.save();
@@ -1607,7 +1612,11 @@ export function renderBattleCanvas(
 
   drawTurret(ctx, snapshot.turret, pipeline.recoilOffset);
   drawProjectiles(ctx, snapshot.projectiles);
-  drawFrontParticles(ctx, activeParticles);
+  drawFrontParticles(
+    ctx,
+    activeParticles,
+    pipeline.accessibility.flashEnabled ? pipeline.accessibility.flashIntensity : 0,
+  );
 
   // Damage numbers always render above enemies, flashes, projectiles, and particles
   drawDamageNumbers(ctx, activeDamageNumbers, road, pendingCritSlashes);
