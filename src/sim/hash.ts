@@ -123,6 +123,13 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, p.spec.reward);
     h = hashBool(h, Boolean(p.spec.isBoss));
     h = hashInt32(h, p.spec.formIndex ?? 0);
+    h = hashString(h, p.spec.tidebringerId ?? '');
+    h = hashFloat64(h, p.spec.hardness ?? -1);
+    h = hashFloat64(h, p.spec.shieldDamageReduction ?? 0);
+    h = hashFloat64(h, p.spec.kbResist ?? 0);
+    h = hashFloat64(h, p.spec.stopRange ?? 0);
+    h = hashFloat64(h, p.spec.escortAuraRadius ?? 0);
+    h = hashFloat64(h, p.spec.escortDamageReduction ?? 0);
     if (p.laneX !== null) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
@@ -155,6 +162,20 @@ export function hashSimState(state: SimState): string {
     h = hashBool(h, a.isBoss);
     h = hashInt32(h, a.formIndex);
     h = hashFloat64(h, a.hitFlashMs);
+    h = hashString(h, a.tidebringerId ?? '');
+    h = hashInt32(h, a.phaseTransitionTicks ?? 0);
+    h = hashFloat64(h, a.stopRange ?? 0);
+    h = hashFloat64(h, a.shieldDamageReduction ?? 0);
+    h = hashFloat64(h, a.kbResist ?? 0);
+    h = hashFloat64(h, a.escortAuraRadius ?? 0);
+    h = hashFloat64(h, a.escortDamageReduction ?? 0);
+    h = hashInt32(h, a.pressureCooldownTicks ?? 0);
+    h = hashString(h, a.telegraphKind ?? '');
+    h = hashInt32(h, a.telegraphTicksLeft ?? 0);
+    h = hashInt32(h, a.telegraphTotalTicks ?? 0);
+    h = hashInt32(h, a.surgeTicksLeft ?? 0);
+    h = hashInt32(h, a.summonCooldownTicks ?? 0);
+    h = hashInt32(h, a.summonedInPhaseCount ?? 0);
   }
 
   h = hashInt32(h, state.projectiles.length);

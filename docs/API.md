@@ -62,7 +62,8 @@
     6. `tuning-slag-coating`（蚀甲涂覆 · `armor_penetration`）：`baseArmorShred` 累加 `+0.08`（钳位 `0..1`，作用于弹体命中与过热泄爆；`minTide: 5` 自清完第 4 潮起出现，满 100% 自动过滤）。
   - `rollUpgradeChoices` 按 `draftPolicy`（`minTide` / `maxStacks` / `excludedTurrets` / `exclusiveGroup`）筛选并基于 `state.rngState` Fisher-Yates 洗牌抽卡（每项带 `kind: 'rule_card'`）；`rollFieldTuningChoices` 委托 `generateFieldTuningOffer` 确定性抽卡（每项带 `kind: 'field_tuning'`）；`applyUpgradeCard` / `applyFieldTuning` 执行对应效果并推入 `state.appliedUpgrades`。
 - `computeHardness(armor: number, shield: number): number` / `computeHitFlashMs(hardness: number): number`
-- `HIGHWAY_LANES` / `SPRINTER_ASHER_SPEC` / `ARMORED_ASHER_SPEC` / `makeWardenSpec(tide)` / `getDefaultTideConfig(tideNumber: number): TideConfig` / `stepTideSpawner(state, events, tideProvider?, cardPoolOverride?, tuningPoolOverride?)`
+- `HIGHWAY_LANES` / `SPRINTER_ASHER_SPEC` / `ARMORED_ASHER_SPEC` / `getTideHpScale(tide)` / `makeTidebringerSpec(def, hpScale?)` / `makeSummonedAsherSpec(ashlingId, hpScale?)` / `makeWardenSpec(tide)` / `getDefaultTideConfig(tideNumber: number): TideConfig` / `stepTideSpawner(state, events, tideProvider?, cardPoolOverride?, tuningPoolOverride?)`
+  - **第 5 潮三形态执潮者「铁脊执潮者」（`tidebringer-ironspine`）**：`getDefaultTideConfig(5)` 直接接入 `src/data/tidebringers.ts` 的 `TIDEBRINGER_BY_TIDE[5]`（`spawnDelaySec: 3` = `180` ticks，`baseHp 780 × hpScale 1.1 = 858 HP`，`radius = 38 × 0.75 = 28.5 px`）。核心循环严格执行三项防坑机制：① **Phase-Gate 锁血钳制**（单发高伤钳制至 `ceil(858 × 0.65) = 558` / `ceil(858 × 0.30) = 258`，绝不跳过形态二，并进入 `0.45s` / `0.50s` 变身无敌硬直）；② **形态一「铁脊坚壁」** `240` 盾（`48%` 护盾减伤，受 `armorShred` 削减）+ `140 × 0.75 = 105 px` 半径护阵减伤 `25%` 光环；③ **形态二「裂脊召潮」** 停驻 `stopRange = 440 × 0.75 = 330 px`（`y = 490`），入场召 `3` 只 + 每 `6.5s` 召 `2` 只 `ash-mite`（单阶段上限 `7`，侧偏 `±65 px`，同步递增 `totalToSpawn` 与 `spawnedCount` 防提前清潮），每 `5.5s` 蓄力 `0.9s` 释放 `heat_flare` 向炮台注入 `+18` 热量；④ **形态三「灼核碾线」** 恢复 `48 px/s` 推进、获 `120` 盾（`35%` 减伤），每 `4.5s` 蓄力 `0.75s` 驻足后以 `2.2×` 速与 `0.95` 击退抗性冲锋 `1.1s`。
 
 ---
 
@@ -135,7 +136,8 @@ export interface SimState {
 
 - **`TurretState`**：`x, y, aimAngle, spec (TurretSpec，武器 ID 在 spec.id、热量上限在 spec.maxHeat), fireCooldown, heat, overheated, overheatExtraLockTicks, recoil, shotsFired`
 - **`TideState`**：`tide, name, isBossTide, totalToSpawn, spawnedCount, killedInTide, breachedInTide, intermissionTicksLeft, intermissionDurationTicks, pendingUpgradeAfterClear, tideTick, pendingSpawns`
-- **`Asher`**：`id, kind, name, archetype, x, y, vx, vy, radius, hp, maxHp, shield, maxShield, armor, hardness, speed, contactDamage, reward, isBoss, formIndex, hitFlashMs`
+- **`Asher`**：`id, kind, name, archetype, x, y, vx, vy, radius, hp, maxHp, shield, maxShield, armor, hardness, speed, contactDamage, reward, isBoss, formIndex, hitFlashMs`，以及执潮者扩展可选字段（全量参与 `hashSimState`）：`tidebringerId?, phaseTransitionTicks?, stopRange?, shieldDamageReduction?, kbResist?, escortAuraRadius?, escortDamageReduction?, pressureCooldownTicks?, telegraphKind?, telegraphTicksLeft?, telegraphTotalTicks?, surgeTicksLeft?, summonCooldownTicks?, summonedInPhaseCount?`
+- **`RenderEnemySnapshot`（`src/render/contracts.ts` & `simAdapter.ts`）**：除基础位置/血盾字段外，透传 `formIndex?, telegraphKind?, telegraphProgress?, surgeActive?, escortAuraRadius?, phaseTransitionActive?` 供表现层驱动三形态轮廓、光环与预警。
 - **`Projectile`**：`id, weaponId, x, y, prevX, prevY, vx, vy, radius, damage, baseDamage, isCrit, pierceLeft, piercedCount, bouncesLeft, bouncedCount, hitIds, lifeTicks`
   - 说明：`isCrit` 在发射时经确定性 RNG 判定，`baseDamage` 已乘算 `critMultiplier`、`1 + tuningDamageBonus` 与 `1 + activeTideDamageBonus`；装配路障跳弹时初始 `damage = baseDamage * ricochetDirectDamageMult`，弹跳后切换为 `baseDamage * ricochetBouncedDamageMult` 且 `bouncedCount` 递增。
 - **`CardModifiers`**：`killOverheatCutSec, missingHpFireRatePer10Pct, missingHpHeatPer10Pct, tideRepairMultiplier, overheatBlastDamage, overheatBlastRadius, overheatBlastKnockback, overheatBlastArmorShred, overheatExtraLockSec, ricochetBounces, ricochetSearchRadius, ricochetBouncedDamageMult, ricochetDirectDamageMult, spawnRateMultiplier, enemySpeedMultiplier, breachDamageMultiplier, cleanClearArmorShredBonus, cleanClearDamageBonus, cleanClearExtraDraftChoices, activeTideArmorShredBonus, activeTideDamageBonus, pendingDraftChoicesCount, tuningDamageBonus, tuningFireRateBonus, tuningCoolRateBonus, baseArmorShred`
@@ -159,7 +161,9 @@ export interface SimState {
 | `turret_hit` | `targetId, damage, remainingHp, sourceX, sourceY` | 灰者越过 `defenseLineY` 造成防线扣血（已乘算 `breachDamageMultiplier`） |
 | `tide_start` | `tide, totalTides, isBossTide` | 新一潮开始（含第 1 潮初始化与选卡后开启下一潮） |
 | `tide_clear` | `tide` | 当前潮全部灰者清零/结算完毕（非终潮同时结算清潮修复与催潮赌注超频/槽位） |
-| `boss_spawn` | `bossId, name, formIndex, x, y` | `isBoss === true` 的执潮者生成 |
+| `boss_spawn` | `bossId, name, formIndex, x, y` | `isBoss === true` 的执潮者生成（第 5 潮为 `铁脊执潮者`） |
+| `boss_phase_change` | `targetId, kind, name, fromForm, toForm, phaseName, shieldGranted` | 执潮者血量触及阶段阈值并完成 Phase-Gate 钳制切态时触发，驱动变身横幅、冲击波、震屏与音效 |
+| `boss_ability` | `targetId, kind, abilityKind ('heat_flare' \| 'lunge_surge' \| 'summon'), phase ('telegraph' \| 'trigger'), x, y, value` | 执潮者技能预警开始（`'telegraph'`）或正式释放（`'trigger'`）时派发；`value` 分别为热量增量、冲锋倍率或召唤数 |
 | `upgrade_offered` | `tide, draftKind?, choices` | 非终潮肃清并完成 `POST_CLEAR_PAUSE_TICKS` 停顿后进入 `'upgrade'` 阶段，按 8+11 双层节拍提供确定性抽取的 3~4 张规则卡（`'rule_card'`）或野战整备（`'field_tuning'`）候选项 |
 | `upgrade_picked` | `tide, draftKind?, cardId, cardName, choiceIndex` | 玩家提交合法 `selectedCardIndex` 并即时应用对应规则卡或野战整备，随后立刻触发下一潮 `tide_start` |
 | `run_end` | `outcome: 'victory' \| 'defeat', finalTide, kills, score` | 防线归零失守或全部潮次肃清时触发，同时写入 `state.summary` |

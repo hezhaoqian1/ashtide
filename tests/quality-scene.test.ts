@@ -663,6 +663,7 @@ interface SceneTestAccess {
   upgradeHeader: MockText;
   upgradeSubHint: MockText;
   a11yToastLabel: MockText;
+  bannerLabel: MockText;
   upgradeCardSlots: unknown[];
   blastBands: Array<{
     active: boolean;
@@ -1993,6 +1994,147 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     // Shutdown disposes soundEngine
     s.events.emit('shutdown');
     expect(disposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders all 3 Tide 5 Ironspine Warden forms, aura, telegraphs, surge streaks, and banners with zero expensive Phaser arc/circle calls', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = asAccess(scene);
+
+    // Trigger boss_spawn & boss_phase_change banners
+    s.consumeSimEvents([
+      {
+        type: 'boss_spawn',
+        tick: 181,
+        bossId: 900,
+        name: '铁脊执潮者',
+        formIndex: 1,
+        x: 270,
+        y: 260,
+      },
+    ]);
+    expect(s.bannerLabel.text).toBe('执潮者现身 · 铁脊执潮者');
+
+    const baseBoss: Asher = {
+      id: 900,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      x: 270,
+      y: 340,
+      vx: 0,
+      vy: 30,
+      radius: 28.5,
+      hp: 858,
+      maxHp: 858,
+      shield: 240,
+      maxShield: 240,
+      armor: 0,
+      hardness: 0.9,
+      speed: 30,
+      contactDamage: 35,
+      reward: 65,
+      isBoss: true,
+      formIndex: 1,
+      hitFlashMs: 0,
+      tidebringerId: 'tidebringer-ironspine',
+      escortAuraRadius: 105,
+      escortDamageReduction: 0.25,
+      phaseTransitionTicks: 0,
+      telegraphKind: null,
+      telegraphTicksLeft: 0,
+      telegraphTotalTicks: 0,
+      surgeTicksLeft: 0,
+    };
+
+    const formStates: readonly Partial<Asher>[] = [
+      { formIndex: 1, escortAuraRadius: 105, shield: 240, maxShield: 240 },
+      {
+        formIndex: 2,
+        escortAuraRadius: 0,
+        shield: 0,
+        maxShield: 0,
+        phaseTransitionTicks: 12,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 27,
+        telegraphTotalTicks: 54,
+      },
+      {
+        formIndex: 3,
+        escortAuraRadius: 0,
+        shield: 120,
+        maxShield: 120,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 20,
+        telegraphTotalTicks: 45,
+      },
+      {
+        formIndex: 3,
+        escortAuraRadius: 0,
+        shield: 120,
+        maxShield: 120,
+        telegraphKind: null,
+        surgeTicksLeft: 30,
+      },
+    ];
+
+    for (const override of formStates) {
+      s.sim.ashers = [{ ...baseBoss, ...override }];
+      s.renderWorld(1);
+      expect(s.worldGfx.arcCalls).toBe(0);
+      expect(s.worldGfx.fillCircleCalls).toBe(0);
+      expect(s.worldGfx.strokeCircleCalls).toBe(0);
+      expect(s.worldGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.worldGfx.strokeRoundedRectCalls).toBe(0);
+      expect(s.fxGfx.arcCalls).toBe(0);
+      expect(s.fxGfx.fillCircleCalls).toBe(0);
+      expect(s.fxGfx.strokeCircleCalls).toBe(0);
+    }
+
+    s.consumeSimEvents([
+      {
+        type: 'boss_phase_change',
+        tick: 400,
+        targetId: 900,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        fromForm: 1,
+        toForm: 2,
+        phaseName: '裂脊召潮',
+        shieldGranted: 0,
+      },
+    ]);
+    expect(s.bannerLabel.text).toBe('铁脊执潮者 · 形态二：裂脊召潮');
+
+    s.consumeSimEvents([
+      {
+        type: 'boss_phase_change',
+        tick: 700,
+        targetId: 900,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        fromForm: 2,
+        toForm: 3,
+        phaseName: '灼核碾线',
+        shieldGranted: 120,
+      },
+      {
+        type: 'boss_ability',
+        tick: 760,
+        targetId: 900,
+        kind: 'tidebringer-ironspine',
+        abilityKind: 'heat_flare',
+        phase: 'trigger',
+        x: 270,
+        y: 490,
+        value: 18,
+      },
+    ]);
+    expect(s.bannerLabel.text).toBe('铁脊执潮者 · 形态三：灼核碾线');
+    s.renderWorld(1);
+    expect(s.fxGfx.arcCalls).toBe(0);
+
+    s.events.emit('shutdown');
   });
 });
 

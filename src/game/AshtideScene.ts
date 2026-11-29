@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
+import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
@@ -130,12 +131,19 @@ const CJK_NO_LINE_END = /^[（《【]$/;
 
 interface AshtideTelemetryAsher {
   readonly id: number;
+  readonly kind: string;
+  readonly name: string;
+  readonly isBoss: boolean;
+  readonly formIndex: number;
   readonly x: number;
   readonly y: number;
   readonly simX: number;
   readonly simY: number;
   readonly radius: number;
   readonly hp: number;
+  readonly maxHp: number;
+  readonly shield: number;
+  readonly telegraphKind: 'heat_flare' | 'lunge_surge' | null;
   readonly flashing: boolean;
 }
 
@@ -1317,12 +1325,19 @@ export class AshtideScene extends Phaser.Scene {
         );
         ashers.push({
           id: a.id,
+          kind: a.kind,
+          name: a.name,
+          isBoss: a.isBoss,
+          formIndex: a.formIndex,
           x: rendered.x,
           y: rendered.y,
           simX: a.x,
           simY: a.y,
           radius: a.radius,
           hp: a.hp,
+          maxHp: a.maxHp,
+          shield: a.shield,
+          telegraphKind: a.telegraphKind ?? null,
           flashing: flashState.active,
         });
       }
@@ -2147,6 +2162,66 @@ export class AshtideScene extends Phaser.Scene {
         case 'boss_spawn': {
           this.showBanner(`执潮者现身 · ${ev.name}`, 2000);
           considerShake('boss_spawn', Math.PI / 2);
+          break;
+        }
+        case 'boss_phase_change': {
+          const formCn = ev.toForm === 2 ? '二' : ev.toForm === 3 ? '三' : String(ev.toForm);
+          this.showBanner(`${ev.name} · 形态${formCn}：${ev.phaseName}`, 2200);
+          considerShake('boss_phase_change', Math.PI / 2);
+          const boss = this.findAsherById(ev.targetId);
+          if (boss !== null) {
+            this.spawnImpactRing(
+              boss.x,
+              boss.y,
+              boss.radius * 0.85,
+              boss.radius * 3.4,
+              flashVisible ? 0xfbbf24 : 0xd99226,
+              260,
+            );
+          }
+          break;
+        }
+        case 'boss_ability': {
+          if (ev.phase === 'trigger') {
+            if (ev.abilityKind === 'heat_flare') {
+              considerShake('boss_ability', Math.PI / 2);
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                22,
+                115,
+                flashVisible ? 0xf97316 : 0xb8864b,
+                220,
+              );
+              this.spawnImpactRing(
+                this.sim.turret.x,
+                this.sim.turret.y,
+                16,
+                58,
+                flashVisible ? 0xef4444 : 0xb8864b,
+                200,
+              );
+            } else if (ev.abilityKind === 'lunge_surge') {
+              considerShake('boss_ability', Math.PI / 2);
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                20,
+                74,
+                flashVisible ? 0xef4444 : 0xb8864b,
+                180,
+              );
+            } else if (ev.abilityKind === 'summon') {
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                22,
+                64,
+                flashVisible ? 0xf59e0b : 0xb8864b,
+                160,
+              );
+            }
+          }
           break;
         }
         case 'run_end': {
@@ -3229,11 +3304,62 @@ export class AshtideScene extends Phaser.Scene {
 
     // Archetype hull fill & outline
     const isWarden = asher.isBoss || asher.archetype === 'warden';
+    const isIronspine = asher.kind === 'tidebringer-ironspine';
+    const wardenForm = isWarden ? asher.formIndex : 0;
     const isSprinter = !isWarden && asher.archetype === 'sprinter';
     const isArmored = !isWarden && asher.archetype === 'armored';
+    const flashVisible =
+      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+
+    // Phase 1 escort_bulwark aura ring (rendered under boss silhouette)
+    const auraRadius = isWarden ? (asher.escortAuraRadius ?? 0) : 0;
+    if (auraRadius > 0) {
+      g.fillStyle(0x38bdf8, 0.06);
+      fillPolyDisk(g, cx, cy, auraRadius, 24);
+      g.lineStyle(1.8, 0x7dd3fc, 0.36);
+      strokePolyRing(g, cx, cy, auraRadius, 24);
+      // 4 cardinal bastion bracket markers
+      g.lineStyle(2.2, 0x93c5fd, 0.55);
+      const tick = 8;
+      g.beginPath();
+      g.moveTo(cx - auraRadius, cy - tick);
+      g.lineTo(cx - auraRadius, cy + tick);
+      g.moveTo(cx + auraRadius, cy - tick);
+      g.lineTo(cx + auraRadius, cy + tick);
+      g.moveTo(cx - tick, cy - auraRadius);
+      g.lineTo(cx + tick, cy - auraRadius);
+      g.moveTo(cx - tick, cy + auraRadius);
+      g.lineTo(cx + tick, cy + auraRadius);
+      g.strokePath();
+    }
+
+    // Active Phase 3 lunge_surge speed streaks behind hull
+    const surgeActive = isWarden && (asher.surgeTicksLeft ?? 0) > 0;
+    if (surgeActive) {
+      g.lineStyle(3.2, flashVisible ? 0xf97316 : 0xc26a26, 0.72);
+      g.beginPath();
+      g.moveTo(cx - r * 0.72, cy - r * 0.9);
+      g.lineTo(cx - r * 0.72, cy - r * 2.55);
+      g.moveTo(cx, cy - r * 1.1);
+      g.lineTo(cx, cy - r * 2.95);
+      g.moveTo(cx + r * 0.72, cy - r * 0.9);
+      g.lineTo(cx + r * 0.72, cy - r * 2.55);
+      g.strokePath();
+      g.lineStyle(1.8, flashVisible ? 0xfbbf24 : 0xd99226, 0.85);
+      g.beginPath();
+      g.moveTo(cx - r * 0.36, cy - r * 0.95);
+      g.lineTo(cx - r * 0.36, cy - r * 2.2);
+      g.moveTo(cx + r * 0.36, cy - r * 0.95);
+      g.lineTo(cx + r * 0.36, cy - r * 2.2);
+      g.strokePath();
+    }
 
     const hullFill = isWarden
-      ? 0x7f1d1d
+      ? isIronspine && wardenForm === 1
+        ? 0x3b4a5e
+        : isIronspine && wardenForm === 2
+          ? 0x4f261c
+          : 0x7f1d1d
       : isSprinter
         ? 0x2c313c
         : isArmored
@@ -3243,7 +3369,17 @@ export class AshtideScene extends Phaser.Scene {
             : asher.archetype === 'spitter'
               ? 0x45594c
               : 0x4e5460;
-    const hullStroke = isSprinter ? 0xf59e0b : isWarden ? 0x1c0707 : 0x0e1015;
+    const hullStroke = isSprinter
+      ? 0xf59e0b
+      : isWarden
+        ? isIronspine && wardenForm === 1
+          ? 0x0f172a
+          : isIronspine && wardenForm === 2
+            ? 0xd97706
+            : isIronspine && wardenForm === 3
+              ? 0xef4444
+              : 0x1c0707
+        : 0x0e1015;
     const hullStrokeWidth = isWarden ? 2.5 : 2;
 
     g.fillStyle(hullFill, 1);
@@ -3254,27 +3390,53 @@ export class AshtideScene extends Phaser.Scene {
 
     // Archetype-specific downward-facing armor plates, eyes, and weapons
     if (isWarden) {
-      // Top dorsal crown spikes
-      g.fillStyle(0x3f0c0c, 1);
-      g.lineStyle(1.5, 0xf59e0b, 0.75);
+      const crownFill =
+        isIronspine && wardenForm === 1
+          ? 0x1e293b
+          : isIronspine && wardenForm === 2
+            ? 0x431407
+            : 0x3f0c0c;
+      const crownStroke =
+        isIronspine && wardenForm === 1
+          ? 0x7dd3fc
+          : isIronspine && wardenForm === 2
+            ? 0xf59e0b
+            : 0xf97316;
+
+      // Top dorsal crown spikes (heavier steel crown in Form 1, flared molten horns in Forms 2-3)
+      g.fillStyle(crownFill, 1);
+      g.lineStyle(1.5, crownStroke, 0.85);
+      const crownLift = isIronspine && wardenForm === 3 ? 1.28 : 1.2;
       for (let s = -1; s <= 1; s += 1) {
         const sx = cx + s * r * 0.42;
         g.beginPath();
-        g.moveTo(sx - r * 0.14, cy - r * 0.86);
-        g.lineTo(sx, cy - r * 1.2);
-        g.lineTo(sx + r * 0.14, cy - r * 0.86);
+        g.moveTo(sx - r * 0.15, cy - r * 0.86);
+        g.lineTo(sx, cy - r * crownLift);
+        g.lineTo(sx + r * 0.15, cy - r * 0.86);
         g.closePath();
         g.fillPath();
         g.strokePath();
       }
 
-      // Armored steel shoulder pauldrons
-      g.fillStyle(0x64748b, 0.95);
+      // Armored shoulder pauldrons (steel-blue heavy plates in Form 1, cracked amber in Form 2, scorched in Form 3)
+      const pauldronFill =
+        isIronspine && wardenForm === 1
+          ? 0x94a3b8
+          : isIronspine && wardenForm === 2
+            ? 0x78716c
+            : 0x64748b;
+      g.fillStyle(pauldronFill, 0.95);
       g.fillRect(cx - r * 1.06, cy - r * 0.42, r * 0.28, r * 0.76);
       g.fillRect(cx + r * 0.78, cy - r * 0.42, r * 0.28, r * 0.76);
 
-      // Inner dark carapace & pulsing gold-red reactor core
-      g.fillStyle(0x450a0a, 1);
+      // Inner carapace & form-specific spine / core visual
+      const coreCavityFill =
+        isIronspine && wardenForm === 1
+          ? 0x1e293b
+          : isIronspine && wardenForm === 2
+            ? 0x2c1208
+            : 0x450a0a;
+      g.fillStyle(coreCavityFill, 1);
       g.beginPath();
       g.moveTo(cx - r * 0.46, cy - r * 0.54);
       g.lineTo(cx + r * 0.46, cy - r * 0.54);
@@ -3284,19 +3446,114 @@ export class AshtideScene extends Phaser.Scene {
       g.closePath();
       g.fillPath();
 
-      const corePulse = 0.5 + 0.5 * Math.sin(this.visualTimeMs * 0.014 + asher.id);
-      g.fillStyle(0xf97316, 0.55 + 0.35 * corePulse);
-      fillPolyDisk(g, cx, cy - r * 0.04, r * 0.32, 8);
-      g.fillStyle(0xfef08a, 0.95);
-      fillPolyDisk(g, cx, cy - r * 0.04, r * 0.18, 8);
+      // WCAG 2.1 SC 2.3.1: keep core pulse strictly < 2.0 Hz and disable when flashVisible is false
+      const corePulse = flashVisible
+        ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)
+        : 0.35;
 
-      // Blazing downward eyes & metallic jaw tusks
-      g.fillStyle(0xfde047, 1);
+      if (isIronspine && wardenForm === 1) {
+        // Form 1 (铁脊坚壁): sealed steel spine chevron plates with a narrow cyan-amber core vent
+        g.lineStyle(2.2, 0x94a3b8, 0.92);
+        g.beginPath();
+        g.moveTo(cx - r * 0.42, cy - r * 0.28);
+        g.lineTo(cx, cy - r * 0.02);
+        g.lineTo(cx + r * 0.42, cy - r * 0.28);
+        g.moveTo(cx - r * 0.38, cy + r * 0.04);
+        g.lineTo(cx, cy + r * 0.3);
+        g.lineTo(cx + r * 0.38, cy + r * 0.04);
+        g.strokePath();
+        g.fillStyle(0x38bdf8, 0.75);
+        fillPolyDisk(g, cx, cy - r * 0.06, r * 0.16, 8);
+      } else if (isIronspine && wardenForm === 2) {
+        // Form 2 (裂脊召潮): cracked glowing molten-amber dorsal fissures + exposed amber core
+        g.lineStyle(2.2, 0xf59e0b, 0.9);
+        g.beginPath();
+        g.moveTo(cx - r * 0.58, cy - r * 0.48);
+        g.lineTo(cx - r * 0.14, cy - r * 0.06);
+        g.lineTo(cx - r * 0.48, cy + r * 0.3);
+        g.moveTo(cx + r * 0.58, cy - r * 0.48);
+        g.lineTo(cx + r * 0.14, cy - r * 0.06);
+        g.lineTo(cx + r * 0.48, cy + r * 0.3);
+        g.strokePath();
+        g.fillStyle(0xf97316, 0.6 + 0.32 * corePulse);
+        fillPolyDisk(g, cx, cy - r * 0.04, r * 0.34, 8);
+        g.fillStyle(flashVisible ? 0xfef08a : 0xfbbf24, 0.95);
+        fillPolyDisk(g, cx, cy - r * 0.04, r * 0.2, 8);
+      } else {
+        // Form 3 (灼核碾线) & generic wardens: wide exposed incandescent scorched core
+        const coreOuterR = isIronspine && wardenForm === 3 ? r * 0.4 : r * 0.32;
+        const coreInnerR = isIronspine && wardenForm === 3 ? r * 0.24 : r * 0.18;
+        g.fillStyle(isIronspine && wardenForm === 3 ? 0xef4444 : 0xf97316, 0.62 + 0.3 * corePulse);
+        fillPolyDisk(g, cx, cy - r * 0.04, coreOuterR, 8);
+        g.fillStyle(flashVisible ? 0xfef08a : 0xfbbf24, 0.95);
+        fillPolyDisk(g, cx, cy - r * 0.04, coreInnerR, 8);
+      }
+
+      // Blazing downward eyes
+      g.fillStyle(isIronspine && wardenForm === 1 ? 0x7dd3fc : 0xfde047, 1);
       fillPolyDisk(g, cx - r * 0.32, cy + r * 0.42, Math.max(2.6, r * 0.12), 8);
       fillPolyDisk(g, cx + r * 0.32, cy + r * 0.42, Math.max(2.6, r * 0.12), 8);
-      g.fillStyle(0xffffff, 1);
+      g.fillStyle(flashVisible ? 0xffffff : 0xfbbf24, 1);
       fillPolyDisk(g, cx - r * 0.32, cy + r * 0.45, Math.max(1.2, r * 0.05), 8);
       fillPolyDisk(g, cx + r * 0.32, cy + r * 0.45, Math.max(1.2, r * 0.05), 8);
+
+      // Phase transition stagger barrier ring (0.45s / 0.50s morph invulnerability cue)
+      if ((asher.phaseTransitionTicks ?? 0) > 0) {
+        g.lineStyle(3, flashVisible ? 0xfbbf24 : 0xd99226, 0.85);
+        strokePolyRing(g, cx, cy, r + 9, 8);
+        g.lineStyle(1.6, 0x94a3b8, 0.72);
+        strokePolyRing(g, cx, cy, r + 14, 8);
+      }
+
+      // Boss ability telegraphs: heat_flare (0.9s) & lunge_surge (0.75s)
+      const teleKind = asher.telegraphKind ?? null;
+      const teleTotal = asher.telegraphTotalTicks ?? 0;
+      if (teleKind !== null && teleTotal > 0) {
+        const teleProgress = clamp(1 - (asher.telegraphTicksLeft ?? 0) / teleTotal, 0, 1);
+        const telePulse = flashVisible
+          ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+          : 0;
+        if (teleKind === 'heat_flare') {
+          const warnColor = lerpColor(0xf59e0b, 0xef4444, teleProgress * 0.7 + telePulse * 0.25);
+          const ringR = r + 12 + (1 - teleProgress) * 18;
+          g.lineStyle(2.5, warnColor, 0.55 + teleProgress * 0.38);
+          strokePolyRing(g, cx, cy, ringR, 20);
+          g.lineStyle(3.5, warnColor, 0.92);
+          strokePolyArc(
+            g,
+            cx,
+            cy,
+            r + 10,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * Math.max(0.05, teleProgress),
+            18,
+          );
+        } else if (teleKind === 'lunge_surge') {
+          const chargeColor = lerpColor(0xf97316, 0xef4444, 0.45 + teleProgress * 0.45);
+          // Telegraph ring around bracing boss
+          g.lineStyle(3, chargeColor, 0.85);
+          strokePolyArc(
+            g,
+            cx,
+            cy,
+            r + 10,
+            -Math.PI / 2,
+            -Math.PI / 2 + Math.PI * 2 * Math.max(0.05, teleProgress),
+            18,
+          );
+          // Forward downward charge chevrons showing impending 2.2x rush path
+          for (let c = 0; c < 3; c += 1) {
+            const cyChev = cy + r + 16 + c * 18;
+            const chevAlpha = clamp(0.35 + teleProgress * 0.6 - c * 0.14, 0.15, 0.95);
+            g.lineStyle(2.8, chargeColor, chevAlpha);
+            g.beginPath();
+            g.moveTo(cx - r * 0.58, cyChev - 8);
+            g.lineTo(cx, cyChev + 4);
+            g.lineTo(cx + r * 0.58, cyChev - 8);
+            g.strokePath();
+          }
+        }
+      }
     } else if (isSprinter) {
       // Swept wing accent trims & inner fuselage ridge
       g.fillStyle(0x1b1f27, 1);
@@ -3475,6 +3732,20 @@ export class AshtideScene extends Phaser.Scene {
     if (hpRatio > 0) {
       g.fillStyle(hpFillColor, 1);
       g.fillRect(barX, barY, barW * hpRatio, barH);
+    }
+
+    // Phase-gate threshold notch markers on Tidebringer HP bar (data-driven)
+    if (asher.tidebringerId !== undefined) {
+      const tbDef = TIDEBRINGER_BY_ID[asher.tidebringerId];
+      if (tbDef !== undefined) {
+        g.fillStyle(0x06080c, 0.92);
+        for (let pIdx = 1; pIdx < tbDef.phases.length; pIdx += 1) {
+          const ratio = tbDef.phases[pIdx]!.hpThresholdRatio;
+          if (ratio > 0 && ratio < 1) {
+            g.fillRect(barX + barW * ratio - 0.75, barY, 1.5, barH);
+          }
+        }
+      }
     }
 
     // Crisp light-slate border

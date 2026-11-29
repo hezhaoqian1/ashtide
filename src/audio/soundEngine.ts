@@ -424,6 +424,12 @@ export class ProceduralSoundEngine {
         case 'boss_spawn':
           this.playBossSpawn();
           break;
+        case 'boss_phase_change':
+          this.playBossPhaseChange(event.toForm);
+          break;
+        case 'boss_ability':
+          this.playBossAbility(event.abilityKind, event.phase);
+          break;
         case 'tide_start':
         case 'tide_clear':
           if (!tideChimedInBatch) {
@@ -1113,6 +1119,203 @@ export class ProceduralSoundEngine {
       }
       return false;
     }
+  }
+
+  playBossPhaseChange(toForm = 2): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'boss_phase_change',
+      throttleMs: 120,
+      priority: 4,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-5);
+    const formLift = toForm >= 3 ? 1.2 : 1.0;
+    return this.renderVoice(
+      [
+        {
+          shape: 'sawtooth',
+          startHz: 110 * formLift,
+          endHz: 52,
+          durationSec: 0.42,
+          attackSec: 0.015,
+          peakGain: base * 0.72,
+          filter: {
+            type: 'lowpass',
+            startHz: 680 * formLift,
+            endHz: 180,
+            q: 2.2,
+          },
+        },
+        {
+          shape: 'triangle',
+          startHz: 220 * formLift,
+          endHz: 330 * formLift,
+          durationSec: 0.28,
+          attackSec: 0.01,
+          peakGain: base * 0.48,
+        },
+      ],
+      [
+        {
+          color: 'pink',
+          durationSec: 0.36,
+          attackSec: 0.01,
+          peakGain: base * 0.55,
+          filter: {
+            type: 'bandpass',
+            startHz: 920 * formLift,
+            endHz: 320,
+            q: 1.5,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playBossAbility(
+    abilityKind: 'heat_flare' | 'lunge_surge' | 'summon',
+    phase: 'telegraph' | 'trigger',
+  ): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: `boss_ability:${abilityKind}:${phase}`,
+      throttleMs: 100,
+      priority: phase === 'trigger' ? 3 : 2,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-7);
+    if (abilityKind === 'heat_flare') {
+      if (phase === 'telegraph') {
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 280,
+              endHz: 640,
+              durationSec: 0.32,
+              attackSec: 0.02,
+              peakGain: base * 0.65,
+            },
+          ],
+          [],
+          slot,
+        );
+      }
+      return this.renderVoice(
+        [
+          {
+            shape: 'sawtooth',
+            startHz: 420,
+            endHz: 130,
+            durationSec: 0.26,
+            attackSec: 0.004,
+            peakGain: base * 0.65,
+            filter: {
+              type: 'bandpass',
+              startHz: 1100,
+              endHz: 420,
+              q: 1.8,
+            },
+          },
+        ],
+        [
+          {
+            color: 'white',
+            durationSec: 0.24,
+            attackSec: 0.005,
+            peakGain: base * 0.58,
+            filter: {
+              type: 'bandpass',
+              startHz: 2200,
+              endHz: 900,
+              q: 2.0,
+            },
+          },
+        ],
+        slot,
+      );
+    }
+
+    if (abilityKind === 'lunge_surge') {
+      if (phase === 'telegraph') {
+        return this.renderVoice(
+          [
+            {
+              shape: 'triangle',
+              startHz: 150,
+              endHz: 240,
+              durationSec: 0.28,
+              attackSec: 0.015,
+              peakGain: base * 0.7,
+            },
+          ],
+          [],
+          slot,
+        );
+      }
+      return this.renderVoice(
+        [
+          {
+            shape: 'sawtooth',
+            startHz: 165,
+            endHz: 58,
+            durationSec: 0.3,
+            attackSec: 0.004,
+            peakGain: base * 0.8,
+            filter: {
+              type: 'lowpass',
+              startHz: 540,
+              endHz: 160,
+              q: 1.6,
+            },
+          },
+        ],
+        [
+          {
+            color: 'pink',
+            durationSec: 0.24,
+            attackSec: 0.004,
+            peakGain: base * 0.55,
+            filter: {
+              type: 'lowpass',
+              startHz: 460,
+              q: 1.1,
+            },
+          },
+        ],
+        slot,
+      );
+    }
+
+    return this.renderVoice(
+      [
+        {
+          shape: 'triangle',
+          startHz: 520,
+          endHz: 340,
+          durationSec: 0.14,
+          attackSec: 0.004,
+          peakGain: base * 0.55,
+        },
+      ],
+      [],
+      slot,
+    );
   }
 
   playTideChime(): boolean {

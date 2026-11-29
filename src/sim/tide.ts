@@ -1,4 +1,7 @@
-import type { FieldTuningDef, UpgradeCardDef } from '../data/types.ts';
+import { ASHLING_BY_ID } from '../data/enemies.ts';
+import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
+import { TIDES } from '../data/tides.ts';
+import type { FieldTuningDef, TidebringerDef, UpgradeCardDef } from '../data/types.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -8,7 +11,9 @@ import {
   HIT_FLASH_HARDNESS_FACTOR,
   MIN_MOVING_ASHER_SPEED,
   POST_CLEAR_PAUSE_TICKS,
+  ROAD_TO_WORLD_SCALE,
   SHIELD_HARDNESS_BONUS,
+  TICK_RATE,
 } from './constants.ts';
 import { nextRange } from './rng.ts';
 import {
@@ -63,8 +68,107 @@ const WARDEN_NAMES = [
   '烬渊执潮者',
 ] as const;
 
+export function getTideHpScale(tideNumber: number): number {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 1, 1, 1_000)));
+  for (let i = 0; i < TIDES.length; i += 1) {
+    const entry = TIDES[i]!;
+    if (entry.tideNumber === tide) {
+      return sanitizeFinite(entry.hpScale, 1, 0.1, 100);
+    }
+  }
+  return 1;
+}
+
+export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec {
+  const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
+  const phase1 = def.phases[0];
+  const maxHp = Math.max(1, Math.round(def.baseHp * safeScale));
+  const maxShield =
+    phase1.shieldGrantRatio > 0 ? Math.round(maxHp * phase1.shieldGrantRatio) : 0;
+  const radius = Number((def.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4));
+  const stopRange =
+    phase1.stopRange > 0 ? Number((phase1.stopRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
+  const escortAuraRadius =
+    phase1.pressure?.kind === 'escort_bulwark'
+      ? Number((phase1.pressure.auraRadius * ROAD_TO_WORLD_SCALE).toFixed(4))
+      : 0;
+  const escortDamageReduction =
+    phase1.pressure?.kind === 'escort_bulwark' ? phase1.pressure.escortDamageReduction : 0;
+
+  return {
+    id: def.id,
+    name: def.name,
+    archetype: 'warden',
+    maxHp,
+    maxShield,
+    armor: 0,
+    speed: phase1.speed,
+    radius,
+    contactDamage: def.contactDamage,
+    reward: def.reward,
+    isBoss: true,
+    formIndex: phase1.phaseIndex,
+    tidebringerId: def.id,
+    hardness: phase1.armorHardness,
+    shieldDamageReduction: phase1.shieldDamageReduction,
+    kbResist: phase1.knockbackResist,
+    stopRange,
+    escortAuraRadius,
+    escortDamageReduction,
+  };
+}
+
+export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
+  const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
+  const def = ASHLING_BY_ID[ashlingId];
+  if (!def) {
+    return {
+      ...SPRINTER_ASHER_SPEC,
+      id: ashlingId,
+      maxHp: Math.max(1, Math.round(24 * safeScale)),
+      radius: 12,
+      reward: 5,
+    };
+  }
+
+  const maxHp = Math.max(1, Math.round(def.hp * safeScale));
+  const maxShield = def.shield > 0 ? Math.round(def.shield * safeScale) : 0;
+  const radius =
+    def.id === 'ash-mite'
+      ? 12
+      : def.archetype === 'sprinter'
+        ? 14
+        : def.archetype === 'armored'
+          ? 20
+          : 17;
+  const reward = Math.max(4, Math.round(def.threatWeight * 12));
+
+  return {
+    id: def.id,
+    name: def.name,
+    archetype: def.archetype,
+    maxHp,
+    maxShield,
+    armor: 0,
+    speed: def.speed,
+    radius,
+    contactDamage: def.contactDamage,
+    reward,
+    hardness: def.armorHardness,
+    shieldDamageReduction: def.shieldDamageReduction,
+    kbResist: def.knockbackResist,
+    stopRange:
+      def.attackRange > 0 ? Number((def.attackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0,
+  };
+}
+
 export function makeWardenSpec(tideNumber: number): AsherSpec {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 5, 1, 1_000)));
+  const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
+  if (tidebringerDef !== undefined) {
+    return makeTidebringerSpec(tidebringerDef, getTideHpScale(tide));
+  }
+
   const formIndex = Math.max(1, Math.min(4, Math.floor(tide / 5)));
   const extraTides = Math.max(0, tide - 5);
   const name = WARDEN_NAMES[formIndex - 1] ?? WARDEN_NAMES[WARDEN_NAMES.length - 1]!;
@@ -279,6 +383,11 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
       },
     ];
   } else if (isBossTide) {
+    const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
+    const wardenDelayTicks =
+      tidebringerDef !== undefined
+        ? Math.max(0, Math.round(tidebringerDef.spawnDelaySec * TICK_RATE))
+        : 90;
     groups = [
       {
         spec: crawlerSpec,
@@ -315,7 +424,7 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
         spec: makeWardenSpec(tide),
         count: 1,
         spawnIntervalTicks: 1,
-        startDelayTicks: 90,
+        startDelayTicks: wardenDelayTicks,
         laneX: [HIGHWAY_LANES[2]!],
       },
     ];
@@ -429,6 +538,7 @@ export function spawnAsherFromSpec(
   spec: AsherSpec,
   laneX: number | null,
   events: SimEvent[],
+  overrideY?: number,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
   const maxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
@@ -456,14 +566,17 @@ export function spawnAsherFromSpec(
     laneX !== null && Number.isFinite(laneX)
       ? clamp(laneX, minX, maxX)
       : nextRange(state, minX, maxX);
-  const y = -radius;
+  const y = overrideY !== undefined && Number.isFinite(overrideY) ? overrideY : -radius;
 
   const id = state.nextEntityId;
   state.nextEntityId += 1;
 
   const isBoss = Boolean(spec.isBoss);
   const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
-  const hardness = computeHardness(armor, maxShield);
+  const hardness =
+    spec.hardness !== undefined && Number.isFinite(spec.hardness)
+      ? clamp(spec.hardness, 0, 1)
+      : computeHardness(armor, maxShield);
 
   const asher: Asher = {
     id,
@@ -488,6 +601,64 @@ export function spawnAsherFromSpec(
     formIndex,
     hitFlashMs: 0,
   };
+
+  if (spec.tidebringerId !== undefined) {
+    asher.tidebringerId = spec.tidebringerId;
+    asher.phaseTransitionTicks = 0;
+    asher.stopRange = sanitizeFinite(spec.stopRange ?? 0, 0, 0, 10_000);
+    asher.shieldDamageReduction = clamp(
+      sanitizeFinite(spec.shieldDamageReduction ?? 0, 0, 0, 0.95),
+      0,
+      0.95,
+    );
+    asher.kbResist = clamp(sanitizeFinite(spec.kbResist ?? 0, 0, 0, 1), 0, 1);
+    asher.escortAuraRadius = sanitizeFinite(spec.escortAuraRadius ?? 0, 0, 0, 10_000);
+    asher.escortDamageReduction = clamp(
+      sanitizeFinite(spec.escortDamageReduction ?? 0, 0, 0, 0.75),
+      0,
+      0.75,
+    );
+
+    const def = TIDEBRINGER_BY_ID[spec.tidebringerId];
+    const phase1 = def?.phases[0];
+    asher.pressureCooldownTicks =
+      phase1?.pressure?.kind === 'heat_flare' || phase1?.pressure?.kind === 'lunge_surge'
+        ? Math.max(1, Math.round(phase1.pressure.intervalSec * TICK_RATE))
+        : 0;
+    asher.telegraphKind = null;
+    asher.telegraphTicksLeft = 0;
+    asher.telegraphTotalTicks = 0;
+    asher.surgeTicksLeft = 0;
+    asher.summonCooldownTicks =
+      phase1?.summon && phase1.summon.periodicCount > 0
+        ? Math.max(1, Math.round(phase1.summon.intervalSec * TICK_RATE))
+        : 0;
+    asher.summonedInPhaseCount = 0;
+  } else {
+    if (spec.stopRange !== undefined && spec.stopRange > 0) {
+      asher.stopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
+    }
+    if (spec.shieldDamageReduction !== undefined && spec.shieldDamageReduction > 0) {
+      asher.shieldDamageReduction = clamp(
+        sanitizeFinite(spec.shieldDamageReduction, 0, 0, 0.95),
+        0,
+        0.95,
+      );
+    }
+    if (spec.kbResist !== undefined && spec.kbResist > 0) {
+      asher.kbResist = clamp(sanitizeFinite(spec.kbResist, 0, 0, 1), 0, 1);
+    }
+    if (spec.escortAuraRadius !== undefined && spec.escortAuraRadius > 0) {
+      asher.escortAuraRadius = sanitizeFinite(spec.escortAuraRadius, 0, 0, 10_000);
+    }
+    if (spec.escortDamageReduction !== undefined && spec.escortDamageReduction > 0) {
+      asher.escortDamageReduction = clamp(
+        sanitizeFinite(spec.escortDamageReduction, 0, 0, 0.75),
+        0,
+        0.75,
+      );
+    }
+  }
 
   state.ashers.push(asher);
 

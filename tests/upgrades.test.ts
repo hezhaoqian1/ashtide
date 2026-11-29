@@ -1331,11 +1331,16 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t5.isBossTide).toBe(true);
     const bossGroup = t5.groups.find((g) => g.spec.isBoss);
     expect(bossGroup).toBeDefined();
+    expect(bossGroup?.spec.id).toBe('tidebringer-ironspine');
+    expect(bossGroup?.spec.name).toBe('铁脊执潮者');
     expect(bossGroup?.spec.archetype).toBe('warden');
     expect(bossGroup?.spec.formIndex).toBe(1);
-    expect(bossGroup?.spec.radius).toBe(28);
-    expect(bossGroup?.spec.maxShield).toBeGreaterThan(0);
-    expect(bossGroup?.spec.armor).toBeGreaterThan(0);
+    expect(bossGroup?.spec.maxHp).toBe(858);
+    expect(bossGroup?.spec.maxShield).toBe(240);
+    expect(bossGroup?.spec.radius).toBe(28.5);
+    expect(bossGroup?.spec.hardness).toBe(0.9);
+    expect(bossGroup?.spec.shieldDamageReduction).toBe(0.48);
+    expect(bossGroup?.spec.kbResist).toBe(0.85);
 
     expect(makeWardenSpec(10).formIndex).toBe(2);
     expect(makeWardenSpec(15).formIndex).toBe(3);
