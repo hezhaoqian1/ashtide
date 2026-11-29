@@ -44,8 +44,11 @@ interface PooledMainText {
   lastAlpha: number;
 }
 
+type CritBadgeDisplayObj = Phaser.GameObjects.Text | Phaser.GameObjects.Image;
+
 interface PooledCritBadge {
-  readonly obj: Phaser.GameObjects.Text;
+  readonly obj: CritBadgeDisplayObj;
+  readonly isBakedImage: boolean;
   boundItemId: number | null;
   appliedResolution: number;
   visible: boolean;
@@ -68,6 +71,58 @@ function setPhaserTextResolutionFieldsOnly(
   if (frameSource) {
     frameSource.resolution = resolution;
   }
+}
+
+const CRIT_BADGE_LOGICAL_W = 34;
+const CRIT_BADGE_LOGICAL_H = 14;
+const CRIT_BADGE_TEX_PREFIX = 'ashtide-crit-badge-r';
+
+function ensureBakedCritBadgeTexture(scene: Phaser.Scene, resolution: number): string | null {
+  const textures = scene.textures as
+    | {
+        exists?: (key: string) => boolean;
+        createCanvas?: (
+          key: string,
+          width: number,
+          height: number,
+        ) => { getContext?: () => CanvasRenderingContext2D | null; refresh?: () => void } | null;
+        remove?: (key: string) => unknown;
+      }
+    | undefined;
+  const add = scene.add as { image?: Phaser.GameObjects.GameObjectFactory['image'] } | undefined;
+  if (
+    !textures ||
+    typeof textures.createCanvas !== 'function' ||
+    typeof textures.exists !== 'function' ||
+    !add ||
+    typeof add.image !== 'function'
+  ) {
+    return null;
+  }
+  const key = `${CRIT_BADGE_TEX_PREFIX}${resolution}`;
+  if (textures.exists(key)) {
+    return key;
+  }
+  const canvasTex = textures.createCanvas(
+    key,
+    Math.max(1, Math.round(CRIT_BADGE_LOGICAL_W * resolution)),
+    Math.max(1, Math.round(CRIT_BADGE_LOGICAL_H * resolution)),
+  );
+  const ctx = canvasTex?.getContext?.();
+  if (!ctx) {
+    if (typeof textures.remove === 'function' && textures.exists(key)) {
+      textures.remove(key);
+    }
+    return null;
+  }
+  ctx.clearRect(0, 0, CRIT_BADGE_LOGICAL_W * resolution, CRIT_BADGE_LOGICAL_H * resolution);
+  ctx.font = `bold ${11 * resolution}px ${NUMBER_FONT_FAMILY}`;
+  ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('暴击', (CRIT_BADGE_LOGICAL_W * resolution) * 0.5, (CRIT_BADGE_LOGICAL_H * resolution) * 0.54);
+  canvasTex?.refresh?.();
+  return key;
 }
 
 function syncPhaserTextResolution(obj: Phaser.GameObjects.Text, resolution: number): void {
@@ -211,6 +266,7 @@ export class PhaserDamageNumberRenderer {
   // Strict Z-order matching canvasRenderer:
   // baseGfx (36: X-slashes, armored //, normal baseline) -> non-crit texts (37)
   // -> critGfx (38: compact chamfered crit plates & tab fills) -> crit texts & '暴击' badges (39)
+  private readonly scene: Phaser.Scene;
   private readonly baseGfx: Phaser.GameObjects.Graphics;
   private readonly critGfx: Phaser.GameObjects.Graphics;
   private readonly mainTexts: PooledMainText[];
@@ -222,6 +278,8 @@ export class PhaserDamageNumberRenderer {
   private readonly metricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
   private readonly capacity: number;
   private textResolution: number;
+  private bakedBadgeTexKey: string | null = null;
+  private bakedBadgeTexRes: number;
   private readonly ptA: Point2D = { x: 0, y: 0 };
   private readonly ptB: Point2D = { x: 0, y: 0 };
   private readonly ptScratch: Point2D = { x: 0, y: 0 };
@@ -235,6 +293,7 @@ export class PhaserDamageNumberRenderer {
     capacity = DEFAULT_FEEL_CONFIG.damageNumbers.maxActive,
     textResolution = 2,
   ) {
+    this.scene = scene;
     this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
     this.textResolution = Math.max(
       1,
@@ -242,6 +301,8 @@ export class PhaserDamageNumberRenderer {
     );
     this.baseGfx = scene.add.graphics().setDepth(36);
     this.critGfx = scene.add.graphics().setDepth(38);
+    this.bakedBadgeTexKey = ensureBakedCritBadgeTexture(scene, this.textResolution);
+    this.bakedBadgeTexRes = this.textResolution;
 
     this.mainTexts = [];
     this.critBadges = [];
@@ -294,39 +355,76 @@ export class PhaserDamageNumberRenderer {
         lastAlpha: Number.NaN,
       });
 
-      const badgeStyle: Phaser.Types.GameObjects.Text.TextStyle = {
-        fontFamily: NUMBER_FONT_FAMILY,
-        fontSize: '11px',
-        fontStyle: 'bold',
-        color: PALETTE.damageNumber.critPlateBg,
-        resolution: this.textResolution,
-        padding: { left: 2, right: 2, top: 1, bottom: 1 },
-      };
-      if (sharedBadgeMetrics !== undefined) {
-        badgeStyle.metrics = sharedBadgeMetrics;
-      }
-      const badgeObj = scene.add
-        .text(0, 0, '暴击', badgeStyle)
-        .setOrigin(0.5, 0.5)
-        .setDepth(39)
-        .setVisible(false);
+      if (this.bakedBadgeTexKey !== null) {
+        const badgeImg = scene.add
+          .image(0, 0, this.bakedBadgeTexKey)
+          .setOrigin(0.5, 0.5)
+          .setDepth(39)
+          .setVisible(false);
+        this.critBadges.push({
+          obj: badgeImg,
+          isBakedImage: true,
+          boundItemId: null,
+          appliedResolution: this.textResolution,
+          visible: false,
+          lastX: Number.NaN,
+          lastY: Number.NaN,
+          lastRotation: Number.NaN,
+          lastScale: Number.NaN,
+          lastAlpha: Number.NaN,
+        });
+      } else {
+        const badgeStyle: Phaser.Types.GameObjects.Text.TextStyle = {
+          fontFamily: NUMBER_FONT_FAMILY,
+          fontSize: '11px',
+          fontStyle: 'bold',
+          color: PALETTE.damageNumber.critPlateBg,
+          resolution: this.textResolution,
+          padding: { left: 2, right: 2, top: 1, bottom: 1 },
+        };
+        if (sharedBadgeMetrics !== undefined) {
+          badgeStyle.metrics = sharedBadgeMetrics;
+        }
+        const badgeObj = scene.add
+          .text(0, 0, '暴击', badgeStyle)
+          .setOrigin(0.5, 0.5)
+          .setDepth(39)
+          .setVisible(false);
 
-      if (sharedBadgeMetrics === undefined) {
-        sharedBadgeMetrics = readTextMetrics(badgeObj);
-      }
+        if (sharedBadgeMetrics === undefined) {
+          sharedBadgeMetrics = readTextMetrics(badgeObj);
+        }
 
-      this.critBadges.push({
-        obj: badgeObj,
-        boundItemId: null,
-        appliedResolution: this.textResolution,
-        visible: false,
-        lastX: Number.NaN,
-        lastY: Number.NaN,
-        lastRotation: Number.NaN,
-        lastScale: Number.NaN,
-        lastAlpha: Number.NaN,
-      });
+        this.critBadges.push({
+          obj: badgeObj,
+          isBakedImage: false,
+          boundItemId: null,
+          appliedResolution: this.textResolution,
+          visible: false,
+          lastX: Number.NaN,
+          lastY: Number.NaN,
+          lastRotation: Number.NaN,
+          lastScale: Number.NaN,
+          lastAlpha: Number.NaN,
+        });
+      }
     }
+  }
+
+  private syncBadgeResolution(badge: PooledCritBadge): void {
+    if (badge.isBakedImage) {
+      if (this.bakedBadgeTexKey === null || badge.appliedResolution === this.bakedBadgeTexRes) {
+        return;
+      }
+      (badge.obj as Phaser.GameObjects.Image).setTexture(this.bakedBadgeTexKey);
+      badge.appliedResolution = this.bakedBadgeTexRes;
+      return;
+    }
+    if (badge.appliedResolution === this.textResolution) {
+      return;
+    }
+    syncPhaserTextResolution(badge.obj as Phaser.GameObjects.Text, this.textResolution);
+    badge.appliedResolution = this.textResolution;
   }
 
   setTextResolution(resolution: number): void {
@@ -339,6 +437,13 @@ export class PhaserDamageNumberRenderer {
     }
     this.textResolution = next;
     this.metricsCache.clear();
+    if (this.bakedBadgeTexKey !== null) {
+      const nextKey = ensureBakedCritBadgeTexture(this.scene, next);
+      if (nextKey !== null) {
+        this.bakedBadgeTexKey = nextKey;
+        this.bakedBadgeTexRes = next;
+      }
+    }
     // Lazily update only currently visible slots now; hidden slots upgrade when acquired, avoiding 128-texture stalls
     for (let i = 0; i < this.mainTexts.length; i += 1) {
       const slot = this.mainTexts[i];
@@ -349,9 +454,8 @@ export class PhaserDamageNumberRenderer {
     }
     for (let i = 0; i < this.critBadges.length; i += 1) {
       const badge = this.critBadges[i];
-      if (badge && badge.boundItemId !== null && badge.appliedResolution !== next) {
-        syncPhaserTextResolution(badge.obj, next);
-        badge.appliedResolution = next;
+      if (badge && badge.boundItemId !== null) {
+        this.syncBadgeResolution(badge);
       }
     }
   }
@@ -437,10 +541,7 @@ export class PhaserDamageNumberRenderer {
       if (candidate && candidate.boundItemId === null) {
         candidate.boundItemId = itemId;
         this.badgeSlotById.set(itemId, i);
-        if (candidate.appliedResolution !== this.textResolution) {
-          syncPhaserTextResolution(candidate.obj, this.textResolution);
-          candidate.appliedResolution = this.textResolution;
-        }
+        this.syncBadgeResolution(candidate);
         return candidate;
       }
     }
@@ -542,6 +643,7 @@ export class PhaserDamageNumberRenderer {
     cx: number,
     cy: number,
     slashAlpha: number,
+    flashIntensity = 1,
   ): void {
     if (slashAlpha <= 0.01) {
       return;
@@ -575,26 +677,30 @@ export class PhaserDamageNumberRenderer {
 
     fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
     fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
-    fillThickSegment(
-      g,
-      ox - c1 * 0.85,
-      oy - s1 * 0.85,
-      ox + c1 * 0.85,
-      oy + s1 * 0.85,
-      1.3,
-      COLOR_CRIT_SPARK_CORE,
-      slashAlpha,
-    );
-    fillThickSegment(
-      g,
-      ox - c2 * 0.85,
-      oy - s2 * 0.85,
-      ox + c2 * 0.85,
-      oy + s2 * 0.85,
-      1.3,
-      COLOR_CRIT_SPARK_CORE,
-      slashAlpha,
-    );
+
+    const safeFlash = clamp01(flashIntensity);
+    if (safeFlash > 0) {
+      fillThickSegment(
+        g,
+        ox - c1 * 0.85,
+        oy - s1 * 0.85,
+        ox + c1 * 0.85,
+        oy + s1 * 0.85,
+        1.3,
+        COLOR_CRIT_SPARK_CORE,
+        slashAlpha * safeFlash,
+      );
+      fillThickSegment(
+        g,
+        ox - c2 * 0.85,
+        oy - s2 * 0.85,
+        ox + c2 * 0.85,
+        oy + s2 * 0.85,
+        1.3,
+        COLOR_CRIT_SPARK_CORE,
+        slashAlpha * safeFlash,
+      );
+    }
   }
 
   private drawCritBackdrop(
@@ -607,6 +713,7 @@ export class PhaserDamageNumberRenderer {
     tiltRad: number,
     badgeSlot: PooledCritBadge,
     outTextPos: Point2D,
+    flashIntensity: number,
   ): void {
     const g = this.critGfx;
     const buf = this.polyScratch;
@@ -623,7 +730,7 @@ export class PhaserDamageNumberRenderer {
     if (slashAlpha > 0.01) {
       const ox = finiteOr(item.originX, cx);
       const oy = finiteOr(item.originY, cy);
-      this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha);
+      this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha, flashIntensity);
     }
 
     // 2. Slim translucent 45-degree chamfered obsidian plate (#120D0A, 0.72 alpha)
@@ -753,6 +860,7 @@ export class PhaserDamageNumberRenderer {
     );
     const bx = this.ptScratch.x;
     const by = this.ptScratch.y;
+    const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
     const badgeObj = badgeSlot.obj;
     if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
       badgeObj.setPosition(bx, by);
@@ -763,9 +871,9 @@ export class PhaserDamageNumberRenderer {
       badgeObj.setRotation(tiltRad);
       badgeSlot.lastRotation = tiltRad;
     }
-    if (badgeSlot.lastScale !== scale) {
-      badgeObj.setScale(scale);
-      badgeSlot.lastScale = scale;
+    if (badgeSlot.lastScale !== badgeScale) {
+      badgeObj.setScale(badgeScale);
+      badgeSlot.lastScale = badgeScale;
     }
     if (badgeSlot.lastAlpha !== alpha) {
       badgeObj.setAlpha(alpha);
@@ -873,11 +981,13 @@ export class PhaserDamageNumberRenderer {
   render(
     items: readonly DamageNumberItem[],
     pendingSlashes: readonly PendingImpactSlash[] = [],
+    flashIntensity = 1,
   ): void {
     if (this.destroyed) {
       return;
     }
 
+    const safeFlashIntensity = clamp01(finiteOr(flashIntensity, 1));
     this.baseGfx.clear();
     this.critGfx.clear();
 
@@ -893,6 +1003,7 @@ export class PhaserDamageNumberRenderer {
         finiteOr(slash.targetX, 0),
         finiteOr(slash.targetY, 0),
         clamp01(finiteOr(slash.alpha, 1)),
+        safeFlashIntensity,
       );
     }
 
@@ -987,6 +1098,7 @@ export class PhaserDamageNumberRenderer {
               tiltRad,
               badge,
               this.ptTextOut,
+              safeFlashIntensity,
             );
             textX = this.ptTextOut.x;
             textY = this.ptTextOut.y;

@@ -110,6 +110,28 @@ export class ParticleBudgetPool {
   private peakActiveCount = 0;
   private snapshotDirty = true;
   private cachedSnapshot: readonly ParticleItem[] = [];
+  private readonly activeViewPool: Array<{
+    id: number;
+    kind: ParticleKind;
+    priority: number;
+    x: number;
+    y: number;
+    x2: number;
+    y2: number;
+    vx: number;
+    vy: number;
+    angle: number;
+    spin: number;
+    size: number;
+    endSize: number;
+    length: number;
+    color: string;
+    strokeColor: string;
+    alpha: number;
+    ageMs: number;
+    lifetimeMs: number;
+  }> = [];
+  private readonly activeViewScratch: ParticleItem[] = [];
 
   constructor(config?: Partial<ParticleBudgetConfig>, seed = 0x2c91a4f7) {
     this.config = normalizeFeelConfig({ particles: config }, DEFAULT_FEEL_CONFIG).particles;
@@ -509,6 +531,66 @@ export class ParticleBudgetPool {
     this.cachedSnapshot = active;
     this.snapshotDirty = false;
     return this.cachedSnapshot;
+  }
+
+  getActiveView(): readonly ParticleItem[] {
+    const out = this.activeViewScratch;
+    out.length = 0;
+    let poolIdx = 0;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+      let item = this.activeViewPool[poolIdx];
+      if (item === undefined) {
+        item = {
+          id: slot.id,
+          kind: slot.kind,
+          priority: slot.priority,
+          x: slot.x,
+          y: slot.y,
+          x2: slot.x2,
+          y2: slot.y2,
+          vx: slot.vx,
+          vy: slot.vy,
+          angle: slot.angle,
+          spin: slot.spin,
+          size: slot.size,
+          endSize: slot.endSize,
+          length: slot.length,
+          color: slot.color,
+          strokeColor: slot.strokeColor,
+          alpha: slot.alpha,
+          ageMs: slot.ageMs,
+          lifetimeMs: slot.lifetimeMs,
+        };
+        this.activeViewPool.push(item);
+      } else {
+        item.id = slot.id;
+        item.kind = slot.kind;
+        item.priority = slot.priority;
+        item.x = slot.x;
+        item.y = slot.y;
+        item.x2 = slot.x2;
+        item.y2 = slot.y2;
+        item.vx = slot.vx;
+        item.vy = slot.vy;
+        item.angle = slot.angle;
+        item.spin = slot.spin;
+        item.size = slot.size;
+        item.endSize = slot.endSize;
+        item.length = slot.length;
+        item.color = slot.color;
+        item.strokeColor = slot.strokeColor;
+        item.alpha = slot.alpha;
+        item.ageMs = slot.ageMs;
+        item.lifetimeMs = slot.lifetimeMs;
+      }
+      out.push(item);
+      poolIdx += 1;
+    }
+    return out;
   }
 
   clear(): void {

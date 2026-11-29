@@ -17,6 +17,15 @@ export interface HitFlashState {
   readonly isHardHit: boolean;
 }
 
+export interface MutableHitFlashState {
+  active: boolean;
+  alpha: number;
+  nonFlashCueAlpha: number;
+  progress: number;
+  durationMs: number;
+  isHardHit: boolean;
+}
+
 interface HitFlashEntry {
   elapsedMs: number;
   durationMs: number;
@@ -26,8 +35,10 @@ interface HitFlashEntry {
 }
 
 // WCAG 2.1 SC 2.3.1: strictly cap full-bright white flashes on a single target to <= 3 Hz (>= 340ms spacing)
+// and cap concurrent horde-wide full-white flashes so 20-enemy AoE bursts never strobe the whole screen.
 const RAPID_HIT_WINDOW_MS = 340;
 const RAPID_HIT_PEAK_SCALE = 0.14;
+const MAX_CONCURRENT_BRIGHT_FLASHES = 8;
 
 const INACTIVE_FLASH_STATE: HitFlashState = {
   active: false,
@@ -77,23 +88,45 @@ export class HitFlashController {
       !isSameFrame &&
       prevBright !== undefined &&
       this.clockMs - prevBright < RAPID_HIT_WINDOW_MS;
+    let hordeBrightSaturated = false;
+    if (!isSameFrame && !isRapidRepeat && this.entries.size >= MAX_CONCURRENT_BRIGHT_FLASHES) {
+      let brightCount = 0;
+      for (const activeEntry of this.entries.values()) {
+        if (activeEntry !== existing && activeEntry.peakScale > 0.5) {
+          brightCount += 1;
+          if (brightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
+            hordeBrightSaturated = true;
+            break;
+          }
+        }
+      }
+    }
+    const suppressBright = isRapidRepeat || hordeBrightSaturated;
     const peakScale = isSameFrame
       ? existing.peakScale
-      : isRapidRepeat
+      : suppressBright
         ? RAPID_HIT_PEAK_SCALE
         : 1;
-    const suppressedStrobe = isSameFrame ? existing.suppressedStrobe : isRapidRepeat;
+    const suppressedStrobe = isSameFrame ? existing.suppressedStrobe : suppressBright;
     this.lastTriggerMs.set(targetId, this.clockMs);
-    if (!isSameFrame && !isRapidRepeat) {
+    if (!isSameFrame && !suppressBright) {
       this.lastBrightFlashMs.set(targetId, this.clockMs);
     }
-    this.entries.set(targetId, {
-      elapsedMs: 0,
-      durationMs,
-      isHardHit,
-      peakScale,
-      suppressedStrobe,
-    });
+    if (existing !== undefined) {
+      existing.elapsedMs = 0;
+      existing.durationMs = durationMs;
+      existing.isHardHit = isHardHit;
+      existing.peakScale = peakScale;
+      existing.suppressedStrobe = suppressedStrobe;
+    } else {
+      this.entries.set(targetId, {
+        elapsedMs: 0,
+        durationMs,
+        isHardHit,
+        peakScale,
+        suppressedStrobe,
+      });
+    }
     return durationMs;
   }
 
@@ -134,9 +167,19 @@ export class HitFlashController {
   getFlashState(
     targetId: string,
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
+    out?: MutableHitFlashState,
   ): HitFlashState {
     const entry = this.entries.get(targetId);
     if (!entry) {
+      if (out !== undefined) {
+        out.active = false;
+        out.alpha = 0;
+        out.nonFlashCueAlpha = 0;
+        out.progress = 1;
+        out.durationMs = 0;
+        out.isHardHit = false;
+        return out;
+      }
       return INACTIVE_FLASH_STATE;
     }
 
@@ -152,6 +195,16 @@ export class HitFlashController {
       : entry.suppressedStrobe
         ? this.config.nonFlashCueAlpha * 0.78 * (1 - progress)
         : 0;
+
+    if (out !== undefined) {
+      out.active = true;
+      out.alpha = alpha <= 0 ? 0 : alpha;
+      out.nonFlashCueAlpha = nonFlashCueAlpha <= 0 ? 0 : nonFlashCueAlpha;
+      out.progress = progress;
+      out.durationMs = entry.durationMs;
+      out.isHardHit = entry.isHardHit;
+      return out;
+    }
 
     return {
       active: true,

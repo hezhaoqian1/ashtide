@@ -32,6 +32,13 @@ export interface ShakeOffset {
   readonly y: number;
 }
 
+export interface MutableShakeOffset {
+  x: number;
+  y: number;
+}
+
+const ZERO_SHAKE_OFFSET: ShakeOffset = Object.freeze({ x: 0, y: 0 });
+
 export const SHAKE_IMPULSE_PRESETS: Readonly<Record<ShakeImpulseKind, ShakeImpulsePreset>> = {
   crit: { magnitude: 2.2, durationMs: 125 },
   kill: { magnitude: 3.0, durationMs: 145 },
@@ -146,7 +153,7 @@ export class CameraShakeController {
     return applied;
   }
 
-  public sample(dtMs: number, suspended = false): ShakeOffset {
+  public sample(dtMs: number, suspended = false, out?: MutableShakeOffset): ShakeOffset {
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
     if (this.traumaBudgetUsed > 0 && safeDt > 0) {
       this.traumaBudgetUsed = Math.max(
@@ -168,12 +175,21 @@ export class CameraShakeController {
           }
         }
       }
-      return { x: 0, y: 0 };
+      if (out !== undefined) {
+        out.x = 0;
+        out.y = 0;
+        return out;
+      }
+      return ZERO_SHAKE_OFFSET;
     }
 
-    let sumX = 0;
-    let sumY = 0;
+    let domAxisX = 0;
+    let domAxisY = 1;
+    let maxWeight = -1;
+    let totalScalar = 0;
 
+    // First pass: age active pulses and identify the single dominant linear recoil axis
+    // so overlapping phase-shifted impulses never combine into 2D elliptical Lissajous swirl.
     for (let i = 0; i < this.pulses.length; i += 1) {
       const pulse = this.pulses[i]!;
       if (!pulse.active) {
@@ -198,22 +214,58 @@ export class CameraShakeController {
       const tSec = pulse.elapsedMs / 1000;
       const tailFade = progress > 0.75 ? (1 - progress) / 0.25 : 1;
       const envelope = Math.exp(-DAMPING_RATE_PER_SEC * tSec) * tailFade;
-      const displacement =
-        pulse.amplitude * envelope * Math.cos(ANGULAR_FREQ_RAD_PER_SEC * tSec);
-
-      sumX += pulse.axisX * displacement;
-      sumY += pulse.axisY * displacement;
+      const weight = pulse.amplitude * envelope;
+      if (weight > maxWeight) {
+        maxWeight = weight;
+        domAxisX = pulse.axisX;
+        domAxisY = pulse.axisY;
+      }
     }
+
+    // Second pass: project all active pulses onto the single dominant linear axis
+    if (maxWeight > 0) {
+      for (let i = 0; i < this.pulses.length; i += 1) {
+        const pulse = this.pulses[i]!;
+        if (!pulse.active) {
+          continue;
+        }
+        const progress = pulse.elapsedMs / pulse.durationMs;
+        const tSec = pulse.elapsedMs / 1000;
+        const tailFade = progress > 0.75 ? (1 - progress) / 0.25 : 1;
+        const envelope = Math.exp(-DAMPING_RATE_PER_SEC * tSec) * tailFade;
+        const displacement =
+          pulse.amplitude * envelope * Math.cos(ANGULAR_FREQ_RAD_PER_SEC * tSec);
+        const alignment = pulse.axisX * domAxisX + pulse.axisY * domAxisY;
+        const proj = Math.abs(alignment) < 0.25 ? (alignment >= 0 ? 0.25 : -0.25) : alignment;
+        totalScalar += displacement * proj;
+      }
+    }
+
+    const sumX = domAxisX * totalScalar;
+    const sumY = domAxisY * totalScalar;
 
     const mag = Math.hypot(sumX, sumY);
     if (mag < ZERO_SNAP_EPSILON) {
-      return { x: 0, y: 0 };
+      if (out !== undefined) {
+        out.x = 0;
+        out.y = 0;
+        return out;
+      }
+      return ZERO_SHAKE_OFFSET;
     }
+    let rx = sumX;
+    let ry = sumY;
     if (mag > MAX_SHAKE_PX) {
       const scale = MAX_SHAKE_PX / mag;
-      return { x: sumX * scale, y: sumY * scale };
+      rx = sumX * scale;
+      ry = sumY * scale;
     }
-    return { x: sumX, y: sumY };
+    if (out !== undefined) {
+      out.x = rx;
+      out.y = ry;
+      return out;
+    }
+    return { x: rx, y: ry };
   }
 
   public reset(): void {
