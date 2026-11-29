@@ -86,6 +86,9 @@ export interface AsherSpec {
   readonly stopRange?: number;
   readonly escortAuraRadius?: number;
   readonly escortDamageReduction?: number;
+  readonly splitIntoId?: string;
+  readonly splitCount?: number;
+  readonly attackCooldownSec?: number;
 }
 
 export interface TideSpawnGroup {
@@ -178,6 +181,10 @@ export interface Asher {
   surgeTicksLeft?: number;
   summonCooldownTicks?: number;
   summonedInPhaseCount?: number;
+  splitIntoId?: string;
+  splitCount?: number;
+  rangedCooldownTicks?: number;
+  rangedAttackIntervalTicks?: number;
 }
 
 export interface Projectile {

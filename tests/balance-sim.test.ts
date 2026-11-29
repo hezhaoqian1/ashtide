@@ -322,10 +322,10 @@ describe('Headless balance simulator', () => {
 
     // 1. split_projectile
     const splitCard = markVerified('split_projectile');
-    const withSplit = sumTelemetry('ashrain', [splitCard.id], 'tactical');
-    expect(baseRain.splitProjectilesFired).toBe(0);
+    const withSplit = sumTelemetry('ridgebreaker', [splitCard.id], 'tactical');
+    expect(baseRidgeTactical.splitProjectilesFired).toBe(0);
     expect(withSplit.splitProjectilesFired).toBeGreaterThan(0);
-    expect(withSplit.shotsFired).not.toBe(baseRain.shotsFired);
+    expect(withSplit.shotsFired).not.toBe(baseRidgeTactical.shotsFired);
 
     // 2. kill_heat_vent
     const ventCard = markVerified('kill_heat_vent');
@@ -557,45 +557,55 @@ describe('Headless balance simulator', () => {
     const replaceAshling = (override: AshlingDef): readonly AshlingDef[] =>
       ASHLINGS.map((a) => (a.id === override.id ? override : a));
 
-    // 1. regenerating_aegis_plate: maxHp scaling + exact 5.5s vs 5.45s recharge boundary
+    // 1. regenerating_aegis_plate: maxHp scaling + exact rechargeSec vs (rechargeSec - 0.05) boundary
+    const aegisCard = findCardByEffectKind('regenerating_aegis_plate');
+    const aegisEff = aegisCard.ruleHook.effects.find((e) => e.kind === 'regenerating_aegis_plate')!;
     const weakNoKb: TurretDef = {
       ...ridgeBase,
       stats: { ...ridgeBase.stats, damage: 0.01, fireRate: 0.1, knockback: 0 },
       hull: { maxHp: 100, tideClearRepair: 0 },
     };
-    const spitter55: AshlingDef = { ...spitterBase, hp: 99999, attackCooldownSec: 5.5, contactDamage: 10 };
-    const spitter545: AshlingDef = { ...spitter55, attackCooldownSec: 5.45 };
-    const aegis55 = simulateRun({
+    const spitterAtRecharge: AshlingDef = {
+      ...spitterBase,
+      hp: 99999,
+      attackCooldownSec: aegisEff.rechargeSec,
+      contactDamage: 10,
+    };
+    const spitterUnderRecharge: AshlingDef = {
+      ...spitterAtRecharge,
+      attackCooldownSec: Number((aegisEff.rechargeSec - 0.05).toFixed(2)),
+    };
+    const aegisOn = simulateRun({
       data: {
         ...DATA,
         turrets: replaceTurret(weakNoKb),
-        ashlings: replaceAshling(spitter55),
+        ashlings: replaceAshling(spitterAtRecharge),
         tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
       },
       turretId: 'ridgebreaker',
       seed: 1,
       profile: 'novice',
-      startingCardIds: [findCardByEffectKind('regenerating_aegis_plate').id],
+      startingCardIds: [aegisCard.id],
       enableDraft: false,
     });
-    const aegis545 = simulateRun({
+    const aegisUnder = simulateRun({
       data: {
         ...DATA,
         turrets: replaceTurret(weakNoKb),
-        ashlings: replaceAshling(spitter545),
+        ashlings: replaceAshling(spitterUnderRecharge),
         tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
       },
       turretId: 'ridgebreaker',
       seed: 1,
       profile: 'novice',
-      startingCardIds: [findCardByEffectKind('regenerating_aegis_plate').id],
+      startingCardIds: [aegisCard.id],
       enableDraft: false,
     });
-    expect(aegis55.remainingHp).toBe(Math.round(100 * 0.8));
-    expect(aegis55.telemetry.aegisBlocks).toBeGreaterThan(20);
-    expect(aegis55.telemetry.hullDamageTaken).toBe(0);
-    expect(aegis545.telemetry.aegisBlocks).toBe(1);
-    expect(aegis545.telemetry.hullDamageTaken).toBeGreaterThan(0);
+    expect(aegisOn.remainingHp).toBe(Math.round(100 * aegisEff.maxHpMultiplier));
+    expect(aegisOn.telemetry.aegisBlocks).toBeGreaterThan(20);
+    expect(aegisOn.telemetry.hullDamageTaken).toBe(0);
+    expect(aegisUnder.telemetry.aegisBlocks).toBe(1);
+    expect(aegisUnder.telemetry.hullDamageTaken).toBeGreaterThan(0);
 
     // 2. manual_vent_barrier + overheat_blast: lethal overheat self-damage must NOT fire post-mortem shockwave
     const lethalOhTurret: TurretDef = {
@@ -663,6 +673,8 @@ describe('Headless balance simulator', () => {
       stats: { ...ridgeBase.stats, fireRate: 0.001, damage: 104, range: 980 },
       hull: { maxHp: 15, tideClearRepair: 0 },
     };
+    const counterDart: AshlingDef = { ...dartBase, hp: 36, speed: 148, contactDamage: 9 };
+    const counterDragger: AshlingDef = { ...draggerBase, hp: 155, speed: 44, contactDamage: 12 };
     const baseCounterCard = findCardByEffectKind('hit_triggered_counter_salvo');
     const multiCounterCard: UpgradeCardDef = {
       ...baseCounterCard,
@@ -676,6 +688,9 @@ describe('Headless balance simulator', () => {
         ...DATA,
         turrets: replaceTurret(passiveCounterTurret),
         cards: UPGRADE_CARDS.map((c) => (c.id === baseCounterCard.id ? multiCounterCard : c)),
+        ashlings: ASHLINGS.map((a) =>
+          a.id === 'cinder-dart' ? counterDart : a.id === 'ash-dragger' ? counterDragger : a,
+        ),
         tides: [
           mkTide([
             { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
@@ -692,7 +707,8 @@ describe('Headless balance simulator', () => {
     expect(counterNoSnipe.telemetry.counterSalvoHits).toBe(1);
     expect(counterNoSnipe.telemetry.totalKills).toBe(1);
 
-    // 5. corridor_chokepoint_compression (1.26x HP) & mutual_fragility_pact (0.82x HP) real HP scaling
+    // 5. corridor_chokepoint_compression (1.26x HP) & mutual_fragility_pact (< 1.0x HP) real HP scaling
+    const dragger155: AshlingDef = { ...draggerBase, hp: 155 };
     const exact155Turret: TurretDef = {
       ...ridgeBase,
       stats: { ...ridgeBase.stats, damage: 155, fireRate: 1, critChance: 0, heatPerShot: 1, knockback: 0 },
@@ -703,14 +719,14 @@ describe('Headless balance simulator', () => {
     };
     const oneDragger = [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])];
     const chokeBase = simulateRun({
-      data: { ...DATA, turrets: replaceTurret(exact155Turret), tides: oneDragger },
+      data: { ...DATA, turrets: replaceTurret(exact155Turret), ashlings: replaceAshling(dragger155), tides: oneDragger },
       turretId: 'ridgebreaker',
       seed: 1,
       profile: 'ace',
       enableDraft: false,
     });
     const chokeWith = simulateRun({
-      data: { ...DATA, turrets: replaceTurret(exact155Turret), tides: oneDragger },
+      data: { ...DATA, turrets: replaceTurret(exact155Turret), ashlings: replaceAshling(dragger155), tides: oneDragger },
       turretId: 'ridgebreaker',
       seed: 1,
       profile: 'ace',
@@ -721,14 +737,14 @@ describe('Headless balance simulator', () => {
     expect(chokeWith.telemetry.shotsFired).toBe(2);
 
     const fragBase = simulateRun({
-      data: { ...DATA, turrets: replaceTurret(exact128Turret), tides: oneDragger },
+      data: { ...DATA, turrets: replaceTurret(exact128Turret), ashlings: replaceAshling(dragger155), tides: oneDragger },
       turretId: 'ridgebreaker',
       seed: 1,
       profile: 'ace',
       enableDraft: false,
     });
     const fragWith = simulateRun({
-      data: { ...DATA, turrets: replaceTurret(exact128Turret), tides: oneDragger },
+      data: { ...DATA, turrets: replaceTurret(exact128Turret), ashlings: replaceAshling(dragger155), tides: oneDragger },
       turretId: 'ridgebreaker',
       seed: 1,
       profile: 'ace',
@@ -749,18 +765,18 @@ describe('Headless balance simulator', () => {
     };
     const lrCardId = findCardByEffectKind('long_range_acceleration').id;
     expect(
-      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrFarTurret), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', enableDraft: false }).telemetry.shotsFired,
+      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrFarTurret), ashlings: replaceAshling(dragger155), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', enableDraft: false }).telemetry.shotsFired,
     ).toBe(2);
     expect(
-      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrFarTurret), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', startingCardIds: [lrCardId], enableDraft: false }).telemetry.shotsFired,
+      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrFarTurret), ashlings: replaceAshling(dragger155), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', startingCardIds: [lrCardId], enableDraft: false }).telemetry.shotsFired,
     ).toBe(1);
     expect(
-      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrNearTurret), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', startingCardIds: [lrCardId], enableDraft: false }).telemetry.shotsFired,
+      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrNearTurret), ashlings: replaceAshling(dragger155), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', startingCardIds: [lrCardId], enableDraft: false }).telemetry.shotsFired,
     ).toBe(3);
 
     expect(
       simulateRun({
-        data: { ...DATA, turrets: replaceTurret(exact155Turret), tides: oneDragger },
+        data: { ...DATA, turrets: replaceTurret(exact155Turret), ashlings: replaceAshling(dragger155), tides: oneDragger },
         turretId: 'ridgebreaker',
         seed: 1,
         profile: 'ace',
@@ -791,15 +807,25 @@ describe('Headless balance simulator', () => {
     expect(salCard.telemetry.totalKills).toBe(3);
     expect(salCard.telemetry.armorSalvagePulses).toBe(1);
 
+    const huskSplitCount = ASHLINGS.find((a) => a.id === 'fissure-husk')!.splitCount!;
+    const splitHarvestCard = findCardByEffectKind('splitter_frenzy_harvest');
+    const splitHarvestEff = splitHarvestCard.ruleHook.effects.find((e) => e.kind === 'splitter_frenzy_harvest')!;
     const spTides = [
       mkTide([{ ashlingId: 'fissure-husk', count: 1, startDelaySec: 0, intervalSec: 1 }], 2, 1),
       mkTide([{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }], 3, 1),
     ];
     const spBase = simulateRun({ data: { ...DATA, tides: spTides }, turretId: 'ashrain', seed: 1, profile: 'tactical', enableDraft: false });
-    const spCard = simulateRun({ data: { ...DATA, tides: spTides }, turretId: 'ashrain', seed: 1, profile: 'tactical', startingCardIds: [findCardByEffectKind('splitter_frenzy_harvest').id], enableDraft: false });
-    expect(spBase.telemetry.totalKills).toBe(4);
-    expect(spCard.telemetry.totalKills).toBe(13);
-    expect(spCard.telemetry.offspringHarvestStacks).toBe(9);
+    const spCard = simulateRun({ data: { ...DATA, tides: spTides }, turretId: 'ashrain', seed: 1, profile: 'tactical', startingCardIds: [splitHarvestCard.id], enableDraft: false });
+    const boostedSplit = huskSplitCount + splitHarvestEff.extraOffspringPerSplit;
+    const expectedBaseKills = 1 + huskSplitCount + 1;
+    const expectedCardKills =
+      1 + boostedSplit + 1 + splitHarvestEff.extraSplittersPerTide * (1 + boostedSplit);
+    const expectedHarvestStacks =
+      Math.min(boostedSplit, splitHarvestEff.maxStacksPerTide) +
+      Math.min(splitHarvestEff.extraSplittersPerTide * boostedSplit, splitHarvestEff.maxStacksPerTide);
+    expect(spBase.telemetry.totalKills).toBe(expectedBaseKills);
+    expect(spCard.telemetry.totalKills).toBe(expectedCardKills);
+    expect(spCard.telemetry.offspringHarvestStacks).toBe(expectedHarvestStacks);
 
     // 9. cold_bore_burst decoupled hold-fire latch: exiting cold safe-distance hold at heat 60..88 must NOT get stuck venting
     const holdTurret: TurretDef = {
@@ -958,7 +984,7 @@ describe('Headless balance simulator', () => {
     expect(godPair).toBeDefined();
     expect(godPair?.flaggedAutoWin).toBe(true);
     expect(synthReport.flaggedPairs.length).toBeGreaterThan(0);
-  }, 30_000);
+  }, 90_000);
 
   it('reproduces and enforces contract invariants caught in the Round 3 quality audit', () => {
     const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker');
@@ -1215,9 +1241,20 @@ describe('Headless balance simulator', () => {
       ...ridgeBase,
       stats: { ...ridgeBase.stats, damage: 10, fireRate: 0.2, pierce: 1, heatPerShot: 1, critChance: 0, knockback: 0, range: 980 },
     };
-    // Target A sits at attackRange=500 (neutral band), Target B sits at attackRange=590 (within 114 ricochet radius AND > 540 farThreshold after tuning, use 700/600 to be threshold-safe)
+    const ricoEff = findCardByEffectKind('ricochet_on_hit').ruleHook.effects.find(
+      (e) => e.kind === 'ricochet_on_hit',
+    )!;
+    // Target A sits at attackRange=610, Target B sits within searchRadius AND > 560 farThreshold
     const ricoA: AshlingDef = { ...spitterBase, id: 'ember-spitter', hp: 500, speed: 500, attackRange: 610, contactDamage: 1, attackCooldownSec: 5 };
-    const ricoB: AshlingDef = { ...draggerBase, id: 'ash-dragger', hp: 500, speed: 500, attackRange: 700, contactDamage: 1, attackCooldownSec: 5 };
+    const ricoB: AshlingDef = {
+      ...draggerBase,
+      id: 'ash-dragger',
+      hp: 500,
+      speed: 500,
+      attackRange: 610 + Math.floor(ricoEff.searchRadius * 0.8),
+      contactDamage: 1,
+      attackCooldownSec: 5,
+    };
     const ricoRes = simulateRun({
       data: {
         ...DATA,
@@ -1276,40 +1313,50 @@ describe('Headless balance simulator', () => {
     expect(continuousStream.telemetry.ventBarriersEarned).toBe(0);
 
     // 5. regenerating_aegis_plate + manual_vent_barrier: barrier-absorbed enemy hit MUST still reset Aegis recharge timer
+    const aegisCard5 = findCardByEffectKind('regenerating_aegis_plate');
+    const aegisEff5 = aegisCard5.ruleHook.effects.find((e) => e.kind === 'regenerating_aegis_plate')!;
     const aegisBarrierTurret: TurretDef = {
       ...ridgeBase,
       stats: { ...ridgeBase.stats, damage: 1, fireRate: 2, heatPerShot: 60, coolPerSec: 40, critChance: 0, knockback: 0 },
       hull: { maxHp: 200, tideClearRepair: 0 },
     };
-    // Spitter hits every 4.0s (< Aegis rechargeSec). Barrier absorbs hits while Aegis is down, so Aegis must NOT recharge!
-    const spitter4s: AshlingDef = { ...spitterBase, hp: 9999, contactDamage: 5, attackRange: 800, attackCooldownSec: 4.0 };
+    // Spitter hits strictly faster than Aegis rechargeSec. Barrier absorbs hits while Aegis is down, so Aegis must NOT recharge!
+    const spitterUnderAegis: AshlingDef = {
+      ...spitterBase,
+      hp: 9999,
+      contactDamage: 5,
+      attackRange: 800,
+      attackCooldownSec: Number(Math.max(0.5, aegisEff5.rechargeSec - 0.5).toFixed(2)),
+    };
     const aegisBarRes = simulateRun({
       data: {
         ...DATA,
         turrets: replaceTurret(aegisBarrierTurret),
-        ashlings: replaceAshling(spitter4s),
+        ashlings: replaceAshling(spitterUnderAegis),
         tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
       },
       turretId: 'ridgebreaker',
       seed: 1,
       profile: 'ace',
       startingCardIds: [
-        findCardByEffectKind('regenerating_aegis_plate').id,
+        aegisCard5.id,
         findCardByEffectKind('manual_vent_barrier').id,
       ],
       enableDraft: false,
     });
     expect(aegisBarRes.telemetry.ventBarriersEarned).toBeGreaterThan(0);
-    // Only the initial Aegis plate blocks once; subsequent hits every 4.0s (even when absorbed by barrier) keep resetting recharge!
+    // Only the initial Aegis plate blocks once; subsequent hits faster than rechargeSec (even when absorbed by barrier) keep resetting recharge!
     expect(aegisBarRes.telemetry.aegisBlocks).toBe(1);
 
     // 6. manual_vent_barrier overheat wipes existing barrier ("血盾两空") AND mutual_fragility_pact scales overheat self-damage
+    const fragCard = findCardByEffectKind('mutual_fragility_pact');
+    const fragEff = fragCard.ruleHook.effects.find((e) => e.kind === 'mutual_fragility_pact')!;
     const fragOhTurret: TurretDef = {
       ...rainBase,
       stats: { ...rainBase.stats, damage: 1, fireRate: 10, heatPerShot: 50, coolPerSec: 1, critChance: 0, knockback: 0 },
-      hull: { maxHp: 9, tideClearRepair: 0 },
+      hull: { maxHp: Math.floor(5 * fragEff.incomingDamageMultiplier), tideClearRepair: 0 },
     };
-    // overheatSelfDamage = 5; with mutual_fragility_pact (incomingDamageMultiplier = 1.8) -> 9.0 >= 9 HP -> lethal on 1st overheat!
+    // overheatSelfDamage = 5; with mutual_fragility_pact -> 5 * incomingDamageMultiplier >= maxHp -> lethal on 1st overheat!
     const fragOhRes = simulateRun({
       data: {
         ...DATA,
@@ -1321,12 +1368,10 @@ describe('Headless balance simulator', () => {
       profile: 'novice',
       startingCardIds: [
         findCardByEffectKind('manual_vent_barrier').id,
-        findCardByEffectKind('mutual_fragility_pact').id,
+        fragCard.id,
       ],
       enableDraft: false,
     });
-    const fragCard = findCardByEffectKind('mutual_fragility_pact');
-    const fragEff = fragCard.ruleHook.effects.find((e) => e.kind === 'mutual_fragility_pact')!;
     expect(fragOhRes.won).toBe(false);
     expect(fragOhRes.telemetry.overheats).toBe(1);
     expect(fragOhRes.telemetry.hullDamageTaken).toBeCloseTo(5 * fragEff.incomingDamageMultiplier, 5);
@@ -1592,9 +1637,20 @@ describe('Headless balance simulator', () => {
       ...ridgeBase,
       stats: { ...ridgeBase.stats, damage: 100, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
     };
-    // Primary at x=500 (500 HP survives 1 direct hit), Neighbor at x=550 (111 HP -> 100 * 1.12 = 112 kills in 1 bounce if NOT penalized by 0.8x!)
+    const bounceRicoEff = findCardByEffectKind('ricochet_on_hit').ruleHook.effects.find(
+      (e) => e.kind === 'ricochet_on_hit',
+    )!;
+    // Primary at x=500 (500 HP survives 1 direct hit), Neighbor at x=550 (hp = 100 * bouncedMult - 1 -> dies in 1 bounce iff NOT penalized by healthyTargetDamageMultiplier!)
     const bounceA: AshlingDef = { ...spitterBase, id: 'ember-spitter', hp: 500, speed: 1000, attackRange: 500, contactDamage: 1, attackCooldownSec: 50 };
-    const bounceB: AshlingDef = { ...draggerBase, id: 'ash-dragger', hp: 111, speed: 1000, attackRange: 550, contactDamage: 1, attackCooldownSec: 50 };
+    const bounceB: AshlingDef = {
+      ...draggerBase,
+      id: 'ash-dragger',
+      hp: Math.floor(100 * bounceRicoEff.bouncedDamageMultiplier) - 1,
+      speed: 1000,
+      attackRange: 550,
+      contactDamage: 1,
+      attackCooldownSec: 50,
+    };
     const bounceRes = simulateRun({
       data: {
         ...DATA,
@@ -1749,13 +1805,17 @@ describe('Headless balance simulator', () => {
     );
 
     it('[F5] kill_heat_vent early unlock resets fireCooldown = 0 just like natural unlock', () => {
+      const ventEff = findCardByEffectKind('kill_heat_vent').ruleHook.effects.find(
+        (e) => e.kind === 'kill_heat_vent',
+      )!;
       const f5Turret: TurretDef = {
         ...cinderBase,
         stats: {
           ...cinderBase.stats,
           fireRate: 0.05, // 20s shotInterval
           heatPerShot: 100,
-          overheatLockSec: 0.35,
+          // After fuseSec=0.10s (2 ticks), remaining lock is min(0.25, 0.8 * overheatLockCutSec) <= overheatLockCutSec -> early unlock by kill!
+          overheatLockSec: Number((0.1 + Math.min(0.25, ventEff.overheatLockCutSec * 0.8)).toFixed(2)),
           fuseSec: 0.1,
           damage: 100,
           burnDps: 0,
@@ -1885,8 +1945,11 @@ describe('Headless balance simulator', () => {
     });
 
     it('[F6.2] ricochet_on_hit searches from pre-knockback impact coordinates', () => {
-      // Without inline choke, TargetA (spitter at x=500, prioritized by ace) and NeighborB (dragger at x=410) spawn in separate lanes.
-      // At seed=4, pre-knockback dist(A, B) <= 118, while post-knockback (+50) dist(A', B) > 118.
+      const ricoEff = findCardByEffectKind('ricochet_on_hit').ruleHook.effects.find(
+        (e) => e.kind === 'ricochet_on_hit',
+      )!;
+      // Inline choke aligns y ~ 0: TargetA at x=500, NeighborB at x = 500 - (searchRadius - 20).
+      // Pre-knockback dist(A, B) = searchRadius - 20 <= searchRadius; post-knockback (+50) dist(A', B) = searchRadius + 30 > searchRadius.
       const f62Turret: TurretDef = {
         ...ridgeBase,
         stats: {
@@ -1914,7 +1977,7 @@ describe('Headless balance simulator', () => {
         ...draggerBase,
         hp: 1000,
         speed: 5000,
-        attackRange: 410,
+        attackRange: 500 - Math.max(10, Math.floor(ricoEff.searchRadius - 20)),
         knockbackResist: 0,
         contactDamage: 1,
         attackCooldownSec: 10,
@@ -1923,6 +1986,7 @@ describe('Headless balance simulator', () => {
         data: {
           ...DATA,
           turrets: replaceTurret(f62Turret),
+          cards: cardsWithInlineChoke,
           ashlings: replaceAshlings([f62TargetA, f62NeighborB]),
           tides: [
             mkTide([
@@ -1932,9 +1996,9 @@ describe('Headless balance simulator', () => {
           ],
         },
         turretId: 'ridgebreaker',
-        seed: 4,
+        seed: 1,
         profile: 'ace',
-        startingCardIds: [findCardByEffectKind('ricochet_on_hit').id],
+        startingCardIds: [inlineChokeCard.id, findCardByEffectKind('ricochet_on_hit').id],
         enableDraft: false,
       });
       expect(f62Res.telemetry.shotsFired).toBe(1);
@@ -1999,6 +2063,9 @@ describe('Headless balance simulator', () => {
 
     it('[F9] hit_triggered_counter_salvo during overheat + kill_heat_vent unlock must NOT apply non-overheat stagger', () => {
       const counterBase = findCardByEffectKind('hit_triggered_counter_salvo');
+      const ventEff = findCardByEffectKind('kill_heat_vent').ruleHook.effects.find(
+        (e) => e.kind === 'kill_heat_vent',
+      )!;
       const mkCounterCard = (stagger: number): UpgradeCardDef => ({
         ...counterBase,
         ruleHook: {
@@ -2021,7 +2088,8 @@ describe('Headless balance simulator', () => {
           pierce: 1,
           fireRate: 10,
           heatPerShot: 100,
-          overheatLockSec: 0.35,
+          // Bait kill shaves 1x cut on tick 1; after 0.15s attacker1 counter-kill shaves another 1x cut and unlocks cleanly!
+          overheatLockSec: Number((0.15 + ventEff.overheatLockCutSec * 1.5).toFixed(2)),
           critChance: 0,
           knockback: 0,
           range: 900,
@@ -2200,7 +2268,7 @@ describe('Headless balance simulator', () => {
       });
       expect(cardsOnly.overallWinRate).toBeGreaterThan(tuningsOnly.overallWinRate);
       expect(tuningsOnly.overallWinRate).toBeLessThan(0.35);
-    });
+    }, 20_000);
 
     it('[F2] no single rule card dominates ace draft pickRateWhenOffered above 74%', () => {
       const aceSummary = runBatch({
@@ -2213,7 +2281,7 @@ describe('Headless balance simulator', () => {
       });
       const maxPickRate = Math.max(...aceSummary.byCard.map((c) => c.pickRateWhenOffered));
       expect(maxPickRate).toBeLessThanOrEqual(0.74);
-    });
+    }, 20_000);
 
     it('[F3] chassis-charge-capacitor is actively picked (>= 5% ace pick rate) on every eligible turret', () => {
       const chargeCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-charge-capacitor')!;
@@ -2293,6 +2361,115 @@ describe('Headless balance simulator', () => {
       expect(res.won).toBe(true);
       // Lethal 100-dmg dragger must NEVER breach; only minor nibbles from the 1-dmg bait are allowed under close 0.66x penalty
       expect(res.telemetry.hullDamageTaken).toBeLessThan(20);
+    });
+  });
+
+  describe('Horde-Density Overhaul invariants (concurrency curve, fodder/elite split, T8-T10 hull pressure)', () => {
+    it('maintains fodder 1-2 shot HP ceiling and chunky armored elite rhythm anchors', () => {
+      const dragger = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const dart = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const mite = ASHLINGS.find((a) => a.id === 'ash-mite')!;
+      const slag = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+
+      expect(dragger.hp).toBeLessThanOrEqual(35);
+      expect(dart.hp).toBeLessThanOrEqual(20);
+      expect(mite.hp).toBeLessThanOrEqual(15);
+      expect(slag.hp + slag.shield).toBeGreaterThanOrEqual(300);
+      expect(slag.shieldDamageReduction).toBeGreaterThanOrEqual(0.5);
+    });
+
+    it('hits T3>=20, T10>=50, T20>=100 concurrent targets with bounded <=200 global peak and real T8-T10 pressure', () => {
+      const tacticalWithDraft = runBatch({
+        data: DATA,
+        runs: 120,
+        baseSeed: 20261129,
+        profile: 'tactical',
+        turretFilter: 'all',
+        enableDraft: true,
+      });
+      const tacticalNoDraft = runBatch({
+        data: DATA,
+        runs: 120,
+        baseSeed: 20261129,
+        profile: 'tactical',
+        turretFilter: 'all',
+        enableDraft: false,
+      });
+
+      const t3 = tacticalWithDraft.byTide.find((t) => t.tideNumber === 3)!;
+      const t8 = tacticalWithDraft.byTide.find((t) => t.tideNumber === 8)!;
+      const t9 = tacticalWithDraft.byTide.find((t) => t.tideNumber === 9)!;
+      const t10 = tacticalWithDraft.byTide.find((t) => t.tideNumber === 10)!;
+      const t20 = tacticalWithDraft.byTide.find((t) => t.tideNumber === 20)!;
+
+      // Director concurrent-density targets: T3 ~20, T10 50+, T20 100+, bounded <= 200 for 60fps safety
+      expect(t3.avgPeakConcurrent).toBeGreaterThanOrEqual(20);
+      expect(t10.avgPeakConcurrent).toBeGreaterThanOrEqual(50);
+      expect(t20.avgPeakConcurrent).toBeGreaterThanOrEqual(100);
+      expect(tacticalWithDraft.globalPeakConcurrent).toBeLessThanOrEqual(200);
+
+      // Defense line actually takes pressure by T8-T10 even with card drafting, and drafting materially improves clear rate
+      const t8To10Dmg = t8.avgHullDmg + t9.avgHullDmg + t10.avgHullDmg;
+      expect(t8To10Dmg).toBeGreaterThan(2);
+      expect(tacticalWithDraft.overallWinRate).toBeGreaterThan(tacticalNoDraft.overallWinRate + 0.15);
+    });
+
+    it('[HD-Audit-3] Step 2 lethal defeat still samples living concurrent enemies and tick duration', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const fragileTurret: TurretDef = {
+        ...ridgeBase,
+        stats: { ...ridgeBase.stats, damage: 0.001, fireRate: 0.001, heatPerShot: 1, critChance: 0, knockback: 0 },
+        hull: { maxHp: 5, tideClearRepair: 0 },
+      };
+      const instantKiller: AshlingDef = {
+        ...dartBase,
+        hp: 999,
+        speed: 20000,
+        attackRange: 500,
+        contactDamage: 100,
+        attackCooldownSec: 0.05,
+      };
+      const bystander: AshlingDef = {
+        ...draggerBase,
+        hp: 999,
+        speed: 10,
+        attackRange: 0,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? fragileTurret : t)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'cinder-dart' ? instantKiller : a.id === 'ash-dragger' ? bystander : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·尾帧采样复现',
+              phase: 'onboarding',
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 0 },
+                { ashlingId: 'ash-dragger', count: 5, startDelaySec: 0.05, intervalSec: 0 },
+              ],
+            },
+          ],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(res.won).toBe(false);
+      expect(res.tideStats.length).toBe(1);
+      expect(res.tideStats[0]!.peakConcurrent).toBe(6);
+      expect(res.tideStats[0]!.durationSec).toBeCloseTo(0.1, 5);
+      expect(res.telemetry.peakConcurrent).toBe(6);
     });
   });
 });

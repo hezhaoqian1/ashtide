@@ -1352,15 +1352,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     const t1 = getDefaultTideConfig(1);
     expect(t1.isBossTide).toBe(false);
-    expect(t1.groups.length).toBe(1);
-    expect(t1.groups[0]!.count).toBe(8);
-    expect(t1.groups[0]!.spawnIntervalTicks).toBe(44);
+    expect(t1.groups.length).toBe(2);
+    expect(t1.groups[0]!.count).toBe(16);
+    expect(t1.groups[0]!.spec.id).toBe('ash-dragger');
     expect(t1.groups[0]!.spec.archetype).toBe('crawler');
+    expect(t1.groups[1]!.count).toBe(3);
+    expect(t1.groups[1]!.spec.id).toBe('cinder-dart');
     const t1State = buildTideState(t1);
-    const t1LaneSet = new Set(t1State.pendingSpawns.map((p) => p.laneX));
-    for (const lane of HIGHWAY_LANES) {
-      expect(t1LaneSet.has(lane)).toBe(true);
-    }
+    expect(t1State.totalToSpawn).toBe(19);
 
     const t2 = getDefaultTideConfig(2);
     expect(t2.groups.some((g) => g.spec.archetype === 'sprinter')).toBe(true);
@@ -1370,7 +1369,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(SPRINTER_ASHER_SPEC.reward).toBe(12);
 
     const t3 = getDefaultTideConfig(3);
-    expect(t3.groups.some((g) => g.spec.archetype === 'armored')).toBe(true);
+    expect(t3.groups.some((g) => g.spec.archetype === 'splitter')).toBe(true);
     expect(ARMORED_ASHER_SPEC.maxHp).toBe(105);
     expect(ARMORED_ASHER_SPEC.maxShield).toBe(45);
     expect(ARMORED_ASHER_SPEC.armor).toBe(24);
@@ -1380,14 +1379,15 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     const t5 = getDefaultTideConfig(5);
     expect(t5.isBossTide).toBe(true);
+    expect(t5.groups.some((g) => g.spec.archetype === 'armored')).toBe(true);
     const bossGroup = t5.groups.find((g) => g.spec.isBoss);
     expect(bossGroup).toBeDefined();
     expect(bossGroup?.spec.id).toBe('tidebringer-ironspine');
     expect(bossGroup?.spec.name).toBe('铁脊执潮者');
     expect(bossGroup?.spec.archetype).toBe('warden');
     expect(bossGroup?.spec.formIndex).toBe(1);
-    expect(bossGroup?.spec.maxHp).toBe(858);
-    expect(bossGroup?.spec.maxShield).toBe(240);
+    expect(bossGroup?.spec.maxHp).toBe(780);
+    expect(bossGroup?.spec.maxShield).toBe(218);
     expect(bossGroup?.spec.radius).toBe(28.5);
     expect(bossGroup?.spec.hardness).toBe(0.9);
     expect(bossGroup?.spec.shieldDamageReduction).toBe(0.48);
@@ -1523,11 +1523,11 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(breachEvs.some((e) => e.type === 'tide_clear')).toBe(false);
 
     // 3. Full 5-tide default-formation run with boss spawn and deterministic structuredClone without tideProviderOverride
-    const primary = createSimState(7200, { totalTides: 5 });
+    const primary = createSimState(7200, { totalTides: 5, maxHp: 500 });
     let cloned: SimState | null = null;
     let sawBossSpawn = false;
 
-    for (let t = 0; t < 18000 && primary.phase !== 'victory' && primary.phase !== 'defeat'; t += 1) {
+    for (let t = 0; t < 24000 && primary.phase !== 'victory' && primary.phase !== 'defeat'; t += 1) {
       let input: SimInput;
       if (primary.phase === 'upgrade') {
         if (cloned === null) {
@@ -1542,7 +1542,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         };
       } else {
         const engageable = primary.ashers
-          .filter((a) => a.y + a.radius > TOP_ENGAGE_Y)
+          .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y && (a.phaseTransitionTicks ?? 0) <= 0 && !(a.isBoss && a.entranceComplete !== true && a.y < 148))
           .sort((a, b) => b.y - a.y);
         input =
           engageable.length > 0

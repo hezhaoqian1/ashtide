@@ -1137,6 +1137,7 @@ describe('Defect #2: Static highway baking & zero 101-seg arc/circle/roundedRect
     // Check sightline merged into a single beginPath + strokePath when road is empty
     s.sim.ashers = [];
     s.sim.projectiles = [];
+    s.sim.tideState.pendingSpawns = [];
     s.sim.turret.overheated = false;
     s.sim.turret.heat = 0;
     s.renderWorld();

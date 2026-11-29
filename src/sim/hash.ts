@@ -180,6 +180,10 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.surgeTicksLeft ?? 0);
     h = hashInt32(h, a.summonCooldownTicks ?? 0);
     h = hashInt32(h, a.summonedInPhaseCount ?? 0);
+    h = hashString(h, a.splitIntoId ?? '');
+    h = hashInt32(h, a.splitCount ?? 0);
+    h = hashInt32(h, a.rangedCooldownTicks ?? 0);
+    h = hashInt32(h, a.rangedAttackIntervalTicks ?? 0);
   }
 
   h = hashInt32(h, state.projectiles.length);

@@ -148,7 +148,7 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
   };
 }
 
-export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
+export function makeDataAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
   const def = ASHLING_BY_ID[ashlingId];
   if (!def) {
@@ -156,22 +156,33 @@ export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec
       ...SPRINTER_ASHER_SPEC,
       id: ashlingId,
       maxHp: Math.max(1, Math.round(24 * safeScale)),
-      radius: 12,
+      radius: 10,
       reward: 5,
     };
   }
 
   const maxHp = Math.max(1, Math.round(def.hp * safeScale));
   const maxShield = def.shield > 0 ? Math.round(def.shield * safeScale) : 0;
+  const speed = Number((def.speed * ROAD_TO_WORLD_SCALE).toFixed(2));
   const radius =
     def.id === 'ash-mite'
-      ? 12
-      : def.archetype === 'sprinter'
-        ? 14
-        : def.archetype === 'armored'
-          ? 20
-          : 17;
-  const reward = Math.max(4, Math.round(def.threatWeight * 12));
+      ? 10
+      : def.id === 'cinder-dart'
+        ? 11
+        : def.id === 'ash-dragger'
+          ? 12
+          : def.id === 'ember-spitter'
+            ? 14
+            : def.id === 'fissure-husk'
+              ? 15
+              : def.archetype === 'armored'
+                ? 20
+                : def.archetype === 'sprinter'
+                  ? 11
+                  : 12;
+  const reward = Math.max(3, Math.round(def.threatWeight * 12));
+  const stopRange =
+    def.attackRange > 0 ? Number((def.attackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
 
   return {
     id: def.id,
@@ -180,16 +191,25 @@ export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec
     maxHp,
     maxShield,
     armor: 0,
-    speed: def.speed,
+    speed,
     radius,
     contactDamage: def.contactDamage,
     reward,
     hardness: def.armorHardness,
     shieldDamageReduction: def.shieldDamageReduction,
     kbResist: def.knockbackResist,
-    stopRange:
-      def.attackRange > 0 ? Number((def.attackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0,
+    stopRange,
+    ...(def.splitIntoId !== undefined && def.splitCount !== undefined && def.splitCount > 0
+      ? { splitIntoId: def.splitIntoId, splitCount: def.splitCount }
+      : {}),
+    ...(stopRange > 0 && def.attackCooldownSec > 0
+      ? { attackCooldownSec: def.attackCooldownSec }
+      : {}),
   };
+}
+
+export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
+  return makeDataAsherSpec(ashlingId, hpScale);
 }
 
 export function makeWardenSpec(tideNumber: number): AsherSpec {
@@ -255,238 +275,52 @@ export function computeHitFlashMs(hardness: number): number {
   return Math.round(BASE_HIT_FLASH_MS * (1 - clamped * HIT_FLASH_HARDNESS_FACTOR));
 }
 
-function scaleAsherSpec(spec: AsherSpec, tide: number): AsherSpec {
-  if (tide <= 1) {
-    return spec;
-  }
-  const hpScale = 1 + (tide - 1) * 0.14;
-  const shieldScale = 1 + (tide - 1) * 0.12;
-  const speedScale = 1 + Math.min(0.42, (tide - 1) * 0.022);
-
-  return {
-    ...spec,
-    maxHp: Math.round(spec.maxHp * hpScale),
-    maxShield: spec.maxShield > 0 ? Math.round(spec.maxShield * shieldScale) : 0,
-    speed: Number((spec.speed * speedScale).toFixed(2)),
-    reward: spec.reward + Math.floor((tide - 1) * 1.5),
-  };
-}
-
-function rotateLanes(offset: number): readonly number[] {
-  const len = HIGHWAY_LANES.length;
-  const start = ((offset % len) + len) % len;
-  const lanes: number[] = [];
-  for (let i = 0; i < len; i += 1) {
-    lanes.push(HIGHWAY_LANES[(start + i) % len]!);
-  }
-  return lanes;
-}
-
-const TIDE_1_LANES: readonly number[] = [
-  HIGHWAY_LANES[2]!,
-  HIGHWAY_LANES[1]!,
-  HIGHWAY_LANES[3]!,
-  HIGHWAY_LANES[0]!,
-  HIGHWAY_LANES[4]!,
-  HIGHWAY_LANES[2]!,
-  HIGHWAY_LANES[1]!,
-  HIGHWAY_LANES[3]!,
-];
-
 export function getDefaultTideConfig(tideNumber: number): TideConfig {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 1, 1, 1_000)));
   const isBossTide = tide % 5 === 0;
-  const crawlerSpec = scaleAsherSpec(DEFAULT_ASHER_SPEC, tide);
-  const sprinterSpec = scaleAsherSpec(SPRINTER_ASHER_SPEC, tide);
-  const armoredSpec = scaleAsherSpec(ARMORED_ASHER_SPEC, tide);
 
-  let groups: TideSpawnGroup[];
+  let tideDef = TIDES[TIDES.length - 1]!;
+  let hpScale = 1.6 + Math.max(0, tide - 20) * 0.08;
+  let tideName = `第 ${tide} 潮`;
+  for (let i = 0; i < TIDES.length; i += 1) {
+    const entry = TIDES[i]!;
+    if (entry.tideNumber === tide) {
+      tideDef = entry;
+      hpScale = sanitizeFinite(entry.hpScale, 1, 0.1, 100);
+      tideName = entry.label;
+      break;
+    }
+  }
 
-  if (tide === 1) {
-    groups = [
-      {
-        spec: DEFAULT_ASHER_SPEC,
-        count: 8,
-        spawnIntervalTicks: 44,
-        startDelayTicks: 16,
-        laneX: TIDE_1_LANES,
-      },
-    ];
-  } else if (tide === 2) {
-    groups = [
-      {
-        spec: crawlerSpec,
-        count: 7,
-        spawnIntervalTicks: 46,
-        startDelayTicks: 16,
-        laneX: [
-          HIGHWAY_LANES[1]!,
-          HIGHWAY_LANES[3]!,
-          HIGHWAY_LANES[2]!,
-          HIGHWAY_LANES[0]!,
-          HIGHWAY_LANES[4]!,
-        ],
-      },
-      {
-        spec: sprinterSpec,
-        count: 4,
-        spawnIntervalTicks: 64,
-        startDelayTicks: 90,
-        laneX: [
-          HIGHWAY_LANES[0]!,
-          HIGHWAY_LANES[4]!,
-          HIGHWAY_LANES[1]!,
-          HIGHWAY_LANES[3]!,
-        ],
-      },
-    ];
-  } else if (tide === 3) {
-    groups = [
-      {
-        spec: crawlerSpec,
-        count: 7,
-        spawnIntervalTicks: 46,
-        startDelayTicks: 16,
-        laneX: [
-          HIGHWAY_LANES[2]!,
-          HIGHWAY_LANES[0]!,
-          HIGHWAY_LANES[4]!,
-          HIGHWAY_LANES[1]!,
-          HIGHWAY_LANES[3]!,
-        ],
-      },
-      {
-        spec: sprinterSpec,
-        count: 5,
-        spawnIntervalTicks: 58,
-        startDelayTicks: 72,
-        laneX: [
-          HIGHWAY_LANES[4]!,
-          HIGHWAY_LANES[0]!,
-          HIGHWAY_LANES[3]!,
-          HIGHWAY_LANES[1]!,
-          HIGHWAY_LANES[2]!,
-        ],
-      },
-      {
-        spec: armoredSpec,
-        count: 2,
-        spawnIntervalTicks: 130,
-        startDelayTicks: 110,
-        laneX: [HIGHWAY_LANES[1]!, HIGHWAY_LANES[3]!],
-      },
-    ];
-  } else if (tide === 4) {
-    groups = [
-      {
-        spec: crawlerSpec,
-        count: 8,
-        spawnIntervalTicks: 42,
-        startDelayTicks: 16,
-        laneX: [
-          HIGHWAY_LANES[0]!,
-          HIGHWAY_LANES[2]!,
-          HIGHWAY_LANES[4]!,
-          HIGHWAY_LANES[1]!,
-          HIGHWAY_LANES[3]!,
-        ],
-      },
-      {
-        spec: sprinterSpec,
-        count: 6,
-        spawnIntervalTicks: 50,
-        startDelayTicks: 56,
-        laneX: [
-          HIGHWAY_LANES[3]!,
-          HIGHWAY_LANES[1]!,
-          HIGHWAY_LANES[4]!,
-          HIGHWAY_LANES[0]!,
-          HIGHWAY_LANES[2]!,
-        ],
-      },
-      {
-        spec: armoredSpec,
-        count: 3,
-        spawnIntervalTicks: 105,
-        startDelayTicks: 95,
-        laneX: [HIGHWAY_LANES[2]!, HIGHWAY_LANES[0]!, HIGHWAY_LANES[4]!],
-      },
-    ];
-  } else if (isBossTide) {
+  const groups: TideSpawnGroup[] = [];
+  for (let i = 0; i < tideDef.groups.length; i += 1) {
+    const g = tideDef.groups[i]!;
+    groups.push({
+      spec: makeDataAsherSpec(g.ashlingId, hpScale),
+      count: Math.max(1, Math.trunc(g.count)),
+      spawnIntervalTicks: Math.max(3, Math.round(g.intervalSec * TICK_RATE)),
+      startDelayTicks: Math.max(0, Math.round(g.startDelaySec * TICK_RATE)),
+    });
+  }
+
+  if (isBossTide) {
     const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
     const wardenDelayTicks =
       tidebringerDef !== undefined
         ? Math.max(0, Math.round(tidebringerDef.spawnDelaySec * TICK_RATE))
         : 90;
-    groups = [
-      {
-        spec: crawlerSpec,
-        count: Math.min(14, 5 + Math.floor(tide * 0.6)),
-        spawnIntervalTicks: Math.max(28, 46 - tide),
-        startDelayTicks: 18,
-        laneX: [
-          HIGHWAY_LANES[0]!,
-          HIGHWAY_LANES[4]!,
-          HIGHWAY_LANES[1]!,
-          HIGHWAY_LANES[3]!,
-        ],
-      },
-      {
-        spec: sprinterSpec,
-        count: Math.min(10, 3 + Math.floor(tide * 0.4)),
-        spawnIntervalTicks: Math.max(34, 58 - tide),
-        startDelayTicks: 84,
-        laneX: [
-          HIGHWAY_LANES[4]!,
-          HIGHWAY_LANES[0]!,
-          HIGHWAY_LANES[3]!,
-          HIGHWAY_LANES[1]!,
-        ],
-      },
-      {
-        spec: armoredSpec,
-        count: Math.min(6, 1 + Math.floor(tide / 5)),
-        spawnIntervalTicks: 120,
-        startDelayTicks: 120,
-        laneX: [HIGHWAY_LANES[1]!, HIGHWAY_LANES[3]!],
-      },
-      {
-        spec: makeWardenSpec(tide),
-        count: 1,
-        spawnIntervalTicks: 1,
-        startDelayTicks: wardenDelayTicks,
-        laneX: [HIGHWAY_LANES[2]!],
-      },
-    ];
-  } else {
-    groups = [
-      {
-        spec: crawlerSpec,
-        count: Math.min(20, Math.round(6 + tide * 0.85)),
-        spawnIntervalTicks: Math.max(24, Math.round(46 - (tide - 1) * 1.4)),
-        startDelayTicks: 16,
-        laneX: rotateLanes(tide),
-      },
-      {
-        spec: sprinterSpec,
-        count: Math.min(14, Math.round(3 + tide * 0.65)),
-        spawnIntervalTicks: Math.max(28, Math.round(60 - (tide - 2) * 1.6)),
-        startDelayTicks: 52,
-        laneX: rotateLanes(tide + 2),
-      },
-      {
-        spec: armoredSpec,
-        count: Math.min(9, Math.round(1 + (tide - 2) * 0.5)),
-        spawnIntervalTicks: Math.max(64, Math.round(115 - (tide - 3) * 3)),
-        startDelayTicks: 90,
-        laneX: rotateLanes(tide + 4),
-      },
-    ];
+    groups.push({
+      spec: makeWardenSpec(tide),
+      count: 1,
+      spawnIntervalTicks: 1,
+      startDelayTicks: wardenDelayTicks,
+      laneX: [HIGHWAY_LANES[2]!],
+    });
   }
 
   return {
     tide,
-    name: `第 ${tide} 潮`,
+    name: tideName,
     isBossTide,
     intermissionTicks: DEFAULT_INTERMISSION_TICKS,
     groups,
@@ -602,18 +436,83 @@ export function spawnAsherFromSpec(
   const contactDamage = sanitizeFinite(spec.contactDamage, 0, 0, 1_000_000);
   const reward = Math.trunc(sanitizeFinite(spec.reward, 0, 0, 1_000_000));
 
+  const isBoss = Boolean(spec.isBoss);
   const minX = state.world.roadLeft + radius;
   const maxX = state.world.roadRight - radius;
-  const x =
-    laneX !== null && Number.isFinite(laneX)
-      ? clamp(laneX, minX, maxX)
-      : nextRange(state, minX, maxX);
   const y = overrideY !== undefined && Number.isFinite(overrideY) ? overrideY : -radius;
+
+  let x: number;
+  if (laneX !== null && Number.isFinite(laneX)) {
+    x = clamp(laneX, minX, maxX);
+  } else {
+    const baseX = nextRange(state, minX, maxX);
+    const span = Math.max(0, maxX - minX);
+    const avoidCorridor = !isBoss && isBossCorridorActive(state);
+    const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+    const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
+    const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
+    const candidates: number[] = [];
+
+    if (avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX) {
+      const preferLeft = baseX < centerX;
+      const primaryMin = preferLeft ? minX : rightFlankMin;
+      const primaryMax = preferLeft ? leftFlankMax : maxX;
+      const secondaryMin = preferLeft ? rightFlankMin : minX;
+      const secondaryMax = preferLeft ? maxX : leftFlankMax;
+      const pSpan = Math.max(0, primaryMax - primaryMin);
+      const sSpan = Math.max(0, secondaryMax - secondaryMin);
+      const baseFrac = span > 1e-6 ? clamp((baseX - minX) / span, 0, 1) : 0.5;
+      const offsets = [0, 0.25, 0.5, 0.75];
+      for (let oi = 0; oi < offsets.length; oi += 1) {
+        const frac = (baseFrac + offsets[oi]!) % 1;
+        candidates.push(primaryMin + frac * pSpan);
+      }
+      for (let oi = 0; oi < offsets.length; oi += 1) {
+        const frac = (baseFrac + offsets[oi]!) % 1;
+        candidates.push(secondaryMin + frac * sSpan);
+      }
+    } else {
+      const offsets = [0, 1 / 7, -1 / 7, 2 / 7, -2 / 7, 3 / 7, -3 / 7];
+      for (let oi = 0; oi < offsets.length; oi += 1) {
+        let cx = baseX + offsets[oi]! * span;
+        if (cx < minX) {
+          cx += span;
+        } else if (cx > maxX) {
+          cx -= span;
+        }
+        candidates.push(clamp(cx, minX, maxX));
+      }
+    }
+
+    let bestX = candidates[0] ?? baseX;
+    let bestClearance = Number.NEGATIVE_INFINITY;
+    for (let ci = 0; ci < candidates.length; ci += 1) {
+      const candX = candidates[ci]!;
+      let minClearance = Number.POSITIVE_INFINITY;
+      for (let ai = 0; ai < state.ashers.length; ai += 1) {
+        const other = state.ashers[ai]!;
+        if (other.hp <= 0 || other.y > y + radius + other.radius + 48) {
+          continue;
+        }
+        const clearance = Math.hypot(candX - other.x, y - other.y) - (radius + other.radius);
+        if (clearance < minClearance) {
+          minClearance = clearance;
+        }
+      }
+      if (minClearance > bestClearance + 1e-6) {
+        bestClearance = minClearance;
+        bestX = candX;
+        if (minClearance >= 4) {
+          break;
+        }
+      }
+    }
+    x = bestX;
+  }
 
   const id = state.nextEntityId;
   state.nextEntityId += 1;
 
-  const isBoss = Boolean(spec.isBoss);
   const entranceComplete = isBoss ? y >= BOSS_ENGAGE_Y : undefined;
   const initialVy =
     isBoss && entranceComplete === false && speed > 0
@@ -708,6 +607,26 @@ export function spawnAsherFromSpec(
         0,
         0.75,
       );
+    }
+    if (
+      spec.splitIntoId !== undefined &&
+      spec.splitCount !== undefined &&
+      spec.splitCount > 0
+    ) {
+      asher.splitIntoId = spec.splitIntoId;
+      asher.splitCount = Math.trunc(sanitizeFinite(spec.splitCount, 0, 0, 12));
+    }
+    if (
+      (asher.stopRange ?? 0) > 0 &&
+      spec.attackCooldownSec !== undefined &&
+      spec.attackCooldownSec > 0
+    ) {
+      const intervalTicks = Math.max(
+        1,
+        Math.round(sanitizeFinite(spec.attackCooldownSec, 2.5, 0.1, 60) * TICK_RATE),
+      );
+      asher.rangedAttackIntervalTicks = intervalTicks;
+      asher.rangedCooldownTicks = Math.max(1, Math.round(intervalTicks * 0.5));
     }
   }
 
