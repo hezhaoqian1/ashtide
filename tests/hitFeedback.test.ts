@@ -2373,17 +2373,22 @@ function createMockPhaserScene(): {
           target.styleCalls += 1;
           target.lastStyle = style;
           const explicitMetrics = style.metrics as MockPhaserTextMetrics | undefined;
+          const styleRef = target.style as { metrics?: MockPhaserTextMetrics | null };
           if (explicitMetrics && typeof explicitMetrics.fontSize === 'number') {
             target.metrics = { ...explicitMetrics };
-          } else if (updateText) {
-            // Mirrors real Phaser TextStyle.js:430-441: MeasureText only runs when updateText === true
-            target.metrics = measurePx(parseFontPx(style));
+            styleRef.metrics = { ...explicitMetrics };
+          } else if (updateText || !styleRef.metrics) {
+            // Mirrors real Phaser 3.90 TextStyle.js:430-441: MeasureText runs when updateText || !this.metrics
+            const measured = measurePx(parseFontPx(style));
+            target.metrics = measured;
+            styleRef.metrics = { ...measured };
           }
           if (updateText) {
             target.updateTextCalls += 1;
           }
           return target;
         };
+        const initialMeasured = measurePx(parseFontPx(initialStyle));
         const t: MockPhaserTextObj = {
           text: initialText,
           depth: 0,
@@ -2392,13 +2397,14 @@ function createMockPhaserScene(): {
           styleCalls: 0,
           textCalls: 0,
           updateTextCalls: 0,
-          metrics: measurePx(parseFontPx(initialStyle)),
+          metrics: initialMeasured,
           lastStyle: initialStyle ?? null,
           style: {
+            metrics: { ...initialMeasured },
             setStyle(style: Record<string, unknown>, updateText = true) {
               return applyStyleInternal(t, style, updateText);
             },
-          },
+          } as MockPhaserTextObj['style'],
           getTextMetrics() {
             return { ...this.metrics };
           },
@@ -2541,41 +2547,46 @@ describe('PhaserDamageNumberRenderer (稳定 ID 槽位绑定与零纹理抖动)'
       return typeof raw === 'number' && Number.isFinite(raw) ? raw : 26;
     };
 
-    // Replicate Phaser 3.90 TextStyle.setStyle(style, updateText, setDefaults) semantics faithfully:
-    // metrics update ONLY when style.metrics is provided OR updateText === true.
+    // Replicate Phaser 3.90 TextStyle.js:426-446 setStyle(style, updateText, setDefaults) semantics faithfully:
+    // metrics update when style.metrics is provided OR (updateText || !this.metrics).
     const origAddText = mock.scene.add.text;
     mock.scene.add.text = ((x: number, y: number, text: string, style?: Record<string, unknown>) => {
       const obj = origAddText(x, y, text, style) as unknown as Record<string, unknown>;
       const initPx = parsePx(style?.fontSize);
-      let currentMetrics =
+      const initialMetrics =
         style?.metrics !== undefined
           ? { ...(style.metrics as { ascent: number; descent: number; fontSize: number }) }
           : (() => {
               measureCalls += 1;
               return { ascent: initPx - 4, descent: 4, fontSize: initPx };
             })();
-      obj.style = {
+      const styleObj = {
+        metrics: initialMetrics as { ascent: number; descent: number; fontSize: number } | null,
         setStyle(nextStyle: Record<string, unknown>, updateText = true) {
           styleUpdateFlags.push(updateText);
           passedMetrics.push(
             nextStyle.metrics as { ascent: number; descent: number; fontSize: number } | undefined,
           );
+          const wasMetricsNull = !styleObj.metrics;
+          (obj.setStyle as (s: Record<string, unknown>) => unknown)(nextStyle);
           if (nextStyle.metrics !== undefined) {
-            currentMetrics = {
+            styleObj.metrics = {
               ...(nextStyle.metrics as { ascent: number; descent: number; fontSize: number }),
             };
-          } else if (updateText) {
+          } else if (updateText || wasMetricsNull) {
             measureCalls += 1;
             const nextPx = parsePx(nextStyle.fontSize);
-            currentMetrics = { ascent: nextPx - 4, descent: 4, fontSize: nextPx };
+            styleObj.metrics = { ascent: nextPx - 4, descent: 4, fontSize: nextPx };
           }
-          (obj.setStyle as (s: Record<string, unknown>) => unknown)(nextStyle);
           return obj;
         },
         getTextMetrics() {
-          return { ...currentMetrics };
+          return styleObj.metrics
+            ? { ...styleObj.metrics }
+            : { ascent: 0, descent: 0, fontSize: 0 };
         },
       };
+      obj.style = styleObj;
       return obj as unknown as Phaser.GameObjects.Text;
     }) as typeof mock.scene.add.text;
 
@@ -2604,8 +2615,9 @@ describe('PhaserDamageNumberRenderer (稳定 ID 槽位绑定与零纹理抖动)'
       }),
     ]);
 
-    // First-ever armored:20 and crit:30 cache misses MUST pass updateText=true so Phaser measures exact 20px / 30px metrics
-    expect(styleUpdateFlags).toEqual([true, true]);
+    // First-ever armored:20 and crit:30 cache misses null style.metrics and pass updateText=false
+    // so Phaser 3.90 measures exact 20px / 30px metrics while deferring the single GPU upload to setText().
+    expect(styleUpdateFlags).toEqual([false, false]);
     expect(measureCalls).toBe(measureCallsAtBoot + 2);
 
     const styleCallsAfterBurst1 = mainTexts.reduce((acc, t) => acc + t.styleCalls, 0);
