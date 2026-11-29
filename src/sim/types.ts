@@ -193,6 +193,7 @@ export interface Projectile {
   piercedCount: number;
   bouncesLeft: number;
   bouncedCount: number;
+  armorShredBonus?: number;
   hitIds: number[];
   lifeTicks: number;
 }
@@ -226,6 +227,21 @@ export interface CardModifiers {
   tuningFireRateBonus: number;
   tuningCoolRateBonus: number;
   baseArmorShred: number;
+  coldBoreColdThreshold: number;
+  coldBoreColdDamageMult: number;
+  coldBoreColdArmorShredBonus: number;
+  coldBoreHotThreshold: number;
+  coldBoreHotDamageMult: number;
+  corpseShrapnelRadius: number;
+  corpseShrapnelMaxHpRatio: number;
+  corpseShrapnelArmorShred: number;
+  corpseHealthyThreshold: number;
+  corpseHealthyDamageMult: number;
+  fieldRepairHoldDelaySec: number;
+  fieldRepairPerSec: number;
+  fieldRepairHoldTicks: number;
+  enemyHpMultiplier: number;
+  incomingDamageMultiplier: number;
 }
 
 export interface UpgradeChoiceView {
@@ -425,6 +441,7 @@ export interface SimState {
   projectiles: Projectile[];
   enableUpgrades: boolean;
   appliedUpgrades: string[];
+  ownedTuningCounts: Record<string, number>;
   killHeatRefund: number;
   clearHealAmount: number;
   rewardMultiplier: number;

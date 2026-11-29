@@ -1421,6 +1421,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             `card[${card.id}]: draftPolicy.minTide (${minTide}) is earlier than earliest armored tide (${earliestActive}), creating a dead-on-arrival card`,
           );
         }
+      } else if (effect.kind === 'alternating_salvo_polarity') {
+        const earliestArmored = earliestTideByArchetype.get('armored') ?? Number.POSITIVE_INFINITY;
+        if (Number.isFinite(earliestArmored) && minTide < earliestArmored) {
+          errors.push(
+            `card[${card.id}]: draftPolicy.minTide (${minTide}) is earlier than earliest armored tide (${earliestArmored}), leaving odd armor-shred shots dead-on-arrival`,
+          );
+        }
       } else if (effect.kind === 'splitter_frenzy_harvest') {
         const earliestNative = earliestTideByArchetype.get('splitter') ?? Number.POSITIVE_INFINITY;
         const earliestExtra = isFiniteNum(effect.minExtraTide)
@@ -1497,6 +1504,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           tuning.minTide > EXPECTED_TIDE_COUNT)
       ) {
         errors.push(`${tCtx}: minTide must be an integer in 1..${EXPECTED_TIDE_COUNT}`);
+      }
+      if (
+        tuning.maxStacks !== undefined &&
+        (!isFiniteNum(tuning.maxStacks) ||
+          !Number.isInteger(tuning.maxStacks) ||
+          tuning.maxStacks < 1)
+      ) {
+        errors.push(`${tCtx}: maxStacks must be a positive integer when specified`);
       }
       const eff = tuning.effect;
       if ((tuning.minTide ?? 1) <= 1 && eff.kind !== 'hull_repair' && eff.kind !== 'armor_penetration') {

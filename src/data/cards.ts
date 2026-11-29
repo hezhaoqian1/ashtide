@@ -110,7 +110,7 @@ const OVERHEAT_BLAST: UpgradeCardDef = {
     playstyleShift:
       '将「绝对避免过热」改写为「把热量攒到临界点、等前排压线后主动引爆清场」的周期性近防爆破打法。',
     tradeoffSummary:
-      '单发产热常驻提高 6% 压缩可控连射窗口，且额外 0.85 秒锁死造就长达 2.85~3.65 秒的哑火真空，300 单位外的烬喉远吐与后续疾冲会趁机倾泻伤害。',
+      '单发产热常驻提高 6% 压缩可控连射窗口，且额外 0.85 秒锁死造就长达 2.30~3.05 秒的哑火真空，300 单位外的烬喉远吐与后续疾冲会趁机倾泻伤害。',
     effects: [
       {
         kind: 'overheat_blast',
@@ -207,20 +207,20 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '热量低于 18% 时开火伤害提升至 126% 并额外获得 +14% 破甲；但被动散热速率降至 92%，且热量高于 36% 时开火伤害跌至 68%（冷膛/高热伤害倍率同步作用于燃雷焦区）。',
+      '热量低于 24% 时开火伤害提升至 132% 并额外获得 +18% 破甲；但被动散热速率降至 90%，且热量高于 50% 时开火伤害跌至 72%（冷膛/高热伤害倍率同步作用于燃雷焦区）。',
     playstyleShift:
-      '把按住不放的持续倾泻改写为严苛的「冷膛点射循环」：只在 18% 冰冷热量线以下打出 1~2 发高穿重击，并承担更慢的回冷停火空窗，绝不贪枪连发。',
+      '把按住不放的持续倾泻改写为严苛的「冷膛点射循环」：只在 24% 冰冷热量线以下打出 1~2 发高穿重击，并承担更慢的回冷停火空窗，绝不贪枪连发。',
     tradeoffSummary:
-      '被动散热永久降为 92% 压缩整体续航，高压潮下若慌乱按死扳机令热量越过 36%，单发与燃雷焦区输出立刻缩水至 68% 且极易雪崩掉伤。',
+      '被动散热永久降为 90% 压缩整体续航，高压潮下若慌乱按死扳机令热量越过 50%，单发与燃雷焦区输出立刻缩水至 72% 且极易雪崩掉伤。',
     effects: [
       {
         kind: 'cold_bore_burst',
-        coldThreshold: 18,
-        coldDamageMultiplier: 1.26,
-        coldArmorShredBonus: 0.14,
-        hotThreshold: 36,
-        hotDamageMultiplier: 0.68,
-        passiveCoolMultiplier: 0.92,
+        coldThreshold: 24,
+        coldDamageMultiplier: 1.32,
+        coldArmorShredBonus: 0.18,
+        hotThreshold: 50,
+        hotDamageMultiplier: 0.72,
+        passiveCoolMultiplier: 0.9,
       },
     ],
   },
@@ -241,16 +241,16 @@ const CHARGE_CAPACITOR: UpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '射速降至 54%，将每次击发蓄压为 158% 伤害、贯穿 +1、击退 155% 的重型穿甲荷载，但单发产热同步升至 172%（不适用于燃雷迫炮与断脊重轨炮）。',
+      '射速降至 56%，将每次击发蓄压为 160% 伤害、贯穿 +1、击退 155% 的重型贯穿荷载，但单发产热同步升至 172%（仅适用于骤雨机炮与裂口霰炮）。',
     playstyleShift:
-      '把高频倾泻炮台重塑为沉稳的蓄压穿线重炮：放弃单点射速优势，耐心等灰者排成纵列后用额外贯穿与重击退一发砸退整条战线。',
+      '把高频倾泻或近距多弹片炮台重塑为沉稳的蓄压穿线重炮：放弃高频容错，耐心等灰者排成纵列后用额外贯穿与重击退一发砸退整条战线。',
     tradeoffSummary:
-      '单目标裸 DPS 净降至 85.3% 且开火空窗近乎翻倍，面对分散高速疾足与裂灰幼体时一旦偏枪或只命中 1 人将明显落后基线并易被贴脸突破。',
+      '单目标裸 DPS 净降至 89.6% 且开火空窗大幅拉长，面对分散高速疾足与裂灰幼体时一旦偏枪或只命中 1 人将明显落后基线并易被贴脸突破。',
     effects: [
       {
         kind: 'charge_release_cadence',
-        fireRateMultiplier: 0.54,
-        damageMultiplier: 1.58,
+        fireRateMultiplier: 0.56,
+        damageMultiplier: 1.6,
         pierceBonus: 1,
         knockbackMultiplier: 1.55,
         heatPerShotMultiplier: 1.72,
@@ -261,7 +261,7 @@ const CHARGE_CAPACITOR: UpgradeCardDef = {
     minTide: 1,
     maxStacks: 1,
     powerBudget: 6,
-    excludedTurrets: ['cinderlob', 'ridgebreaker'],
+    excludedTurrets: ['cinderlob', 'ridgebreaker', 'ashlance', 'tidereel'],
   },
 };
 
@@ -275,25 +275,25 @@ const ALTERNATING_BARRELS: UpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '奇数发为破甲膛（72% 伤害、+60% 破甲、击退归零），偶数发为重轰膛（128% 伤害、击退倍率 2.35x、全层破甲归零），两膛严格交替击发（不影响燃雷留地焦区）。',
+      '奇数发为破甲膛（86% 伤害、+60% 破甲、击退归零），偶数发为重轰膛（114% 伤害、击退倍率 2.35x、全层破甲归零），两膛严格交替击发（第 5 潮起出现，不影响燃雷留地焦区）。',
     playstyleShift:
-      '强制建立「奇破甲、偶重轰」的双拍切靶节奏：奇数发喂给带盾的熔甲重灰掀壳，下一拍立刻把 128% 高伤重击退的偶数发甩向无甲高危目标或贴脸疾足。',
+      '强制建立「奇破甲、偶重轰」的双拍切靶节奏：奇数发喂给带盾的熔甲重灰掀壳，下一拍立刻把 114% 高伤重击退的偶数发甩向无甲高危目标或贴脸疾足。',
     tradeoffSummary:
       '若盲目站桩硬盯单目标，两发均伤无额外增益且奇数发零击退、偶数发零破甲（贯灰递进破甲同步归零），节奏错位攻防俱亏。',
     effects: [
       {
         kind: 'alternating_salvo_polarity',
-        oddDamageMultiplier: 0.72,
+        oddDamageMultiplier: 0.86,
         oddArmorShredBonus: 0.6,
         oddKnockbackMultiplier: 0,
-        evenDamageMultiplier: 1.28,
+        evenDamageMultiplier: 1.14,
         evenKnockbackMultiplier: 2.35,
         evenArmorShredMultiplier: 0,
       },
     ],
   },
   draftPolicy: {
-    minTide: 2,
+    minTide: 5,
     maxStacks: 1,
     powerBudget: 6,
   },
@@ -484,7 +484,7 @@ const REACTIVE_COUNTERBARRAGE: UpgradeCardDef = {
     ],
   },
   draftPolicy: {
-    minTide: 2,
+    minTide: 1,
     maxStacks: 1,
     powerBudget: 6,
     excludedTurrets: ['ashrain'],
@@ -567,16 +567,16 @@ const NARROW_CHOKE: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '将公路刷怪横向宽度压缩至 62% 形成狭窄断桥咽喉，但全局所有灰者的生命与护盾同步提升至 122%（不适用于无贯穿单点骤雨与宽扇裂口）。',
+      '将公路刷怪横向宽度压缩至 67% 形成狭窄断桥咽喉，但全局所有灰者的生命与护盾同步提升至 126%（不适用于无贯穿单点骤雨与宽扇裂口）。',
     playstyleShift:
       '直接重塑战场几何格局：用单怪更厚换取极高纵列与聚拢密度，把直线贯穿、迫炮焦区、跳弹链与回旋刃幅的群伤效率推向极限。',
     tradeoffSummary:
-      '全潮灰者血盾同步膨胀 22%，一旦未能借狭窄咽喉打满多目标贯穿或范围覆盖，更厚的战线会将炮管一路拖进过热死循环。',
+      '全潮灰者血盾同步膨胀 26%，一旦未能借狭窄咽喉打满多目标贯穿或范围覆盖，更厚的战线会将炮管一路拖进过热死循环。',
     effects: [
       {
         kind: 'corridor_chokepoint_compression',
-        spawnWidthMultiplier: 0.62,
-        enemyHpMultiplier: 1.22,
+        spawnWidthMultiplier: 0.67,
+        enemyHpMultiplier: 1.26,
       },
     ],
   },
@@ -632,24 +632,24 @@ const GLASS_BOUNTY: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '全局灰者生命与护盾降至 80%，但灰者移速大幅提至 115% 且炮体承受的全部伤害（含过热自灼）放大至 180%。',
+      '全局灰者生命与护盾降至 82%，但灰者移速大幅提至 118% 且炮体承受的全部伤害（含过热自灼）放大至 185%。',
     playstyleShift:
-      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过一发/两发斩杀线，任何失误都被 1.8 倍剧痛瞬间惩罚。',
+      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过一发/两发斩杀线，任何失误都被 1.85 倍剧痛瞬间惩罚。',
     tradeoffSummary:
-      '敌潮提速 15% 令留给反应与散热的窗口大幅缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.80 倍剧痛结算，容错被压缩到刀锋边缘。',
+      '敌潮提速 18% 令留给反应与散热的窗口大幅缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.85 倍剧痛结算，容错被压缩到刀锋边缘。',
     effects: [
       {
         kind: 'mutual_fragility_pact',
-        enemyHpMultiplier: 0.8,
-        incomingDamageMultiplier: 1.8,
-        enemySpeedMultiplier: 1.15,
+        enemyHpMultiplier: 0.82,
+        incomingDamageMultiplier: 1.85,
+        enemySpeedMultiplier: 1.18,
       },
     ],
   },
   draftPolicy: {
     minTide: 1,
     maxStacks: 1,
-    powerBudget: 7,
+    powerBudget: 6,
   },
 };
 

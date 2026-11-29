@@ -429,6 +429,15 @@ export function generateFieldTuningOffer(
     Number.isFinite(options.currentArmorShred) &&
     options.currentArmorShred >= 1 - 1e-6;
 
+  const getOwnedTuningCount = (id: string): number => {
+    const counts = options.ownedTuningCounts;
+    if (counts === undefined) {
+      return 0;
+    }
+    const raw = counts instanceof Map ? counts.get(id) : (counts as Readonly<Record<string, number>>)[id];
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+  };
+
   const seen = new Set<string>();
   const pool: FieldTuningDef[] = [];
   for (const tuning of options.tunings) {
@@ -439,6 +448,12 @@ export function generateFieldTuningOffer(
 
     const minTide = tuning.minTide ?? 1;
     if (tideNum !== undefined && tideNum < minTide) {
+      continue;
+    }
+    if (
+      tuning.maxStacks !== undefined &&
+      (!Number.isFinite(tuning.maxStacks) || getOwnedTuningCount(tuning.id) >= tuning.maxStacks)
+    ) {
       continue;
     }
     if (isFullHp && tuning.effect.kind === 'hull_repair') {
