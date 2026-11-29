@@ -71,9 +71,9 @@ export interface RenderWorldSnapshot {
   readonly height: number;
   readonly road: RenderRoadBounds;
   readonly phase: BattlePhase;
-  readonly wave: number;
-  readonly totalWaves: number;
-  readonly waveProgress: number;
+  readonly tide: number;
+  readonly totalTides: number;
+  readonly tideProgress: number;
   readonly kills: number;
   readonly turret: RenderTurretSnapshot;
   readonly enemies: readonly RenderEnemySnapshot[];
@@ -135,16 +135,16 @@ export interface RenderTurretHitEvent {
   readonly hpRemaining: number;
 }
 
-export interface RenderWaveStartEvent {
-  readonly type: 'wave_start';
-  readonly wave: number;
-  readonly totalWaves: number;
+export interface RenderTideStartEvent {
+  readonly type: 'tide_start';
+  readonly tide: number;
+  readonly totalTides: number;
 }
 
-export interface RenderWaveClearEvent {
-  readonly type: 'wave_clear';
-  readonly wave: number;
-  readonly totalWaves: number;
+export interface RenderTideClearEvent {
+  readonly type: 'tide_clear';
+  readonly tide: number;
+  readonly totalTides: number;
 }
 
 export interface RenderBossSpawnEvent {
@@ -152,7 +152,7 @@ export interface RenderBossSpawnEvent {
   readonly targetId: string;
   readonly x: number;
   readonly y: number;
-  readonly wave: number;
+  readonly tide: number;
 }
 
 export type RenderSimEvent =
@@ -161,13 +161,13 @@ export type RenderSimEvent =
   | RenderKillEvent
   | RenderOverheatEvent
   | RenderTurretHitEvent
-  | RenderWaveStartEvent
-  | RenderWaveClearEvent
+  | RenderTideStartEvent
+  | RenderTideClearEvent
   | RenderBossSpawnEvent;
 
 export interface SimPresentationAdapter<TSimSnapshot, TSimEvent> {
   toRenderSnapshot(simSnapshot: TSimSnapshot): RenderWorldSnapshot;
-  toRenderEvents(simEvents: readonly TSimEvent[]): RenderSimEvent[];
+  toRenderEvents(simEvents: readonly TSimEvent[], simSnapshot?: TSimSnapshot): RenderSimEvent[];
 }
 
 export function createIdentityAdapter(): SimPresentationAdapter<

@@ -253,8 +253,8 @@ export class FeedbackPipeline {
           this.screenShake.addTrauma(BOSS_SPAWN_TRAUMA, 0, 1, true);
           break;
         }
-        case 'wave_start':
-        case 'wave_clear': {
+        case 'tide_start':
+        case 'tide_clear': {
           break;
         }
       }

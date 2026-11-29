@@ -12,13 +12,17 @@ import {
   clamp01,
   createHitMomentPreviewFrame,
   createIdentityAdapter,
+  createSimPresentationAdapter,
   createStaticPreviewFrame,
+  mapKillEnemyKind,
   normalizeAccessibility,
   normalizeFeelConfig,
   renderBattleCanvas,
   resolveHitFlashDurationMs,
-} from '../index';
-import type { RenderSimEvent } from '../index';
+} from '../src/render/index';
+import type { RenderSimEvent } from '../src/render/index';
+import { createSimState, stepSim } from '../src/sim/index';
+import type { AsherArchetype, SimEvent, SimPhase } from '../src/sim/types';
 
 interface TextDrawOp {
   readonly text: string;
@@ -277,6 +281,150 @@ describe('contracts & config helpers', () => {
     const copied = adapter.toRenderEvents(frame.events);
     expect(copied).toEqual(frame.events);
     expect(copied).not.toBe(frame.events);
+  });
+
+  it('simPresentationAdapter maps all archetypes, phases, weapons, and events with state context', () => {
+    const adapter = createSimPresentationAdapter();
+    const sim = createSimState(20261129, { totalTides: 12 });
+
+    // Exercise all 6 SimPhase mappings (including intermission -> combat)
+    const phaseMap: ReadonlyArray<readonly [SimPhase, string]> = [
+      ['combat', 'combat'],
+      ['intermission', 'combat'],
+      ['upgrade', 'upgrade'],
+      ['boss_intro', 'boss_intro'],
+      ['victory', 'victory'],
+      ['defeat', 'defeat'],
+    ];
+    for (const [simPhase, expected] of phaseMap) {
+      sim.phase = simPhase;
+      expect(adapter.toRenderSnapshot(sim).phase).toBe(expected);
+    }
+    sim.phase = 'combat';
+
+    // Exercise weapon ID mappings including scatter_gun and unknown fallback
+    const weaponCases: ReadonlyArray<readonly [string, string]> = [
+      ['heavy_cannon', 'heavy_cannon'],
+      ['ridgebreaker', 'heavy_cannon'],
+      ['scattergun', 'scattergun'],
+      ['scatter_gun', 'scattergun'],
+      ['pierce_lance', 'pierce_lance'],
+      ['boomerang_blade', 'boomerang_blade'],
+      ['incendiary_mortar', 'incendiary_mortar'],
+      ['cinderlob', 'incendiary_mortar'],
+      ['autocannon', 'autocannon'],
+      ['ashrain', 'autocannon'],
+      ['unknown_proto', 'autocannon'],
+    ];
+    for (const [weaponId, expected] of weaponCases) {
+      sim.turret.spec = { ...sim.turret.spec, id: weaponId };
+      expect(adapter.toRenderSnapshot(sim).turret.weaponId).toBe(expected);
+    }
+
+    // Exercise all 6 AsherArchetype mappings + cached entity archetype lookup for kill
+    const archetypes: ReadonlyArray<readonly [AsherArchetype, boolean, string]> = [
+      ['crawler', false, 'crawler'],
+      ['sprinter', false, 'rusher'],
+      ['armored', false, 'armored'],
+      ['splitter', false, 'splitter'],
+      ['spitter', false, 'spitter'],
+      ['warden', false, 'boss'],
+      ['crawler', true, 'boss'],
+    ];
+    sim.tide = 10;
+    sim.turret.heat = 82;
+    sim.turret.spec = { ...sim.turret.spec, id: 'scatter_gun', maxHeat: 120 };
+    sim.ashers = archetypes.map(([archetype, isBoss], idx) => ({
+      id: 100 + idx,
+      kind: `custom_unit_${idx}`,
+      name: `u${idx}`,
+      archetype,
+      x: 200 + idx * 20,
+      y: 300,
+      vx: 0,
+      vy: 40,
+      radius: 18,
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.2,
+      speed: 40,
+      contactDamage: 10,
+      reward: 10,
+      isBoss,
+      formIndex: 0,
+      hitFlashMs: 0,
+    }));
+    const snap = adapter.toRenderSnapshot(sim);
+    expect(snap.enemies.map((e) => e.kind)).toEqual(archetypes.map(([, , expected]) => expected));
+
+    // Exercise all 9 SimEvent variants using cached context (1-arg call) and explicit overrides
+    const allEvents: readonly SimEvent[] = [
+      { type: 'fire', tick: 1, weaponId: 'scatter_gun', muzzleX: 270, muzzleY: 826, angle: -Math.PI / 2, heatRatio: 0.5 },
+      { type: 'hit', tick: 1, targetId: 101, x: 220, y: 300, damage: 24, isCrit: false, shieldDamage: 0, hpDamage: 24, armorMitigated: 0, hardness: 0, piercedCount: 0, angle: -Math.PI / 2, flashMs: 80 },
+      { type: 'hit', tick: 1, targetId: 102, x: 240, y: 300, damage: 12, isCrit: false, shieldDamage: 12, hpDamage: 0, armorMitigated: 8, hardness: 1, piercedCount: 1, angle: -Math.PI / 2, flashMs: 36 },
+      { type: 'kill', tick: 1, targetId: 101, kind: 'custom_unit_1', x: 220, y: 300, radius: 18, angle: -Math.PI / 2, overkillDamage: 4, isCrit: false, isBoss: false, isSplit: false, reward: 10 },
+      { type: 'kill', tick: 1, targetId: 999, kind: 'ash_spitter_v2', x: 260, y: 300, radius: 18, angle: -Math.PI / 2, overkillDamage: 0, isCrit: false, isBoss: false, isSplit: false, reward: 10 },
+      { type: 'overheat', tick: 1, entered: true },
+      { type: 'overheat', tick: 1, entered: false },
+      { type: 'turret_hit', tick: 1, targetId: 100, damage: 12, remainingHp: 88, sourceX: 270, sourceY: 820 },
+      { type: 'tide_start', tick: 1, tide: 10, totalTides: 12, isBossTide: true },
+      { type: 'tide_clear', tick: 1, tide: 10 },
+      { type: 'boss_spawn', tick: 1, bossId: 500, name: '执潮者', formIndex: 2, x: 270, y: 120 },
+      { type: 'run_end', tick: 1, outcome: 'victory', finalTide: 12, kills: 40, score: 1000 },
+    ];
+    const mapped = adapter.toRenderEvents(allEvents);
+    expect(mapped.length).toBe(10); // overheat(entered:false) and run_end omitted
+    expect(mapped[0]).toMatchObject({ type: 'fire', weaponId: 'scattergun' });
+    expect(mapped[1]).toMatchObject({ type: 'hit', armorMitigated: false });
+    expect(mapped[2]).toMatchObject({ type: 'hit', armorMitigated: true });
+    expect(mapped[3]).toMatchObject({ type: 'kill', kind: 'rusher' }); // resolved via cached snapshot map
+    expect(mapped[4]).toMatchObject({ type: 'kill', kind: 'spitter' }); // fallback mapKillEnemyKind
+    expect(mapped[5]).toMatchObject({ type: 'overheat', x: 270, y: 860, heat: 82, maxHeat: 120 });
+    expect(mapped[6]).toMatchObject({ type: 'turret_hit', x: 270, y: 860, angle: Math.PI / 2 });
+    expect(mapped[7]).toMatchObject({ type: 'tide_start', tide: 10, totalTides: 12 });
+    expect(mapped[8]).toMatchObject({ type: 'tide_clear', tide: 10, totalTides: 12 });
+    expect(mapped[9]).toMatchObject({ type: 'boss_spawn', targetId: '500', tide: 10 });
+
+    // Without state context, turret_hit gracefully falls back to downward impact angle Math.PI / 2 (never 0)
+    const statelessAdapter = createSimPresentationAdapter();
+    const statelessEvents = statelessAdapter.toRenderEvents([
+      { type: 'turret_hit', tick: 2, targetId: 1, damage: 10, remainingHp: 90, sourceX: 200, sourceY: 820 },
+    ]);
+    expect(statelessEvents[0]).toMatchObject({ type: 'turret_hit', angle: Math.PI / 2 });
+    expect(mapKillEnemyKind('unknown_id', false, true)).toBe('splitter');
+    expect(mapKillEnemyKind('warden_mk2', false, false)).toBe('boss');
+
+    // End-to-end live sim -> adapter -> FeedbackPipeline -> renderBattleCanvas smoke test
+    const liveSim = createSimState(20261129);
+    const liveAdapter = createSimPresentationAdapter();
+    const livePipeline = new FeedbackPipeline({ seed: 20261129 });
+    let hitObserved = false;
+    for (let tick = 0; tick < 180; tick += 1) {
+      const target = liveSim.ashers[0];
+      const events = stepSim(liveSim, {
+        aimX: target ? target.x : 270,
+        aimY: target ? target.y : 200,
+        holdFire: true,
+      });
+      const renderSnap = liveAdapter.toRenderSnapshot(liveSim);
+      livePipeline.setRoadBounds(renderSnap.road);
+      const renderEvs = liveAdapter.toRenderEvents(events, liveSim);
+      if (renderEvs.some((e) => e.type === 'hit')) {
+        hitObserved = true;
+      }
+      livePipeline.ingest(renderEvs);
+      livePipeline.step(1000 / 60);
+    }
+    expect(hitObserved).toBe(true);
+    const mock = createMockCanvasContext();
+    renderBattleCanvas(mock.ctx, liveAdapter.toRenderSnapshot(liveSim), livePipeline, {
+      showMinimalHud: true,
+    });
+    expect(mock.record.nanCalls).toBe(0);
+    expect(mock.record.saveDepth).toBe(0);
   });
 
   it('clamp01 and normalizers safely bound NaN, Infinity, and out-of-range values', () => {
@@ -1038,7 +1186,7 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
 
     // boss_spawn triggers heavy channel shake (0.62 trauma)
     fidelity.reset();
-    fidelity.ingest([{ type: 'boss_spawn', targetId: 'boss-5', x: 640, y: 120, wave: 5 }]);
+    fidelity.ingest([{ type: 'boss_spawn', targetId: 'boss-5', x: 640, y: 120, tide: 5 }]);
     expect(fidelity.screenShake.trauma).toBeCloseTo(0.62, 5);
     expect(fidelity.screenShake.isHeavyActive).toBe(true);
   });
@@ -1220,8 +1368,8 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
         ...base.snapshot,
         width: 960,
         height: 640,
-        wave: Number.NaN,
-        totalWaves: Number.POSITIVE_INFINITY,
+        tide: Number.NaN,
+        totalTides: Number.POSITIVE_INFINITY,
         kills: Number.NaN,
         road: { left: 180, right: 780, top: 0, bottom: 640, orientation: 'vertical' },
         turret: { ...base.snapshot.turret, aimAngle: Number.NaN },

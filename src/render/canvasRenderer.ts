@@ -1244,13 +1244,13 @@ function drawMinimalHud(
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    const safeWave = Math.max(0, Math.round(finiteOr(snapshot.wave, 0)));
-    const safeTotalWaves = Math.max(0, Math.round(finiteOr(snapshot.totalWaves, 0)));
+    const safeTide = Math.max(0, Math.round(finiteOr(snapshot.tide, 0)));
+    const safeTotalTides = Math.max(0, Math.round(finiteOr(snapshot.totalTides, 0)));
     const safeKills = Math.max(0, Math.round(finiteOr(snapshot.kills, 0)));
 
     ctx.fillStyle = PALETTE.hud.textPrimary;
     ctx.font = '800 16px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText(`第 ${safeWave} / ${safeTotalWaves} 潮`, rx + 12, pad + 10);
+    ctx.fillText(`第 ${safeTide} / ${safeTotalTides} 潮`, rx + 12, pad + 10);
 
     ctx.fillStyle = PALETTE.hud.textMuted;
     ctx.font = '700 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
@@ -1262,7 +1262,7 @@ function drawMinimalHud(
     ctx.fillStyle = PALETTE.road.void;
     ctx.fillRect(progX, pad + 42, progW, 7);
     ctx.fillStyle = PALETTE.turret.trim;
-    ctx.fillRect(progX, pad + 42, progW * clamp01(snapshot.waveProgress), 7);
+    ctx.fillRect(progX, pad + 42, progW * clamp01(snapshot.tideProgress), 7);
 
     if (pipeline.hitstop.isFrozen) {
       ctx.fillStyle = PALETTE.damageNumber.crit;
