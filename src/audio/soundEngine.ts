@@ -58,6 +58,9 @@ const BOSS_PHASE_CHANGE_THROTTLE_MS = 120;
 const BOSS_DEATH_THROTTLE_MS = 180;
 const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
+export const REDLINE_WARN_COOLDOWN_MS = 900;
+export const HEAT_VENT_COOLDOWN_MS = 260;
+export const OVERHEAT_LOCKED_CLICK_COOLDOWN_MS = 280;
 const SPITTER_SPIT_THROTTLE_MS = 110;
 const SPLITTER_RUPTURE_THROTTLE_MS = 90;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
@@ -429,7 +432,7 @@ export class ProceduralSoundEngine {
     for (const event of events) {
       switch (event.type) {
         case 'fire':
-          this.playFire(event.weaponId, event.heatRatio);
+          this.playFire(event.weaponId, event.heatRatio, event.inRedline);
           break;
         case 'hit':
           this.playHit({
@@ -482,7 +485,7 @@ export class ProceduralSoundEngine {
     }
   }
 
-  playFire(weaponId: string, heatRatio = 0): boolean {
+  playFire(weaponId: string, heatRatio = 0, inRedlineOverride?: boolean): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
@@ -533,25 +536,41 @@ export class ProceduralSoundEngine {
       case 'autocannon': {
         const base = dbToGain(-11);
         const clampedHeat = clamp01(heatRatio);
+        const inRedline =
+          typeof inRedlineOverride === 'boolean'
+            ? inRedlineOverride
+            : clampedHeat >= 0.7 && clampedHeat <= 0.9;
         const heatLift = clampedHeat > 0.7 ? 1 + ((clampedHeat - 0.7) / 0.3) * 0.22 : 1;
         const effectivePitch = pitch * heatLift;
+        const tones: ToneLayerSpec[] = [
+          {
+            shape: 'triangle',
+            startHz: 320 * effectivePitch,
+            endHz: 120 * effectivePitch,
+            durationSec: 0.06,
+            attackSec: 0.001,
+            peakGain: base * (inRedline ? 0.88 : 0.8),
+          },
+        ];
+        if (inRedline) {
+          // Crisp resonant chamber overtone when firing inside the [70%, 90%] +45% redline sweet spot
+          tones.push({
+            shape: 'sine',
+            startHz: 640 * effectivePitch,
+            endHz: 390 * effectivePitch,
+            durationSec: 0.055,
+            attackSec: 0.001,
+            peakGain: base * 0.42,
+          });
+        }
         return this.renderVoice(
-          [
-            {
-              shape: 'triangle',
-              startHz: 320 * effectivePitch,
-              endHz: 120 * effectivePitch,
-              durationSec: 0.06,
-              attackSec: 0.001,
-              peakGain: base * 0.8,
-            },
-          ],
+          tones,
           [
             {
               color: 'white',
               durationSec: 0.06,
               attackSec: 0.001,
-              peakGain: base * 0.55,
+              peakGain: base * (inRedline ? 0.62 : 0.55),
               filter: {
                 type: 'highpass',
                 startHz: 1800 * effectivePitch,
@@ -1893,6 +1912,187 @@ export class ProceduralSoundEngine {
         },
       ],
       [],
+      slot,
+    );
+  }
+
+  playRedlineWarnPulse(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'redline_warn_pulse',
+      throttleMs: REDLINE_WARN_COOLDOWN_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    return this.renderVoice(
+      [
+        // Tight metallic tick 1: crisp rising thermal chirp (1180Hz -> 1420Hz, 36ms)
+        {
+          shape: 'triangle',
+          startHz: 1180,
+          endHz: 1420,
+          startOffsetSec: 0,
+          durationSec: 0.036,
+          attackSec: 0.002,
+          peakGain: 0.052,
+          filter: {
+            type: 'bandpass',
+            startHz: 1650,
+            q: 2.6,
+          },
+        },
+        // Tight metallic tick 2 (+58ms): stepped-up imminent-overheat chirp (1360Hz -> 1680Hz, 42ms)
+        {
+          shape: 'triangle',
+          startHz: 1360,
+          endHz: 1680,
+          startOffsetSec: 0.058,
+          durationSec: 0.042,
+          attackSec: 0.002,
+          peakGain: 0.062,
+          filter: {
+            type: 'bandpass',
+            startHz: 1950,
+            q: 2.8,
+          },
+        },
+      ],
+      [],
+      slot,
+    );
+  }
+
+  playHeatVent(isKillVent = false): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'heat_vent',
+      throttleMs: HEAT_VENT_COOLDOWN_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    if (isKillVent) {
+      return this.renderVoice(
+        [
+          // Brighter metallic relief valve pop for kill-vent heat refund (32ms)
+          {
+            shape: 'triangle',
+            startHz: 2480,
+            endHz: 1480,
+            durationSec: 0.032,
+            attackSec: 0.001,
+            peakGain: 0.026,
+          },
+        ],
+        [
+          // Brisk pneumatic steam-release hiss (bandpass 3600Hz -> 1650Hz, Q = 2.4, 88ms)
+          {
+            color: 'white',
+            durationSec: 0.088,
+            attackSec: 0.003,
+            peakGain: 0.062,
+            filter: {
+              type: 'bandpass',
+              startHz: 3600,
+              endHz: 1650,
+              q: 2.4,
+            },
+          },
+        ],
+        slot,
+      );
+    }
+
+    return this.renderVoice(
+      [
+        // Subtle metallic relief valve tick for active [Space] barrel cooling (24ms)
+        {
+          shape: 'triangle',
+          startHz: 1720,
+          endHz: 1120,
+          durationSec: 0.024,
+          attackSec: 0.001,
+          peakGain: 0.017,
+        },
+      ],
+      [
+        // Gentle pneumatic steam-release hiss (bandpass 2800Hz -> 1350Hz, Q = 2.0, 72ms)
+        {
+          color: 'white',
+          durationSec: 0.072,
+          attackSec: 0.004,
+          peakGain: 0.048,
+          filter: {
+            type: 'bandpass',
+            startHz: 2800,
+            endHz: 1350,
+            q: 2.0,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playOverheatLockedClick(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'overheat_locked_click',
+      throttleMs: OVERHEAT_LOCKED_CLICK_COOLDOWN_MS,
+      priority: 1,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    // Crisp dry-fire jammed-breech metallic clack when clicking while overheated
+    return this.renderVoice(
+      [
+        {
+          shape: 'square',
+          startHz: 240,
+          endHz: 135,
+          durationSec: 0.022,
+          attackSec: 0.001,
+          peakGain: 0.055,
+          filter: {
+            type: 'bandpass',
+            startHz: 950,
+            q: 2.2,
+          },
+        },
+      ],
+      [
+        {
+          color: 'white',
+          durationSec: 0.028,
+          attackSec: 0.001,
+          peakGain: 0.042,
+          filter: {
+            type: 'bandpass',
+            startHz: 2400,
+            endHz: 1400,
+            q: 3.0,
+          },
+        },
+      ],
       slot,
     );
   }

@@ -211,6 +211,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.damage);
     h = hashFloat64(h, p.baseDamage);
     h = hashBool(h, p.isCrit);
+    h = hashBool(h, p.inRedline === true);
     h = hashInt32(h, p.pierceLeft);
     h = hashInt32(h, p.piercedCount);
     h = hashInt32(h, p.bouncesLeft);

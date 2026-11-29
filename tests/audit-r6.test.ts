@@ -353,6 +353,7 @@ interface SceneInternals {
   worldGfx: AuditMockGraphics;
   fxGfx: AuditMockGraphics;
   hudGfx: AuditMockGraphics;
+  a11yPillsGfx: AuditMockGraphics;
   overlayGfx: AuditMockGraphics;
   overheatReticleLabel: AuditMockText;
   visualTimeMs: number;
@@ -580,7 +581,7 @@ describe('R6 Strict Quality Audit Reproduction Suite', () => {
       s.renderHud();
       const haloFill = s.fxGfx.fills.find((f) => f.color === 0xef4444);
       haloAlphas.push(haloFill?.alpha ?? 0);
-      const borderLine = s.hudGfx.lines.find((l) => l.color === 0xff3b3b);
+      const borderLine = s.hudGfx.lines.find((l) => l.width === 5 && l.color === 0xf87171);
       hudBorderAlphas.push(borderLine?.alpha ?? 0);
     }
     const countPeaks = (series: readonly number[]): number => {
@@ -592,7 +593,9 @@ describe('R6 Strict Quality Audit Reproduction Suite', () => {
       }
       return count;
     };
-    // Both turret halo and full-screen 4-edge HUD border must be <= 2 peaks in 1000ms (< 3.0 Hz WCAG Red Flash limit)
+    // Guard against vacuous zero series AND enforce <= 2 peaks in 1000ms (< 3.0 Hz WCAG Red Flash limit)
+    expect(haloAlphas.some((a) => a > 0)).toBe(true);
+    expect(hudBorderAlphas.some((a) => a > 0)).toBe(true);
     expect(countPeaks(haloAlphas)).toBeLessThanOrEqual(2);
     expect(countPeaks(hudBorderAlphas)).toBeLessThanOrEqual(2);
   });
@@ -608,7 +611,7 @@ describe('R6 Strict Quality Audit Reproduction Suite', () => {
     // Render HUD with muted/disabled pills so inactive borders & inactive pips are exercised too
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, shakeEnabled: false, shakeIntensity: 0, flashEnabled: false, flashIntensity: 0 };
     s.renderHud();
-    const pillBorderColors = s.hudGfx.lines
+    const pillBorderColors = s.a11yPillsGfx.lines
       .filter((l) => Math.abs(l.width - 1.2) < 1e-4)
       .map((l) => `#${l.color.toString(16).padStart(6, '0')}`);
     expect(pillBorderColors.length).toBeGreaterThanOrEqual(3);
@@ -617,7 +620,7 @@ describe('R6 Strict Quality Audit Reproduction Suite', () => {
     }
     // Inactive intensity pips inside #181c23 pill body must also meet WCAG 1.4.11 >= 3.0:1
     const inactivePipHex = `#${(0x606c80).toString(16).padStart(6, '0')}`;
-    expect(s.hudGfx.fills.some((f) => f.color === 0x606c80)).toBe(true);
+    expect(s.a11yPillsGfx.fills.some((f) => f.color === 0x606c80)).toBe(true);
     expect(contrastRatio(inactivePipHex, '#181c23')).toBeGreaterThanOrEqual(3.0);
 
     // Lightened hard-hit non-flash cue has >= 4.0:1 contrast over armored hull #475569

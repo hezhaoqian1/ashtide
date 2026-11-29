@@ -220,6 +220,7 @@ export interface Projectile {
   damage: number;
   baseDamage: number;
   isCrit: boolean;
+  inRedline?: boolean;
   pierceLeft: number;
   piercedCount: number;
   bouncesLeft: number;
@@ -302,6 +303,7 @@ export interface FireEvent {
   readonly muzzleY: number;
   readonly angle: number;
   readonly heatRatio: number;
+  readonly inRedline?: boolean;
 }
 
 export interface HitEvent {

@@ -188,6 +188,7 @@ interface R7SceneAccess {
   worldGfx: R7MockGraphics;
   fxGfx: R7MockGraphics;
   hudGfx: R7MockGraphics;
+  a11yPillsGfx: R7MockGraphics;
   consumeSimEvents(events: readonly SimEvent[]): boolean;
   renderWorld(alpha?: number): void;
   renderHud(): void;
@@ -518,7 +519,7 @@ describe('R7 Independent 5-Category Audit Reproduction Suite (A1-A10)', () => {
     expect(contrastRatio(compositeHex(numToHex(hintBorder!.color), '#25282f', hintBorder!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
 
     // Muted shake brackets vs #181c23 pill fill
-    const mutedBracket = s.hudGfx.lines.find((l) => l.width === 1.5 && l.color === 0x8490a3);
+    const mutedBracket = s.a11yPillsGfx.lines.find((l) => l.width === 1.5 && l.color === 0x8490a3);
     expect(mutedBracket).toBeDefined();
     expect(contrastRatio(compositeHex('#8490a3', '#181c23', mutedBracket!.alpha), '#181c23')).toBeGreaterThanOrEqual(3.0);
 

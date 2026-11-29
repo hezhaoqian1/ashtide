@@ -356,6 +356,40 @@ describe('Net-Heat 4-tier manual fire-rate throttle & 70%~90% redline zone', () 
     expect(fireOnceAtHeat(90.0)).toBeCloseTo(100 * (1 + REDLINE_DAMAGE_BONUS), 4);
     expect(fireOnceAtHeat(90.5)).toBeCloseTo(100, 4);
 
+    // Projectiles carry deterministic inRedline flag for molten-gold tracer visual feedback
+    const rlState = createSimState(503, { enableUpgrades: false, tideProvider: makeDummyTideProvider() });
+    const coldState = createSimState(503, { enableUpgrades: false, tideProvider: makeDummyTideProvider() });
+    rlState.turret.heat = 80;
+    coldState.turret.heat = 20;
+    stepSim(rlState, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    stepSim(coldState, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    expect(rlState.projectiles[0]?.inRedline).toBe(true);
+    expect(coldState.projectiles[0]?.inRedline).toBe(false);
+    expect(adaptSimStateToRenderSnapshot(rlState).projectiles[0]?.inRedline).toBe(true);
+    expect(adaptSimStateToRenderSnapshot(coldState).projectiles[0]?.inRedline).toBeUndefined();
+    const rlHashBefore = hashSimState(rlState);
+    rlState.projectiles[0]!.inRedline = false;
+    expect(hashSimState(rlState)).not.toBe(rlHashBefore);
+
+    // FireEvent.inRedline matches pre-shot Projectile.inRedline even across 70% / 90% boundary crossings
+    const belowEdge = createSimState(504, { enableUpgrades: false, tideProvider: makeDummyTideProvider() });
+    belowEdge.turret.heat = 68.5; // +2.8 -> post-shot heatRatio >= 0.70, yet pre-shot is NOT redline
+    const evBelow = stepSim(belowEdge, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    const fireBelow = evBelow.find((e) => e.type === 'fire');
+    expect(belowEdge.projectiles[0]?.inRedline).toBe(false);
+    expect(fireBelow?.type === 'fire' ? fireBelow.inRedline : undefined).toBe(false);
+
+    const upperEdge = createSimState(505, { enableUpgrades: false, tideProvider: makeDummyTideProvider() });
+    upperEdge.turret.heat = 89.0; // +2.8 -> post-shot heatRatio > 0.90, yet pre-shot IS redline
+    const evUpper = stepSim(upperEdge, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    const fireUpper = evUpper.find((e) => e.type === 'fire');
+    expect(upperEdge.projectiles[0]?.inRedline).toBe(true);
+    expect(fireUpper?.type === 'fire' ? fireUpper.inRedline : undefined).toBe(true);
+    expect(adaptSimEventsToRenderEvents(evUpper, upperEdge).find((e) => e.type === 'fire')).toMatchObject({
+      type: 'fire',
+      inRedline: true,
+    });
+
     // Cease-fire (Space / holdFire:false) cools faster than Tier 0 firing, and overheat lockout cools even faster via overheatCoolRate
     const pauseState = createSimState(502, { enableUpgrades: false, tideProvider: makeDummyTideProvider() });
     const tier0State = createSimState(502, { enableUpgrades: false, tideProvider: makeDummyTideProvider() });
