@@ -123,6 +123,9 @@ export interface TideState {
   pendingUpgradeAfterClear: boolean;
   tideTick: number;
   pendingSpawns: PendingSpawn[];
+  bossWarningTicksLeft: number;
+  bossWarningName: string;
+  bossWarningEmitted: boolean;
 }
 
 export interface TurretState {
@@ -160,6 +163,7 @@ export interface Asher {
   isBoss: boolean;
   formIndex: number;
   hitFlashMs: number;
+  entranceComplete?: boolean;
   tidebringerId?: TidebringerId;
   phaseTransitionTicks?: number;
   stopRange?: number;
@@ -343,6 +347,16 @@ export interface TideClearEvent {
   readonly tide: number;
 }
 
+export interface BossWarningEvent {
+  readonly type: 'boss_warning';
+  readonly tick: number;
+  readonly tide: number;
+  readonly name: string;
+  readonly leadTicks: number;
+  readonly corridorCenterX: number;
+  readonly corridorHalfWidth: number;
+}
+
 export interface BossSpawnEvent {
   readonly type: 'boss_spawn';
   readonly tick: number;
@@ -413,6 +427,7 @@ export type SimEvent =
   | TurretHitEvent
   | TideStartEvent
   | TideClearEvent
+  | BossWarningEvent
   | BossSpawnEvent
   | BossPhaseChangeEvent
   | BossAbilityEvent

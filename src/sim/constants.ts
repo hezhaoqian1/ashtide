@@ -37,6 +37,10 @@ export const RICOCHET_SEARCH_SCALE = 1.15;
 export const INTERMISSION_COOL_MULTIPLIER = 1.6;
 export const PROJECTILE_DESPAWN_MARGIN = 64;
 export const TOP_ENGAGE_Y = 74;
+export const BOSS_ENGAGE_Y = 148;
+export const BOSS_ENTRANCE_SPEED_MULT = 1.9;
+export const BOSS_WARNING_LEAD_TICKS = 120;
+export const BOSS_CORRIDOR_HALF_WIDTH = 95;
 export const MIN_MOVING_ASHER_SPEED = 4;
 
 export const BASE_HIT_FLASH_MS = 80;
