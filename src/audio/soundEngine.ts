@@ -16,12 +16,15 @@ import type {
   AudioToneShape,
   AudioWeaponKind,
   BiquadFilterNodeLike,
+  BossWarningEventLike,
   DynamicsCompressorNodeLike,
   GainNodeLike,
   OscillatorNodeLike,
   PlayHitSoundOptions,
   ProceduralSoundEngineOptions,
 } from './types.ts';
+
+export type SoundEngineEvent = SimEvent | BossWarningEventLike;
 
 export const MAX_VOICES = MAX_AUDIO_VOICES;
 
@@ -49,6 +52,9 @@ const HIT_ARMORED_THROTTLE_MS = 40;
 const HIT_CRIT_THROTTLE_MS = 45;
 const KILL_THROTTLE_MS = 45;
 const TURRET_HIT_THROTTLE_MS = 120;
+const BOSS_WARNING_THROTTLE_MS = 1000;
+const BOSS_PHASE_CHANGE_THROTTLE_MS = 120;
+const BOSS_DEATH_THROTTLE_MS = 180;
 
 interface AudioContextConstructorLike {
   new (): AudioContextLike;
@@ -391,7 +397,7 @@ export class ProceduralSoundEngine {
     };
   }
 
-  consumeSimEvents(events: readonly SimEvent[]): void {
+  consumeSimEvents(events: readonly SoundEngineEvent[]): void {
     if (events.length === 0 || !this.canSynthesize()) {
       return;
     }
@@ -420,6 +426,9 @@ export class ProceduralSoundEngine {
           break;
         case 'turret_hit':
           this.playTurretHit();
+          break;
+        case 'boss_warning':
+          this.playBossWarningHorn();
           break;
         case 'boss_spawn':
           this.playBossSpawn();
@@ -782,14 +791,18 @@ export class ProceduralSoundEngine {
   }
 
   playKill(isBoss = false): boolean {
+    if (isBoss) {
+      return this.playBossDeathExplosion();
+    }
+
     if (!this.canSynthesize()) {
       return false;
     }
 
     const slot = this.prepareVoiceSlot({
-      throttleKey: isBoss ? 'kill:boss' : 'kill:normal',
+      throttleKey: 'kill:normal',
       throttleMs: KILL_THROTTLE_MS,
-      priority: isBoss ? 3 : 2,
+      priority: 2,
     });
     if (!slot) {
       return false;
@@ -797,31 +810,19 @@ export class ProceduralSoundEngine {
 
     const pitch = this.nextPitchFactor();
     const base = dbToGain(-6);
-    const durationSec = isBoss ? 0.32 : 0.17;
-
-    const tones: ToneLayerSpec[] = [
-      {
-        shape: 'sine',
-        startHz: 140 * pitch,
-        endHz: (isBoss ? 42 : 48) * pitch,
-        durationSec,
-        attackSec: 0.002,
-        peakGain: base * (isBoss ? 0.95 : 0.78),
-      },
-    ];
-    if (isBoss) {
-      tones.push({
-        shape: 'sine',
-        startHz: 72 * pitch,
-        endHz: 32 * pitch,
-        durationSec,
-        attackSec: 0.004,
-        peakGain: base * 0.7,
-      });
-    }
+    const durationSec = 0.17;
 
     return this.renderVoice(
-      tones,
+      [
+        {
+          shape: 'sine',
+          startHz: 140 * pitch,
+          endHz: 48 * pitch,
+          durationSec,
+          attackSec: 0.002,
+          peakGain: base * 0.78,
+        },
+      ],
       [
         {
           color: 'white',
@@ -832,6 +833,157 @@ export class ProceduralSoundEngine {
             type: 'bandpass',
             startHz: 1300 * pitch,
             endHz: 380 * pitch,
+            q: 1.1,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playBossDeathExplosion(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'kill:boss',
+      throttleMs: BOSS_DEATH_THROTTLE_MS,
+      priority: 4,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-4.5);
+
+    return this.renderVoice(
+      [
+        // Heavy primary sub-bass drop (68 Hz -> 26 Hz)
+        {
+          shape: 'sine',
+          startHz: 68,
+          endHz: 26,
+          startOffsetSec: 0,
+          durationSec: 0.32,
+          attackSec: 0.003,
+          peakGain: base * 0.72,
+        },
+        // Deep hull-collapse sub tail extending past secondary detonation
+        {
+          shape: 'sine',
+          startHz: 56,
+          endHz: 24,
+          startOffsetSec: 0.06,
+          durationSec: 0.56,
+          attackSec: 0.02,
+          sustainSec: 0.08,
+          peakGain: base * 0.42,
+        },
+        // Staggered secondary blast core punch (+140ms)
+        {
+          shape: 'sawtooth',
+          startHz: 145,
+          endHz: 38,
+          startOffsetSec: 0.14,
+          durationSec: 0.26,
+          attackSec: 0.002,
+          peakGain: base * 0.36,
+          filter: {
+            type: 'lowpass',
+            startHz: 780,
+            endHz: 150,
+            q: 1.4,
+          },
+        },
+        // High-passed metallic debris clatter transients (+260ms..+480ms)
+        {
+          shape: 'triangle',
+          startHz: 1720,
+          endHz: 1280,
+          startOffsetSec: 0.26,
+          durationSec: 0.075,
+          attackSec: 0.001,
+          peakGain: base * 0.18,
+          filter: {
+            type: 'highpass',
+            startHz: 1100,
+            q: 1.6,
+          },
+        },
+        {
+          shape: 'square',
+          startHz: 2380,
+          endHz: 1760,
+          startOffsetSec: 0.355,
+          durationSec: 0.08,
+          attackSec: 0.001,
+          peakGain: base * 0.13,
+          filter: {
+            type: 'highpass',
+            startHz: 1500,
+            q: 2.0,
+          },
+        },
+        {
+          shape: 'triangle',
+          startHz: 1490,
+          endHz: 1080,
+          startOffsetSec: 0.465,
+          durationSec: 0.095,
+          attackSec: 0.001,
+          peakGain: base * 0.15,
+          filter: {
+            type: 'highpass',
+            startHz: 1000,
+            q: 1.8,
+          },
+        },
+      ],
+      [
+        // Broadband explosion rumble burst
+        {
+          color: 'pink',
+          startOffsetSec: 0,
+          durationSec: 0.58,
+          attackSec: 0.004,
+          sustainSec: 0.06,
+          peakGain: base * 0.48,
+          filter: {
+            type: 'lowpass',
+            startHz: 1100,
+            midHz: 420,
+            midRatio: 0.4,
+            endHz: 140,
+            q: 0.9,
+          },
+        },
+        // Initial detonation shock crack
+        {
+          color: 'white',
+          startOffsetSec: 0,
+          durationSec: 0.19,
+          attackSec: 0.002,
+          peakGain: base * 0.34,
+          filter: {
+            type: 'bandpass',
+            startHz: 1500,
+            endHz: 380,
+            q: 0.8,
+          },
+        },
+        // Staggered secondary blast crack burst (+140ms)
+        {
+          color: 'white',
+          startOffsetSec: 0.14,
+          durationSec: 0.22,
+          attackSec: 0.002,
+          peakGain: base * 0.38,
+          filter: {
+            type: 'bandpass',
+            startHz: 2100,
+            endHz: 460,
             q: 1.1,
           },
         },
@@ -1003,6 +1155,141 @@ export class ProceduralSoundEngine {
     );
   }
 
+  playBossWarningHorn(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'boss_warning',
+      throttleMs: BOSS_WARNING_THROTTLE_MS,
+      priority: 4,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const ctx = this.ctx;
+    const voiceBus = this.voiceBus;
+    const pinkBuffer = this.pinkNoiseBuffer;
+    if (!ctx || !voiceBus || !pinkBuffer) {
+      return false;
+    }
+
+    const now = slot.nowSec;
+    const base = dbToGain(-4.5);
+    const durationSec = 1.05;
+    const attackSec = 0.14;
+
+    const nodes: AudioNodeLike[] = [];
+    const scheduledSources: ScheduledSourceEntry[] = [];
+
+    try {
+      const hornFilter = ctx.createBiquadFilter();
+      nodes.push(hornFilter);
+      this.configureFilter(
+        hornFilter,
+        {
+          type: 'lowpass',
+          startHz: 180,
+          midHz: 420,
+          midRatio: 0.28,
+          endHz: 140,
+          q: 1.6,
+        },
+        now,
+        durationSec,
+      );
+
+      const hornGain = ctx.createGain();
+      nodes.push(hornGain);
+      const hornEnd = this.scheduleADREnvelope(
+        hornGain.gain,
+        now,
+        base * 0.23,
+        attackSec,
+        durationSec,
+        0,
+      );
+      hornFilter.connect(hornGain);
+      hornGain.connect(voiceBus);
+
+      const chordSpecs: ReadonlyArray<{ readonly shape: AudioToneShape; readonly hz: number }> = [
+        { shape: 'sawtooth', hz: 55 },
+        { shape: 'sawtooth', hz: 55.6 },
+        { shape: 'triangle', hz: 82.5 },
+        { shape: 'triangle', hz: 110 },
+      ];
+      for (const voice of chordSpecs) {
+        const osc = ctx.createOscillator();
+        osc.type = voice.shape;
+        const clampedHz = safeFreqHz(voice.hz, this.getMaxFreqHz());
+        osc.frequency.value = clampedHz;
+        osc.frequency.setValueAtTime(clampedHz, now);
+        osc.connect(hornFilter);
+        scheduledSources.push({
+          kind: 'oscillator',
+          source: osc,
+          startTime: now,
+          stopTime: hornEnd + STOP_PAD_SEC,
+        });
+      }
+
+      const airFilter = ctx.createBiquadFilter();
+      nodes.push(airFilter);
+      this.configureFilter(
+        airFilter,
+        {
+          type: 'lowpass',
+          startHz: 160,
+          midHz: 300,
+          midRatio: 0.28,
+          endHz: 110,
+          q: 1.0,
+        },
+        now,
+        durationSec,
+      );
+
+      const airGain = ctx.createGain();
+      nodes.push(airGain);
+      const airEnd = this.scheduleADREnvelope(
+        airGain.gain,
+        now,
+        base * 0.22,
+        attackSec,
+        durationSec,
+        0,
+      );
+
+      const airSource = ctx.createBufferSource();
+      airSource.buffer = pinkBuffer;
+      airSource.loop = true;
+      airSource.connect(airFilter);
+      airFilter.connect(airGain);
+      airGain.connect(voiceBus);
+
+      scheduledSources.push({
+        kind: 'buffer',
+        source: airSource,
+        startTime: now,
+        stopTime: airEnd + STOP_PAD_SEC,
+        bufferOffset: this.nextBufferOffset(pinkBuffer),
+      });
+
+      return this.commitVoice(scheduledSources, nodes, slot);
+    } catch {
+      for (const entry of scheduledSources) {
+        safeDisconnect(entry.source);
+      }
+      for (const node of nodes) {
+        safeDisconnect(node);
+      }
+      return false;
+    }
+  }
+
   playBossSpawn(): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -1128,7 +1415,7 @@ export class ProceduralSoundEngine {
 
     const slot = this.prepareVoiceSlot({
       throttleKey: 'boss_phase_change',
-      throttleMs: 120,
+      throttleMs: BOSS_PHASE_CHANGE_THROTTLE_MS,
       priority: 4,
       singleVoice: true,
     });
@@ -1137,43 +1424,138 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-5);
-    const formLift = toForm >= 3 ? 1.2 : 1.0;
-    return this.renderVoice(
-      [
+    const isForm3 = Number.isFinite(toForm) && toForm >= 3;
+
+    const tones: ToneLayerSpec[] = [
+      // Deep pitch-drop sub impact
+      {
+        shape: 'sine',
+        startHz: isForm3 ? 92 : 84,
+        endHz: 30,
+        startOffsetSec: 0,
+        durationSec: 0.46,
+        attackSec: 0.004,
+        peakGain: base * 0.58,
+      },
+      // Heavy armored hydraulic growl
+      {
+        shape: 'sawtooth',
+        startHz: isForm3 ? 124 : 110,
+        endHz: 44,
+        startOffsetSec: 0,
+        durationSec: 0.48,
+        attackSec: 0.012,
+        peakGain: base * 0.38,
+        filter: {
+          type: 'lowpass',
+          startHz: isForm3 ? 760 : 640,
+          endHz: 160,
+          q: 2.0,
+        },
+      },
+      // Metallic armor-shear clang pair
+      {
+        shape: 'square',
+        startHz: isForm3 ? 1180 : 980,
+        endHz: isForm3 ? 520 : 440,
+        startOffsetSec: 0.015,
+        durationSec: 0.16,
+        attackSec: 0.002,
+        peakGain: base * 0.2,
+        filter: {
+          type: 'bandpass',
+          startHz: 1850,
+          endHz: 780,
+          q: 3.6,
+        },
+      },
+      {
+        shape: 'triangle',
+        startHz: isForm3 ? 1735 : 1440,
+        endHz: isForm3 ? 860 : 720,
+        startOffsetSec: 0.02,
+        durationSec: 0.14,
+        attackSec: 0.002,
+        peakGain: base * 0.16,
+        filter: {
+          type: 'highpass',
+          startHz: 900,
+          q: 1.4,
+        },
+      },
+    ];
+
+    if (isForm3) {
+      // Rising molten core hum unique to Form 3
+      tones.push(
         {
           shape: 'sawtooth',
-          startHz: 110 * formLift,
-          endHz: 52,
-          durationSec: 0.42,
-          attackSec: 0.015,
-          peakGain: base * 0.72,
+          startHz: 74,
+          endHz: 148,
+          startOffsetSec: 0.12,
+          durationSec: 0.56,
+          attackSec: 0.14,
+          sustainSec: 0.08,
+          peakGain: base * 0.36,
           filter: {
             type: 'lowpass',
-            startHz: 680 * formLift,
-            endHz: 180,
-            q: 2.2,
+            startHz: 220,
+            midHz: 540,
+            midRatio: 0.65,
+            endHz: 280,
+            q: 2.4,
           },
         },
         {
           shape: 'triangle',
-          startHz: 220 * formLift,
-          endHz: 330 * formLift,
-          durationSec: 0.28,
-          attackSec: 0.01,
-          peakGain: base * 0.48,
-        },
-      ],
-      [
-        {
-          color: 'pink',
-          durationSec: 0.36,
-          attackSec: 0.01,
-          peakGain: base * 0.55,
+          startHz: 111,
+          endHz: 222,
+          startOffsetSec: 0.14,
+          durationSec: 0.52,
+          attackSec: 0.14,
+          sustainSec: 0.06,
+          peakGain: base * 0.24,
           filter: {
             type: 'bandpass',
-            startHz: 920 * formLift,
-            endHz: 320,
-            q: 1.5,
+            startHz: 320,
+            endHz: 680,
+            q: 1.8,
+          },
+        },
+      );
+    }
+
+    return this.renderVoice(
+      tones,
+      [
+        // Gritty metallic armor-shear crunch noise
+        {
+          color: 'white',
+          startOffsetSec: 0.005,
+          durationSec: 0.24,
+          attackSec: 0.003,
+          peakGain: base * 0.3,
+          filter: {
+            type: 'bandpass',
+            startHz: 2400,
+            midHz: 1100,
+            midRatio: 0.45,
+            endHz: 480,
+            q: 2.2,
+          },
+        },
+        // Heavy low armor body rumble
+        {
+          color: 'pink',
+          startOffsetSec: 0,
+          durationSec: 0.42,
+          attackSec: 0.01,
+          peakGain: base * 0.28,
+          filter: {
+            type: 'lowpass',
+            startHz: 520,
+            endHz: 180,
+            q: 1.2,
           },
         },
       ],

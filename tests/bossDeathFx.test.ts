@@ -1,0 +1,579 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BOSS_DEATH_ASPHALT_HEX,
+  BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
+  BOSS_DEATH_MAX_SHAKE_PX,
+  BOSS_DEATH_NON_FLASH_RING_COLOR,
+  BOSS_DETONATION_TIMESTAMPS_MS,
+  BOSS_KILL_HITSTOP_MS,
+  BossDeathFxController,
+  MAX_SCRAP_PIECES,
+  MAX_SMOKE_PUFFS,
+  MIN_SCRAP_PIECES,
+  MIN_SMOKE_PUFFS,
+  SCRAP_BASE_COLORS,
+  SCRAP_RIM_COLORS,
+  SCRAP_ROAD_MARGIN_BOTTOM,
+  SCRAP_ROAD_MARGIN_TOP,
+  SCRAP_ROAD_MARGIN_X,
+  lerpHexColor,
+  type BossDeathRoadBounds,
+  type ScrapDebrisKind,
+} from '../src/render/bossDeathFx';
+import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config';
+
+const ROAD_BOUNDS: BossDeathRoadBounds = {
+  left: 50,
+  right: 490,
+  top: 66,
+  bottom: 820,
+};
+
+function srgbChannelToLinear(channel8Bit: number): number {
+  const s = channel8Bit / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(hex: number): number {
+  const r = (hex >>> 16) & 0xff;
+  const g = (hex >>> 8) & 0xff;
+  const b = hex & 0xff;
+  return (
+    0.2126 * srgbChannelToLinear(r) +
+    0.7152 * srgbChannelToLinear(g) +
+    0.0722 * srgbChannelToLinear(b)
+  );
+}
+
+function wcagContrastRatio(fgHex: number, bgHex: number): number {
+  const l1 = relativeLuminance(fgHex);
+  const l2 = relativeLuminance(bgHex);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function makeA11y(overrides: Partial<AccessibilitySettings> = {}): AccessibilitySettings {
+  return {
+    ...DEFAULT_ACCESSIBILITY,
+    ...overrides,
+  };
+}
+
+describe('BossDeathFxController: multi-stage spectacle, bouncing scrap field, and WCAG flash safety', () => {
+  it('exports heavy boss kill hitstop and pool/safety constants', () => {
+    expect(BOSS_KILL_HITSTOP_MS).toBe(115);
+    expect(BOSS_KILL_HITSTOP_MS).toBeGreaterThan(56);
+    expect(MAX_SCRAP_PIECES).toBe(40);
+    expect(MAX_SMOKE_PUFFS).toBe(16);
+    expect(BOSS_DEATH_MAX_CORE_GLOW_ALPHA).toBe(0.62);
+    expect(BOSS_DEATH_NON_FLASH_RING_COLOR).toBe(0xd4a56a);
+    expect(BOSS_DEATH_MAX_SHAKE_PX).toBe(6.5);
+    expect(BOSS_DETONATION_TIMESTAMPS_MS).toEqual([0, 135, 265, 410]);
+
+    // WCAG contrast checks for exported highlight & silhouette palettes on #25282f asphalt
+    expect(wcagContrastRatio(BOSS_DEATH_NON_FLASH_RING_COLOR, BOSS_DEATH_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+    for (const rimHex of SCRAP_RIM_COLORS) {
+      expect(wcagContrastRatio(rimHex, BOSS_DEATH_ASPHALT_HEX)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('produces bit-exact deterministic output across runs with identical (x, y, seed)', () => {
+    const runSequence = (seed: number) => {
+      const fx = new BossDeathFxController();
+      fx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, seed);
+      const checkpoints: Array<{
+        t: number;
+        feedback: ReturnType<BossDeathFxController['update']>;
+        explosions: unknown[];
+        rings: unknown[];
+        scrap: unknown[];
+        smoke: unknown[];
+      }> = [];
+
+      const captureTimes = new Set([0, 135, 265, 410, 600, 900, 1500, 2100, 2500]);
+      const fb0 = fx.update(0, DEFAULT_ACCESSIBILITY);
+      checkpoints.push({
+        t: 0,
+        feedback: { ...fb0 },
+        explosions: fx.getActiveExplosionsView().map((e) => ({ ...e })),
+        rings: fx.getActiveRingsView().map((r) => ({ ...r })),
+        scrap: fx.getActiveScrapView().map((s) => ({ ...s })),
+        smoke: fx.getActiveSmokeView().map((p) => ({ ...p })),
+      });
+
+      for (let t = 5; t <= 2700; t += 5) {
+        const fb = fx.update(5, DEFAULT_ACCESSIBILITY);
+        if (captureTimes.has(t)) {
+          checkpoints.push({
+            t,
+            feedback: { ...fb },
+            explosions: fx.getActiveExplosionsView().map((e) => ({ ...e })),
+            rings: fx.getActiveRingsView().map((r) => ({ ...r })),
+            scrap: fx.getActiveScrapView().map((s) => ({ ...s })),
+            smoke: fx.getActiveSmokeView().map((p) => ({ ...p })),
+          });
+        }
+      }
+      return checkpoints;
+    };
+
+    const runA = runSequence(0x51a7b055);
+    const runB = runSequence(0x51a7b055);
+    const runDifferentSeed = runSequence(0x12345678);
+
+    expect(runA).toEqual(runB);
+    expect(runA).not.toEqual(runDifferentSeed);
+
+    // Omitting seed is also deterministic for identical (x, y)
+    const fxNoSeedA = new BossDeathFxController();
+    const fxNoSeedB = new BossDeathFxController();
+    fxNoSeedA.triggerBossDeath(240, 320, 40, ROAD_BOUNDS);
+    fxNoSeedB.triggerBossDeath(240, 320, 40, ROAD_BOUNDS);
+    fxNoSeedA.update(160, DEFAULT_ACCESSIBILITY);
+    fxNoSeedB.update(160, DEFAULT_ACCESSIBILITY);
+    expect(fxNoSeedA.getActiveScrapView().map((s) => ({ ...s }))).toEqual(
+      fxNoSeedB.getActiveScrapView().map((s) => ({ ...s })),
+    );
+  });
+
+  it('fires 4 staggered multi-stage detonations at 0ms, 135ms, 265ms, and 410ms with bounded shake impulses', () => {
+    const fx = new BossDeathFxController();
+    const originX = 270;
+    const originY = 390;
+    const visualRadius = 40;
+    fx.triggerBossDeath(originX, originY, visualRadius, ROAD_BOUNDS, 777);
+
+    const firedEvents: Array<{
+      t: number;
+      stageIndex: number;
+      count: number;
+      shakeImpulse: number;
+      shakeMagnitude: number;
+      x: number;
+      y: number;
+    }> = [];
+
+    const first = fx.update(0, DEFAULT_ACCESSIBILITY);
+    if (first.secondaryBlastTriggered) {
+      firedEvents.push({
+        t: 0,
+        stageIndex: first.triggeredStageIndex,
+        count: first.secondaryBlastCount,
+        shakeImpulse: first.shakeImpulse,
+        shakeMagnitude: first.shakeMagnitude,
+        x: first.triggeredBlastX,
+        y: first.triggeredBlastY,
+      });
+    }
+
+    // Calling update(0) a second time must NOT re-fire Stage 0 (strictly one-shot)
+    const duplicateZero = fx.update(0, DEFAULT_ACCESSIBILITY);
+    expect(duplicateZero.secondaryBlastCount).toBe(0);
+    expect(duplicateZero.secondaryBlastTriggered).toBe(false);
+    expect(duplicateZero.shakeImpulse).toBe(0);
+
+    const maxRadiiByStage = [0, 0, 0, 0];
+    const minRadiiByStage = [Infinity, Infinity, Infinity, Infinity];
+    const startRadiiByStage = [0, 0, 0, 0];
+    const endRadiiByStage = [0, 0, 0, 0];
+
+    const recordBlasts = () => {
+      for (const blast of fx.getActiveExplosionsView()) {
+        const idx = blast.stageIndex;
+        if (idx >= 0 && idx < 4) {
+          maxRadiiByStage[idx] = Math.max(maxRadiiByStage[idx] ?? 0, blast.radius);
+          minRadiiByStage[idx] = Math.min(minRadiiByStage[idx] ?? Infinity, blast.radius);
+          startRadiiByStage[idx] = blast.startRadius;
+          endRadiiByStage[idx] = blast.endRadius;
+        }
+      }
+    };
+
+    recordBlasts();
+
+    for (let t = 5; t <= 1000; t += 5) {
+      const fb = fx.update(5, DEFAULT_ACCESSIBILITY);
+      if (fb.secondaryBlastCount > 0) {
+        firedEvents.push({
+          t,
+          stageIndex: fb.triggeredStageIndex,
+          count: fb.secondaryBlastCount,
+          shakeImpulse: fb.shakeImpulse,
+          shakeMagnitude: fb.shakeMagnitude,
+          x: fb.triggeredBlastX,
+          y: fb.triggeredBlastY,
+        });
+      }
+      expect(fb.shakeImpulse).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
+      expect(fb.shakeMagnitude).toBe(fb.shakeImpulse);
+      recordBlasts();
+    }
+
+    expect(firedEvents.map((e) => e.t)).toEqual([0, 135, 265, 410]);
+    expect(firedEvents.map((e) => e.stageIndex)).toEqual([0, 1, 2, 3]);
+    expect(firedEvents.every((e) => e.count === 1)).toBe(true);
+    expect(firedEvents.every((e) => e.shakeImpulse > 0 && e.shakeImpulse <= BOSS_DEATH_MAX_SHAKE_PX)).toBe(
+      true,
+    );
+
+    // Verify exact detonation offsets relative to (originX, originY, visualRadius)
+    expect(firedEvents[0]?.x).toBeCloseTo(originX, 5);
+    expect(firedEvents[0]?.y).toBeCloseTo(originY, 5);
+    expect(firedEvents[1]?.x).toBeCloseTo(originX - visualRadius * 0.55, 5);
+    expect(firedEvents[1]?.y).toBeCloseTo(originY - visualRadius * 0.28, 5);
+    expect(firedEvents[2]?.x).toBeCloseTo(originX + visualRadius * 0.52, 5);
+    expect(firedEvents[2]?.y).toBeCloseTo(originY + visualRadius * 0.22, 5);
+    expect(firedEvents[3]?.x).toBeCloseTo(originX, 5);
+    expect(firedEvents[3]?.y).toBeCloseTo(originY, 5);
+
+    // Verify radius expansion envelopes: 18->178, 14->112, 14->124, 22->196
+    expect(startRadiiByStage).toEqual([18, 14, 14, 22]);
+    expect(endRadiiByStage).toEqual([178, 112, 124, 196]);
+    expect(minRadiiByStage[0]).toBeCloseTo(18, 5);
+    expect(maxRadiiByStage[0]).toBeGreaterThan(170);
+    expect(maxRadiiByStage[0]).toBeLessThanOrEqual(178.01);
+
+    expect(minRadiiByStage[1]).toBeCloseTo(14, 5);
+    expect(maxRadiiByStage[1]).toBeGreaterThan(106);
+    expect(maxRadiiByStage[1]).toBeLessThanOrEqual(112.01);
+
+    expect(minRadiiByStage[2]).toBeCloseTo(14, 5);
+    expect(maxRadiiByStage[2]).toBeGreaterThan(118);
+    expect(maxRadiiByStage[2]).toBeLessThanOrEqual(124.01);
+
+    expect(minRadiiByStage[3]).toBeCloseTo(22, 5);
+    expect(maxRadiiByStage[3]).toBeGreaterThan(188);
+    expect(maxRadiiByStage[3]).toBeLessThanOrEqual(196.01);
+
+    // All Stage 1 blasts & shock rings complete cleanly by 920ms (already expired by 1000ms)
+    expect(fx.getActiveExplosionsView().length).toBe(0);
+    expect(fx.getActiveRingsView().length).toBe(0);
+
+    // Respect shakeEnabled=false accessibility override
+    const noShakeFx = new BossDeathFxController();
+    noShakeFx.triggerBossDeath(originX, originY, visualRadius, ROAD_BOUNDS, 777);
+    const noShakeA11y = makeA11y({ shakeEnabled: false, shakeIntensity: 1 });
+    for (let t = 0; t <= 450; t += 15) {
+      const fb = noShakeFx.update(t === 0 ? 0 : 15, noShakeA11y);
+      expect(fb.shakeImpulse).toBe(0);
+      expect(fb.shakeMagnitude).toBe(0);
+    }
+  });
+
+  it('launches 36-40 scrap pieces that bounce, cool, stay strictly inside road bounds, linger past 1800ms, and expire cleanly by 2700ms', () => {
+    const fx = new BossDeathFxController();
+    // Place Boss close to the left guardrail to stress-test guardrail clamping & reflection
+    fx.triggerBossDeath(ROAD_BOUNDS.left + 16, 400, 44, ROAD_BOUNDS, 2026);
+
+    const initialScrap = fx.getActiveScrapView();
+    const initialCount = initialScrap.length;
+    expect(initialCount).toBeGreaterThanOrEqual(MIN_SCRAP_PIECES);
+    expect(initialCount).toBeLessThanOrEqual(MAX_SCRAP_PIECES);
+
+    const kindsSeen = new Set<ScrapDebrisKind>();
+    const peakZByPiece = new Array<number>(initialCount).fill(0);
+    const everAirborne = new Array<boolean>(initialCount).fill(false);
+    const minX = ROAD_BOUNDS.left + SCRAP_ROAD_MARGIN_X;
+    const maxX = ROAD_BOUNDS.right - SCRAP_ROAD_MARGIN_X;
+    const minY = ROAD_BOUNDS.top + SCRAP_ROAD_MARGIN_TOP;
+    const maxY = ROAD_BOUNDS.bottom - SCRAP_ROAD_MARGIN_BOTTOM;
+
+    for (let i = 0; i < initialCount; i += 1) {
+      const p = initialScrap[i]!;
+      kindsSeen.add(p.kind);
+      expect(p.heatRatio).toBe(1);
+      expect(p.alpha).toBe(1);
+      expect(p.settled).toBe(false);
+      expect(p.vz).toBeGreaterThan(0);
+      expect(SCRAP_BASE_COLORS).toContain(p.baseColor);
+      expect(SCRAP_RIM_COLORS).toContain(p.rimColor);
+      expect(wcagContrastRatio(p.rimColor, BOSS_DEATH_ASPHALT_HEX)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(kindsSeen.size).toBe(5);
+
+    let cooledCheckPassed = false;
+    let lingeredAt1850Passed = false;
+    let fadingAt2300Passed = false;
+
+    for (let t = 10; t <= 2700; t += 10) {
+      fx.update(10, DEFAULT_ACCESSIBILITY);
+      const activeScrap = fx.getActiveScrapView();
+
+      for (let i = 0; i < activeScrap.length; i += 1) {
+        const p = activeScrap[i]!;
+        expect(p.x).toBeGreaterThanOrEqual(minX - 1e-6);
+        expect(p.x).toBeLessThanOrEqual(maxX + 1e-6);
+        expect(p.y).toBeGreaterThanOrEqual(minY - 1e-6);
+        expect(p.y).toBeLessThanOrEqual(maxY + 1e-6);
+        expect(p.z).toBeGreaterThanOrEqual(0);
+        if (i < initialCount) {
+          if (p.z > 0) {
+            everAirborne[i] = true;
+          }
+          if (p.z > (peakZByPiece[i] ?? 0)) {
+            peakZByPiece[i] = p.z;
+          }
+        }
+      }
+
+      if (t === 450) {
+        // Halfway through 900ms cooling curve: heatRatio ~ 0.5
+        for (const p of activeScrap) {
+          expect(p.heatRatio).toBeGreaterThan(0.45);
+          expect(p.heatRatio).toBeLessThan(0.55);
+        }
+      }
+
+      if (t === 910) {
+        // Fully cooled past 900ms
+        expect(activeScrap.length).toBe(initialCount);
+        for (const p of activeScrap) {
+          expect(p.heatRatio).toBe(0);
+        }
+        cooledCheckPassed = true;
+      }
+
+      if (t === 1850) {
+        // Past 1800ms: all 36+ pieces are settled on asphalt (z === 0) and visibly lingering (alpha === 1)
+        expect(activeScrap.length).toBe(initialCount);
+        for (const p of activeScrap) {
+          expect(p.settled).toBe(true);
+          expect(p.z).toBe(0);
+          expect(p.vz).toBe(0);
+          expect(p.vx).toBe(0);
+          expect(p.vy).toBe(0);
+          expect(p.bounceCount).toBeGreaterThanOrEqual(1);
+          expect(p.bounceCount).toBeLessThanOrEqual(2);
+          expect(p.alpha).toBe(1);
+        }
+        lingeredAt1850Passed = true;
+      }
+
+      if (t === 2300) {
+        // Smooth fade-out underway during 2000..2600ms
+        expect(activeScrap.length).toBe(initialCount);
+        for (const p of activeScrap) {
+          expect(p.alpha).toBeGreaterThan(0.1);
+          expect(p.alpha).toBeLessThan(0.75);
+        }
+        fadingAt2300Passed = true;
+      }
+    }
+
+    expect(everAirborne.every(Boolean)).toBe(true);
+    expect(peakZByPiece.every((z) => z > 10)).toBe(true);
+    expect(cooledCheckPassed).toBe(true);
+    expect(lingeredAt1850Passed).toBe(true);
+    expect(fadingAt2300Passed).toBe(true);
+
+    // Cleanly expired by 2700ms
+    expect(fx.getActiveScrapView().length).toBe(0);
+    expect(fx.getActiveExplosionsView().length).toBe(0);
+    expect(fx.getActiveRingsView().length).toBe(0);
+    expect(fx.getActiveSmokeView().length).toBe(0);
+    expect(fx.isActive()).toBe(false);
+  });
+
+  it('spawns 14-16 rising dark soot & ember plumes capped at modest alpha without obscuring combat', () => {
+    const fx = new BossDeathFxController();
+    fx.triggerBossDeath(270, 420, 42, ROAD_BOUNDS, 9001);
+
+    // Immediately after Stage 0, initial plumes exist
+    expect(fx.getActiveSmokeView().length).toBeGreaterThanOrEqual(6);
+
+    // Step past Stage 3 (410ms) to 440ms when all 4 stages' smoke plumes are simultaneously active
+    let maxSmokeSeen = 0;
+    let maxSmokeAlpha = 0;
+    const initialAvgY =
+      fx.getActiveSmokeView().reduce((sum, p) => sum + p.y, 0) /
+      Math.max(1, fx.getActiveSmokeView().length);
+
+    for (let t = 16; t <= 480; t += 16) {
+      fx.update(16, DEFAULT_ACCESSIBILITY);
+      const smoke = fx.getActiveSmokeView();
+      if (smoke.length > maxSmokeSeen) {
+        maxSmokeSeen = smoke.length;
+      }
+      for (const puff of smoke) {
+        if (puff.alpha > maxSmokeAlpha) {
+          maxSmokeAlpha = puff.alpha;
+        }
+        expect(puff.radius).toBeGreaterThanOrEqual(puff.startRadius - 1e-6);
+        expect(puff.radius).toBeLessThanOrEqual(puff.endRadius + 1e-6);
+      }
+    }
+
+    expect(maxSmokeSeen).toBeGreaterThanOrEqual(MIN_SMOKE_PUFFS);
+    expect(maxSmokeSeen).toBeLessThanOrEqual(MAX_SMOKE_PUFFS);
+    expect(maxSmokeAlpha).toBeLessThanOrEqual(0.44);
+
+    // Verify smoke rises slowly upward (average Y decreases over time)
+    const laterAvgY =
+      fx.getActiveSmokeView().reduce((sum, p) => sum + p.y, 0) /
+      Math.max(1, fx.getActiveSmokeView().length);
+    expect(laterAvgY).toBeLessThan(initialAvgY);
+
+    // Smoke plumes disperse cleanly after ~1610ms
+    for (let t = 496; t <= 1700; t += 16) {
+      fx.update(16, DEFAULT_ACCESSIBILITY);
+    }
+    expect(fx.getActiveSmokeView().length).toBe(0);
+  });
+
+  it('enforces WCAG 2.1 SC 2.3.1 flash safety for flashEnabled=false, flashEnabled=true, and partial flashIntensity', () => {
+    // 1. flashEnabled=false -> coreGlowAlpha === 0 and non-flash silhouette ring >= 3.0:1 vs #25282f
+    const noFlashFx = new BossDeathFxController();
+    noFlashFx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 31415);
+    const noFlashA11y = makeA11y({ flashEnabled: false, flashIntensity: 1 });
+
+    let sawNonFlashCue = false;
+    let sawNonFlashRing = false;
+    for (let t = 0; t <= 950; t += 15) {
+      const fb = noFlashFx.update(t === 0 ? 0 : 15, noFlashA11y);
+      expect(fb.coreGlowAlpha).toBe(0);
+      expect(fb.coreGlowRadius).toBe(0);
+      if (fb.nonFlashCueAlpha > 0) {
+        sawNonFlashCue = true;
+        expect(fb.nonFlashCueColor).toBe(BOSS_DEATH_NON_FLASH_RING_COLOR);
+        expect(wcagContrastRatio(fb.nonFlashCueColor, BOSS_DEATH_ASPHALT_HEX)).toBeGreaterThanOrEqual(
+          3.0,
+        );
+      }
+      for (const blast of noFlashFx.getActiveExplosionsView()) {
+        expect(blast.flashAlpha).toBe(0);
+      }
+      for (const ring of noFlashFx.getActiveRingsView()) {
+        sawNonFlashRing = true;
+        expect(ring.isNonFlashSilhouette).toBe(true);
+        expect(ring.color).toBe(BOSS_DEATH_NON_FLASH_RING_COLOR);
+        expect(wcagContrastRatio(ring.color, BOSS_DEATH_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+    }
+    expect(sawNonFlashCue).toBe(true);
+    expect(sawNonFlashRing).toBe(true);
+
+    // 2. flashEnabled=true, flashIntensity=1 -> coreGlowAlpha strictly <= 0.62
+    const flashFullFx = new BossDeathFxController();
+    flashFullFx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 31415);
+    let maxFullGlow = 0;
+    for (let t = 0; t <= 950; t += 15) {
+      const fb = flashFullFx.update(t === 0 ? 0 : 15, makeA11y({ flashEnabled: true, flashIntensity: 1 }));
+      expect(fb.coreGlowAlpha).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA + 1e-9);
+      expect(fb.nonFlashCueAlpha).toBe(0);
+      if (fb.coreGlowAlpha > maxFullGlow) {
+        maxFullGlow = fb.coreGlowAlpha;
+      }
+      for (const blast of flashFullFx.getActiveExplosionsView()) {
+        expect(blast.flashAlpha).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA + 1e-9);
+      }
+    }
+    expect(maxFullGlow).toBeGreaterThan(0.5);
+    expect(maxFullGlow).toBeLessThanOrEqual(0.62);
+
+    // 3. flashEnabled=true, flashIntensity=0.5 -> coreGlowAlpha strictly <= 0.62 * 0.5 = 0.31
+    const flashHalfFx = new BossDeathFxController();
+    flashHalfFx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 31415);
+    let maxHalfGlow = 0;
+    for (let t = 0; t <= 950; t += 15) {
+      const fb = flashHalfFx.update(
+        t === 0 ? 0 : 15,
+        makeA11y({ flashEnabled: true, flashIntensity: 0.5 }),
+      );
+      expect(fb.coreGlowAlpha).toBeLessThanOrEqual(0.31 + 1e-9);
+      if (fb.coreGlowAlpha > maxHalfGlow) {
+        maxHalfGlow = fb.coreGlowAlpha;
+      }
+    }
+    expect(maxHalfGlow).toBeGreaterThan(0.2);
+    expect(maxHalfGlow).toBeLessThanOrEqual(0.31 + 1e-9);
+
+    // 4. Mid-sequence toggle to flashEnabled=false immediately drops coreGlowAlpha to 0
+    const toggleFx = new BossDeathFxController();
+    toggleFx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 31415);
+    const fbOn = toggleFx.update(16, makeA11y({ flashEnabled: true, flashIntensity: 1 }));
+    expect(fbOn.coreGlowAlpha).toBeGreaterThan(0);
+    const fbOff = toggleFx.update(16, makeA11y({ flashEnabled: false, flashIntensity: 1 }));
+    expect(fbOff.coreGlowAlpha).toBe(0);
+    for (const ring of toggleFx.getActiveRingsView()) {
+      expect(ring.isNonFlashSilhouette).toBe(true);
+      expect(ring.color).toBe(BOSS_DEATH_NON_FLASH_RING_COLOR);
+    }
+  });
+
+  it('reuses pre-allocated read views & scratch feedback (zero-GC) and clears completely on reset()', () => {
+    const fx = new BossDeathFxController();
+    const explosionsRef = fx.getActiveExplosionsView();
+    const ringsRef = fx.getActiveRingsView();
+    const scrapRef = fx.getActiveScrapView();
+    const smokeRef = fx.getActiveSmokeView();
+    const feedbackRef = fx.update(16, DEFAULT_ACCESSIBILITY);
+
+    expect(fx.isActive()).toBe(false);
+    expect(explosionsRef.length).toBe(0);
+    expect(ringsRef.length).toBe(0);
+    expect(scrapRef.length).toBe(0);
+    expect(smokeRef.length).toBe(0);
+
+    fx.triggerBossDeath(270, 380, 42, ROAD_BOUNDS, 555);
+    expect(fx.isActive()).toBe(true);
+    expect(fx.getActiveExplosionsView()).toBe(explosionsRef);
+    expect(fx.getActiveRingsView()).toBe(ringsRef);
+    expect(fx.getActiveScrapView()).toBe(scrapRef);
+    expect(fx.getActiveSmokeView()).toBe(smokeRef);
+
+    const firstScrapItemRef = scrapRef[0];
+    expect(firstScrapItemRef).toBeDefined();
+
+    const fb1 = fx.update(16, DEFAULT_ACCESSIBILITY);
+    const fb2 = fx.update(16, DEFAULT_ACCESSIBILITY);
+    expect(fb1).toBe(feedbackRef);
+    expect(fb2).toBe(feedbackRef);
+    expect(fx.getActiveScrapView()[0]).toBe(firstScrapItemRef);
+    expect(fx.getActiveExplosionsView()).toBe(explosionsRef);
+    expect(fx.getActiveRingsView()).toBe(ringsRef);
+    expect(fx.getActiveSmokeView()).toBe(smokeRef);
+
+    fx.reset();
+    expect(fx.isActive()).toBe(false);
+    expect(fx.getActiveExplosionsView().length).toBe(0);
+    expect(fx.getActiveRingsView().length).toBe(0);
+    expect(fx.getActiveScrapView().length).toBe(0);
+    expect(fx.getActiveSmokeView().length).toBe(0);
+    expect(fx.getSequenceElapsedMs()).toBe(0);
+
+    const afterResetFb = fx.update(16, DEFAULT_ACCESSIBILITY);
+    expect(afterResetFb).toBe(feedbackRef);
+    expect(afterResetFb.secondaryBlastCount).toBe(0);
+    expect(afterResetFb.shakeImpulse).toBe(0);
+    expect(afterResetFb.coreGlowAlpha).toBe(0);
+  });
+
+  it('handles invalid inputs gracefully and interpolates RGB hex colors accurately', () => {
+    const fx = new BossDeathFxController();
+    fx.triggerBossDeath(
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      -20,
+      { left: 500, right: 100, top: Number.NaN, bottom: 0 },
+      Number.NaN,
+    );
+    expect(fx.isActive()).toBe(true);
+
+    const fbInvalidDt = fx.update(-50, DEFAULT_ACCESSIBILITY);
+    expect(Number.isFinite(fbInvalidDt.coreGlowAlpha)).toBe(true);
+    expect(Number.isFinite(fbInvalidDt.shakeImpulse)).toBe(true);
+
+    fx.update(Number.NaN, DEFAULT_ACCESSIBILITY);
+    fx.update(16, DEFAULT_ACCESSIBILITY);
+    for (const s of fx.getActiveScrapView()) {
+      expect(Number.isFinite(s.x)).toBe(true);
+      expect(Number.isFinite(s.y)).toBe(true);
+      expect(Number.isFinite(s.z)).toBe(true);
+    }
+
+    expect(lerpHexColor(0x000000, 0xffffff, 0)).toBe(0x000000);
+    expect(lerpHexColor(0x000000, 0xffffff, 1)).toBe(0xffffff);
+    expect(lerpHexColor(0x204060, 0x4080c0, 0.5)).toBe(0x306090);
+  });
+});

@@ -17,6 +17,7 @@ export type {
   AudioToneShape,
   AudioWeaponKind,
   BiquadFilterNodeLike,
+  BossWarningEventLike,
   DynamicsCompressorNodeLike,
   GainNodeLike,
   OscillatorNodeLike,
@@ -25,3 +26,4 @@ export type {
   AudioScheduledSourceNodeLike,
 } from './types.ts';
 export { MAX_VOICES, ProceduralSoundEngine } from './soundEngine.ts';
+export type { SoundEngineEvent } from './soundEngine.ts';

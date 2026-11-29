@@ -1193,11 +1193,13 @@ export class DamageNumberPool {
     return this.spawnInternal(params);
   }
 
-  spawnBatch(batch: readonly DamageNumberSpawnParams[]): void {
+  spawnBatch(batch: readonly DamageNumberSpawnParams[], deferCollisionFlush = false): void {
     if (batch.length === 0) {
       return;
     }
-    this.flushCollisions();
+    if (!deferCollisionFlush) {
+      this.flushCollisions();
+    }
     for (let i = 0; i < batch.length; i += 1) {
       const params = batch[i];
       if (params) {

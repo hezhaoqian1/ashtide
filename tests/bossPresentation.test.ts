@@ -1,0 +1,872 @@
+import { describe, expect, it } from 'vitest';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers';
+import {
+  BOSS_ASPHALT_HEX,
+  BOSS_BAR_H,
+  BOSS_BAR_KILL_DRAIN_MS,
+  BOSS_BAR_PANEL_H,
+  BOSS_BAR_PANEL_Y,
+  BOSS_BAR_TROUGH_HEX,
+  BOSS_BAR_W,
+  BOSS_BAR_X,
+  BOSS_BAR_Y,
+  BOSS_FIXED_DT_MS,
+  BOSS_HP_TRAIL_HOLD_MS,
+  BOSS_MIN_VISUAL_RADIUS,
+  BOSS_WALK_IN_FULL_FRAME_Y,
+  BOSS_WALK_IN_START_Y,
+  BossPresentationController,
+  DEFAULT_BOSS_CENTER_LANE_X,
+  DEFAULT_BOSS_ROAD_LEFT,
+  DEFAULT_BOSS_ROAD_RIGHT,
+  DEFAULT_TOP_HUD_BOTTOM_Y,
+  PHASE_CALLOUT_DURATION_MS,
+  PHASE_FLASH_DURATION_MS,
+  PHASE_FLASH_MAX_ALPHA,
+  PHASE_FLASH_STEADY_ALPHA,
+  WARNING_CORRIDOR_FLASH_COLOR,
+  WARNING_CORRIDOR_STEADY_COLOR,
+  WARNING_EDGE_FLASH_COLOR,
+  WARNING_EDGE_STEADY_COLOR,
+  WARNING_LEAD_TICKS,
+  WARNING_PULSE_HZ,
+  WARNING_STEADY_ALPHA,
+  computeBossVisualRadius,
+  computeBossWalkInRenderY,
+  computePartingVisualOffsetX,
+  formatBossDisplayName,
+  getBossFormVisualProfile,
+  getBossPhaseNotches,
+  type BossFormIndex,
+  type BossPendingSpawnInput,
+  type BossPresentationInput,
+  type BossSnapshot,
+  type MutableBossWalkInLayout,
+} from '../src/render/bossPresentation';
+
+function srgbChannelToLinear(channel8Bit: number): number {
+  const s = channel8Bit / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(hex: number): number {
+  const r = (hex >> 16) & 0xff;
+  const g = (hex >> 8) & 0xff;
+  const b = hex & 0xff;
+  return (
+    0.2126 * srgbChannelToLinear(r) +
+    0.7152 * srgbChannelToLinear(g) +
+    0.0722 * srgbChannelToLinear(b)
+  );
+}
+
+function wcagContrastRatio(fgHex: number, bgHex: number): number {
+  const l1 = relativeLuminance(fgHex);
+  const l2 = relativeLuminance(bgHex);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function makeIronspinePendingSpawn(spawnAtTick = 180, laneX = 270): BossPendingSpawnInput {
+  return {
+    spawnAtTick,
+    laneX,
+    spec: {
+      isBoss: true,
+      name: '铁脊执潮者',
+      tidebringerId: 'tidebringer-ironspine',
+    },
+  };
+}
+
+function makeIronspineBoss(overrides: Partial<BossSnapshot> = {}): BossSnapshot {
+  return {
+    id: 501,
+    name: '铁脊执潮者',
+    x: 270,
+    y: 160,
+    radius: 28.5,
+    hp: 780,
+    maxHp: 780,
+    shield: 218,
+    maxShield: 218,
+    formIndex: 1,
+    tidebringerId: 'tidebringer-ironspine',
+    ...overrides,
+  };
+}
+
+function makeInput(overrides: Partial<BossPresentationInput> = {}): BossPresentationInput {
+  return {
+    tide: 5,
+    tideTick: 0,
+    pendingSpawns: [],
+    activeBoss: null,
+    ...overrides,
+  };
+}
+
+describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure helpers', () => {
+  describe('1. Pre-arrival warning (2.0s lead), WCAG < 2 Hz pulse, flash-off safety, and horn latch', () => {
+    it('activates strictly inside 0 < spawnAtTick - tideTick <= 120 and formats banner copy', () => {
+      const controller = new BossPresentationController();
+      const pending = [makeIronspinePendingSpawn(180, 270)];
+
+      // 121 ticks before spawn -> silent
+      const tooEarly = controller.update(makeInput({ tideTick: 59, pendingSpawns: pending }), BOSS_FIXED_DT_MS);
+      expect(tooEarly.warning.warningActive).toBe(false);
+      expect(tooEarly.warning.justTriggeredWarningHorn).toBe(false);
+      expect(tooEarly.warning.edgePulseAlpha).toBe(0);
+      expect(tooEarly.warning.bannerAlpha).toBe(0);
+      expect(tooEarly.warning.corridorAlpha).toBe(0);
+
+      // Exactly 120 ticks (2.0s) before spawn -> triggers warning & one-shot horn latch
+      const onStart = controller.update(makeInput({ tideTick: 60, pendingSpawns: pending }), BOSS_FIXED_DT_MS);
+      expect(WARNING_LEAD_TICKS).toBe(120);
+      expect(onStart.warning.warningActive).toBe(true);
+      expect(onStart.warning.warningProgress).toBeCloseTo(0, 6);
+      expect(onStart.warning.justTriggeredWarningHorn).toBe(true);
+      expect(onStart.warning.bannerTitle).toBe('执潮者 · 铁脊');
+      expect(onStart.warning.bannerSubtitle).toBe('铁脊重甲单位压境 · 清理中路防线');
+      expect(onStart.warning.corridorLaneX).toBe(270);
+      expect(onStart.warning.corridorAlpha).toBeGreaterThan(0.3);
+
+      // Next tick -> horn latch resets to false while warning remains active and advances
+      const nextTick = controller.update(makeInput({ tideTick: 61, pendingSpawns: pending }), BOSS_FIXED_DT_MS);
+      expect(nextTick.warning.warningActive).toBe(true);
+      expect(nextTick.warning.justTriggeredWarningHorn).toBe(false);
+      expect(nextTick.warning.warningProgress).toBeCloseTo(1 / 120, 6);
+
+      // Verify banner stays cleanly readable (>= 0.8 alpha) for >= 1.8s across the 2.0s lead window
+      let readableMs = nextTick.warning.bannerAlpha >= 0.8 ? BOSS_FIXED_DT_MS : 0;
+      if (onStart.warning.bannerAlpha >= 0.8) {
+        readableMs += BOSS_FIXED_DT_MS;
+      }
+      for (let tick = 62; tick <= 179; tick += 1) {
+        const snap = controller.update(makeInput({ tideTick: tick, pendingSpawns: pending }), BOSS_FIXED_DT_MS);
+        expect(snap.warning.warningActive).toBe(true);
+        expect(snap.warning.justTriggeredWarningHorn).toBe(false);
+        if (snap.warning.bannerAlpha >= 0.8) {
+          readableMs += BOSS_FIXED_DT_MS;
+        }
+      }
+      expect(readableMs).toBeGreaterThanOrEqual(1800);
+
+      // Name formatting helper covers Ironspine, other Wardens, and generic fallback
+      expect(formatBossDisplayName('铁脊执潮者')).toBe('执潮者 · 铁脊');
+      expect(formatBossDisplayName('裂灰执潮者')).toBe('执潮者 · 裂灰');
+      expect(formatBossDisplayName('执潮者 · 铁脊')).toBe('执潮者 · 铁脊');
+      expect(formatBossDisplayName('执潮者')).toBe('执潮者');
+      expect(formatBossDisplayName('')).toBe('执潮者');
+      expect(formatBossDisplayName(undefined)).toBe('执潮者');
+    });
+
+    it('keeps warning active through Boss walk-in (entryProgress < 1) and clears once fully in frame', () => {
+      const controller = new BossPresentationController();
+      const pending = [makeIronspinePendingSpawn(180, 270)];
+
+      // Start warning pre-arrival
+      const pre = controller.update(makeInput({ tideTick: 120, pendingSpawns: pending }), BOSS_FIXED_DT_MS);
+      expect(pre.warning.warningActive).toBe(true);
+      expect(pre.warning.justTriggeredWarningHorn).toBe(true);
+
+      // Boss spawns at y = 30 (half off-screen under top HUD + Boss bar): warning stays active, horn stays false
+      const walkingIn = controller.update(
+        makeInput({
+          tideTick: 180,
+          pendingSpawns: [],
+          activeBoss: makeIronspineBoss({ y: 30 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(walkingIn.walkIn.fullyInFrame).toBe(false);
+      expect(walkingIn.walkIn.entryProgress).toBeLessThan(1);
+      expect(walkingIn.warning.warningActive).toBe(true);
+      expect(walkingIn.warning.justTriggeredWarningHorn).toBe(false);
+      expect(walkingIn.warning.corridorAlpha).toBeGreaterThan(0);
+
+      // Boss reaches simY = 152 (fully in frame): warning turns off cleanly
+      const arrived = controller.update(
+        makeInput({
+          tideTick: 240,
+          pendingSpawns: [],
+          activeBoss: makeIronspineBoss({ y: 152 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(arrived.walkIn.fullyInFrame).toBe(true);
+      expect(arrived.walkIn.entryProgress).toBe(1);
+      expect(arrived.warning.warningActive).toBe(false);
+      expect(arrived.warning.edgePulseAlpha).toBe(0);
+      expect(arrived.warning.corridorAlpha).toBe(0);
+    });
+
+    it('oscillates red edge vignette strictly at 1.65 Hz (< 2.0 Hz WCAG) scaled by flashIntensity', () => {
+      expect(WARNING_PULSE_HZ).toBe(1.65);
+      expect(WARNING_PULSE_HZ).toBeLessThan(2.0);
+
+      const fullCtrl = new BossPresentationController();
+      const halfCtrl = new BossPresentationController();
+      const pending = [makeIronspinePendingSpawn(1000, 270)];
+
+      const durationSec = 4;
+      const stepMs = 10;
+      const sampleCount = (durationSec * 1000) / stepMs;
+      const fullAlphas: number[] = [];
+
+      for (let s = 0; s <= sampleCount; s += 1) {
+        const input = makeInput({
+          tideTick: 940,
+          pendingSpawns: pending,
+          visualTimeMs: s * stepMs,
+        });
+        const full = fullCtrl.update(input, stepMs, { flashEnabled: true, flashIntensity: 1 });
+        const half = halfCtrl.update(input, stepMs, { flashEnabled: true, flashIntensity: 0.5 });
+
+        expect(full.warning.edgeIsSteady).toBe(false);
+        expect(full.warning.edgeColor).toBe(WARNING_EDGE_FLASH_COLOR);
+        expect(half.warning.edgePulseAlpha).toBeCloseTo(full.warning.edgePulseAlpha * 0.5, 6);
+        fullAlphas.push(full.warning.edgePulseAlpha);
+      }
+
+      let localPeaks = 0;
+      for (let i = 1; i < fullAlphas.length - 1; i += 1) {
+        const prev = fullAlphas[i - 1] ?? 0;
+        const curr = fullAlphas[i] ?? 0;
+        const next = fullAlphas[i + 1] ?? 0;
+        if (curr > prev && curr >= next) {
+          localPeaks += 1;
+        }
+      }
+
+      const estimatedHz = localPeaks / durationSec;
+      expect(estimatedHz).toBeGreaterThanOrEqual(1.25);
+      expect(estimatedHz).toBeLessThan(2.0);
+      expect(Math.max(...fullAlphas) - Math.min(...fullAlphas)).toBeGreaterThan(0.4);
+    });
+
+    it('falls back to steady 0.55 amber-crimson border (0xd97706) with zero oscillation when flashEnabled is false', () => {
+      const controller = new BossPresentationController();
+      const pending = [makeIronspinePendingSpawn(500, 270)];
+      const alphas: number[] = [];
+
+      for (let t = 0; t <= 2000; t += 25) {
+        const state = controller.update(
+          makeInput({
+            tideTick: 440,
+            pendingSpawns: pending,
+            visualTimeMs: t,
+          }),
+          25,
+          { flashEnabled: false, flashIntensity: 1 },
+        );
+        expect(state.warning.warningActive).toBe(true);
+        expect(state.warning.edgeIsSteady).toBe(true);
+        expect(state.warning.edgeColor).toBe(0xd97706);
+        expect(state.warning.edgePulseAlpha).toBeCloseTo(WARNING_STEADY_ALPHA, 6);
+        alphas.push(state.warning.edgePulseAlpha);
+      }
+
+      expect(Math.max(...alphas) - Math.min(...alphas)).toBeCloseTo(0, 8);
+    });
+
+    it('resets the one-shot warning horn latch across new tides, run rewind, and controller.reset()', () => {
+      const controller = new BossPresentationController();
+
+      // Tide 5 triggers once (assert immediately because update() reuses internal state in-place)
+      const t5a = controller.update(
+        makeInput({ tide: 5, tideTick: 60, pendingSpawns: [makeIronspinePendingSpawn(180)] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(t5a.warning.justTriggeredWarningHorn).toBe(true);
+      const chevronBefore = t5a.warning.chevronPhase;
+
+      const t5b = controller.update(
+        makeInput({ tide: 5, tideTick: 61, pendingSpawns: [makeIronspinePendingSpawn(180)] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(t5b.warning.justTriggeredWarningHorn).toBe(false);
+      expect(t5b.warning.chevronPhase).toBeGreaterThanOrEqual(0);
+      expect(t5b.warning.chevronPhase).toBeLessThan(1);
+      expect(t5b.warning.chevronPhase).not.toBe(chevronBefore);
+
+      // Advancing to Tide 10 resets latch and triggers horn once for Tide 10 Boss
+      const t10a = controller.update(
+        makeInput({
+          tide: 10,
+          tideTick: 0,
+          pendingSpawns: [
+            {
+              spawnAtTick: 90,
+              laneX: 270,
+              spec: { isBoss: true, name: '焦铁执潮者' },
+            },
+          ],
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(t10a.warning.justTriggeredWarningHorn).toBe(true);
+      expect(t10a.warning.bannerTitle).toBe('执潮者 · 焦铁');
+
+      const t10b = controller.update(
+        makeInput({
+          tide: 10,
+          tideTick: 1,
+          pendingSpawns: [
+            {
+              spawnAtTick: 90,
+              laneX: 270,
+              spec: { isBoss: true, name: '焦铁执潮者' },
+            },
+          ],
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(t10b.warning.justTriggeredWarningHorn).toBe(false);
+
+      // Explicit reset() allows Tide 5 to trigger cleanly in a new run
+      controller.reset();
+      const newRun = controller.update(
+        makeInput({ tide: 5, tideTick: 60, pendingSpawns: [makeIronspinePendingSpawn(180)] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(newRun.warning.justTriggeredWarningHorn).toBe(true);
+
+      // Rewinding tideTick (same tide restarted) also resets latch cleanly
+      const restarted = controller.update(
+        makeInput({ tide: 5, tideTick: 59, pendingSpawns: [makeIronspinePendingSpawn(180)] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(restarted.warning.warningActive).toBe(false);
+      const restartedTrigger = controller.update(
+        makeInput({ tide: 5, tideTick: 60, pendingSpawns: [makeIronspinePendingSpawn(180)] }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(restartedTrigger.warning.justTriggeredWarningHorn).toBe(true);
+    });
+  });
+
+  describe('2. Visual corridor parting (computePartingVisualOffsetX)', () => {
+    it('shifts center-corridor grunts outward by 36..58px, never moves the Boss, and respects road walls', () => {
+      // Boss itself is never displaced
+      expect(
+        computePartingVisualOffsetX(
+          270,
+          200,
+          true,
+          270,
+          1,
+          DEFAULT_BOSS_ROAD_LEFT,
+          DEFAULT_BOSS_ROAD_RIGHT,
+        ),
+      ).toBe(0);
+
+      // Zero warning intensity -> zero offset
+      expect(
+        computePartingVisualOffsetX(
+          270,
+          200,
+          false,
+          270,
+          0,
+          DEFAULT_BOSS_ROAD_LEFT,
+          DEFAULT_BOSS_ROAD_RIGHT,
+        ),
+      ).toBe(0);
+
+      // Dead-center grunt shifts cleanly by 58px
+      const centerOffset = computePartingVisualOffsetX(
+        270,
+        220,
+        false,
+        270,
+        1,
+        DEFAULT_BOSS_ROAD_LEFT,
+        DEFAULT_BOSS_ROAD_RIGHT,
+      );
+      expect(Math.abs(centerOffset)).toBeGreaterThanOrEqual(36);
+      expect(Math.abs(centerOffset)).toBeLessThanOrEqual(58);
+
+      // Grunts just left and right of corridor split symmetrically outward
+      const leftOffset = computePartingVisualOffsetX(
+        245,
+        240,
+        false,
+        270,
+        1,
+        DEFAULT_BOSS_ROAD_LEFT,
+        DEFAULT_BOSS_ROAD_RIGHT,
+      );
+      const rightOffset = computePartingVisualOffsetX(
+        295,
+        240,
+        false,
+        270,
+        1,
+        DEFAULT_BOSS_ROAD_LEFT,
+        DEFAULT_BOSS_ROAD_RIGHT,
+      );
+      expect(leftOffset).toBeLessThanOrEqual(-36);
+      expect(leftOffset).toBeGreaterThanOrEqual(-58);
+      expect(rightOffset).toBeGreaterThanOrEqual(36);
+      expect(rightOffset).toBeLessThanOrEqual(58);
+      expect(leftOffset).toBeCloseTo(-rightOffset, 6);
+
+      // Far outer-lane grunts (x = 105, x = 435) are outside corridor -> 0 offset
+      expect(
+        computePartingVisualOffsetX(
+          105,
+          240,
+          false,
+          270,
+          1,
+          DEFAULT_BOSS_ROAD_LEFT,
+          DEFAULT_BOSS_ROAD_RIGHT,
+        ),
+      ).toBe(0);
+      expect(
+        computePartingVisualOffsetX(
+          435,
+          240,
+          false,
+          270,
+          1,
+          DEFAULT_BOSS_ROAD_LEFT,
+          DEFAULT_BOSS_ROAD_RIGHT,
+        ),
+      ).toBe(0);
+
+      // Wall clamping: corridor near left or right curb never pushes grunts off-road
+      for (const testX of [52, 65, 80, 100, 440, 460, 475, 488]) {
+        const corridorX = testX < 270 ? 105 : 435;
+        const offset = computePartingVisualOffsetX(
+          testX,
+          200,
+          false,
+          corridorX,
+          1,
+          DEFAULT_BOSS_ROAD_LEFT,
+          DEFAULT_BOSS_ROAD_RIGHT,
+        );
+        const finalX = testX + offset;
+        expect(finalX).toBeGreaterThanOrEqual(DEFAULT_BOSS_ROAD_LEFT);
+        expect(finalX).toBeLessThanOrEqual(DEFAULT_BOSS_ROAD_RIGHT);
+      }
+
+      // Deterministic across marching Y positions with zero left-right oscillation
+      const offsetY120 = computePartingVisualOffsetX(270, 120, false, 270, 1, 50, 490);
+      const offsetY260 = computePartingVisualOffsetX(270, 260, false, 270, 1, 50, 490);
+      const offsetY420 = computePartingVisualOffsetX(270, 420, false, 270, 1, 50, 490);
+      expect(offsetY120).toBe(offsetY260);
+      expect(offsetY260).toBe(offsetY420);
+    });
+  });
+
+  describe('3. 2.5x colossal Boss scale, full walk-in choreography, and form profiles', () => {
+    it('scales Ironspine (simRadius 28.5) to 44px (>= 2.5x normal 17px crawler)', () => {
+      const ironspineVisualRadius = computeBossVisualRadius(28.5);
+      expect(ironspineVisualRadius).toBe(44);
+      expect(ironspineVisualRadius).toBeGreaterThanOrEqual(BOSS_MIN_VISUAL_RADIUS);
+      expect(ironspineVisualRadius / 17).toBeGreaterThanOrEqual(2.5);
+
+      // Generic warden (simRadius 28) still meets minimum 44px colossal floor
+      expect(computeBossVisualRadius(28)).toBe(44);
+      // Larger future Boss scales proportionally above 44px
+      expect(computeBossVisualRadius(34)).toBe(53);
+    });
+
+    it('tracks walk-in entryProgress from y=24 to full frame y=152 (top edge 108 below Boss HP bar)', () => {
+      const start = computeBossWalkInRenderY(BOSS_WALK_IN_START_Y, 44);
+      expect(start.renderY).toBe(24);
+      expect(start.entryProgress).toBe(0);
+      expect(start.fullyInFrame).toBe(false);
+
+      const mid = computeBossWalkInRenderY(88, 44);
+      expect(mid.renderY).toBe(88);
+      expect(mid.entryProgress).toBeCloseTo(0.5, 6);
+      expect(mid.fullyInFrame).toBe(false);
+
+      const full = computeBossWalkInRenderY(BOSS_WALK_IN_FULL_FRAME_Y, 44);
+      expect(full.renderY).toBe(152);
+      expect(full.entryProgress).toBe(1);
+      expect(full.fullyInFrame).toBe(true);
+      // Entire 44px visual silhouette sits below top HUD (66) + Boss HP bar panel (42) = 108
+      expect(full.renderY - 44).toBe(BOSS_BAR_PANEL_Y + BOSS_BAR_PANEL_H);
+      expect(full.renderY - 44).toBeGreaterThanOrEqual(108);
+
+      // Scratch output reuse avoids allocations
+      const scratch: MutableBossWalkInLayout = { renderY: 0, entryProgress: 0, fullyInFrame: false };
+      const reused = computeBossWalkInRenderY(200, 44, undefined, scratch);
+      expect(reused).toBe(scratch);
+      expect(reused.fullyInFrame).toBe(true);
+    });
+
+    it('returns exact form visual profiles for Forms 1, 2, and 3 without reallocating', () => {
+      const f1 = getBossFormVisualProfile(1, true);
+      const f2 = getBossFormVisualProfile(2, true);
+      const f3 = getBossFormVisualProfile(3, true);
+
+      expect(f1.phaseBanner).toBe('Ⅰ 铁脊坚壁');
+      expect(f1.barFill).toBe(0xdc2626);
+      expect(f1.barTrim).toBe(0x7dd3fc);
+      expect(f1.hullFill).toBe(0x334155);
+      expect(f1.hullRim).toBe(0x7dd3fc);
+      expect(f1.coreColor).toBe(0x38bdf8);
+
+      expect(f2.phaseBanner).toBe('Ⅱ 裂脊召潮');
+      expect(f2.barFill).toBe(0xf97316);
+      expect(f2.barTrim).toBe(0xfbbf24);
+      expect(f2.hullFill).toBe(0x4f261c);
+      expect(f2.hullRim).toBe(0xfbbf24);
+      expect(f2.coreColor).toBe(0xf59e0b);
+
+      expect(f3.phaseBanner).toBe('Ⅲ 灼核碾线');
+      expect(f3.barFill).toBe(0xef4444);
+      expect(f3.barTrim).toBe(0xfde047);
+      expect(f3.hullFill).toBe(0x6b1414);
+      expect(f3.hullRim).toBe(0xfca5a5);
+      expect(f3.coreColor).toBe(0xfef08a);
+
+      // Referential stability (zero per-call allocation)
+      expect(getBossFormVisualProfile(1, true)).toBe(f1);
+      expect(getBossFormVisualProfile(2, true)).toBe(f2);
+      expect(getBossFormVisualProfile(3, true)).toBe(f3);
+    });
+  });
+
+  describe('4. Top dedicated Boss HP bar layout, carved notches, delayed trail, shield, and zero-GC reuse', () => {
+    it('places the Boss HP bar cleanly below the 66px top HUD with data-driven [0.65, 0.30] notches', () => {
+      expect(BOSS_BAR_X).toBe(60);
+      expect(BOSS_BAR_Y).toBe(72);
+      expect(BOSS_BAR_Y).toBeGreaterThanOrEqual(DEFAULT_TOP_HUD_BOTTOM_Y);
+      expect(BOSS_BAR_W).toBe(420);
+      expect(BOSS_BAR_H).toBe(16);
+      expect(BOSS_BAR_PANEL_Y).toBe(66);
+      expect(BOSS_BAR_PANEL_H).toBe(42);
+      expect(BOSS_BAR_PANEL_Y + BOSS_BAR_PANEL_H).toBeLessThanOrEqual(112);
+
+      const expectedNotches = TIDEBRINGER_BY_ID['tidebringer-ironspine'].phases
+        .slice(1)
+        .map((phase) => phase.hpThresholdRatio);
+      expect(expectedNotches).toEqual([0.65, 0.3]);
+      expect(getBossPhaseNotches('tidebringer-ironspine')).toEqual([0.65, 0.3]);
+
+      const controller = new BossPresentationController();
+      const state = controller.update(
+        makeInput({
+          tideTick: 200,
+          activeBoss: makeIronspineBoss({ hp: 780, maxHp: 780, shield: 109, maxShield: 218 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+
+      expect(state.bar.visible).toBe(true);
+      expect(state.bar.displayName).toBe('执潮者 · 铁脊');
+      expect(state.bar.formIndex).toBe(1);
+      expect(state.bar.formLabel).toBe('Ⅰ 铁脊坚壁');
+      expect(state.bar.hpRatio).toBe(1);
+      expect(state.bar.hpTrailRatio).toBe(1);
+      expect(state.bar.shieldRatio).toBeCloseTo(0.5, 6);
+      expect(state.bar.hpCurrent).toBe(780);
+      expect(state.bar.hpMax).toBe(780);
+      expect(state.bar.notches).toEqual([0.65, 0.3]);
+    });
+
+    it('holds delayed bone-white HP trail for 160ms before decaying smoothly and drains over 350ms on kill', () => {
+      const controller = new BossPresentationController();
+
+      // Spawn at 100% HP
+      controller.update(
+        makeInput({ tideTick: 200, activeBoss: makeIronspineBoss({ hp: 1000, maxHp: 1000 }) }),
+        BOSS_FIXED_DT_MS,
+      );
+
+      // Burst damage drops HP to 60% -> trail stays at 1.0 and starts 160ms hold
+      const afterHit = controller.update(
+        makeInput({ tideTick: 201, activeBoss: makeIronspineBoss({ hp: 600, maxHp: 1000 }) }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(afterHit.bar.hpRatio).toBeCloseTo(0.6, 6);
+      expect(afterHit.bar.hpTrailRatio).toBeCloseTo(1.0, 6);
+
+      // After 100ms (< 160ms) -> trail still firmly held at 1.0
+      const held100 = controller.update(
+        makeInput({ tideTick: 207, activeBoss: makeIronspineBoss({ hp: 600, maxHp: 1000 }) }),
+        100,
+      );
+      expect(held100.bar.hpTrailRatio).toBeCloseTo(1.0, 6);
+
+      // After another 60ms (total 160ms = BOSS_HP_TRAIL_HOLD_MS) -> hold just completes, still 1.0
+      const held160 = controller.update(
+        makeInput({ tideTick: 211, activeBoss: makeIronspineBoss({ hp: 600, maxHp: 1000 }) }),
+        BOSS_HP_TRAIL_HOLD_MS - 100,
+      );
+      expect(held160.bar.hpTrailRatio).toBeCloseTo(1.0, 6);
+
+      // After another 200ms -> trail visibly decaying toward 0.6
+      const decaying = controller.update(
+        makeInput({ tideTick: 223, activeBoss: makeIronspineBoss({ hp: 600, maxHp: 1000 }) }),
+        200,
+      );
+      expect(decaying.bar.hpTrailRatio).toBeLessThan(1.0);
+      expect(decaying.bar.hpTrailRatio).toBeGreaterThan(0.6);
+
+      // After another 800ms -> fully caught up to 0.6
+      const settled = controller.update(
+        makeInput({ tideTick: 271, activeBoss: makeIronspineBoss({ hp: 600, maxHp: 1000 }) }),
+        800,
+      );
+      expect(settled.bar.hpTrailRatio).toBeCloseTo(0.6, 6);
+
+      // Boss killed -> bar stays visible during 350ms drain-out, then hides
+      const onKill = controller.update(
+        makeInput({ tideTick: 272, activeBoss: null }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(onKill.bar.visible).toBe(true);
+      expect(onKill.bar.hpRatio).toBe(0);
+      expect(onKill.bar.hpTrailRatio).toBeCloseTo(0.6, 6);
+
+      const midDrain = controller.update(makeInput({ tideTick: 282, activeBoss: null }), 175);
+      expect(midDrain.bar.visible).toBe(true);
+      expect(midDrain.bar.alpha).toBeCloseTo(0.5, 4);
+      expect(midDrain.bar.hpTrailRatio).toBeLessThan(0.6);
+
+      const postDrain = controller.update(
+        makeInput({ tideTick: 295, activeBoss: null }),
+        BOSS_BAR_KILL_DRAIN_MS,
+      );
+      expect(postDrain.bar.visible).toBe(false);
+      expect(postDrain.bar.alpha).toBe(0);
+      expect(postDrain.bar.hpTrailRatio).toBe(0);
+    });
+
+    it('reuses internal state objects in-place with zero hot-path reference churn', () => {
+      const controller = new BossPresentationController();
+      const first = controller.update(
+        makeInput({
+          tideTick: 100,
+          pendingSpawns: [makeIronspinePendingSpawn(180)],
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      const stateRef = first;
+      const warningRef = first.warning;
+      const walkInRef = first.walkIn;
+      const barRef = first.bar;
+      const ironspineNotchesRef = getBossPhaseNotches('tidebringer-ironspine');
+
+      for (let tick = 101; tick < 260; tick += 1) {
+        const activeBoss =
+          tick >= 180
+            ? makeIronspineBoss({
+                y: 24 + (tick - 180) * 2,
+                hp: Math.max(100, 780 - (tick - 180) * 6),
+                formIndex: tick >= 230 ? 2 : 1,
+              })
+            : null;
+        const next = controller.update(
+          makeInput({
+            tideTick: tick,
+            pendingSpawns: tick < 180 ? [makeIronspinePendingSpawn(180)] : [],
+            activeBoss,
+          }),
+          BOSS_FIXED_DT_MS,
+        );
+        expect(next).toBe(stateRef);
+        expect(next.warning).toBe(warningRef);
+        expect(next.walkIn).toBe(walkInRef);
+        expect(next.bar).toBe(barRef);
+        if (activeBoss !== null) {
+          expect(next.bar.notches).toBe(ironspineNotchesRef);
+        }
+      }
+    });
+  });
+
+  describe('5. Phase-switch reactions (1 -> 2 -> 3), flash-off safety, callouts, and shattered notches', () => {
+    it('auto-detects 1 -> 2 -> 3 shifts with color transitions, 420ms flash, 1400ms callout, and shattered notches', () => {
+      const controller = new BossPresentationController();
+
+      // Form 1 active
+      const f1 = controller.update(
+        makeInput({ tideTick: 200, activeBoss: makeIronspineBoss({ hp: 700, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(f1.bar.formIndex).toBe(1);
+      expect(f1.bar.profile.barFill).toBe(0xdc2626);
+      expect(f1.bar.justShiftedPhase).toBe(false);
+      expect(f1.bar.shatteredNotchRatio).toBeNull();
+      expect(f1.bar.phaseFlashAlpha).toBe(0);
+
+      // Shift 1 -> 2
+      const shift2 = controller.update(
+        makeInput({
+          tideTick: 201,
+          activeBoss: makeIronspineBoss({ hp: 500, shield: 0, formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(shift2.bar.justShiftedPhase).toBe(true);
+      expect(shift2.bar.formIndex).toBe(2);
+      expect(shift2.bar.formLabel).toBe('Ⅱ 裂脊召潮');
+      expect(shift2.bar.profile.barFill).toBe(0xf97316);
+      expect(shift2.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(shift2.bar.phaseBarFlashT).toBeCloseTo(1, 6);
+      expect(shift2.bar.phaseCalloutText).toBe('形态二 · 裂脊召潮');
+      expect(shift2.bar.phaseCalloutAlpha).toBeGreaterThan(0);
+      expect(shift2.bar.shatteredNotchRatio).toBe(0.65);
+
+      // Halfway through 420ms flash -> latch cleared, flash decays smoothly, callout fully readable
+      const midFlash = controller.update(
+        makeInput({
+          tideTick: 214,
+          activeBoss: makeIronspineBoss({ hp: 480, shield: 0, formIndex: 2 }),
+        }),
+        PHASE_FLASH_DURATION_MS / 2,
+      );
+      expect(midFlash.bar.justShiftedPhase).toBe(false);
+      expect(midFlash.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA * 0.5, 4);
+      expect(midFlash.bar.phaseBarFlashT).toBeCloseTo(0.5, 4);
+      expect(midFlash.bar.phaseCalloutAlpha).toBe(1);
+
+      // End of 420ms flash -> flash done, callout still active
+      const endFlash = controller.update(
+        makeInput({
+          tideTick: 227,
+          activeBoss: makeIronspineBoss({ hp: 460, shield: 0, formIndex: 2 }),
+        }),
+        PHASE_FLASH_DURATION_MS / 2,
+      );
+      expect(endFlash.bar.phaseFlashAlpha).toBe(0);
+      expect(endFlash.bar.phaseBarFlashT).toBe(0);
+      expect(endFlash.bar.phaseCalloutAlpha).toBeGreaterThan(0.5);
+
+      // End of 1400ms callout -> callout clears
+      const endCallout = controller.update(
+        makeInput({
+          tideTick: 290,
+          activeBoss: makeIronspineBoss({ hp: 400, shield: 0, formIndex: 2 }),
+        }),
+        PHASE_CALLOUT_DURATION_MS - PHASE_FLASH_DURATION_MS,
+      );
+      expect(endCallout.bar.phaseCalloutAlpha).toBe(0);
+      expect(endCallout.bar.phaseCalloutText).toBe('');
+
+      // Shift 2 -> 3
+      const shift3 = controller.update(
+        makeInput({
+          tideTick: 291,
+          activeBoss: makeIronspineBoss({ hp: 230, shield: 109, maxShield: 109, formIndex: 3 }),
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(shift3.bar.justShiftedPhase).toBe(true);
+      expect(shift3.bar.formIndex).toBe(3);
+      expect(shift3.bar.formLabel).toBe('Ⅲ 灼核碾线');
+      expect(shift3.bar.profile.barFill).toBe(0xef4444);
+      expect(shift3.bar.phaseCalloutText).toBe('形态三 · 灼核碾线');
+      expect(shift3.bar.shatteredNotchRatio).toBe(0.3);
+      expect(shift3.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+    });
+
+    it('supports explicit onPhaseChange() deduplicated with update() and steady flash-off highlight', () => {
+      const controller = new BossPresentationController();
+
+      // Establish Form 1 with flashEnabled = false
+      controller.update(
+        makeInput({ tideTick: 200, activeBoss: makeIronspineBoss({ hp: 600, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: false, flashIntensity: 1 },
+      );
+
+      // Explicit event callback triggers steady non-flashing border highlight
+      const barAfterEvent = controller.onPhaseChange(1, 2, {
+        flashEnabled: false,
+        flashIntensity: 1,
+      });
+      expect(barAfterEvent.justShiftedPhase).toBe(true);
+      expect(barAfterEvent.phaseFlashIsSteady).toBe(true);
+      expect(barAfterEvent.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_STEADY_ALPHA, 6);
+      expect(barAfterEvent.phaseBarFlashT).toBe(0);
+      expect(barAfterEvent.shatteredNotchRatio).toBe(0.65);
+
+      // Same-frame update with formIndex=2 consumes latch once without double-triggering
+      const sameFrame = controller.update(
+        makeInput({ tideTick: 201, activeBoss: makeIronspineBoss({ hp: 500, formIndex: 2 }) }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: false, flashIntensity: 1 },
+      );
+      expect(sameFrame.bar.justShiftedPhase).toBe(true);
+      expect(sameFrame.bar.phaseFlashIsSteady).toBe(true);
+      expect(sameFrame.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_STEADY_ALPHA, 6);
+      expect(sameFrame.bar.phaseBarFlashT).toBe(0);
+
+      // Next frame clears single-tick latch while keeping steady highlight until 420ms elapses
+      const nextFrame = controller.update(
+        makeInput({ tideTick: 202, activeBoss: makeIronspineBoss({ hp: 495, formIndex: 2 }) }),
+        100,
+        { flashEnabled: false, flashIntensity: 1 },
+      );
+      expect(nextFrame.bar.justShiftedPhase).toBe(false);
+      expect(nextFrame.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_STEADY_ALPHA, 6);
+
+      // After 420ms total -> steady highlight ends cleanly
+      const expired = controller.update(
+        makeInput({ tideTick: 225, activeBoss: makeIronspineBoss({ hp: 480, formIndex: 2 }) }),
+        PHASE_FLASH_DURATION_MS,
+        { flashEnabled: false, flashIntensity: 1 },
+      );
+      expect(expired.bar.phaseFlashAlpha).toBe(0);
+      expect(expired.bar.phaseFlashIsSteady).toBe(false);
+
+      // Half flashIntensity scales phase flash alpha & bar flash proportionally on 2 -> 3 shift
+      const halfFlashShift = controller.update(
+        makeInput({ tideTick: 226, activeBoss: makeIronspineBoss({ hp: 200, formIndex: 3 }) }),
+        BOSS_FIXED_DT_MS,
+        { flashEnabled: true, flashIntensity: 0.5 },
+      );
+      expect(halfFlashShift.bar.justShiftedPhase).toBe(true);
+      expect(halfFlashShift.bar.phaseFlashIsSteady).toBe(false);
+      expect(halfFlashShift.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA * 0.5, 6);
+      expect(halfFlashShift.bar.phaseBarFlashT).toBeCloseTo(0.5, 6);
+      expect(halfFlashShift.bar.shatteredNotchRatio).toBe(0.3);
+    });
+  });
+
+  describe('6. WCAG 1.4.11 >= 3.0:1 visual contrast across all Boss forms & warning cues', () => {
+    it('passes >= 3.0:1 contrast vs #25282f asphalt and #0b0e14 bar trough for every form rim, trim, fill, and warning border', () => {
+      const forms: readonly BossFormIndex[] = [1, 2, 3];
+      for (const formIndex of forms) {
+        for (const flashVisible of [true, false]) {
+          const profile = getBossFormVisualProfile(formIndex, flashVisible);
+
+          expect(wcagContrastRatio(profile.barFill, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(profile.barFill, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(profile.barTrim, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(profile.barTrim, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(profile.hullRim, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(profile.coreColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(profile.shieldColor, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(profile.flashBurstColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        }
+      }
+
+      // Warning borders & corridor cues vs asphalt and bar trough
+      const warningColors = [
+        WARNING_EDGE_FLASH_COLOR,
+        WARNING_EDGE_STEADY_COLOR,
+        WARNING_CORRIDOR_FLASH_COLOR,
+        WARNING_CORRIDOR_STEADY_COLOR,
+      ] as const;
+      for (const color of warningColors) {
+        expect(wcagContrastRatio(color, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(wcagContrastRatio(color, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+
+      // Sanity-check default center lane constant matches highway center
+      expect(DEFAULT_BOSS_CENTER_LANE_X).toBe((DEFAULT_BOSS_ROAD_LEFT + DEFAULT_BOSS_ROAD_RIGHT) / 2);
+    });
+  });
+});

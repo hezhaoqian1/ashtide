@@ -19,6 +19,8 @@ export interface DamageAggregatorConfig {
   readonly clusterRadiusPx: number;
   readonly maxEmitPerFlush: number;
   readonly windowMs: number;
+  readonly backpressureThreshold?: number;
+  readonly backpressureWindowMs?: number;
 }
 
 export const DEFAULT_DAMAGE_AGGREGATOR_CONFIG: DamageAggregatorConfig = {
@@ -129,13 +131,22 @@ export function normalizeDamageAggregatorConfig(
     MAX_BUCKETS,
   );
   const windowMs = clamp(finiteOr(partial?.windowMs, base.windowMs), 0, 1000);
-  return {
+  const rawBpThreshold = partial?.backpressureThreshold ?? base.backpressureThreshold;
+  const rawBpWindowMs = partial?.backpressureWindowMs ?? base.backpressureWindowMs;
+  const out: DamageAggregatorConfig = {
     burstThreshold,
     denseActiveThreshold,
     clusterRadiusPx,
     maxEmitPerFlush,
     windowMs,
+    ...(rawBpThreshold !== undefined
+      ? { backpressureThreshold: Math.max(0, Math.floor(finiteOr(rawBpThreshold, 21))) }
+      : {}),
+    ...(rawBpWindowMs !== undefined
+      ? { backpressureWindowMs: clamp(finiteOr(rawBpWindowMs, 220), 0, 1000) }
+      : {}),
   };
+  return out;
 }
 
 function sanitizeActiveCount(activePopupCount: number): number {
@@ -730,14 +741,25 @@ export class DenseDamageAggregator {
     const safeActive = sanitizeActiveCount(activePopupCount);
     const denseActive = safeActive >= this.currentConfig.denseActiveThreshold;
 
-    if (denseActive && this.currentConfig.windowMs > 0) {
+    const bpThreshold = this.currentConfig.backpressureThreshold ?? 21;
+    const bpWindowMs = this.currentConfig.backpressureWindowMs ?? 220;
+    const effectiveWindowMs =
+      safeActive >= bpThreshold
+        ? Math.max(this.currentConfig.windowMs, bpWindowMs)
+        : this.currentConfig.windowMs;
+    const effectiveMaxEmit =
+      safeActive >= this.currentConfig.denseActiveThreshold
+        ? Math.min(this.currentConfig.maxEmitPerFlush, 3)
+        : this.currentConfig.maxEmitPerFlush;
+
+    if (denseActive && effectiveWindowMs > 0) {
       this.elapsedWindowMs += dt;
-      if (this.elapsedWindowMs < this.currentConfig.windowMs) {
+      if (this.elapsedWindowMs < effectiveWindowMs) {
         return out;
       }
     }
 
-    return this.emitPending(denseActive);
+    return this.emitPending(denseActive, effectiveMaxEmit);
   }
 
   flushNow(activePopupCount = 0): readonly AggregatedDamageSpawn[] {
@@ -751,11 +773,19 @@ export class DenseDamageAggregator {
 
     const safeActive = sanitizeActiveCount(activePopupCount);
     const denseActive = safeActive >= this.currentConfig.denseActiveThreshold;
-    return this.emitPending(denseActive);
+    const effectiveMaxEmit =
+      safeActive >= 18
+        ? Math.min(this.currentConfig.maxEmitPerFlush, 3)
+        : this.currentConfig.maxEmitPerFlush;
+    return this.emitPending(denseActive, effectiveMaxEmit);
   }
 
-  private emitPending(denseActive: boolean): readonly AggregatedDamageSpawn[] {
+  private emitPending(
+    denseActive: boolean,
+    maxEmitCap = this.currentConfig.maxEmitPerFlush,
+  ): readonly AggregatedDamageSpawn[] {
     const out = this.outputView;
+    const bufferedMs = this.elapsedWindowMs;
     const isDense =
       denseActive ||
       this.pendingClustered ||
@@ -769,6 +799,9 @@ export class DenseDamageAggregator {
         }
         const slot = this.acquireOutputSlot(i);
         copyRawHitToOutput(raw, slot);
+        if (bufferedMs > 0 && slot.revealDelayMs !== undefined) {
+          slot.revealDelayMs = Math.max(0, slot.revealDelayMs - bufferedMs);
+        }
         out.push(slot);
         clearRawHit(raw);
       }
@@ -783,7 +816,15 @@ export class DenseDamageAggregator {
       this.promotePendingRawToBuckets();
     }
 
-    this.emitCappedBuckets(this.pendingBuckets, this.pendingBucketCount);
+    this.emitCappedBuckets(this.pendingBuckets, this.pendingBucketCount, maxEmitCap);
+    if (bufferedMs > 0) {
+      for (let i = 0; i < out.length; i += 1) {
+        const slot = this.outputPool[i];
+        if (slot && slot.revealDelayMs !== undefined) {
+          slot.revealDelayMs = Math.max(0, slot.revealDelayMs - bufferedMs);
+        }
+      }
+    }
 
     for (let i = 0; i < this.pendingBucketCount; i += 1) {
       const bucket = this.pendingBuckets[i];
@@ -1018,7 +1059,11 @@ export class DenseDamageAggregator {
     return dropIdx;
   }
 
-  private emitCappedBuckets(buckets: ClusterBucket[], bucketCount: number): void {
+  private emitCappedBuckets(
+    buckets: ClusterBucket[],
+    bucketCount: number,
+    maxEmitCap = this.currentConfig.maxEmitPerFlush,
+  ): void {
     const out = this.outputView;
     out.length = 0;
     if (bucketCount <= 0) {
@@ -1031,7 +1076,7 @@ export class DenseDamageAggregator {
     }
     sortIndicesInPlace(sortIndices, bucketCount, buckets);
 
-    const cap = this.currentConfig.maxEmitPerFlush;
+    const cap = Math.max(1, Math.min(this.currentConfig.maxEmitPerFlush, maxEmitCap));
     if (bucketCount <= cap) {
       for (let i = 0; i < bucketCount; i += 1) {
         const idx = sortIndices[i];

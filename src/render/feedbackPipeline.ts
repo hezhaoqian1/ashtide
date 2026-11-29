@@ -177,9 +177,18 @@ export class FeedbackPipeline {
     const flashVisible =
       this.currentAccessibility.flashEnabled && this.currentAccessibility.flashIntensity > 0;
     const MAX_BATCH_NORMAL_TRAUMA = 0.48;
-    const MAX_NORMAL_TRAUMA_PER_SEC = 1.45;
     let batchNormalTraumaAdded = 0;
     let batchNormalEventCount = 0;
+    let batchMaxHeavyTrauma = 0;
+    let batchHeavyDirX = 0;
+    let batchHeavyDirY = 1;
+    const considerHeavyTrauma = (amount: number, dirX: number, dirY: number): void => {
+      if (Number.isFinite(amount) && amount > batchMaxHeavyTrauma) {
+        batchMaxHeavyTrauma = amount;
+        batchHeavyDirX = dirX;
+        batchHeavyDirY = dirY;
+      }
+    };
     const pushNormalTrauma = (amount: number, dirX: number, dirY: number): void => {
       if (!Number.isFinite(amount) || amount <= 0) {
         return;
@@ -282,12 +291,7 @@ export class FeedbackPipeline {
           });
           const killTrauma = event.isBoss ? shakeCfg.bossKillTrauma : shakeCfg.killTrauma;
           if (event.isBoss) {
-            this.screenShake.addTrauma(
-              killTrauma,
-              Math.cos(event.angle),
-              Math.sin(event.angle),
-              true,
-            );
+            considerHeavyTrauma(killTrauma, Math.cos(event.angle), Math.sin(event.angle));
           } else {
             pushNormalTrauma(killTrauma, Math.cos(event.angle), Math.sin(event.angle));
           }
@@ -306,20 +310,19 @@ export class FeedbackPipeline {
             isCrit: false,
             armorMitigated: false,
           });
-          this.screenShake.addTrauma(
+          considerHeavyTrauma(
             shakeCfg.turretHitTrauma,
             Math.cos(event.angle),
             Math.sin(event.angle),
-            true,
           );
           break;
         }
         case 'boss_spawn': {
-          this.screenShake.addTrauma(BOSS_SPAWN_TRAUMA, 0, 1, true);
+          considerHeavyTrauma(BOSS_SPAWN_TRAUMA, 0, 1);
           break;
         }
         case 'boss_phase_change': {
-          this.screenShake.addTrauma(BOSS_SPAWN_TRAUMA * 0.85, 0, 1, true);
+          considerHeavyTrauma(BOSS_SPAWN_TRAUMA * 0.85, 0, 1);
           break;
         }
         case 'boss_ability': {
@@ -333,6 +336,10 @@ export class FeedbackPipeline {
           break;
         }
       }
+    }
+
+    if (batchMaxHeavyTrauma > 0) {
+      this.screenShake.addTrauma(batchMaxHeavyTrauma, batchHeavyDirX, batchHeavyDirY, true);
     }
 
     for (const targetId of killedInBatch) {

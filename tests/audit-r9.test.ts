@@ -263,8 +263,17 @@ describe('R9 5-category audit regressions (R9-1 through R9-9)', () => {
     scene.create();
     s.hitstopController.setConfig({ enabled: false });
 
-    const spawnSpy = vi.spyOn(s.damageNumberPool, 'spawn');
-    const spawnBatchSpy = vi.spyOn(s.damageNumberPool, 'spawnBatch');
+    let totalSpawned = 0;
+    const origSpawn = s.damageNumberPool.spawn.bind(s.damageNumberPool);
+    const origSpawnBatch = s.damageNumberPool.spawnBatch.bind(s.damageNumberPool);
+    vi.spyOn(s.damageNumberPool, 'spawn').mockImplementation((params) => {
+      totalSpawned += 1;
+      return origSpawn(params);
+    });
+    vi.spyOn(s.damageNumberPool, 'spawnBatch').mockImplementation((batch, deferFlush) => {
+      totalSpawned += batch.length;
+      return origSpawnBatch(batch, deferFlush);
+    });
     let maxOverlaps = 0;
     for (let tick = 1; tick <= 60; tick += 1) {
       const events: SimEvent[] = [];
@@ -292,9 +301,6 @@ describe('R9 5-category audit regressions (R9-1 through R9-9)', () => {
       if (ov > maxOverlaps) maxOverlaps = ov;
     }
     // 180 input hits must actually spawn aggregated popups (> 0) while coalescing well below 180 and keeping 0 overlaps
-    const totalSpawned =
-      spawnSpy.mock.calls.length +
-      spawnBatchSpy.mock.calls.reduce((sum, [batch]) => sum + batch.length, 0);
     expect(totalSpawned).toBeGreaterThan(0);
     expect(totalSpawned).toBeLessThan(120);
     expect(maxOverlaps).toBe(0);

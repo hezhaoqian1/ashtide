@@ -112,6 +112,17 @@ export interface PlayHitSoundOptions {
   readonly hardness?: number | undefined;
 }
 
+export interface BossWarningEventLike {
+  readonly type: 'boss_warning';
+  readonly tick?: number | undefined;
+  readonly tide?: number | undefined;
+  readonly bossName?: string | undefined;
+  readonly name?: string | undefined;
+  readonly leadMs?: number | undefined;
+  readonly durationMs?: number | undefined;
+  readonly [key: string]: unknown;
+}
+
 export interface ProceduralSoundEngineOptions {
   readonly contextFactory?: (() => AudioContextLike | null) | undefined;
   readonly settings?: Partial<AudioSettings> | undefined;
