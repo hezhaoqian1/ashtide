@@ -641,6 +641,49 @@ function drawPrecomputedRingFast(
   strokePolyRing(g, cx, cy, r, segs);
 }
 
+function strokeClosedPolyFast(
+  g: Phaser.GameObjects.Graphics,
+  verts: Float64Array,
+  vCount: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  if (vCount < 3 || width <= 0 || alpha <= 0) {
+    return;
+  }
+  if (typeof g.fillTriangle === 'function') {
+    g.fillStyle(color, alpha);
+    const halfW = width * 0.5;
+    for (let i = 0; i < vCount; i += 1) {
+      const next = i + 1 < vCount ? i + 1 : 0;
+      const x0 = verts[i * 2]!;
+      const y0 = verts[i * 2 + 1]!;
+      const x1 = verts[next * 2]!;
+      const y1 = verts[next * 2 + 1]!;
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      if (!(len > 1e-4)) {
+        continue;
+      }
+      const nx = (-dy / len) * halfW;
+      const ny = (dx / len) * halfW;
+      g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+      g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    }
+    return;
+  }
+  g.lineStyle(width, color, alpha);
+  g.beginPath();
+  g.moveTo(verts[0]!, verts[1]!);
+  for (let i = 1; i < vCount; i += 1) {
+    g.lineTo(verts[i * 2]!, verts[i * 2 + 1]!);
+  }
+  g.closePath();
+  g.strokePath();
+}
+
 function fillPolyDisk(
   g: Phaser.GameObjects.Graphics,
   cx: number,
@@ -3720,23 +3763,6 @@ export class AshtideScene extends Phaser.Scene {
     return 9;
   }
 
-  private traceAsherHull(
-    g: Phaser.GameObjects.Graphics,
-    asher: Asher,
-    cx: number,
-    cy: number,
-    r: number,
-    stride: number,
-  ): void {
-    const count = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
-    g.beginPath();
-    g.moveTo(HULL_VERTS_SCRATCH[0]!, HULL_VERTS_SCRATCH[1]!);
-    for (let i = 1; i < count; i += 1) {
-      g.lineTo(HULL_VERTS_SCRATCH[i * 2]!, HULL_VERTS_SCRATCH[i * 2 + 1]!);
-    }
-    g.closePath();
-  }
-
   private drawAsher(
     g: Phaser.GameObjects.Graphics,
     asher: Asher,
@@ -4181,16 +4207,18 @@ export class AshtideScene extends Phaser.Scene {
           const cueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
           const cueColor = controlledFlash.isHardHit ? 0x9fd4e8 : 0xe6e8ec;
           const shrinkRadius = Math.max(4, 4 + 10 * clamp(1 - controlledFlash.progress, 0, 1));
-          g.lineStyle(3.2, 0x0d1015, cueAlpha * 0.72);
-          this.traceAsherHull(g, asher, cx, cy, r + 2.5, stride);
-          g.strokePath();
-          g.lineStyle(2, cueColor, cueAlpha);
-          this.traceAsherHull(g, asher, cx, cy, r + 2.5, stride);
-          g.strokePath();
-          g.lineStyle(3, 0x0d1015, cueAlpha * 0.72);
-          strokePolyRing(g, cx, cy, shrinkRadius, 12);
-          g.lineStyle(1.6, cueColor, cueAlpha);
-          strokePolyRing(g, cx, cy, shrinkRadius, 12);
+          const cueCount = this.writeAsherHullVerts(
+            asher,
+            cx,
+            cy,
+            r + 2.5,
+            stride,
+            HULL_VERTS_SCRATCH,
+          );
+          strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 3.2, 0x0d1015, cueAlpha * 0.72);
+          strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 2, cueColor, cueAlpha);
+          drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 3, 0x0d1015, cueAlpha * 0.72);
+          drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 1.6, cueColor, cueAlpha);
         }
       }
     }

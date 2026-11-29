@@ -735,6 +735,83 @@ describe('Audit #4 (P1): single resolveActiveCollisions pass per active combat f
     expect(s.findAsherById(902)).toBe(a2);
     expect(s.asherById.size).toBe(1);
   });
+
+  it('[Quality P1-3] emits zero strokePath calls in drawAsher non-flash hit cues when fillTriangle fast path is available', () => {
+    const scene = new AshtideScene();
+    const s = scene as unknown as {
+      sim: SimState;
+      worldGfx: unknown;
+      accessibility: { flashEnabled: boolean; flashIntensity: number; shakeEnabled: boolean; shakeIntensity: number };
+      hitFlashController: { trigger(id: string, hardness: number, armored: boolean): number };
+      renderWorld(alpha?: number): void;
+    };
+    scene.create();
+
+    let strokePathCount = 0;
+    const fastGfx = {
+      clear() { return this; },
+      fillStyle() { return this; },
+      lineStyle() { return this; },
+      fillRect() { return this; },
+      strokeRect() { return this; },
+      fillTriangle() { return this; },
+      beginPath() { return this; },
+      moveTo() { return this; },
+      lineTo() { return this; },
+      closePath() { return this; },
+      fillPath() { return this; },
+      strokePath() {
+        strokePathCount += 1;
+        return this;
+      },
+      setDepth() { return this; },
+      setScrollFactor() { return this; },
+      destroy() {},
+    };
+
+    s.worldGfx = fastGfx;
+    s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+
+    // Baseline renderWorld strokePath count with 0 flashing ashers (turret only)
+    strokePathCount = 0;
+    s.sim.ashers = [];
+    s.renderWorld(1);
+    const baselineTurretStrokes = strokePathCount;
+
+    // Populate 60 live crawlers & trigger non-flash hit cue on all 60
+    s.sim.ashers = [];
+    for (let i = 0; i < 60; i += 1) {
+      const id = 700 + i;
+      s.sim.ashers.push({
+        id,
+        kind: 'crawler',
+        archetype: 'crawler',
+        name: '灰爬行者',
+        x: 80 + (i % 10) * 40,
+        y: 160 + Math.floor(i / 10) * 60,
+        vx: 0,
+        vy: 50,
+        speed: 50,
+        radius: 17,
+        hp: 80,
+        maxHp: 100,
+        armor: 0,
+        shield: 0,
+        maxShield: 0,
+        hardness: 0.2,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+      s.hitFlashController.trigger(String(id), 0.2, false);
+    }
+
+    strokePathCount = 0;
+    s.renderWorld(1);
+    expect(strokePathCount - baselineTurretStrokes).toBe(0);
+  });
 });
 
 describe('200-asher stress scenario determinism and saturation invariants', () => {

@@ -84,6 +84,7 @@ let neighborScratch = new Int32Array(512);
 let preMoveYScratch = new Float64Array(512);
 let movingPreYScratch = new Float64Array(512);
 const movingScratch: Asher[] = [];
+const stationaryScratch: Asher[] = [];
 const sweptCandidatesScratch: SweptHitCandidate[] = [];
 const sweptHitScratch = { tHit: 0, hitX: 0, hitY: 0 };
 
@@ -359,20 +360,79 @@ function spawnTidebringerSummons(
     }
   }
 
+  const occupied: Asher[] = [];
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const existing = state.ashers[i]!;
+    if (existing.hp > 0) {
+      occupied.push(existing);
+    }
+  }
+
   for (let i = 0; i < offsets.length; i += 1) {
     const dx = offsets[i]!;
-    const spawnX = clampRoadX(
+    const desiredX = clampRoadX(
       boss.x + dx,
       miteSpec.radius,
       state.world.roadLeft,
       state.world.roadRight,
     );
-    const needsForwardOffset = Math.abs(spawnX - boss.x) < boss.radius + miteSpec.radius;
-    const rawY = needsForwardOffset
-      ? boss.y + boss.radius + miteSpec.radius + 4
-      : boss.y + 6;
-    const spawnY = clamp(rawY, minY, maxY);
-    spawnAsherFromSpec(state, miteSpec, spawnX, events, spawnY);
+    const needsForwardOffset = Math.abs(desiredX - boss.x) < boss.radius + miteSpec.radius;
+    const forwardY = boss.y + boss.radius + miteSpec.radius + 4;
+    const rearY = clamp(boss.y - boss.radius - miteSpec.radius - 4, minY, maxY);
+    const primaryY = needsForwardOffset
+      ? forwardY <= maxY
+        ? clamp(forwardY, minY, maxY)
+        : rearY
+      : clamp(boss.y + 6, minY, maxY);
+
+    const candidateRows = [
+      primaryY,
+      rearY,
+      clamp(boss.y + 6, minY, maxY),
+      clamp(boss.y - 12, minY, maxY),
+    ];
+
+    let spawnX = desiredX;
+    let spawnY = primaryY;
+    let placed = false;
+    for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
+      const rowY = candidateRows[rIdx]!;
+      const clearX = findBestLateralX(
+        desiredX,
+        rowY,
+        miteSpec.radius,
+        boss.id + i + 1,
+        occupied,
+        state.world,
+      );
+      if (clearX !== null) {
+        spawnX = clearX;
+        spawnY = rowY;
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed) {
+      let bestMargin = Number.NEGATIVE_INFINITY;
+      const minX = state.world.roadLeft + miteSpec.radius;
+      const maxX = state.world.roadRight - miteSpec.radius;
+      for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
+        const rowY = candidateRows[rIdx]!;
+        for (let step = 0; step <= 8; step += 1) {
+          const cx = minX + ((maxX - minX) * step) / 8;
+          const margin = minClearanceToAshers(cx, rowY, miteSpec.radius, occupied);
+          if (margin > bestMargin) {
+            bestMargin = margin;
+            spawnX = cx;
+            spawnY = rowY;
+          }
+        }
+      }
+    }
+
+    const spawned = spawnAsherFromSpec(state, miteSpec, spawnX, events, spawnY);
+    occupied.push(spawned);
   }
 
   boss.summonedInPhaseCount = alreadySummoned + count;
@@ -1733,12 +1793,16 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
 
   ensureGridCapacity(asherLen);
   movingScratch.length = 0;
+  stationaryScratch.length = 0;
   let isSortedById = true;
   let prevId = -Infinity;
 
   for (let i = 0; i < asherLen; i += 1) {
     const asher = ashers[i]!;
-    if (asher.hp > 0 && asher.vy > 0) {
+    if (asher.hp <= 0) {
+      continue;
+    }
+    if (asher.vy > 0) {
       asher.x = clampRoadX(asher.x, asher.radius, roadLeft, roadRight);
       const mIdx = movingScratch.length;
       movingScratch.push(asher);
@@ -1747,12 +1811,16 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
         isSortedById = false;
       }
       prevId = asher.id;
+    } else if (asher.y + asher.radius > TOP_ENGAGE_Y) {
+      stationaryScratch.push(asher);
     }
   }
 
   const movingLen = movingScratch.length;
-  if (movingLen < 2) {
+  const stationaryLen = stationaryScratch.length;
+  if (movingLen === 0 || (movingLen < 2 && stationaryLen === 0)) {
     movingScratch.length = 0;
+    stationaryScratch.length = 0;
     return;
   }
 
@@ -1772,37 +1840,39 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
     }
   }
 
-  // Insert into deterministic uniform spatial grid (reverse insert preserves ascending index order per cell)
-  gridHead.fill(-1);
-  let maxRadius = 0;
-  for (let i = movingLen - 1; i >= 0; i -= 1) {
-    const a = movingScratch[i]!;
-    if (a.radius > maxRadius) {
-      maxRadius = a.radius;
-    }
-    const cell = gridCellY(a.y) * GRID_COLS + gridCellX(a.x);
-    gridNext[i] = gridHead[cell]!;
-    gridHead[cell] = i;
-  }
-
   const midX = (roadLeft + roadRight) / 2;
   const defenseLineY = state.world.defenseLineY;
 
-  for (let i = 0; i < movingLen; i += 1) {
-    const a = movingScratch[i]!;
-    const preYA = movingPreYScratch[i]!;
-    const searchDist = (a.radius + maxRadius) * ASHER_SEPARATION_RATIO + MAX_SEPARATION_X_STEP + 2;
-    const cMinX = gridCellX(a.x - searchDist);
-    const cMaxX = gridCellX(a.x + searchDist);
-    const cMinY = gridCellY(a.y - searchDist);
-    const cMaxY = gridCellY(a.y + searchDist);
+  if (movingLen >= 2) {
+    // Insert into deterministic uniform spatial grid (reverse insert preserves ascending index order per cell)
+    gridHead.fill(-1);
+    let maxRadius = 0;
+    for (let i = movingLen - 1; i >= 0; i -= 1) {
+      const a = movingScratch[i]!;
+      if (a.radius > maxRadius) {
+        maxRadius = a.radius;
+      }
+      const cell = gridCellY(a.y) * GRID_COLS + gridCellX(a.x);
+      gridNext[i] = gridHead[cell]!;
+      gridHead[cell] = i;
+    }
 
-    let nCount = 0;
-    const ax0 = a.x;
-    const ay0 = a.y;
-    const aRadius = a.radius;
-    const marginX = MAX_SEPARATION_X_STEP * 2 + 1;
-    const marginY = MAX_SEPARATION_Y_STEP * 2 + 1;
+    for (let i = 0; i < movingLen; i += 1) {
+      const a = movingScratch[i]!;
+      const preYA = movingPreYScratch[i]!;
+      const searchDist =
+        (a.radius + maxRadius) * ASHER_SEPARATION_RATIO + MAX_SEPARATION_X_STEP * 4 + 2;
+      const cMinX = gridCellX(a.x - searchDist);
+      const cMaxX = gridCellX(a.x + searchDist);
+      const cMinY = gridCellY(a.y - searchDist);
+      const cMaxY = gridCellY(a.y + searchDist);
+
+      let nCount = 0;
+      const ax0 = a.x;
+      const ay0 = a.y;
+      const aRadius = a.radius;
+      const marginX = MAX_SEPARATION_X_STEP * 4 + 1;
+      const marginY = MAX_SEPARATION_Y_STEP * 2 + 1;
     for (let cy = cMinY; cy <= cMaxY; cy += 1) {
       const rowOffset = cy * GRID_COLS;
       for (let cx = cMinX; cx <= cMaxX; cx += 1) {
@@ -1938,9 +2008,75 @@ function separateMovingAshers(state: SimState, preMoveYs: Float64Array): void {
         }
       }
     }
+    }
+  }
+
+  // Resolve moving ashers steering around stationary units (e.g., Phase-2 Ironspine / halted spitters)
+  // with weightMoving = 1, weightStationary = 0 so stationary targets stay strictly anchored.
+  if (stationaryLen > 0) {
+    if (stationaryLen > 1) {
+      stationaryScratch.sort((a, b) => a.id - b.id);
+    }
+    for (let i = 0; i < movingLen; i += 1) {
+      const a = movingScratch[i]!;
+      const preYA = movingPreYScratch[i]!;
+      for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+        const s = stationaryScratch[sIdx]!;
+        const sumR = a.radius + s.radius;
+        if (sumR <= 0) {
+          continue;
+        }
+        const minDist = sumR * ASHER_SEPARATION_RATIO;
+        const dx = a.x - s.x;
+        const dy = a.y - s.y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq >= minDist * minDist) {
+          continue;
+        }
+
+        const dirX =
+          Math.abs(dx) > 1e-3
+            ? dx > 0
+              ? 1
+              : -1
+            : s.x < midX - 1e-3
+              ? 1
+              : s.x > midX + 1e-3
+                ? -1
+                : (a.id + s.id) % 2 === 0
+                  ? 1
+                  : -1;
+        const targetAbsDx = Math.sqrt(Math.max(0, minDist * minDist - dy * dy));
+        const neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+        const pushX = Math.min(MAX_SEPARATION_X_STEP * 1.5, neededDx);
+        if (pushX > 0) {
+          a.x = clampRoadX(a.x + dirX * pushX, a.radius, roadLeft, roadRight);
+        }
+
+        if (a.y > 0) {
+          const dxAfter = a.x - s.x;
+          const dyAfter = a.y - s.y;
+          const distAfterSq = dxAfter * dxAfter + dyAfter * dyAfter;
+          if (distAfterSq < minDist * minDist) {
+            const overlapAfter = minDist - Math.sqrt(distAfterSq);
+            const pushY = Math.min(MAX_SEPARATION_Y_STEP, overlapAfter * 0.5);
+            const dirY = dyAfter >= 0 ? 1 : -1;
+            const origAY = a.y;
+            const aWasEngageable = origAY + a.radius > TOP_ENGAGE_Y;
+            const engageMinAY = aWasEngageable
+              ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5))
+              : Math.min(origAY, 0.01);
+            const minAY = Math.max(preYA, engageMinAY);
+            const maxAY = Math.max(origAY, defenseLineY - 0.5);
+            a.y = clamp(origAY + dirY * pushY, minAY, maxAY);
+          }
+        }
+      }
+    }
   }
 
   movingScratch.length = 0;
+  stationaryScratch.length = 0;
 }
 
 function applyTurretHeatFlare(
@@ -2172,6 +2308,9 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
       if (asher.y >= stopY) {
         asher.vy = 0;
       } else {
+        if (asher.tidebringerId === undefined && asher.vy === 0 && asher.speed > 0) {
+          asher.vy = asher.speed;
+        }
         asher.x += asher.vx * FIXED_DT;
         asher.y = Math.min(stopY, asher.y + asher.vy * FIXED_DT);
         if (asher.y >= stopY) {

@@ -725,4 +725,156 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(miteRight.hp).toBeCloseTo(500 - 112, 3);
     expect(boss.hp).toBe(858);
   });
+
+  it('[Quality P1-1] prevents moving ashers from walking through stationary Phase-2 Ironspine while leaving Ironspine untouched', () => {
+    const state = createSimState(5101, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: makeIronspineSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'center_crawler', maxHp: 500, speed: 58, radius: 17 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X],
+        },
+      ]),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    const crawler = state.ashers.find((a) => a.kind === 'center_crawler')!;
+
+    // Place Ironspine halted at Phase 2 stopRange (y = 490, vy = 0) and a moving crawler directly behind it
+    boss.formIndex = 2;
+    boss.stopRange = 330;
+    boss.x = TURRET_X;
+    boss.y = 490;
+    boss.vy = 0;
+    boss.pressureCooldownTicks = 9999;
+    boss.summonCooldownTicks = 9999;
+    boss.summonedInPhaseCount = 7;
+
+    crawler.x = TURRET_X;
+    crawler.y = 440;
+    crawler.vy = 58;
+
+    let minCenterDist = Number.POSITIVE_INFINITY;
+    for (let t = 0; t < 55; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const d = Math.hypot(crawler.x - boss.x, crawler.y - boss.y);
+      if (d < minCenterDist) {
+        minCenterDist = d;
+      }
+    }
+
+    // Stationary boss stays strictly anchored at (270, 490) while moving crawler steers around without overlapping
+    expect(boss.x).toBe(TURRET_X);
+    expect(boss.y).toBe(490);
+    expect(minCenterDist).toBeGreaterThanOrEqual((boss.radius + crawler.radius) * 0.9);
+  });
+
+  it('[Quality P1-2] keeps Ironspine Phase 2 summoned ash-mites overlap-free near road walls and defense line', () => {
+    // Case A: Boss hugged against left road wall (x = 50 + 28.5 = 78.5, y = 300)
+    const wallState = createSimState(5102, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeIronspineSoloTide(),
+    });
+    stepSim(wallState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const wallBoss = findBoss(wallState);
+    wallBoss.x = 78.5;
+    wallBoss.y = 300;
+    wallBoss.shield = 0;
+
+    for (let t = 0; t < 15; t += 1) {
+      stepSim(wallState, { aimX: wallBoss.x, aimY: wallBoss.y, holdFire: t === 0 });
+      if (wallBoss.formIndex === 2) break;
+    }
+    const wallMites = wallState.ashers.filter((a) => !a.isBoss);
+    expect(wallMites.length).toBe(3);
+    for (let i = 0; i < wallMites.length; i += 1) {
+      const m = wallMites[i]!;
+      expect(Math.hypot(m.x - wallBoss.x, m.y - wallBoss.y)).toBeGreaterThanOrEqual(
+        (wallBoss.radius + m.radius) * 0.95,
+      );
+      for (let j = i + 1; j < wallMites.length; j += 1) {
+        const n = wallMites[j]!;
+        expect(Math.hypot(m.x - n.x, m.y - n.y)).toBeGreaterThanOrEqual(
+          (m.radius + n.radius) * 0.95,
+        );
+      }
+    }
+
+    // Case B: Boss near defenseLineY (y = 770) when entering Phase 2 -> mites must not spawn inside boss
+    const defState = createSimState(5103, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeIronspineSoloTide(),
+    });
+    stepSim(defState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const defBoss = findBoss(defState);
+    defBoss.x = TURRET_X;
+    defBoss.y = 770;
+    defBoss.shield = 0;
+
+    for (let t = 0; t < 15; t += 1) {
+      stepSim(defState, { aimX: defBoss.x, aimY: defBoss.y, holdFire: t === 0 });
+      if (defBoss.formIndex === 2) break;
+    }
+    const defMites = defState.ashers.filter((a) => !a.isBoss);
+    expect(defMites.length).toBe(3);
+    for (const m of defMites) {
+      expect(Math.hypot(m.x - defBoss.x, m.y - defBoss.y)).toBeGreaterThanOrEqual(
+        (defBoss.radius + m.radius) * 0.95,
+      );
+    }
+  });
+
+  it('[Quality P2-2] resumes advancing non-Tidebringer stopRange ashers after knockback above stopY', () => {
+    const state = createSimState(5104, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: () => ({
+        tide: 1,
+        name: '远程驻停击退恢复测试',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: {
+              ...DEFAULT_ASHER_SPEC,
+              id: 'spitter_unit',
+              archetype: 'spitter',
+              maxHp: 200,
+              speed: 60,
+              stopRange: 495,
+            },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const spitter = state.ashers[0]!;
+    const stopY = DEFENSE_LINE_Y - 495; // 325
+    spitter.y = stopY - 1;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(spitter.y).toBe(stopY);
+    expect(spitter.vy).toBe(0);
+
+    // Simulate overheat_blast knocking the halted spitter back to y = 200 (< stopY)
+    spitter.y = 200;
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(spitter.vy).toBeGreaterThan(0);
+    expect(spitter.y).toBeGreaterThan(220);
+  });
 });
