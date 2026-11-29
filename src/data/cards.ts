@@ -10,11 +10,11 @@ const TRIFURCATE_PRISM: UpgradeCardDef = {
     targetRule: 'projectile_trajectory',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '每次开火将弹道折射为 3 束 12° 扇面齐射，单束伤害降至 52%，贯穿层数 -1（最低 1），迫炮爆破半径缩至 72%。',
+      '每次开火将弹道折射为 3 束 12° 扇面齐射，单束伤害降至 52%，贯穿层数 -1（最低 1），迫炮爆破半径与回旋刃幅缩至 72%。',
     playstyleShift:
       '把远程单点炮台改造成中近距扇面压制武器，诱导玩家放敌潮压进交火扇区后用多束交叠清群，而非死盯路尽头狙击。',
     tradeoffSummary:
-      '远距离仅能命中 1 束时单目标输出大跌至 52%，点杀烬喉远吐与孤立重甲效率明显下滑，且削弱重轨贯穿与迫炮单弹覆盖。',
+      '远距离仅能命中 1 束时单目标输出大跌至 52%，点杀烬喉远吐与孤立重甲效率明显下滑，且削弱重轨贯穿、迫炮单弹覆盖与回旋刃幅。',
     effects: [
       {
         kind: 'split_projectile',
@@ -109,10 +109,10 @@ const OVERHEAT_BLAST: UpgradeCardDef = {
     playstyleShift:
       '将「绝对避免过热」改写为「把热量攒到临界点、等前排压线后主动引爆清场」的周期性近防爆破打法。',
     tradeoffSummary:
-      '额外 0.7 秒锁死造就长达 2.7~3.3 秒的哑火真空，380 单位外的烬喉远吐与后续疾冲会趁机无干扰倾泻伤害。',
+      '额外 0.7 秒锁死造就长达 2.7~3.5 秒的哑火真空，380 单位外的烬喉远吐与后续疾冲会趁机无干扰倾泻伤害。',
     effects: [
       {
-        kind: 'overheat_shockwave',
+        kind: 'overheat_blast',
         damage: 250,
         radius: 380,
         knockback: 200,

@@ -8,13 +8,23 @@
 export const ROAD_LENGTH = 1000;
 export const HEAT_MAX = 100;
 
-export const TURRET_IDS = ['ridgebreaker', 'ashrain', 'cinderlob'] as const;
+export const TURRET_IDS = [
+  'ridgebreaker',
+  'ashrain',
+  'cinderlob',
+  'mawbore',
+  'ashlance',
+  'tidereel',
+] as const;
 export type TurretId = (typeof TURRET_IDS)[number];
 
 export const TURRET_DELIVERIES = [
   'pierce_slug',
   'rapid_stream',
   'delayed_mortar',
+  'breach_scatter',
+  'escalating_lance',
+  'returning_blade',
 ] as const;
 export type TurretDelivery = (typeof TURRET_DELIVERIES)[number];
 
@@ -22,7 +32,7 @@ export const RECOIL_TIERS = ['light', 'medium', 'heavy'] as const;
 export type RecoilTier = (typeof RECOIL_TIERS)[number];
 
 export interface TurretStats {
-  /** Base damage per projectile or mortar detonation. */
+  /** Base damage per projectile, pellet, blade pass, or mortar detonation. */
   readonly damage: number;
   /** Automatic trigger rate (shots per second). */
   readonly fireRate: number;
@@ -52,10 +62,20 @@ export interface TurretStats {
   readonly critMultiplier: number;
   /** Maximum engagement reach along the highway (0..ROAD_LENGTH). */
   readonly range: number;
-  /** Fixed launch-to-detonation fuse time in seconds for delayed_mortar (0 for direct-fire projectiles). */
+  /** Full-damage distance threshold (road units); equals range for weapons without falloff. */
+  readonly optimalRangeMax: number;
+  /** Damage multiplier linearly interpolated down to this value at max range (1 = no falloff). */
+  readonly farRangeDamageMult: number;
+  /** Incremental damage multiplier added per consecutive Ashling pierced (0 = no ramp). */
+  readonly pierceDamageRamp: number;
+  /** Incremental armor shred added per consecutive Ashling pierced, capped at 1 (0 = no ramp). */
+  readonly pierceArmorShredRamp: number;
+  /** Fixed fuse delay for delayed_mortar, or apex turnaround delay for returning_blade (0 otherwise). */
   readonly fuseSec: number;
-  /** Blast radius in road units (0 for single-line impacts). */
+  /** Blast radius for delayed_mortar, or blade cutting/flank-arc width for returning_blade (0 for narrow rays). */
   readonly blastRadius: number;
+  /** Damage multiplier on the returning sweep of returning_blade (0 for non-returning weapons). */
+  readonly returnDamageMult: number;
   /** Scorched-zone burn damage per second (0 if weapon leaves no burn zone). */
   readonly burnDps: number;
   /** Duration in seconds of lingering burn zone (0 if none). */
@@ -140,7 +160,7 @@ export type CardEffect =
       readonly damageMultiplier: number;
       /** Pierce adjustment per projectile (e.g. -1, clamped to >= 1). */
       readonly pierceDelta: number;
-      /** For blast weapons, radius multiplier on each split shell (e.g. 0.72). */
+      /** Scales stats.blastRadius on split shots: mortar blast radius and returning-blade cutting/arc width (e.g. 0.72). */
       readonly blastRadiusMultiplier: number;
     }
   | {
@@ -162,14 +182,14 @@ export type CardEffect =
       readonly tideRepairMultiplier: number;
     }
   | {
-      readonly kind: 'overheat_shockwave';
+      readonly kind: 'overheat_blast';
       /** Damage dealt by the thermal blast emitted when hitting HEAT_MAX. */
       readonly damage: number;
-      /** Reach from the turret wall (road units) hit by the shockwave. */
+      /** Reach from the turret wall (road units) hit by the thermal blast. */
       readonly radius: number;
-      /** Knockback applied to all Ashlings caught inside the shockwave. */
+      /** Knockback applied to all Ashlings caught inside the thermal blast. */
       readonly knockback: number;
-      /** Armor bypass fraction (0..1) of the shockwave. */
+      /** Armor bypass fraction (0..1) of the thermal blast. */
       readonly armorShred: number;
       /** Additional seconds added to overheat lock duration after detonating. */
       readonly extraLockSec: number;
