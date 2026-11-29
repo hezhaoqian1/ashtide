@@ -680,6 +680,15 @@ export function beginTide(
   state.tideState = buildTideState(config);
   state.cardMods.pendingDraftChoicesCount = 3;
   state.cardMods.fieldRepairHoldTicks = 0;
+  const sanitizedKillRefundCap = sanitizeFinite(
+    state.cardMods.killHeatRefundMaxPerSec,
+    0,
+    0,
+    1_000_000,
+  );
+  if (sanitizedKillRefundCap > 0) {
+    state.cardMods.killHeatRefundBudget = sanitizedKillRefundCap;
+  }
 
   const spawnRateMult = sanitizeFinite(state.cardMods.spawnRateMultiplier, 1, 0.01, 100);
   if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {

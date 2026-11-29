@@ -267,9 +267,9 @@ function testSweptSegmentCircleInto(
 }
 
 function applyKillHeatVent(state: SimState, events: SimEvent[]): void {
-  const killRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
+  const rawKillRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
   const cutSec = sanitizeFinite(state.cardMods.killOverheatCutSec, 0, 0, 1_000);
-  if (killRefund <= 0 && cutSec <= 0) {
+  if (rawKillRefund <= 0 && cutSec <= 0) {
     return;
   }
 
@@ -281,7 +281,14 @@ function applyKillHeatVent(state: SimState, events: SimEvent[]): void {
     1_000_000,
   );
   const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-  turret.heat = Math.max(0, currentHeat - killRefund);
+  const maxPerSec = sanitizeFinite(state.cardMods.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
+  const budget = maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
+  const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
+  const vented = Math.min(currentHeat, cappedRefund);
+  turret.heat = Math.max(0, currentHeat - vented);
+  if (maxPerSec > 0 && vented > 0) {
+    state.cardMods.killHeatRefundBudget = Math.max(0, budget - vented);
+  }
 
   if (turret.overheated) {
     let extraLockTicks = Math.max(
@@ -1934,6 +1941,25 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
   }
 
   syncTurretThrottleDerived(turret);
+
+  const maxKillRefundPerSec = sanitizeFinite(
+    state.cardMods.killHeatRefundMaxPerSec,
+    0,
+    0,
+    1_000_000,
+  );
+  if (maxKillRefundPerSec > 0) {
+    const curBudget = sanitizeFinite(
+      state.cardMods.killHeatRefundBudget,
+      0,
+      0,
+      maxKillRefundPerSec,
+    );
+    state.cardMods.killHeatRefundBudget = Math.min(
+      maxKillRefundPerSec,
+      curBudget + maxKillRefundPerSec * FIXED_DT,
+    );
+  }
 
   const repairPerSec = sanitizeFinite(state.cardMods.fieldRepairPerSec, 0, 0, 1_000_000);
   if (repairPerSec > 0) {
@@ -4269,6 +4295,15 @@ export function stepSim(
     state.turret.recoil = 0;
     syncTurretThrottleDerived(state.turret);
     state.cardMods.fieldRepairHoldTicks = 0;
+    const sanitizedKillRefundCap = sanitizeFinite(
+      state.cardMods.killHeatRefundMaxPerSec,
+      0,
+      0,
+      1_000_000,
+    );
+    if (sanitizedKillRefundCap > 0) {
+      state.cardMods.killHeatRefundBudget = sanitizedKillRefundCap;
+    }
 
     if (wasOverheated) {
       events.push({

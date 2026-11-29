@@ -230,6 +230,8 @@ export function hashSimState(state: SimState): string {
 
   const cm = state.cardMods;
   h = hashFloat64(h, cm.killOverheatCutSec);
+  h = hashFloat64(h, cm.killHeatRefundMaxPerSec);
+  h = hashFloat64(h, cm.killHeatRefundBudget);
   h = hashFloat64(h, cm.missingHpFireRatePer10Pct);
   h = hashFloat64(h, cm.missingHpHeatPer10Pct);
   h = hashFloat64(h, cm.tideRepairMultiplier);

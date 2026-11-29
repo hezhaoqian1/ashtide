@@ -233,6 +233,8 @@ export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮�
 
 export interface CardModifiers {
   killOverheatCutSec: number;
+  killHeatRefundMaxPerSec: number;
+  killHeatRefundBudget: number;
   missingHpFireRatePer10Pct: number;
   missingHpHeatPer10Pct: number;
   tideRepairMultiplier: number;

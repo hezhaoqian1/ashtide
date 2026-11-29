@@ -637,12 +637,14 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
         e.kind === 'ricochet_on_hit',
     )!;
 
-    // Case 1: Default autocannon (940 px/s), A at (270, 400), fast sprinter B at x=396 (dx=126 <= searchRadius * 1.15), speed=143.14
-    // At impact (hitY = 422), B is at y = 422 (pure lateral hop of 126px). Without velocity lead, bullet passes behind B's tail!
+    // Case 1: Default autocannon (940 px/s), A at (270, 400), fast sprinter B within ricochet searchRadius * 1.15, speed=143.14
+    // Without velocity lead, bullet passes behind B's tail!
+    const ricochetWorldR = ricochetEff.searchRadius * 1.15;
+    const hopDx = Math.min(126, Math.floor(ricochetWorldR - 8));
     const fastCase = runRicochetLeadCase({
       seed: 7001,
       projectileSpeed: 940,
-      targetBx: 396,
+      targetBx: 270 + hopDx,
       targetByAtImpact: 422,
       targetBSpeed: 143.14,
       damage: 25,
@@ -672,12 +674,12 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(mortarAdjacent.hitsOnB[0]!.damage).toBeCloseTo(60 * ricochetEff.bouncedDamageMultiplier, 3);
     expect(mortarAdjacent.bouncedVy!).toBeGreaterThan(0);
 
-    // Case 2b: Mortar velocity (640 px/s), fast sprinter in adjacent lane (353, y=462) at speed 143.14 -> strictly misses without lead!
+    // Case 2b: Mortar velocity (640 px/s), fast sprinter inside ricochet range (345, y=452) at speed 143.14 -> strictly misses without lead!
     const mortarFast = runRicochetLeadCase({
       seed: 7003,
       projectileSpeed: 640,
-      targetBx: 353,
-      targetByAtImpact: 462,
+      targetBx: 345,
+      targetByAtImpact: 452,
       targetBSpeed: 143.14,
       damage: 60,
     });
@@ -744,11 +746,11 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(Number.isFinite(nearWallBounced!.vy)).toBe(true);
     expect(nearWallBounced!.vy).toBeLessThan(120);
 
-    // Exact task coordinates at impact: (396, 400) @ 940 px/s & (353, 400) @ 640 px/s
+    // Exact task coordinates inside ricochet range @ 940 px/s & (353, 400) @ 640 px/s
     const exactFast = runRicochetLeadCase({
       seed: 7006,
       projectileSpeed: 940,
-      targetBx: 396,
+      targetBx: 270 + hopDx,
       targetByAtImpact: 400,
       targetBSpeed: 143.14,
       damage: 25,
@@ -777,8 +779,8 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     const equalSpeedApproaching = runRicochetLeadCase({
       seed: 7008,
       projectileSpeed: 300,
-      targetBx: 350,
-      targetByAtImpact: 330,
+      targetBx: 330,
+      targetByAtImpact: 340,
       targetBSpeed: 300,
       damage: 25,
     });

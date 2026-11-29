@@ -169,6 +169,8 @@ export type CardEffect =
       readonly kind: 'kill_heat_vent';
       /** Heat immediately vented upon killing an Ashling. */
       readonly heatRefund: number;
+      /** Optional cap on heat vented per second via kills (prevents infinite cooling under dense hordes). */
+      readonly maxHeatRefundPerSec?: number;
       /** Seconds shaved off active overheat lock upon kill (e.g. from burn/mortar kills). */
       readonly overheatLockCutSec: number;
       /** Multiplier on passive cooling rate (< 1 slows idle cooling, forcing aggressive kills). */
