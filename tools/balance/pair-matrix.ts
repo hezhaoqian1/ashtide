@@ -49,6 +49,14 @@ export interface PairRow extends ComboRow {
   readonly flagReasons: readonly string[];
 }
 
+export interface TurretTrapFlag {
+  readonly cardId: string;
+  readonly cardLabel: string;
+  readonly turretId: TurretId;
+  readonly winRateDelta: number;
+  readonly avgTideDelta: number;
+}
+
 export interface PairMatrixReport {
   readonly runsPerCell: number;
   readonly baseSeed: number;
@@ -59,6 +67,8 @@ export interface PairMatrixReport {
   readonly pairs: readonly PairRow[];
   readonly medianPairWinRate: number;
   readonly flaggedPairs: readonly PairRow[];
+  readonly flaggedDeadSingles: readonly ComboRow[];
+  readonly flaggedTurretTraps: readonly TurretTrapFlag[];
   readonly fingerprintHash: string;
 }
 
@@ -279,6 +289,43 @@ export function runPairMatrix(options: PairMatrixOptions): PairMatrixReport {
   );
 
   const flaggedPairs = pairs.filter((p) => p.flaggedAutoWin);
+  const flaggedTurretTraps: TurretTrapFlag[] = [];
+  const flaggedDeadSingles = singles.filter((s) => {
+    // Compare each single against the baseline across its eligible turrets only
+    let baseWrSum = 0;
+    let baseTideSum = 0;
+    let eligibleCount = 0;
+    for (const cell of s.byTurret) {
+      if (cell.excluded) {
+        continue;
+      }
+      const baseCell = baseline.byTurret.find((b) => b.turretId === cell.turretId);
+      if (baseCell !== undefined) {
+        baseWrSum += baseCell.winRate;
+        baseTideSum += baseCell.avgTideReached;
+        eligibleCount += 1;
+        const wrDelta = cell.winRate - baseCell.winRate;
+        const tideDelta = cell.avgTideReached - baseCell.avgTideReached;
+        if (tideDelta <= -1.5 || wrDelta <= -0.15) {
+          flaggedTurretTraps.push({
+            cardId: s.key,
+            cardLabel: s.label,
+            turretId: cell.turretId,
+            winRateDelta: wrDelta,
+            avgTideDelta: tideDelta,
+          });
+        }
+      }
+    }
+    if (eligibleCount === 0) {
+      return false;
+    }
+    const baseWr = baseWrSum / eligibleCount;
+    const baseTide = baseTideSum / eligibleCount;
+    const wrDegraded =
+      baseWr <= 0.02 ? s.meanWinRate <= baseWr + 1e-9 : s.meanWinRate < baseWr - 0.01;
+    return wrDegraded && s.meanAvgTide < baseTide - 0.15;
+  });
 
   const fpLines: string[] = [
     `pair-matrix-v1|runs=${runsPerCell}|seed=${baseSeed}|profile=${profile}`,
@@ -302,6 +349,8 @@ export function runPairMatrix(options: PairMatrixOptions): PairMatrixReport {
     pairs,
     medianPairWinRate,
     flaggedPairs,
+    flaggedDeadSingles,
+    flaggedTurretTraps,
     fingerprintHash: hashString(fpLines.join('\n')),
   };
 }
@@ -381,6 +430,32 @@ export function formatPairMatrixMarkdown(report: PairMatrixReport, elapsedMs?: n
     lines.push(`WARN: ${report.flaggedPairs.length} pair(s) flagged for balance review:`);
     for (const pair of report.flaggedPairs) {
       lines.push(`- **${pair.label}** (\`${pair.key}\`): ${pair.flagReasons.join('; ')}`);
+    }
+  }
+  lines.push('');
+  lines.push('### Dead / Trap Single-Card Audit');
+  lines.push('');
+  if (report.flaggedDeadSingles.length === 0) {
+    lines.push('PASS: 0 single cards performed strictly worse than 0-card baseline (<=0pp WR when baseWr<=2% or <-1pp WR, and <-0.15 Tide).');
+  } else {
+    lines.push(`WARN: ${report.flaggedDeadSingles.length} single card(s) underperformed 0-card baseline:`);
+    for (const single of report.flaggedDeadSingles) {
+      lines.push(
+        `- **${single.label}**: Mean WR ${fmtPct(single.meanWinRate)}, Mean Tide ${single.meanAvgTide.toFixed(2)}`,
+      );
+    }
+  }
+  lines.push('');
+  lines.push('### Per-Turret Negative-EV Trap Audit');
+  lines.push('');
+  if (report.flaggedTurretTraps.length === 0) {
+    lines.push('PASS: 0 eligible (card, turret) cells regressed by >= 1.50 Tide or >= 15pp WR.');
+  } else {
+    lines.push(`WARN: ${report.flaggedTurretTraps.length} eligible (card, turret) cell(s) flagged as negative-EV traps:`);
+    for (const trap of report.flaggedTurretTraps) {
+      lines.push(
+        `- **${trap.cardLabel}** on \`${trap.turretId}\`: WR ${fmtSignedPct(trap.winRateDelta)}, Tide ${trap.avgTideDelta.toFixed(2)}`,
+      );
     }
   }
 

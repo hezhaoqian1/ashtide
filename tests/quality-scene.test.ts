@@ -232,6 +232,10 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
       return this;
     }
 
+    public setScale(_x: number, _y?: number): this {
+      return this;
+    }
+
     public destroy(): void {
       this.destroyed = true;
     }
@@ -244,6 +248,9 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
     public originX = 0.5;
     public originY = 0.5;
     public depth = 0;
+    public displayWidth = 0;
+    public displayHeight = 0;
+    public destroyed = false;
 
     public constructor(x: number, y: number, textureKey: string) {
       this.x = x;
@@ -261,13 +268,34 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
       this.depth = d;
       return this;
     }
+
+    public setDisplaySize(w: number, h: number): this {
+      this.displayWidth = w;
+      this.displayHeight = h;
+      return this;
+    }
+
+    public destroy(): void {
+      this.destroyed = true;
+    }
   }
 
   class MockText {
     public x: number;
     public y: number;
     public text: string;
-    public style: { color: string; fontSize: string; stroke: string; strokeThickness: number };
+    public style: {
+      color: string;
+      fontSize: string;
+      stroke: string;
+      strokeThickness: number;
+      resolution: number;
+      setStyle: (
+        next: { color?: string; fontSize?: string; stroke?: string; strokeThickness?: number },
+        _update?: boolean,
+      ) => MockText;
+    };
+    public frame: { source: { resolution: number } };
     public depth = 0;
     public visible = true;
     public alpha = 1;
@@ -287,17 +315,36 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
       x: number,
       y: number,
       text: string,
-      style: { color?: string; fontSize?: string; stroke?: string; strokeThickness?: number } = {},
+      style: {
+        color?: string;
+        fontSize?: string;
+        stroke?: string;
+        strokeThickness?: number;
+        resolution?: number;
+      } = {},
     ) {
       this.x = x;
       this.y = y;
       this.text = text;
+      const initialRes = style.resolution ?? 1;
+      this.frame = { source: { resolution: initialRes } };
       this.style = {
         color: style.color ?? '#ffffff',
         fontSize: style.fontSize ?? '16px',
         stroke: style.stroke ?? '#000000',
         strokeThickness: style.strokeThickness ?? 0,
+        resolution: initialRes,
+        setStyle: (next) => this.setStyle(next),
       };
+    }
+
+    public setResolution(res: number): this {
+      this.style.resolution = res;
+      return this;
+    }
+
+    public getTextMetrics(): { ascent: number; descent: number; fontSize: number } {
+      return { ascent: 16, descent: 4, fontSize: 20 };
     }
 
     public setOrigin(_x: number, _y?: number): this {
@@ -438,6 +485,10 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
 
   class MockSceneBase {
     public readonly events = new MockEventEmitter();
+    public readonly scale = Object.assign(new MockEventEmitter(), {
+      width: 540,
+      height: 960,
+    });
     public readonly textures = new MockTextureManager();
     public readonly createdGraphics: MockGraphics[] = [];
     public readonly createdImages: MockImage[] = [];
@@ -452,6 +503,9 @@ const { MockSceneBase, MockDomTarget } = vi.hoisted(() => {
     public readonly cameras = {
       main: {
         setBackgroundColor: (_c: string): void => {},
+        setViewport: (_x: number, _y: number, _w: number, _h: number): void => {},
+        setOrigin: (_x: number, _y?: number): void => {},
+        setZoom: (_x: number, _y?: number): void => {},
         setScroll: (x: number, y: number): void => {
           this.scrollX = x;
           this.scrollY = y;
@@ -521,6 +575,11 @@ type MockDomTarget = InstanceType<typeof MockDomTarget>;
 vi.mock('phaser', () => ({
   default: {
     Scene: MockSceneBase,
+    Scale: {
+      Events: {
+        RESIZE: 'resize',
+      },
+    },
     Input: {
       Events: {
         GAME_OUT: 'gameout',
@@ -529,6 +588,7 @@ vi.mock('phaser', () => ({
         KeyCodes: {
           SPACE: 32,
           R: 82,
+          M: 77,
           V: 86,
           B: 66,
           ONE: 49,
@@ -570,6 +630,7 @@ import {
   formatLockSeconds,
   quantizeHudPercent,
 } from '../src/game/AshtideScene.ts';
+import type { ProceduralSoundEngine } from '../src/audio/index.ts';
 import type {
   AccessibilitySettings,
   DamageNumberPool,
@@ -588,6 +649,8 @@ interface SceneTestAccess {
   aimX: number;
   aimY: number;
   accessibility: AccessibilitySettings;
+  audioMuted: boolean;
+  soundEngine: ProceduralSoundEngine;
   cameraShake: CameraShakeController;
   damageNumberPool: DamageNumberPool;
   worldGfx: MockGraphics;
@@ -596,6 +659,10 @@ interface SceneTestAccess {
   overlayGfx: MockGraphics;
   heatStatusLabel: MockText;
   overheatReticleLabel: MockText;
+  audioKeyLabel: MockText;
+  upgradeHeader: MockText;
+  upgradeSubHint: MockText;
+  a11yToastLabel: MockText;
   upgradeCardSlots: unknown[];
   blastBands: Array<{
     active: boolean;
@@ -635,6 +702,7 @@ interface SceneTestAccess {
   renderOverlays(): void;
   drawAsher(g: MockGraphics, asher: Asher, renderX?: number, renderY?: number): void;
   startNewRun(seed: number): void;
+  toggleAudioMute(): void;
   cycleShakeAccessibility(): void;
   cycleFlashAccessibility(): void;
 }
@@ -1427,6 +1495,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       // Exactly 1 listener of each DOM type, scene lifecycle event, and Phaser input event while active
       expect(mockWindow.count('blur')).toBe(1);
       expect(mockWindow.count('pointercancel')).toBe(1);
+      expect(mockWindow.count('keydown')).toBe(1);
       expect(mockDocument.count('visibilitychange')).toBe(1);
       expect(s.canvasTarget.count('contextmenu')).toBe(1);
       expect(s.events.listenerCount('shutdown')).toBe(1);
@@ -1461,6 +1530,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
 
       expect(mockWindow.count('blur')).toBe(0);
       expect(mockWindow.count('pointercancel')).toBe(0);
+      expect(mockWindow.count('keydown')).toBe(0);
       expect(mockDocument.count('visibilitychange')).toBe(0);
       expect(s.canvasTarget.count('contextmenu')).toBe(0);
       expect(s.events.listenerCount('shutdown')).toBe(0);
@@ -1493,12 +1563,20 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       expect(s.renderInterp.getTrackedAsherCount()).toBe(0);
     }
 
-    // Re-entering create() directly without a prior SHUTDOWN must destroy prior renderer & NOT wipe freshly created pools or duplicate listeners
+    // Re-entering create() directly without a prior SHUTDOWN must destroy prior renderer, display objects & NOT wipe freshly created pools or duplicate listeners
     scene.create();
     const firstRenderer = s.damageNumberRenderer;
     const firstPooledMain = firstRenderer.mainTexts.map((slot) => slot.obj);
     const firstPooledBadges = firstRenderer.critBadges.map((slot) => slot.obj);
+    const firstGraphicsSnapshot = [s.worldGfx, s.fxGfx, s.hudGfx, s.overlayGfx];
+    const firstImageSnapshot = s.createdImages[s.createdImages.length - 1]!;
+    const firstTextStartIdx = s.createdTexts.length - (15 + 16 + 128);
+    const firstHudTexts = [s.heatStatusLabel, s.overheatReticleLabel, s.audioKeyLabel, s.upgradeHeader, s.upgradeSubHint, s.a11yToastLabel];
+    expect(firstTextStartIdx).toBeGreaterThanOrEqual(0);
     scene.create();
+    expect(firstGraphicsSnapshot.every((g) => g.destroyed)).toBe(true);
+    expect(firstImageSnapshot.destroyed).toBe(true);
+    expect(firstHudTexts.every((t) => t.destroyed)).toBe(true);
     expect(firstRenderer.baseGfx.destroyed).toBe(true);
     expect(firstRenderer.critGfx.destroyed).toBe(true);
     expect(firstPooledMain.every((t) => t.destroyed)).toBe(true);
@@ -1512,6 +1590,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
     expect(s.impactRings.length).toBe(24);
     expect(s.blastBands.length).toBe(6);
     expect(mockWindow.count('blur')).toBe(1);
+    expect(mockWindow.count('keydown')).toBe(1);
     expect(s.canvasTarget.count('contextmenu')).toBe(1);
     expect(s.input.listenerCount('pointerdown')).toBe(1);
     expect(s.events.listenerCount('shutdown')).toBe(1);
@@ -1524,6 +1603,7 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
     s.events.emit('destroy');
     expect(mockWindow.count('blur')).toBe(0);
     expect(mockWindow.count('pointercancel')).toBe(0);
+    expect(mockWindow.count('keydown')).toBe(0);
     expect(mockDocument.count('visibilitychange')).toBe(0);
     expect(s.canvasTarget.count('contextmenu')).toBe(0);
     expect(s.events.listenerCount('shutdown')).toBe(0);
@@ -1743,6 +1823,176 @@ describe('Fixed-timestep render interpolation & zero accumulator truncation', ()
     expect(hs.hitstopController.isFrozen).toBe(true);
     // Legacy bug clamped this down to 8.3333ms; fixed code preserves the exact ~14.3333ms remainder
     expect(hs.accumulatorMs).toBeCloseTo(31.0 - 1000 / 60, 4);
+
+    // Slow frame (50ms) triggering hitstop on tick 1 clamps whole-tick backlog to FIXED_DT_MS so unfreeze never lurches 3-4 ticks
+    const slowScene = new AshtideScene();
+    const ss = asAccess(slowScene);
+    slowScene.create();
+    ss.sim.tideState.pendingSpawns = [];
+    ss.sim.ashers = [
+      makeMockAsher({ id: 778, x: 270, y: 805, vy: 0, speed: 0, hp: 200, maxHp: 200 }),
+    ];
+    ss.aimX = 270;
+    ss.aimY = 300;
+    ss.accumulatorMs = 15.0; // + 50ms = 65ms -> tick 1 consumes 16.6667ms -> raw backlog 48.3333ms clamped to FIXED_DT_MS (16.6667ms)
+    slowScene.update(50, 50);
+    expect(ss.hitstopController.isFrozen).toBe(true);
+    expect(ss.accumulatorMs).toBeCloseTo(1000 / 60, 4);
+  });
+});
+
+describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction', () => {
+  it('unlocks audio on first gesture, toggles mute via [M] pill without triggering combat/card picks, suppresses simultaneous tide_start chime on upgrade_picked, and disposes cleanly', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    const unlockSpy = vi.spyOn(s.soundEngine, 'unlock');
+    const consumeSpy = vi.spyOn(s.soundEngine, 'consumeSimEvents');
+    const disposeSpy = vi.spyOn(s.soundEngine, 'dispose');
+
+    // First non-repeat keydown unlocks WebAudio; key-repeat events (e.g. holding Space) must be ignored
+    mockWindow.dispatch('keydown', { repeat: true });
+    mockWindow.dispatch('keydown', { repeat: true });
+    expect(unlockSpy).toHaveBeenCalledTimes(0);
+    mockWindow.dispatch('keydown', { repeat: false });
+    expect(unlockSpy).toHaveBeenCalledTimes(1);
+    mockWindow.dispatch('keydown', { repeat: true });
+    expect(unlockSpy).toHaveBeenCalledTimes(1);
+
+    // Clicking [M] pill (x=404, y=933) toggles mute cleanly and shows toast without firing or selecting cards
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'field_tuning';
+    s.sim.upgradeChoices = [
+      {
+        id: 'tuning-barrel-rifling',
+        name: '膛线精校',
+        category: '野战整备',
+        summary: '炮弹基础伤害永久 +3%。',
+        kind: 'field_tuning',
+      },
+      {
+        id: 'tuning-feed-servo',
+        name: '供弹伺服',
+        category: '野战整备',
+        summary: '自动开火射速永久 +3.5%。',
+        kind: 'field_tuning',
+      },
+      {
+        id: 'tuning-cooling-fins',
+        name: '散热扩容',
+        category: '野战整备',
+        summary: '散热速率永久 +3.5%，热量上限提高 +3 点。',
+        kind: 'field_tuning',
+      },
+    ];
+    s.renderOverlays();
+    expect(s.upgradeHeader.text).toContain('野战整备');
+    expect(s.upgradeHeader.style.color).toBe('#5eead4');
+    expect(s.upgradeSubHint.text).toContain('野战整备');
+
+    // Switch to rule_card draft and verify distinct golden header
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      {
+        id: 'ballistics-trifurcate-prism',
+        name: '三棱折裂',
+        category: '弹道附加',
+        summary: '每次开火将弹道折射为 3 束 12° 扇面齐射。',
+        kind: 'rule_card',
+      },
+      {
+        id: 'chassis-kill-vent',
+        name: '杀烬急冷',
+        category: '炮体改造',
+        summary: '每击杀 1 名灰者立刻排出 10 点热量。',
+        kind: 'rule_card',
+      },
+      {
+        id: 'survival-redline-adrenaline',
+        name: '濒死狂振',
+        category: '生存',
+        summary: '炮体每损失 10% 耐久，射速提高 21%。',
+        kind: 'rule_card',
+      },
+    ];
+    s.renderOverlays();
+    expect(s.upgradeHeader.text).toContain('规则改写');
+    expect(s.upgradeHeader.style.color).toBe('#fef3c7');
+
+    // Click [M] pill while in upgrade overlay -> mutes audio, keeps upgrade phase intact
+    s.input.emit('pointerdown', {
+      x: 404,
+      y: 933,
+      button: 0,
+      wasTouch: false,
+      rightButtonDown: () => false,
+      leftButtonDown: () => true,
+    });
+    expect(s.audioMuted).toBe(true);
+    expect(s.soundEngine.getSettings().muted).toBe(true);
+    expect(s.audioKeyLabel.style.color).toBe('#8490a3');
+    expect(s.a11yToastLabel.text).toBe('音效 静音');
+    expect(s.sim.phase).toBe('upgrade');
+
+    // Toggle back on
+    s.toggleAudioMute();
+    expect(s.audioMuted).toBe(false);
+    expect(s.soundEngine.getSettings().muted).toBe(false);
+    expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
+    expect(s.a11yToastLabel.text).toBe('音效 开启');
+
+    // Normal combat event batch forwards directly to soundEngine
+    const fireBatch: readonly SimEvent[] = [
+      {
+        type: 'fire',
+        tick: 10,
+        weaponId: 'autocannon',
+        muzzleX: 270,
+        muzzleY: 826,
+        angle: -Math.PI / 2,
+        heatRatio: 0.2,
+      },
+    ];
+    s.consumeSimEvents(fireBatch);
+    expect(consumeSpy).toHaveBeenLastCalledWith(fireBatch);
+
+    // Simultaneous upgrade_picked + tide_start suppresses tide_start so pick chime stays crisp
+    const pickBatch: readonly SimEvent[] = [
+      {
+        type: 'upgrade_picked',
+        tick: 11,
+        tide: 1,
+        cardId: 'chassis-kill-vent',
+        cardName: '杀烬急冷',
+        choiceIndex: 1,
+        draftKind: 'rule_card',
+      },
+      {
+        type: 'tide_start',
+        tick: 11,
+        tide: 2,
+        totalTides: 20,
+        isBossTide: false,
+      },
+    ];
+    s.consumeSimEvents(pickBatch);
+    const forwardedBatch = consumeSpy.mock.calls[consumeSpy.mock.calls.length - 1]?.[0];
+    expect(forwardedBatch?.map((e) => e.type)).toEqual(['upgrade_picked']);
+
+    // Telemetry exposes audio snapshot + activeDraftKind
+    const telemetryFn = (mockWindow as unknown as {
+      __ashtideTelemetry?: () => {
+        activeDraftKind: string | null;
+        audio: { settings: { muted: boolean } };
+      };
+    }).__ashtideTelemetry!;
+    expect(telemetryFn().activeDraftKind).toBe('rule_card');
+    expect(telemetryFn().audio.settings.muted).toBe(false);
+
+    // Shutdown disposes soundEngine
+    s.events.emit('shutdown');
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
   });
 });
 

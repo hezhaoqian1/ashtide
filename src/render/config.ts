@@ -25,6 +25,7 @@ export interface HitstopConfig {
   readonly bossKillMs: number;
   readonly normalCooldownMs: number;
   readonly priorityCooldownMs: number;
+  readonly maxFrozenMsPerSec?: number | undefined;
 }
 
 export interface DamageNumberTierConfig {
@@ -135,6 +136,7 @@ export const DEFAULT_FEEL_CONFIG: FeelConfig = {
     bossKillMs: 60,
     normalCooldownMs: 90,
     priorityCooldownMs: 45,
+    maxFrozenMsPerSec: 135,
   },
   damageNumbers: {
     maxActive: 64,
@@ -320,6 +322,13 @@ export function normalizeFeelConfig(
       bossKillMs: nonNegativeOr(hs?.bossKillMs, base.hitstop.bossKillMs),
       normalCooldownMs: nonNegativeOr(hs?.normalCooldownMs, base.hitstop.normalCooldownMs),
       priorityCooldownMs: nonNegativeOr(hs?.priorityCooldownMs, base.hitstop.priorityCooldownMs),
+      maxFrozenMsPerSec:
+        hs?.maxFrozenMsPerSec === Number.POSITIVE_INFINITY
+          ? Number.POSITIVE_INFINITY
+          : nonNegativeOr(
+              hs?.maxFrozenMsPerSec,
+              base.hitstop.maxFrozenMsPerSec ?? DEFAULT_FEEL_CONFIG.hitstop.maxFrozenMsPerSec ?? 135,
+            ),
     },
     damageNumbers: {
       maxActive: positiveIntOr(dn?.maxActive, base.damageNumbers.maxActive, 1),

@@ -1,6 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { ASHLINGS, TIDES, TURRETS, UPGRADE_CARDS } from '../src/data/index.ts';
-import type { CardEffect, TurretId, UpgradeCardDef } from '../src/data/index.ts';
+import type {
+  AshlingDef,
+  CardEffect,
+  TideDef,
+  TurretDef,
+  TurretId,
+  UpgradeCardDef,
+} from '../src/data/index.ts';
+import { runDraftAudit } from '../tools/balance/draft-audit.ts';
 import { runPairMatrix } from '../tools/balance/pair-matrix.ts';
 import { createRng, hashString } from '../tools/balance/rng.ts';
 import { runBatch, simulateRun } from '../tools/balance/sim.ts';
@@ -202,7 +210,7 @@ describe('Headless balance simulator', () => {
     expect(ace.avgTideReached).toBeGreaterThan(novice.avgTideReached);
   });
 
-  it('executes every one of the 6 card effects with zero dead mechanics', () => {
+  it('executes every one of the 20 card effects with zero dead mechanics', () => {
     const seeds = [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008];
 
     const sumTelemetry = (
@@ -220,6 +228,20 @@ describe('Headless balance simulator', () => {
       let hullRepaired = 0;
       let wagerOverclockTides = 0;
       let extraDraftOffersEarned = 0;
+      let coldBoreShots = 0;
+      let chargedShotsFired = 0;
+      let polarityShotsFired = 0;
+      let corpseShrapnelHits = 0;
+      let snaredHits = 0;
+      let longRangeBonusHits = 0;
+      let aegisBlocks = 0;
+      let fieldRepairHp = 0;
+      let counterSalvoHits = 0;
+      let ventBarriersEarned = 0;
+      let armorSalvagePulses = 0;
+      let chokepointTides = 0;
+      let offspringHarvestStacks = 0;
+      let fragilityPactTides = 0;
 
       for (const seed of seeds) {
         const res = simulateRun({
@@ -240,6 +262,20 @@ describe('Headless balance simulator', () => {
         hullRepaired += res.telemetry.hullRepaired;
         wagerOverclockTides += res.telemetry.wagerOverclockTides;
         extraDraftOffersEarned += res.telemetry.extraDraftOffersEarned;
+        coldBoreShots += res.telemetry.coldBoreShots;
+        chargedShotsFired += res.telemetry.chargedShotsFired;
+        polarityShotsFired += res.telemetry.polarityShotsFired;
+        corpseShrapnelHits += res.telemetry.corpseShrapnelHits;
+        snaredHits += res.telemetry.snaredHits;
+        longRangeBonusHits += res.telemetry.longRangeBonusHits;
+        aegisBlocks += res.telemetry.aegisBlocks;
+        fieldRepairHp += res.telemetry.fieldRepairHp;
+        counterSalvoHits += res.telemetry.counterSalvoHits;
+        ventBarriersEarned += res.telemetry.ventBarriersEarned;
+        armorSalvagePulses += res.telemetry.armorSalvagePulses;
+        chokepointTides += res.telemetry.chokepointTides;
+        offspringHarvestStacks += res.telemetry.offspringHarvestStacks;
+        fragilityPactTides += res.telemetry.fragilityPactTides;
       }
 
       return {
@@ -253,29 +289,53 @@ describe('Headless balance simulator', () => {
         hullRepaired,
         wagerOverclockTides,
         extraDraftOffersEarned,
+        coldBoreShots,
+        chargedShotsFired,
+        polarityShotsFired,
+        corpseShrapnelHits,
+        snaredHits,
+        longRangeBonusHits,
+        aegisBlocks,
+        fieldRepairHp,
+        counterSalvoHits,
+        ventBarriersEarned,
+        armorSalvagePulses,
+        chokepointTides,
+        offspringHarvestStacks,
+        fragilityPactTides,
       };
     };
 
+    const verifiedKinds = new Set<CardEffect['kind']>();
+    const markVerified = (kind: CardEffect['kind']): UpgradeCardDef => {
+      const card = findCardByEffectKind(kind);
+      verifiedKinds.add(kind);
+      return card;
+    };
+
     const baseRain = sumTelemetry('ashrain', [], 'tactical');
+    const baseRidgeTactical = sumTelemetry('ridgebreaker', [], 'tactical');
     const baseRidgeNovice = sumTelemetry('ridgebreaker', [], 'novice');
     const baseLob = sumTelemetry('cinderlob', [], 'tactical');
+    const baseMaw = sumTelemetry('mawbore', [], 'tactical');
+    const baseLance = sumTelemetry('ashlance', [], 'tactical');
 
     // 1. split_projectile
-    const splitCard = findCardByEffectKind('split_projectile');
+    const splitCard = markVerified('split_projectile');
     const withSplit = sumTelemetry('ashrain', [splitCard.id], 'tactical');
     expect(baseRain.splitProjectilesFired).toBe(0);
     expect(withSplit.splitProjectilesFired).toBeGreaterThan(0);
     expect(withSplit.shotsFired).not.toBe(baseRain.shotsFired);
 
     // 2. kill_heat_vent
-    const ventCard = findCardByEffectKind('kill_heat_vent');
+    const ventCard = markVerified('kill_heat_vent');
     const withVent = sumTelemetry('ridgebreaker', [ventCard.id], 'novice');
     expect(baseRidgeNovice.heatVentedOnKill).toBe(0);
     expect(withVent.heatVentedOnKill).toBeGreaterThan(0);
     expect(withVent.overheats).not.toBe(baseRidgeNovice.overheats);
 
     // 3. missing_hp_overdrive (verify both overdrive ticks and reduced tide repair downside)
-    const overdriveCard = findCardByEffectKind('missing_hp_overdrive');
+    const overdriveCard = markVerified('missing_hp_overdrive');
     const withOverdrive = sumTelemetry('ridgebreaker', [overdriveCard.id], 'novice');
     expect(baseRidgeNovice.overdriveActiveTicks).toBe(0);
     expect(withOverdrive.overdriveActiveTicks).toBeGreaterThan(0);
@@ -284,19 +344,19 @@ describe('Headless balance simulator', () => {
     expect(withOverdrive.hullRepaired).toBeLessThanOrEqual(baseRidgeNovice.hullRepaired);
 
     // 4. overheat_blast
-    const shockCard = findCardByEffectKind('overheat_blast');
+    const shockCard = markVerified('overheat_blast');
     const withShock = sumTelemetry('ashrain', [shockCard.id], 'tactical');
     expect(baseRain.shockwaveHits).toBe(0);
     expect(withShock.shockwaveHits).toBeGreaterThan(0);
 
     // 5. ricochet_on_hit
-    const ricochetCard = findCardByEffectKind('ricochet_on_hit');
+    const ricochetCard = markVerified('ricochet_on_hit');
     const withRicochet = sumTelemetry('ashrain', [ricochetCard.id], 'tactical');
     expect(baseRain.ricochetHits).toBe(0);
     expect(withRicochet.ricochetHits).toBeGreaterThan(0);
 
     // 6. tide_rush_wager: overclock active without draft, extra draft offers only when drafting is enabled
-    const wagerCard = findCardByEffectKind('tide_rush_wager');
+    const wagerCard = markVerified('tide_rush_wager');
     const withWagerNoDraft = sumTelemetry('cinderlob', [wagerCard.id], 'tactical');
     expect(baseLob.wagerOverclockTides).toBe(0);
     expect(withWagerNoDraft.wagerOverclockTides).toBeGreaterThan(0);
@@ -315,9 +375,463 @@ describe('Headless balance simulator', () => {
       extraOffersWithDraft += draftRes.telemetry.extraDraftOffersEarned;
     }
     expect(extraOffersWithDraft).toBeGreaterThan(0);
+
+    // 7. cold_bore_burst
+    const coldBoreCard = markVerified('cold_bore_burst');
+    const withColdBore = sumTelemetry('ridgebreaker', [coldBoreCard.id], 'tactical');
+    expect(baseRidgeTactical.coldBoreShots).toBe(0);
+    expect(withColdBore.coldBoreShots).toBeGreaterThan(0);
+
+    // 8. charge_release_cadence
+    const chargeCard = markVerified('charge_release_cadence');
+    const withCharge = sumTelemetry('ridgebreaker', [chargeCard.id], 'tactical');
+    expect(baseRidgeTactical.chargedShotsFired).toBe(0);
+    expect(withCharge.chargedShotsFired).toBeGreaterThan(0);
+    expect(withCharge.shotsFired).not.toBe(baseRidgeTactical.shotsFired);
+
+    // 9. alternating_salvo_polarity
+    const polarityCard = markVerified('alternating_salvo_polarity');
+    const withPolarity = sumTelemetry('ashrain', [polarityCard.id], 'tactical');
+    expect(baseRain.polarityShotsFired).toBe(0);
+    expect(withPolarity.polarityShotsFired).toBeGreaterThan(0);
+
+    // 10. corpse_shrapnel_burst
+    const shrapnelCard = markVerified('corpse_shrapnel_burst');
+    const withShrapnel = sumTelemetry('cinderlob', [shrapnelCard.id], 'tactical');
+    expect(baseLob.corpseShrapnelHits).toBe(0);
+    expect(withShrapnel.corpseShrapnelHits).toBeGreaterThan(0);
+
+    // 11. impact_snare_anchor
+    const snareCard = markVerified('impact_snare_anchor');
+    const withSnare = sumTelemetry('ashrain', [snareCard.id], 'tactical');
+    expect(baseRain.snaredHits).toBe(0);
+    expect(withSnare.snaredHits).toBeGreaterThan(0);
+
+    // 12. long_range_acceleration
+    const longRangeCard = markVerified('long_range_acceleration');
+    const withLongRange = sumTelemetry('ridgebreaker', [longRangeCard.id], 'tactical');
+    expect(baseRidgeTactical.longRangeBonusHits).toBe(0);
+    expect(withLongRange.longRangeBonusHits).toBeGreaterThan(0);
+
+    // 13. regenerating_aegis_plate
+    const aegisCard = markVerified('regenerating_aegis_plate');
+    const withAegis = sumTelemetry('ridgebreaker', [aegisCard.id], 'novice');
+    expect(baseRidgeNovice.aegisBlocks).toBe(0);
+    expect(withAegis.aegisBlocks).toBeGreaterThan(0);
+
+    // 14. hold_fire_field_repair
+    const fieldRepairCard = markVerified('hold_fire_field_repair');
+    const withFieldRepair = sumTelemetry('mawbore', [fieldRepairCard.id], 'tactical');
+    expect(baseMaw.fieldRepairHp).toBe(0);
+    expect(withFieldRepair.fieldRepairHp).toBeGreaterThan(0);
+
+    // 15. hit_triggered_counter_salvo
+    const counterSalvoCard = markVerified('hit_triggered_counter_salvo');
+    const withCounterSalvo = sumTelemetry('ridgebreaker', [counterSalvoCard.id], 'novice');
+    expect(baseRidgeNovice.counterSalvoHits).toBe(0);
+    expect(withCounterSalvo.counterSalvoHits).toBeGreaterThan(0);
+
+    // 16. manual_vent_barrier
+    const ventBarrierCard = markVerified('manual_vent_barrier');
+    const withVentBarrier = sumTelemetry('ashrain', [ventBarrierCard.id], 'tactical');
+    expect(baseRain.ventBarriersEarned).toBe(0);
+    expect(withVentBarrier.ventBarriersEarned).toBeGreaterThan(0);
+
+    // 17. armor_break_salvage_surge
+    const armorSalvageCard = markVerified('armor_break_salvage_surge');
+    const withArmorSalvage = sumTelemetry('ridgebreaker', [armorSalvageCard.id], 'tactical');
+    expect(baseRidgeTactical.armorSalvagePulses).toBe(0);
+    expect(withArmorSalvage.armorSalvagePulses).toBeGreaterThan(0);
+
+    // 18. corridor_chokepoint_compression
+    const chokepointCard = markVerified('corridor_chokepoint_compression');
+    const withChokepoint = sumTelemetry('ashlance', [chokepointCard.id], 'tactical');
+    expect(baseLance.chokepointTides).toBe(0);
+    expect(withChokepoint.chokepointTides).toBeGreaterThan(0);
+
+    // 19. splitter_frenzy_harvest
+    const splitterHarvestCard = markVerified('splitter_frenzy_harvest');
+    const withSplitterHarvest = sumTelemetry('ashrain', [splitterHarvestCard.id], 'tactical');
+    expect(baseRain.offspringHarvestStacks).toBe(0);
+    expect(withSplitterHarvest.offspringHarvestStacks).toBeGreaterThan(0);
+
+    // 20. mutual_fragility_pact
+    const fragilityCard = markVerified('mutual_fragility_pact');
+    const withFragility = sumTelemetry('ridgebreaker', [fragilityCard.id], 'tactical');
+    expect(baseRidgeTactical.fragilityPactTides).toBe(0);
+    expect(withFragility.fragilityPactTides).toBeGreaterThan(0);
+
+    // Ensure every card in UPGRADE_CARDS (20/20) was explicitly verified
+    expect(UPGRADE_CARDS.length).toBe(20);
+    expect(verifiedKinds.size).toBe(20);
+    for (const card of UPGRADE_CARDS) {
+      for (const effect of card.ruleHook.effects) {
+        expect(verifiedKinds.has(effect.kind)).toBe(true);
+      }
+    }
   });
 
-  it('evaluates all C(N, 2) pairs deterministically in runPairMatrix and flags brainless auto-wins', () => {
+  it('audits 3-choice draft parity, diversity, fairness, and determinism via runDraftAudit', () => {
+    const auditA = runDraftAudit({
+      data: DATA,
+      offersPerTurret: 200,
+      baseSeed: 20261129,
+    });
+    const auditB = runDraftAudit({
+      data: DATA,
+      offersPerTurret: 200,
+      baseSeed: 20261129,
+    });
+    const auditDiff = runDraftAudit({
+      data: DATA,
+      offersPerTurret: 200,
+      baseSeed: 999001,
+    });
+
+    expect(auditA.totalOffers).toBe(200 * TURRETS.length);
+    expect(auditA.threeChoiceOffers).toBe(auditA.totalOffers);
+    expect(auditA.fingerprintHash).toBe(auditB.fingerprintHash);
+    expect(auditA.fingerprintHash).not.toBe(auditDiff.fingerprintHash);
+
+    expect(auditA.budgetSpreadLe2Rate).toBeGreaterThanOrEqual(0.95);
+    expect(auditA.distinctCategoriesGe2Rate).toBeGreaterThanOrEqual(0.95);
+    expect(auditA.distinctRuleTargetsGe2Rate).toBeGreaterThanOrEqual(0.95);
+    expect(auditA.zeroOfferCardIds).toEqual([]);
+    expect(auditA.minCardOffers).toBeGreaterThan(0);
+    expect(auditA.byCard.length).toBe(UPGRADE_CARDS.length);
+
+    // Legal prefix tide check: a card with minTide=19 must never be placed in ownedStacks before Tide 19
+    const c0 = UPGRADE_CARDS[0];
+    const c1 = UPGRADE_CARDS[1];
+    const c2 = UPGRADE_CARDS[2];
+    const c3 = UPGRADE_CARDS[3];
+    const c4 = UPGRADE_CARDS[4];
+    const t0 = TURRETS[0];
+    expect(c0 && c1 && c2 && c3 && c4 && t0).toBeTruthy();
+    if (c0 && c1 && c2 && c3 && c4 && t0) {
+      const fiveCards: readonly UpgradeCardDef[] = [
+        { ...c0, id: 'prefix-c1', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 6 } },
+        { ...c1, id: 'prefix-c2', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 6 } },
+        { ...c2, id: 'prefix-c3', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 6 } },
+        { ...c4, id: 'prefix-c4', draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 6 } },
+        { ...c3, id: 'prefix-min19', draftPolicy: { minTide: 19, maxStacks: 1, powerBudget: 6 } },
+      ];
+      const prefixAudit = runDraftAudit({
+        data: { turrets: [t0], cards: fiveCards, ashlings: ASHLINGS, tides: TIDES },
+        offersPerTurret: 19 * 40,
+        baseSeed: 42,
+      });
+      const min19Entry = prefixAudit.byCard.find((c) => c.cardId === 'prefix-min19');
+      expect(min19Entry).toBeDefined();
+      // Across 40 Tide-19 offers with 4 eligible cards (3-choice), expected ~30 offers (never pre-owned)
+      expect(min19Entry?.offerCount ?? 0).toBeGreaterThanOrEqual(24);
+    }
+  });
+
+  it('enforces exact mechanical rules, downsides, and multi-card edge invariants for the 14 new effects', () => {
+    const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker');
+    const rainBase = TURRETS.find((t) => t.id === 'ashrain');
+    const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter');
+    const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger');
+    const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart');
+    expect(ridgeBase && rainBase && spitterBase && draggerBase && dartBase).toBeTruthy();
+    if (!ridgeBase || !rainBase || !spitterBase || !draggerBase || !dartBase) {
+      return;
+    }
+
+    const mkTide = (
+      groups: TideDef['groups'],
+      tideNumber = 1,
+      hpScale = 1,
+    ): TideDef => ({
+      tideNumber,
+      label: `第${tideNumber}潮·测试`,
+      phase: 'onboarding',
+      isEliteTide: false,
+      hpScale,
+      groups,
+    });
+
+    const replaceTurret = (override: TurretDef): readonly TurretDef[] =>
+      TURRETS.map((t) => (t.id === override.id ? override : t));
+    const replaceAshling = (override: AshlingDef): readonly AshlingDef[] =>
+      ASHLINGS.map((a) => (a.id === override.id ? override : a));
+
+    // 1. regenerating_aegis_plate: maxHp scaling + exact 5.5s vs 5.45s recharge boundary
+    const weakNoKb: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 0.01, fireRate: 0.1, knockback: 0 },
+      hull: { maxHp: 100, tideClearRepair: 0 },
+    };
+    const spitter55: AshlingDef = { ...spitterBase, hp: 99999, attackCooldownSec: 5.5, contactDamage: 10 };
+    const spitter545: AshlingDef = { ...spitter55, attackCooldownSec: 5.45 };
+    const aegis55 = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(weakNoKb),
+        ashlings: replaceAshling(spitter55),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [findCardByEffectKind('regenerating_aegis_plate').id],
+      enableDraft: false,
+    });
+    const aegis545 = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(weakNoKb),
+        ashlings: replaceAshling(spitter545),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [findCardByEffectKind('regenerating_aegis_plate').id],
+      enableDraft: false,
+    });
+    expect(aegis55.remainingHp).toBe(Math.round(100 * 0.8));
+    expect(aegis55.telemetry.aegisBlocks).toBeGreaterThan(20);
+    expect(aegis55.telemetry.hullDamageTaken).toBe(0);
+    expect(aegis545.telemetry.aegisBlocks).toBe(1);
+    expect(aegis545.telemetry.hullDamageTaken).toBeGreaterThan(0);
+
+    // 2. manual_vent_barrier + overheat_blast: lethal overheat self-damage must NOT fire post-mortem shockwave
+    const lethalOhTurret: TurretDef = {
+      ...rainBase,
+      stats: { ...rainBase.stats, range: 350, damage: 1, heatPerShot: 50, fireRate: 10, coolPerSec: 1 },
+      hull: { maxHp: 5, tideClearRepair: 0 },
+    };
+    const lethalOh = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(lethalOhTurret),
+        tides: [mkTide([{ ashlingId: 'ash-dragger', count: 2, startDelaySec: 0, intervalSec: 0.1 }])],
+      },
+      turretId: 'ashrain',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [
+        findCardByEffectKind('manual_vent_barrier').id,
+        findCardByEffectKind('overheat_blast').id,
+      ],
+      enableDraft: false,
+    });
+    expect(lethalOh.won).toBe(false);
+    expect(lethalOh.remainingHp).toBe(0);
+    expect(lethalOh.telemetry.overheats).toBe(1);
+    expect(lethalOh.telemetry.shockwaveHits).toBe(0);
+    expect(lethalOh.telemetry.totalKills).toBe(0);
+
+    // 3. manual_vent_barrier + kill_heat_vent: peak >= 100 saved by kill refund still arms and awards barrier
+    const baseVentCard = findCardByEffectKind('kill_heat_vent');
+    const bigVentCard: UpgradeCardDef = {
+      ...baseVentCard,
+      ruleHook: {
+        ...baseVentCard.ruleHook,
+        effects: [{ kind: 'kill_heat_vent', heatRefund: 60, overheatLockCutSec: 0, passiveCoolMultiplier: 0.5 }],
+      },
+    };
+    const peakSaveTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 500, heatPerShot: 105, coolPerSec: 40, fireRate: 1, critChance: 0 },
+    };
+    const peakSave = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(peakSaveTurret),
+        cards: UPGRADE_CARDS.map((c) => (c.id === baseVentCard.id ? bigVentCard : c)),
+        tides: [
+          mkTide([
+            { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
+            { ashlingId: 'ash-dragger', count: 1, startDelaySec: 5, intervalSec: 1 },
+          ]),
+        ],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [findCardByEffectKind('manual_vent_barrier').id, bigVentCard.id],
+      enableDraft: false,
+    });
+    expect(peakSave.telemetry.ventBarriersEarned).toBeGreaterThanOrEqual(1);
+
+    // 4. hit_triggered_counter_salvo: multi-shot fires strictly at attacker (stops on kill, no cross-map snipe)
+    const passiveCounterTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, fireRate: 0.001, damage: 104, range: 980 },
+      hull: { maxHp: 15, tideClearRepair: 0 },
+    };
+    const baseCounterCard = findCardByEffectKind('hit_triggered_counter_salvo');
+    const multiCounterCard: UpgradeCardDef = {
+      ...baseCounterCard,
+      ruleHook: {
+        ...baseCounterCard.ruleHook,
+        effects: [{ kind: 'hit_triggered_counter_salvo', counterShots: 3, heatRefundOnHit: 10, fireStaggerSec: 0.65 }],
+      },
+    };
+    const counterNoSnipe = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(passiveCounterTurret),
+        cards: UPGRADE_CARDS.map((c) => (c.id === baseCounterCard.id ? multiCounterCard : c)),
+        tides: [
+          mkTide([
+            { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
+            { ashlingId: 'ash-dragger', count: 1, startDelaySec: 6.5, intervalSec: 1 },
+          ]),
+        ],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [multiCounterCard.id],
+      enableDraft: false,
+    });
+    expect(counterNoSnipe.telemetry.counterSalvoHits).toBe(1);
+    expect(counterNoSnipe.telemetry.totalKills).toBe(1);
+
+    // 5. corridor_chokepoint_compression (1.22x HP) & mutual_fragility_pact (0.80x HP) real HP scaling
+    const exact155Turret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 155, fireRate: 1, critChance: 0, heatPerShot: 1, knockback: 0 },
+    };
+    const exact128Turret: TurretDef = {
+      ...exact155Turret,
+      stats: { ...exact155Turret.stats, damage: 128 },
+    };
+    const oneDragger = [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])];
+    const chokeBase = simulateRun({
+      data: { ...DATA, turrets: replaceTurret(exact155Turret), tides: oneDragger },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      enableDraft: false,
+    });
+    const chokeWith = simulateRun({
+      data: { ...DATA, turrets: replaceTurret(exact155Turret), tides: oneDragger },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [findCardByEffectKind('corridor_chokepoint_compression').id],
+      enableDraft: false,
+    });
+    expect(chokeBase.telemetry.shotsFired).toBe(1);
+    expect(chokeWith.telemetry.shotsFired).toBe(2);
+
+    const fragBase = simulateRun({
+      data: { ...DATA, turrets: replaceTurret(exact128Turret), tides: oneDragger },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      enableDraft: false,
+    });
+    const fragWith = simulateRun({
+      data: { ...DATA, turrets: replaceTurret(exact128Turret), tides: oneDragger },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [findCardByEffectKind('mutual_fragility_pact').id],
+      enableDraft: false,
+    });
+    expect(fragBase.telemetry.shotsFired).toBe(2);
+    expect(fragWith.telemetry.shotsFired).toBe(1);
+
+    // 6. long_range_acceleration (far > 560 boost 1.36x, near < 380 penalty 0.66x) & corpse_shrapnel_burst (healthy penalty)
+    const lrFarTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 115, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
+    };
+    const lrNearTurret: TurretDef = {
+      ...lrFarTurret,
+      stats: { ...lrFarTurret.stats, range: 300, optimalRangeMax: 300 },
+    };
+    const lrCardId = findCardByEffectKind('long_range_acceleration').id;
+    expect(
+      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrFarTurret), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', enableDraft: false }).telemetry.shotsFired,
+    ).toBe(2);
+    expect(
+      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrFarTurret), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', startingCardIds: [lrCardId], enableDraft: false }).telemetry.shotsFired,
+    ).toBe(1);
+    expect(
+      simulateRun({ data: { ...DATA, turrets: replaceTurret(lrNearTurret), tides: oneDragger }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', startingCardIds: [lrCardId], enableDraft: false }).telemetry.shotsFired,
+    ).toBe(3);
+
+    expect(
+      simulateRun({
+        data: { ...DATA, turrets: replaceTurret(exact155Turret), tides: oneDragger },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [findCardByEffectKind('corpse_shrapnel_burst').id],
+        enableDraft: false,
+      }).telemetry.shotsFired,
+    ).toBe(2);
+
+    // 7. impact_snare_anchor disables global knockback (knockbackMultiplier = 0)
+    const kbTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 1, fireRate: 1, knockback: 300, heatPerShot: 1, critChance: 0 },
+    };
+    const tankDartTide = [mkTide([{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }], 1, 100)];
+    const kbBase = simulateRun({ data: { ...DATA, turrets: replaceTurret(kbTurret), tides: tankDartTide }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', enableDraft: false });
+    const kbSnare = simulateRun({ data: { ...DATA, turrets: replaceTurret(kbTurret), tides: tankDartTide }, turretId: 'ridgebreaker', seed: 1, profile: 'ace', startingCardIds: [findCardByEffectKind('impact_snare_anchor').id], enableDraft: false });
+    expect(kbBase.telemetry.hullDamageTaken).toBe(0);
+    expect(kbSnare.telemetry.hullDamageTaken).toBeGreaterThan(0);
+
+    // 8. armor_break_salvage_surge & splitter_frenzy_harvest extra tide spawns respect minExtraTide
+    const salTides = [
+      mkTide([{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }], 4, 1),
+      mkTide([{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }], 5, 1),
+    ];
+    const salBase = simulateRun({ data: { ...DATA, tides: salTides }, turretId: 'ridgebreaker', seed: 1, profile: 'tactical', enableDraft: false });
+    const salCard = simulateRun({ data: { ...DATA, tides: salTides }, turretId: 'ridgebreaker', seed: 1, profile: 'tactical', startingCardIds: [findCardByEffectKind('armor_break_salvage_surge').id], enableDraft: false });
+    expect(salBase.telemetry.totalKills).toBe(2);
+    expect(salCard.telemetry.totalKills).toBe(3);
+    expect(salCard.telemetry.armorSalvagePulses).toBe(1);
+
+    const spTides = [
+      mkTide([{ ashlingId: 'fissure-husk', count: 1, startDelaySec: 0, intervalSec: 1 }], 2, 1),
+      mkTide([{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }], 3, 1),
+    ];
+    const spBase = simulateRun({ data: { ...DATA, tides: spTides }, turretId: 'ashrain', seed: 1, profile: 'tactical', enableDraft: false });
+    const spCard = simulateRun({ data: { ...DATA, tides: spTides }, turretId: 'ashrain', seed: 1, profile: 'tactical', startingCardIds: [findCardByEffectKind('splitter_frenzy_harvest').id], enableDraft: false });
+    expect(spBase.telemetry.totalKills).toBe(4);
+    expect(spCard.telemetry.totalKills).toBe(13);
+    expect(spCard.telemetry.offspringHarvestStacks).toBe(9);
+
+    // 9. cold_bore_burst decoupled hold-fire latch: exiting cold safe-distance hold at heat 60..88 must NOT get stuck venting
+    const holdTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 100, fireRate: 5, heatPerShot: 22, coolPerSec: 0.2, critChance: 0, pierce: 1, knockback: 0, range: 300, optimalRangeMax: 300 },
+    };
+    const c1: AshlingDef = { ...draggerBase, hp: 280, speed: 100, attackRange: 0, contactDamage: 10 };
+    const c2: AshlingDef = { ...dartBase, archetype: 'crawler', hp: 50, speed: 100, attackRange: 160, attackCooldownSec: 0.05, contactDamage: 10 };
+    const holdRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(holdTurret),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? c1 : a.id === 'cinder-dart' ? c2 : a)),
+        tides: [
+          mkTide([
+            { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+            { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0.8, intervalSec: 1 },
+          ]),
+        ],
+      },
+      turretId: 'ridgebreaker',
+      seed: 2,
+      profile: 'ace',
+      startingCardIds: [findCardByEffectKind('cold_bore_burst').id],
+      enableDraft: false,
+    });
+    expect(holdRes.telemetry.hullDamageTaken).toBe(0);
+  });
+
+  it(
+    'evaluates all C(N, 2) pairs deterministically in runPairMatrix and flags brainless auto-wins',
+    () => {
     const r1 = runPairMatrix({
       data: DATA,
       runsPerCell: 3,
@@ -426,5 +940,751 @@ describe('Headless balance simulator', () => {
     expect(godPair).toBeDefined();
     expect(godPair?.flaggedAutoWin).toBe(true);
     expect(synthReport.flaggedPairs.length).toBeGreaterThan(0);
+  }, 30_000);
+
+  it('reproduces and enforces contract invariants caught in the Round 3 quality audit', () => {
+    const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker');
+    const rainBase = TURRETS.find((t) => t.id === 'ashrain');
+    const lobBase = TURRETS.find((t) => t.id === 'cinderlob');
+    const mawBase = TURRETS.find((t) => t.id === 'mawbore');
+    const lanceBase = TURRETS.find((t) => t.id === 'ashlance');
+    const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger');
+    const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart');
+    const armoredBase = ASHLINGS.find((a) => a.id === 'slag-carapace');
+    const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter');
+    expect(
+      ridgeBase &&
+        rainBase &&
+        lobBase &&
+        mawBase &&
+        lanceBase &&
+        draggerBase &&
+        dartBase &&
+        armoredBase &&
+        spitterBase,
+    ).toBeTruthy();
+    if (
+      !ridgeBase ||
+      !rainBase ||
+      !lobBase ||
+      !mawBase ||
+      !lanceBase ||
+      !draggerBase ||
+      !dartBase ||
+      !armoredBase ||
+      !spitterBase
+    ) {
+      return;
+    }
+
+    const mkTide = (groups: TideDef['groups'], tideNumber = 1, hpScale = 1): TideDef => ({
+      tideNumber,
+      label: `第${tideNumber}潮·审计复现`,
+      phase: 'onboarding',
+      isEliteTide: false,
+      hpScale,
+      groups,
+    });
+    const replaceTurret = (override: TurretDef): readonly TurretDef[] =>
+      TURRETS.map((t) => (t.id === override.id ? override : t));
+    const replaceAshling = (override: AshlingDef): readonly AshlingDef[] =>
+      ASHLINGS.map((a) => (a.id === override.id ? override : a));
+
+    // 1. hit_triggered_counter_salvo: applies charge_release_cadence + impact_snare_anchor + distance falloff + no free vent barrier on hit
+    const counterTurret: TurretDef = {
+      ...mawBase,
+      stats: { ...mawBase.stats, fireRate: 0.001, damage: 71, projectileCount: 5, critChance: 0, knockback: 0 },
+      hull: { maxHp: 100, tideClearRepair: 0 },
+    };
+    const counterSpitter: AshlingDef = {
+      ...spitterBase,
+      hp: 100,
+      attackRange: 180,
+      contactDamage: 10,
+      attackCooldownSec: 5,
+    };
+    const counterSalvoId = findCardByEffectKind('hit_triggered_counter_salvo').id;
+    const snareId = findCardByEffectKind('impact_snare_anchor').id;
+    const chargeId = findCardByEffectKind('charge_release_cadence').id;
+    const counterRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(counterTurret),
+        ashlings: replaceAshling(counterSpitter),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'mawbore',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [counterSalvoId, snareId, chargeId],
+      enableDraft: false,
+    });
+    // Within optimalRangeMax=270, single-round counter (71 * 1.58 charge * 0.92 snare = 103.21 >= 100 HP; without charge it's only 65.3) kills attacker on 1st counter-hit and applies snare
+    expect(counterRes.telemetry.counterSalvoHits).toBe(1);
+    expect(counterRes.telemetry.snaredHits).toBe(1);
+    expect(counterRes.telemetry.totalKills).toBe(1);
+    expect(counterRes.telemetry.hullDamageTaken).toBe(10);
+
+    // 1b. hit_triggered_counter_salvo heat refund must NOT silently grant manual_vent_barrier while holding fire
+    const counterNoVentTurret: TurretDef = {
+      ...rainBase,
+      stats: { ...rainBase.stats, damage: 1, fireRate: 2, heatPerShot: 30, coolPerSec: 0.1, critChance: 0, knockback: 0 },
+      hull: { maxHp: 200, tideClearRepair: 0 },
+    };
+    const bigRefundCounterCard: UpgradeCardDef = {
+      ...findCardByEffectKind('hit_triggered_counter_salvo'),
+      ruleHook: {
+        ...findCardByEffectKind('hit_triggered_counter_salvo').ruleHook,
+        effects: [{ kind: 'hit_triggered_counter_salvo', counterShots: 1, heatRefundOnHit: 50, fireStaggerSec: 0.1 }],
+      },
+    };
+    const tankSpitter: AshlingDef = {
+      ...spitterBase,
+      hp: 9999,
+      contactDamage: 5,
+      attackRange: 990,
+      attackCooldownSec: 2.2,
+    };
+    const counterVentCheck = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(counterNoVentTurret),
+        cards: UPGRADE_CARDS.map((c) => (c.id === bigRefundCounterCard.id ? bigRefundCounterCard : c)),
+        ashlings: replaceAshling(tankSpitter),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'ashrain',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [bigRefundCounterCard.id, findCardByEffectKind('manual_vent_barrier').id],
+      enableDraft: false,
+    });
+    expect(counterVentCheck.telemetry.ventBarriersEarned).toBe(0);
+
+    // 2. alternating_salvo_polarity: even shot MUST zero escalating_lance shredRamp on pierced hits
+    // Shot 1 (odd) misses/kills a weak decoy? Even cleaner: 2 shots vs 2 aligned shielded enemies where shot 2 is even.
+    // Put 1 weak crawler at x=980 that dies to shot 1 (odd), then at t=1.0s two aligned armored enemies at y=0.
+    const lanceZeroJitter: TurretDef = {
+      ...lanceBase,
+      stats: {
+        ...lanceBase.stats,
+        damage: 100,
+        fireRate: 1,
+        heatPerShot: 1,
+        critChance: 0,
+        knockback: 0,
+        armorShred: 0.5,
+        pierce: 4,
+        pierceDamageRamp: 0,
+        pierceArmorShredRamp: 0.5,
+        range: 980,
+      },
+    };
+    const polarityZeroEvenCard: UpgradeCardDef = {
+      ...findCardByEffectKind('alternating_salvo_polarity'),
+      ruleHook: {
+        ...findCardByEffectKind('alternating_salvo_polarity').ruleHook,
+        effects: [
+          {
+            kind: 'alternating_salvo_polarity',
+            oddDamageMultiplier: 0.7,
+            oddArmorShredBonus: 0.5,
+            oddKnockbackMultiplier: 0,
+            evenDamageMultiplier: 1.25,
+            evenKnockbackMultiplier: 2.1,
+            evenArmorShredMultiplier: 0,
+          },
+        ],
+      },
+    };
+    // With 0% shred on even shot: raw dmg = 125; against shieldDamageReduction=0.62 -> mitigated = 125 * 0.38 = 47.5.
+    // If shredRamp (0.50) leaked to 2nd target, mitigated would be 125 * (1 - 0.62*0.5) = 86.25!
+    // Give 2nd target shield=50, hp=1: with 0% shred it survives shot 2 (50 - 47.5 = 2.5 shield); with leak it dies in 2 shots!
+    const oddDecoy: AshlingDef = { ...dartBase, hp: 10, speed: 10, attackRange: 950 };
+    const evenShieldPair: AshlingDef = {
+      ...armoredBase,
+      hp: 1,
+      shield: 50,
+      shieldDamageReduction: 0.62,
+      speed: 10,
+      attackRange: 950,
+      contactDamage: 1,
+    };
+    const chokeZeroWidthCard: UpgradeCardDef = {
+      ...findCardByEffectKind('corridor_chokepoint_compression'),
+      ruleHook: {
+        ...findCardByEffectKind('corridor_chokepoint_compression').ruleHook,
+        effects: [{ kind: 'corridor_chokepoint_compression', spawnWidthMultiplier: 0.0001, enemyHpMultiplier: 1.0001 }],
+      },
+    };
+    const lanceEvenRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(lanceZeroJitter),
+        cards: UPGRADE_CARDS.map((c) =>
+          c.id === polarityZeroEvenCard.id
+            ? polarityZeroEvenCard
+            : c.id === chokeZeroWidthCard.id
+              ? chokeZeroWidthCard
+              : c,
+        ),
+        ashlings: ASHLINGS.map((a) =>
+          a.id === 'cinder-dart' ? oddDecoy : a.id === 'slag-carapace' ? evenShieldPair : a,
+        ),
+        tides: [
+          mkTide([
+            { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
+            { ashlingId: 'slag-carapace', count: 2, startDelaySec: 1.0, intervalSec: 0.05 },
+          ]),
+        ],
+      },
+      turretId: 'ashlance',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [polarityZeroEvenCard.id, chokeZeroWidthCard.id],
+      enableDraft: false,
+    });
+    // Shot 1 kills decoy; shot 2 (even, 0% shred) leaves both armored targets alive (47.5 < 50.005); shot 3 (odd) finishes both!
+    expect(lanceEvenRes.telemetry.shotsFired).toBe(3);
+
+    // 2b. alternating_salvo_polarity: mawbore (5 pellets) scales knockback proportionally with evenKnockbackMultiplier (never permastalls)
+    const mawKbTurret: TurretDef = {
+      ...mawBase,
+      stats: {
+        ...mawBase.stats,
+        damage: 1,
+        fireRate: 1,
+        projectileCount: 5,
+        spreadDeg: 0,
+        heatSpreadDeg: 0,
+        heatPerShot: 1,
+        knockback: 6,
+        critChance: 0,
+        range: 980,
+        optimalRangeMax: 980,
+        farRangeDamageMult: 1,
+      },
+      hull: { maxHp: 50, tideClearRepair: 0 },
+    };
+    // Enemy advances 40 u/s (80 u per 2s odd+even cycle). With knockback=6 * 2.1 * 5 pellets = 63 push/2s -> closes net 17 u/2s and hits wall.
+    const steadyWalker: AshlingDef = {
+      ...draggerBase,
+      hp: 5000,
+      speed: 40,
+      knockbackResist: 0,
+      attackRange: 0,
+      contactDamage: 10,
+      attackCooldownSec: 1,
+    };
+    const mawKbRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(mawKbTurret),
+        cards: UPGRADE_CARDS.map((c) => (c.id === polarityZeroEvenCard.id ? polarityZeroEvenCard : c)),
+        ashlings: replaceAshling(steadyWalker),
+        tides: [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'mawbore',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [polarityZeroEvenCard.id],
+      enableDraft: false,
+    });
+    expect(mawKbRes.telemetry.hullDamageTaken).toBeGreaterThan(0);
+
+    // 3. ricochet_on_hit: bounced hit must apply on-hit modifiers (impact_snare_anchor + long_range_acceleration)
+    const ricoTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 10, fireRate: 0.2, pierce: 1, heatPerShot: 1, critChance: 0, knockback: 0, range: 980 },
+    };
+    // Target A sits at attackRange=500 (neutral band), Target B sits at attackRange=590 (within 114 ricochet radius AND > 540 farThreshold after tuning, use 700/600 to be threshold-safe)
+    const ricoA: AshlingDef = { ...spitterBase, id: 'ember-spitter', hp: 500, speed: 500, attackRange: 610, contactDamage: 1, attackCooldownSec: 5 };
+    const ricoB: AshlingDef = { ...draggerBase, id: 'ash-dragger', hp: 500, speed: 500, attackRange: 700, contactDamage: 1, attackCooldownSec: 5 };
+    const ricoRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(ricoTurret),
+        cards: UPGRADE_CARDS.map((c) => (c.id === chokeZeroWidthCard.id ? chokeZeroWidthCard : c)),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? ricoA : a.id === 'ash-dragger' ? ricoB : a)),
+        tides: [
+          mkTide([
+            { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+            { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+          ]),
+        ],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [
+        findCardByEffectKind('ricochet_on_hit').id,
+        snareId,
+        findCardByEffectKind('long_range_acceleration').id,
+        chokeZeroWidthCard.id,
+      ],
+      enableDraft: false,
+    });
+    expect(ricoRes.telemetry.ricochetHits).toBeGreaterThan(0);
+    // Every shot hits 1 direct target + 1 bounce target; BOTH must record snare hits
+    expect(ricoRes.telemetry.snaredHits).toBeGreaterThanOrEqual(ricoRes.telemetry.shotsFired + ricoRes.telemetry.ricochetHits);
+    expect(ricoRes.telemetry.longRangeBonusHits).toBeGreaterThan(0);
+
+    // 4. manual_vent_barrier: must NOT award barrier mid-spray without stopping fire, and overheat must wipe barrier
+    const continuousVentTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 200, fireRate: 2, heatPerShot: 65, coolPerSec: 1, critChance: 0, pierce: 1, knockback: 0 },
+    };
+    const bigKillVentCard: UpgradeCardDef = {
+      ...findCardByEffectKind('kill_heat_vent'),
+      ruleHook: {
+        ...findCardByEffectKind('kill_heat_vent').ruleHook,
+        effects: [{ kind: 'kill_heat_vent', heatRefund: 50, overheatLockCutSec: 0, passiveCoolMultiplier: 0.5 }],
+      },
+    };
+    const continuousStream = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(continuousVentTurret),
+        cards: UPGRADE_CARDS.map((c) => (c.id === bigKillVentCard.id ? bigKillVentCard : c)),
+        tides: [mkTide([{ ashlingId: 'cinder-dart', count: 6, startDelaySec: 0, intervalSec: 0 }])],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [findCardByEffectKind('manual_vent_barrier').id, bigKillVentCard.id],
+      enableDraft: false,
+    });
+    // Novice never holds fire while targets are in range; all 6 darts enter range together so no mid-spray barrier is earned
+    expect(continuousStream.telemetry.ventBarriersEarned).toBe(0);
+
+    // 5. regenerating_aegis_plate + manual_vent_barrier: barrier-absorbed enemy hit MUST still reset Aegis recharge timer
+    const aegisBarrierTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 1, fireRate: 2, heatPerShot: 60, coolPerSec: 40, critChance: 0, knockback: 0 },
+      hull: { maxHp: 200, tideClearRepair: 0 },
+    };
+    // Spitter hits every 4.0s (< Aegis rechargeSec). Barrier absorbs hits while Aegis is down, so Aegis must NOT recharge!
+    const spitter4s: AshlingDef = { ...spitterBase, hp: 9999, contactDamage: 5, attackRange: 800, attackCooldownSec: 4.0 };
+    const aegisBarRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(aegisBarrierTurret),
+        ashlings: replaceAshling(spitter4s),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [
+        findCardByEffectKind('regenerating_aegis_plate').id,
+        findCardByEffectKind('manual_vent_barrier').id,
+      ],
+      enableDraft: false,
+    });
+    expect(aegisBarRes.telemetry.ventBarriersEarned).toBeGreaterThan(0);
+    // Only the initial Aegis plate blocks once; subsequent hits every 4.0s (even when absorbed by barrier) keep resetting recharge!
+    expect(aegisBarRes.telemetry.aegisBlocks).toBe(1);
+
+    // 6. manual_vent_barrier overheat wipes existing barrier ("血盾两空") AND mutual_fragility_pact scales overheat self-damage
+    const fragOhTurret: TurretDef = {
+      ...rainBase,
+      stats: { ...rainBase.stats, damage: 1, fireRate: 10, heatPerShot: 50, coolPerSec: 1, critChance: 0, knockback: 0 },
+      hull: { maxHp: 9, tideClearRepair: 0 },
+    };
+    // overheatSelfDamage = 5; with mutual_fragility_pact (incomingDamageMultiplier = 1.8) -> 9.0 >= 9 HP -> lethal on 1st overheat!
+    const fragOhRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(fragOhTurret),
+        tides: [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'ashrain',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [
+        findCardByEffectKind('manual_vent_barrier').id,
+        findCardByEffectKind('mutual_fragility_pact').id,
+      ],
+      enableDraft: false,
+    });
+    expect(fragOhRes.won).toBe(false);
+    expect(fragOhRes.telemetry.overheats).toBe(1);
+    expect(fragOhRes.telemetry.hullDamageTaken).toBeCloseTo(5 * 1.8, 5);
+
+    // 6b. barrier wiped on overheat: earn barrier on target 1 (stop firing while no targets exist), then overheat on target 2
+    const wipeTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 10, fireRate: 4, heatPerShot: 55, coolPerSec: 40, critChance: 0, knockback: 0, range: 150, optimalRangeMax: 150 },
+      hull: { maxHp: 200, tideClearRepair: 0 },
+    };
+    const tinyTarget: AshlingDef = { ...dartBase, hp: 5, speed: 1000, attackRange: 0, contactDamage: 1 };
+    const hitterTarget: AshlingDef = { ...spitterBase, hp: 9999, speed: 1000, attackRange: 80, contactDamage: 15, attackCooldownSec: 1.5 };
+    const wipeRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(wipeTurret),
+        ashlings: ASHLINGS.map((a) => (a.id === 'cinder-dart' ? tinyTarget : a.id === 'ember-spitter' ? hitterTarget : a)),
+        tides: [
+          mkTide([
+            { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
+            { ashlingId: 'ember-spitter', count: 1, startDelaySec: 3.0, intervalSec: 1 },
+          ]),
+        ],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [findCardByEffectKind('manual_vent_barrier').id],
+      enableDraft: false,
+    });
+    expect(wipeRes.telemetry.ventBarriersEarned).toBe(1);
+    expect(wipeRes.telemetry.overheats).toBeGreaterThanOrEqual(1);
+    // Without barrier wipe, first 28+ barrier would absorb the spitter hit right after overheat; check selfDmg + unabsorbed hits match multiples of 5 & 15!
+    const afterOhHullDmg = wipeRes.telemetry.hullDamageTaken - wipeRes.telemetry.overheats * 5;
+    expect(afterOhHullDmg).toBeGreaterThan(0);
+    expect(Math.abs(afterOhHullDmg % 15)).toBeLessThan(1e-6);
+
+    // 7. cinderlob burn zone does NOT inherit alternating_salvo_polarity (ground fire stays consistent)
+    const burnCheckTurret: TurretDef = {
+      ...lobBase,
+      stats: {
+        ...lobBase.stats,
+        damage: 1,
+        fireRate: 0.25,
+        heatPerShot: 1,
+        critChance: 0,
+        knockback: 0,
+        burnDps: 20,
+        burnDurationSec: 1.0,
+        blastRadius: 200,
+        fuseSec: 0.05,
+      },
+    };
+    const burnDummy: AshlingDef = { ...spitterBase, hp: 5000, speed: 1, attackRange: 950, contactDamage: 1, attackCooldownSec: 50 };
+    const burnBaseRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(burnCheckTurret),
+        ashlings: replaceAshling(burnDummy),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'cinderlob',
+      seed: 1,
+      profile: 'novice',
+      enableDraft: false,
+    });
+    const burnPolRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(burnCheckTurret),
+        ashlings: replaceAshling(burnDummy),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'cinderlob',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [findCardByEffectKind('alternating_salvo_polarity').id],
+      enableDraft: false,
+    });
+    expect(burnPolRes.telemetry.burnDamage).toBeCloseTo(burnBaseRes.telemetry.burnDamage, 5);
+  });
+
+  it('guards Round 3 Pass-2 audit defects (dead-single gate, 2D reach, polarity KB, cinderlob gradient, spec-vs-sim parity)', () => {
+    const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+    const rainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+    const lobBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+    const mawBase = TURRETS.find((t) => t.id === 'mawbore')!;
+    const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+    const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+    const slagBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+
+    const replaceTurret = (patch: TurretDef): readonly TurretDef[] =>
+      TURRETS.map((t) => (t.id === patch.id ? patch : t));
+    const replaceAshling = (patch: AshlingDef): readonly AshlingDef[] =>
+      ASHLINGS.map((a) => (a.id === patch.id ? patch : a));
+    const mkTide = (groups: TideDef['groups']): TideDef => ({
+      tideNumber: 1,
+      label: 'Audit2测试潮',
+      phase: 'onboarding',
+      isEliteTide: false,
+      hpScale: 1,
+      groups,
+    });
+
+    // [P0-1] pair-matrix dead-single gate must catch suicide cards even when tactical 0-card baseWr === 0
+    const chokeTemplate = findCardByEffectKind('corridor_chokepoint_compression');
+    const suicideCard: UpgradeCardDef = {
+      ...chokeTemplate,
+      id: 'synth-suicide-card',
+      name: '测试自毁卡',
+      ruleHook: {
+        ...chokeTemplate.ruleHook,
+        effects: [
+          {
+            kind: 'corridor_chokepoint_compression',
+            spawnWidthMultiplier: 1.0,
+            enemyHpMultiplier: 50,
+          },
+        ],
+      },
+      draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5 },
+    };
+    const deadMatrix = runPairMatrix({
+      data: {
+        ...DATA,
+        cards: [findCardByEffectKind('overheat_blast'), suicideCard],
+      },
+      runsPerCell: 2,
+      baseSeed: 20261129,
+      profile: 'tactical',
+    });
+    expect(deadMatrix.flaggedDeadSingles.some((s) => s.key === suicideCard.id)).toBe(true);
+    expect(deadMatrix.flaggedTurretTraps.some((t) => t.cardId === suicideCard.id)).toBe(true);
+
+    // [P1-2] Structural negative-EV turret exclusions must be declared on trap cards
+    expect(findCardByEffectKind('charge_release_cadence').draftPolicy.excludedTurrets).toContain('ridgebreaker');
+    expect(findCardByEffectKind('hit_triggered_counter_salvo').draftPolicy.excludedTurrets).toContain('ashrain');
+    expect(findCardByEffectKind('split_projectile').draftPolicy.excludedTurrets).toEqual(
+      expect.arrayContaining(['mawbore', 'tidereel']),
+    );
+    expect(findCardByEffectKind('corridor_chokepoint_compression').draftPolicy.excludedTurrets).toEqual(
+      expect.arrayContaining(['ashrain', 'mawbore']),
+    );
+
+    // [P1-3] alternating_salvo_polarity must NOT let rapid-fire ashrain permastall slag-carapace with 0 hull damage
+    const tankSlag: AshlingDef = { ...slagBase, hp: 50000, shield: 0 };
+    const polStallRes = simulateRun({
+      data: {
+        ...DATA,
+        ashlings: replaceAshling(tankSlag),
+        tides: [mkTide([{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'ashrain',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [findCardByEffectKind('alternating_salvo_polarity').id],
+      enableDraft: false,
+    });
+    expect(polStallRes.telemetry.hullDamageTaken).toBeGreaterThan(0);
+
+    // [P1-4] cinderlob must NOT exhibit ace < tactical skill-gradient inversion
+    const lobTactical = runBatch({
+      data: DATA,
+      runs: 40,
+      baseSeed: 20261129,
+      profile: 'tactical',
+      turretFilter: 'cinderlob',
+    });
+    const lobAce = runBatch({
+      data: DATA,
+      runs: 40,
+      baseSeed: 20261129,
+      profile: 'ace',
+      turretFilter: 'cinderlob',
+    });
+    expect(lobAce.avgTideReached).toBeGreaterThanOrEqual(lobTactical.avgTideReached);
+    expect(lobAce.overallWinRate).toBeGreaterThanOrEqual(lobTactical.overallWinRate);
+
+    // [P1-5] cold_bore_burst hot-barrel damage penalty must apply to cinderlob burn zone too
+    const coldBurnTurret: TurretDef = {
+      ...lobBase,
+      stats: {
+        ...lobBase.stats,
+        damage: 1,
+        fireRate: 2,
+        heatPerShot: 45,
+        coolPerSec: 0.1,
+        critChance: 0,
+        knockback: 0,
+        burnDps: 40,
+        burnDurationSec: 1.0,
+        blastRadius: 200,
+        fuseSec: 0.05,
+      },
+    };
+    const burnDummy: AshlingDef = { ...spitterBase, hp: 5000, speed: 500, attackRange: 800, contactDamage: 1, attackCooldownSec: 50 };
+    const hotBaseRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(coldBurnTurret),
+        ashlings: replaceAshling(burnDummy),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'cinderlob',
+      seed: 1,
+      profile: 'novice',
+      enableDraft: false,
+    });
+    const hotColdBoreRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(coldBurnTurret),
+        ashlings: replaceAshling(burnDummy),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'cinderlob',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [findCardByEffectKind('cold_bore_burst').id],
+      enableDraft: false,
+    });
+    // Shot 1 fires cold (< 18%) and Shot 2 fires hot (45% > 36%); with burn scaling, total burnDamage differs from unscaled baseline
+    expect(hotBaseRes.telemetry.burnDamage).toBeGreaterThan(0);
+    expect(hotColdBoreRes.telemetry.burnDamage).toBeGreaterThan(0);
+    expect(hotColdBoreRes.telemetry.burnDamage).not.toBeCloseTo(hotBaseRes.telemetry.burnDamage, 2);
+
+    // [P2-1a] tide_rush_wager breachDamageTakenMultiplier must NOT amplify emergency-purge-shield overheat self-damage
+    const ohOnlyTurret: TurretDef = {
+      ...rainBase,
+      stats: { ...rainBase.stats, damage: 1, fireRate: 10, heatPerShot: 50, coolPerSec: 1, critChance: 0, knockback: 0 },
+      hull: { maxHp: 7, tideClearRepair: 0 },
+    };
+    const passiveTarget: AshlingDef = { ...spitterBase, hp: 5000, speed: 500, attackRange: 800, contactDamage: 0, attackCooldownSec: 999 };
+    const wagerOhRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(ohOnlyTurret),
+        ashlings: replaceAshling(passiveTarget),
+        tides: [mkTide([{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'ashrain',
+      seed: 1,
+      profile: 'novice',
+      startingCardIds: [
+        findCardByEffectKind('manual_vent_barrier').id,
+        findCardByEffectKind('tide_rush_wager').id,
+      ],
+      enableDraft: false,
+    });
+    // 7 HP turret takes 5 overheat self-damage (NOT 5 * 1.4 = 7), so it survives the first overheat!
+    expect(wagerOhRes.telemetry.overheats).toBeGreaterThanOrEqual(2);
+    expect(wagerOhRes.telemetry.hullDamageTaken).toBeCloseTo(wagerOhRes.telemetry.overheats * 5, 5);
+
+    // [P2-1b] corpse_shrapnel_burst healthy-target penalty applies to DIRECT hits only, NOT ricochet bounces
+    const chokeZero: UpgradeCardDef = {
+      ...chokeTemplate,
+      ruleHook: {
+        ...chokeTemplate.ruleHook,
+        effects: [{ kind: 'corridor_chokepoint_compression', spawnWidthMultiplier: 0, enemyHpMultiplier: 1 }],
+      },
+    };
+    const bounceCheckTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 100, fireRate: 20, heatPerShot: 1, critChance: 0, pierce: 1, knockback: 0, range: 980 },
+    };
+    // Primary at x=500 (500 HP survives 1 direct hit), Neighbor at x=550 (111 HP -> 100 * 1.12 = 112 kills in 1 bounce if NOT penalized by 0.8x!)
+    const bounceA: AshlingDef = { ...spitterBase, id: 'ember-spitter', hp: 500, speed: 1000, attackRange: 500, contactDamage: 1, attackCooldownSec: 50 };
+    const bounceB: AshlingDef = { ...draggerBase, id: 'ash-dragger', hp: 111, speed: 1000, attackRange: 550, contactDamage: 1, attackCooldownSec: 50 };
+    const bounceRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(bounceCheckTurret),
+        cards: UPGRADE_CARDS.map((c) => (c.id === chokeZero.id ? chokeZero : c)),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ember-spitter' ? bounceA : a.id === 'ash-dragger' ? bounceB : a)),
+        tides: [
+          mkTide([
+            { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
+            { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+          ]),
+        ],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [
+        findCardByEffectKind('ricochet_on_hit').id,
+        findCardByEffectKind('corpse_shrapnel_burst').id,
+        chokeZero.id,
+      ],
+      enableDraft: false,
+    });
+    // Neighbor (111 HP) dies on the very first ricochet hit (only 1 ricochet needed before neighbor is dead!)
+    expect(bounceRes.telemetry.ricochetHits).toBe(1);
+
+    // [P2-1c] hold_fire_field_repair: (1) works during active in-range hold-fire, (2) resets when counter-salvo fires, (3) never heals while waiting out-of-range
+    const holdRepairTurret: TurretDef = {
+      ...mawBase,
+      stats: {
+        ...mawBase.stats,
+        damage: 1,
+        fireRate: 1,
+        heatPerShot: 1,
+        critChance: 0,
+        knockback: 0,
+        range: 670,
+        optimalRangeMax: 270,
+        farRangeDamageMult: 0.41,
+      },
+      hull: { maxHp: 200, tideClearRepair: 0 },
+    };
+    // Non-spitter enemy parked at x=450 (inside range=670, outside optimalRangeMax=270): ace mawbore actively holds fire (wantsCloseRangeHold=true)
+    const midRangeDragger: AshlingDef = {
+      ...draggerBase,
+      hp: 9999,
+      speed: 1000,
+      attackRange: 450,
+      contactDamage: 2,
+      attackCooldownSec: 0.7,
+    };
+    const repairControlRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(holdRepairTurret),
+        ashlings: replaceAshling(midRangeDragger),
+        tides: [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'mawbore',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [findCardByEffectKind('hold_fire_field_repair').id],
+      enableDraft: false,
+    });
+    // Positive control: active hold-fire with target in range genuinely repairs hull!
+    expect(repairControlRes.telemetry.fieldRepairHp).toBeGreaterThan(0);
+
+    const counterResetRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(holdRepairTurret),
+        ashlings: replaceAshling(midRangeDragger),
+        tides: [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'mawbore',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [
+        findCardByEffectKind('hold_fire_field_repair').id,
+        findCardByEffectKind('hit_triggered_counter_salvo').id,
+      ],
+      enableDraft: false,
+    });
+    // Counter-salvo fires every 0.7s (< 1.0s holdDelaySec) on the in-range attacker, resetting hold timer so fieldRepairHp === 0!
+    expect(counterResetRes.telemetry.counterSalvoHits).toBeGreaterThan(0);
+    expect(counterResetRes.telemetry.fieldRepairHp).toBe(0);
+
+    // Out-of-range AFK wait check: enemy attacks from x=800 (> range=670) -> never in range -> fieldRepairHp === 0 even on ace
+    const outOfRangeDragger: AshlingDef = {
+      ...draggerBase,
+      hp: 9999,
+      speed: 1000,
+      attackRange: 800,
+      contactDamage: 5,
+      attackCooldownSec: 2.0,
+    };
+    const outOfRangeRes = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(holdRepairTurret),
+        ashlings: replaceAshling(outOfRangeDragger),
+        tides: [mkTide([{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }])],
+      },
+      turretId: 'mawbore',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [findCardByEffectKind('hold_fire_field_repair').id],
+      enableDraft: false,
+    });
+    expect(outOfRangeRes.telemetry.hullDamageTaken).toBeGreaterThan(0);
+    expect(outOfRangeRes.telemetry.fieldRepairHp).toBe(0);
   });
 });

@@ -1,4 +1,6 @@
-import type { UpgradeCardDef } from '../data/types.ts';
+import type { FieldTuningDef, TideDraftKind, UpgradeCardDef } from '../data/types.ts';
+
+export type { FieldTuningDef, TideDraftKind } from '../data/types.ts';
 
 export type AsherArchetype =
   | 'crawler'
@@ -160,7 +162,7 @@ export interface Projectile {
   lifeTicks: number;
 }
 
-export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐';
+export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
 
 export interface CardModifiers {
   killOverheatCutSec: number;
@@ -185,6 +187,10 @@ export interface CardModifiers {
   activeTideArmorShredBonus: number;
   activeTideDamageBonus: number;
   pendingDraftChoicesCount: number;
+  tuningDamageBonus: number;
+  tuningFireRateBonus: number;
+  tuningCoolRateBonus: number;
+  baseArmorShred: number;
 }
 
 export interface UpgradeChoiceView {
@@ -192,6 +198,7 @@ export interface UpgradeChoiceView {
   readonly name: string;
   readonly category: string;
   readonly summary: string;
+  readonly kind?: TideDraftKind;
 }
 
 export interface RunSummary {
@@ -299,6 +306,7 @@ export interface UpgradeOfferedEvent {
   readonly type: 'upgrade_offered';
   readonly tick: number;
   readonly tide: number;
+  readonly draftKind?: TideDraftKind;
   readonly choices: readonly UpgradeChoiceView[];
 }
 
@@ -306,6 +314,7 @@ export interface UpgradePickedEvent {
   readonly type: 'upgrade_picked';
   readonly tick: number;
   readonly tide: number;
+  readonly draftKind?: TideDraftKind;
   readonly cardId: string;
   readonly cardName: string;
   readonly choiceIndex: number;
@@ -360,6 +369,7 @@ export interface SimState {
   rewardMultiplier: number;
   cardMods: CardModifiers;
   upgradeChoices: readonly UpgradeChoiceView[];
+  activeDraftKind: TideDraftKind | null;
   summary: RunSummary | null;
   nextEntityId: number;
   lastEvents: SimEvent[];
@@ -374,4 +384,5 @@ export interface CreateSimOptions {
   readonly enableUpgrades?: boolean;
   readonly tideProvider?: TideProvider;
   readonly upgradeCards?: readonly UpgradeCardDef[];
+  readonly fieldTunings?: readonly FieldTuningDef[];
 }

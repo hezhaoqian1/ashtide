@@ -1,6 +1,7 @@
 export {
   ROAD_LENGTH,
   HEAT_MAX,
+  LANE_HALF_WIDTH,
   TURRET_IDS,
   TURRET_DELIVERIES,
   RECOIL_TIERS,
@@ -10,6 +11,8 @@ export {
   RULE_TRIGGERS,
   ASHLING_ARCHETYPES,
   TIDE_PHASES,
+  TIDE_DRAFT_KINDS,
+  RULE_CARD_DRAFT_TIDES,
 } from './types.ts';
 
 export type {
@@ -33,9 +36,23 @@ export type {
   TidePhase,
   TideSpawnGroup,
   TideDef,
+  DraftRng,
+  DraftOfferOptions,
+  DraftOfferResult,
+  TideDraftKind,
+  FieldTuningEffect,
+  FieldTuningDef,
+  FieldTuningOfferOptions,
 } from './types.ts';
 
 export { TURRETS, TURRET_BY_ID } from './turrets.ts';
 export { UPGRADE_CARDS, CARD_BY_ID } from './cards.ts';
+export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from './tunings.ts';
+export {
+  filterEligibleCards,
+  generateDraftOffer,
+  getTideDraftKind,
+  generateFieldTuningOffer,
+} from './draft.ts';
 export { ASHLINGS, ASHLING_BY_ID } from './enemies.ts';
 export { TIDES } from './tides.ts';

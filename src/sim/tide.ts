@@ -1,4 +1,4 @@
-import type { UpgradeCardDef } from '../data/types.ts';
+import type { FieldTuningDef, UpgradeCardDef } from '../data/types.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -11,7 +11,11 @@ import {
   SHIELD_HARDNESS_BONUS,
 } from './constants.ts';
 import { nextRange } from './rng.ts';
-import { countEligibleUpgrades, rollUpgradeChoices } from './upgrades.ts';
+import {
+  resolveDraftOfferKind,
+  rollFieldTuningChoices,
+  rollUpgradeChoices,
+} from './upgrades.ts';
 import type {
   Asher,
   AsherSpec,
@@ -548,6 +552,7 @@ export function stepTideSpawner(
   events: SimEvent[],
   tideProvider: TideProvider = getDefaultTideConfig,
   cardPoolOverride?: readonly UpgradeCardDef[],
+  tuningPoolOverride?: readonly FieldTuningDef[],
 ): void {
   if (state.phase === 'intermission') {
     state.tideState.intermissionTicksLeft -= 1;
@@ -558,14 +563,22 @@ export function stepTideSpawner(
           1,
           Math.trunc(sanitizeFinite(state.cardMods.pendingDraftChoicesCount, 3, 1, 10)),
         );
-        const choices = rollUpgradeChoices(state, draftCount, cardPoolOverride);
-        if (choices.length > 0) {
+        const draftKind = resolveDraftOfferKind(state, cardPoolOverride, tuningPoolOverride);
+        const choices =
+          draftKind === 'rule_card'
+            ? rollUpgradeChoices(state, draftCount, cardPoolOverride)
+            : draftKind === 'field_tuning'
+              ? rollFieldTuningChoices(state, draftCount, tuningPoolOverride)
+              : [];
+        if (draftKind !== null && choices.length > 0) {
           state.upgradeChoices = choices;
+          state.activeDraftKind = draftKind;
           state.phase = 'upgrade';
           events.push({
             type: 'upgrade_offered',
             tick: state.tick,
             tide: state.tide,
+            draftKind,
             choices: choices.map((choice) => ({ ...choice })),
           });
           return;
@@ -660,7 +673,10 @@ export function stepTideSpawner(
         1,
         Math.trunc(sanitizeFinite(cm.pendingDraftChoicesCount, 3, 1, 10)),
       );
-      if (state.enableUpgrades && countEligibleUpgrades(state, cardPoolOverride) > 0) {
+      const draftKind = state.enableUpgrades
+        ? resolveDraftOfferKind(state, cardPoolOverride, tuningPoolOverride)
+        : null;
+      if (draftKind !== null) {
         if (ts.intermissionDurationTicks > 0) {
           state.phase = 'intermission';
           ts.intermissionTicksLeft = Math.min(
@@ -671,14 +687,19 @@ export function stepTideSpawner(
           return;
         }
 
-        const choices = rollUpgradeChoices(state, draftCount, cardPoolOverride);
+        const choices =
+          draftKind === 'rule_card'
+            ? rollUpgradeChoices(state, draftCount, cardPoolOverride)
+            : rollFieldTuningChoices(state, draftCount, tuningPoolOverride);
         if (choices.length > 0) {
           state.upgradeChoices = choices;
+          state.activeDraftKind = draftKind;
           state.phase = 'upgrade';
           events.push({
             type: 'upgrade_offered',
             tick: state.tick,
             tide: state.tide,
+            draftKind,
             choices: choices.map((choice) => ({ ...choice })),
           });
           return;

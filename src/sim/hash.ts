@@ -211,6 +211,12 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.activeTideArmorShredBonus);
   h = hashFloat64(h, cm.activeTideDamageBonus);
   h = hashInt32(h, cm.pendingDraftChoicesCount);
+  h = hashFloat64(h, cm.tuningDamageBonus);
+  h = hashFloat64(h, cm.tuningFireRateBonus);
+  h = hashFloat64(h, cm.tuningCoolRateBonus);
+  h = hashFloat64(h, cm.baseArmorShred);
+
+  h = hashString(h, state.activeDraftKind ?? '');
 
   h = hashInt32(h, state.appliedUpgrades.length);
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
@@ -224,6 +230,7 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, choice.name);
     h = hashString(h, choice.category);
     h = hashString(h, choice.summary);
+    h = hashString(h, choice.kind ?? '');
   }
 
   if (state.summary !== null) {

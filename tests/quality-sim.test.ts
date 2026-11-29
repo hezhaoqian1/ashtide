@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { UPGRADE_CARDS } from '../src/data/cards.ts';
-import type { UpgradeCardDef } from '../src/data/types.ts';
+import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
+import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
   ARMORED_ASHER_SPEC,
   DEFAULT_ASHER_SPEC,
@@ -10,6 +10,7 @@ import {
   MIN_MOVING_ASHER_SPEED,
   ROAD_LEFT,
   ROAD_RIGHT,
+  ROAD_TO_WORLD_SCALE,
   SPRINTER_ASHER_SPEC,
   TOP_ENGAGE_Y,
   TURRET_X,
@@ -191,8 +192,18 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
   });
 
   it('defect #5: prevents overheat_blast knockback from stacking front onto rear ashers or collapsing multiple ashers onto TOP_ENGAGE_Y', () => {
-    // Scenario 1: Two high-HP armored ashers in the same lane (y = 570 and y = 420)
-    // Default overheat_blast knocks y=570 back by 200 * 0.75 = 150 -> ideal y=420 (exact collision with rear armored)
+    const blastDef = CARD_BY_ID['chassis-overheat-blast']!;
+    const blastEff = blastDef.ruleHook.effects.find(
+      (e): e is Extract<CardEffect, { readonly kind: 'overheat_blast' }> =>
+        e.kind === 'overheat_blast',
+    )!;
+    const worldRadius = blastEff.radius * ROAD_TO_WORLD_SCALE;
+    const worldKnockback = blastEff.knockback * ROAD_TO_WORLD_SCALE;
+
+    // Scenario 1: Two high-HP armored ashers in the same lane where front is inside blast reach
+    // and its ideal knockback target equals rear.y (exact collision without anti-stacking)
+    const frontStartY = Math.round(DEFENSE_LINE_Y - worldRadius + 20);
+    const rearStartY = Math.round(frontStartY - worldKnockback);
     const stackState = createSimState(5001, {
       totalTides: 1,
       enableUpgrades: false,
@@ -223,9 +234,9 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     const front = stackState.ashers[0]!;
     const rear = stackState.ashers[1]!;
     front.x = HIGHWAY_LANES[1]!;
-    front.y = 570;
+    front.y = frontStartY;
     rear.x = HIGHWAY_LANES[1]!;
-    rear.y = 420;
+    rear.y = rearStartY;
 
     // Aim center (270) so shot misses lane 1 (188) and immediately triggers overheat blast
     const evs1 = stepSim(stackState, { aimX: TURRET_X, aimY: 120, holdFire: true });
@@ -239,10 +250,10 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(front.x).toBeGreaterThanOrEqual(ROAD_LEFT + front.radius);
     expect(front.x).toBeLessThanOrEqual(ROAD_RIGHT - front.radius);
     expect(front.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + front.radius);
-    expect(front.y).toBeLessThanOrEqual(570);
+    expect(front.y).toBeLessThanOrEqual(frontStartY);
     // Untouched rear asher stayed in place
     expect(rear.x).toBe(HIGHWAY_LANES[1]!);
-    expect(rear.y).toBe(420);
+    expect(rear.y).toBe(rearStartY);
 
     // Scenario 2: Three high-HP ashers in the same lane hit with huge knockback: 600 (worldKnockback = 450)
     const heavyKnockbackCard: UpgradeCardDef = {
@@ -612,7 +623,12 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       };
     }
 
-    // Case 1: Default autocannon (940 px/s), A at (270, 400), fast sprinter B at x=396 (dx=126 <= 131.1), speed=143.14
+    const ricochetEff = CARD_BY_ID['ballistics-ricochet-edge']!.ruleHook.effects.find(
+      (e): e is Extract<CardEffect, { readonly kind: 'ricochet_on_hit' }> =>
+        e.kind === 'ricochet_on_hit',
+    )!;
+
+    // Case 1: Default autocannon (940 px/s), A at (270, 400), fast sprinter B at x=396 (dx=126 <= searchRadius * 1.15), speed=143.14
     // At impact (hitY = 422), B is at y = 422 (pure lateral hop of 126px). Without velocity lead, bullet passes behind B's tail!
     const fastCase = runRicochetLeadCase({
       seed: 7001,
@@ -623,11 +639,11 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       damage: 25,
     });
     expect(fastCase.hitsOnA.length).toBe(1);
-    expect(fastCase.hitsOnA[0]!.damage).toBeCloseTo(25 * 0.64, 3);
+    expect(fastCase.hitsOnA[0]!.damage).toBeCloseTo(25 * ricochetEff.directDamageMultiplier, 3);
     expect(fastCase.hitsOnB.length).toBe(1);
     expect(fastCase.ticksAfterImpactToHitB).toBeGreaterThan(0);
     expect(fastCase.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
-    expect(fastCase.hitsOnB[0]!.damage).toBeCloseTo(25 * 1.14, 3);
+    expect(fastCase.hitsOnB[0]!.damage).toBeCloseTo(25 * ricochetEff.bouncedDamageMultiplier, 3);
     expect(fastCase.bouncedVy).not.toBeNull();
     expect(fastCase.bouncedVy!).toBeGreaterThan(0);
 
@@ -644,7 +660,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(mortarAdjacent.hitsOnB.length).toBe(1);
     expect(mortarAdjacent.ticksAfterImpactToHitB).toBeGreaterThan(0);
     expect(mortarAdjacent.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
-    expect(mortarAdjacent.hitsOnB[0]!.damage).toBeCloseTo(60 * 1.14, 3);
+    expect(mortarAdjacent.hitsOnB[0]!.damage).toBeCloseTo(60 * ricochetEff.bouncedDamageMultiplier, 3);
     expect(mortarAdjacent.bouncedVy!).toBeGreaterThan(0);
 
     // Case 2b: Mortar velocity (640 px/s), fast sprinter in adjacent lane (353, y=462) at speed 143.14 -> strictly misses without lead!
@@ -660,7 +676,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(mortarFast.hitsOnB.length).toBe(1);
     expect(mortarFast.ticksAfterImpactToHitB).toBeGreaterThan(0);
     expect(mortarFast.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
-    expect(mortarFast.hitsOnB[0]!.damage).toBeCloseTo(60 * 1.14, 3);
+    expect(mortarFast.hitsOnB[0]!.damage).toBeCloseTo(60 * ricochetEff.bouncedDamageMultiplier, 3);
 
     // Edge case: target faster than projectile moving away (no positive intercept root) must fall back cleanly without NaN
     const uncatchable = runRicochetLeadCase({
@@ -732,7 +748,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(exactFast.hitsOnB.length).toBe(1);
     expect(exactFast.ticksAfterImpactToHitB).toBeGreaterThan(0);
     expect(exactFast.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
-    expect(exactFast.hitsOnB[0]!.damage).toBeCloseTo(25 * 1.14, 3);
+    expect(exactFast.hitsOnB[0]!.damage).toBeCloseTo(25 * ricochetEff.bouncedDamageMultiplier, 3);
 
     const exactMortar = runRicochetLeadCase({
       seed: 7007,
@@ -746,7 +762,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(exactMortar.hitsOnB.length).toBe(1);
     expect(exactMortar.ticksAfterImpactToHitB).toBeGreaterThan(0);
     expect(exactMortar.ticksAfterImpactToHitB).toBeLessThanOrEqual(20);
-    expect(exactMortar.hitsOnB[0]!.damage).toBeCloseTo(60 * 1.14, 3);
+    expect(exactMortar.hitsOnB[0]!.damage).toBeCloseTo(60 * ricochetEff.bouncedDamageMultiplier, 3);
 
     // Edge cases: equal speed linear intercept (a === 0), faster target approaching (a > 0), and multi-bounce chain (bounces = 3)
     const equalSpeedApproaching = runRicochetLeadCase({

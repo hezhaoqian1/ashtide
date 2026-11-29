@@ -78,6 +78,18 @@ interface SafeRect {
   readonly maxY: number;
 }
 
+interface MutableSafeRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+interface PlacementEvalScratch {
+  overlaps: boolean;
+  minClearanceSq: number;
+}
+
 interface TargetComboEntry {
   count: number;
   lastSpawnTimeMs: number;
@@ -158,21 +170,14 @@ function requiredSpacing(
   };
 }
 
-interface MutableSafeRect {
-  minX: number;
-  maxX: number;
-  minY: number;
-  maxY: number;
-}
-
-function computeSafeRect(
+function fillSafeRect(
   risePx: number,
   boxWidth: number,
   boxHeight: number,
   bounds: RenderRoadBounds | null,
   reserveRiseHeadroom: boolean,
-  extraTopPadPx = 0,
-  out?: MutableSafeRect,
+  extraTopPadPx: number,
+  out: MutableSafeRect,
 ): SafeRect | null {
   if (!bounds) {
     return null;
@@ -180,15 +185,13 @@ function computeSafeRect(
   const padX = Math.max(SAFE_MARGIN_X, boxWidth * 0.5 + 4);
   const rawMinX = bounds.left + padX;
   const rawMaxX = bounds.right - padX;
-  let minX: number;
-  let maxX: number;
   if (rawMinX <= rawMaxX) {
-    minX = rawMinX;
-    maxX = rawMaxX;
+    out.minX = rawMinX;
+    out.maxX = rawMaxX;
   } else {
     const midX = (bounds.left + bounds.right) * 0.5;
-    minX = midX;
-    maxX = midX;
+    out.minX = midX;
+    out.maxX = midX;
   }
 
   const height = bounds.bottom - bounds.top;
@@ -199,15 +202,21 @@ function computeSafeRect(
   const topPadY = Math.min(desiredPadY + safeExtraTop, height * 0.25);
   const maxY = bounds.bottom - padY;
   const headroom = reserveRiseHeadroom ? Math.max(0, risePx) : 0;
-  const minY = Math.min(maxY, bounds.top + topPadY + headroom);
-  if (out !== undefined) {
-    out.minX = minX;
-    out.maxX = maxX;
-    out.minY = minY;
-    out.maxY = maxY;
-    return out;
-  }
-  return { minX, maxX, minY, maxY };
+  out.minY = Math.min(maxY, bounds.top + topPadY + headroom);
+  out.maxY = maxY;
+  return out;
+}
+
+function computeSafeRect(
+  risePx: number,
+  boxWidth: number,
+  boxHeight: number,
+  bounds: RenderRoadBounds | null,
+  reserveRiseHeadroom: boolean,
+  extraTopPadPx = 0,
+): SafeRect | null {
+  const rect: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  return fillSafeRect(risePx, boxWidth, boxHeight, bounds, reserveRiseHeadroom, extraTopPadPx, rect);
 }
 
 function resolveComboTaper(
@@ -447,12 +456,17 @@ export class DamageNumberPool {
   private clockMs = 0;
   private targetComboMap = new Map<string, TargetComboEntry>();
   private readonly activeIndicesScratch: number[] = [];
-  private readonly rectScratchA: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
-  private readonly rectScratchB: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private readonly placementScratch: PlacementEvalScratch = {
+    overlaps: false,
+    minClearanceSq: Number.POSITIVE_INFINITY,
+  };
+  private readonly flightRectScratchA: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private readonly flightRectScratchB: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   private readonly activeViewPool: MutableDamageNumberItem[] = [];
   private readonly activeViewScratch: DamageNumberItem[] = [];
   private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
   private readonly pendingSlashScratch: PendingImpactSlash[] = [];
+  private collisionsDirty = false;
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
 
@@ -520,7 +534,7 @@ export class DamageNumberPool {
         }
       }
       if (released) {
-        this.resolveActiveCollisions();
+        this.collisionsDirty = true;
         this.snapshotDirty = true;
       }
     }
@@ -629,46 +643,17 @@ export class DamageNumberPool {
     return latest;
   }
 
-  private hasOverlap(
+  private evaluatePlacement(
     x: number,
     y: number,
     boxWidth: number,
     boxHeight: number,
     ignoreIndex: number,
-  ): boolean {
+    out: PlacementEvalScratch,
+  ): PlacementEvalScratch {
     const minX = this.config.minSpacingX;
     const minY = this.config.minSpacingY;
-    for (let i = 0; i < this.slots.length; i += 1) {
-      if (i === ignoreIndex) {
-        continue;
-      }
-      const other = this.slots[i];
-      if (!other || !other.active) {
-        continue;
-      }
-      const halfSumX = (boxWidth + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
-      const reqX = minX > halfSumX ? minX : halfSumX;
-      if (Math.abs(x - other.x) >= reqX) {
-        continue;
-      }
-      const halfSumY = (boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
-      const reqY = minY > halfSumY ? minY : halfSumY;
-      if (Math.abs(y - other.y) < reqY) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private minClearanceSq(
-    x: number,
-    y: number,
-    boxWidth: number,
-    boxHeight: number,
-    ignoreIndex: number,
-  ): number {
-    const minX = this.config.minSpacingX;
-    const minY = this.config.minSpacingY;
+    let overlaps = false;
     let best = Number.POSITIVE_INFINITY;
     for (let i = 0; i < this.slots.length; i += 1) {
       if (i === ignoreIndex) {
@@ -678,18 +663,23 @@ export class DamageNumberPool {
       if (!other || !other.active) {
         continue;
       }
-      const halfSumX = (boxWidth + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
-      const reqX = minX > halfSumX ? minX : halfSumX;
-      const halfSumY = (boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
-      const reqY = minY > halfSumY ? minY : halfSumY;
-      const nx = (x - other.x) / (reqX > 1 ? reqX : 1);
-      const ny = (y - other.y) / (reqY > 1 ? reqY : 1);
+      const reqX = Math.max(minX, (boxWidth + other.boxWidth) * 0.5 + OVERLAP_GAP_X);
+      const reqY = Math.max(minY, (boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y);
+      const dx = x - other.x;
+      const dy = y - other.y;
+      if (Math.abs(dx) < reqX && Math.abs(dy) < reqY) {
+        overlaps = true;
+      }
+      const nx = dx / (reqX > 1 ? reqX : 1);
+      const ny = dy / (reqY > 1 ? reqY : 1);
       const distSq = nx * nx + ny * ny;
       if (distSq < best) {
         best = distSq;
       }
     }
-    return best;
+    out.overlaps = overlaps;
+    out.minClearanceSq = best;
+    return out;
   }
 
   private resolvePosition(
@@ -798,13 +788,15 @@ export class DamageNumberPool {
     const initialX = safeRect ? clamp(plannedX + jx, safeRect.minX, safeRect.maxX) : plannedX + jx;
     const initialY = safeRect ? clamp(plannedY + jy, safeRect.minY, safeRect.maxY) : plannedY + jy;
 
-    if (!this.hasOverlap(initialX, initialY, boxWidth, boxHeight, ignoreIndex)) {
+    const evalScratch = this.placementScratch;
+    this.evaluatePlacement(initialX, initialY, boxWidth, boxHeight, ignoreIndex, evalScratch);
+    if (!evalScratch.overlaps) {
       return { x: initialX, y: initialY, resolvedDirX };
     }
 
     let fallbackX = initialX;
     let fallbackY = initialY;
-    let bestClearance = this.minClearanceSq(initialX, initialY, boxWidth, boxHeight, ignoreIndex);
+    let bestClearance = evalScratch.minClearanceSq;
 
     // For target-anchored combo cascades, try gentle nudges strictly along the same diagonal first
     if (useTargetCascade) {
@@ -829,12 +821,12 @@ export class DamageNumberPool {
         ) {
           continue;
         }
-        if (!this.hasOverlap(tx, ty, boxWidth, boxHeight, ignoreIndex)) {
+        this.evaluatePlacement(tx, ty, boxWidth, boxHeight, ignoreIndex, evalScratch);
+        if (!evalScratch.overlaps) {
           return { x: tx, y: ty, resolvedDirX };
         }
-        const clearance = this.minClearanceSq(tx, ty, boxWidth, boxHeight, ignoreIndex);
-        if (clearance > bestClearance) {
-          bestClearance = clearance;
+        if (evalScratch.minClearanceSq > bestClearance) {
+          bestClearance = evalScratch.minClearanceSq;
           fallbackX = tx;
           fallbackY = ty;
         }
@@ -853,15 +845,15 @@ export class DamageNumberPool {
       ? clamp(anchorY + microY, safeRect.minY, safeRect.maxY)
       : anchorY + microY;
 
-    for (let ring = 1; ring <= 8; ring += 1) {
+    for (let ring = 1; ring <= 12; ring += 1) {
       for (let gy = -ring; gy <= ring; gy += 1) {
         for (let magX = 0; magX <= ring; magX += 1) {
           if (Math.max(magX, Math.abs(gy)) !== ring) {
             continue;
           }
-          const sideCount = magX === 0 ? 1 : 2;
-          for (let s = 0; s < sideCount; s += 1) {
-            const gx = magX === 0 ? 0 : s === 0 ? magX * dirSign : -magX * dirSign;
+          const gxCount = magX === 0 ? 1 : 2;
+          for (let k = 0; k < gxCount; k += 1) {
+            const gx = magX === 0 ? 0 : k === 0 ? magX * dirSign : -magX * dirSign;
             const tx = ringBaseX + gx * stepX;
             const ty = ringBaseY + gy * stepY;
             if (
@@ -873,12 +865,12 @@ export class DamageNumberPool {
             ) {
               continue;
             }
-            if (!this.hasOverlap(tx, ty, boxWidth, boxHeight, ignoreIndex)) {
+            this.evaluatePlacement(tx, ty, boxWidth, boxHeight, ignoreIndex, evalScratch);
+            if (!evalScratch.overlaps) {
               return { x: tx, y: ty, resolvedDirX };
             }
-            const clearance = this.minClearanceSq(tx, ty, boxWidth, boxHeight, ignoreIndex);
-            if (clearance > bestClearance) {
-              bestClearance = clearance;
+            if (evalScratch.minClearanceSq > bestClearance) {
+              bestClearance = evalScratch.minClearanceSq;
               fallbackX = tx;
               fallbackY = ty;
             }
@@ -917,9 +909,9 @@ export class DamageNumberPool {
     }
   }
 
-  private getSlotFlightRect(slot: DamageNumberSlot, out: MutableSafeRect): SafeRect | null {
+  private fillSlotFlightRect(slot: DamageNumberSlot, out: MutableSafeRect): SafeRect | null {
     const effectiveBounds = slot.hasBoundsOverride ? slot.overrideBounds : this.roadBounds;
-    return computeSafeRect(
+    return fillSafeRect(
       0,
       slot.boxWidth,
       slot.boxHeight,
@@ -930,7 +922,16 @@ export class DamageNumberPool {
     );
   }
 
+  private flushCollisions(): void {
+    if (!this.collisionsDirty) {
+      return;
+    }
+    this.collisionsDirty = false;
+    this.resolveActiveCollisions();
+  }
+
   spawn(params: DamageNumberSpawnParams): DamageNumberItem {
+    this.flushCollisions();
     const safeX = Number.isFinite(params.x) ? params.x : 0;
     const safeY = Number.isFinite(params.y) ? params.y : 0;
     const safeDamage = Number.isFinite(params.damage) && params.damage > 0 ? params.damage : 0;
@@ -1115,7 +1116,7 @@ export class DamageNumberPool {
       const followRatio = isPending ? 1 : ENTITY_FOLLOW_RATIO;
       const followDx = dx * followRatio;
       const followDy = dy * followRatio;
-      const rect = this.getSlotFlightRect(slot, this.rectScratchA);
+      const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
 
       slot.originX += followDx;
       slot.originY += followDy;
@@ -1137,7 +1138,7 @@ export class DamageNumberPool {
     }
 
     if (changedRevealed) {
-      this.resolveActiveCollisions();
+      this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
   }
@@ -1166,9 +1167,125 @@ export class DamageNumberPool {
     }
 
     if (revealedAny) {
-      this.resolveActiveCollisions();
+      this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
+  }
+
+  private readonly partialSepScratch = {
+    gain: 0,
+    axis: 0 as 0 | 1 | 2,
+    nextA: 0,
+    nextB: 0,
+  };
+
+  private separatePairX(
+    a: DamageNumberSlot,
+    b: DamageNumberSlot,
+    dx: number,
+    absDx: number,
+    reqX: number,
+    needX: number,
+    rectA: SafeRect | null,
+    rectB: SafeRect | null,
+  ): boolean {
+    const sign =
+      dx > 1e-4
+        ? 1
+        : dx < -1e-4
+          ? -1
+          : b.driftVx !== a.driftVx
+            ? b.driftVx > a.driftVx
+              ? 1
+              : -1
+            : b.id > a.id
+              ? 1
+              : -1;
+    const half = needX * 0.5;
+    const prevAx = a.x;
+    const prevBx = b.x;
+    let nextAx = prevAx - sign * half;
+    let nextBx = prevBx + sign * half;
+    if (rectA) {
+      const clampedA = clamp(nextAx, rectA.minX, rectA.maxX);
+      const remA = nextAx - clampedA;
+      nextAx = clampedA;
+      nextBx -= remA;
+    }
+    if (rectB) {
+      const clampedB = clamp(nextBx, rectB.minX, rectB.maxX);
+      const remB = nextBx - clampedB;
+      nextBx = clampedB;
+      nextAx -= remB;
+      if (rectA) {
+        nextAx = clamp(nextAx, rectA.minX, rectA.maxX);
+      }
+    }
+    const achievedX = Math.abs(nextBx - nextAx);
+    if (achievedX >= reqX - 1e-4) {
+      a.sepOffsetX += nextAx - prevAx;
+      b.sepOffsetX += nextBx - prevBx;
+      a.x = nextAx;
+      b.x = nextBx;
+      return true;
+    }
+    const gainX = achievedX - absDx;
+    if (gainX > this.partialSepScratch.gain + 1e-4) {
+      this.partialSepScratch.gain = gainX;
+      this.partialSepScratch.axis = 1;
+      this.partialSepScratch.nextA = nextAx;
+      this.partialSepScratch.nextB = nextBx;
+    }
+    return false;
+  }
+
+  private separatePairY(
+    a: DamageNumberSlot,
+    b: DamageNumberSlot,
+    dy: number,
+    absDy: number,
+    reqY: number,
+    needY: number,
+    rectA: SafeRect | null,
+    rectB: SafeRect | null,
+  ): boolean {
+    const sign = dy > 1e-4 ? 1 : dy < -1e-4 ? -1 : b.id > a.id ? -1 : 1;
+    const half = needY * 0.5;
+    const prevAy = a.y;
+    const prevBy = b.y;
+    let nextAy = prevAy - sign * half;
+    let nextBy = prevBy + sign * half;
+    if (rectA) {
+      const clampedA = clamp(nextAy, rectA.minY, rectA.maxY);
+      const remA = nextAy - clampedA;
+      nextAy = clampedA;
+      nextBy -= remA;
+    }
+    if (rectB) {
+      const clampedB = clamp(nextBy, rectB.minY, rectB.maxY);
+      const remB = nextBy - clampedB;
+      nextBy = clampedB;
+      nextAy -= remB;
+      if (rectA) {
+        nextAy = clamp(nextAy, rectA.minY, rectA.maxY);
+      }
+    }
+    const achievedY = Math.abs(nextBy - nextAy);
+    if (achievedY >= reqY - 1e-4) {
+      a.sepOffsetY += nextAy - prevAy;
+      b.sepOffsetY += nextBy - prevBy;
+      a.y = nextAy;
+      b.y = nextBy;
+      return true;
+    }
+    const gainY = achievedY - absDy;
+    if (gainY > this.partialSepScratch.gain + 1e-4) {
+      this.partialSepScratch.gain = gainY;
+      this.partialSepScratch.axis = 2;
+      this.partialSepScratch.nextA = nextAy;
+      this.partialSepScratch.nextB = nextBy;
+    }
+    return false;
   }
 
   private resolveActiveCollisions(): void {
@@ -1186,6 +1303,7 @@ export class DamageNumberPool {
 
     const minX = this.config.minSpacingX;
     const minY = this.config.minSpacingY;
+    const partial = this.partialSepScratch;
 
     for (let pass = 0; pass < 4; pass += 1) {
       let movedAny = false;
@@ -1201,23 +1319,21 @@ export class DamageNumberPool {
           if (!b) {
             continue;
           }
-          const halfSumX = (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
-          const reqX = minX > halfSumX ? minX : halfSumX;
+          const reqX = Math.max(minX, (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X);
           const dx = b.x - a.x;
           const absDx = Math.abs(dx);
           if (absDx >= reqX) {
             continue;
           }
-          const halfSumY = (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y;
-          const reqY = minY > halfSumY ? minY : halfSumY;
+          const reqY = Math.max(minY, (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y);
           const dy = b.y - a.y;
           const absDy = Math.abs(dy);
           if (absDy >= reqY) {
             continue;
           }
 
-          const rectA = this.getSlotFlightRect(a, this.rectScratchA);
-          const rectB = this.getSlotFlightRect(b, this.rectScratchB);
+          const rectA = this.fillSlotFlightRect(a, this.flightRectScratchA);
+          const rectB = this.fillSlotFlightRect(b, this.flightRectScratchB);
           const canSepX =
             (rectA === null || rectA.maxX - rectA.minX >= 1) &&
             (rectB === null || rectB.maxX - rectB.minX >= 1);
@@ -1227,121 +1343,27 @@ export class DamageNumberPool {
 
           const needX = reqX - absDx + 1;
           const needY = reqY - absDy + 1;
-          const preferX = !canSepY || (canSepX && needX <= needY * 1.15);
 
-          let resolved = false;
-          let bestPartialGain = 0;
-          let bestPartialAxis: 'x' | 'y' | null = null;
-          let bestPartialA = 0;
-          let bestPartialB = 0;
-          for (let attempt = 0; attempt < 2 && !resolved; attempt += 1) {
-            const doX = attempt === 0 ? preferX : !preferX;
-            if (doX) {
-              if (!canSepX) {
-                continue;
-              }
-              const sign =
-                dx > 1e-4
-                  ? 1
-                  : dx < -1e-4
-                    ? -1
-                    : b.driftVx !== a.driftVx
-                      ? b.driftVx > a.driftVx
-                        ? 1
-                        : -1
-                      : b.id > a.id
-                        ? 1
-                        : -1;
-              const half = needX * 0.5;
-              const prevAx = a.x;
-              const prevBx = b.x;
-              let nextAx = prevAx - sign * half;
-              let nextBx = prevBx + sign * half;
-              if (rectA) {
-                const clampedA = clamp(nextAx, rectA.minX, rectA.maxX);
-                const remA = nextAx - clampedA;
-                nextAx = clampedA;
-                nextBx -= remA;
-              }
-              if (rectB) {
-                const clampedB = clamp(nextBx, rectB.minX, rectB.maxX);
-                const remB = nextBx - clampedB;
-                nextBx = clampedB;
-                nextAx -= remB;
-                if (rectA) {
-                  nextAx = clamp(nextAx, rectA.minX, rectA.maxX);
-                }
-              }
-              const achievedX = Math.abs(nextBx - nextAx);
-              if (achievedX >= reqX - 1e-4) {
-                a.sepOffsetX += nextAx - prevAx;
-                b.sepOffsetX += nextBx - prevBx;
-                a.x = nextAx;
-                b.x = nextBx;
-                resolved = true;
-              } else {
-                const gainX = achievedX - absDx;
-                if (gainX > bestPartialGain + 1e-4) {
-                  bestPartialGain = gainX;
-                  bestPartialAxis = 'x';
-                  bestPartialA = nextAx;
-                  bestPartialB = nextBx;
-                }
-              }
+          partial.gain = 0;
+          partial.axis = 0;
+          const preferX = !canSepY || (canSepX && needX <= needY * 1.15);
+          let resolved = preferX
+            ? (canSepX && this.separatePairX(a, b, dx, absDx, reqX, needX, rectA, rectB)) ||
+              (canSepY && this.separatePairY(a, b, dy, absDy, reqY, needY, rectA, rectB))
+            : (canSepY && this.separatePairY(a, b, dy, absDy, reqY, needY, rectA, rectB)) ||
+              (canSepX && this.separatePairX(a, b, dx, absDx, reqX, needX, rectA, rectB));
+
+          if (!resolved && partial.axis !== 0) {
+            if (partial.axis === 1) {
+              a.sepOffsetX += partial.nextA - a.x;
+              b.sepOffsetX += partial.nextB - b.x;
+              a.x = partial.nextA;
+              b.x = partial.nextB;
             } else {
-              if (!canSepY) {
-                continue;
-              }
-              const sign = dy > 1e-4 ? 1 : dy < -1e-4 ? -1 : b.id > a.id ? -1 : 1;
-              const half = needY * 0.5;
-              const prevAy = a.y;
-              const prevBy = b.y;
-              let nextAy = prevAy - sign * half;
-              let nextBy = prevBy + sign * half;
-              if (rectA) {
-                const clampedA = clamp(nextAy, rectA.minY, rectA.maxY);
-                const remA = nextAy - clampedA;
-                nextAy = clampedA;
-                nextBy -= remA;
-              }
-              if (rectB) {
-                const clampedB = clamp(nextBy, rectB.minY, rectB.maxY);
-                const remB = nextBy - clampedB;
-                nextBy = clampedB;
-                nextAy -= remB;
-                if (rectA) {
-                  nextAy = clamp(nextAy, rectA.minY, rectA.maxY);
-                }
-              }
-              const achievedY = Math.abs(nextBy - nextAy);
-              if (achievedY >= reqY - 1e-4) {
-                a.sepOffsetY += nextAy - prevAy;
-                b.sepOffsetY += nextBy - prevBy;
-                a.y = nextAy;
-                b.y = nextBy;
-                resolved = true;
-              } else {
-                const gainY = achievedY - absDy;
-                if (gainY > bestPartialGain + 1e-4) {
-                  bestPartialGain = gainY;
-                  bestPartialAxis = 'y';
-                  bestPartialA = nextAy;
-                  bestPartialB = nextBy;
-                }
-              }
-            }
-          }
-          if (!resolved && bestPartialAxis !== null) {
-            if (bestPartialAxis === 'x') {
-              a.sepOffsetX += bestPartialA - a.x;
-              b.sepOffsetX += bestPartialB - b.x;
-              a.x = bestPartialA;
-              b.x = bestPartialB;
-            } else {
-              a.sepOffsetY += bestPartialA - a.y;
-              b.sepOffsetY += bestPartialB - b.y;
-              a.y = bestPartialA;
-              b.y = bestPartialB;
+              a.sepOffsetY += partial.nextA - a.y;
+              b.sepOffsetY += partial.nextB - b.y;
+              a.y = partial.nextA;
+              b.y = partial.nextB;
             }
             resolved = true;
           }
@@ -1412,7 +1434,7 @@ export class DamageNumberPool {
 
       const rawX = slot.startX + driftDist + slot.sepOffsetX;
       const rawY = slot.startY - slot.risePx * easedRise + slot.sepOffsetY;
-      const rect = this.getSlotFlightRect(slot, this.rectScratchA);
+      const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
       slot.x = rect ? clamp(rawX, rect.minX, rect.maxX) : rawX;
       slot.y = rect ? clamp(rawY, rect.minY, rect.maxY) : rawY;
       // Absorb clamp deficit into sepOffset so expiring a top/side neighbor never causes a sudden teleport
@@ -1467,12 +1489,13 @@ export class DamageNumberPool {
     }
 
     if (changed) {
-      this.resolveActiveCollisions();
+      this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
   }
 
   getActive(): readonly DamageNumberItem[] {
+    this.flushCollisions();
     if (!this.snapshotDirty) {
       return this.cachedSnapshot;
     }
@@ -1489,6 +1512,7 @@ export class DamageNumberPool {
   }
 
   getActiveView(): readonly DamageNumberItem[] {
+    this.flushCollisions();
     const out = this.activeViewScratch;
     out.length = 0;
     let poolIdx = 0;
@@ -1595,6 +1619,7 @@ export class DamageNumberPool {
     }
     this.targetComboMap.clear();
     this.clockMs = 0;
+    this.collisionsDirty = false;
     this.cachedSnapshot = [];
     this.snapshotDirty = false;
   }

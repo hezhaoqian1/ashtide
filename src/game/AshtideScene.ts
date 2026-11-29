@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { ProceduralSoundEngine } from '../audio/index.ts';
+import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
 import {
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
@@ -32,6 +32,7 @@ import {
   type SimEvent,
   type SimPhase,
   type SimState,
+  type TideDraftKind,
   type UpgradeChoiceView,
 } from '../sim/index.ts';
 import {
@@ -86,7 +87,7 @@ const UPGRADE_CARD_CHAMFER = 10;
 const UPGRADE_SUMMARY_WRAP_W = UPGRADE_CARD_W - 44;
 const UPGRADE_KEY_HINTS = ['1', '1 / 2', '1 / 2 / 3', '1 / 2 / 3 / 4'] as const;
 
-type UpgradeCategoryKind = 'turret' | 'ballistic' | 'survival' | 'tide';
+type UpgradeCategoryKind = 'turret' | 'ballistic' | 'survival' | 'tide' | 'tuning';
 
 interface UpgradeCategoryStyle {
   readonly kind: UpgradeCategoryKind;
@@ -119,6 +120,12 @@ const CATEGORY_STYLE_TIDE: UpgradeCategoryStyle = {
   colorCss: '#e06c4a',
   label: '潮汐',
 };
+const CATEGORY_STYLE_TUNING: UpgradeCategoryStyle = {
+  kind: 'tuning',
+  colorHex: 0x2dd4bf,
+  colorCss: '#2dd4bf',
+  label: '野战整备',
+};
 
 const CJK_NO_LINE_START = /^[，。、；：！？）》】%°]$/;
 const CJK_NO_LINE_END = /^[（《【]$/;
@@ -138,10 +145,12 @@ interface AshtidePresentationTelemetry {
   readonly tick: number;
   readonly tide: number;
   readonly phase: SimPhase;
+  readonly activeDraftKind: TideDraftKind | null;
   readonly kills: number;
   readonly hitstopMs: number;
   readonly renderAlpha: number;
   readonly audioMuted: boolean;
+  readonly audio: AudioTelemetrySnapshot;
   readonly viewport: {
     readonly backingWidth: number;
     readonly backingHeight: number;
@@ -657,6 +666,7 @@ export class AshtideScene extends Phaser.Scene {
   private cleanupSceneLifecycle: (() => void) | null = null;
   private cleanupTelemetry: (() => void) | null = null;
 
+  private highwayImage: Phaser.GameObjects.Image | null = null;
   private worldGfx!: Phaser.GameObjects.Graphics;
   private fxGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
@@ -972,7 +982,9 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (triggeredHitstop) {
           // Preserve fractional accumulatorMs cleanly so simulation speed stays steady
-          // and renderAlpha freezes smoothly across hitstop frames.
+          // and renderAlpha freezes smoothly across hitstop frames, while capping any
+          // multi-tick slow-frame backlog to 1 fixed tick so unfreeze never lurches.
+          this.accumulatorMs = Math.min(this.accumulatorMs, FIXED_DT_MS);
           break;
         }
       }
@@ -1350,10 +1362,12 @@ export class AshtideScene extends Phaser.Scene {
         tick: this.sim.tick,
         tide: this.sim.tide,
         phase: this.sim.phase,
+        activeDraftKind: this.sim.activeDraftKind,
         kills: this.sim.kills,
         hitstopMs: this.hitstopController.remainingMs,
         renderAlpha: this.currentRenderAlpha,
         audioMuted: this.audioMuted,
+        audio: this.soundEngine.getTelemetry(),
         viewport: {
           backingWidth: Math.round(WORLD_WIDTH * this.viewportZoomX),
           backingHeight: Math.round(WORLD_HEIGHT * this.viewportZoomY),
@@ -1541,18 +1555,26 @@ export class AshtideScene extends Phaser.Scene {
         this.resetHeldInputs();
       }
     };
+    const handleAudioUnlock = (event?: Event): void => {
+      if ((event as { readonly repeat?: boolean } | undefined)?.repeat === true) {
+        return;
+      }
+      this.soundEngine.unlock();
+    };
     const handleContextMenu = (event: Event): void => {
       event.preventDefault();
     };
     const canvas = this.game?.canvas ?? null;
     window.addEventListener('blur', handleBlur);
     window.addEventListener('pointercancel', clearPointerButtons);
+    window.addEventListener('keydown', handleAudioUnlock);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     canvas?.addEventListener('contextmenu', handleContextMenu);
 
     this.cleanupInputListeners = () => {
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('pointercancel', clearPointerButtons);
+      window.removeEventListener('keydown', handleAudioUnlock);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       canvas?.removeEventListener('contextmenu', handleContextMenu);
 
@@ -1583,6 +1605,7 @@ export class AshtideScene extends Phaser.Scene {
       this.cleanupTelemetry?.();
       this.cleanupTelemetry = null;
       this.damageNumberRenderer?.destroy();
+      this.destroySceneDisplayObjects();
       this.soundEngine.dispose();
       this.soundEngineDisposed = true;
 
@@ -1613,6 +1636,27 @@ export class AshtideScene extends Phaser.Scene {
     this.cleanupSceneLifecycle = handleSceneCleanup;
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
     this.events.once(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
+  }
+
+  private destroySceneDisplayObjects(): void {
+    const destroyIfPresent = (
+      obj: { readonly destroy?: () => void } | null | undefined,
+    ): void => {
+      if (obj && typeof obj.destroy === 'function') {
+        obj.destroy();
+      }
+    };
+
+    destroyIfPresent(this.highwayImage);
+    this.highwayImage = null;
+    destroyIfPresent(this.worldGfx);
+    destroyIfPresent(this.fxGfx);
+    destroyIfPresent(this.hudGfx);
+    destroyIfPresent(this.overlayGfx);
+
+    for (let i = 0; i < this.managedTexts.length; i += 1) {
+      destroyIfPresent(this.managedTexts[i]);
+    }
   }
 
   private startNewRun(seed: number): void {
@@ -2158,8 +2202,24 @@ export class AshtideScene extends Phaser.Scene {
       this.cameraShake.trigger(pendingShakeKind, pendingShakeAngle);
     }
 
-    this.soundEngine.consumeSimEvents(events);
+    this.dispatchAudioEvents(events, hasUpgradePicked);
     return triggeredHitstop;
+  }
+
+  private dispatchAudioEvents(events: readonly SimEvent[], hasUpgradePicked: boolean): void {
+    if (!hasUpgradePicked) {
+      this.soundEngine.consumeSimEvents(events);
+      return;
+    }
+    // Suppress simultaneous tide_start chime when picking an upgrade so the card-pick chord stays crisp
+    const filtered: SimEvent[] = [];
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (ev && ev.type !== 'tide_start') {
+        filtered.push(ev);
+      }
+    }
+    this.soundEngine.consumeSimEvents(filtered);
   }
 
   private showBanner(message: string, durationMs: number): void {
@@ -2402,6 +2462,7 @@ export class AshtideScene extends Phaser.Scene {
     if (typeof highwayImg.setDisplaySize === 'function') {
       highwayImg.setDisplaySize(WORLD_WIDTH, WORLD_HEIGHT);
     }
+    this.highwayImage = highwayImg;
   }
 
   private paintStaticHighway(g: Phaser.GameObjects.Graphics): void {
@@ -3783,7 +3844,13 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.tideState.pendingSpawns.length + this.sim.ashers.length;
 
     if (this.sim.phase === 'upgrade') {
-      this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮肃清 · 强化选择`);
+      const isFieldTuning =
+        this.sim.activeDraftKind === 'field_tuning' ||
+        this.sim.upgradeChoices[0]?.kind === 'field_tuning';
+      this.setTextIfChanged(
+        this.tideLabel,
+        `第 ${this.sim.tide} 潮肃清 · ${isFieldTuning ? '野战整备' : '规则改写'}`,
+      );
       const nextTide = Math.min(this.sim.totalTides, this.sim.tide + 1);
       this.setTextIfChanged(this.remainLabel, `下一潮：第 ${nextTide} / ${this.sim.totalTides} 潮`);
     } else if (this.sim.phase === 'intermission') {
@@ -4089,10 +4156,18 @@ export class AshtideScene extends Phaser.Scene {
     if (category === '潮汐') {
       return CATEGORY_STYLE_TIDE;
     }
+    if (category === '野战整备') {
+      return CATEGORY_STYLE_TUNING;
+    }
 
     const raw = category.trim();
     const lower = raw.toLowerCase();
     const isAsciiOnly = /^[a-z0-9_\-\s]+$/i.test(raw);
+    if (raw.includes('整备') || raw.includes('野战') || lower.includes('tuning')) {
+      return isAsciiOnly || raw.length === 0
+        ? CATEGORY_STYLE_TUNING
+        : { ...CATEGORY_STYLE_TUNING, label: raw };
+    }
     if (
       raw.includes('炮') ||
       lower.includes('chassis') ||
@@ -4225,6 +4300,23 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
+    if (kind === 'tuning') {
+      // Field calibration wrench / caliper emblem
+      g.lineStyle(1.7, color, 0.96);
+      g.beginPath();
+      g.moveTo(cx - 5.5, cy + 5.5);
+      g.lineTo(cx + 2.5, cy - 2.5);
+      g.moveTo(cx + 1, cy - 5.8);
+      g.lineTo(cx + 5.5, cy - 5.8);
+      g.lineTo(cx + 5.5, cy - 1.3);
+      g.moveTo(cx - 5.5, cy + 2.2);
+      g.lineTo(cx - 2.2, cy + 5.5);
+      g.strokePath();
+      g.fillStyle(color, 1);
+      fillPolyDisk(g, cx + 2.2, cy - 2.2, 1.5, 8);
+      return;
+    }
+
     g.lineStyle(1.7, color, 0.96);
     g.beginPath();
     g.moveTo(cx - 6.5, cy - 1);
@@ -4284,20 +4376,26 @@ export class AshtideScene extends Phaser.Scene {
     const choices: readonly UpgradeChoiceView[] = this.sim.upgradeChoices;
     const displayCount = Math.min(UPGRADE_CARD_COUNT, choices.length);
     const layout = this.getUpgradeCardLayout(displayCount);
-    const headerSuffix =
-      displayCount >= 4
-        ? '四选一强化'
+    const isFieldTuning =
+      this.sim.activeDraftKind === 'field_tuning' || choices[0]?.kind === 'field_tuning';
+    const headerSuffix = isFieldTuning
+      ? '野战整备'
+      : displayCount >= 4
+        ? '四选一规则改写'
         : displayCount === 3
-          ? '三选一强化'
-          : '战利品强化';
+          ? '三选一规则改写'
+          : '规则改写';
     const keyHintIdx = clamp(displayCount, 1, UPGRADE_KEY_HINTS.length) - 1;
     const keyHintList = UPGRADE_KEY_HINTS[keyHintIdx]!;
 
     this.setTextIfChanged(this.upgradeHeader, `第 ${this.sim.tide} 潮肃清 · ${headerSuffix}`);
+    this.setColorIfChanged(this.upgradeHeader, isFieldTuning ? '#5eead4' : '#fef3c7');
     this.upgradeHeader.setVisible(true);
     this.setTextIfChanged(
       this.upgradeSubHint,
-      `点击卡片或按数字键 ${keyHintList} 装配强化`,
+      isFieldTuning
+        ? `点击卡片或按数字键 ${keyHintList} 挑选一项野战整备`
+        : `点击卡片或按数字键 ${keyHintList} 装配一项规则改写`,
     );
     this.upgradeSubHint.setAlpha(this.upgradeInputLockMs > 0 ? 0.55 : 0.95);
     this.upgradeSubHint.setVisible(true);
