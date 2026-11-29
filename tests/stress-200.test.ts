@@ -21,6 +21,7 @@ import {
   hashSimState,
   makeWardenSpec,
   replenishStressAshers,
+  spawnAsherFromSpec,
   stepSim,
   stressAimForTick,
   type Asher,
@@ -1143,5 +1144,77 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
     const realMedianMs = realTimingsMs[Math.floor(realTimingsMs.length / 2)]!;
     expect(fullMedianMs).toBeLessThan(8);
     expect(realMedianMs).toBeLessThan(8);
+
+    // [Audit P1-7] Fractional moving y coordinates must still hit row-saturation memoization (< 3.5ms median)
+    const buildFractional200State = (seed: number): SimState => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        upgradeCards: [denseBlastCard, ...UPGRADE_CARDS],
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 1,
+          critChance: 0,
+          spreadRad: 0,
+          maxHeat: 100,
+          heatPerShot: 100,
+        },
+        tideProvider: (tide) => ({
+          tide,
+          name: '浮点Y过热爆震压测',
+          isBossTide: false,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, speed: 0, radius: 20 },
+              count: 1,
+              spawnIntervalTicks: 1_000_000,
+              startDelayTicks: 1_000_000,
+              laneX: [TURRET_X],
+            },
+          ],
+        }),
+      });
+      expect(applyUpgradeCard(state, 'stress-200-overheat-blast')).toBe(true);
+      const cols = 10;
+      const startX = ROAD_LEFT + 22;
+      const stepX = (ROAD_RIGHT - ROAD_LEFT - 44) / (cols - 1);
+      for (let i = 0; i < 200; i += 1) {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const asher = spawnAsherFromSpec(
+          state,
+          { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, speed: 35, radius: 20 },
+          startX + col * stepX,
+          [],
+        );
+        // Realistic fractional y from vy * (1/60)
+        asher.y = Math.min(DEFENSE_LINE_Y - 24, 150.333333 + row * 28 + (i % 7) * 0.137);
+      }
+      state.tideState.totalToSpawn = 200;
+      state.tideState.spawnedCount = 200;
+      return state;
+    };
+
+    // Warm JIT once, then measure 5 runs
+    stepSim(buildFractional200State(20261299), { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+    const fracTimingsMs: number[] = [];
+    let fracRefHash = '';
+    for (let run = 0; run < 5; run += 1) {
+      const st = buildFractional200State(20261300);
+      const t0 = performance.now();
+      stepSim(st, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+      fracTimingsMs.push(performance.now() - t0);
+      const h = hashSimState(st);
+      if (run === 0) {
+        fracRefHash = h;
+      } else {
+        expect(h).toBe(fracRefHash);
+      }
+    }
+    fracTimingsMs.sort((a, b) => a - b);
+    const fracMedianMs = fracTimingsMs[Math.floor(fracTimingsMs.length / 2)]!;
+    expect(fracMedianMs).toBeLessThan(3.5);
   });
 });

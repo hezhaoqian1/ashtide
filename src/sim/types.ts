@@ -160,6 +160,7 @@ export interface Asher {
   maxShield: number;
   armor: number;
   hardness: number;
+  baseHardness?: number;
   speed: number;
   contactDamage: number;
   reward: number;

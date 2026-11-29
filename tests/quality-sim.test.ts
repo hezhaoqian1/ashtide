@@ -6,6 +6,7 @@ import {
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
+  FIXED_DT,
   HIGHWAY_LANES,
   MIN_MOVING_ASHER_SPEED,
   ROAD_LEFT,
@@ -1492,5 +1493,178 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(Math.hypot(boss.x - spitter.x, boss.y - spitter.y)).toBeGreaterThanOrEqual(
       boss.radius + spitter.radius - 1e-3,
     );
+  });
+
+  it('P1-1 (Audit 2afaf20): prevents rear grunts from crowd-pushing post-entrance Boss above 1.02x base speed', () => {
+    const bossSpec = makeWardenSpec(5);
+    const dartSpec = makeDataAsherSpec('cinder-dart', 1);
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+    const state = createSimState(9301, {
+      totalTides: 1,
+      maxHp: 100_000,
+      enableUpgrades: false,
+      tideProvider: (tide) => ({
+        tide,
+        name: '执潮者后推回归测试',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...bossSpec, maxHp: 50_000 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+          {
+            spec: { ...dartSpec, maxHp: 5000 },
+            count: 14,
+            spawnIntervalTicks: 2,
+            startDelayTicks: 1,
+            laneX: [TURRET_X - 18, TURRET_X, TURRET_X + 18],
+          },
+          {
+            spec: { ...draggerSpec, maxHp: 5000 },
+            count: 10,
+            spawnIntervalTicks: 3,
+            startDelayTicks: 2,
+            laneX: [TURRET_X - 24, TURRET_X, TURRET_X + 24],
+          },
+        ],
+      }),
+    });
+
+    // Spawn Boss and place it post-entrance at y = 220 with rear grunts packed directly behind it
+    for (let t = 0; t < 45; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    const boss = state.ashers.find((a) => a.isBoss)!;
+    expect(boss).toBeDefined();
+    boss.entranceComplete = true;
+    boss.x = TURRET_X;
+    boss.y = 220;
+    boss.vy = boss.speed;
+    boss.pressureCooldownTicks = 9999;
+    boss.summonCooldownTicks = 9999;
+
+    const grunts = state.ashers.filter((a) => !a.isBoss);
+    expect(grunts.length).toBeGreaterThanOrEqual(20);
+    for (let i = 0; i < grunts.length; i += 1) {
+      const g = grunts[i]!;
+      const col = (i % 5) - 2;
+      const row = Math.floor(i / 5);
+      g.x = TURRET_X + col * 14;
+      g.y = boss.y - boss.radius - g.radius - 2 - row * 16;
+    }
+
+    const startY = boss.y;
+    const baseStep = boss.speed * FIXED_DT;
+    let maxSingleTickMult = 0;
+
+    for (let t = 0; t < 180; t += 1) {
+      const prevY = boss.y;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const tickMult = (boss.y - prevY) / baseStep;
+      if (tickMult > maxSingleTickMult) {
+        maxSingleTickMult = tickMult;
+      }
+    }
+
+    const expectedDeltaY = boss.speed * 3; // 180 ticks = 3.0s
+    const avgSpeedMult = (boss.y - startY) / expectedDeltaY;
+    expect(
+      avgSpeedMult,
+      `Boss avg speed mult over 3s=${avgSpeedMult.toFixed(4)}x (max single-tick=${maxSingleTickMult.toFixed(4)}x)`,
+    ).toBeLessThanOrEqual(1.02);
+    expect(maxSingleTickMult).toBeLessThanOrEqual(1.02);
+  });
+
+  it('P1-1 (Audit 2afaf20): bounds single-tick forward displacement (< 2.5x) and moving-vs-halted-spitter penetration in natural Tide 12 & Tide 20 dense waves', () => {
+    for (const [targetTide, seed] of [
+      [12, 4012],
+      [12, 9322],
+      [20, 4020],
+      [20, 9330],
+    ] as const) {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 100_000,
+        enableUpgrades: false,
+        tideProvider: () => ({
+          ...getDefaultTideConfig(targetTide),
+          tide: 1,
+          intermissionTicks: 0,
+        }),
+      });
+
+      const prevYById = new Map<number, number>();
+      let maxFwdMult = 0;
+      let maxFwdInfo = '';
+      let maxSpitterPenetration = 0;
+      let maxSpitterPenInfo = '';
+      let sawHaltedSpitter = false;
+
+      for (let t = 0; t < 2400 && state.phase === 'combat'; t += 1) {
+        prevYById.clear();
+        for (const a of state.ashers) {
+          if (a.hp > 0 && a.vy > 0 && a.y > 0) {
+            prevYById.set(a.id, a.y);
+          }
+        }
+
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+        for (const a of state.ashers) {
+          if (a.hp <= 0 || !(a.vy > 0)) {
+            continue;
+          }
+          const prevY = prevYById.get(a.id);
+          if (prevY !== undefined) {
+            const baseStep = Math.max(a.vy, a.speed) * FIXED_DT;
+            if (baseStep > 1e-6) {
+              const mult = (a.y - prevY) / baseStep;
+              if (mult > maxFwdMult) {
+                maxFwdMult = mult;
+                maxFwdInfo = `tide=${targetTide} tick=${state.tick} id=${a.id}(${a.kind}) dy=${(a.y - prevY).toFixed(2)} base=${baseStep.toFixed(2)}`;
+              }
+            }
+          }
+        }
+
+        const haltedSpitters = state.ashers.filter(
+          (s) => s.hp > 0 && s.archetype === 'spitter' && s.vy === 0 && s.y + s.radius > TOP_ENGAGE_Y,
+        );
+        if (haltedSpitters.length > 0) {
+          sawHaltedSpitter = true;
+          for (const a of state.ashers) {
+            if (a.hp <= 0 || !(a.vy > 0) || !(a.y + a.radius > TOP_ENGAGE_Y)) {
+              continue;
+            }
+            for (const s of haltedSpitters) {
+              const sumR = a.radius + s.radius;
+              const dist = Math.hypot(a.x - s.x, a.y - s.y);
+              if (dist < sumR) {
+                const pen = 1 - dist / sumR;
+                if (pen > maxSpitterPenetration) {
+                  maxSpitterPenetration = pen;
+                  maxSpitterPenInfo = `tide=${targetTide} tick=${state.tick} mover=${a.id}(${a.kind}) spitter=${s.id} dist=${dist.toFixed(2)} sumR=${sumR}`;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      expect(sawHaltedSpitter).toBe(true);
+      expect(
+        maxFwdMult,
+        `Tide ${targetTide} crowd-surfing forward spike: ${maxFwdMult.toFixed(2)}x (${maxFwdInfo})`,
+      ).toBeLessThan(2.5);
+      const maxAllowedPen = targetTide === 12 ? 0.35 : 0.55;
+      expect(
+        maxSpitterPenetration,
+        `Tide ${targetTide} moving-vs-spitter penetration: ${(maxSpitterPenetration * 100).toFixed(1)}% (${maxSpitterPenInfo})`,
+      ).toBeLessThan(maxAllowedPen);
+    }
   });
 });

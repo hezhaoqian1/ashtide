@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TIDEBRINGER_BY_TIDE } from '../src/data/tidebringers.ts';
+import { computeBossVisualRadius } from '../src/render/bossPresentation.ts';
 import {
   adaptSimEventsToRenderEvents,
   adaptSimStateToRenderSnapshot,
@@ -25,6 +26,7 @@ import {
   hashSimState,
   isBossCorridorActive,
   isBossEntering,
+  makeDataAsherSpec,
   makeWardenSpec,
   stepSim,
   type Asher,
@@ -131,7 +133,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.shieldDamageReduction).toBe(0.48);
     expect(boss.hardness).toBe(0.9);
     expect(boss.kbResist).toBe(0.85);
-    expect(boss.radius).toBe(28.5);
+    expect(boss.radius).toBe(44);
     expect(boss.speed).toBe(30);
     expect(boss.contactDamage).toBe(35);
     expect(boss.reward).toBe(65);
@@ -766,11 +768,11 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     boss.summonedInPhaseCount = 7;
 
     crawler.x = TURRET_X;
-    crawler.y = 440;
+    crawler.y = boss.y - boss.radius - crawler.radius - 5;
     crawler.vy = 58;
 
     let minCenterDist = Number.POSITIVE_INFINITY;
-    for (let t = 0; t < 55; t += 1) {
+    for (let t = 0; t < 75; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       const d = Math.hypot(crawler.x - boss.x, crawler.y - boss.y);
       if (d < minCenterDist) {
@@ -1528,5 +1530,211 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(hashSimState(clonedPending)).not.toBe(basePendingHash);
     expect(getTideHpScale(21)).toBeCloseTo(1.68, 6);
     expect(getTideHpScale(25)).toBeCloseTo(2.0, 6);
+  });
+
+  it('[Audit 2afaf20 P1-2] aligns colossal Boss sim hitbox (44px) 1:1 with visual hull so aiming at visible shoulder (dx=+-38px) hits 11/11 shots', () => {
+    for (const bossTide of [5, 10, 15, 20] as const) {
+      const spec = makeWardenSpec(bossTide);
+      expect(spec.radius).toBe(44);
+      expect(computeBossVisualRadius(spec.radius)).toBe(spec.radius);
+    }
+
+    for (const dx of [38, -38] as const) {
+      const state = createSimState(6200 + (dx > 0 ? 1 : 2), {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 10_000,
+        turretSpec: makePrecisionTurret({
+          damage: 10,
+          projectileRadius: 5,
+          spreadRad: 0,
+          fireRate: 12,
+        }),
+        tideProvider: makeIronspineSoloTide(),
+      });
+
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.x = TURRET_X;
+      boss.y = 320;
+      boss.speed = 0;
+      boss.vy = 0;
+      boss.pressureCooldownTicks = 9999;
+      boss.summonCooldownTicks = 9999;
+
+      let shotsFired = 0;
+      let hitsLanded = 0;
+      for (let t = 0; t < 200 && shotsFired < 11; t += 1) {
+        const shouldFire = state.turret.fireCooldown <= 0;
+        const evs = stepSim(state, { aimX: boss.x + dx, aimY: boss.y, holdFire: shouldFire });
+        shotsFired += evs.filter((e) => e.type === 'fire').length;
+        hitsLanded += evs.filter((e) => e.type === 'hit' && e.targetId === boss.id).length;
+      }
+      // Flush any in-flight projectiles
+      for (let t = 0; t < 15; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x + dx, aimY: boss.y, holdFire: false });
+        hitsLanded += evs.filter((e) => e.type === 'hit' && e.targetId === boss.id).length;
+      }
+
+      expect(shotsFired).toBe(11);
+      expect(
+        hitsLanded,
+        `Shoulder aim dx=${dx}px landed ${hitsLanded}/11 hits against boss.radius=${boss.radius}`,
+      ).toBe(11);
+    }
+  });
+
+  it('[Audit 2afaf20 P2-A] stepTidebringerAbilities performs zero Array.prototype.slice allocations on non-Boss tides', () => {
+    const state = createSimState(6203, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: () => ({ ...getDefaultTideConfig(3), tide: 1, intermissionTicks: 0 }),
+    });
+
+    // Advance until multiple non-boss ashers are active on screen
+    for (let t = 0; t < 180; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(state.ashers.length).toBeGreaterThan(5);
+    expect(state.ashers.some((a) => a.tidebringerId !== undefined)).toBe(false);
+
+    const sliceSpy = vi.spyOn(state.ashers, 'slice');
+    try {
+      for (let t = 0; t < 60; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      expect(sliceSpy).not.toHaveBeenCalled();
+    } finally {
+      sliceSpy.mockRestore();
+    }
+  });
+
+  it('[Audit 2afaf20 P2-B] ranged ember-spitter acid hit increments breachedInTide and breaks tide-blood-surge cleanClear without falsely maxing tideProgress', () => {
+    const state = createSimState(6204, {
+      totalTides: 2,
+      maxHp: 100,
+      enableUpgrades: true,
+      turretSpec: makePrecisionTurret({ damage: 500 }),
+      tideProvider: (tide) => ({
+        tide,
+        name: `酸吐破无伤测试第 ${tide} 潮`,
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: {
+              ...DEFAULT_ASHER_SPEC,
+              id: 'ember-spitter',
+              archetype: 'spitter',
+              maxHp: 40,
+              speed: 48,
+              radius: 14,
+              contactDamage: 4,
+              stopRange: 495,
+              attackCooldownSec: 1.0,
+            },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
+
+    // Spawn spitter and place it halted at stopY so it fires ranged acid at the defense line
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const spitter = state.ashers[0]!;
+    spitter.y = DEFENSE_LINE_Y - 495;
+    spitter.vy = 0;
+
+    let sawSpitHit = false;
+    for (let t = 0; t < 180 && !sawSpitHit; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (evs.some((e) => e.type === 'turret_hit')) {
+        sawSpitHit = true;
+      }
+    }
+    expect(sawSpitHit).toBe(true);
+    expect(state.hp).toBeLessThan(100);
+    expect(state.tideState.breachedInTide).toBeGreaterThan(0);
+    // Spitter is still alive, so tideProgress must NOT prematurely jump to 1.0
+    expect(state.ashers.length).toBe(1);
+    expect(state.tideProgress).toBeLessThan(1);
+
+    // Kill the spitter cleanly before any unit crosses defenseLineY
+    for (let t = 0; t < 20 && state.phase === 'combat'; t += 1) {
+      stepSim(state, { aimX: spitter.x, aimY: spitter.y, holdFire: true });
+    }
+    expect(state.phase).toBe('upgrade');
+    expect(state.tide).toBe(1);
+    // Ranged acid broke cleanClear: no overdrive bonuses and only 3 draft choices (not 4)
+    expect(state.cardMods.activeTideDamageBonus).toBe(0);
+    expect(state.cardMods.activeTideArmorShredBonus).toBe(0);
+    expect(state.cardMods.pendingDraftChoicesCount).toBe(3);
+    expect(state.upgradeChoices.length).toBe(3);
+  });
+
+  it('[Audit P1-3] preserves slag-carapace data-enemy hardness on hit and after shield break instead of wiping to 0.00', () => {
+    const slagSpec = makeDataAsherSpec('slag-carapace', 1);
+    const state = createSimState(7703, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 100,
+        critChance: 0,
+        spreadRad: 0,
+        fireRate: 60,
+        heatPerShot: 0,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '熔壳硬度测验',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: slagSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const slag = state.ashers[0]!;
+    slag.y = 320;
+    slag.vy = 0;
+    expect(slag.hardness).toBeCloseTo(0.9, 6);
+
+    const hitEvents: HitEvent[] = [];
+    for (let t = 0; t < 40 && state.ashers.length > 0; t += 1) {
+      const evs = stepSim(state, { aimX: slag.x, aimY: slag.y, holdFire: true });
+      for (const ev of evs) {
+        if (ev.type === 'hit' && ev.targetId === slag.id) {
+          hitEvents.push(ev);
+        }
+      }
+      if (slag.shield === 0 && hitEvents.some((e) => e.shieldDamage === 0 && e.hpDamage > 0)) {
+        break;
+      }
+    }
+
+    const shieldedHit = hitEvents.find((e) => e.shieldDamage > 0);
+    const bodyHit = hitEvents.find((e) => e.shieldDamage === 0 && e.hpDamage > 0);
+    expect(shieldedHit).toBeDefined();
+    expect(bodyHit).toBeDefined();
+    expect(shieldedHit!.hardness).toBeCloseTo(0.9, 5);
+    expect(shieldedHit!.flashMs).toBeLessThanOrEqual(41);
+    expect(bodyHit!.hardness).toBeGreaterThanOrEqual(0.65);
+    expect(bodyHit!.flashMs).toBeLessThanOrEqual(55);
+    expect(hashSimState(JSON.parse(JSON.stringify(state)) as SimState)).toBe(hashSimState(state));
   });
 });

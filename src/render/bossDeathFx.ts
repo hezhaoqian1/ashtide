@@ -24,6 +24,13 @@ export const MAX_SHOCK_RINGS = 8;
 /** WCAG 2.1 SC 2.3.1: strict large-area detonation glow alpha ceiling when flashEnabled=true. */
 export const BOSS_DEATH_MAX_CORE_GLOW_ALPHA = 0.62;
 
+/** WCAG 2.1 SC 2.3.1: max primary-core glow disk radius (<= 150px => < 15% of 540x960 viewport). */
+export const BOSS_DEATH_MAX_CORE_GLOW_RADIUS = 148;
+
+/** Single-envelope incandescent core glow peak (<= 0.58) and smooth monotonic decay duration. */
+const BOSS_DEATH_CORE_GLOW_PEAK_ALPHA = 0.54;
+const BOSS_DEATH_CORE_GLOW_DURATION_MS = 560;
+
 /** Rich molten-amber silhouette ring color used when flashEnabled=false (>= 3.0:1 vs #25282f). */
 export const BOSS_DEATH_NON_FLASH_RING_COLOR = 0xd4a56a;
 
@@ -545,7 +552,8 @@ function createInitialSchedule(): ScheduledDetonation[] {
       startLineWidth: 6.5,
       endLineWidth: 1.8,
       shakeMagnitude: 6.2,
-      flashPeak: BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
+      // Stage 0 carries the sole main bright coreGlow (0.54); keep inner hotspot <= 0.08 so combined composite <= 0.62 * flashIntensity
+      flashPeak: 0.08,
       flashCoreColor: 0xffb454,
       flashRingColor: 0xff9f43,
       sparkCount: 14,
@@ -566,7 +574,8 @@ function createInitialSchedule(): ScheduledDetonation[] {
       startLineWidth: 4.6,
       endLineWidth: 1.4,
       shakeMagnitude: 3.8,
-      flashPeak: 0.48,
+      // Warm non-strobe molten core (<= 0.24) while keeping full shockwaves, sparks, smoke, and scrap vivid
+      flashPeak: 0.14,
       flashCoreColor: 0xff8a3d,
       flashRingColor: 0xf59e0b,
       sparkCount: 9,
@@ -587,7 +596,7 @@ function createInitialSchedule(): ScheduledDetonation[] {
       startLineWidth: 4.8,
       endLineWidth: 1.4,
       shakeMagnitude: 4.2,
-      flashPeak: 0.52,
+      flashPeak: 0.18,
       flashCoreColor: 0xff9438,
       flashRingColor: 0xfbbf24,
       sparkCount: 10,
@@ -608,7 +617,7 @@ function createInitialSchedule(): ScheduledDetonation[] {
       startLineWidth: 7.4,
       endLineWidth: 2.0,
       shakeMagnitude: 5.4,
-      flashPeak: 0.58,
+      flashPeak: 0.22,
       flashCoreColor: 0xff9e44,
       flashRingColor: 0xfbbf24,
       sparkCount: 12,
@@ -1222,30 +1231,46 @@ export class BossDeathFxController {
     fb.triggeredBlastX = lastBlastX;
     fb.triggeredBlastY = lastBlastY;
 
-    // Compute WCAG flash-safe core glow or molten-amber non-flash silhouette cue
-    let bestGlowAlpha = 0;
-    let bestGlowX = this.originX;
-    let bestGlowY = this.originY;
-    let bestGlowRadius = 0;
-    let bestNonFlashAlpha = 0;
-    let bestNonFlashX = this.originX;
-    let bestNonFlashY = this.originY;
-    let bestNonFlashRadius = 0;
-
-    for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
-      const m = this.blastMeta[i];
-      const slot = this.blastSlots[i];
-      if (!m || !slot || !m.active) {
-        continue;
-      }
-      if (flashAllowed) {
-        if (slot.flashAlpha > bestGlowAlpha) {
-          bestGlowAlpha = slot.flashAlpha;
-          bestGlowX = slot.x;
-          bestGlowY = slot.y;
-          bestGlowRadius = slot.radius * 1.15;
-        }
+    // Compute WCAG 2.1 SC 2.3.1 flash-safe single-envelope incandescent core glow or molten-amber non-flash silhouette cue
+    if (flashAllowed) {
+      const glowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA * flashIntensity;
+      if (this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS) {
+        const glowProgress = clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS);
+        const rawGlowAlpha =
+          BOSS_DEATH_CORE_GLOW_PEAK_ALPHA * flashIntensity * Math.pow(1 - glowProgress, 3.6);
+        fb.coreGlowAlpha = clamp(rawGlowAlpha, 0, glowCeiling);
+        fb.coreGlowX = this.originX;
+        fb.coreGlowY = this.originY;
+        const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
+        fb.coreGlowRadius =
+          fb.coreGlowAlpha > 0
+            ? clamp(
+                lerp(startGlowRadius, BOSS_DEATH_MAX_CORE_GLOW_RADIUS, easeOutBlast(glowProgress)),
+                0,
+                BOSS_DEATH_MAX_CORE_GLOW_RADIUS,
+              )
+            : 0;
       } else {
+        fb.coreGlowAlpha = 0;
+        fb.coreGlowX = this.originX;
+        fb.coreGlowY = this.originY;
+        fb.coreGlowRadius = 0;
+      }
+      fb.nonFlashCueAlpha = 0;
+      fb.nonFlashCueX = this.originX;
+      fb.nonFlashCueY = this.originY;
+      fb.nonFlashCueRadius = 0;
+    } else {
+      let bestNonFlashAlpha = 0;
+      let bestNonFlashX = this.originX;
+      let bestNonFlashY = this.originY;
+      let bestNonFlashRadius = 0;
+      for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
+        const m = this.blastMeta[i];
+        const slot = this.blastSlots[i];
+        if (!m || !slot || !m.active) {
+          continue;
+        }
         const cueAlpha = slot.alpha * 0.72;
         if (cueAlpha > bestNonFlashAlpha) {
           bestNonFlashAlpha = cueAlpha;
@@ -1254,19 +1279,6 @@ export class BossDeathFxController {
           bestNonFlashRadius = slot.radius * 1.15;
         }
       }
-    }
-
-    if (flashAllowed) {
-      const glowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA * flashIntensity;
-      fb.coreGlowAlpha = clamp(bestGlowAlpha, 0, glowCeiling);
-      fb.coreGlowX = bestGlowX;
-      fb.coreGlowY = bestGlowY;
-      fb.coreGlowRadius = fb.coreGlowAlpha > 0 ? bestGlowRadius : 0;
-      fb.nonFlashCueAlpha = 0;
-      fb.nonFlashCueX = this.originX;
-      fb.nonFlashCueY = this.originY;
-      fb.nonFlashCueRadius = 0;
-    } else {
       fb.coreGlowAlpha = 0;
       fb.coreGlowX = this.originX;
       fb.coreGlowY = this.originY;

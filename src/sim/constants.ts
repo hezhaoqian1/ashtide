@@ -41,6 +41,8 @@ export const BOSS_ENGAGE_Y = 148;
 export const BOSS_ENTRANCE_SPEED_MULT = 1.9;
 export const BOSS_WARNING_LEAD_TICKS = 120;
 export const BOSS_CORRIDOR_HALF_WIDTH = 95;
+export const BOSS_COLOSSAL_RADIUS_SCALE = 1.54;
+export const BOSS_MIN_COLOSSAL_RADIUS = 44;
 export const MIN_MOVING_ASHER_SPEED = 4;
 
 export const BASE_HIT_FLASH_MS = 80;

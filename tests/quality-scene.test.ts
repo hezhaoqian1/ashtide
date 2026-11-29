@@ -631,11 +631,16 @@ import {
   quantizeHudPercent,
 } from '../src/game/AshtideScene.ts';
 import type { ProceduralSoundEngine } from '../src/audio/index.ts';
-import type {
-  AccessibilitySettings,
-  DamageNumberPool,
-  HitFlashController,
-  HitstopController,
+import {
+  BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
+  BOSS_KILL_HITSTOP_MS,
+  computeBossVisualRadius,
+  type AccessibilitySettings,
+  type BossDeathFxController,
+  type BossDeathStepFeedback,
+  type DamageNumberPool,
+  type HitFlashController,
+  type HitstopController,
 } from '../src/render/index.ts';
 
 // Narrow structural inspection view for white-box scene verification without `any`
@@ -644,6 +649,21 @@ interface SceneTestAccess {
   accumulatorMs: number;
   currentRenderAlpha: number;
   hitstopController: HitstopController;
+  bossDeathFx: BossDeathFxController;
+  lastBossDeathFeedback: BossDeathStepFeedback | null;
+  bossInputScratch: {
+    tide: number;
+    tideTick: number;
+    pendingSpawns: unknown[];
+    activeBoss: Asher | null;
+  };
+  hitBatchView: unknown[];
+  killBatchView: unknown[];
+  hitBatchPool: Array<{ entityRadius: number }>;
+  killBatchPool: unknown[];
+  breachFlashMs: number;
+  breachFlashCooldownMs: number;
+  breachFlashPeakScale: number;
   renderInterp: RenderInterpolationTracker;
   visualTimeMs: number;
   aimX: number;
@@ -1617,9 +1637,50 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       });
       expect(prevented).toBe(true);
 
-      // Seed flash controller and trail map so we verify they are actually cleared on shutdown
+      // Seed flash controller, trail map, bossInputScratch, and hit/kill batch pools to verify shutdown cleanup
       s.hitFlashController.trigger('1', 0.5, false);
       s.hpTrailMap.set(1, { ratio: 0.8, holdMs: 50 });
+      const activeBossRef = makeMockAsher({ id: 9901, isBoss: true, radius: 28.5, hp: 500, maxHp: 500 });
+      s.sim.ashers = [activeBossRef];
+      expect(s.sim.tideState.pendingSpawns.length).toBeGreaterThan(0);
+      s.updateVisualEffects(16.67, 16.67, 0);
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 10,
+          targetId: 9901,
+          x: 270,
+          y: 200,
+          damage: 25,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 25,
+          armorMitigated: 0,
+          hardness: 0.9,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 40,
+        },
+        {
+          type: 'kill',
+          tick: 10,
+          targetId: 9902,
+          kind: 'ash-dragger',
+          x: 270,
+          y: 240,
+          radius: 12,
+          angle: -Math.PI / 2,
+          overkillDamage: 5,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 3,
+        },
+      ]);
+      expect(s.bossInputScratch.activeBoss).toBe(activeBossRef);
+      expect(s.bossInputScratch.pendingSpawns).toBe(s.sim.tideState.pendingSpawns);
+      expect(s.hitBatchPool.length).toBeGreaterThan(0);
+      expect(s.killBatchPool.length).toBeGreaterThan(0);
 
       const rendererBeforeShutdown = s.damageNumberRenderer;
       const pooledMainObjs = rendererBeforeShutdown.mainTexts.map((slot) => slot.obj);
@@ -1657,12 +1718,18 @@ describe('Defect #8: Scene SHUTDOWN/DESTROY lifecycle cleanup without listener o
       expect(rendererBeforeShutdown.mainTexts.length).toBe(0);
       expect(rendererBeforeShutdown.critBadges.length).toBe(0);
 
-      // Pools and maps must not retain destroyed references
+      // Pools, maps, bossInputScratch, and batch pools must not retain stale SimState references (P2-3)
       expect(s.upgradeCardSlots.length).toBe(0);
       expect(s.hitFlashController.activeCount).toBe(0);
       expect(s.hpTrailMap.size).toBe(0);
       expect(s.damageNumberPool.getActive().length).toBe(0);
       expect(s.renderInterp.getTrackedAsherCount()).toBe(0);
+      expect(s.bossInputScratch.pendingSpawns.length).toBe(0);
+      expect(s.bossInputScratch.activeBoss).toBeNull();
+      expect(s.hitBatchView.length).toBe(0);
+      expect(s.killBatchView.length).toBe(0);
+      expect(s.hitBatchPool.length).toBe(0);
+      expect(s.killBatchPool.length).toBe(0);
     }
 
     // Re-entering create() directly without a prior SHUTDOWN must destroy prior renderer, display objects & NOT wipe freshly created pools or duplicate listeners
@@ -2581,6 +2648,311 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     );
     expect(drewNonFlashCue).toBe(true);
     lineSpy.mockRestore();
+
+    s.events.emit('shutdown');
+  });
+
+  it('[Audit P1-3 + P2-1 + P2-2] caps rendered Boss death composite flash alpha <= 0.62, triggers 115ms boss_kill hitstop, and resets/gates bossDeathFx across upgrade and run_end', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    s.sim.phase = 'combat';
+    s.sim.ashers = [];
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+
+    const bossKillEvent: SimEvent = {
+      type: 'kill',
+      tick: 300,
+      targetId: 900,
+      kind: 'tidebringer-ironspine',
+      x: 270,
+      y: 280,
+      radius: 28.5,
+      angle: -Math.PI / 2,
+      overkillDamage: 40,
+      isCrit: false,
+      isBoss: true,
+      isSplit: false,
+      reward: 65,
+    };
+
+    s.consumeSimEvents([bossKillEvent]);
+    // P2-1: Boss kill hitstop must run full 115ms (not silently clamped to 60ms)
+    expect(s.hitstopController.remainingMs).toBe(BOSS_KILL_HITSTOP_MS);
+    expect(s.bossDeathFx.isActive()).toBe(true);
+
+    // P1-3: Sample drawBossDeathExplosions across 0..600ms and verify composite rendered bright flash alpha <= 0.62
+    const flashColors = new Set([0xfef08a, 0xffb454, 0xff8a3d, 0xff9438, 0xff9e44]);
+    const fillSpy = vi.spyOn(s.fxGfx, 'fillStyle');
+    let maxRenderedComposite = 0;
+    for (let t = 0; t <= 600; t += 16) {
+      s.updateVisualEffects(t === 0 ? 0 : 16, t === 0 ? 0 : 16, 0);
+      fillSpy.mockClear();
+      s.renderWorld(1);
+      let transmittance = 1;
+      for (const [color, alpha] of fillSpy.mock.calls) {
+        if (flashColors.has(color) && typeof alpha === 'number' && alpha > 0) {
+          transmittance *= 1 - alpha;
+        }
+      }
+      const composite = 1 - transmittance;
+      if (composite > maxRenderedComposite) {
+        maxRenderedComposite = composite;
+      }
+    }
+    fillSpy.mockRestore();
+    expect(maxRenderedComposite).toBeGreaterThan(0.45);
+    expect(maxRenderedComposite).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA + 1e-6);
+
+    // P2-2: Entering Tide 5 upgrade overlay must immediately clear bossDeathFx and keep it silent
+    s.consumeSimEvents([bossKillEvent]);
+    s.updateVisualEffects(16, 16, 0);
+    expect(s.bossDeathFx.isActive()).toBe(true);
+    expect(s.lastBossDeathFeedback).not.toBeNull();
+
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    expect(s.bossDeathFx.isActive()).toBe(false);
+    expect(s.lastBossDeathFeedback).toBeNull();
+
+    // Even if bossDeathFx were still active while phase is 'upgrade', updateVisualEffects must gate it off
+    s.bossDeathFx.triggerBossDeath(
+      270,
+      280,
+      44,
+      { left: ROAD_LEFT, right: ROAD_RIGHT, top: TOP_ENGAGE_Y, bottom: DEFENSE_LINE_Y },
+      123,
+      s.accessibility,
+    );
+    const elapsedBeforeUpgradeTick = s.bossDeathFx.getSequenceElapsedMs();
+    s.updateVisualEffects(100, 100, 0);
+    expect(s.bossDeathFx.getSequenceElapsedMs()).toBe(elapsedBeforeUpgradeTick);
+    expect(s.lastBossDeathFeedback).toBeNull();
+
+    // P2-2: run_end (defeat / victory) must immediately clear bossDeathFx and lastBossDeathFeedback
+    s.sim.phase = 'combat';
+    s.consumeSimEvents([bossKillEvent]);
+    s.updateVisualEffects(16, 16, 0);
+    expect(s.bossDeathFx.isActive()).toBe(true);
+
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 301, outcome: 'defeat', finalTide: 5, kills: 40, score: 4000 },
+    ]);
+    s.sim.phase = 'defeat';
+    expect(s.bossDeathFx.isActive()).toBe(false);
+    expect(s.lastBossDeathFeedback).toBeNull();
+    s.updateVisualEffects(50, 50, 0);
+    expect(s.bossDeathFx.isActive()).toBe(false);
+    expect(s.lastBossDeathFeedback).toBeNull();
+
+    s.events.emit('shutdown');
+  });
+
+  it('[Audit P2-4] uses lighter shake (< 3.0px) and capped flash (<= 0.45) for living ranged ember-spitter turret_hit vs full breach shake (> 3.5px), and anchors Boss damage popups to visual radius', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    s.sim.phase = 'combat';
+    s.accessibility = {
+      shakeEnabled: true,
+      shakeIntensity: 1,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    const livingSpitter = makeMockAsher({
+      id: 777,
+      kind: 'ember-spitter',
+      archetype: 'spitter',
+      x: 240,
+      y: 340,
+      radius: 14,
+      stopRange: 495,
+      rangedAttackIntervalTicks: 150,
+    });
+    s.sim.ashers = [livingSpitter];
+    s.syncAsherByIdIndex();
+    s.cameraShake.reset();
+    s.breachFlashMs = 0;
+    s.breachFlashCooldownMs = 0;
+    s.breachFlashPeakScale = 1;
+
+    // 1. Living ember-spitter ranged turret_hit -> lighter shake (< 3.0px) & lighter breach flash (<= 0.45)
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 200,
+        targetId: 777,
+        damage: 4,
+        remainingHp: 96,
+        sourceX: 240,
+        sourceY: 340,
+      },
+    ]);
+    const spitterOffset = s.cameraShake.sample(0, false);
+    const spitterShakeMag = Math.hypot(spitterOffset.x, spitterOffset.y);
+    expect(spitterShakeMag).toBeGreaterThan(1.0);
+    expect(spitterShakeMag).toBeLessThan(3.0);
+    expect(s.breachFlashMs).toBeGreaterThan(0);
+    expect(s.breachFlashPeakScale).toBeLessThanOrEqual(0.45);
+    expect(s.breachFlashCooldownMs).toBe(550);
+
+    // 2. Physical breached enemy (removed from sim) turret_hit -> strong breach shake (> 3.5px) & full breach flash (1.0)
+    s.cameraShake.reset();
+    s.breachFlashMs = 0;
+    s.breachFlashCooldownMs = 0;
+    s.breachFlashPeakScale = 1;
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 240,
+        targetId: 888,
+        damage: 12,
+        remainingHp: 84,
+        sourceX: 270,
+        sourceY: DEFENSE_LINE_Y,
+      },
+    ]);
+    const breachOffset = s.cameraShake.sample(0, false);
+    const breachShakeMag = Math.hypot(breachOffset.x, breachOffset.y);
+    expect(breachShakeMag).toBeGreaterThan(3.5);
+    expect(breachShakeMag).toBeLessThanOrEqual(MAX_SHAKE_PX + 1e-6);
+    expect(s.breachFlashPeakScale).toBe(1);
+
+    // 3. Boss hit damage popup must anchor to computeBossVisualRadius(boss.radius) (44px) rather than raw sim radius (28.5px)
+    const boss = makeMockAsher({
+      id: 950,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      x: 270,
+      y: 340,
+      radius: 28.5,
+      hp: 800,
+      maxHp: 800,
+      isBoss: true,
+    });
+    s.sim.ashers = [boss];
+    s.syncAsherByIdIndex();
+    s.damageNumberPool.clear();
+    const spawnBatchSpy = vi.spyOn(s.damageNumberPool, 'spawnBatch');
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 250,
+        targetId: 950,
+        x: 270,
+        y: 350,
+        damage: 36,
+        isCrit: false,
+        shieldDamage: 0,
+        hpDamage: 36,
+        armorMitigated: 0,
+        hardness: 0.9,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+        flashMs: 40,
+      },
+    ]);
+    const expectedBossVisualR = computeBossVisualRadius(boss.radius);
+    expect(expectedBossVisualR).toBeGreaterThan(boss.radius);
+    expect(spawnBatchSpy).toHaveBeenCalled();
+    const firstSpawnBatch = spawnBatchSpy.mock.calls[0]?.[0];
+    expect(firstSpawnBatch?.[0]?.entityRadius).toBe(expectedBossVisualR);
+    spawnBatchSpy.mockRestore();
+
+    s.events.emit('shutdown');
+  });
+
+  it('[Audit P1-5, P1-8, P2-2] keeps breachFlashMs <= 2 off->on transitions/s with Flash-OFF scaling, triggers redline audio without hasSimThrottle, seeds throttle tier silently, captures throttle pill clicks, and clears bossInputScratch on upgrade', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    // --- P1-5: 5 staggered breaches in 1s must trigger <= 2 off->on transitions (<= 3 Hz) ---
+    const hitTimes = [0, 270, 440, 610, 880];
+    let hitIdx = 0;
+    let offToOnTransitions = 0;
+    let prevOn = false;
+    const rawAccess = scene as unknown as {
+      breachFlashMs: number;
+      breachFlashPeakScale: number;
+      pointerDownLeft: boolean;
+      lastKnownThrottleTier: number | null;
+      bossInputScratch: { pendingSpawns: unknown[]; activeBoss: unknown };
+    };
+    for (let ms = 0; ms <= 1000; ms += 10) {
+      if (hitIdx < hitTimes.length && ms >= hitTimes[hitIdx]!) {
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 10 + hitIdx,
+            targetId: 900 + hitIdx,
+            damage: 8,
+            remainingHp: 92 - hitIdx * 8,
+            sourceX: 270,
+            sourceY: DEFENSE_LINE_Y,
+          },
+        ]);
+        hitIdx += 1;
+      }
+      const nowOn = rawAccess.breachFlashMs > 0;
+      if (nowOn && !prevOn) {
+        offToOnTransitions += 1;
+      }
+      prevOn = nowOn;
+      s.updateVisualEffects(10, 10, 0);
+    }
+    expect(offToOnTransitions).toBeLessThanOrEqual(2);
+
+    // Flash-OFF border alpha must respect breachFlashPeakScale (never brighter than Flash-ON)
+    s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+    rawAccess.breachFlashMs = 190;
+    rawAccess.breachFlashPeakScale = 0.42;
+    const hudLineSpy = vi.spyOn(s.hudGfx, 'lineStyle');
+    s.renderHud();
+    const offBorderCall = hudLineSpy.mock.calls.find((c) => c[1] === 0xf87171);
+    expect(offBorderCall).toBeDefined();
+    expect(offBorderCall?.[2]).toBeLessThanOrEqual(0.45);
+    hudLineSpy.mockRestore();
+
+    // --- P1-8: playRedlineEnter fires even without hasSimThrottle, and starting at tier 2 does not play spurious click ---
+    const redlineSpy = vi.spyOn(s.soundEngine, 'playRedlineEnter');
+    const throttleSfxSpy = vi.spyOn(s.soundEngine, 'playThrottleChange');
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
+    s.sim.turret.overheated = false;
+    s.updateVisualEffects(16.67, 16.67, 0);
+    expect(redlineSpy).toHaveBeenCalledTimes(1);
+
+    // Inject sim throttle starting at tier 2 -> first observation seeds silently without playing sound
+    (s.sim.turret as unknown as Record<string, unknown>)['throttleTier'] = 2;
+    s.updateVisualEffects(16.67, 16.67, 0);
+    expect(throttleSfxSpy).toHaveBeenCalledTimes(0);
+
+    // Clicking [-] button (center x=264, y=933) when throttle controls are active captures click instead of firing
+    rawAccess.pointerDownLeft = false;
+    s.input.emit('pointerdown', {
+      x: 264,
+      y: 933,
+      button: 0,
+      wasTouch: false,
+      rightButtonDown: () => false,
+      leftButtonDown: () => true,
+    });
+    expect(rawAccess.pointerDownLeft).toBe(false);
+    redlineSpy.mockRestore();
+    throttleSfxSpy.mockRestore();
+
+    // --- P2-2: enterUpgradePhase clears bossInputScratch ---
+    rawAccess.bossInputScratch.pendingSpawns = [{}];
+    rawAccess.bossInputScratch.activeBoss = {};
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    expect(rawAccess.bossInputScratch.pendingSpawns).toHaveLength(0);
+    expect(rawAccess.bossInputScratch.activeBoss).toBeNull();
 
     s.events.emit('shutdown');
   });

@@ -3,6 +3,7 @@ import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/ind
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BOSS_BAR_TRAIL_HEX,
+  BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
   BOSS_KILL_HITSTOP_MS,
   BossDeathFxController,
   BossPresentationController,
@@ -28,6 +29,7 @@ import {
   createHorizonHordeScratch,
   createThrottleRedlineScratch,
   getEliteVisualMarker,
+  hitTestThrottleControl,
   lerpHexColor,
   readOptionalTurretThrottle,
   resolveHordeHitHitstopKind,
@@ -1264,7 +1266,7 @@ export class AshtideScene extends Phaser.Scene {
   };
   private wasInRedlineZone = false;
   private wasInDangerZone = false;
-  private lastKnownThrottleTier = 1;
+  private lastKnownThrottleTier: number | null = null;
   private throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
   private readonly horizonHordeScratch = createHorizonHordeScratch();
   private readonly eliteMarkerScratch: MutableEliteMarkerSpec = {
@@ -1594,6 +1596,10 @@ export class AshtideScene extends Phaser.Scene {
             this.cameras.main.setScroll(0, 0);
             this.damageAggregator.clear();
             this.killClusterer.reset();
+            this.bossDeathFx.reset();
+            this.lastBossDeathFeedback = null;
+            this.bossInputScratch.pendingSpawns = [];
+            this.bossInputScratch.activeBoss = null;
             this.sweepCalloutTimerMs = 0;
             this.sweepCalloutLabel.setVisible(false);
             this.renderInterp.snap(this.sim);
@@ -1689,6 +1695,10 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerLabel.setVisible(false);
     this.damageAggregator.clear();
     this.killClusterer.reset();
+    this.bossDeathFx.reset();
+    this.lastBossDeathFeedback = null;
+    this.bossInputScratch.pendingSpawns = [];
+    this.bossInputScratch.activeBoss = null;
     this.sweepCalloutTimerMs = 0;
     this.sweepCalloutLabel.setVisible(false);
     this.hideBossHudLabels();
@@ -2166,6 +2176,19 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
+      // Capture bottom-bar throttle [-] / [+] pill touches/clicks when sim throttle controls are active
+      if (
+        isLeftClick &&
+        this.sim !== undefined &&
+        this.sampleThrottleRedlineState().hasSimThrottle &&
+        hitTestThrottleControl(lx, ly, DEFAULT_THROTTLE_CONTROLS_LAYOUT) !== null
+      ) {
+        this.pillPointerCaptured = true;
+        this.pointerDownLeft = false;
+        this.leftClickBuffered = false;
+        return;
+      }
+
       this.aimX = lx;
       this.aimY = ly;
 
@@ -2335,6 +2358,12 @@ export class AshtideScene extends Phaser.Scene {
       this.aliveIdScratch.clear();
       this.idStringCache.clear();
       this.killedEntitiesScratch.clear();
+      this.hitBatchView.length = 0;
+      this.killBatchView.length = 0;
+      this.hitBatchPool.length = 0;
+      this.killBatchPool.length = 0;
+      this.bossInputScratch.pendingSpawns = [];
+      this.bossInputScratch.activeBoss = null;
       this.killClusterer.reset();
       this.damageAggregator.clear();
       this.bossPresentation.reset();
@@ -2349,7 +2378,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingFrameShakeFromBossDeath = false;
       this.wasInRedlineZone = false;
       this.wasInDangerZone = false;
-      this.lastKnownThrottleTier = 1;
+      this.lastKnownThrottleTier = null;
       this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
       this.throttleCacheVisualTimeMs = Number.NaN;
     };
@@ -2422,8 +2451,10 @@ export class AshtideScene extends Phaser.Scene {
     this.lastBossDeathFeedback = null;
     this.wasInRedlineZone = false;
     this.wasInDangerZone = false;
-    this.lastKnownThrottleTier = 1;
+    this.lastKnownThrottleTier = null;
     this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
+    this.bossInputScratch.pendingSpawns = [];
+    this.bossInputScratch.activeBoss = null;
     this.throttleCacheVisualTimeMs = Number.NaN;
     this.redlineBadgeLabel?.setVisible(false);
     this.throttleTierLabel?.setVisible(false);
@@ -2950,17 +2981,14 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
           }
-          const entityX = liveAsher ? liveAsher.x : killedAsher ? killedAsher.x : ev.x;
-          const entityY = liveAsher ? liveAsher.y : killedAsher ? killedAsher.y : ev.y;
-          const entityRadius = liveAsher
-            ? liveAsher.isBoss
-              ? computeBossVisualRadius(liveAsher.radius)
-              : liveAsher.radius
-            : killedAsher
-              ? killedAsher.isBoss
-                ? computeBossVisualRadius(killedAsher.radius)
-                : killedAsher.radius
-              : 17;
+          const targetAsher = liveAsher ?? killedAsher;
+          const entityX = targetAsher ? targetAsher.x : ev.x;
+          const entityY = targetAsher ? targetAsher.y : ev.y;
+          const entityRadius = targetAsher
+            ? targetAsher.isBoss
+              ? computeBossVisualRadius(targetAsher.radius)
+              : targetAsher.radius
+            : 17;
           const revealDelayMs = computeDamageNumberHandoffMs({
             hitstopMs: activeHitstopMs,
             flashDurationMs,
@@ -3098,18 +3126,29 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'turret_hit': {
           const livingAttacker = this.findAsherById(ev.targetId);
-          if (livingAttacker === null) {
+          const isRangedAttacker = livingAttacker !== null;
+          if (!isRangedAttacker) {
             // Breached enemy was removed from sim: clean up per-entity render state
             this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
             this.idStringCache.delete(ev.targetId);
             this.hpTrailMap.delete(ev.targetId);
           }
-          // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on full red breach flashes
-          if (this.breachFlashCooldownMs <= 0) {
+          // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on breach flashes;
+          // ranged spitter shots keep a lighter flash peak (<= 0.45) instead of full physical breach escalation
+          if (isRangedAttacker) {
+            if (this.breachFlashCooldownMs <= 0) {
+              this.breachFlashMs = 190;
+              this.breachFlashPeakScale = 0.42;
+              this.breachFlashCooldownMs = 550;
+            } else if (this.breachFlashMs > 0) {
+              this.breachFlashMs = Math.max(this.breachFlashMs, 140);
+              this.breachFlashPeakScale = Math.min(this.breachFlashPeakScale, 0.28);
+            }
+          } else if (this.breachFlashCooldownMs <= 0) {
             this.breachFlashMs = 260;
             this.breachFlashPeakScale = 1;
             this.breachFlashCooldownMs = 550;
-          } else {
+          } else if (this.breachFlashMs > 0) {
             this.breachFlashMs = Math.max(this.breachFlashMs, 160);
             this.breachFlashPeakScale = Math.min(this.breachFlashPeakScale, 0.32);
           }
@@ -3118,7 +3157,7 @@ export class AshtideScene extends Phaser.Scene {
             this.sim.turret.y - ev.sourceY,
             this.sim.turret.x - ev.sourceX,
           );
-          if (livingAttacker === null) {
+          if (!isRangedAttacker) {
             considerShake('turret_hit', breachAngle);
             this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
           } else {
@@ -3254,6 +3293,8 @@ export class AshtideScene extends Phaser.Scene {
           this.cameras.main.setScroll(0, 0);
           this.damageAggregator.clear();
           this.killClusterer.reset();
+          this.bossDeathFx.reset();
+          this.lastBossDeathFeedback = null;
           this.sweepCalloutTimerMs = 0;
           this.sweepCalloutLabel.setVisible(false);
           break;
@@ -3605,19 +3646,22 @@ export class AshtideScene extends Phaser.Scene {
     }
     const redlineState = this.sampleThrottleRedlineState();
     if (redlineState.hasSimThrottle) {
-      if (redlineState.tier !== this.lastKnownThrottleTier) {
+      if (this.lastKnownThrottleTier === null) {
+        // Seed initial tier silently so starting at tier 0/2/3 does not trigger a spurious frame-1 click
+        this.lastKnownThrottleTier = redlineState.tier;
+      } else if (redlineState.tier !== this.lastKnownThrottleTier) {
         const prevTier = this.lastKnownThrottleTier;
         this.lastKnownThrottleTier = redlineState.tier;
         this.throttleSwitchFlashMs = 0;
         this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
       }
-      if (
-        !this.wasInRedlineZone &&
-        redlineState.inRedlineZone &&
-        (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
-      ) {
-        this.soundEngine.playRedlineEnter();
-      }
+    }
+    if (
+      !this.wasInRedlineZone &&
+      redlineState.inRedlineZone &&
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
+    ) {
+      this.soundEngine.playRedlineEnter();
     }
     this.wasInRedlineZone = redlineState.inRedlineZone;
     if (
@@ -3826,7 +3870,10 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       // Advance Boss death multi-stage explosion & scattered metallic scrap debris field
-      if (this.bossDeathFx.isActive()) {
+      if (
+        (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
+        this.bossDeathFx.isActive()
+      ) {
         // Keep applyCameraShake as the single authority for accessibility.shakeIntensity (no 0.25x double scaling)
         this.clusterA11yScratch.shakeEnabled = this.accessibility.shakeEnabled;
         this.clusterA11yScratch.shakeIntensity = this.accessibility.shakeEnabled ? 1 : 0;
@@ -3834,13 +3881,7 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.flashIntensity = this.accessibility.flashIntensity;
         const deathFb = this.bossDeathFx.update(effDtMs, this.clusterA11yScratch);
         this.lastBossDeathFeedback = deathFb;
-        if (
-          deathFb.secondaryBlastTriggered &&
-          deathFb.shakeMagnitude > 0 &&
-          this.sim.phase !== 'upgrade' &&
-          this.sim.phase !== 'victory' &&
-          this.sim.phase !== 'defeat'
-        ) {
+        if (deathFb.secondaryBlastTriggered && deathFb.shakeMagnitude > 0) {
           this.recordFrameShake(deathFb.shakeMagnitude, Math.PI / 2, 180, true);
         }
       } else {
@@ -4445,8 +4486,8 @@ export class AshtideScene extends Phaser.Scene {
         fx.lineTo(this.sim.world.roadRight, this.sim.world.defenseLineY);
         fx.strokePath();
       } else {
-        // Non-flashing WCAG 1.4.11 (>= 3.40:1 vs #25282f, 3.84:1 vs #16181d) defense-line accent strip
-        fx.lineStyle(3, 0xe58635, 0.7 * breachRatio);
+        // Non-flashing WCAG 1.4.11 (>= 3.40:1 vs #25282f at full breach) defense-line accent strip scaled by peakScale
+        fx.lineStyle(3, 0xe58635, 0.7 * breachRatio * this.breachFlashPeakScale);
         fx.beginPath();
         fx.moveTo(this.sim.world.roadLeft, this.sim.world.defenseLineY);
         fx.lineTo(this.sim.world.roadRight, this.sim.world.defenseLineY);
@@ -6407,8 +6448,8 @@ export class AshtideScene extends Phaser.Scene {
         g.lineStyle(6, 0xf87171, alpha);
         g.strokeRect(3, 3, WORLD_WIDTH - 6, WORLD_HEIGHT - 6);
       } else {
-        // Steady WCAG 1.4.11 (3.15:1 vs #181a1f, lum 0.1398 <= 50% lum 0.1903) warning frame
-        g.lineStyle(2.5, 0xe0665c, 0.7 * breachRatio);
+        // Steady WCAG 1.4.11 (3.29:1 vs #181a1f at full breach, lum 0.1487 <= 50% lum 0.2334) warning frame scaled by peakScale
+        g.lineStyle(2.5, 0xf87171, 0.64 * breachRatio * this.breachFlashPeakScale);
         g.strokeRect(1, 1, WORLD_WIDTH - 2, WORLD_HEIGHT - 2);
       }
     }
@@ -7143,8 +7184,31 @@ export class AshtideScene extends Phaser.Scene {
     fx: Phaser.GameObjects.Graphics,
     flashVisible: boolean,
   ): void {
-    const flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
-    // 1. Expanding multi-stage molten-ash detonation cores (budget split so combined center opacity stays <= 0.62)
+    const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    // WCAG 2.1 SC 2.3.1: enforce a single composite flash-alpha budget across all blast bright cores + coreGlow disk
+    const maxCompositeFlashAlpha = flashVisible
+      ? BOSS_DEATH_MAX_CORE_GLOW_ALPHA * flashIntensity
+      : 0;
+    let compositeFlashAlpha = 0;
+
+    const consumeFlashBudget = (desiredAlpha: number): number => {
+      if (maxCompositeFlashAlpha <= 0.01 || desiredAlpha <= 0.01) {
+        return 0;
+      }
+      const remainingTransmittance = 1 - compositeFlashAlpha;
+      if (remainingTransmittance <= 1e-6 || compositeFlashAlpha >= maxCompositeFlashAlpha - 1e-6) {
+        return 0;
+      }
+      const maxLayerAlpha = 1 - (1 - maxCompositeFlashAlpha) / remainingTransmittance;
+      if (maxLayerAlpha <= 0.01) {
+        return 0;
+      }
+      const applied = desiredAlpha < maxLayerAlpha ? desiredAlpha : maxLayerAlpha;
+      compositeFlashAlpha = 1 - remainingTransmittance * (1 - applied);
+      return applied;
+    };
+
+    // 1. Expanding multi-stage molten-ash detonation cores
     const blasts = this.bossDeathFx.getActiveExplosionsView();
     for (let i = 0; i < blasts.length; i += 1) {
       const b = blasts[i];
@@ -7154,9 +7218,10 @@ export class AshtideScene extends Phaser.Scene {
       fx.fillStyle(b.outerColor, b.alpha * 0.42);
       fillPolyDisk(fx, b.x, b.y, b.radius, 16);
       if (flashVisible) {
-        if (b.flashAlpha > 0.01) {
-          fx.fillStyle(b.coreColor, b.flashAlpha * 0.5);
-          fillPolyDisk(fx, b.x, b.y, b.radius * 0.54, 14);
+        const coreFlashAlpha = consumeFlashBudget(b.flashAlpha);
+        if (coreFlashAlpha > 0.01) {
+          fx.fillStyle(b.coreColor, coreFlashAlpha);
+          fillPolyDisk(fx, b.x, b.y, b.radius * 0.56, 14);
         }
       } else {
         // Non-flash charred core + high-contrast amber silhouette ring (avoids 0% > 50% luminance inversion)
@@ -7218,12 +7283,15 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // 3. WCAG-capped central molten core glow (combined center opacity <= 0.62) or crisp non-flash cue ring
+    // 3. WCAG-capped central molten core glow (composite <= 0.62) or crisp non-flash cue ring
     const fb = this.lastBossDeathFeedback;
     if (fb !== null) {
-      if (fb.coreGlowAlpha > 0.01 && fb.coreGlowRadius > 2) {
-        fx.fillStyle(0xfef08a, fb.coreGlowAlpha * 0.45);
-        fillPolyDisk(fx, fb.coreGlowX, fb.coreGlowY, fb.coreGlowRadius * 0.64, 16);
+      if (flashVisible && fb.coreGlowAlpha > 0.01 && fb.coreGlowRadius > 2) {
+        const glowAlpha = consumeFlashBudget(fb.coreGlowAlpha);
+        if (glowAlpha > 0.01) {
+          fx.fillStyle(0xfef08a, glowAlpha);
+          fillPolyDisk(fx, fb.coreGlowX, fb.coreGlowY, fb.coreGlowRadius, 16);
+        }
       } else if (fb.nonFlashCueAlpha > 0.01 && fb.nonFlashCueRadius > 2) {
         drawPrecomputedRingFast(
           fx,

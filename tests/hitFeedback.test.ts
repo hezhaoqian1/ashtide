@@ -668,15 +668,45 @@ describe('HitstopController (30~60ms 顿帧与防连发冷却)', () => {
 
     const clampedCtrl = new HitstopController({
       normalMs: 5,
-      bossKillMs: 250,
+      killMs: 250,
+      critMs: 180,
       minMs: 30,
       maxMs: 60,
     });
     expect(clampedCtrl.trigger('normal')).toBe(true);
     expect(clampedCtrl.remainingMs).toBe(30);
     clampedCtrl.reset();
-    expect(clampedCtrl.trigger('boss_kill')).toBe(true);
+    expect(clampedCtrl.trigger('kill')).toBe(true);
     expect(clampedCtrl.remainingMs).toBe(60);
+    clampedCtrl.reset();
+    expect(clampedCtrl.trigger('crit')).toBe(true);
+    expect(clampedCtrl.remainingMs).toBe(60);
+  });
+
+  it('[Audit P2-1] honors configured bossKillMs=115 above regular maxMs=60 while still clamping normal/armored/crit/kill to maxMs', () => {
+    const bossCtrl = new HitstopController({
+      bossKillMs: 115,
+      killMs: 140,
+      critMs: 120,
+      normalMs: 90,
+      armoredMs: 85,
+      minMs: 30,
+      maxMs: 60,
+    });
+    expect(bossCtrl.trigger('boss_kill')).toBe(true);
+    expect(bossCtrl.remainingMs).toBe(115);
+
+    // Regular hitstop kinds remain strictly capped at maxMs = 60
+    for (const kind of ['kill', 'crit', 'normal', 'armored'] as const) {
+      bossCtrl.reset();
+      expect(bossCtrl.trigger(kind)).toBe(true);
+      expect(bossCtrl.remainingMs).toBe(60);
+    }
+
+    // Scale intensity still applies proportionally to bossKillMs=115
+    const halfBossCtrl = new HitstopController({ bossKillMs: 115, scale: 0.5 });
+    expect(halfBossCtrl.trigger('boss_kill')).toBe(true);
+    expect(halfBossCtrl.remainingMs).toBeCloseTo(57.5, 5);
   });
 
   it('returns frozen: true and effectiveDtMs: 0 during freeze, then hands back exact remainder', () => {
@@ -3338,5 +3368,22 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     sim.phase = 'defeat';
     expect(adaptSimStateToRenderSnapshot(sim).bossWarningActive).toBe(false);
     expect(adaptSimStateToRenderSnapshot(sim).bossWarningProgress).toBe(0);
+  });
+
+  it('[Audit P2-2] HitstopController.setConfig preserves active 115ms boss_kill freeze without truncating to maxMs (60ms)', () => {
+    const hs = new HitstopController({ bossKillMs: 115 });
+    expect(hs.trigger('boss_kill')).toBe(true);
+    expect(hs.remainingMs).toBe(115);
+
+    hs.advance(16);
+    expect(hs.remainingMs).toBeCloseTo(99, 4);
+
+    // Updating config mid-boss_kill freeze must keep bossKillMs upper cap (not truncate to 60ms)
+    hs.setConfig({ scale: 1 });
+    expect(hs.remainingMs).toBeCloseTo(99, 4);
+
+    // Scaling down to 0.5 halves relative to 115ms (57.5 - 16 = 41.5ms)
+    hs.setConfig({ scale: 0.5 });
+    expect(hs.remainingMs).toBeCloseTo(41.5, 4);
   });
 });

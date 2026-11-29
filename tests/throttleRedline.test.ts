@@ -824,6 +824,23 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
           }),
         ),
       ).toBeNull();
+
+      // [Audit P2-1] Real elites (radius=20 armored ash_armored, fissure-husk, ember-spitter) keep kill hitstop in dense hordes
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({ activeAsherCount: 50, radius: 20, kind: 'ash_armored', isCrit: false }),
+        ),
+      ).toBe('kill');
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({ activeAsherCount: 50, radius: 15, kind: 'fissure-husk', isCrit: false }),
+        ),
+      ).toBe('kill');
+      expect(
+        resolveHordeKillHitstopKind(
+          makeKillHitstopInput({ activeAsherCount: 50, radius: 14, kind: 'ember-spitter', isCrit: false }),
+        ),
+      ).toBe('kill');
     });
   });
 

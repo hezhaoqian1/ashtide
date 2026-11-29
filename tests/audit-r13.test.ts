@@ -625,11 +625,11 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
     const r50 = sampleCueLums(true, 0.5, 1);
     const r100 = sampleCueLums(true, 1.0, 1);
 
-    // Also verify anti-strobe repeat breaches (breachFlashPeakScale = 0.32) never invert 0% > 50%/100% or fail WCAG >= 3.0:1
+    // Also verify anti-strobe repeat breaches (breachFlashPeakScale = 0.32) scale Flash-OFF down cleanly (P1-5)
+    // and never invert 0% > 50%/100% while Flash-ON stays WCAG >= 3.0:1
     const rep0 = sampleCueLums(false, 0, 0.32);
     const rep50 = sampleCueLums(true, 0.5, 0.32);
     const rep100 = sampleCueLums(true, 1.0, 0.32);
-    expect(rep0.breachCr).toBeGreaterThanOrEqual(3.0);
     expect(rep50.breachCr).toBeGreaterThanOrEqual(3.0);
     expect(rep100.breachCr).toBeGreaterThanOrEqual(3.0);
     expect(rep0.breachLum).toBeLessThanOrEqual(rep50.breachLum + 1e-6);

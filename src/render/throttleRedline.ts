@@ -139,7 +139,7 @@ export interface MutableOptionalSimThrottleFields {
 
 export const HORDE_HITSTOP_DENSE_THRESHOLD = 16;
 export const HORDE_MULTIKILL_THRESHOLD = 3;
-export const HORDE_ELITE_RADIUS_PX = 21;
+export const HORDE_ELITE_RADIUS_PX = 20;
 export const HORDE_ELITE_HARDNESS = 0.45;
 
 export interface HordeKillHitstopInput {
@@ -676,6 +676,9 @@ export function resolveHordeKillHitstopKind(input: HordeKillHitstopInput): Hitst
     sameTickKills >= HORDE_MULTIKILL_THRESHOLD ||
     radius >= HORDE_ELITE_RADIUS_PX ||
     input.kind === 'slag-carapace' ||
+    input.kind === 'ash_armored' ||
+    input.kind === 'fissure-husk' ||
+    input.kind === 'ember-spitter' ||
     input.kind === 'armored' ||
     input.kind === 'warden' ||
     input.kind.startsWith('tidebringer-')
