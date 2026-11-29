@@ -1,5 +1,15 @@
 import Phaser from 'phaser';
 import {
+  DEFAULT_ACCESSIBILITY,
+  DamageNumberPool,
+  HitstopController,
+  computeDamageNumberHandoffMs,
+  countDamageNumberOverlaps,
+  type AccessibilitySettings,
+  type DamageNumberItem,
+} from '../render/index.ts';
+import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
+import {
   AIM_Y_MIN_OFFSET,
   DEFENSE_LINE_Y,
   FIXED_DT_MS,
@@ -21,13 +31,35 @@ import {
 
 const MAX_FRAME_DELTA_MS = 50;
 const MAX_TICKS_PER_FRAME = 4;
-const HITSTOP_DURATION_MS = 40;
-const HITSTOP_COOLDOWN_MS = 280;
-const HITSTOP_PRIORITY_GATE_MS = 160;
-const DAMAGE_TEXT_POOL_SIZE = 48;
-const DAMAGE_FLOAT_DURATION_MS = 500;
 const MAX_PARTICLES = 180;
 const MAX_IMPACT_RINGS = 24;
+
+interface AshtideTelemetryAsher {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly hp: number;
+  readonly flashing: boolean;
+}
+
+interface AshtidePresentationTelemetry {
+  readonly tick: number;
+  readonly tide: number;
+  readonly kills: number;
+  readonly hitstopMs: number;
+  readonly accessibility: AccessibilitySettings;
+  readonly ashers: readonly AshtideTelemetryAsher[];
+  readonly damageNumbers: readonly DamageNumberItem[];
+  readonly pendingDamageNumbers: number;
+  readonly damageOverlaps: number;
+}
+
+declare global {
+  interface Window {
+    __ashtideTelemetry?: (() => AshtidePresentationTelemetry) | undefined;
+  }
+}
 
 interface ImpactRing {
   active: boolean;
@@ -38,18 +70,6 @@ interface ImpactRing {
   color: number;
   elapsedMs: number;
   lifeMs: number;
-}
-
-interface DamageTextSlot {
-  text: Phaser.GameObjects.Text;
-  active: boolean;
-  elapsedMs: number;
-  durationMs: number;
-  startX: number;
-  startY: number;
-  vx: number;
-  risePx: number;
-  isCrit: boolean;
 }
 
 interface Particle {
@@ -72,6 +92,7 @@ interface VisualFlash {
   remainingMs: number;
   totalMs: number;
   isCrit: boolean;
+  isHardHit: boolean;
 }
 
 interface MuzzleFlash {
@@ -111,8 +132,7 @@ export class AshtideScene extends Phaser.Scene {
   private runSeed = 20261129;
 
   private accumulatorMs = 0;
-  private hitstopMs = 0;
-  private hitstopCooldownMs = 0;
+  private hitstopController = new HitstopController();
   private visualTimeMs = 0;
 
   private aimX = TURRET_X;
@@ -122,7 +142,10 @@ export class AshtideScene extends Phaser.Scene {
   private leftClickBuffered = false;
   private spaceKey!: Phaser.Input.Keyboard.Key;
   private restartKey!: Phaser.Input.Keyboard.Key;
+  private shakeToggleKey!: Phaser.Input.Keyboard.Key;
+  private flashToggleKey!: Phaser.Input.Keyboard.Key;
   private cleanupDomListeners: (() => void) | null = null;
+  private cleanupTelemetry: (() => void) | null = null;
 
   private staticBgGfx!: Phaser.GameObjects.Graphics;
   private worldGfx!: Phaser.GameObjects.Graphics;
@@ -135,6 +158,7 @@ export class AshtideScene extends Phaser.Scene {
   private statsLabel!: Phaser.GameObjects.Text;
   private hpLabel!: Phaser.GameObjects.Text;
   private heatStatusLabel!: Phaser.GameObjects.Text;
+  private controlHintLabel!: Phaser.GameObjects.Text;
   private bannerLabel!: Phaser.GameObjects.Text;
   private overlayTitle!: Phaser.GameObjects.Text;
   private overlayStats!: Phaser.GameObjects.Text;
@@ -145,6 +169,7 @@ export class AshtideScene extends Phaser.Scene {
   private shakeIntensity = 0;
   private shakeTimeMs = 0;
   private endCooldownMs = 0;
+  private accessibility: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY };
   private muzzleFlash: MuzzleFlash = {
     x: TURRET_X,
     y: TURRET_Y - TURRET_MUZZLE_LENGTH,
@@ -154,7 +179,8 @@ export class AshtideScene extends Phaser.Scene {
   };
 
   private visualFlashMap = new Map<number, VisualFlash>();
-  private damagePool: DamageTextSlot[] = [];
+  private damageNumberPool!: DamageNumberPool;
+  private damageNumberRenderer!: PhaserDamageNumberRenderer;
   private particles: Particle[] = [];
   private impactRings: ImpactRing[] = [];
   private visualRandState = 0x5a17f321;
@@ -174,12 +200,23 @@ export class AshtideScene extends Phaser.Scene {
 
     this.drawStaticHighway();
     this.createHud();
-    this.createDamagePool();
+    this.damageNumberPool = new DamageNumberPool(undefined, 0x5a17c3d1, {
+      left: ROAD_LEFT,
+      right: ROAD_RIGHT,
+      top: TOP_ENGAGE_Y - 8,
+      bottom: DEFENSE_LINE_Y,
+      orientation: 'vertical',
+    });
+    this.damageNumberRenderer = new PhaserDamageNumberRenderer(
+      this,
+      this.damageNumberPool.capacity,
+    );
     this.createParticlePool();
     this.createImpactRingPool();
     this.bindInput();
 
     this.startNewRun(this.runSeed);
+    this.mountReadonlyTelemetry();
   }
 
   public override update(_time: number, delta: number): void {
@@ -190,18 +227,16 @@ export class AshtideScene extends Phaser.Scene {
       this.endCooldownMs = Math.max(0, this.endCooldownMs - rawDt);
     }
 
+    const hitstopStep = this.hitstopController.advance(rawDt);
+    const effDt = hitstopStep.effectiveDtMs;
+    const frozenDt = Math.max(0, rawDt - effDt);
+
     // Age prior-frame visual effects before simulating this frame so fresh flashes
-    // (including 36ms armored flashes) always render their full initial peak frame.
-    this.updateVisualEffects(rawDt);
+    // render their full peak frame while damage numbers follow "停 → 亮 → 数字" handoff.
+    this.updateVisualEffects(rawDt, effDt, frozenDt);
 
-    if (this.hitstopMs > 0) {
-      this.hitstopMs = Math.max(0, this.hitstopMs - rawDt);
-    } else {
-      if (this.hitstopCooldownMs > 0) {
-        this.hitstopCooldownMs = Math.max(0, this.hitstopCooldownMs - rawDt);
-      }
-
-      this.accumulatorMs += rawDt;
+    if (!hitstopStep.frozen && effDt > 0) {
+      this.accumulatorMs += effDt;
       let ticksRan = 0;
 
       while (this.accumulatorMs >= FIXED_DT_MS && ticksRan < MAX_TICKS_PER_FRAME) {
@@ -227,7 +262,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    this.applyCameraShake(rawDt);
+    this.applyCameraShake(effDt);
     this.renderWorld();
     this.renderHud();
     this.renderEndOverlay();
@@ -275,11 +310,129 @@ export class AshtideScene extends Phaser.Scene {
     this.input.keyboard?.resetKeys();
   }
 
+  private formatAccessibilityLevel(enabled: boolean, intensity: number): string {
+    if (!enabled || intensity <= 0) {
+      return '关';
+    }
+    return `${Math.round(intensity * 100)}%`;
+  }
+
+  private updateControlHint(): void {
+    const shakeText = this.formatAccessibilityLevel(
+      this.accessibility.shakeEnabled,
+      this.accessibility.shakeIntensity,
+    );
+    const flashText = this.formatAccessibilityLevel(
+      this.accessibility.flashEnabled,
+      this.accessibility.flashIntensity,
+    );
+    this.controlHintLabel.setText(
+      `鼠标瞄准 · 空格停火 · [V]震屏${shakeText} · [B]闪白${flashText}`,
+    );
+  }
+
+  private cycleShakeAccessibility(): void {
+    if (this.accessibility.shakeEnabled && this.accessibility.shakeIntensity >= 0.75) {
+      this.accessibility = { ...this.accessibility, shakeEnabled: true, shakeIntensity: 0.5 };
+    } else if (this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0) {
+      this.accessibility = { ...this.accessibility, shakeEnabled: false, shakeIntensity: 0 };
+      this.cameras.main.setScroll(0, 0);
+    } else {
+      this.accessibility = { ...this.accessibility, shakeEnabled: true, shakeIntensity: 1 };
+    }
+    this.updateControlHint();
+  }
+
+  private cycleFlashAccessibility(): void {
+    if (this.accessibility.flashEnabled && this.accessibility.flashIntensity >= 0.75) {
+      this.accessibility = { ...this.accessibility, flashEnabled: true, flashIntensity: 0.5 };
+    } else if (this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0) {
+      this.accessibility = { ...this.accessibility, flashEnabled: false, flashIntensity: 0 };
+    } else {
+      this.accessibility = { ...this.accessibility, flashEnabled: true, flashIntensity: 1 };
+    }
+    this.updateControlHint();
+  }
+
+  private findAsherById(id: number): Asher | null {
+    for (let i = 0; i < this.sim.ashers.length; i += 1) {
+      const asher = this.sim.ashers[i];
+      if (asher && asher.id === id) {
+        return asher;
+      }
+    }
+    return null;
+  }
+
+  private readonly lookupAsherPosition = (
+    targetId: string,
+  ): { readonly x: number; readonly y: number } | null => {
+    const numericId = Number(targetId);
+    if (!Number.isFinite(numericId)) {
+      return null;
+    }
+    const asher = this.findAsherById(numericId);
+    if (!asher || asher.hp <= 0) {
+      return null;
+    }
+    return asher;
+  };
+
+  private mountReadonlyTelemetry(): void {
+    const readTelemetry = (): AshtidePresentationTelemetry => {
+      const active = this.damageNumberPool.getActive();
+      const ashers: AshtideTelemetryAsher[] = [];
+      for (let i = 0; i < this.sim.ashers.length; i += 1) {
+        const a = this.sim.ashers[i];
+        if (!a) {
+          continue;
+        }
+        const flash = this.visualFlashMap.get(a.id);
+        ashers.push({
+          id: a.id,
+          x: a.x,
+          y: a.y,
+          radius: a.radius,
+          hp: a.hp,
+          flashing: flash !== undefined && flash.remainingMs > 0,
+        });
+      }
+      return {
+        tick: this.sim.tick,
+        tide: this.sim.tide,
+        kills: this.sim.kills,
+        hitstopMs: this.hitstopController.remainingMs,
+        accessibility: { ...this.accessibility },
+        ashers,
+        damageNumbers: active.slice(),
+        pendingDamageNumbers: this.damageNumberPool.getPendingCount(),
+        damageOverlaps: countDamageNumberOverlaps(active),
+      };
+    };
+
+    window.__ashtideTelemetry = readTelemetry;
+    this.cleanupTelemetry = () => {
+      if (window.__ashtideTelemetry === readTelemetry) {
+        delete window.__ashtideTelemetry;
+      }
+    };
+  }
+
+  private teardownSceneResources(): void {
+    this.cleanupDomListeners?.();
+    this.cleanupDomListeners = null;
+    this.cleanupTelemetry?.();
+    this.cleanupTelemetry = null;
+    this.damageNumberRenderer?.destroy();
+  }
+
   private bindInput(): void {
     this.input.mouse?.disableContextMenu();
 
     this.spaceKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.restartKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.R);
+    this.shakeToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.V);
+    this.flashToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.B);
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
       this.aimX = pointer.x;
@@ -339,12 +492,10 @@ export class AshtideScene extends Phaser.Scene {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      this.cleanupDomListeners?.();
-      this.cleanupDomListeners = null;
+      this.teardownSceneResources();
     });
     this.events.once(Phaser.Scenes.Events.DESTROY, () => {
-      this.cleanupDomListeners?.();
-      this.cleanupDomListeners = null;
+      this.teardownSceneResources();
     });
 
     this.restartKey.on('down', () => {
@@ -353,13 +504,18 @@ export class AshtideScene extends Phaser.Scene {
         this.startNewRun(this.runSeed);
       }
     });
+    this.shakeToggleKey.on('down', () => {
+      this.cycleShakeAccessibility();
+    });
+    this.flashToggleKey.on('down', () => {
+      this.cycleFlashAccessibility();
+    });
   }
 
   private startNewRun(seed: number): void {
     this.sim = createSimState(seed);
     this.accumulatorMs = 0;
-    this.hitstopMs = 0;
-    this.hitstopCooldownMs = 0;
+    this.hitstopController.reset();
     this.shakeIntensity = 0;
     this.breachFlashMs = 0;
     this.endCooldownMs = 0;
@@ -369,11 +525,8 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
 
-    for (let i = 0; i < this.damagePool.length; i += 1) {
-      const slot = this.damagePool[i]!;
-      slot.active = false;
-      slot.text.setVisible(false);
-    }
+    this.damageNumberPool.clear();
+    this.damageNumberRenderer.render([]);
     for (let i = 0; i < this.particles.length; i += 1) {
       this.particles[i]!.active = false;
     }
@@ -384,36 +537,6 @@ export class AshtideScene extends Phaser.Scene {
     this.cameras.main.setScroll(0, 0);
     this.showBanner(`第 ${this.sim.tide} 潮 来袭`, 1500);
     this.consumeSimEvents(this.sim.lastEvents);
-  }
-
-  private createDamagePool(): void {
-    this.damagePool = [];
-    for (let i = 0; i < DAMAGE_TEXT_POOL_SIZE; i += 1) {
-      const text = this.add
-        .text(0, 0, '', {
-          fontFamily: 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif',
-          fontSize: '18px',
-          fontStyle: 'bold',
-          color: '#f8fafc',
-          stroke: '#0f172a',
-          strokeThickness: 4,
-        })
-        .setOrigin(0.5, 0.5)
-        .setDepth(35)
-        .setVisible(false);
-
-      this.damagePool.push({
-        text,
-        active: false,
-        elapsedMs: 0,
-        durationMs: DAMAGE_FLOAT_DURATION_MS,
-        startX: 0,
-        startY: 0,
-        vx: 0,
-        risePx: 44,
-        isCrit: false,
-      });
-    }
   }
 
   private createParticlePool(): void {
@@ -482,43 +605,6 @@ export class AshtideScene extends Phaser.Scene {
     target.color = color;
     target.elapsedMs = 0;
     target.lifeMs = lifeMs;
-  }
-
-  private spawnDamageNumber(x: number, y: number, damage: number, isCrit: boolean): void {
-    let chosen: DamageTextSlot | null = null;
-    let oldest: DamageTextSlot = this.damagePool[0]!;
-    for (let i = 0; i < this.damagePool.length; i += 1) {
-      const slot = this.damagePool[i]!;
-      if (!slot.active) {
-        chosen = slot;
-        break;
-      }
-      if (slot.elapsedMs > oldest.elapsedMs) {
-        oldest = slot;
-      }
-    }
-    const target = chosen ?? oldest;
-
-    const jitterX = (this.nextVisualRand() - 0.5) * 18;
-    const rounded = Math.round(damage);
-    target.active = true;
-    target.elapsedMs = 0;
-    target.durationMs = DAMAGE_FLOAT_DURATION_MS;
-    target.startX = x + jitterX;
-    target.startY = Math.max(82, y - 10);
-    target.vx = (this.nextVisualRand() - 0.5) * 28;
-    target.risePx = isCrit ? 58 : 42;
-    target.isCrit = isCrit;
-
-    target.text.setText(isCrit ? `${rounded}!` : `${rounded}`);
-    target.text.setFontSize(isCrit ? 34 : 22);
-    target.text.setColor(isCrit ? '#ffe14d' : '#ffffff');
-    target.text.setStroke(isCrit ? '#5c1904' : '#090d16', isCrit ? 6 : 5);
-    target.text.setPosition(target.startX, target.startY);
-    target.text.setScale(isCrit ? 1.45 : 1.12);
-    target.text.setAlpha(1);
-    target.text.setDepth(isCrit ? 37 : 35);
-    target.text.setVisible(true);
   }
 
   private spawnParticle(
@@ -612,8 +698,48 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private consumeSimEvents(events: readonly SimEvent[]): boolean {
-    let shouldTriggerHitstop = false;
-    let hasPriorityImpact = false;
+    if (events.length === 0) {
+      return false;
+    }
+
+    const killedEntities = new Map<
+      number,
+      { readonly x: number; readonly y: number; readonly radius: number; readonly isBoss: boolean }
+    >();
+    let triggeredHitstop = false;
+
+    // Pass 1: collect same-tick kills and resolve escalated hitstop duration up front so
+    // damage numbers align their "停 → 亮 → 数字" handoff to the exact freeze window.
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (!ev) {
+        continue;
+      }
+      if (ev.type === 'kill') {
+        killedEntities.set(ev.targetId, {
+          x: ev.x,
+          y: ev.y,
+          radius: ev.radius,
+          isBoss: ev.isBoss,
+        });
+        if (this.hitstopController.trigger(ev.isBoss ? 'boss_kill' : 'kill')) {
+          triggeredHitstop = true;
+        }
+      } else if (ev.type === 'hit') {
+        const hitstopKind = ev.isCrit
+          ? 'crit'
+          : ev.armorMitigated > 0
+            ? 'armored'
+            : 'normal';
+        if (this.hitstopController.trigger(hitstopKind)) {
+          triggeredHitstop = true;
+        }
+      }
+    }
+
+    const activeHitstopMs = this.hitstopController.remainingMs;
+    const flashVisible =
+      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
 
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i]!;
@@ -630,18 +756,46 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'hit': {
-          this.visualFlashMap.set(ev.targetId, {
-            remainingMs: ev.flashMs,
-            totalMs: ev.flashMs,
+          const isHardHit = ev.armorMitigated > 0 || ev.hardness >= 0.7;
+          const liveAsher = this.findAsherById(ev.targetId);
+          const killedAsher = killedEntities.get(ev.targetId);
+          const killedThisTick = killedAsher !== undefined;
+          if (!killedThisTick) {
+            this.visualFlashMap.set(ev.targetId, {
+              remainingMs: ev.flashMs,
+              totalMs: ev.flashMs,
+              isCrit: ev.isCrit,
+              isHardHit,
+            });
+          }
+          const entityX = liveAsher ? liveAsher.x : killedAsher ? killedAsher.x : ev.x;
+          const entityY = liveAsher ? liveAsher.y : killedAsher ? killedAsher.y : ev.y;
+          const entityRadius = liveAsher
+            ? liveAsher.radius
+            : killedAsher
+              ? killedAsher.radius
+              : 17;
+          const revealDelayMs = computeDamageNumberHandoffMs({
+            hitstopMs: activeHitstopMs,
+            flashDurationMs: killedThisTick ? 0 : ev.flashMs,
+            flashEnabled: flashVisible,
             isCrit: ev.isCrit,
+            armorMitigated: ev.armorMitigated > 0,
           });
-          this.spawnDamageNumber(ev.x, ev.y, ev.damage, ev.isCrit);
+          this.damageNumberPool.spawn({
+            x: ev.x,
+            y: ev.y,
+            damage: ev.damage,
+            isCrit: ev.isCrit,
+            armorMitigated: ev.armorMitigated > 0,
+            targetId: String(ev.targetId),
+            entityX,
+            entityY,
+            entityRadius,
+            revealDelayMs,
+          });
           this.emitHitSparks(ev.x, ev.y, ev.angle, ev.isCrit);
           this.addShake(ev.isCrit ? 3.4 : 1.5);
-          shouldTriggerHitstop = true;
-          if (ev.isCrit) {
-            hasPriorityImpact = true;
-          }
           break;
         }
         case 'kill': {
@@ -656,8 +810,6 @@ export class AshtideScene extends Phaser.Scene {
             ev.isCrit ? 175 : 140,
           );
           this.addShake(ev.isCrit ? 5.6 : 4.2);
-          shouldTriggerHitstop = true;
-          hasPriorityImpact = true;
           break;
         }
         case 'overheat': {
@@ -697,14 +849,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    const hitstopGate = hasPriorityImpact ? HITSTOP_PRIORITY_GATE_MS : 0;
-    if (shouldTriggerHitstop && this.hitstopCooldownMs <= hitstopGate) {
-      this.hitstopMs = HITSTOP_DURATION_MS;
-      this.hitstopCooldownMs = HITSTOP_COOLDOWN_MS;
-      return true;
-    }
-
-    return false;
+    return triggeredHitstop;
   }
 
   private addShake(amount: number): void {
@@ -718,19 +863,19 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerTimerMs = durationMs;
   }
 
-  private updateVisualEffects(dtMs: number): void {
-    const dtSec = dtMs / 1000;
+  private updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void {
+    const effDtSec = effDtMs / 1000;
 
     if (this.muzzleFlash.remainingMs > 0) {
-      this.muzzleFlash.remainingMs = Math.max(0, this.muzzleFlash.remainingMs - dtMs);
+      this.muzzleFlash.remainingMs = Math.max(0, this.muzzleFlash.remainingMs - rawDtMs);
     }
 
     if (this.breachFlashMs > 0) {
-      this.breachFlashMs = Math.max(0, this.breachFlashMs - dtMs);
+      this.breachFlashMs = Math.max(0, this.breachFlashMs - rawDtMs);
     }
 
     if (this.bannerTimerMs > 0) {
-      this.bannerTimerMs = Math.max(0, this.bannerTimerMs - dtMs);
+      this.bannerTimerMs = Math.max(0, this.bannerTimerMs - rawDtMs);
       const fade = this.bannerTimerMs < 350 ? this.bannerTimerMs / 350 : 1;
       this.bannerLabel.setAlpha(fade);
       if (this.bannerTimerMs <= 0) {
@@ -738,83 +883,73 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
+    // Hit flash advances in real time so hardness durations remain exact during hitstop
     for (const [id, flash] of this.visualFlashMap) {
-      flash.remainingMs -= dtMs;
+      flash.remainingMs -= rawDtMs;
       if (flash.remainingMs <= 0) {
         this.visualFlashMap.delete(id);
       }
     }
 
-    for (let i = 0; i < this.damagePool.length; i += 1) {
-      const slot = this.damagePool[i]!;
-      if (!slot.active) {
-        continue;
-      }
-      slot.elapsedMs += dtMs;
-      const t = slot.elapsedMs / slot.durationMs;
-      if (t >= 1) {
-        slot.active = false;
-        slot.text.setVisible(false);
-        continue;
-      }
-      const easeOut = 1 - (1 - t) * (1 - t);
-      const x = slot.startX + slot.vx * (slot.elapsedMs / 1000);
-      const y = slot.startY - slot.risePx * easeOut;
-      slot.text.setPosition(x, y);
+    // Synchronized "停 → 亮 → 数字" handoff: pending reveal counts down during freeze,
+    // then numbers burst cleanly on unfreeze while staying locked to live targets.
+    if (frozenDtMs > 0) {
+      this.damageNumberPool.advancePendingReveals(frozenDtMs);
+    }
+    if (effDtMs > 0) {
+      this.damageNumberPool.syncTargetPositions(this.lookupAsherPosition);
+      this.damageNumberPool.update(effDtMs);
+    }
 
-      if (slot.isCrit) {
-        const popScale = t < 0.18 ? 1.45 - (t / 0.18) * 0.39 : 1.06 - t * 0.08;
-        slot.text.setScale(popScale);
+    if (effDtMs > 0) {
+      for (let i = 0; i < this.particles.length; i += 1) {
+        const p = this.particles[i]!;
+        if (!p.active) {
+          continue;
+        }
+        p.elapsedMs += effDtMs;
+        if (p.elapsedMs >= p.lifeMs) {
+          p.active = false;
+          continue;
+        }
+        p.x += p.vx * effDtSec;
+        p.y += p.vy * effDtSec;
+        const drag = p.kind === 'shard' ? Math.pow(0.08, effDtSec) : Math.pow(0.03, effDtSec);
+        p.vx *= drag;
+        p.vy *= drag;
+        p.rotation += p.vRot * effDtSec;
+        p.alpha = 1 - p.elapsedMs / p.lifeMs;
+      }
+
+      for (let i = 0; i < this.impactRings.length; i += 1) {
+        const ring = this.impactRings[i]!;
+        if (!ring.active) {
+          continue;
+        }
+        ring.elapsedMs += effDtMs;
+        if (ring.elapsedMs >= ring.lifeMs) {
+          ring.active = false;
+        }
+      }
+
+      if (this.shakeIntensity > 0.05) {
+        this.shakeIntensity *= Math.pow(0.0008, effDtSec);
       } else {
-        slot.text.setScale(1.12 - t * 0.16);
+        this.shakeIntensity = 0;
       }
-
-      const alpha = t < 0.62 ? 1 : 1 - (t - 0.62) / 0.38;
-      slot.text.setAlpha(clamp(alpha, 0, 1));
-    }
-
-    for (let i = 0; i < this.particles.length; i += 1) {
-      const p = this.particles[i]!;
-      if (!p.active) {
-        continue;
-      }
-      p.elapsedMs += dtMs;
-      if (p.elapsedMs >= p.lifeMs) {
-        p.active = false;
-        continue;
-      }
-      p.x += p.vx * dtSec;
-      p.y += p.vy * dtSec;
-      const drag = p.kind === 'shard' ? Math.pow(0.08, dtSec) : Math.pow(0.03, dtSec);
-      p.vx *= drag;
-      p.vy *= drag;
-      p.rotation += p.vRot * dtSec;
-      p.alpha = 1 - p.elapsedMs / p.lifeMs;
-    }
-
-    for (let i = 0; i < this.impactRings.length; i += 1) {
-      const ring = this.impactRings[i]!;
-      if (!ring.active) {
-        continue;
-      }
-      ring.elapsedMs += dtMs;
-      if (ring.elapsedMs >= ring.lifeMs) {
-        ring.active = false;
-      }
-    }
-
-    if (this.shakeIntensity > 0.05) {
-      this.shakeIntensity *= Math.pow(0.0008, dtSec);
-    } else {
-      this.shakeIntensity = 0;
     }
   }
 
   private applyCameraShake(dtMs: number): void {
+    if (!this.accessibility.shakeEnabled || this.accessibility.shakeIntensity <= 0) {
+      this.cameras.main.setScroll(0, 0);
+      return;
+    }
     if (this.shakeIntensity > 0.05) {
       this.shakeTimeMs += dtMs;
-      const sx = Math.sin(this.shakeTimeMs * 0.095) * this.shakeIntensity;
-      const sy = Math.cos(this.shakeTimeMs * 0.123) * this.shakeIntensity;
+      const amp = this.shakeIntensity * this.accessibility.shakeIntensity;
+      const sx = Math.sin(this.shakeTimeMs * 0.095) * amp;
+      const sy = Math.cos(this.shakeTimeMs * 0.123) * amp;
       this.cameras.main.setScroll(sx, sy);
     } else {
       this.cameras.main.setScroll(0, 0);
@@ -996,15 +1131,16 @@ export class AshtideScene extends Phaser.Scene {
       .setDepth(45)
       .setScrollFactor(0);
 
-    this.add
-      .text(WORLD_WIDTH / 2, 942, '鼠标瞄准 · 自动开火 · 按住空格或右键停火降温', {
+    this.controlHintLabel = this.add
+      .text(WORLD_WIDTH / 2, 942, '', {
         fontFamily,
         fontSize: '12px',
-        color: '#94a3b8',
+        color: '#9fb0c2',
       })
       .setOrigin(0.5, 0.5)
       .setDepth(45)
       .setScrollFactor(0);
+    this.updateControlHint();
 
     this.bannerLabel = this.add
       .text(WORLD_WIDTH / 2, 138, '', {
@@ -1069,18 +1205,28 @@ export class AshtideScene extends Phaser.Scene {
     const turret = this.sim.turret;
     const holdFire = this.computeHoldFire();
 
-    // Defense breach flash
+    // Defense breach cue (respects flashEnabled accessibility baseline)
     if (this.breachFlashMs > 0) {
-      const alpha = (this.breachFlashMs / 260) * 0.45;
-      fx.fillStyle(0xef4444, alpha);
-      fx.fillRect(
-        this.sim.world.roadLeft,
-        this.sim.world.defenseLineY - 12,
-        this.sim.world.roadRight - this.sim.world.roadLeft,
-        24,
-      );
-      fx.lineStyle(6, 0xef4444, alpha * 0.9);
-      fx.strokeRect(3, 3, WORLD_WIDTH - 6, WORLD_HEIGHT - 6);
+      const breachRatio = this.breachFlashMs / 260;
+      if (this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0) {
+        const alpha = breachRatio * 0.45 * this.accessibility.flashIntensity;
+        fx.fillStyle(0xef4444, alpha);
+        fx.fillRect(
+          this.sim.world.roadLeft,
+          this.sim.world.defenseLineY - 12,
+          this.sim.world.roadRight - this.sim.world.roadLeft,
+          24,
+        );
+        fx.lineStyle(6, 0xef4444, alpha * 0.9);
+        fx.strokeRect(3, 3, WORLD_WIDTH - 6, WORLD_HEIGHT - 6);
+      } else {
+        // Non-flashing crisp defense-line accent strip when flash is disabled
+        fx.lineStyle(3, 0xf25c2a, 0.72 * breachRatio);
+        fx.beginPath();
+        fx.moveTo(this.sim.world.roadLeft, this.sim.world.defenseLineY);
+        fx.lineTo(this.sim.world.roadRight, this.sim.world.defenseLineY);
+        fx.strokePath();
+      }
     }
 
     // Subtle aim sightline & reticle
@@ -1202,6 +1348,11 @@ export class AshtideScene extends Phaser.Scene {
         fx.fillPath();
       }
     }
+
+    this.damageNumberRenderer.render(
+      this.damageNumberPool.getActive(),
+      this.damageNumberPool.getPendingCritSlashes(),
+    );
   }
 
   private drawAsher(g: Phaser.GameObjects.Graphics, asher: Asher): void {
@@ -1247,11 +1398,31 @@ export class AshtideScene extends Phaser.Scene {
       g.strokeRoundedRect(asher.x - r - 3, asher.y - r - 3, (r + 3) * 2, (r + 3) * 2, 7);
     }
 
-    // Pure white hit flash overlay
-    if (isFlashing) {
-      const whiteAlpha = clamp(0.45 + flashRatio * 0.55, 0, 1);
-      g.fillStyle(0xffffff, whiteAlpha);
-      g.fillRoundedRect(asher.x - r, asher.y - r, r * 2, r * 2, 5);
+    // Hit flash overlay or accessibility non-flashing outline + shrinking hit ring
+    if (isFlashing && flash !== undefined) {
+      if (this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0) {
+        const whiteAlpha = clamp(
+          0.94 * Math.pow(flashRatio, 1.35) * this.accessibility.flashIntensity,
+          0,
+          1,
+        );
+        g.fillStyle(0xfffdf7, whiteAlpha);
+        g.fillRoundedRect(asher.x - r, asher.y - r, r * 2, r * 2, 5);
+      } else {
+        const cueAlpha = clamp(0.72 * flashRatio, 0, 1);
+        const cueColor = flash.isHardHit ? 0x7aa6b8 : 0xe6e8ec;
+        const shrinkRadius = Math.max(4, 4 + 10 * flashRatio);
+        g.lineStyle(2, cueColor, cueAlpha);
+        g.strokeRoundedRect(
+          asher.x - r - 2.5,
+          asher.y - r - 2.5,
+          (r + 2.5) * 2,
+          (r + 2.5) * 2,
+          7,
+        );
+        g.lineStyle(1.6, cueColor, cueAlpha);
+        g.strokeCircle(asher.x, asher.y, shrinkRadius);
+      }
     }
 
     // Compact overhead HP & shield bars

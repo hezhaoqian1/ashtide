@@ -10,6 +10,8 @@ import {
   ParticleBudgetPool,
   ScreenShakeController,
   clamp01,
+  computeDamageNumberHandoffMs,
+  countDamageNumberOverlaps,
   createHitMomentPreviewFrame,
   createIdentityAdapter,
   createSimPresentationAdapter,
@@ -688,40 +690,52 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
     });
 
     expect(armored.tier).toBe('armored');
-    expect(armored.fontSizePx).toBe(18);
+    expect(armored.fontSizePx).toBe(20);
     expect(armored.color).toBe(PALETTE.damageNumber.armored);
-    expect(armored.lifetimeMs).toBe(500);
+    expect(armored.lifetimeMs).toBe(540);
 
     expect(normal.tier).toBe('normal');
-    expect(normal.fontSizePx).toBe(22);
+    expect(normal.fontSizePx).toBe(26);
     expect(normal.color).toBe(PALETTE.damageNumber.normal);
-    expect(normal.lifetimeMs).toBe(620);
+    expect(normal.lifetimeMs).toBe(680);
 
     expect(crit.tier).toBe('crit');
-    expect(crit.fontSizePx).toBe(32);
+    expect(crit.fontSizePx).toBe(34);
     expect(crit.color).toBe(PALETTE.damageNumber.crit);
-    expect(crit.strokeColor).toBe(PALETTE.damageNumber.stroke);
-    expect(crit.text).toContain('✦');
-    expect(crit.scale).toBeCloseTo(1.38, 5);
-    expect(crit.lifetimeMs).toBe(780);
+    expect(crit.strokeColor).toBe(PALETTE.damageNumber.critStroke);
+    expect(crit.text).toBe('162');
+    expect(crit.scale).toBeCloseTo(1.42, 5);
+    expect(crit.tiltRad).toBeLessThan(0);
+    expect(crit.slashAlpha).toBe(1);
+    expect(crit.lifetimeMs).toBe(840);
 
-    // Pop settles from 1.38 -> 1.0 by 110ms and numbers float upward
+    // Crit spring overshoot: 1.42 -> dip below 1.0 (~0.94) -> settle to 1.0 by 135ms
     const startY = crit.y;
-    pool.update(110);
+    pool.update(84);
+    const midCrit = pool.getActive().find((item) => item.id === crit.id);
+    expect(midCrit).toBeDefined();
+    if (!midCrit) {
+      throw new Error('Expected active crit damage number at 84ms');
+    }
+    expect(midCrit.scale).toBeLessThan(1);
+    expect(midCrit.scale).toBeGreaterThanOrEqual(0.93);
+
+    pool.update(51); // 135ms total
     const updatedCrit = pool.getActive().find((item) => item.id === crit.id);
     expect(updatedCrit).toBeDefined();
     if (!updatedCrit) {
-      throw new Error('Expected active crit damage number after 110ms');
+      throw new Error('Expected active crit damage number after 135ms');
     }
     expect(updatedCrit.scale).toBeCloseTo(1, 5);
     expect(updatedCrit.y).toBeLessThan(startY);
+    expect(updatedCrit.slashAlpha).toBe(0);
 
-    // Armored expires at 500ms while crit stays visible until 780ms
-    pool.update(400);
+    // Armored expires at 540ms while crit stays visible until 840ms
+    pool.update(415); // 550ms total
     expect(pool.getActive().some((item) => item.id === armored.id)).toBe(false);
     expect(pool.getActive().some((item) => item.id === crit.id)).toBe(true);
 
-    pool.update(300);
+    pool.update(300); // 850ms total
     expect(pool.getActive().length).toBe(0);
 
     // Zero popDurationMs starts at scale=1 even when popScaleStart > 1
@@ -831,7 +845,7 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
       });
       expect(item.x).toBeGreaterThanOrEqual(316);
       expect(item.x).toBeLessThanOrEqual(964);
-      expect(item.y).toBeGreaterThanOrEqual(item.tier === 'crit' ? 88 : 70);
+      expect(item.y).toBeGreaterThanOrEqual(item.tier === 'crit' ? 84 : 68);
       expect(item.y).toBeLessThanOrEqual(696);
     }
 
@@ -852,7 +866,7 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
       expect(item.y).toBeGreaterThanOrEqual(24);
     }
 
-    // Horizontal road: top shoulder HUD occupies y < 110; crits at y=120 must stay >= 134 after rising 64px
+    // Horizontal road: top shoulder HUD occupies y < 110; crits at y=120 stay clear inside road after rising 54px
     const horizontalRoad = { left: 0, right: 1280, top: 110, bottom: 610, orientation: 'horizontal' as const };
     const hPool = new DamageNumberPool(undefined, 27182, horizontalRoad);
     const topCrit = hPool.spawn({
@@ -862,7 +876,7 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
       isCrit: true,
       armorMitigated: false,
     });
-    expect(topCrit.y).toBeGreaterThanOrEqual(198);
+    expect(topCrit.y).toBeGreaterThanOrEqual(194);
     hPool.update(700);
     const risenCrit = hPool.getActive().find((item) => item.id === topCrit.id);
     expect(risenCrit).toBeDefined();
@@ -911,6 +925,247 @@ describe('DamageNumberPool (分层清晰与防重叠排斥)', () => {
       throw new Error('Expected narrow road crit to remain active');
     }
     expect(narrowItem.y).toBeGreaterThanOrEqual(109);
+  });
+
+  it('anchors popups above entity HP bars, offsets top-edge crits laterally, and keeps 3-hit combos overlap-free', () => {
+    const portraitRoad = {
+      left: 50,
+      right: 490,
+      top: 66,
+      bottom: 820,
+      orientation: 'vertical' as const,
+    };
+    const pool = new DamageNumberPool(undefined, 2026, portraitRoad);
+
+    // 1. Mid-road entity-anchored normal hit clears the overhead HP bar (bar sits at entityY - r - 10)
+    const normalHit = pool.spawn({
+      x: 270,
+      y: 310,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'asher-1',
+      entityX: 270,
+      entityY: 300,
+      entityRadius: 17,
+    });
+    const hpBarTopY = 300 - 17 - 11; // 272
+    expect(normalHit.y).toBeLessThanOrEqual(hpBarTopY - 12);
+    expect(Math.abs(normalHit.x - 270)).toBeLessThanOrEqual(4);
+
+    // 2. Top-edge crit hit (enemy near HUD bar) shifts laterally clear of the enemy silhouette
+    const topEdgeCrit = pool.spawn({
+      x: 270,
+      y: 98,
+      damage: 48,
+      isCrit: true,
+      armorMitigated: false,
+      targetId: 'asher-top',
+      entityX: 270,
+      entityY: 98,
+      entityRadius: 17,
+    });
+    expect(Math.abs(topEdgeCrit.x - 270)).toBeGreaterThanOrEqual(17 + topEdgeCrit.boxWidth * 0.5);
+
+    // 3. Three rapid autocannon hits on the same moving target stay strictly overlap-free across flight
+    pool.clear();
+    let entityY = 360;
+    const hitTimes = [0, 133, 266];
+    let nextHitIdx = 0;
+    let spawnedCount = 0;
+    let maxSimultaneousActive = 0;
+    let sawCrit = false;
+    let elapsed = 0;
+    for (let step = 0; step < 65; step += 1) {
+      while (nextHitIdx < hitTimes.length && elapsed >= (hitTimes[nextHitIdx] ?? Infinity)) {
+        const isThirdCrit = nextHitIdx === 2;
+        pool.spawn({
+          x: 270,
+          y: entityY,
+          damage: isThirdCrit ? 48 : 24,
+          isCrit: isThirdCrit,
+          armorMitigated: false,
+          targetId: 'combo-target',
+          entityX: 270,
+          entityY,
+          entityRadius: 17,
+        });
+        spawnedCount += 1;
+        nextHitIdx += 1;
+      }
+      entityY += 0.9;
+      pool.syncTargetPositions((id) => (id === 'combo-target' ? { x: 270, y: entityY } : null));
+      pool.update(16);
+      elapsed += 16;
+      const active = pool.getActive();
+      if (active.length > maxSimultaneousActive) {
+        maxSimultaneousActive = active.length;
+      }
+      if (active.some((item) => item.tier === 'crit')) {
+        sawCrit = true;
+      }
+      expect(countDamageNumberOverlaps(active)).toBe(0);
+    }
+    expect(spawnedCount).toBe(3);
+    expect(maxSimultaneousActive).toBe(3);
+    expect(sawCrit).toBe(true);
+
+    // 4. Pending handoff locks 100% to moving enemy and keeps crit X-slash continuous over exact 130ms
+    pool.clear();
+    pool.spawn({
+      x: 260,
+      y: 340,
+      damage: 48,
+      isCrit: true,
+      armorMitigated: false,
+      targetId: 'runner-1',
+      entityX: 260,
+      entityY: 340,
+      entityRadius: 17,
+      revealDelayMs: 52,
+    });
+    expect(pool.getActive().length).toBe(0);
+    expect(pool.getPendingCount()).toBe(1);
+    const pendingAt0 = pool.getPendingCritSlashes();
+    expect(pendingAt0.length).toBe(1);
+    expect(pendingAt0[0]?.alpha).toBeCloseTo(1, 5);
+
+    pool.syncTargetPositions(() => ({ x: 260, y: 360 }));
+    pool.advancePendingReveals(26);
+    const pendingAt26 = pool.getPendingCritSlashes();
+    expect(pendingAt26[0]?.alpha).toBeCloseTo(1 - 26 / 130, 5);
+
+    pool.advancePendingReveals(26); // 52ms total -> reveals smoothly without slash brightness jump
+    expect(pool.getPendingCount()).toBe(0);
+    expect(pool.getPendingCritSlashes().length).toBe(0);
+    const revealed = pool.getActive();
+    expect(revealed.length).toBe(1);
+    expect(revealed[0]?.originY).toBeCloseTo(360 - 17, 4);
+    expect(revealed[0]?.scale).toBeCloseTo(1.42, 5);
+    expect(revealed[0]?.slashAlpha).toBeCloseTo(1 - 52 / 130, 5);
+
+    // Remaining 78ms brings total X-slash lifetime to exact 130ms (52 + 78 = 130 -> alpha 0)
+    pool.update(78);
+    expect(pool.getActive()[0]?.slashAlpha).toBe(0);
+  });
+
+  it('computes synchronized "停 → 亮 → 数字" handoff delays across hitstop, flash, and disabled states', () => {
+    // Armored 30ms stop + 32ms flash -> 32ms (right as both freeze & flash end)
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 30,
+        flashDurationMs: 32,
+        flashEnabled: true,
+        isCrit: false,
+        armorMitigated: true,
+      }),
+    ).toBe(32);
+
+    // Mid-hardness normal 32ms stop + 76ms flash -> 36ms (4ms after unfreeze)
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 32,
+        flashDurationMs: 76,
+        flashEnabled: true,
+        isCrit: false,
+        armorMitigated: false,
+      }),
+    ).toBe(36);
+
+    // Soft normal 32ms stop + 100ms flash -> 44ms (capped <= hitstop + 12ms)
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 32,
+        flashDurationMs: 100,
+        flashEnabled: true,
+        isCrit: false,
+        armorMitigated: false,
+      }),
+    ).toBe(44);
+
+    // Crit 48ms stop + 76ms flash -> 52ms
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 48,
+        flashDurationMs: 76,
+        flashEnabled: true,
+        isCrit: true,
+        armorMitigated: false,
+      }),
+    ).toBe(52);
+
+    // Kill 56ms stop + 0ms flash -> 60ms
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 56,
+        flashDurationMs: 0,
+        flashEnabled: true,
+        isCrit: false,
+        armorMitigated: false,
+      }),
+    ).toBe(60);
+
+    // Hitstop in cooldown (0ms), flash active (76ms) -> 32ms flash-lead handoff
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 0,
+        flashDurationMs: 76,
+        flashEnabled: true,
+        isCrit: false,
+        armorMitigated: false,
+      }),
+    ).toBe(32);
+
+    // Both hitstop=0 and flash disabled -> 0ms instant reveal
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 0,
+        flashDurationMs: 76,
+        flashEnabled: false,
+        isCrit: false,
+        armorMitigated: false,
+      }),
+    ).toBe(0);
+
+    // Extreme hitstop (>64ms) still respects 64ms hard ceiling without reversed-clamp blowup
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 120,
+        flashDurationMs: 80,
+        flashEnabled: true,
+        isCrit: true,
+        armorMitigated: false,
+      }),
+    ).toBe(64);
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 1e18,
+        flashDurationMs: 80,
+        flashEnabled: true,
+        isCrit: false,
+        armorMitigated: false,
+      }),
+    ).toBe(64);
+
+    // Short custom flash (<24ms) with no hitstop never delays beyond the flash itself
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 0,
+        flashDurationMs: 10,
+        flashEnabled: true,
+        isCrit: false,
+        armorMitigated: true,
+      }),
+    ).toBe(10);
+    expect(
+      computeDamageNumberHandoffMs({
+        hitstopMs: 0,
+        flashDurationMs: 10,
+        flashEnabled: true,
+        isCrit: false,
+        armorMitigated: false,
+      }),
+    ).toBe(10);
   });
 });
 
@@ -1113,20 +1368,16 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
     expect(pipeline.hitFlash.getFlashState('soft-target').alpha).toBeGreaterThan(0.9);
     expect(pipeline.recoilOffset).toBe(9);
 
-    // Hitstop active (upgraded to kill 56ms): world VFX freeze (effectiveDt=0, crit stays at peak 1.38x pop)
-    // while hitFlash advances in real time so hardness durations remain accurate
+    // Hitstop active (upgraded to kill 56ms): "停 → 亮 → 数字" holds numbers in pending handoff
+    // during freeze while hitFlash blazes and immediate crit X-slash cracks at the impact edge
     const frozenStep = pipeline.step(16);
     expect(frozenStep.frozen).toBe(true);
     expect(frozenStep.effectiveDtMs).toBe(0);
     expect(pipeline.hitFlash.getFlashState('soft-target').progress).toBeGreaterThan(0);
     expect(pipeline.hitFlash.getFlashState('soft-target').alpha).toBeGreaterThan(0.7);
-    const critPopup = pipeline.damageNumbers.getActive().find((d) => d.tier === 'crit');
-    expect(critPopup).toBeDefined();
-    if (!critPopup) {
-      throw new Error('Expected active crit popup during freeze');
-    }
-    expect(critPopup.scale).toBeCloseTo(1.38, 5);
-    expect(pipeline.damageNumbers.getActive().length).toBe(2);
+    expect(pipeline.damageNumbers.getPendingCount()).toBe(2);
+    expect(pipeline.damageNumbers.getActive().length).toBe(0);
+    expect(pipeline.damageNumbers.getPendingCritSlashes().length).toBe(1);
     expect(pipeline.overPenTrails.length).toBe(1);
     expect(pipeline.recoilOffset).toBe(9);
 
@@ -1139,11 +1390,48 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
       rotationRad: 0,
     });
 
-    // Unfreeze after remaining 40ms + 20ms live time
-    const liveStep = pipeline.step(60);
+    // Unfreeze right after 56ms freeze + 4ms cushion (60ms total): numbers burst at exact peak scale
+    const handoffStep = pipeline.step(44);
+    expect(handoffStep.frozen).toBe(false);
+    expect(handoffStep.effectiveDtMs).toBe(4);
+    expect(pipeline.damageNumbers.getPendingCount()).toBe(0);
+    expect(pipeline.damageNumbers.getActive().length).toBe(2);
+    const critPopup = pipeline.damageNumbers.getActive().find((d) => d.tier === 'crit');
+    expect(critPopup).toBeDefined();
+    if (!critPopup) {
+      throw new Error('Expected revealed crit popup immediately after freeze handoff');
+    }
+    expect(critPopup.scale).toBeCloseTo(1.42, 5);
+
+    const liveStep = pipeline.step(16);
     expect(liveStep.frozen).toBe(false);
-    expect(liveStep.effectiveDtMs).toBe(20);
+    expect(liveStep.effectiveDtMs).toBe(16);
     expect(pipeline.hitFlash.getFlashState('soft-target').progress).toBeGreaterThan(0.7);
+
+    // When both hitstop and flash are disabled, damage numbers reveal immediately (0ms delay)
+    const instantPipe = new FeedbackPipeline({
+      seed: 13,
+      accessibility: { flashEnabled: false, shakeEnabled: false },
+      feelConfig: { hitstop: { enabled: false } },
+    });
+    instantPipe.ingest([
+      {
+        type: 'hit',
+        targetId: 'instant-target',
+        x: 480,
+        y: 300,
+        damage: 42,
+        isCrit: false,
+        shieldDamage: 0,
+        hpDamage: 42,
+        armorMitigated: false,
+        hardness: 0.2,
+        piercedCount: 0,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    expect(instantPipe.damageNumbers.getPendingCount()).toBe(0);
+    expect(instantPipe.damageNumbers.getActive().length).toBe(1);
 
     // Real-time flash fidelity: a 32ms armored flash expires after 32ms real time despite 30ms hitstop
     const fidelity = new FeedbackPipeline({ seed: 7 });
@@ -1226,7 +1514,8 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
     expect(normalMock.ctx.lineCap).toBe('butt');
     expect(normalMock.ctx.lineJoin).toBe('miter');
     expect(normalMock.record.fillStyles).toContain(PALETTE.feedback.hitFlash);
-    expect(normalMock.record.fillTexts).toContain('✦186');
+    expect(normalMock.record.fillTexts).toContain('186');
+    expect(normalMock.record.fillTexts).toContain('暴击');
     expect(normalMock.record.nanCalls).toBe(0);
     expect(normalMock.record.hudPanels.length).toBe(2);
     for (const panel of normalMock.record.hudPanels) {
@@ -1238,7 +1527,7 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
     const lastFlashOp = normalMock.record.opLog.lastIndexOf(`fill:${PALETTE.feedback.hitFlash}`);
     const armoredOp = normalMock.record.textOps.find((op) => op.text === '19');
     const normalOp = normalMock.record.textOps.find((op) => op.text === '44');
-    const critOp = normalMock.record.textOps.find((op) => op.text === '✦186');
+    const critOp = normalMock.record.textOps.find((op) => op.text === '186');
     expect(lastFlashOp).toBeGreaterThan(-1);
     expect(armoredOp).toBeDefined();
     expect(normalOp).toBeDefined();
@@ -1270,7 +1559,8 @@ describe('FeedbackPipeline & renderBattleCanvas 完整协同', () => {
       (s) => s === PALETTE.feedback.nonFlashHardCue,
     ).length;
     expect(noFlashHardCueStrokes).toBe(normalHardCueStrokes + 2);
-    expect(noFlashMock.record.fillTexts).toContain('✦186');
+    expect(noFlashMock.record.fillTexts).toContain('186');
+    expect(noFlashMock.record.fillTexts).toContain('暴击');
     expect(noFlashMock.record.nanCalls).toBe(0);
 
     // Render-time drawDamageNumbers clamp keeps even unbounded popups inside road safe zone

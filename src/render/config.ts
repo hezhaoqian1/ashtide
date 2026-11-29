@@ -43,9 +43,19 @@ export interface DamageNumbersConfig {
   readonly minSpacingY: number;
   readonly fadeOutStartRatio: number;
   readonly critBadge: string;
+  readonly handoffEnabled: boolean;
   readonly normal: DamageNumberTierConfig;
   readonly armored: DamageNumberTierConfig;
   readonly crit: DamageNumberTierConfig;
+}
+
+export interface DamageNumberHandoffParams {
+  readonly hitstopMs: number;
+  readonly flashDurationMs: number;
+  readonly flashEnabled: boolean;
+  readonly isCrit: boolean;
+  readonly armorMitigated: boolean;
+  readonly handoffEnabled?: boolean | undefined;
 }
 
 export interface ScreenShakeConfig {
@@ -132,28 +142,29 @@ export const DEFAULT_FEEL_CONFIG: FeelConfig = {
     jitterY: 10,
     minSpacingX: 36,
     minSpacingY: 26,
-    fadeOutStartRatio: 0.68,
-    critBadge: '✦',
+    fadeOutStartRatio: 0.71,
+    critBadge: '',
+    handoffEnabled: true,
     normal: {
-      fontSizePx: 22,
-      risePx: 46,
-      lifetimeMs: 620,
-      popScaleStart: 1.12,
-      popDurationMs: 80,
+      fontSizePx: 26,
+      risePx: 44,
+      lifetimeMs: 680,
+      popScaleStart: 1.24,
+      popDurationMs: 85,
     },
     armored: {
-      fontSizePx: 18,
-      risePx: 34,
-      lifetimeMs: 500,
+      fontSizePx: 20,
+      risePx: 30,
+      lifetimeMs: 540,
       popScaleStart: 1,
       popDurationMs: 0,
     },
     crit: {
-      fontSizePx: 32,
-      risePx: 64,
-      lifetimeMs: 780,
-      popScaleStart: 1.38,
-      popDurationMs: 110,
+      fontSizePx: 34,
+      risePx: 54,
+      lifetimeMs: 840,
+      popScaleStart: 1.42,
+      popDurationMs: 135,
     },
   },
   screenShake: {
@@ -320,6 +331,10 @@ export function normalizeFeelConfig(
         finiteOr(dn?.fadeOutStartRatio, base.damageNumbers.fadeOutStartRatio),
       ),
       critBadge: typeof dn?.critBadge === 'string' ? dn.critBadge : base.damageNumbers.critBadge,
+      handoffEnabled:
+        typeof dn?.handoffEnabled === 'boolean'
+          ? dn.handoffEnabled
+          : base.damageNumbers.handoffEnabled,
       normal: normalizeTierConfig(dn?.normal, base.damageNumbers.normal),
       armored: normalizeTierConfig(dn?.armored, base.damageNumbers.armored),
       crit: normalizeTierConfig(dn?.crit, base.damageNumbers.crit),
@@ -388,4 +403,40 @@ export function resolveHitFlashDurationMs(
   const effectiveHardness = armorMitigated ? Math.max(clampedHardness, floor) : clampedHardness;
   const raw = lerp(softMs, hardMs, effectiveHardness);
   return Math.max(1, Math.round(raw));
+}
+
+export function computeDamageNumberHandoffMs(params: DamageNumberHandoffParams): number {
+  if (params.handoffEnabled === false) {
+    return 0;
+  }
+
+  const safeHitstop =
+    Number.isFinite(params.hitstopMs) && params.hitstopMs > 0 ? params.hitstopMs : 0;
+  const safeFlash =
+    params.flashEnabled && Number.isFinite(params.flashDurationMs) && params.flashDurationMs > 0
+      ? params.flashDurationMs
+      : 0;
+
+  if (safeHitstop === 0 && safeFlash === 0) {
+    return 0;
+  }
+
+  if (safeHitstop > 0) {
+    // Synchronized "停 → 亮 → 数字" cadence: number bursts immediately after hitstop unlocks
+    // and white flash hands off, hard-capped at 64ms so rapid combat stays crisp.
+    const postFreezeMs = safeHitstop + (params.armorMitigated ? 2 : 4);
+    const flashHandoverMs = params.armorMitigated
+      ? safeFlash
+      : Math.min(safeFlash * 0.45, safeHitstop + 12);
+    return Math.round(Math.min(64, Math.max(postFreezeMs, flashHandoverMs)));
+  }
+
+  // Hitstop is in cooldown or disabled, but white flash is active: let flash land its peak beat first.
+  const minFlashLead = Math.min(24, safeFlash);
+  if (params.armorMitigated) {
+    return Math.round(clamp(safeFlash, minFlashLead, 38));
+  }
+  const ratio = params.isCrit ? 0.48 : 0.42;
+  const maxDelay = params.isCrit ? 44 : 40;
+  return Math.round(clamp(safeFlash * ratio, minFlashLead, maxDelay));
 }

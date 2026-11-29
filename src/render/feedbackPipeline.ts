@@ -2,8 +2,10 @@ import {
   DEFAULT_ACCESSIBILITY,
   DEFAULT_FEEL_CONFIG,
   clamp,
+  computeDamageNumberHandoffMs,
   normalizeAccessibility,
   normalizeFeelConfig,
+  resolveHitFlashDurationMs,
   sanitizeDtMs,
 } from './config';
 import type { AccessibilitySettings, FeelConfig, PartialFeelConfig } from './config';
@@ -149,6 +151,25 @@ export class FeedbackPipeline {
     const killedInBatch = new Set<string>();
     const shakeCfg = this.currentFeelConfig.screenShake;
 
+    // Pass 1: resolve same-batch kills and escalated hitstop duration up front so damage numbers
+    // synchronize their "停 → 亮 → 数字" handoff with the final freeze duration.
+    for (const event of events) {
+      if (event.type === 'kill') {
+        killedInBatch.add(event.targetId);
+        this.hitstop.trigger(event.isBoss ? 'boss_kill' : 'kill');
+      } else if (event.type === 'hit') {
+        const hitstopKind = event.isCrit
+          ? 'crit'
+          : event.armorMitigated
+            ? 'armored'
+            : 'normal';
+        this.hitstop.trigger(hitstopKind);
+      }
+    }
+    const activeHitstopMs = this.hitstop.remainingMs;
+    const flashVisible =
+      this.currentAccessibility.flashEnabled && this.currentAccessibility.flashIntensity > 0;
+
     for (const event of events) {
       switch (event.type) {
         case 'fire': {
@@ -173,19 +194,33 @@ export class FeedbackPipeline {
           break;
         }
         case 'hit': {
-          this.hitFlash.trigger(event.targetId, event.hardness, event.armorMitigated);
-          const hitstopKind = event.isCrit
-            ? 'crit'
-            : event.armorMitigated
-              ? 'armored'
-              : 'normal';
-          this.hitstop.trigger(hitstopKind);
+          const killedThisBatch = killedInBatch.has(event.targetId);
+          const flashDurationMs = killedThisBatch
+            ? 0
+            : resolveHitFlashDurationMs(
+                event.hardness,
+                event.armorMitigated,
+                this.currentFeelConfig.hitFlash,
+              );
+          if (!killedThisBatch) {
+            this.hitFlash.trigger(event.targetId, event.hardness, event.armorMitigated);
+          }
+          const revealDelayMs = computeDamageNumberHandoffMs({
+            hitstopMs: activeHitstopMs,
+            flashDurationMs,
+            flashEnabled: flashVisible,
+            isCrit: event.isCrit,
+            armorMitigated: event.armorMitigated,
+            handoffEnabled: this.currentFeelConfig.damageNumbers.handoffEnabled,
+          });
           this.damageNumbers.spawn({
             x: event.x,
             y: event.y,
             damage: event.damage,
             isCrit: event.isCrit,
             armorMitigated: event.armorMitigated,
+            targetId: event.targetId,
+            revealDelayMs,
           });
           this.particles.emitHitSparks(event.x, event.y, event.angle, {
             isCrit: event.isCrit,
@@ -211,9 +246,7 @@ export class FeedbackPipeline {
           break;
         }
         case 'kill': {
-          killedInBatch.add(event.targetId);
           this.hitFlash.clearTarget(event.targetId);
-          this.hitstop.trigger(event.isBoss ? 'boss_kill' : 'kill');
           const shardColor = PALETTE.enemies[event.kind].shell;
           this.particles.emitKillBurst(event.x, event.y, event.radius, event.angle, {
             isBoss: event.isBoss,
@@ -269,10 +302,15 @@ export class FeedbackPipeline {
     const dt = sanitizeDtMs(dtMs);
     const hitstopStep = this.hitstop.advance(dt);
     const effDt = hitstopStep.effectiveDtMs;
+    const frozenDt = Math.max(0, dt - effDt);
 
-    // Hit flash advances in real time so 32ms armored flashes are not stretched by hitstop freezes
+    // Hit flash and damage-number reveal countdowns advance in real time so 32ms armored flashes
+    // remain accurate and numbers emerge right as hitstop ends ("停 → 亮 → 数字").
     if (dt > 0) {
       this.hitFlash.update(dt);
+    }
+    if (frozenDt > 0) {
+      this.damageNumbers.advancePendingReveals(frozenDt);
     }
 
     if (effDt > 0) {
