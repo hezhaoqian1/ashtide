@@ -1,0 +1,768 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type Phaser from 'phaser';
+import {
+  DamageNumberPool,
+  type DamageNumberItem,
+} from '../src/render/index.ts';
+import { PhaserDamageNumberRenderer } from '../src/render/phaserDamageNumbers.ts';
+import {
+  ARMORED_ASHER_SPEC,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  TOP_ENGAGE_Y,
+  TURRET_X,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  createSimState,
+  createStressSimState,
+  hashSimState,
+  makeWardenSpec,
+  replenishStressAshers,
+  stepSim,
+  stressAimForTick,
+  type Asher,
+  type SimState,
+} from '../src/sim/index.ts';
+
+// ---- Faithful Phaser 3.90 Text + Scene mocks for Audit #2 & Audit #4 repro tests (zero `any`) ----
+
+interface MockMetrics {
+  ascent: number;
+  descent: number;
+  fontSize: number;
+}
+
+class FaithfulPhaserTextMock {
+  public x: number;
+  public y: number;
+  public text: string;
+  public width = 60;
+  public visible = true;
+  public alpha = 1;
+  public scale = 1;
+  public rotation = 0;
+  public depth = 0;
+  public destroyed = false;
+  public uploadCount = 0;
+  public measureTextCalls = 0;
+  public resolutionCalls = 0;
+  public frame: { source: { resolution: number } };
+  public style: {
+    fontFamily: string;
+    fontSize: string;
+    fontStyle: string;
+    color: string;
+    stroke: string;
+    strokeThickness: number;
+    resolution: number;
+    metrics: MockMetrics | null;
+    setStyle: (
+      payload: Record<string, unknown>,
+      updateText?: boolean,
+      setDefaults?: boolean,
+    ) => FaithfulPhaserTextMock;
+    getTextMetrics: () => MockMetrics;
+  };
+
+  public constructor(
+    x: number,
+    y: number,
+    text: string,
+    initStyle: Record<string, unknown> = {},
+  ) {
+    this.x = x;
+    this.y = y;
+    this.text = text;
+    const initRes = typeof initStyle.resolution === 'number' ? initStyle.resolution : 1;
+    this.frame = { source: { resolution: initRes } };
+    const initMetrics = initStyle.metrics as MockMetrics | undefined;
+    const initialMeasured: MockMetrics = initMetrics
+      ? { ...initMetrics }
+      : this.measureForFont(
+          typeof initStyle.fontSize === 'string' ? initStyle.fontSize : '16px',
+          initRes,
+        );
+
+    this.style = {
+      fontFamily: typeof initStyle.fontFamily === 'string' ? initStyle.fontFamily : 'sans-serif',
+      fontSize: typeof initStyle.fontSize === 'string' ? initStyle.fontSize : '16px',
+      fontStyle: typeof initStyle.fontStyle === 'string' ? initStyle.fontStyle : '',
+      color: typeof initStyle.color === 'string' ? initStyle.color : '#ffffff',
+      stroke: typeof initStyle.stroke === 'string' ? initStyle.stroke : '#000000',
+      strokeThickness: typeof initStyle.strokeThickness === 'number' ? initStyle.strokeThickness : 0,
+      resolution: initRes,
+      metrics: initialMeasured,
+      setStyle: (payload, updateText = true, _setDefaults = false) => {
+        if (typeof payload.fontFamily === 'string') this.style.fontFamily = payload.fontFamily;
+        if (typeof payload.fontSize === 'string') this.style.fontSize = payload.fontSize;
+        if (typeof payload.fontStyle === 'string') this.style.fontStyle = payload.fontStyle;
+        if (typeof payload.color === 'string') this.style.color = payload.color;
+        if (typeof payload.stroke === 'string') this.style.stroke = payload.stroke;
+        if (typeof payload.strokeThickness === 'number') {
+          this.style.strokeThickness = payload.strokeThickness;
+        }
+        if (typeof payload.resolution === 'number') {
+          this.style.resolution = payload.resolution;
+        }
+        // Mirrors exact Phaser 3.90 TextStyle.js:426-446
+        const passedMetrics = payload.metrics as MockMetrics | undefined;
+        if (passedMetrics) {
+          this.style.metrics = { ...passedMetrics };
+        } else if (updateText || !this.style.metrics) {
+          this.style.metrics = this.measureForFont(this.style.fontSize, this.style.resolution);
+        }
+        if (updateText) {
+          this.updateText();
+        }
+        return this;
+      },
+      getTextMetrics: () =>
+        this.style.metrics
+          ? { ...this.style.metrics }
+          : { ascent: 0, descent: 0, fontSize: 0 },
+    };
+  }
+
+  private measureForFont(fontSize: string, resolution: number): MockMetrics {
+    this.measureTextCalls += 1;
+    const px = Number.parseFloat(fontSize) || 16;
+    return {
+      ascent: Math.round(px * 0.8 * resolution),
+      descent: Math.round(px * 0.2 * resolution),
+      fontSize: Math.round(px * resolution),
+    };
+  }
+
+  public updateText(): this {
+    this.uploadCount += 1;
+    return this;
+  }
+
+  public setResolution(res: number): this {
+    // Mirrors exact Phaser 3.90 TextStyle.js:778-783 (updates style.resolution, calls updateText, skips frame.source.resolution)
+    this.resolutionCalls += 1;
+    this.style.resolution = res;
+    this.updateText();
+    return this;
+  }
+
+  public setText(next: string): this {
+    if (next !== this.text) {
+      this.text = next;
+      this.updateText();
+    }
+    return this;
+  }
+
+  public setStyle(payload: Record<string, unknown>): this {
+    this.style.setStyle(payload, true, false);
+    return this;
+  }
+
+  public setColor(c: string): this {
+    this.style.color = c;
+    this.updateText();
+    return this;
+  }
+
+  public setFontSize(size: number | string): this {
+    this.style.fontSize = typeof size === 'number' ? `${size}px` : size;
+    this.updateText();
+    return this;
+  }
+
+  public setLineSpacing(): this {
+    return this;
+  }
+
+  public getTextMetrics(): MockMetrics {
+    return this.style.getTextMetrics();
+  }
+
+  public setOrigin(): this {
+    return this;
+  }
+  public setDepth(d: number): this {
+    this.depth = d;
+    return this;
+  }
+  public setScrollFactor(): this {
+    return this;
+  }
+  public setVisible(v: boolean): this {
+    this.visible = v;
+    return this;
+  }
+  public setAlpha(a: number): this {
+    this.alpha = a;
+    return this;
+  }
+  public setScale(s: number): this {
+    this.scale = s;
+    return this;
+  }
+  public setRotation(r: number): this {
+    this.rotation = r;
+    return this;
+  }
+  public setPosition(x: number, y: number): this {
+    this.x = x;
+    this.y = y;
+    return this;
+  }
+  public destroy(): void {
+    this.destroyed = true;
+  }
+}
+
+class SimpleMockGraphics {
+  public destroyed = false;
+  public clear(): this { return this; }
+  public setDepth(): this { return this; }
+  public setScrollFactor(): this { return this; }
+  public setScale(): this { return this; }
+  public fillStyle(): this { return this; }
+  public lineStyle(): this { return this; }
+  public fillRect(): this { return this; }
+  public strokeRect(): this { return this; }
+  public fillTriangle(): this { return this; }
+  public beginPath(): this { return this; }
+  public moveTo(): this { return this; }
+  public lineTo(): this { return this; }
+  public closePath(): this { return this; }
+  public fillPath(): this { return this; }
+  public strokePath(): this { return this; }
+  public generateTexture(): this { return this; }
+  public destroy(): void { this.destroyed = true; }
+}
+
+class SimpleMockEmitter {
+  private readonly listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  public on(ev: string, fn: (...args: unknown[]) => void): this {
+    let set = this.listeners.get(ev);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(ev, set);
+    }
+    set.add(fn);
+    return this;
+  }
+  public once(ev: string, fn: (...args: unknown[]) => void): this {
+    const wrap = (...args: unknown[]) => {
+      this.off(ev, wrap);
+      fn(...args);
+    };
+    return this.on(ev, wrap);
+  }
+  public off(ev: string, fn?: (...args: unknown[]) => void): this {
+    if (!fn) this.listeners.delete(ev);
+    else this.listeners.get(ev)?.delete(fn);
+    return this;
+  }
+  public emit(ev: string, ...args: unknown[]): void {
+    const set = this.listeners.get(ev);
+    if (!set) return;
+    for (const fn of [...set]) fn(...args);
+  }
+}
+
+vi.mock('phaser', () => {
+  class MockScene {
+    public readonly events = new SimpleMockEmitter();
+    public readonly scale = Object.assign(new SimpleMockEmitter(), {
+      width: WORLD_WIDTH,
+      height: WORLD_HEIGHT,
+    });
+    public readonly textures = {
+      keys: new Set<string>(),
+      exists(key: string): boolean {
+        return this.keys.has(key);
+      },
+    };
+    public readonly cameras = {
+      main: {
+        setBackgroundColor(): void {},
+        setScroll(): void {},
+        setViewport(): void {},
+        setOrigin(): void {},
+        setZoom(): void {},
+      },
+    };
+    public readonly add = {
+      graphics: () => new SimpleMockGraphics(),
+      image: () => ({
+        setOrigin() { return this; },
+        setDepth() { return this; },
+        setDisplaySize() { return this; },
+        destroy() {},
+      }),
+      text: (x: number, y: number, txt: string, style?: Record<string, unknown>) =>
+        new FaithfulPhaserTextMock(x, y, txt, style),
+    };
+    public readonly input = Object.assign(new SimpleMockEmitter(), {
+      keyboard: {
+        addKey: () => Object.assign(new SimpleMockEmitter(), { isDown: false }),
+        resetKeys: () => {},
+      },
+    });
+    public readonly game = { canvas: null };
+    public constructor(_key?: string) {}
+  }
+
+  return {
+    default: {
+      Scene: MockScene,
+      Scale: { Events: { RESIZE: 'resize' } },
+      Input: {
+        Events: { GAME_OUT: 'gameout' },
+        Keyboard: {
+          KeyCodes: {
+            SPACE: 32,
+            R: 82,
+            M: 77,
+            V: 86,
+            B: 66,
+            ONE: 49,
+            TWO: 50,
+            THREE: 51,
+            FOUR: 52,
+            NUMPAD_ONE: 97,
+            NUMPAD_TWO: 98,
+            NUMPAD_THREE: 99,
+            NUMPAD_FOUR: 100,
+          },
+        },
+      },
+      Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+    },
+  };
+});
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+function makeDamageItem(overrides: Partial<DamageNumberItem> & { id: number }): DamageNumberItem {
+  const tier = overrides.tier ?? 'normal';
+  return {
+    text: overrides.text ?? '24',
+    damage: overrides.damage ?? 24,
+    x: overrides.x ?? 270,
+    y: overrides.y ?? 300,
+    tier,
+    fontSizePx: overrides.fontSizePx ?? (tier === 'crit' ? 28 : tier === 'armored' ? 20 : 26),
+    color: overrides.color ?? (tier === 'crit' ? '#fff7d6' : tier === 'armored' ? '#cbd5e1' : '#ffffff'),
+    strokeColor: overrides.strokeColor ?? '#090b10',
+    scale: overrides.scale ?? 1,
+    alpha: overrides.alpha ?? 1,
+    ageMs: overrides.ageMs ?? 16,
+    lifetimeMs: overrides.lifetimeMs ?? 650,
+    targetId: overrides.targetId ?? '1',
+    originX: overrides.originX ?? 270,
+    originY: overrides.originY ?? 320,
+    comboIndex: overrides.comboIndex ?? 0,
+    boxWidth: overrides.boxWidth ?? 54,
+    boxHeight: overrides.boxHeight ?? 32,
+    tiltRad: overrides.tiltRad ?? 0,
+    slashAlpha: overrides.slashAlpha ?? 0,
+    ...overrides,
+  };
+}
+
+describe('Audit #2 (P1): single GPU texture upload on cold tiers and post-resize in PhaserDamageNumberRenderer', () => {
+  it('uploads exactly once per cold crit/armored item (2 total, not 4) while accurately measuring new tier metrics', () => {
+    const mainMocks: FaithfulPhaserTextMock[] = [];
+    const mockScene = {
+      add: {
+        graphics: () => new SimpleMockGraphics(),
+        text: (x: number, y: number, txt: string, style?: Record<string, unknown>) => {
+          const t = new FaithfulPhaserTextMock(x, y, txt, style);
+          if (txt === '') {
+            mainMocks.push(t);
+          }
+          return t;
+        },
+      },
+    } as unknown as Phaser.Scene;
+
+    const renderer = new PhaserDamageNumberRenderer(mockScene, 16, 2);
+    const uploadsBefore = mainMocks.reduce((sum, t) => sum + t.uploadCount, 0);
+    expect(uploadsBefore).toBe(0);
+
+    renderer.render([
+      makeDamageItem({ id: 1, tier: 'crit', text: '96', fontSizePx: 28 }),
+      makeDamageItem({ id: 2, tier: 'armored', text: '14', fontSizePx: 20 }),
+    ]);
+
+    const uploadsAfter = mainMocks.reduce((sum, t) => sum + t.uploadCount, 0);
+    expect(uploadsAfter).toBe(2);
+
+    const critSlot = mainMocks.find((t) => t.text === '96')!;
+    const armoredSlot = mainMocks.find((t) => t.text === '14')!;
+    expect(critSlot.style.metrics?.fontSize).toBe(56); // 28px * res 2
+    expect(armoredSlot.style.metrics?.fontSize).toBe(40); // 20px * res 2
+  });
+
+  it('uploads at most once per mixed item after setTextResolution(3) resize and syncs frame.source.resolution', () => {
+    const mainMocks: FaithfulPhaserTextMock[] = [];
+    const mockScene = {
+      add: {
+        graphics: () => new SimpleMockGraphics(),
+        text: (x: number, y: number, txt: string, style?: Record<string, unknown>) => {
+          const t = new FaithfulPhaserTextMock(x, y, txt, style);
+          if (txt === '') {
+            mainMocks.push(t);
+          }
+          return t;
+        },
+      },
+    } as unknown as Phaser.Scene;
+
+    const renderer = new PhaserDamageNumberRenderer(mockScene, 32, 2);
+    // Warm up at resolution 2 then release all slots
+    const initialItems: DamageNumberItem[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const tier = i % 3 === 0 ? 'crit' : i % 3 === 1 ? 'armored' : 'normal';
+      initialItems.push(makeDamageItem({ id: i + 1, tier, text: String(20 + i) }));
+    }
+    renderer.render(initialItems);
+    renderer.render([]);
+
+    // Resize text resolution 2 -> 3
+    renderer.setTextResolution(3);
+    const uploadsBeforeResizeRender = mainMocks.reduce((sum, t) => sum + t.uploadCount, 0);
+
+    // Render 20 fresh mixed items (mix of new texts and reused texts)
+    const postResizeItems: DamageNumberItem[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const tier = i % 3 === 0 ? 'crit' : i % 3 === 1 ? 'armored' : 'normal';
+      postResizeItems.push(
+        makeDamageItem({
+          id: 100 + i,
+          tier,
+          text: i < 5 ? String(20 + i) : String(200 + i),
+        }),
+      );
+    }
+    renderer.render(postResizeItems);
+
+    const uploadsDelta = mainMocks.reduce((sum, t) => sum + t.uploadCount, 0) - uploadsBeforeResizeRender;
+    expect(uploadsDelta).toBe(20);
+
+    const visibleMains = mainMocks.filter((t) => t.visible);
+    expect(visibleMains.length).toBe(20);
+    for (const m of visibleMains) {
+      expect(m.style.resolution).toBe(3);
+      expect(m.frame.source.resolution).toBe(3);
+    }
+  });
+});
+
+describe('Audit #3 (P1): separateMovingAshers removes vertical dead zone and never pushes Boss/ashers backward', () => {
+  it('separates 22 dense armored ashers stacked in 2 full-width rows without persistent >40% overlap', () => {
+    const state = createSimState(7701, {
+      totalTides: 1,
+      maxHp: 100_000,
+      enableUpgrades: false,
+      tideProvider: (tide) => ({
+        tide,
+        name: '压测护甲墙',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, speed: 44, radius: 20 },
+            count: 22,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+        ],
+      }),
+    });
+
+    for (let i = 0; i < 22; i += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(state.ashers.length).toBe(22);
+
+    // Arrange into 2 saturated horizontal rows (11 * 40 = 440px road width!) separated by dy = 20px (~49% overlapped, inside old 0.45*minDist dead zone!)
+    for (let i = 0; i < 22; i += 1) {
+      const row = Math.floor(i / 11);
+      const col = i % 11;
+      const a = state.ashers[i]!;
+      a.x = ROAD_LEFT + 20 + col * 40;
+      a.y = 300 - row * 20;
+    }
+
+    for (let t = 0; t < 60; t += 1) {
+      const preYs = new Map<number, number>();
+      for (const a of state.ashers) {
+        preYs.set(a.id, a.y);
+      }
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const a of state.ashers) {
+        const preY = preYs.get(a.id);
+        if (preY !== undefined) {
+          expect(a.y, `tick ${t} asher ${a.id} moved backward`).toBeGreaterThanOrEqual(preY - 1e-9);
+        }
+        expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+        expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+      }
+    }
+
+    const minDistTarget = (20 + 20) * 0.98;
+    let minObservedDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      for (let j = i + 1; j < state.ashers.length; j += 1) {
+        const b = state.ashers[j]!;
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (d < minObservedDist) {
+          minObservedDist = d;
+        }
+      }
+    }
+    // Must cleanly resolve overlap well past the old stuck 20px (~51% of minDist)
+    expect(minObservedDist).toBeGreaterThanOrEqual(minDistTarget * 0.85);
+  });
+
+  it('never pushes a Boss backward when surrounded by 4 overlapping armored ashers', () => {
+    const bossSpec = makeWardenSpec(5);
+    const state = createSimState(7702, {
+      totalTides: 1,
+      maxHp: 100_000,
+      enableUpgrades: false,
+      tideProvider: (tide) => ({
+        tide,
+        name: '执潮者护卫测试',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: bossSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, speed: 44, radius: 20 },
+            count: 4,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+        ],
+      }),
+    });
+
+    for (let i = 0; i < 6; i += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(state.ashers.length).toBe(5);
+    const boss = state.ashers.find((a) => a.isBoss)!;
+    const escorts = state.ashers.filter((a) => !a.isBoss);
+    boss.x = 270;
+    boss.y = 300;
+    const offsets: ReadonlyArray<readonly [number, number]> = [
+      [-14, 12],
+      [14, 12],
+      [-26, 6],
+      [26, 6],
+    ];
+    for (let i = 0; i < escorts.length; i += 1) {
+      escorts[i]!.x = 270 + offsets[i]![0];
+      escorts[i]!.y = 300 + offsets[i]![1];
+    }
+
+    for (let t = 0; t < 30; t += 1) {
+      const prevBossY = boss.y;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.y, `tick ${t}: Boss pushed backward from ${prevBossY} to ${boss.y}`).toBeGreaterThanOrEqual(
+        prevBossY - 1e-9,
+      );
+    }
+  });
+});
+
+describe('Audit #4 (P1): single resolveActiveCollisions pass per active combat frame in AshtideScene', () => {
+  const savedWindow = globalThis.window;
+  const savedDocument = globalThis.document;
+
+  beforeEach(() => {
+    (globalThis as unknown as { window: unknown }).window = {
+      location: { search: '' },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    (globalThis as unknown as { document: unknown }).document = {
+      hidden: false,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+  });
+
+  afterEach(() => {
+    (globalThis as unknown as { window: unknown }).window = savedWindow;
+    (globalThis as unknown as { document: unknown }).document = savedDocument;
+  });
+
+  it('runs DamageNumberPool.resolveActiveCollisions at most ONCE per active combat update frame with hits & moving targets', () => {
+    const scene = new AshtideScene();
+    const s = scene as unknown as {
+      sim: SimState;
+      damageNumberPool: DamageNumberPool;
+      hitstopController: { setConfig: (cfg: { enabled: boolean }) => void };
+      aimX: number;
+      aimY: number;
+      accumulatorMs: number;
+    };
+    scene.create();
+    s.hitstopController.setConfig({ enabled: false });
+
+    // Place 2 moving ashers with active damage numbers + 1 right in front of muzzle so update() hits it this frame
+    s.sim.tideState.pendingSpawns = [];
+    const targetA: Asher = {
+      id: 501,
+      kind: 'ash_crawler',
+      name: '蠕行灰者',
+      archetype: 'crawler',
+      x: 270,
+      y: 805,
+      vx: 0,
+      vy: 60,
+      radius: 17,
+      hp: 500,
+      maxHp: 500,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 60,
+      contactDamage: 12,
+      reward: 10,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+    const targetB: Asher = { ...targetA, id: 502, x: 180, y: 300 };
+    s.sim.ashers = [targetA, targetB];
+
+    // Seed two active revealed damage numbers tracking moving targets
+    s.damageNumberPool.spawn({
+      x: 180,
+      y: 260,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: '502',
+      entityX: 180,
+      entityY: 300,
+      entityRadius: 17,
+    });
+    s.damageNumberPool.spawn({
+      x: 186,
+      y: 262,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: '502',
+      entityX: 180,
+      entityY: 300,
+      entityRadius: 17,
+    });
+    s.damageNumberPool.getActive();
+
+    s.aimX = 270;
+    s.aimY = 300;
+    s.accumulatorMs = 0;
+
+    const resolveSpy = vi.spyOn(
+      s.damageNumberPool as unknown as { resolveActiveCollisions: () => void },
+      'resolveActiveCollisions',
+    );
+    // Run a single combat frame (17ms) that triggers a bullet hit + spawn + moving target follow + renderWorld
+    scene.update(17, 17);
+
+    expect(
+      s.damageNumberPool.getActive().length + s.damageNumberPool.getPendingCount(),
+    ).toBeGreaterThanOrEqual(3);
+    expect(resolveSpy.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it('resolves ashers in O(1) via asherById Map and auto-refreshes when sim.ashers is replaced', () => {
+    const scene = new AshtideScene();
+    const s = scene as unknown as {
+      sim: SimState;
+      asherById: Map<number, Asher>;
+      findAsherById: (id: number) => Asher | null;
+    };
+    scene.create();
+    const a1: Asher = {
+      id: 901,
+      kind: 'ash_crawler',
+      name: '蠕行灰者',
+      archetype: 'crawler',
+      x: 200,
+      y: 260,
+      vx: 0,
+      vy: 40,
+      radius: 17,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 40,
+      contactDamage: 10,
+      reward: 10,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+    const a2: Asher = { ...a1, id: 902, x: 320 };
+    s.sim.ashers = [a1, a2];
+    expect(s.findAsherById(901)).toBe(a1);
+    expect(s.findAsherById(902)).toBe(a2);
+    expect(s.asherById.size).toBe(2);
+    expect(s.findAsherById(999)).toBeNull();
+
+    // Direct array replacement invalidates & rebuilds the O(1) index automatically
+    s.sim.ashers = [a2];
+    expect(s.findAsherById(901)).toBeNull();
+    expect(s.findAsherById(902)).toBe(a2);
+    expect(s.asherById.size).toBe(1);
+  });
+});
+
+describe('200-asher stress scenario determinism and saturation invariants', () => {
+  it('maintains 200 live moving ashers, >=60 active projectiles, and byte-identical determinism across 180 ticks', () => {
+    const runStress = (seed: number) => {
+      const state = createStressSimState(seed, 200);
+      const hashes: string[] = [hashSimState(state)];
+      let minAshers = state.ashers.length;
+      let maxProjectiles = 0;
+      let totalHits = 0;
+      for (let t = 0; t < 180; t += 1) {
+        const events = stepSim(state, stressAimForTick(state.tick));
+        replenishStressAshers(state, 200);
+        hashes.push(hashSimState(state));
+        if (state.ashers.length < minAshers) minAshers = state.ashers.length;
+        if (state.projectiles.length > maxProjectiles) maxProjectiles = state.projectiles.length;
+        for (const ev of events) {
+          if (ev.type === 'hit') totalHits += 1;
+        }
+      }
+      return { hashes, minAshers, maxProjectiles, totalHits, finalAshers: state.ashers.length };
+    };
+
+    const a = runStress(20261129);
+    const b = runStress(20261129);
+    expect(a.hashes).toEqual(b.hashes);
+    expect(a.minAshers).toBe(200);
+    expect(a.finalAshers).toBe(200);
+    expect(a.maxProjectiles).toBeGreaterThanOrEqual(60);
+    expect(a.totalHits).toBeGreaterThan(200);
+    expect(TOP_ENGAGE_Y).toBeGreaterThan(0);
+  });
+});

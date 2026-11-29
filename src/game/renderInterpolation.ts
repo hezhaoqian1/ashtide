@@ -45,72 +45,86 @@ export function lerpAngleRad(prev: number, curr: number, alpha: number): number 
   return prev + delta * t;
 }
 
+interface TrackedVec2 {
+  x: number;
+  y: number;
+  gen: number;
+}
+
 /**
  * Pure presentation-layer snapshot tracker for fixed-timestep render interpolation.
  * Never mutates SimState and never affects simulation determinism.
  */
 export class RenderInterpolationTracker {
-  private readonly prevAshers = new Map<number, Vec2>();
-  private readonly prevProjectiles = new Map<number, Vec2>();
-  private readonly seenIds = new Set<number>();
-  private readonly pointPool: Vec2[] = [];
+  private readonly prevAshers = new Map<number, TrackedVec2>();
+  private readonly prevProjectiles = new Map<number, TrackedVec2>();
+  private readonly pointPool: TrackedVec2[] = [];
+  private captureGen = 0;
   private prevTurretAngle = -Math.PI / 2;
   private prevTurretRecoil = 0;
   private hasSnapshot = false;
 
-  private acquirePoint(x: number, y: number): Vec2 {
+  private acquirePoint(x: number, y: number, gen: number): TrackedVec2 {
     const recycled = this.pointPool.pop();
     if (recycled !== undefined) {
       recycled.x = x;
       recycled.y = y;
+      recycled.gen = gen;
       return recycled;
     }
-    return { x, y };
+    return { x, y, gen };
   }
 
-  private releaseUnused(map: Map<number, Vec2>): void {
-    for (const [id, pt] of map) {
-      if (!this.seenIds.has(id)) {
+  private releaseUnused(map: Map<number, TrackedVec2>, currentGen: number): void {
+    map.forEach((pt, id) => {
+      if (pt.gen !== currentGen) {
         map.delete(id);
-        if (this.pointPool.length < 256) {
+        if (this.pointPool.length < 512) {
           this.pointPool.push(pt);
         }
       }
-    }
-    this.seenIds.clear();
+    });
   }
 
   /**
    * Captures current entity positions & turret orientation right before a fixed sim tick.
    */
   public captureBeforeTick(sim: SimState): void {
-    this.seenIds.clear();
-    for (let i = 0; i < sim.ashers.length; i += 1) {
-      const asher = sim.ashers[i]!;
-      this.seenIds.add(asher.id);
+    this.captureGen += 1;
+    const gen = this.captureGen;
+    const ashers = sim.ashers;
+    const asherLen = ashers.length;
+    for (let i = 0; i < asherLen; i += 1) {
+      const asher = ashers[i]!;
       const existing = this.prevAshers.get(asher.id);
       if (existing !== undefined) {
         existing.x = asher.x;
         existing.y = asher.y;
+        existing.gen = gen;
       } else {
-        this.prevAshers.set(asher.id, this.acquirePoint(asher.x, asher.y));
+        this.prevAshers.set(asher.id, this.acquirePoint(asher.x, asher.y, gen));
       }
     }
-    this.releaseUnused(this.prevAshers);
+    if (this.prevAshers.size > asherLen) {
+      this.releaseUnused(this.prevAshers, gen);
+    }
 
-    this.seenIds.clear();
-    for (let i = 0; i < sim.projectiles.length; i += 1) {
-      const proj = sim.projectiles[i]!;
-      this.seenIds.add(proj.id);
+    const projectiles = sim.projectiles;
+    const projLen = projectiles.length;
+    for (let i = 0; i < projLen; i += 1) {
+      const proj = projectiles[i]!;
       const existing = this.prevProjectiles.get(proj.id);
       if (existing !== undefined) {
         existing.x = proj.x;
         existing.y = proj.y;
+        existing.gen = gen;
       } else {
-        this.prevProjectiles.set(proj.id, this.acquirePoint(proj.x, proj.y));
+        this.prevProjectiles.set(proj.id, this.acquirePoint(proj.x, proj.y, gen));
       }
     }
-    this.releaseUnused(this.prevProjectiles);
+    if (this.prevProjectiles.size > projLen) {
+      this.releaseUnused(this.prevProjectiles, gen);
+    }
 
     this.prevTurretAngle = sim.turret.aimAngle;
     this.prevTurretRecoil = sim.turret.recoil;
@@ -126,19 +140,18 @@ export class RenderInterpolationTracker {
   }
 
   public clear(): void {
-    for (const pt of this.prevAshers.values()) {
-      if (this.pointPool.length < 256) {
+    this.prevAshers.forEach((pt) => {
+      if (this.pointPool.length < 512) {
         this.pointPool.push(pt);
       }
-    }
-    for (const pt of this.prevProjectiles.values()) {
-      if (this.pointPool.length < 256) {
+    });
+    this.prevProjectiles.forEach((pt) => {
+      if (this.pointPool.length < 512) {
         this.pointPool.push(pt);
       }
-    }
+    });
     this.prevAshers.clear();
     this.prevProjectiles.clear();
-    this.seenIds.clear();
     this.prevTurretAngle = -Math.PI / 2;
     this.prevTurretRecoil = 0;
     this.hasSnapshot = false;

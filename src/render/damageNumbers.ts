@@ -405,6 +405,24 @@ export class DamageNumberPool {
   };
   private readonly flightRectScratchA: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   private readonly flightRectScratchB: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
+  private packedOx: Float64Array;
+  private packedOy: Float64Array;
+  private packedReqX: Float64Array;
+  private packedReqY: Float64Array;
+  private packedInvReqX: Float64Array;
+  private packedInvReqY: Float64Array;
+  private packedCount = 0;
+  private readonly dnGridHead = new Int32Array(12 * 12);
+  private dnGridNext: Int32Array;
+  private dnGridOriginX = 0;
+  private dnGridOriginY = 0;
+  private dnGridInvCell = 1 / 96;
+  private dnGridActive = false;
+  private colMinX: Float64Array;
+  private colMaxX: Float64Array;
+  private colMinY: Float64Array;
+  private colMaxY: Float64Array;
+  private colHasRect: Uint8Array;
   private collisionsDirty = false;
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
@@ -415,7 +433,20 @@ export class DamageNumberPool {
     bounds: RenderRoadBounds | null = null,
   ) {
     this.config = normalizeFeelConfig({ damageNumbers: config }, DEFAULT_FEEL_CONFIG).damageNumbers;
-    this.slots = Array.from({ length: this.config.maxActive }, createEmptySlot);
+    const cap = this.config.maxActive;
+    this.slots = Array.from({ length: cap }, createEmptySlot);
+    this.packedOx = new Float64Array(cap);
+    this.packedOy = new Float64Array(cap);
+    this.packedReqX = new Float64Array(cap);
+    this.packedReqY = new Float64Array(cap);
+    this.packedInvReqX = new Float64Array(cap);
+    this.packedInvReqY = new Float64Array(cap);
+    this.dnGridNext = new Int32Array(cap);
+    this.colMinX = new Float64Array(cap);
+    this.colMaxX = new Float64Array(cap);
+    this.colMinY = new Float64Array(cap);
+    this.colMaxY = new Float64Array(cap);
+    this.colHasRect = new Uint8Array(cap);
     this.roadBounds = normalizeRoadBounds(bounds);
     this.prngState = (seed >>> 0) || 0x9e3779b9;
   }
@@ -459,6 +490,18 @@ export class DamageNumberPool {
         }
       }
       this.slots = nextSlots;
+      this.packedOx = new Float64Array(nextCapacity);
+      this.packedOy = new Float64Array(nextCapacity);
+      this.packedReqX = new Float64Array(nextCapacity);
+      this.packedReqY = new Float64Array(nextCapacity);
+      this.packedInvReqX = new Float64Array(nextCapacity);
+      this.packedInvReqY = new Float64Array(nextCapacity);
+      this.dnGridNext = new Int32Array(nextCapacity);
+      this.colMinX = new Float64Array(nextCapacity);
+      this.colMaxX = new Float64Array(nextCapacity);
+      this.colMinY = new Float64Array(nextCapacity);
+      this.colMaxY = new Float64Array(nextCapacity);
+      this.colHasRect = new Uint8Array(nextCapacity);
       this.snapshotDirty = true;
     }
     if (!this.config.handoffEnabled) {
@@ -582,18 +625,25 @@ export class DamageNumberPool {
     return latest;
   }
 
-  private evaluatePlacement(
-    x: number,
-    y: number,
+  private packActivePlacementSlots(
     boxWidth: number,
     boxHeight: number,
     ignoreIndex: number,
-    out: PlacementEvalScratch,
-  ): PlacementEvalScratch {
+  ): number {
     const minX = this.config.minSpacingX;
     const minY = this.config.minSpacingY;
-    let overlaps = false;
-    let best = Number.POSITIVE_INFINITY;
+    const ox = this.packedOx;
+    const oy = this.packedOy;
+    const rx = this.packedReqX;
+    const ry = this.packedReqY;
+    const irx = this.packedInvReqX;
+    const iry = this.packedInvReqY;
+    let count = 0;
+    let maxReqX = 0;
+    let maxReqY = 0;
+    let minSlotX = Number.POSITIVE_INFINITY;
+    let minSlotY = Number.POSITIVE_INFINITY;
+
     for (let i = 0; i < this.slots.length; i += 1) {
       if (i === ignoreIndex) {
         continue;
@@ -602,20 +652,143 @@ export class DamageNumberPool {
       if (!other || !other.active) {
         continue;
       }
-      const reqX = Math.max(minX, (boxWidth + other.boxWidth) * 0.5 + OVERLAP_GAP_X);
-      const reqY = Math.max(minY, (boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y);
-      const dx = x - other.x;
-      const dy = y - other.y;
-      if (Math.abs(dx) < reqX && Math.abs(dy) < reqY) {
-        overlaps = true;
+      const rawReqX = (boxWidth + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
+      const rawReqY = (boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+      const reqX = minX > rawReqX ? minX : rawReqX;
+      const reqY = minY > rawReqY ? minY : rawReqY;
+      ox[count] = other.x;
+      oy[count] = other.y;
+      rx[count] = reqX;
+      ry[count] = reqY;
+      irx[count] = 1 / (reqX > 1 ? reqX : 1);
+      iry[count] = 1 / (reqY > 1 ? reqY : 1);
+      if (reqX > maxReqX) maxReqX = reqX;
+      if (reqY > maxReqY) maxReqY = reqY;
+      if (other.x < minSlotX) minSlotX = other.x;
+      if (other.y < minSlotY) minSlotY = other.y;
+      count += 1;
+    }
+
+    this.packedCount = count;
+
+    if (count > 12) {
+      const cellSize = Math.max(96, maxReqX, maxReqY);
+      const invCell = 1 / cellSize;
+      this.dnGridOriginX = minSlotX;
+      this.dnGridOriginY = minSlotY;
+      this.dnGridInvCell = invCell;
+      const head = this.dnGridHead;
+      const next = this.dnGridNext;
+      head.fill(-1);
+      for (let i = 0; i < count; i += 1) {
+        let cx = Math.floor((ox[i]! - minSlotX) * invCell);
+        if (cx < 0) cx = 0;
+        else if (cx > 11) cx = 11;
+        let cy = Math.floor((oy[i]! - minSlotY) * invCell);
+        if (cy < 0) cy = 0;
+        else if (cy > 11) cy = 11;
+        const cell = cy * 12 + cx;
+        next[i] = head[cell]!;
+        head[cell] = i;
       }
-      const nx = dx / (reqX > 1 ? reqX : 1);
-      const ny = dy / (reqY > 1 ? reqY : 1);
+      this.dnGridActive = true;
+    } else {
+      this.dnGridActive = false;
+    }
+    return count;
+  }
+
+  private hasPackedOverlapFast(x: number, y: number): boolean {
+    const ox = this.packedOx;
+    const oy = this.packedOy;
+    const rx = this.packedReqX;
+    const ry = this.packedReqY;
+
+    if (!this.dnGridActive) {
+      const count = this.packedCount;
+      for (let i = 0; i < count; i += 1) {
+        const dx = x - ox[i]!;
+        if ((dx < 0 ? -dx : dx) < rx[i]!) {
+          const dy = y - oy[i]!;
+          if ((dy < 0 ? -dy : dy) < ry[i]!) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    const invCell = this.dnGridInvCell;
+    const rawCx = Math.floor((x - this.dnGridOriginX) * invCell);
+    const rawCy = Math.floor((y - this.dnGridOriginY) * invCell);
+    const minCx = rawCx <= 1 ? 0 : rawCx - 1 > 11 ? 11 : rawCx - 1;
+    const maxCx = rawCx + 1 < 0 ? 0 : rawCx + 1 >= 11 ? 11 : rawCx + 1;
+    const minCy = rawCy <= 1 ? 0 : rawCy - 1 > 11 ? 11 : rawCy - 1;
+    const maxCy = rawCy + 1 < 0 ? 0 : rawCy + 1 >= 11 ? 11 : rawCy + 1;
+    const head = this.dnGridHead;
+    const next = this.dnGridNext;
+
+    for (let cy = minCy; cy <= maxCy; cy += 1) {
+      const rowOff = cy * 12;
+      for (let cx = minCx; cx <= maxCx; cx += 1) {
+        let idx = head[rowOff + cx]!;
+        while (idx !== -1) {
+          const dx = x - ox[idx]!;
+          if ((dx < 0 ? -dx : dx) < rx[idx]!) {
+            const dy = y - oy[idx]!;
+            if ((dy < 0 ? -dy : dy) < ry[idx]!) {
+              return true;
+            }
+          }
+          idx = next[idx]!;
+        }
+      }
+    }
+    return false;
+  }
+
+  private evaluatePackedPlacement(
+    x: number,
+    y: number,
+    pruneBelowClearanceSq: number,
+    out: PlacementEvalScratch,
+  ): PlacementEvalScratch {
+    const count = this.packedCount;
+    const ox = this.packedOx;
+    const oy = this.packedOy;
+    const rx = this.packedReqX;
+    const ry = this.packedReqY;
+    const irx = this.packedInvReqX;
+    const iry = this.packedInvReqY;
+    let overlaps = false;
+    let best = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < count; i += 1) {
+      const dx = x - ox[i]!;
+      const dy = y - oy[i]!;
+      const absDx = dx < 0 ? -dx : dx;
+      const absDy = dy < 0 ? -dy : dy;
+      if (absDx < rx[i]! && absDy < ry[i]!) {
+        overlaps = true;
+        if (best <= pruneBelowClearanceSq) {
+          out.overlaps = true;
+          out.minClearanceSq = best;
+          return out;
+        }
+      }
+      const nx = dx * irx[i]!;
+      const ny = dy * iry[i]!;
       const distSq = nx * nx + ny * ny;
       if (distSq < best) {
         best = distSq;
+        if (overlaps && best <= pruneBelowClearanceSq) {
+          out.overlaps = true;
+          out.minClearanceSq = best;
+          return out;
+        }
       }
     }
+
     out.overlaps = overlaps;
     out.minClearanceSq = best;
     return out;
@@ -727,21 +900,21 @@ export class DamageNumberPool {
     const initialX = safeRect ? clamp(plannedX + jx, safeRect.minX, safeRect.maxX) : plannedX + jx;
     const initialY = safeRect ? clamp(plannedY + jy, safeRect.minY, safeRect.maxY) : plannedY + jy;
 
-    const evalScratch = this.placementScratch;
-    this.evaluatePlacement(initialX, initialY, boxWidth, boxHeight, ignoreIndex, evalScratch);
-    if (!evalScratch.overlaps) {
+    const packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
+    if (packedCount === 0) {
       return { x: initialX, y: initialY, resolvedDirX };
     }
 
-    let fallbackX = initialX;
-    let fallbackY = initialY;
-    let bestClearance = evalScratch.minClearanceSq;
+    if (!this.hasPackedOverlapFast(initialX, initialY)) {
+      return { x: initialX, y: initialY, resolvedDirX };
+    }
 
     // For target-anchored combo cascades, try gentle nudges strictly along the same diagonal first
+    let fanCandidates: ReadonlyArray<readonly [number, number]> | null = null;
     if (useTargetCascade) {
       const fanStepX = Math.max(15, Math.ceil(boxWidth * 0.55));
       const fanStepY = Math.max(14, Math.ceil(boxHeight * 0.55));
-      const candidates: ReadonlyArray<readonly [number, number]> = [
+      fanCandidates = [
         [resolvedDirX * COMBO_STEP_X, -fanStepY],
         [resolvedDirX * fanStepX, -fanStepY * 0.5],
         [resolvedDirX * fanStepX, 0],
@@ -751,23 +924,18 @@ export class DamageNumberPool {
         [-resolvedDirX * fanStepX, -fanStepY * 0.5],
         [0, -fanStepY * 1.8],
       ];
-      for (const [ox, oy] of candidates) {
-        const tx = initialX + ox;
-        const ty = initialY + oy;
+      for (let ci = 0; ci < fanCandidates.length; ci += 1) {
+        const pair = fanCandidates[ci]!;
+        const tx = initialX + pair[0];
+        const ty = initialY + pair[1];
         if (
           safeRect &&
           (tx < safeRect.minX || tx > safeRect.maxX || ty < safeRect.minY || ty > safeRect.maxY)
         ) {
           continue;
         }
-        this.evaluatePlacement(tx, ty, boxWidth, boxHeight, ignoreIndex, evalScratch);
-        if (!evalScratch.overlaps) {
+        if (!this.hasPackedOverlapFast(tx, ty)) {
           return { x: tx, y: ty, resolvedDirX };
-        }
-        if (evalScratch.minClearanceSq > bestClearance) {
-          bestClearance = evalScratch.minClearanceSq;
-          fallbackX = tx;
-          fallbackY = ty;
         }
       }
     }
@@ -784,34 +952,114 @@ export class DamageNumberPool {
       ? clamp(anchorY + microY, safeRect.minY, safeRect.maxY)
       : anchorY + microY;
 
+    // Precompute valid grid index bounds so out-of-road candidates are skipped in O(1)
+    const minValidGy = safeRect ? Math.ceil((safeRect.minY - ringBaseY) / stepY) : -12;
+    const maxValidGy = safeRect ? Math.floor((safeRect.maxY - ringBaseY) / stepY) : 12;
+    const minValidGx = safeRect ? Math.ceil((safeRect.minX - ringBaseX) / stepX) : -12;
+    const maxValidGx = safeRect ? Math.floor((safeRect.maxX - ringBaseX) / stepX) : 12;
+    const maxValidMagX = safeRect
+      ? Math.max(Math.abs(minValidGx), Math.abs(maxValidGx))
+      : 12;
+
+    // Fast Pass 1: spatial-grid overlap-only search finds the exact first overlap-free spot in O(1)/candidate
     for (let ring = 1; ring <= 12; ring += 1) {
-      for (let gy = -ring; gy <= ring; gy += 1) {
-        for (let magX = 0; magX <= ring; magX += 1) {
-          if (Math.max(magX, Math.abs(gy)) !== ring) {
-            continue;
+      const gyStart = -ring > minValidGy ? -ring : minValidGy;
+      const gyEnd = ring < maxValidGy ? ring : maxValidGy;
+      for (let gy = gyStart; gy <= gyEnd; gy += 1) {
+        const ty = ringBaseY + gy * stepY;
+        const absGy = gy < 0 ? -gy : gy;
+        const startMagX = absGy === ring ? 0 : ring;
+        const endMagX = ring < maxValidMagX ? ring : maxValidMagX;
+        for (let magX = startMagX; magX <= endMagX; magX += 1) {
+          if (magX === 0) {
+            if (!safeRect || (ringBaseX >= safeRect.minX && ringBaseX <= safeRect.maxX)) {
+              if (!this.hasPackedOverlapFast(ringBaseX, ty)) {
+                return { x: ringBaseX, y: ty, resolvedDirX };
+              }
+            }
+          } else {
+            const gx1 = magX * dirSign;
+            const tx1 = ringBaseX + gx1 * stepX;
+            if (!safeRect || (tx1 >= safeRect.minX && tx1 <= safeRect.maxX)) {
+              if (!this.hasPackedOverlapFast(tx1, ty)) {
+                return { x: tx1, y: ty, resolvedDirX };
+              }
+            }
+            const tx2 = ringBaseX - gx1 * stepX;
+            if (!safeRect || (tx2 >= safeRect.minX && tx2 <= safeRect.maxX)) {
+              if (!this.hasPackedOverlapFast(tx2, ty)) {
+                return { x: tx2, y: ty, resolvedDirX };
+              }
+            }
           }
-          const gxCount = magX === 0 ? 1 : 2;
-          for (let k = 0; k < gxCount; k += 1) {
-            const gx = magX === 0 ? 0 : k === 0 ? magX * dirSign : -magX * dirSign;
-            const tx = ringBaseX + gx * stepX;
-            const ty = ringBaseY + gy * stepY;
-            if (
-              safeRect &&
-              (tx < safeRect.minX ||
-                tx > safeRect.maxX ||
-                ty < safeRect.minY ||
-                ty > safeRect.maxY)
-            ) {
-              continue;
+        }
+      }
+    }
+
+    // Rare Fallback Pass 2 (only when entire safe zone is saturated): pick highest-clearance position
+    const evalScratch = this.placementScratch;
+    this.evaluatePackedPlacement(initialX, initialY, Number.NEGATIVE_INFINITY, evalScratch);
+    let fallbackX = initialX;
+    let fallbackY = initialY;
+    let bestClearance = evalScratch.minClearanceSq;
+
+    if (fanCandidates !== null) {
+      for (let ci = 0; ci < fanCandidates.length; ci += 1) {
+        const pair = fanCandidates[ci]!;
+        const tx = initialX + pair[0];
+        const ty = initialY + pair[1];
+        if (
+          safeRect &&
+          (tx < safeRect.minX || tx > safeRect.maxX || ty < safeRect.minY || ty > safeRect.maxY)
+        ) {
+          continue;
+        }
+        this.evaluatePackedPlacement(tx, ty, bestClearance, evalScratch);
+        if (evalScratch.minClearanceSq > bestClearance) {
+          bestClearance = evalScratch.minClearanceSq;
+          fallbackX = tx;
+          fallbackY = ty;
+        }
+      }
+    }
+
+    for (let ring = 1; ring <= 6; ring += 1) {
+      const gyStart = -ring > minValidGy ? -ring : minValidGy;
+      const gyEnd = ring < maxValidGy ? ring : maxValidGy;
+      for (let gy = gyStart; gy <= gyEnd; gy += 1) {
+        const ty = ringBaseY + gy * stepY;
+        const absGy = gy < 0 ? -gy : gy;
+        const startMagX = absGy === ring ? 0 : ring;
+        const endMagX = ring < maxValidMagX ? ring : maxValidMagX;
+        for (let magX = startMagX; magX <= endMagX; magX += 1) {
+          if (magX === 0) {
+            if (!safeRect || (ringBaseX >= safeRect.minX && ringBaseX <= safeRect.maxX)) {
+              this.evaluatePackedPlacement(ringBaseX, ty, bestClearance, evalScratch);
+              if (evalScratch.minClearanceSq > bestClearance) {
+                bestClearance = evalScratch.minClearanceSq;
+                fallbackX = ringBaseX;
+                fallbackY = ty;
+              }
             }
-            this.evaluatePlacement(tx, ty, boxWidth, boxHeight, ignoreIndex, evalScratch);
-            if (!evalScratch.overlaps) {
-              return { x: tx, y: ty, resolvedDirX };
+          } else {
+            const gx1 = magX * dirSign;
+            const tx1 = ringBaseX + gx1 * stepX;
+            if (!safeRect || (tx1 >= safeRect.minX && tx1 <= safeRect.maxX)) {
+              this.evaluatePackedPlacement(tx1, ty, bestClearance, evalScratch);
+              if (evalScratch.minClearanceSq > bestClearance) {
+                bestClearance = evalScratch.minClearanceSq;
+                fallbackX = tx1;
+                fallbackY = ty;
+              }
             }
-            if (evalScratch.minClearanceSq > bestClearance) {
-              bestClearance = evalScratch.minClearanceSq;
-              fallbackX = tx;
-              fallbackY = ty;
+            const tx2 = ringBaseX - gx1 * stepX;
+            if (!safeRect || (tx2 >= safeRect.minX && tx2 <= safeRect.maxX)) {
+              this.evaluatePackedPlacement(tx2, ty, bestClearance, evalScratch);
+              if (evalScratch.minClearanceSq > bestClearance) {
+                bestClearance = evalScratch.minClearanceSq;
+                fallbackX = tx2;
+                fallbackY = ty;
+              }
             }
           }
         }
@@ -1232,8 +1480,32 @@ export class DamageNumberPool {
         activeIndices.push(i);
       }
     }
-    if (activeIndices.length < 2) {
+    const activeLen = activeIndices.length;
+    if (activeLen < 2) {
       return;
+    }
+
+    // Precompute per-slot flight bounds once across all separation passes
+    const colMinX = this.colMinX;
+    const colMaxX = this.colMaxX;
+    const colMinY = this.colMinY;
+    const colMaxY = this.colMaxY;
+    const colHasRect = this.colHasRect;
+    const scratchA = this.flightRectScratchA;
+    const scratchB = this.flightRectScratchB;
+
+    for (let k = 0; k < activeLen; k += 1) {
+      const slot = this.slots[activeIndices[k]!]!;
+      const rect = this.fillSlotFlightRect(slot, scratchA);
+      if (rect !== null) {
+        colHasRect[k] = 1;
+        colMinX[k] = rect.minX;
+        colMaxX[k] = rect.maxX;
+        colMinY[k] = rect.minY;
+        colMaxY[k] = rect.maxY;
+      } else {
+        colHasRect[k] = 0;
+      }
     }
 
     const minX = this.config.minSpacingX;
@@ -1242,33 +1514,44 @@ export class DamageNumberPool {
 
     for (let pass = 0; pass < 4; pass += 1) {
       let movedAny = false;
-      for (let ai = 0; ai < activeIndices.length; ai += 1) {
-        const indexA = activeIndices[ai];
-        const a = indexA !== undefined ? this.slots[indexA] : undefined;
-        if (!a) {
-          continue;
-        }
-        for (let bi = ai + 1; bi < activeIndices.length; bi += 1) {
-          const indexB = activeIndices[bi];
-          const b = indexB !== undefined ? this.slots[indexB] : undefined;
-          if (!b) {
-            continue;
-          }
-          const reqX = Math.max(minX, (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X);
+      for (let ai = 0; ai < activeLen; ai += 1) {
+        const a = this.slots[activeIndices[ai]!]!;
+        const aBoxW = a.boxWidth;
+        const aBoxH = a.boxHeight;
+        for (let bi = ai + 1; bi < activeLen; bi += 1) {
+          const b = this.slots[activeIndices[bi]!]!;
+          const rawReqX = (aBoxW + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
+          const reqX = minX > rawReqX ? minX : rawReqX;
           const dx = b.x - a.x;
-          const absDx = Math.abs(dx);
+          const absDx = dx < 0 ? -dx : dx;
           if (absDx >= reqX) {
             continue;
           }
-          const reqY = Math.max(minY, (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y);
+          const rawReqY = (aBoxH + b.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+          const reqY = minY > rawReqY ? minY : rawReqY;
           const dy = b.y - a.y;
-          const absDy = Math.abs(dy);
+          const absDy = dy < 0 ? -dy : dy;
           if (absDy >= reqY) {
             continue;
           }
 
-          const rectA = this.fillSlotFlightRect(a, this.flightRectScratchA);
-          const rectB = this.fillSlotFlightRect(b, this.flightRectScratchB);
+          let rectA: SafeRect | null = null;
+          if (colHasRect[ai] === 1) {
+            scratchA.minX = colMinX[ai]!;
+            scratchA.maxX = colMaxX[ai]!;
+            scratchA.minY = colMinY[ai]!;
+            scratchA.maxY = colMaxY[ai]!;
+            rectA = scratchA;
+          }
+          let rectB: SafeRect | null = null;
+          if (colHasRect[bi] === 1) {
+            scratchB.minX = colMinX[bi]!;
+            scratchB.maxX = colMaxX[bi]!;
+            scratchB.minY = colMinY[bi]!;
+            scratchB.maxY = colMaxY[bi]!;
+            rectB = scratchB;
+          }
+
           const canSepX =
             (rectA === null || rectA.maxX - rectA.minX >= 1) &&
             (rectB === null || rectB.maxX - rectB.minX >= 1);
