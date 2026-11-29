@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ASHLINGS, TIDES, TURRETS, UPGRADE_CARDS } from '../src/data/index.ts';
+import { ASHLINGS, TIDES, TURRETS, TURRET_IDS, UPGRADE_CARDS } from '../src/data/index.ts';
 import type {
   AshlingDef,
   CardEffect,
@@ -48,13 +48,15 @@ function makeFillerCard(id: string, summary: string, effect: CardEffect): Upgrad
 }
 
 describe('Ashtide game data validation', () => {
-  it('accepts the real src/data/index.ts bundle with 0 errors', () => {
+  it('accepts the real src/data/index.ts bundle with 0 errors and all 6 turrets', () => {
     const bundle: GameDataBundle = {
       turrets: TURRETS,
       cards: UPGRADE_CARDS,
       ashlings: ASHLINGS,
       tides: TIDES,
     };
+    expect(TURRETS.length).toBe(6);
+    expect(TURRETS.map((t) => t.id)).toEqual([...TURRET_IDS]);
     const result = validateGameData(bundle);
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
@@ -325,5 +327,185 @@ describe('Ashtide game data validation', () => {
       };
     }
     expect(validateGameData(badMortar).ok).toBe(false);
+  });
+
+  it('enforces delivery invariants for breach_scatter, escalating_lance, and returning_blade', () => {
+    // 1. breach_scatter invariants: projectileCount >= 3, optimalRangeMax < range, farRangeDamageMult < 1
+    const scatterIdx = TURRETS.findIndex((t) => t.delivery === 'breach_scatter');
+    expect(scatterIdx).toBeGreaterThanOrEqual(0);
+    const scatterBase = TURRETS[scatterIdx];
+    if (scatterBase === undefined) {
+      return;
+    }
+
+    const lowPellets = cloneBundle();
+    lowPellets.turrets[scatterIdx] = {
+      ...scatterBase,
+      stats: { ...scatterBase.stats, projectileCount: 2 },
+    };
+    const lowPelletsRes = validateGameData(lowPellets);
+    expect(lowPelletsRes.ok).toBe(false);
+    expect(lowPelletsRes.errors.some((e) => e.includes('projectileCount >= 3'))).toBe(true);
+
+    const noOptZone = cloneBundle();
+    noOptZone.turrets[scatterIdx] = {
+      ...scatterBase,
+      stats: { ...scatterBase.stats, optimalRangeMax: scatterBase.stats.range },
+    };
+    const noOptZoneRes = validateGameData(noOptZone);
+    expect(noOptZoneRes.ok).toBe(false);
+    expect(noOptZoneRes.errors.some((e) => e.includes('optimalRangeMax < stats.range'))).toBe(true);
+
+    const noFalloff = cloneBundle();
+    noFalloff.turrets[scatterIdx] = {
+      ...scatterBase,
+      stats: { ...scatterBase.stats, farRangeDamageMult: 1 },
+    };
+    const noFalloffRes = validateGameData(noFalloff);
+    expect(noFalloffRes.ok).toBe(false);
+    expect(noFalloffRes.errors.some((e) => e.includes('farRangeDamageMult < 1'))).toBe(true);
+
+    // 2. escalating_lance invariants: pierce >= 3, pierceDamageRamp > 0
+    const lanceIdx = TURRETS.findIndex((t) => t.delivery === 'escalating_lance');
+    expect(lanceIdx).toBeGreaterThanOrEqual(0);
+    const lanceBase = TURRETS[lanceIdx];
+    if (lanceBase === undefined) {
+      return;
+    }
+
+    const lowPierceLance = cloneBundle();
+    lowPierceLance.turrets[lanceIdx] = {
+      ...lanceBase,
+      stats: { ...lanceBase.stats, pierce: 2 },
+    };
+    const lowPierceRes = validateGameData(lowPierceLance);
+    expect(lowPierceRes.ok).toBe(false);
+    expect(lowPierceRes.errors.some((e) => e.includes('pierce >= 3'))).toBe(true);
+
+    const zeroRampLance = cloneBundle();
+    zeroRampLance.turrets[lanceIdx] = {
+      ...lanceBase,
+      stats: { ...lanceBase.stats, pierceDamageRamp: 0 },
+    };
+    const zeroRampRes = validateGameData(zeroRampLance);
+    expect(zeroRampRes.ok).toBe(false);
+    expect(zeroRampRes.errors.some((e) => e.includes('pierceDamageRamp > 0'))).toBe(true);
+
+    // 3. returning_blade invariants: fuseSec > 0, returnDamageMult > 0, pierce >= 2
+    const bladeIdx = TURRETS.findIndex((t) => t.delivery === 'returning_blade');
+    expect(bladeIdx).toBeGreaterThanOrEqual(0);
+    const bladeBase = TURRETS[bladeIdx];
+    if (bladeBase === undefined) {
+      return;
+    }
+
+    const zeroFuseBlade = cloneBundle();
+    zeroFuseBlade.turrets[bladeIdx] = {
+      ...bladeBase,
+      stats: { ...bladeBase.stats, fuseSec: 0 },
+    };
+    expect(
+      validateGameData(zeroFuseBlade).errors.some((e) => e.includes('returning_blade requires stats.fuseSec > 0')),
+    ).toBe(true);
+
+    const zeroReturnBlade = cloneBundle();
+    zeroReturnBlade.turrets[bladeIdx] = {
+      ...bladeBase,
+      stats: { ...bladeBase.stats, returnDamageMult: 0 },
+    };
+    expect(
+      validateGameData(zeroReturnBlade).errors.some((e) => e.includes('returnDamageMult > 0')),
+    ).toBe(true);
+
+    const lowPierceBlade = cloneBundle();
+    lowPierceBlade.turrets[bladeIdx] = {
+      ...bladeBase,
+      stats: { ...bladeBase.stats, pierce: 1 },
+    };
+    expect(
+      validateGameData(lowPierceBlade).errors.some((e) => e.includes('pierce >= 2')),
+    ).toBe(true);
+
+    const zeroRadiusBlade = cloneBundle();
+    zeroRadiusBlade.turrets[bladeIdx] = {
+      ...bladeBase,
+      stats: { ...bladeBase.stats, blastRadius: 0 },
+    };
+    expect(
+      validateGameData(zeroRadiusBlade).errors.some((e) =>
+        e.includes('returning_blade requires stats.blastRadius > 0'),
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects any turret whose range is shorter than the farthest ranged Ashling attackRange (anti-soft-lock)', () => {
+    const spitter = ASHLINGS.find((a) => a.archetype === 'spitter');
+    expect(spitter).toBeDefined();
+    if (spitter === undefined) {
+      return;
+    }
+
+    const mawIdx = TURRETS.findIndex((t) => t.id === 'mawbore');
+    expect(mawIdx).toBeGreaterThanOrEqual(0);
+    const mawBase = TURRETS[mawIdx];
+    if (mawBase === undefined) {
+      return;
+    }
+
+    const shortRangeBundle = cloneBundle();
+    shortRangeBundle.turrets[mawIdx] = {
+      ...mawBase,
+      stats: {
+        ...mawBase.stats,
+        range: spitter.attackRange - 40,
+      },
+    };
+    const shortRes = validateGameData(shortRangeBundle);
+    expect(shortRes.ok).toBe(false);
+    expect(shortRes.errors.some((e) => e.includes('soft-lock'))).toBe(true);
+
+    // Boundary: range === spitter.attackRange is reachable and accepted
+    const exactRangeBundle = cloneBundle();
+    exactRangeBundle.turrets[mawIdx] = {
+      ...mawBase,
+      stats: {
+        ...mawBase.stats,
+        range: spitter.attackRange,
+      },
+    };
+    expect(validateGameData(exactRangeBundle).ok).toBe(true);
+  });
+
+  it('rejects out-of-bounds values for new TurretStats fields (falloff, pierce ramp, return mult)', () => {
+    const baseTurret = TURRETS[0];
+    expect(baseTurret).toBeDefined();
+    if (baseTurret === undefined) {
+      return;
+    }
+
+    const badCases: readonly { readonly patch: Partial<TurretDef['stats']>; readonly match: string }[] = [
+      { patch: { optimalRangeMax: 0 }, match: 'optimalRangeMax' },
+      { patch: { optimalRangeMax: baseTurret.stats.range + 10 }, match: 'optimalRangeMax' },
+      { patch: { farRangeDamageMult: 0 }, match: 'farRangeDamageMult' },
+      { patch: { farRangeDamageMult: 1.2 }, match: 'farRangeDamageMult' },
+      { patch: { pierceDamageRamp: -0.1 }, match: 'pierceDamageRamp' },
+      { patch: { pierceArmorShredRamp: -0.05 }, match: 'pierceArmorShredRamp' },
+      { patch: { pierceArmorShredRamp: 1.1 }, match: 'pierceArmorShredRamp' },
+      { patch: { returnDamageMult: -0.5 }, match: 'returnDamageMult' },
+    ];
+
+    for (const c of badCases) {
+      const bundle = cloneBundle();
+      bundle.turrets[0] = {
+        ...baseTurret,
+        stats: {
+          ...baseTurret.stats,
+          ...c.patch,
+        },
+      };
+      const res = validateGameData(bundle);
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => e.includes(c.match))).toBe(true);
+    }
   });
 });

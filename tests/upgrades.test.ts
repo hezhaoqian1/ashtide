@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { UPGRADE_CARDS } from '../src/data/cards.ts';
-import type { UpgradeCardDef } from '../src/data/types.ts';
+import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
   ARMORED_ASHER_SPEC,
   ARMOR_MITIGATION_SCALE,
@@ -1694,5 +1694,77 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     deadHullState.tideState.pendingSpawns = [];
     stepTideSpawner(deadHullState, []);
     expect(deadHullState.hp).toBe(0);
+  });
+
+  it('filters out empty-effect and unimplemented future cards without partial mutation or RNG drift', () => {
+    const baseTemplate = UPGRADE_CARDS[0]!;
+    const futureEffect = {
+      kind: 'future_unimplemented_hook',
+      multiplier: 2,
+    } as unknown as CardEffect;
+
+    const emptyCard: UpgradeCardDef = {
+      ...baseTemplate,
+      id: 'future-empty-card',
+      name: '空壳卡',
+      ruleHook: {
+        ...baseTemplate.ruleHook,
+        effects: [],
+      },
+    };
+    const unknownCard: UpgradeCardDef = {
+      ...baseTemplate,
+      id: 'future-unknown-card',
+      name: '未实现新卡',
+      ruleHook: {
+        ...baseTemplate.ruleHook,
+        effects: [futureEffect],
+      },
+    };
+    const mixedCard: UpgradeCardDef = {
+      ...baseTemplate,
+      id: 'future-mixed-card',
+      name: '混合未实现卡',
+      ruleHook: {
+        ...baseTemplate.ruleHook,
+        effects: [
+          {
+            kind: 'kill_heat_vent',
+            heatRefund: 25,
+            overheatLockCutSec: 1,
+            passiveCoolMultiplier: 0.5,
+          },
+          futureEffect,
+        ],
+      },
+    };
+
+    const extendedPool: readonly UpgradeCardDef[] = [
+      emptyCard,
+      ...UPGRADE_CARDS,
+      unknownCard,
+      mixedCard,
+    ];
+
+    const baselineState = createSimState(9041);
+    const extendedState = createSimState(9041);
+
+    expect(countEligibleUpgrades(extendedState, extendedPool)).toBe(
+      countEligibleUpgrades(baselineState, UPGRADE_CARDS),
+    );
+
+    const beforeHash = hashSimState(extendedState);
+    expect(applyUpgradeCard(extendedState, emptyCard.id, extendedPool)).toBe(false);
+    expect(applyUpgradeCard(extendedState, unknownCard.id, extendedPool)).toBe(false);
+    expect(applyUpgradeCard(extendedState, mixedCard.id, extendedPool)).toBe(false);
+    expect(extendedState.appliedUpgrades).toEqual([]);
+    expect(extendedState.killHeatRefund).toBe(0);
+    expect(hashSimState(extendedState)).toBe(beforeHash);
+
+    const baselineChoices = rollUpgradeChoices(baselineState, 3, UPGRADE_CARDS);
+    const extendedChoices = rollUpgradeChoices(extendedState, 3, extendedPool);
+    expect(extendedChoices).toEqual(baselineChoices);
+    expect(extendedState.rngState).toBe(baselineState.rngState);
+    expect(hashSimState(extendedState)).toBe(hashSimState(baselineState));
   });
 });

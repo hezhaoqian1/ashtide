@@ -50,10 +50,10 @@
     1. `ballistics-trifurcate-prism`（三棱折裂 · `split_projectile`）：齐射弹道折射为 3 束 12° 扇面（中心束直击），单伤 ×0.52，贯穿 -1（最低 0 即命中 1 目标）。
     2. `chassis-kill-vent`（杀烬急冷 · `kill_heat_vent`）：被动散热降至 52%，每击杀立即排出 11 点热量并在过热锁死时削减 0.45s 锁死（先削 `overheatExtraLockTicks`，余量按 `overheatCoolRate` 折算扣热，触及解锁线即刻解锁）。
     3. `survival-redline-adrenaline`（濒死狂振 · `missing_hp_overdrive`）：炮体每损失 10% 耐久，开火射速 +22%、单发产热 +3.5%，潮间自动修复量降至 55%。
-    4. `chassis-overheat-blast`（熔芯泄爆 · `overheat_shockwave`）：进入过热瞬间向炮壁前 `380 × ROAD_TO_WORLD_SCALE`（`285 px`）释放热浪震爆（250 伤、200 路距击退、80% 破甲），派发 `overheat_blast` 事件，且过热锁死额外延长 `0.7s`（42 ticks 期间不降温）。
+    4. `chassis-overheat-blast`（熔芯泄爆 · `overheat_blast`）：进入过热瞬间向炮壁前 `380 × ROAD_TO_WORLD_SCALE`（`285 px`）释放热浪震爆（250 伤、200 路距击退、80% 破甲），派发 `overheat_blast` 事件，且过热锁死额外延长 `0.7s`（42 ticks 期间不降温）。
     5. `ballistics-ricochet-edge`（路障跳弹 · `ricochet_on_hit`）：首次直击伤害降至 64%，命中后向 `114 × 1.15`（`~131 px`）内最近未命中灰者弹跳 1 次并将反弹伤害提升至 114%。
     6. `tide-blood-surge`（催潮赌注 · `tide_rush_wager`）：刷怪节奏加速至 1.12x、灰者移速 ×1.05、越线破防伤 ×1.30；本潮零失血肃清则下潮激活 +30% 破甲、+42% 伤害超频并令下一次选卡扩为 4 选 1；有失血则清零超频并恢复 3 选 1。
-  - `rollUpgradeChoices` 按 `draftPolicy`（`minTide` / `maxStacks` / `excludedTurrets` / `exclusiveGroup`）筛选并基于 `state.rngState` Fisher-Yates 洗牌抽卡；`applyUpgradeCard` 校验可叠加、执行全部 `effects` 并推入 `state.appliedUpgrades`。
+  - `rollUpgradeChoices` 按 `draftPolicy`（`minTide` / `maxStacks` / `excludedTurrets` / `exclusiveGroup`）筛选并基于 `state.rngState` Fisher-Yates 洗牌抽卡；仅接纳 `ruleHook.effects` 非空且全部已在 `src/sim` 实现的卡（未实现的新扩展效果卡会自动跳过）；`applyUpgradeCard` 校验可执行与可叠加、执行全部 `effects` 并推入 `state.appliedUpgrades`。
 - `computeHardness(armor: number, shield: number): number` / `computeHitFlashMs(hardness: number): number`
 - `HIGHWAY_LANES` / `SPRINTER_ASHER_SPEC` / `ARMORED_ASHER_SPEC` / `makeWardenSpec(tide)` / `getDefaultTideConfig(tideNumber: number): TideConfig` / `stepTideSpawner(state, events, tideProvider?, cardPoolOverride?)`
 

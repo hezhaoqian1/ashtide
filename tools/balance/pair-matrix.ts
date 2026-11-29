@@ -4,8 +4,7 @@
  * Pure erasable TypeScript; executes directly under Node 26+.
  */
 
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { getCliArgs, isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
 import type { TurretId, UpgradeCardDef } from '../../src/data/types.ts';
 import { hashString } from './rng.ts';
 import { SKILL_PROFILES, simulateRun } from './sim.ts';
@@ -422,21 +421,8 @@ function parseCliArgs(argv: readonly string[]): {
   return { runs, seed, profile };
 }
 
-function isExecutedDirectly(metaUrl: string): boolean {
-  const entryArg = process.argv[1];
-  if (entryArg === undefined) {
-    return false;
-  }
-  const modulePath = resolve(fileURLToPath(metaUrl));
-  const invokedPath = resolve(entryArg);
-  if (process.platform === 'win32') {
-    return modulePath.toLowerCase() === invokedPath.toLowerCase();
-  }
-  return modulePath === invokedPath;
-}
-
 async function runCli(): Promise<void> {
-  const args = parseCliArgs(process.argv.slice(2));
+  const args = parseCliArgs(getCliArgs());
   const dataModule = await import('../../src/data/index.ts');
   const data: GameDataBundle = {
     turrets: dataModule.TURRETS,
@@ -460,6 +446,6 @@ async function runCli(): Promise<void> {
 if (isExecutedDirectly(import.meta.url)) {
   void runCli().catch((err: unknown) => {
     console.error(err);
-    process.exitCode = 1;
+    setCliExitCode(1);
   });
 }

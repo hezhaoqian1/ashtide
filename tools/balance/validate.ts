@@ -4,8 +4,7 @@
  * Pure erasable TypeScript; executes directly under Node 26+.
  */
 
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
 import {
   ASHLING_ARCHETYPES,
   CARD_CATEGORIES,
@@ -155,22 +154,22 @@ function validateCardEffect(
       return { hasDownside };
     }
 
-    case 'overheat_shockwave': {
+    case 'overheat_blast': {
       if (!isFiniteNum(effect.damage) || effect.damage <= 0) {
-        errors.push(`${cardContext}[overheat_shockwave]: damage must be > 0`);
+        errors.push(`${cardContext}[overheat_blast]: damage must be > 0`);
       }
       if (!isFiniteNum(effect.radius) || effect.radius <= 0 || effect.radius > ROAD_LENGTH) {
-        errors.push(`${cardContext}[overheat_shockwave]: radius must be in (0, ${ROAD_LENGTH}]`);
+        errors.push(`${cardContext}[overheat_blast]: radius must be in (0, ${ROAD_LENGTH}]`);
       }
       if (!isFiniteNum(effect.knockback) || effect.knockback < 0) {
-        errors.push(`${cardContext}[overheat_shockwave]: knockback must be >= 0`);
+        errors.push(`${cardContext}[overheat_blast]: knockback must be >= 0`);
       }
       if (!isFiniteNum(effect.armorShred) || effect.armorShred < 0 || effect.armorShred > 1) {
-        errors.push(`${cardContext}[overheat_shockwave]: armorShred must be in [0, 1]`);
+        errors.push(`${cardContext}[overheat_blast]: armorShred must be in [0, 1]`);
       }
       const hasDownside = isFiniteNum(effect.extraLockSec) && effect.extraLockSec > 0;
       if (!hasDownside) {
-        errors.push(`${cardContext}[overheat_shockwave]: extraLockSec must be > 0 to enforce trade-off`);
+        errors.push(`${cardContext}[overheat_blast]: extraLockSec must be > 0 to enforce trade-off`);
       }
       return { hasDownside };
     }
@@ -386,11 +385,38 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     if (!isFiniteNum(s.range) || s.range <= 0 || s.range > ROAD_LENGTH) {
       errors.push(`${ctx}: stats.range must be in (0, ${ROAD_LENGTH}]`);
     }
+    if (
+      !isFiniteNum(s.optimalRangeMax) ||
+      s.optimalRangeMax <= 0 ||
+      (isFiniteNum(s.range) && s.optimalRangeMax > s.range)
+    ) {
+      errors.push(`${ctx}: stats.optimalRangeMax must be in (0, stats.range]`);
+    }
+    if (
+      !isFiniteNum(s.farRangeDamageMult) ||
+      s.farRangeDamageMult <= 0 ||
+      s.farRangeDamageMult > 1
+    ) {
+      errors.push(`${ctx}: stats.farRangeDamageMult must be in (0, 1]`);
+    }
+    if (!isFiniteNum(s.pierceDamageRamp) || s.pierceDamageRamp < 0) {
+      errors.push(`${ctx}: stats.pierceDamageRamp must be >= 0`);
+    }
+    if (
+      !isFiniteNum(s.pierceArmorShredRamp) ||
+      s.pierceArmorShredRamp < 0 ||
+      s.pierceArmorShredRamp > 1
+    ) {
+      errors.push(`${ctx}: stats.pierceArmorShredRamp must be in [0, 1]`);
+    }
     if (!isFiniteNum(s.fuseSec) || s.fuseSec < 0) {
       errors.push(`${ctx}: stats.fuseSec must be >= 0`);
     }
     if (!isFiniteNum(s.blastRadius) || s.blastRadius < 0) {
       errors.push(`${ctx}: stats.blastRadius must be >= 0`);
+    }
+    if (!isFiniteNum(s.returnDamageMult) || s.returnDamageMult < 0) {
+      errors.push(`${ctx}: stats.returnDamageMult must be >= 0`);
     }
     if (!isFiniteNum(s.burnDps) || s.burnDps < 0) {
       errors.push(`${ctx}: stats.burnDps must be >= 0`);
@@ -398,6 +424,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     if (!isFiniteNum(s.burnDurationSec) || s.burnDurationSec < 0) {
       errors.push(`${ctx}: stats.burnDurationSec must be >= 0`);
     }
+
     if (turret.delivery === 'delayed_mortar') {
       if (!isFiniteNum(s.fuseSec) || s.fuseSec <= 0) {
         errors.push(`${ctx}: delayed_mortar requires stats.fuseSec > 0`);
@@ -405,9 +432,51 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       if (!isFiniteNum(s.blastRadius) || s.blastRadius <= 0) {
         errors.push(`${ctx}: delayed_mortar requires stats.blastRadius > 0`);
       }
+    } else if (turret.delivery === 'breach_scatter') {
+      if (!isFiniteNum(s.projectileCount) || s.projectileCount < 3) {
+        errors.push(`${ctx}: breach_scatter requires stats.projectileCount >= 3`);
+      }
+      if (!isFiniteNum(s.optimalRangeMax) || !isFiniteNum(s.range) || s.optimalRangeMax >= s.range) {
+        errors.push(`${ctx}: breach_scatter requires stats.optimalRangeMax < stats.range`);
+      }
+      if (!isFiniteNum(s.farRangeDamageMult) || s.farRangeDamageMult >= 1) {
+        errors.push(`${ctx}: breach_scatter requires stats.farRangeDamageMult < 1`);
+      }
+    } else if (turret.delivery === 'escalating_lance') {
+      if (!isFiniteNum(s.pierce) || s.pierce < 3) {
+        errors.push(`${ctx}: escalating_lance requires stats.pierce >= 3`);
+      }
+      if (!isFiniteNum(s.pierceDamageRamp) || s.pierceDamageRamp <= 0) {
+        errors.push(`${ctx}: escalating_lance requires stats.pierceDamageRamp > 0`);
+      }
+    } else if (turret.delivery === 'returning_blade') {
+      if (!isFiniteNum(s.fuseSec) || s.fuseSec <= 0) {
+        errors.push(`${ctx}: returning_blade requires stats.fuseSec > 0`);
+      }
+      if (!isFiniteNum(s.returnDamageMult) || s.returnDamageMult <= 0) {
+        errors.push(`${ctx}: returning_blade requires stats.returnDamageMult > 0`);
+      }
+      if (!isFiniteNum(s.pierce) || s.pierce < 2) {
+        errors.push(`${ctx}: returning_blade requires stats.pierce >= 2`);
+      }
+      if (!isFiniteNum(s.blastRadius) || s.blastRadius <= 0) {
+        errors.push(`${ctx}: returning_blade requires stats.blastRadius > 0`);
+      }
     }
+
     if ((s.burnDps > 0 && s.burnDurationSec === 0) || (s.burnDps === 0 && s.burnDurationSec > 0)) {
       warnings.push(`${ctx}: burnDps (${s.burnDps}) and burnDurationSec (${s.burnDurationSec}) mismatch`);
+    }
+    if (
+      isFiniteNum(s.farRangeDamageMult) &&
+      s.farRangeDamageMult < 1 &&
+      isFiniteNum(s.optimalRangeMax) &&
+      isFiniteNum(s.range) &&
+      s.optimalRangeMax >= s.range
+    ) {
+      warnings.push(
+        `${ctx}: farRangeDamageMult (${s.farRangeDamageMult}) has no effect when optimalRangeMax >= range`,
+      );
     }
 
     if (!isFiniteNum(turret.hull.maxHp) || turret.hull.maxHp <= 0) {
@@ -692,6 +761,25 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
+  // Cross-entity reachability check: every turret must be able to reach every stationary ranged Ashling
+  let maxAshlingAttackRange = 0;
+  let farthestAshlingId = '';
+  for (const ash of bundle.ashlings) {
+    if (isFiniteNum(ash.attackRange) && ash.attackRange > maxAshlingAttackRange) {
+      maxAshlingAttackRange = ash.attackRange;
+      farthestAshlingId = ash.id;
+    }
+  }
+  if (maxAshlingAttackRange > 0) {
+    for (const turret of bundle.turrets) {
+      if (isFiniteNum(turret.stats.range) && turret.stats.range < maxAshlingAttackRange) {
+        errors.push(
+          `turret[${turret.id}]: stats.range (${turret.stats.range}) is shorter than ashling[${farthestAshlingId}].attackRange (${maxAshlingAttackRange}), causing an unwinnable soft-lock`,
+        );
+      }
+    }
+  }
+
   // --- 4. Tides ---
   const seenTideNumbers = new Set<number>();
   if (bundle.tides.length !== EXPECTED_TIDE_COUNT) {
@@ -773,19 +861,6 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   };
 }
 
-function isExecutedDirectly(metaUrl: string): boolean {
-  const entryArg = process.argv[1];
-  if (entryArg === undefined) {
-    return false;
-  }
-  const modulePath = resolve(fileURLToPath(metaUrl));
-  const invokedPath = resolve(entryArg);
-  if (process.platform === 'win32') {
-    return modulePath.toLowerCase() === invokedPath.toLowerCase();
-  }
-  return modulePath === invokedPath;
-}
-
 async function runCli(): Promise<void> {
   const data = await import('../../src/data/index.ts');
   const result = validateGameData({
@@ -809,16 +884,16 @@ async function runCli(): Promise<void> {
     for (const error of result.errors) {
       console.error(`  - [ERR] ${error}`);
     }
-    process.exitCode = 1;
+    setCliExitCode(1);
     return;
   }
   console.log('Validation PASSED (0 errors).');
-  process.exitCode = 0;
+  setCliExitCode(0);
 }
 
 if (isExecutedDirectly(import.meta.url)) {
   void runCli().catch((err: unknown) => {
     console.error(err);
-    process.exitCode = 1;
+    setCliExitCode(1);
   });
 }
