@@ -1388,7 +1388,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(bossGroup?.spec.formIndex).toBe(1);
     expect(bossGroup?.spec.maxHp).toBe(780);
     expect(bossGroup?.spec.maxShield).toBe(218);
-    expect(bossGroup?.spec.radius).toBe(28.5);
+    expect(bossGroup?.spec.radius).toBe(44);
     expect(bossGroup?.spec.hardness).toBe(0.9);
     expect(bossGroup?.spec.shieldDamageReduction).toBe(0.48);
     expect(bossGroup?.spec.kbResist).toBe(0.85);

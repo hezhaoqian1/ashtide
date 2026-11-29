@@ -448,10 +448,15 @@ function getBossPhaseCallout(formIndex: BossFormIndex, tidebringerId?: string): 
 
 /**
  * Computes the colossal visual radius of a Boss from its simulation collision radius.
- * For Ironspine (simRadius = 28.5), returns 44px (2.59x a normal 17px crawler).
+ * Unified colossal Boss specs (simRadius >= 44, e.g. Ironspine = 44px) map 1:1 with zero double-scaling,
+ * while legacy smaller inputs (e.g. 28.5 -> 44, 28 -> 44, 34 -> 53) preserve historical scaling.
  */
 export function computeBossVisualRadius(simRadius: number): number {
-  const safeRadius = Number.isFinite(simRadius) && simRadius > 0 ? simRadius : 28.5;
+  const safeRadius =
+    Number.isFinite(simRadius) && simRadius > 0 ? simRadius : BOSS_MIN_VISUAL_RADIUS;
+  if (safeRadius >= BOSS_MIN_VISUAL_RADIUS) {
+    return Math.round(safeRadius);
+  }
   return Math.max(BOSS_MIN_VISUAL_RADIUS, Math.round(safeRadius * BOSS_VISUAL_RADIUS_SCALE));
 }
 

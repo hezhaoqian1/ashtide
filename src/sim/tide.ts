@@ -5,9 +5,11 @@ import type { FieldTuningDef, TidebringerDef, UpgradeCardDef } from '../data/typ
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
+  BOSS_COLOSSAL_RADIUS_SCALE,
   BOSS_CORRIDOR_HALF_WIDTH,
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
+  BOSS_MIN_COLOSSAL_RADIUS,
   BOSS_WARNING_LEAD_TICKS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_INTERMISSION_TICKS,
@@ -118,7 +120,11 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
   const maxHp = Math.max(1, Math.round(def.baseHp * safeScale));
   const maxShield =
     phase1.shieldGrantRatio > 0 ? Math.round(maxHp * phase1.shieldGrantRatio) : 0;
-  const radius = Number((def.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4));
+  const rawRadius = Number((def.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4));
+  const radius = Math.max(
+    BOSS_MIN_COLOSSAL_RADIUS,
+    Math.round(rawRadius * BOSS_COLOSSAL_RADIUS_SCALE),
+  );
   const stopRange =
     phase1.stopRange > 0 ? Number((phase1.stopRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
   const escortAuraRadius =
@@ -234,7 +240,10 @@ export function makeWardenSpec(tideNumber: number): AsherSpec {
     maxShield: Math.round(140 + (formIndex - 1) * 110),
     armor: Math.round(28 + (formIndex - 1) * 12),
     speed: Number((32 + (formIndex - 1) * 3.5).toFixed(2)),
-    radius: 28,
+    radius: Math.max(
+      BOSS_MIN_COLOSSAL_RADIUS,
+      Math.round(28 * BOSS_COLOSSAL_RADIUS_SCALE),
+    ),
     contactDamage: 35,
     reward: 65 + (formIndex - 1) * 35,
     isBoss: true,
@@ -399,7 +408,13 @@ export function updateTideProgress(state: SimState): void {
     state.tideProgress = 1;
     return;
   }
-  const resolved = ts.killedInTide + ts.breachedInTide;
+  let liveAshers = 0;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    if (state.ashers[i]!.hp > 0) {
+      liveAshers += 1;
+    }
+  }
+  const resolved = ts.totalToSpawn - (ts.pendingSpawns.length + liveAshers);
   state.tideProgress = clamp(resolved / ts.totalToSpawn, 0, 1);
 }
 
