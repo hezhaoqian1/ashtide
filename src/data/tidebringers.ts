@@ -1,4 +1,4 @@
-import type { TidebringerDef, TidebringerId } from './types.ts';
+import type { TidebringerDef, TidebringerId, TidebringerPresentation } from './types.ts';
 
 /**
  * Tide 5 milestone Tidebringer: 铁脊执潮者 (Ironspine Tidebringer).
@@ -12,6 +12,7 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
   name: '铁脊执潮者',
   subtitle: '焦铁脊骨',
   tideNumber: 5,
+  deathTier: 'standard',
   spawnDelaySec: 3,
   baseHp: 560,
   bodyRadius: 38,
@@ -86,12 +87,138 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
   ],
 };
 
-export const TIDEBRINGERS: readonly TidebringerDef[] = [IRONSPINE_TIDEBRINGER];
+/**
+ * Tide 10 milestone Tidebringer: 灰幕铸潮者 (Veilcaster Tidebringer).
+ * Tests target-switching discipline and ranged crossfire control:
+ *   Phase 1 (灰幕织盾): summons twin fissure-husk anchors linked by shield tether (-45% unshreddable DR until anchors fall).
+ *   Phase 2 (交叉火力): halts at mid-road (380), calls ember-spitters, and fires telegraphed 3-bolt ranged barrages.
+ *   Phase 3 (孤幕崩压): abandons standoff (stopRange 0) and advances steadily with cinder-dart flankers while firing heavier 3-bolt barrages.
+ */
+const VEILCASTER_TIDEBRINGER: TidebringerDef = {
+  id: 'tidebringer-veilcaster',
+  name: '灰幕铸潮者',
+  subtitle: '护盾织网',
+  tideNumber: 10,
+  deathTier: 'standard',
+  spawnDelaySec: 3,
+  baseHp: 420,
+  bodyRadius: 40,
+  contactDamage: 26,
+  attackCooldownSec: 2.1,
+  reward: 95,
+  threatWeight: 10,
+  phases: [
+    {
+      phaseIndex: 1,
+      name: '灰幕织盾',
+      hpThresholdRatio: 1,
+      transitionStaggerSec: 0,
+      speed: 26,
+      stopRange: 440,
+      shieldGrantRatio: 0.16,
+      shieldDamageReduction: 0.4,
+      armorHardness: 0.82,
+      knockbackResist: 0.8,
+      summon: {
+        ashlingId: 'fissure-husk',
+        onEnterCount: 2,
+        periodicCount: 1,
+        intervalSec: 11.0,
+        maxTotalSummons: 3,
+        flankOffset: 76,
+      },
+      pressure: {
+        kind: 'escort_bulwark',
+        auraRadius: 170,
+        escortDamageReduction: 0.18,
+      },
+      shieldTether: {
+        bossDamageReduction: 0.45,
+        maxLinks: 2,
+      },
+    },
+    {
+      phaseIndex: 2,
+      name: '交叉火力',
+      hpThresholdRatio: 0.65,
+      transitionStaggerSec: 0.45,
+      speed: 28,
+      stopRange: 380,
+      shieldGrantRatio: 0.1,
+      shieldDamageReduction: 0.32,
+      armorHardness: 0.5,
+      knockbackResist: 0.7,
+      summon: {
+        ashlingId: 'ember-spitter',
+        onEnterCount: 2,
+        periodicCount: 1,
+        intervalSec: 9.5,
+        maxTotalSummons: 3,
+        flankOffset: 84,
+      },
+      pressure: {
+        kind: 'ranged_barrage',
+        range: 520,
+        intervalSec: 5.2,
+        telegraphSec: 0.95,
+        projectileCount: 3,
+        damagePerHit: 2,
+      },
+    },
+    {
+      phaseIndex: 3,
+      name: '孤幕崩压',
+      hpThresholdRatio: 0.32,
+      transitionStaggerSec: 0.5,
+      speed: 34,
+      stopRange: 0,
+      shieldGrantRatio: 0.08,
+      shieldDamageReduction: 0.25,
+      armorHardness: 0.66,
+      knockbackResist: 0.75,
+      summon: {
+        ashlingId: 'cinder-dart',
+        onEnterCount: 2,
+        periodicCount: 0,
+        intervalSec: 0,
+        maxTotalSummons: 2,
+        flankOffset: 76,
+      },
+      pressure: {
+        kind: 'ranged_barrage',
+        range: 520,
+        intervalSec: 4.8,
+        telegraphSec: 0.85,
+        projectileCount: 3,
+        damagePerHit: 3,
+      },
+    },
+  ],
+};
+
+export const TIDEBRINGERS: readonly TidebringerDef[] = [
+  IRONSPINE_TIDEBRINGER,
+  VEILCASTER_TIDEBRINGER,
+];
 
 export const TIDEBRINGER_BY_ID: Readonly<Record<TidebringerId, TidebringerDef>> = {
   'tidebringer-ironspine': IRONSPINE_TIDEBRINGER,
+  'tidebringer-veilcaster': VEILCASTER_TIDEBRINGER,
 };
 
 export const TIDEBRINGER_BY_TIDE: Readonly<Record<number, TidebringerDef>> = {
   [IRONSPINE_TIDEBRINGER.tideNumber]: IRONSPINE_TIDEBRINGER,
+  [VEILCASTER_TIDEBRINGER.tideNumber]: VEILCASTER_TIDEBRINGER,
 };
+
+export function getTidebringerPresentation(def: TidebringerDef): TidebringerPresentation {
+  return {
+    id: def.id,
+    tideNumber: def.tideNumber,
+    name: def.name,
+    subtitle: def.subtitle,
+    formNames: [def.phases[0].name, def.phases[1].name, def.phases[2].name],
+    phaseThresholds: [def.phases[1].hpThresholdRatio, def.phases[2].hpThresholdRatio],
+    deathTier: def.deathTier ?? 'standard',
+  };
+}

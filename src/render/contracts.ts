@@ -16,6 +16,8 @@ export type EnemyArchetype =
 
 export type BattlePhase = 'combat' | 'upgrade' | 'boss_intro' | 'victory' | 'defeat';
 
+export type RenderThrottleTier = 0 | 1 | 2 | 3;
+
 export interface RenderRoadBounds {
   readonly left: number;
   readonly right: number;
@@ -34,6 +36,12 @@ export interface RenderTurretSnapshot {
   readonly maxHeat: number;
   readonly overheated: boolean;
   readonly weaponId: WeaponKind;
+  readonly throttleTier?: RenderThrottleTier;
+  readonly throttleLabel?: string;
+  readonly inRedlineZone?: boolean;
+  readonly redlineMinRatio?: number;
+  readonly redlineMaxRatio?: number;
+  readonly redlineDamageBonus?: number;
 }
 
 export interface RenderEnemySnapshot {
@@ -50,6 +58,16 @@ export interface RenderEnemySnapshot {
   readonly maxShield: number;
   readonly isBoss?: boolean;
   readonly hardness?: number;
+  readonly formIndex?: number;
+  readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
+  readonly telegraphProgress?: number;
+  readonly surgeActive?: boolean;
+  readonly escortAuraRadius?: number;
+  readonly phaseTransitionActive?: boolean;
+  readonly entranceActive?: boolean;
+  readonly summonerBossId?: string;
+  readonly shieldTetherActive?: boolean;
+  readonly shieldTetherCount?: number;
 }
 
 export interface RenderProjectileSnapshot {
@@ -62,6 +80,7 @@ export interface RenderProjectileSnapshot {
   readonly radius: number;
   readonly piercedCount: number;
   readonly isCrit?: boolean;
+  readonly inRedline?: boolean;
 }
 
 export interface RenderWorldSnapshot {
@@ -78,6 +97,11 @@ export interface RenderWorldSnapshot {
   readonly turret: RenderTurretSnapshot;
   readonly enemies: readonly RenderEnemySnapshot[];
   readonly projectiles: readonly RenderProjectileSnapshot[];
+  readonly bossWarningActive?: boolean;
+  readonly bossWarningProgress?: number;
+  readonly bossWarningName?: string;
+  readonly bossCorridorCenterX?: number;
+  readonly bossCorridorHalfWidth?: number;
 }
 
 export interface RenderFireEvent {
@@ -88,6 +112,7 @@ export interface RenderFireEvent {
   readonly angle: number;
   readonly recoil?: number;
   readonly isCrit?: boolean;
+  readonly inRedline?: boolean;
 }
 
 export interface RenderHitEvent {
@@ -103,6 +128,9 @@ export interface RenderHitEvent {
   readonly hardness: number;
   readonly piercedCount: number;
   readonly angle: number;
+  readonly entityX?: number;
+  readonly entityY?: number;
+  readonly entityRadius?: number;
 }
 
 export interface RenderKillEvent {
@@ -126,6 +154,12 @@ export interface RenderOverheatEvent {
   readonly maxHeat: number;
 }
 
+export interface RenderThrottleChangeEvent {
+  readonly type: 'throttle_change';
+  readonly tier: RenderThrottleTier;
+  readonly prevTier: RenderThrottleTier;
+}
+
 export interface RenderTurretHitEvent {
   readonly type: 'turret_hit';
   readonly x: number;
@@ -147,6 +181,15 @@ export interface RenderTideClearEvent {
   readonly totalTides: number;
 }
 
+export interface RenderBossWarningEvent {
+  readonly type: 'boss_warning';
+  readonly tide: number;
+  readonly name: string;
+  readonly leadTicks: number;
+  readonly corridorCenterX: number;
+  readonly corridorHalfWidth: number;
+}
+
 export interface RenderBossSpawnEvent {
   readonly type: 'boss_spawn';
   readonly targetId: string;
@@ -155,15 +198,48 @@ export interface RenderBossSpawnEvent {
   readonly tide: number;
 }
 
+export interface RenderBossPhaseChangeEvent {
+  readonly type: 'boss_phase_change';
+  readonly targetId: string;
+  readonly kind: string;
+  readonly name: string;
+  readonly fromForm: number;
+  readonly toForm: number;
+  readonly phaseName: string;
+  readonly shieldGranted: number;
+}
+
+export interface RenderBossAbilityEvent {
+  readonly type: 'boss_ability';
+  readonly targetId: string;
+  readonly kind: string;
+  readonly abilityKind:
+    | 'heat_flare'
+    | 'lunge_surge'
+    | 'summon'
+    | 'ranged_barrage'
+    | 'shield_tether'
+    | 'charge_interrupt'
+    | 'rule_override';
+  readonly phase: 'telegraph' | 'trigger';
+  readonly x: number;
+  readonly y: number;
+  readonly value: number;
+}
+
 export type RenderSimEvent =
   | RenderFireEvent
   | RenderHitEvent
   | RenderKillEvent
   | RenderOverheatEvent
+  | RenderThrottleChangeEvent
   | RenderTurretHitEvent
   | RenderTideStartEvent
   | RenderTideClearEvent
-  | RenderBossSpawnEvent;
+  | RenderBossWarningEvent
+  | RenderBossSpawnEvent
+  | RenderBossPhaseChangeEvent
+  | RenderBossAbilityEvent;
 
 export interface SimPresentationAdapter<TSimSnapshot, TSimEvent> {
   toRenderSnapshot(simSnapshot: TSimSnapshot): RenderWorldSnapshot;

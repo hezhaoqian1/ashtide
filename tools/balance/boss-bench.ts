@@ -1,0 +1,1092 @@
+/**
+ * Deterministic, zero-external-dependency headless Tidebringer encounter benchmark
+ * driven by the real src/sim/ simulation engine.
+ * Pure erasable TypeScript; executes directly under Node 26+.
+ */
+
+import {
+  FIELD_TUNING_BY_ID,
+  RULE_CARD_DRAFT_TIDES,
+  TIDEBRINGERS,
+  TIDEBRINGER_BY_TIDE,
+  TURRETS,
+  TURRET_BY_ID,
+  TURRET_IDS,
+} from '../../src/data/index.ts';
+import type { TurretDef, TurretId } from '../../src/data/index.ts';
+import {
+  TICK_RATE,
+  TOP_ENGAGE_Y,
+  TURRET_X,
+  applyFieldTuning,
+  createSimState,
+  getDefaultTideConfig,
+  getThrottleTierSpec,
+  isBossEntering,
+  stepSim,
+  turretDefToSimSpec,
+} from '../../src/sim/index.ts';
+import type {
+  Asher,
+  SimInput,
+  SimState,
+  ThrottleTier,
+} from '../../src/sim/index.ts';
+import { getCliArgs, isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
+import { hashString } from './rng.ts';
+
+export const MILESTONE_BOSS_TIDES = [5, 10, 15, 20] as const;
+export const BOSS_BENCH_MODES = ['raw', 'scaled'] as const;
+export type BossBenchMode = (typeof BOSS_BENCH_MODES)[number];
+
+const DEFAULT_RUNS_PER_PAIR = 12;
+const DEFAULT_BASE_SEED = 20261129;
+const DEFAULT_MAX_TICKS = 240 * TICK_RATE;
+const URGENT_NEAR_WALL_Y = 680;
+const IDLE_AIM_Y = 250;
+const MORTAR_WALL_MARGIN = 12;
+const TETHER_ESCORT_Y_BAND_PX = 40;
+
+const EARLY_TUNING_ORDER: readonly string[] = [
+  'tuning-barrel-rifling',
+  'tuning-feed-servo',
+  'tuning-cooling-fins',
+  'tuning-bulkhead-brace',
+];
+
+const STANDARD_TUNING_ORDER: readonly string[] = [
+  'tuning-barrel-rifling',
+  'tuning-feed-servo',
+  'tuning-cooling-fins',
+  'tuning-slag-coating',
+  'tuning-barrel-rifling',
+  'tuning-bulkhead-brace',
+  'tuning-feed-servo',
+  'tuning-cooling-fins',
+  'tuning-slag-coating',
+  'tuning-barrel-rifling',
+  'tuning-feed-servo',
+  'tuning-cooling-fins',
+  'tuning-slag-coating',
+  'tuning-bulkhead-brace',
+  'tuning-barrel-rifling',
+  'tuning-feed-servo',
+  'tuning-cooling-fins',
+  'tuning-slag-coating',
+  'tuning-barrel-rifling',
+  'tuning-feed-servo',
+  'tuning-cooling-fins',
+];
+
+export interface BossBenchmarkOptions {
+  /** Milestone or custom tide numbers to benchmark. Defaults to [5, 10, 15, 20]. */
+  readonly tides?: readonly number[];
+  /** Number of seeded encounters per (tide, turret) pair. Defaults to 12. */
+  readonly runs?: number;
+  /** Deterministic base seed. Defaults to 20261129. */
+  readonly seed?: number;
+  /** Turret filter ('all' or a specific TurretId). Defaults to 'all'. */
+  readonly turret?: TurretId | 'all';
+  /** Progression scaling mode ('scaled' applies milestone field tunings; 'raw' uses unscaled base turret). Defaults to 'scaled'. */
+  readonly mode?: BossBenchMode;
+  /** Safety tick cap per encounter (60 ticks/sec). Defaults to 14400 (240s). */
+  readonly maxTicks?: number;
+}
+
+export interface BossEncounterRunMetrics {
+  readonly tideNumber: number;
+  readonly turretId: TurretId;
+  readonly runIndex: number;
+  readonly runSeed: number;
+  readonly mode: BossBenchMode;
+  readonly appliedTunings: readonly string[];
+  readonly bossKilled: boolean;
+  readonly tideCleared: boolean;
+  readonly timedOut: boolean;
+  readonly durationSec: number;
+  readonly bossTtkSec: number | null;
+  readonly hullDamageTaken: number;
+  readonly startingMaxHp: number;
+  readonly remainingHp: number;
+  readonly reachedPhase2: boolean;
+  readonly reachedPhase3: boolean;
+  readonly peakConcurrentAshers: number;
+  readonly tetherBreakSec: number | null;
+  readonly barrageCount: number;
+  readonly chargeInterruptCount: number;
+}
+
+export interface BossTurretAggregate {
+  readonly tideNumber: number;
+  readonly turretId: TurretId;
+  readonly turretName: string;
+  readonly runs: number;
+  readonly bossKillRate: number;
+  readonly tideClearRate: number;
+  readonly avgBossTtkSec: number | null;
+  readonly avgHullDamageTaken: number;
+  readonly phase2ReachRate: number;
+  readonly phase3ReachRate: number;
+  readonly avgPeakConcurrentAshers: number;
+  readonly maxPeakConcurrentAshers: number;
+  readonly avgBarrageCount: number;
+  readonly avgTetherBreakSec: number | null;
+  readonly avgChargeInterruptCount: number;
+}
+
+export interface BossTideAggregate {
+  readonly tideNumber: number;
+  readonly tideName: string;
+  readonly bossId: string;
+  readonly bossName: string;
+  readonly isCanonicalTidebringer: boolean;
+  readonly tuningLoadout: readonly string[];
+  readonly runs: number;
+  readonly bossKillRate: number;
+  readonly tideClearRate: number;
+  readonly avgBossTtkSec: number | null;
+  readonly avgHullDamageTaken: number;
+  readonly phase2ReachRate: number;
+  readonly phase3ReachRate: number;
+  readonly avgPeakConcurrentAshers: number;
+  readonly maxPeakConcurrentAshers: number;
+  readonly avgBarrageCount: number;
+  readonly avgTetherBreakSec: number | null;
+  readonly avgChargeInterruptCount: number;
+  readonly byTurret: readonly BossTurretAggregate[];
+}
+
+export interface BossBenchmarkReport {
+  readonly tides: readonly number[];
+  readonly turretFilter: TurretId | 'all';
+  readonly runsPerPair: number;
+  readonly totalEncounters: number;
+  readonly baseSeed: number;
+  readonly mode: BossBenchMode;
+  readonly registeredTidebringers: readonly string[];
+  readonly byTide: readonly BossTideAggregate[];
+  readonly byTideAndTurret: readonly BossTurretAggregate[];
+  readonly runs: readonly BossEncounterRunMetrics[];
+  readonly fingerprintHash: string;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+}
+
+function isTurretId(value: string): value is TurretId {
+  return (TURRET_IDS as readonly string[]).includes(value);
+}
+
+function isBossBenchMode(value: string): value is BossBenchMode {
+  return value === 'raw' || value === 'scaled';
+}
+
+function normalizeSeedInt(rawSeed: number): number {
+  const truncated = Math.trunc(rawSeed);
+  return truncated === 0 ? 0 : truncated;
+}
+
+function countTuningsBeforeTide(tideNumber: number): number {
+  let count = 0;
+  for (let cleared = 1; cleared < tideNumber; cleared += 1) {
+    if (!RULE_CARD_DRAFT_TIDES.includes(cleared)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Returns the deterministic ordered list of field tuning IDs applied before the given tide
+ * under the requested scaling mode (derived directly from RULE_CARD_DRAFT_TIDES:
+ * T5=+2, T10=+4, T15=+6, T20=+9).
+ */
+export function getFieldTuningLoadoutForTide(
+  tideNumber: number,
+  mode: BossBenchMode,
+): readonly string[] {
+  if (mode === 'raw' || !Number.isFinite(tideNumber) || tideNumber <= 1) {
+    return [];
+  }
+  const safeTide = Math.trunc(tideNumber);
+  const targetCount = countTuningsBeforeTide(safeTide);
+  if (targetCount <= 0) {
+    return [];
+  }
+
+  const order = safeTide <= 5 ? EARLY_TUNING_ORDER : STANDARD_TUNING_ORDER;
+  const counts = new Map<string, number>();
+  const picks: string[] = [];
+
+  for (let i = 0; i < order.length && picks.length < targetCount; i += 1) {
+    const id = order[i]!;
+    const def = FIELD_TUNING_BY_ID[id];
+    if (def === undefined) {
+      continue;
+    }
+    const minTide = def.minTide ?? 1;
+    if (tideNumber < minTide) {
+      continue;
+    }
+    const owned = counts.get(id) ?? 0;
+    if (def.maxStacks !== undefined && owned >= def.maxStacks) {
+      continue;
+    }
+    counts.set(id, owned + 1);
+    picks.push(id);
+  }
+
+  while (picks.length < targetCount) {
+    picks.push('tuning-bulkhead-brace');
+  }
+
+  return picks;
+}
+
+export function deriveEncounterSeed(
+  baseSeed: number,
+  tideNumber: number,
+  turretId: TurretId,
+  runIndex: number,
+): number {
+  const hex = hashString(
+    `boss-bench-v1|seed=${Math.trunc(baseSeed)}|tide=${tideNumber}|turret=${turretId}|run=${runIndex}`,
+  );
+  return parseInt(hex, 16) >>> 0;
+}
+
+function isAsherEngageable(state: SimState, asher: Asher): boolean {
+  if (asher.hp <= 0) {
+    return false;
+  }
+  if (asher.y + asher.radius <= TOP_ENGAGE_Y) {
+    return false;
+  }
+  if (asher.isBoss) {
+    if (isBossEntering(asher) || (asher.phaseTransitionTicks ?? 0) > 0) {
+      return false;
+    }
+  }
+  const specRange = state.turret.spec.range ?? 0;
+  if (specRange > 0) {
+    const dist = Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y);
+    const delivery = state.turret.spec.delivery;
+    const hitAllowance =
+      delivery === 'delayed_mortar'
+        ? (state.turret.spec.blastRadius ?? 0)
+        : delivery === 'returning_blade'
+          ? Math.max(state.turret.spec.projectileRadius, state.turret.spec.blastRadius ?? 0)
+          : state.turret.spec.projectileRadius;
+    const maxReach = specRange + hitAllowance + asher.radius;
+    if (dist > maxReach) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function compareByClosestToWall(a: Asher, b: Asher): number {
+  if (a.y !== b.y) {
+    return b.y - a.y;
+  }
+  return a.id - b.id;
+}
+
+function compareTetherEscorts(a: Asher, b: Asher): number {
+  const bandA = Math.floor(a.y / TETHER_ESCORT_Y_BAND_PX);
+  const bandB = Math.floor(b.y / TETHER_ESCORT_Y_BAND_PX);
+  if (bandA !== bandB) {
+    return bandB - bandA;
+  }
+  const durA = a.hp + a.shield;
+  const durB = b.hp + b.shield;
+  if (durA !== durB) {
+    return durA - durB;
+  }
+  return a.id - b.id;
+}
+
+function compareSpitters(a: Asher, b: Asher): number {
+  const durA = a.hp + a.shield;
+  const durB = b.hp + b.shield;
+  if (durA !== durB) {
+    return durA - durB;
+  }
+  if (a.y !== b.y) {
+    return b.y - a.y;
+  }
+  return a.id - b.id;
+}
+
+/**
+ * Selects the deterministic tactical target for the current tick:
+ *  (1) Boss telegraphing `lunge_surge` (charge interrupt focus)
+ *  (2) Alive tethered escorts (`summonerBossId === boss.id`) while `boss.activeTetherCount > 0`
+ *  (3) Urgent near-wall enemies (`y > 680`), then ranged spitters
+ *  (4) Engageable boss, or closest engageable threat if boss is entering/staggered/absent
+ */
+export function selectBotTarget(state: SimState): Asher | null {
+  const ashers = state.ashers;
+  let aliveBoss: Asher | null = null;
+  let engageableBoss: Asher | null = null;
+
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (a.isBoss && a.hp > 0) {
+      if (aliveBoss === null || a.y > aliveBoss.y) {
+        aliveBoss = a;
+      }
+      if (isAsherEngageable(state, a)) {
+        if (engageableBoss === null || a.y > engageableBoss.y) {
+          engageableBoss = a;
+        }
+      }
+    }
+  }
+
+  // Priority (1): boss telegraphing lunge_surge
+  if (engageableBoss !== null && engageableBoss.telegraphKind === 'lunge_surge') {
+    return engageableBoss;
+  }
+
+  // Priority (2): snap active shield tether escorts
+  if (aliveBoss !== null && (aliveBoss.activeTetherCount ?? 0) > 0) {
+    let bestEscort: Asher | null = null;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (
+        !a.isBoss &&
+        a.summonerBossId === aliveBoss.id &&
+        isAsherEngageable(state, a)
+      ) {
+        if (bestEscort === null || compareTetherEscorts(a, bestEscort) < 0) {
+          bestEscort = a;
+        }
+      }
+    }
+    if (bestEscort !== null) {
+      return bestEscort;
+    }
+  }
+
+  // Priority (3): urgent near-wall enemies (y > 680), then ranged spitters
+  let bestUrgent: Asher | null = null;
+  let bestSpitter: Asher | null = null;
+  let closestThreat: Asher | null = null;
+
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(state, a)) {
+      continue;
+    }
+    if (closestThreat === null || compareByClosestToWall(a, closestThreat) < 0) {
+      closestThreat = a;
+    }
+    if (a.y > URGENT_NEAR_WALL_Y) {
+      if (bestUrgent === null || compareByClosestToWall(a, bestUrgent) < 0) {
+        bestUrgent = a;
+      }
+    }
+    if (!a.isBoss && a.archetype === 'spitter') {
+      if (bestSpitter === null || compareSpitters(a, bestSpitter) < 0) {
+        bestSpitter = a;
+      }
+    }
+  }
+
+  if (bestUrgent !== null) {
+    return bestUrgent;
+  }
+  if (bestSpitter !== null) {
+    return bestSpitter;
+  }
+
+  // Priority (4): focus engageable boss, or closest threat if boss is entering/staggered/absent
+  if (engageableBoss !== null) {
+    return engageableBoss;
+  }
+  return closestThreat;
+}
+
+/**
+ * Computes the deterministic throttle tier to surf the 70%–90% Redline zone:
+ * - Preemptively drop to tier 0 if any alive boss is telegraphing `heat_flare` and `heatRatio > 0.65`.
+ * - `heatRatio >= 0.85` -> tier 0
+ * - `heatRatio >= 0.72` -> tier 2 (< 0.78) or tier 1 (>= 0.78)
+ * - `heatRatio < 0.72`  -> tier 3
+ * Applies a single-shot overheat guard so high heat-per-shot weapons land inside Redline
+ * instead of jumping over 100% on a single trigger pull.
+ */
+export function chooseBotThrottleTier(state: SimState): ThrottleTier {
+  const maxHeat = state.turret.spec.maxHeat;
+  const heat = state.turret.heat;
+  const heatRatio = maxHeat > 0 ? heat / maxHeat : 0;
+
+  let bossTelegraphingHeatFlare = false;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (a.isBoss && a.hp > 0 && a.telegraphKind === 'heat_flare') {
+      bossTelegraphingHeatFlare = true;
+      break;
+    }
+  }
+
+  if (bossTelegraphingHeatFlare && heatRatio > 0.65) {
+    return 0;
+  }
+  if (heatRatio >= 0.85) {
+    return 0;
+  }
+
+  let tier: ThrottleTier;
+  if (heatRatio < 0.72) {
+    tier = 3;
+  } else if (heatRatio < 0.78) {
+    tier = 2;
+  } else {
+    tier = 1;
+  }
+
+  const baseHeatPerShot = state.turret.spec.heatPerShot;
+  if (maxHeat > 0 && baseHeatPerShot > 0) {
+    while (tier > 0) {
+      const nextHeat = heat + baseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
+      if (nextHeat < maxHeat * 0.97) {
+        break;
+      }
+      tier = (tier - 1) as ThrottleTier;
+    }
+  }
+
+  return tier;
+}
+
+export function chooseBotInput(state: SimState): SimInput {
+  const target = selectBotTarget(state);
+
+  if (target === null) {
+    return {
+      aimX: TURRET_X,
+      aimY: IDLE_AIM_Y,
+      holdFire: false,
+      throttleTier: 0,
+    };
+  }
+
+  const throttleTier = chooseBotThrottleTier(state);
+
+  let aimX = target.x;
+  let aimY = target.y;
+  if (state.turret.spec.delivery === 'delayed_mortar') {
+    const fuseSec = state.turret.spec.fuseSec ?? 0.5;
+    const maxMortarY = Math.max(TOP_ENGAGE_Y, state.world.defenseLineY - MORTAR_WALL_MARGIN);
+    aimX = clamp(target.x + target.vx * fuseSec, state.world.roadLeft, state.world.roadRight);
+    aimY = clamp(target.y + target.vy * fuseSec, TOP_ENGAGE_Y, maxMortarY);
+  }
+
+  return {
+    aimX,
+    aimY,
+    holdFire: true,
+    throttleTier,
+  };
+}
+
+export function runSingleBossEncounter(
+  tideNumber: number,
+  turretDef: TurretDef,
+  runIndex: number,
+  baseSeed: number,
+  mode: BossBenchMode,
+  maxTicks = DEFAULT_MAX_TICKS,
+): BossEncounterRunMetrics {
+  if (!Number.isInteger(tideNumber) || tideNumber < 1 || tideNumber > 1000) {
+    throw new RangeError(
+      `runSingleBossEncounter: tideNumber must be an integer in [1, 1000], got ${tideNumber}`,
+    );
+  }
+  if (!Number.isInteger(runIndex) || runIndex < 0) {
+    throw new RangeError(
+      `runSingleBossEncounter: runIndex must be an integer >= 0, got ${runIndex}`,
+    );
+  }
+  if (!Number.isFinite(baseSeed)) {
+    throw new RangeError(
+      `runSingleBossEncounter: baseSeed must be finite, got ${baseSeed}`,
+    );
+  }
+  if (!isBossBenchMode(mode)) {
+    throw new RangeError(
+      `runSingleBossEncounter: invalid mode "${String(mode)}"`,
+    );
+  }
+  if (!Number.isInteger(maxTicks) || maxTicks < 1) {
+    throw new RangeError(
+      `runSingleBossEncounter: maxTicks must be an integer >= 1, got ${maxTicks}`,
+    );
+  }
+
+  const safeSeed = normalizeSeedInt(baseSeed);
+  const runSeed = deriveEncounterSeed(safeSeed, tideNumber, turretDef.id, runIndex);
+  const turretSpec = turretDefToSimSpec(turretDef);
+
+  const state = createSimState(runSeed, {
+    turretSpec,
+    maxHp: turretDef.hull.maxHp,
+    baseArmorShred: turretDef.stats.armorShred,
+    totalTides: 1,
+    enableUpgrades: false,
+    tideProvider: () => getDefaultTideConfig(tideNumber),
+  });
+
+  const tuningLoadout = getFieldTuningLoadoutForTide(tideNumber, mode);
+  const appliedTunings: string[] = [];
+  for (let i = 0; i < tuningLoadout.length; i += 1) {
+    const tuningId = tuningLoadout[i]!;
+    if (applyFieldTuning(state, tuningId)) {
+      appliedTunings.push(tuningId);
+    }
+  }
+
+  const startingMaxHp = state.maxHp;
+
+  let bossSpawnTick: number | null = null;
+  let bossKilled = false;
+  let bossTtkSec: number | null = null;
+  let reachedPhase2 = false;
+  let reachedPhase3 = false;
+  let peakConcurrentAshers = 0;
+  let firstTetherActiveTick: number | null = null;
+  let tetherBreakSec: number | null = null;
+  let barrageCount = 0;
+  let chargeInterruptCount = 0;
+
+  for (let t = 0; t < maxTicks && state.phase === 'combat'; t += 1) {
+    const input = chooseBotInput(state);
+    const events = stepSim(state, input);
+
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i]!;
+      if (ev.type === 'boss_spawn') {
+        if (bossSpawnTick === null) {
+          bossSpawnTick = ev.tick;
+        }
+      } else if (ev.type === 'kill') {
+        if (ev.isBoss && !bossKilled) {
+          bossKilled = true;
+          bossTtkSec =
+            bossSpawnTick !== null ? (ev.tick - bossSpawnTick) / TICK_RATE : null;
+        }
+      } else if (ev.type === 'boss_phase_change') {
+        if (ev.toForm >= 2) {
+          reachedPhase2 = true;
+        }
+        if (ev.toForm >= 3) {
+          reachedPhase3 = true;
+        }
+      } else if (ev.type === 'boss_ability') {
+        if (ev.phase === 'trigger') {
+          if (ev.abilityKind === 'ranged_barrage') {
+            barrageCount += 1;
+          } else if (ev.abilityKind === 'charge_interrupt') {
+            chargeInterruptCount += 1;
+          } else if (ev.abilityKind === 'summon' && ev.value > 0) {
+            if (firstTetherActiveTick === null) {
+              for (let aIdx = 0; aIdx < state.ashers.length; aIdx += 1) {
+                const asher = state.ashers[aIdx]!;
+                if (
+                  asher.id === ev.targetId &&
+                  asher.isBoss &&
+                  (asher.shieldTetherReduction ?? 0) > 0
+                ) {
+                  firstTetherActiveTick = ev.tick;
+                  break;
+                }
+              }
+            }
+          } else if (ev.abilityKind === 'shield_tether') {
+            if (ev.value === 0 && tetherBreakSec === null) {
+              const startTick = firstTetherActiveTick ?? ev.tick;
+              tetherBreakSec = (ev.tick - startTick) / TICK_RATE;
+            } else if (ev.value > 0 && firstTetherActiveTick === null) {
+              firstTetherActiveTick = ev.tick;
+            }
+          }
+        }
+      }
+    }
+
+    let aliveCount = 0;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const asher = state.ashers[i]!;
+      if (asher.hp > 0) {
+        aliveCount += 1;
+        if (
+          firstTetherActiveTick === null &&
+          asher.isBoss &&
+          (asher.activeTetherCount ?? 0) > 0
+        ) {
+          firstTetherActiveTick = state.tick;
+        }
+      }
+    }
+    if (aliveCount > peakConcurrentAshers) {
+      peakConcurrentAshers = aliveCount;
+    }
+  }
+
+  const tideCleared = state.phase === 'victory';
+  const timedOut = state.phase === 'combat';
+  const remainingHp = Math.max(0, state.hp);
+  const hullDamageTaken = Math.max(0, startingMaxHp - remainingHp);
+
+  return {
+    tideNumber,
+    turretId: turretDef.id,
+    runIndex,
+    runSeed,
+    mode,
+    appliedTunings,
+    bossKilled,
+    tideCleared,
+    timedOut,
+    durationSec: state.tick / TICK_RATE,
+    bossTtkSec,
+    hullDamageTaken,
+    startingMaxHp,
+    remainingHp,
+    reachedPhase2,
+    reachedPhase3,
+    peakConcurrentAshers,
+    tetherBreakSec,
+    barrageCount,
+    chargeInterruptCount,
+  };
+}
+
+function aggregateMetrics(
+  entries: readonly BossEncounterRunMetrics[],
+): {
+  readonly runs: number;
+  readonly bossKillRate: number;
+  readonly tideClearRate: number;
+  readonly avgBossTtkSec: number | null;
+  readonly avgHullDamageTaken: number;
+  readonly phase2ReachRate: number;
+  readonly phase3ReachRate: number;
+  readonly avgPeakConcurrentAshers: number;
+  readonly maxPeakConcurrentAshers: number;
+  readonly avgBarrageCount: number;
+  readonly avgTetherBreakSec: number | null;
+  readonly avgChargeInterruptCount: number;
+} {
+  const count = entries.length;
+  if (count === 0) {
+    return {
+      runs: 0,
+      bossKillRate: 0,
+      tideClearRate: 0,
+      avgBossTtkSec: null,
+      avgHullDamageTaken: 0,
+      phase2ReachRate: 0,
+      phase3ReachRate: 0,
+      avgPeakConcurrentAshers: 0,
+      maxPeakConcurrentAshers: 0,
+      avgBarrageCount: 0,
+      avgTetherBreakSec: null,
+      avgChargeInterruptCount: 0,
+    };
+  }
+
+  let bossKills = 0;
+  let tideClears = 0;
+  let ttkSum = 0;
+  let ttkCount = 0;
+  let hullDmgSum = 0;
+  let p2Count = 0;
+  let p3Count = 0;
+  let peakSum = 0;
+  let peakMax = 0;
+  let barrageSum = 0;
+  let tetherSum = 0;
+  let tetherCount = 0;
+  let interruptSum = 0;
+
+  for (let i = 0; i < count; i += 1) {
+    const r = entries[i]!;
+    if (r.bossKilled) {
+      bossKills += 1;
+    }
+    if (r.tideCleared) {
+      tideClears += 1;
+    }
+    if (r.bossTtkSec !== null) {
+      ttkSum += r.bossTtkSec;
+      ttkCount += 1;
+    }
+    hullDmgSum += r.hullDamageTaken;
+    if (r.reachedPhase2) {
+      p2Count += 1;
+    }
+    if (r.reachedPhase3) {
+      p3Count += 1;
+    }
+    peakSum += r.peakConcurrentAshers;
+    if (r.peakConcurrentAshers > peakMax) {
+      peakMax = r.peakConcurrentAshers;
+    }
+    barrageSum += r.barrageCount;
+    if (r.tetherBreakSec !== null) {
+      tetherSum += r.tetherBreakSec;
+      tetherCount += 1;
+    }
+    interruptSum += r.chargeInterruptCount;
+  }
+
+  return {
+    runs: count,
+    bossKillRate: bossKills / count,
+    tideClearRate: tideClears / count,
+    avgBossTtkSec: ttkCount > 0 ? ttkSum / ttkCount : null,
+    avgHullDamageTaken: hullDmgSum / count,
+    phase2ReachRate: p2Count / count,
+    phase3ReachRate: p3Count / count,
+    avgPeakConcurrentAshers: peakSum / count,
+    maxPeakConcurrentAshers: peakMax,
+    avgBarrageCount: barrageSum / count,
+    avgTetherBreakSec: tetherCount > 0 ? tetherSum / tetherCount : null,
+    avgChargeInterruptCount: interruptSum / count,
+  };
+}
+
+export function runBossBenchmark(
+  options: BossBenchmarkOptions = {},
+): BossBenchmarkReport {
+  const rawTides = options.tides ?? MILESTONE_BOSS_TIDES;
+  if (rawTides.length === 0) {
+    throw new RangeError('runBossBenchmark: tides must contain at least one tide number');
+  }
+  const tides: number[] = [];
+  const seenTides = new Set<number>();
+  for (let i = 0; i < rawTides.length; i += 1) {
+    const t = rawTides[i]!;
+    if (!Number.isInteger(t) || t < 1 || t > 1000) {
+      throw new RangeError(
+        `runBossBenchmark: tide number must be an integer in [1, 1000], got ${t}`,
+      );
+    }
+    if (!seenTides.has(t)) {
+      seenTides.add(t);
+      tides.push(t);
+    }
+  }
+
+  const runsPerPair = options.runs ?? DEFAULT_RUNS_PER_PAIR;
+  if (!Number.isInteger(runsPerPair) || runsPerPair < 1) {
+    throw new RangeError(
+      `runBossBenchmark: runs must be an integer >= 1, got ${runsPerPair}`,
+    );
+  }
+
+  const rawSeed = options.seed ?? DEFAULT_BASE_SEED;
+  if (!Number.isFinite(rawSeed)) {
+    throw new RangeError(`runBossBenchmark: seed must be finite, got ${rawSeed}`);
+  }
+  const baseSeed = normalizeSeedInt(rawSeed);
+
+  const turretFilter: TurretId | 'all' = options.turret ?? 'all';
+  if (turretFilter !== 'all' && !isTurretId(turretFilter)) {
+    throw new RangeError(`runBossBenchmark: unknown turret "${String(turretFilter)}"`);
+  }
+
+  const mode: BossBenchMode = options.mode ?? 'scaled';
+  if (!isBossBenchMode(mode)) {
+    throw new RangeError(`runBossBenchmark: invalid mode "${String(mode)}"`);
+  }
+
+  const maxTicks = options.maxTicks ?? DEFAULT_MAX_TICKS;
+  if (!Number.isInteger(maxTicks) || maxTicks < 1) {
+    throw new RangeError(
+      `runBossBenchmark: maxTicks must be an integer >= 1, got ${maxTicks}`,
+    );
+  }
+
+  const turrets: readonly TurretDef[] =
+    turretFilter === 'all' ? TURRETS : [TURRET_BY_ID[turretFilter]];
+
+  const allRuns: BossEncounterRunMetrics[] = [];
+  const byTide: BossTideAggregate[] = [];
+  const byTideAndTurret: BossTurretAggregate[] = [];
+  const fingerprintParts: string[] = [
+    `boss-bench-v1|tides=${tides.join(',')}|runs=${runsPerPair}|seed=${baseSeed}|turret=${turretFilter}|mode=${mode}|maxTicks=${maxTicks}`,
+  ];
+
+  for (let ti = 0; ti < tides.length; ti += 1) {
+    const tideNumber = tides[ti]!;
+    const tideConfig = getDefaultTideConfig(tideNumber);
+    const tidebringerDef = TIDEBRINGER_BY_TIDE[tideNumber];
+    const bossGroup = tideConfig.groups.find((g) => g.spec.isBoss);
+    const bossId = tidebringerDef?.id ?? bossGroup?.spec.id ?? 'none';
+    const bossName = tidebringerDef?.name ?? bossGroup?.spec.name ?? '无执潮者';
+    const tuningLoadout = getFieldTuningLoadoutForTide(tideNumber, mode);
+
+    const tideRuns: BossEncounterRunMetrics[] = [];
+    const tideTurretAggs: BossTurretAggregate[] = [];
+
+    for (let wi = 0; wi < turrets.length; wi += 1) {
+      const turretDef = turrets[wi]!;
+      const pairRuns: BossEncounterRunMetrics[] = [];
+
+      for (let runIndex = 0; runIndex < runsPerPair; runIndex += 1) {
+        const metrics = runSingleBossEncounter(
+          tideNumber,
+          turretDef,
+          runIndex,
+          baseSeed,
+          mode,
+          maxTicks,
+        );
+        pairRuns.push(metrics);
+        tideRuns.push(metrics);
+        allRuns.push(metrics);
+        fingerprintParts.push(
+          `${tideNumber}:${turretDef.id}:${runIndex}:${metrics.bossKilled ? 1 : 0}:${metrics.tideCleared ? 1 : 0}:${metrics.timedOut ? 1 : 0}:${metrics.durationSec.toFixed(3)}:${metrics.remainingHp.toFixed(2)}:${metrics.bossTtkSec?.toFixed(3) ?? 'n'}:${metrics.hullDamageTaken.toFixed(2)}:${metrics.reachedPhase2 ? 1 : 0}${metrics.reachedPhase3 ? 1 : 0}:${metrics.peakConcurrentAshers}:${metrics.barrageCount}:${metrics.tetherBreakSec?.toFixed(3) ?? 'n'}:${metrics.chargeInterruptCount}`,
+        );
+      }
+
+      const agg = aggregateMetrics(pairRuns);
+      const turretAgg: BossTurretAggregate = {
+        tideNumber,
+        turretId: turretDef.id,
+        turretName: turretDef.name,
+        ...agg,
+      };
+      tideTurretAggs.push(turretAgg);
+      byTideAndTurret.push(turretAgg);
+    }
+
+    const tideAgg = aggregateMetrics(tideRuns);
+    byTide.push({
+      tideNumber,
+      tideName: tideConfig.name,
+      bossId,
+      bossName,
+      isCanonicalTidebringer: tidebringerDef !== undefined,
+      tuningLoadout,
+      ...tideAgg,
+      byTurret: tideTurretAggs,
+    });
+  }
+
+  return {
+    tides,
+    turretFilter,
+    runsPerPair,
+    totalEncounters: allRuns.length,
+    baseSeed,
+    mode,
+    registeredTidebringers: TIDEBRINGERS.map((b) => `T${b.tideNumber}:${b.id}`),
+    byTide,
+    byTideAndTurret,
+    runs: allRuns,
+    fingerprintHash: hashString(fingerprintParts.join('|')),
+  };
+}
+
+function fmtPct(rate: number): string {
+  return `${(rate * 100).toFixed(1)}%`;
+}
+
+function fmtOptSec(value: number | null): string {
+  return value !== null ? `${value.toFixed(2)}s` : '—';
+}
+
+function fmtTuningSummary(loadout: readonly string[]): string {
+  if (loadout.length === 0) {
+    return 'none (raw)';
+  }
+  const counts = new Map<string, number>();
+  for (let i = 0; i < loadout.length; i += 1) {
+    const id = loadout[i]!;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const parts: string[] = [];
+  for (const [id, count] of counts.entries()) {
+    const shortName = id.startsWith('tuning-') ? id.slice('tuning-'.length) : id;
+    parts.push(count > 1 ? `${shortName}×${count}` : shortName);
+  }
+  return `+${loadout.length} (${parts.join(', ')})`;
+}
+
+export function formatBossBenchmarkMarkdown(
+  report: BossBenchmarkReport,
+  elapsedMs?: number,
+): string {
+  const lines: string[] = [];
+  lines.push('## Ashtide Headless Tidebringer Benchmark');
+  lines.push('');
+  lines.push(
+    `- **Mode**: \`${report.mode}\` | **Tides**: ${report.tides.map((t) => `T${t}`).join(', ')} | **Turret**: \`${report.turretFilter}\` | **Runs/Pair**: ${report.runsPerPair} (Total: ${report.totalEncounters})`,
+  );
+  lines.push(
+    `- **Seed**: ${report.baseSeed} | **Fingerprint**: \`${report.fingerprintHash}\`${elapsedMs !== undefined ? ` | **Elapsed**: ${elapsedMs.toFixed(0)}ms` : ''}`,
+  );
+  lines.push(
+    `- **Registered Tidebringers**: ${report.registeredTidebringers.length > 0 ? report.registeredTidebringers.map((s) => `\`${s}\``).join(', ') : 'none'}`,
+  );
+  lines.push(
+    `- **Scaling Loadouts** (\`applyFieldTuning\`): ${report.byTide.map((t) => `T${t.tideNumber}=${fmtTuningSummary(t.tuningLoadout)}`).join(' | ')}`,
+  );
+  lines.push('');
+
+  lines.push('### Per-Tide Aggregate');
+  lines.push('');
+  lines.push(
+    '| Tide | Boss | Kill Rate | Tide Clear | Avg Boss TTK | Avg Hull Dmg | P2 / P3 Reach | Peak Conc (Avg/Max) | Avg Barrages | Tether Break | Avg Interrupts |',
+  );
+  lines.push(
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+  );
+  for (let i = 0; i < report.byTide.length; i += 1) {
+    const t = report.byTide[i]!;
+    const bossLabel =
+      t.isCanonicalTidebringer || t.bossId === 'none'
+        ? `${t.bossName} (\`${t.bossId}\`)`
+        : `${t.bossName} (\`${t.bossId}\`*)`;
+    lines.push(
+      `| T${t.tideNumber} | ${bossLabel} | ${fmtPct(t.bossKillRate)} | ${fmtPct(t.tideClearRate)} | ${fmtOptSec(t.avgBossTtkSec)} | ${t.avgHullDamageTaken.toFixed(1)} | ${fmtPct(t.phase2ReachRate)} / ${fmtPct(t.phase3ReachRate)} | ${t.avgPeakConcurrentAshers.toFixed(1)} / ${t.maxPeakConcurrentAshers} | ${t.avgBarrageCount.toFixed(2)} | ${fmtOptSec(t.avgTetherBreakSec)} | ${t.avgChargeInterruptCount.toFixed(2)} |`,
+    );
+  }
+
+  lines.push('');
+  lines.push('### Tide × Turret Breakdown');
+  lines.push('');
+  lines.push(
+    '| Tide | Turret | Kill Rate | Tide Clear | Avg Boss TTK | Avg Hull Dmg | P2 / P3 Reach | Peak Conc (Avg/Max) | Avg Barrages | Tether Break | Avg Interrupts |',
+  );
+  lines.push(
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+  );
+  for (let i = 0; i < report.byTideAndTurret.length; i += 1) {
+    const row = report.byTideAndTurret[i]!;
+    lines.push(
+      `| T${row.tideNumber} | \`${row.turretId}\` (${row.turretName}) | ${fmtPct(row.bossKillRate)} | ${fmtPct(row.tideClearRate)} | ${fmtOptSec(row.avgBossTtkSec)} | ${row.avgHullDamageTaken.toFixed(1)} | ${fmtPct(row.phase2ReachRate)} / ${fmtPct(row.phase3ReachRate)} | ${row.avgPeakConcurrentAshers.toFixed(1)} / ${row.maxPeakConcurrentAshers} | ${row.avgBarrageCount.toFixed(2)} | ${fmtOptSec(row.avgTetherBreakSec)} | ${row.avgChargeInterruptCount.toFixed(2)} |`,
+    );
+  }
+
+  if (report.byTide.some((t) => !t.isCanonicalTidebringer && t.bossId !== 'none')) {
+    lines.push('');
+    lines.push(
+      '_Note: `*` indicates a fallback warden (not yet registered in `TIDEBRINGER_BY_TIDE`)._',
+    );
+  }
+
+  return lines.join('\n');
+}
+
+export function parseBossBenchCliArgs(argv: readonly string[]): BossBenchmarkOptions {
+  let tides: readonly number[] | undefined;
+  let runs: number | undefined;
+  let seed: number | undefined;
+  let turret: TurretId | 'all' | undefined;
+  let mode: BossBenchMode | undefined;
+  let maxTicks: number | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg.startsWith('--tide=')) {
+      const raw = arg.slice('--tide='.length).trim();
+      if (raw === 'all') {
+        tides = MILESTONE_BOSS_TIDES;
+      } else {
+        if (raw.length === 0) {
+          throw new Error(`Invalid --tide value: ${arg}`);
+        }
+        const parts = raw.split(',');
+        const parsed: number[] = [];
+        for (let p = 0; p < parts.length; p += 1) {
+          const piece = parts[p]!.trim();
+          const val = Number(piece);
+          if (piece.length === 0 || !Number.isInteger(val) || val < 1 || val > 1000) {
+            throw new Error(`Invalid --tide value: ${arg}`);
+          }
+          parsed.push(val);
+        }
+        tides = parsed;
+      }
+    } else if (arg.startsWith('--runs=')) {
+      const raw = arg.slice('--runs='.length).trim();
+      const val = Number(raw);
+      if (raw.length === 0 || !Number.isInteger(val) || val < 1) {
+        throw new Error(`Invalid --runs value: ${arg}`);
+      }
+      runs = val;
+    } else if (arg.startsWith('--seed=')) {
+      const raw = arg.slice('--seed='.length).trim();
+      const val = Number(raw);
+      if (raw.length === 0 || !Number.isFinite(val)) {
+        throw new Error(`Invalid --seed value: ${arg}`);
+      }
+      seed = normalizeSeedInt(val);
+    } else if (arg.startsWith('--turret=')) {
+      const raw = arg.slice('--turret='.length).trim();
+      if (raw === 'all') {
+        turret = 'all';
+      } else if (isTurretId(raw)) {
+        turret = raw;
+      } else {
+        throw new Error(
+          `Invalid --turret value: ${arg} (expected "all" or one of ${TURRET_IDS.join(', ')})`,
+        );
+      }
+    } else if (arg.startsWith('--mode=')) {
+      const raw = arg.slice('--mode='.length).trim();
+      if (!isBossBenchMode(raw)) {
+        throw new Error(`Invalid --mode value: ${arg} (expected "raw" or "scaled")`);
+      }
+      mode = raw;
+    } else if (arg.startsWith('--max-ticks=')) {
+      const raw = arg.slice('--max-ticks='.length).trim();
+      const val = Number(raw);
+      if (raw.length === 0 || !Number.isInteger(val) || val < 1) {
+        throw new Error(`Invalid --max-ticks value: ${arg}`);
+      }
+      maxTicks = val;
+    } else {
+      throw new Error(`Unknown CLI argument: ${arg}`);
+    }
+  }
+
+  return {
+    ...(tides !== undefined ? { tides } : {}),
+    ...(runs !== undefined ? { runs } : {}),
+    ...(seed !== undefined ? { seed } : {}),
+    ...(turret !== undefined ? { turret } : {}),
+    ...(mode !== undefined ? { mode } : {}),
+    ...(maxTicks !== undefined ? { maxTicks } : {}),
+  };
+}
+
+function runCli(): void {
+  const options = parseBossBenchCliArgs(getCliArgs());
+  const t0 = performance.now();
+  const report = runBossBenchmark(options);
+  const elapsedMs = performance.now() - t0;
+  console.log(formatBossBenchmarkMarkdown(report, elapsedMs));
+}
+
+if (isExecutedDirectly(import.meta.url)) {
+  try {
+    runCli();
+  } catch (err: unknown) {
+    console.error(err);
+    setCliExitCode(1);
+  }
+}

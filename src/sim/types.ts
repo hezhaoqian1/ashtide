@@ -1,4 +1,31 @@
-import type { UpgradeCardDef } from '../data/types.ts';
+import type {
+  FieldTuningDef,
+  RecoilTier,
+  TideDraftKind,
+  TidebringerId,
+  TurretDelivery,
+  UpgradeCardDef,
+} from '../data/types.ts';
+
+export type {
+  FieldTuningDef,
+  RecoilTier,
+  TideDraftKind,
+  TidebringerId,
+  TidebringerPhaseIndex,
+  TurretDelivery,
+} from '../data/types.ts';
+
+export type BossTelegraphKind = 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
+export type BossAbilityKind =
+  | 'heat_flare'
+  | 'lunge_surge'
+  | 'summon'
+  | 'ranged_barrage'
+  | 'shield_tether'
+  | 'charge_interrupt'
+  | 'rule_override';
+export type BossAbilityPhase = 'telegraph' | 'trigger';
 
 export type AsherArchetype =
   | 'crawler'
@@ -24,11 +51,31 @@ export interface WorldBounds {
   readonly defenseLineY: number;
 }
 
+export type ThrottleTier = 0 | 1 | 2 | 3;
+export type ThrottleTierId = 'cool' | 'standard' | 'rapid' | 'overclock';
+
+export interface ThrottleTierSpec {
+  readonly tier: ThrottleTier;
+  readonly id: ThrottleTierId;
+  readonly label: string;
+  readonly fireRateMult: number;
+  readonly heatPerShotMult: number;
+}
+
 export interface SimInput {
   readonly aimX: number;
   readonly aimY: number;
   readonly holdFire?: boolean;
   readonly selectedCardIndex?: number | null;
+  readonly throttleTier?: ThrottleTier | null;
+  readonly throttleDelta?: number;
+}
+
+export type BladePhase = 'outbound' | 'hover' | 'return';
+
+export interface TurretFeelSpec {
+  readonly hitstopMs: number;
+  readonly recoilTier: RecoilTier;
 }
 
 export interface TurretSpec {
@@ -48,6 +95,30 @@ export interface TurretSpec {
   readonly coolRate: number;
   readonly overheatCoolRate: number;
   readonly overheatUnlockRatio: number;
+  readonly delivery?: TurretDelivery;
+  readonly knockback?: number;
+  readonly heatSpreadRad?: number;
+  readonly range?: number;
+  readonly optimalRangeMax?: number;
+  readonly farRangeDamageMult?: number;
+  readonly pierceDamageRamp?: number;
+  readonly pierceArmorShredRamp?: number;
+  readonly fuseSec?: number;
+  readonly blastRadius?: number;
+  readonly returnDamageMult?: number;
+  readonly burnDps?: number;
+  readonly burnDurationSec?: number;
+  readonly feel?: TurretFeelSpec;
+}
+
+export interface BulwarkAuraSpec {
+  readonly radius: number;
+  readonly damageReduction: number;
+}
+
+export interface EnrageSpec {
+  readonly hpThresholdRatio: number;
+  readonly speedMultiplier: number;
 }
 
 export interface AsherSpec {
@@ -63,6 +134,22 @@ export interface AsherSpec {
   readonly reward: number;
   readonly isBoss?: boolean;
   readonly formIndex?: number;
+  readonly tidebringerId?: TidebringerId;
+  readonly hardness?: number;
+  readonly shieldDamageReduction?: number;
+  readonly kbResist?: number;
+  readonly stopRange?: number;
+  readonly escortAuraRadius?: number;
+  readonly escortDamageReduction?: number;
+  readonly shieldTetherReduction?: number;
+  readonly shieldTetherMaxLinks?: number;
+  readonly splitIntoId?: string;
+  readonly splitCount?: number;
+  readonly attackCooldownSec?: number;
+  readonly turretHeatOnHit?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly bulwarkAura?: BulwarkAuraSpec;
+  readonly enrage?: EnrageSpec;
 }
 
 export interface TideSpawnGroup {
@@ -95,11 +182,15 @@ export interface TideState {
   spawnedCount: number;
   killedInTide: number;
   breachedInTide: number;
+  hullLossInTide?: number;
   intermissionTicksLeft: number;
   intermissionDurationTicks: number;
   pendingUpgradeAfterClear: boolean;
   tideTick: number;
   pendingSpawns: PendingSpawn[];
+  bossWarningTicksLeft: number;
+  bossWarningName: string;
+  bossWarningEmitted: boolean;
 }
 
 export interface TurretState {
@@ -108,11 +199,20 @@ export interface TurretState {
   aimAngle: number;
   spec: TurretSpec;
   fireCooldown: number;
+  fireCooldownTier?: ThrottleTier;
   heat: number;
   overheated: boolean;
   overheatExtraLockTicks: number;
+  overheatCycleInitialLockSec?: number;
+  overheatCycleLockCutUsedSec?: number;
   recoil: number;
   shotsFired: number;
+  throttleTier: ThrottleTier;
+  throttleLabel: string;
+  inRedlineZone: boolean;
+  redlineMinRatio: number;
+  redlineMaxRatio: number;
+  redlineDamageBonus: number;
 }
 
 export interface Asher {
@@ -131,12 +231,44 @@ export interface Asher {
   maxShield: number;
   armor: number;
   hardness: number;
+  baseHardness?: number;
   speed: number;
   contactDamage: number;
   reward: number;
   isBoss: boolean;
   formIndex: number;
   hitFlashMs: number;
+  entranceComplete?: boolean;
+  tidebringerId?: TidebringerId;
+  phaseTransitionTicks?: number;
+  stopRange?: number;
+  shieldDamageReduction?: number;
+  kbResist?: number;
+  escortAuraRadius?: number;
+  escortDamageReduction?: number;
+  pressureCooldownTicks?: number;
+  telegraphKind?: BossTelegraphKind;
+  telegraphTicksLeft?: number;
+  telegraphTotalTicks?: number;
+  surgeTicksLeft?: number;
+  summonCooldownTicks?: number;
+  summonedInPhaseCount?: number;
+  summonerBossId?: number;
+  phase1SummonTriggered?: boolean;
+  shieldTetherReduction?: number;
+  shieldTetherMaxLinks?: number;
+  activeTetherCount?: number;
+  splitIntoId?: string;
+  splitCount?: number;
+  rangedCooldownTicks?: number;
+  rangedAttackIntervalTicks?: number;
+  turretHeatOnHit?: number;
+  selfDestructOnAttack?: boolean;
+  bulwarkAura?: BulwarkAuraSpec;
+  enrage?: EnrageSpec;
+  enraged?: boolean;
+  snareTicksLeft?: number;
+  snareSpeedMult?: number;
 }
 
 export interface Projectile {
@@ -152,18 +284,62 @@ export interface Projectile {
   damage: number;
   baseDamage: number;
   isCrit: boolean;
+  inRedline?: boolean;
   pierceLeft: number;
   piercedCount: number;
   bouncesLeft: number;
   bouncedCount: number;
+  armorShredBonus?: number;
+  armorShredMult?: number;
   hitIds: number[];
   lifeTicks: number;
+  delivery?: TurretDelivery;
+  originX?: number;
+  originY?: number;
+  traveledDist?: number;
+  maxRange?: number;
+  optimalRangeMax?: number;
+  farRangeDamageMult?: number;
+  knockback?: number;
+  pierceDamageRamp?: number;
+  pierceArmorShredRamp?: number;
+  targetX?: number;
+  targetY?: number;
+  fuseTicks?: number;
+  fuseRemainingTicks?: number;
+  mortarProgress?: number;
+  blastRadius?: number;
+  burnDps?: number;
+  burnDurationTicks?: number;
+  bladePhase?: BladePhase;
+  hoverTicksLeft?: number;
+  returnDamageMult?: number;
+  returnFlankSign?: number;
+  returnProgress?: number;
+  returnTotalTicks?: number;
+  returnStartX?: number;
+  returnStartY?: number;
+  bladeMaxPierce?: number;
 }
 
-export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐';
+export interface BurnZone {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  dps: number;
+  armorShred?: number;
+  remainingTicks: number;
+  maxTicks: number;
+}
+
+export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
 
 export interface CardModifiers {
   killOverheatCutSec: number;
+  killOverheatMaxLockCutRatio: number;
+  killHeatRefundMaxPerSec: number;
+  killHeatRefundBudget: number;
   missingHpFireRatePer10Pct: number;
   missingHpHeatPer10Pct: number;
   tideRepairMultiplier: number;
@@ -179,12 +355,49 @@ export interface CardModifiers {
   spawnRateMultiplier: number;
   enemySpeedMultiplier: number;
   breachDamageMultiplier: number;
+  cleanClearMaxHullLossRatio: number;
   cleanClearArmorShredBonus: number;
   cleanClearDamageBonus: number;
   cleanClearExtraDraftChoices: number;
   activeTideArmorShredBonus: number;
   activeTideDamageBonus: number;
   pendingDraftChoicesCount: number;
+  tuningDamageBonus: number;
+  tuningFireRateBonus: number;
+  tuningCoolRateBonus: number;
+  baseArmorShred: number;
+  coldBoreColdThreshold: number;
+  coldBoreColdDamageMult: number;
+  coldBoreColdArmorShredBonus: number;
+  coldBoreHotThreshold: number;
+  coldBoreHotDamageMult: number;
+  corpseShrapnelRadius: number;
+  corpseShrapnelMaxHpRatio: number;
+  corpseShrapnelArmorShred: number;
+  corpseHealthyThreshold: number;
+  corpseHealthyDamageMult: number;
+  fieldRepairHoldDelaySec: number;
+  fieldRepairPerSec: number;
+  fieldRepairHoldTicks: number;
+  enemyHpMultiplier: number;
+  incomingDamageMultiplier: number;
+  hasAlternatingPolarity: boolean;
+  oddDamageMult: number;
+  oddArmorShredBonus: number;
+  oddKnockbackMult: number;
+  evenDamageMult: number;
+  evenKnockbackMult: number;
+  evenArmorShredMult: number;
+  snareSlowSpeedMult: number;
+  snareDurationSec: number;
+  snareKnockbackMult: number;
+  snareDirectDamageMult: number;
+  longRangeFarThreshold: number;
+  longRangeFarDamageMult: number;
+  longRangeFarCritBonus: number;
+  longRangeNearThreshold: number;
+  longRangeNearDamageMult: number;
+  spawnWidthMultiplier: number;
 }
 
 export interface UpgradeChoiceView {
@@ -192,6 +405,7 @@ export interface UpgradeChoiceView {
   readonly name: string;
   readonly category: string;
   readonly summary: string;
+  readonly kind?: TideDraftKind;
 }
 
 export interface RunSummary {
@@ -211,6 +425,8 @@ export interface FireEvent {
   readonly muzzleY: number;
   readonly angle: number;
   readonly heatRatio: number;
+  readonly inRedline?: boolean;
+  readonly delivery?: TurretDelivery;
 }
 
 export interface HitEvent {
@@ -252,12 +468,30 @@ export interface OverheatEvent {
   readonly entered: boolean;
 }
 
+export interface ThrottleChangeEvent {
+  readonly type: 'throttle_change';
+  readonly tick: number;
+  readonly tier: ThrottleTier;
+  readonly prevTier: ThrottleTier;
+}
+
 export interface OverheatBlastEvent {
   readonly type: 'overheat_blast';
   readonly tick: number;
   readonly x: number;
   readonly y: number;
   readonly radius: number;
+  readonly hitCount: number;
+}
+
+export interface MortarDetonateEvent {
+  readonly type: 'mortar_detonate';
+  readonly tick: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly damage: number;
+  readonly burnDurationTicks: number;
   readonly hitCount: number;
 }
 
@@ -285,6 +519,16 @@ export interface TideClearEvent {
   readonly tide: number;
 }
 
+export interface BossWarningEvent {
+  readonly type: 'boss_warning';
+  readonly tick: number;
+  readonly tide: number;
+  readonly name: string;
+  readonly leadTicks: number;
+  readonly corridorCenterX: number;
+  readonly corridorHalfWidth: number;
+}
+
 export interface BossSpawnEvent {
   readonly type: 'boss_spawn';
   readonly tick: number;
@@ -295,10 +539,35 @@ export interface BossSpawnEvent {
   readonly y: number;
 }
 
+export interface BossPhaseChangeEvent {
+  readonly type: 'boss_phase_change';
+  readonly tick: number;
+  readonly targetId: number;
+  readonly kind: string;
+  readonly name: string;
+  readonly fromForm: number;
+  readonly toForm: number;
+  readonly phaseName: string;
+  readonly shieldGranted: number;
+}
+
+export interface BossAbilityEvent {
+  readonly type: 'boss_ability';
+  readonly tick: number;
+  readonly targetId: number;
+  readonly kind: string;
+  readonly abilityKind: BossAbilityKind;
+  readonly phase: BossAbilityPhase;
+  readonly x: number;
+  readonly y: number;
+  readonly value: number;
+}
+
 export interface UpgradeOfferedEvent {
   readonly type: 'upgrade_offered';
   readonly tick: number;
   readonly tide: number;
+  readonly draftKind?: TideDraftKind;
   readonly choices: readonly UpgradeChoiceView[];
 }
 
@@ -306,6 +575,7 @@ export interface UpgradePickedEvent {
   readonly type: 'upgrade_picked';
   readonly tick: number;
   readonly tide: number;
+  readonly draftKind?: TideDraftKind;
   readonly cardId: string;
   readonly cardName: string;
   readonly choiceIndex: number;
@@ -325,11 +595,16 @@ export type SimEvent =
   | HitEvent
   | KillEvent
   | OverheatEvent
+  | ThrottleChangeEvent
   | OverheatBlastEvent
+  | MortarDetonateEvent
   | TurretHitEvent
   | TideStartEvent
   | TideClearEvent
+  | BossWarningEvent
   | BossSpawnEvent
+  | BossPhaseChangeEvent
+  | BossAbilityEvent
   | UpgradeOfferedEvent
   | UpgradePickedEvent
   | RunEndEvent;
@@ -353,13 +628,16 @@ export interface SimState {
   turret: TurretState;
   ashers: Asher[];
   projectiles: Projectile[];
+  burnZones: BurnZone[];
   enableUpgrades: boolean;
   appliedUpgrades: string[];
+  ownedTuningCounts: Record<string, number>;
   killHeatRefund: number;
   clearHealAmount: number;
   rewardMultiplier: number;
   cardMods: CardModifiers;
   upgradeChoices: readonly UpgradeChoiceView[];
+  activeDraftKind: TideDraftKind | null;
   summary: RunSummary | null;
   nextEntityId: number;
   lastEvents: SimEvent[];
@@ -371,7 +649,10 @@ export interface CreateSimOptions {
   readonly turretSpec?: TurretSpec;
   readonly totalTides?: number;
   readonly maxHp?: number;
+  readonly clearHealAmount?: number;
+  readonly baseArmorShred?: number;
   readonly enableUpgrades?: boolean;
   readonly tideProvider?: TideProvider;
   readonly upgradeCards?: readonly UpgradeCardDef[];
+  readonly fieldTunings?: readonly FieldTuningDef[];
 }

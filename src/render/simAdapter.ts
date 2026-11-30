@@ -1,3 +1,5 @@
+import { BOSS_CORRIDOR_HALF_WIDTH, BOSS_WARNING_LEAD_TICKS } from '../sim/constants';
+import { isBossEntering } from '../sim/tide';
 import type {
   AsherArchetype,
   SimEvent,
@@ -15,6 +17,12 @@ import type {
   WeaponKind,
 } from './contracts';
 
+export interface SimEnemyAnchor {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
 export interface SimEventAdapterContext {
   readonly turretX: number;
   readonly turretY: number;
@@ -23,19 +31,23 @@ export interface SimEventAdapterContext {
   readonly tide: number;
   readonly totalTides: number;
   readonly enemyKinds?: ReadonlyMap<number, EnemyArchetype>;
+  readonly enemyAnchors?: ReadonlyMap<number, SimEnemyAnchor>;
 }
 
-function mapWeaponKind(weaponId: string): WeaponKind {
-  switch (weaponId) {
+export function mapWeaponKind(weaponId: string): WeaponKind {
+  switch (weaponId.toLowerCase()) {
     case 'heavy_cannon':
     case 'ridgebreaker':
       return 'heavy_cannon';
     case 'scattergun':
     case 'scatter_gun':
+    case 'mawbore':
       return 'scattergun';
     case 'pierce_lance':
+    case 'ashlance':
       return 'pierce_lance';
     case 'boomerang_blade':
+    case 'tidereel':
       return 'boomerang_blade';
     case 'incendiary_mortar':
     case 'cinderlob':
@@ -77,20 +89,40 @@ export function mapKillEnemyKind(
     return 'splitter';
   }
   const normalized = kind.toLowerCase();
-  if (normalized.includes('warden') || normalized.includes('boss')) {
+  if (
+    normalized.includes('warden') ||
+    normalized.includes('boss') ||
+    normalized.includes('tidebringer')
+  ) {
     return 'boss';
   }
-  if (normalized.includes('sprinter') || normalized.includes('rusher')) {
+  if (
+    normalized.includes('sprinter') ||
+    normalized.includes('rusher') ||
+    normalized.includes('dart') ||
+    normalized.includes('mite')
+  ) {
     return 'rusher';
   }
-  if (normalized.includes('armored') || normalized.includes('shield')) {
+  if (
+    normalized.includes('armored') ||
+    normalized.includes('shield') ||
+    normalized.includes('carapace')
+  ) {
     return 'armored';
   }
-  if (normalized.includes('splitter')) {
+  if (
+    normalized.includes('splitter') ||
+    normalized.includes('fissure') ||
+    normalized.includes('husk')
+  ) {
     return 'splitter';
   }
   if (normalized.includes('spitter')) {
     return 'spitter';
+  }
+  if (normalized.includes('crawler') || normalized.includes('dragger')) {
+    return 'crawler';
   }
   return 'crawler';
 }
@@ -116,8 +148,10 @@ function extractContext(
   }
   if ('turret' in source) {
     const enemyKinds = new Map<number, EnemyArchetype>();
+    const enemyAnchors = new Map<number, SimEnemyAnchor>();
     for (const asher of source.ashers) {
       enemyKinds.set(asher.id, mapEnemyArchetype(asher.archetype, asher.isBoss));
+      enemyAnchors.set(asher.id, { x: asher.x, y: asher.y, radius: asher.radius });
     }
     return {
       turretX: source.turret.x,
@@ -127,27 +161,63 @@ function extractContext(
       tide: source.tide,
       totalTides: source.totalTides,
       enemyKinds,
+      enemyAnchors,
     };
   }
   return source;
 }
 
 export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnapshot {
-  const enemies: RenderEnemySnapshot[] = state.ashers.map((asher) => ({
-    id: String(asher.id),
-    kind: mapEnemyArchetype(asher.archetype, asher.isBoss),
-    x: asher.x,
-    y: asher.y,
-    vx: asher.vx,
-    vy: asher.vy,
-    radius: asher.radius,
-    hp: asher.hp,
-    maxHp: asher.maxHp,
-    shield: asher.shield,
-    maxShield: asher.maxShield,
-    isBoss: asher.isBoss,
-    hardness: asher.hardness,
-  }));
+  const enemies: RenderEnemySnapshot[] = state.ashers.map((asher) => {
+    const teleKind = asher.telegraphKind ?? null;
+    const teleTotal = asher.telegraphTotalTicks ?? 0;
+    const teleLeft = asher.telegraphTicksLeft ?? 0;
+    const telegraphProgress =
+      teleKind !== null && teleTotal > 0
+        ? Math.max(0, Math.min(1, 1 - teleLeft / teleTotal))
+        : 0;
+    const surgeActive = (asher.surgeTicksLeft ?? 0) > 0;
+    const escortAuraRadius = asher.escortAuraRadius ?? 0;
+    const phaseTransitionActive = (asher.phaseTransitionTicks ?? 0) > 0;
+    const entranceActive = isBossEntering(asher);
+    const shieldTetherCount = asher.activeTetherCount ?? 0;
+    const shieldTetherActive =
+      asher.isBoss &&
+      !entranceActive &&
+      !phaseTransitionActive &&
+      (asher.shieldTetherReduction ?? 0) > 0 &&
+      shieldTetherCount > 0;
+
+    return {
+      id: String(asher.id),
+      kind: mapEnemyArchetype(asher.archetype, asher.isBoss),
+      x: asher.x,
+      y: asher.y,
+      vx: asher.vx,
+      vy: asher.vy,
+      radius: asher.radius,
+      hp: asher.hp,
+      maxHp: asher.maxHp,
+      shield: asher.shield,
+      maxShield: asher.maxShield,
+      isBoss: asher.isBoss,
+      hardness: asher.hardness,
+      ...(asher.formIndex > 0 ? { formIndex: asher.formIndex } : {}),
+      ...(teleKind !== null || asher.isBoss
+        ? { telegraphKind: teleKind, telegraphProgress }
+        : {}),
+      ...(surgeActive || asher.isBoss ? { surgeActive } : {}),
+      ...(escortAuraRadius > 0 || asher.isBoss ? { escortAuraRadius } : {}),
+      ...(phaseTransitionActive || asher.isBoss ? { phaseTransitionActive } : {}),
+      ...(entranceActive || asher.isBoss ? { entranceActive } : {}),
+      ...(asher.summonerBossId !== undefined
+        ? { summonerBossId: String(asher.summonerBossId) }
+        : {}),
+      ...(shieldTetherActive || asher.isBoss
+        ? { shieldTetherActive, shieldTetherCount }
+        : {}),
+    };
+  });
 
   const projectiles: RenderProjectileSnapshot[] = state.projectiles.map((proj) => ({
     id: String(proj.id),
@@ -159,7 +229,20 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
     radius: proj.radius,
     piercedCount: proj.piercedCount,
     isCrit: proj.isCrit,
+    ...(proj.inRedline ? { inRedline: true } : {}),
   }));
+
+  const bossWarningActive =
+    state.phase === 'combat' &&
+    (state.tideState.bossWarningTicksLeft > 0 ||
+      state.tideState.bossWarningName.length > 0);
+  const bossWarningProgress = bossWarningActive
+    ? Math.max(
+        0,
+        Math.min(1, 1 - state.tideState.bossWarningTicksLeft / BOSS_WARNING_LEAD_TICKS),
+      )
+    : 0;
+  const bossCorridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
 
   return {
     tick: state.tick,
@@ -188,9 +271,20 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
       maxHeat: state.turret.spec.maxHeat,
       overheated: state.turret.overheated,
       weaponId: mapWeaponKind(state.turret.spec.id),
+      throttleTier: state.turret.throttleTier,
+      throttleLabel: state.turret.throttleLabel,
+      inRedlineZone: state.turret.inRedlineZone,
+      redlineMinRatio: state.turret.redlineMinRatio,
+      redlineMaxRatio: state.turret.redlineMaxRatio,
+      redlineDamageBonus: state.turret.redlineDamageBonus,
     },
     enemies,
     projectiles,
+    bossWarningActive,
+    bossWarningProgress,
+    bossWarningName: bossWarningActive ? state.tideState.bossWarningName : '',
+    bossCorridorCenterX,
+    bossCorridorHalfWidth: BOSS_CORRIDOR_HALF_WIDTH,
   };
 }
 
@@ -200,6 +294,13 @@ export function adaptSimEventsToRenderEvents(
 ): RenderSimEvent[] {
   const ctx = extractContext(stateOrContext);
   const out: RenderSimEvent[] = [];
+  const overheatBlastTicks = new Set<number>();
+  for (const ev of events) {
+    if (ev.type === 'overheat_blast') {
+      overheatBlastTicks.add(ev.tick);
+    }
+  }
+  const emittedOverheatTicks = new Set<number>();
 
   for (const ev of events) {
     switch (ev.type) {
@@ -210,9 +311,11 @@ export function adaptSimEventsToRenderEvents(
           x: ev.muzzleX,
           y: ev.muzzleY,
           angle: ev.angle,
+          ...(ev.inRedline ? { inRedline: true } : {}),
         });
         break;
-      case 'hit':
+      case 'hit': {
+        const anchor = ctx?.enemyAnchors?.get(ev.targetId);
         out.push({
           type: 'hit',
           targetId: String(ev.targetId),
@@ -226,8 +329,12 @@ export function adaptSimEventsToRenderEvents(
           hardness: ev.hardness,
           piercedCount: ev.piercedCount,
           angle: ev.angle,
+          ...(anchor !== undefined
+            ? { entityX: anchor.x, entityY: anchor.y, entityRadius: anchor.radius }
+            : {}),
         });
         break;
+      }
       case 'kill': {
         const mappedKind =
           ctx?.enemyKinds?.get(ev.targetId) ??
@@ -247,11 +354,35 @@ export function adaptSimEventsToRenderEvents(
         break;
       }
       case 'overheat':
-        if (ev.entered) {
+        if (
+          ev.entered &&
+          !overheatBlastTicks.has(ev.tick) &&
+          !emittedOverheatTicks.has(ev.tick)
+        ) {
+          emittedOverheatTicks.add(ev.tick);
           out.push({
             type: 'overheat',
             x: ctx?.turretX ?? 0,
             y: ctx?.turretY ?? 0,
+            heat: ctx?.heat ?? 100,
+            maxHeat: ctx?.maxHeat ?? 100,
+          });
+        }
+        break;
+      case 'throttle_change':
+        out.push({
+          type: 'throttle_change',
+          tier: ev.tier,
+          prevTier: ev.prevTier,
+        });
+        break;
+      case 'overheat_blast':
+        if (!emittedOverheatTicks.has(ev.tick)) {
+          emittedOverheatTicks.add(ev.tick);
+          out.push({
+            type: 'overheat',
+            x: ev.x,
+            y: ev.y,
             heat: ctx?.heat ?? 100,
             maxHeat: ctx?.maxHeat ?? 100,
           });
@@ -290,6 +421,16 @@ export function adaptSimEventsToRenderEvents(
           totalTides: ctx?.totalTides ?? 20,
         });
         break;
+      case 'boss_warning':
+        out.push({
+          type: 'boss_warning',
+          tide: ev.tide,
+          name: ev.name,
+          leadTicks: ev.leadTicks,
+          corridorCenterX: ev.corridorCenterX,
+          corridorHalfWidth: ev.corridorHalfWidth,
+        });
+        break;
       case 'boss_spawn':
         out.push({
           type: 'boss_spawn',
@@ -299,6 +440,32 @@ export function adaptSimEventsToRenderEvents(
           tide: ctx?.tide ?? 5,
         });
         break;
+      case 'boss_phase_change':
+        out.push({
+          type: 'boss_phase_change',
+          targetId: String(ev.targetId),
+          kind: ev.kind,
+          name: ev.name,
+          fromForm: ev.fromForm,
+          toForm: ev.toForm,
+          phaseName: ev.phaseName,
+          shieldGranted: ev.shieldGranted,
+        });
+        break;
+      case 'boss_ability':
+        out.push({
+          type: 'boss_ability',
+          targetId: String(ev.targetId),
+          kind: ev.kind,
+          abilityKind: ev.abilityKind,
+          phase: ev.phase,
+          x: ev.x,
+          y: ev.y,
+          value: ev.value,
+        });
+        break;
+      case 'upgrade_offered':
+      case 'upgrade_picked':
       case 'run_end':
         break;
     }
@@ -308,20 +475,39 @@ export function adaptSimEventsToRenderEvents(
 
 export function createSimPresentationAdapter(): SimPresentationAdapter<SimState, SimEvent> {
   let lastContext: SimEventAdapterContext | undefined;
+  let lastContextTick: number | undefined;
   let prevEnemyKinds: ReadonlyMap<number, EnemyArchetype> | undefined;
+  let prevEnemyAnchors: ReadonlyMap<number, SimEnemyAnchor> | undefined;
 
   return {
     toRenderSnapshot(simState: SimState): RenderWorldSnapshot {
       prevEnemyKinds = lastContext?.enemyKinds;
+      prevEnemyAnchors = lastContext?.enemyAnchors;
       lastContext = extractContext(simState);
+      lastContextTick = simState.tick;
       return adaptSimStateToRenderSnapshot(simState);
     },
     toRenderEvents(simEvents: readonly SimEvent[], simSnapshot?: SimState): RenderSimEvent[] {
+      if (simEvents.length === 0) {
+        if (simSnapshot && simSnapshot.tick !== lastContextTick) {
+          prevEnemyKinds = lastContext?.enemyKinds;
+          prevEnemyAnchors = lastContext?.enemyAnchors;
+          lastContext = extractContext(simSnapshot);
+          lastContextTick = simSnapshot.tick;
+        }
+        return [];
+      }
       const freshCtx = simSnapshot ? extractContext(simSnapshot) : undefined;
       const mergedKinds = new Map<number, EnemyArchetype>(prevEnemyKinds);
+      const mergedAnchors = new Map<number, SimEnemyAnchor>(prevEnemyAnchors);
       if (lastContext?.enemyKinds) {
         for (const [id, kind] of lastContext.enemyKinds) {
           mergedKinds.set(id, kind);
+        }
+      }
+      if (lastContext?.enemyAnchors) {
+        for (const [id, anchor] of lastContext.enemyAnchors) {
+          mergedAnchors.set(id, anchor);
         }
       }
       if (freshCtx?.enemyKinds) {
@@ -329,11 +515,26 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
           mergedKinds.set(id, kind);
         }
       }
+      if (freshCtx?.enemyAnchors) {
+        for (const [id, anchor] of freshCtx.enemyAnchors) {
+          mergedAnchors.set(id, anchor);
+        }
+      }
+      // Also capture same-batch kill positions/radii so hit+kill in one tick keeps exact entity anchor
+      for (const ev of simEvents) {
+        if (ev.type === 'kill' && !mergedAnchors.has(ev.targetId)) {
+          mergedAnchors.set(ev.targetId, { x: ev.x, y: ev.y, radius: ev.radius });
+        }
+      }
       const baseCtx = freshCtx ?? lastContext;
-      const ctx = baseCtx ? { ...baseCtx, enemyKinds: mergedKinds } : undefined;
+      const ctx = baseCtx
+        ? { ...baseCtx, enemyKinds: mergedKinds, enemyAnchors: mergedAnchors }
+        : undefined;
       if (freshCtx) {
         prevEnemyKinds = lastContext?.enemyKinds;
+        prevEnemyAnchors = lastContext?.enemyAnchors;
         lastContext = freshCtx;
+        lastContextTick = simSnapshot?.tick;
       }
       return adaptSimEventsToRenderEvents(simEvents, ctx);
     },

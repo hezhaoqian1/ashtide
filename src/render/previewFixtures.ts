@@ -412,18 +412,29 @@ export function createHitMomentPreviewFrame(
     seed: 0x7a51f00d,
   });
 
-  // Earlier shot establishes normal cooldown so armored graze flashes (32ms) without stalling,
-  // then 10ms later the impact batch freezes on kill while real-time flash clearly separates
-  // soft rusher (100ms), mid crawler (62ms), and fading hard armored (32ms).
-  pipeline.hitstop.trigger('normal');
-  pipeline.step(32);
-  pipeline.step(40);
+  const volleyHits: readonly RenderSimEvent[] = [
+    armoredPreHit,
+    ...impactEvents.filter((event) => event.type === 'hit'),
+  ];
+  const killFinishEvents: readonly RenderSimEvent[] = impactEvents.filter(
+    (event) => event.type === 'fire' || event.type === 'kill',
+  );
 
-  pipeline.ingest([armoredPreHit]);
+  // Beat 1: Initial volley triggers 48ms crit hitstop; once freeze unlocks, all 5 damage numbers
+  // ("19", "44", "48", "112", "186") emerge via synchronized "停 → 亮 → 数字" handoff.
+  pipeline.ingest(volleyHits);
+  pipeline.step(48);
+  pipeline.step(46);
+
+  // Beat 2: Stage fresh 3-tier flashes (32ms hard / 62ms mid / 100ms soft) independent of Beat 1's
+  // WCAG anti-strobe window, and land the lethal blow on crawler-2 to lock the showcase freeze frame.
+  pipeline.hitFlash.reset();
+  pipeline.hitFlash.trigger('armored-1', 1, true);
   pipeline.step(10);
 
-  // Current freeze frame: 3-tier flashes + rapid fanned numbers + clean kill burst + active hitstop
-  pipeline.ingest(impactEvents);
+  pipeline.hitFlash.trigger('crawler-1', 0.56, false);
+  pipeline.hitFlash.trigger('rusher-1', 0, false);
+  pipeline.ingest(killFinishEvents);
   pipeline.step(12);
 
   return {

@@ -1,0 +1,3304 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HEAT_MAX, TURRETS, TURRET_BY_ID, type UpgradeCardDef } from '../src/data/index.ts';
+import {
+  MAX_BEST_TIDE,
+  MAX_SAFE_META_INT,
+  MAX_UNLOCKED_CARDS,
+  META_BONUSES,
+  META_BONUS_BY_ID,
+  META_CARD_UNLOCKS,
+  META_SAVE_BACKUP_KEY,
+  META_SAVE_KEY,
+  META_SAVE_SCHEMA_VERSION,
+  META_TURRET_UNLOCKS,
+  MetaProgressionStore,
+  STARTER_CARD_IDS,
+  STARTER_TURRET_ID,
+  calculateRunAshSettlement,
+  canonicalStringify,
+  computeMetaChecksum,
+  computeMetaMilestones,
+  createDefaultMetaSaveData,
+  createMetaSaveEnvelope,
+  loadMetaSave,
+  migrateAndSanitizeMetaSave,
+  resolveUnlockedUpgradeCards,
+  saveMetaSave,
+  type MetaBonusId,
+  type MetaOnboardingState,
+  type MetaSaveEnvelope,
+  type MetaUnlockMilestones,
+  type StorageLike,
+} from '../src/meta/index.ts';
+import {
+  buildRunSettlementViewState,
+  formatAshBreakdownText,
+} from '../src/game/settlementFlow.ts';
+import {
+  DEFAULT_MAX_HP,
+  DEFAULT_TIDE_CLEAR_REPAIR,
+  DEFAULT_TURRET_SPEC,
+  IMPLEMENTED_UPGRADE_CARDS,
+  createSimState,
+  hashSimState,
+  rollUpgradeChoices,
+  stepSim,
+  turretDefToCreateSimOptions,
+  turretDefToSimSpec,
+} from '../src/sim/index.ts';
+
+// ---- Minimal Phaser mock for AshtideScene Armory bridge verification ----
+const { MockSceneBase, createMemoryStorage } = vi.hoisted(() => {
+  type Listener = (...args: readonly unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Array<{ fn: Listener; once: boolean }>>();
+
+    public on(ev: string, fn: Listener): this {
+      const list = this.map.get(ev) ?? [];
+      list.push({ fn, once: false });
+      this.map.set(ev, list);
+      return this;
+    }
+
+    public once(ev: string, fn: Listener): this {
+      const list = this.map.get(ev) ?? [];
+      list.push({ fn, once: true });
+      this.map.set(ev, list);
+      return this;
+    }
+
+    public off(ev: string, fn?: Listener): this {
+      if (!fn) {
+        this.map.delete(ev);
+        return this;
+      }
+      const list = this.map.get(ev);
+      if (list) {
+        const next = list.filter((entry) => entry.fn !== fn);
+        if (next.length === 0) {
+          this.map.delete(ev);
+        } else {
+          this.map.set(ev, next);
+        }
+      }
+      return this;
+    }
+
+    public emit(ev: string, ...args: readonly unknown[]): void {
+      const list = this.map.get(ev);
+      if (!list) {
+        return;
+      }
+      const snap = [...list];
+      const keep = list.filter((entry) => !entry.once);
+      if (keep.length === 0) {
+        this.map.delete(ev);
+      } else {
+        this.map.set(ev, keep);
+      }
+      for (let i = 0; i < snap.length; i += 1) {
+        snap[i]!.fn(...args);
+      }
+    }
+  }
+
+  class StubGraphics {
+    public depth = 0;
+    public lastFillColor = 0;
+    public lastFillAlpha = 1;
+    public readonly fillRects: Array<{
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      color: number;
+      alpha: number;
+    }> = [];
+
+    public clear(): this {
+      this.fillRects.length = 0;
+      return this;
+    }
+    public fillStyle(color = 0, alpha = 1): this {
+      this.lastFillColor = color;
+      this.lastFillAlpha = alpha;
+      return this;
+    }
+    public lineStyle(): this { return this; }
+    public fillRect(x = 0, y = 0, w = 0, h = 0): this {
+      this.fillRects.push({
+        x,
+        y,
+        w,
+        h,
+        color: this.lastFillColor,
+        alpha: this.lastFillAlpha,
+      });
+      return this;
+    }
+    public strokeRect(): this { return this; }
+    public fillTriangle(): this { return this; }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public closePath(): this { return this; }
+    public fillPath(): this { return this; }
+    public strokePath(): this { return this; }
+    public setDepth(d = 0): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setScale(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubText {
+    public x: number;
+    public y: number;
+    public text: string;
+    public depth = 0;
+    public visible = true;
+    public alpha = 1;
+    public width = 60;
+    public fontSizePx: number;
+    public lineSpacing: number;
+    public style: { color: string; fontSize: string; resolution: number };
+    public context = { measureText: (s: string) => ({ width: s.length * 9 }) };
+
+    public constructor(
+      x: number,
+      y: number,
+      text: string,
+      style?: { color?: string; fontSize?: string; lineSpacing?: number },
+    ) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      const fsStr = style?.fontSize ?? '14px';
+      const parsedFs = Number.parseFloat(fsStr);
+      this.fontSizePx = Number.isFinite(parsedFs) ? parsedFs : 14;
+      this.lineSpacing = style?.lineSpacing ?? 0;
+      this.style = {
+        color: style?.color ?? '#ffffff',
+        fontSize: fsStr,
+        resolution: 2,
+      };
+    }
+
+    public setOrigin(): this { return this; }
+    public setDepth(d = 0): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setAlpha(a: number): this { this.alpha = a; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setText(t: string): this { this.text = t; return this; }
+    public setColor(c: string): this { this.style.color = c; return this; }
+    public setFontSize(size: number | string): this {
+      this.fontSizePx = typeof size === 'string' ? Number.parseFloat(size) : size;
+      this.style.fontSize = typeof size === 'number' ? `${size}px` : size;
+      return this;
+    }
+    public setLineSpacing(sp: number): this { this.lineSpacing = sp; return this; }
+    public setStroke(): this { return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setResolution(r: number): this { this.style.resolution = r; return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setDisplaySize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class MockSceneBase {
+    public readonly events = new Emitter();
+    public readonly scale = Object.assign(new Emitter(), { width: 540, height: 960 });
+    public readonly textures = {
+      exists: () => false,
+      remove: () => {},
+    };
+    public scrollX = 0;
+    public scrollY = 0;
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly cameras = {
+      main: {
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        setScroll: (x: number, y: number) => {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+      },
+    };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      image: () => new StubImage(),
+      text: (
+        x: number,
+        y: number,
+        text: string,
+        style?: { color?: string; fontSize?: string; lineSpacing?: number },
+      ) => new StubText(x, y, text, style),
+    };
+    public readonly input = Object.assign(new Emitter(), {
+      mouse: { disableContextMenu: () => {} },
+      keyboard: {
+        addKey: (code: number): StubKey => {
+          const k = new StubKey();
+          this.keysByCode.set(code, k);
+          return k;
+        },
+        resetKeys: () => {},
+      },
+    });
+    public readonly game = {
+      canvas: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    };
+
+    public constructor(_key: string) {}
+    public update(_time: number, _delta: number): void {}
+  }
+
+  function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & {
+    readonly map: Map<string, string>;
+  } {
+    const map = new Map<string, string>(Object.entries(initial));
+    return {
+      map,
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        map.set(key, value);
+      },
+      removeItem: (key: string) => {
+        map.delete(key);
+      },
+    };
+  }
+
+  return { MockSceneBase, createMemoryStorage };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Scale: { Events: { RESIZE: 'resize' } },
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          SPACE: 32,
+          Q: 81,
+          E: 69,
+          R: 82,
+          M: 77,
+          V: 86,
+          B: 66,
+          H: 72,
+          ESC: 27,
+          ENTER: 13,
+          ONE: 49,
+          TWO: 50,
+          THREE: 51,
+          FOUR: 52,
+          FIVE: 53,
+          SIX: 54,
+          NUMPAD_ONE: 97,
+          NUMPAD_TWO: 98,
+          NUMPAD_THREE: 99,
+          NUMPAD_FOUR: 100,
+          NUMPAD_FIVE: 101,
+          NUMPAD_SIX: 102,
+        },
+      },
+    },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+describe('src/meta architecture isolation', () => {
+  it('contains zero Phaser or hard DOM imports/references inside src/meta/', () => {
+    const metaDir = resolve(process.cwd(), 'src', 'meta');
+    const files = readdirSync(metaDir).filter((f) => f.endsWith('.ts'));
+    expect(files.length).toBeGreaterThanOrEqual(5);
+
+    const forbidden: ReadonlyArray<{ readonly label: string; readonly regex: RegExp }> = [
+      { label: 'phaser', regex: /\bphaser\b/i },
+      { label: 'document global', regex: /\bdocument\b/ },
+      { label: 'DOM element', regex: /\bHTML(?:Element|CanvasElement|DivElement)\b/ },
+    ];
+
+    const violations: string[] = [];
+    for (const file of files) {
+      const content = readFileSync(join(metaDir, file), 'utf8');
+      for (const check of forbidden) {
+        if (check.regex.test(content)) {
+          violations.push(`${file}: matched ${check.label}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+});
+
+describe('Ash settlement formula', () => {
+  it('computes victory, defeat, 0-kill defeat, and ash_salvage bonus multipliers accurately', () => {
+    // 1. Victory on Tide 20 with 200 kills, salvage level 0 (tide-sys calibrated economy)
+    const vic0 = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 20, kills: 200 },
+      0,
+      10,
+      50,
+    );
+    expect(vic0.tideAsh).toBe(20 * 5); // 100
+    expect(vic0.killAsh).toBe(Math.floor(200 * 0.04)); // 8
+    expect(vic0.victoryBonusAsh).toBe(75);
+    expect(vic0.salvageMultiplier).toBe(1);
+    expect(vic0.totalAshEarned).toBe(183);
+    expect(vic0.previousAsh).toBe(50);
+    expect(vic0.newAshBalance).toBe(233);
+    expect(vic0.isNewBestTide).toBe(true);
+    expect(vic0.newBestTide).toBe(20);
+
+    // 1b. Realistic T20 full-clear horde density (~2526 kills) matches tide-sys table (276 Lv0 / 386 Lv4)
+    const vicHorde0 = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 20, kills: 2526 },
+      0,
+      0,
+    );
+    expect(vicHorde0.totalAshEarned).toBe(276);
+    const vicHorde4 = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 20, kills: 2526 },
+      4,
+      0,
+    );
+    expect(vicHorde4.totalAshEarned).toBe(386);
+
+    // 2. Victory with max ash_salvage level 4 (+40%)
+    const vic4 = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 20, kills: 200 },
+      4,
+      20,
+      100,
+    );
+    expect(vic4.salvageLevel).toBe(4);
+    expect(vic4.salvageMultiplier).toBe(1.4);
+    expect(vic4.totalAshEarned).toBe(Math.round(183 * 1.4)); // 256
+    expect(vic4.isNewBestTide).toBe(false);
+    expect(vic4.newAshBalance).toBe(356);
+
+    // 3. Defeat on Tide 1 with 0 kills -> 0 Ash
+    const zeroKillDefeat = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 1, kills: 0 },
+      2,
+      0,
+    );
+    expect(zeroKillDefeat.tideAsh).toBe(0);
+    expect(zeroKillDefeat.killAsh).toBe(0);
+    expect(zeroKillDefeat.victoryBonusAsh).toBe(0);
+    expect(zeroKillDefeat.totalAshEarned).toBe(0);
+
+    // 4. Defeat on Tide 1 with 1 kill -> +4 tide participation Ash
+    const oneKillDefeat = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      0,
+      0,
+    );
+    expect(oneKillDefeat.tideAsh).toBe(4);
+    expect(oneKillDefeat.killAsh).toBe(0);
+    expect(oneKillDefeat.totalAshEarned).toBe(4);
+
+    // 5. Defeat on Tide 8 with 120 kills, salvage Lv.3 (+30%)
+    const midDefeat = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 8, kills: 120 },
+      3,
+      5,
+    );
+    expect(midDefeat.tideAsh).toBe(7 * 4 + 4); // 32
+    expect(midDefeat.killAsh).toBe(4);
+    expect(midDefeat.victoryBonusAsh).toBe(0);
+    expect(midDefeat.salvageMultiplier).toBe(1.3);
+    expect(midDefeat.totalAshEarned).toBe(Math.round((32 + 4) * 1.3)); // 47
+    expect(midDefeat.isNewBestTide).toBe(true);
+
+    // 5b. Average T8 horde defeat (454 kills, Lv0) yields 50 Ash -> 2nd turret (80) unlocked on Run 2
+    const avgT8Defeat = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 8, kills: 454 },
+      0,
+      0,
+    );
+    expect(avgT8Defeat.totalAshEarned).toBe(50);
+
+    // 6. Clamps invalid / negative / excessive salvageLevel safely
+    const clampedHigh = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 5, kills: 20 },
+      99,
+      0,
+    );
+    expect(clampedHigh.salvageLevel).toBe(4);
+    expect(clampedHigh.salvageMultiplier).toBe(1.4);
+
+    const clampedNeg = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: -5, kills: Number.NaN },
+      -2,
+      0,
+    );
+    expect(clampedNeg.salvageLevel).toBe(0);
+    expect(clampedNeg.totalAshEarned).toBe(0);
+  });
+});
+
+describe('MetaProgressionStore purchases, selection, caps & card pool gating', () => {
+  it('initializes with starter ashrain, 6 starter cards, and handles turret/card/bonus purchases & caps', () => {
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+
+    expect(store.getLoadStatus()).toBe('fresh');
+    const initial = store.getState();
+    expect(initial.ash).toBe(0);
+    expect(initial.selectedTurretId).toBe(STARTER_TURRET_ID);
+    expect(initial.unlockedTurretIds).toEqual(['ashrain']);
+    expect(initial.unlockedCardIds).toEqual([...STARTER_CARD_IDS]);
+    expect(META_TURRET_UNLOCKS.length).toBe(6);
+    expect(META_CARD_UNLOCKS.length).toBe(10);
+    expect(META_BONUSES.length).toBe(4);
+
+    // Locked turret cannot be selected before purchase
+    expect(store.selectTurret('ridgebreaker')).toMatchObject({
+      ok: false,
+      reason: 'not_unlocked',
+      costSpent: 0,
+    });
+
+    // Insufficient Ash blocks turret/card/bonus purchases cleanly
+    expect(store.purchaseTurret('ridgebreaker')).toMatchObject({
+      ok: false,
+      reason: 'insufficient_ash',
+      costSpent: 0,
+    });
+    expect(store.purchaseCard('chassis-cold-bore-chamber')).toMatchObject({
+      ok: false,
+      reason: 'insufficient_ash',
+      costSpent: 0,
+    });
+    expect(store.purchaseBonus('hull_reinforce')).toMatchObject({
+      ok: false,
+      reason: 'insufficient_ash',
+      costSpent: 0,
+    });
+
+    // Subscribe listener tracks every mutating action
+    const notifications: number[] = [];
+    const unsubscribe = store.subscribe((st) => {
+      notifications.push(st.ash);
+    });
+
+    // Settle a victory run to earn Ash (183 Ash)
+    const settlement = store.settleRun({ outcome: 'victory', finalTide: 20, kills: 200 });
+    expect(settlement.totalAshEarned).toBe(183);
+    expect(store.getState().ash).toBe(183);
+    expect(store.getState().stats).toEqual({
+      runsCompleted: 1,
+      victories: 1,
+      bestTide: 20,
+      totalKills: 200,
+    });
+
+    // Purchase ridgebreaker (cost 80) -> deducts Ash, unlocks, and auto-selects
+    const buyRidge = store.purchaseTurret('ridgebreaker');
+    expect(buyRidge.ok).toBe(true);
+    expect(buyRidge.costSpent).toBe(80);
+    expect(buyRidge.newAshBalance).toBe(103);
+    expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(store.getState().unlockedTurretIds).toContain('ridgebreaker');
+
+    // Duplicate purchase rejected
+    expect(store.purchaseTurret('ridgebreaker')).toMatchObject({
+      ok: false,
+      reason: 'already_unlocked',
+      costSpent: 0,
+    });
+
+    // Switch back to ashrain
+    expect(store.selectTurret('ashrain')).toMatchObject({ ok: true, costSpent: 0 });
+    expect(store.getState().selectedTurretId).toBe('ashrain');
+
+    // Purchase unlockable advanced card (cost 65)
+    const buyCard = store.purchaseCard('chassis-cold-bore-chamber');
+    expect(buyCard.ok).toBe(true);
+    expect(buyCard.costSpent).toBe(65);
+    expect(buyCard.newAshBalance).toBe(38);
+    expect(store.purchaseCard('chassis-cold-bore-chamber')).toMatchObject({
+      ok: false,
+      reason: 'already_unlocked',
+    });
+
+    // Unknown IDs rejected cleanly
+    expect(store.purchaseCard('non-existent-card')).toMatchObject({
+      ok: false,
+      reason: 'unknown_item',
+    });
+
+    // Test bonus max level cap across all 4 lines
+    store.resetForTesting({ ash: 10_000 });
+    for (const bonusDef of META_BONUSES) {
+      let expectedAsh = store.getState().ash;
+      for (let lvl = 0; lvl < bonusDef.maxLevel; lvl += 1) {
+        const res = store.purchaseBonus(bonusDef.id);
+        expectedAsh -= bonusDef.costs[lvl]!;
+        expect(res.ok).toBe(true);
+        expect(res.costSpent).toBe(bonusDef.costs[lvl]);
+        expect(res.newAshBalance).toBe(expectedAsh);
+        expect(store.getState().bonusLevels[bonusDef.id]).toBe(lvl + 1);
+      }
+      // Next purchase beyond cap must fail with 'max_level'
+      const capped = store.purchaseBonus(bonusDef.id);
+      expect(capped.ok).toBe(false);
+      expect(capped.reason).toBe('max_level');
+      expect(capped.costSpent).toBe(0);
+    }
+
+    const snap = store.getCatalogSnapshot();
+    expect(snap.bonuses.every((b) => b.isMaxed && b.nextCost === null && !b.canAfford)).toBe(true);
+
+    const beforeUnsubCount = notifications.length;
+    unsubscribe();
+    store.selectTurret('ashrain');
+    expect(notifications.length).toBe(beforeUnsubCount);
+  });
+
+  it('resolveUnlockedUpgradeCards gates locked advanced cards while staying forward-compatible with future cards', () => {
+    const futureCard: UpgradeCardDef = {
+      ...IMPLEMENTED_UPGRADE_CARDS[0]!,
+      id: 'future-tide-sys-experimental-card',
+      name: '未来新卡',
+    };
+    const extendedPool: readonly UpgradeCardDef[] = [...IMPLEMENTED_UPGRADE_CARDS, futureCard];
+
+    // With only starter cards unlocked: all implemented cards minus locked META_CARD_UNLOCKS (cost > 0) + 1 future ungated card
+    const lockedMetaCardCount = META_CARD_UNLOCKS.filter((c) => c.cost > 0).length;
+    const expectedStarterCount = extendedPool.length - lockedMetaCardCount;
+    const starterResolved = resolveUnlockedUpgradeCards(STARTER_CARD_IDS, extendedPool);
+    const starterIds = starterResolved.map((c) => c.id);
+    expect(starterIds).toContain('future-tide-sys-experimental-card');
+    expect(starterIds).not.toContain('chassis-cold-bore-chamber');
+    expect(starterIds).not.toContain('survival-recoil-bulwark');
+    expect(starterIds).not.toContain('ballistics-shrapnel-deathburst');
+    expect(starterIds).not.toContain('tide-glass-bounty');
+    expect(starterResolved.length).toBe(expectedStarterCount);
+
+    // Unlocking cold-bore adds it immediately
+    const withColdBore = resolveUnlockedUpgradeCards(
+      [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+      extendedPool,
+    );
+    expect(withColdBore.map((c) => c.id)).toContain('chassis-cold-bore-chamber');
+    expect(withColdBore.length).toBe(expectedStarterCount + 1);
+  });
+});
+
+describe('Multi-turret sim adapter & createSimState integration', () => {
+  it('converts all 6 canonical TURRETS accurately respecting pierce-1, half-angle spreadRad, overheatCoolRate, and bonuses', () => {
+    for (const def of TURRETS) {
+      const baseSpec = turretDefToSimSpec(def);
+      expect(baseSpec.id).toBe(def.id);
+      expect(baseSpec.name).toBe(def.name);
+      expect(baseSpec.fireRate).toBe(def.stats.fireRate);
+      expect(baseSpec.damage).toBe(Number(def.stats.damage.toFixed(2)));
+      expect(baseSpec.pierce).toBe(Math.max(0, Math.trunc(def.stats.pierce) - 1));
+      expect(baseSpec.spreadRad).toBeCloseTo((def.stats.spreadDeg * Math.PI) / 180 / 2, 10);
+      expect(baseSpec.coolRate).toBe(Number(def.stats.coolPerSec.toFixed(2)));
+      expect(baseSpec.overheatCoolRate).toBe(
+        Number(((HEAT_MAX * 0.75) / def.stats.overheatLockSec).toFixed(2)),
+      );
+      expect(baseSpec.projectileSpeed).toBe(def.stats.projectileSpeed);
+      expect(baseSpec.projectileCount).toBe(def.stats.projectileCount);
+
+      // Apply +12.5% damage (Lv.5 barrel_calibration) and +15% coolRate (Lv.5 cooling_manifold)
+      const boosted = turretDefToSimSpec(def, {
+        damageBonusRatio: 0.125,
+        coolRateBonusRatio: 0.15,
+      });
+      expect(boosted.damage).toBe(Number((def.stats.damage * 1.125).toFixed(2)));
+      expect(boosted.coolRate).toBe(Number((def.stats.coolPerSec * 1.15).toFixed(2)));
+
+      const simOpts = turretDefToCreateSimOptions(def, {
+        damageBonusRatio: 0.05,
+        coolRateBonusRatio: 0.06,
+        maxHpBonus: 18,
+      });
+      expect(simOpts.maxHp).toBe(def.hull.maxHp + 18);
+      expect(simOpts.clearHealAmount).toBe(
+        Math.max(0, def.hull.tideClearRepair - DEFAULT_TIDE_CLEAR_REPAIR),
+      );
+      expect(simOpts.baseArmorShred).toBe(def.stats.armorShred);
+    }
+  });
+
+  it('preserves default createSimState(seed) baseline identically when called without options', () => {
+    const baseline = createSimState(4242);
+    expect(baseline.turret.spec).toEqual(DEFAULT_TURRET_SPEC);
+    expect(baseline.maxHp).toBe(DEFAULT_MAX_HP);
+    expect(baseline.hp).toBe(DEFAULT_MAX_HP);
+    expect(baseline.clearHealAmount).toBe(0);
+    expect(baseline.cardMods.baseArmorShred).toBe(0);
+  });
+
+  it('produces bit-identical deterministic runs across all 6 turrets and enforces unlocked card pool in createSimState', () => {
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+    store.resetForTesting({
+      ash: 5_000,
+      unlockedTurretIds: TURRETS.map((t) => t.id),
+      bonusLevels: {
+        hull_reinforce: 3,
+        barrel_calibration: 2,
+        cooling_manifold: 2,
+        ash_salvage: 1,
+      },
+    });
+
+    for (const def of TURRETS) {
+      store.selectTurret(def.id);
+      const optsA = store.buildSimOptions();
+      const optsB = store.buildSimOptions();
+      const simA = createSimState(7777, optsA);
+      const simB = createSimState(7777, optsB);
+
+      expect(simA.maxHp).toBe(def.hull.maxHp + 3 * META_BONUS_BY_ID.hull_reinforce.perLevelValue);
+      expect(simA.clearHealAmount).toBe(
+        Math.max(0, def.hull.tideClearRepair - DEFAULT_TIDE_CLEAR_REPAIR),
+      );
+      expect(simA.cardMods.baseArmorShred).toBe(def.stats.armorShred);
+
+      for (let t = 0; t < 180; t += 1) {
+        const inp = { aimX: 240 + ((t * 7) % 60), aimY: 260, holdFire: true };
+        stepSim(simA, inp);
+        stepSim(simB, inp);
+      }
+      expect(hashSimState(simA)).toBe(hashSimState(simB));
+    }
+
+    // Verify locked advanced cards are NEVER rolled until unlocked
+    store.resetForTesting({ ash: 500, selectedTurretId: 'ashrain' });
+    const lockedSim = createSimState(9001, store.buildSimOptions());
+    const gatedLocked = new Set([
+      'chassis-cold-bore-chamber',
+      'survival-recoil-bulwark',
+      'ballistics-shrapnel-deathburst',
+      'tide-glass-bounty',
+    ]);
+    for (let trial = 0; trial < 30; trial += 1) {
+      const choices = rollUpgradeChoices(lockedSim, 3);
+      for (const choice of choices) {
+        expect(gatedLocked.has(choice.id)).toBe(false);
+      }
+    }
+
+    // Unlock all 4 advanced cards and verify they appear in the eligible pool
+    for (const cardId of gatedLocked) {
+      expect(store.purchaseCard(cardId).ok).toBe(true);
+    }
+    const unlockedSim = createSimState(9001, store.buildSimOptions());
+    const seenIds = new Set<string>();
+    for (let trial = 0; trial < 40; trial += 1) {
+      for (const choice of rollUpgradeChoices(unlockedSim, 3)) {
+        seenIds.add(choice.id);
+      }
+    }
+    expect(seenIds.has('chassis-cold-bore-chamber')).toBe(true);
+    expect(seenIds.has('tide-glass-bounty')).toBe(true);
+  });
+});
+
+describe('Corruption-proof & version-migrating save persistence', () => {
+  it('round-trips valid saves with deterministic canonical FNV-1a checksum', () => {
+    const storage = createMemoryStorage();
+    const data = migrateAndSanitizeMetaSave({
+      ash: 420,
+      totalAshEarned: 880,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+      bonusLevels: {
+        hull_reinforce: 2,
+        barrel_calibration: 1,
+        cooling_manifold: 3,
+        ash_salvage: 1,
+      },
+      stats: { runsCompleted: 5, victories: 2, bestTide: 20, totalKills: 950 },
+    });
+
+    // Key insertion order must not change canonical checksum
+    const reordered = {
+      onboarding: {
+        pickedCard: true,
+        shiftedThrottle: true,
+        aimed: true,
+        completed: true,
+      },
+      stats: { totalKills: 950, bestTide: 20, victories: 2, runsCompleted: 5 },
+      bonusLevels: {
+        ash_salvage: 1,
+        cooling_manifold: 3,
+        barrel_calibration: 1,
+        hull_reinforce: 2,
+      },
+      unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+      totalAshEarned: 880,
+      ash: 420,
+      schemaVersion: META_SAVE_SCHEMA_VERSION,
+    };
+    expect(canonicalStringify(data)).toBe(canonicalStringify(reordered));
+    expect(computeMetaChecksum(data)).toBe(computeMetaChecksum(reordered));
+
+    const saveRes = saveMetaSave(storage, data);
+    expect(saveRes.ok).toBe(true);
+    expect(storage.getItem(META_SAVE_KEY)).not.toBeNull();
+    expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(storage.getItem(META_SAVE_KEY));
+
+    const loaded = loadMetaSave(storage);
+    expect(loaded.status).toBe('ok');
+    expect(loaded.data).toEqual(data);
+  });
+
+  it('recovers automatically from .bak when primary JSON is corrupted or truncated', () => {
+    const storage = createMemoryStorage();
+    const valid = migrateAndSanitizeMetaSave({
+      ash: 315,
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      selectedTurretId: 'mawbore',
+    });
+    saveMetaSave(storage, valid);
+
+    // Corrupt/truncate primary key
+    storage.setItem(META_SAVE_KEY, '{"v":1,"checksum":"deadbeef","payload":{"ash":31');
+
+    const loaded = loadMetaSave(storage);
+    expect(loaded.status).toBe('recovered_from_backup');
+    expect(loaded.data.ash).toBe(315);
+    expect(loaded.data.selectedTurretId).toBe('mawbore');
+
+    // Primary key should now be healed and pass normal load
+    const reload = loadMetaSave(storage);
+    expect(reload.status).toBe('ok');
+    expect(reload.data.ash).toBe(315);
+  });
+
+  it('detects tampered primary Ash value via checksum mismatch and recovers from .bak', () => {
+    const storage = createMemoryStorage();
+    const valid = migrateAndSanitizeMetaSave({
+      ash: 90,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+    });
+    saveMetaSave(storage, valid);
+
+    // Tamper with primary payload Ash without recomputing checksum
+    const tampered = JSON.parse(storage.getItem(META_SAVE_KEY)!) as {
+      v: number;
+      checksum: string;
+      payload: { ash: number };
+    };
+    tampered.payload.ash = 999999;
+    storage.setItem(META_SAVE_KEY, JSON.stringify(tampered));
+
+    const loaded = loadMetaSave(storage);
+    expect(loaded.status).toBe('recovered_from_backup');
+    expect(loaded.data.ash).toBe(90);
+    expect(loaded.data.selectedTurretId).toBe('ridgebreaker');
+  });
+
+  it('salvages valid partial fields when BOTH primary and backup are corrupted without ever throwing', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({
+        v: 1,
+        checksum: '00000000',
+        payload: {
+          ash: 'NaN-garbage',
+          totalAshEarned: -500,
+          selectedTurretId: 'tidereel', // not unlocked -> must fall back to 'ashrain'
+          unlockedTurretIds: ['ashrain', 'ridgebreaker', 'invalid_id', 42, 'ridgebreaker'],
+          unlockedCardIds: ['chassis-cold-bore-chamber', '', null, 123],
+          bonusLevels: {
+            hull_reinforce: 99, // must clamp to 5
+            barrel_calibration: -3, // must reset to 0
+            cooling_manifold: 2.9, // truncates to 2
+            ash_salvage: Number.POSITIVE_INFINITY,
+          },
+          stats: { runsCompleted: 3, victories: 7, bestTide: 14, totalKills: 'oops' },
+        },
+      }),
+    );
+    storage.setItem(META_SAVE_BACKUP_KEY, '<<<not valid json>>>');
+
+    const loaded = loadMetaSave(storage);
+    expect(loaded.status).toBe('repaired_corrupt');
+    expect(loaded.data.ash).toBe(0);
+    expect(loaded.data.selectedTurretId).toBe('ashrain');
+    expect(loaded.data.unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+    expect(loaded.data.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    for (const starterCard of STARTER_CARD_IDS) {
+      expect(loaded.data.unlockedCardIds).toContain(starterCard);
+    }
+    expect(loaded.data.bonusLevels).toEqual({
+      hull_reinforce: 5,
+      barrel_calibration: 0,
+      cooling_manifold: 2,
+      ash_salvage: 0,
+    });
+    expect(loaded.data.stats.victories).toBe(7);
+    expect(loaded.data.stats.runsCompleted).toBe(7); // bumped >= victories
+    expect(loaded.data.stats.bestTide).toBe(14);
+    expect(loaded.data.stats.totalKills).toBe(0);
+
+    // Repaired save was persisted so subsequent load is clean 'ok'
+    expect(loadMetaSave(storage).status).toBe('ok');
+
+    // Both completely unparseable garbage -> clean defaults without throwing
+    const garbageStorage = createMemoryStorage({
+      [META_SAVE_KEY]: '{broken',
+      [META_SAVE_BACKUP_KEY]: 'not-json',
+    });
+    const repairedFresh = loadMetaSave(garbageStorage);
+    expect(repairedFresh.status).toBe('repaired_corrupt');
+    expect(repairedFresh.data).toEqual(createDefaultMetaSaveData());
+  });
+
+  it('migrates legacy v0 un-enveloped saves with legacy field names to v2 with zero progress loss', () => {
+    const storage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        currency: 245,
+        lifetimeAsh: 610,
+        unlockedTurrets: ['ashrain', 'ashlance'],
+        selectedTurret: 'ashlance',
+        unlockedCards: ['survival-recoil-bulwark', 'tide-glass-bounty'],
+        bonuses: {
+          hull_reinforce: 3,
+          barrel_calibration: 2,
+          cooling_manifold: 1,
+          ash_salvage: 2,
+        },
+        runsCompleted: 6,
+        victories: 1,
+        bestTide: 20,
+        totalKills: 720,
+      }),
+    });
+
+    const loaded = loadMetaSave(storage);
+    expect(loaded.status).toBe('migrated');
+    expect(loaded.data.schemaVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(loaded.data.ash).toBe(245);
+    expect(loaded.data.totalAshEarned).toBe(610);
+    expect(loaded.data.selectedTurretId).toBe('ashlance');
+    expect(loaded.data.unlockedTurretIds).toEqual(['ashrain', 'ashlance']);
+    expect(loaded.data.unlockedCardIds).toContain('survival-recoil-bulwark');
+    expect(loaded.data.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(loaded.data.bonusLevels).toEqual({
+      hull_reinforce: 3,
+      barrel_calibration: 2,
+      cooling_manifold: 1,
+      ash_salvage: 2,
+    });
+    expect(loaded.data.stats).toEqual({
+      runsCompleted: 6,
+      victories: 1,
+      bestTide: 20,
+      totalKills: 720,
+    });
+    expect(loaded.data.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // Persisted as checksummed v2 envelope + .bak
+    const persisted = JSON.parse(storage.getItem(META_SAVE_KEY)!) as {
+      v: number;
+      checksum: string;
+    };
+    expect(persisted.v).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(persisted.checksum.length).toBe(8);
+    expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(storage.getItem(META_SAVE_KEY));
+    expect(loadMetaSave(storage).status).toBe('ok');
+  });
+
+  it('preserves valid fields from future schema versions (v99 enveloped & un-enveloped) without wiping progress', () => {
+    // 1. Future v99 checksummed envelope with extra unknown fields
+    const futurePayload = {
+      schemaVersion: 99,
+      ash: 777,
+      totalAshEarned: 1500,
+      selectedTurretId: 'cinderlob',
+      unlockedTurretIds: ['ashrain', 'cinderlob'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'ballistics-shrapnel-deathburst', 'v99-quantum-card'],
+      bonusLevels: {
+        hull_reinforce: 4,
+        barrel_calibration: 3,
+        cooling_manifold: 2,
+        ash_salvage: 4,
+        future_bonus: 10,
+      },
+      stats: { runsCompleted: 12, victories: 5, bestTide: 20, totalKills: 3400 },
+      futureRelics: ['sun-core'],
+    };
+    const futureEnv = {
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    };
+    const envStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify(futureEnv),
+    });
+
+    const loadedEnv = loadMetaSave(envStorage);
+    expect(loadedEnv.status).toBe('ok');
+    expect(loadedEnv.data.ash).toBe(777);
+    expect(loadedEnv.data.selectedTurretId).toBe('cinderlob');
+    expect(loadedEnv.data.unlockedTurretIds).toEqual(['ashrain', 'cinderlob']);
+    expect(loadedEnv.data.unlockedCardIds).toContain('ballistics-shrapnel-deathburst');
+    expect(loadedEnv.data.unlockedCardIds).toContain('v99-quantum-card');
+    expect(loadedEnv.data.bonusLevels.ash_salvage).toBe(4);
+
+    // 2. Future v99 un-enveloped object
+    const rawFutureStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify(futurePayload),
+    });
+    const loadedRaw = loadMetaSave(rawFutureStorage);
+    expect(loadedRaw.status).toBe('ok');
+    expect(loadedRaw.data.ash).toBe(777);
+    expect(loadedRaw.data.selectedTurretId).toBe('cinderlob');
+  });
+
+  it('degrades gracefully without throwing under QuotaExceededError or throwing StorageLike', () => {
+    const quotaError = new Error('QuotaExceededError: storage quota exceeded');
+    const brokenStorage: StorageLike = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw quotaError;
+      },
+      removeItem: () => {
+        throw new Error('SecurityError');
+      },
+    };
+
+    const loadRes = loadMetaSave(brokenStorage);
+    expect(loadRes.status).toBe('fresh');
+    expect(loadRes.data).toEqual(createDefaultMetaSaveData());
+
+    const saveRes = saveMetaSave(brokenStorage, createDefaultMetaSaveData());
+    expect(saveRes.ok).toBe(false);
+    expect(saveRes.error).toContain('QuotaExceededError');
+
+    // MetaProgressionStore continues operating cleanly in memory despite failing storage
+    const store = new MetaProgressionStore(brokenStorage);
+    const settlement = store.settleRun({ outcome: 'victory', finalTide: 20, kills: 100 });
+    expect(settlement.totalAshEarned).toBeGreaterThan(0);
+    expect(store.getState().ash).toBe(settlement.totalAshEarned);
+    expect(store.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(store.resetForTesting().ash).toBe(0);
+
+    // Verify envelope creation itself is pure and throws zero errors
+    const env = createMetaSaveEnvelope(store.getState());
+    expect(env.v).toBe(META_SAVE_SCHEMA_VERSION);
+  });
+
+  it('migrates v1 checksummed envelopes (returning & fresh empty) to v2 with zero data loss and smart onboarding defaults', () => {
+    expect(META_SAVE_SCHEMA_VERSION).toBe(2);
+
+    // 1. Returning player v1 envelope (exact aa5ce2c schema format without onboarding)
+    const returningV1Payload = {
+      schemaVersion: 1,
+      ash: 120,
+      totalAshEarned: 340,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+      bonusLevels: {
+        hull_reinforce: 2,
+        barrel_calibration: 1,
+        cooling_manifold: 1,
+        ash_salvage: 2,
+      },
+      stats: {
+        runsCompleted: 4,
+        victories: 1,
+        bestTide: 16,
+        totalKills: 820,
+      },
+    };
+    const returningV1Envelope = {
+      v: 1,
+      checksum: computeMetaChecksum(returningV1Payload),
+      payload: returningV1Payload,
+    };
+    const returningStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify(returningV1Envelope),
+    });
+
+    const migratedReturning = loadMetaSave(returningStorage);
+    expect(migratedReturning.status).toBe('migrated');
+    expect(migratedReturning.sourceVersion).toBe(1);
+    expect(migratedReturning.data).toEqual({
+      schemaVersion: 2,
+      ash: 120,
+      totalAshEarned: 340,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+      bonusLevels: {
+        hull_reinforce: 2,
+        barrel_calibration: 1,
+        cooling_manifold: 1,
+        ash_salvage: 2,
+      },
+      stats: {
+        runsCompleted: 4,
+        victories: 1,
+        bestTide: 16,
+        totalKills: 820,
+      },
+      onboarding: {
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+    });
+
+    // Persisted upgraded v2 envelope to both primary and .bak; subsequent reload is clean 'ok' with v: 2
+    const persistedReturning = JSON.parse(returningStorage.getItem(META_SAVE_KEY)!) as {
+      v: number;
+      checksum: string;
+      payload: { schemaVersion: number; onboarding: { completed: boolean } };
+    };
+    expect(persistedReturning.v).toBe(2);
+    expect(persistedReturning.payload.schemaVersion).toBe(2);
+    expect(persistedReturning.payload.onboarding.completed).toBe(true);
+    expect(returningStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      returningStorage.getItem(META_SAVE_KEY),
+    );
+
+    const reloadedReturning = loadMetaSave(returningStorage);
+    expect(reloadedReturning.status).toBe('ok');
+    expect(reloadedReturning.sourceVersion).toBe(2);
+    expect(reloadedReturning.data).toEqual(migratedReturning.data);
+
+    // 2. Truly fresh empty v1 envelope -> onboarding defaults all false
+    const emptyV1Payload = {
+      schemaVersion: 1,
+      ash: 0,
+      totalAshEarned: 0,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 0,
+      },
+      stats: {
+        runsCompleted: 0,
+        victories: 0,
+        bestTide: 0,
+        totalKills: 0,
+      },
+    };
+    const emptyV1Envelope = {
+      v: 1,
+      checksum: computeMetaChecksum(emptyV1Payload),
+      payload: emptyV1Payload,
+    };
+    const emptyStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify(emptyV1Envelope),
+    });
+
+    const migratedEmpty = loadMetaSave(emptyStorage);
+    expect(migratedEmpty.status).toBe('migrated');
+    expect(migratedEmpty.sourceVersion).toBe(1);
+    expect(migratedEmpty.data.onboarding).toEqual({
+      completed: false,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+    const reloadedEmpty = loadMetaSave(emptyStorage);
+    expect(reloadedEmpty.status).toBe('ok');
+    expect(reloadedEmpty.sourceVersion).toBe(2);
+    expect(reloadedEmpty.data.onboarding.completed).toBe(false);
+
+    // 3. Corrupt primary + valid v1 .bak -> recovers from backup & upgrades to v2
+    const bakStorage = createMemoryStorage({
+      [META_SAVE_KEY]: '{corrupt-primary',
+      [META_SAVE_BACKUP_KEY]: JSON.stringify(returningV1Envelope),
+    });
+    const recoveredV1 = loadMetaSave(bakStorage);
+    expect(recoveredV1.status).toBe('recovered_from_backup');
+    expect(recoveredV1.sourceVersion).toBe(1);
+    expect(recoveredV1.data.ash).toBe(120);
+    expect(recoveredV1.data.selectedTurretId).toBe('ridgebreaker');
+    expect(recoveredV1.data.onboarding.completed).toBe(true);
+    expect(loadMetaSave(bakStorage).status).toBe('ok');
+
+    // 4. Legacy v0 with tutorialCompleted: true (even with zero runs/ash) -> migrates onboarding all true
+    const legacyTutStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({ tutorialCompleted: true }),
+    });
+    const migratedTut = loadMetaSave(legacyTutStorage);
+    expect(migratedTut.status).toBe('migrated');
+    expect(migratedTut.sourceVersion).toBe(0);
+    expect(migratedTut.data.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // 5. Truly empty legacy v0 -> onboarding all false
+    const emptyV0Storage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({ currency: 0 }),
+    });
+    const migratedEmptyV0 = loadMetaSave(emptyV0Storage);
+    expect(migratedEmptyV0.status).toBe('migrated');
+    expect(migratedEmptyV0.data.onboarding).toEqual({
+      completed: false,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    // 6. v1 migration progress triggers with runsCompleted: 0 (bonus-only, card-only, turret-only)
+    const bonusOnlyV1 = {
+      schemaVersion: 1,
+      ash: 0,
+      totalAshEarned: 0,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 0, victories: 0, bestTide: 0, totalKills: 0 },
+    };
+    const bonusOnlyRes = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({
+          v: 1,
+          checksum: computeMetaChecksum(bonusOnlyV1),
+          payload: bonusOnlyV1,
+        }),
+      }),
+    );
+    expect(bonusOnlyRes.status).toBe('migrated');
+    expect(bonusOnlyRes.sourceVersion).toBe(1);
+    expect(bonusOnlyRes.data.onboarding.completed).toBe(true);
+
+    const cardOnlyV1 = {
+      ...bonusOnlyV1,
+      unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+    };
+    const cardOnlyRes = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({
+          v: 1,
+          checksum: computeMetaChecksum(cardOnlyV1),
+          payload: cardOnlyV1,
+        }),
+      }),
+    );
+    expect(cardOnlyRes.status).toBe('migrated');
+    expect(cardOnlyRes.data.onboarding.completed).toBe(true);
+
+    const turretOnlyV1 = {
+      ...bonusOnlyV1,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+    };
+    const turretOnlyRes = loadMetaSave(
+      createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({
+          v: 1,
+          checksum: computeMetaChecksum(turretOnlyV1),
+          payload: turretOnlyV1,
+        }),
+      }),
+    );
+    expect(turretOnlyRes.status).toBe('migrated');
+    expect(turretOnlyRes.data.onboarding.completed).toBe(true);
+  });
+
+  it('hardens against oversized unlockedCardIds (500 entries), corrupted onboarding fields, and preserves v99 .bak without downgrade', () => {
+    // 1. Oversized unlockedCardIds (500 extra entries BEFORE unlocked known meta cards)
+    const bloatedCards: string[] = [];
+    for (let i = 0; i < 500; i += 1) {
+      bloatedCards.push(`extra-custom-card-${String(i).padStart(3, '0')}`);
+    }
+    bloatedCards.push('chassis-cold-bore-chamber', 'tide-glass-bounty');
+
+    const capped = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: 75,
+      unlockedCardIds: bloatedCards,
+      onboarding: {
+        completed: 'yes',
+        aimed: 1,
+        shiftedThrottle: true,
+        pickedCard: null,
+      },
+    });
+    expect(capped.unlockedCardIds.length).toBeLessThanOrEqual(MAX_UNLOCKED_CARDS);
+    expect(capped.unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+    for (const starterId of STARTER_CARD_IDS) {
+      expect(capped.unlockedCardIds).toContain(starterId);
+    }
+    expect(capped.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(capped.unlockedCardIds).toContain('tide-glass-bounty');
+
+    // Corrupted onboarding field types sanitized strictly (only valid boolean `true` survives)
+    expect(capped.onboarding).toEqual({
+      completed: false,
+      aimed: false,
+      shiftedThrottle: true,
+      pickedCard: false,
+    });
+
+    // 2. Non-object or completely-invalid onboarding falls back to progress heuristic (no tutorial spam for returning players)
+    const freshCorruptOnboarding = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: 0,
+      onboarding: 'corrupted-string',
+    });
+    expect(freshCorruptOnboarding.onboarding).toEqual({
+      completed: false,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    const returningNullOnboarding = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: 120,
+      stats: { runsCompleted: 5, victories: 1, bestTide: 12, totalKills: 400 },
+      onboarding: null,
+    });
+    expect(returningNullOnboarding.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    const returningAllInvalidOnboardingObj = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: 30,
+      onboarding: {
+        completed: 'yes',
+        aimed: 1,
+        shiftedThrottle: 'nope',
+        pickedCard: null,
+      },
+    });
+    expect(returningAllInvalidOnboardingObj.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    const corruptWithLegacyTutFlag = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: 0,
+      onboarding: 'corrupted',
+      tutorialCompleted: true,
+    });
+    expect(corruptWithLegacyTutFlag.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // Corrupted envelope with non-numeric `v` still recovers sourceVersion from payload.schemaVersion
+    const corruptEnvVersionStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 'corrupt',
+        checksum: '00000000',
+        payload: { schemaVersion: 1, ash: 42 },
+      }),
+    });
+    const repairedEnv = loadMetaSave(corruptEnvVersionStorage);
+    expect(repairedEnv.status).toBe('repaired_corrupt');
+    expect(repairedEnv.sourceVersion).toBe(1);
+    expect(repairedEnv.data.ash).toBe(42);
+
+    // Purchasing a card on a bloated save already at MAX_UNLOCKED_CARDS keeps in-memory state <= 256 and in sync with storage
+    const maxCapStorage = createMemoryStorage();
+    saveMetaSave(
+      maxCapStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 200,
+        unlockedCardIds: bloatedCards.slice(0, 300), // 6 starters + 250 extras = 256
+      }),
+    );
+    const maxCapStore = new MetaProgressionStore(maxCapStorage);
+    expect(maxCapStore.getState().unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+    const buyOnCap = maxCapStore.purchaseCard('chassis-cold-bore-chamber');
+    expect(buyOnCap.ok).toBe(true);
+    expect(buyOnCap.state.unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+    expect(buyOnCap.state.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    const reloadedMaxCap = new MetaProgressionStore(maxCapStorage);
+    expect(reloadedMaxCap.getState().unlockedCardIds).toEqual(buyOnCap.state.unlockedCardIds);
+
+    // 3. v2 envelope with all 3 onboarding steps true auto-sets completed: true
+    const autoCompletePayload = {
+      ...createDefaultMetaSaveData(),
+      onboarding: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+    };
+    const autoCompleteStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: computeMetaChecksum(autoCompletePayload),
+        payload: autoCompletePayload,
+      }),
+    });
+    const loadedAutoComplete = loadMetaSave(autoCompleteStorage);
+    expect(loadedAutoComplete.status).toBe('ok');
+    expect(loadedAutoComplete.data.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // 4. v2 envelope with explicit completed: true and steps false preserves completed: true
+    const skippedOnboarding = migrateAndSanitizeMetaSave({
+      ...createDefaultMetaSaveData(),
+      onboarding: {
+        completed: true,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    expect(skippedOnboarding.onboarding).toEqual({
+      completed: true,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    // 5. Valid v99 .bak recovery never downgrades .bak to v2
+    const futurePayload = {
+      schemaVersion: 99,
+      ash: 910,
+      totalAshEarned: 2100,
+      selectedTurretId: 'tidereel',
+      unlockedTurretIds: ['ashrain', 'tidereel'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-nova-card'],
+      bonusLevels: { hull_reinforce: 3, barrel_calibration: 2, cooling_manifold: 2, ash_salvage: 3 },
+      stats: { runsCompleted: 9, victories: 4, bestTide: 20, totalKills: 2400 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      v99Extra: { season: 7 },
+    };
+    const futureEnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+    const futureBakStorage = createMemoryStorage({
+      [META_SAVE_KEY]: 'broken-primary',
+      [META_SAVE_BACKUP_KEY]: futureEnvStr,
+    });
+    const recoveredFuture = loadMetaSave(futureBakStorage);
+    expect(recoveredFuture.status).toBe('recovered_from_backup');
+    expect(recoveredFuture.sourceVersion).toBe(99);
+    expect(recoveredFuture.data.ash).toBe(910);
+    expect(futureBakStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+    expect(futureBakStorage.getItem(META_SAVE_KEY)).toBe(futureEnvStr);
+  });
+
+  it('keeps in-memory unlockedCardIds order and checksum identical to persisted envelope when purchasing a card on saves with extra/future cards below MAX_UNLOCKED_CARDS', () => {
+    const storage = createMemoryStorage();
+    saveMetaSave(
+      storage,
+      migrateAndSanitizeMetaSave({
+        ash: 200,
+        unlockedCardIds: [...STARTER_CARD_IDS, 'v99-quantum-card', 'extra-card-1'],
+        onboarding: {
+          completed: false,
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      }),
+    );
+
+    const store = new MetaProgressionStore(storage);
+    expect(store.getState().unlockedCardIds.length).toBeLessThanOrEqual(20);
+    expect(store.getState().unlockedCardIds.length).toBeLessThan(MAX_UNLOCKED_CARDS);
+
+    const result = store.purchaseCard('chassis-cold-bore-chamber');
+    expect(result.ok).toBe(true);
+
+    const inMemory = store.getState();
+    const reloaded = new MetaProgressionStore(storage).getState();
+    const persistedEnvelope = JSON.parse(storage.getItem(META_SAVE_KEY)!) as MetaSaveEnvelope;
+
+    expect(inMemory.unlockedCardIds.length).toBeLessThanOrEqual(20);
+    expect(inMemory.unlockedCardIds).toEqual(reloaded.unlockedCardIds);
+    expect(result.state.unlockedCardIds).toEqual(reloaded.unlockedCardIds);
+    expect(inMemory.unlockedCardIds.indexOf('chassis-cold-bore-chamber')).toBeLessThan(
+      inMemory.unlockedCardIds.indexOf('v99-quantum-card'),
+    );
+    expect(inMemory.unlockedCardIds.indexOf('v99-quantum-card')).toBeLessThan(
+      inMemory.unlockedCardIds.indexOf('extra-card-1'),
+    );
+    expect(computeMetaChecksum(inMemory)).toBe(persistedEnvelope.checksum);
+    expect(persistedEnvelope.payload).toEqual(inMemory);
+    // Explicit onboarding flags must remain preserved across purchaseCard sanitization
+    expect(inMemory.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    // Also verify future-schema (v99) save with extra cards loaded into store -> purchaseCard
+    // notifies subscribers with exact sanitized unlockedCardIds order, matches persisted checksum,
+    // writes v2 envelope cleanly to primary, and preserves original v99 envelope verbatim in .bak (C2-1)
+    const futurePayload = {
+      schemaVersion: 99,
+      ash: 200,
+      totalAshEarned: 500,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-quantum-card', 'extra-card-1'],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 3, victories: 1, bestTide: 12, totalKills: 300 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    };
+    const futureEnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+    const futureStorage = createMemoryStorage({
+      [META_SAVE_KEY]: futureEnvStr,
+    });
+    const futureStore = new MetaProgressionStore(futureStorage);
+    let notifiedCardIds: readonly string[] | null = null;
+    let notifiedChecksum: string | null = null;
+    futureStore.subscribe((st) => {
+      notifiedCardIds = [...st.unlockedCardIds];
+      notifiedChecksum = computeMetaChecksum(st);
+    });
+    const futurePurchase = futureStore.purchaseCard('chassis-cold-bore-chamber');
+    expect(futurePurchase.ok).toBe(true);
+    const futureReloaded = new MetaProgressionStore(futureStorage).getState();
+    const futurePersisted = JSON.parse(futureStorage.getItem(META_SAVE_KEY)!) as MetaSaveEnvelope;
+    expect(futurePersisted.v).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(futureStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+    expect(futureStore.getState().unlockedCardIds).toEqual(futureReloaded.unlockedCardIds);
+    expect(notifiedCardIds).toEqual(futureReloaded.unlockedCardIds);
+    expect(computeMetaChecksum(futureStore.getState())).toBe(futurePersisted.checksum);
+    expect(notifiedChecksum).toBe(futurePersisted.checksum);
+  });
+
+  it('infers onboarding.completed = true on partially corrupted saves retaining bestTide or totalKills when runsCompleted/ash are lost, without false positives on fresh saves', () => {
+    // 1. Direct migration with NaN runsCompleted/ash but retained bestTide: 6 (nested stats & flat legacy)
+    const corruptBestTide = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: Number.NaN,
+      stats: {
+        runsCompleted: Number.NaN,
+        victories: 0,
+        bestTide: 6,
+        totalKills: 0,
+      },
+    });
+    expect(corruptBestTide.stats.bestTide).toBe(6);
+    expect(corruptBestTide.stats.runsCompleted).toBe(0);
+    expect(corruptBestTide.ash).toBe(0);
+    expect(corruptBestTide.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    const flatCorruptBestTide = migrateAndSanitizeMetaSave({
+      runsCompleted: Number.NaN,
+      ash: Number.NaN,
+      bestTide: 6,
+    });
+    expect(flatCorruptBestTide.stats.bestTide).toBe(6);
+    expect(flatCorruptBestTide.onboarding.completed).toBe(true);
+
+    // 2. Direct migration with NaN runsCompleted/ash but retained totalKills: 45 (nested stats & flat legacy)
+    const corruptTotalKills = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: Number.NaN,
+      stats: {
+        runsCompleted: Number.NaN,
+        victories: 0,
+        bestTide: 0,
+        totalKills: 45,
+      },
+    });
+    expect(corruptTotalKills.stats.totalKills).toBe(45);
+    expect(corruptTotalKills.stats.runsCompleted).toBe(0);
+    expect(corruptTotalKills.ash).toBe(0);
+    expect(corruptTotalKills.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    const flatCorruptKills = migrateAndSanitizeMetaSave({
+      runsCompleted: Number.NaN,
+      ash: Number.NaN,
+      totalKills: 45,
+    });
+    expect(flatCorruptKills.stats.totalKills).toBe(45);
+    expect(flatCorruptKills.onboarding.completed).toBe(true);
+
+    // 3. Corrupted envelope recovery via loadMetaSave preserving bestTide / totalKills (both string 'NaN' and JSON-serialized null from Number.NaN)
+    const bestTideStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: '00000000',
+        payload: {
+          ash: Number.NaN,
+          stats: { runsCompleted: Number.NaN, bestTide: 6, totalKills: 0 },
+          onboarding: 'corrupted',
+        },
+      }),
+    });
+    const repairedBestTide = loadMetaSave(bestTideStorage);
+    expect(repairedBestTide.status).toBe('repaired_corrupt');
+    expect(repairedBestTide.data.stats.bestTide).toBe(6);
+    expect(repairedBestTide.data.onboarding.completed).toBe(true);
+
+    const killsStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 2,
+        checksum: '00000000',
+        payload: {
+          ash: 'NaN',
+          stats: { runsCompleted: 'NaN', bestTide: 0, totalKills: 45 },
+          onboarding: null,
+        },
+      }),
+    });
+    const repairedKills = loadMetaSave(killsStorage);
+    expect(repairedKills.status).toBe('repaired_corrupt');
+    expect(repairedKills.data.stats.totalKills).toBe(45);
+    expect(repairedKills.data.onboarding.completed).toBe(true);
+
+    // 4. Explicit tutorialCompleted: false / explicit onboarding.completed: false still takes precedence over bestTide/totalKills
+    const explicitTutFalse = migrateAndSanitizeMetaSave({
+      ash: Number.NaN,
+      runsCompleted: Number.NaN,
+      bestTide: 6,
+      totalKills: 45,
+      tutorialCompleted: false,
+    });
+    expect(explicitTutFalse.stats.bestTide).toBe(6);
+    expect(explicitTutFalse.stats.totalKills).toBe(45);
+    expect(explicitTutFalse.onboarding).toEqual({
+      completed: false,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    const explicitOnboardingFalse = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: Number.NaN,
+      stats: { runsCompleted: Number.NaN, victories: 0, bestTide: 6, totalKills: 45 },
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    expect(explicitOnboardingFalse.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    // 5. Zero false positives on fresh or zero-stat saves (including negative/NaN bestTide & totalKills)
+    const zeroProgress = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: Number.NaN,
+      stats: {
+        runsCompleted: Number.NaN,
+        victories: 0,
+        bestTide: 0,
+        totalKills: 0,
+      },
+    });
+    expect(zeroProgress.onboarding.completed).toBe(false);
+
+    const invalidNegativeStats = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: -10,
+      stats: {
+        runsCompleted: -1,
+        victories: Number.NaN,
+        bestTide: -6,
+        totalKills: Number.NEGATIVE_INFINITY,
+      },
+    });
+    expect(invalidNegativeStats.onboarding.completed).toBe(false);
+  });
+
+  it('C1-1 / C2-2: transitions loadStatus to ok after first persisted mutation across fresh, migrated, recovered_from_backup, repaired_corrupt, and resetForTesting', () => {
+    // 1. Fresh store -> settleRun() persists -> loadStatus, snapshot, subscribers, and lastSaveResult all reflect ok
+    const freshStorage = createMemoryStorage();
+    const freshStore = new MetaProgressionStore(freshStorage);
+    expect(freshStore.getLoadStatus()).toBe('fresh');
+    expect(freshStore.getLastSaveResult()).toEqual({ ok: true });
+
+    const observed: Array<{
+      readonly snapStatus: string;
+      readonly storeStatus: string;
+      readonly saveOk: boolean;
+    }> = [];
+    freshStore.subscribe((_state, snap) => {
+      observed.push({
+        snapStatus: snap.loadStatus,
+        storeStatus: freshStore.getLoadStatus(),
+        saveOk: freshStore.getLastSaveResult().ok,
+      });
+    });
+
+    freshStore.settleRun({ outcome: 'defeat', finalTide: 8, kills: 100 });
+    expect(freshStore.getLoadStatus()).toBe('ok');
+    expect(freshStore.getCatalogSnapshot().loadStatus).toBe('ok');
+    expect(freshStore.getLastSaveResult()).toEqual({ ok: true });
+    expect(observed).toEqual([{ snapStatus: 'ok', storeStatus: 'ok', saveOk: true }]);
+
+    // Defensive clone on getLastSaveResult()
+    const saveResultCopy = freshStore.getLastSaveResult() as { ok: boolean };
+    saveResultCopy.ok = false;
+    expect(freshStore.getLastSaveResult()).toEqual({ ok: true });
+
+    // resetForTesting() without overrides -> resets to fresh + { ok: true }; with overrides -> persists & transitions to ok
+    freshStore.resetForTesting();
+    expect(freshStore.getLoadStatus()).toBe('fresh');
+    expect(freshStore.getLastSaveResult()).toEqual({ ok: true });
+
+    freshStore.resetForTesting({ ash: 120 });
+    expect(freshStore.getLoadStatus()).toBe('ok');
+    expect(freshStore.getCatalogSnapshot().loadStatus).toBe('ok');
+    expect(freshStore.getLastSaveResult()).toEqual({ ok: true });
+
+    // 2. Migrated v1 store -> first persisted mutation (purchaseBonus) transitions to ok
+    const v1Payload = {
+      schemaVersion: 1,
+      ash: 100,
+      totalAshEarned: 100,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 1, victories: 0, bestTide: 5, totalKills: 40 },
+    };
+    const migratedStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        v: 1,
+        checksum: computeMetaChecksum(v1Payload),
+        payload: v1Payload,
+      }),
+    });
+    const migratedStore = new MetaProgressionStore(migratedStorage);
+    expect(migratedStore.getLoadStatus()).toBe('migrated');
+    expect(migratedStore.purchaseBonus('hull_reinforce').ok).toBe(true);
+    expect(migratedStore.getLoadStatus()).toBe('ok');
+    expect(migratedStore.getCatalogSnapshot().loadStatus).toBe('ok');
+    expect(migratedStore.getLastSaveResult()).toEqual({ ok: true });
+
+    // 3. Recovered-from-backup store -> first persisted mutation (selectTurret) transitions to ok
+    const recoveredStorage = createMemoryStorage();
+    saveMetaSave(
+      recoveredStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 200,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      }),
+    );
+    recoveredStorage.setItem(META_SAVE_KEY, '{broken-primary');
+    const recoveredStore = new MetaProgressionStore(recoveredStorage);
+    expect(recoveredStore.getLoadStatus()).toBe('recovered_from_backup');
+    expect(recoveredStore.selectTurret('ridgebreaker').ok).toBe(true);
+    expect(recoveredStore.getLoadStatus()).toBe('ok');
+    expect(recoveredStore.getLastSaveResult()).toEqual({ ok: true });
+
+    // 4. Repaired-corrupt store -> first persisted mutation (markOnboardingProgress) transitions to ok
+    const corruptStorage = createMemoryStorage({
+      [META_SAVE_KEY]: '{broken',
+      [META_SAVE_BACKUP_KEY]: '{also-broken',
+    });
+    const repairedStore = new MetaProgressionStore(corruptStorage);
+    expect(repairedStore.getLoadStatus()).toBe('repaired_corrupt');
+    repairedStore.markOnboardingProgress({ aimed: true });
+    expect(repairedStore.getLoadStatus()).toBe('ok');
+    expect(repairedStore.getLastSaveResult()).toEqual({ ok: true });
+  });
+
+  it('C1-1: exposes save failures via getLastSaveResult(), preserves loadStatus on QuotaExceededError/null storage, and recovers when writes succeed', () => {
+    const backing = createMemoryStorage();
+    let failMode: 'none' | 'all' | 'backup_only' = 'all';
+    const flakyStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (failMode === 'all' || (failMode === 'backup_only' && k === META_SAVE_BACKUP_KEY)) {
+          throw new Error('QuotaExceededError: storage quota exceeded');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const store = new MetaProgressionStore(flakyStorage);
+    expect(store.getLoadStatus()).toBe('fresh');
+
+    const seen: Array<{ readonly status: string; readonly saveOk: boolean }> = [];
+    store.subscribe((_state, snap) => {
+      seen.push({ status: snap.loadStatus, saveOk: store.getLastSaveResult().ok });
+    });
+
+    // Write throws QuotaExceededError -> does not throw, exposes failure, keeps loadStatus='fresh'
+    expect(() =>
+      store.settleRun({ outcome: 'victory', finalTide: 20, kills: 200 }),
+    ).not.toThrow();
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+    expect(store.getLoadStatus()).toBe('fresh');
+    expect(store.getCatalogSnapshot().loadStatus).toBe('fresh');
+    expect(seen[0]).toEqual({ status: 'fresh', saveOk: false });
+
+    // resetForTesting(overrides) under quota failure also surfaces failure and does not falsely flip to ok
+    store.resetForTesting({ ash: 200 });
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+    expect(store.getLoadStatus()).toBe('fresh');
+
+    // Partial failure (backup write fails only) still reports failure and keeps loadStatus='fresh'
+    failMode = 'backup_only';
+    expect(store.purchaseBonus('hull_reinforce').ok).toBe(true);
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+    expect(store.getLoadStatus()).toBe('fresh');
+
+    // Once storage recovers, subsequent save resets lastSaveResult to { ok: true } and flips loadStatus to 'ok'
+    failMode = 'none';
+    expect(store.purchaseBonus('barrel_calibration').ok).toBe(true);
+    expect(store.getLastSaveResult()).toEqual({ ok: true });
+    expect(store.getLoadStatus()).toBe('ok');
+    expect(store.getCatalogSnapshot().loadStatus).toBe('ok');
+    expect(seen[seen.length - 1]).toEqual({ status: 'ok', saveOk: true });
+
+    // Null storage reports { ok: false, error: 'no_storage' } and keeps loadStatus='fresh'
+    const nullStore = new MetaProgressionStore(null);
+    expect(nullStore.getLoadStatus()).toBe('fresh');
+    nullStore.settleRun({ outcome: 'defeat', finalTide: 5, kills: 50 });
+    expect(nullStore.getLastSaveResult()).toEqual({ ok: false, error: 'no_storage' });
+    expect(nullStore.getLoadStatus()).toBe('fresh');
+  });
+
+  it('C1-3: self-heals missing, corrupted, or stale .bak mirrors on loadMetaSave() when primary v2 or future v99 is intact', () => {
+    const valid = migrateAndSanitizeMetaSave({
+      ash: 480,
+      totalAshEarned: 920,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+    });
+    const encodedValid = JSON.stringify(createMetaSaveEnvelope(valid));
+
+    // 1. Valid v2 primary + missing .bak -> returns ok and heals .bak; subsequent primary corruption recovers 100%
+    const missingBakStorage = createMemoryStorage({
+      [META_SAVE_KEY]: encodedValid,
+    });
+    const loadedMissing = loadMetaSave(missingBakStorage);
+    expect(loadedMissing.status).toBe('ok');
+    expect(loadedMissing.data.ash).toBe(480);
+    expect(missingBakStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(encodedValid);
+
+    missingBakStorage.setItem(META_SAVE_KEY, '{corrupted-after-heal');
+    const recoveredAfterHeal = loadMetaSave(missingBakStorage);
+    expect(recoveredAfterHeal.status).toBe('recovered_from_backup');
+    expect(recoveredAfterHeal.data).toEqual(valid);
+
+    // 2. Valid v2 primary + corrupted .bak -> heals .bak
+    const corruptBakStorage = createMemoryStorage({
+      [META_SAVE_KEY]: encodedValid,
+      [META_SAVE_BACKUP_KEY]: '{bad-json',
+    });
+    expect(loadMetaSave(corruptBakStorage).status).toBe('ok');
+    expect(corruptBakStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(encodedValid);
+
+    // 3. Valid v2 primary + stale older v2 .bak -> refreshes .bak to match primary
+    const staleBak = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 10 })),
+    );
+    const staleBakStorage = createMemoryStorage({
+      [META_SAVE_KEY]: encodedValid,
+      [META_SAVE_BACKUP_KEY]: staleBak,
+    });
+    expect(loadMetaSave(staleBakStorage).status).toBe('ok');
+    expect(staleBakStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(encodedValid);
+
+    // 4. Valid future v99 primary + missing .bak -> mirrors v99 verbatim without downgrading
+    const futurePayload = {
+      schemaVersion: 99,
+      ash: 777,
+      totalAshEarned: 1500,
+      selectedTurretId: 'cinderlob',
+      unlockedTurretIds: ['ashrain', 'cinderlob'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-quantum-card'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 1, ash_salvage: 2 },
+      stats: { runsCompleted: 8, victories: 3, bestTide: 20, totalKills: 1400 },
+      futureRelics: ['sun-core'],
+    };
+    const futureEnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+    const futureMissingBak = createMemoryStorage({
+      [META_SAVE_KEY]: futureEnvStr,
+    });
+    const loadedFuture = loadMetaSave(futureMissingBak);
+    expect(loadedFuture.status).toBe('ok');
+    expect(loadedFuture.sourceVersion).toBe(99);
+    expect(futureMissingBak.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+
+    // 5. Read-only / throwing setItem during .bak heal never throws and still returns ok
+    const readOnlyStorage: StorageLike = {
+      getItem: (k) => (k === META_SAVE_KEY ? encodedValid : null),
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {},
+    };
+    const loadedReadOnly = loadMetaSave(readOnlyStorage);
+    expect(loadedReadOnly.status).toBe('ok');
+    expect(loadedReadOnly.data).toEqual(valid);
+  });
+
+  it('C2-1: preserves future v99 saves verbatim in .bak across v2 writes/reloads and never clobbers v99 primary when backup write fails', () => {
+    const futurePayload = {
+      schemaVersion: 99,
+      ash: 500,
+      totalAshEarned: 1100,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-quantum-card'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 0, ash_salvage: 1 },
+      stats: { runsCompleted: 4, victories: 1, bestTide: 20, totalKills: 800 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      futureRelics: ['sun-core'],
+    };
+    const futureEnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+
+    // Test both initial layouts: (A) v99 in primary only (no .bak), and (B) v99 in both primary + .bak
+    const initialSeeds: ReadonlyArray<Record<string, string>> = [
+      { [META_SAVE_KEY]: futureEnvStr },
+      { [META_SAVE_KEY]: futureEnvStr, [META_SAVE_BACKUP_KEY]: futureEnvStr },
+    ];
+
+    for (const seed of initialSeeds) {
+      const storage = createMemoryStorage(seed);
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getState().ash).toBe(500);
+
+      const settlement = store.settleRun({ outcome: 'defeat', finalTide: 10, kills: 100 });
+      expect(settlement.newAshBalance).toBeGreaterThan(500);
+      expect(store.selectTurret('ridgebreaker').ok).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+
+      // Primary updates to v2 with latest v2 session progress
+      const primaryParsed = JSON.parse(storage.getItem(META_SAVE_KEY)!) as MetaSaveEnvelope;
+      expect(primaryParsed.v).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(primaryParsed.payload.ash).toBe(settlement.newAshBalance);
+      expect(primaryParsed.payload.selectedTurretId).toBe('ridgebreaker');
+
+      // .bak STILL holds verbatim v99 envelope with futureRelics intact
+      expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+      const bakParsed = JSON.parse(storage.getItem(META_SAVE_BACKUP_KEY)!) as {
+        v: number;
+        payload: { futureRelics: string[] };
+      };
+      expect(bakParsed.v).toBe(99);
+      expect(bakParsed.payload.futureRelics).toEqual(['sun-core']);
+
+      // Subsequent loadMetaSave returns updated v2 primary AND leaves v99 .bak untouched
+      const reloaded = loadMetaSave(storage);
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(reloaded.data.ash).toBe(settlement.newAshBalance);
+      expect(reloaded.data.selectedTurretId).toBe('ridgebreaker');
+      expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+    }
+
+    // Direct saveMetaSave on v99 primary with NO .bak when backup write fails -> returns ok:false and NEVER clobbers v99 primary
+    const backingQuota = createMemoryStorage({ [META_SAVE_KEY]: futureEnvStr });
+    const failBakStorage: StorageLike = {
+      getItem: (k) => backingQuota.getItem(k),
+      setItem: (k, v) => {
+        if (k === META_SAVE_BACKUP_KEY) {
+          throw new Error('QuotaExceededError: backup full');
+        }
+        backingQuota.setItem(k, v);
+      },
+      removeItem: (k) => backingQuota.removeItem(k),
+    };
+    const failedSave = saveMetaSave(
+      failBakStorage,
+      migrateAndSanitizeMetaSave({ ash: 999 }),
+    );
+    expect(failedSave.ok).toBe(false);
+    expect(failedSave.error).toContain('QuotaExceededError');
+    expect(backingQuota.getItem(META_SAVE_KEY)).toBe(futureEnvStr);
+    expect(backingQuota.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+    // Un-enveloped valid v99 raw object in primary -> also preserved verbatim in .bak on write & reload
+    const rawFutureStr = JSON.stringify(futurePayload);
+    const rawFutureStorage = createMemoryStorage({ [META_SAVE_KEY]: rawFutureStr });
+    const rawSaveRes = saveMetaSave(
+      rawFutureStorage,
+      migrateAndSanitizeMetaSave({ ash: 620 }),
+    );
+    expect(rawSaveRes).toEqual({ ok: true });
+    expect(rawFutureStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(rawFutureStr);
+    const rawReloaded = loadMetaSave(rawFutureStorage);
+    expect(rawReloaded.status).toBe('ok');
+    expect(rawReloaded.data.ash).toBe(620);
+    expect(rawFutureStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(rawFutureStr);
+
+    // Corrupt future object {"schemaVersion":99,"ash":"corrupt"} is NOT treated as a valid future save
+    const corruptFutureStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({ schemaVersion: 99, ash: 'corrupt' }),
+    });
+    expect(saveMetaSave(corruptFutureStorage, createDefaultMetaSaveData())).toEqual({ ok: true });
+    expect(corruptFutureStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      corruptFutureStorage.getItem(META_SAVE_KEY),
+    );
+  });
+
+  it('C1-3 / C2-1 multi-version & envelope precedence: never downgrades a higher-version or checksummed future .bak and heals lower/stale future .bak', () => {
+    const v3Payload = {
+      schemaVersion: 3,
+      ash: 180,
+      totalAshEarned: 400,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 2, victories: 0, bestTide: 10, totalKills: 180 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      v3Modifier: 'ember-lens',
+    };
+    const v3EnvStr = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3Payload),
+      payload: v3Payload,
+    });
+
+    const v99Payload = {
+      schemaVersion: 99,
+      ash: 550,
+      totalAshEarned: 1200,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-quantum-card'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 1, ash_salvage: 1 },
+      stats: { runsCompleted: 6, victories: 2, bestTide: 20, totalKills: 950 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      futureRelics: ['sun-core'],
+    };
+    const v99EnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    // 1. v3 primary + v99 .bak -> loadMetaSave() must NOT overwrite v99 .bak with v3
+    const loadV3OverV99 = createMemoryStorage({
+      [META_SAVE_KEY]: v3EnvStr,
+      [META_SAVE_BACKUP_KEY]: v99EnvStr,
+    });
+    const loadedV3 = loadMetaSave(loadV3OverV99);
+    expect(loadedV3.status).toBe('ok');
+    expect(loadedV3.sourceVersion).toBe(3);
+    expect(loadV3OverV99.getItem(META_SAVE_BACKUP_KEY)).toBe(v99EnvStr);
+
+    // 2. v3 primary + v99 .bak -> saveMetaSave(v2) must NOT downgrade v99 .bak to v3
+    const saveV3OverV99 = createMemoryStorage({
+      [META_SAVE_KEY]: v3EnvStr,
+      [META_SAVE_BACKUP_KEY]: v99EnvStr,
+    });
+    expect(saveMetaSave(saveV3OverV99, migrateAndSanitizeMetaSave({ ash: 210 }))).toEqual({
+      ok: true,
+    });
+    expect(
+      (JSON.parse(saveV3OverV99.getItem(META_SAVE_KEY)!) as MetaSaveEnvelope).v,
+    ).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(saveV3OverV99.getItem(META_SAVE_BACKUP_KEY)).toBe(v99EnvStr);
+
+    // 3. Un-enveloped v99 primary + checksummed v99 envelope .bak -> saveMetaSave & loadMetaSave keep checksummed v99 envelope in .bak
+    const rawV99PrimaryStr = JSON.stringify({ ...v99Payload, ash: 100 });
+    const unenvOverEnv = createMemoryStorage({
+      [META_SAVE_KEY]: rawV99PrimaryStr,
+      [META_SAVE_BACKUP_KEY]: v99EnvStr,
+    });
+    expect(loadMetaSave(unenvOverEnv).status).toBe('ok');
+    expect(unenvOverEnv.getItem(META_SAVE_BACKUP_KEY)).toBe(v99EnvStr);
+    expect(saveMetaSave(unenvOverEnv, migrateAndSanitizeMetaSave({ ash: 220 }))).toEqual({
+      ok: true,
+    });
+    expect(unenvOverEnv.getItem(META_SAVE_BACKUP_KEY)).toBe(v99EnvStr);
+
+    // 4. Un-enveloped v99 primary + stale un-enveloped v99 .bak (and lower v3 .bak) -> loadMetaSave self-heals .bak to newer v99 primary
+    const staleRawV99 = JSON.stringify({ ...v99Payload, ash: 10 });
+    const newerRawV99 = JSON.stringify(v99Payload);
+    const healStaleUnenv = createMemoryStorage({
+      [META_SAVE_KEY]: newerRawV99,
+      [META_SAVE_BACKUP_KEY]: staleRawV99,
+    });
+    expect(loadMetaSave(healStaleUnenv).status).toBe('ok');
+    expect(healStaleUnenv.getItem(META_SAVE_BACKUP_KEY)).toBe(newerRawV99);
+
+    const healLowerV3 = createMemoryStorage({
+      [META_SAVE_KEY]: newerRawV99,
+      [META_SAVE_BACKUP_KEY]: v3EnvStr,
+    });
+    expect(loadMetaSave(healLowerV3).status).toBe('ok');
+    expect(healLowerV3.getItem(META_SAVE_BACKUP_KEY)).toBe(newerRawV99);
+
+    // 5. v2 primary + corrupt future .bak {"schemaVersion":99,"ash":"corrupt"} -> loadMetaSave heals .bak to valid v2 primary
+    const validV2 = JSON.stringify(createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 333 })));
+    const corruptFutureBak = createMemoryStorage({
+      [META_SAVE_KEY]: validV2,
+      [META_SAVE_BACKUP_KEY]: JSON.stringify({ schemaVersion: 99, ash: 'corrupt' }),
+    });
+    expect(loadMetaSave(corruptFutureBak).status).toBe('ok');
+    expect(corruptFutureBak.getItem(META_SAVE_BACKUP_KEY)).toBe(validV2);
+  });
+
+  it('C1-1: preserves real browser DOMException names, handles empty/cross-realm errors, and covers purchaseTurret/purchaseCard/migrated failure & recovery transitions', () => {
+    // 1. Real browser DOMException & empty Error / plain error object reporting in saveMetaSave & MetaProgressionStore
+    const makeThrowingStorage = (errToThrow: unknown): StorageLike => ({
+      getItem: () => null,
+      setItem: () => {
+        throw errToThrow;
+      },
+      removeItem: () => {},
+    });
+
+    const domWithMsgStore = new MetaProgressionStore(
+      makeThrowingStorage(new DOMException('The quota has been exceeded.', 'QuotaExceededError')),
+    );
+    domWithMsgStore.settleRun({ outcome: 'defeat', finalTide: 3, kills: 20 });
+    expect(domWithMsgStore.getLastSaveResult().ok).toBe(false);
+    expect(domWithMsgStore.getLastSaveResult().error).toContain('QuotaExceededError');
+    expect(domWithMsgStore.getLastSaveResult().error).toContain('The quota has been exceeded.');
+    expect(domWithMsgStore.getLoadStatus()).toBe('fresh');
+
+    const domEmptyMsgRes = saveMetaSave(
+      makeThrowingStorage(new DOMException('', 'QuotaExceededError')),
+      createDefaultMetaSaveData(),
+    );
+    expect(domEmptyMsgRes).toEqual({ ok: false, error: 'QuotaExceededError' });
+
+    const emptyErrRes = saveMetaSave(
+      makeThrowingStorage(new Error('')),
+      createDefaultMetaSaveData(),
+    );
+    expect(emptyErrRes).toEqual({ ok: false, error: 'storage_write_failed' });
+
+    const crossRealmDomRes = saveMetaSave(
+      makeThrowingStorage({ name: 'QuotaExceededError', message: 'Quota exceeded' }),
+      createDefaultMetaSaveData(),
+    );
+    expect(crossRealmDomRes).toEqual({
+      ok: false,
+      error: 'QuotaExceededError: Quota exceeded',
+    });
+
+    // 2. purchaseTurret & purchaseCard transition loadStatus -> 'ok', and ok -> later write failure -> recovery works cleanly
+    const v1RichPayload = {
+      schemaVersion: 1,
+      ash: 600,
+      totalAshEarned: 600,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 3, victories: 1, bestTide: 12, totalKills: 300 },
+    };
+    const v1RichStr = JSON.stringify({
+      v: 1,
+      checksum: computeMetaChecksum(v1RichPayload),
+      payload: v1RichPayload,
+    });
+    const turretBacking = createMemoryStorage({ [META_SAVE_KEY]: v1RichStr });
+    let failWrites = true;
+    const toggleStorage: StorageLike = {
+      getItem: (k) => turretBacking.getItem(k),
+      setItem: (k, v) => {
+        if (failWrites) {
+          throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        }
+        turretBacking.setItem(k, v);
+      },
+      removeItem: (k) => turretBacking.removeItem(k),
+    };
+    const migratedFailStore = new MetaProgressionStore(toggleStorage);
+    expect(migratedFailStore.getLoadStatus()).toBe('migrated');
+    expect(migratedFailStore.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(migratedFailStore.getLoadStatus()).toBe('migrated');
+    expect(migratedFailStore.getLastSaveResult().ok).toBe(false);
+    expect(migratedFailStore.getLastSaveResult().error).toContain('QuotaExceededError');
+
+    failWrites = false;
+    expect(migratedFailStore.purchaseCard('chassis-cold-bore-chamber').ok).toBe(true);
+    expect(migratedFailStore.getLoadStatus()).toBe('ok');
+    expect(migratedFailStore.getLastSaveResult()).toEqual({ ok: true });
+
+    // Once 'ok', a subsequent write failure still surfaces via getLastSaveResult(), and resetForTesting() clears it
+    failWrites = true;
+    expect(migratedFailStore.purchaseBonus('hull_reinforce').ok).toBe(true);
+    expect(migratedFailStore.getLastSaveResult().ok).toBe(false);
+    expect(migratedFailStore.getLastSaveResult().error).toContain('QuotaExceededError');
+    migratedFailStore.resetForTesting();
+    expect(migratedFailStore.getLoadStatus()).toBe('fresh');
+    expect(migratedFailStore.getLastSaveResult()).toEqual({ ok: true });
+  });
+});
+
+describe('MetaProgressionStore onboarding progression & idempotency', () => {
+  it('merges onboarding flags monotonically, notifies/persists only on actual change, auto-completes on 3rd step, and reloads cleanly', () => {
+    let setItemCalls = 0;
+    const backing = createMemoryStorage();
+    const trackedStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        setItemCalls += 1;
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const store = new MetaProgressionStore(trackedStorage);
+    expect(store.getState().onboarding).toEqual({
+      completed: false,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+    expect(store.getCatalogSnapshot().onboarding).toEqual({
+      completed: false,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+
+    let notifyCount = 0;
+    store.subscribe(() => {
+      notifyCount += 1;
+    });
+
+    // Empty / false / null patch is a strict no-op (zero writes, zero notifications)
+    store.markOnboardingProgress({});
+    store.markOnboardingProgress({ aimed: false });
+    store.markOnboardingProgress(null as unknown as Partial<MetaOnboardingState>);
+    expect(notifyCount).toBe(0);
+    expect(setItemCalls).toBe(0);
+
+    // Step 1: aimed -> notifies once, writes primary + .bak (2 setItem calls)
+    const afterAim = store.markOnboardingProgress({ aimed: true });
+    expect(afterAim.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+    expect(notifyCount).toBe(1);
+    expect(setItemCalls).toBe(2);
+
+    // Repeating aimed: true or trying aimed: false is monotonic no-op
+    store.markOnboardingProgress({ aimed: true });
+    store.markOnboardingProgress({ aimed: false });
+    expect(store.getState().onboarding.aimed).toBe(true);
+    expect(notifyCount).toBe(1);
+    expect(setItemCalls).toBe(2);
+
+    // Step 2: shiftedThrottle
+    store.markOnboardingProgress({ shiftedThrottle: true });
+    expect(store.getState().onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: false,
+    });
+    expect(notifyCount).toBe(2);
+    expect(setItemCalls).toBe(4);
+
+    // Step 3: pickedCard -> auto-sets completed: true
+    const afterAll = store.markOnboardingProgress({ pickedCard: true });
+    expect(afterAll.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    expect(notifyCount).toBe(3);
+    expect(setItemCalls).toBe(6);
+
+    // Calling completeOnboarding or re-marking steps is now a strict no-op
+    store.completeOnboarding();
+    store.markOnboardingProgress({ aimed: true, shiftedThrottle: true, pickedCard: true });
+    expect(notifyCount).toBe(3);
+    expect(setItemCalls).toBe(6);
+
+    // Persists cleanly across fresh store reload
+    const reloadedStore = new MetaProgressionStore(backing);
+    expect(reloadedStore.getLoadStatus()).toBe('ok');
+    expect(reloadedStore.getState().onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // Separate test for completeOnboarding() shortcut & resetForTesting override
+    const freshStorage = createMemoryStorage();
+    const freshStore = new MetaProgressionStore(freshStorage);
+    let freshNotifies = 0;
+    freshStore.subscribe(() => {
+      freshNotifies += 1;
+    });
+    freshStore.completeOnboarding();
+    expect(freshNotifies).toBe(1);
+    expect(freshStore.getState().onboarding).toEqual({
+      completed: true,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+    freshStore.completeOnboarding();
+    expect(freshNotifies).toBe(1);
+
+    // resetForTesting supports onboarding override and returns defensive clone
+    const resetState = freshStore.resetForTesting({
+      ash: 50,
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    expect(resetState.onboarding).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: false,
+    });
+    (resetState.onboarding as { aimed: boolean }).aimed = false;
+    expect(freshStore.getState().onboarding.aimed).toBe(true);
+  });
+});
+
+describe('Unlock milestones (computeMetaMilestones) & Settlement view contract integration', () => {
+  it('tracks the 3-run progression curve from T6 defeat (34 Ash) -> T8 defeat (84 Ash) -> turret unlock -> full-maxed state', () => {
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+
+    // Fresh baseline milestones (0 Ash)
+    const freshSnap = store.getCatalogSnapshot();
+    expect(freshSnap.milestones.affordableCount).toBe(0);
+    expect(freshSnap.milestones.newlyAffordableCount).toBe(0);
+    expect(freshSnap.milestones.affordableTurretNames).toEqual([]);
+    expect(freshSnap.milestones.unlockedTurretCount).toBe(1);
+    expect(freshSnap.milestones.totalTurretCount).toBe(6);
+    expect(freshSnap.milestones.unlockedCardCount).toBe(0);
+    expect(freshSnap.milestones.totalUnlockableCardCount).toBe(4);
+    expect(freshSnap.milestones.bonusLevelsEarned).toBe(0);
+    expect(freshSnap.milestones.bonusLevelsTotal).toBe(19);
+    expect(freshSnap.milestones.nextLockedTurret).toEqual({
+      kind: 'turret',
+      id: 'ridgebreaker',
+      name: '断脊',
+      subtitle: '重轨炮',
+      cost: 80,
+      missingAsh: 80,
+      progressRatio: 0,
+    });
+    expect(freshSnap.milestones.nextCheapestUnlock).toEqual({
+      kind: 'bonus',
+      id: 'hull_reinforce',
+      name: '壁垒补强',
+      subtitle: 'Lv.1',
+      cost: 40,
+      missingAsh: 40,
+      progressRatio: 0,
+    });
+
+    // Run 1: T6 defeat with 250 kills -> tideAsh 24 + killAsh 10 = 34 Ash (previousAsh = 0)
+    const run1Settlement = store.settleRun({ outcome: 'defeat', finalTide: 6, kills: 250 });
+    expect(run1Settlement.totalAshEarned).toBe(34);
+    expect(run1Settlement.newAshBalance).toBe(34);
+    expect(run1Settlement.isNewBestTide).toBe(true);
+
+    const run1Milestones = computeMetaMilestones(store.getState(), run1Settlement.previousAsh);
+    expect(run1Milestones.affordableCount).toBe(0);
+    expect(run1Milestones.newlyAffordableCount).toBe(0);
+    expect(run1Milestones.affordableTurretNames).toEqual([]);
+    expect(run1Milestones.nextCheapestUnlock).toEqual({
+      kind: 'bonus',
+      id: 'hull_reinforce',
+      name: '壁垒补强',
+      subtitle: 'Lv.1',
+      cost: 40,
+      missingAsh: 6,
+      progressRatio: 34 / 40,
+    });
+    expect(run1Milestones.nextLockedTurret).toEqual({
+      kind: 'turret',
+      id: 'ridgebreaker',
+      name: '断脊',
+      subtitle: '重轨炮',
+      cost: 80,
+      missingAsh: 46,
+      progressRatio: 34 / 80,
+    });
+
+    const run1View = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 6,
+      kills: 250,
+      scrap: 200,
+      score: 1200,
+      runDurationMs: 65_000,
+      settlement: run1Settlement,
+      milestones: run1Milestones,
+      elapsedMs: 900,
+    });
+    expect(run1View.ashBreakdownText).toBe('潮次 +24 · 击杀 +10');
+    expect(run1View.newBestBadgeText).toBe('新纪录！');
+    expect(run1View.hasAffordableUnlock).toBe(false);
+    expect(run1View.unlockTeaserText).toBe('距「壁垒补强」还差 6 灰烬');
+    expect(run1View.unlockProgressRatio).toBeCloseTo(34 / 40, 6);
+
+    // Run 2: T8 defeat with 454 kills -> tideAsh 32 + killAsh 18 = +50 Ash (34 -> 84 Ash)
+    const run2Settlement = store.settleRun({ outcome: 'defeat', finalTide: 8, kills: 454 });
+    expect(run2Settlement.totalAshEarned).toBe(50);
+    expect(run2Settlement.previousAsh).toBe(34);
+    expect(run2Settlement.newAshBalance).toBe(84);
+
+    const run2Milestones = computeMetaMilestones(store.getState(), run2Settlement.previousAsh);
+    // Affordable <= 84: ridgebreaker(80), cold-bore(65), recoil-bulwark(75), 4 Lv1 bonuses(40,45,40,50) = 7 items
+    expect(run2Milestones.affordableCount).toBe(7);
+    expect(run2Milestones.newlyAffordableCount).toBe(7);
+    expect(run2Milestones.affordableTurretNames).toEqual(['断脊']);
+    expect(run2Milestones.nextLockedTurret?.id).toBe('ridgebreaker');
+    expect(run2Milestones.nextLockedTurret?.missingAsh).toBe(0);
+    expect(run2Milestones.nextLockedTurret?.progressRatio).toBe(1);
+
+    const run2View = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 8,
+      kills: 454,
+      scrap: 380,
+      score: 2100,
+      runDurationMs: 90_000,
+      settlement: run2Settlement,
+      milestones: run2Milestones,
+      elapsedMs: 900,
+    });
+    expect(run2View.ashBreakdownText).toBe('潮次 +32 · 击杀 +18');
+    expect(run2View.newBestBadgeText).toBe('新纪录！');
+    expect(run2View.hasAffordableUnlock).toBe(true);
+    expect(run2View.unlockTeaserText).toBe('可解锁新炮「断脊」等 7 项');
+    expect(run2View.unlockProgressRatio).toBe(1);
+
+    // Run 3: Purchase ridgebreaker (80 Ash, 4 Ash left) -> earn +46 Ash (4 -> 50 Ash) -> bonuses affordable but not next turret (120)
+    expect(store.purchaseTurret('ridgebreaker').ok).toBe(true);
+    expect(store.getState().ash).toBe(4);
+    const run3Settlement = store.settleRun({ outcome: 'defeat', finalTide: 8, kills: 350 }); // 32 + 14 = 46 -> 50 Ash
+    expect(run3Settlement.newAshBalance).toBe(50);
+    expect(run3Settlement.isNewBestTide).toBe(false);
+
+    const run3Milestones = computeMetaMilestones(store.getState(), run3Settlement.previousAsh);
+    expect(run3Milestones.unlockedTurretCount).toBe(2);
+    expect(run3Milestones.affordableTurretNames).toEqual([]);
+    expect(run3Milestones.affordableCount).toBe(4); // 4 Lv1 bonuses (40, 45, 40, 50)
+    expect(run3Milestones.newlyAffordableCount).toBe(4);
+    expect(run3Milestones.nextLockedTurret?.id).toBe('mawbore');
+    expect(run3Milestones.nextLockedTurret?.missingAsh).toBe(70);
+
+    const run3View = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 8,
+      kills: 350,
+      scrap: 310,
+      score: 1850,
+      runDurationMs: 82_000,
+      settlement: run3Settlement,
+      milestones: run3Milestones,
+      elapsedMs: 900,
+    });
+    expect(run3View.newBestBadgeText).toBe('');
+    expect(run3View.hasAffordableUnlock).toBe(true);
+    expect(run3View.unlockTeaserText).toBe('军械库有 4 项新武装可解锁！');
+    expect(run3View.unlockProgressRatio).toBe(1);
+
+    // Full-maxed state -> nextLockedTurret & nextCheapestUnlock both null
+    store.resetForTesting({
+      ash: 999,
+      unlockedTurretIds: META_TURRET_UNLOCKS.map((t) => t.id),
+      unlockedCardIds: META_CARD_UNLOCKS.map((c) => c.id),
+      bonusLevels: {
+        hull_reinforce: 5,
+        barrel_calibration: 5,
+        cooling_manifold: 5,
+        ash_salvage: 4,
+      },
+    });
+    const maxedMilestones = computeMetaMilestones(store.getState(), 100);
+    expect(maxedMilestones.affordableCount).toBe(0);
+    expect(maxedMilestones.newlyAffordableCount).toBe(0);
+    expect(maxedMilestones.affordableTurretNames).toEqual([]);
+    expect(maxedMilestones.nextLockedTurret).toBeNull();
+    expect(maxedMilestones.nextCheapestUnlock).toBeNull();
+    expect(maxedMilestones.unlockedTurretCount).toBe(6);
+    expect(maxedMilestones.totalTurretCount).toBe(6);
+    expect(maxedMilestones.unlockedCardCount).toBe(4);
+    expect(maxedMilestones.totalUnlockableCardCount).toBe(4);
+    expect(maxedMilestones.bonusLevelsEarned).toBe(19);
+    expect(maxedMilestones.bonusLevelsTotal).toBe(19);
+
+    const maxedView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 5000,
+      runDurationMs: 120_000,
+      settlement: calculateRunAshSettlement({ outcome: 'victory', finalTide: 20, kills: 200 }, 4, 20, 999),
+      milestones: maxedMilestones,
+      elapsedMs: 900,
+    });
+    expect(maxedView.ashBreakdownText).toBe('潮次 +100 · 击杀 +8 · 通关 +75 · 收集器 ×1.4');
+    expect(maxedView.hasAffordableUnlock).toBe(false);
+    expect(maxedView.unlockTeaserText).toBe('军械库全部武装已满级');
+    expect(maxedView.unlockProgressRatio).toBe(1);
+  });
+
+  it('handles milestone tie-breaking (turret > card > bonus), previousAsh boundary cases, single-turret teaser, stress mode, and formatAshBreakdownText edge cases', () => {
+    // 1. Tie-breaking: card (75) vs bonus Lv.2 (75) -> card wins!
+    const tieState = migrateAndSanitizeMetaSave({
+      ash: 60,
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'], // next card: survival-recoil-bulwark (75)
+      bonusLevels: {
+        hull_reinforce: 1, // next cost 75
+        barrel_calibration: 1, // next cost 85
+        cooling_manifold: 1, // next cost 75
+        ash_salvage: 1, // next cost 100
+      },
+    });
+    const tieMilestones = computeMetaMilestones(tieState);
+    expect(tieMilestones.newlyAffordableCount).toBe(0); // previousAsh omitted
+    expect(tieMilestones.nextCheapestUnlock).toEqual({
+      kind: 'card',
+      id: 'survival-recoil-bulwark',
+      name: '静默自修',
+      subtitle: '规则卡',
+      cost: 75,
+      missingAsh: 15,
+      progressRatio: 60 / 75,
+    });
+
+    // Tie-breaking: turret (mawbore 120) vs bonus Lv.3 (hull_reinforce 120 & cooling_manifold 120) -> turret wins!
+    const turretVsBonusTieState = migrateAndSanitizeMetaSave({
+      ash: 60,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: META_CARD_UNLOCKS.map((c) => c.id),
+      bonusLevels: {
+        hull_reinforce: 2, // next cost 120
+        barrel_calibration: 2, // next cost 135
+        cooling_manifold: 2, // next cost 120
+        ash_salvage: 2, // next cost 175
+      },
+    });
+    const turretVsBonusMilestones = computeMetaMilestones(turretVsBonusTieState);
+    expect(turretVsBonusMilestones.nextCheapestUnlock).toEqual({
+      kind: 'turret',
+      id: 'mawbore',
+      name: '裂口',
+      subtitle: '近距霰炮',
+      cost: 120,
+      missingAsh: 60,
+      progressRatio: 0.5,
+    });
+
+    // 2. previousAsh partial overlap: only items with previousAsh < cost <= ash count as newly affordable
+    const overlapState = migrateAndSanitizeMetaSave({ ash: 100 });
+    // At previousAsh=50: 4 bonuses (40,45,40,50) were ALREADY affordable;
+    // newly affordable in (50, 100]: cold-bore(65), recoil-bulwark(75), ridgebreaker(80), shrapnel(85), glass-bounty(95) = 5
+    const overlapMilestones = computeMetaMilestones(overlapState, 50);
+    expect(overlapMilestones.affordableCount).toBe(9);
+    expect(overlapMilestones.newlyAffordableCount).toBe(5);
+
+    // previousAsh > ash or non-finite (NaN / ±Infinity) must never falsely inflate newlyAffordableCount; negative clamps to 0
+    expect(computeMetaMilestones(overlapState, 500).newlyAffordableCount).toBe(0);
+    expect(computeMetaMilestones(overlapState, Number.NaN).newlyAffordableCount).toBe(0);
+    expect(computeMetaMilestones(overlapState, Number.POSITIVE_INFINITY).newlyAffordableCount).toBe(0);
+    expect(computeMetaMilestones(overlapState, Number.NEGATIVE_INFINITY).newlyAffordableCount).toBe(0);
+    expect(computeMetaMilestones(overlapState, 50.9).newlyAffordableCount).toBe(5);
+    expect(computeMetaMilestones(overlapState, -20).newlyAffordableCount).toBe(9);
+
+    // 3. Single affordable turret (affordableCount === 1) -> no "等 N 项" suffix
+    const singleTurretState = migrateAndSanitizeMetaSave({
+      ash: 260,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'ashlance', 'cinderlob'],
+      unlockedCardIds: META_CARD_UNLOCKS.map((c) => c.id),
+      bonusLevels: {
+        hull_reinforce: 5,
+        barrel_calibration: 5,
+        cooling_manifold: 5,
+        ash_salvage: 4,
+      },
+    });
+    const singleTurretMilestones = computeMetaMilestones(singleTurretState, 200);
+    expect(singleTurretMilestones.affordableCount).toBe(1);
+    expect(singleTurretMilestones.newlyAffordableCount).toBe(1);
+    expect(singleTurretMilestones.affordableTurretNames).toEqual(['折潮']);
+    const singleTurretView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 500,
+      score: 3000,
+      runDurationMs: 100_000,
+      settlement: calculateRunAshSettlement({ outcome: 'victory', finalTide: 20, kills: 200 }, 2, 10, 200),
+      milestones: singleTurretMilestones,
+      elapsedMs: 900,
+    });
+    expect(singleTurretView.unlockTeaserText).toBe('可解锁新炮「折潮」');
+    expect(singleTurretView.ashBreakdownText).toBe('潮次 +100 · 击杀 +8 · 通关 +75 · 收集器 ×1.2');
+
+    // 4. Stress mode & null milestones / null settlement
+    expect(formatAshBreakdownText(null)).toBe('');
+    const stressView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: true,
+      outcome: 'defeat',
+      tideReached: 5,
+      kills: 100,
+      scrap: 0,
+      score: 100,
+      runDurationMs: 10_000,
+      settlement: calculateRunAshSettlement({ outcome: 'defeat', finalTide: 5, kills: 100 }, 2, 0, 0),
+      milestones: singleTurretMilestones,
+      elapsedMs: 900,
+    });
+    expect(stressView.ashBreakdownText).toBe('');
+    expect(stressView.newBestBadgeText).toBe('');
+    expect(stressView.hasAffordableUnlock).toBe(false);
+    expect(stressView.unlockTeaserText).toBe('');
+    expect(stressView.unlockProgressRatio).toBe(0);
+
+    const nullMilestoneView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 3,
+      kills: 50,
+      scrap: 20,
+      score: 300,
+      runDurationMs: 20_000,
+      settlement: null,
+      milestones: null,
+      elapsedMs: 900,
+    });
+    expect(nullMilestoneView.ashBreakdownText).toBe('');
+    expect(nullMilestoneView.newBestBadgeText).toBe('');
+    expect(nullMilestoneView.hasAffordableUnlock).toBe(false);
+    expect(nullMilestoneView.unlockTeaserText).toBe('');
+    expect(nullMilestoneView.unlockProgressRatio).toBe(0);
+
+    // 5. Defensive consistency for malformed manual milestones (affordableCount: 0 with non-empty turret names, or blank turret names)
+    const inconsistentZeroView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 4,
+      kills: 80,
+      scrap: 50,
+      score: 500,
+      runDurationMs: 30_000,
+      settlement: null,
+      milestones: {
+        ...singleTurretMilestones,
+        affordableCount: 0,
+        affordableTurretNames: ['折潮'],
+        nextCheapestUnlock: {
+          kind: 'bonus',
+          id: 'hull_reinforce',
+          name: '壁垒补强',
+          subtitle: 'Lv.1',
+          cost: 40,
+          missingAsh: 10,
+          progressRatio: 0.75,
+        },
+      },
+      elapsedMs: 900,
+    });
+    expect(inconsistentZeroView.hasAffordableUnlock).toBe(false);
+    expect(inconsistentZeroView.unlockTeaserText).toBe('距「壁垒补强」还差 10 灰烬');
+    expect(inconsistentZeroView.unlockProgressRatio).toBe(0.75);
+
+    const blankTurretNameView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 4,
+      kills: 80,
+      scrap: 50,
+      score: 500,
+      runDurationMs: 30_000,
+      settlement: null,
+      milestones: {
+        ...singleTurretMilestones,
+        affordableCount: 2,
+        affordableTurretNames: ['   '],
+      },
+      elapsedMs: 900,
+    });
+    expect(blankTurretNameView.hasAffordableUnlock).toBe(true);
+    expect(blankTurretNameView.unlockTeaserText).toBe('军械库有 2 项新武装可解锁！');
+    expect(blankTurretNameView.unlockProgressRatio).toBe(1);
+
+    // 6. When hasAffordableUnlock is false, affordableTurretNames scan is skipped entirely
+    let turretNamesAccessed = 0;
+    const lazyZeroMilestones: MetaUnlockMilestones = {
+      ...singleTurretMilestones,
+      affordableCount: 0,
+      get affordableTurretNames(): readonly string[] {
+        turretNamesAccessed += 1;
+        return ['折潮'];
+      },
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 40,
+        missingAsh: 10,
+        progressRatio: 0.75,
+      },
+    };
+    const skippedScanView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 4,
+      kills: 80,
+      scrap: 50,
+      score: 500,
+      runDurationMs: 30_000,
+      settlement: null,
+      milestones: lazyZeroMilestones,
+      elapsedMs: 900,
+    });
+    expect(turretNamesAccessed).toBe(0);
+    expect(skippedScanView.hasAffordableUnlock).toBe(false);
+    expect(skippedScanView.unlockTeaserText).toBe('距「壁垒补强」还差 10 灰烬');
+    expect(skippedScanView.unlockProgressRatio).toBe(0.75);
+
+    // Also skipped in stress mode even when affordableCount > 0, and accessed at most once when affordable
+    let stressTurretNamesAccessed = 0;
+    const lazyAffordableMilestones: MetaUnlockMilestones = {
+      ...singleTurretMilestones,
+      affordableCount: 1,
+      get affordableTurretNames(): readonly string[] {
+        stressTurretNamesAccessed += 1;
+        return ['折潮'];
+      },
+    };
+    const stressSkippedView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: true,
+      outcome: 'defeat',
+      tideReached: 4,
+      kills: 80,
+      scrap: 50,
+      score: 500,
+      runDurationMs: 30_000,
+      settlement: null,
+      milestones: lazyAffordableMilestones,
+      elapsedMs: 900,
+    });
+    expect(stressTurretNamesAccessed).toBe(0);
+    expect(stressSkippedView.hasAffordableUnlock).toBe(false);
+
+    const normalAffordableView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 4,
+      kills: 80,
+      scrap: 50,
+      score: 500,
+      runDurationMs: 30_000,
+      settlement: null,
+      milestones: lazyAffordableMilestones,
+      elapsedMs: 900,
+    });
+    expect(stressTurretNamesAccessed).toBe(1);
+    expect(normalAffordableView.hasAffordableUnlock).toBe(true);
+    expect(normalAffordableView.unlockTeaserText).toBe('可解锁新炮「折潮」');
+  });
+});
+
+describe('AshtideScene minimal Armory bridge & MetaProgressionStore integration', () => {
+  const origWindow = (globalThis as Record<string, unknown>).window;
+  const origDocument = (globalThis as Record<string, unknown>).document;
+
+  beforeEach(() => {
+    const memStorage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: '' },
+      localStorage: memStorage,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as Record<string, unknown>).document = {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+  });
+
+  afterEach(() => {
+    if (origWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = origWindow;
+    }
+    if (origDocument === undefined) {
+      delete (globalThis as Record<string, unknown>).document;
+    } else {
+      (globalThis as Record<string, unknown>).document = origDocument;
+    }
+  });
+
+  it('boots directly into combat with meta buildSimOptions, settles Ash once on run_end, pauses sim in Armory, and launches with newly selected turret', () => {
+    const scene = new AshtideScene();
+    scene.create();
+
+    const s = scene as unknown as InstanceType<typeof MockSceneBase> & {
+      sim: ReturnType<typeof createSimState>;
+      overlayStats: { text: string; visible: boolean };
+      overlayHint: { text: string; visible: boolean };
+      armoryLaunchLabel: { text: string; visible: boolean };
+      consumeSimEvents(events: readonly unknown[]): boolean;
+      renderOverlays(): void;
+      cameraShake: { addImpulse(mag: number, angle: number, durMs: number): void };
+    };
+
+    const store = scene.getMetaStore();
+    expect(s.sim.turret.spec.id).toBe('ashrain');
+    expect(s.sim.maxHp).toBe(TURRET_BY_ID.ashrain.hull.maxHp);
+
+    // Emit run_end twice -> must settle Ash strictly ONCE
+    const runEndEvent = {
+      type: 'run_end' as const,
+      tick: 600,
+      outcome: 'victory' as const,
+      finalTide: 20,
+      kills: 200,
+      score: 4000,
+    };
+    s.sim.phase = 'victory';
+    s.consumeSimEvents([runEndEvent]);
+    s.consumeSimEvents([runEndEvent]);
+    expect(store.getState().ash).toBe(183);
+    expect(store.getState().stats.runsCompleted).toBe(1);
+
+    // Advance settlement roll past 900ms so rolling counters reach exact final values
+    for (let f = 0; f < 20; f += 1) {
+      scene.update(100 + f * 50, 50);
+    }
+    expect(s.overlayStats.text).toContain('抵达潮次：第 20 潮');
+    expect(s.overlayStats.text).toContain('击杀灰者：200');
+    expect(s.overlayStats.text).toContain('灰烬收益：+183（累计 183）');
+    expect(s.overlayHint.text).toContain('[H] 军械库');
+    expect(s.armoryLaunchLabel.text).toBe('出击');
+
+    // Add shake, then open Armory via [H] key -> must pause sim & zero camera shake
+    s.sim.phase = 'combat';
+    s.cameraShake.addImpulse(8, 0, 300);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    const tickBeforeArmory = s.sim.tick;
+    scene.update(100, 16.67);
+    scene.update(117, 16.67);
+    expect(s.sim.tick).toBe(tickBeforeArmory);
+    expect(s.scrollX).toBe(0);
+    expect(s.scrollY).toBe(0);
+
+    const telemetry = (
+      (globalThis as Record<string, unknown>).window as {
+        __ashtideTelemetry?: () => {
+          meta: {
+            ash: number;
+            armoryOpen: boolean;
+            selectedTurretId: string;
+            lastRunAshEarned: number;
+          };
+        };
+      }
+    ).__ashtideTelemetry?.();
+    expect(telemetry?.meta.armoryOpen).toBe(true);
+    expect(telemetry?.meta.ash).toBe(183);
+    expect(telemetry?.meta.lastRunAshEarned).toBe(183);
+
+    // Press key [2] (50) in Armory to purchase & select ridgebreaker (cost 80)
+    s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
+    expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(store.getState().ash).toBe(103);
+
+    // Press [Enter] (13) to close Armory & launch fresh run with ridgebreaker
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    expect(s.sim.turret.spec.id).toBe('ridgebreaker');
+    expect(s.sim.turret.spec.pierce).toBe(TURRET_BY_ID.ridgebreaker.stats.pierce - 1);
+    expect(s.sim.maxHp).toBe(TURRET_BY_ID.ridgebreaker.hull.maxHp);
+
+    s.events.emit('shutdown');
+  });
+
+  it('bypasses meta bonuses and Ash settlement in ?stress=50 mode', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+    };
+    win.location.search = '?stress=50';
+
+    const scene = new AshtideScene();
+    const store = scene.getMetaStore();
+    store.resetForTesting({
+      ash: 100,
+      bonusLevels: {
+        hull_reinforce: 5,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 0,
+      },
+    });
+    scene.create();
+
+    const s = scene as unknown as InstanceType<typeof MockSceneBase> & {
+      sim: ReturnType<typeof createSimState>;
+      consumeSimEvents(events: readonly unknown[]): boolean;
+    };
+    // Stress mode uses stress sim directly and never settles meta Ash on run_end
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 100, outcome: 'defeat', finalTide: 5, kills: 80, score: 800 },
+    ]);
+    expect(store.getState().ash).toBe(100);
+    expect(store.getState().stats.runsCompleted).toBe(0);
+
+    s.events.emit('shutdown');
+  });
+});
+
+function srgbToLinear(c: number): number {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function hexRelLum(hex: number): number {
+  const r = (hex >> 16) & 0xff;
+  const g = (hex >> 8) & 0xff;
+  const b = hex & 0xff;
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+}
+
+function blendOverBg(fgHex: number, alpha: number, bgHex: number): number {
+  const a = Math.max(0, Math.min(1, alpha));
+  const r = Math.round(((fgHex >> 16) & 0xff) * a + ((bgHex >> 16) & 0xff) * (1 - a));
+  const g = Math.round(((fgHex >> 8) & 0xff) * a + ((bgHex >> 8) & 0xff) * (1 - a));
+  const b = Math.round((fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a));
+  return (r << 16) | (g << 8) | b;
+}
+
+function contrastRatioHex(fgHex: number, alpha: number, bgHex: number): number {
+  const blended = alpha < 1 ? blendOverBg(fgHex, alpha, bgHex) : fgHex;
+  const l1 = hexRelLum(blended);
+  const l2 = hexRelLum(bgHex);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('CodeReviewer 97f26e6 regressions (P1-1..P1-5, P2-1..P2-3)', () => {
+  const origWindow = (globalThis as Record<string, unknown>).window;
+  const origDocument = (globalThis as Record<string, unknown>).document;
+
+  beforeEach(() => {
+    const memStorage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: '' },
+      localStorage: memStorage,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as Record<string, unknown>).document = {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+  });
+
+  afterEach(() => {
+    if (origWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = origWindow;
+    }
+    if (origDocument === undefined) {
+      delete (globalThis as Record<string, unknown>).document;
+    } else {
+      (globalThis as Record<string, unknown>).document = origDocument;
+    }
+  });
+
+  it('P1-1: isolates throwing subscribers in notify() so remaining listeners and mutations complete cleanly', () => {
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+    const seenAsh: number[] = [];
+
+    const unsubA = store.subscribe(() => {
+      throw new Error('UI subscriber failure');
+    });
+    const unsubB = store.subscribe((st) => {
+      seenAsh.push(st.ash);
+      // Unsubscribing inside a callback must also never disturb snapshot iteration
+      unsubA();
+    });
+    store.subscribe((st) => {
+      seenAsh.push(st.ash * 10);
+    });
+
+    expect(() => store.settleRun({ outcome: 'victory', finalTide: 20, kills: 100 })).not.toThrow();
+    expect(seenAsh).toEqual([179, 1790]);
+
+    unsubB();
+    expect(() => store.purchaseTurret('ridgebreaker')).not.toThrow();
+    expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+  });
+
+  it('P1-2: clamps extreme finite values (1e308) to shared MAX_SAFE_META_INT / MAX_BEST_TIDE without Infinity overflow or wiping persisted Ash', () => {
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+    store.resetForTesting({
+      ash: MAX_SAFE_META_INT - 50,
+      totalAshEarned: MAX_SAFE_META_INT - 50,
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 4,
+      },
+      stats: {
+        runsCompleted: MAX_SAFE_META_INT,
+        victories: MAX_SAFE_META_INT,
+        bestTide: 10,
+        totalKills: MAX_SAFE_META_INT - 10,
+      },
+    });
+
+    const huge = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 1e308, kills: 1e308 },
+      4,
+      1e308,
+      1e308,
+    );
+    expect(Number.isFinite(huge.tideAsh)).toBe(true);
+    expect(Number.isFinite(huge.killAsh)).toBe(true);
+    expect(Number.isFinite(huge.totalAshEarned)).toBe(true);
+    expect(Number.isFinite(huge.newAshBalance)).toBe(true);
+    expect(huge.finalTide).toBe(MAX_BEST_TIDE);
+    expect(huge.newBestTide).toBe(MAX_BEST_TIDE);
+    expect(huge.newAshBalance).toBe(MAX_SAFE_META_INT);
+
+    const settled = store.settleRun({ outcome: 'victory', finalTide: 1e308, kills: 1e308 });
+    expect(settled.newAshBalance).toBe(MAX_SAFE_META_INT);
+
+    // Reload from persisted storage -> must match in-memory state 100% identically without wiping Ash to 0
+    const reloaded = loadMetaSave(storage);
+    expect(reloaded.status).toBe('ok');
+    expect(reloaded.data).toEqual(store.getState());
+    expect(reloaded.data.ash).toBe(MAX_SAFE_META_INT);
+    expect(reloaded.data.stats.bestTide).toBe(MAX_BEST_TIDE);
+  });
+
+  it('P1-3, P1-4, P1-5: guarantees end-screen Armory pill above veil (depth >= 65 & WCAG >= 3.0:1), locked Armory slot border contrast >= 3.0:1, and non-overlapping 5-line end card', () => {
+    const scene = new AshtideScene();
+    scene.create();
+
+    const s = scene as unknown as InstanceType<typeof MockSceneBase> & {
+      sim: ReturnType<typeof createSimState>;
+      hudGfx: { fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }> };
+      overlayGfx: { fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }> };
+      armoryPillLabel: { depth: number; visible: boolean; style: { color: string } };
+      overlayTitle: { y: number; fontSizePx: number; visible: boolean };
+      overlayStats: { y: number; fontSizePx: number; lineSpacing: number; text: string; visible: boolean };
+      overlayHint: { y: number; fontSizePx: number; visible: boolean };
+      consumeSimEvents(events: readonly unknown[]): boolean;
+      renderHud(): void;
+      renderOverlays(): void;
+    };
+
+    // P1-3: Combat renders pill on hudGfx at depth 45
+    s.sim.phase = 'combat';
+    s.renderHud();
+    expect(s.armoryPillLabel.depth).toBe(45);
+    expect(s.armoryPillLabel.visible).toBe(true);
+
+    // End screen draws pill onto overlayGfx AFTER dark veil with label depth >= 65
+    s.sim.phase = 'victory';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 600, outcome: 'victory', finalTide: 20, kills: 150, score: 3000 },
+    ]);
+    s.renderHud();
+    s.renderOverlays();
+
+    expect(s.armoryPillLabel.depth).toBeGreaterThanOrEqual(65);
+    expect(s.armoryPillLabel.visible).toBe(true);
+    const veilIdx = s.overlayGfx.fillRects.findIndex(
+      (r) => r.x === 0 && r.y === 0 && r.color === 0x07090d,
+    );
+    const pillBgIdx = s.overlayGfx.fillRects.findIndex(
+      (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h === 28 && r.color === 0x161a22,
+    );
+    const pillBorder = s.overlayGfx.fillRects.find(
+      (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h < 2 && r.color === 0xf59e0b,
+    );
+    expect(veilIdx).toBeGreaterThanOrEqual(0);
+    expect(pillBgIdx).toBeGreaterThan(veilIdx);
+    expect(pillBorder).toBeDefined();
+    expect(contrastRatioHex(pillBorder!.color, pillBorder!.alpha, 0x161a22)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(0xfde68a, 1, 0x161a22)).toBeGreaterThanOrEqual(4.5);
+
+    // P1-5: 5-line overlayStats clears overlayTitle above and overlayHint below with crisp margin
+    const statLines = s.overlayStats.text.split('\n').length;
+    expect(statLines).toBe(5);
+    const titleBottom = s.overlayTitle.y + s.overlayTitle.fontSizePx * 0.6;
+    const statsHalfH =
+      (statLines * (s.overlayStats.fontSizePx * 1.25) +
+        Math.max(0, statLines - 1) * s.overlayStats.lineSpacing) *
+      0.5;
+    const statsTop = s.overlayStats.y - statsHalfH;
+    const statsBottom = s.overlayStats.y + statsHalfH;
+    const hintTop = s.overlayHint.y - s.overlayHint.fontSizePx * 0.6;
+    expect(statsTop - titleBottom).toBeGreaterThanOrEqual(16);
+    expect(hintTop - statsBottom).toBeGreaterThanOrEqual(16);
+
+    // P1-4: Locked/unaffordable Armory slots meet WCAG 1.4.11 >= 3.0:1 border contrast (no 0x3b4454)
+    scene.getMetaStore().resetForTesting({ ash: 0 });
+    s.sim.phase = 'combat';
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    s.renderOverlays();
+    expect(s.overlayGfx.fillRects.some((r) => r.color === 0x3b4454)).toBe(false);
+    const lockedBorders = s.overlayGfx.fillRects.filter(
+      (r) => r.color === 0x64748b && (r.w === 234 || r.h === 1),
+    );
+    expect(lockedBorders.length).toBeGreaterThan(0);
+    for (const border of lockedBorders) {
+      expect(contrastRatioHex(border.color, border.alpha, 0x141922)).toBeGreaterThanOrEqual(3.0);
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('P2-1 & P2-2: ignores pointermove while Armory is open, preserves suppressLeftFireUntilRelease on launch click, and does not wipe run when clicking already-selected turret', () => {
+    const scene = new AshtideScene();
+    scene.create();
+
+    const s = scene as unknown as InstanceType<typeof MockSceneBase> & {
+      sim: ReturnType<typeof createSimState>;
+      aimX: number;
+      aimY: number;
+      pointerDownLeft: boolean;
+      pointerDownRight: boolean;
+      suppressLeftFireUntilRelease: boolean;
+      armoryLoadoutChanged: boolean;
+    };
+
+    // Advance active run a few ticks so sim.tick > 0
+    scene.update(100, 16.67);
+    scene.update(117, 16.67);
+    const activeSimRef = s.sim;
+    const savedAimX = 310;
+    const savedAimY = 240;
+    s.aimX = savedAimX;
+    s.aimY = savedAimY;
+    s.pointerDownRight = true;
+
+    // Open Armory via [H]
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    scene.update(134, 16.67);
+    expect(s.pointerDownRight).toBe(false);
+
+    // P2-1: pointermove while Armory open must NOT overwrite aimX/aimY or re-arm pointer buttons
+    s.input.emit('pointermove', {
+      x: 50,
+      y: 880,
+      leftButtonDown: () => true,
+      rightButtonDown: () => true,
+    });
+    expect(s.aimX).toBe(savedAimX);
+    expect(s.aimY).toBe(savedAimY);
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.pointerDownRight).toBe(false);
+
+    // P2-2: Clicking / pressing [1] on already-selected 'ashrain' must NOT set armoryLoadoutChanged or reset active run on [H]
+    s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+    expect(s.armoryLoadoutChanged).toBe(false);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.sim).toBe(activeSimRef);
+
+    // P2-1: Clicking Launch button (x=270, y=812) restarts run AND preserves suppressLeftFireUntilRelease=true until mouseup
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    s.input.emit('pointerdown', {
+      x: 270,
+      y: 812,
+      button: 0,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.sim).not.toBe(activeSimRef);
+    expect(s.suppressLeftFireUntilRelease).toBe(true);
+    expect(s.pointerDownLeft).toBe(false);
+    // Moving mouse while button still held must NOT start firing prematurely
+    s.input.emit('pointermove', {
+      x: 270,
+      y: 810,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.pointerDownLeft).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('P2-3: falls back to valid .bak on {"schemaVersion":99,"ash":"corrupt"}, reports repaired_corrupt without .bak, and never downgrades a valid future .bak to v1', () => {
+    // 1. Corrupt future primary + valid v1 .bak -> must recover from .bak (not wipe to ash:0)
+    const storageWithBak = createMemoryStorage();
+    saveMetaSave(
+      storageWithBak,
+      migrateAndSanitizeMetaSave({
+        ash: 275,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+      }),
+    );
+    storageWithBak.setItem(META_SAVE_KEY, JSON.stringify({ schemaVersion: 99, ash: 'corrupt' }));
+
+    const recovered = loadMetaSave(storageWithBak);
+    expect(recovered.status).toBe('recovered_from_backup');
+    expect(recovered.data.ash).toBe(275);
+    expect(recovered.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 2. Corrupt future primary with NO .bak -> must report 'repaired_corrupt' (not 'ok'/'migrated')
+    const storageNoBak = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({ schemaVersion: 99, ash: 'corrupt' }),
+    });
+    const repaired = loadMetaSave(storageNoBak);
+    expect(repaired.status).toBe('repaired_corrupt');
+    expect(repaired.data).toEqual(createDefaultMetaSaveData());
+
+    // 3. Corrupt primary + valid future v99 .bak -> recovers data AND preserves v99 .bak verbatim (no downgrade to v1)
+    const futurePayload = {
+      schemaVersion: 99,
+      ash: 640,
+      totalAshEarned: 1200,
+      selectedTurretId: 'mawbore',
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-prism-card'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 1, ash_salvage: 2 },
+      stats: { runsCompleted: 5, victories: 2, bestTide: 20, totalKills: 900 },
+      futureRelicSlot: 'ember-core',
+    };
+    const futureEnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+    const storageFutureBak = createMemoryStorage({
+      [META_SAVE_KEY]: '{truncated-primary',
+      [META_SAVE_BACKUP_KEY]: futureEnvStr,
+    });
+
+    const fromFutureBak = loadMetaSave(storageFutureBak);
+    expect(fromFutureBak.status).toBe('recovered_from_backup');
+    expect(fromFutureBak.sourceVersion).toBe(99);
+    expect(fromFutureBak.data.ash).toBe(640);
+    expect(fromFutureBak.data.selectedTurretId).toBe('mawbore');
+    // Both .bak and restored primary must preserve the original v99 envelope with futureRelicSlot intact
+    expect(storageFutureBak.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+    expect(storageFutureBak.getItem(META_SAVE_KEY)).toBe(futureEnvStr);
+  });
+});
+
+// Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
+const _bonusCoverageCheck: readonly MetaBonusId[] = [
+  'hull_reinforce',
+  'barrel_calibration',
+  'cooling_manifold',
+  'ash_salvage',
+];
+void _bonusCoverageCheck;

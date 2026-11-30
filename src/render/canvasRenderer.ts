@@ -8,15 +8,41 @@ import type {
   RenderWorldSnapshot,
   WeaponKind,
 } from './contracts';
-import type { DamageNumberItem } from './damageNumbers';
+import type { DamageNumberItem, PendingImpactSlash } from './damageNumbers';
 import type { FeedbackPipeline } from './feedbackPipeline';
+import type { MutableHitFlashState } from './hitFlash';
 import { PALETTE } from './palette';
 import type { ParticleItem } from './particleBudget';
+import type { MutableShakeSample, ShakeSample } from './screenShake';
+
+const CANVAS_FLASH_SCRATCH: MutableHitFlashState = {
+  active: false,
+  alpha: 0,
+  nonFlashCueAlpha: 0,
+  progress: 0,
+  durationMs: 0,
+  isHardHit: false,
+};
+
+const CANVAS_SHAKE_SCRATCH: MutableShakeSample = {
+  offsetX: 0,
+  offsetY: 0,
+  rotationRad: 0,
+};
+
+const CANVAS_ZERO_SHAKE: MutableShakeSample = {
+  offsetX: 0,
+  offsetY: 0,
+  rotationRad: 0,
+};
+
+const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
 
 export interface RenderCanvasOptions {
   readonly showMinimalHud?: boolean | undefined;
   readonly showAimReticle?: boolean | undefined;
   readonly showEnemyBars?: boolean | undefined;
+  readonly shakeOverride?: ShakeSample | undefined;
 }
 
 function finiteOr(value: number, fallback: number): number {
@@ -292,7 +318,8 @@ function drawAimSightline(
 
   ctx.save();
   ctx.strokeStyle = PALETTE.turret.trim;
-  ctx.globalAlpha = 0.18;
+  // WCAG 1.4.11: #D9CBB5 @ 0.50 over #25282D asphalt = 3.45:1 (>= 3.0:1)
+  ctx.globalAlpha = 0.5;
   ctx.lineWidth = 1.5;
   ctx.setLineDash([7, 9]);
   ctx.beginPath();
@@ -592,7 +619,11 @@ function drawEnemy(
     speedSq > 1e-3 ? Math.atan2(evy, evx) : Math.atan2(ty - ey, tx - ex);
   const palette = PALETTE.enemies[enemy.kind];
   const isBoss = enemy.isBoss === true || enemy.kind === 'boss';
-  const flash = pipeline.hitFlash.getFlashState(enemy.id, pipeline.accessibility);
+  const flash = pipeline.hitFlash.getFlashState(
+    enemy.id,
+    pipeline.accessibility,
+    CANVAS_FLASH_SCRATCH,
+  );
 
   ctx.save();
   ctx.translate(ex, ey);
@@ -632,15 +663,16 @@ function drawEnemy(
 
   drawEnemyDetails(ctx, enemy, r);
 
-  // Hit flash layer: pure clean #FFFDF7 silhouette flash (or zero flash + subtle non-flash ring)
+  // Hit flash layer: pure clean #FFFDF7 silhouette flash (large/boss targets capped at 0.65 to avoid glare)
   if (flash.active && flash.alpha > 0) {
+    const cappedAlpha = isBoss || r >= 32 ? Math.min(flash.alpha, 0.65) : clamp01(flash.alpha);
     ctx.save();
     traceEnemySilhouette(ctx, enemy.kind, r);
-    ctx.globalAlpha = clamp01(flash.alpha);
+    ctx.globalAlpha = cappedAlpha;
     ctx.fillStyle = PALETTE.feedback.hitFlash;
     ctx.fill();
-    ctx.globalAlpha = clamp01(flash.alpha * 1.05);
-    ctx.lineWidth = isBoss ? 3.2 : 2.4;
+    ctx.globalAlpha = cappedAlpha;
+    ctx.lineWidth = isBoss ? 3.0 : 2.2;
     ctx.strokeStyle = PALETTE.feedback.hitFlash;
     ctx.stroke();
     ctx.restore();
@@ -648,29 +680,42 @@ function drawEnemy(
 
   ctx.restore();
 
-  // Accessibility non-flashing 2px cue outline + shrinking target ring when flash is disabled
-  if (flash.active && flash.alpha === 0 && flash.nonFlashCueAlpha > 0) {
+  // Accessibility non-flashing 2px cue outline + dark-backed shrinking target ring when flash is disabled or throttled
+  if (flash.active && flash.nonFlashCueAlpha > 0) {
     const cueColor = flash.isHardHit
       ? PALETTE.feedback.nonFlashHardCue
       : PALETTE.feedback.nonFlashSoftCue;
-    const shrinkR = 14 - 10 * flash.progress;
+    const shrinkR = Math.max(4, 14 - 10 * flash.progress);
 
     ctx.save();
     ctx.globalAlpha = clamp01(flash.nonFlashCueAlpha);
     ctx.strokeStyle = cueColor;
     ctx.lineWidth = 2;
 
-    // 2px crisp perimeter silhouette ring (non-flashing)
+    // 2px crisp perimeter silhouette ring (non-flashing) with dark outer backing for contrast over armored plates
     ctx.save();
     ctx.rotate(heading);
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
+    ctx.lineWidth = 3.4;
+    traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
+    ctx.stroke();
+    ctx.strokeStyle = cueColor;
+    ctx.lineWidth = 2;
     traceEnemySilhouette(ctx, enemy.kind, r + 2.5);
     ctx.stroke();
     ctx.restore();
 
-    // Instant shrinking hit confirmation ring (14px -> 4px, zero glow)
-    ctx.lineWidth = 1.6;
+    // Instant shrinking hit confirmation ring with dark outer backing for >= 3:1 contrast over armored plates
+    ctx.lineWidth = 3.4;
+    ctx.strokeStyle = PALETTE.damageNumber.stroke;
     ctx.beginPath();
-    ctx.arc(0, 0, Math.max(4, shrinkR), 0, Math.PI * 2);
+    ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = cueColor;
+    ctx.beginPath();
+    ctx.arc(0, 0, shrinkR, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -968,29 +1013,42 @@ function drawProjectiles(
 function drawBackParticles(
   ctx: CanvasRenderingContext2D,
   particles: readonly ParticleItem[],
+  flashIntensity: number,
 ): void {
+  const safeFlashIntensity = clamp01(flashIntensity);
   ctx.save();
   ctx.lineCap = 'round';
 
   for (const p of particles) {
     if (p.kind === 'overpen_trail') {
-      // Ice-white cyan over-penetration filament
+      // Ice-white cyan over-penetration filament (muted slate-cyan when flash is disabled)
       ctx.save();
-      ctx.globalAlpha = clamp01(p.alpha * 0.4);
-      ctx.strokeStyle = PALETTE.projectile.overPen;
-      ctx.lineWidth = p.size * 2.6;
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x2, p.y2);
-      ctx.stroke();
+      if (safeFlashIntensity > 0) {
+        const intensityScale = 0.25 + 0.75 * safeFlashIntensity;
+        ctx.globalAlpha = clamp01(p.alpha * 0.4 * intensityScale);
+        ctx.strokeStyle = PALETTE.projectile.overPen;
+        ctx.lineWidth = p.size * 2.6;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
 
-      ctx.globalAlpha = clamp01(p.alpha);
-      ctx.strokeStyle = PALETTE.projectile.core;
-      ctx.lineWidth = Math.max(1.2, p.size * 0.85);
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y);
-      ctx.lineTo(p.x2, p.y2);
-      ctx.stroke();
+        ctx.globalAlpha = clamp01(p.alpha * intensityScale);
+        ctx.strokeStyle = PALETTE.projectile.core;
+        ctx.lineWidth = Math.max(1.2, p.size * 0.85);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = clamp01(p.alpha * 0.42);
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = Math.max(1.2, p.size * 1.1);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x2, p.y2);
+        ctx.stroke();
+      }
       ctx.restore();
     } else if (p.kind === 'ash_ring') {
       // Crisp expanding ash shock ring on enemy kill
@@ -1018,16 +1076,21 @@ function drawBackParticles(
 function drawFrontParticles(
   ctx: CanvasRenderingContext2D,
   particles: readonly ParticleItem[],
+  flashIntensity: number,
 ): void {
+  const safeFlashIntensity = clamp01(flashIntensity);
   ctx.save();
   ctx.lineCap = 'round';
 
   for (const p of particles) {
     if (p.kind === 'muzzle_flash') {
+      if (safeFlashIntensity <= 0) {
+        continue;
+      }
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.angle);
-      ctx.globalAlpha = clamp01(p.alpha);
+      ctx.globalAlpha = clamp01(p.alpha * safeFlashIntensity);
 
       // Outer ember cone
       ctx.fillStyle = p.strokeColor;
@@ -1053,21 +1116,32 @@ function drawFrontParticles(
       const ty = p.y - Math.sin(p.angle) * len;
       const coreW = Math.max(1, p.size);
       ctx.save();
-      ctx.globalAlpha = clamp01(p.alpha * 0.65);
-      ctx.strokeStyle = p.strokeColor;
-      ctx.lineWidth = coreW + 1.1;
-      ctx.beginPath();
-      ctx.moveTo(tx, ty);
-      ctx.lineTo(p.x, p.y);
-      ctx.stroke();
+      if (safeFlashIntensity > 0) {
+        const sparkScale = 0.2 + 0.8 * safeFlashIntensity;
+        ctx.globalAlpha = clamp01(p.alpha * 0.65 * sparkScale);
+        ctx.strokeStyle = p.strokeColor;
+        ctx.lineWidth = coreW + 1.1;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
 
-      ctx.globalAlpha = clamp01(p.alpha);
-      ctx.strokeStyle = p.color;
-      ctx.lineWidth = coreW;
-      ctx.beginPath();
-      ctx.moveTo(tx, ty);
-      ctx.lineTo(p.x, p.y);
-      ctx.stroke();
+        ctx.globalAlpha = clamp01(p.alpha * sparkScale);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = coreW;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      } else {
+        ctx.globalAlpha = clamp01(p.alpha * 0.45);
+        ctx.strokeStyle = '#C98A3A';
+        ctx.lineWidth = coreW;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      }
       ctx.restore();
     } else if (p.kind === 'shell_shard') {
       const s = Math.max(1.5, p.size);
@@ -1093,35 +1167,104 @@ function drawFrontParticles(
   ctx.restore();
 }
 
-function tierSortOrder(item: DamageNumberItem): number {
-  switch (item.tier) {
-    case 'armored':
-      return 0;
-    case 'normal':
-      return 1;
-    case 'crit':
-      return 2;
+function traceCritChamferPlate(
+  ctx: CanvasRenderingContext2D,
+  halfW: number,
+  halfH: number,
+  cSmall: number,
+  cBig: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(-halfW + cSmall, -halfH);
+  ctx.lineTo(halfW - cBig, -halfH);
+  ctx.lineTo(halfW, -halfH + cBig);
+  ctx.lineTo(halfW, halfH - cSmall);
+  ctx.lineTo(halfW - cSmall, halfH);
+  ctx.lineTo(-halfW + cBig, halfH);
+  ctx.lineTo(-halfW, halfH - cBig);
+  ctx.lineTo(-halfW, -halfH + cSmall);
+  ctx.closePath();
+}
+
+function drawCanvasCritImpactSlash(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
+  drawX: number,
+  drawY: number,
+  slashAlpha: number,
+  flashIntensity = 1,
+): void {
+  if (slashAlpha <= 0.01) {
+    return;
   }
+  const gdx = drawX - ox;
+  const gdy = drawY - oy;
+  const gDist = Math.hypot(gdx, gdy);
+
+  ctx.save();
+  if (gDist > 6) {
+    const leadLen = Math.min(10, gDist * 0.36);
+    const ux = gdx / gDist;
+    const uy = gdy / gDist;
+    ctx.globalAlpha = slashAlpha * 0.72;
+    ctx.strokeStyle = PALETTE.damageNumber.critAccent;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(ox + ux * 3, oy + uy * 3);
+    ctx.lineTo(ox + ux * (3 + leadLen), oy + uy * (3 + leadLen));
+    ctx.stroke();
+  }
+
+  const c1 = Math.cos(-0.58) * 13;
+  const s1 = Math.sin(-0.58) * 13;
+  const c2 = Math.cos(0.92) * 10;
+  const s2 = Math.sin(0.92) * 10;
+
+  ctx.globalAlpha = slashAlpha * 0.85;
+  ctx.strokeStyle = PALETTE.damageNumber.critGold;
+  ctx.lineWidth = 2.8;
+  ctx.beginPath();
+  ctx.moveTo(ox - c1, oy - s1);
+  ctx.lineTo(ox + c1, oy + s1);
+  ctx.stroke();
+
+  ctx.globalAlpha = slashAlpha * 0.8;
+  ctx.strokeStyle = PALETTE.damageNumber.critAccent;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(ox - c2, oy - s2);
+  ctx.lineTo(ox + c2, oy + s2);
+  ctx.stroke();
+
+  if (flashIntensity > 0) {
+    ctx.globalAlpha = slashAlpha * 0.95 * clamp01(flashIntensity);
+    ctx.strokeStyle = PALETTE.damageNumber.crit;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(ox - c1 * 0.82, oy - s1 * 0.82);
+    ctx.lineTo(ox + c1 * 0.82, oy + s1 * 0.82);
+    ctx.moveTo(ox - c2 * 0.82, oy - s2 * 0.82);
+    ctx.lineTo(ox + c2 * 0.82, oy + s2 * 0.82);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawDamageNumbers(
   ctx: CanvasRenderingContext2D,
   items: readonly DamageNumberItem[],
   road: RenderRoadBounds,
+  pendingSlashes: readonly PendingImpactSlash[] = [],
+  flashIntensity = 1,
 ): void {
-  if (items.length === 0) {
+  if (items.length === 0 && pendingSlashes.length === 0) {
     return;
   }
 
-  const ordered = items.slice().sort((a, b) => tierSortOrder(a) - tierSortOrder(b));
-  const rawMinX = road.left + 36;
-  const rawMaxX = road.right - 36;
-  const minX = rawMinX <= rawMaxX ? rawMinX : (road.left + road.right) * 0.5;
-  const maxX = rawMinX <= rawMaxX ? rawMaxX : minX;
-  const rawMinY = road.top + 24;
-  const rawMaxY = road.bottom - 24;
-  const minY = rawMinY <= rawMaxY ? rawMinY : (road.top + road.bottom) * 0.5;
-  const maxY = rawMinY <= rawMaxY ? rawMaxY : minY;
+  const roadHeight = Math.max(0, road.bottom - road.top);
+  const roadMidX = (road.left + road.right) * 0.5;
+  const roadMidY = (road.top + road.bottom) * 0.5;
 
   ctx.save();
   ctx.textAlign = 'center';
@@ -1129,32 +1272,220 @@ function drawDamageNumbers(
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  for (const item of ordered) {
+  for (let s = 0; s < pendingSlashes.length; s += 1) {
+    const slash = pendingSlashes[s]!;
+    drawCanvasCritImpactSlash(
+      ctx,
+      finiteOr(slash.originX, roadMidX),
+      finiteOr(slash.originY, roadMidY),
+      finiteOr(slash.targetX, roadMidX),
+      finiteOr(slash.targetY, roadMidY),
+      clamp01(finiteOr(slash.alpha, 1)),
+      flashIntensity,
+    );
+  }
+
+  for (let pass = 0; pass < DAMAGE_TIER_PASS_ORDER.length; pass += 1) {
+    const passTier = DAMAGE_TIER_PASS_ORDER[pass]!;
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx]!;
+      if (item.tier !== passTier) {
+        continue;
+      }
+    const boxW = Math.max(46, finiteOr(item.boxWidth, 46));
+    const boxH = Math.max(24, finiteOr(item.boxHeight, 36));
+    const padX = Math.max(36, boxW * 0.5 + 4);
+    const rawMinX = road.left + padX;
+    const rawMaxX = road.right - padX;
+    const minX = rawMinX <= rawMaxX ? rawMinX : roadMidX;
+    const maxX = rawMinX <= rawMaxX ? rawMaxX : roadMidX;
+
+    const padY = Math.min(Math.max(24, boxH * 0.5 + 4), roadHeight * 0.25);
+    const critTopPad = item.tier === 'crit' ? 18 : 0;
+    const topPadY = Math.min(Math.max(24, boxH * 0.5 + 4) + critTopPad, roadHeight * 0.25);
+    const rawMinY = road.top + topPadY;
+    const rawMaxY = road.bottom - padY;
+    const minY = rawMinY <= rawMaxY ? rawMinY : roadMidY;
+    const maxY = rawMinY <= rawMaxY ? rawMaxY : roadMidY;
+
     const drawX = clamp(finiteOr(item.x, minX), minX, maxX);
     const drawY = clamp(finiteOr(item.y, minY), minY, maxY);
     const drawScale = Math.max(0.5, finiteOr(item.scale, 1));
-    ctx.save();
-    ctx.translate(drawX, drawY);
-    ctx.scale(drawScale, drawScale);
-    ctx.globalAlpha = clamp01(item.alpha);
+    const drawAlpha = clamp01(finiteOr(item.alpha, 1));
+    const drawTilt = finiteOr(item.tiltRad, 0);
+    const fontSizePx = Math.max(8, finiteOr(item.fontSizePx, 26));
 
-    const weight = item.tier === 'crit' ? 900 : item.tier === 'normal' ? 800 : 700;
-    ctx.font = `${weight} ${item.fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
-
+    // Crit entity-edge impact X-slash (world space, first 130ms)
     if (item.tier === 'crit') {
-      // Heavy warm-obsidian drop shadow for instant figure-ground pop
-      ctx.lineWidth = 6.5;
-      ctx.strokeStyle = PALETTE.damageNumber.critShadow;
-      ctx.strokeText(item.text, 0, 3);
+      const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * drawAlpha;
+      if (slashAlpha > 0.01) {
+        const ox = finiteOr(item.originX, drawX);
+        const oy = finiteOr(item.originY, drawY);
+        drawCanvasCritImpactSlash(ctx, ox, oy, drawX, drawY, slashAlpha, flashIntensity);
+      }
     }
 
-    ctx.lineWidth = item.tier === 'crit' ? 5.2 : 4;
-    ctx.strokeStyle = item.strokeColor;
-    ctx.strokeText(item.text, 0, 0);
+    ctx.save();
+    ctx.translate(drawX, drawY);
+    if (drawTilt !== 0) {
+      ctx.rotate(drawTilt);
+    }
+    ctx.scale(drawScale, drawScale);
+    ctx.globalAlpha = drawAlpha;
 
-    ctx.fillStyle = item.color;
-    ctx.fillText(item.text, 0, 0);
-    ctx.restore();
+    if (item.tier === 'crit') {
+      const plateW = Math.max(58, item.text.length * fontSizePx * 0.68 + 20);
+      const plateH = Math.max(30, fontSizePx + 4);
+      const halfW = plateW * 0.5;
+      const halfH = plateH * 0.5;
+      const cSmall = 4;
+      const cBig = 7.5;
+
+      // Lean translucent 45-degree chamfered obsidian plate (0.72 alpha so trailing ashers show through; zero tuple alloc)
+      ctx.save();
+      ctx.globalAlpha = 0.72 * drawAlpha;
+      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = PALETTE.damageNumber.critGold;
+      ctx.lineWidth = 1.8;
+      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
+      ctx.stroke();
+
+      // Left incandescent orange energy bar
+      ctx.fillStyle = PALETTE.damageNumber.critAccent;
+      ctx.fillRect(-halfW + 2.5, -halfH + 4.5, 2.8, Math.max(4, plateH - 11.5));
+
+      // Crisp 4.5px diagonal corner gleams
+      ctx.strokeStyle = PALETTE.damageNumber.critGold;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(halfW - 3.5, -halfH + 3.5);
+      ctx.lineTo(halfW + 4.5, -halfH - 3);
+      ctx.stroke();
+
+      ctx.strokeStyle = PALETTE.damageNumber.critAccent;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-halfW + 3.5, halfH - 3.5);
+      ctx.lineTo(-halfW - 4.5, halfH + 3);
+      ctx.stroke();
+
+      // Top-left slanted '暴击' orange-red micro-tab (11px dark #120D0A text -> 6.73:1 WCAG AA)
+      const tabLeft = -halfW + 3;
+      const tabRight = -halfW + 39;
+      const tabTop = -halfH - 11;
+      const tabBottom = -halfH + 1.5;
+      ctx.save();
+      ctx.globalAlpha = 0.96 * drawAlpha;
+      ctx.fillStyle = PALETTE.damageNumber.critAccent;
+      ctx.beginPath();
+      ctx.moveTo(tabLeft + 3, tabTop);
+      ctx.lineTo(tabRight, tabTop);
+      ctx.lineTo(tabRight - 3, tabBottom);
+      ctx.lineTo(tabLeft, tabBottom);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = PALETTE.damageNumber.critGold;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(tabLeft + 3, tabTop);
+      ctx.lineTo(tabRight, tabTop);
+      ctx.stroke();
+
+      ctx.font =
+        '800 11px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
+      const badgeMidX = (tabLeft + tabRight) * 0.5;
+      const badgeMidY = (tabTop + tabBottom) * 0.5 + 0.5;
+      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+      ctx.fillText('暴击', badgeMidX, badgeMidY);
+
+      // Main crit integer cleanly centered inside compact plate
+      ctx.font = `900 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
+      ctx.lineWidth = 6.5;
+      ctx.strokeStyle = PALETTE.damageNumber.critShadow;
+      ctx.strokeText(item.text, 2, 3.5);
+
+      ctx.lineWidth = 5.8;
+      ctx.strokeStyle = item.strokeColor;
+      ctx.strokeText(item.text, 2, 1);
+
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, 2, 1);
+    } else if (item.tier === 'armored') {
+      const numHalfW = Math.max(12, item.text.length * fontSizePx * 0.31);
+      const baseX = -(numHalfW + 6);
+      const slashH = 6.2;
+      const slashSkew = 2.6;
+      const gap = 4.2;
+
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.moveTo(baseX - gap - slashSkew, slashH);
+      ctx.lineTo(baseX - gap + slashSkew, -slashH);
+      ctx.moveTo(baseX - slashSkew, slashH);
+      ctx.lineTo(baseX + slashSkew, -slashH);
+      ctx.stroke();
+
+      ctx.strokeStyle = PALETTE.damageNumber.armoredTick;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(baseX - gap - slashSkew, slashH);
+      ctx.lineTo(baseX - gap + slashSkew, -slashH);
+      ctx.moveTo(baseX - slashSkew, slashH);
+      ctx.lineTo(baseX + slashSkew, -slashH);
+      ctx.stroke();
+
+      ctx.font = `700 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = item.strokeColor;
+      ctx.strokeText(item.text, 4, 0);
+
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, 4, 0);
+    } else {
+      // Normal hit: first 100ms crisp 2px warm bone-white short baseline
+      if (Number.isFinite(item.ageMs) && item.ageMs < 100) {
+        const baseAlpha = clamp01(1 - item.ageMs / 100) * drawAlpha;
+        if (baseAlpha > 0.01) {
+          const halfLineW = Math.max(10, item.text.length * fontSizePx * 0.25);
+          const lineY = fontSizePx * 0.54;
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * 0.85;
+          ctx.strokeStyle = PALETTE.damageNumber.stroke;
+          ctx.lineWidth = 3.4;
+          ctx.beginPath();
+          ctx.moveTo(-halfLineW, lineY);
+          ctx.lineTo(halfLineW, lineY);
+          ctx.stroke();
+
+          ctx.globalAlpha = baseAlpha * 0.95;
+          ctx.strokeStyle = PALETTE.damageNumber.normal;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-halfLineW, lineY);
+          ctx.lineTo(halfLineW, lineY);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      ctx.font = `800 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
+      ctx.lineWidth = 4.6;
+      ctx.strokeStyle = item.strokeColor;
+      ctx.strokeText(item.text, 0, 0);
+
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, 0, 0);
+    }
+
+      ctx.restore();
+    }
   }
 
   ctx.restore();
@@ -1229,9 +1560,12 @@ function drawMinimalHud(
     ctx.fillRect(barX + barW * 0.75, pad + 40, 1.5, 14);
 
     if (snapshot.turret.overheated) {
-      ctx.fillStyle = PALETTE.heat.overheat;
+      traceRoundedRect(ctx, pad + 8, pad + 52, 62, 14, 3);
+      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+      ctx.fill();
+      ctx.fillStyle = '#FF6347';
       ctx.font = '800 11px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText('过热锁定', pad + 10, pad + 72);
+      ctx.fillText('过热锁定', pad + 14, pad + 54);
     }
   }
 
@@ -1298,9 +1632,18 @@ export function renderBattleCanvas(
   ctx.fillStyle = PALETTE.road.void;
   ctx.fillRect(0, 0, width, height);
 
-  const shake = pipeline.screenShake.sample(pipeline.accessibility);
-  const activeParticles = pipeline.particles.getActive();
-  const activeDamageNumbers = pipeline.damageNumbers.getActive();
+  const suppressOverlayShake =
+    snapshot.phase === 'upgrade' ||
+    snapshot.phase === 'victory' ||
+    snapshot.phase === 'defeat';
+  const shake = suppressOverlayShake
+    ? CANVAS_ZERO_SHAKE
+    : options.shakeOverride !== undefined
+      ? options.shakeOverride
+      : pipeline.screenShake.sample(pipeline.accessibility, CANVAS_SHAKE_SCRATCH);
+  const activeParticles = pipeline.particles.getActiveView();
+  const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
+  const pendingCritSlashes = pipeline.damageNumbers.getPendingCritSlashesView();
   const maxSightLength = Math.hypot(width, height);
 
   ctx.save();
@@ -1312,9 +1655,13 @@ export function renderBattleCanvas(
     ctx.translate(-width * 0.5, -height * 0.5);
   }
 
+  const effectiveFlashIntensity = pipeline.accessibility.flashEnabled
+    ? pipeline.accessibility.flashIntensity
+    : 0;
+
   drawRoadEnvironment(ctx, width, height, road, snapshot.turret);
   drawAimSightline(ctx, snapshot.turret, maxSightLength);
-  drawBackParticles(ctx, activeParticles);
+  drawBackParticles(ctx, activeParticles, effectiveFlashIntensity);
 
   for (const enemy of snapshot.enemies) {
     drawEnemy(ctx, enemy, snapshot.turret, pipeline, showEnemyBars);
@@ -1322,10 +1669,20 @@ export function renderBattleCanvas(
 
   drawTurret(ctx, snapshot.turret, pipeline.recoilOffset);
   drawProjectiles(ctx, snapshot.projectiles);
-  drawFrontParticles(ctx, activeParticles);
+  drawFrontParticles(
+    ctx,
+    activeParticles,
+    pipeline.accessibility.flashEnabled ? pipeline.accessibility.flashIntensity : 0,
+  );
 
   // Damage numbers always render above enemies, flashes, projectiles, and particles
-  drawDamageNumbers(ctx, activeDamageNumbers, road);
+  drawDamageNumbers(
+    ctx,
+    activeDamageNumbers,
+    road,
+    pendingCritSlashes,
+    effectiveFlashIntensity,
+  );
 
   if (showAimReticle) {
     drawAimReticle(ctx, snapshot.turret, maxSightLength);

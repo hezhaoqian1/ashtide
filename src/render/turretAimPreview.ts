@@ -1,0 +1,1224 @@
+import type { TurretDelivery } from '../data/types.ts';
+import { clamp, clamp01 } from './config';
+import type { GraphicsLike } from './turretVisuals';
+
+/** Pulse frequency for active aim-preview highlights (strictly <= 1.6 Hz per WCAG 2.1 SC 2.3.1). */
+export const TURRET_AIM_PREVIEW_PULSE_HZ = 1.4;
+
+export interface TurretAimPreviewInput {
+  readonly delivery: TurretDelivery;
+  readonly turretX: number;
+  readonly turretY: number;
+  readonly aimX: number;
+  readonly aimY: number;
+  readonly aimAngle: number;
+  readonly roadLeft: number;
+  readonly roadRight: number;
+  readonly topEngageY: number;
+  readonly defenseLineY: number;
+  readonly heatRatio: number;
+  readonly spreadRad?: number;
+  readonly heatSpreadRad: number;
+  readonly range: number;
+  readonly optimalRangeMax: number;
+  readonly blastRadius: number;
+  readonly shotsFired?: number;
+  readonly inRedline: boolean;
+  readonly overheated: boolean;
+  readonly flashVisible: boolean;
+  readonly flashIntensity: number;
+  readonly timeMs: number;
+}
+
+const TWO_PI = Math.PI * 2;
+const DEFAULT_ROAD_LEFT = 50;
+const DEFAULT_ROAD_RIGHT = 490;
+const DEFAULT_TOP_ENGAGE_Y = 74;
+const DEFAULT_DEFENSE_LINE_Y = 820;
+const DEFAULT_RANGE = 900;
+const DEFAULT_OPTIMAL_RANGE = 270;
+const DEFAULT_BLAST_RADIUS = 70;
+const DEFAULT_BLADE_WIDTH = 26;
+
+const MORTAR_DEFENSE_MARGIN = 12;
+const BLADE_DEFENSE_MARGIN = 24;
+const CURSOR_DEFENSE_MARGIN = 12;
+const BLADE_MAX_FLANK_ARC = 24;
+
+// Base half-angles in radians matching src/data/turrets.ts (spreadDeg * PI / 360)
+const BREACH_SCATTER_BASE_HALF_RAD = (19 * Math.PI) / 360;
+const RAPID_STREAM_BASE_HALF_RAD = (1.4 * Math.PI) / 360;
+
+// WCAG 1.4.11 (>= 3.0:1 over #25282f) and channel-wise monotonic (steady <= flash) color pairs
+const COLOR_MORTAR_STEADY = 0xee9244;
+const COLOR_MORTAR_FLASH = 0xfde047;
+
+const COLOR_SCATTER_STEADY = 0xf2a84b;
+const COLOR_SCATTER_FLASH = 0xfde05c;
+const COLOR_SCATTER_ARC_STEADY = 0xe89b3c;
+const COLOR_SCATTER_ARC_FLASH = 0xfccf4d;
+
+const COLOR_BLADE_OUT_STEADY = 0x82c4e8;
+const COLOR_BLADE_OUT_FLASH = 0xc2ecff;
+const COLOR_BLADE_RET_STEADY = 0xf2a33c;
+const COLOR_BLADE_RET_FLASH = 0xfef08a;
+
+const COLOR_LANCE_COOL_STEADY = 0x62c4f2;
+const COLOR_LANCE_COOL_FLASH = 0xa8ebff;
+const COLOR_LANCE_GOLD_STEADY = 0xf2a63d;
+const COLOR_LANCE_GOLD_FLASH = 0xfde047;
+const COLOR_LANCE_CORE_GOLD_STEADY = 0xfae29c;
+const COLOR_LANCE_CORE_GOLD_FLASH = 0xfffbeb;
+
+const COLOR_SLUG_STEEL_STEADY = 0xd9cbb5;
+const COLOR_SLUG_STEEL_FLASH = 0xfff7e6;
+const COLOR_SLUG_GOLD_STEADY = 0xf0a848;
+const COLOR_SLUG_GOLD_FLASH = 0xfde058;
+
+const COLOR_RAPID_COOL_STEADY = 0x72c2f0;
+const COLOR_RAPID_COOL_FLASH = 0xb0e8ff;
+const COLOR_RAPID_WARM_STEADY = 0xe89b3c;
+const COLOR_RAPID_WARM_FLASH = 0xfccf4d;
+
+const COLOR_REDLINE_STEADY = 0xf2a33c;
+const COLOR_REDLINE_FLASH = 0xfde047;
+const COLOR_OVERHEAT_STEADY = 0xf58458;
+const COLOR_OVERHEAT_FLASH = 0xffb48a;
+
+function buildUnitCircleTable(segs: number): Float32Array {
+  const count = Math.max(3, Math.trunc(segs));
+  const table = new Float32Array(count * 2);
+  const step = TWO_PI / count;
+  for (let i = 0; i < count; i += 1) {
+    const a = i * step;
+    table[i * 2] = Math.cos(a);
+    table[i * 2 + 1] = Math.sin(a);
+  }
+  return table;
+}
+
+const UNIT_CIRCLE_24 = buildUnitCircleTable(24);
+
+// Module-level primitive scratch coordinates to guarantee zero per-call object allocations
+let clampedAimX = 0;
+let clampedAimY = 0;
+
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function finitePositiveOr(value: number, fallback: number): number {
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
+  if (!flashVisible) {
+    return 0;
+  }
+  return clamp01(finiteOr(flashIntensity, 1));
+}
+
+function lerpColorHex(a: number, b: number, t: number): number {
+  const k = clamp01(t);
+  const r1 = (a >>> 16) & 0xff;
+  const g1 = (a >>> 8) & 0xff;
+  const b1 = a & 0xff;
+  const r2 = (b >>> 16) & 0xff;
+  const g2 = (b >>> 8) & 0xff;
+  const b2 = b & 0xff;
+  const r = Math.round(r1 + (r2 - r1) * k);
+  const g = Math.round(g1 + (g2 - g1) * k);
+  const bl = Math.round(b1 + (b2 - b1) * k);
+  return ((r << 16) | (g << 8) | bl) >>> 0;
+}
+
+function computePulseAlpha(
+  baseAlpha: number,
+  boostAlpha: number,
+  pulseAmp: number,
+  effFlash: number,
+  pulse01: number,
+): number {
+  return clamp(baseAlpha + (boostAlpha + pulseAmp * pulse01) * effFlash, baseAlpha, 0.98);
+}
+
+function clampPointWithinBounds(
+  rawX: number,
+  rawY: number,
+  originX: number,
+  originY: number,
+  maxRange: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  let cx = clamp(rawX, minX, maxX);
+  let cy = clamp(rawY, minY, maxY);
+  if (maxRange > 0) {
+    const dx = cx - originX;
+    const dy = cy - originY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxRange && dist > 1e-6) {
+      const scale = maxRange / dist;
+      cx = clamp(originX + dx * scale, minX, maxX);
+      cy = clamp(originY + dy * scale, minY, maxY);
+    }
+  }
+  clampedAimX = cx;
+  clampedAimY = cy;
+}
+
+function computeClippedRayDistance(
+  originX: number,
+  originY: number,
+  cos: number,
+  sin: number,
+  maxRange: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): number {
+  let maxT = maxRange;
+  if (cos > 1e-6) {
+    maxT = Math.min(maxT, (maxX - originX) / cos);
+  } else if (cos < -1e-6) {
+    maxT = Math.min(maxT, (minX - originX) / cos);
+  }
+  if (sin > 1e-6) {
+    maxT = Math.min(maxT, (maxY - originY) / sin);
+  } else if (sin < -1e-6) {
+    maxT = Math.min(maxT, (minY - originY) / sin);
+  }
+  return Math.max(0, maxT);
+}
+
+function fillQuad(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): void {
+  g.fillTriangle(x0, y0, x1, y1, x2, y2);
+  g.fillTriangle(x0, y0, x2, y2, x3, y3);
+}
+
+function fillThickLine(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (!(lenSq > 1e-8) || !(width > 0) || !(alpha > 0)) {
+    return;
+  }
+  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const nx = -dy * invLen;
+  const ny = dx * invLen;
+  g.fillStyle(color, alpha);
+  fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+}
+
+function fillThickLineStyled(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (!(lenSq > 1e-8) || !(width > 0)) {
+    return;
+  }
+  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const nx = -dy * invLen;
+  const ny = dx * invLen;
+  fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+}
+
+function fillPolyRing(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  width: number,
+  table: Float32Array,
+  dashStride = 1,
+): void {
+  if (!(r > 0) || !(width > 0)) {
+    return;
+  }
+  const count = table.length >> 1;
+  if (count < 3) {
+    return;
+  }
+  const halfW = width * 0.5;
+  const innerR = Math.max(0.5, r - halfW);
+  const outerR = r + halfW;
+  const stride = Math.max(1, Math.trunc(dashStride));
+
+  for (let i = 0; i < count; i += stride) {
+    const next = i + 1 < count ? i + 1 : 0;
+    const ux0 = table[i * 2]!;
+    const uy0 = table[i * 2 + 1]!;
+    const ux1 = table[next * 2]!;
+    const uy1 = table[next * 2 + 1]!;
+    fillQuad(
+      g,
+      cx + ux0 * innerR,
+      cy + uy0 * innerR,
+      cx + ux0 * outerR,
+      cy + uy0 * outerR,
+      cx + ux1 * outerR,
+      cy + uy1 * outerR,
+      cx + ux1 * innerR,
+      cy + uy1 * innerR,
+    );
+  }
+}
+
+function fillDashedArc(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  startAngle: number,
+  endAngle: number,
+  dashCount: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  if (!(r > 0) || !(width > 0) || !(alpha > 0) || dashCount < 1) {
+    return;
+  }
+  const span = endAngle - startAngle;
+  if (Math.abs(span) <= 1e-5) {
+    return;
+  }
+  const slotSpan = span / dashCount;
+  const dashRatio = 0.62;
+  const halfW = width * 0.5;
+  const innerR = Math.max(0.5, r - halfW);
+  const outerR = r + halfW;
+
+  g.fillStyle(color, alpha);
+  for (let i = 0; i < dashCount; i += 1) {
+    const a0 = startAngle + (i + (1 - dashRatio) * 0.5) * slotSpan;
+    const a1 = a0 + slotSpan * dashRatio;
+    const c0 = Math.cos(a0);
+    const s0 = Math.sin(a0);
+    const c1 = Math.cos(a1);
+    const s1 = Math.sin(a1);
+    fillQuad(
+      g,
+      cx + c0 * innerR,
+      cy + s0 * innerR,
+      cx + c0 * outerR,
+      cy + s0 * outerR,
+      cx + c1 * outerR,
+      cy + s1 * outerR,
+      cx + c1 * innerR,
+      cy + s1 * innerR,
+    );
+  }
+}
+
+function fillChevron(
+  g: GraphicsLike,
+  tipX: number,
+  tipY: number,
+  dirX: number,
+  dirY: number,
+  perpX: number,
+  perpY: number,
+  wingBack: number,
+  wingSpan: number,
+  thickness: number,
+  color: number,
+  alpha: number,
+): void {
+  const leftX = tipX - dirX * wingBack + perpX * wingSpan;
+  const leftY = tipY - dirY * wingBack + perpY * wingSpan;
+  const rightX = tipX - dirX * wingBack - perpX * wingSpan;
+  const rightY = tipY - dirY * wingBack - perpY * wingSpan;
+  fillThickLine(g, leftX, leftY, tipX, tipY, thickness, color, alpha);
+  fillThickLine(g, rightX, rightY, tipX, tipY, thickness, color, alpha);
+}
+
+function drawDelayedMortarPreview(
+  g: GraphicsLike,
+  turretX: number,
+  turretY: number,
+  rawAimX: number,
+  rawAimY: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxDefenseMortarY: number,
+  range: number,
+  blastRadius: number,
+  inRedline: boolean,
+  overheated: boolean,
+  effFlash: number,
+  pulse01: number,
+): void {
+  clampPointWithinBounds(
+    rawAimX,
+    rawAimY,
+    turretX,
+    turretY,
+    range,
+    minX,
+    maxX,
+    minY,
+    maxDefenseMortarY,
+  );
+  const landX = clampedAimX;
+  const landY = clampedAimY;
+  const blastR = clamp(finitePositiveOr(blastRadius, DEFAULT_BLAST_RADIUS), 14, 400);
+
+  const baseColor = overheated
+    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    : inRedline
+      ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+      : lerpColorHex(COLOR_MORTAR_STEADY, COLOR_MORTAR_FLASH, effFlash);
+  const ringAlpha = computePulseAlpha(0.78, 0.1, 0.08, effFlash, pulse01);
+  const tickAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
+
+  // 1. Dashed blast-radius landing preview ring (exact blastRadius)
+  g.fillStyle(baseColor, ringAlpha);
+  fillPolyRing(g, landX, landY, blastR, 2.6, UNIT_CIRCLE_24, 2);
+
+  // 2. Four cardinal perimeter bracket ticks at exact blastRadius boundary
+  const perimIn = Math.max(6, blastR - 6);
+  const perimOut = blastR + 4;
+  g.fillStyle(baseColor, tickAlpha);
+  fillThickLineStyled(g, landX - perimOut, landY, landX - perimIn, landY, 2.2);
+  fillThickLineStyled(g, landX + perimIn, landY, landX + perimOut, landY, 2.2);
+  fillThickLineStyled(g, landX, landY - perimOut, landX, landY - perimIn, 2.2);
+  fillThickLineStyled(g, landX, landY + perimIn, landX, landY + perimOut, 2.2);
+
+  // 3. Surgical drop center diamond (avoids redundant +-3.5..11px cross arms behind generic reticle)
+  fillQuad(g, landX, landY - 3.0, landX + 3.0, landY, landX, landY + 3.0, landX - 3.0, landY);
+
+  // 4. Subtle incoming arc indicator ticks toward turret origin
+  const dx = turretX - landX;
+  const dy = turretY - landY;
+  const dist = Math.hypot(dx, dy);
+  if (dist > blastR + 28) {
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const d1 = blastR + 12;
+    const d2 = blastR + 22;
+    fillThickLine(
+      g,
+      landX + ux * d1,
+      landY + uy * d1,
+      landX + ux * d2,
+      landY + uy * d2,
+      2.0,
+      baseColor,
+      ringAlpha,
+    );
+  }
+}
+
+function drawBreachScatterPreview(
+  g: GraphicsLike,
+  turretX: number,
+  turretY: number,
+  rawAimX: number,
+  rawAimY: number,
+  aimAngle: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxCursorY: number,
+  range: number,
+  optimalRangeMax: number,
+  heatRatio: number,
+  spreadRad: number | undefined,
+  heatSpreadRad: number,
+  inRedline: boolean,
+  overheated: boolean,
+  effFlash: number,
+  pulse01: number,
+): void {
+  const baseHalfRad =
+    spreadRad !== undefined && Number.isFinite(spreadRad) && spreadRad >= 0
+      ? spreadRad
+      : BREACH_SCATTER_BASE_HALF_RAD;
+  const coneHalfRad = clamp(
+    baseHalfRad + heatRatio * heatSpreadRad,
+    0.05,
+    Math.PI * 0.42,
+  );
+  const sweetSpotR = clamp(
+    finitePositiveOr(optimalRangeMax, DEFAULT_OPTIMAL_RANGE),
+    40,
+    Math.max(60, range),
+  );
+
+  const coneColor = overheated
+    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    : inRedline
+      ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+      : lerpColorHex(COLOR_SCATTER_STEADY, COLOR_SCATTER_FLASH, effFlash);
+  const arcColor = overheated
+    ? coneColor
+    : lerpColorHex(COLOR_SCATTER_ARC_STEADY, COLOR_SCATTER_ARC_FLASH, effFlash);
+
+  const coneAlpha = computePulseAlpha(0.8, 0.08, 0.06, effFlash, pulse01);
+  const arcAlpha = computePulseAlpha(0.76, 0.1, 0.08, effFlash, pulse01);
+
+  const leftAngle = aimAngle - coneHalfRad;
+  const rightAngle = aimAngle + coneHalfRad;
+  const lCos = Math.cos(leftAngle);
+  const lSin = Math.sin(leftAngle);
+  const rCos = Math.cos(rightAngle);
+  const rSin = Math.sin(rightAngle);
+
+  // 1. Twin spread-cone directional ticks stepped outward along both cone edges
+  g.fillStyle(coneColor, coneAlpha);
+  for (let s = 0; s < 3; s += 1) {
+    const r0 = sweetSpotR * (0.28 + s * 0.26);
+    const r1 = sweetSpotR * (0.42 + s * 0.26);
+    const segEnd = s === 2 ? sweetSpotR : r1;
+    fillThickLineStyled(
+      g,
+      turretX + lCos * r0,
+      turretY + lSin * r0,
+      turretX + lCos * segEnd,
+      turretY + lSin * segEnd,
+      2.2,
+    );
+    fillThickLineStyled(
+      g,
+      turretX + rCos * r0,
+      turretY + rSin * r0,
+      turretX + rCos * segEnd,
+      turretY + rSin * segEnd,
+      2.2,
+    );
+  }
+
+  // 2. Subtle dashed optimal-range (sweet-spot) arc centered on turret within aim cone
+  fillDashedArc(g, turretX, turretY, sweetSpotR, leftAngle, rightAngle, 5, 2.4, arcColor, arcAlpha);
+
+  // Inward caliper serifs anchoring the sweet-spot arc ends
+  const lPerpX = -lSin;
+  const lPerpY = lCos;
+  const rPerpX = -rSin;
+  const rPerpY = rCos;
+  g.fillStyle(coneColor, coneAlpha);
+  fillThickLineStyled(
+    g,
+    turretX + lCos * sweetSpotR,
+    turretY + lSin * sweetSpotR,
+    turretX + lCos * sweetSpotR - lPerpX * 7,
+    turretY + lSin * sweetSpotR - lPerpY * 7,
+    2.2,
+  );
+  fillThickLineStyled(
+    g,
+    turretX + rCos * sweetSpotR,
+    turretY + rSin * sweetSpotR,
+    turretX + rCos * sweetSpotR + rPerpX * 7,
+    turretY + rSin * sweetSpotR + rPerpY * 7,
+    2.2,
+  );
+
+  // 3. Cursor twin directional spread ticks clear of r=10px crosshair & r=18px overheat cooldown ring
+  clampPointWithinBounds(rawAimX, rawAimY, turretX, turretY, range, minX, maxX, minY, maxCursorY);
+  const cx = clampedAimX;
+  const cy = clampedAimY;
+  const cos = Math.cos(aimAngle);
+  const sin = Math.sin(aimAngle);
+  const perpX = -sin;
+  const perpY = cos;
+  const scatterIn = overheated ? 23 : 16;
+  const scatterOut = overheated ? 27 : 20;
+  fillThickLine(
+    g,
+    cx + perpX * scatterIn - cos * 5,
+    cy + perpY * scatterIn - sin * 5,
+    cx + perpX * scatterOut + cos * 6,
+    cy + perpY * scatterOut + sin * 6,
+    2.2,
+    coneColor,
+    coneAlpha,
+  );
+  fillThickLine(
+    g,
+    cx - perpX * scatterIn - cos * 5,
+    cy - perpY * scatterIn - sin * 5,
+    cx - perpX * scatterOut + cos * 6,
+    cy - perpY * scatterOut + sin * 6,
+    2.2,
+    coneColor,
+    coneAlpha,
+  );
+}
+
+function drawReturningBladePreview(
+  g: GraphicsLike,
+  turretX: number,
+  turretY: number,
+  rawAimX: number,
+  rawAimY: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxDefenseBladeY: number,
+  range: number,
+  blastRadius: number,
+  shotsFired: number,
+  inRedline: boolean,
+  overheated: boolean,
+  effFlash: number,
+  pulse01: number,
+): void {
+  clampPointWithinBounds(
+    rawAimX,
+    rawAimY,
+    turretX,
+    turretY,
+    range,
+    minX,
+    maxX,
+    minY,
+    maxDefenseBladeY,
+  );
+  const apexX = clampedAimX;
+  const apexY = clampedAimY;
+
+  const outColor = overheated
+    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    : inRedline
+      ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+      : lerpColorHex(COLOR_BLADE_OUT_STEADY, COLOR_BLADE_OUT_FLASH, effFlash);
+  const retColor = overheated
+    ? outColor
+    : lerpColorHex(COLOR_BLADE_RET_STEADY, COLOR_BLADE_RET_FLASH, effFlash);
+
+  const outAlpha = computePulseAlpha(0.78, 0.08, 0.06, effFlash, pulse01);
+  const retAlpha = computePulseAlpha(0.82, 0.08, 0.08, effFlash, pulse01);
+
+  // 1. Apex turnaround diamond bracket centered on clamped apex (clears r=10px reticle & r=18px overheat ring)
+  const d = overheated ? 27 : 17;
+  const arm = 6.5;
+  g.fillStyle(outColor, outAlpha);
+  // Top vertex corner
+  fillThickLineStyled(g, apexX - arm, apexY - d + arm, apexX, apexY - d, 2.2);
+  fillThickLineStyled(g, apexX, apexY - d, apexX + arm, apexY - d + arm, 2.2);
+  // Right vertex corner
+  fillThickLineStyled(g, apexX + d - arm, apexY - arm, apexX + d, apexY, 2.2);
+  fillThickLineStyled(g, apexX + d, apexY, apexX + d - arm, apexY + arm, 2.2);
+  // Bottom vertex corner
+  fillThickLineStyled(g, apexX + arm, apexY + d - arm, apexX, apexY + d, 2.2);
+  fillThickLineStyled(g, apexX, apexY + d, apexX - arm, apexY + d - arm, 2.2);
+  // Left vertex corner
+  fillThickLineStyled(g, apexX - d + arm, apexY + arm, apexX - d, apexY, 2.2);
+  fillThickLineStyled(g, apexX - d, apexY, apexX - d + arm, apexY - arm, 2.2);
+
+  // 2. Subtle dotted/dashed curved return flank indicator showing 134% return sweep path
+  const chordX = turretX - apexX;
+  const chordY = turretY - apexY;
+  const chordLen = Math.hypot(chordX, chordY);
+  const midX = (minX + maxX) * 0.5;
+  const normalizedShots = Number.isFinite(shotsFired) ? Math.trunc(shotsFired) : 0;
+  const flankSign =
+    Math.abs(apexX - midX) > 10
+      ? apexX > midX
+        ? -1
+        : 1
+      : normalizedShots % 2 === 0
+        ? 1
+        : -1;
+  const perpX = chordLen > 1e-4 ? -chordY / chordLen : 1;
+  const perpY = chordLen > 1e-4 ? chordX / chordLen : 0;
+  const bladeWidth = finitePositiveOr(blastRadius, DEFAULT_BLADE_WIDTH);
+  const peakArc = flankSign * Math.min(bladeWidth * 0.85, BLADE_MAX_FLANK_ARC);
+  const bladeRadius = clamp(bladeWidth * 0.55, 7.5, 18);
+  const padMinX = minX + bladeRadius;
+  const padMaxX = Math.max(padMinX, maxX - bladeRadius);
+
+  // Subtle outbound guide ticks along direct line
+  if (chordLen > 48) {
+    const ox = -chordX / chordLen;
+    const oy = -chordY / chordLen;
+    for (let k = 0; k < 3; k += 1) {
+      const dist0 = chordLen * (0.28 + k * 0.18);
+      const dist1 = dist0 + 12;
+      fillThickLine(
+        g,
+        turretX + ox * dist0,
+        turretY + oy * dist0,
+        turretX + ox * dist1,
+        turretY + oy * dist1,
+        1.8,
+        outColor,
+        outAlpha,
+      );
+    }
+  }
+
+  // Hot 134% curved return flank dashes from apex back toward turret
+  const dashCount = 7;
+  g.fillStyle(retColor, retAlpha);
+  for (let i = 0; i < dashCount; i += 1) {
+    const t0 = 0.08 + i * 0.118;
+    const t1 = t0 + 0.068;
+    const arc0 = 4 * t0 * (1 - t0);
+    const arc1 = 4 * t1 * (1 - t1);
+    const x0 = clamp(apexX + chordX * t0 + perpX * peakArc * arc0, padMinX, padMaxX);
+    const y0 = apexY + chordY * t0 + perpY * peakArc * arc0;
+    const x1 = clamp(apexX + chordX * t1 + perpX * peakArc * arc1, padMinX, padMaxX);
+    const y1 = apexY + chordY * t1 + perpY * peakArc * arc1;
+    fillThickLineStyled(g, x0, y0, x1, y1, 2.4);
+
+    // Return-direction arrowhead chevron on mid-return dash
+    if (i === 3) {
+      const segDx = x1 - x0;
+      const segDy = y1 - y0;
+      const segLen = Math.hypot(segDx, segDy);
+      if (segLen > 1e-4) {
+        const sx = segDx / segLen;
+        const sy = segDy / segLen;
+        fillChevron(g, x1, y1, sx, sy, -sy, sx, 6, 5, 2.2, retColor, retAlpha);
+      }
+    }
+  }
+}
+
+function drawEscalatingLancePreview(
+  g: GraphicsLike,
+  turretX: number,
+  turretY: number,
+  rawAimX: number,
+  rawAimY: number,
+  aimAngle: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxCursorY: number,
+  range: number,
+  inRedline: boolean,
+  overheated: boolean,
+  effFlash: number,
+  pulse01: number,
+): void {
+  const cos = Math.cos(aimAngle);
+  const sin = Math.sin(aimAngle);
+  const perpX = -sin;
+  const perpY = cos;
+
+  const railColor = overheated
+    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    : inRedline
+      ? lerpColorHex(COLOR_LANCE_GOLD_STEADY, COLOR_LANCE_GOLD_FLASH, effFlash)
+      : lerpColorHex(COLOR_LANCE_COOL_STEADY, COLOR_LANCE_COOL_FLASH, effFlash);
+  const coreColor = overheated
+    ? railColor
+    : inRedline
+      ? lerpColorHex(COLOR_LANCE_CORE_GOLD_STEADY, COLOR_LANCE_CORE_GOLD_FLASH, effFlash)
+      : railColor;
+
+  const railAlpha = computePulseAlpha(0.8, 0.08, 0.08, effFlash, pulse01);
+  const coreAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
+
+  const clippedDist = computeClippedRayDistance(
+    turretX,
+    turretY,
+    cos,
+    sin,
+    range,
+    minX,
+    maxX,
+    minY,
+    maxCursorY + CURSOR_DEFENSE_MARGIN,
+  );
+  const startD = 54;
+  const endD = Math.max(startD + 40, clippedDist);
+  const spanD = endD - startD;
+
+  // 1. Crisp long segmented piercing rail ticks along the aim axis
+  const segmentCount = 7;
+  const stepD = spanD / segmentCount;
+  const segLen = Math.min(28, stepD * 0.56);
+  for (let i = 0; i < segmentCount; i += 1) {
+    const d0 = startD + i * stepD;
+    const d1 = d0 + segLen;
+    fillThickLine(
+      g,
+      turretX + cos * d0,
+      turretY + sin * d0,
+      turretX + cos * d1,
+      turretY + sin * d1,
+      inRedline ? 2.4 : 2.0,
+      railColor,
+      railAlpha,
+    );
+    // Subtle perpendicular capacitor hash tick every 2 segments
+    if (i % 2 === 1) {
+      const mx = turretX + cos * ((d0 + d1) * 0.5);
+      const my = turretY + sin * ((d0 + d1) * 0.5);
+      fillThickLine(
+        g,
+        mx - perpX * 5.5,
+        my - perpY * 5.5,
+        mx + perpX * 5.5,
+        my + perpY * 5.5,
+        1.8,
+        coreColor,
+        coreAlpha,
+      );
+    }
+  }
+
+  // 2. Piercing needle cursor spearhead offset outside generic r=10px reticle (and r=18px overheat ring)
+  clampPointWithinBounds(rawAimX, rawAimY, turretX, turretY, range, minX, maxX, minY, maxCursorY);
+  const chevronOffset = overheated ? 31 : 23;
+  fillChevron(
+    g,
+    clampedAimX + cos * chevronOffset,
+    clampedAimY + sin * chevronOffset,
+    cos,
+    sin,
+    perpX,
+    perpY,
+    7.5,
+    6,
+    2.2,
+    coreColor,
+    coreAlpha,
+  );
+}
+
+function drawPierceSlugPreview(
+  g: GraphicsLike,
+  turretX: number,
+  turretY: number,
+  rawAimX: number,
+  rawAimY: number,
+  aimAngle: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxCursorY: number,
+  range: number,
+  inRedline: boolean,
+  overheated: boolean,
+  effFlash: number,
+  pulse01: number,
+): void {
+  clampPointWithinBounds(rawAimX, rawAimY, turretX, turretY, range, minX, maxX, minY, maxCursorY);
+  const cx = clampedAimX;
+  const cy = clampedAimY;
+  const cos = Math.cos(aimAngle);
+  const sin = Math.sin(aimAngle);
+  const perpX = -sin;
+  const perpY = cos;
+
+  const bracketColor = overheated
+    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    : inRedline
+      ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+      : lerpColorHex(COLOR_SLUG_STEEL_STEADY, COLOR_SLUG_STEEL_FLASH, effFlash);
+  const chevronColor = overheated
+    ? bracketColor
+    : lerpColorHex(COLOR_SLUG_GOLD_STEADY, COLOR_SLUG_GOLD_FLASH, effFlash);
+
+  const bracketAlpha = computePulseAlpha(0.82, 0.08, 0.06, effFlash, pulse01);
+  const chevronAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
+
+  // 1. Heavy railgun twin bracket reticle ([ ]) clear of r=10px crosshair & r=18px overheat cooldown ring
+  const lateral = overheated ? 25 : 19;
+  const halfH = 11;
+  const serif = 4.0;
+  g.fillStyle(bracketColor, bracketAlpha);
+
+  // Left heavy rail bracket
+  const lx = cx + perpX * lateral;
+  const ly = cy + perpY * lateral;
+  fillThickLineStyled(g, lx - cos * halfH, ly - sin * halfH, lx + cos * halfH, ly + sin * halfH, 2.8);
+  fillThickLineStyled(
+    g,
+    lx + cos * halfH,
+    ly + sin * halfH,
+    lx + cos * halfH - perpX * serif,
+    ly + sin * halfH - perpY * serif,
+    2.4,
+  );
+  fillThickLineStyled(
+    g,
+    lx - cos * halfH,
+    ly - sin * halfH,
+    lx - cos * halfH - perpX * serif,
+    ly - sin * halfH - perpY * serif,
+    2.4,
+  );
+
+  // Right heavy rail bracket
+  const rx = cx - perpX * lateral;
+  const ry = cy - perpY * lateral;
+  fillThickLineStyled(g, rx - cos * halfH, ry - sin * halfH, rx + cos * halfH, ry + sin * halfH, 2.8);
+  fillThickLineStyled(
+    g,
+    rx + cos * halfH,
+    ry + sin * halfH,
+    rx + cos * halfH + perpX * serif,
+    ry + sin * halfH + perpY * serif,
+    2.4,
+  );
+  fillThickLineStyled(
+    g,
+    rx - cos * halfH,
+    ry - sin * halfH,
+    rx - cos * halfH + perpX * serif,
+    ry - sin * halfH + perpY * serif,
+    2.4,
+  );
+
+  // Twin parallel rail lead-in ticks behind reticle
+  const leadNear = overheated ? 24 : 16;
+  const leadFar = leadNear + 16;
+  fillThickLineStyled(
+    g,
+    cx - cos * leadFar + perpX * 4.5,
+    cy - sin * leadFar + perpY * 4.5,
+    cx - cos * leadNear + perpX * 4.5,
+    cy - sin * leadNear + perpY * 4.5,
+    2.0,
+  );
+  fillThickLineStyled(
+    g,
+    cx - cos * leadFar - perpX * 4.5,
+    cy - sin * leadFar - perpY * 4.5,
+    cx - cos * leadNear - perpX * 4.5,
+    cy - sin * leadNear - perpY * 4.5,
+    2.0,
+  );
+
+  // 2. Crisp forward knockback chevron tick ahead of reticle (clears r=18px overheat ring)
+  const chevronOffset = overheated ? 29 : 20;
+  fillChevron(
+    g,
+    cx + cos * chevronOffset,
+    cy + sin * chevronOffset,
+    cos,
+    sin,
+    perpX,
+    perpY,
+    8.5,
+    8.5,
+    2.6,
+    chevronColor,
+    chevronAlpha,
+  );
+}
+
+function drawRapidStreamPreview(
+  g: GraphicsLike,
+  turretX: number,
+  turretY: number,
+  rawAimX: number,
+  rawAimY: number,
+  aimAngle: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxCursorY: number,
+  range: number,
+  heatRatio: number,
+  spreadRad: number | undefined,
+  heatSpreadRad: number,
+  inRedline: boolean,
+  overheated: boolean,
+  effFlash: number,
+  pulse01: number,
+): void {
+  clampPointWithinBounds(rawAimX, rawAimY, turretX, turretY, range, minX, maxX, minY, maxCursorY);
+  const cx = clampedAimX;
+  const cy = clampedAimY;
+  const cos = Math.cos(aimAngle);
+  const sin = Math.sin(aimAngle);
+  const perpX = -sin;
+  const perpY = cos;
+
+  const cursorDist = Math.max(60, Math.hypot(cx - turretX, cy - turretY));
+  const baseHalfSpread =
+    spreadRad !== undefined && Number.isFinite(spreadRad) && spreadRad >= 0
+      ? spreadRad
+      : RAPID_STREAM_BASE_HALF_RAD;
+  const totalHalfSpread = clamp(
+    baseHalfSpread + heatRatio * heatSpreadRad,
+    0,
+    Math.PI * 0.4,
+  );
+  const baseBloomMin = overheated ? 25 : 18;
+  const bloomHalfPx = clamp(baseBloomMin + cursorDist * Math.sin(totalHalfSpread), baseBloomMin, 130);
+  const tiltRad = clamp(totalHalfSpread * 1.15, 0, 0.55);
+
+  let steadyColor = COLOR_RAPID_COOL_STEADY;
+  let flashColor = COLOR_RAPID_COOL_FLASH;
+  if (overheated) {
+    steadyColor = COLOR_OVERHEAT_STEADY;
+    flashColor = COLOR_OVERHEAT_FLASH;
+  } else if (inRedline) {
+    steadyColor = COLOR_REDLINE_STEADY;
+    flashColor = COLOR_REDLINE_FLASH;
+  } else if (heatRatio >= 0.45) {
+    const warmT = clamp01((heatRatio - 0.45) / 0.45);
+    steadyColor = lerpColorHex(COLOR_RAPID_COOL_STEADY, COLOR_RAPID_WARM_STEADY, warmT);
+    flashColor = lerpColorHex(COLOR_RAPID_COOL_FLASH, COLOR_RAPID_WARM_FLASH, warmT);
+  }
+
+  const color = lerpColorHex(steadyColor, flashColor, effFlash);
+  const alpha = computePulseAlpha(0.78, 0.1, 0.08, effFlash, pulse01);
+
+  // Left dynamic bloom bracket tick (tilted outward by -tiltRad, clears generic r=10px reticle & r=18px overheat ring)
+  const lCos = Math.cos(aimAngle - tiltRad);
+  const lSin = Math.sin(aimAngle - tiltRad);
+  const lPerpX = -lSin;
+  const lPerpY = lCos;
+  const lx = cx + perpX * bloomHalfPx;
+  const ly = cy + perpY * bloomHalfPx;
+  g.fillStyle(color, alpha);
+  fillThickLineStyled(g, lx - lCos * 8, ly - lSin * 8, lx + lCos * 8, ly + lSin * 8, 2.2);
+  fillThickLineStyled(
+    g,
+    lx + lCos * 8,
+    ly + lSin * 8,
+    lx + lCos * 8 - lPerpX * 3.5,
+    ly + lSin * 8 - lPerpY * 3.5,
+    2.0,
+  );
+  fillThickLineStyled(
+    g,
+    lx - lCos * 8,
+    ly - lSin * 8,
+    lx - lCos * 8 - lPerpX * 3.5,
+    ly - lSin * 8 - lPerpY * 3.5,
+    2.0,
+  );
+
+  // Right dynamic bloom bracket tick (tilted outward by +tiltRad)
+  const rCos = Math.cos(aimAngle + tiltRad);
+  const rSin = Math.sin(aimAngle + tiltRad);
+  const rPerpX = -rSin;
+  const rPerpY = rCos;
+  const rx = cx - perpX * bloomHalfPx;
+  const ry = cy - perpY * bloomHalfPx;
+  fillThickLineStyled(g, rx - rCos * 8, ry - rSin * 8, rx + rCos * 8, ry + rSin * 8, 2.2);
+  fillThickLineStyled(
+    g,
+    rx + rCos * 8,
+    ry + rSin * 8,
+    rx + rCos * 8 + rPerpX * 3.5,
+    ry + rSin * 8 + rPerpY * 3.5,
+    2.0,
+  );
+  fillThickLineStyled(
+    g,
+    rx - rCos * 8,
+    ry - rSin * 8,
+    rx - rCos * 8 + rPerpX * 3.5,
+    ry - rSin * 8 + rPerpY * 3.5,
+    2.0,
+  );
+}
+
+/**
+ * Renders zero-earcut, zero-allocation, WCAG 1.4.11 (>= 3.0:1 over #25282f) and
+ * flash-monotonic tactical aim-preview cues tailored to each of the 6 canonical turrets.
+ */
+export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInput): void {
+  const turretX = finiteOr(input.turretX, 270);
+  const turretY = finiteOr(input.turretY, DEFAULT_DEFENSE_LINE_Y);
+
+  const rawRoadLeft = finiteOr(input.roadLeft, DEFAULT_ROAD_LEFT);
+  const rawRoadRight = finiteOr(input.roadRight, DEFAULT_ROAD_RIGHT);
+  const minX = Math.min(rawRoadLeft, rawRoadRight);
+  const maxX = Math.max(rawRoadLeft, rawRoadRight);
+
+  const topEngageY = finiteOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
+  const defenseLineY = finiteOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const maxMortarZoneY = Math.max(topEngageY, defenseLineY - MORTAR_DEFENSE_MARGIN);
+  const maxBladeZoneY = Math.max(topEngageY, defenseLineY - BLADE_DEFENSE_MARGIN);
+  const maxCursorY = Math.max(topEngageY, defenseLineY - CURSOR_DEFENSE_MARGIN);
+
+  const rawAimAngle = input.aimAngle;
+  let aimAngle: number;
+  if (Number.isFinite(rawAimAngle)) {
+    aimAngle = rawAimAngle;
+  } else if (Number.isFinite(input.aimX) && Number.isFinite(input.aimY)) {
+    const dx = input.aimX - turretX;
+    const dy = input.aimY - turretY;
+    aimAngle = Math.hypot(dx, dy) > 1e-4 ? Math.atan2(dy, dx) : -Math.PI * 0.5;
+  } else {
+    aimAngle = -Math.PI * 0.5;
+  }
+
+  const range = finitePositiveOr(input.range, DEFAULT_RANGE);
+  const fallbackDist = Math.min(360, range * 0.5);
+  const aimX = finiteOr(input.aimX, turretX + Math.cos(aimAngle) * fallbackDist);
+  const aimY = finiteOr(input.aimY, turretY + Math.sin(aimAngle) * fallbackDist);
+
+  const heatRatio = clamp01(finiteOr(input.heatRatio, 0));
+  const heatSpreadRad = clamp(finiteOr(input.heatSpreadRad, 0), 0, Math.PI * 0.45);
+  const shotsFired = finiteOr(input.shotsFired ?? 0, 0);
+  const effFlash = effectiveFlash(Boolean(input.flashVisible), input.flashIntensity);
+  const timeSec = finiteOr(input.timeMs, 0) * 0.001;
+  const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * TURRET_AIM_PREVIEW_PULSE_HZ) : 0;
+  const inRedline = Boolean(input.inRedline);
+  const overheated = Boolean(input.overheated);
+
+  switch (input.delivery) {
+    case 'delayed_mortar':
+      drawDelayedMortarPreview(
+        g,
+        turretX,
+        turretY,
+        aimX,
+        aimY,
+        minX,
+        maxX,
+        topEngageY,
+        maxMortarZoneY,
+        range,
+        input.blastRadius,
+        inRedline,
+        overheated,
+        effFlash,
+        pulse01,
+      );
+      break;
+
+    case 'breach_scatter':
+      drawBreachScatterPreview(
+        g,
+        turretX,
+        turretY,
+        aimX,
+        aimY,
+        aimAngle,
+        minX,
+        maxX,
+        topEngageY,
+        maxCursorY,
+        range,
+        input.optimalRangeMax,
+        heatRatio,
+        input.spreadRad,
+        heatSpreadRad,
+        inRedline,
+        overheated,
+        effFlash,
+        pulse01,
+      );
+      break;
+
+    case 'returning_blade':
+      drawReturningBladePreview(
+        g,
+        turretX,
+        turretY,
+        aimX,
+        aimY,
+        minX,
+        maxX,
+        topEngageY,
+        maxBladeZoneY,
+        range,
+        input.blastRadius,
+        shotsFired,
+        inRedline,
+        overheated,
+        effFlash,
+        pulse01,
+      );
+      break;
+
+    case 'escalating_lance':
+      drawEscalatingLancePreview(
+        g,
+        turretX,
+        turretY,
+        aimX,
+        aimY,
+        aimAngle,
+        minX,
+        maxX,
+        topEngageY,
+        maxCursorY,
+        range,
+        inRedline,
+        overheated,
+        effFlash,
+        pulse01,
+      );
+      break;
+
+    case 'pierce_slug':
+      drawPierceSlugPreview(
+        g,
+        turretX,
+        turretY,
+        aimX,
+        aimY,
+        aimAngle,
+        minX,
+        maxX,
+        topEngageY,
+        maxCursorY,
+        range,
+        inRedline,
+        overheated,
+        effFlash,
+        pulse01,
+      );
+      break;
+
+    case 'rapid_stream':
+    default:
+      drawRapidStreamPreview(
+        g,
+        turretX,
+        turretY,
+        aimX,
+        aimY,
+        aimAngle,
+        minX,
+        maxX,
+        topEngageY,
+        maxCursorY,
+        range,
+        heatRatio,
+        input.spreadRad,
+        heatSpreadRad,
+        inRedline,
+        overheated,
+        effFlash,
+        pulse01,
+      );
+      break;
+  }
+}

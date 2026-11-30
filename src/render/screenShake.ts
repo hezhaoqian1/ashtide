@@ -14,6 +14,12 @@ export interface ShakeSample {
   readonly rotationRad: number;
 }
 
+export interface MutableShakeSample {
+  offsetX: number;
+  offsetY: number;
+  rotationRad: number;
+}
+
 const ZERO_SHAKE: ShakeSample = {
   offsetX: 0,
   offsetY: 0,
@@ -43,6 +49,7 @@ export class ScreenShakeController {
     if (!Number.isFinite(amount) || amount <= 0) {
       return;
     }
+    const wasZero = this.currentTrauma === 0;
     this.currentTrauma = clamp01(this.currentTrauma + amount);
     if (heavy === true || (heavy === undefined && amount >= this.config.heavyTraumaThreshold)) {
       this.heavyTrauma = Math.min(this.currentTrauma, clamp01(this.heavyTrauma + amount));
@@ -68,7 +75,10 @@ export class ScreenShakeController {
       }
     }
 
-    this.phase += 1.17;
+    // Only randomize phase on wake from rest; during active trauma keep continuous 8.3-17.5Hz motion
+    if (wasZero) {
+      this.phase += 1.17;
+    }
   }
 
   update(dtMs: number): void {
@@ -92,9 +102,18 @@ export class ScreenShakeController {
     }
   }
 
-  sample(accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY): ShakeSample {
+  sample(
+    accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
+    out?: MutableShakeSample,
+  ): ShakeSample {
     const intensity = clamp01(accessibility.shakeIntensity);
     if (!accessibility.shakeEnabled || intensity <= 0 || this.currentTrauma <= 0) {
+      if (out !== undefined) {
+        out.offsetX = 0;
+        out.offsetY = 0;
+        out.rotationRad = 0;
+        return out;
+      }
       return ZERO_SHAKE;
     }
 
@@ -104,27 +123,31 @@ export class ScreenShakeController {
     const maxAmpPx =
       (this.config.normalMaxOffsetPx * normalPower + extraHeavyPx * heavyPower) * intensity;
 
-    const noiseX = Math.sin(this.phase * 1.37) * 0.65 + Math.cos(this.phase * 2.41) * 0.35;
-    const noiseY = Math.cos(this.phase * 1.73) * 0.65 + Math.sin(this.phase * 2.89) * 0.35;
-    const biasWeight = clamp01(this.config.directionalBias);
+    // Linear directional damped oscillation along the recoil/impact axis (zero circular Lissajous swirl)
+    const biasLen = Math.hypot(this.biasX, this.biasY);
+    const axisX = biasLen > 1e-6 ? this.biasX / biasLen : 0;
+    const axisY = biasLen > 1e-6 ? this.biasY / biasLen : 1;
+    const osc = Math.cos(this.phase * 1.65);
+    const offsetX = axisX * osc * maxAmpPx;
+    const offsetY = axisY * osc * maxAmpPx;
+    const rotNoise = clamp(Math.sin(this.phase * 1.91), -1, 1);
+    // Reserve camera roll exclusively for heavy impacts (zero routine non-heavy roll)
+    const rotationRad = rotNoise * this.config.maxRotationRad * heavyPower * intensity;
+    const cleanX = offsetX === 0 ? 0 : offsetX;
+    const cleanY = offsetY === 0 ? 0 : offsetY;
+    const cleanRot = rotationRad === 0 ? 0 : rotationRad;
 
-    let vx = noiseX * (1 - biasWeight) + this.biasX * biasWeight;
-    let vy = noiseY * (1 - biasWeight) + this.biasY * biasWeight;
-    const mag = Math.hypot(vx, vy);
-    if (mag > 1) {
-      vx /= mag;
-      vy /= mag;
+    if (out !== undefined) {
+      out.offsetX = cleanX;
+      out.offsetY = cleanY;
+      out.rotationRad = cleanRot;
+      return out;
     }
 
-    const offsetX = vx * maxAmpPx;
-    const offsetY = vy * maxAmpPx;
-    const rotNoise = clamp(Math.sin(this.phase * 1.91), -1, 1);
-    const rotationRad = rotNoise * this.config.maxRotationRad * normalPower * intensity;
-
     return {
-      offsetX: offsetX === 0 ? 0 : offsetX,
-      offsetY: offsetY === 0 ? 0 : offsetY,
-      rotationRad: rotationRad === 0 ? 0 : rotationRad,
+      offsetX: cleanX,
+      offsetY: cleanY,
+      rotationRad: cleanRot,
     };
   }
 

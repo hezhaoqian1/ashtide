@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { UPGRADE_CARDS } from '../src/data/cards.ts';
-import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
+import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
+import type { CardEffect, FieldTuningEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
   ARMORED_ASHER_SPEC,
   ARMOR_MITIGATION_SCALE,
@@ -8,37 +8,80 @@ import {
   DEFAULT_TIDE_CLEAR_REPAIR,
   DEFAULT_TURRET_SPEC,
   DEFENSE_LINE_Y,
+  FIELD_TUNINGS,
+  FIELD_TUNING_BY_ID,
+  FIELD_TUNING_CATEGORY,
   HIGHWAY_LANES,
+  IMPLEMENTED_UPGRADE_CARDS,
+  IMPLEMENTED_UPGRADE_CARD_IDS,
   POST_CLEAR_PAUSE_TICKS,
   ROAD_TO_WORLD_SCALE,
+  RULE_CARD_DRAFT_TIDES,
   SPRINTER_ASHER_SPEC,
+  TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_X,
   UPGRADE_POOL,
+  applyFieldTuning,
   applyUpgradeCard,
   buildTideState,
+  countEligibleFieldTunings,
   countEligibleUpgrades,
   createSimState,
   getDefaultTideConfig,
+  getOwnedTuningCount,
+  getTideDraftKind,
   getUpgradeStackCount,
   hashSimState,
   makeWardenSpec,
+  resolveDraftOfferKind,
+  rollFieldTuningChoices,
   rollUpgradeChoices,
   stepSim,
   stepTideSpawner,
   type AsherSpec,
   type CardModifiers,
   type HitEvent,
+  type KillEvent,
   type OverheatBlastEvent,
   type OverheatEvent,
   type SimEvent,
   type SimInput,
   type SimState,
   type TideConfig,
+  type TideDraftKind,
   type TurretHitEvent,
   type UpgradeOfferedEvent,
   type UpgradePickedEvent,
 } from '../src/sim/index.ts';
+
+function getCardEffect<K extends CardEffect['kind']>(
+  cardId: string,
+  kind: K,
+): Extract<CardEffect, { readonly kind: K }> {
+  const card = CARD_BY_ID[cardId];
+  if (!card) {
+    throw new Error(`Missing card ${cardId}`);
+  }
+  const found = card.ruleHook.effects.find(
+    (e): e is Extract<CardEffect, { readonly kind: K }> => e.kind === kind,
+  );
+  if (!found) {
+    throw new Error(`Missing effect ${kind} on card ${cardId}`);
+  }
+  return found;
+}
+
+function getTuningEffect<K extends FieldTuningEffect['kind']>(
+  tuningId: string,
+  kind: K,
+): Extract<FieldTuningEffect, { readonly kind: K }> {
+  const tuning = FIELD_TUNING_BY_ID[tuningId];
+  if (!tuning || tuning.effect.kind !== kind) {
+    throw new Error(`Missing tuning ${tuningId} (${kind})`);
+  }
+  return tuning.effect as Extract<FieldTuningEffect, { readonly kind: K }>;
+}
 
 function makeCustomTideProvider(
   spec: AsherSpec,
@@ -108,7 +151,10 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     expect(state.enableUpgrades).toBe(true);
     expect(UPGRADE_POOL).toBe(UPGRADE_CARDS);
-    expect(UPGRADE_POOL.length).toBe(6);
+    expect(UPGRADE_POOL.length).toBeGreaterThanOrEqual(15);
+    expect(IMPLEMENTED_UPGRADE_CARDS.length).toBe(15);
+    expect(IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(15);
+    expect(IMPLEMENTED_UPGRADE_CARD_IDS).toEqual(IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
 
     // Step until tide_clear fires -> must enter short intermission pause first, NOT upgrade immediately
     let clearedTick = -1;
@@ -258,6 +304,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       type: 'upgrade_picked',
       tick: state.tick,
       tide: 1,
+      draftKind: 'rule_card',
       cardId: chosen.id,
       cardName: chosen.name,
       choiceIndex: 1,
@@ -285,9 +332,10 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism')).toBe(false); // maxStacks = 1
     expect(getUpgradeStackCount(state, 'ballistics-trifurcate-prism')).toBe(1);
 
-    expect(state.turret.spec.projectileCount).toBe(3);
-    expect(state.turret.spec.damage).toBeCloseTo(24 * 0.52, 2);
-    expect(state.turret.spec.spreadRad).toBeCloseTo((12 * Math.PI) / 180 / 2, 4);
+    const splitEff = getCardEffect('ballistics-trifurcate-prism', 'split_projectile');
+    expect(state.turret.spec.projectileCount).toBe(splitEff.countMultiplier);
+    expect(state.turret.spec.damage).toBeCloseTo(24 * splitEff.damageMultiplier, 2);
+    expect(state.turret.spec.spreadRad).toBeCloseTo((splitEff.spreadAddDeg * Math.PI) / 180 / 2, 4);
     expect(state.turret.spec.pierce).toBe(0);
 
     // Spawn stationary target dead-center at midfield y = 450
@@ -311,24 +359,28 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       }
     }
     expect(hits.length).toBe(1);
-    expect(hits[0]!.damage).toBeCloseTo(12.48, 2);
+    expect(hits[0]!.damage).toBeCloseTo(24 * splitEff.damageMultiplier, 2);
 
-    // Verify pierceDelta -1 reduces existing pierce >= 1 by 1 (minimum 0 = 1 target)
+    // Verify pierceDelta reduces existing pierce (minimum 0 = 1 target)
     const piercingState = createSimState(2002, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, pierce: 2 },
     });
     expect(applyUpgradeCard(piercingState, 'ballistics-trifurcate-prism')).toBe(true);
-    expect(piercingState.turret.spec.pierce).toBe(1);
+    expect(piercingState.turret.spec.pierce).toBe(Math.max(0, 2 + splitEff.pierceDelta));
   });
 
-  it('executes chassis-kill-vent (杀烬急冷): 52% passive cool, 11 heat refund + 0.45s overheat lock cut on kill without duplicate unlocks', () => {
-    // 1. Passive cooling rate reduced to 52%
+  it('executes chassis-kill-vent (杀烬急冷): passive cool reduction, kill heat refund + overheat lock cut on kill without duplicate unlocks', () => {
+    const ventEff = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
+    // 1. Passive cooling rate reduced by passiveCoolMultiplier
     const baseline = createSimState(2101);
     const vented = createSimState(2101);
     expect(applyUpgradeCard(vented, 'chassis-kill-vent')).toBe(true);
-    expect(vented.turret.spec.coolRate).toBeCloseTo(DEFAULT_TURRET_SPEC.coolRate * 0.52, 2);
-    expect(vented.killHeatRefund).toBe(11);
-    expect(vented.cardMods.killOverheatCutSec).toBe(0.45);
+    expect(vented.turret.spec.coolRate).toBeCloseTo(
+      DEFAULT_TURRET_SPEC.coolRate * ventEff.passiveCoolMultiplier,
+      2,
+    );
+    expect(vented.killHeatRefund).toBe(ventEff.heatRefund);
+    expect(vented.cardMods.killOverheatCutSec).toBe(ventEff.overheatLockCutSec);
 
     baseline.turret.heat = 60;
     vented.turret.heat = 60;
@@ -338,9 +390,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     }
     const baseCooled = 60 - baseline.turret.heat;
     const ventCooled = 60 - vented.turret.heat;
-    expect(ventCooled / baseCooled).toBeCloseTo(0.52, 2);
+    expect(ventCooled / baseCooled).toBeCloseTo(ventEff.passiveCoolMultiplier, 2);
 
-    // 2. Kill while overheated vents 11 + overheatCoolRate * 0.45 heat and unlocks immediately
+    // 2. Kill while overheated vents heatRefund + overheatCoolRate * overheatLockCutSec and unlocks immediately
     const overheatedState = createSimState(2102, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -348,7 +400,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         damage: 80,
         critChance: 0,
         projectileSpeed: 2400,
-        overheatCoolRate: 40, // 0.45s cut -> 18 heat + 11 refund = 29 heat vented on kill
+        overheatCoolRate: 40,
         overheatUnlockRatio: 0.25,
         maxHeat: 100,
       },
@@ -365,9 +417,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     overheatedState.ashers[1]!.x = 105; // keeps tide active
     overheatedState.ashers[1]!.y = 500;
 
-    // Fire 1 shot toward asher[0], then set overheated at heat = 52 (needs > 27 vented; passive cool in 10 ticks is only ~6.7)
+    // Fire 1 shot toward asher[0], then set overheated at heat just below unlock + total kill vent
     stepSim(overheatedState, { aimX: TURRET_X, aimY: 100, holdFire: true });
-    overheatedState.turret.heat = 52;
+    overheatedState.turret.heat = 25 + ventEff.heatRefund + 40 * ventEff.overheatLockCutSec - 2;
     overheatedState.turret.overheated = true;
 
     let sawKill = false;
@@ -418,7 +470,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     doubleKillState.ashers[2]!.y = 470;
 
     stepSim(doubleKillState, { aimX: TURRET_X, aimY: 100, holdFire: true });
-    doubleKillState.turret.heat = 35;
+    doubleKillState.turret.heat = 25 + ventEff.heatRefund;
     doubleKillState.turret.overheated = true;
 
     let doubleUnlockEvents = 0;
@@ -433,9 +485,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(doubleKills).toBe(2);
     expect(doubleUnlockEvents).toBe(1);
     expect(doubleKillState.turret.overheated).toBe(false);
-    expect(doubleKillState.turret.heat).toBeLessThanOrEqual(13); // 35 - 2 * 11 = 13 (minus post-unlock cool)
+    expect(doubleKillState.turret.heat).toBeLessThanOrEqual(25 - ventEff.heatRefund);
 
-    // 4. Synergy with chassis-overheat-blast: kill shaves 27 ticks (0.45s) off overheatExtraLockTicks
+    // 4. Synergy with chassis-overheat-blast: kill shaves cutTicks off overheatExtraLockTicks
     const comboState = createSimState(2104, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -459,10 +511,11 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     comboState.ashers[1]!.x = 105;
     comboState.ashers[1]!.y = 500;
 
+    const initialExtraLockTicks = 50;
     stepSim(comboState, { aimX: TURRET_X, aimY: 100, holdFire: true });
     comboState.turret.heat = 100;
     comboState.turret.overheated = true;
-    comboState.turret.overheatExtraLockTicks = 42;
+    comboState.turret.overheatExtraLockTicks = initialExtraLockTicks;
 
     for (let t = 0; t < 10; t += 1) {
       const evs = stepSim(comboState, { aimX: TURRET_X, aimY: 100, holdFire: false });
@@ -470,12 +523,15 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         break;
       }
     }
-    // 42 - 1..4 tick decrements - 27 kill cut ticks < 16
-    expect(comboState.turret.overheatExtraLockTicks).toBeLessThanOrEqual(15);
-    expect(comboState.turret.heat).toBeCloseTo(89, 2);
+    const cutTicks = Math.round(ventEff.overheatLockCutSec * TICK_RATE);
+    expect(comboState.turret.overheatExtraLockTicks).toBeLessThanOrEqual(
+      initialExtraLockTicks - cutTicks,
+    );
+    expect(comboState.turret.heat).toBeCloseTo(100 - ventEff.heatRefund, 2);
   });
 
-  it('executes survival-redline-adrenaline (濒死狂振): boosts fire rate & heat per shot at low HP and cuts tide repair to 55%', () => {
+  it('executes survival-redline-adrenaline (濒死狂振): boosts fire rate & heat per shot at low HP and cuts tide repair', () => {
+    const redlineEff = getCardEffect('survival-redline-adrenaline', 'missing_hp_overdrive');
     const fullHpState = createSimState(2201, {
       maxHp: 100,
       turretSpec: { ...DEFAULT_TURRET_SPEC, maxHeat: 1000, spreadRad: 0, critChance: 0 },
@@ -494,25 +550,27 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     });
     expect(applyUpgradeCard(fullHpState, 'survival-redline-adrenaline')).toBe(true);
     expect(applyUpgradeCard(halfHpState, 'survival-redline-adrenaline')).toBe(true);
-    halfHpState.hp = 50; // 50% missing -> 5 × 10% -> +110% fire rate, +17.5% heat/shot
+    halfHpState.hp = 50; // 50% missing -> 5 × 10%
 
-    // Single first shot heat check
+    // Single first shot heat check (Net-Heat model: shot heat minus 1 tick of continuous passive cooling)
+    const oneTickCool = DEFAULT_TURRET_SPEC.coolRate * (1 / TICK_RATE);
     stepSim(fullHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
     stepSim(halfHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
-    expect(fullHpState.turret.heat).toBeCloseTo(DEFAULT_TURRET_SPEC.heatPerShot, 4);
+    expect(fullHpState.turret.heat).toBeCloseTo(DEFAULT_TURRET_SPEC.heatPerShot - oneTickCool, 4);
     expect(halfHpState.turret.heat).toBeCloseTo(
-      DEFAULT_TURRET_SPEC.heatPerShot * (1 + 5 * 0.035),
+      DEFAULT_TURRET_SPEC.heatPerShot * (1 + 5 * redlineEff.heatPerShotPer10PctMissing) -
+        oneTickCool,
       4,
     );
 
-    // Run 60 more ticks of continuous fire -> half HP fires roughly 2.1x as many shots
+    // Run 60 more ticks of continuous fire -> half HP fires ~1.85x as many shots (7.5 -> ~13.9/s)
     for (let t = 0; t < 60; t += 1) {
       stepSim(fullHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
       stepSim(halfHpState, { aimX: TURRET_X, aimY: 120, holdFire: true });
     }
-    expect(halfHpState.turret.shotsFired).toBeGreaterThan(fullHpState.turret.shotsFired + 6);
+    expect(halfHpState.turret.shotsFired).toBeGreaterThanOrEqual(fullHpState.turret.shotsFired + 5);
 
-    // Tide clear repair: baseline heals DEFAULT_TIDE_CLEAR_REPAIR (10), redline heals Math.round(10 * 0.55) = 6
+    // Tide clear repair: baseline heals DEFAULT_TIDE_CLEAR_REPAIR, redline scales by tideRepairMultiplier
     const repairProvider = makeCustomTideProvider(
       { ...DEFAULT_ASHER_SPEC, maxHp: 25, speed: 90, reward: 10 },
       { count: 1, startDelayTicks: 1, laneX: [TURRET_X], intermissionTicks: 0 },
@@ -536,7 +594,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     advanceUntilPhase(normalRepairState, 'upgrade', 200);
     advanceUntilPhase(redlineRepairState, 'upgrade', 200);
     expect(normalRepairState.hp).toBe(50 + DEFAULT_TIDE_CLEAR_REPAIR);
-    expect(redlineRepairState.hp).toBe(50 + Math.round(DEFAULT_TIDE_CLEAR_REPAIR * 0.55));
+    expect(redlineRepairState.hp).toBe(
+      50 + Math.round(DEFAULT_TIDE_CLEAR_REPAIR * redlineEff.tideRepairMultiplier),
+    );
 
     // Final tide clear (victory) does NOT trigger clear repair
     stepSim(redlineRepairState, { aimX: TURRET_X, aimY: 120, selectedCardIndex: 0 });
@@ -547,7 +607,12 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(redlineRepairState.hp).toBe(40);
   });
 
-  it('executes chassis-overheat-blast (熔芯泄爆): blasts near-wall ashers with 80% armor shred & knockback, emits overheat_blast, and extends lock by 42 ticks', () => {
+  it('executes chassis-overheat-blast (熔芯泄爆): blasts near-wall ashers with armor shred, knockback, optional heat tax, overheat_blast event, and extended lock', () => {
+    const blastEff = getCardEffect('chassis-overheat-blast', 'overheat_blast');
+    const expectedWorldRadius = blastEff.radius * ROAD_TO_WORLD_SCALE;
+    const expectedWorldKnockback = blastEff.knockback * ROAD_TO_WORLD_SCALE;
+    const expectedExtraLockTicks = Math.round(blastEff.extraLockSec * TICK_RATE);
+
     const state = createSimState(2301, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -566,7 +631,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         intermissionTicks: 60,
         groups: [
           {
-            // Near armored tank that survives blast -> verifies 80% armor shred + knockback
+            // Near armored tank that survives blast -> verifies armor shred + knockback
             spec: {
               ...ARMORED_ASHER_SPEC,
               id: 'near_armored',
@@ -598,7 +663,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
             laneX: [435],
           },
           {
-            // Far crawler outside blast radius (285 + 17 = 302 -> y < 518) -> untouched
+            // Far crawler outside blast radius -> untouched
             spec: {
               ...DEFAULT_ASHER_SPEC,
               id: 'far_safe',
@@ -616,6 +681,10 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       }),
     });
     expect(applyUpgradeCard(state, 'chassis-overheat-blast')).toBe(true);
+    expect(state.turret.spec.heatPerShot).toBeCloseTo(
+      50 * (blastEff.heatPerShotMultiplier ?? 1),
+      4,
+    );
 
     // Spawn all 3 ashers without firing, then place them accurately
     stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: false });
@@ -624,9 +693,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     const nearFragile = state.ashers.find((a) => a.kind === 'near_fragile')!;
     const farSafe = state.ashers.find((a) => a.kind === 'far_safe')!;
 
-    nearArmored.y = 700; // distance 120 <= 285 + 20
-    nearFragile.y = 750; // distance 70 <= 285 + 17
-    farSafe.y = 300; // distance 520 > 285 + 17
+    nearArmored.y = 700; // distance 120 <= worldRadius + 20
+    nearFragile.y = 750; // distance 70 <= worldRadius + 17
+    farSafe.y = 300; // distance 520 > worldRadius + 17
 
     // Fire 2 shots aiming up center lane (misses side lanes 105 & 435) to hit overheat on shot 2
     let blastEvent: OverheatBlastEvent | undefined;
@@ -649,7 +718,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       tick: state.tick,
       x: TURRET_X,
       y: DEFENSE_LINE_Y,
-      radius: 380 * ROAD_TO_WORLD_SCALE,
+      radius: expectedWorldRadius,
       hitCount: 2,
     });
     expect(overheatEvents.some((e) => e.type === 'overheat' && e.entered)).toBe(true);
@@ -663,16 +732,19 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(farSafe.hp).toBe(100);
     expect(farSafe.y).toBe(300);
 
-    // Armored near-wall asher took 80% armor-shredded damage (effectiveArmor = 20 instead of 100) AND 150px knockback
-    const expectedArmoredDamage = 250 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 20));
-    const unshreddedDamage = 250 * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100));
-    expect(expectedArmoredDamage).toBeGreaterThan(unshreddedDamage + 80);
+    // Armored near-wall asher took armor-shredded damage AND knockback
+    const effectiveArmor = 100 * (1 - blastEff.armorShred);
+    const expectedArmoredDamage =
+      blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effectiveArmor));
+    const unshreddedDamage =
+      blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100));
+    expect(expectedArmoredDamage).toBeGreaterThan(unshreddedDamage + 35);
     expect(nearArmored.hp).toBeCloseTo(500 - expectedArmoredDamage, 3);
-    expect(nearArmored.y).toBeCloseTo(700 - 200 * ROAD_TO_WORLD_SCALE, 3);
+    expect(nearArmored.y).toBeCloseTo(700 - expectedWorldKnockback, 3);
 
-    // Extra lock holds heat pinned at 100 for 42 ticks without cooling, then starts cooling on tick 43
-    expect(state.turret.overheatExtraLockTicks).toBe(42);
-    for (let t = 0; t < 42; t += 1) {
+    // Extra lock holds heat pinned at 100 for expectedExtraLockTicks without cooling, then starts cooling next tick
+    expect(state.turret.overheatExtraLockTicks).toBe(expectedExtraLockTicks);
+    for (let t = 0; t < expectedExtraLockTicks; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: true });
       expect(state.turret.overheated).toBe(true);
       expect(state.turret.heat).toBe(100);
@@ -683,7 +755,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(state.turret.heat).toBeLessThan(100);
   });
 
-  it('executes ballistics-ricochet-edge (路障跳弹): deals 64% direct hit, bounces to adjacent asher for 114% damage, and consumes cleanly when isolated', () => {
+  it('executes ballistics-ricochet-edge (路障跳弹): scales direct & bounced damage cleanly and consumes when isolated', () => {
+    const ricoEff = getCardEffect('ballistics-ricochet-edge', 'ricochet_on_hit');
     const state = createSimState(2401, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -700,7 +773,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     });
     expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
 
-    // Spawn 2 ashers in adjacent lanes (270 and 352 -> distance 82 px <= 114 * 1.15 = 131.1 px)
+    // Spawn 2 ashers within ricochet searchRadius * 1.15 (68 * 1.15 = 78.2px -> 66px lateral spacing)
     stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: false });
     stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: false });
     expect(state.ashers.length).toBe(2);
@@ -708,7 +781,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     const neighbor = state.ashers[1]!;
     primary.x = HIGHWAY_LANES[2]!;
     primary.y = 460;
-    neighbor.x = HIGHWAY_LANES[3]!;
+    neighbor.x = HIGHWAY_LANES[2]! + 64;
     neighbor.y = 450;
 
     // Fire 1 shot straight at primary
@@ -733,13 +806,13 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(sawBouncedProjectile).toBe(true);
     expect(hits.length).toBe(2);
     expect(hits[0]!.targetId).toBe(primary.id);
-    expect(hits[0]!.damage).toBeCloseTo(25 * 0.64, 3);
+    expect(hits[0]!.damage).toBeCloseTo(25 * ricoEff.directDamageMultiplier, 3);
     expect(hits[1]!.targetId).toBe(neighbor.id);
-    expect(hits[1]!.damage).toBeCloseTo(25 * 1.14, 3);
-    expect(primary.hp).toBeCloseTo(200 - 25 * 0.64, 3);
-    expect(neighbor.hp).toBeCloseTo(200 - 25 * 1.14, 3);
+    expect(hits[1]!.damage).toBeCloseTo(25 * ricoEff.bouncedDamageMultiplier, 3);
+    expect(primary.hp).toBeCloseTo(200 - 25 * ricoEff.directDamageMultiplier, 3);
+    expect(neighbor.hp).toBeCloseTo(200 - 25 * ricoEff.bouncedDamageMultiplier, 3);
 
-    // Isolated target (neighbor far outside 131.1 px radius): projectile consumed after 64% direct hit
+    // Isolated target (neighbor far outside search radius): projectile consumed after direct hit
     const isolatedState = createSimState(2402, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -775,13 +848,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       }
     }
     expect(isolatedHits.length).toBe(1);
-    expect(isolatedHits[0]!.damage).toBeCloseTo(25 * 0.64, 3);
+    expect(isolatedHits[0]!.damage).toBeCloseTo(25 * ricoEff.directDamageMultiplier, 3);
     expect(isolatedState.ashers[1]!.hp).toBe(200);
     expect(isolatedState.projectiles.length).toBe(0);
   });
 
-  it('executes tide-blood-surge (催潮赌注): accelerates spawns 1.12x, speeds ashers 1.05x, amplifies breach 1.30x, grants +30% shred / +42% damage / 4 draft choices on clean clear and revokes on breach', () => {
-    // 1. Spawn compression (1.12x), enemy speed (1.05x), and clean clear -> 4 choices + overdrive
+  it('executes tide-blood-surge (催潮赌注): accelerates spawns, speeds ashers, amplifies breach, grants clean-clear overdrive & 4 draft choices, and revokes on breach', () => {
+    const wagerEff = getCardEffect('tide-blood-surge', 'tide_rush_wager');
+    // 1. Spawn compression, enemy speed, and clean clear -> 4 choices + overdrive
     const wagerProvider = (tide: number): TideConfig => ({
       tide,
       name: `赌注测试第 ${tide} 潮`,
@@ -822,17 +896,26 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     advanceUntilPhase(state, 'upgrade', 400);
     expect(state.phase).toBe('upgrade');
     expect(state.tide).toBe(1);
-    expect(state.cardMods.activeTideArmorShredBonus).toBeCloseTo(0.3, 4);
-    expect(state.cardMods.activeTideDamageBonus).toBeCloseTo(0.42, 4);
-    expect(state.cardMods.pendingDraftChoicesCount).toBe(4);
-    expect(state.upgradeChoices.length).toBe(4);
+    expect(state.cardMods.activeTideArmorShredBonus).toBeCloseTo(
+      wagerEff.cleanClearNextTideArmorShredBonus,
+      4,
+    );
+    expect(state.cardMods.activeTideDamageBonus).toBeCloseTo(
+      wagerEff.cleanClearNextTideDamageBonus,
+      4,
+    );
+    expect(state.cardMods.pendingDraftChoicesCount).toBe(
+      3 + wagerEff.cleanClearExtraDraftChoices,
+    );
+    expect(state.upgradeChoices.length).toBe(3 + wagerEff.cleanClearExtraDraftChoices);
 
-    // Pick a non-damage-altering card (chassis-kill-vent or survival-redline-adrenaline or chassis-overheat-blast)
+    // Pick a non-damage-altering card (chassis-kill-vent, survival-redline-adrenaline, chassis-overheat-blast, or survival-recoil-bulwark)
     const neutralIdx = state.upgradeChoices.findIndex(
       (c) =>
         c.id === 'chassis-kill-vent' ||
         c.id === 'survival-redline-adrenaline' ||
-        c.id === 'chassis-overheat-blast',
+        c.id === 'chassis-overheat-blast' ||
+        c.id === 'survival-recoil-bulwark',
     );
     expect(neutralIdx).toBeGreaterThanOrEqual(0);
     stepSim(state, {
@@ -843,19 +926,22 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(state.phase).toBe('combat');
     expect(state.tide).toBe(2);
 
-    // Verify 1.12x spawn schedule compression on Tide 2: 112 -> 100, 224 -> 200
-    expect(state.tideState.pendingSpawns.map((p) => p.spawnAtTick)).toEqual([100, 200]);
+    // Verify spawn schedule compression on Tide 2
+    expect(state.tideState.pendingSpawns.map((p) => p.spawnAtTick)).toEqual([
+      Math.round(112 / wagerEff.spawnRateMultiplier),
+      Math.round(224 / wagerEff.spawnRateMultiplier),
+    ]);
 
-    // Advance until first Tide 2 asher spawns without firing -> verify 1.05x speed (100 * 1.05 = 105)
+    // Advance until first Tide 2 asher spawns without firing -> verify enemySpeedMultiplier
     for (let t = 0; t < 120 && state.ashers.length === 0; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: false });
     }
     expect(state.ashers.length).toBe(1);
     const tide2Asher = state.ashers[0]!;
-    expect(tide2Asher.speed).toBeCloseTo(105, 3);
-    expect(tide2Asher.vy).toBeCloseTo(105, 3);
+    expect(tide2Asher.speed).toBeCloseTo(100 * wagerEff.enemySpeedMultiplier, 3);
+    expect(tide2Asher.vy).toBeCloseTo(100 * wagerEff.enemySpeedMultiplier, 3);
 
-    // Hit the armored Tide 2 asher once -> verify +42% damage & +30% armor shred!
+    // Hit the armored Tide 2 asher once -> verify damage & armor shred overdrive!
     tide2Asher.y = 450;
     let tide2Hit: HitEvent | undefined;
     for (let t = 0; t < 20 && tide2Hit === undefined; t += 1) {
@@ -863,13 +949,13 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       tide2Hit = evs.find((e): e is HitEvent => e.type === 'hit');
     }
     expect(tide2Hit).toBeDefined();
-    const expectedRaw = 40 * 1.42;
-    const expectedEffectiveArmor = 50 * (1 - 0.3);
+    const expectedRaw = 40 * (1 + wagerEff.cleanClearNextTideDamageBonus);
+    const expectedEffectiveArmor = 50 * (1 - wagerEff.cleanClearNextTideArmorShredBonus);
     const expectedMitigated =
       expectedRaw * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + expectedEffectiveArmor));
     expect(tide2Hit!.damage).toBeCloseTo(expectedMitigated, 3);
 
-    // 2. Let first Tide 2 asher breach -> verify 1.30x breach damage (20 * 1.3 = 26), then kill second -> overdrive revoked & 3 choices!
+    // 2. Let first Tide 2 asher breach -> verify breachDamageTakenMultiplier, then kill second -> overdrive revoked & 3 choices!
     const hpBeforeBreach = state.hp;
     let breachEvent: TurretHitEvent | undefined;
     for (let t = 0; t < 350 && breachEvent === undefined; t += 1) {
@@ -877,32 +963,34 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       breachEvent = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
     }
     expect(breachEvent).toBeDefined();
-    expect(breachEvent!.damage).toBe(Math.round(20 * 1.3));
-    expect(state.hp).toBe(hpBeforeBreach - Math.round(20 * 1.3));
+    expect(breachEvent!.damage).toBe(Math.round(20 * wagerEff.breachDamageTakenMultiplier));
+    expect(state.hp).toBe(hpBeforeBreach - Math.round(20 * wagerEff.breachDamageTakenMultiplier));
 
-    // Finish remaining Tide 2 asher cleanly by shooting it down
+    // Finish remaining Tide 2 asher cleanly by shooting it down -> Tide 2 clear enters field_tuning draft with 3 choices
     advanceUntilPhase(state, 'upgrade', 600, { aimX: TURRET_X, aimY: 120, holdFire: true });
     expect(state.phase).toBe('upgrade');
+    expect(state.activeDraftKind).toBe('field_tuning');
     expect(state.cardMods.activeTideArmorShredBonus).toBe(0);
     expect(state.cardMods.activeTideDamageBonus).toBe(0);
     expect(state.cardMods.pendingDraftChoicesCount).toBe(3);
     expect(state.upgradeChoices.length).toBe(3);
   });
 
-  it('transitions smoothly through intermission after all 6 cards are exhausted and enforces custom upgradeCards draftPolicy', () => {
+  it('transitions smoothly through intermission after all 15 cards are exhausted (with empty fieldTunings) and enforces custom upgradeCards draftPolicy', () => {
     const fastProvider = makeCustomTideProvider(
       { ...DEFAULT_ASHER_SPEC, maxHp: 20, speed: 120, reward: 10 },
       { count: 1, startDelayTicks: 0, laneX: [TURRET_X], intermissionTicks: 12 },
     );
 
     const state = createSimState(2601, {
-      totalTides: 8,
+      totalTides: 17,
       turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, damage: 45, critChance: 0 },
       tideProvider: fastProvider,
+      fieldTunings: [],
     });
 
-    // Clear Tides 1..6 and pick all 6 cards
-    for (let expectedTide = 1; expectedTide <= 6; expectedTide += 1) {
+    // Clear Tides 1..15 and pick all 15 implemented rule cards (with empty fieldTunings, every tide falls back to rule_card)
+    for (let expectedTide = 1; expectedTide <= 15; expectedTide += 1) {
       advanceUntilPhase(state, 'upgrade', 400);
       expect(state.phase).toBe('upgrade');
       expect(state.tide).toBe(expectedTide);
@@ -912,11 +1000,11 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       expect(state.tide).toBe(expectedTide + 1);
     }
 
-    expect(state.appliedUpgrades.length).toBe(6);
+    expect(state.appliedUpgrades.length).toBe(15);
     expect(countEligibleUpgrades(state)).toBe(0);
     expect(rollUpgradeChoices(state, 3)).toEqual([]);
 
-    // Clear Tide 7 with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into Tide 8 -> victory
+    // Clear Tide 16 with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into Tide 17 -> victory
     let sawNormalIntermission = false;
     let sawExtraUpgrade = false;
     for (let t = 0; t < 800 && state.phase !== 'victory'; t += 1) {
@@ -931,9 +1019,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(sawNormalIntermission).toBe(true);
     expect(sawExtraUpgrade).toBe(false);
     expect(state.phase).toBe('victory');
-    expect(state.tide).toBe(8);
+    expect(state.tide).toBe(17);
 
-    // Custom upgradeCards pool: respects minTide, excludedTurrets, and exclusiveGroup
+    // Custom upgradeCards pool: respects minTide (aligned to upcomingTide = state.tide + 1), excludedTurrets, and exclusiveGroup
     const customCards: readonly UpgradeCardDef[] = [
       {
         ...UPGRADE_CARDS[0]!,
@@ -961,14 +1049,15 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       turretSpec: { ...DEFAULT_TURRET_SPEC, id: 'ridgebreaker' },
       upgradeCards: customCards,
     });
-    expect(countEligibleUpgrades(customState)).toBe(2); // only group-a & group-b at tide 1
+    expect(countEligibleUpgrades(customState)).toBe(2); // only group-a & group-b at tide 1 (upcomingTide = 2 < 3)
     expect(applyUpgradeCard(customState, 'custom-excluded')).toBe(false);
     expect(applyUpgradeCard(customState, 'custom-late-tide')).toBe(false);
     expect(applyUpgradeCard(customState, 'custom-group-a')).toBe(true);
     expect(applyUpgradeCard(customState, 'custom-group-b')).toBe(false); // excluded by exclusiveGroup
 
-    customState.tide = 3;
-    expect(countEligibleUpgrades(customState)).toBe(1); // custom-late-tide unlocked
+    // Clearing Tide 2 -> upcomingTide = 3 === minTide -> unlocks custom-late-tide!
+    customState.tide = 2;
+    expect(countEligibleUpgrades(customState)).toBe(1);
     expect(applyUpgradeCard(customState, 'custom-late-tide')).toBe(true);
     expect(applyUpgradeCard(customState, 'unknown_card')).toBe(false);
   });
@@ -980,7 +1069,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         count: 3,
         startDelayTicks: 1,
         spawnIntervalTicks: 2,
-        laneX: [HIGHWAY_LANES[2]!, HIGHWAY_LANES[3]!, HIGHWAY_LANES[1]!],
+        laneX: [HIGHWAY_LANES[2]!, HIGHWAY_LANES[2]! + 58, HIGHWAY_LANES[2]! - 58],
         intermissionTicks: 60,
       },
     );
@@ -1184,7 +1273,32 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       ];
     });
 
-    // Every single one of the 22 CardModifiers fields must affect hashSimState
+    mutateAndCompare((s) => {
+      s.upgradeChoices = [
+        { id: UPGRADE_CARDS[0]!.id, name: UPGRADE_CARDS[0]!.name, category: '弹道附加', summary: '原始描述', kind: 'field_tuning' },
+      ];
+    });
+    mutateAndCompare((s) => {
+      s.activeDraftKind = 'field_tuning';
+    });
+    mutateAndCompare((s) => {
+      s.ownedTuningCounts['tuning-barrel-rifling'] = 1;
+    });
+    mutateAndCompare((s) => {
+      s.projectiles[0]!.armorShredBonus = 0.18;
+    });
+
+    // ownedTuningCounts hashing is invariant to object key insertion order and survives JSON / structuredClone round-trip
+    const orderA = structuredClone(base);
+    orderA.ownedTuningCounts = { 'tuning-barrel-rifling': 2, 'tuning-feed-servo': 1 };
+    const orderB = structuredClone(base);
+    orderB.ownedTuningCounts = { 'tuning-feed-servo': 1, 'tuning-barrel-rifling': 2 };
+    expect(hashSimState(orderA)).toBe(hashSimState(orderB));
+    expect(hashSimState(JSON.parse(JSON.stringify(orderA)) as SimState)).toBe(
+      hashSimState(orderA),
+    );
+
+    // Every single one of the CardModifiers fields must affect hashSimState
     const cardModKeys: ReadonlyArray<keyof CardModifiers> = [
       'killOverheatCutSec',
       'missingHpFireRatePer10Pct',
@@ -1208,28 +1322,66 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'activeTideArmorShredBonus',
       'activeTideDamageBonus',
       'pendingDraftChoicesCount',
+      'tuningDamageBonus',
+      'tuningFireRateBonus',
+      'tuningCoolRateBonus',
+      'baseArmorShred',
+      'coldBoreColdThreshold',
+      'coldBoreColdDamageMult',
+      'coldBoreColdArmorShredBonus',
+      'coldBoreHotThreshold',
+      'coldBoreHotDamageMult',
+      'corpseShrapnelRadius',
+      'corpseShrapnelMaxHpRatio',
+      'corpseShrapnelArmorShred',
+      'corpseHealthyThreshold',
+      'corpseHealthyDamageMult',
+      'fieldRepairHoldDelaySec',
+      'fieldRepairPerSec',
+      'fieldRepairHoldTicks',
+      'enemyHpMultiplier',
+      'incomingDamageMultiplier',
+      'hasAlternatingPolarity',
+      'oddDamageMult',
+      'oddArmorShredBonus',
+      'oddKnockbackMult',
+      'evenDamageMult',
+      'evenKnockbackMult',
+      'evenArmorShredMult',
+      'snareSlowSpeedMult',
+      'snareDurationSec',
+      'snareKnockbackMult',
+      'snareDirectDamageMult',
+      'longRangeFarThreshold',
+      'longRangeFarDamageMult',
+      'longRangeFarCritBonus',
+      'longRangeNearThreshold',
+      'longRangeNearDamageMult',
+      'spawnWidthMultiplier',
     ];
+    expect(cardModKeys.length).toBe(58);
     for (const key of cardModKeys) {
       mutateAndCompare((s) => {
-        s.cardMods[key] = s.cardMods[key] + 1;
+        const current = s.cardMods[key];
+        (s.cardMods as unknown as Record<string, number | boolean>)[key] =
+          typeof current === 'boolean' ? !current : current + 1;
       });
     }
   });
 
-  it('orchestrates 5-lane highway formations across tides 1..5+, boss wardens, and non-finite sanitization across all 6 cards', () => {
+  it('orchestrates 5-lane highway formations across tides 1..5+, boss wardens, and non-finite sanitization across all 10 cards', () => {
     expect(HIGHWAY_LANES).toEqual([105, 188, 270, 352, 435]);
 
     const t1 = getDefaultTideConfig(1);
     expect(t1.isBossTide).toBe(false);
-    expect(t1.groups.length).toBe(1);
-    expect(t1.groups[0]!.count).toBe(8);
-    expect(t1.groups[0]!.spawnIntervalTicks).toBe(44);
+    expect(t1.groups.length).toBe(2);
+    expect(t1.groups[0]!.count).toBe(16);
+    expect(t1.groups[0]!.spec.id).toBe('ash-dragger');
     expect(t1.groups[0]!.spec.archetype).toBe('crawler');
+    expect(t1.groups[1]!.count).toBe(3);
+    expect(t1.groups[1]!.spec.id).toBe('cinder-dart');
     const t1State = buildTideState(t1);
-    const t1LaneSet = new Set(t1State.pendingSpawns.map((p) => p.laneX));
-    for (const lane of HIGHWAY_LANES) {
-      expect(t1LaneSet.has(lane)).toBe(true);
-    }
+    expect(t1State.totalToSpawn).toBe(19);
 
     const t2 = getDefaultTideConfig(2);
     expect(t2.groups.some((g) => g.spec.archetype === 'sprinter')).toBe(true);
@@ -1239,7 +1391,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(SPRINTER_ASHER_SPEC.reward).toBe(12);
 
     const t3 = getDefaultTideConfig(3);
-    expect(t3.groups.some((g) => g.spec.archetype === 'armored')).toBe(true);
+    expect(t3.groups.some((g) => g.spec.archetype === 'splitter')).toBe(true);
     expect(ARMORED_ASHER_SPEC.maxHp).toBe(105);
     expect(ARMORED_ASHER_SPEC.maxShield).toBe(45);
     expect(ARMORED_ASHER_SPEC.armor).toBe(24);
@@ -1249,15 +1401,28 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     const t5 = getDefaultTideConfig(5);
     expect(t5.isBossTide).toBe(true);
+    expect(t5.groups.some((g) => g.spec.archetype === 'armored')).toBe(true);
     const bossGroup = t5.groups.find((g) => g.spec.isBoss);
     expect(bossGroup).toBeDefined();
+    expect(bossGroup?.spec.id).toBe('tidebringer-ironspine');
+    expect(bossGroup?.spec.name).toBe('铁脊执潮者');
     expect(bossGroup?.spec.archetype).toBe('warden');
     expect(bossGroup?.spec.formIndex).toBe(1);
-    expect(bossGroup?.spec.radius).toBe(28);
-    expect(bossGroup?.spec.maxShield).toBeGreaterThan(0);
-    expect(bossGroup?.spec.armor).toBeGreaterThan(0);
+    expect(bossGroup?.spec.maxHp).toBe(560);
+    expect(bossGroup?.spec.maxShield).toBe(157);
+    expect(bossGroup?.spec.radius).toBe(44);
+    expect(bossGroup?.spec.hardness).toBe(0.9);
+    expect(bossGroup?.spec.shieldDamageReduction).toBe(0.48);
+    expect(bossGroup?.spec.kbResist).toBe(0.85);
 
-    expect(makeWardenSpec(10).formIndex).toBe(2);
+    const t10Boss = makeWardenSpec(10);
+    expect(t10Boss.id).toBe('tidebringer-veilcaster');
+    expect(t10Boss.name).toBe('灰幕铸潮者');
+    expect(t10Boss.formIndex).toBe(1);
+    expect(t10Boss.maxHp).toBe(504);
+    expect(t10Boss.radius).toBe(46);
+    expect(t10Boss.shieldTetherReduction).toBe(0.45);
+    expect(t10Boss.shieldTetherMaxLinks).toBe(2);
     expect(makeWardenSpec(15).formIndex).toBe(3);
     expect(makeWardenSpec(20).formIndex).toBe(4);
     expect(makeWardenSpec(25).formIndex).toBe(4);
@@ -1279,10 +1444,11 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     });
     expect(sanitized.pendingSpawns.map((p) => p.laneX)).toEqual([null, null, 270]);
 
-    // Non-finite turretSpec values stay finite across all 6 system cards & combat
+    // Non-finite turretSpec values stay finite across all implemented system cards & combat
     const brokenTurretState = createSimState(7002, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
+        id: 'test-unrestricted-turret',
         fireRate: Number.NaN,
         damage: Number.NaN,
         critChance: Number.POSITIVE_INFINITY,
@@ -1299,8 +1465,12 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         overheatUnlockRatio: Number.NaN,
       },
     });
-    for (const card of UPGRADE_CARDS) {
+    brokenTurretState.tide = 4;
+    for (const card of IMPLEMENTED_UPGRADE_CARDS) {
       expect(applyUpgradeCard(brokenTurretState, card.id)).toBe(true);
+    }
+    for (const tuning of FIELD_TUNINGS) {
+      expect(applyFieldTuning(brokenTurretState, tuning.id)).toBe(true);
     }
     const spec = brokenTurretState.turret.spec;
     for (const value of [
@@ -1384,11 +1554,11 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(breachEvs.some((e) => e.type === 'tide_clear')).toBe(false);
 
     // 3. Full 5-tide default-formation run with boss spawn and deterministic structuredClone without tideProviderOverride
-    const primary = createSimState(7200, { totalTides: 5 });
+    const primary = createSimState(7200, { totalTides: 5, maxHp: 500 });
     let cloned: SimState | null = null;
     let sawBossSpawn = false;
 
-    for (let t = 0; t < 18000 && primary.phase !== 'victory' && primary.phase !== 'defeat'; t += 1) {
+    for (let t = 0; t < 24000 && primary.phase !== 'victory' && primary.phase !== 'defeat'; t += 1) {
       let input: SimInput;
       if (primary.phase === 'upgrade') {
         if (cloned === null) {
@@ -1403,7 +1573,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         };
       } else {
         const engageable = primary.ashers
-          .filter((a) => a.y + a.radius > TOP_ENGAGE_Y)
+          .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y && (a.phaseTransitionTicks ?? 0) <= 0 && !(a.isBoss && a.entranceComplete !== true && a.y < 148))
           .sort((a, b) => b.y - a.y);
         input =
           engageable.length > 0
@@ -1471,12 +1641,19 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       holdFire: false,
       selectedCardIndex: 3,
     });
+    const wagerEff = getCardEffect('tide-blood-surge', 'tide_rush_wager');
     expect(state.phase).toBe('combat');
     expect(state.tide).toBe(2);
     expect(state.appliedUpgrades).toContain(fourthCard.id);
     expect(state.cardMods.pendingDraftChoicesCount).toBe(3);
-    expect(state.cardMods.activeTideArmorShredBonus).toBeCloseTo(0.3, 4);
-    expect(state.cardMods.activeTideDamageBonus).toBeCloseTo(0.42, 4);
+    expect(state.cardMods.activeTideArmorShredBonus).toBeCloseTo(
+      wagerEff.cleanClearNextTideArmorShredBonus,
+      4,
+    );
+    expect(state.cardMods.activeTideDamageBonus).toBeCloseTo(
+      wagerEff.cleanClearNextTideDamageBonus,
+      4,
+    );
     expect(
       pickEvs.some(
         (e) =>
@@ -1487,8 +1664,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     ).toBe(true);
   });
 
-  it('handles overheat_blast + kill_heat_vent same-tick multi-kill unlock and multi-bounce + pierce custom card synergy', () => {
-    // 1. Overheat blast kills 5 near-wall crawlers on trigger tick -> shaves 42 lock ticks + heat and unlocks ONCE
+  it('blocks overheat_blast kills from instant kill_heat_vent unlock, caps per-overheat lock cut at maxLockCutRatio (50%), and supports multi-bounce + pierce synergy', () => {
+    // 1. Overheat blast kills near-wall crawlers on trigger tick -> MUST NOT shave overheat lock or unlock instantaneously (dev-sys 3b1e164)
+    const killsNeeded = 4;
     const blastUnlockState = createSimState(7302, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -1504,24 +1682,25 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       tideProvider: makeCustomTideProvider(
         { ...DEFAULT_ASHER_SPEC, maxHp: 60, armor: 0, speed: 0, radius: 17, reward: 10 },
         {
-          count: 6,
+          count: killsNeeded + 1,
           startDelayTicks: 0,
           spawnIntervalTicks: 1,
-          laneX: [105, 188, 352, 435, 105, 435],
+          laneX: [105, 188, 352, 435],
         },
       ),
     });
     expect(applyUpgradeCard(blastUnlockState, 'chassis-overheat-blast')).toBe(true);
     expect(applyUpgradeCard(blastUnlockState, 'chassis-kill-vent')).toBe(true);
+    blastUnlockState.cardMods.overheatExtraLockSec = 0.5; // 30 ticks
 
-    for (let t = 0; t < 6; t += 1) {
+    for (let t = 0; t < killsNeeded + 1; t += 1) {
       stepSim(blastUnlockState, { aimX: TURRET_X, aimY: 120, holdFire: false });
     }
-    expect(blastUnlockState.ashers.length).toBe(6);
-    for (let i = 0; i < 5; i += 1) {
+    expect(blastUnlockState.ashers.length).toBe(killsNeeded + 1);
+    for (let i = 0; i < killsNeeded; i += 1) {
       blastUnlockState.ashers[i]!.y = 700;
     }
-    blastUnlockState.ashers[5]!.y = 200; // far target keeps tide in combat
+    blastUnlockState.ashers[killsNeeded]!.y = 200; // far target keeps tide in combat
 
     // Aim center (misses side lanes) and trigger overheat on tick 1
     const triggerEvs = stepSim(blastUnlockState, { aimX: TURRET_X, aimY: 120, holdFire: true });
@@ -1532,12 +1711,118 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     );
 
     expect(enteredCount).toBe(1);
-    expect(exitedCount).toBe(1);
-    expect(blastEv?.hitCount).toBe(5);
-    expect(blastUnlockState.kills).toBe(5);
-    expect(blastUnlockState.turret.overheated).toBe(false);
-    expect(blastUnlockState.turret.overheatExtraLockTicks).toBe(0);
-    expect(blastUnlockState.turret.heat).toBeLessThanOrEqual(25);
+    expect(exitedCount).toBe(0);
+    expect(blastEv?.hitCount).toBe(killsNeeded);
+    expect(blastUnlockState.kills).toBe(killsNeeded);
+    expect(blastUnlockState.turret.overheated).toBe(true);
+    expect(blastUnlockState.turret.overheatExtraLockTicks).toBe(30);
+    expect(blastUnlockState.turret.heat).toBe(100);
+    expect(blastUnlockState.turret.overheatCycleLockCutUsedSec).toBe(0);
+
+    // 1b. Non-blast projectile kills during overheat CAN shave lock, but total shaved across the overheat cycle
+    //     is strictly capped at maxLockCutRatio (50%) of initial lock duration even with unlimited budget & 30 kills!
+    const capCycleState = createSimState(7303, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 100,
+        critChance: 0,
+        heatPerShot: 100,
+        maxHeat: 100,
+        overheatCoolRate: 50,
+        overheatUnlockRatio: 0.25, // baseCoolSec = 75 / 50 = 1.50s -> 50% cap = 0.75s (= 37.5 heat)
+        fireRate: 5,
+      },
+      tideProvider: makeCustomTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 10, armor: 0, speed: 0, radius: 10, reward: 5 },
+        { count: 1, startDelayTicks: 999_999, spawnIntervalTicks: 999_999, laneX: [TURRET_X] },
+      ),
+    });
+    expect(applyUpgradeCard(capCycleState, 'chassis-kill-vent')).toBe(true);
+    expect(capCycleState.cardMods.killOverheatMaxLockCutRatio).toBeCloseTo(0.5, 4);
+    // Remove per-sec leaky cap to isolate the 50% per-overheat cycle lock-cut ceiling cleanly
+    capCycleState.cardMods.killHeatRefundMaxPerSec = 0;
+    // Trigger overheat via shot 1 (aiming off-lane) -> initialLockSec = 1.50s
+    stepSim(capCycleState, { aimX: 105, aimY: 200, holdFire: true });
+    expect(capCycleState.turret.overheated).toBe(true);
+    expect(capCycleState.turret.overheatCycleInitialLockSec).toBeCloseTo(1.5, 4);
+    // Spawn 25 fragile targets + 1 sweeping projectile already in flight -> kills all 25 on next tick!
+    for (let k = 0; k < 25; k += 1) {
+      capCycleState.ashers.push({
+        id: capCycleState.nextEntityId++,
+        kind: 'ash-mite',
+        name: '灰螨',
+        archetype: 'sprinter',
+        x: TURRET_X,
+        y: 650 - k * 3,
+        vx: 0,
+        vy: 0,
+        radius: 10,
+        hp: 10,
+        maxHp: 10,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 5,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+    }
+    capCycleState.ashers.push({
+      id: capCycleState.nextEntityId++,
+      kind: 'ash-dragger',
+      name: '锚点灰者',
+      archetype: 'crawler',
+      x: 105,
+      y: 250,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp: 500,
+      maxHp: 500,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    capCycleState.projectiles = [
+      {
+        id: capCycleState.nextEntityId++,
+        weaponId: capCycleState.turret.spec.id,
+        x: TURRET_X,
+        y: 680,
+        prevX: TURRET_X,
+        prevY: 680,
+        vx: 0,
+        vy: -9000,
+        radius: 5,
+        damage: 100,
+        baseDamage: 100,
+        isCrit: false,
+        pierceLeft: 30,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 0,
+      },
+    ];
+    stepSim(capCycleState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(capCycleState.kills).toBe(25);
+    expect(capCycleState.turret.overheated).toBe(true);
+    expect(capCycleState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(0.75, 4);
+    // 100 - (50/60 passive overheat cool on tick 2) - 37.5 (50% lock cut cap) = 61.667 > 25 unlock!
+    expect(capCycleState.turret.heat).toBeCloseTo(100 - 50 / 60 - 37.5, 3);
 
     // 2. Custom card synergy: pierce = 1 + bounces = 2 -> pierces 1st, hits 2nd, bounces to 3rd, bounces to 4th
     const multiBounceCard: UpgradeCardDef = {
@@ -1766,5 +2051,2364 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(extendedChoices).toEqual(baselineChoices);
     expect(extendedState.rngState).toBe(baselineState.rngState);
     expect(hashSimState(extendedState)).toBe(hashSimState(baselineState));
+  });
+
+  it('enforces the 10+9 two-tier draft cadence across a full 20-tide run with ZERO fallback drought and deterministic hashes', () => {
+    expect(RULE_CARD_DRAFT_TIDES).toEqual([1, 3, 5, 7, 9, 10, 12, 14, 15, 18]);
+
+    const fastProvider = makeCustomTideProvider(
+      { ...DEFAULT_ASHER_SPEC, maxHp: 20, speed: 120, reward: 10 },
+      { count: 1, startDelayTicks: 0, laneX: [TURRET_X], intermissionTicks: 0 },
+    );
+
+    const runFull20Tide = (seed: number): {
+      readonly draftKindsByClearedTide: Map<number, TideDraftKind>;
+      readonly choiceCountsByClearedTide: Map<number, number>;
+      readonly finalHash: string;
+      readonly appliedCount: number;
+      readonly ownedTuningTotal: number;
+      readonly state: SimState;
+    } => {
+      const state = createSimState(seed, {
+        totalTides: 20,
+        turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, damage: 60, critChance: 0 },
+        tideProvider: fastProvider,
+      });
+      const draftKindsByClearedTide = new Map<number, TideDraftKind>();
+      const choiceCountsByClearedTide = new Map<number, number>();
+
+      for (let t = 0; t < 4000 && state.phase !== 'victory' && state.phase !== 'defeat'; t += 1) {
+        if (state.phase === 'upgrade') {
+          expect(state.activeDraftKind).not.toBeNull();
+          draftKindsByClearedTide.set(state.tide, state.activeDraftKind!);
+          choiceCountsByClearedTide.set(state.tide, state.upgradeChoices.length);
+          const pickEvs = stepSim(state, {
+            aimX: TURRET_X,
+            aimY: 120,
+            holdFire: true,
+            selectedCardIndex: 0,
+          });
+          const picked = pickEvs.find(
+            (e): e is UpgradePickedEvent => e.type === 'upgrade_picked',
+          );
+          expect(picked?.draftKind).toBe(draftKindsByClearedTide.get(state.tide - 1));
+          expect(state.activeDraftKind).toBeNull();
+        } else {
+          stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: true });
+        }
+      }
+
+      expect(state.phase).toBe('victory');
+      expect(state.tide).toBe(20);
+      const ownedTuningTotal = Object.values(state.ownedTuningCounts).reduce(
+        (acc, n) => acc + n,
+        0,
+      );
+      return {
+        draftKindsByClearedTide,
+        choiceCountsByClearedTide,
+        finalHash: hashSimState(state),
+        appliedCount: state.appliedUpgrades.length,
+        ownedTuningTotal,
+        state,
+      };
+    };
+
+    const runA = runFull20Tide(8801);
+    const runB = runFull20Tide(8801);
+
+    // Every single cleared tide 1..19 offers a non-empty draft (zero drought!)
+    expect(runA.draftKindsByClearedTide.size).toBe(19);
+    expect(runA.appliedCount).toBe(19);
+    expect(runA.ownedTuningTotal).toBe(9);
+    expect(runA.finalHash).toBe(runB.finalHash);
+
+    // ALL 10 RULE_CARD_DRAFT_TIDES deliver genuine rule_card drafts with zero fallback drought;
+    // ALL 9 remaining tides deliver field_tuning drafts with >= 3 choices and maxStacks respected.
+    let ruleCardDraftsObserved = 0;
+    let fieldTuningDraftsObserved = 0;
+    let remainingRuleCards = IMPLEMENTED_UPGRADE_CARDS.length;
+    for (let clearedTide = 1; clearedTide <= 19; clearedTide += 1) {
+      const expectedKind = getTideDraftKind(clearedTide);
+      const actualKind = runA.draftKindsByClearedTide.get(clearedTide);
+      const count = runA.choiceCountsByClearedTide.get(clearedTide) ?? 0;
+      expect(actualKind).toBe(expectedKind);
+      if (expectedKind === 'field_tuning') {
+        fieldTuningDraftsObserved += 1;
+        expect(count).toBeGreaterThanOrEqual(3);
+      } else {
+        ruleCardDraftsObserved += 1;
+        expect(count).toBeGreaterThanOrEqual(Math.min(3, remainingRuleCards));
+        remainingRuleCards -= 1;
+      }
+    }
+    expect(ruleCardDraftsObserved).toBe(10);
+    expect(fieldTuningDraftsObserved).toBe(9);
+    expect(remainingRuleCards).toBe(IMPLEMENTED_UPGRADE_CARDS.length - 10);
+    for (const tuning of FIELD_TUNINGS) {
+      if (tuning.maxStacks !== undefined) {
+        expect(getOwnedTuningCount(runA.state, tuning.id)).toBeLessThanOrEqual(tuning.maxStacks);
+      }
+    }
+  });
+
+  it('applies all 6 FIELD_TUNINGS faithfully, enforces ownedTuningCounts/maxStacks & state filtering, and supports 4-choice wager on field_tuning tides', () => {
+    const barrelEff = getTuningEffect('tuning-barrel-rifling', 'barrel_damage');
+    const servoEff = getTuningEffect('tuning-feed-servo', 'fire_cadence');
+    const finsEff = getTuningEffect('tuning-cooling-fins', 'cooling_capacity');
+    const patchEff = getTuningEffect('tuning-hull-patch', 'hull_repair');
+    const braceEff = getTuningEffect('tuning-bulkhead-brace', 'hull_plating');
+    const slagEff = getTuningEffect('tuning-slag-coating', 'armor_penetration');
+
+    // 1. State-aware filtering: Tide 2 full HP excludes hull_repair & armor_penetration (minTide: 5)
+    const filterState = createSimState(8901, { maxHp: 100 });
+    filterState.tide = 2; // upcoming tide = 3 (< 5), hp = 100 === maxHp
+    expect(countEligibleFieldTunings(filterState)).toBe(4);
+    const tide2FullOffers = rollFieldTuningChoices(filterState, 6);
+    expect(tide2FullOffers.length).toBe(4);
+    expect(tide2FullOffers.every((c) => c.kind === 'field_tuning')).toBe(true);
+    expect(tide2FullOffers.every((c) => c.category === FIELD_TUNING_CATEGORY)).toBe(true);
+    expect(tide2FullOffers.some((c) => c.id === 'tuning-hull-patch')).toBe(false);
+    expect(tide2FullOffers.some((c) => c.id === 'tuning-slag-coating')).toBe(false);
+
+    // Damaged HP unlocks tuning-hull-patch; Tide 4 clear (upcoming = 5) unlocks tuning-slag-coating
+    filterState.hp = 60;
+    filterState.tide = 4;
+    expect(countEligibleFieldTunings(filterState)).toBe(6);
+    const tide4DamagedOffers = rollFieldTuningChoices(filterState, 6);
+    expect(tide4DamagedOffers.length).toBe(6);
+    expect(tide4DamagedOffers.some((c) => c.id === 'tuning-hull-patch')).toBe(true);
+    expect(tide4DamagedOffers.some((c) => c.id === 'tuning-slag-coating')).toBe(true);
+
+    // Full armor shred (>= 1.0) filters out tuning-slag-coating
+    filterState.cardMods.baseArmorShred = 1;
+    expect(countEligibleFieldTunings(filterState)).toBe(5);
+    const cappedShredOffers = rollFieldTuningChoices(filterState, 6);
+    expect(cappedShredOffers.some((c) => c.id === 'tuning-slag-coating')).toBe(false);
+
+    // 2. Verify all 6 tuning effects in combat & state (aligned to Q2 FIELD_TUNINGS)
+    const effectState = createSimState(8902, {
+      maxHp: 100,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 100,
+        critChance: 0,
+        fireRate: 10,
+        heatPerShot: 10,
+        maxHeat: 100,
+        coolRate: 40,
+        projectileSpeed: 2400,
+      },
+      tideProvider: makeCustomTideProvider(
+        { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, armor: 100, speed: 0 },
+        { count: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ),
+    });
+
+    // barrel_damage (+0.9% additive, maxStacks 5)
+    expect(applyFieldTuning(effectState, 'tuning-barrel-rifling')).toBe(true);
+    expect(effectState.cardMods.tuningDamageBonus).toBeCloseTo(barrelEff.damageBonusRatio, 4);
+    expect(getOwnedTuningCount(effectState, 'tuning-barrel-rifling')).toBe(1);
+
+    // fire_cadence (+0.9% fireRate, heatPerShot * 0.996, maxStacks 5)
+    expect(applyFieldTuning(effectState, 'tuning-feed-servo')).toBe(true);
+    expect(effectState.cardMods.tuningFireRateBonus).toBeCloseTo(servoEff.fireRateBonusRatio, 4);
+    expect(effectState.turret.spec.heatPerShot).toBeCloseTo(
+      10 * (servoEff.heatPerShotMultiplier ?? 1),
+      4,
+    );
+    expect(getOwnedTuningCount(effectState, 'tuning-feed-servo')).toBe(1);
+
+    // cooling_capacity (+1.0% coolRate, +1 maxHeat, maxStacks 5)
+    expect(applyFieldTuning(effectState, 'tuning-cooling-fins')).toBe(true);
+    expect(effectState.cardMods.tuningCoolRateBonus).toBeCloseTo(finsEff.coolRateBonusRatio, 4);
+    expect(effectState.turret.spec.maxHeat).toBe(100 + finsEff.heatCapacityBonus);
+    expect(getOwnedTuningCount(effectState, 'tuning-cooling-fins')).toBe(1);
+
+    // hull_repair (+15 HP, UNAFFECTED by missing_hp_overdrive tideRepairMultiplier = 0.55)
+    expect(applyUpgradeCard(effectState, 'survival-redline-adrenaline')).toBe(true);
+    effectState.hp = 50;
+    expect(applyFieldTuning(effectState, 'tuning-hull-patch')).toBe(true);
+    expect(effectState.hp).toBe(50 + patchEff.instantRepair);
+    expect(getOwnedTuningCount(effectState, 'tuning-hull-patch')).toBe(1);
+
+    // hull_plating (+6 maxHp, +6 hp)
+    const hpBeforeBrace = effectState.hp;
+    expect(applyFieldTuning(effectState, 'tuning-bulkhead-brace')).toBe(true);
+    expect(effectState.maxHp).toBe(100 + braceEff.maxHpBonus);
+    expect(effectState.hp).toBe(hpBeforeBrace + braceEff.instantRepair);
+    expect(getOwnedTuningCount(effectState, 'tuning-bulkhead-brace')).toBe(1);
+
+    // armor_penetration (+5% baseArmorShred, maxStacks 4, affects hit damage vs 100-armor enemy)
+    expect(applyFieldTuning(effectState, 'tuning-slag-coating')).toBe(true);
+    expect(effectState.cardMods.baseArmorShred).toBeCloseTo(slagEff.armorShredBonus, 4);
+    expect(getOwnedTuningCount(effectState, 'tuning-slag-coating')).toBe(1);
+
+    // Spawn armored dummy and hit once -> damage uses BOTH tuningDamageBonus AND baseArmorShred
+    stepSim(effectState, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    effectState.ashers[0]!.y = 400;
+    let combatHit: HitEvent | undefined;
+    for (let t = 0; t < 20 && combatHit === undefined; t += 1) {
+      const evs = stepSim(effectState, { aimX: TURRET_X, aimY: 400, holdFire: t === 0 });
+      combatHit = evs.find((e): e is HitEvent => e.type === 'hit');
+    }
+    expect(combatHit).toBeDefined();
+    const expectedRaw = 100 * (1 + barrelEff.damageBonusRatio);
+    const expectedEffArmor = 100 * (1 - slagEff.armorShredBonus);
+    const expectedDmg =
+      expectedRaw * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + expectedEffArmor));
+    expect(combatHit!.damage).toBeCloseTo(expectedDmg, 3);
+
+    // Unknown tuning returns false; dead hull never resurrects on hull_repair / hull_plating
+    expect(applyFieldTuning(effectState, 'tuning-does-not-exist')).toBe(false);
+    effectState.hp = 0;
+    expect(applyFieldTuning(effectState, 'tuning-hull-patch')).toBe(true);
+    expect(effectState.hp).toBe(0);
+    expect(applyFieldTuning(effectState, 'tuning-bulkhead-brace')).toBe(true);
+    expect(effectState.hp).toBe(0);
+
+    // 3. Clean-clear wager (+1 draft choice = 4 choices) applies to field_tuning tides (Tide 2) too!
+    const wagerTuningState = createSimState(8903, {
+      totalTides: 4,
+      turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, damage: 60, critChance: 0 },
+      tideProvider: makeCustomTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 20, speed: 90, reward: 10 },
+        { count: 1, startDelayTicks: 0, laneX: [TURRET_X], intermissionTicks: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(wagerTuningState, 'tide-blood-surge')).toBe(true);
+    // Clear Tide 1 (rule_card) -> pick 0
+    advanceUntilPhase(wagerTuningState, 'upgrade', 300);
+    expect(resolveDraftOfferKind(wagerTuningState)).toBe('rule_card');
+    expect(wagerTuningState.upgradeChoices.length).toBe(4);
+    stepSim(wagerTuningState, { aimX: TURRET_X, aimY: 120, selectedCardIndex: 0 });
+    expect(wagerTuningState.tide).toBe(2);
+
+    // Clear Tide 2 cleanly -> field_tuning offer MUST expand to 4 choices!
+    advanceUntilPhase(wagerTuningState, 'upgrade', 300);
+    expect(wagerTuningState.activeDraftKind).toBe('field_tuning');
+    expect(wagerTuningState.upgradeChoices.length).toBe(4);
+    expect(new Set(wagerTuningState.upgradeChoices.map((c) => c.id)).size).toBe(4);
+    stepSim(wagerTuningState, { aimX: TURRET_X, aimY: 120, selectedCardIndex: 3 });
+    expect(wagerTuningState.phase).toBe('combat');
+    expect(wagerTuningState.tide).toBe(3);
+  });
+});
+
+describe('Audit Defects #1 & #6: pierce+ricochet synergy and center-to-center ricochet reach', () => {
+  it('Audit Defect #1 [P0]: piercing projectile with ballistics-ricochet-edge ricochets to flanking target on first hit while continuing forward and staying deterministic', () => {
+    const ricoEff = getCardEffect('ballistics-ricochet-edge', 'ricochet_on_hit');
+
+    function runPierceRicochet(seed: number): {
+      readonly target1Hp: number;
+      readonly target2Hp: number;
+      readonly target3Hp: number;
+      readonly target4Hp: number;
+      readonly sawChildBounce: boolean;
+      readonly hashes: string[];
+    } {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          pierce: 2,
+          damage: 100,
+          spreadRad: 0,
+          critChance: 0,
+          projectileSpeed: 960,
+          projectileRadius: 5,
+        },
+        tideProvider: () => ({
+          tide: 1,
+          name: '贯穿跳弹测试第 1 潮',
+          isBossTide: false,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'primary', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [270],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'flanker', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [330],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'collinear_rear', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [270],
+            },
+            {
+              spec: { ...DEFAULT_ASHER_SPEC, id: 'rear_flanker', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [330],
+            },
+          ],
+        }),
+      });
+      expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+
+      // Spawn all 4 stationary targets without firing and pin exact coordinates
+      stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+      expect(state.ashers.length).toBe(4);
+      const t1 = state.ashers.find((a) => a.kind === 'primary')!;
+      const t2 = state.ashers.find((a) => a.kind === 'flanker')!;
+      const t3 = state.ashers.find((a) => a.kind === 'collinear_rear')!;
+      const t4 = state.ashers.find((a) => a.kind === 'rear_flanker')!;
+      t1.x = 270;
+      t1.y = 400;
+      t2.x = 330;
+      t2.y = 400;
+      t3.x = 270;
+      t3.y = 260;
+      t4.x = 330;
+      t4.y = 260;
+
+      const hashes: string[] = [hashSimState(state)];
+      let sawChildBounce = false;
+
+      // Fire 1 straight-up shot at (270, 200) and let both pierced bolt and ricochet finish flight
+      for (let t = 0; t < 60; t += 1) {
+        stepSim(state, { aimX: 270, aimY: 200, holdFire: t === 0 });
+        hashes.push(hashSimState(state));
+        if (
+          state.projectiles.some(
+            (p) => p.bouncedCount === 1 && p.bouncesLeft === 0 && p.pierceLeft === 0,
+          )
+        ) {
+          sawChildBounce = true;
+        }
+      }
+
+      return {
+        target1Hp: t1.hp,
+        target2Hp: t2.hp,
+        target3Hp: t3.hp,
+        target4Hp: t4.hp,
+        sawChildBounce,
+        hashes,
+      };
+    }
+
+    const runA = runPierceRicochet(9101);
+    const runB = runPierceRicochet(9101);
+
+    // Primary struck directly with directDamageMultiplier (0.65 -> 65 dmg)
+    expect(runA.target1Hp).toBeCloseTo(500 - 100 * ricoEff.directDamageMultiplier, 3);
+    // Flanking Target #2 at (330, 400) struck by ricochet child with bouncedDamageMultiplier (1.12 -> 112 dmg)
+    expect(runA.target2Hp).toBeCloseTo(500 - 100 * ricoEff.bouncedDamageMultiplier, 3);
+    expect(runA.sawChildBounce).toBe(true);
+    // Collinear Target #3 at (270, 260) struck by continuing pierced bolt (0.65 -> 65 dmg)
+    expect(runA.target3Hp).toBeCloseTo(500 - 100 * ricoEff.directDamageMultiplier, 3);
+    // Target #4 near Target #3 takes 0 damage because continuing bolt's bouncesLeft was consumed on hit #1
+    expect(runA.target4Hp).toBe(500);
+    // Byte-identical tick-by-tick state hash determinism
+    expect(runA.hashes).toEqual(runB.hashes);
+  });
+
+  it('Audit Defect #6 [P2]: measures ricochet search eligibility from struck target center (asher.x, asher.y) rather than front impact rim', () => {
+    const ricoEff = getCardEffect('ballistics-ricochet-edge', 'ricochet_on_hit');
+
+    // Boss (r=28) at (270, 350) + rear escort (r=17) at (270, 240):
+    // Center-to-center distance = 110px <= 118 * 1.15 (135.7px), whereas front impact rim is at y=383 (143px > 135.7px).
+    const state = createSimState(9601, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        pierce: 0,
+        damage: 100,
+        spreadRad: 0,
+        critChance: 0,
+        projectileSpeed: 960,
+        projectileRadius: 5,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '首领跳弹测距第 1 潮',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: {
+              ...makeWardenSpec(5),
+              id: 'boss_center',
+              maxHp: 1000,
+              maxShield: 0,
+              armor: 0,
+              speed: 0,
+              radius: 28,
+              isBoss: true,
+            },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'rear_escort', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+
+    stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+    expect(state.ashers.length).toBe(2);
+    const boss = state.ashers.find((a) => a.kind === 'boss_center')!;
+    const escort = state.ashers.find((a) => a.kind === 'rear_escort')!;
+    const ricoWorldRadius = ricoEff.searchRadius * 1.15;
+    const inRangeDist = Math.floor(ricoWorldRadius - 12);
+    boss.escortAuraRadius = 0;
+    boss.escortDamageReduction = 0;
+    boss.x = 270;
+    boss.y = 350;
+    escort.x = 270;
+    escort.y = 350 - inRangeDist;
+
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(state, { aimX: 270, aimY: 200, holdFire: t === 0 });
+    }
+
+    expect(boss.hp).toBeCloseTo(1000 - 100 * ricoEff.directDamageMultiplier, 3);
+    expect(escort.hp).toBeCloseTo(500 - 100 * ricoEff.bouncedDamageMultiplier, 3);
+
+    // Escort placed strictly outside center-to-center radius (140px > 135.7px) must NOT be hit
+    const outOfRangeState = createSimState(9602, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        pierce: 0,
+        damage: 100,
+        spreadRad: 0,
+        critChance: 0,
+        projectileSpeed: 960,
+        projectileRadius: 5,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '首领跳弹越界第 1 潮',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: {
+              ...makeWardenSpec(5),
+              id: 'boss_center',
+              maxHp: 1000,
+              maxShield: 0,
+              armor: 0,
+              speed: 0,
+              radius: 28,
+              isBoss: true,
+            },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'far_escort', maxHp: 500, armor: 0, speed: 0, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(outOfRangeState, 'ballistics-ricochet-edge')).toBe(true);
+    stepSim(outOfRangeState, { aimX: 270, aimY: 200, holdFire: false });
+    const farBoss = outOfRangeState.ashers.find((a) => a.kind === 'boss_center')!;
+    const farEscort = outOfRangeState.ashers.find((a) => a.kind === 'far_escort')!;
+    farBoss.x = 270;
+    farBoss.y = 350;
+    farEscort.x = 270;
+    farEscort.y = 210; // 140px > 135.7px
+
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(outOfRangeState, { aimX: 270, aimY: 200, holdFire: t === 0 });
+    }
+    expect(farBoss.hp).toBeCloseTo(1000 - 100 * ricoEff.directDamageMultiplier, 3);
+    expect(farEscort.hp).toBe(500);
+  });
+
+  it('orders collectReservedPierceIds by swept-circle entry time so pierce + ricochet never double-hits a larger target', () => {
+    const state = createSimState(9603, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        pierce: 1,
+        damage: 100,
+        spreadRad: 0,
+        critChance: 0,
+        projectileSpeed: 1000,
+        projectileRadius: 5,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '穿透入口时间排序第 1 潮',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'front_crawler', maxHp: 500, armor: 0, speed: 58, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'grazing_sprinter', maxHp: 500, armor: 0, speed: 96, radius: 14 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [251.5],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'wide_warden', maxHp: 500, armor: 0, speed: 32, radius: 28 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [295],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
+
+    stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+    const front = state.ashers.find((a) => a.kind === 'front_crawler')!;
+    const sprinter = state.ashers.find((a) => a.kind === 'grazing_sprinter')!;
+    const warden = state.ashers.find((a) => a.kind === 'wide_warden')!;
+
+    front.x = 270;
+    front.y = 500;
+    sprinter.x = 251.5;
+    sprinter.y = 455;
+    warden.x = 295;
+    warden.y = 450;
+
+    // Spawn a single upward bolt directly below front_crawler so entry-time ordering is tested cleanly
+    state.projectiles.push({
+      id: state.nextEntityId++,
+      weaponId: state.turret.spec.id,
+      x: 270,
+      y: 530,
+      prevX: 270,
+      prevY: 530,
+      vx: 0,
+      vy: -1000,
+      radius: 5,
+      damage: 65,
+      baseDamage: 100,
+      isCrit: false,
+      pierceLeft: 1,
+      piercedCount: 0,
+      bouncesLeft: 1,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 1,
+    });
+
+    const hitCounts = new Map<number, number>();
+    for (let t = 0; t < 20; t += 1) {
+      const evs = stepSim(state, { aimX: 270, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          hitCounts.set(ev.targetId, (hitCounts.get(ev.targetId) ?? 0) + 1);
+        }
+      }
+    }
+
+    // Swept entry-time reserves wide_warden (tEntry=0.0505 < grazing_sprinter tEntry=0.0627),
+    // so piercing parent hits wide_warden ONCE and ricochet child hits grazing_sprinter ONCE!
+    expect(hitCounts.get(front.id)).toBe(1);
+    expect(hitCounts.get(warden.id)).toBe(1);
+    expect(hitCounts.get(sprinter.id)).toBe(1);
+  });
+});
+
+describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 newly wired rule cards', () => {
+  it('enforces ownedTuningCounts/maxStacks filtering & guarantees >= 3 field tuning choices, and aligns card minTide to upcomingTide = state.tide + 1', () => {
+    const riflingDef = FIELD_TUNING_BY_ID['tuning-barrel-rifling']!;
+    const slagDef = FIELD_TUNING_BY_ID['tuning-slag-coating']!;
+    expect(riflingDef.maxStacks).toBe(5);
+    expect(slagDef.maxStacks).toBe(4);
+
+    // 1. Capping barrel-rifling at maxStacks = 5 stops offering it & rejects 6th apply,
+    // while keeping >= 3 eligible options even at full HP and early tide (tide = 2 -> upcoming 3 < 5)
+    const state = createSimState(9701, { maxHp: 100 });
+    state.tide = 2; // full HP -> 4 base eligible tunings (rifling, servo, fins, bulkhead)
+    expect(countEligibleFieldTunings(state)).toBe(4);
+
+    for (let i = 1; i <= 5; i += 1) {
+      expect(applyFieldTuning(state, 'tuning-barrel-rifling')).toBe(true);
+      expect(getOwnedTuningCount(state, 'tuning-barrel-rifling')).toBe(i);
+      expect(state.ownedTuningCounts['tuning-barrel-rifling']).toBe(i);
+    }
+    expect(applyFieldTuning(state, 'tuning-barrel-rifling')).toBe(false);
+    expect(getOwnedTuningCount(state, 'tuning-barrel-rifling')).toBe(5);
+    expect(countEligibleFieldTunings(state)).toBe(3);
+
+    const afterRiflingCap = rollFieldTuningChoices(state, 3);
+    expect(afterRiflingCap.length).toBe(3);
+    expect(afterRiflingCap.some((c) => c.id === 'tuning-barrel-rifling')).toBe(false);
+
+    // 2. Capping slag-coating at maxStacks = 4 stops offering it & rejects 5th apply
+    state.tide = 4; // upcoming = 5 -> unlocks slag-coating
+    state.hp = 60; // damaged -> unlocks hull-patch
+    expect(countEligibleFieldTunings(state)).toBe(5); // 6 total - 1 capped rifling
+    for (let i = 1; i <= 4; i += 1) {
+      expect(applyFieldTuning(state, 'tuning-slag-coating')).toBe(true);
+      expect(getOwnedTuningCount(state, 'tuning-slag-coating')).toBe(i);
+    }
+    expect(applyFieldTuning(state, 'tuning-slag-coating')).toBe(false);
+    expect(countEligibleFieldTunings(state)).toBe(4);
+    const afterSlagCap = rollFieldTuningChoices(state, 6);
+    expect(afterSlagCap.length).toBe(4);
+    expect(afterSlagCap.some((c) => c.id === 'tuning-slag-coating')).toBe(false);
+
+    // Unlimited tunings (hull-patch, bulkhead-brace) keep stacking cleanly past 5
+    for (let i = 1; i <= 6; i += 1) {
+      expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(true);
+      expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(i);
+    }
+
+    // 3. Rule card minTide strictly aligned to upcomingTide = state.tide + 1 (matching src/data/draft.ts)
+    const minTidePool: readonly UpgradeCardDef[] = [
+      {
+        ...CARD_BY_ID['chassis-cold-bore-chamber']!,
+        id: 'test-min-tide-3',
+        draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6 },
+      },
+      {
+        ...CARD_BY_ID['tide-glass-bounty']!,
+        id: 'test-min-tide-5',
+        draftPolicy: { minTide: 5, maxStacks: 1, powerBudget: 6 },
+      },
+    ];
+    const minTideState = createSimState(9702, { upgradeCards: minTidePool });
+
+    minTideState.tide = 1; // upcoming = 2
+    expect(countEligibleUpgrades(minTideState)).toBe(0);
+    expect(rollUpgradeChoices(minTideState, 3)).toEqual([]);
+
+    minTideState.tide = 2; // upcoming = 3 -> unlocks minTide: 3
+    expect(countEligibleUpgrades(minTideState)).toBe(1);
+    expect(rollUpgradeChoices(minTideState, 3).map((c) => c.id)).toEqual(['test-min-tide-3']);
+
+    minTideState.tide = 3; // upcoming = 4 -> still blocks minTide: 5
+    expect(countEligibleUpgrades(minTideState)).toBe(1);
+
+    minTideState.tide = 4; // upcoming = 5 -> unlocks minTide: 5
+    expect(countEligibleUpgrades(minTideState)).toBe(2);
+    expect(new Set(rollUpgradeChoices(minTideState, 3).map((c) => c.id))).toEqual(
+      new Set(['test-min-tide-3', 'test-min-tide-5']),
+    );
+
+    // Fail-closed on non-finite tide for both rule cards and field tunings
+    minTideState.tide = Number.NaN;
+    expect(countEligibleUpgrades(minTideState)).toBe(0);
+    expect(countEligibleFieldTunings(minTideState)).toBe(0);
+    expect(rollUpgradeChoices(minTideState, 3)).toEqual([]);
+    expect(rollFieldTuningChoices(minTideState, 3)).toEqual([]);
+  });
+
+  it('executes chassis-cold-bore-chamber (冷膛首弹): cold <24% bonus dmg + armor shred (inherited on ricochet), neutral 24..50%, hot >50% penalty, 90% cool rate, and determinism', () => {
+    const eff = getCardEffect('chassis-cold-bore-chamber', 'cold_bore_burst');
+
+    // 1. Passive cooling reduced to 90%
+    const baseCool = createSimState(9801);
+    const coldCool = createSimState(9801);
+    expect(applyUpgradeCard(coldCool, 'chassis-cold-bore-chamber')).toBe(true);
+    expect(coldCool.turret.spec.coolRate).toBeCloseTo(
+      DEFAULT_TURRET_SPEC.coolRate * eff.passiveCoolMultiplier,
+      2,
+    );
+    baseCool.turret.heat = 60;
+    coldCool.turret.heat = 60;
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(baseCool, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      stepSim(coldCool, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect((60 - coldCool.turret.heat) / (60 - baseCool.turret.heat)).toBeCloseTo(
+      eff.passiveCoolMultiplier,
+      2,
+    );
+
+    // 2. Test cold (<24%), neutral (24% and 50%), and hot (>50%) shots against 100-armor target
+    const fireSingleHitAtHeat = (
+      initialHeat: number,
+      maxHeat = 100,
+    ): { readonly hit: HitEvent; readonly armorShredBonus: number } => {
+      const state = createSimState(9802, {
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0,
+          damage: 100,
+          critChance: 0,
+          projectileSpeed: 2400,
+          maxHeat,
+          heatPerShot: 5,
+        },
+        tideProvider: makeCustomTideProvider(
+          { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, armor: 100, speed: 0 },
+          { count: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        ),
+      });
+      expect(applyUpgradeCard(state, 'chassis-cold-bore-chamber')).toBe(true);
+      stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      state.ashers[0]!.y = 400;
+      state.turret.heat = initialHeat;
+
+      let armorShredBonus = 0;
+      let hit: HitEvent | undefined;
+      for (let t = 0; t < 20 && hit === undefined; t += 1) {
+        const evs = stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: t === 0 });
+        if (t === 0 && state.projectiles.length > 0) {
+          armorShredBonus = state.projectiles[0]!.armorShredBonus ?? 0;
+        }
+        hit = evs.find((e): e is HitEvent => e.type === 'hit');
+      }
+      if (!hit) {
+        throw new Error('Expected hit');
+      }
+      return { hit, armorShredBonus };
+    };
+
+    const armorMult = (shred: number): number =>
+      ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - shred));
+
+    // Cold bore (heat = 0 and heat just below coldThreshold)
+    const coldPct = eff.coldThreshold;
+    const hotPct = eff.hotThreshold;
+    const coldZero = fireSingleHitAtHeat(0);
+    expect(coldZero.armorShredBonus).toBeCloseTo(eff.coldArmorShredBonus, 4);
+    expect(coldZero.hit.damage).toBeCloseTo(
+      100 * eff.coldDamageMultiplier * armorMult(eff.coldArmorShredBonus),
+      3,
+    );
+
+    const coldEdge = fireSingleHitAtHeat(coldPct - 0.5);
+    expect(coldEdge.hit.damage).toBeCloseTo(
+      100 * eff.coldDamageMultiplier * armorMult(eff.coldArmorShredBonus),
+      3,
+    );
+
+    // Scales threshold by maxHeat percentage (heat = coldPct on maxHeat = 105 -> < threshold% -> still cold!)
+    const expandedMaxHeat = fireSingleHitAtHeat(coldPct, 105);
+    expect(expandedMaxHeat.armorShredBonus).toBeCloseTo(eff.coldArmorShredBonus, 4);
+    expect(expandedMaxHeat.hit.damage).toBeCloseTo(
+      100 * eff.coldDamageMultiplier * armorMult(eff.coldArmorShredBonus),
+      3,
+    );
+
+    // Neutral band (heat = coldPct and heat = Math.min(69, hotPct) to avoid overlapping 70..90% redline bonus)
+    const neutralLow = fireSingleHitAtHeat(coldPct);
+    expect(neutralLow.armorShredBonus).toBe(0);
+    expect(neutralLow.hit.damage).toBeCloseTo(100 * armorMult(0), 3);
+
+    const neutralHighSample = Math.min(69, hotPct);
+    const neutralHigh = fireSingleHitAtHeat(neutralHighSample);
+    expect(neutralHigh.armorShredBonus).toBe(0);
+    expect(neutralHigh.hit.damage).toBeCloseTo(100 * armorMult(0), 3);
+
+    // Hot barrel penalty (heat = 92, strictly > hotPct and outside 70..90% redline zone)
+    const hotHeatSample = Math.max(92, hotPct + 2);
+    const hotShot = fireSingleHitAtHeat(hotHeatSample);
+    expect(hotShot.armorShredBonus).toBe(0);
+    expect(hotShot.hit.damage).toBeCloseTo(100 * eff.hotDamageMultiplier * armorMult(0), 3);
+
+    // 3. Cold-bore armorShredBonus is inherited on pierce + ricochet child projectile!
+    const comboState = createSimState(9803, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 100,
+        critChance: 0,
+        pierce: 1,
+        projectileSpeed: 960,
+      },
+      tideProvider: makeCustomTideProvider(
+        { ...ARMORED_ASHER_SPEC, maxHp: 5000, maxShield: 0, armor: 100, speed: 0 },
+        { count: 2, startDelayTicks: 0, spawnIntervalTicks: 1, laneX: [270, 330] },
+      ),
+    });
+    expect(applyUpgradeCard(comboState, 'chassis-cold-bore-chamber')).toBe(true);
+    expect(applyUpgradeCard(comboState, 'ballistics-ricochet-edge')).toBe(true);
+    stepSim(comboState, { aimX: 270, aimY: 200, holdFire: false });
+    stepSim(comboState, { aimX: 270, aimY: 200, holdFire: false });
+    const first = comboState.ashers[0]!;
+    const flank = comboState.ashers[1]!;
+    first.x = 270;
+    first.y = 440;
+    flank.x = 330;
+    flank.y = 440;
+
+    const ricoEff = getCardEffect('ballistics-ricochet-edge', 'ricochet_on_hit');
+    const comboHits: HitEvent[] = [];
+    for (let t = 0; t < 60; t += 1) {
+      const evs = stepSim(comboState, { aimX: 270, aimY: 200, holdFire: t === 0 });
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          comboHits.push(ev);
+        }
+      }
+    }
+    expect(comboHits.length).toBe(2);
+    expect(comboHits[1]!.targetId).toBe(flank.id);
+    expect(comboHits[1]!.damage).toBeCloseTo(
+      100 * eff.coldDamageMultiplier * ricoEff.bouncedDamageMultiplier * armorMult(eff.coldArmorShredBonus),
+      3,
+    );
+  });
+
+  it('executes ballistics-shrapnel-deathburst (碎壳殉爆): healthy >60% direct penalty (bypassed by ricochet), 30% maxHp AoE with 45% shred, strict 2-layer chain cap, and kill-vent synergy', () => {
+    const eff = getCardEffect('ballistics-shrapnel-deathburst', 'corpse_shrapnel_burst');
+    const worldRadius = eff.radius * ROAD_TO_WORLD_SCALE; // 73.5 px
+
+    // 1. Direct hit vs healthy (>60% HP) deals 0.80x; wounded (<=60% HP) deals 1.0x; ricochet bypasses penalty
+    const openingState = createSimState(9811, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 100,
+        critChance: 0,
+        projectileSpeed: 2400,
+      },
+      tideProvider: makeCustomTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, armor: 0, speed: 0 },
+        { count: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ),
+    });
+    expect(applyUpgradeCard(openingState, 'ballistics-shrapnel-deathburst')).toBe(true);
+    stepSim(openingState, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    const target = openingState.ashers[0]!;
+    target.y = 400;
+
+    // Healthy (500 / 500 = 100% > 60%) -> 80 dmg
+    let healthyHit: HitEvent | undefined;
+    for (let t = 0; t < 20 && !healthyHit; t += 1) {
+      const evs = stepSim(openingState, { aimX: TURRET_X, aimY: 400, holdFire: t === 0 });
+      healthyHit = evs.find((e): e is HitEvent => e.type === 'hit');
+    }
+    expect(healthyHit?.damage).toBeCloseTo(100 * eff.healthyTargetDamageMultiplier, 3);
+
+    // Wounded at exact 60% boundary (300 / 500 = 0.60, NOT > 0.60) -> full 100 dmg
+    target.hp = 300;
+    openingState.turret.fireCooldown = 0;
+    let boundaryHit: HitEvent | undefined;
+    for (let t = 0; t < 20 && !boundaryHit; t += 1) {
+      const evs = stepSim(openingState, { aimX: TURRET_X, aimY: 400, holdFire: t === 0 });
+      boundaryHit = evs.find((e): e is HitEvent => e.type === 'hit');
+    }
+    expect(boundaryHit?.damage).toBeCloseTo(100, 3);
+
+    // Ricochet bounced hit against 100% HP neighbor MUST bypass healthy-target penalty
+    const ricoShrapnelState = createSimState(9812, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 100,
+        critChance: 0,
+        projectileSpeed: 960,
+      },
+      tideProvider: makeCustomTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, armor: 0, speed: 0 },
+        { count: 2, startDelayTicks: 0, spawnIntervalTicks: 1, laneX: [270, 330] },
+      ),
+    });
+    expect(applyUpgradeCard(ricoShrapnelState, 'ballistics-shrapnel-deathburst')).toBe(true);
+    expect(applyUpgradeCard(ricoShrapnelState, 'ballistics-ricochet-edge')).toBe(true);
+    stepSim(ricoShrapnelState, { aimX: 270, aimY: 400, holdFire: false });
+    stepSim(ricoShrapnelState, { aimX: 270, aimY: 400, holdFire: false });
+    ricoShrapnelState.ashers[0]!.x = 270;
+    ricoShrapnelState.ashers[0]!.y = 440;
+    ricoShrapnelState.ashers[1]!.x = 330;
+    ricoShrapnelState.ashers[1]!.y = 440;
+
+    const ricoEff = getCardEffect('ballistics-ricochet-edge', 'ricochet_on_hit');
+    const rsHits: HitEvent[] = [];
+    for (let t = 0; t < 60; t += 1) {
+      const evs = stepSim(ricoShrapnelState, { aimX: 270, aimY: 440, holdFire: t === 0 });
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          rsHits.push(ev);
+        }
+      }
+    }
+    expect(rsHits.length).toBe(2);
+    // Direct hit pays BOTH ricochet direct mult AND healthy penalty
+    expect(rsHits[0]!.damage).toBeCloseTo(
+      100 * ricoEff.directDamageMultiplier * eff.healthyTargetDamageMultiplier,
+      3,
+    );
+    // Bounced hit pays ZERO healthy penalty (full 1.12x)
+    expect(rsHits[1]!.damage).toBeCloseTo(100 * ricoEff.bouncedDamageMultiplier, 3);
+
+    // 2. Chain detonation cap = 2 layers, armored shred 45%, out-of-range untouched, + kill-vent synergy
+    const chainState = createSimState(9813, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 100,
+        critChance: 0,
+        projectileSpeed: 2400,
+        heatPerShot: 10,
+      },
+      tideProvider: () => ({
+        tide: 1,
+        name: '殉爆链测试第 1 潮',
+        isBossTide: false,
+        intermissionTicks: 60,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'chain_a', maxHp: 200, armor: 0, speed: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'chain_b', maxHp: 200, armor: 0, speed: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'chain_c', maxHp: 200, armor: 0, speed: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'chain_d_stopped', maxHp: 200, armor: 0, speed: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...ARMORED_ASHER_SPEC, id: 'near_armored', maxHp: 500, maxShield: 0, armor: 100, speed: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'far_safe', maxHp: 200, armor: 0, speed: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [435],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(chainState, 'ballistics-shrapnel-deathburst')).toBe(true);
+    expect(applyUpgradeCard(chainState, 'chassis-kill-vent')).toBe(true);
+
+    stepSim(chainState, { aimX: 270, aimY: 440, holdFire: false });
+    const a = chainState.ashers.find((e) => e.kind === 'chain_a')!;
+    const b = chainState.ashers.find((e) => e.kind === 'chain_b')!;
+    const c = chainState.ashers.find((e) => e.kind === 'chain_c')!;
+    const d = chainState.ashers.find((e) => e.kind === 'chain_d_stopped')!;
+    const nearArmored = chainState.ashers.find((e) => e.kind === 'near_armored')!;
+    const farSafe = chainState.ashers.find((e) => e.kind === 'far_safe')!;
+
+    // Place A -> B -> C -> D horizontally at 0.72 * surface-to-surface reach (<= reach per hop, > reach for 2 hops)
+    const chainReach = worldRadius + a.radius + b.radius;
+    const hop = Math.max(8, Math.floor(chainReach * 0.72));
+    const armoredReach = worldRadius + a.radius + nearArmored.radius;
+    const shrapnelDmg = 200 * eff.maxHpDamageRatio;
+    const lethalHp = Math.max(1, Math.floor(shrapnelDmg - 2));
+    a.x = 120;
+    a.y = 440;
+    a.hp = 50; // killed by direct shot
+    b.x = 120 + hop;
+    b.y = 440;
+    b.hp = lethalHp; // killed by A's layer-1 blast
+    c.x = 120 + hop * 2;
+    c.y = 440;
+    c.hp = lethalHp; // killed by B's layer-2 blast
+    d.x = 120 + hop * 3;
+    d.y = 440;
+    d.hp = lethalHp; // MUST SURVIVE: C is depth 2, cannot trigger layer 3!
+    nearArmored.x = 120;
+    nearArmored.y = 440 - Math.max(8, Math.floor(armoredReach * 0.85)); // within surface-to-surface reach of A ONLY
+    farSafe.x = 435;
+    farSafe.y = 440; // way beyond reach
+    expect(Math.hypot(nearArmored.x - a.x, nearArmored.y - a.y)).toBeLessThanOrEqual(armoredReach);
+    expect(Math.hypot(nearArmored.x - b.x, nearArmored.y - b.y)).toBeGreaterThan(armoredReach);
+
+    chainState.turret.heat = 50;
+    const kills: KillEvent[] = [];
+    for (let t = 0; t < 40; t += 1) {
+      const evs = stepSim(chainState, { aimX: a.x, aimY: a.y, holdFire: t === 0 });
+      for (const ev of evs) {
+        if (ev.type === 'kill') {
+          kills.push(ev);
+        }
+      }
+    }
+
+    expect(kills.map((k) => k.kind)).toEqual(['chain_a', 'chain_b', 'chain_c']);
+    expect(d.hp).toBe(lethalHp); // Depth cap enforced!
+    expect(farSafe.hp).toBe(200);
+    // Armored neighbor took raw shrapnel damage with eff.armorShred
+    const expectedArmoredDmg =
+      200 *
+      eff.maxHpDamageRatio *
+      (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - eff.armorShred)));
+    expect(nearArmored.hp).toBeCloseTo(500 - expectedArmoredDmg, 3);
+    // All 3 kills triggered kill-vent (1 shot added +10 heat, passive cooled ~5.12 over 40 ticks, 3 kills vented 3*killHeatRefund = 7.5 -> <= 48.5; 2 kills alone would leave ~49.88)
+    expect(chainState.turret.heat).toBeLessThan(48.5);
+  });
+
+  it('executes survival-recoil-bulwark (静默自修): exact 1.0s hold-fire delay boundary, 4 HP/s repair, reset guards, and zero tide-clear repair', () => {
+    const eff = getCardEffect('survival-recoil-bulwark', 'hold_fire_field_repair');
+    const delayTicks = Math.round(eff.holdDelaySec * TICK_RATE); // 60 ticks
+
+    const state = createSimState(9821, {
+      totalTides: 2,
+      maxHp: 100,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 100,
+        critChance: 0,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: makeCustomTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 0, radius: 17 },
+        { count: 1, startDelayTicks: 0, laneX: [TURRET_X], intermissionTicks: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(state, 'survival-recoil-bulwark')).toBe(true);
+    expect(state.cardMods.tideRepairMultiplier).toBeCloseTo(eff.tideRepairMultiplier, 4);
+
+    // Spawn enemy above TOP_ENGAGE_Y first -> MUST NOT accumulate hold ticks before enemy is engageable!
+    state.hp = 60;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(state.ashers.length).toBe(1);
+    const enemy = state.ashers[0]!;
+    enemy.y = TOP_ENGAGE_Y - enemy.radius - 5; // above engage line
+    for (let t = 0; t < 80; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
+    expect(state.hp).toBe(60);
+
+    // Move enemy into engageable corridor -> hold fire for exact 60 ticks (1.0s): ZERO early heal on tick 60!
+    enemy.y = 400;
+    for (let t = 0; t < delayTicks; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    }
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(delayTicks);
+    expect(state.hp).toBe(60);
+
+    // Next 60 ticks (1.0s of active welding) repairs exact 4.0 HP!
+    for (let t = 0; t < TICK_RATE; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    }
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(delayTicks + TICK_RATE);
+    expect(state.hp).toBeCloseTo(60 + eff.repairPerSec, 4);
+
+    // Overheat resets hold timer (even on exact unlock tick!)
+    state.turret.overheated = true;
+    state.turret.heat = 25; // unlocks during this tick
+    stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    expect(state.turret.overheated).toBe(false);
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
+
+    // Firing resets hold timer immediately
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    }
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(30);
+    stepSim(state, { aimX: 105, aimY: 400, holdFire: true }); // misses center enemy, resets hold timer
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
+
+    // Clamps at maxHp and never overflows
+    state.hp = 99;
+    for (let t = 0; t < delayTicks + TICK_RATE; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    }
+    expect(state.hp).toBe(100);
+
+    // Tradeoff: clearing Tide 1 applies reduced tideRepairMultiplier (0.25x -> +4 HP instead of +15 HP)
+    state.hp = 50;
+    const expectedClearRepair = Math.round(DEFAULT_TIDE_CLEAR_REPAIR * eff.tideRepairMultiplier);
+    advanceUntilPhase(state, 'upgrade', 200, { aimX: TURRET_X, aimY: 400, holdFire: true });
+    expect(state.phase).toBe('upgrade');
+    expect(state.hp).toBe(50 + expectedClearRepair);
+
+    // Emergency tuning-hull-patch STILL works at full instantRepair (unaffected by tideRepairMultiplier!)
+    const patchEff = getTuningEffect('tuning-hull-patch', 'hull_repair');
+    expect(applyFieldTuning(state, 'tuning-hull-patch')).toBe(true);
+    expect(state.hp).toBe(50 + expectedClearRepair + patchEff.instantRepair);
+  });
+
+  it('executes tide-glass-bounty (薄壳死斗): scales enemy HP/shield 0.82x, enemy speed 1.18x, and breach damage 1.85x (stacking with tide-blood-surge)', () => {
+    const glassEff = getCardEffect('tide-glass-bounty', 'mutual_fragility_pact');
+    const wagerEff = getCardEffect('tide-blood-surge', 'tide_rush_wager');
+
+    const state = createSimState(9831, {
+      totalTides: 3,
+      maxHp: 200,
+      tideProvider: () => ({
+        tide: 2,
+        name: '薄壳测试潮',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: {
+              ...ARMORED_ASHER_SPEC,
+              id: 'glass_armored',
+              maxHp: 200,
+              maxShield: 100,
+              speed: 100,
+              contactDamage: 20,
+            },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+          {
+            spec: { ...makeWardenSpec(5), id: 'glass_boss' },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [188],
+          },
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, id: 'glass_anchor', maxHp: 200, speed: 0 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [435],
+          },
+        ],
+      }),
+    });
+
+    // Apply before advancing into Tide 2 so spawn scaling applies to Tide 2 spawns
+    expect(applyUpgradeCard(state, 'tide-glass-bounty')).toBe(true);
+    state.ashers = [];
+    state.tideState.pendingSpawns = [];
+    advanceUntilPhase(state, 'upgrade', 10, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    // Pick a non-enemy-scaling card to start Tide 2
+    const safeIdx = state.upgradeChoices.findIndex(
+      (c) => c.id !== 'tide-blood-surge' && c.id !== 'tide-glass-bounty',
+    );
+    expect(safeIdx).toBeGreaterThanOrEqual(0);
+    stepSim(state, { aimX: TURRET_X, aimY: 200, selectedCardIndex: safeIdx });
+
+    // Spawn Tide 2 armored + boss without firing
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const armored = state.ashers.find((a) => a.kind === 'glass_armored')!;
+    const boss = state.ashers.find((a) => a.kind === 'glass_boss')!;
+    expect(armored).toBeDefined();
+    expect(boss).toBeDefined();
+
+    // Payoff: 0.82x HP & shield on both regular armored and Tidebringer boss
+    expect(armored.maxHp).toBe(Math.round(200 * glassEff.enemyHpMultiplier));
+    expect(armored.maxShield).toBe(Math.round(100 * glassEff.enemyHpMultiplier));
+    const baseBoss = makeWardenSpec(5);
+    expect(boss.maxHp).toBe(Math.round(baseBoss.maxHp * glassEff.enemyHpMultiplier));
+    expect(boss.maxShield).toBe(Math.round(baseBoss.maxShield * glassEff.enemyHpMultiplier));
+
+    // Tradeoff #1: 1.18x movement speed
+    expect(armored.speed).toBeCloseTo(100 * glassEff.enemySpeedMultiplier, 3);
+    expect(armored.vy).toBeCloseTo(100 * glassEff.enemySpeedMultiplier, 3);
+
+    // Tradeoff #2: 1.85x breach damage
+    armored.y = DEFENSE_LINE_Y - 0.1;
+    const hpBefore = state.hp;
+    const breachEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const breach = breachEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
+    expect(breach).toBeDefined();
+    expect(breach!.damage).toBe(Math.round(20 * glassEff.incomingDamageMultiplier));
+    expect(state.hp).toBe(hpBefore - Math.round(20 * glassEff.incomingDamageMultiplier));
+
+    // Stacking with tide-blood-surge multiplies breach damage (1.85 * 1.40) and speed (1.18 * 1.08)
+    expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
+    boss.y = DEFENSE_LINE_Y - 0.1;
+    const hpBeforeBossBreach = state.hp;
+    const stackedEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const bossBreach = stackedEvs.find((e): e is TurretHitEvent => e.type === 'turret_hit');
+    expect(bossBreach).toBeDefined();
+    const expectedStacked = Math.round(
+      boss.contactDamage *
+        wagerEff.breachDamageTakenMultiplier *
+        glassEff.incomingDamageMultiplier,
+    );
+    expect(bossBreach!.damage).toBe(expectedStacked);
+    expect(bossBreach!.remainingHp).toBe(Math.max(0, hpBeforeBossBreach - expectedStacked));
+    expect(state.hp).toBe(Math.max(0, hpBeforeBossBreach - expectedStacked));
+  });
+
+  it('maintains 100% deterministic tick-by-tick hashes and JSON/structuredClone parity with all 4 newly wired rule cards + capped field tunings active', () => {
+    const provider = makeCustomTideProvider(
+      { ...ARMORED_ASHER_SPEC, maxHp: 90, maxShield: 30, armor: 20, speed: 68, contactDamage: 12 },
+      {
+        count: 4,
+        startDelayTicks: 1,
+        spawnIntervalTicks: 6,
+        laneX: [HIGHWAY_LANES[2]!, HIGHWAY_LANES[2]!, HIGHWAY_LANES[3]!, HIGHWAY_LANES[1]!],
+        intermissionTicks: 12,
+      },
+    );
+
+    const runScenario = (seed: number): { readonly hashes: string[]; readonly finalState: SimState } => {
+      const state = createSimState(seed, {
+        totalTides: 3,
+        maxHp: 200,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0.02,
+          damage: 32,
+          heatPerShot: 12,
+          maxHeat: 100,
+        },
+        tideProvider: provider,
+      });
+      expect(applyUpgradeCard(state, 'chassis-cold-bore-chamber')).toBe(true);
+      expect(applyUpgradeCard(state, 'ballistics-shrapnel-deathburst')).toBe(true);
+      expect(applyUpgradeCard(state, 'survival-recoil-bulwark')).toBe(true);
+      expect(applyUpgradeCard(state, 'tide-glass-bounty')).toBe(true);
+      expect(applyFieldTuning(state, 'tuning-barrel-rifling')).toBe(true);
+      expect(applyFieldTuning(state, 'tuning-cooling-fins')).toBe(true);
+
+      const hashes: string[] = [hashSimState(state)];
+      for (let t = 0; t < 2400 && state.phase !== 'victory' && state.phase !== 'defeat'; t += 1) {
+        let input: SimInput;
+        if (state.phase === 'upgrade') {
+          input = {
+            aimX: TURRET_X,
+            aimY: 200,
+            holdFire: false,
+            selectedCardIndex: t % state.upgradeChoices.length,
+          };
+        } else {
+          // Deliberate hold-fire rhythm (pause 80 ticks every 140 ticks) to exercise cold-bore + field-repair!
+          const holdFire = t % 140 < 60;
+          const engageable = state.ashers
+            .filter((a) => a.y + a.radius > TOP_ENGAGE_Y)
+            .sort((a, b) => b.y - a.y);
+          input =
+            engageable.length > 0
+              ? { aimX: engageable[0]!.x, aimY: engageable[0]!.y, holdFire }
+              : { aimX: TURRET_X, aimY: 200, holdFire: false };
+        }
+        stepSim(state, input);
+        hashes.push(hashSimState(state));
+      }
+      return { hashes, finalState: state };
+    };
+
+    const runA = runScenario(9841);
+    const runB = runScenario(9841);
+    expect(runA.hashes).toEqual(runB.hashes);
+    expect(runA.finalState.kills).toBeGreaterThan(0);
+
+    // structuredClone & JSON round-trip mid-run produce identical hashes
+    const cloneHash = hashSimState(structuredClone(runA.finalState));
+    const jsonHash = hashSimState(JSON.parse(JSON.stringify(runA.finalState)) as SimState);
+    expect(cloneHash).toBe(hashSimState(runA.finalState));
+    expect(jsonHash).toBe(hashSimState(runA.finalState));
+  });
+
+  it('[review P1] triggerOverheatBlast prunes shrapnel-killed corpses and shrapnel-transitioned bosses from knockbackCandidates', () => {
+    const blastEff = getCardEffect('chassis-overheat-blast', 'overheat_blast');
+    const shrapnelEff = getCardEffect('ballistics-shrapnel-deathburst', 'corpse_shrapnel_burst');
+    const provider = makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
+      count: 1,
+      startDelayTicks: 9999,
+      spawnIntervalTicks: 9999,
+      laneX: [HIGHWAY_LANES[2]!],
+    });
+
+    // Case 1: Target A (id 101) survives blast, Target B (id 102) dies to blast and B's shrapnel kills A.
+    // Living Target C (id 103) behind A must be knocked straight back without deflecting off dead corpse A.
+    const stateA = createSimState(7101, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 1,
+        spreadRad: 0,
+        heatPerShot: 100,
+        maxHeat: 100,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(stateA, 'chassis-overheat-blast')).toBe(true);
+    expect(applyUpgradeCard(stateA, 'ballistics-shrapnel-deathburst')).toBe(true);
+
+    const blastWorldKb = blastEff.knockback * ROAD_TO_WORLD_SCALE;
+    // Place A at y = 700, C at y = 700 + 28 (so C's targetY = 728 - blastWorldKb would collide with A's targetY = 700 - blastWorldKb if A weren't pruned)
+    // Wait: make C start slightly lower so C's targetY lands right on A's knocked-back Y!
+    const yA = 700;
+    const yC = 708;
+    const expectedShrapnel = (blastEff.damage - 5) * shrapnelEff.maxHpDamageRatio;
+    expect(expectedShrapnel).toBeGreaterThan(10);
+
+    stateA.ashers.push(
+      {
+        id: 101,
+        kind: 'standard',
+        name: '爬行灰者',
+        archetype: 'crawler',
+        hardness: 0,
+        x: HIGHWAY_LANES[2]!,
+        y: yA,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: blastEff.damage + Math.floor(expectedShrapnel * 0.5),
+        maxHp: blastEff.damage + Math.floor(expectedShrapnel * 0.5),
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 1,
+        kbResist: 0,
+        hitFlashMs: 0,
+      },
+      {
+        id: 102,
+        kind: 'standard',
+        name: '爬行灰者',
+        archetype: 'crawler',
+        hardness: 0,
+        x: HIGHWAY_LANES[2]! + 20,
+        y: yA,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: blastEff.damage - 5,
+        maxHp: blastEff.damage - 5,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 1,
+        kbResist: 0,
+        hitFlashMs: 0,
+      },
+      {
+        id: 103,
+        kind: 'armored',
+        name: '重甲灰者',
+        archetype: ARMORED_ASHER_SPEC.archetype,
+        hardness: 0,
+        x: HIGHWAY_LANES[2]!,
+        y: yC,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: blastEff.damage + 500,
+        maxHp: blastEff.damage + 500,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 1,
+        kbResist: 0,
+        hitFlashMs: 0,
+      },
+    );
+    // Aim away to left edge so projectile misses all three while shot triggers overheat blast
+    stepSim(stateA, { aimX: 40, aimY: 120, holdFire: true });
+    // Target A (101) and Target B (102) must both be dead; Target C (103) must stay on HIGHWAY_LANES[2] (NOT laterally deflected by dead corpse A)
+    expect(stateA.ashers.map((a) => a.id)).toEqual([103]);
+    const survivorC = stateA.ashers[0]!;
+    expect(survivorC.x).toBeCloseTo(HIGHWAY_LANES[2]!, 5);
+    expect(survivorC.y).toBeCloseTo(Math.max(TOP_ENGAGE_Y + survivorC.radius, yC - blastWorldKb), 5);
+
+    // Case 2: Tidebringer Boss A (id 201) survives blast just above Phase-2 threshold (0.65 * maxHp),
+    // Target B (id 202) dies to blast and B's shrapnel drops Boss A into phaseTransitionTicks > 0.
+    // Boss A must NOT be knocked back during phase-transition stagger!
+    const stateB = createSimState(7102, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 1,
+        spreadRad: 0,
+        heatPerShot: 100,
+        maxHeat: 100,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(stateB, 'chassis-overheat-blast')).toBe(true);
+    expect(applyUpgradeCard(stateB, 'ballistics-shrapnel-deathburst')).toBe(true);
+
+    const bossSpec = makeWardenSpec(5);
+    const bossMaxHp = bossSpec.maxHp;
+    const phase2ThresholdHp = bossMaxHp * 0.65;
+    const bossInitialY = 720;
+    const bossInitialX = HIGHWAY_LANES[2]!;
+    // After taking blastEff.damage (0 armor on test boss so exact), boss sits just 5 HP above phase-2 threshold;
+    // then B's shrapnel deals expectedShrapnel (> 10) dropping boss below phase-2 threshold!
+    const bossStartHp = Math.ceil(phase2ThresholdHp) + blastEff.damage + 5;
+    stateB.ashers.push(
+      {
+        id: 201,
+        kind: 'warden',
+        name: bossSpec.name,
+        archetype: bossSpec.archetype,
+        hardness: bossSpec.hardness ?? 0,
+        tidebringerId: bossSpec.tidebringerId,
+        x: bossInitialX,
+        y: bossInitialY,
+        vx: 0,
+        vy: 0,
+        radius: bossSpec.radius,
+        hp: bossStartHp,
+        maxHp: bossMaxHp,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: bossSpec.speed,
+        contactDamage: bossSpec.contactDamage,
+        reward: bossSpec.reward,
+        isBoss: true,
+        formIndex: 1,
+        kbResist: 0, // intentionally 0 so knockback WOULD move boss if not pruned!
+        phaseTransitionTicks: 0,
+        hitFlashMs: 0,
+      },
+      {
+        id: 202,
+        kind: 'standard',
+        name: '爬行灰者',
+        archetype: 'crawler',
+        hardness: 0,
+        x: bossInitialX + Math.min(25, Math.floor(stateB.cardMods.corpseShrapnelRadius * ROAD_TO_WORLD_SCALE - 2)),
+        y: bossInitialY,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: blastEff.damage - 5,
+        maxHp: blastEff.damage - 5,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 1,
+        kbResist: 0,
+        hitFlashMs: 0,
+      },
+    );
+
+    stepSim(stateB, { aimX: 40, aimY: 120, holdFire: true });
+    const bossAfter = stateB.ashers.find((a) => a.id === 201)!;
+    expect(bossAfter).toBeDefined();
+    expect(bossAfter.formIndex).toBe(2);
+    expect(bossAfter.phaseTransitionTicks).toBeGreaterThan(0);
+    expect(bossAfter.y).toBe(bossInitialY);
+    expect(bossAfter.x).toBe(bossInitialX);
+  });
+
+  it('[review P2] field_repair_hold ignores phase-transitioning bosses and resets on heat_flare forced overheat even on same-tick unlock', () => {
+    const provider = makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
+      count: 1,
+      startDelayTicks: 9999,
+      spawnIntervalTicks: 9999,
+      laneX: [HIGHWAY_LANES[2]!],
+    });
+    const bossSpec = makeWardenSpec(5);
+
+    // P2-A: sole asher on screen is a phase-transitioning boss -> fieldRepairHoldTicks must remain 0 & HP must not heal
+    const stateA = createSimState(7201, {
+      maxHp: 100,
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(stateA, 'survival-recoil-bulwark')).toBe(true);
+    stateA.hp = 60;
+    stateA.cardMods.fieldRepairHoldTicks = 45;
+    stateA.ashers.push({
+      id: 301,
+      kind: 'warden',
+      name: bossSpec.name,
+      archetype: bossSpec.archetype,
+      hardness: bossSpec.hardness ?? 0,
+      tidebringerId: bossSpec.tidebringerId,
+      x: HIGHWAY_LANES[2]!,
+      y: 400,
+      vx: 0,
+      vy: 0,
+      radius: bossSpec.radius,
+      hp: 500,
+      maxHp: bossSpec.maxHp,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      speed: bossSpec.speed,
+      contactDamage: bossSpec.contactDamage,
+      reward: bossSpec.reward,
+      isBoss: true,
+      formIndex: 3,
+      phaseTransitionTicks: 30,
+      hitFlashMs: 0,
+    });
+    stepSim(stateA, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(stateA.cardMods.fieldRepairHoldTicks).toBe(0);
+    expect(stateA.hp).toBe(60);
+
+    // P2-B: Boss heat_flare forces overheat, triggerOverheatBlast + chassis-kill-vent kills fodder and unlocks overheat on the SAME tick -> fieldRepairHoldTicks must be reset to 0!
+    const stateB = createSimState(7202, {
+      maxHp: 100,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatUnlockRatio: 0.91,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(stateB, 'survival-recoil-bulwark')).toBe(true);
+    expect(applyUpgradeCard(stateB, 'chassis-overheat-blast')).toBe(true);
+    expect(applyUpgradeCard(stateB, 'chassis-kill-vent')).toBe(true);
+    // Keep extra lock within the 14/s leaky-bucket budget so same-tick enter+exit unlock still fires legally
+    stateB.cardMods.overheatExtraLockSec = 0.08;
+    stateB.hp = 60;
+    stateB.turret.heat = 95;
+    stateB.cardMods.fieldRepairHoldTicks = 50;
+
+    // Form 2 Ironspine Warden with heat_flare telegraph completing on this tick!
+    stateB.ashers.push({
+      id: 401,
+      kind: 'warden',
+      name: bossSpec.name,
+      archetype: bossSpec.archetype,
+      hardness: bossSpec.hardness ?? 0,
+      tidebringerId: bossSpec.tidebringerId,
+      x: HIGHWAY_LANES[2]!,
+      y: 350,
+      vx: 0,
+      vy: 0,
+      radius: bossSpec.radius,
+      hp: 400,
+      maxHp: bossSpec.maxHp,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      speed: bossSpec.speed,
+      contactDamage: bossSpec.contactDamage,
+      reward: bossSpec.reward,
+      isBoss: true,
+      formIndex: 2,
+      phaseTransitionTicks: 0,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 1,
+      telegraphTotalTicks: 30,
+      summonCooldownTicks: 999,
+      hitFlashMs: 0,
+    });
+    // Fragile ashers inside overheat blast radius so blast kills them -> kill-vent drops heat & clears extra lock same tick!
+    const blastEffP2 = getCardEffect('chassis-overheat-blast', 'overheat_blast');
+    const ventEffP2 = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
+    const p2KillsNeeded = Math.max(
+      4,
+      Math.ceil(blastEffP2.extraLockSec / Math.max(0.01, ventEffP2.overheatLockCutSec)) + 2,
+    );
+    for (let k = 0; k < p2KillsNeeded; k += 1) {
+      stateB.ashers.push({
+        id: 410 + k,
+        kind: 'standard',
+        name: '爬行灰者',
+        archetype: 'crawler',
+        hardness: 0,
+        x: HIGHWAY_LANES[k % HIGHWAY_LANES.length]!,
+        y: 740,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 20,
+        maxHp: 20,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 1,
+        hitFlashMs: 0,
+      });
+    }
+
+    const evs = stepSim(stateB, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const enteredOverheat = evs.some((e) => e.type === 'overheat' && e.entered);
+    const exitedOverheat = evs.some((e) => e.type === 'overheat' && !e.entered);
+    expect(enteredOverheat).toBe(true);
+    // dev-sys 3b1e164: overheat_blast kills must NOT unlock overheat instantaneously, and fieldRepairHoldTicks resets to 0
+    expect(exitedOverheat).toBe(false);
+    expect(stateB.turret.overheated).toBe(true);
+    expect(stateB.cardMods.fieldRepairHoldTicks).toBe(0);
+
+    // [dev-sys 3b1e164] tide_rush_wager cleanClearMaxHullLossRatio (8% disciplined clear):
+    // <= 8% maxHp hull loss STILL earns overdrive & 4 draft choices; > 8% revokes them!
+    const wagerEff3b = getCardEffect('tide-blood-surge', 'tide_rush_wager');
+    expect(wagerEff3b.cleanClearMaxHullLossRatio).toBeCloseTo(0.08, 4);
+    const disciplinedState = createSimState(7310, {
+      totalTides: 3,
+      maxHp: 100,
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, spreadRad: 0, critChance: 0, projectileSpeed: 6000 },
+      tideProvider: (tide) => ({
+        tide,
+        name: `纪律守潮测试第 ${tide} 潮`,
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, maxHp: 40, speed: 0, contactDamage: 5 },
+            count: 1,
+            startDelayTicks: 0,
+            spawnIntervalTicks: 1,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(disciplinedState, 'tide-blood-surge')).toBe(true);
+    stepSim(disciplinedState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    // Simulate 1 light 8 HP hit (= 8% <= 8% cap) during Tide 1
+    disciplinedState.hp = 92;
+    disciplinedState.tideState.breachedInTide = 1;
+    disciplinedState.tideState.hullLossInTide = 8;
+    disciplinedState.ashers[0]!.y = 400;
+    advanceUntilPhase(disciplinedState, 'upgrade', 40, { aimX: TURRET_X, aimY: 400, holdFire: true });
+    expect(disciplinedState.phase).toBe('upgrade');
+    expect(disciplinedState.cardMods.activeTideDamageBonus).toBeCloseTo(
+      wagerEff3b.cleanClearNextTideDamageBonus,
+      4,
+    );
+    expect(disciplinedState.upgradeChoices.length).toBe(4);
+
+    // Select choice 0 to enter Tide 2, then take 9 HP hull loss (9% > 8% cap) -> revokes bonus!
+    stepSim(disciplinedState, { aimX: TURRET_X, aimY: 200, holdFire: false, selectedCardIndex: 0 });
+    stepSim(disciplinedState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    disciplinedState.hp = 83;
+    disciplinedState.tideState.breachedInTide = 1;
+    disciplinedState.tideState.hullLossInTide = 9;
+    disciplinedState.ashers[0]!.y = 400;
+    advanceUntilPhase(disciplinedState, 'upgrade', 40, { aimX: TURRET_X, aimY: 400, holdFire: true });
+    expect(disciplinedState.phase).toBe('upgrade');
+    expect(disciplinedState.cardMods.activeTideDamageBonus).toBe(0);
+    expect(disciplinedState.cardMods.activeTideArmorShredBonus).toBe(0);
+    expect(disciplinedState.upgradeChoices.length).toBe(3);
+
+    // [CodeReviewer P2] Fail-closed edge guards:
+    // (a) custom kill_heat_vent omitting maxLockCutRatio defaults to 0.5;
+    // (b) breached tide with undefined/NaN hullLossInTide fails CLOSED (no false cleanClear);
+    // (c) Infinity overheatCycleLockCutUsedSec fails CLOSED (no unbounded lock cut).
+    const customVentCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!,
+      id: 'custom-vent-default-ratio',
+      ruleHook: {
+        ...UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!.ruleHook,
+        effects: [
+          {
+            kind: 'kill_heat_vent',
+            heatRefund: 3,
+            overheatLockCutSec: 0.2,
+            passiveCoolMultiplier: 0.6,
+          },
+        ],
+      },
+    };
+    const edgeState = createSimState(7311, {
+      totalTides: 2,
+      maxHp: 100,
+      upgradeCards: [customVentCard, UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!],
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, spreadRad: 0, critChance: 0, projectileSpeed: 6000 },
+      tideProvider: (tide) => ({
+        tide,
+        name: `边界失稳测试第 ${tide} 潮`,
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, maxHp: 40, speed: 0, contactDamage: 5 },
+            count: 1,
+            startDelayTicks: 0,
+            spawnIntervalTicks: 1,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(edgeState, 'custom-vent-default-ratio')).toBe(true);
+    expect(edgeState.cardMods.killOverheatMaxLockCutRatio).toBeCloseTo(0.5, 4);
+    expect(applyUpgradeCard(edgeState, 'tide-blood-surge')).toBe(true);
+    stepSim(edgeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    // Simulate legacy serialized breached tide with undefined hullLossInTide -> must FAIL CLOSED
+    edgeState.tideState.breachedInTide = 1;
+    delete edgeState.tideState.hullLossInTide;
+    edgeState.ashers[0]!.y = 400;
+    advanceUntilPhase(edgeState, 'upgrade', 40, { aimX: TURRET_X, aimY: 400, holdFire: true });
+    expect(edgeState.phase).toBe('upgrade');
+    expect(edgeState.cardMods.activeTideDamageBonus).toBe(0);
+    expect(edgeState.cardMods.activeTideArmorShredBonus).toBe(0);
+    expect(edgeState.upgradeChoices.length).toBeLessThanOrEqual(3);
+
+    // Verify ee286f3 kill_heat_vent maxHeatRefundPerSec leaky-bucket cap under dense burst kills
+    const capState = createSimState(7203, {
+      maxHp: 100,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 200,
+        spreadRad: 0,
+        pierce: 20,
+        critChance: 0,
+        projectileSpeed: 6000,
+        coolRate: 0,
+        maxHeat: 100,
+        heatPerShot: 0,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(capState, 'chassis-kill-vent')).toBe(true);
+    const refundCap = ventEffP2.maxHeatRefundPerSec ?? 14;
+    capState.turret.heat = 80;
+    for (let k = 0; k < 15; k += 1) {
+      capState.ashers.push({
+        id: 500 + k,
+        kind: 'standard',
+        name: '爬行灰者',
+        archetype: 'crawler',
+        hardness: 0,
+        x: TURRET_X,
+        y: 400 + k * 4,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 10,
+        maxHp: 10,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 1,
+        hitFlashMs: 0,
+      });
+    }
+    for (let t = 0; t < 6; t += 1) {
+      stepSim(capState, { aimX: TURRET_X, aimY: 200, holdFire: t === 0 });
+    }
+    expect(capState.kills).toBe(15);
+    // 15 * 2.5 = 37.5 uncapped, but leaky bucket caps burst refund strictly to <= maxHeatRefundPerSec (14) + 6 ticks refill!
+    const actualVented = 80 - capState.turret.heat;
+    expect(actualVented).toBeGreaterThanOrEqual(refundCap - 0.1);
+    expect(actualVented).toBeLessThanOrEqual(refundCap + (refundCap * 6) / TICK_RATE + 0.1);
+
+    // Kills at heat === 0 must NOT burn killHeatRefundBudget (1:1 parity with tools/balance/sim.ts)
+    capState.turret.heat = 0;
+    capState.turret.fireCooldown = 0;
+    capState.cardMods.killHeatRefundBudget = refundCap;
+    capState.ashers.push({
+      id: 600,
+      kind: 'standard',
+      name: '爬行灰者',
+      archetype: 'crawler',
+      hardness: 0,
+      x: TURRET_X,
+      y: 420,
+      vx: 0,
+      vy: 0,
+      radius: 14,
+      hp: 10,
+      maxHp: 10,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      speed: 0,
+      contactDamage: 10,
+      reward: 10,
+      isBoss: false,
+      formIndex: 1,
+      hitFlashMs: 0,
+    });
+    for (let t = 0; t < 6; t += 1) {
+      stepSim(capState, { aimX: TURRET_X, aimY: 200, holdFire: t === 0 });
+    }
+    expect(capState.kills).toBe(16);
+    expect(capState.cardMods.killHeatRefundBudget).toBeCloseTo(refundCap, 4);
+  });
+
+  it('[Audit Defect 2] checks ballistics-shrapnel-deathburst surface-to-surface reach so hull-touching neighbors around large slag-carapace receive 11% maxHp shrapnel damage', () => {
+    const shrapnelEff = getCardEffect('ballistics-shrapnel-deathburst', 'corpse_shrapnel_burst');
+    const worldRadius = shrapnelEff.radius * ROAD_TO_WORLD_SCALE; // 22.5 px
+    const provider = makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
+      count: 1,
+      startDelayTicks: 999_999,
+      spawnIntervalTicks: 999_999,
+      laneX: [TURRET_X],
+    });
+
+    const state = createSimState(9850, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 200,
+        critChance: 0,
+        pierce: 0,
+        projectileSpeed: 2400,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(state, 'ballistics-shrapnel-deathburst')).toBe(true);
+
+    // Center slag-carapace (r=20, maxHp=400, hp=40 so single shot kills it)
+    const centerX = TURRET_X;
+    const centerY = 460;
+    const carapaceMaxHp = 400;
+    const expectedShrapnelDmg = carapaceMaxHp * shrapnelEff.maxHpDamageRatio;
+
+    state.ashers.push(
+      {
+        id: 801,
+        kind: 'slag-carapace',
+        name: '熔甲重灰',
+        archetype: 'armored',
+        x: centerX,
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 20,
+        hp: 40,
+        maxHp: carapaceMaxHp,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      // Hull-touching ash-dragger (r=12) at 0.1px hull gap -> center dist = 32.1px (> 22.5 center-to-center, <= 22.5+20+12 = 54.5 surface-to-surface!)
+      {
+        id: 802,
+        kind: 'ash-dragger',
+        name: '灰曳者',
+        archetype: 'crawler',
+        x: centerX - (20 + 12 + 0.1),
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      // Hull-touching ash-mite (r=10) at 0.1px hull gap -> center dist = 30.1px
+      {
+        id: 803,
+        kind: 'ash-mite',
+        name: '灰螨',
+        archetype: 'sprinter',
+        x: centerX + (20 + 10 + 0.1),
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 10,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      // Out-of-range ash-dragger strictly beyond worldRadius + 20 + 12 (= 54.5px) at center dist = 70px
+      {
+        id: 804,
+        kind: 'ash-dragger',
+        name: '灰曳者',
+        archetype: 'crawler',
+        x: centerX + worldRadius + 20 + 12 + 15,
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    );
+
+    const dragger = state.ashers.find((a) => a.id === 802)!;
+    const mite = state.ashers.find((a) => a.id === 803)!;
+    const farEnemy = state.ashers.find((a) => a.id === 804)!;
+
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(state, { aimX: centerX, aimY: centerY, holdFire: t === 0 });
+    }
+
+    expect(state.ashers.some((a) => a.id === 801)).toBe(false);
+    expect(dragger.hp).toBeCloseTo(300 - expectedShrapnelDmg, 4);
+    expect(mite.hp).toBeCloseTo(300 - expectedShrapnelDmg, 4);
+    expect(farEnemy.hp).toBe(300);
+
+    // [CodeReviewer P1] NaN or negative radius on dying asher / neighbor must sanitize to 0
+    // (never breaking valid range check via NaN or creating huge false hitReach via (-500)^2!)
+    const sanitizeState = createSimState(9851, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 1000,
+        pierce: 0,
+        spreadRad: 0,
+        critChance: 0,
+        projectileSpeed: 960,
+        projectileRadius: 5,
+      },
+      tideProvider: makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
+        count: 1,
+        startDelayTicks: 999_999,
+        spawnIntervalTicks: 999_999,
+        laneX: [centerX],
+      }),
+    });
+    expect(applyUpgradeCard(sanitizeState, 'ballistics-shrapnel-deathburst')).toBe(true);
+    sanitizeState.ashers.push(
+      {
+        id: 811,
+        kind: 'slag-carapace',
+        name: '焦壳重甲',
+        archetype: 'armored',
+        x: centerX,
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 16,
+        hp: 100,
+        maxHp: 400,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      // Far neighbor with corrupted negative radius -500 at 200px away: must NOT be hit by sign-flipped hitReach^2
+      {
+        id: 812,
+        kind: 'ash-dragger',
+        name: '负半径测试怪',
+        archetype: 'crawler',
+        x: centerX + 200,
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: -500,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      // Near neighbor with NaN radius within base shrapnelRadius (15px away): sanitized to 0 -> still hit cleanly
+      {
+        id: 813,
+        kind: 'ash-dragger',
+        name: 'NaN半径近邻怪',
+        archetype: 'crawler',
+        x: centerX - 15,
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: Number.NaN,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    );
+    const negFar = sanitizeState.ashers.find((a) => a.id === 812)!;
+    const nanNear = sanitizeState.ashers.find((a) => a.id === 813)!;
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(sanitizeState, { aimX: centerX, aimY: centerY, holdFire: t === 0 });
+    }
+    expect(sanitizeState.ashers.some((a) => a.id === 811)).toBe(false);
+    expect(negFar.hp).toBe(300);
+    expect(nanNear.hp).toBeCloseTo(300 - expectedShrapnelDmg, 4);
+  });
+
+  it('[Audit Defect 4] enforces kill_heat_vent maxHeatRefundPerSec leaky bucket while overheated (both direct heat cut and extra-lock cut)', () => {
+    const ventEff = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
+    const maxCap = ventEff.maxHeatRefundPerSec ?? 14;
+    const provider = makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
+      count: 1,
+      startDelayTicks: 999_999,
+      spawnIntervalTicks: 999_999,
+      laneX: [TURRET_X],
+    });
+
+    const spawnTwelveLine = (st: SimState, baseId: number): void => {
+      for (let k = 0; k < 12; k += 1) {
+        st.ashers.push({
+          id: baseId + k,
+          kind: 'ash-mite',
+          name: '灰螨',
+          archetype: 'sprinter',
+          x: TURRET_X,
+          y: 740 - k * 4,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          hp: 10,
+          maxHp: 10,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 0,
+          contactDamage: 5,
+          reward: 5,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        });
+      }
+      // Keep tide alive with a far dummy
+      st.ashers.push({
+        id: baseId + 99,
+        kind: 'ash-dragger',
+        name: '灰曳者',
+        archetype: 'crawler',
+        x: 105,
+        y: 300,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        hp: 9999,
+        maxHp: 9999,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 5,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+    };
+
+    const spawnSweepingBolt = (st: SimState): void => {
+      st.projectiles.push({
+        id: st.nextEntityId++,
+        weaponId: st.turret.spec.id,
+        x: TURRET_X,
+        y: 760,
+        prevX: TURRET_X,
+        prevY: 760,
+        vx: 0,
+        vy: -6000, // sweeps 100px in 1 tick -> kills all 12 enemies in 1 single tick!
+        radius: 5,
+        damage: 100,
+        baseDamage: 100,
+        isCrit: false,
+        pierceLeft: 20,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 0,
+      });
+    };
+
+    // Case A: budget = 0, overheated = true, heat = 100, overheatExtraLockTicks = 0
+    // 12 kills in 1 tick must vent ONLY the 1-tick bucket refill (14/60 = 0.233), NOT 66+ uncapped heat!
+    const zeroBudgetState = createSimState(9860, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(zeroBudgetState, 'chassis-kill-vent')).toBe(true);
+    spawnTwelveLine(zeroBudgetState, 900);
+    spawnSweepingBolt(zeroBudgetState);
+    zeroBudgetState.turret.overheated = true;
+    zeroBudgetState.turret.heat = 100;
+    zeroBudgetState.turret.overheatExtraLockTicks = 0;
+    zeroBudgetState.cardMods.killHeatRefundBudget = 0;
+
+    stepSim(zeroBudgetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(zeroBudgetState.kills).toBe(12);
+    const oneTickPassiveOverheatCool = 46 / TICK_RATE;
+    const oneTickBucketRefill = maxCap / TICK_RATE;
+    expect(zeroBudgetState.turret.overheated).toBe(true);
+    expect(zeroBudgetState.turret.heat).toBeGreaterThanOrEqual(
+      100 - oneTickPassiveOverheatCool - oneTickBucketRefill - 0.05,
+    );
+
+    // Case B: full budget = 14, overheated = true, heat = 100, overheatExtraLockTicks = 0
+    // 12 kills in 1 tick must vent AT MOST 14 heat total from kill-vent (not 66+!)
+    const fullBudgetState = createSimState(9861, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(fullBudgetState, 'chassis-kill-vent')).toBe(true);
+    spawnTwelveLine(fullBudgetState, 950);
+    spawnSweepingBolt(fullBudgetState);
+    fullBudgetState.turret.overheated = true;
+    fullBudgetState.turret.heat = 100;
+    fullBudgetState.turret.overheatExtraLockTicks = 0;
+    fullBudgetState.cardMods.killHeatRefundBudget = maxCap;
+
+    stepSim(fullBudgetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(fullBudgetState.kills).toBe(12);
+    expect(fullBudgetState.turret.overheated).toBe(true);
+    expect(fullBudgetState.turret.heat).toBeGreaterThanOrEqual(
+      100 - maxCap - oneTickPassiveOverheatCool - 0.05,
+    );
+    expect(fullBudgetState.cardMods.killHeatRefundBudget).toBeLessThanOrEqual(0.05);
+
+    // Case C: budget = 0, overheated = true, heat = 100, overheatExtraLockTicks = 39
+    // 12 kills in 1 tick must NOT shave extraLockTicks down to 0!
+    const extraLockState = createSimState(9862, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(extraLockState, 'chassis-kill-vent')).toBe(true);
+    spawnTwelveLine(extraLockState, 1000);
+    spawnSweepingBolt(extraLockState);
+    extraLockState.turret.overheated = true;
+    extraLockState.turret.heat = 100;
+    extraLockState.turret.overheatExtraLockTicks = 39;
+    extraLockState.cardMods.killHeatRefundBudget = 0;
+
+    stepSim(extraLockState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(extraLockState.kills).toBe(12);
+    expect(extraLockState.turret.overheated).toBe(true);
+    expect(extraLockState.turret.overheatExtraLockTicks).toBeGreaterThanOrEqual(37);
+
+    // [Audit Finding 2.1 P2] While overheated with extraLockTicks > 0 and heat already at unlockThreshold (25),
+    // kill_heat_vent must NOT waste leaky-bucket or overheat-cycle lock-cut budget venting sub-threshold heat!
+    const subThresholdState = createSimState(9863, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25, // unlockThreshold = 25
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(subThresholdState, 'chassis-kill-vent')).toBe(true);
+    expect(applyUpgradeCard(subThresholdState, 'chassis-overheat-blast')).toBe(true);
+    // Spawn 6 fragile targets in line + sweeping bolt
+    for (let k = 0; k < 6; k += 1) {
+      subThresholdState.ashers.push({
+        id: 1100 + k,
+        kind: 'ash-mite',
+        name: '灰螨',
+        archetype: 'sprinter',
+        x: TURRET_X,
+        y: 740 - k * 4,
+        vx: 0,
+        vy: 0,
+        radius: 10,
+        hp: 10,
+        maxHp: 10,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 5,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+    }
+    subThresholdState.ashers.push({
+      id: 1199,
+      kind: 'ash-dragger',
+      name: '锚点灰者',
+      archetype: 'crawler',
+      x: 105,
+      y: 300,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp: 500,
+      maxHp: 500,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    spawnSweepingBolt(subThresholdState);
+    subThresholdState.turret.overheated = true;
+    subThresholdState.turret.heat = 25; // already at unlockThreshold!
+    subThresholdState.turret.overheatExtraLockTicks = 39;
+    subThresholdState.turret.overheatCycleInitialLockSec = 75 / 46 + 39 / TICK_RATE;
+    subThresholdState.turret.overheatCycleLockCutUsedSec = 0;
+    subThresholdState.cardMods.killHeatRefundBudget = maxCap;
+
+    stepSim(subThresholdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(subThresholdState.kills).toBe(6);
+    expect(subThresholdState.turret.overheated).toBe(true);
+    // Heat must NOT have been vented below unlockThreshold = 25
+    expect(subThresholdState.turret.heat).toBe(25);
+    // 1 tick passive decrement (39 -> 38) + ~14 ticks shaved from budget=11 (38 -> <= 25, whereas buggy code left 30!)
+    expect(subThresholdState.turret.overheatExtraLockTicks).toBeLessThanOrEqual(25);
+    const shavedByKills = 38 - subThresholdState.turret.overheatExtraLockTicks;
+    expect(subThresholdState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
+      shavedByKills / TICK_RATE,
+      4,
+    );
+
+    // [CodeReviewer P2-3] Non-dyadic overheatUnlockRatio (0.28) IEEE-754 1-ULP subtraction snap
+    const ulpState = createSimState(20261139, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 0,
+        overheatUnlockRatio: 0.28,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(ulpState, 'chassis-kill-vent')).toBe(true);
+    ulpState.killHeatRefund = 50;
+    ulpState.cardMods.killHeatRefundMaxPerSec = 0;
+    ulpState.cardMods.killOverheatMaxLockCutRatio = 0;
+    ulpState.ashers.push({
+      id: 1201,
+      kind: 'ash-dragger',
+      name: '一击脆皮',
+      archetype: 'crawler',
+      x: TURRET_X,
+      y: 740,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp: 1,
+      maxHp: 1,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    spawnSweepingBolt(ulpState);
+    ulpState.turret.overheated = true;
+    ulpState.turret.heat = 60.569999999999816;
+    ulpState.turret.overheatExtraLockTicks = 0;
+    stepSim(ulpState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(ulpState.turret.overheated).toBe(false);
+    expect(ulpState.turret.heat).toBeLessThanOrEqual(ulpState.turret.spec.maxHeat * 0.28 + 1e-12);
   });
 });

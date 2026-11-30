@@ -1,4 +1,10 @@
-import type { AsherSpec, TurretSpec, WorldBounds } from './types.ts';
+import type {
+  AsherSpec,
+  ThrottleTier,
+  ThrottleTierSpec,
+  TurretSpec,
+  WorldBounds,
+} from './types.ts';
 
 export const TICK_RATE = 60;
 export const FIXED_DT = 1 / TICK_RATE;
@@ -37,12 +43,119 @@ export const RICOCHET_SEARCH_SCALE = 1.15;
 export const INTERMISSION_COOL_MULTIPLIER = 1.6;
 export const PROJECTILE_DESPAWN_MARGIN = 64;
 export const TOP_ENGAGE_Y = 74;
+export const BOSS_ENGAGE_Y = 148;
+export const BOSS_ENTRANCE_SPEED_MULT = 1.9;
+export const BOSS_WARNING_LEAD_TICKS = 120;
+export const BOSS_CORRIDOR_HALF_WIDTH = 95;
+export const BOSS_COLOSSAL_RADIUS_SCALE = 1.54;
+export const BOSS_MIN_COLOSSAL_RADIUS = 44;
+export const MIN_MOVING_ASHER_SPEED = 4;
 
 export const BASE_HIT_FLASH_MS = 80;
 export const HIT_FLASH_HARDNESS_FACTOR = 0.55;
 export const ARMOR_MITIGATION_SCALE = 50;
 export const ARMOR_HARDNESS_SCALE = 25;
 export const SHIELD_HARDNESS_BONUS = 0.65;
+
+export const DEFAULT_THROTTLE_TIER: ThrottleTier = 1;
+export const REDLINE_MIN_RATIO = 0.7;
+export const REDLINE_MAX_RATIO = 0.9;
+export const REDLINE_DAMAGE_BONUS = 0.45;
+
+/**
+ * Provisional 4-tier Net-Heat throttle table (continuous passive cooling while firing).
+ * Designed so Tier 0 (省热) has net heat/s <= 0 across all turrets for infinite fire,
+ * while Tier 3 (超频) climbs to redline/overheat in ~1.6–2.5s.
+ * Overrideable via getThrottleTierSpec(tier, customTable) once tide-sys posts per-turret tables.
+ */
+export const THROTTLE_TIERS: readonly [
+  ThrottleTierSpec,
+  ThrottleTierSpec,
+  ThrottleTierSpec,
+  ThrottleTierSpec,
+] = [
+  {
+    tier: 0,
+    id: 'cool',
+    label: '省热',
+    fireRateMult: 0.65,
+    heatPerShotMult: 0.45,
+  },
+  {
+    tier: 1,
+    id: 'standard',
+    label: '标准',
+    fireRateMult: 1.0,
+    heatPerShotMult: 1.0,
+  },
+  {
+    tier: 2,
+    id: 'rapid',
+    label: '急射',
+    fireRateMult: 1.28,
+    heatPerShotMult: 1.2,
+  },
+  {
+    tier: 3,
+    id: 'overclock',
+    label: '超频',
+    fireRateMult: 1.55,
+    heatPerShotMult: 1.9,
+  },
+] as const;
+
+export function clampThrottleTier(tier: number): ThrottleTier {
+  if (!Number.isFinite(tier)) {
+    return DEFAULT_THROTTLE_TIER;
+  }
+  const truncated = Math.trunc(tier);
+  if (truncated <= 0) {
+    return 0;
+  }
+  if (truncated === 1) {
+    return 1;
+  }
+  if (truncated === 2) {
+    return 2;
+  }
+  return 3;
+}
+
+export function getThrottleTierSpec(
+  tier: ThrottleTier,
+  table: readonly ThrottleTierSpec[] = THROTTLE_TIERS,
+): ThrottleTierSpec {
+  const clamped = clampThrottleTier(tier);
+  return table[clamped] ?? THROTTLE_TIERS[clamped];
+}
+
+export function isInRedlineZone(
+  heat: number,
+  maxHeat: number,
+  overheated: boolean,
+  minRatio = REDLINE_MIN_RATIO,
+  maxRatio = REDLINE_MAX_RATIO,
+): boolean {
+  if (overheated || !Number.isFinite(maxHeat) || maxHeat <= 0 || !Number.isFinite(heat)) {
+    return false;
+  }
+  const ratio = heat / maxHeat;
+  return ratio >= minRatio - 1e-9 && ratio <= maxRatio + 1e-9;
+}
+
+export function computeNetHeatPerSec(
+  spec: Pick<TurretSpec, 'fireRate' | 'heatPerShot' | 'coolRate'>,
+  tier: ThrottleTier,
+  table: readonly ThrottleTierSpec[] = THROTTLE_TIERS,
+): number {
+  const tierSpec = getThrottleTierSpec(tier, table);
+  const grossHeatPerSec =
+    Math.max(0, spec.fireRate) *
+    tierSpec.fireRateMult *
+    Math.max(0, spec.heatPerShot) *
+    tierSpec.heatPerShotMult;
+  return grossHeatPerSec - Math.max(0, spec.coolRate);
+}
 
 export const DEFAULT_TURRET_SPEC: TurretSpec = {
   id: 'autocannon',
@@ -58,7 +171,7 @@ export const DEFAULT_TURRET_SPEC: TurretSpec = {
   pierce: 0,
   maxHeat: 100,
   heatPerShot: 2.8,
-  coolRate: 34,
+  coolRate: 16,
   overheatCoolRate: 46,
   overheatUnlockRatio: 0.25,
 };

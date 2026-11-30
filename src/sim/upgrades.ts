@@ -1,6 +1,14 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
-import type { CardCategory, CardEffect, UpgradeCardDef } from '../data/types.ts';
-import { DEFAULT_TURRET_SPEC } from './constants.ts';
+import { generateFieldTuningOffer, getTideDraftKind } from '../data/draft.ts';
+import { FIELD_TUNINGS } from '../data/tunings.ts';
+import type {
+  CardCategory,
+  CardEffect,
+  FieldTuningDef,
+  TideDraftKind,
+  UpgradeCardDef,
+} from '../data/types.ts';
+import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
 import { nextFloat } from './rng.ts';
 import type {
   CardModifiers,
@@ -10,8 +18,12 @@ import type {
 } from './types.ts';
 
 export { UPGRADE_CARDS } from '../data/cards.ts';
+export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
+export { RULE_CARD_DRAFT_TIDES } from '../data/types.ts';
+export { getTideDraftKind } from '../data/draft.ts';
 
 export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
+export const FIELD_TUNING_CATEGORY = '野战整备' as const;
 
 const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'split_projectile',
@@ -20,6 +32,15 @@ const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'overheat_blast',
   'ricochet_on_hit',
   'tide_rush_wager',
+  'cold_bore_burst',
+  'charge_release_cadence',
+  'alternating_salvo_polarity',
+  'corpse_shrapnel_burst',
+  'impact_snare_anchor',
+  'long_range_acceleration',
+  'hold_fire_field_repair',
+  'corridor_chokepoint_compression',
+  'mutual_fragility_pact',
 ] as const satisfies readonly CardEffect['kind'][];
 
 type ImplementedCardEffectKind = (typeof IMPLEMENTED_CARD_EFFECT_KIND_LIST)[number];
@@ -36,7 +57,7 @@ function isImplementedCardEffect(effect: CardEffect): effect is ImplementedCardE
   return IMPLEMENTED_CARD_EFFECT_KINDS.has(effect.kind);
 }
 
-function isCardImplemented(card: UpgradeCardDef): boolean {
+export function isCardImplemented(card: UpgradeCardDef): boolean {
   const effects = card.ruleHook.effects;
   if (effects.length === 0) {
     return false;
@@ -49,7 +70,14 @@ function isCardImplemented(card: UpgradeCardDef): boolean {
   return true;
 }
 
+export const IMPLEMENTED_UPGRADE_CARDS: readonly UpgradeCardDef[] =
+  UPGRADE_CARDS.filter(isCardImplemented);
+
+export const IMPLEMENTED_UPGRADE_CARD_IDS: readonly string[] =
+  IMPLEMENTED_UPGRADE_CARDS.map((card) => card.id);
+
 const upgradeCardsRegistry = new WeakMap<SimState, readonly UpgradeCardDef[]>();
+const fieldTuningsRegistry = new WeakMap<SimState, readonly FieldTuningDef[]>();
 
 function clamp(value: number, min: number, max: number): number {
   if (value < min) {
@@ -86,6 +114,9 @@ function round4(value: number): number {
 export function createDefaultCardModifiers(): CardModifiers {
   return {
     killOverheatCutSec: 0,
+    killOverheatMaxLockCutRatio: 0,
+    killHeatRefundMaxPerSec: 0,
+    killHeatRefundBudget: 0,
     missingHpFireRatePer10Pct: 0,
     missingHpHeatPer10Pct: 0,
     tideRepairMultiplier: 1,
@@ -101,12 +132,49 @@ export function createDefaultCardModifiers(): CardModifiers {
     spawnRateMultiplier: 1,
     enemySpeedMultiplier: 1,
     breachDamageMultiplier: 1,
+    cleanClearMaxHullLossRatio: 0,
     cleanClearArmorShredBonus: 0,
     cleanClearDamageBonus: 0,
     cleanClearExtraDraftChoices: 0,
     activeTideArmorShredBonus: 0,
     activeTideDamageBonus: 0,
     pendingDraftChoicesCount: 3,
+    tuningDamageBonus: 0,
+    tuningFireRateBonus: 0,
+    tuningCoolRateBonus: 0,
+    baseArmorShred: 0,
+    coldBoreColdThreshold: 0,
+    coldBoreColdDamageMult: 1,
+    coldBoreColdArmorShredBonus: 0,
+    coldBoreHotThreshold: 100,
+    coldBoreHotDamageMult: 1,
+    corpseShrapnelRadius: 0,
+    corpseShrapnelMaxHpRatio: 0,
+    corpseShrapnelArmorShred: 0,
+    corpseHealthyThreshold: 1,
+    corpseHealthyDamageMult: 1,
+    fieldRepairHoldDelaySec: 0,
+    fieldRepairPerSec: 0,
+    fieldRepairHoldTicks: 0,
+    enemyHpMultiplier: 1,
+    incomingDamageMultiplier: 1,
+    hasAlternatingPolarity: false,
+    oddDamageMult: 1,
+    oddArmorShredBonus: 0,
+    oddKnockbackMult: 1,
+    evenDamageMult: 1,
+    evenKnockbackMult: 1,
+    evenArmorShredMult: 1,
+    snareSlowSpeedMult: 1,
+    snareDurationSec: 0,
+    snareKnockbackMult: 1,
+    snareDirectDamageMult: 1,
+    longRangeFarThreshold: 0,
+    longRangeFarDamageMult: 1,
+    longRangeFarCritBonus: 0,
+    longRangeNearThreshold: 0,
+    longRangeNearDamageMult: 1,
+    spawnWidthMultiplier: 1,
   };
 }
 
@@ -117,11 +185,25 @@ export function registerUpgradeCards(
   upgradeCardsRegistry.set(state, cards);
 }
 
+export function registerFieldTunings(
+  state: SimState,
+  tunings: readonly FieldTuningDef[],
+): void {
+  fieldTuningsRegistry.set(state, tunings);
+}
+
 function resolveCardPool(
   state: SimState,
   cardPool?: readonly UpgradeCardDef[],
 ): readonly UpgradeCardDef[] {
   return cardPool ?? upgradeCardsRegistry.get(state) ?? UPGRADE_CARDS;
+}
+
+function resolveTuningPool(
+  state: SimState,
+  tuningPool?: readonly FieldTuningDef[],
+): readonly FieldTuningDef[] {
+  return tuningPool ?? fieldTuningsRegistry.get(state) ?? FIELD_TUNINGS;
 }
 
 export function mapCardCategory(category: CardCategory): UpgradeCategory {
@@ -147,6 +229,14 @@ export function getUpgradeStackCount(state: SimState, cardId: string): number {
   return count;
 }
 
+export function getOwnedTuningCount(state: SimState, tuningId: string): number {
+  if (!Object.prototype.hasOwnProperty.call(state.ownedTuningCounts, tuningId)) {
+    return 0;
+  }
+  const raw = state.ownedTuningCounts[tuningId];
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+}
+
 function isCardEligible(
   state: SimState,
   card: UpgradeCardDef,
@@ -157,8 +247,9 @@ function isCardEligible(
   }
 
   const policy = card.draftPolicy;
+  const upcomingTide = state.tide + 1;
   const minTide = Math.trunc(sanitizeFinite(policy.minTide, 1, 1, 1_000));
-  if (state.tide < minTide) {
+  if (!Number.isFinite(upcomingTide) || upcomingTide < minTide) {
     return false;
   }
 
@@ -243,9 +334,119 @@ export function rollUpgradeChoices(
       name: card.name,
       category: mapCardCategory(card.category),
       summary: card.ruleHook.ruleChangeSummary,
+      kind: 'rule_card',
     });
   }
   return choices;
+}
+
+export function countEligibleFieldTunings(
+  state: SimState,
+  tuningPool?: readonly FieldTuningDef[],
+): number {
+  const pool = resolveTuningPool(state, tuningPool);
+  const upcomingTide = state.tide + 1;
+  if (!Number.isFinite(upcomingTide) || upcomingTide < 1) {
+    return 0;
+  }
+  const isFullHp =
+    Number.isFinite(state.hp) &&
+    Number.isFinite(state.maxHp) &&
+    state.hp >= state.maxHp - 1e-6;
+  const isShredCapped =
+    Number.isFinite(state.cardMods.baseArmorShred) &&
+    state.cardMods.baseArmorShred >= 1 - 1e-6;
+
+  const seen = new Set<string>();
+  let count = 0;
+  for (let i = 0; i < pool.length; i += 1) {
+    const tuning = pool[i]!;
+    if (seen.has(tuning.id)) {
+      continue;
+    }
+    seen.add(tuning.id);
+
+    const minTide = Math.trunc(sanitizeFinite(tuning.minTide ?? 1, 1, 1, 1_000));
+    if (upcomingTide < minTide) {
+      continue;
+    }
+    if (
+      tuning.maxStacks !== undefined &&
+      (!Number.isFinite(tuning.maxStacks) ||
+        getOwnedTuningCount(state, tuning.id) >= tuning.maxStacks)
+    ) {
+      continue;
+    }
+    if (isFullHp && tuning.effect.kind === 'hull_repair') {
+      continue;
+    }
+    if (isShredCapped && tuning.effect.kind === 'armor_penetration') {
+      continue;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+export function rollFieldTuningChoices(
+  state: SimState,
+  count = 3,
+  tuningPool?: readonly FieldTuningDef[],
+): UpgradeChoiceView[] {
+  const targetCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 3;
+  if (targetCount === 0) {
+    return [];
+  }
+
+  const pool = resolveTuningPool(state, tuningPool);
+  const offered = generateFieldTuningOffer({
+    tunings: pool,
+    offerCount: targetCount,
+    rng: { next: () => nextFloat(state) },
+    tideNumber: state.tide + 1,
+    currentHp: state.hp,
+    maxHp: state.maxHp,
+    currentArmorShred: state.cardMods.baseArmorShred,
+    ownedTuningCounts: state.ownedTuningCounts,
+  });
+
+  const choices: UpgradeChoiceView[] = [];
+  for (let i = 0; i < offered.length; i += 1) {
+    const tuning = offered[i]!;
+    choices.push({
+      id: tuning.id,
+      name: tuning.name,
+      category: FIELD_TUNING_CATEGORY,
+      summary: tuning.summary,
+      kind: 'field_tuning',
+    });
+  }
+  return choices;
+}
+
+export function resolveDraftOfferKind(
+  state: SimState,
+  cardPool?: readonly UpgradeCardDef[],
+  tuningPool?: readonly FieldTuningDef[],
+): TideDraftKind | null {
+  const scheduled = getTideDraftKind(state.tide);
+  if (scheduled === 'rule_card') {
+    if (countEligibleUpgrades(state, cardPool) > 0) {
+      return 'rule_card';
+    }
+    if (countEligibleFieldTunings(state, tuningPool) > 0) {
+      return 'field_tuning';
+    }
+    return null;
+  }
+
+  if (countEligibleFieldTunings(state, tuningPool) > 0) {
+    return 'field_tuning';
+  }
+  if (countEligibleUpgrades(state, cardPool) > 0) {
+    return 'rule_card';
+  }
+  return null;
 }
 
 function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
@@ -321,6 +522,21 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       cm.killOverheatCutSec = round2(
         baseCut + sanitizeFinite(effect.overheatLockCutSec, 0, 0, 1_000),
       );
+
+      const rawRatio = effect.maxLockCutRatio ?? 0.5;
+      const sanitizedRatio = sanitizeFinite(rawRatio, 0.5, 0, 1);
+      const ratio = round4(sanitizedRatio > 0 ? sanitizedRatio : 0.5);
+      const prevRatio = sanitizeFinite(cm.killOverheatMaxLockCutRatio, 0, 0, 1);
+      cm.killOverheatMaxLockCutRatio = prevRatio > 0 ? Math.min(prevRatio, ratio) : ratio;
+
+      const refundCap = sanitizeFinite(effect.maxHeatRefundPerSec ?? 0, 0, 0, 1_000_000);
+      if (refundCap > 0) {
+        const nextCap = round2(
+          sanitizeFinite(cm.killHeatRefundMaxPerSec, 0, 0, 1_000_000) + refundCap,
+        );
+        cm.killHeatRefundMaxPerSec = nextCap;
+        cm.killHeatRefundBudget = nextCap;
+      }
       break;
     }
 
@@ -367,6 +583,21 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       cm.overheatExtraLockSec = round2(
         baseExtraLock + sanitizeFinite(effect.extraLockSec, 0, 0, 1_000),
       );
+
+      if (effect.heatPerShotMultiplier !== undefined) {
+        const spec = state.turret.spec;
+        const baseHeatPerShot = sanitizeFinite(
+          spec.heatPerShot,
+          DEFAULT_TURRET_SPEC.heatPerShot,
+          0,
+          1_000_000,
+        );
+        const heatMult = sanitizeFinite(effect.heatPerShotMultiplier, 1, 0, 100);
+        state.turret.spec = {
+          ...spec,
+          heatPerShot: round4(baseHeatPerShot * heatMult),
+        };
+      }
       break;
     }
 
@@ -408,6 +639,13 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         baseBreachMult * sanitizeFinite(effect.breachDamageTakenMultiplier, 1, 0, 100),
       );
 
+      if (effect.cleanClearMaxHullLossRatio !== undefined) {
+        const prevMaxLoss = sanitizeFinite(cm.cleanClearMaxHullLossRatio, 0, 0, 0.25);
+        cm.cleanClearMaxHullLossRatio = round4(
+          Math.max(prevMaxLoss, sanitizeFinite(effect.cleanClearMaxHullLossRatio, 0, 0, 0.25)),
+        );
+      }
+
       const baseShredBonus = sanitizeFinite(cm.cleanClearArmorShredBonus, 0, 0, 1);
       cm.cleanClearArmorShredBonus = round4(
         clamp(
@@ -428,6 +666,292 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       cm.cleanClearExtraDraftChoices =
         baseExtraChoices +
         Math.trunc(sanitizeFinite(effect.cleanClearExtraDraftChoices, 0, 0, 10));
+      break;
+    }
+
+    case 'cold_bore_burst': {
+      const prevCold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
+      const prevHot = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
+      const alreadyActive = prevCold > 0 || prevHot < 100;
+      const coldThreshold = sanitizeFinite(effect.coldThreshold, 0, 0, 100);
+      const hotThreshold = sanitizeFinite(effect.hotThreshold, 100, 0, 100);
+
+      cm.coldBoreColdThreshold = round2(
+        alreadyActive ? Math.min(prevCold, coldThreshold) : coldThreshold,
+      );
+      cm.coldBoreHotThreshold = round2(
+        alreadyActive ? Math.max(prevHot, hotThreshold) : hotThreshold,
+      );
+
+      const baseColdDmg = sanitizeFinite(cm.coldBoreColdDamageMult, 1, 0, 100);
+      cm.coldBoreColdDamageMult = round4(
+        baseColdDmg * sanitizeFinite(effect.coldDamageMultiplier, 1, 0, 100),
+      );
+
+      const baseColdShred = sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1);
+      cm.coldBoreColdArmorShredBonus = round4(
+        clamp(
+          baseColdShred + sanitizeFinite(effect.coldArmorShredBonus, 0, 0, 1),
+          0,
+          1,
+        ),
+      );
+
+      const baseHotDmg = sanitizeFinite(cm.coldBoreHotDamageMult, 1, 0, 100);
+      cm.coldBoreHotDamageMult = round4(
+        baseHotDmg * sanitizeFinite(effect.hotDamageMultiplier, 1, 0, 100),
+      );
+
+      const spec = state.turret.spec;
+      const baseCoolRate = sanitizeFinite(
+        spec.coolRate,
+        DEFAULT_TURRET_SPEC.coolRate,
+        0,
+        1_000_000,
+      );
+      const passiveMult = sanitizeFinite(effect.passiveCoolMultiplier, 1, 0, 100);
+      state.turret.spec = {
+        ...spec,
+        coolRate: Math.max(0, round2(baseCoolRate * passiveMult)),
+      };
+      break;
+    }
+
+    case 'corpse_shrapnel_burst': {
+      const prevRatio = sanitizeFinite(cm.corpseShrapnelMaxHpRatio, 0, 0, 100);
+      const prevThreshold = clamp(sanitizeFinite(cm.corpseHealthyThreshold, 1, 0, 1), 0, 1);
+      const alreadyActive = prevRatio > 0 || prevThreshold < 1;
+      const nextThreshold = clamp(
+        sanitizeFinite(effect.healthyTargetThreshold, 1, 0, 1),
+        0,
+        1,
+      );
+
+      cm.corpseHealthyThreshold = round4(
+        alreadyActive ? Math.min(prevThreshold, nextThreshold) : nextThreshold,
+      );
+      cm.corpseShrapnelRadius = round2(
+        Math.max(
+          sanitizeFinite(cm.corpseShrapnelRadius, 0, 0, 10_000),
+          sanitizeFinite(effect.radius, 0, 0, 10_000),
+        ),
+      );
+      cm.corpseShrapnelMaxHpRatio = round4(
+        prevRatio + sanitizeFinite(effect.maxHpDamageRatio, 0, 0, 100),
+      );
+      cm.corpseShrapnelArmorShred = round4(
+        clamp(
+          Math.max(
+            sanitizeFinite(cm.corpseShrapnelArmorShred, 0, 0, 1),
+            sanitizeFinite(effect.armorShred, 0, 0, 1),
+          ),
+          0,
+          1,
+        ),
+      );
+      const baseHealthyMult = sanitizeFinite(cm.corpseHealthyDamageMult, 1, 0, 100);
+      cm.corpseHealthyDamageMult = round4(
+        baseHealthyMult * sanitizeFinite(effect.healthyTargetDamageMultiplier, 1, 0, 100),
+      );
+      break;
+    }
+
+    case 'hold_fire_field_repair': {
+      const prevRepair = sanitizeFinite(cm.fieldRepairPerSec, 0, 0, 1_000_000);
+      const alreadyActive = prevRepair > 0;
+      const delaySec = sanitizeFinite(effect.holdDelaySec, 1, 0, 1_000);
+      cm.fieldRepairHoldDelaySec = round4(
+        alreadyActive
+          ? Math.min(sanitizeFinite(cm.fieldRepairHoldDelaySec, delaySec, 0, 1_000), delaySec)
+          : delaySec,
+      );
+      cm.fieldRepairPerSec = round4(
+        prevRepair + sanitizeFinite(effect.repairPerSec, 0, 0, 1_000_000),
+      );
+      const baseRepairMult = sanitizeFinite(cm.tideRepairMultiplier, 1, 0, 100);
+      cm.tideRepairMultiplier = round4(
+        baseRepairMult * sanitizeFinite(effect.tideRepairMultiplier, 1, 0, 100),
+      );
+      break;
+    }
+
+    case 'mutual_fragility_pact': {
+      const baseHpMult = sanitizeFinite(cm.enemyHpMultiplier, 1, 0.01, 100);
+      cm.enemyHpMultiplier = round4(
+        baseHpMult * sanitizeFinite(effect.enemyHpMultiplier, 1, 0.01, 100),
+      );
+
+      const baseIncomingMult = sanitizeFinite(cm.incomingDamageMultiplier, 1, 0, 100);
+      cm.incomingDamageMultiplier = round4(
+        baseIncomingMult * sanitizeFinite(effect.incomingDamageMultiplier, 1, 0, 100),
+      );
+
+      const baseSpeedMult = sanitizeFinite(cm.enemySpeedMultiplier, 1, 0.01, 100);
+      cm.enemySpeedMultiplier = round4(
+        baseSpeedMult * sanitizeFinite(effect.enemySpeedMultiplier, 1, 0.01, 100),
+      );
+      break;
+    }
+
+    case 'charge_release_cadence': {
+      const spec = state.turret.spec;
+      const baseFireRate = sanitizeFinite(
+        spec.fireRate,
+        DEFAULT_TURRET_SPEC.fireRate,
+        0.01,
+        1_000,
+      );
+      const fireRateMult = sanitizeFinite(effect.fireRateMultiplier, 1, 0.01, 100);
+      const nextFireRate = sanitizeFinite(
+        round4(baseFireRate * fireRateMult),
+        baseFireRate,
+        0.01,
+        1_000,
+      );
+
+      const baseDamage = sanitizeFinite(
+        spec.damage,
+        DEFAULT_TURRET_SPEC.damage,
+        0,
+        1_000_000_000,
+      );
+      const dmgMult = sanitizeFinite(effect.damageMultiplier, 1, 0, 100);
+      const nextDamage = baseDamage > 0 ? Math.max(1, round2(baseDamage * dmgMult)) : 0;
+
+      const basePierce = Math.trunc(
+        sanitizeFinite(spec.pierce, DEFAULT_TURRET_SPEC.pierce, 0, 1_000),
+      );
+      const pierceBonus = Math.trunc(sanitizeFinite(effect.pierceBonus, 0, -100, 100));
+      const nextPierce = Math.max(0, basePierce + pierceBonus);
+
+      const baseKnockback = sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000);
+      const kbMult = sanitizeFinite(effect.knockbackMultiplier, 1, 0, 100);
+      const nextKnockback = round4(baseKnockback * kbMult);
+
+      const baseHeatPerShot = sanitizeFinite(
+        spec.heatPerShot,
+        DEFAULT_TURRET_SPEC.heatPerShot,
+        0,
+        1_000_000,
+      );
+      const heatMult = sanitizeFinite(effect.heatPerShotMultiplier, 1, 0, 100);
+      const nextHeatPerShot = round4(baseHeatPerShot * heatMult);
+
+      state.turret.spec = {
+        ...spec,
+        fireRate: nextFireRate,
+        damage: nextDamage,
+        pierce: nextPierce,
+        ...(spec.knockback !== undefined || nextKnockback > 0
+          ? { knockback: nextKnockback }
+          : {}),
+        heatPerShot: nextHeatPerShot,
+      };
+      break;
+    }
+
+    case 'alternating_salvo_polarity': {
+      cm.hasAlternatingPolarity = true;
+      cm.oddDamageMult = round4(
+        sanitizeFinite(cm.oddDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.oddDamageMultiplier, 1, 0, 100),
+      );
+      cm.oddArmorShredBonus = round4(
+        clamp(
+          sanitizeFinite(cm.oddArmorShredBonus, 0, 0, 1) +
+            sanitizeFinite(effect.oddArmorShredBonus, 0, 0, 1),
+          0,
+          1,
+        ),
+      );
+      cm.oddKnockbackMult = round4(
+        sanitizeFinite(cm.oddKnockbackMult, 1, 0, 100) *
+          sanitizeFinite(effect.oddKnockbackMultiplier, 1, 0, 100),
+      );
+      cm.evenDamageMult = round4(
+        sanitizeFinite(cm.evenDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.evenDamageMultiplier, 1, 0, 100),
+      );
+      cm.evenKnockbackMult = round4(
+        sanitizeFinite(cm.evenKnockbackMult, 1, 0, 100) *
+          sanitizeFinite(effect.evenKnockbackMultiplier, 1, 0, 100),
+      );
+      cm.evenArmorShredMult = round4(
+        clamp(
+          sanitizeFinite(cm.evenArmorShredMult, 1, 0, 1) *
+            sanitizeFinite(effect.evenArmorShredMultiplier, 1, 0, 1),
+          0,
+          1,
+        ),
+      );
+      break;
+    }
+
+    case 'impact_snare_anchor': {
+      const prevSlow = clamp(sanitizeFinite(cm.snareSlowSpeedMult, 1, 0.01, 1), 0.01, 1);
+      const prevDur = sanitizeFinite(cm.snareDurationSec, 0, 0, 1_000);
+      const alreadyActive = prevDur > 0 || prevSlow < 1;
+      const nextSlow = clamp(sanitizeFinite(effect.slowSpeedMultiplier, 1, 0.01, 1), 0.01, 1);
+      cm.snareSlowSpeedMult = round4(alreadyActive ? Math.min(prevSlow, nextSlow) : nextSlow);
+      cm.snareDurationSec = round4(
+        Math.max(prevDur, sanitizeFinite(effect.durationSec, 0, 0, 1_000)),
+      );
+      cm.snareKnockbackMult = round4(
+        sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) *
+          sanitizeFinite(effect.knockbackMultiplier, 1, 0, 100),
+      );
+      cm.snareDirectDamageMult = round4(
+        sanitizeFinite(cm.snareDirectDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.directDamageMultiplier, 1, 0, 100),
+      );
+      break;
+    }
+
+    case 'long_range_acceleration': {
+      const prevFar = sanitizeFinite(cm.longRangeFarThreshold, 0, 0, 10_000);
+      const prevNear = sanitizeFinite(cm.longRangeNearThreshold, 0, 0, 10_000);
+      const alreadyActive =
+        prevFar > 0 ||
+        prevNear > 0 ||
+        cm.longRangeFarDamageMult !== 1 ||
+        cm.longRangeNearDamageMult !== 1 ||
+        cm.longRangeFarCritBonus > 0;
+      const nextFar = sanitizeFinite(effect.farThreshold, 0, 0, 10_000);
+      const nextNear = sanitizeFinite(effect.nearThreshold, 0, 0, 10_000);
+      cm.longRangeFarThreshold = round2(alreadyActive ? Math.min(prevFar, nextFar) : nextFar);
+      cm.longRangeNearThreshold = round2(alreadyActive ? Math.max(prevNear, nextNear) : nextNear);
+      cm.longRangeFarDamageMult = round4(
+        sanitizeFinite(cm.longRangeFarDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.farDamageMultiplier, 1, 0, 100),
+      );
+      cm.longRangeFarCritBonus = round4(
+        clamp(
+          sanitizeFinite(cm.longRangeFarCritBonus, 0, 0, 1) +
+            sanitizeFinite(effect.farCritChanceBonus, 0, 0, 1),
+          0,
+          1,
+        ),
+      );
+      cm.longRangeNearDamageMult = round4(
+        sanitizeFinite(cm.longRangeNearDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.nearDamageMultiplier, 1, 0, 100),
+      );
+      break;
+    }
+
+    case 'corridor_chokepoint_compression': {
+      const baseWidthMult = clamp(sanitizeFinite(cm.spawnWidthMultiplier, 1, 0.05, 1), 0.05, 1);
+      cm.spawnWidthMultiplier = round4(
+        clamp(
+          baseWidthMult * sanitizeFinite(effect.spawnWidthMultiplier, 1, 0.05, 1),
+          0.05,
+          1,
+        ),
+      );
+      const baseHpMult = sanitizeFinite(cm.enemyHpMultiplier, 1, 0.01, 100);
+      cm.enemyHpMultiplier = round4(
+        baseHpMult * sanitizeFinite(effect.enemyHpMultiplier, 1, 0.01, 100),
+      );
       break;
     }
 
@@ -462,5 +986,127 @@ export function applyUpgradeCard(
     }
   }
   state.appliedUpgrades.push(card.id);
+  return true;
+}
+
+export function applyFieldTuning(
+  state: SimState,
+  tuningId: string,
+  tuningPool?: readonly FieldTuningDef[],
+): boolean {
+  const pool = resolveTuningPool(state, tuningPool);
+  let tuning: FieldTuningDef | undefined;
+  for (let i = 0; i < pool.length; i += 1) {
+    if (pool[i]!.id === tuningId) {
+      tuning = pool[i]!;
+      break;
+    }
+  }
+  if (!tuning) {
+    return false;
+  }
+
+  const currentCount = getOwnedTuningCount(state, tuning.id);
+  if (
+    tuning.maxStacks !== undefined &&
+    (!Number.isFinite(tuning.maxStacks) || currentCount >= tuning.maxStacks)
+  ) {
+    return false;
+  }
+
+  const cm = state.cardMods;
+  const effect = tuning.effect;
+  switch (effect.kind) {
+    case 'barrel_damage': {
+      cm.tuningDamageBonus = round4(
+        sanitizeFinite(cm.tuningDamageBonus, 0, 0, 100) +
+          sanitizeFinite(effect.damageBonusRatio, 0, 0, 100),
+      );
+      break;
+    }
+
+    case 'fire_cadence': {
+      cm.tuningFireRateBonus = round4(
+        sanitizeFinite(cm.tuningFireRateBonus, 0, 0, 100) +
+          sanitizeFinite(effect.fireRateBonusRatio, 0, 0, 100),
+      );
+      if (effect.heatPerShotMultiplier !== undefined) {
+        const spec = state.turret.spec;
+        const baseHeatPerShot = sanitizeFinite(
+          spec.heatPerShot,
+          DEFAULT_TURRET_SPEC.heatPerShot,
+          0,
+          1_000_000,
+        );
+        const heatMult = sanitizeFinite(effect.heatPerShotMultiplier, 1, 0, 100);
+        state.turret.spec = {
+          ...spec,
+          heatPerShot: round4(baseHeatPerShot * heatMult),
+        };
+      }
+      break;
+    }
+
+    case 'cooling_capacity': {
+      cm.tuningCoolRateBonus = round4(
+        sanitizeFinite(cm.tuningCoolRateBonus, 0, 0, 100) +
+          sanitizeFinite(effect.coolRateBonusRatio, 0, 0, 100),
+      );
+      const spec = state.turret.spec;
+      const baseMaxHeat = sanitizeFinite(
+        spec.maxHeat,
+        DEFAULT_TURRET_SPEC.maxHeat,
+        0,
+        1_000_000,
+      );
+      const capBonus = sanitizeFinite(effect.heatCapacityBonus, 0, 0, 100_000);
+      state.turret.spec = {
+        ...spec,
+        maxHeat: round2(baseMaxHeat + capBonus),
+      };
+      break;
+    }
+
+    case 'hull_repair': {
+      const repair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
+      if (state.hp > 0 && repair > 0) {
+        const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+        state.hp = Math.min(safeMaxHp, round2(state.hp + repair));
+      }
+      break;
+    }
+
+    case 'hull_plating': {
+      const bonus = sanitizeFinite(effect.maxHpBonus, 0, 0, 1_000_000_000);
+      const repair = sanitizeFinite(effect.instantRepair, bonus, 0, 1_000_000_000);
+      state.maxHp = round2(
+        sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000) + bonus,
+      );
+      if (state.hp > 0 && repair > 0) {
+        state.hp = Math.min(state.maxHp, round2(state.hp + repair));
+      }
+      break;
+    }
+
+    case 'armor_penetration': {
+      cm.baseArmorShred = round4(
+        clamp(
+          sanitizeFinite(cm.baseArmorShred, 0, 0, 1) +
+            sanitizeFinite(effect.armorShredBonus, 0, 0, 1),
+          0,
+          1,
+        ),
+      );
+      break;
+    }
+
+    default: {
+      const _exhaustive: never = effect;
+      void _exhaustive;
+    }
+  }
+
+  state.ownedTuningCounts[tuning.id] = currentCount + 1;
+  state.appliedUpgrades.push(tuning.id);
   return true;
 }

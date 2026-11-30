@@ -73,11 +73,20 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, t.y);
   h = hashFloat64(h, t.aimAngle);
   h = hashFloat64(h, t.fireCooldown);
+  h = hashInt32(h, t.fireCooldownTier ?? t.throttleTier);
   h = hashFloat64(h, t.heat);
   h = hashBool(h, t.overheated);
   h = hashInt32(h, t.overheatExtraLockTicks);
+  h = hashFloat64(h, t.overheatCycleInitialLockSec ?? 0);
+  h = hashFloat64(h, t.overheatCycleLockCutUsedSec ?? 0);
   h = hashFloat64(h, t.recoil);
   h = hashInt32(h, t.shotsFired);
+  h = hashInt32(h, t.throttleTier);
+  h = hashString(h, t.throttleLabel);
+  h = hashBool(h, t.inRedlineZone);
+  h = hashFloat64(h, t.redlineMinRatio);
+  h = hashFloat64(h, t.redlineMaxRatio);
+  h = hashFloat64(h, t.redlineDamageBonus);
   h = hashString(h, t.spec.id);
   h = hashString(h, t.spec.name);
   h = hashFloat64(h, t.spec.fireRate);
@@ -94,6 +103,21 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, t.spec.coolRate);
   h = hashFloat64(h, t.spec.overheatCoolRate);
   h = hashFloat64(h, t.spec.overheatUnlockRatio);
+  h = hashString(h, t.spec.delivery ?? '');
+  h = hashFloat64(h, t.spec.knockback ?? 0);
+  h = hashFloat64(h, t.spec.heatSpreadRad ?? 0);
+  h = hashFloat64(h, t.spec.range ?? 0);
+  h = hashFloat64(h, t.spec.optimalRangeMax ?? 0);
+  h = hashFloat64(h, t.spec.farRangeDamageMult ?? 1);
+  h = hashFloat64(h, t.spec.pierceDamageRamp ?? 0);
+  h = hashFloat64(h, t.spec.pierceArmorShredRamp ?? 0);
+  h = hashFloat64(h, t.spec.fuseSec ?? 0);
+  h = hashFloat64(h, t.spec.blastRadius ?? 0);
+  h = hashFloat64(h, t.spec.returnDamageMult ?? 0);
+  h = hashFloat64(h, t.spec.burnDps ?? 0);
+  h = hashFloat64(h, t.spec.burnDurationSec ?? 0);
+  h = hashFloat64(h, t.spec.feel?.hitstopMs ?? 0);
+  h = hashString(h, t.spec.feel?.recoilTier ?? '');
 
   const ts = state.tideState;
   h = hashInt32(h, ts.tide);
@@ -103,10 +127,14 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, ts.spawnedCount);
   h = hashInt32(h, ts.killedInTide);
   h = hashInt32(h, ts.breachedInTide);
+  h = hashFloat64(h, ts.hullLossInTide ?? 0);
   h = hashInt32(h, ts.intermissionTicksLeft);
   h = hashInt32(h, ts.intermissionDurationTicks);
   h = hashBool(h, ts.pendingUpgradeAfterClear);
   h = hashInt32(h, ts.tideTick);
+  h = hashInt32(h, ts.bossWarningTicksLeft);
+  h = hashString(h, ts.bossWarningName);
+  h = hashBool(h, ts.bossWarningEmitted);
   h = hashInt32(h, ts.pendingSpawns.length);
   for (let i = 0; i < ts.pendingSpawns.length; i += 1) {
     const p = ts.pendingSpawns[i]!;
@@ -123,6 +151,24 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, p.spec.reward);
     h = hashBool(h, Boolean(p.spec.isBoss));
     h = hashInt32(h, p.spec.formIndex ?? 0);
+    h = hashString(h, p.spec.tidebringerId ?? '');
+    h = hashFloat64(h, p.spec.hardness ?? -1);
+    h = hashFloat64(h, p.spec.shieldDamageReduction ?? 0);
+    h = hashFloat64(h, p.spec.kbResist ?? 0);
+    h = hashFloat64(h, p.spec.stopRange ?? 0);
+    h = hashFloat64(h, p.spec.escortAuraRadius ?? 0);
+    h = hashFloat64(h, p.spec.escortDamageReduction ?? 0);
+    h = hashFloat64(h, p.spec.shieldTetherReduction ?? 0);
+    h = hashInt32(h, p.spec.shieldTetherMaxLinks ?? 0);
+    h = hashString(h, p.spec.splitIntoId ?? '');
+    h = hashInt32(h, p.spec.splitCount ?? 0);
+    h = hashFloat64(h, p.spec.attackCooldownSec ?? 0);
+    h = hashFloat64(h, p.spec.turretHeatOnHit ?? 0);
+    h = hashBool(h, p.spec.selfDestructOnAttack === true);
+    h = hashFloat64(h, p.spec.bulwarkAura?.radius ?? 0);
+    h = hashFloat64(h, p.spec.bulwarkAura?.damageReduction ?? 0);
+    h = hashFloat64(h, p.spec.enrage?.hpThresholdRatio ?? 0);
+    h = hashFloat64(h, p.spec.enrage?.speedMultiplier ?? 0);
     if (p.laneX !== null) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
@@ -149,12 +195,46 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, a.maxShield);
     h = hashFloat64(h, a.armor);
     h = hashFloat64(h, a.hardness);
+    h = hashFloat64(h, a.baseHardness ?? -1);
     h = hashFloat64(h, a.speed);
     h = hashFloat64(h, a.contactDamage);
     h = hashInt32(h, a.reward);
     h = hashBool(h, a.isBoss);
     h = hashInt32(h, a.formIndex);
     h = hashFloat64(h, a.hitFlashMs);
+    h = hashBool(h, a.entranceComplete === true);
+    h = hashString(h, a.tidebringerId ?? '');
+    h = hashInt32(h, a.phaseTransitionTicks ?? 0);
+    h = hashFloat64(h, a.stopRange ?? 0);
+    h = hashFloat64(h, a.shieldDamageReduction ?? 0);
+    h = hashFloat64(h, a.kbResist ?? 0);
+    h = hashFloat64(h, a.escortAuraRadius ?? 0);
+    h = hashFloat64(h, a.escortDamageReduction ?? 0);
+    h = hashInt32(h, a.pressureCooldownTicks ?? 0);
+    h = hashString(h, a.telegraphKind ?? '');
+    h = hashInt32(h, a.telegraphTicksLeft ?? 0);
+    h = hashInt32(h, a.telegraphTotalTicks ?? 0);
+    h = hashInt32(h, a.surgeTicksLeft ?? 0);
+    h = hashInt32(h, a.summonCooldownTicks ?? 0);
+    h = hashInt32(h, a.summonedInPhaseCount ?? 0);
+    h = hashInt32(h, a.summonerBossId ?? 0);
+    h = hashBool(h, a.phase1SummonTriggered === true);
+    h = hashFloat64(h, a.shieldTetherReduction ?? 0);
+    h = hashInt32(h, a.shieldTetherMaxLinks ?? 0);
+    h = hashInt32(h, a.activeTetherCount ?? 0);
+    h = hashString(h, a.splitIntoId ?? '');
+    h = hashInt32(h, a.splitCount ?? 0);
+    h = hashInt32(h, a.rangedCooldownTicks ?? 0);
+    h = hashInt32(h, a.rangedAttackIntervalTicks ?? 0);
+    h = hashFloat64(h, a.turretHeatOnHit ?? 0);
+    h = hashBool(h, a.selfDestructOnAttack === true);
+    h = hashFloat64(h, a.bulwarkAura?.radius ?? 0);
+    h = hashFloat64(h, a.bulwarkAura?.damageReduction ?? 0);
+    h = hashFloat64(h, a.enrage?.hpThresholdRatio ?? 0);
+    h = hashFloat64(h, a.enrage?.speedMultiplier ?? 0);
+    h = hashBool(h, a.enraged === true);
+    h = hashInt32(h, a.snareTicksLeft ?? 0);
+    h = hashFloat64(h, a.snareSpeedMult ?? 1);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -172,15 +252,59 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.damage);
     h = hashFloat64(h, p.baseDamage);
     h = hashBool(h, p.isCrit);
+    h = hashBool(h, p.inRedline === true);
     h = hashInt32(h, p.pierceLeft);
     h = hashInt32(h, p.piercedCount);
     h = hashInt32(h, p.bouncesLeft);
     h = hashInt32(h, p.bouncedCount);
+    h = hashFloat64(h, p.armorShredBonus ?? 0);
+    h = hashFloat64(h, p.armorShredMult ?? 1);
     h = hashInt32(h, p.lifeTicks);
+    h = hashString(h, p.delivery ?? '');
+    h = hashFloat64(h, p.originX ?? 0);
+    h = hashFloat64(h, p.originY ?? 0);
+    h = hashFloat64(h, p.traveledDist ?? 0);
+    h = hashFloat64(h, p.maxRange ?? 0);
+    h = hashFloat64(h, p.optimalRangeMax ?? 0);
+    h = hashFloat64(h, p.farRangeDamageMult ?? 1);
+    h = hashFloat64(h, p.knockback ?? 0);
+    h = hashFloat64(h, p.pierceDamageRamp ?? 0);
+    h = hashFloat64(h, p.pierceArmorShredRamp ?? 0);
+    h = hashFloat64(h, p.targetX ?? 0);
+    h = hashFloat64(h, p.targetY ?? 0);
+    h = hashInt32(h, p.fuseTicks ?? 0);
+    h = hashInt32(h, p.fuseRemainingTicks ?? 0);
+    h = hashFloat64(h, p.mortarProgress ?? 0);
+    h = hashFloat64(h, p.blastRadius ?? 0);
+    h = hashFloat64(h, p.burnDps ?? 0);
+    h = hashInt32(h, p.burnDurationTicks ?? 0);
+    h = hashString(h, p.bladePhase ?? '');
+    h = hashInt32(h, p.hoverTicksLeft ?? 0);
+    h = hashFloat64(h, p.returnDamageMult ?? 0);
+    h = hashInt32(h, p.returnFlankSign ?? 0);
+    h = hashFloat64(h, p.returnProgress ?? 0);
+    h = hashInt32(h, p.returnTotalTicks ?? 0);
+    h = hashFloat64(h, p.returnStartX ?? 0);
+    h = hashFloat64(h, p.returnStartY ?? 0);
+    h = hashInt32(h, p.bladeMaxPierce ?? 0);
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
     }
+  }
+
+  const burnZones = state.burnZones ?? [];
+  h = hashInt32(h, burnZones.length);
+  for (let i = 0; i < burnZones.length; i += 1) {
+    const z = burnZones[i]!;
+    h = hashInt32(h, z.id);
+    h = hashFloat64(h, z.x);
+    h = hashFloat64(h, z.y);
+    h = hashFloat64(h, z.radius);
+    h = hashFloat64(h, z.dps);
+    h = hashFloat64(h, z.armorShred ?? 0);
+    h = hashInt32(h, z.remainingTicks);
+    h = hashInt32(h, z.maxTicks);
   }
 
   h = hashBool(h, state.enableUpgrades);
@@ -190,6 +314,9 @@ export function hashSimState(state: SimState): string {
 
   const cm = state.cardMods;
   h = hashFloat64(h, cm.killOverheatCutSec);
+  h = hashFloat64(h, cm.killOverheatMaxLockCutRatio);
+  h = hashFloat64(h, cm.killHeatRefundMaxPerSec);
+  h = hashFloat64(h, cm.killHeatRefundBudget);
   h = hashFloat64(h, cm.missingHpFireRatePer10Pct);
   h = hashFloat64(h, cm.missingHpHeatPer10Pct);
   h = hashFloat64(h, cm.tideRepairMultiplier);
@@ -205,16 +332,63 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.spawnRateMultiplier);
   h = hashFloat64(h, cm.enemySpeedMultiplier);
   h = hashFloat64(h, cm.breachDamageMultiplier);
+  h = hashFloat64(h, cm.cleanClearMaxHullLossRatio);
   h = hashFloat64(h, cm.cleanClearArmorShredBonus);
   h = hashFloat64(h, cm.cleanClearDamageBonus);
   h = hashInt32(h, cm.cleanClearExtraDraftChoices);
   h = hashFloat64(h, cm.activeTideArmorShredBonus);
   h = hashFloat64(h, cm.activeTideDamageBonus);
   h = hashInt32(h, cm.pendingDraftChoicesCount);
+  h = hashFloat64(h, cm.tuningDamageBonus);
+  h = hashFloat64(h, cm.tuningFireRateBonus);
+  h = hashFloat64(h, cm.tuningCoolRateBonus);
+  h = hashFloat64(h, cm.baseArmorShred);
+  h = hashFloat64(h, cm.coldBoreColdThreshold);
+  h = hashFloat64(h, cm.coldBoreColdDamageMult);
+  h = hashFloat64(h, cm.coldBoreColdArmorShredBonus);
+  h = hashFloat64(h, cm.coldBoreHotThreshold);
+  h = hashFloat64(h, cm.coldBoreHotDamageMult);
+  h = hashFloat64(h, cm.corpseShrapnelRadius);
+  h = hashFloat64(h, cm.corpseShrapnelMaxHpRatio);
+  h = hashFloat64(h, cm.corpseShrapnelArmorShred);
+  h = hashFloat64(h, cm.corpseHealthyThreshold);
+  h = hashFloat64(h, cm.corpseHealthyDamageMult);
+  h = hashFloat64(h, cm.fieldRepairHoldDelaySec);
+  h = hashFloat64(h, cm.fieldRepairPerSec);
+  h = hashInt32(h, cm.fieldRepairHoldTicks);
+  h = hashFloat64(h, cm.enemyHpMultiplier);
+  h = hashFloat64(h, cm.incomingDamageMultiplier);
+  h = hashBool(h, cm.hasAlternatingPolarity);
+  h = hashFloat64(h, cm.oddDamageMult);
+  h = hashFloat64(h, cm.oddArmorShredBonus);
+  h = hashFloat64(h, cm.oddKnockbackMult);
+  h = hashFloat64(h, cm.evenDamageMult);
+  h = hashFloat64(h, cm.evenKnockbackMult);
+  h = hashFloat64(h, cm.evenArmorShredMult);
+  h = hashFloat64(h, cm.snareSlowSpeedMult);
+  h = hashFloat64(h, cm.snareDurationSec);
+  h = hashFloat64(h, cm.snareKnockbackMult);
+  h = hashFloat64(h, cm.snareDirectDamageMult);
+  h = hashFloat64(h, cm.longRangeFarThreshold);
+  h = hashFloat64(h, cm.longRangeFarDamageMult);
+  h = hashFloat64(h, cm.longRangeFarCritBonus);
+  h = hashFloat64(h, cm.longRangeNearThreshold);
+  h = hashFloat64(h, cm.longRangeNearDamageMult);
+  h = hashFloat64(h, cm.spawnWidthMultiplier);
+
+  h = hashString(h, state.activeDraftKind ?? '');
 
   h = hashInt32(h, state.appliedUpgrades.length);
   for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
     h = hashString(h, state.appliedUpgrades[i]!);
+  }
+
+  const ownedTuningKeys = Object.keys(state.ownedTuningCounts).sort();
+  h = hashInt32(h, ownedTuningKeys.length);
+  for (let i = 0; i < ownedTuningKeys.length; i += 1) {
+    const key = ownedTuningKeys[i]!;
+    h = hashString(h, key);
+    h = hashInt32(h, state.ownedTuningCounts[key] ?? 0);
   }
 
   h = hashInt32(h, state.upgradeChoices.length);
@@ -224,6 +398,7 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, choice.name);
     h = hashString(h, choice.category);
     h = hashString(h, choice.summary);
+    h = hashString(h, choice.kind ?? '');
   }
 
   if (state.summary !== null) {

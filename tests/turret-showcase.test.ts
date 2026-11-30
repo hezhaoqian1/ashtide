@@ -1,0 +1,1244 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import type { TurretDef, TurretDelivery, TurretId } from '../src/data/types.ts';
+import {
+  SHOWCASE_AIM_MAX_ANGLE,
+  SHOWCASE_AIM_MIN_ANGLE,
+  SHOWCASE_CLOSE_BTN,
+  SHOWCASE_DUMMY_RESPAWN_MS,
+  SHOWCASE_LANE_RECT,
+  SHOWCASE_LAUNCH_BTN,
+  SHOWCASE_MANUAL_AIM_HOLD_MS,
+  SHOWCASE_MAX_HIT_POPUPS,
+  SHOWCASE_MODAL_RECT,
+  SHOWCASE_TURRET_X,
+  SHOWCASE_TURRET_Y,
+  TurretShowcaseController,
+  computeTurretStatBars,
+  getDeliveryBadgeText,
+  type ShowcaseAudioCue,
+  type TurretShowcaseRenderState,
+} from '../src/game/turretShowcase.ts';
+import {
+  drawBurnZone,
+  drawDeliveryProjectile,
+  drawTurretBarrelProfile,
+  getTurretFeelProfile,
+  type GraphicsLike,
+} from '../src/render/turretVisuals.ts';
+
+function assertAllFiniteRenderState(state: TurretShowcaseRenderState): void {
+  expect(Number.isFinite(state.aimAngle)).toBe(true);
+  expect(Number.isFinite(state.recoilPx)).toBe(true);
+  expect(Number.isFinite(state.heatRatio)).toBe(true);
+  expect(Number.isFinite(state.muzzleFlashAlpha)).toBe(true);
+  expect(Number.isFinite(state.elapsedMs)).toBe(true);
+  expect(state.aimAngle).toBeGreaterThanOrEqual(SHOWCASE_AIM_MIN_ANGLE - 1e-6);
+  expect(state.aimAngle).toBeLessThanOrEqual(SHOWCASE_AIM_MAX_ANGLE + 1e-6);
+  expect(state.heatRatio).toBeGreaterThanOrEqual(0);
+  expect(state.heatRatio).toBeLessThanOrEqual(1);
+  expect(state.recoilPx).toBeGreaterThanOrEqual(0);
+  expect(state.muzzleFlashAlpha).toBeGreaterThanOrEqual(0);
+  expect(state.muzzleFlashAlpha).toBeLessThanOrEqual(1);
+
+  expect(state.hitPopups.length).toBeLessThanOrEqual(SHOWCASE_MAX_HIT_POPUPS);
+  expect(state.sparks.length).toBeLessThanOrEqual(64);
+  expect(state.rings.length).toBeLessThanOrEqual(16);
+  expect(state.burnZones.length).toBeLessThanOrEqual(4);
+  expect(state.projectiles.length).toBeLessThanOrEqual(48);
+
+  const laneLeft = SHOWCASE_LANE_RECT.x;
+  const laneRight = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w;
+  const laneTop = SHOWCASE_LANE_RECT.y;
+  const laneBottom = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h;
+
+  for (const d of state.dummies) {
+    expect(Number.isFinite(d.x)).toBe(true);
+    expect(Number.isFinite(d.y)).toBe(true);
+    expect(Number.isFinite(d.radius)).toBe(true);
+    expect(Number.isFinite(d.hpRatio)).toBe(true);
+    expect(Number.isFinite(d.shieldRatio)).toBe(true);
+    expect(Number.isFinite(d.flashAlpha)).toBe(true);
+    expect(d.x - d.radius).toBeGreaterThanOrEqual(laneLeft);
+    expect(d.x + d.radius).toBeLessThanOrEqual(laneRight);
+    expect(d.y - d.radius).toBeGreaterThanOrEqual(laneTop);
+    expect(d.y + d.radius).toBeLessThanOrEqual(laneBottom);
+  }
+
+  for (const p of state.projectiles) {
+    expect(Number.isFinite(p.x)).toBe(true);
+    expect(Number.isFinite(p.y)).toBe(true);
+    expect(Number.isFinite(p.vx)).toBe(true);
+    expect(Number.isFinite(p.vy)).toBe(true);
+    expect(Number.isFinite(p.radius)).toBe(true);
+    expect(p.x - p.radius).toBeGreaterThanOrEqual(laneLeft);
+    expect(p.x + p.radius).toBeLessThanOrEqual(laneRight);
+    expect(p.y - p.radius).toBeGreaterThanOrEqual(laneTop);
+    expect(p.y + p.radius).toBeLessThanOrEqual(laneBottom);
+    expect(p.isCrit).toBeUndefined();
+    expect(p.mortarProgress).toBeUndefined();
+    expect(p.phase).toBeUndefined();
+    expect(p.isHovering).toBeUndefined();
+    expect(p.isReturning).toBeUndefined();
+    if (p.delivery === 'returning_blade') {
+      expect(p.blastRadius).toBeUndefined();
+    }
+    if (p.fuseProgress !== undefined) {
+      expect(Number.isFinite(p.fuseProgress)).toBe(true);
+      expect(p.fuseProgress).toBeGreaterThanOrEqual(0);
+      expect(p.fuseProgress).toBeLessThanOrEqual(1);
+    }
+    if (p.targetX !== undefined) {
+      expect(Number.isFinite(p.targetX)).toBe(true);
+    }
+    if (p.targetY !== undefined) {
+      expect(Number.isFinite(p.targetY)).toBe(true);
+    }
+  }
+
+  for (const z of state.burnZones) {
+    expect(Number.isFinite(z.x)).toBe(true);
+    expect(Number.isFinite(z.y)).toBe(true);
+    expect(Number.isFinite(z.radius)).toBe(true);
+    expect(Number.isFinite(z.remainingTicks)).toBe(true);
+    expect(Number.isFinite(z.maxTicks)).toBe(true);
+    expect(z.x - z.radius).toBeGreaterThanOrEqual(laneLeft);
+    expect(z.x + z.radius).toBeLessThanOrEqual(laneRight);
+    expect(z.y - z.radius).toBeGreaterThanOrEqual(laneTop);
+    expect(z.y + z.radius).toBeLessThanOrEqual(laneBottom);
+  }
+
+  for (const r of state.rings) {
+    expect(Number.isFinite(r.x)).toBe(true);
+    expect(Number.isFinite(r.y)).toBe(true);
+    expect(Number.isFinite(r.radius)).toBe(true);
+    expect(Number.isFinite(r.alpha)).toBe(true);
+    expect(r.x - r.radius).toBeGreaterThanOrEqual(laneLeft);
+    expect(r.x + r.radius).toBeLessThanOrEqual(laneRight);
+    expect(r.y - r.radius).toBeGreaterThanOrEqual(laneTop);
+    expect(r.y + r.radius).toBeLessThanOrEqual(laneBottom);
+  }
+
+  for (const s of state.sparks) {
+    expect(Number.isFinite(s.x)).toBe(true);
+    expect(Number.isFinite(s.y)).toBe(true);
+    expect(Number.isFinite(s.vx)).toBe(true);
+    expect(Number.isFinite(s.vy)).toBe(true);
+    expect(Number.isFinite(s.size)).toBe(true);
+    expect(Number.isFinite(s.alpha)).toBe(true);
+    expect(s.x - s.size).toBeGreaterThanOrEqual(laneLeft);
+    expect(s.x + s.size).toBeLessThanOrEqual(laneRight);
+    expect(s.y - s.size).toBeGreaterThanOrEqual(laneTop);
+    expect(s.y + s.size).toBeLessThanOrEqual(laneBottom);
+  }
+
+  for (const h of state.hitPopups) {
+    expect(Number.isFinite(h.x)).toBe(true);
+    expect(Number.isFinite(h.y)).toBe(true);
+    expect(Number.isFinite(h.value)).toBe(true);
+    expect(Number.isFinite(h.alpha)).toBe(true);
+    expect(h.x).toBeGreaterThanOrEqual(laneLeft);
+    expect(h.x).toBeLessThanOrEqual(laneRight);
+    expect(h.y).toBeGreaterThanOrEqual(laneTop);
+    expect(h.y).toBeLessThanOrEqual(laneBottom);
+  }
+}
+
+function createRecordingGraphics(): {
+  readonly g: GraphicsLike;
+  triangleCount: number;
+  nonFiniteArgs: number;
+} {
+  let triangleCount = 0;
+  let nonFiniteArgs = 0;
+  const check = (...vals: number[]): void => {
+    for (const v of vals) {
+      if (!Number.isFinite(v)) {
+        nonFiniteArgs += 1;
+      }
+    }
+  };
+  const g: GraphicsLike = {
+    fillStyle(color: number, alpha = 1) {
+      check(color, alpha);
+    },
+    lineStyle(lineWidth: number, color: number, alpha = 1) {
+      check(lineWidth, color, alpha);
+    },
+    fillRect(x: number, y: number, w: number, h: number) {
+      check(x, y, w, h);
+    },
+    fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+      triangleCount += 1;
+      check(x0, y0, x1, y1, x2, y2);
+    },
+    beginPath() {},
+    moveTo(x: number, y: number) {
+      check(x, y);
+    },
+    lineTo(x: number, y: number) {
+      check(x, y);
+    },
+    strokePath() {},
+  };
+  return {
+    g,
+    get triangleCount() {
+      return triangleCount;
+    },
+    get nonFiniteArgs() {
+      return nonFiniteArgs;
+    },
+  };
+}
+
+describe('turretShowcase geometry, purity & stat bars', () => {
+  it('fits showcase modal, firing lane, turret, and CTA buttons cleanly inside Armory panel', () => {
+    const armoryPanel = { x: 18, y: 78, w: 504, h: 816 };
+
+    expect(SHOWCASE_MODAL_RECT.x).toBeGreaterThanOrEqual(armoryPanel.x);
+    expect(SHOWCASE_MODAL_RECT.y).toBeGreaterThanOrEqual(armoryPanel.y);
+    expect(SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w).toBeLessThanOrEqual(
+      armoryPanel.x + armoryPanel.w,
+    );
+    expect(SHOWCASE_MODAL_RECT.y + SHOWCASE_MODAL_RECT.h).toBeLessThanOrEqual(
+      armoryPanel.y + armoryPanel.h,
+    );
+
+    expect(SHOWCASE_LANE_RECT.x).toBeGreaterThanOrEqual(SHOWCASE_MODAL_RECT.x);
+    expect(SHOWCASE_LANE_RECT.y).toBeGreaterThanOrEqual(SHOWCASE_MODAL_RECT.y);
+    expect(SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w).toBeLessThanOrEqual(
+      SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w,
+    );
+    expect(SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h).toBeLessThanOrEqual(
+      SHOWCASE_MODAL_RECT.y + SHOWCASE_MODAL_RECT.h,
+    );
+
+    expect(SHOWCASE_TURRET_X).toBe(270);
+    expect(SHOWCASE_TURRET_Y).toBe(506);
+    expect(SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w).toBeLessThan(SHOWCASE_CLOSE_BTN.x);
+    expect(SHOWCASE_LAUNCH_BTN.y).toBeGreaterThan(SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h);
+    expect(SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h).toBeLessThanOrEqual(
+      SHOWCASE_MODAL_RECT.y + SHOWCASE_MODAL_RECT.h,
+    );
+  });
+
+  it('keeps src/game/turretShowcase.ts 100% pure deterministic TypeScript without Phaser/DOM/any', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/game/turretShowcase.ts'), 'utf8');
+    expect(source).not.toMatch(/\bphaser\b/i);
+    expect(source).not.toMatch(/\bwindow\b/);
+    expect(source).not.toMatch(/\bdocument\b/);
+    expect(source).not.toMatch(/\bMath\s*\.\s*random\b/);
+    expect(source).not.toMatch(/\bDate\s*\.\s*now\b/);
+    expect(source).not.toMatch(/\bperformance\s*\.\s*now\b/);
+    expect(source).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+    expect(source).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
+  });
+
+  it('computes 4 normalized stat bars in [0.12, 1.0] differentiating all 6 canonical turrets', () => {
+    const expectedLabels = ['单发威力', '倾泻射速', '贯穿 / 范围', '散热控温'];
+    for (const def of TURRETS) {
+      const bars = computeTurretStatBars(def);
+      expect(bars).toHaveLength(4);
+      expect(bars.map((b) => b.label)).toEqual(expectedLabels);
+      for (const bar of bars) {
+        expect(Number.isFinite(bar.ratio)).toBe(true);
+        expect(bar.ratio).toBeGreaterThanOrEqual(0.12);
+        expect(bar.ratio).toBeLessThanOrEqual(1.0);
+        expect(bar.valueText.length).toBeGreaterThan(0);
+        expect(bar.valueText).not.toContain('NaN');
+      }
+      expect(getDeliveryBadgeText(def.delivery).length).toBeGreaterThanOrEqual(4);
+    }
+
+    const byId = Object.fromEntries(
+      TURRETS.map((t) => [t.id, computeTurretStatBars(t)]),
+    );
+    // Mawbore tops single-volley impact; Ashrain tops fire rate; Cinderlob tops coverage; Ashrain tops thermal control
+    expect(byId['mawbore']![0]!.ratio).toBe(1.0);
+    expect(byId['mawbore']![0]!.ratio).toBeGreaterThan(byId['ashrain']![0]!.ratio);
+    expect(byId['ridgebreaker']![0]!.ratio).toBeGreaterThan(byId['ashrain']![0]!.ratio);
+    expect(byId['ashrain']![1]!.ratio).toBe(1.0);
+    expect(byId['ashrain']![1]!.ratio).toBeGreaterThan(byId['cinderlob']![1]!.ratio);
+    expect(byId['cinderlob']![2]!.ratio).toBe(1.0);
+    expect(byId['cinderlob']![2]!.ratio).toBeGreaterThan(byId['ashrain']![2]!.ratio);
+    expect(byId['ridgebreaker']![2]!.ratio).toBeGreaterThan(byId['ashrain']![2]!.ratio);
+    expect(byId['ashrain']![3]!.ratio).toBe(1.0);
+    expect(byId['ashrain']![3]!.ratio).toBeGreaterThan(byId['ridgebreaker']![3]!.ratio);
+    expect(Object.isFrozen(byId['ashrain'])).toBe(true);
+    expect(Object.isFrozen(byId['ashrain']![0])).toBe(true);
+  });
+
+  it('clamps stat bar ratios cleanly even on degenerate custom TurretDef inputs', () => {
+    const degenerate: TurretDef = {
+      ...TURRET_BY_ID.ashrain,
+      stats: {
+        ...TURRET_BY_ID.ashrain.stats,
+        damage: 0,
+        fireRate: NaN,
+        projectileCount: 0,
+        pierce: 0,
+        blastRadius: -50,
+        coolPerSec: 0,
+        heatPerShot: 0,
+        overheatLockSec: 0,
+      },
+    };
+    const bars = computeTurretStatBars(degenerate);
+    expect(bars).toHaveLength(4);
+    for (const bar of bars) {
+      expect(Number.isFinite(bar.ratio)).toBe(true);
+      expect(bar.ratio).toBeGreaterThanOrEqual(0.12);
+      expect(bar.ratio).toBeLessThanOrEqual(1.0);
+    }
+  });
+});
+
+describe('TurretShowcaseController across all 6 canonical turrets', () => {
+  it.each(TURRETS.map((t) => [t.id, t] as const))(
+    '%s opens cleanly, fires & hits within 1.5s, stays finite over 4s, and renders directly via turretVisuals',
+    (turretId, def) => {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open(turretId, 'unlock');
+
+      expect(ctrl.isOpen()).toBe(true);
+      expect(ctrl.getTurretId()).toBe(turretId);
+      expect(ctrl.getMode()).toBe('unlock');
+      expect(ctrl.getTurretDef()).toBe(def);
+      expect(ctrl.getStatBars()).toHaveLength(4);
+
+      const initialState = ctrl.getRenderState();
+      expect(initialState.open).toBe(true);
+      expect(initialState.deliveryBadgeText.length).toBeGreaterThanOrEqual(4);
+      expect(initialState.dummies.length).toBeGreaterThanOrEqual(4);
+      assertAllFiniteRenderState(initialState);
+
+      let firstFireMs = -1;
+      let firstHitMs = -1;
+      let sawSparks = false;
+      let sawHitPopups = false;
+      let sawProjectiles = false;
+      let totalFireCues = 0;
+      let totalHitCues = 0;
+
+      const gfx = createRecordingGraphics();
+
+      // Run 4 full seconds at 60fps (240 ticks * 16.67ms ≈ 4000ms)
+      const stepMs = 1000 / 60;
+      for (let tick = 0; tick < 240; tick += 1) {
+        const cues = ctrl.step(stepMs);
+        const state = ctrl.getRenderState();
+        assertAllFiniteRenderState(state);
+
+        for (const cue of cues) {
+          if (cue.kind === 'fire') {
+            totalFireCues += 1;
+            if (firstFireMs < 0) {
+              firstFireMs = state.elapsedMs;
+            }
+          } else if (cue.kind === 'hit') {
+            totalHitCues += 1;
+            if (firstHitMs < 0) {
+              firstHitMs = state.elapsedMs;
+            }
+          }
+        }
+
+        if (state.sparks.length > 0) sawSparks = true;
+        if (state.hitPopups.length > 0) sawHitPopups = true;
+        if (state.projectiles.length > 0) sawProjectiles = true;
+
+        // Direct zero-adapter render check into src/render/turretVisuals.ts
+        if (tick % 6 === 0 && state.turretDef !== null) {
+          drawTurretBarrelProfile(
+            gfx.g,
+            SHOWCASE_TURRET_X,
+            SHOWCASE_TURRET_Y,
+            state.aimAngle,
+            state.recoilPx,
+            state.turretDef.delivery,
+            state.heatRatio,
+            state.heatRatio >= 0.7,
+            true,
+            1,
+          );
+          for (const proj of state.projectiles) {
+            drawDeliveryProjectile(gfx.g, proj, true, 1, state.elapsedMs);
+          }
+          for (const zone of state.burnZones) {
+            drawBurnZone(gfx.g, zone, true, 1, state.elapsedMs);
+          }
+        }
+      }
+
+      expect(firstFireMs).toBeGreaterThan(0);
+      expect(firstFireMs).toBeLessThanOrEqual(1500);
+      expect(firstHitMs).toBeGreaterThan(0);
+      expect(firstHitMs).toBeLessThanOrEqual(1500);
+      expect(totalFireCues).toBeGreaterThanOrEqual(3);
+      expect(totalHitCues).toBeGreaterThanOrEqual(3);
+      expect(sawSparks).toBe(true);
+      expect(sawHitPopups).toBe(true);
+      expect(sawProjectiles).toBe(true);
+      expect(gfx.triangleCount).toBeGreaterThan(0);
+      expect(gfx.nonFiniteArgs).toBe(0);
+    },
+  );
+
+  it('produces bit-for-bit deterministic render snapshots and audio cues across independent runs', () => {
+    for (const def of TURRETS) {
+      const a = new TurretShowcaseController();
+      const b = new TurretShowcaseController();
+      a.open(def.id, 'preview');
+      b.open(def.id, 'preview');
+
+      for (let i = 0; i < 90; i += 1) {
+        const cuesA = a.step(20);
+        const cuesB = b.step(20);
+        expect(cuesA).toEqual(cuesB);
+      }
+      expect(a.getRenderState()).toEqual(b.getRenderState());
+    }
+  });
+});
+
+describe('delivery-specific mechanics verification', () => {
+  it('mawbore (breach_scatter) launches 5 simultaneous fanned pellets into close-range dummies with knockback', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('mawbore', 'preview');
+
+    const startDummies = ctrl.getRenderState().dummies;
+    for (const d of startDummies) {
+      expect(d.y).toBeGreaterThanOrEqual(SHOWCASE_TURRET_Y - 190);
+      expect(d.y).toBeLessThanOrEqual(SHOWCASE_TURRET_Y - 120);
+    }
+
+    let sawFivePelletVolley = false;
+    let maxDisplacement = 0;
+    const anchorById = new Map(startDummies.map((d) => [d.id, { x: d.x, y: d.y }]));
+
+    for (let tick = 0; tick < 90; tick += 1) {
+      const cues = ctrl.step(16);
+      const state = ctrl.getRenderState();
+      if (cues.some((c) => c.kind === 'fire')) {
+        expect(state.projectiles.length).toBeGreaterThanOrEqual(5);
+        const recent = state.projectiles.slice(-5);
+        const angles = new Set(recent.map((p) => Number(Math.atan2(p.vy, p.vx).toFixed(3))));
+        expect(angles.size).toBe(5);
+        sawFivePelletVolley = true;
+      }
+      for (const d of state.dummies) {
+        const anchor = anchorById.get(d.id)!;
+        const disp = Math.hypot(d.x - anchor.x, d.y - anchor.y);
+        if (disp > maxDisplacement) {
+          maxDisplacement = disp;
+        }
+      }
+    }
+
+    expect(sawFivePelletVolley).toBe(true);
+    expect(maxDisplacement).toBeGreaterThan(5);
+  });
+
+  it('ridgebreaker (pierce_slug) threads armored center column with piercedCount >= 2 and strong knockback', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ridgebreaker', 'unlock');
+
+    const initial = ctrl.getRenderState();
+    const armoredDummies = initial.dummies.filter((d) => d.armored && d.shieldRatio === 1);
+    expect(armoredDummies.length).toBeGreaterThanOrEqual(1);
+
+    const anchorById = new Map(initial.dummies.map((d) => [d.id, { x: d.x, y: d.y }]));
+    let maxPiercedCountProj = 0;
+    let maxPiercedCountCue = 0;
+    let maxKnockbackPx = 0;
+    let sawArmorMitigatedHit = false;
+    let maxRecoilPx = 0;
+
+    for (let tick = 0; tick < 120; tick += 1) {
+      const cues = ctrl.step(16);
+      const state = ctrl.getRenderState();
+      maxRecoilPx = Math.max(maxRecoilPx, state.recoilPx);
+
+      for (const p of state.projectiles) {
+        if ((p.piercedCount ?? 0) > maxPiercedCountProj) {
+          maxPiercedCountProj = p.piercedCount ?? 0;
+        }
+      }
+      for (const cue of cues) {
+        if (cue.kind === 'hit') {
+          if (cue.piercedCount > maxPiercedCountCue) {
+            maxPiercedCountCue = cue.piercedCount;
+          }
+          if (cue.armorMitigated) {
+            sawArmorMitigatedHit = true;
+          }
+        }
+      }
+      for (const d of state.dummies) {
+        const anchor = anchorById.get(d.id)!;
+        const disp = Math.hypot(d.x - anchor.x, d.y - anchor.y);
+        if (disp > maxKnockbackPx) {
+          maxKnockbackPx = disp;
+        }
+      }
+    }
+
+    expect(maxPiercedCountProj).toBeGreaterThanOrEqual(2);
+    expect(maxPiercedCountCue).toBeGreaterThanOrEqual(2);
+    expect(maxKnockbackPx).toBeGreaterThanOrEqual(12);
+    expect(maxRecoilPx).toBeGreaterThanOrEqual(10);
+    expect(sawArmorMitigatedHit).toBe(true);
+  });
+
+  it('ashlance (escalating_lance) ramps damage strictly upward across pierced targets (hit2 > hit1, backline flash)', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ashlance', 'unlock');
+
+    const initial = ctrl.getRenderState();
+    expect(initial.dummies.some((d) => d.armored && d.shieldRatio === 1)).toBe(true);
+
+    const firstShotHits: Array<Extract<ShowcaseAudioCue, { readonly kind: 'hit' }>> = [];
+    let fireCount = 0;
+
+    for (let tick = 0; tick < 60; tick += 1) {
+      const cues = ctrl.step(16);
+      for (const cue of cues) {
+        if (cue.kind === 'fire') {
+          fireCount += 1;
+        } else if (cue.kind === 'hit' && fireCount === 1) {
+          firstShotHits.push(cue);
+        }
+      }
+      if (fireCount >= 2) {
+        break;
+      }
+    }
+
+    expect(firstShotHits.length).toBeGreaterThanOrEqual(3);
+    const hit1 = firstShotHits[0]!;
+    const hit2 = firstShotHits[1]!;
+    const hit3 = firstShotHits[2]!;
+    expect(hit1.piercedCount).toBe(0);
+    expect(hit2.piercedCount).toBe(1);
+    expect(hit3.piercedCount).toBe(2);
+    expect(hit2.damage).toBeGreaterThan(hit1.damage);
+    expect(hit3.damage).toBeGreaterThan(hit2.damage);
+    expect(hit3.isCrit).toBe(true);
+  });
+
+  it('cinderlob (delayed_mortar) progresses fuseProgress 0->1, emits mortar_detonate, spawns BurnZone, and burns over time', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('cinderlob', 'preview');
+
+    const fuseSamples: number[] = [];
+    let detonateCue: Extract<ShowcaseAudioCue, { readonly kind: 'mortar_detonate' }> | null = null;
+    let sawActiveBurnZone = false;
+    let maxBurnZoneTicks = 0;
+    let burnHitCues = 0;
+    let totalBurnDamage = 0;
+
+    for (let tick = 0; tick < 160; tick += 1) {
+      const cues = ctrl.step(16);
+      const state = ctrl.getRenderState();
+
+      if (detonateCue === null) {
+        const mortar = state.projectiles.find((p) => p.delivery === 'delayed_mortar');
+        if (mortar && mortar.fuseProgress !== undefined) {
+          fuseSamples.push(mortar.fuseProgress);
+        }
+      }
+
+      for (const cue of cues) {
+        if (cue.kind === 'mortar_detonate' && detonateCue === null) {
+          detonateCue = cue;
+        } else if (cue.kind === 'hit' && cue.isBurn) {
+          burnHitCues += 1;
+          totalBurnDamage += cue.damage;
+        }
+      }
+
+      if (state.burnZones.length > 0) {
+        sawActiveBurnZone = true;
+        maxBurnZoneTicks = Math.max(maxBurnZoneTicks, state.burnZones[0]!.remainingTicks);
+      }
+    }
+
+    expect(fuseSamples.length).toBeGreaterThanOrEqual(10);
+    expect(fuseSamples[0]!).toBe(0);
+    expect(fuseSamples[fuseSamples.length - 1]!).toBeGreaterThan(0.9);
+    for (let i = 1; i < fuseSamples.length; i += 1) {
+      expect(fuseSamples[i]!).toBeGreaterThanOrEqual(fuseSamples[i - 1]!);
+    }
+
+    expect(detonateCue).not.toBeNull();
+    expect(detonateCue!.radius).toBe(60);
+    expect(sawActiveBurnZone).toBe(true);
+    expect(maxBurnZoneTicks).toBeGreaterThan(100);
+    expect(burnHitCues).toBeGreaterThanOrEqual(4);
+    expect(totalBurnDamage).toBeGreaterThan(10);
+  });
+
+  it('tidereel (returning_blade) transitions outbound -> hover -> return, emits blade_phase cues, and deals 134% return damage', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('tidereel', 'preview');
+
+    const observedPhases: string[] = [];
+    const emittedBladeCuePhases: Array<'hover' | 'return'> = [];
+    let outboundHitDamage = 0;
+    let returnHitDamage = 0;
+    let hoverDurationMs = 0;
+
+    for (let tick = 0; tick < 120; tick += 1) {
+      const cues = ctrl.step(16);
+      const state = ctrl.getRenderState();
+
+      const blade = state.projectiles.find((p) => p.delivery === 'returning_blade');
+      if (blade && blade.bladePhase) {
+        if (observedPhases[observedPhases.length - 1] !== blade.bladePhase) {
+          observedPhases.push(blade.bladePhase);
+        }
+        if (blade.bladePhase === 'hover') {
+          hoverDurationMs += 16;
+        }
+      }
+
+      for (const cue of cues) {
+        if (cue.kind === 'blade_phase') {
+          emittedBladeCuePhases.push(cue.phase);
+        } else if (cue.kind === 'hit') {
+          if (cue.isCrit && returnHitDamage === 0) {
+            returnHitDamage = cue.damage;
+          } else if (!cue.isCrit && outboundHitDamage === 0) {
+            outboundHitDamage = cue.damage;
+          }
+        }
+      }
+    }
+
+    expect(observedPhases).toContain('outbound');
+    expect(observedPhases).toContain('hover');
+    expect(observedPhases).toContain('return');
+    expect(observedPhases.indexOf('outbound')).toBeLessThan(observedPhases.indexOf('hover'));
+    expect(observedPhases.indexOf('hover')).toBeLessThan(observedPhases.indexOf('return'));
+    expect(emittedBladeCuePhases).toContain('hover');
+    expect(emittedBladeCuePhases).toContain('return');
+    expect(hoverDurationMs).toBeGreaterThanOrEqual(400);
+    expect(outboundHitDamage).toBeGreaterThan(0);
+    expect(returnHitDamage).toBeGreaterThan(outboundHitDamage * 1.3);
+  });
+
+  it('ashrain (rapid_stream) sustains high cadence with light recoil and sweeps across staggered dummies', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ashrain', 'preview');
+
+    let fireCount = 0;
+    let maxRecoil = 0;
+    let minAim = Infinity;
+    let maxAim = -Infinity;
+
+    for (let tick = 0; tick < 125; tick += 1) {
+      const cues = ctrl.step(16);
+      const state = ctrl.getRenderState();
+      maxRecoil = Math.max(maxRecoil, state.recoilPx);
+      minAim = Math.min(minAim, state.aimAngle);
+      maxAim = Math.max(maxAim, state.aimAngle);
+      fireCount += cues.filter((c) => c.kind === 'fire').length;
+    }
+
+    expect(fireCount).toBeGreaterThanOrEqual(14);
+    expect(maxRecoil).toBeLessThanOrEqual(4.0);
+    expect(maxAim - minAim).toBeGreaterThan(0.45);
+  });
+});
+
+describe('dummy respawn loop, anti-tunneling, manual aim & edge-case resilience', () => {
+  it('respawns killed dummies cleanly after ~550ms so the showcase loops indefinitely', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ridgebreaker', 'preview');
+
+    const diedIds = new Set<number>();
+    const respawnedIds = new Set<number>();
+    const downElapsed = new Map<number, number>();
+
+    for (let tick = 0; tick < 360; tick += 1) {
+      ctrl.step(16);
+      const state = ctrl.getRenderState();
+      assertAllFiniteRenderState(state);
+
+      for (const d of state.dummies) {
+        if (!d.alive) {
+          diedIds.add(d.id);
+          downElapsed.set(d.id, (downElapsed.get(d.id) ?? 0) + 16);
+        } else if (diedIds.has(d.id) && !respawnedIds.has(d.id)) {
+          respawnedIds.add(d.id);
+          expect(d.hpRatio).toBe(1);
+          if (d.armored) {
+            expect(d.shieldRatio).toBe(1);
+          }
+          const downTime = downElapsed.get(d.id) ?? 0;
+          expect(downTime).toBeGreaterThanOrEqual(SHOWCASE_DUMMY_RESPAWN_MS - 32);
+          expect(downTime).toBeLessThanOrEqual(SHOWCASE_DUMMY_RESPAWN_MS + 48);
+        }
+      }
+    }
+
+    expect(diedIds.size).toBeGreaterThanOrEqual(2);
+    expect(respawnedIds.size).toBeGreaterThanOrEqual(2);
+  });
+
+  it('prevents high-speed projectile tunneling even at max clamped 50ms dtMs steps', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ashlance', 'preview');
+
+    const hitDamages: number[] = [];
+    let fireCount = 0;
+
+    for (let tick = 0; tick < 20; tick += 1) {
+      const cues = ctrl.step(50);
+      for (const cue of cues) {
+        if (cue.kind === 'fire') {
+          fireCount += 1;
+        } else if (cue.kind === 'hit' && fireCount === 1) {
+          hitDamages.push(cue.damage);
+        }
+      }
+      if (fireCount >= 2) {
+        break;
+      }
+    }
+
+    expect(hitDamages.length).toBeGreaterThanOrEqual(3);
+    expect(hitDamages[1]!).toBeGreaterThan(hitDamages[0]!);
+    expect(hitDamages[2]!).toBeGreaterThan(hitDamages[1]!);
+  });
+
+  it('steers aimAngle via setManualAim with safe clamping (including bottom corners) and overrides auto-sweep', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ashrain', 'preview');
+
+    // Aim left
+    ctrl.setManualAim(SHOWCASE_LANE_RECT.x + 20, SHOWCASE_LANE_RECT.y + 80);
+    const leftAngle = ctrl.getRenderState().aimAngle;
+    expect(leftAngle).toBeLessThan(-Math.PI * 0.5);
+    expect(leftAngle).toBeGreaterThanOrEqual(SHOWCASE_AIM_MIN_ANGLE);
+
+    // Must stay locked to manual aim while stepping inside the 2400ms hold window
+    for (let i = 0; i < 40; i += 1) {
+      ctrl.step(25); // 1000ms < 2400ms
+    }
+    expect(ctrl.getRenderState().aimAngle).toBeCloseTo(leftAngle, 5);
+
+    // Extreme bottom-left pointer (y > SHOWCASE_TURRET_Y) MUST clamp to left bound, not flip right!
+    ctrl.setManualAim(SHOWCASE_LANE_RECT.x, SHOWCASE_TURRET_Y + 30);
+    expect(ctrl.getRenderState().aimAngle).toBeCloseTo(SHOWCASE_AIM_MIN_ANGLE, 5);
+
+    // Extreme bottom-right pointer MUST clamp to right bound
+    ctrl.setManualAim(SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w, SHOWCASE_TURRET_Y + 30);
+    expect(ctrl.getRenderState().aimAngle).toBeCloseTo(SHOWCASE_AIM_MAX_ANGLE, 5);
+
+    // After manual hold duration expires, auto-sweep resumes
+    for (let i = 0; i < Math.ceil((SHOWCASE_MANUAL_AIM_HOLD_MS + 400) / 50); i += 1) {
+      ctrl.step(50);
+    }
+    expect(ctrl.getRenderState().aimAngle).not.toBeCloseTo(SHOWCASE_AIM_MAX_ANGLE, 2);
+
+    // clearManualAim immediately hands control back to auto-sweep
+    ctrl.setManualAim(SHOWCASE_LANE_RECT.x + 10, SHOWCASE_TURRET_Y + 20);
+    expect(ctrl.getRenderState().aimAngle).toBeCloseTo(SHOWCASE_AIM_MIN_ANGLE, 5);
+    ctrl.clearManualAim();
+    ctrl.step(50);
+    expect(ctrl.getRenderState().aimAngle).toBeGreaterThan(SHOWCASE_AIM_MIN_ANGLE);
+  });
+
+  it('steers cinderlob mortar landing reticle to the manual pointer location', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('cinderlob', 'preview');
+
+    const aimX = SHOWCASE_LANE_RECT.x + 90;
+    const aimY = SHOWCASE_LANE_RECT.y + 90;
+    ctrl.setManualAim(aimX, aimY);
+
+    let firedTargetX: number | undefined;
+    let firedTargetY: number | undefined;
+    for (let tick = 0; tick < 20; tick += 1) {
+      ctrl.step(16);
+      const mortar = ctrl.getRenderState().projectiles.find((p) => p.delivery === 'delayed_mortar');
+      if (mortar) {
+        firedTargetX = mortar.targetX;
+        firedTargetY = mortar.targetY;
+        break;
+      }
+    }
+
+    expect(firedTargetX).toBeCloseTo(aimX, 1);
+    expect(firedTargetY).toBeCloseTo(aimY, 1);
+  });
+
+  it('resets state cleanly on close(), ignores extreme/NaN dtMs and pointers, and isolates re-open', () => {
+    const ctrl = new TurretShowcaseController();
+    // Stepping while closed is a clean no-op
+    expect(ctrl.isOpen()).toBe(false);
+    expect(ctrl.step(16)).toEqual([]);
+    expect(ctrl.getRenderState().open).toBe(false);
+    expect(ctrl.getRenderState().turretDef).toBeNull();
+
+    ctrl.open('cinderlob', 'unlock');
+    for (let i = 0; i < 60; i += 1) {
+      ctrl.step(16);
+    }
+    expect(ctrl.getRenderState().elapsedMs).toBeGreaterThan(0);
+
+    // Adversarial dtMs & manual aim inputs
+    const beforeElapsed = ctrl.getRenderState().elapsedMs;
+    expect(ctrl.step(NaN)).toEqual([]);
+    expect(ctrl.step(-50)).toEqual([]);
+    expect(ctrl.step(0)).toEqual([]);
+    expect(ctrl.step(Number.POSITIVE_INFINITY)).toEqual([]);
+    expect(ctrl.step(Number.NEGATIVE_INFINITY)).toEqual([]);
+    expect(ctrl.getRenderState().elapsedMs).toBe(beforeElapsed);
+
+    ctrl.setManualAim(NaN, 300);
+    ctrl.setManualAim(270, Number.POSITIVE_INFINITY);
+    assertAllFiniteRenderState(ctrl.getRenderState());
+
+    // Huge dtMs is strictly clamped to 50ms
+    ctrl.step(999_999);
+    expect(ctrl.getRenderState().elapsedMs - beforeElapsed).toBeLessThanOrEqual(50.001);
+    assertAllFiniteRenderState(ctrl.getRenderState());
+
+    // Re-opening a different turret resets all previous projectiles/burnZones/elapsedMs
+    ctrl.open('ashrain', 'preview');
+    const reopened = ctrl.getRenderState();
+    expect(reopened.open).toBe(true);
+    expect(reopened.mode).toBe('preview');
+    expect(reopened.turretDef?.id).toBe('ashrain');
+    expect(reopened.elapsedMs).toBe(0);
+    expect(reopened.projectiles).toHaveLength(0);
+    expect(reopened.burnZones).toHaveLength(0);
+    expect(reopened.sparks).toHaveLength(0);
+    expect(reopened.hitPopups).toHaveLength(0);
+
+    // close() resets cleanly
+    ctrl.close();
+    expect(ctrl.isOpen()).toBe(false);
+    expect(ctrl.getTurretId()).toBeNull();
+    expect(ctrl.getTurretDef()).toBeNull();
+    expect(ctrl.getStatBars()).toEqual([]);
+    const closedState = ctrl.getRenderState();
+    expect(closedState.open).toBe(false);
+    expect(closedState.dummies).toEqual([]);
+    expect(closedState.projectiles).toEqual([]);
+    expect(closedState.burnZones).toEqual([]);
+    expect(closedState.rings).toEqual([]);
+    expect(closedState.sparks).toEqual([]);
+    expect(closedState.hitPopups).toEqual([]);
+    expect(ctrl.step(16)).toEqual([]);
+
+    // setManualAim while closed must not leak into subsequent open()
+    ctrl.setManualAim(SHOWCASE_LANE_RECT.x + 10, SHOWCASE_TURRET_Y + 20);
+    ctrl.open('ridgebreaker', 'preview');
+    expect(ctrl.getRenderState().aimAngle).toBeCloseTo(-Math.PI * 0.5, 5);
+  });
+
+  it('returns isolated read-only snapshots from getRenderState() that do not mutate across steps', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('cinderlob', 'preview');
+
+    // Step until mortar projectile is airborne
+    let snap1 = ctrl.getRenderState();
+    for (let i = 0; i < 15; i += 1) {
+      ctrl.step(16);
+      snap1 = ctrl.getRenderState();
+      if (snap1.projectiles.length > 0) {
+        break;
+      }
+    }
+    expect(snap1.projectiles.length).toBe(1);
+    const snap1Fuse = snap1.projectiles[0]!.fuseProgress!;
+    const snap1Y = snap1.projectiles[0]!.y;
+
+    ctrl.step(50);
+    const snap2 = ctrl.getRenderState();
+    expect(snap2.projectiles.length).toBe(1);
+    expect(snap2.projectiles[0]!.fuseProgress!).toBeGreaterThan(snap1Fuse);
+    expect(snap2.projectiles[0]!.y).not.toBe(snap1Y);
+    // Original snapshot must retain its exact prior values
+    expect(snap1.projectiles[0]!.fuseProgress).toBe(snap1Fuse);
+    expect(snap1.projectiles[0]!.y).toBe(snap1Y);
+  });
+
+  it('cinderlob burn zones decay monotonically and expire cleanly after ~2.4s', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('cinderlob', 'preview');
+
+    // Aim center for first mortar detonation, then redirect far left so zone 1 ages out undisturbed
+    let firstZoneCenter: { x: number; y: number } | null = null;
+    for (let tick = 0; tick < 50; tick += 1) {
+      ctrl.step(16);
+      const zones = ctrl.getRenderState().burnZones;
+      if (zones.length > 0) {
+        firstZoneCenter = { x: zones[0]!.x, y: zones[0]!.y };
+        break;
+      }
+    }
+    expect(firstZoneCenter).not.toBeNull();
+
+    // Redirect subsequent shots to far-left corner so we can track the initial center zone expiring
+    let prevTicks = Infinity;
+    let initialZoneExpired = false;
+    for (let tick = 0; tick < 180; tick += 1) {
+      ctrl.setManualAim(SHOWCASE_LANE_RECT.x + 52, SHOWCASE_LANE_RECT.y + 56);
+      ctrl.step(16);
+      const match = ctrl
+        .getRenderState()
+        .burnZones.find(
+          (z) =>
+            Math.abs(z.x - firstZoneCenter!.x) < 1 && Math.abs(z.y - firstZoneCenter!.y) < 1,
+        );
+      if (match) {
+        expect(match.remainingTicks).toBeLessThan(prevTicks);
+        prevTicks = match.remainingTicks;
+      } else {
+        initialZoneExpired = true;
+        break;
+      }
+    }
+
+    expect(initialZoneExpired).toBe(true);
+  });
+
+  it('cycles barrel heat smoothly between cool and redline over 15s without permanent slowdown across all 6 turrets', () => {
+    for (const def of TURRETS) {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open(def.id, 'preview');
+
+      let firesFirst5s = 0;
+      let firesLast5s = 0;
+      let minHeatLate = 1;
+      let maxHeatLate = 0;
+      const killedIds = new Set<number>();
+      const prevAlive = new Map<number, boolean>();
+
+      for (let tick = 0; tick < 938; tick += 1) {
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        assertAllFiniteRenderState(state);
+        const sec = state.elapsedMs * 0.001;
+        for (const cue of cues) {
+          if (cue.kind === 'fire') {
+            if (sec <= 5) {
+              firesFirst5s += 1;
+            } else if (sec > 10) {
+              firesLast5s += 1;
+            }
+          }
+        }
+        if (sec >= 8) {
+          minHeatLate = Math.min(minHeatLate, state.heatRatio);
+          maxHeatLate = Math.max(maxHeatLate, state.heatRatio);
+        }
+        for (const d of state.dummies) {
+          if (prevAlive.get(d.id) === true && !d.alive) {
+            killedIds.add(d.id);
+          }
+          prevAlive.set(d.id, d.alive);
+        }
+      }
+
+      // Every turret must visibly cycle barrel glow from cool (<0.45) to redline (>=0.75) in steady state
+      expect(minHeatLate).toBeLessThan(0.45);
+      expect(maxHeatLate).toBeGreaterThanOrEqual(0.75);
+      // Fire cadence must not permanently degrade in the 10-15s window
+      expect(firesLast5s).toBeGreaterThanOrEqual(Math.floor(firesFirst5s * 0.8));
+      // All 4 dummies must be engaged & cycled through kills/respawns in idle demo
+      expect(killedIds.size).toBe(4);
+    }
+  });
+
+  it('keeps fire cadence consistent between 16ms and 50ms frame steps across all 6 turrets', () => {
+    for (const def of TURRETS) {
+      const ctrl16 = new TurretShowcaseController();
+      const ctrl50 = new TurretShowcaseController();
+      ctrl16.open(def.id, 'preview');
+      ctrl50.open(def.id, 'preview');
+
+      let fires16 = 0;
+      let fires50 = 0;
+      for (let i = 0; i < 250; i += 1) {
+        fires16 += ctrl16.step(16).filter((c) => c.kind === 'fire').length;
+      }
+      for (let i = 0; i < 80; i += 1) {
+        fires50 += ctrl50.step(50).filter((c) => c.kind === 'fire').length;
+      }
+      expect(Math.abs(fires50 - fires16)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('launches tidereel returning_blade strictly along manual aimAngle with unclipped edge return arcs', () => {
+    const testPointers: ReadonlyArray<readonly [number, number]> = [
+      [150, 420],
+      [60, 500],
+      [480, 460],
+      [SHOWCASE_LANE_RECT.x + 10, SHOWCASE_LANE_RECT.y + 16],
+      [SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w - 10, SHOWCASE_LANE_RECT.y + 16],
+    ];
+
+    for (const [px, py] of testPointers) {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('tidereel', 'preview');
+      ctrl.setManualAim(px, py);
+
+      let checkedOutbound = false;
+      let checkedReturnTransitionVel = false;
+      let returnFrames = 0;
+      let wallClampedFrames = 0;
+
+      for (let tick = 0; tick < 140; tick += 1) {
+        ctrl.setManualAim(px, py);
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        assertAllFiniteRenderState(state);
+
+        for (const p of state.projectiles) {
+          if (p.bladePhase === 'outbound' && Math.hypot(p.vx, p.vy) > 1) {
+            const degDiff = Math.abs(Math.atan2(p.vy, p.vx) - state.aimAngle) * (180 / Math.PI);
+            expect(degDiff).toBeLessThan(0.5);
+            checkedOutbound = true;
+          }
+          if (p.bladePhase === 'return') {
+            returnFrames += 1;
+            if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'return')) {
+              expect(Math.hypot(p.vx, p.vy)).toBeGreaterThan(100);
+              checkedReturnTransitionVel = true;
+            }
+            if (
+              p.x <= SHOWCASE_LANE_RECT.x + 16.01 ||
+              p.x >= SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w - 16.01 ||
+              p.y <= SHOWCASE_LANE_RECT.y + 16.01 ||
+              p.y >= SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h - 16.01
+            ) {
+              wallClampedFrames += 1;
+            }
+          }
+        }
+      }
+
+      expect(checkedOutbound).toBe(true);
+      expect(checkedReturnTransitionVel).toBe(true);
+      expect(returnFrames).toBeGreaterThan(10);
+      expect(wallClampedFrames).toBe(0);
+    }
+  });
+
+  it('keeps cinderlob reticle, blast rings, and BurnZone strictly inside SHOWCASE_LANE_RECT even on corner manual aim, with full ticks on spawn frame', () => {
+    const laneLeft = SHOWCASE_LANE_RECT.x;
+    const laneRight = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w;
+    const laneTop = SHOWCASE_LANE_RECT.y;
+    const laneBottom = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h;
+
+    const corners: ReadonlyArray<readonly [number, number]> = [
+      [laneLeft, laneTop],
+      [laneRight, laneTop],
+      [laneLeft, SHOWCASE_TURRET_Y - 80],
+      [laneRight, SHOWCASE_TURRET_Y - 80],
+    ];
+
+    for (const [cx, cy] of corners) {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('cinderlob', 'preview');
+      let sawFullSpawnTicks = false;
+
+      for (let tick = 0; tick < 60; tick += 1) {
+        ctrl.setManualAim(cx, cy);
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        assertAllFiniteRenderState(state);
+
+        for (const m of state.projectiles) {
+          const reticleExtent = (m.blastRadius ?? 60) + 4;
+          expect(m.targetX! - reticleExtent).toBeGreaterThanOrEqual(laneLeft);
+          expect(m.targetX! + reticleExtent).toBeLessThanOrEqual(laneRight);
+          expect(m.targetY! - reticleExtent).toBeGreaterThanOrEqual(laneTop);
+          expect(m.targetY! + reticleExtent).toBeLessThanOrEqual(laneBottom);
+        }
+        for (const z of state.burnZones) {
+          expect(z.x - z.radius).toBeGreaterThanOrEqual(laneLeft);
+          expect(z.x + z.radius).toBeLessThanOrEqual(laneRight);
+          expect(z.y - z.radius).toBeGreaterThanOrEqual(laneTop);
+          expect(z.y + z.radius).toBeLessThanOrEqual(laneBottom);
+        }
+        for (const r of state.rings) {
+          expect(r.x - r.radius).toBeGreaterThanOrEqual(laneLeft);
+          expect(r.x + r.radius).toBeLessThanOrEqual(laneRight);
+          expect(r.y - r.radius).toBeGreaterThanOrEqual(laneTop);
+          expect(r.y + r.radius).toBeLessThanOrEqual(laneBottom);
+        }
+        if (cues.some((c) => c.kind === 'mortar_detonate')) {
+          const latestZone = state.burnZones[state.burnZones.length - 1]!;
+          expect(latestZone.remainingTicks).toBe(latestZone.maxTicks);
+          sawFullSpawnTicks = true;
+        }
+      }
+      expect(sawFullSpawnTicks).toBe(true);
+    }
+  });
+
+  it('handles runtime-invalid turretId in open() safely without throwing or corrupting open state', () => {
+    const ctrl = new TurretShowcaseController();
+    const invalidId = 'nonexistent_turret' as unknown as TurretId;
+
+    expect(() => ctrl.open(invalidId, 'unlock')).not.toThrow();
+    expect(ctrl.isOpen()).toBe(false);
+    expect(ctrl.getTurretId()).toBeNull();
+    expect(ctrl.getTurretDef()).toBeNull();
+    expect(ctrl.getRenderState().open).toBe(false);
+
+    // Must also cleanly reset an already-open controller instead of leaving stale state
+    ctrl.open('ridgebreaker', 'unlock');
+    ctrl.step(50);
+    expect(ctrl.isOpen()).toBe(true);
+
+    expect(() => ctrl.open(invalidId, 'preview')).not.toThrow();
+    expect(ctrl.isOpen()).toBe(false);
+    expect(ctrl.getTurretId()).toBeNull();
+    expect(ctrl.getTurretDef()).toBeNull();
+    expect(ctrl.getRenderState().dummies).toEqual([]);
+    expect(ctrl.step(16)).toEqual([]);
+  });
+
+  it('guards open() and getDeliveryBadgeText() against prototype-chain keys (toString, constructor)', () => {
+    const prototypeKeys = ['toString', 'constructor', '__proto__', 'valueOf'] as const;
+    const fallbackBadge = getDeliveryBadgeText('rapid_stream');
+
+    for (const key of prototypeKeys) {
+      expect(() => getDeliveryBadgeText(key as unknown as TurretDelivery)).not.toThrow();
+      expect(getDeliveryBadgeText(key as unknown as TurretDelivery)).toBe(fallbackBadge);
+
+      const ctrl = new TurretShowcaseController();
+      expect(() => ctrl.open(key as unknown as TurretId, 'unlock')).not.toThrow();
+      expect(ctrl.isOpen()).toBe(false);
+      expect(ctrl.getTurretId()).toBeNull();
+      expect(ctrl.getTurretDef()).toBeNull();
+      expect(ctrl.getRenderState().open).toBe(false);
+
+      // Must also cleanly close an already-active showcase on prototype-chain keys
+      ctrl.open('ashlance', 'preview');
+      ctrl.step(50);
+      expect(ctrl.isOpen()).toBe(true);
+
+      expect(() => ctrl.open(key as unknown as TurretId, 'preview')).not.toThrow();
+      expect(ctrl.isOpen()).toBe(false);
+      expect(ctrl.getTurretId()).toBeNull();
+      expect(ctrl.getTurretDef()).toBeNull();
+      expect(ctrl.getRenderState().dummies).toEqual([]);
+      expect(ctrl.step(16)).toEqual([]);
+    }
+  });
+
+  it('reuses canonical getTurretFeelProfile recoilImpulsePx on initial shot across all 6 turrets', () => {
+    for (const def of TURRETS) {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open(def.id, 'preview');
+
+      let firstFireRecoil = -1;
+      for (let tick = 0; tick < 20; tick += 1) {
+        const cues = ctrl.step(16);
+        if (cues.some((c) => c.kind === 'fire')) {
+          firstFireRecoil = ctrl.getRenderState().recoilPx;
+          break;
+        }
+      }
+
+      expect(firstFireRecoil).toBeCloseTo(getTurretFeelProfile(def.delivery).recoilImpulsePx, 5);
+    }
+  });
+
+  it('returns a cached frozen CLOSED_RENDER_STATE when closed without per-call allocation', () => {
+    const ctrl = new TurretShowcaseController();
+    const closedA = ctrl.getRenderState();
+    const closedB = ctrl.getRenderState();
+
+    expect(closedA).toBe(closedB);
+    expect(Object.isFrozen(closedA)).toBe(true);
+    expect(Object.isFrozen(closedA.dummies)).toBe(true);
+    expect(Object.isFrozen(closedA.projectiles)).toBe(true);
+
+    ctrl.open('cinderlob', 'unlock');
+    ctrl.step(50);
+    ctrl.close();
+
+    const closedAfter = ctrl.getRenderState();
+    expect(closedAfter).toBe(closedA);
+    expect(closedAfter.open).toBe(false);
+    expect(closedAfter.mode).toBe('preview');
+  });
+
+  it('maintains strict zero-bleed SHOWCASE_LANE_RECT containment across all 6 turrets under extreme corner/wall aim', () => {
+    const laneLeft = SHOWCASE_LANE_RECT.x;
+    const laneRight = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w;
+    const laneTop = SHOWCASE_LANE_RECT.y;
+
+    const extremeTargets: ReadonlyArray<readonly [number, number]> = [
+      [laneLeft, laneTop],
+      [laneRight, laneTop],
+      [laneLeft, SHOWCASE_TURRET_Y + 24],
+      [laneRight, SHOWCASE_TURRET_Y + 24],
+    ];
+
+    for (const def of TURRETS) {
+      for (const [tx, ty] of extremeTargets) {
+        const ctrl = new TurretShowcaseController();
+        ctrl.open(def.id, 'preview');
+        let observedProjectiles = 0;
+        let observedSparks = 0;
+
+        for (let tick = 0; tick < 90; tick += 1) {
+          ctrl.setManualAim(tx, ty);
+          ctrl.step(tick % 3 === 0 ? 50 : 16);
+          const state = ctrl.getRenderState();
+          assertAllFiniteRenderState(state);
+          observedProjectiles += state.projectiles.length;
+          observedSparks += state.sparks.length;
+        }
+
+        expect(observedProjectiles).toBeGreaterThan(0);
+        expect(observedSparks).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('keeps top-column kill rings strictly inside SHOWCASE_LANE_RECT while preserving full-size (64px) mortar blast rings', () => {
+    // 1. Kill ridgebreaker top-column dummy (id 3, y=276) under upward knockback -> kill ring stays strictly inside lane
+    const rail = new TurretShowcaseController();
+    rail.open('ridgebreaker', 'preview');
+    let observedTopKillRing = false;
+    for (let tick = 0; tick < 180; tick += 1) {
+      rail.setManualAim(SHOWCASE_TURRET_X, SHOWCASE_LANE_RECT.y + 40);
+      rail.step(16);
+      const state = rail.getRenderState();
+      assertAllFiniteRenderState(state);
+      if (state.rings.some((r) => r.y < SHOWCASE_LANE_RECT.y + 70)) {
+        observedTopKillRing = true;
+      }
+    }
+    expect(observedTopKillRing).toBe(true);
+
+    // 2. Mortar detonation at corner retains full 64px outer blast ring maxRadius inside lane
+    const mortar = new TurretShowcaseController();
+    mortar.open('cinderlob', 'preview');
+    let maxMortarBlastRing = 0;
+    for (let tick = 0; tick < 60; tick += 1) {
+      mortar.setManualAim(SHOWCASE_LANE_RECT.x, SHOWCASE_LANE_RECT.y);
+      mortar.step(16);
+      const state = mortar.getRenderState();
+      assertAllFiniteRenderState(state);
+      for (const r of state.rings) {
+        maxMortarBlastRing = Math.max(maxMortarBlastRing, r.maxRadius);
+      }
+    }
+    expect(maxMortarBlastRing).toBe(64);
+  });
+});

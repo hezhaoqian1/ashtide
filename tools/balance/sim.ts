@@ -327,6 +327,7 @@ interface ActiveEnemy {
   snareTimer: number;
   snareSpeedMult: number;
   readonly isOffspring: boolean;
+  readonly summonerBossId?: number;
   alive: boolean;
   readonly tidebringer?: TidebringerDef;
   tbPhaseIdx: number;
@@ -1463,6 +1464,7 @@ function enemyThreatScore(
   profile: SkillProfile,
   mods?: CompiledCardMods,
   nextShotIsOdd: boolean | null = null,
+  activeTetherBossId = -1,
 ): number {
   const proximity = (ROAD_LENGTH - enemy.x) / ROAD_LENGTH;
   let score = proximity * 2.5 + enemy.def.threatWeight * 0.25;
@@ -1480,6 +1482,13 @@ function enemyThreatScore(
   }
   if (enemy.def.archetype === 'splitter' && enemy.x < 320) {
     score += 0.8;
+  }
+  if (activeTetherBossId >= 0 && profile !== 'novice') {
+    if (enemy.summonerBossId === activeTetherBossId) {
+      score += profile === 'ace' ? 2.6 : 1.9;
+    } else if (enemy.id === activeTetherBossId) {
+      score -= profile === 'ace' ? 1.1 : 0.7;
+    }
   }
   if (mods !== undefined && profile !== 'novice') {
     const liveSpeed = getLiveEnemySpeed(enemy);
@@ -1552,6 +1561,27 @@ function selectTargetForTurret(
     return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
   }
 
+  let activeTetherBossId = -1;
+  for (let i = 0; i < enemies.length; i++) {
+    const b = enemies[i];
+    if (b === undefined || !b.alive || b.tidebringer === undefined) {
+      continue;
+    }
+    const tether = b.tidebringer.phases[b.tbPhaseIdx]?.shieldTether;
+    if (tether !== undefined && tether.bossDamageReduction > 0 && tether.maxLinks > 0) {
+      for (let j = 0; j < enemies.length; j++) {
+        const esc = enemies[j];
+        if (esc !== undefined && esc.alive && esc.summonerBossId === b.id) {
+          activeTetherBossId = b.id;
+          break;
+        }
+      }
+      if (activeTetherBossId >= 0) {
+        break;
+      }
+    }
+  }
+
   if (profile === 'tactical') {
     let bestScore = -Infinity;
     for (let i = 0; i < enemies.length; i++) {
@@ -1559,7 +1589,7 @@ function selectTargetForTurret(
       if (e === undefined || !e.alive || !isWithinTurretRange(e, range)) {
         continue;
       }
-      let score = enemyThreatScore(e, profile, mods, nextShotIsOdd);
+      let score = enemyThreatScore(e, profile, mods, nextShotIsOdd, activeTetherBossId);
       switch (turret.delivery) {
         case 'breach_scatter': {
           if (e.x > e.stopRange + 20) {
@@ -1689,7 +1719,7 @@ function selectTargetForTurret(
             for (let h = 0; h < maxHits; h++) {
               const hit = lineScratch[h];
               if (hit !== undefined) {
-                lineScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd);
+                lineScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd, activeTetherBossId);
               }
             }
           }
@@ -1733,14 +1763,14 @@ function selectTargetForTurret(
             }
             const perp = Math.abs(-other.x * sinA + other.y * cosA);
             if (perp <= RAY_HIT_RADIUS) {
-              bonusScore += enemyThreatScore(other, 'ace', mods, nextShotIsOdd) * 0.12;
+              bonusScore += enemyThreatScore(other, 'ace', mods, nextShotIsOdd, activeTetherBossId) * 0.12;
               extraHits += 1;
               if (extraHits >= maxExtra) {
                 break;
               }
             }
           }
-          const lineScore = enemyThreatScore(cand, 'ace', mods, nextShotIsOdd) + bonusScore;
+          const lineScore = enemyThreatScore(cand, 'ace', mods, nextShotIsOdd, activeTetherBossId) + bonusScore;
           if (lineScore > bestLineScore) {
             bestLineScore = lineScore;
             bestEnemy = cand;
@@ -1817,7 +1847,7 @@ function selectTargetForTurret(
             if (hit === undefined) {
               continue;
             }
-            lineScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd) * (1 + h * ramp);
+            lineScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd, activeTetherBossId) * (1 + h * ramp);
           }
         }
         if (lineScore > bestLineScore) {
@@ -1896,7 +1926,7 @@ function selectTargetForTurret(
           const otherSpeed = getLiveEnemySpeed(other) * speedMult * otherSnare;
           const ox = predictEnemyX(other, speedMult, discreteFuseSec);
           const dist = Math.hypot(ox - predX, other.y - predY);
-          const threat = enemyThreatScore(other, 'ace', mods, nextShotIsOdd);
+          const threat = enemyThreatScore(other, 'ace', mods, nextShotIsOdd, activeTetherBossId);
           if (dist <= blastCheckR) {
             directScore += threat;
           } else if (
@@ -1908,7 +1938,8 @@ function selectTargetForTurret(
             burnPathScore += threat * 0.45;
           }
         }
-        const clusterScore = (directScore + burnPathScore) * frontUrgency;
+        const burnOverlapMult = overlapsFreshBurn && cand.tidebringer === undefined ? 0.72 : 1.0;
+        const clusterScore = (directScore * burnOverlapMult + burnPathScore) * frontUrgency;
         if (clusterScore > bestClusterScore) {
           bestClusterScore = clusterScore;
           bestEnemy = cand;
@@ -1974,7 +2005,7 @@ function selectTargetForTurret(
                   ? Math.max(1.0, distMult)
                   : distMult * distMult;
             const centerBonus = other.id === cand.id ? 1.25 : 1.0;
-            coneScore += enemyThreatScore(other, 'ace', mods, nextShotIsOdd) * weight * centerBonus;
+            coneScore += enemyThreatScore(other, 'ace', mods, nextShotIsOdd, activeTetherBossId) * weight * centerBonus;
           }
         }
         if (hasImminentMelee && !coversImminent) {
@@ -2068,14 +2099,14 @@ function selectTargetForTurret(
         for (let h = 0; h < maxOut; h++) {
           const hit = lineScratch[h];
           if (hit !== undefined) {
-            bladeScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd);
+            bladeScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd, activeTetherBossId);
           }
         }
         const maxRet = Math.min(effectivePierce, returnCandidates.length);
         for (let h = 0; h < maxRet; h++) {
           const hit = returnCandidates[h];
           if (hit !== undefined) {
-            bladeScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd) * retMult;
+            bladeScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd, activeTetherBossId) * retMult;
           }
         }
         if (bladeScore > bestBladeScore) {
@@ -2102,7 +2133,7 @@ function selectTargetForTurret(
     if (e === undefined || !e.alive || !isWithinTurretRange(e, range)) {
       continue;
     }
-    const score = enemyThreatScore(e, 'ace', mods, nextShotIsOdd);
+    const score = enemyThreatScore(e, 'ace', mods, nextShotIsOdd, activeTetherBossId);
     if (score > bestScore) {
       bestScore = score;
       bestEnemy = e;
@@ -2357,7 +2388,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
     const effectiveSpawnYLimit = SPAWN_Y_LIMIT * mods.spawnWidthMult;
 
-    const spawnEnemy = (def: AshlingDef, x: number, y: number, isOffspring = false): void => {
+    const spawnEnemy = (
+      def: AshlingDef,
+      x: number,
+      y: number,
+      isOffspring = false,
+      summonerBossId?: number,
+    ): void => {
       const scaledHp = def.hp * tide.hpScale * mods.enemyHpMult;
       const scaledShield = def.shield * tide.hpScale * mods.enemyHpMult;
       enemies.push({
@@ -2372,6 +2409,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         snareTimer: 0,
         snareSpeedMult: 1,
         isOffspring,
+        ...(summonerBossId !== undefined ? { summonerBossId } : {}),
         alive: true,
         tbPhaseIdx: 0,
         tbStaggerTimer: 0,
@@ -2408,7 +2446,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       };
       const pressureInterval =
         p0.pressure !== undefined && 'intervalSec' in p0.pressure ? p0.pressure.intervalSec : 0;
-      enemies.push({
+      const bossEnemy: ActiveEnemy = {
         id: nextEnemyId++,
         def: synthDef,
         x: ROAD_LENGTH,
@@ -2433,16 +2471,18 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         knockbackResist: p0.knockbackResist,
         moveSpeedBase: p0.speed,
         stopRange: p0.stopRange,
-      });
+      };
+      enemies.push(bossEnemy);
       if (p0.summon !== undefined && p0.summon.onEnterCount > 0) {
         const escortDef = ashlingById.get(p0.summon.ashlingId);
         if (escortDef !== undefined) {
-          for (let s = 0; s < p0.summon.onEnterCount; s++) {
+          const toSpawn = Math.min(p0.summon.onEnterCount, p0.summon.maxTotalSummons);
+          for (let s = 0; s < toSpawn; s++) {
             const side = s % 2 === 0 ? -1 : 1;
             const sy = clamp(side * p0.summon.flankOffset, -SPAWN_Y_LIMIT, SPAWN_Y_LIMIT);
-            spawnEnemy(escortDef, ROAD_LENGTH, sy, false);
+            spawnEnemy(escortDef, ROAD_LENGTH, sy, false, bossEnemy.id);
           }
-          enemies[enemies.length - 1 - p0.summon.onEnterCount]!.tbSummonsUsed += p0.summon.onEnterCount;
+          bossEnemy.tbSummonsUsed += toSpawn;
         }
       }
     };
@@ -2489,7 +2529,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               -SPAWN_Y_LIMIT,
               SPAWN_Y_LIMIT,
             );
-            spawnEnemy(escortDef, target.x, sy, false);
+            spawnEnemy(escortDef, target.x, sy, false, target.id);
           }
           target.tbSummonsUsed += toSpawn;
         }
@@ -2510,6 +2550,24 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         return 0;
       }
       let dmg = rawDamage;
+      // Tidebringer shield_tether reduces incoming damage while any summoned escort remains alive (unshreddable)
+      if (target.tidebringer !== undefined) {
+        const tbPhase = target.tidebringer.phases[target.tbPhaseIdx];
+        const tether = tbPhase?.shieldTether;
+        if (tether !== undefined && tether.bossDamageReduction > 0 && tether.maxLinks > 0) {
+          let hasLiveTether = false;
+          for (let b = 0; b < enemies.length; b++) {
+            const escort = enemies[b];
+            if (escort !== undefined && escort.alive && escort.summonerBossId === target.id) {
+              hasLiveTether = true;
+              break;
+            }
+          }
+          if (hasLiveTether) {
+            dmg *= 1 - tether.bossDamageReduction;
+          }
+        }
+      }
       // Tidebringer escort_bulwark aura mitigates damage dealt to nearby non-Tidebringer Ashlings
       if (target.tidebringer === undefined && tidebringerSpawned) {
         let bestBulwarkDr = 0;
@@ -3049,7 +3107,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       -SPAWN_Y_LIMIT,
                       SPAWN_Y_LIMIT,
                     );
-                    spawnEnemy(escortDef, e.x, sy, false);
+                    spawnEnemy(escortDef, e.x, sy, false, e.id);
                   }
                   e.tbSummonsUsed += batch;
                 }
@@ -3098,13 +3156,26 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               ) {
                 e.tbPressureTimer -= DT;
                 if (e.tbPressureTimer <= 1e-9) {
-                  const activeSpan =
-                    pr.kind === 'lunge_surge' ? pr.telegraphSec + pr.durationSec : pr.telegraphSec;
-                  e.tbPressureTimer += Math.max(0, pr.intervalSec - activeSpan);
-                  e.tbTelegraphTimer = pr.telegraphSec;
+                  if (pr.kind === 'ranged_barrage') {
+                    if (e.x > pr.range + 1e-6) {
+                      e.tbPressureTimer = 0;
+                    } else {
+                      // Match src/sim/tidebringer.ts: full intervalSec cooldown begins after telegraph completes
+                      e.tbPressureTimer = pr.intervalSec;
+                      e.tbTelegraphTimer = pr.telegraphSec;
+                    }
+                  } else {
+                    const activeSpan =
+                      pr.kind === 'lunge_surge' ? pr.telegraphSec + pr.durationSec : pr.telegraphSec;
+                    e.tbPressureTimer += Math.max(0, pr.intervalSec - activeSpan);
+                    e.tbTelegraphTimer = pr.telegraphSec;
+                  }
                 }
               }
             }
+          }
+          if (!e.alive || e.tbStaggerTimer > 0) {
+            continue;
           }
         }
 
@@ -3385,7 +3456,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           if (e.x <= 1e-6 || (e.stopRange <= 40 && isEnemyAttackingHull(e, 8))) {
             attackingNow = true;
           }
-          if (inRange && e.def.archetype === 'spitter') {
+          const tbPressure = e.tidebringer?.phases[e.tbPhaseIdx]?.pressure;
+          const isStandoffThreat =
+            e.def.archetype === 'spitter' ||
+            (e.tidebringer !== undefined &&
+              (e.stopRange > 0 || tbPressure?.kind === 'ranged_barrage'));
+          if (isStandoffThreat && inRange) {
             spitterInRange = true;
           }
           if (inRange && e.tidebringer !== undefined && e.stopRange > 0 && e.x <= e.stopRange + 8) {

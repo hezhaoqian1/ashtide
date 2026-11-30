@@ -448,8 +448,8 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
     expect(state.tick).toBe(tickAtDefeat);
   });
 
-  it('accumulates heat across continuous auto-fire without cooling between shots, including slow heavy cannons', () => {
-    // Default autocannon: 100 / 2.8 = 35.71 -> must overheat on shot 36 (not 70+)
+  it('applies continuous passive cooling (Net-Heat model) while firing: net > 0 overheats predictably while net <= 0 sustains infinite fire', () => {
+    // Default autocannon at Standard tier (1): gross 7.5 * 2.8 = 21/s, cool 16/s -> net +5/s -> overheats in ~20s
     const autoState = createSimState(808, {
       tideProvider: singleTargetTideProvider(
         { ...DEFAULT_ASHER_SPEC, maxHp: 50000, speed: 0 },
@@ -458,20 +458,60 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
     });
 
     let overheatTick = -1;
-    for (let t = 0; t < 400; t += 1) {
+    for (let t = 0; t < 1500; t += 1) {
       const evs = stepSim(autoState, { aimX: TURRET_X, aimY: 200, holdFire: true });
       if (evs.some((e) => e.type === 'overheat' && e.entered)) {
         overheatTick = autoState.tick;
         break;
       }
     }
-    expect(overheatTick).toBeGreaterThan(0);
-    expect(autoState.turret.shotsFired).toBe(36);
+    expect(overheatTick).toBeGreaterThan(1000);
+    expect(overheatTick).toBeLessThan(1300);
     expect(autoState.turret.overheated).toBe(true);
 
-    // Slow heavy cannon (fireRate: 2, heatPerShot: 12, coolRate: 28):
-    // Cooling between shots would have drained 13.53 > 12 and prevented overheating forever.
-    const heavyState = createSimState(809, {
+    // Tier 0 (省热) on default autocannon: net <= 0 -> fires continuously for 60s with 0 overheats
+    const coolState = createSimState(808, {
+      tideProvider: singleTargetTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50000, speed: 0 },
+        { laneX: [100] },
+      ),
+    });
+    for (let t = 0; t < 3600; t += 1) {
+      stepSim(coolState, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 0 });
+    }
+    expect(coolState.turret.overheated).toBe(false);
+    expect(coolState.turret.shotsFired).toBeGreaterThan(250);
+    expect(coolState.turret.heat).toBeLessThan(10);
+
+    // Slow heavy cannon where gross (2 * 14 = 28/s) > coolRate (18/s) -> net +10/s -> overheats cleanly;
+    // whereas if gross (2 * 12 = 24/s) <= coolRate (28/s) -> net -4/s -> never overheats under Net-Heat!
+    const heavyOverheatState = createSimState(809, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        id: 'heavy_cannon',
+        name: '单发重炮',
+        fireRate: 2,
+        heatPerShot: 14,
+        coolRate: 18,
+        maxHeat: 100,
+      },
+      tideProvider: singleTargetTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50000, speed: 0 },
+        { laneX: [100] },
+      ),
+    });
+
+    let heavyOverheated = false;
+    for (let t = 0; t < 700; t += 1) {
+      const evs = stepSim(heavyOverheatState, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      if (evs.some((e) => e.type === 'overheat' && e.entered)) {
+        heavyOverheated = true;
+        break;
+      }
+    }
+    expect(heavyOverheated).toBe(true);
+
+    const heavySustainedState = createSimState(810, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
         id: 'heavy_cannon',
@@ -486,17 +526,11 @@ describe('turret aiming, heat cycle, collision, damage, and tide lifecycle', () 
         { laneX: [100] },
       ),
     });
-
-    let heavyOverheated = false;
-    for (let t = 0; t < 300; t += 1) {
-      const evs = stepSim(heavyState, { aimX: TURRET_X, aimY: 200, holdFire: true });
-      if (evs.some((e) => e.type === 'overheat' && e.entered)) {
-        heavyOverheated = true;
-        break;
-      }
+    for (let t = 0; t < 600; t += 1) {
+      stepSim(heavySustainedState, { aimX: TURRET_X, aimY: 200, holdFire: true });
     }
-    expect(heavyOverheated).toBe(true);
-    expect(heavyState.turret.shotsFired).toBe(9);
+    expect(heavySustainedState.turret.overheated).toBe(false);
+    expect(heavySustainedState.turret.shotsFired).toBeGreaterThanOrEqual(18);
   });
 
   it('respects exact startDelayTicks and spawnIntervalTicks without tick-1 double spawning', () => {
