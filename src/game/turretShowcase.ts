@@ -13,8 +13,8 @@ export const SHOWCASE_MODAL_RECT = { x: 32, y: 122, w: 476, h: 724 } as const;
 export const SHOWCASE_LANE_RECT = { x: 52, y: 214, w: 436, h: 326 } as const;
 export const SHOWCASE_TURRET_X = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w * 0.5; // 270
 export const SHOWCASE_TURRET_Y = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h - 34; // 506
-export const SHOWCASE_LAUNCH_BTN = { x: 52, y: 766, w: 212, h: 48 } as const;
-export const SHOWCASE_CLOSE_BTN = { x: 276, y: 766, w: 212, h: 48 } as const;
+export const SHOWCASE_LAUNCH_BTN = { x: 52, y: 766, w: 210, h: 48 } as const;
+export const SHOWCASE_CLOSE_BTN = { x: 278, y: 766, w: 210, h: 48 } as const;
 
 export const SHOWCASE_AIM_MIN_ANGLE = -Math.PI + 0.25;
 export const SHOWCASE_AIM_MAX_ANGLE = -0.25;

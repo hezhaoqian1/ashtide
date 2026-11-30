@@ -15,6 +15,8 @@ const HEAVY_IMPULSE_THRESHOLD_PX = 5.0;
 const LIGHT_SATURATION_COOLDOWN_MS = 175;
 const HEAVY_REFRACTORY_COOLDOWN_MS = 225;
 const HEAVY_ESCALATION_DELTA_PX = 0.5;
+const POST_BUDGET_SATURATION_MIN_ACTIVE_MS = 80;
+const MAX_CONTINUOUS_LIGHT_ACTIVE_MS = 550;
 
 export type ShakeImpulseKind =
   | 'crit'
@@ -93,6 +95,7 @@ export class CameraShakeController {
   private saturationCooldownMs = 0;
   private heavyCooldownMs = 0;
   private lastHeavyMag = 0;
+  private continuousActiveMs = 0;
   private orthoSign = 1;
 
   public constructor() {
@@ -137,7 +140,6 @@ export class CameraShakeController {
     ) {
       return 0;
     }
-    const isSaturatedLight = !isHeavy && this.traumaBudgetUsed >= LIGHT_SATURATION_THRESHOLD;
     const remainingBudget = Math.max(0, MAX_TRAUMA_PER_SEC - this.traumaBudgetUsed);
     const budgetFactor = remainingBudget / MAX_TRAUMA_PER_SEC;
     const applied = Math.min(cappedMag * budgetFactor, remainingBudget);
@@ -145,6 +147,14 @@ export class CameraShakeController {
     if (applied < MIN_EFFECTIVE_AMPLITUDE) {
       return 0;
     }
+
+    const nextBudget = Math.min(MAX_TRAUMA_PER_SEC, this.traumaBudgetUsed + applied);
+    const isSaturatedLight =
+      !isHeavy &&
+      (this.traumaBudgetUsed >= LIGHT_SATURATION_THRESHOLD ||
+        (nextBudget >= LIGHT_SATURATION_THRESHOLD &&
+          this.continuousActiveMs >= POST_BUDGET_SATURATION_MIN_ACTIVE_MS) ||
+        this.continuousActiveMs >= MAX_CONTINUOUS_LIGHT_ACTIVE_MS);
 
     const safeAngle = Number.isFinite(dirAngleRad) ? dirAngleRad : DEFAULT_VERTICAL_ANGLE;
     const safeDuration = Number.isFinite(durationMs)
@@ -159,7 +169,7 @@ export class CameraShakeController {
       this.lastHeavyMag = cappedMag;
     }
 
-    this.traumaBudgetUsed = Math.min(MAX_TRAUMA_PER_SEC, this.traumaBudgetUsed + applied);
+    this.traumaBudgetUsed = nextBudget;
 
     const cos = Math.cos(safeAngle);
     const sin = Math.sin(safeAngle);
@@ -203,15 +213,23 @@ export class CameraShakeController {
 
     if (suspended) {
       if (safeDt > 0) {
+        let anyActive = false;
         for (let i = 0; i < this.pulses.length; i += 1) {
           const pulse = this.pulses[i]!;
-          if (!pulse.active || !pulse.sampledOnce) {
+          if (!pulse.active) {
             continue;
           }
-          pulse.elapsedMs += safeDt;
-          if (pulse.elapsedMs >= pulse.durationMs) {
-            pulse.active = false;
+          if (pulse.sampledOnce) {
+            pulse.elapsedMs += safeDt;
+            if (pulse.elapsedMs >= pulse.durationMs) {
+              pulse.active = false;
+              continue;
+            }
           }
+          anyActive = true;
+        }
+        if (!anyActive) {
+          this.continuousActiveMs = 0;
         }
       }
       if (out !== undefined) {
@@ -263,6 +281,7 @@ export class CameraShakeController {
 
     // Second pass: project all active pulses onto the single dominant linear axis
     if (maxWeight > 0) {
+      this.continuousActiveMs += safeDt;
       for (let i = 0; i < this.pulses.length; i += 1) {
         const pulse = this.pulses[i]!;
         if (!pulse.active) {
@@ -278,6 +297,8 @@ export class CameraShakeController {
         const proj = Math.abs(alignment) < 0.25 ? (alignment >= 0 ? 0.25 : -0.25) : alignment;
         totalScalar += displacement * proj;
       }
+    } else {
+      this.continuousActiveMs = 0;
     }
 
     const sumX = domAxisX * totalScalar;
@@ -312,6 +333,7 @@ export class CameraShakeController {
     this.saturationCooldownMs = 0;
     this.heavyCooldownMs = 0;
     this.lastHeavyMag = 0;
+    this.continuousActiveMs = 0;
     this.orthoSign = 1;
     for (let i = 0; i < this.pulses.length; i += 1) {
       const pulse = this.pulses[i]!;

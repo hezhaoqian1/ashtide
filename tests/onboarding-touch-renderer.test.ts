@@ -7,6 +7,7 @@ import {
   type OnboardingViewState,
 } from '../src/game/onboardingFlow.ts';
 import {
+  COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_BOSS_Y,
   ONBOARDING_BANNER_RECT,
@@ -20,6 +21,7 @@ import {
   drawTouchCoolPad,
   getOnboardingBannerRect,
   getOnboardingStepBadgeRect,
+  shouldDeferOnboardingBanner,
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
   TOUCH_AUDIO_PILL_LEFT_X,
@@ -908,6 +910,31 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       TOUCH_AUDIO_PILL_LEFT_X - TOUCH_PILL_SLOP_X,
     );
     expect(rectsOverlap(DEFAULT_THROTTLE_HIGHLIGHT_RECT, audioPill)).toBe(false);
+  });
+
+  it('Audit D5 & D7: keeps COMBAT_A11Y_TOAST_Y clear of DEFENSE_LINE_Y and TOUCH_COOL_PAD_RECT and defers onboarding banner during active tide banners', () => {
+    // Combat a11y toast Y sits cleanly in the corridor between DEFENSE_LINE_Y (820) and TOUCH_COOL_PAD_RECT (846)
+    expect(COMBAT_A11Y_TOAST_Y).toBe(834);
+    expect(COMBAT_A11Y_TOAST_Y).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(COMBAT_A11Y_TOAST_Y).toBeLessThan(TOUCH_COOL_PAD_RECT.y);
+    // 11px bold text with 3px stroke (~14px tall, +/-7px around center) clears both boundaries and heat strip (884..888)
+    const toastHalfH = 7;
+    expect(COMBAT_A11Y_TOAST_Y - toastHalfH).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(COMBAT_A11Y_TOAST_Y + toastHalfH).toBeLessThan(TOUCH_COOL_PAD_RECT.y);
+    const coolPadHeatStripTop = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8;
+    expect(COMBAT_A11Y_TOAST_Y + toastHalfH).toBeLessThan(coolPadHeatStripTop);
+
+    // Banner arbitration defers onboarding banner strictly while tideBannerRemainingMs > 0 (finite)
+    expect(shouldDeferOnboardingBanner(2200)).toBe(true);
+    expect(shouldDeferOnboardingBanner(1)).toBe(true);
+    expect(shouldDeferOnboardingBanner(0.001)).toBe(true);
+    expect(shouldDeferOnboardingBanner(0)).toBe(false);
+    expect(shouldDeferOnboardingBanner(-0)).toBe(false);
+    expect(shouldDeferOnboardingBanner(-1)).toBe(false);
+    expect(shouldDeferOnboardingBanner(-500)).toBe(false);
+    expect(shouldDeferOnboardingBanner(Number.NaN)).toBe(false);
+    expect(shouldDeferOnboardingBanner(Number.POSITIVE_INFINITY)).toBe(false);
+    expect(shouldDeferOnboardingBanner(Number.NEGATIVE_INFINITY)).toBe(false);
   });
 });
 

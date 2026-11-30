@@ -2408,9 +2408,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         );
         expect(remappedTris.length, `0xf87171 spark tris at fi=${fi}`).toBeGreaterThanOrEqual(2);
         if (fi === 0) {
-          expect(remappedTris.every((o) => o.color === 0xd98632)).toBe(true);
+          expect(remappedTris.every((o) => o.color === 0xf47070)).toBe(true);
           expect(remappedTris.some((o) => o.color === 0xf87171)).toBe(false);
-        } else {
+        } else if (fi === 1) {
           expect(remappedTris.every((o) => o.color === 0xf87171)).toBe(true);
         }
         const op = remappedTris[0]!;

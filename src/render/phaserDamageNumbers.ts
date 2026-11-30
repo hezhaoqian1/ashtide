@@ -1107,31 +1107,39 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    for (const [id, idx] of this.mainSlotById) {
-      if (!this.seenIds.has(id)) {
-        const slot = this.mainTexts[idx];
-        if (slot) {
+    if (this.mainSlotById.size > 0) {
+      for (let i = 0; i < this.mainTexts.length; i += 1) {
+        const slot = this.mainTexts[i];
+        if (!slot) {
+          continue;
+        }
+        const id = slot.boundItemId;
+        if (id !== null && !this.seenIds.has(id)) {
           slot.boundItemId = null;
           if (slot.visible) {
             slot.obj.setVisible(false);
             slot.visible = false;
           }
+          this.mainSlotById.delete(id);
         }
-        this.mainSlotById.delete(id);
       }
     }
 
-    for (const [id, idx] of this.badgeSlotById) {
-      if (!this.seenCritIds.has(id)) {
-        const badge = this.critBadges[idx];
-        if (badge) {
+    if (this.badgeSlotById.size > 0) {
+      for (let i = 0; i < this.critBadges.length; i += 1) {
+        const badge = this.critBadges[i];
+        if (!badge) {
+          continue;
+        }
+        const id = badge.boundItemId;
+        if (id !== null && !this.seenCritIds.has(id)) {
           badge.boundItemId = null;
           if (badge.visible) {
             badge.obj.setVisible(false);
             badge.visible = false;
           }
+          this.badgeSlotById.delete(id);
         }
-        this.badgeSlotById.delete(id);
       }
     }
 

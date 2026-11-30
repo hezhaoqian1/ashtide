@@ -41,6 +41,7 @@ export interface TouchPointerDownEvent {
   readonly y: number;
   readonly wasTouch: boolean;
   readonly role: TouchPointerRole;
+  readonly nowMs?: number;
 }
 
 export interface TouchPointerMoveEvent {
@@ -49,6 +50,7 @@ export interface TouchPointerMoveEvent {
   readonly y: number;
   readonly isDown: boolean;
   readonly wasTouch: boolean;
+  readonly nowMs?: number;
 }
 
 export interface TouchPointerMoveResult {
@@ -118,6 +120,24 @@ export const TOUCH_SLOP_PX = 10;
 /** Horizontal slop for tightly packed adjacent bottom-bar pills (6px inter-pill gap). */
 export const TOUCH_PILL_SLOP_X = 2;
 
+/**
+ * Expanded touch hit rect for ARMORY_PILL ({ x: 14, y: 852, w: 94, h: 28 }) in logical 540x960 coords.
+ * Expands gently to 108x42 logical px (~78x30.3 CSS px on 390x844) while clearing DEFENSE_LINE_Y (820),
+ * BOTTOM_BAR_TOP_Y (906), turret center (x=270), and TOUCH_COOL_PAD_RECT.
+ */
+export const TOUCH_ARMORY_PILL_HIT_RECT: TouchRect = Object.freeze({
+  x: 8,
+  y: 842,
+  w: 108,
+  h: 42,
+});
+
+/** Vertical touch slop expanding bottom-bar pills from 32 to 48 logical px (~34.7 CSS px on 390x844). */
+export const TOUCH_BOTTOM_BAR_PILL_SLOP_Y = 8;
+
+/** Quiet interval (ms) after last touch activity before sustained genuine mouse input exits touchMode. */
+export const TOUCH_MODE_MOUSE_EXIT_QUIET_MS = 500;
+
 /** Max pointer travel distance (logical px) to treat a touch gesture as a card tap rather than a swipe. */
 export const TOUCH_UPGRADE_TAP_MAX_MOVE_PX = 28;
 
@@ -131,6 +151,7 @@ export const TOUCH_BOTTOM_BAR_TOP_Y = 906;
 
 const DEFAULT_TOUCH_AIM_X = TURRET_X;
 const DEFAULT_TOUCH_AIM_Y = 420;
+const TOUCH_BOTTOM_BAR_PILL_MAX_INNER_SLOP_X = 4;
 const EMPTY_RECT: TouchRect = { x: 0, y: 0, w: 0, h: 0 };
 
 function clamp(value: number, min: number, max: number): number {
@@ -144,12 +165,18 @@ function normalizeZero(value: number): number {
   return value === 0 ? 0 : value;
 }
 
+function isValidTimestampMs(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value >= 0;
+}
+
 function isValidRect(rect: TouchRect): boolean {
   return (
     Number.isFinite(rect.x) &&
     Number.isFinite(rect.y) &&
     Number.isFinite(rect.w) &&
     Number.isFinite(rect.h) &&
+    Number.isFinite(rect.x + rect.w) &&
+    Number.isFinite(rect.y + rect.h) &&
     rect.w > 0 &&
     rect.h > 0
   );
@@ -225,6 +252,115 @@ export function hitTestTouchCoolPad(px: number, py: number, isTouch: boolean): b
     TOUCH_COOL_PAD_SLOP_X,
     TOUCH_COOL_PAD_SLOP_Y,
   );
+}
+
+/**
+ * Hit-tests the touch-expanded ARMORY_PILL hit target on the left bunker flank.
+ */
+export function hitTestTouchArmoryPill(x: number, y: number): boolean {
+  return pointInRect(x, y, TOUCH_ARMORY_PILL_HIT_RECT);
+}
+
+/**
+ * Hit-tests horizontally adjacent bottom-bar pills (e.g., [M]/[V]/[B]) with generous vertical slop
+ * (default 8px -> 48 logical px = ~34.7 CSS px on 390x844) while bounding horizontal slop strictly
+ * inside each inter-pill half-gap midpoint and resolving ties by nearest center X.
+ * Returns the matched pill index, or -1 if no pill matches.
+ */
+export function hitTestTouchBottomBarPills(
+  x: number,
+  y: number,
+  pills: readonly TouchRect[],
+  slopY: number = TOUCH_BOTTOM_BAR_PILL_SLOP_Y,
+): number {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || pills.length === 0) {
+    return -1;
+  }
+  const sy = Number.isFinite(slopY) ? clamp(slopY, 0, WORLD_HEIGHT) : 0;
+  const maxAdjacentGap = TOUCH_BOTTOM_BAR_PILL_MAX_INNER_SLOP_X * 2;
+
+  let bestIndex = -1;
+  let bestDistX = Number.POSITIVE_INFINITY;
+  let bestCenterX = Number.POSITIVE_INFINITY;
+  let bestLeft = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < pills.length; i += 1) {
+    const pill = pills[i];
+    if (pill === undefined || !isValidRect(pill)) {
+      continue;
+    }
+    const top = pill.y - sy;
+    const bottom = pill.y + pill.h + sy;
+    if (y < top || y > bottom) {
+      continue;
+    }
+
+    const pillLeft = pill.x;
+    const pillRight = pill.x + pill.w;
+
+    let leftGap = Number.POSITIVE_INFINITY;
+    let rightGap = Number.POSITIVE_INFINITY;
+    for (let j = 0; j < pills.length; j += 1) {
+      if (j === i) {
+        continue;
+      }
+      const other = pills[j];
+      if (other === undefined || !isValidRect(other)) {
+        continue;
+      }
+      if (other.y + other.h + sy < top || other.y - sy > bottom) {
+        continue;
+      }
+      const otherLeft = other.x;
+      const otherRight = other.x + other.w;
+      if (otherRight <= pillLeft) {
+        const gap = pillLeft - otherRight;
+        if (gap < leftGap) {
+          leftGap = gap;
+        }
+      } else if (otherLeft < pillLeft && otherRight > pillLeft) {
+        leftGap = 0;
+      }
+      if (otherLeft >= pillRight) {
+        const gap = otherLeft - pillRight;
+        if (gap < rightGap) {
+          rightGap = gap;
+        }
+      } else if (otherLeft < pillRight && otherRight > pillRight) {
+        rightGap = 0;
+      }
+    }
+
+    const leftSlop = leftGap <= maxAdjacentGap ? leftGap * 0.5 : TOUCH_PILL_SLOP_X;
+    const rightSlop = rightGap <= maxAdjacentGap ? rightGap * 0.5 : TOUCH_PILL_SLOP_X;
+
+    if (x < pillLeft - leftSlop || x > pillRight + rightSlop) {
+      continue;
+    }
+
+    const centerX = pillLeft + pill.w * 0.5;
+    const distX = Math.abs(x - centerX);
+    if (
+      distX < bestDistX ||
+      (distX === bestDistX &&
+        (centerX < bestCenterX || (centerX === bestCenterX && pillLeft < bestLeft)))
+    ) {
+      bestDistX = distX;
+      bestCenterX = centerX;
+      bestLeft = pillLeft;
+      bestIndex = i;
+    }
+  }
+
+  return bestIndex;
+}
+
+/**
+ * Returns true when logical Y lies inside the bottom HUD bar band (y >= 906) so missed touches
+ * on bottom-bar gaps are captured as 'ui' and never snap turret aim downward.
+ */
+export function isInBottomBarBand(y: number): boolean {
+  return Number.isFinite(y) && y >= TOUCH_BOTTOM_BAR_TOP_Y;
 }
 
 /**
@@ -341,6 +477,13 @@ export function isTouchTapWithinThreshold(
   return Math.hypot(endX - startX, endY - startY) <= threshold;
 }
 
+interface SecondaryAimPointerState {
+  pointerId: number;
+  x: number;
+  y: number;
+  wasTouch: boolean;
+}
+
 /**
  * Pure multi-pointer state machine for mobile touch and hybrid mouse input.
  * Tracks aiming finger, hold-to-cool finger, and HUD/UI pill taps independently by `pointerId`
@@ -354,10 +497,14 @@ export class TouchInputTracker {
   private aimPointerWasTouch = false;
   private hasActiveAimFinger = false;
 
-  private readonly secondaryAimPointerIds = new Set<number>();
+  private readonly secondaryAimPointers: SecondaryAimPointerState[] = [];
   private readonly coolPointerIds = new Set<number>();
   private readonly uiCapturedPointerIds = new Set<number>();
   private readonly suppressedPointerIds = new Set<number>();
+  private readonly activeTouchPointerIds = new Set<number>();
+
+  private lastTouchActivityMs: number | null = null;
+  private touchSeenWithoutTimestamp = false;
 
   private lastRawAimX = DEFAULT_TOUCH_AIM_X;
   private lastRawAimY = DEFAULT_TOUCH_AIM_Y;
@@ -374,6 +521,55 @@ export class TouchInputTracker {
 
   isTouchModeActive(): boolean {
     return this.touchMode;
+  }
+
+  hasActiveTouchPointer(): boolean {
+    return this.activeTouchPointerIds.size > 0;
+  }
+
+  /** Records the timestamp (ms) of the latest touch activity for hybrid mouse-exit arbitration. */
+  recordTouchActivity(nowMs: number): void {
+    if (!isValidTimestampMs(nowMs)) {
+      return;
+    }
+    const normalized = normalizeZero(nowMs);
+    if (this.lastTouchActivityMs === null || normalized > this.lastTouchActivityMs) {
+      this.lastTouchActivityMs = normalized;
+    }
+    this.touchSeenWithoutTimestamp = false;
+  }
+
+  /**
+   * Exits sticky touchMode back to desktop mouse mode when no touch finger is currently active
+   * and at least `minQuietMs` (default 500ms) have elapsed since the latest touch activity.
+   * Returns true if touchMode transitioned from true -> false.
+   */
+  exitTouchModeOnMouse(
+    nowMs: number,
+    minQuietMs: number = TOUCH_MODE_MOUSE_EXIT_QUIET_MS,
+  ): boolean {
+    if (!this.touchMode || !isValidTimestampMs(nowMs) || !Number.isFinite(minQuietMs)) {
+      return false;
+    }
+    if (this.hasActiveTouchPointer()) {
+      return false;
+    }
+    const normalizedNow = normalizeZero(nowMs);
+    const quietMs = Math.max(0, minQuietMs);
+
+    if (this.touchSeenWithoutTimestamp) {
+      this.recordTouchActivity(normalizedNow);
+      if (quietMs > 0) {
+        return false;
+      }
+    }
+
+    if (this.lastTouchActivityMs !== null && normalizedNow - this.lastTouchActivityMs < quietMs) {
+      return false;
+    }
+
+    this.touchMode = false;
+    return true;
   }
 
   getAimPointerId(): number | null {
@@ -437,6 +633,17 @@ export class TouchInputTracker {
     const pointerId = normalizeZero(ev.pointerId);
     if (ev.wasTouch) {
       this.touchMode = true;
+      this.activeTouchPointerIds.add(pointerId);
+      if (isValidTimestampMs(ev.nowMs)) {
+        this.recordTouchActivity(ev.nowMs);
+      } else {
+        this.touchSeenWithoutTimestamp = true;
+      }
+    } else {
+      this.activeTouchPointerIds.delete(pointerId);
+      if (this.touchMode && isValidTimestampMs(ev.nowMs)) {
+        this.exitTouchModeOnMouse(ev.nowMs);
+      }
     }
 
     // A fresh pointerdown for an ID means it was lifted and newly pressed.
@@ -444,11 +651,15 @@ export class TouchInputTracker {
 
     // Clear any stale role previously associated with this same pointerId.
     if (this.activeAimPointerId === pointerId) {
-      this.activeAimPointerId = null;
-      this.aimPointerWasTouch = false;
-      this.hasActiveAimFinger = false;
+      if (ev.role !== 'aim') {
+        this.promoteSecondaryAimOrClear();
+      } else {
+        this.activeAimPointerId = null;
+        this.aimPointerWasTouch = false;
+        this.hasActiveAimFinger = false;
+      }
     }
-    this.secondaryAimPointerIds.delete(pointerId);
+    this.removeSecondaryAim(pointerId);
     this.coolPointerIds.delete(pointerId);
     this.uiCapturedPointerIds.delete(pointerId);
 
@@ -463,9 +674,14 @@ export class TouchInputTracker {
     }
 
     // Role === 'aim': keep existing primary aiming finger if another finger is already aiming,
-    // but still track the secondary held pointer so modal transitions suppress it cleanly.
+    // but still track the secondary held pointer so hand-off and modal suppression work cleanly.
     if (this.activeAimPointerId !== null) {
-      this.secondaryAimPointerIds.add(pointerId);
+      this.secondaryAimPointers.push({
+        pointerId,
+        x: ev.x,
+        y: ev.y,
+        wasTouch: ev.wasTouch,
+      });
       return;
     }
 
@@ -482,44 +698,74 @@ export class TouchInputTracker {
     if (!Number.isFinite(ev.pointerId)) {
       return this.writeMoveResult(false, out);
     }
+    const pointerId = normalizeZero(ev.pointerId);
     if (ev.wasTouch) {
       this.touchMode = true;
+      if (ev.isDown) {
+        if (this.isTrackedPointer(pointerId)) {
+          this.activeTouchPointerIds.add(pointerId);
+        }
+      } else {
+        this.activeTouchPointerIds.delete(pointerId);
+      }
+      if (isValidTimestampMs(ev.nowMs)) {
+        this.recordTouchActivity(ev.nowMs);
+      } else {
+        this.touchSeenWithoutTimestamp = true;
+      }
+    } else if (!ev.isDown) {
+      const wasActiveTouch = this.activeTouchPointerIds.delete(pointerId);
+      if (wasActiveTouch) {
+        if (isValidTimestampMs(ev.nowMs)) {
+          this.recordTouchActivity(ev.nowMs);
+        } else {
+          this.touchSeenWithoutTimestamp = true;
+        }
+      }
     }
 
-    if (this.uiCapturedPointerIds.has(ev.pointerId)) {
+    if (this.uiCapturedPointerIds.has(pointerId)) {
       if (!ev.isDown) {
-        this.uiCapturedPointerIds.delete(ev.pointerId);
+        this.uiCapturedPointerIds.delete(pointerId);
       }
       return this.writeMoveResult(false, out);
     }
 
-    if (this.coolPointerIds.has(ev.pointerId)) {
+    if (this.coolPointerIds.has(pointerId)) {
       if (!ev.isDown) {
-        this.coolPointerIds.delete(ev.pointerId);
+        this.coolPointerIds.delete(pointerId);
       }
       return this.writeMoveResult(false, out);
     }
 
-    if (this.secondaryAimPointerIds.has(ev.pointerId)) {
+    const secondaryIdx = this.findSecondaryAimIndex(pointerId);
+    if (secondaryIdx !== -1) {
       if (!ev.isDown) {
-        this.secondaryAimPointerIds.delete(ev.pointerId);
+        this.secondaryAimPointers.splice(secondaryIdx, 1);
+      } else {
+        const secondaryAim = this.secondaryAimPointers[secondaryIdx]!;
+        if (Number.isFinite(ev.x) && Number.isFinite(ev.y)) {
+          secondaryAim.x = ev.x;
+          secondaryAim.y = ev.y;
+        }
+        if (ev.wasTouch) {
+          secondaryAim.wasTouch = true;
+        }
       }
       return this.writeMoveResult(false, out);
     }
 
-    if (this.suppressedPointerIds.has(ev.pointerId)) {
+    if (this.suppressedPointerIds.has(pointerId)) {
       if (!ev.isDown) {
-        this.suppressedPointerIds.delete(ev.pointerId);
+        this.suppressedPointerIds.delete(pointerId);
       }
       return this.writeMoveResult(false, out);
     }
 
-    if (this.activeAimPointerId === ev.pointerId) {
+    if (this.activeAimPointerId === pointerId) {
       if (!ev.isDown) {
-        this.activeAimPointerId = null;
-        this.aimPointerWasTouch = false;
-        this.hasActiveAimFinger = false;
-        return this.writeMoveResult(false, out);
+        const promotedWithCoords = this.promoteSecondaryAimOrClear();
+        return this.writeMoveResult(promotedWithCoords, out);
       }
       if (!Number.isFinite(ev.x) || !Number.isFinite(ev.y)) {
         return this.writeMoveResult(false, out);
@@ -533,41 +779,57 @@ export class TouchInputTracker {
       return this.writeMoveResult(true, out);
     }
 
-    // Desktop hover aiming when no touch session is active and no aim pointer is held.
+    // Desktop hover aiming when no aim pointer is held. Sustained timestamped mouse hover exits
+    // sticky touchMode cleanly after the quiet interval without flickering on emulated mouse events.
     if (
       this.activeAimPointerId === null &&
       !ev.wasTouch &&
       !ev.isDown &&
-      !this.touchMode &&
       Number.isFinite(ev.x) &&
       Number.isFinite(ev.y)
     ) {
-      const hoverX = normalizeZero(ev.x);
-      const hoverY = normalizeZero(ev.y);
-      this.lastRawAimX = hoverX;
-      this.lastRawAimY = hoverY;
-      this.lastAimX = hoverX;
-      this.lastAimY = hoverY;
-      return this.writeMoveResult(true, out);
+      if (this.touchMode && isValidTimestampMs(ev.nowMs)) {
+        this.exitTouchModeOnMouse(ev.nowMs);
+      }
+      if (!this.touchMode) {
+        const hoverX = normalizeZero(ev.x);
+        const hoverY = normalizeZero(ev.y);
+        this.lastRawAimX = hoverX;
+        this.lastRawAimY = hoverY;
+        this.lastAimX = hoverX;
+        this.lastAimY = hoverY;
+        return this.writeMoveResult(true, out);
+      }
     }
 
     return this.writeMoveResult(false, out);
   }
 
-  onPointerUp(pointerId: number): void {
+  onPointerUp(pointerId: number, nowMs?: number): void {
     if (!Number.isFinite(pointerId)) {
       return;
     }
-    this.suppressedPointerIds.delete(pointerId);
-    this.secondaryAimPointerIds.delete(pointerId);
-    this.uiCapturedPointerIds.delete(pointerId);
-    this.coolPointerIds.delete(pointerId);
-
-    if (this.activeAimPointerId === pointerId) {
-      this.activeAimPointerId = null;
-      this.aimPointerWasTouch = false;
-      this.hasActiveAimFinger = false;
+    const normalizedId = normalizeZero(pointerId);
+    const wasActiveTouch = this.activeTouchPointerIds.delete(normalizedId);
+    if (wasActiveTouch) {
+      if (isValidTimestampMs(nowMs)) {
+        this.recordTouchActivity(nowMs);
+      } else {
+        this.touchSeenWithoutTimestamp = true;
+      }
     }
+    this.suppressedPointerIds.delete(normalizedId);
+    this.removeSecondaryAim(normalizedId);
+    this.uiCapturedPointerIds.delete(normalizedId);
+    this.coolPointerIds.delete(normalizedId);
+
+    if (this.activeAimPointerId === normalizedId) {
+      this.promoteSecondaryAimOrClear();
+    }
+  }
+
+  onPointerCancel(pointerId: number, nowMs?: number): void {
+    this.onPointerUp(pointerId, nowMs);
   }
 
   /**
@@ -579,8 +841,8 @@ export class TouchInputTracker {
     if (this.activeAimPointerId !== null) {
       this.suppressedPointerIds.add(this.activeAimPointerId);
     }
-    for (const id of this.secondaryAimPointerIds) {
-      this.suppressedPointerIds.add(id);
+    for (let i = 0; i < this.secondaryAimPointers.length; i += 1) {
+      this.suppressedPointerIds.add(this.secondaryAimPointers[i]!.pointerId);
     }
     for (const id of this.coolPointerIds) {
       this.suppressedPointerIds.add(id);
@@ -591,7 +853,7 @@ export class TouchInputTracker {
     this.activeAimPointerId = null;
     this.aimPointerWasTouch = false;
     this.hasActiveAimFinger = false;
-    this.secondaryAimPointerIds.clear();
+    this.secondaryAimPointers.length = 0;
     this.coolPointerIds.clear();
     this.uiCapturedPointerIds.clear();
   }
@@ -604,10 +866,56 @@ export class TouchInputTracker {
     this.activeAimPointerId = null;
     this.aimPointerWasTouch = false;
     this.hasActiveAimFinger = false;
-    this.secondaryAimPointerIds.clear();
+    this.secondaryAimPointers.length = 0;
     this.coolPointerIds.clear();
     this.uiCapturedPointerIds.clear();
     this.suppressedPointerIds.clear();
+    this.activeTouchPointerIds.clear();
+  }
+
+  private isTrackedPointer(pointerId: number): boolean {
+    return (
+      this.activeAimPointerId === pointerId ||
+      this.coolPointerIds.has(pointerId) ||
+      this.uiCapturedPointerIds.has(pointerId) ||
+      this.suppressedPointerIds.has(pointerId) ||
+      this.findSecondaryAimIndex(pointerId) !== -1
+    );
+  }
+
+  private findSecondaryAimIndex(pointerId: number): number {
+    for (let i = 0; i < this.secondaryAimPointers.length; i += 1) {
+      if (this.secondaryAimPointers[i]!.pointerId === pointerId) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private removeSecondaryAim(pointerId: number): void {
+    const idx = this.findSecondaryAimIndex(pointerId);
+    if (idx !== -1) {
+      this.secondaryAimPointers.splice(idx, 1);
+    }
+  }
+
+  private promoteSecondaryAimOrClear(): boolean {
+    this.activeAimPointerId = null;
+    if (this.secondaryAimPointers.length > 0) {
+      const promoted = this.secondaryAimPointers.shift()!;
+      this.activeAimPointerId = promoted.pointerId;
+      this.aimPointerWasTouch = promoted.wasTouch;
+      this.updateAimCoords(promoted.x, promoted.y, promoted.wasTouch);
+      this.hasActiveAimFinger = promoted.wasTouch;
+      return (
+        promoted.wasTouch ||
+        Number.isFinite(promoted.x) ||
+        Number.isFinite(promoted.y)
+      );
+    }
+    this.aimPointerWasTouch = false;
+    this.hasActiveAimFinger = false;
+    return false;
   }
 
   private writeMoveResult(

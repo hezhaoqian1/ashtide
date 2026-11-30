@@ -11,6 +11,8 @@ import type {
   PlaytestGameplayMetrics,
   PlaytestMode,
   PlaytestRunReport,
+  PolicyPairGateAlarm,
+  PolicyPairGateEvaluation,
   TideTimelineEntry,
   UpgradePickRecord,
 } from './types.ts';
@@ -122,7 +124,8 @@ export function computeHeapSummary(
   }
 
   let slopeMbPer1kFrames: number | null = null;
-  if (points.length >= 2) {
+  const frameSpan = last.frame - first.frame;
+  if (points.length >= 5 && frameSpan >= 2_000) {
     const meanX = sumX / points.length;
     const meanY = sumY / points.length;
     let num = 0;
@@ -472,13 +475,25 @@ export function evaluateDifficultyGate(
   mode: PlaytestMode,
 ): DifficultyGateEvaluation {
   const hpByTide: Record<string, number | null> = {};
+  let hpLostThroughTide9 = 0;
   let hpLostThroughTide10 = 0;
+  let sawAnyTideUpTo9 = false;
   let sawAnyTideUpTo10 = false;
+  let sawDropOnAnyTideUpTo9 = false;
   let sawDropOnAnyTideUpTo10 = false;
 
   for (let i = 0; i < gameplay.tideTimeline.length; i += 1) {
     const entry = gameplay.tideTimeline[i]!;
     hpByTide[String(entry.tide)] = entry.hpEnd;
+    if (entry.tide >= 1 && entry.tide <= 9) {
+      sawAnyTideUpTo9 = true;
+      if (Number.isFinite(entry.hpLost) && entry.hpLost > 0) {
+        hpLostThroughTide9 += entry.hpLost;
+      }
+      if (entry.hpStart !== null && entry.hpEnd !== null && entry.hpEnd < entry.hpStart) {
+        sawDropOnAnyTideUpTo9 = true;
+      }
+    }
     if (entry.tide >= 1 && entry.tide <= 10) {
       sawAnyTideUpTo10 = true;
       if (Number.isFinite(entry.hpLost) && entry.hpLost > 0) {
@@ -490,6 +505,7 @@ export function evaluateDifficultyGate(
     }
   }
 
+  const roundedLossThroughT9 = sawAnyTideUpTo9 ? roundMetric(hpLostThroughTide9, 2) : null;
   const roundedLossThroughT10 = sawAnyTideUpTo10 ? roundMetric(hpLostThroughTide10, 2) : null;
 
   if (mode !== 'normal') {
@@ -497,12 +513,18 @@ export function evaluateDifficultyGate(
       evaluated: false,
       passed: true,
       alarms: [],
+      hpLostThroughTide9: roundedLossThroughT9,
       hpLostThroughTide10: roundedLossThroughT10,
       hpByTide,
     };
   }
 
   const alarms: DifficultyGateAlarm[] = [];
+  const seedLabel = String(gameplay.seed ?? gameplay.requestedSeed);
+  const hpSummary =
+    gameplay.finalHp !== null && gameplay.maxHp !== null
+      ? `${gameplay.finalHp}/${gameplay.maxHp}`
+      : 'full';
 
   // Alarm 1: Dumb tier clears Tide 10 with zero HP lost across T1..T10
   const clearedTide10 =
@@ -514,18 +536,57 @@ export function evaluateDifficultyGate(
     roundedLossThroughT10 === 0 &&
     !sawDropOnAnyTideUpTo10
   ) {
-    const hpSummary =
-      gameplay.finalHp !== null && gameplay.maxHp !== null
-        ? `${gameplay.finalHp}/${gameplay.maxHp}`
-        : 'full';
     alarms.push({
       code: 'dumb_no_damage_past_t10',
       notify: '@tide-sys',
-      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${String(gameplay.seed ?? gameplay.requestedSeed)}) 笨档（瞄最近/不换档/选首卡）无伤通过第 10 潮（T1–T10 掉血 0，最终抵达 T${gameplay.finalTide} ${gameplay.outcome}，终局耐久 ${hpSummary}），请 @tide-sys 核查难度退化！`,
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 笨档（瞄最近/不换档/选首卡）无伤通过第 10 潮（T1–T10 掉血 0，最终抵达 T${gameplay.finalTide} ${gameplay.outcome}，终局耐久 ${hpSummary}），请 @tide-sys 核查难度退化！`,
     });
   }
 
-  // Alarm 2: Tactical tier dies before Tide 8 (T1..T7)
+  // Alarm 2 (C4-1): Dumb tier reaches Tide 10+ with zero HP lost across T1..T9 (when T10 broke the streak)
+  else if (
+    gameplay.policy === 'dumb' &&
+    gameplay.finalTide >= 10 &&
+    sawAnyTideUpTo9 &&
+    roundedLossThroughT9 === 0 &&
+    !sawDropOnAnyTideUpTo9
+  ) {
+    alarms.push({
+      code: 'dumb_zero_damage_t1_t9',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 笨档 T1–T9 连续 9 潮 0 掉血（仅到 T10 才开始承压，最终 T${gameplay.finalTide} ${gameplay.outcome}），请 @tide-sys 核查前中盘压迫感空心！`,
+    });
+  }
+
+  // Alarm 3 (C4-1): Dumb tier clears Tide 10 with trivial <= 10% maxHp total loss across T1..T10
+  const maxHpRef =
+    gameplay.maxHp !== null && Number.isFinite(gameplay.maxHp) && gameplay.maxHp > 0
+      ? gameplay.maxHp
+      : 120;
+  if (
+    gameplay.policy === 'dumb' &&
+    clearedTide10 &&
+    roundedLossThroughT10 !== null &&
+    roundedLossThroughT10 > 0 &&
+    roundedLossThroughT10 <= Math.round(maxHpRef * 0.1)
+  ) {
+    alarms.push({
+      code: 'dumb_low_pressure_t1_t10',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 笨档过第 10 潮时 T1–T10 累计仅掉血 ${roundedLossThroughT10}（<= 10% 最大耐久 ${maxHpRef}，最终 T${gameplay.finalTide} ${gameplay.outcome}），请 @tide-sys 核查中盘压迫不足！`,
+    });
+  }
+
+  // Alarm 4 (C4-1): Dumb tier beats the entire 20-tide run without throttle control or smart drafting
+  if (gameplay.policy === 'dumb' && gameplay.outcome === 'victory') {
+    alarms.push({
+      code: 'dumb_cleared_t20',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 笨档（绝不换档/恒选首卡）直接通关第 20 潮（终局耐久 ${hpSummary}，过热 ${gameplay.overheatCount} 次），请 @tide-sys 核查全流程难度失衡！`,
+    });
+  }
+
+  // Alarm 5: Tactical tier dies before Tide 8 (T1..T7)
   if (
     gameplay.policy === 'tactical' &&
     gameplay.outcome === 'defeat' &&
@@ -534,7 +595,7 @@ export function evaluateDifficultyGate(
     alarms.push({
       code: 'tactical_died_before_t8',
       notify: '@tide-sys',
-      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${String(gameplay.seed ?? gameplay.requestedSeed)}) 会玩档（红线控温/按炮挑卡）在第 8 潮以前阵亡（T${gameplay.finalTide} 阵亡，tick=${gameplay.finalTick}，kills=${gameplay.kills}），请 @tide-sys 核查前期难度过高！`,
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 会玩档（红线控温/按炮挑卡）在第 8 潮以前阵亡（T${gameplay.finalTide} 阵亡，tick=${gameplay.finalTick}，kills=${gameplay.kills}），请 @tide-sys 核查前期难度过高！`,
     });
   }
 
@@ -542,7 +603,54 @@ export function evaluateDifficultyGate(
     evaluated: true,
     passed: alarms.length === 0,
     alarms,
+    hpLostThroughTide9: roundedLossThroughT9,
     hpLostThroughTide10: roundedLossThroughT10,
     hpByTide,
+  };
+}
+
+/**
+ * Cross-policy sanity gate (C4-1): flags bot regressions where `tactical` underperforms `dumb`
+ * on the same turret/seed or starves in Tier 0 (> 65% of combat frames).
+ */
+export function evaluatePolicyPairGate(
+  dumbReport: PlaytestRunReport,
+  tacticalReport: PlaytestRunReport,
+): PolicyPairGateEvaluation {
+  const alarms: PolicyPairGateAlarm[] = [];
+  const d = dumbReport.gameplay;
+  const t = tacticalReport.gameplay;
+  const combatFrames = Math.max(
+    t.combatFrames,
+    t.throttleTierFrames[0] +
+      t.throttleTierFrames[1] +
+      t.throttleTierFrames[2] +
+      t.throttleTierFrames[3],
+  );
+  const tacticalTier0Ratio =
+    combatFrames > 0 ? roundMetric(t.throttleTierFrames[0] / combatFrames, 4) : 0;
+
+  const dumbWon = d.outcome === 'victory';
+  const tacticalWon = t.outcome === 'victory';
+  if ((dumbWon && !tacticalWon) || (!dumbWon && !tacticalWon && t.finalTide <= d.finalTide)) {
+    alarms.push({
+      code: 'tactical_underperformed_dumb',
+      notify: '@tide-qa',
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide}) did not outperform dumb (${d.outcome} T${d.finalTide}) — check bot policy / drafting regressions!`,
+    });
+  }
+
+  if (combatFrames > 0 && tacticalTier0Ratio > 0.65) {
+    alarms.push({
+      code: 'bot_tier0_starvation',
+      notify: '@tide-qa',
+      message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 — check Redline upshift logic!`,
+    });
+  }
+
+  return {
+    passed: alarms.length === 0,
+    alarms,
+    tacticalTier0Ratio,
   };
 }
