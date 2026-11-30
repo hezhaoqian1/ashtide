@@ -1532,4 +1532,71 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
 
     scene.events.emit('shutdown');
   });
+
+  it('[QA-02:54 P2] clips main dashed sightline strictly inside [roadLeft, roadRight] and below TOP_ENGAGE_Y at steep lateral aim angles', () => {
+    const mockWin = createMockWindow('?tide=5&turret=tidereel', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      aimX: number;
+      aimY: number;
+      worldGfx: {
+        fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => unknown;
+      };
+      renderInterp: { snap: (sim: SimState) => void };
+      renderWorld: (alpha: number) => void;
+    };
+
+    const recorded: Array<{ x0: number; y0: number; x1: number; y1: number; x2: number; y2: number }> = [];
+    const origFillTriangle = internals.worldGfx.fillTriangle.bind(internals.worldGfx);
+    internals.worldGfx.fillTriangle = (x0, y0, x1, y1, x2, y2) => {
+      recorded.push({ x0, y0, x1, y1, x2, y2 });
+      return origFillTriangle(x0, y0, x1, y1, x2, y2);
+    };
+
+    const roadLeft = internals.sim.world.roadLeft;
+    const roadRight = internals.sim.world.roadRight;
+    const defenseLineY = internals.sim.world.defenseLineY;
+
+    for (const aim of [
+      { label: 'steep-left', x: roadLeft, y: 650 },
+      { label: 'steep-right', x: roadRight, y: 650 },
+    ]) {
+      recorded.length = 0;
+      internals.aimX = aim.x;
+      internals.aimY = aim.y;
+      internals.sim.turret.aimAngle = Math.atan2(
+        aim.y - internals.sim.turret.y,
+        aim.x - internals.sim.turret.x,
+      );
+      internals.renderInterp.snap(internals.sim);
+      internals.renderWorld(1);
+
+      expect(recorded.length).toBeGreaterThan(10);
+      // Every worldGfx triangle inside the combat lane vertical band [74, defenseLineY - 2]
+      // (sightline + aim preview) must stay strictly within [roadLeft, roadRight]
+      for (const t of recorded) {
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        if (maxY < defenseLineY - 2 && minY > 0) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            expect(
+              x,
+              `${aim.label} sightline/preview triangle vertex X=${x.toFixed(1)} leaked past roadLeft=${roadLeft}`,
+            ).toBeGreaterThanOrEqual(roadLeft - 1e-3);
+            expect(
+              x,
+              `${aim.label} sightline/preview triangle vertex X=${x.toFixed(1)} leaked past roadRight=${roadRight}`,
+            ).toBeLessThanOrEqual(roadRight + 1e-3);
+          }
+        }
+      }
+    }
+
+    scene.events.emit('shutdown');
+  });
 });

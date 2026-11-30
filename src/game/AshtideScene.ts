@@ -8608,7 +8608,19 @@ export class AshtideScene extends Phaser.Scene {
           ? 0.5
           : 0.48;
 
-    const sightLen = 460;
+    let sightLen = 460;
+    const sightMinX = this.sim.world.roadLeft + 1;
+    const sightMaxX = this.sim.world.roadRight - 1;
+    const sightMinY = TOP_ENGAGE_Y + 1;
+    if (aimDirX > 1e-6) {
+      sightLen = Math.min(sightLen, (sightMaxX - sightStartX) / aimDirX);
+    } else if (aimDirX < -1e-6) {
+      sightLen = Math.min(sightLen, (sightMinX - sightStartX) / aimDirX);
+    }
+    if (aimDirY < -1e-6) {
+      sightLen = Math.min(sightLen, (sightMinY - sightStartY) / aimDirY);
+    }
+    sightLen = Math.max(0, sightLen);
     if (typeof g.fillTriangle === 'function') {
       for (let d = 0; d < sightLen; d += 22) {
         const dEnd = Math.min(sightLen, d + 10);
