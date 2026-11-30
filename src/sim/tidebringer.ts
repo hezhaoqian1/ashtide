@@ -6,6 +6,7 @@ import type {
 } from '../data/types.ts';
 import {
   BOSS_ENTRANCE_SPEED_MULT,
+  MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
@@ -61,6 +62,18 @@ export interface TidebringerPhaseTransitionPending {
 }
 
 const tidebringerScratch: Asher[] = [];
+const summonOffsetsScratch: number[] = [];
+const summonOccupiedScratch: Asher[] = [];
+const summonCandidateRowsScratch: number[] = [];
+
+function pushUniqueRow(rows: number[], rowY: number): void {
+  for (let i = 0; i < rows.length; i += 1) {
+    if (Math.abs(rows[i]! - rowY) <= 1e-6) {
+      return;
+    }
+  }
+  rows.push(rowY);
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (value < min) {
@@ -96,7 +109,12 @@ export function countLiveShieldTethers(
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (!a.isBoss && a.hp > 0 && a.summonerBossId === boss.id) {
+    if (
+      !a.isBoss &&
+      a.hp > 0 &&
+      a.summonerBossId === boss.id &&
+      a.y + a.radius > TOP_ENGAGE_Y
+    ) {
       count += 1;
       if (count >= maxLinks) {
         return maxLinks;
@@ -117,6 +135,7 @@ export function computeShieldTetherReduction(
     | 'phaseTransitionTicks'
     | 'shieldTetherReduction'
     | 'shieldTetherMaxLinks'
+    | 'activeTetherCount'
   >,
 ): number {
   if (!boss.isBoss || isBossEntering(boss) || (boss.phaseTransitionTicks ?? 0) > 0) {
@@ -129,6 +148,16 @@ export function computeShieldTetherReduction(
   );
   if (tetherDr <= 0) {
     return 0;
+  }
+  const maxLinks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(boss.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
+  );
+  if (maxLinks <= 0) {
+    return 0;
+  }
+  if (boss.activeTetherCount !== undefined && Number.isFinite(boss.activeTetherCount)) {
+    return Math.trunc(boss.activeTetherCount) > 0 ? tetherDr : 0;
   }
   return countLiveShieldTethers(state, boss) > 0 ? tetherDr : 0;
 }
@@ -207,92 +236,144 @@ export function spawnTidebringerSummons(
   const minY = TOP_ENGAGE_Y + escortSpec.radius + 2;
   const maxY = Math.max(minY, state.world.defenseLineY - escortSpec.radius - 8);
 
-  const offsets: number[] = [];
-  if (count === 1) {
-    offsets.push(0);
-  } else if (count === 2) {
-    offsets.push(-flank, flank);
-  } else {
-    for (let i = 0; i < count; i += 1) {
-      offsets.push(-flank + (2 * flank * i) / (count - 1));
-    }
-  }
+  summonOffsetsScratch.length = 0;
+  summonOccupiedScratch.length = 0;
+  summonCandidateRowsScratch.length = 0;
 
-  const occupied: Asher[] = [];
-  for (let i = 0; i < state.ashers.length; i += 1) {
-    const existing = state.ashers[i]!;
-    if (existing.hp > 0) {
-      occupied.push(existing);
-    }
-  }
-
-  for (let i = 0; i < offsets.length; i += 1) {
-    const dx = offsets[i]!;
-    const desiredX = clampRoadX(
-      boss.x + dx,
-      escortSpec.radius,
-      state.world.roadLeft,
-      state.world.roadRight,
-    );
-    const needsForwardOffset = Math.abs(desiredX - boss.x) < boss.radius + escortSpec.radius;
-    const forwardY = boss.y + boss.radius + escortSpec.radius + 4;
-    const rearY = clamp(boss.y - boss.radius - escortSpec.radius - 4, minY, maxY);
-    const primaryY = needsForwardOffset
-      ? forwardY <= maxY
-        ? clamp(forwardY, minY, maxY)
-        : rearY
-      : clamp(boss.y + 6, minY, maxY);
-
-    const candidateRows = [
-      primaryY,
-      rearY,
-      clamp(boss.y + 6, minY, maxY),
-      clamp(boss.y - 12, minY, maxY),
-    ];
-
-    let spawnX = desiredX;
-    let spawnY = primaryY;
-    let placed = false;
-    for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
-      const rowY = candidateRows[rIdx]!;
-      const clearX = helpers.findBestLateralX(
-        desiredX,
-        rowY,
-        escortSpec.radius,
-        boss.id + i + 1,
-        occupied,
-        state.world,
-      );
-      if (clearX !== null) {
-        spawnX = clearX;
-        spawnY = rowY;
-        placed = true;
-        break;
+  try {
+    if (count === 1) {
+      summonOffsetsScratch.push(0);
+    } else if (count === 2) {
+      summonOffsetsScratch.push(-flank, flank);
+    } else {
+      for (let i = 0; i < count; i += 1) {
+        summonOffsetsScratch.push(-flank + (2 * flank * i) / (count - 1));
       }
     }
 
-    if (!placed) {
-      let bestMargin = Number.NEGATIVE_INFINITY;
-      const minX = state.world.roadLeft + escortSpec.radius;
-      const maxX = state.world.roadRight - escortSpec.radius;
-      for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
-        const rowY = candidateRows[rIdx]!;
-        for (let step = 0; step <= 8; step += 1) {
-          const cx = minX + ((maxX - minX) * step) / 8;
-          const margin = helpers.minClearanceToAshers(cx, rowY, escortSpec.radius, occupied);
-          if (margin > bestMargin) {
-            bestMargin = margin;
-            spawnX = cx;
-            spawnY = rowY;
-          }
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const existing = state.ashers[i]!;
+      if (existing.hp > 0) {
+        summonOccupiedScratch.push(existing);
+      }
+    }
+
+    const bossClearDist = (boss.radius + escortSpec.radius) * 0.95;
+    const minX = state.world.roadLeft + escortSpec.radius;
+    const maxX = state.world.roadRight - escortSpec.radius;
+
+    for (let i = 0; i < summonOffsetsScratch.length; i += 1) {
+      const dx = summonOffsetsScratch[i]!;
+      const desiredX = clampRoadX(
+        boss.x + dx,
+        escortSpec.radius,
+        state.world.roadLeft,
+        state.world.roadRight,
+      );
+      const needsForwardOffset = Math.abs(desiredX - boss.x) < boss.radius + escortSpec.radius;
+      const forwardY = boss.y + boss.radius + escortSpec.radius + 4;
+      const rearY = clamp(boss.y - boss.radius - escortSpec.radius - 4, minY, maxY);
+      const primaryY = needsForwardOffset
+        ? forwardY <= maxY
+          ? clamp(forwardY, minY, maxY)
+          : rearY
+        : clamp(boss.y + 6, minY, maxY);
+
+      summonCandidateRowsScratch.length = 0;
+      pushUniqueRow(summonCandidateRowsScratch, primaryY);
+      pushUniqueRow(summonCandidateRowsScratch, rearY);
+      pushUniqueRow(summonCandidateRowsScratch, clamp(boss.y + 6, minY, maxY));
+      pushUniqueRow(summonCandidateRowsScratch, clamp(boss.y - 12, minY, maxY));
+      pushUniqueRow(
+        summonCandidateRowsScratch,
+        clamp(boss.y + boss.radius + escortSpec.radius + 24, minY, maxY),
+      );
+      pushUniqueRow(
+        summonCandidateRowsScratch,
+        clamp(boss.y - boss.radius - escortSpec.radius - 24, minY, maxY),
+      );
+      pushUniqueRow(
+        summonCandidateRowsScratch,
+        clamp(boss.y + boss.radius + escortSpec.radius + 56, minY, maxY),
+      );
+      pushUniqueRow(
+        summonCandidateRowsScratch,
+        clamp(boss.y - boss.radius - escortSpec.radius - 56, minY, maxY),
+      );
+
+      let spawnX = desiredX;
+      let spawnY = primaryY;
+      let placed = false;
+      for (let rIdx = 0; rIdx < summonCandidateRowsScratch.length; rIdx += 1) {
+        const rowY = summonCandidateRowsScratch[rIdx]!;
+        const clearX = helpers.findBestLateralX(
+          desiredX,
+          rowY,
+          escortSpec.radius,
+          boss.id + i + 1,
+          summonOccupiedScratch,
+          state.world,
+        );
+        if (clearX !== null) {
+          spawnX = clearX;
+          spawnY = rowY;
+          placed = true;
+          break;
         }
       }
-    }
 
-    const spawned = spawnAsherFromSpec(state, escortSpec, spawnX, events, spawnY);
-    spawned.summonerBossId = boss.id;
-    occupied.push(spawned);
-    helpers.registerAuraEmitter?.(spawned);
+      if (!placed) {
+        let bestClearMargin = Number.NEGATIVE_INFINITY;
+        let bestClearX = spawnX;
+        let bestClearY = spawnY;
+        let hasClearCandidate = false;
+        let bestAnyMargin = Number.NEGATIVE_INFINITY;
+        let bestAnyX = spawnX;
+        let bestAnyY = spawnY;
+        for (let rIdx = 0; rIdx < summonCandidateRowsScratch.length; rIdx += 1) {
+          const rowY = summonCandidateRowsScratch[rIdx]!;
+          for (let step = 0; step <= 12; step += 1) {
+            const cx = minX + ((maxX - minX) * step) / 12;
+            const margin = helpers.minClearanceToAshers(
+              cx,
+              rowY,
+              escortSpec.radius,
+              summonOccupiedScratch,
+            );
+            if (margin > bestAnyMargin) {
+              bestAnyMargin = margin;
+              bestAnyX = cx;
+              bestAnyY = rowY;
+            }
+            if (
+              Math.hypot(cx - boss.x, rowY - boss.y) >= bossClearDist &&
+              margin > bestClearMargin
+            ) {
+              bestClearMargin = margin;
+              bestClearX = cx;
+              bestClearY = rowY;
+              hasClearCandidate = true;
+            }
+          }
+        }
+        if (hasClearCandidate) {
+          spawnX = bestClearX;
+          spawnY = bestClearY;
+        } else {
+          spawnX = bestAnyX;
+          spawnY = bestAnyY;
+        }
+      }
+
+      const spawned = spawnAsherFromSpec(state, escortSpec, spawnX, events, spawnY);
+      spawned.summonerBossId = boss.id;
+      summonOccupiedScratch.push(spawned);
+      helpers.registerAuraEmitter?.(spawned);
+    }
+  } finally {
+    summonOffsetsScratch.length = 0;
+    summonOccupiedScratch.length = 0;
+    summonCandidateRowsScratch.length = 0;
   }
 
   boss.summonedInPhaseCount = alreadySummoned + count;
@@ -403,6 +484,12 @@ export function transitionTidebringerPhase(
     nextPhase.shieldTether !== undefined
       ? Math.max(0, Math.trunc(sanitizeFinite(nextPhase.shieldTether.maxLinks, 0, 0, 16)))
       : 0;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (!a.isBoss && a.summonerBossId === asher.id) {
+      a.summonerBossId = undefined;
+    }
+  }
   asher.activeTetherCount =
     asher.shieldTetherReduction > 0 ? countLiveShieldTethers(state, asher) : 0;
 
@@ -420,11 +507,12 @@ export function transitionTidebringerPhase(
     asher.escortAuraRadius = 0;
     asher.escortDamageReduction = 0;
     asher.pressureCooldownTicks =
-      nextPhase.pressure?.kind === 'heat_flare' ||
-      nextPhase.pressure?.kind === 'lunge_surge' ||
       nextPhase.pressure?.kind === 'ranged_barrage'
-        ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * TICK_RATE))
-        : 0;
+        ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * 0.35 * TICK_RATE))
+        : nextPhase.pressure?.kind === 'heat_flare' ||
+            nextPhase.pressure?.kind === 'lunge_surge'
+          ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * TICK_RATE))
+          : 0;
   }
   helpers.registerAuraEmitter?.(asher);
 
@@ -548,7 +636,10 @@ export function stepTidebringerAbilities(
 
     if (isBossEntering(asher)) {
       asher.vx = 0;
-      asher.vy = asher.speed > 0 ? asher.speed * BOSS_ENTRANCE_SPEED_MULT : 0;
+      asher.vy = Math.max(
+        MIN_BOSS_ENTRANCE_SPEED,
+        sanitizeFinite(asher.speed, 0, 0, 5_000) * BOSS_ENTRANCE_SPEED_MULT,
+      );
       continue;
     }
 
@@ -695,7 +786,7 @@ export function stepTidebringerAbilities(
         asher.kbResist = phase.knockbackResist;
         const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
         asher.pressureCooldownTicks = nextCd;
-        if (nextCd <= 0) {
+        if (nextCd <= 0 && asher.y < state.world.defenseLineY - 2) {
           const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
           asher.telegraphKind = 'lunge_surge';
           asher.telegraphTicksLeft = totalTicks;
@@ -726,29 +817,36 @@ export function stepTidebringerAbilities(
           asher.telegraphKind = null;
           asher.telegraphTicksLeft = 0;
           asher.telegraphTotalTicks = 0;
-          asher.pressureCooldownTicks = Math.max(
-            1,
-            Math.round(pressure.intervalSec * TICK_RATE),
-          );
-          events.push({
-            type: 'boss_ability',
-            tick: state.tick,
-            targetId: asher.id,
-            kind: asher.kind,
-            abilityKind: 'ranged_barrage',
-            phase: 'trigger',
-            x: asher.x,
-            y: asher.y,
-            value: pressure.projectileCount,
-          });
-          callbacks.applyRangedBarrageDamage(
-            state,
-            asher,
-            pressure.projectileCount * pressure.damagePerHit,
-            events,
-          );
-          if (state.hp <= 0) {
-            break;
+          if (state.world.defenseLineY - asher.y <= rangeWorld + 1e-6) {
+            asher.pressureCooldownTicks = Math.max(
+              1,
+              Math.round(pressure.intervalSec * TICK_RATE),
+            );
+            events.push({
+              type: 'boss_ability',
+              tick: state.tick,
+              targetId: asher.id,
+              kind: asher.kind,
+              abilityKind: 'ranged_barrage',
+              phase: 'trigger',
+              x: asher.x,
+              y: asher.y,
+              value: pressure.projectileCount,
+            });
+            callbacks.applyRangedBarrageDamage(
+              state,
+              asher,
+              pressure.projectileCount * pressure.damagePerHit,
+              events,
+            );
+            if (state.hp <= 0) {
+              break;
+            }
+          } else {
+            asher.pressureCooldownTicks = Math.max(
+              1,
+              Math.round(pressure.telegraphSec * TICK_RATE),
+            );
           }
         }
       } else {

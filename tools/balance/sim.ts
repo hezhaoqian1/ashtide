@@ -1003,9 +1003,11 @@ function scoreCardForAi(
           case 'escalating_lance':
             score += 0.39;
             break;
-          case 'returning_blade':
           case 'breach_scatter':
             score += 0.38;
+            break;
+          case 'returning_blade':
+            score += 0.36;
             break;
           case 'pierce_slug':
             score += 0.37;
@@ -2428,9 +2430,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.tbSummonsUsed = 0;
       target.tbSummonTimer = nextPhase.summon !== undefined ? nextPhase.summon.intervalSec : 0;
       target.tbPressureTimer =
-        nextPhase.pressure !== undefined && 'intervalSec' in nextPhase.pressure
-          ? nextPhase.pressure.intervalSec
-          : 0;
+        nextPhase.pressure?.kind === 'ranged_barrage'
+          ? nextPhase.pressure.intervalSec * 0.35
+          : nextPhase.pressure !== undefined && 'intervalSec' in nextPhase.pressure
+            ? nextPhase.pressure.intervalSec
+            : 0;
       target.tbTelegraphTimer = 0;
       target.tbSurgeTimer = 0;
 
@@ -2462,7 +2466,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       extraCritChance = 0,
       shrapnelDepth = 0,
     ): number => {
-      if (!target.alive || rawDamage <= 0) {
+      if (!target.alive || rawDamage <= 0 || target.tbStaggerTimer > 0) {
         return 0;
       }
       let dmg = rawDamage;
@@ -3011,6 +3015,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 if (e.tbTelegraphTimer <= 1e-9) {
                   e.tbTelegraphTimer = 0;
                   if (pr.kind === 'heat_flare') {
+                    e.tbPressureTimer = pr.intervalSec;
                     if (overheatLockTimer <= 0) {
                       heat += pr.turretHeatAdd;
                       if (heat >= effectiveHeatMax) {
@@ -3024,34 +3029,39 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     e.tbSurgeTimer = pr.durationSec;
                     e.knockbackResist = pr.surgeKnockbackResist;
                   } else if (pr.kind === 'ranged_barrage') {
-                    const barrageRaw =
-                      pr.projectileCount *
-                      pr.damagePerHit *
-                      mods.breachIncomingDamageMult *
-                      mods.allIncomingDamageMult;
-                    if (aegisReady) {
-                      aegisReady = false;
-                      timeSinceHullDamaged = 0;
-                      telemetry.aegisBlocks += 1;
+                    if (e.x <= pr.range + 1e-6) {
+                      e.tbPressureTimer = pr.intervalSec;
+                      const barrageRaw =
+                        pr.projectileCount *
+                        pr.damagePerHit *
+                        mods.breachIncomingDamageMult *
+                        mods.allIncomingDamageMult;
+                      if (aegisReady) {
+                        aegisReady = false;
+                        timeSinceHullDamaged = 0;
+                        telemetry.aegisBlocks += 1;
+                      } else {
+                        timeSinceHullDamaged = 0;
+                        let rem = barrageRaw;
+                        if (barrier > 0) {
+                          const abs = Math.min(barrier, rem);
+                          barrier -= abs;
+                          rem -= abs;
+                        }
+                        if (rem > 0) {
+                          hp = Math.max(0, hp - rem);
+                          breachedThisTide = true;
+                          telemetry.hullDamageTaken += rem;
+                          if (hp <= 0) {
+                            break;
+                          }
+                          if (triggerHullCounterSalvo(e)) {
+                            firedCounterSalvoThisTick = true;
+                          }
+                        }
+                      }
                     } else {
-                      timeSinceHullDamaged = 0;
-                      let rem = barrageRaw;
-                      if (barrier > 0) {
-                        const abs = Math.min(barrier, rem);
-                        barrier -= abs;
-                        rem -= abs;
-                      }
-                      if (rem > 0) {
-                        hp = Math.max(0, hp - rem);
-                        breachedThisTide = true;
-                        telemetry.hullDamageTaken += rem;
-                        if (hp <= 0) {
-                          break;
-                        }
-                        if (triggerHullCounterSalvo(e)) {
-                          firedCounterSalvoThisTick = true;
-                        }
-                      }
+                      e.tbPressureTimer = pr.telegraphSec;
                     }
                   }
                 }
@@ -3066,14 +3076,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     if (e.x > pr.range + 1e-6) {
                       e.tbPressureTimer = 0;
                     } else {
-                      // Match src/sim/tidebringer.ts: full intervalSec cooldown begins after telegraph completes
-                      e.tbPressureTimer = pr.intervalSec;
+                      e.tbPressureTimer = 0;
                       e.tbTelegraphTimer = pr.telegraphSec;
                     }
-                  } else {
-                    const activeSpan =
-                      pr.kind === 'lunge_surge' ? pr.telegraphSec + pr.durationSec : pr.telegraphSec;
+                  } else if (pr.kind === 'lunge_surge') {
+                    // Preserves [R5-H2] exact intervalSec cycle cadence invariant
+                    const activeSpan = pr.telegraphSec + pr.durationSec;
                     e.tbPressureTimer += Math.max(0, pr.intervalSec - activeSpan);
+                    e.tbTelegraphTimer = pr.telegraphSec;
+                  } else {
+                    e.tbPressureTimer = 0;
                     e.tbTelegraphTimer = pr.telegraphSec;
                   }
                 }

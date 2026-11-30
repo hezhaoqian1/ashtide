@@ -167,8 +167,9 @@ export function createStressSimState(
     const maxJitterX = spec.radius > 14 ? 3 : 6;
     const jitterX = nextRange(state, -maxJitterX, maxJitterX);
     const jitterY = nextRange(state, -4, 4);
-    const minX = state.world.roadLeft + spec.radius;
-    const maxX = state.world.roadRight - spec.radius;
+    const bossWallMargin = spec.isBoss ? 52 : 0;
+    const minX = state.world.roadLeft + spec.radius + bossWallMargin;
+    const maxX = state.world.roadRight - spec.radius - bossWallMargin;
     const rawX = roadInnerLeft + col * colSpan + staggerX + jitterX;
     let laneX = rawX < minX ? minX : rawX > maxX ? maxX : rawX;
     const rawY = minY + row * rowSpan + jitterY;
@@ -184,7 +185,14 @@ export function createStressSimState(
         const sumR = spec.radius + u.radius;
         if (sumR <= 0) continue;
         const ratio = Math.hypot(cx - u.x, cy - u.y) / sumR;
-        const eff = u.isBoss || spec.isBoss ? ratio * 0.62 : ratio;
+        const eff =
+          spec.isBoss && u.isBoss
+            ? ratio < 1.05
+              ? ratio - 2
+              : ratio * 0.45
+            : u.isBoss || spec.isBoss
+              ? ratio * 0.62
+              : ratio;
         if (eff < minEff) {
           minEff = eff;
         }
@@ -198,7 +206,7 @@ export function createStressSimState(
       let bestX = laneX;
       let bestY = laneY;
       let bestScore = scorePlacement(laneX, laneY);
-      const maxTries = 64;
+      const maxTries = 128;
       for (let c = 1; c <= maxTries; c += 1) {
         const fx = ((laneX - minX) / Math.max(1, spanX) + c * 0.61803398875) % 1;
         const fy = ((laneY - minY) / spanY + c * 0.38196601125) % 1;

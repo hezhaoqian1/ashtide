@@ -1,0 +1,960 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CARD_BY_ID } from '../src/data/cards.ts';
+import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
+import type { TurretId } from '../src/data/types.ts';
+import {
+  DEFAULT_MAX_TIDES,
+  RULE_CARD_DRAFT_TIDES,
+  TURRET_X,
+  createSimState,
+  fastForwardSimToTide,
+  getDefaultTideConfig,
+  hashSimState,
+  isCardImplemented,
+  stepSim,
+  turretDefToCreateSimOptions,
+  type BossSpawnEvent,
+  type BossWarningEvent,
+  type SimState,
+} from '../src/sim/index.ts';
+
+// ---- Lightweight Phaser mock for AshtideScene dev-jump integration tests ----
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) {
+        return;
+      }
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubGraphics {
+    public setDepth(): this {
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public clear(): this {
+      return this;
+    }
+    public fillStyle(): this {
+      return this;
+    }
+    public lineStyle(): this {
+      return this;
+    }
+    public fillRect(): this {
+      return this;
+    }
+    public strokeRect(): this {
+      return this;
+    }
+    public fillRoundedRect(): this {
+      return this;
+    }
+    public strokeRoundedRect(): this {
+      return this;
+    }
+    public fillCircle(): this {
+      return this;
+    }
+    public strokeCircle(): this {
+      return this;
+    }
+    public fillTriangle(): this {
+      return this;
+    }
+    public arc(): this {
+      return this;
+    }
+    public fillEllipse(): this {
+      return this;
+    }
+    public lineBetween(): this {
+      return this;
+    }
+    public beginPath(): this {
+      return this;
+    }
+    public moveTo(): this {
+      return this;
+    }
+    public lineTo(): this {
+      return this;
+    }
+    public closePath(): this {
+      return this;
+    }
+    public fillPath(): this {
+      return this;
+    }
+    public strokePath(): this {
+      return this;
+    }
+    public fillPoints(): this {
+      return this;
+    }
+    public strokePoints(): this {
+      return this;
+    }
+    public setScale(): this {
+      return this;
+    }
+    public generateTexture(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this {
+      return this;
+    }
+    public setDepth(): this {
+      return this;
+    }
+    public setDisplaySize(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class StubText {
+    public x: number;
+    public y: number;
+    public text: string;
+    public visible = true;
+    public alpha = 1;
+    public depth = 0;
+    public width = 80;
+    public readonly style: { color: string };
+
+    public constructor(x: number, y: number, text: string, style?: { color?: string }) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { color: style?.color ?? '#ffffff' };
+    }
+
+    public setOrigin(): this {
+      return this;
+    }
+    public setDepth(d: number): this {
+      this.depth = d;
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public setResolution(): this {
+      return this;
+    }
+    public setVisible(v: boolean): this {
+      this.visible = v;
+      return this;
+    }
+    public setAlpha(a: number): this {
+      this.alpha = a;
+      return this;
+    }
+    public setText(t: string): this {
+      this.text = t;
+      return this;
+    }
+    public setColor(c: string): this {
+      this.style.color = c;
+      return this;
+    }
+    public setPosition(x: number, y: number): this {
+      this.x = x;
+      this.y = y;
+      return this;
+    }
+    public setFontSize(): this {
+      return this;
+    }
+    public setLineSpacing(): this {
+      return this;
+    }
+    public setScale(): this {
+      return this;
+    }
+    public setStroke(): this {
+      return this;
+    }
+    public setRotation(): this {
+      return this;
+    }
+    public setStyle(next?: { color?: string }): this {
+      if (next?.color) {
+        this.style.color = next.color;
+      }
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class BaseScene {
+    public readonly events = new Emitter();
+    public readonly scale = Object.assign(new Emitter(), {
+      width: 540,
+      height: 960,
+      displaySize: { width: 540, height: 960 },
+      parentSize: { width: 540, height: 960 },
+      canvasBounds: { width: 540, height: 960 },
+    });
+    public readonly textures = {
+      exists: () => false,
+      remove: () => {},
+    };
+    public readonly cameras = {
+      main: {
+        width: 540,
+        height: 960,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        centerOn: () => {},
+        setScroll: () => {},
+      },
+    };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      image: () => new StubImage(),
+      text: (x: number, y: number, text: string, style?: { color?: string }) =>
+        new StubText(x, y, text, style),
+    };
+    public readonly input = Object.assign(new Emitter(), {
+      mouse: { disableContextMenu: () => {} },
+      keyboard: {
+        addKey: () => new StubKey(),
+        resetKeys: () => {},
+      },
+    });
+    public readonly game = {
+      canvas: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    };
+
+    public constructor(_key: string) {}
+    public update(_time: number, _delta: number): void {}
+  }
+
+  return { MockSceneBase: BaseScene };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          SPACE: 32,
+          R: 82,
+          M: 77,
+          V: 86,
+          B: 66,
+          H: 72,
+          Q: 81,
+          E: 69,
+          ESC: 27,
+          ENTER: 13,
+          ONE: 49,
+          TWO: 50,
+          THREE: 51,
+          FOUR: 52,
+          FIVE: 53,
+          SIX: 54,
+          NUMPAD_ONE: 97,
+          NUMPAD_TWO: 98,
+          NUMPAD_THREE: 99,
+          NUMPAD_FOUR: 100,
+          NUMPAD_FIVE: 101,
+          NUMPAD_SIX: 102,
+        },
+      },
+    },
+  },
+}));
+
+import { AshtideScene, parseSceneQueryConfig } from '../src/game/AshtideScene.ts';
+
+interface TelemetryView {
+  readonly seed: number;
+  readonly tick: number;
+  readonly tide: number;
+  readonly phase: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly devStartTide: number | null;
+  readonly scrap: number;
+  readonly appliedUpgrades: readonly string[];
+  readonly kills: number;
+  readonly stressTargetCount: number;
+  readonly meta: {
+    readonly ash: number;
+    readonly totalAshEarned: number;
+    readonly selectedTurretId: TurretId;
+    readonly lastRunAshEarned: number;
+  };
+}
+
+interface MockWindowEnv {
+  location: { search: string };
+  localStorage: {
+    getItem: (key: string) => string | null;
+    setItem: (key: string, value: string) => void;
+    removeItem: (key: string) => void;
+    clear: () => void;
+  };
+  devicePixelRatio: number;
+  addEventListener: () => void;
+  removeEventListener: () => void;
+  __ashtideTelemetry?: () => TelemetryView;
+}
+
+function createMockWindow(search: string, storageMap = new Map<string, string>()): MockWindowEnv {
+  return {
+    location: { search },
+    localStorage: {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+      clear: () => {
+        storageMap.clear();
+      },
+    },
+    devicePixelRatio: 1,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+}
+
+function runCombatTicks(state: SimState, ticks: number): void {
+  for (let i = 0; i < ticks; i += 1) {
+    const sweepX = TURRET_X + Math.sin(i * 0.17) * 140;
+    const holdFire = i % 9 !== 0;
+    stepSim(state, { aimX: sweepX, aimY: 260, holdFire });
+  }
+}
+
+describe('Pure sim dev tide-jump (startTide & fastForwardSimToTide)', () => {
+  it('launches Tide 10 with realistic cumulative stats, build upgrades, and triggers Veilcaster warning + spawn cleanly', () => {
+    const state = createSimState(20261130, {
+      startTide: 10,
+      enableUpgrades: true,
+    });
+
+    expect(state.tide).toBe(10);
+    expect(state.phase).toBe('combat');
+    expect(state.tick).toBe(0);
+    expect(state.elapsedMs).toBe(9 * 24_000);
+    expect(state.kills).toBeGreaterThan(0);
+    expect(state.scrap).toBeGreaterThan(0);
+    expect(state.score).toBe(state.scrap * 10);
+    expect(state.hp).toBe(state.maxHp);
+    expect(state.turret.heat).toBe(0);
+    expect(state.turret.overheated).toBe(false);
+    expect(state.turret.fireCooldown).toBe(0);
+    expect(state.upgradeChoices).toEqual([]);
+    expect(state.activeDraftKind).toBeNull();
+    expect(state.tideState.isBossTide).toBe(true);
+    expect(state.lastEvents).toHaveLength(1);
+    expect(state.lastEvents[0]?.type).toBe('tide_start');
+
+    // Tides 1..9 have 5 rule-card drafts (1,3,5,7,9) and 4 field-tuning drafts (2,4,6,8)
+    expect(state.appliedUpgrades.length).toBe(9);
+    const tuningTotal = Object.values(state.ownedTuningCounts).reduce((sum, n) => sum + n, 0);
+    expect(Object.keys(state.ownedTuningCounts).length).toBeGreaterThan(0);
+    expect(tuningTotal).toBe(4);
+    const ruleCardPicks = state.appliedUpgrades.filter((id) => id in CARD_BY_ID);
+    expect(ruleCardPicks.length).toBe(5);
+
+    // Verify kills & scrap match exact sum of Tides 1..9 (including Tide 5 Ironspine boss!)
+    let expectedKills = 0;
+    let expectedScrap = 0;
+    for (let t = 1; t <= 9; t += 1) {
+      const cfg = getDefaultTideConfig(t);
+      let rawReward = 0;
+      for (const g of cfg.groups) {
+        expectedKills += g.count;
+        rawReward += g.count * g.spec.reward;
+      }
+      expectedScrap += Math.round(rawReward);
+    }
+    expect(state.kills).toBe(expectedKills);
+    expect(state.scrap).toBe(expectedScrap);
+
+    // Stepping forward triggers Tide 10 Veilcaster boss_warning and boss_spawn cleanly
+    let warningEv: BossWarningEvent | undefined;
+    let spawnEv: BossSpawnEvent | undefined;
+    for (let t = 0; t < 240; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 220, holdFire: false });
+      if (!warningEv) {
+        warningEv = evs.find((e): e is BossWarningEvent => e.type === 'boss_warning');
+      }
+      if (!spawnEv) {
+        spawnEv = evs.find((e): e is BossSpawnEvent => e.type === 'boss_spawn');
+      }
+      if (warningEv && spawnEv) {
+        break;
+      }
+    }
+
+    expect(warningEv).toBeDefined();
+    expect(warningEv?.tide).toBe(10);
+    expect(warningEv?.name).toBe('灰幕铸潮者');
+    expect(spawnEv).toBeDefined();
+    expect(spawnEv?.name).toBe('灰幕铸潮者');
+    const boss = state.ashers.find((a) => a.isBoss);
+    expect(boss?.kind).toBe('tidebringer-veilcaster');
+    expect(boss?.tidebringerId).toBe('tidebringer-veilcaster');
+    // Elapsed time advances monotonically from 216_000ms without resetting backwards
+    expect(state.elapsedMs).toBeGreaterThan(9 * 24_000);
+  });
+
+  it('launches Tide 5 and triggers Ironspine boss_warning and boss_spawn cleanly', () => {
+    const state = createSimState(77777, {
+      startTide: 5,
+      enableUpgrades: true,
+    });
+
+    expect(state.tide).toBe(5);
+    expect(state.phase).toBe('combat');
+    expect(state.tideState.isBossTide).toBe(true);
+    expect(state.appliedUpgrades.length).toBe(4); // Tides 1..4: 2 rule cards (1,3) + 2 tunings (2,4)
+
+    let warningEv: BossWarningEvent | undefined;
+    let spawnEv: BossSpawnEvent | undefined;
+    for (let t = 0; t < 240; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 220, holdFire: false });
+      if (!warningEv) {
+        warningEv = evs.find((e): e is BossWarningEvent => e.type === 'boss_warning');
+      }
+      if (!spawnEv) {
+        spawnEv = evs.find((e): e is BossSpawnEvent => e.type === 'boss_spawn');
+      }
+      if (warningEv && spawnEv) {
+        break;
+      }
+    }
+
+    expect(warningEv).toBeDefined();
+    expect(warningEv?.tide).toBe(5);
+    expect(spawnEv).toBeDefined();
+    const boss = state.ashers.find((a) => a.isBoss);
+    expect(boss?.kind).toBe('tidebringer-ironspine');
+    expect(boss?.tidebringerId).toBe('tidebringer-ironspine');
+  });
+
+  it('is 100% deterministic across twin runs at tick 0, after 300 ticks, and across JSON round-trip', () => {
+    const runA = createSimState(424242, { startTide: 10, enableUpgrades: true });
+    const runB = createSimState(424242, { startTide: 10, enableUpgrades: true });
+    const runManual = createSimState(424242, { enableUpgrades: true });
+    fastForwardSimToTide(runManual, 10);
+
+    const hashA0 = hashSimState(runA);
+    const hashB0 = hashSimState(runB);
+    const hashManual0 = hashSimState(runManual);
+    expect(hashA0).toBe(hashB0);
+    expect(hashA0).toBe(hashManual0);
+
+    // JSON round-trip at tick 0 preserves bit-identical state hash and future trajectory
+    const roundTripped0 = JSON.parse(JSON.stringify(runA)) as SimState;
+    expect(hashSimState(roundTripped0)).toBe(hashA0);
+
+    runCombatTicks(runA, 300);
+    runCombatTicks(runB, 300);
+    runCombatTicks(roundTripped0, 300);
+
+    const hashA300 = hashSimState(runA);
+    expect(hashA300).toBe(hashSimState(runB));
+    expect(hashA300).toBe(hashSimState(roundTripped0));
+
+    // JSON round-trip at tick 300 is also bit-identical
+    const roundTripped300 = JSON.parse(JSON.stringify(runA)) as SimState;
+    expect(hashSimState(roundTripped300)).toBe(hashA300);
+
+    // Different seeds yield distinct deterministic builds/hashes
+    const runDiffSeed = createSimState(424243, { startTide: 10, enableUpgrades: true });
+    expect(hashSimState(runDiffSeed)).not.toBe(hashA0);
+  });
+
+  it('has zero impact on normal runs when startTide is absent, undefined, <= 1, or NaN', () => {
+    const baseline = createSimState(20261129);
+    const withUndefined = createSimState(20261129, { startTide: undefined });
+    const withOne = createSimState(20261129, { startTide: 1 });
+    const withZero = createSimState(20261129, { startTide: 0 });
+    const withNegative = createSimState(20261129, { startTide: -5 });
+    const withNaN = createSimState(20261129, { startTide: Number.NaN });
+
+    const baseHash0 = hashSimState(baseline);
+    expect(hashSimState(withUndefined)).toBe(baseHash0);
+    expect(hashSimState(withOne)).toBe(baseHash0);
+    expect(hashSimState(withZero)).toBe(baseHash0);
+    expect(hashSimState(withNegative)).toBe(baseHash0);
+    expect(hashSimState(withNaN)).toBe(baseHash0);
+
+    runCombatTicks(baseline, 120);
+    runCombatTicks(withOne, 120);
+    expect(hashSimState(withOne)).toBe(hashSimState(baseline));
+  });
+
+  it('clamps startTide cleanly to [2, totalTides] and respects enableUpgrades=false', () => {
+    const clampedDefault = createSimState(9001, { startTide: 999 });
+    expect(clampedDefault.tide).toBe(DEFAULT_MAX_TIDES);
+    expect(clampedDefault.phase).toBe('combat');
+
+    const clampedCustom = createSimState(9001, { totalTides: 10, startTide: 15 });
+    expect(clampedCustom.tide).toBe(10);
+    expect(clampedCustom.totalTides).toBe(10);
+
+    const noUpgrades = createSimState(9001, { startTide: 10, enableUpgrades: false });
+    expect(noUpgrades.tide).toBe(10);
+    expect(noUpgrades.appliedUpgrades).toEqual([]);
+    expect(noUpgrades.ownedTuningCounts).toEqual({});
+    expect(noUpgrades.kills).toBeGreaterThan(0);
+    expect(noUpgrades.scrap).toBeGreaterThan(0);
+
+    // Verify RULE_CARD_DRAFT_TIDES cadence sanity: Tide 20 has 19 prior cleared tides
+    const expectedRuleDrafts = RULE_CARD_DRAFT_TIDES.filter((t) => t <= 19).length;
+    expect(expectedRuleDrafts).toBe(10);
+  });
+
+  it('supports all 6 canonical turrets at startTide=10 with valid eligible cards and crash-free combat', () => {
+    expect(TURRETS.length).toBe(6);
+
+    for (const def of TURRETS) {
+      const adapted = turretDefToCreateSimOptions(def);
+      const state = createSimState(20261130 + def.id.length, {
+        ...adapted,
+        startTide: 10,
+        enableUpgrades: true,
+      });
+
+      expect(state.tide).toBe(10);
+      expect(state.phase).toBe('combat');
+      expect(state.turret.spec.id).toBe(def.id);
+      expect(state.appliedUpgrades.length).toBe(9);
+      expect(state.hp).toBe(state.maxHp);
+
+      // Verify every picked upgrade is a valid implemented card or tuning, respecting excludedTurrets & maxStacks
+      const stackCounts = new Map<string, number>();
+      const seenGroups = new Map<string, string>();
+      for (const upgId of state.appliedUpgrades) {
+        const card = CARD_BY_ID[upgId];
+        const tuning = FIELD_TUNING_BY_ID[upgId];
+        expect(card !== undefined || tuning !== undefined).toBe(true);
+
+        if (card) {
+          expect(isCardImplemented(card)).toBe(true);
+          expect(card.draftPolicy.excludedTurrets ?? []).not.toContain(def.id);
+          expect(card.draftPolicy.minTide).toBeLessThanOrEqual(10);
+          const nextStack = (stackCounts.get(card.id) ?? 0) + 1;
+          stackCounts.set(card.id, nextStack);
+          expect(nextStack).toBeLessThanOrEqual(card.draftPolicy.maxStacks);
+          if (card.draftPolicy.exclusiveGroup !== undefined) {
+            const existing = seenGroups.get(card.draftPolicy.exclusiveGroup);
+            if (existing !== undefined) {
+              expect(existing).toBe(card.id);
+            } else {
+              seenGroups.set(card.draftPolicy.exclusiveGroup, card.id);
+            }
+          }
+        }
+      }
+
+      // Run 240 ticks of active firing against Tide 10 without NaN or crashes
+      runCombatTicks(state, 240);
+      expect(Number.isFinite(state.hp)).toBe(true);
+      expect(Number.isFinite(state.turret.heat)).toBe(true);
+      expect(Number.isFinite(state.scrap)).toBe(true);
+    }
+  });
+});
+
+describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash bypass', () => {
+  const originalWindow = (globalThis as unknown as { window?: unknown }).window;
+  const originalDocument = (globalThis as unknown as { document?: unknown }).document;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (globalThis as unknown as { document: unknown }).document = {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+  });
+
+  afterEach(() => {
+    if (originalWindow === undefined) {
+      delete (globalThis as unknown as { window?: unknown }).window;
+    } else {
+      (globalThis as unknown as { window?: unknown }).window = originalWindow;
+    }
+    if (originalDocument === undefined) {
+      delete (globalThis as unknown as { document?: unknown }).document;
+    } else {
+      (globalThis as unknown as { document?: unknown }).document = originalDocument;
+    }
+  });
+
+  it('parses ?tide, ?seed, ?turret, and ?stress query combinations strictly', () => {
+    expect(parseSceneQueryConfig('')).toEqual({
+      seed: null,
+      stressTargetCount: 0,
+      stressDisableHitstop: false,
+      devStartTide: null,
+      devTurretOverride: null,
+    });
+
+    expect(parseSceneQueryConfig('?tide=10')).toEqual({
+      seed: null,
+      stressTargetCount: 0,
+      stressDisableHitstop: false,
+      devStartTide: 10,
+      devTurretOverride: null,
+    });
+
+    expect(parseSceneQueryConfig('?seed=42&tide=10')).toEqual({
+      seed: 42,
+      stressTargetCount: 0,
+      stressDisableHitstop: false,
+      devStartTide: 10,
+      devTurretOverride: null,
+    });
+
+    expect(parseSceneQueryConfig('?tide=999')).toEqual({
+      seed: null,
+      stressTargetCount: 0,
+      stressDisableHitstop: false,
+      devStartTide: DEFAULT_MAX_TIDES,
+      devTurretOverride: null,
+    });
+
+    for (const invalid of ['?tide=1', '?tide=0', '?tide=-5', '?tide=abc', '?tide=10abc', '?tide=10.5', '?tide=']) {
+      expect(parseSceneQueryConfig(invalid).devStartTide, invalid).toBeNull();
+    }
+
+    // ?stress takes strict precedence over ?tide and ?turret
+    expect(parseSceneQueryConfig('?stress=200&tide=10&turret=ridgebreaker')).toEqual({
+      seed: null,
+      stressTargetCount: 200,
+      stressDisableHitstop: false,
+      devStartTide: null,
+      devTurretOverride: null,
+    });
+
+    // Canonical turret IDs accepted; unknown or prototype keys rejected
+    for (const id of Object.keys(TURRET_BY_ID) as TurretId[]) {
+      expect(parseSceneQueryConfig(`?turret=${id}`).devTurretOverride).toBe(id);
+    }
+    expect(parseSceneQueryConfig('?turret=RIDGEBREAKER').devTurretOverride).toBe('ridgebreaker');
+    expect(parseSceneQueryConfig('?turret=bogus').devTurretOverride).toBeNull();
+    expect(parseSceneQueryConfig('?turret=toString').devTurretOverride).toBeNull();
+    expect(parseSceneQueryConfig('?turret=__proto__').devTurretOverride).toBeNull();
+  });
+
+  it('wires ?seed=42&tide=10&turret=ridgebreaker into AshtideScene without mutating Meta save and bypasses Meta Ash settlement', () => {
+    const storageMap = new Map<string, string>();
+    const mockWin = createMockWindow('?seed=42&tide=10&turret=ridgebreaker', storageMap);
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+    scene.update(16, 16);
+
+    const telemetry = mockWin.__ashtideTelemetry?.();
+    expect(telemetry).toBeDefined();
+    expect(telemetry?.seed).toBe(42);
+    expect(telemetry?.tide).toBe(10);
+    expect(telemetry?.devStartTide).toBe(10);
+    expect(telemetry?.phase).toBe('combat');
+    expect(telemetry?.scrap).toBeGreaterThan(0);
+    expect(telemetry?.kills).toBeGreaterThan(0);
+    expect(telemetry?.appliedUpgrades.length).toBeGreaterThan(0);
+
+    // Turret override took effect in sim WITHOUT mutating Meta save selectedTurretId or localStorage
+    const internals = scene as unknown as {
+      sim: SimState;
+      tideLabel: { text: string };
+      settleRunOnce: (s: { outcome: 'victory' | 'defeat'; finalTide: number; kills: number }) => unknown;
+    };
+    expect(internals.sim.turret.spec.id).toBe('ridgebreaker');
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(storageMap.size).toBe(0);
+
+    // Top-left tide header displays crisp [跳关 T10] dev badge
+    expect(internals.tideLabel.text).toContain('[跳关 T10]');
+    expect(internals.tideLabel.text).toContain('第 10 / 20 潮');
+
+    // End-of-run Meta Ash settlement MUST be bypassed when dev jump is active
+    const metaBefore = scene.getMetaStore().getState();
+    const settled = internals.settleRunOnce({
+      outcome: 'victory',
+      finalTide: 10,
+      kills: internals.sim.kills,
+    });
+    expect(settled).toBeNull();
+    const metaAfter = scene.getMetaStore().getState();
+    expect(metaAfter.ash).toBe(metaBefore.ash);
+    expect(metaAfter.totalAshEarned).toBe(metaBefore.totalAshEarned);
+    expect(metaAfter.stats.runsCompleted).toBe(metaBefore.stats.runsCompleted);
+    expect(metaAfter.stats.bestTide).toBe(metaBefore.stats.bestTide);
+    expect(storageMap.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
+
+  it('keeps normal runs completely untouched (no dev tag, devStartTide=null, Meta Ash settles normally)', () => {
+    const storageMap = new Map<string, string>();
+    const mockWin = createMockWindow('', storageMap);
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+    scene.update(16, 16);
+
+    const telemetry = mockWin.__ashtideTelemetry?.();
+    expect(telemetry?.tide).toBe(1);
+    expect(telemetry?.devStartTide).toBeNull();
+    expect(telemetry?.scrap).toBe(0);
+    expect(telemetry?.appliedUpgrades).toEqual([]);
+
+    const internals = scene as unknown as {
+      tideLabel: { text: string };
+      settleRunOnce: (s: { outcome: 'victory' | 'defeat'; finalTide: number; kills: number }) => {
+        totalAshEarned: number;
+      } | null;
+    };
+    expect(internals.tideLabel.text).toBe('第 1 / 20 潮');
+    expect(internals.tideLabel.text).not.toContain('跳关');
+
+    const settled = internals.settleRunOnce({
+      outcome: 'defeat',
+      finalTide: 3,
+      kills: 40,
+    });
+    expect(settled).not.toBeNull();
+    expect(settled!.totalAshEarned).toBeGreaterThan(0);
+    expect(scene.getMetaStore().getState().ash).toBe(settled!.totalAshEarned);
+    expect(scene.getMetaStore().getState().stats.runsCompleted).toBe(1);
+
+    scene.events.emit('shutdown');
+  });
+
+  it('gives ?stress=200 strict precedence over ?tide=10 inside AshtideScene', () => {
+    const storageMap = new Map<string, string>();
+    const mockWin = createMockWindow('?stress=200&tide=10', storageMap);
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+    scene.update(16, 16);
+
+    const telemetry = mockWin.__ashtideTelemetry?.();
+    expect(telemetry?.stressTargetCount).toBe(200);
+    expect(telemetry?.devStartTide).toBeNull();
+
+    scene.events.emit('shutdown');
+  });
+
+  it('supports ?turret=mawbore alone without mutating Meta save and still bypasses Meta Ash settlement', () => {
+    const storageMap = new Map<string, string>();
+    const mockWin = createMockWindow('?turret=mawbore', storageMap);
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+    scene.update(16, 16);
+
+    const telemetry = mockWin.__ashtideTelemetry?.();
+    expect(telemetry?.tide).toBe(1);
+    expect(telemetry?.devStartTide).toBeNull();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      tideLabel: { text: string };
+      settleRunOnce: (s: { outcome: 'victory' | 'defeat'; finalTide: number; kills: number }) => unknown;
+    };
+    expect(internals.sim.turret.spec.id).toBe('mawbore');
+    expect(internals.tideLabel.text).toBe('第 1 / 20 潮');
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(internals.settleRunOnce({ outcome: 'defeat', finalTide: 3, kills: 30 })).toBeNull();
+    expect(scene.getMetaStore().getState().ash).toBe(0);
+    expect(storageMap.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
+
+  it('blocks Armory (open/toggle/settlement CTA) and hides armoryPill & settlement CTA during ?tide=10 and ?turret=ridgebreaker', () => {
+    for (const query of ['?tide=10', '?turret=ridgebreaker', '?tide=10&turret=ridgebreaker']) {
+      const storageMap = new Map<string, string>();
+      const mockWin = createMockWindow(query, storageMap);
+      (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+      const scene = new AshtideScene();
+      scene.create();
+      scene.update(16, 16);
+
+      const internals = scene as unknown as {
+        sim: SimState;
+        armoryOpen: boolean;
+        armoryPillLabel: { visible: boolean };
+        settlementCtaLabel: { visible: boolean };
+        overlayStats: { text: string };
+        overlayHint: { text: string };
+        isArmoryPillVisible: () => boolean;
+        openArmory: () => void;
+        toggleArmory: () => void;
+        openArmoryFromSettlement: () => void;
+      };
+
+      // Combat phase: Armory pill hidden and all Armory openers strictly blocked
+      expect(internals.isArmoryPillVisible(), query).toBe(false);
+      expect(internals.armoryPillLabel.visible, query).toBe(false);
+      internals.openArmory();
+      expect(internals.armoryOpen, `${query}: openArmory`).toBe(false);
+      internals.toggleArmory();
+      expect(internals.armoryOpen, `${query}: toggleArmory`).toBe(false);
+      internals.openArmoryFromSettlement();
+      expect(internals.armoryOpen, `${query}: openArmoryFromSettlement`).toBe(false);
+
+      // End screen (defeat): hides settlement CTA & Ash line, keeps Armory blocked, zero localStorage writes
+      internals.sim.phase = 'defeat';
+      internals.sim.summary = {
+        outcome: 'defeat',
+        finalTide: internals.sim.tide,
+        kills: internals.sim.kills,
+        score: internals.sim.score,
+        scrap: internals.sim.scrap,
+        elapsedMs: internals.sim.elapsedMs,
+      };
+      scene.update(32, 16);
+
+      expect(internals.armoryPillLabel.visible, `${query}: end armoryPill`).toBe(false);
+      expect(internals.settlementCtaLabel.visible, `${query}: end settlementCta`).toBe(false);
+      expect(internals.overlayStats.text, `${query}: end stats`).not.toContain('灰烬收益');
+      expect(internals.overlayHint.text, `${query}: end hint`).toBe('点击画布或按 R 立即重开');
+      expect(scene.getRunSettlementViewState()?.isStressMode, `${query}: settlement view`).toBe(
+        true,
+      );
+
+      internals.openArmory();
+      internals.toggleArmory();
+      internals.openArmoryFromSettlement();
+      expect(internals.armoryOpen, `${query}: end armoryOpen`).toBe(false);
+      expect(storageMap.size, `${query}: storage untouched`).toBe(0);
+
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('renders compact non-colliding tideLabel during upgrade phase under ?tide=10 while keeping normal upgrade label untouched', () => {
+    const estimateWidthPx = (text: string, fontSizePx: number): number => {
+      let units = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        units += text.charCodeAt(i) > 0xff ? 1 : 0.56;
+      }
+      return units * fontSizePx;
+    };
+
+    // 1. Dev-jump ?tide=10 in upgrade phase (both rule_card and field_tuning)
+    const devWin = createMockWindow('?tide=10');
+    (globalThis as unknown as { window: MockWindowEnv }).window = devWin;
+    const devScene = new AshtideScene();
+    devScene.create();
+
+    const devInternals = devScene as unknown as {
+      sim: SimState;
+      tideLabel: { text: string };
+      statsLabel: { text: string };
+    };
+    devInternals.sim.phase = 'upgrade';
+    devInternals.sim.activeDraftKind = 'rule_card';
+    devInternals.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: 'test', kind: 'rule_card' },
+    ];
+    devScene.update(16, 16);
+    expect(devInternals.tideLabel.text).toBe('第 10 潮·改写 [跳关 T10]');
+    const ruleRightEdge = 16 + estimateWidthPx(devInternals.tideLabel.text, 18);
+    const statsLeftEdge = 540 - 16 - estimateWidthPx(devInternals.statsLabel.text, 15);
+    expect(ruleRightEdge).toBeLessThan(statsLeftEdge - 40);
+
+    devInternals.sim.activeDraftKind = 'field_tuning';
+    devInternals.sim.upgradeChoices = [
+      { id: 'tuning-barrel-damage', name: '膛线校正', category: '野战整备', summary: 'test', kind: 'field_tuning' },
+    ];
+    devScene.update(32, 16);
+    expect(devInternals.tideLabel.text).toBe('第 10 潮·整备 [跳关 T10]');
+    const tuningRightEdge = 16 + estimateWidthPx(devInternals.tideLabel.text, 18);
+    expect(tuningRightEdge).toBeLessThan(statsLeftEdge - 40);
+    devScene.events.emit('shutdown');
+
+    // 2. Normal run (no ?tide=) keeps exact original full upgrade tideLabel
+    const normalWin = createMockWindow('');
+    (globalThis as unknown as { window: MockWindowEnv }).window = normalWin;
+    const normalScene = new AshtideScene();
+    normalScene.create();
+    const normalInternals = normalScene as unknown as {
+      sim: SimState;
+      tideLabel: { text: string };
+    };
+    normalInternals.sim.phase = 'upgrade';
+    normalInternals.sim.activeDraftKind = 'rule_card';
+    normalInternals.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: 'test', kind: 'rule_card' },
+    ];
+    normalScene.update(16, 16);
+    expect(normalInternals.tideLabel.text).toBe('第 1 潮肃清 · 规则改写');
+    normalScene.events.emit('shutdown');
+  });
+});
