@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
-import type { TidebringerPhaseDef } from '../src/data/types.ts';
+import {
+  ASHLINGS,
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGERS,
+  TIDES,
+  TURRETS,
+  UPGRADE_CARDS,
+} from '../src/data/index.ts';
+import type {
+  AshlingDef,
+  TideDef,
+  TidebringerDef,
+  TidebringerPhaseDef,
+  TurretDef,
+} from '../src/data/types.ts';
 import {
   BOSS_CORRIDOR_HALF_WIDTH,
   BOSS_ENGAGE_Y,
@@ -13,8 +26,10 @@ import {
   ROAD_LEFT,
   ROAD_RIGHT,
   TICK_RATE,
+  TOP_ENGAGE_Y,
   TURRET_X,
   computeShieldTetherReduction,
+  countLiveShieldTethers,
   createSimState,
   hashSimState,
   makeDataAsherSpec,
@@ -33,6 +48,7 @@ import type {
   TideConfig,
   TideProvider,
 } from '../src/sim/types.ts';
+import { simulateRun } from '../tools/balance/sim.ts';
 
 const IDLE_INPUT: SimInput = {
   aimX: TURRET_X,
@@ -707,5 +723,603 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(boss.telegraphTicksLeft).toBe(0);
     expect(boss.telegraphTotalTicks).toBe(0);
     expect(boss.pressureCooldownTicks).toBe(telegraphTotalTicks);
+  });
+
+  it('[Commit #6 P1-Class5] applyTurretHeatFlare does not add heat or extend overheat lockout while turret is already overheated', () => {
+    const ironspineSpec = makeWardenSpec(5);
+    const state = createSimState(601, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 9999,
+        critChance: 0,
+        spreadRad: 0,
+        projectileSpeed: 6000,
+        maxHeat: 100,
+        coolRate: 20,
+        overheatCoolRate: 20,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+
+    const boss = spawnAsherFromSpec(state, ironspineSpec, TURRET_X, [], 490);
+    boss.entranceComplete = true;
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    transitionTidebringerPhase(state, boss, ironDef, ironDef.phases[1]!, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    state.ashers = [boss];
+    boss.phaseTransitionTicks = 0;
+
+    // 1) While turret is already overheated, heat_flare trigger must NOT add heat or extend lockout
+    state.turret.overheated = true;
+    state.turret.heat = 50;
+    state.turret.overheatExtraLockTicks = 0;
+    boss.telegraphKind = 'heat_flare';
+    boss.telegraphTicksLeft = 1;
+    boss.telegraphTotalTicks = 54;
+
+    const overheatEvents = stepSim(state, IDLE_INPUT);
+    expect(
+      overheatEvents.some(
+        (e) =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'heat_flare' &&
+          e.phase === 'trigger',
+      ),
+    ).toBe(true);
+    expect(state.turret.overheated).toBe(true);
+    // Turret cooled normally for 1 tick without +14 flare heat being stacked onto active overheat
+    expect(state.turret.heat).toBeLessThan(50);
+    expect(state.turret.heat).toBeCloseTo(50 - 20 * FIXED_DT, 4);
+
+    // 2) Non-overheated turret still receives +14 flare heat and enters overheat at maxHeat
+    state.turret.overheated = false;
+    state.turret.heat = 90;
+    boss.telegraphKind = 'heat_flare';
+    boss.telegraphTicksLeft = 1;
+    boss.telegraphTotalTicks = 54;
+
+    const normalEvents = stepSim(state, IDLE_INPUT);
+    expect(normalEvents.some((e) => e.type === 'overheat' && e.entered)).toBe(true);
+    expect(state.turret.overheated).toBe(true);
+  });
+
+  it('[Commit #6 P2-Class1] wall-camping Boss hit by tiny knockback beside an adjacent grunt does not teleport 44-46px backward', () => {
+    const cases = [
+      { label: 'Ironspine (r=44)', spec: makeWardenSpec(5) },
+      { label: 'Veilcaster (r=46)', spec: makeWardenSpec(10) },
+    ];
+
+    for (const tc of cases) {
+      const state = createSimState(602, {
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 10,
+          critChance: 0,
+          fireRate: 20,
+          projectileSpeed: 6000,
+          spreadRad: 0,
+          knockback: 15,
+          maxHeat: 1000,
+          heatPerShot: 0,
+        },
+        tideProvider: makeEmptyHoldProvider(),
+      });
+
+      const boss = spawnAsherFromSpec(state, tc.spec, TURRET_X, [], DEFENSE_LINE_Y);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.speed = 0;
+      boss.vy = 0;
+      boss.kbResist = 0.9; // Net knockback push = 15 * 0.1 = 1.5px
+      boss.meleeAttackCooldownTicks = 999;
+
+      // Place an adjacent grunt inside Boss overlap radius at (TURRET_X, DEFENSE_LINE_Y - 1.5)
+      // so resolveKnockbackPlacement enters its overlap-resolution path with grunt in settled[].
+      const gruntSpec: AsherSpec = {
+        ...DEFAULT_ASHER_SPEC,
+        id: 'wall_blocker_grunt',
+        radius: 12,
+        speed: 0,
+        maxHp: 500,
+      };
+      const grunt = spawnAsherFromSpec(
+        state,
+        gruntSpec,
+        TURRET_X + 32,
+        [],
+        DEFENSE_LINE_Y - 24,
+      );
+      grunt.vy = 0;
+
+      // Aim at Boss's left shoulder so the projectile hits Boss ONLY (leaving grunt in settled[])
+      let hitLanded = false;
+      for (let t = 0; t < 20; t += 1) {
+        const evs = stepSim(state, {
+          aimX: boss.x - 24,
+          aimY: boss.y,
+          holdFire: t === 0,
+        });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) {
+          hitLanded = true;
+          break;
+        }
+      }
+
+      expect(hitLanded, tc.label).toBe(true);
+      // Boss must NOT teleport 44-46px backward to defenseLineY - radius (776 / 774) on a 1.5px push
+      expect(boss.y, `${tc.label} teleported off wall to y=${boss.y}`).toBeGreaterThanOrEqual(
+        DEFENSE_LINE_Y - 8,
+      );
+      expect(boss.y, tc.label).toBeLessThanOrEqual(DEFENSE_LINE_Y);
+    }
+  });
+
+  it('[Commit #6 P2-Class3] Ironspine Phase 3 parked at defenseLineY suppresses zero-distance lunge_surge and resumes once knocked back', () => {
+    const ironspineSpec = makeWardenSpec(5);
+    const state = createSimState(603, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+
+    const boss = spawnAsherFromSpec(state, ironspineSpec, TURRET_X, [], DEFENSE_LINE_Y);
+    boss.entranceComplete = true;
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    transitionTidebringerPhase(state, boss, ironDef, ironDef.phases[2]!, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    boss.phaseTransitionTicks = 0;
+    boss.y = DEFENSE_LINE_Y;
+    boss.pressureCooldownTicks = 1;
+    boss.meleeAttackCooldownTicks = 999;
+
+    const parkedSurgeEvents: SimEvent[] = [];
+    for (let t = 0; t < 120; t += 1) {
+      boss.meleeAttackCooldownTicks = 999;
+      const evs = stepSim(state, IDLE_INPUT);
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'lunge_surge') {
+          parkedSurgeEvents.push(ev);
+        }
+      }
+    }
+
+    expect(parkedSurgeEvents.length).toBe(0);
+    expect(boss.telegraphKind).toBeNull();
+    expect(boss.surgeTicksLeft).toBe(0);
+    expect(boss.y).toBe(DEFENSE_LINE_Y);
+
+    // Once knocked back off defenseLineY, Ironspine immediately initiates lunge_surge again
+    boss.y = DEFENSE_LINE_Y - 40;
+    let resumedTelegraph = false;
+    for (let t = 0; t < 5; t += 1) {
+      const evs = stepSim(state, IDLE_INPUT);
+      if (
+        evs.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'lunge_surge' &&
+            e.phase === 'telegraph',
+        )
+      ) {
+        resumedTelegraph = true;
+        break;
+      }
+    }
+    expect(resumedTelegraph).toBe(true);
+    expect(boss.telegraphKind).toBe('lunge_surge');
+  });
+
+  it('[Commit #6 Live-16784 Class5] Veilcaster Phase 2 & 3 open ranged_barrage with 0.35x interval lead while keeping full interval for subsequent barrages', () => {
+    const veilDef = TIDEBRINGER_BY_ID['tidebringer-veilcaster'];
+    const p2 = veilDef.phases[1]!;
+    const p3 = veilDef.phases[2]!;
+    expect(p2.pressure?.kind).toBe('ranged_barrage');
+    expect(p3.pressure?.kind).toBe('ranged_barrage');
+    if (p2.pressure?.kind !== 'ranged_barrage' || p3.pressure?.kind !== 'ranged_barrage') {
+      throw new Error('Expected ranged_barrage on Veilcaster P2 and P3');
+    }
+
+    const expectedP2Lead = Math.max(1, Math.round(p2.pressure.intervalSec * 0.35 * TICK_RATE));
+    const expectedP3Lead = Math.max(1, Math.round(p3.pressure.intervalSec * 0.35 * TICK_RATE));
+    const expectedP3Full = Math.max(1, Math.round(p3.pressure.intervalSec * TICK_RATE));
+
+    const state = createSimState(604, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const boss = spawnAsherFromSpec(state, makeWardenSpec(10), TURRET_X, [], 500);
+    boss.entranceComplete = true;
+    const dummyHelpers = {
+      findBestLateralX: (baseX: number) => baseX,
+      minClearanceToAshers: () => 50,
+    };
+
+    // Phase 2 opening lead (~1.82s = 109 ticks instead of 312 ticks)
+    transitionTidebringerPhase(state, boss, veilDef, p2, [], dummyHelpers);
+    expect(boss.pressureCooldownTicks).toBe(expectedP2Lead);
+
+    // Phase 3 opening lead (~1.68s = 101 ticks), followed by full 4.8s (288 ticks) cadence
+    transitionTidebringerPhase(state, boss, veilDef, p3, [], dummyHelpers);
+    expect(boss.pressureCooldownTicks).toBe(expectedP3Lead);
+
+    state.ashers = [boss];
+    boss.y = 500;
+    boss.speed = 0;
+    boss.vy = 0;
+
+    const staggerTicks = Math.round(p3.transitionStaggerSec * TICK_RATE);
+    const startTick = state.tick;
+    const teleTicks: number[] = [];
+    const triggerTicks: number[] = [];
+
+    for (let t = 0; t < 600 && triggerTicks.length < 2; t += 1) {
+      const evs = stepSim(state, IDLE_INPUT);
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'ranged_barrage') {
+          if (ev.phase === 'telegraph') {
+            teleTicks.push(ev.tick);
+          } else if (ev.phase === 'trigger') {
+            triggerTicks.push(ev.tick);
+          }
+        }
+      }
+    }
+
+    expect(teleTicks.length).toBe(2);
+    expect(triggerTicks.length).toBe(2);
+    // phaseTransitionTicks decrements at tick start before stepTidebringerAbilities,
+    // so stagger suppresses (staggerTicks - 1) ticks and the first telegraph fires after +expectedP3Lead ticks
+    expect(teleTicks[0]! - startTick).toBe(staggerTicks - 1 + expectedP3Lead);
+    // Subsequent barrage uses full intervalSec (288 ticks)
+    expect(teleTicks[1]! - triggerTicks[0]!).toBe(expectedP3Full);
+  });
+
+  it('[Commit #6 Balance Parity Class5] tools/balance/sim.ts honors stagger invulnerability, heat_flare post-trigger interval, ranged_barrage 0.35x lead & out-of-range telegraph cancel', () => {
+    const baseData = {
+      turrets: TURRETS,
+      cards: UPGRADE_CARDS,
+      ashlings: ASHLINGS,
+      tides: TIDES,
+      tidebringers: TIDEBRINGERS,
+    };
+    const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+    const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+    const ironBase = TIDEBRINGERS[0]!;
+    const veilBase = TIDEBRINGERS[1]!;
+
+    const emptyBossTide: TideDef = {
+      tideNumber: 1,
+      label: '第1潮·首领一致测试',
+      phase: 'onboarding',
+      isEliteTide: true,
+      hpScale: 1,
+      groups: [],
+    };
+
+    // 5a) tbStaggerTimer invulnerability prevents killing boss during transitionStaggerSec
+    const staggerTurret: TurretDef = {
+      ...ridgeBase,
+      stats: {
+        ...ridgeBase.stats,
+        damage: 200,
+        fireRate: 4,
+        heatPerShot: 0,
+        critChance: 0,
+        knockback: 0,
+        range: 1100,
+      },
+    };
+    const staggerPhase1: TidebringerPhaseDef = {
+      ...ironBase.phases[0],
+      transitionStaggerSec: 4.0,
+      speed: 0,
+      stopRange: 500,
+      shieldGrantRatio: 0,
+      pressure: undefined,
+    };
+    const staggerBoss: TidebringerDef = {
+      ...ironBase,
+      tideNumber: 1,
+      spawnDelaySec: 0,
+      baseHp: 50,
+      contactDamage: 0,
+      phases: [
+        staggerPhase1,
+        { ...staggerPhase1, phaseIndex: 2, hpThresholdRatio: 0.65, transitionStaggerSec: 0 },
+        { ...staggerPhase1, phaseIndex: 3, hpThresholdRatio: 0.3, transitionStaggerSec: 0 },
+      ],
+    };
+    const staggerRes = simulateRun({
+      data: {
+        ...baseData,
+        turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? staggerTurret : t)),
+        tides: [emptyBossTide],
+        tidebringers: [staggerBoss],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'novice',
+      enableDraft: false,
+    });
+    expect(staggerRes.won).toBe(true);
+    expect(staggerRes.tideStats[0]!.durationSec).toBeGreaterThanOrEqual(4.0);
+
+    // 5b) heat_flare post-trigger intervalSec cadence (2.0s lead + 1.0s tele -> trigger at 3.0s;
+    // next trigger is 2.0s + 1.0s later at 6.0s, NOT 5.0s, so a 5.5s killer sees exactly 1 overheat)
+    const flareTurret: TurretDef = {
+      ...ridgeBase,
+      stats: {
+        ...ridgeBase.stats,
+        damage: 0.001,
+        fireRate: 0.001,
+        heatPerShot: 0,
+        coolPerSec: 1,
+        overheatLockSec: 0.5,
+        knockback: 0,
+        critChance: 0,
+      },
+      hull: { maxHp: 100, tideClearRepair: 0 },
+    };
+    const timedKiller: AshlingDef = {
+      ...draggerBase,
+      hp: 9999,
+      speed: 40_000,
+      attackRange: 900,
+      contactDamage: 500,
+      attackCooldownSec: 0.1,
+    };
+    const flarePhase1: TidebringerPhaseDef = {
+      ...ironBase.phases[1],
+      phaseIndex: 1,
+      hpThresholdRatio: 1,
+      transitionStaggerSec: 0,
+      speed: 0,
+      stopRange: 500,
+      shieldGrantRatio: 0,
+      summon: undefined,
+      pressure: {
+        kind: 'heat_flare',
+        intervalSec: 2.0,
+        telegraphSec: 1.0,
+        turretHeatAdd: 100,
+      },
+    };
+    const flareBoss: TidebringerDef = {
+      ...ironBase,
+      tideNumber: 1,
+      spawnDelaySec: 0,
+      baseHp: 99999,
+      contactDamage: 0,
+      phases: [
+        flarePhase1,
+        { ...flarePhase1, phaseIndex: 2, hpThresholdRatio: 0.65 },
+        { ...flarePhase1, phaseIndex: 3, hpThresholdRatio: 0.3 },
+      ],
+    };
+    const flareTide: TideDef = {
+      ...emptyBossTide,
+      groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 5.5, intervalSec: 1 }],
+    };
+    const flareRes = simulateRun({
+      data: {
+        ...baseData,
+        turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? flareTurret : t)),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? timedKiller : a)),
+        tides: [flareTide],
+        tidebringers: [flareBoss],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'novice',
+      enableDraft: false,
+    });
+    expect(flareRes.won).toBe(false);
+    expect(flareRes.telemetry.overheats).toBe(1);
+
+    // 5c-i) ranged_barrage opens at 0.35 * intervalSec upon phase transition
+    const leadTurret: TurretDef = {
+      ...ridgeBase,
+      stats: {
+        ...ridgeBase.stats,
+        damage: 10,
+        fireRate: 0.001, // fires once at t=0.05s to push Boss into P2, then stays idle
+        heatPerShot: 0,
+        critChance: 0,
+        knockback: 0,
+        spreadDeg: 0,
+        heatSpreadDeg: 0,
+        range: 1100,
+      },
+      hull: { maxHp: 100, tideClearRepair: 0 },
+    };
+    const leadP1: TidebringerPhaseDef = {
+      ...veilBase.phases[0],
+      transitionStaggerSec: 0,
+      speed: 0,
+      stopRange: 300,
+      shieldGrantRatio: 0,
+      summon: undefined,
+      shieldTether: undefined,
+      pressure: undefined,
+    };
+    const leadP2: TidebringerPhaseDef = {
+      ...veilBase.phases[1],
+      hpThresholdRatio: 0.95,
+      transitionStaggerSec: 0,
+      speed: 0,
+      stopRange: 300,
+      shieldGrantRatio: 0,
+      summon: undefined,
+      pressure: {
+        kind: 'ranged_barrage',
+        range: 1050,
+        intervalSec: 10.0,
+        telegraphSec: 0.5,
+        projectileCount: 1,
+        damagePerHit: 500,
+      },
+    };
+    const leadBoss: TidebringerDef = {
+      ...veilBase,
+      tideNumber: 1,
+      spawnDelaySec: 0,
+      baseHp: 100,
+      contactDamage: 0,
+      phases: [leadP1, leadP2, { ...leadP2, phaseIndex: 3, hpThresholdRatio: 0.3 }],
+    };
+    const leadRes = simulateRun({
+      data: {
+        ...baseData,
+        turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? leadTurret : t)),
+        tides: [emptyBossTide],
+        tidebringers: [leadBoss],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      enableDraft: false,
+    });
+    expect(leadRes.won).toBe(false);
+    // 0.35 * 10.0s lead + 0.5s telegraph = ~4.05s (old full 10.0s lead took ~10.55s)
+    expect(leadRes.tideStats[0]!.durationSec).toBeLessThanOrEqual(4.5);
+
+    // 5c-ii) ranged_barrage cancels with telegraphSec retry if Boss is knocked outside range before telegraph ends
+    const kbTurret: TurretDef = {
+      ...ridgeBase,
+      stats: {
+        ...ridgeBase.stats,
+        damage: 1,
+        fireRate: 0.8, // fires at t=0.05s, 1.30s (mid-telegraph!), 2.55s (kills boss)
+        heatPerShot: 0,
+        critChance: 0,
+        knockback: 200,
+        spreadDeg: 0,
+        heatSpreadDeg: 0,
+        range: 1100,
+      },
+      hull: { maxHp: 100, tideClearRepair: 0 },
+    };
+    const cancelPhase1: TidebringerPhaseDef = {
+      ...veilBase.phases[1],
+      phaseIndex: 1,
+      hpThresholdRatio: 1,
+      transitionStaggerSec: 0,
+      speed: 100,
+      stopRange: 0,
+      shieldGrantRatio: 0,
+      knockbackResist: 0,
+      summon: undefined,
+      pressure: {
+        kind: 'ranged_barrage',
+        range: 920,
+        intervalSec: 0.5,
+        telegraphSec: 1.0,
+        projectileCount: 1,
+        damagePerHit: 500,
+      },
+    };
+    const cancelBoss: TidebringerDef = {
+      ...veilBase,
+      tideNumber: 1,
+      spawnDelaySec: 0,
+      baseHp: 3,
+      contactDamage: 0,
+      phases: [
+        cancelPhase1,
+        { ...cancelPhase1, phaseIndex: 2, hpThresholdRatio: 0.2 },
+        { ...cancelPhase1, phaseIndex: 3, hpThresholdRatio: 0.1 },
+      ],
+    };
+    const cancelRes = simulateRun({
+      data: {
+        ...baseData,
+        turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? kbTurret : t)),
+        tides: [emptyBossTide],
+        tidebringers: [cancelBoss],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      enableDraft: false,
+    });
+    expect(cancelRes.won).toBe(true);
+    expect(cancelRes.telemetry.hullDamageTaken).toBe(0);
+  });
+
+  it('[Commit #6 R23-5] off-screen untargetable escorts above TOP_ENGAGE_Y do not sustain Veilcaster shield_tether DR', () => {
+    const state = createSimState(605, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 100,
+        critChance: 0,
+        fireRate: 20,
+        projectileSpeed: 6000,
+        spreadRad: 0,
+        knockback: 0,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+
+    const boss = spawnAsherFromSpec(state, makeWardenSpec(10), TURRET_X, [], 260);
+    boss.entranceComplete = true;
+    boss.phase1SummonTriggered = true;
+    boss.shield = 0;
+    boss.hardness = 0;
+    boss.speed = 0;
+    boss.vy = 0;
+    boss.summonCooldownTicks = 9999;
+
+    // Place a linked fissure-husk escort completely off-screen above TOP_ENGAGE_Y (y + r = 65 <= 74)
+    const huskSpec = makeDataAsherSpec('fissure-husk');
+    const escort = spawnAsherFromSpec(
+      state,
+      { ...huskSpec, radius: 15, speed: 0 },
+      TURRET_X + 90,
+      [],
+      50,
+    );
+    escort.summonerBossId = boss.id;
+    expect(escort.y + escort.radius).toBeLessThanOrEqual(TOP_ENGAGE_Y);
+
+    // Off-screen escort MUST NOT count toward shield tether links or grant -45% DR
+    expect(countLiveShieldTethers(state, boss)).toBe(0);
+    stepSim(state, IDLE_INPUT);
+    expect(boss.activeTetherCount).toBe(0);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0);
+
+    // Confirm real projectile deals full unreduced 100 damage while escort is untargetable off-screen
+    const hpBeforeOffscreenHit = boss.hp;
+    let offscreenHit = false;
+    for (let t = 0; t < 15; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) {
+        offscreenHit = true;
+        break;
+      }
+    }
+    expect(offscreenHit).toBe(true);
+    expect(hpBeforeOffscreenHit - boss.hp).toBe(100);
+
+    // Once the escort crosses TOP_ENGAGE_Y into targetable playfield, tether activates cleanly
+    escort.y = TOP_ENGAGE_Y - escort.radius + 2;
+    expect(escort.y + escort.radius).toBeGreaterThan(TOP_ENGAGE_Y);
+    expect(countLiveShieldTethers(state, boss)).toBe(1);
+    stepSim(state, IDLE_INPUT);
+    expect(boss.activeTetherCount).toBe(1);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0.45);
   });
 });

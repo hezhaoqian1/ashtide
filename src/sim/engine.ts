@@ -1750,9 +1750,10 @@ function resolveKnockbackPlacement(
   }
 
   const minY = Math.min(targetY, TOP_ENGAGE_Y + asher.radius);
+  const upperY = asher.isBoss ? world.defenseLineY : world.defenseLineY - asher.radius;
   const maxY = Math.max(
     minY,
-    Math.min(originalY, world.defenseLineY - asher.radius),
+    Math.min(originalY, upperY),
   );
   const startY = clamp(targetY, minY, maxY);
   const bandCache: KnockbackRowBandCache = { cMinY: -1, cMaxY: -1, count: 0 };
@@ -1913,8 +1914,10 @@ function applySafeKnockbackBatch(
 
   const defenseLineY = state.world.defenseLineY;
   knockbackCandidates.sort((a, b) => {
-    const maxYA = Math.min(a.originalY, defenseLineY - a.asher.radius);
-    const maxYB = Math.min(b.originalY, defenseLineY - b.asher.radius);
+    const upperYA = a.asher.isBoss ? defenseLineY : defenseLineY - a.asher.radius;
+    const upperYB = b.asher.isBoss ? defenseLineY : defenseLineY - b.asher.radius;
+    const maxYA = Math.min(a.originalY, upperYA);
+    const maxYB = Math.min(b.originalY, upperYB);
     if (maxYA !== maxYB) {
       return maxYA - maxYB;
     }
@@ -6211,6 +6214,9 @@ function applyTurretHeatFlare(
     return;
   }
   const turret = state.turret;
+  if (turret.overheated) {
+    return;
+  }
   const maxHeat = sanitizeFinite(
     turret.spec.maxHeat,
     DEFAULT_TURRET_SPEC.maxHeat,
@@ -6220,10 +6226,9 @@ function applyTurretHeatFlare(
   if (maxHeat <= 0) {
     return;
   }
-  const wasOverheated = turret.overheated;
   const prevHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
   turret.heat = Math.min(maxHeat, prevHeat + safeHeatAdd);
-  if (!wasOverheated && turret.heat >= maxHeat) {
+  if (turret.heat >= maxHeat) {
     enterTurretOverheat(state, events);
   }
   syncTurretThrottleDerived(turret);
