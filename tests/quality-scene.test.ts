@@ -3315,7 +3315,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     scene.update(200, 16.67);
     expect(lockClickSpy).toHaveBeenCalledTimes(1);
 
-    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.isRedline across boundary crossings & NaN heat never poisons smoothedHeatDeltaPerSec
+    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.inRedline across boundary crossings & NaN heat never poisons smoothedHeatDeltaPerSec
     s.sim.turret.overheated = false;
     s.consumeSimEvents([
       {
@@ -3329,7 +3329,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
         inRedline: true,
       },
     ]);
-    expect((scene as unknown as { muzzleFlash: { isRedline: boolean } }).muzzleFlash.isRedline).toBe(true);
+    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(true);
     s.consumeSimEvents([
       {
         type: 'fire',
@@ -3342,7 +3342,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
         inRedline: false,
       },
     ]);
-    expect((scene as unknown as { muzzleFlash: { isRedline: boolean } }).muzzleFlash.isRedline).toBe(false);
+    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(false);
 
     s.sim.turret.heat = Number.NaN;
     raw.recordSimHeatStep(Number.POSITIVE_INFINITY, false, 'combat', false, false);
