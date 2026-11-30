@@ -635,19 +635,21 @@ describe('R14 Audit Regressions & Redline/Danger/Overheat Feel Upgrades', () => 
     fxGfx.clear();
     s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
 
-    // Every path vertex drawn for the 4-pip throttle arc (bottom semicircle y > 860) must clear BOTTOM_BAR_TOP_Y - 9 (897)
-    const bottomPipPoints = worldGfx.pathPoints.filter(
-      (pt) => pt.y > 865 && (Math.abs(pt.width - 3.2) < 0.1 || Math.abs(pt.width - 2.2) < 0.1),
-    );
-    expect(bottomPipPoints.length).toBeGreaterThanOrEqual(4);
-    const maxPipY = Math.max(...bottomPipPoints.map((pt) => pt.y));
+    // Every WebGL fast-path triangle vertex for the 4-pip throttle arc (bottom semicircle y > 865, Tier-3 color 0xf97316)
+    // must clear BOTTOM_BAR_TOP_Y - 9 (897) with zero strokePath calls
+    expect(worldGfx.strokePathCount).toBe(0);
+    const bottomPipYs = worldGfx.triangles
+      .filter((t) => t.color === 0xf97316 && Math.max(t.y1, t.y2, t.y3) > 865)
+      .flatMap((t) => [t.y1, t.y2, t.y3]);
+    expect(bottomPipYs.length).toBeGreaterThanOrEqual(12);
+    const maxPipY = Math.max(...bottomPipYs);
     expect(maxPipY).toBeLessThanOrEqual(897);
 
     // Must paint unified dark 0x161920 recessed channel backing r=34 under both upper heat arc & lower 4-pip throttle arc
-    const darkBackingArcs = worldGfx.lineCalls.filter(
-      (l) => l.color === 0x161920 && l.alpha >= 0.85 && l.width >= 4.5,
+    const darkBackingTris = worldGfx.triangles.filter(
+      (t) => t.color === 0x161920 && t.alpha >= 0.85,
     );
-    expect(darkBackingArcs.length).toBeGreaterThanOrEqual(1);
+    expect(darkBackingTris.length).toBeGreaterThanOrEqual(24);
     // Both unlit (0x8b95a3@0.88) and Tier-3 lit (0xf97316@0.96) pips meet WCAG >= 3.0:1 over dark 0x161920 backing
     expect(contrastRatioHex(0x8b95a3, 0.88, 0x161920)).toBeGreaterThanOrEqual(3.0);
     expect(contrastRatioHex(0xf97316, 0.96, 0x161920)).toBeGreaterThanOrEqual(3.0);
@@ -1090,9 +1092,18 @@ describe('R14 Audit Regressions & Redline/Danger/Overheat Feel Upgrades', () => 
       worldGfx.clear();
       fxGfx.clear();
       s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
+      const tx = s.sim.turret.x;
+      const barrelOutlineColor = overheated ? 0x450a0a : 0x111827;
+      // Measure the inner muzzle barrel outline quads (centered within +-6.5px of turret x, excluding the outer r=34 heat arc)
       return Math.min(
         ...worldGfx.triangles
-          .filter((t) => t.alpha >= 0.9)
+          .filter(
+            (t) =>
+              t.alpha >= 0.95 &&
+              t.color === barrelOutlineColor &&
+              Math.max(Math.abs(t.x1 - tx), Math.abs(t.x2 - tx), Math.abs(t.x3 - tx)) <= 6.5 &&
+              Math.min(t.y1, t.y2, t.y3) < s.sim.turret.y - 24,
+          )
           .flatMap((t) => [t.y1, t.y2, t.y3]),
       );
     };

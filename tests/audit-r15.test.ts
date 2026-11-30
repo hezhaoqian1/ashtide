@@ -752,18 +752,18 @@ describe('R15 Retroactive 5-Category Quality Audit Regressions', () => {
         s.renderHud();
 
         // World defense-line strip (0xe58635 in Flash-OFF, 0xfb923c in Flash-ON) vs asphalt #25282f
-        const stripLine = fxGfx.lineCalls.find((c) => c.color === 0xe58635 || c.color === 0xfb923c);
-        expect(stripLine).toBeDefined();
-        expect(contrastRatioHex(stripLine!.color, stripLine!.alpha, 0x25282f)).toBeGreaterThanOrEqual(3.0);
-        worldStripLums.push(hexRelLum(blendOverBg(stripLine!.color, stripLine!.alpha, 0x25282f)));
+        const stripRect = fxGfx.fillRects.find((c) => c.color === 0xe58635 || c.color === 0xfb923c);
+        expect(stripRect).toBeDefined();
+        expect(contrastRatioHex(stripRect!.color, stripRect!.alpha, 0x25282f)).toBeGreaterThanOrEqual(3.0);
+        worldStripLums.push(hexRelLum(blendOverBg(stripRect!.color, stripRect!.alpha, 0x25282f)));
 
         // HUD viewport breach cue: Flash-OFF keeps 0xf87171 <= 0.45 (existing contract) AND provides a >= 3.0:1 high-contrast inner rim
-        const redFrame = hudGfx.lineCalls.find((c) => c.color === 0xf87171);
+        const redFrame = hudGfx.fillRects.find((c) => c.color === 0xf87171);
         expect(redFrame).toBeDefined();
         if (!flashEnabled && peakScale <= 0.42) {
           expect(redFrame!.alpha).toBeLessThanOrEqual(0.45);
         }
-        const crispRim = hudGfx.lineCalls.find((c) => c.color === 0xfca5a5);
+        const crispRim = hudGfx.fillRects.find((c) => c.color === 0xfca5a5);
         expect(crispRim).toBeDefined();
         expect(contrastRatioHex(crispRim!.color, crispRim!.alpha, 0x181a1f)).toBeGreaterThanOrEqual(3.0);
         hudInnerRimLums.push(hexRelLum(blendOverBg(crispRim!.color, crispRim!.alpha, 0x181a1f)));
