@@ -78,6 +78,17 @@ const TURRET_HIT_THROTTLE_MS = 120;
 const BOSS_WARNING_THROTTLE_MS = 1000;
 const BOSS_PHASE_CHANGE_THROTTLE_MS = 120;
 const BOSS_DEATH_THROTTLE_MS = 180;
+export const BOSS_ABILITY_COOLDOWN_MS: Readonly<
+  Record<BossAbilityKind, Readonly<Record<BossAbilityPhase, number>>>
+> = {
+  heat_flare: { telegraph: 100, trigger: 100 },
+  lunge_surge: { telegraph: 100, trigger: 100 },
+  summon: { telegraph: 100, trigger: 100 },
+  ranged_barrage: { telegraph: 180, trigger: 180 },
+  shield_tether: { telegraph: 200, trigger: 200 },
+  charge_interrupt: { telegraph: 180, trigger: 200 },
+  rule_override: { telegraph: 320, trigger: 360 },
+};
 const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
 export const REDLINE_WARN_COOLDOWN_MS = 900;
@@ -86,6 +97,9 @@ export const OVERHEAT_LOCKED_CLICK_COOLDOWN_MS = 280;
 export const OVERHEAT_MISFIRE_COOLDOWN_MS = 320;
 const SPITTER_SPIT_THROTTLE_MS = 110;
 const SPLITTER_RUPTURE_THROTTLE_MS = 90;
+export const HEAT_HEX_BOLT_THROTTLE_MS = 120;
+export const VOLATILE_DETONATE_THROTTLE_MS = 130;
+export const ASHER_ENRAGE_THROTTLE_MS = 220;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -2220,133 +2234,742 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    const abilityCooldown = BOSS_ABILITY_COOLDOWN_MS[abilityKind];
+    const throttleMs = abilityCooldown?.[phase] ?? 100;
+    const priority = phase === 'trigger' ? (abilityKind === 'rule_override' ? 4 : 3) : 2;
     const slot = this.prepareVoiceSlot({
       throttleKey: `boss_ability:${abilityKind}:${phase}`,
-      throttleMs: 100,
-      priority: phase === 'trigger' ? 3 : 2,
+      throttleMs,
+      priority,
+      singleVoice: true,
     });
     if (!slot) {
       return false;
     }
 
     const base = dbToGain(-7);
-    if (abilityKind === 'heat_flare') {
-      if (phase === 'telegraph') {
+    switch (abilityKind) {
+      case 'heat_flare': {
+        if (phase === 'telegraph') {
+          return this.renderVoice(
+            [
+              {
+                shape: 'sine',
+                startHz: 280,
+                endHz: 640,
+                durationSec: 0.32,
+                attackSec: 0.02,
+                peakGain: base * 0.65,
+              },
+            ],
+            [],
+            slot,
+          );
+        }
+        return this.renderVoice(
+          [
+            {
+              shape: 'sawtooth',
+              startHz: 420,
+              endHz: 130,
+              durationSec: 0.26,
+              attackSec: 0.004,
+              peakGain: base * 0.65,
+              filter: {
+                type: 'bandpass',
+                startHz: 1100,
+                endHz: 420,
+                q: 1.8,
+              },
+            },
+          ],
+          [
+            {
+              color: 'white',
+              durationSec: 0.24,
+              attackSec: 0.005,
+              peakGain: base * 0.58,
+              filter: {
+                type: 'bandpass',
+                startHz: 2200,
+                endHz: 900,
+                q: 2.0,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'lunge_surge': {
+        if (phase === 'telegraph') {
+          return this.renderVoice(
+            [
+              {
+                shape: 'triangle',
+                startHz: 150,
+                endHz: 240,
+                durationSec: 0.28,
+                attackSec: 0.015,
+                peakGain: base * 0.7,
+              },
+            ],
+            [],
+            slot,
+          );
+        }
+        return this.renderVoice(
+          [
+            {
+              shape: 'sawtooth',
+              startHz: 165,
+              endHz: 58,
+              durationSec: 0.3,
+              attackSec: 0.004,
+              peakGain: base * 0.8,
+              filter: {
+                type: 'lowpass',
+                startHz: 540,
+                endHz: 160,
+                q: 1.6,
+              },
+            },
+          ],
+          [
+            {
+              color: 'pink',
+              durationSec: 0.24,
+              attackSec: 0.004,
+              peakGain: base * 0.55,
+              filter: {
+                type: 'lowpass',
+                startHz: 460,
+                q: 1.1,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'ranged_barrage': {
+        if (phase === 'telegraph') {
+          // Tense rising triple-pip harmonic chirp staircase (distinct from heat_flare)
+          return this.renderVoice(
+            [
+              {
+                shape: 'triangle',
+                startHz: 620,
+                endHz: 780,
+                startOffsetSec: 0,
+                durationSec: 0.062,
+                attackSec: 0.002,
+                peakGain: base * 0.4,
+                filter: {
+                  type: 'bandpass',
+                  startHz: 1100,
+                  endHz: 1450,
+                  q: 3.4,
+                },
+              },
+              {
+                shape: 'triangle',
+                startHz: 840,
+                endHz: 1060,
+                startOffsetSec: 0.075,
+                durationSec: 0.062,
+                attackSec: 0.002,
+                peakGain: base * 0.45,
+                filter: {
+                  type: 'bandpass',
+                  startHz: 1500,
+                  endHz: 1950,
+                  q: 3.6,
+                },
+              },
+              {
+                shape: 'triangle',
+                startHz: 1140,
+                endHz: 1480,
+                startOffsetSec: 0.15,
+                durationSec: 0.088,
+                attackSec: 0.002,
+                peakGain: base * 0.5,
+                filter: {
+                  type: 'bandpass',
+                  startHz: 2050,
+                  endHz: 2700,
+                  q: 3.8,
+                },
+              },
+            ],
+            [
+              {
+                color: 'white',
+                startOffsetSec: 0.02,
+                durationSec: 0.21,
+                attackSec: 0.03,
+                peakGain: base * 0.16,
+                filter: {
+                  type: 'bandpass',
+                  startHz: 1400,
+                  endHz: 2800,
+                  q: 3.2,
+                },
+              },
+            ],
+            slot,
+          );
+        }
+        // Crisp staggered 3-burst caustic/arcane volley launch (well-spaced pitch-drop pips)
+        return this.renderVoice(
+          [
+            {
+              shape: 'sawtooth',
+              startHz: 1180,
+              endHz: 340,
+              startOffsetSec: 0,
+              durationSec: 0.072,
+              attackSec: 0.001,
+              peakGain: base * 0.44,
+              filter: {
+                type: 'bandpass',
+                startHz: 1900,
+                endHz: 640,
+                q: 2.6,
+              },
+            },
+            {
+              shape: 'sawtooth',
+              startHz: 1290,
+              endHz: 370,
+              startOffsetSec: 0.068,
+              durationSec: 0.072,
+              attackSec: 0.001,
+              peakGain: base * 0.46,
+              filter: {
+                type: 'bandpass',
+                startHz: 2100,
+                endHz: 700,
+                q: 2.6,
+              },
+            },
+            {
+              shape: 'sawtooth',
+              startHz: 1420,
+              endHz: 320,
+              startOffsetSec: 0.136,
+              durationSec: 0.088,
+              attackSec: 0.001,
+              peakGain: base * 0.5,
+              filter: {
+                type: 'bandpass',
+                startHz: 2350,
+                endHz: 600,
+                q: 2.4,
+              },
+            },
+          ],
+          [
+            {
+              color: 'white',
+              startOffsetSec: 0,
+              durationSec: 0.042,
+              attackSec: 0.001,
+              peakGain: base * 0.3,
+              filter: {
+                type: 'bandpass',
+                startHz: 3000,
+                endHz: 1150,
+                q: 2.4,
+              },
+            },
+            {
+              color: 'white',
+              startOffsetSec: 0.068,
+              durationSec: 0.042,
+              attackSec: 0.001,
+              peakGain: base * 0.32,
+              filter: {
+                type: 'bandpass',
+                startHz: 3200,
+                endHz: 1250,
+                q: 2.4,
+              },
+            },
+            {
+              color: 'white',
+              startOffsetSec: 0.136,
+              durationSec: 0.052,
+              attackSec: 0.001,
+              peakGain: base * 0.36,
+              filter: {
+                type: 'bandpass',
+                startHz: 3400,
+                endHz: 1100,
+                q: 2.2,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'shield_tether': {
+        if (phase === 'telegraph') {
+          // Resonant crystalline/metallic dual-oscillator phase lock sweep
+          return this.renderVoice(
+            [
+              {
+                shape: 'sine',
+                startHz: 540,
+                endHz: 1080,
+                durationSec: 0.28,
+                attackSec: 0.014,
+                peakGain: base * 0.42,
+              },
+              {
+                shape: 'triangle',
+                startHz: 816,
+                endHz: 1624,
+                durationSec: 0.28,
+                attackSec: 0.018,
+                peakGain: base * 0.34,
+                filter: {
+                  type: 'bandpass',
+                  startHz: 1200,
+                  endHz: 2600,
+                  q: 4.5,
+                },
+              },
+            ],
+            [],
+            slot,
+          );
+        }
+        // Crisp metallic-glass harmonic chord snap + brief steady fifth lock hum
         return this.renderVoice(
           [
             {
               shape: 'sine',
-              startHz: 280,
-              endHz: 640,
-              durationSec: 0.32,
-              attackSec: 0.02,
-              peakGain: base * 0.65,
+              startHz: 1760,
+              endHz: 1568,
+              startOffsetSec: 0,
+              durationSec: 0.11,
+              attackSec: 0.001,
+              peakGain: base * 0.36,
+            },
+            {
+              shape: 'triangle',
+              startHz: 2637,
+              endHz: 2349,
+              startOffsetSec: 0,
+              durationSec: 0.095,
+              attackSec: 0.001,
+              peakGain: base * 0.28,
+              filter: {
+                type: 'bandpass',
+                startHz: 2900,
+                endHz: 2200,
+                q: 5.0,
+              },
+            },
+            {
+              shape: 'sine',
+              startHz: 440,
+              startOffsetSec: 0.02,
+              durationSec: 0.3,
+              attackSec: 0.012,
+              sustainSec: 0.11,
+              peakGain: base * 0.38,
+            },
+            {
+              shape: 'triangle',
+              startHz: 660,
+              startOffsetSec: 0.02,
+              durationSec: 0.3,
+              attackSec: 0.014,
+              sustainSec: 0.1,
+              peakGain: base * 0.26,
+              filter: {
+                type: 'bandpass',
+                startHz: 960,
+                q: 3.4,
+              },
             },
           ],
-          [],
+          [
+            {
+              color: 'white',
+              startOffsetSec: 0,
+              durationSec: 0.032,
+              attackSec: 0.001,
+              peakGain: base * 0.22,
+              filter: {
+                type: 'highpass',
+                startHz: 4200,
+                q: 2.4,
+              },
+            },
+          ],
           slot,
         );
       }
-      return this.renderVoice(
-        [
-          {
-            shape: 'sawtooth',
-            startHz: 420,
-            endHz: 130,
-            durationSec: 0.26,
-            attackSec: 0.004,
-            peakGain: base * 0.65,
-            filter: {
-              type: 'bandpass',
-              startHz: 1100,
-              endHz: 420,
-              q: 1.8,
-            },
-          },
-        ],
-        [
-          {
-            color: 'white',
-            durationSec: 0.24,
-            attackSec: 0.005,
-            peakGain: base * 0.58,
-            filter: {
-              type: 'bandpass',
-              startHz: 2200,
-              endHz: 900,
-              q: 2.0,
-            },
-          },
-        ],
-        slot,
-      );
-    }
 
-    if (abilityKind === 'lunge_surge') {
-      if (phase === 'telegraph') {
+      case 'charge_interrupt': {
+        if (phase === 'telegraph') {
+          // Hydraulic pressure vent + low iron groan
+          return this.renderVoice(
+            [
+              {
+                shape: 'sawtooth',
+                startHz: 108,
+                endHz: 76,
+                durationSec: 0.3,
+                attackSec: 0.022,
+                sustainSec: 0.04,
+                peakGain: base * 0.44,
+                filter: {
+                  type: 'lowpass',
+                  startHz: 380,
+                  midHz: 520,
+                  midRatio: 0.45,
+                  endHz: 210,
+                  q: 2.8,
+                },
+              },
+              {
+                shape: 'triangle',
+                startHz: 72,
+                endHz: 54,
+                durationSec: 0.28,
+                attackSec: 0.018,
+                peakGain: base * 0.4,
+              },
+            ],
+            [
+              {
+                color: 'white',
+                startOffsetSec: 0.01,
+                durationSec: 0.26,
+                attackSec: 0.006,
+                peakGain: base * 0.42,
+                filter: {
+                  type: 'bandpass',
+                  startHz: 2600,
+                  endHz: 940,
+                  q: 2.6,
+                },
+              },
+            ],
+            slot,
+          );
+        }
+        // Impactful metallic hydraulic slam + descending 3-step clang stagger reward cue
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 128,
+              endHz: 38,
+              startOffsetSec: 0,
+              durationSec: 0.24,
+              attackSec: 0.002,
+              peakGain: base * 0.65,
+            },
+            {
+              shape: 'square',
+              startHz: 1120,
+              endHz: 740,
+              startOffsetSec: 0.012,
+              durationSec: 0.15,
+              attackSec: 0.001,
+              peakGain: base * 0.26,
+              filter: {
+                type: 'bandpass',
+                startHz: 1750,
+                endHz: 980,
+                q: 4.2,
+              },
+            },
+            {
+              shape: 'triangle',
+              startHz: 840,
+              endHz: 520,
+              startOffsetSec: 0.095,
+              durationSec: 0.16,
+              attackSec: 0.001,
+              peakGain: base * 0.3,
+              filter: {
+                type: 'bandpass',
+                startHz: 1320,
+                endHz: 720,
+                q: 4.0,
+              },
+            },
+            {
+              shape: 'triangle',
+              startHz: 590,
+              endHz: 330,
+              startOffsetSec: 0.185,
+              durationSec: 0.18,
+              attackSec: 0.001,
+              peakGain: base * 0.26,
+              filter: {
+                type: 'highpass',
+                startHz: 420,
+                q: 2.2,
+              },
+            },
+          ],
+          [
+            {
+              color: 'pink',
+              startOffsetSec: 0,
+              durationSec: 0.16,
+              attackSec: 0.002,
+              peakGain: base * 0.4,
+              filter: {
+                type: 'lowpass',
+                startHz: 740,
+                endHz: 180,
+                q: 1.4,
+              },
+            },
+            {
+              color: 'white',
+              startOffsetSec: 0.02,
+              durationSec: 0.14,
+              attackSec: 0.003,
+              peakGain: base * 0.24,
+              filter: {
+                type: 'bandpass',
+                startHz: 2400,
+                endHz: 860,
+                q: 2.8,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'rule_override': {
+        if (phase === 'telegraph') {
+          // Ominous slow low-brass + sub-fifth warning swell (C2/G2 brass over G1 sub-fifth)
+          return this.renderVoice(
+            [
+              {
+                shape: 'sawtooth',
+                startHz: 65.4,
+                durationSec: 0.54,
+                attackSec: 0.14,
+                sustainSec: 0.1,
+                peakGain: base * 0.28,
+                filter: {
+                  type: 'lowpass',
+                  startHz: 150,
+                  midHz: 420,
+                  midRatio: 0.62,
+                  endHz: 210,
+                  q: 2.2,
+                },
+              },
+              {
+                shape: 'sawtooth',
+                startHz: 66.1,
+                durationSec: 0.54,
+                attackSec: 0.14,
+                sustainSec: 0.1,
+                peakGain: base * 0.26,
+                filter: {
+                  type: 'lowpass',
+                  startHz: 150,
+                  midHz: 420,
+                  midRatio: 0.62,
+                  endHz: 210,
+                  q: 2.2,
+                },
+              },
+              {
+                shape: 'triangle',
+                startHz: 98.1,
+                durationSec: 0.52,
+                attackSec: 0.15,
+                sustainSec: 0.08,
+                peakGain: base * 0.24,
+                filter: {
+                  type: 'lowpass',
+                  startHz: 220,
+                  endHz: 520,
+                  q: 1.8,
+                },
+              },
+              {
+                shape: 'sine',
+                startHz: 49,
+                durationSec: 0.54,
+                attackSec: 0.12,
+                sustainSec: 0.1,
+                peakGain: base * 0.34,
+              },
+            ],
+            [
+              {
+                color: 'pink',
+                durationSec: 0.5,
+                attackSec: 0.12,
+                sustainSec: 0.08,
+                peakGain: base * 0.22,
+                filter: {
+                  type: 'lowpass',
+                  startHz: 160,
+                  midHz: 320,
+                  midRatio: 0.55,
+                  endHz: 150,
+                  q: 1.2,
+                },
+              },
+            ],
+            slot,
+          );
+        }
+        // Solemn industrial anvil strike + dark low-brass power chord (safely gain-bounded)
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 98,
+              endHz: 36,
+              startOffsetSec: 0,
+              durationSec: 0.34,
+              attackSec: 0.002,
+              peakGain: base * 0.4,
+            },
+            {
+              shape: 'square',
+              startHz: 1180,
+              endHz: 1140,
+              startOffsetSec: 0,
+              durationSec: 0.38,
+              attackSec: 0.001,
+              peakGain: base * 0.18,
+              filter: {
+                type: 'bandpass',
+                startHz: 1320,
+                endHz: 1080,
+                q: 6.5,
+              },
+            },
+            {
+              shape: 'triangle',
+              startHz: 2840,
+              endHz: 2720,
+              startOffsetSec: 0,
+              durationSec: 0.28,
+              attackSec: 0.001,
+              peakGain: base * 0.14,
+              filter: {
+                type: 'highpass',
+                startHz: 1800,
+                q: 3.0,
+              },
+            },
+            {
+              shape: 'sawtooth',
+              startHz: 65.4,
+              startOffsetSec: 0.018,
+              durationSec: 0.62,
+              attackSec: 0.035,
+              sustainSec: 0.16,
+              peakGain: base * 0.24,
+              filter: {
+                type: 'lowpass',
+                startHz: 480,
+                endHz: 170,
+                q: 2.0,
+              },
+            },
+            {
+              shape: 'sawtooth',
+              startHz: 98.1,
+              startOffsetSec: 0.018,
+              durationSec: 0.6,
+              attackSec: 0.04,
+              sustainSec: 0.14,
+              peakGain: base * 0.2,
+              filter: {
+                type: 'lowpass',
+                startHz: 560,
+                endHz: 200,
+                q: 1.9,
+              },
+            },
+            {
+              shape: 'triangle',
+              startHz: 130.8,
+              startOffsetSec: 0.022,
+              durationSec: 0.56,
+              attackSec: 0.045,
+              sustainSec: 0.12,
+              peakGain: base * 0.16,
+              filter: {
+                type: 'lowpass',
+                startHz: 680,
+                endHz: 240,
+                q: 1.6,
+              },
+            },
+          ],
+          [
+            {
+              color: 'white',
+              startOffsetSec: 0,
+              durationSec: 0.055,
+              attackSec: 0.001,
+              peakGain: base * 0.22,
+              filter: {
+                type: 'bandpass',
+                startHz: 3200,
+                endHz: 1400,
+                q: 3.0,
+              },
+            },
+            {
+              color: 'pink',
+              startOffsetSec: 0.01,
+              durationSec: 0.44,
+              attackSec: 0.012,
+              peakGain: base * 0.18,
+              filter: {
+                type: 'lowpass',
+                startHz: 340,
+                endHz: 120,
+                q: 1.1,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'summon': {
         return this.renderVoice(
           [
             {
               shape: 'triangle',
-              startHz: 150,
-              endHz: 240,
-              durationSec: 0.28,
-              attackSec: 0.015,
-              peakGain: base * 0.7,
+              startHz: 520,
+              endHz: 340,
+              durationSec: 0.14,
+              attackSec: 0.004,
+              peakGain: base * 0.55,
             },
           ],
           [],
           slot,
         );
       }
-      return this.renderVoice(
-        [
-          {
-            shape: 'sawtooth',
-            startHz: 165,
-            endHz: 58,
-            durationSec: 0.3,
-            attackSec: 0.004,
-            peakGain: base * 0.8,
-            filter: {
-              type: 'lowpass',
-              startHz: 540,
-              endHz: 160,
-              q: 1.6,
-            },
-          },
-        ],
-        [
-          {
-            color: 'pink',
-            durationSec: 0.24,
-            attackSec: 0.004,
-            peakGain: base * 0.55,
-            filter: {
-              type: 'lowpass',
-              startHz: 460,
-              q: 1.1,
-            },
-          },
-        ],
-        slot,
-      );
     }
-
-    return this.renderVoice(
-      [
-        {
-          shape: 'triangle',
-          startHz: 520,
-          endHz: 340,
-          durationSec: 0.14,
-          attackSec: 0.004,
-          peakGain: base * 0.55,
-        },
-      ],
-      [],
-      slot,
-    );
   }
 
   playTideChime(): boolean {
@@ -2851,6 +3474,190 @@ export class ProceduralSoundEngine {
             type: 'highpass',
             startHz: 1900,
             q: 1.4,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playHeatHexBolt(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'heat_hex_bolt',
+      throttleMs: HEAT_HEX_BOLT_THROTTLE_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    return this.renderVoice(
+      [
+        // Scorching thermal zap (sawtooth 560Hz -> 210Hz through resonant lowpass 1850Hz -> 540Hz, 145ms)
+        {
+          shape: 'sawtooth',
+          startHz: 560,
+          endHz: 210,
+          durationSec: 0.145,
+          attackSec: 0.002,
+          peakGain: 0.078,
+          filter: {
+            type: 'lowpass',
+            startHz: 1850,
+            endHz: 540,
+            q: 1.8,
+          },
+        },
+      ],
+      [
+        // Scorching thermal plasma hiss (white noise bandpass 2800Hz -> 920Hz, Q = 2.4, 190ms)
+        {
+          color: 'white',
+          durationSec: 0.19,
+          attackSec: 0.003,
+          peakGain: 0.092,
+          filter: {
+            type: 'bandpass',
+            startHz: 2800,
+            endHz: 920,
+            q: 2.4,
+          },
+        },
+        // Brief falling sear sizzle crackle (white noise highpass 3800Hz -> 2400Hz, +25ms, 75ms)
+        {
+          color: 'white',
+          startOffsetSec: 0.025,
+          durationSec: 0.075,
+          attackSec: 0.001,
+          peakGain: 0.052,
+          filter: {
+            type: 'highpass',
+            startHz: 3800,
+            endHz: 2400,
+            q: 1.6,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playVolatileDetonate(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'volatile_detonate',
+      throttleMs: VOLATILE_DETONATE_THROTTLE_MS,
+      priority: 3,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-6.5);
+    return this.renderVoice(
+      [
+        // Punchy low thermal detonation thump (sine 155Hz -> 42Hz, 220ms)
+        {
+          shape: 'sine',
+          startHz: 155,
+          endHz: 42,
+          durationSec: 0.22,
+          attackSec: 0.002,
+          peakGain: base * 0.72,
+        },
+        // Crisp volatile snap crack (triangle 980Hz -> 240Hz, 70ms)
+        {
+          shape: 'triangle',
+          startHz: 980,
+          endHz: 240,
+          durationSec: 0.07,
+          attackSec: 0.001,
+          peakGain: base * 0.42,
+        },
+      ],
+      [
+        // Volatile combustion burst (white noise bandpass 3200Hz -> 680Hz, Q = 1.8, 190ms)
+        {
+          color: 'white',
+          durationSec: 0.19,
+          attackSec: 0.002,
+          peakGain: base * 0.56,
+          filter: {
+            type: 'bandpass',
+            startHz: 3200,
+            endHz: 680,
+            q: 1.8,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playAsherEnrage(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'asher_enrage',
+      throttleMs: ASHER_ENRAGE_THROTTLE_MS,
+      priority: 2,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-7);
+    return this.renderVoice(
+      [
+        // Rising heavy metallic furnace growl (sawtooth 88Hz -> 168Hz, lowpass 420Hz -> 980Hz, 280ms)
+        {
+          shape: 'sawtooth',
+          startHz: 88,
+          endHz: 168,
+          durationSec: 0.28,
+          attackSec: 0.018,
+          peakGain: base * 0.46,
+          filter: {
+            type: 'lowpass',
+            startHz: 420,
+            endHz: 980,
+            q: 2.2,
+          },
+        },
+        // Rising sub-sine pressure swell (sine 72Hz -> 118Hz, 240ms)
+        {
+          shape: 'sine',
+          startHz: 72,
+          endHz: 118,
+          durationSec: 0.24,
+          attackSec: 0.015,
+          peakGain: base * 0.42,
+        },
+      ],
+      [
+        // Pressurized pink-noise furnace draft surge (bandpass 450Hz -> 1350Hz, Q = 1.9, 260ms)
+        {
+          color: 'pink',
+          durationSec: 0.26,
+          attackSec: 0.016,
+          peakGain: base * 0.48,
+          filter: {
+            type: 'bandpass',
+            startHz: 450,
+            endHz: 1350,
+            q: 1.9,
           },
         },
       ],

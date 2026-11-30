@@ -1,0 +1,1020 @@
+/// <reference path="./node-env.d.ts" />
+import { spawnSync } from 'node:child_process';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createBotPolicyRuntime } from './bot-policy.ts';
+import { buildBrowserHarnessScript } from './browser-harness.ts';
+import { CdpClient, waitForPageTarget } from './cdp.ts';
+import { buildPlaytestMetaStoragePayload } from './meta-seed.ts';
+import {
+  DEFAULT_PLAYTEST_PORT,
+  DEFAULT_TMP_ROOT,
+  ensureViteServer,
+  launchHeadlessChrome,
+  resolveChromePath,
+  type HeadlessChromeHandle,
+  type ViteServerHandle,
+} from './process-manager.ts';
+import {
+  compareDeterminism,
+  computeHeapSummary,
+  computePercentiles,
+  evaluateDifficultyGate,
+  roundMetric,
+} from './stats.ts';
+import type {
+  BotPolicyName,
+  CdpHeapTimelineSample,
+  ChromeFramePace,
+  DeterminismVerificationReport,
+  HarnessResultPayload,
+  PlaytestConsoleError,
+  PlaytestMode,
+  PlaytestRunOptions,
+  PlaytestRunReport,
+  PlaytestScreenshotRecord,
+  TidePerfSlice,
+} from './types.ts';
+
+export const DEFAULT_NORMAL_MAX_FRAMES = 60_000;
+export const DEFAULT_STRESS_MAX_FRAMES = 1_000;
+export const DEFAULT_NORMAL_WARMUP_FRAMES = 0;
+export const DEFAULT_STRESS_WARMUP_FRAMES = 120;
+const DEFAULT_RUN_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
+
+interface BridgeBootedMessage {
+  readonly type: 'booted';
+  readonly frame: number;
+  readonly tick: number;
+  readonly tide: number;
+}
+
+interface BridgeScreenshotMessage {
+  readonly type: 'screenshot';
+  readonly key: string;
+  readonly frame: number;
+  readonly tick: number;
+  readonly tide: number;
+  readonly phase: string;
+}
+
+interface BridgeDoneMessage {
+  readonly type: 'done';
+  readonly outcome: string;
+  readonly frame: number;
+  readonly tick: number;
+  readonly tide: number;
+  readonly phase: string;
+}
+
+interface BridgeProgressMessage {
+  readonly type: 'progress';
+  readonly frame: number;
+  readonly tick: number;
+  readonly tide: number;
+  readonly kills: number;
+  readonly phase: string;
+}
+
+type BridgeMessage =
+  | BridgeBootedMessage
+  | BridgeScreenshotMessage
+  | BridgeDoneMessage
+  | BridgeProgressMessage;
+
+interface CdpMetricEntry {
+  readonly name?: string;
+  readonly value?: number;
+}
+
+interface RuntimeExceptionDetails {
+  readonly text?: string;
+  readonly url?: string;
+  readonly lineNumber?: number;
+  readonly columnNumber?: number;
+  readonly exception?: {
+    readonly description?: string;
+    readonly value?: unknown;
+  };
+  readonly stackTrace?: {
+    readonly callFrames?: ReadonlyArray<{
+      readonly functionName?: string;
+      readonly url?: string;
+      readonly lineNumber?: number;
+      readonly columnNumber?: number;
+    }>;
+  };
+}
+
+interface RuntimeRemoteArg {
+  readonly value?: unknown;
+  readonly description?: string;
+  readonly type?: string;
+}
+
+export function getProjectRoot(): string {
+  const currentFile = fileURLToPath(import.meta.url);
+  return resolve(dirname(currentFile), '..', '..');
+}
+
+export function buildPlaytestUrl(
+  baseUrl: string,
+  mode: PlaytestMode,
+  seed: number,
+  noHitstop: boolean,
+): string {
+  const params = new URLSearchParams();
+  if (mode === 'stress') {
+    params.set('stress', '200');
+    if (noHitstop) {
+      params.set('nohitstop', '1');
+    }
+  }
+  params.set('seed', String(seed >>> 0));
+  return `${baseUrl}/?${params.toString()}`;
+}
+
+function readGitMetadata(
+  projectRoot: string,
+): { readonly gitCommit: string | null; readonly gitDirty: boolean | null } {
+  let gitCommit: string | null = null;
+  let gitDirty: boolean | null = null;
+  try {
+    const rev = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5_000,
+    });
+    if (rev.status === 0 && typeof rev.stdout === 'string') {
+      const trimmed = rev.stdout.trim();
+      gitCommit = trimmed.length > 0 ? trimmed : null;
+    }
+  } catch {
+    gitCommit = null;
+  }
+  try {
+    const st = spawnSync(
+      'git',
+      ['status', '--porcelain', '--', 'src/', 'index.html', 'vite.config.ts'],
+      {
+        cwd: projectRoot,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5_000,
+      },
+    );
+    if (st.status === 0 && typeof st.stdout === 'string') {
+      gitDirty = st.stdout.trim().length > 0;
+    }
+  } catch {
+    gitDirty = null;
+  }
+  return { gitCommit, gitDirty };
+}
+
+function formatRemoteArg(arg: RuntimeRemoteArg): string {
+  if (typeof arg.value === 'string') {
+    return arg.value;
+  }
+  if (arg.value !== undefined) {
+    try {
+      return JSON.stringify(arg.value);
+    } catch {
+      return String(arg.value);
+    }
+  }
+  if (typeof arg.description === 'string') {
+    return arg.description;
+  }
+  return `[${arg.type ?? 'unknown'}]`;
+}
+
+function formatStackTrace(details: RuntimeExceptionDetails): string | undefined {
+  const frames = details.stackTrace?.callFrames;
+  if (!Array.isArray(frames) || frames.length === 0) {
+    return undefined;
+  }
+  const lines: string[] = [];
+  for (let i = 0; i < frames.length; i += 1) {
+    const f = frames[i];
+    if (!f) {
+      continue;
+    }
+    const fn = f.functionName && f.functionName.length > 0 ? f.functionName : '<anonymous>';
+    const loc = `${f.url ?? '<unknown>'}:${(f.lineNumber ?? 0) + 1}:${(f.columnNumber ?? 0) + 1}`;
+    lines.push(`  at ${fn} (${loc})`);
+  }
+  return lines.join('\n');
+}
+
+function attachConsoleErrorListeners(
+  cdp: CdpClient,
+  errors: PlaytestConsoleError[],
+): void {
+  cdp.on('Runtime.exceptionThrown', (params) => {
+    const details = params['exceptionDetails'] as RuntimeExceptionDetails | undefined;
+    if (!details) {
+      errors.push({ source: 'exception', text: 'Uncaught runtime exception' });
+      return;
+    }
+    const text =
+      details.exception?.description ??
+      (typeof details.exception?.value === 'string' ? details.exception.value : undefined) ??
+      details.text ??
+      'Uncaught runtime exception';
+    const stack = formatStackTrace(details);
+    errors.push({
+      source: 'exception',
+      text,
+      ...(details.url !== undefined ? { url: details.url } : {}),
+      ...(details.lineNumber !== undefined ? { lineNumber: details.lineNumber + 1 } : {}),
+      ...(details.columnNumber !== undefined ? { columnNumber: details.columnNumber + 1 } : {}),
+      ...(stack !== undefined ? { stack } : {}),
+    });
+  });
+
+  cdp.on('Runtime.consoleAPICalled', (params) => {
+    if (params['type'] !== 'error') {
+      return;
+    }
+    const args = params['args'] as readonly RuntimeRemoteArg[] | undefined;
+    const text =
+      Array.isArray(args) && args.length > 0
+        ? args.map((arg) => formatRemoteArg(arg)).join(' ')
+        : 'console.error()';
+    errors.push({
+      source: 'console',
+      text,
+    });
+  });
+
+  cdp.on('Log.entryAdded', (params) => {
+    const entry = params['entry'] as
+      | {
+          readonly level?: string;
+          readonly text?: string;
+          readonly url?: string;
+          readonly lineNumber?: number;
+        }
+      | undefined;
+    if (!entry || entry.level !== 'error') {
+      return;
+    }
+    errors.push({
+      source: 'log',
+      text: entry.text ?? 'Browser log error',
+      ...(entry.url !== undefined ? { url: entry.url } : {}),
+      ...(entry.lineNumber !== undefined ? { lineNumber: entry.lineNumber } : {}),
+    });
+  });
+}
+
+function parseBridgeMessage(rawPayload: unknown): BridgeMessage | null {
+  if (typeof rawPayload !== 'string') {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(rawPayload) as Record<string, unknown>;
+    if (parsed['type'] === 'booted') {
+      return {
+        type: 'booted',
+        frame: typeof parsed['frame'] === 'number' ? parsed['frame'] : 0,
+        tick: typeof parsed['tick'] === 'number' ? parsed['tick'] : 0,
+        tide: typeof parsed['tide'] === 'number' ? parsed['tide'] : 1,
+      };
+    }
+    if (parsed['type'] === 'screenshot' && typeof parsed['key'] === 'string') {
+      return {
+        type: 'screenshot',
+        key: parsed['key'],
+        frame: typeof parsed['frame'] === 'number' ? parsed['frame'] : 0,
+        tick: typeof parsed['tick'] === 'number' ? parsed['tick'] : 0,
+        tide: typeof parsed['tide'] === 'number' ? parsed['tide'] : 0,
+        phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
+      };
+    }
+    if (parsed['type'] === 'done') {
+      return {
+        type: 'done',
+        outcome: typeof parsed['outcome'] === 'string' ? parsed['outcome'] : 'timeout',
+        frame: typeof parsed['frame'] === 'number' ? parsed['frame'] : 0,
+        tick: typeof parsed['tick'] === 'number' ? parsed['tick'] : 0,
+        tide: typeof parsed['tide'] === 'number' ? parsed['tide'] : 0,
+        phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
+      };
+    }
+    if (parsed['type'] === 'progress') {
+      return {
+        type: 'progress',
+        frame: typeof parsed['frame'] === 'number' ? parsed['frame'] : 0,
+        tick: typeof parsed['tick'] === 'number' ? parsed['tick'] : 0,
+        tide: typeof parsed['tide'] === 'number' ? parsed['tide'] : 0,
+        kills: typeof parsed['kills'] === 'number' ? parsed['kills'] : 0,
+        phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function readCdpHeapMetricsMb(
+  cdp: CdpClient,
+): Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }> {
+  try {
+    const res = await cdp.send<{ readonly metrics?: readonly CdpMetricEntry[] }>(
+      'Performance.getMetrics',
+    );
+    const metrics = res.metrics;
+    if (!Array.isArray(metrics)) {
+      return { usedMb: null, totalMb: null };
+    }
+    let usedBytes: number | null = null;
+    let totalBytes: number | null = null;
+    for (let i = 0; i < metrics.length; i += 1) {
+      const m = metrics[i];
+      if (!m || typeof m.value !== 'number' || !Number.isFinite(m.value)) {
+        continue;
+      }
+      if (m.name === 'JSHeapUsedSize') {
+        usedBytes = m.value;
+      } else if (m.name === 'JSHeapTotalSize') {
+        totalBytes = m.value;
+      }
+    }
+    return {
+      usedMb: usedBytes !== null ? roundMetric(usedBytes / (1024 * 1024), 2) : null,
+      totalMb: totalBytes !== null ? roundMetric(totalBytes / (1024 * 1024), 2) : null,
+    };
+  } catch {
+    return { usedMb: null, totalMb: null };
+  }
+}
+
+async function readChromeVersion(cdp: CdpClient): Promise<string | null> {
+  try {
+    const res = await cdp.send<{ readonly product?: string; readonly userAgent?: string }>(
+      'Browser.getVersion',
+      undefined,
+      5_000,
+    );
+    if (typeof res.product === 'string' && res.product.length > 0) {
+      return res.product;
+    }
+    if (typeof res.userAgent === 'string' && res.userAgent.length > 0) {
+      return res.userAgent;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function createAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Playtest aborted');
+}
+
+async function executeIsolatedChromeRun(
+  options: PlaytestRunOptions,
+  baseUrl: string,
+  projectRoot: string,
+  abortSignal?: AbortSignal,
+): Promise<PlaytestRunReport> {
+  if (abortSignal?.aborted) {
+    throw createAbortError(abortSignal);
+  }
+  const chromePath = resolveChromePath(options.chromePath);
+  const url = buildPlaytestUrl(baseUrl, options.mode, options.seed, options.noHitstop);
+  const metaSeed = buildPlaytestMetaStoragePayload(options.turret);
+  const screenshotsEnabled =
+    typeof options.screenshotDir === 'string' && options.screenshotDir.trim().length > 0;
+  const screenshotDir = screenshotsEnabled ? resolve(options.screenshotDir!) : undefined;
+  const gitMeta = readGitMetadata(projectRoot);
+  const policyVersion = createBotPolicyRuntime().getPolicyVersion(options.policy);
+
+  let chrome: HeadlessChromeHandle | null = null;
+  const cdp = new CdpClient();
+  let cleanupRunWatchers: () => void = () => {
+    // No active watchers yet
+  };
+  const onHandshakeAbort = (): void => {
+    cdp.close();
+  };
+
+  try {
+    chrome = await launchHeadlessChrome({
+      chromePath,
+      tmpRoot: options.tmpRoot,
+      pace: options.pace,
+      viewportWidth: options.viewportWidth,
+      viewportHeight: options.viewportHeight,
+      ...(abortSignal !== undefined ? { signal: abortSignal } : {}),
+    });
+    if (abortSignal?.aborted) {
+      throw createAbortError(abortSignal);
+    }
+
+    const activeChrome = chrome;
+    const target = await waitForPageTarget(activeChrome.debugPort, 15_000, {
+      isProcessAlive: () => activeChrome.isAlive(),
+      ...(abortSignal !== undefined ? { signal: abortSignal } : {}),
+    });
+    if (typeof target.webSocketDebuggerUrl !== 'string') {
+      throw new Error('Chrome page target did not provide a webSocketDebuggerUrl');
+    }
+
+    await cdp.connect(target.webSocketDebuggerUrl, 10_000, abortSignal);
+    if (abortSignal?.aborted) {
+      throw createAbortError(abortSignal);
+    }
+    // NB5: Wire abort signal immediately after connect() so CDP setup commands never stall on SIGINT
+    abortSignal?.addEventListener('abort', onHandshakeAbort, { once: true });
+
+    const consoleErrors: PlaytestConsoleError[] = [];
+    const screenshots: PlaytestScreenshotRecord[] = [];
+    const cdpHeapTimeline: CdpHeapTimelineSample[] = [];
+    attachConsoleErrorListeners(cdp, consoleErrors);
+
+    const chromeVersion = await readChromeVersion(cdp);
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Log.enable');
+    await cdp.send('Performance.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: options.viewportWidth,
+      height: options.viewportHeight,
+      deviceScaleFactor: options.dpr,
+      mobile: false,
+    });
+    await cdp.send('Runtime.addBinding', { name: '__playtestNotify' });
+
+    const harnessScript = buildBrowserHarnessScript({
+      mode: options.mode,
+      turretId: options.turret,
+      policy: options.policy,
+      maxFrames: options.maxFrames,
+      warmupFrames: options.warmupFrames,
+      ticksPerFrame: options.ticksPerFrame,
+      screenshotsEnabled,
+      metaSeed,
+    });
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: harnessScript,
+    });
+
+    let screenshotQueue: Promise<void> = Promise.resolve();
+    let heapSampleQueue: Promise<void> = Promise.resolve();
+    const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
+
+    const runFinished = new Promise<void>((resolveRun, rejectRun) => {
+      let settled = false;
+      let receivedAnyActivity = false;
+
+      const finishOk = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanupRunWatchers();
+        resolveRun();
+      };
+
+      const finishErr = (err: Error): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanupRunWatchers();
+        rejectRun(err);
+      };
+
+      const overallTimer = setTimeout(() => {
+        finishErr(
+          new Error(
+            `Playtest run timed out after ${runTimeoutMs}ms (${options.turret}, seed ${options.seed})`,
+          ),
+        );
+      }, runTimeoutMs);
+
+      const bootTimer = setTimeout(() => {
+        if (!receivedAnyActivity && !settled) {
+          void cdp
+            .evaluate<{ readonly hasTelemetry: boolean; readonly frames: number }>(
+              '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0 })',
+            )
+            .then((probe) => {
+              if (!probe || !probe.hasTelemetry || probe.frames === 0) {
+                finishErr(
+                  new Error(
+                    `Game failed to boot or render within ${DEFAULT_BOOT_TIMEOUT_MS}ms (hasTelemetry=${String(probe?.hasTelemetry)}, frames=${String(probe?.frames)}, errors=${consoleErrors.length})`,
+                  ),
+                );
+              }
+            })
+            .catch((err) => {
+              finishErr(err instanceof Error ? err : new Error(String(err)));
+            });
+        }
+      }, DEFAULT_BOOT_TIMEOUT_MS);
+
+      const onBindingCalled = (params: Record<string, unknown>): void => {
+        if (settled || params['name'] !== '__playtestNotify') {
+          return;
+        }
+        const msg = parseBridgeMessage(params['payload']);
+        if (msg === null) {
+          return;
+        }
+        if (!receivedAnyActivity) {
+          receivedAnyActivity = true;
+          clearTimeout(bootTimer);
+        }
+
+        if (msg.type === 'booted') {
+          return;
+        }
+
+        if (msg.type === 'progress') {
+          const sampleFrame = msg.frame;
+          const sampleTide = msg.tide;
+          heapSampleQueue = heapSampleQueue.then(async () => {
+            if (settled) {
+              return;
+            }
+            const sample = await readCdpHeapMetricsMb(cdp);
+            if (sample.usedMb !== null) {
+              cdpHeapTimeline.push({
+                frame: sampleFrame,
+                tide: sampleTide,
+                usedMb: sample.usedMb,
+              });
+            }
+          });
+          return;
+        }
+
+        if (msg.type === 'screenshot') {
+          screenshotQueue = screenshotQueue.then(async () => {
+            if (settled) {
+              return;
+            }
+            if (screenshotDir !== undefined) {
+              const fileName =
+                options.runLabel !== undefined && options.runLabel.length > 0
+                  ? `${options.runLabel}-${msg.key}.png`
+                  : `${msg.key}.png`;
+              const filePath = join(screenshotDir, fileName);
+              const shot = await cdp.captureScreenshot(filePath);
+              screenshots.push({
+                key: msg.key,
+                path: filePath,
+                frame: msg.frame,
+                tick: msg.tick,
+                tide: msg.tide,
+                phase: msg.phase,
+                bytes: shot.bytes,
+              });
+            }
+            if (!settled) {
+              await cdp.evaluate('window.__playtestResume()');
+            }
+          });
+          screenshotQueue.catch((err) => {
+            finishErr(err instanceof Error ? err : new Error(String(err)));
+          });
+          return;
+        }
+
+        if (msg.type === 'done') {
+          screenshotQueue
+            .then(() => {
+              finishOk();
+            })
+            .catch((err) => {
+              finishErr(err instanceof Error ? err : new Error(String(err)));
+            });
+        }
+      };
+
+      const onAbort = (): void => {
+        const err = abortSignal ? createAbortError(abortSignal) : new Error('Playtest aborted');
+        cdp.close();
+        finishErr(err);
+      };
+
+      cdp.on('Runtime.bindingCalled', onBindingCalled);
+      const offCdpClose = cdp.onClose((err) => {
+        finishErr(new Error(`CDP connection closed unexpectedly during playtest: ${err.message}`));
+      });
+      const offChromeExit = activeChrome.onExit((code, signal) => {
+        finishErr(
+          new Error(
+            `Headless Chrome exited unexpectedly during playtest (code=${String(code)}, signal=${String(signal)})`,
+          ),
+        );
+      });
+      abortSignal?.addEventListener('abort', onAbort, { once: true });
+
+      cleanupRunWatchers = (): void => {
+        clearTimeout(overallTimer);
+        clearTimeout(bootTimer);
+        cdp.off('Runtime.bindingCalled', onBindingCalled);
+        offCdpClose();
+        offChromeExit();
+        abortSignal?.removeEventListener('abort', onAbort);
+      };
+
+      if (abortSignal?.aborted) {
+        onAbort();
+      }
+    });
+
+    runFinished.catch(() => {
+      // Handled by awaiting runFinished or suppressed during early Page.navigate failure
+    });
+
+    await cdp.send('Page.navigate', { url });
+    await runFinished;
+    await heapSampleQueue;
+
+    const rawResult = await cdp.evaluate<HarnessResultPayload>('window.__playtestGetResult()');
+    if (!rawResult || typeof rawResult !== 'object') {
+      throw new Error('Browser harness did not return a valid result payload');
+    }
+    const cdpHeap = await readCdpHeapMetricsMb(cdp);
+    if (cdpHeap.usedMb !== null) {
+      const lastSample = cdpHeapTimeline[cdpHeapTimeline.length - 1];
+      if (!lastSample || lastSample.frame !== rawResult.renderedFrames) {
+        cdpHeapTimeline.push({
+          frame: rawResult.renderedFrames,
+          tide: rawResult.finalTide,
+          usedMb: cdpHeap.usedMb,
+        });
+      }
+    }
+
+    const rafStats = computePercentiles(rawResult.rafDtMs);
+    const workStats = computePercentiles(rawResult.frameWorkMs);
+    const combatRafStats = computePercentiles(rawResult.combatRafDtMs ?? []);
+    const combatWorkStats = computePercentiles(rawResult.combatFrameWorkMs ?? []);
+
+    const perfByTide: Record<string, TidePerfSlice> = {};
+    const tideKeys = Array.from(
+      new Set([
+        ...Object.keys(rawResult.combatFrameWorkByTide ?? {}),
+        ...Object.keys(rawResult.peakConcurrentByTide ?? {}),
+      ]),
+    ).sort((a, b) => Number(a) - Number(b));
+    for (let i = 0; i < tideKeys.length; i += 1) {
+      const key = tideKeys[i]!;
+      const samples = rawResult.combatFrameWorkByTide?.[key] ?? [];
+      perfByTide[key] = {
+        combatFrames: samples.length,
+        frameWorkMs: computePercentiles(samples),
+        peakConcurrent: rawResult.peakConcurrentByTide[key] ?? 0,
+      };
+    }
+
+    const wallDurationMs = roundMetric(rawResult.wallDurationMs, 2);
+    const screenshotPauseMs = roundMetric(rawResult.screenshotPauseMs ?? 0, 2);
+    const measuredFrames = rawResult.measuredFrames ?? rawResult.renderedFrames;
+    const effectiveFps =
+      wallDurationMs > 0 ? roundMetric((measuredFrames * 1000) / wallDurationMs, 2) : 0;
+
+    let heapPeakMb: number | null = null;
+    for (let i = 0; i < rawResult.heapSamplesMb.length; i += 1) {
+      const sample = rawResult.heapSamplesMb[i];
+      if (sample !== undefined && (heapPeakMb === null || sample > heapPeakMb)) {
+        heapPeakMb = sample;
+      }
+    }
+
+    const heapSummary = computeHeapSummary(
+      cdpHeapTimeline.length >= 2
+        ? cdpHeapTimeline
+        : rawResult.heapSamplesMb.length >= 2
+          ? rawResult.heapSamplesMb
+          : cdpHeapTimeline.length > 0
+            ? cdpHeapTimeline
+            : rawResult.heapSamplesMb,
+    );
+
+    const combatFrames = rawResult.combatFrames ?? 0;
+    const redlineFrames = rawResult.redlineFrames ?? 0;
+    const overheatedFrames = rawResult.overheatedFrames ?? 0;
+    const redlineFrameRatio = combatFrames > 0 ? roundMetric(redlineFrames / combatFrames, 4) : 0;
+    const overheatedFrameRatio =
+      combatFrames > 0 ? roundMetric(overheatedFrames / combatFrames, 4) : 0;
+
+    const simTurretId = options.mode === 'stress' ? 'autocannon' : options.turret;
+
+    const gameplay = {
+      outcome: rawResult.outcome,
+      turretId: options.turret,
+      simTurretId,
+      policy: options.policy,
+      requestedSeed: options.seed,
+      seed: rawResult.reportedSeed,
+      finalTide: rawResult.finalTide,
+      finalTick: rawResult.finalTick,
+      renderedFrames: rawResult.renderedFrames,
+      warmupFrames: rawResult.warmupFrames ?? 0,
+      measuredFrames,
+      kills: rawResult.kills,
+      finalHp: rawResult.finalHp,
+      maxHp: rawResult.maxHp,
+      lastRunAshEarned: rawResult.lastRunAshEarned ?? null,
+      overheatCount: rawResult.overheatCount,
+      throttleDownCount: rawResult.throttleDownCount,
+      throttleUpCount: rawResult.throttleUpCount,
+      observedThrottleChanges: rawResult.observedThrottleChanges,
+      combatFrames,
+      redlineFrames,
+      redlineFrameRatio,
+      overheatedFrames,
+      overheatedFrameRatio,
+      throttleTierFrames: rawResult.throttleTierFrames ?? [0, 0, 0, 0],
+      upgradesPickedCount: rawResult.upgradesPicked.length,
+      upgradesPicked: rawResult.upgradesPicked,
+      peakConcurrentByTide: rawResult.peakConcurrentByTide,
+      tideTimeline: rawResult.tideTimeline ?? [],
+      bossEncountered: rawResult.bossEncountered,
+      bossDisplayName: rawResult.bossDisplayName,
+      bossEncounters: rawResult.bossEncounters ?? [],
+      deathContext: rawResult.deathContext ?? null,
+      damageOverlapsPeak: rawResult.damageOverlapsPeak,
+      consoleErrorCount: consoleErrors.length,
+      metaLoadStatus: rawResult.metaLoadStatus,
+      selectedTurretConfirmed: rawResult.selectedTurretConfirmed,
+    };
+
+    const report: PlaytestRunReport = {
+      schemaVersion: 1,
+      timestampIso: new Date().toISOString(),
+      url,
+      mode: options.mode,
+      policy: options.policy,
+      noHitstop: options.noHitstop,
+      ticksPerFrame: options.ticksPerFrame,
+      environment: {
+        gitCommit: gitMeta.gitCommit,
+        gitDirty: gitMeta.gitDirty,
+        pace: options.pace,
+        policy: options.policy,
+        policyVersion,
+        chromeFlags: activeChrome.chromeFlags,
+        chromeVersion,
+        rendererType: rawResult.rendererType ?? 'unknown',
+        webglVendor: rawResult.webglVendor ?? null,
+        webglRenderer: rawResult.webglRenderer ?? null,
+        viewport: {
+          width: options.viewportWidth,
+          height: options.viewportHeight,
+          dpr: options.dpr,
+          backingWidth: rawResult.viewportBackingWidth ?? null,
+          backingHeight: rawResult.viewportBackingHeight ?? null,
+          textResolution: rawResult.textResolution ?? null,
+        },
+        crossOriginIsolated: Boolean(rawResult.crossOriginIsolated),
+        timerResolutionMs: roundMetric(rawResult.timerResolutionMs ?? 0, 4),
+        nodeVersion: process.version,
+        platform: process.platform,
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, options.mode),
+      performance: {
+        wallDurationMs,
+        screenshotPauseMs,
+        warmupFrames: rawResult.warmupFrames ?? 0,
+        measuredFrames,
+        effectiveFps,
+        rafDtMs: rafStats,
+        frameWorkMs: workStats,
+        combatRafDtMs: combatRafStats,
+        combatFrameWorkMs: combatWorkStats,
+        perfByTide,
+        longTaskCount: rawResult.longTaskCount,
+        maxLongTaskMs: roundMetric(rawResult.maxLongTaskMs, 2),
+        bootLongTaskCount: rawResult.bootLongTaskCount ?? 0,
+        bootMaxLongTaskMs: roundMetric(rawResult.bootMaxLongTaskMs ?? 0, 2),
+        combatLongTaskCount: rawResult.combatLongTaskCount ?? 0,
+        combatMaxLongTaskMs: roundMetric(rawResult.combatMaxLongTaskMs ?? 0, 2),
+        combatLongTasks: rawResult.combatLongTasks ?? [],
+        heapSamplesMb: rawResult.heapSamplesMb,
+        heapPeakMb,
+        cdpJsHeapUsedMb: cdpHeap.usedMb,
+        cdpJsHeapTotalMb: cdpHeap.totalMb,
+        cdpHeapTimeline,
+        heapSummary,
+      },
+      screenshots,
+      consoleErrors,
+    };
+
+    try {
+      await cdp.send('Browser.close', undefined, 2_000);
+    } catch {
+      // Chrome process tree will be terminated in finally
+    }
+
+    return report;
+  } catch (err) {
+    if (abortSignal?.aborted) {
+      throw createAbortError(abortSignal);
+    }
+    throw err;
+  } finally {
+    abortSignal?.removeEventListener('abort', onHandshakeAbort);
+    cleanupRunWatchers();
+    cdp.close();
+    if (chrome !== null) {
+      await chrome.stop();
+    }
+  }
+}
+
+export function normalizeRunOptions(
+  partial: Partial<PlaytestRunOptions> = {},
+): PlaytestRunOptions {
+  const mode: PlaytestMode = partial.mode === 'stress' ? 'stress' : 'normal';
+  const policy: BotPolicyName = partial.policy === 'dumb' ? 'dumb' : 'tactical';
+  const defaultMaxFrames =
+    mode === 'stress' ? DEFAULT_STRESS_MAX_FRAMES : DEFAULT_NORMAL_MAX_FRAMES;
+  const defaultWarmupFrames =
+    mode === 'stress' ? DEFAULT_STRESS_WARMUP_FRAMES : DEFAULT_NORMAL_WARMUP_FRAMES;
+  const ticksPerFrame =
+    partial.ticksPerFrame !== undefined &&
+    Number.isInteger(partial.ticksPerFrame) &&
+    partial.ticksPerFrame >= 1 &&
+    partial.ticksPerFrame <= 3
+      ? partial.ticksPerFrame
+      : 1;
+  const pace: ChromeFramePace =
+    partial.pace === 'fast' || partial.pace === 'uncapped' || partial.pace === 'vsync'
+      ? partial.pace
+      : mode === 'stress'
+        ? 'uncapped'
+        : 'fast';
+  const viewportWidth =
+    partial.viewportWidth !== undefined &&
+    Number.isInteger(partial.viewportWidth) &&
+    partial.viewportWidth >= 320 &&
+    partial.viewportWidth <= 7680
+      ? partial.viewportWidth
+      : 1280;
+  const viewportHeight =
+    partial.viewportHeight !== undefined &&
+    Number.isInteger(partial.viewportHeight) &&
+    partial.viewportHeight >= 240 &&
+    partial.viewportHeight <= 4320
+      ? partial.viewportHeight
+      : 720;
+  const dpr =
+    partial.dpr !== undefined &&
+    Number.isFinite(partial.dpr) &&
+    partial.dpr >= 0.5 &&
+    partial.dpr <= 4
+      ? partial.dpr
+      : 1;
+
+  return {
+    turret: partial.turret ?? 'ashrain',
+    seed: (partial.seed ?? 20261129) >>> 0,
+    mode,
+    policy,
+    noHitstop: partial.noHitstop ?? false,
+    maxFrames:
+      partial.maxFrames !== undefined &&
+      Number.isInteger(partial.maxFrames) &&
+      partial.maxFrames > 0
+        ? partial.maxFrames
+        : defaultMaxFrames,
+    warmupFrames:
+      partial.warmupFrames !== undefined &&
+      Number.isInteger(partial.warmupFrames) &&
+      partial.warmupFrames >= 0
+        ? partial.warmupFrames
+        : defaultWarmupFrames,
+    ticksPerFrame,
+    pace,
+    viewportWidth,
+    viewportHeight,
+    dpr,
+    ...(partial.screenshotDir !== undefined ? { screenshotDir: partial.screenshotDir } : {}),
+    port: partial.port ?? DEFAULT_PLAYTEST_PORT,
+    ...(partial.chromePath !== undefined ? { chromePath: partial.chromePath } : {}),
+    tmpRoot: partial.tmpRoot ?? DEFAULT_TMP_ROOT,
+    ...(partial.runLabel !== undefined ? { runLabel: partial.runLabel } : {}),
+    ...(partial.timeoutMs !== undefined ? { timeoutMs: partial.timeoutMs } : {}),
+  };
+}
+
+/**
+ * Runs a single isolated headless-Chrome CDP playtest session, managing Vite on `options.port`
+ * cleanly and tearing down all child processes and temporary profiles on exit or interrupt.
+ */
+export async function runPlaytest(
+  partialOptions: Partial<PlaytestRunOptions> = {},
+): Promise<PlaytestRunReport> {
+  const options = normalizeRunOptions(partialOptions);
+  const projectRoot = getProjectRoot();
+  let vite: ViteServerHandle | null = null;
+  const abortController = new AbortController();
+
+  const onSigInt = (): void => {
+    if (!abortController.signal.aborted) {
+      abortController.abort(new Error('Playtest interrupted by SIGINT'));
+    }
+  };
+  const onSigTerm = (): void => {
+    if (!abortController.signal.aborted) {
+      abortController.abort(new Error('Playtest interrupted by SIGTERM'));
+    }
+  };
+  process.on('SIGINT', onSigInt);
+  process.on('SIGTERM', onSigTerm);
+
+  try {
+    vite = await ensureViteServer(projectRoot, options.port, abortController.signal);
+    return await executeIsolatedChromeRun(
+      options,
+      vite.baseUrl,
+      projectRoot,
+      abortController.signal,
+    );
+  } finally {
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
+    if (vite !== null) {
+      await vite.stop();
+    }
+  }
+}
+
+/**
+ * Runs two completely fresh, isolated headless-Chrome runs back-to-back with identical
+ * turret & seed configuration and verifies 100% identical deterministic gameplay metrics.
+ */
+export async function runDeterminismVerification(
+  partialOptions: Partial<PlaytestRunOptions> = {},
+): Promise<DeterminismVerificationReport> {
+  const options = normalizeRunOptions(partialOptions);
+  const projectRoot = getProjectRoot();
+  let vite: ViteServerHandle | null = null;
+  const abortController = new AbortController();
+
+  const onSigInt = (): void => {
+    if (!abortController.signal.aborted) {
+      abortController.abort(new Error('Playtest determinism verification interrupted by SIGINT'));
+    }
+  };
+  const onSigTerm = (): void => {
+    if (!abortController.signal.aborted) {
+      abortController.abort(new Error('Playtest determinism verification interrupted by SIGTERM'));
+    }
+  };
+  process.on('SIGINT', onSigInt);
+  process.on('SIGTERM', onSigTerm);
+
+  try {
+    vite = await ensureViteServer(projectRoot, options.port, abortController.signal);
+    const run1 = await executeIsolatedChromeRun(
+      { ...options, runLabel: 'run1' },
+      vite.baseUrl,
+      projectRoot,
+      abortController.signal,
+    );
+    const run2 = await executeIsolatedChromeRun(
+      { ...options, runLabel: 'run2' },
+      vite.baseUrl,
+      projectRoot,
+      abortController.signal,
+    );
+    const mismatches = compareDeterminism(run1, run2);
+
+    return {
+      schemaVersion: 1,
+      timestampIso: new Date().toISOString(),
+      verified: mismatches.length === 0,
+      turret: options.turret,
+      seed: options.seed,
+      mode: options.mode,
+      mismatches,
+      run1,
+      run2,
+    };
+  } finally {
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
+    if (vite !== null) {
+      await vite.stop();
+    }
+  }
+}

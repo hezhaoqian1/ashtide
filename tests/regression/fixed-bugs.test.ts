@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CARD_BY_ID } from '../../src/data/cards.ts';
 import { TIDEBRINGER_BY_ID } from '../../src/data/tidebringers.ts';
 import { TURRETS, TURRET_BY_ID } from '../../src/data/turrets.ts';
 import {
@@ -21,6 +22,7 @@ import {
   MAX_AIM_ANGLE,
   MIN_AIM_ANGLE,
   REDLINE_DAMAGE_BONUS,
+  ROAD_TO_WORLD_SCALE,
   THROTTLE_TIERS,
   TICK_RATE,
   TOP_ENGAGE_Y,
@@ -365,21 +367,25 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
         780,
       );
     }
-    // Place an edge-of-blast carrier (y = 610, distance 210 <= 210 + 12) + outside-blast neighbor (y = 580,
-    // distance 240 > 222) to prove corpse-shrapnel chain kills triggered by overheat_blast also stay blocked.
+    // Place an edge-of-blast carrier right at world blast radius (distance = R <= R + 12) + outside-blast neighbor
+    // (distance = R + 30 > R + 12, within corpseShrapnelRadius * ROAD_TO_WORLD_SCALE + 24) to prove corpse-shrapnel
+    // chain kills triggered by overheat_blast also stay blocked.
+    const blastWorldRadius = sim.cardMods.overheatBlastRadius * ROAD_TO_WORLD_SCALE;
+    const carrierY = sim.world.defenseLineY - blastWorldRadius;
+    const carrierHp = Math.max(60, Math.floor(sim.cardMods.overheatBlastDamage * 0.75));
     spawnAsherFromSpec(
       sim,
-      makeTargetSpec({ id: 'blast_shrapnel_carrier', maxHp: 120, radius: 12 }),
+      makeTargetSpec({ id: 'blast_shrapnel_carrier', maxHp: carrierHp, radius: 12 }),
       270,
       setupEvents,
-      610,
+      carrierY,
     );
     spawnAsherFromSpec(
       sim,
       makeTargetSpec({ id: 'shrapnel_chain_victim', maxHp: 5, radius: 12 }),
       270,
       setupEvents,
-      580,
+      carrierY - 30,
     );
 
     // Push heat to the brink of overheat so the next single shot triggers overheat + overheat_blast.
@@ -709,8 +715,14 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
       tideProvider: createQuietTideProvider(),
     });
     expect(applyUpgradeCard(capSim, 'chassis-kill-vent')).toBe(true);
+    const killVentEff = CARD_BY_ID['chassis-kill-vent']!.ruleHook.effects.find(
+      (e) => e.kind === 'kill_heat_vent',
+    );
+    expect(killVentEff?.kind).toBe('kill_heat_vent');
+    const expectedMaxRefundPerSec =
+      killVentEff?.kind === 'kill_heat_vent' ? killVentEff.maxHeatRefundPerSec : 0;
     const maxRefundPerSec = capSim.cardMods.killHeatRefundMaxPerSec;
-    expect(maxRefundPerSec).toBe(11);
+    expect(maxRefundPerSec).toBe(expectedMaxRefundPerSec);
 
     const spawnCluster = (prefix: string): void => {
       const evs: SimEvent[] = [];

@@ -33,7 +33,10 @@ export type {
   TurretDelivery,
 } from './types.ts';
 export {
+  ASHER_ENRAGE_THROTTLE_MS,
   BLADE_PHASE_COOLDOWN_MS,
+  BOSS_ABILITY_COOLDOWN_MS,
+  HEAT_HEX_BOLT_THROTTLE_MS,
   HEAT_VENT_COOLDOWN_MS,
   MAX_VOICES,
   MORTAR_DETONATE_COOLDOWN_MS,
@@ -41,5 +44,6 @@ export {
   OVERHEAT_MISFIRE_COOLDOWN_MS,
   ProceduralSoundEngine,
   REDLINE_WARN_COOLDOWN_MS,
+  VOLATILE_DETONATE_THROTTLE_MS,
 } from './soundEngine.ts';
 export type { SoundEngineEvent } from './soundEngine.ts';

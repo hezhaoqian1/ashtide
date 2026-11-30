@@ -262,6 +262,8 @@ export interface Asher {
   splitCount?: number;
   rangedCooldownTicks?: number;
   rangedAttackIntervalTicks?: number;
+  meleeAttackCooldownTicks?: number;
+  meleeAttackIntervalTicks?: number;
   turretHeatOnHit?: number;
   selfDestructOnAttack?: boolean;
   bulwarkAura?: BulwarkAuraSpec;
@@ -652,6 +654,7 @@ export interface CreateSimOptions {
   readonly clearHealAmount?: number;
   readonly baseArmorShred?: number;
   readonly enableUpgrades?: boolean;
+  readonly startTide?: number;
   readonly tideProvider?: TideProvider;
   readonly upgradeCards?: readonly UpgradeCardDef[];
   readonly fieldTunings?: readonly FieldTuningDef[];

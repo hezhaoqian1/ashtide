@@ -1,0 +1,1076 @@
+import type {
+  BotPolicyName,
+  TelemetryAsherSnapshot,
+  TelemetryUpgradeChoice,
+} from './types.ts';
+
+export interface BotControllerState {
+  lastThrottleTick: number;
+  pendingTargetTier: number | null;
+}
+
+export interface BotAimDecision {
+  readonly aimX: number;
+  readonly aimY: number;
+  readonly hasEngageable: boolean;
+  /** True when the bot intentionally wants to pause auto-fire (via RMB). */
+  readonly holdFire: boolean;
+}
+
+export interface BotThrottleInput {
+  readonly tick: number;
+  readonly hitstopMs: number;
+  readonly hp: number | null | undefined;
+  readonly maxHp: number | null | undefined;
+  readonly hasEngageable: boolean;
+  readonly ashers: readonly TelemetryAsherSnapshot[];
+  readonly turret: {
+    readonly heat: number;
+    readonly maxHeat: number;
+    readonly overheated: boolean;
+    readonly throttleTier: number;
+    readonly inRedlineZone: boolean;
+  } | null;
+}
+
+export interface BotThrottleDecision {
+  readonly action: 'up' | 'down' | 'none';
+  /** True when the bot intentionally wants to pause auto-fire (via RMB) to prevent overheat. */
+  readonly holdFire: boolean;
+  readonly safeCeiling: number;
+}
+
+export interface BotUpgradeContext {
+  readonly hp: number | null | undefined;
+  readonly maxHp: number | null | undefined;
+  readonly tide: number;
+  readonly appliedCardIds: readonly string[];
+}
+
+export interface BotPolicyRuntime {
+  readonly CONSTANTS: {
+    readonly TURRET_X: number;
+    readonly TURRET_Y: number;
+    readonly WORLD_WIDTH: number;
+    readonly WORLD_HEIGHT: number;
+    readonly ROAD_LEFT: number;
+    readonly ROAD_RIGHT: number;
+    readonly TOP_ENGAGE_Y: number;
+    readonly BOSS_ENGAGE_Y: number;
+    readonly MAX_AIM_Y: number;
+  };
+  getPolicyVersion(policy: BotPolicyName): string;
+  createControllerState(): BotControllerState;
+  isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean;
+  estimateAsherWorldSpeed(a: TelemetryAsherSnapshot): number;
+  computeEffectiveHeatPerShot(
+    turretId: string,
+    appliedCardIds: readonly string[],
+    hp: number | null | undefined,
+    maxHp: number | null | undefined,
+  ): number;
+  computeSafeCeiling(
+    turretId: string,
+    currentTier: number,
+    maxHeat: number,
+    appliedCardIds: readonly string[],
+    hp: number | null | undefined,
+    maxHp: number | null | undefined,
+    hasHeatFlareTelegraph: boolean,
+  ): number;
+  decideAim(
+    policy: BotPolicyName,
+    turretId: string,
+    ashers: readonly TelemetryAsherSnapshot[],
+    appliedCardIds: readonly string[],
+  ): BotAimDecision;
+  decideThrottleAction(
+    policy: BotPolicyName,
+    turretId: string,
+    snapshot: BotThrottleInput,
+    controller: BotControllerState,
+    appliedCardIds: readonly string[],
+  ): BotThrottleDecision;
+  selectUpgradeChoiceIndex(
+    policy: BotPolicyName,
+    turretId: string,
+    choices: readonly TelemetryUpgradeChoice[],
+    context: BotUpgradeContext,
+  ): number;
+}
+
+/**
+ * Pure, self-contained bot policy runtime factory with ZERO external runtime imports
+ * or outer-scope variable captures. Because its function body has no free variables,
+ * `(${createBotPolicyRuntime.toString()})()` can be injected directly into
+ * `browser-harness.ts` so headless Chrome and unit tests execute identical logic.
+ */
+export function createBotPolicyRuntime(): BotPolicyRuntime {
+  const TURRET_X = 270;
+  const TURRET_Y = 860;
+  const WORLD_WIDTH = 540;
+  const WORLD_HEIGHT = 960;
+  const ROAD_LEFT = 50;
+  const ROAD_RIGHT = 490;
+  const TOP_ENGAGE_Y = 74;
+  const BOSS_ENGAGE_Y = 148;
+  const MAX_AIM_Y = 844;
+
+  const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
+    ashrain: 2.66,
+    ashlance: 12.0,
+    tidereel: 14.2,
+    mawbore: 16.2,
+    ridgebreaker: 18.0,
+    cinderlob: 22.5,
+  };
+
+  const TIER_HEAT_MULT: readonly [number, number, number, number] = [0.45, 1.0, 1.2, 1.9];
+
+  function clamp(value: number, min: number, max: number): number {
+    if (value < min) {
+      return min;
+    }
+    if (value > max) {
+      return max;
+    }
+    return value;
+  }
+
+  function clampTier(tier: number): number {
+    if (!Number.isFinite(tier)) {
+      return 1;
+    }
+    const t = Math.trunc(tier);
+    if (t <= 0) return 0;
+    if (t >= 3) return 3;
+    return t;
+  }
+
+  function getPolicyVersion(policy: BotPolicyName): string {
+    return policy === 'dumb' ? 'dumb-v1' : 'tactical-v2';
+  }
+
+  function createControllerState(): BotControllerState {
+    return {
+      lastThrottleTick: -1000,
+      pendingTargetTier: null,
+    };
+  }
+
+  function isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean {
+    if (a == null || !(a.hp > 0)) {
+      return false;
+    }
+    if (a.invulnerable === true) {
+      return false;
+    }
+    if (a.isBoss && a.simY < BOSS_ENGAGE_Y) {
+      return false;
+    }
+    const radius = typeof a.radius === 'number' && Number.isFinite(a.radius) ? a.radius : 0;
+    return a.simY + radius > TOP_ENGAGE_Y;
+  }
+
+  function estimateAsherWorldSpeed(a: TelemetryAsherSnapshot): number {
+    if (a.isBoss) {
+      return 28;
+    }
+    switch (a.kind) {
+      case 'cinder-dart':
+        return 93;
+      case 'ash-mite':
+        return 78;
+      case 'ash-dragger':
+        return 45;
+      case 'fissure-husk':
+        return 36;
+      case 'slag-carapace':
+        return 30;
+      case 'ember-spitter':
+        return a.simY >= 310 ? 0 : 45;
+      default:
+        return 45;
+    }
+  }
+
+  function hasCard(appliedCardIds: readonly string[], cardId: string): boolean {
+    for (let i = 0; i < appliedCardIds.length; i += 1) {
+      if (appliedCardIds[i] === cardId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function computeEffectiveHeatPerShot(
+    turretId: string,
+    appliedCardIds: readonly string[],
+    hp: number | null | undefined,
+    maxHp: number | null | undefined,
+  ): number {
+    let heatPerShot = BASE_HEAT_PER_SHOT[turretId] ?? 12.0;
+    if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
+      heatPerShot *= 1.72;
+    }
+    if (hasCard(appliedCardIds, 'chassis-overheat-blast')) {
+      heatPerShot *= 1.1;
+    }
+    if (hasCard(appliedCardIds, 'survival-redline-adrenaline')) {
+      const missingHpRatio =
+        typeof hp === 'number' &&
+        typeof maxHp === 'number' &&
+        Number.isFinite(hp) &&
+        Number.isFinite(maxHp) &&
+        maxHp > 0
+          ? clamp(1 - hp / maxHp, 0, 1)
+          : 0;
+      heatPerShot *= 1 + 0.7 * missingHpRatio;
+    }
+    return heatPerShot;
+  }
+
+  function computeNextShotHeatRatio(
+    turretId: string,
+    tier: number,
+    maxHeat: number,
+    appliedCardIds: readonly string[],
+    hp: number | null | undefined,
+    maxHp: number | null | undefined,
+  ): number {
+    const safeMaxHeat = Number.isFinite(maxHeat) && maxHeat > 0 ? maxHeat : 100;
+    const effHeat = computeEffectiveHeatPerShot(turretId, appliedCardIds, hp, maxHp);
+    const mult = TIER_HEAT_MULT[clampTier(tier)] ?? 1.0;
+    return (effHeat * mult) / safeMaxHeat;
+  }
+
+  function computeSafeCeiling(
+    turretId: string,
+    currentTier: number,
+    maxHeat: number,
+    appliedCardIds: readonly string[],
+    hp: number | null | undefined,
+    maxHp: number | null | undefined,
+    hasHeatFlareTelegraph: boolean,
+  ): number {
+    const nextShot = computeNextShotHeatRatio(
+      turretId,
+      currentTier,
+      maxHeat,
+      appliedCardIds,
+      hp,
+      maxHp,
+    );
+    const flareMargin = hasHeatFlareTelegraph ? 0.16 : 0;
+    const baseCeiling = Math.min(0.89, 0.96 - nextShot);
+    return clamp(baseCeiling - flareMargin, 0.48, 0.89);
+  }
+
+  function pickNearestTarget(pool: readonly TelemetryAsherSnapshot[]): TelemetryAsherSnapshot {
+    let best = pool[0]!;
+    let bestDistSq = (best.simX - TURRET_X) ** 2 + (best.simY - TURRET_Y) ** 2;
+    for (let i = 1; i < pool.length; i += 1) {
+      const cand = pool[i]!;
+      const distSq = (cand.simX - TURRET_X) ** 2 + (cand.simY - TURRET_Y) ** 2;
+      if (
+        distSq < bestDistSq - 1e-9 ||
+        (Math.abs(distSq - bestDistSq) <= 1e-9 &&
+          (cand.simY > best.simY || (cand.simY === best.simY && cand.id < best.id)))
+      ) {
+        best = cand;
+        bestDistSq = distSq;
+      }
+    }
+    return best;
+  }
+
+  function clampAimResult(
+    x: number,
+    y: number,
+    hasEngageable: boolean,
+    holdFire: boolean,
+  ): BotAimDecision {
+    return {
+      aimX: clamp(Number.isFinite(x) ? x : TURRET_X, ROAD_LEFT, ROAD_RIGHT),
+      aimY: clamp(Number.isFinite(y) ? y : 360, TOP_ENGAGE_Y, MAX_AIM_Y),
+      hasEngageable,
+      holdFire,
+    };
+  }
+
+  function decideMawboreAim(engageable: readonly TelemetryAsherSnapshot[]): BotAimDecision {
+    const inRange: TelemetryAsherSnapshot[] = [];
+    let closest = engageable[0]!;
+    let closestDist = Math.hypot(closest.simX - TURRET_X, closest.simY - TURRET_Y);
+    let maxSimY = closest.simY;
+
+    let hasPriorityRangedOrBoss = false;
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      const d = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
+      if (d <= 740) {
+        inRange.push(a);
+        if (a.kind === 'ember-spitter' || a.isBoss) {
+          hasPriorityRangedOrBoss = true;
+        }
+      }
+      if (d < closestDist - 1e-9 || (Math.abs(d - closestDist) <= 1e-9 && a.id < closest.id)) {
+        closest = a;
+        closestDist = d;
+      }
+      if (a.simY > maxSimY) {
+        maxSimY = a.simY;
+      }
+    }
+
+    if (inRange.length === 0) {
+      return clampAimResult(closest.simX, closest.simY, true, true);
+    }
+
+    if (
+      closestDist > 460 &&
+      !hasPriorityRangedOrBoss &&
+      closest.kind !== 'ember-spitter' &&
+      !closest.isBoss &&
+      maxSimY < 420
+    ) {
+      return clampAimResult(closest.simX, closest.simY, true, true);
+    }
+
+    let best = inRange[0]!;
+    let bestScore = Number.NEGATIVE_INFINITY;
+    const spreadConeRad = (14 * Math.PI) / 180;
+
+    for (let i = 0; i < inRange.length; i += 1) {
+      const a = inRange[i]!;
+      const dist = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
+      const baseAngle = Math.atan2(a.simY - TURRET_Y, a.simX - TURRET_X);
+      let score = (860 - dist) * 0.4;
+      if (a.simY >= 640) {
+        score += 1000 + (a.simY - 640) * 3;
+      }
+      if (dist <= 300) {
+        score += 320 + (300 - dist) * 0.8;
+      }
+      if (a.kind === 'ember-spitter' || a.isBoss) {
+        score += 120;
+      }
+      for (let j = 0; j < inRange.length; j += 1) {
+        if (i === j) continue;
+        const other = inRange[j]!;
+        const otherDist = Math.hypot(other.simX - TURRET_X, other.simY - TURRET_Y);
+        if (otherDist > 420) continue;
+        const rawAngleDiff = Math.abs(
+          Math.atan2(other.simY - TURRET_Y, other.simX - TURRET_X) - baseAngle,
+        );
+        const angleDiff = rawAngleDiff > Math.PI ? Math.PI * 2 - rawAngleDiff : rawAngleDiff;
+        if (angleDiff <= spreadConeRad) {
+          score += otherDist <= 300 ? 75 : 35;
+        }
+      }
+      if (
+        score > bestScore + 1e-9 ||
+        (Math.abs(score - bestScore) <= 1e-9 &&
+          (a.simY > best.simY || (a.simY === best.simY && a.id < best.id)))
+      ) {
+        best = a;
+        bestScore = score;
+      }
+    }
+
+    return clampAimResult(best.simX, best.simY, true, false);
+  }
+
+  function decideCinderlobAim(engageable: readonly TelemetryAsherSnapshot[]): BotAimDecision {
+    const BLAST_RADIUS = 70;
+    const FUSE_SEC = 0.5;
+    const predX: number[] = [];
+    const predY: number[] = [];
+    const weights: number[] = [];
+
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      const px = clamp(a.simX, ROAD_LEFT, ROAD_RIGHT);
+      const py = clamp(a.simY + estimateAsherWorldSpeed(a) * FUSE_SEC, TOP_ENGAGE_Y, 815);
+      predX.push(px);
+      predY.push(py);
+
+      let w = 1.0;
+      if (a.simY >= 620 || py >= 660) {
+        w += 2.5 + Math.max(0, py - 620) / 100;
+      }
+      if (a.kind === 'ember-spitter') {
+        w += 1.2;
+      } else if (a.kind === 'fissure-husk') {
+        w += 1.0;
+      } else if (a.kind === 'cinder-dart') {
+        w += 0.35;
+      }
+      if (a.isBoss) {
+        w += 1.5;
+      }
+      weights.push(w);
+    }
+
+    const candX: number[] = [];
+    const candY: number[] = [];
+    for (let i = 0; i < engageable.length; i += 1) {
+      candX.push(predX[i]!);
+      candY.push(predY[i]!);
+    }
+    if (engageable.length <= 24) {
+      for (let i = 0; i < engageable.length; i += 1) {
+        for (let j = i + 1; j < engageable.length; j += 1) {
+          const dx = predX[i]! - predX[j]!;
+          const dy = predY[i]! - predY[j]!;
+          if (dx * dx + dy * dy <= (BLAST_RADIUS * 2) ** 2) {
+            candX.push((predX[i]! + predX[j]!) * 0.5);
+            candY.push((predY[i]! + predY[j]!) * 0.5);
+          }
+        }
+      }
+    }
+
+    let bestX = candX[0]!;
+    let bestY = candY[0]!;
+    let bestScore = Number.NEGATIVE_INFINITY;
+    const blastSq = BLAST_RADIUS * BLAST_RADIUS;
+
+    for (let c = 0; c < candX.length; c += 1) {
+      const cx = candX[c]!;
+      const cy = candY[c]!;
+      let score = 0;
+      for (let i = 0; i < engageable.length; i += 1) {
+        const dx = predX[i]! - cx;
+        const dy = predY[i]! - cy;
+        if (dx * dx + dy * dy <= blastSq + 1e-9) {
+          score += weights[i]!;
+        }
+      }
+      if (
+        score > bestScore + 1e-9 ||
+        (Math.abs(score - bestScore) <= 1e-9 && cy > bestY + 1e-9)
+      ) {
+        bestScore = score;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+
+    return clampAimResult(bestX, bestY, true, false);
+  }
+
+  function decideTidereelAim(engageable: readonly TelemetryAsherSnapshot[]): BotAimDecision {
+    const CORRIDOR_HALF_WIDTH = 28;
+    const MAX_APEX_DIST = 880;
+    let bestScore = Number.NEGATIVE_INFINITY;
+    let bestDx = 0;
+    let bestDy = -1;
+    let bestMaxAlong = 300;
+    let bestAnchor = engageable[0]!;
+
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      const rx = a.simX - TURRET_X;
+      const ry = a.simY - TURRET_Y;
+      const len = Math.hypot(rx, ry);
+      if (len <= 1e-6) {
+        continue;
+      }
+      const dx = rx / len;
+      const dy = ry / len;
+
+      let score = 0;
+      let maxAlong = len;
+      for (let j = 0; j < engageable.length; j += 1) {
+        const b = engageable[j]!;
+        const vx = b.simX - TURRET_X;
+        const vy = b.simY - TURRET_Y;
+        const along = vx * dx + vy * dy;
+        if (along <= 0 || along > MAX_APEX_DIST) {
+          continue;
+        }
+        const perp = Math.abs(vx * dy - vy * dx);
+        if (perp <= CORRIDOR_HALF_WIDTH) {
+          let w = 1.0;
+          if (b.simY >= 640) {
+            w += 4.0 + (b.simY - 640) / 50;
+          }
+          if (b.kind === 'ember-spitter') {
+            w += 1.4;
+          }
+          if (b.isBoss) {
+            w += 1.8;
+          }
+          if (b.kind === 'slag-carapace' || b.kind === 'fissure-husk') {
+            w += 0.6;
+          }
+          score += w;
+          if (along > maxAlong) {
+            maxAlong = along;
+          }
+        }
+      }
+
+      if (
+        score > bestScore + 1e-9 ||
+        (Math.abs(score - bestScore) <= 1e-9 &&
+          (a.simY > bestAnchor.simY || (a.simY === bestAnchor.simY && a.id < bestAnchor.id)))
+      ) {
+        bestScore = score;
+        bestDx = dx;
+        bestDy = dy;
+        bestMaxAlong = maxAlong;
+        bestAnchor = a;
+      }
+    }
+
+    const apexDist = Math.min(MAX_APEX_DIST, bestMaxAlong + 48);
+    const rawAimX = TURRET_X + bestDx * apexDist;
+    const rawAimY = TURRET_Y + bestDy * apexDist;
+    return {
+      aimX: clamp(rawAimX, ROAD_LEFT, ROAD_RIGHT),
+      aimY: clamp(rawAimY, TOP_ENGAGE_Y + 16, MAX_AIM_Y),
+      hasEngageable: true,
+      holdFire: false,
+    };
+  }
+
+  function decidePiercingRayAim(
+    turretId: string,
+    engageable: readonly TelemetryAsherSnapshot[],
+  ): BotAimDecision {
+    const isLance = turretId === 'ashlance';
+    let bestAnchor = engageable[0]!;
+    let bestScore = Number.NEGATIVE_INFINITY;
+
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      const rx = a.simX - TURRET_X;
+      const ry = a.simY - TURRET_Y;
+      const len = Math.hypot(rx, ry);
+      if (len <= 1e-6) {
+        continue;
+      }
+      const dx = rx / len;
+      const dy = ry / len;
+
+      const aligned: Array<{ readonly asher: TelemetryAsherSnapshot; readonly along: number }> = [];
+      for (let j = 0; j < engageable.length; j += 1) {
+        const b = engageable[j]!;
+        const vx = b.simX - TURRET_X;
+        const vy = b.simY - TURRET_Y;
+        const along = vx * dx + vy * dy;
+        if (along <= 0) {
+          continue;
+        }
+        const perp = Math.abs(vx * dy - vy * dx);
+        const hitCorridor = (Number.isFinite(b.radius) ? b.radius : 16) + 12;
+        if (perp <= hitCorridor) {
+          aligned.push({ asher: b, along });
+        }
+      }
+      aligned.sort((x, y) => x.along - y.along);
+
+      let score = 0;
+      const maxHits = Math.min(6, aligned.length);
+      for (let k = 0; k < maxHits; k += 1) {
+        const b = aligned[k]!.asher;
+        const rampMult = isLance ? 1 + 0.21 * k : 1;
+        let w = 1.0 * rampMult;
+        if (b.simY >= 640) {
+          w += 8.0 + (b.simY - 640) / 40;
+        }
+        if (b.kind === 'ember-spitter') {
+          w += 2.4;
+        }
+        if (b.isBoss) {
+          w += isLance ? (k >= 1 ? 4.2 : 2.4) : 2.6;
+        }
+        if (b.kind === 'slag-carapace') {
+          w += 0.8;
+        }
+        score += w;
+      }
+
+      if (
+        score > bestScore + 1e-9 ||
+        (Math.abs(score - bestScore) <= 1e-9 &&
+          (a.simY > bestAnchor.simY || (a.simY === bestAnchor.simY && a.id < bestAnchor.id)))
+      ) {
+        bestScore = score;
+        bestAnchor = a;
+      }
+    }
+
+    return clampAimResult(bestAnchor.simX, bestAnchor.simY, true, false);
+  }
+
+  function decideAshrainAim(
+    engageable: readonly TelemetryAsherSnapshot[],
+    appliedCardIds: readonly string[],
+  ): BotAimDecision {
+    // 1. Imminent defense-line threats always take top priority
+    let emergency: TelemetryAsherSnapshot | null = null;
+    let maxSimY = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      if (a.simY > maxSimY) {
+        maxSimY = a.simY;
+      }
+      if (a.simY >= 640) {
+        if (
+          emergency === null ||
+          a.simY > emergency.simY ||
+          (a.simY === emergency.simY && a.id < emergency.id)
+        ) {
+          emergency = a;
+        }
+      }
+    }
+    if (emergency !== null) {
+      return clampAimResult(emergency.simX, emergency.simY, true, false);
+    }
+
+    // 2. With ballistics-sniper-horizon and no emergency threat, prefer long-range targets (dist > 420)
+    if (hasCard(appliedCardIds, 'ballistics-sniper-horizon') && maxSimY < 620) {
+      const farPool: TelemetryAsherSnapshot[] = [];
+      for (let i = 0; i < engageable.length; i += 1) {
+        const a = engageable[i]!;
+        const dist = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
+        if (dist > 420) {
+          farPool.push(a);
+        }
+      }
+      if (farPool.length > 0) {
+        let bestFar = farPool[0]!;
+        let bestFarScore = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < farPool.length; i += 1) {
+          const a = farPool[i]!;
+          let s = a.simY * 0.5;
+          if (a.kind === 'ember-spitter') s += 400;
+          if (a.isBoss) s += 250;
+          if (
+            s > bestFarScore + 1e-9 ||
+            (Math.abs(s - bestFarScore) <= 1e-9 && a.id < bestFar.id)
+          ) {
+            bestFar = a;
+            bestFarScore = s;
+          }
+        }
+        return clampAimResult(bestFar.simX, bestFar.simY, true, false);
+      }
+    }
+
+    // 3. Otherwise prioritize ember-spitter, then nearest engageable
+    const spitters: TelemetryAsherSnapshot[] = [];
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      if (a.kind === 'ember-spitter') {
+        spitters.push(a);
+      }
+    }
+    const target = spitters.length > 0 ? pickNearestTarget(spitters) : pickNearestTarget(engageable);
+    return clampAimResult(target.simX, target.simY, true, false);
+  }
+
+  function decideAim(
+    policy: BotPolicyName,
+    turretId: string,
+    ashers: readonly TelemetryAsherSnapshot[],
+    appliedCardIds: readonly string[],
+  ): BotAimDecision {
+    if (!Array.isArray(ashers) || ashers.length === 0) {
+      return clampAimResult(TURRET_X, 360, false, false);
+    }
+    const engageable: TelemetryAsherSnapshot[] = [];
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i];
+      if (isEngageableAsher(a)) {
+        engageable.push(a!);
+      }
+    }
+    if (engageable.length === 0) {
+      return clampAimResult(TURRET_X, 360, false, false);
+    }
+
+    if (policy === 'dumb') {
+      const nearest = pickNearestTarget(engageable);
+      return clampAimResult(nearest.simX, nearest.simY, true, false);
+    }
+
+    switch (turretId) {
+      case 'mawbore':
+        return decideMawboreAim(engageable);
+      case 'cinderlob':
+        return decideCinderlobAim(engageable);
+      case 'tidereel':
+        return decideTidereelAim(engageable);
+      case 'ridgebreaker':
+      case 'ashlance':
+        return decidePiercingRayAim(turretId, engageable);
+      case 'ashrain':
+      default:
+        return decideAshrainAim(engageable, appliedCardIds);
+    }
+  }
+
+  function decideThrottleAction(
+    policy: BotPolicyName,
+    turretId: string,
+    snapshot: BotThrottleInput,
+    controller: BotControllerState,
+    appliedCardIds: readonly string[],
+  ): BotThrottleDecision {
+    const turret = snapshot.turret;
+    if (!turret || !(turret.maxHeat > 0)) {
+      return { action: 'none', holdFire: false, safeCeiling: 0.89 };
+    }
+
+    const currentTier = clampTier(turret.throttleTier);
+    const heatRatio = clamp(turret.heat / turret.maxHeat, 0, 1.5);
+    const tick = Number.isFinite(snapshot.tick) ? snapshot.tick : 0;
+
+    let hasHeatFlareTelegraph = false;
+    if (Array.isArray(snapshot.ashers)) {
+      for (let i = 0; i < snapshot.ashers.length; i += 1) {
+        const a = snapshot.ashers[i];
+        if (a && a.hp > 0 && a.telegraphKind === 'heat_flare') {
+          hasHeatFlareTelegraph = true;
+          break;
+        }
+      }
+    }
+    const flareMargin = hasHeatFlareTelegraph ? 0.16 : 0;
+    const safeCeiling = computeSafeCeiling(
+      turretId,
+      currentTier,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+      hasHeatFlareTelegraph,
+    );
+
+    // Clear ack once sim reflects the requested tier
+    if (controller.pendingTargetTier !== null && currentTier === controller.pendingTargetTier) {
+      controller.pendingTargetTier = null;
+    }
+
+    const nextShot0 = computeNextShotHeatRatio(
+      turretId,
+      0,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+    );
+    const imminentOverheatAtT0 =
+      !turret.overheated && currentTier === 0 && heatRatio + nextShot0 + flareMargin >= 0.97;
+
+    // Hitstop guard: never emit Q/E while frozen (prevents duplicate stacked shifts),
+    // while preserving Tier-0 holdFire in tactical mode so RMB is not dropped right before unfreeze.
+    if (Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0) {
+      return {
+        action: 'none',
+        holdFire: policy === 'tactical' && imminentOverheatAtT0,
+        safeCeiling,
+      };
+    }
+
+    if (turret.overheated) {
+      controller.pendingTargetTier = null;
+      return { action: 'none', holdFire: false, safeCeiling };
+    }
+
+    // Check if an unacknowledged throttle shift is still in flight
+    let canEmitShift = true;
+    const ticksSinceLast = tick - controller.lastThrottleTick;
+    if (ticksSinceLast <= 0) {
+      canEmitShift = false;
+    } else if (controller.pendingTargetTier !== null) {
+      if (ticksSinceLast < 12) {
+        canEmitShift = false;
+      } else {
+        // Ack timed out after 12 ticks; allow retry
+        controller.pendingTargetTier = null;
+      }
+    }
+
+    // Dumb tier: aim nearest, NEVER shift throttle, never hold fire, pick first card
+    if (policy === 'dumb') {
+      return { action: 'none', holdFire: false, safeCeiling };
+    }
+
+    // Tactical policy: Redline [0.70, 0.90] cruise + single-shot overshoot guard
+    const nextShot1 = computeNextShotHeatRatio(
+      turretId,
+      1,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+    );
+    const nextShot2 = computeNextShotHeatRatio(
+      turretId,
+      2,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+    );
+    const nextShot3 = computeNextShotHeatRatio(
+      turretId,
+      3,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+    );
+    const nextShotCurrent = computeNextShotHeatRatio(
+      turretId,
+      currentTier,
+      turret.maxHeat,
+      appliedCardIds,
+      snapshot.hp,
+      snapshot.maxHp,
+    );
+
+    if (
+      heatRatio >= safeCeiling ||
+      (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= 0.96)
+    ) {
+      if (currentTier > 0) {
+        if (canEmitShift) {
+          controller.lastThrottleTick = tick;
+          controller.pendingTargetTier = currentTier - 1;
+          return { action: 'down', holdFire: false, safeCeiling };
+        }
+        return {
+          action: 'none',
+          holdFire: heatRatio + nextShotCurrent + flareMargin >= 0.98,
+          safeCeiling,
+        };
+      }
+      return { action: 'none', holdFire: imminentOverheatAtT0, safeCeiling };
+    }
+
+    if (!canEmitShift) {
+      return { action: 'none', holdFire: imminentOverheatAtT0, safeCeiling };
+    }
+
+    // Fast climb into Redline [0.70, 0.90] when below 0.66 and targets are engageable
+    if (heatRatio < 0.66 && snapshot.hasEngageable) {
+      let desiredTier = 1;
+      if (heatRatio < 0.5 && heatRatio + nextShot3 + flareMargin < 0.88) {
+        desiredTier = 3;
+      } else if (heatRatio + nextShot2 + flareMargin < 0.89) {
+        desiredTier = 2;
+      } else if (heatRatio + nextShot1 + flareMargin < 0.91) {
+        desiredTier = 1;
+      } else {
+        desiredTier = 0;
+      }
+
+      if (currentTier < desiredTier) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = currentTier + 1;
+        return { action: 'up', holdFire: false, safeCeiling };
+      }
+      if (currentTier > desiredTier) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = currentTier - 1;
+        return { action: 'down', holdFire: false, safeCeiling };
+      }
+      return { action: 'none', holdFire: false, safeCeiling };
+    }
+
+    // Cruise inside Redline sweet spot [0.66, safeCeiling)
+    if (currentTier >= 2 && heatRatio >= Math.min(0.82, safeCeiling - 0.04)) {
+      controller.lastThrottleTick = tick;
+      controller.pendingTargetTier = currentTier - 1;
+      return { action: 'down', holdFire: false, safeCeiling };
+    }
+    if (
+      currentTier === 0 &&
+      snapshot.hasEngageable &&
+      heatRatio <= 0.74 &&
+      heatRatio + nextShot1 + flareMargin < safeCeiling
+    ) {
+      controller.lastThrottleTick = tick;
+      controller.pendingTargetTier = 1;
+      return { action: 'up', holdFire: false, safeCeiling };
+    }
+
+    return { action: 'none', holdFire: false, safeCeiling };
+  }
+
+  function scoreUpgradeChoice(
+    turretId: string,
+    choice: TelemetryUpgradeChoice,
+    context: BotUpgradeContext,
+  ): number {
+    const id = choice.id;
+    const hpRatio =
+      typeof context.hp === 'number' &&
+      typeof context.maxHp === 'number' &&
+      Number.isFinite(context.hp) &&
+      Number.isFinite(context.maxHp) &&
+      context.maxHp > 0
+        ? clamp(context.hp / context.maxHp, 0, 1)
+        : 1;
+    const tide = Number.isFinite(context.tide) ? context.tide : 1;
+    const isTuning = choice.kind === 'field_tuning' || id.startsWith('tuning-');
+
+    if (isTuning) {
+      switch (id) {
+        case 'tuning-hull-patch':
+          return hpRatio < 0.65 ? 100 : hpRatio < 0.85 ? 55 : 15;
+        case 'tuning-bulkhead-brace':
+          return hpRatio < 0.65 ? 78 : 48;
+        case 'tuning-slag-coating': {
+          const lowShredBonus = turretId === 'ashrain' || turretId === 'cinderlob' ? 10 : 0;
+          return (tide >= 6 ? 88 : 58) + lowShredBonus;
+        }
+        case 'tuning-cooling-fins': {
+          const heavyHeatBonus =
+            turretId === 'cinderlob' ||
+            turretId === 'ridgebreaker' ||
+            turretId === 'tidereel' ||
+            turretId === 'mawbore'
+              ? 8
+              : 0;
+          return 74 + heavyHeatBonus;
+        }
+        case 'tuning-feed-servo':
+          return 72;
+        case 'tuning-barrel-rifling':
+          return 70;
+        default:
+          return 50;
+      }
+    }
+
+    switch (id) {
+      case 'chassis-kill-vent':
+        return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel'
+          ? 94
+          : 86;
+      case 'ballistics-trifurcate-prism':
+        return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
+      case 'ballistics-ricochet-edge':
+        return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'ridgebreaker'
+          ? 84
+          : 36;
+      case 'ballistics-gravity-tether':
+      case 'ballistics-snare-anchor':
+        return turretId === 'cinderlob' || turretId === 'tidereel' || turretId === 'ashlance'
+          ? 88
+          : 80;
+      case 'chassis-overheat-blast':
+        return turretId === 'mawbore' || turretId === 'ashrain'
+          ? 82
+          : turretId === 'cinderlob'
+            ? 60
+            : 74;
+      case 'ballistics-sniper-horizon':
+        if (turretId === 'mawbore') return 5;
+        if (turretId === 'ridgebreaker' || turretId === 'ashlance') return 90;
+        if (turretId === 'cinderlob' || turretId === 'tidereel') return 68;
+        return 64;
+      case 'chassis-charge-capacitor':
+        if (
+          turretId === 'cinderlob' ||
+          turretId === 'ridgebreaker' ||
+          turretId === 'ashlance' ||
+          turretId === 'tidereel'
+        ) {
+          return 10;
+        }
+        return turretId === 'ashrain' ? 68 : 56;
+      case 'ballistics-shrapnel-deathburst':
+        return 74;
+      case 'survival-ablative-plates':
+        return hpRatio < 0.7 ? 84 : 70;
+      case 'survival-emergency-purge-shield':
+        return 66;
+      case 'tide-narrow-choke':
+        return turretId === 'ridgebreaker' || turretId === 'ashlance' || turretId === 'cinderlob'
+          ? 78
+          : 44;
+      case 'tide-armor-salvage-bounty':
+        return turretId === 'ridgebreaker' || turretId === 'ashlance' ? 76 : 52;
+      case 'tide-split-harvest':
+        return turretId === 'ashrain' || turretId === 'cinderlob' || turretId === 'mawbore'
+          ? 72
+          : 42;
+      case 'chassis-alternating-barrels':
+        return 62;
+      case 'survival-reactive-counterbarrage':
+        return 60;
+      case 'survival-recoil-bulwark':
+        return 42;
+      case 'tide-blood-surge':
+        return 40;
+      case 'survival-redline-adrenaline':
+        return 38;
+      case 'tide-glass-bounty':
+        return 32;
+      case 'chassis-cold-bore-chamber':
+        return 28;
+      default:
+        return 50;
+    }
+  }
+
+  function selectUpgradeChoiceIndex(
+    policy: BotPolicyName,
+    turretId: string,
+    choices: readonly TelemetryUpgradeChoice[],
+    context: BotUpgradeContext,
+  ): number {
+    if (!Array.isArray(choices) || choices.length === 0) {
+      return 0;
+    }
+    if (policy === 'dumb') {
+      return 0;
+    }
+    let bestIdx = 0;
+    let bestScore = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < choices.length; i += 1) {
+      const choice = choices[i];
+      if (!choice) {
+        continue;
+      }
+      const score = scoreUpgradeChoice(turretId, choice, context);
+      if (score > bestScore + 1e-9) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  return {
+    CONSTANTS: {
+      TURRET_X,
+      TURRET_Y,
+      WORLD_WIDTH,
+      WORLD_HEIGHT,
+      ROAD_LEFT,
+      ROAD_RIGHT,
+      TOP_ENGAGE_Y,
+      BOSS_ENGAGE_Y,
+      MAX_AIM_Y,
+    },
+    getPolicyVersion,
+    createControllerState,
+    isEngageableAsher,
+    estimateAsherWorldSpeed,
+    computeEffectiveHeatPerShot,
+    computeSafeCeiling,
+    decideAim,
+    decideThrottleAction,
+    selectUpgradeChoiceIndex,
+  };
+}
