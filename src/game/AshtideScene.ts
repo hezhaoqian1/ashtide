@@ -148,6 +148,7 @@ const ARMORY_PILL = { x: 14, y: 852, w: 94, h: 28 } as const;
 const SETTLEMENT_CARD_Y = 288;
 const SETTLEMENT_CARD_H = 384;
 const SETTLEMENT_CTA_BTN = { x: 100, y: 556, w: 340, h: 48 } as const;
+const ARMORY_SETTLEMENT_INPUT_LOCK_MS = 240;
 const ARMORY_PANEL = { x: 18, y: 78, w: 504, h: 816 } as const;
 const ARMORY_TURRET_GRID = { x: 30, y: 174, colW: 234, colGap: 12, rowH: 68, rowGap: 8 } as const;
 const ARMORY_CARD_GRID = { x: 30, y: 434, colW: 234, colGap: 12, rowH: 60, rowGap: 8 } as const;
@@ -1253,11 +1254,13 @@ export class AshtideScene extends Phaser.Scene {
   private upgradeCardSlots: UpgradeCardSlot[] = [];
   private metaStore: MetaProgressionStore | null = null;
   private armoryOpen = false;
+  private armoryInputLockMs = 0;
   private armoryLoadoutChanged = false;
   private armoryNotice = '';
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
   private settlementRollMs = 0;
+  private lastSettlementOverlayDrawnComplete = false;
   private lastSettlementPhase: SimPhase | '' = '';
   private lastSettlementStressMode: boolean | null = null;
   private lastSettlementRollTide = -1;
@@ -1522,6 +1525,7 @@ export class AshtideScene extends Phaser.Scene {
     this.soundEngine.setMuted(this.audioMuted);
     this.getMetaStore();
     this.armoryOpen = false;
+    this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
     this.hasSettledCurrentRun = false;
@@ -1709,6 +1713,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.upgradeInputLockMs > 0) {
       this.upgradeInputLockMs = Math.max(0, this.upgradeInputLockMs - rawDt);
+    }
+    if (this.armoryInputLockMs > 0) {
+      this.armoryInputLockMs = Math.max(0, this.armoryInputLockMs - rawDt);
     }
 
     if (this.armoryOpen) {
@@ -2514,7 +2521,7 @@ export class AshtideScene extends Phaser.Scene {
         this.toggleArmory();
       };
       const onArmoryEscDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-        if (event?.repeat === true || !this.armoryOpen) {
+        if (event?.repeat === true || !this.armoryOpen || this.armoryInputLockMs > 0) {
           return;
         }
         this.soundEngine.unlock();
@@ -2525,12 +2532,16 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
         if (this.armoryOpen) {
+          if (this.armoryInputLockMs > 0) {
+            return;
+          }
           this.soundEngine.unlock();
           this.closeArmoryAndLaunch();
           return;
         }
         if (
           this.stressTargetCount === 0 &&
+          this.endCooldownMs <= 0 &&
           (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat')
         ) {
           this.soundEngine.unlock();
@@ -2620,7 +2631,9 @@ export class AshtideScene extends Phaser.Scene {
           this.suppressLeftFireUntilRelease = true;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
-          this.handleArmoryClick(lx, ly);
+          if (this.armoryInputLockMs <= 0) {
+            this.handleArmoryClick(lx, ly);
+          }
         }
         return;
       }
@@ -2867,6 +2880,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryCardSlots.length = 0;
       this.armoryBonusSlots.length = 0;
       this.armoryOpen = false;
+      this.armoryInputLockMs = 0;
       this.armoryLoadoutChanged = false;
       this.armoryNotice = '';
       this.hasSettledCurrentRun = false;
@@ -2976,6 +2990,7 @@ export class AshtideScene extends Phaser.Scene {
     this.settlementRollMs = 0;
     this.resetSettlementOverlayCache();
     this.armoryOpen = false;
+    this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
     this.sim = isStressMode
@@ -9475,6 +9490,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private resetSettlementOverlayCache(): void {
+    this.lastSettlementOverlayDrawnComplete = false;
     this.lastSettlementPhase = '';
     this.lastSettlementStressMode = null;
     this.lastSettlementRollTide = -1;
@@ -9492,6 +9508,7 @@ export class AshtideScene extends Phaser.Scene {
 
     if (this.armoryOpen) {
       this.lastUpgradeOverlayKey = '';
+      this.lastSettlementOverlayDrawnComplete = false;
       this.lastOverlayHadGraphics = true;
       g.clear();
       this.hideUpgradeOverlayTexts();
@@ -9504,6 +9521,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideArmoryOverlayTexts();
 
     if (this.sim.phase === 'upgrade') {
+      this.lastSettlementOverlayDrawnComplete = false;
       this.hideEndOverlayTexts();
       const choices = this.sim.upgradeChoices;
       const displayCount = Math.min(UPGRADE_CARD_COUNT, choices.length);
@@ -9530,12 +9548,46 @@ export class AshtideScene extends Phaser.Scene {
     this.hideUpgradeOverlayTexts();
 
     if (this.sim.phase === 'victory' || this.sim.phase === 'defeat') {
+      const isStressMode = this.stressTargetCount > 0;
+      if (
+        this.lastOverlayHadGraphics &&
+        this.lastSettlementOverlayDrawnComplete &&
+        this.settlementRollMs >= SETTLEMENT_ROLL_DURATION_MS &&
+        this.lastSettlementPhase === this.sim.phase &&
+        this.lastSettlementStressMode === isStressMode
+      ) {
+        const summary = this.sim.summary;
+        const finalTide = summary?.finalTide ?? this.lastRunSettlement?.finalTide ?? this.sim.tide;
+        const finalKills = summary?.kills ?? this.lastRunSettlement?.kills ?? this.sim.kills;
+        const scrap = summary?.scrap ?? this.sim.scrap;
+        const score = summary?.score ?? this.sim.score;
+        const elapsedTenths = Math.round(((summary?.elapsedMs ?? this.sim.elapsedMs) / 1000) * 10);
+        const settlement = isStressMode ? null : this.lastRunSettlement;
+        const finalAshEarned = settlement ? Math.max(0, Math.round(settlement.totalAshEarned)) : 0;
+        const finalAshBalance = isStressMode
+          ? 0
+          : settlement
+            ? Math.max(0, Math.round(settlement.newAshBalance))
+            : Math.max(0, Math.round(this.getMetaStore().getState().ash));
+        if (
+          this.lastSettlementRollTide === finalTide &&
+          this.lastSettlementRollKills === finalKills &&
+          this.lastSettlementRollAshEarned === finalAshEarned &&
+          this.lastSettlementRollAshBalance === finalAshBalance &&
+          this.lastSettlementScrap === scrap &&
+          this.lastSettlementScore === score &&
+          this.lastSettlementElapsedTenths === elapsedTenths
+        ) {
+          return;
+        }
+      }
       this.lastOverlayHadGraphics = true;
       g.clear();
       this.renderEndOverlay(g);
       return;
     }
 
+    this.lastSettlementOverlayDrawnComplete = false;
     if (this.lastOverlayHadGraphics) {
       g.clear();
       this.lastOverlayHadGraphics = false;
@@ -9811,6 +9863,7 @@ export class AshtideScene extends Phaser.Scene {
     this.overlayHint.setVisible(true);
     // Draw the [H] Armory pill on overlayGfx AFTER the dark veil so border & label stay full WCAG contrast
     this.drawArmoryPill(g, true);
+    this.lastSettlementOverlayDrawnComplete = roll.complete;
   }
 
   private isArmoryPillVisible(): boolean {
@@ -9871,6 +9924,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
     this.openArmory();
+    if (this.armoryOpen) {
+      this.armoryInputLockMs = ARMORY_SETTLEMENT_INPUT_LOCK_MS;
+    }
   }
 
   private openArmory(): void {
@@ -9880,6 +9936,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
       this.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
     }
+    this.resetSettlementOverlayCache();
     this.armoryOpen = true;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
@@ -9910,6 +9967,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     this.armoryOpen = false;
+    this.armoryInputLockMs = 0;
     this.armoryNotice = '';
     this.hideArmoryOverlayTexts();
     this.renderInterp.snap(this.sim);
@@ -9917,8 +9975,10 @@ export class AshtideScene extends Phaser.Scene {
 
   private closeArmoryAndLaunch(fromPointerClick = false): void {
     this.armoryOpen = false;
+    this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
+    this.resetSettlementOverlayCache();
     this.hideArmoryOverlayTexts();
     this.runSeed += 1;
     this.startNewRun(this.runSeed);
@@ -10123,8 +10183,11 @@ export class AshtideScene extends Phaser.Scene {
     );
     this.armoryHeaderAsh.setVisible(true);
 
-    const defaultNotice =
-      '点击或按 1-6 装配炮型 · [Enter / Space] 出击 · [H] 返回';
+    const isFromEndScreen =
+      this.sim?.phase === 'victory' || this.sim?.phase === 'defeat';
+    const defaultNotice = isFromEndScreen
+      ? '点击或按 1-6 装配炮型 · 点击解锁规则卡与永久改装 · [Enter / Space / H] 出击'
+      : '点击或按 1-6 装配炮型 · [Enter / Space] 出击 · [H] 返回';
     this.setTextIfChanged(
       this.armoryNoticeLabel,
       this.armoryNotice.length > 0 ? this.armoryNotice : defaultNotice,

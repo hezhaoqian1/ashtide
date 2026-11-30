@@ -79,6 +79,8 @@ const { MockSceneBase } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public clearCalls = 0;
+    public totalFillRectCalls = 0;
     public fillPathCalls = 0;
     public fillRoundedRectCalls = 0;
     public strokeRoundedRectCalls = 0;
@@ -94,6 +96,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public clear(): this {
+      this.clearCalls += 1;
       this.fillRects.length = 0;
       this.fillPathCalls = 0;
       this.fillRoundedRectCalls = 0;
@@ -111,6 +114,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public fillRect(x: number, y: number, w: number, h: number): this {
+      this.totalFillRectCalls += 1;
       this.fillRects.push({ x, y, w, h, color: this.fillColor, alpha: this.fillAlpha });
       return this;
     }
@@ -423,11 +427,13 @@ function cssHexToInt(css: string): number {
 type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
   sim: ReturnType<typeof createSimState>;
   armoryOpen: boolean;
+  armoryInputLockMs: number;
   settlementRollMs: number;
   endCooldownMs: number;
   suppressLeftFireUntilRelease: boolean;
   onboardingHintLabel: { text: string; visible: boolean; y: number; style: { color: string } };
   armoryPillLabel: { text: string; visible: boolean; depth: number; style: { color: string } };
+  armoryNoticeLabel: { text: string; visible: boolean };
   overlayTitle: { text: string; visible: boolean; setTextCalls: number };
   overlayStats: { text: string; visible: boolean; setTextCalls: number };
   settlementCtaLabel: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
@@ -439,6 +445,8 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
     strokeRoundedRectCalls: number;
   };
   overlayGfx: {
+    clearCalls: number;
+    totalFillRectCalls: number;
     fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }>;
     fillPathCalls: number;
     fillRoundedRectCalls: number;
@@ -780,16 +788,20 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         `灰烬收益：+${tc.expectedEarned}（累计 ${expectedBal}）`,
       );
 
-      // Post-roll steady frames must cause ZERO setText calls (zero-GC dirty guard)
+      // Post-roll steady frames must cause ZERO setText calls AND ZERO overlayGfx redraws (P2-2)
       const callsTitle = s.overlayTitle.setTextCalls;
       const callsStats = s.overlayStats.setTextCalls;
       const callsCta = s.settlementCtaLabel.setTextCalls;
       const callsHint = s.overlayHint.setTextCalls;
+      const clearCallsBeforeSteady = s.overlayGfx.clearCalls;
+      const fillRectCallsBeforeSteady = s.overlayGfx.totalFillRectCalls;
       advanceMs(scene, 1000, 50);
       expect(s.overlayTitle.setTextCalls).toBe(callsTitle);
       expect(s.overlayStats.setTextCalls).toBe(callsStats);
       expect(s.settlementCtaLabel.setTextCalls).toBe(callsCta);
       expect(s.overlayHint.setTextCalls).toBe(callsHint);
+      expect(s.overlayGfx.clearCalls).toBe(clearCallsBeforeSteady);
+      expect(s.overlayGfx.totalFillRectCalls).toBe(fillRectCallsBeforeSteady);
 
       s.events.emit('shutdown');
     }
@@ -812,17 +824,17 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         trigger: (s) => leftClick(s, 270, 160),
       },
       {
-        label: 'press Enter key',
-        advanceBeforeMs: 200,
+        label: 'press Enter key after endCooldownMs (350ms)',
+        advanceBeforeMs: 350,
         trigger: (s) => s.keysByCode.get(13)?.emit('down', {}, { repeat: false }),
       },
       {
-        label: 'press Space key',
-        advanceBeforeMs: 200,
+        label: 'press Space key after endCooldownMs (350ms)',
+        advanceBeforeMs: 350,
         trigger: (s) => s.keysByCode.get(32)?.emit('down', {}, { repeat: false }),
       },
       {
-        label: 'press H key',
+        label: 'press H key immediately (100ms)',
         advanceBeforeMs: 100,
         trigger: (s) => s.keysByCode.get(72)?.emit('down', {}, { repeat: false }),
       },
@@ -905,17 +917,24 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       scene.create();
       const s = scene as unknown as SceneTestAccess;
 
-      // End run -> enter Armory via Enter
+      // End run -> wait past 300ms endCooldownMs -> enter Armory via Enter
       s.sim.phase = 'defeat';
       s.consumeSimEvents([
         { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 5, kills: 60, score: 900 },
       ]);
+      advanceMs(scene, 350, 50);
       s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
       expect(s.armoryOpen).toBe(true);
+
+      // Advance past 240ms Settlement->Armory entry input lock before clicking upgrades / launching
+      advanceMs(scene, 250, 50);
+      expect(s.armoryInputLockMs).toBe(0);
 
       s.renderOverlays();
       expect(s.armoryLaunchLabel.text).toBe('出击');
       expect(s.armoryLaunchLabel.visible).toBe(true);
+      // P2-1: Context-accurate notice copy when entering Armory from Settlement
+      expect(s.armoryNoticeLabel.text).toContain('[Enter / Space / H] 出击');
 
       // Verify WCAG 1.4.11 >= 3.0:1 & text >= 4.5:1 on Armory "出击" button
       const launchFill = s.overlayGfx.fillRects.find(
@@ -1027,5 +1046,156 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(ss.sim.phase).toBe('combat');
 
     ss.events.emit('shutdown');
+  });
+
+  it('6. [P1-1, P1-2, P2-1] Enforces 300ms post-death endCooldownMs on Space/Enter/click, 240ms Settlement->Armory entry lock against double-click/double-tap, and context-accurate Armory notice', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 200 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // P2-1 mid-combat check: [H] in combat opens immediately (armoryInputLockMs === 0) with [H] 返回 notice
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(0);
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toContain('[H] 返回');
+    // Close back to combat
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+
+    // Trigger defeat -> endCooldownMs = 300
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 5, kills: 60, score: 900 },
+    ]);
+    expect(s.endCooldownMs).toBe(300);
+
+    // P1-2: Space, Enter, and canvas/CTA clicks during endCooldownMs > 0 (t=0ms and t=200ms) MUST stay on Settlement
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    leftClick(s, 270, 580);
+    expect(s.armoryOpen).toBe(false);
+
+    advanceMs(scene, 200, 50);
+    expect(s.endCooldownMs).toBe(100);
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    leftClick(s, 270, 580);
+    expect(s.armoryOpen).toBe(false);
+
+    // Advance past 300ms -> click CTA to enter Armory -> sets armoryInputLockMs = 240
+    advanceMs(scene, 150, 50);
+    expect(s.endCooldownMs).toBe(0);
+    const simBeforeArmory = s.sim;
+    leftClick(s, 270, 580);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(240);
+
+    const ashOnEntry = scene.getMetaStore().getState().ash;
+    const bonusLvOnEntry = scene.getMetaStore().getState().bonusLevels.hull_reinforce;
+
+    // P1-1: Rapid double-click on lower canvas ("出击" at 270,812) and bonus slot (120,640),
+    // plus rapid double-tap Space / Enter / Esc during 240ms lock MUST NOT spend Ash or skip Armory
+    leftClick(s, 120, 640);
+    leftClick(s, 270, 812);
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBeforeArmory);
+    expect(scene.getMetaStore().getState().ash).toBe(ashOnEntry);
+    expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(bonusLvOnEntry);
+
+    // Advance 150ms (still 90ms locked): still blocked
+    advanceMs(scene, 150, 50);
+    expect(s.armoryInputLockMs).toBe(90);
+    leftClick(s, 270, 812);
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBeforeArmory);
+
+    // Advance remaining 100ms (>= 240ms total): lock expires, bonus purchase & Space/click launch succeed cleanly
+    advanceMs(scene, 100, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    leftClick(s, 120, 640);
+    expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(bonusLvOnEntry + 1);
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simBeforeArmory);
+    expect(s.sim.phase).toBe('combat');
+
+    // Also test rapid double-tap Space/Enter entry path itself
+    const simRun2 = s.sim;
+    s.sim.phase = 'victory';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 900, outcome: 'victory', finalTide: 20, kills: 150, score: 3000 },
+    ]);
+    advanceMs(scene, 350, 50);
+    // Double-tap Space rapidly: 1st opens Armory, 2nd is swallowed by 240ms lock
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(240);
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simRun2);
+
+    // After 250ms, Enter launches fresh run
+    advanceMs(scene, 250, 50);
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simRun2);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.armoryInputLockMs).toBe(0);
+
+    s.events.emit('shutdown');
+  });
+
+  it('7. [P2-3] Renders Tide-1 0-kill / 0-ash defeat cleanly through AshtideScene.renderOverlays() with prior Ash preserved and zero NaN', () => {
+    for (const priorAsh of [75, 0] as const) {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: priorAsh });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 60, outcome: 'defeat', finalTide: 1, kills: 0, score: 0 },
+      ]);
+      expect(scene.getMetaStore().getState().ash).toBe(priorAsh);
+
+      // t = 0ms
+      s.renderOverlays();
+      expect(s.overlayTitle.text).toBe('防线失守');
+      expect(s.overlayStats.text).toContain('抵达潮次：第 0 潮');
+      expect(s.overlayStats.text).toContain('击杀灰者：0');
+      expect(s.overlayStats.text).toContain(`灰烬收益：+0（累计 ${priorAsh}）`);
+      expect(s.overlayStats.text).not.toMatch(/NaN|Infinity|undefined/);
+
+      // t = 450ms (mid-roll)
+      advanceMs(scene, 450, 50);
+      expect(s.overlayStats.text).toContain(`灰烬收益：+0（累计 ${priorAsh}）`);
+      expect(s.overlayStats.text).not.toMatch(/NaN|Infinity|undefined/);
+
+      // t >= 900ms (complete)
+      advanceMs(scene, 450, 50);
+      const view = scene.getRunSettlementViewState()!;
+      expect(view.roll.complete).toBe(true);
+      expect(view.roll.tideReached).toBe(1);
+      expect(view.roll.kills).toBe(0);
+      expect(view.roll.ashEarned).toBe(0);
+      expect(view.roll.ashBalance).toBe(priorAsh);
+      expect(s.overlayStats.text).toContain('抵达潮次：第 1 潮');
+      expect(s.overlayStats.text).toContain('击杀灰者：0');
+      expect(s.overlayStats.text).toContain(`灰烬收益：+0（累计 ${priorAsh}）`);
+      expect(s.overlayStats.text).not.toMatch(/NaN|Infinity|undefined/);
+
+      // Post-roll steady frames skip redraw cleanly
+      const clearsBefore = s.overlayGfx.clearCalls;
+      advanceMs(scene, 500, 50);
+      expect(s.overlayGfx.clearCalls).toBe(clearsBefore);
+
+      s.events.emit('shutdown');
+    }
   });
 });
