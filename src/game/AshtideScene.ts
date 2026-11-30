@@ -241,11 +241,23 @@ interface AshtideTelemetryAsher {
   readonly flashing: boolean;
 }
 
+interface AshtideTelemetryUpgradeChoice {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: TideDraftKind;
+}
+
+const EMPTY_TELEMETRY_UPGRADE_CHOICES: readonly AshtideTelemetryUpgradeChoice[] = Object.freeze([]);
+
 interface AshtidePresentationTelemetry {
+  readonly seed: number;
   readonly tick: number;
   readonly tide: number;
   readonly phase: SimPhase;
+  readonly hp: number;
+  readonly maxHp: number;
   readonly activeDraftKind: TideDraftKind | null;
+  readonly upgradeChoices: readonly AshtideTelemetryUpgradeChoice[];
   readonly kills: number;
   readonly hitstopMs: number;
   readonly renderAlpha: number;
@@ -1765,6 +1777,18 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const params = new URLSearchParams(search);
+    const rawSeed = params.get('seed');
+    if (rawSeed !== null && rawSeed.trim().length > 0) {
+      const parsedSeed = Number(rawSeed.trim());
+      if (
+        Number.isFinite(parsedSeed) &&
+        Number.isInteger(parsedSeed) &&
+        parsedSeed >= 0 &&
+        parsedSeed <= 0xffffffff
+      ) {
+        this.runSeed = parsedSeed >>> 0;
+      }
+    }
     const rawStress = params.get('stress');
     if (rawStress === null || rawStress.trim().length === 0) {
       return;
@@ -2610,11 +2634,23 @@ export class AshtideScene extends Phaser.Scene {
           flashing: flashState.active,
         });
       }
+      const upgradeChoices: readonly AshtideTelemetryUpgradeChoice[] =
+        this.sim.phase === 'upgrade' && this.sim.upgradeChoices.length > 0
+          ? this.sim.upgradeChoices.map((c) => ({
+              id: c.id,
+              name: c.name,
+              kind: c.kind ?? this.sim.activeDraftKind ?? 'rule_card',
+            }))
+          : EMPTY_TELEMETRY_UPGRADE_CHOICES;
       return {
+        seed: this.runSeed,
         tick: this.sim.tick,
         tide: this.sim.tide,
         phase: this.sim.phase,
+        hp: this.sim.hp,
+        maxHp: this.sim.maxHp,
         activeDraftKind: this.sim.activeDraftKind,
+        upgradeChoices,
         kills: this.sim.kills,
         hitstopMs: this.hitstopController.remainingMs,
         renderAlpha: this.currentRenderAlpha,
