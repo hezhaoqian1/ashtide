@@ -9255,19 +9255,25 @@ export class AshtideScene extends Phaser.Scene {
     // 1. Escort bulwark ground aura (rendered UNDER all grunts & escorts; gated on !isBossEntering matching sim/engine.ts:842, 910)
     const auraRadius = asher.escortAuraRadius ?? 0;
     if (auraRadius > 0 && !isBossEntering(asher)) {
-      g.fillStyle(0x38bdf8, 0.06);
+      const auraFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+      g.fillStyle(0x38bdf8, flashVisible ? 0.06 : 0.04);
       fillPolyDisk(g, cx, cy, auraRadius, 24);
-      // WCAG 1.4.11 >= 3.0:1 vs #25282f asphalt (#7dd3fc @ 0.52 = 3.50:1)
-      drawPrecomputedRingFast(g, cx, cy, auraRadius, 24, 1.8, 0x7dd3fc, 0.52);
+      // WCAG 1.4.11 >= 3.0:1 vs #25282f asphalt & strict 0% <= 5% <= ... <= 100% monotonicity:
+      // Flash-OFF #5ea3cc @ 0.64 (CR 3.05:1, L 0.1669) < Flash-ON #7dd3fc @ 0.52..0.58 (CR >= 3.50:1, L >= 0.1983)
+      const auraRingColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
+      const auraRingAlpha = flashVisible ? 0.52 + 0.06 * auraFlashIntensity : 0.64;
+      drawPrecomputedRingFast(g, cx, cy, auraRadius, 24, 1.8, auraRingColor, auraRingAlpha);
+      const auraTickColor = flashVisible ? 0x93c5fd : 0x5ea3cc;
+      const auraTickAlpha = flashVisible ? 0.55 + 0.08 * auraFlashIntensity : 0.66;
       const tick = 8;
       if (typeof g.fillTriangle === 'function') {
-        g.fillStyle(0x93c5fd, 0.55);
+        g.fillStyle(auraTickColor, auraTickAlpha);
         g.fillRect(cx - auraRadius - 1.1, cy - tick, 2.2, tick * 2);
         g.fillRect(cx + auraRadius - 1.1, cy - tick, 2.2, tick * 2);
         g.fillRect(cx - tick, cy - auraRadius - 1.1, tick * 2, 2.2);
         g.fillRect(cx - tick, cy + auraRadius - 1.1, tick * 2, 2.2);
       } else {
-        g.lineStyle(2.2, 0x93c5fd, 0.55);
+        g.lineStyle(2.2, auraTickColor, auraTickAlpha);
         g.beginPath();
         g.moveTo(cx - auraRadius, cy - tick);
         g.lineTo(cx - auraRadius, cy + tick);
@@ -9447,7 +9453,9 @@ export class AshtideScene extends Phaser.Scene {
                 ? 0xfde047
                 : 0xdcb93a
           : isIronspine && wardenForm === 1
-            ? 0x7dd3fc
+            ? flashVisible
+              ? 0x7dd3fc
+              : 0x5ea3cc
             : isIronspine && wardenForm === 2
               ? 0xf59e0b
               : isIronspine && wardenForm === 3
@@ -9956,7 +9964,7 @@ export class AshtideScene extends Phaser.Scene {
           wardenForm === 1
             ? flashVisible
               ? 0xe0f2fe
-              : 0x7dd3fc
+              : 0x5ea3cc
             : flashVisible
               ? 0xfef08a
               : 0xd99226;
@@ -10166,7 +10174,9 @@ export class AshtideScene extends Phaser.Scene {
               : 0x3f0c0c;
         const crownStroke =
           isIronspine && wardenForm === 1
-            ? 0x7dd3fc
+            ? flashVisible
+              ? 0x7dd3fc
+              : 0x5ea3cc
             : isIronspine && wardenForm === 2
               ? 0xf59e0b
               : 0xf97316;
@@ -10253,7 +10263,7 @@ export class AshtideScene extends Phaser.Scene {
           fillThickLineFast(g, cx + r * 0.14, cy - r * 0.06, cx + r * 0.48, cy + r * 0.3, 2.2, 0xf59e0b, 0.9);
           g.fillStyle(0xf97316, 0.6 + 0.32 * corePulse);
           fillPolyDisk(g, cx, cy - r * 0.04, r * 0.34, 8);
-          g.fillStyle(flashVisible ? 0xfef08a : 0xfbbf24, 0.95);
+          g.fillStyle(flashVisible ? 0xfef08a : 0xd99226, 0.95);
           fillPolyDisk(g, cx, cy - r * 0.04, r * 0.2, 8);
         } else {
           // Form 3 (灼核碾线) & generic wardens: wide exposed incandescent scorched core (>= 3.3:1 vs cavity)
@@ -10264,17 +10274,23 @@ export class AshtideScene extends Phaser.Scene {
             (isIronspine && wardenForm === 3 ? 0.82 : 0.62) + 0.18 * corePulse,
           );
           fillPolyDisk(g, cx, cy - r * 0.04, coreOuterR, 8);
-          g.fillStyle(flashVisible ? 0xfef08a : 0xfbbf24, 0.95);
+          g.fillStyle(flashVisible ? 0xfef08a : 0xd99226, 0.95);
           fillPolyDisk(g, cx, cy - r * 0.04, coreInnerR, 8);
         }
 
-        // Blazing downward eyes
+        // Blazing downward eyes (R26-5: dim in Flash-OFF to steady WCAG-safe tones, monotonic across 0%..100%)
         const eyeR = Math.max(2.6, r * 0.12);
-        g.fillStyle(isIronspine && wardenForm === 1 ? 0x7dd3fc : 0xfde047, 1);
+        const isIronForm1 = isIronspine && wardenForm === 1;
+        const steadyEyeColor = isIronForm1 ? 0x5ea3cc : 0xd99226;
+        const eyeColor = flashVisible ? (isIronForm1 ? 0x7dd3fc : 0xfde047) : steadyEyeColor;
+        g.fillStyle(eyeColor, 1);
         fillPolyDisk(g, cx - r * 0.32, cy + r * 0.42, eyeR, 6);
         fillPolyDisk(g, cx + r * 0.32, cy + r * 0.42, eyeR, 6);
         const hiSize = Math.max(2, r * 0.1);
-        g.fillStyle(flashVisible ? 0xffffff : 0xfbbf24, 1);
+        const eyeHighlightColor = flashVisible
+          ? lerpColor(eyeColor, 0xffffff, asherFlashIntensity)
+          : steadyEyeColor;
+        g.fillStyle(eyeHighlightColor, 1);
         g.fillRect(cx - r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize);
         g.fillRect(cx + r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize);
       }
@@ -10905,8 +10921,10 @@ export class AshtideScene extends Phaser.Scene {
         const shieldRadius = r + (isWarden ? 7 : 5);
         const shieldCy = cy + r * 0.08;
         const arcTable = isWarden ? SHIELD_ARC_UNIT_10 : SHIELD_ARC_UNIT_6;
-        drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius + 0.5, arcTable, 5.2, 0x38bdf8, 0.3);
-        drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius, arcTable, 2.4, 0x7dd3fc, 0.96);
+        const shieldRimColor = isWarden && !flashVisible ? 0x5ea3cc : 0x7dd3fc;
+        const shieldRimAlpha = isWarden && !flashVisible ? 0.92 : 0.96;
+        drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius + 0.5, arcTable, 5.2, 0x38bdf8, isWarden && !flashVisible ? 0.22 : 0.3);
+        drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius, arcTable, 2.4, shieldRimColor, shieldRimAlpha);
       }
     }
 
