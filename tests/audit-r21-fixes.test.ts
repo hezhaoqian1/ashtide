@@ -190,9 +190,27 @@ describe('R21 Read-Only 5-Class Audit Fixes (RED -> GREEN)', () => {
     });
 
     const b = g.boundsForColor();
-    // Perimeter ring extends blastRadius + 4 symmetrically around landY = simTargetY (808)
-    expect(b.maxY).toBeCloseTo(simTargetY + (cinderSpec.blastRadius ?? 70) + 4, 0);
-    expect(b.centerY).toBeCloseTo(simTargetY, 1);
+    // Exact drop center diamond sits at (270, simTargetY=808) matching sim/engine.ts defenseLineY - 12 parity
+    const diamondTris = g.triangles.filter((t) => {
+      const cx = (t.x0 + t.x1 + t.x2) / 3;
+      const cy = (t.y0 + t.y1 + t.y2) / 3;
+      return Math.hypot(cx - 270, cy - simTargetY) <= 4;
+    });
+    expect(diamondTris.length).toBe(2);
+    let diamondMinY = Number.POSITIVE_INFINITY;
+    let diamondMaxY = Number.NEGATIVE_INFINITY;
+    for (const t of diamondTris) {
+      for (const y of [t.y0, t.y1, t.y2]) {
+        if (y < diamondMinY) diamondMinY = y;
+        if (y > diamondMaxY) diamondMaxY = y;
+      }
+    }
+    expect((diamondMinY + diamondMaxY) * 0.5).toBeCloseTo(simTargetY, 1);
+    // Top cardinal tick extends to simTargetY - blastRadius - 4 while bottom ring clips cleanly inside defenseLineY - 4 (816)
+    expect(b.minY).toBeCloseTo(simTargetY - (cinderSpec.blastRadius ?? 70) - 4, 0);
+    expect(b.minX).toBeGreaterThanOrEqual(50);
+    expect(b.maxX).toBeLessThanOrEqual(490);
+    expect(b.maxY).toBeLessThanOrEqual(820 - 4);
   });
 
   it('[R21-2.2] returning_blade preview mirrors sim return-arc curvature (22.1px / cap 24), bladeRadius road clamp, alternating center flankSign, split_projectile blastRadius, and custom spreadRad', () => {
