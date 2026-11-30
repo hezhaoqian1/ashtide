@@ -1,0 +1,548 @@
+import type {
+  BossEncounterRecord,
+  CdpHeapTimelineSample,
+  DeterminismMismatch,
+  DifficultyGateAlarm,
+  DifficultyGateEvaluation,
+  HeapSummary,
+  NearDefenseLineAsher,
+  PercentileStats,
+  PlaytestDeathContext,
+  PlaytestGameplayMetrics,
+  PlaytestMode,
+  PlaytestRunReport,
+  TideTimelineEntry,
+  UpgradePickRecord,
+} from './types.ts';
+
+export function roundMetric(value: number, decimals = 3): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  const factor = 10 ** decimals;
+  const rounded = Math.round(value * factor) / factor;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function pickPercentile(sorted: readonly number[], percentile: number): number {
+  if (sorted.length === 0) {
+    return 0;
+  }
+  const rank = (percentile / 100) * (sorted.length - 1);
+  const lowIndex = Math.floor(rank);
+  const highIndex = Math.ceil(rank);
+  const low = sorted[lowIndex] ?? 0;
+  const high = sorted[highIndex] ?? low;
+  if (lowIndex === highIndex) {
+    return low;
+  }
+  const weight = rank - lowIndex;
+  return low + (high - low) * weight;
+}
+
+export function computePercentiles(samples: readonly number[]): PercentileStats {
+  const finite: number[] = [];
+  for (let i = 0; i < samples.length; i += 1) {
+    const v = samples[i];
+    if (v !== undefined && Number.isFinite(v)) {
+      finite.push(v);
+    }
+  }
+  if (finite.length === 0) {
+    return {
+      count: 0,
+      min: 0,
+      avg: 0,
+      p50: 0,
+      p95: 0,
+      p99: 0,
+      max: 0,
+    };
+  }
+  finite.sort((a, b) => a - b);
+  let sum = 0;
+  for (let i = 0; i < finite.length; i += 1) {
+    sum += finite[i] ?? 0;
+  }
+  return {
+    count: finite.length,
+    min: roundMetric(finite[0] ?? 0),
+    avg: roundMetric(sum / finite.length),
+    p50: roundMetric(pickPercentile(finite, 50)),
+    p95: roundMetric(pickPercentile(finite, 95)),
+    p99: roundMetric(pickPercentile(finite, 99)),
+    max: roundMetric(finite[finite.length - 1] ?? 0),
+  };
+}
+
+/**
+ * Computes heap start/peak/end MB and linear-regression leak slope (MB per 1,000 frames)
+ * over either CDP heap timeline samples or periodic frame-60 `performance.memory` samples.
+ */
+export function computeHeapSummary(
+  samples: readonly Pick<CdpHeapTimelineSample, 'frame' | 'usedMb'>[] | readonly number[],
+): HeapSummary {
+  const points: Array<{ readonly frame: number; readonly usedMb: number }> = [];
+  for (let i = 0; i < samples.length; i += 1) {
+    const entry = samples[i];
+    if (typeof entry === 'number') {
+      if (Number.isFinite(entry)) {
+        points.push({ frame: (i + 1) * 60, usedMb: entry });
+      }
+    } else if (
+      entry !== undefined &&
+      Number.isFinite(entry.frame) &&
+      Number.isFinite(entry.usedMb)
+    ) {
+      points.push({ frame: entry.frame, usedMb: entry.usedMb });
+    }
+  }
+
+  if (points.length === 0) {
+    return {
+      startMb: null,
+      peakMb: null,
+      endMb: null,
+      slopeMbPer1kFrames: null,
+    };
+  }
+
+  const first = points[0]!;
+  const last = points[points.length - 1]!;
+  let peakMb = first.usedMb;
+  let sumX = 0;
+  let sumY = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    const pt = points[i]!;
+    if (pt.usedMb > peakMb) {
+      peakMb = pt.usedMb;
+    }
+    sumX += pt.frame;
+    sumY += pt.usedMb;
+  }
+
+  let slopeMbPer1kFrames: number | null = null;
+  if (points.length >= 2) {
+    const meanX = sumX / points.length;
+    const meanY = sumY / points.length;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < points.length; i += 1) {
+      const pt = points[i]!;
+      const dx = pt.frame - meanX;
+      num += dx * (pt.usedMb - meanY);
+      den += dx * dx;
+    }
+    slopeMbPer1kFrames = den > 0 ? roundMetric((num / den) * 1000, 3) : 0;
+  }
+
+  return {
+    startMb: roundMetric(first.usedMb, 3),
+    peakMb: roundMetric(peakMb, 3),
+    endMb: roundMetric(last.usedMb, 3),
+    slopeMbPer1kFrames,
+  };
+}
+
+function compareUpgradePicks(
+  a: readonly UpgradePickRecord[],
+  b: readonly UpgradePickRecord[],
+): readonly DeterminismMismatch[] {
+  const mismatches: DeterminismMismatch[] = [];
+  if (a.length !== b.length) {
+    mismatches.push({
+      field: 'upgradesPicked.length',
+      run1: a.length,
+      run2: b.length,
+    });
+    return mismatches;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (!left || !right) {
+      continue;
+    }
+    const fields: readonly (keyof UpgradePickRecord)[] = [
+      'frame',
+      'tick',
+      'tide',
+      'slotIndex',
+      'draftKind',
+      'cardId',
+      'cardName',
+    ];
+    for (let f = 0; f < fields.length; f += 1) {
+      const key = fields[f]!;
+      if (left[key] !== right[key]) {
+        mismatches.push({
+          field: `upgradesPicked[${i}].${key}`,
+          run1: left[key],
+          run2: right[key],
+        });
+      }
+    }
+  }
+  return mismatches;
+}
+
+function compareNumberMap(
+  prefix: string,
+  a: Readonly<Record<string, number>>,
+  b: Readonly<Record<string, number>>,
+): readonly DeterminismMismatch[] {
+  const mismatches: DeterminismMismatch[] = [];
+  const allKeys = Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).sort((x, y) => {
+    const nx = Number(x);
+    const ny = Number(y);
+    if (Number.isFinite(nx) && Number.isFinite(ny) && nx !== ny) {
+      return nx - ny;
+    }
+    return x.localeCompare(y);
+  });
+  for (let i = 0; i < allKeys.length; i += 1) {
+    const key = allKeys[i]!;
+    if (a[key] !== b[key]) {
+      mismatches.push({
+        field: `${prefix}.${key}`,
+        run1: a[key] ?? null,
+        run2: b[key] ?? null,
+      });
+    }
+  }
+  return mismatches;
+}
+
+function compareBossEncounters(
+  a: readonly BossEncounterRecord[],
+  b: readonly BossEncounterRecord[],
+): readonly DeterminismMismatch[] {
+  const mismatches: DeterminismMismatch[] = [];
+  if (a.length !== b.length) {
+    mismatches.push({
+      field: 'bossEncounters.length',
+      run1: a.length,
+      run2: b.length,
+    });
+    return mismatches;
+  }
+  const fields: readonly (keyof BossEncounterRecord)[] = [
+    'tide',
+    'displayName',
+    'firstSeenTick',
+    'defeatedTick',
+    'defeated',
+    'minHpRatio',
+    'maxFormSeen',
+  ];
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    for (let f = 0; f < fields.length; f += 1) {
+      const key = fields[f]!;
+      if (left[key] !== right[key]) {
+        mismatches.push({
+          field: `bossEncounters[${i}].${key}`,
+          run1: left[key],
+          run2: right[key],
+        });
+      }
+    }
+  }
+  return mismatches;
+}
+
+function compareTideTimeline(
+  a: readonly TideTimelineEntry[],
+  b: readonly TideTimelineEntry[],
+): readonly DeterminismMismatch[] {
+  const mismatches: DeterminismMismatch[] = [];
+  if (a.length !== b.length) {
+    mismatches.push({
+      field: 'tideTimeline.length',
+      run1: a.length,
+      run2: b.length,
+    });
+    return mismatches;
+  }
+  const scalarFields: readonly Exclude<keyof TideTimelineEntry, 'throttleTierFrames'>[] = [
+    'tide',
+    'startTick',
+    'endTick',
+    'hpStart',
+    'hpEnd',
+    'hpLost',
+    'killsInTide',
+    'overheatsInTide',
+    'peakConcurrent',
+    'combatFrames',
+    'redlineFrames',
+    'overheatedFrames',
+  ];
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    for (let f = 0; f < scalarFields.length; f += 1) {
+      const key = scalarFields[f]!;
+      if (left[key] !== right[key]) {
+        mismatches.push({
+          field: `tideTimeline[${i}].${key}`,
+          run1: left[key],
+          run2: right[key],
+        });
+      }
+    }
+    for (let t = 0; t < 4; t += 1) {
+      if (left.throttleTierFrames[t] !== right.throttleTierFrames[t]) {
+        mismatches.push({
+          field: `tideTimeline[${i}].throttleTierFrames[${t}]`,
+          run1: left.throttleTierFrames[t],
+          run2: right.throttleTierFrames[t],
+        });
+      }
+    }
+  }
+  return mismatches;
+}
+
+function compareDeathContext(
+  a: PlaytestDeathContext | null,
+  b: PlaytestDeathContext | null,
+): readonly DeterminismMismatch[] {
+  if (a === null && b === null) {
+    return [];
+  }
+  if (a === null || b === null) {
+    return [{ field: 'deathContext', run1: a, run2: b }];
+  }
+  const mismatches: DeterminismMismatch[] = [];
+  const scalarFields: readonly Exclude<
+    keyof PlaytestDeathContext,
+    'activeByKind' | 'nearDefenseLineTop5'
+  >[] = [
+    'tick',
+    'tide',
+    'turretOverheated',
+    'turretHeatRatio',
+    'throttleTier',
+    'activeAsherCount',
+    'reserveCount',
+    'bossAlive',
+    'bossDisplayName',
+    'bossFormIndex',
+    'bossHpRatio',
+  ];
+  for (let i = 0; i < scalarFields.length; i += 1) {
+    const key = scalarFields[i]!;
+    if (a[key] !== b[key]) {
+      mismatches.push({
+        field: `deathContext.${key}`,
+        run1: a[key],
+        run2: b[key],
+      });
+    }
+  }
+  mismatches.push(...compareNumberMap('deathContext.activeByKind', a.activeByKind, b.activeByKind));
+
+  if (a.nearDefenseLineTop5.length !== b.nearDefenseLineTop5.length) {
+    mismatches.push({
+      field: 'deathContext.nearDefenseLineTop5.length',
+      run1: a.nearDefenseLineTop5.length,
+      run2: b.nearDefenseLineTop5.length,
+    });
+  } else {
+    const itemFields: readonly (keyof NearDefenseLineAsher)[] = [
+      'kind',
+      'simX',
+      'simY',
+      'hp',
+      'shield',
+    ];
+    for (let i = 0; i < a.nearDefenseLineTop5.length; i += 1) {
+      const left = a.nearDefenseLineTop5[i]!;
+      const right = b.nearDefenseLineTop5[i]!;
+      for (let f = 0; f < itemFields.length; f += 1) {
+        const key = itemFields[f]!;
+        if (left[key] !== right[key]) {
+          mismatches.push({
+            field: `deathContext.nearDefenseLineTop5[${i}].${key}`,
+            run1: left[key],
+            run2: right[key],
+          });
+        }
+      }
+    }
+  }
+  return mismatches;
+}
+
+/**
+ * Verifies strict equality of all deterministic gameplay metrics across two isolated runs.
+ */
+export function compareDeterminism(
+  run1: PlaytestRunReport,
+  run2: PlaytestRunReport,
+): readonly DeterminismMismatch[] {
+  const g1 = run1.gameplay;
+  const g2 = run2.gameplay;
+  const mismatches: DeterminismMismatch[] = [];
+
+  const scalarChecks: ReadonlyArray<{
+    readonly field: string;
+    readonly v1: unknown;
+    readonly v2: unknown;
+  }> = [
+    { field: 'mode', v1: run1.mode, v2: run2.mode },
+    { field: 'noHitstop', v1: run1.noHitstop, v2: run2.noHitstop },
+    { field: 'outcome', v1: g1.outcome, v2: g2.outcome },
+    { field: 'turretId', v1: g1.turretId, v2: g2.turretId },
+    { field: 'simTurretId', v1: g1.simTurretId, v2: g2.simTurretId },
+    { field: 'policy', v1: g1.policy, v2: g2.policy },
+    { field: 'requestedSeed', v1: g1.requestedSeed, v2: g2.requestedSeed },
+    { field: 'seed', v1: g1.seed, v2: g2.seed },
+    { field: 'ticksPerFrame', v1: run1.ticksPerFrame, v2: run2.ticksPerFrame },
+    { field: 'finalTide', v1: g1.finalTide, v2: g2.finalTide },
+    { field: 'finalTick', v1: g1.finalTick, v2: g2.finalTick },
+    { field: 'renderedFrames', v1: g1.renderedFrames, v2: g2.renderedFrames },
+    { field: 'warmupFrames', v1: g1.warmupFrames, v2: g2.warmupFrames },
+    { field: 'measuredFrames', v1: g1.measuredFrames, v2: g2.measuredFrames },
+    { field: 'kills', v1: g1.kills, v2: g2.kills },
+    { field: 'finalHp', v1: g1.finalHp, v2: g2.finalHp },
+    { field: 'maxHp', v1: g1.maxHp, v2: g2.maxHp },
+    { field: 'lastRunAshEarned', v1: g1.lastRunAshEarned, v2: g2.lastRunAshEarned },
+    { field: 'overheatCount', v1: g1.overheatCount, v2: g2.overheatCount },
+    { field: 'throttleDownCount', v1: g1.throttleDownCount, v2: g2.throttleDownCount },
+    { field: 'throttleUpCount', v1: g1.throttleUpCount, v2: g2.throttleUpCount },
+    { field: 'observedThrottleChanges', v1: g1.observedThrottleChanges, v2: g2.observedThrottleChanges },
+    { field: 'combatFrames', v1: g1.combatFrames, v2: g2.combatFrames },
+    { field: 'redlineFrames', v1: g1.redlineFrames, v2: g2.redlineFrames },
+    { field: 'redlineFrameRatio', v1: g1.redlineFrameRatio, v2: g2.redlineFrameRatio },
+    { field: 'overheatedFrames', v1: g1.overheatedFrames, v2: g2.overheatedFrames },
+    { field: 'overheatedFrameRatio', v1: g1.overheatedFrameRatio, v2: g2.overheatedFrameRatio },
+    { field: 'upgradesPickedCount', v1: g1.upgradesPickedCount, v2: g2.upgradesPickedCount },
+    { field: 'bossEncountered', v1: g1.bossEncountered, v2: g2.bossEncountered },
+    { field: 'bossDisplayName', v1: g1.bossDisplayName, v2: g2.bossDisplayName },
+    { field: 'damageOverlapsPeak', v1: g1.damageOverlapsPeak, v2: g2.damageOverlapsPeak },
+    { field: 'consoleErrorCount', v1: g1.consoleErrorCount, v2: g2.consoleErrorCount },
+    { field: 'metaLoadStatus', v1: g1.metaLoadStatus, v2: g2.metaLoadStatus },
+    { field: 'selectedTurretConfirmed', v1: g1.selectedTurretConfirmed, v2: g2.selectedTurretConfirmed },
+  ];
+
+  for (let i = 0; i < scalarChecks.length; i += 1) {
+    const check = scalarChecks[i]!;
+    if (check.v1 !== check.v2) {
+      mismatches.push({
+        field: check.field,
+        run1: check.v1,
+        run2: check.v2,
+      });
+    }
+  }
+
+  for (let t = 0; t < 4; t += 1) {
+    const v1 = g1.throttleTierFrames[t] ?? 0;
+    const v2 = g2.throttleTierFrames[t] ?? 0;
+    if (v1 !== v2) {
+      mismatches.push({
+        field: `throttleTierFrames[${t}]`,
+        run1: v1,
+        run2: v2,
+      });
+    }
+  }
+
+  mismatches.push(...compareUpgradePicks(g1.upgradesPicked, g2.upgradesPicked));
+  mismatches.push(
+    ...compareNumberMap('peakConcurrentByTide', g1.peakConcurrentByTide, g2.peakConcurrentByTide),
+  );
+  mismatches.push(...compareBossEncounters(g1.bossEncounters, g2.bossEncounters));
+  mismatches.push(...compareTideTimeline(g1.tideTimeline, g2.tideTimeline));
+  mismatches.push(...compareDeathContext(g1.deathContext, g2.deathContext));
+
+  return mismatches;
+}
+
+/**
+ * Evaluates the two-tier difficulty gate:
+ * - `dumb` tier (aim nearest, no throttle shift, pick first card) clearing Tide 10 with 0 HP lost -> alarm `@tide-sys`
+ * - `tactical` tier (Redline throttle control, turret-aware aim & card picking) dying before Tide 8 -> alarm `@tide-sys`
+ */
+export function evaluateDifficultyGate(
+  gameplay: PlaytestGameplayMetrics,
+  mode: PlaytestMode,
+): DifficultyGateEvaluation {
+  const hpByTide: Record<string, number | null> = {};
+  let hpLostThroughTide10 = 0;
+  let sawAnyTideUpTo10 = false;
+  let sawDropOnAnyTideUpTo10 = false;
+
+  for (let i = 0; i < gameplay.tideTimeline.length; i += 1) {
+    const entry = gameplay.tideTimeline[i]!;
+    hpByTide[String(entry.tide)] = entry.hpEnd;
+    if (entry.tide >= 1 && entry.tide <= 10) {
+      sawAnyTideUpTo10 = true;
+      if (Number.isFinite(entry.hpLost) && entry.hpLost > 0) {
+        hpLostThroughTide10 += entry.hpLost;
+      }
+      if (entry.hpStart !== null && entry.hpEnd !== null && entry.hpEnd < entry.hpStart) {
+        sawDropOnAnyTideUpTo10 = true;
+      }
+    }
+  }
+
+  const roundedLossThroughT10 = sawAnyTideUpTo10 ? roundMetric(hpLostThroughTide10, 2) : null;
+
+  if (mode !== 'normal') {
+    return {
+      evaluated: false,
+      passed: true,
+      alarms: [],
+      hpLostThroughTide10: roundedLossThroughT10,
+      hpByTide,
+    };
+  }
+
+  const alarms: DifficultyGateAlarm[] = [];
+
+  // Alarm 1: Dumb tier clears Tide 10 with zero HP lost across T1..T10
+  const clearedTide10 =
+    gameplay.finalTide > 10 || (gameplay.finalTide === 10 && gameplay.outcome === 'victory');
+  if (
+    gameplay.policy === 'dumb' &&
+    clearedTide10 &&
+    sawAnyTideUpTo10 &&
+    roundedLossThroughT10 === 0 &&
+    !sawDropOnAnyTideUpTo10
+  ) {
+    const hpSummary =
+      gameplay.finalHp !== null && gameplay.maxHp !== null
+        ? `${gameplay.finalHp}/${gameplay.maxHp}`
+        : 'full';
+    alarms.push({
+      code: 'dumb_no_damage_past_t10',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${String(gameplay.seed ?? gameplay.requestedSeed)}) 笨档（瞄最近/不换档/选首卡）无伤通过第 10 潮（T1–T10 掉血 0，最终抵达 T${gameplay.finalTide} ${gameplay.outcome}，终局耐久 ${hpSummary}），请 @tide-sys 核查难度退化！`,
+    });
+  }
+
+  // Alarm 2: Tactical tier dies before Tide 8 (T1..T7)
+  if (
+    gameplay.policy === 'tactical' &&
+    gameplay.outcome === 'defeat' &&
+    gameplay.finalTide < 8
+  ) {
+    alarms.push({
+      code: 'tactical_died_before_t8',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${String(gameplay.seed ?? gameplay.requestedSeed)}) 会玩档（红线控温/按炮挑卡）在第 8 潮以前阵亡（T${gameplay.finalTide} 阵亡，tick=${gameplay.finalTick}，kills=${gameplay.kills}），请 @tide-sys 核查前期难度过高！`,
+    });
+  }
+
+  return {
+    evaluated: true,
+    passed: alarms.length === 0,
+    alarms,
+    hpLostThroughTide10: roundedLossThroughT10,
+    hpByTide,
+  };
+}
