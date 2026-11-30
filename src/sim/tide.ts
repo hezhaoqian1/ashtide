@@ -521,18 +521,33 @@ export function spawnAsherFromSpec(
   const reward = Math.trunc(sanitizeFinite(spec.reward, 0, 0, 1_000_000));
 
   const isBoss = Boolean(spec.isBoss);
-  const minX = state.world.roadLeft + radius;
-  const maxX = state.world.roadRight - radius;
+  const rawMinX = state.world.roadLeft + radius;
+  const rawMaxX = state.world.roadRight - radius;
+  const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+  const spawnWidthMult = clamp(
+    sanitizeFinite(state.cardMods.spawnWidthMultiplier, 1, 0.05, 1),
+    0.05,
+    1,
+  );
+  const compressSpawn = !isBoss && overrideY === undefined && spawnWidthMult < 1;
+  const minX = compressSpawn
+    ? clamp(centerX + (rawMinX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
+    : rawMinX;
+  const maxX = compressSpawn
+    ? clamp(centerX + (rawMaxX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
+    : rawMaxX;
   const y = overrideY !== undefined && Number.isFinite(overrideY) ? overrideY : -radius;
 
   let x: number;
   if (laneX !== null && Number.isFinite(laneX)) {
-    x = clamp(laneX, minX, maxX);
+    const targetLaneX = compressSpawn
+      ? centerX + (laneX - centerX) * spawnWidthMult
+      : laneX;
+    x = clamp(targetLaneX, minX, maxX);
   } else {
     const baseX = nextRange(state, minX, maxX);
     const span = Math.max(0, maxX - minX);
     const avoidCorridor = !isBoss && isBossCorridorActive(state);
-    const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
     const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
     const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
     const candidates: number[] = [];

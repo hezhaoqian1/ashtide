@@ -2068,8 +2068,11 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
 
   const worldRadius =
     sanitizeFinite(cm.overheatBlastRadius, 0, 0, 10_000) * ROAD_TO_WORLD_SCALE;
+  const snareKnockbackMult = sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100);
   const worldKnockback =
-    sanitizeFinite(cm.overheatBlastKnockback, 0, 0, 10_000) * ROAD_TO_WORLD_SCALE;
+    sanitizeFinite(cm.overheatBlastKnockback, 0, 0, 10_000) *
+    ROAD_TO_WORLD_SCALE *
+    snareKnockbackMult;
   const armorShred = clamp(
     sanitizeFinite(cm.overheatBlastArmorShred, 0, 0, 1) +
       sanitizeFinite(cm.baseArmorShred, 0, 0, 1) +
@@ -2352,8 +2355,31 @@ function fireTurretVolley(
   const effectiveSpreadRad = baseSpreadRad + heatSpreadRad * heatRatioBeforeShot;
 
   const splitMods = computeSplitProjectileMods(state, cardPoolOverride);
+  const snareKnockbackMult = sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100);
+  let polarityDamageMult = 1;
+  let polarityKnockbackMult = 1;
+  let projArmorShredMult = 1;
+  if (cm.hasAlternatingPolarity) {
+    const isOddShot = turret.shotsFired % 2 === 0;
+    if (isOddShot) {
+      polarityDamageMult = sanitizeFinite(cm.oddDamageMult, 1, 0, 100);
+      polarityKnockbackMult = sanitizeFinite(cm.oddKnockbackMult, 1, 0, 100);
+      projArmorShredBonus = clamp(
+        projArmorShredBonus + sanitizeFinite(cm.oddArmorShredBonus, 0, 0, 1),
+        0,
+        1,
+      );
+    } else {
+      polarityDamageMult = sanitizeFinite(cm.evenDamageMult, 1, 0, 100);
+      polarityKnockbackMult = sanitizeFinite(cm.evenKnockbackMult, 1, 0, 100);
+      projArmorShredMult = clamp(sanitizeFinite(cm.evenArmorShredMult, 1, 0, 1), 0, 1);
+    }
+  }
   const effectiveKnockback =
-    sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) * splitMods.damageMult;
+    sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) *
+    splitMods.damageMult *
+    polarityKnockbackMult *
+    snareKnockbackMult;
   const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
   const specOptimalRange = sanitizeFinite(spec.optimalRangeMax ?? 0, 0, 0, 100_000);
   const specFarMult = sanitizeFinite(spec.farRangeDamageMult ?? 1, 1, 0, 10);
@@ -2387,7 +2413,11 @@ function fireTurretVolley(
     const rawBaseDamage =
       (isCrit ? spec.damage * spec.critMultiplier : spec.damage) * tuningDamageMult;
     const baseDamage =
-      rawBaseDamage * activeDamageMult * coldBoreDamageMult * redlineDamageMult;
+      rawBaseDamage *
+      activeDamageMult *
+      coldBoreDamageMult *
+      redlineDamageMult *
+      polarityDamageMult;
     const damage = ricochetBounces > 0 ? baseDamage * ricochetDirectMult : baseDamage;
 
     const projId = state.nextEntityId;
@@ -2476,6 +2506,7 @@ function fireTurretVolley(
         bouncesLeft: ricochetBounces,
         bouncedCount: 0,
         armorShredBonus: projArmorShredBonus,
+        ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
         hitIds: [],
         lifeTicks: 0,
         delivery: 'delayed_mortar',
@@ -2593,6 +2624,7 @@ function fireTurretVolley(
         bouncesLeft: ricochetBounces,
         bouncedCount: 0,
         armorShredBonus: projArmorShredBonus,
+        ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
         hitIds: [],
         lifeTicks: 0,
         delivery: 'returning_blade',
@@ -2633,6 +2665,7 @@ function fireTurretVolley(
       bouncesLeft: ricochetBounces,
       bouncedCount: 0,
       armorShredBonus: projArmorShredBonus,
+      ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
       hitIds: [],
       lifeTicks: 0,
       ...(delivery !== undefined ? { delivery } : {}),
@@ -2868,6 +2901,25 @@ function stepTurret(
   }
 }
 
+function computeEffectiveSnareMult(
+  asher: Pick<Asher, 'snareTicksLeft' | 'snareSpeedMult' | 'kbResist'>,
+): number {
+  const snareTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (snareTicks <= 0) {
+    return 1;
+  }
+  const rawSnareMult = clamp(
+    sanitizeFinite(asher.snareSpeedMult ?? 1, 1, 0.01, 1),
+    0.01,
+    1,
+  );
+  const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+  return 1 - (1 - rawSnareMult) * (1 - 0.5 * kbResist);
+}
+
 function computeRicochetDirection(
   originX: number,
   originY: number,
@@ -2880,7 +2932,7 @@ function computeRicochetDirection(
   const rx = target.x - originX;
   const ry = target.y - originY;
   const tvx = target.vx;
-  const tvy = target.vy;
+  const tvy = target.vy * computeEffectiveSnareMult(target);
 
   let aimDx = rx;
   let aimDy = ry;
@@ -3116,6 +3168,12 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
     0,
     100,
   );
+  const snareDirectDamageMult = sanitizeFinite(
+    state.cardMods.snareDirectDamageMult,
+    1,
+    0,
+    100,
+  );
 
   // Precompute union bounding box of active burn zones so distant ashers skip O(Z) checks cleanly
   let zMinX = Number.POSITIVE_INFINITY;
@@ -3194,7 +3252,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
     }
 
     if (maxDps > 0) {
-      let burnDamage = maxDps * FIXED_DT;
+      let burnDamage = maxDps * FIXED_DT * snareDirectDamageMult;
       if (healthyMult !== 1 && asher.maxHp > 0 && asher.hp / asher.maxHp > healthyThreshold) {
         burnDamage *= healthyMult;
       }
@@ -3284,6 +3342,102 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     0,
     100,
   );
+  const snareDirectDamageMult = sanitizeFinite(
+    state.cardMods.snareDirectDamageMult,
+    1,
+    0,
+    100,
+  );
+  const snareSlowSpeedMult = clamp(
+    sanitizeFinite(state.cardMods.snareSlowSpeedMult, 1, 0.01, 1),
+    0.01,
+    1,
+  );
+  const snareDurationTicks = Math.max(
+    0,
+    Math.round(sanitizeFinite(state.cardMods.snareDurationSec, 0, 0, 1_000) * TICK_RATE),
+  );
+  const snareActive = snareDurationTicks > 0 && snareSlowSpeedMult < 1;
+
+  const longRangeFarThreshold = sanitizeFinite(
+    state.cardMods.longRangeFarThreshold,
+    0,
+    0,
+    10_000,
+  );
+  const longRangeFarDamageMult = sanitizeFinite(
+    state.cardMods.longRangeFarDamageMult,
+    1,
+    0,
+    100,
+  );
+  const longRangeFarCritBonus = clamp(
+    sanitizeFinite(state.cardMods.longRangeFarCritBonus, 0, 0, 1),
+    0,
+    1,
+  );
+  const longRangeNearThreshold = sanitizeFinite(
+    state.cardMods.longRangeNearThreshold,
+    0,
+    0,
+    10_000,
+  );
+  const longRangeNearDamageMult = sanitizeFinite(
+    state.cardMods.longRangeNearDamageMult,
+    1,
+    0,
+    100,
+  );
+  const longRangeActive =
+    longRangeFarDamageMult !== 1 ||
+    longRangeFarCritBonus > 0 ||
+    longRangeNearDamageMult !== 1;
+  const turretCritMult = sanitizeFinite(
+    state.turret.spec.critMultiplier,
+    DEFAULT_TURRET_SPEC.critMultiplier,
+    1,
+    100,
+  );
+
+  const hitOutcomeScratch = { rawDamage: 0, isCrit: false };
+  const resolveProjectileImpact = (
+    asher: Asher,
+    baseRawDamage: number,
+    baseIsCrit: boolean,
+    isDirectHit: boolean,
+  ): void => {
+    let dmg = baseRawDamage;
+    let crit = baseIsCrit;
+
+    if (isDirectHit) {
+      dmg *= snareDirectDamageMult;
+      if (healthyMult !== 1 && asher.maxHp > 0 && asher.hp / asher.maxHp > healthyThreshold) {
+        dmg *= healthyMult;
+      }
+    }
+
+    if (snareActive) {
+      asher.snareTicksLeft = Math.max(asher.snareTicksLeft ?? 0, snareDurationTicks);
+      asher.snareSpeedMult = snareSlowSpeedMult;
+    }
+
+    if (longRangeActive) {
+      const distRoad =
+        Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
+      if (distRoad > longRangeFarThreshold) {
+        dmg *= longRangeFarDamageMult;
+        if (!crit && longRangeFarCritBonus > 0 && nextFloat(state) < longRangeFarCritBonus) {
+          crit = true;
+          dmg *= turretCritMult;
+        }
+      } else if (distRoad < longRangeNearThreshold) {
+        dmg *= longRangeNearDamageMult;
+      }
+    }
+
+    hitOutcomeScratch.rawDamage = dmg;
+    hitOutcomeScratch.isCrit = crit;
+  };
 
   // Build deterministic spatial grid over engageable, non-transitioning ashers once per tick
   let engageableCount = 0;
@@ -3473,8 +3627,10 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
         Math.trunc(sanitizeFinite(proj.burnDurationTicks ?? 0, 0, 0, 100_000)),
       );
       const burnDps = sanitizeFinite(proj.burnDps ?? 0, 0, 0, 1_000_000);
+      const projArmorShredMult = clamp(sanitizeFinite(proj.armorShredMult ?? 1, 1, 0, 1), 0, 1);
       const detArmorShred = clamp(
-        activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1),
+        (activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1)) *
+          projArmorShredMult,
         0,
         1,
       );
@@ -3532,26 +3688,19 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
           epicenterTarget = asher;
         }
 
-        let hitRawDamage = detDamage;
-        if (
-          healthyMult !== 1 &&
-          asher.maxHp > 0 &&
-          asher.hp / asher.maxHp > healthyThreshold
-        ) {
-          hitRawDamage *= healthyMult;
-        }
+        resolveProjectileImpact(asher, detDamage, proj.isCrit, true);
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
 
         applyDamageToAsher(
           state,
           asher,
           {
-            rawDamage: hitRawDamage,
+            rawDamage: hitOutcomeScratch.rawDamage,
             armorShred: detArmorShred,
             hitX: asher.x,
             hitY: asher.y,
             angle: blastAngle,
-            isCrit: proj.isCrit,
+            isCrit: hitOutcomeScratch.isCrit,
             piercedCount: 0,
           },
           events,
@@ -3613,6 +3762,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
             bouncesLeft: proj.bouncesLeft - 1,
             bouncedCount: proj.bouncedCount + 1,
             armorShredBonus: proj.armorShredBonus ?? 0,
+            ...(proj.armorShredMult !== undefined ? { armorShredMult: proj.armorShredMult } : {}),
             hitIds: [...blastHitIds],
             lifeTicks: 0,
             ...(detKnockback > 0 ? { knockback: detKnockback } : {}),
@@ -3687,8 +3837,14 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
           if (candidates.length > 0) {
             const shotAngle =
               proj.vx !== 0 || proj.vy !== 0 ? Math.atan2(proj.vy, proj.vx) : -Math.PI / 2;
+            const projArmorShredMult = clamp(
+              sanitizeFinite(proj.armorShredMult ?? 1, 1, 0, 1),
+              0,
+              1,
+            );
             const hitArmorShred = clamp(
-              activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1),
+              (activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1)) *
+                projArmorShredMult,
               0,
               1,
             );
@@ -3699,24 +3855,17 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
                 continue;
               }
               proj.hitIds.push(asher.id);
-              let hitRawDamage = proj.damage;
-              if (
-                healthyMult !== 1 &&
-                asher.maxHp > 0 &&
-                asher.hp / asher.maxHp > healthyThreshold
-              ) {
-                hitRawDamage *= healthyMult;
-              }
+              resolveProjectileImpact(asher, proj.damage, proj.isCrit, true);
               applyDamageToAsher(
                 state,
                 asher,
                 {
-                  rawDamage: hitRawDamage,
+                  rawDamage: hitOutcomeScratch.rawDamage,
                   armorShred: hitArmorShred,
                   hitX: candidate.hitX,
                   hitY: candidate.hitY,
                   angle: shotAngle,
-                  isCrit: proj.isCrit,
+                  isCrit: hitOutcomeScratch.isCrit,
                   piercedCount: proj.piercedCount,
                 },
                 events,
@@ -3766,6 +3915,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
                     bouncesLeft: proj.bouncesLeft - 1,
                     bouncedCount: proj.bouncedCount + 1,
                     armorShredBonus: proj.armorShredBonus ?? 0,
+                    ...(proj.armorShredMult !== undefined
+                      ? { armorShredMult: proj.armorShredMult }
+                      : {}),
                     hitIds: childExcludeIds,
                     lifeTicks: 0,
                     ...(proj.knockback !== undefined && proj.knockback > 0
@@ -3841,8 +3993,14 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
             hoverTargetsScratch.sort((a, b) => a.id - b.id);
           }
 
+          const projArmorShredMult = clamp(
+            sanitizeFinite(proj.armorShredMult ?? 1, 1, 0, 1),
+            0,
+            1,
+          );
           const hitArmorShred = clamp(
-            activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1),
+            (activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1)) *
+              projArmorShredMult,
             0,
             1,
           );
@@ -3855,14 +4013,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
               continue;
             }
             proj.hitIds.push(asher.id);
-            let hitRawDamage = proj.damage;
-            if (
-              healthyMult !== 1 &&
-              asher.maxHp > 0 &&
-              asher.hp / asher.maxHp > healthyThreshold
-            ) {
-              hitRawDamage *= healthyMult;
-            }
+            resolveProjectileImpact(asher, proj.damage, proj.isCrit, true);
             const dx = asher.x - proj.x;
             const dy = asher.y - proj.y;
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
@@ -3870,12 +4021,12 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
               state,
               asher,
               {
-                rawDamage: hitRawDamage,
+                rawDamage: hitOutcomeScratch.rawDamage,
                 armorShred: hitArmorShred,
                 hitX: asher.x,
                 hitY: asher.y,
                 angle: sliceAngle,
-                isCrit: proj.isCrit,
+                isCrit: hitOutcomeScratch.isCrit,
                 piercedCount: proj.piercedCount,
               },
               events,
@@ -3964,8 +4115,14 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
           if (candidates.length > 0) {
             const shotAngle =
               proj.vx !== 0 || proj.vy !== 0 ? Math.atan2(proj.vy, proj.vx) : Math.PI / 2;
+            const projArmorShredMult = clamp(
+              sanitizeFinite(proj.armorShredMult ?? 1, 1, 0, 1),
+              0,
+              1,
+            );
             const hitArmorShred = clamp(
-              activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1),
+              (activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1)) *
+                projArmorShredMult,
               0,
               1,
             );
@@ -3976,24 +4133,17 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
                 continue;
               }
               proj.hitIds.push(asher.id);
-              let hitRawDamage = proj.damage;
-              if (
-                healthyMult !== 1 &&
-                asher.maxHp > 0 &&
-                asher.hp / asher.maxHp > healthyThreshold
-              ) {
-                hitRawDamage *= healthyMult;
-              }
+              resolveProjectileImpact(asher, proj.damage, proj.isCrit, true);
               applyDamageToAsher(
                 state,
                 asher,
                 {
-                  rawDamage: hitRawDamage,
+                  rawDamage: hitOutcomeScratch.rawDamage,
                   armorShred: hitArmorShred,
                   hitX: candidate.hitX,
                   hitY: candidate.hitY,
                   angle: shotAngle,
-                  isCrit: proj.isCrit,
+                  isCrit: hitOutcomeScratch.isCrit,
                   piercedCount: proj.piercedCount,
                 },
                 events,
@@ -4043,6 +4193,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
                     bouncesLeft: proj.bouncesLeft - 1,
                     bouncedCount: proj.bouncedCount + 1,
                     armorShredBonus: proj.armorShredBonus ?? 0,
+                    ...(proj.armorShredMult !== undefined
+                      ? { armorShredMult: proj.armorShredMult }
+                      : {}),
                     hitIds: childExcludeIds,
                     lifeTicks: 0,
                   });
@@ -4190,14 +4343,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
           hitRawDamage *= 1 + piercedSoFar * proj.pierceDamageRamp;
         }
 
-        if (
-          proj.bouncedCount === 0 &&
-          healthyMult !== 1 &&
-          asher.maxHp > 0 &&
-          asher.hp / asher.maxHp > healthyThreshold
-        ) {
-          hitRawDamage *= healthyMult;
-        }
+        resolveProjectileImpact(asher, hitRawDamage, proj.isCrit, proj.bouncedCount === 0);
 
         const rampShred =
           piercedSoFar > 0 &&
@@ -4205,8 +4351,14 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
           proj.pierceArmorShredRamp > 0
             ? piercedSoFar * proj.pierceArmorShredRamp
             : 0;
+        const projArmorShredMult = clamp(
+          sanitizeFinite(proj.armorShredMult ?? 1, 1, 0, 1),
+          0,
+          1,
+        );
         const hitArmorShred = clamp(
-          activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) + rampShred,
+          (activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) + rampShred) *
+            projArmorShredMult,
           0,
           1,
         );
@@ -4215,12 +4367,12 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
           state,
           asher,
           {
-            rawDamage: hitRawDamage,
+            rawDamage: hitOutcomeScratch.rawDamage,
             armorShred: hitArmorShred,
             hitX: candidate.hitX,
             hitY: candidate.hitY,
             angle: shotAngle,
-            isCrit: proj.isCrit,
+            isCrit: hitOutcomeScratch.isCrit,
             piercedCount: piercedSoFar,
           },
           events,
@@ -4272,6 +4424,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
                 bouncesLeft: proj.bouncesLeft - 1,
                 bouncedCount: proj.bouncedCount + 1,
                 armorShredBonus: proj.armorShredBonus ?? 0,
+                ...(proj.armorShredMult !== undefined
+                  ? { armorShredMult: proj.armorShredMult }
+                  : {}),
                 hitIds: childExcludeIds,
                 lifeTicks: 0,
                 ...(proj.knockback !== undefined && proj.knockback > 0
@@ -6396,6 +6551,19 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
       continue;
     }
     maybeTriggerAsherEnrage(asher);
+    const snareMult = computeEffectiveSnareMult(asher);
+    const snareTicks = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
+    );
+    if (snareTicks > 0) {
+      const nextSnareTicks = snareTicks - 1;
+      asher.snareTicksLeft = nextSnareTicks;
+      if (nextSnareTicks <= 0) {
+        asher.snareTicksLeft = 0;
+        asher.snareSpeedMult = 1;
+      }
+    }
     const preY = asher.y;
 
     if ((asher.phaseTransitionTicks ?? 0) > 0) {
@@ -6406,7 +6574,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
         asher.speed > 0 ? asher.speed * BOSS_ENTRANCE_SPEED_MULT : 0;
       asher.vx = 0;
       asher.vy = entranceVy;
-      asher.y += entranceVy * FIXED_DT;
+      asher.y += entranceVy * snareMult * FIXED_DT;
       if (asher.y >= BOSS_ENGAGE_Y) {
         asher.y = BOSS_ENGAGE_Y;
         asher.entranceComplete = true;
@@ -6463,14 +6631,14 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
           asher.vy = asher.speed;
         }
         asher.x += asher.vx * FIXED_DT;
-        asher.y = Math.min(stopY, asher.y + asher.vy * FIXED_DT);
+        asher.y = Math.min(stopY, asher.y + asher.vy * snareMult * FIXED_DT);
         if (asher.y >= stopY) {
           asher.vy = 0;
         }
       }
     } else {
       asher.x += asher.vx * FIXED_DT;
-      asher.y += asher.vy * FIXED_DT;
+      asher.y += asher.vy * snareMult * FIXED_DT;
     }
 
     if (asher.y >= state.world.defenseLineY) {
