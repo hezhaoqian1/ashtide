@@ -46,6 +46,7 @@ import {
   createThrottleRedlineScratch,
   drawBurnZone,
   drawDeliveryProjectile,
+  drawTurretAimPreview,
   drawTurretBarrelProfile,
   getEliteVisualMarker,
   getTurretFeelProfile,
@@ -73,6 +74,7 @@ import {
   type MutableOptionalSimThrottleFields,
   type MutableThrottleRedlineState,
   type ThrottleRedlineState,
+  type TurretAimPreviewInput,
 } from '../render/index.ts';
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
 import {
@@ -1576,6 +1578,49 @@ export class AshtideScene extends Phaser.Scene {
     fuseRemainingTicks: undefined,
     fuseTicks: undefined,
     bladePhase: undefined,
+  };
+  private readonly aimPreviewScratch: {
+    delivery: TurretDelivery;
+    turretX: number;
+    turretY: number;
+    aimX: number;
+    aimY: number;
+    aimAngle: number;
+    roadLeft: number;
+    roadRight: number;
+    topEngageY: number;
+    defenseLineY: number;
+    heatRatio: number;
+    heatSpreadRad: number;
+    range: number;
+    optimalRangeMax: number;
+    blastRadius: number;
+    inRedline: boolean;
+    overheated: boolean;
+    flashVisible: boolean;
+    flashIntensity: number;
+    timeMs: number;
+  } = {
+    delivery: 'rapid_stream',
+    turretX: TURRET_X,
+    turretY: TURRET_Y,
+    aimX: TURRET_X,
+    aimY: 300,
+    aimAngle: -Math.PI / 2,
+    roadLeft: ROAD_LEFT,
+    roadRight: ROAD_RIGHT,
+    topEngageY: TOP_ENGAGE_Y,
+    defenseLineY: DEFENSE_LINE_Y,
+    heatRatio: 0,
+    heatSpreadRad: 0,
+    range: 900,
+    optimalRangeMax: 270,
+    blastRadius: 70,
+    inRedline: false,
+    overheated: false,
+    flashVisible: true,
+    flashIntensity: 1,
+    timeMs: 0,
   };
   private readonly simInputScratch: {
     aimX: number;
@@ -6143,6 +6188,39 @@ export class AshtideScene extends Phaser.Scene {
         g.lineTo(sightStartX + aimDirX * dEnd, sightStartY + aimDirY * dEnd);
       }
       g.strokePath();
+    }
+
+    // 6-turret bespoke tactical aim preview on the asphalt ground layer (zero-earcut, zero-strokePath, WCAG >= 3.0:1)
+    const previewDelivery = turret.spec.delivery;
+    if (
+      previewDelivery !== undefined &&
+      !this.armoryOpen &&
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
+      typeof g.fillTriangle === 'function'
+    ) {
+      const prev = this.aimPreviewScratch;
+      const spec = turret.spec;
+      prev.delivery = previewDelivery;
+      prev.turretX = turret.x;
+      prev.turretY = turret.y;
+      prev.aimX = this.aimX;
+      prev.aimY = this.aimY;
+      prev.aimAngle = renderAimAngle;
+      prev.roadLeft = this.sim.world.roadLeft;
+      prev.roadRight = this.sim.world.roadRight;
+      prev.topEngageY = TOP_ENGAGE_Y;
+      prev.defenseLineY = this.sim.world.defenseLineY;
+      prev.heatRatio = spec.maxHeat > 0 ? clamp(turret.heat / spec.maxHeat, 0, 1) : 0;
+      prev.heatSpreadRad = spec.heatSpreadRad ?? 0;
+      prev.range = spec.range ?? 900;
+      prev.optimalRangeMax = spec.optimalRangeMax ?? 270;
+      prev.blastRadius = spec.blastRadius ?? 70;
+      prev.inRedline = turret.inRedlineZone && !turret.overheated;
+      prev.overheated = turret.overheated;
+      prev.flashVisible = flashVisible;
+      prev.flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
+      prev.timeMs = this.visualTimeMs;
+      drawTurretAimPreview(g, prev as TurretAimPreviewInput);
     }
 
     // Horizon horde presence (rolling ash haze, dust plumes & looming distant silhouette mass)
