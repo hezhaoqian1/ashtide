@@ -1503,6 +1503,7 @@ export class AshtideScene extends Phaser.Scene {
     vy: number;
     inRedline: boolean;
     hitsRemaining: number;
+    matchRadius: number;
   }> = [];
   private preStepProjectileCount = 0;
   private readonly sameTickFireRays: Array<{
@@ -1992,26 +1993,43 @@ export class AshtideScene extends Phaser.Scene {
               hadRedlineLive = true;
             }
             let snap = this.preStepProjectiles[i];
-            const hitsRemaining = Math.max(1, p.pierceLeft + 1);
+            const isMortar = p.delivery === 'delayed_mortar';
+            const isBlade = p.delivery === 'returning_blade';
+            const hitsRemaining = isMortar
+              ? Number.POSITIVE_INFINITY
+              : isBlade
+                ? Math.max(1, (p.bladeMaxPierce ?? p.pierceLeft) + 1)
+                : Math.max(1, p.pierceLeft + 1);
+            const snapX = isMortar ? (p.targetX ?? p.x) : p.x;
+            const snapY = isMortar ? (p.targetY ?? p.y) : p.y;
+            const snapVx = isMortar ? 0 : p.vx;
+            const snapVy = isMortar ? 0 : p.vy;
+            const matchRadius = isMortar
+              ? Math.max(52, (p.blastRadius ?? 70) + 48)
+              : isBlade
+                ? Math.max(52, (p.blastRadius ?? 26) + 32)
+                : 52;
             if (snap === undefined) {
               snap = {
                 id: p.id,
-                x: p.x,
-                y: p.y,
-                vx: p.vx,
-                vy: p.vy,
+                x: snapX,
+                y: snapY,
+                vx: snapVx,
+                vy: snapVy,
                 inRedline: pRedline,
                 hitsRemaining,
+                matchRadius,
               };
               this.preStepProjectiles.push(snap);
             } else {
               snap.id = p.id;
-              snap.x = p.x;
-              snap.y = p.y;
-              snap.vx = p.vx;
-              snap.vy = p.vy;
+              snap.x = snapX;
+              snap.y = snapY;
+              snap.vx = snapVx;
+              snap.vy = snapVy;
               snap.inRedline = pRedline;
               snap.hitsRemaining = hitsRemaining;
+              snap.matchRadius = matchRadius;
             }
           }
           this.hadRedlineProjectileInFlight = hadRedlineLive;
@@ -3959,6 +3977,10 @@ export class AshtideScene extends Phaser.Scene {
         if (hitstopKind !== null && this.hitstopController.trigger(hitstopKind)) {
           triggeredHitstop = true;
         }
+      } else if (ev.type === 'mortar_detonate') {
+        if (ev.hitCount >= 3 && this.hitstopController.trigger('kill')) {
+          triggeredHitstop = true;
+        }
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       }
@@ -4013,11 +4035,9 @@ export class AshtideScene extends Phaser.Scene {
             280,
             0.88,
           );
-          const blastShakePx = clamp(mortarFeel.cameraShake.maxOffsetPx * 0.64, 3.2, 5.4);
-          this.considerCustomShake(blastShakePx, Math.PI / 2, 165);
-          if (ev.hitCount >= 3 && this.hitstopController.trigger('kill')) {
-            triggeredHitstop = true;
-          }
+          const blastShakePx =
+            ev.hitCount > 0 ? clamp(mortarFeel.cameraShake.maxOffsetPx * 0.64, 3.2, 5.4) : 0.85;
+          this.considerCustomShake(blastShakePx, Math.PI / 2, ev.hitCount > 0 ? 165 : 90);
           for (let s = 0; s < 12; s += 1) {
             const ang = (s / 12) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
             const spd = 110 + this.nextVisualRand() * 230;
@@ -4544,7 +4564,7 @@ export class AshtideScene extends Phaser.Scene {
     if (count > 0) {
       const dtSec = 1 / TICK_RATE;
       let bestIdx = -1;
-      let bestDistSq = 52 * 52;
+      let bestDistSq = Number.POSITIVE_INFINITY;
       for (let i = 0; i < count; i += 1) {
         const snap = this.preStepProjectiles[i];
         if (snap === undefined || snap.hitsRemaining <= 0) {
@@ -4577,7 +4597,8 @@ export class AshtideScene extends Phaser.Scene {
         const dx = hitX - px;
         const dy = hitY - py;
         const distSq = dx * dx + dy * dy;
-        if (distSq <= bestDistSq) {
+        const maxDistSq = snap.matchRadius * snap.matchRadius;
+        if (distSq <= maxDistSq && distSq < bestDistSq) {
           bestDistSq = distSq;
           bestIdx = i;
         }
@@ -4585,7 +4606,9 @@ export class AshtideScene extends Phaser.Scene {
 
       if (bestIdx >= 0) {
         const matched = this.preStepProjectiles[bestIdx]!;
-        matched.hitsRemaining -= 1;
+        if (Number.isFinite(matched.hitsRemaining)) {
+          matched.hitsRemaining -= 1;
+        }
         return matched.inRedline;
       }
     }
