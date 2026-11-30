@@ -1218,6 +1218,9 @@ export class AshtideScene extends Phaser.Scene {
     pendingSpawns: [],
     activeBoss: null,
   };
+  private readonly tetheredEscortScratch: Asher[] = [];
+  private readonly tetheredEscortDrawXScratch: number[] = [];
+  private readonly tetheredEscortDrawYScratch: number[] = [];
   private lastBossDeathFeedback: BossDeathStepFeedback | null = null;
   private bossDeathCompositeFlashAlpha = 0;
   private bossBarBoundsApplied = false;
@@ -1545,6 +1548,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastBossBarHpCeil = -1;
   private lastBossBarMaxHpCeil = -1;
   private lastBossBarShieldCeil = -1;
+  private lastBossBarTetherCount = -1;
   private lastBossBarTrimHex = -1;
   private lastBossBarTrimCss = '#7dd3fc';
   private lastKnownThrottleTier: number | null = null;
@@ -3212,6 +3216,10 @@ export class AshtideScene extends Phaser.Scene {
       this.killBatchPool.length = 0;
       this.bossInputScratch.pendingSpawns = [];
       this.bossInputScratch.activeBoss = null;
+      this.tetheredEscortScratch.length = 0;
+      this.tetheredEscortDrawXScratch.length = 0;
+      this.tetheredEscortDrawYScratch.length = 0;
+      this.lastBossBarTetherCount = -1;
       this.killClusterer.reset();
       this.damageAggregator.clear();
       this.bossPresentation.reset();
@@ -3366,7 +3374,11 @@ export class AshtideScene extends Phaser.Scene {
     this.lastBossBarHpCeil = -1;
     this.lastBossBarMaxHpCeil = -1;
     this.lastBossBarShieldCeil = -1;
+    this.lastBossBarTetherCount = -1;
     this.lastBossBarTrimHex = -1;
+    this.tetheredEscortScratch.length = 0;
+    this.tetheredEscortDrawXScratch.length = 0;
+    this.tetheredEscortDrawYScratch.length = 0;
     this.overlayGfx?.clear();
     this.overheatMisfireCooldownMs = 0;
     this.overheatMisfireTwitchMs = 0;
@@ -4374,12 +4386,23 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'turret_hit': {
           const livingAttacker = this.findAsherById(ev.targetId);
-          const isRangedAttacker = livingAttacker !== null;
-          const isBossAttacker = livingAttacker !== null && livingAttacker.isBoss;
+          const attackKind = ev.attackKind;
+          const isBreachAttack =
+            attackKind === 'breach' || (attackKind === undefined && livingAttacker === null);
+          const isRangedAttacker = !isBreachAttack;
+          const isBossAttacker =
+            attackKind === 'melee' ||
+            attackKind === 'barrage' ||
+            (attackKind === undefined && livingAttacker !== null && livingAttacker.isBoss);
           const isBossMelee =
-            isBossAttacker && livingAttacker.y >= this.sim.world.defenseLineY - 2;
-          if (!isRangedAttacker) {
-            // Breached enemy was removed from sim: clean up per-entity render state
+            isBossAttacker &&
+            (attackKind === 'melee'
+              ? true
+              : attackKind === 'barrage'
+                ? false
+                : livingAttacker !== null && livingAttacker.y >= this.sim.world.defenseLineY - 2);
+          if (isBreachAttack || livingAttacker === null) {
+            // Breached or self-destructed enemy was removed from sim: clean up per-entity render state
             this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
             this.idStringCache.delete(ev.targetId);
             this.hpTrailMap.delete(ev.targetId);
@@ -4637,6 +4660,42 @@ export class AshtideScene extends Phaser.Scene {
                     'spark',
                   );
                 }
+              }
+            } else if (ev.abilityKind === 'charge_interrupt') {
+              // Stagger interrupt shock burst: expanding cyan/amber shock rings + WCAG-safe monotonic sparks
+              this.considerCustomShake(3.2, Math.PI / 2, 160);
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                20,
+                96,
+                flashVisible ? 0x7dd3fc : 0xd99226,
+                260,
+                0.88,
+              );
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                12,
+                62,
+                flashVisible ? 0xfbbf24 : 0xd99226,
+                200,
+                0.86,
+              );
+              const amberSparkColor = flashVisible ? 0xfbbf24 : 0xd99226;
+              for (let s = 0; s < 10; s += 1) {
+                const ang = (s / 10) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.2;
+                const spd = 115 + this.nextVisualRand() * 145;
+                this.spawnParticle(
+                  ev.x,
+                  ev.y,
+                  Math.cos(ang) * spd,
+                  Math.sin(ang) * spd,
+                  3.0 + this.nextVisualRand() * 1.8,
+                  s % 2 === 0 ? 0x7dd3fc : amberSparkColor,
+                  190 + this.nextVisualRand() * 110,
+                  'spark',
+                );
               }
             }
           }
@@ -6560,10 +6619,22 @@ export class AshtideScene extends Phaser.Scene {
         undefined,
         this.bossWalkInScratch,
       );
-      this.drawBossGroundLayer(g, asher, pos.x, walkIn.renderY, flashVisible, renderAlpha);
+      this.drawBossGroundLayer(
+        g,
+        asher,
+        pos.x,
+        walkIn.renderY,
+        flashVisible,
+        renderAlpha,
+        bossWarn.corridorLaneX,
+        partingIntensity,
+      );
     }
 
-    // Pass 2 (Non-Boss Ashers + Tether Anchor Halos)
+    // Pass 2 (Non-Boss Ashers; collect tethered escorts into reusable scratch arrays so halos draw AFTER all fodder)
+    this.tetheredEscortScratch.length = 0;
+    this.tetheredEscortDrawXScratch.length = 0;
+    this.tetheredEscortDrawYScratch.length = 0;
     for (let i = 0; i < activeCount; i += 1) {
       const asher = this.sim.ashers[i]!;
       if (asher.isBoss) {
@@ -6600,12 +6671,35 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.drawAsher(g, asher, drawX, drawY, activeCount, lodTier);
 
-      if (asher.summonerBossId !== undefined) {
+      if (
+        asher.summonerBossId !== undefined &&
+        asher.hp > 0 &&
+        asher.y + asher.radius > TOP_ENGAGE_Y
+      ) {
         const summoner = this.findLivingShieldTetherBoss(asher.summonerBossId);
         if (summoner !== null) {
-          this.drawTetherAnchorHalo(g, asher, drawX, drawY, flashVisible);
+          this.tetheredEscortScratch.push(asher);
+          this.tetheredEscortDrawXScratch.push(drawX);
+          this.tetheredEscortDrawYScratch.push(drawY);
         }
       }
+    }
+
+    // Pass 2.5 (Tether Anchor Halos): drawn AFTER all Pass 2 fodder and BEFORE Pass 3 Boss bodies
+    try {
+      for (let i = 0; i < this.tetheredEscortScratch.length; i += 1) {
+        this.drawTetherAnchorHalo(
+          g,
+          this.tetheredEscortScratch[i]!,
+          this.tetheredEscortDrawXScratch[i]!,
+          this.tetheredEscortDrawYScratch[i]!,
+          flashVisible,
+        );
+      }
+    } finally {
+      this.tetheredEscortScratch.length = 0;
+      this.tetheredEscortDrawXScratch.length = 0;
+      this.tetheredEscortDrawYScratch.length = 0;
     }
 
     // Pass 3 (Boss Bodies, Crowns, Shields, Telegraphs): ALWAYS ON TOP of overlapping grunts & escorts
@@ -7283,7 +7377,10 @@ export class AshtideScene extends Phaser.Scene {
     stride: number,
     out: Float64Array,
   ): number {
-    if (asher.kind === 'tidebringer-veilcaster') {
+    if (
+      asher.kind === 'tidebringer-veilcaster' ||
+      asher.tidebringerId === 'tidebringer-veilcaster'
+    ) {
       // Veilcaster symmetric octagonal prism altar prow with angular wing shoulders & 3-emitter lower edge (9 verts)
       out[0] = cx - r * 0.48;
       out[1] = cy - r * 0.96;
@@ -7489,15 +7586,30 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private isShieldTetherVisuallyActive(boss: Asher): boolean {
+    return (
+      boss.isBoss &&
+      boss.hp > 0 &&
+      !isBossEntering(boss) &&
+      (boss.phaseTransitionTicks ?? 0) <= 0 &&
+      (boss.shieldTetherReduction ?? 0) > 0 &&
+      (boss.activeTetherCount ?? 0) > 0
+    );
+  }
+
+  private findActiveLivingBoss(): Asher | null {
+    for (let i = 0; i < this.sim.ashers.length; i += 1) {
+      const a = this.sim.ashers[i]!;
+      if (a.isBoss && a.hp > 0) {
+        return a;
+      }
+    }
+    return null;
+  }
+
   private findLivingShieldTetherBoss(bossId: number): Asher | null {
     const candidate = this.findAsherById(bossId);
-    if (
-      candidate !== null &&
-      candidate.isBoss &&
-      candidate.hp > 0 &&
-      (candidate.shieldTetherReduction ?? 0) > 0 &&
-      (candidate.activeTetherCount ?? 0) > 0
-    ) {
+    if (candidate !== null && this.isShieldTetherVisuallyActive(candidate)) {
       return candidate;
     }
     return null;
@@ -7539,15 +7651,17 @@ export class AshtideScene extends Phaser.Scene {
     renderY: number,
     flashVisible: boolean,
     renderAlpha = this.currentRenderAlpha,
+    corridorLaneX = 0,
+    partingIntensity = 0,
   ): void {
     const r = computeBossVisualRadius(asher.radius);
     const stride = Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
     const cx = renderX + stride * 0.38;
     const cy = renderY;
 
-    // 1. Escort bulwark ground aura (rendered UNDER all grunts & escorts; zero strokePath on WebGL)
+    // 1. Escort bulwark ground aura (rendered UNDER all grunts & escorts; gated on !isBossEntering matching sim/engine.ts:842, 910)
     const auraRadius = asher.escortAuraRadius ?? 0;
-    if (auraRadius > 0) {
+    if (auraRadius > 0 && !isBossEntering(asher)) {
       g.fillStyle(0x38bdf8, 0.06);
       fillPolyDisk(g, cx, cy, auraRadius, 24);
       // WCAG 1.4.11 >= 3.0:1 vs #25282f asphalt (#7dd3fc @ 0.52 = 3.50:1)
@@ -7574,8 +7688,8 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // 2. Veilcaster Shield Tether Beams linking Boss wing emitters to EVERY living summoned anchor escort (1:1 parity with sim DR & Pass 2 halos)
-    if ((asher.shieldTetherReduction ?? 0) > 0 && (asher.activeTetherCount ?? 0) > 0) {
+    // 2. Veilcaster Shield Tether Beams linking Boss wing emitters to EVERY living summoned anchor escort (1:1 parity with sim DR & Pass 2.5 halos)
+    if (this.isShieldTetherVisuallyActive(asher)) {
       const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
       const pulse = flashVisible
         ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
@@ -7589,7 +7703,12 @@ export class AshtideScene extends Phaser.Scene {
 
       for (let i = 0; i < this.sim.ashers.length; i += 1) {
         const escort = this.sim.ashers[i]!;
-        if (escort.isBoss || escort.hp <= 0 || escort.summonerBossId !== asher.id) {
+        if (
+          escort.isBoss ||
+          escort.hp <= 0 ||
+          escort.summonerBossId !== asher.id ||
+          escort.y + escort.radius <= TOP_ENGAGE_Y
+        ) {
           continue;
         }
         const escortPos = this.renderInterp.getAsherPos(
@@ -7597,8 +7716,20 @@ export class AshtideScene extends Phaser.Scene {
           renderAlpha,
           this.interpPosScratch,
         );
-        const ex = escortPos.x;
+        let ex = escortPos.x;
         const ey = escortPos.y;
+        if (partingIntensity > 0.01) {
+          ex += computePartingVisualOffsetX(
+            escortPos.x,
+            escortPos.y,
+            false,
+            corridorLaneX,
+            partingIntensity,
+            this.sim.world.roadLeft,
+            this.sim.world.roadRight,
+            escort.radius,
+          );
+        }
         const side = ex < cx ? -1 : 1;
         const startX = cx + side * r * 0.84;
         const startY = cy + r * 0.08;
@@ -7647,7 +7778,8 @@ export class AshtideScene extends Phaser.Scene {
     const r = asher.isBoss ? computeBossVisualRadius(asher.radius) : asher.radius;
     const isWarden = asher.isBoss || asher.archetype === 'warden';
     const isIronspine = asher.kind === 'tidebringer-ironspine';
-    const isVeilcaster = asher.kind === 'tidebringer-veilcaster';
+    const isVeilcaster =
+      asher.kind === 'tidebringer-veilcaster' || asher.tidebringerId === 'tidebringer-veilcaster';
     const wardenForm = isWarden ? asher.formIndex : 0;
     const isMite = !isWarden && asher.kind === 'ash-mite';
     const isSprinter = !isWarden && !isMite && asher.archetype === 'sprinter';
@@ -7894,7 +8026,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
-    if (lodTier === 'elite') {
+    // Skip generic square brackets & hardcoded amber chevron on Veilcaster so its custom wings, hex-aegis & cyan crest remain unobstructed
+    if (lodTier === 'elite' && !isVeilcaster) {
       const marker = getEliteVisualMarker(
         asher.archetype,
         asher.isBoss,
@@ -8142,7 +8275,7 @@ export class AshtideScene extends Phaser.Scene {
         fillThickLineFast(g, cx + r * 0.42, cy + r * 0.28, cx + r * 0.16, cy + r * 0.38, 3.0, visorColor, 0.98);
 
         // Pulsing cyan hex-aegis halo whenever shield tether links are active (consistent guard across all 3 passes; WCAG >= 3.0:1 & monotonic)
-        if ((asher.shieldTetherReduction ?? 0) > 0 && (asher.activeTetherCount ?? 0) > 0) {
+        if (this.isShieldTetherVisuallyActive(asher)) {
           const aegisColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
           const aegisAlpha = flashVisible
             ? clamp(0.76 + 0.18 * corePulse, 0.76, 0.96)
@@ -8384,7 +8517,7 @@ export class AshtideScene extends Phaser.Scene {
           const beamWidth = 1.8 + teleProgress * 1.8;
           for (let b = -1; b <= 1; b += 1) {
             const startX = cx + b * r * 0.58;
-            const startY = cy + (b === 0 ? r * 0.72 : r * 0.55);
+            const startY = Math.min(cy + (b === 0 ? r * 0.72 : r * 0.55), defY - 12);
             const targetX = clamp(cx + b * 36, roadMinX, roadMaxX);
             fillThickLineFast(g, startX, startY, targetX, defY, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55);
             fillThickLineFast(g, startX, startY, targetX, defY, beamWidth, barrageColor, beamAlpha);
@@ -10706,18 +10839,26 @@ export class AshtideScene extends Phaser.Scene {
       const hpCeil = Math.ceil(bar.hpCurrent);
       const maxHpCeil = Math.ceil(bar.hpMax);
       const shieldCeil = Math.ceil(bar.shieldCurrent);
+      const activeBoss = this.findActiveLivingBoss();
+      const tetherCount =
+        activeBoss !== null && this.isShieldTetherVisuallyActive(activeBoss)
+          ? Math.max(0, Math.trunc(activeBoss.activeTetherCount ?? 0))
+          : 0;
       if (
         hpCeil !== this.lastBossBarHpCeil ||
         maxHpCeil !== this.lastBossBarMaxHpCeil ||
-        shieldCeil !== this.lastBossBarShieldCeil
+        shieldCeil !== this.lastBossBarShieldCeil ||
+        tetherCount !== this.lastBossBarTetherCount
       ) {
         this.lastBossBarHpCeil = hpCeil;
         this.lastBossBarMaxHpCeil = maxHpCeil;
         this.lastBossBarShieldCeil = shieldCeil;
-        const hpText =
+        this.lastBossBarTetherCount = tetherCount;
+        const baseText =
           shieldCeil > 0
             ? `${hpCeil} / ${maxHpCeil}  [盾 ${shieldCeil}]`
             : `${hpCeil} / ${maxHpCeil}`;
+        const hpText = tetherCount > 0 ? `${baseText}  [织盾×${tetherCount}]` : baseText;
         this.setTextIfChanged(this.bossBarHpLabel, hpText);
       }
       this.bossBarNameLabel.setAlpha(a).setVisible(true);
