@@ -6,12 +6,15 @@ import { createServer as createNetServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { TURRET_BY_ID } from '../../src/data/turrets.ts';
+import { UPGRADE_CARDS } from '../../src/data/cards.ts';
+import { ASHLINGS } from '../../src/data/enemies.ts';
+import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
+import { TURRETS, TURRET_BY_ID } from '../../src/data/turrets.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { META_CARD_UNLOCKS, STARTER_CARD_IDS } from '../../src/meta/catalog.ts';
 import { loadMetaSave } from '../../src/meta/storage.ts';
 import { META_SAVE_SCHEMA_VERSION, type StorageLike } from '../../src/meta/types.ts';
-import { FIXED_DT_MS, TURRET_X, TURRET_Y } from '../../src/sim/constants.ts';
+import { FIXED_DT_MS, ROAD_TO_WORLD_SCALE, TURRET_X, TURRET_Y } from '../../src/sim/constants.ts';
 import { createSimState, stepSim } from '../../src/sim/engine.ts';
 import { spawnAsherFromSpec } from '../../src/sim/tide.ts';
 import { turretDefToCreateSimOptions } from '../../src/sim/turretAdapter.ts';
@@ -42,6 +45,7 @@ import {
   DEFAULT_NORMAL_MAX_FRAMES,
   DEFAULT_STRESS_MAX_FRAMES,
   DEFAULT_STRESS_WARMUP_FRAMES,
+  formatBootTimeoutMessage,
   getProjectRoot,
   normalizeRunOptions,
   readGitMetadata,
@@ -4053,6 +4057,99 @@ describe('Playtest Harness Regression Suite', () => {
       const pair = evaluatePolicyPairGate(dumbTidereel, overheatedTactical);
       expect(pair.passed).toBe(false);
       expect(pair.alarms.map((a) => a.code)).toContain('bot_tactical_overheated');
+    });
+  });
+
+  describe('15. Content-Expansion Coverage Guards (tide-cards / tide-ashlings / tide-sys) & Boot Diagnostics', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[EXP-1] bot-policy explicitly covers every canonical UpgradeCard, FieldTuning, Ashling speed, and Turret base heat', () => {
+      const botSrc = readFileSync(
+        join(getProjectRoot(), 'tools', 'playtest', 'bot-policy.ts'),
+        'utf8',
+      );
+
+      // Every canonical UpgradeCard (including future tide-cards additions) must have explicit scoring
+      const canonicalCardIds = UPGRADE_CARDS.map((c) => c.id);
+      for (const cardId of canonicalCardIds) {
+        expect(bot.KNOWN_RULE_CARD_IDS, `bot KNOWN_RULE_CARD_IDS missing ${cardId}`).toContain(
+          cardId,
+        );
+        expect(botSrc, `bot-policy.ts scoreUpgradeChoice missing case '${cardId}'`).toContain(
+          `case '${cardId}':`,
+        );
+      }
+
+      // Every canonical FieldTuning must have explicit scoring
+      const canonicalTuningIds = FIELD_TUNINGS.map((t) => t.id);
+      for (const tuningId of canonicalTuningIds) {
+        expect(bot.KNOWN_TUNING_IDS, `bot KNOWN_TUNING_IDS missing ${tuningId}`).toContain(
+          tuningId,
+        );
+        expect(botSrc, `bot-policy.ts scoreUpgradeChoice missing case '${tuningId}'`).toContain(
+          `case '${tuningId}':`,
+        );
+      }
+
+      // Every canonical Ashling (including future tide-ashlings additions) must match canonical world speed (speed * 0.75)
+      for (const ashling of ASHLINGS) {
+        expect(bot.KNOWN_ASHLING_IDS, `bot KNOWN_ASHLING_IDS missing ${ashling.id}`).toContain(
+          ashling.id,
+        );
+        expect(
+          botSrc,
+          `bot-policy.ts estimateAsherWorldSpeed missing case '${ashling.id}'`,
+        ).toContain(`case '${ashling.id}':`);
+        const estimated = bot.estimateAsherWorldSpeed(
+          makeAsher({ kind: ashling.id, isBoss: false, simY: 120 }),
+          [],
+        );
+        expect(
+          estimated,
+          `bot world speed drift for ${ashling.id} (expected ${ashling.speed * ROAD_TO_WORLD_SCALE})`,
+        ).toBeCloseTo(ashling.speed * ROAD_TO_WORLD_SCALE, 4);
+      }
+
+      // Every canonical Turret's base heatPerShot must stay in exact sync with src/data/turrets.ts
+      for (const turret of TURRETS) {
+        const botHeat = bot.computeEffectiveHeatPerShot(
+          turret.id,
+          [],
+          turret.hull.maxHp,
+          turret.hull.maxHp,
+        );
+        expect(botHeat, `bot BASE_HEAT_PER_SHOT drift for ${turret.id}`).toBeCloseTo(
+          turret.stats.heatPerShot,
+          4,
+        );
+      }
+    });
+
+    it('[EXP-2] formatBootTimeoutMessage reports href, readyState, console errors, and Network.loadingFailed diagnostics', () => {
+      const msg = formatBootTimeoutMessage(
+        30_000,
+        {
+          hasTelemetry: false,
+          frames: 0,
+          href: 'http://127.0.0.1:16786/?seed=42',
+          readyState: 'loading',
+        },
+        2,
+        [
+          {
+            url: 'http://127.0.0.1:16786/src/main.ts',
+            errorText: 'net::ERR_CONNECTION_REFUSED',
+            type: 'Script',
+          },
+        ],
+      );
+      expect(msg).toContain('30000ms');
+      expect(msg).toContain('hasTelemetry=false');
+      expect(msg).toContain('frames=0');
+      expect(msg).toContain('readyState=loading');
+      expect(msg).toContain('href=http://127.0.0.1:16786/?seed=42');
+      expect(msg).toContain('errors=2');
+      expect(msg).toContain('net::ERR_CONNECTION_REFUSED');
     });
   });
 });

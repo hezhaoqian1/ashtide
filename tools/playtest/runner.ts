@@ -459,6 +459,42 @@ function createAbortError(signal: AbortSignal): Error {
   return new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Playtest aborted');
 }
 
+export interface BootTimeoutProbe {
+  readonly hasTelemetry: boolean;
+  readonly frames: number;
+  readonly href?: string;
+  readonly readyState?: string;
+}
+
+export interface BootNetworkFailure {
+  readonly url: string;
+  readonly errorText: string;
+  readonly type?: string;
+}
+
+export function formatBootTimeoutMessage(
+  timeoutMs: number,
+  probe: BootTimeoutProbe | null,
+  consoleErrorCount: number,
+  networkFailures: readonly BootNetworkFailure[],
+): string {
+  const parts = [
+    `hasTelemetry=${String(probe?.hasTelemetry)}`,
+    `frames=${String(probe?.frames)}`,
+    `readyState=${String(probe?.readyState ?? 'unknown')}`,
+    `href=${String(probe?.href ?? 'unknown')}`,
+    `errors=${consoleErrorCount}`,
+  ];
+  if (networkFailures.length > 0) {
+    const sample = networkFailures
+      .slice(0, 3)
+      .map((f) => `${f.type ? `${f.type}:` : ''}${f.url}(${f.errorText})`)
+      .join('; ');
+    parts.push(`networkFailed=${networkFailures.length}[${sample}]`);
+  }
+  return `Game failed to boot or render within ${timeoutMs}ms (${parts.join(', ')})`;
+}
+
 async function executeIsolatedChromeRun(
   options: PlaytestRunOptions,
   baseUrl: string,
@@ -526,6 +562,7 @@ async function executeIsolatedChromeRun(
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
     await cdp.send('Log.enable');
+    await cdp.send('Network.enable');
     await cdp.send('Performance.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: options.viewportWidth,
@@ -557,6 +594,42 @@ async function executeIsolatedChromeRun(
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
       let settled = false;
       let receivedAnyActivity = false;
+      const bootRequestUrls = new Map<string, string>();
+      const bootNetworkFailures: BootNetworkFailure[] = [];
+
+      const onRequestWillBeSent = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity) {
+          return;
+        }
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const req = params['request'] as Record<string, unknown> | undefined;
+        const reqUrl = req && typeof req['url'] === 'string' ? req['url'] : '';
+        if (reqId.length > 0 && reqUrl.length > 0 && bootRequestUrls.size < 256) {
+          bootRequestUrls.set(reqId, reqUrl);
+        }
+      };
+
+      const onLoadingFailed = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity || bootNetworkFailures.length >= 10) {
+          return;
+        }
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const errorText =
+          typeof params['errorText'] === 'string' ? params['errorText'] : 'loadingFailed';
+        const type = typeof params['type'] === 'string' ? params['type'] : undefined;
+        const failedUrl = bootRequestUrls.get(reqId) ?? reqId;
+        bootNetworkFailures.push({
+          url: failedUrl,
+          errorText,
+          ...(type !== undefined ? { type } : {}),
+        });
+      };
+
+      const stopBootNetworkListeners = (): void => {
+        cdp.off('Network.requestWillBeSent', onRequestWillBeSent);
+        cdp.off('Network.loadingFailed', onLoadingFailed);
+        bootRequestUrls.clear();
+      };
 
       const finishOk = (): void => {
         if (settled) {
@@ -587,14 +660,19 @@ async function executeIsolatedChromeRun(
       const bootTimer = setTimeout(() => {
         if (!receivedAnyActivity && !settled) {
           void cdp
-            .evaluate<{ readonly hasTelemetry: boolean; readonly frames: number }>(
-              '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0 })',
+            .evaluate<BootTimeoutProbe>(
+              '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0, href: String(window.location && window.location.href ? window.location.href : ""), readyState: String(document && document.readyState ? document.readyState : "") })',
             )
             .then((probe) => {
               if (!probe || !probe.hasTelemetry || probe.frames === 0) {
                 finishErr(
                   new Error(
-                    `Game failed to boot or render within ${DEFAULT_BOOT_TIMEOUT_MS}ms (hasTelemetry=${String(probe?.hasTelemetry)}, frames=${String(probe?.frames)}, errors=${consoleErrors.length})`,
+                    formatBootTimeoutMessage(
+                      DEFAULT_BOOT_TIMEOUT_MS,
+                      probe ?? null,
+                      consoleErrors.length,
+                      bootNetworkFailures,
+                    ),
                   ),
                 );
               }
@@ -616,6 +694,7 @@ async function executeIsolatedChromeRun(
         if (!receivedAnyActivity) {
           receivedAnyActivity = true;
           clearTimeout(bootTimer);
+          stopBootNetworkListeners();
         }
 
         if (msg.type === 'booted') {
@@ -708,6 +787,8 @@ async function executeIsolatedChromeRun(
         finishErr(err);
       };
 
+      cdp.on('Network.requestWillBeSent', onRequestWillBeSent);
+      cdp.on('Network.loadingFailed', onLoadingFailed);
       cdp.on('Runtime.bindingCalled', onBindingCalled);
       const offCdpClose = cdp.onClose((err) => {
         finishErr(new Error(`CDP connection closed unexpectedly during playtest: ${err.message}`));
@@ -724,6 +805,7 @@ async function executeIsolatedChromeRun(
       cleanupRunWatchers = (): void => {
         clearTimeout(overallTimer);
         clearTimeout(bootTimer);
+        stopBootNetworkListeners();
         cdp.off('Runtime.bindingCalled', onBindingCalled);
         offCdpClose();
         offChromeExit();
