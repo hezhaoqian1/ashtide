@@ -162,6 +162,12 @@ const MUZZLE_FLASH_BRIGHT_COOLDOWN_MS = 340;
 const MAX_PARTICLES = 220;
 const MAX_IMPACT_RINGS = 24;
 const MAX_BLAST_BANDS = 6;
+const SWEEP_CALLOUT_HALF_W = 54;
+const SWEEP_CALLOUT_HALF_H = 14;
+const SWEEP_CALLOUT_POPUP_GAP_PX = 2;
+const SWEEP_CALLOUT_Y_OFFSETS = [28, -28, 56, -56, 84, -84, 112, -112] as const;
+const SWEEP_CALLOUT_X_OFFSETS = [-84, 84, -148, 148, -212, 212, -276, 276, -320, 320] as const;
+const SWEEP_CALLOUT_Y_FALLBACK_OFFSETS = [0, 28, -28, 56, -56, 84, -84, 112, -112, 148, -148, 196, -196] as const;
 const ONBOARDING_HINT_MS = 4200;
 const ONBOARDING_FADE_MS = 800;
 const A11Y_TOAST_MS = 1100;
@@ -599,6 +605,19 @@ function buildUnitArcTable(startA: number, endA: number, segs: number): Float32A
     table[i * 2 + 1] = Math.sin(a);
   }
   return table;
+}
+
+interface PreStepProjectileSnap {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  inRedline: boolean;
+  hitsRemaining: number;
+  matchRadius: number;
+  preHitIdsRef: readonly number[] | null;
+  preHitIdsLen: number;
 }
 
 interface PreStepAsherSnap {
@@ -1666,18 +1685,8 @@ export class AshtideScene extends Phaser.Scene {
     freezeRemainingMs: 0,
     effectiveDtMs: 0,
   };
-  private readonly preStepProjectiles: Array<{
-    id: number;
-    x: number;
-    y: number;
-    vx: number;
-    vy: number;
-    inRedline: boolean;
-    hitsRemaining: number;
-    matchRadius: number;
-    preHitIdsRef: readonly number[] | null;
-    preHitIdsLen: number;
-  }> = [];
+  private readonly preStepProjectiles: PreStepProjectileSnap[] = [];
+  private readonly preStepProjById = new Map<number, PreStepProjectileSnap>();
   private preStepProjectileCount = 0;
   private readonly preStepAsherPool: PreStepAsherSnap[] = [];
   private readonly preStepAsherById = new Map<number, PreStepAsherSnap>();
@@ -2217,6 +2226,9 @@ export class AshtideScene extends Phaser.Scene {
           const liveProjs = this.sim.projectiles;
           let hadRedlineLive = this.redlineProjectileIds.size > 0;
           this.preStepProjectileCount = liveProjs.length;
+          if (this.preStepProjById.size > 0) {
+            this.preStepProjById.clear();
+          }
           for (let i = 0; i < liveProjs.length; i += 1) {
             const p = liveProjs[i]!;
             const pRedline = p.inRedline === true || this.redlineProjectileIds.has(p.id);
@@ -2265,6 +2277,9 @@ export class AshtideScene extends Phaser.Scene {
               snap.matchRadius = matchRadius;
               snap.preHitIdsRef = p.hitIds;
               snap.preHitIdsLen = p.hitIds.length;
+            }
+            if (isBlade) {
+              this.preStepProjById.set(p.id, snap);
             }
           }
           this.hadRedlineProjectileInFlight = hadRedlineLive;
@@ -2337,6 +2352,7 @@ export class AshtideScene extends Phaser.Scene {
             this.redlineProjectileIds.clear();
             this.bladePhaseByProjId.clear();
             this.preStepAsherById.clear();
+            this.preStepProjById.clear();
             this.activeBulwarkEmitterCount = 0;
             this.hadRedlineProjectileInFlight = false;
             this.sweepCalloutTimerMs = 0;
@@ -2501,6 +2517,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineProjectileIds.clear();
     this.bladePhaseByProjId.clear();
     this.preStepAsherById.clear();
+    this.preStepProjById.clear();
     this.activeBulwarkEmitterCount = 0;
     this.hadRedlineProjectileInFlight = false;
     this.onboardingHintLabel.setVisible(false);
@@ -2519,10 +2536,15 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.preStepProjectileCount = 0;
+    if (this.preStepProjById.size > 0) {
+      this.preStepProjById.clear();
+    }
   }
 
   private capturePreStepAsherSnapshots(): void {
-    this.preStepAsherById.clear();
+    if (this.preStepAsherById.size > 0) {
+      this.preStepAsherById.clear();
+    }
     const ashers = this.sim.ashers;
     let poolIdx = 0;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -2535,6 +2557,23 @@ export class AshtideScene extends Phaser.Scene {
         this.hpTrailMap.set(a.id, this.acquireHpTrailEntry(preRatio, 0));
       }
       if (a.isBoss) {
+        continue;
+      }
+      const needsPreStepSnap =
+        a.splitIntoId !== undefined ||
+        (a.splitCount ?? 0) > 0 ||
+        a.selfDestructOnAttack === true ||
+        (a.turretHeatOnHit ?? 0) > 0 ||
+        a.enrage !== undefined ||
+        a.enraged === true ||
+        a.bulwarkAura !== undefined ||
+        a.kind === 'fissure-husk' ||
+        a.kind === 'cinder-brood' ||
+        a.kind === 'flare-skitter' ||
+        a.kind === 'scorch-hexer' ||
+        a.kind === 'kiln-ram' ||
+        a.kind === 'ash-warder';
+      if (!needsPreStepSnap) {
         continue;
       }
       let snap = this.preStepAsherPool[poolIdx];
@@ -5111,7 +5150,9 @@ export class AshtideScene extends Phaser.Scene {
           this.clusterA11yScratch.shakeEnabled = this.accessibility.shakeEnabled;
           this.clusterA11yScratch.shakeIntensity = this.accessibility.shakeEnabled ? 1 : 0;
           this.clusterA11yScratch.flashEnabled = this.accessibility.flashEnabled;
-          this.clusterA11yScratch.flashIntensity = flashVisible ? 1 : 0;
+          this.clusterA11yScratch.flashIntensity = flashVisible
+            ? clamp(this.accessibility.flashIntensity, 0, 1)
+            : 0;
           const clusters = this.killClusterer.flushNow(this.clusterA11yScratch);
           this.dispatchKillClusters(clusters, flashVisible, hasRunEnd, true);
         }
@@ -5170,14 +5211,7 @@ export class AshtideScene extends Phaser.Scene {
       let hitThisTick = false;
 
       if (isBlade && preCount > 0) {
-        let matchedPreSnap: (typeof this.preStepProjectiles)[number] | undefined;
-        for (let j = 0; j < preCount; j += 1) {
-          const snap = this.preStepProjectiles[j];
-          if (snap !== undefined && snap.id === p.id) {
-            matchedPreSnap = snap;
-            break;
-          }
-        }
+        const matchedPreSnap = this.preStepProjById.get(p.id);
         if (matchedPreSnap !== undefined && matchedPreSnap.preHitIdsRef !== null) {
           const ref = matchedPreSnap.preHitIdsRef;
           for (let h = matchedPreSnap.preHitIdsLen; h < ref.length; h += 1) {
@@ -5474,6 +5508,7 @@ export class AshtideScene extends Phaser.Scene {
           this.sweepCalloutLabel.setAlpha(1);
           this.sweepCalloutLabel.setVisible(true);
           this.sweepCalloutTimerMs = cluster.tier === 'collapse' ? 760 : 620;
+          this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
         }
       }
     }
@@ -5534,6 +5569,151 @@ export class AshtideScene extends Phaser.Scene {
           clamp(minY, minY, DEFENSE_LINE_Y - 30),
         );
       }
+      this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
+    }
+  }
+
+  private countSweepCalloutPopupOverlaps(
+    cx: number,
+    cy: number,
+    popups: readonly DamageNumberItem[],
+  ): number {
+    let overlaps = 0;
+    for (let i = 0; i < popups.length; i += 1) {
+      const p = popups[i];
+      if (!p || p.alpha <= 0.02) {
+        continue;
+      }
+      const reqX = SWEEP_CALLOUT_HALF_W + p.boxWidth * 0.5 + SWEEP_CALLOUT_POPUP_GAP_PX;
+      const reqY = SWEEP_CALLOUT_HALF_H + p.boxHeight * 0.5 + SWEEP_CALLOUT_POPUP_GAP_PX;
+      if (Math.abs(cx - p.x) < reqX && Math.abs(cy - p.y) < reqY) {
+        overlaps += 1;
+      }
+    }
+    return overlaps;
+  }
+
+  private relocateSweepCalloutFromPopups(popups: readonly DamageNumberItem[]): void {
+    if (this.sweepCalloutTimerMs <= 0 || !this.sweepCalloutLabel?.visible) {
+      return;
+    }
+    const bossWarn = this.bossPresentation.getState().warning;
+    const bossWarnVisible = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
+    const warnPlateTop = bossWarnVisible ? Math.floor(216 + bossWarn.bannerSlideOffsetY) : 0;
+    const warnPlateBottom = bossWarnVisible ? Math.ceil(216 + bossWarn.bannerSlideOffsetY + 68) : 0;
+    const warnRejectMinY = Math.min(202, warnPlateTop - SWEEP_CALLOUT_HALF_H);
+    const warnRejectMaxY = Math.max(298, warnPlateBottom + SWEEP_CALLOUT_HALF_H);
+    const bannerBottom = this.getBannerPlateBottomY();
+    const minCalloutY = bossWarn.warningActive
+      ? Math.max(298, warnPlateBottom + SWEEP_CALLOUT_HALF_H)
+      : bannerBottom > 0
+        ? Math.max(174, bannerBottom + 18)
+        : 148;
+    const maxCalloutY = DEFENSE_LINE_Y - 22;
+    const minCalloutX = ROAD_LEFT + 62;
+    const maxCalloutX = ROAD_RIGHT - 62;
+
+    const baseX = clamp(this.sweepCalloutLabel.x, minCalloutX, maxCalloutX);
+    let baseY = clamp(this.sweepCalloutLabel.y, minCalloutY, maxCalloutY);
+    if (bossWarnVisible && baseY > warnRejectMinY && baseY < warnRejectMaxY) {
+      baseY = clamp(warnRejectMaxY, minCalloutY, maxCalloutY);
+    }
+
+    if (popups.length === 0) {
+      if (baseX !== this.sweepCalloutLabel.x || baseY !== this.sweepCalloutLabel.y) {
+        this.sweepCalloutLabel.setPosition(baseX, baseY);
+      }
+      return;
+    }
+
+    const baseOverlaps = this.countSweepCalloutPopupOverlaps(baseX, baseY, popups);
+    if (baseOverlaps === 0) {
+      if (baseX !== this.sweepCalloutLabel.x || baseY !== this.sweepCalloutLabel.y) {
+        this.sweepCalloutLabel.setPosition(baseX, baseY);
+      }
+      return;
+    }
+
+    let bestY = baseY;
+    let bestYDist = Number.POSITIVE_INFINITY;
+    let foundZeroAtBaseX = false;
+
+    let fallbackX = baseX;
+    let fallbackY = baseY;
+    let fallbackOverlaps = baseOverlaps;
+    let fallbackDistSq = 0;
+
+    // 1. Vertical probe at current calloutX (±28, ±56, ±84, ±112 clamped & dodging Boss warning + banner)
+    for (let i = 0; i < SWEEP_CALLOUT_Y_OFFSETS.length; i += 1) {
+      const candY = clamp(baseY + SWEEP_CALLOUT_Y_OFFSETS[i]!, minCalloutY, maxCalloutY);
+      if (bossWarnVisible && candY > warnRejectMinY && candY < warnRejectMaxY) {
+        continue;
+      }
+      const ov = this.countSweepCalloutPopupOverlaps(baseX, candY, popups);
+      const dy = Math.abs(candY - baseY);
+      if (ov === 0) {
+        if (dy < bestYDist) {
+          bestYDist = dy;
+          bestY = candY;
+          foundZeroAtBaseX = true;
+        }
+      } else {
+        const distSq = dy * dy;
+        if (ov < fallbackOverlaps || (ov === fallbackOverlaps && distSq < fallbackDistSq)) {
+          fallbackOverlaps = ov;
+          fallbackDistSq = distSq;
+          fallbackX = baseX;
+          fallbackY = candY;
+        }
+      }
+    }
+
+    if (foundZeroAtBaseX) {
+      this.sweepCalloutLabel.setPosition(baseX, bestY);
+      return;
+    }
+
+    // 2. If all vertical candidates near calloutX are occupied, probe shifted calloutX across the open road
+    let bestX = baseX;
+    let bestXY = baseY;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    let foundZeroHorizontal = false;
+
+    for (let xi = 0; xi < SWEEP_CALLOUT_X_OFFSETS.length; xi += 1) {
+      const candX = clamp(baseX + SWEEP_CALLOUT_X_OFFSETS[xi]!, minCalloutX, maxCalloutX);
+      if (Math.abs(candX - baseX) < 1) {
+        continue;
+      }
+      const dx = candX - baseX;
+      const dxSq = dx * dx;
+      for (let yi = 0; yi < SWEEP_CALLOUT_Y_FALLBACK_OFFSETS.length; yi += 1) {
+        const candY = clamp(baseY + SWEEP_CALLOUT_Y_FALLBACK_OFFSETS[yi]!, minCalloutY, maxCalloutY);
+        if (bossWarnVisible && candY > warnRejectMinY && candY < warnRejectMaxY) {
+          continue;
+        }
+        const ov = this.countSweepCalloutPopupOverlaps(candX, candY, popups);
+        const dy = candY - baseY;
+        const distSq = dxSq + dy * dy;
+        if (ov === 0) {
+          if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            bestX = candX;
+            bestXY = candY;
+            foundZeroHorizontal = true;
+          }
+        } else if (ov < fallbackOverlaps || (ov === fallbackOverlaps && distSq < fallbackDistSq)) {
+          fallbackOverlaps = ov;
+          fallbackDistSq = distSq;
+          fallbackX = candX;
+          fallbackY = candY;
+        }
+      }
+    }
+
+    if (foundZeroHorizontal) {
+      this.sweepCalloutLabel.setPosition(bestX, bestXY);
+    } else {
+      this.sweepCalloutLabel.setPosition(fallbackX, fallbackY);
     }
   }
 
@@ -5860,7 +6040,9 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.shakeEnabled = this.accessibility.shakeEnabled;
         this.clusterA11yScratch.shakeIntensity = this.accessibility.shakeEnabled ? 1 : 0;
         this.clusterA11yScratch.flashEnabled = this.accessibility.flashEnabled;
-        this.clusterA11yScratch.flashIntensity = flashVisibleNow ? 1 : 0;
+        this.clusterA11yScratch.flashIntensity = flashVisibleNow
+          ? clamp(this.accessibility.flashIntensity, 0, 1)
+          : 0;
         const flushedClusters = this.killClusterer.flushReady(effDtMs, this.clusterA11yScratch);
         if (flushedClusters.length > 0) {
           this.dispatchKillClusters(flushedClusters, flashVisibleNow, false);
@@ -5956,6 +6138,11 @@ export class AshtideScene extends Phaser.Scene {
       } else {
         this.hordeSpecialFx.syncAccessibility(this.accessibility);
       }
+    }
+
+    // Keep any visible sweep callout clear of rising DamageNumberPool popups even on non-render visual steps
+    if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
+      this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
     }
   }
 
@@ -7587,8 +7774,16 @@ export class AshtideScene extends Phaser.Scene {
         const sin = Math.sin(p.rotation);
         const hc = half * cos;
         const hs = half * sin;
-        const shardColor = !flashVisible && p.color === 0xffd84a ? 0xc98a3a : p.color;
-        fx.fillStyle(shardColor, p.alpha);
+        const isCritShard = p.color === 0xffd84a;
+        const shardColor = isCritShard
+          ? flashVisible
+            ? lerpColor(0xc98a3a, 0xffd84a, flashIntensity)
+            : 0xc98a3a
+          : p.color;
+        const shardAlpha = isCritShard
+          ? p.alpha * (flashVisible ? 0.78 + 0.22 * flashIntensity : 0.78)
+          : p.alpha;
+        fx.fillStyle(shardColor, shardAlpha);
         fillQuadFast(
           fx,
           p.x - hc + hs,
@@ -7615,6 +7810,11 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase === 'defeat';
     const reticleX = clamp(this.aimX, 0, WORLD_WIDTH);
     const clampedReticleY = clamp(this.aimY, 0, turret.y - AIM_Y_MIN_OFFSET);
+
+    const activeDamageNumbers = this.damageNumberPool.getActiveView();
+    if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
+      this.relocateSweepCalloutFromPopups(activeDamageNumbers);
+    }
 
     if (!overlayActive) {
       const fxFastPath = typeof fx.fillTriangle === 'function';
@@ -7830,7 +8030,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.damageNumberRenderer.render(
-      this.damageNumberPool.getActiveView(),
+      activeDamageNumbers,
       this.damageNumberPool.getPendingCritSlashesView(),
       flashIntensity,
     );
@@ -8352,9 +8552,10 @@ export class AshtideScene extends Phaser.Scene {
       if (this.isProtectedByBulwarkEmitter(asher)) {
         const bTone = this.bulwarkToneScratch;
         const chevW = r * 0.58;
-        const chevY = cy - r * 0.94;
-        fillThickLineFast(g, cx - chevW, chevY + 3, cx, chevY - 3, 1.8, bTone.memberRimColor, bTone.memberRimAlpha);
-        fillThickLineFast(g, cx, chevY - 3, cx + chevW, chevY + 3, 1.8, bTone.memberRimColor, bTone.memberRimAlpha);
+        const chevY = cy - (r + 1.8) * 0.82 - 5.5;
+        const chevAlpha = Math.max(0.64, bTone.memberRimAlpha);
+        fillThickLineFast(g, cx - chevW, chevY + 3, cx, chevY - 3, 1.8, bTone.memberRimColor, chevAlpha);
+        fillThickLineFast(g, cx, chevY - 3, cx + chevW, chevY + 3, 1.8, bTone.memberRimColor, chevAlpha);
       }
 
       if (this.hitFlashController.activeCount > 0) {
@@ -10564,6 +10765,7 @@ export class AshtideScene extends Phaser.Scene {
           this.sweepCalloutLabel.x,
           clamp(minCalloutY, minCalloutY, DEFENSE_LINE_Y - 30),
         );
+        this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
       }
     }
     const trimColor = this.bossBarBoundsApplied ? 0xf59e0b : 0x94a3b8;
