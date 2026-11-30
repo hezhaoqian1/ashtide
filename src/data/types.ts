@@ -173,6 +173,8 @@ export type CardEffect =
       readonly maxHeatRefundPerSec?: number;
       /** Seconds shaved off active overheat lock upon kill (e.g. from burn/mortar kills). */
       readonly overheatLockCutSec: number;
+      /** Optional cap on the fraction of initial overheat lock duration that kills can shave per overheat cycle (0..1, default 0.5). */
+      readonly maxLockCutRatio?: number;
       /** Multiplier on passive cooling rate (< 1 slows idle cooling, forcing aggressive kills). */
       readonly passiveCoolMultiplier: number;
     }
@@ -219,11 +221,13 @@ export type CardEffect =
       readonly enemySpeedMultiplier: number;
       /** Multiplier on damage taken if an Ashling breaches turret defense (> 1 punishes slips). */
       readonly breachDamageTakenMultiplier: number;
-      /** Reward for zero-breach tide clear: bonus armor shred for the next tide. */
+      /** Optional tolerated hull-loss ratio of maxHp (0..0.25, default 0) that still qualifies as a clean/disciplined tide clear under dense hordes. */
+      readonly cleanClearMaxHullLossRatio?: number;
+      /** Reward for disciplined tide clear (total hull loss <= cleanClearMaxHullLossRatio, default 0): bonus armor shred for the next tide. */
       readonly cleanClearNextTideArmorShredBonus: number;
-      /** Reward for zero-breach tide clear: bonus damage multiplier for the next tide. */
+      /** Reward for disciplined tide clear (total hull loss <= cleanClearMaxHullLossRatio, default 0): bonus damage multiplier for the next tide. */
       readonly cleanClearNextTideDamageBonus: number;
-      /** Reward for zero-breach tide clear: extra choice slots in the next draft. */
+      /** Reward for disciplined tide clear (total hull loss <= cleanClearMaxHullLossRatio, default 0): extra choice slots in the next draft. */
       readonly cleanClearExtraDraftChoices: number;
     }
   | {
@@ -603,8 +607,7 @@ export interface TidebringerSummonDef {
 }
 
 /**
- * Typed oppression mechanics data contract shared by src/sim and tools/balance/sim.ts
- * (data-contract & validator verified now; simulator combat execution ships in Round 4B).
+ * Typed oppression mechanics data contract shared by src/sim and tools/balance/sim.ts.
  */
 export type TidebringerPressureDef =
   | {

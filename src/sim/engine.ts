@@ -422,7 +422,49 @@ function testSweptSegmentCircleInto(
   return true;
 }
 
-function applyKillHeatVent(state: SimState, events: SimEvent[]): void {
+function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
+  const turret = state.turret;
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const unlockRatio = sanitizeFinite(
+    turret.spec.overheatUnlockRatio,
+    DEFAULT_TURRET_SPEC.overheatUnlockRatio,
+    0,
+    1,
+  );
+  const overheatCoolRate = sanitizeFinite(
+    turret.spec.overheatCoolRate,
+    DEFAULT_TURRET_SPEC.overheatCoolRate,
+    0,
+    1_000_000,
+  );
+  const baseCoolSec =
+    overheatCoolRate > 0 ? (maxHeat * Math.max(0, 1 - unlockRatio)) / overheatCoolRate : 0;
+  const extraLockSec = sanitizeFinite(state.cardMods.overheatExtraLockSec, 0, 0, 1_000);
+  const extraLockTicks = Math.round(extraLockSec * TICK_RATE);
+
+  turret.heat = maxHeat;
+  turret.overheated = true;
+  turret.overheatCycleInitialLockSec = baseCoolSec + extraLockTicks / TICK_RATE;
+  turret.overheatCycleLockCutUsedSec = 0;
+  state.cardMods.fieldRepairHoldTicks = 0;
+  events.push({
+    type: 'overheat',
+    tick: state.tick,
+    entered: true,
+  });
+  triggerOverheatBlast(state, events);
+}
+
+function applyKillHeatVent(
+  state: SimState,
+  events: SimEvent[],
+  fromOverheatBlast = false,
+): void {
   const rawKillRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
   const cutSec = sanitizeFinite(state.cardMods.killOverheatCutSec, 0, 0, 1_000);
   if (rawKillRefund <= 0 && cutSec <= 0) {
@@ -430,6 +472,11 @@ function applyKillHeatVent(state: SimState, events: SimEvent[]): void {
   }
 
   const turret = state.turret;
+  // Block overheat_blast (and its corpse-shrapnel cascades) from shaving overheat lock or venting on overheat entry
+  if (turret.overheated && fromOverheatBlast) {
+    return;
+  }
+
   const maxHeat = sanitizeFinite(
     turret.spec.maxHeat,
     DEFAULT_TURRET_SPEC.maxHeat,
@@ -439,56 +486,125 @@ function applyKillHeatVent(state: SimState, events: SimEvent[]): void {
   const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
   const maxPerSec = sanitizeFinite(state.cardMods.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
   let budget = maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
-  const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
+
+  if (!turret.overheated) {
+    const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
+    const vented = Math.min(currentHeat, cappedRefund);
+    turret.heat = Math.max(0, currentHeat - vented);
+    if (maxPerSec > 0 && vented > 0) {
+      budget = Math.max(0, budget - vented);
+      state.cardMods.killHeatRefundBudget = budget;
+    }
+    syncTurretThrottleDerived(turret);
+    return;
+  }
+
+  const unlockRatio = sanitizeFinite(
+    turret.spec.overheatUnlockRatio,
+    DEFAULT_TURRET_SPEC.overheatUnlockRatio,
+    0,
+    1,
+  );
+  const unlockThreshold = maxHeat * unlockRatio;
+  const overheatCoolRate = sanitizeFinite(
+    turret.spec.overheatCoolRate,
+    DEFAULT_TURRET_SPEC.overheatCoolRate,
+    0,
+    1_000_000,
+  );
+  let extraLockTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
+  );
+
+  const maxLockCutRatio = sanitizeFinite(state.cardMods.killOverheatMaxLockCutRatio, 0, 0, 1);
+  let usedCycleCutSec = 0;
+  let remCycleCutSec = Number.POSITIVE_INFINITY;
+  let hasCycleLockCap = false;
+  if (maxLockCutRatio > 0) {
+    const baseCoolSec =
+      overheatCoolRate > 0 ? Math.max(0, maxHeat - unlockThreshold) / overheatCoolRate : 0;
+    const rawInitial = turret.overheatCycleInitialLockSec;
+    const computedInitial = Math.min(1_000_000_000, baseCoolSec + extraLockTicks / TICK_RATE);
+    const initialLockSec =
+      rawInitial !== undefined && Number.isFinite(rawInitial) && rawInitial > 0
+        ? Math.min(1_000_000_000, rawInitial)
+        : computedInitial;
+    if (initialLockSec > 0) {
+      hasCycleLockCap = true;
+      // Latch computed initialLockSec once for externally/manually overheated turrets so it never shrinks on subsequent kills
+      if (rawInitial === undefined || !Number.isFinite(rawInitial) || rawInitial <= 0) {
+        turret.overheatCycleInitialLockSec = initialLockSec;
+      }
+      const cycleBudgetCapSec = initialLockSec * maxLockCutRatio;
+      const rawUsed = turret.overheatCycleLockCutUsedSec;
+      // Fail closed on corrupted non-finite/negative usedCycleCutSec (never reset Infinity back to 0)
+      usedCycleCutSec =
+        rawUsed === undefined
+          ? 0
+          : Number.isFinite(rawUsed) && rawUsed >= 0
+            ? Math.min(1_000_000_000, rawUsed)
+            : cycleBudgetCapSec;
+      remCycleCutSec = Math.max(0, cycleBudgetCapSec - usedCycleCutSec);
+      if (remCycleCutSec <= 1e-9) {
+        return;
+      }
+    }
+  }
+
+  let cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
+  if (hasCycleLockCap) {
+    cappedRefund =
+      overheatCoolRate > 0 ? Math.min(cappedRefund, remCycleCutSec * overheatCoolRate) : 0;
+  }
   const vented = Math.min(currentHeat, cappedRefund);
   turret.heat = Math.max(0, currentHeat - vented);
   if (maxPerSec > 0 && vented > 0) {
     budget = Math.max(0, budget - vented);
     state.cardMods.killHeatRefundBudget = budget;
   }
+  if (hasCycleLockCap && vented > 0 && overheatCoolRate > 0) {
+    const ventedSec = vented / overheatCoolRate;
+    usedCycleCutSec += ventedSec;
+    remCycleCutSec = Math.max(0, remCycleCutSec - ventedSec);
+  }
 
-  if (turret.overheated) {
-    let extraLockTicks = Math.max(
-      0,
-      Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
-    );
-    if (cutSec > 0) {
-      const overheatCoolRate = sanitizeFinite(
-        turret.spec.overheatCoolRate,
-        DEFAULT_TURRET_SPEC.overheatCoolRate,
-        0,
-        1_000_000,
-      );
-      const lockHeatRate = Math.max(1, overheatCoolRate);
-      const effectiveCutSec =
-        maxPerSec > 0 ? Math.min(cutSec, budget / lockHeatRate) : cutSec;
-      if (effectiveCutSec > 0) {
-        const cutTicks = effectiveCutSec * TICK_RATE;
-        if (extraLockTicks > 0) {
-          const consumedTicks = Math.min(extraLockTicks, cutTicks);
-          const nextExtraLockTicks =
-            maxPerSec > 0 && effectiveCutSec < cutSec
-              ? Math.max(0, extraLockTicks - Math.floor(consumedTicks + 1e-9))
-              : Math.max(0, Math.round(extraLockTicks - consumedTicks));
-          const shavedTicks = Math.max(0, extraLockTicks - nextExtraLockTicks);
-          extraLockTicks = nextExtraLockTicks;
-          if (maxPerSec > 0 && shavedTicks > 0) {
-            budget = Math.max(0, budget - (shavedTicks / TICK_RATE) * lockHeatRate);
+  if (cutSec > 0 && remCycleCutSec > 1e-9) {
+    const lockHeatRate = Math.max(1, overheatCoolRate);
+    let effectiveCutSec =
+      maxPerSec > 0 ? Math.min(cutSec, budget / lockHeatRate) : cutSec;
+    if (hasCycleLockCap) {
+      effectiveCutSec = Math.min(effectiveCutSec, remCycleCutSec);
+    }
+    if (effectiveCutSec > 0) {
+      const cutTicks = effectiveCutSec * TICK_RATE;
+      if (extraLockTicks > 0) {
+        const consumedTicks = Math.min(extraLockTicks, cutTicks);
+        const wouldExceedCycleCap =
+          hasCycleLockCap && Math.round(consumedTicks) / TICK_RATE > remCycleCutSec + 1e-9;
+        const nextExtraLockTicks =
+          ((maxPerSec > 0 || hasCycleLockCap) && effectiveCutSec < cutSec) || wouldExceedCycleCap
+            ? Math.max(0, extraLockTicks - Math.floor(consumedTicks + 1e-9))
+            : Math.max(0, Math.round(extraLockTicks - consumedTicks));
+        const shavedTicks = Math.max(0, extraLockTicks - nextExtraLockTicks);
+        extraLockTicks = nextExtraLockTicks;
+        if (shavedTicks > 0) {
+          const shavedSec = shavedTicks / TICK_RATE;
+          if (maxPerSec > 0) {
+            budget = Math.max(0, budget - shavedSec * lockHeatRate);
             state.cardMods.killHeatRefundBudget = budget;
           }
-          const remSec = Math.max(0, (cutTicks - consumedTicks) / TICK_RATE);
-          if (remSec > 0 && overheatCoolRate > 0) {
-            const rawHeatCut = overheatCoolRate * remSec;
-            const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
-            const actualHeatCut = Math.min(turret.heat, allowedHeatCut);
-            turret.heat = Math.max(0, turret.heat - actualHeatCut);
-            if (maxPerSec > 0 && actualHeatCut > 0) {
-              budget = Math.max(0, budget - actualHeatCut);
-              state.cardMods.killHeatRefundBudget = budget;
-            }
+          if (hasCycleLockCap) {
+            usedCycleCutSec += shavedSec;
+            remCycleCutSec = Math.max(0, remCycleCutSec - shavedSec);
           }
-        } else if (overheatCoolRate > 0) {
-          const rawHeatCut = overheatCoolRate * effectiveCutSec;
+        }
+        const remSec = Math.min(
+          remCycleCutSec,
+          Math.max(0, (cutTicks - consumedTicks) / TICK_RATE),
+        );
+        if (remSec > 0 && overheatCoolRate > 0) {
+          const rawHeatCut = overheatCoolRate * remSec;
           const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
           const actualHeatCut = Math.min(turret.heat, allowedHeatCut);
           turret.heat = Math.max(0, turret.heat - actualHeatCut);
@@ -496,28 +612,44 @@ function applyKillHeatVent(state: SimState, events: SimEvent[]): void {
             budget = Math.max(0, budget - actualHeatCut);
             state.cardMods.killHeatRefundBudget = budget;
           }
+          if (hasCycleLockCap && actualHeatCut > 0) {
+            const cutHeatSec = actualHeatCut / overheatCoolRate;
+            usedCycleCutSec += cutHeatSec;
+            remCycleCutSec = Math.max(0, remCycleCutSec - cutHeatSec);
+          }
+        }
+      } else if (overheatCoolRate > 0) {
+        const rawHeatCut = overheatCoolRate * effectiveCutSec;
+        const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
+        const actualHeatCut = Math.min(turret.heat, allowedHeatCut);
+        turret.heat = Math.max(0, turret.heat - actualHeatCut);
+        if (maxPerSec > 0 && actualHeatCut > 0) {
+          budget = Math.max(0, budget - actualHeatCut);
+          state.cardMods.killHeatRefundBudget = budget;
+        }
+        if (hasCycleLockCap && actualHeatCut > 0) {
+          const cutHeatSec = actualHeatCut / overheatCoolRate;
+          usedCycleCutSec += cutHeatSec;
+          remCycleCutSec = Math.max(0, remCycleCutSec - cutHeatSec);
         }
       }
     }
-    turret.overheatExtraLockTicks = extraLockTicks;
+  }
+  turret.overheatExtraLockTicks = extraLockTicks;
+  if (hasCycleLockCap) {
+    turret.overheatCycleLockCutUsedSec = usedCycleCutSec;
+  }
 
-    const unlockThreshold =
-      maxHeat *
-      sanitizeFinite(
-        turret.spec.overheatUnlockRatio,
-        DEFAULT_TURRET_SPEC.overheatUnlockRatio,
-        0,
-        1,
-      );
-    if (turret.overheatExtraLockTicks <= 0 && turret.heat <= unlockThreshold) {
-      turret.overheatExtraLockTicks = 0;
-      turret.overheated = false;
-      events.push({
-        type: 'overheat',
-        tick: state.tick,
-        entered: false,
-      });
-    }
+  if (turret.overheatExtraLockTicks <= 0 && turret.heat <= unlockThreshold) {
+    turret.overheatExtraLockTicks = 0;
+    turret.overheated = false;
+    turret.overheatCycleInitialLockSec = 0;
+    turret.overheatCycleLockCutUsedSec = 0;
+    events.push({
+      type: 'overheat',
+      tick: state.tick,
+      entered: false,
+    });
   }
   syncTurretThrottleDerived(turret);
 }
@@ -531,6 +663,7 @@ interface DamageApplication {
   readonly isCrit: boolean;
   readonly piercedCount: number;
   readonly shrapnelDepth?: number;
+  readonly fromOverheatBlast?: boolean;
 }
 
 function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
@@ -1019,7 +1152,7 @@ function applyDamageToAsher(
       reward: earnedReward,
     });
 
-    applyKillHeatVent(state, events);
+    applyKillHeatVent(state, events, params.fromOverheatBlast === true);
 
     const shrapnelDepth = Math.max(0, Math.trunc(params.shrapnelDepth ?? 0));
     const shrapnelRatio = sanitizeFinite(
@@ -1081,6 +1214,7 @@ function applyDamageToAsher(
               isCrit: false,
               piercedCount: 0,
               shrapnelDepth: shrapnelDepth + 1,
+              fromOverheatBlast: params.fromOverheatBlast,
             },
             events,
           );
@@ -1714,6 +1848,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         angle: blastAngle,
         isCrit: false,
         piercedCount: 0,
+        fromOverheatBlast: true,
       },
       events,
     );
@@ -1919,15 +2054,7 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
             const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
             turret.heat = Math.min(maxHeat, curHeat + heatUpgradeDelta);
             if (turret.heat >= maxHeat) {
-              turret.heat = maxHeat;
-              turret.overheated = true;
-              state.cardMods.fieldRepairHoldTicks = 0;
-              events.push({
-                type: 'overheat',
-                tick: state.tick,
-                entered: true,
-              });
-              triggerOverheatBlast(state, events);
+              enterTurretOverheat(state, events);
             }
           }
         }
@@ -2100,15 +2227,7 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
   });
 
   if (maxHeat > 0 && turret.heat >= maxHeat) {
-    turret.heat = maxHeat;
-    turret.overheated = true;
-    state.cardMods.fieldRepairHoldTicks = 0;
-    events.push({
-      type: 'overheat',
-      tick: state.tick,
-      entered: true,
-    });
-    triggerOverheatBlast(state, events);
+    enterTurretOverheat(state, events);
   }
   syncTurretThrottleDerived(turret);
 }
@@ -2175,6 +2294,8 @@ function stepTurret(state: SimState, input: SimInput, events: SimEvent[]): void 
           );
         if (turret.heat <= unlockThreshold) {
           turret.overheated = false;
+          turret.overheatCycleInitialLockSec = 0;
+          turret.overheatCycleLockCutUsedSec = 0;
           events.push({
             type: 'overheat',
             tick: state.tick,
@@ -4508,15 +4629,7 @@ function applyTurretHeatFlare(
   const prevHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
   turret.heat = Math.min(maxHeat, prevHeat + safeHeatAdd);
   if (!wasOverheated && turret.heat >= maxHeat) {
-    turret.heat = maxHeat;
-    turret.overheated = true;
-    state.cardMods.fieldRepairHoldTicks = 0;
-    events.push({
-      type: 'overheat',
-      tick: state.tick,
-      entered: true,
-    });
-    triggerOverheatBlast(state, events);
+    enterTurretOverheat(state, events);
   }
   syncTurretThrottleDerived(turret);
 }
@@ -4791,6 +4904,13 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
             if (spitDamage > 0) {
               state.hp = Math.max(0, state.hp - spitDamage);
               state.tideState.breachedInTide += 1;
+              const prevHullLoss = sanitizeFinite(
+                state.tideState.hullLossInTide ?? 0,
+                0,
+                0,
+                1_000_000_000,
+              );
+              state.tideState.hullLossInTide = prevHullLoss + spitDamage;
               events.push({
                 type: 'turret_hit',
                 tick: state.tick,
@@ -4827,6 +4947,13 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
           : Math.round(asher.contactDamage * effectiveBreachMult);
       state.hp = Math.max(0, state.hp - breachDamage);
       state.tideState.breachedInTide += 1;
+      const prevHullLoss = sanitizeFinite(
+        state.tideState.hullLossInTide ?? 0,
+        0,
+        0,
+        1_000_000_000,
+      );
+      state.tideState.hullLossInTide = prevHullLoss + breachDamage;
       events.push({
         type: 'turret_hit',
         tick: state.tick,
@@ -4953,6 +5080,7 @@ export function createSimState(
       spawnedCount: 0,
       killedInTide: 0,
       breachedInTide: 0,
+      hullLossInTide: 0,
       intermissionTicksLeft: 0,
       intermissionDurationTicks: 0,
       pendingUpgradeAfterClear: false,
@@ -5059,6 +5187,8 @@ export function stepSim(
     state.turret.heat = 0;
     state.turret.overheated = false;
     state.turret.overheatExtraLockTicks = 0;
+    state.turret.overheatCycleInitialLockSec = 0;
+    state.turret.overheatCycleLockCutUsedSec = 0;
     state.turret.fireCooldown = 0;
     state.turret.fireCooldownTier = state.turret.throttleTier;
     state.turret.recoil = 0;

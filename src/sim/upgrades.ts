@@ -109,6 +109,7 @@ function round4(value: number): number {
 export function createDefaultCardModifiers(): CardModifiers {
   return {
     killOverheatCutSec: 0,
+    killOverheatMaxLockCutRatio: 0,
     killHeatRefundMaxPerSec: 0,
     killHeatRefundBudget: 0,
     missingHpFireRatePer10Pct: 0,
@@ -126,6 +127,7 @@ export function createDefaultCardModifiers(): CardModifiers {
     spawnRateMultiplier: 1,
     enemySpeedMultiplier: 1,
     breachDamageMultiplier: 1,
+    cleanClearMaxHullLossRatio: 0,
     cleanClearArmorShredBonus: 0,
     cleanClearDamageBonus: 0,
     cleanClearExtraDraftChoices: 0,
@@ -499,6 +501,12 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         baseCut + sanitizeFinite(effect.overheatLockCutSec, 0, 0, 1_000),
       );
 
+      const rawRatio = effect.maxLockCutRatio ?? 0.5;
+      const sanitizedRatio = sanitizeFinite(rawRatio, 0.5, 0, 1);
+      const ratio = round4(sanitizedRatio > 0 ? sanitizedRatio : 0.5);
+      const prevRatio = sanitizeFinite(cm.killOverheatMaxLockCutRatio, 0, 0, 1);
+      cm.killOverheatMaxLockCutRatio = prevRatio > 0 ? Math.min(prevRatio, ratio) : ratio;
+
       const refundCap = sanitizeFinite(effect.maxHeatRefundPerSec ?? 0, 0, 0, 1_000_000);
       if (refundCap > 0) {
         const nextCap = round2(
@@ -608,6 +616,13 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       cm.breachDamageMultiplier = round4(
         baseBreachMult * sanitizeFinite(effect.breachDamageTakenMultiplier, 1, 0, 100),
       );
+
+      if (effect.cleanClearMaxHullLossRatio !== undefined) {
+        const prevMaxLoss = sanitizeFinite(cm.cleanClearMaxHullLossRatio, 0, 0, 0.25);
+        cm.cleanClearMaxHullLossRatio = round4(
+          Math.max(prevMaxLoss, sanitizeFinite(effect.cleanClearMaxHullLossRatio, 0, 0, 0.25)),
+        );
+      }
 
       const baseShredBonus = sanitizeFinite(cm.cleanClearArmorShredBonus, 0, 0, 1);
       cm.cleanClearArmorShredBonus = round4(

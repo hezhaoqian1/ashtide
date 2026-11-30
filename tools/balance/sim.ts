@@ -15,6 +15,7 @@ import { HEAT_MAX, LANE_HALF_WIDTH, ROAD_LENGTH, TURRET_IDS } from '../../src/da
 import type {
   AshlingDef,
   FieldTuningDef,
+  TidebringerDef,
   TideDef,
   TurretDef,
   TurretId,
@@ -190,6 +191,7 @@ interface CompiledCardMods {
   killHeatRefund: number;
   killHeatRefundMaxPerSec: number;
   killOverheatLockCutSec: number;
+  killOverheatLockCutMaxRatio: number;
   passiveCoolMult: number;
 
   hasMissingHpOverdrive: boolean;
@@ -216,6 +218,7 @@ interface CompiledCardMods {
   enemySpeedMult: number;
   breachIncomingDamageMult: number;
   allIncomingDamageMult: number;
+  wagerCleanClearMaxHullLossRatio: number;
   wagerCleanArmorShredBonus: number;
   wagerCleanDamageBonus: number;
   wagerCleanExtraDraftChoices: number;
@@ -317,6 +320,18 @@ interface ActiveEnemy {
   snareSpeedMult: number;
   readonly isOffspring: boolean;
   alive: boolean;
+  readonly tidebringer?: TidebringerDef;
+  tbPhaseIdx: number;
+  tbStaggerTimer: number;
+  tbSummonTimer: number;
+  tbSummonsUsed: number;
+  tbPressureTimer: number;
+  tbTelegraphTimer: number;
+  tbSurgeTimer: number;
+  shieldDamageReduction: number;
+  knockbackResist: number;
+  moveSpeedBase: number;
+  stopRange: number;
 }
 
 interface ActiveMortarShell {
@@ -432,6 +447,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     killHeatRefund: 0,
     killHeatRefundMaxPerSec: Number.POSITIVE_INFINITY,
     killOverheatLockCutSec: 0,
+    killOverheatLockCutMaxRatio: 1,
     passiveCoolMult: 1,
 
     hasMissingHpOverdrive: false,
@@ -458,6 +474,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     enemySpeedMult: 1,
     breachIncomingDamageMult: 1,
     allIncomingDamageMult: 1,
+    wagerCleanClearMaxHullLossRatio: 0,
     wagerCleanArmorShredBonus: 0,
     wagerCleanDamageBonus: 0,
     wagerCleanExtraDraftChoices: 0,
@@ -566,6 +583,11 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
               : effect.maxHeatRefundPerSec;
           }
           mods.killOverheatLockCutSec += effect.overheatLockCutSec;
+          const lockCutRatio = effect.maxLockCutRatio ?? 0.5;
+          mods.killOverheatLockCutMaxRatio = Math.min(
+            mods.killOverheatLockCutMaxRatio,
+            lockCutRatio,
+          );
           mods.passiveCoolMult *= effect.passiveCoolMultiplier;
           break;
         case 'missing_hp_overdrive':
@@ -597,6 +619,12 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
           mods.wagerSpawnRateMult *= effect.spawnRateMultiplier;
           mods.enemySpeedMult *= effect.enemySpeedMultiplier;
           mods.breachIncomingDamageMult *= effect.breachDamageTakenMultiplier;
+          if (effect.cleanClearMaxHullLossRatio !== undefined) {
+            mods.wagerCleanClearMaxHullLossRatio = Math.max(
+              mods.wagerCleanClearMaxHullLossRatio,
+              effect.cleanClearMaxHullLossRatio,
+            );
+          }
           mods.wagerCleanArmorShredBonus = Math.min(
             1,
             mods.wagerCleanArmorShredBonus + effect.cleanClearNextTideArmorShredBonus,
@@ -766,7 +794,7 @@ function scoreCardForAi(
     return rng.next();
   }
 
-  let score = 1.0 + card.draftPolicy.powerBudget * 0.04;
+  let score = 1.0 + card.draftPolicy.powerBudget * 0.025;
   const ownedKinds = new Set<string>();
   for (const owned of ownedCards) {
     for (const eff of owned.ruleHook.effects) {
@@ -791,10 +819,10 @@ function scoreCardForAi(
             score += 0.2;
             break;
           case 'escalating_lance':
-            score += 0.44;
+            score += 0.37;
             break;
           case 'pierce_slug':
-            score += 0.44;
+            score += 0.37;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -802,28 +830,28 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('ricochet_on_hit')) {
-          score += 0.2;
+          score += 0.06;
         }
         break;
       case 'kill_heat_vent':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += 0.56;
+            score += 0.37;
             break;
           case 'rapid_stream':
-            score += 0.54;
+            score += 0.39;
             break;
           case 'breach_scatter':
-            score += 0.48;
+            score += 0.39;
             break;
           case 'returning_blade':
-            score += 0.44;
+            score += 0.39;
             break;
           case 'pierce_slug':
-            score += 0.42;
+            score += 0.38;
             break;
           case 'escalating_lance':
-            score += 0.38;
+            score += 0.37;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -834,16 +862,16 @@ function scoreCardForAi(
       case 'missing_hp_overdrive':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.55;
+            score += 0.38;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? 0.48 : 0.42;
+            score += 0.36;
             break;
           case 'pierce_slug':
           case 'delayed_mortar':
           case 'escalating_lance':
           case 'returning_blade':
-            score += profile === 'ace' ? 0.45 : 0.4;
+            score += 0.37;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -854,18 +882,14 @@ function scoreCardForAi(
       case 'overheat_blast':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.44;
+          case 'breach_scatter':
+          case 'returning_blade':
+            score += 0.39;
             break;
           case 'delayed_mortar':
-          case 'returning_blade':
-            score += 0.46;
-            break;
-          case 'breach_scatter':
-            score += 0.44;
-            break;
           case 'pierce_slug':
           case 'escalating_lance':
-            score += 0.4;
+            score += 0.38;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -876,13 +900,13 @@ function scoreCardForAi(
       case 'ricochet_on_hit':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.52;
+            score += 0.4;
             break;
           case 'rapid_stream':
-            score += 0.56;
+            score += 0.4;
             break;
           case 'pierce_slug':
-            score += 0.36;
+            score += 0.38;
             break;
           case 'escalating_lance':
             score += 0.28;
@@ -899,37 +923,37 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('split_projectile')) {
-          score += 0.14;
+          score += 0.05;
         }
         break;
       case 'tide_rush_wager':
         if (turret.delivery === 'delayed_mortar') {
-          score += 0.24;
+          score += 0.32;
         } else if (profile === 'ace') {
-          score += 0.36;
+          score += 0.32;
         } else {
-          score += 0.28;
+          score += 0.32;
         }
         break;
       case 'cold_bore_burst':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += 0.42;
+            score += 0.38;
             break;
           case 'escalating_lance':
-            score += 0.4;
+            score += 0.39;
             break;
           case 'returning_blade':
-            score += 0.38;
+            score += 0.36;
             break;
           case 'breach_scatter':
-            score += 0.38;
+            score += 0.37;
             break;
           case 'rapid_stream':
-            score += 0.34;
+            score += 0.35;
             break;
           case 'delayed_mortar':
-            score += 0.28;
+            score += 0.34;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -937,16 +961,16 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('manual_vent_barrier') || ownedKinds.has('kill_heat_vent')) {
-          score += 0.1;
+          score += 0.04;
         }
         break;
       case 'charge_release_cadence':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.42;
+            score += 0.35;
             break;
           case 'breach_scatter':
-            score += 0.38;
+            score += 0.35;
             break;
           case 'pierce_slug':
             score += 0.25;
@@ -967,23 +991,23 @@ function scoreCardForAi(
           (turret.delivery === 'rapid_stream' || turret.delivery === 'breach_scatter') &&
           (ownedKinds.has('cold_bore_burst') || ownedKinds.has('long_range_acceleration'))
         ) {
-          score += 0.12;
+          score += 0.03;
         }
         break;
       case 'alternating_salvo_polarity':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.44;
+            score += 0.4;
             break;
           case 'escalating_lance':
-            score += 0.42;
+            score += 0.39;
             break;
           case 'returning_blade':
           case 'breach_scatter':
-            score += 0.4;
+            score += 0.38;
             break;
           case 'pierce_slug':
-            score += 0.38;
+            score += 0.37;
             break;
           case 'delayed_mortar':
             score += 0.34;
@@ -994,24 +1018,26 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('armor_break_salvage_surge')) {
-          score += 0.12;
+          score += 0.04;
         }
         break;
       case 'corpse_shrapnel_burst':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += 0.46;
+            score += 0.37;
             break;
           case 'breach_scatter':
+            score += 0.38;
+            break;
           case 'returning_blade':
-            score += 0.42;
+            score += 0.36;
             break;
           case 'pierce_slug':
           case 'escalating_lance':
-            score += 0.4;
+            score += 0.38;
             break;
           case 'rapid_stream':
-            score += 0.36;
+            score += 0.37;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1019,28 +1045,28 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('corridor_chokepoint_compression') || ownedKinds.has('splitter_frenzy_harvest')) {
-          score += 0.14;
+          score += 0.04;
         }
         break;
       case 'impact_snare_anchor':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += 0.54;
+            score += 0.39;
             break;
           case 'escalating_lance':
-            score += 0.46;
+            score += 0.4;
             break;
           case 'returning_blade':
-            score += 0.44;
+            score += 0.39;
             break;
           case 'rapid_stream':
-            score += 0.42;
+            score += 0.39;
             break;
           case 'breach_scatter':
-            score += 0.36;
+            score += 0.37;
             break;
           case 'pierce_slug':
-            score += 0.34;
+            score += 0.36;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1048,20 +1074,20 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('long_range_acceleration')) {
-          score += 0.12;
+          score += 0.05;
         }
         break;
       case 'long_range_acceleration':
         switch (turret.delivery) {
           case 'pierce_slug':
           case 'escalating_lance':
-            score += 0.48;
+            score += 0.39;
             break;
           case 'delayed_mortar':
-            score += 0.34;
+            score += 0.36;
             break;
           case 'returning_blade':
-            score += 0.44;
+            score += 0.39;
             break;
           case 'rapid_stream':
             score += 0.38;
@@ -1075,36 +1101,36 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('impact_snare_anchor')) {
-          score += 0.12;
+          score += 0.05;
         }
         if (turret.delivery === 'delayed_mortar' && ownedKinds.has('split_projectile')) {
           score -= 0.15;
         }
         break;
       case 'regenerating_aegis_plate':
-        score += profile === 'ace' ? 0.42 : 0.36;
+        score += profile === 'ace' ? 0.37 : 0.36;
         if (turret.delivery === 'delayed_mortar' || turret.delivery === 'escalating_lance') {
-          score += 0.08;
+          score += 0.02;
         }
         if (ownedKinds.has('tide_rush_wager') || ownedKinds.has('mutual_fragility_pact')) {
-          score += 0.12;
+          score += 0.05;
         }
         break;
       case 'hold_fire_field_repair':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.55;
+            score += 0.39;
             break;
           case 'pierce_slug':
-            score += 0.5;
+            score += 0.39;
             break;
           case 'delayed_mortar':
           case 'returning_blade':
           case 'escalating_lance':
-            score += 0.45;
+            score += 0.38;
             break;
           case 'rapid_stream':
-            score += 0.35;
+            score += 0.36;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1112,22 +1138,22 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('manual_vent_barrier') || ownedKinds.has('cold_bore_burst')) {
-          score += 0.2;
+          score += 0.05;
         }
         if (ownedKinds.has('missing_hp_overdrive')) {
-          score -= 0.2;
+          score -= 0.16;
         }
         break;
       case 'hit_triggered_counter_salvo':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += 0.44;
+            score += 0.39;
             break;
           case 'breach_scatter':
-            score += 0.42;
+            score += 0.39;
             break;
           case 'delayed_mortar':
-            score += 0.4;
+            score += 0.38;
             break;
           case 'escalating_lance':
             score += 0.38;
@@ -1144,26 +1170,26 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('missing_hp_overdrive')) {
-          score += 0.14;
+          score += 0.05;
         }
         break;
       case 'manual_vent_barrier':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.48;
+            score += 0.41;
             break;
           case 'pierce_slug':
-            score += 0.44;
+            score += 0.4;
             break;
           case 'delayed_mortar':
-            score += 0.3;
+            score += 0.36;
             break;
           case 'returning_blade':
           case 'escalating_lance':
             score += 0.4;
             break;
           case 'rapid_stream':
-            score += 0.34;
+            score += 0.38;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1171,26 +1197,26 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('cold_bore_burst') || ownedKinds.has('tide_rush_wager')) {
-          score += 0.14;
+          score += 0.08;
         }
         if (ownedKinds.has('overheat_blast')) {
-          score -= 0.25;
+          score -= 0.2;
         }
         break;
       case 'armor_break_salvage_surge':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += 0.48;
+            score += 0.38;
             break;
           case 'escalating_lance':
-            score += 0.46;
+            score += 0.38;
             break;
           case 'breach_scatter':
           case 'returning_blade':
-            score += 0.44;
+            score += 0.38;
             break;
           case 'delayed_mortar':
-            score += 0.4;
+            score += 0.37;
             break;
           case 'rapid_stream':
             score += 0.36;
@@ -1201,7 +1227,7 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('alternating_salvo_polarity')) {
-          score += 0.12;
+          score += 0.05;
         }
         break;
       case 'corridor_chokepoint_compression':
@@ -1234,15 +1260,15 @@ function scoreCardForAi(
       case 'splitter_frenzy_harvest':
         switch (turret.delivery) {
           case 'rapid_stream':
-            score += 0.4;
+            score += 0.37;
             break;
           case 'delayed_mortar':
           case 'breach_scatter':
           case 'returning_blade':
-            score += 0.39;
+            score += 0.37;
             break;
           case 'escalating_lance':
-            score += 0.32;
+            score += 0.33;
             break;
           case 'pierce_slug':
             score += 0.3;
@@ -1253,26 +1279,26 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('kill_heat_vent') || ownedKinds.has('corpse_shrapnel_burst')) {
-          score += 0.1;
+          score += 0.05;
         }
         break;
       case 'mutual_fragility_pact':
         switch (turret.delivery) {
           case 'escalating_lance':
           case 'pierce_slug':
-            score += 0.4;
+            score += 0.38;
             break;
           case 'returning_blade':
-            score += 0.38;
+            score += 0.37;
             break;
           case 'breach_scatter':
             score += 0.36;
             break;
           case 'rapid_stream':
-            score += 0.3;
+            score += 0.34;
             break;
           case 'delayed_mortar':
-            score += 0.2;
+            score += 0.3;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1280,10 +1306,10 @@ function scoreCardForAi(
           }
         }
         if (profile !== 'ace') {
-          score -= 0.08;
+          score -= 0.04;
         }
         if (ownedKinds.has('regenerating_aegis_plate') || ownedKinds.has('manual_vent_barrier')) {
-          score += 0.12;
+          score += 0.06;
         }
         break;
       default: {
@@ -1293,7 +1319,7 @@ function scoreCardForAi(
     }
   }
 
-  const noise = profile === 'ace' ? 0.16 : 0.4;
+  const noise = profile === 'ace' ? 0.28 : 0.4;
   return score + rng.range(-noise, noise);
 }
 
@@ -1346,6 +1372,24 @@ function scoreFieldTuningForAi(
   return score + rng.range(-noise, noise);
 }
 
+function getLiveEnemySpeed(e: ActiveEnemy): number {
+  if (e.tidebringer !== undefined) {
+    if (e.tbStaggerTimer > 0) {
+      return 0;
+    }
+    const pr = e.tidebringer.phases[e.tbPhaseIdx]?.pressure;
+    if (pr?.kind === 'lunge_surge') {
+      if (e.tbTelegraphTimer > 0) {
+        return 0;
+      }
+      if (e.tbSurgeTimer > 0) {
+        return e.moveSpeedBase * pr.speedMultiplier;
+      }
+    }
+  }
+  return e.moveSpeedBase;
+}
+
 function enemyThreatScore(
   enemy: ActiveEnemy,
   profile: SkillProfile,
@@ -1354,13 +1398,14 @@ function enemyThreatScore(
 ): number {
   const proximity = (ROAD_LENGTH - enemy.x) / ROAD_LENGTH;
   let score = proximity * 2.5 + enemy.def.threatWeight * 0.25;
-  const attackingHull = enemy.x <= enemy.def.attackRange + 20;
+  const canAttackAtStop = enemy.tidebringer === undefined || enemy.stopRange === 0;
+  const attackingHull = canAttackAtStop && enemy.x <= enemy.stopRange + 20;
 
   if (attackingHull) {
     // Already attacking or about to attack hull
     score += 4.5 + enemy.def.contactDamage * 0.1;
   }
-  if (enemy.def.archetype === 'spitter' && enemy.x <= enemy.def.attackRange + 120) {
+  if (enemy.def.archetype === 'spitter' && enemy.x <= enemy.stopRange + 120) {
     score += profile === 'ace' ? 3.2 : 2.2;
   }
   if (enemy.def.archetype === 'sprinter' && enemy.x < 520) {
@@ -1370,8 +1415,9 @@ function enemyThreatScore(
     score += 0.8;
   }
   if (mods !== undefined && profile !== 'novice') {
-    const closeHorizon = enemy.def.speed >= 100 ? 480 : 340;
-    const urgentCloseThreat = attackingHull || (enemy.def.attackRange <= 40 && enemy.x < closeHorizon);
+    const liveSpeed = getLiveEnemySpeed(enemy);
+    const closeHorizon = liveSpeed >= 100 ? 480 : 340;
+    const urgentCloseThreat = attackingHull || (enemy.stopRange <= 40 && enemy.x < closeHorizon);
     if (urgentCloseThreat && !attackingHull) {
       // Imminent breachers inside closeHorizon must never be deprioritized by sniper/polarity bonuses
       score += (closeHorizon - enemy.x) / 100;
@@ -1449,7 +1495,7 @@ function selectTargetForTurret(
       let score = enemyThreatScore(e, profile, mods, nextShotIsOdd);
       switch (turret.delivery) {
         case 'breach_scatter': {
-          if (e.x > e.def.attackRange + 20) {
+          if (e.x > e.stopRange + 20) {
             const dist = Math.hypot(e.x, e.y);
             const distMult = computeDistanceDamageMult(dist, turret.stats);
             score *= 0.65 + 0.35 * distMult;
@@ -1477,11 +1523,11 @@ function selectTargetForTurret(
     }
     if (turret.delivery === 'delayed_mortar') {
       const speed =
-        bestEnemy.def.speed *
+        getLiveEnemySpeed(bestEnemy) *
         mods.enemySpeedMult *
         (bestEnemy.snareTimer > 0 ? bestEnemy.snareSpeedMult : 1);
       const leadX = Math.max(
-        bestEnemy.def.attackRange,
+        bestEnemy.stopRange,
         bestEnemy.x - speed * turret.stats.fuseSec * 0.65,
       );
       return { target: bestEnemy, aimX: leadX, aimY: bestEnemy.y };
@@ -1499,8 +1545,8 @@ function selectTargetForTurret(
           if (e === undefined || !e.alive || !isWithinTurretRange(e, range)) {
             continue;
           }
-          const closeThreshold = e.def.speed >= 100 ? 180 : 110;
-          if (e.def.attackRange <= 40 && e.x <= closeThreshold) {
+          const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 180 : 110;
+          if (e.stopRange <= 40 && e.x <= closeThreshold) {
             hasImminentMelee = true;
             break;
           }
@@ -1512,8 +1558,8 @@ function selectTargetForTurret(
             continue;
           }
           if (hasImminentMelee) {
-            const candCloseThreshold = cand.def.speed >= 100 ? 180 : 110;
-            if (!(cand.def.attackRange <= 40 && cand.x <= candCloseThreshold)) {
+            const candCloseThreshold = getLiveEnemySpeed(cand) >= 100 ? 180 : 110;
+            if (!(cand.stopRange <= 40 && cand.x <= candCloseThreshold)) {
               continue;
             }
           }
@@ -1623,8 +1669,8 @@ function selectTargetForTurret(
         if (e === undefined || !e.alive || !isWithinTurretRange(e, range)) {
           continue;
         }
-        const closeThreshold = e.def.speed >= 100 ? 180 : 110;
-        if (e.def.attackRange <= 40 && e.x <= closeThreshold) {
+        const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 180 : 110;
+        if (e.stopRange <= 40 && e.x <= closeThreshold) {
           hasImminentMelee = true;
           break;
         }
@@ -1635,8 +1681,8 @@ function selectTargetForTurret(
           continue;
         }
         if (hasImminentMelee) {
-          const candCloseThreshold = cand.def.speed >= 100 ? 180 : 110;
-          if (!(cand.def.attackRange <= 40 && cand.x <= candCloseThreshold)) {
+          const candCloseThreshold = getLiveEnemySpeed(cand) >= 100 ? 180 : 110;
+          if (!(cand.stopRange <= 40 && cand.x <= candCloseThreshold)) {
             continue;
           }
         }
@@ -1644,34 +1690,43 @@ function selectTargetForTurret(
         if (len <= 1e-6) {
           continue;
         }
-        const cosA = cand.x / len;
-        const sinA = cand.y / len;
-        lineScratch.length = 0;
-        for (let j = 0; j < enemies.length; j++) {
-          const other = enemies[j];
-          if (other === undefined || !other.alive) {
-            continue;
-          }
-          const proj = other.x * cosA + other.y * sinA;
-          if (proj < 0 || proj > range) {
-            continue;
-          }
-          const perp = Math.abs(-other.x * sinA + other.y * cosA);
-          if (perp <= RAY_HIT_RADIUS) {
-            lineScratch.push(other);
-          }
-        }
-        if (lineScratch.length > 1) {
-          lineScratch.sort((a, b) => a.x - b.x || a.id - b.id);
-        }
-        const maxHits = Math.min(effectivePierce, lineScratch.length);
+        const baseAngle = Math.atan2(cand.y, cand.x);
+        const beamCount = mods.hasSplitProjectile
+          ? Math.max(1, Math.round(turret.stats.projectileCount * mods.projectileCountMult))
+          : 1;
+        const fanSpanRad = (mods.spreadAddDeg > 0 ? mods.spreadAddDeg : turret.stats.spreadDeg) * DEG_TO_RAD;
         let lineScore = 0;
-        for (let h = 0; h < maxHits; h++) {
-          const hit = lineScratch[h];
-          if (hit === undefined) {
-            continue;
+        for (let b = 0; b < beamCount; b++) {
+          const offsetRad = beamCount > 1 ? (b / (beamCount - 1) - 0.5) * fanSpanRad : 0;
+          const beamAngle = baseAngle + offsetRad;
+          const cosA = Math.cos(beamAngle);
+          const sinA = Math.sin(beamAngle);
+          lineScratch.length = 0;
+          for (let j = 0; j < enemies.length; j++) {
+            const other = enemies[j];
+            if (other === undefined || !other.alive) {
+              continue;
+            }
+            const proj = other.x * cosA + other.y * sinA;
+            if (proj < 0 || proj > range) {
+              continue;
+            }
+            const perp = Math.abs(-other.x * sinA + other.y * cosA);
+            if (perp <= RAY_HIT_RADIUS) {
+              lineScratch.push(other);
+            }
           }
-          lineScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd) * (1 + h * ramp);
+          if (lineScratch.length > 1) {
+            lineScratch.sort((a, b2) => a.x - b2.x || a.id - b2.id);
+          }
+          const maxHits = Math.min(effectivePierce, lineScratch.length);
+          for (let h = 0; h < maxHits; h++) {
+            const hit = lineScratch[h];
+            if (hit === undefined) {
+              continue;
+            }
+            lineScore += enemyThreatScore(hit, 'ace', mods, nextShotIsOdd) * (1 + h * ramp);
+          }
         }
         if (lineScore > bestLineScore) {
           bestLineScore = lineScore;
@@ -1700,8 +1755,8 @@ function selectTargetForTurret(
         if (e === undefined || !e.alive || !isWithinTurretRange(e, range)) {
           continue;
         }
-        const closeThreshold = e.def.speed >= 100 ? 200 : 140;
-        if (e.def.attackRange <= 40 && e.x <= closeThreshold) {
+        const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 200 : 140;
+        if (e.stopRange <= 40 && e.x <= closeThreshold) {
           hasImminentMelee = true;
           break;
         }
@@ -1712,16 +1767,16 @@ function selectTargetForTurret(
         if (cand === undefined || !cand.alive || !isWithinTurretRange(cand, range)) {
           continue;
         }
-        const candCloseThreshold = cand.def.speed >= 100 ? 200 : 140;
-        const candIsImminent = cand.def.attackRange <= 40 && cand.x <= candCloseThreshold;
+        const candCloseThreshold = getLiveEnemySpeed(cand) >= 100 ? 200 : 140;
+        const candIsImminent = cand.stopRange <= 40 && cand.x <= candCloseThreshold;
         if (hasImminentMelee && !candIsImminent) {
           continue;
         }
 
         const candSnare = cand.snareTimer > 0 ? cand.snareSpeedMult : 1;
         const predX = Math.max(
-          cand.def.attackRange,
-          cand.x - cand.def.speed * speedMult * candSnare * discreteFuseSec,
+          cand.stopRange,
+          cand.x - getLiveEnemySpeed(cand) * speedMult * candSnare * discreteFuseSec,
         );
         const predY = cand.y;
 
@@ -1748,9 +1803,9 @@ function selectTargetForTurret(
             continue;
           }
           const otherSnare = other.snareTimer > 0 ? other.snareSpeedMult : 1;
-          const otherSpeed = other.def.speed * speedMult * otherSnare;
+          const otherSpeed = getLiveEnemySpeed(other) * speedMult * otherSnare;
           const ox = Math.max(
-            other.def.attackRange,
+            other.stopRange,
             other.x - otherSpeed * discreteFuseSec,
           );
           const dist = Math.hypot(ox - predX, other.y - predY);
@@ -1782,6 +1837,18 @@ function selectTargetForTurret(
 
     case 'breach_scatter': {
       const halfConeRad = ((turret.stats.spreadDeg + mods.spreadAddDeg) * 0.5) * DEG_TO_RAD;
+      let hasImminentMelee = false;
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e === undefined || !e.alive || !isWithinTurretRange(e, range)) {
+          continue;
+        }
+        const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 250 : 190;
+        if (e.stopRange <= 40 && e.x <= closeThreshold) {
+          hasImminentMelee = true;
+          break;
+        }
+      }
       let bestConeScore = -Infinity;
       for (let i = 0; i < enemies.length; i++) {
         const cand = enemies[i];
@@ -1790,6 +1857,7 @@ function selectTargetForTurret(
         }
         const candAngle = Math.atan2(cand.y, cand.x);
         let coneScore = 0;
+        let coversImminent = false;
         for (let j = 0; j < enemies.length; j++) {
           const other = enemies[j];
           if (other === undefined || !other.alive || other.x > range) {
@@ -1803,11 +1871,28 @@ function selectTargetForTurret(
           const targetAngularRadius = Math.atan2(RAY_HIT_RADIUS, Math.max(1, dist));
           if (angDiff <= halfConeRad + targetAngularRadius) {
             const distMult = computeDistanceDamageMult(dist, turret.stats);
-            const isAttacking = other.x <= other.def.attackRange + 20;
+            const canOtherAttack = other.tidebringer === undefined || other.stopRange === 0;
+            const isAttacking = canOtherAttack && other.x <= other.stopRange + 20;
+            const closeThreshold = getLiveEnemySpeed(other) >= 100 ? 250 : 190;
+            const isImminent = other.stopRange <= 40 && other.x <= closeThreshold;
+            if (isImminent) {
+              coversImminent = true;
+            }
             const isSpitter = other.def.archetype === 'spitter';
-            const weight = isAttacking ? 1.4 : isSpitter ? Math.max(1.0, distMult) : distMult;
-            coneScore += enemyThreatScore(other, 'ace', mods, nextShotIsOdd) * weight;
+            // Center pellets overlap densely on close targets; weight by distMult^2 so distant crawlers don't pull aim off front-line targets
+            const weight = isAttacking
+              ? 2.8
+              : isImminent
+                ? 2.2
+                : isSpitter
+                  ? Math.max(1.0, distMult)
+                  : distMult * distMult;
+            const centerBonus = other.id === cand.id ? 1.25 : 1.0;
+            coneScore += enemyThreatScore(other, 'ace', mods, nextShotIsOdd) * weight * centerBonus;
           }
+        }
+        if (hasImminentMelee && !coversImminent) {
+          coneScore *= 0.25;
         }
         if (coneScore > bestConeScore) {
           bestConeScore = coneScore;
@@ -1835,8 +1920,8 @@ function selectTargetForTurret(
         if (e === undefined || !e.alive || !isWithinTurretRange(e, range)) {
           continue;
         }
-        const closeThreshold = e.def.speed >= 100 ? 220 : 140;
-        if (e.def.attackRange <= 40 && e.x <= closeThreshold) {
+        const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 220 : 140;
+        if (e.stopRange <= 40 && e.x <= closeThreshold) {
           hasImminentMelee = true;
           break;
         }
@@ -1848,8 +1933,8 @@ function selectTargetForTurret(
           continue;
         }
         if (hasImminentMelee) {
-          const candCloseThreshold = cand.def.speed >= 100 ? 220 : 140;
-          if (!(cand.def.attackRange <= 40 && cand.x <= candCloseThreshold)) {
+          const candCloseThreshold = getLiveEnemySpeed(cand) >= 100 ? 220 : 140;
+          if (!(cand.stopRange <= 40 && cand.x <= candCloseThreshold)) {
             continue;
           }
         }
@@ -1880,8 +1965,8 @@ function selectTargetForTurret(
           }
           const otherSnare = other.snareTimer > 0 ? other.snareSpeedMult : 1;
           const predX = Math.max(
-            other.def.attackRange,
-            other.x - other.def.speed * speedMult * otherSnare * fuse,
+            other.stopRange,
+            other.x - getLiveEnemySpeed(other) * speedMult * otherSnare * fuse,
           );
           const rProj = predX * cosA + other.y * sinA;
           if (rProj >= 0 && rProj <= apexDist + bladeRadius) {
@@ -1975,6 +2060,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     }
     if (splitterDef === undefined && ash.archetype === 'splitter') {
       splitterDef = ash;
+    }
+  }
+  const tidebringerByTide = new Map<number, TidebringerDef>();
+  if (data.tidebringers !== undefined) {
+    for (const tb of data.tidebringers) {
+      tidebringerByTide.set(tb.tideNumber, tb);
     }
   }
 
@@ -2160,7 +2251,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let tideElapsed = 0;
     let heat = 0;
     let overheatLockTimer = 0;
+    let lockCutRemainingThisOverheat = 0;
+    let inOverheatBlastResolution = false;
     let fireCooldown = 0;
+    let hasFiredThisTide = false;
     let isHeatVenting = false;
     let isManualVenting = false;
     let isColdBoreCooling = false;
@@ -2174,6 +2268,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let salvoShotIndex = 0;
     let tideOffspringStacks = 0;
     let killVentBudget = mods.killHeatRefundMaxPerSec;
+    const tidebringerDef = tidebringerByTide.get(tide.tideNumber);
+    let tidebringerSpawned = false;
 
     const effectiveSpawnYLimit = SPAWN_Y_LIMIT * mods.spawnWidthMult;
 
@@ -2193,7 +2289,127 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         snareSpeedMult: 1,
         isOffspring,
         alive: true,
+        tbPhaseIdx: 0,
+        tbStaggerTimer: 0,
+        tbSummonTimer: 0,
+        tbSummonsUsed: 0,
+        tbPressureTimer: 0,
+        tbTelegraphTimer: 0,
+        tbSurgeTimer: 0,
+        shieldDamageReduction: def.shieldDamageReduction,
+        knockbackResist: def.knockbackResist,
+        moveSpeedBase: def.speed,
+        stopRange: def.attackRange,
       });
+    };
+
+    const spawnTidebringer = (tb: TidebringerDef): void => {
+      const p0 = tb.phases[0];
+      const scaledHp = tb.baseHp * tide.hpScale * mods.enemyHpMult;
+      const scaledShield = scaledHp * p0.shieldGrantRatio;
+      const synthDef: AshlingDef = {
+        id: tb.id,
+        name: tb.name,
+        archetype: 'armored',
+        hp: tb.baseHp,
+        shield: tb.baseHp * p0.shieldGrantRatio,
+        shieldDamageReduction: p0.shieldDamageReduction,
+        speed: p0.speed,
+        contactDamage: tb.contactDamage,
+        attackRange: p0.stopRange,
+        attackCooldownSec: tb.attackCooldownSec,
+        armorHardness: p0.armorHardness,
+        knockbackResist: p0.knockbackResist,
+        threatWeight: tb.threatWeight,
+      };
+      const pressureInterval =
+        p0.pressure !== undefined && 'intervalSec' in p0.pressure ? p0.pressure.intervalSec : 0;
+      enemies.push({
+        id: nextEnemyId++,
+        def: synthDef,
+        x: ROAD_LENGTH,
+        y: 0,
+        hp: scaledHp,
+        maxHp: scaledHp,
+        shield: scaledShield,
+        attackTimer: tb.attackCooldownSec * 0.5,
+        snareTimer: 0,
+        snareSpeedMult: 1,
+        isOffspring: false,
+        alive: true,
+        tidebringer: tb,
+        tbPhaseIdx: 0,
+        tbStaggerTimer: p0.transitionStaggerSec,
+        tbSummonTimer: p0.summon !== undefined ? p0.summon.intervalSec : 0,
+        tbSummonsUsed: 0,
+        tbPressureTimer: pressureInterval,
+        tbTelegraphTimer: 0,
+        tbSurgeTimer: 0,
+        shieldDamageReduction: p0.shieldDamageReduction,
+        knockbackResist: p0.knockbackResist,
+        moveSpeedBase: p0.speed,
+        stopRange: p0.stopRange,
+      });
+      if (p0.summon !== undefined && p0.summon.onEnterCount > 0) {
+        const escortDef = ashlingById.get(p0.summon.ashlingId);
+        if (escortDef !== undefined) {
+          for (let s = 0; s < p0.summon.onEnterCount; s++) {
+            const side = s % 2 === 0 ? -1 : 1;
+            const sy = clamp(side * p0.summon.flankOffset, -CORRIDOR_HALF_WIDTH, CORRIDOR_HALF_WIDTH);
+            spawnEnemy(escortDef, ROAD_LENGTH, sy, false);
+          }
+          enemies[enemies.length - 1 - p0.summon.onEnterCount]!.tbSummonsUsed += p0.summon.onEnterCount;
+        }
+      }
+    };
+
+    const tryAdvanceTidebringerPhase = (target: ActiveEnemy): void => {
+      const tb = target.tidebringer;
+      if (tb === undefined || target.tbPhaseIdx + 1 >= tb.phases.length) {
+        return;
+      }
+      const nextPhase = tb.phases[target.tbPhaseIdx + 1];
+      if (nextPhase === undefined) {
+        return;
+      }
+      const thresholdHp = target.maxHp * nextPhase.hpThresholdRatio;
+      if (target.hp > thresholdHp) {
+        return;
+      }
+      // Strict phase-threshold HP clamp so single massive crit cannot skip Phase 2
+      target.hp = Math.max(1e-6, thresholdHp);
+      target.tbPhaseIdx += 1;
+      target.shield = target.maxHp * nextPhase.shieldGrantRatio;
+      target.shieldDamageReduction = nextPhase.shieldDamageReduction;
+      target.knockbackResist = nextPhase.knockbackResist;
+      target.moveSpeedBase = nextPhase.speed;
+      target.stopRange = nextPhase.stopRange;
+      target.tbStaggerTimer = nextPhase.transitionStaggerSec;
+      target.tbSummonsUsed = 0;
+      target.tbSummonTimer = nextPhase.summon !== undefined ? nextPhase.summon.intervalSec : 0;
+      target.tbPressureTimer =
+        nextPhase.pressure !== undefined && 'intervalSec' in nextPhase.pressure
+          ? nextPhase.pressure.intervalSec
+          : 0;
+      target.tbTelegraphTimer = 0;
+      target.tbSurgeTimer = 0;
+
+      if (nextPhase.summon !== undefined && nextPhase.summon.onEnterCount > 0) {
+        const escortDef = ashlingById.get(nextPhase.summon.ashlingId);
+        if (escortDef !== undefined) {
+          const toSpawn = Math.min(nextPhase.summon.onEnterCount, nextPhase.summon.maxTotalSummons);
+          for (let s = 0; s < toSpawn; s++) {
+            const side = s % 2 === 0 ? -1 : 1;
+            const sy = clamp(
+              target.y + side * nextPhase.summon.flankOffset,
+              -CORRIDOR_HALF_WIDTH,
+              CORRIDOR_HALF_WIDTH,
+            );
+            spawnEnemy(escortDef, target.x, sy, false);
+          }
+          target.tbSummonsUsed += toSpawn;
+        }
+      }
     };
 
     const applyDamage = (
@@ -2210,6 +2426,27 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         return 0;
       }
       let dmg = rawDamage;
+      // Tidebringer escort_bulwark aura mitigates damage dealt to nearby non-Tidebringer Ashlings
+      if (target.tidebringer === undefined && tidebringerSpawned) {
+        let bestBulwarkDr = 0;
+        for (let b = 0; b < enemies.length; b++) {
+          const boss = enemies[b];
+          if (boss === undefined || !boss.alive || boss.tidebringer === undefined) {
+            continue;
+          }
+          const phase = boss.tidebringer.phases[boss.tbPhaseIdx];
+          if (phase?.pressure?.kind === 'escort_bulwark') {
+            if (Math.hypot(target.x - boss.x, target.y - boss.y) <= phase.pressure.auraRadius) {
+              if (phase.pressure.escortDamageReduction > bestBulwarkDr) {
+                bestBulwarkDr = phase.pressure.escortDamageReduction;
+              }
+            }
+          }
+        }
+        if (bestBulwarkDr > 0) {
+          dmg *= 1 - bestBulwarkDr;
+        }
+      }
       if (canCrit) {
         const critChance = clamp(
           turret.stats.critChance +
@@ -2229,7 +2466,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       let dealt = 0;
       let shieldBroken = false;
       if (target.shield > 0) {
-        const effectiveReduction = target.def.shieldDamageReduction * (1 - clamp(armorShred, 0, 1));
+        const effectiveReduction = target.shieldDamageReduction * (1 - clamp(armorShred, 0, 1));
         const mitigated = dmg * (1 - effectiveReduction);
         if (mitigated < target.shield) {
           target.shield -= mitigated;
@@ -2246,6 +2483,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       } else {
         target.hp -= dmg;
         dealt = dmg;
+      }
+
+      if (target.tidebringer !== undefined && target.hp > 0) {
+        tryAdvanceTidebringerPhase(target);
+      } else if (target.tidebringer !== undefined && target.tbPhaseIdx + 1 < target.tidebringer.phases.length) {
+        tryAdvanceTidebringerPhase(target);
       }
 
       if (isBurn) {
@@ -2276,7 +2519,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
       if (target.hp > 0) {
         if (knockback > 0) {
-          const push = knockback * (1 - clamp(target.def.knockbackResist, 0, 1));
+          const push = knockback * (1 - clamp(target.knockbackResist, 0, 1));
           if (push > 0) {
             target.x = Math.min(ROAD_LENGTH, target.x + push);
           }
@@ -2288,13 +2531,20 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
         if (mods.hasKillHeatVent) {
           if (overheatLockTimer > 0) {
-            const cut = Math.min(overheatLockTimer, mods.killOverheatLockCutSec);
-            overheatLockTimer -= cut;
-            telemetry.lockSecShavedOnKill += cut;
-            if (overheatLockTimer <= 1e-9) {
-              overheatLockTimer = 0;
-              heat = 0;
-              fireCooldown = 0;
+            if (!inOverheatBlastResolution && lockCutRemainingThisOverheat > 1e-9) {
+              const cut = Math.min(
+                overheatLockTimer,
+                mods.killOverheatLockCutSec,
+                lockCutRemainingThisOverheat,
+              );
+              overheatLockTimer -= cut;
+              lockCutRemainingThisOverheat = Math.max(0, lockCutRemainingThisOverheat - cut);
+              telemetry.lockSecShavedOnKill += cut;
+              if (overheatLockTimer <= 1e-9) {
+                overheatLockTimer = 0;
+                heat = 0;
+                fireCooldown = 0;
+              }
             }
           } else {
             const vented = Math.min(heat, mods.killHeatRefund, killVentBudget);
@@ -2493,7 +2743,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
     const triggerOverheat = (): void => {
       heat = effectiveHeatMax;
-      overheatLockTimer = turret.stats.overheatLockSec + mods.shockwaveExtraLockSec;
+      const totalLockSec = turret.stats.overheatLockSec + mods.shockwaveExtraLockSec;
+      overheatLockTimer = totalLockSec;
+      lockCutRemainingThisOverheat = totalLockSec * mods.killOverheatLockCutMaxRatio;
       isHeatVenting = false;
       isManualVenting = false;
       isColdBoreCooling = false;
@@ -2520,13 +2772,18 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         const dmg = mods.shockwaveDamage * (1 + activeOverclockDamageBonus);
         const shred = Math.min(1, mods.shockwaveArmorShred + activeOverclockArmorShredBonus);
         const shockKb = mods.shockwaveKnockback * mods.snareKnockbackMult;
-        for (let i = 0; i < snapshotLen; i++) {
-          const e = enemies[i];
-          if (e === undefined || !e.alive || e.x > mods.shockwaveRadius) {
-            continue;
+        inOverheatBlastResolution = true;
+        try {
+          for (let i = 0; i < snapshotLen; i++) {
+            const e = enemies[i];
+            if (e === undefined || !e.alive || e.x > mods.shockwaveRadius) {
+              continue;
+            }
+            telemetry.shockwaveHits += 1;
+            applyDamage(e, dmg, shred, shockKb, false, false);
           }
-          telemetry.shockwaveHits += 1;
-          applyDamage(e, dmg, shred, shockKb, false, false);
+        } finally {
+          inOverheatBlastResolution = false;
         }
       }
     };
@@ -2560,6 +2817,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         );
         nextSpawnIdx += 1;
       }
+      if (
+        tidebringerDef !== undefined &&
+        !tidebringerSpawned &&
+        tideElapsed + 1e-9 >= tidebringerDef.spawnDelaySec / mods.wagerSpawnRateMult
+      ) {
+        tidebringerSpawned = true;
+        spawnTidebringer(tidebringerDef);
+      }
 
       // 1b. Aegis recharge tick before enemy attacks (symmetric for Step 2 hits & Step 6 overheat self-damage)
       if (mods.hasAegisPlate && !aegisReady) {
@@ -2570,24 +2835,136 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
       }
 
-      // 2. Enemy movement & hull attacks
+      // 2. Enemy movement, Tidebringer phase mechanics & hull attacks
       const enemyCountMove = enemies.length;
       for (let i = 0; i < enemyCountMove; i++) {
         const e = enemies[i];
         if (e === undefined || !e.alive) {
           continue;
         }
-        let moveSpeed = e.def.speed * mods.enemySpeedMult;
+        if (e.tidebringer !== undefined) {
+          const tbPhase = e.tidebringer.phases[e.tbPhaseIdx];
+          if (e.tbStaggerTimer > 0) {
+            e.tbStaggerTimer = Math.max(0, e.tbStaggerTimer - DT);
+            continue;
+          }
+          if (tbPhase !== undefined) {
+            // Periodic summons
+            if (
+              tbPhase.summon !== undefined &&
+              tbPhase.summon.periodicCount > 0 &&
+              e.tbSummonsUsed < tbPhase.summon.maxTotalSummons
+            ) {
+              e.tbSummonTimer -= DT;
+              if (e.tbSummonTimer <= 1e-9) {
+                e.tbSummonTimer += tbPhase.summon.intervalSec;
+                const escortDef = ashlingById.get(tbPhase.summon.ashlingId);
+                if (escortDef !== undefined) {
+                  const batch = Math.min(
+                    tbPhase.summon.periodicCount,
+                    tbPhase.summon.maxTotalSummons - e.tbSummonsUsed,
+                  );
+                  for (let s = 0; s < batch; s++) {
+                    const side = (e.tbSummonsUsed + s) % 2 === 0 ? -1 : 1;
+                    const sy = clamp(
+                      e.y + side * tbPhase.summon.flankOffset,
+                      -CORRIDOR_HALF_WIDTH,
+                      CORRIDOR_HALF_WIDTH,
+                    );
+                    spawnEnemy(escortDef, e.x, sy, false);
+                  }
+                  e.tbSummonsUsed += batch;
+                }
+              }
+            }
+
+            // Phase oppression mechanic (heat_flare / lunge_surge / ranged_barrage)
+            const pr = tbPhase.pressure;
+            if (pr !== undefined) {
+              if (pr.kind === 'lunge_surge' && e.tbSurgeTimer > 0) {
+                e.tbSurgeTimer = Math.max(0, e.tbSurgeTimer - DT);
+                if (e.tbSurgeTimer <= 1e-9) {
+                  e.tbSurgeTimer = 0;
+                  e.knockbackResist = tbPhase.knockbackResist;
+                }
+              } else if (e.tbTelegraphTimer > 0) {
+                e.tbTelegraphTimer -= DT;
+                if (e.tbTelegraphTimer <= 1e-9) {
+                  e.tbTelegraphTimer = 0;
+                  if (pr.kind === 'heat_flare') {
+                    if (overheatLockTimer <= 0) {
+                      heat += pr.turretHeatAdd;
+                      if (heat >= effectiveHeatMax) {
+                        triggerOverheat();
+                        if (hp <= 0) {
+                          break;
+                        }
+                      }
+                    }
+                  } else if (pr.kind === 'lunge_surge') {
+                    e.tbSurgeTimer = pr.durationSec;
+                    e.knockbackResist = pr.surgeKnockbackResist;
+                  } else if (pr.kind === 'ranged_barrage' && e.x <= pr.range + 1e-6) {
+                    const barrageRaw =
+                      pr.projectileCount *
+                      pr.damagePerHit *
+                      mods.breachIncomingDamageMult *
+                      mods.allIncomingDamageMult;
+                    if (aegisReady) {
+                      aegisReady = false;
+                      timeSinceHullDamaged = 0;
+                      telemetry.aegisBlocks += 1;
+                    } else {
+                      timeSinceHullDamaged = 0;
+                      let rem = barrageRaw;
+                      if (barrier > 0) {
+                        const abs = Math.min(barrier, rem);
+                        barrier -= abs;
+                        rem -= abs;
+                      }
+                      if (rem > 0) {
+                        hp = Math.max(0, hp - rem);
+                        breachedThisTide = true;
+                        telemetry.hullDamageTaken += rem;
+                        if (hp <= 0) {
+                          break;
+                        }
+                      }
+                    }
+                  }
+                }
+              } else if (
+                pr.kind === 'heat_flare' ||
+                pr.kind === 'lunge_surge' ||
+                pr.kind === 'ranged_barrage'
+              ) {
+                e.tbPressureTimer -= DT;
+                if (e.tbPressureTimer <= 1e-9) {
+                  const activeSpan =
+                    pr.kind === 'lunge_surge' ? pr.telegraphSec + pr.durationSec : pr.telegraphSec;
+                  e.tbPressureTimer += Math.max(0, pr.intervalSec - activeSpan);
+                  e.tbTelegraphTimer = pr.telegraphSec;
+                }
+              }
+            }
+          }
+        }
+
+        let moveSpeed = getLiveEnemySpeed(e) * mods.enemySpeedMult;
         if (e.snareTimer > 0) {
-          moveSpeed *= e.snareSpeedMult;
+          // Heavy armor (high knockbackResist) partially resists snare slow by 50% of its knockbackResist
+          const snareResist = clamp(e.knockbackResist, 0, 1) * 0.5;
+          const effectiveSnareMult = 1 - (1 - e.snareSpeedMult) * (1 - snareResist);
+          moveSpeed *= effectiveSnareMult;
           e.snareTimer = Math.max(0, e.snareTimer - DT);
           if (e.snareTimer === 0) {
             e.snareSpeedMult = 1;
           }
         }
-        if (e.x > e.def.attackRange) {
-          e.x = Math.max(e.def.attackRange, e.x - moveSpeed * DT);
-        } else {
+        const effectiveStopRange = e.stopRange;
+        if (e.x > effectiveStopRange) {
+          e.x = Math.max(effectiveStopRange, e.x - moveSpeed * DT);
+        } else if (e.tidebringer === undefined || effectiveStopRange === 0) {
           e.attackTimer -= DT;
           if (e.attackTimer <= 1e-9) {
             e.attackTimer += e.def.attackCooldownSec;
@@ -2849,7 +3226,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
           }
           if (bestTickDmg > 0) {
-            applyDamage(e, bestTickDmg, bestShred, 0, false, true);
+            let burnTickDmg = bestTickDmg * mods.snareDirectDamageMult;
+            if (mods.hasCorpseShrapnel && e.hp / e.maxHp > mods.corpseHealthyThreshold) {
+              burnTickDmg *= mods.corpseHealthyDamageMult;
+            }
+            applyDamage(e, burnTickDmg, bestShred, 0, false, true);
           }
         }
         let zoneWrite = 0;
@@ -2907,8 +3288,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             continue;
           }
           livingCount += 1;
-          if (e.def.speed > maxLivingSpeed) {
-            maxLivingSpeed = e.def.speed;
+          const liveSpeed = getLiveEnemySpeed(e);
+          if (liveSpeed > maxLivingSpeed) {
+            maxLivingSpeed = liveSpeed;
           }
           if (isWithinTurretRange(e, turret.stats.range)) {
             hasTargetInRange = true;
@@ -2916,7 +3298,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           if (e.x < nearestX) {
             nearestX = e.x;
           }
-          if (e.def.attackRange <= 40 && e.x <= e.def.attackRange + 8) {
+          if ((e.tidebringer === undefined || e.stopRange === 0) && e.stopRange <= 40 && e.x <= e.stopRange + 8) {
             attackingNow = true;
           }
           if (e.def.archetype === 'spitter' && isWithinTurretRange(e, turret.stats.range)) {
@@ -2970,18 +3352,33 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               isHeatVenting = false;
             }
 
+            const safeToFarmBarrier =
+              !spitterInRange &&
+              ((livingCount <= 8 && nearestX > 360) || (livingCount <= 14 && nearestX > 560));
+            const rideVentForBarrier =
+              isHeatVenting &&
+              !spitterInRange &&
+              livingCount <= 14 &&
+              nearestX > 340 &&
+              barrier < mods.ventBarrierGrant * 0.6;
+            const safeSparseBarrierRescue =
+              livingCount <= 4 &&
+              barrier <= 0 &&
+              ventArmed &&
+              (wouldOverheatNextShot || isManualVenting);
             if (
               mods.hasManualVentBarrier &&
-              barrier < mods.ventBarrierMax &&
               ventArmed &&
-              nearestX > 260
+              nearestX > 260 &&
+              ((safeToFarmBarrier && barrier < mods.ventBarrierGrant * 0.5) ||
+                rideVentForBarrier ||
+                safeSparseBarrierRescue)
             ) {
               const ventStopHeat = Math.max(
                 mods.ventBarrierMinPeakHeat,
-                Math.min(72, HEAT_MAX - estShotHeatPct - 4),
+                Math.min(mods.ventBarrierMinPeakHeat + 4, HEAT_MAX - estShotHeatPct - 4),
               );
-              const safeToFarmBarrier = !spitterInRange && (livingCount <= 22 || nearestX > 420);
-              if ((safeToFarmBarrier && heatPct >= ventStopHeat) || wouldOverheatNextShot) {
+              if (heatPct >= ventStopHeat || rideVentForBarrier || safeSparseBarrierRescue) {
                 isManualVenting = true;
               }
             } else {
@@ -2990,9 +3387,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
             const coldSafeDist = profile === 'ace' ? 250 : 280;
             if (mods.hasColdBore && !spitterInRange && nearestX > coldSafeDist) {
+              const coldResumeFloor = Math.min(
+                mods.coldBoreColdThreshold * 0.72,
+                Math.max(4, mods.coldBoreColdThreshold - estShotHeatPct * 0.45),
+              );
               if (heatPct >= mods.coldBoreColdThreshold) {
                 isColdBoreCooling = true;
-              } else if (isColdBoreCooling && heatPct <= mods.coldBoreColdThreshold * 0.65) {
+              } else if (isColdBoreCooling && heatPct <= coldResumeFloor) {
                 isColdBoreCooling = false;
               }
             } else {
@@ -3008,10 +3409,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               maxLivingSpeed <= 80 &&
               !spitterInRange;
 
+            const closeHoldFactor =
+              profile === 'ace'
+                ? livingCount >= 10
+                  ? 1.4
+                  : 1.0
+                : 1.45;
             const wantsCloseRangeHold =
               !spitterInRange &&
               turret.stats.farRangeDamageMult < 1 &&
-              nearestX > turret.stats.optimalRangeMax * (profile === 'ace' ? 1.0 : 1.45);
+              nearestX > turret.stats.optimalRangeMax * closeHoldFactor;
 
             isHoldingFire =
               isHeatVenting ||
@@ -3059,6 +3466,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
             fireCooldown += shotInterval;
             firedThisTick = true;
+            hasFiredThisTide = true;
             telemetry.shotsFired += 1;
             if (mods.hasChargeRelease) {
               telemetry.chargedShotsFired += 1;
@@ -3467,13 +3875,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           tryGrantVentBarrier();
         }
 
-        // Field repair strictly requires active hold-fire while at least one enemy is in range (never AFK spawn-wait or mid-counter-salvo)
+        // Field repair strictly requires active hold-fire after engagement (fired this tide, took hull damage, or enemy entered optimalRangeMax; blocks mawbore opener AFK healing)
+        const repairEngaged =
+          hasFiredThisTide || breachedThisTide || nearestX <= turret.stats.optimalRangeMax;
         if (
           overheatLockTimer > 0 ||
           firedThisTick ||
           firedCounterSalvoThisTick ||
           !hasTargetInRange ||
-          !isHoldingFire
+          !isHoldingFire ||
+          !repairEngaged
         ) {
           nonFiringNonOverheatSec = 0;
         } else {
@@ -3515,14 +3926,20 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
 
       // 8. Check tide clear
-      if (nextSpawnIdx >= spawnQueue.length && enemies.length === 0) {
+      const allBossesSpawned = tidebringerDef === undefined || tidebringerSpawned;
+      if (nextSpawnIdx >= spawnQueue.length && allBossesSpawned && enemies.length === 0) {
         break;
       }
 
       tideElapsed += DT;
     }
 
-    const tideCleared = hp > 0 && nextSpawnIdx >= spawnQueue.length && enemies.length === 0;
+    const tideCleared =
+      hp > 0 &&
+      nextSpawnIdx >= spawnQueue.length &&
+      (tidebringerDef === undefined || tidebringerSpawned) &&
+      enemies.length === 0;
+    const tideHullDmg = telemetry.hullDamageTaken - tideHullDmgStart;
     if (tidePeakConc > telemetry.peakConcurrent) {
       telemetry.peakConcurrent = tidePeakConc;
     }
@@ -3531,7 +3948,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       cleared: tideCleared,
       avgConcurrent: tideTicks > 0 ? tideConcSum / tideTicks : 0,
       peakConcurrent: tidePeakConc,
-      hullDamageTaken: telemetry.hullDamageTaken - tideHullDmgStart,
+      hullDamageTaken: tideHullDmg,
       durationSec: tideTicks * DT,
     });
 
@@ -3545,13 +3962,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     tidesCleared += 1;
     if (!breachedThisTide) {
       telemetry.cleanTideClears += 1;
-      if (mods.hasTideRushWager) {
-        overclockDamageBonus = mods.wagerCleanDamageBonus;
-        overclockArmorShredBonus = mods.wagerCleanArmorShredBonus;
-        extraDraftChoicesNext = mods.wagerCleanExtraDraftChoices;
-      } else {
-        extraDraftChoicesNext = 0;
-      }
+    }
+    const wagerQualified =
+      mods.hasTideRushWager &&
+      (!breachedThisTide ||
+        tideHullDmg <= effectiveMaxHp * mods.wagerCleanClearMaxHullLossRatio + 1e-9);
+    if (wagerQualified) {
+      overclockDamageBonus = mods.wagerCleanDamageBonus;
+      overclockArmorShredBonus = mods.wagerCleanArmorShredBonus;
+      extraDraftChoicesNext = mods.wagerCleanExtraDraftChoices;
     } else {
       extraDraftChoicesNext = 0;
     }
@@ -4077,6 +4496,7 @@ async function runCli(): Promise<void> {
     ashlings: dataModule.ASHLINGS,
     tides: dataModule.TIDES,
     tunings: dataModule.FIELD_TUNINGS,
+    tidebringers: dataModule.TIDEBRINGERS,
   };
 
   const t0 = performance.now();

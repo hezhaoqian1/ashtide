@@ -59,7 +59,7 @@ export const TIDES: readonly TideDef[] = [
     isEliteTide: true,
     hpScale: 1.0,
     groups: [
-      { ashlingId: 'slag-carapace', count: 2, startDelaySec: 1.0, intervalSec: 6.0 },
+      { ashlingId: 'slag-carapace', count: 1, startDelaySec: 1.0, intervalSec: 6.0 },
       { ashlingId: 'ash-dragger', count: 38, startDelaySec: 0, intervalSec: 0.12 },
       { ashlingId: 'fissure-husk', count: 5, startDelaySec: 1.5, intervalSec: 1.5 },
       { ashlingId: 'cinder-dart', count: 8, startDelaySec: 2.5, intervalSec: 0.85 },

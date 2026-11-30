@@ -658,11 +658,11 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(fastCase.bouncedVy).not.toBeNull();
     expect(fastCase.bouncedVy!).toBeGreaterThan(0);
 
-    // Case 2a: Mortar velocity (640 px/s), B in adjacent lane (353, 400) moving at 110 px/s -> must lead downward & hit cleanly
+    // Case 2a: Mortar velocity (640 px/s), B inside ricochet searchRadius * 1.15 moving at 110 px/s -> must lead downward & hit cleanly
     const mortarAdjacent = runRicochetLeadCase({
       seed: 7002,
       projectileSpeed: 640,
-      targetBx: 353,
+      targetBx: 270 + hopDx,
       targetByAtImpact: 422,
       targetBSpeed: 110,
       damage: 60,
@@ -674,12 +674,12 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     expect(mortarAdjacent.hitsOnB[0]!.damage).toBeCloseTo(60 * ricochetEff.bouncedDamageMultiplier, 3);
     expect(mortarAdjacent.bouncedVy!).toBeGreaterThan(0);
 
-    // Case 2b: Mortar velocity (640 px/s), fast sprinter inside ricochet range (345, y=452) at speed 143.14 -> strictly misses without lead!
+    // Case 2b: Mortar velocity (640 px/s), fast sprinter inside ricochet range moving at 143.14 -> strictly misses without lead!
     const mortarFast = runRicochetLeadCase({
       seed: 7003,
       projectileSpeed: 640,
-      targetBx: 345,
-      targetByAtImpact: 452,
+      targetBx: 270 + Math.floor(hopDx * 0.8),
+      targetByAtImpact: 440,
       targetBSpeed: 143.14,
       damage: 60,
     });
@@ -727,7 +727,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
           count: 1,
           spawnIntervalTicks: 1,
           startDelayTicks: 0,
-          laneX: [353],
+          laneX: [270 + hopDx],
         },
       ]),
     });
@@ -737,7 +737,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     const wallB = nearWallState.ashers.find((a) => a.kind === 'wall_runner')!;
     wallA.x = 270;
     wallA.y = 795; // hit on first tick at y = 817
-    wallB.x = 353;
+    wallB.x = 270 + hopDx;
     wallB.y = 812; // predicted y without clamp would be > 830 > DEFENSE_LINE_Y (820)
     stepSim(nearWallState, { aimX: 270, aimY: 795, holdFire: true });
     const nearWallBounced = nearWallState.projectiles.find((p) => p.bouncedCount === 1);
@@ -764,7 +764,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     const exactMortar = runRicochetLeadCase({
       seed: 7007,
       projectileSpeed: 640,
-      targetBx: 353,
+      targetBx: 270 + hopDx,
       targetByAtImpact: 400,
       targetBSpeed: 110,
       damage: 60,
@@ -779,8 +779,8 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     const equalSpeedApproaching = runRicochetLeadCase({
       seed: 7008,
       projectileSpeed: 300,
-      targetBx: 330,
-      targetByAtImpact: 340,
+      targetBx: 270 + Math.floor(hopDx * 0.65),
+      targetByAtImpact: 352,
       targetBSpeed: 300,
       damage: 25,
     });
@@ -873,7 +873,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       },
       tideProvider: makeStaticFormationTide([
         { spec: { ...DEFAULT_ASHER_SPEC, id: 'diag_a', maxHp: 500, speed: 0, radius: 17 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [270] },
-        { spec: { ...SPRINTER_ASHER_SPEC, id: 'diag_b', maxHp: 500, speed: 120, radius: 14 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [353] },
+        { spec: { ...SPRINTER_ASHER_SPEC, id: 'diag_b', maxHp: 500, speed: 120, radius: 14 }, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [270 + hopDx] },
       ]),
     });
     expect(applyUpgradeCard(diagState, 'ballistics-ricochet-edge')).toBe(true);
@@ -882,7 +882,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     const diagB = diagState.ashers.find((a) => a.kind === 'diag_b')!;
     diagA.x = 270;
     diagA.y = 795; // hit on tick 1 at (270, 817) since 600/60 = 10px >= 826 - 817 = 9px
-    diagB.x = 353;
+    diagB.x = 270 + hopDx;
     diagB.y = 814; // reaches defenseLineY=820 in tWall = 0.05s
     diagB.vx = 450; // unclamped tIntercept ~ 0.60s would send predX to ~622 (vy ~ 5.1); capped tEffective=0.05s gives predX=375.5 (vy ~ 17.1)
     stepSim(diagState, { aimX: 270, aimY: 795, holdFire: true });

@@ -134,6 +134,7 @@ export interface TideState {
   spawnedCount: number;
   killedInTide: number;
   breachedInTide: number;
+  hullLossInTide?: number;
   intermissionTicksLeft: number;
   intermissionDurationTicks: number;
   pendingUpgradeAfterClear: boolean;
@@ -154,6 +155,8 @@ export interface TurretState {
   heat: number;
   overheated: boolean;
   overheatExtraLockTicks: number;
+  overheatCycleInitialLockSec?: number;
+  overheatCycleLockCutUsedSec?: number;
   recoil: number;
   shotsFired: number;
   throttleTier: ThrottleTier;
@@ -235,6 +238,7 @@ export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮�
 
 export interface CardModifiers {
   killOverheatCutSec: number;
+  killOverheatMaxLockCutRatio: number;
   killHeatRefundMaxPerSec: number;
   killHeatRefundBudget: number;
   missingHpFireRatePer10Pct: number;
@@ -252,6 +256,7 @@ export interface CardModifiers {
   spawnRateMultiplier: number;
   enemySpeedMultiplier: number;
   breachDamageMultiplier: number;
+  cleanClearMaxHullLossRatio: number;
   cleanClearArmorShredBonus: number;
   cleanClearDamageBonus: number;
   cleanClearExtraDraftChoices: number;

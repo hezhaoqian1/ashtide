@@ -77,6 +77,8 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, t.heat);
   h = hashBool(h, t.overheated);
   h = hashInt32(h, t.overheatExtraLockTicks);
+  h = hashFloat64(h, t.overheatCycleInitialLockSec ?? 0);
+  h = hashFloat64(h, t.overheatCycleLockCutUsedSec ?? 0);
   h = hashFloat64(h, t.recoil);
   h = hashInt32(h, t.shotsFired);
   h = hashInt32(h, t.throttleTier);
@@ -110,6 +112,7 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, ts.spawnedCount);
   h = hashInt32(h, ts.killedInTide);
   h = hashInt32(h, ts.breachedInTide);
+  h = hashFloat64(h, ts.hullLossInTide ?? 0);
   h = hashInt32(h, ts.intermissionTicksLeft);
   h = hashInt32(h, ts.intermissionDurationTicks);
   h = hashBool(h, ts.pendingUpgradeAfterClear);
@@ -232,6 +235,7 @@ export function hashSimState(state: SimState): string {
 
   const cm = state.cardMods;
   h = hashFloat64(h, cm.killOverheatCutSec);
+  h = hashFloat64(h, cm.killOverheatMaxLockCutRatio);
   h = hashFloat64(h, cm.killHeatRefundMaxPerSec);
   h = hashFloat64(h, cm.killHeatRefundBudget);
   h = hashFloat64(h, cm.missingHpFireRatePer10Pct);
@@ -249,6 +253,7 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.spawnRateMultiplier);
   h = hashFloat64(h, cm.enemySpeedMultiplier);
   h = hashFloat64(h, cm.breachDamageMultiplier);
+  h = hashFloat64(h, cm.cleanClearMaxHullLossRatio);
   h = hashFloat64(h, cm.cleanClearArmorShredBonus);
   h = hashFloat64(h, cm.cleanClearDamageBonus);
   h = hashInt32(h, cm.cleanClearExtraDraftChoices);

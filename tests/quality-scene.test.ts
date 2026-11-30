@@ -3222,6 +3222,28 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(raw.turretTagLabel.text).toBe('省热 ▼');
     expect(ventSpy).toHaveBeenCalledTimes(0);
 
+    // 2b. [CodeReviewer P1] Releasing fire ([Space] cooling) after 35 ticks of hot Tier-3 firing MUST immediately flip
+    //     trend arrow to '▼' on tick 1 without a 23-tick (~383ms) stale heating ring lag!
+    s.sim.turret.heat = 20;
+    s.sim.turret.throttleTier = 3;
+    s.sim.turret.overheated = false;
+    raw.resetHeatTrendTracker();
+    ventSpy.mockClear();
+    for (let t = 0; t < 35; t += 1) {
+      const before = s.sim.turret.heat;
+      s.sim.turret.heat = Math.min(75, before + 0.8);
+      raw.recordSimHeatStep(before, false, 'combat', false, true);
+    }
+    s.renderHud();
+    expect(raw.heatTrendLabel.text).toBe('▲');
+    // Now press [Space] (isHoldingFire = false) for 1 tick of passive cooling (-16/60)
+    const heatAtRelease = s.sim.turret.heat;
+    s.sim.turret.heat = Math.max(0, heatAtRelease - s.sim.turret.spec.coolRate / 60);
+    raw.recordSimHeatStep(heatAtRelease, false, 'combat', false, false);
+    s.renderHud();
+    expect(raw.heatTrendLabel.text).toBe('▼');
+    expect(ventSpy).toHaveBeenCalledWith(false);
+
     // 3. Exhausted kill_heat_vent budget during normal passive cooling must NOT false-trigger playHeatVent(true)
     ventSpy.mockClear();
     s.sim.killHeatRefund = 2.5;

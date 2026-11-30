@@ -7697,28 +7697,32 @@ export class AshtideScene extends Phaser.Scene {
     const tickDelta = finiteHeat ? heatAfter - heatBefore : 0;
     const deltaPerSec = tickDelta * TICK_RATE;
 
-    // Maintain 32-tick zero-GC sliding window + exact net rate during sustained firing (0Hz flicker across all 6 turrets & 4 tiers)
-    const ring = this.heatDeltaRing;
-    const cap = ring.length;
-    if (this.heatDeltaRingCount < cap) {
-      ring[this.heatDeltaRingHead] = tickDelta;
-      this.heatDeltaRingSum += tickDelta;
-      this.heatDeltaRingCount += 1;
-    } else {
-      this.heatDeltaRingSum += tickDelta - ring[this.heatDeltaRingHead]!;
-      ring[this.heatDeltaRingHead] = tickDelta;
-    }
-    this.heatDeltaRingHead = (this.heatDeltaRingHead + 1) % cap;
-    if (this.heatDeltaRingHead === 0) {
-      let exactSum = 0;
-      for (let i = 0; i < this.heatDeltaRingCount; i += 1) {
-        exactSum += ring[i]!;
-      }
-      this.heatDeltaRingSum = exactSum;
-    }
+    // During sustained firing in combat, track exact cardMods-aware net thermal rate (0Hz flicker across all 6 turrets & 4 tiers)
+    // and keep heatDeltaRing clear so releasing fire ([Space] / intermission) immediately flips to ▼ on tick 1 without 380ms lag!
     if (isHoldingFire && !turret.overheated && phaseNow === 'combat' && finiteHeat) {
+      this.heatDeltaRingCount = 0;
+      this.heatDeltaRingHead = 0;
+      this.heatDeltaRingSum = 0;
       this.smoothedHeatDeltaPerSec = this.computeEffectiveNetHeatPerSec();
     } else {
+      const ring = this.heatDeltaRing;
+      const cap = ring.length;
+      if (this.heatDeltaRingCount < cap) {
+        ring[this.heatDeltaRingHead] = tickDelta;
+        this.heatDeltaRingSum += tickDelta;
+        this.heatDeltaRingCount += 1;
+      } else {
+        this.heatDeltaRingSum += tickDelta - ring[this.heatDeltaRingHead]!;
+        ring[this.heatDeltaRingHead] = tickDelta;
+      }
+      this.heatDeltaRingHead = (this.heatDeltaRingHead + 1) % cap;
+      if (this.heatDeltaRingHead === 0) {
+        let exactSum = 0;
+        for (let i = 0; i < this.heatDeltaRingCount; i += 1) {
+          exactSum += ring[i]!;
+        }
+        this.heatDeltaRingSum = exactSum;
+      }
       this.smoothedHeatDeltaPerSec =
         this.heatDeltaRingCount > 0 && Number.isFinite(this.heatDeltaRingSum)
           ? (this.heatDeltaRingSum / this.heatDeltaRingCount) * TICK_RATE
@@ -7767,6 +7771,9 @@ export class AshtideScene extends Phaser.Scene {
     // Mirrors src/sim/engine.ts (fireTurretVolley + stepTurret passive cooling) including live cardMods
     const turret = this.sim.turret;
     const spec = turret.spec;
+    if (!Number.isFinite(spec.maxHeat) || spec.maxHeat <= 0) {
+      return 0;
+    }
     const cm = this.sim.cardMods;
     const tierSpec = getThrottleTierSpec(turret.throttleTier);
     const baseFireRate = Number.isFinite(spec.fireRate) ? clamp(spec.fireRate, 0.01, 1_000) : 0;
