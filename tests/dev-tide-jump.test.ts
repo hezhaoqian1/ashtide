@@ -834,4 +834,127 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
 
     scene.events.emit('shutdown');
   });
+
+  it('blocks Armory (open/toggle/settlement CTA) and hides armoryPill & settlement CTA during ?tide=10 and ?turret=ridgebreaker', () => {
+    for (const query of ['?tide=10', '?turret=ridgebreaker', '?tide=10&turret=ridgebreaker']) {
+      const storageMap = new Map<string, string>();
+      const mockWin = createMockWindow(query, storageMap);
+      (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+      const scene = new AshtideScene();
+      scene.create();
+      scene.update(16, 16);
+
+      const internals = scene as unknown as {
+        sim: SimState;
+        armoryOpen: boolean;
+        armoryPillLabel: { visible: boolean };
+        settlementCtaLabel: { visible: boolean };
+        overlayStats: { text: string };
+        overlayHint: { text: string };
+        isArmoryPillVisible: () => boolean;
+        openArmory: () => void;
+        toggleArmory: () => void;
+        openArmoryFromSettlement: () => void;
+      };
+
+      // Combat phase: Armory pill hidden and all Armory openers strictly blocked
+      expect(internals.isArmoryPillVisible(), query).toBe(false);
+      expect(internals.armoryPillLabel.visible, query).toBe(false);
+      internals.openArmory();
+      expect(internals.armoryOpen, `${query}: openArmory`).toBe(false);
+      internals.toggleArmory();
+      expect(internals.armoryOpen, `${query}: toggleArmory`).toBe(false);
+      internals.openArmoryFromSettlement();
+      expect(internals.armoryOpen, `${query}: openArmoryFromSettlement`).toBe(false);
+
+      // End screen (defeat): hides settlement CTA & Ash line, keeps Armory blocked, zero localStorage writes
+      internals.sim.phase = 'defeat';
+      internals.sim.summary = {
+        outcome: 'defeat',
+        finalTide: internals.sim.tide,
+        kills: internals.sim.kills,
+        score: internals.sim.score,
+        scrap: internals.sim.scrap,
+        elapsedMs: internals.sim.elapsedMs,
+      };
+      scene.update(32, 16);
+
+      expect(internals.armoryPillLabel.visible, `${query}: end armoryPill`).toBe(false);
+      expect(internals.settlementCtaLabel.visible, `${query}: end settlementCta`).toBe(false);
+      expect(internals.overlayStats.text, `${query}: end stats`).not.toContain('灰烬收益');
+      expect(internals.overlayHint.text, `${query}: end hint`).toBe('点击画布或按 R 立即重开');
+      expect(scene.getRunSettlementViewState()?.isStressMode, `${query}: settlement view`).toBe(
+        true,
+      );
+
+      internals.openArmory();
+      internals.toggleArmory();
+      internals.openArmoryFromSettlement();
+      expect(internals.armoryOpen, `${query}: end armoryOpen`).toBe(false);
+      expect(storageMap.size, `${query}: storage untouched`).toBe(0);
+
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('renders compact non-colliding tideLabel during upgrade phase under ?tide=10 while keeping normal upgrade label untouched', () => {
+    const estimateWidthPx = (text: string, fontSizePx: number): number => {
+      let units = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        units += text.charCodeAt(i) > 0xff ? 1 : 0.56;
+      }
+      return units * fontSizePx;
+    };
+
+    // 1. Dev-jump ?tide=10 in upgrade phase (both rule_card and field_tuning)
+    const devWin = createMockWindow('?tide=10');
+    (globalThis as unknown as { window: MockWindowEnv }).window = devWin;
+    const devScene = new AshtideScene();
+    devScene.create();
+
+    const devInternals = devScene as unknown as {
+      sim: SimState;
+      tideLabel: { text: string };
+      statsLabel: { text: string };
+    };
+    devInternals.sim.phase = 'upgrade';
+    devInternals.sim.activeDraftKind = 'rule_card';
+    devInternals.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: 'test', kind: 'rule_card' },
+    ];
+    devScene.update(16, 16);
+    expect(devInternals.tideLabel.text).toBe('第 10 潮·改写 [跳关 T10]');
+    const ruleRightEdge = 16 + estimateWidthPx(devInternals.tideLabel.text, 18);
+    const statsLeftEdge = 540 - 16 - estimateWidthPx(devInternals.statsLabel.text, 15);
+    expect(ruleRightEdge).toBeLessThan(statsLeftEdge - 40);
+
+    devInternals.sim.activeDraftKind = 'field_tuning';
+    devInternals.sim.upgradeChoices = [
+      { id: 'tuning-barrel-damage', name: '膛线校正', category: '野战整备', summary: 'test', kind: 'field_tuning' },
+    ];
+    devScene.update(32, 16);
+    expect(devInternals.tideLabel.text).toBe('第 10 潮·整备 [跳关 T10]');
+    const tuningRightEdge = 16 + estimateWidthPx(devInternals.tideLabel.text, 18);
+    expect(tuningRightEdge).toBeLessThan(statsLeftEdge - 40);
+    devScene.events.emit('shutdown');
+
+    // 2. Normal run (no ?tide=) keeps exact original full upgrade tideLabel
+    const normalWin = createMockWindow('');
+    (globalThis as unknown as { window: MockWindowEnv }).window = normalWin;
+    const normalScene = new AshtideScene();
+    normalScene.create();
+    const normalInternals = normalScene as unknown as {
+      sim: SimState;
+      tideLabel: { text: string };
+    };
+    normalInternals.sim.phase = 'upgrade';
+    normalInternals.sim.activeDraftKind = 'rule_card';
+    normalInternals.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: 'test', kind: 'rule_card' },
+    ];
+    normalScene.update(16, 16);
+    expect(normalInternals.tideLabel.text).toBe('第 1 潮肃清 · 规则改写');
+    normalScene.events.emit('shutdown');
+  });
 });
