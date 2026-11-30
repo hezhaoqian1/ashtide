@@ -7735,11 +7735,15 @@ export class AshtideScene extends Phaser.Scene {
               ? 0xd98632
               : flashVisible && p.color === 0xfb923c
                 ? lerpColor(0xd98632, 0xfb923c, flashIntensity)
-                : !flashVisible && isBrightSpark
-                  ? 0xd99226
-                  : p.color;
+                : !flashVisible && p.color === 0xf87171
+                  ? 0xf47070
+                  : flashVisible && p.color === 0xf87171
+                    ? lerpColor(0xf47070, 0xf87171, flashIntensity)
+                    : !flashVisible && isBrightSpark
+                      ? 0xd99226
+                      : p.color;
         // Ultra-white sparks stay <= 0.64 at 50% (R8-2) while strictly exceeding 0% lum (0.1918) for all flashIntensity > 0;
-        // Flash-OFF floor 0.68 guarantees WCAG >= 3.10:1 over #25282f for all combat sparks (0xc98a3a, 0xff6b2b, 0xd98632, 0xd99226, 0x94a3b8).
+        // Flash-OFF floor 0.68 guarantees WCAG >= 3.10:1 over #25282f for all combat sparks (0xc98a3a, 0xff6b2b, 0xd98632, 0xf47070, 0xd99226, 0x94a3b8).
         const sparkAlpha = !flashVisible
           ? p.alpha * 0.68
           : isUltraWhiteSpark

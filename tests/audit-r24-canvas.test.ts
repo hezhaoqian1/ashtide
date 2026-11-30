@@ -1007,6 +1007,49 @@ describe('R24 Canvas, Pipeline & Turret Polish Audit Regressions', () => {
       }
     }
 
+    // 3b. Containment guard: EVERY primitive in drawBurnZone (rings, veins, orbiting sparks, rising flecks)
+    // stays strictly within caller-clamped [x +/- radius, y +/- radius] across tiny/showcase/mortar radii & full fleck cycles
+    const containmentZones: readonly BurnZoneSnapshot[] = [
+      zone,
+      { x: 180, y: 210, radius: 32, remainingTicks: 90, maxTicks: 156 },
+      { x: 180, y: 232, radius: 32, remainingTicks: 90, maxTicks: 156 },
+      { x: 170, y: 253, radius: 37, remainingTicks: 90, maxTicks: 156 },
+      { x: 156, y: 278, radius: 60, remainingTicks: 90, maxTicks: 156 },
+      { x: 180, y: 218, radius: 4, remainingTicks: 90, maxTicks: 156 },
+      { x: 180, y: 217, radius: 3, remainingTicks: 90, maxTicks: 156 },
+      { x: 180, y: 216, radius: 1.5, remainingTicks: 90, maxTicks: 156 },
+      { x: 180, y: 215, radius: 0.25, remainingTicks: 90, maxTicks: 156 },
+    ];
+    for (const testZone of containmentZones) {
+      for (const sampleTimeMs of [0, 400, 420, 950, 1480, 2096]) {
+        const gBounds = new StrictGraphicsSpy();
+        drawBurnZone(gBounds, testZone, true, 1.0, sampleTimeMs);
+        expect(gBounds.triangles.length).toBeGreaterThan(80);
+        for (const tri of gBounds.triangles) {
+          for (const vx of [tri.x0, tri.x1, tri.x2]) {
+            expect(
+              vx,
+              `burnZone r=${testZone.radius} t=${sampleTimeMs} vertex x=${vx} escaped left bound`,
+            ).toBeGreaterThanOrEqual(testZone.x - testZone.radius - 1e-6);
+            expect(
+              vx,
+              `burnZone r=${testZone.radius} t=${sampleTimeMs} vertex x=${vx} escaped right bound`,
+            ).toBeLessThanOrEqual(testZone.x + testZone.radius + 1e-6);
+          }
+          for (const vy of [tri.y0, tri.y1, tri.y2]) {
+            expect(
+              vy,
+              `burnZone r=${testZone.radius} t=${sampleTimeMs} vertex y=${vy} escaped top bound`,
+            ).toBeGreaterThanOrEqual(testZone.y - testZone.radius - 1e-6);
+            expect(
+              vy,
+              `burnZone r=${testZone.radius} t=${sampleTimeMs} vertex y=${vy} escaped bottom bound`,
+            ).toBeLessThanOrEqual(testZone.y + testZone.radius + 1e-6);
+          }
+        }
+      }
+    }
+
     // 4. Zero per-frame heap allocation & zero forbidden stroke/earcut calls in drawBurnZone source
     const visualsSrc = readFileSync(resolve(process.cwd(), 'src/render/turretVisuals.ts'), 'utf8');
     const burnStart = visualsSrc.indexOf('export function drawBurnZone(');
