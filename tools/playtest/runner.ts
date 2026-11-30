@@ -155,8 +155,16 @@ export interface GitProvenanceMetadata {
 
 function runGitCapture(projectRoot: string, args: readonly string[]): string | null {
   try {
+    // [R26-2.1] Strip ambient git-hook env vars so running inside pre-commit/pre-push hooks
+    // never redirects provenance probes away from projectRoot.
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanEnv['GIT_DIR'];
+    delete cleanEnv['GIT_WORK_TREE'];
+    delete cleanEnv['GIT_INDEX_FILE'];
+    delete cleanEnv['GIT_COMMON_DIR'];
     const res = spawnSync('git', args, {
       cwd: projectRoot,
+      env: cleanEnv,
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5_000,
@@ -760,20 +768,27 @@ async function executeIsolatedChromeRun(
     const workStats = computePercentiles(rawResult.frameWorkMs);
     const combatRafStats = computePercentiles(rawResult.combatRafDtMs ?? []);
     const combatWorkStats = computePercentiles(rawResult.combatFrameWorkMs ?? []);
+    const simActiveCombatWorkStats = computePercentiles(
+      rawResult.simActiveCombatFrameWorkMs ?? rawResult.combatFrameWorkMs ?? [],
+    );
 
     const perfByTide: Record<string, TidePerfSlice> = {};
     const tideKeys = Array.from(
       new Set([
         ...Object.keys(rawResult.combatFrameWorkByTide ?? {}),
+        ...Object.keys(rawResult.simActiveCombatFrameWorkByTide ?? {}),
         ...Object.keys(rawResult.peakConcurrentByTide ?? {}),
       ]),
     ).sort((a, b) => Number(a) - Number(b));
     for (let i = 0; i < tideKeys.length; i += 1) {
       const key = tideKeys[i]!;
       const samples = rawResult.combatFrameWorkByTide?.[key] ?? [];
+      const activeSamples = rawResult.simActiveCombatFrameWorkByTide?.[key] ?? samples;
       perfByTide[key] = {
         combatFrames: samples.length,
         frameWorkMs: computePercentiles(samples),
+        simActiveCombatFrames: activeSamples.length,
+        simActiveFrameWorkMs: computePercentiles(activeSamples),
         peakConcurrent: rawResult.peakConcurrentByTide[key] ?? 0,
       };
     }
@@ -801,15 +816,20 @@ async function executeIsolatedChromeRun(
       }
     }
 
-    // [C3-2] Only use cdpHeapTimeline for regression summary when it has >= 5 samples;
-    // otherwise fall back to synchronous 60-frame performance.memory samples (still gated by >=5 & >=2000f).
+    const heapTimeline = rawResult.heapTimeline ?? [];
+    // [R26-3.3] Prefer synchronous frame-stamped performance.memory timeline consistently across
+    // both stress and normal runs (zero async frame-stamp drift, consistent with heapPeakMb),
+    // while preserving explicit cdpHeapSummary alongside heapSummarySource provenance.
+    const heapSummarySource =
+      heapTimeline.length > 0
+        ? ('performance_memory' as const)
+        : cdpHeapTimeline.length > 0
+          ? ('cdp_timeline' as const)
+          : ('none' as const);
     const heapSummary = computeHeapSummary(
-      cdpHeapTimeline.length >= 5
-        ? cdpHeapTimeline
-        : rawResult.heapSamplesMb.length > 0
-          ? rawResult.heapSamplesMb
-          : cdpHeapTimeline,
+      heapSummarySource === 'performance_memory' ? heapTimeline : cdpHeapTimeline,
     );
+    const cdpHeapSummary = computeHeapSummary(cdpHeapTimeline);
 
     const redlineFrames = rawResult.redlineFrames ?? 0;
     const overheatedFrames = rawResult.overheatedFrames ?? 0;
@@ -857,6 +877,7 @@ async function executeIsolatedChromeRun(
       consoleErrorCount: consoleErrors.length,
       metaLoadStatus: rawResult.metaLoadStatus,
       selectedTurretConfirmed: rawResult.selectedTurretConfirmed,
+      unlockedCardCount: rawResult.unlockedCardCount ?? null,
     };
 
     const report: PlaytestRunReport = {
@@ -874,6 +895,7 @@ async function executeIsolatedChromeRun(
         gameDirty: gitMeta.gameDirty,
         qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
         qaHarnessDirty: gitMeta.qaHarnessDirty,
+        unlockAllCards: Boolean(options.unlockAllCards),
         screenshotsEnabled: screenshotDir !== undefined,
         pace: options.pace,
         policy: options.policy,
@@ -912,6 +934,7 @@ async function executeIsolatedChromeRun(
         frameWorkMs: workStats,
         combatRafDtMs: combatRafStats,
         combatFrameWorkMs: combatWorkStats,
+        simActiveCombatFrameWorkMs: simActiveCombatWorkStats,
         perfByTide,
         longTaskCount: rawResult.longTaskCount,
         maxLongTaskMs: roundMetric(rawResult.maxLongTaskMs, 2),
@@ -921,6 +944,7 @@ async function executeIsolatedChromeRun(
         combatMaxLongTaskMs: roundMetric(rawResult.combatMaxLongTaskMs ?? 0, 2),
         combatLongTasks: rawResult.combatLongTasks ?? [],
         heapSamplesMb: rawResult.heapSamplesMb,
+        heapTimeline,
         heapPeakMb,
         cdpJsHeapUsedMb: cdpHeap.usedMb,
         cdpJsHeapTotalMb: cdpHeap.totalMb,
@@ -928,7 +952,9 @@ async function executeIsolatedChromeRun(
         cdpPostGcEndMb,
         cdpRetainedDeltaMb,
         cdpHeapTimeline,
+        heapSummarySource,
         heapSummary,
+        cdpHeapSummary,
       },
       screenshots,
       consoleErrors,
