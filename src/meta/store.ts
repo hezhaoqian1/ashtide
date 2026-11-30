@@ -78,7 +78,8 @@ export class MetaProgressionStore {
   private readonly storage: StorageLike | null;
   private state: MetaSaveData;
   private loadStatus: MetaLoadStatus;
-  private lastSaveResult: MetaSaveResult = { ok: true };
+  private readError: string | null;
+  private lastSaveResult: MetaSaveResult;
   private readonly listeners = new Set<MetaStoreListener>();
 
   public constructor(storage?: StorageLike | null) {
@@ -86,6 +87,29 @@ export class MetaProgressionStore {
     const loaded = loadMetaSave(this.storage);
     this.state = loaded.data;
     this.loadStatus = loaded.status;
+    this.readError = loaded.readError ?? null;
+    if (loaded.readError !== undefined) {
+      this.lastSaveResult =
+        loaded.persistResult !== undefined && !loaded.persistResult.ok
+          ? loaded.persistResult
+          : {
+              ok: false,
+              error: loaded.readError,
+              primarySaved: false,
+              backupSaved: false,
+            };
+    } else if (loaded.persistResult !== undefined) {
+      this.lastSaveResult = loaded.persistResult;
+    } else if (this.storage === null) {
+      this.lastSaveResult = {
+        ok: false,
+        error: 'no_storage',
+        primarySaved: false,
+        backupSaved: false,
+      };
+    } else {
+      this.lastSaveResult = { ok: true };
+    }
   }
 
   public getState(): MetaSaveData {
@@ -301,13 +325,16 @@ export class MetaProgressionStore {
       return this.getState();
     }
     const prev = this.state.onboarding;
-    const aimed = prev.aimed || patch.aimed === true;
-    const shiftedThrottle = prev.shiftedThrottle || patch.shiftedThrottle === true;
-    const pickedCard = prev.pickedCard || patch.pickedCard === true;
+    const rawAimed = prev.aimed || patch.aimed === true;
+    const rawShiftedThrottle = prev.shiftedThrottle || patch.shiftedThrottle === true;
+    const rawPickedCard = prev.pickedCard || patch.pickedCard === true;
     const completed =
       prev.completed ||
       patch.completed === true ||
-      (aimed && shiftedThrottle && pickedCard);
+      (rawAimed && rawShiftedThrottle && rawPickedCard);
+    const aimed = completed || rawAimed;
+    const shiftedThrottle = completed || rawShiftedThrottle;
+    const pickedCard = completed || rawPickedCard;
 
     if (
       aimed === prev.aimed &&
@@ -458,12 +485,16 @@ export class MetaProgressionStore {
           onboarding: overrideOnboarding,
         })
       : base;
+    this.readError = null;
     this.loadStatus = 'fresh';
-    this.lastSaveResult = { ok: true };
+    this.lastSaveResult =
+      this.storage === null
+        ? { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false }
+        : { ok: true };
     if (overrides !== undefined) {
       const result = saveMetaSave(this.storage, this.state);
       this.lastSaveResult = result;
-      if (result.ok) {
+      if (result.ok || result.primarySaved === true) {
         this.loadStatus = 'ok';
       }
     }
@@ -482,9 +513,19 @@ export class MetaProgressionStore {
   }
 
   private persistAndNotify(): void {
+    if (this.readError !== null) {
+      this.lastSaveResult = {
+        ok: false,
+        error: this.readError,
+        primarySaved: false,
+        backupSaved: false,
+      };
+      this.notify();
+      return;
+    }
     const result = saveMetaSave(this.storage, this.state);
     this.lastSaveResult = result;
-    if (result.ok) {
+    if (result.ok || result.primarySaved === true) {
       this.loadStatus = 'ok';
     }
     this.notify();
