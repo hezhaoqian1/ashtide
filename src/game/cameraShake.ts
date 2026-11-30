@@ -13,10 +13,12 @@ const DEFAULT_VERTICAL_ANGLE = Math.PI / 2;
 const LIGHT_SATURATION_THRESHOLD = MAX_TRAUMA_PER_SEC * 0.45;
 const HEAVY_IMPULSE_THRESHOLD_PX = 5.0;
 const LIGHT_SATURATION_COOLDOWN_MS = 175;
-const HEAVY_REFRACTORY_COOLDOWN_MS = 225;
+const HEAVY_REFRACTORY_COOLDOWN_MS = 285;
 const HEAVY_ESCALATION_DELTA_PX = 0.5;
 const POST_BUDGET_SATURATION_MIN_ACTIVE_MS = 80;
-const MAX_CONTINUOUS_LIGHT_ACTIVE_MS = 550;
+const MAX_CONTINUOUS_LIGHT_ACTIVE_MS = 380;
+const MAX_CONTINUOUS_ACTIVE_MS = 420;
+const MAX_CONTINUOUS_ESCALATION_ACTIVE_MS = 260;
 
 export type ShakeImpulseKind =
   | 'crit'
@@ -128,6 +130,9 @@ export class CameraShakeController {
 
     const cappedMag = Math.min(rawMagnitude, MAX_SHAKE_PX);
     const isHeavy = cappedMag >= HEAVY_IMPULSE_THRESHOLD_PX;
+    const safeDuration = Number.isFinite(durationMs)
+      ? clampValue(durationMs, MIN_PULSE_DURATION_MS, MAX_PULSE_DURATION_MS)
+      : 150;
     // Enforce active refractory cooldowns unconditionally while armed — even after traumaBudgetUsed
     // begins decaying — so continuous rapid streams genuinely settle to zero instead of bypassing.
     if (!isHeavy && this.saturationCooldownMs > 0) {
@@ -139,6 +144,23 @@ export class CameraShakeController {
       cappedMag <= this.lastHeavyMag + HEAVY_ESCALATION_DELTA_PX
     ) {
       return 0;
+    }
+    // Global continuous-shake ceiling: prevent mixed heavy + light streams from tag-teaming past
+    // MAX_CONTINUOUS_ACTIVE_MS, while allowing genuine climax escalations below the escalation cap.
+    if (
+      this.continuousActiveMs > 0 &&
+      this.continuousActiveMs + safeDuration > MAX_CONTINUOUS_ACTIVE_MS
+    ) {
+      const isEscalatingHeavy =
+        isHeavy &&
+        cappedMag > this.lastHeavyMag + HEAVY_ESCALATION_DELTA_PX &&
+        this.continuousActiveMs < MAX_CONTINUOUS_ESCALATION_ACTIVE_MS;
+      if (!isEscalatingHeavy) {
+        if (!isHeavy) {
+          this.saturationCooldownMs = Math.max(this.saturationCooldownMs, LIGHT_SATURATION_COOLDOWN_MS);
+        }
+        return 0;
+      }
     }
     const remainingBudget = Math.max(0, MAX_TRAUMA_PER_SEC - this.traumaBudgetUsed);
     const budgetFactor = remainingBudget / MAX_TRAUMA_PER_SEC;
@@ -157,15 +179,14 @@ export class CameraShakeController {
         this.continuousActiveMs >= MAX_CONTINUOUS_LIGHT_ACTIVE_MS);
 
     const safeAngle = Number.isFinite(dirAngleRad) ? dirAngleRad : DEFAULT_VERTICAL_ANGLE;
-    const safeDuration = Number.isFinite(durationMs)
-      ? clampValue(durationMs, MIN_PULSE_DURATION_MS, MAX_PULSE_DURATION_MS)
-      : 150;
 
     if (isSaturatedLight) {
       this.saturationCooldownMs = Math.max(LIGHT_SATURATION_COOLDOWN_MS, safeDuration + 45);
     }
     if (isHeavy) {
-      this.heavyCooldownMs = Math.max(HEAVY_REFRACTORY_COOLDOWN_MS, safeDuration + 40);
+      const burstRestMs = Math.min(165, 80 + Math.round(this.continuousActiveMs * 0.45));
+      this.heavyCooldownMs = Math.max(HEAVY_REFRACTORY_COOLDOWN_MS, safeDuration + burstRestMs);
+      this.saturationCooldownMs = Math.max(this.saturationCooldownMs, safeDuration + burstRestMs);
       this.lastHeavyMag = cappedMag;
     }
 
@@ -195,15 +216,9 @@ export class CameraShakeController {
 
   public sample(dtMs: number, suspended = false, out?: MutableShakeOffset): ShakeOffset {
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
-    if (this.saturationCooldownMs > 0 && safeDt > 0) {
-      this.saturationCooldownMs = Math.max(0, this.saturationCooldownMs - safeDt);
-    }
-    if (this.heavyCooldownMs > 0 && safeDt > 0) {
-      this.heavyCooldownMs = Math.max(0, this.heavyCooldownMs - safeDt);
-      if (this.heavyCooldownMs === 0) {
-        this.lastHeavyMag = 0;
-      }
-    }
+
+    // Trauma budget continues refilling during hitstop freeze (Audit Defect #5.3a),
+    // while refractory cooldowns pause alongside frozen pulses so hitstop cannot eat calm rest windows (R25-1).
     if (this.traumaBudgetUsed > 0 && safeDt > 0) {
       this.traumaBudgetUsed = Math.max(
         0,
@@ -238,6 +253,16 @@ export class CameraShakeController {
         return out;
       }
       return ZERO_SHAKE_OFFSET;
+    }
+
+    if (this.saturationCooldownMs > 0 && safeDt > 0) {
+      this.saturationCooldownMs = Math.max(0, this.saturationCooldownMs - safeDt);
+    }
+    if (this.heavyCooldownMs > 0 && safeDt > 0) {
+      this.heavyCooldownMs = Math.max(0, this.heavyCooldownMs - safeDt);
+      if (this.heavyCooldownMs === 0) {
+        this.lastHeavyMag = 0;
+      }
     }
 
     let domAxisX = 0;

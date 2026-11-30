@@ -110,6 +110,7 @@ import {
   type SwarmLodVisualFlags,
   type ThrottleRedlineState,
   type TurretAimPreviewInput,
+  type TurretClipBounds,
   type VolatileCoreTone,
 } from '../render/index.ts';
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
@@ -201,6 +202,18 @@ const ONBOARDING_HINT_TEXT_NORMAL = '瞄准 · Q/E换档 · 空格停火 · [H] 
 const ONBOARDING_HINT_TEXT_NO_ARMORY = '瞄准 · Q/E换档 · 空格停火';
 const A11Y_TOAST_MS = 1100;
 const BOTTOM_BAR_TOP_Y = 906;
+const WORLD_HIGHWAY_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
+  minX: ROAD_LEFT,
+  maxX: ROAD_RIGHT,
+  minY: TOP_ENGAGE_Y,
+  maxY: DEFENSE_LINE_Y,
+});
+const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
+  minX: ROAD_LEFT,
+  maxX: ROAD_RIGHT,
+  minY: TOP_ENGAGE_Y,
+  maxY: BOTTOM_BAR_TOP_Y,
+});
 const AUDIO_PILL = { x: 382, y: 917, w: 44, h: 32 } as const;
 const SHAKE_PILL = { x: 432, y: 917, w: 44, h: 32 } as const;
 const FLASH_PILL = { x: 482, y: 917, w: 44, h: 32 } as const;
@@ -4867,7 +4880,7 @@ export class AshtideScene extends Phaser.Scene {
             ev.y,
             Math.max(12, blastR * 0.22),
             blastR,
-            flashVisible ? 0xff6b2b : 0xd4a56a,
+            0xff6b2b,
             280,
             0.88,
           );
@@ -7761,7 +7774,14 @@ export class AshtideScene extends Phaser.Scene {
     const worldFlashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
     if (burnZones && burnZones.length > 0) {
       for (let i = 0; i < burnZones.length; i += 1) {
-        drawBurnZone(g, burnZones[i]!, flashVisible, worldFlashIntensity, this.visualTimeMs);
+        drawBurnZone(
+          g,
+          burnZones[i]!,
+          flashVisible,
+          worldFlashIntensity,
+          this.visualTimeMs,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
       }
     }
 
@@ -8067,6 +8087,9 @@ export class AshtideScene extends Phaser.Scene {
           flashVisible,
           worldFlashIntensity,
           this.visualTimeMs,
+          p.delivery === 'delayed_mortar'
+            ? WORLD_HIGHWAY_CLIP_BOUNDS
+            : WORLD_PROJECTILE_CLIP_BOUNDS,
         );
         continue;
       }
@@ -8257,7 +8280,9 @@ export class AshtideScene extends Phaser.Scene {
             ? 0xfb923c
             : ring.color === 0xd99226
               ? 0xfbbf24
-              : ring.color
+              : ring.color === 0xd4a56a
+                ? 0xff6b2b
+                : ring.color
         : 0xd4a56a;
       // Non-flash ochre 0xd4a56a @ 0.56*(1-t)^1.15 over #25282f = 3.07:1 at t=0;
       // flash tiers interpolate monotonically >= L(0%) & >= 3.0:1 across the entire t in [0, 1] lifetime,
@@ -12376,6 +12401,7 @@ export class AshtideScene extends Phaser.Scene {
     const flashVisible =
       this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
     const flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
+    const hudFastPath = typeof g.fillTriangle === 'function';
 
     // 1. Pre-arrival pulsing crimson screen-edge vignette (< 2 Hz WCAG safe; steady 0xd97706 border when flash off)
     if (warning.warningActive && (warning.warningIntensity > 0.01 || warning.edgePulseAlpha > 0.01)) {
@@ -12387,8 +12413,12 @@ export class AshtideScene extends Phaser.Scene {
         g.fillStyle(0x11070a, steadyStrokeAlpha * 0.35);
         g.fillRect(0, 66, bandW, BOTTOM_BAR_TOP_Y - 66);
         g.fillRect(WORLD_WIDTH - bandW, 66, bandW, BOTTOM_BAR_TOP_Y - 66);
-        g.lineStyle(3, ec, steadyStrokeAlpha);
-        g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
+        if (hudFastPath) {
+          drawRectTrimFast(g, 2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70, 3, ec, steadyStrokeAlpha);
+        } else {
+          g.lineStyle(3, ec, steadyStrokeAlpha);
+          g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
+        }
       } else {
         // Gate fade on walk-in taper only (warningProgress >= 1) so pre-arrival onset, 50% troughs,
         // and walk-in tail stay >= 0% steady luminance & >= 3.0:1 without premature cutoff inversion
@@ -12400,8 +12430,12 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(WORLD_WIDTH - bandW, 66, bandW, BOTTOM_BAR_TOP_Y - 66);
         g.fillRect(bandW, 66, WORLD_WIDTH - bandW * 2, bandW * 0.75);
         g.fillRect(bandW, BOTTOM_BAR_TOP_Y - bandW * 0.75, WORLD_WIDTH - bandW * 2, bandW * 0.75);
-        g.lineStyle(4, 0xf87171, flashStrokeAlpha);
-        g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
+        if (hudFastPath) {
+          drawRectTrimFast(g, 2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70, 4, 0xf87171, flashStrokeAlpha);
+        } else {
+          g.lineStyle(4, 0xf87171, flashStrokeAlpha);
+          g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
+        }
       }
     }
 
@@ -12425,8 +12459,12 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(boxX, boxY + boxH - 4, boxW, 4);
       g.fillRect(boxX, boxY, 6, boxH);
       g.fillRect(boxX + boxW - 6, boxY, 6, boxH);
-      g.lineStyle(1.5, frameColor, frameAlpha);
-      g.strokeRect(boxX + 1, boxY + 1, boxW - 2, boxH - 2);
+      if (hudFastPath) {
+        drawRectTrimFast(g, boxX + 1, boxY + 1, boxW - 2, boxH - 2, 1.5, frameColor, frameAlpha);
+      } else {
+        g.lineStyle(1.5, frameColor, frameAlpha);
+        g.strokeRect(boxX + 1, boxY + 1, boxW - 2, boxH - 2);
+      }
 
       this.setTextIfChanged(this.bossWarningTitleLabel, warning.bannerTitle);
       this.setTextIfChanged(this.bossWarningSubLabel, warning.bannerSubtitle);
@@ -12444,6 +12482,7 @@ export class AshtideScene extends Phaser.Scene {
       // Keep any already-active sweep callout cleanly below the opaque Boss Warning plate (y=216..284)
       if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible && this.sweepCalloutLabel.y < 298) {
         this.sweepCalloutLabel.setPosition(this.sweepCalloutLabel.x, 298);
+        this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
       }
     } else {
       this.bossWarningTitleLabel.setVisible(false);
@@ -12528,7 +12567,7 @@ export class AshtideScene extends Phaser.Scene {
           Math.abs(bar.shatteredNotchRatio - ratio) < 0.01 &&
           bar.shatteredNotchAlpha > 0.02
         ) {
-          const sa = bar.shatteredNotchAlpha * a * (flashVisible ? 0.4 + 0.6 * flashIntensity : 0.72);
+          const sa = bar.shatteredNotchAlpha * a * (flashVisible ? 0.48 + 0.52 * flashIntensity : 0.72);
           g.fillStyle(flashVisible ? 0xfef08a : 0xd99226, sa);
           g.fillRect(nx - 4, by - 4, 8, bh + 8);
         }
@@ -12539,16 +12578,25 @@ export class AshtideScene extends Phaser.Scene {
         const pfa = bar.phaseFlashAlpha;
         if (bar.phaseFlashIsSteady || !flashVisible) {
           const steadyPhaseAlpha = clamp(pfa * 1.32, 0, 0.72);
-          g.lineStyle(3, 0xd97706, steadyPhaseAlpha);
-          g.strokeRect(panelX - 2, panelY - 2, panelW + 4, panelH + 4);
-          g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
+          if (hudFastPath) {
+            drawRectTrimFast(g, panelX - 2, panelY - 2, panelW + 4, panelH + 4, 3, 0xd97706, steadyPhaseAlpha);
+            drawRectTrimFast(g, 2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70, 3, 0xd97706, steadyPhaseAlpha);
+          } else {
+            g.lineStyle(3, 0xd97706, steadyPhaseAlpha);
+            g.strokeRect(panelX - 2, panelY - 2, panelW + 4, panelH + 4);
+            g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
+          }
         } else {
           // Floor 0.50 with 0xfbbf24 yields lum 0.1945 > 0% steady lum 0.1563 even at the 415ms tail, scaling monotonically to 0.90
           const flashPhaseStroke = clamp(0.5 + pfa * 0.47, 0.5, 0.9);
           g.fillStyle(0xfbbf24, pfa * 0.24);
           g.fillRect(panelX, panelY, panelW, panelH);
-          g.lineStyle(5, 0xfbbf24, flashPhaseStroke);
-          g.strokeRect(3, 69, WORLD_WIDTH - 6, BOTTOM_BAR_TOP_Y - 72);
+          if (hudFastPath) {
+            drawRectTrimFast(g, 3, 69, WORLD_WIDTH - 6, BOTTOM_BAR_TOP_Y - 72, 5, 0xfbbf24, flashPhaseStroke);
+          } else {
+            g.lineStyle(5, 0xfbbf24, flashPhaseStroke);
+            g.strokeRect(3, 69, WORLD_WIDTH - 6, BOTTOM_BAR_TOP_Y - 72);
+          }
         }
       }
 

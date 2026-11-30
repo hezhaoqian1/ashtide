@@ -207,6 +207,10 @@ const clipPolyY0 = new Float64Array(12);
 const clipPolyX1 = new Float64Array(12);
 const clipPolyY1 = new Float64Array(12);
 
+function clampBetween(value: number, a: number, b: number): number {
+  return a <= b ? clamp(value, a, b) : clamp(value, b, a);
+}
+
 function clipPolyAgainstMinX(
   inX: Float64Array,
   inY: Float64Array,
@@ -224,21 +228,19 @@ function clipPolyAgainstMinX(
     const cy = inY[i]!;
     const cIn = cx >= boundX;
     if (cIn) {
-      if (!pIn) {
-        const dx = cx - px;
-        const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+      if (!pIn && cx > boundX) {
+        const t = clamp01((boundX - px) / (cx - px));
         outX[outCount] = boundX;
-        outY[outCount] = py + (cy - py) * t;
+        outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dx = cx - px;
-      const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+    } else if (pIn && px > boundX) {
+      const t = clamp01((boundX - px) / (cx - px));
       outX[outCount] = boundX;
-      outY[outCount] = py + (cy - py) * t;
+      outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
       outCount += 1;
     }
     px = cx;
@@ -265,21 +267,19 @@ function clipPolyAgainstMaxX(
     const cy = inY[i]!;
     const cIn = cx <= boundX;
     if (cIn) {
-      if (!pIn) {
-        const dx = cx - px;
-        const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+      if (!pIn && cx < boundX) {
+        const t = clamp01((boundX - px) / (cx - px));
         outX[outCount] = boundX;
-        outY[outCount] = py + (cy - py) * t;
+        outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dx = cx - px;
-      const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+    } else if (pIn && px < boundX) {
+      const t = clamp01((boundX - px) / (cx - px));
       outX[outCount] = boundX;
-      outY[outCount] = py + (cy - py) * t;
+      outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
       outCount += 1;
     }
     px = cx;
@@ -306,20 +306,18 @@ function clipPolyAgainstMinY(
     const cy = inY[i]!;
     const cIn = cy >= boundY;
     if (cIn) {
-      if (!pIn) {
-        const dy = cy - py;
-        const t = Math.abs(dy) > 1e-12 ? (boundY - py) / dy : 0;
-        outX[outCount] = px + (cx - px) * t;
+      if (!pIn && cy > boundY) {
+        const t = clamp01((boundY - py) / (cy - py));
+        outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
         outY[outCount] = boundY;
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dy = cy - py;
-      const t = Math.abs(dy) > 1e-12 ? (boundY - py) / dy : 0;
-      outX[outCount] = px + (cx - px) * t;
+    } else if (pIn && py > boundY) {
+      const t = clamp01((boundY - py) / (cy - py));
+      outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
       outY[outCount] = boundY;
       outCount += 1;
     }
@@ -347,20 +345,18 @@ function clipPolyAgainstMaxY(
     const cy = inY[i]!;
     const cIn = cy <= boundY;
     if (cIn) {
-      if (!pIn) {
-        const dy = cy - py;
-        const t = Math.abs(dy) > 1e-12 ? (boundY - py) / dy : 0;
-        outX[outCount] = px + (cx - px) * t;
+      if (!pIn && cy < boundY) {
+        const t = clamp01((boundY - py) / (cy - py));
+        outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
         outY[outCount] = boundY;
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dy = cy - py;
-      const t = Math.abs(dy) > 1e-12 ? (boundY - py) / dy : 0;
-      outX[outCount] = px + (cx - px) * t;
+    } else if (pIn && py < boundY) {
+      const t = clamp01((boundY - py) / (cy - py));
+      outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
       outY[outCount] = boundY;
       outCount += 1;
     }
@@ -386,7 +382,14 @@ function fillQuad(
   const qMaxX = Math.max(x0, x1, x2, x3);
   const qMinY = Math.min(y0, y1, y2, y3);
   const qMaxY = Math.max(y0, y1, y2, y3);
-  if (qMaxX <= clipMinX || qMinX >= clipMaxX || qMaxY <= clipMinY || qMinY >= clipMaxY) {
+  if (
+    clipMinX >= clipMaxX ||
+    clipMinY >= clipMaxY ||
+    qMaxX <= clipMinX ||
+    qMinX >= clipMaxX ||
+    qMaxY <= clipMinY ||
+    qMinY >= clipMaxY
+  ) {
     return;
   }
   if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY && qMaxY <= clipMaxY) {
