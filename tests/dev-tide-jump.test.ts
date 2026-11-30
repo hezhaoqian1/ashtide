@@ -1352,4 +1352,105 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
 
     scene.events.emit('shutdown');
   });
+
+  it('[R25-8 P2] clears preStepProjectiles slots, preHitIdsRef references, and preStepProjectileCount on freezeEndPhaseVisuals and enterUpgradePhase', () => {
+    const mockWin = createMockWindow('?tide=10', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    interface PreStepSnap {
+      id: number;
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      inRedline: boolean;
+      hitsRemaining: number;
+      matchRadius: number;
+      preHitIdsRef: readonly number[] | null;
+      preHitIdsLen: number;
+    }
+
+    const internals = scene as unknown as {
+      preStepProjectiles: PreStepSnap[];
+      preStepProjectileCount: number;
+      preStepProjById: Map<number, PreStepSnap>;
+      freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+      enterUpgradePhase: () => void;
+    };
+
+    const seedStaleSnapshots = (): void => {
+      const staleHitIds = [101, 202, 303];
+      const snap: PreStepSnap = {
+        id: 777,
+        x: 270,
+        y: 400,
+        vx: 0,
+        vy: -500,
+        inRedline: true,
+        hitsRemaining: 4,
+        matchRadius: 48,
+        preHitIdsRef: staleHitIds,
+        preHitIdsLen: 3,
+      };
+      internals.preStepProjectiles.length = 0;
+      internals.preStepProjectiles.push(snap);
+      internals.preStepProjectileCount = 1;
+      internals.preStepProjById.set(777, snap);
+    };
+
+    // Victory end-phase freeze must release all preStepProjectiles refs & reset count
+    seedStaleSnapshots();
+    internals.freezeEndPhaseVisuals('victory');
+    expect(internals.preStepProjectileCount).toBe(0);
+    expect(internals.preStepProjById.size).toBe(0);
+    expect(internals.preStepProjectiles[0]?.preHitIdsRef).toBeNull();
+
+    // Defeat end-phase freeze must release all preStepProjectiles refs & reset count
+    seedStaleSnapshots();
+    internals.freezeEndPhaseVisuals('defeat');
+    expect(internals.preStepProjectileCount).toBe(0);
+    expect(internals.preStepProjById.size).toBe(0);
+    expect(internals.preStepProjectiles[0]?.preHitIdsRef).toBeNull();
+
+    // Entering upgrade overlay must also release all preStepProjectiles refs & reset count
+    seedStaleSnapshots();
+    internals.enterUpgradePhase();
+    expect(internals.preStepProjectileCount).toBe(0);
+    expect(internals.preStepProjById.size).toBe(0);
+    expect(internals.preStepProjectiles[0]?.preHitIdsRef).toBeNull();
+
+    scene.events.emit('shutdown');
+  });
+
+  it('[R26-8 P2] prunes dead entity IDs from idStringCache during updateVisualEffects after silent Aegis/VentBarrier breach removals', () => {
+    const mockWin = createMockWindow('?tide=5', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      idStringCache: Map<number, string>;
+      getEntityIdKey: (id: number) => string;
+      updateVisualEffects: (rawDtMs: number, effDtMs: number) => void;
+    };
+
+    // Seed 5 cached entity IDs as if they were damaged earlier, then silently removed by Aegis/VentBarrier breach
+    for (let id = 5001; id <= 5005; id += 1) {
+      expect(internals.getEntityIdKey(id)).toBe(String(id));
+    }
+    expect(internals.idStringCache.size).toBeGreaterThanOrEqual(5);
+
+    // Clear live ashers (simulating silent breach compaction with 0 kill & 0 turret_hit events)
+    internals.sim.ashers.length = 0;
+    internals.updateVisualEffects(16.6, 16.6);
+
+    expect(internals.idStringCache.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
 });

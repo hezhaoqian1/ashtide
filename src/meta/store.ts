@@ -20,6 +20,7 @@ import {
 } from './catalog.ts';
 import {
   META_SAVE_BACKUP_KEY,
+  META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
   createDefaultMetaSaveData,
   getBrowserMetaStorage,
@@ -466,6 +467,11 @@ export class MetaProgressionStore {
       }
       try {
         this.storage.removeItem(META_SAVE_BACKUP_KEY);
+      } catch {
+        // Ignore storage teardown errors in restricted environments
+      }
+      try {
+        this.storage.removeItem(META_SAVE_FUTURE_BACKUP_KEY);
       } catch {
         // Ignore storage teardown errors in restricted environments
       }

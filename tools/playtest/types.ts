@@ -26,6 +26,7 @@ export interface PlaytestRunOptions {
   readonly mode: PlaytestMode;
   readonly policy: BotPolicyName;
   readonly noHitstop: boolean;
+  readonly unlockAllCards?: boolean;
   readonly maxFrames: number;
   readonly warmupFrames: number;
   readonly ticksPerFrame: number;
@@ -175,6 +176,13 @@ export interface CdpHeapTimelineSample {
   readonly usedMb: number;
 }
 
+export interface PerfMemoryHeapSample {
+  readonly frame: number;
+  readonly usedMb: number;
+}
+
+export type HeapSummarySource = 'performance_memory' | 'cdp_timeline' | 'none';
+
 export interface HeapSummary {
   readonly startMb: number | null;
   readonly peakMb: number | null;
@@ -185,6 +193,8 @@ export interface HeapSummary {
 export interface TidePerfSlice {
   readonly combatFrames: number;
   readonly frameWorkMs: PercentileStats;
+  readonly simActiveCombatFrames: number;
+  readonly simActiveFrameWorkMs: PercentileStats;
   readonly peakConcurrent: number;
 }
 
@@ -245,6 +255,7 @@ export interface PlaytestEnvironmentInfo {
   readonly gameDirty: boolean | null;
   readonly qaHarnessTreeHash: string | null;
   readonly qaHarnessDirty: boolean | null;
+  readonly unlockAllCards: boolean;
   readonly screenshotsEnabled: boolean;
   readonly pace: ChromeFramePace;
   readonly policy: BotPolicyName;
@@ -315,6 +326,7 @@ export interface PlaytestGameplayMetrics {
   readonly consoleErrorCount: number;
   readonly metaLoadStatus: string | null;
   readonly selectedTurretConfirmed: string | null;
+  readonly unlockedCardCount: number | null;
 }
 
 export interface PlaytestPerfMetrics {
@@ -331,6 +343,7 @@ export interface PlaytestPerfMetrics {
   readonly frameWorkMs: PercentileStats;
   readonly combatRafDtMs: PercentileStats;
   readonly combatFrameWorkMs: PercentileStats;
+  readonly simActiveCombatFrameWorkMs: PercentileStats;
   readonly perfByTide: Readonly<Record<string, TidePerfSlice>>;
   readonly longTaskCount: number;
   readonly maxLongTaskMs: number;
@@ -340,6 +353,7 @@ export interface PlaytestPerfMetrics {
   readonly combatMaxLongTaskMs: number;
   readonly combatLongTasks: readonly LongTaskEntry[];
   readonly heapSamplesMb: readonly number[];
+  readonly heapTimeline: readonly PerfMemoryHeapSample[];
   readonly heapPeakMb: number | null;
   readonly cdpJsHeapUsedMb: number | null;
   readonly cdpJsHeapTotalMb: number | null;
@@ -347,7 +361,9 @@ export interface PlaytestPerfMetrics {
   readonly cdpPostGcEndMb: number | null;
   readonly cdpRetainedDeltaMb: number | null;
   readonly cdpHeapTimeline: readonly CdpHeapTimelineSample[];
+  readonly heapSummarySource: HeapSummarySource;
   readonly heapSummary: HeapSummary;
+  readonly cdpHeapSummary: HeapSummary;
 }
 
 export interface PlaytestScreenshotRecord {
@@ -363,7 +379,9 @@ export interface PlaytestScreenshotRecord {
 export type DifficultyGateAlarmCode =
   | 'dumb_no_damage_past_t10'
   | 'dumb_zero_damage_t1_t9'
+  | 'dumb_low_pressure_t1_t9'
   | 'dumb_low_pressure_t1_t10'
+  | 'dumb_cleared_t15'
   | 'dumb_cleared_t20'
   | 'tactical_died_before_t8';
 
@@ -382,7 +400,11 @@ export interface DifficultyGateEvaluation {
   readonly hpByTide: Readonly<Record<string, number | null>>;
 }
 
-export type PolicyPairGateAlarmCode = 'tactical_underperformed_dumb' | 'bot_tier0_starvation';
+export type PolicyPairGateAlarmCode =
+  | 'pair_provenance_mismatch'
+  | 'tactical_underperformed_dumb'
+  | 'bot_tier0_starvation'
+  | 'bot_tactical_overheated';
 
 export interface PolicyPairGateAlarm {
   readonly code: PolicyPairGateAlarmCode;
@@ -461,11 +483,14 @@ export interface HarnessResultPayload {
   readonly damageOverlapsPeak: number;
   readonly metaLoadStatus: string | null;
   readonly selectedTurretConfirmed: string | null;
+  readonly unlockedCardCount: number | null;
   readonly rafDtMs: readonly number[];
   readonly frameWorkMs: readonly number[];
   readonly combatRafDtMs: readonly number[];
   readonly combatFrameWorkMs: readonly number[];
+  readonly simActiveCombatFrameWorkMs: readonly number[];
   readonly combatFrameWorkByTide: Readonly<Record<string, readonly number[]>>;
+  readonly simActiveCombatFrameWorkByTide: Readonly<Record<string, readonly number[]>>;
   readonly longTaskCount: number;
   readonly maxLongTaskMs: number;
   readonly bootLongTaskCount: number;
@@ -474,6 +499,7 @@ export interface HarnessResultPayload {
   readonly combatMaxLongTaskMs: number;
   readonly combatLongTasks: readonly LongTaskEntry[];
   readonly heapSamplesMb: readonly number[];
+  readonly heapTimeline: readonly PerfMemoryHeapSample[];
   readonly hitstopFrozenFrames: number;
   readonly wallDurationMs: number;
   readonly combatWallDurationMs: number;

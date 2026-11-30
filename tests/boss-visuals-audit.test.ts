@@ -14,6 +14,7 @@ import {
   DEFAULT_ACCESSIBILITY,
   MAX_SCRAP_PIECES,
   MAX_SMOKE_PUFFS,
+  computeBossVisualRadius,
   computePartingVisualOffsetX,
   formatBossDisplayName,
   formatBossWarningSubtitle,
@@ -26,6 +27,9 @@ import {
   type BossSnapshot,
 } from '../src/render/index';
 import {
+  BREACHFANG_BUNDLE,
+  TIDEBRINGER_VISUAL_BUNDLES,
+  VEILCASTER_BUNDLE,
   createBossAbilityTelegraphScratch,
   getTidebringerFormProfile,
   getTidebringerVisualBundle,
@@ -133,6 +137,7 @@ class AuditMockGraphics {
   public ops: DrawRecord[] = [];
   public strokePathCount = 0;
   public strokeRectCount = 0;
+  public pathYs: number[] = [];
   public lastFillColor = 0;
   public lastFillAlpha = 1;
   public lastLineWidth = 1;
@@ -170,6 +175,7 @@ class AuditMockGraphics {
     this.ops = [];
     this.strokePathCount = 0;
     this.strokeRectCount = 0;
+    this.pathYs = [];
     return this;
   }
 
@@ -200,10 +206,16 @@ class AuditMockGraphics {
   public beginPath(): this {
     return this;
   }
-  public moveTo(): this {
+  public moveTo(_x?: number, y?: number): this {
+    if (y !== undefined) {
+      this.pathYs.push(y);
+    }
     return this;
   }
-  public lineTo(): this {
+  public lineTo(_x?: number, y?: number): this {
+    if (y !== undefined) {
+      this.pathYs.push(y);
+    }
     return this;
   }
   public closePath(): this {
@@ -357,22 +369,64 @@ interface SceneAccess {
   };
   soundEngine: {
     playSpitterAcidSpit: () => void;
+    playHeatHexBolt: () => void;
+    playBossAbility: (abilityKind: string, phase: string) => boolean;
+    consumeSimEvents: (events: readonly SimEvent[]) => void;
   };
   cameraShake: {
     addImpulse: (...args: unknown[]) => number;
   };
+  bossInputScratch: {
+    activeBoss: Asher | null;
+  };
+  bossCacheAshersRef: readonly Asher[] | null;
   tetheredEscortScratch: Asher[];
   tetheredEscortDrawXScratch: number[];
   tetheredEscortDrawYScratch: number[];
+  filteredAudioEventsScratch: SimEvent[];
+  bossWarningPlateBottomY: number;
+  lastBossBarHpCeil: number;
+  lastBossBarMaxHpCeil: number;
+  lastBossBarShieldCeil: number;
   lastBossBarTetherCount: number;
+  lastBossBarInterruptStagger: boolean;
+  lastBossBarTrimHex: number;
+  preStepAsherById: Map<number, { kind?: string; turretHeatOnHit: number }>;
+  particles: Array<{
+    active: boolean;
+    kind: string;
+    color: number;
+    alpha: number;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    size: number;
+    elapsedMs: number;
+    lifeMs: number;
+    rotation: number;
+    vRot: number;
+  }>;
+  impactRings: Array<{ active: boolean; color: number; x: number; y: number; alpha: number; elapsedMs: number; lifeMs: number }>;
   pendingFrameShakeMag: number;
   idStringCache: Map<number, string>;
   hpTrailMap: Map<number, unknown>;
   cleanupSceneLifecycle: (() => void) | null;
+  startNewRun: (seed: number) => void;
   enterUpgradePhase: () => void;
+  freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+  capturePreStepAsherSnapshots: () => void;
+  findActiveLivingBoss: () => Asher | null;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
   renderWorld: (alpha?: number) => void;
+  drawBossGroundLayer: (
+    g: unknown,
+    asher: Asher,
+    renderX: number,
+    renderY: number,
+    flashVisible: boolean,
+  ) => void;
   drawAsher: (
     g: unknown,
     asher: Asher,
@@ -543,6 +597,42 @@ function makeIronspineAsher(overrides: Partial<Asher> = {}): Asher {
     hitFlashMs: 0,
     tidebringerId: 'tidebringer-ironspine',
     escortAuraRadius: 140,
+    ...overrides,
+  };
+}
+
+function makeBreachfangAsher(overrides: Partial<Asher> = {}): Asher {
+  return {
+    id: 1501,
+    kind: 'tidebringer-breachfang',
+    name: '蚀壁冲潮者',
+    archetype: 'warden',
+    x: 270,
+    y: 260,
+    vx: 0,
+    vy: 38,
+    speed: 38,
+    radius: 42,
+    hp: 600,
+    maxHp: 600,
+    shield: 108,
+    maxShield: 108,
+    armor: 14,
+    hardness: 0.82,
+    contactDamage: 38,
+    reward: 130,
+    isBoss: true,
+    entranceComplete: true,
+    formIndex: 1,
+    hitFlashMs: 0,
+    tidebringerId: 'tidebringer-breachfang',
+    telegraphKind: null,
+    telegraphTicksLeft: 0,
+    telegraphTotalTicks: 0,
+    telegraphDamageTaken: 0,
+    chargeInterruptThresholdRatio: 0.06,
+    chargeInterruptStaggerTicks: 0,
+    chargeInterruptPushbackPx: 95,
     ...overrides,
   };
 }
@@ -1000,8 +1090,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(s.worldGfx.ops.some((o) => o.color === 0x0b1622)).toBe(false);
       expect(s.worldGfx.ops.some((o) => o.color === 0x0b1220)).toBe(false);
 
-      // Anchor diamond sits cleanly BELOW damaged escort (zero overlap with overhead HP bar) and ALL 3 living anchors get beams
+      // Anchor diamond sits cleanly BELOW damaged escort (zero overlap with overhead HP bar) and beams strictly respect shieldTetherMaxLinks
       boss.activeTetherCount = 2;
+      boss.shieldTetherMaxLinks = 2;
       const husk1 = makeTetheredHusk(2001, 1001, 200, 300);
       husk1.hp = 30;
       const husk2 = makeTetheredHusk(2002, 1001, 340, 300);
@@ -1012,7 +1103,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       s.renderWorld(1);
 
-      // 3 living tethered escorts -> 3 Pass-1 tether beam rails (2 triangles each = 6 ops with 0x0b1622)
+      // With shieldTetherMaxLinks = 2 -> capped strictly at 2 Pass-1 tether beam rails (4 tris)
+      expect(s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b1622).length).toBe(4);
+
+      // Raising shieldTetherMaxLinks = 3 -> all 3 living tethered escorts get Pass-1 tether beam rails (2 triangles each = 6 ops with 0x0b1622)
+      boss.shieldTetherMaxLinks = 3;
+      boss.activeTetherCount = 3;
+      s.worldGfx.clear();
+      s.renderWorld(1);
       const beamRailTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b1622);
       expect(beamRailTris.length).toBe(6);
 
@@ -1780,9 +1878,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(i0.shakeMag).toBeGreaterThan(0);
       expect(i0.shakeMag).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
       expect(i100.shakeMag).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
-      // Verify canonical ring & spark colors in Flash-OFF (0xd4a56a rings, 0x7dd3fc & 0xd99226 sparks) & Flash-ON (0x7dd3fc & 0xfbbf24)
+      // Verify canonical ring & spark colors in Flash-OFF (0xd4a56a rings, steady 0x5ea3cc & 0xd99226 sparks — zero raw 0x7dd3fc leak per R25-5) & Flash-ON (0x7dd3fc & 0xfbbf24)
       expect(i0.colors.has(0xd4a56a)).toBe(true);
-      expect(i0.colors.has(0x7dd3fc)).toBe(true);
+      expect(i0.colors.has(0x5ea3cc)).toBe(true);
+      expect(i0.colors.has(0x7dd3fc)).toBe(false);
       expect(i0.colors.has(0xd99226)).toBe(true);
       expect(i100.colors.has(0x7dd3fc)).toBe(true);
       expect(i100.colors.has(0xfbbf24)).toBe(true);
@@ -2016,6 +2115,1521 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(sOrder.tetheredEscortDrawXScratch.length).toBe(0);
       expect(sOrder.tetheredEscortDrawYScratch.length).toBe(0);
       expect(sOrder.lastBossBarTetherCount).toBe(-1);
+    });
+  });
+
+  describe('6. Commit #11: Breachfang #3 Visuals, Charge-Interrupt Progress Arc & R24-4 / R24-5 Fixes', () => {
+    const BG_1B_HEX = 0x1b1f27;
+    const FLASH_LEVELS = [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+
+    function lerpRgbHex(fromHex: number, toHex: number, t: number): number {
+      const u = Math.max(0, Math.min(1, t));
+      const r = Math.round(((fromHex >>> 16) & 0xff) + (((toHex >>> 16) & 0xff) - ((fromHex >>> 16) & 0xff)) * u);
+      const g = Math.round(((fromHex >>> 8) & 0xff) + (((toHex >>> 8) & 0xff) - ((fromHex >>> 8) & 0xff)) * u);
+      const b = Math.round((fromHex & 0xff) + ((toHex & 0xff) - (fromHex & 0xff)) * u);
+      return ((r << 16) | (g << 8) | b) >>> 0;
+    }
+
+    function makeFlashA11y(fi: number): AccessibilitySettings {
+      return {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled: fi > 0,
+        flashIntensity: fi,
+      };
+    }
+
+    it('1. returns dedicated frozen BREACHFANG_BUNDLE (preserving TIER3_BUNDLE for omitted ID), WCAG >= 3.0:1 & monotonic across forms/warning/death, and BossPresentation parity', () => {
+      // Locked contract: omitted tidebringerId on Tide 15 MUST still return TIER3_BUNDLE (abyssal_broodlord)
+      const tier3 = getTidebringerVisualBundle(15);
+      expect(tier3.silhouette).toBe('abyssal_broodlord');
+      expect(tier3.defaultNotches).toEqual([0.65, 0.3]);
+      expect(resolveTidebringerTier(15, 'tidebringer-breachfang')).toBe(3);
+
+      // Dedicated BREACHFANG_BUNDLE for canonical ID (case-insensitive, zero-GC frozen reference)
+      const breach = getTidebringerVisualBundle(15, 'tidebringer-breachfang');
+      const breachUpper = getTidebringerVisualBundle(5, 'TIDEBRINGER-BREACHFANG');
+      expect(breach).toBe(BREACHFANG_BUNDLE);
+      expect(breach).not.toBe(tier3);
+      expect(breachUpper).toBe(breach);
+      expect(Object.isFrozen(breach)).toBe(true);
+      expect(Object.isFrozen(breach.warning)).toBe(true);
+      expect(Object.isFrozen(breach.death)).toBe(true);
+      expect(Object.isFrozen(breach.formsFlash)).toBe(true);
+      expect(Object.isFrozen(breach.formsSteady)).toBe(true);
+      expect(Object.isFrozen(breach.defaultNotches)).toBe(true);
+
+      expect(breach.tier).toBe(3);
+      expect(breach.idPattern).toBe('tidebringer-breachfang');
+      expect(breach.silhouette).toBe('breachfang_ram');
+      expect(breach.defaultDisplayName).toBe('执潮者 · 蚀壁');
+      expect(breach.warning.defaultBannerTitle).toBe('执潮者 · 蚀壁');
+      expect(breach.warning.defaultBannerSubtitle).toBe('熔牙高频冲锋 · 趁蓄力前摇红线集火打断');
+      expect(breach.visualRadiusMultiplier).toBe(1.12);
+      expect(breach.defaultNotches).toEqual([0.65, 0.3]);
+
+      // Tier 3 warning/hitstop/ashfall/5-stage death pool counts (46 scrap / 18 smoke)
+      expect(breach.warning.warningLeadTicks).toBe(tier3.warning.warningLeadTicks);
+      expect(breach.warning.pulseHz).toBe(tier3.warning.pulseHz);
+      expect(breach.warning.pulseHz).toBeLessThan(2.0);
+      expect(breach.warning.doubleCorridorRails).toBe(true);
+      expect(breach.death.killHitstopMs).toBe(tier3.death.killHitstopMs);
+      expect(breach.death.totalDurationMs).toBe(tier3.death.totalDurationMs);
+      expect(breach.death.detonationTimestampsMs.length).toBe(5);
+      expect(breach.death.detonationStageKinds.length).toBe(5);
+      expect(breach.death.scrapCount).toBe(46);
+      expect(breach.death.smokeCount).toBe(18);
+      expect(breach.death.ashfallCurtainDurationMs).toBe(tier3.death.ashfallCurtainDurationMs);
+      expect(breach.death.maxCoreGlowAlpha).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA);
+      expect(breach.death.maxShakePx).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
+      expect(breach.death.primaryCoreColorFlash).not.toBe(tier3.death.primaryCoreColorFlash);
+      expect(breach.death.secondaryShockColorFlash).not.toBe(tier3.death.secondaryShockColorFlash);
+
+      // Exact §4.3 phase banners & molten siege-ram Flash palettes
+      expect(breach.formsFlash[1].phaseBanner).toBe('Ⅰ 锋牙突进');
+      expect(breach.formsFlash[1].barFill).toBe(0xf97316);
+      expect(breach.formsFlash[1].barTrim).toBe(0xfb923c);
+      expect(breach.formsFlash[1].hullFill).toBe(0x3a2018);
+      expect(breach.formsFlash[1].hullRim).toBe(0xfb923c);
+      expect(breach.formsFlash[1].coreColor).toBe(0xfed7aa);
+
+      expect(breach.formsFlash[2].phaseBanner).toBe('Ⅱ 炽喉裂锋');
+      expect(breach.formsFlash[2].barFill).toBe(0xf59e0b);
+      expect(breach.formsFlash[2].barTrim).toBe(0xfde047);
+      expect(breach.formsFlash[2].hullFill).toBe(0x451a14);
+      expect(breach.formsFlash[2].hullRim).toBe(0xfbbf24);
+      expect(breach.formsFlash[2].coreColor).toBe(0xffedd5);
+
+      expect(breach.formsFlash[3].phaseBanner).toBe('Ⅲ 终段碾壁');
+      expect(breach.formsFlash[3].barFill).toBe(0xef4444);
+      expect(breach.formsFlash[3].barTrim).toBe(0xfde047);
+      expect(breach.formsFlash[3].hullFill).toBe(0x4c1414);
+      expect(breach.formsFlash[3].hullRim).toBe(0xfde047);
+      expect(breach.formsFlash[3].coreColor).toBe(0xfef08a);
+
+      // WCAG >= 3.0:1 vs #25282f / #1b1f27 / #0b0e14 AND strict 0% <= 5% <= 10% <= 25% <= 50% <= 100% monotonicity across warning, forms, and death
+      const checkMonotonicPair = (label: string, steadyColor: number, flashColor: number) => {
+        let prevLum = -1;
+        for (const fi of FLASH_LEVELS) {
+          const c = lerpRgbHex(steadyColor, flashColor, fi);
+          expect(wcagContrastRatio(c, BOSS_ASPHALT_HEX), `${label} fi=${fi} vs asphalt`).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(c, BG_1B_HEX), `${label} fi=${fi} vs #1b1f27`).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(c, BOSS_BAR_TROUGH_HEX), `${label} fi=${fi} vs trough`).toBeGreaterThanOrEqual(3.0);
+          const lum = relativeLuminance(c);
+          expect(lum, `${label} lum monotonic at fi=${fi}`).toBeGreaterThanOrEqual(prevLum - 1e-12);
+          prevLum = lum;
+        }
+      };
+
+      checkMonotonicPair('warning.edge', breach.warning.edgeSteadyColor, breach.warning.edgeFlashColor);
+      checkMonotonicPair('warning.corridor', breach.warning.corridorSteadyColor, breach.warning.corridorFlashColor);
+      checkMonotonicPair('death.primaryCore', breach.death.primaryCoreColorSteady, breach.death.primaryCoreColorFlash);
+      checkMonotonicPair('death.secondaryShock', breach.death.secondaryShockColorSteady, breach.death.secondaryShockColorFlash);
+
+      const forms: readonly BossFormIndex[] = [1, 2, 3];
+      for (const f of forms) {
+        const flash = getBossFormVisualProfile(f, true, 'tidebringer-breachfang');
+        const steady = getBossFormVisualProfile(f, false, 'tidebringer-breachfang');
+        expect(flash).toBe(breach.formsFlash[f]);
+        expect(steady).toBe(breach.formsSteady[f]);
+        expect(relativeLuminance(steady.hullFill)).toBeLessThanOrEqual(relativeLuminance(flash.hullFill) + 1e-12);
+        for (const key of ['barFill', 'barTrim', 'hullRim', 'coreColor', 'shieldColor', 'flashBurstColor'] as const) {
+          checkMonotonicPair(`form${f}.${key}`, steady[key], flash[key]);
+        }
+      }
+
+      // Override profile cache must NOT collide between TIER3_BUNDLE & BREACHFANG_BUNDLE
+      const tier3Custom = getTidebringerFormProfile(tier3, 2, true, '自定义阶段');
+      const breachCustom = getTidebringerFormProfile(breach, 2, true, '自定义阶段');
+      expect(breachCustom).not.toBe(tier3Custom);
+      expect(breachCustom.barFill).toBe(breach.formsFlash[2].barFill);
+
+      // BossPresentation identity, subtitle, onPhaseChange, and resetForNewTide parity
+      expect(formatBossDisplayName('蚀壁冲潮者', 'tidebringer-breachfang')).toBe('执潮者 · 蚀壁');
+      expect(formatBossDisplayName(undefined, 'tidebringer-breachfang')).toBe('执潮者 · 蚀壁');
+      expect(formatBossWarningSubtitle('蚀壁冲潮者', 'tidebringer-breachfang')).toBe(
+        '熔牙高频冲锋 · 趁蓄力前摇红线集火打断',
+      );
+      expect(formatBossWarningSubtitle('蚀壁冲潮者')).toBe('熔牙高频冲锋 · 趁蓄力前摇红线集火打断');
+
+      const ctrl = new BossPresentationController();
+      const b2 = ctrl.onPhaseChange(1, 2, DEFAULT_ACCESSIBILITY, 'tidebringer-breachfang');
+      expect(b2.formLabel).toBe('Ⅱ 炽喉裂锋');
+      expect(b2.phaseCalloutText).toBe('形态二 · 炽喉裂锋');
+      expect(b2.shatteredNotchRatio).toBe(0.65);
+      expect(b2.profile).toBe(breach.formsFlash[2]);
+
+      const b3 = ctrl.onPhaseChange(2, 3, DEFAULT_ACCESSIBILITY, 'tidebringer-breachfang');
+      expect(b3.formLabel).toBe('Ⅲ 终段碾壁');
+      expect(b3.phaseCalloutText).toBe('形态三 · 终段碾壁');
+      expect(b3.shatteredNotchRatio).toBe(0.3);
+      expect(b3.profile).toBe(breach.formsFlash[3]);
+
+      const warnState = ctrl.update(
+        makePresInput({
+          tide: 15,
+          tideTick: 80,
+          visualTimeMs: 400,
+          pendingSpawns: [
+            {
+              spawnAtTick: 180,
+              laneX: 270,
+              spec: { isBoss: true, name: '蚀壁冲潮者', tidebringerId: 'tidebringer-breachfang' },
+            },
+          ],
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(warnState.warning.bannerTitle).toBe('执潮者 · 蚀壁');
+      expect(warnState.warning.bannerSubtitle).toBe('熔牙高频冲锋 · 趁蓄力前摇红线集火打断');
+
+      const resetState = ctrl.update(
+        makePresInput({ tide: 16, tideTick: 0, visualTimeMs: 416 }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(resetState.warning.bannerTitle).toBe('执潮者');
+      expect(resetState.bar.displayName).toBe('执潮者');
+    });
+
+    it('2. [R24-4] BossDeathFxController secondary shock rings across ALL tiers T1-T4 + VEILCASTER + BREACHFANG are strictly monotonic (0%<=5%<=10%<=25%<=50%<=100%) & WCAG >= 3.0:1 at dt=0, 16, 150ms', () => {
+      const breachBundle = getTidebringerVisualBundle(15, 'tidebringer-breachfang');
+      const cases = [
+        { label: 'T1-default', profile: undefined },
+        { label: 'T1-ironspine', profile: TIDEBRINGER_VISUAL_BUNDLES[1].death },
+        { label: 'T2-slagcore', profile: TIDEBRINGER_VISUAL_BUNDLES[2].death },
+        { label: 'T2-veilcaster', profile: VEILCASTER_BUNDLE.death },
+        { label: 'T3-abyssal', profile: TIDEBRINGER_VISUAL_BUNDLES[3].death },
+        { label: 'T3-breachfang', profile: breachBundle.death },
+        { label: 'T4-sovereign', profile: TIDEBRINGER_VISUAL_BUNDLES[4].death },
+      ] as const;
+
+      for (const c of cases) {
+        for (const dtSample of [0, 16, 150] as const) {
+          const ringsByLevel: Array<Array<{ stageIndex: number; lum: number; cr: number; elapsedMs: number }>> = [];
+          for (const fi of FLASH_LEVELS) {
+            const a11y = makeFlashA11y(fi);
+            const fx = new BossDeathFxController();
+            fx.triggerBossDeath(270, 380, 44, ROAD_BOUNDS, 202615, a11y, c.profile);
+            const fb = fx.update(dtSample, a11y);
+            if (fi === 0 && dtSample <= 16) {
+              const cueCr = blendedContrastRatio(
+                fb.nonFlashCueColor,
+                Math.min(0.62, fb.nonFlashCueAlpha * (0.62 / 0.72)),
+                BOSS_ASPHALT_HEX,
+              );
+              expect(cueCr, `${c.label} dt=${dtSample} 0% cue CR`).toBeGreaterThanOrEqual(3.0);
+            }
+            const activeRings = fx.getActiveRingsView();
+            expect(activeRings.length, `${c.label} dt=${dtSample} fi=${fi} active rings`).toBeGreaterThan(0);
+            ringsByLevel.push(
+              activeRings.map((ring) => ({
+                stageIndex: ring.stageIndex,
+                lum: relativeLuminance(blendOverBg(ring.color, ring.alpha, BOSS_ASPHALT_HEX)),
+                cr: blendedContrastRatio(ring.color, ring.alpha, BOSS_ASPHALT_HEX),
+                elapsedMs: ring.elapsedMs,
+              })),
+            );
+          }
+
+          const ringCount = ringsByLevel[0]!.length;
+          for (let rIdx = 0; rIdx < ringCount; rIdx += 1) {
+            let prevLum = -1;
+            for (let lvl = 0; lvl < FLASH_LEVELS.length; lvl += 1) {
+              const sample = ringsByLevel[lvl]![rIdx]!;
+              const fi = FLASH_LEVELS[lvl]!;
+              if (sample.elapsedMs <= 16) {
+                expect(
+                  sample.cr,
+                  `${c.label} dt=${dtSample} stage=${sample.stageIndex} fi=${fi} WCAG CR`,
+                ).toBeGreaterThanOrEqual(3.0);
+              }
+              expect(
+                sample.lum,
+                `${c.label} dt=${dtSample} stage=${sample.stageIndex} lum monotonic at fi=${fi}`,
+              ).toBeGreaterThanOrEqual(prevLum - 1e-6);
+              prevLum = sample.lum;
+            }
+          }
+        }
+      }
+    });
+
+    it('3. [R24-5] Boss turret_hit (melee & barrage) sparks satisfy 0%<=5%<=10%<=25%<=50%<=100% min/max luminance monotonicity, WCAG >= 3.0:1, and Flash-OFF 0xf87171 remap', () => {
+      for (const hitKind of ['melee', 'barrage'] as const) {
+        const sampleSparks = (
+          spawnA11y: AccessibilitySettings,
+          renderA11y: AccessibilitySettings = spawnA11y,
+          isolateSparksOnly = true,
+        ) => {
+          const fresh = attachSceneMocks(new AshtideScene(), true);
+          fresh.accessibility = spawnA11y;
+          const attacker = makeBreachfangAsher({
+            id: 6100,
+            y: hitKind === 'melee' ? fresh.sim.world.defenseLineY : 380,
+          });
+          fresh.sim.ashers = [attacker];
+          fresh.consumeSimEvents([
+            {
+              type: 'turret_hit',
+              tick: 800,
+              targetId: attacker.id,
+              damage: hitKind === 'melee' ? 38 : 6,
+              remainingHp: 62,
+              sourceX: 270,
+              sourceY: attacker.y,
+              attackKind: hitKind,
+            },
+          ]);
+          if (isolateSparksOnly) {
+            for (const ring of fresh.impactRings) {
+              ring.active = false;
+            }
+          }
+          fresh.accessibility = renderA11y;
+          fresh.fxGfx.clear();
+          fresh.renderWorld(1);
+          const tris = fresh.fxGfx.ops.filter(
+            (o) =>
+              o.op === 'tri' &&
+              o.y !== undefined &&
+              Math.abs(o.y - fresh.sim.world.defenseLineY) <= 40,
+          );
+          const expectedMin = isolateSparksOnly ? (hitKind === 'melee' ? 20 : 24) : hitKind === 'melee' ? 48 : 108;
+          expect(tris.length, `${hitKind} (sparksOnly=${isolateSparksOnly}) tri count`).toBe(expectedMin);
+          let minCr = Number.POSITIVE_INFINITY;
+          let minLum = Number.POSITIVE_INFINITY;
+          let maxLum = 0;
+          for (const op of tris) {
+            const cr = blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX);
+            if (cr < minCr) minCr = cr;
+            const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+            if (lum < minLum) minLum = lum;
+            if (lum > maxLum) maxLum = lum;
+          }
+          return { minCr, minLum, maxLum };
+        };
+
+        for (const sparksOnly of [true, false] as const) {
+          let prevMin = -1;
+          let prevMax = -1;
+          for (const fi of FLASH_LEVELS) {
+            const res = sampleSparks(makeFlashA11y(fi), makeFlashA11y(fi), sparksOnly);
+            expect(res.minCr, `${hitKind} sparksOnly=${sparksOnly} fi=${fi} CR`).toBeGreaterThanOrEqual(3.0);
+            expect(
+              res.minLum,
+              `${hitKind} sparksOnly=${sparksOnly} minLum monotonic at fi=${fi}`,
+            ).toBeGreaterThanOrEqual(prevMin - 1e-6);
+            expect(
+              res.maxLum,
+              `${hitKind} sparksOnly=${sparksOnly} maxLum monotonic at fi=${fi}`,
+            ).toBeGreaterThanOrEqual(prevMax - 1e-6);
+            prevMin = res.minLum;
+            prevMax = res.maxLum;
+          }
+        }
+
+        // Mid-flight toggles: 0% -> 5%, 0% -> 50%, 100% -> 0%
+        const s0 = sampleSparks(makeFlashA11y(0), makeFlashA11y(0), true);
+        const s100 = sampleSparks(makeFlashA11y(1), makeFlashA11y(1), true);
+        const sOffTo05 = sampleSparks(makeFlashA11y(0), makeFlashA11y(0.05), true);
+        const sOnToOff = sampleSparks(makeFlashA11y(1), makeFlashA11y(0), true);
+        expect(sOffTo05.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOnToOff.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOffTo05.minLum).toBeGreaterThanOrEqual(s0.minLum - 1e-6);
+        expect(sOnToOff.maxLum).toBeLessThanOrEqual(s100.maxLum + 1e-6);
+      }
+
+      // Direct renderParticles Flash-OFF remap + full 0%..100% WCAG & monotonicity check for legacy 0xf87171 spark particles
+      const sRemap = attachSceneMocks(new AshtideScene(), true);
+      let prevLegacyLum = -1;
+      for (const fi of FLASH_LEVELS) {
+        for (const p of sRemap.particles) {
+          p.active = false;
+        }
+        const slot = sRemap.particles[0]!;
+        slot.active = true;
+        slot.kind = 'spark';
+        slot.color = 0xf87171;
+        slot.alpha = 1;
+        slot.x = 270;
+        slot.y = 400;
+        slot.vx = 0;
+        slot.vy = -120;
+        slot.size = 4;
+        sRemap.accessibility = makeFlashA11y(fi);
+        sRemap.fxGfx.clear();
+        sRemap.renderWorld(1);
+        const remappedTris = sRemap.fxGfx.ops.filter(
+          (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 400) <= 30,
+        );
+        expect(remappedTris.length, `0xf87171 spark tris at fi=${fi}`).toBeGreaterThanOrEqual(2);
+        if (fi === 0) {
+          expect(remappedTris.every((o) => o.color === 0xf47070)).toBe(true);
+          expect(remappedTris.some((o) => o.color === 0xf87171)).toBe(false);
+        } else if (fi === 1) {
+          expect(remappedTris.every((o) => o.color === 0xf87171)).toBe(true);
+        }
+        const op = remappedTris[0]!;
+        expect(
+          blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX),
+          `0xf87171 spark WCAG at fi=${fi}`,
+        ).toBeGreaterThanOrEqual(3.0);
+        const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+        expect(lum, `0xf87171 spark lum monotonic at fi=${fi}`).toBeGreaterThanOrEqual(
+          prevLegacyLum - 1e-6,
+        );
+        prevLegacyLum = lum;
+      }
+    });
+
+    it('4. renders Breachfang 3-form silhouette (zero white brackets, zero WebGL strokePath), monotonic semicircular charge-interrupt arc (0%->50%->90%), stagger halo + [破招僵直] HUD, and wires charge_interrupt SFX', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+
+      // 4A. Forms 1/2/3 bespoke Breachfang hulls, zero white elite brackets (0xe6e8ec), zero generic chevron (0xf59e0b), zero WebGL strokePath/strokeRect
+      const expectedFills = [0x3a2018, 0x451a14, 0x4c1414] as const;
+      for (let f = 1; f <= 3; f += 1) {
+        const bf = makeBreachfangAsher({
+          formIndex: f,
+          telegraphKind: f !== 2 ? 'lunge_surge' : 'heat_flare',
+          telegraphTicksLeft: 24,
+          telegraphTotalTicks: 50,
+          telegraphDamageTaken: f !== 2 ? 18 : 0,
+          chargeInterruptThresholdRatio: f === 3 ? 0.08 : f === 1 ? 0.06 : 0,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bf, 270, 260, 1, 'elite');
+        expect(s.worldGfx.ops.some((o) => o.color === expectedFills[f - 1]), `Form ${f} hullFill`).toBe(true);
+        expect(s.worldGfx.ops.some((o) => o.color === 0xe6e8ec), `Form ${f} no white elite brackets`).toBe(false);
+        expect(s.worldGfx.ops.some((o) => o.color === 0xf59e0b), `Form ${f} no generic amber chevron`).toBe(false);
+        expect(s.worldGfx.strokePathCount, `Form ${f} zero WebGL strokePath`).toBe(0);
+        expect(s.worldGfx.strokeRectCount, `Form ${f} zero WebGL strokeRect`).toBe(0);
+      }
+
+      // Also verify Breachfang identified via tidebringerId skips generic brackets
+      const bfById = makeBreachfangAsher({
+        kind: 'custom-breach-boss',
+        tidebringerId: 'tidebringer-breachfang',
+        formIndex: 1,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bfById, 270, 260, 1, 'elite');
+      expect(s.worldGfx.ops.some((o) => o.color === 0xe6e8ec)).toBe(false);
+
+      // 4B. Semicircular charge-interrupt progress arc grows monotonically 0% -> 50% -> 90% telegraphDamageTaken
+      const sampleInterruptArc = (damagePct: number, formIndex: 1 | 3, a11y: AccessibilitySettings) => {
+        s.accessibility = a11y;
+        const thresholdRatio = formIndex === 3 ? 0.08 : 0.06;
+        const maxHp = 600;
+        const thresholdHp = maxHp * thresholdRatio;
+        const bf = makeBreachfangAsher({
+          formIndex,
+          maxHp,
+          hp: maxHp,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 25,
+          telegraphTotalTicks: 51,
+          telegraphDamageTaken: thresholdHp * damagePct,
+          chargeInterruptThresholdRatio: thresholdRatio,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bf, 270, 260, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const troughTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14);
+        const rimTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x94a3b8);
+        const fillColor = a11y.flashEnabled && a11y.flashIntensity > 0 ? 0xfde047 : 0xd99226;
+        // Isolate arc fill triangles sitting along the prow arc radius (dist from (270, 260) >= r + 10)
+        const r = 44;
+        const fillTris = s.worldGfx.ops.filter((o) => {
+          if (o.op !== 'tri' || o.color !== fillColor || o.x === undefined || o.y === undefined) {
+            return false;
+          }
+          const d = Math.hypot(o.x - 270, o.y - 260);
+          return d >= r + 11 && o.y > 260;
+        });
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const t of troughTris) {
+          minY = Math.min(minY, t.y!, t.y1!, t.y2!);
+          maxY = Math.max(maxY, t.y!, t.y1!, t.y2!);
+        }
+        return { troughTris, rimTris, fillTris, troughSpanY: maxY - minY };
+      };
+
+      const arc0 = sampleInterruptArc(0, 1, DEFAULT_ACCESSIBILITY);
+      const arc50 = sampleInterruptArc(0.5, 1, DEFAULT_ACCESSIBILITY);
+      const arc90 = sampleInterruptArc(0.9, 1, DEFAULT_ACCESSIBILITY);
+      const arc90Form3 = sampleInterruptArc(0.9, 3, DEFAULT_ACCESSIBILITY);
+
+      expect(arc0.troughTris.length).toBeGreaterThanOrEqual(16);
+      expect(arc0.rimTris.length).toBeGreaterThanOrEqual(16);
+      expect(arc0.fillTris.length).toBe(0);
+      expect(arc50.fillTris.length).toBeGreaterThan(0);
+      expect(arc90.fillTris.length).toBeGreaterThan(arc50.fillTris.length);
+      // Form 3 (8% threshold) arc trough is thicker than Form 1 (6% threshold)
+      expect(arc90Form3.troughSpanY).toBeGreaterThan(arc90.troughSpanY);
+
+      // Interrupt progress arc fill WCAG >= 3.0:1 & monotonic 0% <= 5% <= 10% <= 25% <= 50% <= 100%
+      let prevArcLum = -1;
+      for (const fi of FLASH_LEVELS) {
+        const res = sampleInterruptArc(0.75, 1, makeFlashA11y(fi));
+        expect(res.fillTris.length).toBeGreaterThan(0);
+        const op = res.fillTris[0]!;
+        expect(blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+        expect(lum, `interrupt arc fill lum monotonic at fi=${fi}`).toBeGreaterThanOrEqual(prevArcLum - 1e-6);
+        prevArcLum = lum;
+      }
+
+      // 4C. Vulnerable interrupt stagger visual (chargeInterruptStaggerTicks > 0, shield=0 to isolate halo from shield arc):
+      // cyan-gold fracture halo + recoil skids, WCAG & monotonic, plus HUD [破招僵直] & teardown cleanup
+      let prevStaggerLum = -1;
+      for (const fi of FLASH_LEVELS) {
+        s.accessibility = makeFlashA11y(fi);
+        const staggered = makeBreachfangAsher({
+          formIndex: 1,
+          shield: 0,
+          maxShield: 108,
+          chargeInterruptStaggerTicks: 42,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, staggered, 270, 260, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const cyanHex = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const goldHex = fi > 0 ? 0xfbbf24 : 0xd99226;
+        const skidHex = fi > 0 ? 0xcbd5e1 : 0x94a3b8;
+        const cyanOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === cyanHex);
+        const goldOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === goldHex);
+        const skidOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === skidHex);
+        expect(cyanOp, `stagger cyan halo at fi=${fi}`).toBeDefined();
+        expect(goldOp, `stagger gold fracture halo/spikes at fi=${fi}`).toBeDefined();
+        expect(skidOp, `stagger recoil skid marks at fi=${fi}`).toBeDefined();
+        expect(blendedContrastRatio(cyanOp!.color, cyanOp!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        const lum = relativeLuminance(blendOverBg(cyanOp!.color, cyanOp!.alpha, BOSS_ASPHALT_HEX));
+        expect(lum, `stagger halo lum monotonic at fi=${fi}`).toBeGreaterThanOrEqual(prevStaggerLum - 1e-6);
+        prevStaggerLum = lum;
+      }
+
+      // Top Boss HP Bar readout appends [破招僵直] while staggered, clears when stagger ends, and resets on scene cleanup
+      s.accessibility = DEFAULT_ACCESSIBILITY;
+      const bossStaggerHud = makeBreachfangAsher({
+        id: 1505,
+        hp: 540,
+        maxHp: 600,
+        shield: 0,
+        maxShield: 108,
+        chargeInterruptStaggerTicks: 30,
+      });
+      s.sim.ashers = [bossStaggerHud];
+      s.bossPresentation.update(
+        { tide: 15, tideTick: 320, pendingSpawns: [], activeBoss: bossStaggerHud, visualTimeMs: 500 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).toBe('540 / 600  [破招僵直]');
+      expect(s.lastBossBarInterruptStagger).toBe(true);
+
+      bossStaggerHud.chargeInterruptStaggerTicks = 0;
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).toBe('540 / 600');
+      expect(s.lastBossBarInterruptStagger).toBe(false);
+
+      // Re-latch stagger and verify handleSceneCleanup resets lastBossBarInterruptStagger cleanly
+      bossStaggerHud.chargeInterruptStaggerTicks = 20;
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.lastBossBarInterruptStagger).toBe(true);
+      expect(typeof s.cleanupSceneLifecycle).toBe('function');
+      s.cleanupSceneLifecycle?.();
+      expect(s.lastBossBarInterruptStagger).toBe(false);
+
+      // 4D. boss_ability 'charge_interrupt' trigger calls soundEngine.playBossAbility('charge_interrupt', 'trigger') once
+      // AND dispatchAudioEvents filters out charge_interrupt:trigger while forwarding sibling events to soundEngine.consumeSimEvents
+      const sAudio = attachSceneMocks(new AshtideScene(), true);
+      const abilitySfxSpy = vi.spyOn(sAudio.soundEngine, 'playBossAbility');
+      const consumeAudioSpy = vi.spyOn(sAudio.soundEngine, 'consumeSimEvents');
+      const chargeInterruptEv: SimEvent = {
+        type: 'boss_ability',
+        tick: 850,
+        targetId: 1505,
+        kind: 'tidebringer-breachfang',
+        abilityKind: 'charge_interrupt',
+        phase: 'trigger',
+        x: 270,
+        y: 340,
+        value: 95,
+      };
+      const siblingEv: SimEvent = {
+        type: 'boss_ability',
+        tick: 850,
+        targetId: 1505,
+        kind: 'tidebringer-breachfang',
+        abilityKind: 'lunge_surge',
+        phase: 'telegraph',
+        x: 270,
+        y: 340,
+        value: 51,
+      };
+      sAudio.consumeSimEvents([chargeInterruptEv, siblingEv]);
+      expect(abilitySfxSpy).toHaveBeenCalledTimes(1);
+      expect(abilitySfxSpy).toHaveBeenCalledWith('charge_interrupt', 'trigger');
+      expect(consumeAudioSpy).toHaveBeenCalledTimes(1);
+      const forwardedEvents = consumeAudioSpy.mock.calls[0]![0];
+      expect(
+        forwardedEvents.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger',
+        ),
+      ).toBe(false);
+      expect(forwardedEvents).toContainEqual(siblingEv);
+    });
+  });
+
+  describe('7. Commit #13: R25-5 / R25-7 & 5-Class Render/HUD/Perf Audit Fixes ([P1-3, P2-1, P2-2, P2-4])', () => {
+    const FLASH_LEVELS = [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+
+    function makeFlashA11y(fi: number): AccessibilitySettings {
+      return {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled: fi > 0,
+        flashIntensity: fi,
+      };
+    }
+
+    it('1. [R25-5] charge_interrupt sparks/rings & shield_tether shards/rings are strictly WCAG >= 3.0:1 & monotonic across 0%..100% and mid-flight [B] toggles (preserving 0xffd84a crit shards)', () => {
+      // 1A. charge_interrupt sparks & impact rings
+      const sampleChargeInterrupt = (
+        spawnA11y: AccessibilitySettings,
+        renderA11y: AccessibilitySettings = spawnA11y,
+        isolateParticlesOnly = true,
+      ) => {
+        const fresh = attachSceneMocks(new AshtideScene(), true);
+        fresh.accessibility = spawnA11y;
+        fresh.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 910,
+            targetId: 1501,
+            kind: 'tidebringer-breachfang',
+            abilityKind: 'charge_interrupt',
+            phase: 'trigger',
+            x: 270,
+            y: 500,
+            value: 95,
+          },
+        ]);
+        if (isolateParticlesOnly) {
+          for (const ring of fresh.impactRings) {
+            ring.active = false;
+          }
+        }
+        fresh.accessibility = renderA11y;
+        fresh.fxGfx.clear();
+        fresh.renderWorld(1);
+        const tris = fresh.fxGfx.ops.filter(
+          (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 500) <= 60,
+        );
+        expect(tris.length, `charge_interrupt tri count (particlesOnly=${isolateParticlesOnly})`).toBe(
+          isolateParticlesOnly ? 20 : 76,
+        );
+        let minCr = Number.POSITIVE_INFINITY;
+        let minLum = Number.POSITIVE_INFINITY;
+        let maxLum = 0;
+        for (const op of tris) {
+          const cr = blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX);
+          if (cr < minCr) minCr = cr;
+          const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+          if (lum < minLum) minLum = lum;
+          if (lum > maxLum) maxLum = lum;
+        }
+        return { minCr, minLum, maxLum, tris };
+      };
+
+      for (const particlesOnly of [true, false] as const) {
+        let prevMin = -1;
+        let prevMax = -1;
+        for (const fi of FLASH_LEVELS) {
+          const res = sampleChargeInterrupt(makeFlashA11y(fi), makeFlashA11y(fi), particlesOnly);
+          expect(res.minCr, `charge_interrupt particlesOnly=${particlesOnly} fi=${fi} CR`).toBeGreaterThanOrEqual(3.0);
+          expect(
+            res.minLum,
+            `charge_interrupt particlesOnly=${particlesOnly} minLum monotonic at fi=${fi}`,
+          ).toBeGreaterThanOrEqual(prevMin - 1e-6);
+          expect(
+            res.maxLum,
+            `charge_interrupt particlesOnly=${particlesOnly} maxLum monotonic at fi=${fi}`,
+          ).toBeGreaterThanOrEqual(prevMax - 1e-6);
+          if (fi === 0 && particlesOnly) {
+            expect(res.tris.some((t) => t.color === 0x7dd3fc), 'Flash-OFF must not emit raw 0x7dd3fc sparks').toBe(false);
+            expect(res.tris.some((t) => t.color === 0x5ea3cc), 'Flash-OFF emits steady 0x5ea3cc cyan sparks').toBe(true);
+          }
+          prevMin = res.minLum;
+          prevMax = res.maxLum;
+        }
+      }
+
+      // Mid-flight [B] toggles for charge_interrupt (both sparks alone and sparks + impactRings)
+      for (const particlesOnly of [true, false] as const) {
+        const s0 = sampleChargeInterrupt(makeFlashA11y(0), makeFlashA11y(0), particlesOnly);
+        const s100 = sampleChargeInterrupt(makeFlashA11y(1), makeFlashA11y(1), particlesOnly);
+        const sOffTo05 = sampleChargeInterrupt(makeFlashA11y(0), makeFlashA11y(0.05), particlesOnly);
+        const sOffTo50 = sampleChargeInterrupt(makeFlashA11y(0), makeFlashA11y(0.5), particlesOnly);
+        const sOnToOff = sampleChargeInterrupt(makeFlashA11y(1), makeFlashA11y(0), particlesOnly);
+        expect(sOffTo05.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOffTo50.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOnToOff.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOffTo05.minLum).toBeGreaterThanOrEqual(s0.minLum - 1e-6);
+        expect(sOffTo50.minLum).toBeGreaterThanOrEqual(sOffTo05.minLum - 1e-6);
+        expect(sOnToOff.maxLum).toBeLessThanOrEqual(s100.maxLum + 1e-6);
+        expect(sOnToOff.maxLum).toBeLessThanOrEqual(s0.maxLum + 1e-6);
+      }
+
+      // 1B. shield_tether shards & impact ring
+      const sampleShieldTether = (
+        spawnA11y: AccessibilitySettings,
+        renderA11y: AccessibilitySettings = spawnA11y,
+        isolateParticlesOnly = true,
+      ) => {
+        const fresh = attachSceneMocks(new AshtideScene(), true);
+        fresh.accessibility = spawnA11y;
+        fresh.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 920,
+            targetId: 1001,
+            kind: 'tidebringer-veilcaster',
+            abilityKind: 'shield_tether',
+            phase: 'trigger',
+            x: 270,
+            y: 500,
+            value: 1,
+          },
+        ]);
+        if (isolateParticlesOnly) {
+          for (const ring of fresh.impactRings) {
+            ring.active = false;
+          }
+        }
+        fresh.accessibility = renderA11y;
+        fresh.fxGfx.clear();
+        fresh.renderWorld(1);
+        const tris = fresh.fxGfx.ops.filter(
+          (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 500) <= 60,
+        );
+        expect(tris.length, `shield_tether tri count (particlesOnly=${isolateParticlesOnly})`).toBe(
+          isolateParticlesOnly ? 20 : 48,
+        );
+        let minCr = Number.POSITIVE_INFINITY;
+        let minLum = Number.POSITIVE_INFINITY;
+        let maxLum = 0;
+        for (const op of tris) {
+          const cr = blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX);
+          if (cr < minCr) minCr = cr;
+          const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+          if (lum < minLum) minLum = lum;
+          if (lum > maxLum) maxLum = lum;
+        }
+        return { minCr, minLum, maxLum, tris };
+      };
+
+      for (const particlesOnly of [true, false] as const) {
+        let prevMin = -1;
+        let prevMax = -1;
+        for (const fi of FLASH_LEVELS) {
+          const res = sampleShieldTether(makeFlashA11y(fi), makeFlashA11y(fi), particlesOnly);
+          expect(res.minCr, `shield_tether particlesOnly=${particlesOnly} fi=${fi} CR`).toBeGreaterThanOrEqual(3.0);
+          expect(
+            res.minLum,
+            `shield_tether particlesOnly=${particlesOnly} minLum monotonic at fi=${fi}`,
+          ).toBeGreaterThanOrEqual(prevMin - 1e-6);
+          expect(
+            res.maxLum,
+            `shield_tether particlesOnly=${particlesOnly} maxLum monotonic at fi=${fi}`,
+          ).toBeGreaterThanOrEqual(prevMax - 1e-6);
+          if (fi === 0 && particlesOnly) {
+            expect(res.tris.some((t) => t.color === 0x38bdf8), 'Flash-OFF must not emit un-attenuated 0x38bdf8 shards').toBe(false);
+            expect(res.tris.every((t) => t.color === 0x5ea3cc && Math.abs(t.alpha - 0.72) < 1e-4)).toBe(true);
+          }
+          prevMin = res.minLum;
+          prevMax = res.maxLum;
+        }
+      }
+
+      // Mid-flight [B] toggles for shield_tether (shards alone & shards + ring)
+      for (const particlesOnly of [true, false] as const) {
+        const s0 = sampleShieldTether(makeFlashA11y(0), makeFlashA11y(0), particlesOnly);
+        const s100 = sampleShieldTether(makeFlashA11y(1), makeFlashA11y(1), particlesOnly);
+        const sOffTo05 = sampleShieldTether(makeFlashA11y(0), makeFlashA11y(0.05), particlesOnly);
+        const sOffTo50 = sampleShieldTether(makeFlashA11y(0), makeFlashA11y(0.5), particlesOnly);
+        const sOnToOff = sampleShieldTether(makeFlashA11y(1), makeFlashA11y(0), particlesOnly);
+        expect(sOffTo05.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOffTo50.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOnToOff.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOffTo05.minLum).toBeGreaterThanOrEqual(s0.minLum - 1e-6);
+        expect(sOffTo50.minLum).toBeGreaterThanOrEqual(sOffTo05.minLum - 1e-6);
+        expect(sOnToOff.maxLum).toBeLessThanOrEqual(s100.maxLum + 1e-6);
+        expect(sOnToOff.maxLum).toBeLessThanOrEqual(s0.maxLum + 1e-6);
+      }
+
+      // 1C. Verify 0xffd84a crit shatter shard behavior remains intact (0xc98a3a @ 0.78 Flash-OFF -> 0xffd84a @ 1.0 Flash-100%)
+      const sCrit = attachSceneMocks(new AshtideScene(), true);
+      for (const p of sCrit.particles) p.active = false;
+      const critSlot = sCrit.particles[0]!;
+      critSlot.active = true;
+      critSlot.kind = 'shard';
+      critSlot.color = 0xffd84a;
+      critSlot.alpha = 1;
+      critSlot.x = 270;
+      critSlot.y = 400;
+      critSlot.size = 6;
+      critSlot.rotation = 0;
+      sCrit.accessibility = makeFlashA11y(0);
+      sCrit.fxGfx.clear();
+      sCrit.renderWorld(1);
+      const critOffTris = sCrit.fxGfx.ops.filter((o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 400) <= 20);
+      expect(critOffTris.length).toBe(2);
+      expect(critOffTris[0]!.color).toBe(0xc98a3a);
+      expect(critOffTris[0]!.alpha).toBeCloseTo(0.78, 5);
+    });
+
+    it('2. [R25-7] resolves isHeatHex from PreStepAsherSnap (turretHeatOnHit & kind) when a ranged scorch-hexer self-destructs before spit event handling', () => {
+      // Case A: scorch-hexer with turretHeatOnHit > 0 removed from sim.ashers before spit event
+      const sA = attachSceneMocks(new AshtideScene(), true);
+      const hexerA: Asher = {
+        id: 8101,
+        kind: 'scorch-hexer',
+        name: '焦热咒灰',
+        archetype: 'spitter',
+        x: 220,
+        y: 340,
+        vx: 0,
+        vy: 12,
+        speed: 12,
+        radius: 17,
+        hp: 30,
+        maxHp: 30,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.2,
+        contactDamage: 8,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        turretHeatOnHit: 12,
+        selfDestructOnAttack: true,
+      };
+      sA.sim.ashers = [hexerA];
+      sA.capturePreStepAsherSnapshots();
+      expect(sA.preStepAsherById.get(hexerA.id)?.kind).toBe('scorch-hexer');
+      // Self-destructed before consumeSimEvents runs: livingAttacker === null
+      sA.sim.ashers = [];
+      const spitterFxSpyA = vi.spyOn(sA.hordeSpecialFx, 'triggerSpitterAttack');
+      const heatSfxSpyA = vi.spyOn(sA.soundEngine, 'playHeatHexBolt');
+      const acidSfxSpyA = vi.spyOn(sA.soundEngine, 'playSpitterAcidSpit');
+
+      sA.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 930,
+          targetId: hexerA.id,
+          damage: 8,
+          remainingHp: 92,
+          sourceX: hexerA.x,
+          sourceY: hexerA.y,
+          attackKind: 'spit',
+        },
+      ]);
+      expect(spitterFxSpyA).toHaveBeenCalledTimes(1);
+      expect(spitterFxSpyA.mock.calls[0]![5]).toBe('heat');
+      expect(heatSfxSpyA).toHaveBeenCalledTimes(1);
+      expect(acidSfxSpyA).toHaveBeenCalledTimes(0);
+
+      // Case B: scorch-hexer identified strictly by preSnap.kind === 'scorch-hexer' (even when turretHeatOnHit === 0)
+      const sB = attachSceneMocks(new AshtideScene(), true);
+      const hexerB: Asher = {
+        ...hexerA,
+        id: 8102,
+        turretHeatOnHit: 0,
+        selfDestructOnAttack: true,
+      };
+      sB.sim.ashers = [hexerB];
+      sB.capturePreStepAsherSnapshots();
+      expect(sB.preStepAsherById.get(hexerB.id)?.kind).toBe('scorch-hexer');
+      sB.sim.ashers = [];
+      const spitterFxSpyB = vi.spyOn(sB.hordeSpecialFx, 'triggerSpitterAttack');
+      const heatSfxSpyB = vi.spyOn(sB.soundEngine, 'playHeatHexBolt');
+      const acidSfxSpyB = vi.spyOn(sB.soundEngine, 'playSpitterAcidSpit');
+
+      sB.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 931,
+          targetId: hexerB.id,
+          damage: 8,
+          remainingHp: 92,
+          sourceX: hexerB.x,
+          sourceY: hexerB.y,
+          attackKind: 'spit',
+        },
+      ]);
+      expect(spitterFxSpyB).toHaveBeenCalledTimes(1);
+      expect(spitterFxSpyB.mock.calls[0]![5]).toBe('heat');
+      expect(heatSfxSpyB).toHaveBeenCalledTimes(1);
+      expect(acidSfxSpyB).toHaveBeenCalledTimes(0);
+
+      // Case C: non-heat ember-spitter self-destructing before spit still triggers acid FX & SFX
+      const sC = attachSceneMocks(new AshtideScene(), true);
+      const spitterC: Asher = {
+        ...hexerA,
+        id: 8103,
+        kind: 'ember-spitter',
+        name: '余烬喷吐者',
+        turretHeatOnHit: 0,
+        selfDestructOnAttack: true,
+      };
+      sC.sim.ashers = [spitterC];
+      sC.capturePreStepAsherSnapshots();
+      sC.sim.ashers = [];
+      const spitterFxSpyC = vi.spyOn(sC.hordeSpecialFx, 'triggerSpitterAttack');
+      const heatSfxSpyC = vi.spyOn(sC.soundEngine, 'playHeatHexBolt');
+      const acidSfxSpyC = vi.spyOn(sC.soundEngine, 'playSpitterAcidSpit');
+
+      sC.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 932,
+          targetId: spitterC.id,
+          damage: 6,
+          remainingHp: 94,
+          sourceX: spitterC.x,
+          sourceY: spitterC.y,
+          attackKind: 'spit',
+        },
+      ]);
+      expect(spitterFxSpyC).toHaveBeenCalledTimes(1);
+      expect(spitterFxSpyC.mock.calls[0]![5]).toBe('acid');
+      expect(heatSfxSpyC).toHaveBeenCalledTimes(0);
+      expect(acidSfxSpyC).toHaveBeenCalledTimes(1);
+    });
+
+    it('3. [P1-3] Breachfang semicircular charge-interrupt arc clears molten pincer fangs AND Chevron 0 clears the arc across Forms 1 & 3 (Ironspine chevrons untouched)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const cx = 270;
+      const cy = 260;
+
+      for (const simRadius of [42, 49] as const) {
+        const r = computeBossVisualRadius(simRadius);
+        for (const formIndex of [1, 3] as const) {
+          const bf = makeBreachfangAsher({
+            id: 8200 + formIndex,
+            radius: simRadius,
+            formIndex,
+            telegraphKind: 'lunge_surge',
+            telegraphTicksLeft: 25,
+            telegraphTotalTicks: 50,
+            telegraphDamageTaken: 30,
+            chargeInterruptThresholdRatio: formIndex === 3 ? 0.08 : 0.06,
+          });
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, bf, cx, cy, 1, 'elite');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+
+          // Exact rendered fang tip polar distance & max Y from drawAsher geometry
+          const fangTipSpread = formIndex === 1 ? 0.34 : 0.48;
+          const fangTipFactorY = formIndex === 3 ? 1.38 : 1.3;
+          const fangTipPolarDist = r * Math.hypot(fangTipSpread, fangTipFactorY);
+          const fangTipY = cy + r * fangTipFactorY;
+
+          // Collect progress arc trough + inner/outer rim triangles (0x0b0e14 & 0x94a3b8)
+          const arcTris = s.worldGfx.ops.filter(
+            (o) =>
+              o.op === 'tri' &&
+              (o.color === 0x0b0e14 || o.color === 0x94a3b8) &&
+              o.x !== undefined &&
+              o.y !== undefined,
+          );
+          expect(arcTris.length).toBeGreaterThanOrEqual(48);
+          let arcInnerMinDist = Number.POSITIVE_INFINITY;
+          let arcOuterMaxY = Number.NEGATIVE_INFINITY;
+          let arcMinY = Number.POSITIVE_INFINITY;
+          for (const tri of arcTris) {
+            const pts: ReadonlyArray<readonly [number, number]> = [
+              [tri.x!, tri.y!],
+              [tri.x1!, tri.y1!],
+              [tri.x2!, tri.y2!],
+            ];
+            for (const [px, py] of pts) {
+              const d = Math.hypot(px - cx, py - cy);
+              if (d < arcInnerMinDist) arcInnerMinDist = d;
+              if (py > arcOuterMaxY) arcOuterMaxY = py;
+              if (py < arcMinY) arcMinY = py;
+            }
+          }
+          // Arc MUST sit strictly outside Form 1 & Form 3 molten pincer fang tips (zero fang overlap)
+          expect(
+            arcInnerMinDist,
+            `Breachfang r=${r} form=${formIndex} arcInnerMinDist > fangTipPolarDist`,
+          ).toBeGreaterThan(fangTipPolarDist);
+          expect(
+            arcInnerMinDist,
+            `Breachfang r=${r} form=${formIndex} arcInnerMinDist > fangTipY - cy`,
+          ).toBeGreaterThan(fangTipY - cy);
+          // Arc span uses 0.14*PI..0.86*PI (sin(0.14*PI) ~ 0.4258)
+          expect(arcMinY - cy).toBeGreaterThan(arcInnerMinDist * 0.4);
+
+          // Collect Breachfang lunge_surge chevron triangles (rendered below the arc in chargeColor)
+          // Note: lunge_surge ring sits at r + 10; chevrons sit outside the progress arc
+          const chevTris = s.worldGfx.ops.filter((o) => {
+            if (o.op !== 'tri' || o.x === undefined || o.y === undefined) return false;
+            if (o.color === 0x0b0e14 || o.color === 0x94a3b8 || o.color === 0xfde047 || o.color === 0xd99226) {
+              return false;
+            }
+            // Exclude boss body / telegraph ring (radius <= r + 15) and fangs (y <= fangTipY + 2)
+            return Math.min(o.y, o.y1!, o.y2!) > fangTipY + 2;
+          });
+          expect(chevTris.length, `Breachfang r=${r} form=${formIndex} chevron tris`).toBe(12);
+          let chev0MinY = Number.POSITIVE_INFINITY;
+          for (const tri of chevTris) {
+            chev0MinY = Math.min(chev0MinY, tri.y!, tri.y1!, tri.y2!);
+          }
+          // Chevron 0 MUST sit strictly below the progress arc's outer rim (zero chevron overlap)
+          expect(
+            chev0MinY,
+            `Breachfang r=${r} form=${formIndex} chev0MinY > arcOuterMaxY`,
+          ).toBeGreaterThan(arcOuterMaxY);
+        }
+      }
+
+      // Ironspine lunge_surge chevrons stay at cy + r + 16 + c * 18 (100% untouched for R19-3)
+      const iron = makeIronspineAsher({
+        id: 8250,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 20,
+        telegraphTotalTicks: 45,
+      });
+      const ironR = computeBossVisualRadius(iron.radius);
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, iron, cx, cy, 1, 'elite');
+      // First chevron vertex y is cyChev - 8 = cy + ironR + 16 - 8 = cy + ironR + 8
+      expect(s.worldGfx.pathYs).toContain(cy + ironR + 8);
+      expect(s.worldGfx.pathYs).toContain(cy + ironR + 20);
+    });
+
+    it('4. [P2-1] caps rendered Veilcaster tether beams & Pass 2.5 anchor halos strictly at shieldTetherMaxLinks in array order', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const boss = makeVeilcasterAsher({
+        id: 8300,
+        x: 270,
+        y: 240,
+        shieldTetherMaxLinks: 2,
+        activeTetherCount: 2,
+      });
+      // 4 living summoned escorts at distinct coordinates: ONLY the first 2 (8301, 8302) may receive beams & halos
+      const e1 = makeTetheredHusk(8301, boss.id, 130, 320);
+      const e2 = makeTetheredHusk(8302, boss.id, 410, 320);
+      const e3 = makeTetheredHusk(8303, boss.id, 130, 520);
+      const e4 = makeTetheredHusk(8304, boss.id, 410, 520);
+      s.sim.ashers = [boss, e1, e2, e3, e4];
+      s.worldGfx.clear();
+      s.renderWorld(1);
+
+      // Tether beam dark rails (0x0b1622): 2 tris per beam => EXACTLY 4 tris for maxLinks=2 (NOT 8)
+      const beamRails = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b1622);
+      expect(beamRails.length).toBe(4);
+      // None of the beam rails may extend down to e3/e4 (y = 520)
+      for (const tri of beamRails) {
+        expect(Math.max(tri.y!, tri.y1!, tri.y2!)).toBeLessThan(420);
+      }
+
+      // Dark diamond bases (0x0b1220): 2 per beam midpoint + 2 per Pass 2.5 anchor halo = 4 diamonds = 8 tris (NOT 12)
+      const diamondBases = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b1220);
+      expect(diamondBases.length).toBe(8);
+      // Anchor halo diamonds sit below escort at dy = y + radius + 10:
+      // e1/e2 anchor diamonds are around y = 349; ZERO diamonds near e3/e4 (y = 549)
+      const nearLowerEscorts = diamondBases.filter((o) => o.y !== undefined && o.y > 450);
+      expect(nearLowerEscorts.length).toBe(0);
+      const nearUpperEscorts = diamondBases.filter((o) => o.y !== undefined && Math.abs(o.y - 349) <= 12);
+      expect(nearUpperEscorts.length).toBe(4); // 2 escorts * 2 tris per quad
+
+      // Pass 3 hex-aegis rings & HUD [织盾×N] clamp when activeTetherCount exceeds shieldTetherMaxLinks
+      boss.activeTetherCount = 3;
+      s.sim.phase = 'combat';
+      s.updateVisualEffects(16, 16, 0);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).toContain('[织盾×2]');
+      expect(s.bossBarHpLabel.text).not.toContain('[织盾×3]');
+
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, boss, boss.x, boss.y, 1, 'elite', true);
+      const cyanTrisWithAegis = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x7dd3fc).length;
+
+      // Also verify shieldTetherMaxLinks === 0 suppresses Pass 1 beams, Pass 2.5 anchor halos, Pass 3 hex-aegis rings, AND HUD [织盾×N]
+      boss.shieldTetherMaxLinks = 0;
+      s.worldGfx.clear();
+      s.renderWorld(1);
+      expect(s.worldGfx.ops.some((o) => o.color === 0x0b1622)).toBe(false);
+      expect(s.worldGfx.ops.some((o) => o.color === 0x0b1220)).toBe(false);
+
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, boss, boss.x, boss.y, 1, 'elite', true);
+      const cyanTrisWithoutAegis = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x7dd3fc).length;
+      // 2 Pass-3 hex-aegis rings (6 segments * 2 tris each = 24 tris) must vanish completely when maxLinks === 0
+      expect(cyanTrisWithAegis - cyanTrisWithoutAegis).toBe(24);
+
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).not.toContain('[织盾×');
+    });
+
+    it('5. [P2-2] resetBossHudCache & filteredAudioEventsScratch uniformly clear across enterUpgradePhase, startNewRun, handleSceneCleanup, and freezeEndPhaseVisuals', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const dummyHusk = makeTetheredHusk(8401, 8400, 200, 300);
+      const dummyEvent: SimEvent = {
+        type: 'tide_start',
+        tick: 1,
+        tide: 1,
+        totalTides: 20,
+        isBossTide: false,
+      };
+
+      const dirtyAll = () => {
+        s.bossCacheAshersRef = s.sim.ashers;
+        s.bossWarningPlateBottomY = 284;
+        s.lastBossBarHpCeil = 420;
+        s.lastBossBarMaxHpCeil = 600;
+        s.lastBossBarShieldCeil = 80;
+        s.lastBossBarTetherCount = 2;
+        s.lastBossBarInterruptStagger = true;
+        s.lastBossBarTrimHex = 0xfb923c;
+        s.tetheredEscortScratch.push(dummyHusk);
+        s.tetheredEscortDrawXScratch.push(200);
+        s.tetheredEscortDrawYScratch.push(300);
+        s.filteredAudioEventsScratch.push(dummyEvent);
+      };
+
+      const expectAllReset = (context: string) => {
+        expect(s.bossCacheAshersRef, `${context}: bossCacheAshersRef`).toBeNull();
+        expect(s.bossWarningPlateBottomY, `${context}: bossWarningPlateBottomY`).toBe(0);
+        expect(s.lastBossBarHpCeil, `${context}: lastBossBarHpCeil`).toBe(-1);
+        expect(s.lastBossBarMaxHpCeil, `${context}: lastBossBarMaxHpCeil`).toBe(-1);
+        expect(s.lastBossBarShieldCeil, `${context}: lastBossBarShieldCeil`).toBe(-1);
+        expect(s.lastBossBarTetherCount, `${context}: lastBossBarTetherCount`).toBe(-1);
+        expect(s.lastBossBarInterruptStagger, `${context}: lastBossBarInterruptStagger`).toBe(false);
+        expect(s.lastBossBarTrimHex, `${context}: lastBossBarTrimHex`).toBe(-1);
+        expect(s.tetheredEscortScratch.length, `${context}: tetheredEscortScratch`).toBe(0);
+        expect(s.tetheredEscortDrawXScratch.length, `${context}: tetheredEscortDrawXScratch`).toBe(0);
+        expect(s.tetheredEscortDrawYScratch.length, `${context}: tetheredEscortDrawYScratch`).toBe(0);
+        expect(s.filteredAudioEventsScratch.length, `${context}: filteredAudioEventsScratch`).toBe(0);
+      };
+
+      // 1. enterUpgradePhase
+      dirtyAll();
+      s.enterUpgradePhase();
+      expectAllReset('enterUpgradePhase');
+
+      // 2. startNewRun
+      dirtyAll();
+      s.startNewRun(202613);
+      expectAllReset('startNewRun');
+
+      // 3. handleSceneCleanup
+      dirtyAll();
+      expect(typeof s.cleanupSceneLifecycle).toBe('function');
+      s.cleanupSceneLifecycle?.();
+      expectAllReset('handleSceneCleanup');
+
+      // 4. freezeEndPhaseVisuals (defeat & victory)
+      dirtyAll();
+      s.freezeEndPhaseVisuals('defeat');
+      expectAllReset('freezeEndPhaseVisuals(defeat)');
+
+      dirtyAll();
+      s.freezeEndPhaseVisuals('victory');
+      expectAllReset('freezeEndPhaseVisuals(victory)');
+    });
+
+    it('6. [P2-4] reuses filteredAudioEventsScratch in dispatchAudioEvents (zero 60Hz array alloc) and skips redundant 200-asher Boss scan in drawBossHudAndWarning', () => {
+      // 6A. dispatchAudioEvents reuses filteredAudioEventsScratch across calls with zero per-call array allocation
+      const sAudio = attachSceneMocks(new AshtideScene(), true);
+      const consumeAudioSpy = vi.spyOn(sAudio.soundEngine, 'consumeSimEvents');
+      const ciEv: SimEvent = {
+        type: 'boss_ability',
+        tick: 950,
+        targetId: 1505,
+        kind: 'tidebringer-breachfang',
+        abilityKind: 'charge_interrupt',
+        phase: 'trigger',
+        x: 270,
+        y: 340,
+        value: 95,
+      };
+      const sibEv: SimEvent = {
+        type: 'boss_ability',
+        tick: 950,
+        targetId: 1505,
+        kind: 'tidebringer-breachfang',
+        abilityKind: 'lunge_surge',
+        phase: 'telegraph',
+        x: 270,
+        y: 340,
+        value: 51,
+      };
+      sAudio.consumeSimEvents([ciEv, sibEv]);
+      const firstRef = consumeAudioSpy.mock.calls[0]![0];
+      expect(firstRef).toBe(sAudio.filteredAudioEventsScratch);
+      expect(firstRef).toEqual([sibEv]);
+
+      const pickEv: SimEvent = {
+        type: 'upgrade_picked',
+        tick: 951,
+        tide: 5,
+        cardId: 'chassis-kill-vent',
+        cardName: '杀烬急冷',
+        choiceIndex: 0,
+        draftKind: 'rule_card',
+      };
+      const startEv: SimEvent = {
+        type: 'tide_start',
+        tick: 951,
+        tide: 6,
+        totalTides: 20,
+        isBossTide: false,
+      };
+      sAudio.consumeSimEvents([pickEv, startEv]);
+      const secondRef = consumeAudioSpy.mock.calls[1]![0];
+      expect(secondRef).toBe(firstRef);
+      expect(secondRef).toBe(sAudio.filteredAudioEventsScratch);
+      expect(secondRef).toEqual([pickEv]);
+
+      // Subsequent unfiltered batch releases stale scratch refs cleanly
+      sAudio.consumeSimEvents([sibEv]);
+      expect(sAudio.filteredAudioEventsScratch.length).toBe(0);
+
+      // 6B. drawBossHudAndWarning uses cached bossInputScratch.activeBoss instead of rescanning 200 ashers
+      const sHud = attachSceneMocks(new AshtideScene(), true);
+      const boss = makeBreachfangAsher({
+        id: 8500,
+        hp: 480,
+        maxHp: 600,
+        shield: 0,
+        maxShield: 108,
+        chargeInterruptStaggerTicks: 24,
+      });
+      const fillers: Asher[] = [];
+      for (let i = 0; i < 199; i += 1) {
+        fillers.push(makeTetheredHusk(9000 + i, 99999, 100 + (i % 8) * 40, 200 + (i % 5) * 40));
+      }
+      sHud.sim.ashers = [...fillers, boss];
+      sHud.sim.phase = 'combat';
+      // updateVisualEffects populates bossInputScratch.activeBoss once per frame
+      sHud.updateVisualEffects(16, 16, 0);
+      expect(sHud.bossInputScratch.activeBoss).toBe(boss);
+
+      const scanSpy = vi.spyOn(sHud, 'findActiveLivingBoss');
+      sHud.hudGfx.clear();
+      sHud.drawBossHudAndWarning(sHud.hudGfx);
+      expect(scanSpy).toHaveBeenCalledTimes(0);
+      expect(sHud.bossBarHpLabel.text).toBe('480 / 600  [破招僵直]');
+
+      // Fallback still works when a unit test calls drawBossHudAndWarning without updateVisualEffects
+      sHud.bossInputScratch.activeBoss = null;
+      boss.chargeInterruptStaggerTicks = 0;
+      sHud.hudGfx.clear();
+      sHud.drawBossHudAndWarning(sHud.hudGfx);
+      expect(scanSpy).toHaveBeenCalledTimes(1);
+      expect(sHud.bossBarHpLabel.text).toBe('480 / 600');
+
+      // Stale-cache fallback 1: sim.ashers array swapped while cachedBoss.hp > 0
+      boss.chargeInterruptStaggerTicks = 24;
+      sHud.updateVisualEffects(16, 16, 0);
+      expect(sHud.bossInputScratch.activeBoss).toBe(boss);
+      expect(sHud.bossCacheAshersRef).toBe(sHud.sim.ashers);
+      sHud.sim.ashers = [];
+      sHud.hudGfx.clear();
+      sHud.drawBossHudAndWarning(sHud.hudGfx);
+      expect(scanSpy).toHaveBeenCalledTimes(2);
+      expect(sHud.bossBarHpLabel.text).toBe('480 / 600');
+
+      // Stale-cache fallback 2: sim.ashers emptied in-place (same array reference)
+      sHud.sim.ashers = [boss];
+      sHud.updateVisualEffects(16, 16, 0);
+      expect(sHud.bossCacheAshersRef).toBe(sHud.sim.ashers);
+      sHud.sim.ashers.length = 0;
+      sHud.hudGfx.clear();
+      sHud.drawBossHudAndWarning(sHud.hudGfx);
+      expect(scanSpy).toHaveBeenCalledTimes(3);
+      expect(sHud.bossBarHpLabel.text).toBe('480 / 600');
+
+      // Stale-cache fallback 3: sim.tide changed without updateVisualEffects
+      sHud.sim.ashers = [boss];
+      sHud.updateVisualEffects(16, 16, 0);
+      sHud.sim.tide += 1;
+      sHud.hudGfx.clear();
+      sHud.drawBossHudAndWarning(sHud.hudGfx);
+      expect(scanSpy).toHaveBeenCalledTimes(4);
+      expect(sHud.bossBarHpLabel.text).toBe('480 / 600  [破招僵直]');
+    });
+
+    it('7. [R26-5 P0] dims Ironspine/Warden eyes, cores, crown/hull, Veilcaster F1 visor, Boss shield arc, and escort bulwark ground aura in Flash-OFF with WCAG >= 3.0:1 and 6-level monotonicity', () => {
+      // 7A. Escort bulwark ground aura (isolated via drawBossGroundLayer): fill, ring, and 4 cardinal ticks
+      const auraFillAlphas: number[] = [];
+      const auraRingLums: number[] = [];
+      const auraTickLums: number[] = [];
+      const auraBoss = makeIronspineAsher({
+        id: 8601,
+        formIndex: 1,
+        escortAuraRadius: 105,
+        shield: 0,
+      });
+      for (const fi of FLASH_LEVELS) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        s.accessibility = makeFlashA11y(fi);
+        s.sim.ashers = [auraBoss];
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, auraBoss, 270, 260, fi > 0);
+        expect(s.worldGfx.strokePathCount).toBe(0);
+
+        const fillTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8);
+        const ringTris = s.worldGfx.ops.filter(
+          (o) => o.op === 'tri' && (o.color === 0x5ea3cc || o.color === 0x7dd3fc),
+        );
+        const tickRects = s.worldGfx.ops.filter((o) => o.op === 'rect');
+        expect(fillTris.length).toBe(22); // 24-gon convex fan = N - 2 tris
+        expect(ringTris.length).toBe(48); // 24 segments * 2 tris
+        expect(tickRects.length).toBe(4);
+        if (fi === 0) {
+          expect(fillTris[0]!.alpha).toBeCloseTo(0.04, 6);
+          expect(ringTris[0]!.color).toBe(0x5ea3cc);
+          expect(ringTris[0]!.alpha).toBeCloseTo(0.64, 6);
+          expect(tickRects[0]!.color).toBe(0x5ea3cc);
+          expect(tickRects[0]!.alpha).toBeCloseTo(0.66, 6);
+          expect(s.worldGfx.ops.some((o) => o.color === 0x7dd3fc || o.color === 0x93c5fd)).toBe(false);
+        } else {
+          expect(fillTris[0]!.alpha).toBeCloseTo(0.06, 6);
+          expect(ringTris[0]!.color).toBe(0x7dd3fc);
+          expect(tickRects[0]!.color).toBe(0x93c5fd);
+        }
+        expect(blendedContrastRatio(ringTris[0]!.color, ringTris[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(blendedContrastRatio(tickRects[0]!.color, tickRects[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        auraFillAlphas.push(fillTris[0]!.alpha);
+        auraRingLums.push(relativeLuminance(blendOverBg(ringTris[0]!.color, ringTris[0]!.alpha, BOSS_ASPHALT_HEX)));
+        auraTickLums.push(relativeLuminance(blendOverBg(tickRects[0]!.color, tickRects[0]!.alpha, BOSS_ASPHALT_HEX)));
+      }
+      for (let i = 1; i < FLASH_LEVELS.length; i += 1) {
+        expect(auraFillAlphas[i]!).toBeGreaterThanOrEqual(auraFillAlphas[i - 1]! - 1e-6);
+        expect(auraRingLums[i]!).toBeGreaterThanOrEqual(auraRingLums[i - 1]! - 1e-6);
+        expect(auraTickLums[i]!).toBeGreaterThanOrEqual(auraTickLums[i - 1]! - 1e-6);
+      }
+      expect(auraRingLums[5]!).toBeGreaterThan(auraRingLums[0]!);
+      expect(auraTickLums[5]!).toBeGreaterThan(auraTickLums[0]!);
+
+      // 7B. Per-feature Boss dimming across Ironspine F1/F2/F3, real generic Warden (kind: 'warden'), Veilcaster F1 visor, & shield arc
+      const bossCases: Array<{
+        label: string;
+        boss: Asher;
+        hasEyes: boolean;
+        hasCore: boolean;
+        isIronF1: boolean;
+        isVeilF1: boolean;
+      }> = [
+        {
+          label: 'Ironspine F1',
+          boss: makeIronspineAsher({ id: 8611, formIndex: 1, escortAuraRadius: 0, shield: 240, maxShield: 240 }),
+          hasEyes: true,
+          hasCore: false,
+          isIronF1: true,
+          isVeilF1: false,
+        },
+        {
+          label: 'Ironspine F2',
+          boss: makeIronspineAsher({ id: 8612, formIndex: 2, escortAuraRadius: 0, shield: 0, maxShield: 0 }),
+          hasEyes: true,
+          hasCore: true,
+          isIronF1: false,
+          isVeilF1: false,
+        },
+        {
+          label: 'Ironspine F3',
+          boss: makeIronspineAsher({ id: 8613, formIndex: 3, escortAuraRadius: 0, shield: 0, maxShield: 0 }),
+          hasEyes: true,
+          hasCore: true,
+          isIronF1: false,
+          isVeilF1: false,
+        },
+        {
+          label: 'Generic Warden',
+          boss: makeIronspineAsher({
+            id: 8614,
+            kind: 'warden',
+            tidebringerId: undefined,
+            formIndex: 1,
+            escortAuraRadius: 0,
+            shield: 0,
+            maxShield: 0,
+          }),
+          hasEyes: true,
+          hasCore: true,
+          isIronF1: false,
+          isVeilF1: false,
+        },
+        {
+          label: 'Veilcaster F1',
+          boss: makeVeilcasterAsher({
+            id: 8615,
+            formIndex: 1,
+            activeTetherCount: 0,
+            shieldTetherMaxLinks: 0,
+            shield: 0,
+            maxShield: 0,
+          }),
+          hasEyes: false,
+          hasCore: false,
+          isIronF1: false,
+          isVeilF1: true,
+        },
+      ];
+
+      for (const tc of bossCases) {
+        const eyeLums: number[] = [];
+        const hiLums: number[] = [];
+        const coreLums: number[] = [];
+        const visorLums: number[] = [];
+        const shieldRimLums: number[] = [];
+        for (const fi of FLASH_LEVELS) {
+          const s = attachSceneMocks(new AshtideScene(), true);
+          s.accessibility = makeFlashA11y(fi);
+          s.sim.ashers = [tc.boss];
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, tc.boss, 270, 260, 1, 'elite', true);
+          expect(s.worldGfx.strokePathCount, `${tc.label} fi=${fi} zero strokePath`).toBe(0);
+
+          if (fi === 0) {
+            expect(
+              s.worldGfx.ops.some(
+                (o) =>
+                  o.color === 0xfde047 ||
+                  o.color === 0x7dd3fc ||
+                  o.color === 0xffffff ||
+                  o.color === 0xfef08a ||
+                  o.color === 0xfbbf24 ||
+                  o.color === 0xe0f2fe,
+              ),
+              `${tc.label} Flash-OFF bright leak`,
+            ).toBe(false);
+          }
+
+          if (tc.hasEyes) {
+            const expectedEyeColor = fi > 0 ? (tc.isIronF1 ? 0x7dd3fc : 0xfde047) : (tc.isIronF1 ? 0x5ea3cc : 0xd99226);
+            // Eye disks are 6-seg poly fans below cy=260 (4 tris each * 2 eyes = exact 8 tris, unmasked by hullStroke at y=260)
+            const eyeDiskTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedEyeColor && o.alpha === 1 && o.y !== undefined && o.y > 260,
+            );
+            expect(eyeDiskTris.length, `${tc.label} fi=${fi} eye disks`).toBe(8);
+            // Eye specular highlights are 2 square fillRects at alpha=1 near cy + r * 0.45 (well below top hull / overhead bars)
+            const eyeHiRects = s.worldGfx.ops.filter(
+              (o) => o.op === 'rect' && o.alpha === 1 && o.y !== undefined && o.y > 260,
+            );
+            expect(eyeHiRects.length, `${tc.label} fi=${fi} eye highlight rects`).toBe(2);
+            const eyeLum = relativeLuminance(blendOverBg(expectedEyeColor, 1, BOSS_ASPHALT_HEX));
+            const hiOp = eyeHiRects[0]!;
+            const hiLum = relativeLuminance(blendOverBg(hiOp.color, hiOp.alpha, BOSS_ASPHALT_HEX));
+            expect(blendedContrastRatio(expectedEyeColor, 1, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            expect(blendedContrastRatio(hiOp.color, hiOp.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            // Highlight MUST never be darker than the eye disk underneath it across 0%..100%
+            expect(hiLum, `${tc.label} fi=${fi} highlight >= eye disk`).toBeGreaterThanOrEqual(eyeLum - 1e-6);
+            if (fi === 0) {
+              expect(hiOp.color, `${tc.label} fi=0 highlight === steadyEyeColor`).toBe(expectedEyeColor);
+            } else if (fi === 1.0) {
+              expect(hiOp.color).toBe(0xffffff);
+            }
+            eyeLums.push(eyeLum);
+            hiLums.push(hiLum);
+          }
+
+          if (tc.hasCore) {
+            const expectedCoreColor = fi > 0 ? 0xfef08a : 0xd99226;
+            const coreTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedCoreColor && Math.abs(o.alpha - 0.95) < 1e-4,
+            );
+            expect(coreTris.length, `${tc.label} fi=${fi} inner core`).toBe(6); // 8-gon convex fan = N - 2 tris
+            expect(blendedContrastRatio(expectedCoreColor, 0.95, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            coreLums.push(relativeLuminance(blendOverBg(expectedCoreColor, 0.95, BOSS_ASPHALT_HEX)));
+          }
+
+          if (tc.isIronF1) {
+            const expectedRim = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+            // Ironspine F1 hullStroke emits exact 11 fan tris anchored at y=260; crownStroke emits 3 closed 3-edge spikes * 2 tris = 18 tris
+            const hullTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedRim && o.alpha === 1 && o.y === 260,
+            );
+            expect(hullTris.length, `${tc.label} fi=${fi} hullStroke`).toBe(11);
+            expect(blendedContrastRatio(expectedRim, 1, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            const crownTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedRim && Math.abs(o.alpha - 0.85) < 1e-4,
+            );
+            expect(crownTris.length, `${tc.label} fi=${fi} crownStroke`).toBe(18);
+            expect(blendedContrastRatio(expectedRim, 0.85, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            const expectedShieldAlpha = fi > 0 ? 0.96 : 0.92;
+            const shieldRimTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedRim && Math.abs(o.alpha - expectedShieldAlpha) < 1e-4,
+            );
+            expect(shieldRimTris.length, `${tc.label} fi=${fi} Boss shield rim`).toBe(20); // 10-seg arc * 2 tris
+            expect(blendedContrastRatio(expectedRim, expectedShieldAlpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            shieldRimLums.push(relativeLuminance(blendOverBg(expectedRim, expectedShieldAlpha, BOSS_ASPHALT_HEX)));
+            const shieldGlowTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - (fi > 0 ? 0.3 : 0.22)) < 1e-4,
+            );
+            expect(shieldGlowTris.length, `${tc.label} fi=${fi} Boss shield glow`).toBe(20);
+          }
+
+          if (tc.isVeilF1) {
+            const expectedVisorColor = fi > 0 ? 0xe0f2fe : 0x5ea3cc;
+            const visorTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedVisorColor && Math.abs(o.alpha - 0.98) < 1e-4,
+            );
+            expect(visorTris.length, `${tc.label} fi=${fi} visor`).toBe(4); // 2 slanted visor quads * 2 tris
+            expect(blendedContrastRatio(expectedVisorColor, 0.98, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            visorLums.push(relativeLuminance(blendOverBg(expectedVisorColor, 0.98, BOSS_ASPHALT_HEX)));
+          }
+        }
+
+        const assertMonotonic = (vals: number[], name: string) => {
+          if (vals.length === 0) return;
+          for (let i = 1; i < vals.length; i += 1) {
+            expect(vals[i]!, `${tc.label} ${name} step ${i}`).toBeGreaterThanOrEqual(vals[i - 1]! - 1e-6);
+          }
+          expect(vals[vals.length - 1]!, `${tc.label} ${name} 100% > 0%`).toBeGreaterThan(vals[0]!);
+        };
+        assertMonotonic(eyeLums, 'eye');
+        for (let i = 1; i < hiLums.length; i += 1) {
+          expect(hiLums[i]!, `${tc.label} eyeHighlight strict step ${i}`).toBeGreaterThan(hiLums[i - 1]!);
+        }
+        assertMonotonic(coreLums, 'innerCore');
+        assertMonotonic(visorLums, 'visor');
+        assertMonotonic(shieldRimLums, 'shieldRim');
+      }
+
+      // 7C. Non-Boss shielded unit non-regression: keeps 0x7dd3fc @ 0.96 & 0x38bdf8 @ 0.30 in Flash-OFF
+      const sNonBoss = attachSceneMocks(new AshtideScene(), true);
+      sNonBoss.accessibility = makeFlashA11y(0);
+      const shieldedGrunt: Asher = {
+        ...makeTetheredHusk(8699, 99999, 270, 320),
+        shield: 50,
+        maxShield: 50,
+      };
+      sNonBoss.sim.ashers = [shieldedGrunt];
+      sNonBoss.worldGfx.clear();
+      sNonBoss.drawAsher(sNonBoss.worldGfx, shieldedGrunt, 270, 320, 1, 'standard', true);
+      expect(
+        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x7dd3fc && Math.abs(o.alpha - 0.96) < 1e-4).length,
+      ).toBe(12); // 6-seg arc * 2 tris
+      expect(
+        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - 0.3) < 1e-4).length,
+      ).toBe(12);
     });
   });
 });

@@ -397,6 +397,7 @@ export function compareDeterminism(
   }> = [
     { field: 'mode', v1: run1.mode, v2: run2.mode },
     { field: 'noHitstop', v1: run1.noHitstop, v2: run2.noHitstop },
+    { field: 'unlockAllCards', v1: run1.environment.unlockAllCards, v2: run2.environment.unlockAllCards },
     { field: 'outcome', v1: g1.outcome, v2: g2.outcome },
     { field: 'turretId', v1: g1.turretId, v2: g2.turretId },
     { field: 'simTurretId', v1: g1.simTurretId, v2: g2.simTurretId },
@@ -429,6 +430,7 @@ export function compareDeterminism(
     { field: 'consoleErrorCount', v1: g1.consoleErrorCount, v2: g2.consoleErrorCount },
     { field: 'metaLoadStatus', v1: g1.metaLoadStatus, v2: g2.metaLoadStatus },
     { field: 'selectedTurretConfirmed', v1: g1.selectedTurretConfirmed, v2: g2.selectedTurretConfirmed },
+    { field: 'unlockedCardCount', v1: g1.unlockedCardCount, v2: g2.unlockedCardCount },
   ];
 
   for (let i = 0; i < scalarChecks.length; i += 1) {
@@ -558,11 +560,27 @@ export function evaluateDifficultyGate(
     });
   }
 
-  // Alarm 3 (C4-1): Dumb tier clears Tide 10 with trivial <= 10% maxHp total loss across T1..T10
+  // Alarm 3 (C4-1 / R26-4.1): Dumb tier reaches Tide 10+ with trivial <= 5% maxHp total loss across T1..T9
   const maxHpRef =
     gameplay.maxHp !== null && Number.isFinite(gameplay.maxHp) && gameplay.maxHp > 0
       ? gameplay.maxHp
       : 120;
+  if (
+    gameplay.policy === 'dumb' &&
+    gameplay.finalTide >= 10 &&
+    sawAnyTideUpTo9 &&
+    roundedLossThroughT9 !== null &&
+    roundedLossThroughT9 > 0 &&
+    roundedLossThroughT9 <= Math.round(maxHpRef * 0.05)
+  ) {
+    alarms.push({
+      code: 'dumb_low_pressure_t1_t9',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 笨档抵达第 10 潮前 T1–T9 累计仅掉血 ${roundedLossThroughT9}（<= 5% 最大耐久 ${maxHpRef}，最终 T${gameplay.finalTide} ${gameplay.outcome}），请 @tide-sys 核查前中盘压迫不足！`,
+    });
+  }
+
+  // Alarm 4 (C4-1): Dumb tier clears Tide 10 with trivial <= 10% maxHp total loss across T1..T10
   if (
     gameplay.policy === 'dumb' &&
     clearedTide10 &&
@@ -577,7 +595,16 @@ export function evaluateDifficultyGate(
     });
   }
 
-  // Alarm 4 (C4-1): Dumb tier beats the entire 20-tide run without throttle control or smart drafting
+  // Alarm 5 (R26-4.1): Dumb tier clears T15 Boss (reaches T16+) without throttle control or smart drafting
+  if (gameplay.policy === 'dumb' && gameplay.finalTide >= 16 && gameplay.outcome !== 'victory') {
+    alarms.push({
+      code: 'dumb_cleared_t15',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 笨档（绝不换档/恒选首卡）连破 T5/T10/T15 Boss 抵达 T${gameplay.finalTide}（过热 ${gameplay.overheatCount} 次），请 @tide-sys 核查中后盘难度失衡！`,
+    });
+  }
+
+  // Alarm 6 (C4-1): Dumb tier beats the entire 20-tide run without throttle control or smart drafting
   if (gameplay.policy === 'dumb' && gameplay.outcome === 'victory') {
     alarms.push({
       code: 'dumb_cleared_t20',
@@ -610,8 +637,9 @@ export function evaluateDifficultyGate(
 }
 
 /**
- * Cross-policy sanity gate (C4-1): flags bot regressions where `tactical` underperforms `dumb`
- * on the same turret/seed or starves in Tier 0 (> 65% of combat frames).
+ * Cross-policy sanity gate (C4-1 / R26-3.3 / R26-4.1): validates pair provenance parity
+ * (policy roles, normal mode, turret, seed, hitstop, card pool, gameTreeHash), flags bot
+ * regressions where `tactical` underperforms `dumb`, starves in Tier 0 (> 65%), or overheats.
  */
 export function evaluatePolicyPairGate(
   dumbReport: PlaytestRunReport,
@@ -620,6 +648,54 @@ export function evaluatePolicyPairGate(
   const alarms: PolicyPairGateAlarm[] = [];
   const d = dumbReport.gameplay;
   const t = tacticalReport.gameplay;
+
+  const provenanceIssues: string[] = [];
+  if (dumbReport.mode !== 'normal' || tacticalReport.mode !== 'normal') {
+    provenanceIssues.push(`mode=(${dumbReport.mode}, ${tacticalReport.mode})`);
+  }
+  if (d.policy !== 'dumb' || dumbReport.policy !== 'dumb') {
+    provenanceIssues.push(`dumbReport.policy=${d.policy}`);
+  }
+  if (t.policy !== 'tactical' || tacticalReport.policy !== 'tactical') {
+    provenanceIssues.push(`tacticalReport.policy=${t.policy}`);
+  }
+  if (d.turretId !== t.turretId) {
+    provenanceIssues.push(`turret=(${d.turretId}, ${t.turretId})`);
+  }
+  const dumbSeed = d.seed ?? d.requestedSeed;
+  const tactSeed = t.seed ?? t.requestedSeed;
+  if (dumbSeed !== tactSeed || d.requestedSeed !== t.requestedSeed) {
+    provenanceIssues.push(`seed=(${String(dumbSeed)}, ${String(tactSeed)})`);
+  }
+  if (dumbReport.noHitstop !== tacticalReport.noHitstop) {
+    provenanceIssues.push(`noHitstop=(${String(dumbReport.noHitstop)}, ${String(tacticalReport.noHitstop)})`);
+  }
+  if (
+    Boolean(dumbReport.environment.unlockAllCards) !==
+      Boolean(tacticalReport.environment.unlockAllCards) ||
+    (d.unlockedCardCount ?? null) !== (t.unlockedCardCount ?? null)
+  ) {
+    provenanceIssues.push(
+      `cardPool=(${String(Boolean(dumbReport.environment.unlockAllCards))}/${String(d.unlockedCardCount ?? null)}, ${String(Boolean(tacticalReport.environment.unlockAllCards))}/${String(t.unlockedCardCount ?? null)})`,
+    );
+  }
+  if (
+    dumbReport.environment.gameTreeHash !== null &&
+    tacticalReport.environment.gameTreeHash !== null &&
+    dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash
+  ) {
+    provenanceIssues.push(
+      `gameTreeHash=(${dumbReport.environment.gameTreeHash}, ${tacticalReport.environment.gameTreeHash})`,
+    );
+  }
+  if (provenanceIssues.length > 0) {
+    alarms.push({
+      code: 'pair_provenance_mismatch',
+      notify: '@tide-qa',
+      message: `[BOT GATE ALARM] Incomparable policy pair — provenance mismatch: ${provenanceIssues.join(', ')}`,
+    });
+  }
+
   const combatFrames = Math.max(
     t.combatFrames,
     t.throttleTierFrames[0] +
@@ -645,6 +721,14 @@ export function evaluatePolicyPairGate(
       code: 'bot_tier0_starvation',
       notify: '@tide-qa',
       message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 — check Redline upshift logic!`,
+    });
+  }
+
+  if (t.overheatCount > 0) {
+    alarms.push({
+      code: 'bot_tactical_overheated',
+      notify: '@tide-qa',
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical suffered ${t.overheatCount} overheat(s) — check throttle ceiling / downshift holdFire logic!`,
     });
   }
 

@@ -1,4 +1,5 @@
 import type { TurretDelivery } from '../data/types.ts';
+import { MAX_AIM_ANGLE, MIN_AIM_ANGLE } from '../sim/constants.ts';
 import { clamp, clamp01 } from './config';
 import type { GraphicsLike } from './turretVisuals';
 
@@ -201,10 +202,11 @@ function computeClippedRayDistance(
 let clipMinX = Number.NEGATIVE_INFINITY;
 let clipMaxX = Number.POSITIVE_INFINITY;
 let clipMinY = Number.NEGATIVE_INFINITY;
-const clipPolyX0 = new Float64Array(8);
-const clipPolyY0 = new Float64Array(8);
-const clipPolyX1 = new Float64Array(8);
-const clipPolyY1 = new Float64Array(8);
+let clipMaxY = Number.POSITIVE_INFINITY;
+const clipPolyX0 = new Float64Array(12);
+const clipPolyY0 = new Float64Array(12);
+const clipPolyX1 = new Float64Array(12);
+const clipPolyY1 = new Float64Array(12);
 
 function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
@@ -327,6 +329,45 @@ function clipPolyAgainstMinY(
   return outCount;
 }
 
+function clipPolyAgainstMaxY(
+  inX: Float64Array,
+  inY: Float64Array,
+  inCount: number,
+  boundY: number,
+  outX: Float64Array,
+  outY: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inX[inCount - 1]!;
+  let py = inY[inCount - 1]!;
+  let pIn = py <= boundY;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inX[i]!;
+    const cy = inY[i]!;
+    const cIn = cy <= boundY;
+    if (cIn) {
+      if (!pIn && cy < boundY) {
+        const t = clamp01((boundY - py) / (cy - py));
+        outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
+        outY[outCount] = boundY;
+        outCount += 1;
+      }
+      outX[outCount] = cx;
+      outY[outCount] = cy;
+      outCount += 1;
+    } else if (pIn && py < boundY) {
+      const t = clamp01((boundY - py) / (cy - py));
+      outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
+      outY[outCount] = boundY;
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
 function fillQuad(
   g: GraphicsLike,
   x0: number,
@@ -342,10 +383,17 @@ function fillQuad(
   const qMaxX = Math.max(x0, x1, x2, x3);
   const qMinY = Math.min(y0, y1, y2, y3);
   const qMaxY = Math.max(y0, y1, y2, y3);
-  if (clipMinX >= clipMaxX || qMaxX <= clipMinX || qMinX >= clipMaxX || qMaxY <= clipMinY) {
+  if (
+    clipMinX >= clipMaxX ||
+    clipMinY >= clipMaxY ||
+    qMaxX <= clipMinX ||
+    qMinX >= clipMaxX ||
+    qMaxY <= clipMinY ||
+    qMinY >= clipMaxY
+  ) {
     return;
   }
-  if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY) {
+  if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY && qMaxY <= clipMaxY) {
     g.fillTriangle(x0, y0, x1, y1, x2, y2);
     g.fillTriangle(x0, y0, x2, y2, x3, y3);
     return;
@@ -389,6 +437,18 @@ function fillQuad(
   }
   if (qMinY < clipMinY) {
     count = clipPolyAgainstMinY(curX, curY, count, clipMinY, nextX, nextY);
+    if (count < 3) {
+      return;
+    }
+    const tmpX = curX;
+    const tmpY = curY;
+    curX = nextX;
+    curY = nextY;
+    nextX = tmpX;
+    nextY = tmpY;
+  }
+  if (qMaxY > clipMaxY) {
+    count = clipPolyAgainstMaxY(curX, curY, count, clipMaxY, nextX, nextY);
     if (count < 3) {
       return;
     }
@@ -854,8 +914,9 @@ function drawBreachScatterPreview(
   const coneAlpha = computePulseAlpha(0.8, 0.08, 0.06, effFlash, pulse01);
   const arcAlpha = computePulseAlpha(0.76, 0.1, 0.08, effFlash, pulse01);
 
-  const leftAngle = aimAngle - coneHalfRad;
-  const rightAngle = aimAngle + coneHalfRad;
+  const clampedAimAngle = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+  const leftAngle = Math.max(MIN_AIM_ANGLE, clampedAimAngle - coneHalfRad);
+  const rightAngle = Math.min(MAX_AIM_ANGLE, clampedAimAngle + coneHalfRad);
   const lCos = Math.cos(leftAngle);
   const lSin = Math.sin(leftAngle);
   const rCos = Math.cos(rightAngle);
@@ -1099,6 +1160,119 @@ function drawReturningBladePreview(
   }
 }
 
+function drawFlankingSpreadTicks(
+  g: GraphicsLike,
+  turretX: number,
+  turretY: number,
+  cursorX: number,
+  cursorY: number,
+  aimAngle: number,
+  spreadRad: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxRayY: number,
+  range: number,
+  clearR: number,
+  segmentCount: number,
+  maxSegLen: number,
+  segRatio: number,
+  thickness: number,
+  color: number,
+  alpha: number,
+): void {
+  if (!(spreadRad > 1e-4) || !(thickness > 0) || !(alpha > 0) || segmentCount < 1) {
+    return;
+  }
+  const vx = cursorX - turretX;
+  const vy = cursorY - turretY;
+  const exclRadius = clearR + thickness * 0.6;
+  const exclRadiusSq = exclRadius * exclRadius;
+  const startD = 58;
+
+  for (let side = -1; side <= 1; side += 2) {
+    const flankAngle = aimAngle + side * spreadRad;
+    const fCos = Math.cos(flankAngle);
+    const fSin = Math.sin(flankAngle);
+    const clippedDist = computeClippedRayDistance(
+      turretX,
+      turretY,
+      fCos,
+      fSin,
+      range,
+      minX,
+      maxX,
+      minY,
+      maxRayY,
+    );
+    if (clippedDist <= startD + 14) {
+      continue;
+    }
+    const spanD = clippedDist - startD;
+    const stepD = spanD / segmentCount;
+    const segLen = Math.min(maxSegLen, stepD * segRatio);
+    if (segLen < 4) {
+      continue;
+    }
+
+    const fCursorDist = vx * fCos + vy * fSin;
+    const fCursorPerp = Math.abs(-vx * fSin + vy * fCos);
+    const hasExcl = fCursorPerp < exclRadius;
+    const halfChord = hasExcl
+      ? Math.sqrt(Math.max(0, exclRadiusSq - fCursorPerp * fCursorPerp))
+      : 0;
+    const exclMin = fCursorDist - halfChord;
+    const exclMax = fCursorDist + halfChord;
+
+    for (let i = 0; i < segmentCount; i += 1) {
+      const d0 = startD + i * stepD;
+      const d1 = Math.min(clippedDist, d0 + segLen);
+      if (d1 - d0 < 4) {
+        continue;
+      }
+      if (!hasExcl || d1 <= exclMin || d0 >= exclMax) {
+        fillThickLine(
+          g,
+          turretX + fCos * d0,
+          turretY + fSin * d0,
+          turretX + fCos * d1,
+          turretY + fSin * d1,
+          thickness,
+          color,
+          alpha,
+        );
+      } else {
+        const leftEnd = Math.min(d1, exclMin);
+        if (leftEnd - d0 >= 4) {
+          fillThickLine(
+            g,
+            turretX + fCos * d0,
+            turretY + fSin * d0,
+            turretX + fCos * leftEnd,
+            turretY + fSin * leftEnd,
+            thickness,
+            color,
+            alpha,
+          );
+        }
+        const rightStart = Math.max(d0, exclMax);
+        if (d1 - rightStart >= 4) {
+          fillThickLine(
+            g,
+            turretX + fCos * rightStart,
+            turretY + fSin * rightStart,
+            turretX + fCos * d1,
+            turretY + fSin * d1,
+            thickness,
+            color,
+            alpha,
+          );
+        }
+      }
+    }
+  }
+}
+
 function drawEscalatingLancePreview(
   g: GraphicsLike,
   turretX: number,
@@ -1111,6 +1285,7 @@ function drawEscalatingLancePreview(
   minY: number,
   maxCursorY: number,
   range: number,
+  spreadRad: number,
   inRedline: boolean,
   overheated: boolean,
   effFlash: number,
@@ -1247,6 +1422,31 @@ function drawEscalatingLancePreview(
     coreColor,
     coreAlpha,
   );
+
+  // 3. Twin flanking spread-fan guide ticks when upgrades (e.g. Trifurcate Prism) add angular spread
+  if (spreadRad > 1e-4) {
+    drawFlankingSpreadTicks(
+      g,
+      turretX,
+      turretY,
+      cursorX,
+      cursorY,
+      aimAngle,
+      spreadRad,
+      minX,
+      maxX,
+      minY,
+      maxCursorY + CURSOR_DEFENSE_MARGIN,
+      range,
+      clearR,
+      5,
+      22,
+      0.45,
+      1.8,
+      railColor,
+      railAlpha,
+    );
+  }
 }
 
 function drawPierceSlugPreview(
@@ -1261,6 +1461,7 @@ function drawPierceSlugPreview(
   minY: number,
   maxCursorY: number,
   range: number,
+  spreadRad: number,
   inRedline: boolean,
   overheated: boolean,
   effFlash: number,
@@ -1370,6 +1571,31 @@ function drawPierceSlugPreview(
     chevronColor,
     chevronAlpha,
   );
+
+  // 3. Twin flanking spread-fan guide ticks when upgrades (e.g. Trifurcate Prism) add angular spread
+  if (spreadRad > 1e-4) {
+    drawFlankingSpreadTicks(
+      g,
+      turretX,
+      turretY,
+      cx,
+      cy,
+      aimAngle,
+      spreadRad,
+      minX,
+      maxX,
+      minY,
+      maxCursorY + CURSOR_DEFENSE_MARGIN,
+      range,
+      overheated ? 23 : 14,
+      4,
+      22,
+      0.42,
+      2.0,
+      bracketColor,
+      bracketAlpha,
+    );
+  }
 }
 
 function pointToSegDistSq(
@@ -1598,6 +1824,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const aimY = finiteOr(input.aimY, turretY + Math.sin(aimAngle) * fallbackDist);
 
   const heatRatio = clamp01(finiteOr(input.heatRatio, 0));
+  const clampedSpreadRad =
+    input.spreadRad !== undefined && Number.isFinite(input.spreadRad)
+      ? clamp(input.spreadRad, 0, Math.PI * 0.45)
+      : 0;
   const heatSpreadRad = clamp(finiteOr(input.heatSpreadRad, 0), 0, Math.PI * 0.45);
   const shotsFired = finiteOr(input.shotsFired ?? 0, 0);
   const effFlash = effectiveFlash(Boolean(input.flashVisible), input.flashIntensity);
@@ -1609,9 +1839,11 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const prevClipMinX = clipMinX;
   const prevClipMaxX = clipMaxX;
   const prevClipMinY = clipMinY;
+  const prevClipMaxY = clipMaxY;
   clipMinX = minX;
   clipMaxX = maxX;
   clipMinY = topEngageY;
+  clipMaxY = defenseLineY;
   try {
     switch (input.delivery) {
       case 'delayed_mortar':
@@ -1693,6 +1925,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           topEngageY,
           maxCursorY,
           range,
+          clampedSpreadRad,
           inRedline,
           overheated,
           effFlash,
@@ -1713,6 +1946,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           topEngageY,
           maxCursorY,
           range,
+          clampedSpreadRad,
           inRedline,
           overheated,
           effFlash,
@@ -1748,5 +1982,6 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
     clipMinX = prevClipMinX;
     clipMaxX = prevClipMaxX;
     clipMinY = prevClipMinY;
+    clipMaxY = prevClipMaxY;
   }
 }

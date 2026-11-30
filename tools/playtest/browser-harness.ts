@@ -227,6 +227,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let outcome = cfg.mode === 'stress' ? 'stress_complete' : 'timeout';
   let endPhaseSettleFrames = 0;
   let pausedForScreenshot = null;
+  let warmupPausedDone = false;
 
   let lastPhase = 'combat';
   let lastTide = 1;
@@ -274,8 +275,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const frameWorkMs = [];
   const combatRafDtMs = [];
   const combatFrameWorkMs = [];
+  const simActiveCombatFrameWorkMs = [];
   const combatFrameWorkByTide = Object.create(null);
+  const simActiveCombatFrameWorkByTide = Object.create(null);
   const heapSamplesMb = [];
+  const heapTimeline = [];
   const screenshotPauseWindows = [];
 
   let bootLongTaskCount = 0;
@@ -321,10 +325,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   // Long-task observer gated against finish / screenshot pauses / warmup, split into Boot vs Combat
+  // [R25-3.3] Filter per-entry via overlapsScreenshotPause(startTime) instead of dropping the whole
+  // callback when pausedForScreenshot !== null, so pre-pause combat longtasks are never lost.
   try {
     if (typeof PerformanceObserver === 'function') {
       const observer = new PerformanceObserver((list) => {
-        if (finished || pausedForScreenshot !== null) {
+        if (finished) {
           return;
         }
         const entries = list.getEntries();
@@ -571,6 +577,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (mem && Number.isFinite(mem.usedJSHeapSize)) {
       const mb = Math.round((mem.usedJSHeapSize / (1024 * 1024)) * 100) / 100;
       heapSamplesMb.push(mb);
+      heapTimeline.push({ frame: renderedFrames, usedMb: mb });
       lastHeapSampleFrame = renderedFrames;
     }
   }
@@ -955,6 +962,24 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
+    // [R25-3.1] Deterministic warmup->measured boundary pause so host can collect post-warmup
+    // post-GC retained heap cleanly while rAF is paused (zero GC bleed into measured frames).
+    if (cfg.warmupFrames > 0 && !warmupPausedDone && renderedFrames === cfg.warmupFrames) {
+      warmupPausedDone = true;
+      pausedForScreenshot = 'warmup-complete';
+      const pauseNow = realPerfNow();
+      screenshotPauseStartMs = pauseNow;
+      screenshotPauseWindows.push({ start: pauseNow, end: null });
+      notifyHost({
+        type: 'warmup-complete',
+        frame: renderedFrames,
+        tick: t.tick,
+        tide: t.tide,
+        phase: t.phase,
+      });
+      return;
+    }
+
     // Mid-run screenshot moments (skip during warmup)
     if (!isWarmupFrame && cfg.screenshotsEnabled && pausedForScreenshot === null) {
       const hasMidRoadCombat =
@@ -1076,16 +1101,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
-    const batch = Array.from(pendingCallbacks.values());
-    pendingCallbacks.clear();
-    if (batch.length === 0) {
-      return;
-    }
-
     const readTelemetry = window.__ashtideTelemetry;
     const hasTelemetry = typeof readTelemetry === 'function';
 
     if (!hasTelemetry) {
+      const batch = Array.from(pendingCallbacks.values());
+      pendingCallbacks.clear();
+      if (batch.length === 0) {
+        return;
+      }
       for (let i = 0; i < batch.length; i += 1) {
         batch[i](virtualNowMs);
       }
@@ -1093,9 +1117,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (finished) {
+      const batch = Array.from(pendingCallbacks.values());
+      pendingCallbacks.clear();
       for (let i = 0; i < batch.length; i += 1) {
         batch[i](virtualNowMs);
       }
+      return;
+    }
+
+    if (pendingCallbacks.size === 0) {
       return;
     }
 
@@ -1103,18 +1133,37 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (firstTelemetryWallMs === null) {
       firstTelemetryWallMs = tBefore;
       resolveMountedRendererInfo();
-      if (cfg.mode === 'normal') {
-        lastTelemetry = readTelemetry();
-        lastPhase = lastTelemetry.phase;
-        lastTide = lastTelemetry.tide;
-      }
+      const bootTelemetry = readTelemetry();
+      lastTelemetry = bootTelemetry;
+      lastPhase = bootTelemetry ? bootTelemetry.phase : 'combat';
+      lastTide = bootTelemetry ? bootTelemetry.tide : 1;
       notifyHost({
         type: 'booted',
         frame: 0,
-        tick: lastTelemetry ? lastTelemetry.tick : 0,
-        tide: lastTelemetry ? lastTelemetry.tide : 1,
+        tick: bootTelemetry ? bootTelemetry.tick : 0,
+        tide: bootTelemetry ? bootTelemetry.tide : 1,
       });
+      // [R26-3.1] Even when warmupFrames === 0 (default normal mode), pause once BEFORE measured
+      // frame 1 (keeping pendingCallbacks intact) so host collects pause-isolated cdpPostGcStartMb.
+      if (cfg.warmupFrames === 0 && !warmupPausedDone) {
+        warmupPausedDone = true;
+        pausedForScreenshot = 'warmup-complete';
+        const pauseNow = realPerfNow();
+        screenshotPauseStartMs = pauseNow;
+        screenshotPauseWindows.push({ start: pauseNow, end: null });
+        notifyHost({
+          type: 'warmup-complete',
+          frame: 0,
+          tick: bootTelemetry ? bootTelemetry.tick : 0,
+          tide: bootTelemetry ? bootTelemetry.tide : 1,
+          phase: bootTelemetry ? bootTelemetry.phase : 'combat',
+        });
+        return;
+      }
     }
+
+    const batch = Array.from(pendingCallbacks.values());
+    pendingCallbacks.clear();
 
     const isWarmupFrame = renderedFrames < cfg.warmupFrames;
     // [C3-5] Strictly exclude the warmup->measured boundary from rafDtMs by resetting
@@ -1145,7 +1194,26 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         measuredStartWallMs = tBefore;
       }
       measuredFrames += 1;
-      if (typeof telemetryAfter.hitstopMs === 'number' && Number.isFinite(telemetryAfter.hitstopMs) && telemetryAfter.hitstopMs > 0) {
+      // [R26-3.2] Classify a combat frame as truly sim-frozen strictly when sim.tick did NOT
+      // advance while hitstop was active (excluding full-sim hitstop trigger frames, and including
+      // unfreeze drain frames where hitstopMs reaches 0 with effDt < FIXED_DT_MS).
+      const prevHitstopMs =
+        lastTelemetry &&
+        typeof lastTelemetry.hitstopMs === 'number' &&
+        Number.isFinite(lastTelemetry.hitstopMs)
+          ? lastTelemetry.hitstopMs
+          : 0;
+      const afterHitstopMs =
+        typeof telemetryAfter.hitstopMs === 'number' && Number.isFinite(telemetryAfter.hitstopMs)
+          ? telemetryAfter.hitstopMs
+          : 0;
+      const isCombatSimFrozen =
+        lastPhase === 'combat' &&
+        telemetryAfter.phase === 'combat' &&
+        lastTelemetry !== null &&
+        telemetryAfter.tick === lastTelemetry.tick &&
+        (prevHitstopMs > 0 || afterHitstopMs > 0);
+      if (isCombatSimFrozen) {
         hitstopFrozenFrames += 1;
       }
       if (rafDt !== null) {
@@ -1168,6 +1236,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           combatFrameWorkByTide[tideKey] = arr;
         }
         arr.push(workMs);
+        if (!isCombatSimFrozen) {
+          simActiveCombatFrameWorkMs.push(workMs);
+          let activeArr = simActiveCombatFrameWorkByTide[tideKey];
+          if (!activeArr) {
+            activeArr = [];
+            simActiveCombatFrameWorkByTide[tideKey] = activeArr;
+          }
+          activeArr.push(workMs);
+        }
       }
     }
 
@@ -1202,7 +1279,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
     if (!wasFinished && screenshotPauseStartMs !== null) {
-      totalScreenshotPauseMs += Math.max(0, resumeNow - screenshotPauseStartMs);
+      // Only subtract pauses that occurred AFTER measurement started (exclude warmup-complete pause)
+      if (measuredStartWallMs !== null) {
+        totalScreenshotPauseMs += Math.max(0, resumeNow - screenshotPauseStartMs);
+      }
       screenshotPauseStartMs = null;
     }
     pausedForScreenshot = null;
@@ -1295,11 +1375,17 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       damageOverlapsPeak,
       metaLoadStatus: t && t.meta ? t.meta.loadStatus : null,
       selectedTurretConfirmed: t && t.meta ? t.meta.selectedTurretId : null,
+      unlockedCardCount:
+        t && t.meta && typeof t.meta.unlockedCardCount === 'number' && Number.isFinite(t.meta.unlockedCardCount)
+          ? t.meta.unlockedCardCount
+          : null,
       rafDtMs,
       frameWorkMs,
       combatRafDtMs,
       combatFrameWorkMs,
+      simActiveCombatFrameWorkMs,
       combatFrameWorkByTide,
+      simActiveCombatFrameWorkByTide,
       longTaskCount: bootLongTaskCount + combatLongTaskCount,
       maxLongTaskMs: Math.max(bootMaxLongTaskMs, combatMaxLongTaskMs),
       bootLongTaskCount,
@@ -1308,6 +1394,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       combatMaxLongTaskMs,
       combatLongTasks,
       heapSamplesMb,
+      heapTimeline,
       hitstopFrozenFrames,
       wallDurationMs,
       combatWallDurationMs,

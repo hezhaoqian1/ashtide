@@ -1979,11 +1979,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           ) {
             errors.push(`${pCtx}.chargeInterrupt: damageThresholdRatio must be in (0, 0.35]`);
           }
-          if (!isFiniteNum(ci.staggerSec) || ci.staggerSec <= 0) {
-            errors.push(`${pCtx}.chargeInterrupt: staggerSec must be > 0`);
+          if (!isFiniteNum(ci.staggerSec) || ci.staggerSec <= 0 || ci.staggerSec > 5) {
+            errors.push(`${pCtx}.chargeInterrupt: staggerSec must be in (0, 5]`);
           }
-          if (!isFiniteNum(ci.pushbackRoadUnits) || ci.pushbackRoadUnits < 0) {
-            errors.push(`${pCtx}.chargeInterrupt: pushbackRoadUnits must be >= 0`);
+          if (
+            !isFiniteNum(ci.pushbackRoadUnits) ||
+            ci.pushbackRoadUnits < 0 ||
+            ci.pushbackRoadUnits > 300
+          ) {
+            errors.push(`${pCtx}.chargeInterrupt: pushbackRoadUnits must be in [0, 300]`);
           }
           if (phase.pressure?.kind !== 'lunge_surge') {
             errors.push(

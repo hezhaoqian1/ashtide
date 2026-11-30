@@ -195,7 +195,9 @@ export function killProcessTree(pid: number | undefined): void {
 export async function waitForPortClosed(port: number, timeoutMs = 5_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const listening = await isPortListening(port, '127.0.0.1', 250);
+    // Use >= 1_000ms socket timeout so transient event-loop pauses under parallel worker load
+    // never misclassify a still-listening localhost socket as closed (connect/ECONNREFUSED still <1ms).
+    const listening = await isPortListening(port, '127.0.0.1', 1_000);
     if (!listening) {
       return true;
     }
@@ -204,21 +206,67 @@ export async function waitForPortClosed(port: number, timeoutMs = 5_000): Promis
   return false;
 }
 
+function normalizeComparablePath(pathValue: string): string {
+  const resolvedPath = resolve(pathValue);
+  return process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
+}
+
+export interface AshtideHttpProbeResult {
+  readonly ok: boolean;
+  readonly isAshtide: boolean;
+  readonly hasCrossOriginIsolation: boolean;
+  readonly qaRoot: string | null;
+  readonly matchesQaRoot: boolean;
+  readonly status: number;
+}
+
 export async function probeAshtideHttp(
   baseUrl: string,
   timeoutMs = 2_000,
-): Promise<{ readonly ok: boolean; readonly isAshtide: boolean; readonly status: number }> {
+  expectedQaRoot?: string,
+): Promise<AshtideHttpProbeResult> {
   try {
     const res = await fetch(`${baseUrl}/`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) {
-      return { ok: false, isAshtide: false, status: res.status };
+      return {
+        ok: false,
+        isAshtide: false,
+        hasCrossOriginIsolation: false,
+        qaRoot: null,
+        matchesQaRoot: false,
+        status: res.status,
+      };
     }
     const html = await res.text();
     const hasAshtideTitle = html.includes('Ashtide') || html.includes('灰潮');
     const isAshtide = hasAshtideTitle && html.includes('/src/main.ts');
-    return { ok: true, isAshtide, status: res.status };
+    const coop = res.headers.get('cross-origin-opener-policy')?.trim().toLowerCase() ?? '';
+    const coep = res.headers.get('cross-origin-embedder-policy')?.trim().toLowerCase() ?? '';
+    const hasCrossOriginIsolation = coop === 'same-origin' && coep === 'require-corp';
+    const rawQaRoot = res.headers.get('x-ashtide-qa-root')?.trim() ?? '';
+    const qaRoot = rawQaRoot.length > 0 ? rawQaRoot : null;
+    const matchesQaRoot =
+      expectedQaRoot === undefined
+        ? qaRoot !== null
+        : qaRoot !== null &&
+          normalizeComparablePath(qaRoot) === normalizeComparablePath(expectedQaRoot);
+    return {
+      ok: true,
+      isAshtide,
+      hasCrossOriginIsolation,
+      qaRoot,
+      matchesQaRoot,
+      status: res.status,
+    };
   } catch {
-    return { ok: false, isAshtide: false, status: 0 };
+    return {
+      ok: false,
+      isAshtide: false,
+      hasCrossOriginIsolation: false,
+      qaRoot: null,
+      matchesQaRoot: false,
+      status: 0,
+    };
   }
 }
 
@@ -235,22 +283,28 @@ export async function ensureViteServer(
   if (signal?.aborted) {
     throw createAbortError(signal);
   }
+  const normalizedProjectRoot = resolve(projectRoot);
 
   if (port > 0) {
     const baseUrl = `http://127.0.0.1:${port}`;
     const alreadyListening = await isPortListening(port);
     if (alreadyListening) {
-      const probe = await probeAshtideHttp(baseUrl, 2_000);
-      if (probe.ok && probe.isAshtide) {
+      const probe = await probeAshtideHttp(baseUrl, 2_000, normalizedProjectRoot);
+      if (probe.ok && probe.isAshtide && probe.hasCrossOriginIsolation && probe.matchesQaRoot) {
         return {
           port,
           baseUrl,
           ownedByUs: false,
           pid: null,
           stop: async () => {
-            // Do not terminate an externally started dev server
+            // Do not terminate an externally started matching QA Vite server
           },
         };
+      }
+      if (probe.ok && probe.isAshtide) {
+        throw new Error(
+          `Port ${port} is occupied by an incompatible Ashtide server (COOP/COEP=${String(probe.hasCrossOriginIsolation)}, X-Ashtide-Qa-Root=${String(probe.qaRoot)}, expected=${normalizedProjectRoot}). Stop it or use a different --port.`,
+        );
       }
       throw new Error(
         `Port ${port} is already occupied by a process that is not serving Ashtide (HTTP status ${probe.status}).`,
@@ -274,6 +328,7 @@ export async function ensureViteServer(
     env: {
       ...process.env,
       ASHTIDE_QA_PORT: String(port),
+      ASHTIDE_QA_ROOT: normalizedProjectRoot,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -339,8 +394,8 @@ export async function ensureViteServer(
       }
       if (resolvedPort > 0) {
         const candidateBaseUrl = `http://127.0.0.1:${resolvedPort}`;
-        const probe = await probeAshtideHttp(candidateBaseUrl, 1_500);
-        if (probe.ok && probe.isAshtide) {
+        const probe = await probeAshtideHttp(candidateBaseUrl, 1_500, normalizedProjectRoot);
+        if (probe.ok && probe.isAshtide && probe.hasCrossOriginIsolation && probe.matchesQaRoot) {
           return {
             port: resolvedPort,
             baseUrl: candidateBaseUrl,

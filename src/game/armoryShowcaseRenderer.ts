@@ -318,11 +318,18 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
       fillPolyRingRange(g, dx, dy, r + 3.2, 2.2, UNIT_CIRCLE_12, 6, 6);
     }
     if (hitAlpha > 0.01) {
-      g.fillStyle(lerpColorHex(0xe89b3c, 0xfde047, effFlash), clamp((0.65 + 0.3 * effFlash) * hitAlpha, 0, 0.95));
+      const brightBoost = clamp01((hitAlpha - 0.25) / 0.3);
+      const rimLow = lerpColorHex(0xb45309, 0xe89b3c, brightBoost);
+      const rimHigh = lerpColorHex(0xf59e0b, 0xfde047, brightBoost);
+      const rimAlpha = clamp(((0.45 + 0.2 * brightBoost) + 0.3 * effFlash) * hitAlpha, 0, 0.95);
+      g.fillStyle(lerpColorHex(rimLow, rimHigh, effFlash), rimAlpha);
       fillPolyRingRange(g, dx, dy, r + 1.4, 2.4, UNIT_CIRCLE_8, 0, 8);
-      if (effFlash > 0) {
-        g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, effFlash), clamp(0.78 * effFlash * hitAlpha, 0, 0.85));
-        fillPolyDisk(g, dx, dy, r * 0.94, UNIT_CIRCLE_8);
+      if (effFlash > 0 && brightBoost > 0) {
+        const diskAlpha = clamp(0.78 * effFlash * hitAlpha * brightBoost, 0, 0.85);
+        if (diskAlpha > 0.01) {
+          g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, effFlash), diskAlpha);
+          fillPolyDisk(g, dx, dy, r * 0.94, UNIT_CIRCLE_8);
+        }
       }
     }
 
@@ -381,13 +388,20 @@ function drawShowcaseTurretAndMuzzle(
     const tipOffset = hasOwn(MUZZLE_TIP_OFFSET, def.delivery) ? MUZZLE_TIP_OFFSET[def.delivery] : 37.5;
     const baseDist = Math.max(18, tipOffset - safeRecoil);
     const mx = SHOWCASE_TURRET_X + cos * baseDist, my = SHOWCASE_TURRET_Y + sin * baseDist;
+    const brightBoost = clamp01((muzzleA - 0.25) / 0.35);
     const outerLen = 10 + 10 * effFlash, outerHalfW = 4.5 + 3.5 * effFlash;
-    g.fillStyle(lerpColorHex(0xd97706, 0xfde047, effFlash), clamp((0.42 + 0.5 * effFlash) * muzzleA, 0, 0.94));
+    const outerLow = lerpColorHex(0xb45309, 0xd97706, brightBoost);
+    const outerHigh = lerpColorHex(0xf59e0b, 0xfde047, brightBoost);
+    const outerAlpha = clamp((0.42 + (0.34 + 0.16 * brightBoost) * effFlash) * muzzleA, 0, 0.94);
+    g.fillStyle(lerpColorHex(outerLow, outerHigh, effFlash), outerAlpha);
     g.fillTriangle(mx + perpX * outerHalfW, my + perpY * outerHalfW, mx + cos * outerLen, my + sin * outerLen, mx - perpX * outerHalfW, my - perpY * outerHalfW);
-    if (effFlash > 0) {
-      const coreLen = 6 + 7 * effFlash, coreHalfW = 2.2 + 1.8 * effFlash;
-      g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, effFlash), clamp(0.92 * effFlash * muzzleA, 0, 0.96));
-      g.fillTriangle(mx + perpX * coreHalfW, my + perpY * coreHalfW, mx + cos * coreLen, my + sin * coreLen, mx - perpX * coreHalfW, my - perpY * coreHalfW);
+    if (effFlash > 0 && brightBoost > 0) {
+      const coreAlpha = clamp(0.92 * effFlash * muzzleA * brightBoost, 0, 0.96);
+      if (coreAlpha > 0.01) {
+        const coreLen = 6 + 7 * effFlash, coreHalfW = 2.2 + 1.8 * effFlash;
+        g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, effFlash), coreAlpha);
+        g.fillTriangle(mx + perpX * coreHalfW, my + perpY * coreHalfW, mx + cos * coreLen, my + sin * coreLen, mx - perpX * coreHalfW, my - perpY * coreHalfW);
+      }
     }
   }
 }
