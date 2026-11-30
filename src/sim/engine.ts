@@ -5058,6 +5058,11 @@ export function createSimState(
   const turretSpec = options.turretSpec
     ? sanitizeTurretSpec(options.turretSpec)
     : { ...DEFAULT_TURRET_SPEC };
+  const clearHealAmount = sanitizeFinite(options.clearHealAmount ?? 0, 0, 0, 1_000_000_000);
+  const cardMods = createDefaultCardModifiers();
+  if (options.baseArmorShred !== undefined) {
+    cardMods.baseArmorShred = sanitizeFinite(options.baseArmorShred, 0, 0, 1);
+  }
   const tideProvider = options.tideProvider ?? getDefaultTideConfig;
 
   const state: SimState = {
@@ -5118,9 +5123,9 @@ export function createSimState(
     appliedUpgrades: [],
     ownedTuningCounts: {},
     killHeatRefund: 0,
-    clearHealAmount: 0,
+    clearHealAmount,
     rewardMultiplier: 1,
-    cardMods: createDefaultCardModifiers(),
+    cardMods,
     upgradeChoices: [],
     activeDraftKind: null,
     summary: null,

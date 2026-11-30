@@ -519,6 +519,8 @@ export interface CreateSimOptions {
   readonly turretSpec?: TurretSpec;
   readonly totalTides?: number;
   readonly maxHp?: number;
+  readonly clearHealAmount?: number;
+  readonly baseArmorShred?: number;
   readonly enableUpgrades?: boolean;
   readonly tideProvider?: TideProvider;
   readonly upgradeCards?: readonly UpgradeCardDef[];

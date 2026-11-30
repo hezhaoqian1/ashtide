@@ -1,0 +1,277 @@
+# Ashtide Meta-Progression & Armory API Contract (`docs/META_API.md`)
+
+This document defines the public contract of the framework-free meta-progression core (`src/meta/`), the pure simulation multi-turret adapter (`src/sim/turretAdapter.ts`), and the scene bridge exposed on `AshtideScene`.
+
+It is written specifically so **`tide-juice`** can replace or upgrade the minimal in-scene Armory overlay with a full industrial Hangar / Armory UI **without modifying `src/meta/` or `src/sim/`**.
+
+---
+
+## 1. Module Boundaries
+
+| Layer | Path | Dependencies | Purpose |
+| --- | --- | --- | --- |
+| **Meta Core** | `src/meta/` (`index.ts`, `types.ts`, `catalog.ts`, `storage.ts`, `store.ts`) | `src/data/`, `src/sim/turretAdapter.ts`, `src/sim/upgrades.ts` (ZERO Phaser or DOM imports) | Persistent Ash currency, turret/card/bonus unlocks, settlement math, corruption-proof version-migrating save persistence, reactive store. |
+| **Sim Turret Adapter** | `src/sim/turretAdapter.ts` | `src/data/types.ts`, `src/sim/constants.ts`, `src/sim/types.ts` (100% deterministic) | Converts any canonical `TurretDef` + meta bonuses into `TurretSpec` and `CreateSimOptions` (`maxHp`, `clearHealAmount`, `baseArmorShred`). |
+| **Scene Bridge** | `src/game/AshtideScene.ts` | `src/meta/index.ts`, `src/sim/index.ts`, Phaser 3.90 | Owns a single `MetaProgressionStore`, passes `metaStore.buildSimOptions()` to `createSimState()`, settles Ash once on `run_end`, renders minimal Armory overlay (`[H]`), and exposes `scene.getMetaStore()` & `window.__ashtideTelemetry().meta`. |
+
+---
+
+## 2. Core Data Contracts (`src/meta/types.ts`)
+
+### Constants & Primitives
+- `META_SAVE_SCHEMA_VERSION = 1`
+- `META_BONUS_IDS = ['hull_reinforce', 'barrel_calibration', 'cooling_manifold', 'ash_salvage'] as const`
+- `MetaBonusId`: `'hull_reinforce' | 'barrel_calibration' | 'cooling_manifold' | 'ash_salvage'`
+- `MetaLoadStatus`: `'ok' | 'fresh' | 'migrated' | 'recovered_from_backup' | 'repaired_corrupt'`
+
+### `StorageLike`
+```ts
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+```
+Inject an in-memory `StorageLike` into `new MetaProgressionStore(memStorage)` for deterministic unit tests without DOM globals. Omit the argument to auto-bind `getBrowserMetaStorage()` (safely guarded against Node/SSR/Safari private-mode `SecurityError`).
+
+### `MetaSaveData` & `MetaSaveEnvelope`
+```ts
+export interface MetaLifetimeStats {
+  readonly runsCompleted: number;
+  readonly victories: number;
+  readonly bestTide: number;
+  readonly totalKills: number;
+}
+
+export interface MetaSaveData {
+  readonly schemaVersion: number;
+  readonly ash: number;
+  readonly totalAshEarned: number;
+  readonly selectedTurretId: TurretId;
+  readonly unlockedTurretIds: readonly TurretId[];
+  readonly unlockedCardIds: readonly string[];
+  readonly bonusLevels: Readonly<Record<MetaBonusId, number>>;
+  readonly stats: MetaLifetimeStats;
+}
+
+export interface MetaSaveEnvelope {
+  readonly v: number;
+  readonly checksum: string; // 8-char FNV-1a hex over canonical sorted JSON of payload
+  readonly payload: MetaSaveData;
+}
+```
+
+### `RunAshSettlement`
+```ts
+export interface RunAshSettlement {
+  readonly outcome: 'victory' | 'defeat';
+  readonly finalTide: number;
+  readonly kills: number;
+  readonly tideAsh: number;
+  readonly killAsh: number;
+  readonly victoryBonusAsh: number;
+  readonly salvageLevel: number;
+  readonly salvageMultiplier: number;
+  readonly totalAshEarned: number;
+  readonly previousAsh: number;
+  readonly newAshBalance: number;
+  readonly isNewBestTide: boolean;
+  readonly prevBestTide: number;
+  readonly newBestTide: number;
+}
+```
+
+### `MetaCatalogSnapshot` (Primary UI View Model)
+Returned by `store.getCatalogSnapshot()` and delivered as the second argument of `store.subscribe(listener)`:
+```ts
+export interface MetaCatalogSnapshot {
+  readonly ash: number;
+  readonly totalAshEarned: number;
+  readonly selectedTurretId: TurretId;
+  readonly loadStatus: MetaLoadStatus;
+  readonly stats: MetaLifetimeStats;
+  readonly turrets: readonly MetaTurretCatalogEntry[]; // all 6 turrets in unlock order
+  readonly cards: readonly MetaCardCatalogEntry[];     // 6 starter + 4 unlockable cards
+  readonly bonuses: readonly MetaBonusCatalogEntry[];  // 4 capped permanent upgrades
+}
+```
+Each entry pre-computes display-ready fields (`name`, `subtitle`/`summary`/`description`, `cost`/`nextCost`, `unlocked`, `selected`, `isMaxed`, `canAfford`, and full `def` for turrets & cards) so the UI layer never has to duplicate economy math.
+
+### `MetaPurchaseResult`
+```ts
+export type MetaPurchaseFailureReason =
+  | 'unknown_item'
+  | 'already_unlocked'
+  | 'max_level'
+  | 'insufficient_ash'
+  | 'not_unlocked';
+
+export interface MetaPurchaseResult {
+  readonly ok: boolean;
+  readonly reason?: MetaPurchaseFailureReason;
+  readonly costSpent: number;
+  readonly newAshBalance: number;
+  readonly state: MetaSaveData;
+}
+```
+
+### `ResolvedMetaSimOptions`
+Extends `CreateSimOptions` directly so it can be passed straight into `createSimState(seed, store.buildSimOptions())`:
+```ts
+export interface ResolvedMetaSimOptions extends CreateSimOptions {
+  readonly turretId: TurretId;
+  readonly turretSpec: TurretSpec;
+  readonly maxHp: number;
+  readonly clearHealAmount: number;
+  readonly baseArmorShred: number;
+  readonly upgradeCards: readonly UpgradeCardDef[];
+  readonly damageBonusRatio: number;
+  readonly coolRateBonusRatio: number;
+  readonly maxHpBonus: number;
+  readonly ashSalvageLevel: number;
+}
+```
+
+---
+
+## 3. Catalog & Economy Rules (`src/meta/catalog.ts`)
+
+### Turret Unlocks (`META_TURRET_UNLOCKS`)
+| Order | `TurretId` | Name | Cost (Ash) | Starter |
+| --- | --- | --- | ---: | --- |
+| 0 | `ashrain` | 骤雨 · 转管机炮 | 0 | Yes |
+| 1 | `ridgebreaker` | 断脊 · 重轨炮 | 80 | No |
+| 2 | `mawbore` | 裂口 · 近距霰炮 | 120 | No |
+| 3 | `ashlance` | 贯灰 · 磁针长矛 | 160 | No |
+| 4 | `cinderlob` | 余烬 · 燃雷迫炮 | 210 | No |
+| 5 | `tidereel` | 折潮 · 回旋投刃 | 260 | No |
+
+Purchasing a locked turret deducts its Ash cost, unlocks it, and **auto-selects** it as `selectedTurretId`.
+
+### Rule Card Pool Unlocks (`META_CARD_UNLOCKS`)
+- **6 Starter Unlocked (`cost: 0`)**:
+  - `ballistics-trifurcate-prism`（三棱折裂）
+  - `chassis-kill-vent`（杀烬急冷）
+  - `survival-redline-adrenaline`（濒死狂振）
+  - `chassis-overheat-blast`（熔芯泄爆）
+  - `ballistics-ricochet-edge`（路障跳弹）
+  - `tide-blood-surge`（催潮赌注）
+- **4 Unlockable Advanced Cards**:
+  - `chassis-cold-bore-chamber`（冷膛首弹）— `65` Ash
+  - `survival-recoil-bulwark`（静默自修）— `75` Ash
+  - `ballistics-shrapnel-deathburst`（碎壳殉爆）— `85` Ash
+  - `tide-glass-bounty`（薄壳死斗）— `95` Ash
+- **Forward Compatibility (`resolveUnlockedUpgradeCards(unlockedCardIds, allCards)`)**:
+  Returns every card in `allCards` that is either **not gated** by an unlockable meta entry OR present in `unlockedCardIds`. When `tide-sys` adds future implemented cards, they automatically become eligible without being locked out.
+
+### Permanent Capped Bonuses (`META_BONUSES`)
+| `MetaBonusId` | Name | Effect / Level | Max Level | Level Costs (Ash) |
+| --- | --- | --- | ---: | --- |
+| `hull_reinforce` | 壁垒补强 | `+6` max HP | 5 | `[40, 75, 120, 180, 260]` |
+| `barrel_calibration` | 膛线定标 | `+2.5%` damage | 5 | `[45, 85, 135, 200, 290]` |
+| `cooling_manifold` | 散热歧管 | `+3%` passive coolRate | 5 | `[40, 75, 120, 180, 260]` |
+| `ash_salvage` | 灰烬收集器 | `+10%` end-of-run Ash | 4 | `[50, 100, 175, 275]` |
+
+### End-of-Run Ash Settlement (`calculateRunAshSettlement`)
+```ts
+tideAsh = outcome === 'victory'
+  ? finalTide * 14
+  : Math.max(0, finalTide - 1) * 12 + (kills > 0 ? 6 : 0);
+killAsh = Math.floor(Math.max(0, kills) * 0.15);
+victoryBonusAsh = outcome === 'victory' ? 80 : 0;
+salvageMultiplier = 1 + clamp(salvageLevel, 0, 4) * 0.1;
+totalAshEarned = Math.round((tideAsh + killAsh + victoryBonusAsh) * salvageMultiplier);
+```
+
+---
+
+## 4. Corruption-Proof Persistence & Schema Migration (`src/meta/storage.ts`)
+
+### Storage Keys & Envelope
+- Primary key: `META_SAVE_KEY = 'ashtide.meta.save'`
+- Backup mirror key: `META_SAVE_BACKUP_KEY = 'ashtide.meta.save.bak'`
+- Payload is wrapped in `{ v: 1, checksum: computeMetaChecksum(payload), payload }` where `computeMetaChecksum` computes a 32-bit FNV-1a hex digest over recursively key-sorted canonical JSON (`canonicalStringify`).
+
+### Load & Failover Pipeline (`loadMetaSave(storage)`)
+1. **Primary valid JSON + valid checksum** → returns `status: 'ok'` (or `'migrated'` if `v < META_SAVE_SCHEMA_VERSION`).
+2. **Primary un-enveloped legacy v0 object** (supports legacy aliases like `currency` → `ash`, `unlockedTurrets` → `unlockedTurretIds`, `selectedTurret` → `selectedTurretId`, `unlockedCards` → `unlockedCardIds`, `bonuses` → `bonusLevels`) → migrates via `migrateAndSanitizeMetaSave`, persists v1 envelope to primary + `.bak`, returns `status: 'migrated'`.
+3. **Future schema (`v > 1` / `schemaVersion > 1`)** → preserves every valid field via `migrateAndSanitizeMetaSave` without wiping progress.
+4. **Primary missing / malformed JSON / tampered checksum** → attempts failover to `.bak`. If `.bak` passes verification, restores primary from `.bak` and returns `status: 'recovered_from_backup'`.
+5. **Both primary & backup corrupted/tampered** → attempts best-effort partial field salvage from primary then backup via `migrateAndSanitizeMetaSave` (rejects `NaN`/`Infinity`/negatives/garbage, clamps bonus levels, deduplicates IDs, guarantees starter `'ashrain'` & starter cards), persists repaired v1 envelope, and returns `status: 'repaired_corrupt'`. **Never throws.**
+6. **Neither key exists** → returns fresh default save with `status: 'fresh'`.
+
+### Write Safety (`saveMetaSave(storage, data)`)
+Wraps all `storage.setItem` calls in `try/catch` (handles `QuotaExceededError` and restricted storage cleanly without throwing), returning `{ ok: boolean; error?: string }`.
+
+---
+
+## 5. `MetaProgressionStore` API (`src/meta/store.ts`)
+
+```ts
+const store = new MetaProgressionStore(optionalStorage);
+
+store.getState(): MetaSaveData
+store.getLoadStatus(): MetaLoadStatus
+store.getCatalogSnapshot(): MetaCatalogSnapshot
+
+store.selectTurret(id: TurretId): MetaPurchaseResult
+store.purchaseTurret(id: TurretId): MetaPurchaseResult
+store.purchaseCard(id: string): MetaPurchaseResult
+store.purchaseBonus(id: MetaBonusId): MetaPurchaseResult
+
+store.settleRun(summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>): RunAshSettlement
+store.buildSimOptions(allCards?: readonly UpgradeCardDef[]): ResolvedMetaSimOptions
+
+const unsubscribe = store.subscribe((state, snapshot) => { /* re-render Hangar UI */ });
+unsubscribe();
+
+store.resetForTesting(overrides?: Partial<MetaSaveData>): MetaSaveData
+```
+
+---
+
+## 6. Multi-Turret Sim Adapter (`src/sim/turretAdapter.ts`)
+
+- `turretDefToSimSpec(def: TurretDef, bonuses?: { damageBonusRatio?: number; coolRateBonusRatio?: number }): TurretSpec`
+  - `pierce = Math.max(0, Math.trunc(def.stats.pierce) - 1)` (converts `tide-sys` total-hit count to `src/sim` extra-pierce count)
+  - `spreadRad = (def.stats.spreadDeg * Math.PI) / 180 / 2` (converts full cone degrees to half-angle radians)
+  - `coolRate = round2(def.stats.coolPerSec * (1 + coolRateBonusRatio))`
+  - `overheatCoolRate = def.stats.overheatLockSec > 0 ? round2((HEAT_MAX * (1 - 0.25)) / def.stats.overheatLockSec) : DEFAULT_TURRET_SPEC.overheatCoolRate`
+  - `damage = round2(def.stats.damage * (1 + damageBonusRatio))`
+  - `projectileSpeed = def.stats.projectileSpeed`
+- `turretDefToCreateSimOptions(def, bonuses?)`
+  - Returns `{ turretSpec, maxHp, clearHealAmount, baseArmorShred }` where `clearHealAmount = Math.max(0, def.hull.tideClearRepair - DEFAULT_TIDE_CLEAR_REPAIR)` so `src/sim` applies the exact `def.hull.tideClearRepair` on tide clear.
+- Default `createSimState(seed)` without options remains 100% unchanged (`DEFAULT_TURRET_SPEC`, `DEFAULT_MAX_HP = 100`, `clearHealAmount = 0`, `cardMods.baseArmorShred = 0`).
+
+---
+
+## 7. `AshtideScene` Bridge & How `tide-juice` Can Upgrade the Hangar UI
+
+### Public Scene Hooks
+- `scene.getMetaStore(): MetaProgressionStore` — returns the live store instance bound to the scene.
+- `window.__ashtideTelemetry().meta` — read-only telemetry summary:
+  ```ts
+  {
+    ash: number;
+    totalAshEarned: number;
+    selectedTurretId: TurretId;
+    unlockedTurretCount: number;
+    unlockedCardCount: number;
+    loadStatus: MetaLoadStatus;
+    armoryOpen: boolean;
+    lastRunAshEarned: number;
+  }
+  ```
+
+### Behavior Contract in `AshtideScene`
+1. **Fresh boot** starts directly in combat using `createSimState(seed, this.getMetaStore().buildSimOptions())` (in `?stress=N` mode, meta options and settlement are bypassed cleanly).
+2. **`run_end` (`victory` / `defeat`)** settles Ash strictly once per run via `hasSettledCurrentRun` guard and displays `本局灰烬 +X · 累计 Y · [H] 军械库 · [R] 重开`.
+3. **Armory toggle (`[H]` or clicking `[H] 军械库` pill)** pauses simulation ticks, clears buffered inputs, resets hitstop, and zeroes camera shake (`cameraShake.reset()`, `cameras.main.setScroll(0, 0)`).
+4. **Launch (`Enter` / `Esc` / launch button)** closes the Armory and immediately calls `startNewRun(++runSeed)` with the newly selected turret, unlocked card pool, and permanent bonuses.
+
+### Upgrading to a Full Industrial Hangar UI (`tide-juice` Recipe)
+1. Subscribe to `const unsub = scene.getMetaStore().subscribe((_state, snapshot) => renderHangar(snapshot))` and unsubscribe on `SHUTDOWN`/`DESTROY`.
+2. Render turrets from `snapshot.turrets` (using `entry.def.personality`, `entry.def.strengths`, `entry.def.weaknesses`, `entry.def.stats` for stat bars/badges), cards from `snapshot.cards`, and permanent bonuses from `snapshot.bonuses`.
+3. Wire UI buttons directly to `store.selectTurret(id)`, `store.purchaseTurret(id)`, `store.purchaseCard(id)`, and `store.purchaseBonus(id)` — every action validates Ash, updates persistence with checksum + `.bak` mirror, and triggers subscribers automatically.
+4. Surface `snapshot.loadStatus` subtly when `'migrated' | 'recovered_from_backup' | 'repaired_corrupt'` so players know their save was safely protected.
+5. Keep all Hangar overlay geometry earcut-free (`fillRect` + `drawRectTrimFast`, zero `fillCircle`/`arc`/`fillRoundedRect`) and destroy any added Phaser display objects/listeners on `SHUTDOWN`/`DESTROY`.
