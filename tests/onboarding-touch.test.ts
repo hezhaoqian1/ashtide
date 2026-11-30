@@ -46,6 +46,7 @@ import {
   ROAD_LEFT,
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
+  TURRET_X,
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
@@ -337,25 +338,27 @@ describe('OnboardingFlowController', () => {
     expect(ctrl.step(ONBOARDING_AIM_TIMEOUT_MS, 'victory')).toBe(false);
     expect(ctrl.getStep()).toBe('aim');
 
-    // Step 1 times out at 9000ms of combat
+    // Step 1 times out at 9000ms of combat (silent fallback without false celebratory toast/cue)
     expect(ctrl.step(ONBOARDING_AIM_TIMEOUT_MS - 100, 'combat')).toBe(false);
     expect(ctrl.getStep()).toBe('aim');
     expect(ctrl.step(100, 'combat')).toBe(true);
     expect(ctrl.getStep()).toBe('throttle_redline');
     expect(ctrl.consumePendingPatch()).toEqual({ aimed: true });
-    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
 
-    // Step 2 times out at 16000ms of combat/intermission
+    // Step 2 pauses during intermission/boss_intro and times out strictly after 16000ms of combat
     const halfThrottleTimeout = Math.floor(ONBOARDING_THROTTLE_TIMEOUT_MS / 2);
     expect(ctrl.step(halfThrottleTimeout, 'combat')).toBe(false);
-    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS - halfThrottleTimeout - 100, 'intermission')).toBe(
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS, 'intermission')).toBe(false);
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS, 'boss_intro')).toBe(false);
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS - halfThrottleTimeout - 100, 'combat')).toBe(
       false,
     );
     expect(ctrl.getStep()).toBe('throttle_redline');
     expect(ctrl.step(100, 'combat')).toBe(true);
     expect(ctrl.getStep()).toBe('pick_card');
     expect(ctrl.consumePendingPatch()).toEqual({ shiftedThrottle: true });
-    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
     const timeoutThrottleToast = ctrl.getViewState({
       phase: 'combat',
       isTouchMode: false,
@@ -363,8 +366,8 @@ describe('OnboardingFlowController', () => {
       flashEnabled: true,
       flashIntensity: 1,
     });
-    expect(timeoutThrottleToast.confirmText).toBe('✓ 控温掌握');
-    expect(timeoutThrottleToast.confirmAlpha).toBe(1);
+    expect(timeoutThrottleToast.confirmText).toBe('');
+    expect(timeoutThrottleToast.confirmAlpha).toBe(0);
 
     // NaN / negative dtMs are safely ignored
     expect(ctrl.step(Number.NaN, 'combat')).toBe(false);
@@ -390,6 +393,7 @@ describe('OnboardingFlowController', () => {
     // Complete Step 1 (aim), advance to Step 2 (throttle_redline), and spend 6s in Tide 1 combat
     ctrl.recordAimMove(260, 500); // +35px => 60px >= 48px
     expect(ctrl.getStep()).toBe('throttle_redline');
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
     ctrl.consumePendingPatch();
     ctrl.step(6000, 'combat');
 
@@ -409,6 +413,7 @@ describe('OnboardingFlowController', () => {
 
     // Picking a Tide 1 card early marks pickedCard without throwing away the unfinished throttle lesson
     expect(ctrl.recordCardPicked()).toEqual({ pickedCard: true });
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
     expect(ctrl.isCompleted()).toBe(false);
     expect(ctrl.getStep()).toBe('throttle_redline');
 
@@ -424,6 +429,7 @@ describe('OnboardingFlowController', () => {
     expect(secondUpgrade.cueTarget).toBe('none');
 
     // Tide 2 resumes Step 2 from preserved elapsed time (only 10s left of the 16s timeout)
+    // Timeout fallback completes onboarding silently without emitting a false celebratory toast/cue
     expect(ctrl.step(9900, 'combat')).toBe(false);
     expect(ctrl.step(100, 'combat')).toBe(true);
     expect(ctrl.isCompleted()).toBe(true);
@@ -433,6 +439,7 @@ describe('OnboardingFlowController', () => {
       shiftedThrottle: true,
       completed: true,
     });
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
     const doneView = ctrl.getViewState({
       phase: 'combat',
       isTouchMode: true,
@@ -440,8 +447,49 @@ describe('OnboardingFlowController', () => {
       flashEnabled: true,
       flashIntensity: 1,
     });
-    expect(doneView.confirmText).toBe('✓ 上手完成');
-    expect(doneView.confirmAlpha).toBe(1);
+    expect(doneView.confirmText).toBe('');
+    expect(doneView.confirmAlpha).toBe(0);
+    expect(doneView.active).toBe(false);
+
+    // Regression: Step 2 timeout firing while an earlier real '✓ 选卡就绪' toast & cue are still active
+    // must NOT clobber the legitimate prior toast or swallow the unconsumed cue, nor emit '✓ 控温掌握'/'✓ 上手完成'
+    const preserveCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    preserveCtrl.step(15500, 'combat');
+    expect(preserveCtrl.recordCardPicked()).toEqual({ pickedCard: true });
+    // Intentionally leave stepCompletedCue unconsumed; advance 500ms so Step 2 times out while '✓ 选卡就绪' still has 600ms left
+    expect(preserveCtrl.step(500, 'combat')).toBe(true);
+    expect(preserveCtrl.isCompleted()).toBe(true);
+    expect(preserveCtrl.getStep()).toBe('done');
+    expect(preserveCtrl.consumeStepCompletedCue()).toBe(true);
+    const preservedView = preserveCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(preservedView.confirmText).toBe('✓ 选卡就绪');
+    expect(preservedView.confirmAlpha).toBeGreaterThan(0);
+    expect(preservedView.bannerVisible).toBe(false);
+    expect(preservedView.step).toBe('done');
+    expect(preservedView.active).toBe(true); // stays active solely while prior toast fades
+    preserveCtrl.step(650, 'combat');
+    const fadedView = preserveCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 1150,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(fadedView.confirmAlpha).toBe(0);
+    expect(fadedView.active).toBe(false);
 
     // Also verify completing 'aim' last (when throttle & card were already done) emits '✓ 上手完成'
     const aimLastCtrl = new OnboardingFlowController({
@@ -1212,9 +1260,10 @@ describe('TouchControls & TouchInputTracker', () => {
       { pointerId: 2, x: 472, y: 868, isDown: true, wasTouch: true }, // cool pad
       { pointerId: 3, x: 352, y: 928, isDown: true, wasTouch: true }, // ui captured
       { pointerId: 4, x: 390, y: 310, isDown: true, wasTouch: true }, // secondary aim
+      { pointerId: 4, x: 390, y: 310, isDown: false, wasTouch: true }, // lost pointerup on secondary aim
       { pointerId: 1, x: Number.NaN, y: 400, isDown: true, wasTouch: true }, // NaN coord on active aim
       { pointerId: Number.NaN, x: 200, y: 400, isDown: true, wasTouch: true }, // non-finite pointerId
-      { pointerId: 1, x: 200, y: 400, isDown: false, wasTouch: true }, // lost pointerup on active aim
+      { pointerId: 1, x: 200, y: 400, isDown: false, wasTouch: true }, // lost pointerup on active aim (no secondary held)
     ];
     for (const ev of nonUpdatingEvents) {
       dirtyScratch();
@@ -1247,6 +1296,281 @@ describe('TouchControls & TouchInputTracker', () => {
     expect('touchModeActive' in scratchTracker).toBe(false);
     expect('aimPointerId' in scratchTracker).toBe(false);
     expect('coolPointerId' in scratchTracker).toBe(false);
+  });
+
+  it('P0-2: onPointerCancel clears aim/cool/UI/suppressed pointers without lockout and lifting/canceling Finger #1 smoothly promotes Finger #2 to active aim', () => {
+    const tracker = new TouchInputTracker({ initialTouchMode: true });
+
+    // 1. Cancel aim finger -> releases aim cleanly so next touch can immediately acquire aim
+    tracker.onPointerDown({ pointerId: 1, x: 240, y: 500, wasTouch: true, role: 'aim' });
+    tracker.onPointerDown({ pointerId: 2, x: 470, y: 870, wasTouch: true, role: 'cool' });
+    tracker.onPointerDown({ pointerId: 3, x: 350, y: 930, wasTouch: true, role: 'ui' });
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(tracker.isCoolPadHeld()).toBe(true);
+    expect(tracker.isUiPointerCaptured(3)).toBe(true);
+
+    // Canceling cool pad releases cool pad without interrupting Finger #1 aim
+    tracker.onPointerCancel(2);
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.getCoolPointerId()).toBeNull();
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(tracker.getAimPointerId()).toBe(1);
+
+    // Canceling UI pointer releases UI capture cleanly
+    tracker.onPointerCancel(3);
+    expect(tracker.isUiPointerCaptured(3)).toBe(false);
+
+    // Canceling aim pointer clears aim completely (no permanent aim lockout)
+    tracker.onPointerCancel(1);
+    expect(tracker.isAimTouchActive()).toBe(false);
+    expect(tracker.isAimPointerActive()).toBe(false);
+    expect(tracker.getAimPointerId()).toBeNull();
+    expect(tracker.getActiveAimFinger()).toBeNull();
+
+    // Fresh finger immediately acquires aim
+    tracker.onPointerDown({ pointerId: 10, x: 260, y: 480, wasTouch: true, role: 'aim' });
+    expect(tracker.getAimPointerId()).toBe(10);
+    expect(tracker.isAimTouchActive()).toBe(true);
+
+    // Modal-suppressed pointer cleared cleanly by onPointerCancel
+    tracker.beginModalSession();
+    expect(tracker.isPointerSuppressed(10)).toBe(true);
+    tracker.onPointerCancel(10);
+    expect(tracker.isPointerSuppressed(10)).toBe(false);
+    tracker.onPointerCancel(Number.NaN);
+
+    // 2. Two-finger & three-finger aim hand-off: lifting Finger #1 promotes Finger #2 (then Finger #3) seamlessly
+    tracker.onPointerDown({ pointerId: 1, x: 200, y: 500, wasTouch: true, role: 'aim' });
+    tracker.onPointerDown({ pointerId: 2, x: 350, y: 420, wasTouch: true, role: 'aim' });
+    tracker.onPointerDown({ pointerId: 3, x: 420, y: 360, wasTouch: true, role: 'aim' });
+    expect(tracker.getAimPointerId()).toBe(1);
+
+    // Finger #2 moves while still secondary -> does not hijack Finger #1
+    expect(
+      tracker.onPointerMove({ pointerId: 2, x: 360, y: 410, isDown: true, wasTouch: true })
+        .updatedAim,
+    ).toBe(false);
+    expect(tracker.getAimPointerId()).toBe(1);
+
+    // Lift Finger #1 -> Finger #2 is immediately promoted to active aim!
+    tracker.onPointerUp(1);
+    expect(tracker.getAimPointerId()).toBe(2);
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(tracker.isAimPointerActive()).toBe(true);
+    expect(tracker.getActiveAimFinger()).toEqual({
+      x: 360,
+      y: 410,
+      aimX: 360,
+      aimY: 368,
+    });
+
+    // Finger #2 now actively steers aim
+    const handoffMove = tracker.onPointerMove({
+      pointerId: 2,
+      x: 310,
+      y: 390,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(handoffMove).toEqual({ updatedAim: true, aimX: 310, aimY: 348 });
+
+    // Cancel Finger #2 -> Finger #3 is promoted seamlessly!
+    tracker.onPointerCancel(2);
+    expect(tracker.getAimPointerId()).toBe(3);
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(tracker.getActiveAimFinger()).toEqual({
+      x: 420,
+      y: 360,
+      aimX: 420,
+      aimY: 318,
+    });
+
+    // Lift final Finger #3 -> cleanly returns to no active aim finger
+    tracker.onPointerUp(3);
+    expect(tracker.getAimPointerId()).toBeNull();
+    expect(tracker.isAimTouchActive()).toBe(false);
+    expect(tracker.isAimPointerActive()).toBe(false);
+    expect(tracker.getActiveAimFinger()).toBeNull();
+
+    // 3. Lost pointerup on active Finger #1 (isDown: false on move) while Finger #2 is held -> promotes Finger #2 instead of orphaning it!
+    tracker.onPointerDown({ pointerId: 11, x: 200, y: 500, wasTouch: true, role: 'aim' });
+    tracker.onPointerDown({ pointerId: 12, x: 360, y: 410, wasTouch: true, role: 'aim' });
+    const lostUpScratch = createTouchPointerMoveScratch();
+    const lostUpRes = tracker.onPointerMove(
+      { pointerId: 11, x: 200, y: 500, isDown: false, wasTouch: true },
+      lostUpScratch,
+    );
+    expect(lostUpRes).toBe(lostUpScratch);
+    expect(lostUpRes).toEqual({ updatedAim: true, aimX: 360, aimY: 368 });
+    expect(tracker.getAimPointerId()).toBe(12);
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(
+      tracker.onPointerMove({ pointerId: 12, x: 320, y: 390, isDown: true, wasTouch: true }),
+    ).toEqual({ updatedAim: true, aimX: 320, aimY: 348 });
+    tracker.onPointerUp(12);
+
+    // 4. Mixed mouse + touch hand-off with NaN secondary coords -> never leaks out-of-bounds mouse coords into active touch aim!
+    const mixedTracker = new TouchInputTracker({ initialTouchMode: false });
+    mixedTracker.onPointerDown({ pointerId: 1, x: 10, y: 900, wasTouch: false, role: 'aim' });
+    expect(mixedTracker.getLastAimPoint()).toEqual({ x: 10, y: 900 });
+    mixedTracker.onPointerDown({ pointerId: 2, x: Number.NaN, y: 500, wasTouch: true, role: 'aim' });
+    mixedTracker.onPointerUp(1);
+    expect(mixedTracker.getAimPointerId()).toBe(2);
+    expect(mixedTracker.isAimTouchActive()).toBe(true);
+    const promotedTouchAim = mixedTracker.getLastAimPoint();
+    expect(promotedTouchAim.x).toBeGreaterThanOrEqual(TOUCH_AIM_MIN_X);
+    expect(promotedTouchAim.x).toBeLessThanOrEqual(TOUCH_AIM_MAX_X);
+    expect(promotedTouchAim.y).toBe(458);
+    expect(promotedTouchAim.y).toBeLessThanOrEqual(TOUCH_AIM_MAX_Y);
+    expect(mixedTracker.getActiveAimFinger()).toEqual({
+      x: TURRET_X,
+      y: 500,
+      aimX: TURRET_X,
+      aimY: 458,
+    });
+
+    // Touch active + mouse secondary -> lifting touch promotes mouse cleanly (aimPointerWasTouch=false, no touch tether)
+    mixedTracker.onPointerDown({ pointerId: 3, x: 300, y: 400, wasTouch: false, role: 'aim' });
+    mixedTracker.onPointerUp(2);
+    expect(mixedTracker.getAimPointerId()).toBe(3);
+    expect(mixedTracker.isAimPointerActive()).toBe(true);
+    expect(mixedTracker.isAimTouchActive()).toBe(false);
+    expect(mixedTracker.getActiveAimFinger()).toBeNull();
+    expect(mixedTracker.getLastAimPoint()).toEqual({ x: 300, y: 400 });
+
+    // Mouse secondary with NaN coords promoted after touch lifts -> preserves finite aim coords without NaN
+    mixedTracker.onPointerUp(3);
+    mixedTracker.onPointerDown({ pointerId: 4, x: 200, y: 500, wasTouch: true, role: 'aim' });
+    mixedTracker.onPointerDown({
+      pointerId: 5,
+      x: Number.NaN,
+      y: Number.NaN,
+      wasTouch: false,
+      role: 'aim',
+    });
+    const nanMousePromoted = mixedTracker.onPointerMove({
+      pointerId: 4,
+      x: 200,
+      y: 500,
+      isDown: false,
+      wasTouch: true,
+    });
+    expect(nanMousePromoted).toEqual({ updatedAim: false, aimX: 200, aimY: 458 });
+    expect(mixedTracker.getAimPointerId()).toBe(5);
+    expect(mixedTracker.isAimTouchActive()).toBe(false);
+    expect(mixedTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+    mixedTracker.onPointerUp(5);
+  });
+});
+
+describe('P2-5 Onboarding timeout phase gating & silent fallback', () => {
+  it('pauses Step 1 and Step 2 timeout timers during intermission/boss_intro and advances without false celebratory toast or cue on timeout', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    // Step 1 does NOT tick during intermission, boss_intro, upgrade, victory, or defeat
+    for (const phase of ['intermission', 'boss_intro', 'upgrade', 'victory', 'defeat'] as const) {
+      expect(ctrl.step(ONBOARDING_AIM_TIMEOUT_MS * 2, phase)).toBe(false);
+      expect(ctrl.getStep()).toBe('aim');
+    }
+
+    // Step 1 times out strictly in combat -> advances + returns patch, but ZERO false toast/cue
+    expect(ctrl.step(ONBOARDING_AIM_TIMEOUT_MS - 50, 'combat')).toBe(false);
+    expect(ctrl.step(50, 'combat')).toBe(true);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+    expect(ctrl.consumePendingPatch()).toEqual({ aimed: true });
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
+    const afterStep1Timeout = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(afterStep1Timeout.confirmText).toBe('');
+    expect(afterStep1Timeout.confirmAlpha).toBe(0);
+
+    // Step 2 does NOT tick during intermission or boss_intro (even for 32s each!)
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS * 2, 'intermission')).toBe(false);
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS * 2, 'boss_intro')).toBe(false);
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS * 2, 'upgrade')).toBe(false);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+
+    // Step 2 times out strictly after 16s of combat -> advances + returns patch, ZERO false toast/cue
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS - 100, 'combat')).toBe(false);
+    expect(ctrl.step(5000, 'boss_intro')).toBe(false);
+    expect(ctrl.step(5000, 'intermission')).toBe(false);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+    expect(ctrl.step(100, 'combat')).toBe(true);
+    expect(ctrl.getStep()).toBe('pick_card');
+    expect(ctrl.consumePendingPatch()).toEqual({ shiftedThrottle: true });
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
+    const afterStep2Timeout = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1000,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(afterStep2Timeout.confirmText).toBe('');
+    expect(afterStep2Timeout.confirmAlpha).toBe(0);
+
+    // Step 2 timeout when pickedCard was already done completes onboarding silently (no false celebratory toast/cue)
+    const lastThrottleTimeoutCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: true,
+      },
+    });
+    expect(lastThrottleTimeoutCtrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS, 'combat')).toBe(true);
+    expect(lastThrottleTimeoutCtrl.isCompleted()).toBe(true);
+    expect(lastThrottleTimeoutCtrl.getStep()).toBe('done');
+    expect(lastThrottleTimeoutCtrl.consumePendingPatch()).toEqual({
+      shiftedThrottle: true,
+      completed: true,
+    });
+    expect(lastThrottleTimeoutCtrl.consumeStepCompletedCue()).toBe(false);
+    const silentDoneView = lastThrottleTimeoutCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 1200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(silentDoneView.confirmText).toBe('');
+    expect(silentDoneView.confirmAlpha).toBe(0);
+    expect(silentDoneView.active).toBe(false);
+
+    // Step 1 timeout when shiftedThrottle & pickedCard were already done also completes silently without false celebratory toast/cue
+    const lastAimTimeoutCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+    });
+    expect(lastAimTimeoutCtrl.step(ONBOARDING_AIM_TIMEOUT_MS, 'combat')).toBe(true);
+    expect(lastAimTimeoutCtrl.isCompleted()).toBe(true);
+    expect(lastAimTimeoutCtrl.getStep()).toBe('done');
+    expect(lastAimTimeoutCtrl.consumePendingPatch()).toEqual({
+      aimed: true,
+      completed: true,
+    });
+    expect(lastAimTimeoutCtrl.consumeStepCompletedCue()).toBe(false);
+    const silentAimDoneView = lastAimTimeoutCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1400,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(silentAimDoneView.confirmText).toBe('');
+    expect(silentAimDoneView.confirmAlpha).toBe(0);
+    expect(silentAimDoneView.active).toBe(false);
   });
 });
 

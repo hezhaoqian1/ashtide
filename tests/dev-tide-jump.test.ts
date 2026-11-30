@@ -1184,4 +1184,172 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     );
     normalScene.events.emit('shutdown');
   });
+
+  it('isolates Round 2A Settlement milestones, breakdown, New Best, rolling audio, and TurretShowcase from dev-jump runs even with pre-seeded Ash', () => {
+    for (const query of ['?tide=10', '?turret=ridgebreaker', '?tide=10&turret=ridgebreaker']) {
+      for (const outcome of ['defeat', 'victory'] as const) {
+        const storageMap = new Map<string, string>();
+        const mockWin = createMockWindow(query, storageMap);
+        (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+        const scene = new AshtideScene();
+        // Pre-seed MetaProgressionStore with affordable unlock (200 Ash >= 80 ridgebreaker) and lower bestTide (3 < 10)
+        scene.getMetaStore().resetForTesting({
+          ash: 200,
+          totalAshEarned: 200,
+          stats: { runsCompleted: 1, victories: 0, bestTide: 3, totalKills: 30 },
+        });
+        const setItemSpy = vi.spyOn(mockWin.localStorage, 'setItem');
+        const settleSpy = vi.spyOn(scene.getMetaStore(), 'settleRun');
+        setItemSpy.mockClear();
+
+        scene.create();
+        scene.update(16, 16);
+
+        const internals = scene as unknown as {
+          sim: SimState;
+          armoryOpen: boolean;
+          turretShowcase: { isOpen: () => boolean };
+          soundEngine: {
+            playThrottleChange: (nextTier: number, prevTier: number) => void;
+            playTideChime: () => void;
+          };
+          armoryPillLabel: { visible: boolean };
+          settlementBreakdownLabel: { visible: boolean; text: string };
+          settlementNewBestLabel: { visible: boolean; text: string };
+          settlementMilestoneLabel: { visible: boolean; text: string };
+          settlementCtaLabel: { visible: boolean };
+          overlayStats: { text: string };
+          overlayHint: { text: string };
+          consumeSimEvents: (events: readonly unknown[]) => boolean;
+          openArmory: () => void;
+          toggleArmory: () => void;
+          openArmoryFromSettlement: () => void;
+          openTurretShowcase: (id: TurretId, mode: 'unlock' | 'preview') => void;
+        };
+
+        const tickAudioSpy = vi.spyOn(internals.soundEngine, 'playThrottleChange');
+        const chimeAudioSpy = vi.spyOn(internals.soundEngine, 'playTideChime');
+
+        // Direct TurretShowcase opening must also be blocked in dev-jump mode
+        internals.openTurretShowcase('ridgebreaker', 'preview');
+        expect(internals.turretShowcase.isOpen(), `${query}/${outcome}: showcase blocked in combat`).toBe(
+          false,
+        );
+
+        // Trigger end-of-run via run_end event at Tide 10 (exceeding pre-seeded bestTide=3)
+        internals.sim.phase = outcome;
+        internals.sim.summary = {
+          outcome,
+          finalTide: 10,
+          kills: 180,
+          score: 4200,
+          scrap: 420,
+          elapsedMs: 240_000,
+        };
+        internals.consumeSimEvents([
+          {
+            type: 'run_end',
+            tick: 900,
+            outcome,
+            finalTide: 10,
+            kills: 180,
+            score: 4200,
+          },
+        ]);
+
+        // Advance across full 900ms settlement roll + steady post-roll frames
+        for (let t = 32; t <= 1200; t += 50) {
+          scene.update(t, 50);
+        }
+
+        // Meta store & localStorage must never be mutated
+        expect(settleSpy, `${query}/${outcome}: settleRun never called`).not.toHaveBeenCalled();
+        expect(setItemSpy, `${query}/${outcome}: localStorage.setItem never called`).not.toHaveBeenCalled();
+        const metaAfter = scene.getMetaStore().getState();
+        expect(metaAfter.ash, `${query}/${outcome}: ash unchanged`).toBe(200);
+        expect(metaAfter.totalAshEarned, `${query}/${outcome}: totalAshEarned unchanged`).toBe(200);
+        expect(metaAfter.stats.runsCompleted, `${query}/${outcome}: runsCompleted unchanged`).toBe(1);
+        expect(metaAfter.stats.bestTide, `${query}/${outcome}: bestTide unchanged`).toBe(3);
+
+        // View state & all Round 2A Settlement meta widgets must be hidden just like stress mode
+        const view = scene.getRunSettlementViewState();
+        expect(view, `${query}/${outcome}: settlement view present`).not.toBeNull();
+        expect(view!.isStressMode).toBe(true);
+        expect(view!.settlement).toBeNull();
+        expect(view!.ashBreakdownText).toBe('');
+        expect(view!.newBestBadgeText).toBe('');
+        expect(view!.hasAffordableUnlock).toBe(false);
+        expect(view!.unlockTeaserText).toBe('');
+        expect(view!.unlockProgressRatio).toBe(0);
+        expect(view!.secondaryHintText).toBe('点击画布或按 R 立即重开');
+
+        expect(internals.settlementBreakdownLabel.visible, `${query}/${outcome}: breakdown hidden`).toBe(
+          false,
+        );
+        expect(internals.settlementNewBestLabel.visible, `${query}/${outcome}: newBest hidden`).toBe(
+          false,
+        );
+        expect(internals.settlementMilestoneLabel.visible, `${query}/${outcome}: milestone hidden`).toBe(
+          false,
+        );
+        expect(internals.settlementCtaLabel.visible, `${query}/${outcome}: CTA hidden`).toBe(false);
+        expect(internals.armoryPillLabel.visible, `${query}/${outcome}: pill hidden`).toBe(false);
+        expect(internals.overlayStats.text).not.toContain('灰烬收益');
+        expect(internals.overlayHint.text).toBe('点击画布或按 R 立即重开');
+
+        // Zero Settlement rolling tick or completion chime audio
+        expect(tickAudioSpy, `${query}/${outcome}: no roll tick audio`).not.toHaveBeenCalled();
+        expect(chimeAudioSpy, `${query}/${outcome}: no roll chime audio`).not.toHaveBeenCalled();
+
+        // Armory and TurretShowcase remain strictly blocked on end screen
+        internals.openArmory();
+        internals.toggleArmory();
+        internals.openArmoryFromSettlement();
+        internals.openTurretShowcase('mawbore', 'unlock');
+        expect(internals.armoryOpen).toBe(false);
+        expect(internals.turretShowcase.isOpen()).toBe(false);
+
+        scene.events.emit('shutdown');
+      }
+    }
+  });
+
+  it('preserves active bossDeathFx across freezeEndPhaseVisuals("victory") while resetting it on freezeEndPhaseVisuals("defeat")', () => {
+    const mockWin = createMockWindow('?tide=10', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      bossDeathFx: { isActive: () => boolean };
+      consumeSimEvents: (events: readonly unknown[]) => boolean;
+      freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+    };
+
+    internals.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 120,
+        targetId: 99,
+        kind: 'tidebringer-veilcaster',
+        x: 270,
+        y: 300,
+        isBoss: true,
+        reward: 120,
+      },
+    ]);
+    expect(internals.bossDeathFx.isActive()).toBe(true);
+
+    // Victory must preserve Boss death fireworks animation behind victory overlay
+    internals.freezeEndPhaseVisuals('victory');
+    expect(internals.bossDeathFx.isActive()).toBe(true);
+
+    // Defeat must immediately reset Boss death FX
+    internals.freezeEndPhaseVisuals('defeat');
+    expect(internals.bossDeathFx.isActive()).toBe(false);
+
+    scene.events.emit('shutdown');
+  });
 });
