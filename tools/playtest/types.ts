@@ -26,6 +26,7 @@ export interface PlaytestRunOptions {
   readonly mode: PlaytestMode;
   readonly policy: BotPolicyName;
   readonly noHitstop: boolean;
+  readonly unlockAllCards?: boolean;
   readonly maxFrames: number;
   readonly warmupFrames: number;
   readonly ticksPerFrame: number;
@@ -58,6 +59,8 @@ export interface TelemetryAsherSnapshot {
   readonly telegraphKind: string | null;
   readonly flashing: boolean;
   readonly invulnerable?: boolean;
+  readonly summonerBossId?: number | null;
+  readonly shieldTetherActive?: boolean;
 }
 
 export interface TelemetryUpgradeChoice {
@@ -239,6 +242,11 @@ export interface PlaytestDeathContext {
 export interface PlaytestEnvironmentInfo {
   readonly gitCommit: string | null;
   readonly gitDirty: boolean | null;
+  readonly gameTreeHash: string | null;
+  readonly gameDirty: boolean | null;
+  readonly qaHarnessTreeHash: string | null;
+  readonly qaHarnessDirty: boolean | null;
+  readonly screenshotsEnabled: boolean;
   readonly pace: ChromeFramePace;
   readonly policy: BotPolicyName;
   readonly policyVersion: string;
@@ -312,10 +320,14 @@ export interface PlaytestGameplayMetrics {
 
 export interface PlaytestPerfMetrics {
   readonly wallDurationMs: number;
+  readonly combatWallDurationMs: number;
   readonly screenshotPauseMs: number;
   readonly warmupFrames: number;
   readonly measuredFrames: number;
+  readonly hitstopFrozenFrames: number;
+  readonly hitstopFrozenFrameRatio: number;
   readonly effectiveFps: number;
+  readonly combatEffectiveFps: number;
   readonly rafDtMs: PercentileStats;
   readonly frameWorkMs: PercentileStats;
   readonly combatRafDtMs: PercentileStats;
@@ -332,6 +344,9 @@ export interface PlaytestPerfMetrics {
   readonly heapPeakMb: number | null;
   readonly cdpJsHeapUsedMb: number | null;
   readonly cdpJsHeapTotalMb: number | null;
+  readonly cdpPostGcStartMb: number | null;
+  readonly cdpPostGcEndMb: number | null;
+  readonly cdpRetainedDeltaMb: number | null;
   readonly cdpHeapTimeline: readonly CdpHeapTimelineSample[];
   readonly heapSummary: HeapSummary;
 }
@@ -348,6 +363,9 @@ export interface PlaytestScreenshotRecord {
 
 export type DifficultyGateAlarmCode =
   | 'dumb_no_damage_past_t10'
+  | 'dumb_zero_damage_t1_t9'
+  | 'dumb_low_pressure_t1_t10'
+  | 'dumb_cleared_t20'
   | 'tactical_died_before_t8';
 
 export interface DifficultyGateAlarm {
@@ -360,8 +378,23 @@ export interface DifficultyGateEvaluation {
   readonly evaluated: boolean;
   readonly passed: boolean;
   readonly alarms: readonly DifficultyGateAlarm[];
+  readonly hpLostThroughTide9: number | null;
   readonly hpLostThroughTide10: number | null;
   readonly hpByTide: Readonly<Record<string, number | null>>;
+}
+
+export type PolicyPairGateAlarmCode = 'tactical_underperformed_dumb' | 'bot_tier0_starvation';
+
+export interface PolicyPairGateAlarm {
+  readonly code: PolicyPairGateAlarmCode;
+  readonly notify: '@tide-qa';
+  readonly message: string;
+}
+
+export interface PolicyPairGateEvaluation {
+  readonly passed: boolean;
+  readonly alarms: readonly PolicyPairGateAlarm[];
+  readonly tacticalTier0Ratio: number;
 }
 
 export interface PlaytestRunReport {
@@ -442,7 +475,9 @@ export interface HarnessResultPayload {
   readonly combatMaxLongTaskMs: number;
   readonly combatLongTasks: readonly LongTaskEntry[];
   readonly heapSamplesMb: readonly number[];
+  readonly hitstopFrozenFrames: number;
   readonly wallDurationMs: number;
+  readonly combatWallDurationMs: number;
   readonly screenshotPauseMs: number;
   readonly crossOriginIsolated: boolean;
   readonly timerResolutionMs: number;

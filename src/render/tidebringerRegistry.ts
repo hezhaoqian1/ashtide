@@ -24,6 +24,7 @@ export type TidebringerTier = (typeof TIDEBRINGER_TIERS)[number];
 export type BossSilhouetteArchetype =
   | 'ironspine_juggernaut'
   | 'slagcore_colossus'
+  | 'veilcaster_prism'
   | 'abyssal_broodlord'
   | 'ashen_sovereign';
 
@@ -192,12 +193,27 @@ for (let i = 1; i < IRONSPINE_DEF.phases.length; i += 1) {
 const TIER1_NOTCHES: readonly number[] = freezeValue<readonly number[]>(
   IRONSPINE_RAW_NOTCHES.length > 0 ? IRONSPINE_RAW_NOTCHES : [0.65, 0.3],
 );
+const VEILCASTER_DEF = TIDEBRINGER_BY_ID['tidebringer-veilcaster'];
+const VEILCASTER_RAW_NOTCHES: number[] = [];
+for (let i = 1; i < VEILCASTER_DEF.phases.length; i += 1) {
+  const ratio = VEILCASTER_DEF.phases[i]?.hpThresholdRatio;
+  if (ratio !== undefined && Number.isFinite(ratio) && ratio > 0 && ratio < 1) {
+    VEILCASTER_RAW_NOTCHES.push(ratio);
+  }
+}
+const VEILCASTER_NOTCHES: readonly number[] = freezeValue<readonly number[]>(
+  VEILCASTER_RAW_NOTCHES.length > 0 ? VEILCASTER_RAW_NOTCHES : [0.65, 0.32],
+);
 const STANDARD_NOTCHES: readonly number[] = freezeValue<readonly number[]>([0.65, 0.3]);
 const FINALE_NOTCHES: readonly number[] = freezeValue<readonly number[]>([0.75, 0.5, 0.25]);
 
 const TIER1_PHASE1_NAME = IRONSPINE_DEF.phases[0].name;
 const TIER1_PHASE2_NAME = IRONSPINE_DEF.phases[1].name;
 const TIER1_PHASE3_NAME = IRONSPINE_DEF.phases[2].name;
+
+const VEILCASTER_PHASE1_NAME = VEILCASTER_DEF.phases[0].name;
+const VEILCASTER_PHASE2_NAME = VEILCASTER_DEF.phases[1].name;
+const VEILCASTER_PHASE3_NAME = VEILCASTER_DEF.phases[2].name;
 
 function createFrozenFormProfile(
   formIndex: BossFormIndex,
@@ -418,6 +434,109 @@ const TIER2_BUNDLE: TidebringerVisualBundle = freezeValue<TidebringerVisualBundl
     primaryCoreColorSteady: 0xdda034,
     secondaryShockColorFlash: 0xff8c38,
     secondaryShockColorSteady: 0xd47a32,
+    maxCoreGlowAlpha: 0.56,
+    maxShakePx: 6.3,
+    audioFinaleKind: 'heavy',
+  }),
+});
+
+// Tier 2 (Tide 10 — Bespoke Tidebringer #2): 灰幕铸潮者 (Veilcaster) — prism hex-altar, icy-cyan -> amber-gold -> crimson-rose.
+export const VEILCASTER_BUNDLE: TidebringerVisualBundle = freezeValue<TidebringerVisualBundle>({
+  tier: 2,
+  idPattern: 'tidebringer-veilcaster',
+  defaultDisplayName: '执潮者 · 灰幕',
+  silhouette: 'veilcaster_prism',
+  visualRadiusMultiplier: 1.06,
+  defaultNotches: VEILCASTER_NOTCHES,
+  warning: freezeValue<TidebringerWarningTheme>({
+    warningLeadTicks: 120,
+    pulseHz: 1.75,
+    edgeFlashColor: 0x38bdf8,
+    edgeSteadyColor: 0x2fa8dc,
+    corridorFlashColor: 0x7dd3fc,
+    corridorSteadyColor: 0x5ea3cc,
+    doubleCorridorRails: false,
+    imperialGoldTrimColor: null,
+    defaultBannerTitle: '执潮者 · 灰幕',
+    defaultBannerSubtitle: '灰幕压境 · 先斩双锚破盾',
+    audioProfile: 'molten_siren',
+  }),
+  formsFlash: freezeValue<Record<BossFormIndex, BossFormVisualProfile>>({
+    1: createFrozenFormProfile(1, VEILCASTER_PHASE1_NAME, {
+      barFill: 0x38bdf8,
+      barTrim: 0x7dd3fc,
+      hullFill: 0x26203d,
+      hullRim: 0x7dd3fc,
+      coreColor: 0xbae6fd,
+      shieldColor: 0x38bdf8,
+      flashBurstColor: 0x7dd3fc,
+    }),
+    2: createFrozenFormProfile(2, VEILCASTER_PHASE2_NAME, {
+      barFill: 0xf59e0b,
+      barTrim: 0xfbbf24,
+      hullFill: 0x351e42,
+      hullRim: 0xfbbf24,
+      coreColor: 0xfde68a,
+      shieldColor: 0x38bdf8,
+      flashBurstColor: 0xfbbf24,
+    }),
+    3: createFrozenFormProfile(3, VEILCASTER_PHASE3_NAME, {
+      barFill: 0xf43f5e,
+      barTrim: 0xfb7185,
+      hullFill: 0x43182e,
+      hullRim: 0xfb7185,
+      coreColor: 0xfecdd3,
+      shieldColor: 0x38bdf8,
+      flashBurstColor: 0xfb7185,
+    }),
+  }),
+  formsSteady: freezeValue<Record<BossFormIndex, BossFormVisualProfile>>({
+    1: createFrozenFormProfile(1, VEILCASTER_PHASE1_NAME, {
+      barFill: 0x2fa8dc,
+      barTrim: 0x5ea3cc,
+      hullFill: 0x26203d,
+      hullRim: 0x5ea3cc,
+      coreColor: 0x7dd3fc,
+      shieldColor: 0x2fa8dc,
+      flashBurstColor: 0x5ea3cc,
+    }),
+    2: createFrozenFormProfile(2, VEILCASTER_PHASE2_NAME, {
+      barFill: 0xd98a1f,
+      barTrim: 0xd99226,
+      hullFill: 0x351e42,
+      hullRim: 0xd99226,
+      coreColor: 0xd9a83c,
+      shieldColor: 0x2fa8dc,
+      flashBurstColor: 0xd99226,
+    }),
+    3: createFrozenFormProfile(3, VEILCASTER_PHASE3_NAME, {
+      barFill: 0xdc3b57,
+      barTrim: 0xd96b6b,
+      hullFill: 0x43182e,
+      hullRim: 0xd96b6b,
+      coreColor: 0xe09aa6,
+      shieldColor: 0x2fa8dc,
+      flashBurstColor: 0xd96b6b,
+    }),
+  }),
+  death: freezeValue<TidebringerDeathProfile>({
+    isGrandFinale: false,
+    killHitstopMs: 125,
+    totalDurationMs: 2900,
+    detonationTimestampsMs: freezeValue<readonly number[]>([0, 140, 285, 440]),
+    detonationStageKinds: freezeValue<readonly TidebringerDetonationStageKind[]>([
+      'primary_core',
+      'left_carapace',
+      'right_spine',
+      'furnace_collapse',
+    ]),
+    scrapCount: 42,
+    smokeCount: 16,
+    ashfallCurtainDurationMs: 0,
+    primaryCoreColorFlash: 0xbae6fd,
+    primaryCoreColorSteady: 0x7dd3fc,
+    secondaryShockColorFlash: 0x7dd3fc,
+    secondaryShockColorSteady: 0x67b8de,
     maxCoreGlowAlpha: 0.56,
     maxShakePx: 6.3,
     audioFinaleKind: 'heavy',
@@ -1054,6 +1173,14 @@ export function getTidebringerVisualBundle(
   tide: number,
   tidebringerId?: string | null,
 ): TidebringerVisualBundle {
+  if (typeof tidebringerId === 'string' && tidebringerId.length > 0) {
+    if (
+      tidebringerId === 'tidebringer-veilcaster' ||
+      equalsAsciiCI(tidebringerId, 'tidebringer-veilcaster')
+    ) {
+      return VEILCASTER_BUNDLE;
+    }
+  }
   const tier = resolveTidebringerTier(tide, tidebringerId);
   return TIDEBRINGER_VISUAL_BUNDLES[tier];
 }
@@ -1088,7 +1215,7 @@ export function getTidebringerFormProfile(
     return base;
   }
 
-  const cacheKey = `${bundle.tier}:${normalized}:${flashEnabled ? 1 : 0}:${bareName}`;
+  const cacheKey = `${bundle.idPattern}:${normalized}:${flashEnabled ? 1 : 0}:${bareName}`;
   const cached = OVERRIDE_FORM_PROFILE_CACHE.get(cacheKey);
   if (cached !== undefined) {
     return cached;

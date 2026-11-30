@@ -214,6 +214,7 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, a.telegraphKind ?? '');
     h = hashInt32(h, a.telegraphTicksLeft ?? 0);
     h = hashInt32(h, a.telegraphTotalTicks ?? 0);
+    h = hashFloat64(h, a.telegraphDamageTaken ?? 0);
     h = hashInt32(h, a.surgeTicksLeft ?? 0);
     h = hashInt32(h, a.summonCooldownTicks ?? 0);
     h = hashInt32(h, a.summonedInPhaseCount ?? 0);

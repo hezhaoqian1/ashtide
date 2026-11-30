@@ -1,5 +1,10 @@
 import type { TurretId } from '../../src/data/types.ts';
-import { META_TURRET_UNLOCKS, STARTER_CARD_IDS, isValidTurretId } from '../../src/meta/catalog.ts';
+import {
+  META_CARD_UNLOCKS,
+  META_TURRET_UNLOCKS,
+  STARTER_CARD_IDS,
+  isValidTurretId,
+} from '../../src/meta/catalog.ts';
 import {
   META_SAVE_BACKUP_KEY,
   META_SAVE_KEY,
@@ -11,6 +16,12 @@ import type { MetaSaveData } from '../../src/meta/types.ts';
 export const PLAYTEST_TURRET_IDS: readonly TurretId[] = META_TURRET_UNLOCKS.map(
   (entry) => entry.id,
 );
+
+export const ALL_META_CARD_IDS: readonly string[] = META_CARD_UNLOCKS.map((entry) => entry.id);
+
+export interface BuildPlaytestMetaOptions {
+  readonly unlockAllCards?: boolean;
+}
 
 export interface SeededMetaStoragePayload {
   readonly primaryKey: string;
@@ -26,18 +37,22 @@ export function isSupportedPlaytestTurret(value: unknown): value is TurretId {
 
 /**
  * Builds a checksum-verified localStorage meta save v2 envelope that unlocks all 6 turrets,
- * equips `selectedTurretId`, keeps starter cards only, zeroes all permanent bonus levels
- * for a fair baseline, and marks onboarding completed so tutorial banners never obstruct runs.
+ * equips `selectedTurretId`, keeps starter cards by default (or all 20 cards when
+ * `options?.unlockAllCards` is true), zeroes all permanent bonus levels for a fair baseline,
+ * and marks onboarding completed so tutorial banners never obstruct runs.
  */
 export function buildPlaytestMetaStoragePayload(
   selectedTurretId: TurretId,
+  options?: BuildPlaytestMetaOptions,
 ): SeededMetaStoragePayload {
   const base = createDefaultMetaSaveData();
+  const unlockedCardIds =
+    options?.unlockAllCards === true ? [...ALL_META_CARD_IDS] : [...STARTER_CARD_IDS];
   const data: MetaSaveData = {
     ...base,
     selectedTurretId,
     unlockedTurretIds: [...PLAYTEST_TURRET_IDS],
-    unlockedCardIds: [...STARTER_CARD_IDS],
+    unlockedCardIds,
     bonusLevels: {
       hull_reinforce: 0,
       barrel_calibration: 0,

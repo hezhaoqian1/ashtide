@@ -250,6 +250,7 @@ export interface Asher {
   telegraphKind?: BossTelegraphKind;
   telegraphTicksLeft?: number;
   telegraphTotalTicks?: number;
+  telegraphDamageTaken?: number;
   surgeTicksLeft?: number;
   summonCooldownTicks?: number;
   summonedInPhaseCount?: number;
@@ -536,6 +537,7 @@ export interface TurretHitEvent {
   readonly remainingHp: number;
   readonly sourceX: number;
   readonly sourceY: number;
+  readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
   readonly isSelfBurn?: boolean;
 }
 

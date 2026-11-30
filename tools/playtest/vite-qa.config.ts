@@ -1,4 +1,5 @@
 /// <reference path="./node-env.d.ts" />
+import { resolve } from 'node:path';
 
 export interface ViteQaServerOptions {
   readonly host: string;
@@ -12,30 +13,48 @@ export interface ViteQaConfig {
   readonly preview: ViteQaServerOptions;
 }
 
-const parsedPort = Number(process.env['PORT'] ?? 16786);
-const port =
-  Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535
-    ? parsedPort
-    : 16786;
+export const QA_ROOT_HEADER = 'X-Ashtide-Qa-Root';
 
-const qaIsolationHeaders: Readonly<Record<string, string>> = {
-  'Cross-Origin-Opener-Policy': 'same-origin',
-  'Cross-Origin-Embedder-Policy': 'require-corp',
-};
+/**
+ * Pure factory for QA Vite config. Uses QA-namespaced `ASHTIDE_QA_PORT` and `ASHTIDE_QA_ROOT`
+ * so ambient `PORT` env vars cannot hijack port 16786 and `probeAshtideHttp` can verify both
+ * COOP/COEP isolation and exact worktree identity before reusing an existing server.
+ */
+export function createViteQaConfig(
+  rawPort: string | undefined = process.env['ASHTIDE_QA_PORT'],
+  rawRoot: string | undefined = process.env['ASHTIDE_QA_ROOT'],
+): ViteQaConfig {
+  const trimmed = typeof rawPort === 'string' ? rawPort.trim() : '';
+  const parsedPort = trimmed.length > 0 ? Number(trimmed) : 16786;
+  const port =
+    Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535
+      ? parsedPort
+      : 16786;
+  const trimmedRoot = typeof rawRoot === 'string' ? rawRoot.trim() : '';
+  const qaRoot = resolve(trimmedRoot.length > 0 ? trimmedRoot : process.cwd());
 
-const viteQaConfig: ViteQaConfig = {
-  server: {
-    host: '127.0.0.1',
-    port,
-    strictPort: port > 0,
-    headers: qaIsolationHeaders,
-  },
-  preview: {
-    host: '127.0.0.1',
-    port,
-    strictPort: port > 0,
-    headers: qaIsolationHeaders,
-  },
-};
+  const qaHeaders: Readonly<Record<string, string>> = {
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Embedder-Policy': 'require-corp',
+    [QA_ROOT_HEADER]: qaRoot,
+  };
+
+  return {
+    server: {
+      host: '127.0.0.1',
+      port,
+      strictPort: port > 0,
+      headers: qaHeaders,
+    },
+    preview: {
+      host: '127.0.0.1',
+      port,
+      strictPort: port > 0,
+      headers: qaHeaders,
+    },
+  };
+}
+
+const viteQaConfig: ViteQaConfig = createViteQaConfig();
 
 export default viteQaConfig;

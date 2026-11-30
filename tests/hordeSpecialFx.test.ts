@@ -975,6 +975,7 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       const variants: readonly SpitBoltVariant[] = ['acid', 'heat'];
       const configs: readonly AccessibilitySettings[] = [
         makeA11y({ flashEnabled: false, flashIntensity: 0 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 0.05 }),
         makeA11y({ flashEnabled: true, flashIntensity: 0.25 }),
         makeA11y({ flashEnabled: true, flashIntensity: 0.5 }),
         makeA11y({ flashEnabled: true, flashIntensity: 1.0 }),
@@ -986,7 +987,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
           ctrl.triggerSpitterAttack(200, 180, 270, 820, configs[idx], variant);
         });
 
-        // Verify onset variant tags, palettes, and blended WCAG >= 3.0:1 across all 4 flash levels
+        // Verify onset variant tags, palettes, blended WCAG >= 3.0:1, and strict muzzleAlpha monotonicity (R24-5: 0% < 5% < 25% < 50% < 100%)
+        const onsetMuzzleAlphas: number[] = [];
         ctrls.forEach((ctrl, idx) => {
           const bolt = ctrl.getActiveSpitsView()[0]!;
           expect(bolt.variant).toBe(variant);
@@ -994,7 +996,14 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
             blendedContrastRatio(bolt.boltColor, bolt.trailAlpha, ASPHALT_HEX),
             `${variant} onset blended CR at level ${idx}`,
           ).toBeGreaterThanOrEqual(3.0);
+          onsetMuzzleAlphas.push(bolt.muzzleAlpha);
         });
+        for (let i = 1; i < onsetMuzzleAlphas.length; i += 1) {
+          expect(
+            onsetMuzzleAlphas[i]!,
+            `${variant} onset muzzleAlpha[${i}] must strictly exceed muzzleAlpha[${i - 1}]`,
+          ).toBeGreaterThan(onsetMuzzleAlphas[i - 1]!);
+        }
 
         for (let t = 0; t < ACID_SPIT_LIFE_MS; t += 10) {
           if (t > 0) {
@@ -1006,8 +1015,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
             expect(bolts[0]!.boltColor).toBe(HEAT_SPIT_NON_FLASH_BOLT_COLOR);
             expect(bolts[0]!.coreColor).toBe(HEAT_SPIT_NON_FLASH_CORE_COLOR);
             expect(bolts[0]!.coreAlpha).toBe(0);
-            expect(bolts[3]!.boltColor).toBe(HEAT_SPIT_FLASH_BOLT_COLOR);
-            expect(bolts[3]!.coreColor).toBe(HEAT_SPIT_FLASH_CORE_COLOR);
+            expect(bolts[4]!.boltColor).toBe(HEAT_SPIT_FLASH_BOLT_COLOR);
+            expect(bolts[4]!.coreColor).toBe(HEAT_SPIT_FLASH_CORE_COLOR);
           }
 
           const trailLums = bolts.map((b) =>
@@ -1022,6 +1031,7 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
           for (let i = 1; i < trailLums.length; i += 1) {
             expect(trailLums[i]!).toBeGreaterThanOrEqual(trailLums[i - 1]!);
             expect(compLums[i]!).toBeGreaterThanOrEqual(compLums[i - 1]!);
+            expect(bolts[i]!.muzzleAlpha).toBeGreaterThanOrEqual(bolts[i - 1]!.muzzleAlpha);
           }
         }
       }
