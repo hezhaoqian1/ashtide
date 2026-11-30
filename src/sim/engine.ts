@@ -3526,6 +3526,17 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     longRangeFarDamageMult !== 1 ||
     longRangeFarCritBonus > 0 ||
     longRangeNearDamageMult !== 1;
+  const turretCritChance = clamp(
+    sanitizeFinite(state.turret.spec.critChance, DEFAULT_TURRET_SPEC.critChance, 0, 1),
+    0,
+    1,
+  );
+  const farCritCondChance =
+    longRangeFarCritBonus > 0
+      ? turretCritChance >= 1
+        ? 0
+        : clamp(longRangeFarCritBonus / (1 - turretCritChance), 0, 1)
+      : 0;
   const turretCritMult = sanitizeFinite(
     state.turret.spec.critMultiplier,
     DEFAULT_TURRET_SPEC.critMultiplier,
@@ -3560,7 +3571,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
       if (distRoad > longRangeFarThreshold) {
         dmg *= longRangeFarDamageMult;
-        if (!crit && longRangeFarCritBonus > 0 && nextFloat(state) < longRangeFarCritBonus) {
+        if (!crit && farCritCondChance > 0 && nextFloat(state) < farCritCondChance) {
           crit = true;
           dmg *= turretCritMult;
         }
@@ -6084,7 +6095,7 @@ function separateMovingAshers(
           if (
             weightAX > 0 &&
             weightBX > 0 &&
-            distSq >= (minDist * 0.68) * (minDist * 0.68)
+            distSq >= (minDist * 0.55) * (minDist * 0.55)
           ) {
             if (aBlockedX !== bBlockedX) {
               // Never shove an obstacle-pinned mover back into its flanking stationary spitter;
