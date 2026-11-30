@@ -2,6 +2,7 @@ import type { SimEvent } from '../sim/types.ts';
 import {
   DEFAULT_AUDIO_SETTINGS,
   MAX_AUDIO_VOICES,
+  isTurretDelivery,
   normalizeAudioSettings,
   resolveAudioWeaponKind,
 } from './types.ts';
@@ -16,16 +17,25 @@ import type {
   AudioToneShape,
   AudioWeaponKind,
   BiquadFilterNodeLike,
+  BladeAudioPhase,
+  BladePhaseEventLike,
   BossWarningEventLike,
   DynamicsCompressorNodeLike,
   GainNodeLike,
+  MortarDetonateEventLike,
   OscillatorNodeLike,
   PlayHitSoundOptions,
   ProceduralSoundEngineOptions,
   ThrottleChangeEventLike,
+  TurretDelivery,
 } from './types.ts';
 
-export type SoundEngineEvent = SimEvent | BossWarningEventLike | ThrottleChangeEventLike;
+export type SoundEngineEvent =
+  | SimEvent
+  | BossWarningEventLike
+  | ThrottleChangeEventLike
+  | MortarDetonateEventLike
+  | BladePhaseEventLike;
 
 export const MAX_VOICES = MAX_AUDIO_VOICES;
 
@@ -47,6 +57,18 @@ const WEAPON_THROTTLE_MS: Readonly<Record<AudioWeaponKind, number>> = {
   boomerang_blade: 70,
   incendiary_mortar: 80,
 };
+
+const DELIVERY_THROTTLE_MS: Readonly<Record<TurretDelivery, number>> = {
+  rapid_stream: 38,
+  pierce_slug: 80,
+  breach_scatter: 70,
+  escalating_lance: 60,
+  delayed_mortar: 80,
+  returning_blade: 70,
+};
+
+export const MORTAR_DETONATE_COOLDOWN_MS = 90;
+export const BLADE_PHASE_COOLDOWN_MS = 110;
 
 const HIT_NORMAL_THROTTLE_MS = 35;
 const HIT_ARMORED_THROTTLE_MS = 40;
@@ -432,8 +454,22 @@ export class ProceduralSoundEngine {
     let tideChimedInBatch = false;
     for (const event of events) {
       switch (event.type) {
-        case 'fire':
-          this.playFire(event.weaponId, event.heatRatio, event.inRedline);
+        case 'fire': {
+          const eventDelivery =
+            'delivery' in event && isTurretDelivery((event as { readonly delivery?: unknown }).delivery)
+              ? (event as { readonly delivery: TurretDelivery }).delivery
+              : undefined;
+          this.playFire(event.weaponId, event.heatRatio, event.inRedline, eventDelivery);
+          break;
+        }
+        case 'mortar_detonate':
+          this.playMortarDetonate(event.intensity ?? event.radius);
+          break;
+        case 'blade_phase':
+          this.playBladeHoverOrReturn(event.phase ?? 'return');
+          break;
+        case 'blade_return':
+          this.playBladeHoverOrReturn('return');
           break;
         case 'hit':
           this.playHit({
@@ -486,9 +522,29 @@ export class ProceduralSoundEngine {
     }
   }
 
-  playFire(weaponId: string, heatRatio = 0, inRedlineOverride?: boolean): boolean {
+  playFire(
+    weaponId: string,
+    heatRatio = 0,
+    inRedlineOverride?: boolean,
+    delivery?: TurretDelivery,
+  ): boolean {
     if (!this.canSynthesize()) {
       return false;
+    }
+
+    const explicitDelivery =
+      delivery !== undefined && isTurretDelivery(delivery)
+        ? delivery
+        : isTurretDelivery(weaponId)
+          ? weaponId
+          : undefined;
+    if (explicitDelivery !== undefined) {
+      const clampedHeat = clamp01(heatRatio);
+      const inRedline =
+        typeof inRedlineOverride === 'boolean'
+          ? inRedlineOverride
+          : clampedHeat >= 0.7 && clampedHeat <= 0.9;
+      return this.playTurretFire(explicitDelivery, inRedline, clampedHeat);
     }
 
     const kind = resolveAudioWeaponKind(weaponId);
@@ -708,6 +764,537 @@ export class ProceduralSoundEngine {
         );
       }
     }
+  }
+
+  playTurretFire(
+    delivery: TurretDelivery = 'rapid_stream',
+    inRedline = false,
+    heatRatio = 0,
+  ): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const resolvedDelivery: TurretDelivery = isTurretDelivery(delivery)
+      ? delivery
+      : 'rapid_stream';
+    const slot = this.prepareVoiceSlot({
+      throttleKey: `turret_fire:${resolvedDelivery}`,
+      throttleMs: DELIVERY_THROTTLE_MS[resolvedDelivery],
+      priority: 1,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const clampedHeat = clamp01(heatRatio);
+    const redlineActive = Boolean(inRedline);
+
+    switch (resolvedDelivery) {
+      case 'rapid_stream': {
+        const base = dbToGain(-11);
+        const heatLift = clampedHeat > 0.7 ? 1 + ((clampedHeat - 0.7) / 0.3) * 0.22 : 1;
+        const effectivePitch = pitch * heatLift;
+        const tones: ToneLayerSpec[] = [
+          {
+            shape: 'triangle',
+            startHz: 320 * effectivePitch,
+            endHz: 120 * effectivePitch,
+            durationSec: 0.06,
+            attackSec: 0.001,
+            peakGain: base * (redlineActive ? 0.88 : 0.8),
+          },
+        ];
+        if (redlineActive) {
+          tones.push({
+            shape: 'sine',
+            startHz: 680 * effectivePitch,
+            endHz: 410 * effectivePitch,
+            durationSec: 0.055,
+            attackSec: 0.001,
+            peakGain: base * 0.44,
+          });
+        }
+        return this.renderVoice(
+          tones,
+          [
+            {
+              color: 'white',
+              durationSec: 0.06,
+              attackSec: 0.001,
+              peakGain: base * (redlineActive ? 0.66 : 0.55),
+              filter: {
+                type: 'highpass',
+                startHz: (redlineActive ? 2350 : 1800) * effectivePitch,
+                q: redlineActive ? 1.3 : 0.9,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'pierce_slug': {
+        // Heavy low-end railgun thump (110Hz -> 42Hz) + metallic high-Q crack transient
+        const base = dbToGain(-6.5);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 110 * pitch,
+              endHz: 42 * pitch,
+              durationSec: 0.24,
+              attackSec: 0.002,
+              peakGain: base * (redlineActive ? 0.86 : 0.8),
+            },
+            {
+              shape: 'triangle',
+              startHz: 1950 * pitch,
+              endHz: 740 * pitch,
+              durationSec: 0.042,
+              attackSec: 0.001,
+              peakGain: base * (redlineActive ? 0.42 : 0.34),
+              filter: {
+                type: 'bandpass',
+                startHz: 2400 * pitch,
+                endHz: 1150 * pitch,
+                q: 4.8,
+              },
+            },
+          ],
+          [
+            {
+              color: 'white',
+              durationSec: 0.095,
+              attackSec: 0.001,
+              peakGain: base * 0.46,
+              filter: {
+                type: 'bandpass',
+                startHz: 1650 * pitch,
+                endHz: 520 * pitch,
+                q: 3.2,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'breach_scatter': {
+        // Wide thunderous shotgun blast: broadband filtered noise burst + chesty 140Hz -> 38Hz sweep
+        const base = dbToGain(-7);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 140 * pitch,
+              endHz: 38 * pitch,
+              durationSec: 0.19,
+              attackSec: 0.002,
+              peakGain: base * (redlineActive ? 0.82 : 0.76),
+            },
+          ],
+          [
+            {
+              color: 'white',
+              durationSec: 0.175,
+              attackSec: 0.002,
+              peakGain: base * (redlineActive ? 0.68 : 0.62),
+              filter: {
+                type: 'bandpass',
+                startHz: 1250 * pitch,
+                endHz: 340 * pitch,
+                q: 0.55,
+              },
+            },
+            {
+              color: 'pink',
+              durationSec: 0.15,
+              attackSec: 0.002,
+              peakGain: base * 0.34,
+              filter: {
+                type: 'lowpass',
+                startHz: 580 * pitch,
+                endHz: 160 * pitch,
+                q: 0.8,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'escalating_lance': {
+        // Hyper-fast high-voltage magnetic needle zip-crack (1400Hz -> 420Hz tight saw/square sweep)
+        const base = dbToGain(-7.5);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sawtooth',
+              startHz: 1400 * pitch,
+              endHz: 420 * pitch,
+              durationSec: 0.115,
+              attackSec: 0.001,
+              peakGain: base * (redlineActive ? 0.72 : 0.65),
+              filter: {
+                type: 'bandpass',
+                startHz: 2100 * pitch,
+                endHz: 680 * pitch,
+                q: 2.6,
+              },
+            },
+            {
+              shape: 'square',
+              startHz: 2800 * pitch,
+              endHz: 920 * pitch,
+              durationSec: 0.075,
+              attackSec: 0.001,
+              peakGain: base * (redlineActive ? 0.38 : 0.32),
+              filter: {
+                type: 'highpass',
+                startHz: 1400 * pitch,
+                q: 1.5,
+              },
+            },
+          ],
+          [
+            {
+              color: 'white',
+              durationSec: 0.045,
+              attackSec: 0.001,
+              peakGain: base * 0.42,
+              filter: {
+                type: 'highpass',
+                startHz: 3400 * pitch,
+                q: 1.8,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'delayed_mortar': {
+        // Hollow metallic mortar tube thump (190Hz -> 68Hz damped sine + hollow tube ring)
+        const base = dbToGain(-7);
+        return this.renderVoice(
+          [
+            {
+              shape: 'sine',
+              startHz: 190 * pitch,
+              endHz: 68 * pitch,
+              durationSec: 0.155,
+              attackSec: 0.002,
+              peakGain: base * (redlineActive ? 0.86 : 0.8),
+            },
+            {
+              shape: 'triangle',
+              startHz: 380 * pitch,
+              endHz: 165 * pitch,
+              durationSec: 0.085,
+              attackSec: 0.002,
+              peakGain: base * 0.34,
+              filter: {
+                type: 'bandpass',
+                startHz: 460 * pitch,
+                q: 3.4,
+              },
+            },
+          ],
+          [
+            {
+              color: 'pink',
+              durationSec: 0.095,
+              attackSec: 0.002,
+              peakGain: base * 0.38,
+              filter: {
+                type: 'bandpass',
+                startHz: 950 * pitch,
+                endHz: 320 * pitch,
+                q: 1.6,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+
+      case 'returning_blade': {
+        // Metallic whirling sawblade whoosh-zing on launch
+        const base = dbToGain(-7.5);
+        return this.renderVoice(
+          [
+            {
+              shape: 'triangle',
+              startHz: 760 * pitch,
+              endHz: 440 * pitch,
+              durationSec: 0.185,
+              attackSec: 0.006,
+              peakGain: base * (redlineActive ? 0.56 : 0.48),
+              filter: {
+                type: 'bandpass',
+                startHz: 1100 * pitch,
+                endHz: 620 * pitch,
+                q: 2.4,
+              },
+            },
+            {
+              shape: 'sine',
+              startHz: 1880 * pitch,
+              endHz: 1240 * pitch,
+              durationSec: 0.11,
+              attackSec: 0.003,
+              peakGain: base * (redlineActive ? 0.32 : 0.24),
+            },
+          ],
+          [
+            {
+              color: 'pink',
+              durationSec: 0.195,
+              attackSec: 0.01,
+              peakGain: base * 0.72,
+              filter: {
+                type: 'bandpass',
+                startHz: 420 * pitch,
+                midHz: 1280 * pitch,
+                midRatio: 0.42,
+                endHz: 480 * pitch,
+                q: 3.0,
+              },
+            },
+          ],
+          slot,
+        );
+      }
+    }
+  }
+
+  playMortarDetonate(intensityOrRadius = 1): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'mortar_detonate',
+      throttleMs: MORTAR_DETONATE_COOLDOWN_MS,
+      priority: 2,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    let normalizedScale = 1;
+    if (Number.isFinite(intensityOrRadius) && intensityOrRadius > 0) {
+      normalizedScale =
+        intensityOrRadius > 2
+          ? Math.min(1.2, Math.max(0.55, intensityOrRadius / 70))
+          : Math.min(1.2, Math.max(0.4, intensityOrRadius));
+    }
+    const base = dbToGain(-5.5) * Math.min(1.0, 0.75 + 0.25 * normalizedScale);
+
+    return this.renderVoice(
+      [
+        // Deep resonant sub-bass blast drop (96Hz -> 30Hz)
+        {
+          shape: 'sine',
+          startHz: 96 * pitch,
+          endHz: 30 * pitch,
+          startOffsetSec: 0,
+          durationSec: 0.34,
+          attackSec: 0.003,
+          peakGain: base * 0.74,
+        },
+        // Mid-low concussive shell body punch
+        {
+          shape: 'sawtooth',
+          startHz: 165 * pitch,
+          endHz: 48 * pitch,
+          startOffsetSec: 0,
+          durationSec: 0.2,
+          attackSec: 0.002,
+          peakGain: base * 0.3,
+          filter: {
+            type: 'lowpass',
+            startHz: 620 * pitch,
+            endHz: 140 * pitch,
+            q: 1.4,
+          },
+        },
+      ],
+      [
+        // Broad resonant low-end blast rumble
+        {
+          color: 'pink',
+          startOffsetSec: 0,
+          durationSec: 0.4,
+          attackSec: 0.003,
+          peakGain: base * 0.46,
+          filter: {
+            type: 'lowpass',
+            startHz: 920 * pitch,
+            midHz: 380 * pitch,
+            midRatio: 0.42,
+            endHz: 130 * pitch,
+            q: 1.0,
+          },
+        },
+        // Staggered crackling cinder tail (+75ms)
+        {
+          color: 'white',
+          startOffsetSec: 0.075,
+          durationSec: 0.28,
+          attackSec: 0.006,
+          peakGain: base * 0.28,
+          filter: {
+            type: 'bandpass',
+            startHz: 3400 * pitch,
+            endHz: 1550 * pitch,
+            q: 3.2,
+          },
+        },
+        // Secondary cinder ember crackle snap (+170ms)
+        {
+          color: 'white',
+          startOffsetSec: 0.17,
+          durationSec: 0.14,
+          attackSec: 0.002,
+          peakGain: base * 0.2,
+          filter: {
+            type: 'highpass',
+            startHz: 2600 * pitch,
+            q: 2.0,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playBladeHoverOrReturn(phase: BladeAudioPhase = 'return'): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const resolvedPhase: BladeAudioPhase = phase === 'hover' ? 'hover' : 'return';
+    const slot = this.prepareVoiceSlot({
+      throttleKey: `blade:${resolvedPhase}`,
+      throttleMs: BLADE_PHASE_COOLDOWN_MS,
+      priority: 1,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    if (resolvedPhase === 'hover') {
+      // Subtle rhythmic double-pulse apex metallic hum/whirr
+      return this.renderVoice(
+        [
+          {
+            shape: 'triangle',
+            startHz: 420 * pitch,
+            endHz: 460 * pitch,
+            startOffsetSec: 0,
+            durationSec: 0.095,
+            attackSec: 0.008,
+            peakGain: 0.09,
+            filter: {
+              type: 'bandpass',
+              startHz: 920 * pitch,
+              q: 3.2,
+            },
+          },
+          {
+            shape: 'triangle',
+            startHz: 460 * pitch,
+            endHz: 510 * pitch,
+            startOffsetSec: 0.085,
+            durationSec: 0.095,
+            attackSec: 0.008,
+            peakGain: 0.085,
+            filter: {
+              type: 'bandpass',
+              startHz: 1040 * pitch,
+              q: 3.4,
+            },
+          },
+        ],
+        [
+          {
+            color: 'pink',
+            startOffsetSec: 0,
+            durationSec: 0.185,
+            attackSec: 0.012,
+            peakGain: 0.095,
+            filter: {
+              type: 'bandpass',
+              startHz: 780 * pitch,
+              midHz: 1220 * pitch,
+              midRatio: 0.5,
+              endHz: 840 * pitch,
+              q: 3.6,
+            },
+          },
+        ],
+        slot,
+      );
+    }
+
+    // Return sweep: rising metallic doppler pull + steel edge shimmer + whirling air-cut
+    return this.renderVoice(
+      [
+        {
+          shape: 'sawtooth',
+          startHz: 540 * pitch,
+          endHz: 920 * pitch,
+          startOffsetSec: 0,
+          durationSec: 0.15,
+          attackSec: 0.008,
+          peakGain: 0.095,
+          filter: {
+            type: 'bandpass',
+            startHz: 1180 * pitch,
+            endHz: 1960 * pitch,
+            q: 3.0,
+          },
+        },
+        {
+          shape: 'sine',
+          startHz: 1260 * pitch,
+          endHz: 1780 * pitch,
+          startOffsetSec: 0.02,
+          durationSec: 0.12,
+          attackSec: 0.006,
+          peakGain: 0.065,
+        },
+      ],
+      [
+        {
+          color: 'pink',
+          startOffsetSec: 0,
+          durationSec: 0.16,
+          attackSec: 0.01,
+          peakGain: 0.11,
+          filter: {
+            type: 'bandpass',
+            startHz: 520 * pitch,
+            midHz: 1520 * pitch,
+            midRatio: 0.55,
+            endHz: 680 * pitch,
+            q: 2.8,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playBladeReturn(): boolean {
+    return this.playBladeHoverOrReturn('return');
   }
 
   playHit(opts: PlayHitSoundOptions): boolean {

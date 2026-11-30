@@ -1,8 +1,10 @@
 export {
   DEFAULT_AUDIO_SETTINGS,
   MAX_AUDIO_VOICES,
+  isTurretDelivery,
   normalizeAudioSettings,
   resolveAudioWeaponKind,
+  resolveTurretDelivery,
 } from './types.ts';
 export type {
   AudioBufferLike,
@@ -17,18 +19,24 @@ export type {
   AudioToneShape,
   AudioWeaponKind,
   BiquadFilterNodeLike,
+  BladeAudioPhase,
+  BladePhaseEventLike,
   BossWarningEventLike,
   DynamicsCompressorNodeLike,
   GainNodeLike,
+  MortarDetonateEventLike,
   OscillatorNodeLike,
   PlayHitSoundOptions,
   ProceduralSoundEngineOptions,
   AudioScheduledSourceNodeLike,
   ThrottleChangeEventLike,
+  TurretDelivery,
 } from './types.ts';
 export {
+  BLADE_PHASE_COOLDOWN_MS,
   HEAT_VENT_COOLDOWN_MS,
   MAX_VOICES,
+  MORTAR_DETONATE_COOLDOWN_MS,
   OVERHEAT_LOCKED_CLICK_COOLDOWN_MS,
   OVERHEAT_MISFIRE_COOLDOWN_MS,
   ProceduralSoundEngine,
