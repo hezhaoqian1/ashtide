@@ -3,12 +3,14 @@ import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId, UpgradeCardDef } from '../data/types.ts';
 import type { RunSummary } from '../sim/types.ts';
 import { IMPLEMENTED_UPGRADE_CARDS } from '../sim/upgrades.ts';
-import type {
-  MetaBonusDef,
-  MetaBonusId,
-  MetaCardUnlockDef,
-  MetaTurretUnlockDef,
-  RunAshSettlement,
+import {
+  MAX_BEST_TIDE,
+  MAX_SAFE_META_INT,
+  type MetaBonusDef,
+  type MetaBonusId,
+  type MetaCardUnlockDef,
+  type MetaTurretUnlockDef,
+  type RunAshSettlement,
 } from './types.ts';
 
 export const STARTER_TURRET_ID: TurretId = 'ashrain';
@@ -168,34 +170,34 @@ export function calculateRunAshSettlement(
   previousAsh = 0,
 ): RunAshSettlement {
   const outcome: 'victory' | 'defeat' = summary.outcome === 'victory' ? 'victory' : 'defeat';
-  const finalTide = Number.isFinite(summary.finalTide)
-    ? Math.max(0, Math.trunc(summary.finalTide))
-    : 0;
-  const kills = Number.isFinite(summary.kills) ? Math.max(0, Math.trunc(summary.kills)) : 0;
+  const finalTide = clampInt(summary.finalTide, 0, MAX_BEST_TIDE);
+  const kills = clampInt(summary.kills, 0, MAX_SAFE_META_INT);
   const clampedSalvageLevel = clampInt(
     salvageLevel,
     0,
     META_BONUS_BY_ID.ash_salvage.maxLevel,
   );
-  const safePrevBestTide = Number.isFinite(prevBestTide)
-    ? Math.max(0, Math.trunc(prevBestTide))
-    : 0;
-  const safePreviousAsh = Number.isFinite(previousAsh)
-    ? Math.max(0, Math.trunc(previousAsh))
-    : 0;
+  const safePrevBestTide = clampInt(prevBestTide, 0, MAX_BEST_TIDE);
+  const safePreviousAsh = clampInt(previousAsh, 0, MAX_SAFE_META_INT);
 
-  const tideAsh =
+  const rawTideAsh =
     outcome === 'victory'
       ? finalTide * 14
       : Math.max(0, finalTide - 1) * 12 + (kills > 0 ? 6 : 0);
-  const killAsh = Math.floor(Math.max(0, kills) * 0.15);
+  const tideAsh = clampInt(rawTideAsh, 0, MAX_SAFE_META_INT);
+  const killAsh = clampInt(Math.floor(kills * 0.15), 0, MAX_SAFE_META_INT);
   const victoryBonusAsh = outcome === 'victory' ? 80 : 0;
   const salvageMultiplier = Number(
     (1 + clampedSalvageLevel * META_BONUS_BY_ID.ash_salvage.perLevelValue).toFixed(4),
   );
-  const totalAshEarned = Math.round((tideAsh + killAsh + victoryBonusAsh) * salvageMultiplier);
-  const newBestTide = Math.max(safePrevBestTide, finalTide);
+  const totalAshEarned = clampInt(
+    Math.round((tideAsh + killAsh + victoryBonusAsh) * salvageMultiplier),
+    0,
+    MAX_SAFE_META_INT,
+  );
+  const newBestTide = clampInt(Math.max(safePrevBestTide, finalTide), 0, MAX_BEST_TIDE);
   const isNewBestTide = finalTide > safePrevBestTide;
+  const newAshBalance = clampInt(safePreviousAsh + totalAshEarned, 0, MAX_SAFE_META_INT);
 
   return {
     outcome,
@@ -208,7 +210,7 @@ export function calculateRunAshSettlement(
     salvageMultiplier,
     totalAshEarned,
     previousAsh: safePreviousAsh,
-    newAshBalance: safePreviousAsh + totalAshEarned,
+    newAshBalance,
     isNewBestTide,
     prevBestTide: safePrevBestTide,
     newBestTide,

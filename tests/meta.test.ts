@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HEAT_MAX, TURRETS, TURRET_BY_ID, type UpgradeCardDef } from '../src/data/index.ts';
 import {
+  MAX_BEST_TIDE,
+  MAX_SAFE_META_INT,
   META_BONUSES,
   META_BONUS_BY_ID,
   META_CARD_UNLOCKS,
@@ -95,10 +97,39 @@ const { MockSceneBase, createMemoryStorage } = vi.hoisted(() => {
   }
 
   class StubGraphics {
-    public clear(): this { return this; }
-    public fillStyle(): this { return this; }
+    public depth = 0;
+    public lastFillColor = 0;
+    public lastFillAlpha = 1;
+    public readonly fillRects: Array<{
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      color: number;
+      alpha: number;
+    }> = [];
+
+    public clear(): this {
+      this.fillRects.length = 0;
+      return this;
+    }
+    public fillStyle(color = 0, alpha = 1): this {
+      this.lastFillColor = color;
+      this.lastFillAlpha = alpha;
+      return this;
+    }
     public lineStyle(): this { return this; }
-    public fillRect(): this { return this; }
+    public fillRect(x = 0, y = 0, w = 0, h = 0): this {
+      this.fillRects.push({
+        x,
+        y,
+        w,
+        h,
+        color: this.lastFillColor,
+        alpha: this.lastFillAlpha,
+      });
+      return this;
+    }
     public strokeRect(): this { return this; }
     public fillTriangle(): this { return this; }
     public beginPath(): this { return this; }
@@ -107,7 +138,7 @@ const { MockSceneBase, createMemoryStorage } = vi.hoisted(() => {
     public closePath(): this { return this; }
     public fillPath(): this { return this; }
     public strokePath(): this { return this; }
-    public setDepth(): this { return this; }
+    public setDepth(d = 0): this { this.depth = d; return this; }
     public setScrollFactor(): this { return this; }
     public setScale(): this { return this; }
     public generateTexture(): this { return this; }
@@ -118,28 +149,49 @@ const { MockSceneBase, createMemoryStorage } = vi.hoisted(() => {
     public x: number;
     public y: number;
     public text: string;
+    public depth = 0;
     public visible = true;
     public alpha = 1;
     public width = 60;
-    public style = { color: '#ffffff', fontSize: '14px', resolution: 2 };
+    public fontSizePx: number;
+    public lineSpacing: number;
+    public style: { color: string; fontSize: string; resolution: number };
     public context = { measureText: (s: string) => ({ width: s.length * 9 }) };
 
-    public constructor(x: number, y: number, text: string) {
+    public constructor(
+      x: number,
+      y: number,
+      text: string,
+      style?: { color?: string; fontSize?: string; lineSpacing?: number },
+    ) {
       this.x = x;
       this.y = y;
       this.text = text;
+      const fsStr = style?.fontSize ?? '14px';
+      const parsedFs = Number.parseFloat(fsStr);
+      this.fontSizePx = Number.isFinite(parsedFs) ? parsedFs : 14;
+      this.lineSpacing = style?.lineSpacing ?? 0;
+      this.style = {
+        color: style?.color ?? '#ffffff',
+        fontSize: fsStr,
+        resolution: 2,
+      };
     }
 
     public setOrigin(): this { return this; }
-    public setDepth(): this { return this; }
+    public setDepth(d = 0): this { this.depth = d; return this; }
     public setScrollFactor(): this { return this; }
     public setVisible(v: boolean): this { this.visible = v; return this; }
     public setAlpha(a: number): this { this.alpha = a; return this; }
     public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
     public setText(t: string): this { this.text = t; return this; }
     public setColor(c: string): this { this.style.color = c; return this; }
-    public setFontSize(): this { return this; }
-    public setLineSpacing(): this { return this; }
+    public setFontSize(size: number | string): this {
+      this.fontSizePx = typeof size === 'string' ? Number.parseFloat(size) : size;
+      this.style.fontSize = typeof size === 'number' ? `${size}px` : size;
+      return this;
+    }
+    public setLineSpacing(sp: number): this { this.lineSpacing = sp; return this; }
     public setStroke(): this { return this; }
     public setScale(): this { return this; }
     public setRotation(): this { return this; }
@@ -183,7 +235,12 @@ const { MockSceneBase, createMemoryStorage } = vi.hoisted(() => {
     public readonly add = {
       graphics: () => new StubGraphics(),
       image: () => new StubImage(),
-      text: (x: number, y: number, text: string) => new StubText(x, y, text),
+      text: (
+        x: number,
+        y: number,
+        text: string,
+        style?: { color?: string; fontSize?: string; lineSpacing?: number },
+      ) => new StubText(x, y, text, style),
     };
     public readonly input = Object.assign(new Emitter(), {
       mouse: { disableContextMenu: () => {} },
@@ -1065,6 +1122,345 @@ describe('AshtideScene minimal Armory bridge & MetaProgressionStore integration'
     expect(store.getState().stats.runsCompleted).toBe(0);
 
     s.events.emit('shutdown');
+  });
+});
+
+function srgbToLinear(c: number): number {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function hexRelLum(hex: number): number {
+  const r = (hex >> 16) & 0xff;
+  const g = (hex >> 8) & 0xff;
+  const b = hex & 0xff;
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+}
+
+function blendOverBg(fgHex: number, alpha: number, bgHex: number): number {
+  const a = Math.max(0, Math.min(1, alpha));
+  const r = Math.round(((fgHex >> 16) & 0xff) * a + ((bgHex >> 16) & 0xff) * (1 - a));
+  const g = Math.round(((fgHex >> 8) & 0xff) * a + ((bgHex >> 8) & 0xff) * (1 - a));
+  const b = Math.round((fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a));
+  return (r << 16) | (g << 8) | b;
+}
+
+function contrastRatioHex(fgHex: number, alpha: number, bgHex: number): number {
+  const blended = alpha < 1 ? blendOverBg(fgHex, alpha, bgHex) : fgHex;
+  const l1 = hexRelLum(blended);
+  const l2 = hexRelLum(bgHex);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('CodeReviewer 97f26e6 regressions (P1-1..P1-5, P2-1..P2-3)', () => {
+  const origWindow = (globalThis as Record<string, unknown>).window;
+  const origDocument = (globalThis as Record<string, unknown>).document;
+
+  beforeEach(() => {
+    const memStorage = createMemoryStorage();
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: '' },
+      localStorage: memStorage,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as Record<string, unknown>).document = {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+  });
+
+  afterEach(() => {
+    if (origWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = origWindow;
+    }
+    if (origDocument === undefined) {
+      delete (globalThis as Record<string, unknown>).document;
+    } else {
+      (globalThis as Record<string, unknown>).document = origDocument;
+    }
+  });
+
+  it('P1-1: isolates throwing subscribers in notify() so remaining listeners and mutations complete cleanly', () => {
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+    const seenAsh: number[] = [];
+
+    const unsubA = store.subscribe(() => {
+      throw new Error('UI subscriber failure');
+    });
+    const unsubB = store.subscribe((st) => {
+      seenAsh.push(st.ash);
+      // Unsubscribing inside a callback must also never disturb snapshot iteration
+      unsubA();
+    });
+    store.subscribe((st) => {
+      seenAsh.push(st.ash * 10);
+    });
+
+    expect(() => store.settleRun({ outcome: 'victory', finalTide: 20, kills: 100 })).not.toThrow();
+    expect(seenAsh).toEqual([375, 3750]);
+
+    unsubB();
+    expect(() => store.purchaseTurret('ridgebreaker')).not.toThrow();
+    expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+  });
+
+  it('P1-2: clamps extreme finite values (1e308) to shared MAX_SAFE_META_INT / MAX_BEST_TIDE without Infinity overflow or wiping persisted Ash', () => {
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+    store.resetForTesting({
+      ash: MAX_SAFE_META_INT - 50,
+      totalAshEarned: MAX_SAFE_META_INT - 50,
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 4,
+      },
+      stats: {
+        runsCompleted: MAX_SAFE_META_INT,
+        victories: MAX_SAFE_META_INT,
+        bestTide: 10,
+        totalKills: MAX_SAFE_META_INT - 10,
+      },
+    });
+
+    const huge = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 1e308, kills: 1e308 },
+      4,
+      1e308,
+      1e308,
+    );
+    expect(Number.isFinite(huge.tideAsh)).toBe(true);
+    expect(Number.isFinite(huge.killAsh)).toBe(true);
+    expect(Number.isFinite(huge.totalAshEarned)).toBe(true);
+    expect(Number.isFinite(huge.newAshBalance)).toBe(true);
+    expect(huge.finalTide).toBe(MAX_BEST_TIDE);
+    expect(huge.newBestTide).toBe(MAX_BEST_TIDE);
+    expect(huge.newAshBalance).toBe(MAX_SAFE_META_INT);
+
+    const settled = store.settleRun({ outcome: 'victory', finalTide: 1e308, kills: 1e308 });
+    expect(settled.newAshBalance).toBe(MAX_SAFE_META_INT);
+
+    // Reload from persisted storage -> must match in-memory state 100% identically without wiping Ash to 0
+    const reloaded = loadMetaSave(storage);
+    expect(reloaded.status).toBe('ok');
+    expect(reloaded.data).toEqual(store.getState());
+    expect(reloaded.data.ash).toBe(MAX_SAFE_META_INT);
+    expect(reloaded.data.stats.bestTide).toBe(MAX_BEST_TIDE);
+  });
+
+  it('P1-3, P1-4, P1-5: guarantees end-screen Armory pill above veil (depth >= 65 & WCAG >= 3.0:1), locked Armory slot border contrast >= 3.0:1, and non-overlapping 5-line end card', () => {
+    const scene = new AshtideScene();
+    scene.create();
+
+    const s = scene as unknown as InstanceType<typeof MockSceneBase> & {
+      sim: ReturnType<typeof createSimState>;
+      hudGfx: { fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }> };
+      overlayGfx: { fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }> };
+      armoryPillLabel: { depth: number; visible: boolean; style: { color: string } };
+      overlayTitle: { y: number; fontSizePx: number; visible: boolean };
+      overlayStats: { y: number; fontSizePx: number; lineSpacing: number; text: string; visible: boolean };
+      overlayHint: { y: number; fontSizePx: number; visible: boolean };
+      consumeSimEvents(events: readonly unknown[]): boolean;
+      renderHud(): void;
+      renderOverlays(): void;
+    };
+
+    // P1-3: Combat renders pill on hudGfx at depth 45
+    s.sim.phase = 'combat';
+    s.renderHud();
+    expect(s.armoryPillLabel.depth).toBe(45);
+    expect(s.armoryPillLabel.visible).toBe(true);
+
+    // End screen draws pill onto overlayGfx AFTER dark veil with label depth >= 65
+    s.sim.phase = 'victory';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 600, outcome: 'victory', finalTide: 20, kills: 150, score: 3000 },
+    ]);
+    s.renderHud();
+    s.renderOverlays();
+
+    expect(s.armoryPillLabel.depth).toBeGreaterThanOrEqual(65);
+    expect(s.armoryPillLabel.visible).toBe(true);
+    const veilIdx = s.overlayGfx.fillRects.findIndex(
+      (r) => r.x === 0 && r.y === 0 && r.color === 0x07090d,
+    );
+    const pillBgIdx = s.overlayGfx.fillRects.findIndex(
+      (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h === 28 && r.color === 0x161a22,
+    );
+    const pillBorder = s.overlayGfx.fillRects.find(
+      (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h < 2 && r.color === 0xf59e0b,
+    );
+    expect(veilIdx).toBeGreaterThanOrEqual(0);
+    expect(pillBgIdx).toBeGreaterThan(veilIdx);
+    expect(pillBorder).toBeDefined();
+    expect(contrastRatioHex(pillBorder!.color, pillBorder!.alpha, 0x161a22)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(0xfde68a, 1, 0x161a22)).toBeGreaterThanOrEqual(4.5);
+
+    // P1-5: 5-line overlayStats clears overlayTitle above and overlayHint below with crisp margin
+    const statLines = s.overlayStats.text.split('\n').length;
+    expect(statLines).toBe(5);
+    const titleBottom = s.overlayTitle.y + s.overlayTitle.fontSizePx * 0.6;
+    const statsHalfH =
+      (statLines * (s.overlayStats.fontSizePx * 1.25) +
+        Math.max(0, statLines - 1) * s.overlayStats.lineSpacing) *
+      0.5;
+    const statsTop = s.overlayStats.y - statsHalfH;
+    const statsBottom = s.overlayStats.y + statsHalfH;
+    const hintTop = s.overlayHint.y - s.overlayHint.fontSizePx * 0.6;
+    expect(statsTop - titleBottom).toBeGreaterThanOrEqual(16);
+    expect(hintTop - statsBottom).toBeGreaterThanOrEqual(16);
+
+    // P1-4: Locked/unaffordable Armory slots meet WCAG 1.4.11 >= 3.0:1 border contrast (no 0x3b4454)
+    scene.getMetaStore().resetForTesting({ ash: 0 });
+    s.sim.phase = 'combat';
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    s.renderOverlays();
+    expect(s.overlayGfx.fillRects.some((r) => r.color === 0x3b4454)).toBe(false);
+    const lockedBorders = s.overlayGfx.fillRects.filter(
+      (r) => r.color === 0x64748b && (r.w === 234 || r.h === 1),
+    );
+    expect(lockedBorders.length).toBeGreaterThan(0);
+    for (const border of lockedBorders) {
+      expect(contrastRatioHex(border.color, border.alpha, 0x141922)).toBeGreaterThanOrEqual(3.0);
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('P2-1 & P2-2: ignores pointermove while Armory is open, preserves suppressLeftFireUntilRelease on launch click, and does not wipe run when clicking already-selected turret', () => {
+    const scene = new AshtideScene();
+    scene.create();
+
+    const s = scene as unknown as InstanceType<typeof MockSceneBase> & {
+      sim: ReturnType<typeof createSimState>;
+      aimX: number;
+      aimY: number;
+      pointerDownLeft: boolean;
+      pointerDownRight: boolean;
+      suppressLeftFireUntilRelease: boolean;
+      armoryLoadoutChanged: boolean;
+    };
+
+    // Advance active run a few ticks so sim.tick > 0
+    scene.update(100, 16.67);
+    scene.update(117, 16.67);
+    const activeSimRef = s.sim;
+    const savedAimX = 310;
+    const savedAimY = 240;
+    s.aimX = savedAimX;
+    s.aimY = savedAimY;
+    s.pointerDownRight = true;
+
+    // Open Armory via [H]
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    scene.update(134, 16.67);
+    expect(s.pointerDownRight).toBe(false);
+
+    // P2-1: pointermove while Armory open must NOT overwrite aimX/aimY or re-arm pointer buttons
+    s.input.emit('pointermove', {
+      x: 50,
+      y: 880,
+      leftButtonDown: () => true,
+      rightButtonDown: () => true,
+    });
+    expect(s.aimX).toBe(savedAimX);
+    expect(s.aimY).toBe(savedAimY);
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.pointerDownRight).toBe(false);
+
+    // P2-2: Clicking / pressing [1] on already-selected 'ashrain' must NOT set armoryLoadoutChanged or reset active run on [H]
+    s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+    expect(s.armoryLoadoutChanged).toBe(false);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.sim).toBe(activeSimRef);
+
+    // P2-1: Clicking Launch button (x=270, y=812) restarts run AND preserves suppressLeftFireUntilRelease=true until mouseup
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    s.input.emit('pointerdown', {
+      x: 270,
+      y: 812,
+      button: 0,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.sim).not.toBe(activeSimRef);
+    expect(s.suppressLeftFireUntilRelease).toBe(true);
+    expect(s.pointerDownLeft).toBe(false);
+    // Moving mouse while button still held must NOT start firing prematurely
+    s.input.emit('pointermove', {
+      x: 270,
+      y: 810,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.pointerDownLeft).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('P2-3: falls back to valid .bak on {"schemaVersion":99,"ash":"corrupt"}, reports repaired_corrupt without .bak, and never downgrades a valid future .bak to v1', () => {
+    // 1. Corrupt future primary + valid v1 .bak -> must recover from .bak (not wipe to ash:0)
+    const storageWithBak = createMemoryStorage();
+    saveMetaSave(
+      storageWithBak,
+      migrateAndSanitizeMetaSave({
+        ash: 275,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+      }),
+    );
+    storageWithBak.setItem(META_SAVE_KEY, JSON.stringify({ schemaVersion: 99, ash: 'corrupt' }));
+
+    const recovered = loadMetaSave(storageWithBak);
+    expect(recovered.status).toBe('recovered_from_backup');
+    expect(recovered.data.ash).toBe(275);
+    expect(recovered.data.selectedTurretId).toBe('ridgebreaker');
+
+    // 2. Corrupt future primary with NO .bak -> must report 'repaired_corrupt' (not 'ok'/'migrated')
+    const storageNoBak = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({ schemaVersion: 99, ash: 'corrupt' }),
+    });
+    const repaired = loadMetaSave(storageNoBak);
+    expect(repaired.status).toBe('repaired_corrupt');
+    expect(repaired.data).toEqual(createDefaultMetaSaveData());
+
+    // 3. Corrupt primary + valid future v99 .bak -> recovers data AND preserves v99 .bak verbatim (no downgrade to v1)
+    const futurePayload = {
+      schemaVersion: 99,
+      ash: 640,
+      totalAshEarned: 1200,
+      selectedTurretId: 'mawbore',
+      unlockedTurretIds: ['ashrain', 'mawbore'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-prism-card'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 1, ash_salvage: 2 },
+      stats: { runsCompleted: 5, victories: 2, bestTide: 20, totalKills: 900 },
+      futureRelicSlot: 'ember-core',
+    };
+    const futureEnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(futurePayload),
+      payload: futurePayload,
+    });
+    const storageFutureBak = createMemoryStorage({
+      [META_SAVE_KEY]: '{truncated-primary',
+      [META_SAVE_BACKUP_KEY]: futureEnvStr,
+    });
+
+    const fromFutureBak = loadMetaSave(storageFutureBak);
+    expect(fromFutureBak.status).toBe('recovered_from_backup');
+    expect(fromFutureBak.sourceVersion).toBe(99);
+    expect(fromFutureBak.data.ash).toBe(640);
+    expect(fromFutureBak.data.selectedTurretId).toBe('mawbore');
+    // Both .bak and restored primary must preserve the original v99 envelope with futureRelicSlot intact
+    expect(storageFutureBak.getItem(META_SAVE_BACKUP_KEY)).toBe(futureEnvStr);
+    expect(storageFutureBak.getItem(META_SAVE_KEY)).toBe(futureEnvStr);
   });
 });
 

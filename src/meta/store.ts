@@ -26,20 +26,22 @@ import {
   migrateAndSanitizeMetaSave,
   saveMetaSave,
 } from './storage.ts';
-import type {
-  MetaBonusCatalogEntry,
-  MetaBonusId,
-  MetaCardCatalogEntry,
-  MetaCatalogSnapshot,
-  MetaLoadStatus,
-  MetaPurchaseFailureReason,
-  MetaPurchaseResult,
-  MetaSaveData,
-  MetaStoreListener,
-  MetaTurretCatalogEntry,
-  ResolvedMetaSimOptions,
-  RunAshSettlement,
-  StorageLike,
+import {
+  MAX_BEST_TIDE,
+  MAX_SAFE_META_INT,
+  type MetaBonusCatalogEntry,
+  type MetaBonusId,
+  type MetaCardCatalogEntry,
+  type MetaCatalogSnapshot,
+  type MetaLoadStatus,
+  type MetaPurchaseFailureReason,
+  type MetaPurchaseResult,
+  type MetaSaveData,
+  type MetaStoreListener,
+  type MetaTurretCatalogEntry,
+  type ResolvedMetaSimOptions,
+  type RunAshSettlement,
+  type StorageLike,
 } from './types.ts';
 
 function cloneMetaSaveData(data: MetaSaveData): MetaSaveData {
@@ -58,6 +60,14 @@ function cloneMetaSaveData(data: MetaSaveData): MetaSaveData {
 function round4(value: number): number {
   const rounded = Number(value.toFixed(4));
   return rounded === 0 ? 0 : rounded;
+}
+
+function clampMetaInt(value: number, max = MAX_SAFE_META_INT): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  const truncated = Math.trunc(value);
+  return truncated > max ? max : truncated;
 }
 
 export class MetaProgressionStore {
@@ -284,15 +294,34 @@ export class MetaProgressionStore {
       this.state.ash,
     );
 
+    const nextAsh = clampMetaInt(settlement.newAshBalance, MAX_SAFE_META_INT);
+    const nextTotalAshEarned = Math.max(
+      nextAsh,
+      clampMetaInt(this.state.totalAshEarned + settlement.totalAshEarned, MAX_SAFE_META_INT),
+    );
+    const nextVictories = clampMetaInt(
+      this.state.stats.victories + (settlement.outcome === 'victory' ? 1 : 0),
+      MAX_SAFE_META_INT,
+    );
+    const nextRunsCompleted = Math.max(
+      nextVictories,
+      clampMetaInt(this.state.stats.runsCompleted + 1, MAX_SAFE_META_INT),
+    );
+    const nextBestTide = clampMetaInt(settlement.newBestTide, MAX_BEST_TIDE);
+    const nextTotalKills = clampMetaInt(
+      this.state.stats.totalKills + settlement.kills,
+      MAX_SAFE_META_INT,
+    );
+
     this.state = {
       ...this.state,
-      ash: settlement.newAshBalance,
-      totalAshEarned: this.state.totalAshEarned + settlement.totalAshEarned,
+      ash: nextAsh,
+      totalAshEarned: nextTotalAshEarned,
       stats: {
-        runsCompleted: this.state.stats.runsCompleted + 1,
-        victories: this.state.stats.victories + (settlement.outcome === 'victory' ? 1 : 0),
-        bestTide: settlement.newBestTide,
-        totalKills: this.state.stats.totalKills + settlement.kills,
+        runsCompleted: nextRunsCompleted,
+        victories: nextVictories,
+        bestTide: nextBestTide,
+        totalKills: nextTotalKills,
       },
     };
     this.persistAndNotify();
@@ -394,8 +423,13 @@ export class MetaProgressionStore {
     }
     const stateSnapshot = this.getState();
     const catalogSnapshot = this.getCatalogSnapshot();
-    for (const listener of this.listeners) {
-      listener(stateSnapshot, catalogSnapshot);
+    const snapshotListeners = Array.from(this.listeners);
+    for (let i = 0; i < snapshotListeners.length; i += 1) {
+      try {
+        snapshotListeners[i]!(stateSnapshot, catalogSnapshot);
+      } catch {
+        // Isolate subscriber errors so remaining listeners and run_end cleanup never abort
+      }
     }
   }
 }

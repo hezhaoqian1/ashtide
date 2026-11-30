@@ -7,6 +7,8 @@ import {
   isValidTurretId,
 } from './catalog.ts';
 import {
+  MAX_BEST_TIDE,
+  MAX_SAFE_META_INT,
   META_BONUS_IDS,
   META_SAVE_SCHEMA_VERSION,
   type MetaBonusId,
@@ -23,8 +25,6 @@ export const META_SAVE_BACKUP_KEY = 'ashtide.meta.save.bak';
 
 const FNV_OFFSET_BASIS = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
-const MAX_SAFE_META_INT = 1_000_000_000;
-const MAX_BEST_TIDE = 1_000;
 const VALID_CARD_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 
 const RECOGNIZED_SAVE_KEYS: ReadonlySet<string> = new Set([
@@ -176,16 +176,25 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
   let sourceVersion = 0;
 
   if (
+    hasOwn(raw, 'payload') &&
     isPlainObject(raw.payload) &&
     (hasOwn(raw, 'v') || hasOwn(raw, 'checksum'))
   ) {
     src = raw.payload;
-    sourceVersion = readVersionNumber(
-      raw.v ?? src.schemaVersion ?? src.version,
-      0,
-    );
+    const rawV = hasOwn(raw, 'v') ? raw.v : undefined;
+    const srcV = hasOwn(src, 'schemaVersion')
+      ? src.schemaVersion
+      : hasOwn(src, 'version')
+        ? src.version
+        : undefined;
+    sourceVersion = readVersionNumber(rawV ?? srcV, 0);
   } else {
-    sourceVersion = readVersionNumber(src.schemaVersion ?? src.version, 0);
+    const srcV = hasOwn(src, 'schemaVersion')
+      ? src.schemaVersion
+      : hasOwn(src, 'version')
+        ? src.version
+        : undefined;
+    sourceVersion = readVersionNumber(srcV, 0);
   }
 
   let salvagedAnyField = false;
@@ -284,7 +293,8 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
     for (let i = 0; i < META_BONUS_IDS.length; i += 1) {
       const bonusId: MetaBonusId = META_BONUS_IDS[i]!;
       const maxLevel = META_BONUS_BY_ID[bonusId].maxLevel;
-      const parsed = readNonNegativeInt(rawBonuses[bonusId], 0, maxLevel);
+      const rawLevel = hasOwn(rawBonuses, bonusId) ? rawBonuses[bonusId] : undefined;
+      const parsed = readNonNegativeInt(rawLevel, 0, maxLevel);
       bonusLevels[bonusId] = parsed.value;
       if (parsed.valid) {
         salvagedAnyField = true;
@@ -292,11 +302,24 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
     }
   }
 
-  const rawStats = isPlainObject(src.stats) ? src.stats : src;
-  const runsParsed = readNonNegativeInt(rawStats.runsCompleted, 0);
-  const victoriesParsed = readNonNegativeInt(rawStats.victories, 0);
-  const bestTideParsed = readNonNegativeInt(rawStats.bestTide, 0, MAX_BEST_TIDE);
-  const totalKillsParsed = readNonNegativeInt(rawStats.totalKills, 0);
+  const rawStats = hasOwn(src, 'stats') && isPlainObject(src.stats) ? src.stats : src;
+  const runsParsed = readNonNegativeInt(
+    hasOwn(rawStats, 'runsCompleted') ? rawStats.runsCompleted : undefined,
+    0,
+  );
+  const victoriesParsed = readNonNegativeInt(
+    hasOwn(rawStats, 'victories') ? rawStats.victories : undefined,
+    0,
+  );
+  const bestTideParsed = readNonNegativeInt(
+    hasOwn(rawStats, 'bestTide') ? rawStats.bestTide : undefined,
+    0,
+    MAX_BEST_TIDE,
+  );
+  const totalKillsParsed = readNonNegativeInt(
+    hasOwn(rawStats, 'totalKills') ? rawStats.totalKills : undefined,
+    0,
+  );
   if (
     runsParsed.valid ||
     victoriesParsed.valid ||
@@ -405,6 +428,17 @@ function safeGetItem(storage: StorageLike | null, key: string): string | null {
     return typeof value === 'string' ? value : null;
   } catch {
     return null;
+  }
+}
+
+function safeSetItem(storage: StorageLike | null, key: string, value: string): void {
+  if (storage === null) {
+    return;
+  }
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // Ignore storage write errors when restoring primary mirror
   }
 }
 
@@ -520,12 +554,17 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
       hasRecognizedSaveFields(parsedPrimary.value)
     ) {
       const backupEnv = parsedBackup.ok ? verifyMetaEnvelope(parsedBackup.value) : null;
-      const detectedVersion = readVersionNumber(
-        parsedPrimary.value.schemaVersion ?? parsedPrimary.value.version,
-        0,
-      );
-      if (backupEnv === null || !backupEnv.valid || detectedVersion > META_SAVE_SCHEMA_VERSION) {
-        const migrated = inspectAndMigrateMetaSave(parsedPrimary.value);
+      const rawPrimaryVersion = hasOwn(parsedPrimary.value, 'schemaVersion')
+        ? parsedPrimary.value.schemaVersion
+        : hasOwn(parsedPrimary.value, 'version')
+          ? parsedPrimary.value.version
+          : undefined;
+      const detectedVersion = readVersionNumber(rawPrimaryVersion, 0);
+      const migrated = inspectAndMigrateMetaSave(parsedPrimary.value);
+      if (
+        migrated.salvagedAnyField &&
+        (backupEnv === null || !backupEnv.valid || detectedVersion > META_SAVE_SCHEMA_VERSION)
+      ) {
         if (detectedVersion > META_SAVE_SCHEMA_VERSION) {
           return {
             data: migrated.data,
@@ -548,7 +587,14 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
       const restored = inspectAndMigrateMetaSave(backupEnv.payload);
-      saveMetaSave(storage, restored.data);
+      if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
+        // Preserve future schema fields verbatim without downgrading .bak to v1
+        if (rawBackup !== null) {
+          safeSetItem(storage, META_SAVE_KEY, rawBackup);
+        }
+      } else {
+        saveMetaSave(storage, restored.data);
+      }
       return {
         data: restored.data,
         status: 'recovered_from_backup',
@@ -561,12 +607,20 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
       hasRecognizedSaveFields(parsedBackup.value)
     ) {
       const restored = inspectAndMigrateMetaSave(parsedBackup.value);
-      saveMetaSave(storage, restored.data);
-      return {
-        data: restored.data,
-        status: 'recovered_from_backup',
-        sourceVersion: restored.sourceVersion,
-      };
+      if (restored.salvagedAnyField) {
+        if (restored.sourceVersion > META_SAVE_SCHEMA_VERSION) {
+          if (rawBackup !== null) {
+            safeSetItem(storage, META_SAVE_KEY, rawBackup);
+          }
+        } else {
+          saveMetaSave(storage, restored.data);
+        }
+        return {
+          data: restored.data,
+          status: 'recovered_from_backup',
+          sourceVersion: restored.sourceVersion,
+        };
+      }
     }
   }
 

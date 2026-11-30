@@ -1640,6 +1640,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingThrottleDelta = 0;
       this.leftClickBuffered = false;
       this.pointerDownLeft = false;
+      this.pointerDownRight = false;
       this.pendingFrameShakeMag = 0;
       this.pendingFrameShakeSuppressed = true;
       this.cameraShake.reset();
@@ -2464,6 +2465,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
+      if (this.armoryOpen) {
+        return;
+      }
       if (this.pillPointerCaptured) {
         if (!pointer.leftButtonDown()) {
           this.pillPointerCaptured = false;
@@ -5026,9 +5030,9 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
-    this.overlayTitle = this.createManagedText(WORLD_WIDTH / 2, 390, '', {
+    this.overlayTitle = this.createManagedText(WORLD_WIDTH / 2, 354, '', {
       fontFamily,
-      fontSize: '36px',
+      fontSize: '34px',
       fontStyle: 'bold',
       color: '#f8fafc',
       stroke: '#090b0f',
@@ -5039,12 +5043,12 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
-    this.overlayStats = this.createManagedText(WORLD_WIDTH / 2, 470, '', {
+    this.overlayStats = this.createManagedText(WORLD_WIDTH / 2, 478, '', {
       fontFamily,
-      fontSize: '18px',
+      fontSize: '16px',
       color: '#d1d5db',
       align: 'center',
-      lineSpacing: 10,
+      lineSpacing: 8,
     })
       .setOrigin(0.5, 0.5)
       .setDepth(65)
@@ -5053,7 +5057,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.overlayHint = this.createManagedText(
       WORLD_WIDTH / 2,
-      588,
+      592,
       '点击画布或按 R 立即重开',
       {
         fontFamily,
@@ -9496,6 +9500,8 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
     this.overlayHint.setVisible(true);
+    // Draw the [H] Armory pill on overlayGfx AFTER the dark veil so border & label stay full WCAG contrast
+    this.drawArmoryPill(g, true);
   }
 
   private isArmoryPillVisible(): boolean {
@@ -9507,7 +9513,7 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
-  private drawArmoryPill(g: Phaser.GameObjects.Graphics): void {
+  private drawArmoryPill(g: Phaser.GameObjects.Graphics, fromEndOverlay = false): void {
     if (!this.armoryPillLabel) {
       return;
     }
@@ -9516,7 +9522,13 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const isEndScreen = this.sim.phase === 'victory' || this.sim.phase === 'defeat';
-    g.fillStyle(0x161a22, 0.94);
+    if (isEndScreen && !fromEndOverlay) {
+      // Deferred to renderEndOverlay so the pill paints above the 0x07090d @ 0.78 end-screen veil
+      this.armoryPillLabel.setDepth(65);
+      return;
+    }
+    this.armoryPillLabel.setDepth(isEndScreen ? 65 : 45);
+    g.fillStyle(0x161a22, isEndScreen ? 0.98 : 0.94);
     g.fillRect(ARMORY_PILL.x, ARMORY_PILL.y, ARMORY_PILL.w, ARMORY_PILL.h);
     drawRectTrimFast(
       g,
@@ -9525,8 +9537,8 @@ export class AshtideScene extends Phaser.Scene {
       ARMORY_PILL.w,
       ARMORY_PILL.h,
       1.2,
-      isEndScreen ? 0xe89b3c : 0x758090,
-      0.95,
+      isEndScreen ? 0xf59e0b : 0x758090,
+      isEndScreen ? 1 : 0.95,
     );
     this.setTextIfChanged(this.armoryPillLabel, '[H] 军械库');
     this.setColorIfChanged(this.armoryPillLabel, isEndScreen ? '#fde68a' : '#e2e8f0');
@@ -9583,13 +9595,16 @@ export class AshtideScene extends Phaser.Scene {
     this.renderInterp.snap(this.sim);
   }
 
-  private closeArmoryAndLaunch(): void {
+  private closeArmoryAndLaunch(fromPointerClick = false): void {
     this.armoryOpen = false;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
     this.hideArmoryOverlayTexts();
     this.runSeed += 1;
     this.startNewRun(this.runSeed);
+    if (fromPointerClick) {
+      this.suppressLeftFireUntilRelease = true;
+    }
   }
 
   private handleArmoryTurretAction(index: number): void {
@@ -9597,6 +9612,10 @@ export class AshtideScene extends Phaser.Scene {
     const snapshot = store.getCatalogSnapshot();
     const entry: MetaTurretCatalogEntry | undefined = snapshot.turrets[index];
     if (!entry) {
+      return;
+    }
+    if (entry.selected) {
+      this.armoryNotice = `${entry.name}（${entry.subtitle}）已装配`;
       return;
     }
     if (entry.unlocked) {
@@ -9646,7 +9665,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private handleArmoryClick(px: number, py: number): void {
     if (this.isPointInRect(px, py, ARMORY_LAUNCH_BTN)) {
-      this.closeArmoryAndLaunch();
+      this.closeArmoryAndLaunch(true);
       return;
     }
 
@@ -9818,10 +9837,10 @@ export class AshtideScene extends Phaser.Scene {
       const borderColor = entry.selected
         ? 0xfbbf24
         : entry.unlocked
-          ? 0x64748b
+          ? 0x8194ad
           : entry.canAfford
             ? 0xe89b3c
-            : 0x3b4454;
+            : 0x64748b;
       g.fillStyle(bgColor, 0.98);
       g.fillRect(rx, ry, ARMORY_TURRET_GRID.colW, ARMORY_TURRET_GRID.rowH);
       drawRectTrimFast(
@@ -9832,7 +9851,7 @@ export class AshtideScene extends Phaser.Scene {
         ARMORY_TURRET_GRID.rowH,
         entry.selected ? 2 : 1,
         borderColor,
-        0.96,
+        1,
       );
 
       this.setTextIfChanged(slot.titleText, `[${i + 1}] ${entry.name} · ${entry.subtitle}`);
@@ -9883,8 +9902,8 @@ export class AshtideScene extends Phaser.Scene {
         ARMORY_CARD_GRID.colW,
         ARMORY_CARD_GRID.rowH,
         1,
-        entry.unlocked ? 0x4ade80 : entry.canAfford ? 0x7cc7e8 : 0x3b4454,
-        0.95,
+        entry.unlocked ? 0x4ade80 : entry.canAfford ? 0x7cc7e8 : 0x64748b,
+        1,
       );
 
       this.setTextIfChanged(slot.titleText, entry.name);
@@ -9926,8 +9945,8 @@ export class AshtideScene extends Phaser.Scene {
         ARMORY_BONUS_GRID.colW,
         ARMORY_BONUS_GRID.rowH,
         1,
-        entry.isMaxed ? 0x4ade80 : entry.canAfford ? 0xe89b3c : 0x3b4454,
-        0.95,
+        entry.isMaxed ? 0x4ade80 : entry.canAfford ? 0xe89b3c : 0x64748b,
+        1,
       );
 
       this.setTextIfChanged(slot.titleText, `${entry.name}  Lv.${entry.level}/${entry.maxLevel}`);

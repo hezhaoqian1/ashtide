@@ -2,6 +2,8 @@ import type { TurretDef, TurretId, UpgradeCardDef } from '../data/types.ts';
 import type { CreateSimOptions, TurretSpec } from '../sim/types.ts';
 
 export const META_SAVE_SCHEMA_VERSION = 1 as const;
+export const MAX_SAFE_META_INT = 1_000_000_000;
+export const MAX_BEST_TIDE = 1_000;
 
 export interface StorageLike {
   getItem(key: string): string | null;
