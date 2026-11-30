@@ -197,6 +197,39 @@ const UNIT_CIRCLE_12 = buildUnitCircleTable(12);
 const UNIT_CIRCLE_16 = buildUnitCircleTable(16);
 const UNIT_CIRCLE_20 = buildUnitCircleTable(20);
 
+const LANCE_RING_OFFSETS = [16, 24.5, 33] as const;
+const LANCE_RING_HALF_WS = [7.0, 5.8, 4.6] as const;
+
+interface MutableTurretThermalVisualTone {
+  color: number;
+  alpha: number;
+  accentColor: number;
+  accentAlpha: number;
+}
+
+interface MutableBurnZoneVisualTone {
+  rimColor: number;
+  rimAlpha: number;
+  fleckColor: number;
+  fleckAlpha: number;
+  fade: number;
+}
+
+const barrelThermalScratch: MutableTurretThermalVisualTone = {
+  color: THERMAL_COOL_STEADY,
+  alpha: 0.72,
+  accentColor: THERMAL_COOL_STEADY,
+  accentAlpha: 0.72,
+};
+
+const burnZoneToneScratch: MutableBurnZoneVisualTone = {
+  rimColor: BURN_RIM_STEADY,
+  rimAlpha: 0,
+  fleckColor: BURN_FLECK_STEADY,
+  fleckAlpha: 0,
+  fade: 0,
+};
+
 const TURRET_FEEL_PROFILES: Readonly<Record<TurretDelivery, TurretFeelProfile>> = Object.freeze({
   rapid_stream: Object.freeze({
     delivery: 'rapid_stream',
@@ -581,6 +614,48 @@ function fillOutlinedBox(
   );
 }
 
+function fillTurretThermalPalette(
+  out: MutableTurretThermalVisualTone,
+  heatRatio: number,
+  inRedline: boolean,
+  flashVisible: boolean,
+  flashIntensity: number,
+  overheated = false,
+): MutableTurretThermalVisualTone {
+  const h = clamp01(finiteOr(heatRatio, 0));
+  const effFlash = effectiveFlash(flashVisible, flashIntensity);
+
+  if (overheated || (!inRedline && h >= 0.9)) {
+    out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
+    out.alpha = lerp(0.82, 0.96, effFlash);
+    out.accentColor = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
+    out.accentAlpha = lerp(0.78, 0.94, effFlash);
+    return out;
+  }
+
+  if (inRedline) {
+    out.color = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
+    out.alpha = lerp(0.8, 0.96, effFlash);
+    out.accentColor = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash);
+    out.accentAlpha = lerp(0.76, 0.92, effFlash);
+    return out;
+  }
+
+  if (h >= 0.45) {
+    out.color = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
+    out.alpha = lerp(0.76, 0.92, effFlash);
+    out.accentColor = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash);
+    out.accentAlpha = lerp(0.74, 0.9, effFlash);
+    return out;
+  }
+
+  out.color = lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash);
+  out.alpha = lerp(0.72, 0.9, effFlash);
+  out.accentColor = lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash);
+  out.accentAlpha = lerp(0.72, 0.88, effFlash);
+  return out;
+}
+
 /**
  * Resolves WCAG 1.4.11 (>= 3.0:1 over #25282f) and strictly flash-monotonic
  * (lum(0%) <= lum(50%) <= lum(100%)) thermal barrel glow tones.
@@ -590,43 +665,49 @@ export function resolveTurretThermalPalette(
   inRedline: boolean,
   flashVisible: boolean,
   flashIntensity: number,
+  overheated = false,
 ): TurretThermalVisualTone {
-  const h = clamp01(finiteOr(heatRatio, 0));
+  return fillTurretThermalPalette(
+    { color: 0, alpha: 0, accentColor: 0, accentAlpha: 0 },
+    heatRatio,
+    inRedline,
+    flashVisible,
+    flashIntensity,
+    overheated,
+  );
+}
+
+function fillBurnZoneVisualTone(
+  out: MutableBurnZoneVisualTone,
+  remainingTicks: number,
+  maxTicks: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  timeMs: number,
+): MutableBurnZoneVisualTone {
+  const safeMax = finiteOr(maxTicks, 0);
+  const safeRem = finiteOr(remainingTicks, 0);
+  if (safeMax <= 0 || safeRem <= 0) {
+    out.rimColor = BURN_RIM_STEADY;
+    out.rimAlpha = 0;
+    out.fleckColor = BURN_FLECK_STEADY;
+    out.fleckAlpha = 0;
+    out.fade = 0;
+    return out;
+  }
+
+  const lifeRatio = clamp01(safeRem / safeMax);
+  const fade = lifeRatio >= 0.15 ? 1 : lifeRatio / 0.15;
   const effFlash = effectiveFlash(flashVisible, flashIntensity);
+  const timeSec = finiteOr(timeMs, 0) * 0.001;
+  const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ) : 0;
 
-  if (inRedline) {
-    return {
-      color: lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash),
-      alpha: lerp(0.8, 0.96, effFlash),
-      accentColor: lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash),
-      accentAlpha: lerp(0.76, 0.92, effFlash),
-    };
-  }
-
-  if (h >= 0.9) {
-    return {
-      color: lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash),
-      alpha: lerp(0.82, 0.96, effFlash),
-      accentColor: lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash),
-      accentAlpha: lerp(0.78, 0.94, effFlash),
-    };
-  }
-
-  if (h >= 0.45) {
-    return {
-      color: lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash),
-      alpha: lerp(0.76, 0.92, effFlash),
-      accentColor: lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash),
-      accentAlpha: lerp(0.74, 0.9, effFlash),
-    };
-  }
-
-  return {
-    color: lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash),
-    alpha: lerp(0.72, 0.9, effFlash),
-    accentColor: lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash),
-    accentAlpha: lerp(0.72, 0.88, effFlash),
-  };
+  out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
+  out.rimAlpha = clamp((0.78 + (0.08 + 0.08 * pulse01) * effFlash) * fade, 0, 0.96);
+  out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+  out.fleckAlpha = clamp((0.76 + 0.2 * effFlash) * fade, 0, 0.96);
+  out.fade = fade;
+  return out;
 }
 
 /**
@@ -640,31 +721,14 @@ export function resolveBurnZoneVisualTone(
   flashIntensity: number,
   timeMs: number,
 ): BurnZoneVisualTone {
-  const safeMax = finiteOr(maxTicks, 0);
-  const safeRem = finiteOr(remainingTicks, 0);
-  if (safeMax <= 0 || safeRem <= 0) {
-    return {
-      rimColor: BURN_RIM_STEADY,
-      rimAlpha: 0,
-      fleckColor: BURN_FLECK_STEADY,
-      fleckAlpha: 0,
-      fade: 0,
-    };
-  }
-
-  const lifeRatio = clamp01(safeRem / safeMax);
-  const fade = lifeRatio >= 0.15 ? 1 : lifeRatio / 0.15;
-  const effFlash = effectiveFlash(flashVisible, flashIntensity);
-  const timeSec = finiteOr(timeMs, 0) * 0.001;
-  const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ) : 0;
-
-  return {
-    rimColor: lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash),
-    rimAlpha: clamp((0.78 + (0.08 + 0.08 * pulse01) * effFlash) * fade, 0, 0.96),
-    fleckColor: lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash),
-    fleckAlpha: clamp((0.76 + 0.2 * effFlash) * fade, 0, 0.96),
-    fade,
-  };
+  return fillBurnZoneVisualTone(
+    { rimColor: 0, rimAlpha: 0, fleckColor: 0, fleckAlpha: 0, fade: 0 },
+    remainingTicks,
+    maxTicks,
+    flashVisible,
+    flashIntensity,
+    timeMs,
+  );
 }
 
 /**
@@ -691,6 +755,7 @@ export function drawTurretBarrelProfile(
   inRedline: boolean,
   flashVisible: boolean,
   flashIntensity: number,
+  overheated = false,
 ): void {
   const safeCx = finiteOr(cx, 0);
   const safeCy = finiteOr(cy, 0);
@@ -702,10 +767,21 @@ export function drawTurretBarrelProfile(
   const sin = Math.sin(safeAngle);
   const perpX = -sin;
   const perpY = cos;
-  const thermal = resolveTurretThermalPalette(safeHeat, inRedline, flashVisible, flashIntensity);
-  const hotTint = inRedline ? 0.52 : safeHeat * 0.45;
+  const thermal = fillTurretThermalPalette(
+    barrelThermalScratch,
+    safeHeat,
+    inRedline,
+    flashVisible,
+    flashIntensity,
+    overheated,
+  );
+  const hotTint = overheated ? 0.62 : inRedline ? 0.52 : safeHeat * 0.45;
   const shroudMetal = lerpColorHex(COLOR_CHASSIS_BASE, 0x993424, hotTint);
-  const barrelSteel = lerpColorHex(COLOR_CHASSIS_STEEL, thermal.color, inRedline ? 0.46 : safeHeat * 0.35);
+  const barrelSteel = lerpColorHex(
+    COLOR_CHASSIS_STEEL,
+    thermal.color,
+    overheated ? 0.52 : inRedline ? 0.46 : safeHeat * 0.35,
+  );
 
   switch (delivery) {
     case 'rapid_stream': {
@@ -725,7 +801,9 @@ export function drawTurretBarrelProfile(
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 32, 3.9, 2.0, barrelSteel);
       // Forward rotary stabilizer clamp collar
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24, s + 27.5, 0, 6.4, COLOR_CHASSIS_TRIM);
-      // Central thermal tracer rail between barrels
+      // Recessed dark groove + central thermal tracer rail between barrels (WCAG >= 4.8:1 over 0x11151d)
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 17.4, s + 31.1, 0, 2.1);
       g.fillStyle(thermal.color, thermal.alpha);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18, s + 30.5, 0, 1.3);
       break;
@@ -737,15 +815,15 @@ export function drawTurretBarrelProfile(
       // Heavy reinforced breech block
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s, s + 14, 0, 10.6, COLOR_CHASSIS_SHADOW);
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 3, s + 12, 0, 8.2, shroudMetal);
-      // Recessed central rail accelerator track
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, s + 39, 0, 3.6);
       // Long twin-beam heavy rail bars
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 40, -5.4, 2.6, barrelSteel);
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 10, s + 40, 5.4, 2.6, barrelSteel);
       // Twin electromagnetic stabilizer cross-bridges
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 18, s + 21, 0, 8.6, COLOR_CHASSIS_MID);
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28, s + 31, 0, 8.2, COLOR_CHASSIS_MID);
+      // Recessed dark central rail accelerator track painted above bridges so plasma channel sits on 0x11151d (>= 4.8:1)
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11, s + 39, 0, 3.2);
       // Glowing rail plasma channel down the center
       g.fillStyle(thermal.color, thermal.alpha);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 38, 0, 2.1);
@@ -757,6 +835,8 @@ export function drawTurretBarrelProfile(
       g.fillStyle(COLOR_CHASSIS_DARK, 1);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, -7.2, 1.8);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 39.2, s + 42.2, 7.2, 1.8);
+      // Recessed dark muzzle thermal vent groove seating accent strip at WCAG >= 4.8:1
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 41.7, s + 45.1, 0, 5.2);
       g.fillStyle(thermal.accentColor, thermal.accentAlpha);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 42.4, s + 44.6, 0, 4.4);
       break;
@@ -801,7 +881,7 @@ export function drawTurretBarrelProfile(
       g.fillStyle(shroudMetal, 1);
       fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 1, 6.0, s + 13.5, 3.2);
       // Ultra-slender long magnetic needle shaft
-      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 42, 0, 1.8, COLOR_CHASSIS_BRIGHT, COLOR_CHASSIS_OUTLINE, 1.0);
+      fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 42, 0, 2.3, COLOR_CHASSIS_BRIGHT, COLOR_CHASSIS_OUTLINE, 1.0);
       // Razor spearhead tip triangle
       const tipBase = s + 41;
       const tipEnd = s + 48.5;
@@ -814,17 +894,19 @@ export function drawTurretBarrelProfile(
         safeCx + cos * tipBase - perpX * 2.8,
         safeCy + sin * tipBase - perpY * 2.8,
       );
-      // 3 distinct electromagnetic capacitor rings stepping down along the spear
-      const ringAxials = [s + 16, s + 24.5, s + 33] as const;
-      const ringHalfWs = [7.0, 5.8, 4.6] as const;
+      // 3 distinct electromagnetic capacitor rings stepping down along the spear (zero-allocation module constants)
       for (let i = 0; i < 3; i += 1) {
-        const ax = ringAxials[i]!;
-        const hw = ringHalfWs[i]!;
+        const ax = s + LANCE_RING_OFFSETS[i]!;
+        const hw = LANCE_RING_HALF_WS[i]!;
         fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, ax, ax + 3.2, 0, hw, COLOR_CHASSIS_SHADOW, COLOR_CHASSIS_OUTLINE, 1.0);
+        g.fillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.35, ax + 2.85, 0, hw - 0.4);
         g.fillStyle(thermal.color, thermal.alpha);
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.7, ax + 2.5, 0, hw - 0.9);
       }
-      // Luminous central magnetic spine
+      // Recessed dark magnetic spine channel + luminous central spine (WCAG >= 4.8:1 over 0x11151d)
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.4, s + 43.3, 0, 1.7);
       g.fillStyle(thermal.accentColor, thermal.accentAlpha);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 43, 0, 1.0);
       break;
@@ -851,7 +933,9 @@ export function drawTurretBarrelProfile(
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 24.8, s + 28.8, 0, 6.6);
       g.fillStyle(thermal.color, thermal.alpha);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.6, s + 28.0, 0, 5.2);
-      // Thermal pressure band mid-tube
+      // Recessed dark vent groove + thermal pressure band mid-tube (WCAG >= 4.8:1 over 0x11151d)
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 15.2, s + 19.6, 0, 8.4);
       g.fillStyle(thermal.accentColor, thermal.accentAlpha);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 16, s + 18.8, 0, 7.6);
       break;
@@ -869,7 +953,10 @@ export function drawTurretBarrelProfile(
       g.fillStyle(COLOR_CHASSIS_TRIM, 1);
       fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, -9.2);
       fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.5, 2.3, s + 35, 1.0, 9.2);
-      // Glowing rail guide strips on inner fork faces
+      // Recessed dark guide grooves + glowing rail guide strips on inner fork faces
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, -7.2, 1.8);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.8, s + 30.2, 7.2, 1.8);
       g.fillStyle(thermal.color, thermal.alpha);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, -7.2, 1.1);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12.5, s + 29.5, 7.2, 1.1);
@@ -882,22 +969,24 @@ export function drawTurretBarrelProfile(
       fillPolyDisk(g, discX, discY, discR + 1.1, UNIT_CIRCLE_8);
       g.fillStyle(COLOR_CHASSIS_BRIGHT, 1);
       fillPolyDisk(g, discX, discY, discR, UNIT_CIRCLE_8);
-      // 4 protruding sawblade teeth on the loaded disc
+      // 4 protruding sawblade teeth on the loaded disc (dark collar under tooth bases keeps full base WCAG >= 4.8:1)
       g.fillStyle(thermal.color, thermal.alpha);
       for (let t = 0; t < 4; t += 1) {
         const a = safeAngle + t * (Math.PI * 0.5) + 0.35;
         const aNext = a + 0.42;
         const tipA = a + 0.16;
         g.fillTriangle(
-          discX + Math.cos(a) * (discR - 1.2),
-          discY + Math.sin(a) * (discR - 1.2),
+          discX + Math.cos(a) * (discR - 0.1),
+          discY + Math.sin(a) * (discR - 0.1),
           discX + Math.cos(tipA) * (discR + 2.9),
           discY + Math.sin(tipA) * (discR + 2.9),
-          discX + Math.cos(aNext) * (discR - 1.2),
-          discY + Math.sin(aNext) * (discR - 1.2),
+          discX + Math.cos(aNext) * (discR - 0.1),
+          discY + Math.sin(aNext) * (discR - 0.1),
         );
       }
-      // Dark central slotted arbor hole + heated rim ring
+      // Dark recessed rim groove + heated rim ring + central slotted arbor hole (WCAG >= 4.8:1 over 0x11151d)
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillPolyRing(g, discX, discY, discR - 1.4, 2.8, UNIT_CIRCLE_8);
       g.fillStyle(thermal.accentColor, thermal.accentAlpha);
       fillPolyRing(g, discX, discY, discR - 1.4, 1.6, UNIT_CIRCLE_8);
       g.fillStyle(COLOR_CHASSIS_DARK, 1);
@@ -1289,7 +1378,8 @@ export function drawBurnZone(
     return;
   }
 
-  const tone = resolveBurnZoneVisualTone(
+  const tone = fillBurnZoneVisualTone(
+    burnZoneToneScratch,
     zone.remainingTicks,
     zone.maxTicks,
     flashVisible,
