@@ -591,6 +591,7 @@ export interface FieldTuningOfferOptions {
 export const TIDEBRINGER_IDS = [
   'tidebringer-ironspine',
   'tidebringer-veilcaster',
+  'tidebringer-breachfang',
 ] as const;
 export type TidebringerId = (typeof TIDEBRINGER_IDS)[number];
 

@@ -119,15 +119,15 @@ function collectValidCards(
   if (!Array.isArray(rawCards)) {
     return false;
   }
-  let anyValidCard = false;
+  let anyKnownCard = false;
   for (let i = 0; i < rawCards.length; i += 1) {
     const candidate = rawCards[i];
     if (typeof candidate === 'string') {
       const trimmed = candidate.trim();
       if (VALID_CARD_ID_PATTERN.test(trimmed)) {
-        anyValidCard = true;
         if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, trimmed)) {
           knownCardSet.add(trimmed);
+          anyKnownCard = true;
         } else if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
           extraCardSet.add(trimmed);
         }
@@ -140,7 +140,7 @@ function collectValidCards(
       }
     }
   }
-  return anyValidCard;
+  return anyKnownCard;
 }
 
 function readVersionNumber(value: unknown, fallback: number): number {
@@ -331,14 +331,14 @@ function inspectAndMigrateMetaSave(
 
   const knownCardSet = new Set<string>(STARTER_CARD_IDS);
   const extraCardSet = new Set<string>();
-  let anyValidCard = false;
+  let anyKnownCard = false;
   if (hasOwn(src, 'unlockedCardIds')) {
-    anyValidCard = collectValidCards(src.unlockedCardIds, knownCardSet, extraCardSet);
+    anyKnownCard = collectValidCards(src.unlockedCardIds, knownCardSet, extraCardSet);
   }
-  if (!anyValidCard && hasOwn(src, 'unlockedCards')) {
-    anyValidCard = collectValidCards(src.unlockedCards, knownCardSet, extraCardSet);
+  if (!anyKnownCard && hasOwn(src, 'unlockedCards')) {
+    anyKnownCard = collectValidCards(src.unlockedCards, knownCardSet, extraCardSet);
   }
-  if (anyValidCard) {
+  if (anyKnownCard) {
     salvagedAnyField = true;
   }
   const unlockedCardIds: string[] = Array.from(knownCardSet);
@@ -414,6 +414,7 @@ function inspectAndMigrateMetaSave(
   const victories = victoriesParsed.value;
   const runsCompleted = Math.max(runsParsed.value, victories);
 
+  const knownUnlockedNonStarterCount = knownCardSet.size - STARTER_CARD_IDS.length;
   const hasBonusProgress =
     bonusLevels.hull_reinforce > 0 ||
     bonusLevels.barrel_calibration > 0 ||
@@ -425,7 +426,7 @@ function inspectAndMigrateMetaSave(
     bestTideParsed.value > 0 ||
     totalKillsParsed.value > 0 ||
     unlockedTurretIds.length > STARTER_TURRET_IDS.length ||
-    unlockedCardIds.length > STARTER_CARD_IDS.length ||
+    knownUnlockedNonStarterCount > 0 ||
     hasBonusProgress;
 
   let onboarding: MetaOnboardingState | null = null;
@@ -745,7 +746,7 @@ function selectFutureArchivePayload(
   }
   if (
     backupIsTrustedFuture &&
-    (best === null || compareFuturePrecedence(backupFuture, best.info) > 0)
+    (best === null || compareFuturePrecedence(backupFuture, best.info) >= 0)
   ) {
     best = { raw: rawBackup, info: backupFuture };
   }
@@ -957,20 +958,26 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
       const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
-      if (primaryEnv.version < META_SAVE_SCHEMA_VERSION) {
+      const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, primaryEnv.version);
+      const needsMigration =
+        primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
+        (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
+          primaryPayloadVersion < META_SAVE_SCHEMA_VERSION);
+      if (needsMigration) {
+        const sourceVersion = Math.min(primaryEnv.version, primaryPayloadVersion);
         const persistResult = persistLoadedSave(migrated.data);
         return partialReadError !== undefined
           ? {
               data: migrated.data,
               status: 'migrated',
-              sourceVersion: primaryEnv.version,
+              sourceVersion,
               readError: partialReadError,
               persistResult,
             }
           : {
               data: migrated.data,
               status: 'migrated',
-              sourceVersion: primaryEnv.version,
+              sourceVersion,
               persistResult,
             };
       }
@@ -1010,7 +1017,7 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
             if (
               rawFutureArchive !== rawBackup &&
               (!archivedFuture.isFuture ||
-                compareFuturePrecedence(backupFuture, archivedFuture) > 0)
+                compareFuturePrecedence(backupFuture, archivedFuture) >= 0)
             ) {
               const archiveRes = trySetItem(
                 storage,
@@ -1125,6 +1132,11 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
       const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
+      const backupPayloadVersion = readPayloadVersion(backupEnv.payload, backupEnv.version);
+      const backupSourceVersion =
+        backupEnv.version <= META_SAVE_SCHEMA_VERSION
+          ? Math.min(backupEnv.version, backupPayloadVersion)
+          : backupEnv.version;
       let persistResult: MetaSaveResult;
       if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
         // Preserve future schema fields verbatim without downgrading .bak to v2
@@ -1165,14 +1177,14 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
         ? {
             data: restored.data,
             status: 'recovered_from_backup',
-            sourceVersion: backupEnv.version,
+            sourceVersion: backupSourceVersion,
             readError: partialReadError,
             persistResult,
           }
         : {
             data: restored.data,
             status: 'recovered_from_backup',
-            sourceVersion: backupEnv.version,
+            sourceVersion: backupSourceVersion,
             persistResult,
           };
     }

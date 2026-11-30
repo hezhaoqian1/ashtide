@@ -699,7 +699,9 @@ describe('R18 Strict 5-Category Quality Audit + Live Screenshot Regressions', ()
       s.hudGfx.clear();
       s.drawBossHudAndWarning(s.hudGfx);
       const railRect = s.hudGfx.fillRects.find((r) => r.x === 56 && r.y === 216 && r.h === 4);
-      const borderStroke = s.hudGfx.strokeRects.find((r) => r.x === 57 && r.y === 217);
+      const borderStroke =
+        s.hudGfx.strokeRects.find((r) => r.x === 57 && r.y === 217) ??
+        s.hudGfx.fillRects.find((r) => r.x === 57 && r.y === 217 && r.h <= 2);
       return { railRect, borderStroke, strokeRects: s.hudGfx.strokeRects };
     };
 
@@ -748,7 +750,9 @@ describe('R18 Strict 5-Category Quality Audit + Live Screenshot Regressions', ()
       w.edgeIsSteady = !a11y.flashEnabled;
       s.hudGfx.clear();
       s.drawBossHudAndWarning(s.hudGfx);
-      const edge = s.hudGfx.strokeRects.find((r) => r.w > 500 && r.h > 700);
+      const edge =
+        s.hudGfx.strokeRects.find((r) => r.w > 500 && r.h > 700) ??
+        s.hudGfx.fillRects.find((r) => r.x === 2 && r.y === 68 && r.w > 500 && r.h <= 5);
       return edge ? hexRelLum(blendOverBg(edge.color, edge.alpha, 0x181a1f)) : hexRelLum(0x181a1f);
     };
     const w0 = sampleWalkInEdge({ ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 });

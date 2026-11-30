@@ -11,9 +11,8 @@ const BADGE_CACHE_LIMIT = 64;
 const SATURATED_ACTIVE_THRESHOLD = 19;
 const SATURATED_WINDOW_MS = 250;
 const SATURATED_MAX_EMIT = 3;
-const BUSY_ACTIVE_THRESHOLD = 14;
 const BUSY_MAX_EMIT = 4;
-const CRIT_PLATE_THROTTLE_ACTIVE = 12;
+const COLD_START_CRIT_THROTTLE_ACTIVE = 6;
 const MAX_CRIT_SLOTS_WHEN_BUSY = 2;
 const EMPTY_AGGREGATED_OUTPUT: readonly AggregatedDamageSpawn[] = Object.freeze([]);
 
@@ -687,7 +686,12 @@ export class DenseDamageAggregator {
       orderSeq += 1;
     }
 
-    this.emitCappedBuckets(this.batchBuckets, bucketCount, safeActive);
+    this.emitCappedBuckets(
+      this.batchBuckets,
+      bucketCount,
+      safeActive,
+      validCount >= this.currentConfig.burstThreshold,
+    );
 
     for (let i = 0; i < bucketCount; i += 1) {
       const bucket = this.batchBuckets[i];
@@ -778,12 +782,23 @@ export class DenseDamageAggregator {
 
     const bpThreshold = this.currentConfig.backpressureThreshold ?? SATURATED_ACTIVE_THRESHOLD;
     const bpWindowMs = this.currentConfig.backpressureWindowMs ?? SATURATED_WINDOW_MS;
+    const burstActive =
+      this.pendingHitCount >= this.currentConfig.burstThreshold && safeActive > 0;
 
-    if (denseActive && this.currentConfig.windowMs > 0) {
-      const effectiveWindowMs =
-        safeActive >= bpThreshold
-          ? Math.max(this.currentConfig.windowMs, bpWindowMs)
-          : this.currentConfig.windowMs;
+    if ((denseActive || burstActive) && this.currentConfig.windowMs > 0) {
+      const saturatedWindow =
+        safeActive >= bpThreshold ||
+        (safeActive >= COLD_START_CRIT_THROTTLE_ACTIVE && this.pendingHitCount >= MAX_BUCKETS);
+      const effectiveWindowMs = saturatedWindow
+        ? Math.max(
+            this.currentConfig.windowMs,
+            bpWindowMs,
+            safeActive >= this.currentConfig.denseActiveThreshold &&
+              this.pendingHitCount >= MAX_BUCKETS
+              ? SATURATED_WINDOW_MS
+              : 0,
+          )
+        : this.currentConfig.windowMs;
       this.elapsedWindowMs += dt;
       if (this.elapsedWindowMs < effectiveWindowMs) {
         return EMPTY_AGGREGATED_OUTPUT;
@@ -839,7 +854,12 @@ export class DenseDamageAggregator {
       this.promotePendingRawToBuckets();
     }
 
-    this.emitCappedBuckets(this.pendingBuckets, this.pendingBucketCount, safeActive);
+    this.emitCappedBuckets(
+      this.pendingBuckets,
+      this.pendingBucketCount,
+      safeActive,
+      this.pendingHitCount >= this.currentConfig.burstThreshold,
+    );
     if (bufferedMs > 0) {
       for (let i = 0; i < out.length; i += 1) {
         const slot = this.outputPool[i];
@@ -1092,6 +1112,7 @@ export class DenseDamageAggregator {
     buckets: ClusterBucket[],
     bucketCount: number,
     safeActive = 0,
+    isBurst = false,
   ): void {
     const out = this.outputView;
     out.length = 0;
@@ -1108,16 +1129,19 @@ export class DenseDamageAggregator {
     const baseCap = this.currentConfig.maxEmitPerFlush;
     const bpThreshold = this.currentConfig.backpressureThreshold ?? SATURATED_ACTIVE_THRESHOLD;
     const cap =
-      safeActive >= bpThreshold || safeActive >= SATURATED_ACTIVE_THRESHOLD
+      safeActive >= bpThreshold ||
+      safeActive >= SATURATED_ACTIVE_THRESHOLD ||
+      safeActive >= COLD_START_CRIT_THROTTLE_ACTIVE ||
+      (isBurst && safeActive >= 4)
         ? Math.min(baseCap, SATURATED_MAX_EMIT)
-        : safeActive >= BUSY_ACTIVE_THRESHOLD
+        : isBurst
           ? Math.min(baseCap, BUSY_MAX_EMIT)
           : baseCap;
     const critSlotLimit =
-      safeActive >= BUSY_ACTIVE_THRESHOLD
+      safeActive >= 4 || safeActive >= bpThreshold
         ? 1
-        : safeActive >= CRIT_PLATE_THROTTLE_ACTIVE
-          ? MAX_CRIT_SLOTS_WHEN_BUSY
+        : isBurst
+          ? Math.min(cap, MAX_CRIT_SLOTS_WHEN_BUSY)
           : cap;
 
     let critBucketTotal = 0;

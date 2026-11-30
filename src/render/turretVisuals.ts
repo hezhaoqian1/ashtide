@@ -75,6 +75,17 @@ export interface BurnZoneSnapshot {
   readonly maxTicks: number;
 }
 
+/** Axis-aligned clipping rectangle constraining rendered turret primitives (e.g. highway + HUD bounds). */
+export interface TurretClipBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+/** Alias for burn-zone clipping callers. */
+export type BurnZoneClipBounds = TurretClipBounds;
+
 export interface TurretThermalVisualTone {
   readonly color: number;
   readonly alpha: number;
@@ -445,6 +456,283 @@ function resolveMortarProgress(proj: DeliveryProjectileSnapshot): number {
   return 0.5;
 }
 
+// Preallocated ping-pong vertex buffers (interleaved x,y pairs) for zero-GC triangle-to-AABB clipping.
+// A triangle (3 verts) clipped against 4 half-planes produces at most 7 vertices = 14 floats (<= 16).
+const CLIP_TRI_BUF_A = new Float64Array(16);
+const CLIP_TRI_BUF_B = new Float64Array(16);
+
+let activeClipEnabled = false;
+let activeClipMinX = 0;
+let activeClipMaxX = 0;
+let activeClipMinY = 0;
+let activeClipMaxY = 0;
+
+function clampBetween(value: number, a: number, b: number): number {
+  return a <= b ? clamp(value, a, b) : clamp(value, b, a);
+}
+
+function clipPolyMinX(
+  inBuf: Float64Array,
+  inCount: number,
+  boundX: number,
+  outBuf: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inBuf[(inCount - 1) * 2]!;
+  let py = inBuf[(inCount - 1) * 2 + 1]!;
+  let pIn = px >= boundX;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inBuf[i * 2]!;
+    const cy = inBuf[i * 2 + 1]!;
+    const cIn = cx >= boundX;
+    if (cIn) {
+      if (!pIn && cx > boundX) {
+        const t = clamp01((boundX - px) / (cx - px));
+        outBuf[outCount * 2] = boundX;
+        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+        outCount += 1;
+      }
+      outBuf[outCount * 2] = cx;
+      outBuf[outCount * 2 + 1] = cy;
+      outCount += 1;
+    } else if (pIn && px > boundX) {
+      const t = clamp01((boundX - px) / (cx - px));
+      outBuf[outCount * 2] = boundX;
+      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function clipPolyMaxX(
+  inBuf: Float64Array,
+  inCount: number,
+  boundX: number,
+  outBuf: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inBuf[(inCount - 1) * 2]!;
+  let py = inBuf[(inCount - 1) * 2 + 1]!;
+  let pIn = px <= boundX;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inBuf[i * 2]!;
+    const cy = inBuf[i * 2 + 1]!;
+    const cIn = cx <= boundX;
+    if (cIn) {
+      if (!pIn && cx < boundX) {
+        const t = clamp01((boundX - px) / (cx - px));
+        outBuf[outCount * 2] = boundX;
+        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+        outCount += 1;
+      }
+      outBuf[outCount * 2] = cx;
+      outBuf[outCount * 2 + 1] = cy;
+      outCount += 1;
+    } else if (pIn && px < boundX) {
+      const t = clamp01((boundX - px) / (cx - px));
+      outBuf[outCount * 2] = boundX;
+      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function clipPolyMinY(
+  inBuf: Float64Array,
+  inCount: number,
+  boundY: number,
+  outBuf: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inBuf[(inCount - 1) * 2]!;
+  let py = inBuf[(inCount - 1) * 2 + 1]!;
+  let pIn = py >= boundY;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inBuf[i * 2]!;
+    const cy = inBuf[i * 2 + 1]!;
+    const cIn = cy >= boundY;
+    if (cIn) {
+      if (!pIn && cy > boundY) {
+        const t = clamp01((boundY - py) / (cy - py));
+        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+        outBuf[outCount * 2 + 1] = boundY;
+        outCount += 1;
+      }
+      outBuf[outCount * 2] = cx;
+      outBuf[outCount * 2 + 1] = cy;
+      outCount += 1;
+    } else if (pIn && py > boundY) {
+      const t = clamp01((boundY - py) / (cy - py));
+      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+      outBuf[outCount * 2 + 1] = boundY;
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function clipPolyMaxY(
+  inBuf: Float64Array,
+  inCount: number,
+  boundY: number,
+  outBuf: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inBuf[(inCount - 1) * 2]!;
+  let py = inBuf[(inCount - 1) * 2 + 1]!;
+  let pIn = py <= boundY;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inBuf[i * 2]!;
+    const cy = inBuf[i * 2 + 1]!;
+    const cIn = cy <= boundY;
+    if (cIn) {
+      if (!pIn && cy < boundY) {
+        const t = clamp01((boundY - py) / (cy - py));
+        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+        outBuf[outCount * 2 + 1] = boundY;
+        outCount += 1;
+      }
+      outBuf[outCount * 2] = cx;
+      outBuf[outCount * 2 + 1] = cy;
+      outCount += 1;
+    } else if (pIn && py < boundY) {
+      const t = clamp01((boundY - py) / (cy - py));
+      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+      outBuf[outCount * 2 + 1] = boundY;
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+export function fillClippedTriangle(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
+  const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
+  const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
+  const tMaxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : y1 > y2 ? y1 : y2;
+
+  if (tMaxX <= minX || tMinX >= maxX || tMaxY <= minY || tMinY >= maxY) {
+    return;
+  }
+  if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    return;
+  }
+
+  CLIP_TRI_BUF_A[0] = x0;
+  CLIP_TRI_BUF_A[1] = y0;
+  CLIP_TRI_BUF_A[2] = x1;
+  CLIP_TRI_BUF_A[3] = y1;
+  CLIP_TRI_BUF_A[4] = x2;
+  CLIP_TRI_BUF_A[5] = y2;
+
+  let count = 3;
+  let cur = CLIP_TRI_BUF_A;
+  let next = CLIP_TRI_BUF_B;
+
+  if (tMinX < minX) {
+    count = clipPolyMinX(cur, count, minX, next);
+    if (count < 3) {
+      return;
+    }
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMaxX > maxX) {
+    count = clipPolyMaxX(cur, count, maxX, next);
+    if (count < 3) {
+      return;
+    }
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMinY < minY) {
+    count = clipPolyMinY(cur, count, minY, next);
+    if (count < 3) {
+      return;
+    }
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (tMaxY > maxY) {
+    count = clipPolyMaxY(cur, count, maxY, next);
+    if (count < 3) {
+      return;
+    }
+    cur = next;
+  }
+
+  const ax = cur[0]!;
+  const ay = cur[1]!;
+  for (let i = 1; i + 1 < count; i += 1) {
+    g.fillTriangle(
+      ax,
+      ay,
+      cur[i * 2]!,
+      cur[i * 2 + 1]!,
+      cur[(i + 1) * 2]!,
+      cur[(i + 1) * 2 + 1]!,
+    );
+  }
+}
+
+function emitTriangle(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): void {
+  if (!activeClipEnabled) {
+    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    return;
+  }
+  fillClippedTriangle(
+    g,
+    x0,
+    y0,
+    x1,
+    y1,
+    x2,
+    y2,
+    activeClipMinX,
+    activeClipMaxX,
+    activeClipMinY,
+    activeClipMaxY,
+  );
+}
+
 function fillQuad(
   g: GraphicsLike,
   x0: number,
@@ -456,8 +744,8 @@ function fillQuad(
   x3: number,
   y3: number,
 ): void {
-  g.fillTriangle(x0, y0, x1, y1, x2, y2);
-  g.fillTriangle(x0, y0, x2, y2, x3, y3);
+  emitTriangle(g, x0, y0, x1, y1, x2, y2);
+  emitTriangle(g, x0, y0, x2, y2, x3, y3);
 }
 
 function fillRotatedRectOffset(
@@ -555,7 +843,7 @@ function fillPolyDisk(
   for (let i = 2; i < count; i += 1) {
     const nx = cx + table[i * 2]! * r;
     const ny = cy + table[i * 2 + 1]! * r;
-    g.fillTriangle(firstX, firstY, px, py, nx, ny);
+    emitTriangle(g, firstX, firstY, px, py, nx, ny);
     px = nx;
     py = ny;
   }
@@ -1041,372 +1329,418 @@ export function drawDeliveryProjectile(
   flashVisible: boolean,
   flashIntensity: number,
   timeMs: number,
+  clipBounds?: TurretClipBounds,
 ): void {
-  const px = finiteOr(proj.x, 0);
-  const py = finiteOr(proj.y, 0);
-  const vx = finiteOr(proj.vx, 0);
-  const vy = finiteOr(proj.vy, -1);
-  const radius = Math.max(2, finiteOr(proj.radius, 5));
-  const delivery = resolveProjectileDelivery(proj);
-  const effFlash = effectiveFlash(flashVisible, flashIntensity);
-  const timeSec = finiteOr(timeMs, 0) * 0.001;
-  const isRedline = Boolean(proj.inRedline);
-  const isCrit = Boolean(proj.isCrit);
-
-  const speed = Math.hypot(vx, vy);
-  const dirX = speed > 1e-4 ? vx / speed : 0;
-  const dirY = speed > 1e-4 ? vy / speed : -1;
-  const perpX = -dirY;
-  const perpY = dirX;
-
-  switch (delivery) {
-    case 'rapid_stream': {
-      // Crisp rapid autocannon tracer bolt
-      const tailLen = (isRedline ? 30 : 22) + (isCrit ? 6 : 0);
-      const outerColor = isRedline
-        ? lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_REDLINE_FLASH, effFlash)
-        : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
-      const outerAlpha = lerp(0.76, 0.94, effFlash);
-      const coreColor = lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
-      const coreAlpha = lerp(0.9, 1.0, effFlash);
-
-      fillThickLine(
-        g,
-        px - dirX * tailLen,
-        py - dirY * tailLen,
-        px + dirX * (radius * 1.15),
-        py + dirY * (radius * 1.15),
-        isRedline ? 6.2 : 4.4,
-        outerColor,
-        outerAlpha,
-      );
-      fillThickLine(
-        g,
-        px - dirX * (tailLen * 0.58),
-        py - dirY * (tailLen * 0.58),
-        px + dirX * (radius * 1.25),
-        py + dirY * (radius * 1.25),
-        isRedline ? 3.2 : 2.3,
-        coreColor,
-        coreAlpha,
-      );
-      break;
+  const prevClipEnabled = activeClipEnabled;
+  const prevClipMinX = activeClipMinX;
+  const prevClipMaxX = activeClipMaxX;
+  const prevClipMinY = activeClipMinY;
+  const prevClipMaxY = activeClipMaxY;
+  if (clipBounds !== undefined) {
+    const cMinX = clipBounds.minX;
+    const cMaxX = clipBounds.maxX;
+    const cMinY = clipBounds.minY;
+    const cMaxY = clipBounds.maxY;
+    if (
+      Number.isNaN(cMinX) ||
+      Number.isNaN(cMaxX) ||
+      Number.isNaN(cMinY) ||
+      Number.isNaN(cMaxY) ||
+      cMinX >= cMaxX ||
+      cMinY >= cMaxY
+    ) {
+      return;
     }
+    activeClipEnabled = true;
+    activeClipMinX = cMinX;
+    activeClipMaxX = cMaxX;
+    activeClipMinY = cMinY;
+    activeClipMaxY = cMaxY;
+  } else {
+    activeClipEnabled = false;
+  }
 
-    case 'pierce_slug': {
-      // 断脊: blazing heavy armor-piercing tungsten dart with long molten wake
-      const wakeLen = (isRedline ? 56 : 46) + (isCrit ? 10 : 0);
-      const bodyLen = Math.max(16, radius * 2.4);
-      const halfW = Math.max(3.6, radius * 0.72);
-      const wakeColor = lerpColorHex(0xe8903c, 0xfdce52, effFlash);
-      const wakeAlpha = lerp(0.78, 0.94, effFlash);
-      const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
-      const coreAlpha = lerp(0.92, 1.0, effFlash);
+  try {
+    const px = finiteOr(proj.x, 0);
+    const py = finiteOr(proj.y, 0);
+    const vx = finiteOr(proj.vx, 0);
+    const vy = finiteOr(proj.vy, -1);
+    const radius = Math.max(2, finiteOr(proj.radius, 5));
+    const delivery = resolveProjectileDelivery(proj);
+    const effFlash = effectiveFlash(flashVisible, flashIntensity);
+    const timeSec = finiteOr(timeMs, 0) * 0.001;
+    const isRedline = Boolean(proj.inRedline);
+    const isCrit = Boolean(proj.isCrit);
 
-      // Tapered molten wake flare behind tungsten dart
-      g.fillStyle(wakeColor, wakeAlpha);
-      g.fillTriangle(
-        px - dirX * wakeLen,
-        py - dirY * wakeLen,
-        px - dirX * 4 + perpX * (halfW * 1.35),
-        py - dirY * 4 + perpY * (halfW * 1.35),
-        px - dirX * 4 - perpX * (halfW * 1.35),
-        py - dirY * 4 - perpY * (halfW * 1.35),
-      );
-      // Heavy armored tungsten dart body + stabilizer fins
-      g.fillStyle(COLOR_CHASSIS_BRIGHT, 1);
-      fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyLen * 0.55, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
-      // Recessed dark central accelerator channel seating blazing tungsten spine at WCAG >= 7.8:1
-      fillThickLine(
-        g,
-        px - dirX * (bodyLen * 0.55),
-        py - dirY * (bodyLen * 0.55),
-        px + dirX * (bodyLen * 0.36),
-        py + dirY * (bodyLen * 0.36),
-        4.6,
-        COLOR_CHASSIS_DARK,
-        1,
-      );
-      // Sharp armor-piercing dart nosecone
-      g.fillStyle(coreColor, coreAlpha);
-      g.fillTriangle(
-        px + dirX * (bodyLen * 0.3) + perpX * halfW,
-        py + dirY * (bodyLen * 0.3) + perpY * halfW,
-        px + dirX * (bodyLen * 0.95),
-        py + dirY * (bodyLen * 0.95),
-        px + dirX * (bodyLen * 0.3) - perpX * halfW,
-        py + dirY * (bodyLen * 0.3) - perpY * halfW,
-      );
-      // Blazing internal tungsten spine
-      fillThickLine(
-        g,
-        px - dirX * (wakeLen * 0.55),
-        py - dirY * (wakeLen * 0.55),
-        px + dirX * (bodyLen * 0.75),
-        py + dirY * (bodyLen * 0.75),
-        3.0,
-        coreColor,
-        coreAlpha,
-      );
-      break;
-    }
+    const speed = Math.hypot(vx, vy);
+    const dirX = speed > 1e-4 ? vx / speed : 0;
+    const dirY = speed > 1e-4 ? vy / speed : -1;
+    const perpX = -dirY;
+    const perpY = dirX;
 
-    case 'breach_scatter': {
-      // 裂口: hot staggered buckshot ember shards
-      const glowColor = lerpColorHex(BURN_RIM_STEADY, THERMAL_WARM_FLASH, effFlash);
-      const glowAlpha = lerp(0.78, 0.94, effFlash);
-      const coreColor = lerpColorHex(0xf7c96e, 0xfff3c4, effFlash);
-      const coreAlpha = lerp(0.9, 1.0, effFlash);
-      const shardR = Math.max(4.5, radius * 0.95);
+    switch (delivery) {
+      case 'rapid_stream': {
+        // Crisp rapid autocannon tracer bolt
+        const tailLen = (isRedline ? 30 : 22) + (isCrit ? 6 : 0);
+        const outerColor = isRedline
+          ? lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_REDLINE_FLASH, effFlash)
+          : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
+        const outerAlpha = lerp(0.76, 0.94, effFlash);
+        const coreColor = lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
+        const coreAlpha = lerp(0.9, 1.0, effFlash);
 
-      // Short wide hot buckshot fan wake
-      g.fillStyle(glowColor, glowAlpha);
-      g.fillTriangle(
-        px - dirX * 16 + perpX * (shardR * 1.25),
-        py - dirY * 16 + perpY * (shardR * 1.25),
-        px + dirX * (shardR * 1.2),
-        py + dirY * (shardR * 1.2),
-        px - dirX * 16 - perpX * (shardR * 1.25),
-        py - dirY * 16 - perpY * (shardR * 1.25),
-      );
-      // Jagged primary buckshot diamond shard
-      g.fillStyle(coreColor, coreAlpha);
-      fillQuad(
-        g,
-        px + dirX * (shardR * 1.35),
-        py + dirY * (shardR * 1.35),
-        px + perpX * (shardR * 0.85),
-        py + perpY * (shardR * 0.85),
-        px - dirX * (shardR * 0.95),
-        py - dirY * (shardR * 0.95),
-        px - perpX * (shardR * 0.85),
-        py - perpY * (shardR * 0.85),
-      );
-      // Two staggered trailing hot slag splinters
-      const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
-      const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
-      const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
-      const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
-      g.fillStyle(glowColor, glowAlpha);
-      g.fillTriangle(
-        s1x + dirX * 3.8,
-        s1y + dirY * 3.8,
-        s1x - dirX * 3.0 + perpX * 2.2,
-        s1y - dirY * 3.0 + perpY * 2.2,
-        s1x - dirX * 3.0 - perpX * 2.2,
-        s1y - dirY * 3.0 - perpY * 2.2,
-      );
-      g.fillTriangle(
-        s2x + dirX * 3.5,
-        s2y + dirY * 3.5,
-        s2x - dirX * 2.8 + perpX * 2.0,
-        s2y - dirY * 2.8 + perpY * 2.0,
-        s2x - dirX * 2.8 - perpX * 2.0,
-        s2y - dirY * 2.8 - perpY * 2.0,
-      );
-      break;
-    }
-
-    case 'escalating_lance': {
-      // 贯灰: razor-thin cyan/amber-gold magnetic spear intensifying with piercedCount
-      const pierced = Math.max(0, Math.trunc(finiteOr(proj.piercedCount, 0)));
-      const ramp = clamp01(pierced / 5);
-      const spearLen = 34 + ramp * 22 + (isRedline ? 6 : 0);
-      const sheathW = 3.2 + ramp * 2.8;
-      const coreW = 1.6 + ramp * 1.4;
-
-      const outerSteady = lerpColorHex(LANCE_CYAN_STEADY, LANCE_GOLD_STEADY, ramp);
-      const outerFlash = lerpColorHex(LANCE_CYAN_FLASH, LANCE_GOLD_FLASH, ramp);
-      const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
-      const outerAlpha = lerp(0.78, 0.95, effFlash);
-
-      const coreSteady = lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, ramp);
-      const coreFlash = lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, ramp);
-      const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);
-      const coreAlpha = lerp(0.92, 1.0, effFlash);
-
-      // Long razor magnetic needle sheath
-      fillThickLine(
-        g,
-        px - dirX * spearLen,
-        py - dirY * spearLen,
-        px + dirX * 14,
-        py + dirY * 14,
-        sheathW,
-        outerColor,
-        outerAlpha,
-      );
-      // Needle spearhead triangle
-      g.fillStyle(coreColor, coreAlpha);
-      g.fillTriangle(
-        px + dirX * 8 + perpX * (sheathW * 0.72),
-        py + dirY * 8 + perpY * (sheathW * 0.72),
-        px + dirX * 20,
-        py + dirY * 20,
-        px + dirX * 8 - perpX * (sheathW * 0.72),
-        py + dirY * 8 - perpY * (sheathW * 0.72),
-      );
-      // Incandescent needle spine
-      fillThickLine(
-        g,
-        px - dirX * (spearLen * 0.8),
-        py - dirY * (spearLen * 0.8),
-        px + dirX * 16,
-        py + dirY * 16,
-        coreW,
-        coreColor,
-        coreAlpha,
-      );
-      // Escalating electrostatic penetration chevrons (1..3 rings as piercedCount climbs)
-      const chevronCount = Math.min(3, pierced);
-      for (let c = 0; c < chevronCount; c += 1) {
-        const back = 6 + c * 9;
-        const wing = 4.6 + ramp * 3.2 - c * 0.6;
-        const cxPt = px - dirX * back;
-        const cyPt = py - dirY * back;
         fillThickLine(
           g,
-          cxPt + dirX * 3.2,
-          cyPt + dirY * 3.2,
-          cxPt - dirX * 3.5 + perpX * wing,
-          cyPt - dirY * 3.5 + perpY * wing,
-          1.8,
+          px - dirX * tailLen,
+          py - dirY * tailLen,
+          px + dirX * (radius * 1.15),
+          py + dirY * (radius * 1.15),
+          isRedline ? 6.2 : 4.4,
           outerColor,
           outerAlpha,
         );
         fillThickLine(
           g,
-          cxPt + dirX * 3.2,
-          cyPt + dirY * 3.2,
-          cxPt - dirX * 3.5 - perpX * wing,
-          cyPt - dirY * 3.5 - perpY * wing,
-          1.8,
+          px - dirX * (tailLen * 0.58),
+          py - dirY * (tailLen * 0.58),
+          px + dirX * (radius * 1.25),
+          py + dirY * (radius * 1.25),
+          isRedline ? 3.2 : 2.3,
+          coreColor,
+          coreAlpha,
+        );
+        break;
+      }
+
+      case 'pierce_slug': {
+        // 断脊: blazing heavy armor-piercing tungsten dart with long molten wake
+        const wakeLen = (isRedline ? 56 : 46) + (isCrit ? 10 : 0);
+        const bodyLen = Math.max(16, radius * 2.4);
+        const halfW = Math.max(3.6, radius * 0.72);
+        const wakeColor = lerpColorHex(0xe8903c, 0xfdce52, effFlash);
+        const wakeAlpha = lerp(0.78, 0.94, effFlash);
+        const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
+        const coreAlpha = lerp(0.92, 1.0, effFlash);
+
+        // Tapered molten wake flare behind tungsten dart
+        g.fillStyle(wakeColor, wakeAlpha);
+        emitTriangle(
+          g,
+          px - dirX * wakeLen,
+          py - dirY * wakeLen,
+          px - dirX * 4 + perpX * (halfW * 1.35),
+          py - dirY * 4 + perpY * (halfW * 1.35),
+          px - dirX * 4 - perpX * (halfW * 1.35),
+          py - dirY * 4 - perpY * (halfW * 1.35),
+        );
+        // Heavy armored tungsten dart body + stabilizer fins
+        g.fillStyle(COLOR_CHASSIS_BRIGHT, 1);
+        fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyLen * 0.55, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
+        // Recessed dark central accelerator channel seating blazing tungsten spine at WCAG >= 7.8:1
+        fillThickLine(
+          g,
+          px - dirX * (bodyLen * 0.55),
+          py - dirY * (bodyLen * 0.55),
+          px + dirX * (bodyLen * 0.36),
+          py + dirY * (bodyLen * 0.36),
+          4.6,
+          COLOR_CHASSIS_DARK,
+          1,
+        );
+        // Sharp armor-piercing dart nosecone
+        g.fillStyle(coreColor, coreAlpha);
+        emitTriangle(
+          g,
+          px + dirX * (bodyLen * 0.3) + perpX * halfW,
+          py + dirY * (bodyLen * 0.3) + perpY * halfW,
+          px + dirX * (bodyLen * 0.95),
+          py + dirY * (bodyLen * 0.95),
+          px + dirX * (bodyLen * 0.3) - perpX * halfW,
+          py + dirY * (bodyLen * 0.3) - perpY * halfW,
+        );
+        // Blazing internal tungsten spine
+        fillThickLine(
+          g,
+          px - dirX * (wakeLen * 0.55),
+          py - dirY * (wakeLen * 0.55),
+          px + dirX * (bodyLen * 0.75),
+          py + dirY * (bodyLen * 0.75),
+          3.0,
+          coreColor,
+          coreAlpha,
+        );
+        break;
+      }
+
+      case 'breach_scatter': {
+        // 裂口: hot staggered buckshot ember shards
+        const glowColor = lerpColorHex(BURN_RIM_STEADY, THERMAL_WARM_FLASH, effFlash);
+        const glowAlpha = lerp(0.78, 0.94, effFlash);
+        const coreColor = lerpColorHex(0xf7c96e, 0xfff3c4, effFlash);
+        const coreAlpha = lerp(0.9, 1.0, effFlash);
+        const shardR = Math.max(4.5, radius * 0.95);
+
+        // Short wide hot buckshot fan wake
+        g.fillStyle(glowColor, glowAlpha);
+        emitTriangle(
+          g,
+          px - dirX * 16 + perpX * (shardR * 1.25),
+          py - dirY * 16 + perpY * (shardR * 1.25),
+          px + dirX * (shardR * 1.2),
+          py + dirY * (shardR * 1.2),
+          px - dirX * 16 - perpX * (shardR * 1.25),
+          py - dirY * 16 - perpY * (shardR * 1.25),
+        );
+        // Jagged primary buckshot diamond shard
+        g.fillStyle(coreColor, coreAlpha);
+        fillQuad(
+          g,
+          px + dirX * (shardR * 1.35),
+          py + dirY * (shardR * 1.35),
+          px + perpX * (shardR * 0.85),
+          py + perpY * (shardR * 0.85),
+          px - dirX * (shardR * 0.95),
+          py - dirY * (shardR * 0.95),
+          px - perpX * (shardR * 0.85),
+          py - perpY * (shardR * 0.85),
+        );
+        // Two staggered trailing hot slag splinters
+        const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
+        const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
+        const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
+        const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
+        g.fillStyle(glowColor, glowAlpha);
+        emitTriangle(
+          g,
+          s1x + dirX * 3.8,
+          s1y + dirY * 3.8,
+          s1x - dirX * 3.0 + perpX * 2.2,
+          s1y - dirY * 3.0 + perpY * 2.2,
+          s1x - dirX * 3.0 - perpX * 2.2,
+          s1y - dirY * 3.0 - perpY * 2.2,
+        );
+        emitTriangle(
+          g,
+          s2x + dirX * 3.5,
+          s2y + dirY * 3.5,
+          s2x - dirX * 2.8 + perpX * 2.0,
+          s2y - dirY * 2.8 + perpY * 2.0,
+          s2x - dirX * 2.8 - perpX * 2.0,
+          s2y - dirY * 2.8 - perpY * 2.0,
+        );
+        break;
+      }
+
+      case 'escalating_lance': {
+        // 贯灰: razor-thin cyan/amber-gold magnetic spear intensifying with piercedCount
+        const pierced = Math.max(0, Math.trunc(finiteOr(proj.piercedCount, 0)));
+        const ramp = clamp01(pierced / 5);
+        const spearLen = 34 + ramp * 22 + (isRedline ? 6 : 0);
+        const sheathW = 3.2 + ramp * 2.8;
+        const coreW = 1.6 + ramp * 1.4;
+
+        const outerSteady = lerpColorHex(LANCE_CYAN_STEADY, LANCE_GOLD_STEADY, ramp);
+        const outerFlash = lerpColorHex(LANCE_CYAN_FLASH, LANCE_GOLD_FLASH, ramp);
+        const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
+        const outerAlpha = lerp(0.78, 0.95, effFlash);
+
+        const coreSteady = lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, ramp);
+        const coreFlash = lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, ramp);
+        const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);
+        const coreAlpha = lerp(0.92, 1.0, effFlash);
+
+        // Long razor magnetic needle sheath
+        fillThickLine(
+          g,
+          px - dirX * spearLen,
+          py - dirY * spearLen,
+          px + dirX * 14,
+          py + dirY * 14,
+          sheathW,
           outerColor,
           outerAlpha,
         );
-      }
-      break;
-    }
-
-    case 'delayed_mortar': {
-      // 余烬: ground impact reticle showing exact blastRadius + parabolic arcing mortar shell
-      const progress = resolveMortarProgress(proj);
-      const blastR = Math.max(12, finiteOr(proj.blastRadius, Math.max(radius * 3, 52)));
-      const targetX = finiteOr(proj.targetX, px);
-      const targetY = finiteOr(proj.targetY, py);
-
-      const pulse01 =
-        effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * MORTAR_RETICLE_PULSE_HZ) : 0;
-      const reticleColor = lerpColorHex(MORTAR_RETICLE_STEADY, MORTAR_RETICLE_FLASH, effFlash);
-      const reticleAlpha = clamp(0.78 + (0.08 + 0.1 * pulse01) * effFlash, 0.78, 0.96);
-      const innerReticleAlpha = clamp(0.74 + (0.08 + 0.1 * pulse01) * effFlash, 0.74, 0.94);
-
-      // 1. Ground impact blastRadius reticle (precomputed polygon segments, ZERO arc/strokeCircle)
-      g.fillStyle(reticleColor, reticleAlpha);
-      fillPolyRing(g, targetX, targetY, blastR, 2.8, UNIT_CIRCLE_20, 2);
-
-      // Shrinking fuse-countdown inner ring converging toward detonation center
-      const countdownR = Math.max(4, blastR * (1 - progress * 0.85));
-      g.fillStyle(reticleColor, innerReticleAlpha);
-      fillPolyRing(g, targetX, targetY, countdownR, 2.0, UNIT_CIRCLE_16, 1);
-
-      // 4 cardinal crosshair bracket ticks at exact blastRadius perimeter
-      const tickIn = Math.max(2, blastR - 7);
-      const tickOut = blastR + 4;
-      fillThickLine(g, targetX + tickIn, targetY, targetX + tickOut, targetY, 2.2, reticleColor, reticleAlpha);
-      fillThickLine(g, targetX - tickIn, targetY, targetX - tickOut, targetY, 2.2, reticleColor, reticleAlpha);
-      fillThickLine(g, targetX, targetY + tickIn, targetX, targetY + tickOut, 2.2, reticleColor, reticleAlpha);
-      fillThickLine(g, targetX, targetY - tickIn, targetX, targetY - tickOut, 2.2, reticleColor, reticleAlpha);
-
-      // 2. Parabolic arcing mortar shell (scales up at mid-arc via sin(pi * progress))
-      const arcLift = Math.sin(Math.PI * progress);
-      const shellScale = 1 + 0.48 * arcLift;
-      const shellR = Math.max(5.5, radius * 0.95) * shellScale;
-      const shadowOffsetY = arcLift * 14;
-
-      // Ground drop-shadow indicating height above asphalt
-      g.fillStyle(COLOR_CHASSIS_DARK, 0.42);
-      fillPolyDisk(g, px, py + shadowOffsetY, shellR * 0.78, UNIT_CIRCLE_8);
-
-      // Rear stabilizer fins
-      g.fillStyle(COLOR_CHASSIS_TRIM, 1);
-      g.fillTriangle(
-        px - dirX * (shellR * 1.45) + perpX * (shellR * 0.92),
-        py - dirY * (shellR * 1.45) + perpY * (shellR * 0.92),
-        px - dirX * (shellR * 0.4),
-        py - dirY * (shellR * 0.4),
-        px - dirX * (shellR * 1.45) - perpX * (shellR * 0.92),
-        py - dirY * (shellR * 1.45) - perpY * (shellR * 0.92),
-      );
-      // Heavy mortar bomb casing + dark recessed nose collar (WCAG >= 5.5:1 under glowing warhead cap)
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillPolyDisk(g, px, py, shellR + 1.2, UNIT_CIRCLE_12);
-      g.fillStyle(COLOR_CHASSIS_MID, 1);
-      fillPolyDisk(g, px, py, shellR, UNIT_CIRCLE_12);
-      const warheadX = px + dirX * (shellR * 0.28);
-      const warheadY = py + dirY * (shellR * 0.28);
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillPolyDisk(g, warheadX, warheadY, shellR * 0.66, UNIT_CIRCLE_8);
-      // Glowing incandescent incendiary warhead cap
-      g.fillStyle(reticleColor, clamp(0.84 + 0.14 * effFlash, 0.84, 0.98));
-      fillPolyDisk(g, warheadX, warheadY, shellR * 0.5, UNIT_CIRCLE_8);
-      break;
-    }
-
-    case 'returning_blade': {
-      // 折潮: rotating 4-tooth industrial sawblade spinning rapidly with timeMs,
-      // glowing visibly hotter (1.34x sweep boost) during 'hover' and 'return' phases
-      const phase = resolveBladePhase(proj);
-      const isHotPhase = phase === 'hover' || phase === 'return';
-      const spinRateRadPerMs = isHotPhase ? 0.028 : 0.016;
-      const spinAngle = finiteOr(timeMs, 0) * spinRateRadPerMs;
-
-      const bladeR = Math.max(9.5, radius * (isHotPhase ? 1.24 : 1.05));
-      const rimColor = isHotPhase
-        ? lerpColorHex(BLADE_HOT_STEADY, BLADE_HOT_FLASH, effFlash)
-        : lerpColorHex(BLADE_OUTBOUND_STEADY, BLADE_OUTBOUND_FLASH, effFlash);
-      const rimAlpha = isHotPhase
-        ? lerp(0.84, 0.98, effFlash)
-        : lerp(0.74, 0.88, effFlash);
-      const hubFill = isHotPhase
-        ? lerpColorHex(COLOR_CHASSIS_STEEL, BLADE_HOT_STEADY, 0.45)
-        : COLOR_CHASSIS_STEEL;
-
-      // Outer kinetic cutting-arc glow ring
-      g.fillStyle(rimColor, rimAlpha);
-      fillPolyRing(g, px, py, bladeR + (isHotPhase ? 2.8 : 1.4), isHotPhase ? 3.2 : 2.0, UNIT_CIRCLE_16);
-
-      // 4 swept industrial sawblade teeth rotating rapidly
-      const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
-      const toothInnerR = bladeR * 0.64;
-      g.fillStyle(rimColor, rimAlpha);
-      for (let t = 0; t < 4; t += 1) {
-        const a0 = spinAngle + t * (Math.PI * 0.5);
-        const aTip = a0 + 0.22;
-        const aBack = a0 + 0.72;
-        g.fillTriangle(
-          px + Math.cos(a0) * toothInnerR,
-          py + Math.sin(a0) * toothInnerR,
-          px + Math.cos(aTip) * toothOuterR,
-          py + Math.sin(aTip) * toothOuterR,
-          px + Math.cos(aBack) * toothInnerR,
-          py + Math.sin(aBack) * toothInnerR,
+        // Needle spearhead triangle
+        g.fillStyle(coreColor, coreAlpha);
+        emitTriangle(
+          g,
+          px + dirX * 8 + perpX * (sheathW * 0.72),
+          py + dirY * 8 + perpY * (sheathW * 0.72),
+          px + dirX * 20,
+          py + dirY * 20,
+          px + dirX * 8 - perpX * (sheathW * 0.72),
+          py + dirY * 8 - perpY * (sheathW * 0.72),
         );
+        // Incandescent needle spine
+        fillThickLine(
+          g,
+          px - dirX * (spearLen * 0.8),
+          py - dirY * (spearLen * 0.8),
+          px + dirX * 16,
+          py + dirY * 16,
+          coreW,
+          coreColor,
+          coreAlpha,
+        );
+        // Escalating electrostatic penetration chevrons (1..3 rings as piercedCount climbs)
+        const chevronCount = Math.min(3, pierced);
+        for (let c = 0; c < chevronCount; c += 1) {
+          const back = 6 + c * 9;
+          const wing = 4.6 + ramp * 3.2 - c * 0.6;
+          const cxPt = px - dirX * back;
+          const cyPt = py - dirY * back;
+          fillThickLine(
+            g,
+            cxPt + dirX * 3.2,
+            cyPt + dirY * 3.2,
+            cxPt - dirX * 3.5 + perpX * wing,
+            cyPt - dirY * 3.5 + perpY * wing,
+            1.8,
+            outerColor,
+            outerAlpha,
+          );
+          fillThickLine(
+            g,
+            cxPt + dirX * 3.2,
+            cyPt + dirY * 3.2,
+            cxPt - dirX * 3.5 - perpX * wing,
+            cyPt - dirY * 3.5 - perpY * wing,
+            1.8,
+            outerColor,
+            outerAlpha,
+          );
+        }
+        break;
       }
 
-      // Octagonal metallic saw disc body + dark recessed thermal groove (WCAG >= 5.0:1) + central dark arbor cutout
-      g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
-      fillPolyDisk(g, px, py, bladeR * 0.78 + 1.0, UNIT_CIRCLE_8);
-      g.fillStyle(hubFill, 1);
-      fillPolyDisk(g, px, py, bladeR * 0.78, UNIT_CIRCLE_8);
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 3.8 : 3.0, UNIT_CIRCLE_8);
-      g.fillStyle(rimColor, rimAlpha);
-      fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 2.2 : 1.5, UNIT_CIRCLE_8);
-      g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillPolyDisk(g, px, py, bladeR * 0.26, UNIT_CIRCLE_8);
-      break;
+      case 'delayed_mortar': {
+        // 余烬: ground impact reticle showing exact blastRadius + parabolic arcing mortar shell
+        const progress = resolveMortarProgress(proj);
+        const blastR = Math.max(12, finiteOr(proj.blastRadius, Math.max(radius * 3, 52)));
+        const targetX = finiteOr(proj.targetX, px);
+        const targetY = finiteOr(proj.targetY, py);
+
+        const pulse01 =
+          effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * MORTAR_RETICLE_PULSE_HZ) : 0;
+        const reticleColor = lerpColorHex(MORTAR_RETICLE_STEADY, MORTAR_RETICLE_FLASH, effFlash);
+        const reticleAlpha = clamp(0.78 + (0.08 + 0.1 * pulse01) * effFlash, 0.78, 0.96);
+        const innerReticleAlpha = clamp(0.74 + (0.08 + 0.1 * pulse01) * effFlash, 0.74, 0.94);
+
+        // 1. Ground impact blastRadius reticle (precomputed polygon segments, ZERO arc/strokeCircle)
+        g.fillStyle(reticleColor, reticleAlpha);
+        fillPolyRing(g, targetX, targetY, blastR, 2.8, UNIT_CIRCLE_20, 2);
+
+        // Shrinking fuse-countdown inner ring converging toward detonation center
+        const countdownR = Math.max(4, blastR * (1 - progress * 0.85));
+        g.fillStyle(reticleColor, innerReticleAlpha);
+        fillPolyRing(g, targetX, targetY, countdownR, 2.0, UNIT_CIRCLE_16, 1);
+
+        // 4 cardinal crosshair bracket ticks at exact blastRadius perimeter
+        const tickIn = Math.max(2, blastR - 7);
+        const tickOut = blastR + 4;
+        fillThickLine(g, targetX + tickIn, targetY, targetX + tickOut, targetY, 2.2, reticleColor, reticleAlpha);
+        fillThickLine(g, targetX - tickIn, targetY, targetX - tickOut, targetY, 2.2, reticleColor, reticleAlpha);
+        fillThickLine(g, targetX, targetY + tickIn, targetX, targetY + tickOut, 2.2, reticleColor, reticleAlpha);
+        fillThickLine(g, targetX, targetY - tickIn, targetX, targetY - tickOut, 2.2, reticleColor, reticleAlpha);
+
+        // 2. Parabolic arcing mortar shell (scales up at mid-arc via sin(pi * progress))
+        const arcLift = Math.sin(Math.PI * progress);
+        const shellScale = 1 + 0.48 * arcLift;
+        const shellR = Math.max(5.5, radius * 0.95) * shellScale;
+        const shadowOffsetY = arcLift * 14;
+
+        // Ground drop-shadow indicating height above asphalt
+        g.fillStyle(COLOR_CHASSIS_DARK, 0.42);
+        fillPolyDisk(g, px, py + shadowOffsetY, shellR * 0.78, UNIT_CIRCLE_8);
+
+        // Rear stabilizer fins
+        g.fillStyle(COLOR_CHASSIS_TRIM, 1);
+        emitTriangle(
+          g,
+          px - dirX * (shellR * 1.45) + perpX * (shellR * 0.92),
+          py - dirY * (shellR * 1.45) + perpY * (shellR * 0.92),
+          px - dirX * (shellR * 0.4),
+          py - dirY * (shellR * 0.4),
+          px - dirX * (shellR * 1.45) - perpX * (shellR * 0.92),
+          py - dirY * (shellR * 1.45) - perpY * (shellR * 0.92),
+        );
+        // Heavy mortar bomb casing + dark recessed nose collar (WCAG >= 5.5:1 under glowing warhead cap)
+        g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        fillPolyDisk(g, px, py, shellR + 1.2, UNIT_CIRCLE_12);
+        g.fillStyle(COLOR_CHASSIS_MID, 1);
+        fillPolyDisk(g, px, py, shellR, UNIT_CIRCLE_12);
+        const warheadX = px + dirX * (shellR * 0.28);
+        const warheadY = py + dirY * (shellR * 0.28);
+        g.fillStyle(COLOR_CHASSIS_DARK, 1);
+        fillPolyDisk(g, warheadX, warheadY, shellR * 0.66, UNIT_CIRCLE_8);
+        // Glowing incandescent incendiary warhead cap
+        g.fillStyle(reticleColor, clamp(0.84 + 0.14 * effFlash, 0.84, 0.98));
+        fillPolyDisk(g, warheadX, warheadY, shellR * 0.5, UNIT_CIRCLE_8);
+        break;
+      }
+
+      case 'returning_blade': {
+        // 折潮: rotating 4-tooth industrial sawblade spinning rapidly with timeMs,
+        // glowing visibly hotter (1.34x sweep boost) during 'hover' and 'return' phases
+        const phase = resolveBladePhase(proj);
+        const isHotPhase = phase === 'hover' || phase === 'return';
+        const spinRateRadPerMs = isHotPhase ? 0.028 : 0.016;
+        const spinAngle = finiteOr(timeMs, 0) * spinRateRadPerMs;
+
+        const bladeR = Math.max(9.5, radius * (isHotPhase ? 1.24 : 1.05));
+        const rimColor = isHotPhase
+          ? lerpColorHex(BLADE_HOT_STEADY, BLADE_HOT_FLASH, effFlash)
+          : lerpColorHex(BLADE_OUTBOUND_STEADY, BLADE_OUTBOUND_FLASH, effFlash);
+        const rimAlpha = isHotPhase
+          ? lerp(0.84, 0.98, effFlash)
+          : lerp(0.74, 0.88, effFlash);
+        const hubFill = isHotPhase
+          ? lerpColorHex(COLOR_CHASSIS_STEEL, BLADE_HOT_STEADY, 0.45)
+          : COLOR_CHASSIS_STEEL;
+
+        // Outer kinetic cutting-arc glow ring
+        g.fillStyle(rimColor, rimAlpha);
+        fillPolyRing(g, px, py, bladeR + (isHotPhase ? 2.8 : 1.4), isHotPhase ? 3.2 : 2.0, UNIT_CIRCLE_16);
+
+        // 4 swept industrial sawblade teeth rotating rapidly
+        const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
+        const toothInnerR = bladeR * 0.64;
+        g.fillStyle(rimColor, rimAlpha);
+        for (let t = 0; t < 4; t += 1) {
+          const a0 = spinAngle + t * (Math.PI * 0.5);
+          const aTip = a0 + 0.22;
+          const aBack = a0 + 0.72;
+          emitTriangle(
+            g,
+            px + Math.cos(a0) * toothInnerR,
+            py + Math.sin(a0) * toothInnerR,
+            px + Math.cos(aTip) * toothOuterR,
+            py + Math.sin(aTip) * toothOuterR,
+            px + Math.cos(aBack) * toothInnerR,
+            py + Math.sin(aBack) * toothInnerR,
+          );
+        }
+
+        // Octagonal metallic saw disc body + dark recessed thermal groove (WCAG >= 5.0:1) + central dark arbor cutout
+        g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        fillPolyDisk(g, px, py, bladeR * 0.78 + 1.0, UNIT_CIRCLE_8);
+        g.fillStyle(hubFill, 1);
+        fillPolyDisk(g, px, py, bladeR * 0.78, UNIT_CIRCLE_8);
+        g.fillStyle(COLOR_CHASSIS_DARK, 1);
+        fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 3.8 : 3.0, UNIT_CIRCLE_8);
+        g.fillStyle(rimColor, rimAlpha);
+        fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 2.2 : 1.5, UNIT_CIRCLE_8);
+        g.fillStyle(COLOR_CHASSIS_DARK, 1);
+        fillPolyDisk(g, px, py, bladeR * 0.26, UNIT_CIRCLE_8);
+        break;
+      }
     }
+  } finally {
+    activeClipEnabled = prevClipEnabled;
+    activeClipMinX = prevClipMinX;
+    activeClipMaxX = prevClipMaxX;
+    activeClipMinY = prevClipMinY;
+    activeClipMaxY = prevClipMaxY;
   }
 }
 
@@ -1421,6 +1755,7 @@ export function drawBurnZone(
   flashVisible: boolean,
   flashIntensity: number,
   timeMs: number,
+  clipBounds?: TurretClipBounds,
 ): void {
   const x = finiteOr(zone.x, 0);
   const y = finiteOr(zone.y, 0);
@@ -1429,149 +1764,191 @@ export function drawBurnZone(
     return;
   }
 
-  const tone = fillBurnZoneVisualTone(
-    burnZoneToneScratch,
-    zone.remainingTicks,
-    zone.maxTicks,
-    flashVisible,
-    flashIntensity,
-    timeMs,
-  );
-  if (tone.fade <= 0) {
-    return;
+  const prevClipEnabled = activeClipEnabled;
+  const prevClipMinX = activeClipMinX;
+  const prevClipMaxX = activeClipMaxX;
+  const prevClipMinY = activeClipMinY;
+  const prevClipMaxY = activeClipMaxY;
+  if (clipBounds !== undefined) {
+    const cMinX = clipBounds.minX;
+    const cMaxX = clipBounds.maxX;
+    const cMinY = clipBounds.minY;
+    const cMaxY = clipBounds.maxY;
+    if (
+      Number.isNaN(cMinX) ||
+      Number.isNaN(cMaxX) ||
+      Number.isNaN(cMinY) ||
+      Number.isNaN(cMaxY) ||
+      cMinX >= cMaxX ||
+      cMinY >= cMaxY ||
+      x + radius <= cMinX ||
+      x - radius >= cMaxX ||
+      y + radius <= cMinY ||
+      y - radius >= cMaxY
+    ) {
+      return;
+    }
+    activeClipEnabled = true;
+    activeClipMinX = cMinX;
+    activeClipMaxX = cMaxX;
+    activeClipMinY = cMinY;
+    activeClipMaxY = cMaxY;
+  } else {
+    activeClipEnabled = false;
   }
 
-  const timeSec = finiteOr(timeMs, 0) * 0.001;
-  const effFlash = effectiveFlash(flashVisible, flashIntensity);
-  const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ) : 0;
-  const seedBase = x * 0.013 + y * 0.007;
-  const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
-
-  // 1. Dark charred scorch crater base (pure precomputed polygon triangle fan)
-  g.fillStyle(BURN_CHAR_OUTER, 0.56 * tone.fade);
-  fillPolyDisk(g, x, y, radius, UNIT_CIRCLE_16);
-  g.fillStyle(BURN_CHAR_INNER, 0.44 * tone.fade);
-  fillPolyDisk(g, x, y, radius * 0.72, UNIT_CIRCLE_12);
-
-  // 2. Soft warm molten-ember inner ring (r * 0.56, monotonic <= 0.14 Flash-OFF / <= 0.24 Flash-ON)
-  const innerRingAlpha = clamp((0.14 + (0.06 + 0.04 * pulse01) * effFlash) * tone.fade, 0, 0.24);
-  const innerRingW = Math.min(Math.max(2.4, radius * 0.085), radius * 0.44);
-  g.fillStyle(tone.rimColor, innerRingAlpha);
-  fillPolyRing(g, x, y, radius * 0.56, innerRingW, UNIT_CIRCLE_16);
-
-  // 3. Four staggered asymmetric kinked 2-segment slag fracture veins (r * 0.15..0.68, dark recess + molten ember core)
-  const recessAlpha = 0.86 * tone.fade;
-  const veinCoreAlpha = tone.rimAlpha * 0.92;
-  const veinTipAlpha = tone.rimAlpha * 0.86;
-  const maxVeinW = radius * 0.62;
-  for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
-    const off = v * 7;
-    const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
-    const r0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
-    const r1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
-    const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
-    const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
-    const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
-    const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
-    const recessW1 = Math.min(coreW + 2.2, maxVeinW);
-    const recessW2 = Math.min(coreW + 1.8, maxVeinW);
-
-    const p0x = x + Math.cos(baseAngle) * r0;
-    const p0y = y + Math.sin(baseAngle) * r0;
-    const p1x = x + Math.cos(a1) * r1;
-    const p1y = y + Math.sin(a1) * r1;
-    const p2x = x + Math.cos(a2) * r2;
-    const p2y = y + Math.sin(a2) * r2;
-
-    // Dark scorched fracture recess backing
-    fillThickLine(g, p0x, p0y, p1x, p1y, recessW1, BURN_CHAR_OUTER, recessAlpha);
-    fillThickLine(g, p1x, p1y, p2x, p2y, recessW2, BURN_CHAR_OUTER, recessAlpha);
-    // Glowing molten ember fracture core
-    fillThickLine(g, p0x, p0y, p1x, p1y, coreW, tone.rimColor, veinCoreAlpha);
-    fillThickLine(g, p1x, p1y, p2x, p2y, coreW * 0.78, tone.fleckColor, veinTipAlpha);
-  }
-
-  // 4. Pulsing jagged WCAG-safe outer ember rim (bounded strictly inside radius for all radius > 0) + crackling inner ember highlights
-  const outerRimW = Math.min(3.2, radius * 0.45);
-  const outerRimR = Math.max(outerRimW * 0.5, radius - outerRimW * 0.5);
-  g.fillStyle(tone.rimColor, tone.rimAlpha);
-  fillPolyRing(g, x, y, outerRimR, outerRimW, BURN_JAGGED_RING_16);
-  const innerRimW = Math.min(1.6, radius * 0.24);
-  const innerRimR = Math.min(radius * 0.86, Math.max(innerRimW * 0.5, radius - innerRimW * 0.5));
-  g.fillStyle(tone.fleckColor, tone.rimAlpha * 0.84);
-  fillPolyRing(g, x, y, innerRimR, innerRimW, BURN_JAGGED_RING_16, 2);
-
-  // 5. Five tiny orbiting/flickering ember sparks (< 2.0 Hz flicker, Flash-OFF steady, WCAG >= 3.0:1)
-  const maxOrbitSparkSize = radius * 0.24;
-  for (let k = 0; k < BURN_ZONE_ORBIT_SPARK_COUNT; k += 1) {
-    const off = k * 5;
-    const orbAngle =
-      craterRot + BURN_ORBIT_SPARK_TABLE[off]! + timeSec * BURN_ORBIT_SPARK_TABLE[off + 2]!;
-    const orbR = radius * BURN_ORBIT_SPARK_TABLE[off + 1]!;
-    const sparkHz = BURN_ORBIT_SPARK_TABLE[off + 3]!;
-    const sparkFlicker01 =
-      effFlash > 0
-        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * sparkHz + seedBase * 3.7 + k * 1.9)
-        : 0;
-    const sparkSize = Math.min(
-      BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01),
-      maxOrbitSparkSize,
+  try {
+    const tone = fillBurnZoneVisualTone(
+      burnZoneToneScratch,
+      zone.remainingTicks,
+      zone.maxTicks,
+      flashVisible,
+      flashIntensity,
+      timeMs,
     );
-    const sparkAlpha = clamp(
-      (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
-      0,
-      0.96,
-    );
-    const sx = x + Math.cos(orbAngle) * orbR;
-    const sy = y + Math.sin(orbAngle) * orbR * 0.88;
+    if (tone.fade <= 0) {
+      return;
+    }
 
-    g.fillStyle(tone.fleckColor, sparkAlpha);
-    fillQuad(
-      g,
-      sx,
-      sy - sparkSize,
-      sx + sparkSize * 0.85,
-      sy,
-      sx,
-      sy + sparkSize,
-      sx - sparkSize * 0.85,
-      sy,
-    );
-  }
+    const timeSec = finiteOr(timeMs, 0) * 0.001;
+    const effFlash = effectiveFlash(flashVisible, flashIntensity);
+    const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ) : 0;
+    const seedBase = x * 0.013 + y * 0.007;
+    const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
 
-  // 6. Deterministic rising ember flecks (triangle sparks drifting upward, clamped inside radius, WCAG >= 3.0:1)
-  const maxFleckSize = radius * 0.25;
-  const maxFleckSway = Math.min(3.5, radius * 0.15);
-  for (let i = 0; i < BURN_ZONE_FLECK_COUNT; i += 1) {
-    const phaseRaw = seedBase + (i + 0.5) * GOLDEN_RATIO_CONJUGATE + timeSec * (0.45 + (i % 3) * 0.14);
-    const cycle = phaseRaw - Math.floor(phaseRaw);
-    const angle = (i * 2.3999632 + seedBase * 5.1) % TWO_PI;
-    const radialDist = radius * (0.18 + ((i * 7) % 10) * 0.068);
-    const env = Math.sin(cycle * Math.PI);
-    const size = Math.min((2.4 + (i % 3) * 0.7) * (0.65 + 0.35 * env), maxFleckSize);
-    const padX = size * 0.85;
-    const padTop = size * 1.25;
-    const padBottom = size * 0.65;
-    const fx = clamp(
-      x + Math.cos(angle) * radialDist + Math.sin(cycle * TWO_PI + i) * maxFleckSway,
-      x - radius + padX,
-      x + radius - padX,
-    );
-    const fy = clamp(
-      y + Math.sin(angle) * radialDist * 0.75 - cycle * Math.min(28, radius * 0.46),
-      y - radius + padTop,
-      y + radius - padBottom,
-    );
-    const fleckAlpha = tone.fleckAlpha * (0.74 + 0.26 * env);
+    // 1. Dark charred scorch crater base (pure precomputed polygon triangle fan)
+    g.fillStyle(BURN_CHAR_OUTER, 0.56 * tone.fade);
+    fillPolyDisk(g, x, y, radius, UNIT_CIRCLE_16);
+    g.fillStyle(BURN_CHAR_INNER, 0.44 * tone.fade);
+    fillPolyDisk(g, x, y, radius * 0.72, UNIT_CIRCLE_12);
 
-    g.fillStyle(tone.fleckColor, fleckAlpha);
-    g.fillTriangle(
-      fx,
-      fy - padTop,
-      fx + padX,
-      fy + padBottom,
-      fx - padX,
-      fy + padBottom,
-    );
+    // 2. Soft warm molten-ember inner ring (r * 0.56, monotonic <= 0.14 Flash-OFF / <= 0.24 Flash-ON)
+    const innerRingAlpha = clamp((0.14 + (0.06 + 0.04 * pulse01) * effFlash) * tone.fade, 0, 0.24);
+    const innerRingW = Math.min(Math.max(2.4, radius * 0.085), radius * 0.44);
+    g.fillStyle(tone.rimColor, innerRingAlpha);
+    fillPolyRing(g, x, y, radius * 0.56, innerRingW, UNIT_CIRCLE_16);
+
+    // 3. Four staggered asymmetric kinked 2-segment slag fracture veins (r * 0.15..0.68, dark recess + molten ember core)
+    const recessAlpha = 0.86 * tone.fade;
+    const veinCoreAlpha = tone.rimAlpha * 0.92;
+    const veinTipAlpha = tone.rimAlpha * 0.86;
+    const maxVeinW = radius * 0.62;
+    for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+      const off = v * 7;
+      const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
+      const r0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
+      const r1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
+      const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
+      const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
+      const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
+      const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
+      const recessW1 = Math.min(coreW + 2.2, maxVeinW);
+      const recessW2 = Math.min(coreW + 1.8, maxVeinW);
+
+      const p0x = x + Math.cos(baseAngle) * r0;
+      const p0y = y + Math.sin(baseAngle) * r0;
+      const p1x = x + Math.cos(a1) * r1;
+      const p1y = y + Math.sin(a1) * r1;
+      const p2x = x + Math.cos(a2) * r2;
+      const p2y = y + Math.sin(a2) * r2;
+
+      // Dark scorched fracture recess backing
+      fillThickLine(g, p0x, p0y, p1x, p1y, recessW1, BURN_CHAR_OUTER, recessAlpha);
+      fillThickLine(g, p1x, p1y, p2x, p2y, recessW2, BURN_CHAR_OUTER, recessAlpha);
+      // Glowing molten ember fracture core
+      fillThickLine(g, p0x, p0y, p1x, p1y, coreW, tone.rimColor, veinCoreAlpha);
+      fillThickLine(g, p1x, p1y, p2x, p2y, coreW * 0.78, tone.fleckColor, veinTipAlpha);
+    }
+
+    // 4. Pulsing jagged WCAG-safe outer ember rim (bounded strictly inside radius for all radius > 0) + crackling inner ember highlights
+    const outerRimW = Math.min(3.2, radius * 0.45);
+    const outerRimR = Math.max(outerRimW * 0.5, radius - outerRimW * 0.5);
+    g.fillStyle(tone.rimColor, tone.rimAlpha);
+    fillPolyRing(g, x, y, outerRimR, outerRimW, BURN_JAGGED_RING_16);
+    const innerRimW = Math.min(1.6, radius * 0.24);
+    const innerRimR = Math.min(radius * 0.86, Math.max(innerRimW * 0.5, radius - innerRimW * 0.5));
+    g.fillStyle(tone.fleckColor, tone.rimAlpha * 0.84);
+    fillPolyRing(g, x, y, innerRimR, innerRimW, BURN_JAGGED_RING_16, 2);
+
+    // 5. Five tiny orbiting/flickering ember sparks (< 2.0 Hz flicker, Flash-OFF steady, WCAG >= 3.0:1)
+    const maxOrbitSparkSize = radius * 0.24;
+    for (let k = 0; k < BURN_ZONE_ORBIT_SPARK_COUNT; k += 1) {
+      const off = k * 5;
+      const orbAngle =
+        craterRot + BURN_ORBIT_SPARK_TABLE[off]! + timeSec * BURN_ORBIT_SPARK_TABLE[off + 2]!;
+      const orbR = radius * BURN_ORBIT_SPARK_TABLE[off + 1]!;
+      const sparkHz = BURN_ORBIT_SPARK_TABLE[off + 3]!;
+      const sparkFlicker01 =
+        effFlash > 0
+          ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * sparkHz + seedBase * 3.7 + k * 1.9)
+          : 0;
+      const sparkSize = Math.min(
+        BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01),
+        maxOrbitSparkSize,
+      );
+      const sparkAlpha = clamp(
+        (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
+        0,
+        0.96,
+      );
+      const sx = x + Math.cos(orbAngle) * orbR;
+      const sy = y + Math.sin(orbAngle) * orbR * 0.88;
+
+      g.fillStyle(tone.fleckColor, sparkAlpha);
+      fillQuad(
+        g,
+        sx,
+        sy - sparkSize,
+        sx + sparkSize * 0.85,
+        sy,
+        sx,
+        sy + sparkSize,
+        sx - sparkSize * 0.85,
+        sy,
+      );
+    }
+
+    // 6. Deterministic rising ember flecks (triangle sparks drifting upward, clamped inside radius, WCAG >= 3.0:1)
+    const maxFleckSize = radius * 0.25;
+    const maxFleckSway = Math.min(3.5, radius * 0.15);
+    for (let i = 0; i < BURN_ZONE_FLECK_COUNT; i += 1) {
+      const phaseRaw = seedBase + (i + 0.5) * GOLDEN_RATIO_CONJUGATE + timeSec * (0.45 + (i % 3) * 0.14);
+      const cycle = phaseRaw - Math.floor(phaseRaw);
+      const angle = (i * 2.3999632 + seedBase * 5.1) % TWO_PI;
+      const radialDist = radius * (0.18 + ((i * 7) % 10) * 0.068);
+      const env = Math.sin(cycle * Math.PI);
+      const size = Math.min((2.4 + (i % 3) * 0.7) * (0.65 + 0.35 * env), maxFleckSize);
+      const padX = size * 0.85;
+      const padTop = size * 1.25;
+      const padBottom = size * 0.65;
+      const fx = clamp(
+        x + Math.cos(angle) * radialDist + Math.sin(cycle * TWO_PI + i) * maxFleckSway,
+        x - radius + padX,
+        x + radius - padX,
+      );
+      const fy = clamp(
+        y + Math.sin(angle) * radialDist * 0.75 - cycle * Math.min(28, radius * 0.46),
+        y - radius + padTop,
+        y + radius - padBottom,
+      );
+      const fleckAlpha = tone.fleckAlpha * (0.74 + 0.26 * env);
+
+      g.fillStyle(tone.fleckColor, fleckAlpha);
+      emitTriangle(
+        g,
+        fx,
+        fy - padTop,
+        fx + padX,
+        fy + padBottom,
+        fx - padX,
+        fy + padBottom,
+      );
+    }
+  } finally {
+    activeClipEnabled = prevClipEnabled;
+    activeClipMinX = prevClipMinX;
+    activeClipMaxX = prevClipMaxX;
+    activeClipMinY = prevClipMinY;
+    activeClipMaxY = prevClipMaxY;
   }
 }

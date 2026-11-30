@@ -135,6 +135,7 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, ts.bossWarningTicksLeft);
   h = hashString(h, ts.bossWarningName);
   h = hashBool(h, ts.bossWarningEmitted);
+  h = hashBool(h, ts.hasFiredInTide === true);
   h = hashInt32(h, ts.pendingSpawns.length);
   for (let i = 0; i < ts.pendingSpawns.length; i += 1) {
     const p = ts.pendingSpawns[i]!;
@@ -160,6 +161,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.spec.escortDamageReduction ?? 0);
     h = hashFloat64(h, p.spec.shieldTetherReduction ?? 0);
     h = hashInt32(h, p.spec.shieldTetherMaxLinks ?? 0);
+    h = hashFloat64(h, p.spec.chargeInterruptThresholdRatio ?? 0);
     h = hashString(h, p.spec.splitIntoId ?? '');
     h = hashInt32(h, p.spec.splitCount ?? 0);
     h = hashFloat64(h, p.spec.attackCooldownSec ?? 0);
@@ -215,6 +217,9 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.telegraphTicksLeft ?? 0);
     h = hashInt32(h, a.telegraphTotalTicks ?? 0);
     h = hashFloat64(h, a.telegraphDamageTaken ?? 0);
+    h = hashFloat64(h, a.chargeInterruptThresholdRatio ?? 0);
+    h = hashInt32(h, a.chargeInterruptStaggerTicks ?? 0);
+    h = hashFloat64(h, a.chargeInterruptPushbackPx ?? 0);
     h = hashInt32(h, a.surgeTicksLeft ?? 0);
     h = hashInt32(h, a.summonCooldownTicks ?? 0);
     h = hashInt32(h, a.summonedInPhaseCount ?? 0);
@@ -261,6 +266,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, p.piercedCount);
     h = hashInt32(h, p.bouncesLeft);
     h = hashInt32(h, p.bouncedCount);
+    h = hashInt32(h, p.ricochetTargetId ?? 0);
     h = hashFloat64(h, p.armorShredBonus ?? 0);
     h = hashFloat64(h, p.armorShredMult ?? 1);
     h = hashInt32(h, p.lifeTicks);

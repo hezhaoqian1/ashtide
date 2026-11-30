@@ -215,7 +215,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
   });
 
   it('[P0-1b] Knockback off wall smoothly ticks Boss melee cooldown without instant double-hit and fallback Warden resumes march', () => {
-    const wardenSpec = makeWardenSpec(15);
+    const wardenSpec = makeWardenSpec(25);
     expect(wardenSpec.isBoss).toBe(true);
     expect(wardenSpec.tidebringerId).toBeUndefined();
     expect(wardenSpec.attackCooldownSec).toBe(2.0);
@@ -223,7 +223,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const state = createSimState(402, {
       maxHp: 500,
       enableUpgrades: false,
-      tideProvider: makeSingleGroupProvider(wardenSpec, 15, true, TURRET_X),
+      tideProvider: makeSingleGroupProvider(wardenSpec, 25, true, TURRET_X),
     });
 
     stepSim(state, IDLE_INPUT);

@@ -143,6 +143,7 @@ export interface AsherSpec {
   readonly escortDamageReduction?: number;
   readonly shieldTetherReduction?: number;
   readonly shieldTetherMaxLinks?: number;
+  readonly chargeInterruptThresholdRatio?: number;
   readonly splitIntoId?: string;
   readonly splitCount?: number;
   readonly attackCooldownSec?: number;
@@ -191,6 +192,7 @@ export interface TideState {
   bossWarningTicksLeft: number;
   bossWarningName: string;
   bossWarningEmitted: boolean;
+  hasFiredInTide?: boolean;
 }
 
 export interface TurretState {
@@ -251,6 +253,9 @@ export interface Asher {
   telegraphTicksLeft?: number;
   telegraphTotalTicks?: number;
   telegraphDamageTaken?: number;
+  chargeInterruptThresholdRatio?: number;
+  chargeInterruptStaggerTicks?: number;
+  chargeInterruptPushbackPx?: number;
   surgeTicksLeft?: number;
   summonCooldownTicks?: number;
   summonedInPhaseCount?: number;
@@ -293,6 +298,7 @@ export interface Projectile {
   piercedCount: number;
   bouncesLeft: number;
   bouncedCount: number;
+  ricochetTargetId?: number;
   armorShredBonus?: number;
   armorShredMult?: number;
   hitIds: number[];
@@ -478,6 +484,7 @@ export interface HitEvent {
   readonly piercedCount: number;
   readonly angle: number;
   readonly flashMs: number;
+  readonly isCounterSalvo?: boolean;
 }
 
 export interface KillEvent {

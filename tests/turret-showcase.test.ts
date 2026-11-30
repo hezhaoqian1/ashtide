@@ -6,6 +6,7 @@ import type { TurretDef, TurretDelivery, TurretId } from '../src/data/types.ts';
 import {
   SHOWCASE_AIM_MAX_ANGLE,
   SHOWCASE_AIM_MIN_ANGLE,
+  SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS,
   SHOWCASE_CLOSE_BTN,
   SHOWCASE_DUMMY_RESPAWN_MS,
   SHOWCASE_LANE_RECT,
@@ -1775,5 +1776,304 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
     expect(sawHitPopupCap).toBe(true);
     expect(seenSparkSlots.size).toBe(64);
     expect(seenPopupSlots.size).toBe(SHOWCASE_MAX_HIT_POPUPS);
+  });
+
+  it('R25-3 regression (WCAG 2.1 SC 2.3.1): clamps ashrain muzzle and per-dummy bright flashes strictly < 3.0 Hz over 6s (auto & single-dummy manual aim) while preserving 8.9/s fire cadence', () => {
+    const BRIGHT_THRESHOLD = 0.35;
+    expect(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS).toBe(350);
+    const MIN_BRIGHT_COOLDOWN_MS = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+
+    const analyzeFlashSeries = (timestampsMs: readonly number[]): {
+      readonly maxInAny1000msWindow: number;
+      readonly minGapMs: number;
+      readonly avgHzOver6s: number;
+    } => {
+      let maxInAny1000msWindow = 0;
+      let minGapMs = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < timestampsMs.length; i += 1) {
+        if (i > 0) {
+          minGapMs = Math.min(minGapMs, timestampsMs[i]! - timestampsMs[i - 1]!);
+        }
+        let count = 0;
+        for (let j = i; j < timestampsMs.length && timestampsMs[j]! - timestampsMs[i]! <= 1000; j += 1) {
+          count += 1;
+        }
+        if (count > maxInAny1000msWindow) {
+          maxInAny1000msWindow = count;
+        }
+      }
+      return {
+        maxInAny1000msWindow,
+        minGapMs,
+        avgHzOver6s: timestampsMs.length / 6,
+      };
+    };
+
+    for (const lockSingleDummy of [false, true] as const) {
+      const ctrl = new TurretShowcaseController();
+      const scratch = createTurretShowcaseRenderScratch();
+      const cues: ShowcaseAudioCue[] = [];
+      ctrl.open('ashrain', 'preview');
+
+      const initialState = ctrl.getRenderState();
+      const lockedDummy = initialState.dummies[1]!;
+
+      let prevMuzzleBright = false;
+      const muzzleBrightTs: number[] = [];
+      const prevDummyBright = new Map<number, boolean>();
+      const dummyBrightTs = new Map<number, number[]>();
+      for (const d of initialState.dummies) {
+        prevDummyBright.set(d.id, false);
+        dummyBrightTs.set(d.id, []);
+      }
+
+      let totalFireCues = 0;
+      let totalHitCues = 0;
+      let maxRecoilPx = 0;
+      let sawCooldownCappedMuzzle = false;
+      let sawCooldownCappedHit = false;
+      const initialBurstFireTs: number[] = [];
+
+      // 6 full seconds at 60Hz (375 * 16ms = 6000ms)
+      for (let tick = 0; tick < 375; tick += 1) {
+        if (lockSingleDummy) {
+          ctrl.setManualAim(lockedDummy.x, lockedDummy.y);
+        }
+        ctrl.stepInto(16, cues);
+        const state = ctrl.fillRenderState(scratch);
+        assertAllFiniteRenderState(state);
+
+        let firedThisTick = false;
+        let hitThisTick = false;
+        for (const cue of cues) {
+          if (cue.kind === 'fire') {
+            totalFireCues += 1;
+            firedThisTick = true;
+            if (state.elapsedMs <= 3000) {
+              initialBurstFireTs.push(state.elapsedMs);
+            }
+          } else if (cue.kind === 'hit') {
+            totalHitCues += 1;
+            hitThisTick = true;
+          }
+        }
+        maxRecoilPx = Math.max(maxRecoilPx, state.recoilPx);
+
+        const muzzleBright = state.muzzleFlashAlpha > BRIGHT_THRESHOLD;
+        if (muzzleBright && !prevMuzzleBright) {
+          muzzleBrightTs.push(state.elapsedMs);
+        }
+        prevMuzzleBright = muzzleBright;
+        if (firedThisTick && state.muzzleFlashAlpha > 0 && state.muzzleFlashAlpha <= 0.25) {
+          sawCooldownCappedMuzzle = true;
+        }
+
+        for (const d of state.dummies) {
+          const isBright = d.flashAlpha > BRIGHT_THRESHOLD;
+          if (isBright && !prevDummyBright.get(d.id)) {
+            dummyBrightTs.get(d.id)!.push(state.elapsedMs);
+          }
+          prevDummyBright.set(d.id, isBright);
+          if (hitThisTick && d.alive && d.flashAlpha > 0 && d.flashAlpha <= 0.22) {
+            sawCooldownCappedHit = true;
+          }
+        }
+      }
+
+      // Non-vacuous check: ashrain still fires at canonical 8.9/s cadence with live recoil and damage
+      expect(totalFireCues).toBeGreaterThanOrEqual(40);
+      expect(totalHitCues).toBeGreaterThanOrEqual(20);
+      expect(maxRecoilPx).toBeGreaterThan(1.5);
+      expect(initialBurstFireTs.length).toBeGreaterThanOrEqual(24);
+      const burstSpanSec = (initialBurstFireTs[initialBurstFireTs.length - 1]! - initialBurstFireTs[0]!) * 0.001;
+      const burstRateHz = (initialBurstFireTs.length - 1) / burstSpanSec;
+      expect(burstRateHz).toBeGreaterThan(8.5);
+
+      // Muzzle bright flashes: strictly < 3.0 Hz (minGap >= 350ms => <= 2.86 Hz, <= 3 in any 1000ms sliding window)
+      expect(muzzleBrightTs.length).toBeGreaterThanOrEqual(6);
+      const muzzleStats = analyzeFlashSeries(muzzleBrightTs);
+      expect(muzzleStats.minGapMs).toBeGreaterThanOrEqual(MIN_BRIGHT_COOLDOWN_MS);
+      expect(1000 / muzzleStats.minGapMs).toBeLessThan(3.0);
+      expect(muzzleStats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+      expect(muzzleStats.avgHzOver6s).toBeLessThan(3.0);
+      expect(sawCooldownCappedMuzzle).toBe(true);
+
+      // Per-dummy bright hit flashes: strictly < 3.0 Hz across every dummy (including manual-locked target)
+      for (const d of initialState.dummies) {
+        const series = dummyBrightTs.get(d.id)!;
+        const stats = analyzeFlashSeries(series);
+        if (series.length >= 2) {
+          expect(stats.minGapMs).toBeGreaterThanOrEqual(MIN_BRIGHT_COOLDOWN_MS);
+          expect(1000 / stats.minGapMs).toBeLessThan(3.0);
+        }
+        expect(stats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+        expect(stats.avgHzOver6s).toBeLessThan(3.0);
+      }
+      if (lockSingleDummy) {
+        expect(dummyBrightTs.get(lockedDummy.id)!.length).toBeGreaterThanOrEqual(4);
+        expect(sawCooldownCappedHit).toBe(true);
+      }
+    }
+
+    // Cinderlob 4Hz burn ticks also respect the 350ms per-dummy bright flash cooldown
+    const mortarCtrl = new TurretShowcaseController();
+    const mortarScratch = createTurretShowcaseRenderScratch();
+    const mortarCues: ShowcaseAudioCue[] = [];
+    mortarCtrl.open('cinderlob', 'preview');
+    const mortarPrevBright = new Map<number, boolean>();
+    const mortarBrightTs = new Map<number, number[]>();
+    for (const d of mortarCtrl.getRenderState().dummies) {
+      mortarPrevBright.set(d.id, false);
+      mortarBrightTs.set(d.id, []);
+    }
+    for (let tick = 0; tick < 375; tick += 1) {
+      mortarCtrl.stepInto(16, mortarCues);
+      const st = mortarCtrl.fillRenderState(mortarScratch);
+      for (const d of st.dummies) {
+        const b = d.flashAlpha > BRIGHT_THRESHOLD;
+        if (b && !mortarPrevBright.get(d.id)) {
+          mortarBrightTs.get(d.id)!.push(st.elapsedMs);
+        }
+        mortarPrevBright.set(d.id, b);
+      }
+    }
+    for (const [, series] of mortarBrightTs) {
+      const stats = analyzeFlashSeries(series);
+      if (series.length >= 2) {
+        expect(stats.minGapMs).toBeGreaterThanOrEqual(MIN_BRIGHT_COOLDOWN_MS);
+      }
+      expect(stats.maxInAny1000msWindow).toBeLessThanOrEqual(3);
+      expect(stats.avgHzOver6s).toBeLessThan(3.0);
+    }
+
+    // Mawbore simultaneous 5-pellet volley preserves full-bright 1.0 hit flash on first impact (must not clobber down to 0.22)
+    const scatterCtrl = new TurretShowcaseController();
+    scatterCtrl.open('mawbore', 'preview');
+    let firstHitPeakFlash = 0;
+    for (let tick = 0; tick < 40; tick += 1) {
+      const c = scatterCtrl.step(16);
+      if (c.some((e) => e.kind === 'hit')) {
+        firstHitPeakFlash = Math.max(...scatterCtrl.getRenderState().dummies.map((d) => d.flashAlpha));
+        break;
+      }
+    }
+    expect(firstHitPeakFlash).toBe(1);
+
+    // Re-opening resets muzzle bright cooldown so first shot immediately fires full-bright (muzzleFlashAlpha === 1)
+    const reopenCtrl = new TurretShowcaseController();
+    reopenCtrl.open('ashrain', 'preview');
+    for (let tick = 0; tick < 10; tick += 1) reopenCtrl.step(16);
+    reopenCtrl.open('ashrain', 'preview');
+    let firstReopenMuzzle = 0;
+    for (let tick = 0; tick < 15; tick += 1) {
+      const c = reopenCtrl.step(16);
+      if (c.some((e) => e.kind === 'fire')) {
+        firstReopenMuzzle = reopenCtrl.getRenderState().muzzleFlashAlpha;
+        break;
+      }
+    }
+    expect(firstReopenMuzzle).toBe(1);
+  });
+
+  it('R25-6(b) regression: stepInto(16, cues) + fillRenderState(scratch) reuses cue slots and eliminates steady-state projectile/hitIds/cue allocations over 6s', () => {
+    const scratch = createTurretShowcaseRenderScratch();
+    const outCues: ShowcaseAudioCue[] = [];
+
+    const turretsToTest: readonly TurretId[] = ['ashrain', 'cinderlob', 'tidereel', 'mawbore'];
+    const reuseByKind: Record<ShowcaseAudioCue['kind'], number> = {
+      fire: 0,
+      hit: 0,
+      mortar_detonate: 0,
+      blade_phase: 0,
+    };
+
+    for (const turretId of turretsToTest) {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open(turretId, 'preview');
+
+      const seenCueSlots = new Map<string, ShowcaseAudioCue>();
+      const seenProjSlots = new Map<number, object>();
+      const seenPopupSlots = new Map<number, object>();
+
+      // 6 full seconds at 60Hz (375 * 16ms)
+      for (let tick = 0; tick < 375; tick += 1) {
+        const returned = ctrl.stepInto(16, outCues);
+        expect(returned).toBe(outCues);
+        const state = ctrl.fillRenderState(scratch);
+        assertAllFiniteRenderState(state);
+
+        // Track per-kind ordinal identity inside outCues across ticks
+        const kindOrdinals: Record<ShowcaseAudioCue['kind'], number> = {
+          fire: 0,
+          hit: 0,
+          mortar_detonate: 0,
+          blade_phase: 0,
+        };
+        for (let i = 0; i < outCues.length; i += 1) {
+          const cue = outCues[i]!;
+          const ord = kindOrdinals[cue.kind];
+          kindOrdinals[cue.kind] = ord + 1;
+          const key = `${cue.kind}:${ord}`;
+          const prev = seenCueSlots.get(key);
+          if (prev === undefined) {
+            seenCueSlots.set(key, cue);
+          } else {
+            expect(cue).toBe(prev);
+            reuseByKind[cue.kind] += 1;
+          }
+        }
+
+        for (let i = 0; i < state.projectiles.length; i += 1) {
+          const slot = state.projectiles[i]!;
+          const prev = seenProjSlots.get(i);
+          if (prev === undefined) seenProjSlots.set(i, slot);
+          else expect(slot).toBe(prev);
+        }
+        for (let i = 0; i < state.hitPopups.length; i += 1) {
+          const slot = state.hitPopups[i]!;
+          const prev = seenPopupSlots.get(i);
+          if (prev === undefined) seenPopupSlots.set(i, slot);
+          else expect(slot).toBe(prev);
+        }
+      }
+    }
+
+    // Non-vacuous proof that every cue kind was emitted and reused across ticks
+    expect(reuseByKind.fire).toBeGreaterThanOrEqual(45);
+    expect(reuseByKind.hit).toBeGreaterThanOrEqual(30);
+    expect(reuseByKind.mortar_detonate).toBeGreaterThanOrEqual(3);
+    expect(reuseByKind.blade_phase).toBeGreaterThanOrEqual(4);
+
+    // Backward compatibility: step(dtMs) clones cues so callers retaining returned arrays see zero mutation
+    const compatCtrl = new TurretShowcaseController();
+    compatCtrl.open('ashrain', 'preview');
+    let firstFireCue: Extract<ShowcaseAudioCue, { readonly kind: 'fire' }> | null = null;
+    let firstHeatRatio = -1;
+    let sawLaterDifferentHeat = false;
+    for (let tick = 0; tick < 60; tick += 1) {
+      const snapshotCues = compatCtrl.step(16);
+      for (const cue of snapshotCues) {
+        if (cue.kind === 'fire') {
+          if (firstFireCue === null) {
+            firstFireCue = cue;
+            firstHeatRatio = cue.heatRatio;
+          } else {
+            expect(cue).not.toBe(firstFireCue);
+            expect(firstFireCue.heatRatio).toBe(firstHeatRatio);
+            if (cue.heatRatio > firstHeatRatio) {
+              sawLaterDifferentHeat = true;
+            }
+          }
+        }
+      }
+    }
+    expect(firstFireCue).not.toBeNull();
+    expect(sawLaterDifferentHeat).toBe(true);
+
+    // Structural zero-churn guard: no per-shot hitIds: [] arrays or inline cue literal allocations in hot paths
+    const source = readFileSync(resolve(process.cwd(), 'src/game/turretShowcase.ts'), 'utf8');
+    const hitIdsArrayLiterals = source.match(/hitIds:\s*\[\]/g) ?? [];
+    expect(hitIdsArrayLiterals.length).toBeLessThanOrEqual(1);
+    expect(source).not.toMatch(/\bcues\.push\s*\(\s*\{/);
   });
 });
