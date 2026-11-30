@@ -845,10 +845,40 @@ function fillQuadFast(
   y2: number,
   x3: number,
   y3: number,
+  clipBounds?: TurretClipBounds,
 ): void {
   if (typeof g.fillTriangle === 'function') {
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
-    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    if (clipBounds !== undefined) {
+      fillClippedTriangle(
+        g,
+        x0,
+        y0,
+        x1,
+        y1,
+        x2,
+        y2,
+        clipBounds.minX,
+        clipBounds.maxX,
+        clipBounds.minY,
+        clipBounds.maxY,
+      );
+      fillClippedTriangle(
+        g,
+        x0,
+        y0,
+        x2,
+        y2,
+        x3,
+        y3,
+        clipBounds.minX,
+        clipBounds.maxX,
+        clipBounds.minY,
+        clipBounds.maxY,
+      );
+    } else {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    }
     return;
   }
   g.beginPath();
@@ -869,6 +899,7 @@ function fillThickLineFast(
   width: number,
   color: number,
   alpha: number,
+  clipBounds?: TurretClipBounds,
 ): void {
   if (typeof g.fillTriangle === 'function') {
     const dx = x1 - x0;
@@ -881,8 +912,37 @@ function fillThickLineFast(
     const nx = -dy * invLen;
     const ny = dx * invLen;
     g.fillStyle(color, alpha);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    if (clipBounds !== undefined) {
+      fillClippedTriangle(
+        g,
+        x0 + nx,
+        y0 + ny,
+        x1 + nx,
+        y1 + ny,
+        x1 - nx,
+        y1 - ny,
+        clipBounds.minX,
+        clipBounds.maxX,
+        clipBounds.minY,
+        clipBounds.maxY,
+      );
+      fillClippedTriangle(
+        g,
+        x0 + nx,
+        y0 + ny,
+        x1 - nx,
+        y1 - ny,
+        x0 - nx,
+        y0 - ny,
+        clipBounds.minX,
+        clipBounds.maxX,
+        clipBounds.minY,
+        clipBounds.maxY,
+      );
+    } else {
+      g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+      g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    }
     return;
   }
   g.lineStyle(width, color, alpha);
@@ -4373,7 +4433,7 @@ export class AshtideScene extends Phaser.Scene {
     target.lifeMs = cluster.tier === 'collapse' ? 320 : 240;
   }
 
-  private emitAshCollapsePlume(cluster: KillClusterOutput, flashVisible: boolean): void {
+  private emitAshCollapsePlume(cluster: KillClusterOutput, _flashVisible: boolean): void {
     const count = Math.max(4, cluster.particleBudget);
     const isCollapse = cluster.tier === 'collapse';
     const palette = isCollapse ? SHATTER_PALETTE_CRIT : SHATTER_PALETTE_NORMAL;
@@ -4386,12 +4446,11 @@ export class AshtideScene extends Phaser.Scene {
       const ox = cluster.x + Math.cos(dir) * offsetR;
       const oy = cluster.y + Math.sin(dir) * offsetR;
       const isEmber = i % 3 === 0;
+      // Store canonical Flash-ON ember hues; central spark renderer scales Flash-OFF->ON dynamically.
       const color = isEmber
-        ? flashVisible
-          ? isCollapse
-            ? 0xfbbf24
-            : 0xf59e0b
-          : 0xc98a3a
+        ? isCollapse
+          ? 0xfbbf24
+          : 0xf59e0b
         : palette[i % palette.length]!;
       this.spawnParticle(
         ox,
@@ -4701,7 +4760,7 @@ export class AshtideScene extends Phaser.Scene {
     y: number,
     angle: number,
     isCrit: boolean,
-    flashVisible: boolean,
+    _flashVisible: boolean,
     isRedline = false,
   ): void {
     const count = isRedline ? (isCrit ? 14 : 10) : isCrit ? 10 : 6;
@@ -4713,34 +4772,18 @@ export class AshtideScene extends Phaser.Scene {
       const speed =
         ((isCrit ? 170 : 120) + this.nextVisualRand() * (isCrit ? 190 : 130)) * speedScale;
       const dir = baseBack + spread;
+      // Store canonical Flash-ON hues; central spark renderer scales Flash-OFF->ON dynamically.
       let color: number;
       if (isRedline) {
-        color =
-          i % 3 === 0
-            ? 0xfb923c
-            : i % 3 === 1
-              ? flashVisible
-                ? 0xfde047
-                : 0xd99226
-              : flashVisible
-                ? 0xfff3b0
-                : 0xe89b3c;
+        color = i % 3 === 0 ? 0xfb923c : i % 3 === 1 ? 0xfde047 : 0xfff3b0;
       } else {
         color = isCrit
           ? i % 2 === 0
-            ? flashVisible
-              ? 0xffdf5a
-              : 0xd99226
-            : flashVisible
-              ? 0xffffff
-              : 0xe89b3c
+            ? 0xffdf5a
+            : 0xffffff
           : i % 2 === 0
-            ? flashVisible
-              ? 0xffb347
-              : 0xc98a3a
-            : flashVisible
-              ? 0xffe9b0
-              : 0xd99226;
+            ? 0xffb347
+            : 0xffe9b0;
       }
       this.spawnParticle(
         x,
@@ -8445,7 +8488,7 @@ export class AshtideScene extends Phaser.Scene {
               ? 0xfbbf24
               : ring.color === 0xd4a56a
                 ? 0xff6b2b
-                : ring.color === 0x5ea3cc
+                : ring.color === 0x5ea3cc || ring.color === 0x38bdf8
                   ? 0x7dd3fc
                   : ring.color
         : 0xd4a56a;
@@ -8599,6 +8642,7 @@ export class AshtideScene extends Phaser.Scene {
           p.color === 0xffdf5a ||
           p.color === 0xfbbf24 ||
           p.color === 0xa3e635;
+        const isAmberWarmSpark = p.color === 0xffb347 || p.color === 0xf59e0b;
         const isCyanSpark = p.color === 0x7dd3fc || p.color === 0x5ea3cc;
         const sparkColor =
           !flashVisible && p.color === 0xa3e635
@@ -8615,19 +8659,33 @@ export class AshtideScene extends Phaser.Scene {
                       ? 0xf47070
                       : flashVisible && p.color === 0xf87171
                         ? lerpColor(0xf47070, 0xf87171, flashIntensity)
-                        : !flashVisible && isBrightSpark
-                          ? 0xd99226
-                          : p.color;
-        // Ultra-white sparks stay <= 0.64 at 50% (R8-2) while strictly exceeding 0% lum (0.1918) for all flashIntensity > 0;
-        // Flash-OFF floor 0.68 guarantees WCAG >= 3.10:1 over #25282f for all combat sparks (0xc98a3a, 0xff6b2b, 0xd98632, 0xf47070, 0xd99226, 0x94a3b8).
+                        : !flashVisible && isAmberWarmSpark
+                          ? 0xc98a3a
+                          : !flashVisible && isBrightSpark
+                            ? 0xd99226
+                            : p.color;
+        // Ultra-white sparks stay <= 0.64 at 50% (R8-2) while strictly exceeding 0% lum across all 4 dark surfaces
+        // (#181c23..#333845) for all flashIntensity > 0; Flash-OFF floor 0.68 guarantees WCAG >= 3.10:1 over #25282f.
         const sparkAlpha = !flashVisible
           ? p.alpha * 0.68
           : isUltraWhiteSpark
-            ? p.alpha * (0.42 + 0.44 * flashIntensity)
+            ? p.alpha * (0.44 + 0.4 * flashIntensity)
             : isBrightSpark
-              ? p.alpha * (0.52 + 0.44 * flashIntensity)
-              : p.alpha * (0.68 + 0.32 * flashIntensity);
-        fillThickLineFast(fx, p.x, p.y, p.x - dx, p.y - dy, 2, sparkColor, sparkAlpha);
+              ? p.alpha * (0.54 + 0.42 * flashIntensity)
+              : isAmberWarmSpark
+                ? p.alpha * (0.64 + 0.36 * flashIntensity)
+                : p.alpha * (0.68 + 0.32 * flashIntensity);
+        fillThickLineFast(
+          fx,
+          p.x,
+          p.y,
+          p.x - dx,
+          p.y - dy,
+          2,
+          sparkColor,
+          sparkAlpha,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
+        );
       } else if (p.kind === 'steam') {
         const lifeT = clamp(p.elapsedMs / Math.max(1, p.lifeMs), 0, 1);
         const steamRadius = p.size * (1 + lifeT * 1.7);
@@ -8682,6 +8740,7 @@ export class AshtideScene extends Phaser.Scene {
           p.y + hs + hc,
           p.x - hc - hs,
           p.y - hs + hc,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
         );
       }
     }

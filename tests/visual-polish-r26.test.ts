@@ -1114,4 +1114,256 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       }
     }
   });
+
+  it('[R27-1 / QA-P2] Road-clips combat spark rays and shatter shards strictly inside [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, 906] with zero guardrail bleed', () => {
+    const { s, fxGfx } = createSceneHarness(true);
+    s.sim.ashers = [];
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    s.sim.turret.overheated = false;
+    s.muzzleFlash.remainingMs = 0;
+    s.aimX = 270;
+    s.aimY = 760;
+    for (const r of s.impactRings) {
+      r.active = false;
+    }
+    for (const p of s.particles) {
+      p.active = false;
+    }
+
+    // Record baseline fxGfx triangles with 0 particles
+    fxGfx.clear();
+    s.renderWorld(1);
+    const baseFxKeys = new Set(fxGfx.triangles.map(triKey));
+
+    // Seed sparks & shards right at left guardrail (x=ROAD_LEFT+2), right guardrail (x=ROAD_RIGHT-2),
+    // top engage edge (y=TOP_ENGAGE_Y+2), and bottom bar edge (y=904) shooting outward
+    const edgeSpecs: ReadonlyArray<{
+      kind: 'spark' | 'shard';
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      size: number;
+      color: number;
+    }> = [
+      { kind: 'spark', x: ROAD_LEFT + 2, y: 680, vx: -340, vy: -40, size: 6.5, color: 0xffdf5a },
+      { kind: 'spark', x: ROAD_LEFT - 14, y: 660, vx: -260, vy: 20, size: 6.0, color: 0xfb923c },
+      { kind: 'spark', x: ROAD_RIGHT - 2, y: 540, vx: 340, vy: 30, size: 6.5, color: 0xffffff },
+      { kind: 'spark', x: 270, y: TOP_ENGAGE_Y + 2, vx: 10, vy: -300, size: 6.5, color: 0xfef08a },
+      { kind: 'spark', x: 270, y: 904, vx: 20, vy: 300, size: 6.5, color: 0xff6b2b },
+      { kind: 'shard', x: ROAD_LEFT + 1, y: 620, vx: -120, vy: 0, size: 12, color: 0xffd84a },
+      { kind: 'shard', x: ROAD_RIGHT - 1, y: 620, vx: 120, vy: 0, size: 12, color: 0x9ca3af },
+    ];
+    for (let i = 0; i < edgeSpecs.length; i += 1) {
+      const spec = edgeSpecs[i]!;
+      const slot = s.particles[i]!;
+      slot.active = true;
+      slot.kind = spec.kind;
+      slot.x = spec.x;
+      slot.y = spec.y;
+      slot.vx = spec.vx;
+      slot.vy = spec.vy;
+      slot.size = spec.size;
+      slot.color = spec.color;
+      slot.alpha = 1;
+      slot.elapsedMs = 0;
+      slot.lifeMs = 240;
+      (slot as unknown as { rotation: number }).rotation = 0.4;
+    }
+
+    fxGfx.clear();
+    s.renderWorld(1);
+    const particleTris = fxGfx.triangles.filter((t) => !baseFxKeys.has(triKey(t)));
+    expect(particleTris.length, 'clipped edge sparks/shards emit visible triangles').toBeGreaterThan(0);
+
+    for (const tri of particleTris) {
+      for (const vx of [tri.x0, tri.x1, tri.x2]) {
+        expect(Number.isFinite(vx)).toBe(true);
+        expect(vx, `spark/shard vx=${vx} >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(vx, `spark/shard vx=${vx} <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+      }
+      for (const vy of [tri.y0, tri.y1, tri.y2]) {
+        expect(Number.isFinite(vy)).toBe(true);
+        expect(vy, `spark/shard vy=${vy} >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+        expect(vy, `spark/shard vy=${vy} <= 906`).toBeLessThanOrEqual(906 + 1e-6);
+      }
+    }
+  });
+
+  it('[R27-2] emitHitSparks & emitAshCollapsePlume never bake Flash-OFF colors and 0x38bdf8 impactRings stay monotonic & WCAG >= 3.0:1 across 0%/1%/5%/25%/50%/100%', () => {
+    const srgbToLin = (c: number) => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    const blendedLum = (fgHex: number, alpha: number, bgHex: number) => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = Math.round(((fgHex >>> 16) & 255) * a + ((bgHex >>> 16) & 255) * (1 - a));
+      const g = Math.round(((fgHex >>> 8) & 255) * a + ((bgHex >>> 8) & 255) * (1 - a));
+      const b = Math.round((fgHex & 255) * a + (bgHex & 255) * (1 - a));
+      return 0.2126 * srgbToLin(r) + 0.7152 * srgbToLin(g) + 0.0722 * srgbToLin(b);
+    };
+    const contrast = (fgHex: number, alpha: number, bgHex: number) =>
+      (blendedLum(fgHex, alpha, bgHex) + 0.05) / (blendedLum(bgHex, 1, bgHex) + 0.05);
+
+    const { s, fxGfx } = createSceneHarness(true);
+    s.sim.ashers = [];
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    s.muzzleFlash.remainingMs = 0;
+    s.aimX = 270;
+    s.aimY = 760;
+
+    const emitHitSparks = (
+      s as unknown as {
+        emitHitSparks: (
+          x: number,
+          y: number,
+          angle: number,
+          isCrit: boolean,
+          flashVisible: boolean,
+          isRedline: boolean,
+        ) => void;
+      }
+    ).emitHitSparks.bind(s);
+    const emitAshCollapsePlume = (
+      s as unknown as {
+        emitAshCollapsePlume: (
+          cluster: {
+            x: number;
+            y: number;
+            spanRadius: number;
+            angle: number;
+            tier: 'sweep' | 'collapse';
+            particleBudget: number;
+          },
+          flashVisible: boolean,
+        ) => void;
+      }
+    ).emitAshCollapsePlume.bind(s);
+
+    for (const p of s.particles) p.active = false;
+    for (const r of s.impactRings) r.active = false;
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+
+    emitHitSparks(270, 360, -Math.PI / 2, false, false, false);
+    emitHitSparks(270, 360, -Math.PI / 2, true, false, false);
+    emitHitSparks(270, 360, -Math.PI / 2, true, false, true);
+    emitAshCollapsePlume(
+      { x: 270, y: 360, spanRadius: 30, angle: -Math.PI / 2, tier: 'sweep', particleBudget: 6 },
+      false,
+    );
+    emitAshCollapsePlume(
+      { x: 270, y: 360, spanRadius: 40, angle: -Math.PI / 2, tier: 'collapse', particleBudget: 6 },
+      false,
+    );
+
+    const spawnedSparkColors = Array.from(
+      new Set(s.particles.filter((p) => p.active && p.kind === 'spark').map((p) => p.color)),
+    );
+    expect(spawnedSparkColors.length).toBeGreaterThanOrEqual(6);
+    for (const c of spawnedSparkColors) {
+      expect(c, `spark must not bake Flash-OFF color 0x${c.toString(16)}`).not.toBe(0xe89b3c);
+      expect(c, `spark must not bake Flash-OFF color 0x${c.toString(16)}`).not.toBe(0xd99226);
+      expect(c, `spark must not bake Flash-OFF color 0x${c.toString(16)}`).not.toBe(0xc98a3a);
+    }
+
+    const levels = [
+      { flashEnabled: false, flashIntensity: 0 },
+      { flashEnabled: true, flashIntensity: 0.01 },
+      { flashEnabled: true, flashIntensity: 0.05 },
+      { flashEnabled: true, flashIntensity: 0.25 },
+      { flashEnabled: true, flashIntensity: 0.5 },
+      { flashEnabled: true, flashIntensity: 1.0 },
+    ] as const;
+
+    // Verify every distinct spark color across all 4 backgrounds & all 6 flash levels
+    for (const rawColor of [...spawnedSparkColors, 0xfef08a, 0xfff7ed]) {
+      for (const p of s.particles) p.active = false;
+      const slot = s.particles[0]!;
+      slot.active = true;
+      slot.kind = 'spark';
+      slot.x = 270;
+      slot.y = 360;
+      slot.vx = 140;
+      slot.vy = -80;
+      slot.size = 6;
+      slot.color = rawColor;
+      slot.alpha = 1;
+      slot.elapsedMs = 0;
+      slot.lifeMs = 240;
+
+      const rendered: Array<{ level: number; color: number; alpha: number }> = [];
+      for (const lvl of levels) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lvl };
+        fxGfx.clear();
+        s.renderWorld(1);
+        const tri = fxGfx.triangles.find((t) => {
+          const cx = (t.x0 + t.x1 + t.x2) / 3;
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          return Math.abs(cx - 270) < 25 && Math.abs(cy - 360) < 25;
+        });
+        expect(tri, `spark 0x${rawColor.toString(16)} @ ${lvl.flashIntensity}`).toBeDefined();
+        rendered.push({ level: lvl.flashIntensity, color: tri!.color, alpha: tri!.alpha });
+      }
+      for (const bg of [0x181c23, 0x1c212b, 0x25282f, 0x333845]) {
+        const lums = rendered.map((r) => {
+          if (bg === 0x25282f) {
+            expect(
+              contrast(r.color, r.alpha, bg),
+              `spark 0x${rawColor.toString(16)} @ ${r.level} CR >= 3.0`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+          return blendedLum(r.color, r.alpha, bg);
+        });
+        for (let i = 1; i < lums.length; i += 1) {
+          expect(
+            lums[i]!,
+            `spark 0x${rawColor.toString(16)} bg=0x${bg.toString(16)} @ ${rendered[i]!.level} monotonic`,
+          ).toBeGreaterThanOrEqual(lums[i - 1]! - 1e-6);
+        }
+      }
+    }
+
+    // Verify 0x38bdf8 impactRing across all 4 backgrounds & all 6 flash levels
+    for (const p of s.particles) p.active = false;
+    for (const r of s.impactRings) r.active = false;
+    s.impactRings[0]!.active = true;
+    s.impactRings[0]!.x = 270;
+    s.impactRings[0]!.y = 360;
+    s.impactRings[0]!.startRadius = 22;
+    s.impactRings[0]!.endRadius = 64;
+    s.impactRings[0]!.color = 0x38bdf8;
+    s.impactRings[0]!.elapsedMs = 0;
+    s.impactRings[0]!.lifeMs = 280;
+    s.impactRings[0]!.alpha = 0.72;
+
+    const ringSamples: Array<{ level: number; color: number; alpha: number }> = [];
+    for (const lvl of levels) {
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lvl };
+      fxGfx.clear();
+      s.renderWorld(1);
+      const tri = fxGfx.triangles.find((t) => {
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        return Math.hypot(cx - 270, cy - 360) <= 40;
+      });
+      expect(tri, `0x38bdf8 ring @ ${lvl.flashIntensity}`).toBeDefined();
+      ringSamples.push({ level: lvl.flashIntensity, color: tri!.color, alpha: tri!.alpha });
+    }
+    for (const bg of [0x181c23, 0x1c212b, 0x25282f, 0x333845]) {
+      const lums = ringSamples.map((r) => {
+        if (bg === 0x25282f) {
+          expect(contrast(r.color, r.alpha, bg), `0x38bdf8 ring @ ${r.level} CR >= 3.0`).toBeGreaterThanOrEqual(3.0);
+        }
+        return blendedLum(r.color, r.alpha, bg);
+      });
+      for (let i = 1; i < lums.length; i += 1) {
+        expect(
+          lums[i]!,
+          `0x38bdf8 ring bg=0x${bg.toString(16)} @ ${ringSamples[i]!.level} monotonic`,
+        ).toBeGreaterThanOrEqual(lums[i - 1]! - 1e-6);
+      }
+    }
+  });
 });

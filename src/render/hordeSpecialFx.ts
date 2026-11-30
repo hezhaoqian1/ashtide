@@ -75,7 +75,9 @@ const ACID_SPIT_FLASH_MUZZLE_BASE = 0.62;
 const HEAT_SPIT_FLASH_MUZZLE_BASE = 0.66;
 const ACID_SPIT_FLASH_MUZZLE_MAX = 0.9;
 const ACID_SPIT_NON_FLASH_IMPACT_PEAK = 0.62;
+const HEAT_SPIT_NON_FLASH_IMPACT_PEAK = 0.65;
 const ACID_SPIT_FLASH_IMPACT_BASE = 0.64;
+const HEAT_SPIT_FLASH_IMPACT_BASE = 0.67;
 const ACID_SPIT_FLASH_IMPACT_MAX = 0.9;
 
 const SPLIT_POD_DEFAULT_RADIUS = 15;
@@ -1348,8 +1350,9 @@ export class HordeSpecialFxController {
         0,
         ACID_SPIT_FLASH_MUZZLE_MAX,
       );
+      const flashImpactBase = isHeat ? HEAT_SPIT_FLASH_IMPACT_BASE : ACID_SPIT_FLASH_IMPACT_BASE;
       slot.impactAlpha = clamp(
-        lerp(ACID_SPIT_FLASH_IMPACT_BASE, ACID_SPIT_FLASH_IMPACT_MAX, flashIntensity) *
+        lerp(flashImpactBase, ACID_SPIT_FLASH_IMPACT_MAX, flashIntensity) *
           impactEnvelope,
         0,
         ACID_SPIT_FLASH_IMPACT_MAX,
@@ -1363,7 +1366,10 @@ export class HordeSpecialFxController {
         ? HEAT_SPIT_NON_FLASH_MUZZLE_PEAK
         : ACID_SPIT_NON_FLASH_MUZZLE_PEAK;
       slot.muzzleAlpha = clamp(nonFlashMuzzlePeak * muzzleEnvelope, 0, 0.72);
-      slot.impactAlpha = clamp(ACID_SPIT_NON_FLASH_IMPACT_PEAK * impactEnvelope, 0, 0.72);
+      const nonFlashImpactPeak = isHeat
+        ? HEAT_SPIT_NON_FLASH_IMPACT_PEAK
+        : ACID_SPIT_NON_FLASH_IMPACT_PEAK;
+      slot.impactAlpha = clamp(nonFlashImpactPeak * impactEnvelope, 0, 0.72);
     }
   }
 

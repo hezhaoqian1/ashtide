@@ -2400,7 +2400,7 @@ export class DamageNumberPool {
     }
 
     const primEdge = primIsLeft ? leftEdge : rightEdge;
-    const primOuter = primIsLeft
+    const rawPrimOuter = primIsLeft
       ? hasRect
         ? rMinX
         : leftEdge - 40
@@ -2409,7 +2409,7 @@ export class DamageNumberPool {
         : rightEdge + 40;
     const altOk = primIsLeft ? rightOk : leftOk;
     const altEdge = primIsLeft ? rightEdge : leftEdge;
-    const altOuter = primIsLeft
+    const rawAltOuter = primIsLeft
       ? hasRect
         ? rMaxX
         : rightEdge + 40
@@ -2417,47 +2417,12 @@ export class DamageNumberPool {
         ? rMinX
         : leftEdge - 40;
 
-    let cxCount = 0;
-    let cx0 = 0;
-    let cx1 = 0;
-    let cx2 = 0;
-    let cx3 = 0;
-
     const primEdgeDx = primEdge - origX;
     const primEdgeInRange = primEdgeDx * primEdgeDx <= MAX_CORRIDOR_EVICT_DIST_SQ;
-    if (primEdgeInRange) {
-      cx0 = primEdge;
-      cxCount = 1;
-    }
-    if (Math.abs(primOuter - primEdge) > 4) {
-      const d = primOuter - origX;
-      if (d * d <= MAX_CORRIDOR_EVICT_DIST_SQ) {
-        if (cxCount === 0) cx0 = primOuter;
-        else cx1 = primOuter;
-        cxCount += 1;
-      }
-    }
-    if (altOk) {
-      const dAlt = altEdge - origX;
-      if (dAlt * dAlt <= MAX_CORRIDOR_EVICT_DIST_SQ) {
-        if (cxCount === 0) cx0 = altEdge;
-        else if (cxCount === 1) cx1 = altEdge;
-        else cx2 = altEdge;
-        cxCount += 1;
-      }
-      if (Math.abs(altOuter - altEdge) > 4) {
-        const dAltOut = altOuter - origX;
-        if (dAltOut * dAltOut <= MAX_CORRIDOR_EVICT_DIST_SQ) {
-          if (cxCount === 0) cx0 = altOuter;
-          else if (cxCount === 1) cx1 = altOuter;
-          else if (cxCount === 2) cx2 = altOuter;
-          else cx3 = altOuter;
-          cxCount += 1;
-        }
-      }
-    }
+    const altEdgeDx = altEdge - origX;
+    const altEdgeInRange = altOk && altEdgeDx * altEdgeDx <= MAX_CORRIDOR_EVICT_DIST_SQ;
 
-    if (cxCount === 0) {
+    if (!primEdgeInRange && !altEdgeInRange) {
       return false;
     }
 
@@ -2494,15 +2459,15 @@ export class DamageNumberPool {
     }
 
     // Bounded local vertical band around origY strictly within MAX_CORRIDOR_EVICT_DIST_SQ,
-    // deduplicating clamped rMinY / rMaxY rows and skipping the already-tested fast-path point.
-    const stepY = Math.max(minY, Math.ceil(m.boxHeight + OVERLAP_GAP_Y));
+    // clamping outer-flank candidates along each row's exact circular reach (zero heap allocations).
+    const stepY = Math.max(24, Math.ceil(Math.max(minY, m.boxHeight + OVERLAP_GAP_Y) * 0.65));
     let bestX = origX;
     let bestY = origY;
     let bestDistSq = Number.POSITIVE_INFINITY;
     let testedMinY = hasRect && clampedOrigY <= rMinY + 1e-4;
     let testedMaxY = hasRect && clampedOrigY >= rMaxY - 1e-4;
 
-    for (let yi = 0; yi < 7; yi += 1) {
+    for (let yi = 0; yi < 9; yi += 1) {
       let ty: number;
       if (yi === 0) {
         ty = clampedOrigY;
@@ -2534,14 +2499,51 @@ export class DamageNumberPool {
       if (ddySq > MAX_CORRIDOR_EVICT_DIST_SQ || ddySq >= bestDistSq) {
         continue;
       }
-      for (let ci = 0; ci < cxCount; ci += 1) {
-        if (yi === 0 && ci === 0 && primFastTested) {
+      const maxRowDx = Math.sqrt(MAX_CORRIDOR_EVICT_DIST_SQ - ddySq);
+      let rowCxCount = 0;
+      let cx0 = 0;
+      let cx1 = 0;
+      let cx2 = 0;
+      let cx3 = 0;
+      if (primEdgeInRange && Math.abs(primEdgeDx) <= maxRowDx) {
+        cx0 = primEdge;
+        rowCxCount = 1;
+      }
+      const rowPrimOuter = primIsLeft
+        ? Math.max(rawPrimOuter, origX - maxRowDx)
+        : Math.min(rawPrimOuter, origX + maxRowDx);
+      if (primIsLeft ? rowPrimOuter < primEdge - 4 : rowPrimOuter > primEdge + 4) {
+        if (rowCxCount === 0) cx0 = rowPrimOuter;
+        else cx1 = rowPrimOuter;
+        rowCxCount += 1;
+      }
+      if (altEdgeInRange && Math.abs(altEdgeDx) <= maxRowDx) {
+        if (rowCxCount === 0) cx0 = altEdge;
+        else if (rowCxCount === 1) cx1 = altEdge;
+        else cx2 = altEdge;
+        rowCxCount += 1;
+      }
+      if (altOk) {
+        const rowAltOuter = primIsLeft
+          ? Math.min(rawAltOuter, origX + maxRowDx)
+          : Math.max(rawAltOuter, origX - maxRowDx);
+        if (primIsLeft ? rowAltOuter > altEdge + 4 : rowAltOuter < altEdge - 4) {
+          if (rowCxCount === 0) cx0 = rowAltOuter;
+          else if (rowCxCount === 1) cx1 = rowAltOuter;
+          else if (rowCxCount === 2) cx2 = rowAltOuter;
+          else cx3 = rowAltOuter;
+          rowCxCount += 1;
+        }
+      }
+
+      for (let ci = 0; ci < rowCxCount; ci += 1) {
+        const tx = ci === 0 ? cx0 : ci === 1 ? cx1 : ci === 2 ? cx2 : cx3;
+        if (yi === 0 && primFastTested && tx === primEdge) {
           continue;
         }
-        const tx = ci === 0 ? cx0 : ci === 1 ? cx1 : ci === 2 ? cx2 : cx3;
         const ddx = tx - origX;
         const distSq = ddx * ddx + ddySq;
-        if (distSq > MAX_CORRIDOR_EVICT_DIST_SQ || distSq >= bestDistSq) {
+        if (distSq > MAX_CORRIDOR_EVICT_DIST_SQ + 1e-6 || distSq >= bestDistSq) {
           continue;
         }
         if (this.overlapsCorridor(tx, ty, halfW, halfH)) {
@@ -3178,7 +3180,9 @@ export class DamageNumberPool {
       if (!this.canFitOutsideCorridor(halfW, rMinX, rMaxX)) {
         continue;
       }
-      if (!this.tryRelocateSlotOutOfCorridor(activeLen, k, minX, minY)) {
+      if (this.tryRelocateSlotOutOfCorridor(activeLen, k, minX, minY)) {
+        this.relocatedThisFrame[slotIdx] = 1;
+      } else {
         corridorBackoff[slotIdx] = 8;
         corridorEvictFails += 1;
       }
