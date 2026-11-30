@@ -1751,6 +1751,7 @@ export class DamageNumberPool {
     const minY = this.config.minSpacingY;
     const partial = this.partialSepScratch;
 
+    let converged = false;
     for (let pass = 0; pass < 18; pass += 1) {
       let movedAny = false;
       for (let ai = 0; ai < activeLen; ai += 1) {
@@ -1830,7 +1831,85 @@ export class DamageNumberPool {
         }
       }
       if (!movedAny) {
+        converged = true;
         break;
+      }
+    }
+
+    // Rare dense-cluster deadlock escape (only runs when 18 pairwise passes still had active collisions, e.g.
+    // 200-entity horde pinned under Boss HP bar + banner): relocate each still-colliding slot to nearest open cell.
+    if (!converged) {
+      for (let bi = 1; bi < activeLen; bi += 1) {
+        const bIdx = activeIndices[bi]!;
+        const b = this.slots[bIdx]!;
+        let stillCollides = false;
+        for (let ai = 0; ai < bi; ai += 1) {
+          const a = this.slots[activeIndices[ai]!]!;
+          const rawReqX = (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
+          const reqX = minX > rawReqX ? minX : rawReqX;
+          const dx = b.x - a.x;
+          if ((dx < 0 ? -dx : dx) >= reqX) {
+            continue;
+          }
+          const rawReqY = (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+          const reqY = minY > rawReqY ? minY : rawReqY;
+          const dy = b.y - a.y;
+          if ((dy < 0 ? -dy : dy) < reqY) {
+            stillCollides = true;
+            break;
+          }
+        }
+        if (!stillCollides) {
+          continue;
+        }
+        const hasRect = colHasRect[bi] === 1;
+        const rMinX = hasRect ? colMinX[bi]! : Number.NEGATIVE_INFINITY;
+        const rMaxX = hasRect ? colMaxX[bi]! : Number.POSITIVE_INFINITY;
+        const rMinY = hasRect ? colMinY[bi]! : Number.NEGATIVE_INFINITY;
+        const rMaxY = hasRect ? colMaxY[bi]! : Number.POSITIVE_INFINITY;
+        const stepX = Math.max(24, minX + 2);
+        const stepY = Math.max(20, minY + 2);
+        this.packActivePlacementSlots(b.boxWidth, b.boxHeight, bIdx);
+        let placed = false;
+        for (let ring = 1; ring <= 10 && !placed; ring += 1) {
+          for (let gy = -ring; gy <= ring && !placed; gy += 1) {
+            const ty = b.y + gy * stepY;
+            if (ty < rMinY || ty > rMaxY) {
+              continue;
+            }
+            const absGy = gy < 0 ? -gy : gy;
+            const startMagX = absGy === ring ? 0 : ring;
+            for (let magX = startMagX; magX <= ring; magX += 1) {
+              if (magX === 0) {
+                if (b.x >= rMinX && b.x <= rMaxX && !this.hasPackedOverlapFast(b.x, ty)) {
+                  b.sepOffsetY += ty - b.y;
+                  b.y = ty;
+                  placed = true;
+                  break;
+                }
+              } else {
+                const tx1 = b.x + magX * stepX;
+                if (tx1 >= rMinX && tx1 <= rMaxX && !this.hasPackedOverlapFast(tx1, ty)) {
+                  b.sepOffsetX += tx1 - b.x;
+                  b.sepOffsetY += ty - b.y;
+                  b.x = tx1;
+                  b.y = ty;
+                  placed = true;
+                  break;
+                }
+                const tx2 = b.x - magX * stepX;
+                if (tx2 >= rMinX && tx2 <= rMaxX && !this.hasPackedOverlapFast(tx2, ty)) {
+                  b.sepOffsetX += tx2 - b.x;
+                  b.sepOffsetY += ty - b.y;
+                  b.x = tx2;
+                  b.y = ty;
+                  placed = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
