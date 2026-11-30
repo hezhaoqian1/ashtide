@@ -551,7 +551,94 @@ function safeSetItem(storage: StorageLike | null, key: string, value: string): v
   try {
     storage.setItem(key, value);
   } catch {
-    // Ignore storage write errors when restoring primary mirror
+    // Ignore storage write errors when restoring/healing save mirror
+  }
+}
+
+interface FutureSaveInfo {
+  readonly isFuture: boolean;
+  readonly version: number;
+  readonly enveloped: boolean;
+}
+
+const NOT_FUTURE_SAVE: FutureSaveInfo = {
+  isFuture: false,
+  version: 0,
+  enveloped: false,
+};
+
+function inspectFutureSaveRaw(raw: string | null): FutureSaveInfo {
+  const parsed = safeParseJson(raw);
+  if (!parsed.ok) {
+    return NOT_FUTURE_SAVE;
+  }
+  const env = verifyMetaEnvelope(parsed.value);
+  if (env.valid && env.version > META_SAVE_SCHEMA_VERSION) {
+    return { isFuture: true, version: env.version, enveloped: true };
+  }
+  if (
+    isPlainObject(parsed.value) &&
+    !isEnvelopeShaped(parsed.value) &&
+    hasRecognizedSaveFields(parsed.value)
+  ) {
+    const rawVersion = hasOwn(parsed.value, 'schemaVersion')
+      ? parsed.value.schemaVersion
+      : hasOwn(parsed.value, 'version')
+        ? parsed.value.version
+        : undefined;
+    const version = readVersionNumber(rawVersion, 0);
+    if (
+      version > META_SAVE_SCHEMA_VERSION &&
+      inspectAndMigrateMetaSave(parsed.value).salvagedAnyField
+    ) {
+      return { isFuture: true, version, enveloped: false };
+    }
+  }
+  return NOT_FUTURE_SAVE;
+}
+
+function shouldMirrorFutureToBackup(
+  primary: FutureSaveInfo,
+  backup: FutureSaveInfo,
+): boolean {
+  if (!primary.isFuture) {
+    return false;
+  }
+  if (!backup.isFuture) {
+    return true;
+  }
+  if (primary.version !== backup.version) {
+    return primary.version > backup.version;
+  }
+  return primary.enveloped || !backup.enveloped;
+}
+
+function readStorageError(err: unknown, fallback: string): string {
+  try {
+    if (err instanceof Error || isPlainObject(err)) {
+      const rec = err as { readonly name?: unknown; readonly message?: unknown };
+      const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+      const message = typeof rec.message === 'string' ? rec.message.trim() : '';
+      if (message.length > 0) {
+        if (name.length > 0 && name !== 'Error' && !message.includes(name)) {
+          return `${name}: ${message}`;
+        }
+        return message;
+      }
+      if (name.length > 0 && name !== 'Error') {
+        return name;
+      }
+      return fallback;
+    }
+    if (typeof err === 'string') {
+      const trimmed = err.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+    return fallback;
+  } catch {
+    return fallback;
   }
 }
 
@@ -603,12 +690,43 @@ export function saveMetaSave(
     return { ok: false, error: 'no_storage' };
   }
   const encoded = JSON.stringify(createMetaSaveEnvelope(data));
+  const rawPrimary = safeGetItem(storage, META_SAVE_KEY);
+  const rawBackup = safeGetItem(storage, META_SAVE_BACKUP_KEY);
+  const primaryFuture = inspectFutureSaveRaw(rawPrimary);
+  const backupFuture = inspectFutureSaveRaw(rawBackup);
+
+  if (primaryFuture.isFuture || backupFuture.isFuture) {
+    if (
+      rawPrimary !== null &&
+      rawBackup !== rawPrimary &&
+      shouldMirrorFutureToBackup(primaryFuture, backupFuture)
+    ) {
+      try {
+        storage.setItem(META_SAVE_BACKUP_KEY, rawPrimary);
+      } catch (err) {
+        return {
+          ok: false,
+          error: readStorageError(err, 'backup_write_failed'),
+        };
+      }
+    }
+    try {
+      storage.setItem(META_SAVE_KEY, encoded);
+    } catch (err) {
+      return {
+        ok: false,
+        error: readStorageError(err, 'storage_write_failed'),
+      };
+    }
+    return { ok: true };
+  }
+
   try {
     storage.setItem(META_SAVE_KEY, encoded);
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'storage_write_failed',
+      error: readStorageError(err, 'storage_write_failed'),
     };
   }
   try {
@@ -616,7 +734,7 @@ export function saveMetaSave(
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'backup_write_failed',
+      error: readStorageError(err, 'backup_write_failed'),
     };
   }
   return { ok: true };
@@ -653,6 +771,21 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
           sourceVersion: primaryEnv.version,
         };
       }
+      if (rawPrimary !== null && rawBackup !== rawPrimary) {
+        const backupFuture = inspectFutureSaveRaw(rawBackup);
+        if (primaryEnv.version > META_SAVE_SCHEMA_VERSION) {
+          if (
+            shouldMirrorFutureToBackup(
+              { isFuture: true, version: primaryEnv.version, enveloped: true },
+              backupFuture,
+            )
+          ) {
+            safeSetItem(storage, META_SAVE_BACKUP_KEY, rawPrimary);
+          }
+        } else if (!backupFuture.isFuture) {
+          safeSetItem(storage, META_SAVE_BACKUP_KEY, rawPrimary);
+        }
+      }
       return {
         data: migrated.data,
         status: 'ok',
@@ -679,6 +812,16 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
         (backupEnv === null || !backupEnv.valid || detectedVersion > META_SAVE_SCHEMA_VERSION)
       ) {
         if (detectedVersion > META_SAVE_SCHEMA_VERSION) {
+          if (
+            rawPrimary !== null &&
+            rawBackup !== rawPrimary &&
+            shouldMirrorFutureToBackup(
+              { isFuture: true, version: detectedVersion, enveloped: false },
+              inspectFutureSaveRaw(rawBackup),
+            )
+          ) {
+            safeSetItem(storage, META_SAVE_BACKUP_KEY, rawPrimary);
+          }
           return {
             data: migrated.data,
             status: 'ok',
