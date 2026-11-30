@@ -39,6 +39,7 @@ import {
   getThrottleTierSpec,
   isInRedlineZone,
 } from './constants.ts';
+import { computeAshlingEffectiveHardness } from './ashlings.ts';
 import { initRngState, nextFloat, nextRange } from './rng.ts';
 import {
   beginTide,
@@ -1264,16 +1265,7 @@ function spawnSplitOffspring(
 }
 
 function computeEffectiveHardness(target: Asher): number {
-  if (target.tidebringerId !== undefined) {
-    return clamp(sanitizeFinite(target.hardness, 0, 0, 1), 0, 1);
-  }
-  const computed = computeHardness(target.armor, target.shield);
-  if (target.baseHardness !== undefined && Number.isFinite(target.baseHardness)) {
-    const base = clamp(target.baseHardness, 0, 1);
-    const floor = target.shield > 0 ? base : base * 0.75;
-    return Math.max(floor, computed);
-  }
-  return computed;
+  return computeAshlingEffectiveHardness(target, computeHardness);
 }
 
 function applyDamageToAsher(
