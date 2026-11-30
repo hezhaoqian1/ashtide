@@ -156,9 +156,7 @@ export class CameraShakeController {
         cappedMag > this.lastHeavyMag + HEAVY_ESCALATION_DELTA_PX &&
         this.continuousActiveMs < MAX_CONTINUOUS_ESCALATION_ACTIVE_MS;
       if (!isEscalatingHeavy) {
-        if (!isHeavy) {
-          this.saturationCooldownMs = Math.max(this.saturationCooldownMs, LIGHT_SATURATION_COOLDOWN_MS);
-        }
+        this.saturationCooldownMs = Math.max(this.saturationCooldownMs, LIGHT_SATURATION_COOLDOWN_MS);
         return 0;
       }
     }
@@ -244,7 +242,7 @@ export class CameraShakeController {
           anyActive = true;
         }
         if (!anyActive) {
-          this.continuousActiveMs = 0;
+          this.continuousActiveMs = Math.max(0, this.continuousActiveMs - safeDt * 2.4);
         }
       }
       if (out !== undefined) {
@@ -323,7 +321,7 @@ export class CameraShakeController {
         totalScalar += displacement * proj;
       }
     } else {
-      this.continuousActiveMs = 0;
+      this.continuousActiveMs = Math.max(0, this.continuousActiveMs - safeDt * 2.4);
     }
 
     const sumX = domAxisX * totalScalar;
