@@ -37,6 +37,7 @@ import {
   computeTouchAimPoint,
   createTouchAimFingerScratch,
   createTouchPointerMoveScratch,
+  detectInitialTouchMode,
   getTouchThrottleHitRects,
   hitTestRectWithSlop,
   hitTestTouchArmoryPill,
@@ -2365,6 +2366,85 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(aimHoldUntimedTracker.exitTouchModeOnMouse(3000)).toBe(false); // anchored at 3000
     expect(aimHoldUntimedTracker.exitTouchModeOnMouse(3499)).toBe(false);
     expect(aimHoldUntimedTracker.exitTouchModeOnMouse(3500)).toBe(true);
+  });
+
+  it('detectInitialTouchMode accurately separates coarse-only mobile devices from desktop/hybrid laptops with safe fallbacks', () => {
+    // 1. Coarse-only phone/tablet -> true
+    expect(
+      detectInitialTouchMode({
+        matchMedia: (query) => ({ matches: query === '(pointer: coarse)' }),
+        maxTouchPoints: 5,
+        innerWidth: 390,
+      }),
+    ).toBe(true);
+
+    // 2. Fine desktop pointer (even on a narrow browser window) -> false
+    expect(
+      detectInitialTouchMode({
+        matchMedia: (query) => ({ matches: query === '(pointer: fine)' }),
+        maxTouchPoints: 0,
+        innerWidth: 500,
+      }),
+    ).toBe(false);
+
+    // 3. Hybrid Windows touchscreen laptop (both coarse and fine match) -> false
+    expect(
+      detectInitialTouchMode({
+        matchMedia: (query) => ({
+          matches: query === '(pointer: coarse)' || query === '(pointer: fine)',
+        }),
+        maxTouchPoints: 10,
+        innerWidth: 800,
+      }),
+    ).toBe(false);
+
+    // 4. Throwing matchMedia + narrow touch fallback (<= 900px) -> true; inconclusive matchMedia also falls back
+    expect(
+      detectInitialTouchMode({
+        matchMedia: () => {
+          throw new Error('matchMedia unavailable');
+        },
+        maxTouchPoints: 5,
+        innerWidth: 390,
+      }),
+    ).toBe(true);
+    expect(
+      detectInitialTouchMode({
+        matchMedia: () => undefined,
+        maxTouchPoints: 1,
+        innerWidth: 900,
+      }),
+    ).toBe(true);
+
+    // 5. Wide touch fallback (innerWidth > 900, e.g. 1280px touchscreen desktop/laptop) -> false
+    expect(
+      detectInitialTouchMode({
+        maxTouchPoints: 10,
+        innerWidth: 1280,
+      }),
+    ).toBe(false);
+    expect(
+      detectInitialTouchMode({
+        matchMedia: () => null,
+        maxTouchPoints: 10,
+        innerWidth: 901,
+      }),
+    ).toBe(false);
+
+    // 6. Node/Vitest env with no matchMedia and no maxTouchPoints (or non-positive/non-finite values) -> false
+    expect(detectInitialTouchMode({})).toBe(false);
+    expect(detectInitialTouchMode({ innerWidth: 390 })).toBe(false);
+    expect(detectInitialTouchMode({ maxTouchPoints: 0, innerWidth: 390 })).toBe(false);
+    expect(detectInitialTouchMode({ maxTouchPoints: Number.NaN, innerWidth: 390 })).toBe(false);
+    expect(
+      detectInitialTouchMode({ maxTouchPoints: 5, innerWidth: Number.POSITIVE_INFINITY }),
+    ).toBe(false);
+    expect(detectInitialTouchMode({ maxTouchPoints: 5, innerWidth: 0 })).toBe(false);
+
+    // 7. null / undefined env -> false
+    expect(detectInitialTouchMode(null)).toBe(false);
+    expect(detectInitialTouchMode(undefined)).toBe(false);
+    expect(detectInitialTouchMode()).toBe(false);
   });
 });
 

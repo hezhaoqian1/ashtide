@@ -469,6 +469,7 @@ interface StubTextView {
   alpha: number;
   depth: number;
   fontSizePx: number;
+  setTextCalls: number;
   style: {
     color: string;
     strokeThickness?: number;
@@ -2681,5 +2682,129 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryOpen).toBe(true);
 
     s.events.emit('shutdown');
+  });
+
+  it('15. Frame-0 coarse-pointer mobile boot activates touchMode & touch-native labels (zero PC hint leakage), cleanly transitions desktop <-> touch, and keeps hybrid coarse+fine laptops in desktop mode', () => {
+    const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+    const savedMatchMedia = win.matchMedia;
+    const savedInnerWidth = win.innerWidth;
+    const savedNavigator = win.navigator;
+
+    try {
+      // --- Part A: Coarse-only mobile phone (390x844) boots directly into touch mode on Frame 0 ---
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const mobileScene = new AshtideScene();
+      mobileScene.create();
+      const s = mobileScene as unknown as SceneTestAccess;
+
+      // Immediately after create() — zero user touch has happened yet!
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      expect(s.onboardingHintLabel.visible).toBe(false); // zero PC keyboard hint on Frame 0!
+      expect(s.armoryPillLabel.visible).toBe(true);
+      expect(s.armoryPillLabel.text).toBe('军械库');
+      expect(s.armoryPillLabel.x).toBe(61); // centered in ARMORY_PILL (14 + 94 * 0.5)
+      expect(s.armoryPillLabel.y).toBe(866); // centered in ARMORY_PILL (852 + 28 * 0.5)
+      expect(s.armoryPillLabel.style.color).toBe('#fde68a');
+
+      // Frame-0 HUD render shows touch Cool Pad ("按住散热") & touch Armory pill ("军械库") with zero churn
+      s.renderHud();
+      expect(s.onboardingHintLabel.visible).toBe(false);
+      expect(s.coolPadLabel.visible).toBe(true);
+      expect(s.coolPadLabel.text).toBe('按住散热');
+      expect(s.armoryPillLabel.visible).toBe(true);
+      expect(s.armoryPillLabel.text).toBe('军械库');
+      const pillCallsAfterFrame0 = s.armoryPillLabel.setTextCalls;
+      s.renderHud();
+      expect(s.armoryPillLabel.setTextCalls).toBe(pillCallsAfterFrame0);
+
+      // Opening Armory on mobile shows touch-native turret section header clearing ARMORY_PREVIEW_BTN
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armorySectionTurrets.visible).toBe(true);
+      expect(s.armorySectionTurrets.text).toBe('炮型装配 / 解锁（轻点切换或解锁）');
+      const touchHeaderWidthPx = measure12px(s.armorySectionTurrets.text) * (13 / 12);
+      expect(s.armorySectionTurrets.x + touchHeaderWidthPx).toBeLessThan(ARMORY_PREVIEW_BTN.x - 40);
+      const headerCallsAfterOpen = s.armorySectionTurrets.setTextCalls;
+      s.renderOverlays();
+      expect(s.armorySectionTurrets.setTextCalls).toBe(headerCallsAfterOpen);
+
+      // Startup synthetic mousemove (< 500ms after boot) must NOT drop touch mode prematurely
+      nowClockMs += 100;
+      s.input.emit('pointermove', makePointer(0, 260, 320, false, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+      // --- Part B: Advancing >= 500ms + desktop mouse exits touch mode & dynamically updates both labels ---
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+      s.input.emit('pointermove', makePointer(0, 260, 320, false, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+
+      // Armory cache key includes isTouchMode -> immediately refreshes armorySectionTurrets without stale cache
+      s.renderOverlays();
+      expect(s.armorySectionTurrets.text).toBe('炮型装配 / 解锁（数字键 1-6 或点击）');
+
+      // Return to combat HUD -> armoryPillLabel switches to '[H] 军械库' & coolPad hides
+      s.armoryOpen = false;
+      s.renderOverlays();
+      s.renderHud();
+      expect(s.armoryPillLabel.text).toBe('[H] 军械库');
+      expect(s.coolPadLabel.visible).toBe(false);
+
+      // Touching again cleanly flips both armoryPillLabel & armorySectionTurrets back to touch-native copy!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+      s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      s.renderHud();
+      expect(s.armoryPillLabel.text).toBe('军械库');
+      expect(s.coolPadLabel.visible).toBe(true);
+      expect(s.coolPadLabel.text).toBe('按住散热');
+
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armorySectionTurrets.text).toBe('炮型装配 / 解锁（轻点切换或解锁）');
+      s.events.emit('shutdown');
+
+      // --- Part C: Hybrid Windows touchscreen laptop (coarse: true & fine: true) boots in desktop mode ---
+      win.matchMedia = (query: string) => ({
+        matches: query === '(pointer: coarse)' || query === '(pointer: fine)',
+      });
+      win.innerWidth = 1280;
+      win.navigator = { maxTouchPoints: 10 };
+
+      const laptopScene = new AshtideScene();
+      laptopScene.create();
+      const l = laptopScene as unknown as SceneTestAccess;
+
+      expect(l.touchTracker.isTouchModeActive()).toBe(false);
+      expect(l.onboardingHintLabel.visible).toBe(true);
+      expect(l.armoryPillLabel.text).toBe('[H] 军械库');
+      l.renderHud();
+      expect(l.coolPadLabel.visible).toBe(false);
+      expect(l.armoryPillLabel.text).toBe('[H] 军械库');
+
+      l.openArmory(0);
+      l.renderOverlays();
+      expect(l.armorySectionTurrets.text).toBe('炮型装配 / 解锁（数字键 1-6 或点击）');
+      l.events.emit('shutdown');
+    } finally {
+      if (savedMatchMedia === undefined) {
+        delete win.matchMedia;
+      } else {
+        win.matchMedia = savedMatchMedia;
+      }
+      if (savedInnerWidth === undefined) {
+        delete win.innerWidth;
+      } else {
+        win.innerWidth = savedInnerWidth;
+      }
+      if (savedNavigator === undefined) {
+        delete win.navigator;
+      } else {
+        win.navigator = savedNavigator;
+      }
+    }
   });
 });

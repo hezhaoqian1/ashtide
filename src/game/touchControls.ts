@@ -92,6 +92,12 @@ export interface TouchInputTrackerOptions {
   readonly aimOffsetY?: number;
 }
 
+export interface TouchDeviceProbeEnv {
+  readonly matchMedia?: ((query: string) => { readonly matches: boolean } | null | undefined) | undefined;
+  readonly maxTouchPoints?: number | undefined;
+  readonly innerWidth?: number | undefined;
+}
+
 /**
  * Right bunker flank hold-to-cool ("按住散热") pad in logical 540x960 coordinates.
  * Clears turretTagLabel (x=318..382) by 38px on the left, DEFENSE_LINE_Y (820) by 26px above,
@@ -155,6 +161,7 @@ export const TOUCH_BOTTOM_BAR_TOP_Y = 906;
 const DEFAULT_TOUCH_AIM_X = TURRET_X;
 const DEFAULT_TOUCH_AIM_Y = 420;
 const TOUCH_BOTTOM_BAR_PILL_MAX_INNER_SLOP_X = 4;
+const TOUCH_FALLBACK_MAX_WIDTH = 900;
 const EMPTY_RECT: TouchRect = { x: 0, y: 0, w: 0, h: 0 };
 
 function clamp(value: number, min: number, max: number): number {
@@ -190,6 +197,46 @@ function pointInRect(px: number, py: number, rect: TouchRect): boolean {
     return false;
   }
   return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
+}
+
+/**
+ * Detects whether the runtime environment should boot directly into touch mode.
+ * Primary coarse-only pointers return true; fine pointers (including hybrid coarse+fine
+ * touchscreen laptops) stay in desktop mode. Falls back to narrow touch viewport detection
+ * only when matchMedia is absent, throws, or yields an inconclusive result.
+ */
+export function detectInitialTouchMode(env?: TouchDeviceProbeEnv | null): boolean {
+  if (!env) {
+    return false;
+  }
+
+  if (typeof env.matchMedia === 'function') {
+    let coarse: boolean | undefined;
+    let fine: boolean | undefined;
+    try {
+      coarse = env.matchMedia('(pointer: coarse)')?.matches === true;
+      fine = env.matchMedia('(pointer: fine)')?.matches === true;
+    } catch {
+      coarse = undefined;
+      fine = undefined;
+    }
+
+    if (coarse === true && fine !== true) {
+      return true;
+    }
+    if (fine === true) {
+      return false;
+    }
+  }
+
+  const maxTouch =
+    typeof env.maxTouchPoints === 'number' && Number.isFinite(env.maxTouchPoints)
+      ? env.maxTouchPoints
+      : 0;
+  const width =
+    typeof env.innerWidth === 'number' && Number.isFinite(env.innerWidth) ? env.innerWidth : 0;
+
+  return maxTouch > 0 && width > 0 && width <= TOUCH_FALLBACK_MAX_WIDTH;
 }
 
 /**
