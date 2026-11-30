@@ -19,3 +19,4 @@ export * from './bossDeathFx';
 export * from './throttleRedline';
 export * from './hordeSpecialFx';
 export * from './turretVisuals';
+export * from './turretAimPreview';
