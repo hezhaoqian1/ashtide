@@ -81,6 +81,11 @@ export class FeedbackPipeline {
   private currentRecoilOffset = 0;
   private normalTraumaBudgetUsed = 0;
   private heavyTraumaBudgetUsed = 0;
+  private readonly hitstopStepScratch = {
+    frozen: false,
+    freezeRemainingMs: 0,
+    effectiveDtMs: 0,
+  };
 
   constructor(options: FeedbackPipelineOptions = {}) {
     this.currentAccessibility = normalizeAccessibility(
@@ -377,7 +382,7 @@ export class FeedbackPipeline {
 
   step(dtMs: number): FeedbackStepResult {
     const dt = sanitizeDtMs(dtMs);
-    const hitstopStep = this.hitstop.advance(dt);
+    const hitstopStep = this.hitstop.advanceInto(dt, this.hitstopStepScratch);
     const effDt = hitstopStep.effectiveDtMs;
     const frozenDt = Math.max(0, dt - effDt);
 

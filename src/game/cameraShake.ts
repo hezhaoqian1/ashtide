@@ -85,6 +85,7 @@ function clampValue(value: number, min: number, max: number): number {
 export class CameraShakeController {
   private readonly pulses: DampedPulseSlot[] = [];
   private traumaBudgetUsed = 0;
+  private saturationCooldownMs = 0;
   private orthoSign = 1;
 
   public constructor() {
@@ -116,12 +117,22 @@ export class CameraShakeController {
     }
 
     const cappedMag = Math.min(rawMagnitude, MAX_SHAKE_PX);
+    // Under sustained rapid-kill saturation (>= 55% budget used), enforce a refractory cooldown
+    // longer than a single kill pulse so continuous 20Hz streams genuinely settle instead of oscillating non-stop.
+    const isSaturatedLight = this.traumaBudgetUsed >= MAX_TRAUMA_PER_SEC * 0.55 && cappedMag < 5.0;
+    if (isSaturatedLight && this.saturationCooldownMs > 0) {
+      return 0;
+    }
     const remainingBudget = Math.max(0, MAX_TRAUMA_PER_SEC - this.traumaBudgetUsed);
     const budgetFactor = remainingBudget / MAX_TRAUMA_PER_SEC;
     const applied = Math.min(cappedMag * budgetFactor, remainingBudget);
 
     if (applied < MIN_EFFECTIVE_AMPLITUDE) {
       return 0;
+    }
+
+    if (isSaturatedLight) {
+      this.saturationCooldownMs = 175;
     }
 
     this.traumaBudgetUsed = Math.min(MAX_TRAUMA_PER_SEC, this.traumaBudgetUsed + applied);
@@ -155,6 +166,9 @@ export class CameraShakeController {
 
   public sample(dtMs: number, suspended = false, out?: MutableShakeOffset): ShakeOffset {
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
+    if (this.saturationCooldownMs > 0 && safeDt > 0) {
+      this.saturationCooldownMs = Math.max(0, this.saturationCooldownMs - safeDt);
+    }
     if (this.traumaBudgetUsed > 0 && safeDt > 0) {
       this.traumaBudgetUsed = Math.max(
         0,
@@ -270,6 +284,7 @@ export class CameraShakeController {
 
   public reset(): void {
     this.traumaBudgetUsed = 0;
+    this.saturationCooldownMs = 0;
     this.orthoSign = 1;
     for (let i = 0; i < this.pulses.length; i += 1) {
       const pulse = this.pulses[i]!;
