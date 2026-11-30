@@ -619,7 +619,7 @@ function clipPolyMaxY(
   return outCount;
 }
 
-function fillClippedTriangle(
+export function fillClippedTriangle(
   g: GraphicsLike,
   x0: number,
   y0: number,

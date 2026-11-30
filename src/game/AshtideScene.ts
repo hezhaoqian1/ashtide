@@ -78,6 +78,7 @@ import {
   drawTurretAimPreview,
   drawTurretBarrelProfile,
   fillBulwarkAuraVisualTone,
+  fillClippedTriangle,
   fillEnragedVisualTone,
   fillVolatileCoreVisualTone,
   getEliteVisualMarker,
@@ -940,6 +941,7 @@ function drawPrecomputedRingFast(
   width: number,
   color: number,
   alpha: number,
+  clipBounds?: TurretClipBounds,
 ): void {
   if (r <= 0) {
     return;
@@ -947,10 +949,37 @@ function drawPrecomputedRingFast(
   const table = getUnitCircleTable(segs);
   const count = table.length >> 1;
   if (typeof g.fillTriangle === 'function') {
-    g.fillStyle(color, alpha);
     const halfW = width * 0.5;
     const innerR = Math.max(0.5, r - halfW);
     const outerR = r + halfW;
+    const boundR = Math.max(innerR, outerR);
+    let useClip = false;
+    let minX = 0;
+    let maxX = 0;
+    let minY = 0;
+    let maxY = 0;
+    if (clipBounds !== undefined) {
+      minX = clipBounds.minX;
+      maxX = clipBounds.maxX;
+      minY = clipBounds.minY;
+      maxY = clipBounds.maxY;
+      if (
+        !(minX < maxX) ||
+        !(minY < maxY) ||
+        cx + boundR <= minX ||
+        cx - boundR >= maxX ||
+        cy + boundR <= minY ||
+        cy - boundR >= maxY
+      ) {
+        return;
+      }
+      useClip =
+        cx - boundR < minX ||
+        cx + boundR > maxX ||
+        cy - boundR < minY ||
+        cy + boundR > maxY;
+    }
+    g.fillStyle(color, alpha);
     const firstInX = cx + table[0]! * innerR;
     const firstInY = cy + table[1]! * innerR;
     const firstOutX = cx + table[0]! * outerR;
@@ -959,6 +988,25 @@ function drawPrecomputedRingFast(
     let prevInY = firstInY;
     let prevOutX = firstOutX;
     let prevOutY = firstOutY;
+    if (useClip) {
+      for (let i = 1; i < count; i += 1) {
+        const ux = table[i * 2]!;
+        const uy = table[i * 2 + 1]!;
+        const inX = cx + ux * innerR;
+        const inY = cy + uy * innerR;
+        const outX = cx + ux * outerR;
+        const outY = cy + uy * outerR;
+        fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
+        fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
+        prevInX = inX;
+        prevInY = inY;
+        prevOutX = outX;
+        prevOutY = outY;
+      }
+      fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY, minX, maxX, minY, maxY);
+      fillClippedTriangle(g, prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY, minX, maxX, minY, maxY);
+      return;
+    }
     for (let i = 1; i < count; i += 1) {
       const ux = table[i * 2]!;
       const uy = table[i * 2 + 1]!;
@@ -1626,6 +1674,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private bannerTimerMs = 0;
   private sweepCalloutTimerMs = 0;
+  private deferSweepCalloutRelocate = false;
   private onboardingHintMs = 0;
   private hasShownOnboardingHint = false;
   private a11yToastMs = 0;
@@ -2336,6 +2385,7 @@ export class AshtideScene extends Phaser.Scene {
     // Open frame-wide shake coalescing BEFORE updateVisualEffects so delayed kill-cluster flushes,
     // Boss death stages, and multi-tick sim events emit at most ONE cameraShake.addImpulse per frame.
     this.frameShakeActive = true;
+    this.deferSweepCalloutRelocate = true;
     this.pendingFrameShakeMag = 0;
     this.pendingFrameShakeAngle = Math.PI / 2;
     this.pendingFrameShakeDurationMs = 150;
@@ -2548,6 +2598,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     } finally {
       this.frameShakeActive = false;
+      this.deferSweepCalloutRelocate = false;
     }
 
     const phaseNow = this.getSimPhase();
@@ -3852,6 +3903,7 @@ export class AshtideScene extends Phaser.Scene {
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
       this.lastBossBarTetherCount = -1;
+      this.deferSweepCalloutRelocate = false;
       this.killClusterer.reset();
       this.damageAggregator.clear();
       this.bossPresentation.reset();
@@ -4079,6 +4131,7 @@ export class AshtideScene extends Phaser.Scene {
     this.syncDamageNumberTopBound(false, 0);
     this.hideBossHudLabels();
     this.sweepCalloutTimerMs = 0;
+    this.deferSweepCalloutRelocate = false;
     this.sweepCalloutLabel.setVisible(false);
     this.lastFrameSwarmLodCount = 0;
     this.lastFrameEliteCount = 0;
@@ -5891,7 +5944,9 @@ export class AshtideScene extends Phaser.Scene {
           this.sweepCalloutLabel.setAlpha(1);
           this.sweepCalloutLabel.setVisible(true);
           this.sweepCalloutTimerMs = cluster.tier === 'collapse' ? 760 : 620;
-          this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
+          if (!this.deferSweepCalloutRelocate) {
+            this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
+          }
         }
       }
     }
@@ -5952,7 +6007,9 @@ export class AshtideScene extends Phaser.Scene {
           clamp(minY, minY, DEFENSE_LINE_Y - 30),
         );
       }
-      this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
+      if (!this.deferSweepCalloutRelocate) {
+        this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
+      }
     }
   }
 
@@ -6525,11 +6582,6 @@ export class AshtideScene extends Phaser.Scene {
       } else {
         this.hordeSpecialFx.syncAccessibility(this.accessibility);
       }
-    }
-
-    // Keep any visible sweep callout clear of rising DamageNumberPool popups even on non-render visual steps
-    if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
-      this.relocateSweepCalloutFromPopups(this.damageNumberPool.getActiveView());
     }
   }
 
@@ -7675,6 +7727,11 @@ export class AshtideScene extends Phaser.Scene {
       g.strokePath();
     }
 
+    // Top Boss HP bar spans y=66..108; raise aim-preview & reticle clearance when visible so neither grazes the bar edge
+    const bossPres = this.bossPresentation.getState();
+    const bossBarActive = bossPres.bar.visible && bossPres.bar.alpha > 0.01;
+    const bossBarMinReticleY = turret.overheated ? 131 : 126;
+
     // 6-turret bespoke tactical aim preview on the asphalt ground layer (zero-earcut, zero-strokePath, WCAG >= 3.0:1)
     const previewDelivery = turret.spec.delivery;
     if (
@@ -7689,11 +7746,11 @@ export class AshtideScene extends Phaser.Scene {
       prev.turretX = turret.x;
       prev.turretY = turret.y;
       prev.aimX = this.aimX;
-      prev.aimY = this.aimY;
+      prev.aimY = bossBarActive ? Math.max(this.aimY, bossBarMinReticleY) : this.aimY;
       prev.aimAngle = renderAimAngle;
       prev.roadLeft = this.sim.world.roadLeft;
       prev.roadRight = this.sim.world.roadRight;
-      prev.topEngageY = TOP_ENGAGE_Y;
+      prev.topEngageY = bossBarActive ? Math.max(TOP_ENGAGE_Y, 114) : TOP_ENGAGE_Y;
       prev.defenseLineY = this.sim.world.defenseLineY;
       prev.heatRatio = spec.maxHeat > 0 ? clamp(turret.heat / spec.maxHeat, 0, 1) : 0;
       prev.spreadRad = spec.spreadRad;
@@ -7723,7 +7780,6 @@ export class AshtideScene extends Phaser.Scene {
     this.drawHorizonHordePresence(g, farFieldActiveCount, flashVisible);
 
     // Pre-arrival Boss center-corridor warning rails & scrolling hazard chevrons
-    const bossPres = this.bossPresentation.getState();
     const bossWarn = bossPres.warning;
     if (bossWarn.warningActive && bossWarn.corridorAlpha > 0.01) {
       this.drawBossWarningCorridor(g, bossWarn.corridorLaneX, bossWarn.corridorAlpha, bossWarn.corridorColor, bossWarn.chevronPhase);
@@ -8277,7 +8333,17 @@ export class AshtideScene extends Phaser.Scene {
       } else {
         alpha = Math.pow(1 - t, 1.15) * 0.56;
       }
-      drawPrecomputedRingFast(fx, ring.x, ring.y, radius, 14, 3.5 * (1 - t) + 1, ringColor, alpha);
+      drawPrecomputedRingFast(
+        fx,
+        ring.x,
+        ring.y,
+        radius,
+        14,
+        3.5 * (1 - t) + 1,
+        ringColor,
+        alpha,
+        ring.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS,
+      );
     }
 
     // Draw merged horde chain-sweep / ash-collapse fractures & smoke puffs
@@ -8474,7 +8540,11 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat';
     const reticleX = clamp(this.aimX, 0, WORLD_WIDTH);
-    const clampedReticleY = clamp(this.aimY, 0, turret.y - AIM_Y_MIN_OFFSET);
+    const clampedReticleY = clamp(
+      this.aimY,
+      bossBarActive ? bossBarMinReticleY : 0,
+      turret.y - AIM_Y_MIN_OFFSET,
+    );
 
     const activeDamageNumbers = this.damageNumberPool.getActiveView();
     if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
