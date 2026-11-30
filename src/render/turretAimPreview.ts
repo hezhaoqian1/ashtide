@@ -17,10 +17,12 @@ export interface TurretAimPreviewInput {
   readonly topEngageY: number;
   readonly defenseLineY: number;
   readonly heatRatio: number;
+  readonly spreadRad?: number;
   readonly heatSpreadRad: number;
   readonly range: number;
   readonly optimalRangeMax: number;
   readonly blastRadius: number;
+  readonly shotsFired?: number;
   readonly inRedline: boolean;
   readonly overheated: boolean;
   readonly flashVisible: boolean;
@@ -38,9 +40,10 @@ const DEFAULT_OPTIMAL_RANGE = 270;
 const DEFAULT_BLAST_RADIUS = 70;
 const DEFAULT_BLADE_WIDTH = 26;
 
-const MORTAR_AND_BLADE_DEFENSE_MARGIN = 24;
+const MORTAR_DEFENSE_MARGIN = 12;
+const BLADE_DEFENSE_MARGIN = 24;
 const CURSOR_DEFENSE_MARGIN = 12;
-const BLADE_MAX_FLANK_ARC = 28;
+const BLADE_MAX_FLANK_ARC = 24;
 
 // Base half-angles in radians matching src/data/turrets.ts (spreadDeg * PI / 360)
 const BREACH_SCATTER_BASE_HALF_RAD = (19 * Math.PI) / 360;
@@ -455,14 +458,19 @@ function drawBreachScatterPreview(
   range: number,
   optimalRangeMax: number,
   heatRatio: number,
+  spreadRad: number | undefined,
   heatSpreadRad: number,
   inRedline: boolean,
   overheated: boolean,
   effFlash: number,
   pulse01: number,
 ): void {
+  const baseHalfRad =
+    spreadRad !== undefined && Number.isFinite(spreadRad) && spreadRad >= 0
+      ? spreadRad
+      : BREACH_SCATTER_BASE_HALF_RAD;
   const coneHalfRad = clamp(
-    BREACH_SCATTER_BASE_HALF_RAD + heatRatio * heatSpreadRad,
+    baseHalfRad + heatRatio * heatSpreadRad,
     0.05,
     Math.PI * 0.42,
   );
@@ -583,6 +591,7 @@ function drawReturningBladePreview(
   maxDefenseBladeY: number,
   range: number,
   blastRadius: number,
+  shotsFired: number,
   inRedline: boolean,
   overheated: boolean,
   effFlash: number,
@@ -636,13 +645,22 @@ function drawReturningBladePreview(
   const chordY = turretY - apexY;
   const chordLen = Math.hypot(chordX, chordY);
   const midX = (minX + maxX) * 0.5;
-  const flankSign = Math.abs(apexX - midX) > 10 ? (apexX > midX ? -1 : 1) : 1;
+  const normalizedShots = Number.isFinite(shotsFired) ? Math.trunc(shotsFired) : 0;
+  const flankSign =
+    Math.abs(apexX - midX) > 10
+      ? apexX > midX
+        ? -1
+        : 1
+      : normalizedShots % 2 === 0
+        ? 1
+        : -1;
   const perpX = chordLen > 1e-4 ? -chordY / chordLen : 1;
   const perpY = chordLen > 1e-4 ? chordX / chordLen : 0;
   const bladeWidth = finitePositiveOr(blastRadius, DEFAULT_BLADE_WIDTH);
-  const peakArc = flankSign * clamp(bladeWidth * 0.95, 18, BLADE_MAX_FLANK_ARC);
-  const padMinX = minX + 6;
-  const padMaxX = Math.max(padMinX, maxX - 6);
+  const peakArc = flankSign * Math.min(bladeWidth * 0.85, BLADE_MAX_FLANK_ARC);
+  const bladeRadius = clamp(bladeWidth * 0.55, 7.5, 18);
+  const padMinX = minX + bladeRadius;
+  const padMaxX = Math.max(padMinX, maxX - bladeRadius);
 
   // Subtle outbound guide ticks along direct line
   if (chordLen > 48) {
@@ -928,6 +946,7 @@ function drawRapidStreamPreview(
   maxCursorY: number,
   range: number,
   heatRatio: number,
+  spreadRad: number | undefined,
   heatSpreadRad: number,
   inRedline: boolean,
   overheated: boolean,
@@ -943,8 +962,12 @@ function drawRapidStreamPreview(
   const perpY = cos;
 
   const cursorDist = Math.max(60, Math.hypot(cx - turretX, cy - turretY));
+  const baseHalfSpread =
+    spreadRad !== undefined && Number.isFinite(spreadRad) && spreadRad >= 0
+      ? spreadRad
+      : RAPID_STREAM_BASE_HALF_RAD;
   const totalHalfSpread = clamp(
-    RAPID_STREAM_BASE_HALF_RAD + heatRatio * heatSpreadRad,
+    baseHalfSpread + heatRatio * heatSpreadRad,
     0,
     Math.PI * 0.4,
   );
@@ -1038,7 +1061,8 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
 
   const topEngageY = finiteOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
   const defenseLineY = finiteOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
-  const maxClampedZoneY = Math.max(topEngageY, defenseLineY - MORTAR_AND_BLADE_DEFENSE_MARGIN);
+  const maxMortarZoneY = Math.max(topEngageY, defenseLineY - MORTAR_DEFENSE_MARGIN);
+  const maxBladeZoneY = Math.max(topEngageY, defenseLineY - BLADE_DEFENSE_MARGIN);
   const maxCursorY = Math.max(topEngageY, defenseLineY - CURSOR_DEFENSE_MARGIN);
 
   const rawAimAngle = input.aimAngle;
@@ -1060,6 +1084,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
 
   const heatRatio = clamp01(finiteOr(input.heatRatio, 0));
   const heatSpreadRad = clamp(finiteOr(input.heatSpreadRad, 0), 0, Math.PI * 0.45);
+  const shotsFired = finiteOr(input.shotsFired ?? 0, 0);
   const effFlash = effectiveFlash(Boolean(input.flashVisible), input.flashIntensity);
   const timeSec = finiteOr(input.timeMs, 0) * 0.001;
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * TURRET_AIM_PREVIEW_PULSE_HZ) : 0;
@@ -1077,7 +1102,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
         minX,
         maxX,
         topEngageY,
-        maxClampedZoneY,
+        maxMortarZoneY,
         range,
         input.blastRadius,
         inRedline,
@@ -1102,6 +1127,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
         range,
         input.optimalRangeMax,
         heatRatio,
+        input.spreadRad,
         heatSpreadRad,
         inRedline,
         overheated,
@@ -1120,9 +1146,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
         minX,
         maxX,
         topEngageY,
-        maxClampedZoneY,
+        maxBladeZoneY,
         range,
         input.blastRadius,
+        shotsFired,
         inRedline,
         overheated,
         effFlash,
@@ -1185,6 +1212,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
         maxCursorY,
         range,
         heatRatio,
+        input.spreadRad,
         heatSpreadRad,
         inRedline,
         overheated,

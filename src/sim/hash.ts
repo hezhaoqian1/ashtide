@@ -226,6 +226,8 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, a.enrage?.hpThresholdRatio ?? 0);
     h = hashFloat64(h, a.enrage?.speedMultiplier ?? 0);
     h = hashBool(h, a.enraged === true);
+    h = hashInt32(h, a.snareTicksLeft ?? 0);
+    h = hashFloat64(h, a.snareSpeedMult ?? 1);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -249,6 +251,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, p.bouncesLeft);
     h = hashInt32(h, p.bouncedCount);
     h = hashFloat64(h, p.armorShredBonus ?? 0);
+    h = hashFloat64(h, p.armorShredMult ?? 1);
     h = hashInt32(h, p.lifeTicks);
     h = hashString(h, p.delivery ?? '');
     h = hashFloat64(h, p.originX ?? 0);
@@ -348,6 +351,23 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, cm.fieldRepairHoldTicks);
   h = hashFloat64(h, cm.enemyHpMultiplier);
   h = hashFloat64(h, cm.incomingDamageMultiplier);
+  h = hashBool(h, cm.hasAlternatingPolarity);
+  h = hashFloat64(h, cm.oddDamageMult);
+  h = hashFloat64(h, cm.oddArmorShredBonus);
+  h = hashFloat64(h, cm.oddKnockbackMult);
+  h = hashFloat64(h, cm.evenDamageMult);
+  h = hashFloat64(h, cm.evenKnockbackMult);
+  h = hashFloat64(h, cm.evenArmorShredMult);
+  h = hashFloat64(h, cm.snareSlowSpeedMult);
+  h = hashFloat64(h, cm.snareDurationSec);
+  h = hashFloat64(h, cm.snareKnockbackMult);
+  h = hashFloat64(h, cm.snareDirectDamageMult);
+  h = hashFloat64(h, cm.longRangeFarThreshold);
+  h = hashFloat64(h, cm.longRangeFarDamageMult);
+  h = hashFloat64(h, cm.longRangeFarCritBonus);
+  h = hashFloat64(h, cm.longRangeNearThreshold);
+  h = hashFloat64(h, cm.longRangeNearDamageMult);
+  h = hashFloat64(h, cm.spawnWidthMultiplier);
 
   h = hashString(h, state.activeDraftKind ?? '');
 

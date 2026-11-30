@@ -33,8 +33,13 @@ const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'ricochet_on_hit',
   'tide_rush_wager',
   'cold_bore_burst',
+  'charge_release_cadence',
+  'alternating_salvo_polarity',
   'corpse_shrapnel_burst',
+  'impact_snare_anchor',
+  'long_range_acceleration',
   'hold_fire_field_repair',
+  'corridor_chokepoint_compression',
   'mutual_fragility_pact',
 ] as const satisfies readonly CardEffect['kind'][];
 
@@ -153,6 +158,23 @@ export function createDefaultCardModifiers(): CardModifiers {
     fieldRepairHoldTicks: 0,
     enemyHpMultiplier: 1,
     incomingDamageMultiplier: 1,
+    hasAlternatingPolarity: false,
+    oddDamageMult: 1,
+    oddArmorShredBonus: 0,
+    oddKnockbackMult: 1,
+    evenDamageMult: 1,
+    evenKnockbackMult: 1,
+    evenArmorShredMult: 1,
+    snareSlowSpeedMult: 1,
+    snareDurationSec: 0,
+    snareKnockbackMult: 1,
+    snareDirectDamageMult: 1,
+    longRangeFarThreshold: 0,
+    longRangeFarDamageMult: 1,
+    longRangeFarCritBonus: 0,
+    longRangeNearThreshold: 0,
+    longRangeNearDamageMult: 1,
+    spawnWidthMultiplier: 1,
   };
 }
 
@@ -767,6 +789,168 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       const baseSpeedMult = sanitizeFinite(cm.enemySpeedMultiplier, 1, 0.01, 100);
       cm.enemySpeedMultiplier = round4(
         baseSpeedMult * sanitizeFinite(effect.enemySpeedMultiplier, 1, 0.01, 100),
+      );
+      break;
+    }
+
+    case 'charge_release_cadence': {
+      const spec = state.turret.spec;
+      const baseFireRate = sanitizeFinite(
+        spec.fireRate,
+        DEFAULT_TURRET_SPEC.fireRate,
+        0.01,
+        1_000,
+      );
+      const fireRateMult = sanitizeFinite(effect.fireRateMultiplier, 1, 0.01, 100);
+      const nextFireRate = sanitizeFinite(
+        round4(baseFireRate * fireRateMult),
+        baseFireRate,
+        0.01,
+        1_000,
+      );
+
+      const baseDamage = sanitizeFinite(
+        spec.damage,
+        DEFAULT_TURRET_SPEC.damage,
+        0,
+        1_000_000_000,
+      );
+      const dmgMult = sanitizeFinite(effect.damageMultiplier, 1, 0, 100);
+      const nextDamage = baseDamage > 0 ? Math.max(1, round2(baseDamage * dmgMult)) : 0;
+
+      const basePierce = Math.trunc(
+        sanitizeFinite(spec.pierce, DEFAULT_TURRET_SPEC.pierce, 0, 1_000),
+      );
+      const pierceBonus = Math.trunc(sanitizeFinite(effect.pierceBonus, 0, -100, 100));
+      const nextPierce = Math.max(0, basePierce + pierceBonus);
+
+      const baseKnockback = sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000);
+      const kbMult = sanitizeFinite(effect.knockbackMultiplier, 1, 0, 100);
+      const nextKnockback = round4(baseKnockback * kbMult);
+
+      const baseHeatPerShot = sanitizeFinite(
+        spec.heatPerShot,
+        DEFAULT_TURRET_SPEC.heatPerShot,
+        0,
+        1_000_000,
+      );
+      const heatMult = sanitizeFinite(effect.heatPerShotMultiplier, 1, 0, 100);
+      const nextHeatPerShot = round4(baseHeatPerShot * heatMult);
+
+      state.turret.spec = {
+        ...spec,
+        fireRate: nextFireRate,
+        damage: nextDamage,
+        pierce: nextPierce,
+        ...(spec.knockback !== undefined || nextKnockback > 0
+          ? { knockback: nextKnockback }
+          : {}),
+        heatPerShot: nextHeatPerShot,
+      };
+      break;
+    }
+
+    case 'alternating_salvo_polarity': {
+      cm.hasAlternatingPolarity = true;
+      cm.oddDamageMult = round4(
+        sanitizeFinite(cm.oddDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.oddDamageMultiplier, 1, 0, 100),
+      );
+      cm.oddArmorShredBonus = round4(
+        clamp(
+          sanitizeFinite(cm.oddArmorShredBonus, 0, 0, 1) +
+            sanitizeFinite(effect.oddArmorShredBonus, 0, 0, 1),
+          0,
+          1,
+        ),
+      );
+      cm.oddKnockbackMult = round4(
+        sanitizeFinite(cm.oddKnockbackMult, 1, 0, 100) *
+          sanitizeFinite(effect.oddKnockbackMultiplier, 1, 0, 100),
+      );
+      cm.evenDamageMult = round4(
+        sanitizeFinite(cm.evenDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.evenDamageMultiplier, 1, 0, 100),
+      );
+      cm.evenKnockbackMult = round4(
+        sanitizeFinite(cm.evenKnockbackMult, 1, 0, 100) *
+          sanitizeFinite(effect.evenKnockbackMultiplier, 1, 0, 100),
+      );
+      cm.evenArmorShredMult = round4(
+        clamp(
+          sanitizeFinite(cm.evenArmorShredMult, 1, 0, 1) *
+            sanitizeFinite(effect.evenArmorShredMultiplier, 1, 0, 1),
+          0,
+          1,
+        ),
+      );
+      break;
+    }
+
+    case 'impact_snare_anchor': {
+      const prevSlow = clamp(sanitizeFinite(cm.snareSlowSpeedMult, 1, 0.01, 1), 0.01, 1);
+      const prevDur = sanitizeFinite(cm.snareDurationSec, 0, 0, 1_000);
+      const alreadyActive = prevDur > 0 || prevSlow < 1;
+      const nextSlow = clamp(sanitizeFinite(effect.slowSpeedMultiplier, 1, 0.01, 1), 0.01, 1);
+      cm.snareSlowSpeedMult = round4(alreadyActive ? Math.min(prevSlow, nextSlow) : nextSlow);
+      cm.snareDurationSec = round4(
+        Math.max(prevDur, sanitizeFinite(effect.durationSec, 0, 0, 1_000)),
+      );
+      cm.snareKnockbackMult = round4(
+        sanitizeFinite(cm.snareKnockbackMult, 1, 0, 100) *
+          sanitizeFinite(effect.knockbackMultiplier, 1, 0, 100),
+      );
+      cm.snareDirectDamageMult = round4(
+        sanitizeFinite(cm.snareDirectDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.directDamageMultiplier, 1, 0, 100),
+      );
+      break;
+    }
+
+    case 'long_range_acceleration': {
+      const prevFar = sanitizeFinite(cm.longRangeFarThreshold, 0, 0, 10_000);
+      const prevNear = sanitizeFinite(cm.longRangeNearThreshold, 0, 0, 10_000);
+      const alreadyActive =
+        prevFar > 0 ||
+        prevNear > 0 ||
+        cm.longRangeFarDamageMult !== 1 ||
+        cm.longRangeNearDamageMult !== 1 ||
+        cm.longRangeFarCritBonus > 0;
+      const nextFar = sanitizeFinite(effect.farThreshold, 0, 0, 10_000);
+      const nextNear = sanitizeFinite(effect.nearThreshold, 0, 0, 10_000);
+      cm.longRangeFarThreshold = round2(alreadyActive ? Math.min(prevFar, nextFar) : nextFar);
+      cm.longRangeNearThreshold = round2(alreadyActive ? Math.max(prevNear, nextNear) : nextNear);
+      cm.longRangeFarDamageMult = round4(
+        sanitizeFinite(cm.longRangeFarDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.farDamageMultiplier, 1, 0, 100),
+      );
+      cm.longRangeFarCritBonus = round4(
+        clamp(
+          sanitizeFinite(cm.longRangeFarCritBonus, 0, 0, 1) +
+            sanitizeFinite(effect.farCritChanceBonus, 0, 0, 1),
+          0,
+          1,
+        ),
+      );
+      cm.longRangeNearDamageMult = round4(
+        sanitizeFinite(cm.longRangeNearDamageMult, 1, 0, 100) *
+          sanitizeFinite(effect.nearDamageMultiplier, 1, 0, 100),
+      );
+      break;
+    }
+
+    case 'corridor_chokepoint_compression': {
+      const baseWidthMult = clamp(sanitizeFinite(cm.spawnWidthMultiplier, 1, 0.05, 1), 0.05, 1);
+      cm.spawnWidthMultiplier = round4(
+        clamp(
+          baseWidthMult * sanitizeFinite(effect.spawnWidthMultiplier, 1, 0.05, 1),
+          0.05,
+          1,
+        ),
+      );
+      const baseHpMult = sanitizeFinite(cm.enemyHpMultiplier, 1, 0.01, 100);
+      cm.enemyHpMultiplier = round4(
+        baseHpMult * sanitizeFinite(effect.enemyHpMultiplier, 1, 0.01, 100),
       );
       break;
     }
