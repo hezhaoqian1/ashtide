@@ -9,16 +9,45 @@ import {
   ACID_SPIT_NON_FLASH_BOLT_COLOR,
   ACID_SPIT_NON_FLASH_CORE_COLOR,
   ACID_SPIT_TRAVEL_MS,
+  BULWARK_AURA_MAX_FILL_ALPHA,
+  BULWARK_AURA_PULSE_HZ,
+  ENRAGED_PULSE_HZ,
+  ENRAGE_IGNITION_FLASH_RING_COLOR,
+  ENRAGE_IGNITION_FLASH_SPARK_COLOR,
+  ENRAGE_IGNITION_LIFE_MS,
+  ENRAGE_IGNITION_NON_FLASH_RING_COLOR,
+  ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR,
+  HEAT_SPIT_FLASH_BOLT_COLOR,
+  HEAT_SPIT_FLASH_CORE_COLOR,
+  HEAT_SPIT_NON_FLASH_BOLT_COLOR,
+  HEAT_SPIT_NON_FLASH_CORE_COLOR,
   HORDE_FX_ASPHALT_HEX,
   HordeSpecialFxController,
   MAX_ACID_SPIT_BOLTS,
+  MAX_ENRAGE_IGNITIONS,
   MAX_SPLIT_POD_BURSTS,
+  MAX_VOLATILE_DETONATIONS,
   SPLIT_POD_FLASH_FILAMENT_COLOR,
   SPLIT_POD_FLASH_RING_COLOR,
   SPLIT_POD_LIFE_MS,
   SPLIT_POD_NON_FLASH_FILAMENT_COLOR,
   SPLIT_POD_NON_FLASH_RING_COLOR,
+  VOLATILE_CORE_MAX_ALPHA,
+  VOLATILE_CORE_PULSE_HZ,
+  VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR,
+  VOLATILE_DETONATE_FLASH_RING_COLOR,
+  VOLATILE_DETONATE_LIFE_MS,
+  VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR,
+  VOLATILE_DETONATE_NON_FLASH_RING_COLOR,
+  createBulwarkAuraToneScratch,
+  createEnragedVisualToneScratch,
+  createVolatileCoreToneScratch,
+  fillBulwarkAuraVisualTone,
+  fillEnragedVisualTone,
+  fillVolatileCoreVisualTone,
   resolveSwarmLodStyle,
+  type SpitBoltVariant,
+  type SwarmLodVisualFlags,
 } from '../src/render/hordeSpecialFx';
 
 const ASPHALT_HEX = 0x25282f;
@@ -649,6 +678,982 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       };
 
       expect(runSample()).toEqual(runSample());
+    });
+  });
+
+  describe('5. 6->12 Ashling species LOD styles, capability flag overrides, enraged precedence, and WCAG contrast', () => {
+    const HULL_FILL_BY_ARCHETYPE: Readonly<Record<string, number>> = {
+      armored: 0x475569,
+      spitter: 0x45594c,
+      splitter: 0x574c66,
+      sprinter: 0x2c313c,
+      crawler: 0x4e5460,
+    };
+
+    const ALL_NEW_SPECIES: ReadonlyArray<{
+      readonly label: string;
+      readonly archetype: string;
+      readonly kind: string;
+      readonly flags?: SwarmLodVisualFlags;
+      readonly expectedEye: number;
+      readonly expectedHighlight: number;
+      readonly expectedSpine: number;
+      readonly expectedAccent: number;
+      readonly expectedFlags: {
+        readonly isSpitter: boolean;
+        readonly isSplitter: boolean;
+        readonly isMite: boolean;
+        readonly isHeatSpitter: boolean;
+        readonly isVolatile: boolean;
+        readonly isBulwark: boolean;
+        readonly isEnraged: boolean;
+        readonly isHeavyShield: boolean;
+      };
+    }> = [
+      {
+        label: 'slag-aegis',
+        archetype: 'armored',
+        kind: 'slag-aegis',
+        expectedEye: 0xfde68a,
+        expectedHighlight: 0xfffbeb,
+        expectedSpine: 0x334155,
+        expectedAccent: 0xd4a56a,
+        expectedFlags: {
+          isSpitter: false,
+          isSplitter: false,
+          isMite: false,
+          isHeatSpitter: false,
+          isVolatile: false,
+          isBulwark: false,
+          isEnraged: false,
+          isHeavyShield: true,
+        },
+      },
+      {
+        label: 'scorch-hexer',
+        archetype: 'spitter',
+        kind: 'scorch-hexer',
+        expectedEye: 0xfb923c,
+        expectedHighlight: 0xffedd5,
+        expectedSpine: 0x3b231e,
+        expectedAccent: 0xf97316,
+        expectedFlags: {
+          isSpitter: true,
+          isSplitter: false,
+          isMite: false,
+          isHeatSpitter: true,
+          isVolatile: false,
+          isBulwark: false,
+          isEnraged: false,
+          isHeavyShield: false,
+        },
+      },
+      {
+        label: 'ash-warder',
+        archetype: 'armored',
+        kind: 'ash-warder',
+        expectedEye: 0x67e8f9,
+        expectedHighlight: 0xecfeff,
+        expectedSpine: 0x243442,
+        expectedAccent: 0x38bdf8,
+        expectedFlags: {
+          isSpitter: false,
+          isSplitter: false,
+          isMite: false,
+          isHeatSpitter: false,
+          isVolatile: false,
+          isBulwark: true,
+          isEnraged: false,
+          isHeavyShield: false,
+        },
+      },
+      {
+        label: 'flare-skitter',
+        archetype: 'sprinter',
+        kind: 'flare-skitter',
+        expectedEye: 0xfdba74,
+        expectedHighlight: 0xfff7ed,
+        expectedSpine: 0x3d221c,
+        expectedAccent: 0xf97316,
+        expectedFlags: {
+          isSpitter: false,
+          isSplitter: false,
+          isMite: false,
+          isHeatSpitter: false,
+          isVolatile: true,
+          isBulwark: false,
+          isEnraged: false,
+          isHeavyShield: false,
+        },
+      },
+      {
+        label: 'cinder-brood',
+        archetype: 'splitter',
+        kind: 'cinder-brood',
+        expectedEye: 0xf0abfc,
+        expectedHighlight: 0xfdf4ff,
+        expectedSpine: 0x36243d,
+        expectedAccent: 0xe879f9,
+        expectedFlags: {
+          isSpitter: false,
+          isSplitter: true,
+          isMite: false,
+          isHeatSpitter: false,
+          isVolatile: false,
+          isBulwark: false,
+          isEnraged: false,
+          isHeavyShield: false,
+        },
+      },
+      {
+        label: 'kiln-ram (normal)',
+        archetype: 'armored',
+        kind: 'kiln-ram',
+        expectedEye: 0xfb923c,
+        expectedHighlight: 0xffedd5,
+        expectedSpine: 0x3a2520,
+        expectedAccent: 0xf97316,
+        expectedFlags: {
+          isSpitter: false,
+          isSplitter: false,
+          isMite: false,
+          isHeatSpitter: false,
+          isVolatile: false,
+          isBulwark: false,
+          isEnraged: false,
+          isHeavyShield: false,
+        },
+      },
+      {
+        label: 'kiln-ram (enraged)',
+        archetype: 'armored',
+        kind: 'kiln-ram',
+        flags: { isEnraged: true },
+        expectedEye: 0xfde047,
+        expectedHighlight: 0xffffff,
+        expectedSpine: 0x451a1a,
+        expectedAccent: 0xf87171,
+        expectedFlags: {
+          isSpitter: false,
+          isSplitter: false,
+          isMite: false,
+          isHeatSpitter: false,
+          isVolatile: false,
+          isBulwark: false,
+          isEnraged: true,
+          isHeavyShield: false,
+        },
+      },
+    ];
+
+    it('resolves all 6 new species + enraged state to frozen distinct static objects with zero-GC identity reuse', () => {
+      const seen = new Set<object>();
+
+      // Include all 6 original species to verify all 12 species + enraged are 13 distinct frozen styles
+      const originalKinds: ReadonlyArray<readonly [string, string]> = [
+        ['spitter', 'ember-spitter'],
+        ['splitter', 'fissure-husk'],
+        ['sprinter', 'ash-mite'],
+        ['sprinter', 'cinder-dart'],
+        ['armored', 'slag-carapace'],
+        ['crawler', 'ash-dragger'],
+      ];
+      for (const [arch, kind] of originalKinds) {
+        seen.add(resolveSwarmLodStyle(arch, kind));
+      }
+
+      for (const item of ALL_NEW_SPECIES) {
+        const first = resolveSwarmLodStyle(item.archetype, item.kind, item.flags);
+        const second = resolveSwarmLodStyle(item.archetype, item.kind, item.flags);
+
+        expect(first).toBe(second);
+        expect(Object.isFrozen(first)).toBe(true);
+        expect(first.eyeColor).toBe(item.expectedEye);
+        expect(first.eyeHighlightColor).toBe(item.expectedHighlight);
+        expect(first.spineColor).toBe(item.expectedSpine);
+        expect(first.accentColor).toBe(item.expectedAccent);
+        expect(first.isSpitter).toBe(item.expectedFlags.isSpitter);
+        expect(first.isSplitter).toBe(item.expectedFlags.isSplitter);
+        expect(first.isMite).toBe(item.expectedFlags.isMite);
+        expect(Boolean(first.isHeatSpitter)).toBe(item.expectedFlags.isHeatSpitter);
+        expect(Boolean(first.isVolatile)).toBe(item.expectedFlags.isVolatile);
+        expect(Boolean(first.isBulwark)).toBe(item.expectedFlags.isBulwark);
+        expect(Boolean(first.isEnraged)).toBe(item.expectedFlags.isEnraged);
+        expect(Boolean(first.isHeavyShield)).toBe(item.expectedFlags.isHeavyShield);
+        seen.add(first);
+      }
+
+      expect(seen.size).toBe(13);
+    });
+
+    it('supports capability flag overrides and guarantees isEnraged takes highest precedence', () => {
+      // Flag-based routing reuses the exact same frozen style singletons
+      expect(resolveSwarmLodStyle('spitter', 'custom-spitter', { hasHeatAttack: true })).toBe(
+        resolveSwarmLodStyle('spitter', 'scorch-hexer'),
+      );
+      expect(resolveSwarmLodStyle('crawler', 'custom-aura', { hasBulwarkAura: true })).toBe(
+        resolveSwarmLodStyle('armored', 'ash-warder'),
+      );
+      expect(resolveSwarmLodStyle('crawler', 'custom-bomb', { isVolatile: true })).toBe(
+        resolveSwarmLodStyle('sprinter', 'flare-skitter'),
+      );
+
+      // Non-spitter with hasHeatAttack does not falsely become a spitter
+      const nonSpitterHeat = resolveSwarmLodStyle('crawler', 'ash-dragger', { hasHeatAttack: true });
+      expect(nonSpitterHeat.isSpitter).toBe(false);
+
+      // isEnraged takes absolute precedence over kiln-ram and every other species/flag
+      const enragedStyle = resolveSwarmLodStyle('armored', 'kiln-ram', { isEnraged: true });
+      expect(enragedStyle.isEnraged).toBe(true);
+      expect(
+        resolveSwarmLodStyle('spitter', 'scorch-hexer', {
+          isEnraged: true,
+          hasHeatAttack: true,
+          hasBulwarkAura: true,
+          isVolatile: true,
+        }),
+      ).toBe(enragedStyle);
+      expect(resolveSwarmLodStyle('armored', 'slag-aegis', { isEnraged: true })).toBe(enragedStyle);
+      expect(resolveSwarmLodStyle('armored', 'ash-warder', { isEnraged: true })).toBe(enragedStyle);
+      expect(resolveSwarmLodStyle('sprinter', 'flare-skitter', { isEnraged: true })).toBe(
+        enragedStyle,
+      );
+      expect(resolveSwarmLodStyle('splitter', 'cinder-brood', { isEnraged: true })).toBe(
+        enragedStyle,
+      );
+    });
+
+    it('passes WCAG >= 4.5:1 eye/highlight vs asphalt, >= 3.0:1 eye vs hullFill & spine, and >= 3.0:1 accent vs asphalt for all new styles', () => {
+      for (const item of ALL_NEW_SPECIES) {
+        const style = resolveSwarmLodStyle(item.archetype, item.kind, item.flags);
+        const hullHex = HULL_FILL_BY_ARCHETYPE[item.archetype] ?? HULL_FILL_BY_ARCHETYPE.crawler!;
+
+        expect(
+          wcagContrastRatio(style.eyeColor, ASPHALT_HEX),
+          `${item.label} eye vs asphalt`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          wcagContrastRatio(style.eyeColor, hullHex),
+          `${item.label} eye vs hullFill`,
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          wcagContrastRatio(style.eyeColor, style.spineColor),
+          `${item.label} eye vs spineColor`,
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          wcagContrastRatio(style.eyeHighlightColor, ASPHALT_HEX),
+          `${item.label} highlight vs asphalt`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          wcagContrastRatio(style.accentColor, ASPHALT_HEX),
+          `${item.label} accent vs asphalt`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+    });
+  });
+
+  describe('6. AcidSpitBolt heat variant and SplitPodBurst 2-way vs 3-way rupture fan', () => {
+    it('supports heat spit bolts with WCAG >= 3.0:1 colors and strict 0% <= 25% <= 50% <= 100% monotonicity across full lifetime', () => {
+      expect(HEAT_SPIT_FLASH_BOLT_COLOR).toBe(0xfb923c);
+      expect(HEAT_SPIT_NON_FLASH_BOLT_COLOR).toBe(0xd99226);
+      expect(HEAT_SPIT_FLASH_CORE_COLOR).toBe(0xfef08a);
+      expect(HEAT_SPIT_NON_FLASH_CORE_COLOR).toBe(0xd99226);
+
+      expect(wcagContrastRatio(HEAT_SPIT_FLASH_BOLT_COLOR, ASPHALT_HEX)).toBeGreaterThanOrEqual(
+        3.0,
+      );
+      expect(wcagContrastRatio(HEAT_SPIT_NON_FLASH_BOLT_COLOR, ASPHALT_HEX)).toBeGreaterThanOrEqual(
+        3.0,
+      );
+      expect(wcagContrastRatio(HEAT_SPIT_FLASH_CORE_COLOR, ASPHALT_HEX)).toBeGreaterThanOrEqual(
+        3.0,
+      );
+      expect(wcagContrastRatio(HEAT_SPIT_NON_FLASH_CORE_COLOR, ASPHALT_HEX)).toBeGreaterThanOrEqual(
+        3.0,
+      );
+
+      const variants: readonly SpitBoltVariant[] = ['acid', 'heat'];
+      const configs: readonly AccessibilitySettings[] = [
+        makeA11y({ flashEnabled: false, flashIntensity: 0 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 0.25 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 0.5 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 1.0 }),
+      ];
+
+      for (const variant of variants) {
+        const ctrls = configs.map(() => new HordeSpecialFxController());
+        ctrls.forEach((ctrl, idx) => {
+          ctrl.triggerSpitterAttack(200, 180, 270, 820, configs[idx], variant);
+        });
+
+        // Verify onset variant tags, palettes, and blended WCAG >= 3.0:1 across all 4 flash levels
+        ctrls.forEach((ctrl, idx) => {
+          const bolt = ctrl.getActiveSpitsView()[0]!;
+          expect(bolt.variant).toBe(variant);
+          expect(
+            blendedContrastRatio(bolt.boltColor, bolt.trailAlpha, ASPHALT_HEX),
+            `${variant} onset blended CR at level ${idx}`,
+          ).toBeGreaterThanOrEqual(3.0);
+        });
+
+        for (let t = 0; t < ACID_SPIT_LIFE_MS; t += 10) {
+          if (t > 0) {
+            ctrls.forEach((ctrl, idx) => ctrl.update(10, configs[idx]));
+          }
+
+          const bolts = ctrls.map((c) => c.getActiveSpitsView()[0]!);
+          if (variant === 'heat') {
+            expect(bolts[0]!.boltColor).toBe(HEAT_SPIT_NON_FLASH_BOLT_COLOR);
+            expect(bolts[0]!.coreColor).toBe(HEAT_SPIT_NON_FLASH_CORE_COLOR);
+            expect(bolts[0]!.coreAlpha).toBe(0);
+            expect(bolts[3]!.boltColor).toBe(HEAT_SPIT_FLASH_BOLT_COLOR);
+            expect(bolts[3]!.coreColor).toBe(HEAT_SPIT_FLASH_CORE_COLOR);
+          }
+
+          const trailLums = bolts.map((b) =>
+            relativeLuminance(blendOverBg(b.boltColor, b.trailAlpha, ASPHALT_HEX)),
+          );
+          const compLums = bolts.map((b) =>
+            relativeLuminance(
+              blendOverBg(b.coreColor, b.coreAlpha, blendOverBg(b.boltColor, b.trailAlpha, ASPHALT_HEX)),
+            ),
+          );
+
+          for (let i = 1; i < trailLums.length; i += 1) {
+            expect(trailLums[i]!).toBeGreaterThanOrEqual(trailLums[i - 1]!);
+            expect(compLums[i]!).toBeGreaterThanOrEqual(compLums[i - 1]!);
+          }
+        }
+      }
+
+      // Default variant when omitted remains 'acid'
+      const defaultFx = new HordeSpecialFxController();
+      defaultFx.triggerSpitterAttack(210, 190, 270, 820);
+      expect(defaultFx.getActiveSpitsView()[0]!.variant).toBe('acid');
+    });
+
+    it('supports splitCount=2 (+/-48 deg symmetric fan with finite f1 midpoint) vs splitCount=3 (+/-55 deg) and clamps invalid counts to 2|3', () => {
+      const fx = new HordeSpecialFxController();
+      const originX = 260;
+      const originY = 340;
+      const radius = 16;
+
+      fx.triggerSplitterRupture(originX, originY, radius, DEFAULT_ACCESSIBILITY, 2);
+      const twoWay = fx.getActiveSplitsView()[0]!;
+      expect(twoWay.splitCount).toBe(2);
+
+      const startLen = radius * 0.4;
+      const rad48 = (48 * Math.PI) / 180;
+      expect(originX - twoWay.f0x).toBeCloseTo(Math.sin(rad48) * startLen, 6);
+      expect(twoWay.f2x - originX).toBeCloseTo(Math.sin(rad48) * startLen, 6);
+      expect(twoWay.f0y - originY).toBeCloseTo(Math.cos(rad48) * startLen, 6);
+      expect(twoWay.f2y - originY).toBeCloseTo(Math.cos(rad48) * startLen, 6);
+      expect(twoWay.f1x).toBe(originX);
+      expect(twoWay.f1y).toBeCloseTo(originY + startLen, 6);
+      expect(Number.isFinite(twoWay.f1x)).toBe(true);
+      expect(Number.isFinite(twoWay.f1y)).toBe(true);
+
+      // Update mid-flight and confirm +/-48 deg symmetry stays narrower horizontally than +/-55 deg
+      fx.update(140, DEFAULT_ACCESSIBILITY);
+      const twoWayMid = fx.getActiveSplitsView()[0]!;
+      const midLen = twoWayMid.f1y - originY;
+      expect(originX - twoWayMid.f0x).toBeCloseTo(Math.sin(rad48) * midLen, 6);
+      expect(twoWayMid.f2x - originX).toBeCloseTo(Math.sin(rad48) * midLen, 6);
+
+      // Sanitization & clamping edge cases -> strictly 2 or 3
+      fx.reset();
+      fx.triggerSplitterRupture(200, 300, 15, DEFAULT_ACCESSIBILITY, 1);
+      fx.triggerSplitterRupture(210, 300, 15, DEFAULT_ACCESSIBILITY, 0);
+      fx.triggerSplitterRupture(220, 300, 15, DEFAULT_ACCESSIBILITY, -5);
+      fx.triggerSplitterRupture(230, 300, 15, DEFAULT_ACCESSIBILITY, 4);
+      fx.triggerSplitterRupture(240, 300, 15, DEFAULT_ACCESSIBILITY, Number.NaN);
+      fx.triggerSplitterRupture(250, 300, 15, DEFAULT_ACCESSIBILITY, Number.POSITIVE_INFINITY);
+      fx.triggerSplitterRupture(260, 300, 15, DEFAULT_ACCESSIBILITY, Number.NEGATIVE_INFINITY);
+      fx.triggerSplitterRupture(270, 300, 15, DEFAULT_ACCESSIBILITY);
+
+      const counts = fx.getActiveSplitsView().map((s) => s.splitCount);
+      expect(counts).toEqual([2, 2, 2, 3, 3, 3, 3, 3]);
+      for (const s of fx.getActiveSplitsView()) {
+        expect(Number.isFinite(s.f0x) && Number.isFinite(s.f0y)).toBe(true);
+        expect(Number.isFinite(s.f1x) && Number.isFinite(s.f1y)).toBe(true);
+        expect(Number.isFinite(s.f2x) && Number.isFinite(s.f2y)).toBe(true);
+      }
+    });
+  });
+
+  describe('7. VolatileDetonationBurst zero-GC pool, heat spike ring, WCAG >= 3.0:1, and 0/25/50/100% monotonicity', () => {
+    it('exports expected constants, expands rings over 320ms, toggles heat spike cleanly, enforces cap <= 10, and reuses views zero-GC', () => {
+      expect(MAX_VOLATILE_DETONATIONS).toBe(10);
+      expect(VOLATILE_DETONATE_LIFE_MS).toBe(320);
+
+      const fx = new HordeSpecialFxController();
+      const viewRef = fx.getActiveVolatileDetonationsView();
+
+      // Guard invalid NaN/Infinity inputs
+      fx.triggerVolatileDetonation(Number.NaN, 300, 16);
+      fx.triggerVolatileDetonation(240, Number.POSITIVE_INFINITY, 16);
+      fx.triggerVolatileDetonation(240, 300, Number.NaN);
+      expect(fx.getActiveVolatileDetonationsView().length).toBe(0);
+      expect(fx.isActive()).toBe(false);
+
+      // Without heat spike (heatAdded = 0 / NaN / negative)
+      fx.triggerVolatileDetonation(240, 320, 16, DEFAULT_ACCESSIBILITY, 0);
+      expect(fx.isActive()).toBe(true);
+      const noHeat = fx.getActiveVolatileDetonationsView()[0]!;
+      expect(noHeat.hasHeatSpike).toBe(false);
+      expect(noHeat.heatAlpha).toBe(0);
+      expect(Number.isFinite(noHeat.heatRingRadius)).toBe(true);
+      expect(noHeat.coreAlpha).toBeLessThanOrEqual(0.55);
+
+      fx.reset();
+      expect(fx.isActive()).toBe(false);
+
+      // With heat spike (heatAdded = 14)
+      fx.triggerVolatileDetonation(260, 400, 18, DEFAULT_ACCESSIBILITY, 14);
+      const v0 = fx.getActiveVolatileDetonationsView()[0]!;
+      expect(v0.hasHeatSpike).toBe(true);
+      expect(v0.heatAlpha).toBeGreaterThan(0);
+      expect(v0.ringRadius).toBeCloseTo(18 * 0.45, 6);
+      expect(v0.heatRingRadius).toBeCloseTo(18 * 0.3, 6);
+
+      let prevRing = v0.ringRadius;
+      let prevHeatRing = v0.heatRingRadius;
+      let prevAlpha = v0.alpha;
+      let prevHeatAlpha = v0.heatAlpha;
+
+      for (let t = 16; t < VOLATILE_DETONATE_LIFE_MS; t += 16) {
+        fx.update(16, DEFAULT_ACCESSIBILITY);
+        const active = fx.getActiveVolatileDetonationsView();
+        expect(active.length).toBe(1);
+        const burst = active[0]!;
+        expect(burst.ringRadius).toBeGreaterThan(prevRing);
+        expect(burst.heatRingRadius).toBeGreaterThan(prevHeatRing);
+        expect(burst.alpha).toBeLessThan(prevAlpha);
+        expect(burst.heatAlpha).toBeLessThan(prevHeatAlpha);
+        expect(burst.coreAlpha).toBeLessThanOrEqual(0.55);
+        prevRing = burst.ringRadius;
+        prevHeatRing = burst.heatRingRadius;
+        prevAlpha = burst.alpha;
+        prevHeatAlpha = burst.heatAlpha;
+      }
+
+      fx.update(16, DEFAULT_ACCESSIBILITY);
+      expect(fx.getActiveVolatileDetonationsView().length).toBe(0);
+      expect(fx.isActive()).toBe(false);
+
+      // Cap <= 10 oldest eviction + zero-GC slot/view identity reuse
+      fx.triggerVolatileDetonation(999, 200, 16, DEFAULT_ACCESSIBILITY, 10);
+      fx.update(40, DEFAULT_ACCESSIBILITY);
+      for (let i = 0; i < MAX_VOLATILE_DETONATIONS + 2; i += 1) {
+        fx.triggerVolatileDetonation(100 + i * 15, 220, 16, DEFAULT_ACCESSIBILITY, 8);
+      }
+      const active = fx.getActiveVolatileDetonationsView();
+      expect(active).toBe(viewRef);
+      expect(active.length).toBe(MAX_VOLATILE_DETONATIONS);
+      expect(active.some((b) => b.x === 999)).toBe(false);
+      expect(active.some((b) => b.x === 100)).toBe(false);
+      expect(active.some((b) => b.x === 115)).toBe(false);
+      expect(active.some((b) => b.x === 130)).toBe(true);
+
+      const slot0 = active[0];
+      fx.update(16, DEFAULT_ACCESSIBILITY);
+      expect(fx.getActiveVolatileDetonationsView()).toBe(viewRef);
+      expect(fx.getActiveVolatileDetonationsView()[0]).toBe(slot0);
+
+      fx.reset();
+      expect(fx.getActiveVolatileDetonationsView()).toBe(viewRef);
+      expect(fx.getActiveVolatileDetonationsView().length).toBe(0);
+    });
+
+    it('satisfies coreAlpha <= 0.55, WCAG >= 3.0:1 at onset across 0/25/50/100%, and strict lum(0%) <= lum(25%) <= lum(50%) <= lum(100%) across full 320ms lifetime', () => {
+      expect(
+        wcagContrastRatio(VOLATILE_DETONATE_FLASH_RING_COLOR, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        wcagContrastRatio(VOLATILE_DETONATE_NON_FLASH_RING_COLOR, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        wcagContrastRatio(VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        wcagContrastRatio(VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(3.0);
+
+      const configs: readonly AccessibilitySettings[] = [
+        makeA11y({ flashEnabled: false, flashIntensity: 0 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 0.25 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 0.5 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 1.0 }),
+      ];
+      const ctrls = configs.map(() => new HordeSpecialFxController());
+      ctrls.forEach((ctrl, idx) => {
+        ctrl.triggerVolatileDetonation(250, 380, 16, configs[idx], 12);
+      });
+
+      // Onset blended WCAG >= 3.0:1 for both primary blast ring and heat spike ring
+      ctrls.forEach((ctrl, idx) => {
+        const b = ctrl.getActiveVolatileDetonationsView()[0]!;
+        expect(
+          blendedContrastRatio(b.ringColor, b.alpha, ASPHALT_HEX),
+          `volatile ring onset CR level ${idx}`,
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          blendedContrastRatio(b.heatRingColor, b.heatAlpha, ASPHALT_HEX),
+          `volatile heatRing onset CR level ${idx}`,
+        ).toBeGreaterThanOrEqual(3.0);
+      });
+
+      for (let t = 0; t < VOLATILE_DETONATE_LIFE_MS; t += 10) {
+        if (t > 0) {
+          ctrls.forEach((ctrl, idx) => ctrl.update(10, configs[idx]));
+        }
+
+        const bursts = ctrls.map((c) => c.getActiveVolatileDetonationsView()[0]!);
+        expect(bursts[0]!.coreAlpha).toBe(0);
+        expect(bursts[0]!.ringColor).toBe(VOLATILE_DETONATE_NON_FLASH_RING_COLOR);
+        expect(bursts[0]!.heatRingColor).toBe(VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR);
+
+        for (const b of bursts) {
+          expect(b.coreAlpha).toBeLessThanOrEqual(0.55 + 1e-9);
+        }
+
+        const ringLums = bursts.map((b) =>
+          relativeLuminance(blendOverBg(b.ringColor, b.alpha, ASPHALT_HEX)),
+        );
+        const heatLums = bursts.map((b) =>
+          relativeLuminance(blendOverBg(b.heatRingColor, b.heatAlpha, ASPHALT_HEX)),
+        );
+        const compLums = bursts.map((b) =>
+          relativeLuminance(
+            blendOverBg(
+              b.heatRingColor,
+              b.coreAlpha,
+              blendOverBg(b.ringColor, b.alpha, ASPHALT_HEX),
+            ),
+          ),
+        );
+
+        for (let i = 1; i < bursts.length; i += 1) {
+          expect(ringLums[i]!).toBeGreaterThanOrEqual(ringLums[i - 1]!);
+          expect(heatLums[i]!).toBeGreaterThanOrEqual(heatLums[i - 1]!);
+          expect(compLums[i]!).toBeGreaterThanOrEqual(compLums[i - 1]!);
+        }
+      }
+    });
+  });
+
+  describe('8. EnrageIgnitionPulse zero-GC pool, syncAccessibility across all 4 pools, WCAG >= 3.0:1, and monotonicity', () => {
+    it('exports expected constants, expands ring and sparks over 340ms, enforces cap <= 10, and reuses views zero-GC', () => {
+      expect(MAX_ENRAGE_IGNITIONS).toBe(10);
+      expect(ENRAGE_IGNITION_LIFE_MS).toBe(340);
+
+      const fx = new HordeSpecialFxController();
+      const viewRef = fx.getActiveEnrageIgnitionsView();
+
+      fx.triggerEnrageIgnition(Number.NaN, 300, 18);
+      fx.triggerEnrageIgnition(240, Number.NEGATIVE_INFINITY, 18);
+      fx.triggerEnrageIgnition(240, 300, Number.POSITIVE_INFINITY);
+      expect(fx.getActiveEnrageIgnitionsView().length).toBe(0);
+      expect(fx.isActive()).toBe(false);
+
+      // Non-positive radius falls back cleanly
+      fx.triggerEnrageIgnition(270, 360, 0, DEFAULT_ACCESSIBILITY);
+      expect(fx.isActive()).toBe(true);
+      expect(fx.getActiveEnrageIgnitionsView()[0]!.radius).toBeGreaterThan(0);
+      fx.reset();
+
+      fx.triggerEnrageIgnition(270, 360, 18, DEFAULT_ACCESSIBILITY);
+      const e0 = fx.getActiveEnrageIgnitionsView()[0]!;
+      expect(e0.ringRadius).toBeCloseTo(18 * 0.55, 6);
+      expect(e0.sparkDist).toBeCloseTo(18 * 0.45, 6);
+      expect(e0.coreAlpha).toBeLessThanOrEqual(0.55);
+
+      let prevRing = e0.ringRadius;
+      let prevSpark = e0.sparkDist;
+      let prevAlpha = e0.alpha;
+
+      for (let t = 17; t < ENRAGE_IGNITION_LIFE_MS; t += 17) {
+        fx.update(17, DEFAULT_ACCESSIBILITY);
+        const active = fx.getActiveEnrageIgnitionsView();
+        expect(active.length).toBe(1);
+        const p = active[0]!;
+        expect(p.ringRadius).toBeGreaterThan(prevRing);
+        expect(p.sparkDist).toBeGreaterThan(prevSpark);
+        expect(p.alpha).toBeLessThan(prevAlpha);
+        expect(p.coreAlpha).toBeLessThanOrEqual(0.55);
+        prevRing = p.ringRadius;
+        prevSpark = p.sparkDist;
+        prevAlpha = p.alpha;
+      }
+
+      fx.update(17, DEFAULT_ACCESSIBILITY);
+      expect(fx.getActiveEnrageIgnitionsView().length).toBe(0);
+      expect(fx.isActive()).toBe(false);
+
+      // Pool cap <= 10 oldest eviction + zero-GC reuse
+      fx.triggerEnrageIgnition(777, 300, 18, DEFAULT_ACCESSIBILITY);
+      fx.update(50, DEFAULT_ACCESSIBILITY);
+      for (let i = 0; i < MAX_ENRAGE_IGNITIONS + 3; i += 1) {
+        fx.triggerEnrageIgnition(100 + i * 10, 310, 18, DEFAULT_ACCESSIBILITY);
+      }
+      const active = fx.getActiveEnrageIgnitionsView();
+      expect(active).toBe(viewRef);
+      expect(active.length).toBe(MAX_ENRAGE_IGNITIONS);
+      expect(active.some((p) => p.x === 777)).toBe(false);
+      expect(active.some((p) => p.x === 100)).toBe(false);
+      expect(active.some((p) => p.x === 110)).toBe(false);
+      expect(active.some((p) => p.x === 120)).toBe(false);
+      expect(active.some((p) => p.x === 130)).toBe(true);
+
+      const slot0 = active[0];
+      fx.update(16, DEFAULT_ACCESSIBILITY);
+      expect(fx.getActiveEnrageIgnitionsView()).toBe(viewRef);
+      expect(fx.getActiveEnrageIgnitionsView()[0]).toBe(slot0);
+    });
+
+    it('satisfies coreAlpha <= 0.55, WCAG >= 3.0:1 at onset across 0/25/50/100%, strict monotonicity across 340ms, and zero-advance syncAccessibility across all 4 pools', () => {
+      expect(
+        wcagContrastRatio(ENRAGE_IGNITION_FLASH_RING_COLOR, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        wcagContrastRatio(ENRAGE_IGNITION_NON_FLASH_RING_COLOR, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        wcagContrastRatio(ENRAGE_IGNITION_FLASH_SPARK_COLOR, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        wcagContrastRatio(ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(3.0);
+
+      const configs: readonly AccessibilitySettings[] = [
+        makeA11y({ flashEnabled: false, flashIntensity: 0 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 0.25 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 0.5 }),
+        makeA11y({ flashEnabled: true, flashIntensity: 1.0 }),
+      ];
+      const ctrls = configs.map(() => new HordeSpecialFxController());
+      ctrls.forEach((ctrl, idx) => {
+        ctrl.triggerEnrageIgnition(270, 350, 18, configs[idx]);
+      });
+
+      ctrls.forEach((ctrl, idx) => {
+        const p = ctrl.getActiveEnrageIgnitionsView()[0]!;
+        expect(
+          blendedContrastRatio(p.ringColor, p.alpha, ASPHALT_HEX),
+          `enrage ring onset CR level ${idx}`,
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          blendedContrastRatio(p.sparkColor, p.alpha, ASPHALT_HEX),
+          `enrage spark onset CR level ${idx}`,
+        ).toBeGreaterThanOrEqual(3.0);
+      });
+
+      for (let t = 0; t < ENRAGE_IGNITION_LIFE_MS; t += 10) {
+        if (t > 0) {
+          ctrls.forEach((ctrl, idx) => ctrl.update(10, configs[idx]));
+        }
+
+        const pulses = ctrls.map((c) => c.getActiveEnrageIgnitionsView()[0]!);
+        expect(pulses[0]!.coreAlpha).toBe(0);
+        expect(pulses[0]!.ringColor).toBe(ENRAGE_IGNITION_NON_FLASH_RING_COLOR);
+        expect(pulses[0]!.sparkColor).toBe(ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR);
+
+        for (const p of pulses) {
+          expect(p.coreAlpha).toBeLessThanOrEqual(0.55 + 1e-9);
+        }
+
+        const ringLums = pulses.map((p) =>
+          relativeLuminance(blendOverBg(p.ringColor, p.alpha, ASPHALT_HEX)),
+        );
+        const sparkLums = pulses.map((p) =>
+          relativeLuminance(blendOverBg(p.sparkColor, p.alpha, ASPHALT_HEX)),
+        );
+        const compLums = pulses.map((p) =>
+          relativeLuminance(
+            blendOverBg(p.sparkColor, p.coreAlpha, blendOverBg(p.ringColor, p.alpha, ASPHALT_HEX)),
+          ),
+        );
+
+        for (let i = 1; i < pulses.length; i += 1) {
+          expect(ringLums[i]!).toBeGreaterThanOrEqual(ringLums[i - 1]!);
+          expect(sparkLums[i]!).toBeGreaterThanOrEqual(sparkLums[i - 1]!);
+          expect(compLums[i]!).toBeGreaterThanOrEqual(compLums[i - 1]!);
+        }
+      }
+
+      // Zero-advance syncAccessibility across ALL 4 pools simultaneously
+      const fx = new HordeSpecialFxController();
+      const onA11y = makeA11y({ flashEnabled: true, flashIntensity: 1 });
+      const offA11y = makeA11y({ flashEnabled: false, flashIntensity: 1 });
+
+      fx.triggerSpitterAttack(200, 180, 270, 820, onA11y, 'heat');
+      fx.triggerSplitterRupture(240, 320, 16, onA11y, 2);
+      fx.triggerVolatileDetonation(280, 380, 16, onA11y, 12);
+      fx.triggerEnrageIgnition(310, 410, 18, onA11y);
+      fx.update(60, onA11y);
+
+      const spitProgBefore = fx.getActiveSpitsView()[0]!.lifeProgress;
+      const splitProgBefore = fx.getActiveSplitsView()[0]!.progress;
+      const volProgBefore = fx.getActiveVolatileDetonationsView()[0]!.progress;
+      const enrProgBefore = fx.getActiveEnrageIgnitionsView()[0]!.progress;
+
+      fx.syncAccessibility(offA11y);
+
+      // Elapsed timers must NOT advance during syncAccessibility
+      expect(fx.getActiveSpitsView()[0]!.lifeProgress).toBe(spitProgBefore);
+      expect(fx.getActiveSplitsView()[0]!.progress).toBe(splitProgBefore);
+      expect(fx.getActiveVolatileDetonationsView()[0]!.progress).toBe(volProgBefore);
+      expect(fx.getActiveEnrageIgnitionsView()[0]!.progress).toBe(enrProgBefore);
+
+      // All 4 pools immediately shift to flash-safe palettes and zero coreAlpha
+      expect(fx.getActiveSpitsView()[0]!.boltColor).toBe(HEAT_SPIT_NON_FLASH_BOLT_COLOR);
+      expect(fx.getActiveSpitsView()[0]!.coreAlpha).toBe(0);
+      expect(fx.getActiveSplitsView()[0]!.ringColor).toBe(SPLIT_POD_NON_FLASH_RING_COLOR);
+      expect(fx.getActiveSplitsView()[0]!.coreAlpha).toBe(0);
+      expect(fx.getActiveVolatileDetonationsView()[0]!.ringColor).toBe(
+        VOLATILE_DETONATE_NON_FLASH_RING_COLOR,
+      );
+      expect(fx.getActiveVolatileDetonationsView()[0]!.coreAlpha).toBe(0);
+      expect(fx.getActiveEnrageIgnitionsView()[0]!.ringColor).toBe(
+        ENRAGE_IGNITION_NON_FLASH_RING_COLOR,
+      );
+      expect(fx.getActiveEnrageIgnitionsView()[0]!.coreAlpha).toBe(0);
+
+      // Bit-exact determinism across all 4 pools
+      const runAllFour = () => {
+        const c = new HordeSpecialFxController();
+        c.triggerSpitterAttack(200, 180, 270, 820, onA11y, 'heat');
+        c.triggerSplitterRupture(240, 320, 16, onA11y, 2);
+        c.triggerVolatileDetonation(280, 380, 16, onA11y, 12);
+        c.triggerEnrageIgnition(310, 410, 18, onA11y);
+        c.update(95, onA11y);
+        c.syncAccessibility(makeA11y({ flashEnabled: true, flashIntensity: 0.5 }));
+        c.update(75, makeA11y({ flashEnabled: true, flashIntensity: 0.5 }));
+        return {
+          spits: c.getActiveSpitsView().map((x) => ({ ...x })),
+          splits: c.getActiveSplitsView().map((x) => ({ ...x })),
+          volatiles: c.getActiveVolatileDetonationsView().map((x) => ({ ...x })),
+          enrages: c.getActiveEnrageIgnitionsView().map((x) => ({ ...x })),
+        };
+      };
+      expect(runAllFour()).toEqual(runAllFour());
+    });
+  });
+
+  describe('9. Zero-allocation scratch tone fillers (BulwarkAura, VolatileCore, Enraged)', () => {
+    it('mutates scratch objects in-place (zero-GC identity), enforces pulse Hz < 2.0 Hz & alpha caps, and stays non-oscillating when Flash is OFF', () => {
+      expect(BULWARK_AURA_PULSE_HZ).toBeLessThanOrEqual(1.5);
+      expect(BULWARK_AURA_PULSE_HZ).toBeLessThan(2.0);
+      expect(BULWARK_AURA_MAX_FILL_ALPHA).toBeLessThanOrEqual(0.14);
+      expect(VOLATILE_CORE_PULSE_HZ).toBeLessThanOrEqual(1.85);
+      expect(VOLATILE_CORE_PULSE_HZ).toBeLessThan(2.0);
+      expect(VOLATILE_CORE_MAX_ALPHA).toBeLessThanOrEqual(0.56);
+      expect(ENRAGED_PULSE_HZ).toBeLessThanOrEqual(1.85);
+      expect(ENRAGED_PULSE_HZ).toBeLessThan(2.0);
+
+      const bulwark = createBulwarkAuraToneScratch();
+      const volatile = createVolatileCoreToneScratch();
+      const enraged = createEnragedVisualToneScratch();
+
+      // Identity preservation & steady non-oscillating output when !flashVisible or flashIntensity <= 0
+      const bulwarkOff0 = { ...fillBulwarkAuraVisualTone(bulwark, false, 1, 0) };
+      const volatileOff0 = { ...fillVolatileCoreVisualTone(volatile, false, 1, 0) };
+      const enragedOff0 = { ...fillEnragedVisualTone(enraged, false, 1, 0) };
+
+      for (const timeMs of [17, 133, 412, 999, 2500, 7777]) {
+        expect(fillBulwarkAuraVisualTone(bulwark, false, 1, timeMs)).toBe(bulwark);
+        expect(bulwark).toEqual(bulwarkOff0);
+        expect(fillBulwarkAuraVisualTone(bulwark, true, 0, timeMs)).toEqual(bulwarkOff0);
+
+        expect(fillVolatileCoreVisualTone(volatile, false, 1, timeMs)).toBe(volatile);
+        expect(volatile).toEqual(volatileOff0);
+        expect(fillVolatileCoreVisualTone(volatile, true, 0, timeMs)).toEqual(volatileOff0);
+        expect(volatile.pulseScale).toBe(1);
+
+        expect(fillEnragedVisualTone(enraged, false, 1, timeMs)).toBe(enraged);
+        expect(enraged).toEqual(enragedOff0);
+        expect(fillEnragedVisualTone(enraged, true, 0, timeMs)).toEqual(enragedOff0);
+      }
+
+      // Empirically verify all 3 pulse frequencies over a 10-second window are strictly < 2.0 Hz (< 20 peaks in 10s)
+      const countPeaks = (sample: (tMs: number) => number): number => {
+        let peaks = 0;
+        let prev2 = sample(0);
+        let prev1 = sample(10);
+        for (let t = 20; t <= 10_000; t += 10) {
+          const cur = sample(t);
+          if (prev1 > prev2 && prev1 >= cur) {
+            peaks += 1;
+          }
+          prev2 = prev1;
+          prev1 = cur;
+        }
+        return peaks;
+      };
+
+      const bulwarkPeaks10s = countPeaks(
+        (t) => fillBulwarkAuraVisualTone(bulwark, true, 1, t).rimAlpha,
+      );
+      const volatilePeaks10s = countPeaks(
+        (t) => fillVolatileCoreVisualTone(volatile, true, 1, t).pulseScale,
+      );
+      const enragedPeaks10s = countPeaks(
+        (t) => fillEnragedVisualTone(enraged, true, 1, t).rimAlpha,
+      );
+
+      expect(bulwarkPeaks10s / 10).toBeLessThanOrEqual(1.5);
+      expect(volatilePeaks10s / 10).toBeLessThanOrEqual(1.85);
+      expect(enragedPeaks10s / 10).toBeLessThanOrEqual(1.85);
+      expect(bulwarkPeaks10s).toBeGreaterThan(0);
+      expect(volatilePeaks10s).toBeGreaterThan(0);
+      expect(enragedPeaks10s).toBeGreaterThan(0);
+    });
+
+    it('satisfies WCAG >= 3.0:1 vs #25282f, alpha caps, strict 0% <= 25% <= 50% <= 100% monotonicity across full pulse cycles, and NaN/Inf safety', () => {
+      const levels: ReadonlyArray<readonly [boolean, number]> = [
+        [false, 0],
+        [true, 0.25],
+        [true, 0.5],
+        [true, 1.0],
+      ];
+
+      const bulwarks = levels.map(() => createBulwarkAuraToneScratch());
+      const volatiles = levels.map(() => createVolatileCoreToneScratch());
+      const enrageds = levels.map(() => createEnragedVisualToneScratch());
+
+      for (let t = 0; t <= 3000; t += 23) {
+        levels.forEach(([visible, intensity], i) => {
+          const b = fillBulwarkAuraVisualTone(bulwarks[i]!, visible, intensity, t);
+          const v = fillVolatileCoreVisualTone(volatiles[i]!, visible, intensity, t);
+          const e = fillEnragedVisualTone(enrageds[i]!, visible, intensity, t);
+
+          expect(b.fillAlpha).toBeLessThanOrEqual(0.14 + 1e-9);
+          expect(v.coreAlpha).toBeLessThanOrEqual(0.56 + 1e-9);
+          expect(e.ventAlpha).toBeLessThanOrEqual(0.56 + 1e-9);
+
+          expect(wcagContrastRatio(b.fillColor, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(blendedContrastRatio(b.rimColor, b.rimAlpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(
+            3.0,
+          );
+          expect(
+            blendedContrastRatio(b.memberRimColor, b.memberRimAlpha, ASPHALT_HEX),
+          ).toBeGreaterThanOrEqual(3.0);
+
+          expect(
+            blendedContrastRatio(v.outerColor, v.outerAlpha, ASPHALT_HEX),
+          ).toBeGreaterThanOrEqual(3.0);
+          expect(
+            blendedContrastRatio(v.coreColor, v.coreAlpha, ASPHALT_HEX),
+          ).toBeGreaterThanOrEqual(3.0);
+
+          expect(
+            blendedContrastRatio(e.ventColor, e.ventAlpha, ASPHALT_HEX),
+          ).toBeGreaterThanOrEqual(3.0);
+          expect(
+            blendedContrastRatio(e.wakeColor, e.wakeAlpha, ASPHALT_HEX),
+          ).toBeGreaterThanOrEqual(3.0);
+          expect(blendedContrastRatio(e.rimColor, e.rimAlpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(
+            3.0,
+          );
+        });
+
+        for (let i = 1; i < levels.length; i += 1) {
+          const bPrev = bulwarks[i - 1]!;
+          const bCur = bulwarks[i]!;
+          expect(
+            relativeLuminance(blendOverBg(bCur.rimColor, bCur.rimAlpha, ASPHALT_HEX)),
+          ).toBeGreaterThanOrEqual(
+            relativeLuminance(blendOverBg(bPrev.rimColor, bPrev.rimAlpha, ASPHALT_HEX)),
+          );
+          expect(
+            relativeLuminance(blendOverBg(bCur.fillColor, bCur.fillAlpha, ASPHALT_HEX)),
+          ).toBeGreaterThanOrEqual(
+            relativeLuminance(blendOverBg(bPrev.fillColor, bPrev.fillAlpha, ASPHALT_HEX)),
+          );
+          expect(
+            relativeLuminance(blendOverBg(bCur.memberRimColor, bCur.memberRimAlpha, ASPHALT_HEX)),
+          ).toBeGreaterThanOrEqual(
+            relativeLuminance(blendOverBg(bPrev.memberRimColor, bPrev.memberRimAlpha, ASPHALT_HEX)),
+          );
+
+          const vPrev = volatiles[i - 1]!;
+          const vCur = volatiles[i]!;
+          expect(
+            relativeLuminance(blendOverBg(vCur.outerColor, vCur.outerAlpha, ASPHALT_HEX)),
+          ).toBeGreaterThanOrEqual(
+            relativeLuminance(blendOverBg(vPrev.outerColor, vPrev.outerAlpha, ASPHALT_HEX)),
+          );
+          expect(
+            relativeLuminance(blendOverBg(vCur.coreColor, vCur.coreAlpha, ASPHALT_HEX)),
+          ).toBeGreaterThanOrEqual(
+            relativeLuminance(blendOverBg(vPrev.coreColor, vPrev.coreAlpha, ASPHALT_HEX)),
+          );
+          expect(vCur.pulseScale).toBeGreaterThanOrEqual(vPrev.pulseScale);
+
+          const ePrev = enrageds[i - 1]!;
+          const eCur = enrageds[i]!;
+          expect(
+            relativeLuminance(blendOverBg(eCur.ventColor, eCur.ventAlpha, ASPHALT_HEX)),
+          ).toBeGreaterThanOrEqual(
+            relativeLuminance(blendOverBg(ePrev.ventColor, ePrev.ventAlpha, ASPHALT_HEX)),
+          );
+          expect(
+            relativeLuminance(blendOverBg(eCur.wakeColor, eCur.wakeAlpha, ASPHALT_HEX)),
+          ).toBeGreaterThanOrEqual(
+            relativeLuminance(blendOverBg(ePrev.wakeColor, ePrev.wakeAlpha, ASPHALT_HEX)),
+          );
+          expect(
+            relativeLuminance(blendOverBg(eCur.rimColor, eCur.rimAlpha, ASPHALT_HEX)),
+          ).toBeGreaterThanOrEqual(
+            relativeLuminance(blendOverBg(ePrev.rimColor, ePrev.rimAlpha, ASPHALT_HEX)),
+          );
+        }
+      }
+
+      // NaN / Infinity / out-of-range resilience
+      const bSafe = fillBulwarkAuraVisualTone(
+        createBulwarkAuraToneScratch(),
+        true,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+      );
+      const vSafe = fillVolatileCoreVisualTone(
+        createVolatileCoreToneScratch(),
+        true,
+        Number.NEGATIVE_INFINITY,
+        Number.NaN,
+      );
+      const eSafe = fillEnragedVisualTone(
+        createEnragedVisualToneScratch(),
+        true,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      );
+
+      for (const val of [
+        bSafe.rimColor,
+        bSafe.rimAlpha,
+        bSafe.fillColor,
+        bSafe.fillAlpha,
+        bSafe.memberRimColor,
+        bSafe.memberRimAlpha,
+        vSafe.outerColor,
+        vSafe.outerAlpha,
+        vSafe.coreColor,
+        vSafe.coreAlpha,
+        vSafe.pulseScale,
+        eSafe.ventColor,
+        eSafe.ventAlpha,
+        eSafe.wakeColor,
+        eSafe.wakeAlpha,
+        eSafe.rimColor,
+        eSafe.rimAlpha,
+      ]) {
+        expect(Number.isFinite(val)).toBe(true);
+      }
+      expect(bSafe.fillAlpha).toBeLessThanOrEqual(0.14);
+      expect(vSafe.coreAlpha).toBeLessThanOrEqual(0.56);
+      expect(eSafe.ventAlpha).toBeLessThanOrEqual(0.56);
     });
   });
 });
