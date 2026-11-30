@@ -209,18 +209,6 @@ function fillSafeRect(
   return out;
 }
 
-function computeSafeRect(
-  risePx: number,
-  boxWidth: number,
-  boxHeight: number,
-  bounds: RenderRoadBounds | null,
-  reserveRiseHeadroom: boolean,
-  extraTopPadPx = 0,
-): SafeRect | null {
-  const rect: MutableSafeRect = { minX: 0, maxX: 0, minY: 0, maxY: 0 };
-  return fillSafeRect(risePx, boxWidth, boxHeight, bounds, reserveRiseHeadroom, extraTopPadPx, rect);
-}
-
 function resolveComboTaper(
   tier: DamageNumberTier,
   comboIndex: number,
@@ -486,6 +474,18 @@ export class DamageNumberPool {
   private readonly activeViewScratch: DamageNumberItem[] = [];
   private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
   private readonly pendingSlashScratch: PendingImpactSlash[] = [];
+  private readonly resolveSafeRectScratch: MutableSafeRect = {
+    minX: 0,
+    maxX: 0,
+    minY: 0,
+    maxY: 0,
+  };
+  private readonly resolvePosScratch: {
+    x: number;
+    y: number;
+    resolvedDirX: 1 | -1;
+    hadOverlap: boolean;
+  } = { x: 0, y: 0, resolvedDirX: 1, hadOverlap: false };
   private collisionsDirty = false;
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
@@ -904,14 +904,16 @@ export class DamageNumberPool {
     chainedFrom: DamageNumberSlot | null,
     tier: DamageNumberTier,
   ): { readonly x: number; readonly y: number; readonly resolvedDirX: 1 | -1; readonly hadOverlap: boolean } {
-    const safeRect = computeSafeRect(
+    const hasSafeRect = fillSafeRect(
       risePx,
       boxWidth,
       boxHeight,
       bounds,
       reserveRiseHeadroom,
       tier === 'crit' ? CRIT_TOP_TAB_CLEARANCE_PX : 0,
+      this.resolveSafeRectScratch,
     );
+    const safeRect = hasSafeRect ? this.resolveSafeRectScratch : null;
     const jitterScaleX = useTargetCascade ? Math.min(1.5, this.config.jitterX * 0.1) : this.config.jitterX;
     const jitterScaleY = useTargetCascade ? Math.min(1.2, this.config.jitterY * 0.12) : this.config.jitterY;
     const jx = (this.nextRandom() * 2 - 1) * jitterScaleX;
@@ -997,32 +999,64 @@ export class DamageNumberPool {
 
     const packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
     if (packedCount === 0) {
-      return { x: initialX, y: initialY, resolvedDirX, hadOverlap: false };
+      this.resolvePosScratch.x = initialX;
+      this.resolvePosScratch.y = initialY;
+      this.resolvePosScratch.resolvedDirX = resolvedDirX;
+      this.resolvePosScratch.hadOverlap = false;
+      return this.resolvePosScratch;
     }
 
     if (!this.hasPackedOverlapFast(initialX, initialY)) {
-      return { x: initialX, y: initialY, resolvedDirX, hadOverlap: false };
+      this.resolvePosScratch.x = initialX;
+      this.resolvePosScratch.y = initialY;
+      this.resolvePosScratch.resolvedDirX = resolvedDirX;
+      this.resolvePosScratch.hadOverlap = false;
+      return this.resolvePosScratch;
     }
 
-    // For target-anchored combo cascades, try gentle nudges strictly along the same diagonal first
-    let fanCandidates: ReadonlyArray<readonly [number, number]> | null = null;
+    // For target-anchored combo cascades, try gentle nudges strictly along the same diagonal first (zero tuple allocations)
     if (useTargetCascade) {
       const fanStepX = Math.max(15, Math.ceil(boxWidth * 0.55));
       const fanStepY = Math.max(14, Math.ceil(boxHeight * 0.55));
-      fanCandidates = [
-        [resolvedDirX * COMBO_STEP_X, -fanStepY],
-        [resolvedDirX * fanStepX, -fanStepY * 0.5],
-        [resolvedDirX * fanStepX, 0],
-        [0, -fanStepY],
-        [resolvedDirX * fanStepX * 1.5, -fanStepY],
-        [resolvedDirX * fanStepX * 2, 0],
-        [-resolvedDirX * fanStepX, -fanStepY * 0.5],
-        [0, -fanStepY * 1.8],
-      ];
-      for (let ci = 0; ci < fanCandidates.length; ci += 1) {
-        const pair = fanCandidates[ci]!;
-        const tx = initialX + pair[0];
-        const ty = initialY + pair[1];
+      for (let ci = 0; ci < 8; ci += 1) {
+        let offX = 0;
+        let offY = 0;
+        switch (ci) {
+          case 0:
+            offX = resolvedDirX * COMBO_STEP_X;
+            offY = -fanStepY;
+            break;
+          case 1:
+            offX = resolvedDirX * fanStepX;
+            offY = -fanStepY * 0.5;
+            break;
+          case 2:
+            offX = resolvedDirX * fanStepX;
+            offY = 0;
+            break;
+          case 3:
+            offX = 0;
+            offY = -fanStepY;
+            break;
+          case 4:
+            offX = resolvedDirX * fanStepX * 1.5;
+            offY = -fanStepY;
+            break;
+          case 5:
+            offX = resolvedDirX * fanStepX * 2;
+            offY = 0;
+            break;
+          case 6:
+            offX = -resolvedDirX * fanStepX;
+            offY = -fanStepY * 0.5;
+            break;
+          default:
+            offX = 0;
+            offY = -fanStepY * 1.8;
+            break;
+        }
+        const tx = initialX + offX;
+        const ty = initialY + offY;
         if (
           safeRect &&
           (tx < safeRect.minX || tx > safeRect.maxX || ty < safeRect.minY || ty > safeRect.maxY)
@@ -1030,7 +1064,11 @@ export class DamageNumberPool {
           continue;
         }
         if (!this.hasPackedOverlapFast(tx, ty)) {
-          return { x: tx, y: ty, resolvedDirX, hadOverlap: false };
+          this.resolvePosScratch.x = tx;
+          this.resolvePosScratch.y = ty;
+          this.resolvePosScratch.resolvedDirX = resolvedDirX;
+          this.resolvePosScratch.hadOverlap = false;
+          return this.resolvePosScratch;
         }
       }
     }
@@ -1088,7 +1126,11 @@ export class DamageNumberPool {
           if (magX === 0) {
             if (!safeRect || (ringBaseX >= safeRect.minX && ringBaseX <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(ringBaseX, ty)) {
-                return { x: ringBaseX, y: ty, resolvedDirX, hadOverlap: false };
+                this.resolvePosScratch.x = ringBaseX;
+                this.resolvePosScratch.y = ty;
+                this.resolvePosScratch.resolvedDirX = resolvedDirX;
+                this.resolvePosScratch.hadOverlap = false;
+                return this.resolvePosScratch;
               }
             }
           } else {
@@ -1096,13 +1138,21 @@ export class DamageNumberPool {
             const tx1 = ringBaseX + gx1 * stepX;
             if (!safeRect || (tx1 >= safeRect.minX && tx1 <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(tx1, ty)) {
-                return { x: tx1, y: ty, resolvedDirX, hadOverlap: false };
+                this.resolvePosScratch.x = tx1;
+                this.resolvePosScratch.y = ty;
+                this.resolvePosScratch.resolvedDirX = resolvedDirX;
+                this.resolvePosScratch.hadOverlap = false;
+                return this.resolvePosScratch;
               }
             }
             const tx2 = ringBaseX - gx1 * stepX;
             if (!safeRect || (tx2 >= safeRect.minX && tx2 <= safeRect.maxX)) {
               if (!this.hasPackedOverlapFast(tx2, ty)) {
-                return { x: tx2, y: ty, resolvedDirX, hadOverlap: false };
+                this.resolvePosScratch.x = tx2;
+                this.resolvePosScratch.y = ty;
+                this.resolvePosScratch.resolvedDirX = resolvedDirX;
+                this.resolvePosScratch.hadOverlap = false;
+                return this.resolvePosScratch;
               }
             }
           }
@@ -1117,11 +1167,48 @@ export class DamageNumberPool {
     let fallbackY = initialY;
     let bestClearance = evalScratch.minClearanceSq;
 
-    if (fanCandidates !== null) {
-      for (let ci = 0; ci < fanCandidates.length; ci += 1) {
-        const pair = fanCandidates[ci]!;
-        const tx = initialX + pair[0];
-        const ty = initialY + pair[1];
+    if (useTargetCascade) {
+      const fanStepX = Math.max(15, Math.ceil(boxWidth * 0.55));
+      const fanStepY = Math.max(14, Math.ceil(boxHeight * 0.55));
+      for (let ci = 0; ci < 8; ci += 1) {
+        let offX = 0;
+        let offY = 0;
+        switch (ci) {
+          case 0:
+            offX = resolvedDirX * COMBO_STEP_X;
+            offY = -fanStepY;
+            break;
+          case 1:
+            offX = resolvedDirX * fanStepX;
+            offY = -fanStepY * 0.5;
+            break;
+          case 2:
+            offX = resolvedDirX * fanStepX;
+            offY = 0;
+            break;
+          case 3:
+            offX = 0;
+            offY = -fanStepY;
+            break;
+          case 4:
+            offX = resolvedDirX * fanStepX * 1.5;
+            offY = -fanStepY;
+            break;
+          case 5:
+            offX = resolvedDirX * fanStepX * 2;
+            offY = 0;
+            break;
+          case 6:
+            offX = -resolvedDirX * fanStepX;
+            offY = -fanStepY * 0.5;
+            break;
+          default:
+            offX = 0;
+            offY = -fanStepY * 1.8;
+            break;
+        }
+        const tx = initialX + offX;
+        const ty = initialY + offY;
         if (
           safeRect &&
           (tx < safeRect.minX || tx > safeRect.maxX || ty < safeRect.minY || ty > safeRect.maxY)
@@ -1180,7 +1267,11 @@ export class DamageNumberPool {
       }
     }
 
-    return { x: fallbackX, y: fallbackY, resolvedDirX, hadOverlap: true };
+    this.resolvePosScratch.x = fallbackX;
+    this.resolvePosScratch.y = fallbackY;
+    this.resolvePosScratch.resolvedDirX = resolvedDirX;
+    this.resolvePosScratch.hadOverlap = true;
+    return this.resolvePosScratch;
   }
 
   private tierSpec(tier: DamageNumberTier): {

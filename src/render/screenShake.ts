@@ -14,6 +14,12 @@ export interface ShakeSample {
   readonly rotationRad: number;
 }
 
+export interface MutableShakeSample {
+  offsetX: number;
+  offsetY: number;
+  rotationRad: number;
+}
+
 const ZERO_SHAKE: ShakeSample = {
   offsetX: 0,
   offsetY: 0,
@@ -96,9 +102,18 @@ export class ScreenShakeController {
     }
   }
 
-  sample(accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY): ShakeSample {
+  sample(
+    accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
+    out?: MutableShakeSample,
+  ): ShakeSample {
     const intensity = clamp01(accessibility.shakeIntensity);
     if (!accessibility.shakeEnabled || intensity <= 0 || this.currentTrauma <= 0) {
+      if (out !== undefined) {
+        out.offsetX = 0;
+        out.offsetY = 0;
+        out.rotationRad = 0;
+        return out;
+      }
       return ZERO_SHAKE;
     }
 
@@ -118,11 +133,21 @@ export class ScreenShakeController {
     const rotNoise = clamp(Math.sin(this.phase * 1.91), -1, 1);
     // Reserve camera roll exclusively for heavy impacts (zero routine non-heavy roll)
     const rotationRad = rotNoise * this.config.maxRotationRad * heavyPower * intensity;
+    const cleanX = offsetX === 0 ? 0 : offsetX;
+    const cleanY = offsetY === 0 ? 0 : offsetY;
+    const cleanRot = rotationRad === 0 ? 0 : rotationRad;
+
+    if (out !== undefined) {
+      out.offsetX = cleanX;
+      out.offsetY = cleanY;
+      out.rotationRad = cleanRot;
+      return out;
+    }
 
     return {
-      offsetX: offsetX === 0 ? 0 : offsetX,
-      offsetY: offsetY === 0 ? 0 : offsetY,
-      rotationRad: rotationRad === 0 ? 0 : rotationRad,
+      offsetX: cleanX,
+      offsetY: cleanY,
+      rotationRad: cleanRot,
     };
   }
 
