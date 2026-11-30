@@ -1233,7 +1233,7 @@ export class DamageNumberPool {
 
   spawn(params: DamageNumberSpawnParams): DamageNumberItem {
     this.flushCollisions();
-    return this.spawnInternal(params);
+    return slotToItem(this.spawnInternal(params));
   }
 
   spawnBatch(batch: readonly DamageNumberSpawnParams[], deferCollisionFlush = false): void {
@@ -1251,7 +1251,7 @@ export class DamageNumberPool {
     }
   }
 
-  private spawnInternal(params: DamageNumberSpawnParams): DamageNumberItem {
+  private spawnInternal(params: DamageNumberSpawnParams): DamageNumberSlot {
     const safeX = Number.isFinite(params.x) ? params.x : 0;
     const safeY = Number.isFinite(params.y) ? params.y : 0;
     const safeDamage = Number.isFinite(params.damage) && params.damage > 0 ? params.damage : 0;
@@ -1415,7 +1415,7 @@ export class DamageNumberPool {
     }
     this.snapshotDirty = true;
 
-    return slotToItem(slot);
+    return slot;
   }
 
   syncTargetPositions(

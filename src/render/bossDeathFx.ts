@@ -1335,32 +1335,32 @@ export class BossDeathFxController {
       fb.nonFlashCueY = this.originY;
       fb.nonFlashCueRadius = 0;
     } else {
-      let bestNonFlashAlpha = 0;
-      let bestNonFlashX = this.originX;
-      let bestNonFlashY = this.originY;
-      let bestNonFlashRadius = 0;
-      for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
-        const m = this.blastMeta[i];
-        const slot = this.blastSlots[i];
-        if (!m || !slot || !m.active) {
-          continue;
-        }
-        const cueAlpha = slot.alpha * 0.72;
-        if (cueAlpha > bestNonFlashAlpha) {
-          bestNonFlashAlpha = cueAlpha;
-          bestNonFlashX = slot.x;
-          bestNonFlashY = slot.y;
-          bestNonFlashRadius = slot.radius * 1.15;
-        }
-      }
+      // Single-envelope smooth non-flash origin cue sharing the exact 0..560ms decay timeline
+      // (zero secondary-stage ~7.3Hz re-spiking and strictly lum(0%) <= lum(50%) <= lum(100%)).
       fb.coreGlowAlpha = 0;
       fb.coreGlowX = this.originX;
       fb.coreGlowY = this.originY;
       fb.coreGlowRadius = 0;
-      fb.nonFlashCueAlpha = clamp(bestNonFlashAlpha, 0, 0.76);
-      fb.nonFlashCueX = bestNonFlashX;
-      fb.nonFlashCueY = bestNonFlashY;
-      fb.nonFlashCueRadius = fb.nonFlashCueAlpha > 0 ? bestNonFlashRadius : 0;
+      if (this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS) {
+        const glowProgress = clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS);
+        const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
+        fb.nonFlashCueAlpha = clamp(0.72 * Math.pow(1 - glowProgress, 3.6), 0, 0.72);
+        fb.nonFlashCueX = this.originX;
+        fb.nonFlashCueY = this.originY;
+        fb.nonFlashCueRadius =
+          fb.nonFlashCueAlpha > 0
+            ? clamp(
+                lerp(startGlowRadius, BOSS_DEATH_MAX_CORE_GLOW_RADIUS, easeOutBlast(glowProgress)),
+                0,
+                BOSS_DEATH_MAX_CORE_GLOW_RADIUS,
+              )
+            : 0;
+      } else {
+        fb.nonFlashCueAlpha = 0;
+        fb.nonFlashCueX = this.originX;
+        fb.nonFlashCueY = this.originY;
+        fb.nonFlashCueRadius = 0;
+      }
     }
   }
 
@@ -1755,11 +1755,11 @@ export class BossDeathFxController {
     const emberFalloff = Math.pow(1 - emberProgress, 1.6);
     if (flashAllowed) {
       slot.emberColor = meta.flashEmberColor;
-      // Strict monotonic ramp across flash tiers: 0% (0.28) < 50% (0.49) < 100% (0.68).
-      slot.emberAlpha = clamp((0.30 + 0.38 * flashIntensity) * emberFalloff, 0, 0.68);
+      // Strict monotonic ramp across flash tiers: 0% (0.30) < 50% (0.51) < 100% (0.68).
+      slot.emberAlpha = clamp((0.34 + 0.34 * flashIntensity) * emberFalloff, 0, 0.68);
     } else {
-      slot.emberColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
-      slot.emberAlpha = clamp(0.28 * emberFalloff, 0, 0.28);
+      slot.emberColor = 0xa8743c;
+      slot.emberAlpha = clamp(0.3 * emberFalloff, 0, 0.3);
     }
   }
 

@@ -171,8 +171,8 @@ export const DEFAULT_FEEL_CONFIG: FeelConfig = {
   },
   screenShake: {
     decayPerSec: 3.8,
-    normalMaxOffsetPx: 7,
-    heavyMaxOffsetPx: 8.2,
+    normalMaxOffsetPx: 5.0,
+    heavyMaxOffsetPx: 6.5,
     maxRotationRad: 0.003,
     directionalBias: 0.45,
     heavyTraumaThreshold: 0.72,
@@ -181,7 +181,7 @@ export const DEFAULT_FEEL_CONFIG: FeelConfig = {
     critTrauma: 0.34,
     killTrauma: 0.42,
     bossKillTrauma: 0.85,
-    turretHitTrauma: 0.62,
+    turretHitTrauma: 0.7,
   },
   particles: {
     maxParticles: 80,
