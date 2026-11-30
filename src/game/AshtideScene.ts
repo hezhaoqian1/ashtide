@@ -1598,11 +1598,13 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: number;
     throttleHighlightRect?: TouchRect;
     upgradeHighlightRect?: TouchRect;
+    deferBanner: boolean;
   } = {
     view: createOnboardingViewScratch(),
     bossBarActive: false,
     flashEnabled: true,
     flashIntensity: 1,
+    deferBanner: false,
   };
   private readonly upgradeHighlightRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private onboardingStepTagLabel!: Phaser.GameObjects.Text;
@@ -2805,11 +2807,12 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void {
-    this.touchTracker.beginModalSession();
+    this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.touchUpgradeDownCardIdx = null;
     this.touchUpgradeDownPointerId = null;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
+    this.armoryPillLabel?.setVisible(false);
     this.coolPadLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
     this.accumulatorMs = 0;
@@ -2887,7 +2890,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPreStepProjectiles(true);
     this.activeBulwarkEmitterCount = 0;
     this.hadRedlineProjectileInFlight = false;
-    this.touchTracker.beginModalSession();
+    this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.touchUpgradeDownCardIdx = null;
     this.touchUpgradeDownPointerId = null;
     this.touchArmoryDownPointerId = null;
@@ -3918,14 +3921,7 @@ export class AshtideScene extends Phaser.Scene {
           : this.isPointInRect(lx, ly, ARMORY_PILL));
       if (hitArmoryPill) {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
-        const isEndPhase = this.sim?.phase === 'victory' || this.sim?.phase === 'defeat';
-        if (isEndPhase) {
-          if (this.endCooldownMs <= 0) {
-            this.openArmoryFromSettlement();
-          }
-        } else {
-          this.openArmory(ARMORY_POINTER_INPUT_LOCK_MS);
-        }
+        this.openArmory(ARMORY_POINTER_INPUT_LOCK_MS);
         this.pillPointerCaptured = true;
         this.pointerDownLeft = false;
         this.leftClickBuffered = false;
@@ -4109,6 +4105,9 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (wasCanceled) {
+        if (nowMs - this.lastPhaserCancelMs > 100) {
+          this.pendingWindowCancelDedupeCount = 0;
+        }
         this.pendingWindowCancelDedupeCount += 1;
         this.lastPhaserCancelMs = nowMs;
         this.touchTracker.onPointerCancel(pointerId, nowMs);
@@ -4155,6 +4154,9 @@ export class AshtideScene extends Phaser.Scene {
       const nowMs = this.getMonotonicNowMs();
       const pointerId = this.getPointerId(pointer);
       this.activePointerIds.delete(pointerId);
+      if (nowMs - this.lastPhaserCancelMs > 100) {
+        this.pendingWindowCancelDedupeCount = 0;
+      }
       this.pendingWindowCancelDedupeCount += 1;
       this.lastPhaserCancelMs = nowMs;
       if (this.touchUpgradeDownPointerId === pointerId) {
@@ -6114,8 +6116,9 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'run_end': {
           hasRunEnd = true;
-          this.touchTracker.beginModalSession();
+          this.touchTracker.beginModalSession(this.getMonotonicNowMs());
           this.clearPendingTouchModalTaps();
+          this.armoryPillLabel?.setVisible(false);
           this.coolPadLabel?.setVisible(false);
           this.hideOnboardingCueLabels();
           if (
@@ -12308,8 +12311,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase === 'defeat' ||
       this.stressTargetCount > 0 ||
       this.isDevJumpMode() ||
-      this.onboardingFlow.isDisabled() ||
-      shouldDeferOnboardingBanner(this.bannerTimerMs)
+      this.onboardingFlow.isDisabled()
     ) {
       this.hideOnboardingCueLabels();
       return;
@@ -12331,6 +12333,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const bossBarActive = this.bossBarBoundsApplied && this.sim.phase !== 'upgrade';
+    const deferBanner = shouldDeferOnboardingBanner(this.bannerTimerMs);
     // During upgrade phase, renderUpgradeOverlay() owns drawing the onboarding cue above the dark veil
     // on overlayGfx so we skip duplicate 60Hz hudGfx geometry while still syncing depth-66 text labels.
     if (hudFastPath && this.sim.phase !== 'upgrade') {
@@ -12341,10 +12344,11 @@ export class AshtideScene extends Phaser.Scene {
       cueIn.flashIntensity = this.accessibility.flashIntensity;
       cueIn.throttleHighlightRect = DEFAULT_THROTTLE_HIGHLIGHT_RECT;
       cueIn.upgradeHighlightRect = undefined;
+      cueIn.deferBanner = deferBanner;
       drawOnboardingCue(g, cueIn);
     }
 
-    if (view.bannerVisible || showingConfirm) {
+    if (!deferBanner && (view.bannerVisible || showingConfirm)) {
       if (
         bossBarActive &&
         this.sweepCalloutTimerMs > 0 &&
@@ -14460,6 +14464,7 @@ export class AshtideScene extends Phaser.Scene {
         cueIn.flashEnabled = this.accessibility.flashEnabled;
         cueIn.flashIntensity = this.accessibility.flashIntensity;
         cueIn.throttleHighlightRect = undefined;
+        cueIn.deferBanner = false;
         if (view.cueTarget === 'upgrade_cards' && displayCount > 0) {
           const totalH = displayCount * layout.cardH + Math.max(0, displayCount - 1) * layout.gap;
           this.upgradeHighlightRectScratch.x = UPGRADE_CARD_X - 4;
@@ -14590,8 +14595,8 @@ export class AshtideScene extends Phaser.Scene {
     this.overlayStats.setVisible(true);
     this.settlementCtaLabel?.setVisible(!isMetaDisabled);
     this.overlayHint.setVisible(true);
-    // Draw the [H] Armory pill on overlayGfx AFTER the dark veil so border & label stay full WCAG contrast
-    this.drawArmoryPill(g, true);
+    // Settlement already provides the centered primary CTA, desktop canvas click, and [H]/[Enter]/[Space]
+    this.armoryPillLabel?.setVisible(false);
   }
 
   private isArmoryPillVisible(): boolean {
@@ -14600,18 +14605,16 @@ export class AshtideScene extends Phaser.Scene {
       this.isDevJumpMode() ||
       this.armoryOpen ||
       this.sim === undefined ||
-      this.sim.phase === 'upgrade'
+      this.sim.phase === 'upgrade' ||
+      this.sim.phase === 'victory' ||
+      this.sim.phase === 'defeat'
     ) {
-      return false;
-    }
-    const isEndScreen = this.sim.phase === 'victory' || this.sim.phase === 'defeat';
-    if (isEndScreen && this.touchTracker.isTouchModeActive()) {
       return false;
     }
     return true;
   }
 
-  private drawArmoryPill(g: Phaser.GameObjects.Graphics, fromEndOverlay = false): void {
+  private drawArmoryPill(g: Phaser.GameObjects.Graphics): void {
     if (!this.armoryPillLabel) {
       return;
     }
@@ -14619,14 +14622,8 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryPillLabel.setVisible(false);
       return;
     }
-    const isEndScreen = this.sim.phase === 'victory' || this.sim.phase === 'defeat';
-    if (isEndScreen && !fromEndOverlay) {
-      // Deferred to renderEndOverlay so the pill paints above the 0x07090d @ 0.78 end-screen veil
-      this.armoryPillLabel.setDepth(65);
-      return;
-    }
-    this.armoryPillLabel.setDepth(isEndScreen ? 65 : 45);
-    g.fillStyle(0x161a22, isEndScreen ? 0.98 : 0.96);
+    this.armoryPillLabel.setDepth(45);
+    g.fillStyle(0x161a22, 0.96);
     g.fillRect(ARMORY_PILL.x, ARMORY_PILL.y, ARMORY_PILL.w, ARMORY_PILL.h);
     drawRectTrimFast(
       g,
@@ -14634,8 +14631,8 @@ export class AshtideScene extends Phaser.Scene {
       ARMORY_PILL.y,
       ARMORY_PILL.w,
       ARMORY_PILL.h,
-      isEndScreen ? 1.2 : 1.5,
-      isEndScreen ? 0xf59e0b : 0xe89b3c,
+      1.5,
+      0xe89b3c,
       1,
     );
     this.setTextIfChanged(this.armoryPillLabel, '[H] 军械库');
@@ -14875,7 +14872,7 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
       this.settlementRollChimePlayed = true;
     }
-    this.touchTracker.beginModalSession();
+    this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.touchUpgradeDownCardIdx = null;
     this.touchUpgradeDownPointerId = null;
     this.touchArmoryDownPointerId = null;
@@ -14926,7 +14923,7 @@ export class AshtideScene extends Phaser.Scene {
       this.renderInterp.snap(this.sim);
     }
     if (fromPointerClick) {
-      this.touchTracker.beginModalSession();
+      this.touchTracker.beginModalSession(this.getMonotonicNowMs());
       this.suppressLeftFireUntilRelease = true;
       this.pillPointerCaptured = true;
     }
@@ -14988,7 +14985,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideArmoryOverlayTexts();
     this.hideShowcaseOverlayTexts();
     if (fromPointerClick) {
-      this.touchTracker.beginModalSession();
+      this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     }
     this.runSeed += 1;
     this.startNewRun(this.runSeed, fromPointerClick);
@@ -15491,7 +15488,8 @@ export class AshtideScene extends Phaser.Scene {
     this.armorySectionTurrets.setVisible(true);
     drawArmoryPreviewButton(
       g,
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0,
+      this.accessibility.flashEnabled,
+      this.accessibility.flashIntensity,
     );
     this.armoryPreviewBtnLabel.setVisible(true);
 

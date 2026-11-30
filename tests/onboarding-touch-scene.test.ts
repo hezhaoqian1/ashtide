@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARMORY_PREVIEW_BTN } from '../src/game/armoryShowcaseRenderer.ts';
+import {
+  ARMORY_PREVIEW_BTN,
+  ARMORY_SHOWCASE_COLORS,
+} from '../src/game/armoryShowcaseRenderer.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
   ONBOARDING_BANNER_BOSS_Y,
   ONBOARDING_BANNER_RECT,
+  ONBOARDING_ROAD_GUIDE_Y,
   ONBOARDING_TOUCH_COLORS,
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
@@ -87,6 +91,16 @@ const { MockSceneBase } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public fillTriangles: Array<{
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: number;
+      alpha: number;
+    }> = [];
     public clearCalls = 0;
     public totalFillRectCalls = 0;
     public fillTriangleCalls = 0;
@@ -109,6 +123,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     public clear(): this {
       this.clearCalls += 1;
       this.fillRects.length = 0;
+      this.fillTriangles.length = 0;
       this.fillTriangleCalls = 0;
       this.fillPathCalls = 0;
       this.strokePathCalls = 0;
@@ -132,8 +147,25 @@ const { MockSceneBase } = vi.hoisted(() => {
       this.fillRects.push({ x, y, w, h, color: this.fillColor, alpha: this.fillAlpha });
       return this;
     }
-    public fillTriangle(): this {
+    public fillTriangle(
+      x0 = 0,
+      y0 = 0,
+      x1 = 0,
+      y1 = 0,
+      x2 = 0,
+      y2 = 0,
+    ): this {
       this.fillTriangleCalls += 1;
+      this.fillTriangles.push({
+        x0,
+        y0,
+        x1,
+        y1,
+        x2,
+        y2,
+        color: this.fillColor,
+        alpha: this.fillAlpha,
+      });
       return this;
     }
     public strokeRect(): this {
@@ -451,6 +483,16 @@ interface StubGfxView {
   totalFillRectCalls: number;
   fillTriangleCalls: number;
   fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }>;
+  fillTriangles: Array<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    color: number;
+    alpha: number;
+  }>;
   fillPathCalls: number;
   strokePathCalls: number;
   fillRoundedRectCalls: number;
@@ -519,6 +561,8 @@ interface SceneTestAccess {
   computeHoldFire(): boolean;
   consumeSimEvents(events: readonly unknown[]): boolean;
   enterUpgradePhase(): void;
+  openArmory(inputLockMs?: number): void;
+  isBossOnboardingBannerActive(): boolean;
   dispatchKillClusters(
     clusters: readonly unknown[],
     flashVisible: boolean,
@@ -1455,7 +1499,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     }
     expect(s.overlayGfx.clearCalls).toBe(steadyArmoryClears);
 
-    // Hybrid mouse exit back on Settlement restores desktop copy & desktop [H] pill via touchMode cache key
+    // Hybrid mouse exit back on Settlement restores desktop copy via touchMode cache key while keeping duplicate bottom-left [H] pill hidden on desktop Settlement too
     s.armoryOpen = false;
     s.sim.phase = 'defeat';
     nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
@@ -1464,6 +1508,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     scene.update(4000, 16.67);
     expect(scene.getRunSettlementViewState()!.secondaryHintText).toContain('[H] 军械库');
     expect(s.overlayHint.text).toContain('[H] 军械库');
+    expect(s.armoryPillLabel.visible).toBe(false);
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 14 && r.y === 852 && r.w === 94),
+    ).toBe(false);
+    // Returning to combat restores [H] Armory pill visibility cleanly
+    s.sim.phase = 'combat';
+    s.renderHud();
     expect(s.armoryPillLabel.visible).toBe(true);
 
     s.events.emit('shutdown');
@@ -1705,5 +1756,242 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.sim).not.toBe(simFresh);
 
     s.events.emit('shutdown');
+  });
+
+  it('8. [Track A deferBanner] During opening tide banner (bannerTimerMs > 0), top onboarding banner labels & plate are hidden while spatial road_aim chevrons STILL render with 0 earcut', () => {
+    const deferScene = new AshtideScene();
+    deferScene.create();
+    const ds = deferScene as unknown as SceneTestAccess;
+
+    expect(ds.bannerTimerMs).toBeGreaterThan(0);
+    expect(ds.onboardingFlow.getStep()).toBe('aim');
+    ds.renderHud();
+
+    expect(ds.onboardingStepTagLabel.visible).toBe(false);
+    expect(ds.onboardingPromptLabel.visible).toBe(false);
+    expect(ds.onboardingConfirmLabel.visible).toBe(false);
+    // Zero top banner plate painted at ONBOARDING_BANNER_RECT while tide banner owns top band
+    expect(
+      ds.hudGfx.fillRects.some(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w,
+      ),
+    ).toBe(false);
+    // Spatial road_aim chevrons STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
+    const roadAimChevrons = ds.hudGfx.fillTriangles.filter(
+      (t) => t.y0 === ONBOARDING_ROAD_GUIDE_Y,
+    );
+    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(2);
+    expect(roadAimChevrons.length).toBe(2);
+    expect(ds.hudGfx.fillRoundedRectCalls).toBe(0);
+    expect(ds.hudGfx.strokeRoundedRectCalls).toBe(0);
+    expect(ds.hudGfx.fillCircleCalls).toBe(0);
+    expect(ds.hudGfx.arcCalls).toBe(0);
+    expect(ds.hudGfx.fillPathCalls).toBe(0);
+    expect(ds.hudGfx.strokePathCalls).toBe(0);
+
+    // Boss bar + active tide banner keeps isBossOnboardingBannerActive() === false (no top banner shown)
+    ds.bossBarBoundsApplied = true;
+    expect(ds.isBossOnboardingBannerActive()).toBe(false);
+
+    // Transitioning from combat (deferBanner=true) into Upgrade overlay resets scratch deferBanner=false cleanly
+    ds.sim.phase = 'upgrade';
+    ds.sim.upgradeChoices = [
+      { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+    ];
+    ds.enterUpgradePhase();
+    ds.renderOverlays();
+    expect(ds.bannerTimerMs).toBe(0);
+    // Step 1/3 or Step 3 banner paints on overlayGfx when onboarding is active in Upgrade (never stuck deferred)
+    expect(
+      ds.overlayGfx.fillRects.some(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w,
+      ),
+    ).toBe(true);
+    ds.events.emit('shutdown');
+  });
+
+  it('9. [Track A flashIntensity] drawArmoryPreviewButton renders strictly monotonic 0% < 50% < 100% highlight/accent/border alpha with clean Armory cache invalidation', () => {
+    const flashScene = new AshtideScene();
+    flashScene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    flashScene.create();
+    const fs = flashScene as unknown as SceneTestAccess;
+
+    fs.keysByCode.get(72)?.emit('down', {}, { repeat: false }); // open Armory
+    expect(fs.armoryOpen).toBe(true);
+
+    const samplePreviewButton = (flashEnabled: boolean, flashIntensity: number) => {
+      const clearsBefore = fs.overlayGfx.clearCalls;
+      fs.accessibility = { ...fs.accessibility, flashEnabled, flashIntensity };
+      fs.renderOverlays();
+      const rects = fs.overlayGfx.fillRects.filter(
+        (r) =>
+          r.x >= ARMORY_PREVIEW_BTN.x - 1 &&
+          r.x + r.w <= ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w + 1 &&
+          r.y >= ARMORY_PREVIEW_BTN.y - 1 &&
+          r.y + r.h <= ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h + 1,
+      );
+      const topHighlight = rects.find(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.x === ARMORY_PREVIEW_BTN.x + 2 &&
+          r.y === ARMORY_PREVIEW_BTN.y + 2,
+      );
+      const leftAccent = rects.find(
+        (r) => r.x === ARMORY_PREVIEW_BTN.x + 3 && r.y === ARMORY_PREVIEW_BTN.y + 5,
+      );
+      const topBorder = rects.find(
+        (r) =>
+          r.color === ARMORY_SHOWCASE_COLORS.armoryPreviewBorder &&
+          r.x === ARMORY_PREVIEW_BTN.x &&
+          r.y === ARMORY_PREVIEW_BTN.y &&
+          r.w === ARMORY_PREVIEW_BTN.w,
+      );
+      return {
+        redrew: fs.overlayGfx.clearCalls > clearsBefore,
+        rects,
+        highlightAlpha: topHighlight?.alpha ?? 0,
+        accentAlpha: leftAccent?.alpha ?? 0,
+        accentColor: leftAccent?.color ?? 0,
+        borderAlpha: topBorder?.alpha ?? 0,
+      };
+    };
+
+    const s0 = samplePreviewButton(true, 0);
+    const s50 = samplePreviewButton(true, 0.5);
+    const s100 = samplePreviewButton(true, 1.0);
+
+    expect(s0.redrew).toBe(true);
+    expect(s50.redrew).toBe(true);
+    expect(s100.redrew).toBe(true);
+    // Strict monotonic 0% < 50% < 100% across highlight strip, left amber accent, and outer cyan border
+    expect(s0.highlightAlpha).toBe(0);
+    expect(s50.highlightAlpha).toBeGreaterThan(s0.highlightAlpha);
+    expect(s50.highlightAlpha).toBeLessThan(s100.highlightAlpha);
+    expect(s50.accentAlpha).toBeGreaterThan(s0.accentAlpha);
+    expect(s50.accentAlpha).toBeLessThan(s100.accentAlpha);
+    expect(s50.accentColor).not.toBe(s0.accentColor);
+    expect(s50.accentColor).not.toBe(s100.accentColor);
+    expect(s50.borderAlpha).toBeGreaterThan(s0.borderAlpha);
+    expect(s50.borderAlpha).toBeLessThan(s100.borderAlpha);
+    expect(s50.rects).not.toEqual(s0.rects);
+    expect(s50.rects).not.toEqual(s100.rects);
+    fs.events.emit('shutdown');
+  });
+
+  it('10. [Track A beginModalSession(nowMs)] Holding touch aim in combat -> entering Upgrade/Armory at t=5000 anchors touch activity at 5000 so mouse move at 5400 stays touch and exits cleanly at 5500', () => {
+    const modalScene = new AshtideScene();
+    modalScene.create();
+    const ms = modalScene as unknown as SceneTestAccess;
+
+    nowClockMs = 1000;
+    ms.input.emit('pointerdown', makePointer(1, 270, 420, true, true));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+    expect(ms.touchTracker.isAimPointerActive()).toBe(true);
+
+    nowClockMs = 5000;
+    ms.sim.phase = 'upgrade';
+    ms.sim.upgradeChoices = [
+      { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试一', kind: 'rule_card' },
+      { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试二', kind: 'rule_card' },
+      { id: 'c3', name: '改写丙', category: '生存', summary: '测试三', kind: 'rule_card' },
+    ];
+    ms.enterUpgradePhase();
+    expect(ms.touchTracker.isPointerSuppressed(1)).toBe(true);
+
+    nowClockMs = 5400;
+    ms.input.emit('pointermove', makePointer(0, 270, 280, false, false));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+    expect(ms.hoveredUpgradeIndex).toBe(-1);
+
+    nowClockMs = 5500;
+    ms.input.emit('pointermove', makePointer(0, 270, 280, false, false));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(false);
+
+    // Same timestamp anchor check on openArmory() while holding touch aim
+    ms.sim.phase = 'combat';
+    nowClockMs = 6000;
+    ms.input.emit('pointerdown', makePointer(2, 270, 420, true, true));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+    nowClockMs = 7000;
+    ms.openArmory();
+    nowClockMs = 7400;
+    ms.input.emit('pointermove', makePointer(0, 270, 300, false, false));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+    nowClockMs = 7500;
+    ms.input.emit('pointermove', makePointer(0, 270, 300, false, false));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(false);
+    ms.events.emit('shutdown');
+  });
+
+  it('11. [R3 stale cancel dedupe expiry] Unpaired Phaser cancel at t=1000 followed >100ms later by fresh cancel + paired window cancel leaves no stale count that swallows orphaned { pointerId: 999 } fallback', () => {
+    for (const useWasCanceledPointerUp of [false, true]) {
+      const cancelScene = new AshtideScene();
+      cancelScene.create();
+      const cs = cancelScene as unknown as SceneTestAccess;
+
+      nowClockMs = 1000;
+      // Hold 3 fingers simultaneously: Finger 15 (aim), Finger 16 (cool pad), Finger 17 (secondary aim)
+      cs.input.emit('pointerdown', makePointer(1, 270, 460, true, true, 15));
+      cs.input.emit(
+        'pointerdown',
+        makePointer(2, TOUCH_COOL_PAD_RECT.x + 30, TOUCH_COOL_PAD_RECT.y + 20, true, true, 16),
+      );
+      cs.input.emit('pointerdown', makePointer(3, 210, 420, true, true, 17));
+      expect(cs.touchTracker.getAimPointerId()).toBe(15);
+      expect(cs.touchTracker.isCoolPadHeld()).toBe(true);
+
+      // Unpaired Phaser cancel on Finger 16 at t=1000 (no matching window pointercancel arrives)
+      if (useWasCanceledPointerUp) {
+        cs.input.emit(
+          'pointerup',
+          makePointer(
+            2,
+            TOUCH_COOL_PAD_RECT.x + 30,
+            TOUCH_COOL_PAD_RECT.y + 20,
+            true,
+            false,
+            16,
+            true,
+          ),
+        );
+      } else {
+        cs.input.emit(
+          'pointercancel',
+          makePointer(2, TOUCH_COOL_PAD_RECT.x + 30, TOUCH_COOL_PAD_RECT.y + 20, true, false, 16),
+        );
+      }
+      expect(cs.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(cs.touchTracker.getAimPointerId()).toBe(15);
+
+      // Advance >100ms (t=1200) with NO pointerdown in between -> fresh Phaser cancel on Finger 17 + paired window cancel
+      nowClockMs = 1200;
+      if (useWasCanceledPointerUp) {
+        cs.input.emit('pointerup', makePointer(3, 210, 420, true, false, 17, true));
+      } else {
+        cs.input.emit('pointercancel', makePointer(3, 210, 420, true, false, 17));
+      }
+      // Paired mismatched-ID window pointercancel consumes ONLY the fresh t=1200 cancel (preserving Finger 15)
+      emitWindowEvent('pointercancel', { pointerId: 55 });
+      expect(cs.touchTracker.getAimPointerId()).toBe(15);
+      expect(cs.touchTracker.isAimPointerActive()).toBe(true);
+
+      // Subsequent orphaned window pointercancel { pointerId: 999 } at t=1210 MUST NOT be swallowed -> triggers clearPointerButtons()!
+      nowClockMs = 1210;
+      emitWindowEvent('pointercancel', { pointerId: 999 });
+      expect(
+        cs.touchTracker.isAimPointerActive(),
+        `wasCanceledPointerUp=${String(useWasCanceledPointerUp)}: orphaned fallback must clear stuck aim`,
+      ).toBe(false);
+      expect(cs.pointerDownLeft).toBe(false);
+      cs.events.emit('shutdown');
+    }
   });
 });
