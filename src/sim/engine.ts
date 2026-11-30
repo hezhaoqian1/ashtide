@@ -1732,6 +1732,7 @@ function resolveKnockbackPlacement(
   maxSettledRadius: number,
   world: SimState['world'],
   desiredX?: number,
+  clampBehindWallEdge = false,
 ): { readonly x: number; readonly y: number } {
   const minX = world.roadLeft + asher.radius;
   const maxX = world.roadRight - asher.radius;
@@ -1744,16 +1745,21 @@ function resolveKnockbackPlacement(
     boundedMinX <= boundedMaxX
       ? clamp(rawBaseX, boundedMinX, boundedMaxX)
       : clampRoadX(rawBaseX, asher.radius, world.roadLeft, world.roadRight);
-  if (!hasOverlapWithGrid(clampedBaseX, targetY, asher.radius, settled, maxSettledRadius)) {
-    return { x: clampedBaseX, y: targetY };
+  const wallEdgeCapY =
+    clampBehindWallEdge && !asher.isBoss
+      ? world.defenseLineY - asher.radius
+      : world.defenseLineY - 0.5;
+  const clampedTargetY = Math.min(targetY, wallEdgeCapY);
+  if (!hasOverlapWithGrid(clampedBaseX, clampedTargetY, asher.radius, settled, maxSettledRadius)) {
+    return { x: clampedBaseX, y: clampedTargetY };
   }
 
-  const minY = Math.min(targetY, TOP_ENGAGE_Y + asher.radius);
+  const minY = Math.min(clampedTargetY, TOP_ENGAGE_Y + asher.radius);
   const maxY = Math.max(
     minY,
-    Math.min(originalY, world.defenseLineY - asher.radius),
+    Math.min(originalY, wallEdgeCapY),
   );
-  const startY = clamp(targetY, minY, maxY);
+  const startY = clamp(clampedTargetY, minY, maxY);
   const bandCache: KnockbackRowBandCache = { cMinY: -1, cMaxY: -1, count: 0 };
 
   const lateralAtTarget = findBestLateralXGrid(
@@ -1880,6 +1886,7 @@ interface KnockbackCandidate {
 function applySafeKnockbackBatch(
   state: SimState,
   knockbackCandidates: KnockbackCandidate[],
+  clampBehindWallEdge = false,
 ): void {
   if (knockbackCandidates.length === 0) {
     return;
@@ -1912,8 +1919,12 @@ function applySafeKnockbackBatch(
 
   const defenseLineY = state.world.defenseLineY;
   knockbackCandidates.sort((a, b) => {
-    const maxYA = Math.min(a.originalY, defenseLineY - a.asher.radius);
-    const maxYB = Math.min(b.originalY, defenseLineY - b.asher.radius);
+    const capA =
+      clampBehindWallEdge && !a.asher.isBoss ? defenseLineY - a.asher.radius : defenseLineY - 0.5;
+    const capB =
+      clampBehindWallEdge && !b.asher.isBoss ? defenseLineY - b.asher.radius : defenseLineY - 0.5;
+    const maxYA = Math.min(a.originalY, capA);
+    const maxYB = Math.min(b.originalY, capB);
     if (maxYA !== maxYB) {
       return maxYA - maxYB;
     }
@@ -1938,6 +1949,7 @@ function applySafeKnockbackBatch(
       maxSettledRadius,
       state.world,
       entry.desiredX,
+      clampBehindWallEdge,
     );
     asher.x = placed.x;
     asher.y = placed.y;
@@ -2036,7 +2048,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
   state.ashers = state.ashers.filter((asher) => asher.hp > 0);
 
   if (worldKnockback > 0 && knockbackCandidates.length > 0) {
-    applySafeKnockbackBatch(state, knockbackCandidates);
+    applySafeKnockbackBatch(state, knockbackCandidates, true);
   }
 
   events.push({
@@ -5542,9 +5554,74 @@ function separateMovingAshers(
                 const neededDx =
                   dirX > 0 ? Math.max(0, clusterRight - a.x) : Math.max(0, a.x - clusterLeft);
                 const maxClusterStep = hasDeepDirectOverlap ? deepStatStepX : statStepX;
-                const pushX = Math.min(maxClusterStep, neededDx);
+                let pushX = Math.min(maxClusterStep, neededDx);
+                let blockedByMember = false;
+                let deepestPenU: Asher | null = null;
+                let deepestPenDepth = 0;
+                let deepestPenMinDist = 0;
+                for (let ci = 0; ci < cLen; ci += 1) {
+                  const u = stationaryScratch[clusterMembersScratch[cOffset + ci]!]!;
+                  const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+                  const udy = a.y - u.y;
+                  if (Math.abs(udy) < uMinDist) {
+                    const udx = a.x - u.x;
+                    const udSq = udx * udx + udy * udy;
+                    if (udSq < uMinDist * uMinDist) {
+                      const ud = Math.sqrt(udSq);
+                      const depth = uMinDist - ud;
+                      if (depth > deepestPenDepth) {
+                        deepestPenDepth = depth;
+                        deepestPenMinDist = uMinDist;
+                        deepestPenU = u;
+                      }
+                    }
+                    // Only treat u as a lateral path blocker when a is vertically inside u's mid-body
+                    // (|udy| < 0.55 * uMinDist), never when gliding around the upper arc above the cluster.
+                    if (Math.abs(udy) < uMinDist * 0.55 && (u.x - a.x) * dirX > 0) {
+                      const clearDx = Math.sqrt(Math.max(0, uMinDist * uMinDist - udy * udy));
+                      const safeGap = Math.abs(u.x - a.x) - clearDx;
+                      if (safeGap < pushX) {
+                        pushX = Math.max(0, safeGap);
+                        blockedByMember = true;
+                      }
+                    }
+                  }
+                }
                 if (pushX > 0) {
                   a.x = clampMoverX(a.x + dirX * pushX, a.radius, preXA, roadLeft, roadRight);
+                } else if (blockedByMember && deepestPenU !== null) {
+                  const pDx = a.x - deepestPenU.x;
+                  const pDy = a.y - deepestPenU.y;
+                  const escapeDirX = Math.abs(pDx) > 1e-3 ? (pDx > 0 ? 1 : -1) : -dirX;
+                  const targetAbsDx = Math.sqrt(
+                    Math.max(0, deepestPenMinDist * deepestPenMinDist - pDy * pDy),
+                  );
+                  let escapeStep = Math.min(
+                    maxClusterStep,
+                    Math.max(0, targetAbsDx - Math.abs(pDx)),
+                  );
+                  // Keep escape away from any opposite-side cluster member at the same Y
+                  for (let ci = 0; ci < cLen; ci += 1) {
+                    const u = stationaryScratch[clusterMembersScratch[cOffset + ci]!]!;
+                    if (u === deepestPenU) continue;
+                    const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+                    const udy = a.y - u.y;
+                    if (Math.abs(udy) < uMinDist && (u.x - a.x) * escapeDirX > 0) {
+                      const midGap = Math.max(0, (Math.abs(u.x - a.x) - Math.abs(pDx)) * 0.5);
+                      if (midGap < escapeStep) {
+                        escapeStep = midGap;
+                      }
+                    }
+                  }
+                  if (escapeStep > 0) {
+                    a.x = clampMoverX(
+                      a.x + escapeDirX * escapeStep,
+                      a.radius,
+                      preXA,
+                      roadLeft,
+                      roadRight,
+                    );
+                  }
                 }
               } else if (hasDirectOverlap) {
                 // On corrective passes (sepPass > 0), only push out of deep penetration (< 0.72 * minDist)
@@ -5574,13 +5651,33 @@ function separateMovingAshers(
                   const pDy = a.y - penU.y;
                   const targetAbsDx = Math.sqrt(Math.max(0, penMinDist * penMinDist - pDy * pDy));
                   const pDx = a.x - penU.x;
+                  const escapeDirX = Math.abs(pDx) > 1e-3 ? (pDx > 0 ? 1 : -1) : dirX;
                   const neededDx = Math.min(
                     Math.max(0, targetAbsDx - Math.abs(pDx)),
                     Math.max(0, penMinDist * 0.75 - penDist),
                   );
-                  const pushX = Math.min(deepStatStepX, neededDx);
+                  let pushX = Math.min(deepStatStepX, neededDx);
+                  // Do not overshoot escape into an opposite-side stationary cluster member at the same Y
+                  for (let ci = 0; ci < cLen; ci += 1) {
+                    const u = stationaryScratch[clusterMembersScratch[cOffset + ci]!]!;
+                    if (u === penU) continue;
+                    const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+                    const udy = a.y - u.y;
+                    if (Math.abs(udy) < uMinDist && (u.x - a.x) * escapeDirX > 0) {
+                      const midGap = Math.max(0, (Math.abs(u.x - a.x) - Math.abs(pDx)) * 0.5);
+                      if (midGap < pushX) {
+                        pushX = midGap;
+                      }
+                    }
+                  }
                   if (pushX > 0) {
-                    a.x = clampMoverX(a.x + dirX * pushX, a.radius, preXA, roadLeft, roadRight);
+                    a.x = clampMoverX(
+                      a.x + escapeDirX * pushX,
+                      a.radius,
+                      preXA,
+                      roadLeft,
+                      roadRight,
+                    );
                   }
                 }
               }
