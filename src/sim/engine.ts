@@ -4406,7 +4406,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         if (nextHover <= 0) {
           const retMult = sanitizeFinite(proj.returnDamageMult ?? 1.34, 1.34, 0.1, 10);
           proj.bladePhase = 'return';
-          proj.hitIds.length = 0;
+          proj.hitIds = [];
           proj.damage *= retMult;
           proj.baseDamage *= retMult;
           proj.piercedCount = 0;

@@ -390,6 +390,64 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
       expect(hitsBeforeReturn).toBe(4);
       expect(totalHits).toBeLessThanOrEqual(8);
     }
+
+    // 2C: hover -> return allocates a fresh empty hitIds array so pre-step aliased hitIdsRef retains final-hover-tick hits
+    {
+      const state = createSimState(10203, {
+        ...opts,
+        turretSpec: {
+          ...opts.turretSpec,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+        },
+        enableUpgrades: false,
+        tideProvider: makeEmptyTideProvider(),
+      });
+      const anchor = makeAsherFromDataId('ash-dragger', 451, 105, 450, {
+        hp: 1000,
+        maxHp: 1000,
+        speed: 0,
+        vy: 0,
+      });
+      state.ashers.push(anchor);
+      state.tideState.totalToSpawn = 2;
+      state.tideState.spawnedCount = 2;
+
+      let reachedFinalHoverTick = false;
+      for (let t = 0; t < 120; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 450, holdFire: t === 0 });
+        const blade = state.projectiles[0];
+        if (blade?.bladePhase === 'hover' && blade.hoverTicksLeft === 1) {
+          reachedFinalHoverTick = true;
+          break;
+        }
+      }
+      expect(reachedFinalHoverTick).toBe(true);
+
+      const blade = state.projectiles[0]!;
+      const lateHoverTarget = makeAsherFromDataId('ash-dragger', 452, TURRET_X + 30, 450, {
+        hp: 500,
+        maxHp: 500,
+        radius: 16,
+        kbResist: 1,
+        speed: 0,
+        vy: 0,
+      });
+      state.ashers.push(lateHoverTarget);
+
+      const preHoverHitIdsRef = blade.hitIds;
+      const preHoverHitIdsLen = preHoverHitIdsRef.length;
+
+      const finalHoverEvs = stepSim(state, { aimX: TURRET_X, aimY: 450, holdFire: false });
+      expect(blade.bladePhase).toBe('return');
+      expect(finalHoverEvs.some((e) => e.type === 'hit' && e.targetId === lateHoverTarget.id)).toBe(
+        true,
+      );
+      expect(preHoverHitIdsRef.slice(preHoverHitIdsLen)).toContain(lateHoverTarget.id);
+      expect(blade.hitIds).not.toBe(preHoverHitIdsRef);
+      expect(blade.hitIds).toEqual([]);
+    }
   });
 
   it('[Synergy-3 P1] survival-recoil-bulwark enforces spec.range and opener optimalRangeMax / hasFiredInTide guard', () => {
