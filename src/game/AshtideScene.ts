@@ -9609,9 +9609,8 @@ export class AshtideScene extends Phaser.Scene {
           flashVisible,
           worldFlashIntensity,
           this.visualTimeMs,
-          p.delivery === 'delayed_mortar'
-            ? WORLD_HIGHWAY_CLIP_BOUNDS
-            : WORLD_PROJECTILE_CLIP_BOUNDS,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
+          p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
         );
         continue;
       }
@@ -10230,9 +10229,17 @@ export class AshtideScene extends Phaser.Scene {
 
         const labelX = clamp(reticleX, 46, WORLD_WIDTH - 46);
         const bannerBottom = this.getBannerPlateBottomY();
-        const baseMinReticleY = this.bossBarBoundsApplied ? 124 : 82;
-        const minReticleLabelY =
-          bannerBottom > 0 ? Math.max(baseMinReticleY, bannerBottom + 16) : baseMinReticleY;
+        const onboardingBottom = this.getCombatOnboardingBannerBottomY(this.bossBarBoundsApplied);
+        const baseMinReticleY = this.bossLawBadgeVisible
+          ? 142
+          : this.bossBarBoundsApplied
+            ? 124
+            : 82;
+        const minReticleLabelY = Math.max(
+          baseMinReticleY,
+          bannerBottom > 0 ? bannerBottom + 16 : 0,
+          onboardingBottom > 0 ? onboardingBottom + 12 : 0,
+        );
         let labelY = clamp(clampedReticleY + 28, minReticleLabelY, WORLD_HEIGHT - 68);
         // Flip overheat reticle label ABOVE reticle near lower defense line so it never collides with turretTagLabel (y=852..872) or turret cap
         if (labelY > DEFENSE_LINE_Y - 6) {
@@ -13055,12 +13062,65 @@ export class AshtideScene extends Phaser.Scene {
     const totalRetract = recoilOffset + redlineState.overheatBarrelRetractPx - misfireTwitchPx;
     const barrelStart = 6 - totalRetract;
     const barrelEnd = TURRET_MUZZLE_LENGTH - totalRetract;
+    const turretDelivery = turret.spec.delivery ?? 'rapid_stream';
+    const turretFeel = getTurretFeelProfile(turretDelivery);
+    const scaledRecoil =
+      turretDelivery !== 'rapid_stream'
+        ? clamp(recoilOffset * (turretFeel.recoilImpulsePx / 10), 0, 14) +
+          redlineState.overheatBarrelRetractPx -
+          misfireTwitchPx
+        : totalRetract;
 
-    // Fiery red-orange outer barrel heat aura sheath on worldGfx BEHIND cooling jacket & outside r=15 turret cap
+    // Fiery red-orange outer barrel heat aura sheath on worldGfx BEHIND barrel silhouette & outside r=15 turret cap,
+    // tailored per turret delivery so slender needles (escalating_lance) never wear a 22.4px floating slab.
     if (redlineState.barrelHotAuraAlpha > 0.01) {
-      const auraStart = Math.max(14, barrelStart + 1);
-      const auraEnd = Math.max(auraStart + 4, barrelEnd - 3);
-      const auraHalfW = 11.2;
+      let auraStart: number;
+      let auraEnd: number;
+      let auraHalfW: number;
+      switch (turretDelivery) {
+        case 'escalating_lance': {
+          const s = 5 - scaledRecoil;
+          auraStart = Math.max(14, s + 1);
+          auraEnd = Math.max(auraStart + 4, s + 44);
+          auraHalfW = 5.2;
+          break;
+        }
+        case 'pierce_slug': {
+          const s = 4 - scaledRecoil;
+          auraStart = Math.max(14, s + 1);
+          auraEnd = Math.max(auraStart + 4, s + 41);
+          auraHalfW = 10.6;
+          break;
+        }
+        case 'breach_scatter': {
+          const s = 4 - scaledRecoil;
+          auraStart = Math.max(14, s + 1);
+          auraEnd = Math.max(auraStart + 4, s + 28);
+          auraHalfW = 13.4;
+          break;
+        }
+        case 'delayed_mortar': {
+          const s = 3 - scaledRecoil;
+          auraStart = Math.max(14, s + 1);
+          auraEnd = Math.max(auraStart + 4, s + 27);
+          auraHalfW = 11.8;
+          break;
+        }
+        case 'returning_blade': {
+          const s = 4 - scaledRecoil;
+          auraStart = Math.max(14, s + 1);
+          auraEnd = Math.max(auraStart + 4, s + 32);
+          auraHalfW = 12.2;
+          break;
+        }
+        case 'rapid_stream':
+        default: {
+          auraStart = Math.max(14, barrelStart + 1);
+          auraEnd = Math.max(auraStart + 4, barrelEnd - 3);
+          auraHalfW = 11.2;
+          break;
+        }
+      }
       const ax0 = tx + cos * auraStart;
       const ay0 = ty + sin * auraStart;
       const ax1 = tx + cos * auraEnd;
@@ -13082,13 +13142,7 @@ export class AshtideScene extends Phaser.Scene {
     // Cooling jacket & barrel silhouette:
     // - rapid_stream (ashrain) preserves the exact R13/R15/R16 twin-jacketed autocannon + 0x11151d thermal vent slot.
     // - All other 5 canonical turrets render bespoke zero-earcut barrel silhouettes via drawTurretBarrelProfile().
-    const turretDelivery = turret.spec.delivery ?? 'rapid_stream';
-    const turretFeel = getTurretFeelProfile(turretDelivery);
     if (turretDelivery !== 'rapid_stream') {
-      const scaledRecoil =
-        clamp(recoilOffset * (turretFeel.recoilImpulsePx / 10), 0, 14) +
-        redlineState.overheatBarrelRetractPx -
-        misfireTwitchPx;
       drawTurretBarrelProfile(
         g,
         tx,
@@ -13264,8 +13318,8 @@ export class AshtideScene extends Phaser.Scene {
         );
         fillPolyDisk(fx, mx + mCos * 4, my + mSin * 4, (5 * t + 2) * rlScale, 12);
       } else {
-        // Non-flashing / anti-strobe-cooldown amber ember plume (WCAG 1.4.11 >= 3.32:1 vs #25282f, monotonic 0%<=50%<=100%)
-        const baseAlpha = this.muzzleFlash.inRedline ? 0.72 : 0.68;
+        // Non-flashing / anti-strobe-cooldown amber ember plume (WCAG 1.4.11 >= 3.06:1 vs #2f343e & >= 3.48:1 vs #25282f, monotonic 0%<1%<50%<100%)
+        const baseAlpha = this.muzzleFlash.inRedline ? 0.75 : 0.68;
         const emberAlpha = flashVisible
           ? (baseAlpha + 0.12 * this.accessibility.flashIntensity) * t
           : baseAlpha * t;
