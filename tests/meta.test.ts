@@ -581,7 +581,9 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     };
     const extendedPool: readonly UpgradeCardDef[] = [...IMPLEMENTED_UPGRADE_CARDS, futureCard];
 
-    // With only starter cards unlocked: 6 starter + 1 future ungated card = 7 cards
+    // With only starter cards unlocked: all implemented cards minus locked META_CARD_UNLOCKS (cost > 0) + 1 future ungated card
+    const lockedMetaCardCount = META_CARD_UNLOCKS.filter((c) => c.cost > 0).length;
+    const expectedStarterCount = extendedPool.length - lockedMetaCardCount;
     const starterResolved = resolveUnlockedUpgradeCards(STARTER_CARD_IDS, extendedPool);
     const starterIds = starterResolved.map((c) => c.id);
     expect(starterIds).toContain('future-tide-sys-experimental-card');
@@ -589,7 +591,7 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     expect(starterIds).not.toContain('survival-recoil-bulwark');
     expect(starterIds).not.toContain('ballistics-shrapnel-deathburst');
     expect(starterIds).not.toContain('tide-glass-bounty');
-    expect(starterResolved.length).toBe(7);
+    expect(starterResolved.length).toBe(expectedStarterCount);
 
     // Unlocking cold-bore adds it immediately
     const withColdBore = resolveUnlockedUpgradeCards(
@@ -597,7 +599,7 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
       extendedPool,
     );
     expect(withColdBore.map((c) => c.id)).toContain('chassis-cold-bore-chamber');
-    expect(withColdBore.length).toBe(8);
+    expect(withColdBore.length).toBe(expectedStarterCount + 1);
   });
 });
 
