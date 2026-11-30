@@ -1,4 +1,4 @@
-import type { SimEvent } from '../sim/types.ts';
+import type { BossAbilityKind, BossAbilityPhase, SimEvent } from '../sim/types.ts';
 import {
   DEFAULT_AUDIO_SETTINGS,
   MAX_AUDIO_VOICES,
@@ -2213,8 +2213,8 @@ export class ProceduralSoundEngine {
   }
 
   playBossAbility(
-    abilityKind: 'heat_flare' | 'lunge_surge' | 'summon',
-    phase: 'telegraph' | 'trigger',
+    abilityKind: BossAbilityKind,
+    phase: BossAbilityPhase,
   ): boolean {
     if (!this.canSynthesize()) {
       return false;

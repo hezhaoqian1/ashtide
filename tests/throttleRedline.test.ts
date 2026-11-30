@@ -904,7 +904,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
         expect(s55.barrelGlowColor).toBe(0xf59e0b);
         expect(s78.barrelGlowColor).toBe(0xff7c48);
         expect(s94.barrelGlowColor).toBe(0xfb923c);
-        expect(sOver.barrelGlowColor).toBe(0xf87171);
+        expect(sOver.barrelGlowColor).toBe(0xff8484);
 
         expect(s55.inDangerZone).toBe(false);
         expect(s78.inDangerZone).toBe(false);

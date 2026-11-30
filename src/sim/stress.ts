@@ -12,7 +12,6 @@ import { nextRange } from './rng.ts';
 import {
   ARMORED_ASHER_SPEC,
   SPRINTER_ASHER_SPEC,
-  makeWardenSpec,
   spawnAsherFromSpec,
 } from './tide.ts';
 import type { AsherSpec, SimEvent, SimInput, SimState, TideConfig } from './types.ts';
@@ -45,18 +44,26 @@ const STRESS_ARMORED_SPEC: AsherSpec = {
 };
 
 const STRESS_WARDEN_SPEC: AsherSpec = {
-  ...makeWardenSpec(10),
-  tidebringerId: undefined,
-  escortAuraRadius: 0,
-  escortDamageReduction: 0,
-  stopRange: 0,
+  id: 'warden',
+  name: '重甲执潮者',
+  archetype: 'warden',
   maxHp: 900,
   maxShield: 240,
+  shieldDamageReduction: 0,
   armor: 30,
+  hardness: 0.72,
   speed: 28,
   radius: BOSS_MIN_COLOSSAL_RADIUS,
+  contactDamage: 28,
+  reward: 75,
   isBoss: true,
   formIndex: 1,
+  kbResist: 0.7,
+  stopRange: 0,
+  escortAuraRadius: 0,
+  escortDamageReduction: 0,
+  shieldTetherReduction: 0,
+  shieldTetherMaxLinks: 0,
 };
 
 function createEndlessStressTide(tide: number): TideConfig {
@@ -361,7 +368,8 @@ export function replenishStressAshers(
           continue;
         }
         const dx = cx - u.x;
-        const bossPad = u.isBoss || spec.isBoss ? 1.55 : 1.1;
+        const bossPad =
+          spec.isBoss && u.isBoss ? 1.8 : u.isBoss || spec.isBoss ? 1.55 : 1.1;
         if (dx > sumR * bossPad || dx < -sumR * bossPad) {
           continue;
         }
@@ -370,8 +378,15 @@ export function replenishStressAshers(
           continue;
         }
         const rawRatio = Math.hypot(dx, dy) / sumR;
-        // Penalize tight proximity to immovable Boss wardens (weight=0) so replenished movers never trigger 3-way boss crushes
-        const ratio = u.isBoss || spec.isBoss ? rawRatio * 0.65 : rawRatio;
+        // Penalize tight proximity to immovable Boss wardens (weight=0), and strictly reject Boss-on-Boss overlap
+        const ratio =
+          spec.isBoss && u.isBoss
+            ? rawRatio < 1.05
+              ? rawRatio - 2
+              : rawRatio * 0.45
+            : u.isBoss || spec.isBoss
+              ? rawRatio * 0.65
+              : rawRatio;
         if (ratio < minRatio) {
           minRatio = ratio;
           if (minRatio <= bestClearance) {

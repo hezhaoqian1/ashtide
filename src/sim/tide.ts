@@ -140,6 +140,14 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
       : 0;
   const escortDamageReduction =
     phase1.pressure?.kind === 'escort_bulwark' ? phase1.pressure.escortDamageReduction : 0;
+  const shieldTetherReduction =
+    phase1.shieldTether !== undefined
+      ? clamp(sanitizeFinite(phase1.shieldTether.bossDamageReduction, 0, 0, 0.75), 0, 0.75)
+      : 0;
+  const shieldTetherMaxLinks =
+    phase1.shieldTether !== undefined
+      ? Math.max(0, Math.trunc(sanitizeFinite(phase1.shieldTether.maxLinks, 0, 0, 16)))
+      : 0;
 
   return {
     id: def.id,
@@ -161,6 +169,8 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
     stopRange,
     escortAuraRadius,
     escortDamageReduction,
+    shieldTetherReduction,
+    shieldTetherMaxLinks,
   };
 }
 
@@ -521,6 +531,7 @@ export function spawnAsherFromSpec(
   const reward = Math.trunc(sanitizeFinite(spec.reward, 0, 0, 1_000_000));
 
   const isBoss = Boolean(spec.isBoss);
+  const avoidCorridor = !isBoss && isBossCorridorActive(state);
   const rawMinX = state.world.roadLeft + radius;
   const rawMaxX = state.world.roadRight - radius;
   const centerX = (state.world.roadLeft + state.world.roadRight) * 0.5;
@@ -529,7 +540,8 @@ export function spawnAsherFromSpec(
     0.05,
     1,
   );
-  const compressSpawn = !isBoss && overrideY === undefined && spawnWidthMult < 1;
+  const compressSpawn =
+    !isBoss && !avoidCorridor && overrideY === undefined && spawnWidthMult < 1;
   const minX = compressSpawn
     ? clamp(centerX + (rawMinX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
     : rawMinX;
@@ -547,7 +559,6 @@ export function spawnAsherFromSpec(
   } else {
     const baseX = nextRange(state, minX, maxX);
     const span = Math.max(0, maxX - minX);
-    const avoidCorridor = !isBoss && isBossCorridorActive(state);
     const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
     const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
     const candidates: number[] = [];
@@ -671,11 +682,24 @@ export function spawnAsherFromSpec(
       0,
       0.75,
     );
+    asher.shieldTetherReduction = clamp(
+      sanitizeFinite(spec.shieldTetherReduction ?? 0, 0, 0, 0.75),
+      0,
+      0.75,
+    );
+    asher.shieldTetherMaxLinks = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(spec.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
+    );
+    asher.activeTetherCount = 0;
+    asher.phase1SummonTriggered = false;
 
     const def = TIDEBRINGER_BY_ID[spec.tidebringerId];
     const phase1 = def?.phases[0];
     asher.pressureCooldownTicks =
-      phase1?.pressure?.kind === 'heat_flare' || phase1?.pressure?.kind === 'lunge_surge'
+      phase1?.pressure?.kind === 'heat_flare' ||
+      phase1?.pressure?.kind === 'lunge_surge' ||
+      phase1?.pressure?.kind === 'ranged_barrage'
         ? Math.max(1, Math.round(phase1.pressure.intervalSec * TICK_RATE))
         : 0;
     asher.telegraphKind = null;

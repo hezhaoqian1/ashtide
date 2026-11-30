@@ -586,10 +586,75 @@ export interface FieldTuningOfferOptions {
 
 export const TIDEBRINGER_IDS = [
   'tidebringer-ironspine',
+  'tidebringer-veilcaster',
 ] as const;
 export type TidebringerId = (typeof TIDEBRINGER_IDS)[number];
 
+export const TIDEBRINGER_DEATH_TIERS = ['standard', 'climax'] as const;
+export type TidebringerDeathTier = (typeof TIDEBRINGER_DEATH_TIERS)[number];
+
 export type TidebringerPhaseIndex = 1 | 2 | 3;
+
+export interface TidebringerShieldTetherDef {
+  /** Incoming damage reduction (0..0.75] on the Tidebringer while at least one tethered escort is alive. */
+  readonly bossDamageReduction: number;
+  /** Maximum concurrent tethered escort links tracked in this phase (integer >= 1). */
+  readonly maxLinks: number;
+}
+
+export interface TidebringerChargeInterruptDef {
+  /** Fraction of effective maxHp in (0, 0.35] required to interrupt a telegraphed charge. */
+  readonly damageThresholdRatio: number;
+  /** Stagger halt duration in seconds upon successful interrupt (> 0). */
+  readonly staggerSec: number;
+  /** Pushback along the highway in road units upon successful interrupt (>= 0). */
+  readonly pushbackRoadUnits: number;
+}
+
+export type TidebringerRuleOverride =
+  | {
+      readonly kind: 'thermal_suppression';
+      /** Original Chinese decree title displayed while active. */
+      readonly label: string;
+      /** Concise player-facing summary of the temporary rule change. */
+      readonly summary: string;
+      /** Multiplier on turret passive cooling rate in (0, 1) (e.g. 0.72 = -28% cooling). */
+      readonly coolRateMultiplier: number;
+    }
+  | {
+      readonly kind: 'swarm_tempo_surge';
+      /** Original Chinese decree title displayed while active. */
+      readonly label: string;
+      /** Concise player-facing summary of the temporary rule change. */
+      readonly summary: string;
+      /** Global non-Tidebringer Ashling movement speed multiplier in (1, 2.5]. */
+      readonly enemySpeedMultiplier: number;
+      /** Non-stacking damage reduction in [0, 0.5] granted to non-Tidebringer Ashlings. */
+      readonly escortDamageReduction: number;
+    }
+  | {
+      readonly kind: 'redline_brinkmanship';
+      /** Original Chinese decree title displayed while active. */
+      readonly label: string;
+      /** Concise player-facing summary of the temporary rule change. */
+      readonly summary: string;
+      /** Multiplier on turret heat generated per shot in (1, 2.5]. */
+      readonly heatPerShotMultiplier: number;
+      /** Heat ratio threshold in (0, 1) above which weapon/burn damage gains the hot bonus. */
+      readonly heatThresholdRatio: number;
+      /** Final damage bonus ratio in (0, 1.5] when turret heat >= heatThresholdRatio. */
+      readonly hotDamageBonusRatio: number;
+    };
+
+export interface TidebringerPresentation {
+  readonly id: TidebringerId;
+  readonly tideNumber: number;
+  readonly name: string;
+  readonly subtitle: string;
+  readonly formNames: readonly [string, string, string];
+  readonly phaseThresholds: readonly [number, number];
+  readonly deathTier: TidebringerDeathTier;
+}
 
 export interface TidebringerSummonDef {
   /** Must reference an existing AshlingDef.id in ASHLINGS. */
@@ -676,6 +741,9 @@ export interface TidebringerPhaseDef {
   readonly knockbackResist: number;
   readonly summon?: TidebringerSummonDef;
   readonly pressure?: TidebringerPressureDef;
+  readonly shieldTether?: TidebringerShieldTetherDef;
+  readonly chargeInterrupt?: TidebringerChargeInterruptDef;
+  readonly ruleOverride?: TidebringerRuleOverride;
 }
 
 export interface TidebringerDef {
@@ -686,6 +754,8 @@ export interface TidebringerDef {
   readonly subtitle: string;
   /** Milestone elite tide number (5, 10, 15, or 20) where this Tidebringer enters. */
   readonly tideNumber: number;
+  /** Presentation tier for defeat choreography ('standard' default; 'climax' reserved for Tide 20). */
+  readonly deathTier?: TidebringerDeathTier;
   /** Seconds after tide start before entering the highway. */
   readonly spawnDelaySec: number;
   /** Unscaled base HP pool shared across all 3 phases (multiplied by tide.hpScale & enemyHpMult). */

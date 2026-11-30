@@ -180,6 +180,13 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
     const escortAuraRadius = asher.escortAuraRadius ?? 0;
     const phaseTransitionActive = (asher.phaseTransitionTicks ?? 0) > 0;
     const entranceActive = isBossEntering(asher);
+    const shieldTetherCount = asher.activeTetherCount ?? 0;
+    const shieldTetherActive =
+      asher.isBoss &&
+      !entranceActive &&
+      !phaseTransitionActive &&
+      (asher.shieldTetherReduction ?? 0) > 0 &&
+      shieldTetherCount > 0;
 
     return {
       id: String(asher.id),
@@ -203,6 +210,12 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
       ...(escortAuraRadius > 0 || asher.isBoss ? { escortAuraRadius } : {}),
       ...(phaseTransitionActive || asher.isBoss ? { phaseTransitionActive } : {}),
       ...(entranceActive || asher.isBoss ? { entranceActive } : {}),
+      ...(asher.summonerBossId !== undefined
+        ? { summonerBossId: String(asher.summonerBossId) }
+        : {}),
+      ...(shieldTetherActive || asher.isBoss
+        ? { shieldTetherActive, shieldTetherCount }
+        : {}),
     };
   });
 
