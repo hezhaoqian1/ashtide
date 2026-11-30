@@ -1495,7 +1495,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryCardSlots.map((slot) => slot.subText.text)).toEqual([
       '65灰 · 冷枪首弹增伤',
       '75灰 · 停火缓慢修墙',
-      '85灰 · 击杀溅射爆炸',
+      '85灰 · 不适余烬 · 击杀溅射爆炸',
       '95灰 · 不适断脊 · 脆皮高回报',
     ]);
     for (const slot of s.armoryCardSlots) {

@@ -61,7 +61,7 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
         kind: 'heat_flare',
         intervalSec: 5.5,
         telegraphSec: 0.9,
-        turretHeatAdd: 14,
+        turretHeatAdd: 16,
       },
     },
     {
