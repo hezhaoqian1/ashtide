@@ -1709,4 +1709,237 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       ).toBeGreaterThanOrEqual(0.55);
     }
   });
+
+  it('[Audit Defect 1+6a] eliminates late-tide crushing (<0.55 sumR), >4.5px lateral teleports, and 2.35x crowd-ramming across T14/T15/T19/T20 and 7-spitter blockades', () => {
+    const scenarios = [
+      { tide: 14, seed: 9014, activeFire: false, ticks: 1200 },
+      { tide: 15, seed: 9015, activeFire: true, ticks: 1200 },
+      { tide: 19, seed: 9019, activeFire: true, ticks: 1200 },
+      { tide: 20, seed: 9020, activeFire: true, ticks: 1200 },
+    ] as const;
+
+    for (const sc of scenarios) {
+      const state = createSimState(sc.seed, {
+        totalTides: 20,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: (t) => ({
+          ...getDefaultTideConfig(t === 1 ? sc.tide : t),
+          tide: t,
+          intermissionTicks: 0,
+        }),
+      });
+
+      const prevPos = new Map<number, { x: number; y: number }>();
+      let minPairRatio = 1;
+      let worstPair = '';
+      let maxLatDx = 0;
+      let worstLat = '';
+      let maxFwdMult = 0;
+      let worstFwd = '';
+
+      for (let t = 0; t < sc.ticks && state.phase === 'combat'; t += 1) {
+        prevPos.clear();
+        for (const a of state.ashers) {
+          if (a.hp > 0) {
+            prevPos.set(a.id, { x: a.x, y: a.y });
+          }
+        }
+
+        let aimX = TURRET_X;
+        let aimY = 200;
+        let holdFire = false;
+        if (sc.activeFire) {
+          let bestY = Number.NEGATIVE_INFINITY;
+          for (const a of state.ashers) {
+            if (a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y && a.y > bestY) {
+              bestY = a.y;
+              aimX = a.x;
+              aimY = a.y;
+              holdFire = true;
+            }
+          }
+        }
+
+        stepSim(state, { aimX, aimY, holdFire });
+
+        for (const a of state.ashers) {
+          if (a.hp <= 0) {
+            continue;
+          }
+          const prev = prevPos.get(a.id);
+          if (prev !== undefined) {
+            if (a.y < prev.y - 1e-9) {
+              expect(
+                a.y,
+                `T${sc.tide}(${sc.seed}) tick ${state.tick} asher ${a.id} moved backward`,
+              ).toBeGreaterThanOrEqual(prev.y - 1e-9);
+            }
+            if (!a.isBoss) {
+              const latDx = Math.abs(a.x - prev.x);
+              if (latDx > maxLatDx) {
+                maxLatDx = latDx;
+                worstLat = `T${sc.tide} tick=${state.tick} id=${a.id}(${a.kind}) dx=${(a.x - prev.x).toFixed(2)} y=${a.y.toFixed(1)}`;
+              }
+            }
+            if (a.vy > 0 && prev.y > 0) {
+              const baseStep = Math.max(a.vy, a.speed) * FIXED_DT;
+              if (baseStep > 1e-6) {
+                const fwdMult = (a.y - prev.y) / baseStep;
+                if (fwdMult > maxFwdMult) {
+                  maxFwdMult = fwdMult;
+                  worstFwd = `T${sc.tide} tick=${state.tick} id=${a.id}(${a.kind}) mult=${fwdMult.toFixed(2)}x`;
+                }
+              }
+            }
+          }
+          if (a.x < ROAD_LEFT + a.radius - 1e-6) {
+            expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+          }
+          if (a.x > ROAD_RIGHT - a.radius + 1e-6) {
+            expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+          }
+        }
+
+        const engageable = state.ashers.filter(
+          (a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y,
+        );
+        for (let i = 0; i < engageable.length; i += 1) {
+          const a = engageable[i]!;
+          for (let j = i + 1; j < engageable.length; j += 1) {
+            const b = engageable[j]!;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minPairRatio) {
+              minPairRatio = ratio;
+              worstPair = `T${sc.tide}(${sc.seed}) tick=${state.tick} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+            }
+          }
+        }
+      }
+
+      expect(minPairRatio, `Crush in T${sc.tide}: ${worstPair}`).toBeGreaterThanOrEqual(0.55);
+      expect(maxLatDx, `Lateral teleport in T${sc.tide}: ${worstLat}`).toBeLessThanOrEqual(4.5);
+      expect(maxFwdMult, `Crowd-ramming spike in T${sc.tide}: ${worstFwd}`).toBeLessThanOrEqual(1.75);
+    }
+
+    // 7 stopped ember-spitter blockade at y=325 + 120 moving ashers: zero severe crushing, bounded lateral step, and fast tick time
+    const spitterSpec = makeDataAsherSpec('ember-spitter', 14);
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 14);
+    const armoredSpec = makeDataAsherSpec('slag-carapace', 14);
+    const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+    const fullLineXs = [80, 143, 206, 269, 332, 395, 458] as const;
+
+    const blockState = createSimState(9501, {
+      totalTides: 1,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: makeStaticFormationTide([
+        {
+          spec: { ...spitterSpec, maxHp: 50_000 },
+          count: 1,
+          spawnIntervalTicks: 999_999,
+          startDelayTicks: 999_999,
+          laneX: [TURRET_X],
+        },
+      ]),
+    });
+
+    for (let i = 0; i < fullLineXs.length; i += 1) {
+      blockState.ashers.push({
+        id: blockState.nextEntityId++,
+        kind: spitterSpec.id,
+        name: spitterSpec.name,
+        archetype: spitterSpec.archetype,
+        x: fullLineXs[i]!,
+        y: stopY,
+        vx: 0,
+        vy: 0,
+        radius: spitterSpec.radius,
+        hp: 50_000,
+        maxHp: 50_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: spitterSpec.speed,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: spitterSpec.stopRange,
+      });
+    }
+
+    const cols = 12;
+    for (let i = 0; i < 120; i += 1) {
+      const spec = i % 5 === 0 ? armoredSpec : draggerSpec;
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = ROAD_LEFT + 22 + col * ((ROAD_RIGHT - ROAD_LEFT - 44) / (cols - 1));
+      const y = stopY - 40 - row * 32;
+      blockState.ashers.push({
+        id: blockState.nextEntityId++,
+        kind: spec.id,
+        name: spec.name,
+        archetype: spec.archetype,
+        x,
+        y,
+        vx: 0,
+        vy: spec.speed,
+        radius: spec.radius,
+        hp: 50_000,
+        maxHp: 50_000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: spec.speed,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+    }
+
+    let blockMinRatio = 1;
+    let blockWorst = '';
+    let blockMaxLatDx = 0;
+    const blockPrev = new Map<number, { x: number; y: number }>();
+    for (let t = 0; t < 300; t += 1) {
+      blockPrev.clear();
+      for (const a of blockState.ashers) {
+        blockPrev.set(a.id, { x: a.x, y: a.y });
+      }
+      stepSim(blockState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const a of blockState.ashers) {
+        const prev = blockPrev.get(a.id);
+        if (prev !== undefined) {
+          if (a.y < prev.y - 1e-9) {
+            expect(a.y).toBeGreaterThanOrEqual(prev.y - 1e-9);
+          }
+          const dx = Math.abs(a.x - prev.x);
+          if (dx > blockMaxLatDx) {
+            blockMaxLatDx = dx;
+          }
+        }
+      }
+      const eng = blockState.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+      for (let i = 0; i < eng.length; i += 1) {
+        const a = eng[i]!;
+        for (let j = i + 1; j < eng.length; j += 1) {
+          const b = eng[j]!;
+          const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+          if (ratio < blockMinRatio) {
+            blockMinRatio = ratio;
+            blockWorst = `tick=${t} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+          }
+        }
+      }
+    }
+
+    expect(blockMinRatio, `7-spitter blockade crush: ${blockWorst}`).toBeGreaterThanOrEqual(0.55);
+    expect(blockMaxLatDx, `7-spitter blockade lateral teleport`).toBeLessThanOrEqual(4.5);
+  });
 });

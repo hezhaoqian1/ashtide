@@ -1637,18 +1637,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
   });
 
   it('handles overheat_blast + kill_heat_vent same-tick multi-kill unlock and multi-bounce + pierce custom card synergy', () => {
-    // 1. Overheat blast kills enough near-wall crawlers on trigger tick -> shaves extra lock ticks + heat and unlocks ONCE
-    const blastEffUnlock = getCardEffect('chassis-overheat-blast', 'overheat_blast');
-    const ventEffUnlock = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
-    const maxBurstRefund = ventEffUnlock.maxHeatRefundPerSec ?? 100;
-    const heatRemainingAfterRefund = Math.max(0, 75 - maxBurstRefund);
-    const killsNeeded = Math.max(
-      5,
-      Math.ceil(
-        (blastEffUnlock.extraLockSec + heatRemainingAfterRefund / 46) /
-          Math.max(0.01, ventEffUnlock.overheatLockCutSec),
-      ) + 1,
-    );
+    // 1. Overheat blast kills near-wall crawlers on trigger tick -> shaves extra lock ticks + heat within the leaky-bucket budget and unlocks ONCE
+    const killsNeeded = 4;
     const blastUnlockState = createSimState(7302, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -1658,7 +1648,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         heatPerShot: 100,
         maxHeat: 100,
         overheatCoolRate: 46,
-        overheatUnlockRatio: 0.25,
+        overheatUnlockRatio: 0.91,
         fireRate: 5,
       },
       tideProvider: makeCustomTideProvider(
@@ -1673,6 +1663,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     });
     expect(applyUpgradeCard(blastUnlockState, 'chassis-overheat-blast')).toBe(true);
     expect(applyUpgradeCard(blastUnlockState, 'chassis-kill-vent')).toBe(true);
+    // Keep extra lock short enough (0.1s -> 4.6 heat-equiv + 9 heat <= 14/s budget) so same-tick unlock stays legal under the leaky bucket
+    blastUnlockState.cardMods.overheatExtraLockSec = 0.1;
 
     for (let t = 0; t < killsNeeded + 1; t += 1) {
       stepSim(blastUnlockState, { aimX: TURRET_X, aimY: 120, holdFire: false });
@@ -1697,7 +1689,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(blastUnlockState.kills).toBe(killsNeeded);
     expect(blastUnlockState.turret.overheated).toBe(false);
     expect(blastUnlockState.turret.overheatExtraLockTicks).toBe(0);
-    expect(blastUnlockState.turret.heat).toBeLessThanOrEqual(25);
+    expect(blastUnlockState.turret.heat).toBeLessThanOrEqual(91);
 
     // 2. Custom card synergy: pierce = 1 + bounces = 2 -> pierces 1st, hits 2nd, bounces to 3rd, bounces to 4th
     const multiBounceCard: UpgradeCardDef = {
@@ -2910,8 +2902,10 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     const nearArmored = chainState.ashers.find((e) => e.kind === 'near_armored')!;
     const farSafe = chainState.ashers.find((e) => e.kind === 'far_safe')!;
 
-    // Place A -> B -> C -> D horizontally at 0.75 * worldRadius hops (<= worldRadius per hop, > worldRadius for 2 hops)
-    const hop = Math.max(8, Math.floor(worldRadius * 0.72));
+    // Place A -> B -> C -> D horizontally at 0.72 * surface-to-surface reach (<= reach per hop, > reach for 2 hops)
+    const chainReach = worldRadius + a.radius + b.radius;
+    const hop = Math.max(8, Math.floor(chainReach * 0.72));
+    const armoredReach = worldRadius + a.radius + nearArmored.radius;
     const shrapnelDmg = 200 * eff.maxHpDamageRatio;
     const lethalHp = Math.max(1, Math.floor(shrapnelDmg - 2));
     a.x = 120;
@@ -2927,11 +2921,11 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     d.y = 440;
     d.hp = lethalHp; // MUST SURVIVE: C is depth 2, cannot trigger layer 3!
     nearArmored.x = 120;
-    nearArmored.y = 440 - Math.max(8, Math.floor(worldRadius * 0.85)); // within worldRadius of A ONLY
+    nearArmored.y = 440 - Math.max(8, Math.floor(armoredReach * 0.85)); // within surface-to-surface reach of A ONLY
     farSafe.x = 435;
-    farSafe.y = 440; // way beyond worldRadius
-    expect(Math.hypot(nearArmored.x - a.x, nearArmored.y - a.y)).toBeLessThanOrEqual(worldRadius);
-    expect(Math.hypot(nearArmored.x - b.x, nearArmored.y - b.y)).toBeGreaterThan(worldRadius);
+    farSafe.y = 440; // way beyond reach
+    expect(Math.hypot(nearArmored.x - a.x, nearArmored.y - a.y)).toBeLessThanOrEqual(armoredReach);
+    expect(Math.hypot(nearArmored.x - b.x, nearArmored.y - b.y)).toBeGreaterThan(armoredReach);
 
     chainState.turret.heat = 50;
     const kills: KillEvent[] = [];
@@ -3467,13 +3461,15 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
         maxHeat: 100,
-        overheatUnlockRatio: 0.9,
+        overheatUnlockRatio: 0.91,
       },
       tideProvider: provider,
     });
     expect(applyUpgradeCard(stateB, 'survival-recoil-bulwark')).toBe(true);
     expect(applyUpgradeCard(stateB, 'chassis-overheat-blast')).toBe(true);
     expect(applyUpgradeCard(stateB, 'chassis-kill-vent')).toBe(true);
+    // Keep extra lock within the 14/s leaky-bucket budget so same-tick enter+exit unlock still fires legally
+    stateB.cardMods.overheatExtraLockSec = 0.08;
     stateB.hp = 60;
     stateB.turret.heat = 95;
     stateB.cardMods.fieldRepairHoldTicks = 50;
@@ -3634,5 +3630,311 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     }
     expect(capState.kills).toBe(16);
     expect(capState.cardMods.killHeatRefundBudget).toBeCloseTo(refundCap, 4);
+  });
+
+  it('[Audit Defect 2] checks ballistics-shrapnel-deathburst surface-to-surface reach so hull-touching neighbors around large slag-carapace receive 11% maxHp shrapnel damage', () => {
+    const shrapnelEff = getCardEffect('ballistics-shrapnel-deathburst', 'corpse_shrapnel_burst');
+    const worldRadius = shrapnelEff.radius * ROAD_TO_WORLD_SCALE; // 22.5 px
+    const provider = makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
+      count: 1,
+      startDelayTicks: 999_999,
+      spawnIntervalTicks: 999_999,
+      laneX: [TURRET_X],
+    });
+
+    const state = createSimState(9850, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 200,
+        critChance: 0,
+        pierce: 0,
+        projectileSpeed: 2400,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(state, 'ballistics-shrapnel-deathburst')).toBe(true);
+
+    // Center slag-carapace (r=20, maxHp=400, hp=40 so single shot kills it)
+    const centerX = TURRET_X;
+    const centerY = 460;
+    const carapaceMaxHp = 400;
+    const expectedShrapnelDmg = carapaceMaxHp * shrapnelEff.maxHpDamageRatio;
+
+    state.ashers.push(
+      {
+        id: 801,
+        kind: 'slag-carapace',
+        name: '熔甲重灰',
+        archetype: 'armored',
+        x: centerX,
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 20,
+        hp: 40,
+        maxHp: carapaceMaxHp,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      // Hull-touching ash-dragger (r=12) at 0.1px hull gap -> center dist = 32.1px (> 22.5 center-to-center, <= 22.5+20+12 = 54.5 surface-to-surface!)
+      {
+        id: 802,
+        kind: 'ash-dragger',
+        name: '灰曳者',
+        archetype: 'crawler',
+        x: centerX - (20 + 12 + 0.1),
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      // Hull-touching ash-mite (r=10) at 0.1px hull gap -> center dist = 30.1px
+      {
+        id: 803,
+        kind: 'ash-mite',
+        name: '灰螨',
+        archetype: 'sprinter',
+        x: centerX + (20 + 10 + 0.1),
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 10,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+      // Out-of-range ash-dragger strictly beyond worldRadius + 20 + 12 (= 54.5px) at center dist = 70px
+      {
+        id: 804,
+        kind: 'ash-dragger',
+        name: '灰曳者',
+        archetype: 'crawler',
+        x: centerX + worldRadius + 20 + 12 + 15,
+        y: centerY,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 10,
+        reward: 10,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    );
+
+    const dragger = state.ashers.find((a) => a.id === 802)!;
+    const mite = state.ashers.find((a) => a.id === 803)!;
+    const farEnemy = state.ashers.find((a) => a.id === 804)!;
+
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(state, { aimX: centerX, aimY: centerY, holdFire: t === 0 });
+    }
+
+    expect(state.ashers.some((a) => a.id === 801)).toBe(false);
+    expect(dragger.hp).toBeCloseTo(300 - expectedShrapnelDmg, 4);
+    expect(mite.hp).toBeCloseTo(300 - expectedShrapnelDmg, 4);
+    expect(farEnemy.hp).toBe(300);
+  });
+
+  it('[Audit Defect 4] enforces kill_heat_vent maxHeatRefundPerSec leaky bucket while overheated (both direct heat cut and extra-lock cut)', () => {
+    const ventEff = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
+    const maxCap = ventEff.maxHeatRefundPerSec ?? 14;
+    const provider = makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
+      count: 1,
+      startDelayTicks: 999_999,
+      spawnIntervalTicks: 999_999,
+      laneX: [TURRET_X],
+    });
+
+    const spawnTwelveLine = (st: SimState, baseId: number): void => {
+      for (let k = 0; k < 12; k += 1) {
+        st.ashers.push({
+          id: baseId + k,
+          kind: 'ash-mite',
+          name: '灰螨',
+          archetype: 'sprinter',
+          x: TURRET_X,
+          y: 740 - k * 4,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          hp: 10,
+          maxHp: 10,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: 0,
+          contactDamage: 5,
+          reward: 5,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        });
+      }
+      // Keep tide alive with a far dummy
+      st.ashers.push({
+        id: baseId + 99,
+        kind: 'ash-dragger',
+        name: '灰曳者',
+        archetype: 'crawler',
+        x: 105,
+        y: 300,
+        vx: 0,
+        vy: 0,
+        radius: 12,
+        hp: 9999,
+        maxHp: 9999,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 5,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+    };
+
+    const spawnSweepingBolt = (st: SimState): void => {
+      st.projectiles.push({
+        id: st.nextEntityId++,
+        weaponId: st.turret.spec.id,
+        x: TURRET_X,
+        y: 760,
+        prevX: TURRET_X,
+        prevY: 760,
+        vx: 0,
+        vy: -6000, // sweeps 100px in 1 tick -> kills all 12 enemies in 1 single tick!
+        radius: 5,
+        damage: 100,
+        baseDamage: 100,
+        isCrit: false,
+        pierceLeft: 20,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 0,
+      });
+    };
+
+    // Case A: budget = 0, overheated = true, heat = 100, overheatExtraLockTicks = 0
+    // 12 kills in 1 tick must vent ONLY the 1-tick bucket refill (14/60 = 0.233), NOT 66+ uncapped heat!
+    const zeroBudgetState = createSimState(9860, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(zeroBudgetState, 'chassis-kill-vent')).toBe(true);
+    spawnTwelveLine(zeroBudgetState, 900);
+    spawnSweepingBolt(zeroBudgetState);
+    zeroBudgetState.turret.overheated = true;
+    zeroBudgetState.turret.heat = 100;
+    zeroBudgetState.turret.overheatExtraLockTicks = 0;
+    zeroBudgetState.cardMods.killHeatRefundBudget = 0;
+
+    stepSim(zeroBudgetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(zeroBudgetState.kills).toBe(12);
+    const oneTickPassiveOverheatCool = 46 / TICK_RATE;
+    const oneTickBucketRefill = maxCap / TICK_RATE;
+    expect(zeroBudgetState.turret.overheated).toBe(true);
+    expect(zeroBudgetState.turret.heat).toBeGreaterThanOrEqual(
+      100 - oneTickPassiveOverheatCool - oneTickBucketRefill - 0.05,
+    );
+
+    // Case B: full budget = 14, overheated = true, heat = 100, overheatExtraLockTicks = 0
+    // 12 kills in 1 tick must vent AT MOST 14 heat total from kill-vent (not 66+!)
+    const fullBudgetState = createSimState(9861, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(fullBudgetState, 'chassis-kill-vent')).toBe(true);
+    spawnTwelveLine(fullBudgetState, 950);
+    spawnSweepingBolt(fullBudgetState);
+    fullBudgetState.turret.overheated = true;
+    fullBudgetState.turret.heat = 100;
+    fullBudgetState.turret.overheatExtraLockTicks = 0;
+    fullBudgetState.cardMods.killHeatRefundBudget = maxCap;
+
+    stepSim(fullBudgetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(fullBudgetState.kills).toBe(12);
+    expect(fullBudgetState.turret.overheated).toBe(true);
+    expect(fullBudgetState.turret.heat).toBeGreaterThanOrEqual(
+      100 - maxCap - oneTickPassiveOverheatCool - 0.05,
+    );
+    expect(fullBudgetState.cardMods.killHeatRefundBudget).toBeLessThanOrEqual(0.05);
+
+    // Case C: budget = 0, overheated = true, heat = 100, overheatExtraLockTicks = 39
+    // 12 kills in 1 tick must NOT shave extraLockTicks down to 0!
+    const extraLockState = createSimState(9862, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(extraLockState, 'chassis-kill-vent')).toBe(true);
+    spawnTwelveLine(extraLockState, 1000);
+    spawnSweepingBolt(extraLockState);
+    extraLockState.turret.overheated = true;
+    extraLockState.turret.heat = 100;
+    extraLockState.turret.overheatExtraLockTicks = 39;
+    extraLockState.cardMods.killHeatRefundBudget = 0;
+
+    stepSim(extraLockState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(extraLockState.kills).toBe(12);
+    expect(extraLockState.turret.overheated).toBe(true);
+    expect(extraLockState.turret.overheatExtraLockTicks).toBeGreaterThanOrEqual(37);
   });
 });
