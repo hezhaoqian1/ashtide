@@ -1,6 +1,15 @@
 import Phaser from 'phaser';
 import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
+import type { TurretId } from '../data/types.ts';
+import {
+  MetaProgressionStore,
+  type MetaBonusCatalogEntry,
+  type MetaCardCatalogEntry,
+  type MetaLoadStatus,
+  type MetaTurretCatalogEntry,
+  type RunAshSettlement,
+} from '../meta/index.ts';
 import {
   BOSS_BAR_TRAIL_HEX,
   BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
@@ -77,6 +86,7 @@ import {
   stepSim,
   stressAimForTick,
   type Asher,
+  type RunSummary,
   type SimEvent,
   type SimPhase,
   type SimState,
@@ -128,6 +138,15 @@ const BOTTOM_BAR_TOP_Y = 906;
 const AUDIO_PILL = { x: 382, y: 917, w: 44, h: 32 } as const;
 const SHAKE_PILL = { x: 432, y: 917, w: 44, h: 32 } as const;
 const FLASH_PILL = { x: 482, y: 917, w: 44, h: 32 } as const;
+const ARMORY_PILL = { x: 14, y: 852, w: 94, h: 28 } as const;
+const ARMORY_PANEL = { x: 18, y: 78, w: 504, h: 816 } as const;
+const ARMORY_TURRET_GRID = { x: 30, y: 174, colW: 234, colGap: 12, rowH: 68, rowGap: 8 } as const;
+const ARMORY_CARD_GRID = { x: 30, y: 434, colW: 234, colGap: 12, rowH: 60, rowGap: 8 } as const;
+const ARMORY_BONUS_GRID = { x: 30, y: 602, colW: 234, colGap: 12, rowH: 76, rowGap: 8 } as const;
+const ARMORY_LAUNCH_BTN = { x: 90, y: 788, w: 360, h: 48 } as const;
+const ARMORY_TURRET_SLOTS = 6;
+const ARMORY_CARD_SLOTS = 4;
+const ARMORY_BONUS_SLOTS = 4;
 const UPGRADE_INPUT_LOCK_MS = 240;
 const UPGRADE_CARD_COUNT = 4;
 const UPGRADE_CARD_X = 48;
@@ -259,6 +278,16 @@ interface AshtidePresentationTelemetry {
     readonly inRedlineZone: boolean;
     readonly redlineDamageBonus: number;
   };
+  readonly meta: {
+    readonly ash: number;
+    readonly totalAshEarned: number;
+    readonly selectedTurretId: TurretId;
+    readonly unlockedTurretCount: number;
+    readonly unlockedCardCount: number;
+    readonly loadStatus: MetaLoadStatus;
+    readonly armoryOpen: boolean;
+    readonly lastRunAshEarned: number;
+  };
 }
 
 declare global {
@@ -357,6 +386,11 @@ interface UpgradeCardSlot {
   styledCompact: boolean;
   summaryFontSizeApplied: number;
   summaryLineSpacingApplied: number;
+}
+
+interface ArmorySlotTexts {
+  titleText: Phaser.GameObjects.Text;
+  subText: Phaser.GameObjects.Text;
 }
 
 interface Particle {
@@ -1204,6 +1238,24 @@ export class AshtideScene extends Phaser.Scene {
   private upgradeHeader!: Phaser.GameObjects.Text;
   private upgradeSubHint!: Phaser.GameObjects.Text;
   private upgradeCardSlots: UpgradeCardSlot[] = [];
+  private metaStore: MetaProgressionStore | null = null;
+  private armoryOpen = false;
+  private armoryLoadoutChanged = false;
+  private armoryNotice = '';
+  private hasSettledCurrentRun = false;
+  private lastRunSettlement: RunAshSettlement | null = null;
+  private armoryPillLabel!: Phaser.GameObjects.Text;
+  private armoryHeaderTitle!: Phaser.GameObjects.Text;
+  private armoryHeaderAsh!: Phaser.GameObjects.Text;
+  private armoryNoticeLabel!: Phaser.GameObjects.Text;
+  private armorySectionTurrets!: Phaser.GameObjects.Text;
+  private armorySectionCards!: Phaser.GameObjects.Text;
+  private armorySectionBonuses!: Phaser.GameObjects.Text;
+  private armoryLaunchLabel!: Phaser.GameObjects.Text;
+  private armoryStatsFooter!: Phaser.GameObjects.Text;
+  private armoryTurretSlots: ArmorySlotTexts[] = [];
+  private armoryCardSlots: ArmorySlotTexts[] = [];
+  private armoryBonusSlots: ArmorySlotTexts[] = [];
 
   private bannerTimerMs = 0;
   private sweepCalloutTimerMs = 0;
@@ -1400,6 +1452,13 @@ export class AshtideScene extends Phaser.Scene {
     super('AshtideScene');
   }
 
+  public getMetaStore(): MetaProgressionStore {
+    if (this.metaStore === null) {
+      this.metaStore = new MetaProgressionStore();
+    }
+    return this.metaStore;
+  }
+
   public create(): void {
     // Clean up any leftover listeners/pools if create() is re-entered without prior SHUTDOWN
     this.cleanupSceneLifecycle?.();
@@ -1408,6 +1467,12 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngineDisposed = false;
     }
     this.soundEngine.setMuted(this.audioMuted);
+    this.getMetaStore();
+    this.armoryOpen = false;
+    this.armoryLoadoutChanged = false;
+    this.armoryNotice = '';
+    this.hasSettledCurrentRun = false;
+    this.lastRunSettlement = null;
 
     this.cameras.main.setBackgroundColor('#181a1f');
     this.managedTexts = [];
@@ -1589,6 +1654,23 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.upgradeInputLockMs > 0) {
       this.upgradeInputLockMs = Math.max(0, this.upgradeInputLockMs - rawDt);
+    }
+
+    if (this.armoryOpen) {
+      this.accumulatorMs = 0;
+      this.pendingThrottleDelta = 0;
+      this.leftClickBuffered = false;
+      this.pointerDownLeft = false;
+      this.pointerDownRight = false;
+      this.pendingFrameShakeMag = 0;
+      this.pendingFrameShakeSuppressed = true;
+      this.cameraShake.reset();
+      this.cameras.main.setScroll(0, 0);
+      this.currentRenderAlpha = 1;
+      this.renderWorld(1);
+      this.renderHud();
+      this.renderOverlays();
+      return;
     }
 
     if (this.sim.phase === 'upgrade' && this.prevPhase !== 'upgrade') {
@@ -2264,6 +2346,20 @@ export class AshtideScene extends Phaser.Scene {
           inRedlineZone: this.sim.turret.inRedlineZone,
           redlineDamageBonus: this.sim.turret.redlineDamageBonus,
         },
+        meta: (() => {
+          const store = this.getMetaStore();
+          const st = store.getState();
+          return {
+            ash: st.ash,
+            totalAshEarned: st.totalAshEarned,
+            selectedTurretId: st.selectedTurretId,
+            unlockedTurretCount: st.unlockedTurretIds.length,
+            unlockedCardCount: st.unlockedCardIds.length,
+            loadStatus: store.getLoadStatus(),
+            armoryOpen: this.armoryOpen,
+            lastRunAshEarned: this.lastRunSettlement?.totalAshEarned ?? 0,
+          };
+        })(),
       };
     };
 
@@ -2304,6 +2400,10 @@ export class AshtideScene extends Phaser.Scene {
         const key = keyboard.addKey(binding.code);
         const onCardKeyDown = (): void => {
           this.soundEngine.unlock();
+          if (this.armoryOpen) {
+            this.handleArmoryTurretAction(binding.index);
+            return;
+          }
           this.tryQueueUpgradeCard(binding.index);
         };
         key.on('down', onCardKeyDown);
@@ -2312,10 +2412,58 @@ export class AshtideScene extends Phaser.Scene {
         });
       }
 
-      // PC Q (-1) / E (+1) manual fire-rate throttle tier bindings
+      // Armory overlay key bindings (registered before Q/E so E remains last key in bindInput)
       const keyCodes = Phaser.Input.Keyboard.KeyCodes as Partial<
         typeof Phaser.Input.Keyboard.KeyCodes
       >;
+      const armoryExtraTurretBindings: ReadonlyArray<{ readonly code: number; readonly index: number }> = [
+        { code: keyCodes.FIVE ?? 53, index: 4 },
+        { code: keyCodes.SIX ?? 54, index: 5 },
+        { code: keyCodes.NUMPAD_FIVE ?? 101, index: 4 },
+        { code: keyCodes.NUMPAD_SIX ?? 102, index: 5 },
+      ];
+      for (let i = 0; i < armoryExtraTurretBindings.length; i += 1) {
+        const binding = armoryExtraTurretBindings[i]!;
+        const key = keyboard.addKey(binding.code);
+        const onArmoryNumDown = (): void => {
+          this.soundEngine.unlock();
+          if (this.armoryOpen) {
+            this.handleArmoryTurretAction(binding.index);
+          }
+        };
+        key.on('down', onArmoryNumDown);
+        keyDownCleanups.push(() => {
+          key.off('down', onArmoryNumDown);
+        });
+      }
+
+      const armoryToggleKey = keyboard.addKey(keyCodes.H ?? 72);
+      const armoryEscKey = keyboard.addKey(keyCodes.ESC ?? 27);
+      const armoryEnterKey = keyboard.addKey(keyCodes.ENTER ?? 13);
+      const onArmoryToggleDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
+        if (event?.repeat === true) {
+          return;
+        }
+        this.soundEngine.unlock();
+        this.toggleArmory();
+      };
+      const onArmoryLaunchKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
+        if (event?.repeat === true || !this.armoryOpen) {
+          return;
+        }
+        this.soundEngine.unlock();
+        this.closeArmoryAndLaunch();
+      };
+      armoryToggleKey.on('down', onArmoryToggleDown);
+      armoryEscKey.on('down', onArmoryLaunchKeyDown);
+      armoryEnterKey.on('down', onArmoryLaunchKeyDown);
+      keyDownCleanups.push(() => {
+        armoryToggleKey.off('down', onArmoryToggleDown);
+        armoryEscKey.off('down', onArmoryLaunchKeyDown);
+        armoryEnterKey.off('down', onArmoryLaunchKeyDown);
+      });
+
+      // PC Q (-1) / E (+1) manual fire-rate throttle tier bindings
       const throttleDownKey = keyboard.addKey(keyCodes.Q ?? 81);
       const throttleUpKey = keyboard.addKey(keyCodes.E ?? 69);
       const onThrottleDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
@@ -2341,6 +2489,9 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
+      if (this.armoryOpen) {
+        return;
+      }
       if (this.pillPointerCaptured) {
         if (!pointer.leftButtonDown()) {
           this.pillPointerCaptured = false;
@@ -2372,6 +2523,26 @@ export class AshtideScene extends Phaser.Scene {
       // Accessibility pills remain interactive across all phases (including upgrade/end overlays)
       // without triggering card picks, restart, or accidental fire.
       if (isLeftClick && this.tryHandleAccessibilityPillClick(lx, ly)) {
+        this.pillPointerCaptured = true;
+        this.pointerDownLeft = false;
+        this.leftClickBuffered = false;
+        return;
+      }
+
+      // Armory overlay captures pointer interaction exclusively while open
+      if (this.armoryOpen) {
+        if (isLeftClick) {
+          this.suppressLeftFireUntilRelease = true;
+          this.pointerDownLeft = false;
+          this.leftClickBuffered = false;
+          this.handleArmoryClick(lx, ly);
+        }
+        return;
+      }
+
+      // Subtle [H] Armory pill on left bunker (outside upgrade modal & stress mode)
+      if (isLeftClick && this.isArmoryPillVisible() && this.isPointInRect(lx, ly, ARMORY_PILL)) {
+        this.openArmory();
         this.pillPointerCaptured = true;
         this.pointerDownLeft = false;
         this.leftClickBuffered = false;
@@ -2457,6 +2628,9 @@ export class AshtideScene extends Phaser.Scene {
     };
     const handleRestartDown = (): void => {
       this.soundEngine.unlock();
+      if (this.armoryOpen) {
+        return;
+      }
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
         this.runSeed += 1;
         this.startNewRun(this.runSeed);
@@ -2502,7 +2676,11 @@ export class AshtideScene extends Phaser.Scene {
       event.preventDefault();
     };
     const handleWheel = (event: Event): void => {
-      if (!this.sim || (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')) {
+      if (
+        this.armoryOpen ||
+        !this.sim ||
+        (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')
+      ) {
         return;
       }
       const wheelEvent = event as WheelEvent;
@@ -2591,6 +2769,14 @@ export class AshtideScene extends Phaser.Scene {
       this.damageNumberPool?.clear();
       this.managedTexts.length = 0;
       this.upgradeCardSlots.length = 0;
+      this.armoryTurretSlots.length = 0;
+      this.armoryCardSlots.length = 0;
+      this.armoryBonusSlots.length = 0;
+      this.armoryOpen = false;
+      this.armoryLoadoutChanged = false;
+      this.armoryNotice = '';
+      this.hasSettledCurrentRun = false;
+      this.lastRunSettlement = null;
       this.particles.length = 0;
       this.impactRings.length = 0;
       this.blastBands.length = 0;
@@ -2650,7 +2836,11 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private queueThrottleDelta(delta: number): void {
-    if (!this.sim || (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')) {
+    if (
+      this.armoryOpen ||
+      !this.sim ||
+      (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')
+    ) {
       return;
     }
     const step = delta > 0 ? 1 : delta < 0 ? -1 : 0;
@@ -2685,9 +2875,14 @@ export class AshtideScene extends Phaser.Scene {
 
   private startNewRun(seed: number): void {
     const isStressMode = this.stressTargetCount > 0;
+    this.hasSettledCurrentRun = false;
+    this.lastRunSettlement = null;
+    this.armoryOpen = false;
+    this.armoryLoadoutChanged = false;
+    this.armoryNotice = '';
     this.sim = isStressMode
       ? createStressSimState(seed, this.stressTargetCount)
-      : createSimState(seed);
+      : createSimState(seed, this.getMetaStore().buildSimOptions());
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
     this.hitstopController.setConfig({ enabled: !isStressMode || !this.stressDisableHitstop });
@@ -2768,6 +2963,7 @@ export class AshtideScene extends Phaser.Scene {
     this.overheatReticleLabel.setVisible(false);
     this.hideUpgradeOverlayTexts();
     this.hideEndOverlayTexts();
+    this.hideArmoryOverlayTexts();
 
     this.damageNumberPool.clear();
     this.damageNumberRenderer.render([]);
@@ -3756,6 +3952,11 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'run_end': {
           hasRunEnd = true;
+          this.settleRunOnce({
+            outcome: ev.outcome,
+            finalTide: ev.finalTide,
+            kills: ev.kills,
+          });
           this.endCooldownMs = 300;
           this.hitstopController.reset();
           this.cameraShake.reset();
@@ -4883,9 +5084,9 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
-    this.overlayTitle = this.createManagedText(WORLD_WIDTH / 2, 390, '', {
+    this.overlayTitle = this.createManagedText(WORLD_WIDTH / 2, 354, '', {
       fontFamily,
-      fontSize: '36px',
+      fontSize: '34px',
       fontStyle: 'bold',
       color: '#f8fafc',
       stroke: '#090b0f',
@@ -4896,12 +5097,12 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
-    this.overlayStats = this.createManagedText(WORLD_WIDTH / 2, 470, '', {
+    this.overlayStats = this.createManagedText(WORLD_WIDTH / 2, 478, '', {
       fontFamily,
-      fontSize: '18px',
+      fontSize: '16px',
       color: '#d1d5db',
       align: 'center',
-      lineSpacing: 10,
+      lineSpacing: 8,
     })
       .setOrigin(0.5, 0.5)
       .setDepth(65)
@@ -4910,11 +5111,11 @@ export class AshtideScene extends Phaser.Scene {
 
     this.overlayHint = this.createManagedText(
       WORLD_WIDTH / 2,
-      575,
+      592,
       '点击画布或按 R 立即重开',
       {
         fontFamily,
-        fontSize: '18px',
+        fontSize: '14px',
         fontStyle: 'bold',
         color: '#fbbf24',
       },
@@ -5019,6 +5220,207 @@ export class AshtideScene extends Phaser.Scene {
         summaryLineSpacingApplied: 4,
       });
     }
+
+    this.armoryPillLabel = this.createManagedText(
+      ARMORY_PILL.x + ARMORY_PILL.w * 0.5,
+      ARMORY_PILL.y + ARMORY_PILL.h * 0.5,
+      '[H] 军械库',
+      {
+        fontFamily,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#e2e8f0',
+      },
+    )
+      .setOrigin(0.5, 0.5)
+      .setDepth(45)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.armoryHeaderTitle = this.createManagedText(32, 96, '军械库 · 永久武装', {
+      fontFamily,
+      fontSize: '20px',
+      fontStyle: 'bold',
+      color: '#fef3c7',
+    })
+      .setOrigin(0, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.armoryHeaderAsh = this.createManagedText(508, 96, '', {
+      fontFamily,
+      fontSize: '14px',
+      fontStyle: 'bold',
+      color: '#fbbf24',
+    })
+      .setOrigin(1, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.armoryNoticeLabel = this.createManagedText(32, 124, '', {
+      fontFamily,
+      fontSize: '12px',
+      color: '#cbd5e1',
+    })
+      .setOrigin(0, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.armorySectionTurrets = this.createManagedText(
+      32,
+      154,
+      '炮型装配 / 解锁（数字键 1-6 或点击）',
+      {
+        fontFamily,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#93c5fd',
+      },
+    )
+      .setOrigin(0, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.armorySectionCards = this.createManagedText(
+      32,
+      414,
+      '进阶规则卡（解锁后加入局内三选一卡池）',
+      {
+        fontFamily,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#7cc7e8',
+      },
+    )
+      .setOrigin(0, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.armorySectionBonuses = this.createManagedText(32, 582, '永久改装（等级上限封顶）', {
+      fontFamily,
+      fontSize: '13px',
+      fontStyle: 'bold',
+      color: '#8fb88a',
+    })
+      .setOrigin(0, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.armoryTurretSlots = [];
+    for (let i = 0; i < ARMORY_TURRET_SLOTS; i += 1) {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const sx = ARMORY_TURRET_GRID.x + col * (ARMORY_TURRET_GRID.colW + ARMORY_TURRET_GRID.colGap);
+      const sy = ARMORY_TURRET_GRID.y + row * (ARMORY_TURRET_GRID.rowH + ARMORY_TURRET_GRID.rowGap);
+      const titleText = this.createManagedText(sx + 10, sy + 20, '', {
+        fontFamily,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#f8fafc',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+      const subText = this.createManagedText(sx + 10, sy + 46, '', {
+        fontFamily,
+        fontSize: '12px',
+        color: '#cbd5e1',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+      this.armoryTurretSlots.push({ titleText, subText });
+    }
+
+    this.armoryCardSlots = [];
+    for (let i = 0; i < ARMORY_CARD_SLOTS; i += 1) {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const sx = ARMORY_CARD_GRID.x + col * (ARMORY_CARD_GRID.colW + ARMORY_CARD_GRID.colGap);
+      const sy = ARMORY_CARD_GRID.y + row * (ARMORY_CARD_GRID.rowH + ARMORY_CARD_GRID.rowGap);
+      const titleText = this.createManagedText(sx + 10, sy + 19, '', {
+        fontFamily,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#f8fafc',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+      const subText = this.createManagedText(sx + 10, sy + 42, '', {
+        fontFamily,
+        fontSize: '12px',
+        color: '#cbd5e1',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+      this.armoryCardSlots.push({ titleText, subText });
+    }
+
+    this.armoryBonusSlots = [];
+    for (let i = 0; i < ARMORY_BONUS_SLOTS; i += 1) {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const sx = ARMORY_BONUS_GRID.x + col * (ARMORY_BONUS_GRID.colW + ARMORY_BONUS_GRID.colGap);
+      const sy = ARMORY_BONUS_GRID.y + row * (ARMORY_BONUS_GRID.rowH + ARMORY_BONUS_GRID.rowGap);
+      const titleText = this.createManagedText(sx + 10, sy + 22, '', {
+        fontFamily,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#f8fafc',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+      const subText = this.createManagedText(sx + 10, sy + 50, '', {
+        fontFamily,
+        fontSize: '11px',
+        color: '#cbd5e1',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+      this.armoryBonusSlots.push({ titleText, subText });
+    }
+
+    this.armoryLaunchLabel = this.createManagedText(
+      ARMORY_LAUNCH_BTN.x + ARMORY_LAUNCH_BTN.w * 0.5,
+      ARMORY_LAUNCH_BTN.y + ARMORY_LAUNCH_BTN.h * 0.5,
+      '出击 / 重新开局 [Enter / Esc]',
+      {
+        fontFamily,
+        fontSize: '16px',
+        fontStyle: 'bold',
+        color: '#0b0e14',
+      },
+    )
+      .setOrigin(0.5, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.armoryStatsFooter = this.createManagedText(WORLD_WIDTH * 0.5, 862, '', {
+      fontFamily,
+      fontSize: '12px',
+      color: '#cbd5e1',
+    })
+      .setOrigin(0.5, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
   }
 
   private renderWorld(renderAlpha = this.currentRenderAlpha): void {
@@ -7558,6 +7960,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.drawBottomBarThrottleControls(g, redlineState);
+    this.drawArmoryPill(g);
     this.syncAccessibilityIconPills();
     this.drawBossHudAndWarning(g);
     this.drawBannerPlate(g);
@@ -8953,6 +9356,15 @@ export class AshtideScene extends Phaser.Scene {
   private renderOverlays(): void {
     const g = this.overlayGfx;
 
+    if (this.armoryOpen) {
+      this.hideUpgradeOverlayTexts();
+      this.hideEndOverlayTexts();
+      this.renderArmoryOverlay(g);
+      return;
+    }
+
+    this.hideArmoryOverlayTexts();
+
     if (this.sim.phase === 'upgrade') {
       this.hideEndOverlayTexts();
       const choices = this.sim.upgradeChoices;
@@ -9158,8 +9570,8 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase === 'victory' ? 0xfbbf24 : 0xef4444,
       0.95,
     );
-    fillPolyRoundedRect(g, 54, 315, WORLD_WIDTH - 108, 305, 12);
-    strokePolyRoundedRect(g, 54, 315, WORLD_WIDTH - 108, 305, 12);
+    fillPolyRoundedRect(g, 46, 304, WORLD_WIDTH - 92, 326, 12);
+    strokePolyRoundedRect(g, 46, 304, WORLD_WIDTH - 92, 326, 12);
 
     const isVictory = this.sim.phase === 'victory';
     this.setTextIfChanged(this.overlayTitle, isVictory ? '二十潮全清' : '防线失守');
@@ -9168,11 +9580,516 @@ export class AshtideScene extends Phaser.Scene {
 
     const s = this.sim.summary;
     const sec = ((s?.elapsedMs ?? this.sim.elapsedMs) / 1000).toFixed(1);
+    const isStressMode = this.stressTargetCount > 0;
+    const ashLine = isStressMode
+      ? ''
+      : `\n灰烬收益：+${this.lastRunSettlement?.totalAshEarned ?? 0}（累计 ${this.getMetaStore().getState().ash}）`;
     this.setTextIfChanged(
       this.overlayStats,
-      `抵达潮次：第 ${s?.finalTide ?? this.sim.tide} 潮\n击杀灰者：${s?.kills ?? this.sim.kills}\n回收废料：${s?.scrap ?? this.sim.scrap}   得分：${s?.score ?? this.sim.score}\n坚守时长：${sec} 秒`,
+      `抵达潮次：第 ${s?.finalTide ?? this.sim.tide} 潮\n击杀灰者：${s?.kills ?? this.sim.kills}\n回收废料：${s?.scrap ?? this.sim.scrap}   得分：${s?.score ?? this.sim.score}\n坚守时长：${sec} 秒${ashLine}`,
     );
     this.overlayStats.setVisible(true);
+
+    if (isStressMode) {
+      this.setTextIfChanged(this.overlayHint, '点击画布或按 R 立即重开');
+    } else {
+      const earned = this.lastRunSettlement?.totalAshEarned ?? 0;
+      const balance = this.getMetaStore().getState().ash;
+      this.setTextIfChanged(
+        this.overlayHint,
+        `本局灰烬 +${earned} · 累计 ${balance} · [H] 军械库 · [R] 重开`,
+      );
+    }
     this.overlayHint.setVisible(true);
+    // Draw the [H] Armory pill on overlayGfx AFTER the dark veil so border & label stay full WCAG contrast
+    this.drawArmoryPill(g, true);
+  }
+
+  private isArmoryPillVisible(): boolean {
+    return (
+      this.stressTargetCount === 0 &&
+      !this.armoryOpen &&
+      this.sim !== undefined &&
+      this.sim.phase !== 'upgrade'
+    );
+  }
+
+  private drawArmoryPill(g: Phaser.GameObjects.Graphics, fromEndOverlay = false): void {
+    if (!this.armoryPillLabel) {
+      return;
+    }
+    if (!this.isArmoryPillVisible()) {
+      this.armoryPillLabel.setVisible(false);
+      return;
+    }
+    const isEndScreen = this.sim.phase === 'victory' || this.sim.phase === 'defeat';
+    if (isEndScreen && !fromEndOverlay) {
+      // Deferred to renderEndOverlay so the pill paints above the 0x07090d @ 0.78 end-screen veil
+      this.armoryPillLabel.setDepth(65);
+      return;
+    }
+    this.armoryPillLabel.setDepth(isEndScreen ? 65 : 45);
+    g.fillStyle(0x161a22, isEndScreen ? 0.98 : 0.94);
+    g.fillRect(ARMORY_PILL.x, ARMORY_PILL.y, ARMORY_PILL.w, ARMORY_PILL.h);
+    drawRectTrimFast(
+      g,
+      ARMORY_PILL.x,
+      ARMORY_PILL.y,
+      ARMORY_PILL.w,
+      ARMORY_PILL.h,
+      1.2,
+      isEndScreen ? 0xf59e0b : 0x758090,
+      isEndScreen ? 1 : 0.95,
+    );
+    this.setTextIfChanged(this.armoryPillLabel, '[H] 军械库');
+    this.setColorIfChanged(this.armoryPillLabel, isEndScreen ? '#fde68a' : '#e2e8f0');
+    this.armoryPillLabel.setVisible(true);
+  }
+
+  private settleRunOnce(
+    summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>,
+  ): RunAshSettlement | null {
+    if (this.hasSettledCurrentRun || this.stressTargetCount > 0) {
+      return this.lastRunSettlement;
+    }
+    this.hasSettledCurrentRun = true;
+    this.lastRunSettlement = this.getMetaStore().settleRun(summary);
+    return this.lastRunSettlement;
+  }
+
+  private openArmory(): void {
+    if (this.stressTargetCount > 0 || this.sim?.phase === 'upgrade') {
+      return;
+    }
+    this.armoryOpen = true;
+    this.armoryLoadoutChanged = false;
+    this.armoryNotice = '';
+    this.accumulatorMs = 0;
+    this.pendingThrottleDelta = 0;
+    this.pointerDownLeft = false;
+    this.pointerDownRight = false;
+    this.leftClickBuffered = false;
+    this.hitstopController.reset();
+    this.cameraShake.reset();
+    this.cameras.main.setScroll(0, 0);
+  }
+
+  private toggleArmory(): void {
+    if (this.stressTargetCount > 0 || this.sim?.phase === 'upgrade') {
+      return;
+    }
+    if (!this.armoryOpen) {
+      this.openArmory();
+      return;
+    }
+    if (
+      this.armoryLoadoutChanged ||
+      this.sim?.phase === 'victory' ||
+      this.sim?.phase === 'defeat'
+    ) {
+      this.closeArmoryAndLaunch();
+      return;
+    }
+    this.armoryOpen = false;
+    this.armoryNotice = '';
+    this.hideArmoryOverlayTexts();
+    this.renderInterp.snap(this.sim);
+  }
+
+  private closeArmoryAndLaunch(fromPointerClick = false): void {
+    this.armoryOpen = false;
+    this.armoryLoadoutChanged = false;
+    this.armoryNotice = '';
+    this.hideArmoryOverlayTexts();
+    this.runSeed += 1;
+    this.startNewRun(this.runSeed);
+    if (fromPointerClick) {
+      this.suppressLeftFireUntilRelease = true;
+    }
+  }
+
+  private handleArmoryTurretAction(index: number): void {
+    const store = this.getMetaStore();
+    const snapshot = store.getCatalogSnapshot();
+    const entry: MetaTurretCatalogEntry | undefined = snapshot.turrets[index];
+    if (!entry) {
+      return;
+    }
+    if (entry.selected) {
+      this.armoryNotice = `${entry.name}（${entry.subtitle}）已装配`;
+      return;
+    }
+    if (entry.unlocked) {
+      const res = store.selectTurret(entry.id);
+      if (res.ok) {
+        this.armoryLoadoutChanged = true;
+        this.armoryNotice = `已装配 ${entry.name}（${entry.subtitle}）`;
+      }
+      return;
+    }
+    const res = store.purchaseTurret(entry.id);
+    if (res.ok) {
+      this.armoryLoadoutChanged = true;
+      this.armoryNotice = `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）`;
+    } else if (res.reason === 'insufficient_ash') {
+      this.armoryNotice = `灰烬不足：解锁 ${entry.name} 需要 ${entry.cost} 灰烬`;
+    }
+  }
+
+  private handleArmoryCardAction(entry: MetaCardCatalogEntry): void {
+    if (entry.unlocked) {
+      this.armoryNotice = `${entry.name} 已在局内规则卡池中`;
+      return;
+    }
+    const res = this.getMetaStore().purchaseCard(entry.id);
+    if (res.ok) {
+      this.armoryLoadoutChanged = true;
+      this.armoryNotice = `已解锁规则卡「${entry.name}」（-${res.costSpent} 灰烬）`;
+    } else if (res.reason === 'insufficient_ash') {
+      this.armoryNotice = `灰烬不足：解锁「${entry.name}」需要 ${entry.cost} 灰烬`;
+    }
+  }
+
+  private handleArmoryBonusAction(entry: MetaBonusCatalogEntry): void {
+    if (entry.isMaxed || entry.nextCost === null) {
+      this.armoryNotice = `${entry.name} 已达最高等级`;
+      return;
+    }
+    const res = this.getMetaStore().purchaseBonus(entry.id);
+    if (res.ok) {
+      this.armoryLoadoutChanged = true;
+      this.armoryNotice = `已强化 ${entry.name} 至 Lv.${entry.level + 1}（-${res.costSpent} 灰烬）`;
+    } else if (res.reason === 'insufficient_ash') {
+      this.armoryNotice = `灰烬不足：升级 ${entry.name} 需要 ${entry.nextCost} 灰烬`;
+    }
+  }
+
+  private handleArmoryClick(px: number, py: number): void {
+    if (this.isPointInRect(px, py, ARMORY_LAUNCH_BTN)) {
+      this.closeArmoryAndLaunch(true);
+      return;
+    }
+
+    const snapshot = this.getMetaStore().getCatalogSnapshot();
+
+    for (let i = 0; i < snapshot.turrets.length && i < ARMORY_TURRET_SLOTS; i += 1) {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const rx = ARMORY_TURRET_GRID.x + col * (ARMORY_TURRET_GRID.colW + ARMORY_TURRET_GRID.colGap);
+      const ry = ARMORY_TURRET_GRID.y + row * (ARMORY_TURRET_GRID.rowH + ARMORY_TURRET_GRID.rowGap);
+      if (
+        px >= rx &&
+        px <= rx + ARMORY_TURRET_GRID.colW &&
+        py >= ry &&
+        py <= ry + ARMORY_TURRET_GRID.rowH
+      ) {
+        this.handleArmoryTurretAction(i);
+        return;
+      }
+    }
+
+    const unlockableCards = snapshot.cards.filter((c) => !c.starter);
+    for (let i = 0; i < unlockableCards.length && i < ARMORY_CARD_SLOTS; i += 1) {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const rx = ARMORY_CARD_GRID.x + col * (ARMORY_CARD_GRID.colW + ARMORY_CARD_GRID.colGap);
+      const ry = ARMORY_CARD_GRID.y + row * (ARMORY_CARD_GRID.rowH + ARMORY_CARD_GRID.rowGap);
+      if (
+        px >= rx &&
+        px <= rx + ARMORY_CARD_GRID.colW &&
+        py >= ry &&
+        py <= ry + ARMORY_CARD_GRID.rowH
+      ) {
+        this.handleArmoryCardAction(unlockableCards[i]!);
+        return;
+      }
+    }
+
+    for (let i = 0; i < snapshot.bonuses.length && i < ARMORY_BONUS_SLOTS; i += 1) {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const rx = ARMORY_BONUS_GRID.x + col * (ARMORY_BONUS_GRID.colW + ARMORY_BONUS_GRID.colGap);
+      const ry = ARMORY_BONUS_GRID.y + row * (ARMORY_BONUS_GRID.rowH + ARMORY_BONUS_GRID.rowGap);
+      if (
+        px >= rx &&
+        px <= rx + ARMORY_BONUS_GRID.colW &&
+        py >= ry &&
+        py <= ry + ARMORY_BONUS_GRID.rowH
+      ) {
+        this.handleArmoryBonusAction(snapshot.bonuses[i]!);
+        return;
+      }
+    }
+  }
+
+  private formatMetaLoadStatus(status: MetaLoadStatus): string {
+    switch (status) {
+      case 'ok':
+        return '存档已载入';
+      case 'fresh':
+        return '新档';
+      case 'migrated':
+        return '旧档已迁移';
+      case 'recovered_from_backup':
+        return '备份已恢复';
+      case 'repaired_corrupt':
+        return '损坏已修复';
+    }
+  }
+
+  private formatBonusValue(entry: MetaBonusCatalogEntry): string {
+    if (entry.id === 'hull_reinforce') {
+      return `+${Math.round(entry.currentTotalValue)} 耐久`;
+    }
+    const pct = Number((entry.currentTotalValue * 100).toFixed(1));
+    return `+${pct}${entry.unitLabel}`;
+  }
+
+  private formatBonusPerLevel(entry: MetaBonusCatalogEntry): string {
+    if (entry.id === 'hull_reinforce') {
+      return `+${entry.perLevelValue} 耐久/级`;
+    }
+    const pct = Number((entry.perLevelValue * 100).toFixed(1));
+    return `+${pct}${entry.unitLabel}/级`;
+  }
+
+  private hideArmoryOverlayTexts(): void {
+    this.armoryHeaderTitle?.setVisible(false);
+    this.armoryHeaderAsh?.setVisible(false);
+    this.armoryNoticeLabel?.setVisible(false);
+    this.armorySectionTurrets?.setVisible(false);
+    this.armorySectionCards?.setVisible(false);
+    this.armorySectionBonuses?.setVisible(false);
+    this.armoryLaunchLabel?.setVisible(false);
+    this.armoryStatsFooter?.setVisible(false);
+    for (let i = 0; i < this.armoryTurretSlots.length; i += 1) {
+      this.armoryTurretSlots[i]!.titleText.setVisible(false);
+      this.armoryTurretSlots[i]!.subText.setVisible(false);
+    }
+    for (let i = 0; i < this.armoryCardSlots.length; i += 1) {
+      this.armoryCardSlots[i]!.titleText.setVisible(false);
+      this.armoryCardSlots[i]!.subText.setVisible(false);
+    }
+    for (let i = 0; i < this.armoryBonusSlots.length; i += 1) {
+      this.armoryBonusSlots[i]!.titleText.setVisible(false);
+      this.armoryBonusSlots[i]!.subText.setVisible(false);
+    }
+  }
+
+  private renderArmoryOverlay(g: Phaser.GameObjects.Graphics): void {
+    // Pure zero-earcut fillRect + drawRectTrimFast industrial Armory panel
+    g.fillStyle(0x07090d, 0.88);
+    g.fillRect(0, 66, WORLD_WIDTH, BOTTOM_BAR_TOP_Y - 66);
+
+    g.fillStyle(0x11151d, 0.98);
+    g.fillRect(ARMORY_PANEL.x, ARMORY_PANEL.y, ARMORY_PANEL.w, ARMORY_PANEL.h);
+    drawRectTrimFast(
+      g,
+      ARMORY_PANEL.x,
+      ARMORY_PANEL.y,
+      ARMORY_PANEL.w,
+      ARMORY_PANEL.h,
+      1.5,
+      0x64748b,
+      0.95,
+    );
+
+    const snapshot = this.getMetaStore().getCatalogSnapshot();
+    const statusLabel = this.formatMetaLoadStatus(snapshot.loadStatus);
+
+    this.armoryHeaderTitle.setVisible(true);
+    this.setTextIfChanged(
+      this.armoryHeaderAsh,
+      `灰烬 ${snapshot.ash} · ${statusLabel}`,
+    );
+    this.armoryHeaderAsh.setVisible(true);
+
+    const defaultNotice =
+      '点击或按 1-6 装配/解锁炮型 · 点击解锁规则卡与永久改装 · [H] 关闭';
+    this.setTextIfChanged(
+      this.armoryNoticeLabel,
+      this.armoryNotice.length > 0 ? this.armoryNotice : defaultNotice,
+    );
+    this.setColorIfChanged(
+      this.armoryNoticeLabel,
+      this.armoryNotice.startsWith('灰烬不足') ? '#fca5a5' : '#cbd5e1',
+    );
+    this.armoryNoticeLabel.setVisible(true);
+
+    // Header divider
+    g.fillStyle(0x2a3140, 1);
+    g.fillRect(ARMORY_PANEL.x + 12, 138, ARMORY_PANEL.w - 24, 1);
+
+    this.armorySectionTurrets.setVisible(true);
+    for (let i = 0; i < this.armoryTurretSlots.length; i += 1) {
+      const slot = this.armoryTurretSlots[i]!;
+      const entry = snapshot.turrets[i];
+      if (!entry) {
+        slot.titleText.setVisible(false);
+        slot.subText.setVisible(false);
+        continue;
+      }
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const rx = ARMORY_TURRET_GRID.x + col * (ARMORY_TURRET_GRID.colW + ARMORY_TURRET_GRID.colGap);
+      const ry = ARMORY_TURRET_GRID.y + row * (ARMORY_TURRET_GRID.rowH + ARMORY_TURRET_GRID.rowGap);
+
+      const bgColor = entry.selected ? 0x1d293a : entry.unlocked ? 0x171c26 : 0x12161f;
+      const borderColor = entry.selected
+        ? 0xfbbf24
+        : entry.unlocked
+          ? 0x8194ad
+          : entry.canAfford
+            ? 0xe89b3c
+            : 0x64748b;
+      g.fillStyle(bgColor, 0.98);
+      g.fillRect(rx, ry, ARMORY_TURRET_GRID.colW, ARMORY_TURRET_GRID.rowH);
+      drawRectTrimFast(
+        g,
+        rx,
+        ry,
+        ARMORY_TURRET_GRID.colW,
+        ARMORY_TURRET_GRID.rowH,
+        entry.selected ? 2 : 1,
+        borderColor,
+        1,
+      );
+
+      this.setTextIfChanged(slot.titleText, `[${i + 1}] ${entry.name} · ${entry.subtitle}`);
+      this.setColorIfChanged(slot.titleText, entry.selected ? '#fef3c7' : '#f1f5f9');
+      slot.titleText.setVisible(true);
+
+      const subStr = entry.selected
+        ? '已装配出战'
+        : entry.unlocked
+          ? '已解锁 · 点击装配'
+          : `未解锁 · ${entry.cost} 灰烬`;
+      this.setTextIfChanged(slot.subText, subStr);
+      this.setColorIfChanged(
+        slot.subText,
+        entry.selected
+          ? '#4ade80'
+          : entry.unlocked
+            ? '#93c5fd'
+            : entry.canAfford
+              ? '#fbbf24'
+              : '#94a3b8',
+      );
+      slot.subText.setVisible(true);
+    }
+
+    // Section 2: Unlockable Rule Cards
+    this.armorySectionCards.setVisible(true);
+    const unlockableCards = snapshot.cards.filter((c) => !c.starter);
+    for (let i = 0; i < this.armoryCardSlots.length; i += 1) {
+      const slot = this.armoryCardSlots[i]!;
+      const entry = unlockableCards[i];
+      if (!entry) {
+        slot.titleText.setVisible(false);
+        slot.subText.setVisible(false);
+        continue;
+      }
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const rx = ARMORY_CARD_GRID.x + col * (ARMORY_CARD_GRID.colW + ARMORY_CARD_GRID.colGap);
+      const ry = ARMORY_CARD_GRID.y + row * (ARMORY_CARD_GRID.rowH + ARMORY_CARD_GRID.rowGap);
+
+      g.fillStyle(entry.unlocked ? 0x17212a : 0x131720, 0.98);
+      g.fillRect(rx, ry, ARMORY_CARD_GRID.colW, ARMORY_CARD_GRID.rowH);
+      drawRectTrimFast(
+        g,
+        rx,
+        ry,
+        ARMORY_CARD_GRID.colW,
+        ARMORY_CARD_GRID.rowH,
+        1,
+        entry.unlocked ? 0x4ade80 : entry.canAfford ? 0x7cc7e8 : 0x64748b,
+        1,
+      );
+
+      this.setTextIfChanged(slot.titleText, entry.name);
+      this.setColorIfChanged(slot.titleText, entry.unlocked ? '#e2f8ec' : '#f1f5f9');
+      slot.titleText.setVisible(true);
+
+      this.setTextIfChanged(
+        slot.subText,
+        entry.unlocked ? '已入池（局内三选一可抽取）' : `解锁入池 · ${entry.cost} 灰烬`,
+      );
+      this.setColorIfChanged(
+        slot.subText,
+        entry.unlocked ? '#4ade80' : entry.canAfford ? '#fbbf24' : '#94a3b8',
+      );
+      slot.subText.setVisible(true);
+    }
+
+    // Section 3: Permanent Bonuses
+    this.armorySectionBonuses.setVisible(true);
+    for (let i = 0; i < this.armoryBonusSlots.length; i += 1) {
+      const slot = this.armoryBonusSlots[i]!;
+      const entry = snapshot.bonuses[i];
+      if (!entry) {
+        slot.titleText.setVisible(false);
+        slot.subText.setVisible(false);
+        continue;
+      }
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const rx = ARMORY_BONUS_GRID.x + col * (ARMORY_BONUS_GRID.colW + ARMORY_BONUS_GRID.colGap);
+      const ry = ARMORY_BONUS_GRID.y + row * (ARMORY_BONUS_GRID.rowH + ARMORY_BONUS_GRID.rowGap);
+
+      g.fillStyle(entry.isMaxed ? 0x18241d : 0x141922, 0.98);
+      g.fillRect(rx, ry, ARMORY_BONUS_GRID.colW, ARMORY_BONUS_GRID.rowH);
+      drawRectTrimFast(
+        g,
+        rx,
+        ry,
+        ARMORY_BONUS_GRID.colW,
+        ARMORY_BONUS_GRID.rowH,
+        1,
+        entry.isMaxed ? 0x4ade80 : entry.canAfford ? 0xe89b3c : 0x64748b,
+        1,
+      );
+
+      this.setTextIfChanged(slot.titleText, `${entry.name}  Lv.${entry.level}/${entry.maxLevel}`);
+      this.setColorIfChanged(slot.titleText, entry.isMaxed ? '#86efac' : '#f1f5f9');
+      slot.titleText.setVisible(true);
+
+      const subStr =
+        entry.isMaxed || entry.nextCost === null
+          ? `已满级（累计 ${this.formatBonusValue(entry)}）`
+          : `${this.formatBonusPerLevel(entry)} · 升级 ${entry.nextCost} 灰烬`;
+      this.setTextIfChanged(slot.subText, subStr);
+      this.setColorIfChanged(
+        slot.subText,
+        entry.isMaxed ? '#86efac' : entry.canAfford ? '#fbbf24' : '#94a3b8',
+      );
+      slot.subText.setVisible(true);
+    }
+
+    // Launch / Restart Button (pure fillRect, high WCAG contrast dark text over amber)
+    g.fillStyle(0xf59e0b, 0.98);
+    g.fillRect(
+      ARMORY_LAUNCH_BTN.x,
+      ARMORY_LAUNCH_BTN.y,
+      ARMORY_LAUNCH_BTN.w,
+      ARMORY_LAUNCH_BTN.h,
+    );
+    drawRectTrimFast(
+      g,
+      ARMORY_LAUNCH_BTN.x,
+      ARMORY_LAUNCH_BTN.y,
+      ARMORY_LAUNCH_BTN.w,
+      ARMORY_LAUNCH_BTN.h,
+      2,
+      0xfef3c7,
+      1,
+    );
+    this.armoryLaunchLabel.setVisible(true);
+
+    this.setTextIfChanged(
+      this.armoryStatsFooter,
+      `战绩：出击 ${snapshot.stats.runsCompleted} · 通关 ${snapshot.stats.victories} · 最高第 ${snapshot.stats.bestTide} 潮 · 累计灰烬 ${snapshot.totalAshEarned}`,
+    );
+    this.armoryStatsFooter.setVisible(true);
   }
 }

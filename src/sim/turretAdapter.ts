@@ -1,0 +1,142 @@
+import { HEAT_MAX, type TurretDef, type TurretDelivery } from '../data/types.ts';
+import { DEFAULT_TIDE_CLEAR_REPAIR, DEFAULT_TURRET_SPEC } from './constants.ts';
+import type { CreateSimOptions, TurretSpec } from './types.ts';
+
+export interface TurretSpecBonuses {
+  readonly damageBonusRatio?: number;
+  readonly coolRateBonusRatio?: number;
+}
+
+export interface TurretAdapterBonuses extends TurretSpecBonuses {
+  readonly maxHpBonus?: number;
+}
+
+export interface AdaptedTurretSimOptions
+  extends Pick<CreateSimOptions, 'turretSpec' | 'maxHp' | 'clearHealAmount' | 'baseArmorShred'> {
+  readonly turretSpec: TurretSpec;
+  readonly maxHp: number;
+  readonly clearHealAmount: number;
+  readonly baseArmorShred: number;
+}
+
+function round2(value: number): number {
+  const rounded = Number(value.toFixed(2));
+  return rounded === 0 ? 0 : rounded;
+}
+
+function sanitizeNonNegativeFinite(value: number | undefined, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return fallback;
+  }
+  return value === 0 ? 0 : value;
+}
+
+function resolveProjectileRadius(delivery: TurretDelivery): number {
+  switch (delivery) {
+    case 'pierce_slug':
+      return 6;
+    case 'rapid_stream':
+      return DEFAULT_TURRET_SPEC.projectileRadius;
+    case 'delayed_mortar':
+      return 7;
+    case 'breach_scatter':
+      return 4.5;
+    case 'escalating_lance':
+      return 4.5;
+    case 'returning_blade':
+      return 7.5;
+  }
+}
+
+/**
+ * Converts a canonical `tide-sys` `TurretDef` into a deterministic `src/sim` `TurretSpec`,
+ * preserving all data-layer semantics:
+ * - `pierce`: `def.stats.pierce` is total hits including the initial impact (1 = no extra pierce),
+ *   so `TurretSpec.pierce = Math.max(0, Math.trunc(def.stats.pierce) - 1)`.
+ * - `spreadRad`: half-angle in radians `(def.stats.spreadDeg * Math.PI) / 180 / 2`.
+ * - `coolRate`: scaled by `1 + coolRateBonusRatio` and rounded to 2 decimals.
+ * - `overheatCoolRate`: derived so cooling from `HEAT_MAX` to `overheatUnlockRatio * HEAT_MAX`
+ *   matches `def.stats.overheatLockSec`.
+ * - `damage`: scaled by `1 + damageBonusRatio` and rounded to 2 decimals.
+ */
+export function turretDefToSimSpec(
+  def: TurretDef,
+  bonuses?: TurretSpecBonuses,
+): TurretSpec {
+  const damageBonus = sanitizeNonNegativeFinite(bonuses?.damageBonusRatio, 0);
+  const coolBonus = sanitizeNonNegativeFinite(bonuses?.coolRateBonusRatio, 0);
+  const unlockRatio = DEFAULT_TURRET_SPEC.overheatUnlockRatio;
+
+  const baseDamage = sanitizeNonNegativeFinite(def.stats.damage, DEFAULT_TURRET_SPEC.damage);
+  const baseFireRate = sanitizeNonNegativeFinite(def.stats.fireRate, DEFAULT_TURRET_SPEC.fireRate);
+  const baseCool = sanitizeNonNegativeFinite(def.stats.coolPerSec, DEFAULT_TURRET_SPEC.coolRate);
+  const baseHeatPerShot = sanitizeNonNegativeFinite(
+    def.stats.heatPerShot,
+    DEFAULT_TURRET_SPEC.heatPerShot,
+  );
+  const baseSpeed = sanitizeNonNegativeFinite(
+    def.stats.projectileSpeed,
+    DEFAULT_TURRET_SPEC.projectileSpeed,
+  );
+  const baseSpreadDeg = sanitizeNonNegativeFinite(def.stats.spreadDeg, 0);
+  const basePierce = Number.isFinite(def.stats.pierce) ? Math.trunc(def.stats.pierce) : 1;
+  const baseCount = Number.isFinite(def.stats.projectileCount)
+    ? Math.max(1, Math.trunc(def.stats.projectileCount))
+    : 1;
+  const lockSec = sanitizeNonNegativeFinite(def.stats.overheatLockSec, 0);
+  const overheatCoolRate =
+    lockSec > 0
+      ? round2((HEAT_MAX * (1 - unlockRatio)) / lockSec)
+      : DEFAULT_TURRET_SPEC.overheatCoolRate;
+
+  const critChance = Math.min(1, sanitizeNonNegativeFinite(def.stats.critChance, 0));
+  const critMultiplier = Math.max(
+    1,
+    sanitizeNonNegativeFinite(def.stats.critMultiplier, DEFAULT_TURRET_SPEC.critMultiplier),
+  );
+
+  return {
+    id: def.id,
+    name: def.name,
+    fireRate: baseFireRate > 0 ? baseFireRate : DEFAULT_TURRET_SPEC.fireRate,
+    damage: round2(baseDamage * (1 + damageBonus)),
+    critChance,
+    critMultiplier,
+    projectileSpeed: baseSpeed > 0 ? baseSpeed : DEFAULT_TURRET_SPEC.projectileSpeed,
+    projectileRadius: resolveProjectileRadius(def.delivery),
+    spreadRad: (baseSpreadDeg * Math.PI) / 180 / 2,
+    projectileCount: baseCount,
+    pierce: Math.max(0, basePierce - 1),
+    maxHeat: HEAT_MAX,
+    heatPerShot: baseHeatPerShot,
+    coolRate: round2(baseCool * (1 + coolBonus)),
+    overheatCoolRate,
+    overheatUnlockRatio: unlockRatio,
+  };
+}
+
+/**
+ * Builds the turret-derived subset of `CreateSimOptions` (`turretSpec`, `maxHp`, `clearHealAmount`,
+ * `baseArmorShred`) from a `TurretDef` and optional meta bonuses.
+ * Note: `src/sim` adds `state.clearHealAmount` on top of `DEFAULT_TIDE_CLEAR_REPAIR` (10),
+ * so `clearHealAmount = Math.max(0, def.hull.tideClearRepair - DEFAULT_TIDE_CLEAR_REPAIR)`.
+ */
+export function turretDefToCreateSimOptions(
+  def: TurretDef,
+  bonuses?: TurretAdapterBonuses,
+): AdaptedTurretSimOptions {
+  const maxHpBonus = sanitizeNonNegativeFinite(bonuses?.maxHpBonus, 0);
+  const baseMaxHp = sanitizeNonNegativeFinite(def.hull.maxHp, 100);
+  const baseClearRepair = sanitizeNonNegativeFinite(
+    def.hull.tideClearRepair,
+    DEFAULT_TIDE_CLEAR_REPAIR,
+  );
+  const baseArmorShred = Math.min(1, sanitizeNonNegativeFinite(def.stats.armorShred, 0));
+
+  return {
+    turretSpec: turretDefToSimSpec(def, bonuses),
+    maxHp: Math.max(1, Math.round(baseMaxHp + maxHpBonus)),
+    clearHealAmount: Math.max(0, Math.round(baseClearRepair - DEFAULT_TIDE_CLEAR_REPAIR)),
+    baseArmorShred,
+  };
+}
