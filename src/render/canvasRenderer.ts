@@ -10,13 +10,39 @@ import type {
 } from './contracts';
 import type { DamageNumberItem, PendingImpactSlash } from './damageNumbers';
 import type { FeedbackPipeline } from './feedbackPipeline';
+import type { MutableHitFlashState } from './hitFlash';
 import { PALETTE } from './palette';
 import type { ParticleItem } from './particleBudget';
+import type { MutableShakeSample, ShakeSample } from './screenShake';
+
+const CANVAS_FLASH_SCRATCH: MutableHitFlashState = {
+  active: false,
+  alpha: 0,
+  nonFlashCueAlpha: 0,
+  progress: 0,
+  durationMs: 0,
+  isHardHit: false,
+};
+
+const CANVAS_SHAKE_SCRATCH: MutableShakeSample = {
+  offsetX: 0,
+  offsetY: 0,
+  rotationRad: 0,
+};
+
+const CANVAS_ZERO_SHAKE: MutableShakeSample = {
+  offsetX: 0,
+  offsetY: 0,
+  rotationRad: 0,
+};
+
+const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
 
 export interface RenderCanvasOptions {
   readonly showMinimalHud?: boolean | undefined;
   readonly showAimReticle?: boolean | undefined;
   readonly showEnemyBars?: boolean | undefined;
+  readonly shakeOverride?: ShakeSample | undefined;
 }
 
 function finiteOr(value: number, fallback: number): number {
@@ -292,7 +318,8 @@ function drawAimSightline(
 
   ctx.save();
   ctx.strokeStyle = PALETTE.turret.trim;
-  ctx.globalAlpha = 0.18;
+  // WCAG 1.4.11: #D9CBB5 @ 0.50 over #25282D asphalt = 3.45:1 (>= 3.0:1)
+  ctx.globalAlpha = 0.5;
   ctx.lineWidth = 1.5;
   ctx.setLineDash([7, 9]);
   ctx.beginPath();
@@ -592,7 +619,11 @@ function drawEnemy(
     speedSq > 1e-3 ? Math.atan2(evy, evx) : Math.atan2(ty - ey, tx - ex);
   const palette = PALETTE.enemies[enemy.kind];
   const isBoss = enemy.isBoss === true || enemy.kind === 'boss';
-  const flash = pipeline.hitFlash.getFlashState(enemy.id, pipeline.accessibility);
+  const flash = pipeline.hitFlash.getFlashState(
+    enemy.id,
+    pipeline.accessibility,
+    CANVAS_FLASH_SCRATCH,
+  );
 
   ctx.save();
   ctx.translate(ex, ey);
@@ -1136,33 +1167,22 @@ function drawFrontParticles(
   ctx.restore();
 }
 
-function tierSortOrder(item: DamageNumberItem): number {
-  switch (item.tier) {
-    case 'armored':
-      return 0;
-    case 'normal':
-      return 1;
-    case 'crit':
-      return 2;
-  }
-}
-
-function tracePolygon(
+function traceCritChamferPlate(
   ctx: CanvasRenderingContext2D,
-  points: readonly (readonly [number, number])[],
+  halfW: number,
+  halfH: number,
+  cSmall: number,
+  cBig: number,
 ): void {
   ctx.beginPath();
-  for (let i = 0; i < points.length; i += 1) {
-    const pt = points[i];
-    if (!pt) {
-      continue;
-    }
-    if (i === 0) {
-      ctx.moveTo(pt[0], pt[1]);
-    } else {
-      ctx.lineTo(pt[0], pt[1]);
-    }
-  }
+  ctx.moveTo(-halfW + cSmall, -halfH);
+  ctx.lineTo(halfW - cBig, -halfH);
+  ctx.lineTo(halfW, -halfH + cBig);
+  ctx.lineTo(halfW, halfH - cSmall);
+  ctx.lineTo(halfW - cSmall, halfH);
+  ctx.lineTo(-halfW + cBig, halfH);
+  ctx.lineTo(-halfW, halfH - cBig);
+  ctx.lineTo(-halfW, -halfH + cSmall);
   ctx.closePath();
 }
 
@@ -1242,7 +1262,6 @@ function drawDamageNumbers(
     return;
   }
 
-  const ordered = items.slice().sort((a, b) => tierSortOrder(a) - tierSortOrder(b));
   const roadHeight = Math.max(0, road.bottom - road.top);
   const roadMidX = (road.left + road.right) * 0.5;
   const roadMidY = (road.top + road.bottom) * 0.5;
@@ -1253,7 +1272,8 @@ function drawDamageNumbers(
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  for (const slash of pendingSlashes) {
+  for (let s = 0; s < pendingSlashes.length; s += 1) {
+    const slash = pendingSlashes[s]!;
     drawCanvasCritImpactSlash(
       ctx,
       finiteOr(slash.originX, roadMidX),
@@ -1265,7 +1285,13 @@ function drawDamageNumbers(
     );
   }
 
-  for (const item of ordered) {
+  for (let pass = 0; pass < DAMAGE_TIER_PASS_ORDER.length; pass += 1) {
+    const passTier = DAMAGE_TIER_PASS_ORDER[pass]!;
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx]!;
+      if (item.tier !== passTier) {
+        continue;
+      }
     const boxW = Math.max(46, finiteOr(item.boxWidth, 46));
     const boxH = Math.max(24, finiteOr(item.boxHeight, 36));
     const padX = Math.max(36, boxW * 0.5 + 4);
@@ -1315,28 +1341,17 @@ function drawDamageNumbers(
       const cSmall = 4;
       const cBig = 7.5;
 
-      const platePoly: readonly (readonly [number, number])[] = [
-        [-halfW + cSmall, -halfH],
-        [halfW - cBig, -halfH],
-        [halfW, -halfH + cBig],
-        [halfW, halfH - cSmall],
-        [halfW - cSmall, halfH],
-        [-halfW + cBig, halfH],
-        [-halfW, halfH - cBig],
-        [-halfW, -halfH + cSmall],
-      ];
-
-      // Lean translucent 45-degree chamfered obsidian plate (0.72 alpha so trailing ashers show through)
+      // Lean translucent 45-degree chamfered obsidian plate (0.72 alpha so trailing ashers show through; zero tuple alloc)
       ctx.save();
       ctx.globalAlpha = 0.72 * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
-      tracePolygon(ctx, platePoly);
+      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
       ctx.fill();
       ctx.restore();
 
       ctx.strokeStyle = PALETTE.damageNumber.critGold;
       ctx.lineWidth = 1.8;
-      tracePolygon(ctx, platePoly);
+      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
       ctx.stroke();
 
       // Left incandescent orange energy bar
@@ -1366,12 +1381,12 @@ function drawDamageNumbers(
       ctx.save();
       ctx.globalAlpha = 0.96 * drawAlpha;
       ctx.fillStyle = PALETTE.damageNumber.critAccent;
-      tracePolygon(ctx, [
-        [tabLeft + 3, tabTop],
-        [tabRight, tabTop],
-        [tabRight - 3, tabBottom],
-        [tabLeft, tabBottom],
-      ]);
+      ctx.beginPath();
+      ctx.moveTo(tabLeft + 3, tabTop);
+      ctx.lineTo(tabRight, tabTop);
+      ctx.lineTo(tabRight - 3, tabBottom);
+      ctx.lineTo(tabLeft, tabBottom);
+      ctx.closePath();
       ctx.fill();
       ctx.restore();
 
@@ -1469,7 +1484,8 @@ function drawDamageNumbers(
       ctx.fillText(item.text, 0, 0);
     }
 
-    ctx.restore();
+      ctx.restore();
+    }
   }
 
   ctx.restore();
@@ -1616,7 +1632,15 @@ export function renderBattleCanvas(
   ctx.fillStyle = PALETTE.road.void;
   ctx.fillRect(0, 0, width, height);
 
-  const shake = pipeline.screenShake.sample(pipeline.accessibility);
+  const suppressOverlayShake =
+    snapshot.phase === 'upgrade' ||
+    snapshot.phase === 'victory' ||
+    snapshot.phase === 'defeat';
+  const shake = suppressOverlayShake
+    ? CANVAS_ZERO_SHAKE
+    : options.shakeOverride !== undefined
+      ? options.shakeOverride
+      : pipeline.screenShake.sample(pipeline.accessibility, CANVAS_SHAKE_SCRATCH);
   const activeParticles = pipeline.particles.getActiveView();
   const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
   const pendingCritSlashes = pipeline.damageNumbers.getPendingCritSlashesView();

@@ -3548,6 +3548,15 @@ export class AshtideScene extends Phaser.Scene {
     const flashVisible =
       this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
 
+    // Pre-populate alive projectile ID set once per tick so resolveHitProjectileRedline Step 2 stays O(1)/check
+    if (this.preStepProjectileCount > 0) {
+      this.aliveIdScratch.clear();
+      const liveProjsNow = this.sim.projectiles;
+      for (let i = 0; i < liveProjsNow.length; i += 1) {
+        this.aliveIdScratch.add(liveProjsNow[i]!.id);
+      }
+    }
+
     // Pass 2: dispatch visual feedback, directional anti-nausea shake, and collect hit/kill batches.
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i]!;
@@ -4017,6 +4026,7 @@ export class AshtideScene extends Phaser.Scene {
     this.dispatchAudioEvents(events, hasUpgradePicked);
     this.preStepProjectileCount = 0;
     this.sameTickFireRayCount = 0;
+    this.aliveIdScratch.clear();
     return triggeredHitstop;
   }
 
@@ -4079,15 +4089,8 @@ export class AshtideScene extends Phaser.Scene {
         if (snap === undefined || snap.hitsRemaining <= 0) {
           continue;
         }
-        // Skip projectiles that are still alive in sim.projectiles
-        let stillAlive = false;
-        for (let j = 0; j < liveProjs.length; j += 1) {
-          if (liveProjs[j]!.id === snap.id) {
-            stillAlive = true;
-            break;
-          }
-        }
-        if (stillAlive) {
+        // Skip projectiles that are still alive in sim.projectiles (O(1) lookup via tick-seeded aliveIdScratch)
+        if (this.aliveIdScratch.has(snap.id)) {
           continue;
         }
         const ax = snap.x;
@@ -4744,6 +4747,16 @@ export class AshtideScene extends Phaser.Scene {
       if (bossState.warning.justTriggeredWarningHorn && !this.sim.tideState.bossWarningEmitted) {
         this.soundEngine.playBossWarningHorn();
       }
+      // Sync Boss HUD damage-number & reticle top clearance BEFORE renderWorld() so appearance/slide-in frames have 0 lag
+      const warnBannerVis =
+        bossState.warning.warningActive && bossState.warning.bannerAlpha > 0.02;
+      const warnPlateBottom = warnBannerVis
+        ? Math.ceil(216 + bossState.warning.bannerSlideOffsetY + 68)
+        : 0;
+      this.syncDamageNumberTopBound(
+        bossState.bar.visible && bossState.bar.alpha > 0.01,
+        warnPlateBottom,
+      );
     }
 
     // Keep active hordeSpecialFx synced with [B] flash toggles even during hitstop freeze (effDtMs === 0)
@@ -5703,8 +5716,8 @@ export class AshtideScene extends Phaser.Scene {
           floorAlpha = Math.min(ring.alpha, 0.64);
           peakAlpha = Math.max(ring.alpha, 0.76);
         } else if (ringColor === 0xf8fafc) {
-          // Single-kill crisp ring: 0% ochre 0xd4a56a@0.56 (lum 0.168) <= 50% 0xf8fafc@0.50 (lum 0.285) <= 100% @0.56 (<= 0.62)
-          floorAlpha = Math.max(ring.alpha, 0.44);
+          // Single-kill crisp ring: 0% ochre 0xd4a56a@0.56 (lum 0.168) < 25% @0.47 < 50% @0.50 < 100% @0.56 (<= 0.62)
+          floorAlpha = 0.44;
           peakAlpha = Math.max(ring.alpha, 0.56);
         } else {
           floorAlpha = Math.min(ring.alpha, 0.48);
@@ -5897,32 +5910,50 @@ export class AshtideScene extends Phaser.Scene {
     const clampedReticleY = clamp(this.aimY, 0, turret.y - AIM_Y_MIN_OFFSET);
 
     if (!overlayActive) {
-      // Dark outline backing ensures reticle remains >= 3.0:1 even directly over white hit flashes
-      fx.lineStyle(3.6, 0x090b10, 0.92);
-      strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
-      fx.beginPath();
-      fx.moveTo(reticleX - 15.5, clampedReticleY);
-      fx.lineTo(reticleX - 5.5, clampedReticleY);
-      fx.moveTo(reticleX + 5.5, clampedReticleY);
-      fx.lineTo(reticleX + 15.5, clampedReticleY);
-      fx.moveTo(reticleX, clampedReticleY - 15.5);
-      fx.lineTo(reticleX, clampedReticleY - 5.5);
-      fx.moveTo(reticleX, clampedReticleY + 5.5);
-      fx.lineTo(reticleX, clampedReticleY + 15.5);
-      fx.strokePath();
+      const fxFastPath = typeof fx.fillTriangle === 'function';
+      // Dark outline backing ensures reticle remains >= 3.0:1 even directly over white hit flashes (zero strokePath on WebGL)
+      if (fxFastPath) {
+        drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 3.6, 0x090b10, 0.92);
+        fx.fillStyle(0x090b10, 0.92);
+        fx.fillRect(reticleX - 15.5, clampedReticleY - 1.8, 10, 3.6);
+        fx.fillRect(reticleX + 5.5, clampedReticleY - 1.8, 10, 3.6);
+        fx.fillRect(reticleX - 1.8, clampedReticleY - 15.5, 3.6, 10);
+        fx.fillRect(reticleX - 1.8, clampedReticleY + 5.5, 3.6, 10);
 
-      fx.lineStyle(1.6, sightColor, turret.overheated ? 0.94 : 0.88);
-      strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
-      fx.beginPath();
-      fx.moveTo(reticleX - 15, clampedReticleY);
-      fx.lineTo(reticleX - 6, clampedReticleY);
-      fx.moveTo(reticleX + 6, clampedReticleY);
-      fx.lineTo(reticleX + 15, clampedReticleY);
-      fx.moveTo(reticleX, clampedReticleY - 15);
-      fx.lineTo(reticleX, clampedReticleY - 6);
-      fx.moveTo(reticleX, clampedReticleY + 6);
-      fx.lineTo(reticleX, clampedReticleY + 15);
-      fx.strokePath();
+        const reticleAlpha = turret.overheated ? 0.94 : 0.88;
+        drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 10, 20, 1.6, sightColor, reticleAlpha);
+        fx.fillStyle(sightColor, reticleAlpha);
+        fx.fillRect(reticleX - 15, clampedReticleY - 0.8, 9, 1.6);
+        fx.fillRect(reticleX + 6, clampedReticleY - 0.8, 9, 1.6);
+        fx.fillRect(reticleX - 0.8, clampedReticleY - 15, 1.6, 9);
+        fx.fillRect(reticleX - 0.8, clampedReticleY + 6, 1.6, 9);
+      } else {
+        fx.lineStyle(3.6, 0x090b10, 0.92);
+        strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
+        fx.beginPath();
+        fx.moveTo(reticleX - 15.5, clampedReticleY);
+        fx.lineTo(reticleX - 5.5, clampedReticleY);
+        fx.moveTo(reticleX + 5.5, clampedReticleY);
+        fx.lineTo(reticleX + 15.5, clampedReticleY);
+        fx.moveTo(reticleX, clampedReticleY - 15.5);
+        fx.lineTo(reticleX, clampedReticleY - 5.5);
+        fx.moveTo(reticleX, clampedReticleY + 5.5);
+        fx.lineTo(reticleX, clampedReticleY + 15.5);
+        fx.strokePath();
+
+        fx.lineStyle(1.6, sightColor, turret.overheated ? 0.94 : 0.88);
+        strokePolyRing(fx, reticleX, clampedReticleY, 10, 20);
+        fx.beginPath();
+        fx.moveTo(reticleX - 15, clampedReticleY);
+        fx.lineTo(reticleX - 6, clampedReticleY);
+        fx.moveTo(reticleX + 6, clampedReticleY);
+        fx.lineTo(reticleX + 15, clampedReticleY);
+        fx.moveTo(reticleX, clampedReticleY - 15);
+        fx.lineTo(reticleX, clampedReticleY - 6);
+        fx.moveTo(reticleX, clampedReticleY + 6);
+        fx.lineTo(reticleX, clampedReticleY + 15);
+        fx.strokePath();
+      }
 
       if (turret.overheated) {
         const heatRatio =
@@ -5939,37 +5970,77 @@ export class AshtideScene extends Phaser.Scene {
             flashIntensity
           : 0;
 
-        // Dark outer ring backing (radius 18px)
-        fx.lineStyle(5, 0x090b10, 0.88);
-        strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
-
-        // Real-time shrinking bright red cooldown arc
-        if (coolProgress > 0.004) {
-          const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
-          fx.lineStyle(4, arcColor, 0.98);
-          if (coolProgress >= 0.995) {
-            strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
-          } else {
-            strokePolyArc(
-              fx,
-              reticleX,
-              clampedReticleY,
-              18,
-              -Math.PI / 2,
-              -Math.PI / 2 + Math.PI * 2 * coolProgress,
-              16,
-            );
+        // Dark outer ring backing (radius 18px) & real-time shrinking bright red cooldown arc
+        if (fxFastPath) {
+          drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 5, 0x090b10, 0.88);
+          if (coolProgress > 0.004) {
+            const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
+            if (coolProgress >= 0.995) {
+              drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 4, arcColor, 0.98);
+            } else {
+              drawPolyArcFast(
+                fx,
+                reticleX,
+                clampedReticleY,
+                18,
+                -Math.PI / 2,
+                -Math.PI / 2 + Math.PI * 2 * coolProgress,
+                16,
+                4,
+                arcColor,
+                0.98,
+              );
+            }
           }
+          // Inner lock cross warning inside reticle
+          fillThickLineFast(
+            fx,
+            reticleX - 5,
+            clampedReticleY - 5,
+            reticleX + 5,
+            clampedReticleY + 5,
+            2,
+            0xff5252,
+            0.85,
+          );
+          fillThickLineFast(
+            fx,
+            reticleX + 5,
+            clampedReticleY - 5,
+            reticleX - 5,
+            clampedReticleY + 5,
+            2,
+            0xff5252,
+            0.85,
+          );
+        } else {
+          fx.lineStyle(5, 0x090b10, 0.88);
+          strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
+          if (coolProgress > 0.004) {
+            const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
+            fx.lineStyle(4, arcColor, 0.98);
+            if (coolProgress >= 0.995) {
+              strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
+            } else {
+              strokePolyArc(
+                fx,
+                reticleX,
+                clampedReticleY,
+                18,
+                -Math.PI / 2,
+                -Math.PI / 2 + Math.PI * 2 * coolProgress,
+                16,
+              );
+            }
+          }
+          fx.lineStyle(2, 0xff5252, 0.85);
+          fx.beginPath();
+          fx.moveTo(reticleX - 5, clampedReticleY - 5);
+          fx.lineTo(reticleX + 5, clampedReticleY + 5);
+          fx.moveTo(reticleX + 5, clampedReticleY - 5);
+          fx.lineTo(reticleX - 5, clampedReticleY + 5);
+          fx.strokePath();
         }
-
-        // Inner lock cross warning inside reticle
-        fx.lineStyle(2, 0xff5252, 0.85);
-        fx.beginPath();
-        fx.moveTo(reticleX - 5, clampedReticleY - 5);
-        fx.lineTo(reticleX + 5, clampedReticleY + 5);
-        fx.moveTo(reticleX + 5, clampedReticleY - 5);
-        fx.lineTo(reticleX - 5, clampedReticleY + 5);
-        fx.strokePath();
 
         const labelX = clamp(reticleX, 46, WORLD_WIDTH - 46);
         const bannerBottom = this.getBannerPlateBottomY();
@@ -6439,58 +6510,71 @@ export class AshtideScene extends Phaser.Scene {
     const cx = renderX + stride * 0.38;
     const cy = renderY;
 
-    // Phase 1 escort_bulwark aura ring (rendered under boss silhouette)
+    // Phase 1 escort_bulwark aura ring (rendered under boss silhouette; zero strokePath on WebGL)
     const auraRadius = isWarden ? (asher.escortAuraRadius ?? 0) : 0;
     if (auraRadius > 0) {
       g.fillStyle(0x38bdf8, 0.06);
       fillPolyDisk(g, cx, cy, auraRadius, 24);
       // WCAG 1.4.11 >= 3.0:1 vs #25282f asphalt (#7dd3fc @ 0.52 = 3.50:1)
-      g.lineStyle(1.8, 0x7dd3fc, 0.52);
-      strokePolyRing(g, cx, cy, auraRadius, 24);
+      drawPrecomputedRingFast(g, cx, cy, auraRadius, 24, 1.8, 0x7dd3fc, 0.52);
       // 4 cardinal bastion bracket markers
-      g.lineStyle(2.2, 0x93c5fd, 0.55);
       const tick = 8;
-      g.beginPath();
-      g.moveTo(cx - auraRadius, cy - tick);
-      g.lineTo(cx - auraRadius, cy + tick);
-      g.moveTo(cx + auraRadius, cy - tick);
-      g.lineTo(cx + auraRadius, cy + tick);
-      g.moveTo(cx - tick, cy - auraRadius);
-      g.lineTo(cx + tick, cy - auraRadius);
-      g.moveTo(cx - tick, cy + auraRadius);
-      g.lineTo(cx + tick, cy + auraRadius);
-      g.strokePath();
+      if (typeof g.fillTriangle === 'function') {
+        g.fillStyle(0x93c5fd, 0.55);
+        g.fillRect(cx - auraRadius - 1.1, cy - tick, 2.2, tick * 2);
+        g.fillRect(cx + auraRadius - 1.1, cy - tick, 2.2, tick * 2);
+        g.fillRect(cx - tick, cy - auraRadius - 1.1, tick * 2, 2.2);
+        g.fillRect(cx - tick, cy + auraRadius - 1.1, tick * 2, 2.2);
+      } else {
+        g.lineStyle(2.2, 0x93c5fd, 0.55);
+        g.beginPath();
+        g.moveTo(cx - auraRadius, cy - tick);
+        g.lineTo(cx - auraRadius, cy + tick);
+        g.moveTo(cx + auraRadius, cy - tick);
+        g.lineTo(cx + auraRadius, cy + tick);
+        g.moveTo(cx - tick, cy - auraRadius);
+        g.lineTo(cx + tick, cy - auraRadius);
+        g.moveTo(cx - tick, cy + auraRadius);
+        g.lineTo(cx + tick, cy + auraRadius);
+        g.strokePath();
+      }
     }
 
-    // Active Phase 3 lunge_surge speed streaks behind hull (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1 vs #25282f)
+    // Active Phase 3 lunge_surge speed streaks behind hull (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1 vs #25282f; zero strokePath on WebGL)
     const surgeActive = isWarden && (asher.surgeTicksLeft ?? 0) > 0;
     if (surgeActive) {
       const surgeFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
       // 0%: #d99226 @ 0.68 (lum 0.1912, CR 3.39:1) <= 50%: #fb923c @ 0.83 (lum 0.3019, CR 4.95:1) <= 100%: #fb923c @ 0.92 (lum 0.3599, CR 5.76:1)
-      g.lineStyle(
-        3.2,
-        flashVisible ? 0xfb923c : 0xd99226,
-        flashVisible ? 0.74 + 0.18 * surgeFlashIntensity : 0.68,
-      );
-      g.beginPath();
-      g.moveTo(cx - r * 0.72, cy - r * 0.9);
-      g.lineTo(cx - r * 0.72, cy - r * 2.55);
-      g.moveTo(cx, cy - r * 1.1);
-      g.lineTo(cx, cy - r * 2.95);
-      g.moveTo(cx + r * 0.72, cy - r * 0.9);
-      g.lineTo(cx + r * 0.72, cy - r * 2.55);
-      g.strokePath();
-      g.lineStyle(
-        1.8,
-        flashVisible ? 0xfbbf24 : 0xd99226,
-        flashVisible ? 0.76 + 0.16 * surgeFlashIntensity : 0.72,
-      );
-      g.beginPath();
-      g.moveTo(cx - r * 0.36, cy - r * 0.95);
-      g.lineTo(cx - r * 0.36, cy - r * 2.2);
-      g.moveTo(cx + r * 0.36, cy - r * 0.95);
-      g.lineTo(cx + r * 0.36, cy - r * 2.2);
-      g.strokePath();
+      const outerColor = flashVisible ? 0xfb923c : 0xd99226;
+      const outerAlpha = flashVisible ? 0.74 + 0.18 * surgeFlashIntensity : 0.68;
+      const innerColor = flashVisible ? 0xfbbf24 : 0xd99226;
+      const innerAlpha = flashVisible ? 0.76 + 0.16 * surgeFlashIntensity : 0.72;
+      if (typeof g.fillTriangle === 'function') {
+        g.fillStyle(outerColor, outerAlpha);
+        g.fillRect(cx - r * 0.72 - 1.6, cy - r * 2.55, 3.2, r * 1.65);
+        g.fillRect(cx - 1.6, cy - r * 2.95, 3.2, r * 1.85);
+        g.fillRect(cx + r * 0.72 - 1.6, cy - r * 2.55, 3.2, r * 1.65);
+        g.fillStyle(innerColor, innerAlpha);
+        g.fillRect(cx - r * 0.36 - 0.9, cy - r * 2.2, 1.8, r * 1.25);
+        g.fillRect(cx + r * 0.36 - 0.9, cy - r * 2.2, 1.8, r * 1.25);
+      } else {
+        g.lineStyle(3.2, outerColor, outerAlpha);
+        g.beginPath();
+        g.moveTo(cx - r * 0.72, cy - r * 0.9);
+        g.lineTo(cx - r * 0.72, cy - r * 2.55);
+        g.moveTo(cx, cy - r * 1.1);
+        g.lineTo(cx, cy - r * 2.95);
+        g.moveTo(cx + r * 0.72, cy - r * 0.9);
+        g.lineTo(cx + r * 0.72, cy - r * 2.55);
+        g.strokePath();
+        g.lineStyle(1.8, innerColor, innerAlpha);
+        g.beginPath();
+        g.moveTo(cx - r * 0.36, cy - r * 0.95);
+        g.lineTo(cx - r * 0.36, cy - r * 2.2);
+        g.moveTo(cx + r * 0.36, cy - r * 0.95);
+        g.lineTo(cx + r * 0.36, cy - r * 2.2);
+        g.strokePath();
+      }
     }
 
     // Ground shadow: rounded oval-disk under colossal Bosses, compact 1-rect shadow for grunts
@@ -6683,29 +6767,19 @@ export class AshtideScene extends Phaser.Scene {
           (flashVisible ? this.accessibility.flashIntensity : 0);
 
       if (isIronspine && wardenForm === 1) {
-        // Form 1 (铁脊坚壁): sealed steel spine chevron plates with a narrow cyan-amber core vent
-        g.lineStyle(2.2, 0x94a3b8, 0.92);
-        g.beginPath();
-        g.moveTo(cx - r * 0.42, cy - r * 0.28);
-        g.lineTo(cx, cy - r * 0.02);
-        g.lineTo(cx + r * 0.42, cy - r * 0.28);
-        g.moveTo(cx - r * 0.38, cy + r * 0.04);
-        g.lineTo(cx, cy + r * 0.3);
-        g.lineTo(cx + r * 0.38, cy + r * 0.04);
-        g.strokePath();
+        // Form 1 (铁脊坚壁): sealed steel spine chevron plates with a narrow cyan-amber core vent (zero strokePath on WebGL)
+        fillThickLineFast(g, cx - r * 0.42, cy - r * 0.28, cx, cy - r * 0.02, 2.2, 0x94a3b8, 0.92);
+        fillThickLineFast(g, cx, cy - r * 0.02, cx + r * 0.42, cy - r * 0.28, 2.2, 0x94a3b8, 0.92);
+        fillThickLineFast(g, cx - r * 0.38, cy + r * 0.04, cx, cy + r * 0.3, 2.2, 0x94a3b8, 0.92);
+        fillThickLineFast(g, cx, cy + r * 0.3, cx + r * 0.38, cy + r * 0.04, 2.2, 0x94a3b8, 0.92);
         g.fillStyle(0x38bdf8, 0.75);
         fillPolyDisk(g, cx, cy - r * 0.06, r * 0.16, 8);
       } else if (isIronspine && wardenForm === 2) {
-        // Form 2 (裂脊召潮): cracked glowing molten-amber dorsal fissures + exposed amber core
-        g.lineStyle(2.2, 0xf59e0b, 0.9);
-        g.beginPath();
-        g.moveTo(cx - r * 0.58, cy - r * 0.48);
-        g.lineTo(cx - r * 0.14, cy - r * 0.06);
-        g.lineTo(cx - r * 0.48, cy + r * 0.3);
-        g.moveTo(cx + r * 0.58, cy - r * 0.48);
-        g.lineTo(cx + r * 0.14, cy - r * 0.06);
-        g.lineTo(cx + r * 0.48, cy + r * 0.3);
-        g.strokePath();
+        // Form 2 (裂脊召潮): cracked glowing molten-amber dorsal fissures + exposed amber core (zero strokePath on WebGL)
+        fillThickLineFast(g, cx - r * 0.58, cy - r * 0.48, cx - r * 0.14, cy - r * 0.06, 2.2, 0xf59e0b, 0.9);
+        fillThickLineFast(g, cx - r * 0.14, cy - r * 0.06, cx - r * 0.48, cy + r * 0.3, 2.2, 0xf59e0b, 0.9);
+        fillThickLineFast(g, cx + r * 0.58, cy - r * 0.48, cx + r * 0.14, cy - r * 0.06, 2.2, 0xf59e0b, 0.9);
+        fillThickLineFast(g, cx + r * 0.14, cy - r * 0.06, cx + r * 0.48, cy + r * 0.3, 2.2, 0xf59e0b, 0.9);
         g.fillStyle(0xf97316, 0.6 + 0.32 * corePulse);
         fillPolyDisk(g, cx, cy - r * 0.04, r * 0.34, 8);
         g.fillStyle(flashVisible ? 0xfef08a : 0xfbbf24, 0.95);
@@ -7245,36 +7319,44 @@ export class AshtideScene extends Phaser.Scene {
     g.lineStyle(5.0, 0x161920, 0.92);
     strokePolyRing(g, turret.x, turret.y, arcRadius, 24);
 
-    // 70%..90% redline sweet-spot bracket on the turret arc (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1, zero strokePath)
+    // 70%..90% redline sweet-spot bracket on the turret arc (dark amber 0x5c3a0f interior floor >= 6.0:1 vs 0xfbbf24 live needle + flanking rims)
     const rlArcStart = arcStart + arcSpan * redlineState.redlineMinRatio;
     const rlArcEnd = arcStart + arcSpan * redlineState.redlineMaxRatio;
     if (redlineState.inRedlineZone) {
-      // Always paint crisp steady base arc (0%: 0xd99226@0.78 = 4.01:1; flash: 0xfbbf24@0.82)
-      drawPolyArcFast(
-        g,
-        turret.x,
-        turret.y,
-        arcRadius,
-        rlArcStart,
-        rlArcEnd,
-        8,
-        6.5,
-        flashVisible ? 0xfbbf24 : redlineState.redlineBracketColor,
-        flashVisible ? 0.82 : 0.78,
-      );
-      if (redlineState.redlineGlowAlpha > 0.01) {
-        drawPolyArcFast(
-          fx,
-          turret.x,
-          turret.y,
-          arcRadius,
-          rlArcStart,
-          rlArcEnd,
-          8,
-          7.5,
-          redlineState.redlineBracketColor,
-          redlineState.redlineGlowAlpha,
+      if (typeof g.fillTriangle === 'function') {
+        const rimColor = flashVisible ? 0xfbbf24 : redlineState.redlineBracketColor;
+        const rimAlpha = flashVisible ? 0.88 : 0.82;
+        // Recessed dark amber floor (0x5c3a0f @ 0.94 over 0x161920 -> 6.09:1 contrast vs live 0xfbbf24 heat arc!)
+        drawPolyArcFast(g, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8, 6.2, 0x5c3a0f, 0.94);
+        // Outer & inner flanking redline brackets keep sweet-spot edges unmistakably bright without washing out live heat fill
+        drawPolyArcFast(g, turret.x, turret.y, arcRadius + 3.6, rlArcStart, rlArcEnd, 8, 1.6, rimColor, rimAlpha);
+        drawPolyArcFast(g, turret.x, turret.y, arcRadius - 3.6, rlArcStart, rlArcEnd, 8, 1.4, rimColor, rimAlpha * 0.9);
+        if (redlineState.redlineGlowAlpha > 0.01) {
+          drawPolyArcFast(
+            fx,
+            turret.x,
+            turret.y,
+            arcRadius + 4.4,
+            rlArcStart,
+            rlArcEnd,
+            8,
+            2.4,
+            redlineState.redlineBracketColor,
+            redlineState.redlineGlowAlpha,
+          );
+        }
+      } else {
+        // Legacy canvas fallback preserving R11-6 non-WebGL stroke contract
+        g.lineStyle(
+          6.5,
+          flashVisible ? 0xfbbf24 : redlineState.redlineBracketColor,
+          flashVisible ? 0.82 : 0.78,
         );
+        strokePolyArc(g, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8);
+        if (redlineState.redlineGlowAlpha > 0.01) {
+          fx.lineStyle(7.5, redlineState.redlineBracketColor, redlineState.redlineGlowAlpha);
+          strokePolyArc(fx, turret.x, turret.y, arcRadius, rlArcStart, rlArcEnd, 8);
+        }
       }
     }
 

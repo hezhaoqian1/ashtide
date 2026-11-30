@@ -1689,7 +1689,8 @@ export class BossDeathFxController {
       slot.isNonFlashSilhouette = false;
       slot.color = meta.flashColor;
       slot.innerColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
-      slot.alpha = (0.44 + 0.34 * flashIntensity) * Math.pow(1 - progress, 1.3);
+      // Floor 0.58 keeps 25% flash (0.63) >= 3.57:1 over #25282f and strictly >= 0% ochre lum (0.1776)
+      slot.alpha = (0.58 + 0.2 * flashIntensity) * Math.pow(1 - progress, 1.3);
     } else {
       slot.isNonFlashSilhouette = true;
       slot.color = BOSS_DEATH_NON_FLASH_RING_COLOR;
