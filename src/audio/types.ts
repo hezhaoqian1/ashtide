@@ -116,6 +116,7 @@ export interface PlayHitSoundOptions {
   readonly isCrit: boolean;
   readonly armorMitigated: boolean;
   readonly hardness?: number | undefined;
+  readonly piercedCount?: number | undefined;
 }
 
 export interface BossWarningEventLike {
