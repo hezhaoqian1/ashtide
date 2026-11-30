@@ -1082,6 +1082,17 @@ export function drawDeliveryProjectile(
       // Heavy armored tungsten dart body + stabilizer fins
       g.fillStyle(COLOR_CHASSIS_BRIGHT, 1);
       fillRotatedTrapezoid(g, px, py, dirX, dirY, perpX, perpY, -bodyLen * 0.55, halfW * 0.85, bodyLen * 0.35, halfW * 0.65);
+      // Recessed dark central accelerator channel seating blazing tungsten spine at WCAG >= 7.8:1
+      fillThickLine(
+        g,
+        px - dirX * (bodyLen * 0.55),
+        py - dirY * (bodyLen * 0.55),
+        px + dirX * (bodyLen * 0.36),
+        py + dirY * (bodyLen * 0.36),
+        4.6,
+        COLOR_CHASSIS_DARK,
+        1,
+      );
       // Sharp armor-piercing dart nosecone
       g.fillStyle(coreColor, coreAlpha);
       g.fillTriangle(
@@ -1293,14 +1304,18 @@ export function drawDeliveryProjectile(
         px - dirX * (shellR * 1.45) - perpX * (shellR * 0.92),
         py - dirY * (shellR * 1.45) - perpY * (shellR * 0.92),
       );
-      // Heavy mortar bomb casing
+      // Heavy mortar bomb casing + dark recessed nose collar (WCAG >= 5.5:1 under glowing warhead cap)
       g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
       fillPolyDisk(g, px, py, shellR + 1.2, UNIT_CIRCLE_12);
       g.fillStyle(COLOR_CHASSIS_MID, 1);
       fillPolyDisk(g, px, py, shellR, UNIT_CIRCLE_12);
+      const warheadX = px + dirX * (shellR * 0.28);
+      const warheadY = py + dirY * (shellR * 0.28);
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillPolyDisk(g, warheadX, warheadY, shellR * 0.66, UNIT_CIRCLE_8);
       // Glowing incandescent incendiary warhead cap
       g.fillStyle(reticleColor, clamp(0.84 + 0.14 * effFlash, 0.84, 0.98));
-      fillPolyDisk(g, px + dirX * (shellR * 0.28), py + dirY * (shellR * 0.28), shellR * 0.54, UNIT_CIRCLE_8);
+      fillPolyDisk(g, warheadX, warheadY, shellR * 0.5, UNIT_CIRCLE_8);
       break;
     }
 
@@ -1345,11 +1360,13 @@ export function drawDeliveryProjectile(
         );
       }
 
-      // Octagonal metallic saw disc body + central dark arbor cutout
+      // Octagonal metallic saw disc body + dark recessed thermal groove (WCAG >= 5.0:1) + central dark arbor cutout
       g.fillStyle(COLOR_CHASSIS_OUTLINE, 1);
       fillPolyDisk(g, px, py, bladeR * 0.78 + 1.0, UNIT_CIRCLE_8);
       g.fillStyle(hubFill, 1);
       fillPolyDisk(g, px, py, bladeR * 0.78, UNIT_CIRCLE_8);
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 3.8 : 3.0, UNIT_CIRCLE_8);
       g.fillStyle(rimColor, rimAlpha);
       fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 2.2 : 1.5, UNIT_CIRCLE_8);
       g.fillStyle(COLOR_CHASSIS_DARK, 1);

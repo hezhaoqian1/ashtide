@@ -1,7 +1,7 @@
 export const MAX_SHAKE_PX = 6.5;
 export const MAX_TRAUMA_PER_SEC = 12.0;
 
-const MIN_PULSE_DURATION_MS = 120;
+const MIN_PULSE_DURATION_MS = 80;
 const MAX_PULSE_DURATION_MS = 220;
 const ORTHO_BIAS_RATIO = 0.12;
 const DAMPING_RATE_PER_SEC = 16;
