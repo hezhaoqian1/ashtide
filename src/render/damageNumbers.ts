@@ -470,6 +470,7 @@ export class DamageNumberPool {
   private colMinY: Float64Array;
   private colMaxY: Float64Array;
   private colHasRect: Uint8Array;
+  private failedRelocMask: Uint8Array;
   private readonly activeViewPool: MutableDamageNumberItem[] = [];
   private readonly activeViewScratch: DamageNumberItem[] = [];
   private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
@@ -510,6 +511,7 @@ export class DamageNumberPool {
     this.colMinY = new Float64Array(cap);
     this.colMaxY = new Float64Array(cap);
     this.colHasRect = new Uint8Array(cap);
+    this.failedRelocMask = new Uint8Array(cap);
     this.roadBounds = normalizeRoadBounds(bounds);
     this.prngState = (seed >>> 0) || 0x9e3779b9;
   }
@@ -520,33 +522,182 @@ export class DamageNumberPool {
 
   setBounds(bounds: RenderRoadBounds | null): void {
     this.roadBounds = normalizeRoadBounds(bounds);
-    let movedAny = false;
+    if (this.roadBounds === null) {
+      return;
+    }
+
+    const activeIndices = this.activeIndicesScratch;
+    activeIndices.length = 0;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (!slot || !slot.active || slot.hasBoundsOverride) {
-        continue;
-      }
-      const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
-      if (rect === null) {
-        continue;
-      }
-      const clampedX = clamp(slot.x, rect.minX, rect.maxX);
-      const clampedY = clamp(slot.y, rect.minY, rect.maxY);
-      const clampedStartX = clamp(slot.startX, rect.minX, rect.maxX);
-      const clampedStartY = clamp(slot.startY, rect.minY, rect.maxY);
-      if (
-        clampedX !== slot.x ||
-        clampedY !== slot.y ||
-        clampedStartX !== slot.startX ||
-        clampedStartY !== slot.startY
-      ) {
-        slot.x = clampedX;
-        slot.y = clampedY;
-        slot.startX = clampedStartX;
-        slot.startY = clampedStartY;
-        movedAny = true;
+      if (slot && slot.active && !slot.hasBoundsOverride) {
+        activeIndices.push(i);
       }
     }
+    const activeLen = activeIndices.length;
+    if (activeLen === 0) {
+      return;
+    }
+
+    // Zero-GC in-place insertion sort by current Y ascending (tie-break by id) so vertical
+    // tightening preserves relative row order & stagger instead of pancaking onto rect.minY.
+    for (let i = 1; i < activeLen; i += 1) {
+      const keyIdx = activeIndices[i]!;
+      const keySlot = this.slots[keyIdx]!;
+      const keyY = keySlot.y;
+      const keyId = keySlot.id;
+      let j = i - 1;
+      while (j >= 0) {
+        const cmpIdx = activeIndices[j]!;
+        const cmpSlot = this.slots[cmpIdx]!;
+        if (cmpSlot.y > keyY || (cmpSlot.y === keyY && cmpSlot.id > keyId)) {
+          activeIndices[j + 1] = cmpIdx;
+          j -= 1;
+        } else {
+          break;
+        }
+      }
+      activeIndices[j + 1] = keyIdx;
+    }
+
+    const colMinX = this.colMinX;
+    const colMaxX = this.colMaxX;
+    const colMinY = this.colMinY;
+    const colMaxY = this.colMaxY;
+    const colHasRect = this.colHasRect;
+    let maxBoxHeight = 0;
+    let topLift = 0;
+    let bottomLift = 0;
+
+    for (let k = 0; k < activeLen; k += 1) {
+      const slot = this.slots[activeIndices[k]!]!;
+      if (slot.boxHeight > maxBoxHeight) {
+        maxBoxHeight = slot.boxHeight;
+      }
+      const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
+      if (rect !== null) {
+        colHasRect[k] = 1;
+        colMinX[k] = rect.minX;
+        colMaxX[k] = rect.maxX;
+        colMinY[k] = rect.minY;
+        colMaxY[k] = rect.maxY;
+        const topDeficit = rect.minY - slot.y;
+        if (topDeficit > topLift) {
+          topLift = topDeficit;
+        }
+        const bottomDeficit = slot.y - rect.maxY;
+        if (bottomDeficit > bottomLift) {
+          bottomLift = bottomDeficit;
+        }
+      } else {
+        colHasRect[k] = 0;
+      }
+    }
+
+    const safeClusterGap = Math.max(this.config.minSpacingY, maxBoxHeight + OVERLAP_GAP_Y) + 4;
+    let movedAny = false;
+
+    if (topLift > 0) {
+      let hasPrev = false;
+      let prevOrigY = 0;
+      let prevTargetY = 0;
+      for (let k = 0; k < activeLen; k += 1) {
+        if (colHasRect[k] !== 1) {
+          continue;
+        }
+        const slot = this.slots[activeIndices[k]!]!;
+        const origX = slot.x;
+        const origY = slot.y;
+        const minX = colMinX[k]!;
+        const maxX = colMaxX[k]!;
+        const minY = colMinY[k]!;
+        const maxY = colMaxY[k]!;
+
+        let rawTargetY: number;
+        if (!hasPrev) {
+          rawTargetY = origY + topLift;
+        } else {
+          const origGap = origY - prevOrigY;
+          const stepGap = origGap < safeClusterGap ? origGap : safeClusterGap;
+          const pushedY = prevTargetY + stepGap;
+          rawTargetY = origY > pushedY ? origY : pushedY;
+        }
+
+        const nextX = clamp(origX, minX, maxX);
+        const nextY = clamp(rawTargetY, minY, maxY);
+        hasPrev = true;
+        prevOrigY = origY;
+        prevTargetY = nextY;
+
+        if (nextX !== origX || nextY !== origY) {
+          const dx = nextX - origX;
+          const dy = nextY - origY;
+          slot.x = nextX;
+          slot.y = nextY;
+          slot.startX += dx;
+          slot.startY += dy;
+          movedAny = true;
+        }
+      }
+    } else if (bottomLift > 0) {
+      let hasPrev = false;
+      let prevOrigY = 0;
+      let prevTargetY = 0;
+      for (let k = activeLen - 1; k >= 0; k -= 1) {
+        if (colHasRect[k] !== 1) {
+          continue;
+        }
+        const slot = this.slots[activeIndices[k]!]!;
+        const origX = slot.x;
+        const origY = slot.y;
+        const minX = colMinX[k]!;
+        const maxX = colMaxX[k]!;
+        const minY = colMinY[k]!;
+        const maxY = colMaxY[k]!;
+
+        let rawTargetY: number;
+        if (!hasPrev) {
+          rawTargetY = origY - bottomLift;
+        } else {
+          const origGap = prevOrigY - origY;
+          const stepGap = origGap < safeClusterGap ? origGap : safeClusterGap;
+          const pushedY = prevTargetY - stepGap;
+          rawTargetY = origY < pushedY ? origY : pushedY;
+        }
+
+        const nextX = clamp(origX, minX, maxX);
+        const nextY = clamp(rawTargetY, minY, maxY);
+        hasPrev = true;
+        prevOrigY = origY;
+        prevTargetY = nextY;
+
+        if (nextX !== origX || nextY !== origY) {
+          const dx = nextX - origX;
+          const dy = nextY - origY;
+          slot.x = nextX;
+          slot.y = nextY;
+          slot.startX += dx;
+          slot.startY += dy;
+          movedAny = true;
+        }
+      }
+    } else {
+      for (let k = 0; k < activeLen; k += 1) {
+        if (colHasRect[k] !== 1) {
+          continue;
+        }
+        const slot = this.slots[activeIndices[k]!]!;
+        const origX = slot.x;
+        const nextX = clamp(origX, colMinX[k]!, colMaxX[k]!);
+        if (nextX !== origX) {
+          const dx = nextX - origX;
+          slot.x = nextX;
+          slot.startX += dx;
+          movedAny = true;
+        }
+      }
+    }
+
     if (movedAny) {
       this.collisionsDirty = true;
       this.snapshotDirty = true;
@@ -596,6 +747,7 @@ export class DamageNumberPool {
       this.colMinY = new Float64Array(nextCapacity);
       this.colMaxY = new Float64Array(nextCapacity);
       this.colHasRect = new Uint8Array(nextCapacity);
+      this.failedRelocMask = new Uint8Array(nextCapacity);
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
@@ -1798,18 +1950,21 @@ export class DamageNumberPool {
     }
 
     if (bestDistSq === Number.POSITIVE_INFINITY) {
-      // 2. Expanding ring grid scan inside [rMinX, rMaxX] x [rMinY, rMaxY]
+      // 2. Bounded local expanding ring grid scan (ring <= 3 -> <= ~124px local radius; skips redundant OOB clamps)
       const stepX = Math.max(
         12,
-        Math.min(Math.ceil(m.boxWidth * 0.45), Math.max(16, Math.floor(spanX * 0.125))),
+        Math.min(32, Math.ceil(m.boxWidth * 0.45), Math.max(16, Math.floor(spanX * 0.125))),
       );
       const stepY = Math.max(
         10,
-        Math.min(Math.ceil(m.boxHeight * 0.45), Math.max(14, Math.floor(spanY * 0.1))),
+        Math.min(26, Math.ceil(m.boxHeight * 0.45), Math.max(14, Math.floor(spanY * 0.1))),
       );
-      for (let ring = 1; ring <= 8; ring += 1) {
+      for (let ring = 1; ring <= 3; ring += 1) {
         for (let gy = -ring; gy <= ring; gy += 1) {
           const rawTy = origY + gy * stepY;
+          if (hasRect && (rawTy <= rMinY - stepY || rawTy >= rMaxY + stepY)) {
+            continue;
+          }
           const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
           const ddy = ty - origY;
           for (let gx = -ring; gx <= ring; gx += 1) {
@@ -1817,6 +1972,9 @@ export class DamageNumberPool {
               continue;
             }
             const rawTx = origX + gx * stepX;
+            if (hasRect && (rawTx <= rMinX - stepX || rawTx >= rMaxX + stepX)) {
+              continue;
+            }
             const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
             const ddx = tx - origX;
             const distSq = ddx * ddx + ddy * ddy;
@@ -1970,12 +2128,19 @@ export class DamageNumberPool {
       }
     }
 
-    // Targeted zero-GC post-pass relocation: only triggers if an overlap survived the 18 pairwise passes
-    for (let relocPass = 0; relocPass < 8; relocPass += 1) {
+    // Targeted zero-GC post-pass relocation: bounded per-frame budget + failedRelocMask prevent O(N^3) blowup
+    const failedMask = this.failedRelocMask;
+    failedMask.fill(0, 0, activeLen);
+    let relocAttempts = 0;
+    const maxRelocAttempts = 10;
+    for (let relocPass = 0; relocPass < 8 && relocAttempts < maxRelocAttempts; relocPass += 1) {
       let relocatedAny = false;
-      for (let ai = 0; ai < activeLen; ai += 1) {
+      for (let ai = 0; ai < activeLen && relocAttempts < maxRelocAttempts; ai += 1) {
         const a = this.slots[activeIndices[ai]!]!;
-        for (let bi = ai + 1; bi < activeLen; bi += 1) {
+        for (let bi = ai + 1; bi < activeLen && relocAttempts < maxRelocAttempts; bi += 1) {
+          if (failedMask[ai] === 1 && failedMask[bi] === 1) {
+            continue;
+          }
           const b = this.slots[activeIndices[bi]!]!;
           const rawReqX = (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
           const reqX = minX > rawReqX ? minX : rawReqX;
@@ -1991,10 +2156,24 @@ export class DamageNumberPool {
           }
           const firstK = b.id > a.id ? bi : ai;
           const secondK = firstK === bi ? ai : bi;
-          if (
-            this.tryRelocateOverlappingSlot(activeLen, firstK, secondK, minX, minY) ||
-            this.tryRelocateOverlappingSlot(activeLen, secondK, firstK, minX, minY)
-          ) {
+          let moved = false;
+          if (failedMask[firstK] === 0 && relocAttempts < maxRelocAttempts) {
+            relocAttempts += 1;
+            moved = this.tryRelocateOverlappingSlot(activeLen, firstK, secondK, minX, minY);
+            if (!moved) {
+              failedMask[firstK] = 1;
+            }
+          }
+          if (!moved && failedMask[secondK] === 0 && relocAttempts < maxRelocAttempts) {
+            relocAttempts += 1;
+            moved = this.tryRelocateOverlappingSlot(activeLen, secondK, firstK, minX, minY);
+            if (!moved) {
+              failedMask[secondK] = 1;
+            }
+          }
+          if (moved) {
+            // A slot moved, freeing local space: allow previously stuck slots to retry if budget remains
+            failedMask.fill(0, 0, activeLen);
             relocatedAny = true;
             break;
           }

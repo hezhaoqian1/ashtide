@@ -16,7 +16,7 @@ import { HitstopController } from './hitstop';
 import { PALETTE } from './palette';
 import { ParticleBudgetPool } from './particleBudget';
 import { ScreenShakeController } from './screenShake';
-import type { ShakeSample } from './screenShake';
+import type { MutableShakeSample, ShakeSample } from './screenShake';
 
 export interface FeedbackPipelineOptions {
   readonly accessibility?: Partial<AccessibilitySettings> | undefined;
@@ -29,6 +29,12 @@ export interface FeedbackStepResult {
   readonly frozen: boolean;
   readonly effectiveDtMs: number;
   readonly shakeOffset: ShakeSample;
+}
+
+export interface MutableFeedbackStepResult {
+  frozen: boolean;
+  effectiveDtMs: number;
+  shakeOffset: ShakeSample;
 }
 
 export interface OverPenTrailSegment {
@@ -130,6 +136,16 @@ export class FeedbackPipeline {
     frozen: false,
     freezeRemainingMs: 0,
     effectiveDtMs: 0,
+  };
+  private readonly shakeScratch: MutableShakeSample = {
+    offsetX: 0,
+    offsetY: 0,
+    rotationRad: 0,
+  };
+  private readonly stepResultScratch: MutableFeedbackStepResult = {
+    frozen: false,
+    effectiveDtMs: 0,
+    shakeOffset: ZERO_SHAKE,
   };
 
   constructor(options: FeedbackPipelineOptions = {}) {
@@ -438,7 +454,10 @@ export class FeedbackPipeline {
     killedInBatch.clear();
   }
 
-  step(dtMs: number): FeedbackStepResult {
+  /**
+   * Zero-GC variant of `step(dtMs)` that writes step outputs into a caller-owned scratch record.
+   */
+  stepInto(dtMs: number, out: MutableFeedbackStepResult): FeedbackStepResult {
     const dt = sanitizeDtMs(dtMs);
     const hitstopStep = this.hitstop.advanceInto(dt, this.hitstopStepScratch);
     const effDt = hitstopStep.effectiveDtMs;
@@ -478,12 +497,15 @@ export class FeedbackPipeline {
 
     const shakeOffset = hitstopStep.frozen
       ? ZERO_SHAKE
-      : this.screenShake.sample(this.currentAccessibility);
-    return {
-      frozen: hitstopStep.frozen,
-      effectiveDtMs: effDt,
-      shakeOffset,
-    };
+      : this.screenShake.sample(this.currentAccessibility, this.shakeScratch);
+    out.frozen = hitstopStep.frozen;
+    out.effectiveDtMs = effDt;
+    out.shakeOffset = shakeOffset;
+    return out;
+  }
+
+  step(dtMs: number): FeedbackStepResult {
+    return this.stepInto(dtMs, this.stepResultScratch);
   }
 
   reset(): void {
@@ -495,5 +517,11 @@ export class FeedbackPipeline {
     this.currentRecoilOffset = 0;
     this.normalTraumaBudgetUsed = 0;
     this.heavyTraumaBudgetUsed = 0;
+    this.shakeScratch.offsetX = 0;
+    this.shakeScratch.offsetY = 0;
+    this.shakeScratch.rotationRad = 0;
+    this.stepResultScratch.frozen = false;
+    this.stepResultScratch.effectiveDtMs = 0;
+    this.stepResultScratch.shakeOffset = ZERO_SHAKE;
   }
 }

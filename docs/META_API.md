@@ -20,7 +20,10 @@ It is written specifically so **`tide-juice`** can replace or upgrade the minima
 ## 2. Core Data Contracts (`src/meta/types.ts`)
 
 ### Constants & Primitives
-- `META_SAVE_SCHEMA_VERSION = 1`
+- `META_SAVE_SCHEMA_VERSION = 2`
+- `MAX_SAFE_META_INT = 1_000_000_000`
+- `MAX_BEST_TIDE = 1_000`
+- `MAX_UNLOCKED_CARDS = 256`
 - `META_BONUS_IDS = ['hull_reinforce', 'barrel_calibration', 'cooling_manifold', 'ash_salvage'] as const`
 - `MetaBonusId`: `'hull_reinforce' | 'barrel_calibration' | 'cooling_manifold' | 'ash_salvage'`
 - `MetaLoadStatus`: `'ok' | 'fresh' | 'migrated' | 'recovered_from_backup' | 'repaired_corrupt'`
@@ -44,6 +47,13 @@ export interface MetaLifetimeStats {
   readonly totalKills: number;
 }
 
+export interface MetaOnboardingState {
+  readonly completed: boolean;
+  readonly aimed: boolean;
+  readonly shiftedThrottle: boolean;
+  readonly pickedCard: boolean;
+}
+
 export interface MetaSaveData {
   readonly schemaVersion: number;
   readonly ash: number;
@@ -53,6 +63,7 @@ export interface MetaSaveData {
   readonly unlockedCardIds: readonly string[];
   readonly bonusLevels: Readonly<Record<MetaBonusId, number>>;
   readonly stats: MetaLifetimeStats;
+  readonly onboarding: MetaOnboardingState;
 }
 
 export interface MetaSaveEnvelope {
@@ -82,6 +93,38 @@ export interface RunAshSettlement {
 }
 ```
 
+### `MetaMilestoneTarget` & `MetaUnlockMilestones`
+Pure deterministic milestone view models computed by `computeMetaMilestones(state, previousAsh?)`:
+```ts
+export interface MetaMilestoneTarget {
+  readonly kind: 'turret' | 'card' | 'bonus';
+  readonly id: string;
+  readonly name: string;
+  readonly subtitle?: string;
+  readonly cost: number;
+  readonly missingAsh: number;
+  readonly progressRatio: number; // clamped [0, 1]
+}
+
+export interface MetaUnlockMilestones {
+  readonly affordableCount: number;
+  readonly newlyAffordableCount: number;
+  readonly affordableTurretNames: readonly string[];
+  readonly nextLockedTurret: MetaMilestoneTarget | null;
+  readonly nextCheapestUnlock: MetaMilestoneTarget | null;
+  readonly unlockedTurretCount: number;
+  readonly totalTurretCount: number;
+  readonly unlockedCardCount: number;
+  readonly totalUnlockableCardCount: number;
+  readonly bonusLevelsEarned: number;
+  readonly bonusLevelsTotal: number;
+}
+```
+- `affordableCount`: locked turrets + locked non-starter cards + non-maxed bonuses whose current `cost`/`nextCost <= state.ash`.
+- `newlyAffordableCount`: when a finite `previousAsh` is supplied (sanitized non-negative int `<= state.ash`), count of currently affordable items whose `cost > previousAsh`; `0` when `previousAsh` is omitted or non-finite (`NaN`/`±Infinity`).
+- `nextLockedTurret`: cheapest locked turret (tie-break `order`), or `null` when all 6 turrets are unlocked.
+- `nextCheapestUnlock`: cheapest item across locked turrets, locked non-starter cards, and non-maxed bonuses (tie-break: `turret > card > bonus`, then catalog order), or `null` when 100% maxed.
+
 ### `MetaCatalogSnapshot` (Primary UI View Model)
 Returned by `store.getCatalogSnapshot()` and delivered as the second argument of `store.subscribe(listener)`:
 ```ts
@@ -91,6 +134,8 @@ export interface MetaCatalogSnapshot {
   readonly selectedTurretId: TurretId;
   readonly loadStatus: MetaLoadStatus;
   readonly stats: MetaLifetimeStats;
+  readonly onboarding: MetaOnboardingState;
+  readonly milestones: MetaUnlockMilestones;
   readonly turrets: readonly MetaTurretCatalogEntry[]; // all 6 turrets in unlock order
   readonly cards: readonly MetaCardCatalogEntry[];     // 6 starter + 4 unlockable cards
   readonly bonuses: readonly MetaBonusCatalogEntry[];  // 4 capped permanent upgrades
@@ -192,15 +237,16 @@ totalAshEarned = Math.round((tideAsh + killAsh + victoryBonusAsh) * salvageMulti
 ### Storage Keys & Envelope
 - Primary key: `META_SAVE_KEY = 'ashtide.meta.save'`
 - Backup mirror key: `META_SAVE_BACKUP_KEY = 'ashtide.meta.save.bak'`
-- Payload is wrapped in `{ v: 1, checksum: computeMetaChecksum(payload), payload }` where `computeMetaChecksum` computes a 32-bit FNV-1a hex digest over recursively key-sorted canonical JSON (`canonicalStringify`).
+- Payload is wrapped in `{ v: 2, checksum: computeMetaChecksum(payload), payload }` where `computeMetaChecksum` computes a 32-bit FNV-1a hex digest over recursively key-sorted canonical JSON (`canonicalStringify`).
 
 ### Load & Failover Pipeline (`loadMetaSave(storage)`)
-1. **Primary valid JSON + valid checksum** → returns `status: 'ok'` (or `'migrated'` if `v < META_SAVE_SCHEMA_VERSION`).
-2. **Primary un-enveloped legacy v0 object** (supports legacy aliases like `currency` → `ash`, `unlockedTurrets` → `unlockedTurretIds`, `selectedTurret` → `selectedTurretId`, `unlockedCards` → `unlockedCardIds`, `bonuses` → `bonusLevels`) → migrates via `migrateAndSanitizeMetaSave`, persists v1 envelope to primary + `.bak`, returns `status: 'migrated'`.
-3. **Future schema (`v > 1` / `schemaVersion > 1`)** → preserves every valid field via `migrateAndSanitizeMetaSave` without wiping progress.
-4. **Primary missing / malformed JSON / tampered checksum** → attempts failover to `.bak`. If `.bak` passes verification, restores primary from `.bak` and returns `status: 'recovered_from_backup'`.
-5. **Both primary & backup corrupted/tampered** → attempts best-effort partial field salvage from primary then backup via `migrateAndSanitizeMetaSave` (rejects `NaN`/`Infinity`/negatives/garbage, clamps bonus levels, deduplicates IDs, guarantees starter `'ashrain'` & starter cards), persists repaired v1 envelope, and returns `status: 'repaired_corrupt'`. **Never throws.**
-6. **Neither key exists** → returns fresh default save with `status: 'fresh'`.
+1. **Primary valid JSON + valid checksum (v2)** → sanitizes every field (including boolean sanitization on `onboarding` with auto-complete when `aimed && shiftedThrottle && pickedCard`) and returns `status: 'ok'`.
+2. **Valid v1 checksummed envelope (`v: 1`)** → verifies v1 checksum against `payload`, migrates all fields losslessly to v2, infers `onboarding` (all `true` when prior progress exists, else all `false`), persists upgraded v2 envelope to primary + `.bak`, and returns `{ data, status: 'migrated', sourceVersion: 1 }`.
+3. **Primary un-enveloped legacy v0 object** (supports legacy aliases like `currency` → `ash`, `unlockedTurrets` → `unlockedTurretIds`, `selectedTurret` → `selectedTurretId`, `unlockedCards` → `unlockedCardIds`, `bonuses` → `bonusLevels`, `tutorialCompleted` → `onboarding`) → migrates via `migrateAndSanitizeMetaSave`, persists v2 envelope to primary + `.bak`, returns `status: 'migrated'`.
+4. **Future schema (`v > 2` / `schemaVersion > 2`)** → preserves every valid field via `migrateAndSanitizeMetaSave` without wiping progress or downgrading a future `.bak` to v2.
+5. **Primary missing / malformed JSON / tampered checksum** → attempts failover to `.bak`. If `.bak` passes verification, restores primary from `.bak` (migrating v1 `.bak` to v2, or copying future `v > 2` `.bak` verbatim) and returns `status: 'recovered_from_backup'`.
+6. **Both primary & backup corrupted/tampered** → attempts best-effort partial field salvage from primary then backup via `migrateAndSanitizeMetaSave` (rejects `NaN`/`Infinity`/negatives/garbage, clamps bonus levels, caps `unlockedCardIds` to `MAX_UNLOCKED_CARDS = 256` prioritizing `STARTER_CARD_IDS` and known `META_CARD_UNLOCKS`, deduplicates IDs, guarantees starter `'ashrain'` & starter cards, sanitizes `onboarding` booleans and falls back to `tutorialCompleted` or progress heuristic when no valid onboarding booleans exist), persists repaired v2 envelope, and returns `status: 'repaired_corrupt'`. **Never throws.**
+7. **Neither key exists** → returns fresh default save (with `onboarding` all `false`) with `status: 'fresh'`.
 
 ### Write Safety (`saveMetaSave(storage, data)`)
 Wraps all `storage.setItem` calls in `try/catch` (handles `QuotaExceededError` and restricted storage cleanly without throwing), returning `{ ok: boolean; error?: string }`.
@@ -220,6 +266,9 @@ store.selectTurret(id: TurretId): MetaPurchaseResult
 store.purchaseTurret(id: TurretId): MetaPurchaseResult
 store.purchaseCard(id: string): MetaPurchaseResult
 store.purchaseBonus(id: MetaBonusId): MetaPurchaseResult
+
+store.markOnboardingProgress(patch: Partial<MetaOnboardingState>): MetaSaveData
+store.completeOnboarding(): MetaSaveData
 
 store.settleRun(summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>): RunAshSettlement
 store.buildSimOptions(allCards?: readonly UpgradeCardDef[]): ResolvedMetaSimOptions
@@ -275,8 +324,11 @@ Pure, framework-free module shared by `AshtideScene` and future `tide-juice` Set
 - `computeSettlementRollDisplay(settlement, tideReached, kills, elapsedMs, durationMs = 900): RunSettlementRollDisplay`
   - Uses quadratic ease-out (`1 - (1 - p)^2`) with monotonic floor stepping for `tideReached` (`0 -> finalTide`), `kills` (`0 -> kills`), `ashEarned` (`0 -> totalAshEarned`), and `ashBalance` (`previousAsh -> newAshBalance`).
   - Snaps cleanly to exact final targets once `elapsedMs >= durationMs` (`complete === true`) so steady frames perform zero string churn.
+- `formatAshBreakdownText(settlement: RunAshSettlement | null): string`
+  - Formats `'潮次 +X · 击杀 +Y'`, appending `' · 通关 +Z'` when `victoryBonusAsh > 0` and `' · 收集器 ×M'` when `salvageLevel > 0` (`''` when `settlement === null`).
 - `buildRunSettlementViewState(input): RunSettlementViewState`
-  - Produces the full presentation state (`active`, `isStressMode`, `outcome`, `elapsedMs`, `durationMs`, `runDurationMs`, `scrap`, `score`, `settlement`, `roll`, `titleText`, `primaryCtaLabel`, `secondaryHintText`).
+  - Accepts optional `milestones?: MetaUnlockMilestones | null` on `BuildRunSettlementViewInput`.
+  - Produces the full presentation state (`active`, `isStressMode`, `outcome`, `elapsedMs`, `durationMs`, `runDurationMs`, `scrap`, `score`, `settlement`, `roll`, `titleText`, `primaryCtaLabel`, `secondaryHintText`, `ashBreakdownText`, `newBestBadgeText`, `hasAffordableUnlock`, `unlockTeaserText`, `unlockProgressRatio`).
 
 ### Behavior Contract in `AshtideScene`
 1. **Fresh boot** starts directly in combat using `createSimState(seed, this.getMetaStore().buildSimOptions())` and prominently surfaces `[H] 军械库` on both the opening onboarding hint pill and the persistent bottom-left Armory pill (in `?stress=N` mode, meta options, Armory pill, and settlement are bypassed cleanly).

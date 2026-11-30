@@ -1,0 +1,1180 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import {
+  ARMORY_PREVIEW_BTN,
+  ARMORY_SHOWCASE_COLORS,
+  ARMORY_UNLOCK_PULSE_DURATION_MS,
+  SETTLEMENT_BREAKDOWN_Y,
+  SETTLEMENT_MILESTONE_BAR,
+  SETTLEMENT_NEW_BEST_BADGE,
+  SHOWCASE_STAT_BAR_AREA,
+  SHOWCASE_VEIL_RECT,
+  drawArmoryPreviewButton,
+  drawArmoryUnlockPulse,
+  drawRectBorderFast,
+  drawSettlementMilestoneExtras,
+  drawTurretShowcaseModal,
+  getShowcaseStatBarRect,
+  type Rect,
+} from '../src/game/armoryShowcaseRenderer.ts';
+import {
+  SHOWCASE_CLOSE_BTN,
+  SHOWCASE_LANE_RECT,
+  SHOWCASE_LAUNCH_BTN,
+  SHOWCASE_MODAL_RECT,
+  SHOWCASE_TURRET_X,
+  SHOWCASE_TURRET_Y,
+  TurretShowcaseController,
+  type TurretShowcaseRenderState,
+} from '../src/game/turretShowcase.ts';
+import { TURRET_VISUALS_ASPHALT_HEX, type GraphicsLike } from '../src/render/turretVisuals.ts';
+
+// ---------------------------------------------------------------------------
+// WCAG 1.4.11 / 1.4.3 Relative Luminance & Contrast Helpers
+// ---------------------------------------------------------------------------
+
+function srgbToLinear(c8: number): number {
+  const s = c8 / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(hex: number): number {
+  return (
+    0.2126 * srgbToLinear((hex >>> 16) & 0xff) +
+    0.7152 * srgbToLinear((hex >>> 8) & 0xff) +
+    0.0722 * srgbToLinear(hex & 0xff)
+  );
+}
+
+function blendOverBg(fgHex: number, alpha: number, bgHex: number): number {
+  const a = Math.max(0, Math.min(1, alpha));
+  const r = Math.round(((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a));
+  const g = Math.round(((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a));
+  const b = Math.round((fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a));
+  return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+function wcagContrast(fgHex: number, bgHex: number): number {
+  const l1 = relativeLuminance(fgHex);
+  const l2 = relativeLuminance(bgHex);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function blendedLuminance(fgHex: number, alpha: number, bgHex: number): number {
+  return relativeLuminance(blendOverBg(fgHex, alpha, bgHex));
+}
+
+function blendedContrast(fgHex: number, alpha: number, bgHex: number): number {
+  return wcagContrast(blendOverBg(fgHex, alpha, bgHex), bgHex);
+}
+
+function rectsOverlap(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function rectContains(outer: Rect, inner: Rect): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.w <= outer.x + outer.w &&
+    inner.y + inner.h <= outer.y + outer.h
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Strict Zero-Earcut / Zero-strokePath Recording Graphics Surface
+// ---------------------------------------------------------------------------
+
+interface RecordedRect {
+  readonly order: number;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+interface RecordedTri {
+  readonly order: number;
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+interface StrictRecorderGraphics extends GraphicsLike {
+  strokeRect(): unknown;
+  fillCircle(): unknown;
+  strokeCircle(): unknown;
+  arc(): unknown;
+  fillRoundedRect(): unknown;
+  strokeRoundedRect(): unknown;
+  fillPath(): unknown;
+}
+
+function createStrictRecorder(): {
+  readonly g: StrictRecorderGraphics;
+  readonly rects: RecordedRect[];
+  readonly tris: RecordedTri[];
+  readonly forbiddenCalls: Record<string, number>;
+  readonly getNonFiniteArgs: () => number;
+  readonly getInvalidStyleArgs: () => number;
+  readonly getTotalCalls: () => number;
+  readonly getForbiddenTotal: () => number;
+} {
+  let currentColor = 0;
+  let currentAlpha = 1;
+  let order = 0;
+  let nonFiniteArgs = 0;
+  let invalidStyleArgs = 0;
+  let totalCalls = 0;
+
+  const rects: RecordedRect[] = [];
+  const tris: RecordedTri[] = [];
+  const forbiddenCalls: Record<string, number> = {
+    strokePath: 0,
+    strokeRect: 0,
+    fillCircle: 0,
+    strokeCircle: 0,
+    arc: 0,
+    fillRoundedRect: 0,
+    strokeRoundedRect: 0,
+    fillPath: 0,
+    lineStyle: 0,
+    beginPath: 0,
+    moveTo: 0,
+    lineTo: 0,
+  };
+
+  const checkFinite = (...vals: number[]): void => {
+    for (const v of vals) {
+      if (!Number.isFinite(v)) nonFiniteArgs += 1;
+    }
+  };
+  const recordForbidden = (name: string): void => {
+    totalCalls += 1;
+    forbiddenCalls[name] = (forbiddenCalls[name] ?? 0) + 1;
+  };
+
+  const g: StrictRecorderGraphics = {
+    fillStyle(color: number, alpha = 1) {
+      totalCalls += 1;
+      checkFinite(color, alpha);
+      if (!Number.isInteger(color) || color < 0 || color > 0xffffff || alpha < 0 || alpha > 1) {
+        invalidStyleArgs += 1;
+      }
+      currentColor = color;
+      currentAlpha = alpha;
+    },
+    lineStyle(lineWidth: number, color: number, alpha = 1) {
+      checkFinite(lineWidth, color, alpha);
+      recordForbidden('lineStyle');
+    },
+    fillRect(x: number, y: number, w: number, h: number) {
+      totalCalls += 1;
+      checkFinite(x, y, w, h);
+      rects.push({ order: order++, x, y, w, h, color: currentColor, alpha: currentAlpha });
+    },
+    fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+      totalCalls += 1;
+      checkFinite(x0, y0, x1, y1, x2, y2);
+      tris.push({ order: order++, x0, y0, x1, y1, x2, y2, color: currentColor, alpha: currentAlpha });
+    },
+    beginPath() { recordForbidden('beginPath'); },
+    moveTo(x: number, y: number) { checkFinite(x, y); recordForbidden('moveTo'); },
+    lineTo(x: number, y: number) { checkFinite(x, y); recordForbidden('lineTo'); },
+    strokePath() { recordForbidden('strokePath'); },
+    strokeRect() { recordForbidden('strokeRect'); },
+    fillCircle() { recordForbidden('fillCircle'); },
+    strokeCircle() { recordForbidden('strokeCircle'); },
+    arc() { recordForbidden('arc'); },
+    fillRoundedRect() { recordForbidden('fillRoundedRect'); },
+    strokeRoundedRect() { recordForbidden('strokeRoundedRect'); },
+    fillPath() { recordForbidden('fillPath'); },
+  };
+
+  return {
+    g,
+    rects,
+    tris,
+    forbiddenCalls,
+    getNonFiniteArgs: () => nonFiniteArgs,
+    getInvalidStyleArgs: () => invalidStyleArgs,
+    getTotalCalls: () => totalCalls,
+    getForbiddenTotal: () => Object.values(forbiddenCalls).reduce((acc, n) => acc + n, 0),
+  };
+}
+
+function maxTriLuminanceInRegion(
+  tris: readonly RecordedTri[],
+  cx: number,
+  cy: number,
+  radius: number,
+  bgHex: number,
+): number {
+  let best = 0;
+  for (const t of tris) {
+    const mx = (t.x0 + t.x1 + t.x2) / 3;
+    const my = (t.y0 + t.y1 + t.y2) / 3;
+    if (Math.hypot(mx - cx, my - cy) <= radius) {
+      const lum = blendedLuminance(t.color, t.alpha, bgHex);
+      if (lum > best) best = lum;
+    }
+  }
+  return best;
+}
+
+function maxRectLuminance(rects: readonly RecordedRect[], bgHex: number): number {
+  let best = 0;
+  for (const r of rects) {
+    const lum = blendedLuminance(r.color, r.alpha, bgHex);
+    if (lum > best) best = lum;
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------
+// 1. All 6 Canonical Turrets: Zero-Earcut, Zero-strokePath, Finite Geometry
+// ---------------------------------------------------------------------------
+
+describe('drawTurretShowcaseModal across all 6 canonical turrets', () => {
+  it.each(TURRETS.map((t) => [t.id, t.delivery] as const))(
+    'renders %s (%s) through TurretShowcaseController with 0 earcut/strokePath calls and 0 non-finite coords',
+    (turretId) => {
+      for (const mode of ['unlock', 'preview'] as const) {
+        const ctrl = new TurretShowcaseController();
+        ctrl.open(turretId, mode);
+        const rec = createStrictRecorder();
+
+        let sawBurnZones = false;
+        let sawProjectiles = false;
+        let sawRings = false;
+        let sawSparks = false;
+
+        // Step 2.6 seconds at 60fps and render EVERY tick across both flash modes so no transient FX is skipped
+        const dt = 1000 / 60;
+        for (let tick = 0; tick < 156; tick += 1) {
+          ctrl.step(dt);
+          const state = ctrl.getRenderState();
+          if (state.burnZones.length > 0) sawBurnZones = true;
+          if (state.projectiles.length > 0) sawProjectiles = true;
+          if (state.rings.length > 0) sawRings = true;
+          if (state.sparks.length > 0) sawSparks = true;
+
+          drawTurretShowcaseModal(rec.g, state, {
+            flashEnabled: tick % 2 === 0,
+            flashIntensity: tick % 2 === 0 ? 1 : 0,
+            visualTimeMs: tick * dt,
+          });
+        }
+
+        expect(rec.getForbiddenTotal()).toBe(0);
+        expect(rec.forbiddenCalls.strokePath).toBe(0);
+        expect(rec.forbiddenCalls.fillRoundedRect).toBe(0);
+        expect(rec.forbiddenCalls.strokeRoundedRect).toBe(0);
+        expect(rec.forbiddenCalls.fillCircle).toBe(0);
+        expect(rec.forbiddenCalls.arc).toBe(0);
+        expect(rec.forbiddenCalls.fillPath).toBe(0);
+        expect(rec.getNonFiniteArgs()).toBe(0);
+        expect(rec.getInvalidStyleArgs()).toBe(0);
+        expect(rec.rects.length).toBeGreaterThan(0);
+        expect(rec.tris.length).toBeGreaterThan(0);
+        expect(sawProjectiles).toBe(true);
+        expect(sawSparks).toBe(true);
+        for (const r of rec.rects) {
+          expect(rectContains(SHOWCASE_VEIL_RECT, r)).toBe(true);
+        }
+        const mLeft = SHOWCASE_MODAL_RECT.x;
+        const mRight = mLeft + SHOWCASE_MODAL_RECT.w;
+        const mTop = SHOWCASE_MODAL_RECT.y;
+        const mBottom = mTop + SHOWCASE_MODAL_RECT.h;
+        for (const tri of rec.tris) {
+          expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThanOrEqual(mLeft);
+          expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThanOrEqual(mRight);
+          expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThanOrEqual(mTop);
+          expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(mBottom);
+        }
+        if (turretId === 'cinderlob') {
+          expect(sawBurnZones).toBe(true);
+          expect(sawRings).toBe(true);
+        }
+      }
+    },
+  );
+
+  it('emits 0 draw calls when TurretShowcaseRenderState is closed or turretDef is null', () => {
+    const ctrl = new TurretShowcaseController();
+    const recClosed = createStrictRecorder();
+    drawTurretShowcaseModal(recClosed.g, ctrl.getRenderState(), {
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 500,
+    });
+    expect(recClosed.getTotalCalls()).toBe(0);
+
+    ctrl.open('ashrain', 'unlock');
+    const openState = ctrl.getRenderState();
+    const recNullDef = createStrictRecorder();
+    drawTurretShowcaseModal(
+      recNullDef.g,
+      { ...openState, turretDef: null },
+      { flashEnabled: true, flashIntensity: 1, visualTimeMs: 500 },
+    );
+    expect(recNullDef.getTotalCalls()).toBe(0);
+  });
+
+  it('respects strict Painters order: veil -> chassis -> lane -> dummies/turret -> stat bars -> CTA buttons', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ridgebreaker', 'unlock');
+    for (let i = 0; i < 30; i += 1) ctrl.step(1000 / 60);
+
+    const rec = createStrictRecorder();
+    drawTurretShowcaseModal(rec.g, ctrl.getRenderState(), {
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 500,
+    });
+
+    const veilRect = rec.rects.find(
+      (r) => r.x === SHOWCASE_VEIL_RECT.x && r.y === SHOWCASE_VEIL_RECT.y && r.w === SHOWCASE_VEIL_RECT.w,
+    );
+    const chassisRect = rec.rects.find(
+      (r) => r.x === SHOWCASE_MODAL_RECT.x && r.y === SHOWCASE_MODAL_RECT.y && r.w === SHOWCASE_MODAL_RECT.w && r.h === SHOWCASE_MODAL_RECT.h,
+    );
+    const laneRect = rec.rects.find(
+      (r) => r.x === SHOWCASE_LANE_RECT.x && r.y === SHOWCASE_LANE_RECT.y && r.w === SHOWCASE_LANE_RECT.w && r.h === SHOWCASE_LANE_RECT.h,
+    );
+    const stat0 = getShowcaseStatBarRect(0);
+    const stat0Rect = rec.rects.find(
+      (r) => r.x === stat0.x && r.y === stat0.y && r.w === stat0.w && r.h === stat0.h,
+    );
+    const launchRect = rec.rects.find(
+      (r) => r.x === SHOWCASE_LAUNCH_BTN.x && r.y === SHOWCASE_LAUNCH_BTN.y && r.w === SHOWCASE_LAUNCH_BTN.w && r.h === SHOWCASE_LAUNCH_BTN.h,
+    );
+    const closeRect = rec.rects.find(
+      (r) => r.x === SHOWCASE_CLOSE_BTN.x && r.y === SHOWCASE_CLOSE_BTN.y && r.w === SHOWCASE_CLOSE_BTN.w && r.h === SHOWCASE_CLOSE_BTN.h,
+    );
+    const firstTri = rec.tris[0];
+
+    expect(veilRect).toBeDefined();
+    expect(chassisRect).toBeDefined();
+    expect(laneRect).toBeDefined();
+    expect(stat0Rect).toBeDefined();
+    expect(launchRect).toBeDefined();
+    expect(closeRect).toBeDefined();
+    expect(firstTri).toBeDefined();
+
+    expect(veilRect!.order).toBeLessThan(chassisRect!.order);
+    expect(chassisRect!.order).toBeLessThan(laneRect!.order);
+    expect(laneRect!.order).toBeLessThan(firstTri!.order);
+    expect(firstTri!.order).toBeLessThan(stat0Rect!.order);
+    expect(stat0Rect!.order).toBeLessThan(launchRect!.order);
+    expect(launchRect!.order).toBeLessThan(closeRect!.order);
+  });
+
+  it('aligns muzzle flash cleanly to each canonical turret barrel tip and tracks full recoil offset', () => {
+    const expectedTipDist: Record<string, number> = {
+      ashrain: 37.5,
+      ridgebreaker: 48.5,
+      mawbore: 33,
+      ashlance: 52,
+      cinderlob: 31.5,
+      tidereel: 36,
+    };
+
+    for (const def of TURRETS) {
+      for (const recoilPx of [0, 6]) {
+        const baseState: TurretShowcaseRenderState = {
+          open: true,
+          mode: 'preview',
+          turretDef: def,
+          aimAngle: -Math.PI * 0.5,
+          recoilPx,
+          heatRatio: 0.3,
+          muzzleFlashAlpha: 0,
+          elapsedMs: 100,
+          dummies: [],
+          projectiles: [],
+          burnZones: [],
+          rings: [],
+          sparks: [],
+          hitPopups: [],
+          statBars: [],
+          deliveryBadgeText: '',
+        };
+        const noFlash = createStrictRecorder();
+        const withFlash = createStrictRecorder();
+        drawTurretShowcaseModal(noFlash.g, baseState, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 });
+        drawTurretShowcaseModal(
+          withFlash.g,
+          { ...baseState, muzzleFlashAlpha: 0.9 },
+          { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+        );
+
+        const muzzleTris = withFlash.tris.slice(noFlash.tris.length);
+        expect(muzzleTris.length).toBe(1);
+        const tri = muzzleTris[0]!;
+        const baseY = Math.max(tri.y0, tri.y1, tri.y2);
+        const tipY = Math.min(tri.y0, tri.y1, tri.y2);
+        const expectedBaseY = SHOWCASE_TURRET_Y - (expectedTipDist[def.id]! - recoilPx);
+        expect(baseY).toBeCloseTo(expectedBaseY, 4);
+        expect(tipY).toBeLessThan(baseY);
+        expect(tipY).toBeGreaterThanOrEqual(SHOWCASE_LANE_RECT.y);
+      }
+    }
+  });
+
+  it('clears armored dummy cyan shield arc and hit-flash rim below HP/shield bars and clears turret pedestal below hazard strip', () => {
+    const dummyY = 344;
+    const dummyR = 17;
+    const state: TurretShowcaseRenderState = {
+      open: true,
+      mode: 'unlock',
+      turretDef: TURRET_BY_ID.ridgebreaker,
+      aimAngle: -Math.PI * 0.5,
+      recoilPx: 0,
+      heatRatio: 0.2,
+      muzzleFlashAlpha: 0,
+      elapsedMs: 100,
+      dummies: [
+        {
+          id: 1,
+          x: SHOWCASE_TURRET_X,
+          y: dummyY,
+          radius: dummyR,
+          hpRatio: 0.75,
+          shieldRatio: 0.6,
+          flashAlpha: 0.8,
+          alive: true,
+          armored: true,
+        },
+      ],
+      projectiles: [],
+      burnZones: [],
+      rings: [],
+      sparks: [],
+      hitPopups: [],
+      statBars: [],
+      deliveryBadgeText: '重穿击退',
+    };
+
+    const rec = createStrictRecorder();
+    drawTurretShowcaseModal(rec.g, state, { flashEnabled: true, flashIntensity: 1, visualTimeMs: 0 });
+
+    const shieldArcTris = rec.tris.filter((t) => t.color === 0x7dd3fc);
+    expect(shieldArcTris.length).toBeGreaterThan(0);
+    const shieldArcTopY = Math.min(...shieldArcTris.map((t) => Math.min(t.y0, t.y1, t.y2)));
+
+    const hpFill = rec.rects.find((r) => r.color === 0xe2e8f0)!;
+    const shieldFill = rec.rects.find((r) => r.color === 0x7dd3fc)!;
+    const barBgs = rec.rects.filter((r) => r.color === 0x0f131a);
+    const hpBg = barBgs.find((r) => r.h === 6)!;
+    const shieldBg = barBgs.find((r) => r.h === 4)!;
+
+    expect(hpFill).toBeDefined();
+    expect(shieldFill).toBeDefined();
+    expect(hpBg).toBeDefined();
+    expect(shieldBg).toBeDefined();
+    // HP bar bg clears upper cyan shield arc and hit-flash rim completely
+    expect(hpBg.y + hpBg.h).toBeLessThan(shieldArcTopY);
+    expect(hpBg.y + hpBg.h).toBeLessThan(dummyY - dummyR - 2.6);
+    // Shield bar bg clears HP bar bg with symmetric 1px vertical framing around 2px fill
+    expect(shieldBg.y + shieldBg.h).toBeLessThanOrEqual(hpBg.y);
+    expect(shieldFill.y - shieldBg.y).toBeCloseTo(1, 5);
+    expect((shieldBg.y + shieldBg.h) - (shieldFill.y + shieldFill.h)).toBeCloseTo(1, 5);
+
+    // Hazard defense strip sits tangent/above turret pedestal top (SHOWCASE_TURRET_Y - 21)
+    const hazardStrip = rec.rects.find((r) => r.color === 0x181c24 && r.h === 6)!;
+    expect(hazardStrip).toBeDefined();
+    expect(hazardStrip.y + hazardStrip.h).toBeLessThanOrEqual(SHOWCASE_TURRET_Y - 21);
+
+    // Unlock-mode corner brackets & turret thermal ring follow strict 0% <= 50% <= 100% monotonicity
+    const r0 = createStrictRecorder();
+    const r50 = createStrictRecorder();
+    const r100 = createStrictRecorder();
+    drawTurretShowcaseModal(r0.g, state, { flashEnabled: false, flashIntensity: 1, visualTimeMs: 185 });
+    drawTurretShowcaseModal(r50.g, state, { flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 185 });
+    drawTurretShowcaseModal(r100.g, state, { flashEnabled: true, flashIntensity: 1, visualTimeMs: 185 });
+    const cornerAt = (rects: readonly RecordedRect[]) =>
+      rects.find((r) => r.x === SHOWCASE_MODAL_RECT.x && r.y === SHOWCASE_MODAL_RECT.y && r.w === 16 && r.h === 3)!;
+    const c0 = blendedLuminance(cornerAt(r0.rects).color, cornerAt(r0.rects).alpha, ARMORY_SHOWCASE_COLORS.modalChassis);
+    const c50 = blendedLuminance(cornerAt(r50.rects).color, cornerAt(r50.rects).alpha, ARMORY_SHOWCASE_COLORS.modalChassis);
+    const c100 = blendedLuminance(cornerAt(r100.rects).color, cornerAt(r100.rects).alpha, ARMORY_SHOWCASE_COLORS.modalChassis);
+    expect(c0).toBeLessThan(c50);
+    expect(c50).toBeLessThan(c100);
+    // Steady turret cool ring over its dark recessed groove (0x11151d) meets WCAG >= 3.0:1
+    const coolRingTri = r0.tris.find((t) => t.color === 0x67b8e8)!;
+    expect(coolRingTri).toBeDefined();
+    expect(blendedContrast(coolRingTri.color, coolRingTri.alpha, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. WCAG 1.4.11 (>= 3.0:1) & 1.4.3 (>= 4.5:1) Contrast Verification
+// ---------------------------------------------------------------------------
+
+describe('WCAG 1.4.11 non-text (>= 3.0:1) and 1.4.3 text (>= 4.5:1) contrast', () => {
+  it('meets WCAG >= 3.0:1 on Settlement new-best stamp and milestone progress bar across all states', () => {
+    const cardBg = ARMORY_SHOWCASE_COLORS.settlementCardBg;
+    const troughBg = ARMORY_SHOWCASE_COLORS.milestoneTrough;
+
+    // Inspect actual drawn primitives for affordable + newBest at 0%, 50%, 100%
+    for (const [flashEnabled, flashIntensity] of [
+      [false, 0],
+      [true, 0.5],
+      [true, 1.0],
+    ] as const) {
+      const rec = createStrictRecorder();
+      drawSettlementMilestoneExtras(rec.g, {
+        hasNewBest: true,
+        hasAffordableUnlock: true,
+        unlockProgressRatio: 1,
+        showMilestoneBar: true,
+        flashEnabled,
+        flashIntensity,
+        visualTimeMs: 180,
+      });
+
+      const newBestBorder = rec.rects.find(
+        (r) => r.x === SETTLEMENT_NEW_BEST_BADGE.x && r.y === SETTLEMENT_NEW_BEST_BADGE.y && r.h < 4,
+      );
+      const milestoneBorder = rec.rects.find(
+        (r) => r.x === SETTLEMENT_MILESTONE_BAR.x && r.y === SETTLEMENT_MILESTONE_BAR.y && r.h < 4,
+      );
+      const milestoneFill = rec.rects.find(
+        (r) => r.x === SETTLEMENT_MILESTONE_BAR.x + 2 && r.y === SETTLEMENT_MILESTONE_BAR.y + 2,
+      );
+
+      expect(newBestBorder).toBeDefined();
+      expect(milestoneBorder).toBeDefined();
+      expect(milestoneFill).toBeDefined();
+
+      expect(blendedContrast(newBestBorder!.color, newBestBorder!.alpha, cardBg)).toBeGreaterThanOrEqual(3.0);
+      expect(
+        blendedContrast(newBestBorder!.color, newBestBorder!.alpha, ARMORY_SHOWCASE_COLORS.newBestFill),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(milestoneBorder!.color, milestoneBorder!.alpha, cardBg)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(milestoneBorder!.color, milestoneBorder!.alpha, troughBg)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(milestoneFill!.color, milestoneFill!.alpha, troughBg)).toBeGreaterThanOrEqual(3.0);
+      // Light centered teaser text (#f8fafc) over filled bar also satisfies WCAG AA >= 4.5:1
+      const blendedBarHex = blendOverBg(milestoneFill!.color, milestoneFill!.alpha, troughBg);
+      expect(wcagContrast(0xf8fafc, blendedBarHex)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Building-progress milestone bar
+    const recBuild = createStrictRecorder();
+    drawSettlementMilestoneExtras(recBuild.g, {
+      hasNewBest: false,
+      hasAffordableUnlock: false,
+      unlockProgressRatio: 0.65,
+      showMilestoneBar: true,
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+    });
+    const buildBorder = recBuild.rects.find(
+      (r) => r.x === SETTLEMENT_MILESTONE_BAR.x && r.y === SETTLEMENT_MILESTONE_BAR.y && r.h < 4,
+    );
+    const buildFill = recBuild.rects.find(
+      (r) => r.x === SETTLEMENT_MILESTONE_BAR.x + 2 && r.y === SETTLEMENT_MILESTONE_BAR.y + 2,
+    );
+    expect(blendedContrast(buildBorder!.color, buildBorder!.alpha, cardBg)).toBeGreaterThanOrEqual(3.0);
+    expect(blendedContrast(buildFill!.color, buildFill!.alpha, troughBg)).toBeGreaterThanOrEqual(3.0);
+    expect(wcagContrast(0xf8fafc, blendOverBg(buildFill!.color, buildFill!.alpha, troughBg))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('meets WCAG >= 3.0:1 on Armory preview button border and Showcase modal/lane/stat/CTA elements', () => {
+    const panelBg = ARMORY_SHOWCASE_COLORS.armoryPanelBg;
+    for (const flashEnabled of [false, true]) {
+      const rec = createStrictRecorder();
+      drawArmoryPreviewButton(rec.g, flashEnabled);
+      expect(rec.getForbiddenTotal()).toBe(0);
+      const borderRect = rec.rects.find(
+        (r) => r.x === ARMORY_PREVIEW_BTN.x && r.y === ARMORY_PREVIEW_BTN.y && r.h < 4,
+      );
+      expect(borderRect).toBeDefined();
+      expect(blendedContrast(borderRect!.color, borderRect!.alpha, panelBg)).toBeGreaterThanOrEqual(3.0);
+      expect(
+        blendedContrast(borderRect!.color, borderRect!.alpha, ARMORY_SHOWCASE_COLORS.armoryPreviewFill),
+      ).toBeGreaterThanOrEqual(3.0);
+    }
+
+    // Verify actual rendered Showcase modal primitives meet WCAG >= 3.0:1 / >= 4.5:1
+    const c = ARMORY_SHOWCASE_COLORS;
+    for (const mode of ['unlock', 'preview'] as const) {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('ashrain', mode);
+      const recModal = createStrictRecorder();
+      drawTurretShowcaseModal(recModal.g, ctrl.getRenderState(), {
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+      });
+
+      const modalBorder = recModal.rects.find(
+        (r) => r.x === SHOWCASE_MODAL_RECT.x && r.y === SHOWCASE_MODAL_RECT.y && r.w === SHOWCASE_MODAL_RECT.w && r.h === 2,
+      );
+      const laneBorder = recModal.rects.find(
+        (r) => r.x === SHOWCASE_LANE_RECT.x && r.y === SHOWCASE_LANE_RECT.y && r.w === SHOWCASE_LANE_RECT.w && r.h < 3,
+      );
+      const stat0 = getShowcaseStatBarRect(0);
+      const statBarBorder = recModal.rects.find(
+        (r) => r.x === stat0.barX && r.y === stat0.barY && r.w === stat0.barW && r.h === 1,
+      );
+      const launchBg = recModal.rects.find(
+        (r) => r.x === SHOWCASE_LAUNCH_BTN.x && r.y === SHOWCASE_LAUNCH_BTN.y && r.w === SHOWCASE_LAUNCH_BTN.w && r.h === SHOWCASE_LAUNCH_BTN.h,
+      );
+      const launchTrim = recModal.rects.find(
+        (r) => r.x === SHOWCASE_LAUNCH_BTN.x && r.y === SHOWCASE_LAUNCH_BTN.y && r.w === SHOWCASE_LAUNCH_BTN.w && r.h === 2,
+      );
+      const closeBg = recModal.rects.find(
+        (r) => r.x === SHOWCASE_CLOSE_BTN.x && r.y === SHOWCASE_CLOSE_BTN.y && r.w === SHOWCASE_CLOSE_BTN.w && r.h === SHOWCASE_CLOSE_BTN.h,
+      );
+      const closeTrim = recModal.rects.find(
+        (r) => r.x === SHOWCASE_CLOSE_BTN.x && r.y === SHOWCASE_CLOSE_BTN.y && r.w === SHOWCASE_CLOSE_BTN.w && r.h < 3,
+      );
+
+      expect(modalBorder).toBeDefined();
+      expect(laneBorder).toBeDefined();
+      expect(statBarBorder).toBeDefined();
+      expect(launchBg).toBeDefined();
+      expect(launchTrim).toBeDefined();
+      expect(closeBg).toBeDefined();
+      expect(closeTrim).toBeDefined();
+
+      expect(modalBorder!.color).toBe(mode === 'unlock' ? c.modalBorderUnlock : c.modalBorderPreview);
+      expect(blendedContrast(modalBorder!.color, modalBorder!.alpha, c.modalVeil)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(modalBorder!.color, modalBorder!.alpha, c.modalChassis)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(laneBorder!.color, laneBorder!.alpha, c.modalChassis)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(laneBorder!.color, laneBorder!.alpha, TURRET_VISUALS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(statBarBorder!.color, statBarBorder!.alpha, c.statTrough)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(launchTrim!.color, launchTrim!.alpha, c.modalChassis)).toBeGreaterThanOrEqual(3.0);
+      expect(wcagContrast(blendOverBg(launchBg!.color, launchBg!.alpha, c.modalChassis), c.launchText)).toBeGreaterThanOrEqual(4.5);
+      expect(blendedContrast(closeTrim!.color, closeTrim!.alpha, c.modalChassis)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(closeTrim!.color, closeTrim!.alpha, c.closeFill)).toBeGreaterThanOrEqual(3.0);
+      expect(wcagContrast(blendOverBg(closeBg!.color, closeBg!.alpha, c.modalChassis), c.closeText)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    expect(wcagContrast(c.statFillAmber, c.statTrough)).toBeGreaterThanOrEqual(3.0);
+    expect(wcagContrast(c.statFillCyan, c.statTrough)).toBeGreaterThanOrEqual(3.0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. Accessibility Flash Monotonicity (0% <= 50% <= 100%)
+// ---------------------------------------------------------------------------
+
+describe('Accessibility flash monotonicity (0% <= 50% <= 100%)', () => {
+  it('keeps drawSettlementMilestoneExtras strictly monotonic across timestamps and steady when flashEnabled=false', () => {
+    const bg = ARMORY_SHOWCASE_COLORS.settlementCardBg;
+    const timestamps = [0, 125, 250, 357, 500, 714, 900];
+    let baselineSteadyLum: number | null = null;
+
+    for (const visualTimeMs of timestamps) {
+      const r0 = createStrictRecorder();
+      const r0Off = createStrictRecorder();
+      const r50 = createStrictRecorder();
+      const r100 = createStrictRecorder();
+
+      const base = {
+        hasNewBest: false,
+        hasAffordableUnlock: true,
+        unlockProgressRatio: 1,
+        showMilestoneBar: true,
+        visualTimeMs,
+      };
+      drawSettlementMilestoneExtras(r0.g, { ...base, flashEnabled: true, flashIntensity: 0 });
+      drawSettlementMilestoneExtras(r0Off.g, { ...base, flashEnabled: false, flashIntensity: 1 });
+      drawSettlementMilestoneExtras(r50.g, { ...base, flashEnabled: true, flashIntensity: 0.5 });
+      drawSettlementMilestoneExtras(r100.g, { ...base, flashEnabled: true, flashIntensity: 1.0 });
+
+      const lum0 = maxRectLuminance(r0.rects, bg);
+      const lum0Off = maxRectLuminance(r0Off.rects, bg);
+      const lum50 = maxRectLuminance(r50.rects, bg);
+      const lum100 = maxRectLuminance(r100.rects, bg);
+
+      // flashEnabled=false matches flashIntensity=0 and stays completely steady across time
+      expect(lum0Off).toBeCloseTo(lum0, 6);
+      if (baselineSteadyLum === null) baselineSteadyLum = lum0Off;
+      expect(lum0Off).toBeCloseTo(baselineSteadyLum, 6);
+
+      expect(lum0).toBeLessThanOrEqual(lum50 + 1e-6);
+      expect(lum50).toBeLessThanOrEqual(lum100 + 1e-6);
+      expect(lum100).toBeGreaterThan(lum0);
+    }
+  });
+
+  it('keeps drawArmoryUnlockPulse strictly monotonic (0% <= 50% <= 100%) and steady without halo at 0%', () => {
+    const slot: Rect = { x: 30, y: 174, w: 234, h: 68 };
+    const bg = ARMORY_SHOWCASE_COLORS.armoryPanelBg;
+
+    for (const progress01 of [0, 0.2, 0.5, 0.8]) {
+      const r0 = createStrictRecorder();
+      const r0Off = createStrictRecorder();
+      const r50 = createStrictRecorder();
+      const r100 = createStrictRecorder();
+
+      drawArmoryUnlockPulse(r0.g, slot, progress01, true, 0);
+      drawArmoryUnlockPulse(r0Off.g, slot, progress01, false, 1);
+      drawArmoryUnlockPulse(r50.g, slot, progress01, true, 0.5);
+      drawArmoryUnlockPulse(r100.g, slot, progress01, true, 1.0);
+
+      expect(r0.getForbiddenTotal() + r50.getForbiddenTotal() + r100.getForbiddenTotal()).toBe(0);
+      // Steady 0% emits only the 4-rect primary rim (no outer halo); >0% emits halo too
+      expect(r0.rects.length).toBe(4);
+      expect(r0Off.rects.length).toBe(4);
+      expect(r100.rects.length).toBe(8);
+
+      const lum0 = maxRectLuminance(r0.rects, bg);
+      const lum0Off = maxRectLuminance(r0Off.rects, bg);
+      const lum50 = maxRectLuminance(r50.rects, bg);
+      const lum100 = maxRectLuminance(r100.rects, bg);
+
+      expect(lum0Off).toBeCloseTo(lum0, 6);
+      expect(lum0).toBeLessThanOrEqual(lum50 + 1e-6);
+      expect(lum50).toBeLessThanOrEqual(lum100 + 1e-6);
+      expect(lum100).toBeGreaterThan(lum0);
+    }
+
+    // Out-of-range progress or invalid rect produces 0 draw calls
+    for (const badProgress of [-0.1, 1, 1.5, NaN, Infinity]) {
+      const r = createStrictRecorder();
+      drawArmoryUnlockPulse(r.g, slot, badProgress, true, 1);
+      expect(r.getTotalCalls()).toBe(0);
+    }
+    const rZeroRect = createStrictRecorder();
+    drawArmoryUnlockPulse(rZeroRect.g, { x: 0, y: 0, w: 0, h: 40 }, 0.3, true, 1);
+    expect(rZeroRect.getTotalCalls()).toBe(0);
+  });
+
+  it('keeps drawTurretShowcaseModal hit flash and muzzle flash strictly monotonic (0% <= 50% <= 100%)', () => {
+    const dummyX = SHOWCASE_TURRET_X;
+    const dummyY = 320;
+    const syntheticState: TurretShowcaseRenderState = {
+      open: true,
+      mode: 'unlock',
+      turretDef: TURRET_BY_ID.ridgebreaker,
+      aimAngle: -Math.PI * 0.5,
+      recoilPx: 4,
+      heatRatio: 0.78,
+      muzzleFlashAlpha: 0.9,
+      elapsedMs: 400,
+      dummies: [
+        {
+          id: 1,
+          x: dummyX,
+          y: dummyY,
+          radius: 17,
+          hpRatio: 0.65,
+          shieldRatio: 0.5,
+          flashAlpha: 0.9,
+          alive: true,
+          armored: true,
+        },
+      ],
+      projectiles: [],
+      burnZones: [],
+      rings: [
+        { x: dummyX + 70, y: 340, radius: 24, maxRadius: 40, alpha: 0.85, color: 0xfde047, lineWidth: 2.5 },
+      ],
+      sparks: [
+        { x: dummyX - 70, y: 340, vx: -20, vy: -30, size: 4, alpha: 0.9, color: 0xfccf4d },
+      ],
+      hitPopups: [],
+      statBars: [
+        { label: '单发威力', ratio: 0.9, valueText: '60' },
+        { label: '倾泻射速', ratio: 0.4, valueText: '2/s' },
+        { label: '贯穿 / 范围', ratio: 0.7, valueText: '4穿' },
+        { label: '散热控温', ratio: 0.5, valueText: '18/s' },
+      ],
+      deliveryBadgeText: '重穿击退',
+    };
+
+    const r0 = createStrictRecorder();
+    const r0IntZero = createStrictRecorder();
+    const r50 = createStrictRecorder();
+    const r100 = createStrictRecorder();
+
+    drawTurretShowcaseModal(r0.g, syntheticState, { flashEnabled: false, flashIntensity: 1, visualTimeMs: 200 });
+    drawTurretShowcaseModal(r0IntZero.g, syntheticState, { flashEnabled: true, flashIntensity: 0, visualTimeMs: 200 });
+    drawTurretShowcaseModal(r50.g, syntheticState, { flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 200 });
+    drawTurretShowcaseModal(r100.g, syntheticState, { flashEnabled: true, flashIntensity: 1.0, visualTimeMs: 200 });
+
+    // flashEnabled: false matches flashIntensity: 0 identically
+    expect(r0.tris.length).toBe(r0IntZero.tris.length);
+    expect(r0.rects.length).toBe(r0IntZero.rects.length);
+
+    // Isolate EXACT dummy hit-flash triangles by diffing against flashAlpha=0 baseline
+    const noHitState: TurretShowcaseRenderState = {
+      ...syntheticState,
+      dummies: [{ ...syntheticState.dummies[0]!, flashAlpha: 0 }],
+    };
+    const maxDeltaTriLum = (
+      flashEnabled: boolean,
+      flashIntensity: number,
+      baseState: TurretShowcaseRenderState,
+      fullState: TurretShowcaseRenderState,
+    ): number => {
+      const a = createStrictRecorder();
+      const b = createStrictRecorder();
+      drawTurretShowcaseModal(a.g, baseState, { flashEnabled, flashIntensity, visualTimeMs: 200 });
+      drawTurretShowcaseModal(b.g, fullState, { flashEnabled, flashIntensity, visualTimeMs: 200 });
+      const baseKeys = new Set(a.tris.map((t) => `${t.x0.toFixed(2)},${t.y0.toFixed(2)},${t.x1.toFixed(2)},${t.y1.toFixed(2)},${t.color},${t.alpha.toFixed(3)}`));
+      let best = 0;
+      for (const t of b.tris) {
+        const key = `${t.x0.toFixed(2)},${t.y0.toFixed(2)},${t.x1.toFixed(2)},${t.y1.toFixed(2)},${t.color},${t.alpha.toFixed(3)}`;
+        if (!baseKeys.has(key)) {
+          best = Math.max(best, blendedLuminance(t.color, t.alpha, TURRET_VISUALS_ASPHALT_HEX));
+        }
+      }
+      return best;
+    };
+
+    const hit0 = maxDeltaTriLum(false, 1, noHitState, syntheticState);
+    const hit50 = maxDeltaTriLum(true, 0.5, noHitState, syntheticState);
+    const hit100 = maxDeltaTriLum(true, 1.0, noHitState, syntheticState);
+    expect(hit0).toBeGreaterThan(0);
+    expect(hit0).toBeLessThan(hit50);
+    expect(hit50).toBeLessThan(hit100);
+
+    // Isolate EXACT muzzle flash triangles by diffing against muzzleFlashAlpha=0 baseline
+    const noMuzzleState: TurretShowcaseRenderState = { ...syntheticState, muzzleFlashAlpha: 0 };
+    const muzzle0 = maxDeltaTriLum(false, 1, noMuzzleState, syntheticState);
+    const muzzle50 = maxDeltaTriLum(true, 0.5, noMuzzleState, syntheticState);
+    const muzzle100 = maxDeltaTriLum(true, 1.0, noMuzzleState, syntheticState);
+    expect(muzzle0).toBeGreaterThan(0);
+    expect(muzzle0).toBeLessThan(muzzle50);
+    expect(muzzle50).toBeLessThan(muzzle100);
+
+    // Blast ring & spark luminance monotonicity
+    const ring0 = maxTriLuminanceInRegion(r0.tris, dummyX + 70, 340, 30, TURRET_VISUALS_ASPHALT_HEX);
+    const ring50 = maxTriLuminanceInRegion(r50.tris, dummyX + 70, 340, 30, TURRET_VISUALS_ASPHALT_HEX);
+    const ring100 = maxTriLuminanceInRegion(r100.tris, dummyX + 70, 340, 30, TURRET_VISUALS_ASPHALT_HEX);
+    expect(ring0).toBeLessThan(ring50);
+    expect(ring50).toBeLessThan(ring100);
+
+    const sparkAt = (rects: readonly RecordedRect[]) =>
+      rects.find((r) => Math.abs(r.x + r.w * 0.5 - (dummyX - 70)) < 1 && Math.abs(r.y + r.h * 0.5 - 340) < 1)!;
+    const spark0 = blendedLuminance(sparkAt(r0.rects).color, sparkAt(r0.rects).alpha, TURRET_VISUALS_ASPHALT_HEX);
+    const spark50 = blendedLuminance(sparkAt(r50.rects).color, sparkAt(r50.rects).alpha, TURRET_VISUALS_ASPHALT_HEX);
+    const spark100 = blendedLuminance(sparkAt(r100.rects).color, sparkAt(r100.rects).alpha, TURRET_VISUALS_ASPHALT_HEX);
+    expect(spark0).toBeLessThan(spark50);
+    expect(spark50).toBeLessThan(spark100);
+  });
+
+  it('scales Settlement milestone progress bar width proportionally to clamp01(unlockProgressRatio)', () => {
+    const fillWidthFor = (ratio: number): number => {
+      const rec = createStrictRecorder();
+      drawSettlementMilestoneExtras(rec.g, {
+        hasNewBest: false,
+        hasAffordableUnlock: false,
+        unlockProgressRatio: ratio,
+        showMilestoneBar: true,
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+      });
+      const fill = rec.rects.find(
+        (r) => r.x === SETTLEMENT_MILESTONE_BAR.x + 2 && r.y === SETTLEMENT_MILESTONE_BAR.y + 2,
+      );
+      return fill ? fill.w : 0;
+    };
+
+    const maxInnerW = SETTLEMENT_MILESTONE_BAR.w - 4;
+    expect(fillWidthFor(0)).toBe(0);
+    expect(fillWidthFor(-0.5)).toBe(0);
+    expect(fillWidthFor(NaN)).toBe(0);
+    expect(fillWidthFor(0.25)).toBeCloseTo(maxInnerW * 0.25, 4);
+    expect(fillWidthFor(0.5)).toBeCloseTo(maxInnerW * 0.5, 4);
+    expect(fillWidthFor(1.0)).toBeCloseTo(maxInnerW, 4);
+    expect(fillWidthFor(2.5)).toBeCloseTo(maxInnerW, 4);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Geometry Non-Overlap & Containment Invariants
+// ---------------------------------------------------------------------------
+
+describe('Layout geometry non-overlap and containment', () => {
+  it('keeps Settlement extra rects cleanly inside SETTLEMENT_CARD and strictly clearing title, stats, and CTA', () => {
+    const settlementCard: Rect = { x: 46, y: 288, w: 448, h: 384 };
+    const overlayTitleBottom = 358;
+    const overlayStatsTop = 390;
+    const overlayStatsBottom = 522;
+    const settlementCtaTop = 556;
+
+    expect(SETTLEMENT_BREAKDOWN_Y).toBeGreaterThan(overlayTitleBottom);
+    expect(SETTLEMENT_BREAKDOWN_Y).toBeLessThan(overlayStatsTop);
+
+    expect(rectContains(settlementCard, SETTLEMENT_NEW_BEST_BADGE)).toBe(true);
+    // Clears centered title (x=270, half-width <= 85 => right edge <= 355)
+    expect(SETTLEMENT_NEW_BEST_BADGE.x).toBeGreaterThan(355);
+
+    expect(rectContains(settlementCard, SETTLEMENT_MILESTONE_BAR)).toBe(true);
+    expect(SETTLEMENT_MILESTONE_BAR.y).toBeGreaterThan(overlayStatsBottom);
+    expect(SETTLEMENT_MILESTONE_BAR.y + SETTLEMENT_MILESTONE_BAR.h).toBeLessThan(settlementCtaTop);
+    expect(rectsOverlap(SETTLEMENT_NEW_BEST_BADGE, SETTLEMENT_MILESTONE_BAR)).toBe(false);
+  });
+
+  it('keeps SHOWCASE_STAT_BAR_AREA and all 4 stat cells inside modal, clearing lane above and CTAs below', () => {
+    expect(rectContains(SHOWCASE_MODAL_RECT, SHOWCASE_STAT_BAR_AREA)).toBe(true);
+    expect(SHOWCASE_STAT_BAR_AREA.y).toBeGreaterThan(SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h);
+    expect(SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h).toBeLessThan(SHOWCASE_LAUNCH_BTN.y);
+    expect(SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h).toBeLessThan(SHOWCASE_CLOSE_BTN.y);
+
+    const cells = [0, 1, 2, 3].map((i) => getShowcaseStatBarRect(i));
+    for (let i = 0; i < cells.length; i += 1) {
+      const c = cells[i]!;
+      expect(rectContains(SHOWCASE_STAT_BAR_AREA, c)).toBe(true);
+      expect(
+        rectContains(c, { x: c.barX, y: c.barY, w: c.barW, h: c.barH }),
+      ).toBe(true);
+      for (let j = i + 1; j < cells.length; j += 1) {
+        expect(rectsOverlap(c, cells[j]!)).toBe(false);
+      }
+    }
+
+    // Zero-GC identity & safe clamping on out-of-range / NaN indices
+    expect(getShowcaseStatBarRect(0)).toBe(cells[0]);
+    expect(getShowcaseStatBarRect(-5)).toBe(cells[0]);
+    expect(getShowcaseStatBarRect(99)).toBe(cells[3]);
+    expect(getShowcaseStatBarRect(NaN)).toBe(cells[0]);
+    expect(ARMORY_UNLOCK_PULSE_DURATION_MS).toBe(420);
+  });
+
+  it('keeps ARMORY_PREVIEW_BTN inside ARMORY_PANEL, right of section title, and strictly above turret grid', () => {
+    const armoryPanel: Rect = { x: 18, y: 78, w: 504, h: 816 };
+    const armorySectionTitleRight = 280;
+    const armoryTurretGridTop = 174;
+
+    expect(rectContains(armoryPanel, ARMORY_PREVIEW_BTN)).toBe(true);
+    expect(ARMORY_PREVIEW_BTN.x).toBeGreaterThan(armorySectionTitleRight);
+    expect(ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h).toBeLessThan(armoryTurretGridTop);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Edge Cases & Pure Module Isolation
+// ---------------------------------------------------------------------------
+
+describe('Robustness edge cases and pure module isolation', () => {
+  it('handles degenerate inputs cleanly with 0 non-finite coordinates and no throws', () => {
+    const rec = createStrictRecorder();
+
+    // Degenerate drawRectBorderFast calls (including invalid out-of-range colors)
+    drawRectBorderFast(rec.g, NaN, 0, 50, 20, 2, 0xffffff, 1);
+    drawRectBorderFast(rec.g, 0, 0, 0, 20, 2, 0xffffff, 1);
+    drawRectBorderFast(rec.g, 0, 0, 10, -5, 2, 0xffffff, 1);
+    drawRectBorderFast(rec.g, 0, 0, 10, 10, 0, 0xffffff, 1);
+    drawRectBorderFast(rec.g, 0, 0, 10, 10, 2, 0xffffff, 0);
+    drawRectBorderFast(rec.g, 0, 0, 10, 10, 2, -1, 1);
+    drawRectBorderFast(rec.g, 0, 0, 10, 10, 2, 0x1000000, 1);
+    expect(rec.getTotalCalls()).toBe(0);
+
+    // Oversized border thickness clamps safely without inverting inner rect; float and -0 colors normalize cleanly
+    drawRectBorderFast(rec.g, 10, 20, 6, 4, 10, 0xf59e0b + 0.7, 2);
+    drawRectBorderFast(rec.g, 10, 20, 12, 12, 2, -0, 1);
+    expect(rec.getNonFiniteArgs()).toBe(0);
+    expect(rec.getInvalidStyleArgs()).toBe(0);
+    for (const r of rec.rects) {
+      expect(r.w).toBeGreaterThan(0);
+      expect(r.h).toBeGreaterThan(0);
+      expect(r.alpha).toBeLessThanOrEqual(1);
+      expect(Object.is(r.color, -0)).toBe(false);
+    }
+
+    // Settlement no-op when both flags false
+    const recEmpty = createStrictRecorder();
+    drawSettlementMilestoneExtras(recEmpty.g, {
+      hasNewBest: false,
+      hasAffordableUnlock: false,
+      unlockProgressRatio: NaN,
+      showMilestoneBar: false,
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: NaN,
+    });
+    expect(recEmpty.getTotalCalls()).toBe(0);
+
+    // Malformed showcase render state: NaN alive dummy, oversized dummy (r=250), edge-hugging dummy,
+    // NaN burnZone/projectile, active-alpha NaN ring & negative-size spark, oversized ring, out-of-lane spark, bad colors
+    const recMalformed = createStrictRecorder();
+    const malformedState: TurretShowcaseRenderState = {
+      open: true,
+      mode: 'preview',
+      turretDef: TURRET_BY_ID.ashrain,
+      aimAngle: NaN,
+      recoilPx: Infinity,
+      heatRatio: -3,
+      muzzleFlashAlpha: NaN,
+      elapsedMs: NaN,
+      dummies: [
+        { id: 1, x: SHOWCASE_LANE_RECT.x + 2, y: SHOWCASE_LANE_RECT.y + 4, radius: 14, hpRatio: 1.5, shieldRatio: 0.8, flashAlpha: 0.5, alive: true, armored: true },
+        { id: 2, x: NaN, y: NaN, radius: -5, hpRatio: 1, shieldRatio: 0.5, flashAlpha: 0.8, alive: true, armored: true },
+        { id: 3, x: 270, y: 340, radius: 250, hpRatio: 1, shieldRatio: 0.5, flashAlpha: 0.5, alive: true, armored: true },
+      ],
+      projectiles: [
+        { x: NaN, y: 300, vx: 0, vy: -400, radius: 5, delivery: 'rapid_stream' },
+        { x: SHOWCASE_TURRET_X, y: 340, vx: NaN, vy: -400, radius: 5, delivery: 'rapid_stream' },
+        { x: SHOWCASE_TURRET_X, y: 340, vx: 0, vy: -400, radius: NaN, delivery: 'pierce_slug' },
+        { x: SHOWCASE_TURRET_X, y: 340, vx: 0, vy: -400, radius: 1e308, delivery: 'pierce_slug' },
+        { x: 10, y: 10, vx: 0, vy: -400, radius: 6, delivery: 'pierce_slug' },
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 340,
+          vx: 0,
+          vy: -200,
+          radius: 8,
+          delivery: 'delayed_mortar',
+          targetX: 10,
+          targetY: 10,
+          blastRadius: 500,
+        },
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 340,
+          vx: 0,
+          vy: -200,
+          radius: 8,
+          weaponId: 'cinderlob',
+          targetX: 1e308,
+          targetY: 1e308,
+          blastRadius: 1e308,
+        },
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 340,
+          vx: 0,
+          vy: -200,
+          radius: 8,
+          delivery: 'delayed_mortar',
+          targetX: SHOWCASE_LANE_RECT.x + 2,
+          targetY: SHOWCASE_LANE_RECT.y + 2,
+          blastRadius: 150,
+        },
+        {
+          x: SHOWCASE_LANE_RECT.x + 2,
+          y: SHOWCASE_LANE_RECT.y + 2,
+          vx: 0,
+          vy: -200,
+          radius: 64,
+          delivery: 'delayed_mortar',
+        },
+      ],
+      burnZones: [
+        { x: NaN, y: 300, radius: 50, remainingTicks: 60, maxTicks: 120 },
+        { x: SHOWCASE_TURRET_X, y: 340, radius: 50, remainingTicks: NaN, maxTicks: 120 },
+        { x: SHOWCASE_TURRET_X, y: 340, radius: 50, remainingTicks: 60, maxTicks: NaN },
+        { x: 10, y: 10, radius: 50, remainingTicks: 60, maxTicks: 120 },
+        { x: SHOWCASE_TURRET_X, y: 340, radius: 250, remainingTicks: 60, maxTicks: 120 },
+      ],
+      rings: [
+        { x: NaN, y: 300, radius: 20, maxRadius: 40, alpha: 0.9, color: -1, lineWidth: 2 },
+        { x: SHOWCASE_LANE_RECT.x + 8, y: SHOWCASE_LANE_RECT.y + 10, radius: 80, maxRadius: 80, alpha: 0.9, color: 0x12345678, lineWidth: 4 },
+        { x: SHOWCASE_TURRET_X, y: 350, radius: 16, maxRadius: 20, alpha: 0.9, color: -0, lineWidth: 2 },
+      ],
+      sparks: [
+        { x: NaN, y: 300, vx: 0, vy: 0, size: -5, alpha: 0.9, color: -5 },
+        { x: 10, y: 10, vx: 0, vy: 0, size: 6, alpha: 0.9, color: 0xfccf4d },
+        { x: SHOWCASE_TURRET_X, y: 320, vx: 0, vy: 0, size: -2, alpha: 0.9, color: 0xfccf4d },
+        { x: SHOWCASE_TURRET_X + 20, y: 320, vx: 0, vy: 0, size: 4, alpha: 0.9, color: 123.7 },
+      ],
+      hitPopups: [],
+      statBars: [
+        { label: 'A', ratio: NaN, valueText: '0' },
+        { label: 'B', ratio: 2, valueText: '1' },
+      ],
+      deliveryBadgeText: '高速弹幕',
+    };
+    drawTurretShowcaseModal(recMalformed.g, malformedState, {
+      flashEnabled: true,
+      flashIntensity: NaN,
+      visualTimeMs: Infinity,
+    });
+    expect(recMalformed.getNonFiniteArgs()).toBe(0);
+    expect(recMalformed.getInvalidStyleArgs()).toBe(0);
+    expect(recMalformed.getForbiddenTotal()).toBe(0);
+
+    // Verify ALL dummy HP & shield bars AND dark bar frames stayed strictly inside SHOWCASE_LANE_RECT
+    const dummyBars = recMalformed.rects.filter(
+      (r) => r.color === 0xe2e8f0 || r.color === 0x7dd3fc || r.color === 0x0f131a,
+    );
+    expect(dummyBars.length).toBeGreaterThanOrEqual(6);
+    for (const bar of dummyBars) {
+      expect(rectContains(SHOWCASE_LANE_RECT, bar)).toBe(true);
+    }
+    // Verify EVERY triangle (dummies, shield arcs, oversized ring, barrel) stayed strictly inside SHOWCASE_LANE_RECT
+    // and ZERO phantom sparks/rings leaked outside SHOWCASE_LANE_RECT or to (0, 300)
+    const lLeft = SHOWCASE_LANE_RECT.x;
+    const lRight = lLeft + SHOWCASE_LANE_RECT.w;
+    const lTop = SHOWCASE_LANE_RECT.y;
+    const lBottom = lTop + SHOWCASE_LANE_RECT.h;
+    for (const tri of recMalformed.tris) {
+      expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThanOrEqual(lLeft - 1e-6);
+      expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThanOrEqual(lRight + 1e-6);
+      expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThanOrEqual(lTop - 1e-6);
+      expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(lBottom + 1e-6);
+    }
+    const outOfLaneSpark = recMalformed.rects.find((r) => r.x < SHOWCASE_MODAL_RECT.x && r.w < 20);
+    expect(outOfLaneSpark).toBeUndefined();
+    const negSizeSpark = recMalformed.rects.find(
+      (r) => Math.abs(r.x + r.w * 0.5 - SHOWCASE_TURRET_X) < 1 && Math.abs(r.y + r.h * 0.5 - 320) < 1 && r.color === 0xfccf4d,
+    );
+    expect(negSizeSpark).toBeUndefined();
+    for (const tri of recMalformed.tris) {
+      expect(Object.is(tri.color, -0)).toBe(false);
+    }
+
+    // Prototype-chain delivery key ('toString') with active muzzle flash must not emit NaN triangles
+    const recProto = createStrictRecorder();
+    const protoDef = {
+      ...TURRET_BY_ID.ashrain,
+      delivery: 'toString' as unknown as typeof TURRET_BY_ID.ashrain.delivery,
+    };
+    drawTurretShowcaseModal(
+      recProto.g,
+      {
+        ...malformedState,
+        turretDef: protoDef,
+        aimAngle: -Math.PI * 0.5,
+        recoilPx: 2,
+        muzzleFlashAlpha: 0.9,
+        dummies: [],
+        projectiles: [],
+        burnZones: [],
+        rings: [],
+        sparks: [],
+      },
+      { flashEnabled: true, flashIntensity: 1, visualTimeMs: 100 },
+    );
+    expect(recProto.getNonFiniteArgs()).toBe(0);
+    expect(recProto.getInvalidStyleArgs()).toBe(0);
+    expect(recProto.getForbiddenTotal()).toBe(0);
+    expect(recProto.tris.length).toBeGreaterThan(0);
+  });
+
+  it('keeps src/game/armoryShowcaseRenderer.ts 100% pure without Phaser, DOM, any, ts-ignore, forbidden terminology, or earcut calls', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/game/armoryShowcaseRenderer.ts'),
+      'utf8',
+    );
+    expect(source).not.toMatch(/\bphaser\b/i);
+    expect(source).not.toMatch(/\bwindow\b/);
+    expect(source).not.toMatch(/\bdocument\b/);
+    expect(source).not.toMatch(/\b(?:HTML|Offscreen)?Canvas(?:RenderingContext2D|Element)?\b/);
+    expect(source).not.toMatch(/\bMath\s*\.\s*random\b/);
+    expect(source).not.toMatch(/\bDate\s*\.\s*now\b/);
+    expect(source).not.toMatch(/\bperformance\s*\.\s*now\b/);
+    expect(source).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+    expect(source).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
+    expect(source).not.toMatch(/(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸/i);
+    expect(source).not.toMatch(/\.\s*(strokePath|strokeRect|fillCircle|strokeCircle|arc|fillRoundedRect|strokeRoundedRect|fillPath)\s*\(/);
+  });
+});

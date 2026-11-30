@@ -9,7 +9,10 @@ import {
   type MetaBonusDef,
   type MetaBonusId,
   type MetaCardUnlockDef,
+  type MetaMilestoneTarget,
+  type MetaSaveData,
   type MetaTurretUnlockDef,
+  type MetaUnlockMilestones,
   type RunAshSettlement,
 } from './types.ts';
 
@@ -216,5 +219,203 @@ export function calculateRunAshSettlement(
     isNewBestTide,
     prevBestTide: safePrevBestTide,
     newBestTide,
+  };
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  if (value >= 1) {
+    return 1;
+  }
+  return value;
+}
+
+interface MilestoneCandidate {
+  readonly target: MetaMilestoneTarget;
+  readonly kindPriority: 0 | 1 | 2;
+  readonly order: number;
+}
+
+function isBetterMilestoneCandidate(
+  candidate: MilestoneCandidate,
+  currentBest: MilestoneCandidate | null,
+): boolean {
+  if (currentBest === null) {
+    return true;
+  }
+  if (candidate.target.cost !== currentBest.target.cost) {
+    return candidate.target.cost < currentBest.target.cost;
+  }
+  if (candidate.kindPriority !== currentBest.kindPriority) {
+    return candidate.kindPriority < currentBest.kindPriority;
+  }
+  return candidate.order < currentBest.order;
+}
+
+/**
+ * Computes pure, deterministic unlock milestone & progress view models for Settlement and Armory UIs.
+ */
+export function computeMetaMilestones(
+  state: MetaSaveData,
+  previousAsh?: number,
+): MetaUnlockMilestones {
+  const ash = clampInt(state.ash, 0, MAX_SAFE_META_INT);
+  const safePreviousAsh =
+    previousAsh !== undefined && Number.isFinite(previousAsh)
+      ? Math.min(ash, clampInt(previousAsh, 0, MAX_SAFE_META_INT))
+      : null;
+
+  const unlockedTurrets = new Set<TurretId>(state.unlockedTurretIds);
+  const unlockedCards = new Set<string>(state.unlockedCardIds);
+
+  let affordableCount = 0;
+  let newlyAffordableCount = 0;
+  const affordableTurretNames: string[] = [];
+
+  let bestLockedTurret: MilestoneCandidate | null = null;
+  let bestCheapest: MilestoneCandidate | null = null;
+
+  let unlockedTurretCount = 0;
+  for (let i = 0; i < META_TURRET_UNLOCKS.length; i += 1) {
+    const entry = META_TURRET_UNLOCKS[i]!;
+    if (unlockedTurrets.has(entry.id)) {
+      unlockedTurretCount += 1;
+      continue;
+    }
+    const def = TURRET_BY_ID[entry.id];
+    const cost = entry.cost;
+    const missingAsh = Math.max(0, cost - ash);
+    const progressRatio = cost > 0 ? clamp01(ash / cost) : 1;
+
+    if (cost <= ash) {
+      affordableCount += 1;
+      affordableTurretNames.push(def.name);
+      if (safePreviousAsh !== null && cost > safePreviousAsh) {
+        newlyAffordableCount += 1;
+      }
+    }
+
+    const candidate: MilestoneCandidate = {
+      target: {
+        kind: 'turret',
+        id: entry.id,
+        name: def.name,
+        subtitle: def.subtitle,
+        cost,
+        missingAsh,
+        progressRatio,
+      },
+      kindPriority: 0,
+      order: entry.order,
+    };
+    if (isBetterMilestoneCandidate(candidate, bestLockedTurret)) {
+      bestLockedTurret = candidate;
+    }
+    if (isBetterMilestoneCandidate(candidate, bestCheapest)) {
+      bestCheapest = candidate;
+    }
+  }
+
+  let unlockedCardCount = 0;
+  let totalUnlockableCardCount = 0;
+  for (let i = 0; i < META_CARD_UNLOCKS.length; i += 1) {
+    const entry = META_CARD_UNLOCKS[i]!;
+    if (entry.starter) {
+      continue;
+    }
+    const def = CARD_BY_ID[entry.id];
+    if (!def) {
+      continue;
+    }
+    totalUnlockableCardCount += 1;
+    if (unlockedCards.has(entry.id)) {
+      unlockedCardCount += 1;
+      continue;
+    }
+
+    const cost = entry.cost;
+    const missingAsh = Math.max(0, cost - ash);
+    const progressRatio = cost > 0 ? clamp01(ash / cost) : 1;
+
+    if (cost <= ash) {
+      affordableCount += 1;
+      if (safePreviousAsh !== null && cost > safePreviousAsh) {
+        newlyAffordableCount += 1;
+      }
+    }
+
+    const candidate: MilestoneCandidate = {
+      target: {
+        kind: 'card',
+        id: entry.id,
+        name: def.name,
+        subtitle: '规则卡',
+        cost,
+        missingAsh,
+        progressRatio,
+      },
+      kindPriority: 1,
+      order: entry.order,
+    };
+    if (isBetterMilestoneCandidate(candidate, bestCheapest)) {
+      bestCheapest = candidate;
+    }
+  }
+
+  let bonusLevelsEarned = 0;
+  let bonusLevelsTotal = 0;
+  for (let i = 0; i < META_BONUSES.length; i += 1) {
+    const def = META_BONUSES[i]!;
+    bonusLevelsTotal += def.maxLevel;
+    const rawLevel = state.bonusLevels[def.id];
+    const level = clampInt(rawLevel, 0, def.maxLevel);
+    bonusLevelsEarned += level;
+
+    const nextCost = getMetaBonusNextCost(def.id, level);
+    if (nextCost === null) {
+      continue;
+    }
+    const missingAsh = Math.max(0, nextCost - ash);
+    const progressRatio = nextCost > 0 ? clamp01(ash / nextCost) : 1;
+
+    if (nextCost <= ash) {
+      affordableCount += 1;
+      if (safePreviousAsh !== null && nextCost > safePreviousAsh) {
+        newlyAffordableCount += 1;
+      }
+    }
+
+    const candidate: MilestoneCandidate = {
+      target: {
+        kind: 'bonus',
+        id: def.id,
+        name: def.name,
+        subtitle: `Lv.${level + 1}`,
+        cost: nextCost,
+        missingAsh,
+        progressRatio,
+      },
+      kindPriority: 2,
+      order: i,
+    };
+    if (isBetterMilestoneCandidate(candidate, bestCheapest)) {
+      bestCheapest = candidate;
+    }
+  }
+
+  return {
+    affordableCount,
+    newlyAffordableCount,
+    affordableTurretNames,
+    nextLockedTurret: bestLockedTurret ? bestLockedTurret.target : null,
+    nextCheapestUnlock: bestCheapest ? bestCheapest.target : null,
+    unlockedTurretCount,
+    totalTurretCount: META_TURRET_UNLOCKS.length,
+    unlockedCardCount,
+    totalUnlockableCardCount,
+    bonusLevelsEarned,
+    bonusLevelsTotal,
   };
 }

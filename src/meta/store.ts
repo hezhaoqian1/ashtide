@@ -13,6 +13,7 @@ import {
   META_TURRET_UNLOCK_BY_ID,
   STARTER_TURRET_ID,
   calculateRunAshSettlement,
+  computeMetaMilestones,
   getMetaBonusNextCost,
   isValidTurretId,
   resolveUnlockedUpgradeCards,
@@ -34,9 +35,11 @@ import {
   type MetaCardCatalogEntry,
   type MetaCatalogSnapshot,
   type MetaLoadStatus,
+  type MetaOnboardingState,
   type MetaPurchaseFailureReason,
   type MetaPurchaseResult,
   type MetaSaveData,
+  type MetaSaveResult,
   type MetaStoreListener,
   type MetaTurretCatalogEntry,
   type ResolvedMetaSimOptions,
@@ -54,6 +57,7 @@ function cloneMetaSaveData(data: MetaSaveData): MetaSaveData {
     unlockedCardIds: [...data.unlockedCardIds],
     bonusLevels: { ...data.bonusLevels },
     stats: { ...data.stats },
+    onboarding: { ...data.onboarding },
   };
 }
 
@@ -74,6 +78,8 @@ export class MetaProgressionStore {
   private readonly storage: StorageLike | null;
   private state: MetaSaveData;
   private loadStatus: MetaLoadStatus;
+  private readError: string | null;
+  private lastSaveResult: MetaSaveResult;
   private readonly listeners = new Set<MetaStoreListener>();
 
   public constructor(storage?: StorageLike | null) {
@@ -81,6 +87,29 @@ export class MetaProgressionStore {
     const loaded = loadMetaSave(this.storage);
     this.state = loaded.data;
     this.loadStatus = loaded.status;
+    this.readError = loaded.readError ?? null;
+    if (loaded.readError !== undefined) {
+      this.lastSaveResult =
+        loaded.persistResult !== undefined && !loaded.persistResult.ok
+          ? loaded.persistResult
+          : {
+              ok: false,
+              error: loaded.readError,
+              primarySaved: false,
+              backupSaved: false,
+            };
+    } else if (loaded.persistResult !== undefined) {
+      this.lastSaveResult = loaded.persistResult;
+    } else if (this.storage === null) {
+      this.lastSaveResult = {
+        ok: false,
+        error: 'no_storage',
+        primarySaved: false,
+        backupSaved: false,
+      };
+    } else {
+      this.lastSaveResult = { ok: true };
+    }
   }
 
   public getState(): MetaSaveData {
@@ -89,6 +118,10 @@ export class MetaProgressionStore {
 
   public getLoadStatus(): MetaLoadStatus {
     return this.loadStatus;
+  }
+
+  public getLastSaveResult(): MetaSaveResult {
+    return { ...this.lastSaveResult };
   }
 
   public getCatalogSnapshot(): MetaCatalogSnapshot {
@@ -161,6 +194,8 @@ export class MetaProgressionStore {
       selectedTurretId: this.state.selectedTurretId,
       loadStatus: this.loadStatus,
       stats: { ...this.state.stats },
+      onboarding: { ...this.state.onboarding },
+      milestones: computeMetaMilestones(this.state),
       turrets,
       cards,
       bonuses,
@@ -237,11 +272,12 @@ export class MetaProgressionStore {
       return this.fail('insufficient_ash');
     }
 
-    this.state = {
+    const nextState: MetaSaveData = {
       ...this.state,
       ash: this.state.ash - unlockDef.cost,
       unlockedCardIds: [...this.state.unlockedCardIds, cardId],
     };
+    this.state = migrateAndSanitizeMetaSave(nextState);
     this.persistAndNotify();
     return {
       ok: true,
@@ -282,6 +318,51 @@ export class MetaProgressionStore {
       newAshBalance: this.state.ash,
       state: this.getState(),
     };
+  }
+
+  public markOnboardingProgress(patch: Partial<MetaOnboardingState>): MetaSaveData {
+    if (patch === null || typeof patch !== 'object') {
+      return this.getState();
+    }
+    const prev = this.state.onboarding;
+    const rawAimed = prev.aimed || patch.aimed === true;
+    const rawShiftedThrottle = prev.shiftedThrottle || patch.shiftedThrottle === true;
+    const rawPickedCard = prev.pickedCard || patch.pickedCard === true;
+    const completed =
+      prev.completed ||
+      patch.completed === true ||
+      (rawAimed && rawShiftedThrottle && rawPickedCard);
+    const aimed = completed || rawAimed;
+    const shiftedThrottle = completed || rawShiftedThrottle;
+    const pickedCard = completed || rawPickedCard;
+
+    if (
+      aimed === prev.aimed &&
+      shiftedThrottle === prev.shiftedThrottle &&
+      pickedCard === prev.pickedCard &&
+      completed === prev.completed
+    ) {
+      return this.getState();
+    }
+
+    this.state = {
+      ...this.state,
+      onboarding: {
+        completed,
+        aimed,
+        shiftedThrottle,
+        pickedCard,
+      },
+    };
+    this.persistAndNotify();
+    return this.getState();
+  }
+
+  public completeOnboarding(): MetaSaveData {
+    if (this.state.onboarding.completed) {
+      return this.getState();
+    }
+    return this.markOnboardingProgress({ completed: true });
   }
 
   public settleRun(
@@ -391,12 +472,31 @@ export class MetaProgressionStore {
     }
 
     const base = createDefaultMetaSaveData();
+    const overrideOnboarding =
+      overrides?.onboarding !== null &&
+      typeof overrides?.onboarding === 'object' &&
+      !Array.isArray(overrides.onboarding)
+        ? { ...base.onboarding, ...overrides.onboarding }
+        : base.onboarding;
     this.state = overrides
-      ? migrateAndSanitizeMetaSave({ ...base, ...overrides })
+      ? migrateAndSanitizeMetaSave({
+          ...base,
+          ...overrides,
+          onboarding: overrideOnboarding,
+        })
       : base;
+    this.readError = null;
     this.loadStatus = 'fresh';
+    this.lastSaveResult =
+      this.storage === null
+        ? { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false }
+        : { ok: true };
     if (overrides !== undefined) {
-      saveMetaSave(this.storage, this.state);
+      const result = saveMetaSave(this.storage, this.state);
+      this.lastSaveResult = result;
+      if (result.ok || result.primarySaved === true) {
+        this.loadStatus = 'ok';
+      }
     }
     this.notify();
     return this.getState();
@@ -413,7 +513,21 @@ export class MetaProgressionStore {
   }
 
   private persistAndNotify(): void {
-    saveMetaSave(this.storage, this.state);
+    if (this.readError !== null) {
+      this.lastSaveResult = {
+        ok: false,
+        error: this.readError,
+        primarySaved: false,
+        backupSaved: false,
+      };
+      this.notify();
+      return;
+    }
+    const result = saveMetaSave(this.storage, this.state);
+    this.lastSaveResult = result;
+    if (result.ok || result.primarySaved === true) {
+      this.loadStatus = 'ok';
+    }
     this.notify();
   }
 

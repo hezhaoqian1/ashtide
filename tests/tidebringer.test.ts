@@ -1658,18 +1658,21 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     spitter.y = DEFENSE_LINE_Y - 495;
     spitter.vy = 0;
 
-    // 2 ranged acid hits (2 * round(4 * 1.40) = 12 HP > 8% maxHp disciplined clean-clear cap) break tide-blood-surge
+    // Compute exact ranged acid hit count needed to exceed tide-blood-surge clean-clear hull loss cap
+    const perHitDamage = Math.max(1, Math.round(4 * state.cardMods.breachDamageMultiplier));
+    const cleanClearCap = state.maxHp * state.cardMods.cleanClearMaxHullLossRatio;
+    const hitsToBreakCleanClear = Math.floor(cleanClearCap / perHitDamage) + 1;
     let spitHitCount = 0;
-    for (let t = 0; t < 240 && spitHitCount < 2; t += 1) {
+    for (let t = 0; t < hitsToBreakCleanClear * 90 + 60 && spitHitCount < hitsToBreakCleanClear; t += 1) {
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       if (evs.some((e) => e.type === 'turret_hit')) {
         spitHitCount += 1;
       }
     }
-    expect(spitHitCount).toBe(2);
-    expect(state.hp).toBeLessThan(92);
-    expect(state.tideState.breachedInTide).toBe(2);
-    expect(state.tideState.hullLossInTide).toBeGreaterThan(8);
+    expect(spitHitCount).toBe(hitsToBreakCleanClear);
+    expect(state.hp).toBeLessThan(state.maxHp - cleanClearCap);
+    expect(state.tideState.breachedInTide).toBe(hitsToBreakCleanClear);
+    expect(state.tideState.hullLossInTide).toBeGreaterThan(cleanClearCap);
     // Spitter is still alive, so tideProgress must NOT prematurely jump to 1.0
     expect(state.ashers.length).toBe(1);
     expect(state.tideProgress).toBeLessThan(1);

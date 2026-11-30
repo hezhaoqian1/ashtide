@@ -39,6 +39,7 @@ interface HitFlashEntry {
 const RAPID_HIT_WINDOW_MS = 340;
 const RAPID_HIT_PEAK_SCALE = 0.14;
 const MAX_CONCURRENT_BRIGHT_FLASHES = 8;
+const MAX_ENTRY_POOL_SIZE = 256;
 
 const INACTIVE_FLASH_STATE: HitFlashState = {
   active: false,
@@ -52,15 +53,51 @@ const INACTIVE_FLASH_STATE: HitFlashState = {
 export class HitFlashController {
   private config: HitFlashConfig;
   private readonly entries = new Map<string, HitFlashEntry>();
+  private readonly entryPool: HitFlashEntry[] = [];
   private readonly lastTriggerMs = new Map<string, number>();
   private readonly lastBrightFlashMs = new Map<string, number>();
   // Fixed 8-slot circular timestamp window capping horde-wide bright flash starts to <= 8 per 340ms
   private readonly globalBrightTimes = new Float64Array(MAX_CONCURRENT_BRIGHT_FLASHES).fill(-1e9);
   private globalBrightCursor = 0;
+  private brightActiveCount = 0;
+  private activeUpdateDt = 0;
   private clockMs = 0;
+
+  private readonly advanceEntry = (entry: HitFlashEntry, targetId: string): void => {
+    entry.elapsedMs += this.activeUpdateDt;
+    if (entry.elapsedMs >= entry.durationMs) {
+      if (entry.peakScale > 0.5 && this.brightActiveCount > 0) {
+        this.brightActiveCount -= 1;
+      }
+      this.entries.delete(targetId);
+      this.releaseEntry(entry);
+    }
+  };
+
+  private readonly pruneLastTrigger = (triggerTime: number, targetId: string): void => {
+    if (this.clockMs - triggerTime >= RAPID_HIT_WINDOW_MS && !this.entries.has(targetId)) {
+      this.lastTriggerMs.delete(targetId);
+    }
+  };
+
+  private readonly pruneLastBright = (brightTime: number, targetId: string): void => {
+    if (this.clockMs - brightTime >= RAPID_HIT_WINDOW_MS && !this.entries.has(targetId)) {
+      this.lastBrightFlashMs.delete(targetId);
+    }
+  };
+
+  private readonly recycleEntry = (entry: HitFlashEntry): void => {
+    this.releaseEntry(entry);
+  };
 
   constructor(config?: Partial<HitFlashConfig>) {
     this.config = normalizeFeelConfig({ hitFlash: config }, DEFAULT_FEEL_CONFIG).hitFlash;
+  }
+
+  private releaseEntry(entry: HitFlashEntry): void {
+    if (this.entryPool.length < MAX_ENTRY_POOL_SIZE) {
+      this.entryPool.push(entry);
+    }
   }
 
   setConfig(config: Partial<HitFlashConfig>): void {
@@ -93,17 +130,12 @@ export class HitFlashController {
       this.clockMs - prevBright < RAPID_HIT_WINDOW_MS;
     let hordeBrightSaturated = false;
     if (!isSameFrame && !isRapidRepeat) {
-      if (this.entries.size >= MAX_CONCURRENT_BRIGHT_FLASHES) {
-        let brightCount = 0;
-        for (const activeEntry of this.entries.values()) {
-          if (activeEntry !== existing && activeEntry.peakScale > 0.5) {
-            brightCount += 1;
-            if (brightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
-              hordeBrightSaturated = true;
-              break;
-            }
-          }
-        }
+      const otherBrightCount =
+        existing !== undefined && existing.peakScale > 0.5
+          ? this.brightActiveCount - 1
+          : this.brightActiveCount;
+      if (otherBrightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
+        hordeBrightSaturated = true;
       }
       if (!hordeBrightSaturated) {
         let recentGlobalBright = 0;
@@ -131,25 +163,50 @@ export class HitFlashController {
       this.globalBrightCursor = (this.globalBrightCursor + 1) % MAX_CONCURRENT_BRIGHT_FLASHES;
     }
     if (existing !== undefined) {
+      const wasBright = existing.peakScale > 0.5;
+      const nowBright = peakScale > 0.5;
+      if (wasBright !== nowBright) {
+        this.brightActiveCount += nowBright ? 1 : -1;
+      }
       existing.elapsedMs = 0;
       existing.durationMs = durationMs;
       existing.isHardHit = isHardHit;
       existing.peakScale = peakScale;
       existing.suppressedStrobe = suppressedStrobe;
     } else {
-      this.entries.set(targetId, {
-        elapsedMs: 0,
-        durationMs,
-        isHardHit,
-        peakScale,
-        suppressedStrobe,
-      });
+      const pooled = this.entryPool.pop();
+      if (pooled !== undefined) {
+        pooled.elapsedMs = 0;
+        pooled.durationMs = durationMs;
+        pooled.isHardHit = isHardHit;
+        pooled.peakScale = peakScale;
+        pooled.suppressedStrobe = suppressedStrobe;
+        this.entries.set(targetId, pooled);
+      } else {
+        this.entries.set(targetId, {
+          elapsedMs: 0,
+          durationMs,
+          isHardHit,
+          peakScale,
+          suppressedStrobe,
+        });
+      }
+      if (peakScale > 0.5) {
+        this.brightActiveCount += 1;
+      }
     }
     return durationMs;
   }
 
   clearTarget(targetId: string): void {
-    this.entries.delete(targetId);
+    const existing = this.entries.get(targetId);
+    if (existing !== undefined) {
+      if (existing.peakScale > 0.5 && this.brightActiveCount > 0) {
+        this.brightActiveCount -= 1;
+      }
+      this.entries.delete(targetId);
+      this.releaseEntry(existing);
+    }
     this.lastTriggerMs.delete(targetId);
     this.lastBrightFlashMs.delete(targetId);
   }
@@ -160,25 +217,15 @@ export class HitFlashController {
       return;
     }
     this.clockMs += dt;
-    for (const [targetId, entry] of this.entries) {
-      entry.elapsedMs += dt;
-      if (entry.elapsedMs >= entry.durationMs) {
-        this.entries.delete(targetId);
-      }
+    this.activeUpdateDt = dt;
+    if (this.entries.size > 0) {
+      this.entries.forEach(this.advanceEntry);
     }
     if (this.lastTriggerMs.size > 0) {
-      for (const [targetId, triggerTime] of this.lastTriggerMs) {
-        if (this.clockMs - triggerTime >= RAPID_HIT_WINDOW_MS && !this.entries.has(targetId)) {
-          this.lastTriggerMs.delete(targetId);
-        }
-      }
+      this.lastTriggerMs.forEach(this.pruneLastTrigger);
     }
     if (this.lastBrightFlashMs.size > 0) {
-      for (const [targetId, brightTime] of this.lastBrightFlashMs) {
-        if (this.clockMs - brightTime >= RAPID_HIT_WINDOW_MS && !this.entries.has(targetId)) {
-          this.lastBrightFlashMs.delete(targetId);
-        }
-      }
+      this.lastBrightFlashMs.forEach(this.pruneLastBright);
     }
   }
 
@@ -235,7 +282,11 @@ export class HitFlashController {
   }
 
   reset(): void {
-    this.entries.clear();
+    if (this.entries.size > 0) {
+      this.entries.forEach(this.recycleEntry);
+      this.entries.clear();
+    }
+    this.brightActiveCount = 0;
     this.lastTriggerMs.clear();
     this.lastBrightFlashMs.clear();
     this.globalBrightTimes.fill(-1e9);

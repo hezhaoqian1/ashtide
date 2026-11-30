@@ -151,9 +151,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     expect(state.enableUpgrades).toBe(true);
     expect(UPGRADE_POOL).toBe(UPGRADE_CARDS);
-    expect(UPGRADE_POOL.length).toBeGreaterThanOrEqual(15);
-    expect(IMPLEMENTED_UPGRADE_CARDS.length).toBe(15);
-    expect(IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(15);
+    expect(UPGRADE_POOL.length).toBe(20);
+    expect(IMPLEMENTED_UPGRADE_CARDS.length).toBe(20);
+    expect(IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(20);
     expect(IMPLEMENTED_UPGRADE_CARD_IDS).toEqual(IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
 
     // Step until tide_clear fires -> must enter short intermission pause first, NOT upgrade immediately
@@ -738,7 +738,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effectiveArmor));
     const unshreddedDamage =
       blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100));
-    expect(expectedArmoredDamage).toBeGreaterThan(unshreddedDamage + 35);
+    expect(expectedArmoredDamage).toBeGreaterThan(unshreddedDamage * 1.5);
     expect(nearArmored.hp).toBeCloseTo(500 - expectedArmoredDamage, 3);
     expect(nearArmored.y).toBeCloseTo(700 - expectedWorldKnockback, 3);
 
@@ -976,22 +976,63 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(state.upgradeChoices.length).toBe(3);
   });
 
-  it('transitions smoothly through intermission after all 15 cards are exhausted (with empty fieldTunings) and enforces custom upgradeCards draftPolicy', () => {
+  it('transitions smoothly through intermission after all 20 cards are exhausted (with empty fieldTunings) and enforces custom upgradeCards draftPolicy', () => {
     const fastProvider = makeCustomTideProvider(
       { ...DEFAULT_ASHER_SPEC, maxHp: 20, speed: 120, reward: 10 },
       { count: 1, startDelayTicks: 0, laneX: [TURRET_X], intermissionTicks: 12 },
     );
 
+    // Compute exact maximum mutually-compatible picks from IMPLEMENTED_UPGRADE_CARDS (honoring excludedTurrets & exclusiveGroup)
+    const seenGroups = new Set<string>();
+    let expectedMaxDrafts = 0;
+    for (const card of IMPLEMENTED_UPGRADE_CARDS) {
+      if (card.draftPolicy.excludedTurrets?.some((tid) => tid === DEFAULT_TURRET_SPEC.id)) {
+        continue;
+      }
+      const group = card.draftPolicy.exclusiveGroup;
+      if (group !== undefined) {
+        if (!seenGroups.has(group)) {
+          seenGroups.add(group);
+          expectedMaxDrafts += 1;
+        }
+      } else {
+        expectedMaxDrafts += card.draftPolicy.maxStacks;
+      }
+    }
+    const totalTides = expectedMaxDrafts + 2;
+
     const state = createSimState(2601, {
-      totalTides: 17,
-      turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, damage: 45, critChance: 0 },
+      totalTides,
+      maxHp: 600,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 240,
+        pierce: 3,
+        heatPerShot: 1,
+        critChance: 0,
+      },
       tideProvider: fastProvider,
       fieldTunings: [],
     });
 
-    // Clear Tides 1..15 and pick all 15 implemented rule cards (with empty fieldTunings, every tide falls back to rule_card)
-    for (let expectedTide = 1; expectedTide <= 15; expectedTide += 1) {
-      advanceUntilPhase(state, 'upgrade', 400);
+    const stepAiming = (): readonly SimEvent[] => {
+      const engageable = state.ashers
+        .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y)
+        .sort((a, b) => b.y - a.y || a.id - b.id);
+      const target = engageable[0];
+      return stepSim(state, {
+        aimX: target ? target.x : TURRET_X,
+        aimY: target ? target.y : 120,
+        holdFire: target !== undefined && state.turret.heat < 80,
+      });
+    };
+
+    // Clear Tides 1..expectedMaxDrafts and pick all mutually-compatible implemented rule cards (with empty fieldTunings, every tide falls back to rule_card)
+    for (let expectedTide = 1; expectedTide <= expectedMaxDrafts; expectedTide += 1) {
+      for (let t = 0; t < 2400 && state.phase !== 'upgrade'; t += 1) {
+        stepAiming();
+      }
       expect(state.phase).toBe('upgrade');
       expect(state.tide).toBe(expectedTide);
       expect(state.upgradeChoices.length).toBeGreaterThanOrEqual(1);
@@ -1000,15 +1041,15 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       expect(state.tide).toBe(expectedTide + 1);
     }
 
-    expect(state.appliedUpgrades.length).toBe(15);
+    expect(state.appliedUpgrades.length).toBe(expectedMaxDrafts);
     expect(countEligibleUpgrades(state)).toBe(0);
     expect(rollUpgradeChoices(state, 3)).toEqual([]);
 
-    // Clear Tide 16 with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into Tide 17 -> victory
+    // Clear next tide with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into final tide -> victory
     let sawNormalIntermission = false;
     let sawExtraUpgrade = false;
-    for (let t = 0; t < 800 && state.phase !== 'victory'; t += 1) {
-      const evs = stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: true });
+    for (let t = 0; t < 4000 && state.phase !== 'victory'; t += 1) {
+      const evs = stepAiming();
       if (state.phase === 'intermission' && !state.tideState.pendingUpgradeAfterClear) {
         sawNormalIntermission = true;
       }
@@ -1019,7 +1060,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(sawNormalIntermission).toBe(true);
     expect(sawExtraUpgrade).toBe(false);
     expect(state.phase).toBe('victory');
-    expect(state.tide).toBe(17);
+    expect(state.tide).toBe(totalTides);
 
     // Custom upgradeCards pool: respects minTide (aligned to upcomingTide = state.tide + 1), excludedTurrets, and exclusiveGroup
     const customCards: readonly UpgradeCardDef[] = [
@@ -1301,6 +1342,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     // Every single one of the CardModifiers fields must affect hashSimState
     const cardModKeys: ReadonlyArray<keyof CardModifiers> = [
       'killOverheatCutSec',
+      'killOverheatMaxLockCutRatio',
+      'killHeatRefundMaxPerSec',
+      'killHeatRefundBudget',
       'missingHpFireRatePer10Pct',
       'missingHpHeatPer10Pct',
       'tideRepairMultiplier',
@@ -1316,6 +1360,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'spawnRateMultiplier',
       'enemySpeedMultiplier',
       'breachDamageMultiplier',
+      'cleanClearMaxHullLossRatio',
       'cleanClearArmorShredBonus',
       'cleanClearDamageBonus',
       'cleanClearExtraDraftChoices',
@@ -1358,8 +1403,39 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'longRangeNearThreshold',
       'longRangeNearDamageMult',
       'spawnWidthMultiplier',
+      'aegisRechargeSec',
+      'aegisReady',
+      'aegisCooldownTicks',
+      'maxHpMultiplier',
+      'counterSalvoShots',
+      'counterSalvoHeatRefund',
+      'counterSalvoFireStaggerSec',
+      'counterSalvoDamageMult',
+      'counterSalvoCooldownSec',
+      'counterSalvoCooldownTicks',
+      'hasManualVentBarrier',
+      'ventBarrierMinPeakHeat',
+      'ventBarrierCoolTargetHeat',
+      'ventBarrierGrant',
+      'ventBarrierMax',
+      'ventBarrierOverheatSelfDamage',
+      'ventBarrierHp',
+      'ventBarrierArmed',
+      'salvageExtraArmoredPerTide',
+      'salvageMinExtraTide',
+      'salvagePulseRadius',
+      'salvageNearbyShieldStripRatio',
+      'salvageHullHealOnBreak',
+      'splitterExtraOffspring',
+      'splitterExtraPerTide',
+      'splitterMinExtraTide',
+      'offspringCritChancePerKill',
+      'offspringCritMultPerKill',
+      'offspringMaxStacksPerTide',
+      'offspringHarvestStacks',
     ];
-    expect(cardModKeys.length).toBe(58);
+    expect(cardModKeys.length).toBe(Object.keys(base.cardMods).length);
+    expect(cardModKeys.length).toBe(92);
     for (const key of cardModKeys) {
       mutateAndCompare((s) => {
         const current = s.cardMods[key];
@@ -1466,8 +1542,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       },
     });
     brokenTurretState.tide = 4;
+    const appliedExclusiveGroups = new Set<string>();
     for (const card of IMPLEMENTED_UPGRADE_CARDS) {
-      expect(applyUpgradeCard(brokenTurretState, card.id)).toBe(true);
+      const group = card.draftPolicy.exclusiveGroup;
+      const shouldApply = group === undefined || !appliedExclusiveGroups.has(group);
+      expect(applyUpgradeCard(brokenTurretState, card.id)).toBe(shouldApply);
+      if (shouldApply && group !== undefined) {
+        appliedExclusiveGroups.add(group);
+      }
     }
     for (const tuning of FIELD_TUNINGS) {
       expect(applyFieldTuning(brokenTurretState, tuning.id)).toBe(true);
@@ -2071,13 +2153,21 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     } => {
       const state = createSimState(seed, {
         totalTides: 20,
-        turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, damage: 60, critChance: 0 },
+        maxHp: 500,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0,
+          damage: 240,
+          pierce: 3,
+          heatPerShot: 1,
+          critChance: 0,
+        },
         tideProvider: fastProvider,
       });
       const draftKindsByClearedTide = new Map<number, TideDraftKind>();
       const choiceCountsByClearedTide = new Map<number, number>();
 
-      for (let t = 0; t < 4000 && state.phase !== 'victory' && state.phase !== 'defeat'; t += 1) {
+      for (let t = 0; t < 20_000 && state.phase !== 'victory' && state.phase !== 'defeat'; t += 1) {
         if (state.phase === 'upgrade') {
           expect(state.activeDraftKind).not.toBeNull();
           draftKindsByClearedTide.set(state.tide, state.activeDraftKind!);
@@ -2094,7 +2184,15 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
           expect(picked?.draftKind).toBe(draftKindsByClearedTide.get(state.tide - 1));
           expect(state.activeDraftKind).toBeNull();
         } else {
-          stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: true });
+          const engageable = state.ashers
+            .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y)
+            .sort((a, b) => b.y - a.y || a.id - b.id);
+          const target = engageable[0];
+          stepSim(state, {
+            aimX: target ? target.x : TURRET_X,
+            aimY: target ? target.y : 120,
+            holdFire: target !== undefined && state.turret.heat < 80,
+          });
         }
       }
 
@@ -2686,10 +2784,27 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(afterSlagCap.length).toBe(4);
     expect(afterSlagCap.some((c) => c.id === 'tuning-slag-coating')).toBe(false);
 
-    // Unlimited tunings (hull-patch, bulkhead-brace) keep stacking cleanly past 5
+    // Respect bulkhead-brace maxStacks dynamically (capped when maxStacks is set, unlimited otherwise)
+    const braceMaxStacks = FIELD_TUNING_BY_ID['tuning-bulkhead-brace']?.maxStacks;
+    if (braceMaxStacks !== undefined) {
+      for (let i = 1; i <= braceMaxStacks; i += 1) {
+        expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(true);
+        expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(i);
+      }
+      expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(false);
+      expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(braceMaxStacks);
+    } else {
+      for (let i = 1; i <= 6; i += 1) {
+        expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(true);
+        expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(i);
+      }
+    }
+
+    // Unlimited tuning (hull-patch) keeps stacking cleanly past 5 while damaged
     for (let i = 1; i <= 6; i += 1) {
-      expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(true);
-      expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(i);
+      state.hp = Math.min(state.hp, state.maxHp - 1);
+      expect(applyFieldTuning(state, 'tuning-hull-patch')).toBe(true);
+      expect(getOwnedTuningCount(state, 'tuning-hull-patch')).toBe(i);
     }
 
     // 3. Rule card minTide strictly aligned to upcomingTide = state.tide + 1 (matching src/data/draft.ts)

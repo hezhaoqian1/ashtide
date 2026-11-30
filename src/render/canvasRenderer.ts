@@ -38,12 +38,175 @@ const CANVAS_ZERO_SHAKE: MutableShakeSample = {
 
 const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
 
+const ROAD_SCRATCH: {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  orientation: 'vertical' | 'horizontal' | undefined;
+} = {
+  left: 0,
+  right: 0,
+  top: 0,
+  bottom: 0,
+  orientation: undefined,
+};
+
+const ROAD_CENTER_DASH = [28, 26];
+const DEFENSE_LINE_DASH = [10, 8];
+const AIM_SIGHTLINE_DASH = [7, 9];
+const EMPTY_DASH: number[] = [];
+const EMPTY_PENDING_SLASHES: readonly PendingImpactSlash[] = [];
+
+const MUTED_PROJ_CORE = '#D4A56A';
+const MUTED_PROJ_CRIT = '#D9B254';
+const MUTED_PROJ_OVERPEN = '#8AB8CE';
+const MUTED_BOOMERANG_FILL = '#AAB2BE';
+const MUTED_OVERPEN_TRAIL = '#8FA8BE';
+const MUTED_HIT_SPARK = '#D99226';
+
+const HEX_DIGITS = '0123456789ABCDEF';
+
+function channelToHex2(value: number): string {
+  const clamped = value <= 0 ? 0 : value >= 255 ? 255 : Math.round(value);
+  return HEX_DIGITS.charAt(clamped >> 4) + HEX_DIGITS.charAt(clamped & 0x0f);
+}
+
+function lerpHexRgb(
+  r0: number,
+  g0: number,
+  b0: number,
+  r1: number,
+  g1: number,
+  b1: number,
+  t: number,
+): string {
+  return (
+    '#' +
+    channelToHex2(r0 + (r1 - r0) * t) +
+    channelToHex2(g0 + (g1 - g0) * t) +
+    channelToHex2(b0 + (b1 - b0) * t)
+  );
+}
+
+function lerpCustomHexFromRgb(
+  r0: number,
+  g0: number,
+  b0: number,
+  targetHex: string,
+  t: number,
+): string {
+  if (targetHex.length !== 7 || targetHex.charCodeAt(0) !== 35) {
+    return targetHex;
+  }
+  const r1 = Number.parseInt(targetHex.slice(1, 3), 16);
+  const g1 = Number.parseInt(targetHex.slice(3, 5), 16);
+  const b1 = Number.parseInt(targetHex.slice(5, 7), 16);
+  if (!Number.isFinite(r1) || !Number.isFinite(g1) || !Number.isFinite(b1)) {
+    return targetHex;
+  }
+  return lerpHexRgb(r0, g0, b0, r1, g1, b1, t);
+}
+
+interface FlashPaletteCache {
+  intensity: number;
+  projCore: string;
+  projCrit: string;
+  projOverPen: string;
+  projBoomerangFill: string;
+  overPenTrailCore: string;
+  sparkNormal: string;
+  sparkCrit: string;
+  sparkEmber: string;
+  sparkArmored: string;
+}
+
+const FLASH_PALETTE_CACHE: FlashPaletteCache = {
+  intensity: -1,
+  projCore: PALETTE.projectile.core,
+  projCrit: PALETTE.damageNumber.crit,
+  projOverPen: PALETTE.projectile.overPen,
+  projBoomerangFill: PALETTE.enemies.rusher.rim,
+  overPenTrailCore: PALETTE.projectile.core,
+  sparkNormal: PALETTE.projectile.core,
+  sparkCrit: PALETTE.damageNumber.crit,
+  sparkEmber: PALETTE.projectile.ember,
+  sparkArmored: PALETTE.damageNumber.armored,
+};
+
+function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
+  if (FLASH_PALETTE_CACHE.intensity === flashIntensity) {
+    return FLASH_PALETTE_CACHE;
+  }
+  FLASH_PALETTE_CACHE.intensity = flashIntensity;
+  if (flashIntensity <= 0) {
+    FLASH_PALETTE_CACHE.projCore = MUTED_PROJ_CORE;
+    FLASH_PALETTE_CACHE.projCrit = MUTED_PROJ_CRIT;
+    FLASH_PALETTE_CACHE.projOverPen = MUTED_PROJ_OVERPEN;
+    FLASH_PALETTE_CACHE.projBoomerangFill = MUTED_BOOMERANG_FILL;
+    FLASH_PALETTE_CACHE.overPenTrailCore = MUTED_OVERPEN_TRAIL;
+    FLASH_PALETTE_CACHE.sparkNormal = MUTED_HIT_SPARK;
+    FLASH_PALETTE_CACHE.sparkCrit = MUTED_HIT_SPARK;
+    FLASH_PALETTE_CACHE.sparkEmber = MUTED_HIT_SPARK;
+    FLASH_PALETTE_CACHE.sparkArmored = MUTED_HIT_SPARK;
+  } else if (flashIntensity >= 1) {
+    FLASH_PALETTE_CACHE.projCore = PALETTE.projectile.core;
+    FLASH_PALETTE_CACHE.projCrit = PALETTE.damageNumber.crit;
+    FLASH_PALETTE_CACHE.projOverPen = PALETTE.projectile.overPen;
+    FLASH_PALETTE_CACHE.projBoomerangFill = PALETTE.enemies.rusher.rim;
+    FLASH_PALETTE_CACHE.overPenTrailCore = PALETTE.projectile.core;
+    FLASH_PALETTE_CACHE.sparkNormal = PALETTE.projectile.core;
+    FLASH_PALETTE_CACHE.sparkCrit = PALETTE.damageNumber.crit;
+    FLASH_PALETTE_CACHE.sparkEmber = PALETTE.projectile.ember;
+    FLASH_PALETTE_CACHE.sparkArmored = PALETTE.damageNumber.armored;
+  } else {
+    FLASH_PALETTE_CACHE.projCore = lerpHexRgb(212, 165, 106, 255, 247, 230, flashIntensity);
+    FLASH_PALETTE_CACHE.projCrit = lerpHexRgb(217, 178, 84, 255, 245, 192, flashIntensity);
+    FLASH_PALETTE_CACHE.projOverPen = lerpHexRgb(138, 184, 206, 216, 243, 255, flashIntensity);
+    FLASH_PALETTE_CACHE.projBoomerangFill = lerpHexRgb(170, 178, 190, 216, 220, 226, flashIntensity);
+    FLASH_PALETTE_CACHE.overPenTrailCore = lerpHexRgb(143, 168, 190, 255, 247, 230, flashIntensity);
+    FLASH_PALETTE_CACHE.sparkNormal = lerpHexRgb(217, 146, 38, 255, 247, 230, flashIntensity);
+    FLASH_PALETTE_CACHE.sparkCrit = lerpHexRgb(217, 146, 38, 255, 245, 192, flashIntensity);
+    FLASH_PALETTE_CACHE.sparkEmber = lerpHexRgb(217, 146, 38, 242, 166, 73, flashIntensity);
+    FLASH_PALETTE_CACHE.sparkArmored = lerpHexRgb(217, 146, 38, 159, 176, 194, flashIntensity);
+  }
+  return FLASH_PALETTE_CACHE;
+}
+
+function resolveHitSparkColor(
+  rawColor: string,
+  flashIntensity: number,
+  colors: FlashPaletteCache,
+): string {
+  if (flashIntensity <= 0) {
+    return MUTED_HIT_SPARK;
+  }
+  if (flashIntensity >= 1) {
+    return rawColor;
+  }
+  if (rawColor === PALETTE.projectile.core) {
+    return colors.sparkNormal;
+  }
+  if (rawColor === PALETTE.damageNumber.crit) {
+    return colors.sparkCrit;
+  }
+  if (rawColor === PALETTE.projectile.ember) {
+    return colors.sparkEmber;
+  }
+  if (rawColor === PALETTE.damageNumber.armored) {
+    return colors.sparkArmored;
+  }
+  return lerpCustomHexFromRgb(217, 146, 38, rawColor, flashIntensity);
+}
+
 export interface RenderCanvasOptions {
   readonly showMinimalHud?: boolean | undefined;
   readonly showAimReticle?: boolean | undefined;
   readonly showEnemyBars?: boolean | undefined;
   readonly shakeOverride?: ShakeSample | undefined;
 }
+
+const EMPTY_RENDER_OPTIONS: RenderCanvasOptions = {};
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
@@ -58,13 +221,12 @@ function sanitizeRoad(
   const rawRight = finiteOr(road.right, width);
   const rawTop = finiteOr(road.top, 0);
   const rawBottom = finiteOr(road.bottom, height);
-  const left = Math.min(rawLeft, rawRight);
-  const right = Math.max(rawLeft, rawRight);
-  const top = Math.min(rawTop, rawBottom);
-  const bottom = Math.max(rawTop, rawBottom);
-  return road.orientation !== undefined
-    ? { left, right, top, bottom, orientation: road.orientation }
-    : { left, right, top, bottom };
+  ROAD_SCRATCH.left = Math.min(rawLeft, rawRight);
+  ROAD_SCRATCH.right = Math.max(rawLeft, rawRight);
+  ROAD_SCRATCH.top = Math.min(rawTop, rawBottom);
+  ROAD_SCRATCH.bottom = Math.max(rawTop, rawBottom);
+  ROAD_SCRATCH.orientation = road.orientation;
+  return ROAD_SCRATCH;
 }
 
 function hash01(seed: number): number {
@@ -253,7 +415,7 @@ function drawRoadEnvironment(
 
     ctx.globalAlpha = 0.58;
     ctx.lineWidth = 3.5;
-    ctx.setLineDash([28, 26]);
+    ctx.setLineDash(ROAD_CENTER_DASH);
     const midY = (road.top + road.bottom) * 0.5;
     ctx.beginPath();
     ctx.moveTo(road.left + 12, midY);
@@ -269,20 +431,20 @@ function drawRoadEnvironment(
 
     ctx.globalAlpha = 0.58;
     ctx.lineWidth = 3.5;
-    ctx.setLineDash([28, 26]);
+    ctx.setLineDash(ROAD_CENTER_DASH);
     const midX = (road.left + road.right) * 0.5;
     ctx.beginPath();
     ctx.moveTo(midX, road.top + 12);
     ctx.lineTo(midX, road.bottom - 12);
     ctx.stroke();
   }
-  ctx.setLineDash([]);
+  ctx.setLineDash(EMPTY_DASH);
 
   // Fortified defense threshold line near turret
   ctx.globalAlpha = 0.3;
   ctx.lineWidth = 2;
   ctx.strokeStyle = PALETTE.turret.trim;
-  ctx.setLineDash([10, 8]);
+  ctx.setLineDash(DEFENSE_LINE_DASH);
   ctx.beginPath();
   if (isHorizontal) {
     const safeTurretX = finiteOr(turret.x, road.left + 80);
@@ -296,7 +458,7 @@ function drawRoadEnvironment(
     ctx.lineTo(road.right - 10, lineY);
   }
   ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.setLineDash(EMPTY_DASH);
   ctx.restore();
   ctx.restore();
 }
@@ -321,13 +483,31 @@ function drawAimSightline(
   // WCAG 1.4.11: #D9CBB5 @ 0.50 over #25282D asphalt = 3.45:1 (>= 3.0:1)
   ctx.globalAlpha = 0.5;
   ctx.lineWidth = 1.5;
-  ctx.setLineDash([7, 9]);
+  ctx.setLineDash(AIM_SIGHTLINE_DASH);
   ctx.beginPath();
   ctx.moveTo(startX, startY);
   ctx.lineTo(endX, endY);
   ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.setLineDash(EMPTY_DASH);
   ctx.restore();
+}
+
+function traceReticleCrosshair(
+  ctx: CanvasRenderingContext2D,
+  rx: number,
+  ry: number,
+  arm: number,
+  gap: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(rx - arm, ry);
+  ctx.lineTo(rx - gap, ry);
+  ctx.moveTo(rx + gap, ry);
+  ctx.lineTo(rx + arm, ry);
+  ctx.moveTo(rx, ry - arm);
+  ctx.lineTo(rx, ry - gap);
+  ctx.moveTo(rx, ry + gap);
+  ctx.lineTo(rx, ry + arm);
 }
 
 function drawAimReticle(
@@ -346,31 +526,19 @@ function drawAimReticle(
   const arm = 10;
   const gap = 4.5;
 
-  const traceCrosshair = (): void => {
-    ctx.beginPath();
-    ctx.moveTo(rx - arm, ry);
-    ctx.lineTo(rx - gap, ry);
-    ctx.moveTo(rx + gap, ry);
-    ctx.lineTo(rx + arm, ry);
-    ctx.moveTo(rx, ry - arm);
-    ctx.lineTo(rx, ry - gap);
-    ctx.moveTo(rx, ry + gap);
-    ctx.lineTo(rx, ry + arm);
-  };
-
   ctx.save();
   ctx.lineCap = 'round';
   // 1.5px dark #101215 outline so reticle stays readable over pure #FFFDF7 hit flash
   ctx.strokeStyle = PALETTE.damageNumber.stroke;
   ctx.lineWidth = 3.2;
   ctx.globalAlpha = 0.78;
-  traceCrosshair();
+  traceReticleCrosshair(ctx, rx, ry, arm, gap);
   ctx.stroke();
 
   ctx.strokeStyle = PALETTE.turret.sight;
   ctx.lineWidth = 1.6;
   ctx.globalAlpha = 0.92;
-  traceCrosshair();
+  traceReticleCrosshair(ctx, rx, ry, arm, gap);
   ctx.stroke();
   ctx.restore();
 }
@@ -519,19 +687,25 @@ function drawEnemyDetails(
       ctx.closePath();
       ctx.fill();
 
-      // Corner rivets
+      // Corner rivets (direct inline calls: zero per-enemy array/tuple allocations)
+      const rivetR = Math.max(1.5, r * 0.085);
+      const rivetFrontX = r * 0.56;
+      const rivetFrontY = r * 0.32;
+      const rivetBackX = -r * 0.46;
+      const rivetBackY = r * 0.52;
       ctx.fillStyle = palette.rim;
-      const rivets: readonly (readonly [number, number])[] = [
-        [r * 0.56, -r * 0.32],
-        [r * 0.56, r * 0.32],
-        [-r * 0.46, -r * 0.52],
-        [-r * 0.46, r * 0.52],
-      ];
-      for (const [rx, ry] of rivets) {
-        ctx.beginPath();
-        ctx.arc(rx, ry, Math.max(1.5, r * 0.085), 0, Math.PI * 2);
-        ctx.fill();
-      }
+      ctx.beginPath();
+      ctx.arc(rivetFrontX, -rivetFrontY, rivetR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(rivetFrontX, rivetFrontY, rivetR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(rivetBackX, -rivetBackY, rivetR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(rivetBackX, rivetBackY, rivetR, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
     case 'splitter': {
@@ -932,7 +1106,16 @@ function drawTurret(
 function drawProjectiles(
   ctx: CanvasRenderingContext2D,
   projectiles: readonly RenderProjectileSnapshot[],
+  flashIntensity = 1,
 ): void {
+  const safeFlashIntensity = clamp01(flashIntensity);
+  const colors = syncFlashPaletteCache(safeFlashIntensity);
+  const overPenStreakAlpha = 0.72 + 0.13 * safeFlashIntensity;
+  const coreAlpha = 0.88 + 0.12 * safeFlashIntensity;
+  const critAlpha = 0.9 + 0.1 * safeFlashIntensity;
+  const overPenEdgeAlpha = 0.9 + 0.1 * safeFlashIntensity;
+  const boomerangFillAlpha = 0.92 + 0.08 * safeFlashIntensity;
+
   ctx.save();
   ctx.lineCap = 'round';
 
@@ -949,10 +1132,15 @@ function drawProjectiles(
 
     // Tracer streak
     const isLance = proj.weaponId === 'pierce_lance';
-    ctx.strokeStyle =
-      isOverPen || isLance ? PALETTE.projectile.overPen : PALETTE.projectile.ember;
+    const useOverPenStreak = isOverPen || isLance;
+    ctx.strokeStyle = useOverPenStreak ? colors.projOverPen : PALETTE.projectile.ember;
     ctx.lineWidth = isOverPen ? r * 1.35 : isLance ? r * 0.95 : r * 1.15;
-    ctx.globalAlpha = proj.weaponId === 'boomerang_blade' ? 0.3 : 0.85;
+    ctx.globalAlpha =
+      proj.weaponId === 'boomerang_blade'
+        ? 0.3
+        : useOverPenStreak
+          ? overPenStreakAlpha
+          : 0.85;
     ctx.beginPath();
     ctx.moveTo(prevX, prevY);
     ctx.lineTo(px, py);
@@ -967,8 +1155,8 @@ function drawProjectiles(
     if (proj.weaponId === 'boomerang_blade') {
       const spin = (px + py) * 0.08;
       ctx.rotate(spin);
-      ctx.fillStyle = PALETTE.enemies.rusher.rim;
-      ctx.strokeStyle = isOverPen ? PALETTE.projectile.overPen : PALETTE.projectile.core;
+      ctx.fillStyle = colors.projBoomerangFill;
+      ctx.strokeStyle = isOverPen ? colors.projOverPen : colors.projCore;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(r * 1.9, 0);
@@ -976,7 +1164,9 @@ function drawProjectiles(
       ctx.lineTo(-r * 1.9, 0);
       ctx.lineTo(0, -r * 1.1);
       ctx.closePath();
+      ctx.globalAlpha = boomerangFillAlpha;
       ctx.fill();
+      ctx.globalAlpha = isOverPen ? overPenEdgeAlpha : coreAlpha;
       ctx.stroke();
     } else if (proj.weaponId === 'incendiary_mortar') {
       ctx.fillStyle = PALETTE.enemies.armored.shell;
@@ -990,7 +1180,8 @@ function drawProjectiles(
       ctx.arc(r * 0.95, 0, Math.max(2, r * 0.45), 0, Math.PI * 2);
       ctx.fill();
     } else if (isLance) {
-      ctx.fillStyle = proj.isCrit ? PALETTE.damageNumber.crit : PALETTE.projectile.core;
+      ctx.fillStyle = proj.isCrit ? colors.projCrit : colors.projCore;
+      ctx.globalAlpha = proj.isCrit ? critAlpha : coreAlpha;
       ctx.beginPath();
       ctx.moveTo(r * 2.8, 0);
       ctx.lineTo(-r * 1.6, r * 0.65);
@@ -999,7 +1190,8 @@ function drawProjectiles(
       ctx.closePath();
       ctx.fill();
     } else {
-      ctx.fillStyle = proj.isCrit ? PALETTE.damageNumber.crit : PALETTE.projectile.core;
+      ctx.fillStyle = proj.isCrit ? colors.projCrit : colors.projCore;
+      ctx.globalAlpha = proj.isCrit ? critAlpha : coreAlpha;
       ctx.beginPath();
       ctx.ellipse(0, 0, r * 1.9, r * 0.82, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -1016,39 +1208,32 @@ function drawBackParticles(
   flashIntensity: number,
 ): void {
   const safeFlashIntensity = clamp01(flashIntensity);
+  const colors = syncFlashPaletteCache(safeFlashIntensity);
+  const overPenCoreAlphaScale = 0.72 + 0.28 * safeFlashIntensity;
+  const overPenCoreWidthScale = 1.1 - 0.25 * safeFlashIntensity;
   ctx.save();
   ctx.lineCap = 'round';
 
   for (const p of particles) {
     if (p.kind === 'overpen_trail') {
-      // Ice-white cyan over-penetration filament (muted slate-cyan when flash is disabled)
+      // Ice-white cyan over-penetration filament (WCAG >= 3.2:1 muted slate-cyan #8FA8BE @ 0.72 at Flash-OFF)
       ctx.save();
       if (safeFlashIntensity > 0) {
-        const intensityScale = 0.25 + 0.75 * safeFlashIntensity;
-        ctx.globalAlpha = clamp01(p.alpha * 0.4 * intensityScale);
+        ctx.globalAlpha = clamp01(p.alpha * 0.4 * safeFlashIntensity);
         ctx.strokeStyle = PALETTE.projectile.overPen;
         ctx.lineWidth = p.size * 2.6;
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
         ctx.lineTo(p.x2, p.y2);
         ctx.stroke();
-
-        ctx.globalAlpha = clamp01(p.alpha * intensityScale);
-        ctx.strokeStyle = PALETTE.projectile.core;
-        ctx.lineWidth = Math.max(1.2, p.size * 0.85);
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x2, p.y2);
-        ctx.stroke();
-      } else {
-        ctx.globalAlpha = clamp01(p.alpha * 0.42);
-        ctx.strokeStyle = '#64748B';
-        ctx.lineWidth = Math.max(1.2, p.size * 1.1);
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x2, p.y2);
-        ctx.stroke();
       }
+      ctx.globalAlpha = clamp01(p.alpha * overPenCoreAlphaScale);
+      ctx.strokeStyle = colors.overPenTrailCore;
+      ctx.lineWidth = Math.max(1.2, p.size * overPenCoreWidthScale);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x2, p.y2);
+      ctx.stroke();
       ctx.restore();
     } else if (p.kind === 'ash_ring') {
       // Crisp expanding ash shock ring on enemy kill
@@ -1079,6 +1264,9 @@ function drawFrontParticles(
   flashIntensity: number,
 ): void {
   const safeFlashIntensity = clamp01(flashIntensity);
+  const colors = syncFlashPaletteCache(safeFlashIntensity);
+  const sparkCoreAlphaScale = 0.68 + 0.32 * safeFlashIntensity;
+  const sparkHaloAlphaScale = 0.65 * safeFlashIntensity;
   ctx.save();
   ctx.lineCap = 'round';
 
@@ -1117,31 +1305,22 @@ function drawFrontParticles(
       const coreW = Math.max(1, p.size);
       ctx.save();
       if (safeFlashIntensity > 0) {
-        const sparkScale = 0.2 + 0.8 * safeFlashIntensity;
-        ctx.globalAlpha = clamp01(p.alpha * 0.65 * sparkScale);
+        ctx.globalAlpha = clamp01(p.alpha * sparkHaloAlphaScale);
         ctx.strokeStyle = p.strokeColor;
         ctx.lineWidth = coreW + 1.1;
         ctx.beginPath();
         ctx.moveTo(tx, ty);
         ctx.lineTo(p.x, p.y);
         ctx.stroke();
-
-        ctx.globalAlpha = clamp01(p.alpha * sparkScale);
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = coreW;
-        ctx.beginPath();
-        ctx.moveTo(tx, ty);
-        ctx.lineTo(p.x, p.y);
-        ctx.stroke();
-      } else {
-        ctx.globalAlpha = clamp01(p.alpha * 0.45);
-        ctx.strokeStyle = '#C98A3A';
-        ctx.lineWidth = coreW;
-        ctx.beginPath();
-        ctx.moveTo(tx, ty);
-        ctx.lineTo(p.x, p.y);
-        ctx.stroke();
       }
+      // WCAG >= 3.2:1 warm amber #D99226 @ 0.68 at Flash-OFF, scaling smoothly to full spark color @ 1.0
+      ctx.globalAlpha = clamp01(p.alpha * sparkCoreAlphaScale);
+      ctx.strokeStyle = resolveHitSparkColor(p.color, safeFlashIntensity, colors);
+      ctx.lineWidth = coreW;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
       ctx.restore();
     } else if (p.kind === 'shell_shard') {
       const s = Math.max(1.5, p.size);
@@ -1255,7 +1434,7 @@ function drawDamageNumbers(
   ctx: CanvasRenderingContext2D,
   items: readonly DamageNumberItem[],
   road: RenderRoadBounds,
-  pendingSlashes: readonly PendingImpactSlash[] = [],
+  pendingSlashes: readonly PendingImpactSlash[] = EMPTY_PENDING_SLASHES,
   flashIntensity = 1,
 ): void {
   if (items.length === 0 && pendingSlashes.length === 0) {
@@ -1617,7 +1796,7 @@ export function renderBattleCanvas(
   ctx: CanvasRenderingContext2D,
   snapshot: RenderWorldSnapshot,
   pipeline: FeedbackPipeline,
-  options: RenderCanvasOptions = {},
+  options: RenderCanvasOptions = EMPTY_RENDER_OPTIONS,
 ): void {
   const width = Math.max(1, Number.isFinite(snapshot.width) ? snapshot.width : 1280);
   const height = Math.max(1, Number.isFinite(snapshot.height) ? snapshot.height : 720);
@@ -1668,12 +1847,8 @@ export function renderBattleCanvas(
   }
 
   drawTurret(ctx, snapshot.turret, pipeline.recoilOffset);
-  drawProjectiles(ctx, snapshot.projectiles);
-  drawFrontParticles(
-    ctx,
-    activeParticles,
-    pipeline.accessibility.flashEnabled ? pipeline.accessibility.flashIntensity : 0,
-  );
+  drawProjectiles(ctx, snapshot.projectiles, effectiveFlashIntensity);
+  drawFrontParticles(ctx, activeParticles, effectiveFlashIntensity);
 
   // Damage numbers always render above enemies, flashes, projectiles, and particles
   drawDamageNumbers(

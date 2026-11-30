@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CARD_BY_ID } from '../src/data/cards.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { TurretId, UpgradeCardDef } from '../src/data/types.ts';
 import {
@@ -179,7 +180,13 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     expect(resistState.ashers[0]!.y).toBeCloseTo(490, 4);
     expect(resistState.ashers[1]!.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + resistState.ashers[1]!.radius);
 
-    // Verify split_projectile (ballistics-trifurcate-prism) scales per-beam knockback proportionally (50 * 0.47 = 23.5)
+    // Verify split_projectile (ballistics-trifurcate-prism) scales per-beam knockback proportionally by split damageMultiplier
+    const trifurcateEff = CARD_BY_ID['ballistics-trifurcate-prism']!.ruleHook.effects.find(
+      (e) => e.kind === 'split_projectile',
+    );
+    expect(trifurcateEff?.kind).toBe('split_projectile');
+    const splitDamageMult =
+      trifurcateEff?.kind === 'split_projectile' ? trifurcateEff.damageMultiplier : 1;
     const splitState = createSimState(2003, {
       ...opts,
       turretSpec: { ...opts.turretSpec, critChance: 0 },
@@ -191,13 +198,16 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     });
     expect(applyUpgradeCard(splitState, 'ballistics-trifurcate-prism')).toBe(true);
     stepSim(splitState, { aimX: TURRET_X, aimY: 200, holdFire: false });
-    // Put target far enough away (y = 320, dist = 540) that only the center beam of the 15° fan hits it
+    // Put target far enough away (y = 320, dist = 540) that only the center beam of the fan hits it
     splitState.ashers[0]!.x = TURRET_X;
     splitState.ashers[0]!.y = 320;
     for (let t = 0; t < 40; t += 1) {
       stepSim(splitState, { aimX: TURRET_X, aimY: 200, holdFire: t === 0 });
     }
-    expect(splitState.ashers[0]!.y).toBeCloseTo(320 - 50 * 0.47, 3);
+    expect(splitState.ashers[0]!.y).toBeCloseTo(
+      320 - TURRET_BY_ID.ridgebreaker.stats.knockback * splitDamageMult,
+      3,
+    );
   });
 
   it('ashrain: heat bloom widens projectile spread linearly with heat ratio', () => {
@@ -308,14 +318,17 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
       return 0;
     };
 
-    const dmgAt270 = measureDamageAtDist(270);
-    const dmgAt515 = measureDamageAtDist(515); // midpoint of [270, 760] -> (1 + 0.44)/2 = 0.72
-    const dmgAt760 = measureDamageAtDist(760);
-    const dmgPastRange = measureDamageAtDist(785); // y = 75, r = 14 -> engageable (89 > 74) but past 760 range
+    const mawStats = TURRET_BY_ID.mawbore.stats;
+    const mawMidDist = (mawStats.optimalRangeMax + mawStats.range) / 2;
+    const mawMidMult = (1 + mawStats.farRangeDamageMult) / 2;
+    const dmgAt270 = measureDamageAtDist(mawStats.optimalRangeMax);
+    const dmgAt515 = measureDamageAtDist(mawMidDist);
+    const dmgAt760 = measureDamageAtDist(mawStats.range);
+    const dmgPastRange = measureDamageAtDist(mawStats.range + 25); // engageable but past max range
 
-    expect(dmgAt270).toBeCloseTo(56, 4);
-    expect(dmgAt515).toBeCloseTo(56 * 0.72, 4);
-    expect(dmgAt760).toBeCloseTo(56 * 0.44, 4);
+    expect(dmgAt270).toBeCloseTo(mawStats.damage, 4);
+    expect(dmgAt515).toBeCloseTo(mawStats.damage * mawMidMult, 4);
+    expect(dmgAt760).toBeCloseTo(mawStats.damage * mawStats.farRangeDamageMult, 4);
     expect(dmgPastRange).toBe(0);
 
     // 3. Verify projectiles fired into empty road expire cleanly at range 760 without ever reaching y < 95
@@ -461,35 +474,37 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
       }
     }
 
+    const lobStats = TURRET_BY_ID.cinderlob.stats;
+    const expectedBurnTicks = Math.round(lobStats.burnDurationSec * TICK_RATE);
     expect(midFlightHits).toBe(0);
     expect(detonateStep).toBe(expectedFuseTicks - 1);
     expect(detonateEvent).toBeDefined();
     expect(detonateEvent!.x).toBeCloseTo(targetX, 6);
     expect(detonateEvent!.y).toBeCloseTo(targetY, 6);
-    expect(detonateEvent!.radius).toBe(70);
-    expect(detonateEvent!.damage).toBeCloseTo(53, 4);
-    expect(detonateEvent!.burnDurationTicks).toBe(Math.round(2.6 * TICK_RATE));
+    expect(detonateEvent!.radius).toBe(lobStats.blastRadius);
+    expect(detonateEvent!.damage).toBeCloseTo(lobStats.damage, 4);
+    expect(detonateEvent!.burnDurationTicks).toBe(expectedBurnTicks);
     expect(detonateEvent!.hitCount).toBe(2);
 
-    // Blocker and out-of-range enemies took 0 damage; center and 70+r edge enemies took 53
+    // Blocker and out-of-range enemies took 0 damage; center and blastRadius+r edge enemies took lobStats.damage
     expect(state.ashers[0]!.hp).toBe(500);
-    expect(state.ashers[1]!.hp).toBeCloseTo(447, 4);
-    expect(state.ashers[2]!.hp).toBeCloseTo(447, 4);
+    expect(state.ashers[1]!.hp).toBeCloseTo(500 - lobStats.damage, 4);
+    expect(state.ashers[2]!.hp).toBeCloseTo(500 - lobStats.damage, 4);
     expect(state.ashers[3]!.hp).toBe(500);
 
     // BurnZone spawned with full duration
     expect(state.burnZones.length).toBe(1);
     const zone1 = state.burnZones[0]!;
-    expect(zone1.dps).toBeCloseTo(14, 4);
-    expect(zone1.remainingTicks).toBe(156);
-    expect(zone1.maxTicks).toBe(156);
+    expect(zone1.dps).toBeCloseTo(lobStats.burnDps, 4);
+    expect(zone1.remainingTicks).toBe(expectedBurnTicks);
+    expect(zone1.maxTicks).toBe(expectedBurnTicks);
 
-    // Push a second stronger overlapping BurnZone (dps = 22) -> enemy must ONLY take max(14, 22) = 22 DPS (non-stacking!)
+    // Push a second stronger overlapping BurnZone (dps = 22) -> enemy must ONLY take max(burnDps, 22) = 22 DPS (non-stacking!)
     state.burnZones.push({
       id: 9999,
       x: targetX,
       y: targetY,
-      radius: 70,
+      radius: lobStats.blastRadius,
       dps: 22,
       armorShred: 0.35,
       remainingTicks: 30,
@@ -503,14 +518,14 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     // Out-of-range enemy at dist 87 takes 0 burn
     expect(state.ashers[3]!.hp).toBe(500);
 
-    // After stronger zone expires (29 more ticks), enemy falls back to 14 DPS from original zone
+    // After stronger zone expires (29 more ticks), enemy falls back to lobStats.burnDps from original zone
     for (let t = 0; t < 29; t += 1) {
       stepSim(state, { aimX: targetX, aimY: targetY, holdFire: false });
     }
     expect(state.burnZones.length).toBe(1);
     const hpAfterStrongExpired = state.ashers[1]!.hp;
     stepSim(state, { aimX: targetX, aimY: targetY, holdFire: false });
-    expect(hpAfterStrongExpired - state.ashers[1]!.hp).toBeCloseTo(14 * FIXED_DT, 5);
+    expect(hpAfterStrongExpired - state.ashers[1]!.hp).toBeCloseTo(lobStats.burnDps * FIXED_DT, 5);
 
     // Verify FIFO cap at MAX_BURN_ZONES (16) and clear on tide end
     for (let z = 0; z < 20; z += 1) {
@@ -598,9 +613,9 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     expect(targetXs[0]!).toBeLessThan(targetXs[1]! - 20);
     expect(targetXs[2]!).toBeGreaterThan(targetXs[1]! + 20);
     for (const shell of splitMortarState.projectiles) {
-      expect(shell.damage).toBeCloseTo(53 * 0.5, 4);
-      expect(shell.blastRadius).toBeCloseTo(70 * 0.7, 4);
-      expect(shell.burnDps).toBeCloseTo(14 * 0.5, 4);
+      expect(shell.damage).toBeCloseTo(lobStats.damage * 0.5, 4);
+      expect(shell.blastRadius).toBeCloseTo(lobStats.blastRadius * 0.7, 4);
+      expect(shell.burnDps).toBeCloseTo(lobStats.burnDps * 0.5, 4);
       expect(shell.targetX!).toBeGreaterThanOrEqual(ROAD_LEFT);
       expect(shell.targetX!).toBeLessThanOrEqual(ROAD_RIGHT);
       expect(shell.targetY!).toBeGreaterThanOrEqual(TOP_ENGAGE_Y);
@@ -776,9 +791,19 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     expect(enteringBoss.hp).toBe(1000);
 
     // 3. BurnZone kills cleanly trigger kill_heat_vent (even while overheated), corpse_shrapnel, and splitter offspring
+    const shrapnelCard = CARD_BY_ID['ballistics-shrapnel-deathburst']!;
+    if (shrapnelCard.draftPolicy.excludedTurrets?.includes('cinderlob')) {
+      const exclCheck = createSimState(6102, { ...opts, enableUpgrades: false });
+      expect(applyUpgradeCard(exclCheck, 'ballistics-shrapnel-deathburst')).toBe(false);
+    }
+    const testShrapnelCard: UpgradeCardDef = {
+      ...shrapnelCard,
+      draftPolicy: { ...shrapnelCard.draftPolicy, excludedTurrets: undefined },
+    };
     const burnKillState = createSimState(6103, {
       ...opts,
       turretSpec: { ...opts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0 },
+      upgradeCards: [CARD_BY_ID['chassis-kill-vent']!, testShrapnelCard],
       enableUpgrades: false,
       tideProvider: makeStaticTideProvider(
         {
