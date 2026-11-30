@@ -55,6 +55,7 @@ import {
   TouchInputTracker,
   createTouchAimFingerScratch,
   createTouchPointerMoveScratch,
+  detectInitialTouchMode,
   hitTestTouchArmoryPill,
   hitTestTouchBottomBarPills,
   hitTestTouchCoolPad,
@@ -1714,7 +1715,7 @@ export class AshtideScene extends Phaser.Scene {
   private leftClickBuffered = false;
   private suppressLeftFireUntilRelease = false;
   private pillPointerCaptured = false;
-  private readonly touchTracker = new TouchInputTracker();
+  private touchTracker: TouchInputTracker = new TouchInputTracker();
   private readonly touchMoveScratch = createTouchPointerMoveScratch();
   private readonly touchMoveEventScratch = {
     pointerId: 0,
@@ -2321,9 +2322,24 @@ export class AshtideScene extends Phaser.Scene {
     });
   }
 
+  private initTouchTrackerForEnvironment(): void {
+    const win = typeof window !== 'undefined' ? window : undefined;
+    const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+    const initialTouchMode = detectInitialTouchMode({
+      matchMedia: typeof win?.matchMedia === 'function' ? (q) => win.matchMedia(q) : undefined,
+      maxTouchPoints: win?.navigator?.maxTouchPoints ?? nav?.maxTouchPoints,
+      innerWidth: win?.innerWidth,
+    });
+    this.touchTracker = new TouchInputTracker({ initialTouchMode });
+    if (initialTouchMode) {
+      this.touchTracker.recordTouchActivity(this.getMonotonicNowMs());
+    }
+  }
+
   public create(): void {
     // Clean up any leftover listeners/pools if create() is re-entered without prior SHUTDOWN
     this.cleanupSceneLifecycle?.();
+    this.initTouchTrackerForEnvironment();
     if (this.soundEngineDisposed) {
       this.soundEngine = new ProceduralSoundEngine();
       this.soundEngineDisposed = false;
@@ -5258,7 +5274,13 @@ export class AshtideScene extends Phaser.Scene {
       this.onboardingHintMs = 0;
       this.onboardingHintLabel.setVisible(false);
     }
-    this.armoryPillLabel?.setVisible(!isStressMode && !this.isDevJumpMode());
+    if (this.armoryPillLabel) {
+      this.setTextIfChanged(
+        this.armoryPillLabel,
+        this.touchTracker.isTouchModeActive() ? '军械库' : '[H] 军械库',
+      );
+      this.armoryPillLabel.setVisible(!isStressMode && !this.isDevJumpMode());
+    }
     this.consumeSimEvents(this.sim.lastEvents);
   }
 
@@ -8518,7 +8540,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryPillLabel = this.createManagedText(
       ARMORY_PILL.x + ARMORY_PILL.w * 0.5,
       ARMORY_PILL.y + ARMORY_PILL.h * 0.5,
-      '[H] 军械库',
+      this.touchTracker.isTouchModeActive() ? '军械库' : '[H] 军械库',
       {
         fontFamily,
         fontSize: '12px',
@@ -8571,7 +8593,9 @@ export class AshtideScene extends Phaser.Scene {
     this.armorySectionTurrets = this.createManagedText(
       32,
       159,
-      '炮型装配 / 解锁（数字键 1-6 或点击）',
+      this.touchTracker.isTouchModeActive()
+        ? '炮型装配 / 解锁（轻点切换或解锁）'
+        : '炮型装配 / 解锁（数字键 1-6 或点击）',
       {
         fontFamily,
         fontSize: '13px',
@@ -16130,7 +16154,8 @@ export class AshtideScene extends Phaser.Scene {
       0xe89b3c,
       1,
     );
-    this.setTextIfChanged(this.armoryPillLabel, '[H] 军械库');
+    const pillText = this.touchTracker.isTouchModeActive() ? '军械库' : '[H] 军械库';
+    this.setTextIfChanged(this.armoryPillLabel, pillText);
     this.setColorIfChanged(this.armoryPillLabel, '#fde68a');
     this.armoryPillLabel.setVisible(true);
   }
@@ -16980,6 +17005,10 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(0x2a3140, 1);
     g.fillRect(ARMORY_PANEL.x + 12, 138, ARMORY_PANEL.w - 24, 1);
 
+    const turretsHeader = isTouchMode
+      ? '炮型装配 / 解锁（轻点切换或解锁）'
+      : '炮型装配 / 解锁（数字键 1-6 或点击）';
+    this.setTextIfChanged(this.armorySectionTurrets, turretsHeader);
     this.armorySectionTurrets.setVisible(true);
     drawArmoryPreviewButton(
       g,
