@@ -59,6 +59,7 @@ declare module 'node:child_process' {
 
   export interface SpawnSyncOptions {
     cwd?: string;
+    env?: NodeJS.ProcessEnv;
     encoding?: 'utf8';
     stdio?: 'ignore' | 'pipe' | 'inherit';
     windowsHide?: boolean;

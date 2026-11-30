@@ -215,6 +215,9 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
   minY: TOP_ENGAGE_Y,
   maxY: BOTTOM_BAR_TOP_Y,
 });
+// Boss entrance corridor damage-number exclusion half-width (clears ±54px orange corridor + 4px rail stroke)
+const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
+const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
 const AUDIO_PILL = { x: 382, y: 917, w: 44, h: 32 } as const;
 const SHAKE_PILL = { x: 432, y: 917, w: 44, h: 32 } as const;
 const FLASH_PILL = { x: 482, y: 917, w: 44, h: 32 } as const;
@@ -3964,6 +3967,7 @@ export class AshtideScene extends Phaser.Scene {
       this.filteredAudioEventsScratch.length = 0;
       this.killClusterer.reset();
       this.damageAggregator.clear();
+      this.damageNumberPool?.clearCorridorExclusion();
       this.bossPresentation.reset();
       this.bossDeathFx.reset();
       this.hordeSpecialFx.reset();
@@ -4222,6 +4226,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideShowcaseOverlayTexts();
 
     this.damageNumberPool.clear();
+    this.damageNumberPool.clearCorridorExclusion();
     this.damageNumberRenderer.render([]);
     for (let i = 0; i < this.particles.length; i += 1) {
       this.particles[i]!.active = false;
@@ -4993,7 +4998,7 @@ export class AshtideScene extends Phaser.Scene {
             const ang = (s / 12) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
             const spd = 110 + this.nextVisualRand() * 230;
             const sparkColor =
-              s % 3 === 0 ? (flashVisible ? 0xfef08a : 0xe89b3c) : s % 3 === 1 ? 0xff6b2b : 0xfbbf24;
+              s % 3 === 0 ? 0xfef08a : s % 3 === 1 ? 0xff6b2b : 0xfbbf24;
             this.spawnParticle(
               ev.x,
               ev.y,
@@ -5228,7 +5233,7 @@ export class AshtideScene extends Phaser.Scene {
             const sparkAngle = -Math.PI / 2 + (this.nextVisualRand() - 0.5) * 0.45;
             const sparkSpeed = 240 + this.nextVisualRand() * 340;
             const sparkColor =
-              s % 3 === 0 ? (flashVisible ? 0xfff7ed : 0xe89b3c) : s % 3 === 1 ? 0xfb923c : 0xfbbf24;
+              s % 3 === 0 ? 0xfff7ed : s % 3 === 1 ? 0xfb923c : 0xfbbf24;
             this.spawnParticle(
               sx,
               ev.y,
@@ -6690,6 +6695,9 @@ export class AshtideScene extends Phaser.Scene {
         bossState.bar.visible && bossState.bar.alpha > 0.01,
         warnPlateBottom,
       );
+      this.syncDamageNumberCorridorExclusion(bossState.warning);
+    } else {
+      this.damageNumberPool?.clearCorridorExclusion();
     }
 
     // Keep active hordeSpecialFx synced with [B] flash toggles even during hitstop freeze (effDtMs === 0)
@@ -7898,6 +7906,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Pre-arrival Boss center-corridor warning rails & scrolling hazard chevrons
     const bossWarn = bossPres.warning;
+    this.syncDamageNumberCorridorExclusion(bossWarn);
     if (bossWarn.warningActive && bossWarn.corridorAlpha > 0.01) {
       this.drawBossWarningCorridor(g, bossWarn.corridorLaneX, bossWarn.corridorAlpha, bossWarn.corridorColor, bossWarn.chevronPhase);
     }
@@ -8438,7 +8447,7 @@ export class AshtideScene extends Phaser.Scene {
                 ? 0xff6b2b
                 : ring.color === 0x5ea3cc
                   ? 0x7dd3fc
-                : ring.color
+                  : ring.color
         : 0xd4a56a;
       // Non-flash ochre 0xd4a56a @ 0.56*(1-t)^1.15 over #25282f = 3.07:1 at t=0;
       // flash tiers interpolate monotonically >= L(0%) & >= 3.0:1 across the entire t in [0, 1] lifetime,
@@ -11404,7 +11413,7 @@ export class AshtideScene extends Phaser.Scene {
       );
       if (redlineState.dangerUrgentPulseAlpha > 0.01) {
         // Placed cleanly outside r=34 meter channel (r = 39.2..41.4) to avoid jitter collision with static gauges
-        // Monotonic 0% (0xf07878@0.74 = CR 3.15:1, lum 0.2147) <= 50% (0xf87171@0.77..0.845) <= 100% (0xf87171@0.80..0.95)
+        // Monotonic 0% (0xf47070@0.74 = CR 3.05..3.85:1 over #2f343e..#181c23) < 1%..100% (0xf87171@0.74+)
         drawPrecomputedRingFast(
           fx,
           tx,
@@ -11412,7 +11421,7 @@ export class AshtideScene extends Phaser.Scene {
           39.2 + redlineState.dangerUrgency * 2.2,
           18,
           2.2,
-          flashVisible ? 0xf87171 : 0xf07878,
+          flashVisible ? 0xf87171 : 0xf47070,
           redlineState.dangerUrgentPulseAlpha,
         );
       }
@@ -12681,6 +12690,25 @@ export class AshtideScene extends Phaser.Scene {
     });
   }
 
+  private syncDamageNumberCorridorExclusion(warning: {
+    readonly warningActive: boolean;
+    readonly corridorAlpha: number;
+    readonly corridorLaneX: number;
+  }): void {
+    if (!this.damageNumberPool) {
+      return;
+    }
+    if (warning.warningActive && warning.corridorAlpha > 0.01) {
+      this.damageNumberPool.setCorridorExclusion(
+        warning.corridorLaneX - BOSS_CORRIDOR_DAMAGE_HALF_W,
+        warning.corridorLaneX + BOSS_CORRIDOR_DAMAGE_HALF_W,
+        BOSS_CORRIDOR_DAMAGE_MAX_Y,
+      );
+    } else {
+      this.damageNumberPool.clearCorridorExclusion();
+    }
+  }
+
   private hideBossHudLabels(): void {
     this.bossBarNameLabel?.setVisible(false);
     this.bossBarFormLabel?.setVisible(false);
@@ -12987,6 +13015,7 @@ export class AshtideScene extends Phaser.Scene {
     const phase = this.sim.phase;
     if (phase === 'upgrade' || phase === 'victory' || phase === 'defeat') {
       this.syncDamageNumberTopBound(false, 0);
+      this.damageNumberPool?.clearCorridorExclusion();
       this.hideBossHudLabels();
       return;
     }
