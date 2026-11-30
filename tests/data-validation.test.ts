@@ -2067,5 +2067,11 @@ describe('Ashtide game data validation', () => {
       const eligibleCount = TURRETS.filter((t) => !excl.has(t.id)).length;
       expect(eligibleCount, `${card.id} eligible turret count`).toBeGreaterThanOrEqual(2);
     }
+
+    // [R7 CRITICAL-2] Close-range brawler mawbore must retain highest base hull durability over long-range ashrain/tidereel
+    const maw = TURRETS.find((t) => t.id === 'mawbore')!;
+    const rain = TURRETS.find((t) => t.id === 'ashrain')!;
+    const reel = TURRETS.find((t) => t.id === 'tidereel')!;
+    expect(maw.hull.maxHp).toBeGreaterThanOrEqual(Math.max(rain.hull.maxHp, reel.hull.maxHp));
   });
 });
