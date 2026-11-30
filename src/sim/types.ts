@@ -136,6 +136,7 @@ export interface AsherSpec {
   readonly formIndex?: number;
   readonly tidebringerId?: TidebringerId;
   readonly hardness?: number;
+  readonly unshieldedHardness?: number;
   readonly shieldDamageReduction?: number;
   readonly kbResist?: number;
   readonly stopRange?: number;
@@ -234,6 +235,7 @@ export interface Asher {
   armor: number;
   hardness: number;
   baseHardness?: number;
+  unshieldedHardness?: number;
   speed: number;
   contactDamage: number;
   reward: number;

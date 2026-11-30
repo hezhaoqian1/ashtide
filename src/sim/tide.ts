@@ -1,6 +1,10 @@
-import { ASHLING_BY_ID } from '../data/enemies.ts';
 import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
+import {
+  resolveAshlingDefById,
+  resolveExpansionTideSpawnGroups,
+  resolveUnshieldedHardness,
+} from './ashlings.ts';
 import type {
   AshlingDef,
   FieldTuningDef,
@@ -268,6 +272,8 @@ export interface SimAshlingDef extends AshlingDef {
   readonly selfDestructOnAttack?: boolean;
   readonly bulwarkAura?: BulwarkAuraSpec;
   readonly enrage?: EnrageSpec;
+  readonly unshieldedHardness?: number;
+  readonly visualRadius?: number;
 }
 
 /**
@@ -279,29 +285,31 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
   const maxShield = def.shield > 0 ? Math.round(def.shield * safeScale) : 0;
   const speed = Number((def.speed * ROAD_TO_WORLD_SCALE).toFixed(2));
   const radius =
-    def.id === 'ash-mite'
-      ? 10
-      : def.id === 'cinder-dart'
-        ? 11
-        : def.id === 'ash-dragger'
-          ? 12
-          : def.id === 'ember-spitter'
-            ? 14
-            : def.id === 'fissure-husk'
-              ? 15
-              : def.id === 'cinder-brood'
-                ? 16
-                : def.id === 'kiln-ram'
-                  ? 18
-                  : def.archetype === 'armored'
-                    ? 20
-                    : def.archetype === 'spitter'
-                      ? 14
-                      : def.archetype === 'splitter'
-                        ? 15
-                        : def.archetype === 'sprinter'
-                          ? 11
-                          : 12;
+    def.visualRadius !== undefined && Number.isFinite(def.visualRadius) && def.visualRadius > 0
+      ? Math.round(sanitizeFinite(def.visualRadius, 12, 4, 80))
+      : def.id === 'ash-mite'
+        ? 10
+        : def.id === 'cinder-dart'
+          ? 11
+          : def.id === 'ash-dragger'
+            ? 12
+            : def.id === 'ember-spitter'
+              ? 14
+              : def.id === 'fissure-husk'
+                ? 15
+                : def.id === 'cinder-brood'
+                  ? 16
+                  : def.id === 'kiln-ram'
+                    ? 18
+                    : def.archetype === 'armored'
+                      ? 20
+                      : def.archetype === 'spitter'
+                        ? 14
+                        : def.archetype === 'splitter'
+                          ? 15
+                          : def.archetype === 'sprinter'
+                            ? 11
+                            : 12;
   const reward = Math.max(3, Math.round(def.threatWeight * 12));
   const stopRange =
     def.attackRange > 0 ? Number((def.attackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
@@ -338,6 +346,8 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
         }
       : undefined;
 
+  const unshieldedHardness = resolveUnshieldedHardness(def);
+
   return {
     id: def.id,
     name: def.name,
@@ -350,6 +360,7 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
     contactDamage: def.contactDamage,
     reward,
     hardness: def.armorHardness,
+    ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
     shieldDamageReduction: def.shieldDamageReduction,
     kbResist: def.knockbackResist,
     stopRange,
@@ -368,7 +379,7 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
 
 export function makeDataAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
-  const def = ASHLING_BY_ID[ashlingId] as SimAshlingDef | undefined;
+  const def = resolveAshlingDefById(ashlingId);
   if (!def) {
     return {
       ...SPRINTER_ASHER_SPEC,
@@ -469,9 +480,10 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
     }
   }
 
+  const resolvedGroups = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
   const groups: TideSpawnGroup[] = [];
-  for (let i = 0; i < tideDef.groups.length; i += 1) {
-    const g = tideDef.groups[i]!;
+  for (let i = 0; i < resolvedGroups.length; i += 1) {
+    const g = resolvedGroups[i]!;
     groups.push({
       spec: makeDataAsherSpec(g.ashlingId, hpScale),
       count: Math.max(1, Math.trunc(g.count)),
@@ -832,6 +844,9 @@ export function spawnAsherFromSpec(
         : 0;
     asher.summonedInPhaseCount = 0;
   } else {
+    if (spec.unshieldedHardness !== undefined && Number.isFinite(spec.unshieldedHardness)) {
+      asher.unshieldedHardness = clamp(spec.unshieldedHardness, 0, 1);
+    }
     if (spec.stopRange !== undefined && spec.stopRange > 0) {
       asher.stopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
     }
