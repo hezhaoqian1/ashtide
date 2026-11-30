@@ -1469,7 +1469,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(bossGroup?.spec.shieldDamageReduction).toBe(0.48);
     expect(bossGroup?.spec.kbResist).toBe(0.85);
 
-    expect(makeWardenSpec(10).formIndex).toBe(2);
+    const t10Boss = makeWardenSpec(10);
+    expect(t10Boss.id).toBe('tidebringer-veilcaster');
+    expect(t10Boss.name).toBe('灰幕铸潮者');
+    expect(t10Boss.formIndex).toBe(1);
+    expect(t10Boss.maxHp).toBe(504);
+    expect(t10Boss.radius).toBe(46);
+    expect(t10Boss.shieldTetherReduction).toBe(0.45);
+    expect(t10Boss.shieldTetherMaxLinks).toBe(2);
     expect(makeWardenSpec(15).formIndex).toBe(3);
     expect(makeWardenSpec(20).formIndex).toBe(4);
     expect(makeWardenSpec(25).formIndex).toBe(4);

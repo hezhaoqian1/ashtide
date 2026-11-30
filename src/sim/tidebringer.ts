@@ -1,0 +1,785 @@
+import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
+import type {
+  TidebringerDef,
+  TidebringerPhaseDef,
+  TidebringerSummonDef,
+} from '../data/types.ts';
+import {
+  BOSS_ENTRANCE_SPEED_MULT,
+  MIN_MOVING_ASHER_SPEED,
+  ROAD_TO_WORLD_SCALE,
+  TICK_RATE,
+  TOP_ENGAGE_Y,
+} from './constants.ts';
+import {
+  getTideHpScale,
+  isBossEntering,
+  makeSummonedAsherSpec,
+  sanitizeFinite,
+  spawnAsherFromSpec,
+  updateTideProgress,
+} from './tide.ts';
+import type { Asher, SimEvent, SimState } from './types.ts';
+
+export interface TidebringerSummonHelpers {
+  readonly findBestLateralX: (
+    baseX: number,
+    candY: number,
+    radius: number,
+    asherId: number,
+    settled: readonly Asher[],
+    world: SimState['world'],
+  ) => number | null;
+  readonly minClearanceToAshers: (
+    x: number,
+    y: number,
+    radius: number,
+    others: readonly Asher[],
+  ) => number;
+  readonly registerAuraEmitter?: (asher: Asher) => void;
+}
+
+export interface TidebringerAbilityCallbacks {
+  readonly applyTurretHeatFlare: (
+    state: SimState,
+    heatAdd: number,
+    events: SimEvent[],
+  ) => void;
+  readonly applyRangedBarrageDamage: (
+    state: SimState,
+    source: Asher,
+    rawDamage: number,
+    events: SimEvent[],
+  ) => void;
+  readonly summonHelpers: TidebringerSummonHelpers;
+}
+
+export interface TidebringerPhaseTransitionPending {
+  readonly clampedHp: number;
+  readonly def: TidebringerDef;
+  readonly nextPhase: TidebringerPhaseDef;
+}
+
+const tidebringerScratch: Asher[] = [];
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) {
+    return min;
+  }
+  if (value > max) {
+    return max;
+  }
+  return value;
+}
+
+function clampRoadX(x: number, radius: number, roadLeft: number, roadRight: number): number {
+  const minX = roadLeft + radius;
+  const maxX = roadRight - radius;
+  if (minX > maxX) {
+    return (roadLeft + roadRight) / 2;
+  }
+  return clamp(x, minX, maxX);
+}
+
+export function countLiveShieldTethers(
+  state: Pick<SimState, 'ashers'>,
+  boss: Pick<Asher, 'id' | 'shieldTetherMaxLinks'>,
+): number {
+  const maxLinks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(boss.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
+  );
+  if (maxLinks <= 0) {
+    return 0;
+  }
+  let count = 0;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!a.isBoss && a.hp > 0 && a.summonerBossId === boss.id) {
+      count += 1;
+      if (count >= maxLinks) {
+        return maxLinks;
+      }
+    }
+  }
+  return count;
+}
+
+export function computeShieldTetherReduction(
+  state: Pick<SimState, 'ashers'>,
+  boss: Pick<
+    Asher,
+    | 'id'
+    | 'isBoss'
+    | 'entranceComplete'
+    | 'y'
+    | 'phaseTransitionTicks'
+    | 'shieldTetherReduction'
+    | 'shieldTetherMaxLinks'
+  >,
+): number {
+  if (!boss.isBoss || isBossEntering(boss) || (boss.phaseTransitionTicks ?? 0) > 0) {
+    return 0;
+  }
+  const tetherDr = clamp(
+    sanitizeFinite(boss.shieldTetherReduction ?? 0, 0, 0, 0.75),
+    0,
+    0.75,
+  );
+  if (tetherDr <= 0) {
+    return 0;
+  }
+  return countLiveShieldTethers(state, boss) > 0 ? tetherDr : 0;
+}
+
+export function notifySummonedEscortKilled(
+  state: SimState,
+  deadEscort: Pick<Asher, 'isBoss' | 'summonerBossId'>,
+  events: SimEvent[],
+): void {
+  if (deadEscort.isBoss || deadEscort.summonerBossId === undefined) {
+    return;
+  }
+  const summonerId = deadEscort.summonerBossId;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const boss = ashers[i]!;
+    if (boss.id !== summonerId) {
+      continue;
+    }
+    if (!boss.isBoss || boss.hp <= 0) {
+      return;
+    }
+    const prevCount = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(boss.activeTetherCount ?? 0, 0, 0, 16)),
+    );
+    const tetherDr = clamp(
+      sanitizeFinite(boss.shieldTetherReduction ?? 0, 0, 0, 0.75),
+      0,
+      0.75,
+    );
+    const nextCount = tetherDr > 0 ? countLiveShieldTethers(state, boss) : 0;
+    boss.activeTetherCount = nextCount;
+    if (prevCount > 0 && nextCount === 0 && tetherDr > 0) {
+      events.push({
+        type: 'boss_ability',
+        tick: state.tick,
+        targetId: boss.id,
+        kind: boss.kind,
+        abilityKind: 'shield_tether',
+        phase: 'trigger',
+        x: boss.x,
+        y: boss.y,
+        value: 0,
+      });
+    }
+    return;
+  }
+}
+
+export function spawnTidebringerSummons(
+  state: SimState,
+  boss: Asher,
+  summon: TidebringerSummonDef,
+  requestedCount: number,
+  events: SimEvent[],
+  helpers: TidebringerSummonHelpers,
+): number {
+  const alreadySummoned = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(boss.summonedInPhaseCount ?? 0, 0, 0, 10_000)),
+  );
+  const maxCap = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(summon.maxTotalSummons, 0, 0, 10_000)),
+  );
+  const remaining = Math.max(0, maxCap - alreadySummoned);
+  const safeRequested = Math.trunc(sanitizeFinite(requestedCount, 0, 0, 10_000));
+  const count = Math.min(safeRequested, remaining);
+  if (count <= 0) {
+    return 0;
+  }
+
+  const escortSpec = makeSummonedAsherSpec(summon.ashlingId, getTideHpScale(state.tide));
+  const flank = sanitizeFinite(summon.flankOffset, 65, 0, 220);
+  const minY = TOP_ENGAGE_Y + escortSpec.radius + 2;
+  const maxY = Math.max(minY, state.world.defenseLineY - escortSpec.radius - 8);
+
+  const offsets: number[] = [];
+  if (count === 1) {
+    offsets.push(0);
+  } else if (count === 2) {
+    offsets.push(-flank, flank);
+  } else {
+    for (let i = 0; i < count; i += 1) {
+      offsets.push(-flank + (2 * flank * i) / (count - 1));
+    }
+  }
+
+  const occupied: Asher[] = [];
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const existing = state.ashers[i]!;
+    if (existing.hp > 0) {
+      occupied.push(existing);
+    }
+  }
+
+  for (let i = 0; i < offsets.length; i += 1) {
+    const dx = offsets[i]!;
+    const desiredX = clampRoadX(
+      boss.x + dx,
+      escortSpec.radius,
+      state.world.roadLeft,
+      state.world.roadRight,
+    );
+    const needsForwardOffset = Math.abs(desiredX - boss.x) < boss.radius + escortSpec.radius;
+    const forwardY = boss.y + boss.radius + escortSpec.radius + 4;
+    const rearY = clamp(boss.y - boss.radius - escortSpec.radius - 4, minY, maxY);
+    const primaryY = needsForwardOffset
+      ? forwardY <= maxY
+        ? clamp(forwardY, minY, maxY)
+        : rearY
+      : clamp(boss.y + 6, minY, maxY);
+
+    const candidateRows = [
+      primaryY,
+      rearY,
+      clamp(boss.y + 6, minY, maxY),
+      clamp(boss.y - 12, minY, maxY),
+    ];
+
+    let spawnX = desiredX;
+    let spawnY = primaryY;
+    let placed = false;
+    for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
+      const rowY = candidateRows[rIdx]!;
+      const clearX = helpers.findBestLateralX(
+        desiredX,
+        rowY,
+        escortSpec.radius,
+        boss.id + i + 1,
+        occupied,
+        state.world,
+      );
+      if (clearX !== null) {
+        spawnX = clearX;
+        spawnY = rowY;
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed) {
+      let bestMargin = Number.NEGATIVE_INFINITY;
+      const minX = state.world.roadLeft + escortSpec.radius;
+      const maxX = state.world.roadRight - escortSpec.radius;
+      for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
+        const rowY = candidateRows[rIdx]!;
+        for (let step = 0; step <= 8; step += 1) {
+          const cx = minX + ((maxX - minX) * step) / 8;
+          const margin = helpers.minClearanceToAshers(cx, rowY, escortSpec.radius, occupied);
+          if (margin > bestMargin) {
+            bestMargin = margin;
+            spawnX = cx;
+            spawnY = rowY;
+          }
+        }
+      }
+    }
+
+    const spawned = spawnAsherFromSpec(state, escortSpec, spawnX, events, spawnY);
+    spawned.summonerBossId = boss.id;
+    occupied.push(spawned);
+    helpers.registerAuraEmitter?.(spawned);
+  }
+
+  boss.summonedInPhaseCount = alreadySummoned + count;
+  if ((boss.shieldTetherReduction ?? 0) > 0) {
+    boss.activeTetherCount = countLiveShieldTethers(state, boss);
+  }
+  state.tideState.totalToSpawn += count;
+  state.tideState.spawnedCount += count;
+  updateTideProgress(state);
+
+  events.push({
+    type: 'boss_ability',
+    tick: state.tick,
+    targetId: boss.id,
+    kind: boss.kind,
+    abilityKind: 'summon',
+    phase: 'trigger',
+    x: boss.x,
+    y: boss.y,
+    value: count,
+  });
+
+  return count;
+}
+
+export function resolveTidebringerPhaseGate(
+  asher: Pick<Asher, 'tidebringerId' | 'formIndex' | 'maxHp'>,
+  hpBefore: number,
+  nextHp: number,
+): TidebringerPhaseTransitionPending | null {
+  if (asher.tidebringerId !== undefined) {
+    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+    if (def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length) {
+      const nextPhase = def.phases[asher.formIndex];
+      if (nextPhase !== undefined) {
+        const thresholdHp = Math.ceil(asher.maxHp * nextPhase.hpThresholdRatio);
+        if (nextHp <= thresholdHp) {
+          return {
+            clampedHp: Math.min(hpBefore, thresholdHp),
+            def,
+            nextPhase,
+          };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function transitionTidebringerPhase(
+  state: SimState,
+  asher: Asher,
+  _def: TidebringerDef,
+  nextPhase: TidebringerPhaseDef,
+  events: SimEvent[],
+  helpers: TidebringerSummonHelpers,
+): void {
+  const fromForm = asher.formIndex;
+  asher.formIndex = nextPhase.phaseIndex;
+  asher.phaseTransitionTicks = Math.max(
+    0,
+    Math.round(sanitizeFinite(nextPhase.transitionStaggerSec, 0, 0, 30) * TICK_RATE),
+  );
+
+  const shieldGranted =
+    nextPhase.shieldGrantRatio > 0 ? Math.round(asher.maxHp * nextPhase.shieldGrantRatio) : 0;
+  asher.shield = shieldGranted;
+  asher.maxShield = shieldGranted;
+
+  const speedMult = sanitizeFinite(state.cardMods.enemySpeedMultiplier, 1, 0.01, 100);
+  const rawPhaseSpeed = sanitizeFinite(nextPhase.speed, 0, 0, 5_000);
+  asher.speed =
+    rawPhaseSpeed === 0
+      ? 0
+      : Math.max(
+          MIN_MOVING_ASHER_SPEED,
+          speedMult === 1 ? rawPhaseSpeed : rawPhaseSpeed * speedMult,
+        );
+  asher.vx = 0;
+  asher.vy = 0;
+
+  asher.stopRange =
+    nextPhase.stopRange > 0
+      ? Number((nextPhase.stopRange * ROAD_TO_WORLD_SCALE).toFixed(4))
+      : 0;
+  asher.shieldDamageReduction = clamp(
+    sanitizeFinite(nextPhase.shieldDamageReduction, 0, 0, 0.95),
+    0,
+    0.95,
+  );
+  asher.hardness = clamp(sanitizeFinite(nextPhase.armorHardness, 0, 0, 1), 0, 1);
+  asher.kbResist = clamp(sanitizeFinite(nextPhase.knockbackResist, 0, 0, 1), 0, 1);
+
+  asher.telegraphKind = null;
+  asher.telegraphTicksLeft = 0;
+  asher.telegraphTotalTicks = 0;
+  asher.surgeTicksLeft = 0;
+
+  asher.shieldTetherReduction =
+    nextPhase.shieldTether !== undefined
+      ? clamp(
+          sanitizeFinite(nextPhase.shieldTether.bossDamageReduction, 0, 0, 0.75),
+          0,
+          0.75,
+        )
+      : 0;
+  asher.shieldTetherMaxLinks =
+    nextPhase.shieldTether !== undefined
+      ? Math.max(0, Math.trunc(sanitizeFinite(nextPhase.shieldTether.maxLinks, 0, 0, 16)))
+      : 0;
+  asher.activeTetherCount =
+    asher.shieldTetherReduction > 0 ? countLiveShieldTethers(state, asher) : 0;
+
+  if (nextPhase.pressure?.kind === 'escort_bulwark') {
+    asher.escortAuraRadius = Number(
+      (nextPhase.pressure.auraRadius * ROAD_TO_WORLD_SCALE).toFixed(4),
+    );
+    asher.escortDamageReduction = clamp(
+      sanitizeFinite(nextPhase.pressure.escortDamageReduction, 0, 0, 0.75),
+      0,
+      0.75,
+    );
+    asher.pressureCooldownTicks = 0;
+  } else {
+    asher.escortAuraRadius = 0;
+    asher.escortDamageReduction = 0;
+    asher.pressureCooldownTicks =
+      nextPhase.pressure?.kind === 'heat_flare' ||
+      nextPhase.pressure?.kind === 'lunge_surge' ||
+      nextPhase.pressure?.kind === 'ranged_barrage'
+        ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * TICK_RATE))
+        : 0;
+  }
+  helpers.registerAuraEmitter?.(asher);
+
+  asher.summonedInPhaseCount = 0;
+  asher.summonCooldownTicks =
+    nextPhase.summon && nextPhase.summon.periodicCount > 0
+      ? Math.max(1, Math.round(nextPhase.summon.intervalSec * TICK_RATE))
+      : 0;
+
+  events.push({
+    type: 'boss_phase_change',
+    tick: state.tick,
+    targetId: asher.id,
+    kind: asher.kind,
+    name: asher.name,
+    fromForm,
+    toForm: nextPhase.phaseIndex,
+    phaseName: nextPhase.name,
+    shieldGranted,
+  });
+
+  if (nextPhase.summon && nextPhase.summon.onEnterCount > 0) {
+    spawnTidebringerSummons(
+      state,
+      asher,
+      nextPhase.summon,
+      nextPhase.summon.onEnterCount,
+      events,
+      helpers,
+    );
+  }
+}
+
+function ensurePhase1EntranceSummon(
+  state: SimState,
+  asher: Asher,
+  phase: TidebringerPhaseDef,
+  events: SimEvent[],
+  helpers: TidebringerSummonHelpers,
+): void {
+  if (asher.formIndex !== 1 || asher.phase1SummonTriggered === true) {
+    return;
+  }
+  asher.phase1SummonTriggered = true;
+  if (phase.summon !== undefined && phase.summon.onEnterCount > 0) {
+    spawnTidebringerSummons(
+      state,
+      asher,
+      phase.summon,
+      phase.summon.onEnterCount,
+      events,
+      helpers,
+    );
+  }
+  if ((asher.shieldTetherReduction ?? 0) > 0) {
+    asher.activeTetherCount = countLiveShieldTethers(state, asher);
+  }
+}
+
+export function syncTidebringerPhase1Entrance(
+  state: SimState,
+  events: SimEvent[],
+  helpers: TidebringerSummonHelpers,
+): void {
+  if (state.phase !== 'combat') {
+    return;
+  }
+  const ashers = state.ashers;
+  const initialLen = ashers.length;
+  for (let i = 0; i < initialLen; i += 1) {
+    const asher = ashers[i]!;
+    if (
+      asher.hp <= 0 ||
+      asher.tidebringerId === undefined ||
+      asher.formIndex !== 1 ||
+      asher.phase1SummonTriggered === true ||
+      (asher.phaseTransitionTicks ?? 0) > 0 ||
+      isBossEntering(asher)
+    ) {
+      continue;
+    }
+    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+    const phase = def?.phases[0];
+    if (phase !== undefined) {
+      ensurePhase1EntranceSummon(state, asher, phase, events, helpers);
+    }
+  }
+}
+
+function isSimDefeated(state: SimState): boolean {
+  return state.phase === 'defeat' || state.hp <= 0;
+}
+
+export function stepTidebringerAbilities(
+  state: SimState,
+  events: SimEvent[],
+  callbacks: TidebringerAbilityCallbacks,
+): void {
+  if (isSimDefeated(state)) {
+    return;
+  }
+  const ashers = state.ashers;
+  tidebringerScratch.length = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (a.hp > 0 && a.tidebringerId !== undefined) {
+      tidebringerScratch.push(a);
+    }
+  }
+  if (tidebringerScratch.length === 0) {
+    return;
+  }
+
+  for (let i = 0; i < tidebringerScratch.length; i += 1) {
+    const asher = tidebringerScratch[i]!;
+    if (asher.hp <= 0 || asher.tidebringerId === undefined) {
+      continue;
+    }
+
+    if ((asher.phaseTransitionTicks ?? 0) > 0) {
+      asher.vx = 0;
+      asher.vy = 0;
+      continue;
+    }
+
+    if (isBossEntering(asher)) {
+      asher.vx = 0;
+      asher.vy = asher.speed > 0 ? asher.speed * BOSS_ENTRANCE_SPEED_MULT : 0;
+      continue;
+    }
+
+    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+    const phase = def?.phases[asher.formIndex - 1];
+    if (phase === undefined) {
+      continue;
+    }
+
+    // Trigger Phase 1 onEnterCount summons once right after entrance completes
+    if (asher.formIndex === 1 && asher.phase1SummonTriggered !== true) {
+      ensurePhase1EntranceSummon(state, asher, phase, events, callbacks.summonHelpers);
+    } else if ((asher.shieldTetherReduction ?? 0) > 0) {
+      asher.activeTetherCount = countLiveShieldTethers(state, asher);
+    }
+
+    // Periodic escort summoning
+    if (
+      phase.summon !== undefined &&
+      phase.summon.periodicCount > 0 &&
+      (asher.summonedInPhaseCount ?? 0) < phase.summon.maxTotalSummons
+    ) {
+      const nextSummonCd = Math.max(0, (asher.summonCooldownTicks ?? 0) - 1);
+      asher.summonCooldownTicks = nextSummonCd;
+      if (nextSummonCd <= 0) {
+        spawnTidebringerSummons(
+          state,
+          asher,
+          phase.summon,
+          phase.summon.periodicCount,
+          events,
+          callbacks.summonHelpers,
+        );
+        if ((asher.summonedInPhaseCount ?? 0) < phase.summon.maxTotalSummons) {
+          asher.summonCooldownTicks = Math.max(
+            1,
+            Math.round(phase.summon.intervalSec * TICK_RATE),
+          );
+        } else {
+          asher.summonCooldownTicks = 0;
+        }
+      }
+    }
+
+    // Phase-specific pressure mechanic
+    const pressure = phase.pressure;
+    if (pressure?.kind === 'heat_flare') {
+      asher.vy = asher.speed;
+      if (asher.telegraphKind === 'heat_flare') {
+        const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+        asher.telegraphTicksLeft = nextTele;
+        if (nextTele <= 0) {
+          asher.telegraphKind = null;
+          asher.telegraphTicksLeft = 0;
+          asher.telegraphTotalTicks = 0;
+          asher.pressureCooldownTicks = Math.max(
+            1,
+            Math.round(pressure.intervalSec * TICK_RATE),
+          );
+          events.push({
+            type: 'boss_ability',
+            tick: state.tick,
+            targetId: asher.id,
+            kind: asher.kind,
+            abilityKind: 'heat_flare',
+            phase: 'trigger',
+            x: asher.x,
+            y: asher.y,
+            value: pressure.turretHeatAdd,
+          });
+          callbacks.applyTurretHeatFlare(state, pressure.turretHeatAdd, events);
+          if (isSimDefeated(state)) {
+            break;
+          }
+        }
+      } else {
+        const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+        asher.pressureCooldownTicks = nextCd;
+        if (nextCd <= 0) {
+          const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
+          asher.telegraphKind = 'heat_flare';
+          asher.telegraphTicksLeft = totalTicks;
+          asher.telegraphTotalTicks = totalTicks;
+          events.push({
+            type: 'boss_ability',
+            tick: state.tick,
+            targetId: asher.id,
+            kind: asher.kind,
+            abilityKind: 'heat_flare',
+            phase: 'telegraph',
+            x: asher.x,
+            y: asher.y,
+            value: pressure.turretHeatAdd,
+          });
+        }
+      }
+    } else if (pressure?.kind === 'lunge_surge') {
+      if ((asher.surgeTicksLeft ?? 0) > 0) {
+        asher.kbResist = pressure.surgeKnockbackResist;
+        asher.vy = asher.speed * pressure.speedMultiplier;
+        const nextSurge = Math.max(0, asher.surgeTicksLeft! - 1);
+        asher.surgeTicksLeft = nextSurge;
+        if (nextSurge <= 0) {
+          asher.kbResist = phase.knockbackResist;
+          asher.pressureCooldownTicks = Math.max(
+            1,
+            Math.round(pressure.intervalSec * TICK_RATE),
+          );
+        }
+      } else if (asher.telegraphKind === 'lunge_surge') {
+        const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+        asher.telegraphTicksLeft = nextTele;
+        if (nextTele <= 0) {
+          asher.telegraphKind = null;
+          asher.telegraphTicksLeft = 0;
+          asher.telegraphTotalTicks = 0;
+          const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
+          asher.surgeTicksLeft = Math.max(0, surgeTicks - 1);
+          asher.kbResist = pressure.surgeKnockbackResist;
+          asher.vy = asher.speed * pressure.speedMultiplier;
+          events.push({
+            type: 'boss_ability',
+            tick: state.tick,
+            targetId: asher.id,
+            kind: asher.kind,
+            abilityKind: 'lunge_surge',
+            phase: 'trigger',
+            x: asher.x,
+            y: asher.y,
+            value: pressure.speedMultiplier,
+          });
+          if (asher.surgeTicksLeft <= 0) {
+            asher.kbResist = phase.knockbackResist;
+            asher.pressureCooldownTicks = Math.max(
+              1,
+              Math.round(pressure.intervalSec * TICK_RATE),
+            );
+          }
+        } else {
+          asher.vy = 0;
+          asher.kbResist = phase.knockbackResist;
+        }
+      } else {
+        asher.kbResist = phase.knockbackResist;
+        const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+        asher.pressureCooldownTicks = nextCd;
+        if (nextCd <= 0) {
+          const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
+          asher.telegraphKind = 'lunge_surge';
+          asher.telegraphTicksLeft = totalTicks;
+          asher.telegraphTotalTicks = totalTicks;
+          asher.vy = 0;
+          events.push({
+            type: 'boss_ability',
+            tick: state.tick,
+            targetId: asher.id,
+            kind: asher.kind,
+            abilityKind: 'lunge_surge',
+            phase: 'telegraph',
+            x: asher.x,
+            y: asher.y,
+            value: pressure.speedMultiplier,
+          });
+        } else {
+          asher.vy = asher.speed;
+        }
+      }
+    } else if (pressure?.kind === 'ranged_barrage') {
+      asher.vy = asher.speed;
+      const rangeWorld = pressure.range * ROAD_TO_WORLD_SCALE;
+      if (asher.telegraphKind === 'ranged_barrage') {
+        const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+        asher.telegraphTicksLeft = nextTele;
+        if (nextTele <= 0) {
+          asher.telegraphKind = null;
+          asher.telegraphTicksLeft = 0;
+          asher.telegraphTotalTicks = 0;
+          asher.pressureCooldownTicks = Math.max(
+            1,
+            Math.round(pressure.intervalSec * TICK_RATE),
+          );
+          events.push({
+            type: 'boss_ability',
+            tick: state.tick,
+            targetId: asher.id,
+            kind: asher.kind,
+            abilityKind: 'ranged_barrage',
+            phase: 'trigger',
+            x: asher.x,
+            y: asher.y,
+            value: pressure.projectileCount,
+          });
+          callbacks.applyRangedBarrageDamage(
+            state,
+            asher,
+            pressure.projectileCount * pressure.damagePerHit,
+            events,
+          );
+          if (isSimDefeated(state)) {
+            break;
+          }
+        }
+      } else {
+        const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+        asher.pressureCooldownTicks = nextCd;
+        if (nextCd <= 0 && state.world.defenseLineY - asher.y <= rangeWorld + 1e-6) {
+          const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
+          asher.telegraphKind = 'ranged_barrage';
+          asher.telegraphTicksLeft = totalTicks;
+          asher.telegraphTotalTicks = totalTicks;
+          events.push({
+            type: 'boss_ability',
+            tick: state.tick,
+            targetId: asher.id,
+            kind: asher.kind,
+            abilityKind: 'ranged_barrage',
+            phase: 'telegraph',
+            x: asher.x,
+            y: asher.y,
+            value: pressure.projectileCount,
+          });
+        }
+      }
+    } else {
+      asher.vy = asher.speed;
+    }
+  }
+
+  tidebringerScratch.length = 0;
+}

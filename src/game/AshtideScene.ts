@@ -238,7 +238,7 @@ interface AshtideTelemetryAsher {
   readonly hp: number;
   readonly maxHp: number;
   readonly shield: number;
-  readonly telegraphKind: 'heat_flare' | 'lunge_surge' | null;
+  readonly telegraphKind: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
   readonly flashing: boolean;
 }
 
@@ -1486,6 +1486,8 @@ export class AshtideScene extends Phaser.Scene {
   private prevHeatRatioForRedline = 0;
   private overheatMisfireCooldownMs = 0;
   private overheatMisfireTwitchMs = 0;
+  private heavyFireShakeCooldownMs = 0;
+  private heavyFireShakeLastDelivery = '';
   private readonly killedEntityPool: Array<{
     x: number;
     y: number;
@@ -2170,6 +2172,8 @@ export class AshtideScene extends Phaser.Scene {
             this.muzzleFlashBrightCooldownMs = 0;
             this.overheatMisfireCooldownMs = 0;
             this.overheatMisfireTwitchMs = 0;
+            this.heavyFireShakeCooldownMs = 0;
+            this.heavyFireShakeLastDelivery = '';
             this.seenProjectileIds.clear();
             this.redlineProjectileIds.clear();
             this.bladePhaseByProjId.clear();
@@ -2300,6 +2304,8 @@ export class AshtideScene extends Phaser.Scene {
     this.lastUpgradeOverlayKey = '';
     this.overheatMisfireCooldownMs = 0;
     this.overheatMisfireTwitchMs = 0;
+    this.heavyFireShakeCooldownMs = 0;
+    this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
     this.redlineProjectileIds.clear();
     this.bladePhaseByProjId.clear();
@@ -3229,6 +3235,8 @@ export class AshtideScene extends Phaser.Scene {
       this.lastOverlayHadGraphics = false;
       this.overheatMisfireCooldownMs = 0;
       this.overheatMisfireTwitchMs = 0;
+      this.heavyFireShakeCooldownMs = 0;
+      this.heavyFireShakeLastDelivery = '';
       this.seenProjectileIds.clear();
       this.redlineProjectileIds.clear();
       this.bladePhaseByProjId.clear();
@@ -3364,6 +3372,8 @@ export class AshtideScene extends Phaser.Scene {
     this.overlayGfx?.clear();
     this.overheatMisfireCooldownMs = 0;
     this.overheatMisfireTwitchMs = 0;
+    this.heavyFireShakeCooldownMs = 0;
+    this.heavyFireShakeLastDelivery = '';
     this.seenProjectileIds.clear();
     this.redlineProjectileIds.clear();
     this.bladePhaseByProjId.clear();
@@ -4115,12 +4125,20 @@ export class AshtideScene extends Phaser.Scene {
             this.muzzleFlash.bright = false;
           }
           // Rapid stream / lance / blade rely purely on physical barrel recoil (zero camera shake);
-          // slow heavy cannons (pierce_slug, breach_scatter, delayed_mortar) add a subtle, bounded recoil kick.
+          // slow heavy cannons (pierce_slug, breach_scatter, delayed_mortar) add a subtle, bounded kick
+          // gated by a 450ms refractory cooldown so high fire-rate builds never cause sustained screen wobble.
           const fireDelivery = ev.delivery ?? turret.spec.delivery ?? 'rapid_stream';
           const fireFeel = getTurretFeelProfile(fireDelivery);
           if (fireFeel.cameraShake.heavyImpact && fireFeel.cameraShake.fireTrauma > 0) {
-            const kickPx = clamp(fireFeel.cameraShake.fireTrauma * 6.5, 1.1, 1.9);
-            this.considerCustomShake(kickPx, ev.angle + Math.PI, 85);
+            if (this.heavyFireShakeLastDelivery !== fireDelivery) {
+              this.heavyFireShakeCooldownMs = 0;
+              this.heavyFireShakeLastDelivery = fireDelivery;
+            }
+            if (this.heavyFireShakeCooldownMs <= 0) {
+              const kickPx = clamp(fireFeel.cameraShake.fireTrauma * 5.2, 1.0, 1.25);
+              this.considerCustomShake(kickPx, ev.angle + Math.PI, 85);
+              this.heavyFireShakeCooldownMs = 450;
+            }
           }
           break;
         }
@@ -4136,16 +4154,16 @@ export class AshtideScene extends Phaser.Scene {
             280,
             0.88,
           );
-          // Scale blast shake by hitCount strictly < 5.0px so mortar stays below boss_phase_change (5.0px)
-          // and obeys CameraShakeController's 175ms saturation refractory cooldown during rapid fire.
-          const blastShakePx =
-            ev.hitCount <= 0
-              ? 0.85
-              : ev.hitCount < 3
+          // Empty-road misses emit 0 camera shake (no launch+miss double wobble); hits scale strictly < 5.0px
+          // so mortar stays below boss_phase_change (5.0px) and obeys CameraShakeController's 175ms cooldown.
+          if (ev.hitCount > 0) {
+            const blastShakePx =
+              ev.hitCount < 3
                 ? clamp(mortarFeel.cameraShake.maxOffsetPx * 0.4, 2.6, 3.6)
                 : clamp(mortarFeel.cameraShake.maxOffsetPx * 0.525, 3.6, 4.4);
-          const blastShakeMs = ev.hitCount <= 0 ? 90 : ev.hitCount < 3 ? 145 : 165;
-          this.considerCustomShake(blastShakePx, Math.PI / 2, blastShakeMs);
+            const blastShakeMs = ev.hitCount < 3 ? 145 : 165;
+            this.considerCustomShake(blastShakePx, Math.PI / 2, blastShakeMs);
+          }
           for (let s = 0; s < 12; s += 1) {
             const ang = (s / 12) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
             const spd = 110 + this.nextVisualRand() * 230;
@@ -4362,9 +4380,10 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'turret_hit': {
-          const livingAttacker = this.findAsherById(ev.targetId);
+          const isSelfBurn = ev.isSelfBurn === true || ev.targetId <= 0;
+          const livingAttacker = isSelfBurn ? null : this.findAsherById(ev.targetId);
           const isRangedAttacker = livingAttacker !== null;
-          if (!isRangedAttacker) {
+          if (!isSelfBurn && !isRangedAttacker) {
             // Breached enemy was removed from sim: clean up per-entity render state
             this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
             this.idStringCache.delete(ev.targetId);
@@ -4372,9 +4391,9 @@ export class AshtideScene extends Phaser.Scene {
           }
           // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on breach flashes;
           // do not re-bump breachFlashMs during active cooldown so rapid repeat hits never strobe > 3 Hz,
-          // and keep ranged spitter shots at a lighter flash peak (<= 0.45) than full physical breaches.
+          // and keep ranged spitter shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
           if (this.breachFlashCooldownMs <= 0) {
-            if (isRangedAttacker) {
+            if (isSelfBurn || isRangedAttacker) {
               this.breachFlashMs = 190;
               this.breachFlashTotalMs = 190;
               this.breachFlashPeakScale = 0.42;
@@ -4390,7 +4409,9 @@ export class AshtideScene extends Phaser.Scene {
             this.sim.turret.y - ev.sourceY,
             this.sim.turret.x - ev.sourceX,
           );
-          if (!isRangedAttacker) {
+          if (isSelfBurn) {
+            this.considerCustomShake(2.2, -Math.PI / 2, 130);
+          } else if (!isRangedAttacker) {
             this.considerShake('turret_hit', breachAngle);
             this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
           } else {
@@ -5109,6 +5130,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.overheatMisfireCooldownMs > 0 && effDtMs > 0) {
       this.overheatMisfireCooldownMs = Math.max(0, this.overheatMisfireCooldownMs - effDtMs);
+    }
+    if (this.heavyFireShakeCooldownMs > 0 && effDtMs > 0) {
+      this.heavyFireShakeCooldownMs = Math.max(0, this.heavyFireShakeCooldownMs - effDtMs);
     }
     if (this.overheatMisfireTwitchMs > 0 && effDtMs > 0) {
       this.overheatMisfireTwitchMs = Math.max(0, this.overheatMisfireTwitchMs - effDtMs);
@@ -6275,7 +6299,8 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Subtle aim sightline using interpolated turret aim angle (WCAG >= 3.0:1 vs #25282f, zero strokePath)
+    // Subtle aim sightline using interpolated turret aim angle (WCAG >= 3.0:1 vs #25282f, [B]-monotonic, zero strokePath)
+    const sightFlashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
     const aimDirX = Math.cos(renderAimAngle);
     const aimDirY = Math.sin(renderAimAngle);
     const sightStartX = turret.x + aimDirX * (TURRET_MUZZLE_LENGTH + 8);
@@ -6285,9 +6310,17 @@ export class AshtideScene extends Phaser.Scene {
       : !holdFire
         ? 0x60a5fa
         : this.pointerDownLeft
-          ? 0xfde047
+          ? flashVisible
+            ? lerpColor(0xf0ba45, 0xfde047, sightFlashIntensity)
+            : 0xf0ba45
           : 0xe2e8f0;
-    const sightAlpha = turret.overheated ? 0.78 : !holdFire ? 0.64 : 0.48;
+    const sightAlpha = turret.overheated
+      ? 0.78
+      : !holdFire
+        ? 0.64
+        : this.pointerDownLeft
+          ? 0.5
+          : 0.48;
 
     const sightLen = 460;
     if (typeof g.fillTriangle === 'function') {
@@ -6546,23 +6579,24 @@ export class AshtideScene extends Phaser.Scene {
             : 2.4;
       const coreColor = isBounced
         ? flashVisible
-          ? 0xe0f2fe
+          ? lerpColor(0x7dd3fc, 0xe0f2fe, worldFlashIntensity)
           : 0x7dd3fc
         : isRedlineShot
           ? p.isCrit
             ? flashVisible
-              ? 0xfffbeb
+              ? lerpColor(0xfbbf24, 0xfffbeb, worldFlashIntensity)
               : 0xfbbf24
             : flashVisible
-              ? 0xfde047
+              ? lerpColor(0xf59e0b, 0xfde047, worldFlashIntensity)
               : 0xf59e0b
           : p.isCrit
             ? flashVisible
-              ? 0xfef08a
+              ? lerpColor(0xeab308, 0xfef08a, worldFlashIntensity)
               : 0xeab308
             : flashVisible
-              ? 0xffffff
-              : 0xe2e8f0;
+              ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
+              : 0xd9cbb5;
+      const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
       fillThickLineFast(
         fx,
         px - nx * (tailLen * (isRedlineShot ? 0.65 : 0.55)),
@@ -6571,7 +6605,7 @@ export class AshtideScene extends Phaser.Scene {
         headY,
         coreWidth,
         coreColor,
-        0.98,
+        coreAlpha,
       );
     }
 
@@ -6610,11 +6644,17 @@ export class AshtideScene extends Phaser.Scene {
         fx.fillRect(band.leftX, frontY - 4, bandW, 10);
         fx.fillStyle(0xfef08a, (0.52 + 0.4 * flashIntensity) * fade);
         fx.fillRect(band.leftX, frontY - 2, bandW, 5);
-        fx.lineStyle(2.5, 0xfff7ed, (0.34 + 0.58 * flashIntensity) * fade);
-        fx.beginPath();
-        fx.moveTo(band.leftX, frontY);
-        fx.lineTo(band.rightX, frontY);
-        fx.strokePath();
+        const frontAlpha = (0.34 + 0.58 * flashIntensity) * fade;
+        if (typeof fx.fillTriangle === 'function') {
+          fx.fillStyle(0xfff7ed, frontAlpha);
+          fx.fillRect(band.leftX, frontY - 1.25, bandW, 2.5);
+        } else {
+          fx.lineStyle(2.5, 0xfff7ed, frontAlpha);
+          fx.beginPath();
+          fx.moveTo(band.leftX, frontY);
+          fx.lineTo(band.rightX, frontY);
+          fx.strokePath();
+        }
 
         // Road-edge containment ticks highlighting full 5-lane width (strictly >= 0% steady luminance)
         const edgeTickH = Math.min(trailSpan + 6, 28);
@@ -6623,11 +6663,16 @@ export class AshtideScene extends Phaser.Scene {
         fx.fillRect(band.rightX - 4, frontY - 4, 4, edgeTickH);
       } else {
         // Non-flashing WCAG 1.4.11 (>= 3.24:1) amber thermal front perimeter when flash is disabled
-        fx.lineStyle(2.2, 0xf59e0b, 0.62 * fade);
-        fx.beginPath();
-        fx.moveTo(band.leftX, frontY);
-        fx.lineTo(band.rightX, frontY);
-        fx.strokePath();
+        if (typeof fx.fillTriangle === 'function') {
+          fx.fillStyle(0xf59e0b, 0.62 * fade);
+          fx.fillRect(band.leftX, frontY - 1.1, bandW, 2.2);
+        } else {
+          fx.lineStyle(2.2, 0xf59e0b, 0.62 * fade);
+          fx.beginPath();
+          fx.moveTo(band.leftX, frontY);
+          fx.lineTo(band.rightX, frontY);
+          fx.strokePath();
+        }
         const edgeTickH = Math.min(trailSpan + 6, 24);
         fx.fillStyle(0xf59e0b, 0.58 * fade);
         fx.fillRect(band.leftX, frontY - 2, 3, edgeTickH);
@@ -6929,6 +6974,11 @@ export class AshtideScene extends Phaser.Scene {
           : 0;
 
         // Dark outer ring backing (radius 18px) & real-time shrinking bright red cooldown arc
+        // Inner lock cross warning inside reticle ([B] Flash-OFF & flashIntensity monotonic, WCAG >= 3.27:1)
+        const lockCrossColor = flashVisible
+          ? lerpColor(0xe66a6a, 0xff7a7a, flashIntensity)
+          : 0xe66a6a;
+        const lockCrossAlpha = flashVisible ? 0.76 + 0.14 * flashIntensity : 0.76;
         if (fxFastPath) {
           drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 5, 0x090b10, 0.88);
           if (coolProgress > 0.004) {
@@ -6950,7 +7000,6 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
           }
-          // Inner lock cross warning inside reticle
           fillThickLineFast(
             fx,
             reticleX - 5,
@@ -6958,8 +7007,8 @@ export class AshtideScene extends Phaser.Scene {
             reticleX + 5,
             clampedReticleY + 5,
             2,
-            0xff5252,
-            0.85,
+            lockCrossColor,
+            lockCrossAlpha,
           );
           fillThickLineFast(
             fx,
@@ -6968,8 +7017,8 @@ export class AshtideScene extends Phaser.Scene {
             reticleX - 5,
             clampedReticleY + 5,
             2,
-            0xff5252,
-            0.85,
+            lockCrossColor,
+            lockCrossAlpha,
           );
         } else {
           fx.lineStyle(5, 0x090b10, 0.88);
@@ -6991,7 +7040,7 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
           }
-          fx.lineStyle(2, 0xff5252, 0.85);
+          fx.lineStyle(2, lockCrossColor, lockCrossAlpha);
           fx.beginPath();
           fx.moveTo(reticleX - 5, clampedReticleY - 5);
           fx.lineTo(reticleX + 5, clampedReticleY + 5);

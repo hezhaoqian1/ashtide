@@ -1017,4 +1017,262 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     const hashTrue = hashSimState(probe);
     expect(hashTrue).not.toBe(hashFalse);
   });
+
+  it('[B2-1] defers and deduplicates counter-salvo knockback after separateMovingAshers (no forward teleport to preYA and zero sideways self-collision on multi-shot)', () => {
+    const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+    const kb = ridgeOpts.turretSpec.knockback ?? 50; // 50px
+
+    // A. Moving target near a neighbor stays pushed back after separateMovingAshers (never teleported forward to preYA)
+    const stateA = createSimState(2701, {
+      ...ridgeOpts,
+      turretSpec: { ...ridgeOpts.turretSpec, critChance: 0, coolRate: 0 },
+      enableUpgrades: false,
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 999, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(stateA, 'survival-reactive-counterbarrage')).toBe(true);
+
+    const mover = makeTestAsher({
+      id: 710,
+      x: TURRET_X,
+      y: 500,
+      vy: 60,
+      speed: 60,
+      radius: 14,
+      kbResist: 0,
+      hp: 600,
+      maxHp: 600,
+    });
+    const neighbor = makeTestAsher({
+      id: 711,
+      x: TURRET_X + 20,
+      y: 492,
+      vy: 60,
+      speed: 60,
+      radius: 14,
+      kbResist: 0,
+      hp: 600,
+      maxHp: 600,
+    });
+    const breacher = makeTestAsher({
+      id: 712,
+      x: TURRET_X - 80,
+      y: DEFENSE_LINE_Y - 0.5,
+      vy: 120,
+      speed: 120,
+      radius: 14,
+      contactDamage: 10,
+      hp: 40,
+      maxHp: 40,
+    });
+    // Place mover BEFORE breacher so mover moves first and enters separateMovingAshers with preYA = 500
+    stateA.ashers.push(mover, neighbor, breacher);
+
+    const evsA = stepSim(stateA, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(evsA.some((e) => e.type === 'hit' && e.targetId === mover.id)).toBe(true);
+    // Mover MUST stay pushed back by ~50px (y <= 455), never clamped forward back to preYA (~500)!
+    expect(mover.y).toBeLessThanOrEqual(501 - kb + 4);
+
+    // B. Multi-shot counter-salvo (counterSalvoShots = 2) aggregates push (2 * 50 = 100px) with zero sideways self-collision
+    const stateB = createSimState(2702, {
+      ...ridgeOpts,
+      turretSpec: { ...ridgeOpts.turretSpec, critChance: 0, coolRate: 0 },
+      enableUpgrades: false,
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 999, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(stateB, 'survival-reactive-counterbarrage')).toBe(true);
+    stateB.cardMods.counterSalvoShots = 2;
+
+    const targetB = makeTestAsher({
+      id: 720,
+      x: TURRET_X,
+      y: 560,
+      vy: 0,
+      speed: 0,
+      radius: 14,
+      kbResist: 0,
+      hp: 1000,
+      maxHp: 1000,
+    });
+    const breacherB = makeTestAsher({
+      id: 721,
+      x: TURRET_X - 80,
+      y: DEFENSE_LINE_Y - 0.5,
+      vy: 120,
+      speed: 120,
+      radius: 14,
+      contactDamage: 10,
+      hp: 40,
+      maxHp: 40,
+    });
+    stateB.ashers.push(targetB, breacherB);
+
+    const evsB = stepSim(stateB, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const targetHitsB = evsB.filter((e) => e.type === 'hit' && e.targetId === targetB.id);
+    expect(targetHitsB.length).toBe(2);
+    expect(targetB.y).toBeCloseTo(560 - kb * 2, 3);
+    expect(targetB.x).toBe(TURRET_X); // ZERO sideways self-collision!
+  });
+
+  it('[B2-2] combines live offspringHarvestStacks (+18%) with ballistics-sniper-horizon (+14%) via exact additive conditional crit scaling (0.68 + 0.18 + 0.14 = 100% crits > 560u)', () => {
+    const state = createSimState(2801, {
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        id: 'b2-2-crit-probe',
+        critChance: 0.68,
+        critMultiplier: 1.8,
+        damage: 10,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        projectileSpeed: 2400,
+        fireRate: 30,
+        heatPerShot: 0,
+        pierce: 0,
+      },
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 100_000, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    state.tide = 2; // upcomingTide = 3 -> eligible for tide-split-harvest
+    expect(applyUpgradeCard(state, 'tide-split-harvest')).toBe(true);
+    expect(applyUpgradeCard(state, 'ballistics-sniper-horizon')).toBe(true);
+    state.cardMods.offspringHarvestStacks = 12; // +18% crit chance, +0.36x crit mult
+
+    // Target at y = 200 -> dist = 660 world px = 880 road units (> 560 threshold)
+    state.ashers.push(
+      makeTestAsher({
+        id: 880,
+        x: TURRET_X,
+        y: 200,
+        hp: 100_000,
+        maxHp: 100_000,
+      }),
+    );
+
+    const hits: HitEvent[] = [];
+    for (let t = 0; t < 180 && hits.length < 50; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      for (const ev of evs) {
+        if (ev.type === 'hit' && ev.targetId === 880) {
+          hits.push(ev);
+        }
+      }
+    }
+    expect(hits.length).toBeGreaterThanOrEqual(50);
+    // 0.68 spec + 0.18 harvest + 0.14 far-range = 1.00 (100% crits!)
+    expect(hits.every((h) => h.isCrit)).toBe(true);
+    const sniperEff = getCardEffect('ballistics-sniper-horizon', 'long_range_acceleration');
+    const splitEff = getCardEffect('tide-split-harvest', 'splitter_frenzy_harvest');
+    const expectedCritDmg =
+      10 *
+      sniperEff.farDamageMultiplier *
+      (1.8 + 12 * splitEff.critMultPerOffspringKill);
+    for (const h of hits) {
+      expect(h.damage).toBeCloseTo(expectedCritDmg, 3);
+    }
+  });
+
+  it('[B2-3] tags enterTurretOverheat self-burn turret_hit with isSelfBurn: true (distinct from enemy attacks) and stops Tidebringer heat_flare loop cleanly on lethal self-burn', () => {
+    const state = createSimState(2901, {
+      maxHp: 50,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        heatPerShot: 60,
+        coolRate: 0,
+        overheatCoolRate: 0,
+      },
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 1, laneX: [105] },
+      ),
+    });
+    expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
+    state.ashers.push(
+      makeTestAsher({
+        id: 910,
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        x: 105,
+        y: DEFENSE_LINE_Y - 300,
+        stopRange: 300,
+        rangedAttackIntervalTicks: 200,
+        rangedCooldownTicks: 200,
+        contactDamage: 6,
+      }),
+    );
+
+    // Overheat self-burn emits turret_hit with isSelfBurn: true and targetId: 0
+    state.turret.heat = 95;
+    state.turret.fireCooldown = 0;
+    const ohEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    const selfBurnHit = ohEvs.find((e) => e.type === 'turret_hit');
+    expect(selfBurnHit).toBeDefined();
+    if (selfBurnHit && selfBurnHit.type === 'turret_hit') {
+      expect(selfBurnHit.targetId).toBe(0);
+      expect(selfBurnHit.isSelfBurn).toBe(true);
+      expect(selfBurnHit.damage).toBe(5);
+    }
+
+    // Regular enemy attack emits turret_hit WITHOUT isSelfBurn
+    const spitter = state.ashers.find((a) => a.id === 910)!;
+    spitter.rangedCooldownTicks = 1;
+    const enemyEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const enemyHit = enemyEvs.find((e) => e.type === 'turret_hit');
+    expect(enemyHit).toBeDefined();
+    if (enemyHit && enemyHit.type === 'turret_hit') {
+      expect(enemyHit.targetId).toBe(910);
+      expect(enemyHit.isSelfBurn).toBeUndefined();
+    }
+
+    // Tidebringer heat_flare causing lethal self-burn exits stepTidebringerAbilities cleanly without duplicate run_end
+    const bossState = createSimState(2902, {
+      maxHp: 4, // <= 5 self-burn
+      enableUpgrades: false,
+      turretSpec: { ...DEFAULT_TURRET_SPEC, coolRate: 0, overheatCoolRate: 0 },
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(bossState, 'survival-emergency-purge-shield')).toBe(true);
+    expect(applyUpgradeCard(bossState, 'chassis-overheat-blast')).toBe(true);
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine']!;
+    const ironSpec = makeTidebringerSpec(ironDef, 1);
+    bossState.ashers.push(
+      makeTestAsher({
+        id: 920,
+        kind: ironDef.id,
+        name: ironDef.name,
+        archetype: 'warden',
+        x: TURRET_X,
+        y: 300,
+        radius: ironSpec.radius,
+        hp: ironSpec.maxHp,
+        maxHp: ironSpec.maxHp,
+        isBoss: true,
+        formIndex: 2, // Phase 2 has heat_flare pressure!
+        entranceComplete: true,
+        tidebringerId: ironDef.id,
+        phaseTransitionTicks: 0,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 1,
+        telegraphTotalTicks: 30,
+      }),
+    );
+    bossState.turret.heat = 95;
+    const flareEvs = stepSim(bossState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(bossState.phase).toBe('defeat');
+    expect(bossState.hp).toBe(0);
+    expect(flareEvs.some((e) => e.type === 'turret_hit' && e.isSelfBurn === true)).toBe(true);
+    expect(flareEvs.some((e) => e.type === 'overheat_blast')).toBe(false);
+    expect(flareEvs.filter((e) => e.type === 'run_end').length).toBe(1);
+  });
 });
