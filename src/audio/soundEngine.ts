@@ -1220,7 +1220,7 @@ export class ProceduralSoundEngine {
             startOffsetSec: 0,
             durationSec: 0.095,
             attackSec: 0.008,
-            peakGain: 0.09,
+            peakGain: 0.14,
             filter: {
               type: 'bandpass',
               startHz: 920 * pitch,
@@ -1234,7 +1234,7 @@ export class ProceduralSoundEngine {
             startOffsetSec: 0.085,
             durationSec: 0.095,
             attackSec: 0.008,
-            peakGain: 0.085,
+            peakGain: 0.135,
             filter: {
               type: 'bandpass',
               startHz: 1040 * pitch,
@@ -1248,7 +1248,7 @@ export class ProceduralSoundEngine {
             startOffsetSec: 0,
             durationSec: 0.185,
             attackSec: 0.012,
-            peakGain: 0.095,
+            peakGain: 0.15,
             filter: {
               type: 'bandpass',
               startHz: 780 * pitch,
@@ -1273,7 +1273,7 @@ export class ProceduralSoundEngine {
           startOffsetSec: 0,
           durationSec: 0.15,
           attackSec: 0.008,
-          peakGain: 0.095,
+          peakGain: 0.15,
           filter: {
             type: 'bandpass',
             startHz: 1180 * pitch,
@@ -1288,7 +1288,7 @@ export class ProceduralSoundEngine {
           startOffsetSec: 0.02,
           durationSec: 0.12,
           attackSec: 0.006,
-          peakGain: 0.065,
+          peakGain: 0.105,
         },
       ],
       [
@@ -1297,7 +1297,7 @@ export class ProceduralSoundEngine {
           startOffsetSec: 0,
           durationSec: 0.16,
           attackSec: 0.01,
-          peakGain: 0.11,
+          peakGain: 0.17,
           filter: {
             type: 'bandpass',
             startHz: 520 * pitch,
@@ -3735,7 +3735,7 @@ export class ProceduralSoundEngine {
           endHz: 210,
           durationSec: 0.145,
           attackSec: 0.002,
-          peakGain: 0.078,
+          peakGain: 0.14,
           filter: {
             type: 'lowpass',
             startHz: 1850,
@@ -3750,7 +3750,7 @@ export class ProceduralSoundEngine {
           color: 'white',
           durationSec: 0.19,
           attackSec: 0.003,
-          peakGain: 0.092,
+          peakGain: 0.16,
           filter: {
             type: 'bandpass',
             startHz: 2800,
@@ -3764,7 +3764,7 @@ export class ProceduralSoundEngine {
           startOffsetSec: 0.025,
           durationSec: 0.075,
           attackSec: 0.001,
-          peakGain: 0.052,
+          peakGain: 0.09,
           filter: {
             type: 'highpass',
             startHz: 3800,

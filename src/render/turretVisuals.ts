@@ -1204,19 +1204,12 @@ export function drawTurretBarrelProfile(
       fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 1, 6.0, s + 13.5, 3.2);
       // Ultra-slender long magnetic needle shaft
       fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 42, 0, 2.3, COLOR_CHASSIS_BRIGHT, COLOR_CHASSIS_OUTLINE, 1.0);
-      // Razor spearhead tip triangle
-      const tipBase = s + 41;
-      const tipEnd = s + 48.5;
-      g.fillStyle(thermal.color, thermal.alpha);
-      g.fillTriangle(
-        safeCx + cos * tipBase + perpX * 2.8,
-        safeCy + sin * tipBase + perpY * 2.8,
-        safeCx + cos * tipEnd,
-        safeCy + sin * tipEnd,
-        safeCx + cos * tipBase - perpX * 2.8,
-        safeCy + sin * tipBase - perpY * 2.8,
-      );
-      // 3 distinct electromagnetic capacitor rings stepping down along the spear (zero-allocation module constants)
+      // Recessed dark magnetic spine channel + luminous central spine painted BEFORE rings & spearhead (WCAG >= 4.8:1 over 0x11151d)
+      g.fillStyle(COLOR_CHASSIS_DARK, 1);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.4, s + 41.2, 0, 1.7);
+      g.fillStyle(thermal.accentColor, thermal.accentAlpha);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 41.0, 0, 1.0);
+      // 3 distinct electromagnetic capacitor rings wrapping cleanly OVER shaft & spine (zero-allocation module constants)
       for (let i = 0; i < 3; i += 1) {
         const ax = s + LANCE_RING_OFFSETS[i]!;
         const hw = LANCE_RING_HALF_WS[i]!;
@@ -1226,11 +1219,20 @@ export function drawTurretBarrelProfile(
         g.fillStyle(thermal.color, thermal.alpha);
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.7, ax + 2.5, 0, hw - 0.9);
       }
-      // Recessed dark magnetic spine channel + luminous central spine (WCAG >= 4.8:1 over 0x11151d)
+      // Dark spearhead base collar seating razor spearhead cleanly on top without steel overlap (WCAG >= 4.8:1)
+      const tipBase = s + 41;
+      const tipEnd = s + 48.5;
       g.fillStyle(COLOR_CHASSIS_DARK, 1);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.4, s + 43.3, 0, 1.7);
-      g.fillStyle(thermal.accentColor, thermal.accentAlpha);
-      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 43, 0, 1.0);
+      fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 40.6, s + 42.2, 0, 3.0);
+      g.fillStyle(thermal.color, thermal.alpha);
+      g.fillTriangle(
+        safeCx + cos * tipBase + perpX * 2.8,
+        safeCy + sin * tipBase + perpY * 2.8,
+        safeCx + cos * tipEnd,
+        safeCy + sin * tipEnd,
+        safeCx + cos * tipBase - perpX * 2.8,
+        safeCy + sin * tipBase - perpY * 2.8,
+      );
       break;
     }
 
@@ -1330,6 +1332,7 @@ export function drawDeliveryProjectile(
   flashIntensity: number,
   timeMs: number,
   clipBounds?: TurretClipBounds,
+  reticleClipBounds?: TurretClipBounds,
 ): void {
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
@@ -1359,6 +1362,11 @@ export function drawDeliveryProjectile(
   } else {
     activeClipEnabled = false;
   }
+  const baseClipEnabled = activeClipEnabled;
+  const baseClipMinX = activeClipMinX;
+  const baseClipMaxX = activeClipMaxX;
+  const baseClipMinY = activeClipMinY;
+  const baseClipMaxY = activeClipMaxY;
 
   try {
     const px = finiteOr(proj.x, 0);
@@ -1627,21 +1635,55 @@ export function drawDeliveryProjectile(
         const innerReticleAlpha = clamp(0.74 + (0.08 + 0.1 * pulse01) * effFlash, 0.74, 0.94);
 
         // 1. Ground impact blastRadius reticle (precomputed polygon segments, ZERO arc/strokeCircle)
-        g.fillStyle(reticleColor, reticleAlpha);
-        fillPolyRing(g, targetX, targetY, blastR, 2.8, UNIT_CIRCLE_20, 2);
+        // Optional reticleClipBounds keeps the ground reticle strictly inside the combat highway while
+        // clipBounds allows the launching airborne mortar shell to emerge visibly from the turret barrel.
+        let drawReticle = true;
+        if (reticleClipBounds !== undefined) {
+          const rMinX = reticleClipBounds.minX;
+          const rMaxX = reticleClipBounds.maxX;
+          const rMinY = reticleClipBounds.minY;
+          const rMaxY = reticleClipBounds.maxY;
+          if (
+            Number.isNaN(rMinX) ||
+            Number.isNaN(rMaxX) ||
+            Number.isNaN(rMinY) ||
+            Number.isNaN(rMaxY) ||
+            rMinX >= rMaxX ||
+            rMinY >= rMaxY
+          ) {
+            drawReticle = false;
+          } else {
+            activeClipEnabled = true;
+            activeClipMinX = rMinX;
+            activeClipMaxX = rMaxX;
+            activeClipMinY = rMinY;
+            activeClipMaxY = rMaxY;
+          }
+        }
+        if (drawReticle) {
+          g.fillStyle(reticleColor, reticleAlpha);
+          fillPolyRing(g, targetX, targetY, blastR, 2.8, UNIT_CIRCLE_20, 2);
 
-        // Shrinking fuse-countdown inner ring converging toward detonation center
-        const countdownR = Math.max(4, blastR * (1 - progress * 0.85));
-        g.fillStyle(reticleColor, innerReticleAlpha);
-        fillPolyRing(g, targetX, targetY, countdownR, 2.0, UNIT_CIRCLE_16, 1);
+          // Shrinking fuse-countdown inner ring converging toward detonation center
+          const countdownR = Math.max(4, blastR * (1 - progress * 0.85));
+          g.fillStyle(reticleColor, innerReticleAlpha);
+          fillPolyRing(g, targetX, targetY, countdownR, 2.0, UNIT_CIRCLE_16, 1);
 
-        // 4 cardinal crosshair bracket ticks at exact blastRadius perimeter
-        const tickIn = Math.max(2, blastR - 7);
-        const tickOut = blastR + 4;
-        fillThickLine(g, targetX + tickIn, targetY, targetX + tickOut, targetY, 2.2, reticleColor, reticleAlpha);
-        fillThickLine(g, targetX - tickIn, targetY, targetX - tickOut, targetY, 2.2, reticleColor, reticleAlpha);
-        fillThickLine(g, targetX, targetY + tickIn, targetX, targetY + tickOut, 2.2, reticleColor, reticleAlpha);
-        fillThickLine(g, targetX, targetY - tickIn, targetX, targetY - tickOut, 2.2, reticleColor, reticleAlpha);
+          // 4 cardinal crosshair bracket ticks at exact blastRadius perimeter
+          const tickIn = Math.max(2, blastR - 7);
+          const tickOut = blastR + 4;
+          fillThickLine(g, targetX + tickIn, targetY, targetX + tickOut, targetY, 2.2, reticleColor, reticleAlpha);
+          fillThickLine(g, targetX - tickIn, targetY, targetX - tickOut, targetY, 2.2, reticleColor, reticleAlpha);
+          fillThickLine(g, targetX, targetY + tickIn, targetX, targetY + tickOut, 2.2, reticleColor, reticleAlpha);
+          fillThickLine(g, targetX, targetY - tickIn, targetX, targetY - tickOut, 2.2, reticleColor, reticleAlpha);
+        }
+
+        // Restore projectile clipBounds for the airborne parabolic mortar shell & drop-shadow
+        activeClipEnabled = baseClipEnabled;
+        activeClipMinX = baseClipMinX;
+        activeClipMaxX = baseClipMaxX;
+        activeClipMinY = baseClipMinY;
+        activeClipMaxY = baseClipMaxY;
 
         // 2. Parabolic arcing mortar shell (scales up at mid-arc via sin(pi * progress))
         const arcLift = Math.sin(Math.PI * progress);
