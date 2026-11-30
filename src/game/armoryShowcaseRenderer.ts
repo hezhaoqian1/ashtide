@@ -21,10 +21,10 @@ export interface ShowcaseModalRenderOptions {
 export const SETTLEMENT_BREAKDOWN_Y = 374;
 /** Top-right `新纪录！` stamp inside Settlement card (x=46..494, y=288..672). */
 export const SETTLEMENT_NEW_BEST_BADGE: Rect = Object.freeze({ x: 374, y: 312, w: 96, h: 24 });
-/** Milestone progress bar clearing overlayStats bottom (522) and CTA top (556). */
-export const SETTLEMENT_MILESTONE_BAR: Rect = Object.freeze({ x: 100, y: 531, w: 340, h: 18 });
-/** Right-aligned `试射当前炮` Armory trigger clearing section title (32..280) and turret grid (174). */
-export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 416, y: 143, w: 92, h: 22 });
+/** Milestone progress bar clearing overlayStats bottom (522) by 7px and CTA top (556) by 5px. */
+export const SETTLEMENT_MILESTONE_BAR: Rect = Object.freeze({ x: 100, y: 529, w: 340, h: 22 });
+/** Right-aligned `试射当前炮` Armory trigger clearing divider (138), section title (32..280), and turret grid (174). */
+export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 400, y: 142, w: 108, h: 26 });
 /** Tactile celebratory Armory unlock pulse duration in milliseconds. */
 export const ARMORY_UNLOCK_PULSE_DURATION_MS = 420;
 /** Full-playfield modal veil clearing top HUD bar (0..66) and bottom bar (906..960). */

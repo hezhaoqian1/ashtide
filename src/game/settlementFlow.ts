@@ -1,7 +1,23 @@
+import { TURRET_BY_ID } from '../data/turrets.ts';
+import type { TurretId } from '../data/types.ts';
 import type { MetaUnlockMilestones, RunAshSettlement } from '../meta/types.ts';
 
 /** Default duration (ms) for end-of-run numeric rolling animation. */
 export const SETTLEMENT_ROLL_DURATION_MS = 900;
+
+/** Maximum logical width (px) for an Armory card tile subtext line at 11px CJK sizing. */
+export const ARMORY_CARD_TILE_MAX_WIDTH_PX = 214;
+
+/**
+ * Concise, full-meaning Chinese effect tags for the 4 canonical unlockable Armory rule cards
+ * (`META_CARD_UNLOCKS` where `!starter`), avoiding mid-sentence truncation on 390x844 portrait screens.
+ */
+export const ARMORY_CARD_CONCISE_TAGS: Readonly<Record<string, string>> = Object.freeze({
+  'chassis-cold-bore-chamber': '冷枪首弹增伤',
+  'survival-recoil-bulwark': '停火缓慢修墙',
+  'ballistics-shrapnel-deathburst': '击杀溅射爆炸',
+  'tide-glass-bounty': '脆皮高回报',
+});
 
 export type SettlementOutcome = 'victory' | 'defeat';
 
@@ -73,6 +89,200 @@ export interface BuildRunSettlementViewInput {
   readonly fallbackAshBalance?: number;
   readonly elapsedMs: number;
   readonly durationMs?: number;
+  /** When true, switches Settlement secondary hint copy to touch-first wording without PC key hints. */
+  readonly isTouchMode?: boolean;
+}
+
+export type RunSettlementViewInput = BuildRunSettlementViewInput;
+
+export interface ArmoryCardTileSubtextInput {
+  readonly id: string;
+  readonly cost: number;
+  readonly unlocked: boolean;
+  readonly summary: string;
+  readonly excludedTurrets?: readonly TurretId[];
+  readonly selectedTurretId?: TurretId;
+  readonly maxWidthPx?: number;
+}
+
+function hasOwn(obj: object, key: PropertyKey): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function estimateCjk11PxTenths(text: string): number {
+  if (typeof text !== 'string') {
+    return 0;
+  }
+  let tenths = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    tenths += text.charCodeAt(i) > 0xff ? 110 : 62;
+  }
+  return tenths;
+}
+
+/** Estimates rendered logical width (px) at 11px CJK font sizing (CJK > 0xff = 11px, ASCII/Latin = 6.2px). */
+export function estimateCjk11PxWidth(text: string): number {
+  return estimateCjk11PxTenths(text) / 10;
+}
+
+function toMaxWidthTenths(safeMaxWidthPx: number): number {
+  if (safeMaxWidthPx >= Number.MAX_SAFE_INTEGER / 10) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+  let tenths = Math.floor(safeMaxWidthPx * 10);
+  while (tenths > 0 && tenths / 10 > safeMaxWidthPx) {
+    tenths -= 1;
+  }
+  return Math.max(0, tenths);
+}
+
+function isKnownTurretId(id: unknown): id is TurretId {
+  return typeof id === 'string' && hasOwn(TURRET_BY_ID, id);
+}
+
+function resolveExcludedTurretNames(excludedTurrets?: readonly TurretId[]): string[] {
+  if (!Array.isArray(excludedTurrets) || excludedTurrets.length === 0) {
+    return [];
+  }
+  const names: string[] = [];
+  for (let i = 0; i < excludedTurrets.length; i += 1) {
+    const turretId = excludedTurrets[i];
+    if (isKnownTurretId(turretId)) {
+      const name = TURRET_BY_ID[turretId].name;
+      if (!names.includes(name)) {
+        names.push(name);
+      }
+    }
+  }
+  return names;
+}
+
+/** Formats a deduplicated turret-exclusion badge such as `不适断脊` or `不适断脊/裂口`. */
+export function formatArmoryCardExclusionTag(excludedTurrets?: readonly TurretId[]): string {
+  const names = resolveExcludedTurretNames(excludedTurrets);
+  return names.length > 0 ? `不适${names.join('/')}` : '';
+}
+
+function fitTextToWidthTenths(text: string, maxWidthTenths: number): string {
+  if (estimateCjk11PxTenths(text) <= maxWidthTenths) {
+    return text;
+  }
+  const ellipsisTenths = 110; // '…' (U+2026) = 11.0px
+  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
+  let widthTenths = 0;
+  let endIdx = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const charTenths = text.charCodeAt(i) > 0xff ? 110 : 62;
+    if (widthTenths + charTenths > contentBudgetTenths) {
+      break;
+    }
+    widthTenths += charTenths;
+    endIdx = i + 1;
+  }
+  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/]+$/, '');
+  if (trimmed.length > 0) {
+    return `${trimmed}…`;
+  }
+  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+}
+
+function extractFallbackCardClause(summary: string): string {
+  if (typeof summary !== 'string') {
+    return '';
+  }
+  const cleaned = summary.replace(/（[^）]*）|\([^)]*\)/g, '').trim();
+  if (cleaned.length === 0) {
+    return '';
+  }
+  const clauses = cleaned.split(/[；。]/);
+  for (let i = 0; i < clauses.length; i += 1) {
+    const candidate = clauses[i]!
+      .trim()
+      .replace(/^[\s，、；：·/]+/, '')
+      .replace(/[\s，、；：·/]+$/, '');
+    if (candidate.length > 0) {
+      return candidate;
+    }
+  }
+  return '';
+}
+
+/**
+ * Formats crisp, non-overflowing Armory card tile subtext strictly within `maxWidthPx`
+ * (default `214px` at 11px CJK width) for both locked and unlocked rule cards.
+ */
+export function formatArmoryCardTileSubtext(input: ArmoryCardTileSubtextInput): string {
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : ARMORY_CARD_TILE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+  const excludedNames = resolveExcludedTurretNames(input.excludedTurrets);
+  const exclusionTag = excludedNames.length > 0 ? `不适${excludedNames.join('/')}` : '';
+  const isExcludedForSelected =
+    exclusionTag.length > 0 &&
+    isKnownTurretId(input.selectedTurretId) &&
+    Array.isArray(input.excludedTurrets) &&
+    input.excludedTurrets.includes(input.selectedTurretId);
+
+  if (input.unlocked) {
+    if (exclusionTag.length > 0) {
+      if (isExcludedForSelected) {
+        return fitTextToWidthTenths('已入池（当前炮型不抽取）', maxWidthTenths);
+      }
+      return fitTextToWidthTenths(`已入池 · ${exclusionTag}`, maxWidthTenths);
+    }
+    return fitTextToWidthTenths('已入池 · 局内可抽取', maxWidthTenths);
+  }
+
+  const cost = sanitizeNonNegInt(input.cost);
+  const costPrefix = `${cost}灰`;
+  const conciseTag =
+    typeof input.id === 'string' && hasOwn(ARMORY_CARD_CONCISE_TAGS, input.id)
+      ? ARMORY_CARD_CONCISE_TAGS[input.id]!
+      : '';
+
+  if (exclusionTag.length > 0) {
+    const baseWithExcl = `${costPrefix} · ${exclusionTag}`;
+    if (excludedNames.length >= 3) {
+      return fitTextToWidthTenths(baseWithExcl, maxWidthTenths);
+    }
+    if (conciseTag.length > 0) {
+      const candidate = `${baseWithExcl} · ${conciseTag}`;
+      if (estimateCjk11PxTenths(candidate) <= maxWidthTenths) {
+        return candidate;
+      }
+      return fitTextToWidthTenths(baseWithExcl, maxWidthTenths);
+    }
+    const fallbackClause = extractFallbackCardClause(input.summary);
+    const prefixWithSep = `${baseWithExcl} · `;
+    const remainingTenths = maxWidthTenths - estimateCjk11PxTenths(prefixWithSep);
+    if (fallbackClause.length > 0 && remainingTenths >= 440) {
+      const fittedHint = fitTextToWidthTenths(fallbackClause, remainingTenths);
+      if (fittedHint.length > 0) {
+        return `${prefixWithSep}${fittedHint}`;
+      }
+    }
+    return fitTextToWidthTenths(baseWithExcl, maxWidthTenths);
+  }
+
+  if (conciseTag.length > 0) {
+    return fitTextToWidthTenths(`${costPrefix} · ${conciseTag}`, maxWidthTenths);
+  }
+
+  const fallbackClause = extractFallbackCardClause(input.summary);
+  if (fallbackClause.length === 0) {
+    return fitTextToWidthTenths(costPrefix, maxWidthTenths);
+  }
+  const prefixWithSep = `${costPrefix} · `;
+  const remainingTenths = maxWidthTenths - estimateCjk11PxTenths(prefixWithSep);
+  if (remainingTenths < 220) {
+    return fitTextToWidthTenths(costPrefix, maxWidthTenths);
+  }
+  const fittedHint = fitTextToWidthTenths(fallbackClause, remainingTenths);
+  return fittedHint.length > 0
+    ? `${prefixWithSep}${fittedHint}`
+    : fitTextToWidthTenths(costPrefix, maxWidthTenths);
 }
 
 function sanitizeNonNegInt(value: number, fallback = 0): number {
@@ -252,6 +462,8 @@ export function buildRunSettlementViewState(
     }
   }
 
+  const isTouchMode = input.isTouchMode === true;
+
   return {
     active: input.active,
     isStressMode: input.isStressMode,
@@ -265,9 +477,13 @@ export function buildRunSettlementViewState(
     roll,
     titleText: input.outcome === 'victory' ? '二十潮全清' : '防线失守',
     primaryCtaLabel: input.isStressMode ? '立即重开' : '前往军械库',
-    secondaryHintText: input.isStressMode
-      ? '点击画布或按 R 立即重开'
-      : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+    secondaryHintText: isTouchMode
+      ? input.isStressMode
+        ? '轻点屏幕任意处重新开局'
+        : '轻点上方按钮前往军械库'
+      : input.isStressMode
+        ? '点击画布或按 R 立即重开'
+        : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
     ashBreakdownText,
     newBestBadgeText,
     hasAffordableUnlock,
