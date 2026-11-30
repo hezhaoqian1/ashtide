@@ -1705,6 +1705,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly tetheredEscortDrawXScratch: number[] = [];
   private readonly tetheredEscortDrawYScratch: number[] = [];
   private readonly filteredAudioEventsScratch: SimEvent[] = [];
+  private readonly handledTurretHitAudioEventsScratch: SimEvent[] = [];
   private lastBossDeathFeedback: BossDeathStepFeedback | null = null;
   private bossDeathCompositeFlashAlpha = 0;
   private bossBarBoundsApplied = false;
@@ -3060,6 +3061,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossInputScratch.activeBoss = null;
     this.resetBossHudCache();
     this.filteredAudioEventsScratch.length = 0;
+    this.handledTurretHitAudioEventsScratch.length = 0;
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = 0;
     this.muzzleFlashBrightCooldownMs = 0;
@@ -3106,6 +3108,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossInputScratch.activeBoss = null;
     this.resetBossHudCache();
     this.filteredAudioEventsScratch.length = 0;
+    this.handledTurretHitAudioEventsScratch.length = 0;
     this.sweepCalloutTimerMs = 0;
     this.sweepCalloutLabel.setVisible(false);
     this.hideBossHudLabels();
@@ -4738,6 +4741,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetBossHudCache();
       this.deferSweepCalloutRelocate = false;
       this.filteredAudioEventsScratch.length = 0;
+      this.handledTurretHitAudioEventsScratch.length = 0;
       this.killClusterer.reset();
       this.damageAggregator.clear();
       this.damageNumberPool?.clearCorridorExclusion();
@@ -4892,7 +4896,16 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
-    this.hitstopController.setConfig({ enabled: !isStressMode || !this.stressDisableHitstop });
+    const turretHitstopBaseMs = getTurretFeelProfile(
+      this.sim.turret.spec.delivery ?? 'rapid_stream',
+    ).targetHitstopMs;
+    this.hitstopController.setConfig({
+      enabled: !isStressMode || !this.stressDisableHitstop,
+      normalMs: turretHitstopBaseMs,
+      armoredMs: Math.max(30, turretHitstopBaseMs - 2),
+      critMs: Math.min(60, Math.max(48, turretHitstopBaseMs)),
+      killMs: Math.min(60, Math.max(56, turretHitstopBaseMs)),
+    });
     this.hitstopController.reset();
     this.hitFlashController.reset();
     this.cameraShake.reset();
@@ -4946,6 +4959,7 @@ export class AshtideScene extends Phaser.Scene {
     this.sameTickFireRayCount = 0;
     this.resetBossHudCache();
     this.filteredAudioEventsScratch.length = 0;
+    this.handledTurretHitAudioEventsScratch.length = 0;
     this.lastHudTide = -1;
     this.lastHudTotalTides = -1;
     this.lastHudRemain = -1;
@@ -5573,6 +5587,7 @@ export class AshtideScene extends Phaser.Scene {
     let killedEntityIdx = 0;
     this.hitBatchView.length = 0;
     this.killBatchView.length = 0;
+    this.handledTurretHitAudioEventsScratch.length = 0;
     let triggeredHitstop = false;
     let hasUpgradePicked = false;
     let hasHandledChargeInterruptAudio = false;
@@ -6089,6 +6104,7 @@ export class AshtideScene extends Phaser.Scene {
                 preSnap.turretHeatOnHit,
               );
               this.soundEngine.playVolatileDetonate();
+              this.handledTurretHitAudioEventsScratch.push(ev);
             }
           } else if (isBossAttacker) {
             const roadMinX = this.sim.world.roadLeft + 24;
@@ -6174,6 +6190,7 @@ export class AshtideScene extends Phaser.Scene {
             } else {
               this.soundEngine.playSpitterAcidSpit();
             }
+            this.handledTurretHitAudioEventsScratch.push(ev);
             // Muzzle droplets on launch (defense-line impact splash ring owned solely by hordeSpecialFx on arrival)
             const dropletColor = isHeatHex
               ? flashVisible
@@ -6881,11 +6898,14 @@ export class AshtideScene extends Phaser.Scene {
     if (filtered.length > 0) {
       filtered.length = 0;
     }
-    if (!hasUpgradePicked && !hasHandledChargeInterruptAudio) {
+    const suppressedTurretHits = this.handledTurretHitAudioEventsScratch;
+    const hasSuppressedTurretHits = suppressedTurretHits.length > 0;
+    if (!hasUpgradePicked && !hasHandledChargeInterruptAudio && !hasSuppressedTurretHits) {
       this.soundEngine.consumeSimEvents(events);
       return;
     }
-    // Suppress simultaneous tide_start chime on card pick and avoid double-triggering charge_interrupt SFX
+    // Suppress simultaneous tide_start chime on card pick, avoid double-triggering charge_interrupt SFX,
+    // and skip generic playTurretHit() for events already handled by bespoke spitter/heat-hex/volatile cues.
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i];
       if (!ev) {
@@ -6902,8 +6922,21 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         continue;
       }
+      if (hasSuppressedTurretHits && ev.type === 'turret_hit') {
+        let alreadyHandled = false;
+        for (let s = 0; s < suppressedTurretHits.length; s += 1) {
+          if (suppressedTurretHits[s] === ev) {
+            alreadyHandled = true;
+            break;
+          }
+        }
+        if (alreadyHandled) {
+          continue;
+        }
+      }
       filtered.push(ev);
     }
+    suppressedTurretHits.length = 0;
     this.soundEngine.consumeSimEvents(filtered);
   }
 
