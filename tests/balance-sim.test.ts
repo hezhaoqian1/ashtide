@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ASHLINGS, TIDES, TURRETS, UPGRADE_CARDS } from '../src/data/index.ts';
+import { ASHLINGS, TIDEBRINGERS, TIDES, TURRETS, UPGRADE_CARDS } from '../src/data/index.ts';
 import type {
   AshlingDef,
   CardEffect,
@@ -19,6 +19,7 @@ const DATA: GameDataBundle = {
   cards: UPGRADE_CARDS,
   ashlings: ASHLINGS,
   tides: TIDES,
+  tidebringers: TIDEBRINGERS,
 };
 
 function findCardByEffectKind(kind: CardEffect['kind']): UpgradeCardDef {
@@ -806,15 +807,17 @@ describe('Headless balance simulator', () => {
     expect(kbSnare.telemetry.hullDamageTaken).toBeGreaterThan(0);
 
     // 8. armor_break_salvage_surge & splitter_frenzy_harvest extra tide spawns respect minExtraTide
+    const salCardDef = findCardByEffectKind('armor_break_salvage_surge');
+    const salEff = salCardDef.ruleHook.effects.find((e) => e.kind === 'armor_break_salvage_surge')!;
     const salTides = [
       mkTide([{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }], 4, 1),
       mkTide([{ ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 }], 5, 1),
     ];
-    const salBase = simulateRun({ data: { ...DATA, tides: salTides }, turretId: 'ridgebreaker', seed: 1, profile: 'tactical', enableDraft: false });
-    const salCard = simulateRun({ data: { ...DATA, tides: salTides }, turretId: 'ridgebreaker', seed: 1, profile: 'tactical', startingCardIds: [findCardByEffectKind('armor_break_salvage_surge').id], enableDraft: false });
+    const salBase = simulateRun({ data: { ...DATA, tides: salTides, tidebringers: [] }, turretId: 'ridgebreaker', seed: 1, profile: 'tactical', enableDraft: false });
+    const salCard = simulateRun({ data: { ...DATA, tides: salTides, tidebringers: [] }, turretId: 'ridgebreaker', seed: 1, profile: 'tactical', startingCardIds: [salCardDef.id], enableDraft: false });
     expect(salBase.telemetry.totalKills).toBe(2);
-    expect(salCard.telemetry.totalKills).toBe(3);
-    expect(salCard.telemetry.armorSalvagePulses).toBe(1);
+    expect(salCard.telemetry.totalKills).toBe(2 + salEff.extraArmoredPerTide);
+    expect(salCard.telemetry.armorSalvagePulses).toBe(salEff.extraArmoredPerTide);
 
     const huskSplitCount = ASHLINGS.find((a) => a.id === 'fissure-husk')!.splitCount!;
     const splitHarvestCard = findCardByEffectKind('splitter_frenzy_harvest');
@@ -3142,6 +3145,573 @@ describe('Headless balance simulator', () => {
       // Exact 52 ticks of 1000 * 0.05 = 2600.0; an extra 53rd tick from ~9.5e-16 residual pushes burnDamage strictly > 2600
       expect(res.telemetry.burnDamage).toBeGreaterThan(2599);
       expect(res.telemetry.burnDamage).toBeLessThanOrEqual(2600);
+    });
+  });
+
+  describe('Round 5 Red-Team Quality Audit regressions (C1–C3, H1–H5)', () => {
+    it('[R5-C1] manual_vent_barrier AI must NOT deadlock into hold-fire paralysis under spitter + horde pressure', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const testTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 45,
+          fireRate: 2.0,
+          heatPerShot: 24,
+          coolPerSec: 16,
+          critChance: 0,
+        },
+        hull: { maxHp: 118, tideClearRepair: 0 },
+      };
+      const toughSpitter: AshlingDef = {
+        ...spitterBase,
+        hp: 140,
+        speed: 40000,
+        contactDamage: 5,
+        attackCooldownSec: 1.0,
+      };
+      const toughDragger: AshlingDef = {
+        ...draggerBase,
+        hp: 80,
+      };
+      const tide: TideDef = {
+        tideNumber: 1,
+        label: '第1潮·泄压罩锁死复现',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [
+          { ashlingId: 'ember-spitter', count: 3, startDelaySec: 0, intervalSec: 0.1 },
+          { ashlingId: 'ash-dragger', count: 35, startDelaySec: 0, intervalSec: 0.08 },
+        ],
+      };
+      const scenarioData = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? testTurret : t)),
+        ashlings: ASHLINGS.map((a) =>
+          a.id === 'ember-spitter' ? toughSpitter : a.id === 'ash-dragger' ? toughDragger : a,
+        ),
+        tides: [tide],
+      };
+      const baseRes = simulateRun({
+        data: scenarioData,
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        enableDraft: false,
+      });
+      const res = simulateRun({
+        data: scenarioData,
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['survival-emergency-purge-shield'],
+        enableDraft: false,
+      });
+      // Before fix: turret fires <= 8 shots then deadlocks in isManualVenting from ~80% -> 30% and dies while base wins
+      expect(baseRes.won).toBe(true);
+      expect(res.telemetry.shotsFired).toBeGreaterThanOrEqual(20);
+      expect(res.won).toBe(true);
+    });
+
+    it('[R5-C2] kill_heat_vent + overheat_blast must NOT instant-reset overheat lock on the same tick via self-blast kills', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const miteBase = ASHLINGS.find((a) => a.id === 'ash-mite')!;
+      const instantOhTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 1,
+          fireRate: 10,
+          pierce: 1,
+          heatPerShot: 100,
+          coolPerSec: 10,
+          overheatLockSec: 1.5,
+          critChance: 0,
+          knockback: 0,
+        },
+      };
+      const fragileMite: AshlingDef = {
+        ...miteBase,
+        hp: 10,
+        speed: 40000,
+        attackRange: 100,
+        contactDamage: 0.01,
+        attackCooldownSec: 99,
+      };
+      const tide: TideDef = {
+        tideNumber: 1,
+        label: '第1潮·同帧零秒解锁复现',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [
+          { ashlingId: 'ash-mite', count: 20, startDelaySec: 0, intervalSec: 0 },
+          { ashlingId: 'ash-mite', count: 20, startDelaySec: 0.1, intervalSec: 0 },
+        ],
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? instantOhTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-mite' ? fragileMite : a)),
+          tides: [tide],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-kill-vent', 'chassis-overheat-blast'],
+        enableDraft: false,
+      });
+      // Total lock is 1.5 + 0.65 = 2.15s; self-blast kills must NOT instant-unlock to 0.15s total tide duration
+      expect(res.tideStats[0]!.durationSec).toBeGreaterThanOrEqual(1.5);
+      expect(res.telemetry.lockSecShavedOnKill).toBe(0);
+
+      // Verify maxLockCutRatio genuinely caps non-blast kills during overheat lock AND respects overrides in (0.5, 1]
+      const lobBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const kvCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+      const kvEff = kvCard.ruleHook.effects.find((e) => e.kind === 'kill_heat_vent')!;
+      const capLob: TurretDef = {
+        ...lobBase,
+        stats: {
+          ...lobBase.stats,
+          damage: 200,
+          fireRate: 10,
+          heatPerShot: 100,
+          coolPerSec: 1,
+          overheatLockSec: 2.0,
+          fuseSec: 0.25,
+          blastRadius: 200,
+          burnDps: 0,
+          burnDurationSec: 0,
+          critChance: 0,
+          knockback: 0,
+          range: 1050,
+          optimalRangeMax: 1050,
+        },
+      };
+      const mortarClusterTide: TideDef = {
+        tideNumber: 1,
+        label: '第1潮·缩锁上限验证',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [{ ashlingId: 'ash-mite', count: 20, startDelaySec: 0, intervalSec: 0 }],
+      };
+      const runWithRatio = (ratio: number) => {
+        const customKv = {
+          ...kvCard,
+          ruleHook: {
+            ...kvCard.ruleHook,
+            effects: [{ ...kvEff, maxLockCutRatio: ratio }],
+          },
+        };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'cinderlob' ? capLob : t)),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === 'ash-mite' ? { ...fragileMite, speed: 0, attackRange: 0 } : a,
+            ),
+            cards: UPGRADE_CARDS.map((c) => (c.id === kvCard.id ? customKv : c)),
+            tides: [mortarClusterTide],
+          },
+          turretId: 'cinderlob',
+          seed: 1,
+          profile: 'novice',
+          startingCardIds: [kvCard.id],
+          enableDraft: false,
+        });
+      };
+      const cap50 = runWithRatio(0.5);
+      const cap80 = runWithRatio(0.8);
+      // 20 kills * 0.14s = 2.8s uncapped -> must cap at 1.0s (50% of 2.0s) and 1.6s (80% of 2.0s)
+      expect(cap50.telemetry.lockSecShavedOnKill).toBeCloseTo(1.0, 5);
+      expect(cap80.telemetry.lockSecShavedOnKill).toBeCloseTo(1.6, 5);
+    });
+
+    it('[R5-C3] armor_break_salvage_surge solo cap, heavy-armor snare resist, single-turret pair-matrix flag, and per-turret pick ceiling', () => {
+      // 1. Single-card armor_break_salvage_surge must not solo-clear ashlance at 90%
+      const salvageLance = runBatch({
+        data: DATA,
+        runs: 30,
+        baseSeed: 20261129,
+        profile: 'ace',
+        turretFilter: 'ashlance',
+        startingCardIds: ['tide-armor-salvage-bounty'],
+        enableDraft: false,
+      });
+      expect(salvageLance.overallWinRate).toBeLessThan(0.45);
+
+      // 2. Heavy-armor (knockbackResist=0.80) must partially resist impact_snare_anchor slow
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const pingTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 1,
+          fireRate: 2,
+          pierce: 1,
+          heatPerShot: 1,
+          coolPerSec: 50,
+          knockback: 0,
+          critChance: 0,
+          range: 980,
+        },
+        hull: { maxHp: 5, tideClearRepair: 0 },
+      };
+      const lightWalker: AshlingDef = {
+        ...carapaceBase,
+        id: 'ash-dragger',
+        hp: 5000,
+        shield: 0,
+        speed: 100,
+        knockbackResist: 0,
+        attackRange: 0,
+        contactDamage: 100,
+        attackCooldownSec: 0.1,
+      };
+      const heavyWalker: AshlingDef = {
+        ...lightWalker,
+        knockbackResist: 0.8,
+      };
+      const makeWalkTide = (): TideDef => ({
+        tideNumber: 1,
+        label: '第1潮·重甲抗滞速测试',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+      });
+      const lightRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? pingTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? lightWalker : a)),
+          tides: [makeWalkTide()],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-gravity-tether'],
+        enableDraft: false,
+      });
+      const heavyRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? pingTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? heavyWalker : a)),
+          tides: [makeWalkTide()],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-gravity-tether'],
+        enableDraft: false,
+      });
+      // Heavy walker with 0.80 knockbackResist must reach wall strictly faster than 0-resist walker under snare
+      expect(heavyRes.tideStats[0]!.durationSec).toBeLessThan(lightRes.tideStats[0]!.durationSec - 1.0);
+
+      // 3. pair-matrix must flag single-turret >= 85% auto-win pairs even when other turrets are 0%
+      const templateCard = UPGRADE_CARDS[0]!;
+      const godOneTurretB: UpgradeCardDef = {
+        ...templateCard,
+        id: 'synth-one-turret-b',
+        name: '单炮超模B',
+        draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 6 },
+        ruleHook: {
+          ...templateCard.ruleHook,
+          effects: [{ kind: 'kill_heat_vent', heatRefund: 0.1, overheatLockCutSec: 10, passiveCoolMultiplier: 0.05 }],
+        },
+      };
+      const weakFillerC: UpgradeCardDef = {
+        ...templateCard,
+        id: 'synth-filler-c',
+        name: '单炮陪跑C',
+        draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 6 },
+        ruleHook: {
+          ...templateCard.ruleHook,
+          effects: [{ kind: 'tide_rush_wager', spawnRateMultiplier: 2, enemySpeedMultiplier: 1.8, breachDamageTakenMultiplier: 3, cleanClearNextTideArmorShredBonus: 0.01, cleanClearNextTideDamageBonus: 0.01, cleanClearExtraDraftChoices: 0 }],
+        },
+      };
+      // Include a 6-turret pair where only 1 turret wins 100% by giving ridgebreaker god damage via a turret override
+      const ridgeGodTurret: TurretDef = {
+        ...ridgeBase,
+        stats: { ...ridgeBase.stats, damage: 50000, fireRate: 10, heatPerShot: 0.1, range: 1000 },
+      };
+      const singleTurretMatrix = runPairMatrix({
+        data: {
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? ridgeGodTurret : t)),
+          cards: [godOneTurretB, weakFillerC, { ...weakFillerC, id: 'synth-filler-d', name: '单炮陪跑D' }],
+          ashlings: ASHLINGS,
+          tides: TIDES.slice(0, 3),
+        },
+        runsPerCell: 2,
+        baseSeed: 77,
+        profile: 'novice',
+      });
+      // Every pair has ridgebreaker at 100% and 5 turrets at 0% (mean 16.7% == median 16.7%); must STILL flag single-turret >= 85%
+      expect(singleTurretMatrix.pairs.every((p) => p.flaggedAutoWin)).toBe(true);
+      expect(
+        singleTurretMatrix.pairs.every((p) => p.flagReasons.some((r) => r.includes('single-turret'))),
+      ).toBe(true);
+
+      // 4. Per-turret ace pickRateWhenOffered must not exceed 82% on any turret/card
+      for (const turret of TURRETS) {
+        const res = runBatch({
+          data: DATA,
+          runs: 60,
+          baseSeed: 20261129,
+          profile: 'ace',
+          turretFilter: turret.id,
+          enableDraft: true,
+        });
+        for (const c of res.byCard) {
+          if (c.offerRate > 0.1) {
+            expect(
+              c.pickRateWhenOffered,
+              `${turret.id} picked ${c.cardId} at ${(c.pickRateWhenOffered * 100).toFixed(1)}% (>82%)`,
+            ).toBeLessThanOrEqual(0.82);
+          }
+        }
+      }
+    }, 45_000);
+
+    it('[R5-H1] ashlance pure-tuning WR < 15% and cinderlob burn zone honestly inherits snare & shrapnel downsides', () => {
+      // 1. ashlance pure-tuning ceiling
+      const lanceTune = runBatch({
+        data: { ...DATA, cards: [] },
+        runs: 30,
+        baseSeed: 20261129,
+        profile: 'ace',
+        turretFilter: 'ashlance',
+        enableDraft: true,
+      });
+      expect(lanceTune.overallWinRate).toBeLessThan(0.15);
+
+      // 2. cinderlob burn zone must apply impact_snare_anchor (0.95x) and corpse_shrapnel_burst healthy (>60% HP) penalties
+      const lobBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const testLob: TurretDef = {
+        ...lobBase,
+        stats: {
+          ...lobBase.stats,
+          damage: 1,
+          fireRate: 0.001,
+          fuseSec: 0.05,
+          blastRadius: 200,
+          burnDps: 1000,
+          burnDurationSec: 1.0,
+          critChance: 0,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+        },
+      };
+      const dummy: AshlingDef = {
+        ...draggerBase,
+        hp: 50_000,
+        shield: 0,
+        speed: 40_000,
+        attackRange: 500,
+        contactDamage: 0.01,
+        attackCooldownSec: 999,
+      };
+      const tide: TideDef = {
+        tideNumber: 1,
+        label: '第1潮·焦区代价传导',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+      };
+      const testData = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'cinderlob' ? testLob : t)),
+        ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? dummy : a)),
+        tides: [tide],
+      };
+      const baseBurn = simulateRun({ data: testData, turretId: 'cinderlob', seed: 1, profile: 'ace', enableDraft: false });
+      const snareBurn = simulateRun({
+        data: testData,
+        turretId: 'cinderlob',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-gravity-tether'],
+        enableDraft: false,
+      });
+      const shrapBurn = simulateRun({
+        data: testData,
+        turretId: 'cinderlob',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['ballistics-shrapnel-deathburst'],
+        enableDraft: false,
+      });
+      expect(snareBurn.telemetry.burnDamage).toBeLessThan(baseBurn.telemetry.burnDamage * 0.97);
+      expect(shrapBurn.telemetry.burnDamage).toBeLessThan(baseBurn.telemetry.burnDamage * 0.85);
+    });
+
+    it('[R5-H2] Tide 5 Tidebringer (铁脊执潮者) executes 3-phase combat in sim.ts without single-turret hard-wall', () => {
+      const t5Only = TIDES.filter((t) => t.tideNumber <= 5);
+      // Verify Tidebringer actually spawns and adds real combat workload vs empty tidebringers
+      const withBoss = simulateRun({
+        data: { ...DATA, tides: t5Only, tidebringers: TIDEBRINGERS },
+        turretId: 'ridgebreaker',
+        seed: 20261129,
+        profile: 'ace',
+        enableDraft: true,
+      });
+      const noBoss = simulateRun({
+        data: { ...DATA, tides: t5Only, tidebringers: [] },
+        turretId: 'ridgebreaker',
+        seed: 20261129,
+        profile: 'ace',
+        enableDraft: true,
+      });
+      expect(withBoss.telemetry.shotsFired).toBeGreaterThan(noBoss.telemetry.shotsFired);
+
+      // Verify all 6 turrets remain viable on Tide 5 under tactical play with Ironspine active
+      for (const turret of TURRETS) {
+        const res = runBatch({
+          data: { ...DATA, tides: t5Only, tidebringers: TIDEBRINGERS },
+          runs: 15,
+          baseSeed: 20261129,
+          profile: 'tactical',
+          turretFilter: turret.id,
+          enableDraft: true,
+        });
+        expect(
+          res.overallWinRate,
+          `${turret.id} Tide 5 clearRate with Ironspine (${(res.overallWinRate * 100).toFixed(1)}%) must be >= 70%`,
+        ).toBeGreaterThanOrEqual(0.7);
+      }
+      // Verify Tidebringer lunge_surge enforces brace halt (speed=0 during telegraphSec) and exact intervalSec cycle cadence
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const pacifistTurret: TurretDef = {
+        ...ridgeBase,
+        stats: { ...ridgeBase.stats, damage: 0.001, fireRate: 0.01, knockback: 0, critChance: 0 },
+        hull: { maxHp: 1, tideClearRepair: 0 },
+      };
+      const baseIron = TIDEBRINGERS[0]!;
+      const surgePhase1 = {
+        ...baseIron.phases[2]!,
+        phaseIndex: 1 as const,
+        hpThresholdRatio: 1,
+        transitionStaggerSec: 0,
+        speed: 48,
+        stopRange: 0,
+        pressure: {
+          kind: 'lunge_surge' as const,
+          intervalSec: 2.0,
+          telegraphSec: 1.0,
+          durationSec: 0.5,
+          speedMultiplier: 2.0,
+          surgeKnockbackResist: 0.95,
+        },
+      };
+      const surgeOnlyTb = {
+        ...baseIron,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 99999,
+        contactDamage: 50,
+        attackCooldownSec: 0.1,
+        phases: [
+          surgePhase1,
+          { ...surgePhase1, phaseIndex: 2 as const, hpThresholdRatio: 0.65 },
+          { ...surgePhase1, phaseIndex: 3 as const, hpThresholdRatio: 0.3 },
+        ] as const,
+      };
+      const surgeTestTide: TideDef = {
+        tideNumber: 1,
+        label: '第1潮·突冲蓄力停顿与周期验证',
+        phase: 'onboarding',
+        isEliteTide: true,
+        hpScale: 1,
+        groups: [],
+      };
+      const surgeRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? pacifistTurret : t)),
+          tides: [surgeTestTide],
+          tidebringers: [surgeOnlyTb],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      // First 2s normal (96u), then every 2.0s cycle covers 1.0s*0 + 0.5s*96 + 0.5s*48 = 72u -> 1000u takes ~26.8s (without brace halt it took 19.35s!)
+      expect(surgeRes.won).toBe(false);
+      expect(surgeRes.tideStats[0]!.durationSec).toBeGreaterThan(24.5);
+    }, 30_000);
+
+    it('[R5-H4] hold_fire_field_repair must NOT allow zero-cost opener healing while enemies are outside optimalRangeMax before first shot', () => {
+      const mawBase = TURRETS.find((t) => t.id === 'mawbore')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const damagedMaw: TurretDef = {
+        ...mawBase,
+        hull: { maxHp: 128, tideClearRepair: 0 },
+      };
+      // Tide 1 spitter survives 1 shot and fires once (attackTimer = 0.4s) to chip 40 HP off mawbore before dying;
+      // Tide 2 starts damaged at 88/128 HP with a slow enemy walking 760 -> 270 before mawbore fires a single Tide 2 shot.
+      const chipper: AshlingDef = {
+        ...spitterBase,
+        hp: 100,
+        speed: 40000,
+        attackRange: 600,
+        contactDamage: 40,
+        attackCooldownSec: 0.8,
+      };
+      const slowApproach: AshlingDef = {
+        ...draggerBase,
+        hp: 50,
+        speed: 40,
+        attackRange: 0,
+        contactDamage: 1,
+        attackCooldownSec: 10,
+      };
+      const t1: TideDef = {
+        tideNumber: 1,
+        label: '第1潮·先掉血',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [{ ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 }],
+      };
+      const t2: TideDef = {
+        tideNumber: 2,
+        label: '第2潮·开潮远距白嫖验证',
+        phase: 'onboarding',
+        isEliteTide: false,
+        hpScale: 1,
+        groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+      };
+      const res = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'mawbore' ? damagedMaw : t)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ember-spitter' ? chipper : a.id === 'ash-dragger' ? slowApproach : a,
+          ),
+          tides: [t1, t2],
+        },
+        turretId: 'mawbore',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['survival-recoil-bulwark'],
+        enableDraft: false,
+      });
+      // Non-vacuous guard: mawbore genuinely enters Tide 2 damaged (88/128 HP)
+      expect(res.telemetry.hullDamageTaken).toBeGreaterThanOrEqual(40);
+      // Before fix: mawbore healed for free while holding fire outside optimalRangeMax (270) on Tide 2
+      expect(res.telemetry.fieldRepairHp).toBe(0);
     });
   });
 });

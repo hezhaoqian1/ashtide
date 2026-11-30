@@ -140,6 +140,14 @@ function validateCardEffect(
       if (!isFiniteNum(effect.overheatLockCutSec) || effect.overheatLockCutSec < 0) {
         errors.push(`${cardContext}[kill_heat_vent]: overheatLockCutSec must be >= 0`);
       }
+      if (
+        effect.maxLockCutRatio !== undefined &&
+        (!isFiniteNum(effect.maxLockCutRatio) ||
+          effect.maxLockCutRatio <= 0 ||
+          effect.maxLockCutRatio > 1)
+      ) {
+        errors.push(`${cardContext}[kill_heat_vent]: optional maxLockCutRatio must be in (0, 1]`);
+      }
       const hasDownside = isFiniteNum(effect.passiveCoolMultiplier) && effect.passiveCoolMultiplier < 1;
       if (
         !isFiniteNum(effect.passiveCoolMultiplier) ||
@@ -241,6 +249,16 @@ function validateCardEffect(
         isFiniteNum(effect.breachDamageTakenMultiplier) && effect.breachDamageTakenMultiplier > 1;
       if (!hasBreachRisk) {
         errors.push(`${cardContext}[tide_rush_wager]: breachDamageTakenMultiplier must be > 1`);
+      }
+      if (
+        effect.cleanClearMaxHullLossRatio !== undefined &&
+        (!isFiniteNum(effect.cleanClearMaxHullLossRatio) ||
+          effect.cleanClearMaxHullLossRatio < 0 ||
+          effect.cleanClearMaxHullLossRatio > 0.25)
+      ) {
+        errors.push(
+          `${cardContext}[tide_rush_wager]: optional cleanClearMaxHullLossRatio must be in [0, 0.25]`,
+        );
       }
       if (
         !isFiniteNum(effect.cleanClearNextTideArmorShredBonus) ||
