@@ -1453,4 +1453,83 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
 
     scene.events.emit('shutdown');
   });
+
+  it('[R27-6 P2] clears asherById cache on upgrade/end-phase transitions and periodically prunes dead idStringCache entries even when idStringCache.size <= liveAsherCount', () => {
+    const mockWin = createMockWindow('?tide=5', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      asherById: Map<number, unknown>;
+      idStringCache: Map<number, string>;
+      getEntityIdKey: (id: number) => string;
+      findAsherById: (id: number) => unknown;
+      freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+      enterUpgradePhase: () => void;
+      updateVisualEffects: (rawDtMs: number, effDtMs: number) => void;
+    };
+
+    // Part A: Populate asherById via findAsherById(), then clear sim.ashers & transition to upgrade / victory
+    const baseAsher = internals.sim.ashers[0];
+    const syntheticAshers = Array.from({ length: 40 }, (_, i) => ({
+      ...(baseAsher ?? {
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        x: 200,
+        y: 200,
+        prevX: 200,
+        prevY: 200,
+        vx: 0,
+        vy: 30,
+        radius: 12,
+        hp: 40,
+        maxHp: 40,
+        armor: 0,
+        damage: 8,
+        reward: 5,
+        speed: 30,
+        kbResist: 0,
+        isBoss: false,
+        hitFlashMs: 0,
+      }),
+      id: 7000 + i,
+    }));
+    internals.sim.ashers = syntheticAshers as SimState['ashers'];
+    expect(internals.findAsherById(7000)).toBeDefined();
+    expect(internals.asherById.size).toBe(40);
+
+    internals.sim.ashers = [];
+    internals.enterUpgradePhase();
+    expect(internals.asherById.size).toBe(0);
+
+    // Re-populate & verify freezeEndPhaseVisuals('victory') also clears asherById
+    internals.sim.ashers = syntheticAshers as SimState['ashers'];
+    expect(internals.findAsherById(7000)).toBeDefined();
+    expect(internals.asherById.size).toBe(40);
+    internals.sim.ashers = [];
+    internals.freezeEndPhaseVisuals('victory');
+    expect(internals.asherById.size).toBe(0);
+
+    // Part B: Dense wave (80 living ashers) with 50 dead silently-breached IDs cached (50 <= 80!)
+    const denseLive = Array.from({ length: 80 }, (_, i) => ({
+      ...syntheticAshers[0]!,
+      id: 8000 + i,
+    }));
+    internals.sim.ashers = denseLive as SimState['ashers'];
+    internals.idStringCache.clear();
+    for (let i = 0; i < 50; i += 1) {
+      internals.getEntityIdKey(9000 + i); // dead breached IDs not in denseLive
+    }
+    expect(internals.idStringCache.size).toBe(50);
+
+    for (let f = 0; f < 35; f += 1) {
+      internals.updateVisualEffects(16.6, 16.6);
+    }
+    expect(internals.idStringCache.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
 });

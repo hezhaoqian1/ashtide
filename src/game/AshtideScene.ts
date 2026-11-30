@@ -1732,6 +1732,7 @@ export class AshtideScene extends Phaser.Scene {
   private asherByIdLen = -1;
   private aliveIdScratch = new Set<number>();
   private readonly idStringCache = new Map<number, string>();
+  private idCachePruneFrames = 0;
   private readonly killedEntitiesScratch = new Map<
     number,
     { readonly x: number; readonly y: number; readonly radius: number; readonly isBoss: boolean }
@@ -2774,6 +2775,10 @@ export class AshtideScene extends Phaser.Scene {
     this.bladePhaseByProjId.clear();
     this.preStepAsherById.clear();
     this.clearPreStepProjectiles(true);
+    this.asherById.clear();
+    this.asherByIdRef = null;
+    this.asherByIdNextEntityId = -1;
+    this.asherByIdLen = -1;
     this.activeBulwarkEmitterCount = 0;
     this.hadRedlineProjectileInFlight = false;
     this.sweepCalloutTimerMs = 0;
@@ -2820,6 +2825,10 @@ export class AshtideScene extends Phaser.Scene {
     this.bladePhaseByProjId.clear();
     this.preStepAsherById.clear();
     this.clearPreStepProjectiles(true);
+    this.asherById.clear();
+    this.asherByIdRef = null;
+    this.asherByIdNextEntityId = -1;
+    this.asherByIdLen = -1;
     this.activeBulwarkEmitterCount = 0;
     this.hadRedlineProjectileInFlight = false;
     this.onboardingHintLabel.setVisible(false);
@@ -3951,6 +3960,7 @@ export class AshtideScene extends Phaser.Scene {
       this.asherByIdLen = -1;
       this.aliveIdScratch.clear();
       this.idStringCache.clear();
+      this.idCachePruneFrames = 0;
       this.killedEntitiesScratch.clear();
       this.hitBatchView.length = 0;
       this.killBatchView.length = 0;
@@ -4146,6 +4156,7 @@ export class AshtideScene extends Phaser.Scene {
     this.impactRingCursor = 0;
     this.aliveIdScratch.clear();
     this.idStringCache.clear();
+    this.idCachePruneFrames = 0;
     this.killedEntitiesScratch.clear();
     this.killClusterer.reset();
     this.damageAggregator.clear();
@@ -6497,22 +6508,31 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       const liveAsherCount = this.sim.ashers.length;
-      if (this.hpTrailMap.size > liveAsherCount || this.idStringCache.size > liveAsherCount) {
+      if (this.idStringCache.size > 0) {
+        this.idCachePruneFrames += 1;
+      } else {
+        this.idCachePruneFrames = 0;
+      }
+      const needTrailPrune = this.hpTrailMap.size > liveAsherCount;
+      const needIdPrune =
+        this.idStringCache.size > liveAsherCount ||
+        (this.idStringCache.size > 0 && this.idCachePruneFrames >= 30);
+      if (needTrailPrune || needIdPrune) {
         this.aliveIdScratch.clear();
         for (let i = 0; i < liveAsherCount; i += 1) {
           this.aliveIdScratch.add(this.sim.ashers[i]!.id);
         }
-        if (this.hpTrailMap.size > liveAsherCount) {
+        if (needTrailPrune) {
           for (const id of this.hpTrailMap.keys()) {
             if (!this.aliveIdScratch.has(id)) {
               this.releaseHpTrailEntry(id);
             }
           }
         }
-        if (this.idStringCache.size > liveAsherCount) {
-          for (const [id, key] of this.idStringCache) {
+        if (needIdPrune) {
+          this.idCachePruneFrames = 0;
+          for (const id of this.idStringCache.keys()) {
             if (!this.aliveIdScratch.has(id)) {
-              this.hitFlashController.clearTarget(key);
               this.idStringCache.delete(id);
             }
           }
