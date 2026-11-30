@@ -21,6 +21,14 @@ export const SHOWCASE_AIM_MAX_ANGLE = -0.25;
 export const SHOWCASE_MANUAL_AIM_HOLD_MS = 2400;
 export const SHOWCASE_DUMMY_RESPAWN_MS = 550;
 export const SHOWCASE_MAX_HIT_POPUPS = 12;
+/** WCAG 2.1 SC 2.3.1 bright flash cooldown (<= 2.86 Hz < 3.0 Hz) for showcase muzzle & per-dummy hits. */
+export const SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS = 350;
+
+const SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA = 0.25;
+const SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA = 0.22;
+const POPUP_TEXT_CACHE_MAX = 512;
+const POPUP_TEXT_NORMAL: readonly string[] = Array.from({ length: POPUP_TEXT_CACHE_MAX + 1 }, (_, i) => `${i}`);
+const POPUP_TEXT_CRIT: readonly string[] = Array.from({ length: POPUP_TEXT_CACHE_MAX + 1 }, (_, i) => `${i}!`);
 
 const LANE_LEFT = SHOWCASE_LANE_RECT.x;
 const LANE_RIGHT = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w;
@@ -175,6 +183,11 @@ type RenderScratchPools = Readonly<Pick<
   'dummies' | 'projectiles' | 'burnZones' | 'rings' | 'sparks' | 'hitPopups'
 >>;
 
+type MutableFireCue = MutableView<Extract<ShowcaseAudioCue, { readonly kind: 'fire' }>>;
+type MutableHitCue = MutableView<Extract<ShowcaseAudioCue, { readonly kind: 'hit' }>>;
+type MutableMortarCue = MutableView<Extract<ShowcaseAudioCue, { readonly kind: 'mortar_detonate' }>>;
+type MutableBladeCue = MutableView<Extract<ShowcaseAudioCue, { readonly kind: 'blade_phase' }>>;
+
 interface ShowcaseDummy {
   readonly id: number;
   readonly anchorX: number;
@@ -188,82 +201,62 @@ interface ShowcaseDummy {
   readonly maxShield: number;
   readonly shieldDamageReduction: number;
   flashAlpha: number;
+  hitBrightCooldownMs: number;
   alive: boolean;
   respawnMs: number;
 }
 
-type BallisticDelivery = 'rapid_stream' | 'pierce_slug' | 'breach_scatter' | 'escalating_lance';
-
-interface ProjectileBase {
-  readonly weaponId: TurretId;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  readonly radius: number;
-  readonly baseDamage: number;
-  readonly armorShred: number;
-  readonly knockbackPx: number;
-  readonly inRedline: boolean;
-  ageMs: number;
-  spawnOrder: number;
-}
-
-interface SweptProjectileBase extends ProjectileBase {
-  prevX: number;
-  prevY: number;
-  pierceLeft: number;
-  piercedCount: number;
-  readonly hitIds: number[];
-  readonly maxAgeMs: number;
-}
-
-interface BallisticProjectile extends SweptProjectileBase {
-  readonly delivery: BallisticDelivery;
-  readonly pierceDamageRamp: number;
-  readonly pierceArmorShredRamp: number;
-}
-
-interface MortarProjectile extends ProjectileBase {
-  readonly delivery: 'delayed_mortar';
-  readonly originX: number;
-  readonly originY: number;
-  readonly targetX: number;
-  readonly targetY: number;
-  readonly blastRadius: number;
-  readonly fuseDurationMs: number;
-  fuseProgress: number;
-  readonly burnDps: number;
-}
-
-interface BladeReturnChord {
-  readonly chordX: number;
-  readonly chordY: number;
-  readonly length: number;
-  readonly perpX: number;
-  readonly perpY: number;
-}
-
-interface BladeReturnArc extends BladeReturnChord {
-  readonly startX: number;
-  readonly startY: number;
-  readonly durationMs: number;
+interface BladeReturnArcSlot {
+  chordX: number;
+  chordY: number;
+  length: number;
+  perpX: number;
+  perpY: number;
+  startX: number;
+  startY: number;
+  durationMs: number;
   progress: number;
 }
 
-interface BladeProjectile extends SweptProjectileBase {
-  readonly delivery: 'returning_blade';
-  readonly targetX: number;
-  readonly targetY: number;
-  readonly maxPierceLeft: number;
+/** Unified reusable projectile struct for zero-GC 60Hz showcase simulation across all 6 delivery modes. */
+interface ShowcaseProjectile {
+  delivery: TurretDelivery;
+  weaponId: TurretId;
+  x: number;
+  y: number;
+  prevX: number;
+  prevY: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  baseDamage: number;
+  armorShred: number;
+  knockbackPx: number;
+  inRedline: boolean;
+  ageMs: number;
+  maxAgeMs: number;
+  spawnOrder: number;
+  pierceLeft: number;
+  piercedCount: number;
+  readonly hitIds: number[];
+  pierceDamageRamp: number;
+  pierceArmorShredRamp: number;
+  originX: number;
+  originY: number;
+  targetX: number;
+  targetY: number;
+  blastRadius: number;
+  fuseDurationMs: number;
+  fuseProgress: number;
+  burnDps: number;
+  maxPierceLeft: number;
   bladePhase: ReturningBladePhase;
   hoverRemainingMs: number;
-  returnArc: BladeReturnArc | null;
-  readonly returnDamageMult: number;
-  readonly returnFlankSign: 1 | -1;
+  hasReturnArc: boolean;
+  readonly returnArc: BladeReturnArcSlot;
+  returnDamageMult: number;
+  returnFlankSign: 1 | -1;
 }
-
-type ShowcaseProjectile = BallisticProjectile | MortarProjectile | BladeProjectile;
 
 interface ShowcaseBurnZone {
   x: number;
@@ -323,20 +316,11 @@ interface DummyBlueprint {
 }
 
 type DeliveryPhysics = { readonly speed: number; readonly knockbackPx: number; readonly radius: number };
-type SegmentHit = { readonly dummy: ShowcaseDummy; readonly t: number; readonly hitX: number; readonly hitY: number };
-
-interface ShowcaseHitSpec {
-  readonly dummy: ShowcaseDummy;
-  readonly rawDamage: number;
-  readonly armorShred: number;
-  readonly hitX: number;
-  readonly hitY: number;
-  readonly dirX?: number;
-  readonly dirY?: number;
-  readonly knockbackPx?: number;
-  readonly isCrit?: boolean;
-  readonly piercedCount?: number;
-  readonly isBurn?: boolean;
+interface SegmentHitSlot {
+  dummy: ShowcaseDummy | null;
+  t: number;
+  hitX: number;
+  hitY: number;
 }
 
 const DELIVERY_BADGE_TEXT: Readonly<Record<TurretDelivery, string>> = {
@@ -519,8 +503,17 @@ function clampDummyPosition(dummy: ShowcaseDummy): void {
   dummy.y = clamp(dummy.y, LANE_TOP + pad, SHOWCASE_TURRET_Y - dummy.radius - 44);
 }
 
-function compareSegmentHits(a: SegmentHit, b: SegmentHit): number {
-  return a.t !== b.t ? a.t - b.t : a.dummy.id - b.dummy.id;
+function formatHitPopupText(displayValue: number, isCrit: boolean, isBurn: boolean): string {
+  const critMark = !isBurn && isCrit;
+  if (displayValue >= 0 && displayValue <= POPUP_TEXT_CACHE_MAX) {
+    return critMark ? POPUP_TEXT_CRIT[displayValue]! : POPUP_TEXT_NORMAL[displayValue]!;
+  }
+  return critMark ? `${displayValue}!` : `${displayValue}`;
+}
+
+function compareSegmentHits(a: SegmentHitSlot, b: SegmentHitSlot): number {
+  if (a.t !== b.t) return a.t - b.t;
+  return (a.dummy?.id ?? 0) - (b.dummy?.id ?? 0);
 }
 
 function findMostExpiredSlotIndex<
@@ -578,35 +571,77 @@ function computeRayDistToLaneInset(
   return Number.isFinite(maxDist) && maxDist > 0 ? maxDist : 0;
 }
 
-function computeBladeReturnChord(startX: number, startY: number): BladeReturnChord {
-  const chordX = SHOWCASE_TURRET_X - startX;
-  const chordY = BLADE_RETURN_Y - startY;
-  const length = Math.hypot(chordX, chordY);
-  return {
-    chordX,
-    chordY,
-    length,
-    perpX: length > 1e-4 ? -chordY / length : 1,
-    perpY: length > 1e-4 ? chordX / length : 0,
-  };
-}
-
 function resolveBladeReturnFlankSign(apexX: number, apexY: number, preferredSign: 1 | -1): 1 | -1 {
-  const chord = computeBladeReturnChord(apexX, apexY);
-  if (chord.length <= 1e-4) return preferredSign;
+  const chordX = SHOWCASE_TURRET_X - apexX;
+  const chordY = BLADE_RETURN_Y - apexY;
+  const length = Math.hypot(chordX, chordY);
+  if (length <= 1e-4) return preferredSign;
+  const perpX = -chordY / length;
+  const perpY = chordX / length;
   const midX = (apexX + SHOWCASE_TURRET_X) * 0.5;
   const midY = (apexY + BLADE_RETURN_Y) * 0.5;
-  const fits = (sign: 1 | -1): boolean => {
-    const px = midX + chord.perpX * sign * BLADE_FLANK_ARC_PX;
-    const py = midY + chord.perpY * sign * BLADE_FLANK_ARC_PX;
-    return px >= LANE_LEFT + 24 && px <= LANE_RIGHT - 24 && py >= LANE_TOP + 24 && py <= SHOWCASE_TURRET_Y - 36;
-  };
-  if (fits(preferredSign)) return preferredSign;
+  const prefX = midX + perpX * preferredSign * BLADE_FLANK_ARC_PX;
+  const prefY = midY + perpY * preferredSign * BLADE_FLANK_ARC_PX;
+  if (prefX >= LANE_LEFT + 24 && prefX <= LANE_RIGHT - 24 && prefY >= LANE_TOP + 24 && prefY <= SHOWCASE_TURRET_Y - 36) {
+    return preferredSign;
+  }
   const alt: 1 | -1 = preferredSign === 1 ? -1 : 1;
-  if (fits(alt)) return alt;
-  return midY + chord.perpY * preferredSign * BLADE_FLANK_ARC_PX <= midY + chord.perpY * alt * BLADE_FLANK_ARC_PX
-    ? preferredSign
-    : alt;
+  const altX = midX + perpX * alt * BLADE_FLANK_ARC_PX;
+  const altY = midY + perpY * alt * BLADE_FLANK_ARC_PX;
+  if (altX >= LANE_LEFT + 24 && altX <= LANE_RIGHT - 24 && altY >= LANE_TOP + 24 && altY <= SHOWCASE_TURRET_Y - 36) {
+    return alt;
+  }
+  return prefY <= altY ? preferredSign : alt;
+}
+
+const createInternalProjectileSlot = (): ShowcaseProjectile => ({
+  delivery: 'rapid_stream',
+  weaponId: 'ashrain',
+  x: 0, y: 0, prevX: 0, prevY: 0, vx: 0, vy: 0, radius: 0,
+  baseDamage: 0, armorShred: 0, knockbackPx: 0, inRedline: false,
+  ageMs: 0, maxAgeMs: 1800, spawnOrder: 0,
+  pierceLeft: 0, piercedCount: 0, hitIds: [],
+  pierceDamageRamp: 0, pierceArmorShredRamp: 0,
+  originX: 0, originY: 0, targetX: 0, targetY: 0,
+  blastRadius: 0, fuseDurationMs: 1, fuseProgress: 0, burnDps: 0,
+  maxPierceLeft: 0, bladePhase: 'outbound', hoverRemainingMs: 0,
+  hasReturnArc: false,
+  returnArc: { chordX: 0, chordY: 0, length: 0, perpX: 1, perpY: 0, startX: 0, startY: 0, durationMs: 1, progress: 0 },
+  returnDamageMult: 1, returnFlankSign: 1,
+});
+const createInternalBurnZoneSlot = (): ShowcaseBurnZone =>
+  ({ x: 0, y: 0, radius: 0, burnDps: 0, remainingMs: 0, maxTicks: 1, spawnOrder: 0 });
+const createInternalRingSlot = (): ShowcaseRing =>
+  ({ x: 0, y: 0, startRadius: 0, maxRadius: 0, startAlpha: 0, color: 0, lineWidth: 1, ageMs: 0, durationMs: 1, spawnOrder: 0 });
+const createInternalSparkSlot = (): ShowcaseSpark =>
+  ({ x: 0, y: 0, vx: 0, vy: 0, size: 1, color: 0, ageMs: 0, durationMs: 1, spawnOrder: 0 });
+const createInternalHitPopupSlot = (): ShowcaseHitPopup =>
+  ({ x: 0, y: 0, text: '', value: 0, color: 0, isCrit: false, isBurn: false, ageMs: 0, durationMs: 1, spawnOrder: 0 });
+const createSegmentHitSlot = (): SegmentHitSlot => ({ dummy: null, t: 0, hitX: 0, hitY: 0 });
+const createFireCueSlot = (): MutableFireCue => ({ kind: 'fire', turretId: 'ashrain', delivery: 'rapid_stream', heatRatio: 0 });
+const createHitCueSlot = (): MutableHitCue =>
+  ({ kind: 'hit', damage: 0, isCrit: false, armorMitigated: false, piercedCount: 0, isBurn: false });
+const createMortarCueSlot = (): MutableMortarCue => ({ kind: 'mortar_detonate', radius: 0 });
+const createBladeCueSlot = (): MutableBladeCue => ({ kind: 'blade_phase', phase: 'hover' });
+
+function cloneAudioCue(cue: ShowcaseAudioCue): ShowcaseAudioCue {
+  switch (cue.kind) {
+    case 'fire':
+      return { kind: 'fire', turretId: cue.turretId, delivery: cue.delivery, heatRatio: cue.heatRatio };
+    case 'hit':
+      return {
+        kind: 'hit',
+        damage: cue.damage,
+        isCrit: cue.isCrit,
+        armorMitigated: cue.armorMitigated,
+        piercedCount: cue.piercedCount,
+        isBurn: cue.isBurn,
+      };
+    case 'mortar_detonate':
+      return { kind: 'mortar_detonate', radius: cue.radius };
+    case 'blade_phase':
+      return { kind: 'blade_phase', phase: cue.phase };
+  }
 }
 
 const RENDER_SCRATCH_POOLS = new WeakMap<TurretShowcaseRenderScratch, RenderScratchPools>();
@@ -750,6 +785,7 @@ export class TurretShowcaseController {
   private heatRatio = 0;
   private venting = false;
   private muzzleFlashAlpha = 0;
+  private muzzleBrightCooldownMs = 0;
   private elapsedMs = 0;
   private fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
   private burnTickAccumMs = 0;
@@ -761,12 +797,26 @@ export class TurretShowcaseController {
 
   private readonly dummies: ShowcaseDummy[] = [];
   private readonly projectiles: ShowcaseProjectile[] = [];
+  private readonly projectileFreePool: ShowcaseProjectile[] = prefillPool(MAX_PROJECTILES, createInternalProjectileSlot);
   private readonly burnZones: ShowcaseBurnZone[] = [];
+  private readonly burnZoneFreePool: ShowcaseBurnZone[] = prefillPool(MAX_BURN_ZONES, createInternalBurnZoneSlot);
   private readonly rings: ShowcaseRing[] = [];
+  private readonly ringFreePool: ShowcaseRing[] = prefillPool(MAX_RINGS, createInternalRingSlot);
   private readonly sparks: ShowcaseSpark[] = [];
+  private readonly sparkFreePool: ShowcaseSpark[] = prefillPool(MAX_SPARKS, createInternalSparkSlot);
   private readonly hitPopups: ShowcaseHitPopup[] = [];
-  private readonly segmentHitsScratch: SegmentHit[] = [];
+  private readonly hitPopupFreePool: ShowcaseHitPopup[] = prefillPool(SHOWCASE_MAX_HIT_POPUPS, createInternalHitPopupSlot);
+  private readonly segmentHitsScratch: SegmentHitSlot[] = [];
+  private readonly segmentHitPool: SegmentHitSlot[] = prefillPool(4, createSegmentHitSlot);
   private readonly stepCuesScratch: ShowcaseAudioCue[] = [];
+  private readonly fireCuePool: MutableFireCue[] = prefillPool(4, createFireCueSlot);
+  private readonly hitCuePool: MutableHitCue[] = prefillPool(32, createHitCueSlot);
+  private readonly mortarCuePool: MutableMortarCue[] = prefillPool(4, createMortarCueSlot);
+  private readonly bladeCuePool: MutableBladeCue[] = prefillPool(8, createBladeCueSlot);
+  private fireCueCursor = 0;
+  private hitCueCursor = 0;
+  private mortarCueCursor = 0;
+  private bladeCueCursor = 0;
 
   private resetState(): void {
     this.openState = false;
@@ -781,7 +831,7 @@ export class TurretShowcaseController {
     this.manualTargetY = 334;
     this.autoAimX = SHOWCASE_TURRET_X;
     this.autoAimY = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h * 0.4;
-    this.recoilPx = this.heatRatio = this.muzzleFlashAlpha = this.elapsedMs = this.burnTickAccumMs = 0;
+    this.recoilPx = this.heatRatio = this.muzzleFlashAlpha = this.muzzleBrightCooldownMs = this.elapsedMs = this.burnTickAccumMs = 0;
     this.venting = false;
     this.fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
     this.shotSequence = 0;
@@ -789,13 +839,25 @@ export class TurretShowcaseController {
     this.nextBladeFlankSign = 1;
     this.spawnSeq = 0;
     this.dummies.length = 0;
+    for (let i = 0; i < this.projectiles.length; i += 1) {
+      const p = this.projectiles[i]!;
+      p.hitIds.length = 0;
+      p.hasReturnArc = false;
+      this.projectileFreePool.push(p);
+    }
     this.projectiles.length = 0;
+    for (let i = 0; i < this.burnZones.length; i += 1) this.burnZoneFreePool.push(this.burnZones[i]!);
     this.burnZones.length = 0;
+    for (let i = 0; i < this.rings.length; i += 1) this.ringFreePool.push(this.rings[i]!);
     this.rings.length = 0;
+    for (let i = 0; i < this.sparks.length; i += 1) this.sparkFreePool.push(this.sparks[i]!);
     this.sparks.length = 0;
+    for (let i = 0; i < this.hitPopups.length; i += 1) this.hitPopupFreePool.push(this.hitPopups[i]!);
     this.hitPopups.length = 0;
+    for (let i = 0; i < this.segmentHitPool.length; i += 1) this.segmentHitPool[i]!.dummy = null;
     this.segmentHitsScratch.length = 0;
     this.stepCuesScratch.length = 0;
+    this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
   }
 
   public open(turretId: TurretId, mode: ShowcaseMode): void {
@@ -823,7 +885,7 @@ export class TurretShowcaseController {
         hp: bp.maxHp, maxHp: bp.maxHp,
         shield: maxShield, maxShield,
         shieldDamageReduction: bp.shieldDamageReduction ?? 0,
-        flashAlpha: 0, alive: true, respawnMs: 0,
+        flashAlpha: 0, hitBrightCooldownMs: 0, alive: true, respawnMs: 0,
       };
       clampDummyPosition(dummy);
       this.dummies.push(dummy);
@@ -860,6 +922,7 @@ export class TurretShowcaseController {
 
   public stepInto(dtMs: number, outCues: ShowcaseAudioCue[]): readonly ShowcaseAudioCue[] {
     outCues.length = 0;
+    this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
     if (!this.openState || this.turretDef === null || !Number.isFinite(dtMs) || dtMs <= 0) {
       return outCues;
     }
@@ -871,6 +934,9 @@ export class TurretShowcaseController {
 
     this.recoilPx = Math.max(0, this.recoilPx - this.recoilPx * Math.min(1, dtSec * 14) - dtSec * 12);
     this.muzzleFlashAlpha = Math.max(0, this.muzzleFlashAlpha - dtSec * 11);
+    if (this.muzzleBrightCooldownMs > 0) {
+      this.muzzleBrightCooldownMs = Math.max(0, this.muzzleBrightCooldownMs - clampedDtMs);
+    }
     if (this.venting) {
       this.heatRatio = clamp(this.heatRatio - HEAT_VENT_COOL_PER_SEC * dtSec, 0, 0.88);
       if (this.heatRatio <= HEAT_VENT_RESUME_THRESHOLD) this.venting = false;
@@ -902,8 +968,12 @@ export class TurretShowcaseController {
 
   public step(dtMs: number): readonly ShowcaseAudioCue[] {
     this.stepInto(dtMs, this.stepCuesScratch);
-    if (this.stepCuesScratch.length === 0) return EMPTY_FROZEN_LIST;
-    const result = this.stepCuesScratch.slice();
+    const count = this.stepCuesScratch.length;
+    if (count === 0) return EMPTY_FROZEN_LIST;
+    const result = new Array<ShowcaseAudioCue>(count);
+    for (let i = 0; i < count; i += 1) {
+      result[i] = cloneAudioCue(this.stepCuesScratch[i]!);
+    }
     this.stepCuesScratch.length = 0;
     return result;
   }
@@ -1009,27 +1079,124 @@ export class TurretShowcaseController {
     }
   }
 
+  private emitFireCue(cues: ShowcaseAudioCue[], turretId: TurretId, delivery: TurretDelivery, heatRatio: number): void {
+    const idx = this.fireCueCursor++;
+    let slot = this.fireCuePool[idx];
+    if (slot === undefined) { slot = createFireCueSlot(); this.fireCuePool[idx] = slot; }
+    slot.turretId = turretId;
+    slot.delivery = delivery;
+    slot.heatRatio = heatRatio;
+    cues.push(slot);
+  }
+
+  private emitHitCue(
+    cues: ShowcaseAudioCue[], damage: number, isCrit: boolean, armorMitigated: boolean, piercedCount: number, isBurn: boolean,
+  ): void {
+    const idx = this.hitCueCursor++;
+    let slot = this.hitCuePool[idx];
+    if (slot === undefined) { slot = createHitCueSlot(); this.hitCuePool[idx] = slot; }
+    slot.damage = damage;
+    slot.isCrit = isCrit;
+    slot.armorMitigated = armorMitigated;
+    slot.piercedCount = piercedCount;
+    slot.isBurn = isBurn;
+    cues.push(slot);
+  }
+
+  private emitMortarDetonateCue(cues: ShowcaseAudioCue[], radius: number): void {
+    const idx = this.mortarCueCursor++;
+    let slot = this.mortarCuePool[idx];
+    if (slot === undefined) { slot = createMortarCueSlot(); this.mortarCuePool[idx] = slot; }
+    slot.radius = radius;
+    cues.push(slot);
+  }
+
+  private emitBladePhaseCue(cues: ShowcaseAudioCue[], phase: 'hover' | 'return'): void {
+    const idx = this.bladeCueCursor++;
+    let slot = this.bladeCuePool[idx];
+    if (slot === undefined) { slot = createBladeCueSlot(); this.bladeCuePool[idx] = slot; }
+    slot.phase = phase;
+    cues.push(slot);
+  }
+
+  private acquireProjectileSlot(
+    def: TurretDef, delivery: TurretDelivery, muzzleX: number, muzzleY: number, physics: DeliveryPhysics, inRedline: boolean,
+  ): ShowcaseProjectile {
+    let slot: ShowcaseProjectile;
+    if (this.projectiles.length < MAX_PROJECTILES) {
+      slot = this.projectileFreePool.pop() ?? createInternalProjectileSlot();
+      this.projectiles.push(slot);
+    } else {
+      let oldestIdx = 0;
+      let oldestOrder = this.projectiles[0]!.spawnOrder;
+      for (let i = 1; i < this.projectiles.length; i += 1) {
+        const order = this.projectiles[i]!.spawnOrder;
+        if (order < oldestOrder) {
+          oldestOrder = order;
+          oldestIdx = i;
+        }
+      }
+      slot = this.projectiles[oldestIdx]!;
+    }
+    slot.delivery = delivery;
+    slot.weaponId = def.id;
+    slot.x = muzzleX;
+    slot.y = muzzleY;
+    slot.prevX = muzzleX;
+    slot.prevY = muzzleY;
+    slot.vx = 0;
+    slot.vy = 0;
+    slot.radius = physics.radius;
+    slot.baseDamage = def.stats.damage;
+    slot.armorShred = def.stats.armorShred;
+    slot.knockbackPx = physics.knockbackPx;
+    slot.inRedline = inRedline;
+    slot.ageMs = 0;
+    slot.maxAgeMs = 1800;
+    slot.spawnOrder = ++this.spawnSeq;
+    slot.pierceLeft = 0;
+    slot.piercedCount = 0;
+    slot.hitIds.length = 0;
+    slot.pierceDamageRamp = 0;
+    slot.pierceArmorShredRamp = 0;
+    slot.originX = muzzleX;
+    slot.originY = muzzleY;
+    slot.targetX = muzzleX;
+    slot.targetY = muzzleY;
+    slot.blastRadius = 0;
+    slot.fuseDurationMs = 1;
+    slot.fuseProgress = 0;
+    slot.burnDps = 0;
+    slot.maxPierceLeft = 0;
+    slot.bladePhase = 'outbound';
+    slot.hoverRemainingMs = 0;
+    slot.hasReturnArc = false;
+    slot.returnDamageMult = 1;
+    slot.returnFlankSign = 1;
+    return slot;
+  }
+
   private fireShot(def: TurretDef, cues: ShowcaseAudioCue[]): void {
     this.shotSequence += 1;
     const delivery = def.delivery;
     const recoilImpulse = getTurretFeelProfile(delivery).recoilImpulsePx;
     this.recoilPx = Math.min(14, Math.max(this.recoilPx * 0.45, recoilImpulse));
-    this.muzzleFlashAlpha = 1;
+    if (this.muzzleBrightCooldownMs <= 0) {
+      this.muzzleFlashAlpha = 1;
+      this.muzzleBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+    } else {
+      this.muzzleFlashAlpha = Math.max(this.muzzleFlashAlpha, SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA);
+    }
 
     this.heatRatio = clamp(this.heatRatio + (finiteNonNeg(def.stats.heatPerShot) / 100) * 1.35, 0, 0.88);
     const inRedline = this.heatRatio >= 0.7;
     if (this.heatRatio >= HEAT_PEAK_VENT_THRESHOLD) this.venting = true;
-    cues.push({ kind: 'fire', turretId: def.id, delivery, heatRatio: this.heatRatio });
+    this.emitFireCue(cues, def.id, delivery, this.heatRatio);
 
     const muzzleX = SHOWCASE_TURRET_X + Math.cos(this.aimAngle) * MUZZLE_OFFSET_PX;
     const muzzleY = SHOWCASE_TURRET_Y + Math.sin(this.aimAngle) * MUZZLE_OFFSET_PX;
     this.emitSparks(muzzleX, muzzleY, 3, this.aimAngle, 0.45, 95, COLOR_SPARK_WARM, 2.2, 160);
     const physics = getDeliveryPhysics(delivery);
-    const base = {
-      weaponId: def.id, x: muzzleX, y: muzzleY, radius: physics.radius,
-      baseDamage: def.stats.damage, armorShred: def.stats.armorShred,
-      knockbackPx: physics.knockbackPx, inRedline, ageMs: 0, spawnOrder: 0,
-    };
 
     if (delivery === 'delayed_mortar') {
       let targetX: number;
@@ -1045,13 +1212,15 @@ export class TurretShowcaseController {
       const tx = clamp(targetX, LANE_LEFT + MORTAR_TARGET_MARGIN_PX, LANE_RIGHT - MORTAR_TARGET_MARGIN_PX);
       const ty = clamp(targetY, LANE_TOP + MORTAR_TARGET_MARGIN_PX, SHOWCASE_TURRET_Y - 76);
       const fuseSec = MORTAR_FUSE_MS * 0.001;
-      this.pushProjectile({
-        ...base, delivery,
-        vx: (tx - muzzleX) / fuseSec, vy: (ty - muzzleY) / fuseSec,
-        originX: muzzleX, originY: muzzleY, targetX: tx, targetY: ty,
-        blastRadius: MORTAR_BLAST_RADIUS_PX, fuseDurationMs: MORTAR_FUSE_MS, fuseProgress: 0,
-        burnDps: def.stats.burnDps > 0 ? def.stats.burnDps : 14,
-      });
+      const slot = this.acquireProjectileSlot(def, delivery, muzzleX, muzzleY, physics, inRedline);
+      slot.vx = (tx - muzzleX) / fuseSec;
+      slot.vy = (ty - muzzleY) / fuseSec;
+      slot.targetX = tx;
+      slot.targetY = ty;
+      slot.blastRadius = MORTAR_BLAST_RADIUS_PX;
+      slot.fuseDurationMs = MORTAR_FUSE_MS;
+      slot.fuseProgress = 0;
+      slot.burnDps = def.stats.burnDps > 0 ? def.stats.burnDps : 14;
       return;
     }
 
@@ -1075,16 +1244,18 @@ export class TurretShowcaseController {
       this.nextBladeFlankSign = preferredSign === 1 ? -1 : 1;
       const maxPierceLeft = Math.max(0, Math.trunc(def.stats.pierce) - 1);
 
-      this.pushProjectile({
-        ...base, delivery,
-        prevX: muzzleX, prevY: muzzleY,
-        vx: (dx / dist) * physics.speed, vy: (dy / dist) * physics.speed,
-        maxAgeMs: 3200, pierceLeft: maxPierceLeft, piercedCount: 0, hitIds: [],
-        targetX: apexX, targetY: apexY, maxPierceLeft,
-        bladePhase: 'outbound', hoverRemainingMs: BLADE_HOVER_DURATION_MS, returnArc: null,
-        returnDamageMult: def.stats.returnDamageMult > 0 ? def.stats.returnDamageMult : 1.34,
-        returnFlankSign: resolveBladeReturnFlankSign(apexX, apexY, preferredSign),
-      });
+      const slot = this.acquireProjectileSlot(def, delivery, muzzleX, muzzleY, physics, inRedline);
+      slot.vx = (dx / dist) * physics.speed;
+      slot.vy = (dy / dist) * physics.speed;
+      slot.maxAgeMs = 3200;
+      slot.pierceLeft = maxPierceLeft;
+      slot.maxPierceLeft = maxPierceLeft;
+      slot.targetX = apexX;
+      slot.targetY = apexY;
+      slot.bladePhase = 'outbound';
+      slot.hoverRemainingMs = BLADE_HOVER_DURATION_MS;
+      slot.returnDamageMult = def.stats.returnDamageMult > 0 ? def.stats.returnDamageMult : 1.34;
+      slot.returnFlankSign = resolveBladeReturnFlankSign(apexX, apexY, preferredSign);
       return;
     }
 
@@ -1102,13 +1273,12 @@ export class TurretShowcaseController {
         angleOffset = Math.sin((this.shotSequence + i) * GOLDEN_ANGLE) * (baseSpreadRad + heatSpreadRad) * 0.5;
       }
       const shotAngle = this.aimAngle + angleOffset;
-      this.pushProjectile({
-        ...base, delivery,
-        prevX: muzzleX, prevY: muzzleY,
-        vx: Math.cos(shotAngle) * physics.speed, vy: Math.sin(shotAngle) * physics.speed,
-        pierceDamageRamp, pierceArmorShredRamp,
-        pierceLeft, piercedCount: 0, hitIds: [], maxAgeMs: 1800,
-      });
+      const slot = this.acquireProjectileSlot(def, delivery, muzzleX, muzzleY, physics, inRedline);
+      slot.vx = Math.cos(shotAngle) * physics.speed;
+      slot.vy = Math.sin(shotAngle) * physics.speed;
+      slot.pierceDamageRamp = pierceDamageRamp;
+      slot.pierceArmorShredRamp = pierceArmorShredRamp;
+      slot.pierceLeft = pierceLeft;
     }
   }
 
@@ -1117,6 +1287,9 @@ export class TurretShowcaseController {
     for (let i = 0; i < this.dummies.length; i += 1) {
       const dummy = this.dummies[i]!;
       dummy.flashAlpha = Math.max(0, dummy.flashAlpha - dtSec * 4.5);
+      if (dummy.hitBrightCooldownMs > 0) {
+        dummy.hitBrightCooldownMs = Math.max(0, dummy.hitBrightCooldownMs - dtMs);
+      }
       if (!dummy.alive) {
         dummy.respawnMs -= dtMs;
         if (dummy.respawnMs <= 0) {
@@ -1126,7 +1299,8 @@ export class TurretShowcaseController {
           dummy.shield = dummy.maxShield;
           dummy.x = dummy.anchorX;
           dummy.y = dummy.anchorY;
-          dummy.flashAlpha = 0.45;
+          dummy.flashAlpha = SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA;
+          dummy.hitBrightCooldownMs = 0;
           clampDummyPosition(dummy);
         }
         continue;
@@ -1168,12 +1342,18 @@ export class TurretShowcaseController {
           p.y + p.radius <= LANE_BOTTOM;
       }
 
-      if (keep) this.projectiles[write++] = p;
+      if (keep) {
+        this.projectiles[write++] = p;
+      } else {
+        p.hitIds.length = 0;
+        p.hasReturnArc = false;
+        this.projectileFreePool.push(p);
+      }
     }
     this.projectiles.length = write;
   }
 
-  private stepReturningBlade(p: BladeProjectile, dtMs: number, dtSec: number, cues: ShowcaseAudioCue[]): boolean {
+  private stepReturningBlade(p: ShowcaseProjectile, dtMs: number, dtSec: number, cues: ShowcaseAudioCue[]): boolean {
     p.prevX = p.x;
     p.prevY = p.y;
 
@@ -1195,7 +1375,7 @@ export class TurretShowcaseController {
         p.pierceLeft = p.maxPierceLeft;
         p.piercedCount = 0;
         this.pushRing(p.x, p.y, 8, 28, 0.72, COLOR_SPARK_HOT, 2.2, 240);
-        cues.push({ kind: 'blade_phase', phase: 'hover' });
+        this.emitBladePhaseCue(cues, 'hover');
       }
       return true;
     }
@@ -1204,25 +1384,39 @@ export class TurretShowcaseController {
       p.hoverRemainingMs -= dtMs;
       this.resolveBladeSweepHits(p, 1.0, false, cues);
       if (p.hoverRemainingMs <= 0) {
-        const chord = computeBladeReturnChord(p.x, p.y);
-        const durationMs = Math.max(260, (chord.length / DELIVERY_PHYSICS.returning_blade.speed) * 1000);
+        const chordX = SHOWCASE_TURRET_X - p.x;
+        const chordY = BLADE_RETURN_Y - p.y;
+        const length = Math.hypot(chordX, chordY);
+        const perpX = length > 1e-4 ? -chordY / length : 1;
+        const perpY = length > 1e-4 ? chordX / length : 0;
+        const durationMs = Math.max(260, (length / DELIVERY_PHYSICS.returning_blade.speed) * 1000);
         p.bladePhase = 'return';
         p.hitIds.length = 0;
         p.pierceLeft = p.maxPierceLeft;
         p.piercedCount = 0;
-        p.returnArc = { ...chord, startX: p.x, startY: p.y, durationMs, progress: 0 };
+        const arc = p.returnArc;
+        arc.chordX = chordX;
+        arc.chordY = chordY;
+        arc.length = length;
+        arc.perpX = perpX;
+        arc.perpY = perpY;
+        arc.startX = p.x;
+        arc.startY = p.y;
+        arc.durationMs = durationMs;
+        arc.progress = 0;
+        p.hasReturnArc = true;
         const retSec = durationMs * 0.001;
         const arcOffset = 4 * p.returnFlankSign * BLADE_FLANK_ARC_PX;
-        p.vx = (chord.chordX + chord.perpX * arcOffset) / retSec;
-        p.vy = (chord.chordY + chord.perpY * arcOffset) / retSec;
+        p.vx = (chordX + perpX * arcOffset) / retSec;
+        p.vy = (chordY + perpY * arcOffset) / retSec;
         this.pushRing(p.x, p.y, 10, 32, 0.85, COLOR_SPARK_KILL, 2.6, 220);
-        cues.push({ kind: 'blade_phase', phase: 'return' });
+        this.emitBladePhaseCue(cues, 'return');
       }
       return true;
     }
 
+    if (!p.hasReturnArc) return false;
     const arc = p.returnArc;
-    if (!arc) return false;
     const nextProgress = clamp01(arc.progress + dtMs / Math.max(1, arc.durationMs));
     arc.progress = nextProgress;
     const arcScale = 4 * nextProgress * (1 - nextProgress) * p.returnFlankSign * BLADE_FLANK_ARC_PX;
@@ -1239,7 +1433,7 @@ export class TurretShowcaseController {
   }
 
   private resolveBladeSweepHits(
-    p: BladeProjectile, damageMult: number, isEmpoweredReturn: boolean, cues: ShowcaseAudioCue[],
+    p: ShowcaseProjectile, damageMult: number, isEmpoweredReturn: boolean, cues: ShowcaseAudioCue[],
   ): void {
     if (p.pierceLeft < 0) return;
     const hits = this.collectSegmentHits(p, p.bladePhase === 'return' ? p.radius + 6 : p.radius + 3);
@@ -1249,19 +1443,19 @@ export class TurretShowcaseController {
 
     for (let i = 0; i < hits.length; i += 1) {
       const hit = hits[i]!;
-      if (!hit.dummy.alive) continue;
-      p.hitIds.push(hit.dummy.id);
-      this.applyHitToDummy({
-        dummy: hit.dummy, rawDamage: p.baseDamage * damageMult, armorShred: p.armorShred,
-        hitX: hit.hitX, hitY: hit.hitY, dirX, dirY, knockbackPx: p.knockbackPx,
-        isCrit: isEmpoweredReturn, piercedCount: p.piercedCount,
-      }, cues);
+      const dummy = hit.dummy;
+      if (dummy === null || !dummy.alive) continue;
+      p.hitIds.push(dummy.id);
+      this.applyHitToDummy(
+        dummy, p.baseDamage * damageMult, p.armorShred, hit.hitX, hit.hitY,
+        dirX, dirY, p.knockbackPx, isEmpoweredReturn, p.piercedCount, false, cues,
+      );
       if (p.pierceLeft > 0) { p.pierceLeft -= 1; p.piercedCount += 1; }
       else { p.pierceLeft = -1; break; }
     }
   }
 
-  private resolveBallisticHits(p: BallisticProjectile, cues: ShowcaseAudioCue[]): boolean {
+  private resolveBallisticHits(p: ShowcaseProjectile, cues: ShowcaseAudioCue[]): boolean {
     const hits = this.collectSegmentHits(p, p.radius);
     if (hits.length === 0) return false;
     const speed = Math.hypot(p.vx, p.vy) || 1;
@@ -1270,17 +1464,17 @@ export class TurretShowcaseController {
 
     for (let i = 0; i < hits.length; i += 1) {
       const hit = hits[i]!;
-      if (!hit.dummy.alive) continue;
-      p.hitIds.push(hit.dummy.id);
+      const dummy = hit.dummy;
+      if (dummy === null || !dummy.alive) continue;
+      p.hitIds.push(dummy.id);
       const pierceIndex = p.piercedCount;
       const isEscalatedBackline = p.delivery === 'escalating_lance' && pierceIndex >= 2;
-      this.applyHitToDummy({
-        dummy: hit.dummy,
-        rawDamage: p.baseDamage * (1 + p.pierceDamageRamp * pierceIndex),
-        armorShred: clamp01(p.armorShred + p.pierceArmorShredRamp * pierceIndex),
-        hitX: hit.hitX, hitY: hit.hitY, dirX, dirY, knockbackPx: p.knockbackPx,
-        isCrit: isEscalatedBackline, piercedCount: pierceIndex,
-      }, cues);
+      this.applyHitToDummy(
+        dummy,
+        p.baseDamage * (1 + p.pierceDamageRamp * pierceIndex),
+        clamp01(p.armorShred + p.pierceArmorShredRamp * pierceIndex),
+        hit.hitX, hit.hitY, dirX, dirY, p.knockbackPx, isEscalatedBackline, pierceIndex, false, cues,
+      );
       if (isEscalatedBackline) this.pushRing(hit.hitX, hit.hitY, 5, 26, 0.9, COLOR_SPARK_KILL, 2.4, 220);
       if (p.pierceLeft > 0) { p.pierceLeft -= 1; p.piercedCount += 1; }
       else return true;
@@ -1288,7 +1482,7 @@ export class TurretShowcaseController {
     return false;
   }
 
-  private collectSegmentHits(p: SweptProjectileBase, hitRadius: number): readonly SegmentHit[] {
+  private collectSegmentHits(p: ShowcaseProjectile, hitRadius: number): readonly SegmentHitSlot[] {
     const matches = this.segmentHitsScratch;
     matches.length = 0;
     for (let i = 0; i < this.dummies.length; i += 1) {
@@ -1296,16 +1490,31 @@ export class TurretShowcaseController {
       if (!dummy.alive || p.hitIds.includes(dummy.id)) continue;
       const t = segmentCircleHitT(p.prevX, p.prevY, p.x, p.y, dummy.x, dummy.y, dummy.radius + hitRadius);
       if (t !== null) {
-        matches.push({ dummy, t, hitX: p.prevX + (p.x - p.prevX) * t, hitY: p.prevY + (p.y - p.prevY) * t });
+        const idx = matches.length;
+        let slot = this.segmentHitPool[idx];
+        if (slot === undefined) { slot = createSegmentHitSlot(); this.segmentHitPool[idx] = slot; }
+        slot.dummy = dummy;
+        slot.t = t;
+        slot.hitX = p.prevX + (p.x - p.prevX) * t;
+        slot.hitY = p.prevY + (p.y - p.prevY) * t;
+        matches.push(slot);
       }
     }
-    if (matches.length > 1) matches.sort(compareSegmentHits);
+    for (let i = 1; i < matches.length; i += 1) {
+      const cur = matches[i]!;
+      let j = i - 1;
+      while (j >= 0 && compareSegmentHits(matches[j]!, cur) > 0) {
+        matches[j + 1] = matches[j]!;
+        j -= 1;
+      }
+      matches[j + 1] = cur;
+    }
     return matches;
   }
 
-  private detonateMortar(p: MortarProjectile, cues: ShowcaseAudioCue[]): void {
+  private detonateMortar(p: ShowcaseProjectile, cues: ShowcaseAudioCue[]): void {
     const { targetX: tx, targetY: ty, blastRadius } = p;
-    cues.push({ kind: 'mortar_detonate', radius: blastRadius });
+    this.emitMortarDetonateCue(cues, blastRadius);
     this.pushRing(tx, ty, 10, blastRadius + 4, 0.95, COLOR_SPARK_HOT, 3.6, 320);
     this.pushRing(tx, ty, 6, blastRadius * 0.72, 0.85, COLOR_SPARK_KILL, 2.2, 240);
     this.emitSparks(tx, ty, 12, -Math.PI * 0.5, Math.PI * 2, 145, COLOR_SPARK_HOT, 3.0, 300);
@@ -1317,22 +1526,20 @@ export class TurretShowcaseController {
       const dy = dummy.y - ty;
       const dist = Math.hypot(dx, dy);
       if (dist <= blastRadius + dummy.radius) {
-        this.applyHitToDummy({
-          dummy, rawDamage: p.baseDamage, armorShred: p.armorShred,
-          hitX: dummy.x, hitY: dummy.y,
-          dirX: dist > 1e-4 ? dx / dist : 0, dirY: dist > 1e-4 ? dy / dist : -1,
-          knockbackPx: p.knockbackPx,
-        }, cues);
+        this.applyHitToDummy(
+          dummy, p.baseDamage, p.armorShred, dummy.x, dummy.y,
+          dist > 1e-4 ? dx / dist : 0, dist > 1e-4 ? dy / dist : -1,
+          p.knockbackPx, false, 0, false, cues,
+        );
       }
     }
 
     const maxTicks = Math.max(1, Math.round(MORTAR_BURN_DURATION_MS * 0.001 * BURN_TICKS_PER_SEC));
     const spawnOrder = ++this.spawnSeq;
+    let slot: ShowcaseBurnZone;
     if (this.burnZones.length < MAX_BURN_ZONES) {
-      this.burnZones.push({
-        x: tx, y: ty, radius: blastRadius, burnDps: p.burnDps,
-        remainingMs: MORTAR_BURN_DURATION_MS, maxTicks, spawnOrder,
-      });
+      slot = this.burnZoneFreePool.pop() ?? createInternalBurnZoneSlot();
+      this.burnZones.push(slot);
     } else {
       let oldestIdx = 0;
       let oldest = this.burnZones[0]!;
@@ -1344,13 +1551,13 @@ export class TurretShowcaseController {
         }
       }
       const lastIdx = this.burnZones.length - 1;
-      const slot = this.burnZones[oldestIdx]!;
+      slot = this.burnZones[oldestIdx]!;
       if (oldestIdx !== lastIdx) this.burnZones[oldestIdx] = this.burnZones[lastIdx]!;
-      slot.x = tx; slot.y = ty; slot.radius = blastRadius;
-      slot.burnDps = p.burnDps; slot.remainingMs = MORTAR_BURN_DURATION_MS; slot.maxTicks = maxTicks;
-      slot.spawnOrder = spawnOrder;
       this.burnZones[lastIdx] = slot;
     }
+    slot.x = tx; slot.y = ty; slot.radius = blastRadius;
+    slot.burnDps = p.burnDps; slot.remainingMs = MORTAR_BURN_DURATION_MS; slot.maxTicks = maxTicks;
+    slot.spawnOrder = spawnOrder;
   }
 
   private stepBurnZones(dtMs: number, cues: ShowcaseAudioCue[]): void {
@@ -1361,6 +1568,7 @@ export class TurretShowcaseController {
       const zone = this.burnZones[i]!;
       zone.remainingMs -= dtMs;
       if (zone.remainingMs > 0) this.burnZones[write++] = zone;
+      else this.burnZoneFreePool.push(zone);
     }
     this.burnZones.length = write;
     if (write === 0) { this.burnTickAccumMs = 0; return; }
@@ -1381,31 +1589,36 @@ export class TurretShowcaseController {
           if (dx * dx + dy * dy <= reach * reach && z.burnDps > bestBurnDps) bestBurnDps = z.burnDps;
         }
         if (bestBurnDps > 0) {
-          this.applyHitToDummy({
-            dummy, rawDamage: bestBurnDps * tickSec, armorShred: 0.35,
-            hitX: dummy.x, hitY: dummy.y - 6, isBurn: true,
-          }, cues);
+          this.applyHitToDummy(
+            dummy, bestBurnDps * tickSec, 0.35, dummy.x, dummy.y - 6,
+            0, -1, 0, false, 0, true, cues,
+          );
         }
       }
     }
   }
 
-  private applyHitToDummy(spec: ShowcaseHitSpec, cues: ShowcaseAudioCue[]): void {
-    const dummy = spec.dummy;
-    const safeRaw = finiteNonNeg(spec.rawDamage);
+  private applyHitToDummy(
+    dummy: ShowcaseDummy,
+    rawDamage: number,
+    armorShred: number,
+    hitX: number,
+    hitY: number,
+    dirX: number,
+    dirY: number,
+    knockbackPx: number,
+    isCrit: boolean,
+    piercedCount: number,
+    isBurn: boolean,
+    cues: ShowcaseAudioCue[],
+  ): void {
+    const safeRaw = finiteNonNeg(rawDamage);
     if (safeRaw <= 0 || !dummy.alive) return;
-
-    const dirX = spec.dirX ?? 0;
-    const dirY = spec.dirY ?? -1;
-    const knockbackPx = spec.knockbackPx ?? 0;
-    const isCrit = spec.isCrit ?? false;
-    const piercedCount = spec.piercedCount ?? 0;
-    const isBurn = spec.isBurn ?? false;
 
     let armorMitigated = false;
     let appliedDamage = safeRaw;
     if (dummy.shield > 0) {
-      const effectiveDr = clamp01(dummy.shieldDamageReduction * (1 - clamp01(spec.armorShred)));
+      const effectiveDr = clamp01(dummy.shieldDamageReduction * (1 - clamp01(armorShred)));
       if (effectiveDr > 0) { armorMitigated = true; appliedDamage = safeRaw * (1 - effectiveDr); }
       if (appliedDamage >= dummy.shield) {
         const overflow = appliedDamage - dummy.shield;
@@ -1419,7 +1632,12 @@ export class TurretShowcaseController {
       dummy.hp = Math.max(0, dummy.hp - appliedDamage);
     }
 
-    dummy.flashAlpha = isBurn ? Math.max(dummy.flashAlpha, 0.55) : 1;
+    if (dummy.hitBrightCooldownMs <= 0) {
+      dummy.flashAlpha = isBurn ? Math.max(dummy.flashAlpha, 0.55) : 1;
+      dummy.hitBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+    } else {
+      dummy.flashAlpha = Math.max(dummy.flashAlpha, SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA);
+    }
     if (knockbackPx > 0 && dummy.hp > 0) {
       dummy.x += dirX * knockbackPx;
       dummy.y += dirY * knockbackPx;
@@ -1436,7 +1654,7 @@ export class TurretShowcaseController {
             ? COLOR_SPARK_CYAN
             : COLOR_SPARK_WARM;
     this.emitSparks(
-      spec.hitX, spec.hitY, isBurn ? 2 : isCrit ? 6 : 4, Math.atan2(dirY, dirX) + Math.PI, 1.35,
+      hitX, hitY, isBurn ? 2 : isCrit ? 6 : 4, Math.atan2(dirY, dirX) + Math.PI, 1.35,
       isBurn ? 55 : 105, sparkColor, isBurn ? 2.0 : 2.6, isBurn ? 190 : 230,
     );
 
@@ -1447,38 +1665,19 @@ export class TurretShowcaseController {
     this.pushHitPopup(
       dummy.x + ((this.sparkSeed % 5) - 2) * 4,
       dummy.y - dummy.radius - 4,
-      !isBurn && isCrit ? `${displayValue}!` : `${displayValue}`,
+      formatHitPopupText(displayValue, isCrit, isBurn),
       displayValue, popupColor, isCrit, isBurn,
     );
 
-    cues.push({ kind: 'hit', damage: appliedDamage, isCrit, armorMitigated, piercedCount, isBurn });
+    this.emitHitCue(cues, appliedDamage, isCrit, armorMitigated, piercedCount, isBurn);
 
     if (dummy.hp <= 0) {
       dummy.hp = dummy.shield = 0;
       dummy.alive = false;
       dummy.respawnMs = SHOWCASE_DUMMY_RESPAWN_MS;
-      dummy.flashAlpha = 1;
       this.pushRing(dummy.x, dummy.y, dummy.radius * 0.6, dummy.radius + 22, 0.9, COLOR_SPARK_KILL, 2.6, 260);
       this.emitSparks(dummy.x, dummy.y, 10, -Math.PI * 0.5, Math.PI * 2, 130, COLOR_SPARK_KILL, 2.8, 280);
     }
-  }
-
-  private pushProjectile(proj: ShowcaseProjectile): void {
-    proj.spawnOrder = ++this.spawnSeq;
-    if (this.projectiles.length < MAX_PROJECTILES) {
-      this.projectiles.push(proj);
-      return;
-    }
-    let oldestIdx = 0;
-    let oldestOrder = this.projectiles[0]!.spawnOrder;
-    for (let i = 1; i < this.projectiles.length; i += 1) {
-      const order = this.projectiles[i]!.spawnOrder;
-      if (order < oldestOrder) {
-        oldestOrder = order;
-        oldestIdx = i;
-      }
-    }
-    this.projectiles[oldestIdx] = proj;
   }
 
   private pushRing(
@@ -1494,14 +1693,13 @@ export class TurretShowcaseController {
     const clampedStart = Math.max(0, Math.min(finiteNonNeg(startRadius), clampedMax));
     const safeDuration = Math.max(1, finiteNonNeg(durationMs));
     const spawnOrder = ++this.spawnSeq;
+    let slot: ShowcaseRing;
     if (this.rings.length < MAX_RINGS) {
-      this.rings.push({
-        x: cx, y: cy, startRadius: clampedStart, maxRadius: clampedMax,
-        startAlpha, color, lineWidth, ageMs: 0, durationMs: safeDuration, spawnOrder,
-      });
-      return;
+      slot = this.ringFreePool.pop() ?? createInternalRingSlot();
+      this.rings.push(slot);
+    } else {
+      slot = this.rings[findMostExpiredSlotIndex(this.rings)]!;
     }
-    const slot = this.rings[findMostExpiredSlotIndex(this.rings)]!;
     slot.x = cx; slot.y = cy; slot.startRadius = clampedStart; slot.maxRadius = clampedMax;
     slot.startAlpha = startAlpha; slot.color = color; slot.lineWidth = lineWidth;
     slot.ageMs = 0; slot.durationMs = safeDuration; slot.spawnOrder = spawnOrder;
@@ -1522,13 +1720,15 @@ export class TurretShowcaseController {
       const vx = Math.cos(angle) * speed;
       const vy = Math.sin(angle) * speed;
       const spawnOrder = ++this.spawnSeq;
+      let slot: ShowcaseSpark;
       if (this.sparks.length < MAX_SPARKS) {
-        this.sparks.push({ x: sx, y: sy, vx, vy, size, color, ageMs: 0, durationMs: safeDuration, spawnOrder });
+        slot = this.sparkFreePool.pop() ?? createInternalSparkSlot();
+        this.sparks.push(slot);
       } else {
-        const slot = this.sparks[findMostExpiredSlotIndex(this.sparks)]!;
-        slot.x = sx; slot.y = sy; slot.vx = vx; slot.vy = vy;
-        slot.size = size; slot.color = color; slot.ageMs = 0; slot.durationMs = safeDuration; slot.spawnOrder = spawnOrder;
+        slot = this.sparks[findMostExpiredSlotIndex(this.sparks)]!;
       }
+      slot.x = sx; slot.y = sy; slot.vx = vx; slot.vy = vy;
+      slot.size = size; slot.color = color; slot.ageMs = 0; slot.durationMs = safeDuration; slot.spawnOrder = spawnOrder;
     }
   }
 
@@ -1549,16 +1749,16 @@ export class TurretShowcaseController {
     const clampedY = clamp(targetY, LANE_TOP + 18, LANE_BOTTOM - 28);
     const durationMs = isBurn ? 420 : 520;
     const spawnOrder = ++this.spawnSeq;
+    let slot: ShowcaseHitPopup;
     if (full) {
-      const slot = this.hitPopups[evictIdx]!;
-      slot.x = clampedX; slot.y = clampedY; slot.text = text; slot.value = value;
-      slot.color = color; slot.isCrit = isCrit; slot.isBurn = isBurn;
-      slot.ageMs = 0; slot.durationMs = durationMs; slot.spawnOrder = spawnOrder;
+      slot = this.hitPopups[evictIdx]!;
     } else {
-      this.hitPopups.push({
-        x: clampedX, y: clampedY, text, value, color, isCrit, isBurn, ageMs: 0, durationMs, spawnOrder,
-      });
+      slot = this.hitPopupFreePool.pop() ?? createInternalHitPopupSlot();
+      this.hitPopups.push(slot);
     }
+    slot.x = clampedX; slot.y = clampedY; slot.text = text; slot.value = value;
+    slot.color = color; slot.isCrit = isCrit; slot.isBurn = isBurn;
+    slot.ageMs = 0; slot.durationMs = durationMs; slot.spawnOrder = spawnOrder;
   }
 
   private stepRings(dtMs: number): void {
@@ -1567,6 +1767,7 @@ export class TurretShowcaseController {
       const r = this.rings[i]!;
       r.ageMs += dtMs;
       if (r.ageMs < r.durationMs) this.rings[write++] = r;
+      else this.ringFreePool.push(r);
     }
     this.rings.length = write;
   }
@@ -1577,7 +1778,10 @@ export class TurretShowcaseController {
     for (let i = 0; i < this.sparks.length; i += 1) {
       const s = this.sparks[i]!;
       s.ageMs += dtMs;
-      if (s.ageMs >= s.durationMs) continue;
+      if (s.ageMs >= s.durationMs) {
+        this.sparkFreePool.push(s);
+        continue;
+      }
       s.x += s.vx * dtSec;
       s.y += s.vy * dtSec;
       s.vx *= drag;
@@ -1587,6 +1791,8 @@ export class TurretShowcaseController {
         s.y - s.size >= LANE_TOP && s.y + s.size <= LANE_BOTTOM
       ) {
         this.sparks[write++] = s;
+      } else {
+        this.sparkFreePool.push(s);
       }
     }
     this.sparks.length = write;
@@ -1600,6 +1806,8 @@ export class TurretShowcaseController {
       if (h.ageMs < h.durationMs) {
         h.y = Math.max(LANE_TOP + 12, h.y - 28 * dtSec);
         this.hitPopups[write++] = h;
+      } else {
+        this.hitPopupFreePool.push(h);
       }
     }
     this.hitPopups.length = write;

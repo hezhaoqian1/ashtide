@@ -20,6 +20,7 @@ import {
   type Rect,
 } from '../src/game/armoryShowcaseRenderer.ts';
 import {
+  SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS,
   SHOWCASE_CLOSE_BTN,
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
@@ -867,6 +868,201 @@ describe('Accessibility flash monotonicity (0% <= 50% <= 100%)', () => {
     const spark100 = blendedLuminance(sparkAt(r100.rects).color, sparkAt(r100.rects).alpha, TURRET_VISUALS_ASPHALT_HEX);
     expect(spark0).toBeLessThan(spark50);
     expect(spark50).toBeLessThan(spark100);
+  });
+
+  it('R25-3 regression: cooldown-capped muzzle flash (<= 0.25) and dummy hit flash (<= 0.22) keep ΔL < 0.10 (WCAG SC 2.3.1), 0% <= 50% <= 100% monotonic, and 0 earcut', () => {
+    const asphalt = TURRET_VISUALS_ASPHALT_HEX;
+    const asphaltLum = relativeLuminance(asphalt);
+    const dummyX = SHOWCASE_TURRET_X;
+    const dummyY = 320;
+
+    const baseState: TurretShowcaseRenderState = {
+      open: true,
+      mode: 'preview',
+      turretDef: TURRET_BY_ID.ashrain,
+      aimAngle: -Math.PI * 0.5,
+      recoilPx: 2.5,
+      heatRatio: 0.55,
+      muzzleFlashAlpha: 0,
+      elapsedMs: 400,
+      dummies: [
+        {
+          id: 1,
+          x: dummyX,
+          y: dummyY,
+          radius: 15,
+          hpRatio: 0.7,
+          shieldRatio: 0,
+          flashAlpha: 0,
+          alive: true,
+          armored: false,
+        },
+        {
+          id: 2,
+          x: dummyX + 80,
+          y: dummyY,
+          radius: 17,
+          hpRatio: 0.7,
+          shieldRatio: 0.6,
+          flashAlpha: 0,
+          alive: true,
+          armored: true,
+        },
+      ],
+      projectiles: [],
+      burnZones: [],
+      rings: [],
+      sparks: [],
+      hitPopups: [],
+      statBars: [],
+      deliveryBadgeText: '高速弹幕',
+    };
+
+    const collectDeltaTris = (
+      flashEnabled: boolean,
+      flashIntensity: number,
+      baseline: TurretShowcaseRenderState,
+      target: TurretShowcaseRenderState,
+    ): { readonly tris: RecordedTri[]; readonly forbidden: number; readonly nonFinite: number } => {
+      const a = createStrictRecorder();
+      const b = createStrictRecorder();
+      drawTurretShowcaseModal(a.g, baseline, { flashEnabled, flashIntensity, visualTimeMs: 200 });
+      drawTurretShowcaseModal(b.g, target, { flashEnabled, flashIntensity, visualTimeMs: 200 });
+      const baseKeys = new Set(
+        a.tris.map(
+          (t) => `${t.x0.toFixed(2)},${t.y0.toFixed(2)},${t.x1.toFixed(2)},${t.y1.toFixed(2)},${t.color},${t.alpha.toFixed(4)}`,
+        ),
+      );
+      const delta: RecordedTri[] = [];
+      for (const t of b.tris) {
+        const key = `${t.x0.toFixed(2)},${t.y0.toFixed(2)},${t.x1.toFixed(2)},${t.y1.toFixed(2)},${t.color},${t.alpha.toFixed(4)}`;
+        if (!baseKeys.has(key)) delta.push(t);
+      }
+      return { tris: delta, forbidden: b.getForbiddenTotal(), nonFinite: b.getNonFiniteArgs() };
+    };
+
+    // 1. Cooldown-capped muzzle flash (muzzleFlashAlpha <= 0.25): composited ΔL strictly < 0.10, no #fffbeb core, monotonic 0% < 50% < 100%
+    for (const muzzleAlpha of [0.15, 0.22, 0.25]) {
+      const muzzleState: TurretShowcaseRenderState = { ...baseState, muzzleFlashAlpha: muzzleAlpha };
+      const compositedLums: number[] = [];
+      for (const [flashEnabled, flashIntensity] of [
+        [false, 1],
+        [true, 0.5],
+        [true, 1.0],
+      ] as const) {
+        const res = collectDeltaTris(flashEnabled, flashIntensity, baseState, muzzleState);
+        expect(res.forbidden).toBe(0);
+        expect(res.nonFinite).toBe(0);
+        expect(res.tris.length).toBeGreaterThan(0);
+
+        // Composite all drawn muzzle triangles sequentially over asphalt (worst-case overlap at core)
+        let compositedHex = asphalt;
+        for (const tri of res.tris) {
+          expect(tri.color).not.toBe(0xfffbeb);
+          expect(blendedLuminance(tri.color, tri.alpha, asphalt) - asphaltLum).toBeLessThan(0.08);
+          compositedHex = blendOverBg(tri.color, tri.alpha, compositedHex);
+        }
+        const compLum = relativeLuminance(compositedHex);
+        expect(compLum - asphaltLum).toBeGreaterThan(0);
+        expect(compLum - asphaltLum).toBeLessThan(0.1);
+        compositedLums.push(compLum);
+      }
+      expect(compositedLums[0]!).toBeLessThan(compositedLums[1]!);
+      expect(compositedLums[1]!).toBeLessThan(compositedLums[2]!);
+    }
+
+    // 2. Cooldown-capped dummy hit flash (flashAlpha <= 0.22, and up to 0.25): ΔL strictly < 0.10 over asphalt & dummy bodies, no #fffbeb disk, monotonic 0% < 50% < 100%
+    for (const hitAlpha of [0.15, 0.22, 0.25]) {
+      const hitState: TurretShowcaseRenderState = {
+        ...baseState,
+        dummies: baseState.dummies.map((d) => ({ ...d, flashAlpha: hitAlpha })),
+      };
+      const peakLums: number[] = [];
+      for (const [flashEnabled, flashIntensity] of [
+        [false, 1],
+        [true, 0.5],
+        [true, 1.0],
+      ] as const) {
+        const res = collectDeltaTris(flashEnabled, flashIntensity, baseState, hitState);
+        expect(res.forbidden).toBe(0);
+        expect(res.nonFinite).toBe(0);
+        expect(res.tris.length).toBeGreaterThan(0);
+
+        let maxLumAsphalt = 0;
+        for (const tri of res.tris) {
+          expect(tri.color).not.toBe(0xfffbeb);
+          for (const bgHex of [asphalt, 0x3b4252, 0x475569, 0x525b6e, 0x64748b]) {
+            const dL = Math.abs(blendedLuminance(tri.color, tri.alpha, bgHex) - relativeLuminance(bgHex));
+            expect(dL).toBeLessThan(0.1);
+          }
+          maxLumAsphalt = Math.max(maxLumAsphalt, blendedLuminance(tri.color, tri.alpha, asphalt));
+        }
+        expect(maxLumAsphalt - asphaltLum).toBeGreaterThan(0);
+        expect(maxLumAsphalt - asphaltLum).toBeLessThan(0.1);
+        peakLums.push(maxLumAsphalt);
+      }
+      expect(peakLums[0]!).toBeLessThan(peakLums[1]!);
+      expect(peakLums[1]!).toBeLessThan(peakLums[2]!);
+    }
+
+    // 3. End-to-end 6s controller -> renderer audit under manual-locked ashrain: #fffbeb bright draws occur < 3.0 Hz
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ashrain', 'preview');
+    const targetDummy = ctrl.getRenderState().dummies[1]!;
+    let prevBrightMuzzleDrawn = false;
+    let prevBrightDummyDrawn = false;
+    const brightMuzzleDrawTs: number[] = [];
+    const brightDummyDrawTs: number[] = [];
+
+    for (let tick = 0; tick < 375; tick += 1) {
+      ctrl.setManualAim(targetDummy.x, targetDummy.y);
+      ctrl.step(16);
+      const state = ctrl.getRenderState();
+      const recFull = createStrictRecorder();
+      drawTurretShowcaseModal(recFull.g, state, { flashEnabled: true, flashIntensity: 1, visualTimeMs: state.elapsedMs });
+      expect(recFull.getForbiddenTotal()).toBe(0);
+      expect(recFull.getNonFiniteArgs()).toBe(0);
+
+      // Render without flying projectile cores to isolate exact #fffbeb muzzle-core & dummy-hit-disk draws
+      const recIsolated = createStrictRecorder();
+      drawTurretShowcaseModal(
+        recIsolated.g,
+        { ...state, projectiles: [] },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: state.elapsedMs },
+      );
+
+      let sawBrightMuzzle = false;
+      let sawBrightDummy = false;
+      for (const tri of recIsolated.tris) {
+        if (tri.color === 0xfffbeb && tri.alpha > 0.25) {
+          const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+          if (cy > SHOWCASE_TURRET_Y - 70) {
+            sawBrightMuzzle = true;
+          } else {
+            sawBrightDummy = true;
+          }
+        }
+      }
+      if (sawBrightMuzzle && !prevBrightMuzzleDrawn) brightMuzzleDrawTs.push(state.elapsedMs);
+      if (sawBrightDummy && !prevBrightDummyDrawn) brightDummyDrawTs.push(state.elapsedMs);
+      prevBrightMuzzleDrawn = sawBrightMuzzle;
+      prevBrightDummyDrawn = sawBrightDummy;
+    }
+
+    const assertUnder3Hz = (ts: readonly number[]): void => {
+      expect(ts.length).toBeGreaterThanOrEqual(4);
+      expect(ts.length / 6).toBeLessThan(3.0);
+      let maxIn1s = 0;
+      for (let i = 0; i < ts.length; i += 1) {
+        if (i > 0) expect(ts[i]! - ts[i - 1]!).toBeGreaterThanOrEqual(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS);
+        let c = 0;
+        for (let j = i; j < ts.length && ts[j]! - ts[i]! <= 1000; j += 1) c += 1;
+        maxIn1s = Math.max(maxIn1s, c);
+      }
+      expect(maxIn1s).toBeLessThanOrEqual(3);
+    };
+    assertUnder3Hz(brightMuzzleDrawTs);
+    assertUnder3Hz(brightDummyDrawTs);
   });
 
   it('scales Settlement milestone progress bar width proportionally to clamp01(unlockProgressRatio)', () => {
