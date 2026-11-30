@@ -98,6 +98,7 @@ interface ClusterBucket {
   hasRevealDelay: boolean;
   armorMitigated: boolean;
   isRedline: boolean;
+  redlineDamageSum: number;
   firstOrder: number;
   kept: boolean;
 }
@@ -248,6 +249,7 @@ function createEmptyBucket(): ClusterBucket {
     hasRevealDelay: false,
     armorMitigated: false,
     isRedline: false,
+    redlineDamageSum: 0,
     firstOrder: 0,
     kept: false,
   };
@@ -271,6 +273,7 @@ function clearBucket(bucket: ClusterBucket): void {
   bucket.hasRevealDelay = false;
   bucket.armorMitigated = false;
   bucket.isRedline = false;
+  bucket.redlineDamageSum = 0;
   bucket.firstOrder = 0;
   bucket.kept = false;
 }
@@ -323,6 +326,7 @@ function initBucketFromHit(
   bucket.hasRevealDelay = revealDelayMs !== undefined;
   bucket.armorMitigated = armorMitigated;
   bucket.isRedline = isRedline;
+  bucket.redlineDamageSum = isRedline ? damage : 0;
   bucket.firstOrder = order;
   bucket.kept = false;
 }
@@ -341,10 +345,11 @@ function addHitToBucket(
   revealDelayMs: number | undefined,
 ): void {
   if (isRedline) {
-    bucket.isRedline = true;
+    bucket.redlineDamageSum += damage;
   }
   const prevDamage = bucket.damageSum;
   const nextDamage = prevDamage + damage;
+  bucket.isRedline = bucket.redlineDamageSum >= nextDamage * 0.5;
   const nextWeightedX = bucket.weightedX + x * damage;
   const nextWeightedY = bucket.weightedY + y * damage;
   bucket.damageSum = nextDamage;
@@ -414,9 +419,8 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   }
 
   target.hitCount += source.hitCount;
-  if (source.isRedline) {
-    target.isRedline = true;
-  }
+  target.redlineDamageSum += source.redlineDamageSum;
+  target.isRedline = target.redlineDamageSum >= nextDamage * 0.5;
 
   if (target.targetId === undefined || target.targetId !== source.targetId) {
     target.targetId = undefined;
@@ -491,7 +495,7 @@ function copyBucketToOutput(bucket: ClusterBucket, out: MutableAggregatedDamageS
   out.armorMitigated = aggregated
     ? bucket.tier === TIER_ARMORED
     : bucket.armorMitigated;
-  out.isRedline = bucket.isRedline;
+  out.isRedline = bucket.redlineDamageSum >= bucket.damageSum * 0.5;
   out.targetId = bucket.targetId;
   out.entityX = bucket.entityX;
   out.entityY = bucket.entityY;

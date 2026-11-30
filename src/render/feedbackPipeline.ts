@@ -81,6 +81,51 @@ export class FeedbackPipeline {
   private currentRecoilOffset = 0;
   private normalTraumaBudgetUsed = 0;
   private heavyTraumaBudgetUsed = 0;
+  private batchNormalTraumaAdded = 0;
+  private batchNormalEventCount = 0;
+  private batchHeavyTraumaAdded = 0;
+  private batchHeavyEventCount = 0;
+  private readonly killedInBatchScratch = new Set<string>();
+  private readonly handoffInputScratch = {
+    hitstopMs: 0,
+    flashDurationMs: 0,
+    flashEnabled: true,
+    isCrit: false,
+    armorMitigated: false,
+    handoffEnabled: true,
+  };
+  private readonly damageSpawnScratch: {
+    x: number;
+    y: number;
+    damage: number;
+    isCrit: boolean;
+    armorMitigated: boolean;
+    targetId: string | undefined;
+    entityX: number | undefined;
+    entityY: number | undefined;
+    entityRadius: number | undefined;
+    revealDelayMs: number;
+  } = {
+    x: 0,
+    y: 0,
+    damage: 0,
+    isCrit: false,
+    armorMitigated: false,
+    targetId: undefined,
+    entityX: undefined,
+    entityY: undefined,
+    entityRadius: undefined,
+    revealDelayMs: 0,
+  };
+  private readonly sparkOptionsScratch = {
+    isCrit: false,
+    armorMitigated: false,
+  };
+  private readonly killBurstOptionsScratch = {
+    isBoss: false,
+    overkillDamage: 0,
+    color: '#ffffff',
+  };
   private readonly hitstopStepScratch = {
     frozen: false,
     freezeRemainingMs: 0,
@@ -157,17 +202,65 @@ export class FeedbackPipeline {
     this.particles.setConfig(this.currentFeelConfig.particles);
   }
 
+  private pushNormalTrauma(amount: number, dirX: number, dirY: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return;
+    }
+    this.batchNormalEventCount += 1;
+    const remainingSecBudget = Math.max(
+      0,
+      MAX_NORMAL_TRAUMA_PER_SEC - this.normalTraumaBudgetUsed,
+    );
+    const secBudgetFactor = remainingSecBudget / MAX_NORMAL_TRAUMA_PER_SEC;
+    const attenuated = (amount / Math.sqrt(this.batchNormalEventCount)) * secBudgetFactor;
+    const remainingBatchBudget = Math.max(0, 0.48 - this.batchNormalTraumaAdded);
+    const applied = Math.min(attenuated, remainingBatchBudget, remainingSecBudget);
+    if (applied > 0) {
+      this.batchNormalTraumaAdded += applied;
+      this.normalTraumaBudgetUsed = Math.min(
+        MAX_NORMAL_TRAUMA_PER_SEC,
+        this.normalTraumaBudgetUsed + applied,
+      );
+      this.screenShake.addTrauma(applied, dirX, dirY, false);
+    }
+  }
+
+  private pushHeavyTrauma(amount: number, dirX: number, dirY: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return;
+    }
+    this.batchHeavyEventCount += 1;
+    const remainingSecBudget = Math.max(
+      0,
+      MAX_HEAVY_TRAUMA_PER_SEC - this.heavyTraumaBudgetUsed,
+    );
+    const secBudgetFactor = remainingSecBudget / MAX_HEAVY_TRAUMA_PER_SEC;
+    const attenuated = (amount / Math.sqrt(this.batchHeavyEventCount)) * secBudgetFactor;
+    const remainingBatchBudget = Math.max(0, 0.85 - this.batchHeavyTraumaAdded);
+    const applied = Math.min(attenuated, remainingBatchBudget, remainingSecBudget);
+    if (applied > 0) {
+      this.batchHeavyTraumaAdded += applied;
+      this.heavyTraumaBudgetUsed = Math.min(
+        MAX_HEAVY_TRAUMA_PER_SEC,
+        this.heavyTraumaBudgetUsed + applied,
+      );
+      this.screenShake.addTrauma(applied, dirX, dirY, true);
+    }
+  }
+
   ingest(events: readonly RenderSimEvent[]): void {
     if (events.length === 0) {
       return;
     }
 
-    const killedInBatch = new Set<string>();
+    const killedInBatch = this.killedInBatchScratch;
+    killedInBatch.clear();
     const shakeCfg = this.currentFeelConfig.screenShake;
 
     // Pass 1: resolve same-batch kills and escalated hitstop duration up front so damage numbers
     // synchronize their "停 → 亮 → 数字" handoff with the final freeze duration.
-    for (const event of events) {
+    for (let i = 0; i < events.length; i += 1) {
+      const event = events[i]!;
       if (event.type === 'kill') {
         killedInBatch.add(event.targetId);
         this.hitstop.trigger(event.isBoss ? 'boss_kill' : 'kill');
@@ -183,68 +276,16 @@ export class FeedbackPipeline {
     const activeHitstopMs = this.hitstop.remainingMs;
     const flashVisible =
       this.currentAccessibility.flashEnabled && this.currentAccessibility.flashIntensity > 0;
-    const MAX_BATCH_NORMAL_TRAUMA = 0.48;
-    const MAX_BATCH_HEAVY_TRAUMA = 0.85;
-    let batchNormalTraumaAdded = 0;
-    let batchNormalEventCount = 0;
-    let batchHeavyTraumaAdded = 0;
-    let batchHeavyEventCount = 0;
+    this.batchNormalTraumaAdded = 0;
+    this.batchNormalEventCount = 0;
+    this.batchHeavyTraumaAdded = 0;
+    this.batchHeavyEventCount = 0;
     let batchMaxHeavyTrauma = 0;
     let batchHeavyDirX = 0;
     let batchHeavyDirY = 1;
-    const considerHeavyTrauma = (amount: number, dirX: number, dirY: number): void => {
-      if (Number.isFinite(amount) && amount > batchMaxHeavyTrauma) {
-        batchMaxHeavyTrauma = amount;
-        batchHeavyDirX = dirX;
-        batchHeavyDirY = dirY;
-      }
-    };
-    const pushNormalTrauma = (amount: number, dirX: number, dirY: number): void => {
-      if (!Number.isFinite(amount) || amount <= 0) {
-        return;
-      }
-      batchNormalEventCount += 1;
-      const remainingSecBudget = Math.max(
-        0,
-        MAX_NORMAL_TRAUMA_PER_SEC - this.normalTraumaBudgetUsed,
-      );
-      const secBudgetFactor = remainingSecBudget / MAX_NORMAL_TRAUMA_PER_SEC;
-      const attenuated = (amount / Math.sqrt(batchNormalEventCount)) * secBudgetFactor;
-      const remainingBatchBudget = Math.max(0, MAX_BATCH_NORMAL_TRAUMA - batchNormalTraumaAdded);
-      const applied = Math.min(attenuated, remainingBatchBudget, remainingSecBudget);
-      if (applied > 0) {
-        batchNormalTraumaAdded += applied;
-        this.normalTraumaBudgetUsed = Math.min(
-          MAX_NORMAL_TRAUMA_PER_SEC,
-          this.normalTraumaBudgetUsed + applied,
-        );
-        this.screenShake.addTrauma(applied, dirX, dirY, false);
-      }
-    };
-    const pushHeavyTrauma = (amount: number, dirX: number, dirY: number): void => {
-      if (!Number.isFinite(amount) || amount <= 0) {
-        return;
-      }
-      batchHeavyEventCount += 1;
-      const remainingSecBudget = Math.max(
-        0,
-        MAX_HEAVY_TRAUMA_PER_SEC - this.heavyTraumaBudgetUsed,
-      );
-      const secBudgetFactor = remainingSecBudget / MAX_HEAVY_TRAUMA_PER_SEC;
-      const attenuated = (amount / Math.sqrt(batchHeavyEventCount)) * secBudgetFactor;
-      const remainingBatchBudget = Math.max(0, MAX_BATCH_HEAVY_TRAUMA - batchHeavyTraumaAdded);
-      const applied = Math.min(attenuated, remainingBatchBudget, remainingSecBudget);
-      if (applied > 0) {
-        batchHeavyTraumaAdded += applied;
-        this.heavyTraumaBudgetUsed = Math.min(
-          MAX_HEAVY_TRAUMA_PER_SEC,
-          this.heavyTraumaBudgetUsed + applied,
-        );
-        this.screenShake.addTrauma(applied, dirX, dirY, true);
-      }
-    };
 
-    for (const event of events) {
+    for (let i = 0; i < events.length; i += 1) {
+      const event = events[i]!;
       switch (event.type) {
         case 'fire': {
           const heavy = isHeavyWeapon(event.weaponId);
@@ -261,7 +302,7 @@ export class FeedbackPipeline {
             this.particles.emitMuzzleFlash(event.x, event.y, event.angle, heavy);
           }
           const fireTrauma = heavy ? shakeCfg.fireTrauma * 1.35 : shakeCfg.fireTrauma;
-          pushNormalTrauma(fireTrauma, -Math.cos(event.angle), -Math.sin(event.angle));
+          this.pushNormalTrauma(fireTrauma, -Math.cos(event.angle), -Math.sin(event.angle));
           break;
         }
         case 'hit': {
@@ -276,30 +317,32 @@ export class FeedbackPipeline {
           if (!killedThisBatch) {
             this.hitFlash.trigger(event.targetId, event.hardness, event.armorMitigated);
           }
-          const revealDelayMs = computeDamageNumberHandoffMs({
-            hitstopMs: activeHitstopMs,
-            flashDurationMs,
-            flashEnabled: flashVisible,
-            isCrit: event.isCrit,
-            armorMitigated: event.armorMitigated,
-            handoffEnabled: this.currentFeelConfig.damageNumbers.handoffEnabled,
-          });
-          this.damageNumbers.spawn({
-            x: event.x,
-            y: event.y,
-            damage: event.damage,
-            isCrit: event.isCrit,
-            armorMitigated: event.armorMitigated,
-            targetId: event.targetId,
-            entityX: event.entityX,
-            entityY: event.entityY,
-            entityRadius: event.entityRadius,
-            revealDelayMs,
-          });
-          this.particles.emitHitSparks(event.x, event.y, event.angle, {
-            isCrit: event.isCrit,
-            armorMitigated: event.armorMitigated,
-          });
+          const handoffIn = this.handoffInputScratch;
+          handoffIn.hitstopMs = activeHitstopMs;
+          handoffIn.flashDurationMs = flashDurationMs;
+          handoffIn.flashEnabled = flashVisible;
+          handoffIn.isCrit = event.isCrit;
+          handoffIn.armorMitigated = event.armorMitigated;
+          handoffIn.handoffEnabled = this.currentFeelConfig.damageNumbers.handoffEnabled;
+          const revealDelayMs = computeDamageNumberHandoffMs(handoffIn);
+
+          const spawnIn = this.damageSpawnScratch;
+          spawnIn.x = event.x;
+          spawnIn.y = event.y;
+          spawnIn.damage = event.damage;
+          spawnIn.isCrit = event.isCrit;
+          spawnIn.armorMitigated = event.armorMitigated;
+          spawnIn.targetId = event.targetId;
+          spawnIn.entityX = event.entityX;
+          spawnIn.entityY = event.entityY;
+          spawnIn.entityRadius = event.entityRadius;
+          spawnIn.revealDelayMs = revealDelayMs;
+          this.damageNumbers.spawn(spawnIn);
+
+          const sparkOpts = this.sparkOptionsScratch;
+          sparkOpts.isCrit = event.isCrit;
+          sparkOpts.armorMitigated = event.armorMitigated;
+          this.particles.emitHitSparks(event.x, event.y, event.angle, sparkOpts);
           if (Number.isFinite(event.piercedCount) && event.piercedCount > 0) {
             const trailLen = Math.min(132, 58 + event.piercedCount * 22);
             const x1 = event.x - Math.cos(event.angle) * trailLen;
@@ -311,55 +354,69 @@ export class FeedbackPipeline {
             : event.armorMitigated
               ? shakeCfg.hitTrauma * 0.75
               : shakeCfg.hitTrauma;
-          pushNormalTrauma(hitTrauma, Math.cos(event.angle), Math.sin(event.angle));
+          this.pushNormalTrauma(hitTrauma, Math.cos(event.angle), Math.sin(event.angle));
           break;
         }
         case 'kill': {
           this.hitFlash.clearTarget(event.targetId);
-          const shardColor = PALETTE.enemies[event.kind].shell;
-          this.particles.emitKillBurst(event.x, event.y, event.radius, event.angle, {
-            isBoss: event.isBoss,
-            color: shardColor,
-          });
+          const killOpts = this.killBurstOptionsScratch;
+          killOpts.isBoss = event.isBoss;
+          killOpts.color = PALETTE.enemies[event.kind].shell;
+          this.particles.emitKillBurst(event.x, event.y, event.radius, event.angle, killOpts);
           const killTrauma = event.isBoss ? shakeCfg.bossKillTrauma : shakeCfg.killTrauma;
+          const dx = Math.cos(event.angle);
+          const dy = Math.sin(event.angle);
           if (event.isBoss) {
-            considerHeavyTrauma(killTrauma, Math.cos(event.angle), Math.sin(event.angle));
+            if (Number.isFinite(killTrauma) && killTrauma > batchMaxHeavyTrauma) {
+              batchMaxHeavyTrauma = killTrauma;
+              batchHeavyDirX = dx;
+              batchHeavyDirY = dy;
+            }
           } else {
-            pushNormalTrauma(killTrauma, Math.cos(event.angle), Math.sin(event.angle));
+            this.pushNormalTrauma(killTrauma, dx, dy);
           }
           break;
         }
         case 'overheat': {
-          this.particles.emitHitSparks(event.x, event.y, -Math.PI / 2, {
-            isCrit: false,
-            armorMitigated: false,
-          });
-          pushNormalTrauma(0.18, 0, 1);
+          const sparkOpts = this.sparkOptionsScratch;
+          sparkOpts.isCrit = false;
+          sparkOpts.armorMitigated = false;
+          this.particles.emitHitSparks(event.x, event.y, -Math.PI / 2, sparkOpts);
+          this.pushNormalTrauma(0.18, 0, 1);
           break;
         }
         case 'turret_hit': {
-          this.particles.emitHitSparks(event.x, event.y, event.angle, {
-            isCrit: false,
-            armorMitigated: false,
-          });
-          considerHeavyTrauma(
-            shakeCfg.turretHitTrauma,
-            Math.cos(event.angle),
-            Math.sin(event.angle),
-          );
+          const sparkOpts = this.sparkOptionsScratch;
+          sparkOpts.isCrit = false;
+          sparkOpts.armorMitigated = false;
+          this.particles.emitHitSparks(event.x, event.y, event.angle, sparkOpts);
+          if (Number.isFinite(shakeCfg.turretHitTrauma) && shakeCfg.turretHitTrauma > batchMaxHeavyTrauma) {
+            batchMaxHeavyTrauma = shakeCfg.turretHitTrauma;
+            batchHeavyDirX = Math.cos(event.angle);
+            batchHeavyDirY = Math.sin(event.angle);
+          }
           break;
         }
         case 'boss_spawn': {
-          considerHeavyTrauma(BOSS_SPAWN_TRAUMA, 0, 1);
+          if (Number.isFinite(BOSS_SPAWN_TRAUMA) && BOSS_SPAWN_TRAUMA > batchMaxHeavyTrauma) {
+            batchMaxHeavyTrauma = BOSS_SPAWN_TRAUMA;
+            batchHeavyDirX = 0;
+            batchHeavyDirY = 1;
+          }
           break;
         }
         case 'boss_phase_change': {
-          considerHeavyTrauma(BOSS_SPAWN_TRAUMA * 0.85, 0, 1);
+          const phaseTrauma = BOSS_SPAWN_TRAUMA * 0.85;
+          if (Number.isFinite(phaseTrauma) && phaseTrauma > batchMaxHeavyTrauma) {
+            batchMaxHeavyTrauma = phaseTrauma;
+            batchHeavyDirX = 0;
+            batchHeavyDirY = 1;
+          }
           break;
         }
         case 'boss_ability': {
           if (event.phase === 'trigger' && event.abilityKind !== 'summon') {
-            pushNormalTrauma(0.32, 0, 1);
+            this.pushNormalTrauma(0.32, 0, 1);
           }
           break;
         }
@@ -372,12 +429,13 @@ export class FeedbackPipeline {
     }
 
     if (batchMaxHeavyTrauma > 0) {
-      pushHeavyTrauma(batchMaxHeavyTrauma, batchHeavyDirX, batchHeavyDirY);
+      this.pushHeavyTrauma(batchMaxHeavyTrauma, batchHeavyDirX, batchHeavyDirY);
     }
 
     for (const targetId of killedInBatch) {
       this.hitFlash.clearTarget(targetId);
     }
+    killedInBatch.clear();
   }
 
   step(dtMs: number): FeedbackStepResult {
