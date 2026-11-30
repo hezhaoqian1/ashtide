@@ -104,6 +104,16 @@ export interface TurretSpec {
   readonly feel?: TurretFeelSpec;
 }
 
+export interface BulwarkAuraSpec {
+  readonly radius: number;
+  readonly damageReduction: number;
+}
+
+export interface EnrageSpec {
+  readonly hpThresholdRatio: number;
+  readonly speedMultiplier: number;
+}
+
 export interface AsherSpec {
   readonly id: string;
   readonly name: string;
@@ -127,6 +137,10 @@ export interface AsherSpec {
   readonly splitIntoId?: string;
   readonly splitCount?: number;
   readonly attackCooldownSec?: number;
+  readonly turretHeatOnHit?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly bulwarkAura?: BulwarkAuraSpec;
+  readonly enrage?: EnrageSpec;
 }
 
 export interface TideSpawnGroup {
@@ -234,6 +248,11 @@ export interface Asher {
   splitCount?: number;
   rangedCooldownTicks?: number;
   rangedAttackIntervalTicks?: number;
+  turretHeatOnHit?: number;
+  selfDestructOnAttack?: boolean;
+  bulwarkAura?: BulwarkAuraSpec;
+  enrage?: EnrageSpec;
+  enraged?: boolean;
 }
 
 export interface Projectile {

@@ -1710,6 +1710,142 @@ export class DamageNumberPool {
     return false;
   }
 
+  private overlapsOtherRevealed(
+    activeLen: number,
+    selfOrderIdx: number,
+    cx: number,
+    cy: number,
+    selfBoxW: number,
+    selfBoxH: number,
+    minX: number,
+    minY: number,
+  ): boolean {
+    const activeIndices = this.activeIndicesScratch;
+    for (let oi = 0; oi < activeLen; oi += 1) {
+      if (oi === selfOrderIdx) {
+        continue;
+      }
+      const other = this.slots[activeIndices[oi]!]!;
+      const rawReqX = (selfBoxW + other.boxWidth) * 0.5 + OVERLAP_GAP_X;
+      const reqX = minX > rawReqX ? minX : rawReqX;
+      const dx = other.x - cx;
+      if ((dx < 0 ? -dx : dx) >= reqX - 1e-4) {
+        continue;
+      }
+      const rawReqY = (selfBoxH + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+      const reqY = minY > rawReqY ? minY : rawReqY;
+      const dy = other.y - cy;
+      if ((dy < 0 ? -dy : dy) < reqY - 1e-4) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private tryRelocateOverlappingSlot(
+    activeLen: number,
+    slotOrderIdx: number,
+    blockerOrderIdx: number,
+    minX: number,
+    minY: number,
+  ): boolean {
+    const activeIndices = this.activeIndicesScratch;
+    const m = this.slots[activeIndices[slotOrderIdx]!]!;
+    const blocker = this.slots[activeIndices[blockerOrderIdx]!]!;
+    const hasRect = this.colHasRect[slotOrderIdx] === 1;
+    const rMinX = hasRect ? this.colMinX[slotOrderIdx]! : m.x - 180;
+    const rMaxX = hasRect ? this.colMaxX[slotOrderIdx]! : m.x + 180;
+    const rMinY = hasRect ? this.colMinY[slotOrderIdx]! : m.y - 180;
+    const rMaxY = hasRect ? this.colMaxY[slotOrderIdx]! : m.y + 180;
+    const spanX = Math.max(0, rMaxX - rMinX);
+    const spanY = Math.max(0, rMaxY - rMinY);
+    const origX = m.x;
+    const origY = m.y;
+
+    let bestX = origX;
+    let bestY = origY;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+
+    // 1. Direct 8 neighbor-edge escapes around the blocker (breaks saturated horizontal rows cleanly)
+    const bReqX = Math.max(minX, (m.boxWidth + blocker.boxWidth) * 0.5 + OVERLAP_GAP_X) + 0.5;
+    const bReqY = Math.max(minY, (m.boxHeight + blocker.boxHeight) * 0.5 + OVERLAP_GAP_Y) + 0.5;
+    for (let c = 0; c < 8; c += 1) {
+      let rawTx = origX;
+      let rawTy = origY;
+      switch (c) {
+        case 0: rawTy = blocker.y + bReqY; break;
+        case 1: rawTy = blocker.y - bReqY; break;
+        case 2: rawTx = blocker.x - bReqX; break;
+        case 3: rawTx = blocker.x + bReqX; break;
+        case 4: rawTx = blocker.x - bReqX; rawTy = blocker.y + bReqY; break;
+        case 5: rawTx = blocker.x + bReqX; rawTy = blocker.y + bReqY; break;
+        case 6: rawTx = blocker.x - bReqX; rawTy = blocker.y - bReqY; break;
+        default: rawTx = blocker.x + bReqX; rawTy = blocker.y - bReqY; break;
+      }
+      const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
+      const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
+      const ddx = tx - origX;
+      const ddy = ty - origY;
+      const distSq = ddx * ddx + ddy * ddy;
+      if (
+        distSq < bestDistSq &&
+        !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
+      ) {
+        bestDistSq = distSq;
+        bestX = tx;
+        bestY = ty;
+      }
+    }
+
+    if (bestDistSq === Number.POSITIVE_INFINITY) {
+      // 2. Expanding ring grid scan inside [rMinX, rMaxX] x [rMinY, rMaxY]
+      const stepX = Math.max(
+        12,
+        Math.min(Math.ceil(m.boxWidth * 0.45), Math.max(16, Math.floor(spanX * 0.125))),
+      );
+      const stepY = Math.max(
+        10,
+        Math.min(Math.ceil(m.boxHeight * 0.45), Math.max(14, Math.floor(spanY * 0.1))),
+      );
+      for (let ring = 1; ring <= 8; ring += 1) {
+        for (let gy = -ring; gy <= ring; gy += 1) {
+          const rawTy = origY + gy * stepY;
+          const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
+          const ddy = ty - origY;
+          for (let gx = -ring; gx <= ring; gx += 1) {
+            if (gx !== -ring && gx !== ring && gy !== -ring && gy !== ring) {
+              continue;
+            }
+            const rawTx = origX + gx * stepX;
+            const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
+            const ddx = tx - origX;
+            const distSq = ddx * ddx + ddy * ddy;
+            if (
+              distSq < bestDistSq &&
+              !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
+            ) {
+              bestDistSq = distSq;
+              bestX = tx;
+              bestY = ty;
+            }
+          }
+        }
+        if (bestDistSq < Number.POSITIVE_INFINITY) {
+          break;
+        }
+      }
+    }
+
+    if (bestDistSq < Number.POSITIVE_INFINITY) {
+      m.sepOffsetX += bestX - origX;
+      m.sepOffsetY += bestY - origY;
+      m.x = bestX;
+      m.y = bestY;
+      return true;
+    }
+    return false;
+  }
+
   private resolveActiveCollisions(): void {
     const activeIndices = this.activeIndicesScratch;
     activeIndices.length = 0;
@@ -1751,7 +1887,6 @@ export class DamageNumberPool {
     const minY = this.config.minSpacingY;
     const partial = this.partialSepScratch;
 
-    let converged = false;
     for (let pass = 0; pass < 18; pass += 1) {
       let movedAny = false;
       for (let ai = 0; ai < activeLen; ai += 1) {
@@ -1831,85 +1966,45 @@ export class DamageNumberPool {
         }
       }
       if (!movedAny) {
-        converged = true;
         break;
       }
     }
 
-    // Rare dense-cluster deadlock escape (only runs when 18 pairwise passes still had active collisions, e.g.
-    // 200-entity horde pinned under Boss HP bar + banner): relocate each still-colliding slot to nearest open cell.
-    if (!converged) {
-      for (let bi = 1; bi < activeLen; bi += 1) {
-        const bIdx = activeIndices[bi]!;
-        const b = this.slots[bIdx]!;
-        let stillCollides = false;
-        for (let ai = 0; ai < bi; ai += 1) {
-          const a = this.slots[activeIndices[ai]!]!;
+    // Targeted zero-GC post-pass relocation: only triggers if an overlap survived the 18 pairwise passes
+    for (let relocPass = 0; relocPass < 8; relocPass += 1) {
+      let relocatedAny = false;
+      for (let ai = 0; ai < activeLen; ai += 1) {
+        const a = this.slots[activeIndices[ai]!]!;
+        for (let bi = ai + 1; bi < activeLen; bi += 1) {
+          const b = this.slots[activeIndices[bi]!]!;
           const rawReqX = (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
           const reqX = minX > rawReqX ? minX : rawReqX;
           const dx = b.x - a.x;
-          if ((dx < 0 ? -dx : dx) >= reqX) {
+          if ((dx < 0 ? -dx : dx) >= reqX - 1e-4) {
             continue;
           }
           const rawReqY = (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y;
           const reqY = minY > rawReqY ? minY : rawReqY;
           const dy = b.y - a.y;
-          if ((dy < 0 ? -dy : dy) < reqY) {
-            stillCollides = true;
+          if ((dy < 0 ? -dy : dy) >= reqY - 1e-4) {
+            continue;
+          }
+          const firstK = b.id > a.id ? bi : ai;
+          const secondK = firstK === bi ? ai : bi;
+          if (
+            this.tryRelocateOverlappingSlot(activeLen, firstK, secondK, minX, minY) ||
+            this.tryRelocateOverlappingSlot(activeLen, secondK, firstK, minX, minY)
+          ) {
+            relocatedAny = true;
             break;
           }
         }
-        if (!stillCollides) {
-          continue;
+        if (relocatedAny) {
+          break;
         }
-        const hasRect = colHasRect[bi] === 1;
-        const rMinX = hasRect ? colMinX[bi]! : Number.NEGATIVE_INFINITY;
-        const rMaxX = hasRect ? colMaxX[bi]! : Number.POSITIVE_INFINITY;
-        const rMinY = hasRect ? colMinY[bi]! : Number.NEGATIVE_INFINITY;
-        const rMaxY = hasRect ? colMaxY[bi]! : Number.POSITIVE_INFINITY;
-        const stepX = Math.max(24, minX + 2);
-        const stepY = Math.max(20, minY + 2);
-        this.packActivePlacementSlots(b.boxWidth, b.boxHeight, bIdx);
-        let placed = false;
-        for (let ring = 1; ring <= 10 && !placed; ring += 1) {
-          for (let gy = -ring; gy <= ring && !placed; gy += 1) {
-            const ty = b.y + gy * stepY;
-            if (ty < rMinY || ty > rMaxY) {
-              continue;
-            }
-            const absGy = gy < 0 ? -gy : gy;
-            const startMagX = absGy === ring ? 0 : ring;
-            for (let magX = startMagX; magX <= ring; magX += 1) {
-              if (magX === 0) {
-                if (b.x >= rMinX && b.x <= rMaxX && !this.hasPackedOverlapFast(b.x, ty)) {
-                  b.sepOffsetY += ty - b.y;
-                  b.y = ty;
-                  placed = true;
-                  break;
-                }
-              } else {
-                const tx1 = b.x + magX * stepX;
-                if (tx1 >= rMinX && tx1 <= rMaxX && !this.hasPackedOverlapFast(tx1, ty)) {
-                  b.sepOffsetX += tx1 - b.x;
-                  b.sepOffsetY += ty - b.y;
-                  b.x = tx1;
-                  b.y = ty;
-                  placed = true;
-                  break;
-                }
-                const tx2 = b.x - magX * stepX;
-                if (tx2 >= rMinX && tx2 <= rMaxX && !this.hasPackedOverlapFast(tx2, ty)) {
-                  b.sepOffsetX += tx2 - b.x;
-                  b.sepOffsetY += ty - b.y;
-                  b.x = tx2;
-                  b.y = ty;
-                  placed = true;
-                  break;
-                }
-              }
-            }
-          }
-        }
+      }
+      if (!relocatedAny) {
+        break;
       }
     }
   }

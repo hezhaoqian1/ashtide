@@ -46,6 +46,7 @@ import {
   createThrottleRedlineScratch,
   drawBurnZone,
   drawDeliveryProjectile,
+  drawTurretAimPreview,
   drawTurretBarrelProfile,
   getEliteVisualMarker,
   getTurretFeelProfile,
@@ -73,6 +74,7 @@ import {
   type MutableOptionalSimThrottleFields,
   type MutableThrottleRedlineState,
   type ThrottleRedlineState,
+  type TurretAimPreviewInput,
 } from '../render/index.ts';
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
 import {
@@ -239,11 +241,23 @@ interface AshtideTelemetryAsher {
   readonly flashing: boolean;
 }
 
+interface AshtideTelemetryUpgradeChoice {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: TideDraftKind;
+}
+
+const EMPTY_TELEMETRY_UPGRADE_CHOICES: readonly AshtideTelemetryUpgradeChoice[] = Object.freeze([]);
+
 interface AshtidePresentationTelemetry {
+  readonly seed: number;
   readonly tick: number;
   readonly tide: number;
   readonly phase: SimPhase;
+  readonly hp: number;
+  readonly maxHp: number;
   readonly activeDraftKind: TideDraftKind | null;
+  readonly upgradeChoices: readonly AshtideTelemetryUpgradeChoice[];
   readonly kills: number;
   readonly hitstopMs: number;
   readonly renderAlpha: number;
@@ -1503,6 +1517,7 @@ export class AshtideScene extends Phaser.Scene {
     vy: number;
     inRedline: boolean;
     hitsRemaining: number;
+    matchRadius: number;
   }> = [];
   private preStepProjectileCount = 0;
   private readonly sameTickFireRays: Array<{
@@ -1575,6 +1590,49 @@ export class AshtideScene extends Phaser.Scene {
     fuseRemainingTicks: undefined,
     fuseTicks: undefined,
     bladePhase: undefined,
+  };
+  private readonly aimPreviewScratch: {
+    delivery: TurretDelivery;
+    turretX: number;
+    turretY: number;
+    aimX: number;
+    aimY: number;
+    aimAngle: number;
+    roadLeft: number;
+    roadRight: number;
+    topEngageY: number;
+    defenseLineY: number;
+    heatRatio: number;
+    heatSpreadRad: number;
+    range: number;
+    optimalRangeMax: number;
+    blastRadius: number;
+    inRedline: boolean;
+    overheated: boolean;
+    flashVisible: boolean;
+    flashIntensity: number;
+    timeMs: number;
+  } = {
+    delivery: 'rapid_stream',
+    turretX: TURRET_X,
+    turretY: TURRET_Y,
+    aimX: TURRET_X,
+    aimY: 300,
+    aimAngle: -Math.PI / 2,
+    roadLeft: ROAD_LEFT,
+    roadRight: ROAD_RIGHT,
+    topEngageY: TOP_ENGAGE_Y,
+    defenseLineY: DEFENSE_LINE_Y,
+    heatRatio: 0,
+    heatSpreadRad: 0,
+    range: 900,
+    optimalRangeMax: 270,
+    blastRadius: 70,
+    inRedline: false,
+    overheated: false,
+    flashVisible: true,
+    flashIntensity: 1,
+    timeMs: 0,
   };
   private readonly simInputScratch: {
     aimX: number;
@@ -1719,6 +1777,18 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const params = new URLSearchParams(search);
+    const rawSeed = params.get('seed');
+    if (rawSeed !== null && rawSeed.trim().length > 0) {
+      const parsedSeed = Number(rawSeed.trim());
+      if (
+        Number.isFinite(parsedSeed) &&
+        Number.isInteger(parsedSeed) &&
+        parsedSeed >= 0 &&
+        parsedSeed <= 0xffffffff
+      ) {
+        this.runSeed = parsedSeed >>> 0;
+      }
+    }
     const rawStress = params.get('stress');
     if (rawStress === null || rawStress.trim().length === 0) {
       return;
@@ -1992,26 +2062,43 @@ export class AshtideScene extends Phaser.Scene {
               hadRedlineLive = true;
             }
             let snap = this.preStepProjectiles[i];
-            const hitsRemaining = Math.max(1, p.pierceLeft + 1);
+            const isMortar = p.delivery === 'delayed_mortar';
+            const isBlade = p.delivery === 'returning_blade';
+            const hitsRemaining = isMortar
+              ? Number.POSITIVE_INFINITY
+              : isBlade
+                ? Math.max(1, (p.bladeMaxPierce ?? p.pierceLeft) + 1)
+                : Math.max(1, p.pierceLeft + 1);
+            const snapX = isMortar ? (p.targetX ?? p.x) : p.x;
+            const snapY = isMortar ? (p.targetY ?? p.y) : p.y;
+            const snapVx = isMortar ? 0 : p.vx;
+            const snapVy = isMortar ? 0 : p.vy;
+            const matchRadius = isMortar
+              ? Math.max(52, (p.blastRadius ?? 70) + 48)
+              : isBlade
+                ? Math.max(52, (p.blastRadius ?? 26) + 32)
+                : 52;
             if (snap === undefined) {
               snap = {
                 id: p.id,
-                x: p.x,
-                y: p.y,
-                vx: p.vx,
-                vy: p.vy,
+                x: snapX,
+                y: snapY,
+                vx: snapVx,
+                vy: snapVy,
                 inRedline: pRedline,
                 hitsRemaining,
+                matchRadius,
               };
               this.preStepProjectiles.push(snap);
             } else {
               snap.id = p.id;
-              snap.x = p.x;
-              snap.y = p.y;
-              snap.vx = p.vx;
-              snap.vy = p.vy;
+              snap.x = snapX;
+              snap.y = snapY;
+              snap.vx = snapVx;
+              snap.vy = snapVy;
               snap.inRedline = pRedline;
               snap.hitsRemaining = hitsRemaining;
+              snap.matchRadius = matchRadius;
             }
           }
           this.hadRedlineProjectileInFlight = hadRedlineLive;
@@ -2547,11 +2634,23 @@ export class AshtideScene extends Phaser.Scene {
           flashing: flashState.active,
         });
       }
+      const upgradeChoices: readonly AshtideTelemetryUpgradeChoice[] =
+        this.sim.phase === 'upgrade' && this.sim.upgradeChoices.length > 0
+          ? this.sim.upgradeChoices.map((c) => ({
+              id: c.id,
+              name: c.name,
+              kind: c.kind ?? this.sim.activeDraftKind ?? 'rule_card',
+            }))
+          : EMPTY_TELEMETRY_UPGRADE_CHOICES;
       return {
+        seed: this.runSeed,
         tick: this.sim.tick,
         tide: this.sim.tide,
         phase: this.sim.phase,
+        hp: this.sim.hp,
+        maxHp: this.sim.maxHp,
         activeDraftKind: this.sim.activeDraftKind,
+        upgradeChoices,
         kills: this.sim.kills,
         hitstopMs: this.hitstopController.remainingMs,
         renderAlpha: this.currentRenderAlpha,
@@ -3959,6 +4058,10 @@ export class AshtideScene extends Phaser.Scene {
         if (hitstopKind !== null && this.hitstopController.trigger(hitstopKind)) {
           triggeredHitstop = true;
         }
+      } else if (ev.type === 'mortar_detonate') {
+        if (ev.hitCount >= 3 && this.hitstopController.trigger('kill')) {
+          triggeredHitstop = true;
+        }
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       }
@@ -4022,11 +4125,9 @@ export class AshtideScene extends Phaser.Scene {
             280,
             0.88,
           );
-          const blastShakePx = clamp(mortarFeel.cameraShake.maxOffsetPx * 0.64, 3.2, 5.4);
-          this.considerCustomShake(blastShakePx, Math.PI / 2, 165);
-          if (ev.hitCount >= 3 && this.hitstopController.trigger('kill')) {
-            triggeredHitstop = true;
-          }
+          const blastShakePx =
+            ev.hitCount > 0 ? clamp(mortarFeel.cameraShake.maxOffsetPx * 0.64, 3.2, 5.4) : 0.85;
+          this.considerCustomShake(blastShakePx, Math.PI / 2, ev.hitCount > 0 ? 165 : 90);
           for (let s = 0; s < 12; s += 1) {
             const ang = (s / 12) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
             const spd = 110 + this.nextVisualRand() * 230;
@@ -4554,7 +4655,7 @@ export class AshtideScene extends Phaser.Scene {
     if (count > 0) {
       const dtSec = 1 / TICK_RATE;
       let bestIdx = -1;
-      let bestDistSq = 52 * 52;
+      let bestDistSq = Number.POSITIVE_INFINITY;
       for (let i = 0; i < count; i += 1) {
         const snap = this.preStepProjectiles[i];
         if (snap === undefined || snap.hitsRemaining <= 0) {
@@ -4580,7 +4681,8 @@ export class AshtideScene extends Phaser.Scene {
         const dx = hitX - px;
         const dy = hitY - py;
         const distSq = dx * dx + dy * dy;
-        if (distSq <= bestDistSq) {
+        const maxDistSq = snap.matchRadius * snap.matchRadius;
+        if (distSq <= maxDistSq && distSq < bestDistSq) {
           bestDistSq = distSq;
           bestIdx = i;
         }
@@ -4588,7 +4690,9 @@ export class AshtideScene extends Phaser.Scene {
 
       if (bestIdx >= 0) {
         const matched = this.preStepProjectiles[bestIdx]!;
-        matched.hitsRemaining -= 1;
+        if (Number.isFinite(matched.hitsRemaining)) {
+          matched.hitsRemaining -= 1;
+        }
         return matched.inRedline;
       }
     }
@@ -6120,6 +6224,39 @@ export class AshtideScene extends Phaser.Scene {
         g.lineTo(sightStartX + aimDirX * dEnd, sightStartY + aimDirY * dEnd);
       }
       g.strokePath();
+    }
+
+    // 6-turret bespoke tactical aim preview on the asphalt ground layer (zero-earcut, zero-strokePath, WCAG >= 3.0:1)
+    const previewDelivery = turret.spec.delivery;
+    if (
+      previewDelivery !== undefined &&
+      !this.armoryOpen &&
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
+      typeof g.fillTriangle === 'function'
+    ) {
+      const prev = this.aimPreviewScratch;
+      const spec = turret.spec;
+      prev.delivery = previewDelivery;
+      prev.turretX = turret.x;
+      prev.turretY = turret.y;
+      prev.aimX = this.aimX;
+      prev.aimY = this.aimY;
+      prev.aimAngle = renderAimAngle;
+      prev.roadLeft = this.sim.world.roadLeft;
+      prev.roadRight = this.sim.world.roadRight;
+      prev.topEngageY = TOP_ENGAGE_Y;
+      prev.defenseLineY = this.sim.world.defenseLineY;
+      prev.heatRatio = spec.maxHeat > 0 ? clamp(turret.heat / spec.maxHeat, 0, 1) : 0;
+      prev.heatSpreadRad = spec.heatSpreadRad ?? 0;
+      prev.range = spec.range ?? 900;
+      prev.optimalRangeMax = spec.optimalRangeMax ?? 270;
+      prev.blastRadius = spec.blastRadius ?? 70;
+      prev.inRedline = turret.inRedlineZone && !turret.overheated;
+      prev.overheated = turret.overheated;
+      prev.flashVisible = flashVisible;
+      prev.flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
+      prev.timeMs = this.visualTimeMs;
+      drawTurretAimPreview(g, prev as TurretAimPreviewInput);
     }
 
     // Horizon horde presence (rolling ash haze, dust plumes & looming distant silhouette mass)
