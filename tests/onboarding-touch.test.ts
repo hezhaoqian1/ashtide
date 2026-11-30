@@ -1,0 +1,1323 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_ONBOARDING_PROGRESS,
+  ONBOARDING_AIM_GUIDE_AMPLITUDE_PX,
+  ONBOARDING_AIM_MOVE_THRESHOLD_PX,
+  ONBOARDING_AIM_TIMEOUT_MS,
+  ONBOARDING_CONFIRM_DONE_MS,
+  ONBOARDING_CONFIRM_STEP_MS,
+  ONBOARDING_MAX_PROMPT_CHARS,
+  ONBOARDING_PULSE_HZ,
+  ONBOARDING_PULSE_STEADY_ALPHA,
+  ONBOARDING_THROTTLE_TIMEOUT_MS,
+  OnboardingFlowController,
+  createOnboardingViewScratch,
+} from '../src/game/onboardingFlow.ts';
+import {
+  TOUCH_AIM_MAX_X,
+  TOUCH_AIM_MAX_Y,
+  TOUCH_AIM_MIN_X,
+  TOUCH_AIM_MIN_Y,
+  TOUCH_AIM_OFFSET_Y,
+  TOUCH_AUDIO_PILL_LEFT_X,
+  TOUCH_BOTTOM_BAR_TOP_Y,
+  TOUCH_COOL_PAD_RECT,
+  TOUCH_COOL_PAD_SLOP_X,
+  TOUCH_COOL_PAD_SLOP_Y,
+  TOUCH_PILL_SLOP_X,
+  TOUCH_SLOP_PX,
+  TOUCH_UPGRADE_TAP_MAX_MOVE_PX,
+  TouchInputTracker,
+  computeTouchAimPoint,
+  createTouchAimFingerScratch,
+  createTouchPointerMoveScratch,
+  getTouchThrottleHitRects,
+  hitTestRectWithSlop,
+  hitTestTouchCoolPad,
+  hitTestTouchThrottleControl,
+  isTouchTapWithinThreshold,
+} from '../src/game/touchControls.ts';
+import { DEFAULT_THROTTLE_CONTROLS_LAYOUT } from '../src/render/throttleRedline.ts';
+import { computeViewportScale } from '../src/render/viewportScale.ts';
+import {
+  DEFENSE_LINE_Y,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  TOP_ENGAGE_Y,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+} from '../src/sim/constants.ts';
+
+describe('OnboardingFlowController', () => {
+  it('completes the full 3-step happy path with patches, confirmation toasts, and adaptive micro-copy', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    expect(ctrl.getStep()).toBe('aim');
+    expect(ctrl.isCompleted()).toBe(false);
+
+    // Step 1: Aim view state (desktop vs touch, <= 22 chars)
+    const aimDesktop = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 250,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    const aimTouch = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 250,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(aimDesktop.active).toBe(true);
+    expect(aimDesktop.bannerVisible).toBe(true);
+    expect(aimDesktop.cueTarget).toBe('road_aim');
+    expect(aimDesktop.stepTag).toBe('1/3');
+    expect(aimDesktop.promptText).not.toBe(aimTouch.promptText);
+    expect(aimDesktop.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(aimTouch.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(Math.abs(aimDesktop.aimGuideOffset)).toBeLessThanOrEqual(
+      ONBOARDING_AIM_GUIDE_AMPLITUDE_PX,
+    );
+    expect(aimDesktop.aimGuideOffset).not.toBe(0);
+
+    // Move aim < 48px + hit should NOT complete Step 1 yet
+    expect(ctrl.recordAimMove(270, 500)).toBeNull();
+    expect(ctrl.recordAimMove(290, 500)).toBeNull(); // 20px
+    expect(ctrl.recordHit()).toBeNull();
+    expect(ctrl.getStep()).toBe('aim');
+
+    // Move another 30px (total 50px >= 48px) completes Step 1 immediately
+    const patch1 = ctrl.recordAimMove(320, 500);
+    expect(patch1).toEqual({ aimed: true });
+    expect(ctrl.consumePendingPatch()).toEqual({ aimed: true });
+    expect(ctrl.consumePendingPatch()).toBeNull();
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+
+    // Step 1 completion toast is visible for 1100ms alongside Step 2 prompt
+    const throttleDesktop = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    const throttleTouch = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(throttleDesktop.bannerVisible).toBe(true);
+    expect(throttleDesktop.cueTarget).toBe('throttle_bar');
+    expect(throttleDesktop.stepTag).toBe('2/3');
+    expect(throttleDesktop.confirmText).toBe('✓ 瞄准就绪');
+    expect(throttleDesktop.confirmAlpha).toBe(1);
+    expect(throttleDesktop.aimGuideOffset).toBe(0);
+    expect(throttleDesktop.promptText).not.toBe(throttleTouch.promptText);
+    expect(throttleDesktop.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+
+    // Toast fades out cleanly after ONBOARDING_CONFIRM_STEP_MS
+    ctrl.step(ONBOARDING_CONFIRM_STEP_MS, 'combat');
+    const afterToast = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1600,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(afterToast.confirmAlpha).toBe(0);
+    expect(afterToast.confirmText).toBe('');
+
+    // Step 2: Throttle change completes Step 2
+    const patch2 = ctrl.recordThrottleChange();
+    expect(patch2).toEqual({ shiftedThrottle: true });
+    expect(ctrl.consumePendingPatch()).toEqual({ shiftedThrottle: true });
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    expect(ctrl.getStep()).toBe('pick_card');
+
+    // Step 3 during combat stays out of the player's way while confirmation fades
+    const waitCombat = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 2000,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(waitCombat.bannerVisible).toBe(false);
+    expect(waitCombat.cueTarget).toBe('none');
+    expect(waitCombat.promptText).toBe('');
+    expect(waitCombat.stepTag).toBe('');
+    expect(waitCombat.pulseAlpha).toBe(0);
+    expect(waitCombat.confirmText).toBe('✓ 控温掌握');
+    expect(waitCombat.confirmAlpha).toBe(1);
+
+    ctrl.step(ONBOARDING_CONFIRM_STEP_MS, 'intermission');
+
+    // Step 3 activates cleanly when phase enters 'upgrade'
+    const upgradeDesktop = ctrl.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 3200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    const upgradeTouch = ctrl.getViewState({
+      phase: 'upgrade',
+      isTouchMode: true,
+      visualTimeMs: 3200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(upgradeDesktop.active).toBe(true);
+    expect(upgradeDesktop.bannerVisible).toBe(true);
+    expect(upgradeDesktop.cueTarget).toBe('upgrade_cards');
+    expect(upgradeDesktop.stepTag).toBe('3/3');
+    expect(upgradeDesktop.promptText).not.toBe(upgradeTouch.promptText);
+    expect(upgradeDesktop.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(upgradeTouch.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+
+    // Picking a card completes onboarding
+    const patch3 = ctrl.recordCardPicked();
+    expect(patch3).toEqual({ pickedCard: true, completed: true });
+    expect(ctrl.consumePendingPatch()).toEqual({ pickedCard: true, completed: true });
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    expect(ctrl.isCompleted()).toBe(true);
+    expect(ctrl.getStep()).toBe('done');
+    expect(ctrl.getProgressSnapshot()).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+
+    // Final confirmation toast displays for 1200ms then controller becomes fully inactive
+    const doneToast = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 3500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(doneToast.active).toBe(true);
+    expect(doneToast.bannerVisible).toBe(false);
+    expect(doneToast.confirmText).toBe('✓ 上手完成');
+    expect(doneToast.confirmAlpha).toBe(1);
+
+    ctrl.step(ONBOARDING_CONFIRM_DONE_MS - 100, 'combat');
+    const fadingToast = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 4600,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(fadingToast.confirmAlpha).toBeGreaterThan(0);
+    expect(fadingToast.confirmAlpha).toBeLessThan(1);
+
+    ctrl.step(200, 'combat');
+    const finished = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 4800,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(finished.active).toBe(false);
+    expect(finished.bannerVisible).toBe(false);
+    expect(finished.confirmAlpha).toBe(0);
+    expect(finished.confirmText).toBe('');
+    expect(finished.pulseAlpha).toBe(0);
+  });
+
+  it('remembers early throttle shift during Step 1 and skips Step 2 seamlessly', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    expect(ctrl.getStep()).toBe('aim');
+
+    // Player shifts throttle while still on Step 1: marks shiftedThrottle silently without stealing focus from Step 1
+    const earlyPatch = ctrl.recordThrottleChange();
+    expect(earlyPatch).toEqual({ shiftedThrottle: true });
+    expect(ctrl.getStep()).toBe('aim');
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
+    const stillAimView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 300,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(stillAimView.confirmText).toBe('');
+    expect(stillAimView.confirmAlpha).toBe(0);
+
+    // Complete Step 1 via aim movement + kill
+    ctrl.recordAimMove(100, 400);
+    ctrl.recordAimMove(100 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    const aimPatch = ctrl.recordKills(1);
+    expect(aimPatch).toEqual({ aimed: true });
+
+    // Skips 'throttle_redline' directly to 'pick_card'
+    expect(ctrl.getStep()).toBe('pick_card');
+    expect(ctrl.consumePendingPatch()).toEqual({ aimed: true, shiftedThrottle: true });
+  });
+
+  it('completes Step 2 when entering redline zone without explicit throttle button press', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+
+    expect(ctrl.getStep()).toBe('throttle_redline');
+    expect(ctrl.recordRedlineEntered()).toEqual({ shiftedThrottle: true });
+    expect(ctrl.getStep()).toBe('pick_card');
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    const redlineToastView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 600,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(redlineToastView.confirmText).toBe('✓ 控温掌握');
+    expect(redlineToastView.confirmAlpha).toBe(1);
+    // Second redline trigger is a no-op
+    expect(ctrl.recordRedlineEntered()).toBeNull();
+
+    // When pickedCard is already done, both recordThrottleChange() and recordRedlineEntered() finish with '✓ 上手完成'
+    for (const trigger of ['throttle', 'redline'] as const) {
+      const lastStepCtrl = new OnboardingFlowController({
+        initialProgress: {
+          completed: false,
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: true,
+        },
+      });
+      const patch =
+        trigger === 'throttle'
+          ? lastStepCtrl.recordThrottleChange()
+          : lastStepCtrl.recordRedlineEntered();
+      expect(patch).toEqual({ shiftedThrottle: true, completed: true });
+      expect(lastStepCtrl.isCompleted()).toBe(true);
+      expect(lastStepCtrl.getStep()).toBe('done');
+      expect(lastStepCtrl.consumeStepCompletedCue()).toBe(true);
+      const doneToast = lastStepCtrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 800,
+        flashEnabled: true,
+        flashIntensity: 1,
+      });
+      expect(doneToast.confirmText).toBe('✓ 上手完成');
+      expect(doneToast.confirmAlpha).toBe(1);
+    }
+  });
+
+  it('never soft-locks: timeout fallbacks advance both Step 1 (9s) and Step 2 (16s)', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    // Non-combat phase does not tick Step 1 timeout
+    expect(ctrl.step(ONBOARDING_AIM_TIMEOUT_MS, 'victory')).toBe(false);
+    expect(ctrl.getStep()).toBe('aim');
+
+    // Step 1 times out at 9000ms of combat
+    expect(ctrl.step(ONBOARDING_AIM_TIMEOUT_MS - 100, 'combat')).toBe(false);
+    expect(ctrl.getStep()).toBe('aim');
+    expect(ctrl.step(100, 'combat')).toBe(true);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+    expect(ctrl.consumePendingPatch()).toEqual({ aimed: true });
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+
+    // Step 2 times out at 16000ms of combat/intermission
+    const halfThrottleTimeout = Math.floor(ONBOARDING_THROTTLE_TIMEOUT_MS / 2);
+    expect(ctrl.step(halfThrottleTimeout, 'combat')).toBe(false);
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS - halfThrottleTimeout - 100, 'intermission')).toBe(
+      false,
+    );
+    expect(ctrl.getStep()).toBe('throttle_redline');
+    expect(ctrl.step(100, 'combat')).toBe(true);
+    expect(ctrl.getStep()).toBe('pick_card');
+    expect(ctrl.consumePendingPatch()).toEqual({ shiftedThrottle: true });
+    expect(ctrl.consumeStepCompletedCue()).toBe(true);
+    const timeoutThrottleToast = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(timeoutThrottleToast.confirmText).toBe('✓ 控温掌握');
+    expect(timeoutThrottleToast.confirmAlpha).toBe(1);
+
+    // NaN / negative dtMs are safely ignored
+    expect(ctrl.step(Number.NaN, 'combat')).toBe(false);
+    expect(ctrl.step(-500, 'combat')).toBe(false);
+  });
+
+  it('shows upgrade card cue if upgrade phase arrives early, resumes unfinished throttle/aim on Tide 2, and preserves progress across resetForNewRun', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    // Partial aim progress before run reset
+    ctrl.recordAimMove(200, 500);
+    ctrl.recordAimMove(230, 500); // 30px < 48px
+    ctrl.resetForNewRun();
+
+    // After reset, previous 30px travel was cleared so moving 25px + hit does not complete Step 1
+    ctrl.recordAimMove(200, 500);
+    ctrl.recordAimMove(225, 500);
+    expect(ctrl.recordHit()).toBeNull();
+    expect(ctrl.getStep()).toBe('aim');
+
+    // Complete Step 1 (aim), advance to Step 2 (throttle_redline), and spend 6s in Tide 1 combat
+    ctrl.recordAimMove(260, 500); // +35px => 60px >= 48px
+    expect(ctrl.getStep()).toBe('throttle_redline');
+    ctrl.consumePendingPatch();
+    ctrl.step(6000, 'combat');
+
+    // Tide 1 clears (~10s total) before the 16s throttle timeout -> enters upgrade phase early!
+    // Cue must switch cleanly to upgrade_cards with consistent step === 'pick_card'.
+    const earlyUpgrade = ctrl.getViewState({
+      phase: 'upgrade',
+      isTouchMode: true,
+      visualTimeMs: 400,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(earlyUpgrade.bannerVisible).toBe(true);
+    expect(earlyUpgrade.step).toBe('pick_card');
+    expect(earlyUpgrade.cueTarget).toBe('upgrade_cards');
+    expect(earlyUpgrade.stepTag).toBe('3/3');
+
+    // Picking a Tide 1 card early marks pickedCard without throwing away the unfinished throttle lesson
+    expect(ctrl.recordCardPicked()).toEqual({ pickedCard: true });
+    expect(ctrl.isCompleted()).toBe(false);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+
+    // A second upgrade screen later stays completely out of the way because pickedCard is already done
+    const secondUpgrade = ctrl.getViewState({
+      phase: 'upgrade',
+      isTouchMode: true,
+      visualTimeMs: 800,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(secondUpgrade.bannerVisible).toBe(false);
+    expect(secondUpgrade.cueTarget).toBe('none');
+
+    // Tide 2 resumes Step 2 from preserved elapsed time (only 10s left of the 16s timeout)
+    expect(ctrl.step(9900, 'combat')).toBe(false);
+    expect(ctrl.step(100, 'combat')).toBe(true);
+    expect(ctrl.isCompleted()).toBe(true);
+    expect(ctrl.getStep()).toBe('done');
+    expect(ctrl.consumePendingPatch()).toEqual({
+      pickedCard: true,
+      shiftedThrottle: true,
+      completed: true,
+    });
+    const doneView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 1200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(doneView.confirmText).toBe('✓ 上手完成');
+    expect(doneView.confirmAlpha).toBe(1);
+
+    // Also verify completing 'aim' last (when throttle & card were already done) emits '✓ 上手完成'
+    const aimLastCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+    });
+    expect(aimLastCtrl.getStep()).toBe('aim');
+    aimLastCtrl.recordAimMove(200, 400);
+    aimLastCtrl.recordAimMove(260, 400);
+    expect(aimLastCtrl.recordHit()).toEqual({ aimed: true, completed: true });
+    expect(aimLastCtrl.getStep()).toBe('done');
+    const aimDoneView = aimLastCtrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(aimDoneView.confirmText).toBe('✓ 上手完成');
+    expect(aimDoneView.confirmAlpha).toBe(1);
+  });
+
+  it('stays completely inactive for returning players (completed: true) and disabled/stress mode', () => {
+    const returning = new OnboardingFlowController({
+      initialProgress: {
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+    });
+    const stressDisabled = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+      disabled: true,
+    });
+
+    for (const ctrl of [returning, stressDisabled]) {
+      expect(ctrl.getStep()).toBe('done');
+      expect(ctrl.step(20_000, 'combat')).toBe(false);
+      expect(ctrl.recordAimMove(100, 300)).toBeNull();
+      expect(ctrl.recordAimMove(300, 300)).toBeNull();
+      expect(ctrl.recordHit()).toBeNull();
+      expect(ctrl.recordThrottleChange()).toBeNull();
+      expect(ctrl.recordCardPicked()).toBeNull();
+      expect(ctrl.consumePendingPatch()).toBeNull();
+
+      for (const phase of ['combat', 'upgrade', 'victory'] as const) {
+        const view = ctrl.getViewState({
+          phase,
+          isTouchMode: true,
+          visualTimeMs: 1234,
+          flashEnabled: true,
+          flashIntensity: 1,
+        });
+        expect(view.active).toBe(false);
+        expect(view.bannerVisible).toBe(false);
+        expect(view.cueTarget).toBe('none');
+        expect(view.promptText).toBe('');
+        expect(view.pulseAlpha).toBe(0);
+        expect(view.confirmAlpha).toBe(0);
+        expect(view.aimGuideOffset).toBe(0);
+      }
+    }
+  });
+
+  it('enforces WCAG 2.3.1 safe pulse rate (<2Hz), steady flash-OFF value, and 0% <= 50% <= 100% monotonicity', () => {
+    expect(ONBOARDING_PULSE_HZ).toBe(1.5);
+    expect(ONBOARDING_PULSE_HZ).toBeLessThan(2.0);
+
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    const scratch = createOnboardingViewScratch();
+    const samplesMs = [0, 83, 166, 250, 333, 500, 667, 750, 917, 1000, 1333];
+
+    for (const t of samplesMs) {
+      const flashOff = ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: t,
+        flashEnabled: false,
+        flashIntensity: 1,
+      });
+      const intensity0 = ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: t,
+        flashEnabled: true,
+        flashIntensity: 0,
+      });
+      const intensity50 = ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: t,
+        flashEnabled: true,
+        flashIntensity: 0.5,
+      });
+      const intensity100 = ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: t,
+        flashEnabled: true,
+        flashIntensity: 1,
+      });
+
+      // Flash OFF and 0% produce steady non-zero pulseAlpha and zero aimGuideOffset
+      expect(flashOff.pulseAlpha).toBe(ONBOARDING_PULSE_STEADY_ALPHA);
+      expect(intensity0.pulseAlpha).toBe(ONBOARDING_PULSE_STEADY_ALPHA);
+      expect(flashOff.pulseAlpha).toBeGreaterThan(0);
+      expect(flashOff.aimGuideOffset).toBe(0);
+      expect(intensity0.aimGuideOffset).toBe(0);
+
+      // Strict monotonicity: 0% <= 50% <= 100%
+      expect(intensity0.pulseAlpha).toBeLessThanOrEqual(intensity50.pulseAlpha);
+      expect(intensity50.pulseAlpha).toBeLessThanOrEqual(intensity100.pulseAlpha);
+      expect(intensity100.pulseAlpha).toBeLessThanOrEqual(1);
+
+      // Bounds & monotonicity check on aimGuideOffset (|0%| <= |50%| <= |100%|)
+      expect(Math.abs(intensity0.aimGuideOffset)).toBeLessThanOrEqual(
+        Math.abs(intensity50.aimGuideOffset),
+      );
+      expect(Math.abs(intensity50.aimGuideOffset)).toBeLessThanOrEqual(
+        Math.abs(intensity100.aimGuideOffset),
+      );
+      expect(Math.abs(intensity100.aimGuideOffset)).toBeLessThanOrEqual(
+        ONBOARDING_AIM_GUIDE_AMPLITUDE_PX,
+      );
+
+      // Non-finite flashIntensity (-Infinity -> 0, NaN -> 1) stays finite and monotonic
+      const negInf = ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: t,
+        flashEnabled: true,
+        flashIntensity: Number.NEGATIVE_INFINITY,
+      });
+      expect(negInf.pulseAlpha).toBe(ONBOARDING_PULSE_STEADY_ALPHA);
+      expect(negInf.aimGuideOffset).toBe(0);
+
+      // Optional scratch reuse writes in-place without allocating
+      const reused = ctrl.getViewState(
+        {
+          phase: 'combat',
+          isTouchMode: false,
+          visualTimeMs: t,
+          flashEnabled: true,
+          flashIntensity: 1,
+        },
+        scratch,
+      );
+      expect(reused).toBe(scratch);
+      expect(reused.pulseAlpha).toBe(intensity100.pulseAlpha);
+    }
+  });
+
+  it('handles recordRunEnded cleanly: keeps pick_card pending after real run if no card picked yet, and graduates cleanly if card was picked', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+
+    // Early death on Tide 1 keeps throttle_redline pending cleanly
+    expect(ctrl.recordRunEnded({ finalTide: 1, kills: 4 })).toBeNull();
+    expect(ctrl.getStep()).toBe('throttle_redline');
+
+    // Run reaching Tide 2 or 10+ kills graduates basic steps and keeps only pick_card pending
+    const patch = ctrl.recordRunEnded({ finalTide: 2, kills: 12 });
+    expect(patch).toEqual({ shiftedThrottle: true });
+    expect(ctrl.getStep()).toBe('pick_card');
+    expect(ctrl.isCompleted()).toBe(false);
+
+    // Hides banner on victory/defeat overlays
+    const defeatView = ctrl.getViewState({
+      phase: 'defeat',
+      isTouchMode: false,
+      visualTimeMs: 1000,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(defeatView.bannerVisible).toBe(false);
+    expect(defeatView.cueTarget).toBe('none');
+
+    // If a player picked a card early on Tide 1 and then ended the run before finishing throttle,
+    // recordRunEnded completes onboarding with a fully consistent snapshot.
+    const earlyCardCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    expect(earlyCardCtrl.recordCardPicked()).toEqual({ pickedCard: true });
+    expect(earlyCardCtrl.isCompleted()).toBe(false);
+    expect(earlyCardCtrl.recordRunEnded({ finalTide: 2, kills: 18 })).toEqual({
+      shiftedThrottle: true,
+      completed: true,
+    });
+    expect(earlyCardCtrl.isCompleted()).toBe(true);
+    expect(earlyCardCtrl.getStep()).toBe('done');
+    expect(earlyCardCtrl.getProgressSnapshot()).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+  });
+});
+
+describe('TouchControls & TouchInputTracker', () => {
+  it('places TOUCH_COOL_PAD_RECT safely inside right bunker flank with >= 42 CSS px touch target on 390x844', () => {
+    const TURRET_TAG_RIGHT_X = 382;
+
+    // Raw visual rect clearance
+    expect(TOUCH_COOL_PAD_RECT.x).toBeGreaterThan(TURRET_TAG_RIGHT_X);
+    expect(TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w).toBeLessThanOrEqual(WORLD_WIDTH);
+    expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
+
+    // Touch-slop expanded rect (118x60 logical) clears all neighbors and reaches >= 42 CSS px tall on 390x844
+    const expandedLeft = TOUCH_COOL_PAD_RECT.x - TOUCH_COOL_PAD_SLOP_X;
+    const expandedRight = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w + TOUCH_COOL_PAD_SLOP_X;
+    const expandedTop = TOUCH_COOL_PAD_RECT.y - TOUCH_COOL_PAD_SLOP_Y;
+    const expandedBottom = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h + TOUCH_COOL_PAD_SLOP_Y;
+    const expandedW = expandedRight - expandedLeft;
+    const expandedH = expandedBottom - expandedTop;
+
+    expect(expandedW).toBe(118);
+    expect(expandedH).toBe(60);
+    expect(expandedLeft).toBeGreaterThan(TURRET_TAG_RIGHT_X);
+    expect(expandedRight).toBeLessThanOrEqual(WORLD_WIDTH);
+    expect(expandedTop).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(expandedBottom).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
+    // Also clears bottom-bar touch slop top edge (917 - TOUCH_SLOP_PX = 907)
+    expect(expandedBottom).toBeLessThan(DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.y - TOUCH_SLOP_PX);
+
+    // Verify real CSS tap-target size on 390x844 portrait phone
+    const mobileViewport = computeViewportScale({
+      viewportWidth: 390,
+      viewportHeight: 844,
+      devicePixelRatio: 3,
+      logicalWidth: WORLD_WIDTH,
+      logicalHeight: WORLD_HEIGHT,
+    });
+    const cssTouchHeight = expandedH * (mobileViewport.displayHeight / WORLD_HEIGHT);
+    const cssTouchWidth = expandedW * (mobileViewport.displayWidth / WORLD_WIDTH);
+    expect(cssTouchHeight).toBeGreaterThanOrEqual(42);
+    expect(cssTouchWidth).toBeGreaterThanOrEqual(80);
+
+    // Hit-test verifies slop only applies in touch mode
+    expect(hitTestTouchCoolPad(TOUCH_COOL_PAD_RECT.x - 4, TOUCH_COOL_PAD_RECT.y, false)).toBe(false);
+    expect(hitTestTouchCoolPad(TOUCH_COOL_PAD_RECT.x - 4, TOUCH_COOL_PAD_RECT.y, true)).toBe(true);
+    expect(hitTestTouchCoolPad(TURRET_TAG_RIGHT_X, TOUCH_COOL_PAD_RECT.y + 10, true)).toBe(false);
+  });
+
+  it('applies upward finger-clearance offset and clamps cleanly in computeTouchAimPoint', () => {
+    expect(TOUCH_AIM_OFFSET_Y).toBe(-42);
+    expect(TOUCH_AIM_MIN_X).toBe(ROAD_LEFT - 12);
+    expect(TOUCH_AIM_MAX_X).toBe(ROAD_RIGHT + 12);
+    expect(TOUCH_AIM_MIN_Y).toBe(TOP_ENGAGE_Y);
+    expect(TOUCH_AIM_MAX_Y).toBe(DEFENSE_LINE_Y - 12);
+
+    // Standard playfield drag applies exact -42px upward offset
+    expect(computeTouchAimPoint(270, 500)).toEqual({ x: 270, y: 458 });
+
+    // Custom offset override
+    expect(computeTouchAimPoint(270, 500, { offsetY: -60 })).toEqual({ x: 270, y: 440 });
+
+    // Extreme values clamp cleanly inside road/engage corridor and never flip below defense line
+    expect(computeTouchAimPoint(-500, -100)).toEqual({ x: TOUCH_AIM_MIN_X, y: TOUCH_AIM_MIN_Y });
+    expect(computeTouchAimPoint(2000, 950)).toEqual({ x: TOUCH_AIM_MAX_X, y: TOUCH_AIM_MAX_Y });
+    expect(computeTouchAimPoint(270, 900).y).toBeLessThan(DEFENSE_LINE_Y);
+
+    // NaN / Infinity inputs return finite clamped coordinates
+    const nanAim = computeTouchAimPoint(Number.NaN, Number.POSITIVE_INFINITY, {
+      offsetY: Number.NaN,
+    });
+    expect(Number.isFinite(nanAim.x)).toBe(true);
+    expect(Number.isFinite(nanAim.y)).toBe(true);
+    expect(nanAim.x).toBeGreaterThanOrEqual(TOUCH_AIM_MIN_X);
+    expect(nanAim.x).toBeLessThanOrEqual(TOUCH_AIM_MAX_X);
+    expect(nanAim.y).toBeGreaterThanOrEqual(TOUCH_AIM_MIN_Y);
+    expect(nanAim.y).toBeLessThanOrEqual(TOUCH_AIM_MAX_Y);
+  });
+
+  it('expands throttle touch hit zones without colliding with each other or AUDIO_PILL (x=382)', () => {
+    const mouseRects = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, false);
+    const touchRects = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+
+    // Mouse mode matches exact rects
+    expect(mouseRects.down).toEqual(DEFAULT_THROTTLE_CONTROLS_LAYOUT.down);
+    expect(mouseRects.up).toEqual(DEFAULT_THROTTLE_CONTROLS_LAYOUT.up);
+    expect(
+      hitTestTouchThrottleControl(
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.x - 4,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.y,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        false,
+      ),
+    ).toBeNull();
+
+    // Touch mode expands generously
+    expect(touchRects.down.w).toBeGreaterThan(DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.w);
+    expect(touchRects.down.h).toBe(DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.h + TOUCH_SLOP_PX * 2);
+    expect(touchRects.up.w).toBeGreaterThan(DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.w);
+    expect(touchRects.up.h).toBe(DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.h + TOUCH_SLOP_PX * 2);
+
+    // Strict non-overlap between down, up, and AUDIO_PILL (including AUDIO_PILL touch slop)
+    const downRight = touchRects.down.x + touchRects.down.w;
+    const upLeft = touchRects.up.x;
+    const upRight = touchRects.up.x + touchRects.up.w;
+    expect(downRight).toBeLessThan(upLeft);
+    expect(upRight).toBeLessThan(TOUCH_AUDIO_PILL_LEFT_X - TOUCH_PILL_SLOP_X);
+    expect(upRight).toBeLessThan(TOUCH_AUDIO_PILL_LEFT_X);
+    expect(touchRects.down.y).toBeGreaterThan(TOUCH_BOTTOM_BAR_TOP_Y);
+    expect(touchRects.down.y + touchRects.down.h).toBeLessThanOrEqual(WORLD_HEIGHT);
+
+    // Verify hit-testing boundaries
+    expect(
+      hitTestTouchThrottleControl(242, 910, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+    ).toBe('down');
+    expect(
+      hitTestTouchThrottleControl(375, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+    ).toBe('up');
+    expect(
+      hitTestTouchThrottleControl(375, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false),
+    ).toBeNull();
+    // AUDIO_PILL territory must never trigger throttle 'up'
+    expect(
+      hitTestTouchThrottleControl(
+        TOUCH_AUDIO_PILL_LEFT_X,
+        930,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      hitTestTouchThrottleControl(
+        TOUCH_AUDIO_PILL_LEFT_X - TOUCH_PILL_SLOP_X,
+        930,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        true,
+      ),
+    ).toBeNull();
+    // Center of badge between down & up is neutral
+    expect(
+      hitTestTouchThrottleControl(311, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+    ).toBeNull();
+    // NaN coordinates safely return null
+    expect(
+      hitTestTouchThrottleControl(Number.NaN, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+    ).toBeNull();
+  });
+
+  it('supports hitTestRectWithSlop and tap-vs-drag threshold disambiguation', () => {
+    const pill = { x: 14, y: 852, w: 94, h: 28 };
+    expect(hitTestRectWithSlop(6, 845, pill, 0)).toBe(false);
+    expect(hitTestRectWithSlop(6, 845, pill, TOUCH_SLOP_PX)).toBe(true);
+    expect(hitTestRectWithSlop(Number.NaN, 860, pill, TOUCH_SLOP_PX)).toBe(false);
+    expect(hitTestRectWithSlop(20, 860, { x: 0, y: 0, w: 0, h: 10 }, TOUCH_SLOP_PX)).toBe(false);
+
+    expect(isTouchTapWithinThreshold(200, 400, 210, 415)).toBe(true);
+    expect(
+      isTouchTapWithinThreshold(200, 400, 200 + TOUCH_UPGRADE_TAP_MAX_MOVE_PX, 400),
+    ).toBe(true);
+    expect(
+      isTouchTapWithinThreshold(200, 400, 200 + TOUCH_UPGRADE_TAP_MAX_MOVE_PX + 1, 400),
+    ).toBe(false);
+    expect(isTouchTapWithinThreshold(Number.NaN, 400, 200, 400)).toBe(false);
+  });
+
+  it('keeps multi-touch aiming uninterrupted while a second finger taps UI pills', () => {
+    const tracker = new TouchInputTracker({ initialTouchMode: false });
+    expect(tracker.isTouchModeActive()).toBe(false);
+
+    // Finger #1 starts aiming on highway
+    tracker.onPointerDown({ pointerId: 1, x: 250, y: 540, wasTouch: true, role: 'aim' });
+    expect(tracker.isTouchModeActive()).toBe(true);
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(tracker.getAimPointerId()).toBe(1);
+    expect(tracker.getActiveAimFinger()).toEqual({
+      x: 250,
+      y: 540,
+      aimX: 250,
+      aimY: 498,
+    });
+
+    // Finger #2 taps bottom-bar [+] throttle button ('ui')
+    tracker.onPointerDown({ pointerId: 2, x: 350, y: 930, wasTouch: true, role: 'ui' });
+    expect(tracker.isUiPointerCaptured(2)).toBe(true);
+    expect(tracker.isAimTouchActive()).toBe(true);
+
+    // Finger #2 moving must NOT move aim
+    const uiMove = tracker.onPointerMove({
+      pointerId: 2,
+      x: 360,
+      y: 928,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(uiMove.updatedAim).toBe(false);
+    expect(uiMove.aimX).toBe(250);
+    expect(uiMove.aimY).toBe(498);
+
+    // Finger #2 lifts -> Finger #1 is STILL aiming & firing uninterrupted!
+    tracker.onPointerUp(2);
+    expect(tracker.isUiPointerCaptured(2)).toBe(false);
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(tracker.getAimPointerId()).toBe(1);
+
+    // Finger #1 continues dragging smoothly
+    const aimMove = tracker.onPointerMove({
+      pointerId: 1,
+      x: 330,
+      y: 460,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(aimMove).toEqual({ updatedAim: true, aimX: 330, aimY: 418 });
+    expect(tracker.getActiveAimFinger()).toEqual({
+      x: 330,
+      y: 460,
+      aimX: 330,
+      aimY: 418,
+    });
+
+    // Stray synthetic mouse event never clears touch mode
+    tracker.onPointerUp(1);
+    expect(tracker.isAimTouchActive()).toBe(false);
+    expect(tracker.getActiveAimFinger()).toBeNull();
+    const syntheticHover = tracker.onPointerMove({
+      pointerId: 0,
+      x: 100,
+      y: 100,
+      isDown: false,
+      wasTouch: false,
+    });
+    expect(syntheticHover.updatedAim).toBe(false);
+    expect(tracker.isTouchModeActive()).toBe(true);
+  });
+
+  it('supports simultaneous aiming + hold-to-cool pad across two fingers cleanly', () => {
+    const tracker = new TouchInputTracker({ initialTouchMode: true });
+
+    // Finger #1 aims
+    tracker.onPointerDown({ pointerId: 1, x: 220, y: 500, wasTouch: true, role: 'aim' });
+    // Finger #2 holds TOUCH_COOL_PAD_RECT
+    tracker.onPointerDown({ pointerId: 2, x: 470, y: 870, wasTouch: true, role: 'cool' });
+
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(tracker.isCoolPadHeld()).toBe(true);
+    expect(tracker.getCoolPointerId()).toBe(2);
+
+    // Finger #1 can keep repositioning aim while Finger #2 vents heat
+    const reposition = tracker.onPointerMove({
+      pointerId: 1,
+      x: 360,
+      y: 420,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(reposition).toEqual({ updatedAim: true, aimX: 360, aimY: 378 });
+    expect(tracker.isCoolPadHeld()).toBe(true);
+
+    // Finger #2 wiggling on cool pad does not disturb aim
+    const coolMove = tracker.onPointerMove({
+      pointerId: 2,
+      x: 476,
+      y: 866,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(coolMove.updatedAim).toBe(false);
+
+    // Releasing Finger #2 resumes firing while Finger #1 stays active
+    tracker.onPointerUp(2);
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.getCoolPointerId()).toBeNull();
+    expect(tracker.isAimTouchActive()).toBe(true);
+    expect(tracker.getActiveAimFinger()).toEqual({
+      x: 360,
+      y: 420,
+      aimX: 360,
+      aimY: 378,
+    });
+  });
+
+  it('suppresses combat-held pointers across modal transitions and resets pointers without clearing touch mode', () => {
+    const tracker = new TouchInputTracker({ initialTouchMode: false });
+
+    tracker.onPointerDown({ pointerId: 1, x: 270, y: 500, wasTouch: true, role: 'aim' });
+    tracker.onPointerDown({ pointerId: 2, x: 470, y: 870, wasTouch: true, role: 'cool' });
+    expect(tracker.isTouchModeActive()).toBe(true);
+
+    // Enter upgrade/armory/settlement modal while fingers are still held down
+    tracker.beginModalSession();
+    expect(tracker.isAimTouchActive()).toBe(false);
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.getActiveAimFinger()).toBeNull();
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    expect(tracker.isPointerSuppressed(2)).toBe(true);
+    expect(tracker.isTouchModeActive()).toBe(true);
+
+    // Still-held Finger #1 moving is ignored
+    const suppressedMove = tracker.onPointerMove({
+      pointerId: 1,
+      x: 300,
+      y: 400,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(suppressedMove.updatedAim).toBe(false);
+
+    // Lifting Finger #1 unsuppresses it for fresh modal taps
+    tracker.onPointerUp(1);
+    expect(tracker.isPointerSuppressed(1)).toBe(false);
+
+    // resetAllPointers clears all state cleanly while preserving touch mode
+    tracker.onPointerDown({ pointerId: 5, x: 260, y: 480, wasTouch: true, role: 'aim' });
+    tracker.resetAllPointers();
+    expect(tracker.isAimTouchActive()).toBe(false);
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.isPointerSuppressed(2)).toBe(false);
+    expect(tracker.getActiveAimFinger()).toBeNull();
+    expect(tracker.isTouchModeActive()).toBe(true);
+  });
+
+  it('handles secondary aim fingers, lost pointerup, desktop mouse coords, NaN inputs, and narrow layouts safely', () => {
+    // 1. Desktop mouse hover/drag does NOT apply -42px touch offset
+    const mouseTracker = new TouchInputTracker({ initialTouchMode: false });
+    const hover = mouseTracker.onPointerMove({
+      pointerId: 0,
+      x: 270,
+      y: 500,
+      isDown: false,
+      wasTouch: false,
+    });
+    expect(hover).toEqual({ updatedAim: true, aimX: 270, aimY: 500 });
+    expect(mouseTracker.isTouchModeActive()).toBe(false);
+
+    mouseTracker.onPointerDown({ pointerId: 0, x: 260, y: 480, wasTouch: false, role: 'aim' });
+    expect(mouseTracker.isAimPointerActive()).toBe(true);
+    expect(mouseTracker.isAimTouchActive()).toBe(false);
+    expect(mouseTracker.getActiveAimFinger()).toBeNull();
+    expect(mouseTracker.getLastAimPoint()).toEqual({ x: 260, y: 480 });
+    mouseTracker.onPointerUp(0);
+
+    // 2. Secondary aim finger does not hijack active primary aim finger AND is suppressed across modal transitions
+    const touchTracker = new TouchInputTracker({ initialTouchMode: true });
+    touchTracker.onPointerDown({ pointerId: 1, x: 200, y: 500, wasTouch: true, role: 'aim' });
+    touchTracker.onPointerDown({ pointerId: 3, x: 400, y: 300, wasTouch: true, role: 'aim' });
+    expect(touchTracker.getAimPointerId()).toBe(1);
+    const strayMove = touchTracker.onPointerMove({
+      pointerId: 3,
+      x: 420,
+      y: 280,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(strayMove.updatedAim).toBe(false);
+    const scratchFinger = createTouchAimFingerScratch();
+    const fingerView = touchTracker.getActiveAimFinger(scratchFinger);
+    expect(fingerView).toBe(scratchFinger);
+    expect(fingerView).toEqual({
+      x: 200,
+      y: 500,
+      aimX: 200,
+      aimY: 458,
+    });
+
+    // Entering a modal while BOTH primary (#1) and secondary (#3) aim fingers are held suppresses BOTH!
+    touchTracker.beginModalSession();
+    expect(touchTracker.isPointerSuppressed(1)).toBe(true);
+    expect(touchTracker.isPointerSuppressed(3)).toBe(true);
+    touchTracker.onPointerUp(1);
+    touchTracker.onPointerUp(3);
+    expect(touchTracker.isPointerSuppressed(1)).toBe(false);
+    expect(touchTracker.isPointerSuppressed(3)).toBe(false);
+
+    // 3. NaN move does not corrupt aim state
+    touchTracker.onPointerDown({ pointerId: 1, x: 200, y: 500, wasTouch: true, role: 'aim' });
+    const nanMove = touchTracker.onPointerMove({
+      pointerId: 1,
+      x: Number.NaN,
+      y: 400,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(nanMove.updatedAim).toBe(false);
+    expect(touchTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+
+    // 4. Lost pointerup recovery via pointermove with isDown: false (including getCoolPointerId())
+    touchTracker.onPointerDown({ pointerId: 2, x: 470, y: 870, wasTouch: true, role: 'cool' });
+    touchTracker.onPointerDown({ pointerId: 4, x: 350, y: 930, wasTouch: true, role: 'ui' });
+    expect(touchTracker.getCoolPointerId()).toBe(2);
+    touchTracker.onPointerMove({ pointerId: 1, x: 200, y: 500, isDown: false, wasTouch: true });
+    touchTracker.onPointerMove({ pointerId: 2, x: 470, y: 870, isDown: false, wasTouch: true });
+    touchTracker.onPointerMove({ pointerId: 4, x: 350, y: 930, isDown: false, wasTouch: true });
+    expect(touchTracker.isAimTouchActive()).toBe(false);
+    expect(touchTracker.isCoolPadHeld()).toBe(false);
+    expect(touchTracker.getCoolPointerId()).toBeNull();
+    expect(touchTracker.isUiPointerCaptured(4)).toBe(false);
+
+    // 5. Custom tightly spaced & flush-to-guard throttle layouts never bleed past rightGuardX
+    const tightLayout = {
+      down: { x: 250, y: 917, w: 30, h: 32 },
+      badge: { x: 281, y: 917, w: 4, h: 32 },
+      up: { x: 286, y: 917, w: 30, h: 32 },
+    };
+    const tightTouch = getTouchThrottleHitRects(tightLayout, true, 320);
+    expect(tightTouch.down.x + tightTouch.down.w).toBeLessThan(tightTouch.up.x);
+    expect(tightTouch.up.x + tightTouch.up.w).toBeLessThan(320);
+
+    const flushGuardLayout = {
+      down: { x: 250, y: 917, w: 38, h: 32 },
+      badge: { x: 290, y: 917, w: 42, h: 32 },
+      up: { x: 344, y: 917, w: 38, h: 32 }, // right edge === 382 === AUDIO_PILL.x
+    };
+    const flushTouch = getTouchThrottleHitRects(
+      flushGuardLayout,
+      true,
+      TOUCH_AUDIO_PILL_LEFT_X,
+    );
+    expect(flushTouch.up.x + flushTouch.up.w).toBe(TOUCH_AUDIO_PILL_LEFT_X);
+    expect(
+      hitTestTouchThrottleControl(
+        TOUCH_AUDIO_PILL_LEFT_X + 1,
+        930,
+        flushGuardLayout,
+        true,
+        TOUCH_AUDIO_PILL_LEFT_X,
+      ),
+    ).toBeNull();
+
+    // 6. Accessibility pills with TOUCH_PILL_SLOP_X + TOUCH_SLOP_PX stay strictly disjoint
+    const audioPill = { x: 382, y: 917, w: 44, h: 32 };
+    const shakePill = { x: 432, y: 917, w: 44, h: 32 };
+    const flashPill = { x: 482, y: 917, w: 44, h: 32 };
+    expect(audioPill.x + audioPill.w + TOUCH_PILL_SLOP_X).toBeLessThan(
+      shakePill.x - TOUCH_PILL_SLOP_X,
+    );
+    expect(shakePill.x + shakePill.w + TOUCH_PILL_SLOP_X).toBeLessThan(
+      flashPill.x - TOUCH_PILL_SLOP_X,
+    );
+    expect(hitTestRectWithSlop(429, 930, audioPill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
+    expect(hitTestRectWithSlop(429, 930, shakePill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
+
+    // 7. Mid-drag wasTouch promotion keeps isAimTouchActive() and getActiveAimFinger() consistent
+    const hybridTracker = new TouchInputTracker({ initialTouchMode: false });
+    hybridTracker.onPointerDown({ pointerId: 7, x: 250, y: 500, wasTouch: false, role: 'aim' });
+    expect(hybridTracker.isAimTouchActive()).toBe(false);
+    const promoted = hybridTracker.onPointerMove({
+      pointerId: 7,
+      x: 280,
+      y: 480,
+      isDown: true,
+      wasTouch: true,
+    });
+    expect(promoted).toEqual({ updatedAim: true, aimX: 280, aimY: 438 });
+    expect(hybridTracker.isAimTouchActive()).toBe(true);
+    expect(hybridTracker.getActiveAimFinger()).toEqual({
+      x: 280,
+      y: 480,
+      aimX: 280,
+      aimY: 438,
+    });
+  });
+
+  it('mutates and returns the caller scratch reference identically in onPointerMove(ev, scratch)', () => {
+    const scratch = createTouchPointerMoveScratch();
+    expect(scratch).toEqual({ updatedAim: false, aimX: 0, aimY: 0 });
+
+    const dirtyScratch = () => {
+      scratch.updatedAim = true;
+      scratch.aimX = -999;
+      scratch.aimY = -999;
+    };
+
+    // Compare scratch-reusing tracker against an identical non-scratch tracker
+    const scratchTracker = new TouchInputTracker({ initialTouchMode: false, aimOffsetY: -60 });
+    const allocTracker = new TouchInputTracker({ initialTouchMode: false, aimOffsetY: -60 });
+
+    // Desktop hover update reuses scratch reference with identical coords (including -0 normalization)
+    const hoverEvent = { pointerId: 0, x: 245, y: 515, isDown: false, wasTouch: false };
+    const hoverScratch = scratchTracker.onPointerMove(hoverEvent, scratch);
+    const hoverAlloc = allocTracker.onPointerMove(hoverEvent);
+    expect(hoverScratch).toBe(scratch);
+    expect(hoverScratch).toEqual(hoverAlloc);
+    expect(scratch).toEqual({ updatedAim: true, aimX: 245, aimY: 515 });
+
+    const negZeroHover = scratchTracker.onPointerMove(
+      { pointerId: 0, x: -0, y: -0, isDown: false, wasTouch: false },
+      scratch,
+    );
+    const negZeroAlloc = allocTracker.onPointerMove({
+      pointerId: 0,
+      x: -0,
+      y: -0,
+      isDown: false,
+      wasTouch: false,
+    });
+    expect(negZeroHover).toBe(scratch);
+    expect(negZeroHover).toEqual(negZeroAlloc);
+    expect(Object.is(scratch.aimX, 0)).toBe(true);
+    expect(Object.is(scratch.aimY, 0)).toBe(true);
+
+    // Desktop mouse drag (wasTouch: false, isDown: true) reuses scratch without touch offset
+    scratchTracker.onPointerDown({ pointerId: -0, x: 260, y: 480, wasTouch: false, role: 'aim' });
+    allocTracker.onPointerDown({ pointerId: -0, x: 260, y: 480, wasTouch: false, role: 'aim' });
+    expect(Object.is(scratchTracker.getAimPointerId(), 0)).toBe(true);
+    const desktopDragEvent = { pointerId: 0, x: 295, y: 440, isDown: true, wasTouch: false };
+    const desktopDragScratch = scratchTracker.onPointerMove(desktopDragEvent, scratch);
+    const desktopDragAlloc = allocTracker.onPointerMove(desktopDragEvent);
+    expect(desktopDragScratch).toBe(scratch);
+    expect(desktopDragScratch).toEqual(desktopDragAlloc);
+    expect(scratch).toEqual({ updatedAim: true, aimX: 295, aimY: 440 });
+    scratchTracker.onPointerUp(0);
+    allocTracker.onPointerUp(0);
+
+    // Touch drag update (normal + out-of-bounds clamped + -0 normalization) matches computeTouchAimPoint
+    scratchTracker.onPointerDown({ pointerId: -0, x: -0, y: -0, wasTouch: true, role: 'aim' });
+    allocTracker.onPointerDown({ pointerId: -0, x: -0, y: -0, wasTouch: true, role: 'aim' });
+    expect(Object.is(scratchTracker.getAimPointerId(), 0)).toBe(true);
+    const negZeroFinger = scratchTracker.getActiveAimFinger();
+    expect(negZeroFinger).not.toBeNull();
+    expect(Object.is(negZeroFinger?.x, 0)).toBe(true);
+    expect(Object.is(negZeroFinger?.y, 0)).toBe(true);
+    scratchTracker.onPointerUp(0);
+    allocTracker.onPointerUp(0);
+
+    scratchTracker.onPointerDown({ pointerId: 1, x: 270, y: 500, wasTouch: true, role: 'aim' });
+    allocTracker.onPointerDown({ pointerId: 1, x: 270, y: 500, wasTouch: true, role: 'aim' });
+
+    const dragEvent = { pointerId: 1, x: 312, y: 460, isDown: true, wasTouch: true };
+    const dragScratch = scratchTracker.onPointerMove(dragEvent, scratch);
+    const dragAlloc = allocTracker.onPointerMove(dragEvent);
+    const expectedDrag = computeTouchAimPoint(312, 460, { offsetY: -60 });
+    expect(dragScratch).toBe(scratch);
+    expect(dragScratch).toEqual(dragAlloc);
+    expect(scratch).toEqual({ updatedAim: true, aimX: expectedDrag.x, aimY: expectedDrag.y });
+
+    const clampEvent = { pointerId: 1, x: -300, y: 1200, isDown: true, wasTouch: true };
+    const clampScratch = scratchTracker.onPointerMove(clampEvent, scratch);
+    const clampAlloc = allocTracker.onPointerMove(clampEvent);
+    const expectedClamped = computeTouchAimPoint(-300, 1200, { offsetY: -60 });
+    expect(clampScratch).toBe(scratch);
+    expect(clampScratch).toEqual(clampAlloc);
+    expect(scratch).toEqual({ updatedAim: true, aimX: expectedClamped.x, aimY: expectedClamped.y });
+
+    // Every non-aiming move branch must overwrite dirty scratch fields to { updatedAim: false, aimX: last, aimY: last }
+    scratchTracker.onPointerDown({ pointerId: 2, x: 470, y: 870, wasTouch: true, role: 'cool' });
+    allocTracker.onPointerDown({ pointerId: 2, x: 470, y: 870, wasTouch: true, role: 'cool' });
+    scratchTracker.onPointerDown({ pointerId: 3, x: 350, y: 930, wasTouch: true, role: 'ui' });
+    allocTracker.onPointerDown({ pointerId: 3, x: 350, y: 930, wasTouch: true, role: 'ui' });
+    scratchTracker.onPointerDown({ pointerId: 4, x: 380, y: 320, wasTouch: true, role: 'aim' });
+    allocTracker.onPointerDown({ pointerId: 4, x: 380, y: 320, wasTouch: true, role: 'aim' });
+
+    const nonUpdatingEvents = [
+      { pointerId: 2, x: 472, y: 868, isDown: true, wasTouch: true }, // cool pad
+      { pointerId: 3, x: 352, y: 928, isDown: true, wasTouch: true }, // ui captured
+      { pointerId: 4, x: 390, y: 310, isDown: true, wasTouch: true }, // secondary aim
+      { pointerId: 1, x: Number.NaN, y: 400, isDown: true, wasTouch: true }, // NaN coord on active aim
+      { pointerId: Number.NaN, x: 200, y: 400, isDown: true, wasTouch: true }, // non-finite pointerId
+      { pointerId: 1, x: 200, y: 400, isDown: false, wasTouch: true }, // lost pointerup on active aim
+    ];
+    for (const ev of nonUpdatingEvents) {
+      dirtyScratch();
+      const resScratch = scratchTracker.onPointerMove(ev, scratch);
+      const resAlloc = allocTracker.onPointerMove(ev);
+      expect(resScratch).toBe(scratch);
+      expect(resScratch).toEqual(resAlloc);
+      expect(scratch).toEqual({
+        updatedAim: false,
+        aimX: expectedClamped.x,
+        aimY: expectedClamped.y,
+      });
+    }
+
+    // Suppressed pointer after modal transition also overwrites dirty scratch in-place
+    scratchTracker.onPointerDown({ pointerId: 6, x: 260, y: 460, wasTouch: true, role: 'aim' });
+    allocTracker.onPointerDown({ pointerId: 6, x: 260, y: 460, wasTouch: true, role: 'aim' });
+    const modalAim = computeTouchAimPoint(260, 460, { offsetY: -60 });
+    scratchTracker.beginModalSession();
+    allocTracker.beginModalSession();
+    dirtyScratch();
+    const suppressedEvent = { pointerId: 6, x: 300, y: 420, isDown: true, wasTouch: true };
+    const suppressedScratch = scratchTracker.onPointerMove(suppressedEvent, scratch);
+    const suppressedAlloc = allocTracker.onPointerMove(suppressedEvent);
+    expect(suppressedScratch).toBe(scratch);
+    expect(suppressedScratch).toEqual(suppressedAlloc);
+    expect(scratch).toEqual({ updatedAim: false, aimX: modalAim.x, aimY: modalAim.y });
+
+    // Verify duplicate property getters are removed from TouchInputTracker
+    expect('touchModeActive' in scratchTracker).toBe(false);
+    expect('aimPointerId' in scratchTracker).toBe(false);
+    expect('coolPointerId' in scratchTracker).toBe(false);
+  });
+});
+
+describe('Mobile viewport & pure-module contracts', () => {
+  it('hardens index.html with viewport-fit=cover, safe-area shell, zero-padding #app, unclipped canvas, and gesture suppression', () => {
+    const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    expect(html).toContain('viewport-fit=cover');
+    expect(html).toContain('apple-mobile-web-app-capable');
+    expect(html).toContain('theme-color');
+    expect(html).toContain('touch-action: none');
+    expect(html).toContain('overscroll-behavior: none');
+    expect(html).toContain('user-select: none');
+    expect(html).toContain('env(safe-area-inset-');
+
+    // <div id="viewport-shell"> wraps <div id="app"></div>
+    expect(html).toMatch(/<div\s+id="viewport-shell">\s*<div\s+id="app"><\/div>\s*<\/div>/);
+
+    // Strip CSS comments inside <style> before validating every matching rule block
+    const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/i);
+    expect(styleMatch).not.toBeNull();
+    const css = (styleMatch?.[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css).toMatch(/box-sizing\s*:\s*border-box/);
+
+    // #viewport-shell owns fixed viewport bounds + all 4 safe-area-inset paddings
+    const viewportShellBlocks = [...css.matchAll(/#viewport-shell\s*\{([^}]*)\}/g)];
+    expect(viewportShellBlocks.length).toBeGreaterThanOrEqual(1);
+    const viewportShellCss = viewportShellBlocks.map((m) => m[1] ?? '').join('\n');
+    expect(viewportShellCss).toMatch(/position\s*:\s*fixed\b/);
+    expect(viewportShellCss).toMatch(/inset\s*:\s*0\b/);
+    expect(viewportShellCss).toMatch(/height\s*:\s*100dvh\b/);
+    expect(viewportShellCss).toMatch(/padding\s*:[^;]*env\(safe-area-inset-top/);
+    expect(viewportShellCss).toMatch(/padding\s*:[^;]*env\(safe-area-inset-right/);
+    expect(viewportShellCss).toMatch(/padding\s*:[^;]*env\(safe-area-inset-bottom/);
+    expect(viewportShellCss).toMatch(/padding\s*:[^;]*env\(safe-area-inset-left/);
+
+    // Every #app CSS block stays scoped inside #viewport-shell with zero safe-area / non-zero padding
+    const appBlocks = [...css.matchAll(/(?:^|[},\s])#app\s*\{([^}]*)\}/g)];
+    expect(appBlocks.length).toBeGreaterThanOrEqual(1);
+    const appCss = appBlocks.map((m) => m[1] ?? '').join('\n');
+    expect(appCss).not.toContain('env(safe-area-inset-');
+    expect(appCss).not.toMatch(/position\s*:\s*fixed\b/i);
+    expect(appCss).not.toMatch(/\b100(?:vw|vh|dvh)\b/i);
+    expect(appCss).toMatch(/width\s*:\s*100%/);
+    expect(appCss).toMatch(/height\s*:\s*100%/);
+    const appPaddingMatches = [...appCss.matchAll(/padding(?:-[a-z-]+)?\s*:\s*([^;}]+)/gi)];
+    expect(appPaddingMatches.length).toBeGreaterThanOrEqual(1);
+    for (const match of appPaddingMatches) {
+      expect((match[1] ?? '').trim()).toMatch(/^0(?:px)?(?:\s+0(?:px)?)*$/);
+    }
+
+    // Every #app canvas CSS block does NOT set max-width / max-height (prevents aspect-ratio squash)
+    const canvasBlocks = [...css.matchAll(/#app\s+canvas\s*\{([^}]*)\}/g)];
+    expect(canvasBlocks.length).toBeGreaterThanOrEqual(1);
+    const canvasCss = canvasBlocks.map((m) => m[1] ?? '').join('\n');
+    expect(canvasCss).not.toMatch(/\bmax-(?:width|height|inline-size|block-size)\b/i);
+  });
+
+  it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {
+    const onboardingSrc = readFileSync(
+      resolve(process.cwd(), 'src/game/onboardingFlow.ts'),
+      'utf8',
+    );
+    const touchSrc = readFileSync(resolve(process.cwd(), 'src/game/touchControls.ts'), 'utf8');
+
+    for (const src of [onboardingSrc, touchSrc]) {
+      expect(src).not.toMatch(/\bphaser\b/i);
+      expect(src).not.toMatch(/\bwindow\b/);
+      expect(src).not.toMatch(/\bdocument\b/);
+      expect(src).not.toMatch(/:\s*any\b|\bas\s+any\b|<any>|any\[\]/);
+      expect(src).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
+      expect(src).not.toMatch(/\.\.\/meta\b/);
+    }
+  });
+});

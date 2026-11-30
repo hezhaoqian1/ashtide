@@ -1,0 +1,623 @@
+import type { SimPhase } from '../sim/types.ts';
+
+export interface OnboardingProgressSnapshot {
+  readonly completed: boolean;
+  readonly aimed: boolean;
+  readonly shiftedThrottle: boolean;
+  readonly pickedCard: boolean;
+}
+
+export interface OnboardingProgressPatch {
+  readonly completed?: boolean;
+  readonly aimed?: boolean;
+  readonly shiftedThrottle?: boolean;
+  readonly pickedCard?: boolean;
+}
+
+export type OnboardingStep = 'aim' | 'throttle_redline' | 'pick_card' | 'done';
+export type OnboardingCueTarget = 'road_aim' | 'throttle_bar' | 'upgrade_cards' | 'none';
+
+export interface OnboardingFlowOptions {
+  readonly initialProgress: OnboardingProgressSnapshot;
+  readonly disabled?: boolean;
+}
+
+export interface OnboardingViewInput {
+  readonly phase: SimPhase;
+  readonly isTouchMode: boolean;
+  readonly visualTimeMs: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+}
+
+export interface OnboardingViewState {
+  readonly active: boolean;
+  readonly bannerVisible: boolean;
+  readonly step: OnboardingStep;
+  readonly cueTarget: OnboardingCueTarget;
+  readonly promptText: string;
+  readonly stepTag: string;
+  readonly confirmText: string;
+  readonly confirmAlpha: number;
+  readonly pulseAlpha: number;
+  readonly aimGuideOffset: number;
+}
+
+export interface MutableOnboardingViewState {
+  active: boolean;
+  bannerVisible: boolean;
+  step: OnboardingStep;
+  cueTarget: OnboardingCueTarget;
+  promptText: string;
+  stepTag: string;
+  confirmText: string;
+  confirmAlpha: number;
+  pulseAlpha: number;
+  aimGuideOffset: number;
+}
+
+export interface OnboardingRunEndInfo {
+  readonly finalTide?: number;
+  readonly kills?: number;
+}
+
+export const DEFAULT_ONBOARDING_PROGRESS: OnboardingProgressSnapshot = {
+  completed: false,
+  aimed: false,
+  shiftedThrottle: false,
+  pickedCard: false,
+};
+
+export const ONBOARDING_AIM_MOVE_THRESHOLD_PX = 48;
+export const ONBOARDING_AIM_TIMEOUT_MS = 9000;
+export const ONBOARDING_THROTTLE_TIMEOUT_MS = 16000;
+export const ONBOARDING_CONFIRM_STEP_MS = 1100;
+export const ONBOARDING_CONFIRM_DONE_MS = 1200;
+export const ONBOARDING_MAX_PROMPT_CHARS = 22;
+
+// WCAG 2.1 SC 2.3.1: strictly below 2.0 Hz (1.5 Hz) with steady non-zero floor when flash is disabled.
+export const ONBOARDING_PULSE_HZ = 1.5;
+export const ONBOARDING_PULSE_STEADY_ALPHA = 0.58;
+export const ONBOARDING_PULSE_FLASH_BOOST = 0.04;
+export const ONBOARDING_PULSE_SWING_ALPHA = 0.3;
+
+export const ONBOARDING_AIM_GUIDE_HZ = 0.75;
+export const ONBOARDING_AIM_GUIDE_AMPLITUDE_PX = 56;
+
+const TWO_PI = Math.PI * 2;
+const CONFIRM_FADE_TAIL_RATIO = 0.35;
+
+const PROMPT_AIM_DESKTOP = '移动瞄准 · 自动开火';
+const PROMPT_AIM_TOUCH = '按住屏幕拖动瞄准 · 自动开火';
+const PROMPT_THROTTLE_DESKTOP = '滚轮/Q·E 换档 · 红线区 +45%伤';
+const PROMPT_THROTTLE_TOUCH = '点下方 -/+ 换档 · 红线区 +45%伤';
+const PROMPT_PICK_CARD_DESKTOP = '点击或按 1/2/3 选卡 · 立刻改写打法';
+const PROMPT_PICK_CARD_TOUCH = '轻点一张卡片 · 立刻改写打法';
+
+const CONFIRM_AIM_TEXT = '✓ 瞄准就绪';
+const CONFIRM_THROTTLE_TEXT = '✓ 控温掌握';
+const CONFIRM_CARD_TEXT = '✓ 选卡就绪';
+const CONFIRM_DONE_TEXT = '✓ 上手完成';
+
+const PATCH_BIT_AIMED = 1;
+const PATCH_BIT_SHIFTED_THROTTLE = 2;
+const PATCH_BIT_PICKED_CARD = 4;
+const PATCH_BIT_COMPLETED = 8;
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return value >= 1 ? 1 : value;
+}
+
+function sanitizeIntensity01(value: number): number {
+  if (Number.isNaN(value)) {
+    return 1;
+  }
+  if (value === Number.POSITIVE_INFINITY) {
+    return 1;
+  }
+  if (value === Number.NEGATIVE_INFINITY) {
+    return 0;
+  }
+  return clamp01(value);
+}
+
+function isLiveGameplayPhase(phase: SimPhase): boolean {
+  return phase === 'combat' || phase === 'intermission' || phase === 'boss_intro';
+}
+
+function buildPatchFromMask(mask: number): OnboardingProgressPatch | null {
+  if (mask === 0) {
+    return null;
+  }
+  const patch: {
+    completed?: boolean;
+    aimed?: boolean;
+    shiftedThrottle?: boolean;
+    pickedCard?: boolean;
+  } = {};
+  if ((mask & PATCH_BIT_AIMED) !== 0) {
+    patch.aimed = true;
+  }
+  if ((mask & PATCH_BIT_SHIFTED_THROTTLE) !== 0) {
+    patch.shiftedThrottle = true;
+  }
+  if ((mask & PATCH_BIT_PICKED_CARD) !== 0) {
+    patch.pickedCard = true;
+  }
+  if ((mask & PATCH_BIT_COMPLETED) !== 0) {
+    patch.completed = true;
+  }
+  return patch;
+}
+
+export function createOnboardingViewScratch(): MutableOnboardingViewState {
+  return {
+    active: false,
+    bannerVisible: false,
+    step: 'done',
+    cueTarget: 'none',
+    promptText: '',
+    stepTag: '',
+    confirmText: '',
+    confirmAlpha: 0,
+    pulseAlpha: 0,
+    aimGuideOffset: 0,
+  };
+}
+
+/**
+ * Pure, framework-free controller for Ashtide's first-30s interactive onboarding.
+ * Guides new players through aiming, throttle/redline heat management, and upgrade card
+ * picking during live play without modal walls or combat pauses.
+ *
+ * `step(dtMs, phase)` is strictly zero-allocation.
+ */
+export class OnboardingFlowController {
+  private readonly disabled: boolean;
+  private completed: boolean;
+  private aimed: boolean;
+  private shiftedThrottle: boolean;
+  private pickedCard: boolean;
+
+  private currentStep: OnboardingStep;
+  private stepElapsedMs = 0;
+
+  private hasAimAnchor = false;
+  private lastAimX = 0;
+  private lastAimY = 0;
+  private aimMoveAccumPx = 0;
+  private hasLandedHit = false;
+
+  private confirmText = '';
+  private confirmDurationMs = 0;
+  private confirmRemainingMs = 0;
+
+  private pendingPatchMask = 0;
+  private stepCompletedCue = false;
+
+  constructor(options: OnboardingFlowOptions) {
+    this.disabled = Boolean(options.disabled);
+    const init = options.initialProgress;
+    const allStepsDone = Boolean(init.aimed) && Boolean(init.shiftedThrottle) && Boolean(init.pickedCard);
+    this.completed = Boolean(init.completed) || allStepsDone;
+    this.aimed = Boolean(init.aimed) || this.completed;
+    this.shiftedThrottle = Boolean(init.shiftedThrottle) || this.completed;
+    this.pickedCard = Boolean(init.pickedCard) || this.completed;
+    this.currentStep = this.resolveCurrentStep();
+  }
+
+  private resolveCurrentStep(): OnboardingStep {
+    if (this.disabled || this.completed) {
+      return 'done';
+    }
+    if (!this.aimed) {
+      return 'aim';
+    }
+    if (!this.shiftedThrottle) {
+      return 'throttle_redline';
+    }
+    if (!this.pickedCard) {
+      return 'pick_card';
+    }
+    this.completed = true;
+    return 'done';
+  }
+
+  private setConfirmToast(text: string, durationMs: number): void {
+    this.confirmText = text;
+    this.confirmDurationMs = durationMs;
+    this.confirmRemainingMs = durationMs;
+  }
+
+  private completeAimStepInternal(): number {
+    if (this.aimed) {
+      return 0;
+    }
+    let deltaMask = PATCH_BIT_AIMED;
+    this.aimed = true;
+    this.stepElapsedMs = 0;
+    this.stepCompletedCue = true;
+
+    const justCompletedAll = this.shiftedThrottle && this.pickedCard && !this.completed;
+    if (justCompletedAll) {
+      this.completed = true;
+      deltaMask |= PATCH_BIT_COMPLETED;
+      this.setConfirmToast(CONFIRM_DONE_TEXT, ONBOARDING_CONFIRM_DONE_MS);
+    } else {
+      this.setConfirmToast(CONFIRM_AIM_TEXT, ONBOARDING_CONFIRM_STEP_MS);
+    }
+
+    this.currentStep = this.resolveCurrentStep();
+    this.pendingPatchMask |= deltaMask;
+    return deltaMask;
+  }
+
+  private completeThrottleStepInternal(): number {
+    if (this.shiftedThrottle) {
+      return 0;
+    }
+    let deltaMask = PATCH_BIT_SHIFTED_THROTTLE;
+    this.shiftedThrottle = true;
+
+    if (this.currentStep === 'throttle_redline') {
+      this.stepElapsedMs = 0;
+      this.stepCompletedCue = true;
+      const justCompletedAll = this.aimed && this.pickedCard && !this.completed;
+      if (justCompletedAll) {
+        this.completed = true;
+        deltaMask |= PATCH_BIT_COMPLETED;
+        this.setConfirmToast(CONFIRM_DONE_TEXT, ONBOARDING_CONFIRM_DONE_MS);
+      } else {
+        this.setConfirmToast(CONFIRM_THROTTLE_TEXT, ONBOARDING_CONFIRM_STEP_MS);
+      }
+      this.currentStep = this.resolveCurrentStep();
+    }
+
+    this.pendingPatchMask |= deltaMask;
+    return deltaMask;
+  }
+
+  private completeCardStepInternal(): number {
+    if (this.pickedCard) {
+      return 0;
+    }
+    let deltaMask = PATCH_BIT_PICKED_CARD;
+    this.pickedCard = true;
+    this.stepCompletedCue = true;
+
+    const allMilestonesDone = this.aimed && this.shiftedThrottle && this.pickedCard;
+    if (allMilestonesDone && !this.completed) {
+      this.completed = true;
+      deltaMask |= PATCH_BIT_COMPLETED;
+      this.stepElapsedMs = 0;
+      this.currentStep = 'done';
+      this.setConfirmToast(CONFIRM_DONE_TEXT, ONBOARDING_CONFIRM_DONE_MS);
+    } else {
+      // Early Tide 1 card pick before aim/throttle finished: keep unfinished step active
+      // and preserve its stepElapsedMs so Tide 2 resumes cleanly without losing the lesson.
+      this.currentStep = this.resolveCurrentStep();
+      this.setConfirmToast(CONFIRM_CARD_TEXT, ONBOARDING_CONFIRM_STEP_MS);
+    }
+
+    this.pendingPatchMask |= deltaMask;
+    return deltaMask;
+  }
+
+  getStep(): OnboardingStep {
+    return this.currentStep;
+  }
+
+  isCompleted(): boolean {
+    return this.completed;
+  }
+
+  isDisabled(): boolean {
+    return this.disabled;
+  }
+
+  getProgressSnapshot(): OnboardingProgressSnapshot {
+    return {
+      completed: this.completed,
+      aimed: this.aimed,
+      shiftedThrottle: this.shiftedThrottle,
+      pickedCard: this.pickedCard,
+    };
+  }
+
+  hasPendingPatch(): boolean {
+    return this.pendingPatchMask !== 0;
+  }
+
+  consumePendingPatch(): OnboardingProgressPatch | null {
+    const mask = this.pendingPatchMask;
+    if (mask === 0) {
+      return null;
+    }
+    this.pendingPatchMask = 0;
+    return buildPatchFromMask(mask);
+  }
+
+  consumeStepCompletedCue(): boolean {
+    if (!this.stepCompletedCue) {
+      return false;
+    }
+    this.stepCompletedCue = false;
+    return true;
+  }
+
+  /**
+   * Advances onboarding timers and timeout fallbacks.
+   * Strictly zero-allocation on every frame.
+   * Returns `true` if a step completed during this frame.
+   */
+  step(dtMs: number, phase: SimPhase): boolean {
+    if (this.disabled) {
+      return false;
+    }
+    const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
+    if (safeDt <= 0) {
+      return false;
+    }
+
+    if (this.confirmRemainingMs > 0) {
+      this.confirmRemainingMs -= safeDt;
+      if (this.confirmRemainingMs <= 0) {
+        this.confirmRemainingMs = 0;
+        this.confirmText = '';
+      }
+    }
+
+    if (this.completed || this.currentStep === 'done') {
+      return false;
+    }
+
+    if (this.currentStep === 'aim') {
+      if (phase === 'combat') {
+        this.stepElapsedMs += safeDt;
+        if (this.stepElapsedMs >= ONBOARDING_AIM_TIMEOUT_MS) {
+          return this.completeAimStepInternal() !== 0;
+        }
+      }
+      return false;
+    }
+
+    if (this.currentStep === 'throttle_redline') {
+      if (isLiveGameplayPhase(phase)) {
+        this.stepElapsedMs += safeDt;
+        if (this.stepElapsedMs >= ONBOARDING_THROTTLE_TIMEOUT_MS) {
+          return this.completeThrottleStepInternal() !== 0;
+        }
+      }
+      return false;
+    }
+
+    return false;
+  }
+
+  recordAimMove(aimX: number, aimY: number): OnboardingProgressPatch | null {
+    if (this.disabled || this.completed || this.currentStep !== 'aim') {
+      return null;
+    }
+    if (!Number.isFinite(aimX) || !Number.isFinite(aimY)) {
+      return null;
+    }
+    if (!this.hasAimAnchor) {
+      this.hasAimAnchor = true;
+      this.lastAimX = aimX;
+      this.lastAimY = aimY;
+      return null;
+    }
+    const dx = aimX - this.lastAimX;
+    const dy = aimY - this.lastAimY;
+    this.lastAimX = aimX;
+    this.lastAimY = aimY;
+    this.aimMoveAccumPx += Math.hypot(dx, dy);
+
+    if (this.aimMoveAccumPx >= ONBOARDING_AIM_MOVE_THRESHOLD_PX && this.hasLandedHit) {
+      return buildPatchFromMask(this.completeAimStepInternal());
+    }
+    return null;
+  }
+
+  recordHit(kills?: number): OnboardingProgressPatch | null {
+    if (this.disabled || this.completed) {
+      return null;
+    }
+    if (kills !== undefined && (!Number.isFinite(kills) || kills <= 0)) {
+      return null;
+    }
+    this.hasLandedHit = true;
+    if (this.currentStep === 'aim' && this.aimMoveAccumPx >= ONBOARDING_AIM_MOVE_THRESHOLD_PX) {
+      return buildPatchFromMask(this.completeAimStepInternal());
+    }
+    return null;
+  }
+
+  recordKills(kills: number): OnboardingProgressPatch | null {
+    if (!Number.isFinite(kills) || kills <= 0) {
+      return null;
+    }
+    return this.recordHit(kills);
+  }
+
+  recordThrottleChange(): OnboardingProgressPatch | null {
+    if (this.disabled || this.completed) {
+      return null;
+    }
+    return buildPatchFromMask(this.completeThrottleStepInternal());
+  }
+
+  recordRedlineEntered(): OnboardingProgressPatch | null {
+    if (this.disabled || this.completed) {
+      return null;
+    }
+    return buildPatchFromMask(this.completeThrottleStepInternal());
+  }
+
+  recordCardPicked(): OnboardingProgressPatch | null {
+    if (this.disabled || this.completed) {
+      return null;
+    }
+    return buildPatchFromMask(this.completeCardStepInternal());
+  }
+
+  recordRunEnded(info?: OnboardingRunEndInfo): OnboardingProgressPatch | null {
+    if (this.disabled) {
+      return null;
+    }
+    this.hasAimAnchor = false;
+    this.aimMoveAccumPx = 0;
+    this.hasLandedHit = false;
+    this.stepElapsedMs = 0;
+
+    if (this.completed) {
+      return null;
+    }
+
+    let deltaMask = 0;
+    const finalTide =
+      info?.finalTide !== undefined && Number.isFinite(info.finalTide) ? info.finalTide : 0;
+    const kills = info?.kills !== undefined && Number.isFinite(info.kills) ? info.kills : 0;
+
+    if (this.pickedCard) {
+      if (!this.aimed) {
+        this.aimed = true;
+        deltaMask |= PATCH_BIT_AIMED;
+      }
+      if (!this.shiftedThrottle) {
+        this.shiftedThrottle = true;
+        deltaMask |= PATCH_BIT_SHIFTED_THROTTLE;
+      }
+      this.completed = true;
+      deltaMask |= PATCH_BIT_COMPLETED;
+    } else if (finalTide >= 2 || kills >= 10) {
+      if (!this.aimed) {
+        this.aimed = true;
+        deltaMask |= PATCH_BIT_AIMED;
+      }
+      if (!this.shiftedThrottle) {
+        this.shiftedThrottle = true;
+        deltaMask |= PATCH_BIT_SHIFTED_THROTTLE;
+      }
+    }
+
+    this.currentStep = this.resolveCurrentStep();
+    this.pendingPatchMask |= deltaMask;
+    return buildPatchFromMask(deltaMask);
+  }
+
+  resetForNewRun(): void {
+    this.hasAimAnchor = false;
+    this.aimMoveAccumPx = 0;
+    this.hasLandedHit = false;
+    this.stepElapsedMs = 0;
+    this.confirmText = '';
+    this.confirmDurationMs = 0;
+    this.confirmRemainingMs = 0;
+    this.currentStep = this.resolveCurrentStep();
+  }
+
+  getViewState(
+    input: OnboardingViewInput,
+    out?: MutableOnboardingViewState,
+  ): OnboardingViewState {
+    const state = out ?? createOnboardingViewScratch();
+
+    if (this.disabled) {
+      state.active = false;
+      state.bannerVisible = false;
+      state.step = 'done';
+      state.cueTarget = 'none';
+      state.promptText = '';
+      state.stepTag = '';
+      state.confirmText = '';
+      state.confirmAlpha = 0;
+      state.pulseAlpha = 0;
+      state.aimGuideOffset = 0;
+      return state;
+    }
+
+    const confirmAlpha = this.computeConfirmAlpha();
+    const confirmText = confirmAlpha > 0 ? this.confirmText : '';
+    const active = !this.completed || confirmAlpha > 0;
+
+    let bannerVisible = false;
+    let displayStep: OnboardingStep = this.currentStep;
+    let cueTarget: OnboardingCueTarget = 'none';
+    let promptText = '';
+    let stepTag = '';
+
+    if (!this.completed) {
+      if (input.phase === 'upgrade' && !this.pickedCard) {
+        bannerVisible = true;
+        displayStep = 'pick_card';
+        cueTarget = 'upgrade_cards';
+        promptText = input.isTouchMode ? PROMPT_PICK_CARD_TOUCH : PROMPT_PICK_CARD_DESKTOP;
+        stepTag = '3/3';
+      } else if (this.currentStep === 'aim' && isLiveGameplayPhase(input.phase)) {
+        bannerVisible = true;
+        cueTarget = 'road_aim';
+        promptText = input.isTouchMode ? PROMPT_AIM_TOUCH : PROMPT_AIM_DESKTOP;
+        stepTag = '1/3';
+      } else if (this.currentStep === 'throttle_redline' && isLiveGameplayPhase(input.phase)) {
+        bannerVisible = true;
+        cueTarget = 'throttle_bar';
+        promptText = input.isTouchMode ? PROMPT_THROTTLE_TOUCH : PROMPT_THROTTLE_DESKTOP;
+        stepTag = '2/3';
+      }
+    }
+
+    const timeSec = (Number.isFinite(input.visualTimeMs) ? input.visualTimeMs : 0) * 0.001;
+    const rawIntensity = sanitizeIntensity01(input.flashIntensity);
+    const effectiveFlash = input.flashEnabled ? rawIntensity : 0;
+
+    let pulseAlpha = 0;
+    if (bannerVisible && cueTarget !== 'none') {
+      if (effectiveFlash > 0) {
+        const pulse01 = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ONBOARDING_PULSE_HZ);
+        pulseAlpha = clamp01(
+          ONBOARDING_PULSE_STEADY_ALPHA +
+            (ONBOARDING_PULSE_FLASH_BOOST + ONBOARDING_PULSE_SWING_ALPHA * pulse01) *
+              effectiveFlash,
+        );
+      } else {
+        pulseAlpha = ONBOARDING_PULSE_STEADY_ALPHA;
+      }
+    }
+
+    let aimGuideOffset = 0;
+    if (bannerVisible && cueTarget === 'road_aim' && effectiveFlash > 0) {
+      const rawOffset =
+        Math.sin(timeSec * TWO_PI * ONBOARDING_AIM_GUIDE_HZ) *
+        ONBOARDING_AIM_GUIDE_AMPLITUDE_PX *
+        effectiveFlash;
+      aimGuideOffset = rawOffset === 0 ? 0 : rawOffset;
+    }
+
+    state.active = active;
+    state.bannerVisible = bannerVisible;
+    state.step = displayStep;
+    state.cueTarget = cueTarget;
+    state.promptText = promptText;
+    state.stepTag = stepTag;
+    state.confirmText = confirmText;
+    state.confirmAlpha = confirmAlpha;
+    state.pulseAlpha = pulseAlpha;
+    state.aimGuideOffset = aimGuideOffset;
+    return state;
+  }
+
+  private computeConfirmAlpha(): number {
+    if (this.confirmRemainingMs <= 0 || this.confirmDurationMs <= 0 || this.confirmText.length === 0) {
+      return 0;
+    }
+    const fadeWindow = this.confirmDurationMs * CONFIRM_FADE_TAIL_RATIO;
+    if (fadeWindow <= 0 || this.confirmRemainingMs >= fadeWindow) {
+      return 1;
+    }
+    return clamp01(this.confirmRemainingMs / fadeWindow);
+  }
+}
