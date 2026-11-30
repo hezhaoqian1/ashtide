@@ -3299,7 +3299,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     scene.update(180, 16.67);
     expect(s.sim.turret.throttleTier).toBe(2);
 
-    // 6. Fresh combat click while overheated triggers dry-fire playOverheatLockedClick()
+    // 6. Fresh combat click while overheated triggers single-dispatch playOverheatMisfireClick() with zero next-frame double click
     s.sim.phase = 'combat';
     s.sim.turret.overheated = true;
     s.sim.turret.heat = 100;
@@ -3312,8 +3312,10 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       rightButtonDown: () => false,
     });
     expect(lockClickSpy).toHaveBeenCalledTimes(1);
+    scene.update(200, 16.67);
+    expect(lockClickSpy).toHaveBeenCalledTimes(1);
 
-    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.isRedline across boundary crossings & NaN heat never poisons heatDeltaRing
+    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.isRedline across boundary crossings & NaN heat never poisons smoothedHeatDeltaPerSec
     s.sim.turret.overheated = false;
     s.consumeSimEvents([
       {

@@ -659,4 +659,189 @@ describe('AshtideScene Q/E, mouse wheel, and bottom-bar [-]/[+] throttle inputs 
     stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 0 });
     expect(state.turret.fireCooldown).toBeGreaterThan(cdAtTier3 * 2.1);
   });
+
+  it('[Audit Defect 3] blocks T0-fire / T3-cooldown heat-bypass exploit on DEFAULT_TURRET_SPEC and ashrain without double-charging on 0->3->0->3', () => {
+    const ashrainDef = TURRETS.find((t) => t.id === 'ashrain')!;
+    const specs: readonly TurretSpec[] = [DEFAULT_TURRET_SPEC, toTurretSpec(ashrainDef)];
+    const t0Mult = getThrottleTierSpec(0).fireRateMult;
+    const t3Mult = getThrottleTierSpec(3).fireRateMult;
+    const FIXED_DT = 1 / 60;
+
+    for (const spec of specs) {
+      const constT2 = createSimState(801, {
+        turretSpec: spec,
+        enableUpgrades: false,
+        tideProvider: makeDummyTideProvider(1_000_000),
+      });
+      const constT3 = createSimState(801, {
+        turretSpec: spec,
+        enableUpgrades: false,
+        tideProvider: makeDummyTideProvider(1_000_000),
+      });
+      const exploit = createSimState(801, {
+        turretSpec: spec,
+        enableUpgrades: false,
+        tideProvider: makeDummyTideProvider(1_000_000),
+      });
+
+      let constT3Overheats = 0;
+      let constT3FirstOhTick = -1;
+      let constT3ActiveTicks = 0;
+      let exploitOverheats = 0;
+      let exploitFirstOhTick = -1;
+      let exploitActiveTicks = 0;
+
+      for (let tick = 0; tick < 600; tick += 1) {
+        stepSim(constT2, {
+          aimX: TURRET_X,
+          aimY: 200,
+          holdFire: true,
+          throttleTier: 2,
+        });
+
+        if (!constT3.turret.overheated) {
+          constT3ActiveTicks += 1;
+        }
+        const evT3 = stepSim(constT3, {
+          aimX: TURRET_X,
+          aimY: 200,
+          holdFire: true,
+          throttleTier: 3,
+        });
+        if (evT3.some((e): e is OverheatEvent => e.type === 'overheat' && e.entered)) {
+          constT3Overheats += 1;
+          if (constT3FirstOhTick < 0) {
+            constT3FirstOhTick = constT3.tick;
+          }
+        }
+
+        // Exploit attempt: drop to Tier 0 whenever approaching shot ready so EVERY shot fires at Tier 0 (0.45x heat),
+        // then immediately shift to Tier 3 on cooldown ticks to shrink fireCooldown by 0.65 / 1.55!
+        if (!exploit.turret.overheated) {
+          exploitActiveTicks += 1;
+        }
+        const curMult = getThrottleTierSpec(exploit.turret.throttleTier).fireRateMult;
+        const cdIfT0 = exploit.turret.fireCooldown * (curMult / t0Mult);
+        const exploitTier: ThrottleTier =
+          !exploit.turret.overheated &&
+          (exploit.turret.fireCooldown <= FIXED_DT + 1e-9 || cdIfT0 <= FIXED_DT + 1e-9)
+            ? 0
+            : 3;
+        const evExp = stepSim(exploit, {
+          aimX: TURRET_X,
+          aimY: 200,
+          holdFire: true,
+          throttleTier: exploitTier,
+        });
+        if (evExp.some((e): e is OverheatEvent => e.type === 'overheat' && e.entered)) {
+          exploitOverheats += 1;
+          if (exploitFirstOhTick < 0) {
+            exploitFirstOhTick = exploit.tick;
+          }
+        }
+      }
+
+      const constT3ActiveRate = constT3.turret.shotsFired / (constT3ActiveTicks / 60);
+      const exploitActiveRate = exploit.turret.shotsFired / (exploitActiveTicks / 60);
+      // Exploit can NO LONGER beat constant tiers with 0 overheats (before fix: 100 shots vs T3=64 / T2=81 with 0 overheats!)
+      expect(
+        exploit.turret.shotsFired,
+        `${spec.id}: exploit shots=${exploit.turret.shotsFired} vs T2=${constT2.turret.shotsFired}, T3=${constT3.turret.shotsFired} (overheats ${exploitOverheats} vs ${constT3Overheats})`,
+      ).toBeLessThanOrEqual(constT2.turret.shotsFired);
+      expect(exploitActiveRate).toBeLessThanOrEqual(constT3ActiveRate + 0.05);
+      expect(
+        exploitOverheats,
+        `${spec.id}: exploit dodged overheating (${exploitOverheats} vs constT3 ${constT3Overheats})`,
+      ).toBeGreaterThanOrEqual(constT3Overheats - 1);
+      expect(exploitOverheats).toBeGreaterThanOrEqual(2);
+      expect(exploitFirstOhTick).toBeGreaterThan(0);
+      expect(exploitFirstOhTick).toBeLessThanOrEqual(Math.round(constT3FirstOhTick * 1.4));
+    }
+
+    // Verify 0 -> 3 -> 0 -> 3 toggling during a single shot cooldown NEVER double-charges heat
+    const noDoubleState = createSimState(802, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        fireRate: 1.0,
+        heatPerShot: 20,
+        coolRate: 0,
+        maxHeat: 100,
+      },
+      enableUpgrades: false,
+      tideProvider: makeDummyTideProvider(),
+    });
+    // Tick 1: fire 1 shot at Tier 0 -> heat = 20 * 0.45 = 9.0, fireCooldown = 1 / 0.65 = 1.538s
+    stepSim(noDoubleState, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 0 });
+    expect(noDoubleState.turret.shotsFired).toBe(1);
+    expect(noDoubleState.turret.heat).toBeCloseTo(9.0, 5);
+    // Tick 2: upshift 0 -> 3 -> pays (1.9 - 0.45) * 20 * 1.0 = +29.0 -> total 38.0 (exact T3 shot heat)
+    stepSim(noDoubleState, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 3 });
+    expect(noDoubleState.turret.heat).toBeCloseTo(38.0, 4);
+    expect(noDoubleState.turret.fireCooldown).toBeGreaterThan(0.5);
+    const hashAfterPaid = hashSimState(noDoubleState);
+    // Tick 3: downshift 3 -> 0 (free)
+    stepSim(noDoubleState, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 0 });
+    expect(noDoubleState.turret.heat).toBeCloseTo(38.0, 4);
+    expect(hashSimState(noDoubleState)).not.toBe(hashAfterPaid);
+    // Tick 4: upshift 0 -> 3 again -> MUST NOT double-charge (heat stays 38.0!)
+    stepSim(noDoubleState, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 3 });
+    expect(noDoubleState.turret.heat).toBeCloseTo(38.0, 4);
+    // Unused t3Mult sanity
+    expect(t3Mult).toBeGreaterThan(t0Mult);
+  });
+
+  it('[Audit Defect 3 — CodeReviewer P1] throttle-surcharge overheat entry tick neither cools heat nor decrements extraLockTicks on the entry tick', () => {
+    const state = createSimState(803, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        fireRate: 1.0,
+        heatPerShot: 20,
+        coolRate: 0,
+        overheatCoolRate: 46,
+        maxHeat: 100,
+      },
+      enableUpgrades: false,
+      tideProvider: makeDummyTideProvider(),
+    });
+    // Fire 1 shot at Tier 0 -> heat = 9.0, fireCooldown = 1 / 0.65
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 0 });
+    expect(state.turret.overheated).toBe(false);
+    // Raise heat right below maxHeat so 0 -> 3 surcharge (+29.0) triggers overheat on this tick
+    state.turret.heat = 95;
+    state.cardMods.overheatExtraLockSec = 0.5; // 30 ticks
+
+    const events = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 3 });
+    expect(events.some((e): e is OverheatEvent => e.type === 'overheat' && e.entered)).toBe(true);
+    expect(state.turret.overheated).toBe(true);
+    // Entry tick must keep full heat = 100 and full extra lock ticks = 30 (no premature decrement on entry tick!)
+    expect(state.turret.heat).toBe(100);
+    expect(state.turret.overheatExtraLockTicks).toBe(30);
+
+    // Next tick DOES decrement extraLockTicks from 30 -> 29
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 3 });
+    expect(state.turret.overheatExtraLockTicks).toBe(29);
+    expect(state.turret.heat).toBe(100);
+
+    // Also verify without extraLockSec: heat stays exactly 100 on entry tick, then cools by 46/60 on next tick
+    const noExtra = createSimState(804, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        fireRate: 1.0,
+        heatPerShot: 20,
+        coolRate: 0,
+        overheatCoolRate: 46,
+        maxHeat: 100,
+      },
+      enableUpgrades: false,
+      tideProvider: makeDummyTideProvider(),
+    });
+    stepSim(noExtra, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 0 });
+    noExtra.turret.heat = 95;
+    const ev2 = stepSim(noExtra, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 3 });
+    expect(ev2.some((e): e is OverheatEvent => e.type === 'overheat' && e.entered)).toBe(true);
+    expect(noExtra.turret.overheated).toBe(true);
+    expect(noExtra.turret.heat).toBe(100);
+    stepSim(noExtra, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 3 });
+    expect(noExtra.turret.heat).toBeCloseTo(100 - 46 / 60, 5);
+  });
 });

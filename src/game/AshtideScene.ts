@@ -3019,10 +3019,13 @@ export class AshtideScene extends Phaser.Scene {
     }
     let hasLiveRedline = false;
     for (let i = 0; i < projs.length; i += 1) {
-      const id = projs[i]!.id;
+      const proj = projs[i]!;
+      const id = proj.id;
       if (!this.seenProjectileIds.has(id)) {
         this.seenProjectileIds.add(id);
-        if (redlineBoostNow) {
+        const isRedline =
+          typeof proj.inRedline === 'boolean' ? proj.inRedline : redlineBoostNow;
+        if (isRedline) {
           this.redlineProjectileIds.add(id);
         }
       }

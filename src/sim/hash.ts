@@ -73,6 +73,7 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, t.y);
   h = hashFloat64(h, t.aimAngle);
   h = hashFloat64(h, t.fireCooldown);
+  h = hashInt32(h, t.fireCooldownTier ?? t.throttleTier);
   h = hashFloat64(h, t.heat);
   h = hashBool(h, t.overheated);
   h = hashInt32(h, t.overheatExtraLockTicks);

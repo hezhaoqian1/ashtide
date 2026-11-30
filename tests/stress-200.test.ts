@@ -19,6 +19,7 @@ import {
   createSimState,
   createStressSimState,
   hashSimState,
+  makeDataAsherSpec,
   makeWardenSpec,
   replenishStressAshers,
   spawnAsherFromSpec,
@@ -1225,5 +1226,151 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
     for (const boss of bosses) {
       expect(boss.radius).toBeGreaterThanOrEqual(44);
     }
+  });
+
+  it('[Audit Defect 1+6a] keeps 7-spitter blockade + 200 moving ashers fast (< 3.5ms/tick median) with zero severe crushing (< 0.55 sumR), bounded lateral step, and deterministic hashes', () => {
+    const spitterSpec = makeDataAsherSpec('ember-spitter', 14);
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 14);
+    const armoredSpec = makeDataAsherSpec('slag-carapace', 14);
+    const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+    const fullLineXs = [80, 143, 206, 269, 332, 395, 458] as const;
+
+    const buildBlockade200 = (seed: number): SimState => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: (tide) => ({
+          tide,
+          name: '7远吐+200灰者压测',
+          isBossTide: false,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: { ...spitterSpec, maxHp: 50_000 },
+              count: 1,
+              spawnIntervalTicks: 999_999,
+              startDelayTicks: 999_999,
+              laneX: [TURRET_X],
+            },
+          ],
+        }),
+      });
+      for (let i = 0; i < fullLineXs.length; i += 1) {
+        state.ashers.push({
+          id: state.nextEntityId++,
+          kind: spitterSpec.id,
+          name: spitterSpec.name,
+          archetype: spitterSpec.archetype,
+          x: fullLineXs[i]!,
+          y: stopY,
+          vx: 0,
+          vy: 0,
+          radius: spitterSpec.radius,
+          hp: 50_000,
+          maxHp: 50_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: spitterSpec.speed,
+          contactDamage: 10,
+          reward: 10,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          stopRange: spitterSpec.stopRange,
+        });
+      }
+      const cols = 12;
+      for (let i = 0; i < 200; i += 1) {
+        const spec = i % 5 === 0 ? armoredSpec : draggerSpec;
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const x = ROAD_LEFT + 22 + col * ((ROAD_RIGHT - ROAD_LEFT - 44) / (cols - 1));
+        const y = stopY - 40 - row * 32;
+        state.ashers.push({
+          id: state.nextEntityId++,
+          kind: spec.id,
+          name: spec.name,
+          archetype: spec.archetype,
+          x,
+          y,
+          vx: 0,
+          vy: spec.speed,
+          radius: spec.radius,
+          hp: 50_000,
+          maxHp: 50_000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          speed: spec.speed,
+          contactDamage: 10,
+          reward: 10,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        });
+      }
+      return state;
+    };
+
+    const stA = buildBlockade200(9601);
+    const stB = buildBlockade200(9601);
+    const timingsMs: number[] = [];
+    let minRatio = 1;
+    let worstPair = '';
+    let maxLatDx = 0;
+    const prevPos = new Map<number, { x: number; y: number }>();
+
+    for (let t = 0; t < 260; t += 1) {
+      prevPos.clear();
+      for (const a of stA.ashers) {
+        prevPos.set(a.id, { x: a.x, y: a.y });
+      }
+      const t0 = performance.now();
+      stepSim(stA, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const dt = performance.now() - t0;
+      if (t >= 10) {
+        timingsMs.push(dt);
+      }
+      stepSim(stB, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+      for (const a of stA.ashers) {
+        const prev = prevPos.get(a.id);
+        if (prev !== undefined) {
+          if (a.y < prev.y - 1e-9) {
+            expect(a.y).toBeGreaterThanOrEqual(prev.y - 1e-9);
+          }
+          const dx = Math.abs(a.x - prev.x);
+          if (dx > maxLatDx) {
+            maxLatDx = dx;
+          }
+        }
+      }
+      if (t % 2 === 0) {
+        const eng = stA.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+        for (let i = 0; i < eng.length; i += 1) {
+          const a = eng[i]!;
+          for (let j = i + 1; j < eng.length; j += 1) {
+            const b = eng[j]!;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minRatio) {
+              minRatio = ratio;
+              worstPair = `tick=${t} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+            }
+          }
+        }
+      }
+    }
+
+    timingsMs.sort((a, b) => a - b);
+    const medianMs = timingsMs[Math.floor(timingsMs.length / 2)]!;
+    const p95Ms = timingsMs[Math.floor(timingsMs.length * 0.95)]!;
+    expect(hashSimState(stA)).toBe(hashSimState(stB));
+    expect(minRatio, `7-spitter+200 crush: ${worstPair}`).toBeGreaterThanOrEqual(0.55);
+    expect(maxLatDx).toBeLessThanOrEqual(4.5);
+    expect(medianMs, `median tick time=${medianMs.toFixed(3)}ms p95=${p95Ms.toFixed(3)}ms`).toBeLessThan(3.5);
   });
 });
