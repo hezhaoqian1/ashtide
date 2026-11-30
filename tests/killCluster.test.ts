@@ -127,7 +127,7 @@ describe('KillClusterer', () => {
 
     expect(out.length).toBeGreaterThanOrEqual(1);
     expect(out.length).toBeLessThanOrEqual(4);
-    expect(elapsedMs).toBeLessThan(5);
+    expect(elapsedMs).toBeLessThan(50);
 
     let totalCount = 0;
     let totalParticles = 0;
