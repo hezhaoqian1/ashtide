@@ -23,8 +23,8 @@ export const SETTLEMENT_BREAKDOWN_Y = 374;
 export const SETTLEMENT_NEW_BEST_BADGE: Rect = Object.freeze({ x: 374, y: 312, w: 96, h: 24 });
 /** Milestone progress bar clearing overlayStats bottom (522) by 7px and CTA top (556) by 5px. */
 export const SETTLEMENT_MILESTONE_BAR: Rect = Object.freeze({ x: 100, y: 529, w: 340, h: 22 });
-/** Right-aligned `试射当前炮` Armory trigger clearing divider (138), section title (32..280), and turret grid (174). */
-export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 400, y: 142, w: 108, h: 26 });
+/** Right-aligned `试射当前炮` Armory trigger clearing divider (138), section title (32..280), and turret grid (190). */
+export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 396, y: 142, w: 112, h: 34 });
 /** Tactile celebratory Armory unlock pulse duration in milliseconds. */
 export const ARMORY_UNLOCK_PULSE_DURATION_MS = 420;
 /** Full-playfield modal veil clearing top HUD bar (0..66) and bottom bar (906..960). */
