@@ -161,6 +161,12 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, p.spec.splitIntoId ?? '');
     h = hashInt32(h, p.spec.splitCount ?? 0);
     h = hashFloat64(h, p.spec.attackCooldownSec ?? 0);
+    h = hashFloat64(h, p.spec.turretHeatOnHit ?? 0);
+    h = hashBool(h, p.spec.selfDestructOnAttack === true);
+    h = hashFloat64(h, p.spec.bulwarkAura?.radius ?? 0);
+    h = hashFloat64(h, p.spec.bulwarkAura?.damageReduction ?? 0);
+    h = hashFloat64(h, p.spec.enrage?.hpThresholdRatio ?? 0);
+    h = hashFloat64(h, p.spec.enrage?.speedMultiplier ?? 0);
     if (p.laneX !== null) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
@@ -213,6 +219,13 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.splitCount ?? 0);
     h = hashInt32(h, a.rangedCooldownTicks ?? 0);
     h = hashInt32(h, a.rangedAttackIntervalTicks ?? 0);
+    h = hashFloat64(h, a.turretHeatOnHit ?? 0);
+    h = hashBool(h, a.selfDestructOnAttack === true);
+    h = hashFloat64(h, a.bulwarkAura?.radius ?? 0);
+    h = hashFloat64(h, a.bulwarkAura?.damageReduction ?? 0);
+    h = hashFloat64(h, a.enrage?.hpThresholdRatio ?? 0);
+    h = hashFloat64(h, a.enrage?.speedMultiplier ?? 0);
+    h = hashBool(h, a.enraged === true);
   }
 
   h = hashInt32(h, state.projectiles.length);

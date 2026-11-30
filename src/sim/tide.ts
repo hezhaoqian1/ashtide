@@ -1,7 +1,12 @@
 import { ASHLING_BY_ID } from '../data/enemies.ts';
 import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
-import type { FieldTuningDef, TidebringerDef, UpgradeCardDef } from '../data/types.ts';
+import type {
+  AshlingDef,
+  FieldTuningDef,
+  TidebringerDef,
+  UpgradeCardDef,
+} from '../data/types.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -30,6 +35,8 @@ import {
 import type {
   Asher,
   AsherSpec,
+  BulwarkAuraSpec,
+  EnrageSpec,
   PendingSpawn,
   SimEvent,
   SimState,
@@ -157,19 +164,18 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
   };
 }
 
-export function makeDataAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
-  const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
-  const def = ASHLING_BY_ID[ashlingId];
-  if (!def) {
-    return {
-      ...SPRINTER_ASHER_SPEC,
-      id: ashlingId,
-      maxHp: Math.max(1, Math.round(24 * safeScale)),
-      radius: 10,
-      reward: 5,
-    };
-  }
+export interface SimAshlingDef extends AshlingDef {
+  readonly turretHeatOnHit?: number;
+  readonly selfDestructOnAttack?: boolean;
+  readonly bulwarkAura?: BulwarkAuraSpec;
+  readonly enrage?: EnrageSpec;
+}
 
+/**
+ * Convert a data-layer AshlingDef (road units) into a simulation-ready AsherSpec (world px).
+ */
+export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec {
+  const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
   const maxHp = Math.max(1, Math.round(def.hp * safeScale));
   const maxShield = def.shield > 0 ? Math.round(def.shield * safeScale) : 0;
   const speed = Number((def.speed * ROAD_TO_WORLD_SCALE).toFixed(2));
@@ -184,14 +190,54 @@ export function makeDataAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
             ? 14
             : def.id === 'fissure-husk'
               ? 15
-              : def.archetype === 'armored'
-                ? 20
-                : def.archetype === 'sprinter'
-                  ? 11
-                  : 12;
+              : def.id === 'cinder-brood'
+                ? 16
+                : def.id === 'kiln-ram'
+                  ? 18
+                  : def.archetype === 'armored'
+                    ? 20
+                    : def.archetype === 'spitter'
+                      ? 14
+                      : def.archetype === 'splitter'
+                        ? 15
+                        : def.archetype === 'sprinter'
+                          ? 11
+                          : 12;
   const reward = Math.max(3, Math.round(def.threatWeight * 12));
   const stopRange =
     def.attackRange > 0 ? Number((def.attackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
+  const turretHeatOnHit =
+    def.turretHeatOnHit !== undefined && Number.isFinite(def.turretHeatOnHit) && def.turretHeatOnHit > 0
+      ? sanitizeFinite(def.turretHeatOnHit, 0, 0, 1_000_000)
+      : 0;
+  const bulwarkAura =
+    def.bulwarkAura !== undefined &&
+    def.bulwarkAura.radius > 0 &&
+    def.bulwarkAura.damageReduction > 0
+      ? {
+          radius: Number(
+            (sanitizeFinite(def.bulwarkAura.radius, 0, 0, 10_000) * ROAD_TO_WORLD_SCALE).toFixed(4),
+          ),
+          damageReduction: clamp(
+            sanitizeFinite(def.bulwarkAura.damageReduction, 0, 0, 0.75),
+            0,
+            0.75,
+          ),
+        }
+      : undefined;
+  const enrage =
+    def.enrage !== undefined &&
+    def.enrage.hpThresholdRatio > 0 &&
+    def.enrage.speedMultiplier > 0
+      ? {
+          hpThresholdRatio: clamp(
+            sanitizeFinite(def.enrage.hpThresholdRatio, 0, 0, 1),
+            0,
+            1,
+          ),
+          speedMultiplier: sanitizeFinite(def.enrage.speedMultiplier, 1, 0.01, 20),
+        }
+      : undefined;
 
   return {
     id: def.id,
@@ -214,7 +260,26 @@ export function makeDataAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
     ...(stopRange > 0 && def.attackCooldownSec > 0
       ? { attackCooldownSec: def.attackCooldownSec }
       : {}),
+    ...(turretHeatOnHit > 0 ? { turretHeatOnHit } : {}),
+    ...(def.selfDestructOnAttack === true ? { selfDestructOnAttack: true } : {}),
+    ...(bulwarkAura !== undefined ? { bulwarkAura } : {}),
+    ...(enrage !== undefined ? { enrage } : {}),
   };
+}
+
+export function makeDataAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
+  const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
+  const def = ASHLING_BY_ID[ashlingId] as SimAshlingDef | undefined;
+  if (!def) {
+    return {
+      ...SPRINTER_ASHER_SPEC,
+      id: ashlingId,
+      maxHp: Math.max(1, Math.round(24 * safeScale)),
+      radius: 10,
+      reward: 5,
+    };
+  }
+  return makeAsherSpecFromDef(def, safeScale);
 }
 
 export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
@@ -650,6 +715,45 @@ export function spawnAsherFromSpec(
       );
       asher.rangedAttackIntervalTicks = intervalTicks;
       asher.rangedCooldownTicks = Math.max(1, Math.round(intervalTicks * 0.5));
+    }
+    if (
+      spec.turretHeatOnHit !== undefined &&
+      Number.isFinite(spec.turretHeatOnHit) &&
+      spec.turretHeatOnHit > 0
+    ) {
+      asher.turretHeatOnHit = sanitizeFinite(spec.turretHeatOnHit, 0, 0, 1_000_000);
+    }
+    if (spec.selfDestructOnAttack === true) {
+      asher.selfDestructOnAttack = true;
+    }
+    if (
+      spec.bulwarkAura !== undefined &&
+      spec.bulwarkAura.radius > 0 &&
+      spec.bulwarkAura.damageReduction > 0
+    ) {
+      asher.bulwarkAura = {
+        radius: sanitizeFinite(spec.bulwarkAura.radius, 0, 0, 10_000),
+        damageReduction: clamp(
+          sanitizeFinite(spec.bulwarkAura.damageReduction, 0, 0, 0.75),
+          0,
+          0.75,
+        ),
+      };
+    }
+    if (
+      spec.enrage !== undefined &&
+      spec.enrage.hpThresholdRatio > 0 &&
+      spec.enrage.speedMultiplier > 0
+    ) {
+      asher.enrage = {
+        hpThresholdRatio: clamp(
+          sanitizeFinite(spec.enrage.hpThresholdRatio, 0, 0, 1),
+          0,
+          1,
+        ),
+        speedMultiplier: sanitizeFinite(spec.enrage.speedMultiplier, 1, 0.01, 20),
+      };
+      asher.enraged = false;
     }
   }
 
