@@ -26,12 +26,53 @@ const COLOR_ARMORED_TICK = parseHexColor(PALETTE.damageNumber.armoredTick);
 const COLOR_NORMAL_FILL = parseHexColor(PALETTE.damageNumber.normal);
 const COLOR_STROKE = parseHexColor(PALETTE.damageNumber.stroke);
 
+const CRIT_TEXT_SHADOW: Readonly<Phaser.Types.GameObjects.Text.TextShadow> = Object.freeze({
+  offsetX: 0,
+  offsetY: 2.5,
+  color: PALETTE.damageNumber.critShadow,
+  blur: 0,
+  stroke: true,
+  fill: true,
+});
+
+const DEFAULT_TEXT_SHADOW: Readonly<Phaser.Types.GameObjects.Text.TextShadow> = Object.freeze({
+  offsetX: 0,
+  offsetY: 0,
+  color: PALETTE.damageNumber.stroke,
+  blur: 0,
+  stroke: false,
+  fill: false,
+});
+
+const FONT_SIZE_PX_CACHE = new Map<number, string>();
+for (let px = 8; px <= 48; px += 1) {
+  FONT_SIZE_PX_CACHE.set(px, `${px}px`);
+}
+
+function resolveFontSizeStr(fontSizePx: number): string {
+  let cached = FONT_SIZE_PX_CACHE.get(fontSizePx);
+  if (cached === undefined) {
+    cached = `${fontSizePx}px`;
+    if (FONT_SIZE_PX_CACHE.size < 128) {
+      FONT_SIZE_PX_CACHE.set(fontSizePx, cached);
+    }
+  }
+  return cached;
+}
+
+type TierIndex = 0 | 1 | 2;
+
+function tierToIndex(tier: DamageNumberTier): TierIndex {
+  return tier === 'crit' ? 2 : tier === 'armored' ? 1 : 0;
+}
+
 interface PooledMainText {
   readonly obj: Phaser.GameObjects.Text;
+  readonly stylePayload: Phaser.Types.GameObjects.Text.TextStyle;
   boundItemId: number | null;
   text: string;
-  tier: DamageNumberTier | null;
-  fontSizePx: number;
+  lastTier: TierIndex;
+  lastFontSizePx: number;
   color: string;
   strokeColor: string;
   depth: number;
@@ -275,7 +316,11 @@ export class PhaserDamageNumberRenderer {
   private readonly badgeSlotById = new Map<number, number>();
   private readonly seenIds = new Set<number>();
   private readonly seenCritIds = new Set<number>();
-  private readonly metricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
+  private readonly metricsCacheByTier: readonly [
+    Map<number, Phaser.Types.GameObjects.Text.TextMetrics>,
+    Map<number, Phaser.Types.GameObjects.Text.TextMetrics>,
+    Map<number, Phaser.Types.GameObjects.Text.TextMetrics>,
+  ] = [new Map(), new Map(), new Map()];
   private readonly capacity: number;
   private textResolution: number;
   private bakedBadgeTexKey: string | null = null;
@@ -337,16 +382,29 @@ export class PhaserDamageNumberRenderer {
         const measured = readTextMetrics(mainObj);
         if (measured !== undefined) {
           sharedNormalMetrics = measured;
-          this.metricsCache.set('normal:26', sharedNormalMetrics);
+          this.metricsCacheByTier[0].set(26, sharedNormalMetrics);
         }
       }
 
+      const slotStylePayload: Phaser.Types.GameObjects.Text.TextStyle = {
+        fontFamily: NUMBER_FONT_FAMILY,
+        fontSize: resolveFontSizeStr(26),
+        fontStyle: '800',
+        color: PALETTE.damageNumber.normal,
+        stroke: PALETTE.damageNumber.stroke,
+        strokeThickness: 5,
+        resolution: this.textResolution,
+        shadow: DEFAULT_TEXT_SHADOW,
+        metrics: sharedNormalMetrics,
+      };
+
       this.mainTexts.push({
         obj: mainObj,
+        stylePayload: slotStylePayload,
         boundItemId: null,
         text: '',
-        tier: 'normal',
-        fontSizePx: 26,
+        lastTier: 0,
+        lastFontSizePx: 26,
         color: PALETTE.damageNumber.normal,
         strokeColor: PALETTE.damageNumber.stroke,
         depth: 37,
@@ -440,7 +498,9 @@ export class PhaserDamageNumberRenderer {
       return;
     }
     this.textResolution = next;
-    this.metricsCache.clear();
+    this.metricsCacheByTier[0].clear();
+    this.metricsCacheByTier[1].clear();
+    this.metricsCacheByTier[2].clear();
     if (this.bakedBadgeTexKey !== null) {
       const prevKey = this.bakedBadgeTexKey;
       const nextKey = ensureBakedCritBadgeTexture(this.scene, next);
@@ -490,6 +550,7 @@ export class PhaserDamageNumberRenderer {
       return this.mainTexts[existingIdx] ?? null;
     }
 
+    const tierIdx = tierToIndex(tier);
     let exactMatchIdx = -1;
     let emptyStyleMatchIdx = -1;
     let styleMatchIdx = -1;
@@ -509,8 +570,8 @@ export class PhaserDamageNumberRenderer {
         emptyFreeIdx = i;
       }
       if (
-        candidate.tier === tier &&
-        candidate.fontSizePx === fontSizePx &&
+        candidate.lastTier === tierIdx &&
+        candidate.lastFontSizePx === fontSizePx &&
         candidate.color === color &&
         candidate.strokeColor === strokeColor
       ) {
@@ -547,8 +608,8 @@ export class PhaserDamageNumberRenderer {
     this.mainSlotById.set(itemId, chosenIdx);
     if (chosen.appliedResolution !== this.textResolution) {
       const willRedraw =
-        chosen.tier !== tier ||
-        chosen.fontSizePx !== fontSizePx ||
+        chosen.lastTier !== tierIdx ||
+        chosen.lastFontSizePx !== fontSizePx ||
         chosen.color !== color ||
         chosen.strokeColor !== strokeColor ||
         chosen.text !== text;
@@ -924,10 +985,11 @@ export class PhaserDamageNumberRenderer {
     item: DamageNumberItem,
     fontSizePx: number,
   ): void {
+    const tierIdx = tierToIndex(item.tier);
     const resolutionChanged = slot.appliedResolution !== this.textResolution;
     const styleChanged =
-      slot.tier !== item.tier ||
-      slot.fontSizePx !== fontSizePx ||
+      slot.lastTier !== tierIdx ||
+      slot.lastFontSizePx !== fontSizePx ||
       slot.color !== item.color ||
       slot.strokeColor !== item.strokeColor;
     const textChanged = slot.text !== item.text;
@@ -952,26 +1014,20 @@ export class PhaserDamageNumberRenderer {
     }
 
     if (styleChanged) {
-      const fontWeight = item.tier === 'crit' ? '900' : item.tier === 'normal' ? '800' : '700';
-      const strokeW = item.tier === 'crit' ? 6 : item.tier === 'normal' ? 5 : 4;
-      const isCrit = item.tier === 'crit';
-      const stylePayload: Phaser.Types.GameObjects.Text.TextStyle = {
-        fontFamily: NUMBER_FONT_FAMILY,
-        fontSize: `${fontSizePx}px`,
-        fontStyle: fontWeight,
-        color: item.color,
-        stroke: item.strokeColor,
-        strokeThickness: strokeW,
-        resolution: this.textResolution,
-        shadow: isCrit
-          ? { offsetX: 0, offsetY: 2.5, color: PALETTE.damageNumber.critShadow, blur: 0, stroke: true, fill: true }
-          : { offsetX: 0, offsetY: 0, color: PALETTE.damageNumber.stroke, blur: 0, stroke: false, fill: false },
-      };
-      const metricsKey = `${item.tier}:${fontSizePx}`;
-      const cachedMetrics = this.metricsCache.get(metricsKey);
-      if (cachedMetrics !== undefined) {
-        stylePayload.metrics = cachedMetrics;
-      }
+      const isCrit = tierIdx === 2;
+      const fontWeight = isCrit ? '900' : tierIdx === 0 ? '800' : '700';
+      const strokeW = isCrit ? 6 : tierIdx === 0 ? 5 : 4;
+      const stylePayload = slot.stylePayload;
+      stylePayload.fontSize = resolveFontSizeStr(fontSizePx);
+      stylePayload.fontStyle = fontWeight;
+      stylePayload.color = item.color;
+      stylePayload.stroke = item.strokeColor;
+      stylePayload.strokeThickness = strokeW;
+      stylePayload.resolution = this.textResolution;
+      stylePayload.shadow = isCrit ? CRIT_TEXT_SHADOW : DEFAULT_TEXT_SHADOW;
+      const tierMetrics = this.metricsCacheByTier[tierIdx];
+      const cachedMetrics = tierMetrics.get(fontSizePx);
+      stylePayload.metrics = cachedMetrics;
       if (typeof obj.style?.setStyle === 'function') {
         if (cachedMetrics === undefined && textChanged) {
           // Null style.metrics so Phaser 3.90 TextStyle.js:438 calls MeasureText(this) with
@@ -985,14 +1041,14 @@ export class PhaserDamageNumberRenderer {
         if (cachedMetrics === undefined) {
           const measured = readTextMetrics(obj);
           if (measured !== undefined && measured.fontSize > 0) {
-            this.metricsCache.set(metricsKey, measured);
+            tierMetrics.set(fontSizePx, measured);
           }
         }
       } else {
         obj.setStyle(stylePayload);
       }
-      slot.tier = item.tier;
-      slot.fontSizePx = fontSizePx;
+      slot.lastTier = tierIdx;
+      slot.lastFontSizePx = fontSizePx;
       slot.color = item.color;
       slot.strokeColor = item.strokeColor;
     }
@@ -1002,7 +1058,7 @@ export class PhaserDamageNumberRenderer {
       slot.text = item.text;
     }
 
-    const targetDepth = item.tier === 'crit' ? 39 : 37;
+    const targetDepth = tierIdx === 2 ? 39 : 37;
     if (slot.depth !== targetDepth) {
       obj.setDepth(targetDepth);
       slot.depth = targetDepth;
@@ -1184,7 +1240,9 @@ export class PhaserDamageNumberRenderer {
     this.badgeSlotById.clear();
     this.seenIds.clear();
     this.seenCritIds.clear();
-    this.metricsCache.clear();
+    this.metricsCacheByTier[0].clear();
+    this.metricsCacheByTier[1].clear();
+    this.metricsCacheByTier[2].clear();
     this.baseGfx.destroy();
     this.critGfx.destroy();
     for (let i = 0; i < this.mainTexts.length; i += 1) {
