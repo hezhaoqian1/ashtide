@@ -343,7 +343,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     );
     const flareMargin = hasHeatFlareTelegraph ? 0.16 : 0;
     const baseCeiling = Math.min(0.89, 0.985 - nextShot);
-    return clamp(baseCeiling - flareMargin, 0.48, 0.89);
+    return clamp(baseCeiling - flareMargin, 0.25, 0.89);
   }
 
   function findVeilcasterTetherAnchors(
@@ -919,6 +919,52 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           return clampAimResult(anchor.simX, anchor.simY, true, false);
         }
       }
+
+      // [R26-1.2] Focus-fire an engageable Boss telegraphing ranged_barrage or lunge_surge
+      // to trigger charge_interrupt (canceling barrage/lunge and resetting cooldown).
+      let interruptBoss: TelemetryAsherSnapshot | null = null;
+      for (let i = 0; i < engageable.length; i += 1) {
+        const a = engageable[i]!;
+        if (
+          a.isBoss &&
+          a.shieldTetherActive !== true &&
+          (a.telegraphKind === 'ranged_barrage' || a.telegraphKind === 'lunge_surge')
+        ) {
+          if (interruptBoss === null || a.simY > interruptBoss.simY) {
+            interruptBoss = a;
+          }
+        }
+      }
+      if (interruptBoss !== null) {
+        const bossDist = Math.hypot(interruptBoss.simX - TURRET_X, interruptBoss.simY - TURRET_Y);
+        if (turretId === 'cinderlob') {
+          const leadY = clamp(
+            interruptBoss.simY + estimateAsherWorldSpeed(interruptBoss, appliedCardIds) * 0.5,
+            TOP_ENGAGE_Y,
+            815,
+          );
+          return clampAimResult(interruptBoss.simX, leadY, true, false);
+        }
+        if (turretId === 'tidereel') {
+          const rx = interruptBoss.simX - TURRET_X;
+          const ry = interruptBoss.simY - TURRET_Y;
+          const len = Math.hypot(rx, ry);
+          if (len > 1e-3) {
+            const apexDist = Math.min(820, len + 32);
+            const clamped = clampPointAlongRay(
+              rx / len,
+              ry / len,
+              apexDist,
+              TOP_ENGAGE_Y + 16,
+              MAX_AIM_Y,
+            );
+            return { aimX: clamped.x, aimY: clamped.y, hasEngageable: true, holdFire: false };
+          }
+        }
+        if (turretId !== 'mawbore' || bossDist <= 740) {
+          return clampAimResult(interruptBoss.simX, interruptBoss.simY, true, false);
+        }
+      }
     }
 
     switch (turretId) {
@@ -1040,13 +1086,23 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     );
     const imminentOverheatAtT0 =
       !turret.overheated && currentTier === 0 && heatRatio + nextShot0 + flareMargin >= 0.97;
+    // [R26-1.1] When net-heating even in Tier 0 (e.g. chassis-kill-vent + redline-adrenaline),
+    // briefly feather RMB above tier0RedlineCap so shots land inside Redline [0.70, 0.90]
+    // instead of cycling in the dead 0.90..0.98 band with 0% Redline bonus.
+    const tier0RedlineCap = Math.max(0.71, 0.90 - nextShot0 - flareMargin);
+    const holdFireAtT0 =
+      imminentOverheatAtT0 ||
+      (!turret.overheated &&
+        currentTier === 0 &&
+        heatRatio >= tier0RedlineCap &&
+        heatRatio + nextShot0 + flareMargin > 0.90);
 
     // Hitstop guard: never emit Q/E while frozen (prevents duplicate stacked shifts),
     // while preserving Tier-0 holdFire in tactical mode so RMB is not dropped right before unfreeze.
     if (Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0) {
       return {
         action: 'none',
-        holdFire: policy === 'tactical' && imminentOverheatAtT0,
+        holdFire: policy === 'tactical' && holdFireAtT0,
         safeCeiling,
       };
     }
@@ -1118,13 +1174,28 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       hasHeatFlareTelegraph,
     );
 
+    const shouldHoldFireOnDownshift = (): boolean => {
+      if (currentTier <= 0) {
+        return imminentOverheatAtT0;
+      }
+      const nextShotAfterDown = computeNextShotHeatRatio(
+        turretId,
+        currentTier - 1,
+        turret.maxHeat,
+        appliedCardIds,
+        snapshot.hp,
+        snapshot.maxHp,
+      );
+      return heatRatio + nextShotAfterDown + flareMargin >= 0.97;
+    };
+
     // If cold-bore-chamber was forced, keep heat cool (< 0.34) instead of Redline surfing
     if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber')) {
       if (currentTier > 0 && heatRatio >= 0.30) {
         if (canEmitShift) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = currentTier - 1;
-          return { action: 'down', holdFire: false, safeCeiling };
+          return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
         }
       } else if (currentTier === 0 && snapshot.hasEngageable && heatRatio <= 0.16 && canEmitShift) {
         controller.lastThrottleTick = tick;
@@ -1134,10 +1205,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       return { action: 'none', holdFire: imminentOverheatAtT0, safeCeiling };
     }
 
-    // [R25-1.3] Active manual_vent_barrier (survival-emergency-purge-shield): vent 46% -> <=34%
-    // via RMB holdFire ONLY when hurt (hpRatio < 0.80, safe highway maxSimY < 560) OR during a
-    // genuinely quiet opening window (maxSimY < 380, cooldown >= 600t), never starving Redline DPS
-    // mid-horde at full HP.
+    // [R25-1.3 / R26-1.1] Active manual_vent_barrier (survival-emergency-purge-shield): vent 46% -> <=34%
+    // via RMB holdFire ONLY on a bounded cooldown when hurt (hpRatio < 0.80, safe highway maxSimY < 560,
+    // cooldown >= 540t) OR during a genuinely quiet opening window (maxSimY < 380, cooldown >= 600t).
+    // Step down out of Tier 2/3 while holding fire so breach aborts never drop out of Tier 3 at fireCooldown=0.
     if (hasCard(appliedCardIds, 'survival-emergency-purge-shield')) {
       let maxAsherSimY = 0;
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
@@ -1154,12 +1225,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         snapshot.maxHp > 0
           ? clamp(snapshot.hp / snapshot.maxHp, 0, 1)
           : 1;
-      const hurtVentWindow = hpRatioNow < 0.8 && maxAsherSimY < 560;
+      const hurtVentWindow =
+        hpRatioNow < 0.8 && maxAsherSimY < 560 && tick - controller.lastVentBarrierTick >= 540;
       const quietVentWindow = maxAsherSimY < 380 && tick - controller.lastVentBarrierTick >= 600;
       if (
         !controller.ventBarrierCycleActive &&
         (hurtVentWindow || quietVentWindow) &&
         heatRatio >= 0.46 &&
+        heatRatio < 0.84 &&
         !hasHeatFlareTelegraph
       ) {
         controller.ventBarrierCycleActive = true;
@@ -1167,10 +1240,16 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       if (controller.ventBarrierCycleActive) {
         if (maxAsherSimY >= 600 || hasHeatFlareTelegraph) {
           controller.ventBarrierCycleActive = false;
+          controller.lastVentBarrierTick = Math.max(controller.lastVentBarrierTick, tick - 360);
         } else if (heatRatio <= 0.34) {
           controller.ventBarrierCycleActive = false;
           controller.lastVentBarrierTick = tick;
         } else {
+          if (currentTier > 1 && canEmitShift) {
+            controller.lastThrottleTick = tick;
+            controller.pendingTargetTier = currentTier - 1;
+            return { action: 'down', holdFire: true, safeCeiling };
+          }
           return { action: 'none', holdFire: true, safeCeiling };
         }
       }
@@ -1264,7 +1343,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         if (canEmitShift) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = currentTier - 1;
-          return { action: 'down', holdFire: false, safeCeiling };
+          return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
         }
         return {
           action: 'none',
@@ -1272,11 +1351,11 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           safeCeiling,
         };
       }
-      return { action: 'none', holdFire: imminentOverheatAtT0, safeCeiling };
+      return { action: 'none', holdFire: holdFireAtT0, safeCeiling };
     }
 
     if (!canEmitShift) {
-      return { action: 'none', holdFire: imminentOverheatAtT0, safeCeiling };
+      return { action: 'none', holdFire: holdFireAtT0, safeCeiling };
     }
 
     // Fast climb into Redline [0.70, 0.90] when below 0.68 and targets are engageable.
@@ -1314,7 +1393,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       if (currentTier > desiredTier) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
-        return { action: 'down', holdFire: false, safeCeiling };
+        return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
       }
       return { action: 'none', holdFire: false, safeCeiling };
     }
@@ -1324,7 +1403,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (currentTier >= 2 && heatRatio >= Math.min(0.82, safeCeiling - 0.04)) {
       controller.lastThrottleTick = tick;
       controller.pendingTargetTier = currentTier - 1;
-      return { action: 'down', holdFire: false, safeCeiling };
+      return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
     }
     const tier1ResumeThreshold = Math.min(0.79, safeCeilingTier1 - 0.025);
     if (
@@ -1338,7 +1417,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       return { action: 'up', holdFire: false, safeCeiling };
     }
 
-    return { action: 'none', holdFire: false, safeCeiling };
+    return { action: 'none', holdFire: holdFireAtT0, safeCeiling };
   }
 
   function scoreUpgradeChoice(
