@@ -211,24 +211,36 @@ export class HitstopController {
   }
 
   advance(dtMs: number): HitstopStepResult {
+    return this.advanceInto(dtMs, {
+      frozen: false,
+      freezeRemainingMs: 0,
+      effectiveDtMs: 0,
+    });
+  }
+
+  /**
+   * Zero-GC variant of `advance(dtMs)` that writes step outputs into a caller-owned scratch record.
+   */
+  advanceInto(
+    dtMs: number,
+    out: { frozen: boolean; freezeRemainingMs: number; effectiveDtMs: number },
+  ): HitstopStepResult {
     const dt = sanitizeDtMs(dtMs);
 
     if (this.freezeRemainingMs <= 0) {
       this.cooldownSinceFreezeEndMs += dt;
       this.refillBudget(dt);
-      return {
-        frozen: false,
-        freezeRemainingMs: 0,
-        effectiveDtMs: dt,
-      };
+      out.frozen = false;
+      out.freezeRemainingMs = 0;
+      out.effectiveDtMs = dt;
+      return out;
     }
 
     if (dt === 0) {
-      return {
-        frozen: true,
-        freezeRemainingMs: this.freezeRemainingMs,
-        effectiveDtMs: 0,
-      };
+      out.frozen = true;
+      out.freezeRemainingMs = this.freezeRemainingMs;
+      out.effectiveDtMs = 0;
+      return out;
     }
 
     if (dt <= this.freezeRemainingMs) {
@@ -240,11 +252,10 @@ export class HitstopController {
         this.activePriority = 0;
         this.cooldownSinceFreezeEndMs = 0;
       }
-      return {
-        frozen: true,
-        freezeRemainingMs: this.freezeRemainingMs,
-        effectiveDtMs: 0,
-      };
+      out.frozen = true;
+      out.freezeRemainingMs = this.freezeRemainingMs;
+      out.effectiveDtMs = 0;
+      return out;
     }
 
     const effectiveDtMs = dt - this.freezeRemainingMs;
@@ -253,11 +264,10 @@ export class HitstopController {
     this.activePriority = 0;
     this.cooldownSinceFreezeEndMs = effectiveDtMs;
     this.refillBudget(effectiveDtMs);
-    return {
-      frozen: false,
-      freezeRemainingMs: 0,
-      effectiveDtMs,
-    };
+    out.frozen = false;
+    out.freezeRemainingMs = 0;
+    out.effectiveDtMs = effectiveDtMs;
+    return out;
   }
 
   get isFrozen(): boolean {

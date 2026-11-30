@@ -76,14 +76,14 @@ export class RenderInterpolationTracker {
   }
 
   private releaseUnused(map: Map<number, TrackedVec2>, currentGen: number): void {
-    map.forEach((pt, id) => {
+    for (const [id, pt] of map) {
       if (pt.gen !== currentGen) {
         map.delete(id);
         if (this.pointPool.length < 512) {
           this.pointPool.push(pt);
         }
       }
-    });
+    }
   }
 
   /**

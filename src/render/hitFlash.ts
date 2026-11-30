@@ -211,7 +211,7 @@ export class HitFlashController {
     const nonFlashCueAlpha = !flashAllowed
       ? this.config.nonFlashCueAlpha * (1 - progress)
       : entry.suppressedStrobe
-        ? this.config.nonFlashCueAlpha * 0.78 * (1 - progress)
+        ? this.config.nonFlashCueAlpha * (1 - progress)
         : 0;
 
     if (out !== undefined) {
