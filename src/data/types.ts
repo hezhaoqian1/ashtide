@@ -325,6 +325,8 @@ export type CardEffect =
       readonly repairPerSec: number;
       /** Multiplier on automatic between-tide hull repair (0 disables between-tide heal). */
       readonly tideRepairMultiplier: number;
+      /** Optional maximum HP repaired via active field welding within a single tide (caps close-range baiting sustain). */
+      readonly maxRepairPerTide?: number;
     }
   | {
       readonly kind: 'hit_triggered_counter_salvo';
@@ -351,6 +353,8 @@ export type CardEffect =
       readonly maxBarrier: number;
       /** Self-inflicted hull burn damage whenever the player slips into overheat. */
       readonly overheatSelfDamage: number;
+      /** Optional maximum number of barrier grants earned within a single tide (caps close-range baiting spam). */
+      readonly maxGrantsPerTide?: number;
     }
   | {
       readonly kind: 'armor_break_salvage_surge';

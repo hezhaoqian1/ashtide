@@ -591,6 +591,12 @@ function validateCardEffect(
           `${cardContext}[hold_fire_field_repair]: tideRepairMultiplier must be in [0, 1) to enforce trade-off`,
         );
       }
+      if (
+        effect.maxRepairPerTide !== undefined &&
+        (!isFiniteNum(effect.maxRepairPerTide) || effect.maxRepairPerTide <= 0)
+      ) {
+        errors.push(`${cardContext}[hold_fire_field_repair]: maxRepairPerTide must be > 0 when specified`);
+      }
       return { hasDownside };
     }
 
@@ -673,6 +679,16 @@ function validateCardEffect(
       if (!hasDownside) {
         errors.push(
           `${cardContext}[manual_vent_barrier]: overheatSelfDamage must be > 0 to enforce trade-off`,
+        );
+      }
+      if (
+        effect.maxGrantsPerTide !== undefined &&
+        (!isFiniteNum(effect.maxGrantsPerTide) ||
+          !Number.isInteger(effect.maxGrantsPerTide) ||
+          effect.maxGrantsPerTide < 1)
+      ) {
+        errors.push(
+          `${cardContext}[manual_vent_barrier]: maxGrantsPerTide must be an integer >= 1 when specified`,
         );
       }
       return { hasDownside };
@@ -1208,10 +1224,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       errors.push(`${ctx}: draftPolicy.powerBudget must be in [1, 10]`);
     }
     if (policy.excludedTurrets !== undefined) {
+      const seenExcluded = new Set<string>();
       for (const excludedId of policy.excludedTurrets) {
         if (!turretIds.has(excludedId)) {
           errors.push(`${ctx}: draftPolicy.excludedTurrets references unknown turret "${String(excludedId)}"`);
+        } else if (seenExcluded.has(excludedId)) {
+          errors.push(`${ctx}: draftPolicy.excludedTurrets contains duplicate turret "${excludedId}"`);
+        } else {
+          seenExcluded.add(excludedId);
         }
+      }
+      if (turretIds.size > 0 && seenExcluded.size >= turretIds.size) {
+        errors.push(`${ctx}: draftPolicy.excludedTurrets must leave at least 1 eligible turret`);
       }
     }
     if (policy.exclusiveGroup !== undefined) {

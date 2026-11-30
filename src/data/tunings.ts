@@ -38,22 +38,22 @@ const COOLING_FINS: FieldTuningDef = {
 const HULL_PATCH: FieldTuningDef = {
   id: 'tuning-hull-patch',
   name: '防线抢修',
-  summary: '立刻抢修恢复 22 点炮体耐久（独立应急焊补，不受潮间修复折减；仅在耐久受损时出现）。',
+  summary: '立刻抢修恢复 10 点炮体耐久（独立应急焊补，不受潮间修复折减；仅在耐久受损时出现）。',
   effect: {
     kind: 'hull_repair',
-    instantRepair: 22,
+    instantRepair: 10,
   },
 };
 
 const BULKHEAD_BRACE: FieldTuningDef = {
   id: 'tuning-bulkhead-brace',
   name: '壁垒加固',
-  summary: '炮体基础最大耐久永久 +11（受耐久倍率影响，单局最多叠加 5 层），并同步修复等量实增耐久。',
+  summary: '炮体基础最大耐久永久 +10（受耐久倍率影响，单局最多叠加 5 层），并同步修复等量实增耐久。',
   maxStacks: 5,
   effect: {
     kind: 'hull_plating',
-    maxHpBonus: 11,
-    instantRepair: 11,
+    maxHpBonus: 10,
+    instantRepair: 10,
   },
 };
 

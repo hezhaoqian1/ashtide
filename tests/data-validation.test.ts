@@ -1693,9 +1693,9 @@ describe('Ashtide game data validation', () => {
   });
 
   it('guards Commit #2 red-team audit regressions ([C1/H2/M1] exclusions, [H6] pigeonhole tuning cap, [L1] NaN tuning count)', () => {
-    // [C1/H2/M1] & [R6-P3 HIGH-2] Structural turret exclusions eliminate catastrophic negative-EV traps
+    // [C1/H2/M1] & [R7 HIGH-1] Structural turret exclusions eliminate negative-EV traps while preserving >=2 eligible turrets (ridgebreaker + ashlance)
     expect(UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!.draftPolicy.excludedTurrets).toEqual(
-      expect.arrayContaining(['ashrain', 'cinderlob', 'mawbore', 'ashlance', 'tidereel']),
+      expect.arrayContaining(['ashrain', 'cinderlob', 'mawbore', 'tidereel']),
     );
     expect(UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!.draftPolicy.excludedTurrets).toContain(
       'mawbore',
@@ -2040,6 +2040,32 @@ describe('Ashtide game data validation', () => {
     expect(coolFins.effect.kind).toBe('cooling_capacity');
     if (coolFins.effect.kind === 'cooling_capacity') {
       expect(coolFins.effect.heatCapacityBonus).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it('[R7-Audit] guards eligible-turret floor (>=2 canonical, rejects 0/dup excludedTurrets)', () => {
+    // [R7 MEDIUM-1] Validator must reject excluding all turrets (0 eligible turrets) and duplicate excludedTurrets
+    const allExcluded = cloneBundle();
+    allExcluded.cards = allExcluded.cards.map((c) =>
+      c.id === 'ballistics-trifurcate-prism'
+        ? { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: TURRETS.map((t) => t.id) } }
+        : c,
+    );
+    expect(validateGameData(allExcluded).errors.some((e) => e.includes('eligible turret'))).toBe(true);
+
+    const dupExcluded = cloneBundle();
+    dupExcluded.cards = dupExcluded.cards.map((c) =>
+      c.id === 'ballistics-trifurcate-prism'
+        ? { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: ['ashrain', 'ashrain'] } }
+        : c,
+    );
+    expect(validateGameData(dupExcluded).errors.some((e) => e.includes('duplicate'))).toBe(true);
+
+    // [R7 HIGH-1] Every canonical rule card must be eligible on at least 2 turrets (no 1-turret-only 0.8% offer-share silos)
+    for (const card of UPGRADE_CARDS) {
+      const excl = new Set(card.draftPolicy.excludedTurrets ?? []);
+      const eligibleCount = TURRETS.filter((t) => !excl.has(t.id)).length;
+      expect(eligibleCount, `${card.id} eligible turret count`).toBeGreaterThanOrEqual(2);
     }
   });
 });
