@@ -38,8 +38,13 @@ const IMPLEMENTED_CARD_EFFECT_KIND_LIST = [
   'corpse_shrapnel_burst',
   'impact_snare_anchor',
   'long_range_acceleration',
+  'regenerating_aegis_plate',
   'hold_fire_field_repair',
+  'hit_triggered_counter_salvo',
+  'manual_vent_barrier',
+  'armor_break_salvage_surge',
   'corridor_chokepoint_compression',
+  'splitter_frenzy_harvest',
   'mutual_fragility_pact',
 ] as const satisfies readonly CardEffect['kind'][];
 
@@ -175,6 +180,33 @@ export function createDefaultCardModifiers(): CardModifiers {
     longRangeNearThreshold: 0,
     longRangeNearDamageMult: 1,
     spawnWidthMultiplier: 1,
+    aegisRechargeSec: 0,
+    aegisReady: false,
+    aegisCooldownTicks: 0,
+    maxHpMultiplier: 1,
+    counterSalvoShots: 0,
+    counterSalvoHeatRefund: 0,
+    counterSalvoFireStaggerSec: 0,
+    hasManualVentBarrier: false,
+    ventBarrierMinPeakHeat: 100,
+    ventBarrierCoolTargetHeat: 0,
+    ventBarrierGrant: 0,
+    ventBarrierMax: 0,
+    ventBarrierOverheatSelfDamage: 0,
+    ventBarrierHp: 0,
+    ventBarrierArmed: false,
+    salvageExtraArmoredPerTide: 0,
+    salvageMinExtraTide: 0,
+    salvagePulseRadius: 0,
+    salvageNearbyShieldStripRatio: 0,
+    salvageHullHealOnBreak: 0,
+    splitterExtraOffspring: 0,
+    splitterExtraPerTide: 0,
+    splitterMinExtraTide: 0,
+    offspringCritChancePerKill: 0,
+    offspringCritMultPerKill: 0,
+    offspringMaxStacksPerTide: 0,
+    offspringHarvestStacks: 0,
   };
 }
 
@@ -955,6 +987,138 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       break;
     }
 
+    case 'regenerating_aegis_plate': {
+      const prevRecharge = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000);
+      const nextRecharge = sanitizeFinite(effect.rechargeSec, 1.8, 0.05, 1_000);
+      cm.aegisRechargeSec = round4(
+        prevRecharge > 0 ? Math.min(prevRecharge, nextRecharge) : nextRecharge,
+      );
+      cm.aegisReady = true;
+      cm.aegisCooldownTicks = 0;
+
+      const hpMult = sanitizeFinite(effect.maxHpMultiplier, 1, 0.05, 100);
+      cm.maxHpMultiplier = round4(sanitizeFinite(cm.maxHpMultiplier, 1, 0.05, 100) * hpMult);
+      const prevMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+      const nextMaxHp = Math.max(1, Math.round(prevMaxHp * hpMult));
+      state.maxHp = nextMaxHp;
+      if (state.hp > nextMaxHp) {
+        state.hp = nextMaxHp;
+      }
+      break;
+    }
+
+    case 'hit_triggered_counter_salvo': {
+      const prevShots = Math.trunc(sanitizeFinite(cm.counterSalvoShots, 0, 0, 20));
+      cm.counterSalvoShots = Math.min(
+        20,
+        prevShots + Math.trunc(sanitizeFinite(effect.counterShots, 0, 0, 20)),
+      );
+      cm.counterSalvoHeatRefund = round2(
+        sanitizeFinite(cm.counterSalvoHeatRefund, 0, 0, 1_000_000) +
+          sanitizeFinite(effect.heatRefundOnHit, 0, 0, 1_000_000),
+      );
+      cm.counterSalvoFireStaggerSec = round4(
+        sanitizeFinite(cm.counterSalvoFireStaggerSec, 0, 0, 60) +
+          sanitizeFinite(effect.fireStaggerSec, 0, 0, 60),
+      );
+      break;
+    }
+
+    case 'manual_vent_barrier': {
+      const alreadyActive = cm.hasManualVentBarrier;
+      const minPeak = sanitizeFinite(effect.minPeakHeat, 45, 0, 100);
+      const coolTarget = sanitizeFinite(effect.coolTargetHeat, 35, 0, 100);
+      cm.ventBarrierMinPeakHeat = round2(
+        alreadyActive
+          ? Math.min(sanitizeFinite(cm.ventBarrierMinPeakHeat, minPeak, 0, 100), minPeak)
+          : minPeak,
+      );
+      cm.ventBarrierCoolTargetHeat = round2(
+        alreadyActive
+          ? Math.max(sanitizeFinite(cm.ventBarrierCoolTargetHeat, coolTarget, 0, 100), coolTarget)
+          : coolTarget,
+      );
+      cm.hasManualVentBarrier = true;
+      cm.ventBarrierGrant = round2(
+        sanitizeFinite(cm.ventBarrierGrant, 0, 0, 1_000_000) +
+          sanitizeFinite(effect.barrierGrant, 0, 0, 1_000_000),
+      );
+      cm.ventBarrierMax = round2(
+        sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000) +
+          sanitizeFinite(effect.maxBarrier, 0, 0, 1_000_000),
+      );
+      cm.ventBarrierOverheatSelfDamage = round2(
+        sanitizeFinite(cm.ventBarrierOverheatSelfDamage, 0, 0, 1_000_000) +
+          sanitizeFinite(effect.overheatSelfDamage, 0, 0, 1_000_000),
+      );
+      break;
+    }
+
+    case 'armor_break_salvage_surge': {
+      const prevExtra = Math.trunc(sanitizeFinite(cm.salvageExtraArmoredPerTide, 0, 0, 100));
+      cm.salvageExtraArmoredPerTide = Math.min(
+        100,
+        prevExtra + Math.trunc(sanitizeFinite(effect.extraArmoredPerTide, 0, 0, 100)),
+      );
+      const prevMinTide = Math.trunc(sanitizeFinite(cm.salvageMinExtraTide, 0, 0, 1_000));
+      const nextMinTide = Math.trunc(sanitizeFinite(effect.minExtraTide, 1, 1, 1_000));
+      cm.salvageMinExtraTide = prevMinTide > 0 ? Math.min(prevMinTide, nextMinTide) : nextMinTide;
+      cm.salvagePulseRadius = round2(
+        Math.max(
+          sanitizeFinite(cm.salvagePulseRadius, 0, 0, 10_000),
+          sanitizeFinite(effect.pulseRadius, 0, 0, 10_000),
+        ),
+      );
+      cm.salvageNearbyShieldStripRatio = round4(
+        clamp(
+          Math.max(
+            sanitizeFinite(cm.salvageNearbyShieldStripRatio, 0, 0, 1),
+            sanitizeFinite(effect.nearbyShieldStripRatio, 0, 0, 1),
+          ),
+          0,
+          1,
+        ),
+      );
+      cm.salvageHullHealOnBreak = round2(
+        sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000) +
+          sanitizeFinite(effect.hullHealOnBreak, 0, 0, 1_000_000),
+      );
+      break;
+    }
+
+    case 'splitter_frenzy_harvest': {
+      const prevExtraOff = Math.trunc(sanitizeFinite(cm.splitterExtraOffspring, 0, 0, 12));
+      cm.splitterExtraOffspring = Math.min(
+        12,
+        prevExtraOff + Math.trunc(sanitizeFinite(effect.extraOffspringPerSplit, 0, 0, 12)),
+      );
+      const prevExtraSplit = Math.trunc(sanitizeFinite(cm.splitterExtraPerTide, 0, 0, 100));
+      cm.splitterExtraPerTide = Math.min(
+        100,
+        prevExtraSplit + Math.trunc(sanitizeFinite(effect.extraSplittersPerTide, 0, 0, 100)),
+      );
+      const prevMinTide = Math.trunc(sanitizeFinite(cm.splitterMinExtraTide, 0, 0, 1_000));
+      const nextMinTide = Math.trunc(sanitizeFinite(effect.minExtraTide, 1, 1, 1_000));
+      cm.splitterMinExtraTide = prevMinTide > 0 ? Math.min(prevMinTide, nextMinTide) : nextMinTide;
+      cm.offspringCritChancePerKill = round4(
+        clamp(
+          sanitizeFinite(cm.offspringCritChancePerKill, 0, 0, 1) +
+            sanitizeFinite(effect.critChancePerOffspringKill, 0, 0, 1),
+          0,
+          1,
+        ),
+      );
+      cm.offspringCritMultPerKill = round4(
+        sanitizeFinite(cm.offspringCritMultPerKill, 0, 0, 100) +
+          sanitizeFinite(effect.critMultPerOffspringKill, 0, 0, 100),
+      );
+      cm.offspringMaxStacksPerTide = Math.max(
+        Math.trunc(sanitizeFinite(cm.offspringMaxStacksPerTide, 0, 0, 1_000)),
+        Math.trunc(sanitizeFinite(effect.maxStacksPerTide, 0, 0, 1_000)),
+      );
+      break;
+    }
+
     default: {
       const _exhaustive: never = effect;
       void _exhaustive;
@@ -1079,11 +1243,15 @@ export function applyFieldTuning(
     case 'hull_plating': {
       const bonus = sanitizeFinite(effect.maxHpBonus, 0, 0, 1_000_000_000);
       const repair = sanitizeFinite(effect.instantRepair, bonus, 0, 1_000_000_000);
-      state.maxHp = round2(
-        sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000) + bonus,
-      );
-      if (state.hp > 0 && repair > 0) {
-        state.hp = Math.min(state.maxHp, round2(state.hp + repair));
+      const maxHpMult = sanitizeFinite(cm.maxHpMultiplier, 1, 0.05, 100);
+      const prevMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+      const scaledBonus =
+        maxHpMult === 1 ? bonus : Math.max(0, Math.round(bonus * maxHpMult));
+      state.maxHp = round2(prevMaxHp + scaledBonus);
+      const realizedGain = Math.max(0, state.maxHp - prevMaxHp);
+      const healAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
+      if (state.hp > 0 && healAmount > 0) {
+        state.hp = Math.min(state.maxHp, round2(state.hp + healAmount));
       }
       break;
     }
