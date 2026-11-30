@@ -237,6 +237,7 @@ export function hashSimState(state: SimState): string {
     h = hashBool(h, a.enraged === true);
     h = hashInt32(h, a.snareTicksLeft ?? 0);
     h = hashFloat64(h, a.snareSpeedMult ?? 1);
+    h = hashBool(h, a.isOffspring === true);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -377,6 +378,36 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.longRangeNearThreshold);
   h = hashFloat64(h, cm.longRangeNearDamageMult);
   h = hashFloat64(h, cm.spawnWidthMultiplier);
+  h = hashFloat64(h, cm.aegisRechargeSec);
+  h = hashBool(h, cm.aegisReady);
+  h = hashInt32(h, cm.aegisCooldownTicks);
+  h = hashFloat64(h, cm.maxHpMultiplier);
+  h = hashInt32(h, cm.counterSalvoShots);
+  h = hashFloat64(h, cm.counterSalvoHeatRefund);
+  h = hashFloat64(h, cm.counterSalvoFireStaggerSec);
+  h = hashFloat64(h, cm.counterSalvoDamageMult);
+  h = hashFloat64(h, cm.counterSalvoCooldownSec);
+  h = hashInt32(h, cm.counterSalvoCooldownTicks);
+  h = hashBool(h, cm.hasManualVentBarrier);
+  h = hashFloat64(h, cm.ventBarrierMinPeakHeat);
+  h = hashFloat64(h, cm.ventBarrierCoolTargetHeat);
+  h = hashFloat64(h, cm.ventBarrierGrant);
+  h = hashFloat64(h, cm.ventBarrierMax);
+  h = hashFloat64(h, cm.ventBarrierOverheatSelfDamage);
+  h = hashFloat64(h, cm.ventBarrierHp);
+  h = hashBool(h, cm.ventBarrierArmed);
+  h = hashInt32(h, cm.salvageExtraArmoredPerTide);
+  h = hashInt32(h, cm.salvageMinExtraTide);
+  h = hashFloat64(h, cm.salvagePulseRadius);
+  h = hashFloat64(h, cm.salvageNearbyShieldStripRatio);
+  h = hashFloat64(h, cm.salvageHullHealOnBreak);
+  h = hashInt32(h, cm.splitterExtraOffspring);
+  h = hashInt32(h, cm.splitterExtraPerTide);
+  h = hashInt32(h, cm.splitterMinExtraTide);
+  h = hashFloat64(h, cm.offspringCritChancePerKill);
+  h = hashFloat64(h, cm.offspringCritMultPerKill);
+  h = hashInt32(h, cm.offspringMaxStacksPerTide);
+  h = hashInt32(h, cm.offspringHarvestStacks);
 
   h = hashString(h, state.activeDraftKind ?? '');
 

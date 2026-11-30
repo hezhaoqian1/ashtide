@@ -53,6 +53,66 @@ export const HIGHWAY_LANES: readonly number[] = [105, 188, 270, 352, 435];
 
 const BOSS_SPAWN_SHIFT_HALF_WIDTH = 60;
 const FAST_FORWARD_MS_PER_TIDE = 24_000;
+const FAST_FORWARD_FINAL_TIDE_TRAP_CARD_ID = 'tide-blood-surge';
+const FAST_FORWARD_COLD_BORE_CARD_ID = 'chassis-cold-bore-chamber';
+const FAST_FORWARD_OVERHEAT_BLAST_CARD_ID = 'chassis-overheat-blast';
+const FAST_FORWARD_KILL_VENT_CARD_ID = 'chassis-kill-vent';
+const FAST_FORWARD_TRIFURCATE_CARD_ID = 'ballistics-trifurcate-prism';
+const FAST_FORWARD_RICOCHET_CARD_ID = 'ballistics-ricochet-edge';
+
+function computeFastForwardRuleCardPenalty(
+  cardId: string,
+  appliedUpgrades: readonly string[],
+  clearedTide: number,
+  targetTide: number,
+): number {
+  let penalty = 0;
+
+  if (
+    cardId === FAST_FORWARD_FINAL_TIDE_TRAP_CARD_ID &&
+    clearedTide === targetTide - 1
+  ) {
+    penalty += 2;
+  }
+
+  let hasColdBore = false;
+  let hasHeatVent = false;
+  let hasTrifurcate = false;
+  let hasRicochet = false;
+  for (let i = 0; i < appliedUpgrades.length; i += 1) {
+    const owned = appliedUpgrades[i]!;
+    if (owned === FAST_FORWARD_COLD_BORE_CARD_ID) {
+      hasColdBore = true;
+    } else if (
+      owned === FAST_FORWARD_OVERHEAT_BLAST_CARD_ID ||
+      owned === FAST_FORWARD_KILL_VENT_CARD_ID
+    ) {
+      hasHeatVent = true;
+    } else if (owned === FAST_FORWARD_TRIFURCATE_CARD_ID) {
+      hasTrifurcate = true;
+    } else if (owned === FAST_FORWARD_RICOCHET_CARD_ID) {
+      hasRicochet = true;
+    }
+  }
+
+  if (
+    (cardId === FAST_FORWARD_COLD_BORE_CARD_ID && hasHeatVent) ||
+    ((cardId === FAST_FORWARD_OVERHEAT_BLAST_CARD_ID ||
+      cardId === FAST_FORWARD_KILL_VENT_CARD_ID) &&
+      hasColdBore)
+  ) {
+    penalty += 2;
+  }
+
+  if (
+    (cardId === FAST_FORWARD_TRIFURCATE_CARD_ID && hasRicochet) ||
+    (cardId === FAST_FORWARD_RICOCHET_CARD_ID && hasTrifurcate)
+  ) {
+    penalty += 2;
+  }
+
+  return penalty;
+}
 
 const simTideProviderRegistry = new WeakMap<SimState, TideProvider>();
 
@@ -855,19 +915,86 @@ export function beginTide(
   const config = tideProvider(tideNumber);
   state.tide = config.tide;
   state.tideState = buildTideState(config);
-  state.cardMods.pendingDraftChoicesCount = 3;
-  state.cardMods.fieldRepairHoldTicks = 0;
+  const cm = state.cardMods;
+  cm.pendingDraftChoicesCount = 3;
+  cm.fieldRepairHoldTicks = 0;
+  cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
+  cm.aegisCooldownTicks = 0;
+  cm.counterSalvoCooldownTicks = 0;
+  cm.ventBarrierHp = 0;
+  cm.ventBarrierArmed = false;
+  cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
-    state.cardMods.killHeatRefundMaxPerSec,
+    cm.killHeatRefundMaxPerSec,
     0,
     0,
     1_000_000,
   );
   if (sanitizedKillRefundCap > 0) {
-    state.cardMods.killHeatRefundBudget = sanitizedKillRefundCap;
+    cm.killHeatRefundBudget = sanitizedKillRefundCap;
   }
 
-  const spawnRateMult = sanitizeFinite(state.cardMods.spawnRateMultiplier, 1, 0.01, 100);
+  const extraArmored = Math.trunc(sanitizeFinite(cm.salvageExtraArmoredPerTide, 0, 0, 100));
+  const armoredMinTide = Math.trunc(sanitizeFinite(cm.salvageMinExtraTide, 0, 0, 1_000));
+  const extraSplitters = Math.trunc(sanitizeFinite(cm.splitterExtraPerTide, 0, 0, 100));
+  const splitterMinTide = Math.trunc(sanitizeFinite(cm.splitterMinExtraTide, 0, 0, 1_000));
+  const addArmored = extraArmored > 0 && armoredMinTide > 0 && state.tide >= armoredMinTide;
+  const addSplitters = extraSplitters > 0 && splitterMinTide > 0 && state.tide >= splitterMinTide;
+  if (addArmored || addSplitters) {
+    const hpScale = getTideHpScale(state.tide);
+    const combined: Array<{
+      readonly spawnAtTick: number;
+      readonly order: number;
+      readonly spec: AsherSpec;
+      readonly laneX: number | null;
+    }> = [];
+    let order = 0;
+    for (let i = 0; i < state.tideState.pendingSpawns.length; i += 1) {
+      const entry = state.tideState.pendingSpawns[i]!;
+      combined.push({
+        spawnAtTick: entry.spawnAtTick,
+        order,
+        spec: entry.spec,
+        laneX: entry.laneX,
+      });
+      order += 1;
+    }
+    if (addArmored) {
+      const armoredSpec = makeDataAsherSpec('slag-carapace', hpScale);
+      for (let m = 0; m < extraArmored; m += 1) {
+        combined.push({
+          spawnAtTick: Math.max(0, Math.round((3.0 + m * 6.5) * TICK_RATE)),
+          order,
+          spec: armoredSpec,
+          laneX: null,
+        });
+        order += 1;
+      }
+    }
+    if (addSplitters) {
+      const splitterSpec = makeDataAsherSpec('fissure-husk', hpScale);
+      for (let m = 0; m < extraSplitters; m += 1) {
+        combined.push({
+          spawnAtTick: Math.max(0, Math.round((2.0 + m * 5.5) * TICK_RATE)),
+          order,
+          spec: splitterSpec,
+          laneX: null,
+        });
+        order += 1;
+      }
+    }
+    combined.sort((a, b) =>
+      a.spawnAtTick !== b.spawnAtTick ? a.spawnAtTick - b.spawnAtTick : a.order - b.order,
+    );
+    state.tideState.pendingSpawns = combined.map((entry) => ({
+      spawnAtTick: entry.spawnAtTick,
+      spec: entry.spec,
+      laneX: entry.laneX,
+    }));
+    state.tideState.totalToSpawn = state.tideState.pendingSpawns.length;
+  }
+
+  const spawnRateMult = sanitizeFinite(cm.spawnRateMultiplier, 1, 0.01, 100);
   if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {
     const scaled = state.tideState.pendingSpawns.map((entry, index) => ({
       spawnAtTick: Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),
@@ -978,11 +1105,37 @@ export function fastForwardSimToTide(
             ? rollFieldTuningChoices(state, draftCount, tuningPool)
             : [];
       if (draftKind !== null && choices.length > 0) {
+        let candidateChoices = choices;
+        if (draftKind === 'rule_card' && choices.length > 1) {
+          let minPenalty = Number.POSITIVE_INFINITY;
+          const penalties: number[] = [];
+          for (let ci = 0; ci < choices.length; ci += 1) {
+            const p = computeFastForwardRuleCardPenalty(
+              choices[ci]!.id,
+              state.appliedUpgrades,
+              t,
+              clampedTarget,
+            );
+            penalties.push(p);
+            if (p < minPenalty) {
+              minPenalty = p;
+            }
+          }
+          const bestChoices: typeof choices = [];
+          for (let ci = 0; ci < choices.length; ci += 1) {
+            if (penalties[ci] === minPenalty) {
+              bestChoices.push(choices[ci]!);
+            }
+          }
+          if (bestChoices.length > 0) {
+            candidateChoices = bestChoices;
+          }
+        }
         const pickIdx = Math.min(
-          choices.length - 1,
-          Math.floor(nextFloat(state) * choices.length),
+          candidateChoices.length - 1,
+          Math.floor(nextFloat(state) * candidateChoices.length),
         );
-        const chosen = choices[pickIdx]!;
+        const chosen = candidateChoices[pickIdx]!;
         if (draftKind === 'field_tuning') {
           applyFieldTuning(state, chosen.id, tuningPool);
         } else {

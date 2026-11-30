@@ -5,13 +5,16 @@ import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
 import type { TurretId } from '../src/data/types.ts';
 import {
   DEFAULT_MAX_TIDES,
+  IMPLEMENTED_UPGRADE_CARDS,
   RULE_CARD_DRAFT_TIDES,
   TURRET_X,
+  countEligibleUpgrades,
   createSimState,
   fastForwardSimToTide,
   getDefaultTideConfig,
   hashSimState,
   isCardImplemented,
+  rollUpgradeChoices,
   stepSim,
   turretDefToCreateSimOptions,
   type BossSpawnEvent,
@@ -335,6 +338,16 @@ interface TelemetryView {
   readonly appliedUpgrades: readonly string[];
   readonly kills: number;
   readonly stressTargetCount: number;
+  readonly turret: {
+    readonly id: string;
+    readonly heat: number;
+    readonly maxHeat: number;
+    readonly overheated: boolean;
+    readonly throttleTier: number;
+    readonly throttleLabel: string;
+    readonly inRedlineZone: boolean;
+    readonly redlineDamageBonus: number;
+  };
   readonly meta: {
     readonly ash: number;
     readonly totalAshEarned: number;
@@ -617,6 +630,105 @@ describe('Pure sim dev tide-jump (startTide & fastForwardSimToTide)', () => {
       expect(Number.isFinite(state.hp)).toBe(true);
       expect(Number.isFinite(state.turret.heat)).toBe(true);
       expect(Number.isFinite(state.scrap)).toBe(true);
+    }
+  });
+
+  it('avoids anti-trap rule-card pairings and final-tide blood-surge trap deterministically across all 6 turrets x 10 seeds on startTide=10', () => {
+    const seeds = [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010];
+
+    for (const def of TURRETS) {
+      const adapted = turretDefToCreateSimOptions(def);
+      for (const seed of seeds) {
+        const stateA = createSimState(seed, {
+          ...adapted,
+          startTide: 10,
+          enableUpgrades: true,
+          upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+        });
+        const stateB = createSimState(seed, {
+          ...adapted,
+          startTide: 10,
+          enableUpgrades: true,
+          upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+        });
+
+        expect(hashSimState(stateA), `${def.id}@${seed} determinism`).toBe(hashSimState(stateB));
+
+        const picked = new Set(stateA.appliedUpgrades);
+        const label = `${def.id}@${seed} (${stateA.appliedUpgrades.join(', ')})`;
+
+        // Rule 1: final cleared tide (tide 9 -> last applied upgrade) must not draft tide-blood-surge
+        expect(stateA.appliedUpgrades[stateA.appliedUpgrades.length - 1], label).not.toBe(
+          'tide-blood-surge',
+        );
+
+        // Rule 2: no cold-bore + (overheat-blast | kill-vent) trap pairing
+        const hasColdBoreTrap =
+          picked.has('chassis-cold-bore-chamber') &&
+          (picked.has('chassis-overheat-blast') || picked.has('chassis-kill-vent'));
+        expect(hasColdBoreTrap, label).toBe(false);
+
+        // Rule 3: no trifurcate-prism + ricochet-edge double direct-damage trap pairing
+        const hasDoubleDirectNerf =
+          picked.has('ballistics-trifurcate-prism') && picked.has('ballistics-ricochet-edge');
+        expect(hasDoubleDirectNerf, label).toBe(false);
+      }
+    }
+
+    // Direct 3-choice pool verification for all 3 penalty rules (both directions)
+    const bloodSurge = CARD_BY_ID['tide-blood-surge']!;
+    const coldBore = CARD_BY_ID['chassis-cold-bore-chamber']!;
+    const overheatBlast = CARD_BY_ID['chassis-overheat-blast']!;
+    const killVent = CARD_BY_ID['chassis-kill-vent']!;
+    const trifurcate = CARD_BY_ID['ballistics-trifurcate-prism']!;
+    const ricochet = CARD_BY_ID['ballistics-ricochet-edge']!;
+    const neutral = CARD_BY_ID['survival-redline-adrenaline']!;
+    const neutral2 = CARD_BY_ID['ballistics-gravity-tether']!;
+    const ridgeOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+
+    for (let s = 1; s <= 20; s += 1) {
+      // 1. Final cleared tide avoids tide-blood-surge
+      const finalSurgeState = createSimState(s, {
+        ...ridgeOpts,
+        enableUpgrades: true,
+        upgradeCards: [bloodSurge, neutral, neutral2],
+      });
+      fastForwardSimToTide(finalSurgeState, 2, {
+        upgradeCards: [bloodSurge, neutral, neutral2],
+      });
+      expect(finalSurgeState.appliedUpgrades).not.toContain('tide-blood-surge');
+
+      // 2a. Cold-bore already drafted -> avoids overheat-blast & kill-vent
+      const coldFirst = createSimState(s, { ...ridgeOpts, enableUpgrades: true });
+      coldFirst.appliedUpgrades.push(coldBore.id);
+      fastForwardSimToTide(coldFirst, 2, {
+        upgradeCards: [overheatBlast, killVent, neutral],
+      });
+      expect(coldFirst.appliedUpgrades[coldFirst.appliedUpgrades.length - 1]).toBe(neutral.id);
+
+      // 2b. Overheat-blast or kill-vent already drafted -> avoids cold-bore
+      const heatFirst = createSimState(s, { ...ridgeOpts, enableUpgrades: true });
+      heatFirst.appliedUpgrades.push(s % 2 === 0 ? overheatBlast.id : killVent.id);
+      fastForwardSimToTide(heatFirst, 2, {
+        upgradeCards: [coldBore, neutral, neutral2],
+      });
+      expect(heatFirst.appliedUpgrades).not.toContain(coldBore.id);
+
+      // 3a. Trifurcate already drafted -> avoids ricochet
+      const triFirst = createSimState(s, { ...ridgeOpts, enableUpgrades: true });
+      triFirst.appliedUpgrades.push(trifurcate.id);
+      fastForwardSimToTide(triFirst, 2, {
+        upgradeCards: [ricochet, neutral, neutral2],
+      });
+      expect(triFirst.appliedUpgrades).not.toContain(ricochet.id);
+
+      // 3b. Ricochet already drafted -> avoids trifurcate
+      const ricoFirst = createSimState(s, { ...ridgeOpts, enableUpgrades: true });
+      ricoFirst.appliedUpgrades.push(ricochet.id);
+      fastForwardSimToTide(ricoFirst, 2, {
+        upgradeCards: [trifurcate, neutral, neutral2],
+      });
+      expect(ricoFirst.appliedUpgrades).not.toContain(trifurcate.id);
     }
   });
 });
@@ -955,6 +1067,121 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     ];
     normalScene.update(16, 16);
     expect(normalInternals.tideLabel.text).toBe('第 1 潮肃清 · 规则改写');
+    normalScene.events.emit('shutdown');
+  });
+
+  it('omits [H] 军械库 from onboardingHintLabel in dev-jump (?tide=10, ?turret=) and ?stress=200 while keeping normal runs unchanged', () => {
+    const readHint = (search: string): { text: string; visible: boolean } => {
+      const mockWin = createMockWindow(search, new Map<string, string>());
+      (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+      const scene = new AshtideScene();
+      scene.create();
+      const internals = scene as unknown as {
+        onboardingHintLabel: { text: string; visible: boolean };
+      };
+      const result = {
+        text: internals.onboardingHintLabel.text,
+        visible: internals.onboardingHintLabel.visible,
+      };
+      scene.events.emit('shutdown');
+      return result;
+    };
+
+    const normal = readHint('');
+    expect(normal.visible).toBe(true);
+    expect(normal.text).toBe('瞄准 · Q/E换档 · 空格停火 · [H] 军械库');
+
+    for (const devQuery of ['?tide=10', '?turret=ridgebreaker', '?tide=10&turret=ridgebreaker']) {
+      const dev = readHint(devQuery);
+      expect(dev.visible, devQuery).toBe(true);
+      expect(dev.text, devQuery).toBe('瞄准 · Q/E换档 · 空格停火');
+      expect(dev.text, devQuery).not.toContain('军械库');
+    }
+
+    const stress = readHint('?stress=200');
+    expect(stress.visible).toBe(false);
+    expect(stress.text).toBe('瞄准 · Q/E换档 · 空格停火');
+    expect(stress.text).not.toContain('军械库');
+  });
+
+  it('exposes active sim turret id in window.__ashtideTelemetry().turret for normal and ?turret= overrides', () => {
+    const check = (search: string, expectedTurretId: TurretId, expectedMetaSelectedId: TurretId) => {
+      const mockWin = createMockWindow(search, new Map<string, string>());
+      (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+      const scene = new AshtideScene();
+      scene.create();
+      scene.update(16, 16);
+
+      const telemetry = mockWin.__ashtideTelemetry?.();
+      expect(telemetry?.turret.id, search).toBe(expectedTurretId);
+      expect(telemetry?.meta.selectedTurretId, search).toBe(expectedMetaSelectedId);
+
+      scene.events.emit('shutdown');
+    };
+
+    check('', 'ashrain', 'ashrain');
+    check('?turret=ridgebreaker', 'ridgebreaker', 'ashrain');
+    check('?tide=10&turret=ridgebreaker', 'ridgebreaker', 'ashrain');
+    check('?tide=10&turret=tidereel', 'tidereel', 'ashrain');
+  });
+
+  it('uses full IMPLEMENTED_UPGRADE_CARDS pool on fresh storage during ?tide=10 while keeping normal runs restricted to starter cards', () => {
+    const lockedMetaCardIds = [
+      'chassis-cold-bore-chamber',
+      'survival-recoil-bulwark',
+      'ballistics-shrapnel-deathburst',
+      'tide-glass-bounty',
+    ] as const;
+
+    // 1. Fresh storage with ?tide=10&turret=tidereel has full IMPLEMENTED_UPGRADE_CARDS eligibility
+    const devStorage = new Map<string, string>();
+    const devWin = createMockWindow('?seed=42&tide=10&turret=tidereel', devStorage);
+    (globalThis as unknown as { window: MockWindowEnv }).window = devWin;
+    const devScene = new AshtideScene();
+    devScene.create();
+
+    const devInternals = devScene as unknown as { sim: SimState };
+    const remainingDevChoices = rollUpgradeChoices(
+      devInternals.sim,
+      IMPLEMENTED_UPGRADE_CARDS.length,
+    );
+    const devEligibleUnion = new Set<string>([
+      ...devInternals.sim.appliedUpgrades.filter((id) => id in CARD_BY_ID),
+      ...remainingDevChoices.map((c) => c.id),
+    ]);
+    const expectedFullTidereelCards = IMPLEMENTED_UPGRADE_CARDS.filter(
+      (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel'),
+    );
+
+    expect(devEligibleUnion.size).toBe(expectedFullTidereelCards.length);
+    for (const lockedId of lockedMetaCardIds) {
+      expect(devEligibleUnion.has(lockedId), `dev ?tide=10 should include ${lockedId}`).toBe(true);
+    }
+    expect(devStorage.size).toBe(0);
+    devScene.events.emit('shutdown');
+
+    // 2. Fresh storage normal run keeps starter metaOptions.upgradeCards pool unchanged (locked cards excluded)
+    const normalStorage = new Map<string, string>();
+    const normalWin = createMockWindow('', normalStorage);
+    (globalThis as unknown as { window: MockWindowEnv }).window = normalWin;
+    const normalScene = new AshtideScene();
+    normalScene.create();
+
+    const normalInternals = normalScene as unknown as { sim: SimState };
+    const starterMetaCards = normalScene.getMetaStore().buildSimOptions().upgradeCards;
+    normalInternals.sim.tide = 10;
+    const normalChoices = rollUpgradeChoices(
+      normalInternals.sim,
+      IMPLEMENTED_UPGRADE_CARDS.length,
+    );
+    const normalPoolIds = new Set(normalChoices.map((c) => c.id));
+    for (const lockedId of lockedMetaCardIds) {
+      expect(normalPoolIds.has(lockedId), `normal run must keep ${lockedId} locked`).toBe(false);
+    }
+    expect(countEligibleUpgrades(normalInternals.sim)).toBe(
+      starterMetaCards.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'))
+        .length,
+    );
     normalScene.events.emit('shutdown');
   });
 });
