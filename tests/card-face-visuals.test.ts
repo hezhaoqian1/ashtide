@@ -1,0 +1,1668 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  ARCHETYPE_VISUAL_STYLES,
+  CARD_SURFACE_COLORS,
+  RARITY_VISUAL_STYLES,
+  RELIC_FRAME_GOLD_HEX,
+  VISUAL_CARD_ARCHETYPES,
+  VISUAL_CARD_RARITIES,
+  computeContrastRatio,
+  computeRelativeLuminance,
+  drawArcChainBolt,
+  drawArchetypeVectorIcon,
+  drawAsherExpansionMarkers,
+  drawConcussionShockRing,
+  drawEmberDetonationBurst,
+  drawGuardrailBankshotSpark,
+  drawUpgradeCardChrome,
+  drawWorldDeployable,
+  fillPolyDisk,
+  getArchetypeVisualStyle,
+  getRarityVisualStyle,
+  strokePolyArc,
+  strokePolyRing,
+  type ClipBoundsRect,
+  type ProceduralGraphicsLike,
+  type UpgradeCardChromeParams,
+  type VisualCardArchetype,
+  type VisualCardRarity,
+  type WorldDeployableDrawInput,
+} from '../src/render/cardFaceVisuals.ts';
+
+interface RecordedVertex {
+  readonly x: number;
+  readonly y: number;
+}
+
+interface RecordedDrawOp {
+  readonly kind: 'fillPath' | 'strokePath' | 'fillRect' | 'fillTriangle';
+  readonly color: number;
+  readonly alpha: number;
+  readonly lineWidth: number;
+  readonly vertices: readonly RecordedVertex[];
+}
+
+class RecordingMockGraphics implements ProceduralGraphicsLike {
+  private fillColor = 0xffffff;
+  private fillAlpha = 1;
+  private lineColor = 0xffffff;
+  private lineAlpha = 1;
+  private lineWidth = 1;
+  private currentPath: RecordedVertex[] = [];
+
+  readonly ops: RecordedDrawOp[] = [];
+  readonly allVertices: RecordedVertex[] = [];
+  styleAndPathCalls = 0;
+
+  fillTriangle?: (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ) => unknown;
+
+  constructor(enableFastTriangle = true) {
+    if (enableFastTriangle) {
+      this.fillTriangle = (x0, y0, x1, y1, x2, y2) => {
+        const verts: RecordedVertex[] = [
+          { x: x0, y: y0 },
+          { x: x1, y: y1 },
+          { x: x2, y: y2 },
+        ];
+        this.allVertices.push(...verts);
+        this.ops.push({
+          kind: 'fillTriangle',
+          color: this.fillColor,
+          alpha: this.fillAlpha,
+          lineWidth: 0,
+          vertices: verts,
+        });
+        return this;
+      };
+    }
+  }
+
+  fillStyle(color: number, alpha = 1): this {
+    this.styleAndPathCalls += 1;
+    this.fillColor = color;
+    this.fillAlpha = alpha;
+    return this;
+  }
+
+  lineStyle(lineWidth: number, color: number, alpha = 1): this {
+    this.styleAndPathCalls += 1;
+    this.lineWidth = lineWidth;
+    this.lineColor = color;
+    this.lineAlpha = alpha;
+    return this;
+  }
+
+  beginPath(): this {
+    this.styleAndPathCalls += 1;
+    this.currentPath = [];
+    return this;
+  }
+
+  moveTo(x: number, y: number): this {
+    const pt = { x, y };
+    this.currentPath.push(pt);
+    this.allVertices.push(pt);
+    return this;
+  }
+
+  lineTo(x: number, y: number): this {
+    const pt = { x, y };
+    this.currentPath.push(pt);
+    this.allVertices.push(pt);
+    return this;
+  }
+
+  closePath(): this {
+    return this;
+  }
+
+  fillPath(): this {
+    this.ops.push({
+      kind: 'fillPath',
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+      lineWidth: 0,
+      vertices: [...this.currentPath],
+    });
+    return this;
+  }
+
+  strokePath(): this {
+    this.ops.push({
+      kind: 'strokePath',
+      color: this.lineColor,
+      alpha: this.lineAlpha,
+      lineWidth: this.lineWidth,
+      vertices: [...this.currentPath],
+    });
+    return this;
+  }
+
+  fillRect(x: number, y: number, width: number, height: number): this {
+    const verts: RecordedVertex[] = [
+      { x, y },
+      { x: x + width, y },
+      { x: x + width, y: y + height },
+      { x, y: y + height },
+    ];
+    this.allVertices.push(...verts);
+    this.ops.push({
+      kind: 'fillRect',
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+      lineWidth: 0,
+      vertices: verts,
+    });
+    return this;
+  }
+}
+
+function parseCssHex(css: string): number {
+  expect(css).toMatch(/^#[0-9A-Fa-f]{6}$/);
+  return Number.parseInt(css.slice(1), 16);
+}
+
+function assertAllVerticesFinite(g: RecordingMockGraphics): void {
+  for (const v of g.allVertices) {
+    expect(Number.isFinite(v.x)).toBe(true);
+    expect(Number.isFinite(v.y)).toBe(true);
+  }
+  for (const op of g.ops) {
+    expect(Number.isFinite(op.color)).toBe(true);
+    expect(Number.isFinite(op.alpha)).toBe(true);
+    expect(Number.isFinite(op.lineWidth)).toBe(true);
+    expect(op.alpha).toBeGreaterThanOrEqual(0);
+    expect(op.alpha).toBeLessThanOrEqual(1.0001);
+  }
+}
+
+function assertVerticesInsideBounds(
+  g: RecordingMockGraphics,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  eps = 1e-6,
+): void {
+  assertAllVerticesFinite(g);
+  for (const v of g.allVertices) {
+    expect(v.x).toBeGreaterThanOrEqual(minX - eps);
+    expect(v.x).toBeLessThanOrEqual(maxX + eps);
+    expect(v.y).toBeGreaterThanOrEqual(minY - eps);
+    expect(v.y).toBeLessThanOrEqual(maxY + eps);
+  }
+}
+
+function measureEffectiveBrightness(g: RecordingMockGraphics): {
+  readonly weightedSum: number;
+  readonly peakEffectiveLum: number;
+  readonly peakColorLum: number;
+} {
+  let weightedSum = 0;
+  let peakEffectiveLum = 0;
+  let peakColorLum = 0;
+  for (const op of g.ops) {
+    const lum = computeRelativeLuminance(op.color);
+    const eff = lum * op.alpha;
+    weightedSum += eff;
+    if (eff > peakEffectiveLum) {
+      peakEffectiveLum = eff;
+    }
+    if (lum > peakColorLum) {
+      peakColorLum = lum;
+    }
+  }
+  return { weightedSum, peakEffectiveLum, peakColorLum };
+}
+
+interface BoundingBox {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+function getOpBounds(op: RecordedDrawOp): BoundingBox {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const v of op.vertices) {
+    if (v.x < minX) minX = v.x;
+    if (v.x > maxX) maxX = v.x;
+    if (v.y < minY) minY = v.y;
+    if (v.y > maxY) maxY = v.y;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function mergeBounds(ops: readonly RecordedDrawOp[]): BoundingBox {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const op of ops) {
+    const b = getOpBounds(op);
+    if (b.minX < minX) minX = b.minX;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function computeTotalFillArea(ops: readonly RecordedDrawOp[]): number {
+  let area = 0;
+  for (const op of ops) {
+    if (op.kind === 'strokePath' || op.vertices.length < 3) {
+      continue;
+    }
+    let signed = 0;
+    const n = op.vertices.length;
+    for (let i = 0; i < n; i += 1) {
+      const a = op.vertices[i]!;
+      const b = op.vertices[(i + 1) % n]!;
+      signed += a.x * b.y - b.x * a.y;
+    }
+    area += Math.abs(signed) * 0.5;
+  }
+  return area;
+}
+
+const FLASH_LEVELS: ReadonlyArray<{
+  readonly label: string;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+}> = [
+  { label: '0% (Flash-OFF)', flashEnabled: false, flashIntensity: 0 },
+  { label: '5%', flashEnabled: true, flashIntensity: 0.05 },
+  { label: '25%', flashEnabled: true, flashIntensity: 0.25 },
+  { label: '50%', flashEnabled: true, flashIntensity: 0.5 },
+  { label: '100%', flashEnabled: true, flashIntensity: 1.0 },
+];
+
+const HIGHWAY_CLIP_BOUNDS: ClipBoundsRect = {
+  minX: 50,
+  maxX: 490,
+  minY: 74,
+  maxY: 820,
+};
+
+// ---------------------------------------------------------------------------
+// 1. WCAG 2.1 Contrast & Style Lookup Integrity
+// ---------------------------------------------------------------------------
+
+describe('WCAG 2.1 contrast & visual style lookup', () => {
+  it('computes WCAG 2.1 relative luminance and contrast ratio accurately', () => {
+    expect(computeRelativeLuminance(0x000000)).toBeCloseTo(0, 6);
+    expect(computeRelativeLuminance(0xffffff)).toBeCloseTo(1, 6);
+    expect(computeContrastRatio(0xffffff, 0x000000)).toBeCloseTo(21, 5);
+    expect(computeContrastRatio(0x000000, 0xffffff)).toBeCloseTo(21, 5);
+    expect(computeContrastRatio(0x14171d, 0x14171d)).toBeCloseTo(1, 5);
+    expect(computeRelativeLuminance(Number.NaN)).toBe(0);
+  });
+
+  it('meets WCAG 2.1 AAA (>= 7.5:1) text and >= 4.0:1 border contrast across all 6 archetypes', () => {
+    expect(Object.isFrozen(ARCHETYPE_VISUAL_STYLES)).toBe(true);
+    expect(Object.isFrozen(CARD_SURFACE_COLORS)).toBe(true);
+    expect(VISUAL_CARD_ARCHETYPES).toHaveLength(6);
+
+    const expectedArchetypes: Record<
+      VisualCardArchetype,
+      { label: string; borderHex: number; textCss: string; badgeBgHex: number }
+    > = {
+      thermal: { label: '控温', borderHex: 0xdb7e2e, textCss: '#F5B16A', badgeBgHex: 0x2b1c12 },
+      pierce: { label: '穿透', borderHex: 0x569bc2, textCss: '#90CBEB', badgeBgHex: 0x13222a },
+      blast: { label: '爆炸', borderHex: 0xd1545c, textCss: '#F5959B', badgeBgHex: 0x2a1618 },
+      chain: { label: '连锁', borderHex: 0xb9a83a, textCss: '#E3D474', badgeBgHex: 0x262111 },
+      shield: { label: '护盾', borderHex: 0x4fa384, textCss: '#87D4B6', badgeBgHex: 0x13241e },
+      summon: { label: '召唤', borderHex: 0x967db8, textCss: '#C6B1E3', badgeBgHex: 0x221b2b },
+    };
+
+    for (const id of VISUAL_CARD_ARCHETYPES) {
+      const style = getArchetypeVisualStyle(id);
+      const expected = expectedArchetypes[id];
+      expect(Object.isFrozen(style)).toBe(true);
+      expect(style.id).toBe(id);
+      expect(style.label).toBe(expected.label);
+      expect(style.borderHex).toBe(expected.borderHex);
+      expect(parseCssHex(style.borderCss)).toBe(expected.borderHex);
+      expect(style.textCss).toBe(expected.textCss);
+      expect(style.badgeBgHex).toBe(expected.badgeBgHex);
+
+      const textHex = parseCssHex(style.textCss);
+      // Text contrast vs #14171D and #1B1F27 must be >= 7.5:1
+      expect(computeContrastRatio(textHex, CARD_SURFACE_COLORS.base)).toBeGreaterThanOrEqual(7.5);
+      expect(computeContrastRatio(textHex, CARD_SURFACE_COLORS.elevated)).toBeGreaterThanOrEqual(7.5);
+      // Badge text contrast vs own badgeBgHex must be >= 7.5:1
+      expect(computeContrastRatio(textHex, style.badgeBgHex)).toBeGreaterThanOrEqual(7.5);
+      // Border/icon contrast vs #14171D and #1B1F27 must be >= 4.0:1
+      expect(computeContrastRatio(style.borderHex, CARD_SURFACE_COLORS.base)).toBeGreaterThanOrEqual(4.0);
+      expect(computeContrastRatio(style.borderHex, CARD_SURFACE_COLORS.elevated)).toBeGreaterThanOrEqual(4.0);
+    }
+  });
+
+  it('meets rarity contrast and forged-gold relic frame >= 8.0:1 specifications', () => {
+    expect(Object.isFrozen(RARITY_VISUAL_STYLES)).toBe(true);
+    expect(VISUAL_CARD_RARITIES).toEqual(['common', 'rare', 'relic']);
+
+    const common = getRarityVisualStyle('common');
+    const rare = getRarityVisualStyle('rare');
+    const relic = getRarityVisualStyle('relic');
+
+    expect(common.label).toBe('制式');
+    expect(common.pipLabel).toBe('制式 ◆');
+    expect(common.frameHex).toBeNull();
+    expect(common.borderWidth).toBe(1.5);
+    expect(common.hasInnerFrame).toBe(false);
+    expect(common.hasCornerBrackets).toBe(false);
+    expect(common.hasTopCrest).toBe(false);
+
+    expect(rare.label).toBe('精铸');
+    expect(rare.pipLabel).toBe('精铸 ◆◆');
+    expect(rare.frameHex).toBeNull();
+    expect(rare.borderWidth).toBe(2.0);
+    expect(rare.hasInnerFrame).toBe(true);
+    expect(rare.hasCornerBrackets).toBe(true);
+    expect(rare.hasTopCrest).toBe(false);
+
+    expect(relic.label).toBe('遗物');
+    expect(relic.pipLabel).toBe('遗物 ◆◆◆');
+    expect(relic.frameHex).toBe(RELIC_FRAME_GOLD_HEX);
+    expect(relic.frameHex).toBe(0xd9b25f);
+    expect(relic.borderWidth).toBe(2.5);
+    expect(relic.hasInnerFrame).toBe(true);
+    expect(relic.hasCornerBrackets).toBe(true);
+    expect(relic.hasTopCrest).toBe(true);
+
+    // Forged gold relic frame contrast >= 8.0:1 against both card bases
+    expect(computeContrastRatio(RELIC_FRAME_GOLD_HEX, CARD_SURFACE_COLORS.base)).toBeGreaterThanOrEqual(8.0);
+    expect(computeContrastRatio(RELIC_FRAME_GOLD_HEX, CARD_SURFACE_COLORS.elevated)).toBeGreaterThanOrEqual(8.0);
+
+    for (const id of VISUAL_CARD_RARITIES) {
+      const rStyle = getRarityVisualStyle(id);
+      const textHex = parseCssHex(rStyle.textCss);
+      expect(computeContrastRatio(textHex, rStyle.badgeBgHex)).toBeGreaterThanOrEqual(7.5);
+      expect(computeContrastRatio(textHex, CARD_SURFACE_COLORS.base)).toBeGreaterThanOrEqual(7.5);
+    }
+
+    // Prototype/unknown runtime values safely fall back rather than leaking Object.prototype
+    expect(getArchetypeVisualStyle('toString' as VisualCardArchetype).id).toBe('pierce');
+    expect(getRarityVisualStyle('constructor' as VisualCardRarity).id).toBe('common');
+  });
+
+  it('keeps common blended brushed-steel outer frames >= 4.6:1 against #14171D across all 6 archetypes', () => {
+    for (const archetype of VISUAL_CARD_ARCHETYPES) {
+      const g = new RecordingMockGraphics(true);
+      drawUpgradeCardChrome(g, {
+        x: 48,
+        y: 216,
+        w: 444,
+        h: 164,
+        chamfer: 10,
+        archetype,
+        rarity: 'common',
+        isHovered: false,
+        isFieldTuning: false,
+        hasSynergy: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+      });
+      const outerFrame = g.ops.find((op) => op.kind === 'strokePath' && op.lineWidth === 1.5);
+      expect(outerFrame).toBeDefined();
+      expect(computeContrastRatio(outerFrame!.color, CARD_SURFACE_COLORS.base)).toBeGreaterThanOrEqual(4.6);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. Six Archetype Procedural Vector Icons & Three Rarity Card Chrome Tiers
+// ---------------------------------------------------------------------------
+
+describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
+  it('draws all 6 archetype icons strictly inside [cx - size/2 - 1, cx + size/2 + 1] with zero NaN', () => {
+    const fingerprints = new Set<string>();
+
+    for (const size of [16, 24, 36]) {
+      const cx = 142.5;
+      const cy = 268.25;
+      for (const archetype of VISUAL_CARD_ARCHETYPES) {
+        const g = new RecordingMockGraphics(true);
+        const style = getArchetypeVisualStyle(archetype);
+        drawArchetypeVectorIcon(g, archetype, cx, cy, size, style.borderHex);
+
+        expect(g.ops.length).toBeGreaterThanOrEqual(3);
+        expect(g.allVertices.length).toBeGreaterThanOrEqual(8);
+        assertVerticesInsideBounds(
+          g,
+          cx - size / 2 - 1,
+          cx + size / 2 + 1,
+          cy - size / 2 - 1,
+          cy + size / 2 + 1,
+        );
+
+        if (size === 24) {
+          const fp = `${g.ops.length}:${g.allVertices.length}:${g.allVertices
+            .slice(0, 6)
+            .map((v) => `${Math.round(v.x * 10)},${Math.round(v.y * 10)}`)
+            .join('|')}`;
+          fingerprints.add(fp);
+        }
+      }
+    }
+
+    // All 6 archetype icons must have distinct geometric silhouettes
+    expect(fingerprints.size).toBe(6);
+  });
+
+  it('supports graphics surfaces without optional fillTriangle method and ignores degenerate sizes', () => {
+    for (const archetype of VISUAL_CARD_ARCHETYPES) {
+      const gFallback = new RecordingMockGraphics(false);
+      drawArchetypeVectorIcon(gFallback, archetype, 100, 100, 24, 0xdb7e2e);
+      expect(gFallback.ops.length).toBeGreaterThanOrEqual(3);
+      assertVerticesInsideBounds(gFallback, 87, 113, 87, 113);
+    }
+
+    const gDegenerate = new RecordingMockGraphics(true);
+    drawArchetypeVectorIcon(gDegenerate, 'thermal', 100, 100, 0, 0xdb7e2e);
+    drawArchetypeVectorIcon(gDegenerate, 'pierce', Number.NaN, 100, 24, 0x569bc2);
+    drawArchetypeVectorIcon(gDegenerate, 'blast', 100, Number.POSITIVE_INFINITY, 24, 0xd1545c);
+    expect(gDegenerate.ops.length).toBe(0);
+  });
+
+  it('produces strictly increasing geometric complexity from common < rare < relic across all 6 archetypes', () => {
+    const baseParams: Omit<UpgradeCardChromeParams, 'archetype' | 'rarity'> = {
+      x: 48,
+      y: 216,
+      w: 444,
+      h: 164,
+      chamfer: 10,
+      isHovered: false,
+      isFieldTuning: false,
+      hasSynergy: false,
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+    };
+
+    for (const archetype of VISUAL_CARD_ARCHETYPES) {
+      const metrics: Record<VisualCardRarity, { ops: number; verts: number }> = {
+        common: { ops: 0, verts: 0 },
+        rare: { ops: 0, verts: 0 },
+        relic: { ops: 0, verts: 0 },
+      };
+
+      for (const rarity of VISUAL_CARD_RARITIES) {
+        const g = new RecordingMockGraphics(true);
+        drawUpgradeCardChrome(g, { ...baseParams, archetype, rarity });
+        assertVerticesInsideBounds(
+          g,
+          baseParams.x - 0.5,
+          baseParams.x + baseParams.w + 0.5,
+          baseParams.y - 0.5,
+          baseParams.y + baseParams.h + 0.5,
+        );
+        metrics[rarity] = { ops: g.ops.length, verts: g.allVertices.length };
+      }
+
+      expect(metrics.common.ops).toBeLessThan(metrics.rare.ops);
+      expect(metrics.rare.ops).toBeLessThan(metrics.relic.ops);
+      expect(metrics.common.verts).toBeLessThan(metrics.rare.verts);
+      expect(metrics.rare.verts).toBeLessThan(metrics.relic.verts);
+    }
+  });
+
+  it('renders relic cards steady-state in Flash-OFF (zero flicker), caps watermark alpha <= 0.08, and supports Flash-ON', () => {
+    const relicBase: UpgradeCardChromeParams = {
+      x: 48,
+      y: 216,
+      w: 444,
+      h: 164,
+      chamfer: 10,
+      archetype: 'thermal',
+      rarity: 'relic',
+      isHovered: false,
+      isFieldTuning: false,
+      hasSynergy: true,
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+    };
+
+    const gOffA = new RecordingMockGraphics(true);
+    const gOffB = new RecordingMockGraphics(true);
+    drawUpgradeCardChrome(gOffA, { ...relicBase, visualTimeMs: 0 });
+    drawUpgradeCardChrome(gOffB, { ...relicBase, visualTimeMs: 637 });
+
+    // Flash-OFF must be 100% deterministic steady-state independent of visualTimeMs
+    expect(gOffA.ops).toEqual(gOffB.ops);
+
+    // Forged gold frame & archetype inlay must both be drawn
+    expect(gOffA.ops.some((op) => op.kind === 'strokePath' && op.color === RELIC_FRAME_GOLD_HEX)).toBe(true);
+    expect(
+      gOffA.ops.some(
+        (op) => op.kind === 'strokePath' && op.color === ARCHETYPE_VISUAL_STYLES.thermal.borderHex,
+      ),
+    ).toBe(true);
+
+    // Subtle furnace watermark operations must strictly respect alpha <= 0.08
+    const watermarkOps = gOffA.ops.filter(
+      (op) => op.color === RELIC_FRAME_GOLD_HEX && op.alpha <= 0.1,
+    );
+    expect(watermarkOps.length).toBeGreaterThanOrEqual(3);
+    for (const wm of watermarkOps) {
+      expect(wm.alpha).toBeLessThanOrEqual(0.08);
+    }
+
+    // Flash-ON adds subtle breathing sheen while staying bounded and monotonic across all 5 FLASH_LEVELS
+    const sheenAlphas: number[] = [];
+    const flashScores = FLASH_LEVELS.map((lvl) => {
+      const g = new RecordingMockGraphics(true);
+      drawUpgradeCardChrome(g, {
+        ...relicBase,
+        flashEnabled: lvl.flashEnabled,
+        flashIntensity: lvl.flashIntensity,
+        visualTimeMs: 294,
+      });
+      const sheen = g.ops.find((op) => op.color === CARD_SURFACE_COLORS.relicHighlightGold);
+      if (lvl.flashEnabled && lvl.flashIntensity > 0) {
+        expect(g.ops.length).toBeGreaterThan(gOffA.ops.length);
+        expect(sheen).toBeDefined();
+        sheenAlphas.push(sheen!.alpha);
+      } else {
+        expect(sheen).toBeUndefined();
+        sheenAlphas.push(0);
+      }
+      return measureEffectiveBrightness(g);
+    });
+
+    for (let i = 1; i < FLASH_LEVELS.length; i += 1) {
+      expect(sheenAlphas[i]!).toBeGreaterThan(sheenAlphas[i - 1]!);
+      expect(flashScores[i]!.weightedSum).toBeGreaterThanOrEqual(flashScores[i - 1]!.weightedSum);
+      expect(flashScores[i]!.peakEffectiveLum).toBeGreaterThanOrEqual(
+        flashScores[i - 1]!.peakEffectiveLum,
+      );
+    }
+    expect(sheenAlphas[sheenAlphas.length - 1]!).toBeLessThanOrEqual(0.32);
+    expect(flashScores[flashScores.length - 1]!.weightedSum).toBeGreaterThan(
+      flashScores[0]!.weightedSum,
+    );
+  });
+
+  it('keeps top-right rarity pill strictly clear of common and relic top-right rivets on standard (h=164) and compact (h=144) cards', () => {
+    for (const h of [164, 144]) {
+      for (const chamfer of [10, 0]) {
+        for (const rarity of ['common', 'relic'] as const) {
+          for (const hasSynergy of [false, true]) {
+            const params: UpgradeCardChromeParams = {
+              x: 48,
+              y: 216,
+              w: 444,
+              h,
+              chamfer,
+              archetype: 'thermal',
+              rarity,
+              isHovered: false,
+              isFieldTuning: false,
+              hasSynergy,
+              flashEnabled: false,
+              flashIntensity: 0,
+              visualTimeMs: 0,
+            };
+            const g = new RecordingMockGraphics(true);
+            drawUpgradeCardChrome(g, params);
+
+            const headerLimitY = params.y + 40;
+            const topRightRivets = g.ops.filter((op) => {
+              if (op.kind !== 'fillRect') {
+                return false;
+              }
+              const b = getOpBounds(op);
+              return b.minX > params.x + params.w * 0.75 && b.maxY < params.y + 20;
+            });
+            expect(topRightRivets).toHaveLength(1);
+            const rivetBox = getOpBounds(topRightRivets[0]!);
+            const expectedRivetSize = rarity === 'common' ? 3.5 : 2.5;
+            expect(rivetBox.maxX - rivetBox.minX).toBeCloseTo(expectedRivetSize, 5);
+            expect(rivetBox.maxY - rivetBox.minY).toBeCloseTo(expectedRivetSize, 5);
+
+            // Top-right rivet must stay strictly inside the 45-deg top-right chamfer edge
+            const dyTop = rivetBox.minY - params.y;
+            const chamferLimitAtRivetTop =
+              dyTop < params.chamfer
+                ? params.x + params.w - params.chamfer + dyTop
+                : params.x + params.w;
+            expect(rivetBox.maxX).toBeLessThan(chamferLimitAtRivetTop);
+
+            const headerPillStrokes = g.ops
+              .filter((op) => {
+                if (op.kind !== 'strokePath' || Math.abs(op.lineWidth - 1.2) > 1e-6 || op.alpha < 0.5) {
+                  return false;
+                }
+                const b = getOpBounds(op);
+                return b.minX > params.x + params.w * 0.5 && b.maxY < headerLimitY;
+              })
+              .sort((a, b) => getOpBounds(a).maxX - getOpBounds(b).maxX);
+            expect(headerPillStrokes).toHaveLength(hasSynergy ? 2 : 1);
+
+            const rarityPillStroke = headerPillStrokes[headerPillStrokes.length - 1]!;
+            const rarityPillBox = getOpBounds(rarityPillStroke);
+            const rarityStyle = getRarityVisualStyle(rarity);
+            const rarityPillFills = g.ops.filter((op) => {
+              if (op.kind === 'strokePath' || op.color !== rarityStyle.badgeBgHex) {
+                return false;
+              }
+              const b = getOpBounds(op);
+              return b.minX > params.x + params.w * 0.65 && b.maxY < headerLimitY;
+            });
+            expect(rarityPillFills.length).toBeGreaterThan(0);
+            const rarityFillBox = mergeBounds(rarityPillFills);
+
+            // Strict positive gap between rarity pill right edge (fill, centerline, and stroked outer edge) and top-right rivet left edge
+            const pillStrokeRight = rarityPillBox.maxX + rarityPillStroke.lineWidth * 0.5;
+            expect(rivetBox.minX - rarityPillBox.maxX).toBeGreaterThan(0);
+            expect(rivetBox.minX - pillStrokeRight).toBeGreaterThan(0);
+            expect(rivetBox.minX - rarityFillBox.maxX).toBeGreaterThan(0);
+
+            // Relic top-right inner corner iron must also stay strictly clear of rarity pill outer stroked box
+            if (rarity === 'relic') {
+              const innerIronOp = g.ops.find(
+                (op) => op.kind === 'strokePath' && Math.abs(op.lineWidth - 1.3) < 1e-6,
+              );
+              expect(innerIronOp).toBeDefined();
+              const topRightInnerIronVerts = innerIronOp!.vertices.filter(
+                (v) => v.x > params.x + params.w * 0.75 && v.y < headerLimitY,
+              );
+              expect(topRightInnerIronVerts.length).toBeGreaterThanOrEqual(3);
+              const innerIronMinX = Math.min(...topRightInnerIronVerts.map((v) => v.x));
+              const innerIronLeftStroke = innerIronMinX - innerIronOp!.lineWidth * 0.5;
+              expect(innerIronLeftStroke - pillStrokeRight).toBeGreaterThan(0);
+            }
+
+            if (hasSynergy) {
+              const synPillBox = getOpBounds(headerPillStrokes[0]!);
+              expect(rarityPillBox.minX - synPillBox.maxX).toBeGreaterThan(0);
+            }
+          }
+        }
+      }
+    }
+
+    // Narrow and large-chamfer cards also maintain strict non-overlap between rarity pill and top-right rivet
+    for (const [w, h, chamfer] of [
+      [180, 144, 10],
+      [180, 80, 30],
+    ] as const) {
+      for (const rarity of ['common', 'relic'] as const) {
+        const params: UpgradeCardChromeParams = {
+          x: 48,
+          y: 216,
+          w,
+          h,
+          chamfer,
+          archetype: 'thermal',
+          rarity,
+          isHovered: false,
+          isFieldTuning: false,
+          hasSynergy: true,
+          flashEnabled: false,
+          flashIntensity: 0,
+          visualTimeMs: 0,
+        };
+        const g = new RecordingMockGraphics(true);
+        drawUpgradeCardChrome(g, params);
+        const topRightRivets = g.ops.filter((op) => {
+          if (op.kind !== 'fillRect') {
+            return false;
+          }
+          const b = getOpBounds(op);
+          return b.minX > params.x + params.w * 0.65 && b.maxY < params.y + 15;
+        });
+        expect(topRightRivets).toHaveLength(1);
+        const rivetBox = getOpBounds(topRightRivets[0]!);
+        const pillStrokes = g.ops.filter((op) => {
+          if (op.kind !== 'strokePath' || Math.abs(op.lineWidth - 1.2) > 1e-6 || op.alpha < 0.5) {
+            return false;
+          }
+          const b = getOpBounds(op);
+          return b.minX > params.x + params.w * 0.3 && b.maxY < params.y + 40;
+        });
+        for (const p of pillStrokes) {
+          const pb = getOpBounds(p);
+          expect(rivetBox.minX - (pb.maxX + p.lineWidth * 0.5)).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
+
+  it('distinguishes hovered, synergy, field-tuning states and safely skips degenerate dimensions', () => {
+    const base: UpgradeCardChromeParams = {
+      x: 48,
+      y: 216,
+      w: 444,
+      h: 144,
+      chamfer: 10,
+      archetype: 'shield',
+      rarity: 'rare',
+      isHovered: false,
+      isFieldTuning: false,
+      hasSynergy: false,
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+    };
+
+    const gIdle = new RecordingMockGraphics(true);
+    const gHover = new RecordingMockGraphics(true);
+    const gSyn = new RecordingMockGraphics(true);
+    const gTune = new RecordingMockGraphics(true);
+
+    drawUpgradeCardChrome(gIdle, base);
+    drawUpgradeCardChrome(gHover, { ...base, isHovered: true });
+    drawUpgradeCardChrome(gSyn, { ...base, hasSynergy: true });
+    drawUpgradeCardChrome(gTune, { ...base, isFieldTuning: true });
+
+    expect(gHover.ops[0]!.color).toBe(CARD_SURFACE_COLORS.hover);
+    expect(gHover.ops.some((op) => op.color === CARD_SURFACE_COLORS.hoverFrameGold)).toBe(true);
+    expect(gSyn.ops.length).toBeGreaterThan(gIdle.ops.length);
+    expect(gTune.ops[0]!.color).toBe(CARD_SURFACE_COLORS.fieldTuningBase);
+
+    const gBad = new RecordingMockGraphics(true);
+    drawUpgradeCardChrome(gBad, { ...base, w: 0 });
+    drawUpgradeCardChrome(gBad, { ...base, h: -10 });
+    expect(gBad.ops.length).toBe(0);
+
+    // Extreme chamfers (0 and oversized) stay strictly within card box across all rarities
+    for (const chamfer of [0, 99]) {
+      for (const rarity of VISUAL_CARD_RARITIES) {
+        const gChamfer = new RecordingMockGraphics(true);
+        drawUpgradeCardChrome(gChamfer, { ...base, chamfer, rarity });
+        assertVerticesInsideBounds(
+          gChamfer,
+          base.x - 0.5,
+          base.x + base.w + 0.5,
+          base.y - 0.5,
+          base.y + base.h + 0.5,
+        );
+      }
+    }
+
+    // flashEnabled=false overrides flashIntensity=1.0 to exact steady-state 0% output
+    const gDisabledWithHighIntensity = new RecordingMockGraphics(true);
+    const gEnabledZero = new RecordingMockGraphics(true);
+    drawUpgradeCardChrome(gDisabledWithHighIntensity, {
+      ...base,
+      rarity: 'relic',
+      flashEnabled: false,
+      flashIntensity: 1.0,
+      visualTimeMs: 412,
+    });
+    drawUpgradeCardChrome(gEnabledZero, {
+      ...base,
+      rarity: 'relic',
+      flashEnabled: true,
+      flashIntensity: 0,
+      visualTimeMs: 999,
+    });
+    expect(gDisabledWithHighIntensity.ops).toEqual(gEnabledZero.ops);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. Batch 1 World Deployables, Deterministic Clipped Arc Bolts & Status Markers
+// ---------------------------------------------------------------------------
+
+describe('Batch 1 world deployables, arc chain bolts & expansion markers', () => {
+  it('draws shoulder_autocannon on left and right road shoulders aiming inward, toggles LED via actionCooldownTicks, and obeys 5-level Flash monotonicity', () => {
+    const leftDep: WorldDeployableDrawInput = {
+      kind: 'shoulder_autocannon',
+      x: 34,
+      y: 710,
+      radius: 16,
+      side: -1,
+      remainingTicks: -1,
+      maxTicks: -1,
+      relayCooldownTicks: 0,
+      actionCooldownTicks: 0,
+    };
+    const rightDep: WorldDeployableDrawInput = {
+      ...leftDep,
+      x: 506,
+      side: 1,
+      relayCooldownTicks: 0,
+      actionCooldownTicks: 12,
+    };
+
+    const gLeft = new RecordingMockGraphics(true);
+    const gRight = new RecordingMockGraphics(true);
+    drawWorldDeployable(gLeft, leftDep, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 });
+    drawWorldDeployable(gRight, rightDep, { flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 120 });
+
+    assertAllVerticesFinite(gLeft);
+    assertAllVerticesFinite(gRight);
+    expect(gLeft.ops.length).toBeGreaterThanOrEqual(8);
+    expect(gRight.ops.length).toBeGreaterThanOrEqual(8);
+
+    // Left autocannon barrels extend rightward (+x) toward road; right barrels extend leftward (-x)
+    const leftMaxX = Math.max(...gLeft.allVertices.map((v) => v.x));
+    const rightMinX = Math.min(...gRight.allVertices.map((v) => v.x));
+    expect(leftMaxX).toBeGreaterThan(leftDep.x + leftDep.radius * 0.7);
+    expect(rightMinX).toBeLessThan(rightDep.x - rightDep.radius * 0.7);
+
+    // LED switches between copper-green (actionCooldownTicks=0) and amber (actionCooldownTicks=12) even when relayCooldownTicks=0
+    const gReady = new RecordingMockGraphics(true);
+    const gCycling = new RecordingMockGraphics(true);
+    const gActionOverridesRelay = new RecordingMockGraphics(true);
+    const gFallbackRelay = new RecordingMockGraphics(true);
+    drawWorldDeployable(
+      gReady,
+      { ...leftDep, relayCooldownTicks: 0, actionCooldownTicks: 0 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    drawWorldDeployable(
+      gCycling,
+      { ...leftDep, relayCooldownTicks: 0, actionCooldownTicks: 12 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    drawWorldDeployable(
+      gActionOverridesRelay,
+      { ...leftDep, relayCooldownTicks: 12, actionCooldownTicks: 0 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    drawWorldDeployable(
+      gFallbackRelay,
+      {
+        kind: 'shoulder_autocannon',
+        x: 34,
+        y: 710,
+        radius: 16,
+        side: -1,
+        remainingTicks: -1,
+        maxTicks: -1,
+        relayCooldownTicks: 10,
+      },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+
+    expect(gReady.ops.some((op) => op.color === 0x4fa384)).toBe(true);
+    expect(gReady.ops.some((op) => op.color === 0xdb7e2e)).toBe(false);
+    expect(gCycling.ops.some((op) => op.color === 0xdb7e2e)).toBe(true);
+    expect(gCycling.ops.some((op) => op.color === 0x4fa384)).toBe(false);
+    expect(gActionOverridesRelay.ops.some((op) => op.color === 0x4fa384)).toBe(true);
+    expect(gActionOverridesRelay.ops.some((op) => op.color === 0xdb7e2e)).toBe(false);
+    expect(gFallbackRelay.ops.some((op) => op.color === 0xdb7e2e)).toBe(true);
+    expect(gFallbackRelay.ops.some((op) => op.color === 0x4fa384)).toBe(false);
+
+    // Negative actionCooldownTicks reads as ready (green); NaN degrades safely to cycling (amber) with finite vertices
+    const gNegativeCd = new RecordingMockGraphics(true);
+    const gNanCd = new RecordingMockGraphics(true);
+    drawWorldDeployable(
+      gNegativeCd,
+      { ...leftDep, relayCooldownTicks: 8, actionCooldownTicks: -2 },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    drawWorldDeployable(
+      gNanCd,
+      { ...leftDep, relayCooldownTicks: 0, actionCooldownTicks: Number.NaN },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    assertAllVerticesFinite(gNegativeCd);
+    assertAllVerticesFinite(gNanCd);
+    expect(gNegativeCd.ops.some((op) => op.color === 0x4fa384)).toBe(true);
+    expect(gNanCd.ops.some((op) => op.color === 0xdb7e2e)).toBe(true);
+
+    // Steady-state in Flash-OFF independent of visualTimeMs
+    const gLeftLater = new RecordingMockGraphics(true);
+    drawWorldDeployable(gLeftLater, leftDep, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 777,
+    });
+    expect(gLeft.ops).toEqual(gLeftLater.ops);
+
+    // Monotonic brightness progression across 0% <= 5% <= 25% <= 50% <= 100% for both ready and cycling states
+    for (const actionCooldownTicks of [0, 12]) {
+      const scores = FLASH_LEVELS.map((lvl) => {
+        const g = new RecordingMockGraphics(true);
+        drawWorldDeployable(
+          g,
+          { ...leftDep, actionCooldownTicks },
+          {
+            flashEnabled: lvl.flashEnabled,
+            flashIntensity: lvl.flashIntensity,
+            visualTimeMs: 200,
+          },
+        );
+        assertAllVerticesFinite(g);
+        return measureEffectiveBrightness(g);
+      });
+      expect(scores[0]!.peakColorLum).toBeLessThan(0.55);
+      for (let i = 1; i < scores.length; i += 1) {
+        expect(scores[i]!.weightedSum).toBeGreaterThanOrEqual(scores[i - 1]!.weightedSum);
+        expect(scores[i]!.peakEffectiveLum).toBeGreaterThanOrEqual(scores[i - 1]!.peakEffectiveLum);
+        expect(scores[i]!.peakColorLum).toBeGreaterThanOrEqual(scores[i - 1]!.peakColorLum);
+      }
+      expect(scores[scores.length - 1]!.weightedSum).toBeGreaterThan(scores[0]!.weightedSum);
+    }
+  });
+
+  it('draws arc_pylon across full life, low life, and relay cooldown with Flash-OFF monotonicity', () => {
+    const fullReady: WorldDeployableDrawInput = {
+      kind: 'arc_pylon',
+      x: 270,
+      y: 420,
+      radius: 18,
+      side: 0,
+      remainingTicks: 960,
+      maxTicks: 960,
+      relayCooldownTicks: 0,
+    };
+    const lowCooling: WorldDeployableDrawInput = {
+      ...fullReady,
+      remainingTicks: 120,
+      relayCooldownTicks: 18,
+    };
+
+    const gFullOffA = new RecordingMockGraphics(true);
+    const gFullOffB = new RecordingMockGraphics(true);
+    drawWorldDeployable(gFullOffA, fullReady, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 });
+    drawWorldDeployable(gFullOffB, fullReady, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 777 });
+    assertAllVerticesFinite(gFullOffA);
+    // Steady-state in Flash-OFF
+    expect(gFullOffA.ops).toEqual(gFullOffB.ops);
+
+    // Low remaining life uses warning crimson arc; active cooldown adds cool slate cooldown ring
+    const gLowCool = new RecordingMockGraphics(true);
+    drawWorldDeployable(gLowCool, lowCooling, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 100 });
+    assertAllVerticesFinite(gLowCool);
+    expect(gLowCool.ops.some((op) => op.color === 0xd1545c)).toBe(true);
+    expect(gLowCool.ops.some((op) => op.color === 0x569bc2)).toBe(true);
+
+    // Monotonic brightness progression across 0% <= 5% <= 25% <= 50% <= 100%
+    const scores = FLASH_LEVELS.map((lvl) => {
+      const g = new RecordingMockGraphics(true);
+      drawWorldDeployable(g, fullReady, {
+        flashEnabled: lvl.flashEnabled,
+        flashIntensity: lvl.flashIntensity,
+        visualTimeMs: 200,
+      });
+      return measureEffectiveBrightness(g);
+    });
+    for (let i = 1; i < scores.length; i += 1) {
+      expect(scores[i]!.weightedSum).toBeGreaterThanOrEqual(scores[i - 1]!.weightedSum);
+      expect(scores[i]!.peakEffectiveLum).toBeGreaterThanOrEqual(scores[i - 1]!.peakEffectiveLum);
+    }
+
+    // Unknown deployable kind degrades gracefully
+    const gFallback = new RecordingMockGraphics(true);
+    drawWorldDeployable(
+      gFallback,
+      { ...fullReady, kind: 'future_slag_stake' },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    assertAllVerticesFinite(gFallback);
+    expect(gFallback.ops.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('draws drawArcChainBolt deterministically by seed and strictly clamps all vertices inside clipBounds', () => {
+    const optsBase = {
+      viaPylon: false,
+      alpha: 0.9,
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      seed: 42019,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    };
+
+    const gA = new RecordingMockGraphics(true);
+    const gB = new RecordingMockGraphics(true);
+    const gDiffSeed = new RecordingMockGraphics(true);
+
+    drawArcChainBolt(gA, 120, 300, 380, 520, optsBase);
+    drawArcChainBolt(gB, 120, 300, 380, 520, optsBase);
+    drawArcChainBolt(gDiffSeed, 120, 300, 380, 520, { ...optsBase, seed: 99123 });
+
+    expect(gA.ops.length).toBeGreaterThanOrEqual(4);
+    expect(gA.ops).toEqual(gB.ops);
+    expect(gA.allVertices).not.toEqual(gDiffSeed.allVertices);
+
+    // Aggressive guardrail-crossing and edge-hugging cases must NEVER overflow clipBounds
+    const clipCases: ReadonlyArray<readonly [number, number, number, number, boolean]> = [
+      [10, 400, 260, 420, false], // Crosses left guardrail x=50
+      [300, 350, 535, 380, true], // Crosses right guardrail x=490
+      [200, 10, 220, 300, false], // Crosses top engage line y=74
+      [250, 650, 270, 910, true], // Crosses bottom clip line y=820
+      [52, 200, 52, 600, true], // Hugging left guardrail where lateral jitter tries to bulge left
+      [488, 180, 488, 620, true], // Hugging right guardrail where lateral jitter tries to bulge right
+      [0, 0, 540, 960, false], // Corner-to-corner diagonal crossing all bounds
+      [260, 400, 260, 400, true], // Degenerate zero-length discharge inside bounds
+    ];
+
+    for (let idx = 0; idx < clipCases.length; idx += 1) {
+      const [x0, y0, x1, y1, viaPylon] = clipCases[idx]!;
+      const gClip = new RecordingMockGraphics(true);
+      drawArcChainBolt(gClip, x0, y0, x1, y1, {
+        viaPylon,
+        alpha: 1,
+        flashEnabled: true,
+        flashIntensity: 1,
+        seed: 1000 + idx * 31,
+        clipBounds: HIGHWAY_CLIP_BOUNDS,
+      });
+      expect(gClip.ops.length).toBeGreaterThanOrEqual(1);
+      assertVerticesInsideBounds(
+        gClip,
+        HIGHWAY_CLIP_BOUNDS.minX,
+        HIGHWAY_CLIP_BOUNDS.maxX,
+        HIGHWAY_CLIP_BOUNDS.minY,
+        HIGHWAY_CLIP_BOUNDS.maxY,
+      );
+    }
+
+    // Wholly outside clipBounds produces zero draw operations
+    const gOutside = new RecordingMockGraphics(true);
+    drawArcChainBolt(gOutside, 5, 100, 30, 500, {
+      ...optsBase,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gOutside.ops.length).toBe(0);
+
+    // Edge cases: inverted bounds, unclipped, alpha<=0, alpha>1, NaN seed
+    const gInverted = new RecordingMockGraphics(true);
+    drawArcChainBolt(gInverted, 10, 400, 520, 400, {
+      ...optsBase,
+      alpha: 2.5,
+      seed: Number.NaN,
+      clipBounds: { minX: 490, maxX: 50, minY: 820, maxY: 74 },
+    });
+    expect(gInverted.ops.length).toBeGreaterThan(0);
+    assertVerticesInsideBounds(gInverted, 50, 490, 74, 820);
+
+    const gUnclipped = new RecordingMockGraphics(false);
+    drawArcChainBolt(gUnclipped, 100, 200, 300, 400, {
+      viaPylon: true,
+      alpha: 0.8,
+      flashEnabled: false,
+      flashIntensity: 1,
+      seed: -42,
+    });
+    assertAllVerticesFinite(gUnclipped);
+    expect(gUnclipped.ops.length).toBeGreaterThan(0);
+
+    const gZeroAlpha = new RecordingMockGraphics(true);
+    drawArcChainBolt(gZeroAlpha, 100, 200, 300, 400, { ...optsBase, alpha: 0 });
+    expect(gZeroAlpha.ops.length).toBe(0);
+  });
+
+  it('enforces 0% <= 5% <= 25% <= 50% <= 100% flash brightness monotonicity with zero Flash-OFF high-white spikes', () => {
+    for (const viaPylon of [false, true]) {
+      const results = FLASH_LEVELS.map((lvl) => {
+        const g = new RecordingMockGraphics(true);
+        drawArcChainBolt(g, 110, 280, 410, 520, {
+          viaPylon,
+          alpha: 0.92,
+          flashEnabled: lvl.flashEnabled,
+          flashIntensity: lvl.flashIntensity,
+          seed: 777,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+        });
+        assertAllVerticesFinite(g);
+        return measureEffectiveBrightness(g);
+      });
+
+      // Flash-OFF must never contain a blinding near-white spike (lum < 0.55)
+      expect(results[0]!.peakColorLum).toBeLessThan(0.55);
+
+      for (let i = 1; i < results.length; i += 1) {
+        expect(results[i]!.weightedSum).toBeGreaterThanOrEqual(results[i - 1]!.weightedSum);
+        expect(results[i]!.peakEffectiveLum).toBeGreaterThanOrEqual(results[i - 1]!.peakEffectiveLum);
+        expect(results[i]!.peakColorLum).toBeGreaterThanOrEqual(results[i - 1]!.peakColorLum);
+      }
+      // 100% must be meaningfully brighter than 0%
+      expect(results[results.length - 1]!.weightedSum).toBeGreaterThan(results[0]!.weightedSum);
+    }
+  });
+
+  it('draws drawAsherExpansionMarkers for 0/1/4 ember charges, rupture, and arc anchor without occluding overhead HP bar', () => {
+    const cx = 270;
+    const cy = 400;
+    const radius = 18;
+    const overheadHpBarBottomY = cy - radius - 12; // HP bar sits around y - radius - 15
+
+    // No active markers => 0 draw ops
+    const gNone = new RecordingMockGraphics(true);
+    drawAsherExpansionMarkers(
+      gNone,
+      cx,
+      cy,
+      radius,
+      { ruptureActive: false, emberCharges: 0, arcAnchorActive: false },
+      { flashEnabled: false, flashIntensity: 0 },
+    );
+    expect(gNone.ops.length).toBe(0);
+
+    // 1 vs 4 ember charges scale pip geometry cleanly; out-of-range clamped to [0, 4]
+    const gOne = new RecordingMockGraphics(true);
+    const gFour = new RecordingMockGraphics(true);
+    const gClamped = new RecordingMockGraphics(true);
+    drawAsherExpansionMarkers(
+      gOne,
+      cx,
+      cy,
+      radius,
+      { ruptureActive: false, emberCharges: 1, arcAnchorActive: false },
+      { flashEnabled: false, flashIntensity: 0 },
+    );
+    drawAsherExpansionMarkers(
+      gFour,
+      cx,
+      cy,
+      radius,
+      { ruptureActive: false, emberCharges: 4, arcAnchorActive: false },
+      { flashEnabled: false, flashIntensity: 0 },
+    );
+    drawAsherExpansionMarkers(
+      gClamped,
+      cx,
+      cy,
+      radius,
+      { ruptureActive: false, emberCharges: 99, arcAnchorActive: false },
+      { flashEnabled: false, flashIntensity: 0 },
+    );
+    expect(gOne.ops.length).toBeGreaterThan(0);
+    expect(gFour.ops.length).toBe(gOne.ops.length * 4);
+    expect(gClamped.ops.length).toBe(gFour.ops.length);
+
+    // Combined rupture + 4 ember mines + arc anchor: zero NaN and strictly clear of overhead HP bar
+    const gAll = new RecordingMockGraphics(true);
+    drawAsherExpansionMarkers(
+      gAll,
+      cx,
+      cy,
+      radius,
+      { ruptureActive: true, emberCharges: 4, arcAnchorActive: true },
+      { flashEnabled: true, flashIntensity: 0.5 },
+    );
+    assertAllVerticesFinite(gAll);
+    expect(gAll.ops.length).toBeGreaterThan(gFour.ops.length);
+    const topMostY = Math.min(...gAll.allVertices.map((v) => v.y));
+    expect(topMostY).toBeGreaterThan(overheadHpBarBottomY);
+
+    // Flash monotonicity for combined markers
+    const markerScores = FLASH_LEVELS.map((lvl) => {
+      const g = new RecordingMockGraphics(true);
+      drawAsherExpansionMarkers(
+        g,
+        cx,
+        cy,
+        radius,
+        { ruptureActive: true, emberCharges: 3, arcAnchorActive: true },
+        { flashEnabled: lvl.flashEnabled, flashIntensity: lvl.flashIntensity },
+      );
+      return measureEffectiveBrightness(g);
+    });
+    for (let i = 1; i < markerScores.length; i += 1) {
+      expect(markerScores[i]!.weightedSum).toBeGreaterThanOrEqual(markerScores[i - 1]!.weightedSum);
+    }
+  });
+
+  it('clips bankshot sparks, concussion rings, and ember detonation bursts strictly inside highway guardrails with monotonic flash levels', () => {
+    const fxCases: ReadonlyArray<(g: ProceduralGraphicsLike, flashEnabled: boolean, flashIntensity: number) => void> = [
+      (g, fe, fi) =>
+        drawGuardrailBankshotSpark(g, 50, 380, 'left', {
+          alpha: 0.9,
+          flashEnabled: fe,
+          flashIntensity: fi,
+          seed: 55,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+        }),
+      (g, fe, fi) =>
+        drawConcussionShockRing(g, 482, 410, 72, 0.45, {
+          flashEnabled: fe,
+          flashIntensity: fi,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+        }),
+      (g, fe, fi) =>
+        drawEmberDetonationBurst(g, 62, 795, 58, 4, 0.35, {
+          flashEnabled: fe,
+          flashIntensity: fi,
+          seed: 91,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+        }),
+    ];
+
+    for (const renderFx of fxCases) {
+      const scores = FLASH_LEVELS.map((lvl) => {
+        const g = new RecordingMockGraphics(true);
+        renderFx(g, lvl.flashEnabled, lvl.flashIntensity);
+        expect(g.ops.length).toBeGreaterThan(0);
+        assertVerticesInsideBounds(
+          g,
+          HIGHWAY_CLIP_BOUNDS.minX,
+          HIGHWAY_CLIP_BOUNDS.maxX,
+          HIGHWAY_CLIP_BOUNDS.minY,
+          HIGHWAY_CLIP_BOUNDS.maxY,
+        );
+        return measureEffectiveBrightness(g);
+      });
+      expect(scores[0]!.peakColorLum).toBeLessThan(0.55);
+      for (let i = 1; i < scores.length; i += 1) {
+        expect(scores[i]!.weightedSum).toBeGreaterThanOrEqual(scores[i - 1]!.weightedSum);
+      }
+    }
+
+    // Out-of-bounds bankshot spark origin must clip to 0 draw ops (and 0 redundant style/path commands) instead of clamping onto a clip corner
+    for (const fastTri of [true, false]) {
+      for (const [ox, oy, side] of [
+        [5, 10, 'left'],
+        [5, 10, 'right'],
+        [530, 880, 'right'],
+        [40, 380, 'right'],
+      ] as const) {
+        const gOutSpark = new RecordingMockGraphics(fastTri);
+        drawGuardrailBankshotSpark(gOutSpark, ox, oy, side, {
+          alpha: 0.9,
+          flashEnabled: true,
+          flashIntensity: 1,
+          seed: 55,
+          clipBounds: HIGHWAY_CLIP_BOUNDS,
+        });
+        expect(gOutSpark.ops.length).toBe(0);
+        expect(gOutSpark.allVertices.length).toBe(0);
+        expect(gOutSpark.styleAndPathCalls).toBe(0);
+      }
+    }
+
+    // Boundary-outward spark rays at x=50 spraying left must not emit degenerate zero-length strokePath segments
+    const gBoundaryOutward = new RecordingMockGraphics(true);
+    drawGuardrailBankshotSpark(gBoundaryOutward, 50, 380, 'right', {
+      alpha: 0.9,
+      flashEnabled: true,
+      flashIntensity: 1,
+      seed: 55,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gBoundaryOutward.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(0);
+
+    // Near-boundary outside origin spraying inward clips ray tails strictly inside highway bounds without drawing out-of-bounds core diamond
+    const gNearOutsideInward = new RecordingMockGraphics(true);
+    drawGuardrailBankshotSpark(gNearOutsideInward, 40, 380, 'left', {
+      alpha: 0.9,
+      flashEnabled: true,
+      flashIntensity: 1,
+      seed: 55,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gNearOutsideInward.ops.filter((op) => op.kind === 'strokePath')).toHaveLength(1);
+    expect(gNearOutsideInward.ops.filter((op) => op.kind === 'fillTriangle')).toHaveLength(0);
+    assertVerticesInsideBounds(
+      gNearOutsideInward,
+      HIGHWAY_CLIP_BOUNDS.minX,
+      HIGHWAY_CLIP_BOUNDS.maxX,
+      HIGHWAY_CLIP_BOUNDS.minY,
+      HIGHWAY_CLIP_BOUNDS.maxY,
+    );
+
+    // Legal right guardrail bankshot point x=490 draws normally inside highway bounds
+    const gRightSpark = new RecordingMockGraphics(true);
+    drawGuardrailBankshotSpark(gRightSpark, 490, 380, 'right', {
+      alpha: 0.9,
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      seed: 55,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gRightSpark.ops.length).toBeGreaterThan(0);
+    assertVerticesInsideBounds(
+      gRightSpark,
+      HIGHWAY_CLIP_BOUNDS.minX,
+      HIGHWAY_CLIP_BOUNDS.maxX,
+      HIGHWAY_CLIP_BOUNDS.minY,
+      HIGHWAY_CLIP_BOUNDS.maxY,
+    );
+
+    // Completed progress=1 bursts emit 0 ops; polygon primitives work with & without fillTriangle
+    const gDone = new RecordingMockGraphics(true);
+    drawConcussionShockRing(gDone, 270, 400, 60, 1.0, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawEmberDetonationBurst(gDone, 270, 400, 60, 2, 1.0, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      seed: 1,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gDone.ops.length).toBe(0);
+
+    for (const fastTri of [true, false]) {
+      const gPoly = new RecordingMockGraphics(fastTri);
+      gPoly.fillStyle(0xb9a83a, 0.9);
+      fillPolyDisk(gPoly, 200, 300, 16, 12);
+      gPoly.lineStyle(2, 0xe3d474, 0.9);
+      strokePolyRing(gPoly, 200, 300, 20, 16);
+      strokePolyArc(gPoly, 200, 300, 24, -Math.PI * 0.5, Math.PI * 0.5, 8);
+      assertVerticesInsideBounds(gPoly, 175, 225, 275, 325);
+      expect(gPoly.ops.length).toBeGreaterThanOrEqual(3);
+    }
+
+    // Zero-radius polygon helpers safely no-op
+    const gEmptyPoly = new RecordingMockGraphics(true);
+    fillPolyDisk(gEmptyPoly, 100, 100, 0, 8);
+    strokePolyRing(gEmptyPoly, 100, 100, -5, 8);
+    strokePolyArc(gEmptyPoly, 100, 100, 10, 0, 0, 8);
+    expect(gEmptyPoly.ops.length).toBe(0);
+  });
+
+  it('emits zero fillPath() calls across all exported draw routines when fillTriangle is available', () => {
+    const g = new RecordingMockGraphics(true);
+
+    g.fillStyle(0xb9a83a, 0.9);
+    for (const segs of [6, 8, 12, 16, 24]) {
+      fillPolyDisk(g, 200, 300, 14, segs);
+    }
+    g.lineStyle(1.5, 0xe3d474, 0.9);
+    strokePolyRing(g, 200, 300, 18, 12);
+    strokePolyArc(g, 200, 300, 22, -Math.PI * 0.5, Math.PI * 0.5, 8);
+
+    for (const archetype of VISUAL_CARD_ARCHETYPES) {
+      drawArchetypeVectorIcon(g, archetype, 120, 120, 24, getArchetypeVisualStyle(archetype).borderHex);
+      for (const rarity of VISUAL_CARD_RARITIES) {
+        drawUpgradeCardChrome(g, {
+          x: 48,
+          y: 216,
+          w: 444,
+          h: 164,
+          chamfer: 10,
+          archetype,
+          rarity,
+          isHovered: true,
+          isFieldTuning: false,
+          hasSynergy: true,
+          flashEnabled: true,
+          flashIntensity: 0.5,
+          visualTimeMs: 294,
+        });
+      }
+    }
+    // Cover chamfer=0, chamfer < stripeW (4), and headerCut >= headerH (chamfer=30, h=100)
+    for (const [h, chamfer] of [
+      [144, 0],
+      [144, 4],
+      [100, 30],
+    ] as const) {
+      drawUpgradeCardChrome(g, {
+        x: 48,
+        y: 216,
+        w: 444,
+        h,
+        chamfer,
+        archetype: 'summon',
+        rarity: 'relic',
+        isHovered: false,
+        isFieldTuning: true,
+        hasSynergy: true,
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+      });
+    }
+
+    drawWorldDeployable(
+      g,
+      {
+        kind: 'shoulder_autocannon',
+        x: 34,
+        y: 710,
+        radius: 16,
+        side: -1,
+        remainingTicks: -1,
+        maxTicks: -1,
+        relayCooldownTicks: 0,
+        actionCooldownTicks: 6,
+      },
+      { flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 100 },
+    );
+    drawWorldDeployable(
+      g,
+      {
+        kind: 'arc_pylon',
+        x: 270,
+        y: 420,
+        radius: 18,
+        side: 0,
+        remainingTicks: 480,
+        maxTicks: 960,
+        relayCooldownTicks: 0,
+      },
+      { flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 100 },
+    );
+    drawWorldDeployable(
+      g,
+      {
+        kind: 'fallback_deployable',
+        x: 270,
+        y: 420,
+        radius: 16,
+        side: 0,
+        remainingTicks: 100,
+        maxTicks: 100,
+        relayCooldownTicks: 0,
+      },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+
+    drawArcChainBolt(g, 110, 280, 410, 520, {
+      viaPylon: true,
+      alpha: 0.9,
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      seed: 42,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawArcChainBolt(g, 110, 280, 410, 520, {
+      viaPylon: false,
+      alpha: 0.9,
+      flashEnabled: false,
+      flashIntensity: 0,
+      seed: 42,
+    });
+    drawArcChainBolt(g, 260, 400, 260, 400, {
+      viaPylon: false,
+      alpha: 0.9,
+      flashEnabled: false,
+      flashIntensity: 0,
+      seed: 42,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawAsherExpansionMarkers(
+      g,
+      270,
+      400,
+      18,
+      { ruptureActive: true, emberCharges: 4, arcAnchorActive: true },
+      { flashEnabled: true, flashIntensity: 0.5 },
+    );
+    drawGuardrailBankshotSpark(g, 50, 380, 'left', {
+      alpha: 0.9,
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      seed: 55,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawGuardrailBankshotSpark(g, 50, 380, 'left', {
+      alpha: 0.9,
+      flashEnabled: false,
+      flashIntensity: 0,
+      seed: 55,
+    });
+    drawConcussionShockRing(g, 270, 400, 72, 0.4, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawConcussionShockRing(g, 270, 400, 72, 0.4, {
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    drawEmberDetonationBurst(g, 270, 400, 58, 4, 0.35, {
+      flashEnabled: true,
+      flashIntensity: 0.5,
+      seed: 91,
+      clipBounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    drawEmberDetonationBurst(g, 270, 400, 58, 4, 0.35, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      seed: 91,
+    });
+
+    assertAllVerticesFinite(g);
+    expect(g.ops.length).toBeGreaterThan(100);
+    const fillPathOps = g.ops.filter((op) => op.kind === 'fillPath');
+    expect(fillPathOps).toHaveLength(0);
+
+    // Concave pierce spearhead splits cleanly along its tip->notch symmetry axis into 2 exact triangles (no notch overfill)
+    const gPierce = new RecordingMockGraphics(true);
+    const pierceSize = 24;
+    const pierceR = pierceSize * 0.46;
+    drawArchetypeVectorIcon(gPierce, 'pierce', 100, 100, pierceSize, 0x569bc2);
+    expect(gPierce.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    const pierceTris = gPierce.ops.filter((op) => op.kind === 'fillTriangle');
+    expect(pierceTris).toHaveLength(2);
+    const pierceArea = pierceTris.reduce((sum, op) => {
+      const [v0, v1, v2] = op.vertices;
+      const triArea = Math.abs((v1!.x - v0!.x) * (v2!.y - v0!.y) - (v1!.y - v0!.y) * (v2!.x - v0!.x)) * 0.5;
+      return sum + triArea;
+    }, 0);
+    expect(pierceArea).toBeCloseTo(0.1672 * pierceR * pierceR, 5);
+
+    // Fallback graphics surface without fillTriangle continues to render cleanly via fillPath
+    const gFallback = new RecordingMockGraphics(false);
+    for (const archetype of VISUAL_CARD_ARCHETYPES) {
+      drawArchetypeVectorIcon(gFallback, archetype, 120, 120, 24, 0xdb7e2e);
+    }
+    for (const rarity of VISUAL_CARD_RARITIES) {
+      drawUpgradeCardChrome(gFallback, {
+        x: 48,
+        y: 216,
+        w: 444,
+        h: 164,
+        chamfer: 10,
+        archetype: 'pierce',
+        rarity,
+        isHovered: false,
+        isFieldTuning: false,
+        hasSynergy: true,
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+      });
+    }
+    drawWorldDeployable(
+      gFallback,
+      {
+        kind: 'shoulder_autocannon',
+        x: 34,
+        y: 710,
+        radius: 16,
+        side: -1,
+        remainingTicks: -1,
+        maxTicks: -1,
+        relayCooldownTicks: 0,
+        actionCooldownTicks: 0,
+      },
+      { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+    );
+    assertAllVerticesFinite(gFallback);
+    expect(gFallback.ops.filter((op) => op.kind === 'fillPath').length).toBeGreaterThan(10);
+
+    // Exact filled-area equivalence between triangle fast path and fillPath fallback across icons, chrome, and deployables
+    const gFastEq = new RecordingMockGraphics(true);
+    const gSlowEq = new RecordingMockGraphics(false);
+    for (const surface of [gFastEq, gSlowEq]) {
+      for (const archetype of VISUAL_CARD_ARCHETYPES) {
+        drawArchetypeVectorIcon(surface, archetype, 120, 120, 24, 0x569bc2);
+      }
+      for (const [h, chamfer] of [
+        [164, 10],
+        [144, 0],
+        [144, 4],
+        [100, 30],
+      ] as const) {
+        for (const rarity of VISUAL_CARD_RARITIES) {
+          drawUpgradeCardChrome(surface, {
+            x: 48,
+            y: 216,
+            w: 444,
+            h,
+            chamfer,
+            archetype: 'summon',
+            rarity,
+            isHovered: false,
+            isFieldTuning: false,
+            hasSynergy: true,
+            flashEnabled: false,
+            flashIntensity: 0,
+            visualTimeMs: 0,
+          });
+        }
+      }
+      drawWorldDeployable(
+        surface,
+        {
+          kind: 'shoulder_autocannon',
+          x: 34,
+          y: 710,
+          radius: 16,
+          side: -1,
+          remainingTicks: -1,
+          maxTicks: -1,
+          relayCooldownTicks: 0,
+          actionCooldownTicks: 0,
+        },
+        { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 },
+      );
+    }
+    expect(gFastEq.ops.filter((op) => op.kind === 'fillPath')).toHaveLength(0);
+    expect(computeTotalFillArea(gFastEq.ops)).toBeCloseTo(computeTotalFillArea(gSlowEq.ops), 3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Static Source Redlines (Zero arc/roundedRect/Phaser/any/forbidden terms)
+// ---------------------------------------------------------------------------
+
+describe('cardFaceVisuals static redline audit', () => {
+  it('contains zero arc(), roundedRect(), Math.random, Date.now, performance.now, Phaser imports, any, ts directives, or forbidden terms', () => {
+    const srcPath = resolve(process.cwd(), 'src/render/cardFaceVisuals.ts');
+    const source = readFileSync(srcPath, 'utf8');
+
+    expect(source).not.toMatch(/\.arc\s*\(/);
+    expect(source).not.toMatch(/\.roundedRect\s*\(/);
+    expect(source).not.toMatch(/\bMath\s*\.\s*random\b/);
+    expect(source).not.toMatch(/\bDate\s*\.\s*now\b/);
+    expect(source).not.toMatch(/\bperformance\s*\.\s*now\b/);
+    expect(source).not.toMatch(/\bphaser\b/i);
+    expect(source).not.toMatch(/\bany\b/);
+    expect(source).not.toMatch(/@ts-ignore/);
+    expect(source).not.toMatch(/@ts-expect-error/);
+    expect(source).not.toMatch(/@ts-nocheck/);
+    expect(source).not.toMatch(/eslint-disable/);
+    expect(source).not.toMatch(/(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸/i);
+    expect(source).not.toMatch(
+      /\b[wW]aves?(?!Shaper)[A-Z0-9_]|[a-z](?<!Periodic)Waves?(?!Shaper)(?![a-z])/,
+    );
+  });
+});
