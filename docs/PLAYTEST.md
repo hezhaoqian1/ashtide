@@ -1,155 +1,150 @@
 # 灰潮 · 自动试玩、难度守门与性能基线报告（`docs/PLAYTEST.md`）
 
-> **被测版本**：`github/main@cccee9a`（较上一份报告 `a3e83ed` 新增：第 10 潮执潮者二号「灰幕铸潮者」`119498f` / `9dc2fc8`、核心组 R22 3 项模拟修复 `78321d2`、表现组 R22 8 项局内视觉与飘字修复 `759a399` / `0b28154`、成长组零-earcut 试射渲染器与 4 项存档修复 `9f4164a` / `c6374b2`）
-> **QA 试玩框架**：`dev-qa@c296090`（零依赖 Node v26.13.1 + Headless Chrome `158.0.8127.89` CDP，固定端口 `16786`，`1280×720` WebGL `ANGLE (NVIDIA GeForce RTX 4060 Ti Direct3D11)`，COOP/COEP 隔离 `crossOriginIsolated=true` / **`5µs` 真实高精度计时器**，零修改游戏源码）
-> **两档策略与难度守门**：
+> **被测版本**：`github/main@89cc9d1`（`gameTreeHash=73a830b736d7-de76233a-e2f1cd93-4f24a3b6`, `gameDirty=false`；较上一份报告 `cccee9a` 新增：**Batch 2 最后 5 张规则卡实装使 20/20 全规则卡落地 `src/sim`** `eadaa1e`、二号执潮者「灰幕铸潮者」完整冰棱镜视效与首领贴防线持续近战围城 `a62a64c` / `6e4f8e1`、表现组 6→12 灰者渲染管线预留与 R23 修复 `e3daa00`、成长组多指/零分配试射渲染与 `SecurityError` 存档保护 `38d382d` / `c7c6557` / `61b31b4`、`?tide=N` 跳关与 `turret.id` 遥测 `89cc9d1`）
+> **QA 试玩框架**：`dev-qa`（`754ffe9` + R25 四类红队修复，零依赖 Node `v26.13.1` + Headless Chrome `158.0.8127.89` CDP，固定端口 `16786`，`1280×720` WebGL `ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Ti Direct3D11)`，COOP/COEP 隔离 `crossOriginIsolated=true` / **`5µs` 高精度计时器**，`stress` 默认 `--no-hitstop` 并在 `warmupFrames` 边界停帧采真实预热后 CDP GC 留存堆，零修改游戏源码）
+> **两档策略与自动守门**：
 > - **笨档（`dumb-v1`）**：瞄准最近可交火灰者、绝不换档（恒锁默认 1 档）、选卡恒选第 1 张（`Digit1`），无红线控温。
-> - **会玩档（`tactical-v2`）**：6 炮差异化瞄准（裂口射程外停火、余烬 0.50s 提前量+聚团打击、折潮 +48px 折返纵穿、断脊/贯灰 6 穿+吐烬优先、骤雨远界优先）、70%–90% 红线控温（含 Boss `heat_flare` 预留裕量与顿帧防重发）、按炮型与当前血线智能挑卡。
-> - **自动难度守门（`evaluateDifficultyGate`）**：记录每潮剩余耐久与累计真实掉血（不被 `+23` 潮间修复掩盖）；凡 **笨档无伤过第 10 潮**（`dumb_no_damage_past_t10`）或 **会玩档死在第 8 潮以前**（`tactical_died_before_t8`）一律报警 `@tide-sys`。
+> - **会玩档（`tactical-v2`）**：6 炮差异化瞄准 + 跳过入场期首领（`simY < 148`，待上游 `AshtideScene` 透出 `invulnerable` / `summonerBossId` / `shieldTetherActive` 后升级直连切态无敌与精准锚点）+ 灰幕一态（1-based `formIndex === 1`）近身侧翼护盾锚点转火 + 70%–90% 零过热红线控温（含中段升档加压防抖、`manual_vent_barrier` 安全窗主动泄压攒盾）+ 策略覆盖 20/20 卡表（默认公平零改装存档池激活 16/20 张，支持 `--unlock-all-cards` 全开 20/20）。
+> - **自动难度守门（`evaluateDifficultyGate` + `--compare-pair` `evaluatePolicyPairGate`）**：记录每潮剩余耐久与累计真实掉血；凡笨档无伤过 T10（`dumb_no_damage_past_t10`）、T1–T9 连续零掉血（`dumb_zero_damage_t1_t9`）、过 T10 掉血 `<= 10% maxHp`（`dumb_low_pressure_t1_t10`）、笨档通关 T20（`dumb_cleared_t20`），或会玩档死在 T8 以前（`tactical_died_before_t8`），一律报警 `@tide-sys`；`--compare-pair` 同步守门会玩档必须严格优于笨档且 0 档占比 `<= 65%`。
 
 ---
 
-## 一、核心结论：这一版（`cccee9a`）比上一版（`a3e83ed`）**更好玩，但暴露两项须立即止血的真实退化**
+## 一、核心结论：比 `cccee9a` 视觉与机制全面升级，但比 `e3daa00` **当前实战压迫感明显变差——新上线白卡「剥蚀护板 (1.8s)」引爆严重数值击穿**
 
 ### 更好玩的地方（为什么）
-1. **中盘终于有了真正的「第 10 潮机制门槛」**：`119498f` 合入执潮者二号「灰幕铸潮者」后，一阶段双侧裂腔母灰 `-45%` 护盾链结、二三阶段 `ranged_barrage` 远距齐射把同种子 `ashrain` 笨档从 `a3e83ed` 的 T20 一路平推拉回 **T13 阵亡（第 10 潮掉血 `-45`）**；会玩档与笨档的操作收益被彻底拉开——例如 **`tidereel`（折潮）从笨档 T9 阵亡跃升至会玩档 T20 全清（+11 潮！）**，**`ridgebreaker`（断脊）从笨档 T12 跃升至会玩档 T20 全清（+8 潮）**，6 门炮会玩档全部实现 **`0` 次过热**（笨档最高 `104` 次过热）。
-2. **R22 局内视觉清晰度肉眼提升**：`0b28154` 修复了 `turretAimPreview.ts` 与 `r=18px` 过热冷却环的遮埋问题、补齐了 `tidereel` 飞行锯盘内槽暗衬，实机截图下过热锁死与高热红线状态一目了然。
-3. **5µs 高精度稳态性能依然充裕**：在开启 COOP/COEP（消除此前 `0.1ms` 计时器量化失真）并加入 `120` 帧预热 + `1,000` 稳态帧 × 3 次采样后，`?stress=200`（同屏 200 灰者 + 双重甲执潮者）中位 **`combatFrameWorkMs p50 / p95 / p99 = 1.30 / 2.33 / 2.981ms`**，全 12 场常规局 **`combatLongTasks = 0`**、堆内存增长斜率仅 `0.05–2.16 MB / 1k 帧`、`consoleErrors = 0`。
+1. **二号执潮者「灰幕铸潮者」视觉与机制终于统一**：`a62a64c` + `e3daa00` 落地后，第 10 潮灰幕呈现出清晰的冰青色六棱柱本体、护盾环与指向侧翼紫色「裂腔母灰」锚点的牵引环（见第四节 `89cc9d1-cinderlob-t10-veilcaster.png`），玩家一眼能读懂“为什么打不疼、该先打哪只”；`tactical-v2` 切近身锚点后 T10 压迫完全可控。
+2. **首领贴防线改为持续近战围城，不再一碰就自爆**：在未抽到「剥蚀护板」或杂兵破盾时，第 15 潮「蚀骨」/ 第 20 潮「烬渊」贴线持续重锤极具戏剧张力——如初始 `754ffe9` 跑局中 `cinderlob` 会玩档战至场上含首领仅余 3 只（首领 + 2 重灰）、将 T15 蚀骨打至 `31.2%` 残血仍在防线前惨烈战死（见 `89cc9d1-cinderlob-t15-boss-siege.png`）；R25 修复升档防抖与避坑选卡后，全 6 炮会玩档均能打到第 20 潮（4 门通关、2 门血战 T20 首领阵亡），`--compare-pair` **6/6 全通过**且全部 **`0` 过热**。
+3. **200 怪去顿帧真满载仍稳定高流畅且无内存泄漏**：在开启 `--no-hitstop`（`120` 预热 + 停帧采预热后 GC 留存基线 + `1,000` 有效战斗帧 = `1,120` tick，`0` 顿帧冻结）下，3 次中位 **`combatFrameWorkMs p50/p95/p99 = 1.500 / 2.811 / 3.665ms`**（空载单跑低至 `1.245 / 1.990 / 2.746ms`），全 12 场常规局 **`combatLongTasks = 0`**、`consoleErrors = 0`，真实预热后→终局 CDP 留存堆增量仅 **`+1.54–2.10 MB`**（终局存活堆稳在 `12.43–14.66 MB`）。
 
-### 必须止血的两项退化 / 异常（附实证）
-1. **【P1 难度空心化 → `@tide-sys` & `@tide-core`】T1–T9 早期/中盘压迫感几乎消失，笨档 `mawbore` 甚至直接打穿 T20**：
-   - `ashrain` 笨档在 4 个种子（`20261129` / `20261130` / `42` / `1001`）下均潮高达 **T16.0**，其中 `seed=42` **连续 T1–T9 全程 `0` 掉血（`132/132`）**，全靠第 10 潮灰幕铸潮者打掉 `-32` HP 才勉强避开 `dumb_no_damage_past_t10` 报警；`ashrain` 会玩档更是 **T1–T19 连续 19 潮 `0` 掉血（`126/126` 进第 20 潮）**！
-   - **`mawbore` 笨档（`seed=20261129`）零换档、过热 104 次直接 T20 凯旋（`18/154`）**，且 T1–T14 累计仅掉 `-8 HP`（T5 `-4`、T10 `-4`，满血 `148/148` 进第 15 潮）！
-   - **根因已定位**（详见第三节）：`6e93172`（10:11）→ `5bee5ce`（12:34，`src/sim/turretAdapter.ts:99-112` 漏乘 `ROAD_TO_WORLD_SCALE=0.75` 令击退/射程放大 `+33.3%`、迫击爆破面积单凭漏乘即放大 `1.78×`，叠加 `engine.ts:3581` `+ a.radius` 相对 `sim.ts:3179` 点判定达 `2.44×`）→ `3e552c1`（14:12，Batch 1 三张强规则卡自动进入新档卡池）三连叠加，同时被 **`tools/balance/sim.ts` 与真引擎 `src/sim/engine.ts` 的 8 项语义分叉**完全遮蔽，导致 46 条平衡单测全绿零报警。
-2. **【P1 飘字叠字回归 + 跨层连杀牌叠压 → `@tide-juice`】`?stress=200` 稳态 3/3 必现 `damageOverlapsPeak = 1` 且独立连杀牌压飘字**：
-   - **问题 A（同池飘字叠字）**：R22 `0b28154` 为 `src/render/damageNumbers.ts:1813,1986` 加入 `maxRelocAttempts = 10` 与 `ring <= 3` 预算上限后，常规 12 局仍保持 `damageOverlapsPeak = 0`，但 `?stress=200`（`seed=20261129`，120 预热 + 1,000 稳态帧）3 次独立跑均在 `tick <= 977` 内确定性复现 `DamageNumberPool` 池内 `damageOverlapsPeak = 1`；
-   - **问题 B（跨层 HUD 叠压）**：压测终帧截图（第四节 `cccee9a-stress-200.png`）左下角另可见独立 `Phaser.Text` 连杀播报 `this.sweepCalloutLabel`（`扫倒 ×5`，`AshtideScene.ts:1313,4951-4974`，未纳入 `DamageNumberPool` 避让体系）与 `DamageNumberPool` 飘字牌 `暴击 261×7` 发生轻度叠压。
+### 必须止血的 3 项真问题（附代码实锤与实机复现）
+1. **【P1 紧急 → `@tide-sys` & `@tide-core`】Batch 2 新上线白卡 `survival-ablative-plates`（剥蚀护板，`1.8s` 再生）数学级免疫所有 Boss 拍墙与远吐**：
+   - `src/data/cards.ts:423` 定义 `rechargeSec: 1.8`（`108 tick`，`minTide: 1`, `rarity: 'common'`，代价仅 `-6%` 最大耐久），且 `src/sim/engine.ts:7003-7006, 7143, 7224` 格挡后同时抵消 `100%` 伤害与 `100%` `turretHeatOnHit`；
+   - 然而所有首领贴线近战间隔（`src/data/tidebringers.ts:20` 铁脊 **`2.0s`**, `src/data/tidebringers.ts:107` 灰幕 **`2.1s`**, `src/sim/tide.ts:753` T15/T20 默认 **`2.0s`**）与 `ember-spitter` 远吐间隔（`src/data/enemies.ts:79` **`2.5s`**）**全部严格大于 `1.8s`**！
+   - **实机直接后果（`main@89cc9d1`, `seed=20261129`）**：
+     - **`ashrain dumb-v1`** 第 5 潮抽到剥蚀护板后，**T6–T15 连续 10 潮 `0` 掉血（含 T10 灰幕与 T15 首领！）**，笨档一路推到 **T19 阵亡**（T1–T10 累计仅 `-10 HP`，自动触发 `dumb_low_pressure_t1_t10` 报警！）；
+     - **`cinderlob dumb-v1`** 第 1 潮抽到剥蚀护板后，**T1–T9 连续 9 潮 `0` 掉血**（自动触发 `dumb_zero_damage_t1_t9` 报警！）；
+     - **会玩档拿到剥蚀护板后单挑 Boss 几乎无伤**：`ashrain` **`118/118` 满血通关**（T1–T14 与 T16–T20 全程 `-0`）、`mawbore` **`122/122` 满血通关**（T6–T20 连续 15 潮 `-0`）、`ridgebreaker` `113/117` 通关、`cinderlob` T1–T19 连续 19 潮 `-0`！相比 `e3daa00` 上 3 门会玩炮在 T15/T20 首领战阵亡的紧张体验，这张 1 潮白卡直接抽干了中后期单挑 Boss 的压迫感。
+2. **【P1 延续 → `@tide-sys` & `@tide-core`】`src/sim/turretAdapter.ts:99-112` 漏乘 `ROAD_TO_WORLD_SCALE (0.75)` 导致的早期压迫空心仍待合入修复**：
+   - 叠加 `剥蚀护板` 后，4 种子 `ashrain dumb-v1` 均潮达 **T15.25**（`20261129` T19、`20261130` T16、`42` T16、`1001` T10）；`ridgebreaker dumb-v1` 零换档 97 次过热直接冲到 **T20**。
+3. **【P1 延续 → `@tide-juice`】`?stress=200 --no-hitstop` 3/3 必现同池 `damageOverlapsPeak = 2` + 跨层连杀牌擦边**：
+   - 正常 12 局 `damageOverlapsPeak = 0`；但在 `--no-hitstop` 满载压测（1,120 有效 tick，无顿帧减载）下，3 轮独立运行全部确定性命中 `DamageNumberPool` 同池 **`damageOverlapsPeak = 2`**，且末帧截图（`89cc9d1-stress-200-nohitstop.png`）左下独立 `Phaser.Text` `sweepCalloutLabel`（`扫倒 ×4`）仍与 `160×9` 飘字边缘轻微擦碰。
 
 ---
 
-## 二、`main@cccee9a` 全 6 炮 × 两档（笨档 vs 会玩档）难度守门矩阵
+## 二、`main@89cc9d1` 全 6 炮 × 两档（笨档 vs 会玩档）难度守门矩阵
 
-> 固定种子 `seed=20261129`，`crossOriginIsolated=true`（`5µs`），WebGL `1280×720`，永久改装 0 级公平基线；所有常规局均为 `consoleErrors=0`、`combatLongTasks=0`、`damageOverlapsPeak=0`。  
-> 双跑 100% 确定性已通过实机复验：`ashrain dumb-v1`（`T13, tick=18049, kills=1188, mismatches=[]`）与 `cinderlob tactical-v2`（`T15, tick=27438, kills=1510, mismatches=[]`）。
+> 固定种子 `seed=20261129`，`crossOriginIsolated=true`（`5µs`），WebGL `1280×720`，永久改装 0 级、默认初始卡池（16/20 张）公平基线；所有 12 场常规局 **`consoleErrors=0`、`combatLongTasks=0`、`damageOverlapsPeak=0`**，全部 6 门炮 `tactical-v2`（R25 防抖修复版）**`overheatCount=0`** 且 `--compare-pair` **`6/6 PASS`**。  
+> 双跑 100% 确定性已在 `main@89cc9d1` 复验通过：`ashrain dumb-v1`（`T19, tick=25039, kills=2387, mismatches=[]`，7 张截图字节数逐张完全一致）与 `cinderlob tactical-v2`（`754ffe9` 实拍对局 `T15, tick=23258, kills=1573, mismatches=[]`）。
 
-### 2.1 全 6 炮两档总览
+### 2.1 全 6 炮两档总览（`tactical-v2` 为 R25 修复后实测，6/6 `--compare-pair` PASS）
 
-| 炮型 | 策略档 | 结局 / 潮次 | 终局耐久 | 击杀 / 灰烬 | 过热 | 红线占比 | 换档 (降/升) | T1–T10 累计掉血 | 击败执潮者 | 同屏极峰 | `combatFrameWorkMs` p50/p95/p99 | Heap 峰 (MB) / 斜率 |
-| --- | --- | --- | ---: | --- | ---: | ---: | --- | ---: | --- | --- | --- | --- |
-| **`ashrain` 骤雨** | `dumb-v1` | 阵亡 **T13** | `0/132` | `1,188` / +99 | 16 | 10.1% | `0 / 0` | `81`（**T1–T7 `-0`**） | T5, T10 | T12: 96 | `0.35 / 0.77 / 1.076ms` | `56.5` / `+1.38/1kf` |
-| **`ashrain` 骤雨** | `tactical-v2` | **通关 T20** | `64/126` | `2,535` / +276 | **0** | **80.1%** | `142 / 141` | **`0`（T1–T19 `-0`!）** | T5, T10, T15, T20 | T20: 152 | `0.33 / 0.825 / 1.28ms` | `86.5` / `+0.21/1kf` |
-| **`ridgebreaker` 断脊** | `dumb-v1` | 阵亡 **T12** | `0/130` | `1,038` / +89 | 26 | 19.0% | `0 / 0` | `136` | T5, T10 | T12: 85 | `0.33 / 0.73 / 1.09ms` | `62.0` / `+1.73/1kf` |
-| **`ridgebreaker` 断脊** | `tactical-v2` | **通关 T20** | `47/124` | `2,536` / +276 | **0** | **75.0%** | `542 / 541` | `62`（T1–T6 `-0`） | T5, T10, T15, T20 | T20: 160 | `0.305 / 0.785 / 1.145ms` | `67.8` / `+0.05/1kf` |
-| **`mawbore` 裂口** | `dumb-v1` | **通关 T20 (!)** | `18/154` | `2,537` / +276 | **104** | 17.7% | `0 / 0` | **`8`（T1–T14 仅 `-8`!）** | T5, T10, T15, T20 | T20: 178 | `0.35 / 0.905 / 1.365ms` | `56.5` / `+0.30/1kf` |
-| **`mawbore` 裂口** | `tactical-v2` | **通关 T20** | `68/130` | `2,538` / +276 | **0** | 38.9% | `347 / 346` | `114` | T5, T10, T15, T20 | T20: 181 | `0.295 / 0.855 / 1.29ms` | `66.3` / `+0.29/1kf` |
-| **`ashlance` 贯灰** | `dumb-v1` | 阵亡 **T16** | `0/130` | `1,678` / +131 | 51 | 15.3% | `0 / 0` | `58` | T5, T10, T15 | T16: 123 | `0.335 / 0.795 / 1.175ms` | `75.2` / `+0.68/1kf` |
-| **`ashlance` 贯灰** | `tactical-v2` | **通关 T20** | `64/124` | `2,529` / +276 | **0** | **83.1%** | `391 / 390` | `25`（T1–T8 `-0`） | T5, T10, T15, T20 | T20: 157 | `0.26 / 0.71 / 1.08ms` | `72.9` / `+0.09/1kf` |
-| **`cinderlob` 余烬** | `dumb-v1` | 阵亡 **T15** | `0/140` | `1,523` / +120 | 26 | 14.2% | `0 / 0` | `40`（满血进 T14） | T5, T10, T15 | T15: 109 | `0.33 / 0.765 / 1.17ms` | `68.5` / `+0.95/1kf` |
-| **`cinderlob` 余烬** | `tactical-v2` | 阵亡 **T15** | `0/128` | `1,510` / +120 | **0** | 57.5% | `320 / 319` | `155`（T10 吃 `-97`） | T5, T10, T15 | T15: 94 | `0.26 / 0.58 / 0.91ms` | `80.2` / `+0.91/1kf` |
-| **`tidereel` 折潮** | `dumb-v1` | 阵亡 **T9** | `0/120` | `616` / +60 | 6 | 13.6% | `0 / 0` | `197`（止步 T9） | T5 | T9: 72 | `0.39 / 0.765 / 1.12ms` | `57.0` / `+2.16/1kf` |
-| **`tidereel` 折潮** | `tactical-v2` | **通关 T20** | `25/120` | `2,510` / +275 | **0** | **75.5%** | `432 / 431` | `50` | T5, T10, T15, T20 | T20: 147 | `0.325 / 0.765 / 1.15ms` | `66.7` / `+0.19/1kf` |
+| 炮型 | 策略档 | 结局 / 潮次 | 终局耐久 | 击杀 / 灰烬 | 过热 | 红线占比 | 换档 (降/升) | T1–T10 累计掉血 | 守门 / 对偶校验 | 执潮者战绩 | 同屏极峰 | `combatFrameWorkMs` p50/p95/p99 | Heap 峰 / GC留存 / 苗圃斜率 |
+| --- | --- | --- | ---: | --- | ---: | ---: | --- | ---: | --- | --- | --- | --- | --- |
+| **`ashrain` 骤雨** | `dumb-v1` | 阵亡 **T19** | `0/124` | `2,387` / +171 | 3 | 1.3% | `0 / 0` | **`10`（T6–T15 `-0`!）** | **ALARM** (`low_pressure`) | T5, T10, T15 | T19: 152 | `0.415 / 0.955 / 1.335ms` | `119.8` / `13.67MB` / `+1.26/1kf` |
+| **`ashrain` 骤雨** | `tactical-v2` | **满血通关 T20** | **`118/118`** | `2,795` / +286 | **0** | **82.8%** | `133 / 132` | **`0`（T1–T14,16–20 `-0`!）** | PASS / Pair PASS | T5, T10, T15, T20 | T20: 152 | `0.340 / 0.895 / 1.320ms` | `111.8` / `13.54MB` / `+0.41/1kf` |
+| **`ridgebreaker` 断脊** | `dumb-v1` | 阵亡 **T20** | `0/136` | `2,498` / +179 | 97 | 18.1% | `0 / 0` | `45` | PASS | T5, T10, T15, T20(存) | T20: 164 | `0.410 / 1.010 / 1.450ms` | `103.6` / `14.55MB` / `+0.46/1kf` |
+| **`ridgebreaker` 断脊** | `tactical-v2` | **通关 T20** | **`113/117`** | `2,529` / +276 | **0** | **69.3%** | `391 / 390` | `42`（T11–T14 `-0`） | PASS / Pair PASS | T5, T10, T15, T20 | T20: 159 | `0.375 / 0.980 / 1.450ms` | `124.7` / `14.52MB` / `+0.21/1kf` |
+| **`mawbore` 裂口** | `dumb-v1` | 阵亡 **T19** | `0/122` | `2,444` / +173 | 55 | 19.4% | `0 / 0` | `37`（T1–T8 `-0`） | PASS | T5, T10, T15 | T19: 155 | `0.410 / 0.920 / 1.339ms` | `105.0` / `14.49MB` / `+0.64/1kf` |
+| **`mawbore` 裂口** | `tactical-v2` | **满血通关 T20** | **`122/122`** | `2,825` / +288 | **0** | 47.3% | `317 / 317` | `8`（T6–T20 `-0`!） | PASS / Pair PASS | T5, T10, T15, T20 | T19: 174 | `0.355 / 1.115 / 1.695ms` | `112.5` / `14.57MB` / `+0.31/1kf` |
+| **`ashlance` 贯灰** | `dumb-v1` | 阵亡 **T10** | `0/124` | `743` / +69 | 4 | 13.4% | `0 / 0` | `154`（止步 T10） | PASS | T5, T10(存) | T9: 67 | `0.350 / 0.775 / 1.165ms` | `107.1` / `12.71MB` / `+2.58/1kf` |
+| **`ashlance` 贯灰** | `tactical-v2` | 阵亡 **T20** | `0/117` | `2,595` / +183 | **0** | **72.9%** | `253 / 255` | `15`（T1–T9 `-0`） | PASS / Pair PASS | T5, T10, T15, T20(存) | T20: 171 | `0.440 / 1.190 / 1.685ms` | `115.7` / `14.60MB` / `+0.22/1kf` |
+| **`cinderlob` 余烬** | `dumb-v1` | 阵亡 **T15** | `0/132` | `1,498` / +119 | 44 | 15.4% | `0 / 0` | **`67`（T1–T9 `-0`!）** | **ALARM** (`zero_dmg_t1_t9`) | T5, T10, T15(存) | T15: 114 | `0.335 / 0.750 / 1.130ms` | `98.8` / `13.66MB` / `+0.49/1kf` |
+| **`cinderlob` 余烬** | `tactical-v2` | 阵亡 **T20** | `0/120` | `2,714` / +188 | **0** | 47.0% | `198 / 197` | **`0`（T1–T19 `-0`!）** | PASS / Pair PASS | T5, T10, T15, T20(存) | T20: 166 | `0.340 / 0.850 / 1.315ms` | `117.5` / `14.66MB` / `+0.22/1kf` |
+| **`tidereel` 折潮** | `dumb-v1` | 阵亡 **T10** | `0/126` | `717` / +68 | 2 | 12.8% | `0 / 0` | `194`（止步 T10） | PASS | T5, T10(存) | T10: 78 | `0.340 / 0.695 / 1.061ms` | `123.8` / `13.29MB` / `+3.73/1kf` |
+| **`tidereel` 折潮** | `tactical-v2` | **通关 T20** | **`70/113`** | `2,710` / +283 | **0** | **57.0%** | `165 / 165` | `15`（T1–T7 `-0`） | PASS / Pair PASS | T5, T10, T15, T20 | T20: 158 | `0.510 / 1.275 / 1.830ms` | `131.8` / `14.17MB` / `+0.09/1kf` |
 
-> **选卡差异说明**：`cinderlob` 笨档与会玩档同止步 T15，因笨档首潮强制按槽 1 选出 `T1 催潮赌注 + T3 熔芯泄爆 + T5 濒死狂振` 靠主动过热爆震强拆 T10 灰幕（仅掉 `-5`）；而会玩档避开过热（0 OH）并走控场流，在 T10 面对双侧链结与 `ranged_barrage` 因迫击弹飞行延迟吃掉 `-97` 耐久。
+> **口径说明**：`Heap 峰` 为 `performance.memory.usedJSHeapSize` 运行中峰值，`GC留存` 为终局经 CDP `HeapProfiler.collectGarbage` 后的真实存活堆（全 12 局稳在 `12.71–14.66 MB`），`苗圃斜率` 为 600 帧未回收堆线性趋势（受 V8 短期垃圾锯齿影响，以 `GC留存` 为泄漏判据）。R25 修复前（`754ffe9`），`cinderlob tactical` 因盲选 `奇偶双膛` + `断桥窄道` 且受中段升档加压抖动拖累，与 `dumb` 同止步 T15（触发 `tactical_underperformed_dumb`，战死时场上含首领共 3 只：首领剩 `31.2%` + 2 重灰；`dumb` 战死时含首领共 23 只、首领剩 `50.2%`）；R25 修复后 `cinderlob tactical` T1–T19 零掉血一路推至 T20（+5 潮），全 6 炮 `--compare-pair` 均 `passed=true`。
 
 ### 2.2 每潮防线剩余耐久与掉血曲线（`hpEnd(-hpLost)`）
 
-- **`ashrain` 笨档（4 种子扫描 — 均潮 T16.0，全面印证 T1–T9 难度空心）**：
-  - `seed=20261129`（阵亡 **T13**）：`T1:126(-0) T2:126(-0) T3:126(-0) T4:126(-0) T5:132(-0) T6:132(-0) T7:132(-0) T8:132(-4) T9:123(-32) T10:101(-45) T11:99(-25) T12:72(-50) T13:0(-72)`
-  - `seed=20261130`（阵亡 **T15**）：`T1:126(-0) T2:126(-0) T3:126(-0) T4:126(-0) T5:132(-4) T6:132(-0) T7:132(-0) T8:132(-0) T9:137(-24) T10:112(-48) T11:124(-0) T12:120(-16) T13:100(-32) T14:92(-20) T15:0(-92)`
-  - `seed=42`（阵亡 **T18**，**T1–T9 全程零掉血！**）：`T1:126(-0) T2:126(-0) T3:132(-0) T4:132(-0) T5:132(-0) T6:132(-0) T7:132(-0) T8:132(-0) T9:132(-0) T10:112(-32) T11:99(-25) T12:101(-10) T13:103(-10) T14:110(-5) T15:102(-20) T16:99(-15) T17:91(-35) T18:0(-91)`
-  - `seed=1001`（阵亡 **T18**，**T14 仍满血 `132/132`！**）：`T1:126(-0) T2:126(-0) T3:126(-0) T4:126(-0) T5:126(-0) T6:126(-0) T7:132(-0) T8:132(-5) T9:132(-0) T10:104(-40) T11:116(-0) T12:128(-0) T13:132(-5) T14:132(-5) T15:69(-75) T16:82(-5) T17:80(-20) T18:0(-80)`
-- **`ashrain` 会玩档（`seed=20261129`，通关 T20，T1–T19 连续 19 潮零掉血！）**：
-  - `T1..T19: 126(-0) × 19` → `T20:64(-62)`
-- **`mawbore` 笨档（`seed=20261129`，通关 T20！T1–T14 累计仅 `-8` HP）**：
-  - `T1:130(-0) T2:130(-0) T3:136(-0) T4:136(-0) T5:142(-4) T6:142(-0) T7:148(-0) T8:148(-0) T9:148(-0) T10:148(-4) T11:148(-0) T12:148(-0) T13:148(-0) T14:148(-0) T15:134(-25) T16:114(-45) T17:91(-40) T18:77(-25) T19:63(-25) T20:18(-45)`
-- **其余 4 炮笨档关键节点（`seed=20261129`）**：
-  - `ridgebreaker`（阵亡 **T12**）：`T1–T3:-0, T4:-4, T5:110(-36), T6–T7:-0, T8:-4, T9:-8, T10:62(-84), T11:29(-55), T12:0(-35)`
-  - `ashlance`（阵亡 **T16**）：`T1–T4:-0, T5:123(-24), T6:-0, T7:-4, T8–T9:-0, T10:106(-30), T11:-5, T12:-15, T13:-25, T14:-15, T15:57(-55), T16:0(-57)`
-  - `cinderlob`（阵亡 **T15**）：`T1–T4:-0, T5:132(-25), T6–T8:-0, T9:-10, T10:134(-5), T11:134(-0), T12–T13:140(-0), T14:117(-35), T15:0(-117)`
-  - `tidereel`（阵亡 **T9**）：`T1–T4:-0, T5:117(-25), T6:-0, T7:120(-15), T8:87(-55), T9:0(-102)`
+- **`ashrain` 笨档 4 种子扫描（均潮 T15.25，逐种子核实选卡差异）**：
+  - `seed=20261129`（阵亡 **T19**，T5 抽中 `剥蚀护板` + 早期 `路障跳弹`/`滞灰锚索` 控场 → **T6–T15 连 10 潮 `0` 掉血！**）：`T1..T4:126(-0) T5:132(-10) T6..T15:124(-0) T16:124(-5) T17:124(-5) T18:124(-15) T19:0(-124)`
+  - `seed=20261130`（阵亡 **T16**，T1 `远界惯性` + T10 `剥蚀护板`，T1–T9 仅 `-4`）：`T1..T7:126(-0) T8:126(-4) T9:126(-0) T10:126(-13) T11:118(-0) T12:124(-12) T13:124(-0) T14:124(-4) T15:30(-117) T16:0(-30)`
+  - `seed=42`（阵亡 **T16**，直到 T14 才抽中 `剥蚀护板`，前期靠 T1 `远界惯性` + T10 `路障跳弹` + T12 `滞灰锚索` 顶到 T16）：`T1..T8:126(-0) T9:126(-5) T10:113(-25) T11:115(-10) T12:122(-5) T13:119(-15) T14:121(-10) T15:25(-105) T16:0(-25)`
+  - `seed=1001`（阵亡 **T10**，虽于 T1 抽中 `剥蚀护板` `126→118`，但前 5 张规则卡全为生存/热能卡 `剥蚀护板/紧急泄压罩/熔芯泄爆/杀烬急冷/濒死狂振` 零清群控场，T8–T10 密集连击直接击穿 1.8s 护板空窗）：`T1:126(-0) T2..T4:118(-0) T5:118(-12) T6:118(-5) T7:124(-5) T8:102(-45) T9:107(-33) T10:0(-107)`
+- **R25 会玩档关键血线（`seed=20261129`）**：
+  - `ashrain`（**118/118 满血通关**）：`T1:126(-0) T2..T14:118(-0) T15:107(-42) T16..T20:118(-0)`
+  - `mawbore`（**122/122 满血通关**）：`T1..T4:130(-0) T5:130(-8) T6..T14:130(-0) T15..T20:122(-0)`
+  - `ridgebreaker`（**113/117 通关**）：`T1..T4:124(-0) T5:-4 T6:-4 T7..T8:-0 T9:-3 T10:115(-31) T11..T14:124(-0) T15:124(-8) T16..T17:-0 T18:123(-12) T19:117(-0) T20:113(-4)`
+  - `tidereel`（**70/113 通关**）：`T1..T7:120(-0) T8..T10:120(-5×3) T11..T13:113(-0) T14:-5 T15:-15 T16:-13 T17:-5 T18:100(-30) T19:113(-0) T20:70(-55)`
+  - `cinderlob`（**T20 战死**）：`T1..T14:128(-0) T15..T19:120(-0) T20:0(-120)`
 
-### 2.3 `?stress=200` 稳态性能基线（`120` 预热 + `1,000` 测量帧 × 3 次，`5µs` `coi=true`）
+### 2.3 `?stress=200` 满载稳态性能基线（`--no-hitstop` + `warmup-complete` 停帧后置 GC，`120` 预热 + `1,000` 有效帧 × 3 次，`5µs` `coi=true`）
 
-> **可比性说明**：上一份 `a3e83ed` 报告未开 COOP/COEP（计时器量化为 `0.1ms` 整数倍）且仅采 300 帧无预热（含 JIT/着色器暖机噪声 `p99 = 5.92ms`），**不可与本次 `5µs` 1,000 帧稳态数据直接做百分比增减**；自 `cccee9a` 起以此表作为新可比基线。
+> **可比性说明**：R25 新增 `warmup-complete` 边界停帧握手，确保 `cdpPostGcStartMb` 严格在 `renderedFrames === 120` 预热完成后停帧采样（不再混入前 120 帧 Phaser 纹理/字形初始化分配，也不在测量帧期间触发异步 GC；`screenshotPauseMs = 0`）。3 轮 `gcStart` 高度稳定在 `10.89–10.99 MB`，1,000 帧满载真实留存堆增长仅 **`+1.54–2.10 MB`**；`< 2,000` 帧不拟合伪斜率（`heapSlope = n/a`）。（注：较此前 `754ffe9` 空载下 `1.245 / 1.990 / 2.746ms` 略有波动属同机后台抖动，但全部远低于 16.6ms 帧预算且 `0` 战斗长任务。）
 
-| 采样次序 | `simTurretId` | 预热 / 测量帧 | 击杀 (`tick`) | `combatFrameWorkMs` p50 / p95 / p99 | `rafDtMs` p50 / p95 / p99 | Heap 峰 (MB) | 启动 / 战斗长任务 | 叠字峰 / 报错 |
-| --- | --- | --- | --- | --- | --- | ---: | --- | --- |
-| Run 1 | `autocannon` | `120 / 1000` | `983 (977)` | `1.300 / 2.330 / 2.901ms` | `1.430 / 2.571 / 3.190ms` | `82.87` | `2 (263ms) / 0` | **`1` / `0`** |
-| Run 2 | `autocannon` | `120 / 1000` | `983 (977)` | `1.410 / 2.586 / 3.695ms` | `1.543 / 2.866 / 4.022ms` | `74.19` | `2 (267ms) / 0` | **`1` / `0`** |
-| Run 3 | `autocannon` | `120 / 1000` | `983 (977)` | `1.250 / 2.091 / 2.981ms` | `1.370 / 2.260 / 3.151ms` | `66.48` | `2 (273ms) / 0` | **`1` / `0`** |
-| **3 次中位数** | **`autocannon`** | **`120 / 1000`** | **`983 (977)`** | **`1.300 / 2.330 / 2.981ms`** | **`1.430 / 2.571 / 3.190ms`** | **`74.19`** | **`2 (267ms) / 0`** | **`1 (3/3必现)` / `0`** |
+| 采样次序 | `simTurretId` | 预热 / 测量帧 (`hitstop`) | 击杀 (`tick`) | `combatFrameWorkMs` p50 / p95 / p99 | `rafDtMs` p50 / p95 / p99 | Heap 峰 / 预热后GC留存 (起→终, Δ) | 启动 / 战斗长任务 | 叠字峰 / 报错 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Run 1 | `autocannon` | `120 / 1000 (0)` | `1,118 (1,120)` | `1.500 / 2.510 / 3.602ms` | `1.745 / 2.850 / 4.064ms` | `126.7` / `10.89→12.43 (+1.54MB)` | `2 (275ms) / 0` | **`2` / `0`** |
+| Run 2 | `autocannon` | `120 / 1000 (0)` | `1,118 (1,120)` | `1.645 / 2.811 / 3.665ms` | `1.940 / 3.225 / 4.145ms` | `129.7` / `10.89→12.79 (+1.90MB)` | `2 (274ms) / 0` | **`2` / `0`** |
+| Run 3 | `autocannon` | `120 / 1000 (0)` | `1,118 (1,120)` | `1.450 / 2.986 / 4.026ms` | `1.585 / 3.238 / 4.413ms` | `120.1` / `10.99→13.09 (+2.10MB)` | `2 (384ms) / 0` | **`2` / `0`** |
+| **3 次中位数** | **`autocannon`** | **`120 / 1000 (0)`** | **`1,118 (1,120)`** | **`1.500 / 2.811 / 3.665ms`** | **`1.745 / 3.225 / 4.145ms`** | **`126.7` / `10.89→12.79 (+1.90MB)`** | **`2 (275ms) / 0`** | **`2 (3/3必现)` / `0`** |
 
 ---
 
-## 三、深度根因诊断：为什么中午第 7 潮危急、下午却满血逛到 T15，且全套平衡测试零报警？
+## 三、根因诊断汇总：两道叠加的难度失真机制
 
-经过只读逐提交审计（`2026-11-30 02:10 → 16:29`），早期/中盘压迫感是由 **3 笔主干提交叠加** 掏空，并被 **`tools/balance/sim.ts` 与真引擎 `src/sim/engine.ts` 的 8 项语义分叉** 完全遮蔽：
-
-1. **`6e93172`（10:11，合入 `97f26e6`）**：`AshtideScene.ts:3309` 从 `DEFAULT_TURRET_SPEC`（`100 HP` / `+10` 潮间修 / `0` 贯穿 / `0%` 破甲 / 1 档净热 `+5.0/s`）切换为规范 `ASHRAIN`（**`126 HP` / `+23` 潮间修 / `2` 贯穿 / `24%` 破甲 / 1 档净热仅 `+3.074/s`**，`32.5s` 才过热，笨机器人不换档即可每轮白吃 **`6.51s` 免费红线 `+45%` 增伤**，过热锁仅 `1.05s`）。
-2. **`5bee5ce`（12:34，合入 `652eb47`）——中午正午拐点**：正式接入 6 炮机制，`ashrain` 获得 `knockback = 6`（此前为 `0`），**且 `src/sim/turretAdapter.ts:99-112` 将路距单位的 `knockback / range / optimalRangeMax / blastRadius` 直接拷贝为世界像素，漏乘 `ROAD_TO_WORLD_SCALE (0.75)`**（而 `src/sim/tide.ts:191` 对灰者移速乘了 `0.75`）：
-   - `ashrain` 击退超标 **`+33.3%`**（对蠕者推力 `42.7 px/s > 30 px/s` 移速，对熔甲重灰砍掉 `44.5%` 推进速度）；
-   - `ashrain` 射程超标 **`+33.3%`**（`860 px = 1,147` 路距，灰者刚跨过 `TOP_ENGAGE_Y=74` 即遭集火，比 `sim.ts` 提前约 `3.4–4.2s`）；
-   - `cinderlob` 爆破面积单凭漏乘 `0.75` 即膨胀至 **`1.78×`**（`70px` vs `52.5px`），叠加 `src/sim/engine.ts:3581` 计入灰者机身半径 `+ a.radius`（相对 `tools/balance/sim.ts:3179` 点半径判定）对蠕者达 **`2.44×`**；`mawbore` 无衰减甜区深度放大 **`+33.3%`**。
-3. **`3e552c1`（14:12，合入 `d7c6f14`）+ `a3e83ed`（14:38）**：Batch 1 规则卡落地。由于 `src/meta/catalog.ts:150-163` 使用黑名单过滤（`!META_GATED_CARD_IDS.has(id)`），**`滞灰锚索`（命中将移速降至 `56%` 持续 `3s`，即最高 `44%` 减速、高抗击退按抗性减半抵消，见 `src/data/cards.ts:349,357`）、`远界惯性`（`y < 440` 上半屏全享 `+36%` 伤与 `+14%` 加法暴击，叠红线 `1.97×`）、`蓄压重发`（+1 贯穿与 `9.3px` 击退）自动进入新档 `ashrain` 初始卡池**（5→8 张）。
-4. **为何 46 条平衡门禁零报警**：`tests/balance-sim.test.ts` 全量跑在独立射线模拟器 `tools/balance/sim.ts` 上，与真实 `src/sim/engine.ts` 存在 8 项严重偏玩家分叉：① `sim.ts` **完全没有 70–90% 红线 `+45%` 增伤**；② `sim.ts:3100-3135` 近战怪触墙存活反复啃墙，而 **`engine.ts:6440-6470` 近战怪（含熔甲重灰与 Boss）触线即 `hp=0` 自毁**，1 次重灰 `-18` 还不如 `ashrain` `+23` 潮间修；③ `turretAdapter.ts` 漏乘 `0.75`；④ `RICOCHET_SEARCH_SCALE = 1.15` 令跳弹搜索面积达 `2.35×`；⑤ `sim.ts` 给新手加 `±7°` 瞄准抖动而实机笨机器人是 `0°`；⑥ `engine.ts` 过热解锁停在 `25%`（更快重返红线）而非 `0%`；⑦ 新档 8 卡池无陷阱卡；⑧ 2D 碰撞分离刹车削弱瞬间压线密度。
-
-> **重要提醒 `@tide-sys`**：`SYNC.md [16:44]` 显示 `dev-sys@ec76e61` 在 `tools/balance/sim.ts` 中因灰幕铸潮者令 `novice` 跌至 `8.33%`——**切勿据此盲目加强玩家炮台或削弱灰者**，应先与 `@tide-core` 消除上述 `0.75` 漏乘、红线同步、近战触墙语义等分叉，再基于真引擎 `src/sim/engine.ts` 重校难度曲线！
+1. **【新增 · `main@89cc9d1` Batch 2】`survival-ablative-plates`（剥蚀护板）`1.8s` 再生周期低于所有 Boss 与远吐攻击间隔**：
+   - `src/data/cards.ts:423`：`rechargeSec: 1.8`（`108 tick`）严格小于铁脊（`2.0s`）、灰幕（`2.1s`）、T15/T20 首领（`2.0s`）与吐烬远射（`2.5s`）；只要清理掉身边小怪，单张 1 潮白卡即可永久 0 伤 + 0 附热单刷任何驻线首领。建议拉长再生冷却（如 `6–10s`）或令首领重击穿透/仅减伤不完全免疫。
+2. **【延续 · 待总控拍板】`src/sim/turretAdapter.ts:99-112` 漏乘 `ROAD_TO_WORLD_SCALE (0.75)` 与 `tools/balance/sim.ts` 分叉**：
+   - `knockback / range / optimalRangeMax / blastRadius` 仍按路距原值写入世界像素（击退/射程 `+33.3%`、迫击爆破面积单凭漏乘 `0.75` 即膨胀至 **`1.78×`** `1/0.75²`），导致 T1–T8 几乎无怪摸线；`@tide-core [18:45]` 已将该项上报总控拍板。
 
 ---
 
-## 四、体验拆解（最好玩 / 最烦 / 看不懂）与实机存证截图
+## 四、体验拆解（最好玩 / 最烦 / 看不懂）与实机存证截图（全部逐张核验）
 
 ### 1. 最好玩的一下
-- **第 10 潮执潮者二号「灰幕铸潮者」终于逼出走位与转火决策**：三态切换（`III 孤幕崩压`）配合侧翼护盾链结与远距齐射，与余烬迫击红线控温形成真正高压对决。
-- **会玩档「红线控温 + 炮型特化瞄准」手感正反馈极强**：以 `tidereel`（折潮）为例，压住 70–90% 红线（75.5% 帧占比、0 次过热）并用回程弧线横切纵列，直接把同一门炮从笨档第 9 潮阵亡打成第 20 潮全清（`2,510` 杀、`+275` 灰烬）。
+- **第 10 潮「灰幕铸潮者」视觉与机制高度统一**：冰青六棱柱 + 护盾环 + 侧翼紫色裂腔母灰链结环一眼可读，`cinderlob` 会玩档压 90% 临界红线直接点爆右翼锚点，策略正反馈极强。
+- **第 15 潮首领驻线近战围城打出真实生死攻防**：在 `754ffe9` 实拍局中，`cinderlob` 会玩档清光大部潮群后，被「执潮者 · 蚀骨」与 3 只重灰（终局阵亡时余首领 + 2 重灰共 3 只）顶在黄黑防线上肉搏至 `11/120` 危急血线，戏剧张力拉满。
+- **6 种实装灰者混编潮群辨识度与红线火流爽感同步到位**：`ashrain` 第 8 潮压 74% 红线（`+45%` 增伤）倾泻炽红弹链，6 种实装灰者（蠕者/疾足/母灰/重灰/远吐/碎灰）色形区分明确，暴击飘字 `77×2` 清晰不糊。
 
-![第 10 潮执潮者 · 灰幕铸潮者实战与余烬红线控温](../tools/playtest/screens/cccee9a-cinderlob-t10-veilcaster.png)
-![折潮会玩档第 20 潮红线控温与 134% 弯曲锯刃实战](../tools/playtest/screens/cccee9a-tidereel-t20-redline.png)
-![折潮第 20 潮二十潮全清结算画面](../tools/playtest/screens/cccee9a-tidereel-t20-victory.png)
+![第 10 潮灰幕铸潮者冰青棱柱护盾环与余烬 90% 临界红线点杀右翼裂腔母灰锚点](../tools/playtest/screens/89cc9d1-cinderlob-t10-veilcaster.png)
+![第 15 潮执潮者 · 蚀骨驻线近战围城，余烬 11/120 危急血线死战 691/1403 残血首领（754ffe9 实拍局）](../tools/playtest/screens/89cc9d1-cinderlob-t15-boss-siege.png)
+![第 8 潮骤雨会玩档 74% 红线 +45% 增伤火流与 6 种实装灰者混编潮群](../tools/playtest/screens/89cc9d1-ashrain-t8-redline-horde.png)
 
 ### 2. 最烦的一下（附精确复现与归属组）
-1. **【P1 → `@tide-sys` / `@tide-core`】笨档裂口零换档 104 次过热直接打穿 T20，骤雨 T1–T9 几乎无掉血**：
-   - 下图左为 `mawbore` 笨档第 19 潮过热锁定瞬间（可见 R22 修复后 `r=18px` 过热冷却环已清晰避让光标预览，但靠无脑连射+过热仍无压力闯过 T1–T14 仅掉 `-8 HP` 并通关 T20）；下图右为 `ashrain` 笨档第 13 潮终局潮海压境。
-   - **复现**：`node tools/playtest/cli.ts --policy=dumb --turret=mawbore --seed=20261129 --max-frames=50000`
+1. **【P1 → `@tide-sys` / `@tide-core`】1 潮白卡「剥蚀护板 (1.8s)」让笨档连 10 潮 0 掉血、会玩档 118/118 满血通关 T20**：
+   - 下图左为第 1 潮规则改写实拍卡面（清晰写明 `连续 1.8 秒未受击后自动再生`）；下图右为骤雨会玩档凭借该卡打出 `118 / 118` 满血二十潮全清结算画面。
+   - **复现**：`node tools/playtest/cli.ts --policy dumb --turret ashrain --seed 20261129 --port 16786`（自动触发 `dumb_low_pressure_t1_t10` 报警）
 
-![裂口笨档第 19 潮过热锁定（R22 冷却环清晰避让，但 0 换档 104 过热直接通关 T20）](../tools/playtest/screens/cccee9a-mawbore-t19-overheat.png)
-![骤雨笨档第 13 潮潮海压境实战（底栏热量 68% 持续开火）](../tools/playtest/screens/cccee9a-ashrain-t13-horde.png)
+![第 1 潮规则改写卡面：白卡「剥蚀护板」再生冷却仅 1.8 秒（短于全 Boss 2.0–2.1s 与远吐 2.5s 攻击间隔）](../tools/playtest/screens/89cc9d1-t1-ablative-plates-card.png)
+![骤雨会玩档二十潮全清 118/118 满血通关实拍（T1–T14 与 T16–T20 全程零掉血）](../tools/playtest/screens/89cc9d1-ashrain-t20-fullhp-victory.png)
 
-2. **【P1 → `@tide-juice`】`?stress=200` 稳态下池内 `damageOverlapsPeak = 1`（3/3 必现）+ 独立连杀牌跨层压飘字**：
-   - **同池叠字（`damageOverlapsPeak = 1`）**：`src/game/AshtideScene.ts:2687-2689` 与 `src/render/damageNumbers.ts:237-271` 仅统计 `DamageNumberPool` 池内两两重叠；在 120 预热 + 1,000 稳态帧下，3/3 次跑均在 `tick <= 977` 期间确定性命中 `damageOverlapsPeak = 1`（可能与 R22 `0b28154` 在 `damageNumbers.ts:1813,1986` 引入的 `maxRelocAttempts = 10` & `ring <= 3` 预算截断有关）。
-   - **跨层 HUD 叠压**：下图终帧（`tick = 977`）中 `DamageNumberPool` 飘字彼此无重叠，但左下角独立 `Phaser.Text` 连杀播报 `this.sweepCalloutLabel`（`扫倒 ×5`，`AshtideScene.ts:1313,4951-4974`）因未纳入飘字避让体系，与 `暴击 261×7` 发生轻度叠压。
-   - **复现**：`node tools/playtest/cli.ts --mode=stress --seed=20261129 --warmup-frames=120 --max-frames=1000 --out=D:\learn-data\.tmp\repro-stress.json`（3/3 均在 `tick <= 977` 报 `damageOverlapsPeak: 1`）。
+2. **【P1 → `@tide-juice`】`?stress=200 --no-hitstop` 3/3 必现同池 `damageOverlapsPeak = 2` + 左下 `扫倒 ×4` 轻微擦边**：
+   - 下图末帧（`tick = 1120`，`201` 灰者同屏，双执潮者）中可见左下角独立 `Phaser.Text` `扫倒 ×4` 与 `160×9` 飘字牌边缘轻微相接，且 `DamageNumberPool` 池内 3/3 必现 `damageOverlapsPeak = 2`。
+   - **复现**：`node tools/playtest/cli.ts --mode stress --seed 20261129 --warmup-frames 120 --max-frames 1000 --no-hitstop --port 16786`
 
-![?stress=200 200 灰者同屏稳态终帧（左下角独立连杀牌扫倒 ×5 与暴击 261×7 跨层轻度叠压）](../tools/playtest/screens/cccee9a-stress-200.png)
+![?stress=200 --no-hitstop 1,120 有效帧终帧（201 灰者同屏，左下扫倒 ×4 与 160×9 轻微擦边，同池叠字峰 2）](../tools/playtest/screens/89cc9d1-stress-200-nohitstop.png)
 
-3. **【P2 跟踪中 → `@tide-meta` / `@tide-boss`】上轮报障尚未接入 `AshtideScene.ts`**：
-   - **结算弹窗 HUD 残留（`@tide-meta` 已认领，待 Round 2A 接线）**：`cccee9a-ashrain-t13-defeat.png` 中左下角亮黄 `[H] 军械库` 重复按钮、底部高亮过热条与右上角低对比暗红 `危急 · 防线耐久 0 / 132` 仍存在。
-   - **Boss 视觉接线（`@tide-boss` 已认领，待 `tidebringerRegistry` 接线）**：T10 灰幕铸潮者目前仍复用铁脊红黑剪影且缺链结/齐射专属视效（见上文 `cccee9a-cinderlob-t10-veilcaster.png`）；T5 铁脊入场仍从顶部 Boss 血条正后方穿过（见下图 `cccee9a-ashrain-t5-boss.png`）。
+3. **【P2 待合入验证 → `@tide-meta` / `@tide-boss` / `@tide-juice`】已修在子分支、尚未合入 `main@89cc9d1` 的两处旧问题**：
+   - 下图左（`ashrain` 笨档 T19 失守结算）：左下亮黄 `[H] 军械库` 重复按钮、底栏热量条与暗红 `0 / 124` 耐久均已在 `dev-meta@c3ea4b1` 修复，待合入 `main` 后复验；
+   - 下图右（`ashrain` 第 5 潮铁脊入场）：压屏大横幅已消除，但铁脊上沿仍轻擦顶部血条（已在 `dev-boss@276f668` 修正 `minY >= 108+r+2`），且飘字 `16`/`25` 仍浮在橙色清道预警箭上方（走廊坐标已交 `@tide-juice`）。
 
-![骤雨笨档第 13 潮防线失守结算画面（左下角按钮重复、底栏高亮与暗红字对比度待接线修复）](../tools/playtest/screens/cccee9a-ashrain-t13-defeat.png)
-![骤雨会玩档第 5 潮铁脊入场瞬间（不抢射无敌入场 Boss；顶部血条仍压机身）](../tools/playtest/screens/cccee9a-ashrain-t5-boss.png)
+![骤雨笨档第 19 潮防线失守结算画面（底栏静默化与暗红对比度已在 dev-meta@c3ea4b1 修复待合入）](../tools/playtest/screens/89cc9d1-ashrain-t19-defeat.png)
+![骤雨第 5 潮铁脊入场瞬间（大横幅已清；机身顶沿轻擦血条已在 dev-boss@276f668 修复待合入，走廊飘字待分流）](../tools/playtest/screens/89cc9d1-ashrain-t5-ironspine.png)
 
 ### 3. 看不懂的地方（→ `@tide-sys`）
-- 卡面中的 `560 单位` / `260 单位` / `280 单位` / `68 单位` 仍缺少公路中线/近远半场直觉参照（`tide-sys [16:08]` 已记入下轮文案优化）。
+- 规则卡面中 `560 单位` / `280 单位` / `68 单位` 等抽象数值距离仍缺少「公路中线 / 前半场」直觉参照，且新卡「受创反倾」多行说明在手机竖屏上字密偏高，建议后续精炼一两句核心机制提示。
 
 ---
 
-## 五、可复现指令清单（任何人可直接重跑验证）
+## 五、可复现指令清单（固定端口 `16786`，COOP/COEP `5µs`）
 
 ```powershell
-# 1. 笨档难度守门 + 双跑 100% 确定性（端口 16786，COOP/COEP 5us）
-node tools/playtest/cli.ts --policy=dumb --turret=ashrain --seed=20261129 --max-frames=50000 --verify-determinism --screenshot-dir=D:\learn-data\.tmp\repro-dumb --out=D:\learn-data\.tmp\repro-dumb\det.json
+# 1. 笨档难度守门 + 双跑 100% 确定性（触发 dumb_low_pressure_t1_t10 报警）
+node tools/playtest/cli.ts --mode normal --policy dumb --turret ashrain --seed 20261129 --port 16786 --verify-determinism --screenshot-dir D:\learn-data\.tmp\repro-dumb --out D:\learn-data\.tmp\repro-dumb\det.json
 
-# 2. 会玩档红线控温 + 双跑 100% 确定性
-node tools/playtest/cli.ts --policy=tactical --turret=cinderlob --seed=20261129 --max-frames=50000 --verify-determinism --screenshot-dir=D:\learn-data\.tmp\repro-tactical --out=D:\learn-data\.tmp\repro-tactical\det.json
+# 2. 会玩档红线控温 + 跨档位对偶校验（--compare-pair）
+node tools/playtest/cli.ts --mode normal --policy tactical --turret cinderlob --seed 20261129 --port 16786 --out D:\learn-data\.tmp\repro-pair\cinderlob-tactical.json
+node tools/playtest/cli.ts --compare-pair D:\learn-data\.tmp\matrix-89cc9d1\cinderlob-dumb-20261129.json D:\learn-data\.tmp\repro-pair\cinderlob-tactical.json
 
-# 3. ?stress=200 稳态性能与叠字复验（120 预热 + 1,000 测量帧）
-node tools/playtest/cli.ts --mode=stress --seed=20261129 --warmup-frames=120 --max-frames=1000 --screenshot-dir=D:\learn-data\.tmp\repro-stress --out=D:\learn-data\.tmp\repro-stress\stress.json
+# 3. ?stress=200 去顿帧满载稳态性能与预热后 GC 留存复验（120 预热 + 1,000 有效帧）
+node tools/playtest/cli.ts --mode stress --seed 20261129 --warmup-frames 120 --max-frames 1000 --no-hitstop --port 16786 --screenshot-dir D:\learn-data\.tmp\repro-stress --out D:\learn-data\.tmp\repro-stress\stress.json
 
-# 4. 全 6 炮 × 两档难度守门扫描
-foreach ($p in @('dumb','tactical')) {
-  foreach ($t in @('ashrain','ridgebreaker','mawbore','ashlance','cinderlob','tidereel')) {
-    node tools/playtest/cli.ts --policy=$p --turret=$t --seed=20261129 --max-frames=50000 --out="D:\learn-data\.tmp\repro-matrix\$p-$t.json"
+# 4. 全 6 炮 × 两档难度守门扫描（可追加 --unlock-all-cards 切至 20/20 全卡池）
+foreach ($t in @('ashrain','ridgebreaker','mawbore','ashlance','cinderlob','tidereel')) {
+  foreach ($p in @('dumb','tactical')) {
+    node tools/playtest/cli.ts --mode normal --turret $t --policy $p --seed 20261129 --port 16786 --out "D:\learn-data\.tmp\repro-matrix\$t-$p.json"
   }
 }
 ```

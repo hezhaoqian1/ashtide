@@ -26,6 +26,7 @@ export interface PlaytestRunOptions {
   readonly mode: PlaytestMode;
   readonly policy: BotPolicyName;
   readonly noHitstop: boolean;
+  readonly unlockAllCards?: boolean;
   readonly maxFrames: number;
   readonly warmupFrames: number;
   readonly ticksPerFrame: number;

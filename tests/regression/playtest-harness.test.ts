@@ -1,12 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
-import { createServer as createNetServer } from 'node:net';
+import { createServer as createNetServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TURRET_BY_ID } from '../../src/data/turrets.ts';
 import type { TurretId } from '../../src/data/types.ts';
+import { META_CARD_UNLOCKS, STARTER_CARD_IDS } from '../../src/meta/catalog.ts';
 import { loadMetaSave } from '../../src/meta/storage.ts';
 import { META_SAVE_SCHEMA_VERSION, type StorageLike } from '../../src/meta/types.ts';
 import { FIXED_DT_MS, TURRET_X, TURRET_Y } from '../../src/sim/constants.ts';
@@ -288,6 +290,9 @@ function runRealSimThrottleTrial(options: {
   readonly redlineRatio: number;
   readonly tier0Ratio: number;
   readonly totalTicks: number;
+  readonly shiftCount: number;
+  readonly bouncePairs: number;
+  readonly ventBarrierHp: number;
 } {
   const bot = createBotPolicyRuntime();
   const controller = bot.createControllerState();
@@ -301,11 +306,11 @@ function runRealSimThrottleTrial(options: {
 
   const cardIds = options.cardIds ?? [];
   for (let i = 0; i < cardIds.length; i += 1) {
-    applyUpgradeCard(sim, cardIds[i]!);
+    expect(applyUpgradeCard(sim, cardIds[i]!), `card ${cardIds[i]} failed to apply`).toBe(true);
   }
   const tuningIds = options.tuningIds ?? [];
   for (let i = 0; i < tuningIds.length; i += 1) {
-    applyFieldTuning(sim, tuningIds[i]!);
+    expect(applyFieldTuning(sim, tuningIds[i]!), `tuning ${tuningIds[i]} failed to apply`).toBe(true);
   }
   if (options.hpRatio !== undefined) {
     sim.hp = Math.max(1, Math.round(sim.maxHp * options.hpRatio));
@@ -316,6 +321,9 @@ function runRealSimThrottleTrial(options: {
   let prevOverheated = false;
   let redlineTicks = 0;
   let tier0Ticks = 0;
+  let shiftCount = 0;
+  let bouncePairs = 0;
+  let lastUpTick = -1000;
 
   for (let i = 0; i < options.totalTicks; i += 1) {
     // Keep a durable engageable target directly ahead on the highway so firing runs continuously
@@ -388,6 +396,14 @@ function runRealSimThrottleTrial(options: {
 
     const throttleDelta =
       throttleDecision.action === 'down' ? -1 : throttleDecision.action === 'up' ? 1 : 0;
+    if (throttleDelta !== 0) {
+      shiftCount += 1;
+      if (throttleDelta === 1) {
+        lastUpTick = sim.tick;
+      } else if (throttleDelta === -1 && sim.tick - lastUpTick <= 3) {
+        bouncePairs += 1;
+      }
+    }
 
     stepSim(sim, {
       aimX: TURRET_X,
@@ -415,6 +431,9 @@ function runRealSimThrottleTrial(options: {
     redlineRatio: options.totalTicks > 0 ? redlineTicks / options.totalTicks : 0,
     tier0Ratio: options.totalTicks > 0 ? tier0Ticks / options.totalTicks : 0,
     totalTicks: options.totalTicks,
+    shiftCount,
+    bouncePairs,
+    ventBarrierHp: sim.cardMods.ventBarrierHp,
   };
 }
 
@@ -1059,12 +1078,13 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeNull();
     });
 
-    it('probeAshtideHttp distinguishes Ashtide HTML from unrelated servers on an ephemeral HTTP server', async () => {
+    it('probeAshtideHttp verifies Ashtide HTML, COOP/COEP headers, and X-Ashtide-Qa-Root worktree identity', async () => {
       let currentBody = '<!doctype html><html><head><title>Other App</title></head><body></body></html>';
       let currentStatus = 200;
+      let currentHeaders: Record<string, string> = { 'Content-Type': 'text/html; charset=utf-8' };
 
       const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
-        res.writeHead(currentStatus, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(currentStatus, currentHeaders);
         res.end(currentBody);
       });
 
@@ -1079,18 +1099,52 @@ describe('Playtest Harness Regression Suite', () => {
           throw new Error('Failed to bind ephemeral HTTP test server');
         }
         const baseUrl = `http://127.0.0.1:${addr.port}`;
+        const expectedRoot = resolve(getProjectRoot());
 
-        const otherRes = await probeAshtideHttp(baseUrl, 2_000);
-        expect(otherRes).toEqual({ ok: true, isAshtide: false, status: 200 });
+        const otherRes = await probeAshtideHttp(baseUrl, 2_000, expectedRoot);
+        expect(otherRes.ok).toBe(true);
+        expect(otherRes.isAshtide).toBe(false);
+        expect(otherRes.hasCrossOriginIsolation).toBe(false);
+        expect(otherRes.matchesQaRoot).toBe(false);
 
+        // Ashtide HTML without COOP/COEP or X-Ashtide-Qa-Root must fail isolation & root checks (R25-3.2)
         currentBody =
           '<!doctype html><html><head><title>灰潮 · Ashtide</title></head><body><script type="module" src="/src/main.ts"></script></body></html>';
-        const ashtideRes = await probeAshtideHttp(baseUrl, 2_000);
-        expect(ashtideRes).toEqual({ ok: true, isAshtide: true, status: 200 });
+        const unisolatedRes = await probeAshtideHttp(baseUrl, 2_000, expectedRoot);
+        expect(unisolatedRes.ok).toBe(true);
+        expect(unisolatedRes.isAshtide).toBe(true);
+        expect(unisolatedRes.hasCrossOriginIsolation).toBe(false);
+        expect(unisolatedRes.matchesQaRoot).toBe(false);
+
+        // Mismatched worktree root with COOP/COEP still fails matchesQaRoot
+        currentHeaders = {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'X-Ashtide-Qa-Root': resolve(join(expectedRoot, '..', 'other-worktree')),
+        };
+        const wrongRootRes = await probeAshtideHttp(baseUrl, 2_000, expectedRoot);
+        expect(wrongRootRes.hasCrossOriginIsolation).toBe(true);
+        expect(wrongRootRes.matchesQaRoot).toBe(false);
+
+        // Matching COOP/COEP + X-Ashtide-Qa-Root passes
+        currentHeaders = {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'X-Ashtide-Qa-Root': expectedRoot,
+        };
+        const validQaRes = await probeAshtideHttp(baseUrl, 2_000, expectedRoot);
+        expect(validQaRes.ok).toBe(true);
+        expect(validQaRes.isAshtide).toBe(true);
+        expect(validQaRes.hasCrossOriginIsolation).toBe(true);
+        expect(validQaRes.matchesQaRoot).toBe(true);
 
         currentStatus = 500;
-        const errRes = await probeAshtideHttp(baseUrl, 2_000);
-        expect(errRes).toEqual({ ok: false, isAshtide: false, status: 500 });
+        const errRes = await probeAshtideHttp(baseUrl, 2_000, expectedRoot);
+        expect(errRes.ok).toBe(false);
+        expect(errRes.isAshtide).toBe(false);
+        expect(errRes.status).toBe(500);
       } finally {
         await new Promise<void>((resolveClose) => {
           server.close(() => resolveClose());
@@ -1099,13 +1153,22 @@ describe('Playtest Harness Regression Suite', () => {
     });
 
     it('waitForPortClosed tracks real listen->close transition, CDP handshake respects AbortSignal, and createViteQaConfig isolates ASHTIDE_QA_PORT', async () => {
-      // [C2-2] Test real bound->closed transition on a port we own (zero ephemeral port TOCTOU, try/finally cleanup)
+      // [C2-2/R25-2.3] Track & destroy accepted sockets so server.close() never stalls on keep-alive sockets
       const tempServer = createNetServer();
+      const acceptedSockets = new Set<Socket>();
+      tempServer.on('connection', (sock) => {
+        acceptedSockets.add(sock);
+        sock.once('close', () => acceptedSockets.delete(sock));
+      });
       let ownedPort = 0;
       let tempServerClosed = false;
       const closeTempServer = async (): Promise<void> => {
         if (tempServerClosed) return;
         tempServerClosed = true;
+        for (const sock of acceptedSockets) {
+          sock.destroy();
+        }
+        acceptedSockets.clear();
         await new Promise<void>((resolveClose) => {
           tempServer.close(() => resolveClose());
         });
@@ -1120,7 +1183,7 @@ describe('Playtest Harness Regression Suite', () => {
           throw new Error('Failed to bind temporary TCP port');
         }
         ownedPort = boundAddr.port;
-        await expect(waitForPortClosed(ownedPort, 80)).resolves.toBe(false);
+        await expect(waitForPortClosed(ownedPort, 180)).resolves.toBe(false);
         await closeTempServer();
         await expect(waitForPortClosed(ownedPort, 1_500)).resolves.toBe(true);
       } finally {
@@ -1760,6 +1823,7 @@ describe('Playtest Harness Regression Suite', () => {
       box.registerGameRaf(gameLoop);
 
       // [C2-1] Trigger resize and ResizeObserver MID-RUN to verify live canvas rect cache invalidation!
+      let warmupResumed = false;
       for (let i = 0; i < 80; i += 1) {
         if (i === 10) {
           expect(box.appCanvas.rectReadCount).toBe(1);
@@ -1771,6 +1835,10 @@ describe('Playtest Harness Regression Suite', () => {
           expect(box.appCanvas.rectReadCount).toBe(3);
         }
         if (!box.pumpOneNativeRaf()) break;
+        if (!warmupResumed && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          warmupResumed = true;
+          box.resumeFromScreenshot();
+        }
         if (box.notifications.some((n) => n['type'] === 'done')) break;
       }
 
@@ -1925,9 +1993,17 @@ describe('Playtest Harness Regression Suite', () => {
       stressBox.pumpOneNativeRaf();
       stressBox.pumpOneNativeRaf();
       stressBox.emitLongTasks([{ startTime: stressBox.getWallMs() - 1, duration: 90 }]);
-      // Finish remaining warmup + measured frames
-      for (let i = 0; i < 12; i += 1) {
+      // Finish remaining warmup + measured frames (resume on warmup-complete boundary pause)
+      let stressWarmupResumed = false;
+      for (let i = 0; i < 14; i += 1) {
         if (!stressBox.pumpOneNativeRaf()) break;
+        if (
+          !stressWarmupResumed &&
+          stressBox.notifications.some((n) => n['type'] === 'warmup-complete')
+        ) {
+          stressWarmupResumed = true;
+          stressBox.resumeFromScreenshot();
+        }
       }
       const stressRes = stressBox.getResult();
       expect(stressRes.warmupFrames).toBe(5);
@@ -2288,13 +2364,22 @@ describe('Playtest Harness Regression Suite', () => {
         box.registerGameRaf(gameLoop);
       };
       box.registerGameRaf(gameLoop);
+      let notifCursor = 0;
       for (let i = 0; i < 60; i += 1) {
         if (!box.pumpOneNativeRaf()) break;
-        const shot = box.notifications.find((n) => n['type'] === 'screenshot');
-        if (shot) {
-          if (shot['key'] === 'peak-horde') break;
-          box.resumeFromScreenshot();
+        let hitPeak = false;
+        while (notifCursor < box.notifications.length) {
+          const n = box.notifications[notifCursor]!;
+          notifCursor += 1;
+          if (n['type'] === 'screenshot') {
+            if (n['key'] === 'peak-horde') {
+              hitPeak = true;
+              break;
+            }
+            box.resumeFromScreenshot();
+          }
         }
+        if (hitPeak) break;
       }
       const peakShot = box.notifications.find(
         (n) => n['type'] === 'screenshot' && n['key'] === 'peak-horde',
@@ -2385,8 +2470,13 @@ describe('Playtest Harness Regression Suite', () => {
         box.registerGameRaf(gameLoop);
       };
       box.registerGameRaf(gameLoop);
+      let c35WarmupResumed = false;
       for (let i = 0; i < 30; i += 1) {
         if (!box.pumpOneNativeRaf()) break;
+        if (!c35WarmupResumed && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          c35WarmupResumed = true;
+          box.resumeFromScreenshot();
+        }
         if (box.notifications.some((n) => n['type'] === 'done')) break;
       }
       const res = box.getResult();
@@ -2443,8 +2533,13 @@ describe('Playtest Harness Regression Suite', () => {
         box.registerGameRaf(gameLoop);
       };
       box.registerGameRaf(gameLoop);
+      let c35WarmupResumed = false;
       for (let i = 0; i < 30; i += 1) {
         if (!box.pumpOneNativeRaf()) break;
+        if (!c35WarmupResumed && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          c35WarmupResumed = true;
+          box.resumeFromScreenshot();
+        }
         if (box.notifications.some((n) => n['type'] === 'done')) break;
       }
       const res = box.getResult();
@@ -2455,6 +2550,89 @@ describe('Playtest Harness Regression Suite', () => {
       expect(res.wallDurationMs).toBeGreaterThanOrEqual(120);
       expect(res.combatWallDurationMs).toBeGreaterThan(0);
       expect(res.combatWallDurationMs).toBeLessThanOrEqual(12);
+    });
+
+    it('[R25-3.1/R25-3.3] warmup-complete pauses rAF at renderedFrames===warmupFrames before measured frame 1, and PerformanceObserver keeps pre-pause combat longtasks', () => {
+      // 1. Warmup pause handshake: pauses at frame 4 (warmupFrames=4) before measuredFrames===1
+      const warmupBox = createHarnessSandbox({
+        mode: 'stress',
+        policy: 'tactical',
+        turretId: 'ashrain',
+        maxFrames: 6,
+        warmupFrames: 4,
+        screenshotsEnabled: false,
+      });
+      let wFrame = 0;
+      const wLoop = (): void => {
+        wFrame += 1;
+        warmupBox.advanceWallMs(2);
+        warmupBox.setTelemetry(makeTelemetrySnapshot({ tick: wFrame, tide: 1, phase: 'combat' }));
+        warmupBox.registerGameRaf(wLoop);
+      };
+      warmupBox.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat' }));
+      warmupBox.registerGameRaf(wLoop);
+
+      for (let i = 0; i < 10; i += 1) {
+        if (!warmupBox.pumpOneNativeRaf()) break;
+      }
+      const warmupEvt = warmupBox.notifications.find((n) => n['type'] === 'warmup-complete');
+      expect(warmupEvt).toBeDefined();
+      expect(warmupEvt?.['frame']).toBe(4);
+      // Must stay paused at renderedFrames === 4 until host resumes after post-warmup GC!
+      expect(warmupBox.getResult().renderedFrames).toBe(4);
+      expect(warmupBox.getResult().measuredFrames).toBe(0);
+
+      // Simulate 50ms post-warmup CDP GC pause, then resume
+      warmupBox.advanceWallMs(50);
+      warmupBox.resumeFromScreenshot();
+      for (let i = 0; i < 10; i += 1) {
+        if (!warmupBox.pumpOneNativeRaf()) break;
+      }
+      const wRes = warmupBox.getResult();
+      expect(wRes.measuredFrames).toBe(6);
+      expect(wRes.rafDtMs).toHaveLength(5);
+      expect(Math.max(...wRes.rafDtMs)).toBeLessThan(10);
+      // Warmup pause (50ms) must NOT be subtracted from post-warmup wallDurationMs
+      expect(wRes.screenshotPauseMs).toBe(0);
+
+      // 2. Pre-pause combat longtask delivered WHILE pausedForScreenshot !== null must NOT be dropped (R25-3.3)
+      const ltBox = createHarnessSandbox({
+        mode: 'stress',
+        policy: 'tactical',
+        turretId: 'ashrain',
+        maxFrames: 70,
+        warmupFrames: 0,
+        screenshotsEnabled: true,
+      });
+      let ltFrame = 0;
+      const ltLoop = (): void => {
+        ltFrame += 1;
+        ltBox.advanceWallMs(2);
+        ltBox.setTelemetry(makeTelemetrySnapshot({ tick: ltFrame, tide: 1, phase: 'combat' }));
+        ltBox.registerGameRaf(ltLoop);
+      };
+      ltBox.setTelemetry(makeTelemetrySnapshot({ tick: 0, tide: 1, phase: 'combat' }));
+      ltBox.registerGameRaf(ltLoop);
+
+      let prePauseTimestamp = 0;
+      for (let i = 0; i < 65; i += 1) {
+        if (i === 55) {
+          prePauseTimestamp = ltBox.getWallMs();
+        }
+        if (!ltBox.pumpOneNativeRaf()) break;
+        if (ltBox.notifications.some((n) => n['type'] === 'screenshot')) {
+          break;
+        }
+      }
+      const duringPauseTimestamp = ltBox.getWallMs() + 5;
+      // Deliver BOTH a real pre-pause combat longtask AND a during-pause longtask while screenshot pause is active
+      ltBox.emitLongTasks([
+        { startTime: prePauseTimestamp, duration: 72 },
+        { startTime: duringPauseTimestamp, duration: 95 },
+      ]);
+      const ltRes = ltBox.getResult();
+      expect(ltRes.combatLongTaskCount).toBe(1);
+      expect(ltRes.combatMaxLongTaskMs).toBe(72);
     });
   });
 
@@ -2512,7 +2690,7 @@ describe('Playtest Harness Regression Suite', () => {
     });
 
     it('Node native stripTypeScriptTypes produces browser-executable createBotPolicyRuntime with zero TS remnants', () => {
-      const rawTs = readFileSync('tools/playtest/bot-policy.ts', 'utf8');
+      const rawTs = readFileSync(join(getProjectRoot(), 'tools', 'playtest', 'bot-policy.ts'), 'utf8');
       const stripped = stripTypeScriptTypes(rawTs, { mode: 'strip' });
       const startIdx = stripped.indexOf('export function createBotPolicyRuntime');
       expect(startIdx).toBeGreaterThan(-1);
@@ -3193,14 +3371,221 @@ describe('Playtest Harness Regression Suite', () => {
       expect(evaluatePolicyPairGate(dumbCinder, healthyTactical).passed).toBe(true);
     });
 
-    it('[C3-1] readGitMetadata separates gameTreeHash/gameDirty from qaHarnessTreeHash/qaHarnessDirty', () => {
-      const meta = readGitMetadata(getProjectRoot());
-      expect(meta.gitCommit).toMatch(/^[0-9a-f]{7,}$/i);
-      expect(meta.gameTreeHash).toMatch(/^[0-9a-f]{7,}-[0-9a-f]{7,}$/i);
-      expect(meta.qaHarnessTreeHash).toMatch(/^[0-9a-f]{7,}$/i);
-      expect(typeof meta.gameDirty).toBe('boolean');
-      expect(typeof meta.qaHarnessDirty).toBe('boolean');
-      expect(meta.gitDirty).toBe(meta.gameDirty);
+    it('[C3-1/R25-2.2/R25-3.3] readGitMetadata proves gameDirty vs qaHarnessDirty isolation in a temp git repo and includes package.json/vite.config.ts', () => {
+      const repoDir = mkdtempSync(join(tmpdir(), 'ashtide-qa-gitmeta-'));
+      const runGit = (args: readonly string[]): void => {
+        const res = spawnSync('git', args, {
+          cwd: repoDir,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          windowsHide: true,
+        });
+        expect(res.status, `git ${args.join(' ')} failed: ${res.stderr}`).toBe(0);
+      };
+
+      try {
+        runGit(['init']);
+        runGit(['config', 'user.email', 'qa@ashtide.local']);
+        runGit(['config', 'user.name', 'QA Test']);
+        mkdirSync(join(repoDir, 'src'), { recursive: true });
+        mkdirSync(join(repoDir, 'tools', 'playtest'), { recursive: true });
+        writeFileSync(join(repoDir, 'src', 'main.ts'), 'export const v = 1;\n', 'utf8');
+        writeFileSync(join(repoDir, 'index.html'), '<html></html>\n', 'utf8');
+        writeFileSync(join(repoDir, 'package.json'), '{"name":"ashtide"}\n', 'utf8');
+        writeFileSync(join(repoDir, 'vite.config.ts'), 'export default {};\n', 'utf8');
+        writeFileSync(join(repoDir, 'tools', 'playtest', 'runner.ts'), 'export const q = 1;\n', 'utf8');
+        runGit(['add', '.']);
+        runGit(['commit', '-m', 'init']);
+
+        const clean = readGitMetadata(repoDir);
+        expect(clean.gitCommit).toMatch(/^[0-9a-f]{7,}$/i);
+        expect(clean.gameTreeHash).toMatch(/^[0-9a-f]{7,}-[0-9a-f]{7,}-[0-9a-f]{7,}-[0-9a-f]{7,}$/i);
+        expect(clean.qaHarnessTreeHash).toMatch(/^[0-9a-f]{7,}$/i);
+        expect(clean.gameDirty).toBe(false);
+        expect(clean.qaHarnessDirty).toBe(false);
+        expect(clean.gitDirty).toBe(false);
+
+        // Dirtying ONLY tools/playtest/ keeps gameDirty === false while setting qaHarnessDirty & gitDirty === true
+        writeFileSync(join(repoDir, 'tools', 'playtest', 'runner.ts'), 'export const q = 2;\n', 'utf8');
+        const qaOnlyDirty = readGitMetadata(repoDir);
+        expect(qaOnlyDirty.gameDirty).toBe(false);
+        expect(qaOnlyDirty.qaHarnessDirty).toBe(true);
+        expect(qaOnlyDirty.gitDirty).toBe(true);
+
+        // Dirtying package.json marks gameDirty === true (R25-3.3)
+        writeFileSync(join(repoDir, 'package.json'), '{"name":"ashtide","v":2}\n', 'utf8');
+        const pkgDirty = readGitMetadata(repoDir);
+        expect(pkgDirty.gameDirty).toBe(true);
+        expect(pkgDirty.gitDirty).toBe(true);
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('13. R25 Red-Team 4-Category Audit Regression Tests', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[R25-1.1] Veilcaster Phase-1 spatial fallback ignores distant non-anchor fissure-husk while snapping to flank anchors', () => {
+      const veilcasterP1 = makeAsher({
+        id: 300,
+        kind: 'tidebringer-veilcaster',
+        name: '执潮者 · 灰幕铸潮者',
+        isBoss: true,
+        formIndex: 1,
+        simX: 270,
+        simY: 360,
+        hp: 420,
+        maxHp: 420,
+      });
+      const distantHusk = makeAsher({
+        id: 301,
+        kind: 'fissure-husk',
+        name: '裂腔母灰',
+        simX: 110,
+        simY: 90,
+        hp: 46,
+        maxHp: 46,
+      });
+      // Distant top-of-highway fissure-husk (|dy| = 270 > 110) must NOT pull fire off Veilcaster
+      const aimNoFlank = bot.decideAim('tactical', 'ridgebreaker', [veilcasterP1, distantHusk], []);
+      expect(aimNoFlank.aimX).toBe(270);
+      expect(aimNoFlank.aimY).toBe(360);
+
+      // True flank fissure-husk near Veilcaster (|dx| = 120, |dy| = 10) MUST snap
+      const flankHusk = makeAsher({
+        id: 302,
+        kind: 'fissure-husk',
+        name: '裂腔母灰',
+        simX: 150,
+        simY: 350,
+        hp: 46,
+        maxHp: 46,
+      });
+      const aimWithFlank = bot.decideAim(
+        'tactical',
+        'ridgebreaker',
+        [veilcasterP1, distantHusk, flankHusk],
+        [],
+      );
+      expect(aimWithFlank.aimX).toBe(150);
+    });
+
+    it('[R25-1.2] mid-cooldown upshift heat surcharge guard eliminates 2-tick up->down throttle thrashing on heavy cannons', () => {
+      for (const turretId of ['ridgebreaker', 'cinderlob', 'mawbore'] as const) {
+        const trial = runRealSimThrottleTrial({
+          turretId,
+          policy: 'tactical',
+          totalTicks: 1_200,
+        });
+        expect(trial.overheatCount, `${turretId} overheated`).toBe(0);
+        expect(trial.bouncePairs, `${turretId} suffered 2-tick up->down surcharge bounce thrashing`).toBe(0);
+        expect(trial.redlineRatio, `${turretId} redlineRatio dropped`).toBeGreaterThanOrEqual(0.75);
+      }
+    });
+
+    it('[R25-1.3] Batch 2 drafting avoids recoil-bulwark & cinderlob anti-synergies, banks manual_vent_barrier, and supports unlockAllCards', () => {
+      const ctx = { hp: 100, maxHp: 130, tide: 5, appliedCardIds: [] as readonly string[] };
+      // Reject survival-recoil-bulwark (-75% tide heal trap) over tide-blood-surge and survival-redline-adrenaline
+      for (const rival of [
+        { id: 'tide-blood-surge', name: '催潮赌注', kind: 'rule_card' as const },
+        { id: 'survival-redline-adrenaline', name: '濒死狂振', kind: 'rule_card' as const },
+      ]) {
+        const idx = bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'ashrain',
+          [{ id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' }, rival],
+          ctx,
+        );
+        expect(idx, `should prefer ${rival.id} over survival-recoil-bulwark`).toBe(1);
+      }
+
+      // cinderlob prefers survival-ablative-plates over chassis-alternating-barrels & tide-narrow-choke
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'chassis-alternating-barrels', name: '交替极性膛', kind: 'rule_card' },
+            { id: 'survival-ablative-plates', name: '剥蚀护板', kind: 'rule_card' },
+          ],
+          ctx,
+        ),
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex(
+          'tactical',
+          'cinderlob',
+          [
+            { id: 'tide-narrow-choke', name: '窄道扼守', kind: 'rule_card' },
+            { id: 'survival-ablative-plates', name: '剥蚀护板', kind: 'rule_card' },
+          ],
+          { ...ctx, appliedCardIds: ['ballistics-gravity-tether'] },
+        ),
+      ).toBe(1);
+
+      // Holding survival-emergency-purge-shield actively vents 45%->35% via RMB holdFire and banks >= 62 barrier HP
+      const ventTrial = runRealSimThrottleTrial({
+        turretId: 'tidereel',
+        policy: 'tactical',
+        cardIds: ['survival-emergency-purge-shield'],
+        hpRatio: 0.7,
+        totalTicks: 900,
+      });
+      expect(ventTrial.overheatCount).toBe(0);
+      expect(ventTrial.ventBarrierHp).toBeGreaterThanOrEqual(62);
+
+      // meta-seed supports opt-in unlockAllCards (20/20) while default keeps starter pool (16/20)
+      const defaultPayload = buildPlaytestMetaStoragePayload('ashrain');
+      const allCardsPayload = buildPlaytestMetaStoragePayload('ashrain', { unlockAllCards: true });
+      const defaultStore = createMemoryStorage();
+      defaultStore.setItem(defaultPayload.primaryKey, defaultPayload.serializedEnvelope);
+      const defaultLoaded = loadMetaSave(defaultStore);
+      expect(defaultLoaded.data.unlockedCardIds).toEqual([...STARTER_CARD_IDS]);
+
+      const allStore = createMemoryStorage();
+      allStore.setItem(allCardsPayload.primaryKey, allCardsPayload.serializedEnvelope);
+      const allLoaded = loadMetaSave(allStore);
+      expect(allLoaded.data.unlockedCardIds).toHaveLength(META_CARD_UNLOCKS.length);
+    });
+
+    it('[R25-1.4] parseCliArgs supports --compare-pair and --unlock-all-cards flags', () => {
+      const parsed = parseCliArgs([
+        '--compare-pair',
+        'D:\\tmp\\dumb.json',
+        'D:\\tmp\\tactical.json',
+        '--unlock-all-cards',
+      ]);
+      expect(parsed.comparePair).toEqual({
+        dumbPath: 'D:\\tmp\\dumb.json',
+        tacticalPath: 'D:\\tmp\\tactical.json',
+      });
+      expect(parsed.unlockAllCards).toBe(true);
+    });
+
+    it('[R25-2.1] AshtideScene presentation telemetry contract matches required TelemetrySnapshot fields', () => {
+      const sceneSrc = readFileSync(
+        join(getProjectRoot(), 'src', 'game', 'AshtideScene.ts'),
+        'utf8',
+      );
+      const ifaceIdx = sceneSrc.indexOf('interface AshtidePresentationTelemetry');
+      expect(ifaceIdx).toBeGreaterThan(-1);
+      const ifaceBlock = sceneSrc.slice(ifaceIdx, ifaceIdx + 2_200);
+      for (const requiredField of [
+        'readonly tick: number;',
+        'readonly tide: number;',
+        'readonly phase:',
+        'readonly hp: number;',
+        'readonly maxHp: number;',
+        'readonly kills: number;',
+        'readonly damageOverlaps: number;',
+        'readonly turret:',
+        'readonly ashers:',
+        'readonly boss:',
+        'readonly upgradeChoices:',
+      ]) {
+        expect(ifaceBlock, `missing ${requiredField}`).toContain(requiredField);
+      }
     });
   });
 });

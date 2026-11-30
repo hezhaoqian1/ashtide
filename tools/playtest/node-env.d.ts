@@ -88,6 +88,7 @@ declare module 'node:child_process' {
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
+  export function mkdtempSync(prefix: string): string;
   export function readdirSync(path: string): string[];
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function writeFileSync(path: string, data: string | Uint8Array, encoding?: 'utf8'): void;
@@ -147,7 +148,7 @@ declare module 'node:net' {
 
   export interface Socket {
     setTimeout(timeoutMs: number): this;
-    once(event: 'connect' | 'timeout', listener: () => void): this;
+    once(event: 'connect' | 'timeout' | 'close', listener: () => void): this;
     once(event: 'error', listener: (err: Error) => void): this;
     destroy(): void;
   }
@@ -156,6 +157,7 @@ declare module 'node:net' {
     listen(port: number, host: string, callback?: () => void): this;
     address(): AddressInfo | string | null;
     close(callback?: (err?: Error) => void): this;
+    on(event: 'connection', listener: (socket: Socket) => void): this;
     once(event: 'error', listener: (err: Error) => void): this;
     once(event: 'listening', listener: () => void): this;
   }
