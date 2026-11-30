@@ -104,6 +104,7 @@ import {
   TURRET_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  computeShieldTetherReduction,
   createSimState,
   createStressSimState,
   getEffectiveTurretBlastRadius,
@@ -258,6 +259,9 @@ interface AshtideTelemetryAsher {
   readonly shield: number;
   readonly telegraphKind: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
   readonly flashing: boolean;
+  readonly invulnerable: boolean;
+  readonly summonerBossId: number | null;
+  readonly shieldTetherActive: boolean;
 }
 
 interface AshtideTelemetryUpgradeChoice {
@@ -2940,6 +2944,9 @@ export class AshtideScene extends Phaser.Scene {
           shield: a.shield,
           telegraphKind: a.telegraphKind ?? null,
           flashing: flashState.active,
+          invulnerable: (a.phaseTransitionTicks ?? 0) > 0 || isBossEntering(a),
+          summonerBossId: a.summonerBossId ?? null,
+          shieldTetherActive: a.hp > 0 && computeShieldTetherReduction(this.sim, a) > 0,
         });
       }
       const upgradeChoices: readonly AshtideTelemetryUpgradeChoice[] =
