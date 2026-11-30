@@ -434,4 +434,166 @@ describe('R24 Read-Only 5-Class Audit Fixes (RED -> GREEN)', () => {
     // Counter-salvo knockback must never pull the mover FURTHER forward than without counter-salvo
     expect(yWithSalvo).toBeLessThanOrEqual(yNoSalvo + 1e-6);
   });
+
+  it('[R24/R25-2] prevents heavy-crowd no-fire overlap spikes (<0.55 sumR) in T15 seed=777, seed=9999, and seed=101', () => {
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly seed: number;
+      readonly turretId?: 'ashrain' | 'tidereel';
+      readonly maxHp: number;
+      readonly enableUpgrades?: boolean;
+    }> = [
+      { label: 'T15 seed=777 tidereel', seed: 777, turretId: 'tidereel', maxHp: 50000 },
+      { label: 'T15 seed=777 ashrain', seed: 777, turretId: 'ashrain', maxHp: 50000 },
+      { label: 'T15 seed=9999 ashrain', seed: 9999, turretId: 'ashrain', maxHp: 50000 },
+      { label: 'T15 seed=101 default', seed: 101, maxHp: 5000, enableUpgrades: false },
+    ];
+
+    for (const tc of cases) {
+      const sim = createSimState(tc.seed, {
+        ...(tc.turretId ? turretDefToCreateSimOptions(TURRET_BY_ID[tc.turretId]) : {}),
+        startTide: 15,
+        maxHp: tc.maxHp,
+        ...(tc.enableUpgrades !== undefined ? { enableUpgrades: tc.enableUpgrades } : {}),
+      });
+      const stuckTicks = new Map<number, number>();
+      const prevY = new Map<number, number>();
+      let maxMoverStuck = 0;
+      let worstSimRatio = Number.POSITIVE_INFINITY;
+
+      for (let t = 0; t < 1500 && sim.phase === 'combat'; t += 1) {
+        stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
+        const ratio = measureMinPairRatio(sim.ashers);
+        if (ratio < worstSimRatio) {
+          worstSimRatio = ratio;
+        }
+        for (let i = 0; i < sim.ashers.length; i += 1) {
+          const a = sim.ashers[i]!;
+          if (a.hp <= 0 || a.isBoss || a.archetype === 'spitter' || a.y + a.radius <= TOP_ENGAGE_Y) {
+            continue;
+          }
+          const py = prevY.get(a.id);
+          if (py !== undefined && a.y - py < 0.05) {
+            const next = (stuckTicks.get(a.id) ?? 0) + 1;
+            stuckTicks.set(a.id, next);
+            if (next > maxMoverStuck) {
+              maxMoverStuck = next;
+            }
+          } else {
+            stuckTicks.set(a.id, 0);
+          }
+          prevY.set(a.id, a.y);
+        }
+      }
+
+      expect(worstSimRatio, `${tc.label} worstRatio`).toBeGreaterThanOrEqual(0.55);
+      expect(maxMoverStuck, `${tc.label} maxStuck`).toBeLessThan(180);
+    }
+  }, 20_000);
+
+  it('[R25-1] breaks 3-dragger doorway + upper-arc oscillation deadlocks (6-enemy repro & T15 seed=16784) without crushing', () => {
+    const makeMovingDragger = (id: number, x: number, y: number): Asher => {
+      const spec = makeDataAsherSpec('ash-dragger', 15);
+      return {
+        id,
+        kind: 'ash-dragger',
+        name: spec.name,
+        archetype: spec.archetype,
+        x,
+        y,
+        vx: 0,
+        vy: spec.speed,
+        radius: spec.radius,
+        hp: 5000,
+        maxHp: 5000,
+        shield: 0,
+        maxShield: 0,
+        armor: spec.armor,
+        hardness: spec.hardness ?? 0,
+        baseHardness: spec.hardness ?? 0,
+        speed: spec.speed,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      };
+    };
+
+    // 1. Minimal 6-enemy deadlock repro (exact R25-1 split-cluster 52.1px gap + merged-cluster 48px gap)
+    for (const [label, sp1x, sp2x] of [
+      ['exact-52.1px-gap', 358.37, 410.49] as const,
+      ['same-cluster-48px-gap', 360.0, 408.0] as const,
+    ]) {
+      const sim = createSimState(16784, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain),
+        maxHp: 50000,
+        enableUpgrades: false,
+      });
+      sim.tideState.pendingSpawns = [];
+      sim.tideState.totalToSpawn = 6;
+      sim.tideState.spawnedCount = 6;
+      const d126 = makeMovingDragger(126, 465.76, 307.25);
+      const d135 = makeMovingDragger(135, 374.44, 309.90);
+      const d149 = makeMovingDragger(149, 396.50, 306.83);
+      sim.ashers = [
+        makeStaticSpitter(184, sp1x, 325.0),
+        makeStaticSpitter(69, sp2x, 325.0),
+        makeStaticSpitter(150, 460.42, 325.0),
+        d126,
+        d135,
+        d149,
+      ];
+
+      let worstRatio = Number.POSITIVE_INFINITY;
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(sim, { aimX: 270, aimY: 300, holdFire: false });
+        const ratio = measureMinPairRatio(sim.ashers);
+        if (ratio < worstRatio) {
+          worstRatio = ratio;
+        }
+      }
+      expect(worstRatio, `${label} worstRatio`).toBeGreaterThanOrEqual(0.55);
+      expect(d126.y - 307.25, `${label} d126 deltaY`).toBeGreaterThan(40);
+      expect(d135.y - 309.90, `${label} d135 deltaY`).toBeGreaterThan(40);
+      expect(d149.y - 306.83, `${label} d149 deltaY`).toBeGreaterThan(40);
+    }
+
+    // 2. Full-sim T15 seed=16784 no-fire guard (zero permanent deadlock & >= 0.55 sumR)
+    const full = createSimState(16784, {
+      startTide: 15,
+      maxHp: 50000,
+      enableUpgrades: false,
+    });
+    const stuckTicks = new Map<number, number>();
+    const prevY = new Map<number, number>();
+    let maxMoverStuck = 0;
+    let worstRatio = Number.POSITIVE_INFINITY;
+    for (let t = 0; t < 1500 && full.phase === 'combat'; t += 1) {
+      stepSim(full, { aimX: 270, aimY: 300, holdFire: false });
+      const ratio = measureMinPairRatio(full.ashers);
+      if (ratio < worstRatio) {
+        worstRatio = ratio;
+      }
+      for (let i = 0; i < full.ashers.length; i += 1) {
+        const a = full.ashers[i]!;
+        if (a.hp <= 0 || a.isBoss || a.archetype === 'spitter' || a.y + a.radius <= TOP_ENGAGE_Y) {
+          continue;
+        }
+        const py = prevY.get(a.id);
+        if (py !== undefined && a.y - py < 0.05) {
+          const next = (stuckTicks.get(a.id) ?? 0) + 1;
+          stuckTicks.set(a.id, next);
+          if (next > maxMoverStuck) {
+            maxMoverStuck = next;
+          }
+        } else {
+          stuckTicks.set(a.id, 0);
+        }
+        prevY.set(a.id, a.y);
+      }
+    }
+    expect(worstRatio, 'T15 seed=16784 worstRatio').toBeGreaterThanOrEqual(0.55);
+    expect(maxMoverStuck, 'T15 seed=16784 maxStuck').toBeLessThan(180);
+  });
 });

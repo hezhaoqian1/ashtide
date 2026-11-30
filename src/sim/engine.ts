@@ -5532,7 +5532,9 @@ function separateMovingAshers(
             if (!seedDirectOverlap && !seedInBand) {
               continue;
             }
-            if (sepPass > 0 && seedDistSq >= (seedMinDist * 0.72) * (seedMinDist * 0.72)) {
+            const seedMildPassSkip =
+              sepPass > 0 && seedDistSq >= (seedMinDist * 0.72) * (seedMinDist * 0.72);
+            if (seedMildPassSkip && !seedDirectOverlap) {
               continue;
             }
 
@@ -5598,6 +5600,9 @@ function separateMovingAshers(
             if (seedDirectOverlap) {
               const prevDir = statPushDirScratch[i]!;
               statPushDirScratch[i] = prevDir === 0 || prevDir === dirX ? dirX : 0;
+            }
+            if (seedMildPassSkip) {
+              continue;
             }
             const seedDeepOverlap =
               seedDirectOverlap &&
@@ -5845,6 +5850,11 @@ function separateMovingAshers(
                     }
                     tookLocalGap = true;
                     statBrakeExemptScratch[i] = 1;
+                    if (hasDirectOverlap && Math.abs(dxGap) > 1e-3) {
+                      const gapDirX = dxGap > 0 ? 1 : -1;
+                      const prevDir = statPushDirScratch[i]!;
+                      statPushDirScratch[i] = prevDir === 0 || prevDir === gapDirX ? gapDirX : 0;
+                    }
                   } else {
                     // Queue cleanly behind the leader: skip cluster-bypass side shove into the
                     // leader, while STILL running direct spitter push-out & Y-braking below.
@@ -5945,7 +5955,13 @@ function separateMovingAshers(
                   const udx = a.x - u.x;
                   const udy = a.y - u.y;
                   const udSq = udx * udx + udy * udy;
-                  if (udSq < (uMinDist * 0.72) * (uMinDist * 0.72)) {
+                  // Do not trigger opposite-dirX penU reversal when gliding over the upper arc
+                  // (udy < 0 && -udy >= 0.62 * uMinDist -> clearance >= 0.608 sumR even at dx=0),
+                  // eliminating sepPass=0 vs sepPass=1 oscillation deadlocks above halted spitters.
+                  if (
+                    udSq < (uMinDist * 0.72) * (uMinDist * 0.72) &&
+                    !(udy < 0 && -udy >= uMinDist * 0.62)
+                  ) {
                     const ud = Math.sqrt(udSq);
                     const depth = uMinDist - ud;
                     if (depth > penDepth) {
@@ -6353,6 +6369,7 @@ function separateMovingAshers(
               }
             }
           }
+          const deepOverlap = distSq < (minDist * 0.75) * (minDist * 0.75);
           let weightAX = weightA;
           let weightBX = weightB;
           if (
@@ -6368,12 +6385,19 @@ function separateMovingAshers(
               weightBX = 0;
             } else if (aBlockedX !== bBlockedX) {
               // Never shove an obstacle-pinned mover back into its flanking stationary spitter;
-              // let the unpinned neighbor absorb lateral separation so the pinned mover clears the doorway.
+              // grant a bounded doorway-clearing boost (<= 0.75) only at mild overlap (!deepOverlap)
+              // so a spitter-grazing mover's per-unit push (<= 0.75 * 1.95 = 1.46px) stays strictly
+              // below a symmetric deep-overlap restoring push (0.5 * 3.51 = 1.755px) and never
+              // crushes an adjacent pair below 0.55 sumR.
               if (aBlockedX) {
                 weightAX = 0;
-                weightBX = 1;
+                if (!deepOverlap) {
+                  weightBX = Math.min(0.75, weightB * 1.5);
+                }
               } else {
-                weightAX = 1;
+                if (!deepOverlap) {
+                  weightAX = Math.min(0.75, weightA * 1.5);
+                }
                 weightBX = 0;
               }
             } else if (aBlockedX && bBlockedX) {
@@ -6382,15 +6406,18 @@ function separateMovingAshers(
               const aLeads = a.y > b.y + 0.5 || (Math.abs(a.y - b.y) <= 0.5 && a.id < b.id);
               if (aLeads) {
                 weightAX = 0;
-                weightBX = 1;
+                if (!deepOverlap) {
+                  weightBX = Math.min(0.75, weightB * 1.5);
+                }
               } else {
-                weightAX = 1;
+                if (!deepOverlap) {
+                  weightAX = Math.min(0.75, weightA * 1.5);
+                }
                 weightBX = 0;
               }
             }
           }
 
-          const deepOverlap = distSq < (minDist * 0.75) * (minDist * 0.75);
           const dist = Math.sqrt(distSq);
           const radialOverlap = minDist - dist;
           const penRatio = minDist > 1e-6 ? radialOverlap / minDist : 1;
