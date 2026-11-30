@@ -652,6 +652,7 @@ export interface CreateSimOptions {
   readonly clearHealAmount?: number;
   readonly baseArmorShred?: number;
   readonly enableUpgrades?: boolean;
+  readonly startTide?: number;
   readonly tideProvider?: TideProvider;
   readonly upgradeCards?: readonly UpgradeCardDef[];
   readonly fieldTunings?: readonly FieldTuningDef[];

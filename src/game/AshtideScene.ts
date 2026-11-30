@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
+import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId } from '../data/types.ts';
 import {
   MetaProgressionStore,
@@ -79,6 +80,7 @@ import {
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
 import {
   AIM_Y_MIN_OFFSET,
+  DEFAULT_MAX_TIDES,
   DEFENSE_LINE_Y,
   FIXED_DT_MS,
   ROAD_LEFT,
@@ -99,7 +101,9 @@ import {
   replenishStressAshers,
   stepSim,
   stressAimForTick,
+  turretDefToCreateSimOptions,
   type Asher,
+  type CreateSimOptions,
   type RunSummary,
   type SimEvent,
   type SimPhase,
@@ -257,6 +261,9 @@ interface AshtidePresentationTelemetry {
   readonly phase: SimPhase;
   readonly hp: number;
   readonly maxHp: number;
+  readonly devStartTide: number | null;
+  readonly scrap: number;
+  readonly appliedUpgrades: readonly string[];
   readonly activeDraftKind: TideDraftKind | null;
   readonly upgradeChoices: readonly AshtideTelemetryUpgradeChoice[];
   readonly kills: number;
@@ -1186,11 +1193,100 @@ function strokePolyRoundedRect(
   g.strokePath();
 }
 
+export interface SceneQueryConfig {
+  readonly seed: number | null;
+  readonly stressTargetCount: number;
+  readonly stressDisableHitstop: boolean;
+  readonly devStartTide: number | null;
+  readonly devTurretOverride: TurretId | null;
+}
+
+export function parseSceneQueryConfig(search: string): SceneQueryConfig {
+  let seed: number | null = null;
+  let stressTargetCount = 0;
+  let stressDisableHitstop = false;
+  let devStartTide: number | null = null;
+  let devTurretOverride: TurretId | null = null;
+
+  if (typeof search !== 'string' || search.length <= 1) {
+    return {
+      seed,
+      stressTargetCount,
+      stressDisableHitstop,
+      devStartTide,
+      devTurretOverride,
+    };
+  }
+
+  const params = new URLSearchParams(search);
+  const rawSeed = params.get('seed');
+  if (rawSeed !== null && rawSeed.trim().length > 0) {
+    const parsedSeed = Number(rawSeed.trim());
+    if (
+      Number.isFinite(parsedSeed) &&
+      Number.isInteger(parsedSeed) &&
+      parsedSeed >= 0 &&
+      parsedSeed <= 0xffffffff
+    ) {
+      seed = parsedSeed >>> 0;
+    }
+  }
+
+  const rawStress = params.get('stress');
+  if (rawStress !== null && rawStress.trim().length > 0) {
+    const parsedStress = Number.parseInt(rawStress, 10);
+    if (Number.isFinite(parsedStress) && parsedStress > 0) {
+      stressTargetCount = clamp(parsedStress, 1, 500);
+      const rawNoHitstop = params.get('nohitstop');
+      stressDisableHitstop = rawNoHitstop === '1' || rawNoHitstop === 'true';
+      return {
+        seed,
+        stressTargetCount,
+        stressDisableHitstop,
+        devStartTide,
+        devTurretOverride,
+      };
+    }
+  }
+
+  const rawTide = params.get('tide');
+  if (rawTide !== null) {
+    const trimmedTide = rawTide.trim();
+    if (/^\d+$/.test(trimmedTide)) {
+      const parsedTide = Number(trimmedTide);
+      if (Number.isFinite(parsedTide) && parsedTide >= 2) {
+        devStartTide = clamp(Math.trunc(parsedTide), 2, DEFAULT_MAX_TIDES);
+      }
+    }
+  }
+
+  const rawTurret = params.get('turret');
+  if (rawTurret !== null) {
+    const normalizedTurret = rawTurret.trim().toLowerCase();
+    if (
+      normalizedTurret.length > 0 &&
+      Object.prototype.hasOwnProperty.call(TURRET_BY_ID, normalizedTurret)
+    ) {
+      devTurretOverride = normalizedTurret as TurretId;
+    }
+  }
+
+  return {
+    seed,
+    stressTargetCount,
+    stressDisableHitstop,
+    devStartTide,
+    devTurretOverride,
+  };
+}
+
 export class AshtideScene extends Phaser.Scene {
   private sim!: SimState;
   private runSeed = 20261129;
   private stressTargetCount = 0;
   private stressDisableHitstop = false;
+  private devStartTide: number | null = null;
+  private devTurretOverride: TurretId | null = null;
 
   private accumulatorMs = 0;
   private currentRenderAlpha = 1;
@@ -1776,39 +1872,18 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private readStressQueryConfig(): void {
-    this.stressTargetCount = 0;
-    this.stressDisableHitstop = false;
     const search =
       typeof window !== 'undefined' && typeof window.location?.search === 'string'
         ? window.location.search
         : '';
-    if (search.length <= 1) {
-      return;
+    const parsed = parseSceneQueryConfig(search);
+    if (parsed.seed !== null) {
+      this.runSeed = parsed.seed;
     }
-    const params = new URLSearchParams(search);
-    const rawSeed = params.get('seed');
-    if (rawSeed !== null && rawSeed.trim().length > 0) {
-      const parsedSeed = Number(rawSeed.trim());
-      if (
-        Number.isFinite(parsedSeed) &&
-        Number.isInteger(parsedSeed) &&
-        parsedSeed >= 0 &&
-        parsedSeed <= 0xffffffff
-      ) {
-        this.runSeed = parsedSeed >>> 0;
-      }
-    }
-    const rawStress = params.get('stress');
-    if (rawStress === null || rawStress.trim().length === 0) {
-      return;
-    }
-    const parsed = Number.parseInt(rawStress, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      return;
-    }
-    this.stressTargetCount = clamp(parsed, 1, 500);
-    const rawNoHitstop = params.get('nohitstop');
-    this.stressDisableHitstop = rawNoHitstop === '1' || rawNoHitstop === 'true';
+    this.stressTargetCount = parsed.stressTargetCount;
+    this.stressDisableHitstop = parsed.stressDisableHitstop;
+    this.devStartTide = parsed.devStartTide;
+    this.devTurretOverride = parsed.devTurretOverride;
   }
 
   private syncCameraViewport(): void {
@@ -2666,6 +2741,9 @@ export class AshtideScene extends Phaser.Scene {
         phase: this.sim.phase,
         hp: this.sim.hp,
         maxHp: this.sim.maxHp,
+        devStartTide: this.devStartTide,
+        scrap: this.sim.scrap,
+        appliedUpgrades: this.sim.appliedUpgrades,
         activeDraftKind: this.sim.activeDraftKind,
         upgradeChoices,
         kills: this.sim.kills,
@@ -3304,9 +3382,26 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
-    this.sim = isStressMode
-      ? createStressSimState(seed, this.stressTargetCount)
-      : createSimState(seed, this.getMetaStore().buildSimOptions());
+    if (isStressMode) {
+      this.sim = createStressSimState(seed, this.stressTargetCount);
+    } else {
+      const metaOptions = this.getMetaStore().buildSimOptions();
+      const simOptions: CreateSimOptions =
+        this.devTurretOverride !== null || this.devStartTide !== null
+          ? {
+              ...metaOptions,
+              ...(this.devTurretOverride !== null
+                ? turretDefToCreateSimOptions(TURRET_BY_ID[this.devTurretOverride], {
+                    damageBonusRatio: metaOptions.damageBonusRatio,
+                    coolRateBonusRatio: metaOptions.coolRateBonusRatio,
+                    maxHpBonus: metaOptions.maxHpBonus,
+                  })
+                : {}),
+              ...(this.devStartTide !== null ? { startTide: this.devStartTide } : {}),
+            }
+          : metaOptions;
+      this.sim = createSimState(seed, simOptions);
+    }
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
     this.hitstopController.setConfig({ enabled: !isStressMode || !this.stressDisableHitstop });
@@ -8938,6 +9033,7 @@ export class AshtideScene extends Phaser.Scene {
 
     const remainingAshers =
       this.sim.tideState.pendingSpawns.length + this.sim.ashers.length;
+    const devJumpTag = this.devStartTide !== null ? ` [跳关 T${this.devStartTide}]` : '';
 
     if (this.sim.phase === 'upgrade') {
       this.lastHudTide = -1;
@@ -8948,7 +9044,7 @@ export class AshtideScene extends Phaser.Scene {
         this.sim.upgradeChoices[0]?.kind === 'field_tuning';
       this.setTextIfChanged(
         this.tideLabel,
-        `第 ${this.sim.tide} 潮肃清 · ${isFieldTuning ? '野战整备' : '规则改写'}`,
+        `第 ${this.sim.tide} 潮肃清 · ${isFieldTuning ? '野战整备' : '规则改写'}${devJumpTag}`,
       );
       const nextTide = Math.min(this.sim.totalTides, this.sim.tide + 1);
       this.setTextIfChanged(this.remainLabel, `下一潮：第 ${nextTide} / ${this.sim.totalTides} 潮`);
@@ -8957,11 +9053,11 @@ export class AshtideScene extends Phaser.Scene {
       this.lastHudTotalTides = -1;
       this.lastHudRemain = -1;
       if (this.sim.tideState.pendingUpgradeAfterClear) {
-        this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮 肃清！`);
+        this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮 肃清！${devJumpTag}`);
         this.setTextIfChanged(this.remainLabel, '正在准备战利品强化...');
       } else {
         const secLeft = (this.sim.tideState.intermissionTicksLeft / TICK_RATE).toFixed(1);
-        this.setTextIfChanged(this.tideLabel, `潮间休整 · ${secLeft}s`);
+        this.setTextIfChanged(this.tideLabel, `潮间休整 · ${secLeft}s${devJumpTag}`);
         this.setTextIfChanged(
           this.remainLabel,
           `下一潮：第 ${this.sim.tide + 1} / ${this.sim.totalTides} 潮`,
@@ -8971,7 +9067,10 @@ export class AshtideScene extends Phaser.Scene {
       if (this.sim.tide !== this.lastHudTide || this.sim.totalTides !== this.lastHudTotalTides) {
         this.lastHudTide = this.sim.tide;
         this.lastHudTotalTides = this.sim.totalTides;
-        this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} / ${this.sim.totalTides} 潮`);
+        this.setTextIfChanged(
+          this.tideLabel,
+          `第 ${this.sim.tide} / ${this.sim.totalTides} 潮${devJumpTag}`,
+        );
       }
       if (remainingAshers !== this.lastHudRemain) {
         this.lastHudRemain = remainingAshers;
@@ -11040,7 +11139,12 @@ export class AshtideScene extends Phaser.Scene {
   private settleRunOnce(
     summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>,
   ): RunAshSettlement | null {
-    if (this.hasSettledCurrentRun || this.stressTargetCount > 0) {
+    if (
+      this.hasSettledCurrentRun ||
+      this.stressTargetCount > 0 ||
+      this.devStartTide !== null ||
+      this.devTurretOverride !== null
+    ) {
       return this.lastRunSettlement;
     }
     this.hasSettledCurrentRun = true;
