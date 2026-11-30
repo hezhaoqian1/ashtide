@@ -262,6 +262,8 @@ export interface Asher {
   splitCount?: number;
   rangedCooldownTicks?: number;
   rangedAttackIntervalTicks?: number;
+  meleeAttackCooldownTicks?: number;
+  meleeAttackIntervalTicks?: number;
   turretHeatOnHit?: number;
   selfDestructOnAttack?: boolean;
   bulwarkAura?: BulwarkAuraSpec;

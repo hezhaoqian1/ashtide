@@ -45,6 +45,7 @@ export const PROJECTILE_DESPAWN_MARGIN = 64;
 export const TOP_ENGAGE_Y = 74;
 export const BOSS_ENGAGE_Y = 148;
 export const BOSS_ENTRANCE_SPEED_MULT = 1.9;
+export const MIN_BOSS_ENTRANCE_SPEED = 42;
 export const BOSS_WARNING_LEAD_TICKS = 120;
 export const BOSS_CORRIDOR_HALF_WIDTH = 95;
 export const BOSS_COLOSSAL_RADIUS_SCALE = 1.54;
