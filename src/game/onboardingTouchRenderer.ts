@@ -10,6 +10,7 @@ export interface OnboardingCueRenderInput {
   readonly flashIntensity: number;
   readonly throttleHighlightRect?: TouchRect;
   readonly upgradeHighlightRect?: TouchRect;
+  readonly deferBanner?: boolean;
 }
 
 export interface TouchCoolPadRenderInput {
@@ -52,8 +53,8 @@ export const DEFAULT_THROTTLE_HIGHLIGHT_RECT: TouchRect = Object.freeze({ x: 244
 /** Contact diamond half-extent for the active touch-aim offset tether. */
 export const TOUCH_TETHER_DIAMOND_RADIUS = 5;
 
-/** Combat a11y toast Y strictly between DEFENSE_LINE_Y (820) and TOUCH_COOL_PAD_RECT.y (846). */
-export const COMBAT_A11Y_TOAST_Y = 834;
+/** Combat a11y toast Y at exact midpoint between defense hazard stripe bottom (826) and TOUCH_COOL_PAD_RECT.y (846). */
+export const COMBAT_A11Y_TOAST_Y = 836;
 
 const ROAD_GUIDE_TRACK_HALF_W = 80;
 const ROAD_GUIDE_MAX_OFFSET_PX = 120;
@@ -162,7 +163,7 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
   const accentMix = clamp01(effFlash * (0.35 + 0.65 * pulse));
 
   // 1. Top onboarding banner / confirmation toast plate
-  if (view.bannerVisible || showingConfirm) {
+  if (input.deferBanner !== true && (view.bannerVisible || showingConfirm)) {
     const banner = getOnboardingBannerRect(input.bossBarActive);
     const badge = getOnboardingStepBadgeRect(input.bossBarActive);
     const bannerOpacity = view.bannerVisible ? 1 : confirmAlpha;

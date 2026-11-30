@@ -1990,7 +1990,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     // D. P2-4: 薄壳死斗 (tide-glass-bounty, card slot index 3) surfaces 断脊 exclusion before & after unlock
     const glassSlot = s.armoryCardSlots[3]!;
     expect(glassSlot.titleText.text).toBe('薄壳死斗');
-    expect(glassSlot.subText.text).toContain('95灰烬');
+    expect(glassSlot.subText.text).toContain('95灰');
     expect(glassSlot.subText.text).toContain('不适断脊');
 
     // Click 薄壳死斗 with insufficient Ash -> notice includes （不适断脊）, clean · separator, no trailing space before …, and fits 1 line
@@ -2102,7 +2102,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     scene.getMetaStore().resetForTesting({ ash: 40 });
     const snapSpy = vi.spyOn(scene.getMetaStore(), 'getCatalogSnapshot').mockReturnValueOnce(multiExclSnap);
     s.renderOverlays();
-    expect(glassSlot.subText.text).toBe('95灰烬 · 不适断脊/裂口/余烬');
+    expect(glassSlot.subText.text).toBe('95灰 · 不适断脊/裂口/余烬');
     expect(measure11px(glassSlot.subText.text)).toBeLessThanOrEqual(214);
     snapSpy.mockRestore();
 
@@ -2221,8 +2221,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryMidRunRestartArmed).toBe(false);
     expect(s.sim).toBe(midRunSim);
 
-    // 1st click on ARMORY_MIDRUN_LAUNCH_BTN arms confirmation without wiping
+    // 1st click on ARMORY_MIDRUN_LAUNCH_BTN arms confirmation + 180ms input lock without wiping
     leftClick(s, 350, 812);
+    expect(s.armoryInputLockMs).toBe(180);
     scene.update(520, 16.67);
     expect(s.armoryOpen).toBe(true);
     expect(s.sim).toBe(midRunSim);
@@ -2231,7 +2232,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryNoticeLabel.text).toBe('再点一次确认结束本局并重开（当前进度不结算）');
     expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
 
-    // Clicking another Armory button (turret slot [2] / preview) disarms confirmation cleanly
+    // After 180ms arming lock expires, pressing another Armory button (turret slot [2]) disarms confirmation cleanly
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
     s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
     scene.update(540, 16.67);
     expect(s.armoryMidRunRestartArmed).toBe(false);
@@ -2317,7 +2320,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
     expect(s.overlayGfx.fillPathCalls).toBe(0);
 
-    // Closing Showcase clears armed state so returning to Armory does NOT stay armed
+    // Closing Showcase after 180ms arm lock clears armed state so returning to Armory does NOT stay armed
+    advanceMs(scene, 200, 50);
     leftClick(
       s,
       SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
@@ -2327,10 +2331,15 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryMidRunRestartArmed).toBe(false);
     expect(s.armoryLaunchLabel.text).toBe('放弃重开');
 
-    // 2-tap confirmation on Armory launch button (1st click arms, 2nd click confirms) launches fresh run with ridgebreaker
+    // 2-tap confirmation on Armory launch button (1st click arms + 180ms lock blocks rapid double-tap; 2nd click after lock confirms) launches fresh run with ridgebreaker
     leftClick(s, 350, 812);
     expect(s.sim).toBe(midRunSim);
     expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
+    leftClick(s, 350, 812); // blocked by 180ms arm lock
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(midRunSim);
+    advanceMs(scene, 200, 50);
     leftClick(s, 350, 812);
     expect(s.armoryOpen).toBe(false);
     expect(s.armoryMidRunRestartArmed).toBe(false);
@@ -2338,7 +2347,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.sim.turret.spec.id).toBe('ridgebreaker');
     expect(s.suppressLeftFireUntilRelease).toBe(true);
 
-    // C. Verify 2nd click inside Showcase also launches cleanly once armed
+    // C. Verify 2nd click inside Showcase also launches cleanly once armed & lock expires
     s.sim.tide = 2;
     s.sim.kills = 10;
     const midRunSim2 = s.sim;
@@ -2354,6 +2363,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
     );
     expect(s.sim).toBe(midRunSim2);
+    expect(s.armoryInputLockMs).toBe(180);
+    advanceMs(scene, 200, 50);
     leftClick(
       s,
       SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
@@ -2364,7 +2375,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.sim).not.toBe(midRunSim2);
     expect(s.suppressLeftFireUntilRelease).toBe(true);
 
-    // D. Verify [Enter] during active mid-run also requires 2-tap confirmation, while Settlement Showcase [Space] launches in 1 tap
+    // D. Verify [Enter] during active mid-run requires 2-tap confirmation + 180ms lock, while Settlement Showcase ignores [Space] and launches on [Enter] in 1 tap
     s.sim.tide = 2;
     s.sim.kills = 5;
     const midRunSim3 = s.sim;
@@ -2372,12 +2383,14 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
     expect(s.armoryOpen).toBe(true);
     expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
     expect(s.sim).toBe(midRunSim3);
+    advanceMs(scene, 200, 50);
     s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
     expect(s.armoryOpen).toBe(false);
     expect(s.sim).not.toBe(midRunSim3);
 
-    // Settlement Showcase: [Space] launches immediately in 1 tap and [H] returns to Armory without wiping
+    // Settlement Showcase: [Space] is safely ignored, [H] returns to Armory, and [Enter] launches immediately in 1 tap
     const simBeforeDefeat = s.sim;
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
@@ -2403,7 +2416,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
       ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
     );
-    s.keysByCode.get(32)?.emit('down', {}, { repeat: false }); // [Space] from Settlement Showcase launches in 1 tap
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false }); // [Space] is ignored inside Showcase
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.sim).toBe(simBeforeDefeat);
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false }); // [Enter] from Settlement Showcase launches in 1 tap
     expect(s.armoryOpen).toBe(false);
     expect(scene.getTurretShowcaseState().open).toBe(false);
     expect(s.sim).not.toBe(simBeforeDefeat);
