@@ -2070,4 +2070,116 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
     // Without preserving statBrakeExemptScratch across sepPass > 0, anti-crush braking would clamp squeezer.y back to startY!
     expect(squeezer.y).toBeGreaterThan(startY + draggerSpec.speed * FIXED_DT * 0.5);
   });
+
+  it('[Audit Finding 5.1 P1] prevents offscreen radius-dependent braking gate & y=0 LIFO starvation across T15 & T20 multi-seeds', () => {
+    for (const [targetTide, seed] of [
+      [15, 42],
+      [20, 62],
+      [20, 365],
+      [20, 466],
+    ] as const) {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: () => ({
+          ...getDefaultTideConfig(targetTide),
+          tide: 1,
+          intermissionTicks: 0,
+        }),
+      });
+
+      const prevPos = new Map<number, { x: number; y: number }>();
+      const entryStallTicks = new Map<number, number>();
+      const spawnTickById = new Map<number, number>();
+      let maxEntryStall = 0;
+      let worstStallInfo = '';
+      let maxVanguardEntryTicks = 0;
+      let worstEntryInfo = '';
+      let minOnScreenRatio = 1;
+      let maxLatDx = 0;
+
+      for (let t = 0; t < 1200 && state.phase === 'combat'; t += 1) {
+        prevPos.clear();
+        for (const a of state.ashers) {
+          prevPos.set(a.id, { x: a.x, y: a.y });
+          if (!spawnTickById.has(a.id)) {
+            spawnTickById.set(a.id, t);
+          }
+        }
+        // Active player gunfire targeting the lowest engageable enemy (matches real gameplay)
+        const engageable = state.ashers.filter(
+          (a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y && !(a.isBoss && a.y < 148),
+        );
+        const target =
+          engageable.length > 0
+            ? engageable.reduce((best, cur) => (cur.y > best.y ? cur : best), engageable[0]!)
+            : null;
+        stepSim(state, {
+          aimX: target ? target.x : TURRET_X,
+          aimY: target ? target.y : 200,
+          holdFire: target !== null,
+        });
+
+        for (const a of state.ashers) {
+          const prev = prevPos.get(a.id);
+          if (prev !== undefined) {
+            const dy = a.y - prev.y;
+            expect(dy).toBeGreaterThanOrEqual(-1e-6);
+            const dx = Math.abs(a.x - prev.x);
+            if (dx > maxLatDx) {
+              maxLatDx = dx;
+            }
+            // Check BOTH offscreen (< 0) AND the y === 0.00 entry boundary (<= 0.5) so stalls cannot hide at y = 0!
+            if (!a.isBoss && a.speed > 0 && a.y <= 0.5 && Math.abs(dy) < 1e-4) {
+              const streak = (entryStallTicks.get(a.id) ?? 0) + 1;
+              entryStallTicks.set(a.id, streak);
+              if (streak > maxEntryStall) {
+                maxEntryStall = streak;
+                worstStallInfo = `T${targetTide}(s=${seed}) tick=${t} id=${a.id}(${a.kind} r=${a.radius}) y=${a.y.toFixed(2)} streak=${streak}`;
+              }
+            } else {
+              entryStallTicks.set(a.id, 0);
+            }
+          }
+          if (
+            (a.kind === 'slag-carapace' || a.kind === 'fissure-husk') &&
+            a.y + a.radius <= TOP_ENGAGE_Y
+          ) {
+            const spawnedAt = spawnTickById.get(a.id) ?? t;
+            const age = t - spawnedAt;
+            if (age > maxVanguardEntryTicks) {
+              maxVanguardEntryTicks = age;
+              worstEntryInfo = `T${targetTide}(s=${seed}) id=${a.id}(${a.kind}) age=${age} ticks y=${a.y.toFixed(1)}`;
+            }
+          }
+        }
+
+        if (t % 4 === 0) {
+          const onScreen = state.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+          for (let i = 0; i < onScreen.length; i += 1) {
+            const a = onScreen[i]!;
+            for (let j = i + 1; j < onScreen.length; j += 1) {
+              const b = onScreen[j]!;
+              const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (ratio < minOnScreenRatio) {
+                minOnScreenRatio = ratio;
+              }
+            }
+          }
+        }
+      }
+
+      expect(
+        maxEntryStall,
+        `Offscreen/entry LIFO stall (${worstStallInfo})`,
+      ).toBeLessThanOrEqual(150);
+      expect(
+        maxVanguardEntryTicks,
+        `Delayed vanguard entry (${worstEntryInfo})`,
+      ).toBeLessThanOrEqual(240);
+      expect(minOnScreenRatio).toBeGreaterThanOrEqual(0.55);
+      expect(maxLatDx).toBeLessThanOrEqual(4.5);
+    }
+  });
 });

@@ -5754,12 +5754,15 @@ export class AshtideScene extends Phaser.Scene {
       const ringColor = flashVisible
         ? ring.color === 0xef4444
           ? 0xf87171
-          : ring.color === 0xf97316
+          : ring.color === 0xf97316 || ring.color === 0xb8864b
             ? 0xfb923c
-            : ring.color
+            : ring.color === 0xd99226
+              ? 0xfbbf24
+              : ring.color
         : 0xd4a56a;
       // Non-flash ochre 0xd4a56a @ 0.56 over #25282f = 3.12:1 (lum 0.1688);
-      // flash tiers interpolate monotonically from WCAG-passing floor (>= 0.186 lum) up to ring.alpha (honoring cluster.ringAlpha).
+      // flash tiers interpolate monotonically from WCAG-passing floor (>= 3.0:1 & >= lum(0%))
+      // up to peakAlpha even if the ring spawned while Flash was OFF (ring.alpha = 0.22..0.32).
       let alpha: number;
       if (flashVisible) {
         const isWarmDark =
@@ -5767,8 +5770,8 @@ export class AshtideScene extends Phaser.Scene {
           ringColor === 0xfb923c ||
           ringColor === 0xf59e0b ||
           ringColor === 0xff6b2b;
-        const floorAlpha = isWarmDark ? Math.min(ring.alpha, 0.64) : Math.min(ring.alpha, 0.48);
-        const peakAlpha = isWarmDark ? Math.max(ring.alpha, 0.76) : ring.alpha;
+        const floorAlpha = isWarmDark ? 0.68 : 0.48;
+        const peakAlpha = isWarmDark ? Math.max(ring.alpha, 0.76) : Math.max(ring.alpha, 0.56);
         alpha = (1 - t) * (floorAlpha + (peakAlpha - floorAlpha) * flashIntensity);
       } else {
         alpha = (1 - t) * 0.56;
@@ -8529,10 +8532,9 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(puff.sootColor, puff.alpha);
       fillPolyDisk(g, puff.x, puff.y, puff.radius, 10);
       if (puff.emberAlpha > 0.02) {
-        // BossDeathFx already scales puff.emberAlpha by flashIntensity; avoid double scaling,
-        // keep non-flash embers smoothly decaying below 50% flash luminance with zero hard-snap.
+        // BossDeathFx encodes strict monotonic emberAlpha across 0% (0.28) < 50% (0.49) < 100% (0.68).
         const emberColor = flashVisible ? puff.emberColor : 0xa8743c;
-        const emberAlpha = flashVisible ? puff.emberAlpha : puff.emberAlpha * 0.72;
+        const emberAlpha = puff.emberAlpha;
         g.fillStyle(emberColor, emberAlpha);
         fillPolyDisk(
           g,

@@ -557,8 +557,14 @@ function applyKillHeatVent(
     cappedRefund =
       overheatCoolRate > 0 ? Math.min(cappedRefund, remCycleCutSec * overheatCoolRate) : 0;
   }
-  const vented = Math.min(currentHeat, cappedRefund);
-  turret.heat = Math.max(0, currentHeat - vented);
+  // While overheated, venting heat below unlockThreshold buys 0s of lock reduction;
+  // reserve remaining leaky-bucket & overheat-cycle lock-cut budgets for extraLockTicks.
+  const ventableHeatAboveUnlock = Math.max(0, currentHeat - unlockThreshold);
+  const vented = Math.min(ventableHeatAboveUnlock, cappedRefund);
+  turret.heat =
+    vented >= ventableHeatAboveUnlock && ventableHeatAboveUnlock > 0
+      ? Math.min(currentHeat, unlockThreshold)
+      : Math.max(0, currentHeat - vented);
   if (maxPerSec > 0 && vented > 0) {
     budget = Math.max(0, budget - vented);
     state.cardMods.killHeatRefundBudget = budget;
@@ -606,8 +612,12 @@ function applyKillHeatVent(
         if (remSec > 0 && overheatCoolRate > 0) {
           const rawHeatCut = overheatCoolRate * remSec;
           const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
-          const actualHeatCut = Math.min(turret.heat, allowedHeatCut);
-          turret.heat = Math.max(0, turret.heat - actualHeatCut);
+          const remAboveUnlock = Math.max(0, turret.heat - unlockThreshold);
+          const actualHeatCut = Math.min(remAboveUnlock, allowedHeatCut);
+          turret.heat =
+            actualHeatCut >= remAboveUnlock && remAboveUnlock > 0
+              ? Math.min(turret.heat, unlockThreshold)
+              : Math.max(0, turret.heat - actualHeatCut);
           if (maxPerSec > 0 && actualHeatCut > 0) {
             budget = Math.max(0, budget - actualHeatCut);
             state.cardMods.killHeatRefundBudget = budget;
@@ -621,8 +631,12 @@ function applyKillHeatVent(
       } else if (overheatCoolRate > 0) {
         const rawHeatCut = overheatCoolRate * effectiveCutSec;
         const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
-        const actualHeatCut = Math.min(turret.heat, allowedHeatCut);
-        turret.heat = Math.max(0, turret.heat - actualHeatCut);
+        const remAboveUnlock = Math.max(0, turret.heat - unlockThreshold);
+        const actualHeatCut = Math.min(remAboveUnlock, allowedHeatCut);
+        turret.heat =
+          actualHeatCut >= remAboveUnlock && remAboveUnlock > 0
+            ? Math.min(turret.heat, unlockThreshold)
+            : Math.max(0, turret.heat - actualHeatCut);
         if (maxPerSec > 0 && actualHeatCut > 0) {
           budget = Math.max(0, budget - actualHeatCut);
           state.cardMods.killHeatRefundBudget = budget;
@@ -640,7 +654,7 @@ function applyKillHeatVent(
     turret.overheatCycleLockCutUsedSec = usedCycleCutSec;
   }
 
-  if (turret.overheatExtraLockTicks <= 0 && turret.heat <= unlockThreshold) {
+  if (turret.overheatExtraLockTicks <= 0 && turret.heat <= unlockThreshold + 1e-9) {
     turret.overheatExtraLockTicks = 0;
     turret.overheated = false;
     turret.overheatCycleInitialLockSec = 0;
@@ -4395,7 +4409,12 @@ function separateMovingAshers(
                 : clampedBX;
           }
 
-          if (a.y > -a.radius * 0.5 && b.y > -b.radius * 0.5) {
+          // Apply Y separation & braking uniformly once both units reach y >= 0,
+          // clamping newly-entering units (preY < 0 -> y >= 0) to minY = 0 and enforcing
+          // strict FIFO (smaller id = front) in the entry staging band so waiting units at y === 0
+          // are never skipped or leapfrogged by younger/faster newcomers.
+          if (a.y >= 0 && b.y >= 0) {
+            const preYB = movingPreYScratch[j]!;
             const dxAfter = a.x - b.x;
             const dyAfter = a.y - b.y;
             const distAfterSq = dxAfter * dxAfter + dyAfter * dyAfter;
@@ -4407,8 +4426,13 @@ function separateMovingAshers(
                 deepAfter ? MAX_SEPARATION_Y_STEP * 1.25 : MAX_SEPARATION_Y_STEP * 0.85,
                 overlapAfter * (deepAfter ? 0.6 : 0.35),
               );
-              const dirY =
-                Math.abs(dyAfter) > 1e-3
+              const bothAtEntry =
+                preYA <= 2 && preYB <= 2 && Math.abs(dyAfter) < 3.0 && a.id !== b.id;
+              const dirY = bothAtEntry
+                ? a.id < b.id
+                  ? 1
+                  : -1
+                : Math.abs(dyAfter) > 1e-3
                   ? dyAfter > 0
                     ? 1
                     : -1
@@ -4416,38 +4440,54 @@ function separateMovingAshers(
                     ? a.vy > b.vy
                       ? 1
                       : -1
-                    : 1;
+                    : a.id < b.id
+                      ? 1
+                      : -1;
 
               const origAY = a.y;
               const origBY = b.y;
-              const preYB = movingPreYScratch[j]!;
               const aWasEngageable = origAY + a.radius > TOP_ENGAGE_Y;
               const bWasEngageable = origBY + b.radius > TOP_ENGAGE_Y;
 
+              const baseMinAY = preYA < 0 ? 0 : preYA;
+              const baseMinBY = preYB < 0 ? 0 : preYB;
               const engageMinAY = aWasEngageable
                 ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5))
-                : Math.min(origAY, preYA);
+                : Math.min(origAY, baseMinAY);
               const engageMinBY = bWasEngageable
                 ? Math.min(origBY, Math.max(0.01, TOP_ENGAGE_Y - b.radius + 0.5))
-                : Math.min(origBY, preYB);
-              const minAY = a.isBoss ? origAY : Math.max(preYA, engageMinAY);
-              const minBY = b.isBoss ? origBY : Math.max(preYB, engageMinBY);
+                : Math.min(origBY, baseMinBY);
+              const minAY = a.isBoss ? origAY : Math.max(baseMinAY, engageMinAY);
+              const minBY = b.isBoss ? origBY : Math.max(baseMinBY, engageMinBY);
               const maxAY = computeMaxForwardY(a, preYA, origAY, defenseLineY);
               const maxBY = computeMaxForwardY(b, preYB, origBY, defenseLineY);
 
               // Traffic-braking queue yield without forward blockedY catapult:
-              // trailing unit brakes cleanly toward preY (0 backward movement); front unit receives only its bounded gentle share.
+              // trailing unit brakes cleanly toward preY (0 backward movement) ONLY when closing on the front unit
+              // (front displaced less than rear), deeply overlapping, or yielding FIFO at the entry line.
+              const dispA = origAY - preYA;
+              const dispB = origBY - preYB;
+              const severeAfter = distAfterSq < (minDist * 0.72) * (minDist * 0.72);
+              const aClosingOrSevere =
+                dispA > dispB + 0.02 || severeAfter || (bothAtEntry && dirY < 0);
+              const bClosingOrSevere =
+                dispB > dispA + 0.02 || severeAfter || (bothAtEntry && dirY > 0);
               const shouldBrake =
-                distAfterSq < (minDist * 0.96) * (minDist * 0.96) &&
-                (deepAfter || Math.abs(dyAfter) >= Math.abs(dxAfter) * 0.25);
+                (distAfterSq < (minDist * 0.96) * (minDist * 0.96) &&
+                  (deepAfter || Math.abs(dyAfter) >= Math.abs(dxAfter) * 0.25)) ||
+                bothAtEntry;
               const stepA =
-                shouldBrake && dirY < 0 && !a.isBoss
+                shouldBrake && dirY < 0 && !a.isBoss && aClosingOrSevere
                   ? Math.min(overlapAfter, Math.max(pushY * weightA, origAY - minAY))
-                  : pushY * weightA;
+                  : dirY < 0 && !aClosingOrSevere
+                    ? 0
+                    : pushY * weightA;
               const stepB =
-                shouldBrake && dirY > 0 && !b.isBoss
+                shouldBrake && dirY > 0 && !b.isBoss && bClosingOrSevere
                   ? Math.min(overlapAfter, Math.max(pushY * weightB, origBY - minBY))
-                  : pushY * weightB;
+                  : dirY > 0 && !bClosingOrSevere
+                    ? 0
+                    : pushY * weightB;
 
               const nextAY = origAY + (dirY < 0 ? -stepA : stepA);
               const nextBY = origBY + (dirY > 0 ? -stepB : stepB);
@@ -4485,11 +4525,17 @@ function separateMovingAshers(
     for (let oi = 1; oi < movingLen; oi += 1) {
       const keyIdx = movingOrderScratch[oi]!;
       const keyA = movingScratch[keyIdx]!;
+      const keyAtEntry = keyA.y <= 3.0;
       let k = oi - 1;
       while (k >= 0) {
         const prevIdx = movingOrderScratch[k]!;
         const prevA = movingScratch[prevIdx]!;
-        if (prevA.y < keyA.y || (prevA.y === keyA.y && prevA.id > keyA.id)) {
+        const prevAtEntry = prevA.y <= 3.0;
+        const keyBeforePrev =
+          prevAtEntry && keyAtEntry
+            ? keyA.id < prevA.id
+            : prevA.y < keyA.y || (prevA.y === keyA.y && prevA.id > keyA.id);
+        if (keyBeforePrev) {
           movingOrderScratch[k + 1] = prevIdx;
           k -= 1;
         } else {
@@ -4505,16 +4551,17 @@ function separateMovingAshers(
     for (let oi = 0; oi < movingLen; oi += 1) {
       const i = movingOrderScratch[oi]!;
       const a = movingScratch[i]!;
-      if (a.isBoss || a.y <= -a.radius * 0.5) {
+      if (a.isBoss || a.y <= 0) {
         continue;
       }
       const preYA = movingPreYScratch[i]!;
       const origAY = a.y;
+      const baseMinAY = preYA < 0 ? 0 : preYA;
       const aWasEngageable = origAY + a.radius > TOP_ENGAGE_Y;
       const engageMinAY = aWasEngageable
         ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - a.radius + 0.5))
-        : Math.min(origAY, preYA);
-      const minAY = Math.max(preYA, engageMinAY);
+        : Math.min(origAY, baseMinAY);
+      const minAY = Math.max(baseMinAY, engageMinAY);
       if (a.y <= minAY + 1e-6) {
         continue;
       }
@@ -4572,17 +4619,41 @@ function separateMovingAshers(
           while (j !== -1) {
             if (j !== i) {
               const b = movingScratch[j]!;
-              if (b.y > a.y + 0.25) {
+              const preYB = movingPreYScratch[j]!;
+              const leadY = b.y - a.y;
+              const youngerMustYieldAtEntry =
+                preYA <= 2 && preYB <= 2 && a.id > b.id && leadY > -3.0;
+              if (leadY > 0.25 || youngerMustYieldAtEntry) {
                 const reqDist = (a.radius + b.radius) * ASHER_SEPARATION_RATIO * 0.94;
                 const dx = a.x - b.x;
                 if (dx < reqDist && dx > -reqDist) {
-                  const dy = a.y - b.y;
-                  if (dx * dx + dy * dy < reqDist * reqDist) {
-                    const safeY = b.y - Math.sqrt(Math.max(0, reqDist * reqDist - dx * dx));
-                    if (safeY < a.y) {
-                      a.y = Math.max(minAY, safeY);
-                      if (a.y <= minAY + 1e-6) {
-                        break;
+                  const absDx = dx < 0 ? -dx : dx;
+                  const distSq = dx * dx + leadY * leadY;
+                  if (youngerMustYieldAtEntry) {
+                    if (distSq < reqDist * reqDist) {
+                      a.y = minAY;
+                      break;
+                    }
+                  } else {
+                    const isDeeplyOverlapping = distSq < (reqDist * 0.74) * (reqDist * 0.74);
+                    const dispA = a.y - preYA;
+                    const dispB = b.y - preYB;
+                    const isClosingOrDeep = dispA > dispB + 0.02 || isDeeplyOverlapping;
+                    const isActuallyAhead = leadY >= absDx * 0.28 || isDeeplyOverlapping;
+                    const newerLeapfrogAtEntry =
+                      preYA <= 2 && preYB <= 2 && leadY < 3.0 && b.id > a.id;
+                    if (
+                      distSq < reqDist * reqDist &&
+                      isClosingOrDeep &&
+                      isActuallyAhead &&
+                      !newerLeapfrogAtEntry
+                    ) {
+                      const safeY = b.y - Math.sqrt(Math.max(0, reqDist * reqDist - dx * dx));
+                      if (safeY < a.y) {
+                        a.y = Math.max(minAY, safeY);
+                        if (a.y <= minAY + 1e-6) {
+                          break;
+                        }
                       }
                     }
                   }

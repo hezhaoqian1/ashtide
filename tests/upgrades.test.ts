@@ -4252,5 +4252,135 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(extraLockState.kills).toBe(12);
     expect(extraLockState.turret.overheated).toBe(true);
     expect(extraLockState.turret.overheatExtraLockTicks).toBeGreaterThanOrEqual(37);
+
+    // [Audit Finding 2.1 P2] While overheated with extraLockTicks > 0 and heat already at unlockThreshold (25),
+    // kill_heat_vent must NOT waste leaky-bucket or overheat-cycle lock-cut budget venting sub-threshold heat!
+    const subThresholdState = createSimState(9863, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25, // unlockThreshold = 25
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(subThresholdState, 'chassis-kill-vent')).toBe(true);
+    expect(applyUpgradeCard(subThresholdState, 'chassis-overheat-blast')).toBe(true);
+    // Spawn 6 fragile targets in line + sweeping bolt
+    for (let k = 0; k < 6; k += 1) {
+      subThresholdState.ashers.push({
+        id: 1100 + k,
+        kind: 'ash-mite',
+        name: '灰螨',
+        archetype: 'sprinter',
+        x: TURRET_X,
+        y: 740 - k * 4,
+        vx: 0,
+        vy: 0,
+        radius: 10,
+        hp: 10,
+        maxHp: 10,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 5,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+    }
+    subThresholdState.ashers.push({
+      id: 1199,
+      kind: 'ash-dragger',
+      name: '锚点灰者',
+      archetype: 'crawler',
+      x: 105,
+      y: 300,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp: 500,
+      maxHp: 500,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    spawnSweepingBolt(subThresholdState);
+    subThresholdState.turret.overheated = true;
+    subThresholdState.turret.heat = 25; // already at unlockThreshold!
+    subThresholdState.turret.overheatExtraLockTicks = 39;
+    subThresholdState.turret.overheatCycleInitialLockSec = 75 / 46 + 39 / TICK_RATE;
+    subThresholdState.turret.overheatCycleLockCutUsedSec = 0;
+    subThresholdState.cardMods.killHeatRefundBudget = maxCap;
+
+    stepSim(subThresholdState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(subThresholdState.kills).toBe(6);
+    expect(subThresholdState.turret.overheated).toBe(true);
+    // Heat must NOT have been vented below unlockThreshold = 25
+    expect(subThresholdState.turret.heat).toBe(25);
+    // 1 tick passive decrement (39 -> 38) + ~14 ticks shaved from budget=11 (38 -> <= 25, whereas buggy code left 30!)
+    expect(subThresholdState.turret.overheatExtraLockTicks).toBeLessThanOrEqual(25);
+    const shavedByKills = 38 - subThresholdState.turret.overheatExtraLockTicks;
+    expect(subThresholdState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
+      shavedByKills / TICK_RATE,
+      4,
+    );
+
+    // [CodeReviewer P2-3] Non-dyadic overheatUnlockRatio (0.28) IEEE-754 1-ULP subtraction snap
+    const ulpState = createSimState(20261139, {
+      totalTides: 1,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 0,
+        overheatUnlockRatio: 0.28,
+      },
+      tideProvider: provider,
+    });
+    expect(applyUpgradeCard(ulpState, 'chassis-kill-vent')).toBe(true);
+    ulpState.killHeatRefund = 50;
+    ulpState.cardMods.killHeatRefundMaxPerSec = 0;
+    ulpState.cardMods.killOverheatMaxLockCutRatio = 0;
+    ulpState.ashers.push({
+      id: 1201,
+      kind: 'ash-dragger',
+      name: '一击脆皮',
+      archetype: 'crawler',
+      x: TURRET_X,
+      y: 740,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp: 1,
+      maxHp: 1,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    spawnSweepingBolt(ulpState);
+    ulpState.turret.overheated = true;
+    ulpState.turret.heat = 60.569999999999816;
+    ulpState.turret.overheatExtraLockTicks = 0;
+    stepSim(ulpState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(ulpState.turret.overheated).toBe(false);
+    expect(ulpState.turret.heat).toBeLessThanOrEqual(ulpState.turret.spec.maxHeat * 0.28 + 1e-12);
   });
 });

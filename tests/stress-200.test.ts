@@ -1373,4 +1373,41 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
     expect(maxLatDx).toBeLessThanOrEqual(4.5);
     expect(medianMs, `median tick time=${medianMs.toFixed(3)}ms p95=${p95Ms.toFixed(3)}ms`).toBeLessThan(3.5);
   });
+
+  it('[Audit Finding 5.2 P2] createStressSimState (tick 0) & replenishStressAshers keep minR >= 0.55 across multiple seeds', () => {
+    for (const seed of [20261129, 20263123, 20263320, 20264120, 20265198] as const) {
+      const state = createStressSimState(seed, 200);
+      let minRatio = 1;
+      let worstInfo = '';
+
+      const scanMinRatio = (label: string): void => {
+        const eng = state.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+        for (let i = 0; i < eng.length; i += 1) {
+          const a = eng[i]!;
+          for (let j = i + 1; j < eng.length; j += 1) {
+            const b = eng[j]!;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minRatio) {
+              minRatio = ratio;
+              worstInfo = `seed=${seed} ${label} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+            }
+          }
+        }
+      };
+
+      // Check tick 0 immediately after createStressSimState (before any stepSim)
+      scanMinRatio('tick=0');
+
+      for (let t = 0; t < 120; t += 1) {
+        stepSim(state, stressAimForTick(t));
+        replenishStressAshers(state, 200);
+        scanMinRatio(`tick=${t + 1}`);
+      }
+
+      expect(
+        minRatio,
+        `stress placement/replenish overlap: ${worstInfo}`,
+      ).toBeGreaterThanOrEqual(0.55);
+    }
+  });
 });

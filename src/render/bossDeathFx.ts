@@ -1755,10 +1755,11 @@ export class BossDeathFxController {
     const emberFalloff = Math.pow(1 - emberProgress, 1.6);
     if (flashAllowed) {
       slot.emberColor = meta.flashEmberColor;
-      slot.emberAlpha = clamp(0.68 * flashIntensity * emberFalloff, 0, 0.68);
+      // Strict monotonic ramp across flash tiers: 0% (0.28) < 50% (0.49) < 100% (0.68).
+      slot.emberAlpha = clamp((0.30 + 0.38 * flashIntensity) * emberFalloff, 0, 0.68);
     } else {
       slot.emberColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
-      slot.emberAlpha = clamp(0.42 * emberFalloff, 0, 0.42);
+      slot.emberAlpha = clamp(0.28 * emberFalloff, 0, 0.28);
     }
   }
 
