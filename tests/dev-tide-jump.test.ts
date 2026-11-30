@@ -1352,4 +1352,76 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
 
     scene.events.emit('shutdown');
   });
+
+  it('[R25-8 P2] clears preStepProjectiles slots, preHitIdsRef references, and preStepProjectileCount on freezeEndPhaseVisuals and enterUpgradePhase', () => {
+    const mockWin = createMockWindow('?tide=10', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    interface PreStepSnap {
+      id: number;
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      inRedline: boolean;
+      hitsRemaining: number;
+      matchRadius: number;
+      preHitIdsRef: readonly number[] | null;
+      preHitIdsLen: number;
+    }
+
+    const internals = scene as unknown as {
+      preStepProjectiles: PreStepSnap[];
+      preStepProjectileCount: number;
+      preStepProjById: Map<number, PreStepSnap>;
+      freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+      enterUpgradePhase: () => void;
+    };
+
+    const seedStaleSnapshots = (): void => {
+      const staleHitIds = [101, 202, 303];
+      const snap: PreStepSnap = {
+        id: 777,
+        x: 270,
+        y: 400,
+        vx: 0,
+        vy: -500,
+        inRedline: true,
+        hitsRemaining: 4,
+        matchRadius: 48,
+        preHitIdsRef: staleHitIds,
+        preHitIdsLen: 3,
+      };
+      internals.preStepProjectiles.length = 0;
+      internals.preStepProjectiles.push(snap);
+      internals.preStepProjectileCount = 1;
+      internals.preStepProjById.set(777, snap);
+    };
+
+    // Victory end-phase freeze must release all preStepProjectiles refs & reset count
+    seedStaleSnapshots();
+    internals.freezeEndPhaseVisuals('victory');
+    expect(internals.preStepProjectileCount).toBe(0);
+    expect(internals.preStepProjById.size).toBe(0);
+    expect(internals.preStepProjectiles[0]?.preHitIdsRef).toBeNull();
+
+    // Defeat end-phase freeze must release all preStepProjectiles refs & reset count
+    seedStaleSnapshots();
+    internals.freezeEndPhaseVisuals('defeat');
+    expect(internals.preStepProjectileCount).toBe(0);
+    expect(internals.preStepProjById.size).toBe(0);
+    expect(internals.preStepProjectiles[0]?.preHitIdsRef).toBeNull();
+
+    // Entering upgrade overlay must also release all preStepProjectiles refs & reset count
+    seedStaleSnapshots();
+    internals.enterUpgradePhase();
+    expect(internals.preStepProjectileCount).toBe(0);
+    expect(internals.preStepProjById.size).toBe(0);
+    expect(internals.preStepProjectiles[0]?.preHitIdsRef).toBeNull();
+
+    scene.events.emit('shutdown');
+  });
 });

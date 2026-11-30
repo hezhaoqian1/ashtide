@@ -2687,7 +2687,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineProjectileIds.clear();
     this.bladePhaseByProjId.clear();
     this.preStepAsherById.clear();
-    this.preStepProjById.clear();
+    this.clearPreStepProjectiles(true);
     this.activeBulwarkEmitterCount = 0;
     this.hadRedlineProjectileInFlight = false;
     this.sweepCalloutTimerMs = 0;
@@ -2731,7 +2731,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineProjectileIds.clear();
     this.bladePhaseByProjId.clear();
     this.preStepAsherById.clear();
-    this.preStepProjById.clear();
+    this.clearPreStepProjectiles(true);
     this.activeBulwarkEmitterCount = 0;
     this.hadRedlineProjectileInFlight = false;
     this.onboardingHintLabel.setVisible(false);
