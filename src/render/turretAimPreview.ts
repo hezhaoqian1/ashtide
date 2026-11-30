@@ -1,4 +1,5 @@
 import type { TurretDelivery } from '../data/types.ts';
+import { MAX_AIM_ANGLE, MIN_AIM_ANGLE } from '../sim/constants.ts';
 import { clamp, clamp01 } from './config';
 import type { GraphicsLike } from './turretVisuals';
 
@@ -913,8 +914,9 @@ function drawBreachScatterPreview(
   const coneAlpha = computePulseAlpha(0.8, 0.08, 0.06, effFlash, pulse01);
   const arcAlpha = computePulseAlpha(0.76, 0.1, 0.08, effFlash, pulse01);
 
-  const leftAngle = aimAngle - coneHalfRad;
-  const rightAngle = aimAngle + coneHalfRad;
+  const clampedAimAngle = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+  const leftAngle = Math.max(MIN_AIM_ANGLE, clampedAimAngle - coneHalfRad);
+  const rightAngle = Math.min(MAX_AIM_ANGLE, clampedAimAngle + coneHalfRad);
   const lCos = Math.cos(leftAngle);
   const lSin = Math.sin(leftAngle);
   const rCos = Math.cos(rightAngle);

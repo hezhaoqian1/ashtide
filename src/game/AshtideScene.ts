@@ -6390,14 +6390,25 @@ export class AshtideScene extends Phaser.Scene {
           trail.holdMs = 0;
         }
       }
-      if (this.hpTrailMap.size > this.sim.ashers.length) {
+      const liveAsherCount = this.sim.ashers.length;
+      if (this.hpTrailMap.size > liveAsherCount || this.idStringCache.size > liveAsherCount) {
         this.aliveIdScratch.clear();
-        for (let i = 0; i < this.sim.ashers.length; i += 1) {
+        for (let i = 0; i < liveAsherCount; i += 1) {
           this.aliveIdScratch.add(this.sim.ashers[i]!.id);
         }
-        for (const id of this.hpTrailMap.keys()) {
-          if (!this.aliveIdScratch.has(id)) {
-            this.releaseHpTrailEntry(id);
+        if (this.hpTrailMap.size > liveAsherCount) {
+          for (const id of this.hpTrailMap.keys()) {
+            if (!this.aliveIdScratch.has(id)) {
+              this.releaseHpTrailEntry(id);
+            }
+          }
+        }
+        if (this.idStringCache.size > liveAsherCount) {
+          for (const [id, key] of this.idStringCache) {
+            if (!this.aliveIdScratch.has(id)) {
+              this.hitFlashController.clearTarget(key);
+              this.idStringCache.delete(id);
+            }
           }
         }
         this.aliveIdScratch.clear();

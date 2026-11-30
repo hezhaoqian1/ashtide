@@ -1424,4 +1424,33 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
 
     scene.events.emit('shutdown');
   });
+
+  it('[R26-8 P2] prunes dead entity IDs from idStringCache during updateVisualEffects after silent Aegis/VentBarrier breach removals', () => {
+    const mockWin = createMockWindow('?tide=5', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      idStringCache: Map<number, string>;
+      getEntityIdKey: (id: number) => string;
+      updateVisualEffects: (rawDtMs: number, effDtMs: number) => void;
+    };
+
+    // Seed 5 cached entity IDs as if they were damaged earlier, then silently removed by Aegis/VentBarrier breach
+    for (let id = 5001; id <= 5005; id += 1) {
+      expect(internals.getEntityIdKey(id)).toBe(String(id));
+    }
+    expect(internals.idStringCache.size).toBeGreaterThanOrEqual(5);
+
+    // Clear live ashers (simulating silent breach compaction with 0 kill & 0 turret_hit events)
+    internals.sim.ashers.length = 0;
+    internals.updateVisualEffects(16.6, 16.6);
+
+    expect(internals.idStringCache.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
 });
