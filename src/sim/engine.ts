@@ -384,6 +384,46 @@ function computeSplitProjectileMods(
   return { damageMult, blastRadiusMult };
 }
 
+export function getEffectiveTurretBlastRadius(
+  state: SimState,
+  cardPoolOverride?: readonly UpgradeCardDef[],
+): number {
+  const baseBlastRadius = sanitizeFinite(state.turret.spec.blastRadius ?? 0, 0, 0, 10_000);
+  if (baseBlastRadius <= 0 || state.appliedUpgrades.length === 0) {
+    return baseBlastRadius;
+  }
+  const primaryPool = cardPoolOverride ?? cardPoolRegistry.get(state) ?? UPGRADE_CARDS;
+  let blastRadiusMult = 1;
+  for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+    const cardId = state.appliedUpgrades[i]!;
+    let card: UpgradeCardDef | undefined;
+    for (let p = 0; p < primaryPool.length; p += 1) {
+      if (primaryPool[p]!.id === cardId) {
+        card = primaryPool[p]!;
+        break;
+      }
+    }
+    if (card === undefined && primaryPool !== UPGRADE_CARDS) {
+      for (let p = 0; p < UPGRADE_CARDS.length; p += 1) {
+        if (UPGRADE_CARDS[p]!.id === cardId) {
+          card = UPGRADE_CARDS[p]!;
+          break;
+        }
+      }
+    }
+    if (card === undefined) {
+      continue;
+    }
+    for (let e = 0; e < card.ruleHook.effects.length; e += 1) {
+      const eff = card.ruleHook.effects[e]!;
+      if (eff.kind === 'split_projectile') {
+        blastRadiusMult *= sanitizeFinite(eff.blastRadiusMultiplier, 1, 0.05, 10);
+      }
+    }
+  }
+  return baseBlastRadius * blastRadiusMult;
+}
+
 function clampPointWithinRange(
   x: number,
   y: number,
@@ -776,14 +816,81 @@ interface DamageApplication {
   readonly isDot?: boolean;
 }
 
+const auraEmittersScratch: Asher[] = [];
+let auraEmittersPrepared = false;
+
+function isPotentialAuraEmitter(asher: Asher): boolean {
+  if (asher.hp <= 0 || isBossEntering(asher) || asher.y + asher.radius <= TOP_ENGAGE_Y) {
+    return false;
+  }
+  if (asher.bulwarkAura !== undefined) {
+    return true;
+  }
+  if (asher.isBoss) {
+    const auraRadius = sanitizeFinite(asher.escortAuraRadius ?? 0, 0, 0, 10_000);
+    const escortDr = clamp(
+      sanitizeFinite(asher.escortDamageReduction ?? 0, 0, 0, 0.75),
+      0,
+      0.75,
+    );
+    return auraRadius > 0 && escortDr > 0;
+  }
+  return false;
+}
+
+function collectActiveAuraEmitters(state: SimState): boolean {
+  if (auraEmittersPrepared) {
+    return false;
+  }
+  auraEmittersScratch.length = 0;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const other = ashers[i]!;
+    if (isPotentialAuraEmitter(other)) {
+      auraEmittersScratch.push(other);
+    }
+  }
+  auraEmittersPrepared = true;
+  return true;
+}
+
+function releaseActiveAuraEmitters(acquired: boolean): void {
+  if (acquired) {
+    auraEmittersScratch.length = 0;
+    auraEmittersPrepared = false;
+  }
+}
+
+function registerAuraEmitterIfActive(asher: Asher): void {
+  if (!auraEmittersPrepared || !isPotentialAuraEmitter(asher)) {
+    return;
+  }
+  for (let i = 0; i < auraEmittersScratch.length; i += 1) {
+    if (auraEmittersScratch[i] === asher) {
+      return;
+    }
+  }
+  auraEmittersScratch.push(asher);
+}
+
 function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
   if (target.isBoss) {
     return 0;
   }
+  const pool = auraEmittersPrepared ? auraEmittersScratch : state.ashers;
+  const poolLen = pool.length;
+  if (poolLen === 0) {
+    return 0;
+  }
   let bestDr = 0;
-  for (let i = 0; i < state.ashers.length; i += 1) {
-    const other = state.ashers[i]!;
-    if (other.id === target.id || other.hp <= 0 || isBossEntering(other)) {
+  for (let i = 0; i < poolLen; i += 1) {
+    const other = pool[i]!;
+    if (
+      other.id === target.id ||
+      other.hp <= 0 ||
+      isBossEntering(other) ||
+      other.y + other.radius <= TOP_ENGAGE_Y
+    ) {
       continue;
     }
     const dx = target.x - other.x;
@@ -947,6 +1054,7 @@ function spawnTidebringerSummons(
 
     const spawned = spawnAsherFromSpec(state, miteSpec, spawnX, events, spawnY);
     occupied.push(spawned);
+    registerAuraEmitterIfActive(spawned);
   }
 
   boss.summonedInPhaseCount = alreadySummoned + count;
@@ -1049,6 +1157,7 @@ function spawnSplitOffspring(
 
     const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
     occupied.push(spawned);
+    registerAuraEmitterIfActive(spawned);
   }
 
   state.tideState.totalToSpawn += count;
@@ -1123,6 +1232,7 @@ function transitionTidebringerPhase(
         ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * TICK_RATE))
         : 0;
   }
+  registerAuraEmitterIfActive(asher);
 
   asher.summonedInPhaseCount = 0;
   asher.summonCooldownTicks =
@@ -2101,40 +2211,45 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
 
   const knockbackCandidates: KnockbackCandidate[] = [];
   let hitCount = 0;
-  for (let i = 0; i < targets.length; i += 1) {
-    const asher = targets[i]!;
-    if (asher.hp <= 0 || isAsherInvulnerable(asher)) {
-      continue;
-    }
-    const dx = asher.x - blastOriginX;
-    const dy = asher.y - blastOriginY;
-    const blastAngle =
-      dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+  const acquiredAuras = targets.length > 0 ? collectActiveAuraEmitters(state) : false;
+  try {
+    for (let i = 0; i < targets.length; i += 1) {
+      const asher = targets[i]!;
+      if (asher.hp <= 0 || isAsherInvulnerable(asher)) {
+        continue;
+      }
+      const dx = asher.x - blastOriginX;
+      const dy = asher.y - blastOriginY;
+      const blastAngle =
+        dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
 
-    applyDamageToAsher(
-      state,
-      asher,
-      {
-        rawDamage: rawBlastDamage,
-        armorShred,
-        hitX: asher.x,
-        hitY: asher.y,
-        angle: blastAngle,
-        isCrit: false,
-        piercedCount: 0,
-        fromOverheatBlast: true,
-      },
-      events,
-    );
-    hitCount += 1;
+      applyDamageToAsher(
+        state,
+        asher,
+        {
+          rawDamage: rawBlastDamage,
+          armorShred,
+          hitX: asher.x,
+          hitY: asher.y,
+          angle: blastAngle,
+          isCrit: false,
+          piercedCount: 0,
+          fromOverheatBlast: true,
+        },
+        events,
+      );
+      hitCount += 1;
 
-    if (asher.hp > 0 && worldKnockback > 0 && !isAsherInvulnerable(asher)) {
-      const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
-      const effectivePush = worldKnockback * (1 - kbResist);
-      if (effectivePush > 0) {
-        knockbackCandidates.push({ asher, originalY: asher.y, push: effectivePush });
+      if (asher.hp > 0 && worldKnockback > 0 && !isAsherInvulnerable(asher)) {
+        const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
+        const effectivePush = worldKnockback * (1 - kbResist);
+        if (effectivePush > 0) {
+          knockbackCandidates.push({ asher, originalY: asher.y, push: effectivePush });
+        }
       }
     }
+  } finally {
+    releaseActiveAuraEmitters(acquiredAuras);
   }
 
   state.ashers = state.ashers.filter((asher) => asher.hp > 0);
@@ -3216,65 +3331,71 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
   }
 
   let anyAsherKilled = false;
-  for (let i = 0; i < burnZoneTargetsScratch.length; i += 1) {
-    const asher = burnZoneTargetsScratch[i]!;
-    if (asher.hp <= 0 || isAsherInvulnerable(asher) || asher.y + asher.radius <= TOP_ENGAGE_Y) {
-      continue;
-    }
-
-    let maxDps = 0;
-    let bestShred = activeArmorShred;
-    for (let z = 0; z < burnZones.length; z += 1) {
-      const zone = burnZones[z]!;
-      if (zone.remainingTicks <= 0 || zone.dps <= 0 || zone.radius <= 0) {
+  const acquiredAuras =
+    burnZoneTargetsScratch.length > 0 ? collectActiveAuraEmitters(state) : false;
+  try {
+    for (let i = 0; i < burnZoneTargetsScratch.length; i += 1) {
+      const asher = burnZoneTargetsScratch[i]!;
+      if (asher.hp <= 0 || isAsherInvulnerable(asher) || asher.y + asher.radius <= TOP_ENGAGE_Y) {
         continue;
       }
-      const dx = asher.x - zone.x;
-      const dy = asher.y - zone.y;
-      const reach = zone.radius + asher.radius;
-      if (
-        dx >= -reach &&
-        dx <= reach &&
-        dy >= -reach &&
-        dy <= reach &&
-        dx * dx + dy * dy <= reach * reach
-      ) {
-        const zoneShred = clamp(
-          sanitizeFinite(zone.armorShred ?? activeArmorShred, activeArmorShred, 0, 1),
-          0,
-          1,
+
+      let maxDps = 0;
+      let bestShred = activeArmorShred;
+      for (let z = 0; z < burnZones.length; z += 1) {
+        const zone = burnZones[z]!;
+        if (zone.remainingTicks <= 0 || zone.dps <= 0 || zone.radius <= 0) {
+          continue;
+        }
+        const dx = asher.x - zone.x;
+        const dy = asher.y - zone.y;
+        const reach = zone.radius + asher.radius;
+        if (
+          dx >= -reach &&
+          dx <= reach &&
+          dy >= -reach &&
+          dy <= reach &&
+          dx * dx + dy * dy <= reach * reach
+        ) {
+          const zoneShred = clamp(
+            sanitizeFinite(zone.armorShred ?? activeArmorShred, activeArmorShred, 0, 1),
+            0,
+            1,
+          );
+          if (zone.dps > maxDps || (zone.dps === maxDps && zoneShred > bestShred)) {
+            maxDps = zone.dps;
+            bestShred = zoneShred;
+          }
+        }
+      }
+
+      if (maxDps > 0) {
+        let burnDamage = maxDps * FIXED_DT * snareDirectDamageMult;
+        if (healthyMult !== 1 && asher.maxHp > 0 && asher.hp / asher.maxHp > healthyThreshold) {
+          burnDamage *= healthyMult;
+        }
+        applyDamageToAsher(
+          state,
+          asher,
+          {
+            rawDamage: burnDamage,
+            armorShred: bestShred,
+            hitX: asher.x,
+            hitY: asher.y,
+            angle: -Math.PI / 2,
+            isCrit: false,
+            piercedCount: 0,
+            isDot: true,
+          },
+          events,
         );
-        if (zone.dps > maxDps || (zone.dps === maxDps && zoneShred > bestShred)) {
-          maxDps = zone.dps;
-          bestShred = zoneShred;
+        if (asher.hp <= 0) {
+          anyAsherKilled = true;
         }
       }
     }
-
-    if (maxDps > 0) {
-      let burnDamage = maxDps * FIXED_DT * snareDirectDamageMult;
-      if (healthyMult !== 1 && asher.maxHp > 0 && asher.hp / asher.maxHp > healthyThreshold) {
-        burnDamage *= healthyMult;
-      }
-      applyDamageToAsher(
-        state,
-        asher,
-        {
-          rawDamage: burnDamage,
-          armorShred: bestShred,
-          hitX: asher.x,
-          hitY: asher.y,
-          angle: -Math.PI / 2,
-          isCrit: false,
-          piercedCount: 0,
-          isDot: true,
-        },
-        events,
-      );
-      if (asher.hp <= 0) {
-        anyAsherKilled = true;
-      }
-    }
+  } finally {
+    releaseActiveAuraEmitters(acquiredAuras);
   }
   burnZoneTargetsScratch.length = 0;
 
@@ -3309,6 +3430,19 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
     return;
   }
 
+  const ashers = state.ashers;
+  const asherLen = ashers.length;
+  const acquiredAuras = asherLen > 0 ? collectActiveAuraEmitters(state) : false;
+  try {
+    return stepProjectilesAndDamageBody(state, events);
+  } finally {
+    releaseActiveAuraEmitters(acquiredAuras);
+  }
+}
+
+function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void {
+  const projectiles = state.projectiles;
+  const projLen = projectiles.length;
   const ashers = state.ashers;
   const asherLen = ashers.length;
   const minX = -PROJECTILE_DESPAWN_MARGIN;
@@ -6682,7 +6816,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
   ashers.length = writeIdx;
   steerAshersOutOfBossCorridor(state);
   separateMovingAshers(state, preMoveXScratch, preMoveYScratch);
-  if (pendingHeatOnHit > 0) {
+  if (pendingHeatOnHit > 0 && state.hp > 0) {
     applyTurretHeatFlare(state, pendingHeatOnHit, events);
     let aliveWrite = 0;
     for (let i = 0; i < ashers.length; i += 1) {

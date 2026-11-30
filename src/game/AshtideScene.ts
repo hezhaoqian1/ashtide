@@ -92,6 +92,7 @@ import {
   WORLD_WIDTH,
   createSimState,
   createStressSimState,
+  getEffectiveTurretBlastRadius,
   getThrottleTierSpec,
   isBossCorridorActive,
   isBossEntering,
@@ -1603,10 +1604,12 @@ export class AshtideScene extends Phaser.Scene {
     topEngageY: number;
     defenseLineY: number;
     heatRatio: number;
+    spreadRad: number;
     heatSpreadRad: number;
     range: number;
     optimalRangeMax: number;
     blastRadius: number;
+    shotsFired: number;
     inRedline: boolean;
     overheated: boolean;
     flashVisible: boolean;
@@ -1624,10 +1627,12 @@ export class AshtideScene extends Phaser.Scene {
     topEngageY: TOP_ENGAGE_Y,
     defenseLineY: DEFENSE_LINE_Y,
     heatRatio: 0,
+    spreadRad: 0,
     heatSpreadRad: 0,
     range: 900,
     optimalRangeMax: 270,
     blastRadius: 70,
+    shotsFired: 0,
     inRedline: false,
     overheated: false,
     flashVisible: true,
@@ -6247,10 +6252,13 @@ export class AshtideScene extends Phaser.Scene {
       prev.topEngageY = TOP_ENGAGE_Y;
       prev.defenseLineY = this.sim.world.defenseLineY;
       prev.heatRatio = spec.maxHeat > 0 ? clamp(turret.heat / spec.maxHeat, 0, 1) : 0;
+      prev.spreadRad = spec.spreadRad;
       prev.heatSpreadRad = spec.heatSpreadRad ?? 0;
       prev.range = spec.range ?? 900;
       prev.optimalRangeMax = spec.optimalRangeMax ?? 270;
-      prev.blastRadius = spec.blastRadius ?? 70;
+      const effectiveBlast = getEffectiveTurretBlastRadius(this.sim);
+      prev.blastRadius = effectiveBlast > 0 ? effectiveBlast : (spec.blastRadius ?? 70);
+      prev.shotsFired = turret.shotsFired;
       prev.inRedline = turret.inRedlineZone && !turret.overheated;
       prev.overheated = turret.overheated;
       prev.flashVisible = flashVisible;

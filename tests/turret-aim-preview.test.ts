@@ -356,7 +356,7 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
     }
   });
 
-  it('1. delayed_mortar (cinderlob): clamps landing preview to road + [topEngageY, defenseLineY - 24] + range and renders exact blastRadius dashed ring + drop cross', () => {
+  it('1. delayed_mortar (cinderlob): clamps landing preview to road + [topEngageY, defenseLineY - 12] + range and renders exact blastRadius dashed ring + drop cross', () => {
     const blastRadius = 70;
     const gCentered = new RecordingGraphics();
     drawTurretAimPreview(
@@ -406,9 +406,9 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       }),
     );
     const bBot = gClampedBottom.bounds();
-    // Clamped to x=490, y = 820 - 24 = 796
+    // Clamped to x=490, y = 820 - 12 = 808 (matching sim/engine.ts MORTAR_DEFENSE_LINE_MARGIN = 12)
     expect(bBot.maxX).toBeCloseTo(490 + blastRadius + 4, 0);
-    expect(bBot.maxY).toBeCloseTo(796 + blastRadius + 4, 0);
+    expect(bBot.maxY).toBeCloseTo(808 + blastRadius + 4, 0);
 
     // Clamping beyond turret range
     const gClampedRange = new RecordingGraphics();
