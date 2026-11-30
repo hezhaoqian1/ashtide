@@ -1,9 +1,10 @@
 import type { TurretDef, TurretId, UpgradeCardDef } from '../data/types.ts';
 import type { CreateSimOptions, TurretSpec } from '../sim/types.ts';
 
-export const META_SAVE_SCHEMA_VERSION = 1 as const;
+export const META_SAVE_SCHEMA_VERSION = 2 as const;
 export const MAX_SAFE_META_INT = 1_000_000_000;
 export const MAX_BEST_TIDE = 1_000;
+export const MAX_UNLOCKED_CARDS = 256;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -37,6 +38,13 @@ export interface MetaLifetimeStats {
   readonly totalKills: number;
 }
 
+export interface MetaOnboardingState {
+  readonly completed: boolean;
+  readonly aimed: boolean;
+  readonly shiftedThrottle: boolean;
+  readonly pickedCard: boolean;
+}
+
 export interface MetaSaveData {
   readonly schemaVersion: number;
   readonly ash: number;
@@ -46,6 +54,7 @@ export interface MetaSaveData {
   readonly unlockedCardIds: readonly string[];
   readonly bonusLevels: MetaBonusLevels;
   readonly stats: MetaLifetimeStats;
+  readonly onboarding: MetaOnboardingState;
 }
 
 export interface MetaSaveEnvelope {
@@ -147,12 +156,38 @@ export interface MetaBonusCatalogEntry {
   readonly canAfford: boolean;
 }
 
+export interface MetaMilestoneTarget {
+  readonly kind: 'turret' | 'card' | 'bonus';
+  readonly id: string;
+  readonly name: string;
+  readonly subtitle?: string;
+  readonly cost: number;
+  readonly missingAsh: number;
+  readonly progressRatio: number;
+}
+
+export interface MetaUnlockMilestones {
+  readonly affordableCount: number;
+  readonly newlyAffordableCount: number;
+  readonly affordableTurretNames: readonly string[];
+  readonly nextLockedTurret: MetaMilestoneTarget | null;
+  readonly nextCheapestUnlock: MetaMilestoneTarget | null;
+  readonly unlockedTurretCount: number;
+  readonly totalTurretCount: number;
+  readonly unlockedCardCount: number;
+  readonly totalUnlockableCardCount: number;
+  readonly bonusLevelsEarned: number;
+  readonly bonusLevelsTotal: number;
+}
+
 export interface MetaCatalogSnapshot {
   readonly ash: number;
   readonly totalAshEarned: number;
   readonly selectedTurretId: TurretId;
   readonly loadStatus: MetaLoadStatus;
   readonly stats: MetaLifetimeStats;
+  readonly onboarding: MetaOnboardingState;
+  readonly milestones: MetaUnlockMilestones;
   readonly turrets: readonly MetaTurretCatalogEntry[];
   readonly cards: readonly MetaCardCatalogEntry[];
   readonly bonuses: readonly MetaBonusCatalogEntry[];
