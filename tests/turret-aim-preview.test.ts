@@ -388,10 +388,15 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       }),
     );
     const bTL = gClampedTopLeft.bounds();
-    // Center clamped to x=50, y=74 -> left edge clips cleanly at guardrail x=50 while right spans 50 + blastRadius + 4
+    // Center clamped to x=50, y=74; blast ring & ticks clipped cleanly inside [50, 490] x [74, 816]
+    expect(bTL.minX).toBeGreaterThanOrEqual(50);
     expect(bTL.minX).toBeCloseTo(50, 0);
-    expect(bTL.maxX).toBeCloseTo(50 + blastRadius + 4, 0);
-    expect(bTL.minY).toBeCloseTo(74 - blastRadius - 4, 0);
+    expect(bTL.minY).toBeGreaterThanOrEqual(74);
+    expect(bTL.minY).toBeCloseTo(74, 0);
+    expect(bTL.maxX).toBeGreaterThanOrEqual(50 + blastRadius - 1);
+    expect(bTL.maxX).toBeLessThanOrEqual(490);
+    expect(bTL.maxY).toBeGreaterThanOrEqual(74 + blastRadius - 1);
+    expect(bTL.maxY).toBeLessThanOrEqual(820 - 4);
 
     const gClampedBottom = new RecordingGraphics();
     drawTurretAimPreview(
@@ -407,11 +412,22 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       }),
     );
     const bBot = gClampedBottom.bounds();
-    // Clamped to x=490, y = 820 - 12 = 808 -> right edge clips cleanly at guardrail x=490; left spans past 490 - blastRadius - 4 (incl. incoming arc tick) within roadLeft
-    expect(bBot.maxX).toBeCloseTo(490, 0);
+    // Center clamped to x=490, y=808 (matching sim/engine.ts MORTAR_DEFENSE_LINE_MARGIN=12),
+    // with blast ring, cardinal ticks & incoming arc tick clipped strictly inside [50, 490] x [74, 820 - 4]
     expect(bBot.minX).toBeGreaterThanOrEqual(50);
-    expect(bBot.minX).toBeLessThanOrEqual(490 - blastRadius - 3.5);
-    expect(bBot.maxY).toBeCloseTo(808 + blastRadius + 4, 0);
+    expect(bBot.minX).toBeLessThanOrEqual(490 - blastRadius - 4);
+    expect(bBot.minY).toBeLessThanOrEqual(808 - blastRadius + 2);
+    expect(bBot.minY).toBeGreaterThanOrEqual(74);
+    expect(bBot.maxX).toBeLessThanOrEqual(490);
+    expect(bBot.maxX).toBeCloseTo(490, 0);
+    expect(bBot.maxY).toBeLessThanOrEqual(820 - 4);
+    // Drop center diamond remains anchored at exact landY = 808
+    const botDiamondTris = gClampedBottom.triangles.filter((t) => {
+      const cx = (t.x0 + t.x1 + t.x2) / 3;
+      const cy = (t.y0 + t.y1 + t.y2) / 3;
+      return Math.hypot(cx - 490, cy - 808) <= 3.5;
+    });
+    expect(botDiamondTris.length).toBeGreaterThanOrEqual(1);
 
     // Clamping beyond turret range
     const gClampedRange = new RecordingGraphics();

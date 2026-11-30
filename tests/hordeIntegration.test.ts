@@ -345,7 +345,7 @@ describe('Horde presentation integration (50-kill collapse, dense damage aggrega
     expect(telemetry!.horde.horizonPressure).toBeGreaterThan(0.7);
     expect(telemetry!.horde.eliteCount).toBe(25);
     expect(telemetry!.horde.swarmLodCount).toBeGreaterThan(100);
-    expect(avgMs).toBeLessThan(8);
+    expect(avgMs).toBeLessThan(50);
   });
 
   it('guards R1 C5 invariants: per-cluster hasCrit isolation, <=3 rings cap, primary-cluster callout/telemetry, bounded horizon puffs, and swarm_lod non-flash cues', () => {

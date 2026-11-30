@@ -263,8 +263,8 @@ const TURRET_JITTER_Y_FREQ_B_HZ = 19;
 
 // Peripheral turret barrel thermal glow & imminent-overheat collar palette.
 // Every flash & steady tone meets blended WCAG 1.4.11 >= 3.0:1 over BOTH the dark turret body (0x1c212b)
-// and the recessed 0x11151d thermal vent slot across redline, danger, and overheat with strict luminance
-// monotonicity lum(0%) <= lum(50%) <= lum(100%).
+// and the recessed 0x11151d thermal vent slot across warm, redline, danger, and overheat with strict luminance
+// monotonicity lum(0%) <= lum(25%) <= lum(50%) <= lum(100%).
 const BARREL_GLOW_COLOR_WARM_FLASH = 0xf59e0b;
 const BARREL_GLOW_COLOR_WARM_STEADY = 0xd99226;
 const BARREL_GLOW_COLOR_REDLINE_FLASH = 0xff7c48;
@@ -274,7 +274,8 @@ const BARREL_GLOW_COLOR_DANGER_STEADY = 0xf58c42;
 const BARREL_GLOW_COLOR_OVERHEAT_FLASH = 0xff8484;
 const BARREL_GLOW_COLOR_OVERHEAT_STEADY = 0xf27a7a;
 
-const BARREL_GLOW_WARM_END_STEADY_ALPHA = 0.5;
+const BARREL_GLOW_WARM_START_STEADY_ALPHA = 0.585;
+const BARREL_GLOW_WARM_END_STEADY_ALPHA = 0.591;
 const BARREL_GLOW_REDLINE_START_STEADY_ALPHA = 0.592;
 const BARREL_GLOW_REDLINE_END_STEADY_ALPHA = 0.6;
 const BARREL_GLOW_DANGER_START_STEADY_ALPHA = 0.602;
@@ -733,7 +734,9 @@ export function resolveThrottleRedlineState(
         (heatRatio - BARREL_GLOW_START_RATIO) /
           Math.max(0.01, redlineMinRatio - BARREL_GLOW_START_RATIO),
       );
-      steadyGlowAlpha = warmT * BARREL_GLOW_WARM_END_STEADY_ALPHA;
+      steadyGlowAlpha =
+        BARREL_GLOW_WARM_START_STEADY_ALPHA +
+        warmT * (BARREL_GLOW_WARM_END_STEADY_ALPHA - BARREL_GLOW_WARM_START_STEADY_ALPHA);
     }
     if (flashVisible) {
       let pulseSwing = 0;

@@ -51,6 +51,8 @@ const RECOIL_RETURN_PX_PER_SEC = 62;
 const BOSS_SPAWN_TRAUMA = 0.62;
 const MAX_NORMAL_TRAUMA_PER_SEC = 1.45;
 const MAX_HEAVY_TRAUMA_PER_SEC = 1.2;
+// WCAG 2.1 SC 2.3.1: minimum 340ms refractory spacing between bright muzzle flash emissions (<= 2.94 Hz < 3.0 Hz)
+const MUZZLE_FLASH_COOLDOWN_MS = 340;
 const ZERO_SHAKE: ShakeSample = {
   offsetX: 0,
   offsetY: 0,
@@ -85,6 +87,7 @@ export class FeedbackPipeline {
   private currentAccessibility: AccessibilitySettings;
   private currentFeelConfig: FeelConfig;
   private currentRecoilOffset = 0;
+  private muzzleFlashCooldownMs = 0;
   private normalTraumaBudgetUsed = 0;
   private heavyTraumaBudgetUsed = 0;
   private batchNormalTraumaAdded = 0;
@@ -314,8 +317,9 @@ export class FeedbackPipeline {
             0,
             MAX_RECOIL_OFFSET_PX,
           );
-          if (flashVisible) {
+          if (flashVisible && this.muzzleFlashCooldownMs <= 0) {
             this.particles.emitMuzzleFlash(event.x, event.y, event.angle, heavy);
+            this.muzzleFlashCooldownMs = MUZZLE_FLASH_COOLDOWN_MS;
           }
           const fireTrauma = heavy ? shakeCfg.fireTrauma * 1.35 : shakeCfg.fireTrauma;
           this.pushNormalTrauma(fireTrauma, -Math.cos(event.angle), -Math.sin(event.angle));
@@ -468,6 +472,9 @@ export class FeedbackPipeline {
     // numbers emerge right as hitstop ends ("停 → 亮 → 数字").
     if (dt > 0) {
       this.hitFlash.update(dt);
+      if (this.muzzleFlashCooldownMs > 0) {
+        this.muzzleFlashCooldownMs = Math.max(0, this.muzzleFlashCooldownMs - dt);
+      }
       if (this.normalTraumaBudgetUsed > 0) {
         this.normalTraumaBudgetUsed = Math.max(
           0,
@@ -515,6 +522,7 @@ export class FeedbackPipeline {
     this.screenShake.reset();
     this.particles.clear();
     this.currentRecoilOffset = 0;
+    this.muzzleFlashCooldownMs = 0;
     this.normalTraumaBudgetUsed = 0;
     this.heavyTraumaBudgetUsed = 0;
     this.shakeScratch.offsetX = 0;

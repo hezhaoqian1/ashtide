@@ -102,6 +102,10 @@ const UNIT_CIRCLE_24 = buildUnitCircleTable(24);
 // Module-level primitive scratch coordinates to guarantee zero per-call object allocations
 let clampedAimX = 0;
 let clampedAimY = 0;
+let clipSegX0 = 0;
+let clipSegY0 = 0;
+let clipSegX1 = 0;
+let clipSegY1 = 0;
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
@@ -387,14 +391,106 @@ function fillThickLineStyled(
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
 }
 
-function fillPolyRing(
+/**
+ * Zero-allocation Liang-Barsky 2D segment clipper against axis-aligned rect [minX, maxX] x [minY, maxY].
+ * Writes clipped endpoints to module-level scratch scalars `clipSegX0..clipSegY1` and returns true if visible.
+ */
+function clipSegToRect(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  let t0 = 0;
+  let t1 = 1;
+
+  if (dx === 0) {
+    if (x0 < minX || x0 > maxX) {
+      return false;
+    }
+  } else {
+    const tLeft = (minX - x0) / dx;
+    const tRight = (maxX - x0) / dx;
+    if (dx < 0) {
+      if (tLeft < t1) t1 = tLeft;
+      if (tRight > t0) t0 = tRight;
+    } else {
+      if (tLeft > t0) t0 = tLeft;
+      if (tRight < t1) t1 = tRight;
+    }
+    if (t0 > t1) {
+      return false;
+    }
+  }
+
+  if (dy === 0) {
+    if (y0 < minY || y0 > maxY) {
+      return false;
+    }
+  } else {
+    const tTop = (minY - y0) / dy;
+    const tBot = (maxY - y0) / dy;
+    if (dy < 0) {
+      if (tTop < t1) t1 = tTop;
+      if (tBot > t0) t0 = tBot;
+    } else {
+      if (tTop > t0) t0 = tTop;
+      if (tBot < t1) t1 = tBot;
+    }
+    if (t0 > t1) {
+      return false;
+    }
+  }
+
+  const cx0 = x0 + dx * t0;
+  const cy0 = y0 + dy * t0;
+  const cx1 = x0 + dx * t1;
+  const cy1 = y0 + dy * t1;
+  if ((cx1 - cx0) * (cx1 - cx0) + (cy1 - cy0) * (cy1 - cy0) < 0.25) {
+    return false;
+  }
+  clipSegX0 = cx0;
+  clipSegY0 = cy0;
+  clipSegX1 = cx1;
+  clipSegY1 = cy1;
+  return true;
+}
+
+function fillClippedThickLineStyled(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  clipMinX: number,
+  clipMaxX: number,
+  clipMinY: number,
+  clipMaxY: number,
+): void {
+  if (clipSegToRect(x0, y0, x1, y1, clipMinX, clipMaxX, clipMinY, clipMaxY)) {
+    fillThickLineStyled(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, width);
+  }
+}
+
+function fillClippedPolyRing(
   g: GraphicsLike,
   cx: number,
   cy: number,
   r: number,
   width: number,
   table: Float32Array,
-  dashStride = 1,
+  dashStride: number,
+  clipMinX: number,
+  clipMaxX: number,
+  clipMinY: number,
+  clipMaxY: number,
 ): void {
   if (!(r > 0) || !(width > 0)) {
     return;
@@ -403,9 +499,6 @@ function fillPolyRing(
   if (count < 3) {
     return;
   }
-  const halfW = width * 0.5;
-  const innerR = Math.max(0.5, r - halfW);
-  const outerR = r + halfW;
   const stride = Math.max(1, Math.trunc(dashStride));
 
   for (let i = 0; i < count; i += stride) {
@@ -414,17 +507,20 @@ function fillPolyRing(
     const uy0 = table[i * 2 + 1]!;
     const ux1 = table[next * 2]!;
     const uy1 = table[next * 2 + 1]!;
-    fillQuad(
-      g,
-      cx + ux0 * innerR,
-      cy + uy0 * innerR,
-      cx + ux0 * outerR,
-      cy + uy0 * outerR,
-      cx + ux1 * outerR,
-      cy + uy1 * outerR,
-      cx + ux1 * innerR,
-      cy + uy1 * innerR,
-    );
+    if (
+      clipSegToRect(
+        cx + ux0 * r,
+        cy + uy0 * r,
+        cx + ux1 * r,
+        cy + uy1 * r,
+        clipMinX,
+        clipMaxX,
+        clipMinY,
+        clipMaxY,
+      )
+    ) {
+      fillThickLineStyled(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, width);
+    }
   }
 }
 
@@ -506,6 +602,7 @@ function drawDelayedMortarPreview(
   minX: number,
   maxX: number,
   minY: number,
+  defenseLineY: number,
   maxDefenseMortarY: number,
   range: number,
   blastRadius: number,
@@ -529,6 +626,14 @@ function drawDelayedMortarPreview(
   const landY = clampedAimY;
   const blastR = clamp(finitePositiveOr(blastRadius, DEFAULT_BLAST_RADIUS), 14, 400);
 
+  // Clip centerlines against [minX+3, maxX-3] x [topEngageY+2, defenseLineY-5.5] so even +/-1.3px
+  // thick-line vertices stay strictly inside [minX, maxX] x [topEngageY, defenseLineY-4].
+  const clipMinX = minX + 3;
+  const clipMaxX = maxX - 3;
+  const clipMinY = minY + 2;
+  const clipMaxY = defenseLineY - 5.5;
+  const hasClipRect = clipMinX < clipMaxX && clipMinY < clipMaxY;
+
   const baseColor = overheated
     ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
     : inRedline
@@ -537,41 +642,113 @@ function drawDelayedMortarPreview(
   const ringAlpha = computePulseAlpha(0.78, 0.1, 0.08, effFlash, pulse01);
   const tickAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
 
-  // 1. Dashed blast-radius landing preview ring (exact blastRadius)
-  g.fillStyle(baseColor, ringAlpha);
-  fillPolyRing(g, landX, landY, blastR, 2.6, UNIT_CIRCLE_24, 2);
+  // 1. Dashed blast-radius landing preview ring (exact blastRadius, clipped cleanly to highway rect)
+  if (hasClipRect) {
+    g.fillStyle(baseColor, ringAlpha);
+    fillClippedPolyRing(
+      g,
+      landX,
+      landY,
+      blastR,
+      2.6,
+      UNIT_CIRCLE_24,
+      2,
+      clipMinX,
+      clipMaxX,
+      clipMinY,
+      clipMaxY,
+    );
+  }
 
-  // 2. Four cardinal perimeter bracket ticks at exact blastRadius boundary
+  // 2. Four cardinal perimeter bracket ticks at exact blastRadius boundary (clipped to highway rect)
   const perimIn = Math.max(6, blastR - 6);
   const perimOut = blastR + 4;
   g.fillStyle(baseColor, tickAlpha);
-  fillThickLineStyled(g, landX - perimOut, landY, landX - perimIn, landY, 2.2);
-  fillThickLineStyled(g, landX + perimIn, landY, landX + perimOut, landY, 2.2);
-  fillThickLineStyled(g, landX, landY - perimOut, landX, landY - perimIn, 2.2);
-  fillThickLineStyled(g, landX, landY + perimIn, landX, landY + perimOut, 2.2);
+  if (hasClipRect) {
+    fillClippedThickLineStyled(
+      g,
+      landX - perimOut,
+      landY,
+      landX - perimIn,
+      landY,
+      2.2,
+      clipMinX,
+      clipMaxX,
+      clipMinY,
+      clipMaxY,
+    );
+    fillClippedThickLineStyled(
+      g,
+      landX + perimIn,
+      landY,
+      landX + perimOut,
+      landY,
+      2.2,
+      clipMinX,
+      clipMaxX,
+      clipMinY,
+      clipMaxY,
+    );
+    fillClippedThickLineStyled(
+      g,
+      landX,
+      landY - perimOut,
+      landX,
+      landY - perimIn,
+      2.2,
+      clipMinX,
+      clipMaxX,
+      clipMinY,
+      clipMaxY,
+    );
+    fillClippedThickLineStyled(
+      g,
+      landX,
+      landY + perimIn,
+      landX,
+      landY + perimOut,
+      2.2,
+      clipMinX,
+      clipMaxX,
+      clipMinY,
+      clipMaxY,
+    );
+  }
 
-  // 3. Surgical drop center diamond (avoids redundant +-3.5..11px cross arms behind generic reticle)
-  fillQuad(g, landX, landY - 3.0, landX + 3.0, landY, landX, landY + 3.0, landX - 3.0, landY);
+  // 3. Surgical drop center diamond (avoids redundant +-3.5..11px cross arms behind generic reticle;
+  //    clamped strictly inside highway rect so edge/corner aims never protrude outside guardrails/HUD)
+  const diamondMaxY = Math.max(minY, defenseLineY - 4);
+  fillQuad(
+    g,
+    clamp(landX, minX, maxX),
+    clamp(landY - 3.0, minY, diamondMaxY),
+    clamp(landX + 3.0, minX, maxX),
+    clamp(landY, minY, diamondMaxY),
+    clamp(landX, minX, maxX),
+    clamp(landY + 3.0, minY, diamondMaxY),
+    clamp(landX - 3.0, minX, maxX),
+    clamp(landY, minY, diamondMaxY),
+  );
 
-  // 4. Subtle incoming arc indicator ticks toward turret origin
+  // 4. Subtle incoming arc indicator ticks toward turret origin (clipped to highway rect)
   const dx = turretX - landX;
   const dy = turretY - landY;
   const dist = Math.hypot(dx, dy);
-  if (dist > blastR + 28) {
-    const ux = dx / dist;
-    const uy = dy / dist;
-    const d1 = blastR + 12;
-    const d2 = blastR + 22;
-    fillThickLine(
-      g,
-      landX + ux * d1,
-      landY + uy * d1,
-      landX + ux * d2,
-      landY + uy * d2,
-      2.0,
-      baseColor,
-      ringAlpha,
-    );
+  if (
+    hasClipRect &&
+    dist > blastR + 28 &&
+    clipSegToRect(
+      landX + (dx / dist) * (blastR + 12),
+      landY + (dy / dist) * (blastR + 12),
+      landX + (dx / dist) * (blastR + 22),
+      landY + (dy / dist) * (blastR + 22),
+      clipMinX,
+      clipMaxX,
+      clipMinY,
+      clipMaxY,
+    )
+  ) {
+    fillThickLine(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, 2.0, baseColor, ringAlpha);
   }
 }
 
@@ -1391,6 +1568,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           minX,
           maxX,
           topEngageY,
+          defenseLineY,
           maxMortarZoneY,
           range,
           input.blastRadius,

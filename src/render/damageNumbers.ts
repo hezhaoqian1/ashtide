@@ -471,6 +471,7 @@ export class DamageNumberPool {
   private colMaxY: Float64Array;
   private colHasRect: Uint8Array;
   private failedRelocMask: Uint8Array;
+  private relocBackoffFrames: Uint8Array;
   private readonly activeViewPool: MutableDamageNumberItem[] = [];
   private readonly activeViewScratch: DamageNumberItem[] = [];
   private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
@@ -512,6 +513,7 @@ export class DamageNumberPool {
     this.colMaxY = new Float64Array(cap);
     this.colHasRect = new Uint8Array(cap);
     this.failedRelocMask = new Uint8Array(cap);
+    this.relocBackoffFrames = new Uint8Array(cap);
     this.roadBounds = normalizeRoadBounds(bounds);
     this.prngState = (seed >>> 0) || 0x9e3779b9;
   }
@@ -699,6 +701,7 @@ export class DamageNumberPool {
     }
 
     if (movedAny) {
+      this.relocBackoffFrames.fill(0);
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
@@ -748,6 +751,7 @@ export class DamageNumberPool {
       this.colMaxY = new Float64Array(nextCapacity);
       this.colHasRect = new Uint8Array(nextCapacity);
       this.failedRelocMask = new Uint8Array(nextCapacity);
+      this.relocBackoffFrames = new Uint8Array(nextCapacity);
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
@@ -1652,6 +1656,7 @@ export class DamageNumberPool {
     slot.revealDelayMs = safeRevealDelayMs;
     slot.hasBoundsOverride = hasBoundsOverride;
     slot.overrideBounds = hasBoundsOverride ? effectiveBounds : null;
+    this.relocBackoffFrames[slotIndex] = 0;
 
     if (safeRevealDelayMs <= 0 && pos.hadOverlap) {
       this.collisionsDirty = true;
@@ -1917,11 +1922,14 @@ export class DamageNumberPool {
     let bestX = origX;
     let bestY = origY;
     let bestDistSq = Number.POSITIVE_INFINITY;
+    // Hard local radius cap preserves single-frame jump <= 145px ([R22-6]) while letting
+    // wide crit plates (105-154x77 + gap) clear blockers cleanly without across-road teleports.
+    const maxRelocDistSq = 142 * 142;
 
-    // 1. Direct 8 neighbor-edge escapes around the blocker (breaks saturated horizontal rows cleanly)
+    // 1. Direct neighbor-edge escapes around the blocker (cardinal, vertical-under/over blocker, and diagonals)
     const bReqX = Math.max(minX, (m.boxWidth + blocker.boxWidth) * 0.5 + OVERLAP_GAP_X) + 0.5;
     const bReqY = Math.max(minY, (m.boxHeight + blocker.boxHeight) * 0.5 + OVERLAP_GAP_Y) + 0.5;
-    for (let c = 0; c < 8; c += 1) {
+    for (let c = 0; c < 10; c += 1) {
       let rawTx = origX;
       let rawTy = origY;
       switch (c) {
@@ -1929,9 +1937,11 @@ export class DamageNumberPool {
         case 1: rawTy = blocker.y - bReqY; break;
         case 2: rawTx = blocker.x - bReqX; break;
         case 3: rawTx = blocker.x + bReqX; break;
-        case 4: rawTx = blocker.x - bReqX; rawTy = blocker.y + bReqY; break;
-        case 5: rawTx = blocker.x + bReqX; rawTy = blocker.y + bReqY; break;
-        case 6: rawTx = blocker.x - bReqX; rawTy = blocker.y - bReqY; break;
+        case 4: rawTx = blocker.x; rawTy = blocker.y + bReqY; break;
+        case 5: rawTx = blocker.x; rawTy = blocker.y - bReqY; break;
+        case 6: rawTx = blocker.x - bReqX; rawTy = blocker.y + bReqY; break;
+        case 7: rawTx = blocker.x + bReqX; rawTy = blocker.y + bReqY; break;
+        case 8: rawTx = blocker.x - bReqX; rawTy = blocker.y - bReqY; break;
         default: rawTx = blocker.x + bReqX; rawTy = blocker.y - bReqY; break;
       }
       const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
@@ -1940,6 +1950,8 @@ export class DamageNumberPool {
       const ddy = ty - origY;
       const distSq = ddx * ddx + ddy * ddy;
       if (
+        distSq > 1e-4 &&
+        distSq <= maxRelocDistSq &&
         distSq < bestDistSq &&
         !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
       ) {
@@ -1950,14 +1962,17 @@ export class DamageNumberPool {
     }
 
     if (bestDistSq === Number.POSITIVE_INFINITY) {
-      // 2. Bounded local expanding ring grid scan (ring <= 3 -> <= ~124px local radius; skips redundant OOB clamps)
+      // 2. Bounded local expanding ring grid scan scaled to max(self, blocker) box so normals/crits
+      //    can step cleanly past wide 105-154x77 crit plates within maxRelocDistSq <= 142px.
+      const refW = m.boxWidth > blocker.boxWidth ? m.boxWidth : blocker.boxWidth;
+      const refH = m.boxHeight > blocker.boxHeight ? m.boxHeight : blocker.boxHeight;
       const stepX = Math.max(
-        12,
-        Math.min(32, Math.ceil(m.boxWidth * 0.45), Math.max(16, Math.floor(spanX * 0.125))),
+        16,
+        Math.min(46, Math.ceil(refW * 0.52), Math.max(24, Math.floor(spanX * 0.16))),
       );
       const stepY = Math.max(
-        10,
-        Math.min(26, Math.ceil(m.boxHeight * 0.45), Math.max(14, Math.floor(spanY * 0.1))),
+        14,
+        Math.min(42, Math.ceil(refH * 0.55), Math.max(18, Math.floor(spanY * 0.12))),
       );
       for (let ring = 1; ring <= 3; ring += 1) {
         for (let gy = -ring; gy <= ring; gy += 1) {
@@ -1967,6 +1982,10 @@ export class DamageNumberPool {
           }
           const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
           const ddy = ty - origY;
+          const ddySq = ddy * ddy;
+          if (ddySq > maxRelocDistSq) {
+            continue;
+          }
           for (let gx = -ring; gx <= ring; gx += 1) {
             if (gx !== -ring && gx !== ring && gy !== -ring && gy !== ring) {
               continue;
@@ -1977,8 +1996,10 @@ export class DamageNumberPool {
             }
             const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
             const ddx = tx - origX;
-            const distSq = ddx * ddx + ddy * ddy;
+            const distSq = ddx * ddx + ddySq;
             if (
+              distSq > 1e-4 &&
+              distSq <= maxRelocDistSq &&
               distSq < bestDistSq &&
               !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
             ) {
@@ -2045,8 +2066,10 @@ export class DamageNumberPool {
     const minY = this.config.minSpacingY;
     const partial = this.partialSepScratch;
 
-    for (let pass = 0; pass < 18; pass += 1) {
+    for (let pass = 0; pass < 32; pass += 1) {
       let movedAny = false;
+      const allowUnjamFlip = pass === 8 || pass === 13 || pass === 18 || pass === 23;
+      let flippedOneThisPass = false;
       for (let ai = 0; ai < activeLen; ai += 1) {
         const a = this.slots[activeIndices[ai]!]!;
         const aBoxW = a.boxWidth;
@@ -2097,7 +2120,19 @@ export class DamageNumberPool {
 
           partial.gain = 0;
           partial.axis = 0;
-          const preferX = !canSepY || (canSepX && needX <= needY * 1.15);
+          let preferX = !canSepY || (canSepX && needX <= needY * 1.15);
+          // Break wall-to-wall 1D wedges (e.g., horizontal row pinned left-to-right or vertical column
+          // pinned top-to-bottom under Boss Warning top=308) by cross-axis splitting ONE jammed pair,
+          // then letting subsequent minimum-penetration passes settle the ripple cleanly.
+          if (allowUnjamFlip && !flippedOneThisPass && canSepX && canSepY) {
+            if (preferX && needY <= 135) {
+              preferX = false;
+              flippedOneThisPass = true;
+            } else if (!preferX && needX <= 135) {
+              preferX = true;
+              flippedOneThisPass = true;
+            }
+          }
           let resolved = preferX
             ? (canSepX && this.separatePairX(a, b, dx, absDx, reqX, needX, rectA, rectB)) ||
               (canSepY && this.separatePairY(a, b, dy, absDy, reqY, needY, rectA, rectB))
@@ -2128,20 +2163,40 @@ export class DamageNumberPool {
       }
     }
 
-    // Targeted zero-GC post-pass relocation: bounded per-frame budget + failedRelocMask prevent O(N^3) blowup
+    // Targeted zero-GC post-pass relocation: bounded per-frame budget + failedRelocMask +
+    // cross-frame relocBackoffFrames prevent both O(N^3) blowup and repeat-frame wasted scans.
     const failedMask = this.failedRelocMask;
+    const backoff = this.relocBackoffFrames;
     failedMask.fill(0, 0, activeLen);
     let relocAttempts = 0;
-    const maxRelocAttempts = 10;
-    for (let relocPass = 0; relocPass < 8 && relocAttempts < maxRelocAttempts; relocPass += 1) {
+    let failedAttempts = 0;
+    const maxRelocAttempts = 24;
+    const maxFailedRelocAttempts = 8;
+    for (
+      let relocPass = 0;
+      relocPass < 24 && relocAttempts < maxRelocAttempts && failedAttempts < maxFailedRelocAttempts;
+      relocPass += 1
+    ) {
       let relocatedAny = false;
-      for (let ai = 0; ai < activeLen && relocAttempts < maxRelocAttempts; ai += 1) {
-        const a = this.slots[activeIndices[ai]!]!;
-        for (let bi = ai + 1; bi < activeLen && relocAttempts < maxRelocAttempts; bi += 1) {
-          if (failedMask[ai] === 1 && failedMask[bi] === 1) {
+      for (
+        let ai = 0;
+        ai < activeLen && relocAttempts < maxRelocAttempts && failedAttempts < maxFailedRelocAttempts;
+        ai += 1
+      ) {
+        const aSlotIdx = activeIndices[ai]!;
+        const a = this.slots[aSlotIdx]!;
+        for (
+          let bi = ai + 1;
+          bi < activeLen && relocAttempts < maxRelocAttempts && failedAttempts < maxFailedRelocAttempts;
+          bi += 1
+        ) {
+          const bSlotIdx = activeIndices[bi]!;
+          const aSkipped = failedMask[ai] === 1 || backoff[aSlotIdx]! > 0;
+          const bSkipped = failedMask[bi] === 1 || backoff[bSlotIdx]! > 0;
+          if (aSkipped && bSkipped) {
             continue;
           }
-          const b = this.slots[activeIndices[bi]!]!;
+          const b = this.slots[bSlotIdx]!;
           const rawReqX = (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
           const reqX = minX > rawReqX ? minX : rawReqX;
           const dx = b.x - a.x;
@@ -2156,24 +2211,42 @@ export class DamageNumberPool {
           }
           const firstK = b.id > a.id ? bi : ai;
           const secondK = firstK === bi ? ai : bi;
+          const firstSlotIdx = activeIndices[firstK]!;
+          const secondSlotIdx = activeIndices[secondK]!;
           let moved = false;
-          if (failedMask[firstK] === 0 && relocAttempts < maxRelocAttempts) {
+          if (
+            failedMask[firstK] === 0 &&
+            backoff[firstSlotIdx] === 0 &&
+            relocAttempts < maxRelocAttempts &&
+            failedAttempts < maxFailedRelocAttempts
+          ) {
             relocAttempts += 1;
             moved = this.tryRelocateOverlappingSlot(activeLen, firstK, secondK, minX, minY);
             if (!moved) {
               failedMask[firstK] = 1;
+              backoff[firstSlotIdx] = 6;
+              failedAttempts += 1;
             }
           }
-          if (!moved && failedMask[secondK] === 0 && relocAttempts < maxRelocAttempts) {
+          if (
+            !moved &&
+            failedMask[secondK] === 0 &&
+            backoff[secondSlotIdx] === 0 &&
+            relocAttempts < maxRelocAttempts &&
+            failedAttempts < maxFailedRelocAttempts
+          ) {
             relocAttempts += 1;
             moved = this.tryRelocateOverlappingSlot(activeLen, secondK, firstK, minX, minY);
             if (!moved) {
               failedMask[secondK] = 1;
+              backoff[secondSlotIdx] = 6;
+              failedAttempts += 1;
             }
           }
           if (moved) {
             // A slot moved, freeing local space: allow previously stuck slots to retry if budget remains
             failedMask.fill(0, 0, activeLen);
+            backoff.fill(0);
             relocatedAny = true;
             break;
           }
@@ -2204,10 +2277,16 @@ export class DamageNumberPool {
         : clamp01(baseFadeStart + 0.03);
 
     let changed = false;
+    let expiredAny = false;
+    const backoff = this.relocBackoffFrames;
 
-    for (const slot of this.slots) {
+    for (let slotIdx = 0; slotIdx < this.slots.length; slotIdx += 1) {
+      const slot = this.slots[slotIdx]!;
       if (!slot.active) {
         continue;
+      }
+      if (backoff[slotIdx]! > 0) {
+        backoff[slotIdx] = backoff[slotIdx]! - 1;
       }
 
       let activeDt = dt;
@@ -2234,6 +2313,8 @@ export class DamageNumberPool {
       slot.slashElapsedMs += activeDt;
       if (slot.ageMs >= slot.lifetimeMs) {
         slot.active = false;
+        backoff[slotIdx] = 0;
+        expiredAny = true;
         continue;
       }
 
@@ -2298,6 +2379,9 @@ export class DamageNumberPool {
       slot.alpha = baseAlpha * slot.comboAlphaMult;
     }
 
+    if (expiredAny) {
+      backoff.fill(0);
+    }
     if (changed) {
       this.collisionsDirty = true;
       this.snapshotDirty = true;
@@ -2439,6 +2523,7 @@ export class DamageNumberPool {
       slot.slashElapsedMs = 0;
     }
     this.targetComboMap.clear();
+    this.relocBackoffFrames.fill(0);
     this.clockMs = 0;
     this.collisionsDirty = false;
     this.cachedSnapshot = [];
