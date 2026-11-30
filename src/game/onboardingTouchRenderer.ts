@@ -52,6 +52,9 @@ export const DEFAULT_THROTTLE_HIGHLIGHT_RECT: TouchRect = Object.freeze({ x: 244
 /** Contact diamond half-extent for the active touch-aim offset tether. */
 export const TOUCH_TETHER_DIAMOND_RADIUS = 5;
 
+/** Combat a11y toast Y strictly between DEFENSE_LINE_Y (820) and TOUCH_COOL_PAD_RECT.y (846). */
+export const COMBAT_A11Y_TOAST_Y = 834;
+
 const ROAD_GUIDE_TRACK_HALF_W = 80;
 const ROAD_GUIDE_MAX_OFFSET_PX = 120;
 const TETHER_MIN_TICK_DIST_PX = 8;
@@ -136,6 +139,11 @@ export function getOnboardingBannerRect(bossBarActive: boolean): TouchRect {
 /** Returns precomputed frozen left step-tag pill coordinates aligned inside the onboarding banner. */
 export function getOnboardingStepBadgeRect(bossBarActive: boolean): TouchRect {
   return bossBarActive ? ONBOARDING_STEP_BADGE_BOSS_RECT : ONBOARDING_STEP_BADGE_RECT;
+}
+
+/** Defers the onboarding banner while AshtideScene's tide/boss banner plate owns the upper band. */
+export function shouldDeferOnboardingBanner(tideBannerRemainingMs: number): boolean {
+  return Number.isFinite(tideBannerRemainingMs) && tideBannerRemainingMs > 0;
 }
 
 /**
