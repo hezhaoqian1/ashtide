@@ -39,7 +39,7 @@ import {
   getThrottleTierSpec,
   isInRedlineZone,
 } from './constants.ts';
-import { computeAshlingEffectiveHardness } from './ashlings.ts';
+import { clampRangedReentryCooldown, computeAshlingEffectiveHardness } from './ashlings.ts';
 import { initRngState, nextFloat, nextRange } from './rng.ts';
 import {
   beginTide,
@@ -7971,6 +7971,17 @@ function stepAshersAndBreaches(
             asher.y = Math.min(stopY, asher.y + asher.vy * snareMult * FIXED_DT);
             if (asher.y >= stopY) {
               asher.vy = 0;
+              if (
+                !asher.isBoss &&
+                asher.tidebringerId === undefined &&
+                (asher.turretHeatOnHit ?? 0) > 0 &&
+                (asher.rangedAttackIntervalTicks ?? 0) > 0
+              ) {
+                asher.rangedCooldownTicks = clampRangedReentryCooldown(
+                  asher.rangedCooldownTicks ?? asher.rangedAttackIntervalTicks!,
+                  asher.rangedAttackIntervalTicks!,
+                );
+              }
             }
           }
         } else {
