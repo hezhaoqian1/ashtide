@@ -133,4 +133,71 @@ describe('R26 Audit Fixes (Core)', () => {
       }
     }
   });
+
+  it('[R27-5a P2] drawFlankingSpreadTicks clamps trifurcate-prism flanking rays on pierce_slug and escalating_lance to [MIN_AIM_ANGLE, MAX_AIM_ANGLE]', () => {
+    const turretX = 270;
+    const turretY = 820;
+    const spreadRad = (15 * Math.PI) / 360; // ballistics-trifurcate-prism 15 deg span
+    const lateralAims = [
+      { label: 'lateral-left', aimX: 120, aimY: 785 },
+      { label: 'lateral-right', aimX: 420, aimY: 785 },
+      { label: 'extreme-left', aimX: 50, aimY: 815 },
+      { label: 'extreme-right', aimX: 490, aimY: 815 },
+    ] as const;
+
+    for (const delivery of ['pierce_slug', 'escalating_lance'] as const) {
+      const def = delivery === 'pierce_slug' ? TURRET_BY_ID.ridgebreaker : TURRET_BY_ID.ashlance;
+      for (const aim of lateralAims) {
+        const aimAngle = Math.max(
+          MIN_AIM_ANGLE,
+          Math.min(MAX_AIM_ANGLE, Math.atan2(aim.aimY - turretY, aim.aimX - turretX)),
+        );
+        const g = new ConeAngleRecorder();
+        drawTurretAimPreview(g, {
+          delivery,
+          turretX,
+          turretY,
+          aimX: aim.aimX,
+          aimY: aim.aimY,
+          aimAngle,
+          roadLeft: 50,
+          roadRight: 490,
+          topEngageY: 74,
+          defenseLineY: 820,
+          heatRatio: 0.4,
+          spreadRad,
+          heatSpreadRad: 0,
+          range: def.stats.range,
+          optimalRangeMax: def.stats.optimalRangeMax,
+          blastRadius: def.stats.blastRadius,
+          shotsFired: 0,
+          inRedline: false,
+          overheated: false,
+          flashVisible: true,
+          flashIntensity: 1,
+          timeMs: 250,
+        });
+        expect(g.triangles.length).toBeGreaterThan(6);
+
+        const MARGIN_RAD = 0.03;
+        for (const t of g.triangles) {
+          const cx = (t.x0 + t.x1 + t.x2) / 3;
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          const distFromCursor = Math.hypot(cx - aim.aimX, cy - Math.min(aim.aimY, 808));
+          if (distFromCursor <= 35) {
+            continue;
+          }
+          const ang = Math.atan2(cy - turretY, cx - turretX);
+          expect(
+            ang,
+            `${delivery} ${aim.label} centroid (${cx.toFixed(1)}, ${cy.toFixed(1)}) exceeded MIN_AIM_ANGLE`,
+          ).toBeGreaterThanOrEqual(MIN_AIM_ANGLE - MARGIN_RAD);
+          expect(
+            ang,
+            `${delivery} ${aim.label} centroid (${cx.toFixed(1)}, ${cy.toFixed(1)}) exceeded MAX_AIM_ANGLE`,
+          ).toBeLessThanOrEqual(MAX_AIM_ANGLE + MARGIN_RAD);
+        }
+      }
+    }
+  });
 });

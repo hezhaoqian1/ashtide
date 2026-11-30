@@ -5480,12 +5480,12 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
     expect(v99BackupStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(wrappedV1InV99EnvStr);
   });
 
-  it('NEW-1.3: promotes newer same-version enveloped v99 .bak (ash: 1200) over older enveloped v99 future.bak (ash: 500) before healing .bak to v2', () => {
+  it('NEW-1.3 / DEFECT-1: keeps newer archived future.bak against stale same-version .bak after partial quota failure while still promoting strictly higher/enveloped .bak, empty archive, and primary future saves', () => {
     const v2PrimaryStr = JSON.stringify(
       createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 300 })),
     );
-    const olderV99Payload = {
-      schemaVersion: 99,
+    const v3OldPayload = {
+      schemaVersion: 3,
       ash: 500,
       totalAshEarned: 1000,
       selectedTurretId: 'ashrain',
@@ -5494,6 +5494,91 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
       bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
       stats: { runsCompleted: 3, victories: 1, bestTide: 12, totalKills: 300 },
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      v3Relics: ['old-relic'],
+    };
+    const v3NewPayload = {
+      ...v3OldPayload,
+      ash: 1800,
+      totalAshEarned: 3600,
+      stats: { runsCompleted: 12, victories: 5, bestTide: 20, totalKills: 2600 },
+      v3Relics: ['old-relic', 'sun-crown', 'apex-core'],
+    };
+    const v3OldEnvStr = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3OldPayload),
+      payload: v3OldPayload,
+    });
+    const v3NewEnvStr = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3NewPayload),
+      payload: v3NewPayload,
+    });
+
+    // 1. DEFECT-1 crash-recovery contract:
+    //    v3_NEW primary + v3_OLD .bak + QuotaExceededError on .bak during saveMetaSave(v2)
+    //    leaves primary=v2, .bak=v3_OLD, future.bak=v3_NEW.
+    //    Subsequent loadMetaSave() AND saveMetaSave() MUST keep v3_NEW in future.bak while healing .bak to v2.
+    const crashBacking = createMemoryStorage({
+      [META_SAVE_KEY]: v3NewEnvStr,
+      [META_SAVE_BACKUP_KEY]: v3OldEnvStr,
+    });
+    const quotaOnBakStorage: StorageLike = {
+      getItem: (k) => crashBacking.getItem(k),
+      setItem: (k, v) => {
+        if (k === META_SAVE_BACKUP_KEY) {
+          throw new DOMException('Backup mirror quota full', 'QuotaExceededError');
+        }
+        crashBacking.setItem(k, v);
+      },
+      removeItem: (k) => crashBacking.removeItem(k),
+    };
+    const partialRes = saveMetaSave(quotaOnBakStorage, migrateAndSanitizeMetaSave({ ash: 300 }));
+    expect(partialRes.ok).toBe(false);
+    expect(partialRes.primarySaved).toBe(true);
+    expect(partialRes.backupSaved).toBe(false);
+    expect(crashBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3NewEnvStr);
+    expect(crashBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3OldEnvStr);
+    const crashedPrimaryV2 = crashBacking.getItem(META_SAVE_KEY)!;
+    expect((JSON.parse(crashedPrimaryV2) as MetaSaveEnvelope).v).toBe(META_SAVE_SCHEMA_VERSION);
+
+    // 1a. Subsequent loadMetaSave() after quota recovers keeps v3_NEW in future.bak and heals .bak to v2
+    const recoverLoadStorage = createMemoryStorage({
+      [META_SAVE_KEY]: crashedPrimaryV2,
+      [META_SAVE_BACKUP_KEY]: v3OldEnvStr,
+      [META_SAVE_FUTURE_BACKUP_KEY]: v3NewEnvStr,
+    });
+    const loadedAfterCrash = loadMetaSave(recoverLoadStorage);
+    expect(loadedAfterCrash.status).toBe('ok');
+    expect(loadedAfterCrash.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(loadedAfterCrash.data.ash).toBe(300);
+    expect(recoverLoadStorage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3NewEnvStr);
+    expect(recoverLoadStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(crashedPrimaryV2);
+
+    // 1b. Subsequent direct saveMetaSave() after quota recovers ALSO keeps v3_NEW in future.bak and heals .bak to v2
+    const recoverSaveStorage = createMemoryStorage({
+      [META_SAVE_KEY]: crashedPrimaryV2,
+      [META_SAVE_BACKUP_KEY]: v3OldEnvStr,
+      [META_SAVE_FUTURE_BACKUP_KEY]: v3NewEnvStr,
+    });
+    expect(saveMetaSave(recoverSaveStorage, migrateAndSanitizeMetaSave({ ash: 350 }))).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(recoverSaveStorage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3NewEnvStr);
+    expect(recoverSaveStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      recoverSaveStorage.getItem(META_SAVE_KEY),
+    );
+    expect(
+      (JSON.parse(recoverSaveStorage.getItem(META_SAVE_KEY)!) as MetaSaveEnvelope).payload.ash,
+    ).toBe(350);
+
+    // 2. Strictly higher-version v100 .bak STILL promotes over v99 future.bak in loadMetaSave() & saveMetaSave(),
+    //    and QuotaExceededError during promotion aborts healing .bak (no data loss)
+    const olderV99Payload = {
+      ...v3OldPayload,
+      schemaVersion: 99,
+      ash: 500,
       futureRelics: ['old-relic'],
     };
     const newerV99Payload = {
@@ -5502,6 +5587,12 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
       totalAshEarned: 2400,
       stats: { runsCompleted: 10, victories: 4, bestTide: 20, totalKills: 2200 },
       futureRelics: ['old-relic', 'sun-crown'],
+    };
+    const v100Payload = {
+      ...olderV99Payload,
+      schemaVersion: 100,
+      ash: 1500,
+      futureRelics: ['v100-core'],
     };
     const olderV99EnvStr = JSON.stringify({
       v: 99,
@@ -5513,24 +5604,39 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
       checksum: computeMetaChecksum(newerV99Payload),
       payload: newerV99Payload,
     });
+    const v100EnvStr = JSON.stringify({
+      v: 100,
+      checksum: computeMetaChecksum(v100Payload),
+      payload: v100Payload,
+    });
 
-    // 1. loadMetaSave promotes newer v99 .bak (ash: 1200) into future.bak and heals .bak to v2
-    const loadStorage = createMemoryStorage({
+    const promoteV100Load = createMemoryStorage({
       [META_SAVE_KEY]: v2PrimaryStr,
-      [META_SAVE_BACKUP_KEY]: newerV99EnvStr,
+      [META_SAVE_BACKUP_KEY]: v100EnvStr,
       [META_SAVE_FUTURE_BACKUP_KEY]: olderV99EnvStr,
     });
-    const loaded = loadMetaSave(loadStorage);
-    expect(loaded.status).toBe('ok');
-    expect(loaded.sourceVersion).toBe(2);
-    expect(loaded.data.ash).toBe(300);
-    expect(loadStorage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(newerV99EnvStr);
-    expect(loadStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryStr);
+    expect(loadMetaSave(promoteV100Load).status).toBe('ok');
+    expect(promoteV100Load.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v100EnvStr);
+    expect(promoteV100Load.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryStr);
 
-    // 2. QuotaExceededError while promoting newer v99 .bak aborts healing .bak (no data loss)
+    const promoteV100Save = createMemoryStorage({
+      [META_SAVE_KEY]: v2PrimaryStr,
+      [META_SAVE_BACKUP_KEY]: v100EnvStr,
+      [META_SAVE_FUTURE_BACKUP_KEY]: olderV99EnvStr,
+    });
+    expect(saveMetaSave(promoteV100Save, migrateAndSanitizeMetaSave({ ash: 360 }))).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(promoteV100Save.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v100EnvStr);
+    expect(promoteV100Save.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      promoteV100Save.getItem(META_SAVE_KEY),
+    );
+
     const quotaBacking = createMemoryStorage({
       [META_SAVE_KEY]: v2PrimaryStr,
-      [META_SAVE_BACKUP_KEY]: newerV99EnvStr,
+      [META_SAVE_BACKUP_KEY]: v100EnvStr,
       [META_SAVE_FUTURE_BACKUP_KEY]: olderV99EnvStr,
     });
     const quotaStorage: StorageLike = {
@@ -5550,16 +5656,59 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
       primarySaved: true,
       backupSaved: false,
     });
-    expect(quotaBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(newerV99EnvStr);
+    expect(quotaBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v100EnvStr);
     expect(quotaBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(olderV99EnvStr);
 
-    // 3. Higher-version enveloped v100 future.bak is NEVER downgraded by enveloped v99 .bak
-    const v100Payload = { ...olderV99Payload, schemaVersion: 100, ash: 500 };
-    const v100EnvStr = JSON.stringify({
-      v: 100,
-      checksum: computeMetaChecksum(v100Payload),
-      payload: v100Payload,
+    // 3. Enveloped v99 .bak STILL promotes over un-enveloped v99 future.bak (in both loadMetaSave() and saveMetaSave()),
+    //    and empty future.bak STILL archives v99 .bak
+    const rawV99Str = JSON.stringify(olderV99Payload);
+    const promoteEnvOverRawLoad = createMemoryStorage({
+      [META_SAVE_KEY]: v2PrimaryStr,
+      [META_SAVE_BACKUP_KEY]: olderV99EnvStr,
+      [META_SAVE_FUTURE_BACKUP_KEY]: rawV99Str,
     });
+    expect(loadMetaSave(promoteEnvOverRawLoad).status).toBe('ok');
+    expect(promoteEnvOverRawLoad.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(olderV99EnvStr);
+    expect(promoteEnvOverRawLoad.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryStr);
+
+    const promoteEnvOverRawSave = createMemoryStorage({
+      [META_SAVE_KEY]: v2PrimaryStr,
+      [META_SAVE_BACKUP_KEY]: olderV99EnvStr,
+      [META_SAVE_FUTURE_BACKUP_KEY]: rawV99Str,
+    });
+    expect(saveMetaSave(promoteEnvOverRawSave, migrateAndSanitizeMetaSave({ ash: 365 }))).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(promoteEnvOverRawSave.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(olderV99EnvStr);
+    expect(promoteEnvOverRawSave.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      promoteEnvOverRawSave.getItem(META_SAVE_KEY),
+    );
+
+    const emptyFutureLoad = createMemoryStorage({
+      [META_SAVE_KEY]: v2PrimaryStr,
+      [META_SAVE_BACKUP_KEY]: newerV99EnvStr,
+    });
+    expect(loadMetaSave(emptyFutureLoad).status).toBe('ok');
+    expect(emptyFutureLoad.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(newerV99EnvStr);
+    expect(emptyFutureLoad.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryStr);
+
+    const emptyFutureSave = createMemoryStorage({
+      [META_SAVE_KEY]: v2PrimaryStr,
+      [META_SAVE_BACKUP_KEY]: newerV99EnvStr,
+    });
+    expect(saveMetaSave(emptyFutureSave, migrateAndSanitizeMetaSave({ ash: 370 }))).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(emptyFutureSave.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(newerV99EnvStr);
+    expect(emptyFutureSave.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      emptyFutureSave.getItem(META_SAVE_KEY),
+    );
+
+    // 4. Higher-version enveloped v100 future.bak is NEVER downgraded by enveloped v99 .bak
     const higherFutureStorage = createMemoryStorage({
       [META_SAVE_KEY]: v2PrimaryStr,
       [META_SAVE_BACKUP_KEY]: newerV99EnvStr,
@@ -5569,23 +5718,7 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
     expect(higherFutureStorage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v100EnvStr);
     expect(higherFutureStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryStr);
 
-    // 4. Direct saveMetaSave also promotes newer enveloped v99 .bak into future.bak
-    const directSaveStorage = createMemoryStorage({
-      [META_SAVE_KEY]: v2PrimaryStr,
-      [META_SAVE_BACKUP_KEY]: newerV99EnvStr,
-      [META_SAVE_FUTURE_BACKUP_KEY]: olderV99EnvStr,
-    });
-    expect(saveMetaSave(directSaveStorage, migrateAndSanitizeMetaSave({ ash: 350 }))).toEqual({
-      ok: true,
-      primarySaved: true,
-      backupSaved: true,
-    });
-    expect(directSaveStorage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(newerV99EnvStr);
-    expect(directSaveStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(
-      directSaveStorage.getItem(META_SAVE_KEY),
-    );
-
-    // 5. 3-way same-version enveloped v99 tie in saveMetaSave(): primary (newest) > .bak (older) > future.bak (oldest)
+    // 5. Fresh primary v99_NEW STILL updates older same-version future.bak (both with v2 .bak and 3-way tie primary > .bak > future.bak)
     const newestV99Payload = {
       ...newerV99Payload,
       ash: 1800,
@@ -5597,6 +5730,23 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
       checksum: computeMetaChecksum(newestV99Payload),
       payload: newestV99Payload,
     });
+    const primaryUpdatesArchiveStorage = createMemoryStorage({
+      [META_SAVE_KEY]: newestV99EnvStr,
+      [META_SAVE_BACKUP_KEY]: v2PrimaryStr,
+      [META_SAVE_FUTURE_BACKUP_KEY]: olderV99EnvStr,
+    });
+    expect(
+      saveMetaSave(primaryUpdatesArchiveStorage, migrateAndSanitizeMetaSave({ ash: 410 })),
+    ).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(primaryUpdatesArchiveStorage.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(newestV99EnvStr);
+    expect(primaryUpdatesArchiveStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      primaryUpdatesArchiveStorage.getItem(META_SAVE_KEY),
+    );
+
     const threeWayTieStorage = createMemoryStorage({
       [META_SAVE_KEY]: newestV99EnvStr,
       [META_SAVE_BACKUP_KEY]: newerV99EnvStr,
@@ -5611,6 +5761,266 @@ describe('Post-31f3203 storage & migration audit regressions (NEW-1.1 / NEW-2.1 
     expect(threeWayTieStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(
       threeWayTieStorage.getItem(META_SAVE_KEY),
     );
+  });
+
+  it('DEFECT-3a: checksummed v2 envelope omitting schemaVersion or with corrupt schemaVersion migrates with sourceVersion: 0 and persists canonical v2, while v99 stays verbatim', () => {
+    // 1. Checksummed v2 envelope omitting schemaVersion (v0-in-v2 primary)
+    const v0Payload = {
+      ash: 165,
+      totalAshEarned: 420,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'chassis-cold-bore-chamber'],
+      bonusLevels: { hull_reinforce: 1, barrel_calibration: 1, cooling_manifold: 0, ash_salvage: 1 },
+      stats: { runsCompleted: 3, victories: 1, bestTide: 15, totalKills: 510 },
+    };
+    const v0InV2EnvStr = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v0Payload),
+      payload: v0Payload,
+    });
+
+    const missingVerStorage = createMemoryStorage({
+      [META_SAVE_KEY]: v0InV2EnvStr,
+    });
+    const migratedMissing = loadMetaSave(missingVerStorage);
+    expect(migratedMissing.status).toBe('migrated');
+    expect(migratedMissing.sourceVersion).toBe(0);
+    expect(migratedMissing.data.schemaVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(migratedMissing.data.ash).toBe(165);
+    expect(migratedMissing.data.selectedTurretId).toBe('ridgebreaker');
+    expect(migratedMissing.data.onboarding).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    expect(migratedMissing.persistResult).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+
+    const persistedPrimary = JSON.parse(
+      missingVerStorage.getItem(META_SAVE_KEY)!,
+    ) as MetaSaveEnvelope;
+    expect(persistedPrimary.v).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(persistedPrimary.payload.schemaVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(persistedPrimary.payload.onboarding.completed).toBe(true);
+    expect(missingVerStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      missingVerStorage.getItem(META_SAVE_KEY),
+    );
+    const reloadedMissing = loadMetaSave(missingVerStorage);
+    expect(reloadedMissing.status).toBe('ok');
+    expect(reloadedMissing.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+
+    // 2. Checksummed v2 envelope storing corrupt non-numeric schemaVersion: '1'
+    const corruptSchemaPayload = {
+      ...v0Payload,
+      schemaVersion: '1',
+    };
+    const corruptSchemaInV2EnvStr = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(corruptSchemaPayload),
+      payload: corruptSchemaPayload,
+    });
+
+    const corruptVerStorage = createMemoryStorage({
+      [META_SAVE_KEY]: corruptSchemaInV2EnvStr,
+      [META_SAVE_BACKUP_KEY]: corruptSchemaInV2EnvStr,
+    });
+    const migratedCorrupt = loadMetaSave(corruptVerStorage);
+    expect(migratedCorrupt.status).toBe('migrated');
+    expect(migratedCorrupt.sourceVersion).toBe(0);
+    expect(migratedCorrupt.data.schemaVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(migratedCorrupt.persistResult).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    const persistedCorrupt = JSON.parse(
+      corruptVerStorage.getItem(META_SAVE_KEY)!,
+    ) as MetaSaveEnvelope;
+    expect(persistedCorrupt.v).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(persistedCorrupt.payload.schemaVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(corruptVerStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(
+      corruptVerStorage.getItem(META_SAVE_KEY),
+    );
+
+    // 3. Branch 2 (.bak recovery): corrupt primary + v0-in-v2 .bak reports sourceVersion: 0 and rewrites canonical v2
+    for (const bakEnvStr of [v0InV2EnvStr, corruptSchemaInV2EnvStr]) {
+      const bakStorage = createMemoryStorage({
+        [META_SAVE_KEY]: '{corrupt-primary',
+        [META_SAVE_BACKUP_KEY]: bakEnvStr,
+      });
+      const recovered = loadMetaSave(bakStorage);
+      expect(recovered.status).toBe('recovered_from_backup');
+      expect(recovered.sourceVersion).toBe(0);
+      expect(recovered.data.schemaVersion).toBe(META_SAVE_SCHEMA_VERSION);
+      const recoveredPersisted = JSON.parse(
+        bakStorage.getItem(META_SAVE_KEY)!,
+      ) as MetaSaveEnvelope;
+      expect(recoveredPersisted.v).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(recoveredPersisted.payload.schemaVersion).toBe(META_SAVE_SCHEMA_VERSION);
+      expect(bakStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(bakStorage.getItem(META_SAVE_KEY));
+    }
+
+    // 4. Checksummed v99 envelope omitting schemaVersion MUST stay verbatim (no downgrade to v2)
+    const v99NoSchemaPayload = {
+      ...v0Payload,
+      futureRelics: ['void-lens'],
+    };
+    const v99NoSchemaEnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99NoSchemaPayload),
+      payload: v99NoSchemaPayload,
+    });
+
+    const v99PrimaryStorage = createMemoryStorage({
+      [META_SAVE_KEY]: v99NoSchemaEnvStr,
+    });
+    const v99Loaded = loadMetaSave(v99PrimaryStorage);
+    expect(v99Loaded.status).toBe('ok');
+    expect(v99Loaded.sourceVersion).toBe(99);
+    expect(v99Loaded.data.ash).toBe(165);
+    expect(v99PrimaryStorage.getItem(META_SAVE_KEY)).toBe(v99NoSchemaEnvStr);
+    expect(v99PrimaryStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(v99NoSchemaEnvStr);
+
+    const v99BakStorage = createMemoryStorage({
+      [META_SAVE_KEY]: '{corrupt-primary',
+      [META_SAVE_BACKUP_KEY]: v99NoSchemaEnvStr,
+    });
+    const v99Recovered = loadMetaSave(v99BakStorage);
+    expect(v99Recovered.status).toBe('recovered_from_backup');
+    expect(v99Recovered.sourceVersion).toBe(99);
+    expect(v99BakStorage.getItem(META_SAVE_KEY)).toBe(v99NoSchemaEnvStr);
+    expect(v99BakStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(v99NoSchemaEnvStr);
+  });
+
+  it('DEFECT-3b: recognizes canonical CARD_BY_ID cards on migration and clears leaked primary entries before falling back to unlockedCards', () => {
+    // 1. Un-enveloped save with valid implemented non-meta-gated CARD_BY_ID cards -> status 'migrated' preserving both
+    const canonicalCardsRaw = {
+      unlockedCards: ['chassis-charge-capacitor', 'survival-emergency-purge-shield'],
+    };
+    const canonicalStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify(canonicalCardsRaw),
+    });
+    const migratedCanonical = loadMetaSave(canonicalStorage);
+    expect(migratedCanonical.status).toBe('migrated');
+    expect(migratedCanonical.sourceVersion).toBe(0);
+    expect(migratedCanonical.data.onboarding.completed).toBe(false);
+    expect(migratedCanonical.data.unlockedCardIds).toContain('chassis-charge-capacitor');
+    expect(migratedCanonical.data.unlockedCardIds).toContain('survival-emergency-purge-shield');
+    for (const starterId of STARTER_CARD_IDS) {
+      expect(migratedCanonical.data.unlockedCardIds).toContain(starterId);
+    }
+    expect(migratedCanonical.persistResult).toEqual({
+      ok: true,
+      primarySaved: true,
+      backupSaved: true,
+    });
+    expect(loadMetaSave(canonicalStorage).status).toBe('ok');
+
+    // Primary unlockedCardIds with canonical CARD_BY_ID cards also migrates cleanly without falsely skipping onboarding
+    const canonicalPrimaryStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify({
+        unlockedCardIds: ['chassis-charge-capacitor', 'survival-emergency-purge-shield'],
+      }),
+    });
+    const migratedPrimaryCanonical = loadMetaSave(canonicalPrimaryStorage);
+    expect(migratedPrimaryCanonical.status).toBe('migrated');
+    expect(migratedPrimaryCanonical.data.onboarding.completed).toBe(false);
+    expect(migratedPrimaryCanonical.data.unlockedCardIds).toContain('chassis-charge-capacitor');
+    expect(migratedPrimaryCanonical.data.unlockedCardIds).toContain(
+      'survival-emergency-purge-shield',
+    );
+
+    // 2. Hybrid { unlockedCardIds: ['old-removed-card'], unlockedCards: ['tide-glass-bounty'] }
+    //    salvages 'tide-glass-bounty' WITHOUT leaking 'old-removed-card'
+    const hybridRaw = {
+      unlockedCardIds: ['old-removed-card'],
+      unlockedCards: ['tide-glass-bounty'],
+    };
+    const sanitizedHybrid = migrateAndSanitizeMetaSave(hybridRaw);
+    expect(sanitizedHybrid.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(sanitizedHybrid.unlockedCardIds).not.toContain('old-removed-card');
+    expect(sanitizedHybrid.onboarding.completed).toBe(true);
+
+    const hybridStorage = createMemoryStorage({
+      [META_SAVE_KEY]: JSON.stringify(hybridRaw),
+    });
+    const loadedHybrid = loadMetaSave(hybridStorage);
+    expect(loadedHybrid.status).toBe('migrated');
+    expect(loadedHybrid.data.unlockedCardIds).toContain('tide-glass-bounty');
+    expect(loadedHybrid.data.unlockedCardIds).not.toContain('old-removed-card');
+    expect(loadedHybrid.data.onboarding.completed).toBe(true);
+
+    // 2b. Primary unlockedCardIds: ['v99-quantum-card'] is preserved when legacy unlockedCards is null, [], or ['legacy-junk']
+    for (const legacyFallback of [null, [], ['legacy-junk']] as const) {
+      const preservedPrimaryExtra = migrateAndSanitizeMetaSave({
+        ash: 100,
+        unlockedCardIds: ['v99-quantum-card'],
+        unlockedCards: legacyFallback,
+      });
+      expect(preservedPrimaryExtra.unlockedCardIds).toContain('v99-quantum-card');
+      expect(preservedPrimaryExtra.unlockedCardIds).not.toContain('legacy-junk');
+    }
+
+    // 2c. When primary unlockedCardIds yields no extras at all (null/[]), fallback extra cards are still retained
+    const fallbackExtraOnly = migrateAndSanitizeMetaSave({
+      ash: 100,
+      unlockedCardIds: [],
+      unlockedCards: ['v99-legacy-extra'],
+    });
+    expect(fallbackExtraOnly.unlockedCardIds).toContain('v99-legacy-extra');
+
+    // 2d. 300 bloated unknown strings preceding canonical 'chassis-charge-capacitor' (even alongside all meta cards)
+    //     MUST still preserve 'chassis-charge-capacitor' within MAX_UNLOCKED_CARDS in strict known -> canonical -> extra order
+    const bloatedExtras: string[] = [];
+    for (let i = 0; i < 300; i += 1) {
+      bloatedExtras.push(`bloated-extra-card-${String(i).padStart(3, '0')}`);
+    }
+    const bloatedCanonicalOnly = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: 50,
+      unlockedCardIds: [...bloatedExtras, 'chassis-charge-capacitor'],
+    });
+    expect(bloatedCanonicalOnly.unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+    expect(bloatedCanonicalOnly.unlockedCardIds).toContain('chassis-charge-capacitor');
+    expect(bloatedCanonicalOnly.unlockedCardIds.indexOf('chassis-charge-capacitor')).toBeLessThan(
+      bloatedCanonicalOnly.unlockedCardIds.indexOf('bloated-extra-card-000'),
+    );
+
+    const allMetaIds = META_CARD_UNLOCKS.map((c) => c.id);
+    const bloatedAfterAllMeta = migrateAndSanitizeMetaSave({
+      schemaVersion: 2,
+      ash: 50,
+      unlockedCardIds: [...allMetaIds, ...bloatedExtras, 'chassis-charge-capacitor'],
+    });
+    expect(bloatedAfterAllMeta.unlockedCardIds.length).toBe(MAX_UNLOCKED_CARDS);
+    expect(bloatedAfterAllMeta.unlockedCardIds).toContain('chassis-charge-capacitor');
+    expect(bloatedAfterAllMeta.unlockedCardIds.indexOf('tide-glass-bounty')).toBeLessThan(
+      bloatedAfterAllMeta.unlockedCardIds.indexOf('chassis-charge-capacitor'),
+    );
+    expect(bloatedAfterAllMeta.unlockedCardIds.indexOf('chassis-charge-capacitor')).toBeLessThan(
+      bloatedAfterAllMeta.unlockedCardIds.indexOf('bloated-extra-card-000'),
+    );
+
+    // 3. Unknown/bogus/prototype strings still yield repaired_corrupt with onboarding.completed === false
+    for (const invalidCards of [
+      ['corrupt'],
+      ['bogus'],
+      ['old-removed-card'],
+      ['constructor', 'toString'],
+    ]) {
+      const invalidStorage = createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({ unlockedCards: invalidCards }),
+      });
+      const res = loadMetaSave(invalidStorage);
+      expect(res.status).toBe('repaired_corrupt');
+      expect(res.data.onboarding.completed).toBe(false);
+      expect(res.data.unlockedCardIds).toEqual([...STARTER_CARD_IDS]);
+    }
   });
 });
 

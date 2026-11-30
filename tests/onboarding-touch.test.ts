@@ -16,6 +16,7 @@ import {
   createOnboardingViewScratch,
 } from '../src/game/onboardingFlow.ts';
 import {
+  MAX_SUPPRESSED_POINTERS,
   TOUCH_AIM_MAX_X,
   TOUCH_AIM_MAX_Y,
   TOUCH_AIM_MIN_X,
@@ -1715,7 +1716,8 @@ describe('TouchControls & TouchInputTracker', () => {
     });
     expect(desktopHover).toEqual({ updatedAim: true, aimX: 310, aimY: 440 });
 
-    // 2. Non-aim touch fingers (cool pad, UI pill, or modal-suppressed finger) keep hasActiveTouchPointer() true
+    // 2. Non-aim touch fingers (cool pad, UI pill) keep hasActiveTouchPointer() true while held,
+    //    and beginModalSession() anchors touch activity while clearing activeTouchPointerIds (R26-7)
     tracker.onPointerDown({
       pointerId: 2,
       x: 470,
@@ -1726,17 +1728,54 @@ describe('TouchControls & TouchInputTracker', () => {
     });
     expect(tracker.isTouchModeActive()).toBe(true);
     expect(tracker.hasActiveTouchPointer()).toBe(true);
-    expect(tracker.exitTouchModeOnMouse(5000)).toBe(false);
+    expect(tracker.exitTouchModeOnMouse(2400)).toBe(false);
+    tracker.onPointerCancel(2, 2400);
+    expect(tracker.hasActiveTouchPointer()).toBe(false);
+    expect(tracker.exitTouchModeOnMouse(2899)).toBe(false);
+    expect(tracker.exitTouchModeOnMouse(2900)).toBe(true);
+    expect(tracker.isTouchModeActive()).toBe(false);
 
-    // Entering modal suppresses finger #2 while it is still physically down -> still blocks mouse exit
-    tracker.beginModalSession();
+    // UI pill hold from t=3000 blocks mouse exit at t=5000; 0-arg beginModalSession() anchors touch activity
+    // so immediate compatibility mouse (t=5016) cannot kill touchMode, while dropped pointerup recovers at t=5516
+    tracker.onPointerDown({
+      pointerId: 20,
+      x: 350,
+      y: 930,
+      wasTouch: true,
+      role: 'ui',
+      nowMs: 3000,
+    });
     expect(tracker.hasActiveTouchPointer()).toBe(true);
     expect(tracker.exitTouchModeOnMouse(5000)).toBe(false);
 
-    tracker.onPointerCancel(2, 5000);
+    tracker.beginModalSession();
+    expect(tracker.isPointerSuppressed(20)).toBe(true);
     expect(tracker.hasActiveTouchPointer()).toBe(false);
-    expect(tracker.exitTouchModeOnMouse(5499)).toBe(false);
-    expect(tracker.exitTouchModeOnMouse(5500)).toBe(true);
+    expect(tracker.exitTouchModeOnMouse(5016)).toBe(false); // anchors modal touch release at 5016
+    expect(tracker.isPointerSuppressed(20)).toBe(true);
+    expect(tracker.isTouchModeActive()).toBe(true);
+    expect(tracker.exitTouchModeOnMouse(5515)).toBe(false);
+    expect(tracker.exitTouchModeOnMouse(5516)).toBe(true); // dropped-pointerup recovery >= 500ms after anchor
+    expect(tracker.isTouchModeActive()).toBe(false);
+    expect(tracker.isPointerSuppressed(20)).toBe(false);
+
+    // Delivered pointercancel on a suppressed touch finger after timestamped beginModalSession(6200) refreshes quiet window
+    tracker.onPointerDown({
+      pointerId: 21,
+      x: 350,
+      y: 930,
+      wasTouch: true,
+      role: 'ui',
+      nowMs: 6000,
+    });
+    tracker.beginModalSession(6200);
+    expect(tracker.isPointerSuppressed(21)).toBe(true);
+    expect(tracker.hasActiveTouchPointer()).toBe(false);
+    expect(tracker.exitTouchModeOnMouse(6500)).toBe(false);
+    tracker.onPointerCancel(21, 6500);
+    expect(tracker.isPointerSuppressed(21)).toBe(false);
+    expect(tracker.exitTouchModeOnMouse(6999)).toBe(false);
+    expect(tracker.exitTouchModeOnMouse(7000)).toBe(true);
     expect(tracker.isTouchModeActive()).toBe(false);
 
     // 3. Explicit recordTouchActivity + custom minQuietMs works seamlessly
@@ -1823,11 +1862,20 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(clickTracker.isTouchModeActive()).toBe(false);
     clickTracker.onPointerUp(0, 1550);
 
-    // 7. initialTouchMode: true before any real touch event exits cleanly on mouse input
+    // 7. Audit DEFECT-6: initialTouchMode: true anchors on first mouse event and stays active for full 500ms quiet window,
+    //    while explicit minQuietMs=0 still exits immediately
     const hybridBootTracker = new TouchInputTracker({ initialTouchMode: true });
     expect(hybridBootTracker.hasActiveTouchPointer()).toBe(false);
-    expect(hybridBootTracker.exitTouchModeOnMouse(600)).toBe(true);
+    expect(hybridBootTracker.exitTouchModeOnMouse(16)).toBe(false); // anchors startup synthetic mouse at 16ms
+    expect(hybridBootTracker.isTouchModeActive()).toBe(true);
+    expect(hybridBootTracker.exitTouchModeOnMouse(515)).toBe(false); // 499ms elapsed -> still touch mode
+    expect(hybridBootTracker.isTouchModeActive()).toBe(true);
+    expect(hybridBootTracker.exitTouchModeOnMouse(516)).toBe(true); // 500ms elapsed -> exits cleanly
     expect(hybridBootTracker.isTouchModeActive()).toBe(false);
+
+    const immediateBootExitTracker = new TouchInputTracker({ initialTouchMode: true });
+    expect(immediateBootExitTracker.exitTouchModeOnMouse(16, 0)).toBe(true);
+    expect(immediateBootExitTracker.isTouchModeActive()).toBe(false);
 
     // 8. Red-Team Fix #3: stray untracked touch onPointerMove never leaks into activeTouchPointerIds,
     //    while tracked mid-drag wasTouch promotion IS tracked until lifted
@@ -1968,6 +2016,355 @@ describe('TouchControls & TouchInputTracker', () => {
     zeroQuietTracker.onPointerUp(12);
     expect(zeroQuietTracker.exitTouchModeOnMouse(2500, -10)).toBe(true);
     expect(zeroQuietTracker.isTouchModeActive()).toBe(false);
+  });
+
+  it('R26-7: 200 modal transitions with dropped pointerup keep hasActiveTouchPointer() false, bound suppressedPointerIds <= 16 (FIFO), and allow mouse exit after >= 500ms', () => {
+    expect(MAX_SUPPRESSED_POINTERS).toBe(16);
+    const tracker = new TouchInputTracker({ initialTouchMode: false });
+    const roles = ['aim', 'cool', 'ui'] as const;
+
+    for (let i = 1; i <= 200; i += 1) {
+      const role = roles[(i - 1) % roles.length]!;
+      const nowMs = i * 10;
+      tracker.onPointerDown({
+        pointerId: i,
+        x: role === 'cool' ? 470 : 270,
+        y: role === 'cool' ? 870 : role === 'ui' ? 930 : 500,
+        wasTouch: true,
+        role,
+        nowMs,
+      });
+      expect(tracker.hasActiveTouchPointer()).toBe(true);
+
+      // Modal opens and browser drops pointerup!
+      tracker.beginModalSession();
+      expect(tracker.hasActiveTouchPointer()).toBe(false);
+      expect(tracker.isPointerSuppressed(i)).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(true);
+    }
+
+    // Suppressed pointer set is strictly bounded to <= 16 with FIFO eviction (1..184 evicted, 185..200 retained)
+    let suppressedCount = 0;
+    for (let i = 1; i <= 200; i += 1) {
+      const isSuppressed = tracker.isPointerSuppressed(i);
+      if (isSuppressed) {
+        suppressedCount += 1;
+      }
+      if (i <= 184) {
+        expect(isSuppressed).toBe(false);
+      } else {
+        expect(isSuppressed).toBe(true);
+      }
+    }
+    expect(suppressedCount).toBe(16);
+    expect(tracker.hasActiveTouchPointer()).toBe(false);
+
+    // Moving a still-held suppressed finger remains ignored AND never re-leaks activeTouchPointerIds
+    const movedSuppressed = tracker.onPointerMove({
+      pointerId: 200,
+      x: 310,
+      y: 440,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 2100,
+    });
+    expect(movedSuppressed.updatedAim).toBe(false);
+    expect(tracker.hasActiveTouchPointer()).toBe(false);
+    expect(tracker.isPointerSuppressed(200)).toBe(true);
+
+    // Quiet window (< 500ms after last touch activity at 2100ms) rejects mouse exit,
+    // and >= 500ms exits cleanly while clearing stale suppressedPointerIds!
+    expect(tracker.exitTouchModeOnMouse(2599)).toBe(false);
+    expect(tracker.isTouchModeActive()).toBe(true);
+    expect(tracker.exitTouchModeOnMouse(2600)).toBe(true);
+    expect(tracker.isTouchModeActive()).toBe(false);
+    for (let i = 185; i <= 200; i += 1) {
+      expect(tracker.isPointerSuppressed(i)).toBe(false);
+    }
+
+    // Pure dropped-pointerup recovery after 200 modal cycles WITHOUT any post-modal touch onPointerMove:
+    // (a) 0-arg beginModalSession() anchors on first mouse event and recovers >= 500ms later
+    const pureDroppedUntimed = new TouchInputTracker({ initialTouchMode: false });
+    for (let i = 1; i <= 200; i += 1) {
+      pureDroppedUntimed.onPointerDown({
+        pointerId: i,
+        x: 270,
+        y: 500,
+        wasTouch: true,
+        role: roles[(i - 1) % roles.length]!,
+        nowMs: i * 10,
+      });
+      pureDroppedUntimed.beginModalSession();
+      expect(pureDroppedUntimed.hasActiveTouchPointer()).toBe(false);
+    }
+    expect(pureDroppedUntimed.exitTouchModeOnMouse(3000)).toBe(false); // anchors untimestamped modal touch
+    expect(pureDroppedUntimed.isPointerSuppressed(200)).toBe(true);
+    expect(pureDroppedUntimed.exitTouchModeOnMouse(3499)).toBe(false);
+    expect(pureDroppedUntimed.exitTouchModeOnMouse(3500)).toBe(true);
+    expect(pureDroppedUntimed.isTouchModeActive()).toBe(false);
+    for (let i = 185; i <= 200; i += 1) {
+      expect(pureDroppedUntimed.isPointerSuppressed(i)).toBe(false);
+    }
+
+    // (b) Timestamped beginModalSession(nowMs) recovers on the very first mouse event >= 500ms after modal open
+    const pureDroppedTimed = new TouchInputTracker({ initialTouchMode: false });
+    for (let i = 1; i <= 200; i += 1) {
+      const nowMs = i * 10;
+      pureDroppedTimed.onPointerDown({
+        pointerId: i,
+        x: 270,
+        y: 500,
+        wasTouch: true,
+        role: roles[(i - 1) % roles.length]!,
+        nowMs,
+      });
+      pureDroppedTimed.beginModalSession(nowMs);
+      expect(pureDroppedTimed.hasActiveTouchPointer()).toBe(false);
+    }
+    expect(pureDroppedTimed.exitTouchModeOnMouse(2499)).toBe(false);
+    expect(pureDroppedTimed.exitTouchModeOnMouse(2500)).toBe(true);
+    expect(pureDroppedTimed.isTouchModeActive()).toBe(false);
+    for (let i = 185; i <= 200; i += 1) {
+      expect(pureDroppedTimed.isPointerSuppressed(i)).toBe(false);
+    }
+
+    // Map<number, boolean> mouse-vs-touch release:
+    // 1. Releasing a suppressed MOUSE pointer via onPointerUp clears suppression WITHOUT polluting touch timestamps
+    const suppressedMouseUpTracker = new TouchInputTracker({ initialTouchMode: false });
+    suppressedMouseUpTracker.onPointerDown({
+      pointerId: 1,
+      x: 270,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 1000,
+    });
+    suppressedMouseUpTracker.onPointerUp(1, 1000);
+    suppressedMouseUpTracker.onPointerDown({
+      pointerId: 0,
+      x: 260,
+      y: 450,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 1200,
+    });
+    suppressedMouseUpTracker.beginModalSession();
+    expect(suppressedMouseUpTracker.isPointerSuppressed(0)).toBe(true);
+    suppressedMouseUpTracker.onPointerUp(0, 1400);
+    expect(suppressedMouseUpTracker.isPointerSuppressed(0)).toBe(false);
+    expect(suppressedMouseUpTracker.exitTouchModeOnMouse(1500)).toBe(true); // lastTouch(1000) + 500ms
+    expect(suppressedMouseUpTracker.isTouchModeActive()).toBe(false);
+
+    // 2. Releasing a suppressed MOUSE pointer via onPointerMove(isDown: false, wasTouch: false) also does NOT pollute touch timestamps
+    const suppressedMouseMoveTracker = new TouchInputTracker({ initialTouchMode: false });
+    suppressedMouseMoveTracker.onPointerDown({
+      pointerId: 1,
+      x: 270,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 1000,
+    });
+    suppressedMouseMoveTracker.onPointerUp(1, 1000);
+    suppressedMouseMoveTracker.onPointerDown({
+      pointerId: 0,
+      x: 260,
+      y: 450,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 1200,
+    });
+    suppressedMouseMoveTracker.beginModalSession();
+    expect(suppressedMouseMoveTracker.isPointerSuppressed(0)).toBe(true);
+    const suppressedMouseLift = suppressedMouseMoveTracker.onPointerMove({
+      pointerId: 0,
+      x: 260,
+      y: 450,
+      isDown: false,
+      wasTouch: false,
+      nowMs: 1400,
+    });
+    expect(suppressedMouseLift.updatedAim).toBe(false);
+    expect(suppressedMouseMoveTracker.isPointerSuppressed(0)).toBe(false);
+    expect(suppressedMouseMoveTracker.exitTouchModeOnMouse(1500)).toBe(true);
+    expect(suppressedMouseMoveTracker.isTouchModeActive()).toBe(false);
+
+    // 3. Releasing a suppressed TOUCH pointer via lost-pointerup onPointerMove(isDown: false, wasTouch: false)
+    //    clears suppression AND refreshes (timestamped) or anchors (untimestamped) touch activity
+    const suppressedTouchMoveTimed = new TouchInputTracker({ initialTouchMode: false });
+    suppressedTouchMoveTimed.onPointerDown({
+      pointerId: 7,
+      x: 270,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 1000,
+    });
+    suppressedTouchMoveTimed.beginModalSession(1500);
+    expect(suppressedTouchMoveTimed.isPointerSuppressed(7)).toBe(true);
+    const lostUpTimed = suppressedTouchMoveTimed.onPointerMove({
+      pointerId: 7,
+      x: 270,
+      y: 500,
+      isDown: false,
+      wasTouch: false,
+      nowMs: 2200,
+    });
+    expect(lostUpTimed.updatedAim).toBe(false);
+    expect(suppressedTouchMoveTimed.isPointerSuppressed(7)).toBe(false);
+    expect(suppressedTouchMoveTimed.exitTouchModeOnMouse(2699)).toBe(false);
+    expect(suppressedTouchMoveTimed.exitTouchModeOnMouse(2700)).toBe(true);
+
+    const suppressedTouchMoveUntimed = new TouchInputTracker({ initialTouchMode: false });
+    suppressedTouchMoveUntimed.onPointerDown({
+      pointerId: 8,
+      x: 270,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 1000,
+    });
+    suppressedTouchMoveUntimed.beginModalSession(1500);
+    expect(suppressedTouchMoveUntimed.isPointerSuppressed(8)).toBe(true);
+    const lostUpUntimed = suppressedTouchMoveUntimed.onPointerMove({
+      pointerId: 8,
+      x: 270,
+      y: 500,
+      isDown: false,
+      wasTouch: false,
+    });
+    expect(lostUpUntimed.updatedAim).toBe(false);
+    expect(suppressedTouchMoveUntimed.isPointerSuppressed(8)).toBe(false);
+    expect(suppressedTouchMoveUntimed.exitTouchModeOnMouse(3000)).toBe(false); // anchored at 3000
+    expect(suppressedTouchMoveUntimed.exitTouchModeOnMouse(3499)).toBe(false);
+    expect(suppressedTouchMoveUntimed.exitTouchModeOnMouse(3500)).toBe(true);
+  });
+
+  it('Audit DEFECT-6: initialTouchMode survives startup synthetic mouse for 500ms and compatibility pointerdown never drops touchMode mid-cool-pad or aim hold', () => {
+    // 1. Startup synthetic mouse hover at t=16ms & t=515ms must not kill initialTouchMode: true; exits at t=516ms
+    const startupTracker = new TouchInputTracker({ initialTouchMode: true });
+    const earlyHover = startupTracker.onPointerMove({
+      pointerId: 0,
+      x: 270,
+      y: 450,
+      isDown: false,
+      wasTouch: false,
+      nowMs: 16,
+    });
+    expect(earlyHover.updatedAim).toBe(false);
+    expect(startupTracker.isTouchModeActive()).toBe(true);
+
+    const midHover = startupTracker.onPointerMove({
+      pointerId: 0,
+      x: 280,
+      y: 440,
+      isDown: false,
+      wasTouch: false,
+      nowMs: 515,
+    });
+    expect(midHover.updatedAim).toBe(false);
+    expect(startupTracker.isTouchModeActive()).toBe(true);
+
+    const genuineHover = startupTracker.onPointerMove({
+      pointerId: 0,
+      x: 290,
+      y: 430,
+      isDown: false,
+      wasTouch: false,
+      nowMs: 516,
+    });
+    expect(startupTracker.isTouchModeActive()).toBe(false);
+    expect(genuineHover).toEqual({ updatedAim: true, aimX: 290, aimY: 430 });
+
+    // Explicit minQuietMs = 0 exits immediately on fresh initialTouchMode: true
+    const immediateTracker = new TouchInputTracker({ initialTouchMode: true });
+    expect(immediateTracker.exitTouchModeOnMouse(16, 0)).toBe(true);
+    expect(immediateTracker.isTouchModeActive()).toBe(false);
+
+    // 2. Compatibility mouse pointerdown reusing same pointerId mid-cool-pad hold (> 500ms later) MUST NOT drop touchMode
+    const coolHoldTracker = new TouchInputTracker({ initialTouchMode: false });
+    coolHoldTracker.onPointerDown({
+      pointerId: 1,
+      x: 470,
+      y: 870,
+      wasTouch: true,
+      role: 'cool',
+      nowMs: 1000,
+    });
+    expect(coolHoldTracker.isTouchModeActive()).toBe(true);
+    expect(coolHoldTracker.isCoolPadHeld()).toBe(true);
+
+    // Compatibility mouse pointerdown reuses pointerId=1 at t=2000 (> 500ms after t=1000)
+    coolHoldTracker.onPointerDown({
+      pointerId: 1,
+      x: 470,
+      y: 870,
+      wasTouch: false,
+      role: 'cool',
+      nowMs: 2000,
+    });
+    expect(coolHoldTracker.isTouchModeActive()).toBe(true);
+    expect(coolHoldTracker.isCoolPadHeld()).toBe(true);
+    // Subsequent synthetic mouse move while cool pad is still held also cannot drop touchMode
+    expect(coolHoldTracker.exitTouchModeOnMouse(3000)).toBe(false);
+    expect(coolHoldTracker.isTouchModeActive()).toBe(true);
+
+    // Releasing cool pad allows genuine mouse exit cleanly
+    coolHoldTracker.onPointerUp(1, 3000);
+    expect(coolHoldTracker.isCoolPadHeld()).toBe(false);
+    expect(coolHoldTracker.exitTouchModeOnMouse(3600)).toBe(true);
+    expect(coolHoldTracker.isTouchModeActive()).toBe(false);
+
+    // 3. Compatibility mouse pointerdown reusing same pointerId mid-aim-touch hold (> 500ms later) MUST NOT drop touchMode
+    //    AND refreshes lastTouchActivityMs so subsequent mouse events honor the full 500ms quiet window
+    const aimHoldTracker = new TouchInputTracker({ initialTouchMode: false });
+    aimHoldTracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 1000,
+    });
+    expect(aimHoldTracker.isAimTouchActive()).toBe(true);
+    aimHoldTracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 500,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 2000,
+    });
+    expect(aimHoldTracker.isTouchModeActive()).toBe(true);
+    expect(aimHoldTracker.exitTouchModeOnMouse(2016)).toBe(false);
+    expect(aimHoldTracker.exitTouchModeOnMouse(2499)).toBe(false);
+    aimHoldTracker.onPointerUp(1, 2499);
+    expect(aimHoldTracker.exitTouchModeOnMouse(2499)).toBe(false);
+    expect(aimHoldTracker.exitTouchModeOnMouse(2500)).toBe(true);
+    expect(aimHoldTracker.isTouchModeActive()).toBe(false);
+
+    // Untimestamped compatibility mouse pointerdown reusing an active touch pointerId also anchors cleanly
+    const aimHoldUntimedTracker = new TouchInputTracker({ initialTouchMode: false });
+    aimHoldUntimedTracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 1000,
+    });
+    aimHoldUntimedTracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 500,
+      wasTouch: false,
+      role: 'aim',
+    });
+    expect(aimHoldUntimedTracker.isTouchModeActive()).toBe(true);
+    aimHoldUntimedTracker.onPointerUp(1);
+    expect(aimHoldUntimedTracker.exitTouchModeOnMouse(3000)).toBe(false); // anchored at 3000
+    expect(aimHoldUntimedTracker.exitTouchModeOnMouse(3499)).toBe(false);
+    expect(aimHoldUntimedTracker.exitTouchModeOnMouse(3500)).toBe(true);
   });
 });
 

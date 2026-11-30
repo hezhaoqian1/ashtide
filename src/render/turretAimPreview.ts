@@ -1190,8 +1190,12 @@ function drawFlankingSpreadTicks(
   const exclRadiusSq = exclRadius * exclRadius;
   const startD = 58;
 
+  const clampedAim = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
   for (let side = -1; side <= 1; side += 2) {
-    const flankAngle = aimAngle + side * spreadRad;
+    const flankAngle = clamp(clampedAim + side * spreadRad, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+    if (Math.abs(flankAngle - clampedAim) < 1e-4) {
+      continue;
+    }
     const fCos = Math.cos(flankAngle);
     const fSin = Math.sin(flankAngle);
     const clippedDist = computeClippedRayDistance(
