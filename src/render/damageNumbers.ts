@@ -18,6 +18,7 @@ export interface DamageNumberSpawnParams {
   readonly bounds?: RenderRoadBounds | null | undefined;
   readonly revealDelayMs?: number | undefined;
   readonly badgeSuffix?: string | undefined;
+  readonly isRedline?: boolean | undefined;
 }
 
 export interface PendingImpactSlash {
@@ -1385,8 +1386,9 @@ export class DamageNumberPool {
     slot.sepOffsetY = 0;
     slot.tier = tier;
     slot.fontSizePx = tierCfg.fontSizePx;
-    slot.color = color;
-    slot.strokeColor = strokeColor;
+    const isRedlineNormal = tier === 'normal' && params.isRedline === true;
+    slot.color = isRedlineNormal ? '#ffd685' : color;
+    slot.strokeColor = isRedlineNormal ? '#3b1406' : strokeColor;
     slot.popScaleStart = tierCfg.popScaleStart;
     slot.popDurationMs = tierCfg.popDurationMs;
     slot.comboScaleMult = taper.scaleMult;

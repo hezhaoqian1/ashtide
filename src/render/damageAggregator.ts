@@ -53,6 +53,7 @@ interface MutableAggregatedDamageSpawn {
   damage: number;
   isCrit: boolean;
   armorMitigated: boolean;
+  isRedline: boolean;
   targetId: string | undefined;
   entityX: number | undefined;
   entityY: number | undefined;
@@ -70,6 +71,7 @@ interface MutableRawHit {
   damage: number;
   isCrit: boolean;
   armorMitigated: boolean;
+  isRedline: boolean;
   targetId: string | undefined;
   entityX: number | undefined;
   entityY: number | undefined;
@@ -95,6 +97,7 @@ interface ClusterBucket {
   revealDelayMs: number | undefined;
   hasRevealDelay: boolean;
   armorMitigated: boolean;
+  isRedline: boolean;
   firstOrder: number;
   kept: boolean;
 }
@@ -196,6 +199,7 @@ function createEmptyOutputItem(): MutableAggregatedDamageSpawn {
     damage: 0,
     isCrit: false,
     armorMitigated: false,
+    isRedline: false,
     targetId: undefined,
     entityX: undefined,
     entityY: undefined,
@@ -215,6 +219,7 @@ function createEmptyRawHit(): MutableRawHit {
     damage: 0,
     isCrit: false,
     armorMitigated: false,
+    isRedline: false,
     targetId: undefined,
     entityX: undefined,
     entityY: undefined,
@@ -242,6 +247,7 @@ function createEmptyBucket(): ClusterBucket {
     revealDelayMs: undefined,
     hasRevealDelay: false,
     armorMitigated: false,
+    isRedline: false,
     firstOrder: 0,
     kept: false,
   };
@@ -264,6 +270,7 @@ function clearBucket(bucket: ClusterBucket): void {
   bucket.revealDelayMs = undefined;
   bucket.hasRevealDelay = false;
   bucket.armorMitigated = false;
+  bucket.isRedline = false;
   bucket.firstOrder = 0;
   bucket.kept = false;
 }
@@ -274,6 +281,7 @@ function clearRawHit(raw: MutableRawHit): void {
   raw.damage = 0;
   raw.isCrit = false;
   raw.armorMitigated = false;
+  raw.isRedline = false;
   raw.targetId = undefined;
   raw.entityX = undefined;
   raw.entityY = undefined;
@@ -289,6 +297,7 @@ function initBucketFromHit(
   damage: number,
   isCrit: boolean,
   armorMitigated: boolean,
+  isRedline: boolean,
   targetId: string | undefined,
   entityX: number | undefined,
   entityY: number | undefined,
@@ -313,6 +322,7 @@ function initBucketFromHit(
   bucket.revealDelayMs = revealDelayMs;
   bucket.hasRevealDelay = revealDelayMs !== undefined;
   bucket.armorMitigated = armorMitigated;
+  bucket.isRedline = isRedline;
   bucket.firstOrder = order;
   bucket.kept = false;
 }
@@ -322,6 +332,7 @@ function addHitToBucket(
   x: number,
   y: number,
   damage: number,
+  isRedline: boolean,
   targetId: string | undefined,
   entityX: number | undefined,
   entityY: number | undefined,
@@ -329,6 +340,9 @@ function addHitToBucket(
   bounds: RenderRoadBounds | null | undefined,
   revealDelayMs: number | undefined,
 ): void {
+  if (isRedline) {
+    bucket.isRedline = true;
+  }
   const prevDamage = bucket.damageSum;
   const nextDamage = prevDamage + damage;
   const nextWeightedX = bucket.weightedX + x * damage;
@@ -400,6 +414,9 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   }
 
   target.hitCount += source.hitCount;
+  if (source.isRedline) {
+    target.isRedline = true;
+  }
 
   if (target.targetId === undefined || target.targetId !== source.targetId) {
     target.targetId = undefined;
@@ -474,6 +491,7 @@ function copyBucketToOutput(bucket: ClusterBucket, out: MutableAggregatedDamageS
   out.armorMitigated = aggregated
     ? bucket.tier === TIER_ARMORED
     : bucket.armorMitigated;
+  out.isRedline = bucket.isRedline;
   out.targetId = bucket.targetId;
   out.entityX = bucket.entityX;
   out.entityY = bucket.entityY;
@@ -494,6 +512,7 @@ function copySanitizedParamsToOutput(
   out.damage = hit.damage;
   out.isCrit = Boolean(hit.isCrit);
   out.armorMitigated = Boolean(hit.armorMitigated);
+  out.isRedline = Boolean(hit.isRedline);
   out.targetId = sanitizeTargetId(hit.targetId);
   out.entityX = sanitizeOptionalCoord(hit.entityX);
   out.entityY = sanitizeOptionalCoord(hit.entityY);
@@ -511,6 +530,7 @@ function copyRawHitToOutput(raw: MutableRawHit, out: MutableAggregatedDamageSpaw
   out.damage = raw.damage;
   out.isCrit = raw.isCrit;
   out.armorMitigated = raw.armorMitigated;
+  out.isRedline = raw.isRedline;
   out.targetId = raw.targetId;
   out.entityX = raw.entityX;
   out.entityY = raw.entityY;
@@ -650,6 +670,7 @@ export class DenseDamageAggregator {
         hit.damage,
         Boolean(hit.isCrit),
         Boolean(hit.armorMitigated),
+        Boolean(hit.isRedline),
         sanitizeTargetId(hit.targetId),
         sanitizeOptionalCoord(hit.entityX),
         sanitizeOptionalCoord(hit.entityY),
@@ -684,6 +705,7 @@ export class DenseDamageAggregator {
     const damage = hit.damage;
     const isCrit = Boolean(hit.isCrit);
     const armorMitigated = Boolean(hit.armorMitigated);
+    const isRedline = Boolean(hit.isRedline);
     const targetId = sanitizeTargetId(hit.targetId);
     const entityX = sanitizeOptionalCoord(hit.entityX);
     const entityY = sanitizeOptionalCoord(hit.entityY);
@@ -701,6 +723,7 @@ export class DenseDamageAggregator {
           raw.damage = damage;
           raw.isCrit = isCrit;
           raw.armorMitigated = armorMitigated;
+          raw.isRedline = isRedline;
           raw.targetId = targetId;
           raw.entityX = entityX;
           raw.entityY = entityY;
@@ -724,6 +747,7 @@ export class DenseDamageAggregator {
       damage,
       isCrit,
       armorMitigated,
+      isRedline,
       targetId,
       entityX,
       entityY,
@@ -852,6 +876,7 @@ export class DenseDamageAggregator {
         raw.damage,
         raw.isCrit,
         raw.armorMitigated,
+        raw.isRedline,
         raw.targetId,
         raw.entityX,
         raw.entityY,
@@ -885,6 +910,7 @@ export class DenseDamageAggregator {
     damage: number,
     isCrit: boolean,
     armorMitigated: boolean,
+    isRedline: boolean,
     targetId: string | undefined,
     entityX: number | undefined,
     entityY: number | undefined,
@@ -926,6 +952,7 @@ export class DenseDamageAggregator {
           x,
           y,
           damage,
+          isRedline,
           targetId,
           entityX,
           entityY,
@@ -947,6 +974,7 @@ export class DenseDamageAggregator {
           damage,
           isCrit,
           armorMitigated,
+          isRedline,
           targetId,
           entityX,
           entityY,
@@ -968,6 +996,7 @@ export class DenseDamageAggregator {
           x,
           y,
           damage,
+          isRedline,
           targetId,
           entityX,
           entityY,
@@ -992,6 +1021,7 @@ export class DenseDamageAggregator {
           damage,
           isCrit,
           armorMitigated,
+          isRedline,
           targetId,
           entityX,
           entityY,

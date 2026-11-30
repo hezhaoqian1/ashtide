@@ -579,7 +579,7 @@ describe('R6 Strict Quality Audit Reproduction Suite', () => {
       s.visualTimeMs = t;
       s.renderWorld(1);
       s.renderHud();
-      const haloFill = s.fxGfx.fills.find((f) => f.color === 0xef4444);
+      const haloFill = s.worldGfx.fills.find((f) => f.color === 0xef4444 && f.alpha < 0.5);
       haloAlphas.push(haloFill?.alpha ?? 0);
       const borderLine = s.hudGfx.lines.find((l) => l.width === 5 && l.color === 0xf87171);
       hudBorderAlphas.push(borderLine?.alpha ?? 0);

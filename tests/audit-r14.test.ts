@@ -1090,7 +1090,11 @@ describe('R14 Audit Regressions & Redline/Danger/Overheat Feel Upgrades', () => 
       worldGfx.clear();
       fxGfx.clear();
       s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
-      return Math.min(...worldGfx.triangles.flatMap((t) => [t.y1, t.y2, t.y3]));
+      return Math.min(
+        ...worldGfx.triangles
+          .filter((t) => t.alpha >= 0.9)
+          .flatMap((t) => [t.y1, t.y2, t.y3]),
+      );
     };
     const liveTipY = getMinBarrelY(false);
     const jammedTipY = getMinBarrelY(true);

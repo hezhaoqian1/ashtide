@@ -255,10 +255,11 @@ const DANGER_URGENT_PULSE_MAX_ALPHA = 0.95;
 
 const TURRET_JITTER_BASE_AMP_PX = 1.1;
 const TURRET_JITTER_URGENCY_SPAN_PX = 1.4;
-const TURRET_JITTER_X_FREQ_A_HZ = 29;
-const TURRET_JITTER_X_FREQ_B_HZ = 43;
-const TURRET_JITTER_Y_FREQ_A_HZ = 37;
-const TURRET_JITTER_Y_FREQ_B_HZ = 53;
+// Strictly below 60 FPS Nyquist (30 Hz) to eliminate frame-to-frame sign-flip aliasing flicker
+const TURRET_JITTER_X_FREQ_A_HZ = 11;
+const TURRET_JITTER_X_FREQ_B_HZ = 17;
+const TURRET_JITTER_Y_FREQ_A_HZ = 13;
+const TURRET_JITTER_Y_FREQ_B_HZ = 19;
 
 // Peripheral turret barrel thermal glow & imminent-overheat collar palette.
 // Every flash & steady tone meets blended WCAG 1.4.11 >= 3.0:1 over BOTH the dark turret body (0x1c212b)
