@@ -430,23 +430,33 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
   const heatRatio = maxHeat > 0 ? heat / maxHeat : 0;
 
   let bossTelegraphingHeatFlare = false;
+  let bossTelegraphingChargeInterrupt = false;
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
-    if (a.isBoss && a.hp > 0 && a.telegraphKind === 'heat_flare') {
-      bossTelegraphingHeatFlare = true;
-      break;
+    if (a.isBoss && a.hp > 0) {
+      if (a.telegraphKind === 'heat_flare') {
+        bossTelegraphingHeatFlare = true;
+      } else if (
+        a.telegraphKind === 'lunge_surge' &&
+        (a.chargeInterruptThresholdRatio ?? 0) > 0
+      ) {
+        bossTelegraphingChargeInterrupt = true;
+      }
     }
   }
 
   if (bossTelegraphingHeatFlare && heatRatio > 0.65) {
     return 0;
   }
-  if (heatRatio >= 0.85) {
+  const coolDownThreshold = bossTelegraphingChargeInterrupt ? 0.9 : 0.85;
+  if (heatRatio >= coolDownThreshold) {
     return 0;
   }
 
   let tier: ThrottleTier;
-  if (heatRatio < 0.72) {
+  if (bossTelegraphingChargeInterrupt) {
+    tier = heatRatio < 0.78 ? 3 : 2;
+  } else if (heatRatio < 0.72) {
     tier = 3;
   } else if (heatRatio < 0.78) {
     tier = 2;

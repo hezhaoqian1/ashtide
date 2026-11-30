@@ -5,6 +5,7 @@ import type {
   TidebringerSummonDef,
 } from '../data/types.ts';
 import {
+  BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
@@ -483,6 +484,24 @@ export function transitionTidebringerPhase(
   asher.telegraphTicksLeft = 0;
   asher.telegraphTotalTicks = 0;
   asher.telegraphDamageTaken = 0;
+  asher.chargeInterruptStaggerTicks = 0;
+  asher.chargeInterruptThresholdRatio =
+    nextPhase.chargeInterrupt !== undefined
+      ? clamp(
+          sanitizeFinite(nextPhase.chargeInterrupt.damageThresholdRatio, 0, 0, 0.35),
+          0,
+          0.35,
+        )
+      : 0;
+  asher.chargeInterruptPushbackPx =
+    nextPhase.chargeInterrupt !== undefined
+      ? Number(
+          (
+            sanitizeFinite(nextPhase.chargeInterrupt.pushbackRoadUnits, 0, 0, 300) *
+            ROAD_TO_WORLD_SCALE
+          ).toFixed(4),
+        )
+      : 0;
   asher.surgeTicksLeft = 0;
   asher.meleeAttackCooldownTicks = Math.max(
     1,
@@ -643,15 +662,32 @@ export function maybeTriggerTidebringerChargeInterrupt(
     sanitizeFinite(asher.telegraphDamageTaken ?? 0, 0, 0, 1_000_000_000) + safeDamage;
   asher.telegraphDamageTaken = accumulatedDmg;
 
+  const def =
+    asher.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[asher.tidebringerId] : undefined;
+  const phase = def?.phases[asher.formIndex - 1];
+  const phaseCi = phase?.chargeInterrupt;
+
+  const fallbackRatio =
+    asher.chargeInterruptThresholdRatio !== undefined &&
+    Number.isFinite(asher.chargeInterruptThresholdRatio) &&
+    asher.chargeInterruptThresholdRatio > 0
+      ? clamp(asher.chargeInterruptThresholdRatio, 0, 0.35)
+      : 0.1;
+  const thresholdRatio =
+    phaseCi !== undefined
+      ? clamp(sanitizeFinite(phaseCi.damageThresholdRatio, 0.1, 0, 0.35), 0, 0.35)
+      : fallbackRatio;
+
   const shieldShattered =
     Number.isFinite(prevShield) &&
     prevShield > 0 &&
     Number.isFinite(asher.shield) &&
     asher.shield <= 0;
-  const damageThreshold = Math.max(
-    1,
-    Math.round(sanitizeFinite(asher.maxHp, 1, 1) * 0.1),
-  );
+  const safeMaxHp = sanitizeFinite(asher.maxHp, 1, 1);
+  const damageThreshold =
+    phaseCi !== undefined
+      ? Math.max(1, Math.ceil(safeMaxHp * thresholdRatio - 1e-9))
+      : Math.max(1, Math.round(safeMaxHp * thresholdRatio));
   if (!shieldShattered && accumulatedDmg < damageThreshold) {
     return false;
   }
@@ -660,12 +696,32 @@ export function maybeTriggerTidebringerChargeInterrupt(
   asher.telegraphTicksLeft = 0;
   asher.telegraphTotalTicks = 0;
   asher.telegraphDamageTaken = 0;
+  asher.surgeTicksLeft = 0;
+  asher.vx = 0;
   asher.vy = 0;
 
-  if (asher.tidebringerId !== undefined) {
-    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
-    const phase = def?.phases[asher.formIndex - 1];
-    const pressure = phase?.pressure;
+  if (phaseCi !== undefined) {
+    asher.chargeInterruptStaggerTicks = Math.max(
+      1,
+      Math.round(sanitizeFinite(phaseCi.staggerSec, 0, 0, 30) * TICK_RATE),
+    );
+  }
+  const maxPushPx = 300 * ROAD_TO_WORLD_SCALE;
+  const rawPushPx =
+    asher.chargeInterruptPushbackPx !== undefined
+      ? asher.chargeInterruptPushbackPx
+      : phaseCi !== undefined
+        ? sanitizeFinite(phaseCi.pushbackRoadUnits, 0, 0, 300) * ROAD_TO_WORLD_SCALE
+        : 0;
+  const pushPx = sanitizeFinite(rawPushPx, 0, 0, maxPushPx);
+  if (pushPx > 0) {
+    const minBossY = Math.max(BOSS_ENGAGE_Y, 108 + asher.radius);
+    const floorY = Math.min(asher.y, minBossY);
+    asher.y = Math.max(floorY, asher.y - pushPx);
+  }
+
+  if (phase !== undefined) {
+    const pressure = phase.pressure;
     if (
       pressure !== undefined &&
       (pressure.kind === 'ranged_barrage' ||
@@ -677,9 +733,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
         Math.round(pressure.intervalSec * TICK_RATE),
       );
     }
-    if (phase !== undefined) {
-      asher.kbResist = clamp(sanitizeFinite(phase.knockbackResist, 0, 0, 1), 0, 1);
-    }
+    asher.kbResist = clamp(sanitizeFinite(phase.knockbackResist, 0, 0, 1), 0, 1);
   }
 
   events.push({
@@ -741,7 +795,10 @@ export function stepTidebringerAbilities(
       continue;
     }
 
-    if ((asher.phaseTransitionTicks ?? 0) > 0) {
+    if (
+      (asher.phaseTransitionTicks ?? 0) > 0 ||
+      (asher.chargeInterruptStaggerTicks ?? 0) > 0
+    ) {
       asher.vx = 0;
       asher.vy = 0;
       continue;

@@ -160,6 +160,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.spec.escortDamageReduction ?? 0);
     h = hashFloat64(h, p.spec.shieldTetherReduction ?? 0);
     h = hashInt32(h, p.spec.shieldTetherMaxLinks ?? 0);
+    h = hashFloat64(h, p.spec.chargeInterruptThresholdRatio ?? 0);
     h = hashString(h, p.spec.splitIntoId ?? '');
     h = hashInt32(h, p.spec.splitCount ?? 0);
     h = hashFloat64(h, p.spec.attackCooldownSec ?? 0);
@@ -215,6 +216,9 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.telegraphTicksLeft ?? 0);
     h = hashInt32(h, a.telegraphTotalTicks ?? 0);
     h = hashFloat64(h, a.telegraphDamageTaken ?? 0);
+    h = hashFloat64(h, a.chargeInterruptThresholdRatio ?? 0);
+    h = hashInt32(h, a.chargeInterruptStaggerTicks ?? 0);
+    h = hashFloat64(h, a.chargeInterruptPushbackPx ?? 0);
     h = hashInt32(h, a.surgeTicksLeft ?? 0);
     h = hashInt32(h, a.summonCooldownTicks ?? 0);
     h = hashInt32(h, a.summonedInPhaseCount ?? 0);

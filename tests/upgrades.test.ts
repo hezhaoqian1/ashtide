@@ -1499,7 +1499,13 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t10Boss.radius).toBe(46);
     expect(t10Boss.shieldTetherReduction).toBe(0.45);
     expect(t10Boss.shieldTetherMaxLinks).toBe(2);
-    expect(makeWardenSpec(15).formIndex).toBe(3);
+    const t15Boss = makeWardenSpec(15);
+    expect(t15Boss.id).toBe('tidebringer-breachfang');
+    expect(t15Boss.name).toBe('蚀壁冲潮者');
+    expect(t15Boss.formIndex).toBe(1);
+    expect(t15Boss.maxHp).toBe(665);
+    expect(t15Boss.radius).toBe(49);
+    expect(t15Boss.chargeInterruptThresholdRatio).toBe(0.06);
     expect(makeWardenSpec(20).formIndex).toBe(4);
     expect(makeWardenSpec(25).formIndex).toBe(4);
 

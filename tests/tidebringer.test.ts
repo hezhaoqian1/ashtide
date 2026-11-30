@@ -1536,7 +1536,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     const expectedRadiusByTide: Readonly<Record<number, number>> = {
       5: 44,
       10: 46,
-      15: 44,
+      15: 49,
       20: 44,
     };
     for (const bossTide of [5, 10, 15, 20] as const) {
