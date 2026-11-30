@@ -14123,6 +14123,37 @@ export class AshtideScene extends Phaser.Scene {
     g.fillRect(upCx - 1.2, upCy - 6, 2.4, 12);
   }
 
+  private getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number {
+    if (
+      this.armoryOpen ||
+      this.stressTargetCount > 0 ||
+      this.isDevJumpMode() ||
+      !this.onboardingFlow ||
+      this.onboardingFlow.isDisabled() ||
+      shouldDeferOnboardingBanner(this.bannerTimerMs)
+    ) {
+      return 0;
+    }
+    const phase = this.sim?.phase;
+    if (phase === undefined || phase === 'upgrade' || phase === 'victory' || phase === 'defeat') {
+      return 0;
+    }
+    const viewIn = this.onboardingViewInputScratch;
+    viewIn.phase = phase;
+    viewIn.isTouchMode = this.touchTracker.isTouchModeActive();
+    viewIn.visualTimeMs = this.visualTimeMs;
+    viewIn.flashEnabled = this.accessibility.flashEnabled;
+    viewIn.flashIntensity = this.accessibility.flashIntensity;
+    const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
+    const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
+    const showingConfirm = confirmAlpha > 0.01 && view.confirmText.length > 0;
+    if (!view.bannerVisible && !showingConfirm) {
+      return 0;
+    }
+    const rect = getOnboardingBannerRect(bossBarVisible);
+    return rect.y + rect.h;
+  }
+
   private syncDamageNumberTopBound(bossBarVisible: boolean, bossWarningPlateBottomY?: number): void {
     const prevBossApplied = this.bossBarBoundsApplied;
     this.bossBarBoundsApplied = bossBarVisible;
@@ -14133,10 +14164,12 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const bannerBottom = this.getBannerPlateBottomY();
+    const onboardingBottom = this.getCombatOnboardingBannerBottomY(bossBarVisible);
     const activeWarningBottom = this.bossWarningPlateBottomY;
     const desiredTop = Math.max(
       bossBarVisible ? 118 : TOP_ENGAGE_Y - 8,
       bannerBottom > 0 ? bannerBottom + 6 : 0,
+      onboardingBottom > 0 ? onboardingBottom + 6 : 0,
       activeWarningBottom > 0 ? activeWarningBottom + 10 : 0,
     );
     if (prevBossApplied === bossBarVisible && this.damageNumberTopBound === desiredTop) {

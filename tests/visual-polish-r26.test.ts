@@ -405,6 +405,15 @@ interface R26SceneAccess {
   bossPresentation: {
     getState(): BossPresentationStateAccess;
   };
+  onboardingFlow: {
+    isDisabled(): boolean;
+    recordAimMove(x: number, y: number): unknown;
+    recordHit(): unknown;
+    recordRedlineEntered(): unknown;
+    recordCardPicked(): unknown;
+    step(dtMs: number, phase: string): boolean;
+  };
+  syncDamageNumberTopBound(bossBarVisible: boolean, bossWarningPlateBottomY?: number): void;
   updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
   renderWorld(alpha: number): void;
   renderHud(): void;
@@ -2021,5 +2030,54 @@ describe('R28 Visual Polish — Highway Clipping (R28-1), rapid_stream Barrel Dr
       expect(l1, `bg=#${bg.toString(16)}: L(1%) <= L(50%)`).toBeLessThanOrEqual(l50 + 1e-6);
       expect(l50, `bg=#${bg.toString(16)}: L(50%) <= L(100%)`).toBeLessThanOrEqual(l100 + 1e-6);
     }
+  });
+
+  it('[R28-6 · P1] syncDamageNumberTopBound clears the active Round 2B onboarding capsule (y=74..104 normal / 118..148 with Boss bar) so Tide 1-2 damage numbers never hide behind [1/3]/[2/3], and restores TOP_ENGAGE_Y-8 once onboarding ends', () => {
+    const { s } = createSceneHarness(true);
+    s.sim.phase = 'combat';
+    s.bannerTimerMs = 0;
+    s.bannerLabel.setVisible(false);
+    expect(s.onboardingFlow.isDisabled()).toBe(false);
+
+    // 1. Normal combat with active [1/3] onboarding banner (y=74..104): bounds.top >= 110
+    s.syncDamageNumberTopBound(false, 0);
+    const boundsActive = s.damageNumberPool.bounds;
+    expect(boundsActive).not.toBeNull();
+    expect(boundsActive!.top, 'active onboarding capsule lifts damage number top bound >= 110').toBeGreaterThanOrEqual(110);
+
+    // Spawn a damage number right at top of highway (y=85) -> top edge of popup clears banner bottom (104)
+    s.damageNumberPool.clear();
+    s.damageNumberPool.spawnBatch([
+      {
+        x: 270,
+        y: 85,
+        damage: 17,
+        isCrit: false,
+        armorMitigated: false,
+        isRedline: false,
+        targetId: 'ob-1',
+        entityX: 270,
+        entityY: 85,
+        entityRadius: 15,
+        revealDelayMs: 0,
+      },
+    ]);
+    const popped = s.damageNumberPool.getActiveView()[0]!;
+    expect(popped).toBeDefined();
+    expect(popped.y - popped.boxHeight * 0.5, 'normal damage number clears onboarding banner bottom y=104').toBeGreaterThanOrEqual(104);
+
+    // 2. Boss HP bar + active onboarding banner lowered to y=118..148: bounds.top >= 154
+    s.syncDamageNumberTopBound(true, 0);
+    expect(s.damageNumberPool.bounds!.top, 'boss + onboarding lifts top bound >= 154').toBeGreaterThanOrEqual(154);
+
+    // 3. Complete all 3 real onboarding milestones + let confirm toast fade -> restores baseline TOP_ENGAGE_Y - 8 (66)
+    s.onboardingFlow.recordAimMove(200, 300);
+    s.onboardingFlow.recordAimMove(340, 300);
+    s.onboardingFlow.recordHit();
+    s.onboardingFlow.recordRedlineEntered();
+    s.onboardingFlow.recordCardPicked();
+    s.onboardingFlow.step(5000, 'combat');
+    s.syncDamageNumberTopBound(false, 0);
+    expect(s.damageNumberPool.bounds!.top, 'completed onboarding restores baseline top bound').toBe(TOP_ENGAGE_Y - 8);
   });
 });
