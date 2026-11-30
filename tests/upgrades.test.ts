@@ -151,9 +151,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     expect(state.enableUpgrades).toBe(true);
     expect(UPGRADE_POOL).toBe(UPGRADE_CARDS);
-    expect(UPGRADE_POOL.length).toBeGreaterThanOrEqual(10);
-    expect(IMPLEMENTED_UPGRADE_CARDS.length).toBe(10);
-    expect(IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(10);
+    expect(UPGRADE_POOL.length).toBeGreaterThanOrEqual(15);
+    expect(IMPLEMENTED_UPGRADE_CARDS.length).toBe(15);
+    expect(IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(15);
     expect(IMPLEMENTED_UPGRADE_CARD_IDS).toEqual(IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
 
     // Step until tide_clear fires -> must enter short intermission pause first, NOT upgrade immediately
@@ -976,21 +976,21 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(state.upgradeChoices.length).toBe(3);
   });
 
-  it('transitions smoothly through intermission after all 10 cards are exhausted (with empty fieldTunings) and enforces custom upgradeCards draftPolicy', () => {
+  it('transitions smoothly through intermission after all 15 cards are exhausted (with empty fieldTunings) and enforces custom upgradeCards draftPolicy', () => {
     const fastProvider = makeCustomTideProvider(
       { ...DEFAULT_ASHER_SPEC, maxHp: 20, speed: 120, reward: 10 },
       { count: 1, startDelayTicks: 0, laneX: [TURRET_X], intermissionTicks: 12 },
     );
 
     const state = createSimState(2601, {
-      totalTides: 12,
+      totalTides: 17,
       turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, damage: 45, critChance: 0 },
       tideProvider: fastProvider,
       fieldTunings: [],
     });
 
-    // Clear Tides 1..10 and pick all 10 implemented rule cards (with empty fieldTunings, every tide falls back to rule_card)
-    for (let expectedTide = 1; expectedTide <= 10; expectedTide += 1) {
+    // Clear Tides 1..15 and pick all 15 implemented rule cards (with empty fieldTunings, every tide falls back to rule_card)
+    for (let expectedTide = 1; expectedTide <= 15; expectedTide += 1) {
       advanceUntilPhase(state, 'upgrade', 400);
       expect(state.phase).toBe('upgrade');
       expect(state.tide).toBe(expectedTide);
@@ -1000,11 +1000,11 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       expect(state.tide).toBe(expectedTide + 1);
     }
 
-    expect(state.appliedUpgrades.length).toBe(10);
+    expect(state.appliedUpgrades.length).toBe(15);
     expect(countEligibleUpgrades(state)).toBe(0);
     expect(rollUpgradeChoices(state, 3)).toEqual([]);
 
-    // Clear Tide 11 with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into Tide 12 -> victory
+    // Clear Tide 16 with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into Tide 17 -> victory
     let sawNormalIntermission = false;
     let sawExtraUpgrade = false;
     for (let t = 0; t < 800 && state.phase !== 'victory'; t += 1) {
@@ -1019,7 +1019,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(sawNormalIntermission).toBe(true);
     expect(sawExtraUpgrade).toBe(false);
     expect(state.phase).toBe('victory');
-    expect(state.tide).toBe(12);
+    expect(state.tide).toBe(17);
 
     // Custom upgradeCards pool: respects minTide (aligned to upcomingTide = state.tide + 1), excludedTurrets, and exclusiveGroup
     const customCards: readonly UpgradeCardDef[] = [
@@ -1298,7 +1298,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       hashSimState(orderA),
     );
 
-    // Every single one of the 41 CardModifiers fields must affect hashSimState
+    // Every single one of the CardModifiers fields must affect hashSimState
     const cardModKeys: ReadonlyArray<keyof CardModifiers> = [
       'killOverheatCutSec',
       'missingHpFireRatePer10Pct',
@@ -1341,11 +1341,30 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'fieldRepairHoldTicks',
       'enemyHpMultiplier',
       'incomingDamageMultiplier',
+      'hasAlternatingPolarity',
+      'oddDamageMult',
+      'oddArmorShredBonus',
+      'oddKnockbackMult',
+      'evenDamageMult',
+      'evenKnockbackMult',
+      'evenArmorShredMult',
+      'snareSlowSpeedMult',
+      'snareDurationSec',
+      'snareKnockbackMult',
+      'snareDirectDamageMult',
+      'longRangeFarThreshold',
+      'longRangeFarDamageMult',
+      'longRangeFarCritBonus',
+      'longRangeNearThreshold',
+      'longRangeNearDamageMult',
+      'spawnWidthMultiplier',
     ];
-    expect(cardModKeys.length).toBe(41);
+    expect(cardModKeys.length).toBe(58);
     for (const key of cardModKeys) {
       mutateAndCompare((s) => {
-        s.cardMods[key] = s.cardMods[key] + 1;
+        const current = s.cardMods[key];
+        (s.cardMods as unknown as Record<string, number | boolean>)[key] =
+          typeof current === 'boolean' ? !current : current + 1;
       });
     }
   });
@@ -1418,10 +1437,11 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     });
     expect(sanitized.pendingSpawns.map((p) => p.laneX)).toEqual([null, null, 270]);
 
-    // Non-finite turretSpec values stay finite across all 6 system cards & combat
+    // Non-finite turretSpec values stay finite across all implemented system cards & combat
     const brokenTurretState = createSimState(7002, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
+        id: 'test-unrestricted-turret',
         fireRate: Number.NaN,
         damage: Number.NaN,
         critChance: Number.POSITIVE_INFINITY,
@@ -1438,6 +1458,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
         overheatUnlockRatio: Number.NaN,
       },
     });
+    brokenTurretState.tide = 4;
     for (const card of IMPLEMENTED_UPGRADE_CARDS) {
       expect(applyUpgradeCard(brokenTurretState, card.id)).toBe(true);
     }
@@ -2116,7 +2137,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     }
     expect(ruleCardDraftsObserved).toBe(10);
     expect(fieldTuningDraftsObserved).toBe(9);
-    expect(remainingRuleCards).toBe(0);
+    expect(remainingRuleCards).toBe(IMPLEMENTED_UPGRADE_CARDS.length - 10);
     for (const tuning of FIELD_TUNINGS) {
       if (tuning.maxStacks !== undefined) {
         expect(getOwnedTuningCount(runA.state, tuning.id)).toBeLessThanOrEqual(tuning.maxStacks);

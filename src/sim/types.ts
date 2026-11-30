@@ -253,6 +253,8 @@ export interface Asher {
   bulwarkAura?: BulwarkAuraSpec;
   enrage?: EnrageSpec;
   enraged?: boolean;
+  snareTicksLeft?: number;
+  snareSpeedMult?: number;
 }
 
 export interface Projectile {
@@ -274,6 +276,7 @@ export interface Projectile {
   bouncesLeft: number;
   bouncedCount: number;
   armorShredBonus?: number;
+  armorShredMult?: number;
   hitIds: number[];
   lifeTicks: number;
   delivery?: TurretDelivery;
@@ -364,6 +367,23 @@ export interface CardModifiers {
   fieldRepairHoldTicks: number;
   enemyHpMultiplier: number;
   incomingDamageMultiplier: number;
+  hasAlternatingPolarity: boolean;
+  oddDamageMult: number;
+  oddArmorShredBonus: number;
+  oddKnockbackMult: number;
+  evenDamageMult: number;
+  evenKnockbackMult: number;
+  evenArmorShredMult: number;
+  snareSlowSpeedMult: number;
+  snareDurationSec: number;
+  snareKnockbackMult: number;
+  snareDirectDamageMult: number;
+  longRangeFarThreshold: number;
+  longRangeFarDamageMult: number;
+  longRangeFarCritBonus: number;
+  longRangeNearThreshold: number;
+  longRangeNearDamageMult: number;
+  spawnWidthMultiplier: number;
 }
 
 export interface UpgradeChoiceView {
