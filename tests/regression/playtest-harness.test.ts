@@ -45,6 +45,7 @@ import {
   DEFAULT_NORMAL_MAX_FRAMES,
   DEFAULT_STRESS_MAX_FRAMES,
   DEFAULT_STRESS_WARMUP_FRAMES,
+  buildPlaytestUrl,
   formatBootTimeoutMessage,
   getProjectRoot,
   normalizeRunOptions,
@@ -127,6 +128,8 @@ function makeSampleRunReport(overrides?: {
     policy,
     requestedSeed: 424242,
     seed: 424242,
+    requestedStartTide: null,
+    startTide: null,
     finalTide: 20,
     finalTick: 32000,
     renderedFrames: 32000,
@@ -148,6 +151,10 @@ function makeSampleRunReport(overrides?: {
     throttleTierFrames: [4000, 18000, 5000, 1000],
     upgradesPickedCount: 0,
     upgradesPicked: [],
+    seenAshlingKinds: {},
+    offeredCardIds: {},
+    unrecognizedAshlingKinds: [],
+    unrecognizedOfferedCardIds: [],
     peakConcurrentByTide: { '1': 12, '5': 18 },
     tideTimeline: [
       {
@@ -203,6 +210,7 @@ function makeSampleRunReport(overrides?: {
       qaHarnessTreeHash: '9876543210ab',
       qaHarnessDirty: false,
       unlockAllCards: false,
+      startTide: null,
       screenshotsEnabled: true,
       pace: 'fast',
       policy,
@@ -2804,6 +2812,160 @@ describe('Playtest Harness Regression Suite', () => {
       expect(res.combatFrameWorkMs).toHaveLength(5);
       expect(res.simActiveCombatFrameWorkMs).toHaveLength(3);
     });
+
+    it('[EXP-4] tracks unique seenAshlingKinds, per-draft offeredCardIds, unrecognized expansion IDs (excluding bosses), preserves __proto__ keys, and syncs pre-applied ?tide=<N> appliedUpgrades before frame 1', () => {
+      const knownDragger = makeAsher({ id: 101, kind: 'ash-dragger', simX: 270, simY: 360 });
+      const newAegis1 = makeAsher({ id: 102, kind: 'slag-aegis', name: '炉盾前卫', simX: 220, simY: 340 });
+      const newAegis2 = makeAsher({ id: 103, kind: 'slag-aegis', name: '炉盾前卫', simX: 310, simY: 320 });
+      const protoAsher = makeAsher({ id: 104, kind: '__proto__', name: '原型探针', simX: 260, simY: 310 });
+      const boss4 = makeAsher({
+        id: 999,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        isBoss: true,
+        simX: 270,
+        simY: 220,
+      });
+
+      const runFrame1SyncCheck = (appliedUpgrades: readonly string[]) => {
+        // Ashlance base heat = 12.0, Tier 2 mult = 1.20:
+        // - appliedUpgrades=[] -> nextShot=0.144, safeCeiling=0.841, downThreshold=0.801 -> heat 74/100 stays in Tier 2 (0 downshifts, no holdFire)
+        // - appliedUpgrades=['chassis-charge-capacitor'] (1.72x) -> nextShot=0.2477, safeCeiling=0.7373 -> heat 74/100 MUST downshift on frame 1!
+        const singleFrameBox = createHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashlance',
+          policy: 'tactical',
+          maxFrames: 1,
+          warmupFrames: 0,
+          screenshotsEnabled: false,
+        });
+        const snap = makeTelemetrySnapshot({
+          tick: 0,
+          tide: 12,
+          phase: 'combat',
+          devStartTide: 12,
+          appliedUpgrades,
+          ashers: [knownDragger],
+          turret: {
+            heat: 74,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 2,
+            throttleLabel: '连射',
+            inRedlineZone: true,
+            redlineDamageBonus: 0.25,
+          },
+        });
+        singleFrameBox.setTelemetry(snap);
+        const loop = (): void => {
+          singleFrameBox.advanceWallMs(1.5);
+          singleFrameBox.setTelemetry({ ...snap, tick: 1 });
+          singleFrameBox.registerGameRaf(loop);
+        };
+        singleFrameBox.registerGameRaf(loop);
+        let resumed = false;
+        for (let i = 0; i < 6; i += 1) {
+          if (!singleFrameBox.pumpOneNativeRaf()) break;
+          if (!resumed && singleFrameBox.notifications.some((n) => n['type'] === 'warmup-complete')) {
+            resumed = true;
+            singleFrameBox.resumeFromScreenshot();
+          }
+          if (singleFrameBox.notifications.some((n) => n['type'] === 'done')) break;
+        }
+        return {
+          result: singleFrameBox.getResult(),
+          rmbDownCount: singleFrameBox.mouseEvents.filter((m) => m.type === 'mousedown' && m.button === 2).length,
+        };
+      };
+
+      // Negative control: without pre-applied chassis-charge-capacitor, frame 1 MUST NOT downshift or hold fire
+      const negativeCtrl = runFrame1SyncCheck([]);
+      expect(negativeCtrl.result.throttleDownCount).toBe(0);
+      expect(negativeCtrl.rmbDownCount).toBe(0);
+
+      // Positive proof: with pre-applied chassis-charge-capacitor, boot sync MUST trigger downshift specifically on frame 1
+      const positiveFrame1 = runFrame1SyncCheck(['chassis-charge-capacitor']);
+      expect(positiveFrame1.result.throttleDownCount).toBe(1);
+
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'tactical',
+        maxFrames: 12,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+
+      const draftChoices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'exp-card-new-alpha', name: '新测试卡', kind: 'rule_card' },
+        { id: 'ballistics-ricochet-edge', name: '弹射刃', kind: 'rule_card' },
+        { id: 'tuning-barrel-rifling', name: '膛线校准', kind: 'field_tuning' },
+        { id: '__proto__', name: '原型卡', kind: 'rule_card' },
+      ];
+
+      const makeStepSnapshot = (step: number): TelemetrySnapshot => {
+        const isUpgrade = step >= 4 && step <= 8;
+        return makeTelemetrySnapshot({
+          tick: isUpgrade ? 40 : step * 10,
+          tide: 12,
+          phase: isUpgrade ? 'upgrade' : 'combat',
+          kills: 500 + (step > 0 ? Math.min(step, 3) : 0),
+          devStartTide: 12,
+          appliedUpgrades: ['chassis-charge-capacitor'],
+          upgradeChoices: isUpgrade ? draftChoices : [],
+          ashers: isUpgrade ? [] : [knownDragger, newAegis1, newAegis2, protoAsher, boss4],
+          turret: {
+            heat: 74,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 2,
+            throttleLabel: '连射',
+            inRedlineZone: true,
+            redlineDamageBonus: 0.25,
+          },
+        });
+      };
+
+      let step = 0;
+      box.setTelemetry(makeStepSnapshot(0));
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(1.5);
+        box.setTelemetry(makeStepSnapshot(step));
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      let resumedWarmup = false;
+      for (let i = 0; i < 20; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (!resumedWarmup && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          resumedWarmup = true;
+          box.resumeFromScreenshot();
+        }
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res = box.getResult();
+      expect(res.reportedStartTide).toBe(12);
+      // Pre-seeded ?tide=<N> baseline kills (500) must NOT inflate first tide's killsInTide
+      expect(res.tideTimeline[0]?.killsInTide).toBe(3);
+      // Deduplicated by asher.id across frames, and preserves '__proto__' as an own enumerable key
+      expect(Object.prototype.hasOwnProperty.call(res.seenAshlingKinds, '__proto__')).toBe(true);
+      expect(res.seenAshlingKinds['__proto__']).toBe(1);
+      expect(res.seenAshlingKinds['ash-dragger']).toBe(1);
+      expect(res.seenAshlingKinds['slag-aegis']).toBe(2);
+      expect(res.seenAshlingKinds['tidebringer-ashencrown']).toBe(1);
+      // Non-boss unknown ashlings flagged; Boss kind excluded from unrecognizedAshlingKinds
+      expect(res.unrecognizedAshlingKinds).toEqual(['__proto__', 'slag-aegis']);
+      // Deduplicated per upgrade draft screen (not incremented on each upgrade frame) and preserves '__proto__'
+      expect(Object.prototype.hasOwnProperty.call(res.offeredCardIds, '__proto__')).toBe(true);
+      expect(res.offeredCardIds['__proto__']).toBe(1);
+      expect(res.offeredCardIds['ballistics-ricochet-edge']).toBe(1);
+      expect(res.offeredCardIds['exp-card-new-alpha']).toBe(1);
+      expect(res.offeredCardIds['tuning-barrel-rifling']).toBe(1);
+      expect(res.unrecognizedOfferedCardIds).toEqual(['__proto__', 'exp-card-new-alpha']);
+    });
   });
 
   describe('10. Deep Bot Policy, Node Type-Stripping, In-Flight Abort & B3 Cleanup', () => {
@@ -4150,6 +4312,166 @@ describe('Playtest Harness Regression Suite', () => {
       expect(msg).toContain('href=http://127.0.0.1:16786/?seed=42');
       expect(msg).toContain('errors=2');
       expect(msg).toContain('net::ERR_CONNECTION_REFUSED');
+    });
+
+    it('[EXP-3] CLI, normalizeRunOptions, buildPlaytestUrl, and validateRunReport support --start-tide=<2..20> and reject invalid/stress combinations', () => {
+      expect(parseCliArgs(['--start-tide=15']).startTide).toBe(15);
+      expect(parseCliArgs(['--start-tide', '6']).startTide).toBe(6);
+      expect(parseCliArgs([]).startTide).toBeUndefined();
+
+      expect(() => parseCliArgs(['--start-tide=1'])).toThrow(/--start-tide/);
+      expect(() => parseCliArgs(['--start-tide=21'])).toThrow(/--start-tide/);
+      expect(() => parseCliArgs(['--mode=stress', '--start-tide=15'])).toThrow(/--start-tide/);
+
+      expect(normalizeRunOptions({ mode: 'normal', startTide: 13 }).startTide).toBe(13);
+      expect(normalizeRunOptions({ mode: 'normal' }).startTide).toBeNull();
+      expect(() => normalizeRunOptions({ mode: 'stress', startTide: 13 })).toThrow(/startTide/);
+      expect(() => normalizeRunOptions({ mode: 'normal', startTide: 1 })).toThrow(/startTide/);
+      expect(() => normalizeRunOptions({ mode: 'normal', startTide: 21 })).toThrow(/startTide/);
+
+      expect(buildPlaytestUrl('http://127.0.0.1:16786', 'normal', 42, false, 15)).toBe(
+        'http://127.0.0.1:16786/?seed=42&tide=15',
+      );
+      expect(buildPlaytestUrl('http://127.0.0.1:16786', 'normal', 42, false, null)).toBe(
+        'http://127.0.0.1:16786/?seed=42',
+      );
+
+      const badJumpReport = makeSampleRunReport({
+        environment: { startTide: 15 },
+        gameplay: { requestedStartTide: 15, startTide: null },
+      });
+      const badVal = validateRunReport('JumpMismatch', badJumpReport);
+      expect(badVal.ok).toBe(false);
+      expect(badVal.errors.join('\n')).toContain('Start tide mismatch');
+
+      // Reverse mismatch (full run requested, telemetry reported dev jump-start) MUST also fail
+      const reverseJumpReport = makeSampleRunReport({
+        environment: { startTide: null },
+        gameplay: { requestedStartTide: null, startTide: 15 },
+      });
+      const revVal = validateRunReport('ReverseJumpMismatch', reverseJumpReport);
+      expect(revVal.ok).toBe(false);
+      expect(revVal.errors.join('\n')).toContain('Start tide mismatch');
+
+      const goodJumpReport = makeSampleRunReport({
+        environment: { startTide: 15 },
+        gameplay: { requestedStartTide: 15, startTide: 15 },
+      });
+      expect(validateRunReport('JumpOk', goodJumpReport).ok).toBe(true);
+    });
+
+    it('[EXP-5] evaluateDifficultyGate skips jump-start runs, evaluatePolicyPairGate rejects startTide mismatches, and compareDeterminism checks coverage maps', () => {
+      const jumpTactDefeat = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 6 },
+        gameplay: {
+          policy: 'tactical',
+          requestedStartTide: 6,
+          startTide: 6,
+          outcome: 'defeat',
+          finalTide: 6,
+        },
+      });
+      expect(jumpTactDefeat.difficultyGate.evaluated).toBe(false);
+      expect(jumpTactDefeat.difficultyGate.passed).toBe(true);
+      expect(jumpTactDefeat.difficultyGate.alarms).toEqual([]);
+
+      const jumpDumbVictory = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { startTide: 15 },
+        gameplay: {
+          policy: 'dumb',
+          requestedStartTide: 15,
+          startTide: 15,
+          outcome: 'victory',
+          finalTide: 20,
+        },
+      });
+      expect(jumpDumbVictory.difficultyGate.evaluated).toBe(false);
+      expect(jumpDumbVictory.difficultyGate.passed).toBe(true);
+
+      const fullDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { startTide: null },
+        gameplay: {
+          policy: 'dumb',
+          requestedStartTide: null,
+          startTide: null,
+          outcome: 'defeat',
+          finalTide: 12,
+        },
+      });
+      const jumpTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 15 },
+        gameplay: {
+          policy: 'tactical',
+          requestedStartTide: 15,
+          startTide: 15,
+          outcome: 'victory',
+          finalTide: 20,
+        },
+      });
+      const pairEval = evaluatePolicyPairGate(fullDumb, jumpTact);
+      expect(pairEval.passed).toBe(false);
+      expect(pairEval.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+
+      // Failed jump-start (requestedStartTide=15, reported startTide=null) MUST NOT be masked by requestedStartTide
+      const validJumpDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { startTide: 15 },
+        gameplay: {
+          policy: 'dumb',
+          requestedStartTide: 15,
+          startTide: 15,
+          outcome: 'defeat',
+          finalTide: 17,
+        },
+      });
+      const failedJumpTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 15 },
+        gameplay: {
+          policy: 'tactical',
+          requestedStartTide: 15,
+          startTide: null,
+          outcome: 'victory',
+          finalTide: 20,
+        },
+      });
+      const maskedEval = evaluatePolicyPairGate(validJumpDumb, failedJumpTact);
+      expect(maskedEval.passed).toBe(false);
+      expect(maskedEval.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+
+      const baseA = makeSampleRunReport({
+        gameplay: {
+          seenAshlingKinds: { 'ash-dragger': 10, 'slag-aegis': 2 },
+          offeredCardIds: { 'ballistics-ricochet-edge': 1 },
+          unrecognizedAshlingKinds: ['slag-aegis'],
+          unrecognizedOfferedCardIds: [],
+        },
+      });
+      const baseB = makeSampleRunReport({
+        gameplay: {
+          seenAshlingKinds: { 'ash-dragger': 10, 'slag-aegis': 3, toString: 1 },
+          offeredCardIds: { 'ballistics-ricochet-edge': 1, 'exp-new': 1 },
+          unrecognizedAshlingKinds: ['slag-aegis', 'kiln-ram'],
+          unrecognizedOfferedCardIds: ['exp-new'],
+        },
+      });
+      const mismatches = compareDeterminism(baseA, baseB);
+      const mismatchFields = mismatches.map((m) => m.field);
+      expect(mismatchFields).toContain('seenAshlingKinds.slag-aegis');
+      expect(mismatchFields).toContain('offeredCardIds.exp-new');
+      expect(mismatchFields).toContain('unrecognizedAshlingKinds');
+      expect(mismatchFields).toContain('unrecognizedOfferedCardIds');
+      // Prototype key 'toString' absent from baseA MUST report run1=null (never Object.prototype.toString)
+      const toStringMismatch = mismatches.find((m) => m.field === 'seenAshlingKinds.toString');
+      expect(toStringMismatch).toEqual({
+        field: 'seenAshlingKinds.toString',
+        run1: null,
+        run2: 1,
+      });
     });
   });
 });
