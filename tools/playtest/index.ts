@@ -57,16 +57,20 @@ export {
   buildPlaytestUrl,
   getProjectRoot,
   normalizeRunOptions,
+  readGitMetadata,
   runDeterminismVerification,
   runPlaytest,
+  type GitProvenanceMetadata,
 } from './runner.ts';
 export {
   compareDeterminism,
   computeHeapSummary,
   computePercentiles,
   evaluateDifficultyGate,
+  evaluatePolicyPairGate,
   roundMetric,
 } from './stats.ts';
+export { createViteQaConfig, type ViteQaConfig, type ViteQaServerOptions } from './vite-qa.config.ts';
 export type {
   BossEncounterRecord,
   BotPolicyName,
@@ -94,6 +98,9 @@ export type {
   PlaytestRunReport,
   PlaytestScreenshotRecord,
   PlaytestSimPhase,
+  PolicyPairGateAlarm,
+  PolicyPairGateAlarmCode,
+  PolicyPairGateEvaluation,
   RendererType,
   TelemetryAsherSnapshot,
   TelemetrySnapshot,

@@ -28,7 +28,7 @@ export interface ParsedCliArgs {
   readonly seed: number;
   readonly mode: PlaytestMode;
   readonly policy: BotPolicyName;
-  readonly noHitstop: boolean;
+  readonly noHitstop?: boolean;
   readonly allowTimeout: boolean;
   readonly maxFrames?: number;
   readonly warmupFrames?: number;
@@ -68,7 +68,8 @@ function printUsage(): void {
       '  --seed=<uint32>                Run seed query param (default: 20261129)',
       '  --mode=<normal|stress>         Playtest mode (default: normal; stress loads ?stress=200)',
       '  --policy=<tactical|dumb>       Bot policy: tactical (Redline/card-aware) or dumb (nearest/no-shift/slot-0) (default: tactical)',
-      '  --no-hitstop                   Append &nohitstop=1 in stress mode',
+      '  --no-hitstop                   Append &nohitstop=1 in stress mode (default: on in stress, off in normal)',
+      '  --hitstop                      Keep hitstop enabled in stress mode (overrides stress default)',
       '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',
       `  --max-frames=<int>             Max measured frames (default: ${DEFAULT_NORMAL_MAX_FRAMES} normal, ${DEFAULT_STRESS_MAX_FRAMES} stress)`,
       `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
@@ -145,7 +146,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let seed = 20261129;
   let mode: PlaytestMode = 'normal';
   let policy: BotPolicyName = 'tactical';
-  let noHitstop = false;
+  let noHitstop: boolean | undefined;
   let allowTimeout = false;
   let maxFrames: number | undefined;
   let warmupFrames: number | undefined;
@@ -173,6 +174,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (arg === '--no-hitstop') {
       noHitstop = true;
+      continue;
+    }
+    if (arg === '--hitstop') {
+      noHitstop = false;
       continue;
     }
     if (arg === '--allow-timeout') {
@@ -289,7 +294,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     seed,
     mode,
     policy,
-    noHitstop,
+    ...(noHitstop !== undefined ? { noHitstop } : {}),
     allowTimeout,
     ...(maxFrames !== undefined ? { maxFrames } : {}),
     ...(warmupFrames !== undefined ? { warmupFrames } : {}),
@@ -427,7 +432,7 @@ async function main(): Promise<void> {
     seed: args.seed,
     mode: args.mode,
     policy: args.policy,
-    noHitstop: args.noHitstop,
+    ...(args.noHitstop !== undefined ? { noHitstop: args.noHitstop } : {}),
     ticksPerFrame: args.ticksPerFrame,
     viewportWidth: args.viewportWidth,
     viewportHeight: args.viewportHeight,
