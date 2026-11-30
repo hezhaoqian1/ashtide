@@ -567,6 +567,21 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
     const maxRedRedline = Math.max(...gRedline.triangles.map((t) => redChannel(t.color)));
     expect(maxRedRedline).toBeGreaterThan(maxRedNormal);
     expect(gRedline.luminanceStats().mean).toBeGreaterThan(gNormal.luminanceStats().mean);
+
+    // Trifurcate spreadRad fans twin flanking guide rails while leaving spreadRad=0 identical
+    const gSpread = new RecordingGraphics();
+    drawTurretAimPreview(
+      gSpread,
+      makeInput('escalating_lance', {
+        turretX: 270,
+        turretY: 820,
+        aimX: 270,
+        aimY: 300,
+        spreadRad: (15 * Math.PI) / 360,
+      }),
+    );
+    expect(gSpread.forbiddenCalls).toEqual([]);
+    expect(gSpread.bounds().width).toBeGreaterThan(bNormal.width + 60);
   });
 
   it('5. pierce_slug (ridgebreaker): draws heavy railgun twin bracket reticle + crisp forward knockback chevron tick', () => {
@@ -588,6 +603,22 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
     expect(b.maxX).toBeGreaterThanOrEqual(270 + 12);
     expect(b.minY).toBeLessThanOrEqual(420 - 17);
     expect(g.triangles.length).toBeGreaterThanOrEqual(18);
+
+    // Trifurcate spreadRad adds twin flanking fan guide ticks widening preview beyond base brackets
+    const gSpread = new RecordingGraphics();
+    drawTurretAimPreview(
+      gSpread,
+      makeInput('pierce_slug', {
+        turretX: 270,
+        turretY: 820,
+        aimX: 270,
+        aimY: 420,
+        aimAngle: -Math.PI * 0.5,
+        spreadRad: (15 * Math.PI) / 360,
+      }),
+    );
+    expect(gSpread.forbiddenCalls).toEqual([]);
+    expect(gSpread.bounds().width).toBeGreaterThan(b.width + 60);
   });
 
   it('6. rapid_stream (ashrain): twin bloom bracket ticks open smoothly with heatRatio * heatSpreadRad', () => {
