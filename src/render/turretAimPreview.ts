@@ -194,6 +194,95 @@ function computeClippedRayDistance(
   return Math.max(0, maxT);
 }
 
+let clipMinX = Number.NEGATIVE_INFINITY;
+let clipMaxX = Number.POSITIVE_INFINITY;
+const clipPolyX0 = new Float64Array(8);
+const clipPolyY0 = new Float64Array(8);
+const clipPolyX1 = new Float64Array(8);
+const clipPolyY1 = new Float64Array(8);
+
+function clipPolyAgainstMinX(
+  inX: Float64Array,
+  inY: Float64Array,
+  inCount: number,
+  boundX: number,
+  outX: Float64Array,
+  outY: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inX[inCount - 1]!;
+  let py = inY[inCount - 1]!;
+  let pIn = px >= boundX;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inX[i]!;
+    const cy = inY[i]!;
+    const cIn = cx >= boundX;
+    if (cIn) {
+      if (!pIn) {
+        const dx = cx - px;
+        const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+        outX[outCount] = boundX;
+        outY[outCount] = py + (cy - py) * t;
+        outCount += 1;
+      }
+      outX[outCount] = cx;
+      outY[outCount] = cy;
+      outCount += 1;
+    } else if (pIn) {
+      const dx = cx - px;
+      const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+      outX[outCount] = boundX;
+      outY[outCount] = py + (cy - py) * t;
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function clipPolyAgainstMaxX(
+  inX: Float64Array,
+  inY: Float64Array,
+  inCount: number,
+  boundX: number,
+  outX: Float64Array,
+  outY: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inX[inCount - 1]!;
+  let py = inY[inCount - 1]!;
+  let pIn = px <= boundX;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inX[i]!;
+    const cy = inY[i]!;
+    const cIn = cx <= boundX;
+    if (cIn) {
+      if (!pIn) {
+        const dx = cx - px;
+        const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+        outX[outCount] = boundX;
+        outY[outCount] = py + (cy - py) * t;
+        outCount += 1;
+      }
+      outX[outCount] = cx;
+      outY[outCount] = cy;
+      outCount += 1;
+    } else if (pIn) {
+      const dx = cx - px;
+      const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+      outX[outCount] = boundX;
+      outY[outCount] = py + (cy - py) * t;
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
 function fillQuad(
   g: GraphicsLike,
   x0: number,
@@ -205,8 +294,54 @@ function fillQuad(
   x3: number,
   y3: number,
 ): void {
-  g.fillTriangle(x0, y0, x1, y1, x2, y2);
-  g.fillTriangle(x0, y0, x2, y2, x3, y3);
+  const qMinX = Math.min(x0, x1, x2, x3);
+  const qMaxX = Math.max(x0, x1, x2, x3);
+  if (qMaxX <= clipMinX || qMinX >= clipMaxX) {
+    return;
+  }
+  if (qMinX >= clipMinX && qMaxX <= clipMaxX) {
+    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    return;
+  }
+  clipPolyX0[0] = x0;
+  clipPolyY0[0] = y0;
+  clipPolyX0[1] = x1;
+  clipPolyY0[1] = y1;
+  clipPolyX0[2] = x2;
+  clipPolyY0[2] = y2;
+  clipPolyX0[3] = x3;
+  clipPolyY0[3] = y3;
+  let count = 4;
+  let curX = clipPolyX0;
+  let curY = clipPolyY0;
+  let nextX = clipPolyX1;
+  let nextY = clipPolyY1;
+  if (qMinX < clipMinX) {
+    count = clipPolyAgainstMinX(curX, curY, count, clipMinX, nextX, nextY);
+    if (count < 3) {
+      return;
+    }
+    const tmpX = curX;
+    const tmpY = curY;
+    curX = nextX;
+    curY = nextY;
+    nextX = tmpX;
+    nextY = tmpY;
+  }
+  if (qMaxX > clipMaxX) {
+    count = clipPolyAgainstMaxX(curX, curY, count, clipMaxX, nextX, nextY);
+    if (count < 3) {
+      return;
+    }
+    curX = nextX;
+    curY = nextY;
+  }
+  const ax = curX[0]!;
+  const ay = curY[0]!;
+  for (let i = 1; i + 1 < count; i += 1) {
+    g.fillTriangle(ax, ay, curX[i]!, curY[i]!, curX[i + 1]!, curY[i + 1]!);
+  }
 }
 
 function fillThickLine(
@@ -1240,134 +1375,143 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const inRedline = Boolean(input.inRedline);
   const overheated = Boolean(input.overheated);
 
-  switch (input.delivery) {
-    case 'delayed_mortar':
-      drawDelayedMortarPreview(
-        g,
-        turretX,
-        turretY,
-        aimX,
-        aimY,
-        minX,
-        maxX,
-        topEngageY,
-        maxMortarZoneY,
-        range,
-        input.blastRadius,
-        inRedline,
-        overheated,
-        effFlash,
-        pulse01,
-      );
-      break;
+  const prevClipMinX = clipMinX;
+  const prevClipMaxX = clipMaxX;
+  clipMinX = minX;
+  clipMaxX = maxX;
+  try {
+    switch (input.delivery) {
+      case 'delayed_mortar':
+        drawDelayedMortarPreview(
+          g,
+          turretX,
+          turretY,
+          aimX,
+          aimY,
+          minX,
+          maxX,
+          topEngageY,
+          maxMortarZoneY,
+          range,
+          input.blastRadius,
+          inRedline,
+          overheated,
+          effFlash,
+          pulse01,
+        );
+        break;
 
-    case 'breach_scatter':
-      drawBreachScatterPreview(
-        g,
-        turretX,
-        turretY,
-        aimX,
-        aimY,
-        aimAngle,
-        minX,
-        maxX,
-        topEngageY,
-        maxCursorY,
-        range,
-        input.optimalRangeMax,
-        heatRatio,
-        input.spreadRad,
-        heatSpreadRad,
-        inRedline,
-        overheated,
-        effFlash,
-        pulse01,
-      );
-      break;
+      case 'breach_scatter':
+        drawBreachScatterPreview(
+          g,
+          turretX,
+          turretY,
+          aimX,
+          aimY,
+          aimAngle,
+          minX,
+          maxX,
+          topEngageY,
+          maxCursorY,
+          range,
+          input.optimalRangeMax,
+          heatRatio,
+          input.spreadRad,
+          heatSpreadRad,
+          inRedline,
+          overheated,
+          effFlash,
+          pulse01,
+        );
+        break;
 
-    case 'returning_blade':
-      drawReturningBladePreview(
-        g,
-        turretX,
-        turretY,
-        aimX,
-        aimY,
-        minX,
-        maxX,
-        topEngageY,
-        maxBladeZoneY,
-        range,
-        input.blastRadius,
-        shotsFired,
-        inRedline,
-        overheated,
-        effFlash,
-        pulse01,
-      );
-      break;
+      case 'returning_blade':
+        drawReturningBladePreview(
+          g,
+          turretX,
+          turretY,
+          aimX,
+          aimY,
+          minX,
+          maxX,
+          topEngageY,
+          maxBladeZoneY,
+          range,
+          input.blastRadius,
+          shotsFired,
+          inRedline,
+          overheated,
+          effFlash,
+          pulse01,
+        );
+        break;
 
-    case 'escalating_lance':
-      drawEscalatingLancePreview(
-        g,
-        turretX,
-        turretY,
-        aimX,
-        aimY,
-        aimAngle,
-        minX,
-        maxX,
-        topEngageY,
-        maxCursorY,
-        range,
-        inRedline,
-        overheated,
-        effFlash,
-        pulse01,
-      );
-      break;
+      case 'escalating_lance':
+        drawEscalatingLancePreview(
+          g,
+          turretX,
+          turretY,
+          aimX,
+          aimY,
+          aimAngle,
+          minX,
+          maxX,
+          topEngageY,
+          maxCursorY,
+          range,
+          inRedline,
+          overheated,
+          effFlash,
+          pulse01,
+        );
+        break;
 
-    case 'pierce_slug':
-      drawPierceSlugPreview(
-        g,
-        turretX,
-        turretY,
-        aimX,
-        aimY,
-        aimAngle,
-        minX,
-        maxX,
-        topEngageY,
-        maxCursorY,
-        range,
-        inRedline,
-        overheated,
-        effFlash,
-        pulse01,
-      );
-      break;
+      case 'pierce_slug':
+        drawPierceSlugPreview(
+          g,
+          turretX,
+          turretY,
+          aimX,
+          aimY,
+          aimAngle,
+          minX,
+          maxX,
+          topEngageY,
+          maxCursorY,
+          range,
+          inRedline,
+          overheated,
+          effFlash,
+          pulse01,
+        );
+        break;
 
-    case 'rapid_stream':
-    default:
-      drawRapidStreamPreview(
-        g,
-        turretX,
-        turretY,
-        aimX,
-        aimY,
-        aimAngle,
-        minX,
-        maxX,
-        topEngageY,
-        maxCursorY,
-        range,
-        heatRatio,
-        input.spreadRad,
-        heatSpreadRad,
-        inRedline,
-        overheated,
-        effFlash,
-        pulse01,
-      );
-      break;
+      case 'rapid_stream':
+      default:
+        drawRapidStreamPreview(
+          g,
+          turretX,
+          turretY,
+          aimX,
+          aimY,
+          aimAngle,
+          minX,
+          maxX,
+          topEngageY,
+          maxCursorY,
+          range,
+          heatRatio,
+          input.spreadRad,
+          heatSpreadRad,
+          inRedline,
+          overheated,
+          effFlash,
+          pulse01,
+        );
+        break;
+    }
+  } finally {
+    clipMinX = prevClipMinX;
+    clipMaxX = prevClipMaxX;
   }
 }

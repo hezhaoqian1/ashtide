@@ -388,8 +388,9 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       }),
     );
     const bTL = gClampedTopLeft.bounds();
-    // Center clamped to x=50, y=74 -> perimeter spans ~[50 - blastRadius - 4, 50 + blastRadius + 4]
-    expect(bTL.minX).toBeCloseTo(50 - blastRadius - 4, 0);
+    // Center clamped to x=50, y=74 -> left edge clips cleanly at guardrail x=50 while right spans 50 + blastRadius + 4
+    expect(bTL.minX).toBeCloseTo(50, 0);
+    expect(bTL.maxX).toBeCloseTo(50 + blastRadius + 4, 0);
     expect(bTL.minY).toBeCloseTo(74 - blastRadius - 4, 0);
 
     const gClampedBottom = new RecordingGraphics();
@@ -406,8 +407,10 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       }),
     );
     const bBot = gClampedBottom.bounds();
-    // Clamped to x=490, y = 820 - 12 = 808 (matching sim/engine.ts MORTAR_DEFENSE_LINE_MARGIN = 12)
-    expect(bBot.maxX).toBeCloseTo(490 + blastRadius + 4, 0);
+    // Clamped to x=490, y = 820 - 12 = 808 -> right edge clips cleanly at guardrail x=490; left spans past 490 - blastRadius - 4 (incl. incoming arc tick) within roadLeft
+    expect(bBot.maxX).toBeCloseTo(490, 0);
+    expect(bBot.minX).toBeGreaterThanOrEqual(50);
+    expect(bBot.minX).toBeLessThanOrEqual(490 - blastRadius - 3.5);
     expect(bBot.maxY).toBeCloseTo(808 + blastRadius + 4, 0);
 
     // Clamping beyond turret range
