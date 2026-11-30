@@ -59,6 +59,9 @@ const SAFE_MARGIN_Y = 24;
 const CRIT_TOP_TAB_CLEARANCE_PX = 18;
 const OVERLAP_GAP_X = 6;
 const OVERLAP_GAP_Y = 4;
+const CORRIDOR_FLANK_PAD_PX = 2;
+const MAX_CORRIDOR_EVICT_DIST = 140;
+const MAX_CORRIDOR_EVICT_DIST_SQ = MAX_CORRIDOR_EVICT_DIST * MAX_CORRIDOR_EVICT_DIST;
 const ENTITY_FOLLOW_MS = 120;
 const ENTITY_FOLLOW_RATIO = 0.55;
 const COMBO_WINDOW_MS = 520;
@@ -469,9 +472,14 @@ export class DamageNumberPool {
   private colMaxX: Float64Array;
   private colMinY: Float64Array;
   private colMaxY: Float64Array;
+  private colStartX: Float64Array;
+  private colStartY: Float64Array;
   private colHasRect: Uint8Array;
   private failedRelocMask: Uint8Array;
   private relocBackoffFrames: Uint8Array;
+  private corridorBackoffFrames: Uint8Array;
+  private relocAttemptsUsed = 0;
+  private relocFailedUsed = 0;
   private readonly activeViewPool: MutableDamageNumberItem[] = [];
   private readonly activeViewScratch: DamageNumberItem[] = [];
   private readonly pendingSlashPool: MutablePendingImpactSlash[] = [];
@@ -491,6 +499,10 @@ export class DamageNumberPool {
   private collisionsDirty = false;
   private snapshotDirty = true;
   private cachedSnapshot: readonly DamageNumberItem[] = [];
+  private corridorActive = false;
+  private corridorMinX = 0;
+  private corridorMaxX = 0;
+  private corridorMaxY = Number.POSITIVE_INFINITY;
 
   constructor(
     config?: PartialFeelConfig['damageNumbers'],
@@ -511,9 +523,12 @@ export class DamageNumberPool {
     this.colMaxX = new Float64Array(cap);
     this.colMinY = new Float64Array(cap);
     this.colMaxY = new Float64Array(cap);
+    this.colStartX = new Float64Array(cap);
+    this.colStartY = new Float64Array(cap);
     this.colHasRect = new Uint8Array(cap);
     this.failedRelocMask = new Uint8Array(cap);
     this.relocBackoffFrames = new Uint8Array(cap);
+    this.corridorBackoffFrames = new Uint8Array(cap);
     this.roadBounds = normalizeRoadBounds(bounds);
     this.prngState = (seed >>> 0) || 0x9e3779b9;
   }
@@ -702,9 +717,163 @@ export class DamageNumberPool {
 
     if (movedAny) {
       this.relocBackoffFrames.fill(0);
+      this.corridorBackoffFrames.fill(0);
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
+  }
+
+  private hasActiveSlot(): boolean {
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (slot && slot.active) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Configures a vertical corridor exclusion band `[minX, maxX]` from road top down to `maxY`
+   * (e.g. Tidebringer Boss entrance warning lane). Popups that physically fit on either flank
+   * route outside `[minX, maxX]` while keeping strict road containment and 0-overlap guarantees.
+   * Dirty-checked and zero-GC so 60Hz callers incur zero unnecessary work when values are unchanged.
+   * Like `roadBounds`, corridor exclusion persists across `clear()` until `clearCorridorExclusion()`.
+   */
+  setCorridorExclusion(minX: number, maxX: number, maxY?: number): void {
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || minX >= maxX) {
+      this.clearCorridorExclusion();
+      return;
+    }
+    const nextMaxY =
+      maxY !== undefined && Number.isFinite(maxY) ? maxY : Number.POSITIVE_INFINITY;
+    if (
+      this.corridorActive &&
+      this.corridorMinX === minX &&
+      this.corridorMaxX === maxX &&
+      this.corridorMaxY === nextMaxY
+    ) {
+      return;
+    }
+    this.corridorActive = true;
+    this.corridorMinX = minX;
+    this.corridorMaxX = maxX;
+    this.corridorMaxY = nextMaxY;
+    this.relocBackoffFrames.fill(0);
+    this.corridorBackoffFrames.fill(0);
+    if (this.hasActiveSlot()) {
+      this.collisionsDirty = true;
+      this.snapshotDirty = true;
+    }
+  }
+
+  /**
+   * Explicitly clears any active corridor exclusion band. Dirty-checked and zero-GC.
+   */
+  clearCorridorExclusion(): void {
+    if (!this.corridorActive) {
+      return;
+    }
+    this.corridorActive = false;
+    this.corridorMinX = 0;
+    this.corridorMaxX = 0;
+    this.corridorMaxY = Number.POSITIVE_INFINITY;
+    this.relocBackoffFrames.fill(0);
+    this.corridorBackoffFrames.fill(0);
+    if (this.hasActiveSlot()) {
+      this.collisionsDirty = true;
+      this.snapshotDirty = true;
+    }
+  }
+
+  private overlapsCorridor(x: number, y: number, halfW: number, halfH: number): boolean {
+    if (!this.corridorActive) {
+      return false;
+    }
+    if (y - halfH >= this.corridorMaxY) {
+      return false;
+    }
+    return x + halfW > this.corridorMinX && x - halfW < this.corridorMaxX;
+  }
+
+  private canFitOutsideCorridor(halfW: number, safeMinX: number, safeMaxX: number): boolean {
+    if (!this.corridorActive) {
+      return false;
+    }
+    const leftOk = safeMinX <= this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX;
+    const rightOk = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX <= safeMaxX;
+    return leftOk || rightOk;
+  }
+
+  private projectToCorridorFlankX(
+    originX: number,
+    halfW: number,
+    safeMinX: number,
+    safeMaxX: number,
+    tieDirX: 1 | -1,
+  ): number {
+    const leftEdge = this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX;
+    const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
+    const leftOk = safeMinX <= leftEdge;
+    const rightOk = rightEdge <= safeMaxX;
+    if (!leftOk && !rightOk) {
+      return originX;
+    }
+    if (leftOk && !rightOk) {
+      return leftEdge;
+    }
+    if (rightOk && !leftOk) {
+      return rightEdge;
+    }
+    const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+    if (originX < corridorMidX - 1e-4) {
+      return leftEdge;
+    }
+    if (originX > corridorMidX + 1e-4) {
+      return rightEdge;
+    }
+    return tieDirX < 0 ? leftEdge : rightEdge;
+  }
+
+  private alignDriftAwayFromCorridor(slot: DamageNumberSlot): void {
+    if (!this.corridorActive || slot.driftVx === 0) {
+      return;
+    }
+    const halfW = slot.boxWidth * 0.5;
+    const halfH = slot.boxHeight * 0.5;
+    if (slot.y - halfH >= this.corridorMaxY) {
+      return;
+    }
+    const onLeftFlank = slot.x + halfW <= this.corridorMinX + 1e-4;
+    const onRightFlank = slot.x - halfW >= this.corridorMaxX - 1e-4;
+    if ((onLeftFlank && slot.driftVx > 0) || (onRightFlank && slot.driftVx < 0)) {
+      const progress = slot.lifetimeMs > 0 ? clamp01(slot.ageMs / slot.lifetimeMs) : 0;
+      const easedRise = 1 - Math.pow(1 - progress, 4);
+      const factor = (slot.lifetimeMs / 1000) * 0.45 * easedRise;
+      const prevDrift = slot.driftVx * factor;
+      slot.driftVx = -slot.driftVx;
+      const nextDrift = slot.driftVx * factor;
+      slot.sepOffsetX += prevDrift - nextDrift;
+    }
+  }
+
+  private resolveFlankDirX(
+    x: number,
+    y: number,
+    halfW: number,
+    halfH: number,
+    fallbackDirX: 1 | -1,
+  ): 1 | -1 {
+    if (!this.corridorActive || y - halfH >= this.corridorMaxY) {
+      return fallbackDirX;
+    }
+    if (x + halfW <= this.corridorMinX + 1e-4) {
+      return -1;
+    }
+    if (x - halfW >= this.corridorMaxX - 1e-4) {
+      return 1;
+    }
+    return fallbackDirX;
   }
 
   setConfig(config: PartialFeelConfig['damageNumbers']): void {
@@ -749,9 +918,12 @@ export class DamageNumberPool {
       this.colMaxX = new Float64Array(nextCapacity);
       this.colMinY = new Float64Array(nextCapacity);
       this.colMaxY = new Float64Array(nextCapacity);
+      this.colStartX = new Float64Array(nextCapacity);
+      this.colStartY = new Float64Array(nextCapacity);
       this.colHasRect = new Uint8Array(nextCapacity);
       this.failedRelocMask = new Uint8Array(nextCapacity);
       this.relocBackoffFrames = new Uint8Array(nextCapacity);
+      this.corridorBackoffFrames = new Uint8Array(nextCapacity);
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
@@ -1148,10 +1320,51 @@ export class DamageNumberPool {
       }
     }
 
-    const anchorX = safeRect ? clamp(plannedX, safeRect.minX, safeRect.maxX) : plannedX;
+    const origAnchorX = safeRect ? clamp(plannedX, safeRect.minX, safeRect.maxX) : plannedX;
+    let anchorX = origAnchorX;
     const anchorY = safeRect ? clamp(plannedY, safeRect.minY, safeRect.maxY) : plannedY;
-    const initialX = safeRect ? clamp(plannedX + jx, safeRect.minX, safeRect.maxX) : plannedX + jx;
+    let initialX = safeRect ? clamp(plannedX + jx, safeRect.minX, safeRect.maxX) : plannedX + jx;
     const initialY = safeRect ? clamp(plannedY + jy, safeRect.minY, safeRect.maxY) : plannedY + jy;
+
+    const halfW = boxWidth * 0.5;
+    const halfH = boxHeight * 0.5;
+    const safeMinX = safeRect ? safeRect.minX : Number.NEGATIVE_INFINITY;
+    const safeMaxX = safeRect ? safeRect.maxX : Number.POSITIVE_INFINITY;
+    const avoidCorridor =
+      this.corridorActive && this.canFitOutsideCorridor(halfW, safeMinX, safeMaxX);
+    const leftFlankEdge = avoidCorridor ? this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX : 0;
+    const rightFlankEdge = avoidCorridor ? this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX : 0;
+    const leftFlankOk = avoidCorridor && safeMinX <= leftFlankEdge;
+    const rightFlankOk = avoidCorridor && rightFlankEdge <= safeMaxX;
+    const corridorTieDirX: 1 | -1 =
+      jx < -1e-4
+        ? -1
+        : jx > 1e-4
+          ? 1
+          : useTargetCascade
+            ? resolvedDirX
+            : (this.nextId & 1) === 0
+              ? -1
+              : 1;
+
+    if (avoidCorridor) {
+      if (this.overlapsCorridor(anchorX, anchorY, halfW, halfH)) {
+        anchorX = this.projectToCorridorFlankX(anchorX, halfW, safeMinX, safeMaxX, corridorTieDirX);
+      }
+      if (this.overlapsCorridor(initialX, initialY, halfW, halfH)) {
+        const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+        const projSourceX =
+          Math.abs(origAnchorX - corridorMidX) > 1e-4 ? origAnchorX : initialX;
+        initialX = this.projectToCorridorFlankX(
+          projSourceX,
+          halfW,
+          safeMinX,
+          safeMaxX,
+          corridorTieDirX,
+        );
+      }
+      resolvedDirX = this.resolveFlankDirX(initialX, initialY, halfW, halfH, resolvedDirX);
+    }
 
     const packedCount = this.packActivePlacementSlots(boxWidth, boxHeight, ignoreIndex);
     if (packedCount === 0) {
@@ -1219,10 +1432,15 @@ export class DamageNumberPool {
         ) {
           continue;
         }
+        if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
+          continue;
+        }
         if (!this.hasPackedOverlapFast(tx, ty)) {
           this.resolvePosScratch.x = tx;
           this.resolvePosScratch.y = ty;
-          this.resolvePosScratch.resolvedDirX = resolvedDirX;
+          this.resolvePosScratch.resolvedDirX = avoidCorridor
+            ? this.resolveFlankDirX(tx, ty, halfW, halfH, resolvedDirX)
+            : resolvedDirX;
           this.resolvePosScratch.hadOverlap = false;
           return this.resolvePosScratch;
         }
@@ -1253,12 +1471,21 @@ export class DamageNumberPool {
         : rawStepY;
     const microX = jx * 0.15;
     const microY = jy * 0.15;
-    const ringBaseX = safeRect
+    let ringBaseX = safeRect
       ? clamp(anchorX + microX, safeRect.minX, safeRect.maxX)
       : anchorX + microX;
     const ringBaseY = safeRect
       ? clamp(anchorY + microY, safeRect.minY, safeRect.maxY)
       : anchorY + microY;
+    if (avoidCorridor && this.overlapsCorridor(ringBaseX, ringBaseY, halfW, halfH)) {
+      ringBaseX = this.projectToCorridorFlankX(
+        ringBaseX,
+        halfW,
+        safeMinX,
+        safeMaxX,
+        corridorTieDirX,
+      );
+    }
 
     // Precompute valid grid index bounds so out-of-road candidates are skipped in O(1)
     const minValidGy = safeRect ? Math.ceil((safeRect.minY - ringBaseY) / stepY) : -12;
@@ -1280,11 +1507,16 @@ export class DamageNumberPool {
         const endMagX = ring < maxValidMagX ? ring : maxValidMagX;
         for (let magX = startMagX; magX <= endMagX; magX += 1) {
           if (magX === 0) {
-            if (!safeRect || (ringBaseX >= safeRect.minX && ringBaseX <= safeRect.maxX)) {
+            if (
+              (!safeRect || (ringBaseX >= safeRect.minX && ringBaseX <= safeRect.maxX)) &&
+              !(avoidCorridor && this.overlapsCorridor(ringBaseX, ty, halfW, halfH))
+            ) {
               if (!this.hasPackedOverlapFast(ringBaseX, ty)) {
                 this.resolvePosScratch.x = ringBaseX;
                 this.resolvePosScratch.y = ty;
-                this.resolvePosScratch.resolvedDirX = resolvedDirX;
+                this.resolvePosScratch.resolvedDirX = avoidCorridor
+                  ? this.resolveFlankDirX(ringBaseX, ty, halfW, halfH, resolvedDirX)
+                  : resolvedDirX;
                 this.resolvePosScratch.hadOverlap = false;
                 return this.resolvePosScratch;
               }
@@ -1292,21 +1524,31 @@ export class DamageNumberPool {
           } else {
             const gx1 = magX * dirSign;
             const tx1 = ringBaseX + gx1 * stepX;
-            if (!safeRect || (tx1 >= safeRect.minX && tx1 <= safeRect.maxX)) {
+            if (
+              (!safeRect || (tx1 >= safeRect.minX && tx1 <= safeRect.maxX)) &&
+              !(avoidCorridor && this.overlapsCorridor(tx1, ty, halfW, halfH))
+            ) {
               if (!this.hasPackedOverlapFast(tx1, ty)) {
                 this.resolvePosScratch.x = tx1;
                 this.resolvePosScratch.y = ty;
-                this.resolvePosScratch.resolvedDirX = resolvedDirX;
+                this.resolvePosScratch.resolvedDirX = avoidCorridor
+                  ? this.resolveFlankDirX(tx1, ty, halfW, halfH, resolvedDirX)
+                  : resolvedDirX;
                 this.resolvePosScratch.hadOverlap = false;
                 return this.resolvePosScratch;
               }
             }
             const tx2 = ringBaseX - gx1 * stepX;
-            if (!safeRect || (tx2 >= safeRect.minX && tx2 <= safeRect.maxX)) {
+            if (
+              (!safeRect || (tx2 >= safeRect.minX && tx2 <= safeRect.maxX)) &&
+              !(avoidCorridor && this.overlapsCorridor(tx2, ty, halfW, halfH))
+            ) {
               if (!this.hasPackedOverlapFast(tx2, ty)) {
                 this.resolvePosScratch.x = tx2;
                 this.resolvePosScratch.y = ty;
-                this.resolvePosScratch.resolvedDirX = resolvedDirX;
+                this.resolvePosScratch.resolvedDirX = avoidCorridor
+                  ? this.resolveFlankDirX(tx2, ty, halfW, halfH, resolvedDirX)
+                  : resolvedDirX;
                 this.resolvePosScratch.hadOverlap = false;
                 return this.resolvePosScratch;
               }
@@ -1318,12 +1560,14 @@ export class DamageNumberPool {
 
     // Fast Pass 1b (zero-GC): if coarse ring strides stepped over narrow open pockets
     // (common for wide aggregated crit/normal plates under Boss Warning bounds), scan
-    // safeRect on a bounded fine lattice (<= 11x15 probes) and pick the nearest overlap-free spot.
+    // safeRect on a bounded fine lattice (<= 11x15 probes, plus exact flank edges when
+    // corridor exclusion is active) and pick the nearest overlap-free spot.
     if (safeRect) {
       const spanX = safeRect.maxX - safeRect.minX;
       const spanY = safeRect.maxY - safeRect.minY;
       const cols = spanX > 1 ? Math.min(10, Math.max(2, Math.ceil(spanX / 22))) : 0;
       const rows = spanY > 1 ? Math.min(14, Math.max(2, Math.ceil(spanY / 24))) : 0;
+      const extraCols = avoidCorridor ? 2 : 0;
       let fineBestX = ringBaseX;
       let fineBestY = ringBaseY;
       let fineBestDistSq = Number.POSITIVE_INFINITY;
@@ -1335,9 +1579,25 @@ export class DamageNumberPool {
         if (ddySq >= fineBestDistSq) {
           continue;
         }
-        for (let cx = 0; cx <= cols; cx += 1) {
-          const tx =
-            cols === 0 ? safeRect.minX : cx === cols ? safeRect.maxX : safeRect.minX + (spanX * cx) / cols;
+        for (let cx = 0; cx <= cols + extraCols; cx += 1) {
+          let tx: number;
+          if (cx <= cols) {
+            tx =
+              cols === 0 ? safeRect.minX : cx === cols ? safeRect.maxX : safeRect.minX + (spanX * cx) / cols;
+          } else if (cx === cols + 1) {
+            if (!leftFlankOk) {
+              continue;
+            }
+            tx = leftFlankEdge;
+          } else {
+            if (!rightFlankOk) {
+              continue;
+            }
+            tx = rightFlankEdge;
+          }
+          if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
+            continue;
+          }
           const ddx = tx - ringBaseX;
           const distSq = ddx * ddx + ddySq;
           if (distSq < fineBestDistSq && !this.hasPackedOverlapFast(tx, ty)) {
@@ -1350,13 +1610,62 @@ export class DamageNumberPool {
       if (fineBestDistSq < Number.POSITIVE_INFINITY) {
         this.resolvePosScratch.x = fineBestX;
         this.resolvePosScratch.y = fineBestY;
+        this.resolvePosScratch.resolvedDirX = avoidCorridor
+          ? this.resolveFlankDirX(fineBestX, fineBestY, halfW, halfH, resolvedDirX)
+          : resolvedDirX;
+        this.resolvePosScratch.hadOverlap = false;
+        return this.resolvePosScratch;
+      }
+    }
+
+    // Rare Fallback Pass 2 (only when flanks or entire safe zone is saturated):
+    // First relax corridor exclusion so saturated flanks never force overlapping popups!
+    if (avoidCorridor) {
+      if (safeRect) {
+        const spanX = safeRect.maxX - safeRect.minX;
+        const spanY = safeRect.maxY - safeRect.minY;
+        const cols = spanX > 1 ? Math.min(10, Math.max(2, Math.ceil(spanX / 22))) : 0;
+        const rows = spanY > 1 ? Math.min(14, Math.max(2, Math.ceil(spanY / 24))) : 0;
+        let relaxBestX = origAnchorX;
+        let relaxBestY = anchorY;
+        let relaxBestDistSq = Number.POSITIVE_INFINITY;
+        for (let ry = 0; ry <= rows; ry += 1) {
+          const ty =
+            rows === 0 ? safeRect.minY : ry === rows ? safeRect.maxY : safeRect.minY + (spanY * ry) / rows;
+          const ddy = ty - anchorY;
+          const ddySq = ddy * ddy;
+          if (ddySq >= relaxBestDistSq) {
+            continue;
+          }
+          for (let cx = 0; cx <= cols; cx += 1) {
+            const tx =
+              cols === 0 ? safeRect.minX : cx === cols ? safeRect.maxX : safeRect.minX + (spanX * cx) / cols;
+            const ddx = tx - origAnchorX;
+            const distSq = ddx * ddx + ddySq;
+            if (distSq < relaxBestDistSq && !this.hasPackedOverlapFast(tx, ty)) {
+              relaxBestDistSq = distSq;
+              relaxBestX = tx;
+              relaxBestY = ty;
+            }
+          }
+        }
+        if (relaxBestDistSq < Number.POSITIVE_INFINITY) {
+          this.resolvePosScratch.x = relaxBestX;
+          this.resolvePosScratch.y = relaxBestY;
+          this.resolvePosScratch.resolvedDirX = resolvedDirX;
+          this.resolvePosScratch.hadOverlap = false;
+          return this.resolvePosScratch;
+        }
+      } else if (!this.hasPackedOverlapFast(origAnchorX, anchorY)) {
+        this.resolvePosScratch.x = origAnchorX;
+        this.resolvePosScratch.y = anchorY;
         this.resolvePosScratch.resolvedDirX = resolvedDirX;
         this.resolvePosScratch.hadOverlap = false;
         return this.resolvePosScratch;
       }
     }
 
-    // Rare Fallback Pass 2 (only when entire safe zone is saturated): pick highest-clearance position
+    // Rare Fallback Pass 2b (entire road saturated): pick highest-clearance position
     const evalScratch = this.placementScratch;
     this.evaluatePackedPlacement(initialX, initialY, Number.NEGATIVE_INFINITY, evalScratch);
     let fallbackX = initialX;
@@ -1697,6 +2006,7 @@ export class DamageNumberPool {
     slot.hasBoundsOverride = hasBoundsOverride;
     slot.overrideBounds = hasBoundsOverride ? effectiveBounds : null;
     this.relocBackoffFrames[slotIndex] = 0;
+    this.corridorBackoffFrames[slotIndex] = 0;
 
     if (safeRevealDelayMs <= 0 && pos.hadOverlap) {
       this.collisionsDirty = true;
@@ -1711,7 +2021,8 @@ export class DamageNumberPool {
   ): void {
     let changedRevealed = false;
 
-    for (const slot of this.slots) {
+    for (let slotIdx = 0; slotIdx < this.slots.length; slotIdx += 1) {
+      const slot = this.slots[slotIdx]!;
       if (!slot.active || slot.targetId === null) {
         continue;
       }
@@ -1752,6 +2063,7 @@ export class DamageNumberPool {
       }
 
       if (!isPending) {
+        this.corridorBackoffFrames[slotIdx] = 0;
         changedRevealed = true;
       }
     }
@@ -1939,12 +2251,332 @@ export class DamageNumberPool {
     return false;
   }
 
+  private tryRelocateSlotOutOfCorridor(
+    activeLen: number,
+    slotOrderIdx: number,
+    minX: number,
+    minY: number,
+  ): boolean {
+    const activeIndices = this.activeIndicesScratch;
+    const m = this.slots[activeIndices[slotOrderIdx]!]!;
+    const halfW = m.boxWidth * 0.5;
+    const halfH = m.boxHeight * 0.5;
+    if (!this.overlapsCorridor(m.x, m.y, halfW, halfH)) {
+      return false;
+    }
+    const hasRect = this.colHasRect[slotOrderIdx] === 1;
+    const rMinX = hasRect ? this.colMinX[slotOrderIdx]! : Number.NEGATIVE_INFINITY;
+    const rMaxX = hasRect ? this.colMaxX[slotOrderIdx]! : Number.POSITIVE_INFINITY;
+    const rMinY = hasRect ? this.colMinY[slotOrderIdx]! : Number.NEGATIVE_INFINITY;
+    const rMaxY = hasRect ? this.colMaxY[slotOrderIdx]! : Number.POSITIVE_INFINITY;
+    if (!this.canFitOutsideCorridor(halfW, rMinX, rMaxX)) {
+      return false;
+    }
+
+    const origX = m.x;
+    const origY = m.y;
+
+    // 1. If popup center is below corridorMaxY (e.g. spawned below corridor and its top edge merely
+    //    grazed corridorMaxY late in its rise), hold cleanly below corridorMaxY without jumping sideways.
+    if (Number.isFinite(this.corridorMaxY) && origY >= this.corridorMaxY - 2) {
+      const floorY = this.corridorMaxY + halfH + 0.5;
+      const dyFloor = floorY - origY;
+      if (
+        floorY <= rMaxY &&
+        dyFloor * dyFloor <= MAX_CORRIDOR_EVICT_DIST_SQ &&
+        !this.overlapsOtherRevealed(activeLen, slotOrderIdx, origX, floorY, m.boxWidth, m.boxHeight, minX, minY)
+      ) {
+        m.sepOffsetY += dyFloor;
+        m.y = floorY;
+        return true;
+      }
+    }
+
+    // 2. Route cleanly onto nearest open flank within MAX_CORRIDOR_EVICT_DIST (zero heap allocations)
+    const leftEdge = this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX;
+    const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
+    const leftOk = rMinX <= leftEdge;
+    const rightOk = rightEdge <= rMaxX;
+    const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+    let primIsLeft: boolean;
+    if (leftOk && !rightOk) {
+      primIsLeft = true;
+    } else if (rightOk && !leftOk) {
+      primIsLeft = false;
+    } else if (origX < corridorMidX - 1e-4) {
+      primIsLeft = true;
+    } else if (origX > corridorMidX + 1e-4) {
+      primIsLeft = false;
+    } else {
+      primIsLeft = (m.id & 1) === 0;
+    }
+
+    const primEdge = primIsLeft ? leftEdge : rightEdge;
+    const primOuter = primIsLeft
+      ? hasRect
+        ? rMinX
+        : leftEdge - 40
+      : hasRect
+        ? rMaxX
+        : rightEdge + 40;
+    const altOk = primIsLeft ? rightOk : leftOk;
+    const altEdge = primIsLeft ? rightEdge : leftEdge;
+    const altOuter = primIsLeft
+      ? hasRect
+        ? rMaxX
+        : rightEdge + 40
+      : hasRect
+        ? rMinX
+        : leftEdge - 40;
+
+    let cxCount = 0;
+    let cx0 = 0;
+    let cx1 = 0;
+    let cx2 = 0;
+    let cx3 = 0;
+
+    const primEdgeDx = primEdge - origX;
+    const primEdgeInRange = primEdgeDx * primEdgeDx <= MAX_CORRIDOR_EVICT_DIST_SQ;
+    if (primEdgeInRange) {
+      cx0 = primEdge;
+      cxCount = 1;
+    }
+    if (Math.abs(primOuter - primEdge) > 4) {
+      const d = primOuter - origX;
+      if (d * d <= MAX_CORRIDOR_EVICT_DIST_SQ) {
+        if (cxCount === 0) cx0 = primOuter;
+        else cx1 = primOuter;
+        cxCount += 1;
+      }
+    }
+    if (altOk) {
+      const dAlt = altEdge - origX;
+      if (dAlt * dAlt <= MAX_CORRIDOR_EVICT_DIST_SQ) {
+        if (cxCount === 0) cx0 = altEdge;
+        else if (cxCount === 1) cx1 = altEdge;
+        else cx2 = altEdge;
+        cxCount += 1;
+      }
+      if (Math.abs(altOuter - altEdge) > 4) {
+        const dAltOut = altOuter - origX;
+        if (dAltOut * dAltOut <= MAX_CORRIDOR_EVICT_DIST_SQ) {
+          if (cxCount === 0) cx0 = altOuter;
+          else if (cxCount === 1) cx1 = altOuter;
+          else if (cxCount === 2) cx2 = altOuter;
+          else cx3 = altOuter;
+          cxCount += 1;
+        }
+      }
+    }
+
+    if (cxCount === 0) {
+      return false;
+    }
+
+    // Fast path: direct horizontal projection onto primary flank edge at same Y (1 overlap check)
+    const clampedOrigY = hasRect ? clamp(origY, rMinY, rMaxY) : origY;
+    let primFastTested = false;
+    if (primEdgeInRange) {
+      const fastDy = clampedOrigY - origY;
+      if (
+        primEdgeDx * primEdgeDx + fastDy * fastDy <= MAX_CORRIDOR_EVICT_DIST_SQ &&
+        !this.overlapsCorridor(primEdge, clampedOrigY, halfW, halfH)
+      ) {
+        primFastTested = true;
+        if (
+          !this.overlapsOtherRevealed(
+            activeLen,
+            slotOrderIdx,
+            primEdge,
+            clampedOrigY,
+            m.boxWidth,
+            m.boxHeight,
+            minX,
+            minY,
+          )
+        ) {
+          m.sepOffsetX += primEdge - origX;
+          m.sepOffsetY += clampedOrigY - origY;
+          m.x = primEdge;
+          m.y = clampedOrigY;
+          this.alignDriftAwayFromCorridor(m);
+          return true;
+        }
+      }
+    }
+
+    // Bounded local vertical band around origY strictly within MAX_CORRIDOR_EVICT_DIST_SQ,
+    // deduplicating clamped rMinY / rMaxY rows and skipping the already-tested fast-path point.
+    const stepY = Math.max(minY, Math.ceil(m.boxHeight + OVERLAP_GAP_Y));
+    let bestX = origX;
+    let bestY = origY;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    let testedMinY = hasRect && clampedOrigY <= rMinY + 1e-4;
+    let testedMaxY = hasRect && clampedOrigY >= rMaxY - 1e-4;
+
+    for (let yi = 0; yi < 7; yi += 1) {
+      let ty: number;
+      if (yi === 0) {
+        ty = clampedOrigY;
+      } else {
+        const mag = ((yi + 1) >> 1) * stepY;
+        const rawTy = (yi & 1) === 1 ? origY - mag : origY + mag;
+        if (hasRect) {
+          if (rawTy <= rMinY + 1e-4) {
+            if (testedMinY) {
+              continue;
+            }
+            testedMinY = true;
+            ty = rMinY;
+          } else if (rawTy >= rMaxY - 1e-4) {
+            if (testedMaxY) {
+              continue;
+            }
+            testedMaxY = true;
+            ty = rMaxY;
+          } else {
+            ty = rawTy;
+          }
+        } else {
+          ty = rawTy;
+        }
+      }
+      const ddy = ty - origY;
+      const ddySq = ddy * ddy;
+      if (ddySq > MAX_CORRIDOR_EVICT_DIST_SQ || ddySq >= bestDistSq) {
+        continue;
+      }
+      for (let ci = 0; ci < cxCount; ci += 1) {
+        if (yi === 0 && ci === 0 && primFastTested) {
+          continue;
+        }
+        const tx = ci === 0 ? cx0 : ci === 1 ? cx1 : ci === 2 ? cx2 : cx3;
+        const ddx = tx - origX;
+        const distSq = ddx * ddx + ddySq;
+        if (distSq > MAX_CORRIDOR_EVICT_DIST_SQ || distSq >= bestDistSq) {
+          continue;
+        }
+        if (this.overlapsCorridor(tx, ty, halfW, halfH)) {
+          continue;
+        }
+        if (
+          !this.overlapsOtherRevealed(
+            activeLen,
+            slotOrderIdx,
+            tx,
+            ty,
+            m.boxWidth,
+            m.boxHeight,
+            minX,
+            minY,
+          )
+        ) {
+          bestDistSq = distSq;
+          bestX = tx;
+          bestY = ty;
+        }
+      }
+    }
+
+    if (bestDistSq < Number.POSITIVE_INFINITY) {
+      m.sepOffsetX += bestX - origX;
+      m.sepOffsetY += bestY - origY;
+      m.x = bestX;
+      m.y = bestY;
+      this.alignDriftAwayFromCorridor(m);
+      return true;
+    }
+    return false;
+  }
+
+  private hasAnyRevealedOverlap(activeLen: number, minX: number, minY: number): boolean {
+    const activeIndices = this.activeIndicesScratch;
+    for (let ai = 0; ai < activeLen; ai += 1) {
+      const a = this.slots[activeIndices[ai]!]!;
+      const aBoxW = a.boxWidth;
+      const aBoxH = a.boxHeight;
+      for (let bi = ai + 1; bi < activeLen; bi += 1) {
+        const b = this.slots[activeIndices[bi]!]!;
+        const rawReqX = (aBoxW + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
+        const reqX = minX > rawReqX ? minX : rawReqX;
+        const dx = b.x - a.x;
+        if ((dx < 0 ? -dx : dx) >= reqX - 1e-4) {
+          continue;
+        }
+        const rawReqY = (aBoxH + b.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+        const reqY = minY > rawReqY ? minY : rawReqY;
+        const dy = b.y - a.y;
+        if ((dy < 0 ? -dy : dy) < reqY - 1e-4) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private applyCorridorBoundsToRect(
+    slot: DamageNumberSlot,
+    hasBaseRect: boolean,
+    baseMinX: number,
+    baseMaxX: number,
+    baseMinY: number,
+    baseMaxY: number,
+    out: MutableSafeRect,
+  ): SafeRect | null {
+    const halfW = slot.boxWidth * 0.5;
+    const halfH = slot.boxHeight * 0.5;
+    const effMinX = hasBaseRect ? baseMinX : Number.NEGATIVE_INFINITY;
+    const effMaxX = hasBaseRect ? baseMaxX : Number.POSITIVE_INFINITY;
+    const effMinY = hasBaseRect ? baseMinY : Number.NEGATIVE_INFINITY;
+    const effMaxY = hasBaseRect ? baseMaxY : Number.POSITIVE_INFINITY;
+
+    let minX = effMinX;
+    let maxX = effMaxX;
+    let minY = effMinY;
+    const maxY = effMaxY;
+    let constrained = hasBaseRect;
+
+    if (this.corridorActive && this.canFitOutsideCorridor(halfW, effMinX, effMaxX)) {
+      if (slot.y - halfH < this.corridorMaxY) {
+        const leftEdge = this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX;
+        const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
+        if (slot.x + halfW <= this.corridorMinX + 1e-4 && effMinX <= leftEdge) {
+          maxX = leftEdge < maxX ? leftEdge : maxX;
+          constrained = true;
+        } else if (slot.x - halfW >= this.corridorMaxX - 1e-4 && rightEdge <= effMaxX) {
+          minX = rightEdge > minX ? rightEdge : minX;
+          constrained = true;
+        }
+      } else if (
+        Number.isFinite(this.corridorMaxY) &&
+        slot.x + halfW > this.corridorMinX &&
+        slot.x - halfW < this.corridorMaxX
+      ) {
+        const floorY = this.corridorMaxY + halfH;
+        if (floorY <= effMaxY) {
+          minY = floorY > minY ? floorY : minY;
+          constrained = true;
+        }
+      }
+    }
+
+    if (!constrained) {
+      return null;
+    }
+    out.minX = minX;
+    out.maxX = maxX;
+    out.minY = minY;
+    out.maxY = maxY;
+    return out;
+  }
+
   private tryRelocateOverlappingSlot(
     activeLen: number,
     slotOrderIdx: number,
     blockerOrderIdx: number,
     minX: number,
     minY: number,
+    respectCorridor = false,
   ): boolean {
     const activeIndices = this.activeIndicesScratch;
     const m = this.slots[activeIndices[slotOrderIdx]!]!;
@@ -1958,6 +2590,18 @@ export class DamageNumberPool {
     const spanY = Math.max(0, rMaxY - rMinY);
     const origX = m.x;
     const origY = m.y;
+    const frameOrigX = this.colStartX[slotOrderIdx]!;
+    const frameOrigY = this.colStartY[slotOrderIdx]!;
+    const halfW = m.boxWidth * 0.5;
+    const halfH = m.boxHeight * 0.5;
+    const avoidCorridor =
+      respectCorridor &&
+      this.corridorActive &&
+      this.canFitOutsideCorridor(
+        halfW,
+        hasRect ? rMinX : Number.NEGATIVE_INFINITY,
+        hasRect ? rMaxX : Number.POSITIVE_INFINITY,
+      );
 
     let bestX = origX;
     let bestY = origY;
@@ -1965,10 +2609,10 @@ export class DamageNumberPool {
     // 1. Direct neighbor-edge escapes around the blocker (cardinal, vertical-under/over blocker, and diagonals)
     const bReqX = Math.max(minX, (m.boxWidth + blocker.boxWidth) * 0.5 + OVERLAP_GAP_X) + 0.5;
     const bReqY = Math.max(minY, (m.boxHeight + blocker.boxHeight) * 0.5 + OVERLAP_GAP_Y) + 0.5;
-    // Hard local radius cap preserves single-frame jump <= 145px ([R22-6]) for standard popups
-    // (bReqX <= 134 -> maxRelocDist === 142) while letting ultra-wide aggregated crit/normal plates
-    // (e.g. 1803×46 with bReqX > 134) step cleanly past wide blockers without across-road teleports.
-    const maxRelocDist = bReqX > 134 ? Math.min(240, Math.max(142, Math.ceil(bReqX + 28))) : 142;
+    // Hard local radius cap preserves single-frame jump <= 145px ([R22-6]) including ~4px rise for
+    // standard popups (bReqX <= 134 -> maxRelocDist === 140) while letting ultra-wide aggregated
+    // crit/normal plates (e.g. 1803×46 with bReqX > 134) step cleanly past wide blockers.
+    const maxRelocDist = bReqX > 134 ? Math.min(240, Math.max(142, Math.ceil(bReqX + 28))) : 140;
     const maxRelocDistSq = maxRelocDist * maxRelocDist;
     // 1. Direct neighbor-edge escapes around the blocker (cardinal, vertical-under/over blocker,
     //    diagonals, half-step vertical nudges for narrow pockets, and road-wall hugs within maxRelocDist)
@@ -1993,16 +2637,23 @@ export class DamageNumberPool {
       }
       const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
       const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
-      const ddx = tx - origX;
-      const ddy = ty - origY;
-      const distSq = ddx * ddx + ddy * ddy;
+      if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
+        continue;
+      }
+      const cdx = tx - origX;
+      const cdy = ty - origY;
+      if (cdx * cdx + cdy * cdy <= 1e-4) {
+        continue;
+      }
+      const fdx = tx - frameOrigX;
+      const fdy = ty - frameOrigY;
+      const frameDistSq = fdx * fdx + fdy * fdy;
       if (
-        distSq > 1e-4 &&
-        distSq <= maxRelocDistSq &&
-        distSq < bestDistSq &&
+        frameDistSq <= maxRelocDistSq &&
+        frameDistSq < bestDistSq &&
         !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
       ) {
-        bestDistSq = distSq;
+        bestDistSq = frameDistSq;
         bestX = tx;
         bestY = ty;
       }
@@ -2010,7 +2661,7 @@ export class DamageNumberPool {
 
     if (bestDistSq === Number.POSITIVE_INFINITY) {
       // 2. Bounded local expanding ring grid scan scaled to max(self, blocker) box so normals/crits
-      //    can step cleanly past wide 105-154x77 crit plates within maxRelocDistSq <= 142px.
+      //    can step cleanly past wide 105-154x77 crit plates within maxRelocDistSq <= 140px.
       const refW = m.boxWidth > blocker.boxWidth ? m.boxWidth : blocker.boxWidth;
       const refH = m.boxHeight > blocker.boxHeight ? m.boxHeight : blocker.boxHeight;
       const stepXUpper = bReqX > 142 ? Math.ceil(maxRelocDist / 3) : 46;
@@ -2033,11 +2684,13 @@ export class DamageNumberPool {
             continue;
           }
           const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
-          const ddy = ty - origY;
-          const ddySq = ddy * ddy;
-          if (ddySq > maxRelocDistSq) {
+          const fdy = ty - frameOrigY;
+          const fdySq = fdy * fdy;
+          if (fdySq > maxRelocDistSq) {
             continue;
           }
+          const cdy = ty - origY;
+          const cdySq = cdy * cdy;
           for (let gx = -ring; gx <= ring; gx += 1) {
             if (gx !== -ring && gx !== ring && gy !== -ring && gy !== ring) {
               continue;
@@ -2047,15 +2700,21 @@ export class DamageNumberPool {
               continue;
             }
             const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
-            const ddx = tx - origX;
-            const distSq = ddx * ddx + ddySq;
+            if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
+              continue;
+            }
+            const cdx = tx - origX;
+            if (cdx * cdx + cdySq <= 1e-4) {
+              continue;
+            }
+            const fdx = tx - frameOrigX;
+            const frameDistSq = fdx * fdx + fdySq;
             if (
-              distSq > 1e-4 &&
-              distSq <= maxRelocDistSq &&
-              distSq < bestDistSq &&
+              frameDistSq <= maxRelocDistSq &&
+              frameDistSq < bestDistSq &&
               !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
             ) {
-              bestDistSq = distSq;
+              bestDistSq = frameDistSq;
               bestX = tx;
               bestY = ty;
             }
@@ -2067,87 +2726,114 @@ export class DamageNumberPool {
       }
     }
 
+    // 3. When corridor exclusion is active and the current flank is full, probe opposite flank
+    //    strictly within maxRelocDistSq so wide corridors never trigger cross-road teleports ([R22-6]).
+    if (bestDistSq === Number.POSITIVE_INFINITY && avoidCorridor) {
+      const corridorMidX = (this.corridorMinX + this.corridorMaxX) * 0.5;
+      const leftEdge = this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX;
+      const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
+      const oppX = origX < corridorMidX ? rightEdge : leftEdge;
+      const oppFits = origX < corridorMidX ? (!hasRect || oppX <= rMaxX) : (!hasRect || rMinX <= oppX);
+      if (oppFits) {
+        const oppDx = oppX - frameOrigX;
+        const oppDxSq = oppDx * oppDx;
+        if (oppDxSq <= maxRelocDistSq) {
+          const oppStepY = Math.max(minY, Math.ceil(m.boxHeight + OVERLAP_GAP_Y));
+          for (let oi = 0; oi < 5; oi += 1) {
+            let rawTy: number;
+            switch (oi) {
+              case 0: rawTy = origY; break;
+              case 1: rawTy = origY - oppStepY; break;
+              case 2: rawTy = origY + oppStepY; break;
+              case 3: rawTy = origY - oppStepY * 2; break;
+              default: rawTy = origY + oppStepY * 2; break;
+            }
+            const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
+            if (this.overlapsCorridor(oppX, ty, halfW, halfH)) {
+              continue;
+            }
+            const fdy = ty - frameOrigY;
+            const frameDistSq = oppDxSq + fdy * fdy;
+            if (frameDistSq > maxRelocDistSq || frameDistSq >= bestDistSq) {
+              continue;
+            }
+            const cdx = oppX - origX;
+            const cdy = ty - origY;
+            if (cdx * cdx + cdy * cdy <= 1e-4) {
+              continue;
+            }
+            if (
+              !this.overlapsOtherRevealed(activeLen, slotOrderIdx, oppX, ty, m.boxWidth, m.boxHeight, minX, minY)
+            ) {
+              bestDistSq = frameDistSq;
+              bestX = oppX;
+              bestY = ty;
+            }
+          }
+        }
+      }
+    }
+
     if (bestDistSq < Number.POSITIVE_INFINITY) {
       m.sepOffsetX += bestX - origX;
       m.sepOffsetY += bestY - origY;
       m.x = bestX;
       m.y = bestY;
+      if (avoidCorridor) {
+        this.alignDriftAwayFromCorridor(m);
+      }
       return true;
     }
     return false;
   }
 
-  private resolveActiveCollisions(): void {
+  private runPostPassRelocation(
+    activeLen: number,
+    minX: number,
+    minY: number,
+    respectCorridor: boolean,
+    recordBackoff: boolean,
+    maxTotalAttempts: number,
+    maxTotalFailed: number,
+  ): void {
     const activeIndices = this.activeIndicesScratch;
-    activeIndices.length = 0;
-    for (let i = 0; i < this.slots.length; i += 1) {
-      const slot = this.slots[i];
-      if (slot && slot.active && slot.revealDelayMs <= 0) {
-        activeIndices.push(i);
-      }
-    }
-    const activeLen = activeIndices.length;
-    if (activeLen < 2) {
-      return;
-    }
-
-    // Precompute per-slot flight bounds once across all separation passes
-    const colMinX = this.colMinX;
-    const colMaxX = this.colMaxX;
-    const colMinY = this.colMinY;
-    const colMaxY = this.colMaxY;
-    const colHasRect = this.colHasRect;
-    const scratchA = this.flightRectScratchA;
-
-    for (let k = 0; k < activeLen; k += 1) {
-      const slot = this.slots[activeIndices[k]!]!;
-      const rect = this.fillSlotFlightRect(slot, scratchA);
-      if (rect !== null) {
-        colHasRect[k] = 1;
-        colMinX[k] = rect.minX;
-        colMaxX[k] = rect.maxX;
-        colMinY[k] = rect.minY;
-        colMaxY[k] = rect.maxY;
-      } else {
-        colHasRect[k] = 0;
-      }
-    }
-
-    const minX = this.config.minSpacingX;
-    const minY = this.config.minSpacingY;
-
-    this.runPairwiseSeparation(activeLen, minX, minY, 32);
-
-    // Targeted zero-GC post-pass relocation: bounded per-frame budget + failedRelocMask +
-    // cross-frame relocBackoffFrames prevent both O(N^3) blowup and repeat-frame wasted scans.
     const failedMask = this.failedRelocMask;
     const backoff = this.relocBackoffFrames;
+    const corridorBackoff = this.corridorBackoffFrames;
     failedMask.fill(0, 0, activeLen);
-    let relocAttempts = 0;
-    let failedAttempts = 0;
-    const maxRelocAttempts = 32;
-    const maxFailedRelocAttempts = 14;
     for (
       let relocPass = 0;
-      relocPass < 32 && relocAttempts < maxRelocAttempts && failedAttempts < maxFailedRelocAttempts;
+      relocPass < 32 &&
+      this.relocAttemptsUsed < maxTotalAttempts &&
+      this.relocFailedUsed < maxTotalFailed;
       relocPass += 1
     ) {
       let relocatedAny = false;
       for (
         let ai = activeLen - 1;
-        ai >= 1 && relocAttempts < maxRelocAttempts && failedAttempts < maxFailedRelocAttempts;
+        ai >= 1 &&
+        this.relocAttemptsUsed < maxTotalAttempts &&
+        this.relocFailedUsed < maxTotalFailed;
         ai -= 1
       ) {
         const aSlotIdx = activeIndices[ai]!;
         const a = this.slots[aSlotIdx]!;
         for (
           let bi = ai - 1;
-          bi >= 0 && relocAttempts < maxRelocAttempts && failedAttempts < maxFailedRelocAttempts;
+          bi >= 0 &&
+          this.relocAttemptsUsed < maxTotalAttempts &&
+          this.relocFailedUsed < maxTotalFailed;
           bi -= 1
         ) {
           const bSlotIdx = activeIndices[bi]!;
-          const aSkipped = failedMask[ai] === 1 || backoff[aSlotIdx]! > 0;
-          const bSkipped = failedMask[bi] === 1 || backoff[bSlotIdx]! > 0;
+          const aSkipped =
+            failedMask[ai] === 1 ||
+            backoff[aSlotIdx]! > 0 ||
+            (respectCorridor && corridorBackoff[aSlotIdx]! > 0);
+          const bSkipped =
+            failedMask[bi] === 1 ||
+            backoff[bSlotIdx]! > 0 ||
+            (respectCorridor && corridorBackoff[bSlotIdx]! > 0);
           if (aSkipped && bSkipped) {
             continue;
           }
@@ -2172,37 +2858,70 @@ export class DamageNumberPool {
           if (
             failedMask[firstK] === 0 &&
             backoff[firstSlotIdx] === 0 &&
-            relocAttempts < maxRelocAttempts &&
-            failedAttempts < maxFailedRelocAttempts
+            (!respectCorridor || corridorBackoff[firstSlotIdx] === 0) &&
+            this.relocAttemptsUsed < maxTotalAttempts &&
+            this.relocFailedUsed < maxTotalFailed
           ) {
-            relocAttempts += 1;
-            moved = this.tryRelocateOverlappingSlot(activeLen, firstK, secondK, minX, minY);
+            this.relocAttemptsUsed += 1;
+            moved = this.tryRelocateOverlappingSlot(
+              activeLen,
+              firstK,
+              secondK,
+              minX,
+              minY,
+              respectCorridor,
+            );
             if (!moved) {
               failedMask[firstK] = 1;
-              backoff[firstSlotIdx] = 6;
-              failedAttempts += 1;
+              if (recordBackoff) {
+                backoff[firstSlotIdx] = 6;
+                if (this.corridorActive) {
+                  corridorBackoff[firstSlotIdx] = 12;
+                }
+              } else if (respectCorridor) {
+                corridorBackoff[firstSlotIdx] = 12;
+              }
+              this.relocFailedUsed += 1;
             }
           }
           if (
             !moved &&
             failedMask[secondK] === 0 &&
             backoff[secondSlotIdx] === 0 &&
-            relocAttempts < maxRelocAttempts &&
-            failedAttempts < maxFailedRelocAttempts
+            (!respectCorridor || corridorBackoff[secondSlotIdx] === 0) &&
+            this.relocAttemptsUsed < maxTotalAttempts &&
+            this.relocFailedUsed < maxTotalFailed
           ) {
-            relocAttempts += 1;
-            moved = this.tryRelocateOverlappingSlot(activeLen, secondK, firstK, minX, minY);
+            this.relocAttemptsUsed += 1;
+            moved = this.tryRelocateOverlappingSlot(
+              activeLen,
+              secondK,
+              firstK,
+              minX,
+              minY,
+              respectCorridor,
+            );
             if (!moved) {
               failedMask[secondK] = 1;
-              backoff[secondSlotIdx] = 6;
-              failedAttempts += 1;
+              if (recordBackoff) {
+                backoff[secondSlotIdx] = 6;
+                if (this.corridorActive) {
+                  corridorBackoff[secondSlotIdx] = 12;
+                }
+              } else if (respectCorridor) {
+                corridorBackoff[secondSlotIdx] = 12;
+              }
+              this.relocFailedUsed += 1;
             }
           }
           if (moved) {
             // A slot moved, freeing local space: settle pairwise ripples and allow retried slots to resolve
-            this.runPairwiseSeparation(activeLen, minX, minY, 24);
+            this.runPairwiseSeparation(activeLen, minX, minY, 24, respectCorridor);
             failedMask.fill(0, 0, activeLen);
             backoff.fill(0);
+            if (respectCorridor) {
+              corridorBackoff.fill(0);
+            }
             relocatedAny = true;
             break;
           }
@@ -2217,11 +2936,135 @@ export class DamageNumberPool {
     }
   }
 
+  private resolveActiveCollisions(): void {
+    const activeIndices = this.activeIndicesScratch;
+    activeIndices.length = 0;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (slot && slot.active && slot.revealDelayMs <= 0) {
+        activeIndices.push(i);
+      }
+    }
+    const activeLen = activeIndices.length;
+    if (activeLen === 0 || (activeLen < 2 && !this.corridorActive)) {
+      return;
+    }
+
+    // Precompute per-slot flight bounds & frame-start coords once across all separation passes
+    const colMinX = this.colMinX;
+    const colMaxX = this.colMaxX;
+    const colMinY = this.colMinY;
+    const colMaxY = this.colMaxY;
+    const colStartX = this.colStartX;
+    const colStartY = this.colStartY;
+    const colHasRect = this.colHasRect;
+    const scratchA = this.flightRectScratchA;
+    let anyCanFitOutsideCorridor = false;
+
+    for (let k = 0; k < activeLen; k += 1) {
+      const slot = this.slots[activeIndices[k]!]!;
+      colStartX[k] = slot.x;
+      colStartY[k] = slot.y;
+      const rect = this.fillSlotFlightRect(slot, scratchA);
+      if (rect !== null) {
+        colHasRect[k] = 1;
+        colMinX[k] = rect.minX;
+        colMaxX[k] = rect.maxX;
+        colMinY[k] = rect.minY;
+        colMaxY[k] = rect.maxY;
+        if (
+          this.corridorActive &&
+          !anyCanFitOutsideCorridor &&
+          this.canFitOutsideCorridor(slot.boxWidth * 0.5, rect.minX, rect.maxX)
+        ) {
+          anyCanFitOutsideCorridor = true;
+        }
+      } else {
+        colHasRect[k] = 0;
+        if (
+          this.corridorActive &&
+          !anyCanFitOutsideCorridor &&
+          this.canFitOutsideCorridor(
+            slot.boxWidth * 0.5,
+            Number.NEGATIVE_INFINITY,
+            Number.POSITIVE_INFINITY,
+          )
+        ) {
+          anyCanFitOutsideCorridor = true;
+        }
+      }
+    }
+
+    const minX = this.config.minSpacingX;
+    const minY = this.config.minSpacingY;
+    const useCorridor = this.corridorActive && anyCanFitOutsideCorridor;
+
+    this.relocAttemptsUsed = 0;
+    this.relocFailedUsed = 0;
+
+    if (!useCorridor) {
+      if (activeLen < 2) {
+        return;
+      }
+      this.runPairwiseSeparation(activeLen, minX, minY, 32, false);
+      // Targeted zero-GC post-pass relocation: bounded per-frame budget + failedRelocMask +
+      // cross-frame relocBackoffFrames prevent both O(N^3) blowup and repeat-frame wasted scans.
+      this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14);
+      return;
+    }
+
+    // Evict active slots currently overlapping the corridor onto nearby flanks, gated by
+    // cross-frame corridorBackoffFrames and a per-frame failed-eviction cap ([R22-6]).
+    const corridorBackoff = this.corridorBackoffFrames;
+    let corridorEvictFails = 0;
+    const maxCorridorEvictFails = 6;
+    for (let k = 0; k < activeLen && corridorEvictFails < maxCorridorEvictFails; k += 1) {
+      const slotIdx = activeIndices[k]!;
+      if (corridorBackoff[slotIdx]! > 0) {
+        continue;
+      }
+      const slot = this.slots[slotIdx]!;
+      const halfW = slot.boxWidth * 0.5;
+      const halfH = slot.boxHeight * 0.5;
+      if (!this.overlapsCorridor(slot.x, slot.y, halfW, halfH)) {
+        continue;
+      }
+      const hasRect = colHasRect[k] === 1;
+      const rMinX = hasRect ? colMinX[k]! : Number.NEGATIVE_INFINITY;
+      const rMaxX = hasRect ? colMaxX[k]! : Number.POSITIVE_INFINITY;
+      if (!this.canFitOutsideCorridor(halfW, rMinX, rMaxX)) {
+        continue;
+      }
+      if (!this.tryRelocateSlotOutOfCorridor(activeLen, k, minX, minY)) {
+        corridorBackoff[slotIdx] = 8;
+        corridorEvictFails += 1;
+      }
+    }
+    if (activeLen < 2) {
+      return;
+    }
+
+    this.runPairwiseSeparation(activeLen, minX, minY, 32, true);
+
+    // Constrained post-pass shares the per-frame budget with the relaxed fallback below and
+    // records corridorBackoff (not relocBackoff) while still respecting cross-frame backoff.
+    this.runPostPassRelocation(activeLen, minX, minY, true, false, 18, 6);
+
+    // Saturation safety net: if both flanks are physically full and an overlap still remains,
+    // relax corridor walls so we never trade corridor aesthetics for overlapping numbers.
+    // Preserves relocBackoffFrames across frames ([R24-6a]) and shares the 14-failure frame cap.
+    if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+      this.runPairwiseSeparation(activeLen, minX, minY, 24, false);
+      this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14);
+    }
+  }
+
   private runPairwiseSeparation(
     activeLen: number,
     minX: number,
     minY: number,
     maxPasses: number,
+    respectCorridor = false,
   ): void {
     const activeIndices = this.activeIndicesScratch;
     const colMinX = this.colMinX;
@@ -2262,7 +3105,17 @@ export class DamageNumberPool {
           }
 
           let rectA: SafeRect | null = null;
-          if (colHasRect[ai] === 1) {
+          if (respectCorridor) {
+            rectA = this.applyCorridorBoundsToRect(
+              a,
+              colHasRect[ai] === 1,
+              colMinX[ai]!,
+              colMaxX[ai]!,
+              colMinY[ai]!,
+              colMaxY[ai]!,
+              scratchA,
+            );
+          } else if (colHasRect[ai] === 1) {
             scratchA.minX = colMinX[ai]!;
             scratchA.maxX = colMaxX[ai]!;
             scratchA.minY = colMinY[ai]!;
@@ -2270,7 +3123,17 @@ export class DamageNumberPool {
             rectA = scratchA;
           }
           let rectB: SafeRect | null = null;
-          if (colHasRect[bi] === 1) {
+          if (respectCorridor) {
+            rectB = this.applyCorridorBoundsToRect(
+              b,
+              colHasRect[bi] === 1,
+              colMinX[bi]!,
+              colMaxX[bi]!,
+              colMinY[bi]!,
+              colMaxY[bi]!,
+              scratchB,
+            );
+          } else if (colHasRect[bi] === 1) {
             scratchB.minX = colMinX[bi]!;
             scratchB.maxX = colMaxX[bi]!;
             scratchB.minY = colMinY[bi]!;
@@ -2354,6 +3217,7 @@ export class DamageNumberPool {
     let changed = false;
     let expiredAny = false;
     const backoff = this.relocBackoffFrames;
+    const corridorBackoff = this.corridorBackoffFrames;
 
     for (let slotIdx = 0; slotIdx < this.slots.length; slotIdx += 1) {
       const slot = this.slots[slotIdx]!;
@@ -2362,6 +3226,9 @@ export class DamageNumberPool {
       }
       if (backoff[slotIdx]! > 0) {
         backoff[slotIdx] = backoff[slotIdx]! - 1;
+      }
+      if (corridorBackoff[slotIdx]! > 0) {
+        corridorBackoff[slotIdx] = corridorBackoff[slotIdx]! - 1;
       }
 
       let activeDt = dt;
@@ -2389,6 +3256,7 @@ export class DamageNumberPool {
       if (slot.ageMs >= slot.lifetimeMs) {
         slot.active = false;
         backoff[slotIdx] = 0;
+        corridorBackoff[slotIdx] = 0;
         expiredAny = true;
         continue;
       }
@@ -2456,6 +3324,7 @@ export class DamageNumberPool {
 
     if (expiredAny) {
       backoff.fill(0);
+      corridorBackoff.fill(0);
     }
     if (changed) {
       this.collisionsDirty = true;
@@ -2591,6 +3460,11 @@ export class DamageNumberPool {
     return slashes ?? EMPTY_PENDING_SLASHES;
   }
 
+  /**
+   * Clears active popup slots and transient combo/collision state.
+   * Preserves geometry configuration (`roadBounds` and corridor exclusion) — call
+   * `clearCorridorExclusion()` explicitly to disable an active corridor exclusion zone.
+   */
   clear(): void {
     for (const slot of this.slots) {
       slot.active = false;
@@ -2599,6 +3473,7 @@ export class DamageNumberPool {
     }
     this.targetComboMap.clear();
     this.relocBackoffFrames.fill(0);
+    this.corridorBackoffFrames.fill(0);
     this.clockMs = 0;
     this.collisionsDirty = false;
     this.cachedSnapshot = [];
