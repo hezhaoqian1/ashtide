@@ -201,7 +201,7 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
  * Endgame high-tempo skill check combining charge-interrupt burst and heat discipline:
  *   Phase 1 (锋牙突进): rapid lunge_surge charges with cinder-dart flankers; hit 6% maxHp burst during telegraph to interrupt, stagger 0.85s, and shove back 95u.
  *   Phase 2 (炽喉裂锋): halts at mid-close range (300), sheds carapace to expose molten core, vents +14 heat_flare while spawning splitting fissure-husks.
- *   Phase 3 (终段碾壁): accelerates high-frequency 4.8s lunge_surges with raised 8% maxHp interrupt threshold (0.75s stagger, 80u pushback).
+ *   Phase 3 (终段碾壁): accelerates high-frequency 4.8s lunge_surges with raised 7% maxHp interrupt threshold (0.75s stagger, 80u pushback).
  */
 const BREACHFANG_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-breachfang',
@@ -222,7 +222,7 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
       name: '锋牙突进',
       hpThresholdRatio: 1,
       transitionStaggerSec: 0,
-      speed: 32,
+      speed: 28,
       stopRange: 0,
       shieldGrantRatio: 0.14,
       shieldDamageReduction: 0.36,
@@ -239,8 +239,8 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'lunge_surge',
         intervalSec: 6.2,
-        telegraphSec: 0.85,
-        durationSec: 1.0,
+        telegraphSec: 1.0,
+        durationSec: 0.85,
         speedMultiplier: 2.1,
         surgeKnockbackResist: 0.92,
       },
@@ -298,13 +298,13 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'lunge_surge',
         intervalSec: 4.8,
-        telegraphSec: 0.75,
-        durationSec: 1.0,
+        telegraphSec: 0.9,
+        durationSec: 0.85,
         speedMultiplier: 2.2,
         surgeKnockbackResist: 0.96,
       },
       chargeInterrupt: {
-        damageThresholdRatio: 0.08,
+        damageThresholdRatio: 0.07,
         staggerSec: 0.75,
         pushbackRoadUnits: 80,
       },

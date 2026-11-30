@@ -228,7 +228,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     expect(boss.chargeInterruptThresholdRatio).toBeCloseTo(0.06, 6);
     expect(boss.chargeInterruptPushbackPx).toBeCloseTo(95 * ROAD_TO_WORLD_SCALE, 4);
     expect(boss.chargeInterruptStaggerTicks).toBe(0);
-    expect(boss.pressureCooldownTicks).toBe(Math.round(6.2 * TICK_RATE));
+    expect(boss.pressureCooldownTicks).toBe(Math.max(1, Math.round(6.2 * 0.35 * TICK_RATE)));
     expect(isBossEntering(boss)).toBe(true);
   });
 
@@ -279,8 +279,8 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     }
     expect(teleEv).toBeDefined();
     expect(boss.telegraphKind).toBe('lunge_surge');
-    expect(boss.telegraphTicksLeft).toBe(Math.round(0.85 * TICK_RATE)); // 51 ticks
-    expect(boss.telegraphTotalTicks).toBe(51);
+    expect(boss.telegraphTicksLeft).toBe(Math.round(1.0 * TICK_RATE)); // 60 ticks
+    expect(boss.telegraphTotalTicks).toBe(60);
     expect(boss.vy).toBe(0);
 
     // Hit 1: 39 dmg (< 40 threshold = ceil(665 * 0.06)) -> accumulates telegraphDamageTaken without interrupting
@@ -553,7 +553,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     expect(state.turret.heat).toBeLessThanOrEqual(60);
   });
 
-  it('4. executes P3 终段碾壁: clamps at 30% (200 HP), grants 6% shield (40), summons 2 cinder-darts, and raises chargeInterrupt to 8% (54 dmg, 0.75s stagger, 60px pushback) on 4.8s lunge_surge', () => {
+  it('4. executes P3 终段碾壁: clamps at 30% (200 HP), grants 6% shield (40), summons 2 cinder-darts, and raises chargeInterrupt to 7% (47 dmg, 0.75s stagger, 60px pushback) on 4.8s lunge_surge', () => {
     const state = createSimState(15004, {
       totalTides: 1,
       enableUpgrades: false,
@@ -596,7 +596,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     expect(boss.stopRange).toBe(0);
     expect(boss.speed).toBe(42);
     expect(boss.phaseTransitionTicks).toBe(Math.round(0.5 * TICK_RATE)); // 30
-    expect(boss.chargeInterruptThresholdRatio).toBeCloseTo(0.08, 6);
+    expect(boss.chargeInterruptThresholdRatio).toBeCloseTo(0.07, 6);
     expect(boss.chargeInterruptPushbackPx).toBeCloseTo(80 * ROAD_TO_WORLD_SCALE, 4); // 60px
 
     const p3Darts = state.ashers.filter(
@@ -604,7 +604,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     );
     expect(p3Darts.length).toBe(2);
 
-    // Clear escorts & shield, start P3 lunge_surge telegraph (0.75s = 45 ticks)
+    // Clear escorts & shield, start P3 lunge_surge telegraph (0.90s = 54 ticks)
     state.ashers = [boss];
     boss.phaseTransitionTicks = 0;
     boss.shield = 0;
@@ -615,23 +615,23 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
     }
     expect(boss.telegraphKind).toBe('lunge_surge');
-    expect(boss.telegraphTotalTicks).toBe(Math.round(0.75 * TICK_RATE)); // 45 ticks
+    expect(boss.telegraphTotalTicks).toBe(Math.round(0.9 * TICK_RATE)); // 54 ticks
 
-    // 53 dmg (< 54 = ceil(665 * 0.08)) MUST NOT interrupt
-    state.turret.spec = makePrecisionTurret({ damage: 53 });
+    // 46 dmg (< 47 = ceil(665 * 0.07)) MUST NOT interrupt
+    state.turret.spec = makePrecisionTurret({ damage: 46 });
     state.turret.fireCooldown = 0;
-    let interruptedAt53 = false;
-    for (let t = 0; t < 10 && (boss.telegraphDamageTaken ?? 0) < 53; t += 1) {
+    let interruptedAt46 = false;
+    for (let t = 0; t < 10 && (boss.telegraphDamageTaken ?? 0) < 46; t += 1) {
       const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
       if (evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt')) {
-        interruptedAt53 = true;
+        interruptedAt46 = true;
       }
     }
-    expect(interruptedAt53).toBe(false);
+    expect(interruptedAt46).toBe(false);
     expect(boss.telegraphKind).toBe('lunge_surge');
-    expect(boss.telegraphDamageTaken).toBeCloseTo(53, 6);
+    expect(boss.telegraphDamageTaken).toBeCloseTo(46, 6);
 
-    // +1 dmg -> 54 >= 54 triggers P3 charge_interrupt (45-tick stagger, 60px pushback, 288-tick cooldown)!
+    // +1 dmg -> 47 >= 47 triggers P3 charge_interrupt (45-tick stagger, 60px pushback, 288-tick cooldown)!
     state.turret.spec = makePrecisionTurret({ damage: 1 });
     state.turret.fireCooldown = 0;
     const yBeforeP3Intr = boss.y;
@@ -646,7 +646,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
       );
     }
     expect(p3IntrEv).toBeDefined();
-    expect(p3IntrEv?.value).toBe(54);
+    expect(p3IntrEv?.value).toBe(47);
     expect(boss.chargeInterruptStaggerTicks).toBe(Math.round(0.75 * TICK_RATE)); // 45 ticks
     expect(boss.y).toBeCloseTo(yBeforeP3Intr - 60, 4);
     expect(boss.pressureCooldownTicks).toBe(Math.round(4.8 * TICK_RATE)); // 288 ticks

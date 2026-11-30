@@ -268,6 +268,11 @@ export function spawnTidebringerSummons(
     const bossClearDist = (boss.radius + escortSpec.radius) * 0.95;
     const minX = state.world.roadLeft + escortSpec.radius;
     const maxX = state.world.roadRight - escortSpec.radius;
+    const maxTetherLinks = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(boss.shieldTetherMaxLinks ?? 0, 0, 0, 16)),
+    );
+    let liveTetherLinks = maxTetherLinks > 0 ? countLiveShieldTethers(state, boss) : 0;
 
     for (let i = 0; i < summonOffsetsScratch.length; i += 1) {
       const dx = summonOffsetsScratch[i]!;
@@ -376,7 +381,14 @@ export function spawnTidebringerSummons(
       }
 
       const spawned = spawnAsherFromSpec(state, escortSpec, spawnX, events, spawnY);
-      spawned.summonerBossId = boss.id;
+      if (maxTetherLinks > 0) {
+        if (liveTetherLinks < maxTetherLinks) {
+          spawned.summonerBossId = boss.id;
+          liveTetherLinks += 1;
+        }
+      } else {
+        spawned.summonerBossId = boss.id;
+      }
       const occupiedIdx = summonOccupiedScratch.length;
       summonOccupiedScratch.push(spawned);
       helpers.recordPlacedAsher?.(occupiedIdx, spawned);
@@ -439,7 +451,7 @@ export function resolveTidebringerPhaseGate(
 export function transitionTidebringerPhase(
   state: SimState,
   asher: Asher,
-  _def: TidebringerDef,
+  def: TidebringerDef,
   nextPhase: TidebringerPhaseDef,
   events: SimEvent[],
   helpers: TidebringerSummonHelpers,
@@ -544,13 +556,17 @@ export function transitionTidebringerPhase(
   } else {
     asher.escortAuraRadius = 0;
     asher.escortDamageReduction = 0;
+    const useOpeningLead =
+      nextPhase.pressure?.kind === 'ranged_barrage' || def.id === 'tidebringer-breachfang';
     asher.pressureCooldownTicks =
-      nextPhase.pressure?.kind === 'ranged_barrage'
-        ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * 0.35 * TICK_RATE))
-        : nextPhase.pressure?.kind === 'heat_flare' ||
-            nextPhase.pressure?.kind === 'lunge_surge'
-          ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * TICK_RATE))
-          : 0;
+      nextPhase.pressure?.kind === 'ranged_barrage' ||
+      nextPhase.pressure?.kind === 'heat_flare' ||
+      nextPhase.pressure?.kind === 'lunge_surge'
+        ? Math.max(
+            1,
+            Math.round(nextPhase.pressure.intervalSec * (useOpeningLead ? 0.35 : 1) * TICK_RATE),
+          )
+        : 0;
   }
   helpers.registerAuraEmitter?.(asher);
 
@@ -646,6 +662,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
   prevShield: number,
   totalDamage: number,
   events: SimEvent[],
+  onPushback?: (state: SimState, boss: Asher) => void,
 ): boolean {
   const safeDamage = sanitizeFinite(totalDamage, 0, 0, 1_000_000_000);
   if (
@@ -718,6 +735,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     const minBossY = Math.max(BOSS_ENGAGE_Y, 108 + asher.radius);
     const floorY = Math.min(asher.y, minBossY);
     asher.y = Math.max(floorY, asher.y - pushPx);
+    onPushback?.(state, asher);
   }
 
   if (phase !== undefined) {

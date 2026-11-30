@@ -2379,7 +2379,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         threatWeight: tb.threatWeight,
       };
       const pressureInterval =
-        p0.pressure !== undefined && 'intervalSec' in p0.pressure ? p0.pressure.intervalSec : 0;
+        p0.pressure !== undefined && 'intervalSec' in p0.pressure
+          ? p0.pressure.intervalSec * (tb.id === 'tidebringer-breachfang' ? 0.35 : 1)
+          : 0;
       const bossEnemy: ActiveEnemy = {
         id: nextEnemyId++,
         def: synthDef,
@@ -2413,10 +2415,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         const escortDef = ashlingById.get(p0.summon.ashlingId);
         if (escortDef !== undefined) {
           const toSpawn = Math.min(p0.summon.onEnterCount, p0.summon.maxTotalSummons);
+          const maxLinks = p0.shieldTether?.maxLinks ?? 0;
+          let liveLinks = 0;
           for (let s = 0; s < toSpawn; s++) {
             const side = s % 2 === 0 ? -1 : 1;
             const sy = clamp(side * p0.summon.flankOffset, -CORRIDOR_HALF_WIDTH, CORRIDOR_HALF_WIDTH);
-            spawnEnemy(escortDef, ROAD_LENGTH, sy, false, bossEnemy.id);
+            const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? bossEnemy.id : undefined) : bossEnemy.id;
+            if (bindId !== undefined && maxLinks > 0) {
+              liveLinks += 1;
+            }
+            spawnEnemy(escortDef, ROAD_LENGTH, sy, false, bindId);
           }
           bossEnemy.tbSummonsUsed += toSpawn;
         }
@@ -2449,7 +2457,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.tbSummonsUsed = 0;
       target.tbSummonTimer = nextPhase.summon !== undefined ? nextPhase.summon.intervalSec : 0;
       target.tbPressureTimer =
-        nextPhase.pressure?.kind === 'ranged_barrage'
+        nextPhase.pressure?.kind === 'ranged_barrage' ||
+        (tb.id === 'tidebringer-breachfang' &&
+          (nextPhase.pressure?.kind === 'heat_flare' ||
+            nextPhase.pressure?.kind === 'lunge_surge'))
           ? nextPhase.pressure.intervalSec * 0.35
           : nextPhase.pressure !== undefined && 'intervalSec' in nextPhase.pressure
             ? nextPhase.pressure.intervalSec
@@ -2462,6 +2473,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         const escortDef = ashlingById.get(nextPhase.summon.ashlingId);
         if (escortDef !== undefined) {
           const toSpawn = Math.min(nextPhase.summon.onEnterCount, nextPhase.summon.maxTotalSummons);
+          const maxLinks = nextPhase.shieldTether?.maxLinks ?? 0;
+          let liveLinks = 0;
+          if (maxLinks > 0) {
+            for (let b = 0; b < enemies.length; b++) {
+              const esc = enemies[b];
+              if (esc !== undefined && esc.alive && esc.summonerBossId === target.id) {
+                liveLinks += 1;
+              }
+            }
+          }
           for (let s = 0; s < toSpawn; s++) {
             const side = s % 2 === 0 ? -1 : 1;
             const sy = clamp(
@@ -2469,7 +2490,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               -CORRIDOR_HALF_WIDTH,
               CORRIDOR_HALF_WIDTH,
             );
-            spawnEnemy(escortDef, target.x, sy, false, target.id);
+            const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? target.id : undefined) : target.id;
+            if (bindId !== undefined && maxLinks > 0) {
+              liveLinks += 1;
+            }
+            spawnEnemy(escortDef, target.x, sy, false, bindId);
           }
           target.tbSummonsUsed += toSpawn;
         }
@@ -3050,6 +3075,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     tbPhase.summon.periodicCount,
                     tbPhase.summon.maxTotalSummons - e.tbSummonsUsed,
                   );
+                  const maxLinks = tbPhase.shieldTether?.maxLinks ?? 0;
+                  let liveLinks = 0;
+                  if (maxLinks > 0) {
+                    for (let b = 0; b < enemies.length; b++) {
+                      const esc = enemies[b];
+                      if (esc !== undefined && esc.alive && esc.summonerBossId === e.id) {
+                        liveLinks += 1;
+                      }
+                    }
+                  }
                   for (let s = 0; s < batch; s++) {
                     const side = (e.tbSummonsUsed + s) % 2 === 0 ? -1 : 1;
                     const sy = clamp(
@@ -3057,7 +3092,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       -CORRIDOR_HALF_WIDTH,
                       CORRIDOR_HALF_WIDTH,
                     );
-                    spawnEnemy(escortDef, e.x, sy, false, e.id);
+                    const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? e.id : undefined) : e.id;
+                    if (bindId !== undefined && maxLinks > 0) {
+                      liveLinks += 1;
+                    }
+                    spawnEnemy(escortDef, e.x, sy, false, bindId);
                   }
                   e.tbSummonsUsed += batch;
                 }
