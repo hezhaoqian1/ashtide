@@ -20,6 +20,7 @@ import {
   DEFAULT_INTERMISSION_TICKS,
   DEFAULT_TIDE_CLEAR_REPAIR,
   HIT_FLASH_HARDNESS_FACTOR,
+  MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
   POST_CLEAR_PAUSE_TICKS,
   ROAD_TO_WORLD_SCALE,
@@ -171,6 +172,7 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
     escortDamageReduction,
     shieldTetherReduction,
     shieldTetherMaxLinks,
+    attackCooldownSec: def.attackCooldownSec,
   };
 }
 
@@ -323,6 +325,7 @@ export function makeWardenSpec(tideNumber: number): AsherSpec {
     reward: 65 + (formIndex - 1) * 35,
     isBoss: true,
     formIndex,
+    attackCooldownSec: 2.0,
   };
 }
 
@@ -624,9 +627,12 @@ export function spawnAsherFromSpec(
   state.nextEntityId += 1;
 
   const entranceComplete = isBoss ? y >= BOSS_ENGAGE_Y : undefined;
+  const safeSpeed = sanitizeFinite(speed, 0, 0, 5_000);
   const initialVy =
-    isBoss && entranceComplete === false && speed > 0
-      ? speed * BOSS_ENTRANCE_SPEED_MULT
+    isBoss && entranceComplete === false
+      ? safeSpeed > 0 || spec.tidebringerId !== undefined
+        ? Math.max(MIN_BOSS_ENTRANCE_SPEED, safeSpeed * BOSS_ENTRANCE_SPEED_MULT)
+        : 0
       : speed;
   const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
   const hardness =
@@ -660,6 +666,11 @@ export function spawnAsherFromSpec(
 
   if (isBoss) {
     asher.entranceComplete = entranceComplete;
+    asher.meleeAttackIntervalTicks = Math.max(
+      1,
+      Math.round(sanitizeFinite(spec.attackCooldownSec ?? 2.0, 2.0, 0.1, 60) * TICK_RATE),
+    );
+    asher.meleeAttackCooldownTicks = 0;
   }
 
   if (spec.hardness !== undefined && Number.isFinite(spec.hardness)) {
