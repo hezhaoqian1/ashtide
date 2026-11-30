@@ -151,9 +151,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     expect(state.enableUpgrades).toBe(true);
     expect(UPGRADE_POOL).toBe(UPGRADE_CARDS);
-    expect(UPGRADE_POOL.length).toBeGreaterThanOrEqual(15);
-    expect(IMPLEMENTED_UPGRADE_CARDS.length).toBe(15);
-    expect(IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(15);
+    expect(UPGRADE_POOL.length).toBe(20);
+    expect(IMPLEMENTED_UPGRADE_CARDS.length).toBe(20);
+    expect(IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(20);
     expect(IMPLEMENTED_UPGRADE_CARD_IDS).toEqual(IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
 
     // Step until tide_clear fires -> must enter short intermission pause first, NOT upgrade immediately
@@ -976,7 +976,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(state.upgradeChoices.length).toBe(3);
   });
 
-  it('transitions smoothly through intermission after all 15 cards are exhausted (with empty fieldTunings) and enforces custom upgradeCards draftPolicy', () => {
+  it('transitions smoothly through intermission after all 20 cards are exhausted (with empty fieldTunings) and enforces custom upgradeCards draftPolicy', () => {
     const fastProvider = makeCustomTideProvider(
       { ...DEFAULT_ASHER_SPEC, maxHp: 20, speed: 120, reward: 10 },
       { count: 1, startDelayTicks: 0, laneX: [TURRET_X], intermissionTicks: 12 },
@@ -1003,14 +1003,36 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
 
     const state = createSimState(2601, {
       totalTides,
-      turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, damage: 45, critChance: 0 },
+      maxHp: 600,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        spreadRad: 0,
+        damage: 240,
+        pierce: 3,
+        heatPerShot: 1,
+        critChance: 0,
+      },
       tideProvider: fastProvider,
       fieldTunings: [],
     });
 
+    const stepAiming = (): readonly SimEvent[] => {
+      const engageable = state.ashers
+        .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y)
+        .sort((a, b) => b.y - a.y || a.id - b.id);
+      const target = engageable[0];
+      return stepSim(state, {
+        aimX: target ? target.x : TURRET_X,
+        aimY: target ? target.y : 120,
+        holdFire: target !== undefined && state.turret.heat < 80,
+      });
+    };
+
     // Clear Tides 1..expectedMaxDrafts and pick all mutually-compatible implemented rule cards (with empty fieldTunings, every tide falls back to rule_card)
     for (let expectedTide = 1; expectedTide <= expectedMaxDrafts; expectedTide += 1) {
-      advanceUntilPhase(state, 'upgrade', 400);
+      for (let t = 0; t < 2400 && state.phase !== 'upgrade'; t += 1) {
+        stepAiming();
+      }
       expect(state.phase).toBe('upgrade');
       expect(state.tide).toBe(expectedTide);
       expect(state.upgradeChoices.length).toBeGreaterThanOrEqual(1);
@@ -1026,8 +1048,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     // Clear next tide with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into final tide -> victory
     let sawNormalIntermission = false;
     let sawExtraUpgrade = false;
-    for (let t = 0; t < 800 && state.phase !== 'victory'; t += 1) {
-      const evs = stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: true });
+    for (let t = 0; t < 4000 && state.phase !== 'victory'; t += 1) {
+      const evs = stepAiming();
       if (state.phase === 'intermission' && !state.tideState.pendingUpgradeAfterClear) {
         sawNormalIntermission = true;
       }
@@ -1320,6 +1342,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     // Every single one of the CardModifiers fields must affect hashSimState
     const cardModKeys: ReadonlyArray<keyof CardModifiers> = [
       'killOverheatCutSec',
+      'killOverheatMaxLockCutRatio',
+      'killHeatRefundMaxPerSec',
+      'killHeatRefundBudget',
       'missingHpFireRatePer10Pct',
       'missingHpHeatPer10Pct',
       'tideRepairMultiplier',
@@ -1335,6 +1360,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'spawnRateMultiplier',
       'enemySpeedMultiplier',
       'breachDamageMultiplier',
+      'cleanClearMaxHullLossRatio',
       'cleanClearArmorShredBonus',
       'cleanClearDamageBonus',
       'cleanClearExtraDraftChoices',
@@ -1377,8 +1403,39 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'longRangeNearThreshold',
       'longRangeNearDamageMult',
       'spawnWidthMultiplier',
+      'aegisRechargeSec',
+      'aegisReady',
+      'aegisCooldownTicks',
+      'maxHpMultiplier',
+      'counterSalvoShots',
+      'counterSalvoHeatRefund',
+      'counterSalvoFireStaggerSec',
+      'counterSalvoDamageMult',
+      'counterSalvoCooldownSec',
+      'counterSalvoCooldownTicks',
+      'hasManualVentBarrier',
+      'ventBarrierMinPeakHeat',
+      'ventBarrierCoolTargetHeat',
+      'ventBarrierGrant',
+      'ventBarrierMax',
+      'ventBarrierOverheatSelfDamage',
+      'ventBarrierHp',
+      'ventBarrierArmed',
+      'salvageExtraArmoredPerTide',
+      'salvageMinExtraTide',
+      'salvagePulseRadius',
+      'salvageNearbyShieldStripRatio',
+      'salvageHullHealOnBreak',
+      'splitterExtraOffspring',
+      'splitterExtraPerTide',
+      'splitterMinExtraTide',
+      'offspringCritChancePerKill',
+      'offspringCritMultPerKill',
+      'offspringMaxStacksPerTide',
+      'offspringHarvestStacks',
     ];
-    expect(cardModKeys.length).toBe(58);
+    expect(cardModKeys.length).toBe(Object.keys(base.cardMods).length);
+    expect(cardModKeys.length).toBe(92);
     for (const key of cardModKeys) {
       mutateAndCompare((s) => {
         const current = s.cardMods[key];
@@ -2096,13 +2153,21 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     } => {
       const state = createSimState(seed, {
         totalTides: 20,
-        turretSpec: { ...DEFAULT_TURRET_SPEC, spreadRad: 0, damage: 60, critChance: 0 },
+        maxHp: 500,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0,
+          damage: 240,
+          pierce: 3,
+          heatPerShot: 1,
+          critChance: 0,
+        },
         tideProvider: fastProvider,
       });
       const draftKindsByClearedTide = new Map<number, TideDraftKind>();
       const choiceCountsByClearedTide = new Map<number, number>();
 
-      for (let t = 0; t < 4000 && state.phase !== 'victory' && state.phase !== 'defeat'; t += 1) {
+      for (let t = 0; t < 20_000 && state.phase !== 'victory' && state.phase !== 'defeat'; t += 1) {
         if (state.phase === 'upgrade') {
           expect(state.activeDraftKind).not.toBeNull();
           draftKindsByClearedTide.set(state.tide, state.activeDraftKind!);
@@ -2119,7 +2184,15 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
           expect(picked?.draftKind).toBe(draftKindsByClearedTide.get(state.tide - 1));
           expect(state.activeDraftKind).toBeNull();
         } else {
-          stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: true });
+          const engageable = state.ashers
+            .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y)
+            .sort((a, b) => b.y - a.y || a.id - b.id);
+          const target = engageable[0];
+          stepSim(state, {
+            aimX: target ? target.x : TURRET_X,
+            aimY: target ? target.y : 120,
+            holdFire: target !== undefined && state.turret.heat < 80,
+          });
         }
       }
 

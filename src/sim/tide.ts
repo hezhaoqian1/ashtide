@@ -855,19 +855,86 @@ export function beginTide(
   const config = tideProvider(tideNumber);
   state.tide = config.tide;
   state.tideState = buildTideState(config);
-  state.cardMods.pendingDraftChoicesCount = 3;
-  state.cardMods.fieldRepairHoldTicks = 0;
+  const cm = state.cardMods;
+  cm.pendingDraftChoicesCount = 3;
+  cm.fieldRepairHoldTicks = 0;
+  cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
+  cm.aegisCooldownTicks = 0;
+  cm.counterSalvoCooldownTicks = 0;
+  cm.ventBarrierHp = 0;
+  cm.ventBarrierArmed = false;
+  cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
-    state.cardMods.killHeatRefundMaxPerSec,
+    cm.killHeatRefundMaxPerSec,
     0,
     0,
     1_000_000,
   );
   if (sanitizedKillRefundCap > 0) {
-    state.cardMods.killHeatRefundBudget = sanitizedKillRefundCap;
+    cm.killHeatRefundBudget = sanitizedKillRefundCap;
   }
 
-  const spawnRateMult = sanitizeFinite(state.cardMods.spawnRateMultiplier, 1, 0.01, 100);
+  const extraArmored = Math.trunc(sanitizeFinite(cm.salvageExtraArmoredPerTide, 0, 0, 100));
+  const armoredMinTide = Math.trunc(sanitizeFinite(cm.salvageMinExtraTide, 0, 0, 1_000));
+  const extraSplitters = Math.trunc(sanitizeFinite(cm.splitterExtraPerTide, 0, 0, 100));
+  const splitterMinTide = Math.trunc(sanitizeFinite(cm.splitterMinExtraTide, 0, 0, 1_000));
+  const addArmored = extraArmored > 0 && armoredMinTide > 0 && state.tide >= armoredMinTide;
+  const addSplitters = extraSplitters > 0 && splitterMinTide > 0 && state.tide >= splitterMinTide;
+  if (addArmored || addSplitters) {
+    const hpScale = getTideHpScale(state.tide);
+    const combined: Array<{
+      readonly spawnAtTick: number;
+      readonly order: number;
+      readonly spec: AsherSpec;
+      readonly laneX: number | null;
+    }> = [];
+    let order = 0;
+    for (let i = 0; i < state.tideState.pendingSpawns.length; i += 1) {
+      const entry = state.tideState.pendingSpawns[i]!;
+      combined.push({
+        spawnAtTick: entry.spawnAtTick,
+        order,
+        spec: entry.spec,
+        laneX: entry.laneX,
+      });
+      order += 1;
+    }
+    if (addArmored) {
+      const armoredSpec = makeDataAsherSpec('slag-carapace', hpScale);
+      for (let m = 0; m < extraArmored; m += 1) {
+        combined.push({
+          spawnAtTick: Math.max(0, Math.round((3.0 + m * 6.5) * TICK_RATE)),
+          order,
+          spec: armoredSpec,
+          laneX: null,
+        });
+        order += 1;
+      }
+    }
+    if (addSplitters) {
+      const splitterSpec = makeDataAsherSpec('fissure-husk', hpScale);
+      for (let m = 0; m < extraSplitters; m += 1) {
+        combined.push({
+          spawnAtTick: Math.max(0, Math.round((2.0 + m * 5.5) * TICK_RATE)),
+          order,
+          spec: splitterSpec,
+          laneX: null,
+        });
+        order += 1;
+      }
+    }
+    combined.sort((a, b) =>
+      a.spawnAtTick !== b.spawnAtTick ? a.spawnAtTick - b.spawnAtTick : a.order - b.order,
+    );
+    state.tideState.pendingSpawns = combined.map((entry) => ({
+      spawnAtTick: entry.spawnAtTick,
+      spec: entry.spec,
+      laneX: entry.laneX,
+    }));
+    state.tideState.totalToSpawn = state.tideState.pendingSpawns.length;
+  }
+
+  const spawnRateMult = sanitizeFinite(cm.spawnRateMultiplier, 1, 0.01, 100);
   if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {
     const scaled = state.tideState.pendingSpawns.map((entry, index) => ({
       spawnAtTick: Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),

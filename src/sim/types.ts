@@ -271,6 +271,7 @@ export interface Asher {
   enraged?: boolean;
   snareTicksLeft?: number;
   snareSpeedMult?: number;
+  isOffspring?: boolean;
 }
 
 export interface Projectile {
@@ -400,6 +401,36 @@ export interface CardModifiers {
   longRangeNearThreshold: number;
   longRangeNearDamageMult: number;
   spawnWidthMultiplier: number;
+  aegisRechargeSec: number;
+  aegisReady: boolean;
+  aegisCooldownTicks: number;
+  maxHpMultiplier: number;
+  counterSalvoShots: number;
+  counterSalvoHeatRefund: number;
+  counterSalvoFireStaggerSec: number;
+  counterSalvoDamageMult: number;
+  counterSalvoCooldownSec: number;
+  counterSalvoCooldownTicks: number;
+  hasManualVentBarrier: boolean;
+  ventBarrierMinPeakHeat: number;
+  ventBarrierCoolTargetHeat: number;
+  ventBarrierGrant: number;
+  ventBarrierMax: number;
+  ventBarrierOverheatSelfDamage: number;
+  ventBarrierHp: number;
+  ventBarrierArmed: boolean;
+  salvageExtraArmoredPerTide: number;
+  salvageMinExtraTide: number;
+  salvagePulseRadius: number;
+  salvageNearbyShieldStripRatio: number;
+  salvageHullHealOnBreak: number;
+  splitterExtraOffspring: number;
+  splitterExtraPerTide: number;
+  splitterMinExtraTide: number;
+  offspringCritChancePerKill: number;
+  offspringCritMultPerKill: number;
+  offspringMaxStacksPerTide: number;
+  offspringHarvestStacks: number;
 }
 
 export interface UpgradeChoiceView {
@@ -505,6 +536,7 @@ export interface TurretHitEvent {
   readonly remainingHp: number;
   readonly sourceX: number;
   readonly sourceY: number;
+  readonly isSelfBurn?: boolean;
 }
 
 export interface TideStartEvent {

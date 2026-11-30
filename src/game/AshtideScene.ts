@@ -4739,13 +4739,14 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'turret_hit': {
-          const livingAttacker = this.findAsherById(ev.targetId);
+          const isSelfBurn = ev.isSelfBurn === true || ev.targetId <= 0;
+          const livingAttacker = isSelfBurn ? null : this.findAsherById(ev.targetId);
           const isRangedAttacker = livingAttacker !== null;
           const isBossAttacker = livingAttacker !== null && livingAttacker.isBoss;
           const isBossMelee =
             isBossAttacker && livingAttacker.y >= this.sim.world.defenseLineY - 2;
-          const preSnap = this.preStepAsherById.get(ev.targetId);
-          if (!isRangedAttacker) {
+          const preSnap = isSelfBurn ? undefined : this.preStepAsherById.get(ev.targetId);
+          if (!isSelfBurn && !isRangedAttacker) {
             // Breached enemy was removed from sim: clean up per-entity render state
             this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
             this.idStringCache.delete(ev.targetId);
@@ -4753,9 +4754,9 @@ export class AshtideScene extends Phaser.Scene {
           }
           // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on breach flashes;
           // do not re-bump breachFlashMs during active cooldown so rapid repeat hits never strobe > 3 Hz,
-          // and keep ranged spitter/barrage shots at a lighter flash peak (<= 0.45) than full physical breaches.
+          // and keep ranged spitter/barrage shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
           if (this.breachFlashCooldownMs <= 0) {
-            if (isRangedAttacker && !isBossMelee) {
+            if (isSelfBurn || (isRangedAttacker && !isBossMelee)) {
               this.breachFlashMs = 190;
               this.breachFlashTotalMs = 190;
               this.breachFlashPeakScale = 0.42;
@@ -4771,7 +4772,9 @@ export class AshtideScene extends Phaser.Scene {
             this.sim.turret.y - ev.sourceY,
             this.sim.turret.x - ev.sourceX,
           );
-          if (!isRangedAttacker) {
+          if (isSelfBurn) {
+            this.considerCustomShake(2.2, -Math.PI / 2, 130);
+          } else if (!isRangedAttacker) {
             this.considerShake('turret_hit', breachAngle);
             this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
             if (
