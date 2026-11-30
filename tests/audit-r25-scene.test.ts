@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SimEvent, SimState } from '../src/sim/types.ts';
+import type { Projectile, SimEvent, SimState } from '../src/sim/types.ts';
+import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants.ts';
 import {
   DEFAULT_ACCESSIBILITY,
   type AccessibilitySettings,
@@ -818,6 +819,147 @@ describe('R25 Scene Audit Regressions (R25-4, R25-5, R25-6, R25-7)', () => {
       fallbackHud.clear();
       fallbackScene.drawBossHudAndWarning(fallbackHud);
       expect(fallbackHud.strokeRectCalls, `fallback strokeRect count in ${mode}`).toBe(expectedCount);
+    }
+  });
+
+  it('[R25-8 Scene Wiring] renderWorld clips active edge burnZones and in-flight delayed_mortar reticles inside [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y] while preserving non-mortar barrel-exit visibility', () => {
+    const { s, worldGfx, fxGfx } = createSceneHarness(true);
+    s.sim.ashers = [];
+    s.sim.turret.overheated = false;
+    s.muzzleFlash.remainingMs = 0;
+    s.aimX = 270;
+    s.aimY = 760;
+    s.particles.length = 0;
+    for (const r of s.impactRings) {
+      r.active = false;
+    }
+
+    // Record baseline triangles with empty burnZones & projectiles so we isolate ONLY burnZone & projectile geometry
+    s.sim.burnZones = [];
+    s.sim.projectiles = [];
+    worldGfx.clear();
+    fxGfx.clear();
+    s.renderWorld(1);
+    const triKey = (t: RecordedTri) =>
+      `${t.color}:${t.x0.toFixed(3)},${t.y0.toFixed(3)},${t.x1.toFixed(3)},${t.y1.toFixed(3)},${t.x2.toFixed(3)},${t.y2.toFixed(3)}`;
+    const baseWorldKeys = new Set(worldGfx.triangles.map(triKey));
+    const baseFxKeys = new Set(fxGfx.triangles.map(triKey));
+
+    // 1. Edge/corner burnZones (left wall, right wall, top lane, bottom defense line) + edge delayed_mortar projectile
+    s.sim.burnZones = [
+      { id: 1, x: ROAD_LEFT, y: 300, radius: 70, dps: 18, remainingTicks: 90, maxTicks: 156 },
+      { id: 2, x: ROAD_RIGHT, y: 300, radius: 70, dps: 18, remainingTicks: 90, maxTicks: 156 },
+      { id: 3, x: 270, y: TOP_ENGAGE_Y + 6, radius: 70, dps: 18, remainingTicks: 90, maxTicks: 156 },
+      { id: 4, x: 270, y: DEFENSE_LINE_Y - 12, radius: 70, dps: 18, remainingTicks: 90, maxTicks: 156 },
+    ];
+    const edgeMortar: Projectile = {
+      id: 501,
+      weaponId: 'cinderlob',
+      delivery: 'delayed_mortar',
+      x: 160,
+      y: 520,
+      prevX: 165,
+      prevY: 540,
+      vx: -90,
+      vy: -320,
+      radius: 8,
+      damage: 45,
+      baseDamage: 45,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 30,
+      inRedline: false,
+      targetX: ROAD_LEFT,
+      targetY: 300,
+      blastRadius: 70,
+      mortarProgress: 0.45,
+      fuseRemainingTicks: 16,
+      fuseTicks: 30,
+    };
+    const lowEdgeMortar: Projectile = {
+      ...edgeMortar,
+      id: 502,
+      targetX: ROAD_RIGHT,
+      targetY: DEFENSE_LINE_Y - 12,
+    };
+    s.sim.projectiles = [edgeMortar, lowEdgeMortar];
+
+    worldGfx.clear();
+    fxGfx.clear();
+    s.renderWorld(1);
+
+    // Inspect ONLY burnZone triangles on worldGfx (strictly inside [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, DEFENSE_LINE_Y])
+    const burnTris = worldGfx.triangles.filter((t) => !baseWorldKeys.has(triKey(t)));
+    expect(burnTris.length).toBeGreaterThan(80);
+    for (const tri of burnTris) {
+      for (const vx of [tri.x0, tri.x1, tri.x2]) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+      }
+      for (const vy of [tri.y0, tri.y1, tri.y2]) {
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+      }
+    }
+
+    // Inspect ONLY mortar reticle + shell triangles on fxGfx
+    const mortarTris = fxGfx.triangles.filter((t) => !baseFxKeys.has(triKey(t)));
+    expect(mortarTris.length).toBeGreaterThan(20);
+    for (const tri of mortarTris) {
+      for (const vx of [tri.x0, tri.x1, tri.x2]) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+      }
+      for (const vy of [tri.y0, tri.y1, tri.y2]) {
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+      }
+    }
+
+    // 2. Non-mortar barrel-exit projectile below DEFENSE_LINE_Y (y = 842) remains visible (not clipped at 820)
+    s.sim.burnZones = [];
+    const barrelExitSlug: Projectile = {
+      id: 503,
+      weaponId: 'ridgebreaker',
+      delivery: 'pierce_slug',
+      x: 270,
+      y: 842,
+      prevX: 270,
+      prevY: 856,
+      vx: 0,
+      vy: -700,
+      radius: 6,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 30,
+      inRedline: false,
+    };
+    s.sim.projectiles = [barrelExitSlug];
+    fxGfx.clear();
+    s.renderWorld(1);
+
+    const exitTris = fxGfx.triangles.filter(
+      (t) => !baseFxKeys.has(triKey(t)) && (t.y0 + t.y1 + t.y2) / 3 > DEFENSE_LINE_Y,
+    );
+    expect(exitTris.length).toBeGreaterThanOrEqual(2);
+    for (const tri of exitTris) {
+      for (const vx of [tri.x0, tri.x1, tri.x2]) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+      }
+      for (const vy of [tri.y0, tri.y1, tri.y2]) {
+        expect(vy).toBeLessThanOrEqual(906 + 1e-6);
+      }
     }
   });
 });

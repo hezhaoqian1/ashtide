@@ -110,6 +110,7 @@ import {
   type SwarmLodVisualFlags,
   type ThrottleRedlineState,
   type TurretAimPreviewInput,
+  type TurretClipBounds,
   type VolatileCoreTone,
 } from '../render/index.ts';
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
@@ -201,6 +202,18 @@ const ONBOARDING_HINT_TEXT_NORMAL = '瞄准 · Q/E换档 · 空格停火 · [H] 
 const ONBOARDING_HINT_TEXT_NO_ARMORY = '瞄准 · Q/E换档 · 空格停火';
 const A11Y_TOAST_MS = 1100;
 const BOTTOM_BAR_TOP_Y = 906;
+const WORLD_HIGHWAY_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
+  minX: ROAD_LEFT,
+  maxX: ROAD_RIGHT,
+  minY: TOP_ENGAGE_Y,
+  maxY: DEFENSE_LINE_Y,
+});
+const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
+  minX: ROAD_LEFT,
+  maxX: ROAD_RIGHT,
+  minY: TOP_ENGAGE_Y,
+  maxY: BOTTOM_BAR_TOP_Y,
+});
 const AUDIO_PILL = { x: 382, y: 917, w: 44, h: 32 } as const;
 const SHAKE_PILL = { x: 432, y: 917, w: 44, h: 32 } as const;
 const FLASH_PILL = { x: 482, y: 917, w: 44, h: 32 } as const;
@@ -7726,7 +7739,14 @@ export class AshtideScene extends Phaser.Scene {
     const worldFlashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
     if (burnZones && burnZones.length > 0) {
       for (let i = 0; i < burnZones.length; i += 1) {
-        drawBurnZone(g, burnZones[i]!, flashVisible, worldFlashIntensity, this.visualTimeMs);
+        drawBurnZone(
+          g,
+          burnZones[i]!,
+          flashVisible,
+          worldFlashIntensity,
+          this.visualTimeMs,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
       }
     }
 
@@ -8032,6 +8052,9 @@ export class AshtideScene extends Phaser.Scene {
           flashVisible,
           worldFlashIntensity,
           this.visualTimeMs,
+          p.delivery === 'delayed_mortar'
+            ? WORLD_HIGHWAY_CLIP_BOUNDS
+            : WORLD_PROJECTILE_CLIP_BOUNDS,
         );
         continue;
       }
