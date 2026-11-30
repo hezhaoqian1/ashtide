@@ -260,12 +260,12 @@ const BOTTOM_BAR_A11Y_PILLS: readonly TouchRect[] = Object.freeze([
   FLASH_PILL,
 ]);
 const ARMORY_PILL = { x: 14, y: 852, w: 94, h: 28 } as const;
-// Upward-only touch slop for ARMORY_PREVIEW_BTN (y: 136..168, 6px clear of turret Slot [2] at y=174)
+// Expanded touch hitbox for ARMORY_PREVIEW_BTN (y: 138..180, 10px clear of turret Slot [2] at y=190)
 const TOUCH_ARMORY_PREVIEW_HIT_RECT: TouchRect = Object.freeze({
-  x: ARMORY_PREVIEW_BTN.x - 6,
-  y: 136,
-  w: ARMORY_PREVIEW_BTN.w + 12,
-  h: 32,
+  x: 390,
+  y: 138,
+  w: 124,
+  h: 42,
 });
 const SETTLEMENT_CARD_Y = 288;
 const SETTLEMENT_CARD_H = 384;
@@ -276,9 +276,9 @@ const ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE = '再点一次确认结束本局并�
 const ARMORY_SAVE_FAIL_SUFFIX = ' · ⚠ 未能写入存档';
 const ARMORY_NOTICE_SINGLE_LINE_MAX_PX = 450;
 const ARMORY_PANEL = { x: 18, y: 78, w: 504, h: 804 } as const;
-const ARMORY_TURRET_GRID = { x: 30, y: 174, colW: 234, colGap: 12, rowH: 68, rowGap: 8 } as const;
-const ARMORY_CARD_GRID = { x: 30, y: 434, colW: 234, colGap: 12, rowH: 60, rowGap: 8 } as const;
-const ARMORY_BONUS_GRID = { x: 30, y: 602, colW: 234, colGap: 12, rowH: 76, rowGap: 8 } as const;
+const ARMORY_TURRET_GRID = { x: 30, y: 190, colW: 234, colGap: 12, rowH: 68, rowGap: 8 } as const;
+const ARMORY_CARD_GRID = { x: 30, y: 440, colW: 234, colGap: 12, rowH: 60, rowGap: 8 } as const;
+const ARMORY_BONUS_GRID = { x: 30, y: 600, colW: 234, colGap: 12, rowH: 68, rowGap: 8 } as const;
 const ARMORY_LAUNCH_BTN = { x: 90, y: 788, w: 360, h: 48 } as const;
 const ARMORY_RESUME_BTN = { x: 30, y: 788, w: 140, h: 48 } as const;
 const ARMORY_MIDRUN_LAUNCH_BTN = { x: 190, y: 788, w: 320, h: 48 } as const;
@@ -1785,6 +1785,7 @@ export class AshtideScene extends Phaser.Scene {
   private touchArmoryDownPointerId: number | null = null;
   private touchArmoryDownTargetId: string | null = null;
   private readonly activePointerIds = new Set<number>();
+  private readonly touchIdentifierToPointerId = new Map<number, number>();
   private pendingWindowCancelDedupeCount = 0;
   private lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
   private coolPadLabel!: Phaser.GameObjects.Text;
@@ -1821,11 +1822,13 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: number;
     throttleHighlightRect?: TouchRect;
     upgradeHighlightRect?: TouchRect;
+    deferBanner: boolean;
   } = {
     view: createOnboardingViewScratch(),
     bossBarActive: false,
     flashEnabled: true,
     flashIntensity: 1,
+    deferBanner: false,
   };
   private readonly upgradeHighlightRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private onboardingStepTagLabel!: Phaser.GameObjects.Text;
@@ -3035,11 +3038,12 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void {
-    this.touchTracker.beginModalSession();
+    this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.touchUpgradeDownCardIdx = null;
     this.touchUpgradeDownPointerId = null;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
+    this.armoryPillLabel?.setVisible(false);
     this.coolPadLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
     this.accumulatorMs = 0;
@@ -3131,7 +3135,7 @@ export class AshtideScene extends Phaser.Scene {
     this.asherByIdLen = -1;
     this.activeBulwarkEmitterCount = 0;
     this.hadRedlineProjectileInFlight = false;
-    this.touchTracker.beginModalSession();
+    this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.touchUpgradeDownCardIdx = null;
     this.touchUpgradeDownPointerId = null;
     this.touchArmoryDownPointerId = null;
@@ -3469,6 +3473,28 @@ export class AshtideScene extends Phaser.Scene {
     return 0;
   }
 
+  private getTouchIdentifier(pointer: Phaser.Input.Pointer): number | null {
+    const raw = (pointer as Phaser.Input.Pointer & { readonly identifier?: number }).identifier;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+  }
+
+  private removeTouchIdentifierMapping(pointerId: number, touchIdentifier: number | null): void {
+    if (
+      touchIdentifier !== null &&
+      this.touchIdentifierToPointerId.get(touchIdentifier) === pointerId
+    ) {
+      this.touchIdentifierToPointerId.delete(touchIdentifier);
+    }
+    if (this.touchIdentifierToPointerId.size === 0) {
+      return;
+    }
+    for (const [k, v] of this.touchIdentifierToPointerId) {
+      if (v === pointerId) {
+        this.touchIdentifierToPointerId.delete(k);
+      }
+    }
+  }
+
   private flushOnboardingPersistPatch(): void {
     if (
       this.stressTargetCount > 0 ||
@@ -3531,6 +3557,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     this.activePointerIds.clear();
+    this.touchIdentifierToPointerId.clear();
     this.pendingWindowCancelDedupeCount = 0;
     this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
     this.touchTracker.resetAllPointers();
@@ -4111,18 +4138,64 @@ export class AshtideScene extends Phaser.Scene {
       const nowMs = this.getMonotonicNowMs();
       const wasTouch = this.isTouchPointer(pointer);
       const pointerId = this.getPointerId(pointer);
+      const touchId = wasTouch ? this.getTouchIdentifier(pointer) : null;
+      if (!wasTouch) {
+        this.touchTracker.exitTouchModeOnMouse(nowMs);
+        if (this.touchTracker.isTouchModeActive()) {
+          return;
+        }
+      }
+      const lx = this.toLogicalX(pointer.x);
+      const ly = this.toLogicalY(pointer.y);
+      if (
+        !Number.isFinite(lx) ||
+        !Number.isFinite(ly) ||
+        lx < 0 ||
+        lx > WORLD_WIDTH ||
+        ly < 0 ||
+        ly > WORLD_HEIGHT
+      ) {
+        if (wasTouch) {
+          if (this.activePointerIds.size >= 32) {
+            this.activePointerIds.clear();
+          }
+          this.activePointerIds.add(pointerId);
+          this.pendingWindowCancelDedupeCount = 0;
+          if (touchId !== null) {
+            this.removeTouchIdentifierMapping(pointerId, null);
+            if (this.touchIdentifierToPointerId.size >= 32) {
+              this.touchIdentifierToPointerId.clear();
+            }
+            this.touchIdentifierToPointerId.set(touchId, pointerId);
+          }
+          const clampedX = Number.isFinite(lx) ? Math.max(0, Math.min(WORLD_WIDTH, lx)) : 0;
+          const clampedY = Number.isFinite(ly) ? Math.max(0, Math.min(WORLD_HEIGHT, ly)) : 0;
+          this.touchTracker.onPointerDown({
+            pointerId,
+            x: clampedX,
+            y: clampedY,
+            wasTouch: true,
+            role: 'ui',
+            nowMs,
+          });
+        }
+        return;
+      }
+
       if (this.activePointerIds.size >= 32) {
         this.activePointerIds.clear();
       }
       this.activePointerIds.add(pointerId);
-      this.pendingWindowCancelDedupeCount = 0;
-      if (!wasTouch) {
-        this.touchTracker.exitTouchModeOnMouse(nowMs);
+      if (wasTouch && touchId !== null) {
+        this.removeTouchIdentifierMapping(pointerId, null);
+        if (this.touchIdentifierToPointerId.size >= 32) {
+          this.touchIdentifierToPointerId.clear();
+        }
+        this.touchIdentifierToPointerId.set(touchId, pointerId);
       }
+      this.pendingWindowCancelDedupeCount = 0;
       const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
       this.soundEngine.unlock();
-      const lx = this.toLogicalX(pointer.x);
-      const ly = this.toLogicalY(pointer.y);
       const isRightClick = !wasTouch && (pointer.rightButtonDown() || pointer.button === 2);
       const isLeftClick = !isRightClick && (pointer.button === 0 || wasTouch);
 
@@ -4146,7 +4219,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
           if (this.armoryInputLockMs <= 0) {
-            if (wasTouch) {
+            if (useTouchHit) {
               if (
                 this.turretShowcase.isOpen() &&
                 this.isPointInRect(lx, ly, SHOWCASE_LANE_RECT)
@@ -4178,14 +4251,7 @@ export class AshtideScene extends Phaser.Scene {
           : this.isPointInRect(lx, ly, ARMORY_PILL));
       if (hitArmoryPill) {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
-        const isEndPhase = this.sim?.phase === 'victory' || this.sim?.phase === 'defeat';
-        if (isEndPhase) {
-          if (this.endCooldownMs <= 0) {
-            this.openArmoryFromSettlement();
-          }
-        } else {
-          this.openArmory(ARMORY_POINTER_INPUT_LOCK_MS);
-        }
+        this.openArmory(ARMORY_POINTER_INPUT_LOCK_MS);
         this.pillPointerCaptured = true;
         this.pointerDownLeft = false;
         this.leftClickBuffered = false;
@@ -4222,7 +4288,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
           const cardIdx = this.hitTestUpgradeCard(lx, ly);
-          if (wasTouch) {
+          if (useTouchHit) {
             this.hoveredUpgradeIndex = -1;
             if (this.upgradeInputLockMs <= 0 && cardIdx !== -1) {
               this.touchUpgradeDownCardIdx = cardIdx;
@@ -4255,7 +4321,7 @@ export class AshtideScene extends Phaser.Scene {
             if (this.stressTargetCount > 0 || this.isDevJumpMode()) {
               this.runSeed += 1;
               this.startNewRun(this.runSeed);
-            } else if (wasTouch) {
+            } else if (useTouchHit) {
               if (this.isPointInRect(lx, ly, SETTLEMENT_CTA_BTN)) {
                 this.pillPointerCaptured = true;
                 this.openArmoryFromSettlement();
@@ -4267,6 +4333,17 @@ export class AshtideScene extends Phaser.Scene {
               this.openArmoryFromSettlement();
             }
           }
+        }
+        return;
+      }
+
+      // Capture entire Top HUD band (y < 66) in combat/intermission as 'ui' so touches NEVER snap aim to TOP_ENGAGE_Y or hijack secondary aim
+      if (ly < 66) {
+        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = true;
+          this.pointerDownLeft = false;
+          this.leftClickBuffered = false;
         }
         return;
       }
@@ -4320,7 +4397,21 @@ export class AshtideScene extends Phaser.Scene {
       const lx = this.toLogicalX(pointer.x);
       const ly = this.toLogicalY(pointer.y);
       const wasSuppressed = this.touchTracker.isPointerSuppressed(pointerId);
-      this.activePointerIds.delete(pointerId);
+      const wasKnownActive = this.activePointerIds.delete(pointerId);
+      if (
+        !wasTouch &&
+        this.touchTracker.isTouchModeActive() &&
+        !wasKnownActive &&
+        !wasSuppressed &&
+        this.touchTracker.getAimPointerId() !== pointerId &&
+        this.touchTracker.getCoolPointerId() !== pointerId &&
+        !this.touchTracker.isUiPointerCaptured(pointerId) &&
+        this.touchUpgradeDownPointerId !== pointerId &&
+        this.touchArmoryDownPointerId !== pointerId
+      ) {
+        return;
+      }
+      this.removeTouchIdentifierMapping(pointerId, wasTouch ? this.getTouchIdentifier(pointer) : null);
 
       if (
         this.touchUpgradeDownPointerId !== null &&
@@ -4369,6 +4460,9 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (wasCanceled) {
+        if (nowMs - this.lastPhaserCancelMs > 100) {
+          this.pendingWindowCancelDedupeCount = 0;
+        }
         this.pendingWindowCancelDedupeCount += 1;
         this.lastPhaserCancelMs = nowMs;
         this.touchTracker.onPointerCancel(pointerId, nowMs);
@@ -4413,8 +4507,13 @@ export class AshtideScene extends Phaser.Scene {
     };
     const handlePointerCancel = (pointer: Phaser.Input.Pointer): void => {
       const nowMs = this.getMonotonicNowMs();
+      const wasTouch = this.isTouchPointer(pointer);
       const pointerId = this.getPointerId(pointer);
       this.activePointerIds.delete(pointerId);
+      this.removeTouchIdentifierMapping(pointerId, wasTouch ? this.getTouchIdentifier(pointer) : null);
+      if (nowMs - this.lastPhaserCancelMs > 100) {
+        this.pendingWindowCancelDedupeCount = 0;
+      }
       this.pendingWindowCancelDedupeCount += 1;
       this.lastPhaserCancelMs = nowMs;
       if (this.touchUpgradeDownPointerId === pointerId) {
@@ -4447,11 +4546,158 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressLeftFireUntilRelease = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
+      this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
       this.touchTracker.resetAllPointers();
     };
+    const handleGameOut = (_timeStamp?: number, event?: Event): void => {
+      const pType = (event as { readonly pointerType?: string } | undefined)?.pointerType;
+      if (
+        (typeof TouchEvent !== 'undefined' && event instanceof TouchEvent) ||
+        (typeof event?.type === 'string' && event.type.startsWith('touch')) ||
+        pType === 'touch' ||
+        this.touchTracker.hasActiveTouchPointer()
+      ) {
+        return;
+      }
+      const nowMs = this.getMonotonicNowMs();
+      this.pointerDownRight = false;
+      for (const id of this.activePointerIds) {
+        if (!this.touchTracker.isPointerSuppressed(id)) {
+          this.activePointerIds.delete(id);
+          this.touchTracker.onPointerUp(id, nowMs);
+        }
+      }
+      let aimId = this.touchTracker.getAimPointerId();
+      while (aimId !== null && !this.touchTracker.isAimTouchActive()) {
+        this.activePointerIds.delete(aimId);
+        this.touchTracker.onPointerUp(aimId, nowMs);
+        const nextAimId = this.touchTracker.getAimPointerId();
+        if (nextAimId === aimId) {
+          break;
+        }
+        aimId = nextAimId;
+      }
+      if (!this.touchTracker.isAimPointerActive()) {
+        this.pointerDownLeft = false;
+        this.leftClickBuffered = false;
+        this.pillPointerCaptured = false;
+        this.suppressLeftFireUntilRelease = false;
+      }
+    };
+    const handleWindowTouchCancel = (event?: Event): void => {
+      const nowMs = this.getMonotonicNowMs();
+      const changedTouches = (
+        event as
+          | { readonly changedTouches?: ArrayLike<{ readonly identifier?: number }> }
+          | undefined
+      )?.changedTouches;
+
+      if (changedTouches && changedTouches.length > 0) {
+        let matchedAny = false;
+        let sawFiniteId = false;
+        let unmatchedFiniteCount = 0;
+
+        for (let i = 0; i < changedTouches.length; i += 1) {
+          const identifier = changedTouches[i]?.identifier;
+          if (typeof identifier !== 'number' || !Number.isFinite(identifier)) {
+            continue;
+          }
+          sawFiniteId = true;
+          const mappedId = this.touchIdentifierToPointerId.get(identifier);
+          if (mappedId !== undefined) {
+            matchedAny = true;
+            this.removeTouchIdentifierMapping(mappedId, identifier);
+            this.activePointerIds.delete(mappedId);
+            if (this.touchUpgradeDownPointerId === mappedId) {
+              this.touchUpgradeDownPointerId = null;
+              this.touchUpgradeDownCardIdx = null;
+            }
+            if (this.touchArmoryDownPointerId === mappedId) {
+              this.touchArmoryDownPointerId = null;
+              this.touchArmoryDownTargetId = null;
+            }
+            this.touchTracker.onPointerCancel(mappedId, nowMs);
+          } else {
+            unmatchedFiniteCount += 1;
+          }
+        }
+
+        if (matchedAny) {
+          while (
+            unmatchedFiniteCount > 0 &&
+            this.pendingWindowCancelDedupeCount > 0 &&
+            nowMs - this.lastPhaserCancelMs <= 100
+          ) {
+            this.pendingWindowCancelDedupeCount -= 1;
+            unmatchedFiniteCount -= 1;
+          }
+          if (this.touchTracker.isAimPointerActive()) {
+            const pt = this.touchTracker.getLastAimPoint();
+            this.aimX = pt.x;
+            this.aimY = pt.y;
+            this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
+            return;
+          }
+          this.pillPointerCaptured = false;
+          this.pointerDownLeft = false;
+          this.pointerDownRight = false;
+          this.leftClickBuffered = false;
+          this.suppressLeftFireUntilRelease = false;
+          return;
+        }
+
+        if (
+          sawFiniteId &&
+          this.pendingWindowCancelDedupeCount > 0 &&
+          nowMs - this.lastPhaserCancelMs <= 100
+        ) {
+          const consumed = Math.min(unmatchedFiniteCount, this.pendingWindowCancelDedupeCount);
+          this.pendingWindowCancelDedupeCount -= consumed;
+          if (consumed === unmatchedFiniteCount) {
+            return;
+          }
+        }
+
+        if (
+          this.touchTracker.isAimPointerActive() ||
+          this.touchTracker.isCoolPadHeld() ||
+          this.touchTracker.hasActiveTouchPointer() ||
+          this.pointerDownLeft ||
+          this.pointerDownRight ||
+          this.touchUpgradeDownPointerId !== null ||
+          this.touchArmoryDownPointerId !== null
+        ) {
+          clearPointerButtons();
+        }
+        return;
+      }
+
+      if (
+        this.pendingWindowCancelDedupeCount > 0 &&
+        nowMs - this.lastPhaserCancelMs <= 100
+      ) {
+        this.pendingWindowCancelDedupeCount -= 1;
+        return;
+      }
+      if (
+        this.touchTracker.isAimPointerActive() ||
+        this.touchTracker.isCoolPadHeld() ||
+        this.touchTracker.hasActiveTouchPointer() ||
+        this.pointerDownLeft ||
+        this.pointerDownRight ||
+        this.touchUpgradeDownPointerId !== null ||
+        this.touchArmoryDownPointerId !== null
+      ) {
+        clearPointerButtons();
+      }
+    };
     const handleWindowPointerCancel = (event?: Event): void => {
+      const pType = (event as { readonly pointerType?: string } | undefined)?.pointerType;
+      if (pType === 'touch' && typeof TouchEvent !== 'undefined') {
+        return;
+      }
       const nowMs = this.getMonotonicNowMs();
       const rawId = (event as { readonly pointerId?: number } | undefined)?.pointerId;
       if (typeof rawId === 'number' && Number.isFinite(rawId)) {
@@ -4483,6 +4729,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.isCoolPadHeld() !== wasCoolHeld;
 
         if (matchedUpgrade || matchedArmory || matchedTracker || trackerChanged || wasKnownActive) {
+          this.removeTouchIdentifierMapping(rawId, null);
           if (this.touchTracker.isAimPointerActive()) {
             const pt = this.touchTracker.getLastAimPoint();
             this.aimX = pt.x;
@@ -4556,7 +4803,7 @@ export class AshtideScene extends Phaser.Scene {
     this.input.on('pointerup', handlePointerUp);
     this.input.on('pointerupoutside', handlePointerUpOutside);
     this.input.on('pointercancel', handlePointerCancel);
-    this.input.on(Phaser.Input.Events.GAME_OUT, clearPointerButtons);
+    this.input.on(Phaser.Input.Events.GAME_OUT, handleGameOut);
     this.restartKey.on('down', handleRestartDown);
     this.muteToggleKey.on('down', handleMuteToggleDown);
     this.shakeToggleKey.on('down', handleShakeToggleDown);
@@ -4615,6 +4862,7 @@ export class AshtideScene extends Phaser.Scene {
     const canvas = this.game?.canvas ?? null;
     window.addEventListener('blur', handleBlur);
     window.addEventListener('pointercancel', handleWindowPointerCancel);
+    window.addEventListener('touchcancel', handleWindowTouchCancel);
     window.addEventListener('keydown', handleAudioUnlock);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     canvas?.addEventListener('contextmenu', handleContextMenu);
@@ -4623,6 +4871,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cleanupInputListeners = () => {
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('pointercancel', handleWindowPointerCancel);
+      window.removeEventListener('touchcancel', handleWindowTouchCancel);
       window.removeEventListener('keydown', handleAudioUnlock);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       canvas?.removeEventListener('contextmenu', handleContextMenu);
@@ -4633,7 +4882,7 @@ export class AshtideScene extends Phaser.Scene {
       this.input.off('pointerup', handlePointerUp);
       this.input.off('pointerupoutside', handlePointerUpOutside);
       this.input.off('pointercancel', handlePointerCancel);
-      this.input.off(Phaser.Input.Events.GAME_OUT, clearPointerButtons);
+      this.input.off(Phaser.Input.Events.GAME_OUT, handleGameOut);
       this.restartKey?.off('down', handleRestartDown);
       this.muteToggleKey?.off('down', handleMuteToggleDown);
       this.shakeToggleKey?.off('down', handleShakeToggleDown);
@@ -4672,6 +4921,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pillPointerCaptured = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
+      this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
       this.touchTracker.resetAllPointers();
@@ -5010,6 +5260,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchModalTaps();
     if (!preserveSuppressedPointers) {
       this.activePointerIds.clear();
+      this.touchIdentifierToPointerId.clear();
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
       this.touchTracker.resetAllPointers();
@@ -6404,8 +6655,9 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'run_end': {
           hasRunEnd = true;
-          this.touchTracker.beginModalSession();
+          this.touchTracker.beginModalSession(this.getMonotonicNowMs());
           this.clearPendingTouchModalTaps();
+          this.armoryPillLabel?.setVisible(false);
           this.coolPadLabel?.setVisible(false);
           this.hideOnboardingCueLabels();
           if (
@@ -8352,7 +8604,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.armorySectionTurrets = this.createManagedText(
       32,
-      154,
+      159,
       '炮型装配 / 解锁（数字键 1-6 或点击）',
       {
         fontFamily,
@@ -8372,7 +8624,7 @@ export class AshtideScene extends Phaser.Scene {
       '试射当前炮',
       {
         fontFamily,
-        fontSize: '11px',
+        fontSize: '12px',
         fontStyle: 'bold',
         color: '#bae6fd',
       },
@@ -8384,7 +8636,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.armorySectionCards = this.createManagedText(
       32,
-      414,
+      424,
       '进阶规则卡（解锁后加入局内三选一卡池）',
       {
         fontFamily,
@@ -8398,7 +8650,7 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
-    this.armorySectionBonuses = this.createManagedText(32, 582, '永久改装（等级上限封顶）', {
+    this.armorySectionBonuses = this.createManagedText(32, 584, '永久改装（等级上限封顶）', {
       fontFamily,
       fontSize: '13px',
       fontStyle: 'bold',
@@ -8471,7 +8723,7 @@ export class AshtideScene extends Phaser.Scene {
       const row = Math.floor(i / 2);
       const sx = ARMORY_BONUS_GRID.x + col * (ARMORY_BONUS_GRID.colW + ARMORY_BONUS_GRID.colGap);
       const sy = ARMORY_BONUS_GRID.y + row * (ARMORY_BONUS_GRID.rowH + ARMORY_BONUS_GRID.rowGap);
-      const titleText = this.createManagedText(sx + 10, sy + 22, '', {
+      const titleText = this.createManagedText(sx + 10, sy + 20, '', {
         fontFamily,
         fontSize: '14px',
         fontStyle: 'bold',
@@ -8481,7 +8733,7 @@ export class AshtideScene extends Phaser.Scene {
         .setDepth(65)
         .setScrollFactor(0)
         .setVisible(false);
-      const subText = this.createManagedText(sx + 10, sy + 50, '', {
+      const subText = this.createManagedText(sx + 10, sy + 46, '', {
         fontFamily,
         fontSize: '11px',
         color: '#cbd5e1',
@@ -13179,8 +13431,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.phase === 'defeat' ||
       this.stressTargetCount > 0 ||
       this.isDevJumpMode() ||
-      this.onboardingFlow.isDisabled() ||
-      shouldDeferOnboardingBanner(this.bannerTimerMs)
+      this.onboardingFlow.isDisabled()
     ) {
       this.hideOnboardingCueLabels();
       return;
@@ -13202,6 +13453,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const bossBarActive = this.bossBarBoundsApplied && this.sim.phase !== 'upgrade';
+    const deferBanner = shouldDeferOnboardingBanner(this.bannerTimerMs);
     // During upgrade phase, renderUpgradeOverlay() owns drawing the onboarding cue above the dark veil
     // on overlayGfx so we skip duplicate 60Hz hudGfx geometry while still syncing depth-66 text labels.
     if (hudFastPath && this.sim.phase !== 'upgrade') {
@@ -13212,10 +13464,11 @@ export class AshtideScene extends Phaser.Scene {
       cueIn.flashIntensity = this.accessibility.flashIntensity;
       cueIn.throttleHighlightRect = DEFAULT_THROTTLE_HIGHLIGHT_RECT;
       cueIn.upgradeHighlightRect = undefined;
+      cueIn.deferBanner = deferBanner;
       drawOnboardingCue(g, cueIn);
     }
 
-    if (view.bannerVisible || showingConfirm) {
+    if (!deferBanner && (view.bannerVisible || showingConfirm)) {
       if (
         bossBarActive &&
         this.sweepCalloutTimerMs > 0 &&
@@ -15406,6 +15659,7 @@ export class AshtideScene extends Phaser.Scene {
         cueIn.flashEnabled = this.accessibility.flashEnabled;
         cueIn.flashIntensity = this.accessibility.flashIntensity;
         cueIn.throttleHighlightRect = undefined;
+        cueIn.deferBanner = false;
         if (view.cueTarget === 'upgrade_cards' && displayCount > 0) {
           const totalH = displayCount * layout.cardH + Math.max(0, displayCount - 1) * layout.gap;
           this.upgradeHighlightRectScratch.x = UPGRADE_CARD_X - 4;
@@ -15536,8 +15790,8 @@ export class AshtideScene extends Phaser.Scene {
     this.overlayStats.setVisible(true);
     this.settlementCtaLabel?.setVisible(!isMetaDisabled);
     this.overlayHint.setVisible(true);
-    // Draw the [H] Armory pill on overlayGfx AFTER the dark veil so border & label stay full WCAG contrast
-    this.drawArmoryPill(g, true);
+    // Settlement already provides the centered primary CTA, desktop canvas click, and [H]/[Enter]/[Space]
+    this.armoryPillLabel?.setVisible(false);
   }
 
   private isArmoryPillVisible(): boolean {
@@ -15546,18 +15800,16 @@ export class AshtideScene extends Phaser.Scene {
       this.isDevJumpMode() ||
       this.armoryOpen ||
       this.sim === undefined ||
-      this.sim.phase === 'upgrade'
+      this.sim.phase === 'upgrade' ||
+      this.sim.phase === 'victory' ||
+      this.sim.phase === 'defeat'
     ) {
-      return false;
-    }
-    const isEndScreen = this.sim.phase === 'victory' || this.sim.phase === 'defeat';
-    if (isEndScreen && this.touchTracker.isTouchModeActive()) {
       return false;
     }
     return true;
   }
 
-  private drawArmoryPill(g: Phaser.GameObjects.Graphics, fromEndOverlay = false): void {
+  private drawArmoryPill(g: Phaser.GameObjects.Graphics): void {
     if (!this.armoryPillLabel) {
       return;
     }
@@ -15565,14 +15817,8 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryPillLabel.setVisible(false);
       return;
     }
-    const isEndScreen = this.sim.phase === 'victory' || this.sim.phase === 'defeat';
-    if (isEndScreen && !fromEndOverlay) {
-      // Deferred to renderEndOverlay so the pill paints above the 0x07090d @ 0.78 end-screen veil
-      this.armoryPillLabel.setDepth(65);
-      return;
-    }
-    this.armoryPillLabel.setDepth(isEndScreen ? 65 : 45);
-    g.fillStyle(0x161a22, isEndScreen ? 0.98 : 0.96);
+    this.armoryPillLabel.setDepth(45);
+    g.fillStyle(0x161a22, 0.96);
     g.fillRect(ARMORY_PILL.x, ARMORY_PILL.y, ARMORY_PILL.w, ARMORY_PILL.h);
     drawRectTrimFast(
       g,
@@ -15580,8 +15826,8 @@ export class AshtideScene extends Phaser.Scene {
       ARMORY_PILL.y,
       ARMORY_PILL.w,
       ARMORY_PILL.h,
-      isEndScreen ? 1.2 : 1.5,
-      isEndScreen ? 0xf59e0b : 0xe89b3c,
+      1.5,
+      0xe89b3c,
       1,
     );
     this.setTextIfChanged(this.armoryPillLabel, '[H] 军械库');
@@ -15821,7 +16067,7 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
       this.settlementRollChimePlayed = true;
     }
-    this.touchTracker.beginModalSession();
+    this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.touchUpgradeDownCardIdx = null;
     this.touchUpgradeDownPointerId = null;
     this.touchArmoryDownPointerId = null;
@@ -15872,7 +16118,7 @@ export class AshtideScene extends Phaser.Scene {
       this.renderInterp.snap(this.sim);
     }
     if (fromPointerClick) {
-      this.touchTracker.beginModalSession();
+      this.touchTracker.beginModalSession(this.getMonotonicNowMs());
       this.suppressLeftFireUntilRelease = true;
       this.pillPointerCaptured = true;
     }
@@ -15934,7 +16180,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideArmoryOverlayTexts();
     this.hideShowcaseOverlayTexts();
     if (fromPointerClick) {
-      this.touchTracker.beginModalSession();
+      this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     }
     this.runSeed += 1;
     this.startNewRun(this.runSeed, fromPointerClick);
@@ -16437,7 +16683,8 @@ export class AshtideScene extends Phaser.Scene {
     this.armorySectionTurrets.setVisible(true);
     drawArmoryPreviewButton(
       g,
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0,
+      this.accessibility.flashEnabled,
+      this.accessibility.flashIntensity,
     );
     this.armoryPreviewBtnLabel.setVisible(true);
 
