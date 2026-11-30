@@ -12,7 +12,8 @@ It is written specifically so **`tide-juice`** can replace or upgrade the minima
 | --- | --- | --- | --- |
 | **Meta Core** | `src/meta/` (`index.ts`, `types.ts`, `catalog.ts`, `storage.ts`, `store.ts`) | `src/data/`, `src/sim/turretAdapter.ts`, `src/sim/upgrades.ts` (ZERO Phaser or DOM imports) | Persistent Ash currency, turret/card/bonus unlocks, settlement math, corruption-proof version-migrating save persistence, reactive store. |
 | **Sim Turret Adapter** | `src/sim/turretAdapter.ts` | `src/data/types.ts`, `src/sim/constants.ts`, `src/sim/types.ts` (100% deterministic) | Converts any canonical `TurretDef` + meta bonuses into `TurretSpec` and `CreateSimOptions` (`maxHp`, `clearHealAmount`, `baseArmorShred`). |
-| **Scene Bridge** | `src/game/AshtideScene.ts` | `src/meta/index.ts`, `src/sim/index.ts`, Phaser 3.90 | Owns a single `MetaProgressionStore`, passes `metaStore.buildSimOptions()` to `createSimState()`, settles Ash once on `run_end`, renders minimal Armory overlay (`[H]`), and exposes `scene.getMetaStore()` & `window.__ashtideTelemetry().meta`. |
+| **Settlement Presentation Contract** | `src/game/settlementFlow.ts` | `src/meta/types.ts` (ZERO Phaser or DOM imports) | Pure deterministic rolling-counter math (`computeSettlementRollDisplay`) and `RunSettlementViewState` snapshot builder (`buildRunSettlementViewState`) so `tide-juice` can reskin the Settlement screen without duplicating roll curves or economy math. |
+| **Scene Bridge** | `src/game/AshtideScene.ts` | `src/meta/index.ts`, `src/game/settlementFlow.ts`, `src/sim/index.ts`, Phaser 3.90 | Owns a single `MetaProgressionStore`, passes `metaStore.buildSimOptions()` to `createSimState()`, displays `[H] 军械库` on boot, renders the rolling Settlement overlay -> direct Armory transition -> `"出击"` launch loop, and exposes `scene.getMetaStore()`, `scene.getRunSettlementViewState()`, & `window.__ashtideTelemetry().meta`. |
 
 ---
 
@@ -249,6 +250,7 @@ store.resetForTesting(overrides?: Partial<MetaSaveData>): MetaSaveData
 
 ### Public Scene Hooks
 - `scene.getMetaStore(): MetaProgressionStore` — returns the live store instance bound to the scene.
+- `scene.getRunSettlementViewState(): RunSettlementViewState | null` — returns the live end-of-run Settlement snapshot (including `roll` counters, `elapsedMs`/`durationMs`, `settlement`, and suggested CTA/hint labels), or `null` outside `victory`/`defeat`.
 - `window.__ashtideTelemetry().meta` — read-only telemetry summary:
   ```ts
   {
@@ -260,14 +262,27 @@ store.resetForTesting(overrides?: Partial<MetaSaveData>): MetaSaveData
     loadStatus: MetaLoadStatus;
     armoryOpen: boolean;
     lastRunAshEarned: number;
+    settlementOpen: boolean;
+    settlementRollMs: number;
+    settlementRollComplete: boolean;
   }
   ```
 
+### Settlement Presentation Contract (`src/game/settlementFlow.ts`)
+Pure, framework-free module shared by `AshtideScene` and future `tide-juice` Settlement UI reskins:
+- `SETTLEMENT_ROLL_DURATION_MS = 900`
+- `computeSettlementRollDisplay(settlement, tideReached, kills, elapsedMs, durationMs = 900): RunSettlementRollDisplay`
+  - Uses quadratic ease-out (`1 - (1 - p)^2`) with monotonic floor stepping for `tideReached` (`0 -> finalTide`), `kills` (`0 -> kills`), `ashEarned` (`0 -> totalAshEarned`), and `ashBalance` (`previousAsh -> newAshBalance`).
+  - Snaps cleanly to exact final targets once `elapsedMs >= durationMs` (`complete === true`) so steady frames perform zero string churn.
+- `buildRunSettlementViewState(input): RunSettlementViewState`
+  - Produces the full presentation state (`active`, `isStressMode`, `outcome`, `elapsedMs`, `durationMs`, `runDurationMs`, `scrap`, `score`, `settlement`, `roll`, `titleText`, `primaryCtaLabel`, `secondaryHintText`).
+
 ### Behavior Contract in `AshtideScene`
-1. **Fresh boot** starts directly in combat using `createSimState(seed, this.getMetaStore().buildSimOptions())` (in `?stress=N` mode, meta options and settlement are bypassed cleanly).
-2. **`run_end` (`victory` / `defeat`)** settles Ash strictly once per run via `hasSettledCurrentRun` guard and displays `本局灰烬 +X · 累计 Y · [H] 军械库 · [R] 重开`.
-3. **Armory toggle (`[H]` or clicking `[H] 军械库` pill)** pauses simulation ticks, clears buffered inputs, resets hitstop, and zeroes camera shake (`cameraShake.reset()`, `cameras.main.setScroll(0, 0)`).
-4. **Launch (`Enter` / `Esc` / launch button)** closes the Armory and immediately calls `startNewRun(++runSeed)` with the newly selected turret, unlocked card pool, and permanent bonuses.
+1. **Fresh boot** starts directly in combat using `createSimState(seed, this.getMetaStore().buildSimOptions())` and prominently surfaces `[H] 军械库` on both the opening onboarding hint pill and the persistent bottom-left Armory pill (in `?stress=N` mode, meta options, Armory pill, and settlement are bypassed cleanly).
+2. **`run_end` (`victory` / `defeat`)** settles Ash strictly once per run via `hasSettledCurrentRun` guard, resets `settlementRollMs = 0`, and displays the rolling Settlement screen (`抵达潮次`, `击杀灰者`, `灰烬收益 +X（累计 Y）`) with a high-contrast `"前往军械库"` CTA button.
+3. **Settlement → Armory transition**: clicking the primary CTA / canvas (after `endCooldownMs`) or pressing `Enter` / `Space` / `H` snaps the rolling counter and enters `openArmory()` directly. Pressing `[R]` remains a quick-restart shortcut; in `?stress=N` mode, clicking the canvas or pressing `[R]` restarts immediately without entering the Armory.
+4. **Armory toggle (`[H]` or clicking `[H] 军械库` pill)** pauses simulation ticks, clears buffered inputs, resets hitstop, and zeroes camera shake (`cameraShake.reset()`, `cameras.main.setScroll(0, 0)`).
+5. **Launch (`"出击"` button / `Enter` / `Space` / `Esc`)** closes the Armory (`closeArmoryAndLaunch`) and immediately calls `startNewRun(++runSeed)` with the newly selected turret, unlocked card pool, and permanent bonuses.
 
 ### Upgrading to a Full Industrial Hangar UI (`tide-juice` Recipe)
 1. Subscribe to `const unsub = scene.getMetaStore().subscribe((_state, snapshot) => renderHangar(snapshot))` and unsubscribe on `SHUTDOWN`/`DESTROY`.
