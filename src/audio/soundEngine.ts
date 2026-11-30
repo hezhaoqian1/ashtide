@@ -60,6 +60,7 @@ const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
 export const REDLINE_WARN_COOLDOWN_MS = 900;
 export const HEAT_VENT_COOLDOWN_MS = 260;
+export const OVERHEAT_LOCKED_CLICK_COOLDOWN_MS = 280;
 export const OVERHEAT_MISFIRE_COOLDOWN_MS = 320;
 const SPITTER_SPIT_THROTTLE_MS = 110;
 const SPLITTER_RUPTURE_THROTTLE_MS = 90;
@@ -432,7 +433,7 @@ export class ProceduralSoundEngine {
     for (const event of events) {
       switch (event.type) {
         case 'fire':
-          this.playFire(event.weaponId, event.heatRatio);
+          this.playFire(event.weaponId, event.heatRatio, event.inRedline);
           break;
         case 'hit':
           this.playHit({
@@ -485,7 +486,7 @@ export class ProceduralSoundEngine {
     }
   }
 
-  playFire(weaponId: string, heatRatio = 0): boolean {
+  playFire(weaponId: string, heatRatio = 0, inRedlineOverride?: boolean): boolean {
     if (!this.canSynthesize()) {
       return false;
     }
@@ -536,25 +537,41 @@ export class ProceduralSoundEngine {
       case 'autocannon': {
         const base = dbToGain(-11);
         const clampedHeat = clamp01(heatRatio);
+        const inRedline =
+          typeof inRedlineOverride === 'boolean'
+            ? inRedlineOverride
+            : clampedHeat >= 0.7 && clampedHeat <= 0.9;
         const heatLift = clampedHeat > 0.7 ? 1 + ((clampedHeat - 0.7) / 0.3) * 0.22 : 1;
         const effectivePitch = pitch * heatLift;
+        const tones: ToneLayerSpec[] = [
+          {
+            shape: 'triangle',
+            startHz: 320 * effectivePitch,
+            endHz: 120 * effectivePitch,
+            durationSec: 0.06,
+            attackSec: 0.001,
+            peakGain: base * (inRedline ? 0.88 : 0.8),
+          },
+        ];
+        if (inRedline) {
+          // Crisp resonant chamber overtone when firing inside the [70%, 90%] +45% redline sweet spot
+          tones.push({
+            shape: 'sine',
+            startHz: 640 * effectivePitch,
+            endHz: 390 * effectivePitch,
+            durationSec: 0.055,
+            attackSec: 0.001,
+            peakGain: base * 0.42,
+          });
+        }
         return this.renderVoice(
-          [
-            {
-              shape: 'triangle',
-              startHz: 320 * effectivePitch,
-              endHz: 120 * effectivePitch,
-              durationSec: 0.06,
-              attackSec: 0.001,
-              peakGain: base * 0.8,
-            },
-          ],
+          tones,
           [
             {
               color: 'white',
               durationSec: 0.06,
               attackSec: 0.001,
-              peakGain: base * 0.55,
+              peakGain: base * (inRedline ? 0.62 : 0.55),
               filter: {
                 type: 'highpass',
                 startHz: 1800 * effectivePitch,
@@ -2101,6 +2118,56 @@ export class ProceduralSoundEngine {
             startHz: 2600,
             endHz: 1200,
             q: 3.2,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playOverheatLockedClick(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'overheat_locked_click',
+      throttleMs: OVERHEAT_LOCKED_CLICK_COOLDOWN_MS,
+      priority: 1,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    // Crisp dry-fire jammed-breech metallic clack when clicking while overheated
+    return this.renderVoice(
+      [
+        {
+          shape: 'square',
+          startHz: 240,
+          endHz: 135,
+          durationSec: 0.022,
+          attackSec: 0.001,
+          peakGain: 0.055,
+          filter: {
+            type: 'bandpass',
+            startHz: 950,
+            q: 2.2,
+          },
+        },
+      ],
+      [
+        {
+          color: 'white',
+          durationSec: 0.028,
+          attackSec: 0.001,
+          peakGain: 0.042,
+          filter: {
+            type: 'bandpass',
+            startHz: 2400,
+            endHz: 1400,
+            q: 3.0,
           },
         },
       ],

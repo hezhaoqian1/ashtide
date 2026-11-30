@@ -77,6 +77,7 @@ export interface RenderProjectileSnapshot {
   readonly radius: number;
   readonly piercedCount: number;
   readonly isCrit?: boolean;
+  readonly inRedline?: boolean;
 }
 
 export interface RenderWorldSnapshot {
@@ -108,6 +109,7 @@ export interface RenderFireEvent {
   readonly angle: number;
   readonly recoil?: number;
   readonly isCrit?: boolean;
+  readonly inRedline?: boolean;
 }
 
 export interface RenderHitEvent {

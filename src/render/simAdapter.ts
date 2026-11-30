@@ -216,6 +216,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
     radius: proj.radius,
     piercedCount: proj.piercedCount,
     isCrit: proj.isCrit,
+    ...(proj.inRedline ? { inRedline: true } : {}),
   }));
 
   const bossWarningActive =
@@ -297,6 +298,7 @@ export function adaptSimEventsToRenderEvents(
           x: ev.muzzleX,
           y: ev.muzzleY,
           angle: ev.angle,
+          ...(ev.inRedline ? { inRedline: true } : {}),
         });
         break;
       case 'hit': {

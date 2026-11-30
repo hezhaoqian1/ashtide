@@ -374,7 +374,7 @@ interface MuzzleFlash {
   angle: number;
   remainingMs: number;
   totalMs: number;
-  isRedline: boolean;
+  inRedline: boolean;
 }
 
 export interface AsherBarLayout {
@@ -1225,7 +1225,7 @@ export class AshtideScene extends Phaser.Scene {
     angle: -Math.PI / 2,
     remainingMs: 0,
     totalMs: 55,
-    isRedline: false,
+    inRedline: false,
   };
 
   private hpTrailMap = new Map<number, HpTrailEntry>();
@@ -1284,6 +1284,10 @@ export class AshtideScene extends Phaser.Scene {
   private throttleCacheHeat = Number.NaN;
   private throttleCacheHeatDelta = Number.NaN;
   private smoothedHeatDeltaPerSec = 0;
+  private readonly heatDeltaRing = new Float64Array(32);
+  private heatDeltaRingHead = 0;
+  private heatDeltaRingCount = 0;
+  private heatDeltaRingSum = 0;
   private wasActivelyCooling = false;
   private throttleCacheOverheated = false;
   private throttleCacheTier: number | undefined = undefined;
@@ -1319,6 +1323,8 @@ export class AshtideScene extends Phaser.Scene {
   private lastKnownThrottleTier: number | null = null;
   private throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
   private pendingThrottleDelta = 0;
+  private wheelDeltaAccum = 0;
+  private lastWheelEventMs = -1000;
   private readonly seenProjectileIds = new Set<number>();
   private readonly redlineProjectileIds = new Set<number>();
   private hadRedlineProjectileInFlight = false;
@@ -1988,6 +1994,7 @@ export class AshtideScene extends Phaser.Scene {
     this.leftClickBuffered = false;
     this.suppressLeftFireUntilRelease = false;
     this.pillPointerCaptured = false;
+    this.wheelDeltaAccum = 0;
     this.input.keyboard?.resetKeys();
   }
 
@@ -2276,11 +2283,17 @@ export class AshtideScene extends Phaser.Scene {
       >;
       const throttleDownKey = keyboard.addKey(keyCodes.Q ?? 81);
       const throttleUpKey = keyboard.addKey(keyCodes.E ?? 69);
-      const onThrottleDown = (): void => {
+      const onThrottleDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
+        if (event?.repeat === true) {
+          return;
+        }
         this.soundEngine.unlock();
         this.queueThrottleDelta(-1);
       };
-      const onThrottleUp = (): void => {
+      const onThrottleUp = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
+        if (event?.repeat === true) {
+          return;
+        }
         this.soundEngine.unlock();
         this.queueThrottleDelta(1);
       };
@@ -2369,6 +2382,9 @@ export class AshtideScene extends Phaser.Scene {
         this.suppressLeftFireUntilRelease = false;
         this.pointerDownLeft = true;
         this.leftClickBuffered = true;
+        if (this.sim?.phase === 'combat' && this.sim.turret.overheated) {
+          this.soundEngine.playOverheatLockedClick();
+        }
       }
 
       if (
@@ -2453,8 +2469,24 @@ export class AshtideScene extends Phaser.Scene {
       }
       wheelEvent.preventDefault();
       this.soundEngine.unlock();
-      // Wheel up (deltaY < 0) upshifts (+1); wheel down (deltaY > 0) downshifts (-1)
-      this.queueThrottleDelta(wheelEvent.deltaY < 0 ? 1 : -1);
+      // Normalize line/page wheel units so notched mice fire immediately while fine trackpads accumulate cleanly
+      const scale = wheelEvent.deltaMode === 1 ? 36 : wheelEvent.deltaMode === 2 ? 120 : 1;
+      const normDelta = wheelEvent.deltaY * scale;
+      const nowMs = this.visualTimeMs;
+      if (
+        nowMs - this.lastWheelEventMs > 220 ||
+        (normDelta > 0 && this.wheelDeltaAccum < 0) ||
+        (normDelta < 0 && this.wheelDeltaAccum > 0)
+      ) {
+        this.wheelDeltaAccum = 0;
+      }
+      this.lastWheelEventMs = nowMs;
+      this.wheelDeltaAccum += normDelta;
+      if (Math.abs(this.wheelDeltaAccum) >= 32) {
+        // Wheel up (deltaY < 0) upshifts (+1); wheel down (deltaY > 0) downshifts (-1); cap 1 step per notch
+        this.queueThrottleDelta(this.wheelDeltaAccum < 0 ? 1 : -1);
+        this.wheelDeltaAccum = 0;
+      }
     };
     const canvas = this.game?.canvas ?? null;
     window.addEventListener('blur', handleBlur);
@@ -2560,6 +2592,8 @@ export class AshtideScene extends Phaser.Scene {
       this.lastKnownThrottleTier = null;
       this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
       this.pendingThrottleDelta = 0;
+      this.wheelDeltaAccum = 0;
+      this.lastWheelEventMs = -1000;
       this.throttleCacheVisualTimeMs = Number.NaN;
     };
 
@@ -2628,7 +2662,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hoveredUpgradeIndex = -1;
     this.resetHudThrottleCache();
     this.muzzleFlash.remainingMs = 0;
-    this.muzzleFlash.isRedline = false;
+    this.muzzleFlash.inRedline = false;
     this.hpTrailMap.clear();
     this.ensureAsherByIdIndex();
     this.particleCursor = 0;
@@ -2653,6 +2687,8 @@ export class AshtideScene extends Phaser.Scene {
     this.lastKnownThrottleTier = null;
     this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
     this.pendingThrottleDelta = 0;
+    this.wheelDeltaAccum = 0;
+    this.lastWheelEventMs = -1000;
     this.bossInputScratch.pendingSpawns = [];
     this.bossInputScratch.activeBoss = null;
     this.throttleCacheVisualTimeMs = Number.NaN;
@@ -3290,12 +3326,18 @@ export class AshtideScene extends Phaser.Scene {
       const ev = events[i]!;
       switch (ev.type) {
         case 'fire': {
+          const turret = this.sim.turret;
           this.muzzleFlash.x = ev.muzzleX;
           this.muzzleFlash.y = ev.muzzleY;
           this.muzzleFlash.angle = ev.angle;
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
-          this.muzzleFlash.isRedline = this.sim.turret.inRedlineZone && !this.sim.turret.overheated;
+          this.muzzleFlash.inRedline =
+            typeof ev.inRedline === 'boolean'
+              ? ev.inRedline
+              : !turret.overheated &&
+                ev.heatRatio >= turret.redlineMinRatio &&
+                ev.heatRatio <= turret.redlineMaxRatio;
           // Regular gunfire relies on physical barrel recoil — zero camera shake
           break;
         }
@@ -5048,7 +5090,8 @@ export class AshtideScene extends Phaser.Scene {
       const nx = p.vx / speed;
       const ny = p.vy / speed;
       const isBounced = p.bouncedCount > 0;
-      const isRedlineShot = this.redlineProjectileIds.has(p.id);
+      const isRedlineShot =
+        typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id);
       const tailLen = isRedlineShot
         ? p.isCrit
           ? 42
@@ -6996,14 +7039,14 @@ export class AshtideScene extends Phaser.Scene {
       const mSin = Math.sin(this.muzzleFlash.angle);
       const mPerpX = -mSin;
       const mPerpY = mCos;
-      const rlScale = this.muzzleFlash.isRedline ? 1.32 : 1;
+      const rlScale = this.muzzleFlash.inRedline ? 1.32 : 1;
 
       if (flashVisible) {
         const flashIntensity = this.accessibility.flashIntensity;
         const tipLen = (18 * t + 8) * rlScale;
         const sideW = (8 * t + 3) * rlScale;
 
-        fx.fillStyle(this.muzzleFlash.isRedline ? 0xff451a : 0xf59e0b, 0.78 * t * flashIntensity);
+        fx.fillStyle(this.muzzleFlash.inRedline ? 0xff451a : 0xf59e0b, 0.78 * t * flashIntensity);
         fillQuadFast(
           fx,
           mx + mCos * tipLen,
@@ -7016,11 +7059,11 @@ export class AshtideScene extends Phaser.Scene {
           my - mPerpY * sideW,
         );
 
-        fx.fillStyle(this.muzzleFlash.isRedline ? 0xfde047 : 0xffffff, 0.95 * t * flashIntensity);
+        fx.fillStyle(this.muzzleFlash.inRedline ? 0xfde047 : 0xffffff, 0.95 * t * flashIntensity);
         fillPolyDisk(fx, mx + mCos * 4, my + mSin * 4, (5 * t + 2) * rlScale, 12);
       } else {
         // Non-flashing low-luminance ember puff so muzzle discharge remains legible without strobe
-        fx.fillStyle(this.muzzleFlash.isRedline ? 0xc25420 : 0x9a5b25, 0.36 * t);
+        fx.fillStyle(this.muzzleFlash.inRedline ? 0xc25420 : 0x9a5b25, 0.36 * t);
         fillPolyDisk(fx, mx + mCos * 5, my + mSin * 5, (4 * t + 2) * rlScale, 10);
       }
     }
@@ -7540,6 +7583,10 @@ export class AshtideScene extends Phaser.Scene {
 
   private resetHeatTrendTracker(): void {
     this.smoothedHeatDeltaPerSec = 0;
+    this.heatDeltaRing.fill(0);
+    this.heatDeltaRingHead = 0;
+    this.heatDeltaRingCount = 0;
+    this.heatDeltaRingSum = 0;
     this.wasActivelyCooling = false;
     this.throttleCacheHeatDelta = Number.NaN;
   }
@@ -7549,7 +7596,7 @@ export class AshtideScene extends Phaser.Scene {
     wasOverheated: boolean,
     phaseBefore: SimPhase,
     hadKillEvent: boolean,
-    holdFire = false,
+    isHoldingFire = false,
     killVentRefunded?: boolean,
   ): void {
     const phaseNow = this.sim.phase;
@@ -7559,43 +7606,80 @@ export class AshtideScene extends Phaser.Scene {
     }
     const turret = this.sim.turret;
     const heatAfter = turret.heat;
-    const deltaPerSec = (heatAfter - heatBefore) * TICK_RATE;
-    // Under Net-Heat continuous cooling, impulsive shots + inter-shot cooling would make a raw 60Hz EMA oscillate
-    // across +-1.5/s at 7-10Hz. While actively firing in combat, track true net thermal rate via computeNetHeatPerSec
-    // (0Hz flicker across all 6 turrets & 4 tiers); when paused/cooling or driven directly by tests, track measured delta.
-    if (holdFire && !turret.overheated && phaseNow === 'combat') {
+    const finiteHeat = Number.isFinite(heatBefore) && Number.isFinite(heatAfter);
+    const tickDelta = finiteHeat ? heatAfter - heatBefore : 0;
+    const deltaPerSec = tickDelta * TICK_RATE;
+
+    // Maintain 32-tick zero-GC sliding window + exact net rate during sustained firing (0Hz flicker across all 6 turrets & 4 tiers)
+    const ring = this.heatDeltaRing;
+    const cap = ring.length;
+    if (this.heatDeltaRingCount < cap) {
+      ring[this.heatDeltaRingHead] = tickDelta;
+      this.heatDeltaRingSum += tickDelta;
+      this.heatDeltaRingCount += 1;
+    } else {
+      this.heatDeltaRingSum += tickDelta - ring[this.heatDeltaRingHead]!;
+      ring[this.heatDeltaRingHead] = tickDelta;
+    }
+    this.heatDeltaRingHead = (this.heatDeltaRingHead + 1) % cap;
+    if (this.heatDeltaRingHead === 0) {
+      let exactSum = 0;
+      for (let i = 0; i < this.heatDeltaRingCount; i += 1) {
+        exactSum += ring[i]!;
+      }
+      this.heatDeltaRingSum = exactSum;
+    }
+    if (isHoldingFire && !turret.overheated && phaseNow === 'combat' && finiteHeat) {
       this.smoothedHeatDeltaPerSec = computeNetHeatPerSec(turret.spec, turret.throttleTier);
     } else {
-      this.smoothedHeatDeltaPerSec += (deltaPerSec - this.smoothedHeatDeltaPerSec) * 0.22;
+      this.smoothedHeatDeltaPerSec =
+        this.heatDeltaRingCount > 0 && Number.isFinite(this.heatDeltaRingSum)
+          ? (this.heatDeltaRingSum / this.heatDeltaRingCount) * TICK_RATE
+          : 0;
     }
 
     const unlockedFromOverheat = wasOverheated && !turret.overheated;
-    if (unlockedFromOverheat || turret.overheated) {
+    if (unlockedFromOverheat || turret.overheated || !finiteHeat) {
       this.wasActivelyCooling = false;
       return;
     }
 
+    // 1. Kill-vent refund cue: fires ONLY when kill-heat-refund actually deducted from leaky bucket / exceeded normal passive cool
+    const rawCoolRate = Number.isFinite(turret.spec.coolRate) ? Math.max(0, turret.spec.coolRate) : 0;
+    const rawCoolBonus = Number.isFinite(this.sim.cardMods.tuningCoolRateBonus)
+      ? Math.max(0, this.sim.cardMods.tuningCoolRateBonus)
+      : 0;
+    const passiveCoolPerTick = (rawCoolRate * (1 + rawCoolBonus)) / TICK_RATE;
     const actualKillVent =
       killVentRefunded !== undefined
         ? killVentRefunded
-        : hadKillEvent && this.sim.killHeatRefund > 0 && heatBefore > 0 && heatAfter < heatBefore;
+        : hadKillEvent &&
+          this.sim.killHeatRefund > 0 &&
+          heatBefore > 0 &&
+          heatBefore - heatAfter > passiveCoolPerTick + 0.05;
 
-    // 1. Kill-vent refund cue: fires ONLY when kill-heat-refund actually deducted from leaky bucket / lowered heat
     if (actualKillVent) {
       this.soundEngine.playHeatVent(true);
-    } else if (
-      !holdFire &&
-      phaseBefore === 'combat' &&
-      phaseNow === 'combat' &&
-      !this.wasActivelyCooling &&
-      heatBefore >= 25 &&
-      deltaPerSec < -4
-    ) {
-      // 2. Active [Space]/standby cooling hiss: strict single rising edge when NOT holding fire (zero inter-shot spam)
-      this.soundEngine.playHeatVent(false);
+    } else if (phaseBefore === 'combat' && phaseNow === 'combat' && heatBefore >= 25) {
+      // 2. Active cooling hiss: immediate once on [Space]/standby cooling, or at most once when shifting into net-cooling Tier 0
+      const enteringStandbyCool = !isHoldingFire && deltaPerSec < -4;
+      const enteringNetTierCool =
+        isHoldingFire && this.heatDeltaRingCount >= 12 && this.smoothedHeatDeltaPerSec < -4;
+      if (!this.wasActivelyCooling && (enteringStandbyCool || enteringNetTierCool)) {
+        this.soundEngine.playHeatVent(false);
+      }
     }
 
-    this.wasActivelyCooling = !holdFire && phaseNow === 'combat' && deltaPerSec < -4;
+    if (phaseNow !== 'combat') {
+      this.wasActivelyCooling = false;
+    } else if (!isHoldingFire) {
+      this.wasActivelyCooling = deltaPerSec < -4;
+    } else if (this.wasActivelyCooling) {
+      this.wasActivelyCooling = this.smoothedHeatDeltaPerSec < -1.5;
+    } else {
+      this.wasActivelyCooling =
+        this.heatDeltaRingCount >= 12 && this.smoothedHeatDeltaPerSec < -4;
+    }
   }
 
   private sampleThrottleRedlineState(): ThrottleRedlineState {

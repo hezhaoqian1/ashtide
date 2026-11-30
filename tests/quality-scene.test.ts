@@ -7,6 +7,7 @@ import {
   TOP_ENGAGE_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  stepSim,
   type Asher,
   type SimEvent,
   type SimState,
@@ -2971,110 +2972,6 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     s.events.emit('shutdown');
   });
 
-  it('wires heatTrendLabel, thermal turret LED bezel, turretTagLabel activation, and non-spammy playHeatVent audio cues cleanly', () => {
-    const scene = new AshtideScene();
-    const s = asAccess(scene);
-    scene.create();
-
-    const raw = scene as unknown as {
-      heatTrendLabel: MockText;
-      turretTagLabel: MockText;
-      recordSimHeatStep(
-        heatBefore: number,
-        wasOverheated: boolean,
-        phaseBefore: string,
-        hadKillEvent: boolean,
-      ): void;
-      resetHeatTrendTracker(): void;
-    };
-    const ventSpy = vi.spyOn(s.soundEngine, 'playHeatVent');
-
-    // 1. Cold idle with active 4-tier sim throttle: heatTrendLabel remains hidden, turretTagLabel displays base tier without arrow
-    s.sim.phase = 'combat';
-    s.sim.turret.heat = 0;
-    s.sim.turret.overheated = false;
-    s.updateVisualEffects(16.67, 16.67, 0);
-    s.renderHud();
-    expect(raw.heatTrendLabel.visible).toBe(false);
-    expect(raw.turretTagLabel.visible).toBe(true);
-    expect(raw.turretTagLabel.text).toBe('标准');
-
-    // 2. Heating into redline (80%): shows rising trend symbol '▲' and dark LED bezel + gold thermal LED
-    for (let step = 0; step < 12; step += 1) {
-      const before = 60 + step * 1.6;
-      s.sim.turret.heat = before + 1.6;
-      s.sim.turret.inRedlineZone = s.sim.turret.heat >= 70 && s.sim.turret.heat <= 90;
-      raw.recordSimHeatStep(before, false, 'combat', false);
-    }
-    s.renderHud();
-    expect(raw.heatTrendLabel.visible).toBe(true);
-    expect(raw.heatTrendLabel.text).toBe('▲');
-
-    const worldFillSpy = vi.spyOn(s.worldGfx, 'fillStyle');
-    s.renderWorld(1);
-    expect(worldFillSpy.mock.calls.some((c) => c[0] === 0x0f172a && c[1] === 1)).toBe(true);
-    expect(worldFillSpy.mock.calls.some((c) => c[0] === 0xfde047 && c[1] === 1)).toBe(true);
-    worldFillSpy.mockRestore();
-
-    // 3. Real combat [Space] cooling at -34/s across 30 ticks (with interleaved 120Hz 0-tick render frames):
-    //    must trigger playHeatVent(false) EXACTLY ONCE on rising edge and NEVER misclassify as kill-vent
-    s.sim.killHeatRefund = 0;
-    ventSpy.mockClear();
-    let heat = 80;
-    for (let t = 0; t < 30; t += 1) {
-      const before = heat;
-      heat -= 34 / 60;
-      s.sim.turret.heat = heat;
-      raw.recordSimHeatStep(before, false, 'combat', false);
-      // Interleave 0-tick 120Hz visual frame — must NOT reset rising-edge latch
-      s.updateVisualEffects(8.33, 8.33, 0);
-    }
-    expect(ventSpy).toHaveBeenCalledTimes(1);
-    expect(ventSpy).toHaveBeenCalledWith(false);
-
-    // 4. Intermission automatic cooling at -54.4/s must NOT play any vent cue
-    ventSpy.mockClear();
-    s.sim.phase = 'intermission';
-    s.sim.turret.heat = 59.1;
-    raw.recordSimHeatStep(60, false, 'intermission', false);
-    expect(ventSpy).toHaveBeenCalledTimes(0);
-
-    // 5. Overheat unlock (wasOverheated true -> false at -46/s) must NOT false-fire playHeatVent
-    ventSpy.mockClear();
-    s.sim.phase = 'combat';
-    s.sim.turret.overheated = false;
-    s.sim.turret.heat = 24.7;
-    raw.recordSimHeatStep(25.5, true, 'combat', false);
-    expect(ventSpy).toHaveBeenCalledTimes(0);
-
-    // 6. Real kill with active killHeatRefund > 0 lowering heat triggers playHeatVent(true)
-    ventSpy.mockClear();
-    s.sim.killHeatRefund = 4;
-    s.sim.turret.heat = 66;
-    raw.recordSimHeatStep(70, false, 'combat', true);
-    expect(ventSpy).toHaveBeenCalledTimes(1);
-    expect(ventSpy).toHaveBeenCalledWith(true);
-
-    // 7. Upgrade -> combat reset clears smoothed heat delta & hides heatTrendLabel at 0% cold start (zero false '▼')
-    s.sim.phase = 'upgrade';
-    s.updateVisualEffects(16.67, 16.67, 0);
-    s.sim.phase = 'combat';
-    s.sim.turret.heat = 0;
-    raw.resetHeatTrendTracker();
-    s.renderHud();
-    expect(raw.heatTrendLabel.visible).toBe(false);
-
-    // 8. Shifting to throttleTier 2 updates turretTagLabel to cached '急射' label
-    s.sim.turret.throttleTier = 2;
-    s.sim.turret.throttleLabel = '急射';
-    s.renderHud();
-    expect(raw.turretTagLabel.visible).toBe(true);
-    expect(raw.turretTagLabel.text.startsWith('急射')).toBe(true);
-
-    ventSpy.mockRestore();
-    s.events.emit('shutdown');
-  });
-
   it('[Audit P1-2] immediately syncs Flash-OFF [B] onto BossDeathFx & Boss warning/phase edge vignettes during 115ms hitstop freeze (effDt=0)', () => {
     const scene = new AshtideScene();
     const s = asAccess(scene);
@@ -3161,6 +3058,299 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     s.updateVisualEffects(16.67, 0, 16.67);
     expect(raw.bossPresentation.getState().warning.edgeIsSteady).toBe(true);
 
+    s.events.emit('shutdown');
+  });
+
+  it('wires heatTrendLabel, thermal turret LED bezel, turretTagLabel activation, and non-spammy playHeatVent audio cues cleanly', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    const raw = scene as unknown as {
+      heatTrendLabel: MockText;
+      turretTagLabel: MockText;
+      recordSimHeatStep(
+        heatBefore: number,
+        wasOverheated: boolean,
+        phaseBefore: string,
+        hadKillEvent: boolean,
+      ): void;
+      resetHeatTrendTracker(): void;
+    };
+    const ventSpy = vi.spyOn(s.soundEngine, 'playHeatVent');
+
+    // 1. Cold idle: heatTrendLabel remains hidden while turretTagLabel displays active sim throttle tier
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    s.updateVisualEffects(16.67, 16.67, 0);
+    s.renderHud();
+    expect(raw.heatTrendLabel.visible).toBe(false);
+    expect(raw.turretTagLabel.visible).toBe(true);
+    expect(raw.turretTagLabel.text).toBe('标准');
+
+    // 2. Heating into redline (80%): shows rising trend symbol '▲' and dark LED bezel + gold thermal LED
+    for (let step = 0; step < 12; step += 1) {
+      const before = 60 + step * 1.6;
+      s.sim.turret.heat = before + 1.6;
+      s.sim.turret.inRedlineZone = s.sim.turret.heat >= 70 && s.sim.turret.heat <= 90;
+      raw.recordSimHeatStep(before, false, 'combat', false);
+    }
+    s.renderHud();
+    expect(raw.heatTrendLabel.visible).toBe(true);
+    expect(raw.heatTrendLabel.text).toBe('▲');
+
+    const worldFillSpy = vi.spyOn(s.worldGfx, 'fillStyle');
+    s.renderWorld(1);
+    expect(worldFillSpy.mock.calls.some((c) => c[0] === 0x0f172a && c[1] === 1)).toBe(true);
+    expect(worldFillSpy.mock.calls.some((c) => c[0] === 0xfde047 && c[1] === 1)).toBe(true);
+    worldFillSpy.mockRestore();
+
+    // 3. Real combat [Space] cooling at -34/s across 30 ticks (with interleaved 120Hz 0-tick render frames):
+    //    must trigger playHeatVent(false) EXACTLY ONCE on rising edge and NEVER misclassify as kill-vent
+    s.sim.killHeatRefund = 0;
+    ventSpy.mockClear();
+    let heat = 80;
+    for (let t = 0; t < 30; t += 1) {
+      const before = heat;
+      heat -= 34 / 60;
+      s.sim.turret.heat = heat;
+      raw.recordSimHeatStep(before, false, 'combat', false);
+      // Interleave 0-tick 120Hz visual frame — must NOT reset rising-edge latch
+      s.updateVisualEffects(8.33, 8.33, 0);
+    }
+    expect(ventSpy).toHaveBeenCalledTimes(1);
+    expect(ventSpy).toHaveBeenCalledWith(false);
+
+    // 4. Intermission automatic cooling at -54.4/s must NOT play any vent cue
+    ventSpy.mockClear();
+    s.sim.phase = 'intermission';
+    s.sim.turret.heat = 59.1;
+    raw.recordSimHeatStep(60, false, 'intermission', false);
+    expect(ventSpy).toHaveBeenCalledTimes(0);
+
+    // 5. Overheat unlock (wasOverheated true -> false at -46/s) must NOT false-fire playHeatVent
+    ventSpy.mockClear();
+    s.sim.phase = 'combat';
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 24.7;
+    raw.recordSimHeatStep(25.5, true, 'combat', false);
+    expect(ventSpy).toHaveBeenCalledTimes(0);
+
+    // 6. Real kill with active killHeatRefund > 0 lowering heat triggers playHeatVent(true)
+    ventSpy.mockClear();
+    s.sim.killHeatRefund = 4;
+    s.sim.turret.heat = 66;
+    raw.recordSimHeatStep(70, false, 'combat', true);
+    expect(ventSpy).toHaveBeenCalledTimes(1);
+    expect(ventSpy).toHaveBeenCalledWith(true);
+
+    // 7. Upgrade -> combat reset clears smoothed heat delta & hides heatTrendLabel at 0% cold start (zero false '▼')
+    s.sim.phase = 'upgrade';
+    s.updateVisualEffects(16.67, 16.67, 0);
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = 0;
+    raw.resetHeatTrendTracker();
+    s.renderHud();
+    expect(raw.heatTrendLabel.visible).toBe(false);
+
+    // 8. Exposing throttleTier activates turretTagLabel with cached tier + trend string
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.throttleLabel = '急射';
+    s.renderHud();
+    expect(raw.turretTagLabel.visible).toBe(true);
+    expect(raw.turretTagLabel.text.startsWith('急射')).toBe(true);
+
+    ventSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
+
+  it('aligns Net-Heat continuous-cooling trend/vent audio, redline molten tracers, wheel accumulator, Q/E repeat guard, and overheat locked click', () => {
+    const scene = new AshtideScene();
+    const s = asAccess(scene);
+    scene.create();
+
+    const raw = scene as unknown as {
+      heatTrendLabel: MockText;
+      turretTagLabel: MockText;
+      recordSimHeatStep(
+        heatBefore: number,
+        wasOverheated: boolean,
+        phaseBefore: string,
+        hadKillEvent: boolean,
+        isHoldingFire?: boolean,
+      ): void;
+      resetHeatTrendTracker(): void;
+      pointerDownLeft: boolean;
+    };
+    const ventSpy = vi.spyOn(s.soundEngine, 'playHeatVent');
+    const lockClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
+
+    // 1. Live Net-Heat Tier 1 firing (+5/s net with continuous -16/s passive cool between shots):
+    //    must NEVER misfire playHeatVent(false) between bullets and must stabilize on '▲' without flicker
+    s.sim.phase = 'combat';
+    s.sim.turret.throttleTier = 1;
+    s.sim.turret.heat = 40;
+    s.sim.turret.overheated = false;
+    s.sim.turret.fireCooldown = 0;
+    raw.resetHeatTrendTracker();
+    for (let t = 0; t < 60; t += 1) {
+      const before = s.sim.turret.heat;
+      const evs = stepSim(s.sim, { aimX: 270, aimY: 300, holdFire: true, throttleTier: 1 });
+      const hadKill = evs.some((e) => e.type === 'kill');
+      raw.recordSimHeatStep(before, false, 'combat', hadKill, true);
+      if (t >= 35) {
+        s.renderHud();
+        expect(raw.heatTrendLabel.text).toBe('▲');
+      }
+    }
+    expect(ventSpy).toHaveBeenCalledTimes(0);
+
+    // 2. Switching down to Tier 0 (省热, net -9.86/s) while hot & holding fire:
+    //    stabilizes on '▼' ('省热 ▼') and fires playHeatVent(false) AT MOST ONCE (never per shot)
+    s.sim.turret.heat = 78;
+    s.sim.turret.throttleTier = 0;
+    raw.resetHeatTrendTracker();
+    ventSpy.mockClear();
+    for (let t = 0; t < 60; t += 1) {
+      const before = s.sim.turret.heat;
+      const evs = stepSim(s.sim, { aimX: 270, aimY: 300, holdFire: true, throttleTier: 0 });
+      const hadKill = evs.some((e) => e.type === 'kill');
+      raw.recordSimHeatStep(before, false, 'combat', hadKill, true);
+    }
+    s.renderHud();
+    expect(raw.heatTrendLabel.text).toBe('▼');
+    expect(raw.turretTagLabel.text).toBe('省热 ▼');
+    expect(ventSpy).toHaveBeenCalledTimes(1);
+    expect(ventSpy).toHaveBeenCalledWith(false);
+
+    // 3. Exhausted kill_heat_vent budget during normal passive cooling must NOT false-trigger playHeatVent(true)
+    ventSpy.mockClear();
+    s.sim.killHeatRefund = 2.5;
+    const beforePassive = 60;
+    s.sim.turret.heat = beforePassive - s.sim.turret.spec.coolRate / 60;
+    raw.recordSimHeatStep(beforePassive, false, 'combat', true, true);
+    expect(ventSpy).not.toHaveBeenCalledWith(true);
+
+    // 4. Redline projectile renders distinct superheated crimson-gold tracer (0xff451a outer + 0xfde047 core)
+    s.sim.projectiles = [
+      {
+        id: 777,
+        weaponId: 'autocannon',
+        x: 270,
+        y: 520,
+        prevX: 270,
+        prevY: 540,
+        vx: 0,
+        vy: -760,
+        radius: 4.5,
+        damage: 25,
+        baseDamage: 25,
+        isCrit: false,
+        inRedline: true,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 2,
+      },
+    ];
+    const fxFillSpy = vi.spyOn(s.fxGfx, 'fillStyle');
+    const fxLineSpy = vi.spyOn(s.fxGfx, 'lineStyle');
+    s.renderWorld(1);
+    const hasStyle = (color: number, alpha: number) =>
+      fxFillSpy.mock.calls.some((c) => c[0] === color && Math.abs((c[1] ?? 0) - alpha) < 0.02) ||
+      fxLineSpy.mock.calls.some((c) => c[1] === color && Math.abs((c[2] ?? 0) - alpha) < 0.02);
+    expect(hasStyle(0xff451a, 0.86)).toBe(true);
+    expect(hasStyle(0xfde047, 0.98)).toBe(true);
+    fxFillSpy.mockRestore();
+    fxLineSpy.mockRestore();
+
+    // 5. Wheel accumulator ignores tiny trackpad jitter (< 32px) until threshold, fires immediately on notched click,
+    //    and Q/E ignore OS key-repeat events
+    s.sim.turret.throttleTier = 1;
+    const canvas = (scene as unknown as { game: { canvas: { dispatch: (type: string, ev: unknown) => void } } }).game.canvas;
+    const mkWheel = (deltaY: number, deltaMode = 0) => ({
+      deltaY,
+      deltaMode,
+      preventDefault: vi.fn(),
+    });
+    // Tiny trackpad micro-ticks (3 x -8 = -24 < 32) do not prematurely jump tier
+    canvas.dispatch('wheel', mkWheel(-8));
+    canvas.dispatch('wheel', mkWheel(-8));
+    canvas.dispatch('wheel', mkWheel(-8));
+    scene.update(100, 16.67);
+    expect(s.sim.turret.throttleTier).toBe(1);
+    // Crossing threshold (-10 -> total -34 >= 32) shifts cleanly by +1
+    canvas.dispatch('wheel', mkWheel(-10));
+    scene.update(120, 16.67);
+    expect(s.sim.turret.throttleTier).toBe(2);
+    // Standard notched wheel click (+120) immediately shifts down by 1 (and never skips 2)
+    canvas.dispatch('wheel', mkWheel(120));
+    scene.update(140, 16.67);
+    expect(s.sim.turret.throttleTier).toBe(1);
+
+    // OS key-repeat on E is ignored; fresh E shifts +1 (E is the last key registered in bindInput)
+    const createdKeys = (scene as unknown as { createdKeys: Array<{ emit: (ev: string, ...args: unknown[]) => void }> }).createdKeys;
+    const keyE = createdKeys[createdKeys.length - 1];
+    keyE?.emit('down', keyE, { repeat: true });
+    scene.update(160, 16.67);
+    expect(s.sim.turret.throttleTier).toBe(1);
+    keyE?.emit('down', keyE, { repeat: false });
+    scene.update(180, 16.67);
+    expect(s.sim.turret.throttleTier).toBe(2);
+
+    // 6. Fresh combat click while overheated triggers dry-fire playOverheatLockedClick()
+    s.sim.phase = 'combat';
+    s.sim.turret.overheated = true;
+    s.sim.turret.heat = 100;
+    s.input.emit('pointerdown', {
+      x: 270,
+      y: 400,
+      button: 0,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(lockClickSpy).toHaveBeenCalledTimes(1);
+
+    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.inRedline across boundary crossings & NaN heat never poisons heatDeltaRing
+    s.sim.turret.overheated = false;
+    s.consumeSimEvents([
+      {
+        type: 'fire',
+        tick: 800,
+        weaponId: 'autocannon',
+        muzzleX: 270,
+        muzzleY: 820,
+        angle: -Math.PI / 2,
+        heatRatio: 0.94,
+        inRedline: true,
+      },
+    ]);
+    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(true);
+    s.consumeSimEvents([
+      {
+        type: 'fire',
+        tick: 801,
+        weaponId: 'autocannon',
+        muzzleX: 270,
+        muzzleY: 820,
+        angle: -Math.PI / 2,
+        heatRatio: 0.72,
+        inRedline: false,
+      },
+    ]);
+    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(false);
+
+    s.sim.turret.heat = Number.NaN;
+    raw.recordSimHeatStep(Number.POSITIVE_INFINITY, false, 'combat', false, false);
+    expect(Number.isFinite((scene as unknown as { smoothedHeatDeltaPerSec: number }).smoothedHeatDeltaPerSec)).toBe(true);
+    s.sim.turret.heat = 50;
+
+    ventSpy.mockRestore();
+    lockClickSpy.mockRestore();
     s.events.emit('shutdown');
   });
 });

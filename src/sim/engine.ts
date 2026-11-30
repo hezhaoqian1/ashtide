@@ -1788,6 +1788,7 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
       damage,
       baseDamage,
       isCrit,
+      inRedline,
       pierceLeft: Math.max(0, Math.trunc(spec.pierce)),
       piercedCount: 0,
       bouncesLeft: ricochetBounces,
@@ -1847,6 +1848,7 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
     muzzleY,
     angle: turret.aimAngle,
     heatRatio,
+    inRedline,
   });
 
   if (maxHeat > 0 && turret.heat >= maxHeat) {
@@ -2468,6 +2470,7 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
                 damage: childDamage,
                 baseDamage: proj.baseDamage,
                 isCrit: proj.isCrit,
+                ...(proj.inRedline ? { inRedline: true } : {}),
                 pierceLeft: 0,
                 piercedCount: 0,
                 bouncesLeft: proj.bouncesLeft - 1,

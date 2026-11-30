@@ -3460,4 +3460,82 @@ describe('ProceduralSoundEngine', () => {
       }
     }
   });
+
+  it('adds resonant redline harmonic inside [70%, 90%] autocannon shots and throttles playOverheatLockedClick at 280ms', () => {
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 2026,
+    });
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    // 1. Cold (20%) & critical (>90%) autocannon shots use 1 oscillator; redline (80%) adds 2nd resonant sine overtone
+    const coldOsc0 = mockCtx.oscillators.length;
+    expect(engine.playFire('autocannon', 0.2)).toBe(true);
+    expect(mockCtx.oscillators.length - coldOsc0).toBe(1);
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.1);
+
+    const redlineOsc0 = mockCtx.oscillators.length;
+    expect(engine.playFire('autocannon', 0.8)).toBe(true);
+    expect(mockCtx.oscillators.length - redlineOsc0).toBe(2);
+    expect(mockCtx.oscillators[redlineOsc0 + 1]?.type).toBe('sine');
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.1);
+
+    const critOsc0 = mockCtx.oscillators.length;
+    expect(engine.playFire('autocannon', 0.95)).toBe(true);
+    expect(mockCtx.oscillators.length - critOsc0).toBe(1);
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.1);
+
+    // 1b. consumeSimEvents honors explicit pre-shot FireEvent.inRedline over post-shot heatRatio
+    const overrideFalseOsc0 = mockCtx.oscillators.length;
+    engine.consumeSimEvents([
+      {
+        type: 'fire',
+        tick: 700,
+        weaponId: 'autocannon',
+        muzzleX: 270,
+        muzzleY: 820,
+        angle: -Math.PI / 2,
+        heatRatio: 0.72,
+        inRedline: false,
+      },
+    ]);
+    expect(mockCtx.oscillators.length - overrideFalseOsc0).toBe(1);
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.1);
+
+    const overrideTrueOsc0 = mockCtx.oscillators.length;
+    engine.consumeSimEvents([
+      {
+        type: 'fire',
+        tick: 701,
+        weaponId: 'autocannon',
+        muzzleX: 270,
+        muzzleY: 820,
+        angle: -Math.PI / 2,
+        heatRatio: 0.95,
+        inRedline: true,
+      },
+    ]);
+    expect(mockCtx.oscillators.length - overrideTrueOsc0).toBe(2);
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.1);
+
+    // 2. playOverheatLockedClick synthesizes dry-fire clack and obeys 280ms cooldown & mute gating
+    expect(engine.playOverheatLockedClick()).toBe(true);
+    mockCtx.advanceTime(0.15);
+    expect(engine.playOverheatLockedClick()).toBe(false);
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(0.16);
+    expect(engine.playOverheatLockedClick()).toBe(true);
+
+    engine.setMuted(true);
+    mockCtx.advanceTime(0.4);
+    expect(engine.playOverheatLockedClick()).toBe(false);
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+  });
 });
