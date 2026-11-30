@@ -77,6 +77,7 @@ import {
 } from './turretShowcase.ts';
 import {
   BOSS_BAR_TRAIL_HEX,
+  BOSS_CLIMAX_KILL_HITSTOP_MS,
   BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
   BOSS_KILL_HITSTOP_MS,
   BossDeathFxController,
@@ -167,6 +168,7 @@ import {
   computeShieldTetherReduction,
   createSimState,
   createStressSimState,
+  getActiveTidebringerRuleOverride,
   getEffectiveTurretBlastRadius,
   getThrottleTierSpec,
   isBossCorridorActive,
@@ -844,6 +846,48 @@ function drawRectTrimFast(
     g.fillRect(rx, ry + t, t, innerH);
     g.fillRect(rx + rw - t, ry + t, t, innerH);
   }
+}
+
+function drawAshencrownSpire(
+  g: Phaser.GameObjects.Graphics,
+  hasFastTri: boolean,
+  bxL: number,
+  byL: number,
+  tx: number,
+  ty: number,
+  bxR: number,
+  byR: number,
+  plateFill: number,
+  accentColor: number,
+  accentAlpha: number,
+  rimColor: number,
+): void {
+  const mxL = (bxL + tx) * 0.5;
+  const myL = (byL + ty) * 0.5;
+  const mxR = (bxR + tx) * 0.5;
+  const myR = (byR + ty) * 0.5;
+  g.fillStyle(plateFill, 1);
+  if (hasFastTri) {
+    g.fillTriangle(bxL, byL, tx, ty, bxR, byR);
+    g.fillStyle(accentColor, accentAlpha);
+    g.fillTriangle(mxL, myL, tx, ty, mxR, myR);
+  } else {
+    g.beginPath();
+    g.moveTo(bxL, byL);
+    g.lineTo(tx, ty);
+    g.lineTo(bxR, byR);
+    g.closePath();
+    g.fillPath();
+    g.fillStyle(accentColor, accentAlpha);
+    g.beginPath();
+    g.moveTo(mxL, myL);
+    g.lineTo(tx, ty);
+    g.lineTo(mxR, myR);
+    g.closePath();
+    g.fillPath();
+  }
+  fillThickLineFast(g, bxL, byL, tx, ty, 2.0, rimColor, 0.92);
+  fillThickLineFast(g, bxR, byR, tx, ty, 2.0, rimColor, 0.92);
 }
 
 function fillTriangleFan(
@@ -1709,6 +1753,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastBossDeathFeedback: BossDeathStepFeedback | null = null;
   private bossDeathCompositeFlashAlpha = 0;
   private bossBarBoundsApplied = false;
+  private bossLawBadgeVisible = false;
   private damageNumberTopBound = -1;
   private frameShakeActive = false;
   private pendingFrameShakeMag = 0;
@@ -1872,6 +1917,8 @@ export class AshtideScene extends Phaser.Scene {
   private bossBarNameLabel!: Phaser.GameObjects.Text;
   private bossBarFormLabel!: Phaser.GameObjects.Text;
   private bossBarHpLabel!: Phaser.GameObjects.Text;
+  private bossLawBadgeLabel!: Phaser.GameObjects.Text;
+  private lastBossLawBadgeKey = -1;
   private bossWarningTitleLabel!: Phaser.GameObjects.Text;
   private bossWarningSubLabel!: Phaser.GameObjects.Text;
   private overlayTitle!: Phaser.GameObjects.Text;
@@ -5085,6 +5132,8 @@ export class AshtideScene extends Phaser.Scene {
   private resetBossHudCache(): void {
     this.bossCacheAshersRef = null;
     this.bossWarningPlateBottomY = 0;
+    this.bossLawBadgeVisible = false;
+    this.lastBossLawBadgeKey = -1;
     this.lastBossBarHpCeil = -1;
     this.lastBossBarMaxHpCeil = -1;
     this.lastBossBarShieldCeil = -1;
@@ -5241,7 +5290,7 @@ export class AshtideScene extends Phaser.Scene {
     this.heatTrendLabel?.setVisible(false);
     this.throttleTierLabel?.setVisible(false);
     this.turretTagLabel?.setVisible(false);
-    this.syncDamageNumberTopBound(false, 0);
+    this.syncDamageNumberTopBound(false, 0, false);
     this.hideBossHudLabels();
     this.sweepCalloutTimerMs = 0;
     this.deferSweepCalloutRelocate = false;
@@ -5936,7 +5985,14 @@ export class AshtideScene extends Phaser.Scene {
         this.hordeKillHitstopScratch.kind = ev.kind;
         this.hordeKillHitstopScratch.sameTickKillCount = sameTickKillCount;
         const killHitstopKind = resolveHordeKillHitstopKind(this.hordeKillHitstopScratch);
-        if (killHitstopKind !== null && this.hitstopController.trigger(killHitstopKind)) {
+        const climaxKillHitstopMs =
+          killHitstopKind === 'boss_kill' && ev.kind === 'tidebringer-ashencrown'
+            ? BOSS_CLIMAX_KILL_HITSTOP_MS
+            : undefined;
+        if (
+          killHitstopKind !== null &&
+          this.hitstopController.trigger(killHitstopKind, climaxKillHitstopMs)
+        ) {
           triggeredHitstop = true;
         }
       } else if (ev.type === 'hit') {
@@ -6592,7 +6648,9 @@ export class AshtideScene extends Phaser.Scene {
               this.considerShake('boss_ability', Math.PI / 2);
               const barrageColor = flashVisible ? 0xfbbf24 : 0xd99226;
               this.spawnImpactRing(ev.x, ev.y, 24, 92, barrageColor, 220, 0.88);
-              for (let m = -1; m <= 1; m += 1) {
+              const sparkStep =
+                ev.kind === 'tidebringer-ashencrown' || ev.value === 2 ? 2 : 1;
+              for (let m = -1; m <= 1; m += sparkStep) {
                 const mx = ev.x + m * 24;
                 const my = ev.y + (m === 0 ? 28 : 22);
                 for (let s = 0; s < 3; s += 1) {
@@ -6649,6 +6707,30 @@ export class AshtideScene extends Phaser.Scene {
                   'spark',
                 );
               }
+            } else if (ev.abilityKind === 'rule_override') {
+              // Imperial decree shock ring when Ashencrown imposes Law 1/2/3 (WCAG >= 3.0:1, monotonic Flash-OFF dimming)
+              this.considerCustomShake(2.4, Math.PI / 2, 140);
+              const lawIdx = ev.value ?? 1;
+              const decreeRingColor =
+                lawIdx === 1
+                  ? flashVisible
+                    ? 0x7dd3fc
+                    : 0x5ea3cc
+                  : lawIdx === 2
+                    ? flashVisible
+                      ? 0xfbbf24
+                      : 0xd99a24
+                    : flashVisible
+                      ? 0xfde047
+                      : 0xdcb93a;
+              const decreeAccentColor =
+                lawIdx === 3
+                  ? flashVisible
+                    ? 0xfb7185
+                    : 0xdc566a
+                  : decreeRingColor;
+              this.spawnImpactRing(ev.x, ev.y, 26, 128, decreeRingColor, 300, flashVisible ? 0.9 : 0.78);
+              this.spawnImpactRing(ev.x, ev.y, 16, 84, decreeAccentColor, 240, flashVisible ? 0.86 : 0.74);
             }
           }
           break;
@@ -7809,10 +7891,9 @@ export class AshtideScene extends Phaser.Scene {
       const warnPlateBottom = warnBannerVis
         ? Math.ceil(216 + bossState.warning.bannerSlideOffsetY + 68)
         : 0;
-      this.syncDamageNumberTopBound(
-        bossState.bar.visible && bossState.bar.alpha > 0.01,
-        warnPlateBottom,
-      );
+      const barVisible = bossState.bar.visible && bossState.bar.alpha > 0.01;
+      const lawBadgeActive = barVisible && getActiveTidebringerRuleOverride(this.sim) !== null;
+      this.syncDamageNumberTopBound(barVisible, warnPlateBottom, lawBadgeActive);
       this.syncDamageNumberCorridorExclusion(bossState.warning);
     } else {
       this.damageNumberPool?.clearCorridorExclusion();
@@ -8311,6 +8392,19 @@ export class AshtideScene extends Phaser.Scene {
       strokeThickness: 2,
     })
       .setOrigin(1, 0.5)
+      .setDepth(48)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.bossLawBadgeLabel = this.createManagedText(WORLD_WIDTH / 2, 119, '', {
+      fontFamily,
+      fontSize: '11px',
+      fontStyle: 'bold',
+      color: '#f8fafc',
+      stroke: '#090b10',
+      strokeThickness: 2,
+    })
+      .setOrigin(0.5, 0.5)
       .setDepth(48)
       .setScrollFactor(0)
       .setVisible(false);
@@ -9071,10 +9165,17 @@ export class AshtideScene extends Phaser.Scene {
       g.strokePath();
     }
 
-    // Top Boss HP bar spans y=66..108; raise aim-preview & reticle clearance when visible so neither grazes the bar edge
+    // Top Boss HP bar spans y=66..108 (plus Live Law Badge y=109..129 when active); raise aim-preview & reticle clearance
     const bossPres = this.bossPresentation.getState();
     const bossBarActive = bossPres.bar.visible && bossPres.bar.alpha > 0.01;
-    const bossBarMinReticleY = turret.overheated ? 131 : 126;
+    const lawBadgeActive = bossBarActive && this.bossLawBadgeVisible;
+    const bossBarMinReticleY = lawBadgeActive
+      ? turret.overheated
+        ? 151
+        : 146
+      : turret.overheated
+        ? 131
+        : 126;
 
     // 6-turret bespoke tactical aim preview on the asphalt ground layer (zero-earcut, zero-strokePath, WCAG >= 3.0:1)
     const previewDelivery = turret.spec.delivery;
@@ -9102,7 +9203,9 @@ export class AshtideScene extends Phaser.Scene {
       prev.roadLeft = this.sim.world.roadLeft;
       prev.roadRight = this.sim.world.roadRight;
       prev.topEngageY = TOP_ENGAGE_Y;
-      prev.clipTopY = bossBarActive ? Math.max(TOP_ENGAGE_Y, 114) : TOP_ENGAGE_Y;
+      prev.clipTopY = bossBarActive
+        ? Math.max(TOP_ENGAGE_Y, lawBadgeActive ? 134 : 114)
+        : TOP_ENGAGE_Y;
       prev.defenseLineY = this.sim.world.defenseLineY;
       prev.heatRatio = spec.maxHeat > 0 ? clamp(turret.heat / spec.maxHeat, 0, 1) : 0;
       prev.spreadRad = spec.spreadRad;
@@ -9675,13 +9778,17 @@ export class AshtideScene extends Phaser.Scene {
           ? 0xf87171
           : ring.color === 0xf97316 || ring.color === 0xb8864b
             ? 0xfb923c
-            : ring.color === 0xd99226
+            : ring.color === 0xd99226 || ring.color === 0xd99a24
               ? 0xfbbf24
-              : ring.color === 0xd4a56a
-                ? 0xff6b2b
-                : ring.color === 0x5ea3cc || ring.color === 0x38bdf8
-                  ? 0x7dd3fc
-                  : ring.color
+              : ring.color === 0xdcb93a
+                ? 0xfde047
+                : ring.color === 0xdc566a
+                  ? 0xfb7185
+                  : ring.color === 0xd4a56a
+                    ? 0xff6b2b
+                    : ring.color === 0x5ea3cc || ring.color === 0x38bdf8
+                      ? 0x7dd3fc
+                      : ring.color
         : 0xd4a56a;
       // Non-flash ochre 0xd4a56a @ 0.56*(1-t)^1.15 over #25282f = 3.07:1 at t=0;
       // flash tiers interpolate monotonically >= L(0%) & >= 3.0:1 across the entire t in [0, 1] lifetime,
@@ -9693,9 +9800,9 @@ export class AshtideScene extends Phaser.Scene {
         if (ringColor === 0xff6b2b) {
           floorAlpha = 0.76;
           peakAlpha = Math.max(ring.alpha, 0.86);
-        } else if (ringColor === 0xf87171) {
+        } else if (ringColor === 0xf87171 || ringColor === 0xfb7185) {
           floorAlpha = 0.7;
-          peakAlpha = Math.max(ring.alpha, 0.8);
+          peakAlpha = Math.max(ring.alpha, 0.86);
         } else if (ringColor === 0xfb923c || ringColor === 0xf59e0b) {
           floorAlpha = 0.68;
           peakAlpha = Math.max(ring.alpha, 0.76);
@@ -10238,6 +10345,35 @@ export class AshtideScene extends Phaser.Scene {
       out[17] = cy - r * 0.3 - stride * 0.25;
       return 9;
     }
+    if (
+      asher.kind === 'tidebringer-ashencrown' ||
+      asher.tidebringerId === 'tidebringer-ashencrown'
+    ) {
+      // Ashencrown sovereign crown-bastion hull with imperial splayed pauldrons & central monarch keel (11 verts)
+      out[0] = cx - r * 0.72;
+      out[1] = cy - r * 0.94;
+      out[2] = cx;
+      out[3] = cy - r * 1.08;
+      out[4] = cx + r * 0.72;
+      out[5] = cy - r * 0.94;
+      out[6] = cx + r * 1.12;
+      out[7] = cy - r * 0.26 + stride * 0.2;
+      out[8] = cx + r * 0.94;
+      out[9] = cy + r * 0.44;
+      out[10] = cx + r * 0.48;
+      out[11] = cy + r * 0.92;
+      out[12] = cx;
+      out[13] = cy + r * 1.14;
+      out[14] = cx - r * 0.48;
+      out[15] = cy + r * 0.92;
+      out[16] = cx - r * 0.94;
+      out[17] = cy + r * 0.44;
+      out[18] = cx - r * 1.12;
+      out[19] = cy - r * 0.26 - stride * 0.2;
+      out[20] = cx - r * 0.88;
+      out[21] = cy - r * 0.68;
+      return 11;
+    }
     if (asher.isBoss || asher.archetype === 'warden') {
       // Heavy crowned juggernaut with downward mandible prow (11 verts)
       out[0] = cx - r * 0.7;
@@ -10642,6 +10778,8 @@ export class AshtideScene extends Phaser.Scene {
       asher.kind === 'tidebringer-veilcaster' || asher.tidebringerId === 'tidebringer-veilcaster';
     const isBreachfang =
       asher.kind === 'tidebringer-breachfang' || asher.tidebringerId === 'tidebringer-breachfang';
+    const isAshencrown =
+      asher.kind === 'tidebringer-ashencrown' || asher.tidebringerId === 'tidebringer-ashencrown';
     const wardenForm = isWarden ? asher.formIndex : 0;
     const isMite = !isWarden && asher.kind === 'ash-mite';
     const isSprinter = !isWarden && !isMite && asher.archetype === 'sprinter';
@@ -10664,11 +10802,17 @@ export class AshtideScene extends Phaser.Scene {
             : wardenForm === 2
               ? 0x451a14
               : 0x4c1414
-          : isIronspine && wardenForm === 1
-            ? 0x3b4a5e
-            : isIronspine && wardenForm === 2
-              ? 0x4f261c
-              : 0x7f1d1d
+          : isAshencrown
+            ? wardenForm === 1
+              ? 0x1e2436
+              : wardenForm === 2
+                ? 0x3b1b20
+                : 0x4f1018
+            : isIronspine && wardenForm === 1
+              ? 0x3b4a5e
+              : isIronspine && wardenForm === 2
+                ? 0x4f261c
+                : 0x7f1d1d
       : isSprinter || isMite
         ? 0x2c313c
         : isArmored
@@ -10704,15 +10848,27 @@ export class AshtideScene extends Phaser.Scene {
               : flashVisible
                 ? 0xfde047
                 : 0xdcb93a
-          : isIronspine && wardenForm === 1
-            ? flashVisible
-              ? 0x7dd3fc
-              : 0x5ea3cc
-            : isIronspine && wardenForm === 2
-              ? 0xf59e0b
-              : isIronspine && wardenForm === 3
-                ? 0xf87171
-                : 0xe6e8ec
+          : isAshencrown
+            ? wardenForm === 1
+              ? flashVisible
+                ? 0x7dd3fc
+                : 0x5ea3cc
+              : wardenForm === 2
+                ? flashVisible
+                  ? 0xfbbf24
+                  : 0xd99a24
+                : flashVisible
+                  ? 0xfde047
+                  : 0xdcb93a
+            : isIronspine && wardenForm === 1
+              ? flashVisible
+                ? 0x7dd3fc
+                : 0x5ea3cc
+              : isIronspine && wardenForm === 2
+                ? 0xf59e0b
+                : isIronspine && wardenForm === 3
+                  ? 0xf87171
+                  : 0xe6e8ec
       : isSprinter || isMite
         ? 0xf59e0b
         : isArmored || asher.archetype === 'spitter'
@@ -10975,8 +11131,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
-    // Skip generic square brackets & hardcoded amber chevron on Veilcaster & Breachfang so custom wings/fangs remain unobstructed
-    if (lodTier === 'elite' && !isVeilcaster && !isBreachfang) {
+    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang & Ashencrown so custom wings/fangs/crown remain unobstructed
+    if (lodTier === 'elite' && !isVeilcaster && !isBreachfang && !isAshencrown) {
       const marker = getEliteVisualMarker(
         asher.archetype,
         asher.isBoss,
@@ -11417,6 +11573,189 @@ export class AshtideScene extends Phaser.Scene {
         const eyeVisorColor = flashVisible ? 0xfef08a : 0xdcb93a;
         fillThickLineFast(g, cx - r * 0.38, cy + r * 0.44, cx - r * 0.12, cy + r * 0.56, 3.0, eyeVisorColor, 0.96);
         fillThickLineFast(g, cx + r * 0.38, cy + r * 0.44, cx + r * 0.12, cy + r * 0.56, 3.0, eyeVisorColor, 0.96);
+      } else if (isAshencrown) {
+        // Ashencrown #4 (终烬执潮者 · 三律灰冠): three-petal imperial crown + rotating 3-law astral rings (100% WebGL zero-strokePath, Flash-OFF monotonic)
+        const plateFill =
+          wardenForm === 1 ? 0x161c2c : wardenForm === 2 ? 0x2a1419 : 0x380c12;
+        const crownGold = flashVisible
+          ? lerpColor(0xd99a24, 0xfbbf24, asherFlashIntensity)
+          : 0xd99a24;
+        const primaryLawColor =
+          wardenForm === 1
+            ? flashVisible
+              ? lerpColor(0x5ea3cc, 0x7dd3fc, asherFlashIntensity)
+              : 0x5ea3cc
+            : wardenForm === 2
+              ? flashVisible
+                ? lerpColor(0xd96b1f, 0xf97316, asherFlashIntensity)
+                : 0xd96b1f
+              : flashVisible
+                ? lerpColor(0xdc566a, 0xfb7185, asherFlashIntensity)
+                : 0xdc566a;
+        const coreLightColor =
+          wardenForm === 1
+            ? flashVisible
+              ? lerpColor(0x89c4e0, 0xbae6fd, asherFlashIntensity)
+              : 0x89c4e0
+            : wardenForm === 2
+              ? flashVisible
+                ? lerpColor(0xdcb98a, 0xfed7aa, asherFlashIntensity)
+                : 0xdcb98a
+              : flashVisible
+                ? lerpColor(0xe5d694, 0xfffbeb, asherFlashIntensity)
+                : 0xe5d694;
+        const rimColor = hullStroke;
+
+        // 1. Rotating 3-Law Astral Rings encircling the sovereign hull (1 ring F1 -> 2 rings F2 -> 3 rings F3, WCAG >= 3.07:1 even at Flash-OFF)
+        const rotPhase = this.visualTimeMs * 0.0014;
+        const ringAlphaBase = flashVisible ? 0.84 + 0.12 * asherFlashIntensity : 0.82;
+        const outerRingR = r + 10;
+        for (let seg = 0; seg < 3; seg += 1) {
+          const a0 = rotPhase + (seg * Math.PI * 2) / 3;
+          drawPolyArcFast(g, cx, cy, outerRingR, a0, a0 + 1.25, 10, 2.4, primaryLawColor, ringAlphaBase);
+        }
+        // 3 orbiting law nodes along the outer ring
+        for (let n = 0; n < 3; n += 1) {
+          const na = rotPhase + (n * Math.PI * 2) / 3 + 0.62;
+          g.fillStyle(crownGold, flashVisible ? 0.82 + 0.14 * asherFlashIntensity : 0.78);
+          fillPolyDisk(g, cx + Math.cos(na) * outerRingR, cy + Math.sin(na) * outerRingR, 3.6, 6);
+        }
+        if (wardenForm >= 2) {
+          const midRingR = r + 16;
+          const midRot = -rotPhase * 1.35;
+          for (let seg = 0; seg < 4; seg += 1) {
+            const a0 = midRot + (seg * Math.PI * 2) / 4;
+            drawPolyArcFast(
+              g,
+              cx,
+              cy,
+              midRingR,
+              a0,
+              a0 + 0.95,
+              8,
+              2.2,
+              crownGold,
+              flashVisible ? 0.76 + 0.16 * asherFlashIntensity : 0.72,
+            );
+          }
+        }
+        if (wardenForm >= 3) {
+          const innerHaloR = r + 5.5;
+          const goldFlare = flashVisible
+            ? lerpColor(0xdcb93a, 0xfde047, asherFlashIntensity)
+            : 0xdcb93a;
+          drawPrecomputedRingFast(
+            g,
+            cx,
+            cy,
+            innerHaloR,
+            12,
+            2.2,
+            goldFlare,
+            flashVisible ? 0.76 + 0.18 * asherFlashIntensity : 0.72,
+          );
+        }
+
+        // 2. Three-Petal Sovereign Imperial Crown atop dorsal hull (zero-allocation module helper)
+        const crownLift = wardenForm === 3 ? 1.44 : wardenForm === 2 ? 1.38 : 1.32;
+        const spireAccentAlpha = flashVisible ? 0.82 + 0.14 * asherFlashIntensity : 0.78;
+        // Central grand crown petal
+        drawAshencrownSpire(
+          g,
+          hasFastTri,
+          cx - r * 0.26,
+          cy - r * 0.78,
+          cx,
+          cy - r * crownLift,
+          cx + r * 0.26,
+          cy - r * 0.78,
+          plateFill,
+          coreLightColor,
+          spireAccentAlpha,
+          crownGold,
+        );
+        // Left & right imperial crown petals
+        for (let side = -1; side <= 1; side += 2) {
+          drawAshencrownSpire(
+            g,
+            hasFastTri,
+            cx + side * r * 0.24,
+            cy - r * 0.76,
+            cx + side * r * 0.78,
+            cy - r * (crownLift - 0.14),
+            cx + side * r * 0.68,
+            cy - r * 0.56,
+            plateFill,
+            primaryLawColor,
+            spireAccentAlpha,
+            crownGold,
+          );
+        }
+
+        // 3. Imperial splayed pauldron armor plates + twin lower crown barrage emitters
+        for (let side = -1; side <= 1; side += 2) {
+          const px0 = cx + side * r * 0.58;
+          const py0 = cy - r * 0.64;
+          const px1 = cx + side * r * 1.14;
+          const py1 = cy - r * 0.18;
+          const px2 = cx + side * r * 0.92;
+          const py2 = cy + r * 0.48;
+          const px3 = cx + side * r * 0.5;
+          const py3 = cy + r * 0.22;
+          g.fillStyle(plateFill, 0.98);
+          fillQuadFast(g, px0, py0, px1, py1, px2, py2, px3, py3);
+          CARAPACE_VERTS_SCRATCH[0] = px0;
+          CARAPACE_VERTS_SCRATCH[1] = py0;
+          CARAPACE_VERTS_SCRATCH[2] = px1;
+          CARAPACE_VERTS_SCRATCH[3] = py1;
+          CARAPACE_VERTS_SCRATCH[4] = px2;
+          CARAPACE_VERTS_SCRATCH[5] = py2;
+          CARAPACE_VERTS_SCRATCH[6] = px3;
+          CARAPACE_VERTS_SCRATCH[7] = py3;
+          strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 4, 1.8, crownGold, 0.9);
+
+          // Flanking emitter node along lower crown rim
+          const ex = cx + side * r * 0.58;
+          const ey = cy + r * 0.62;
+          g.fillStyle(plateFill, 1);
+          fillPolyDisk(g, ex, ey, r * 0.14, 6);
+          g.fillStyle(primaryLawColor, flashVisible ? 0.8 + 0.16 * asherFlashIntensity : 0.76);
+          fillPolyDisk(g, ex, ey, r * 0.08, 6);
+        }
+
+        // 4. Sovereign core sigil plate & 3-Law solar core (large glow strictly <= 0.62 WCAG ceiling)
+        CARAPACE_VERTS_SCRATCH[0] = cx;
+        CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.6;
+        CARAPACE_VERTS_SCRATCH[2] = cx + r * 0.52;
+        CARAPACE_VERTS_SCRATCH[3] = cy - r * 0.08;
+        CARAPACE_VERTS_SCRATCH[4] = cx + r * 0.36;
+        CARAPACE_VERTS_SCRATCH[5] = cy + r * 0.58;
+        CARAPACE_VERTS_SCRATCH[6] = cx;
+        CARAPACE_VERTS_SCRATCH[7] = cy + r * 0.92;
+        CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.36;
+        CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.58;
+        CARAPACE_VERTS_SCRATCH[10] = cx - r * 0.52;
+        CARAPACE_VERTS_SCRATCH[11] = cy - r * 0.08;
+        g.fillStyle(plateFill, 1);
+        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 6);
+        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 6, 1.8, rimColor, 0.9);
+
+        const coreGlowAlpha = flashVisible
+          ? clamp(0.46 + 0.14 * asherFlashIntensity + 0.02 * corePulse, 0.46, 0.62)
+          : 0.44;
+        g.fillStyle(primaryLawColor, coreGlowAlpha);
+        fillPolyDisk(g, cx, cy + r * 0.02, r * (wardenForm === 3 ? 0.4 : 0.34), 8);
+        g.fillStyle(crownGold, flashVisible ? 0.76 + 0.16 * asherFlashIntensity : 0.72);
+        fillPolyDisk(g, cx, cy + r * 0.02, r * 0.24, 8);
+        g.fillStyle(coreLightColor, flashVisible ? 0.88 + 0.1 * asherFlashIntensity : 0.84);
+        fillPolyDisk(g, cx, cy + r * 0.02, r * 0.14, 8);
+
+        // 5. Sovereign eye visor slits (Flash-OFF monotonic)
+        const sovereignEyeColor = flashVisible
+          ? lerpColor(0xdcb93a, 0xfef08a, asherFlashIntensity)
+          : 0xdcb93a;
+        fillThickLineFast(g, cx - r * 0.36, cy + r * 0.42, cx - r * 0.1, cy + r * 0.52, 2.8, sovereignEyeColor, 0.94);
+        fillThickLineFast(g, cx + r * 0.36, cy + r * 0.42, cx + r * 0.1, cy + r * 0.52, 2.8, sovereignEyeColor, 0.94);
       } else {
         const crownFill =
           isIronspine && wardenForm === 1
@@ -11678,7 +12017,7 @@ export class AshtideScene extends Phaser.Scene {
             const chevAlpha = flashVisible
               ? clamp(0.82 - c * 0.06 + teleProgress * 0.12 + 0.06 * teleFlashIntensity, 0.72, 0.96)
               : clamp(0.76 - c * 0.04 + teleProgress * 0.1, 0.68, 0.88);
-            if (isBreachfang && hasFastTri) {
+            if ((isBreachfang || isAshencrown) && hasFastTri) {
               fillThickLineFast(
                 g,
                 cx - r * 0.58,
@@ -11709,7 +12048,7 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         } else if (teleKind === 'ranged_barrage') {
-          // Veilcaster 3-laser sightline telegraph from 3 emitters to defenseLineY (WCAG >= 3.0:1, monotonic 0% <= 50% <= 100%, zero strokePath)
+          // Veilcaster (3-laser) / Ashencrown (2-laser) sightline telegraph to defenseLineY (WCAG >= 3.0:1, monotonic 0% <= 50% <= 100%, zero strokePath)
           const barrageColor = flashVisible
             ? lerpColor(0xfbbf24, 0xfef08a, clamp(teleProgress * 0.35 + telePulse * 0.55, 0, 1))
             : 0xd99226;
@@ -11735,9 +12074,10 @@ export class AshtideScene extends Phaser.Scene {
             ? clamp(0.72 + teleProgress * 0.16 + 0.08 * teleFlashIntensity, 0.72, 0.96)
             : clamp(0.68 + teleProgress * 0.12, 0.68, 0.82);
           const beamWidth = 1.8 + teleProgress * 1.8;
-          for (let b = -1; b <= 1; b += 1) {
+          const beamStep = isAshencrown ? 2 : 1;
+          for (let b = -1; b <= 1; b += beamStep) {
             const startX = cx + b * r * 0.58;
-            const startY = Math.min(cy + (b === 0 ? r * 0.72 : r * 0.55), defY - 12);
+            const startY = Math.min(cy + (b === 0 ? r * 0.72 : r * 0.58), defY - 12);
             const targetX = clamp(cx + b * 36, roadMinX, roadMaxX);
             fillThickLineFast(g, startX, startY, targetX, defY, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55);
             fillThickLineFast(g, startX, startY, targetX, defY, beamWidth, barrageColor, beamAlpha);
@@ -13537,8 +13877,8 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private getBannerCenterY(): number {
-    // Clear Boss HP bar (y=66..108) with >=7px margin (plateY=115..149) or top HUD (y=0..56 -> plateY=79..113)
-    return this.bossBarBoundsApplied ? 132 : 96;
+    // Clear Boss Law Badge (y=109..129 -> plateY=136..170), Boss HP bar (y=66..108 -> plateY=115..149), or top HUD (y=0..56 -> plateY=79..113)
+    return this.bossLawBadgeVisible ? 153 : this.bossBarBoundsApplied ? 132 : 96;
   }
 
   private getBannerPlateBottomY(): number {
@@ -14125,6 +14465,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number {
     if (
+      bossBarVisible ||
       this.armoryOpen ||
       this.stressTargetCount > 0 ||
       this.isDevJumpMode() ||
@@ -14154,9 +14495,19 @@ export class AshtideScene extends Phaser.Scene {
     return rect.y + rect.h;
   }
 
-  private syncDamageNumberTopBound(bossBarVisible: boolean, bossWarningPlateBottomY?: number): void {
+  private syncDamageNumberTopBound(
+    bossBarVisible: boolean,
+    bossWarningPlateBottomY?: number,
+    bossLawBadgeVisible?: boolean,
+  ): void {
     const prevBossApplied = this.bossBarBoundsApplied;
+    const prevLawBadgeVisible = this.bossLawBadgeVisible;
     this.bossBarBoundsApplied = bossBarVisible;
+    if (bossLawBadgeVisible !== undefined) {
+      this.bossLawBadgeVisible = bossBarVisible && bossLawBadgeVisible;
+    } else if (!bossBarVisible) {
+      this.bossLawBadgeVisible = false;
+    }
     if (bossWarningPlateBottomY !== undefined) {
       this.bossWarningPlateBottomY = bossWarningPlateBottomY;
     }
@@ -14166,13 +14517,18 @@ export class AshtideScene extends Phaser.Scene {
     const bannerBottom = this.getBannerPlateBottomY();
     const onboardingBottom = this.getCombatOnboardingBannerBottomY(bossBarVisible);
     const activeWarningBottom = this.bossWarningPlateBottomY;
+    const bossTopFloor = bossBarVisible ? (this.bossLawBadgeVisible ? 140 : 118) : TOP_ENGAGE_Y - 8;
     const desiredTop = Math.max(
-      bossBarVisible ? 118 : TOP_ENGAGE_Y - 8,
+      bossTopFloor,
       bannerBottom > 0 ? bannerBottom + 6 : 0,
       onboardingBottom > 0 ? onboardingBottom + 6 : 0,
       activeWarningBottom > 0 ? activeWarningBottom + 10 : 0,
     );
-    if (prevBossApplied === bossBarVisible && this.damageNumberTopBound === desiredTop) {
+    if (
+      prevBossApplied === bossBarVisible &&
+      prevLawBadgeVisible === this.bossLawBadgeVisible &&
+      this.damageNumberTopBound === desiredTop
+    ) {
       return;
     }
     this.damageNumberTopBound = desiredTop;
@@ -14208,6 +14564,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossBarNameLabel?.setVisible(false);
     this.bossBarFormLabel?.setVisible(false);
     this.bossBarHpLabel?.setVisible(false);
+    this.bossLawBadgeLabel?.setVisible(false);
     this.bossWarningTitleLabel?.setVisible(false);
     this.bossWarningSubLabel?.setVisible(false);
   }
@@ -14520,7 +14877,9 @@ export class AshtideScene extends Phaser.Scene {
     const warningPlateBottomY = warningBannerVisible
       ? Math.ceil(216 + warning.bannerSlideOffsetY + 68)
       : 0;
-    this.syncDamageNumberTopBound(bar.visible && bar.alpha > 0.01, warningPlateBottomY);
+    const barVisible = bar.visible && bar.alpha > 0.01;
+    const activeLaw = barVisible ? getActiveTidebringerRuleOverride(this.sim) : null;
+    this.syncDamageNumberTopBound(barVisible, warningPlateBottomY, activeLaw !== null);
     const flashVisible =
       this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
     const flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
@@ -14782,10 +15141,98 @@ export class AshtideScene extends Phaser.Scene {
       this.bossBarNameLabel.setAlpha(a).setVisible(true);
       this.bossBarFormLabel.setAlpha(a).setVisible(true);
       this.bossBarHpLabel.setAlpha(a).setVisible(true);
+
+      // 4. Live Ashencrown Rule Override Badge (y=109..129 flush beneath Top Boss HP Bar, zero-strokePath, zero 60Hz string alloc, shifts damageNumberTopBound to 140)
+      if (activeLaw !== null) {
+        const lawX = 52;
+        const lawY = 109;
+        const lawW = WORLD_WIDTH - 104; // 436px flush with Top Boss HP Bar panel
+        const lawH = 20;
+        const turret = this.sim.turret;
+        const safeMaxHeat = Math.max(1, turret.spec.maxHeat);
+        const heatRatio = turret.heat / safeMaxHeat;
+        const law3HotActive =
+          activeLaw.kind === 'redline_brinkmanship' &&
+          !turret.overheated &&
+          heatRatio >= activeLaw.heatThresholdRatio - 1e-9;
+
+        const lawTrimHex =
+          activeLaw.kind === 'thermal_suppression'
+            ? flashVisible
+              ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
+              : 0x5ea3cc
+            : activeLaw.kind === 'swarm_tempo_surge'
+              ? flashVisible
+                ? lerpColor(0xd99a24, 0xfbbf24, flashIntensity)
+                : 0xd99a24
+              : law3HotActive
+                ? flashVisible
+                  ? lerpColor(0xdcb93a, 0xfef08a, flashIntensity)
+                  : 0xdcb93a
+                : flashVisible
+                  ? lerpColor(0xdc566a, 0xfb7185, flashIntensity)
+                  : 0xdc566a;
+        const lawTrimAlpha = (flashVisible ? 0.84 + 0.12 * flashIntensity : 0.8) * a;
+
+        g.fillStyle(0x0b0e14, 0.94 * a);
+        g.fillRect(lawX, lawY, lawW, lawH);
+        g.fillStyle(lawTrimHex, lawTrimAlpha);
+        g.fillRect(lawX, lawY, 4, lawH);
+        g.fillRect(lawX + lawW - 4, lawY, 4, lawH);
+        drawRectTrimFast(g, lawX, lawY, lawW, lawH, 1.4, lawTrimHex, lawTrimAlpha);
+
+        if (this.bossLawBadgeLabel) {
+          // Integer dirty key (zero 60Hz string allocation): bits [kind(0..2) | law3State(0..2) | flashVisible(0..1)]
+          const lawKindCode =
+            activeLaw.kind === 'thermal_suppression'
+              ? 1
+              : activeLaw.kind === 'swarm_tempo_surge'
+                ? 2
+                : 3;
+          const law3StateCode =
+            activeLaw.kind === 'redline_brinkmanship'
+              ? turret.overheated
+                ? 2
+                : law3HotActive
+                  ? 1
+                  : 0
+              : 0;
+          const lawKey = (lawKindCode << 4) | (law3StateCode << 1) | (flashVisible ? 1 : 0);
+          if (lawKey !== this.lastBossLawBadgeKey) {
+            this.lastBossLawBadgeKey = lawKey;
+            const badgeText =
+              activeLaw.kind === 'redline_brinkmanship'
+                ? `【${activeLaw.label}】${activeLaw.summary} ${turret.overheated ? '[过热]' : law3HotActive ? '[+35% 生效]' : '[未触发]'}`
+                : `【${activeLaw.label}】${activeLaw.summary}`;
+            const badgeColor =
+              activeLaw.kind === 'thermal_suppression'
+                ? flashVisible
+                  ? '#e0f2fe'
+                  : '#9ccce3'
+                : activeLaw.kind === 'swarm_tempo_surge'
+                  ? flashVisible
+                    ? '#fef3c7'
+                    : '#e0c98a'
+                  : law3HotActive
+                    ? flashVisible
+                      ? '#fef08a'
+                      : '#dec85e'
+                    : flashVisible
+                      ? '#ffe4e6'
+                      : '#e5aeb6';
+            this.setTextIfChanged(this.bossLawBadgeLabel, badgeText);
+            this.setColorIfChanged(this.bossLawBadgeLabel, badgeColor);
+          }
+          this.bossLawBadgeLabel.setAlpha(a).setVisible(true);
+        }
+      } else {
+        this.bossLawBadgeLabel?.setVisible(false);
+      }
     } else {
       this.bossBarNameLabel.setVisible(false);
       this.bossBarFormLabel.setVisible(false);
       this.bossBarHpLabel.setVisible(false);
+      this.bossLawBadgeLabel?.setVisible(false);
     }
   }
 

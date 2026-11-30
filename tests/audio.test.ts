@@ -4937,4 +4937,72 @@ describe('ProceduralSoundEngine', () => {
       fingerprints.get('rule_override:telegraph'),
     );
   });
+
+  it('plays Ashencrown climax 6-stage death + brass victory fanfare and ascends rule_override decree pitch across Laws 1/2/3', () => {
+    const mockCtx = new MockAudioContext();
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => mockCtx,
+      seed: 202612,
+    });
+    engine.unlock();
+    mockCtx.advanceTime(1.0);
+
+    // 1. Law 1 -> Law 2 -> Law 3 rule_override trigger ascends fundamental frequencies strictly
+    const roots: number[] = [];
+    for (const lawIdx of [1, 2, 3] as const) {
+      const oscBefore = mockCtx.oscillators.length;
+      expect(engine.playBossAbility('rule_override', 'trigger', lawIdx)).toBe(true);
+      const added = mockCtx.oscillators.slice(oscBefore);
+      expect(added.length).toBeGreaterThanOrEqual(4);
+      roots.push(added[0]!.frequency.ops[0]!.value);
+      mockCtx.triggerAllEnded();
+      mockCtx.advanceTime(0.5);
+    }
+    expect(roots[1]!).toBeGreaterThan(roots[0]!);
+    expect(roots[2]!).toBeGreaterThan(roots[1]!);
+
+    // 2. consumeSimEvents kill(isBoss: true, kind: 'tidebringer-ashencrown') triggers playBossClimaxDeath with +580ms D-major brass victory triad
+    const baseTime = mockCtx.currentTime;
+    const oscBefore = mockCtx.oscillators.length;
+    const bufBefore = mockCtx.bufferSources.length;
+    engine.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 2400,
+        targetId: 2001,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 340,
+        radius: 51,
+        angle: -Math.PI / 2,
+        overkillDamage: 30,
+        isCrit: true,
+        isBoss: true,
+        isSplit: false,
+        reward: 220,
+      },
+    ]);
+    const climaxOscs = mockCtx.oscillators.slice(oscBefore);
+    const climaxBufs = mockCtx.bufferSources.slice(bufBefore);
+    expect(climaxOscs.length).toBe(9);
+    expect(climaxBufs.length).toBe(4);
+    // Verify brass victory chord starts at +580ms..+615ms with D3/A3/D4/F#4 frequencies
+    const fanfareOscs = climaxOscs.filter((o) => (o.startedAt ?? baseTime) - baseTime >= 0.57);
+    expect(fanfareOscs.length).toBe(4);
+    const fanfareFreqs = fanfareOscs.map((o) => Math.round(o.frequency.ops[0]!.value));
+    expect(fanfareFreqs).toEqual([147, 220, 294, 370]);
+
+    // 3. Muted playBossClimaxDeath allocates zero audio nodes
+    mockCtx.triggerAllEnded();
+    mockCtx.advanceTime(1.0);
+    engine.setMuted(true);
+    const mutedNodes = mockCtx.totalVoiceNodeCount();
+    expect(engine.playBossClimaxDeath()).toBe(false);
+    expect(mockCtx.totalVoiceNodeCount()).toBe(mutedNodes);
+    engine.setMuted(false);
+
+    // 4. Strict exponentialRamp iron law & voice cap across all generated nodes
+    assertExponentialRampIronLaw(mockCtx.allParamOps);
+    expect(engine.getTelemetry().activeVoices).toBeLessThanOrEqual(MAX_VOICES);
+  });
 });

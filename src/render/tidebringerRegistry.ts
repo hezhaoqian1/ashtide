@@ -216,6 +216,17 @@ for (let i = 1; i < BREACHFANG_DEF.phases.length; i += 1) {
 const BREACHFANG_NOTCHES: readonly number[] = freezeValue<readonly number[]>(
   BREACHFANG_RAW_NOTCHES.length > 0 ? BREACHFANG_RAW_NOTCHES : [0.65, 0.3],
 );
+const ASHENCROWN_DEF = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+const ASHENCROWN_RAW_NOTCHES: number[] = [];
+for (let i = 1; i < ASHENCROWN_DEF.phases.length; i += 1) {
+  const ratio = ASHENCROWN_DEF.phases[i]?.hpThresholdRatio;
+  if (ratio !== undefined && Number.isFinite(ratio) && ratio > 0 && ratio < 1) {
+    ASHENCROWN_RAW_NOTCHES.push(ratio);
+  }
+}
+const ASHENCROWN_NOTCHES: readonly number[] = freezeValue<readonly number[]>(
+  ASHENCROWN_RAW_NOTCHES.length > 0 ? ASHENCROWN_RAW_NOTCHES : [0.66, 0.33],
+);
 const STANDARD_NOTCHES: readonly number[] = freezeValue<readonly number[]>([0.65, 0.3]);
 const FINALE_NOTCHES: readonly number[] = freezeValue<readonly number[]>([0.75, 0.5, 0.25]);
 
@@ -230,6 +241,10 @@ const VEILCASTER_PHASE3_NAME = VEILCASTER_DEF.phases[2].name;
 const BREACHFANG_PHASE1_NAME = BREACHFANG_DEF.phases[0].name;
 const BREACHFANG_PHASE2_NAME = BREACHFANG_DEF.phases[1].name;
 const BREACHFANG_PHASE3_NAME = BREACHFANG_DEF.phases[2].name;
+
+const ASHENCROWN_PHASE1_NAME = ASHENCROWN_DEF.phases[0].name;
+const ASHENCROWN_PHASE2_NAME = ASHENCROWN_DEF.phases[1].name;
+const ASHENCROWN_PHASE3_NAME = ASHENCROWN_DEF.phases[2].name;
 
 function createFrozenFormProfile(
   formIndex: BossFormIndex,
@@ -873,6 +888,115 @@ const TIER4_BUNDLE: TidebringerVisualBundle = freezeValue<TidebringerVisualBundl
   }),
 });
 
+// Tier 4 (Tide 20 — Bespoke Tidebringer #4): 终烬执潮者 · 三律灰冠 (Ashencrown)
+// Three-petal imperial obsidian crown encircled by 3 rotating law rings:
+//   Form 1 (一律·熄冷压膛): Frost-cyan / imperial gold thermal suppression.
+//   Form 2 (二律·灰潮沸腾): Molten-orange / imperial gold swarm tempo surge.
+//   Form 3 (三律·红线死斗): Incandescent crimson-gold redline brinkmanship.
+export const ASHENCROWN_BUNDLE: TidebringerVisualBundle = freezeValue<TidebringerVisualBundle>({
+  tier: 4,
+  idPattern: 'tidebringer-ashencrown',
+  defaultDisplayName: '执潮者 · 终烬',
+  silhouette: 'ashen_sovereign',
+  visualRadiusMultiplier: 1.24,
+  defaultNotches: ASHENCROWN_NOTCHES,
+  warning: freezeValue<TidebringerWarningTheme>({
+    warningLeadTicks: 90,
+    pulseHz: 1.92,
+    edgeFlashColor: 0xfb7185,
+    edgeSteadyColor: 0xd95f70,
+    corridorFlashColor: 0xfde047,
+    corridorSteadyColor: 0xd99226,
+    doubleCorridorRails: true,
+    imperialGoldTrimColor: TIDEBRINGER_IMPERIAL_GOLD_HEX,
+    defaultBannerTitle: '执潮者 · 终烬',
+    defaultBannerSubtitle: '终潮降临 · 三律改写全局规则',
+    audioProfile: 'finale_brass_choir',
+  }),
+  formsFlash: freezeValue<Record<BossFormIndex, BossFormVisualProfile>>({
+    1: createFrozenFormProfile(1, ASHENCROWN_PHASE1_NAME, {
+      barFill: 0x38bdf8,
+      barTrim: 0xfbbf24,
+      hullFill: 0x1e2436,
+      hullRim: 0x7dd3fc,
+      coreColor: 0xbae6fd,
+      shieldColor: 0x93c5fd,
+      flashBurstColor: 0xe0f2fe,
+    }),
+    2: createFrozenFormProfile(2, ASHENCROWN_PHASE2_NAME, {
+      barFill: 0xf97316,
+      barTrim: 0xfde047,
+      hullFill: 0x3b1b20,
+      hullRim: 0xfbbf24,
+      coreColor: 0xfed7aa,
+      shieldColor: 0x93c5fd,
+      flashBurstColor: 0xfef3c7,
+    }),
+    3: createFrozenFormProfile(3, ASHENCROWN_PHASE3_NAME, {
+      barFill: 0xfb7185,
+      barTrim: 0xfef08a,
+      hullFill: 0x4f1018,
+      hullRim: 0xfde047,
+      coreColor: 0xfffbeb,
+      shieldColor: 0x93c5fd,
+      flashBurstColor: 0xffffff,
+    }),
+  }),
+  formsSteady: freezeValue<Record<BossFormIndex, BossFormVisualProfile>>({
+    1: createFrozenFormProfile(1, ASHENCROWN_PHASE1_NAME, {
+      barFill: 0x2fa8dc,
+      barTrim: 0xd99a24,
+      hullFill: 0x1e2436,
+      hullRim: 0x5ea3cc,
+      coreColor: 0x89c4e0,
+      shieldColor: 0x7ba8db,
+      flashBurstColor: 0x9ccce3,
+    }),
+    2: createFrozenFormProfile(2, ASHENCROWN_PHASE2_NAME, {
+      barFill: 0xd96b1f,
+      barTrim: 0xdcbb38,
+      hullFill: 0x3b1b20,
+      hullRim: 0xd99a24,
+      coreColor: 0xdcb98a,
+      shieldColor: 0x7ba8db,
+      flashBurstColor: 0xdcb98a,
+    }),
+    3: createFrozenFormProfile(3, ASHENCROWN_PHASE3_NAME, {
+      barFill: 0xdc566a,
+      barTrim: 0xdec85e,
+      hullFill: 0x4f1018,
+      hullRim: 0xdcb93a,
+      coreColor: 0xe5d694,
+      shieldColor: 0x7ba8db,
+      flashBurstColor: 0xdec85e,
+    }),
+  }),
+  death: freezeValue<TidebringerDeathProfile>({
+    isGrandFinale: true,
+    killHitstopMs: 145,
+    totalDurationMs: 3600,
+    detonationTimestampsMs: freezeValue<readonly number[]>([0, 120, 245, 380, 530, 690]),
+    detonationStageKinds: freezeValue<readonly TidebringerDetonationStageKind[]>([
+      'primary_core',
+      'left_carapace',
+      'right_spine',
+      'abyssal_rupture',
+      'sovereign_crown_collapse',
+      'finale_supernova',
+    ]),
+    scrapCount: 56,
+    smokeCount: 22,
+    ashfallCurtainDurationMs: 2600,
+    primaryCoreColorFlash: 0xfef08a,
+    primaryCoreColorSteady: 0xdfc45b,
+    secondaryShockColorFlash: 0xfbbf24,
+    secondaryShockColorSteady: 0xd49d2a,
+    maxCoreGlowAlpha: TIDEBRINGER_MAX_CORE_GLOW_ALPHA,
+    maxShakePx: TIDEBRINGER_MAX_SHAKE_PX,
+    audioFinaleKind: 'grand_finale',
+  }),
+});
+
 export const TIDEBRINGER_VISUAL_BUNDLES: Readonly<Record<TidebringerTier, TidebringerVisualBundle>> =
   freezeValue<Record<TidebringerTier, TidebringerVisualBundle>>({
     1: TIER1_BUNDLE,
@@ -1305,6 +1429,12 @@ export function getTidebringerVisualBundle(
       equalsAsciiCI(tidebringerId, 'tidebringer-breachfang')
     ) {
       return BREACHFANG_BUNDLE;
+    }
+    if (
+      tidebringerId === 'tidebringer-ashencrown' ||
+      equalsAsciiCI(tidebringerId, 'tidebringer-ashencrown')
+    ) {
+      return ASHENCROWN_BUNDLE;
     }
   }
   const tier = resolveTidebringerTier(tide, tidebringerId);

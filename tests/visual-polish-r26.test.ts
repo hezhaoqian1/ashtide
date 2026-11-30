@@ -413,7 +413,11 @@ interface R26SceneAccess {
     recordCardPicked(): unknown;
     step(dtMs: number, phase: string): boolean;
   };
-  syncDamageNumberTopBound(bossBarVisible: boolean, bossWarningPlateBottomY?: number): void;
+  syncDamageNumberTopBound(
+    bossBarVisible: boolean,
+    bossWarningPlateBottomY?: number,
+    bossLawBadgeVisible?: boolean,
+  ): void;
   updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
   renderWorld(alpha: number): void;
   renderHud(): void;
@@ -2032,7 +2036,7 @@ describe('R28 Visual Polish — Highway Clipping (R28-1), rapid_stream Barrel Dr
     }
   });
 
-  it('[R28-6 · P1] syncDamageNumberTopBound clears the active Round 2B onboarding capsule (y=74..104 normal / 118..148 with Boss bar) so Tide 1-2 damage numbers never hide behind [1/3]/[2/3], and restores TOP_ENGAGE_Y-8 once onboarding ends', () => {
+  it('[R28-6 · P1] syncDamageNumberTopBound clears the active Round 2B onboarding capsule (y=74..104) during Tide 1-4 combat while preserving exact Boss bar (118) & Ashencrown Law Badge (140) floors, and restores TOP_ENGAGE_Y-8 once onboarding ends', () => {
     const { s } = createSceneHarness(true);
     s.sim.phase = 'combat';
     s.bannerTimerMs = 0;
@@ -2066,9 +2070,11 @@ describe('R28 Visual Polish — Highway Clipping (R28-1), rapid_stream Barrel Dr
     expect(popped).toBeDefined();
     expect(popped.y - popped.boxHeight * 0.5, 'normal damage number clears onboarding banner bottom y=104').toBeGreaterThanOrEqual(104);
 
-    // 2. Boss HP bar + active onboarding banner lowered to y=118..148: bounds.top >= 154
-    s.syncDamageNumberTopBound(true, 0);
-    expect(s.damageNumberPool.bounds!.top, 'boss + onboarding lifts top bound >= 154').toBeGreaterThanOrEqual(154);
+    // 2. Boss HP bar (118) & Ashencrown Live Law Badge (140) keep exact authoritative Boss floors
+    s.syncDamageNumberTopBound(true, 0, false);
+    expect(s.damageNumberPool.bounds!.top, 'Boss HP bar keeps exact 118 top floor').toBe(118);
+    s.syncDamageNumberTopBound(true, 0, true);
+    expect(s.damageNumberPool.bounds!.top, 'Ashencrown Live Law Badge keeps exact 140 top floor').toBe(140);
 
     // 3. Complete all 3 real onboarding milestones + let confirm toast fade -> restores baseline TOP_ENGAGE_Y - 8 (66)
     s.onboardingFlow.recordAimMove(200, 300);
@@ -2077,7 +2083,7 @@ describe('R28 Visual Polish — Highway Clipping (R28-1), rapid_stream Barrel Dr
     s.onboardingFlow.recordRedlineEntered();
     s.onboardingFlow.recordCardPicked();
     s.onboardingFlow.step(5000, 'combat');
-    s.syncDamageNumberTopBound(false, 0);
+    s.syncDamageNumberTopBound(false, 0, false);
     expect(s.damageNumberPool.bounds!.top, 'completed onboarding restores baseline top bound').toBe(TOP_ENGAGE_Y - 8);
   });
 });

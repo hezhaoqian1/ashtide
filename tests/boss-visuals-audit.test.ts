@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BOSS_ASPHALT_HEX,
   BOSS_BAR_TROUGH_HEX,
+  BOSS_CLIMAX_KILL_HITSTOP_MS,
   BOSS_DEATH_MAX_CORE_GLOW_ALPHA,
   BOSS_DEATH_MAX_SHAKE_PX,
   BOSS_DEATH_POOL_BLAST_CAPACITY,
@@ -9,9 +10,11 @@ import {
   BOSS_DEATH_POOL_SCRAP_CAPACITY,
   BOSS_DEATH_POOL_SMOKE_CAPACITY,
   BOSS_FIXED_DT_MS,
+  BOSS_KILL_HITSTOP_MS,
   BossDeathFxController,
   BossPresentationController,
   DEFAULT_ACCESSIBILITY,
+  HitstopController,
   MAX_SCRAP_PIECES,
   MAX_SMOKE_PUFFS,
   computeBossVisualRadius,
@@ -27,6 +30,7 @@ import {
   type BossSnapshot,
 } from '../src/render/index';
 import {
+  ASHENCROWN_BUNDLE,
   BREACHFANG_BUNDLE,
   TIDEBRINGER_VISUAL_BUNDLES,
   VEILCASTER_BUNDLE,
@@ -363,14 +367,30 @@ interface SceneAccess {
   bossPresentation: BossPresentationController;
   bossBarNameLabel: AuditMockText;
   bossBarHpLabel: AuditMockText;
+  bossLawBadgeLabel: AuditMockText;
   bossWarningTitleLabel: AuditMockText;
+  bossLawBadgeVisible: boolean;
+  lastBossLawBadgeKey: number;
+  damageNumberTopBound: number;
+  bannerTimerMs: number;
+  bannerLabel: AuditMockText;
+  aimX: number;
+  aimY: number;
+  aimPreviewScratch: { aimY: number; topEngageY: number; clipTopY?: number };
+  getBannerCenterY: () => number;
+  hitstopController: {
+    remainingMs: number;
+    reset: () => void;
+  };
   hordeSpecialFx: {
     triggerSpitterAttack: (...args: unknown[]) => void;
   };
   soundEngine: {
     playSpitterAcidSpit: () => void;
     playHeatHexBolt: () => void;
-    playBossAbility: (abilityKind: string, phase: string) => boolean;
+    playBossAbility: (abilityKind: string, phase: string, value?: number) => boolean;
+    playBossClimaxDeath: () => boolean;
+    playBossDeathExplosion: () => boolean;
     consumeSimEvents: (events: readonly SimEvent[]) => void;
   };
   cameraShake: {
@@ -3630,6 +3650,457 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(
         sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - 0.3) < 1e-4).length,
       ).toBe(12);
+    });
+  });
+
+  describe('8. Commit #16: Ashencrown #4 Visuals, Live Law Badge, Climax 6-Stage Death & 145ms Hitstop', () => {
+    const BG_1B_HEX = 0x1b1f27;
+
+    function makeAshencrownAsher(overrides: Partial<Asher> = {}): Asher {
+      return {
+        id: 2001,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x: 270,
+        y: 260,
+        vx: 0,
+        vy: 38,
+        speed: 38,
+        radius: 51,
+        hp: 672,
+        maxHp: 672,
+        shield: 34,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 1,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        ...overrides,
+      };
+    }
+
+    it('1. returns dedicated frozen ASHENCROWN_BUNDLE (preserving TIER4_BUNDLE for omitted ID), WCAG >= 3.0:1 & monotonic across forms/warning/death, and BossPresentation parity', () => {
+      // Locked contract: omitted tidebringerId on Tide 20 still returns TIER4_BUNDLE (tidebringer-sovereign)
+      const tier4 = getTidebringerVisualBundle(20);
+      expect(tier4).toBe(TIDEBRINGER_VISUAL_BUNDLES[4]);
+      expect(tier4.idPattern).toBe('tidebringer-sovereign');
+      expect(tier4.defaultNotches).toEqual([0.75, 0.5, 0.25]);
+      expect(resolveTidebringerTier(20, 'tidebringer-ashencrown')).toBe(4);
+
+      // Dedicated frozen ASHENCROWN_BUNDLE (case-insensitive, zero-GC reference)
+      const crown = getTidebringerVisualBundle(20, 'tidebringer-ashencrown');
+      const crownUpper = getTidebringerVisualBundle(5, 'TIDEBRINGER-ASHENCROWN');
+      expect(crown).toBe(ASHENCROWN_BUNDLE);
+      expect(crownUpper).toBe(ASHENCROWN_BUNDLE);
+      expect(crown).not.toBe(tier4);
+      expect(Object.isFrozen(crown)).toBe(true);
+      expect(Object.isFrozen(crown.warning)).toBe(true);
+      expect(Object.isFrozen(crown.death)).toBe(true);
+      expect(Object.isFrozen(crown.formsFlash)).toBe(true);
+      expect(Object.isFrozen(crown.formsSteady)).toBe(true);
+      expect(Object.isFrozen(crown.defaultNotches)).toBe(true);
+
+      expect(crown.tier).toBe(4);
+      expect(crown.silhouette).toBe('ashen_sovereign');
+      expect(crown.defaultNotches).toEqual([0.66, 0.33]);
+      expect(crown.warning.pulseHz).toBeLessThan(2.0);
+      expect(crown.death.isGrandFinale).toBe(true);
+      expect(crown.death.killHitstopMs).toBe(BOSS_CLIMAX_KILL_HITSTOP_MS);
+      expect(crown.death.detonationTimestampsMs.length).toBe(6);
+      expect(crown.death.scrapCount).toBe(56);
+      expect(crown.death.smokeCount).toBe(22);
+      expect(crown.death.maxCoreGlowAlpha).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA);
+      expect(crown.death.maxShakePx).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
+      expect(crown.death.audioFinaleKind).toBe('grand_finale');
+
+      // BossPresentation name/subtitle/profile parity
+      expect(formatBossDisplayName('终烬执潮者', 'tidebringer-ashencrown')).toBe('执潮者 · 终烬');
+      expect(formatBossWarningSubtitle('终烬执潮者', 'tidebringer-ashencrown')).toBe(
+        '终潮降临 · 三律改写全局规则',
+      );
+      expect(crown.formsFlash[1].phaseBanner).toBe('Ⅰ 一律·熄冷压膛');
+      expect(crown.formsFlash[2].phaseBanner).toBe('Ⅱ 二律·灰潮沸腾');
+      expect(crown.formsFlash[3].phaseBanner).toBe('Ⅲ 三律·红线死斗');
+
+      // WCAG >= 3.0:1 vs #25282f, #1b1f27, #0b0e14 & steady <= flash luminance across all 3 forms & warning
+      for (const [steadyColor, flashColor] of [
+        [crown.warning.edgeSteadyColor, crown.warning.edgeFlashColor],
+        [crown.warning.corridorSteadyColor, crown.warning.corridorFlashColor],
+      ] as const) {
+        expect(wcagContrastRatio(steadyColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(wcagContrastRatio(flashColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(wcagContrastRatio(steadyColor, BG_1B_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(relativeLuminance(steadyColor)).toBeLessThanOrEqual(
+          relativeLuminance(flashColor) + 1e-12,
+        );
+      }
+
+      const forms: readonly BossFormIndex[] = [1, 2, 3];
+      for (const f of forms) {
+        const flash = getBossFormVisualProfile(f, true, 'tidebringer-ashencrown');
+        const steady = getBossFormVisualProfile(f, false, 'tidebringer-ashencrown');
+        expect(flash).toBe(crown.formsFlash[f]);
+        expect(steady).toBe(crown.formsSteady[f]);
+        for (const key of ['barFill', 'barTrim', 'hullRim', 'coreColor', 'shieldColor', 'flashBurstColor'] as const) {
+          expect(wcagContrastRatio(flash[key], BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(steady[key], BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(flash[key], BG_1B_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(steady[key], BG_1B_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(steady[key], BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(relativeLuminance(steady[key])).toBeLessThanOrEqual(
+            relativeLuminance(flash[key]) + 1e-12,
+          );
+        }
+      }
+
+      // 6-level [B] monotonicity on BossDeathFxController with ASHENCROWN_BUNDLE.death
+      const levels = [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+      for (const dt of [0, 16, 150] as const) {
+        let prevLum = -1;
+        for (const fi of levels) {
+          const fx = new BossDeathFxController();
+          const a11y: AccessibilitySettings = {
+            ...DEFAULT_ACCESSIBILITY,
+            flashEnabled: fi > 0,
+            flashIntensity: fi,
+          };
+          fx.triggerBossDeath(270, 340, 51, ROAD_BOUNDS, 202612, a11y, crown.death);
+          const fb = fx.update(dt, a11y);
+          expect(fb.coreGlowAlpha).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA + 1e-9);
+          expect(fb.shakeImpulse).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX + 1e-9);
+          const rings = fx.getActiveRingsView();
+          expect(rings.length).toBeGreaterThan(0);
+          const r0 = rings[rings.length - 1]!;
+          if (r0.elapsedMs <= 16) {
+            expect(blendedContrastRatio(r0.color, r0.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          }
+          const lum = relativeLuminance(blendOverBg(r0.color, r0.alpha, BOSS_ASPHALT_HEX));
+          expect(lum).toBeGreaterThanOrEqual(prevLum - 1e-6);
+          prevLum = lum;
+        }
+      }
+    });
+
+    it('2. renders Ashencrown 3-form sovereign crown + rotating astral rings with ZERO WebGL strokePath, core glow <= 0.62, and 6-level [B] dimming monotonicity', () => {
+      const levels = [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+
+      for (const formIndex of [1, 2, 3] as const) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        const teleKind =
+          formIndex === 1 ? 'heat_flare' : formIndex === 2 ? 'ranged_barrage' : 'lunge_surge';
+        const boss = makeAshencrownAsher({
+          formIndex,
+          telegraphKind: teleKind,
+          telegraphTicksLeft: 24,
+          telegraphTotalTicks: 54,
+        });
+        s.sim.ashers = [boss];
+
+        // 0 strokePath & 0 strokeRect across all 3 forms + active telegraphs on WebGL fast path
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, boss, 270, 260, 1, 'elite', true);
+        expect(s.worldGfx.strokePathCount, `Ashencrown F${formIndex} strokePath`).toBe(0);
+        expect(s.worldGfx.strokeRectCount, `Ashencrown F${formIndex} strokeRect`).toBe(0);
+        // Zero generic white elite brackets (0xf8fafc)
+        expect(
+          s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xf8fafc).length,
+          `Ashencrown F${formIndex} generic brackets`,
+        ).toBe(0);
+
+        // 6-level [B] monotonicity & per-element outer astral ring WCAG >= 3.0:1 vs #25282f asphalt
+        const steadyBoss = makeAshencrownAsher({ formIndex, shield: 0, maxShield: 0 });
+        s.sim.ashers = [steadyBoss];
+        const expectedRingSteadyHex =
+          formIndex === 1 ? 0x5ea3cc : formIndex === 2 ? 0xd96b1f : 0xdc566a;
+        const expectedRingFlashHex =
+          formIndex === 1 ? 0x7dd3fc : formIndex === 2 ? 0xf97316 : 0xfb7185;
+        const lerpHex = (a: number, b: number, t: number) => {
+          const ar = (a >>> 16) & 0xff;
+          const ag = (a >>> 8) & 0xff;
+          const ab = a & 0xff;
+          const br = (b >>> 16) & 0xff;
+          const bg = (b >>> 8) & 0xff;
+          const bb = b & 0xff;
+          const r = Math.round(ar + (br - ar) * t);
+          const g = Math.round(ag + (bg - ag) * t);
+          const bl = Math.round(ab + (bb - ab) * t);
+          return (r << 16) | (g << 8) | bl;
+        };
+        let prevMaxLum = -1;
+        let prevRingLum = -1;
+        for (const fi of levels) {
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, steadyBoss, 270, 260, 1, 'elite', true);
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          let maxLum = 0;
+          // Outer astral ring is drawn with primaryLawColor and alpha = 0.82 (0%) or 0.84 + 0.12*fi (>0%)
+          const expectedRingAlpha = fi > 0 ? 0.84 + 0.12 * fi : 0.82;
+          const expectedRingHex =
+            fi > 0 ? lerpHex(expectedRingSteadyHex, expectedRingFlashHex, fi) : expectedRingSteadyHex;
+          const ringTris = s.worldGfx.ops.filter(
+            (o) =>
+              o.op === 'tri' &&
+              o.color === expectedRingHex &&
+              Math.abs(o.alpha - expectedRingAlpha) < 1e-4,
+          );
+          expect(ringTris.length, `Ashencrown F${formIndex} fi=${fi} outer astral ring tris`).toBeGreaterThanOrEqual(60); // 3 arcs * 10 segs * 2 tris (+ matching emitter/spire accents at fi=1)
+          const rOp = ringTris[0]!;
+          expect(
+            blendedContrastRatio(rOp.color, rOp.alpha, BOSS_ASPHALT_HEX),
+            `Ashencrown F${formIndex} fi=${fi} outer astral ring WCAG >= 3.0`,
+          ).toBeGreaterThanOrEqual(3.0);
+          const ringLum = relativeLuminance(blendOverBg(rOp.color, rOp.alpha, BOSS_ASPHALT_HEX));
+          expect(ringLum, `Ashencrown F${formIndex} fi=${fi} outer astral ring monotonic`).toBeGreaterThanOrEqual(
+            prevRingLum - 1e-6,
+          );
+          prevRingLum = ringLum;
+
+          for (const op of s.worldGfx.ops) {
+            if (op.op === 'tri') {
+              const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+              if (lum > maxLum) maxLum = lum;
+            }
+          }
+          expect(maxLum, `Ashencrown F${formIndex} fi=${fi} monotonic maxLum`).toBeGreaterThanOrEqual(
+            prevMaxLum - 1e-6,
+          );
+          prevMaxLum = maxLum;
+        }
+      }
+    });
+
+    it('3. renders Live Law Badge at y=109..129 (flush 436px), syncs damageNumberTopBound=140 before renderWorld (0-frame lag), shifts banner/reticle cleanly, dims badge text in Flash-OFF, and resets cleanly', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.tide = 20;
+      // Clear initial 1.5s tide-start toast banner so Boss Bar (118) vs Law Badge (140) top bounds are isolated
+      s.bannerTimerMs = 0;
+      s.bannerLabel.setVisible(false);
+
+      // While Boss is still entering (y < 148, entranceComplete = false): NO Law Badge, damageNumberTopBound = 118
+      const enteringBoss = makeAshencrownAsher({ formIndex: 1, y: 110, entranceComplete: false });
+      s.sim.ashers = [enteringBoss];
+      s.updateVisualEffects(16, 16, 0);
+      expect(s.bossLawBadgeVisible).toBe(false);
+      expect(s.damageNumberTopBound).toBe(118);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.visible).toBe(false);
+
+      // Law 1 engaged: updateVisualEffects() IMMEDIATELY sets damageNumberTopBound = 140 BEFORE renderWorld() (zero 1-frame lag!)
+      const p1Boss = makeAshencrownAsher({ formIndex: 1, y: 260, entranceComplete: true });
+      s.sim.ashers = [p1Boss];
+      s.updateVisualEffects(16, 16, 0);
+      expect(s.bossLawBadgeVisible).toBe(true);
+      expect(s.damageNumberTopBound).toBe(140);
+      // Phase-change banner & reticle aim preview clear y=109..129 cleanly
+      expect(s.getBannerCenterY()).toBe(153); // plateY = 136..170 (>= 7px below 129)
+      s.aimX = 270;
+      s.aimY = 90;
+      s.renderWorld(1);
+      expect(s.aimPreviewScratch.aimY).toBeGreaterThanOrEqual(146);
+      expect(s.aimPreviewScratch.clipTopY).toBeGreaterThanOrEqual(134);
+
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.visible).toBe(true);
+      expect(s.bossLawBadgeLabel.text).toContain('【热律封锁】');
+      expect(s.hudGfx.strokePathCount).toBe(0);
+      expect(s.hudGfx.strokeRectCount).toBe(0);
+      // Flush 436px width aligned with Top Boss HP Bar (x=52)
+      expect(s.hudGfx.ops.some((o) => o.op === 'rect' && o.x === 52 && o.y === 109)).toBe(true);
+
+      // Law 2 engaged: badge updates cleanly to 【灰潮沸腾】
+      p1Boss.formIndex = 2;
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.text).toContain('【灰潮沸腾】');
+      expect(s.damageNumberTopBound).toBe(140);
+
+      // Law 3 engaged: dynamically reflects [未触发] (<50% heat) -> [+35% 生效] (>=50% heat) -> [过热] (overheated)
+      p1Boss.formIndex = 3;
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.35;
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.text).toContain('【红线死斗】');
+      expect(s.bossLawBadgeLabel.text).toContain('[未触发]');
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.6;
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.text).toContain('[+35% 生效]');
+
+      s.sim.turret.overheated = true;
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.text).toContain('[过热]');
+      s.sim.turret.overheated = false;
+
+      // 6-level [B] monotonicity on Law Badge border trim + R26-5 Flash-OFF text dimming (WCAG AA >= 4.5:1)
+      const parseCssHex = (css: string) => Number.parseInt(css.replace('#', ''), 16);
+      const levels = [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+      let prevBadgeLum = -1;
+      let steadyTextHex = 0;
+      let flashTextHex = 0;
+      for (const fi of levels) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.hudGfx.clear();
+        s.drawBossHudAndWarning(s.hudGfx);
+        const capOp = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.x === 52 && o.y === 109 && o.color !== 0x0b0e14,
+        );
+        expect(capOp).toBeDefined();
+        expect(blendedContrastRatio(capOp!.color, capOp!.alpha, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+        const lum = relativeLuminance(blendOverBg(capOp!.color, capOp!.alpha, BOSS_BAR_TROUGH_HEX));
+        expect(lum).toBeGreaterThanOrEqual(prevBadgeLum - 1e-6);
+        prevBadgeLum = lum;
+        if (fi === 0) steadyTextHex = parseCssHex(s.bossLawBadgeLabel.style.color);
+        if (fi === 1) flashTextHex = parseCssHex(s.bossLawBadgeLabel.style.color);
+      }
+      expect(wcagContrastRatio(steadyTextHex, BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(4.5);
+      expect(relativeLuminance(steadyTextHex)).toBeLessThan(relativeLuminance(flashTextHex));
+
+      // Boss death clears Live Law Badge immediately & reverts damageNumberTopBound
+      s.sim.ashers = [];
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeVisible).toBe(false);
+      expect(s.bossLawBadgeLabel.visible).toBe(false);
+      expect(s.damageNumberTopBound).toBe(118);
+
+      // enterUpgradePhase clears integer badge cache cleanly
+      s.enterUpgradePhase();
+      expect(s.lastBossLawBadgeKey).toBe(-1);
+      expect(s.bossLawBadgeVisible).toBe(false);
+    });
+
+    it('4. triggers 145ms climax kill hitstop (preserving 145ms across setConfig), 6-stage collapse, playBossClimaxDeath SFX, and WCAG-monotonic Law 1/2/3 decree rings incl. OFF->ON toggle', () => {
+      // Standard Boss kill -> 115ms hitstop + standard explosion SFX
+      const sStd = attachSceneMocks(new AshtideScene(), true);
+      vi.spyOn(sStd.soundEngine as unknown as { canSynthesize: () => boolean }, 'canSynthesize').mockReturnValue(true);
+      const stdSfxSpy = vi.spyOn(sStd.soundEngine, 'playBossDeathExplosion').mockReturnValue(true);
+      const climaxOnStdSpy = vi.spyOn(sStd.soundEngine, 'playBossClimaxDeath').mockReturnValue(true);
+      sStd.sim.tide = 15;
+      sStd.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 400,
+          targetId: 1501,
+          kind: 'tidebringer-breachfang',
+          x: 270,
+          y: 340,
+          radius: 49,
+          angle: -Math.PI / 2,
+          overkillDamage: 12,
+          isCrit: false,
+          isBoss: true,
+          isSplit: false,
+          reward: 130,
+        },
+      ]);
+      expect(sStd.hitstopController.remainingMs).toBeCloseTo(BOSS_KILL_HITSTOP_MS, 4);
+      expect(stdSfxSpy).toHaveBeenCalledTimes(1);
+      expect(climaxOnStdSpy).not.toHaveBeenCalled();
+
+      // Law 1/2/3 rule_override decree shock rings: WCAG >= 3.0:1 & 6-level [B] monotonicity (incl. OFF->ON mid-ring toggle)
+      const levels = [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+      for (const lawIdx of [1, 2, 3] as const) {
+        const sampleDecreeRings = (spawnFi: number, renderFi: number) => {
+          const fresh = attachSceneMocks(new AshtideScene(), true);
+          fresh.aimX = 270;
+          fresh.aimY = 650; // Keep turret aim reticle well away from Boss decree ring at y=300
+          fresh.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: spawnFi > 0, flashIntensity: spawnFi };
+          fresh.consumeSimEvents([
+            {
+              type: 'boss_ability',
+              tick: 490,
+              targetId: 2001,
+              kind: 'tidebringer-ashencrown',
+              abilityKind: 'rule_override',
+              phase: 'trigger',
+              x: 270,
+              y: 300,
+              value: lawIdx,
+            },
+          ]);
+          fresh.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: renderFi > 0, flashIntensity: renderFi };
+          fresh.fxGfx.clear();
+          fresh.renderWorld(1);
+          const ringTris = fresh.fxGfx.ops.filter(
+            (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 300) <= 60,
+          );
+          expect(ringTris.length, `Law ${lawIdx} decree ring tris`).toBe(56); // 2 rings * 14 segs * 2 tris
+          let minCr = Number.POSITIVE_INFINITY;
+          let minLum = Number.POSITIVE_INFINITY;
+          for (const op of ringTris) {
+            const cr = blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX);
+            if (cr < minCr) minCr = cr;
+            const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+            if (lum < minLum) minLum = lum;
+          }
+          return { minCr, minLum };
+        };
+
+        let prevMinLum = -1;
+        const r0 = sampleDecreeRings(0, 0);
+        for (const fi of levels) {
+          const r = sampleDecreeRings(fi, fi);
+          expect(r.minCr, `Law ${lawIdx} fi=${fi} decree ring WCAG >= 3.0`).toBeGreaterThanOrEqual(3.0);
+          expect(r.minLum, `Law ${lawIdx} fi=${fi} decree ring monotonic`).toBeGreaterThanOrEqual(prevMinLum - 1e-6);
+          prevMinLum = r.minLum;
+        }
+        // Spawned Flash-OFF, then toggled Flash-ON mid-ring at 5% & 50%
+        const offTo5 = sampleDecreeRings(0, 0.05);
+        expect(offTo5.minCr, `Law ${lawIdx} OFF->5% WCAG >= 3.0`).toBeGreaterThanOrEqual(3.0);
+        expect(offTo5.minLum, `Law ${lawIdx} OFF->5% >= 0%`).toBeGreaterThanOrEqual(r0.minLum - 1e-6);
+      }
+
+      // Ashencrown climax Boss kill -> 145ms hitstop + 56 scrap + playBossClimaxDeath SFX
+      const sClimax = attachSceneMocks(new AshtideScene(), true);
+      vi.spyOn(sClimax.soundEngine as unknown as { canSynthesize: () => boolean }, 'canSynthesize').mockReturnValue(true);
+      const climaxSfxSpy = vi.spyOn(sClimax.soundEngine, 'playBossClimaxDeath').mockReturnValue(true);
+      const stdOnClimaxSpy = vi.spyOn(sClimax.soundEngine, 'playBossDeathExplosion').mockReturnValue(true);
+      sClimax.sim.tide = 20;
+      sClimax.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 500,
+          targetId: 2001,
+          kind: 'tidebringer-ashencrown',
+          x: 270,
+          y: 340,
+          radius: 51,
+          angle: -Math.PI / 2,
+          overkillDamage: 25,
+          isCrit: true,
+          isBoss: true,
+          isSplit: false,
+          reward: 220,
+        },
+      ]);
+      expect(sClimax.hitstopController.remainingMs).toBeCloseTo(BOSS_CLIMAX_KILL_HITSTOP_MS, 4);
+      expect(sClimax.hitstopController.remainingMs).toBeGreaterThan(BOSS_KILL_HITSTOP_MS);
+      expect(sClimax.bossDeathFx.isActive()).toBe(true);
+      expect(sClimax.bossDeathFx.getActiveScrapView().length).toBe(56);
+      expect(climaxSfxSpy).toHaveBeenCalledTimes(1);
+      expect(stdOnClimaxSpy).not.toHaveBeenCalled();
+
+      // HitstopController.setConfig preserves active 145ms climax hitstop (never truncates to 115ms)
+      const hs = new HitstopController({ bossKillMs: BOSS_KILL_HITSTOP_MS });
+      expect(hs.trigger('boss_kill', BOSS_CLIMAX_KILL_HITSTOP_MS)).toBe(true);
+      expect(hs.remainingMs).toBeCloseTo(145, 4);
+      hs.setConfig({ enabled: true });
+      expect(hs.remainingMs).toBeCloseTo(145, 4);
+      hs.setConfig({ scale: 0.5 });
+      expect(hs.remainingMs).toBeCloseTo(72.5, 4);
+      hs.setConfig({ scale: 0 });
+      expect(hs.remainingMs).toBe(0);
+      expect(hs.trigger('boss_kill', BOSS_CLIMAX_KILL_HITSTOP_MS)).toBe(false);
+      hs.setConfig({ enabled: false, scale: 1 });
+      expect(hs.trigger('boss_kill', BOSS_CLIMAX_KILL_HITSTOP_MS)).toBe(false);
     });
   });
 });
