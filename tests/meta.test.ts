@@ -349,22 +349,36 @@ describe('src/meta architecture isolation', () => {
 
 describe('Ash settlement formula', () => {
   it('computes victory, defeat, 0-kill defeat, and ash_salvage bonus multipliers accurately', () => {
-    // 1. Victory on Tide 20 with 200 kills, salvage level 0
+    // 1. Victory on Tide 20 with 200 kills, salvage level 0 (tide-sys calibrated economy)
     const vic0 = calculateRunAshSettlement(
       { outcome: 'victory', finalTide: 20, kills: 200 },
       0,
       10,
       50,
     );
-    expect(vic0.tideAsh).toBe(20 * 14); // 280
-    expect(vic0.killAsh).toBe(Math.floor(200 * 0.15)); // 30
-    expect(vic0.victoryBonusAsh).toBe(80);
+    expect(vic0.tideAsh).toBe(20 * 5); // 100
+    expect(vic0.killAsh).toBe(Math.floor(200 * 0.04)); // 8
+    expect(vic0.victoryBonusAsh).toBe(75);
     expect(vic0.salvageMultiplier).toBe(1);
-    expect(vic0.totalAshEarned).toBe(390);
+    expect(vic0.totalAshEarned).toBe(183);
     expect(vic0.previousAsh).toBe(50);
-    expect(vic0.newAshBalance).toBe(440);
+    expect(vic0.newAshBalance).toBe(233);
     expect(vic0.isNewBestTide).toBe(true);
     expect(vic0.newBestTide).toBe(20);
+
+    // 1b. Realistic T20 full-clear horde density (~2526 kills) matches tide-sys table (276 Lv0 / 386 Lv4)
+    const vicHorde0 = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 20, kills: 2526 },
+      0,
+      0,
+    );
+    expect(vicHorde0.totalAshEarned).toBe(276);
+    const vicHorde4 = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 20, kills: 2526 },
+      4,
+      0,
+    );
+    expect(vicHorde4.totalAshEarned).toBe(386);
 
     // 2. Victory with max ash_salvage level 4 (+40%)
     const vic4 = calculateRunAshSettlement(
@@ -375,9 +389,9 @@ describe('Ash settlement formula', () => {
     );
     expect(vic4.salvageLevel).toBe(4);
     expect(vic4.salvageMultiplier).toBe(1.4);
-    expect(vic4.totalAshEarned).toBe(Math.round(390 * 1.4)); // 546
+    expect(vic4.totalAshEarned).toBe(Math.round(183 * 1.4)); // 256
     expect(vic4.isNewBestTide).toBe(false);
-    expect(vic4.newAshBalance).toBe(646);
+    expect(vic4.newAshBalance).toBe(356);
 
     // 3. Defeat on Tide 1 with 0 kills -> 0 Ash
     const zeroKillDefeat = calculateRunAshSettlement(
@@ -390,15 +404,15 @@ describe('Ash settlement formula', () => {
     expect(zeroKillDefeat.victoryBonusAsh).toBe(0);
     expect(zeroKillDefeat.totalAshEarned).toBe(0);
 
-    // 4. Defeat on Tide 1 with 1 kill -> +6 tide participation Ash
+    // 4. Defeat on Tide 1 with 1 kill -> +4 tide participation Ash
     const oneKillDefeat = calculateRunAshSettlement(
       { outcome: 'defeat', finalTide: 1, kills: 1 },
       0,
       0,
     );
-    expect(oneKillDefeat.tideAsh).toBe(6);
+    expect(oneKillDefeat.tideAsh).toBe(4);
     expect(oneKillDefeat.killAsh).toBe(0);
-    expect(oneKillDefeat.totalAshEarned).toBe(6);
+    expect(oneKillDefeat.totalAshEarned).toBe(4);
 
     // 5. Defeat on Tide 8 with 120 kills, salvage Lv.3 (+30%)
     const midDefeat = calculateRunAshSettlement(
@@ -406,12 +420,20 @@ describe('Ash settlement formula', () => {
       3,
       5,
     );
-    expect(midDefeat.tideAsh).toBe(7 * 12 + 6); // 90
-    expect(midDefeat.killAsh).toBe(18);
+    expect(midDefeat.tideAsh).toBe(7 * 4 + 4); // 32
+    expect(midDefeat.killAsh).toBe(4);
     expect(midDefeat.victoryBonusAsh).toBe(0);
     expect(midDefeat.salvageMultiplier).toBe(1.3);
-    expect(midDefeat.totalAshEarned).toBe(Math.round((90 + 18) * 1.3)); // 140
+    expect(midDefeat.totalAshEarned).toBe(Math.round((32 + 4) * 1.3)); // 47
     expect(midDefeat.isNewBestTide).toBe(true);
+
+    // 5b. Average T8 horde defeat (454 kills, Lv0) yields 50 Ash -> 2nd turret (80) unlocked on Run 2
+    const avgT8Defeat = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 8, kills: 454 },
+      0,
+      0,
+    );
+    expect(avgT8Defeat.totalAshEarned).toBe(50);
 
     // 6. Clamps invalid / negative / excessive salvageLevel safely
     const clampedHigh = calculateRunAshSettlement(
@@ -477,10 +499,10 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
       notifications.push(st.ash);
     });
 
-    // Settle a victory run to earn Ash (390 Ash)
+    // Settle a victory run to earn Ash (183 Ash)
     const settlement = store.settleRun({ outcome: 'victory', finalTide: 20, kills: 200 });
-    expect(settlement.totalAshEarned).toBe(390);
-    expect(store.getState().ash).toBe(390);
+    expect(settlement.totalAshEarned).toBe(183);
+    expect(store.getState().ash).toBe(183);
     expect(store.getState().stats).toEqual({
       runsCompleted: 1,
       victories: 1,
@@ -492,7 +514,7 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     const buyRidge = store.purchaseTurret('ridgebreaker');
     expect(buyRidge.ok).toBe(true);
     expect(buyRidge.costSpent).toBe(80);
-    expect(buyRidge.newAshBalance).toBe(310);
+    expect(buyRidge.newAshBalance).toBe(103);
     expect(store.getState().selectedTurretId).toBe('ridgebreaker');
     expect(store.getState().unlockedTurretIds).toContain('ridgebreaker');
 
@@ -511,7 +533,7 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     const buyCard = store.purchaseCard('chassis-cold-bore-chamber');
     expect(buyCard.ok).toBe(true);
     expect(buyCard.costSpent).toBe(65);
-    expect(buyCard.newAshBalance).toBe(245);
+    expect(buyCard.newAshBalance).toBe(38);
     expect(store.purchaseCard('chassis-cold-bore-chamber')).toMatchObject({
       ok: false,
       reason: 'already_unlocked',
@@ -1044,7 +1066,7 @@ describe('AshtideScene minimal Armory bridge & MetaProgressionStore integration'
     s.sim.phase = 'victory';
     s.consumeSimEvents([runEndEvent]);
     s.consumeSimEvents([runEndEvent]);
-    expect(store.getState().ash).toBe(390);
+    expect(store.getState().ash).toBe(183);
     expect(store.getState().stats.runsCompleted).toBe(1);
 
     // Advance settlement roll past 900ms so rolling counters reach exact final values
@@ -1053,7 +1075,7 @@ describe('AshtideScene minimal Armory bridge & MetaProgressionStore integration'
     }
     expect(s.overlayStats.text).toContain('抵达潮次：第 20 潮');
     expect(s.overlayStats.text).toContain('击杀灰者：200');
-    expect(s.overlayStats.text).toContain('灰烬收益：+390（累计 390）');
+    expect(s.overlayStats.text).toContain('灰烬收益：+183（累计 183）');
     expect(s.overlayHint.text).toContain('[H] 军械库');
     expect(s.armoryLaunchLabel.text).toBe('出击');
 
@@ -1081,13 +1103,13 @@ describe('AshtideScene minimal Armory bridge & MetaProgressionStore integration'
       }
     ).__ashtideTelemetry?.();
     expect(telemetry?.meta.armoryOpen).toBe(true);
-    expect(telemetry?.meta.ash).toBe(390);
-    expect(telemetry?.meta.lastRunAshEarned).toBe(390);
+    expect(telemetry?.meta.ash).toBe(183);
+    expect(telemetry?.meta.lastRunAshEarned).toBe(183);
 
     // Press key [2] (50) in Armory to purchase & select ridgebreaker (cost 80)
     s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
     expect(store.getState().selectedTurretId).toBe('ridgebreaker');
-    expect(store.getState().ash).toBe(310);
+    expect(store.getState().ash).toBe(103);
 
     // Press [Enter] (13) to close Armory & launch fresh run with ridgebreaker
     s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
@@ -1209,7 +1231,7 @@ describe('CodeReviewer 97f26e6 regressions (P1-1..P1-5, P2-1..P2-3)', () => {
     });
 
     expect(() => store.settleRun({ outcome: 'victory', finalTide: 20, kills: 100 })).not.toThrow();
-    expect(seenAsh).toEqual([375, 3750]);
+    expect(seenAsh).toEqual([179, 1790]);
 
     unsubB();
     expect(() => store.purchaseTurret('ridgebreaker')).not.toThrow();

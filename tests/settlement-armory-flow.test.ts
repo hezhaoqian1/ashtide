@@ -686,8 +686,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         finalTide: 8,
         kills: 100,
         priorAsh: 60,
-        // defeat tideAsh = (8-1)*12 + 6 = 90; killAsh = floor(100*0.15) = 15; total = 105
-        expectedEarned: 105,
+        // defeat tideAsh = (8-1)*4 + 4 = 32; killAsh = floor(100*0.04) = 4; total = 36
+        expectedEarned: 36,
         expectedTitle: '防线失守',
       },
       {
@@ -695,8 +695,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         finalTide: 20,
         kills: 200,
         priorAsh: 40,
-        // victory tideAsh = 20*14 = 280; killAsh = 30; victoryBonus = 80; total = 390
-        expectedEarned: 390,
+        // victory tideAsh = 20*5 = 100; killAsh = floor(200*0.04) = 8; victoryBonus = 75; total = 183
+        expectedEarned: 183,
         expectedTitle: '二十潮全清',
       },
     ];

@@ -180,13 +180,15 @@ export function calculateRunAshSettlement(
   const safePrevBestTide = clampInt(prevBestTide, 0, MAX_BEST_TIDE);
   const safePreviousAsh = clampInt(previousAsh, 0, MAX_SAFE_META_INT);
 
+  // Calibrated by tide-sys 180-run headless economy simulation (T1..T20 horde density):
+  // T6-T10 average player earns 34..67 Ash/run -> 1st unlock Run 1-2, 2nd turret Run 2-3, full unlock ~Run 14-17.
   const rawTideAsh =
     outcome === 'victory'
-      ? finalTide * 14
-      : Math.max(0, finalTide - 1) * 12 + (kills > 0 ? 6 : 0);
+      ? finalTide * 5
+      : Math.max(0, finalTide - 1) * 4 + (kills > 0 ? 4 : 0);
   const tideAsh = clampInt(rawTideAsh, 0, MAX_SAFE_META_INT);
-  const killAsh = clampInt(Math.floor(kills * 0.15), 0, MAX_SAFE_META_INT);
-  const victoryBonusAsh = outcome === 'victory' ? 80 : 0;
+  const killAsh = clampInt(Math.floor(kills * 0.04), 0, MAX_SAFE_META_INT);
+  const victoryBonusAsh = outcome === 'victory' ? 75 : 0;
   const salvageMultiplier = Number(
     (1 + clampedSalvageLevel * META_BONUS_BY_ID.ash_salvage.perLevelValue).toFixed(4),
   );

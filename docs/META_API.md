@@ -175,11 +175,12 @@ Purchasing a locked turret deducts its Ash cost, unlocks it, and **auto-selects*
 
 ### End-of-Run Ash Settlement (`calculateRunAshSettlement`)
 ```ts
+// Calibrated by tide-sys 180-run headless economy simulation (2-3 runs to 2nd turret, ~14-17 runs to 100% unlock)
 tideAsh = outcome === 'victory'
-  ? finalTide * 14
-  : Math.max(0, finalTide - 1) * 12 + (kills > 0 ? 6 : 0);
-killAsh = Math.floor(Math.max(0, kills) * 0.15);
-victoryBonusAsh = outcome === 'victory' ? 80 : 0;
+  ? finalTide * 5
+  : Math.max(0, finalTide - 1) * 4 + (kills > 0 ? 4 : 0);
+killAsh = Math.floor(Math.max(0, kills) * 0.04);
+victoryBonusAsh = outcome === 'victory' ? 75 : 0;
 salvageMultiplier = 1 + clamp(salvageLevel, 0, 4) * 0.1;
 totalAshEarned = Math.round((tideAsh + killAsh + victoryBonusAsh) * salvageMultiplier);
 ```
