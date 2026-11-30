@@ -76,6 +76,7 @@ describe('Ashtide game data validation', () => {
       ashlings: ASHLINGS,
       tides: TIDES,
       tunings: FIELD_TUNINGS,
+      tidebringers: TIDEBRINGERS,
     };
     expect(TURRETS.length).toBe(6);
     expect(TURRETS.map((t) => t.id)).toEqual([...TURRET_IDS]);
@@ -1692,9 +1693,12 @@ describe('Ashtide game data validation', () => {
   });
 
   it('guards Commit #2 red-team audit regressions ([C1/H2/M1] exclusions, [H6] pigeonhole tuning cap, [L1] NaN tuning count)', () => {
-    // [C1/H2/M1] Structural turret exclusions eliminate catastrophic negative-EV traps
+    // [C1/H2/M1] & [R7 HIGH-1] Structural turret exclusions eliminate negative-EV traps while preserving >=2 eligible turrets (ridgebreaker + ashlance)
     expect(UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!.draftPolicy.excludedTurrets).toEqual(
       expect.arrayContaining(['ashrain', 'cinderlob', 'mawbore', 'tidereel']),
+    );
+    expect(UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!.draftPolicy.excludedTurrets).toContain(
+      'mawbore',
     );
     expect(UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!.draftPolicy.excludedTurrets).toEqual(
       expect.arrayContaining(['ashrain', 'mawbore', 'tidereel']),
@@ -1850,5 +1854,224 @@ describe('Ashtide game data validation', () => {
       expect(res.ok, `bad cleanClearMaxHullLossRatio=${badLoss}`).toBe(false);
       expect(res.errors.some((e) => e.includes('cleanClearMaxHullLossRatio'))).toBe(true);
     }
+  });
+
+  it('guards Round 6 Quality Audit invariants ([C2] aegis rechargeSec, [H1] cold-bore EV, [H3] exclusions, [H4] copy, [H6] kill-vent + max cooling-fins)', () => {
+    // [C2] regenerating_aegis_plate.rechargeSec must strictly exceed every enemy & Tidebringer attackCooldownSec so no solo unit is infinitely walled
+    const aegisCard = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
+    const aegisEff = aegisCard.ruleHook.effects.find((e) => e.kind === 'regenerating_aegis_plate')!;
+    const maxEnemyCd = Math.max(
+      ...ASHLINGS.map((a) => a.attackCooldownSec),
+      ...TIDEBRINGERS.map((tb) => tb.attackCooldownSec),
+    );
+    expect(aegisEff.rechargeSec).toBeGreaterThan(maxEnemyCd);
+    expect(aegisEff.maxHpMultiplier).toBeLessThanOrEqual(0.9);
+
+    // [H1] cold_bore_burst uniform [0, 100] blind-fire expected damage multiplier must be <= 1.0 (not a blind-fire stat-stick)
+    const coldCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    const coldEff = coldCard.ruleHook.effects.find((e) => e.kind === 'cold_bore_burst')!;
+    const uniformBlindEv =
+      (coldEff.coldThreshold * coldEff.coldDamageMultiplier +
+        (coldEff.hotThreshold - coldEff.coldThreshold) * 1.0 +
+        (100 - coldEff.hotThreshold) * coldEff.hotDamageMultiplier) /
+      100;
+    expect(uniformBlindEv).toBeLessThanOrEqual(1.0);
+
+    // [H3] shrapnel excludes cinderlob (-2.13T trap); overheat_blast & manual_vent_barrier share exclusiveGroup 'overheat_stance'
+    const shrapnelCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-shrapnel-deathburst')!;
+    expect(shrapnelCard.draftPolicy.excludedTurrets).toContain('cinderlob');
+    const blastCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!;
+    const purgeCard = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
+    expect(blastCard.draftPolicy.exclusiveGroup).toBe('overheat_stance');
+    expect(purgeCard.draftPolicy.exclusiveGroup).toBe('overheat_stance');
+    const triCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!;
+    const chokeCard = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+    expect(triCard.draftPolicy.exclusiveGroup).toBe('corridor_geometry');
+    expect(chokeCard.draftPolicy.exclusiveGroup).toBe('corridor_geometry');
+
+    // [H4] survival-recoil-bulwark copy explicitly matches sim engagement rule (已开火或已受击, no optimalRangeMax loophole)
+    const bulwarkCard = UPGRADE_CARDS.find((c) => c.id === 'survival-recoil-bulwark')!;
+    expect(bulwarkCard.ruleHook.ruleChangeSummary).toContain('已开火或已受击');
+
+    // [H6] kill_heat_vent max cooling EVEN WITH max stacks of tuning-cooling-fins must remain strictly < gross heat on ALL 6 turrets
+    const kvCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    const kvEff = kvCard.ruleHook.effects.find((e) => e.kind === 'kill_heat_vent')!;
+    const coolTuning = FIELD_TUNINGS.find((t) => t.effect.kind === 'cooling_capacity')!;
+    const maxCoolTuningBonus =
+      coolTuning.effect.kind === 'cooling_capacity'
+        ? coolTuning.effect.coolRateBonusRatio * (coolTuning.maxStacks ?? 5)
+        : 0;
+    for (const turret of TURRETS) {
+      const gross = turret.stats.fireRate * turret.stats.heatPerShot;
+      const maxCoolWithTuning =
+        turret.stats.coolPerSec * (1 + maxCoolTuningBonus) * kvEff.passiveCoolMultiplier +
+        (kvEff.maxHeatRefundPerSec ?? 0);
+      expect(
+        maxCoolWithTuning,
+        `${turret.id} kill-vent + max cooling-fins (${maxCoolWithTuning.toFixed(2)}) must remain < gross (${gross.toFixed(2)})`,
+      ).toBeLessThan(gross);
+    }
+
+    // Negative validator guards for [C1] counterCooldownSec/counterDamageMultiplier, [C2] aegis rechargeSec <= maxEnemyCd, [H1] cold-bore uniform EV > 1.0
+    const badCounterCd = cloneBundle();
+    badCounterCd.cards = badCounterCd.cards.map((c) =>
+      c.id === 'survival-reactive-counterbarrage'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ ...(c.ruleHook.effects[0] as Extract<CardEffect, { kind: 'hit_triggered_counter_salvo' }>), counterCooldownSec: 0 }],
+            },
+          }
+        : c,
+    );
+    expect(validateGameData(badCounterCd).errors.some((e) => e.includes('counterCooldownSec'))).toBe(true);
+
+    const badCounterDmg = cloneBundle();
+    badCounterDmg.cards = badCounterDmg.cards.map((c) =>
+      c.id === 'survival-reactive-counterbarrage'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ ...(c.ruleHook.effects[0] as Extract<CardEffect, { kind: 'hit_triggered_counter_salvo' }>), counterDamageMultiplier: 1.2 }],
+            },
+          }
+        : c,
+    );
+    expect(validateGameData(badCounterDmg).errors.some((e) => e.includes('counterDamageMultiplier'))).toBe(true);
+
+    const badAegis = cloneBundle();
+    badAegis.cards = badAegis.cards.map((c) =>
+      c.id === 'survival-ablative-plates'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [{ kind: 'regenerating_aegis_plate', rechargeSec: 1.8, maxHpMultiplier: 0.88 }],
+            },
+          }
+        : c,
+    );
+    expect(validateGameData(badAegis).errors.some((e) => e.includes('infinite invincibility'))).toBe(true);
+
+    const badColdEv = cloneBundle();
+    badColdEv.cards = badColdEv.cards.map((c) =>
+      c.id === 'chassis-cold-bore-chamber'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [
+                {
+                  kind: 'cold_bore_burst',
+                  coldThreshold: 40,
+                  coldDamageMultiplier: 1.4,
+                  coldArmorShredBonus: 0.22,
+                  hotThreshold: 80,
+                  hotDamageMultiplier: 0.85,
+                  passiveCoolMultiplier: 0.9,
+                },
+              ],
+            },
+          }
+        : c,
+    );
+    expect(validateGameData(badColdEv).errors.some((e) => e.includes('uniform blind-fire EV'))).toBe(true);
+
+    // [R6-P3 MEDIUM-2] Validator MUST reject hit_triggered_counter_salvo omitting counterCooldownSec (prevents [C1] regression)
+    const missingCounterCd = cloneBundle();
+    missingCounterCd.cards = missingCounterCd.cards.map((c) =>
+      c.id === 'survival-reactive-counterbarrage'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: [
+                {
+                  kind: 'hit_triggered_counter_salvo',
+                  counterShots: 1,
+                  heatRefundOnHit: 2,
+                  fireStaggerSec: 0.72,
+                  counterDamageMultiplier: 0.68,
+                },
+              ],
+            },
+          }
+        : c,
+    );
+    expect(
+      validateGameData(missingCounterCd).errors.some((e) => e.includes('counterCooldownSec')),
+    ).toBe(true);
+  });
+
+  it('[R6-P4 HIGH-1] keeps defensive FIELD_TUNINGS capped and subordinate to rare survival rule cards', () => {
+    const bulkhead = FIELD_TUNINGS.find((t) => t.effect.kind === 'hull_plating')!;
+    const hullPatch = FIELD_TUNINGS.find((t) => t.effect.kind === 'hull_repair')!;
+    const coolFins = FIELD_TUNINGS.find((t) => t.effect.kind === 'cooling_capacity')!;
+    const purgeCard = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
+    const aegisCard = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
+    const purgeBarrier =
+      purgeCard.ruleHook.effects[0]?.kind === 'manual_vent_barrier'
+        ? purgeCard.ruleHook.effects[0].barrierGrant
+        : 0;
+    const aegisMaxHpMult =
+      aegisCard.ruleHook.effects[0]?.kind === 'regenerating_aegis_plate'
+        ? aegisCard.ruleHook.effects[0].maxHpMultiplier
+        : 1;
+    const minAegisPenalty = Math.min(...TURRETS.map((t) => t.hull.maxHp * (1 - aegisMaxHpMult)));
+
+    expect(bulkhead.maxStacks).toBeDefined();
+    expect(bulkhead.maxStacks!).toBeLessThanOrEqual(5);
+    expect(bulkhead.effect.kind).toBe('hull_plating');
+    if (bulkhead.effect.kind === 'hull_plating') {
+      // Single bulkhead tuning must stay strictly below both rare purge-shield barrier and ablative-plates' -10% HP penalty
+      expect(bulkhead.effect.maxHpBonus).toBeLessThan(purgeBarrier);
+      expect(bulkhead.effect.maxHpBonus).toBeLessThan(minAegisPenalty);
+    }
+    expect(hullPatch.effect.kind).toBe('hull_repair');
+    if (hullPatch.effect.kind === 'hull_repair') {
+      // Single emergency hull patch must stay <= purge-shield barrier and <= minimum turret tideClearRepair
+      expect(hullPatch.effect.instantRepair).toBeLessThanOrEqual(purgeBarrier);
+      expect(hullPatch.effect.instantRepair).toBeLessThanOrEqual(
+        Math.min(...TURRETS.map((t) => t.hull.tideClearRepair)),
+      );
+    }
+    expect(coolFins.effect.kind).toBe('cooling_capacity');
+    if (coolFins.effect.kind === 'cooling_capacity') {
+      expect(coolFins.effect.heatCapacityBonus).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it('[R7-Audit] guards eligible-turret floor (>=2 canonical, rejects 0/dup excludedTurrets)', () => {
+    // [R7 MEDIUM-1] Validator must reject excluding all turrets (0 eligible turrets) and duplicate excludedTurrets
+    const allExcluded = cloneBundle();
+    allExcluded.cards = allExcluded.cards.map((c) =>
+      c.id === 'ballistics-trifurcate-prism'
+        ? { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: TURRETS.map((t) => t.id) } }
+        : c,
+    );
+    expect(validateGameData(allExcluded).errors.some((e) => e.includes('eligible turret'))).toBe(true);
+
+    const dupExcluded = cloneBundle();
+    dupExcluded.cards = dupExcluded.cards.map((c) =>
+      c.id === 'ballistics-trifurcate-prism'
+        ? { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: ['ashrain', 'ashrain'] } }
+        : c,
+    );
+    expect(validateGameData(dupExcluded).errors.some((e) => e.includes('duplicate'))).toBe(true);
+
+    // [R7 HIGH-1] Every canonical rule card must be eligible on at least 2 turrets (no 1-turret-only 0.8% offer-share silos)
+    for (const card of UPGRADE_CARDS) {
+      const excl = new Set(card.draftPolicy.excludedTurrets ?? []);
+      const eligibleCount = TURRETS.filter((t) => !excl.has(t.id)).length;
+      expect(eligibleCount, `${card.id} eligible turret count`).toBeGreaterThanOrEqual(2);
+    }
+
+    // [R7 CRITICAL-2] Close-range brawler mawbore must retain highest base hull durability over long-range ashrain/tidereel
+    const maw = TURRETS.find((t) => t.id === 'mawbore')!;
+    const rain = TURRETS.find((t) => t.id === 'ashrain')!;
+    const reel = TURRETS.find((t) => t.id === 'tidereel')!;
+    expect(maw.hull.maxHp).toBeGreaterThanOrEqual(Math.max(rain.hull.maxHp, reel.hull.maxHp));
   });
 });
