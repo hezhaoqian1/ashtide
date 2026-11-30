@@ -167,8 +167,18 @@ function extractContext(
   return source;
 }
 
-export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnapshot {
-  const enemies: RenderEnemySnapshot[] = state.ashers.map((asher) => {
+export interface RenderAsherSnapshot extends RenderEnemySnapshot {
+  readonly telegraphDamageTaken?: number;
+  readonly chargeInterruptThresholdRatio?: number;
+  readonly chargeInterruptStaggerTicks?: number;
+}
+
+export interface SimRenderWorldSnapshot extends RenderWorldSnapshot {
+  readonly enemies: readonly RenderAsherSnapshot[];
+}
+
+export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSnapshot {
+  const enemies: RenderAsherSnapshot[] = state.ashers.map((asher) => {
     const teleKind = asher.telegraphKind ?? null;
     const teleTotal = asher.telegraphTotalTicks ?? 0;
     const teleLeft = asher.telegraphTicksLeft ?? 0;
@@ -176,6 +186,9 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
       teleKind !== null && teleTotal > 0
         ? Math.max(0, Math.min(1, 1 - teleLeft / teleTotal))
         : 0;
+    const telegraphDamageTaken = asher.telegraphDamageTaken ?? 0;
+    const chargeInterruptThresholdRatio = asher.chargeInterruptThresholdRatio ?? 0;
+    const chargeInterruptStaggerTicks = asher.chargeInterruptStaggerTicks ?? 0;
     const surgeActive = (asher.surgeTicksLeft ?? 0) > 0;
     const escortAuraRadius = asher.escortAuraRadius ?? 0;
     const phaseTransitionActive = (asher.phaseTransitionTicks ?? 0) > 0;
@@ -205,6 +218,13 @@ export function adaptSimStateToRenderSnapshot(state: SimState): RenderWorldSnaps
       ...(asher.formIndex > 0 ? { formIndex: asher.formIndex } : {}),
       ...(teleKind !== null || asher.isBoss
         ? { telegraphKind: teleKind, telegraphProgress }
+        : {}),
+      ...(telegraphDamageTaken > 0 || asher.isBoss ? { telegraphDamageTaken } : {}),
+      ...(chargeInterruptThresholdRatio > 0 || asher.isBoss
+        ? { chargeInterruptThresholdRatio }
+        : {}),
+      ...(chargeInterruptStaggerTicks > 0 || asher.isBoss
+        ? { chargeInterruptStaggerTicks }
         : {}),
       ...(surgeActive || asher.isBoss ? { surgeActive } : {}),
       ...(escortAuraRadius > 0 || asher.isBoss ? { escortAuraRadius } : {}),

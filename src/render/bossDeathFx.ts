@@ -488,7 +488,7 @@ const BOSS_DEATH_ASPHALT_LUMINANCE = blendedLuminanceOverAsphalt(BOSS_DEATH_ASPH
 /**
  * Guarantees Flash-OFF shock rings and origin cues meet WCAG 1.4.11 >= 3.0:1 over #25282f asphalt
  * (using 3.15 ceiling at alpha 0.58 so t=16ms frame 1 stays >= 3.0:1) and preserve strict
- * luminance monotonicity lum(0% @ 0.58) <= lum(25% flash @ 0.63) across all Tiers 1-4.
+ * luminance monotonicity across 0% <= 5% <= 10% <= 25% <= 50% <= 100% flashIntensity for all Tiers 1-4.
  */
 function resolveSafeNonFlashRingColor(
   candidateSteadyColor: number | undefined,
@@ -501,8 +501,33 @@ function resolveSafeNonFlashRingColor(
   const steadyCr =
     (Math.max(steadyLum, BOSS_DEATH_ASPHALT_LUMINANCE) + 0.05) /
     (Math.min(steadyLum, BOSS_DEATH_ASPHALT_LUMINANCE) + 0.05);
-  const flashFloorLum = blendedLuminanceOverAsphalt(flashRingColor, 0.63);
-  if (steadyCr >= 3.15 && steadyLum <= flashFloorLum + 1e-6) {
+  if (steadyCr < 3.15) {
+    return BOSS_DEATH_NON_FLASH_RING_COLOR;
+  }
+  const lum05 = blendedLuminanceOverAsphalt(
+    lerpHexColor(candidateSteadyColor, flashRingColor, 0.05),
+    0.59,
+  );
+  const lum10 = blendedLuminanceOverAsphalt(
+    lerpHexColor(candidateSteadyColor, flashRingColor, 0.1),
+    0.6,
+  );
+  const lum25 = blendedLuminanceOverAsphalt(
+    lerpHexColor(candidateSteadyColor, flashRingColor, 0.25),
+    0.63,
+  );
+  const lum50 = blendedLuminanceOverAsphalt(
+    lerpHexColor(candidateSteadyColor, flashRingColor, 0.5),
+    0.68,
+  );
+  const lum100 = blendedLuminanceOverAsphalt(flashRingColor, 0.78);
+  if (
+    steadyLum <= lum05 + 1e-6 &&
+    lum05 <= lum10 + 1e-6 &&
+    lum10 <= lum25 + 1e-6 &&
+    lum25 <= lum50 + 1e-6 &&
+    lum50 <= lum100 + 1e-6
+  ) {
     return candidateSteadyColor;
   }
   return BOSS_DEATH_NON_FLASH_RING_COLOR;
@@ -1935,9 +1960,11 @@ export class BossDeathFxController {
 
     if (flashAllowed) {
       slot.isNonFlashSilhouette = false;
-      slot.color = meta.flashColor;
+      // Smoothly interpolate steady -> flash color by flashIntensity (zero-GC) so low flashIntensity
+      // (5%/10%) never hard-switches to a darker raw hue and inverts lum(0%) > lum(5%) (R24-4).
+      slot.color = lerpHexColor(this.activeNonFlashRingColor, meta.flashColor, flashIntensity);
       slot.innerColor = this.activeNonFlashRingColor;
-      // Floor 0.58 keeps 25% flash (0.63) >= 3.57:1 over #25282f and strictly >= 0% ochre lum (0.1776)
+      // Floor 0.58 keeps 5%..100% flash >= 3.18:1 over #25282f and strictly monotonic 0% <= 5% <= 10% <= 25% <= 50% <= 100%
       slot.alpha = (0.58 + 0.2 * flashIntensity) * Math.pow(1 - progress, 1.3);
     } else {
       slot.isNonFlashSilhouette = true;

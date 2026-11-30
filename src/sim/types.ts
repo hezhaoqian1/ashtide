@@ -143,6 +143,7 @@ export interface AsherSpec {
   readonly escortDamageReduction?: number;
   readonly shieldTetherReduction?: number;
   readonly shieldTetherMaxLinks?: number;
+  readonly chargeInterruptThresholdRatio?: number;
   readonly splitIntoId?: string;
   readonly splitCount?: number;
   readonly attackCooldownSec?: number;
@@ -252,6 +253,9 @@ export interface Asher {
   telegraphTicksLeft?: number;
   telegraphTotalTicks?: number;
   telegraphDamageTaken?: number;
+  chargeInterruptThresholdRatio?: number;
+  chargeInterruptStaggerTicks?: number;
+  chargeInterruptPushbackPx?: number;
   surgeTicksLeft?: number;
   summonCooldownTicks?: number;
   summonedInPhaseCount?: number;

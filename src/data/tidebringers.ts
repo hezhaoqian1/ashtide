@@ -196,19 +196,138 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
   ],
 };
 
+/**
+ * Tide 15 milestone Tidebringer: 蚀壁冲潮者 (Breachfang Tidebringer).
+ * Endgame high-tempo skill check combining charge-interrupt burst and heat discipline:
+ *   Phase 1 (锋牙突进): rapid lunge_surge charges with cinder-dart flankers; hit 6% maxHp burst during telegraph to interrupt, stagger 0.85s, and shove back 95u.
+ *   Phase 2 (炽喉裂锋): halts at mid-close range (300), sheds carapace to expose molten core, vents +14 heat_flare while spawning splitting fissure-husks.
+ *   Phase 3 (终段碾壁): accelerates high-frequency 4.8s lunge_surges with raised 8% maxHp interrupt threshold (0.75s stagger, 80u pushback).
+ */
+const BREACHFANG_TIDEBRINGER: TidebringerDef = {
+  id: 'tidebringer-breachfang',
+  name: '蚀壁冲潮者',
+  subtitle: '熔牙破线',
+  tideNumber: 15,
+  deathTier: 'standard',
+  spawnDelaySec: 3,
+  baseHp: 475,
+  bodyRadius: 42,
+  contactDamage: 24,
+  attackCooldownSec: 2.0,
+  reward: 130,
+  threatWeight: 12,
+  phases: [
+    {
+      phaseIndex: 1,
+      name: '锋牙突进',
+      hpThresholdRatio: 1,
+      transitionStaggerSec: 0,
+      speed: 32,
+      stopRange: 0,
+      shieldGrantRatio: 0.14,
+      shieldDamageReduction: 0.36,
+      armorHardness: 0.7,
+      knockbackResist: 0.8,
+      summon: {
+        ashlingId: 'cinder-dart',
+        onEnterCount: 2,
+        periodicCount: 2,
+        intervalSec: 7.5,
+        maxTotalSummons: 6,
+        flankOffset: 78,
+      },
+      pressure: {
+        kind: 'lunge_surge',
+        intervalSec: 6.2,
+        telegraphSec: 0.85,
+        durationSec: 1.0,
+        speedMultiplier: 2.1,
+        surgeKnockbackResist: 0.92,
+      },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.06,
+        staggerSec: 0.85,
+        pushbackRoadUnits: 95,
+      },
+    },
+    {
+      phaseIndex: 2,
+      name: '炽喉裂锋',
+      hpThresholdRatio: 0.65,
+      transitionStaggerSec: 0.45,
+      speed: 40,
+      stopRange: 300,
+      shieldGrantRatio: 0,
+      shieldDamageReduction: 0,
+      armorHardness: 0.38,
+      knockbackResist: 0.65,
+      summon: {
+        ashlingId: 'fissure-husk',
+        onEnterCount: 2,
+        periodicCount: 1,
+        intervalSec: 8.0,
+        maxTotalSummons: 4,
+        flankOffset: 84,
+      },
+      pressure: {
+        kind: 'heat_flare',
+        intervalSec: 6.0,
+        telegraphSec: 0.85,
+        turretHeatAdd: 14,
+      },
+    },
+    {
+      phaseIndex: 3,
+      name: '终段碾壁',
+      hpThresholdRatio: 0.3,
+      transitionStaggerSec: 0.5,
+      speed: 42,
+      stopRange: 0,
+      shieldGrantRatio: 0.06,
+      shieldDamageReduction: 0.32,
+      armorHardness: 0.68,
+      knockbackResist: 0.85,
+      summon: {
+        ashlingId: 'cinder-dart',
+        onEnterCount: 2,
+        periodicCount: 1,
+        intervalSec: 6.5,
+        maxTotalSummons: 5,
+        flankOffset: 80,
+      },
+      pressure: {
+        kind: 'lunge_surge',
+        intervalSec: 4.8,
+        telegraphSec: 0.75,
+        durationSec: 1.0,
+        speedMultiplier: 2.2,
+        surgeKnockbackResist: 0.96,
+      },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.08,
+        staggerSec: 0.75,
+        pushbackRoadUnits: 80,
+      },
+    },
+  ],
+};
+
 export const TIDEBRINGERS: readonly TidebringerDef[] = [
   IRONSPINE_TIDEBRINGER,
   VEILCASTER_TIDEBRINGER,
+  BREACHFANG_TIDEBRINGER,
 ];
 
 export const TIDEBRINGER_BY_ID: Readonly<Record<TidebringerId, TidebringerDef>> = {
   'tidebringer-ironspine': IRONSPINE_TIDEBRINGER,
   'tidebringer-veilcaster': VEILCASTER_TIDEBRINGER,
+  'tidebringer-breachfang': BREACHFANG_TIDEBRINGER,
 };
 
 export const TIDEBRINGER_BY_TIDE: Readonly<Record<number, TidebringerDef>> = {
   [IRONSPINE_TIDEBRINGER.tideNumber]: IRONSPINE_TIDEBRINGER,
   [VEILCASTER_TIDEBRINGER.tideNumber]: VEILCASTER_TIDEBRINGER,
+  [BREACHFANG_TIDEBRINGER.tideNumber]: BREACHFANG_TIDEBRINGER,
 };
 
 export function getTidebringerPresentation(def: TidebringerDef): TidebringerPresentation {

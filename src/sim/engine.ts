@@ -2186,13 +2186,17 @@ function applySafeKnockbackBatch(
       : clampBehindWallEdge
         ? defenseLineY - b.asher.radius
         : defenseLineY - 0.5;
-    const maxYA = Math.min(a.originalY, capA);
-    const maxYB = Math.min(b.originalY, capB);
+    // Enforce monotonic backward push: never pull an asher forward past a mid-tick displacement
+    // (e.g. charge_interrupt pushback triggered between queued hits in projectile/counterSalvo/overheatBlast loops).
+    const baseYA = Math.min(a.originalY, a.asher.y);
+    const baseYB = Math.min(b.originalY, b.asher.y);
+    const maxYA = Math.min(baseYA, capA);
+    const maxYB = Math.min(baseYB, capB);
     if (maxYA !== maxYB) {
       return maxYA - maxYB;
     }
-    if (a.originalY !== b.originalY) {
-      return a.originalY - b.originalY;
+    if (baseYA !== baseYB) {
+      return baseYA - baseYB;
     }
     return a.asher.id - b.asher.id;
   });
@@ -2201,17 +2205,15 @@ function applySafeKnockbackBatch(
   for (let i = 0; i < knockbackCandidates.length; i += 1) {
     const entry = knockbackCandidates[i]!;
     const asher = entry.asher;
+    const baseY = Math.min(entry.originalY, asher.y);
     const minKnockbackY = asher.isBoss
       ? Math.max(BOSS_ENGAGE_Y, 108 + asher.radius)
       : TOP_ENGAGE_Y + asher.radius;
-    const targetY = Math.min(
-      entry.originalY,
-      Math.max(minKnockbackY, entry.originalY - entry.push),
-    );
+    const targetY = Math.min(baseY, Math.max(minKnockbackY, baseY - entry.push));
     const placed = resolveKnockbackPlacement(
       asher,
       targetY,
-      entry.originalY,
+      baseY,
       settled,
       maxSettledRadius,
       state.world,
@@ -3648,7 +3650,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
   const projectiles = state.projectiles;
   const projLen = projectiles.length;
   const ashers = state.ashers;
-  const asherLen = ashers.length;
   const minX = -PROJECTILE_DESPAWN_MARGIN;
   const maxX = state.world.width + PROJECTILE_DESPAWN_MARGIN;
   const minY = -8;
@@ -3780,30 +3781,55 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
   // Build deterministic spatial grid over engageable, non-transitioning ashers once per tick
   let engageableCount = 0;
   let maxAsherRadius = 0;
-  let gridIndexedLen = asherLen;
-  if (asherLen > 0) {
-    ensureGridCapacity(asherLen);
-    gridHead.fill(-1);
-    for (let j = asherLen - 1; j >= 0; j -= 1) {
-      const asher = ashers[j]!;
-      if (
-        asher.hp <= 0 ||
-        isAsherInvulnerable(asher) ||
-        asher.y + asher.radius <= TOP_ENGAGE_Y
-      ) {
-        continue;
+  let gridIndexedLen = 0;
+  let gridEventCursor = events.length;
+  const rebuildSpatialGrid = (): void => {
+    const len = ashers.length;
+    engageableCount = 0;
+    maxAsherRadius = 0;
+    if (len > 0) {
+      ensureGridCapacity(len);
+      gridHead.fill(-1);
+      for (let j = len - 1; j >= 0; j -= 1) {
+        const asher = ashers[j]!;
+        if (
+          asher.hp <= 0 ||
+          isAsherInvulnerable(asher) ||
+          asher.y + asher.radius <= TOP_ENGAGE_Y
+        ) {
+          continue;
+        }
+        if (asher.radius > maxAsherRadius) {
+          maxAsherRadius = asher.radius;
+        }
+        const cell = gridCellY(asher.y) * GRID_COLS + gridCellX(asher.x);
+        gridNext[j] = gridHead[cell]!;
+        gridHead[cell] = j;
+        engageableCount += 1;
       }
-      if (asher.radius > maxAsherRadius) {
-        maxAsherRadius = asher.radius;
-      }
-      const cell = gridCellY(asher.y) * GRID_COLS + gridCellX(asher.x);
-      gridNext[j] = gridHead[cell]!;
-      gridHead[cell] = j;
-      engageableCount += 1;
     }
-  }
+    gridIndexedLen = len;
+  };
+  rebuildSpatialGrid();
 
   const syncGridAdditions = (): void => {
+    // Re-bin in-place if a mid-tick charge_interrupt pushed a Boss across 64px spatial grid rows
+    let displacedExisting = false;
+    while (gridEventCursor < events.length) {
+      const ev = events[gridEventCursor]!;
+      gridEventCursor += 1;
+      if (
+        ev.type === 'boss_ability' &&
+        ev.abilityKind === 'charge_interrupt' &&
+        ev.phase === 'trigger'
+      ) {
+        displacedExisting = true;
+      }
+    }
+    if (displacedExisting) {
+      rebuildSpatialGrid();
+      return;
+    }
     if (ashers.length <= gridIndexedLen) {
       return;
     }
@@ -4896,7 +4922,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     for (const entry of knockbackMap.values()) {
       projKbCandidatesScratch.push({
         asher: entry.asher,
-        originalY: entry.originalY,
+        originalY: Math.min(entry.originalY, entry.asher.y),
         push: entry.push,
         ...(entry.lateralShift !== 0 ? { desiredX: entry.asher.x + entry.lateralShift } : {}),
       });
@@ -7525,7 +7551,10 @@ function stepAshersAndBreaches(
         }
         const preY = asher.y;
 
-        if ((asher.phaseTransitionTicks ?? 0) > 0) {
+        if (
+          (asher.phaseTransitionTicks ?? 0) > 0 ||
+          (asher.chargeInterruptStaggerTicks ?? 0) > 0
+        ) {
           asher.vx = 0;
           asher.vy = 0;
         } else if (isBossEntering(asher)) {
@@ -7535,12 +7564,28 @@ function stepAshersAndBreaches(
               ? Math.max(MIN_BOSS_ENTRANCE_SPEED, safeBossSpeed * BOSS_ENTRANCE_SPEED_MULT)
               : 0;
           asher.vx = 0;
-          asher.vy = entranceVy;
-          asher.y += entranceVy * FIXED_DT;
-          if (asher.y >= BOSS_ENGAGE_Y) {
-            asher.y = BOSS_ENGAGE_Y;
-            asher.entranceComplete = true;
-            asher.vy = asher.speed;
+          if (entranceVy <= 0) {
+            asher.vy = 0;
+          } else {
+            const entranceStep = entranceVy * FIXED_DT;
+            const combatStep = Math.min(
+              entranceStep,
+              Math.max(MIN_MOVING_ASHER_SPEED, safeBossSpeed) * FIXED_DT,
+            );
+            const nextCombatY = asher.y + combatStep;
+            const nextEntranceY = asher.y + entranceStep;
+            if (nextCombatY >= BOSS_ENGAGE_Y) {
+              asher.y = BOSS_ENGAGE_Y;
+              asher.entranceComplete = true;
+              asher.vy = safeBossSpeed;
+            } else if (nextEntranceY >= BOSS_ENGAGE_Y) {
+              // Smooth deceleration into BOSS_ENGAGE_Y so the final arrival step never exceeds 1.0x combat speed
+              asher.vy = entranceVy;
+              asher.y = nextCombatY;
+            } else {
+              asher.vy = entranceVy;
+              asher.y = nextEntranceY;
+            }
           }
         } else if ((asher.stopRange ?? 0) > 0) {
           const stopY = state.world.defenseLineY - asher.stopRange!;
@@ -7584,7 +7629,11 @@ function stepAshersAndBreaches(
               }
             }
           } else {
-            if (asher.tidebringerId === undefined && asher.vy === 0 && asher.speed > 0) {
+            if (
+              asher.tidebringerId === undefined &&
+              asher.speed > 0 &&
+              (asher.vy === 0 || (asher.isBoss && asher.vy > asher.speed))
+            ) {
               asher.vy = asher.speed;
             }
             asher.x += asher.vx * FIXED_DT;
@@ -7597,7 +7646,7 @@ function stepAshersAndBreaches(
           if (
             asher.isBoss &&
             asher.tidebringerId === undefined &&
-            asher.vy === 0 &&
+            (asher.vy === 0 || asher.vy > asher.speed) &&
             asher.speed > 0 &&
             asher.y < state.world.defenseLineY
           ) {
@@ -7612,7 +7661,11 @@ function stepAshersAndBreaches(
           if (asher.isBoss) {
             asher.y = state.world.defenseLineY;
             asher.vy = 0;
-            if ((asher.phaseTransitionTicks ?? 0) > 0 || (asher.stopRange ?? 0) > 0) {
+            if (
+              (asher.phaseTransitionTicks ?? 0) > 0 ||
+              (asher.chargeInterruptStaggerTicks ?? 0) > 0 ||
+              (asher.stopRange ?? 0) > 0
+            ) {
               applyContactHit = false;
             } else {
               const nextCd = Math.max(
@@ -8076,9 +8129,19 @@ export function stepSim(
     if ((asher.phaseTransitionTicks ?? 0) > 0) {
       asher.phaseTransitionTicks = Math.max(0, asher.phaseTransitionTicks! - 1);
     }
+    if ((asher.chargeInterruptStaggerTicks ?? 0) > 0) {
+      asher.chargeInterruptStaggerTicks = Math.max(
+        0,
+        Math.trunc(sanitizeFinite(asher.chargeInterruptStaggerTicks!, 0, 0, 1_000_000)) - 1,
+      );
+    }
     if (asher.isBoss && asher.entranceComplete !== true && asher.y >= BOSS_ENGAGE_Y) {
       asher.entranceComplete = true;
-      if ((asher.phaseTransitionTicks ?? 0) <= 0 && (asher.surgeTicksLeft ?? 0) <= 0) {
+      if (
+        (asher.phaseTransitionTicks ?? 0) <= 0 &&
+        (asher.chargeInterruptStaggerTicks ?? 0) <= 0 &&
+        (asher.surgeTicksLeft ?? 0) <= 0
+      ) {
         asher.vy = asher.speed;
       }
     }
