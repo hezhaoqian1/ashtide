@@ -1366,4 +1366,181 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       }
     }
   });
+
+  it('[R27-4 · P1] Road-clips ashrain (rapid_stream) and delivery=undefined ricochet tracers strictly inside [ROAD_LEFT, ROAD_RIGHT] x [TOP_ENGAGE_Y, 906]', () => {
+    const { s, fxGfx } = createSceneHarness(true);
+    s.sim.ashers = [];
+    s.sim.burnZones = [];
+    s.sim.turret.overheated = false;
+    s.muzzleFlash.remainingMs = 0;
+    s.aimX = 270;
+    s.aimY = 760;
+    for (const p of s.particles) p.active = false;
+    for (const r of s.impactRings) r.active = false;
+
+    s.sim.projectiles = [];
+    fxGfx.clear();
+    s.renderWorld(1);
+    const baseFxKeys = new Set(fxGfx.triangles.map(triKey));
+
+    // Seed edge rapid_stream (ashrain) and delivery=undefined ricochet tracers crossing left/right/top walls
+    s.sim.projectiles = [
+      {
+        id: 9001,
+        x: ROAD_LEFT + 2,
+        y: 340,
+        vx: -620,
+        vy: -140,
+        radius: 4,
+        damage: 18,
+        isCrit: true,
+        inRedline: true,
+        piercedCount: 0,
+        bouncedCount: 0,
+        delivery: 'rapid_stream',
+      },
+      {
+        id: 9002,
+        x: ROAD_LEFT - 18,
+        y: 420,
+        vx: 580,
+        vy: -180,
+        radius: 4,
+        damage: 18,
+        isCrit: false,
+        inRedline: false,
+        piercedCount: 0,
+        bouncedCount: 1,
+        delivery: undefined,
+      },
+      {
+        id: 9003,
+        x: ROAD_RIGHT - 2,
+        y: 360,
+        vx: 620,
+        vy: -120,
+        radius: 4,
+        damage: 18,
+        isCrit: false,
+        inRedline: true,
+        piercedCount: 0,
+        bouncedCount: 1,
+        delivery: undefined,
+      },
+      {
+        id: 9004,
+        x: 270,
+        y: TOP_ENGAGE_Y + 2,
+        vx: 10,
+        vy: -680,
+        radius: 4,
+        damage: 18,
+        isCrit: true,
+        inRedline: true,
+        piercedCount: 0,
+        bouncedCount: 0,
+        delivery: 'rapid_stream',
+      },
+    ] as unknown as SimState['projectiles'];
+
+    fxGfx.clear();
+    s.renderWorld(1);
+    const projTris = fxGfx.triangles.filter((t) => !baseFxKeys.has(triKey(t)));
+    expect(projTris.length, 'clipped rapid_stream & ricochet tracers emit visible triangles').toBeGreaterThan(0);
+
+    for (const tri of projTris) {
+      for (const vx of [tri.x0, tri.x1, tri.x2]) {
+        expect(Number.isFinite(vx)).toBe(true);
+        expect(vx, `tracer vx=${vx} >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(vx, `tracer vx=${vx} <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+      }
+      for (const vy of [tri.y0, tri.y1, tri.y2]) {
+        expect(Number.isFinite(vy)).toBe(true);
+        expect(vy, `tracer vy=${vy} >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+        expect(vy, `tracer vy=${vy} <= 906`).toBeLessThanOrEqual(906 + 1e-6);
+      }
+    }
+  });
+
+  it('[R27-5b · P2] Boss HP bar clips delayed_mortar & returning_blade preview geometry strictly >= 110 without shifting landing/apex center from true aimY=80', () => {
+    const { s, worldGfx } = createSceneHarness(true);
+    s.sim.ashers = [];
+    s.sim.tideState.pendingSpawns = [];
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    s.muzzleFlash.remainingMs = 0;
+    for (const p of s.particles) p.active = false;
+    for (const r of s.impactRings) r.active = false;
+
+    const bar = s.bossPresentation.getState().bar;
+    bar.visible = true;
+    bar.alpha = 1;
+
+    const baseSpec = s.sim.turret.spec;
+
+    // 1. delayed_mortar aimed at (270, 80) with blastRadius=70:
+    // True blast perimeter reaches y = 80 + 70 = 150 (south bracket tick ends at 154, incoming arc tick at 162..172).
+    // If aimY were falsely clamped to 126/131, blast ring would reach y = 196..223 (+46..51px error!).
+    s.aimX = 270;
+    s.aimY = 80;
+    s.sim.turret.spec = {
+      ...baseSpec,
+      delivery: 'delayed_mortar',
+      blastRadius: 70,
+      range: 900,
+      optimalRangeMax: 270,
+      heatSpreadRad: 0,
+    };
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+    s.sim.turret.aimAngle = Math.atan2(s.aimY - s.sim.turret.y, s.aimX - s.sim.turret.x);
+
+    worldGfx.clear();
+    s.renderWorld(1);
+    // Filter out straight vertical dashed sightline near x=270 (<= 2px wide) by isolating mortar preview band y < 260
+    const mortarRingTris = worldGfx.triangles.filter((t) => {
+      const cx = (t.x0 + t.x1 + t.x2) / 3;
+      const cy = (t.y0 + t.y1 + t.y2) / 3;
+      return cy < 260 && Math.abs(cx - 270) > 6;
+    });
+    expect(mortarRingTris.length, 'visible lower arc of mortar blast ring rendered below Boss HP bar').toBeGreaterThan(0);
+    let minMortarY = Number.POSITIVE_INFINITY;
+    let maxMortarRingY = Number.NEGATIVE_INFINITY;
+    for (const tri of mortarRingTris) {
+      for (const vy of [tri.y0, tri.y1, tri.y2]) {
+        if (vy < minMortarY) minMortarY = vy;
+        if (vy > maxMortarRingY) maxMortarRingY = vy;
+      }
+    }
+    expect(minMortarY, 'mortar preview clears Boss HP bar (y >= 110)').toBeGreaterThanOrEqual(110);
+    // True lower blast ring outer radius is 80 + 70 + 1.3 = 151.3 (must NOT be shifted to ~197!)
+    expect(
+      maxMortarRingY,
+      `mortar blast ring bottom (${maxMortarRingY.toFixed(1)}) must match true aimY=80 + blastR=70 (<= 156, not shifted +46px to ~197)`,
+    ).toBeLessThanOrEqual(156);
+    expect(maxMortarRingY, 'mortar blast ring bottom reaches near true y=150').toBeGreaterThanOrEqual(142);
+
+    // 2. returning_blade aimed at (160, 80): every preview tri >= 110 and apex chord aligns with true (160, 80)
+    s.aimX = 160;
+    s.aimY = 80;
+    s.sim.turret.spec = {
+      ...baseSpec,
+      delivery: 'returning_blade',
+      blastRadius: 24,
+      range: 900,
+      optimalRangeMax: 270,
+      heatSpreadRad: 0,
+    };
+    s.sim.turret.aimAngle = Math.atan2(s.aimY - s.sim.turret.y, s.aimX - s.sim.turret.x);
+
+    worldGfx.clear();
+    s.renderWorld(1);
+    const bladeUpperTris = worldGfx.triangles.filter((t) => Math.min(t.y0, t.y1, t.y2) < 300);
+    expect(bladeUpperTris.length, 'returning_blade preview emits upper triangles below Boss HP bar').toBeGreaterThan(0);
+    for (const tri of bladeUpperTris) {
+      for (const vy of [tri.y0, tri.y1, tri.y2]) {
+        expect(vy, `returning_blade preview y=${vy} >= 110`).toBeGreaterThanOrEqual(110);
+      }
+    }
+  });
 });

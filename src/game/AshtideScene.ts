@@ -2140,6 +2140,7 @@ export class AshtideScene extends Phaser.Scene {
     roadLeft: number;
     roadRight: number;
     topEngageY: number;
+    clipTopY: number;
     defenseLineY: number;
     heatRatio: number;
     spreadRad: number;
@@ -2163,6 +2164,7 @@ export class AshtideScene extends Phaser.Scene {
     roadLeft: ROAD_LEFT,
     roadRight: ROAD_RIGHT,
     topEngageY: TOP_ENGAGE_Y,
+    clipTopY: TOP_ENGAGE_Y,
     defenseLineY: DEFENSE_LINE_Y,
     heatRatio: 0,
     spreadRad: 0,
@@ -8707,12 +8709,20 @@ export class AshtideScene extends Phaser.Scene {
       prev.delivery = previewDelivery;
       prev.turretX = turret.x;
       prev.turretY = turret.y;
+      const isPointTargetedPreview =
+        previewDelivery === 'delayed_mortar' || previewDelivery === 'returning_blade';
       prev.aimX = this.aimX;
-      prev.aimY = bossBarActive ? Math.max(this.aimY, bossBarMinReticleY) : this.aimY;
+      // Point-targeted deliveries (mortar/blade) keep raw sim aimY so blast/hover previews stay 0px aligned
+      // with stepSim while clipTopY clips behind the Boss HP bar; ray/bracket deliveries track clamped reticle Y.
+      prev.aimY =
+        bossBarActive && !isPointTargetedPreview
+          ? Math.max(this.aimY, bossBarMinReticleY)
+          : this.aimY;
       prev.aimAngle = renderAimAngle;
       prev.roadLeft = this.sim.world.roadLeft;
       prev.roadRight = this.sim.world.roadRight;
-      prev.topEngageY = bossBarActive ? Math.max(TOP_ENGAGE_Y, 114) : TOP_ENGAGE_Y;
+      prev.topEngageY = TOP_ENGAGE_Y;
+      prev.clipTopY = bossBarActive ? Math.max(TOP_ENGAGE_Y, 114) : TOP_ENGAGE_Y;
       prev.defenseLineY = this.sim.world.defenseLineY;
       prev.heatRatio = spec.maxHeat > 0 ? clamp(turret.heat / spec.maxHeat, 0, 1) : 0;
       prev.spreadRad = spec.spreadRad;
@@ -9147,6 +9157,7 @@ export class AshtideScene extends Phaser.Scene {
         outerWidth,
         outerColor,
         outerAlpha,
+        WORLD_PROJECTILE_CLIP_BOUNDS,
       );
 
       const coreWidth = isRedlineShot
@@ -9187,6 +9198,7 @@ export class AshtideScene extends Phaser.Scene {
         coreWidth,
         coreColor,
         coreAlpha,
+        WORLD_PROJECTILE_CLIP_BOUNDS,
       );
     }
 
