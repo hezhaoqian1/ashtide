@@ -1,3 +1,7 @@
+import type { TurretDelivery } from '../data/types.ts';
+
+export type { TurretDelivery };
+
 export interface AudioSettings {
   readonly masterVolume: number;
   readonly muted: boolean;
@@ -17,6 +21,8 @@ export type AudioWeaponKind =
   | 'pierce_lance'
   | 'boomerang_blade'
   | 'incendiary_mortar';
+
+export type BladeAudioPhase = 'hover' | 'return';
 
 export type AudioToneShape = 'sine' | 'triangle' | 'sawtooth' | 'square';
 
@@ -131,6 +137,23 @@ export interface ThrottleChangeEventLike {
   readonly [key: string]: unknown;
 }
 
+export interface MortarDetonateEventLike {
+  readonly type: 'mortar_detonate';
+  readonly tick?: number | undefined;
+  readonly x?: number | undefined;
+  readonly y?: number | undefined;
+  readonly radius?: number | undefined;
+  readonly intensity?: number | undefined;
+  readonly [key: string]: unknown;
+}
+
+export interface BladePhaseEventLike {
+  readonly type: 'blade_phase' | 'blade_return';
+  readonly tick?: number | undefined;
+  readonly phase?: BladeAudioPhase | undefined;
+  readonly [key: string]: unknown;
+}
+
 export interface ProceduralSoundEngineOptions {
   readonly contextFactory?: (() => AudioContextLike | null) | undefined;
   readonly settings?: Partial<AudioSettings> | undefined;
@@ -175,27 +198,77 @@ export function normalizeAudioSettings(
   };
 }
 
+export function isTurretDelivery(value: unknown): value is TurretDelivery {
+  return (
+    value === 'rapid_stream' ||
+    value === 'pierce_slug' ||
+    value === 'breach_scatter' ||
+    value === 'escalating_lance' ||
+    value === 'delayed_mortar' ||
+    value === 'returning_blade'
+  );
+}
+
+export function resolveTurretDelivery(weaponOrDelivery: string): TurretDelivery {
+  const normalized = weaponOrDelivery.trim().toLowerCase();
+  switch (normalized) {
+    case 'pierce_slug':
+    case 'ridgebreaker':
+    case 'heavy_cannon':
+      return 'pierce_slug';
+    case 'rapid_stream':
+    case 'ashrain':
+    case 'autocannon':
+      return 'rapid_stream';
+    case 'breach_scatter':
+    case 'mawbore':
+    case 'scatter_gun':
+    case 'scattergun':
+      return 'breach_scatter';
+    case 'escalating_lance':
+    case 'ashlance':
+    case 'pierce_lance':
+      return 'escalating_lance';
+    case 'returning_blade':
+    case 'tidereel':
+    case 'boomerang_blade':
+      return 'returning_blade';
+    case 'delayed_mortar':
+    case 'cinderlob':
+    case 'incendiary_mortar':
+      return 'delayed_mortar';
+    default:
+      return 'rapid_stream';
+  }
+}
+
 export function resolveAudioWeaponKind(weaponId: string): AudioWeaponKind {
   const normalized = weaponId.trim().toLowerCase();
   switch (normalized) {
     case 'ridgebreaker':
     case 'heavy_cannon':
+    case 'pierce_slug':
       return 'heavy_cannon';
     case 'ashrain':
     case 'autocannon':
+    case 'rapid_stream':
       return 'autocannon';
     case 'mawbore':
     case 'scatter_gun':
     case 'scattergun':
+    case 'breach_scatter':
       return 'scattergun';
     case 'ashlance':
     case 'pierce_lance':
+    case 'escalating_lance':
       return 'pierce_lance';
     case 'tidereel':
     case 'boomerang_blade':
+    case 'returning_blade':
       return 'boomerang_blade';
     case 'cinderlob':
     case 'incendiary_mortar':
+    case 'delayed_mortar':
       return 'incendiary_mortar';
     default:
       return 'autocannon';

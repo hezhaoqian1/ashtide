@@ -3222,6 +3222,28 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(raw.turretTagLabel.text).toBe('省热 ▼');
     expect(ventSpy).toHaveBeenCalledTimes(0);
 
+    // 2b. [CodeReviewer P1] Releasing fire ([Space] cooling) after 35 ticks of hot Tier-3 firing MUST immediately flip
+    //     trend arrow to '▼' on tick 1 without a 23-tick (~383ms) stale heating ring lag!
+    s.sim.turret.heat = 20;
+    s.sim.turret.throttleTier = 3;
+    s.sim.turret.overheated = false;
+    raw.resetHeatTrendTracker();
+    ventSpy.mockClear();
+    for (let t = 0; t < 35; t += 1) {
+      const before = s.sim.turret.heat;
+      s.sim.turret.heat = Math.min(75, before + 0.8);
+      raw.recordSimHeatStep(before, false, 'combat', false, true);
+    }
+    s.renderHud();
+    expect(raw.heatTrendLabel.text).toBe('▲');
+    // Now press [Space] (isHoldingFire = false) for 1 tick of passive cooling (-16/60)
+    const heatAtRelease = s.sim.turret.heat;
+    s.sim.turret.heat = Math.max(0, heatAtRelease - s.sim.turret.spec.coolRate / 60);
+    raw.recordSimHeatStep(heatAtRelease, false, 'combat', false, false);
+    s.renderHud();
+    expect(raw.heatTrendLabel.text).toBe('▼');
+    expect(ventSpy).toHaveBeenCalledWith(false);
+
     // 3. Exhausted kill_heat_vent budget during normal passive cooling must NOT false-trigger playHeatVent(true)
     ventSpy.mockClear();
     s.sim.killHeatRefund = 2.5;
@@ -3315,7 +3337,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     scene.update(200, 16.67);
     expect(lockClickSpy).toHaveBeenCalledTimes(1);
 
-    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.isRedline across boundary crossings & NaN heat never poisons smoothedHeatDeltaPerSec
+    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.inRedline across boundary crossings & NaN heat never poisons smoothedHeatDeltaPerSec
     s.sim.turret.overheated = false;
     s.consumeSimEvents([
       {
@@ -3329,7 +3351,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
         inRedline: true,
       },
     ]);
-    expect((scene as unknown as { muzzleFlash: { isRedline: boolean } }).muzzleFlash.isRedline).toBe(true);
+    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(true);
     s.consumeSimEvents([
       {
         type: 'fire',
@@ -3342,7 +3364,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
         inRedline: false,
       },
     ]);
-    expect((scene as unknown as { muzzleFlash: { isRedline: boolean } }).muzzleFlash.isRedline).toBe(false);
+    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(false);
 
     s.sim.turret.heat = Number.NaN;
     raw.recordSimHeatStep(Number.POSITIVE_INFINITY, false, 'combat', false, false);
@@ -3351,6 +3373,146 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
 
     ventSpy.mockRestore();
     lockClickSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
+
+  it('[Audit Finding 3.2 P2] keeps live kill impactRings >= 3.0:1 WCAG & monotonic (0% <= 50% <= 100%) when toggling [B] ON mid-lifetime', () => {
+    const srgbToLin = (c: number): number => {
+      const n = c / 255;
+      return n <= 0.04045 ? n / 12.92 : Math.pow((n + 0.055) / 1.055, 2.4);
+    };
+    const relLum = (hex: number): number =>
+      0.2126 * srgbToLin((hex >> 16) & 0xff) +
+      0.7152 * srgbToLin((hex >> 8) & 0xff) +
+      0.0722 * srgbToLin(hex & 0xff);
+    const blend = (fg: number, a: number, bg: number): number => {
+      const cl = Math.max(0, Math.min(1, a));
+      const r = Math.round(((fg >> 16) & 0xff) * cl + ((bg >> 16) & 0xff) * (1 - cl));
+      const g = Math.round(((fg >> 8) & 0xff) * cl + ((bg >> 8) & 0xff) * (1 - cl));
+      const b = Math.round((fg & 0xff) * cl + (bg & 0xff) * (1 - cl));
+      return (r << 16) | (g << 8) | b;
+    };
+    const contrast = (fg: number, a: number, bg: number): number => {
+      const l1 = relLum(blend(fg, a, bg));
+      const l2 = relLum(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as {
+      sim: SimState;
+      fxGfx: MockGraphics & { lineCalls?: Array<{ color: number; alpha: number }> };
+      accessibility: AccessibilitySettings;
+      impactRings: Array<{
+        active: boolean;
+        x: number;
+        y: number;
+        startRadius: number;
+        endRadius: number;
+        color: number;
+        alpha: number;
+        elapsedMs: number;
+        lifeMs: number;
+      }>;
+      consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+      renderWorld: (alpha: number) => void;
+      events: MockEventEmitter;
+    };
+
+    // Spawn a single-kill impact ring while [B] Flash is OFF (cluster.ringAlpha = 0.22!)
+    s.sim.phase = 'combat';
+    const baseAcc = { ...s.accessibility };
+    s.accessibility = { ...baseAcc, flashEnabled: false, flashIntensity: 0 };
+    s.impactRings.forEach((r) => {
+      r.active = false;
+    });
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 120,
+        targetId: 901,
+        kind: 'ash-dragger',
+        x: 270,
+        y: 420,
+        radius: 14,
+        angle: -Math.PI / 2,
+        overkillDamage: 4,
+        isCrit: false,
+        isBoss: false,
+        isSplit: false,
+        reward: 8,
+      },
+    ]);
+    const liveRing = s.impactRings.find((r) => r.active);
+    expect(liveRing).toBeDefined();
+    liveRing!.elapsedMs = 0;
+
+    // Sample rendered ring color & alpha at 0%, 50%, 100% while the SAME ring stays alive
+    const fxRaw = s.fxGfx as unknown as {
+      fillStyle: (c: number, a?: number) => unknown;
+      lineStyle: (w: number, c: number, a?: number) => unknown;
+      clear: () => unknown;
+    };
+    const captured: Array<{ color: number; alpha: number }> = [];
+    const origFillStyle = fxRaw.fillStyle.bind(fxRaw);
+    const origLineStyle = fxRaw.lineStyle.bind(fxRaw);
+    const sampleAt = (flashEnabled: boolean, flashIntensity: number) => {
+      captured.length = 0;
+      s.accessibility = { ...baseAcc, flashEnabled, flashIntensity };
+      fxRaw.fillStyle = (color: number, alpha = 1) => {
+        captured.push({ color, alpha });
+        return origFillStyle(color, alpha);
+      };
+      fxRaw.lineStyle = (width: number, color: number, alpha = 1) => {
+        captured.push({ color, alpha });
+        return origLineStyle(width, color, alpha);
+      };
+      s.renderWorld(1);
+      fxRaw.fillStyle = origFillStyle;
+      fxRaw.lineStyle = origLineStyle;
+      // Find the ring draw call (0xd4a56a in Flash-OFF, or remapped Flash-ON color)
+      const mappedFlashColor =
+        liveRing!.color === 0xef4444
+          ? 0xf87171
+          : liveRing!.color === 0xf97316 || liveRing!.color === 0xb8864b
+            ? 0xfb923c
+            : liveRing!.color === 0xd99226
+              ? 0xfbbf24
+              : liveRing!.color;
+      const targetColor = flashEnabled && flashIntensity > 0 ? mappedFlashColor : 0xd4a56a;
+      const hit = captured.find((c) => c.color === targetColor);
+      expect(hit).toBeDefined();
+      return hit!;
+    };
+
+    const bg = 0x25282f;
+    // Test the live kill ring AND all remapped/warm-dark colors (0xb8864b, 0xd99226, 0xff6b2b, 0xef4444)
+    // across continuous low non-zero flashIntensity (0.05), 50%, and 100%.
+    const testColors = [liveRing!.color, 0xb8864b, 0xd99226, 0xff6b2b, 0xef4444];
+    for (const col of testColors) {
+      liveRing!.color = col;
+      liveRing!.alpha = 0.22;
+      liveRing!.elapsedMs = 0;
+
+      const r0 = sampleAt(false, 0);
+      const r05 = sampleAt(true, 0.05);
+      const r50 = sampleAt(true, 0.5);
+      const r100 = sampleAt(true, 1.0);
+
+      expect(contrast(r0.color, r0.alpha, bg)).toBeGreaterThanOrEqual(3.0);
+      expect(contrast(r05.color, r05.alpha, bg)).toBeGreaterThanOrEqual(3.0);
+      expect(contrast(r50.color, r50.alpha, bg)).toBeGreaterThanOrEqual(3.0);
+      expect(contrast(r100.color, r100.alpha, bg)).toBeGreaterThanOrEqual(3.0);
+      const lum0 = relLum(blend(r0.color, r0.alpha, bg));
+      const lum05 = relLum(blend(r05.color, r05.alpha, bg));
+      const lum50 = relLum(blend(r50.color, r50.alpha, bg));
+      const lum100 = relLum(blend(r100.color, r100.alpha, bg));
+      expect(lum0).toBeLessThanOrEqual(lum05 + 1e-6);
+      expect(lum05).toBeLessThanOrEqual(lum50 + 1e-6);
+      expect(lum50).toBeLessThanOrEqual(lum100 + 1e-6);
+    }
+
     s.events.emit('shutdown');
   });
 });

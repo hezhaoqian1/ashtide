@@ -1776,4 +1776,79 @@ describe('Ashtide game data validation', () => {
       expect(badRes.errors.some((e) => e.includes('maxHeatRefundPerSec'))).toBe(true);
     }
   });
+
+  it('guards Round 5 Red-Team Audit contracts ([C2] kill-vent net-positive heat, [H4] exclusions, [M2] mortar tick alignment, [L1] copy parity)', () => {
+    // [C2] kill_heat_vent maxHeatRefundPerSec + passiveCool must stay strictly below full-auto gross heat on ALL 6 turrets
+    const kvCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    const kvEff = kvCard.ruleHook.effects.find((e) => e.kind === 'kill_heat_vent')!;
+    expect(kvEff.maxHeatRefundPerSec).toBeDefined();
+    for (const turret of TURRETS) {
+      const grossHeatPerSec = turret.stats.fireRate * turret.stats.heatPerShot;
+      const maxTotalCoolPerSec =
+        turret.stats.coolPerSec * kvEff.passiveCoolMultiplier + (kvEff.maxHeatRefundPerSec ?? 0);
+      expect(
+        maxTotalCoolPerSec,
+        `${turret.id} kill-vent total cool (${maxTotalCoolPerSec.toFixed(2)}) must exceed base coolPerSec (${turret.stats.coolPerSec.toFixed(2)})`,
+      ).toBeGreaterThan(turret.stats.coolPerSec);
+      expect(
+        maxTotalCoolPerSec,
+        `${turret.id} kill-vent total cool (${maxTotalCoolPerSec.toFixed(2)}) must remain < gross heat (${grossHeatPerSec.toFixed(2)})`,
+      ).toBeLessThan(grossHeatPerSec);
+    }
+
+    // [H4] Structural turret exclusions for tidereel counter-salvo trap and ashrain 8.9/s polarity human-impossibility
+    const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    expect(counterCard.draftPolicy.excludedTurrets).toEqual(
+      expect.arrayContaining(['ashrain', 'tidereel']),
+    );
+    const polarityCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!;
+    expect(polarityCard.draftPolicy.excludedTurrets).toContain('ashrain');
+
+    // [M2] cinderlob fuseSec must be an exact multiple of 0.05s simulator tick (0.50s) to avoid discretization drift
+    const cinderlob = TURRETS.find((t) => t.id === 'cinderlob')!;
+    expect(Math.abs((cinderlob.stats.fuseSec * 20) - Math.round(cinderlob.stats.fuseSec * 20))).toBeLessThan(1e-9);
+
+    // [L1] Copy precision for inclusive thresholds and minTide unlock timing
+    const purgeCard = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
+    expect(purgeCard.ruleHook.ruleChangeSummary).toContain('达到');
+    expect(purgeCard.ruleHook.ruleChangeSummary).toContain('及以下');
+    const splitCard = UPGRADE_CARDS.find((c) => c.id === 'tide-split-harvest')!;
+    expect(splitCard.ruleHook.ruleChangeSummary).toContain('第 3 潮解禁');
+
+    // Negative validator checks for optional maxLockCutRatio & cleanClearMaxHullLossRatio
+    for (const badRatio of [0, -0.2, 1.05, Number.NaN]) {
+      const b = cloneBundle();
+      b.cards = b.cards.map((c) =>
+        c.id === 'chassis-kill-vent'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [{ ...(c.ruleHook.effects[0] as Extract<CardEffect, { kind: 'kill_heat_vent' }>), maxLockCutRatio: badRatio }],
+              },
+            }
+          : c,
+      );
+      const res = validateGameData(b);
+      expect(res.ok, `bad maxLockCutRatio=${badRatio}`).toBe(false);
+      expect(res.errors.some((e) => e.includes('maxLockCutRatio'))).toBe(true);
+    }
+    for (const badLoss of [-0.01, 0.3, Number.NaN]) {
+      const b = cloneBundle();
+      b.cards = b.cards.map((c) =>
+        c.id === 'tide-blood-surge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [{ ...(c.ruleHook.effects[0] as Extract<CardEffect, { kind: 'tide_rush_wager' }>), cleanClearMaxHullLossRatio: badLoss }],
+              },
+            }
+          : c,
+      );
+      const res = validateGameData(b);
+      expect(res.ok, `bad cleanClearMaxHullLossRatio=${badLoss}`).toBe(false);
+      expect(res.errors.some((e) => e.includes('cleanClearMaxHullLossRatio'))).toBe(true);
+    }
+  });
 });

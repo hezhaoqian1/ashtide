@@ -618,8 +618,8 @@ describe('R14 Audit Regressions & Redline/Danger/Overheat Feel Upgrades', () => 
       tier0Symbols.push(s.heatTrendLabel.text);
     }
     expect(tier0Symbols.every((sym) => sym === '▼')).toBe(true);
-    // Rising-edge pneumatic hiss may play at most once on entering Tier 0 net cooling, never repeated per shot
-    expect(ventSpy.mock.calls.filter((c) => c[0] === false).length).toBeLessThanOrEqual(1);
+    // Strict !isHoldingFire gate: playHeatVent(false) stays silent while holding fire even in Tier 0
+    expect(ventSpy.mock.calls.filter((c) => c[0] === false)).toHaveLength(0);
   });
 
   it('R14-2 [P1 #2]: turret 4-pip throttle arc stays inside bunker (maxY <= 897, clear of 6.5px shake) over a dark 0x161920 backing arc', () => {

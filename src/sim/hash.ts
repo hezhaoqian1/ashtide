@@ -77,6 +77,8 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, t.heat);
   h = hashBool(h, t.overheated);
   h = hashInt32(h, t.overheatExtraLockTicks);
+  h = hashFloat64(h, t.overheatCycleInitialLockSec ?? 0);
+  h = hashFloat64(h, t.overheatCycleLockCutUsedSec ?? 0);
   h = hashFloat64(h, t.recoil);
   h = hashInt32(h, t.shotsFired);
   h = hashInt32(h, t.throttleTier);
@@ -101,6 +103,21 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, t.spec.coolRate);
   h = hashFloat64(h, t.spec.overheatCoolRate);
   h = hashFloat64(h, t.spec.overheatUnlockRatio);
+  h = hashString(h, t.spec.delivery ?? '');
+  h = hashFloat64(h, t.spec.knockback ?? 0);
+  h = hashFloat64(h, t.spec.heatSpreadRad ?? 0);
+  h = hashFloat64(h, t.spec.range ?? 0);
+  h = hashFloat64(h, t.spec.optimalRangeMax ?? 0);
+  h = hashFloat64(h, t.spec.farRangeDamageMult ?? 1);
+  h = hashFloat64(h, t.spec.pierceDamageRamp ?? 0);
+  h = hashFloat64(h, t.spec.pierceArmorShredRamp ?? 0);
+  h = hashFloat64(h, t.spec.fuseSec ?? 0);
+  h = hashFloat64(h, t.spec.blastRadius ?? 0);
+  h = hashFloat64(h, t.spec.returnDamageMult ?? 0);
+  h = hashFloat64(h, t.spec.burnDps ?? 0);
+  h = hashFloat64(h, t.spec.burnDurationSec ?? 0);
+  h = hashFloat64(h, t.spec.feel?.hitstopMs ?? 0);
+  h = hashString(h, t.spec.feel?.recoilTier ?? '');
 
   const ts = state.tideState;
   h = hashInt32(h, ts.tide);
@@ -110,6 +127,7 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, ts.spawnedCount);
   h = hashInt32(h, ts.killedInTide);
   h = hashInt32(h, ts.breachedInTide);
+  h = hashFloat64(h, ts.hullLossInTide ?? 0);
   h = hashInt32(h, ts.intermissionTicksLeft);
   h = hashInt32(h, ts.intermissionDurationTicks);
   h = hashBool(h, ts.pendingUpgradeAfterClear);
@@ -219,10 +237,51 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, p.bouncedCount);
     h = hashFloat64(h, p.armorShredBonus ?? 0);
     h = hashInt32(h, p.lifeTicks);
+    h = hashString(h, p.delivery ?? '');
+    h = hashFloat64(h, p.originX ?? 0);
+    h = hashFloat64(h, p.originY ?? 0);
+    h = hashFloat64(h, p.traveledDist ?? 0);
+    h = hashFloat64(h, p.maxRange ?? 0);
+    h = hashFloat64(h, p.optimalRangeMax ?? 0);
+    h = hashFloat64(h, p.farRangeDamageMult ?? 1);
+    h = hashFloat64(h, p.knockback ?? 0);
+    h = hashFloat64(h, p.pierceDamageRamp ?? 0);
+    h = hashFloat64(h, p.pierceArmorShredRamp ?? 0);
+    h = hashFloat64(h, p.targetX ?? 0);
+    h = hashFloat64(h, p.targetY ?? 0);
+    h = hashInt32(h, p.fuseTicks ?? 0);
+    h = hashInt32(h, p.fuseRemainingTicks ?? 0);
+    h = hashFloat64(h, p.mortarProgress ?? 0);
+    h = hashFloat64(h, p.blastRadius ?? 0);
+    h = hashFloat64(h, p.burnDps ?? 0);
+    h = hashInt32(h, p.burnDurationTicks ?? 0);
+    h = hashString(h, p.bladePhase ?? '');
+    h = hashInt32(h, p.hoverTicksLeft ?? 0);
+    h = hashFloat64(h, p.returnDamageMult ?? 0);
+    h = hashInt32(h, p.returnFlankSign ?? 0);
+    h = hashFloat64(h, p.returnProgress ?? 0);
+    h = hashInt32(h, p.returnTotalTicks ?? 0);
+    h = hashFloat64(h, p.returnStartX ?? 0);
+    h = hashFloat64(h, p.returnStartY ?? 0);
+    h = hashInt32(h, p.bladeMaxPierce ?? 0);
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
     }
+  }
+
+  const burnZones = state.burnZones ?? [];
+  h = hashInt32(h, burnZones.length);
+  for (let i = 0; i < burnZones.length; i += 1) {
+    const z = burnZones[i]!;
+    h = hashInt32(h, z.id);
+    h = hashFloat64(h, z.x);
+    h = hashFloat64(h, z.y);
+    h = hashFloat64(h, z.radius);
+    h = hashFloat64(h, z.dps);
+    h = hashFloat64(h, z.armorShred ?? 0);
+    h = hashInt32(h, z.remainingTicks);
+    h = hashInt32(h, z.maxTicks);
   }
 
   h = hashBool(h, state.enableUpgrades);
@@ -232,6 +291,7 @@ export function hashSimState(state: SimState): string {
 
   const cm = state.cardMods;
   h = hashFloat64(h, cm.killOverheatCutSec);
+  h = hashFloat64(h, cm.killOverheatMaxLockCutRatio);
   h = hashFloat64(h, cm.killHeatRefundMaxPerSec);
   h = hashFloat64(h, cm.killHeatRefundBudget);
   h = hashFloat64(h, cm.missingHpFireRatePer10Pct);
@@ -249,6 +309,7 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.spawnRateMultiplier);
   h = hashFloat64(h, cm.enemySpeedMultiplier);
   h = hashFloat64(h, cm.breachDamageMultiplier);
+  h = hashFloat64(h, cm.cleanClearMaxHullLossRatio);
   h = hashFloat64(h, cm.cleanClearArmorShredBonus);
   h = hashFloat64(h, cm.cleanClearDamageBonus);
   h = hashInt32(h, cm.cleanClearExtraDraftChoices);

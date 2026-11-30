@@ -647,4 +647,46 @@ describe('BossDeathFxController: multi-stage spectacle, bouncing scrap field, an
     const maxHalfComposite = Math.max(...halfSamples.map((s) => s.compositeAlpha));
     expect(maxHalfComposite).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA * 0.5 + 1e-9);
   });
+
+  it('[Audit Finding 3.1 P2] keeps BossDeathFx smoke puff emberAlpha strictly monotonic (0% <= 50% <= 100%) across 0..1600ms including 640ms', () => {
+    const sampleSmokeEmbers = (flashEnabled: boolean, flashIntensity: number) => {
+      const fx = new BossDeathFxController();
+      fx.triggerBossDeath(270, 400, 48, ROAD_BOUNDS, 12345);
+      const a11y = makeA11y({ flashEnabled, flashIntensity });
+      const curve: number[] = [];
+      for (let elapsed = 0; elapsed <= 1600; elapsed += 16) {
+        fx.update(elapsed === 0 ? 0 : 16, a11y);
+        const smoke = fx.getActiveSmokeView();
+        let maxEmber = 0;
+        for (const p of smoke) {
+          if (p.emberAlpha > maxEmber) {
+            maxEmber = p.emberAlpha;
+          }
+        }
+        curve.push(maxEmber);
+      }
+      return curve;
+    };
+
+    const offCurve = sampleSmokeEmbers(false, 0);
+    const halfCurve = sampleSmokeEmbers(true, 0.5);
+    const fullCurve = sampleSmokeEmbers(true, 1.0);
+    let sawActiveEmber = false;
+
+    for (let i = 0; i < offCurve.length; i += 1) {
+      const a0 = offCurve[i]!;
+      const a50 = halfCurve[i]!;
+      const a100 = fullCurve[i]!;
+      if (a100 > 0.05) {
+        sawActiveEmber = true;
+      }
+      expect(a0, `frame ${i} (${i * 16}ms): 0% emberAlpha ${a0} > 50% ${a50}`).toBeLessThanOrEqual(
+        a50 + 1e-9,
+      );
+      expect(a50, `frame ${i} (${i * 16}ms): 50% emberAlpha ${a50} > 100% ${a100}`).toBeLessThanOrEqual(
+        a100 + 1e-9,
+      );
+    }
+    expect(sawActiveEmber).toBe(true);
+  });
 });

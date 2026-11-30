@@ -389,6 +389,7 @@ export function buildTideState(config: TideConfig): TideState {
     spawnedCount: 0,
     killedInTide: 0,
     breachedInTide: 0,
+    hullLossInTide: 0,
     intermissionTicksLeft: 0,
     intermissionDurationTicks: Math.trunc(
       sanitizeFinite(config.intermissionTicks, 0, 0, 1_000_000),
@@ -896,8 +897,18 @@ export function stepTideSpawner(
         state.hp = Math.min(state.maxHp, state.hp + totalRepair);
       }
 
-      const cleanClear = ts.breachedInTide === 0;
       const cm = state.cardMods;
+      const maxHullLossRatio = sanitizeFinite(cm.cleanClearMaxHullLossRatio, 0, 0, 0.25);
+      const rawHullLoss = ts.hullLossInTide;
+      const validHullLoss =
+        rawHullLoss !== undefined && Number.isFinite(rawHullLoss) && rawHullLoss >= 0;
+      const cleanClear =
+        ts.breachedInTide === 0 ||
+        (maxHullLossRatio > 0 &&
+          validHullLoss &&
+          Number.isFinite(state.maxHp) &&
+          state.maxHp > 0 &&
+          rawHullLoss <= state.maxHp * maxHullLossRatio + 1e-9);
       const hasWager =
         cm.cleanClearDamageBonus > 0 ||
         cm.cleanClearArmorShredBonus > 0 ||

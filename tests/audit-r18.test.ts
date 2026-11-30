@@ -789,12 +789,14 @@ describe('R18 Strict 5-Category Quality Audit + Live Screenshot Regressions', ()
     const s = attachSceneMocks(scene);
     s.sim.phase = 'defeat';
     s.renderOverlays();
-    expect(s.overlayGfx.fillPathCount).toBeGreaterThanOrEqual(1);
+    const firstFrameRects = s.overlayGfx.fillRects.length;
+    expect(firstFrameRects + s.overlayGfx.fillPathCount).toBeGreaterThanOrEqual(1);
 
-    // 2nd unchanged frame on static defeat overlay must emit ZERO fillPath / strokePath redraws
+    // 2nd unchanged frame on static defeat overlay must emit ZERO fillRect / fillPath / strokePath redraws
     s.overlayGfx.fillPathCount = 0;
     s.overlayGfx.strokePathCount = 0;
     s.renderOverlays();
+    expect(s.overlayGfx.fillRects.length).toBe(firstFrameRects);
     expect(s.overlayGfx.fillPathCount).toBe(0);
     expect(s.overlayGfx.strokePathCount).toBe(0);
 

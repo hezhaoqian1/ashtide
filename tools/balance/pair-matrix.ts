@@ -275,6 +275,12 @@ export function runPairMatrix(options: PairMatrixOptions): PairMatrixReport {
         `ranks #1 on all ${turretIds.length} turrets simultaneously with meanWinRate ${(p.combo.meanWinRate * 100).toFixed(1)}% > 85%`,
       );
     }
+    const dominantTurrets = p.combo.byTurret.filter((c) => !c.excluded && c.winRate >= 0.85);
+    if (dominantTurrets.length > 0) {
+      flagReasons.push(
+        `single-turret auto-win >= 85% on ${dominantTurrets.map((c) => `${c.turretId}(${(c.winRate * 100).toFixed(0)}%)`).join(', ')}`,
+      );
+    }
 
     pairs.push({
       ...p.combo,
@@ -436,7 +442,7 @@ export function formatPairMatrixMarkdown(report: PairMatrixReport, elapsedMs?: n
   lines.push('### Brainless Auto-Win Audit');
   lines.push('');
   if (report.flaggedPairs.length === 0) {
-    lines.push('PASS: 0 pairs triggered the brainless auto-win criteria (>20pp above median OR #1 on all turrets with >85% WR).');
+    lines.push('PASS: 0 pairs triggered the brainless auto-win criteria (>20pp above median OR #1 on all turrets with >85% WR OR single-turret >= 85% WR).');
   } else {
     lines.push(`WARN: ${report.flaggedPairs.length} pair(s) flagged for balance review:`);
     for (const pair of report.flaggedPairs) {
@@ -515,6 +521,7 @@ async function runCli(): Promise<void> {
     cards: dataModule.UPGRADE_CARDS,
     ashlings: dataModule.ASHLINGS,
     tides: dataModule.TIDES,
+    tidebringers: dataModule.TIDEBRINGERS,
   };
 
   const t0 = performance.now();

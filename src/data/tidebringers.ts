@@ -13,7 +13,7 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
   subtitle: '焦铁脊骨',
   tideNumber: 5,
   spawnDelaySec: 3,
-  baseHp: 780,
+  baseHp: 560,
   bodyRadius: 38,
   contactDamage: 35,
   attackCooldownSec: 2,
@@ -60,7 +60,7 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
         kind: 'heat_flare',
         intervalSec: 5.5,
         telegraphSec: 0.9,
-        turretHeatAdd: 18,
+        turretHeatAdd: 14,
       },
     },
     {
