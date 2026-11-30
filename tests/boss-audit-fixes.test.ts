@@ -3441,4 +3441,177 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(live2.length).toBe(2);
     expect(boss2.activeTetherCount).toBe(2);
   });
+
+  it('[Commit #17 Sim-Crush] collapsing halted-spitter vise preserves equator mover clearance (>=0.55 sumR) across sepPass>=1, handles vertically staggered spitters, and stays deterministic', () => {
+    const runCollapsingVise = (seed: number) => {
+      const state = createSimState(seed, {
+        maxHp: 5000,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const spitterSpec = makeDataAsherSpec('ember-spitter');
+      const draggerSpec = makeDataAsherSpec('ash-dragger');
+      const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 495);
+
+      // Four halted spitters pinned toward the right wall + a 5th arriving spitter collapsing the gap
+      // around a dragger already deep in the equator throat (repro of Tide 20 seed=2 tick=957..1499 vise).
+      const sLeft = spawnAsherFromSpec(state, spitterSpec, 372.4, [], stopY);
+      const sRight = spawnAsherFromSpec(state, spitterSpec, 406.9, [], stopY);
+      const sOuter = spawnAsherFromSpec(state, spitterSpec, 434.9, [], stopY);
+      const sWall = spawnAsherFromSpec(state, spitterSpec, ROAD_RIGHT - spitterSpec.radius, [], stopY);
+      const sArriving = spawnAsherFromSpec(state, spitterSpec, 455.5, [], stopY - 0.5);
+      for (const s of [sLeft, sRight, sOuter, sWall]) {
+        s.vy = 0;
+        s.rangedCooldownTicks = 9999;
+      }
+      sArriving.rangedCooldownTicks = 9999;
+
+      // Equator-throat dragger + trailing spitter right above it (exercises bilateral pin = 2 protection)
+      const dragger = spawnAsherFromSpec(state, draggerSpec, 389.6, [], stopY - 1.2);
+      const trailer = spawnAsherFromSpec(state, spitterSpec, 389.6, [], stopY - 21.5);
+      trailer.rangedCooldownTicks = 9999;
+
+      // Unrelated 2-carapace pair on the opposite side of the road (r=20, sumR=40, minDist=39.2,
+      // 0.72*minDist=28.224, spaced 23px -> 0.575 >= 0.55) so after sepPass=0 (push <= 3.51px ->
+      // dx <= 26.51 < 28.224) hadDeepOverlap stays true and mathematically forces sepPass >= 1
+      // while dragger is inside the collapsing vise.
+      const carapaceSpec = makeDataAsherSpec('slag-carapace');
+      const sepTriggers = [140, 163].map((x) =>
+        spawnAsherFromSpec(state, carapaceSpec, x, [], 420),
+      );
+      const trackedMovers = [dragger, trailer, sArriving, ...sepTriggers];
+
+      let minPairRatio = Number.POSITIVE_INFINITY;
+      let maxLatDx = 0;
+      let maxFwdMult = 0;
+      for (let t = 0; t < 120; t += 1) {
+        const prevPos = trackedMovers.map((m) => ({
+          x: m.x,
+          y: m.y,
+          baseStep: Math.max(m.vy, m.speed) / TICK_RATE,
+        }));
+        stepSim(state, IDLE_INPUT);
+        for (let mi = 0; mi < trackedMovers.length; mi += 1) {
+          const m = trackedMovers[mi]!;
+          const prev = prevPos[mi]!;
+          expect(m.y, `tick=${t} mover ${m.id} moved backward`).toBeGreaterThanOrEqual(prev.y - 1e-9);
+          const dx = Math.abs(m.x - prev.x);
+          if (dx > maxLatDx) {
+            maxLatDx = dx;
+          }
+          if (prev.baseStep > 1e-6) {
+            const mult = (m.y - prev.y) / prev.baseStep;
+            if (mult > maxFwdMult) {
+              maxFwdMult = mult;
+            }
+          }
+        }
+        const live = state.ashers;
+        for (let i = 0; i < live.length; i += 1) {
+          const a = live[i]!;
+          if (a.hp <= 0 || a.y < 10) continue;
+          for (let j = i + 1; j < live.length; j += 1) {
+            const b = live[j]!;
+            if (b.hp <= 0 || b.y < 10) continue;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minPairRatio) {
+              minPairRatio = ratio;
+            }
+          }
+        }
+      }
+      return {
+        minPairRatio,
+        maxLatDx,
+        maxFwdMult,
+        finalDraggerY: dragger.y,
+        stopY,
+        hash: hashSimState(state),
+      };
+    };
+
+    const runA = runCollapsingVise(1701);
+    const runB = runCollapsingVise(1701);
+    expect(runA.minPairRatio).toBeGreaterThanOrEqual(0.55);
+    expect(runA.maxLatDx).toBeLessThanOrEqual(4.0 + 1e-6);
+    expect(runA.maxFwdMult).toBeLessThan(2.5);
+    // Dragger must exit cleanly below the halted spitter line (not deadlock at stopY - 1.2 for 540 ticks)
+    expect(runA.finalDraggerY).toBeGreaterThan(runA.stopY + 35);
+    expect(runA.hash).toBe(runB.hash);
+
+    // Vertically staggered spitters (e.g. left spitter knocked back 23px above right spitter):
+    // verifies BOTH exiting mover (a.y > clusterMaxY 2D clearance-edge math) AND approaching mover
+    // (individual Y check prevents false inCollapsingVise trigger).
+    const runStaggeredSpitters = (seed: number, moverX: number, moverYOffset: number) => {
+      const state = createSimState(seed, {
+        maxHp: 5000,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const spitterSpec = makeDataAsherSpec('ember-spitter');
+      const draggerSpec = makeDataAsherSpec('ash-dragger');
+      const stopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 495);
+
+      const u0 = spawnAsherFromSpec(state, spitterSpec, 370, [], stopY - 23);
+      const u1 = spawnAsherFromSpec(state, spitterSpec, 386, [], stopY);
+      u0.vy = 0;
+      u0.speed = 0; // pin u0 at knocked-back staggered Y so geometry stays staggered
+      u0.rangedCooldownTicks = 9999;
+      u1.vy = 0;
+      u1.speed = 0;
+      u1.rangedCooldownTicks = 9999;
+
+      const mover = spawnAsherFromSpec(state, draggerSpec, moverX, [], stopY + moverYOffset);
+      let minPairRatio = Number.POSITIVE_INFINITY;
+      let maxLatDx = 0;
+      let maxFwdMult = 0;
+      for (let t = 0; t < 120; t += 1) {
+        const prevX = mover.x;
+        const prevY = mover.y;
+        const baseStep = Math.max(mover.vy, mover.speed) / TICK_RATE;
+        stepSim(state, IDLE_INPUT);
+        expect(mover.y, `stagger tick=${t} moved backward`).toBeGreaterThanOrEqual(prevY - 1e-9);
+        const dx = Math.abs(mover.x - prevX);
+        if (dx > maxLatDx) {
+          maxLatDx = dx;
+        }
+        if (baseStep > 1e-6) {
+          const mult = (mover.y - prevY) / baseStep;
+          if (mult > maxFwdMult) {
+            maxFwdMult = mult;
+          }
+        }
+        const live = state.ashers;
+        for (let i = 0; i < live.length; i += 1) {
+          const a = live[i]!;
+          for (let j = i + 1; j < live.length; j += 1) {
+            const b = live[j]!;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minPairRatio) {
+              minPairRatio = ratio;
+            }
+          }
+        }
+      }
+      return { minPairRatio, maxLatDx, maxFwdMult, finalY: mover.y, stopY, hash: hashSimState(state) };
+    };
+
+    // Case 2a: Exiting mover below clusterMaxY beside u1=(386, stopY) and u0=(370, stopY-23)
+    const stagExitA = runStaggeredSpitters(1702, 374, 1);
+    const stagExitB = runStaggeredSpitters(1702, 374, 1);
+    expect(stagExitA.minPairRatio).toBeGreaterThanOrEqual(0.55);
+    expect(stagExitA.maxLatDx).toBeLessThanOrEqual(4.0 + 1e-6);
+    expect(stagExitA.maxFwdMult).toBeLessThan(2.5);
+    expect(stagExitA.finalY).toBeGreaterThan(stagExitA.stopY + 35);
+    expect(stagExitA.hash).toBe(stagExitB.hash);
+
+    // Case 2b: Approaching mover at (379, stopY-17) between staggered u0 & u1 must NOT falsely enter vise
+    const stagApproachA = runStaggeredSpitters(1703, 379, -17);
+    const stagApproachB = runStaggeredSpitters(1703, 379, -17);
+    expect(stagApproachA.minPairRatio).toBeGreaterThanOrEqual(0.55);
+    expect(stagApproachA.maxLatDx).toBeLessThanOrEqual(4.0 + 1e-6);
+    expect(stagApproachA.maxFwdMult).toBeLessThan(2.5);
+    expect(stagApproachA.finalY).toBeGreaterThan(stagApproachA.stopY + 20);
+    expect(stagApproachA.hash).toBe(stagApproachB.hash);
+  });
 });
