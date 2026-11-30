@@ -2,6 +2,7 @@ import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import type {
   TidebringerDef,
   TidebringerPhaseDef,
+  TidebringerRuleOverride,
   TidebringerSummonDef,
 } from '../data/types.ts';
 import {
@@ -97,6 +98,42 @@ function clampRoadX(x: number, radius: number, roadLeft: number, roadRight: numb
     return (roadLeft + roadRight) / 2;
   }
   return clamp(x, minX, maxX);
+}
+
+/**
+ * Zero-allocation resolver for the currently active Tidebringer global rule override over an asher list.
+ * Active strictly while the owning Tidebringer is alive and has completed entrance (`!isBossEntering`).
+ * Automatically switches on phase transitions and clears immediately on Boss death or run reset.
+ */
+export function getActiveTidebringerRuleOverrideFromAshers(
+  ashers: readonly Asher[],
+): TidebringerRuleOverride | null {
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (
+      !a.isBoss ||
+      a.hp <= 0 ||
+      a.tidebringerId === undefined ||
+      isBossEntering(a)
+    ) {
+      continue;
+    }
+    const def = TIDEBRINGER_BY_ID[a.tidebringerId];
+    const phase = def?.phases[a.formIndex - 1];
+    if (phase?.ruleOverride !== undefined) {
+      return phase.ruleOverride;
+    }
+  }
+  return null;
+}
+
+/**
+ * Zero-allocation resolver for the currently active Tidebringer global rule override.
+ */
+export function getActiveTidebringerRuleOverride(
+  state: Pick<SimState, 'ashers'>,
+): TidebringerRuleOverride | null {
+  return getActiveTidebringerRuleOverrideFromAshers(state.ashers);
 }
 
 export function countLiveShieldTethers(
@@ -557,7 +594,9 @@ export function transitionTidebringerPhase(
     asher.escortAuraRadius = 0;
     asher.escortDamageReduction = 0;
     const useOpeningLead =
-      nextPhase.pressure?.kind === 'ranged_barrage' || def.id === 'tidebringer-breachfang';
+      nextPhase.pressure?.kind === 'ranged_barrage' ||
+      def.id === 'tidebringer-breachfang' ||
+      def.id === 'tidebringer-ashencrown';
     asher.pressureCooldownTicks =
       nextPhase.pressure?.kind === 'ranged_barrage' ||
       nextPhase.pressure?.kind === 'heat_flare' ||
@@ -588,6 +627,20 @@ export function transitionTidebringerPhase(
     shieldGranted,
   });
 
+  if (nextPhase.ruleOverride !== undefined) {
+    events.push({
+      type: 'boss_ability',
+      tick: state.tick,
+      targetId: asher.id,
+      kind: asher.kind,
+      abilityKind: 'rule_override',
+      phase: 'trigger',
+      x: asher.x,
+      y: asher.y,
+      value: nextPhase.phaseIndex,
+    });
+  }
+
   if (nextPhase.summon && nextPhase.summon.onEnterCount > 0) {
     spawnTidebringerSummons(
       state,
@@ -611,6 +664,19 @@ function ensurePhase1EntranceSummon(
     return;
   }
   asher.phase1SummonTriggered = true;
+  if (phase.ruleOverride !== undefined) {
+    events.push({
+      type: 'boss_ability',
+      tick: state.tick,
+      targetId: asher.id,
+      kind: asher.kind,
+      abilityKind: 'rule_override',
+      phase: 'trigger',
+      x: asher.x,
+      y: asher.y,
+      value: phase.phaseIndex,
+    });
+  }
   if (phase.summon !== undefined && phase.summon.onEnterCount > 0) {
     spawnTidebringerSummons(
       state,

@@ -59,6 +59,8 @@ import {
 } from './tide.ts';
 import {
   computeShieldTetherReduction,
+  getActiveTidebringerRuleOverride,
+  getActiveTidebringerRuleOverrideFromAshers,
   maybeTriggerTidebringerChargeInterrupt,
   notifySummonedEscortKilled,
   resolveTidebringerPhaseGate,
@@ -980,6 +982,7 @@ interface DamageApplication {
 }
 
 const auraEmittersScratch: Asher[] = [];
+const activeRuleBossesScratch: Asher[] = [];
 let auraEmittersPrepared = false;
 
 function isPotentialAuraEmitter(asher: Asher): boolean {
@@ -1006,11 +1009,15 @@ function collectActiveAuraEmitters(state: SimState): boolean {
     return false;
   }
   auraEmittersScratch.length = 0;
+  activeRuleBossesScratch.length = 0;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const other = ashers[i]!;
     if (isPotentialAuraEmitter(other)) {
       auraEmittersScratch.push(other);
+    }
+    if (other.isBoss && other.hp > 0 && other.tidebringerId !== undefined) {
+      activeRuleBossesScratch.push(other);
     }
   }
   auraEmittersPrepared = true;
@@ -1020,12 +1027,28 @@ function collectActiveAuraEmitters(state: SimState): boolean {
 function releaseActiveAuraEmitters(acquired: boolean): void {
   if (acquired) {
     auraEmittersScratch.length = 0;
+    activeRuleBossesScratch.length = 0;
     auraEmittersPrepared = false;
   }
 }
 
 function registerAuraEmitterIfActive(asher: Asher): void {
-  if (!auraEmittersPrepared || !isPotentialAuraEmitter(asher)) {
+  if (!auraEmittersPrepared) {
+    return;
+  }
+  if (asher.isBoss && asher.hp > 0 && asher.tidebringerId !== undefined) {
+    let exists = false;
+    for (let i = 0; i < activeRuleBossesScratch.length; i += 1) {
+      if (activeRuleBossesScratch[i] === asher) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists) {
+      activeRuleBossesScratch.push(asher);
+    }
+  }
+  if (!isPotentialAuraEmitter(asher)) {
     return;
   }
   for (let i = 0; i < auraEmittersScratch.length; i += 1) {
@@ -1040,12 +1063,23 @@ function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
   if (target.isBoss) {
     return 0;
   }
+  let bestDr = 0;
+  // Non-stacking global escort mitigation from Ashencrown Phase 2 ruleOverride (swarm_tempo_surge)
+  // Uses cached activeRuleBossesScratch (O(1)) whenever aura batching is active to prevent O(N^2) scans.
+  const activeLaw = auraEmittersPrepared
+    ? getActiveTidebringerRuleOverrideFromAshers(activeRuleBossesScratch)
+    : getActiveTidebringerRuleOverride(state);
+  if (activeLaw?.kind === 'swarm_tempo_surge') {
+    const lawDr = clamp(sanitizeFinite(activeLaw.escortDamageReduction, 0, 0, 0.5), 0, 0.5);
+    if (lawDr > bestDr) {
+      bestDr = lawDr;
+    }
+  }
   const pool = auraEmittersPrepared ? auraEmittersScratch : state.ashers;
   const poolLen = pool.length;
   if (poolLen === 0) {
-    return 0;
+    return bestDr;
   }
-  let bestDr = 0;
   for (let i = 0; i < poolLen; i += 1) {
     const other = pool[i]!;
     if (
@@ -2759,9 +2793,14 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
           );
           const missingHpHeatMult =
             1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100);
+          const upshiftLaw = getActiveTidebringerRuleOverride(state);
+          const upshiftLawHeatMult =
+            upshiftLaw?.kind === 'redline_brinkmanship'
+              ? clamp(sanitizeFinite(upshiftLaw.heatPerShotMultiplier, 1, 1, 2.5), 1, 2.5)
+              : 1;
           const remFrac = clamp(cdBeforeRescale * prevEffectiveFireRate, 0, 1);
           const heatUpgradeDelta = sanitizeFinite(
-            heatDeltaMult * baseHeatPerShot * missingHpHeatMult * remFrac,
+            heatDeltaMult * baseHeatPerShot * missingHpHeatMult * upshiftLawHeatMult * remFrac,
             0,
             0,
             1_000_000,
@@ -2829,6 +2868,18 @@ function fireTurretVolley(
     redlineMaxRatio,
   );
   const redlineDamageMult = inRedline ? 1 + redlineBonus : 1;
+  const activeLaw = getActiveTidebringerRuleOverride(state);
+  const lawHotDamageMult =
+    activeLaw?.kind === 'redline_brinkmanship' &&
+    !turret.overheated &&
+    maxHeat > 0 &&
+    heatRatioBeforeShot >= clamp(sanitizeFinite(activeLaw.heatThresholdRatio, 0.5, 0, 1), 0, 1) - 1e-9
+      ? 1 + clamp(sanitizeFinite(activeLaw.hotDamageBonusRatio, 0, 0, 1.5), 0, 1.5)
+      : 1;
+  const lawHeatPerShotMult =
+    activeLaw?.kind === 'redline_brinkmanship'
+      ? clamp(sanitizeFinite(activeLaw.heatPerShotMultiplier, 1, 1, 2.5), 1, 2.5)
+      : 1;
 
   const coldThreshold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
   const hotThreshold = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
@@ -2921,6 +2972,7 @@ function fireTurretVolley(
       activeDamageMult *
       coldBoreDamageMult *
       redlineDamageMult *
+      lawHotDamageMult *
       polarityDamageMult;
     const damage = ricochetBounces > 0 ? baseDamage * ricochetDirectMult : baseDamage;
 
@@ -2987,7 +3039,8 @@ function fireTurretVolley(
             tuningDamageMult *
             activeDamageMult *
             coldBoreDamageMult *
-            redlineDamageMult
+            redlineDamageMult *
+            lawHotDamageMult
           : 0;
       const flightSec = fuseTicks * FIXED_DT;
 
@@ -3214,6 +3267,7 @@ function fireTurretVolley(
     (1 + missingTenPct * sanitizeFinite(cm.missingHpFireRatePer10Pct, 0, 0, 100));
   const heatPerShotMult =
     tierSpec.heatPerShotMult *
+    lawHeatPerShotMult *
     (1 + missingTenPct * sanitizeFinite(cm.missingHpHeatPer10Pct, 0, 0, 100));
   const effectiveFireRate = sanitizeFinite(
     baseFireRate * fireRateMult,
@@ -3349,9 +3403,18 @@ function stepTurret(
     }
   } else if (currentHeat > 0) {
     // Net-Heat rule: passive cooling runs continuously every non-overheated tick, including while firing.
+    // Ashencrown Phase 1 thermal_suppression slows passive cooling ONLY (never extends overheat lock recovery).
     const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
     const tuningCoolMult = 1 + sanitizeFinite(state.cardMods.tuningCoolRateBonus, 0, 0, 100);
-    turret.heat = Math.max(0, currentHeat - coolRate * tuningCoolMult * coolMult * FIXED_DT);
+    const coolLaw = getActiveTidebringerRuleOverride(state);
+    const lawCoolMult =
+      coolLaw?.kind === 'thermal_suppression'
+        ? clamp(sanitizeFinite(coolLaw.coolRateMultiplier, 1, 0.05, 1), 0.05, 1)
+        : 1;
+    turret.heat = Math.max(
+      0,
+      currentHeat - coolRate * tuningCoolMult * coolMult * lawCoolMult * FIXED_DT,
+    );
   }
 
   syncTurretThrottleDerived(turret);
@@ -7853,6 +7916,11 @@ function stepAshersAndBreaches(
       const asherLen = ashers.length;
       ensureGridCapacity(asherLen);
       let pendingHeatOnHit = 0;
+      const moveLaw = getActiveTidebringerRuleOverride(state);
+      const lawNonBossSpeedMult =
+        moveLaw?.kind === 'swarm_tempo_surge'
+          ? clamp(sanitizeFinite(moveLaw.enemySpeedMultiplier, 1, 1, 2.5), 1, 2.5)
+          : 1;
 
       for (let i = 0; i < asherLen; i += 1) {
         const asher = ashers[i]!;
@@ -7861,6 +7929,7 @@ function stepAshersAndBreaches(
         }
         maybeTriggerAsherEnrage(asher);
         const snareMult = computeEffectiveSnareMult(asher);
+        const effectiveMoveMult = asher.isBoss ? snareMult : snareMult * lawNonBossSpeedMult;
         const snareTicks = Math.max(
           0,
           Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
@@ -7976,7 +8045,7 @@ function stepAshersAndBreaches(
               asher.vy = asher.speed;
             }
             asher.x += asher.vx * FIXED_DT;
-            asher.y = Math.min(stopY, asher.y + asher.vy * snareMult * FIXED_DT);
+            asher.y = Math.min(stopY, asher.y + asher.vy * effectiveMoveMult * FIXED_DT);
             if (asher.y >= stopY) {
               asher.vy = 0;
             }
@@ -7992,7 +8061,7 @@ function stepAshersAndBreaches(
             asher.vy = asher.speed;
           }
           asher.x += asher.vx * FIXED_DT;
-          asher.y += asher.vy * snareMult * FIXED_DT;
+          asher.y += asher.vy * effectiveMoveMult * FIXED_DT;
         }
 
         if (asher.y >= state.world.defenseLineY) {

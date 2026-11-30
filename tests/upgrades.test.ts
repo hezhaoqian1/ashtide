@@ -1506,7 +1506,12 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(t15Boss.maxHp).toBe(665);
     expect(t15Boss.radius).toBe(49);
     expect(t15Boss.chargeInterruptThresholdRatio).toBe(0.06);
-    expect(makeWardenSpec(20).formIndex).toBe(4);
+    const t20Boss = makeWardenSpec(20);
+    expect(t20Boss.id).toBe('tidebringer-ashencrown');
+    expect(t20Boss.name).toBe('终烬执潮者');
+    expect(t20Boss.formIndex).toBe(1);
+    expect(t20Boss.maxHp).toBe(672);
+    expect(t20Boss.radius).toBe(51);
     expect(makeWardenSpec(25).formIndex).toBe(4);
 
     // Non-finite laneX entries are normalized to null inside buildTideState
