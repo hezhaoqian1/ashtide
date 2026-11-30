@@ -35,7 +35,7 @@ export const HEAT_SPIT_NON_FLASH_BOLT_COLOR = 0xd99226;
 export const HEAT_SPIT_FLASH_CORE_COLOR = 0xfef08a;
 export const HEAT_SPIT_NON_FLASH_CORE_COLOR = 0xd99226;
 
-export const SPLIT_POD_FLASH_RING_COLOR = 0xd946ef;
+export const SPLIT_POD_FLASH_RING_COLOR = 0xec84fa;
 export const SPLIT_POD_NON_FLASH_RING_COLOR = 0xb89fd6;
 export const SPLIT_POD_FLASH_FILAMENT_COLOR = 0xf0abfc;
 export const SPLIT_POD_NON_FLASH_FILAMENT_COLOR = 0xb89fd6;
@@ -75,11 +75,13 @@ const ACID_SPIT_FLASH_MUZZLE_BASE = 0.62;
 const HEAT_SPIT_FLASH_MUZZLE_BASE = 0.66;
 const ACID_SPIT_FLASH_MUZZLE_MAX = 0.9;
 const ACID_SPIT_NON_FLASH_IMPACT_PEAK = 0.62;
+const HEAT_SPIT_NON_FLASH_IMPACT_PEAK = 0.65;
 const ACID_SPIT_FLASH_IMPACT_BASE = 0.64;
+const HEAT_SPIT_FLASH_IMPACT_BASE = 0.67;
 const ACID_SPIT_FLASH_IMPACT_MAX = 0.9;
 
 const SPLIT_POD_DEFAULT_RADIUS = 15;
-const SPLIT_POD_NON_FLASH_ALPHA_PEAK = 0.58;
+const SPLIT_POD_NON_FLASH_ALPHA_PEAK = 0.64;
 const SPLIT_POD_FLASH_ALPHA_BASE = 0.8;
 const SPLIT_POD_FLASH_ALPHA_MAX = 0.96;
 const SPLIT_POD_MAX_CORE_ALPHA = 0.55;
@@ -1348,8 +1350,9 @@ export class HordeSpecialFxController {
         0,
         ACID_SPIT_FLASH_MUZZLE_MAX,
       );
+      const flashImpactBase = isHeat ? HEAT_SPIT_FLASH_IMPACT_BASE : ACID_SPIT_FLASH_IMPACT_BASE;
       slot.impactAlpha = clamp(
-        lerp(ACID_SPIT_FLASH_IMPACT_BASE, ACID_SPIT_FLASH_IMPACT_MAX, flashIntensity) *
+        lerp(flashImpactBase, ACID_SPIT_FLASH_IMPACT_MAX, flashIntensity) *
           impactEnvelope,
         0,
         ACID_SPIT_FLASH_IMPACT_MAX,
@@ -1363,7 +1366,10 @@ export class HordeSpecialFxController {
         ? HEAT_SPIT_NON_FLASH_MUZZLE_PEAK
         : ACID_SPIT_NON_FLASH_MUZZLE_PEAK;
       slot.muzzleAlpha = clamp(nonFlashMuzzlePeak * muzzleEnvelope, 0, 0.72);
-      slot.impactAlpha = clamp(ACID_SPIT_NON_FLASH_IMPACT_PEAK * impactEnvelope, 0, 0.72);
+      const nonFlashImpactPeak = isHeat
+        ? HEAT_SPIT_NON_FLASH_IMPACT_PEAK
+        : ACID_SPIT_NON_FLASH_IMPACT_PEAK;
+      slot.impactAlpha = clamp(nonFlashImpactPeak * impactEnvelope, 0, 0.72);
     }
   }
 

@@ -62,6 +62,9 @@ const OVERLAP_GAP_Y = 4;
 const CORRIDOR_FLANK_PAD_PX = 2;
 const MAX_CORRIDOR_EVICT_DIST = 140;
 const MAX_CORRIDOR_EVICT_DIST_SQ = MAX_CORRIDOR_EVICT_DIST * MAX_CORRIDOR_EVICT_DIST;
+const STD_POPUP_MAX_WIDTH = 125;
+const MAX_STD_FRAME_DISP = 136;
+const MAX_STD_FRAME_DISP_SQ = MAX_STD_FRAME_DISP * MAX_STD_FRAME_DISP;
 const ENTITY_FOLLOW_MS = 120;
 const ENTITY_FOLLOW_RATIO = 0.55;
 const COMBO_WINDOW_MS = 520;
@@ -476,6 +479,7 @@ export class DamageNumberPool {
   private colStartY: Float64Array;
   private colHasRect: Uint8Array;
   private failedRelocMask: Uint8Array;
+  private relocatedThisFrame: Uint8Array;
   private relocBackoffFrames: Uint8Array;
   private corridorBackoffFrames: Uint8Array;
   private relocAttemptsUsed = 0;
@@ -527,6 +531,7 @@ export class DamageNumberPool {
     this.colStartY = new Float64Array(cap);
     this.colHasRect = new Uint8Array(cap);
     this.failedRelocMask = new Uint8Array(cap);
+    this.relocatedThisFrame = new Uint8Array(cap);
     this.relocBackoffFrames = new Uint8Array(cap);
     this.corridorBackoffFrames = new Uint8Array(cap);
     this.roadBounds = normalizeRoadBounds(bounds);
@@ -922,6 +927,7 @@ export class DamageNumberPool {
       this.colStartY = new Float64Array(nextCapacity);
       this.colHasRect = new Uint8Array(nextCapacity);
       this.failedRelocMask = new Uint8Array(nextCapacity);
+      this.relocatedThisFrame = new Uint8Array(nextCapacity);
       this.relocBackoffFrames = new Uint8Array(nextCapacity);
       this.corridorBackoffFrames = new Uint8Array(nextCapacity);
       this.collisionsDirty = true;
@@ -2119,6 +2125,10 @@ export class DamageNumberPool {
     needX: number,
     rectA: SafeRect | null,
     rectB: SafeRect | null,
+    aStartX: number,
+    aStartY: number,
+    bStartX: number,
+    bStartY: number,
   ): boolean {
     const sign =
       dx > 1e-4
@@ -2135,21 +2145,58 @@ export class DamageNumberPool {
     const half = needX * 0.5;
     const prevAx = a.x;
     const prevBx = b.x;
+
+    let hasBoundA = rectA !== null;
+    let minAx = rectA ? rectA.minX : Number.NEGATIVE_INFINITY;
+    let maxAx = rectA ? rectA.maxX : Number.POSITIVE_INFINITY;
+    if (a.boxWidth <= STD_POPUP_MAX_WIDTH) {
+      const aDy = a.y - aStartY;
+      const aRemSq = MAX_STD_FRAME_DISP_SQ - aDy * aDy;
+      const aMaxDx = aRemSq > 0 ? Math.sqrt(aRemSq) : 0;
+      const limMinA = prevAx < aStartX - aMaxDx ? prevAx : aStartX - aMaxDx;
+      const limMaxA = prevAx > aStartX + aMaxDx ? prevAx : aStartX + aMaxDx;
+      if (limMinA > minAx) minAx = limMinA;
+      if (limMaxA < maxAx) maxAx = limMaxA;
+      if (minAx > maxAx) {
+        minAx = prevAx;
+        maxAx = prevAx;
+      }
+      hasBoundA = true;
+    }
+
+    let hasBoundB = rectB !== null;
+    let minBx = rectB ? rectB.minX : Number.NEGATIVE_INFINITY;
+    let maxBx = rectB ? rectB.maxX : Number.POSITIVE_INFINITY;
+    if (b.boxWidth <= STD_POPUP_MAX_WIDTH) {
+      const bDy = b.y - bStartY;
+      const bRemSq = MAX_STD_FRAME_DISP_SQ - bDy * bDy;
+      const bMaxDx = bRemSq > 0 ? Math.sqrt(bRemSq) : 0;
+      const limMinB = prevBx < bStartX - bMaxDx ? prevBx : bStartX - bMaxDx;
+      const limMaxB = prevBx > bStartX + bMaxDx ? prevBx : bStartX + bMaxDx;
+      if (limMinB > minBx) minBx = limMinB;
+      if (limMaxB < maxBx) maxBx = limMaxB;
+      if (minBx > maxBx) {
+        minBx = prevBx;
+        maxBx = prevBx;
+      }
+      hasBoundB = true;
+    }
+
     let nextAx = prevAx - sign * half;
     let nextBx = prevBx + sign * half;
-    if (rectA) {
-      const clampedA = clamp(nextAx, rectA.minX, rectA.maxX);
+    if (hasBoundA) {
+      const clampedA = clamp(nextAx, minAx, maxAx);
       const remA = nextAx - clampedA;
       nextAx = clampedA;
       nextBx -= remA;
     }
-    if (rectB) {
-      const clampedB = clamp(nextBx, rectB.minX, rectB.maxX);
+    if (hasBoundB) {
+      const clampedB = clamp(nextBx, minBx, maxBx);
       const remB = nextBx - clampedB;
       nextBx = clampedB;
       nextAx -= remB;
-      if (rectA) {
-        nextAx = clamp(nextAx, rectA.minX, rectA.maxX);
+      if (hasBoundA) {
+        nextAx = clamp(nextAx, minAx, maxAx);
       }
     }
     const achievedX = Math.abs(nextBx - nextAx);
@@ -2179,26 +2226,67 @@ export class DamageNumberPool {
     needY: number,
     rectA: SafeRect | null,
     rectB: SafeRect | null,
+    aStartX: number,
+    aStartY: number,
+    bStartX: number,
+    bStartY: number,
   ): boolean {
     const sign = dy > 1e-4 ? 1 : dy < -1e-4 ? -1 : b.id > a.id ? -1 : 1;
     const half = needY * 0.5;
     const prevAy = a.y;
     const prevBy = b.y;
+
+    let hasBoundA = rectA !== null;
+    let minAy = rectA ? rectA.minY : Number.NEGATIVE_INFINITY;
+    let maxAy = rectA ? rectA.maxY : Number.POSITIVE_INFINITY;
+    if (a.boxWidth <= STD_POPUP_MAX_WIDTH) {
+      const aDx = a.x - aStartX;
+      const aRemSq = MAX_STD_FRAME_DISP_SQ - aDx * aDx;
+      const aMaxDy = aRemSq > 0 ? Math.sqrt(aRemSq) : 0;
+      const limMinA = prevAy < aStartY - aMaxDy ? prevAy : aStartY - aMaxDy;
+      const limMaxA = prevAy > aStartY + aMaxDy ? prevAy : aStartY + aMaxDy;
+      if (limMinA > minAy) minAy = limMinA;
+      if (limMaxA < maxAy) maxAy = limMaxA;
+      if (minAy > maxAy) {
+        minAy = prevAy;
+        maxAy = prevAy;
+      }
+      hasBoundA = true;
+    }
+
+    let hasBoundB = rectB !== null;
+    let minBy = rectB ? rectB.minY : Number.NEGATIVE_INFINITY;
+    let maxBy = rectB ? rectB.maxY : Number.POSITIVE_INFINITY;
+    if (b.boxWidth <= STD_POPUP_MAX_WIDTH) {
+      const bDx = b.x - bStartX;
+      const bRemSq = MAX_STD_FRAME_DISP_SQ - bDx * bDx;
+      const bMaxDy = bRemSq > 0 ? Math.sqrt(bRemSq) : 0;
+      const limMinB = prevBy < bStartY - bMaxDy ? prevBy : bStartY - bMaxDy;
+      const limMaxB = prevBy > bStartY + bMaxDy ? prevBy : bStartY + bMaxDy;
+      if (limMinB > minBy) minBy = limMinB;
+      if (limMaxB < maxBy) maxBy = limMaxB;
+      if (minBy > maxBy) {
+        minBy = prevBy;
+        maxBy = prevBy;
+      }
+      hasBoundB = true;
+    }
+
     let nextAy = prevAy - sign * half;
     let nextBy = prevBy + sign * half;
-    if (rectA) {
-      const clampedA = clamp(nextAy, rectA.minY, rectA.maxY);
+    if (hasBoundA) {
+      const clampedA = clamp(nextAy, minAy, maxAy);
       const remA = nextAy - clampedA;
       nextAy = clampedA;
       nextBy -= remA;
     }
-    if (rectB) {
-      const clampedB = clamp(nextBy, rectB.minY, rectB.maxY);
+    if (hasBoundB) {
+      const clampedB = clamp(nextBy, minBy, maxBy);
       const remB = nextBy - clampedB;
       nextBy = clampedB;
       nextAy -= remB;
-      if (rectA) {
-        nextAy = clamp(nextAy, rectA.minY, rectA.maxY);
+      if (hasBoundA) {
+        nextAy = clamp(nextAy, minAy, maxAy);
       }
     }
     const achievedY = Math.abs(nextBy - nextAy);
@@ -2312,7 +2400,7 @@ export class DamageNumberPool {
     }
 
     const primEdge = primIsLeft ? leftEdge : rightEdge;
-    const primOuter = primIsLeft
+    const rawPrimOuter = primIsLeft
       ? hasRect
         ? rMinX
         : leftEdge - 40
@@ -2321,7 +2409,7 @@ export class DamageNumberPool {
         : rightEdge + 40;
     const altOk = primIsLeft ? rightOk : leftOk;
     const altEdge = primIsLeft ? rightEdge : leftEdge;
-    const altOuter = primIsLeft
+    const rawAltOuter = primIsLeft
       ? hasRect
         ? rMaxX
         : rightEdge + 40
@@ -2329,47 +2417,12 @@ export class DamageNumberPool {
         ? rMinX
         : leftEdge - 40;
 
-    let cxCount = 0;
-    let cx0 = 0;
-    let cx1 = 0;
-    let cx2 = 0;
-    let cx3 = 0;
-
     const primEdgeDx = primEdge - origX;
     const primEdgeInRange = primEdgeDx * primEdgeDx <= MAX_CORRIDOR_EVICT_DIST_SQ;
-    if (primEdgeInRange) {
-      cx0 = primEdge;
-      cxCount = 1;
-    }
-    if (Math.abs(primOuter - primEdge) > 4) {
-      const d = primOuter - origX;
-      if (d * d <= MAX_CORRIDOR_EVICT_DIST_SQ) {
-        if (cxCount === 0) cx0 = primOuter;
-        else cx1 = primOuter;
-        cxCount += 1;
-      }
-    }
-    if (altOk) {
-      const dAlt = altEdge - origX;
-      if (dAlt * dAlt <= MAX_CORRIDOR_EVICT_DIST_SQ) {
-        if (cxCount === 0) cx0 = altEdge;
-        else if (cxCount === 1) cx1 = altEdge;
-        else cx2 = altEdge;
-        cxCount += 1;
-      }
-      if (Math.abs(altOuter - altEdge) > 4) {
-        const dAltOut = altOuter - origX;
-        if (dAltOut * dAltOut <= MAX_CORRIDOR_EVICT_DIST_SQ) {
-          if (cxCount === 0) cx0 = altOuter;
-          else if (cxCount === 1) cx1 = altOuter;
-          else if (cxCount === 2) cx2 = altOuter;
-          else cx3 = altOuter;
-          cxCount += 1;
-        }
-      }
-    }
+    const altEdgeDx = altEdge - origX;
+    const altEdgeInRange = altOk && altEdgeDx * altEdgeDx <= MAX_CORRIDOR_EVICT_DIST_SQ;
 
-    if (cxCount === 0) {
+    if (!primEdgeInRange && !altEdgeInRange) {
       return false;
     }
 
@@ -2406,15 +2459,15 @@ export class DamageNumberPool {
     }
 
     // Bounded local vertical band around origY strictly within MAX_CORRIDOR_EVICT_DIST_SQ,
-    // deduplicating clamped rMinY / rMaxY rows and skipping the already-tested fast-path point.
-    const stepY = Math.max(minY, Math.ceil(m.boxHeight + OVERLAP_GAP_Y));
+    // clamping outer-flank candidates along each row's exact circular reach (zero heap allocations).
+    const stepY = Math.max(24, Math.ceil(Math.max(minY, m.boxHeight + OVERLAP_GAP_Y) * 0.65));
     let bestX = origX;
     let bestY = origY;
     let bestDistSq = Number.POSITIVE_INFINITY;
     let testedMinY = hasRect && clampedOrigY <= rMinY + 1e-4;
     let testedMaxY = hasRect && clampedOrigY >= rMaxY - 1e-4;
 
-    for (let yi = 0; yi < 7; yi += 1) {
+    for (let yi = 0; yi < 9; yi += 1) {
       let ty: number;
       if (yi === 0) {
         ty = clampedOrigY;
@@ -2446,14 +2499,51 @@ export class DamageNumberPool {
       if (ddySq > MAX_CORRIDOR_EVICT_DIST_SQ || ddySq >= bestDistSq) {
         continue;
       }
-      for (let ci = 0; ci < cxCount; ci += 1) {
-        if (yi === 0 && ci === 0 && primFastTested) {
+      const maxRowDx = Math.sqrt(MAX_CORRIDOR_EVICT_DIST_SQ - ddySq);
+      let rowCxCount = 0;
+      let cx0 = 0;
+      let cx1 = 0;
+      let cx2 = 0;
+      let cx3 = 0;
+      if (primEdgeInRange && Math.abs(primEdgeDx) <= maxRowDx) {
+        cx0 = primEdge;
+        rowCxCount = 1;
+      }
+      const rowPrimOuter = primIsLeft
+        ? Math.max(rawPrimOuter, origX - maxRowDx)
+        : Math.min(rawPrimOuter, origX + maxRowDx);
+      if (primIsLeft ? rowPrimOuter < primEdge - 4 : rowPrimOuter > primEdge + 4) {
+        if (rowCxCount === 0) cx0 = rowPrimOuter;
+        else cx1 = rowPrimOuter;
+        rowCxCount += 1;
+      }
+      if (altEdgeInRange && Math.abs(altEdgeDx) <= maxRowDx) {
+        if (rowCxCount === 0) cx0 = altEdge;
+        else if (rowCxCount === 1) cx1 = altEdge;
+        else cx2 = altEdge;
+        rowCxCount += 1;
+      }
+      if (altOk) {
+        const rowAltOuter = primIsLeft
+          ? Math.min(rawAltOuter, origX + maxRowDx)
+          : Math.max(rawAltOuter, origX - maxRowDx);
+        if (primIsLeft ? rowAltOuter > altEdge + 4 : rowAltOuter < altEdge - 4) {
+          if (rowCxCount === 0) cx0 = rowAltOuter;
+          else if (rowCxCount === 1) cx1 = rowAltOuter;
+          else if (rowCxCount === 2) cx2 = rowAltOuter;
+          else cx3 = rowAltOuter;
+          rowCxCount += 1;
+        }
+      }
+
+      for (let ci = 0; ci < rowCxCount; ci += 1) {
+        const tx = ci === 0 ? cx0 : ci === 1 ? cx1 : ci === 2 ? cx2 : cx3;
+        if (yi === 0 && primFastTested && tx === primEdge) {
           continue;
         }
-        const tx = ci === 0 ? cx0 : ci === 1 ? cx1 : ci === 2 ? cx2 : cx3;
         const ddx = tx - origX;
         const distSq = ddx * ddx + ddySq;
-        if (distSq > MAX_CORRIDOR_EVICT_DIST_SQ || distSq >= bestDistSq) {
+        if (distSq > MAX_CORRIDOR_EVICT_DIST_SQ + 1e-6 || distSq >= bestDistSq) {
           continue;
         }
         if (this.overlapsCorridor(tx, ty, halfW, halfH)) {
@@ -2487,6 +2577,32 @@ export class DamageNumberPool {
       return true;
     }
     return false;
+  }
+
+  private countRevealedOverlaps(activeLen: number, minX: number, minY: number): number {
+    const activeIndices = this.activeIndicesScratch;
+    let overlaps = 0;
+    for (let ai = 0; ai < activeLen; ai += 1) {
+      const a = this.slots[activeIndices[ai]!]!;
+      const aBoxW = a.boxWidth;
+      const aBoxH = a.boxHeight;
+      for (let bi = ai + 1; bi < activeLen; bi += 1) {
+        const b = this.slots[activeIndices[bi]!]!;
+        const rawReqX = (aBoxW + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
+        const reqX = minX > rawReqX ? minX : rawReqX;
+        const dx = b.x - a.x;
+        if ((dx < 0 ? -dx : dx) >= reqX - 1e-4) {
+          continue;
+        }
+        const rawReqY = (aBoxH + b.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+        const reqY = minY > rawReqY ? minY : rawReqY;
+        const dy = b.y - a.y;
+        if ((dy < 0 ? -dy : dy) < reqY - 1e-4) {
+          overlaps += 1;
+        }
+      }
+    }
+    return overlaps;
   }
 
   private hasAnyRevealedOverlap(activeLen: number, minX: number, minY: number): boolean {
@@ -2609,10 +2725,15 @@ export class DamageNumberPool {
     // 1. Direct neighbor-edge escapes around the blocker (cardinal, vertical-under/over blocker, and diagonals)
     const bReqX = Math.max(minX, (m.boxWidth + blocker.boxWidth) * 0.5 + OVERLAP_GAP_X) + 0.5;
     const bReqY = Math.max(minY, (m.boxHeight + blocker.boxHeight) * 0.5 + OVERLAP_GAP_Y) + 0.5;
-    // Hard local radius cap preserves single-frame jump <= 145px ([R22-6]) including ~4px rise for
-    // standard popups (bReqX <= 134 -> maxRelocDist === 140) while letting ultra-wide aggregated
-    // crit/normal plates (e.g. 1803×46 with bReqX > 134) step cleanly past wide blockers.
-    const maxRelocDist = bReqX > 134 ? Math.min(240, Math.max(142, Math.ceil(bReqX + 28))) : 140;
+    // Hard local radius cap preserves single-frame jump <= 145px ([R22-6], [R26-3]) including
+    // ~4-6px rise/follow for standard popups (boxWidth <= 125 -> strictly <= 136px, NEVER widened
+    // when colliding with a wide crit plate), while letting ultra-wide aggregated plates
+    // (boxWidth > 125, e.g. 1803×46 with bReqX > 134) step cleanly past wide blockers.
+    const isWidePlate = m.boxWidth > STD_POPUP_MAX_WIDTH;
+    const maxRelocDist =
+      isWidePlate && bReqX > 134
+        ? Math.min(240, Math.max(142, Math.ceil(bReqX + 28)))
+        : MAX_STD_FRAME_DISP;
     const maxRelocDistSq = maxRelocDist * maxRelocDist;
     // 1. Direct neighbor-edge escapes around the blocker (cardinal, vertical-under/over blocker,
     //    diagonals, half-step vertical nudges for narrow pockets, and road-wall hugs within maxRelocDist)
@@ -2664,13 +2785,13 @@ export class DamageNumberPool {
       //    can step cleanly past wide 105-154x77 crit plates within maxRelocDistSq <= 140px.
       const refW = m.boxWidth > blocker.boxWidth ? m.boxWidth : blocker.boxWidth;
       const refH = m.boxHeight > blocker.boxHeight ? m.boxHeight : blocker.boxHeight;
-      const stepXUpper = bReqX > 142 ? Math.ceil(maxRelocDist / 3) : 46;
+      const stepXUpper = isWidePlate && bReqX > 142 ? Math.ceil(maxRelocDist / 3) : 46;
       const stepX = Math.max(
         16,
         Math.min(
           stepXUpper,
           Math.ceil(refW * 0.52),
-          Math.max(bReqX > 142 ? stepXUpper : 24, Math.floor(spanX * 0.16)),
+          Math.max(isWidePlate && bReqX > 142 ? stepXUpper : 24, Math.floor(spanX * 0.16)),
         ),
       );
       const stepY = Math.max(
@@ -2798,6 +2919,7 @@ export class DamageNumberPool {
   ): void {
     const activeIndices = this.activeIndicesScratch;
     const failedMask = this.failedRelocMask;
+    const relocatedThisFrame = this.relocatedThisFrame;
     const backoff = this.relocBackoffFrames;
     const corridorBackoff = this.corridorBackoffFrames;
     failedMask.fill(0, 0, activeLen);
@@ -2828,10 +2950,12 @@ export class DamageNumberPool {
           const bSlotIdx = activeIndices[bi]!;
           const aSkipped =
             failedMask[ai] === 1 ||
+            relocatedThisFrame[aSlotIdx] === 1 ||
             backoff[aSlotIdx]! > 0 ||
             (respectCorridor && corridorBackoff[aSlotIdx]! > 0);
           const bSkipped =
             failedMask[bi] === 1 ||
+            relocatedThisFrame[bSlotIdx] === 1 ||
             backoff[bSlotIdx]! > 0 ||
             (respectCorridor && corridorBackoff[bSlotIdx]! > 0);
           if (aSkipped && bSkipped) {
@@ -2850,13 +2974,16 @@ export class DamageNumberPool {
           if ((dy < 0 ? -dy : dy) >= reqY - 1e-4) {
             continue;
           }
+          const overlapsBefore = this.countRevealedOverlaps(activeLen, minX, minY);
           const firstK = b.id > a.id ? bi : ai;
           const secondK = firstK === bi ? ai : bi;
           const firstSlotIdx = activeIndices[firstK]!;
           const secondSlotIdx = activeIndices[secondK]!;
           let moved = false;
+          let movedSlotIdx = -1;
           if (
             failedMask[firstK] === 0 &&
+            relocatedThisFrame[firstSlotIdx] === 0 &&
             backoff[firstSlotIdx] === 0 &&
             (!respectCorridor || corridorBackoff[firstSlotIdx] === 0) &&
             this.relocAttemptsUsed < maxTotalAttempts &&
@@ -2871,7 +2998,9 @@ export class DamageNumberPool {
               minY,
               respectCorridor,
             );
-            if (!moved) {
+            if (moved) {
+              movedSlotIdx = firstSlotIdx;
+            } else {
               failedMask[firstK] = 1;
               if (recordBackoff) {
                 backoff[firstSlotIdx] = 6;
@@ -2887,6 +3016,7 @@ export class DamageNumberPool {
           if (
             !moved &&
             failedMask[secondK] === 0 &&
+            relocatedThisFrame[secondSlotIdx] === 0 &&
             backoff[secondSlotIdx] === 0 &&
             (!respectCorridor || corridorBackoff[secondSlotIdx] === 0) &&
             this.relocAttemptsUsed < maxTotalAttempts &&
@@ -2901,7 +3031,9 @@ export class DamageNumberPool {
               minY,
               respectCorridor,
             );
-            if (!moved) {
+            if (moved) {
+              movedSlotIdx = secondSlotIdx;
+            } else {
               failedMask[secondK] = 1;
               if (recordBackoff) {
                 backoff[secondSlotIdx] = 6;
@@ -2915,12 +3047,19 @@ export class DamageNumberPool {
             }
           }
           if (moved) {
-            // A slot moved, freeing local space: settle pairwise ripples and allow retried slots to resolve
+            if (movedSlotIdx >= 0) {
+              relocatedThisFrame[movedSlotIdx] = 1;
+            }
+            // A slot moved, freeing local space: settle pairwise ripples and only reset backoff
+            // when total overlap count actually decreases (avoiding futile same-slot ping-pong).
             this.runPairwiseSeparation(activeLen, minX, minY, 24, respectCorridor);
-            failedMask.fill(0, 0, activeLen);
-            backoff.fill(0);
-            if (respectCorridor) {
-              corridorBackoff.fill(0);
+            const overlapsAfter = this.countRevealedOverlaps(activeLen, minX, minY);
+            if (overlapsAfter < overlapsBefore) {
+              failedMask.fill(0, 0, activeLen);
+              backoff.fill(0);
+              if (respectCorridor) {
+                corridorBackoff.fill(0);
+              }
             }
             relocatedAny = true;
             break;
@@ -3001,6 +3140,7 @@ export class DamageNumberPool {
 
     this.relocAttemptsUsed = 0;
     this.relocFailedUsed = 0;
+    this.relocatedThisFrame.fill(0);
 
     if (!useCorridor) {
       if (activeLen < 2) {
@@ -3010,6 +3150,11 @@ export class DamageNumberPool {
       // Targeted zero-GC post-pass relocation: bounded per-frame budget + failedRelocMask +
       // cross-frame relocBackoffFrames prevent both O(N^3) blowup and repeat-frame wasted scans.
       this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14);
+      // Final pairwise settling if a deep vertical stack still has residual micro-penetration
+      // after bounded relocation (bounded by circular MAX_STD_FRAME_DISP, zero extra reloc probes).
+      if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+        this.runPairwiseSeparation(activeLen, minX, minY, 48, false, false);
+      }
       return;
     }
 
@@ -3035,7 +3180,9 @@ export class DamageNumberPool {
       if (!this.canFitOutsideCorridor(halfW, rMinX, rMaxX)) {
         continue;
       }
-      if (!this.tryRelocateSlotOutOfCorridor(activeLen, k, minX, minY)) {
+      if (this.tryRelocateSlotOutOfCorridor(activeLen, k, minX, minY)) {
+        this.relocatedThisFrame[slotIdx] = 1;
+      } else {
         corridorBackoff[slotIdx] = 8;
         corridorEvictFails += 1;
       }
@@ -3065,6 +3212,7 @@ export class DamageNumberPool {
     minY: number,
     maxPasses: number,
     respectCorridor = false,
+    allowFlip = true,
   ): void {
     const activeIndices = this.activeIndicesScratch;
     const colMinX = this.colMinX;
@@ -3079,7 +3227,8 @@ export class DamageNumberPool {
     for (let pass = 0; pass < maxPasses; pass += 1) {
       let movedAny = false;
       const allowUnjamFlip =
-        pass === 6 || pass === 10 || pass === 14 || pass === 18 || pass === 22 || pass === 26;
+        allowFlip &&
+        (pass === 6 || pass === 10 || pass === 14 || pass === 18 || pass === 22 || pass === 26);
       const flipTargetOrdinal = allowUnjamFlip ? ((pass - 6) >> 2) : 0;
       let flipEligibleSeen = 0;
       let flippedOneThisPass = false;
@@ -3168,11 +3317,71 @@ export class DamageNumberPool {
               flipEligibleSeen += 1;
             }
           }
+          const aStartX = this.colStartX[ai]!;
+          const aStartY = this.colStartY[ai]!;
+          const bStartX = this.colStartX[bi]!;
+          const bStartY = this.colStartY[bi]!;
           let resolved = preferX
-            ? (canSepX && this.separatePairX(a, b, dx, absDx, reqX, needX, rectA, rectB)) ||
-              (canSepY && this.separatePairY(a, b, dy, absDy, reqY, needY, rectA, rectB))
-            : (canSepY && this.separatePairY(a, b, dy, absDy, reqY, needY, rectA, rectB)) ||
-              (canSepX && this.separatePairX(a, b, dx, absDx, reqX, needX, rectA, rectB));
+            ? (canSepX &&
+                this.separatePairX(
+                  a,
+                  b,
+                  dx,
+                  absDx,
+                  reqX,
+                  needX,
+                  rectA,
+                  rectB,
+                  aStartX,
+                  aStartY,
+                  bStartX,
+                  bStartY,
+                )) ||
+              (canSepY &&
+                this.separatePairY(
+                  a,
+                  b,
+                  dy,
+                  absDy,
+                  reqY,
+                  needY,
+                  rectA,
+                  rectB,
+                  aStartX,
+                  aStartY,
+                  bStartX,
+                  bStartY,
+                ))
+            : (canSepY &&
+                this.separatePairY(
+                  a,
+                  b,
+                  dy,
+                  absDy,
+                  reqY,
+                  needY,
+                  rectA,
+                  rectB,
+                  aStartX,
+                  aStartY,
+                  bStartX,
+                  bStartY,
+                )) ||
+              (canSepX &&
+                this.separatePairX(
+                  a,
+                  b,
+                  dx,
+                  absDx,
+                  reqX,
+                  needX,
+                  rectA,
+                  rectB,
+                  aStartX,
+                  aStartY,
+                  bStartX,
+                  bStartY,
+                ));
 
           if (!resolved && partial.axis !== 0) {
             if (partial.axis === 1) {
@@ -3472,6 +3681,7 @@ export class DamageNumberPool {
       slot.slashElapsedMs = 0;
     }
     this.targetComboMap.clear();
+    this.relocatedThisFrame.fill(0);
     this.relocBackoffFrames.fill(0);
     this.corridorBackoffFrames.fill(0);
     this.clockMs = 0;

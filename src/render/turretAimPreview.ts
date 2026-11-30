@@ -16,6 +16,8 @@ export interface TurretAimPreviewInput {
   readonly roadLeft: number;
   readonly roadRight: number;
   readonly topEngageY: number;
+  /** Optional visual top clip plane (e.g. Boss HP bar bottom) that clips rendered geometry without shifting sim landing coordinates. */
+  readonly clipTopY?: number;
   readonly defenseLineY: number;
   readonly heatRatio: number;
   readonly spreadRad?: number;
@@ -740,13 +742,13 @@ function drawDelayedMortarPreview(
   const landY = clampedAimY;
   const blastR = clamp(finitePositiveOr(blastRadius, DEFAULT_BLAST_RADIUS), 14, 400);
 
-  // Clip centerlines against [minX+3, maxX-3] x [topEngageY+2, defenseLineY-5.5] so even +/-1.3px
-  // thick-line vertices stay strictly inside [minX, maxX] x [topEngageY, defenseLineY-4].
-  const clipMinX = minX + 3;
-  const clipMaxX = maxX - 3;
-  const clipMinY = minY + 2;
-  const clipMaxY = defenseLineY - 5.5;
-  const hasClipRect = clipMinX < clipMaxX && clipMinY < clipMaxY;
+  // Clip centerlines against [minX+3, maxX-3] x [max(minY, clipMinY)+2, defenseLineY-5.5] so even +/-1.3px
+  // thick-line vertices stay strictly inside [minX, maxX] x [clipMinY, defenseLineY-4] without shifting landY.
+  const localClipMinX = minX + 3;
+  const localClipMaxX = maxX - 3;
+  const localClipMinY = Math.max(minY, clipMinY) + 2;
+  const localClipMaxY = defenseLineY - 5.5;
+  const hasClipRect = localClipMinX < localClipMaxX && localClipMinY < localClipMaxY;
 
   const baseColor = overheated
     ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
@@ -767,10 +769,10 @@ function drawDelayedMortarPreview(
       2.6,
       UNIT_CIRCLE_24,
       2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
   }
 
@@ -786,10 +788,10 @@ function drawDelayedMortarPreview(
       landX - perimIn,
       landY,
       2.2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
     fillClippedThickLineStyled(
       g,
@@ -798,10 +800,10 @@ function drawDelayedMortarPreview(
       landX + perimOut,
       landY,
       2.2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
     fillClippedThickLineStyled(
       g,
@@ -810,10 +812,10 @@ function drawDelayedMortarPreview(
       landX,
       landY - perimIn,
       2.2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
     fillClippedThickLineStyled(
       g,
@@ -822,10 +824,10 @@ function drawDelayedMortarPreview(
       landX,
       landY + perimOut,
       2.2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
   }
 
@@ -856,10 +858,10 @@ function drawDelayedMortarPreview(
       landY + (dy / dist) * (blastR + 12),
       landX + (dx / dist) * (blastR + 22),
       landY + (dy / dist) * (blastR + 22),
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     )
   ) {
     fillThickLine(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, 2.0, baseColor, ringAlpha);
@@ -1846,7 +1848,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const prevClipMaxY = clipMaxY;
   clipMinX = minX;
   clipMaxX = maxX;
-  clipMinY = topEngageY;
+  clipMinY =
+    input.clipTopY !== undefined && Number.isFinite(input.clipTopY)
+      ? clamp(input.clipTopY, topEngageY, defenseLineY)
+      : topEngageY;
   clipMaxY = defenseLineY;
   try {
     switch (input.delivery) {
