@@ -420,6 +420,13 @@ interface SceneAccess {
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
   renderWorld: (alpha?: number) => void;
+  drawBossGroundLayer: (
+    g: unknown,
+    asher: Asher,
+    renderX: number,
+    renderY: number,
+    flashVisible: boolean,
+  ) => void;
   drawAsher: (
     g: unknown,
     asher: Asher,
@@ -3365,6 +3372,264 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       sHud.drawBossHudAndWarning(sHud.hudGfx);
       expect(scanSpy).toHaveBeenCalledTimes(4);
       expect(sHud.bossBarHpLabel.text).toBe('480 / 600  [破招僵直]');
+    });
+
+    it('7. [R26-5 P0] dims Ironspine/Warden eyes, cores, crown/hull, Veilcaster F1 visor, Boss shield arc, and escort bulwark ground aura in Flash-OFF with WCAG >= 3.0:1 and 6-level monotonicity', () => {
+      // 7A. Escort bulwark ground aura (isolated via drawBossGroundLayer): fill, ring, and 4 cardinal ticks
+      const auraFillAlphas: number[] = [];
+      const auraRingLums: number[] = [];
+      const auraTickLums: number[] = [];
+      const auraBoss = makeIronspineAsher({
+        id: 8601,
+        formIndex: 1,
+        escortAuraRadius: 105,
+        shield: 0,
+      });
+      for (const fi of FLASH_LEVELS) {
+        const s = attachSceneMocks(new AshtideScene(), true);
+        s.accessibility = makeFlashA11y(fi);
+        s.sim.ashers = [auraBoss];
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, auraBoss, 270, 260, fi > 0);
+        expect(s.worldGfx.strokePathCount).toBe(0);
+
+        const fillTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8);
+        const ringTris = s.worldGfx.ops.filter(
+          (o) => o.op === 'tri' && (o.color === 0x5ea3cc || o.color === 0x7dd3fc),
+        );
+        const tickRects = s.worldGfx.ops.filter((o) => o.op === 'rect');
+        expect(fillTris.length).toBe(22); // 24-gon convex fan = N - 2 tris
+        expect(ringTris.length).toBe(48); // 24 segments * 2 tris
+        expect(tickRects.length).toBe(4);
+        if (fi === 0) {
+          expect(fillTris[0]!.alpha).toBeCloseTo(0.04, 6);
+          expect(ringTris[0]!.color).toBe(0x5ea3cc);
+          expect(ringTris[0]!.alpha).toBeCloseTo(0.64, 6);
+          expect(tickRects[0]!.color).toBe(0x5ea3cc);
+          expect(tickRects[0]!.alpha).toBeCloseTo(0.66, 6);
+          expect(s.worldGfx.ops.some((o) => o.color === 0x7dd3fc || o.color === 0x93c5fd)).toBe(false);
+        } else {
+          expect(fillTris[0]!.alpha).toBeCloseTo(0.06, 6);
+          expect(ringTris[0]!.color).toBe(0x7dd3fc);
+          expect(tickRects[0]!.color).toBe(0x93c5fd);
+        }
+        expect(blendedContrastRatio(ringTris[0]!.color, ringTris[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(blendedContrastRatio(tickRects[0]!.color, tickRects[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        auraFillAlphas.push(fillTris[0]!.alpha);
+        auraRingLums.push(relativeLuminance(blendOverBg(ringTris[0]!.color, ringTris[0]!.alpha, BOSS_ASPHALT_HEX)));
+        auraTickLums.push(relativeLuminance(blendOverBg(tickRects[0]!.color, tickRects[0]!.alpha, BOSS_ASPHALT_HEX)));
+      }
+      for (let i = 1; i < FLASH_LEVELS.length; i += 1) {
+        expect(auraFillAlphas[i]!).toBeGreaterThanOrEqual(auraFillAlphas[i - 1]! - 1e-6);
+        expect(auraRingLums[i]!).toBeGreaterThanOrEqual(auraRingLums[i - 1]! - 1e-6);
+        expect(auraTickLums[i]!).toBeGreaterThanOrEqual(auraTickLums[i - 1]! - 1e-6);
+      }
+      expect(auraRingLums[5]!).toBeGreaterThan(auraRingLums[0]!);
+      expect(auraTickLums[5]!).toBeGreaterThan(auraTickLums[0]!);
+
+      // 7B. Per-feature Boss dimming across Ironspine F1/F2/F3, real generic Warden (kind: 'warden'), Veilcaster F1 visor, & shield arc
+      const bossCases: Array<{
+        label: string;
+        boss: Asher;
+        hasEyes: boolean;
+        hasCore: boolean;
+        isIronF1: boolean;
+        isVeilF1: boolean;
+      }> = [
+        {
+          label: 'Ironspine F1',
+          boss: makeIronspineAsher({ id: 8611, formIndex: 1, escortAuraRadius: 0, shield: 240, maxShield: 240 }),
+          hasEyes: true,
+          hasCore: false,
+          isIronF1: true,
+          isVeilF1: false,
+        },
+        {
+          label: 'Ironspine F2',
+          boss: makeIronspineAsher({ id: 8612, formIndex: 2, escortAuraRadius: 0, shield: 0, maxShield: 0 }),
+          hasEyes: true,
+          hasCore: true,
+          isIronF1: false,
+          isVeilF1: false,
+        },
+        {
+          label: 'Ironspine F3',
+          boss: makeIronspineAsher({ id: 8613, formIndex: 3, escortAuraRadius: 0, shield: 0, maxShield: 0 }),
+          hasEyes: true,
+          hasCore: true,
+          isIronF1: false,
+          isVeilF1: false,
+        },
+        {
+          label: 'Generic Warden',
+          boss: makeIronspineAsher({
+            id: 8614,
+            kind: 'warden',
+            tidebringerId: undefined,
+            formIndex: 1,
+            escortAuraRadius: 0,
+            shield: 0,
+            maxShield: 0,
+          }),
+          hasEyes: true,
+          hasCore: true,
+          isIronF1: false,
+          isVeilF1: false,
+        },
+        {
+          label: 'Veilcaster F1',
+          boss: makeVeilcasterAsher({
+            id: 8615,
+            formIndex: 1,
+            activeTetherCount: 0,
+            shieldTetherMaxLinks: 0,
+            shield: 0,
+            maxShield: 0,
+          }),
+          hasEyes: false,
+          hasCore: false,
+          isIronF1: false,
+          isVeilF1: true,
+        },
+      ];
+
+      for (const tc of bossCases) {
+        const eyeLums: number[] = [];
+        const hiLums: number[] = [];
+        const coreLums: number[] = [];
+        const visorLums: number[] = [];
+        const shieldRimLums: number[] = [];
+        for (const fi of FLASH_LEVELS) {
+          const s = attachSceneMocks(new AshtideScene(), true);
+          s.accessibility = makeFlashA11y(fi);
+          s.sim.ashers = [tc.boss];
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, tc.boss, 270, 260, 1, 'elite', true);
+          expect(s.worldGfx.strokePathCount, `${tc.label} fi=${fi} zero strokePath`).toBe(0);
+
+          if (fi === 0) {
+            expect(
+              s.worldGfx.ops.some(
+                (o) =>
+                  o.color === 0xfde047 ||
+                  o.color === 0x7dd3fc ||
+                  o.color === 0xffffff ||
+                  o.color === 0xfef08a ||
+                  o.color === 0xfbbf24 ||
+                  o.color === 0xe0f2fe,
+              ),
+              `${tc.label} Flash-OFF bright leak`,
+            ).toBe(false);
+          }
+
+          if (tc.hasEyes) {
+            const expectedEyeColor = fi > 0 ? (tc.isIronF1 ? 0x7dd3fc : 0xfde047) : (tc.isIronF1 ? 0x5ea3cc : 0xd99226);
+            // Eye disks are 6-seg poly fans below cy=260 (4 tris each * 2 eyes = exact 8 tris, unmasked by hullStroke at y=260)
+            const eyeDiskTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedEyeColor && o.alpha === 1 && o.y !== undefined && o.y > 260,
+            );
+            expect(eyeDiskTris.length, `${tc.label} fi=${fi} eye disks`).toBe(8);
+            // Eye specular highlights are 2 square fillRects at alpha=1 near cy + r * 0.45 (well below top hull / overhead bars)
+            const eyeHiRects = s.worldGfx.ops.filter(
+              (o) => o.op === 'rect' && o.alpha === 1 && o.y !== undefined && o.y > 260,
+            );
+            expect(eyeHiRects.length, `${tc.label} fi=${fi} eye highlight rects`).toBe(2);
+            const eyeLum = relativeLuminance(blendOverBg(expectedEyeColor, 1, BOSS_ASPHALT_HEX));
+            const hiOp = eyeHiRects[0]!;
+            const hiLum = relativeLuminance(blendOverBg(hiOp.color, hiOp.alpha, BOSS_ASPHALT_HEX));
+            expect(blendedContrastRatio(expectedEyeColor, 1, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            expect(blendedContrastRatio(hiOp.color, hiOp.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            // Highlight MUST never be darker than the eye disk underneath it across 0%..100%
+            expect(hiLum, `${tc.label} fi=${fi} highlight >= eye disk`).toBeGreaterThanOrEqual(eyeLum - 1e-6);
+            if (fi === 0) {
+              expect(hiOp.color, `${tc.label} fi=0 highlight === steadyEyeColor`).toBe(expectedEyeColor);
+            } else if (fi === 1.0) {
+              expect(hiOp.color).toBe(0xffffff);
+            }
+            eyeLums.push(eyeLum);
+            hiLums.push(hiLum);
+          }
+
+          if (tc.hasCore) {
+            const expectedCoreColor = fi > 0 ? 0xfef08a : 0xd99226;
+            const coreTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedCoreColor && Math.abs(o.alpha - 0.95) < 1e-4,
+            );
+            expect(coreTris.length, `${tc.label} fi=${fi} inner core`).toBe(6); // 8-gon convex fan = N - 2 tris
+            expect(blendedContrastRatio(expectedCoreColor, 0.95, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            coreLums.push(relativeLuminance(blendOverBg(expectedCoreColor, 0.95, BOSS_ASPHALT_HEX)));
+          }
+
+          if (tc.isIronF1) {
+            const expectedRim = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+            // Ironspine F1 hullStroke emits exact 11 fan tris anchored at y=260; crownStroke emits 3 closed 3-edge spikes * 2 tris = 18 tris
+            const hullTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedRim && o.alpha === 1 && o.y === 260,
+            );
+            expect(hullTris.length, `${tc.label} fi=${fi} hullStroke`).toBe(11);
+            expect(blendedContrastRatio(expectedRim, 1, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            const crownTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedRim && Math.abs(o.alpha - 0.85) < 1e-4,
+            );
+            expect(crownTris.length, `${tc.label} fi=${fi} crownStroke`).toBe(18);
+            expect(blendedContrastRatio(expectedRim, 0.85, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            const expectedShieldAlpha = fi > 0 ? 0.96 : 0.92;
+            const shieldRimTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedRim && Math.abs(o.alpha - expectedShieldAlpha) < 1e-4,
+            );
+            expect(shieldRimTris.length, `${tc.label} fi=${fi} Boss shield rim`).toBe(20); // 10-seg arc * 2 tris
+            expect(blendedContrastRatio(expectedRim, expectedShieldAlpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            shieldRimLums.push(relativeLuminance(blendOverBg(expectedRim, expectedShieldAlpha, BOSS_ASPHALT_HEX)));
+            const shieldGlowTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - (fi > 0 ? 0.3 : 0.22)) < 1e-4,
+            );
+            expect(shieldGlowTris.length, `${tc.label} fi=${fi} Boss shield glow`).toBe(20);
+          }
+
+          if (tc.isVeilF1) {
+            const expectedVisorColor = fi > 0 ? 0xe0f2fe : 0x5ea3cc;
+            const visorTris = s.worldGfx.ops.filter(
+              (o) => o.op === 'tri' && o.color === expectedVisorColor && Math.abs(o.alpha - 0.98) < 1e-4,
+            );
+            expect(visorTris.length, `${tc.label} fi=${fi} visor`).toBe(4); // 2 slanted visor quads * 2 tris
+            expect(blendedContrastRatio(expectedVisorColor, 0.98, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            visorLums.push(relativeLuminance(blendOverBg(expectedVisorColor, 0.98, BOSS_ASPHALT_HEX)));
+          }
+        }
+
+        const assertMonotonic = (vals: number[], name: string) => {
+          if (vals.length === 0) return;
+          for (let i = 1; i < vals.length; i += 1) {
+            expect(vals[i]!, `${tc.label} ${name} step ${i}`).toBeGreaterThanOrEqual(vals[i - 1]! - 1e-6);
+          }
+          expect(vals[vals.length - 1]!, `${tc.label} ${name} 100% > 0%`).toBeGreaterThan(vals[0]!);
+        };
+        assertMonotonic(eyeLums, 'eye');
+        for (let i = 1; i < hiLums.length; i += 1) {
+          expect(hiLums[i]!, `${tc.label} eyeHighlight strict step ${i}`).toBeGreaterThan(hiLums[i - 1]!);
+        }
+        assertMonotonic(coreLums, 'innerCore');
+        assertMonotonic(visorLums, 'visor');
+        assertMonotonic(shieldRimLums, 'shieldRim');
+      }
+
+      // 7C. Non-Boss shielded unit non-regression: keeps 0x7dd3fc @ 0.96 & 0x38bdf8 @ 0.30 in Flash-OFF
+      const sNonBoss = attachSceneMocks(new AshtideScene(), true);
+      sNonBoss.accessibility = makeFlashA11y(0);
+      const shieldedGrunt: Asher = {
+        ...makeTetheredHusk(8699, 99999, 270, 320),
+        shield: 50,
+        maxShield: 50,
+      };
+      sNonBoss.sim.ashers = [shieldedGrunt];
+      sNonBoss.worldGfx.clear();
+      sNonBoss.drawAsher(sNonBoss.worldGfx, shieldedGrunt, 270, 320, 1, 'standard', true);
+      expect(
+        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x7dd3fc && Math.abs(o.alpha - 0.96) < 1e-4).length,
+      ).toBe(12); // 6-seg arc * 2 tris
+      expect(
+        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - 0.3) < 1e-4).length,
+      ).toBe(12);
     });
   });
 });
