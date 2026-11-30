@@ -1,5 +1,5 @@
 /// <reference path="./node-env.d.ts" />
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TurretId } from '../../src/data/types.ts';
@@ -13,6 +13,7 @@ import {
   runDeterminismVerification,
   runPlaytest,
 } from './runner.ts';
+import { evaluatePolicyPairGate } from './stats.ts';
 import type {
   BotPolicyName,
   ChromeFramePace,
@@ -29,6 +30,11 @@ export interface ParsedCliArgs {
   readonly mode: PlaytestMode;
   readonly policy: BotPolicyName;
   readonly noHitstop?: boolean;
+  readonly unlockAllCards: boolean;
+  readonly comparePair?: {
+    readonly dumbPath: string;
+    readonly tacticalPath: string;
+  };
   readonly allowTimeout: boolean;
   readonly maxFrames?: number;
   readonly warmupFrames?: number;
@@ -70,6 +76,8 @@ function printUsage(): void {
       '  --policy=<tactical|dumb>       Bot policy: tactical (Redline/card-aware) or dumb (nearest/no-shift/slot-0) (default: tactical)',
       '  --no-hitstop                   Append &nohitstop=1 in stress mode (default: on in stress, off in normal)',
       '  --hitstop                      Keep hitstop enabled in stress mode (overrides stress default)',
+      '  --unlock-all-cards             Unlock all 20 meta cards in seeded save (default: starter 16/20 pool)',
+      '  --compare-pair <dumb> <tact>   Evaluate cross-policy pair gate between two saved JSON reports',
       '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',
       `  --max-frames=<int>             Max measured frames (default: ${DEFAULT_NORMAL_MAX_FRAMES} normal, ${DEFAULT_STRESS_MAX_FRAMES} stress)`,
       `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
@@ -147,6 +155,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let mode: PlaytestMode = 'normal';
   let policy: BotPolicyName = 'tactical';
   let noHitstop: boolean | undefined;
+  let unlockAllCards = false;
+  let comparePair: { readonly dumbPath: string; readonly tacticalPath: string } | undefined;
   let allowTimeout = false;
   let maxFrames: number | undefined;
   let warmupFrames: number | undefined;
@@ -182,6 +192,30 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
     if (arg === '--allow-timeout') {
       allowTimeout = true;
+      continue;
+    }
+    if (arg === '--unlock-all-cards') {
+      unlockAllCards = true;
+      continue;
+    }
+    if (arg === '--compare-pair') {
+      const dumbArg = argv[i + 1];
+      const tactArg = argv[i + 2];
+      if (
+        dumbArg === undefined ||
+        tactArg === undefined ||
+        dumbArg.trim().length === 0 ||
+        tactArg.trim().length === 0 ||
+        dumbArg.startsWith('--') ||
+        tactArg.startsWith('--')
+      ) {
+        throw new Error('Missing two file paths for --compare-pair <dumb.json> <tactical.json>');
+      }
+      comparePair = {
+        dumbPath: dumbArg.trim(),
+        tacticalPath: tactArg.trim(),
+      };
+      i += 2;
       continue;
     }
 
@@ -295,6 +329,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     mode,
     policy,
     ...(noHitstop !== undefined ? { noHitstop } : {}),
+    unlockAllCards,
+    ...(comparePair !== undefined ? { comparePair } : {}),
     allowTimeout,
     ...(maxFrames !== undefined ? { maxFrames } : {}),
     ...(warmupFrames !== undefined ? { warmupFrames } : {}),
@@ -427,12 +463,33 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (args.comparePair !== undefined) {
+    const dumbReport = JSON.parse(
+      readFileSync(resolve(args.comparePair.dumbPath), 'utf8'),
+    ) as PlaytestRunReport;
+    const tacticalReport = JSON.parse(
+      readFileSync(resolve(args.comparePair.tacticalPath), 'utf8'),
+    ) as PlaytestRunReport;
+    const pairEval = evaluatePolicyPairGate(dumbReport, tacticalReport);
+    console.log(
+      `[PolicyPairGate] turret=${tacticalReport.gameplay.turretId} passed=${String(pairEval.passed)} tacticalTier0Ratio=${(pairEval.tacticalTier0Ratio * 100).toFixed(1)}% alarms=${pairEval.alarms.length}`,
+    );
+    for (let i = 0; i < pairEval.alarms.length; i += 1) {
+      console.error(`  ${pairEval.alarms[i]!.message}`);
+    }
+    if (!pairEval.passed) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
   const runOptions: Partial<PlaytestRunOptions> = {
     turret: args.turret,
     seed: args.seed,
     mode: args.mode,
     policy: args.policy,
     ...(args.noHitstop !== undefined ? { noHitstop: args.noHitstop } : {}),
+    ...(args.unlockAllCards ? { unlockAllCards: true } : {}),
     ticksPerFrame: args.ticksPerFrame,
     viewportWidth: args.viewportWidth,
     viewportHeight: args.viewportHeight,

@@ -227,6 +227,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let outcome = cfg.mode === 'stress' ? 'stress_complete' : 'timeout';
   let endPhaseSettleFrames = 0;
   let pausedForScreenshot = null;
+  let warmupPausedDone = false;
 
   let lastPhase = 'combat';
   let lastTide = 1;
@@ -321,10 +322,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   // Long-task observer gated against finish / screenshot pauses / warmup, split into Boot vs Combat
+  // [R25-3.3] Filter per-entry via overlapsScreenshotPause(startTime) instead of dropping the whole
+  // callback when pausedForScreenshot !== null, so pre-pause combat longtasks are never lost.
   try {
     if (typeof PerformanceObserver === 'function') {
       const observer = new PerformanceObserver((list) => {
-        if (finished || pausedForScreenshot !== null) {
+        if (finished) {
           return;
         }
         const entries = list.getEntries();
@@ -955,6 +958,24 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
+    // [R25-3.1] Deterministic warmup->measured boundary pause so host can collect post-warmup
+    // post-GC retained heap cleanly while rAF is paused (zero GC bleed into measured frames).
+    if (cfg.warmupFrames > 0 && !warmupPausedDone && renderedFrames === cfg.warmupFrames) {
+      warmupPausedDone = true;
+      pausedForScreenshot = 'warmup-complete';
+      const pauseNow = realPerfNow();
+      screenshotPauseStartMs = pauseNow;
+      screenshotPauseWindows.push({ start: pauseNow, end: null });
+      notifyHost({
+        type: 'warmup-complete',
+        frame: renderedFrames,
+        tick: t.tick,
+        tide: t.tide,
+        phase: t.phase,
+      });
+      return;
+    }
+
     // Mid-run screenshot moments (skip during warmup)
     if (!isWarmupFrame && cfg.screenshotsEnabled && pausedForScreenshot === null) {
       const hasMidRoadCombat =
@@ -1202,7 +1223,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
     if (!wasFinished && screenshotPauseStartMs !== null) {
-      totalScreenshotPauseMs += Math.max(0, resumeNow - screenshotPauseStartMs);
+      // Only subtract pauses that occurred AFTER measurement started (exclude warmup-complete pause)
+      if (measuredStartWallMs !== null) {
+        totalScreenshotPauseMs += Math.max(0, resumeNow - screenshotPauseStartMs);
+      }
       screenshotPauseStartMs = null;
     }
     pausedForScreenshot = null;
