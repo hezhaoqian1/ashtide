@@ -59,6 +59,14 @@ interface BridgeScreenshotMessage {
   readonly phase: string;
 }
 
+interface BridgeWarmupCompleteMessage {
+  readonly type: 'warmup-complete';
+  readonly frame: number;
+  readonly tick: number;
+  readonly tide: number;
+  readonly phase: string;
+}
+
 interface BridgeDoneMessage {
   readonly type: 'done';
   readonly outcome: string;
@@ -80,6 +88,7 @@ interface BridgeProgressMessage {
 type BridgeMessage =
   | BridgeBootedMessage
   | BridgeScreenshotMessage
+  | BridgeWarmupCompleteMessage
   | BridgeDoneMessage
   | BridgeProgressMessage;
 
@@ -135,43 +144,85 @@ export function buildPlaytestUrl(
   return `${baseUrl}/?${params.toString()}`;
 }
 
-function readGitMetadata(
-  projectRoot: string,
-): { readonly gitCommit: string | null; readonly gitDirty: boolean | null } {
-  let gitCommit: string | null = null;
-  let gitDirty: boolean | null = null;
+export interface GitProvenanceMetadata {
+  readonly gitCommit: string | null;
+  readonly gitDirty: boolean | null;
+  readonly gameTreeHash: string | null;
+  readonly gameDirty: boolean | null;
+  readonly qaHarnessTreeHash: string | null;
+  readonly qaHarnessDirty: boolean | null;
+}
+
+function runGitCapture(projectRoot: string, args: readonly string[]): string | null {
   try {
-    const rev = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+    const res = spawnSync('git', args, {
       cwd: projectRoot,
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5_000,
     });
-    if (rev.status === 0 && typeof rev.stdout === 'string') {
-      const trimmed = rev.stdout.trim();
-      gitCommit = trimmed.length > 0 ? trimmed : null;
+    if (res.status === 0 && typeof res.stdout === 'string') {
+      return res.stdout.trim();
     }
   } catch {
-    gitCommit = null;
+    // Ignore git subprocess errors
   }
-  try {
-    const st = spawnSync(
-      'git',
-      ['status', '--porcelain', '--', 'src/', 'index.html', 'vite.config.ts'],
-      {
-        cwd: projectRoot,
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 5_000,
-      },
-    );
-    if (st.status === 0 && typeof st.stdout === 'string') {
-      gitDirty = st.stdout.trim().length > 0;
-    }
-  } catch {
-    gitDirty = null;
-  }
-  return { gitCommit, gitDirty };
+  return null;
+}
+
+/**
+ * [C3-1] Separates game-code provenance (`gameTreeHash` / `gameDirty`) from QA harness provenance
+ * (`qaHarnessTreeHash` / `qaHarnessDirty`) so QA-only commits never make identical `src/` builds
+ * appear to be different game commits.
+ */
+export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
+  const rev = runGitCapture(projectRoot, ['rev-parse', '--short', 'HEAD']);
+  const gitCommit = rev !== null && rev.length > 0 ? rev : null;
+
+  const srcTree = runGitCapture(projectRoot, ['rev-parse', '--short=12', 'HEAD:src']);
+  const idxBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:index.html']);
+  const pkgBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:package.json']);
+  const viteBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:vite.config.ts']);
+  const gameHashParts = [srcTree, idxBlob, pkgBlob, viteBlob].filter(
+    (part): part is string => part !== null && part.length > 0,
+  );
+  const gameTreeHash = gameHashParts.length > 0 ? gameHashParts.join('-') : null;
+
+  const qaTree = runGitCapture(projectRoot, ['rev-parse', '--short=12', 'HEAD:tools/playtest']);
+  const qaHarnessTreeHash = qaTree !== null && qaTree.length > 0 ? qaTree : null;
+
+  const gameStatus = runGitCapture(projectRoot, [
+    'status',
+    '--porcelain',
+    '--',
+    'src/',
+    'index.html',
+    'package.json',
+    'vite.config.ts',
+  ]);
+  const gameDirty = gameStatus !== null ? gameStatus.length > 0 : null;
+
+  const qaStatus = runGitCapture(projectRoot, [
+    'status',
+    '--porcelain',
+    '--',
+    'tools/playtest/',
+  ]);
+  const qaHarnessDirty = qaStatus !== null ? qaStatus.length > 0 : null;
+
+  const gitDirty =
+    gameDirty === null && qaHarnessDirty === null
+      ? null
+      : Boolean(gameDirty || qaHarnessDirty);
+
+  return {
+    gitCommit,
+    gitDirty,
+    gameTreeHash,
+    gameDirty,
+    qaHarnessTreeHash,
+    qaHarnessDirty,
+  };
 }
 
 function formatRemoteArg(arg: RuntimeRemoteArg): string {
@@ -295,6 +346,15 @@ function parseBridgeMessage(rawPayload: unknown): BridgeMessage | null {
         phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
       };
     }
+    if (parsed['type'] === 'warmup-complete') {
+      return {
+        type: 'warmup-complete',
+        frame: typeof parsed['frame'] === 'number' ? parsed['frame'] : 0,
+        tick: typeof parsed['tick'] === 'number' ? parsed['tick'] : 0,
+        tide: typeof parsed['tide'] === 'number' ? parsed['tide'] : 0,
+        phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
+      };
+    }
     if (parsed['type'] === 'done') {
       return {
         type: 'done',
@@ -354,6 +414,16 @@ async function readCdpHeapMetricsMb(
   }
 }
 
+async function collectPostGcHeapMb(cdp: CdpClient): Promise<number | null> {
+  try {
+    await cdp.send('HeapProfiler.collectGarbage', undefined, 5_000);
+  } catch {
+    // Ignore if HeapProfiler domain is unavailable
+  }
+  const metrics = await readCdpHeapMetricsMb(cdp);
+  return metrics.usedMb;
+}
+
 async function readChromeVersion(cdp: CdpClient): Promise<string | null> {
   try {
     const res = await cdp.send<{ readonly product?: string; readonly userAgent?: string }>(
@@ -392,7 +462,9 @@ async function executeIsolatedChromeRun(
   }
   const chromePath = resolveChromePath(options.chromePath);
   const url = buildPlaytestUrl(baseUrl, options.mode, options.seed, options.noHitstop);
-  const metaSeed = buildPlaytestMetaStoragePayload(options.turret);
+  const metaSeed = buildPlaytestMetaStoragePayload(options.turret, {
+    ...(options.unlockAllCards !== undefined ? { unlockAllCards: options.unlockAllCards } : {}),
+  });
   const screenshotsEnabled =
     typeof options.screenshotDir === 'string' && options.screenshotDir.trim().length > 0;
   const screenshotDir = screenshotsEnabled ? resolve(options.screenshotDir!) : undefined;
@@ -471,6 +543,7 @@ async function executeIsolatedChromeRun(
 
     let screenshotQueue: Promise<void> = Promise.resolve();
     let heapSampleQueue: Promise<void> = Promise.resolve();
+    let cdpPostGcStartMb: number | null = null;
     const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
@@ -538,6 +611,24 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'booted') {
+          return;
+        }
+
+        if (msg.type === 'warmup-complete') {
+          // [R25-3.1] Collect deterministic post-warmup post-GC retained heap while rAF is paused,
+          // guaranteeing zero GC bleed into measured frames and reproducible gcStart baselines.
+          screenshotQueue = screenshotQueue.then(async () => {
+            if (settled) {
+              return;
+            }
+            cdpPostGcStartMb = await collectPostGcHeapMb(cdp);
+            if (!settled) {
+              await cdp.evaluate('window.__playtestResume()');
+            }
+          });
+          screenshotQueue.catch((err) => {
+            finishErr(err instanceof Error ? err : new Error(String(err)));
+          });
           return;
         }
 
@@ -659,6 +750,11 @@ async function executeIsolatedChromeRun(
         });
       }
     }
+    const cdpPostGcEndMb = await collectPostGcHeapMb(cdp);
+    const cdpRetainedDeltaMb =
+      cdpPostGcStartMb !== null && cdpPostGcEndMb !== null
+        ? roundMetric(cdpPostGcEndMb - cdpPostGcStartMb, 2)
+        : null;
 
     const rafStats = computePercentiles(rawResult.rafDtMs);
     const workStats = computePercentiles(rawResult.frameWorkMs);
@@ -683,10 +779,19 @@ async function executeIsolatedChromeRun(
     }
 
     const wallDurationMs = roundMetric(rawResult.wallDurationMs, 2);
+    const combatWallDurationMs = roundMetric(rawResult.combatWallDurationMs ?? rawResult.wallDurationMs, 2);
     const screenshotPauseMs = roundMetric(rawResult.screenshotPauseMs ?? 0, 2);
     const measuredFrames = rawResult.measuredFrames ?? rawResult.renderedFrames;
+    const hitstopFrozenFrames = rawResult.hitstopFrozenFrames ?? 0;
+    const hitstopFrozenFrameRatio =
+      measuredFrames > 0 ? roundMetric(hitstopFrozenFrames / measuredFrames, 4) : 0;
     const effectiveFps =
       wallDurationMs > 0 ? roundMetric((measuredFrames * 1000) / wallDurationMs, 2) : 0;
+    const combatFrames = rawResult.combatFrames ?? 0;
+    const combatEffectiveFps =
+      combatWallDurationMs > 0
+        ? roundMetric(((combatFrames > 0 ? combatFrames : measuredFrames) * 1000) / combatWallDurationMs, 2)
+        : 0;
 
     let heapPeakMb: number | null = null;
     for (let i = 0; i < rawResult.heapSamplesMb.length; i += 1) {
@@ -696,17 +801,16 @@ async function executeIsolatedChromeRun(
       }
     }
 
+    // [C3-2] Only use cdpHeapTimeline for regression summary when it has >= 5 samples;
+    // otherwise fall back to synchronous 60-frame performance.memory samples (still gated by >=5 & >=2000f).
     const heapSummary = computeHeapSummary(
-      cdpHeapTimeline.length >= 2
+      cdpHeapTimeline.length >= 5
         ? cdpHeapTimeline
-        : rawResult.heapSamplesMb.length >= 2
+        : rawResult.heapSamplesMb.length > 0
           ? rawResult.heapSamplesMb
-          : cdpHeapTimeline.length > 0
-            ? cdpHeapTimeline
-            : rawResult.heapSamplesMb,
+          : cdpHeapTimeline,
     );
 
-    const combatFrames = rawResult.combatFrames ?? 0;
     const redlineFrames = rawResult.redlineFrames ?? 0;
     const overheatedFrames = rawResult.overheatedFrames ?? 0;
     const redlineFrameRatio = combatFrames > 0 ? roundMetric(redlineFrames / combatFrames, 4) : 0;
@@ -766,6 +870,11 @@ async function executeIsolatedChromeRun(
       environment: {
         gitCommit: gitMeta.gitCommit,
         gitDirty: gitMeta.gitDirty,
+        gameTreeHash: gitMeta.gameTreeHash,
+        gameDirty: gitMeta.gameDirty,
+        qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
+        qaHarnessDirty: gitMeta.qaHarnessDirty,
+        screenshotsEnabled: screenshotDir !== undefined,
         pace: options.pace,
         policy: options.policy,
         policyVersion,
@@ -791,10 +900,14 @@ async function executeIsolatedChromeRun(
       difficultyGate: evaluateDifficultyGate(gameplay, options.mode),
       performance: {
         wallDurationMs,
+        combatWallDurationMs,
         screenshotPauseMs,
         warmupFrames: rawResult.warmupFrames ?? 0,
         measuredFrames,
+        hitstopFrozenFrames,
+        hitstopFrozenFrameRatio,
         effectiveFps,
+        combatEffectiveFps,
         rafDtMs: rafStats,
         frameWorkMs: workStats,
         combatRafDtMs: combatRafStats,
@@ -811,6 +924,9 @@ async function executeIsolatedChromeRun(
         heapPeakMb,
         cdpJsHeapUsedMb: cdpHeap.usedMb,
         cdpJsHeapTotalMb: cdpHeap.totalMb,
+        cdpPostGcStartMb,
+        cdpPostGcEndMb,
+        cdpRetainedDeltaMb,
         cdpHeapTimeline,
         heapSummary,
       },
@@ -889,7 +1005,10 @@ export function normalizeRunOptions(
     seed: (partial.seed ?? 20261129) >>> 0,
     mode,
     policy,
-    noHitstop: partial.noHitstop ?? false,
+    // [C3-3] Default stress runs to noHitstop=true so measured stress frames are 100% active sim load
+    // instead of ~12% zero-sim hitstop-frozen frames. Allow explicit noHitstop=false override.
+    noHitstop: partial.noHitstop ?? mode === 'stress',
+    ...(partial.unlockAllCards !== undefined ? { unlockAllCards: partial.unlockAllCards } : {}),
     maxFrames:
       partial.maxFrames !== undefined &&
       Number.isInteger(partial.maxFrames) &&

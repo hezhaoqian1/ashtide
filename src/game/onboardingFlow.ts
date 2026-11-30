@@ -232,22 +232,33 @@ export class OnboardingFlowController {
     this.confirmRemainingMs = durationMs;
   }
 
-  private completeAimStepInternal(): number {
+  private clearConfirmToast(): void {
+    this.confirmText = '';
+    this.confirmDurationMs = 0;
+    this.confirmRemainingMs = 0;
+  }
+
+  private completeAimStepInternal(fromTimeout = false): number {
     if (this.aimed) {
       return 0;
     }
     let deltaMask = PATCH_BIT_AIMED;
     this.aimed = true;
     this.stepElapsedMs = 0;
-    this.stepCompletedCue = true;
 
     const justCompletedAll = this.shiftedThrottle && this.pickedCard && !this.completed;
     if (justCompletedAll) {
       this.completed = true;
       deltaMask |= PATCH_BIT_COMPLETED;
-      this.setConfirmToast(CONFIRM_DONE_TEXT, ONBOARDING_CONFIRM_DONE_MS);
-    } else {
-      this.setConfirmToast(CONFIRM_AIM_TEXT, ONBOARDING_CONFIRM_STEP_MS);
+    }
+
+    if (!fromTimeout) {
+      this.stepCompletedCue = true;
+      if (justCompletedAll) {
+        this.setConfirmToast(CONFIRM_DONE_TEXT, ONBOARDING_CONFIRM_DONE_MS);
+      } else {
+        this.setConfirmToast(CONFIRM_AIM_TEXT, ONBOARDING_CONFIRM_STEP_MS);
+      }
     }
 
     this.currentStep = this.resolveCurrentStep();
@@ -255,7 +266,7 @@ export class OnboardingFlowController {
     return deltaMask;
   }
 
-  private completeThrottleStepInternal(): number {
+  private completeThrottleStepInternal(fromTimeout = false): number {
     if (this.shiftedThrottle) {
       return 0;
     }
@@ -264,15 +275,21 @@ export class OnboardingFlowController {
 
     if (this.currentStep === 'throttle_redline') {
       this.stepElapsedMs = 0;
-      this.stepCompletedCue = true;
       const justCompletedAll = this.aimed && this.pickedCard && !this.completed;
       if (justCompletedAll) {
         this.completed = true;
         deltaMask |= PATCH_BIT_COMPLETED;
-        this.setConfirmToast(CONFIRM_DONE_TEXT, ONBOARDING_CONFIRM_DONE_MS);
-      } else {
-        this.setConfirmToast(CONFIRM_THROTTLE_TEXT, ONBOARDING_CONFIRM_STEP_MS);
       }
+
+      if (!fromTimeout) {
+        this.stepCompletedCue = true;
+        if (justCompletedAll) {
+          this.setConfirmToast(CONFIRM_DONE_TEXT, ONBOARDING_CONFIRM_DONE_MS);
+        } else {
+          this.setConfirmToast(CONFIRM_THROTTLE_TEXT, ONBOARDING_CONFIRM_STEP_MS);
+        }
+      }
+
       this.currentStep = this.resolveCurrentStep();
     }
 
@@ -378,17 +395,17 @@ export class OnboardingFlowController {
       if (phase === 'combat') {
         this.stepElapsedMs += safeDt;
         if (this.stepElapsedMs >= ONBOARDING_AIM_TIMEOUT_MS) {
-          return this.completeAimStepInternal() !== 0;
+          return this.completeAimStepInternal(true) !== 0;
         }
       }
       return false;
     }
 
     if (this.currentStep === 'throttle_redline') {
-      if (isLiveGameplayPhase(phase)) {
+      if (phase === 'combat') {
         this.stepElapsedMs += safeDt;
         if (this.stepElapsedMs >= ONBOARDING_THROTTLE_TIMEOUT_MS) {
-          return this.completeThrottleStepInternal() !== 0;
+          return this.completeThrottleStepInternal(true) !== 0;
         }
       }
       return false;
@@ -514,9 +531,7 @@ export class OnboardingFlowController {
     this.aimMoveAccumPx = 0;
     this.hasLandedHit = false;
     this.stepElapsedMs = 0;
-    this.confirmText = '';
-    this.confirmDurationMs = 0;
-    this.confirmRemainingMs = 0;
+    this.clearConfirmToast();
     this.currentStep = this.resolveCurrentStep();
   }
 

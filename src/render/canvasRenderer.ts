@@ -64,6 +64,32 @@ const MUTED_PROJ_OVERPEN = '#8AB8CE';
 const MUTED_BOOMERANG_FILL = '#AAB2BE';
 const MUTED_OVERPEN_TRAIL = '#8FA8BE';
 const MUTED_HIT_SPARK = '#D99226';
+const MUTED_ASH_RING_OUTER = '#B5A692';
+
+const CRIT_BADGE_FONT =
+  '800 11px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
+const DAMAGE_NUMBER_FONT_FAMILY =
+  '"Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif';
+const DAMAGE_FONT_CACHE_700 = new Map<number, string>();
+const DAMAGE_FONT_CACHE_800 = new Map<number, string>();
+const DAMAGE_FONT_CACHE_900 = new Map<number, string>();
+
+function getDamageNumberFont(weight: 700 | 800 | 900, fontSizePx: number): string {
+  const cache =
+    weight === 700
+      ? DAMAGE_FONT_CACHE_700
+      : weight === 800
+        ? DAMAGE_FONT_CACHE_800
+        : DAMAGE_FONT_CACHE_900;
+  let cached = cache.get(fontSizePx);
+  if (cached === undefined) {
+    cached = `${weight} ${fontSizePx}px ${DAMAGE_NUMBER_FONT_FAMILY}`;
+    if (cache.size < 64) {
+      cache.set(fontSizePx, cached);
+    }
+  }
+  return cached;
+}
 
 const HEX_DIGITS = '0123456789ABCDEF';
 
@@ -119,6 +145,7 @@ interface FlashPaletteCache {
   sparkCrit: string;
   sparkEmber: string;
   sparkArmored: string;
+  ashRingOuter: string;
 }
 
 const FLASH_PALETTE_CACHE: FlashPaletteCache = {
@@ -132,6 +159,7 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   sparkCrit: PALETTE.damageNumber.crit,
   sparkEmber: PALETTE.projectile.ember,
   sparkArmored: PALETTE.damageNumber.armored,
+  ashRingOuter: PALETTE.feedback.ashRingOuter,
 };
 
 function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
@@ -149,6 +177,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkCrit = MUTED_HIT_SPARK;
     FLASH_PALETTE_CACHE.sparkEmber = MUTED_HIT_SPARK;
     FLASH_PALETTE_CACHE.sparkArmored = MUTED_HIT_SPARK;
+    FLASH_PALETTE_CACHE.ashRingOuter = MUTED_ASH_RING_OUTER;
   } else if (flashIntensity >= 1) {
     FLASH_PALETTE_CACHE.projCore = PALETTE.projectile.core;
     FLASH_PALETTE_CACHE.projCrit = PALETTE.damageNumber.crit;
@@ -159,6 +188,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkCrit = PALETTE.damageNumber.crit;
     FLASH_PALETTE_CACHE.sparkEmber = PALETTE.projectile.ember;
     FLASH_PALETTE_CACHE.sparkArmored = PALETTE.damageNumber.armored;
+    FLASH_PALETTE_CACHE.ashRingOuter = PALETTE.feedback.ashRingOuter;
   } else {
     FLASH_PALETTE_CACHE.projCore = lerpHexRgb(212, 165, 106, 255, 247, 230, flashIntensity);
     FLASH_PALETTE_CACHE.projCrit = lerpHexRgb(217, 178, 84, 255, 245, 192, flashIntensity);
@@ -169,8 +199,26 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkCrit = lerpHexRgb(217, 146, 38, 255, 245, 192, flashIntensity);
     FLASH_PALETTE_CACHE.sparkEmber = lerpHexRgb(217, 146, 38, 242, 166, 73, flashIntensity);
     FLASH_PALETTE_CACHE.sparkArmored = lerpHexRgb(217, 146, 38, 159, 176, 194, flashIntensity);
+    FLASH_PALETTE_CACHE.ashRingOuter = lerpHexRgb(181, 166, 146, 217, 203, 181, flashIntensity);
   }
   return FLASH_PALETTE_CACHE;
+}
+
+function resolveAshRingOuterColor(
+  rawColor: string,
+  flashIntensity: number,
+  colors: FlashPaletteCache,
+): string {
+  if (flashIntensity <= 0) {
+    return MUTED_ASH_RING_OUTER;
+  }
+  if (flashIntensity >= 1) {
+    return rawColor;
+  }
+  if (rawColor === PALETTE.feedback.ashRingOuter) {
+    return colors.ashRingOuter;
+  }
+  return lerpCustomHexFromRgb(181, 166, 146, rawColor, flashIntensity);
 }
 
 function resolveHitSparkColor(
@@ -256,6 +304,22 @@ function traceRoundedRect(
   ctx.lineTo(x, y + radius);
   ctx.quadraticCurveTo(x, y, x + radius, y);
   ctx.closePath();
+}
+
+function strokeRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.stroke();
 }
 
 function resolveHeatColor(heatRatio: number, overheated: boolean): string {
@@ -440,8 +504,8 @@ function drawRoadEnvironment(
   }
   ctx.setLineDash(EMPTY_DASH);
 
-  // Fortified defense threshold line near turret
-  ctx.globalAlpha = 0.3;
+  // Fortified defense threshold line near turret (WCAG 1.4.11: #D9CBB5 @ 0.52 over #25282D -> 3.61:1 >= 3.0:1)
+  ctx.globalAlpha = 0.52;
   ctx.lineWidth = 2;
   ctx.strokeStyle = PALETTE.turret.trim;
   ctx.setLineDash(DEFENSE_LINE_DASH);
@@ -1111,6 +1175,7 @@ function drawProjectiles(
   const safeFlashIntensity = clamp01(flashIntensity);
   const colors = syncFlashPaletteCache(safeFlashIntensity);
   const overPenStreakAlpha = 0.72 + 0.13 * safeFlashIntensity;
+  const boomerangStreakAlpha = 0.56 + 0.1 * safeFlashIntensity;
   const coreAlpha = 0.88 + 0.12 * safeFlashIntensity;
   const critAlpha = 0.9 + 0.1 * safeFlashIntensity;
   const overPenEdgeAlpha = 0.9 + 0.1 * safeFlashIntensity;
@@ -1137,7 +1202,7 @@ function drawProjectiles(
     ctx.lineWidth = isOverPen ? r * 1.35 : isLance ? r * 0.95 : r * 1.15;
     ctx.globalAlpha =
       proj.weaponId === 'boomerang_blade'
-        ? 0.3
+        ? boomerangStreakAlpha
         : useOverPenStreak
           ? overPenStreakAlpha
           : 0.85;
@@ -1211,6 +1276,8 @@ function drawBackParticles(
   const colors = syncFlashPaletteCache(safeFlashIntensity);
   const overPenCoreAlphaScale = 0.72 + 0.28 * safeFlashIntensity;
   const overPenCoreWidthScale = 1.1 - 0.25 * safeFlashIntensity;
+  const ashRingOuterAlphaScale = 0.65 + 0.25 * safeFlashIntensity;
+  const ashRingInnerAlphaScale = 0.35 + 0.2 * safeFlashIntensity;
   ctx.save();
   ctx.lineCap = 'round';
 
@@ -1236,16 +1303,16 @@ function drawBackParticles(
       ctx.stroke();
       ctx.restore();
     } else if (p.kind === 'ash_ring') {
-      // Crisp expanding ash shock ring on enemy kill
+      // Crisp expanding ash shock ring on enemy kill (Flash-OFF: muted #B5A692 @ 0.65 -> L=0.20 <= 0.35, CR=3.50:1)
       ctx.save();
-      ctx.globalAlpha = clamp01(p.alpha * 0.9);
-      ctx.strokeStyle = p.color;
+      ctx.globalAlpha = clamp01(p.alpha * ashRingOuterAlphaScale);
+      ctx.strokeStyle = resolveAshRingOuterColor(p.color, safeFlashIntensity, colors);
       ctx.lineWidth = Math.max(1.5, 4 * p.alpha);
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(1, p.size), 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.globalAlpha = clamp01(p.alpha * 0.55);
+      ctx.globalAlpha = clamp01(p.alpha * ashRingInnerAlphaScale);
       ctx.strokeStyle = p.strokeColor;
       ctx.lineWidth = Math.max(1, 2 * p.alpha);
       ctx.beginPath();
@@ -1450,6 +1517,7 @@ function drawDamageNumbers(
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
+  let lastAppliedFont = '';
 
   for (let s = 0; s < pendingSlashes.length; s += 1) {
     const slash = pendingSlashes[s]!;
@@ -1501,6 +1569,21 @@ function drawDamageNumbers(
         const ox = finiteOr(item.originX, drawX);
         const oy = finiteOr(item.originY, drawY);
         drawCanvasCritImpactSlash(ctx, ox, oy, drawX, drawY, slashAlpha, flashIntensity);
+      }
+    }
+
+    // Apply cached tier font BEFORE per-item ctx.save() so Canvas2D restore() retains it across same-tier popups
+    if (item.tier === 'armored') {
+      const armoredFont = getDamageNumberFont(700, fontSizePx);
+      if (lastAppliedFont !== armoredFont) {
+        ctx.font = armoredFont;
+        lastAppliedFont = armoredFont;
+      }
+    } else if (item.tier === 'normal') {
+      const normalFont = getDamageNumberFont(800, fontSizePx);
+      if (lastAppliedFont !== normalFont) {
+        ctx.font = normalFont;
+        lastAppliedFont = normalFont;
       }
     }
 
@@ -1576,15 +1659,14 @@ function drawDamageNumbers(
       ctx.lineTo(tabRight, tabTop);
       ctx.stroke();
 
-      ctx.font =
-        '800 11px "Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
+      ctx.font = CRIT_BADGE_FONT;
       const badgeMidX = (tabLeft + tabRight) * 0.5;
       const badgeMidY = (tabTop + tabBottom) * 0.5 + 0.5;
       ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
       ctx.fillText('暴击', badgeMidX, badgeMidY);
 
       // Main crit integer cleanly centered inside compact plate
-      ctx.font = `900 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
+      ctx.font = getDamageNumberFont(900, fontSizePx);
       ctx.lineWidth = 6.5;
       ctx.strokeStyle = PALETTE.damageNumber.critShadow;
       ctx.strokeText(item.text, 2, 3.5);
@@ -1620,7 +1702,6 @@ function drawDamageNumbers(
       ctx.lineTo(baseX + slashSkew, -slashH);
       ctx.stroke();
 
-      ctx.font = `700 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
       ctx.lineWidth = 4;
       ctx.strokeStyle = item.strokeColor;
       ctx.strokeText(item.text, 4, 0);
@@ -1654,7 +1735,6 @@ function drawDamageNumbers(
         }
       }
 
-      ctx.font = `800 ${fontSizePx}px "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif`;
       ctx.lineWidth = 4.6;
       ctx.strokeStyle = item.strokeColor;
       ctx.strokeText(item.text, 0, 0);
@@ -1727,6 +1807,9 @@ function drawMinimalHud(
     ctx.fillRect(barX, pad + 15, barW, 10);
     ctx.fillStyle = hpRatio < 0.3 ? PALETTE.hud.hpLow : PALETTE.hud.hpFill;
     ctx.fillRect(barX, pad + 15, barW * hpRatio, 10);
+    ctx.strokeStyle = PALETTE.hud.panelBorder;
+    ctx.lineWidth = 1;
+    strokeRectPath(ctx, barX, pad + 15, barW, 10);
 
     ctx.fillStyle = PALETTE.hud.textMuted;
     ctx.fillText('热量', pad + 10, pad + 40);
@@ -1734,6 +1817,9 @@ function drawMinimalHud(
     ctx.fillRect(barX, pad + 42, barW, 10);
     ctx.fillStyle = resolveHeatColor(heatRatio, snapshot.turret.overheated);
     ctx.fillRect(barX, pad + 42, barW * heatRatio, 10);
+    ctx.strokeStyle = PALETTE.hud.panelBorder;
+    ctx.lineWidth = 1;
+    strokeRectPath(ctx, barX, pad + 42, barW, 10);
     // 75% overheat warning tick
     ctx.fillStyle = PALETTE.turret.sight;
     ctx.fillRect(barX + barW * 0.75, pad + 40, 1.5, 14);
@@ -1776,6 +1862,9 @@ function drawMinimalHud(
     ctx.fillRect(progX, pad + 42, progW, 7);
     ctx.fillStyle = PALETTE.turret.trim;
     ctx.fillRect(progX, pad + 42, progW * clamp01(snapshot.tideProgress), 7);
+    ctx.strokeStyle = PALETTE.hud.panelBorder;
+    ctx.lineWidth = 1;
+    strokeRectPath(ctx, progX, pad + 42, progW, 7);
 
     if (pipeline.hitstop.isFrozen) {
       ctx.fillStyle = PALETTE.damageNumber.crit;

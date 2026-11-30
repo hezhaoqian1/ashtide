@@ -220,7 +220,22 @@ describe('turretShowcase geometry, purity & stat bars', () => {
 
     expect(SHOWCASE_TURRET_X).toBe(270);
     expect(SHOWCASE_TURRET_Y).toBe(506);
+    expect(SHOWCASE_LAUNCH_BTN.x).toBeGreaterThanOrEqual(SHOWCASE_MODAL_RECT.x);
+    expect(SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w).toBeLessThanOrEqual(
+      SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w,
+    );
     expect(SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w).toBeLessThan(SHOWCASE_CLOSE_BTN.x);
+    // Portrait touch-slop separation: >= 16px logical gap between 立即出击 and 返回军械库
+    expect(
+      SHOWCASE_CLOSE_BTN.x - (SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w),
+    ).toBeGreaterThanOrEqual(16);
+    expect(SHOWCASE_LAUNCH_BTN.w).toBe(SHOWCASE_CLOSE_BTN.w);
+    expect(SHOWCASE_LAUNCH_BTN.w).toBeGreaterThanOrEqual(180);
+    expect(SHOWCASE_LAUNCH_BTN.h).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_CLOSE_BTN.h).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_LAUNCH_BTN.x - SHOWCASE_MODAL_RECT.x).toBe(
+      SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w - (SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w),
+    );
     expect(SHOWCASE_LAUNCH_BTN.y).toBeGreaterThan(SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h);
     expect(SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h).toBeLessThanOrEqual(
       SHOWCASE_MODAL_RECT.y + SHOWCASE_MODAL_RECT.h,

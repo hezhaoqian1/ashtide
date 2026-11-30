@@ -14,6 +14,7 @@ import {
   DEFAULT_ACCESSIBILITY,
   MAX_SCRAP_PIECES,
   MAX_SMOKE_PUFFS,
+  computePartingVisualOffsetX,
   formatBossDisplayName,
   formatBossWarningSubtitle,
   getBossFormVisualProfile,
@@ -26,6 +27,7 @@ import {
 } from '../src/render/index';
 import {
   createBossAbilityTelegraphScratch,
+  getTidebringerFormProfile,
   getTidebringerVisualBundle,
   resolveBossAbilityVisual,
   resolveTidebringerTier,
@@ -348,6 +350,7 @@ interface SceneAccess {
   bossDeathFx: BossDeathFxController;
   bossPresentation: BossPresentationController;
   bossBarNameLabel: AuditMockText;
+  bossBarHpLabel: AuditMockText;
   bossWarningTitleLabel: AuditMockText;
   hordeSpecialFx: {
     triggerSpitterAttack: (...args: unknown[]) => void;
@@ -358,6 +361,14 @@ interface SceneAccess {
   cameraShake: {
     addImpulse: (...args: unknown[]) => number;
   };
+  tetheredEscortScratch: Asher[];
+  tetheredEscortDrawXScratch: number[];
+  tetheredEscortDrawYScratch: number[];
+  lastBossBarTetherCount: number;
+  pendingFrameShakeMag: number;
+  idStringCache: Map<number, string>;
+  hpTrailMap: Map<number, unknown>;
+  cleanupSceneLifecycle: (() => void) | null;
   enterUpgradePhase: () => void;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
@@ -1365,6 +1376,646 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.drawBossHudAndWarning(s.hudGfx);
       expect(s.hudGfx.strokePathCount).toBe(0);
       expect(s.hudGfx.strokeRectCount).toBe(0);
+    });
+  });
+
+  describe('5. Commit #8 (Round 3 5-Class Audit Visual/HUD/Readability Fixes)', () => {
+    const BG_1B_HEX = 0x1b1f27;
+
+    function makeCrawlerFodder(id: number, x: number, y: number): Asher {
+      return {
+        id,
+        kind: 'ash-crawler',
+        name: '灰行者',
+        archetype: 'crawler',
+        x,
+        y,
+        vx: 0,
+        vy: 30,
+        speed: 30,
+        radius: 17,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.2,
+        contactDamage: 10,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      };
+    }
+
+    it('[R3 P1-4] returns dedicated frozen VEILCASTER_BUNDLE while preserving TIER2_BUNDLE for omitted ID, and appends [织盾×N] in Boss HP bar', () => {
+      // Locked contract: omitted tidebringerId on Tide 10 MUST still return TIER2_BUNDLE (slagcore_colossus)
+      const tier2 = getTidebringerVisualBundle(10);
+      expect(tier2.silhouette).toBe('slagcore_colossus');
+      expect(tier2.defaultNotches).toEqual([0.65, 0.3]);
+      expect(resolveTidebringerTier(10, 'tidebringer-veilcaster')).toBe(2);
+
+      // Dedicated VEILCASTER_BUNDLE for canonical ID (case-insensitive, zero-GC frozen reference)
+      const veil = getTidebringerVisualBundle(10, 'tidebringer-veilcaster');
+      const veilUpper = getTidebringerVisualBundle(5, 'TIDEBRINGER-VEILCASTER');
+      expect(veil).not.toBe(tier2);
+      expect(veilUpper).toBe(veil);
+      expect(Object.isFrozen(veil)).toBe(true);
+      expect(Object.isFrozen(veil.warning)).toBe(true);
+      expect(Object.isFrozen(veil.death)).toBe(true);
+      expect(Object.isFrozen(veil.formsFlash)).toBe(true);
+      expect(Object.isFrozen(veil.formsSteady)).toBe(true);
+      expect(Object.isFrozen(veil.defaultNotches)).toBe(true);
+
+      // Warning palette WCAG >= 3.0:1 vs #25282f & #1b1f27 and steady <= flash luminance monotonicity
+      for (const [steadyColor, flashColor] of [
+        [veil.warning.edgeSteadyColor, veil.warning.edgeFlashColor],
+        [veil.warning.corridorSteadyColor, veil.warning.corridorFlashColor],
+      ] as const) {
+        expect(wcagContrastRatio(steadyColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(wcagContrastRatio(flashColor, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(wcagContrastRatio(steadyColor, BG_1B_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(wcagContrastRatio(flashColor, BG_1B_HEX)).toBeGreaterThanOrEqual(3.0);
+        expect(relativeLuminance(steadyColor)).toBeLessThanOrEqual(
+          relativeLuminance(flashColor) + 1e-12,
+        );
+      }
+
+      expect(veil.tier).toBe(2);
+      expect(veil.idPattern).toBe('tidebringer-veilcaster');
+      expect(veil.defaultDisplayName).toBe('执潮者 · 灰幕');
+      expect(veil.warning.defaultBannerTitle).toBe('执潮者 · 灰幕');
+      expect(veil.warning.defaultBannerSubtitle).toBe('灰幕压境 · 先斩双锚破盾');
+      expect(veil.visualRadiusMultiplier).toBe(1.06);
+      expect(veil.defaultNotches).toEqual([0.65, 0.32]);
+      expect(veil.warning.warningLeadTicks).toBe(tier2.warning.warningLeadTicks);
+      expect(veil.warning.pulseHz).toBe(tier2.warning.pulseHz);
+      expect(veil.warning.pulseHz).toBeLessThan(2.0);
+      expect(veil.death.killHitstopMs).toBe(tier2.death.killHitstopMs);
+      expect(veil.death.ashfallCurtainDurationMs).toBe(tier2.death.ashfallCurtainDurationMs);
+      expect(veil.death.maxCoreGlowAlpha).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA);
+      expect(veil.death.maxShakePx).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
+
+      // Distinct Veilcaster 3-form Flash palettes (icy-cyan -> amber-gold -> crimson-rose)
+      expect(veil.formsFlash[1].phaseBanner).toBe('Ⅰ 灰幕织盾');
+      expect(veil.formsFlash[1].barFill).toBe(0x38bdf8);
+      expect(veil.formsFlash[1].barTrim).toBe(0x7dd3fc);
+      expect(veil.formsFlash[1].hullFill).toBe(0x26203d);
+      expect(veil.formsFlash[1].hullRim).toBe(0x7dd3fc);
+      expect(veil.formsFlash[1].coreColor).toBe(0xbae6fd);
+
+      expect(veil.formsFlash[2].phaseBanner).toBe('Ⅱ 交叉火力');
+      expect(veil.formsFlash[2].barFill).toBe(0xf59e0b);
+      expect(veil.formsFlash[2].barTrim).toBe(0xfbbf24);
+      expect(veil.formsFlash[2].hullFill).toBe(0x351e42);
+      expect(veil.formsFlash[2].hullRim).toBe(0xfbbf24);
+      expect(veil.formsFlash[2].coreColor).toBe(0xfde68a);
+
+      expect(veil.formsFlash[3].phaseBanner).toBe('Ⅲ 孤幕崩压');
+      expect(veil.formsFlash[3].barFill).toBe(0xf43f5e);
+      expect(veil.formsFlash[3].barTrim).toBe(0xfb7185);
+      expect(veil.formsFlash[3].hullFill).toBe(0x43182e);
+      expect(veil.formsFlash[3].hullRim).toBe(0xfb7185);
+      expect(veil.formsFlash[3].coreColor).toBe(0xfecdd3);
+
+      // BossPresentation zero-GC profile maps pick up VEILCASTER_BUNDLE directly
+      const forms: readonly BossFormIndex[] = [1, 2, 3];
+      for (const f of forms) {
+        const flash = getBossFormVisualProfile(f, true, 'tidebringer-veilcaster');
+        const steady = getBossFormVisualProfile(f, false, 'tidebringer-veilcaster');
+        expect(flash).toBe(veil.formsFlash[f]);
+        expect(steady).toBe(veil.formsSteady[f]);
+        for (const key of ['barFill', 'barTrim', 'hullRim', 'coreColor', 'shieldColor', 'flashBurstColor'] as const) {
+          expect(wcagContrastRatio(flash[key], BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(steady[key], BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(flash[key], BG_1B_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(steady[key], BG_1B_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(steady[key], BOSS_BAR_TROUGH_HEX)).toBeGreaterThanOrEqual(3.0);
+          expect(relativeLuminance(steady[key])).toBeLessThanOrEqual(relativeLuminance(flash[key]) + 1e-12);
+        }
+      }
+
+      // Override profile cache must NOT collide between TIER2_BUNDLE & VEILCASTER_BUNDLE
+      const tier2Custom = getTidebringerFormProfile(tier2, 2, true, '自定义阶段');
+      const veilCustom = getTidebringerFormProfile(veil, 2, true, '自定义阶段');
+      expect(veilCustom).not.toBe(tier2Custom);
+      expect(veilCustom.barFill).toBe(veil.formsFlash[2].barFill);
+      expect(tier2Custom.barFill).toBe(tier2.formsFlash[2].barFill);
+
+      // Bespoke prism death palette keeps WCAG-safe icy-cyan Flash-OFF rings
+      expect(veil.death.primaryCoreColorFlash).not.toBe(tier2.death.primaryCoreColorFlash);
+      expect(veil.death.secondaryShockColorFlash).not.toBe(tier2.death.secondaryShockColorFlash);
+      const deathFx = new BossDeathFxController();
+      deathFx.triggerBossDeath(
+        270,
+        360,
+        44,
+        ROAD_BOUNDS,
+        1010,
+        { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 },
+        veil.death,
+      );
+      const offFb = deathFx.update(0, { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 });
+      expect(offFb.nonFlashCueColor).toBe(veil.death.secondaryShockColorSteady);
+
+      // Top Boss HP Bar readout appends [织盾×N] when shield tether is visually active
+      const scene = new AshtideScene();
+      const s = attachSceneMocks(scene, true);
+      const boss = makeVeilcasterAsher({
+        id: 1001,
+        hp: 504,
+        maxHp: 504,
+        shield: 81,
+        maxShield: 81,
+        activeTetherCount: 2,
+        shieldTetherReduction: 0.45,
+        entranceComplete: true,
+        phaseTransitionTicks: 0,
+      });
+      s.sim.ashers = [boss];
+      s.bossPresentation.update(
+        { tide: 10, tideTick: 260, pendingSpawns: [], activeBoss: boss, visualTimeMs: 300 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).toBe('504 / 504  [盾 81]  [织盾×2]');
+
+      // Shield depleted but 1 tether still active -> still appends [织盾×1]
+      boss.shield = 0;
+      boss.activeTetherCount = 1;
+      s.bossPresentation.update(
+        { tide: 10, tideTick: 261, pendingSpawns: [], activeBoss: boss, visualTimeMs: 316 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).toBe('504 / 504  [织盾×1]');
+
+      // Tether broken (0) -> omits [织盾×N]
+      boss.activeTetherCount = 0;
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).toBe('504 / 504');
+    });
+
+    it('[R3 P1-2] dispatches explicit ev.attackKind, clamps ranged_barrage laser startY at defenseLineY, and renders WCAG-safe monotonic charge_interrupt burst', () => {
+      // 1. Explicit attackKind: 'barrage' at defenseLineY dispatches 3-lane barrage (108 fx tris), NOT melee (48)
+      const sBarrageAtWall = attachSceneMocks(new AshtideScene(), true);
+      const spitterFxSpy = vi.spyOn(sBarrageAtWall.hordeSpecialFx, 'triggerSpitterAttack');
+      const spitterSfxSpy = vi.spyOn(sBarrageAtWall.soundEngine, 'playSpitterAcidSpit');
+      const veilAtWall = makeVeilcasterAsher({ id: 3001, formIndex: 3, y: sBarrageAtWall.sim.world.defenseLineY });
+      sBarrageAtWall.sim.ashers = [veilAtWall];
+      sBarrageAtWall.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 700,
+          targetId: veilAtWall.id,
+          damage: 9,
+          remainingHp: 91,
+          sourceX: 270,
+          sourceY: veilAtWall.y,
+          attackKind: 'barrage',
+        },
+      ]);
+      sBarrageAtWall.fxGfx.clear();
+      sBarrageAtWall.renderWorld(1);
+      const barrageTris = sBarrageAtWall.fxGfx.ops.filter(
+        (o) =>
+          o.op === 'tri' &&
+          o.y !== undefined &&
+          Math.abs(o.y - sBarrageAtWall.sim.world.defenseLineY) <= 40,
+      );
+      expect(barrageTris.length).toBe(108);
+      expect(spitterFxSpy).not.toHaveBeenCalled();
+      expect(spitterSfxSpy).not.toHaveBeenCalled();
+
+      // 2. Explicit attackKind: 'melee' even if knocked back above defenseLineY dispatches melee (48 fx tris), NOT barrage (108)
+      const sMeleeKnockedBack = attachSceneMocks(new AshtideScene(), true);
+      const bossKnocked = makeVeilcasterAsher({
+        id: 3002,
+        formIndex: 3,
+        y: sMeleeKnockedBack.sim.world.defenseLineY - 40,
+      });
+      sMeleeKnockedBack.sim.ashers = [bossKnocked];
+      sMeleeKnockedBack.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 701,
+          targetId: bossKnocked.id,
+          damage: 26,
+          remainingHp: 65,
+          sourceX: 270,
+          sourceY: bossKnocked.y,
+          attackKind: 'melee',
+        },
+      ]);
+      sMeleeKnockedBack.fxGfx.clear();
+      sMeleeKnockedBack.renderWorld(1);
+      const meleeTris = sMeleeKnockedBack.fxGfx.ops.filter(
+        (o) =>
+          o.op === 'tri' &&
+          o.y !== undefined &&
+          Math.abs(o.y - sMeleeKnockedBack.sim.world.defenseLineY) <= 40,
+      );
+      expect(meleeTris.length).toBe(48);
+
+      // 2b. Explicit attackKind: 'spit' respects explicit kind even if livingAttacker is a Boss AND cleans up dead self-destruct spitters
+      const sSpit = attachSceneMocks(new AshtideScene(), true);
+      const spitFxSpy = vi.spyOn(sSpit.hordeSpecialFx, 'triggerSpitterAttack');
+      const spitSfxSpy = vi.spyOn(sSpit.soundEngine, 'playSpitterAcidSpit');
+      const spitBoss = makeVeilcasterAsher({ id: 3005, formIndex: 2, y: 400 });
+      sSpit.sim.ashers = [spitBoss];
+      sSpit.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 702,
+          targetId: spitBoss.id,
+          damage: 8,
+          remainingHp: 57,
+          sourceX: 270,
+          sourceY: 400,
+          attackKind: 'spit',
+        },
+      ]);
+      expect(spitFxSpy).toHaveBeenCalledTimes(1);
+      expect(spitSfxSpy).toHaveBeenCalledTimes(1);
+
+      // Dead self-destruct spitter (livingAttacker === null with attackKind: 'spit') cleans up per-entity caches
+      sSpit.idStringCache.set(3006, '3006');
+      sSpit.hpTrailMap.set(3006, { hp: 20 });
+      sSpit.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 703,
+          targetId: 3006,
+          damage: 12,
+          remainingHp: 45,
+          sourceX: 270,
+          sourceY: 600,
+          attackKind: 'spit',
+        },
+      ]);
+      expect(sSpit.idStringCache.has(3006)).toBe(false);
+      expect(sSpit.hpTrailMap.has(3006)).toBe(false);
+
+      // Explicit attackKind: 'breach' clears caches and never invokes spitter FX/SFX
+      const sBreach = attachSceneMocks(new AshtideScene(), true);
+      const breachSpitFxSpy = vi.spyOn(sBreach.hordeSpecialFx, 'triggerSpitterAttack');
+      const breachSpitSfxSpy = vi.spyOn(sBreach.soundEngine, 'playSpitterAcidSpit');
+      sBreach.idStringCache.set(3007, '3007');
+      sBreach.hpTrailMap.set(3007, { hp: 10 });
+      sBreach.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 704,
+          targetId: 3007,
+          damage: 10,
+          remainingHp: 35,
+          sourceX: 270,
+          sourceY: sBreach.sim.world.defenseLineY,
+          attackKind: 'breach',
+        },
+      ]);
+      expect(sBreach.idStringCache.has(3007)).toBe(false);
+      expect(sBreach.hpTrailMap.has(3007)).toBe(false);
+      expect(breachSpitFxSpy).not.toHaveBeenCalled();
+      expect(breachSpitSfxSpy).not.toHaveBeenCalled();
+
+      // 3. ranged_barrage laser sightlines NEVER invert upward when Veilcaster stands at y === defenseLineY
+      const sLaser = attachSceneMocks(new AshtideScene(), true);
+      const defY = sLaser.sim.world.defenseLineY;
+      const veilBarrageAtWall = makeVeilcasterAsher({
+        id: 3003,
+        formIndex: 3,
+        x: 270,
+        y: defY,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 20,
+        telegraphTotalTicks: 50,
+      });
+      sLaser.worldGfx.clear();
+      sLaser.drawAsher(sLaser.worldGfx, veilBarrageAtWall, 270, defY, 1, 'elite');
+      // Backing laser rails (0x0b0e14) connect (startX, startY) -> (targetX, defY); startY must be clamped <= defY - 12
+      const laserRailOps = sLaser.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14);
+      expect(laserRailOps.length).toBe(6);
+      for (const tri of laserRailOps) {
+        const maxTriY = Math.max(tri.y!, tri.y1!, tri.y2!);
+        const minTriY = Math.min(tri.y!, tri.y1!, tri.y2!);
+        expect(maxTriY).toBeLessThanOrEqual(defY + 3);
+        expect(minTriY).toBeLessThanOrEqual(defY - 10);
+      }
+
+      // 4. boss_ability 'charge_interrupt' trigger emits expanding stagger rings + sparks with WCAG >= 3.0:1 & strict [B] monotonicity
+      const sampleInterruptFx = (
+        spawnA11y: AccessibilitySettings,
+        renderA11y: AccessibilitySettings = spawnA11y,
+      ) => {
+        const fresh = attachSceneMocks(new AshtideScene(), true);
+        const shakeSpy = vi.spyOn(fresh.cameraShake, 'addImpulse');
+        fresh.accessibility = spawnA11y;
+        fresh.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 710,
+            targetId: 3004,
+            kind: 'tidebringer-ironspine',
+            abilityKind: 'charge_interrupt',
+            phase: 'trigger',
+            x: 270,
+            y: 420,
+            value: 1,
+          },
+        ]);
+        fresh.accessibility = renderA11y;
+        fresh.fxGfx.clear();
+        fresh.renderWorld(1);
+        expect(fresh.fxGfx.strokePathCount).toBe(0);
+        const fxTris = fresh.fxGfx.ops.filter(
+          (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 420) <= 60,
+        );
+        // Exact triangle count: 2 shock rings (28 + 28) + 10 radial sparks (20) = 76 tris
+        expect(fxTris.length).toBe(76);
+        let minCr = Number.POSITIVE_INFINITY;
+        let minLum = Number.POSITIVE_INFINITY;
+        let maxLum = 0;
+        for (const op of fxTris) {
+          const cr = blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX);
+          if (cr < minCr) minCr = cr;
+          const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+          if (lum < minLum) minLum = lum;
+          if (lum > maxLum) maxLum = lum;
+        }
+        const shakeCall = shakeSpy.mock.calls[0];
+        const shakeMag = typeof shakeCall?.[0] === 'number' ? shakeCall[0] : 0;
+        return {
+          minCr,
+          minLum,
+          maxLum,
+          colors: new Set(fxTris.map((o) => o.color)),
+          shakeMag,
+        };
+      };
+
+      const a0 = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      const a25 = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.25 };
+      const a50 = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.5 };
+      const a100 = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+
+      const i0 = sampleInterruptFx(a0);
+      const i25 = sampleInterruptFx(a25);
+      const i50 = sampleInterruptFx(a50);
+      const i100 = sampleInterruptFx(a100);
+      const iOffTo25 = sampleInterruptFx(a0, a25);
+      const iOffTo50 = sampleInterruptFx(a0, a50);
+      const iOnToOff = sampleInterruptFx(a100, a0);
+
+      expect(i0.minCr).toBeGreaterThanOrEqual(3.0);
+      expect(i25.minCr).toBeGreaterThanOrEqual(3.0);
+      expect(i50.minCr).toBeGreaterThanOrEqual(3.0);
+      expect(i100.minCr).toBeGreaterThanOrEqual(3.0);
+      expect(iOffTo25.minCr).toBeGreaterThanOrEqual(3.0);
+      expect(iOffTo50.minCr).toBeGreaterThanOrEqual(3.0);
+      expect(iOnToOff.minCr).toBeGreaterThanOrEqual(3.0);
+      expect(i0.shakeMag).toBeGreaterThan(0);
+      expect(i0.shakeMag).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
+      expect(i100.shakeMag).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
+      // Verify canonical ring & spark colors in Flash-OFF (0xd4a56a rings, 0x7dd3fc & 0xd99226 sparks) & Flash-ON (0x7dd3fc & 0xfbbf24)
+      expect(i0.colors.has(0xd4a56a)).toBe(true);
+      expect(i0.colors.has(0x7dd3fc)).toBe(true);
+      expect(i0.colors.has(0xd99226)).toBe(true);
+      expect(i100.colors.has(0x7dd3fc)).toBe(true);
+      expect(i100.colors.has(0xfbbf24)).toBe(true);
+      // Strict [B] monotonicity: 0% <= 25% <= 50% <= 100% + mid-ring toggle bounds on BOTH minLum & maxLum
+      expect(i25.minLum).toBeGreaterThanOrEqual(i0.minLum - 1e-6);
+      expect(i50.minLum).toBeGreaterThanOrEqual(i25.minLum - 1e-6);
+      expect(i100.minLum).toBeGreaterThanOrEqual(i50.minLum - 1e-6);
+      expect(i25.maxLum).toBeGreaterThanOrEqual(i0.maxLum - 1e-6);
+      expect(i50.maxLum).toBeGreaterThanOrEqual(i25.maxLum - 1e-6);
+      expect(i100.maxLum).toBeGreaterThanOrEqual(i50.maxLum - 1e-6);
+      expect(iOffTo25.minLum).toBeGreaterThanOrEqual(i0.minLum - 1e-6);
+      expect(iOffTo25.maxLum).toBeGreaterThanOrEqual(i0.maxLum - 1e-6);
+      expect(iOffTo50.minLum).toBeGreaterThanOrEqual(i0.minLum - 1e-6);
+      expect(iOffTo50.maxLum).toBeGreaterThanOrEqual(i0.maxLum - 1e-6);
+      expect(iOnToOff.minLum).toBeLessThanOrEqual(i100.minLum + 1e-6);
+      expect(iOnToOff.maxLum).toBeLessThanOrEqual(i100.maxLum + 1e-6);
+    });
+
+    it('[R3 P1-3] unifies visual-sim guards for entering/staggering tether, escort aura, TOP_ENGAGE_Y, and corridor-parted tether beams', () => {
+      // 1. Entering Boss (entranceComplete: false, y < 148): suppresses escort bulwark aura, tether beams, anchor halos, hex-aegis, and HUD [织盾×N]
+      const sEnter = attachSceneMocks(new AshtideScene(), true);
+      const enteringBoss = makeVeilcasterAsher({
+        id: 4001,
+        x: 270,
+        y: 110,
+        entranceComplete: false,
+        escortAuraRadius: 170,
+        shieldTetherReduction: 0.45,
+        activeTetherCount: 2,
+      });
+      const husk = makeTetheredHusk(4101, 4001, 210, 290);
+      sEnter.sim.ashers = [enteringBoss, husk];
+      sEnter.bossPresentation.update(
+        { tide: 10, tideTick: 190, pendingSpawns: [], activeBoss: enteringBoss, visualTimeMs: 200 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      sEnter.worldGfx.clear();
+      sEnter.renderWorld(1);
+      // Escort bulwark aura fill (0x38bdf8 alpha 0.06) suppressed while entering
+      expect(sEnter.worldGfx.ops.some((o) => o.color === 0x38bdf8 && Math.abs(o.alpha - 0.06) < 0.01)).toBe(false);
+      // Tether beams (0x0b1622) and midpoint/anchor diamonds (0x0b1220) suppressed
+      expect(sEnter.worldGfx.ops.some((o) => o.color === 0x0b1622)).toBe(false);
+      expect(sEnter.worldGfx.ops.some((o) => o.color === 0x0b1220)).toBe(false);
+      // Pass 3 hex-aegis rings MUST also be suppressed while entering (identical draw count to activeTetherCount: 0)
+      const enteringTetheredOps = sEnter.worldGfx.ops.length;
+      const enteringTetheredCyanTris = sEnter.worldGfx.ops.filter((o) => o.color === 0x7dd3fc).length;
+      enteringBoss.activeTetherCount = 0;
+      sEnter.worldGfx.clear();
+      sEnter.renderWorld(1);
+      expect(enteringTetheredOps).toBe(sEnter.worldGfx.ops.length);
+      expect(enteringTetheredCyanTris).toBe(
+        sEnter.worldGfx.ops.filter((o) => o.color === 0x7dd3fc).length,
+      );
+      enteringBoss.activeTetherCount = 2;
+      // HUD readout must NOT append [织盾×N] while entering
+      sEnter.hudGfx.clear();
+      sEnter.drawBossHudAndWarning(sEnter.hudGfx);
+      expect(sEnter.bossBarHpLabel.text).not.toContain('织盾');
+
+      // 2. Phase transition stagger (phaseTransitionTicks > 0): suppresses tether beams, anchor halos, hex-aegis, and HUD [织盾×N], while keeping escort aura
+      const sStagger = attachSceneMocks(new AshtideScene(), true);
+      const staggeringBoss = makeVeilcasterAsher({
+        id: 4002,
+        x: 270,
+        y: 260,
+        entranceComplete: true,
+        phaseTransitionTicks: 24,
+        escortAuraRadius: 170,
+        shieldTetherReduction: 0.45,
+        activeTetherCount: 2,
+      });
+      const staggerHusk = makeTetheredHusk(4102, 4002, 210, 290);
+      sStagger.sim.ashers = [staggeringBoss, staggerHusk];
+      sStagger.bossPresentation.update(
+        { tide: 10, tideTick: 300, pendingSpawns: [], activeBoss: staggeringBoss, visualTimeMs: 400 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      sStagger.worldGfx.clear();
+      sStagger.renderWorld(1);
+      expect(sStagger.worldGfx.ops.some((o) => o.color === 0x38bdf8 && Math.abs(o.alpha - 0.06) < 0.01)).toBe(true);
+      expect(sStagger.worldGfx.ops.some((o) => o.color === 0x0b1622)).toBe(false);
+      expect(sStagger.worldGfx.ops.some((o) => o.color === 0x0b1220)).toBe(false);
+      // Pass 3 hex-aegis rings MUST also be suppressed during phase-transition stagger
+      const staggerTetheredOps = sStagger.worldGfx.ops.length;
+      const staggerTetheredCyanTris = sStagger.worldGfx.ops.filter((o) => o.color === 0x7dd3fc).length;
+      staggeringBoss.activeTetherCount = 0;
+      sStagger.worldGfx.clear();
+      sStagger.renderWorld(1);
+      expect(staggerTetheredOps).toBe(sStagger.worldGfx.ops.length);
+      expect(staggerTetheredCyanTris).toBe(
+        sStagger.worldGfx.ops.filter((o) => o.color === 0x7dd3fc).length,
+      );
+      staggeringBoss.activeTetherCount = 2;
+      sStagger.hudGfx.clear();
+      sStagger.drawBossHudAndWarning(sStagger.hudGfx);
+      expect(sStagger.bossBarHpLabel.text).not.toContain('织盾');
+
+      // 3. Escort above TOP_ENGAGE_Y (y + radius <= 66): no tether beam pointing into Top HUD and no anchor halo
+      const sTop = attachSceneMocks(new AshtideScene(), true);
+      const activeBoss = makeVeilcasterAsher({ id: 4003, x: 270, y: 260, activeTetherCount: 1 });
+      const aboveHudHusk = makeTetheredHusk(4103, 4003, 210, 40); // 40 + 19 = 59 <= TOP_ENGAGE_Y (66)
+      sTop.sim.ashers = [activeBoss, aboveHudHusk];
+      sTop.worldGfx.clear();
+      sTop.renderWorld(1);
+      expect(sTop.worldGfx.ops.some((o) => o.color === 0x0b1622)).toBe(false);
+      expect(sTop.worldGfx.ops.some((o) => o.color === 0x0b1220)).toBe(false);
+
+      // 4. Tether beam endpoint applies the EXACT same partingVisualOffsetX as Pass 2 when partingIntensity > 0
+      const sPart = attachSceneMocks(new AshtideScene(), true);
+      const partedBoss = makeVeilcasterAsher({ id: 4004, x: 270, y: 260, activeTetherCount: 1 });
+      const partedHusk = makeTetheredHusk(4104, 4004, 240, 300);
+      sPart.sim.ashers = [partedBoss, partedHusk];
+      sPart.sim.tideState.bossWarningTicksLeft = 0;
+      sPart.sim.tideState.bossWarningName = '';
+      // Activate warning presentation (pending future boss) with activeBoss = null so walkIn.active = false -> partingIntensity > 0
+      const presState = sPart.bossPresentation.update(
+        {
+          tide: 10,
+          tideTick: 100,
+          pendingSpawns: [
+            {
+              spawnAtTick: 160,
+              laneX: 270,
+              spec: { isBoss: true, name: '灰幕铸潮者', tidebringerId: 'tidebringer-veilcaster' },
+            },
+          ],
+          activeBoss: null,
+          visualTimeMs: 250,
+        },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      const expectedOffset = computePartingVisualOffsetX(
+        partedHusk.x,
+        partedHusk.y,
+        false,
+        presState.warning.corridorLaneX,
+        presState.warning.warningIntensity,
+        sPart.sim.world.roadLeft,
+        sPart.sim.world.roadRight,
+        partedHusk.radius,
+      );
+      expect(Math.abs(expectedOffset)).toBeGreaterThan(15);
+      const expectedPartedX = partedHusk.x + expectedOffset;
+
+      sPart.worldGfx.clear();
+      sPart.renderWorld(1);
+      // Tether beam rail (0x0b1622) endpoints at y ~ partedHusk.y must match expectedPartedX (not unparted 240)
+      const beamRails = sPart.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b1622);
+      expect(beamRails.length).toBe(2);
+      const escortEndVerticesX: number[] = [];
+      for (const tri of beamRails) {
+        const pts: ReadonlyArray<readonly [number, number]> = [
+          [tri.x!, tri.y!],
+          [tri.x1!, tri.y1!],
+          [tri.x2!, tri.y2!],
+        ];
+        for (const [px, py] of pts) {
+          if (Math.abs(py - partedHusk.y) <= 8) {
+            escortEndVerticesX.push(px);
+          }
+        }
+      }
+      expect(escortEndVerticesX.length).toBeGreaterThan(0);
+      const avgEscortBeamX =
+        escortEndVerticesX.reduce((acc, v) => acc + v, 0) / escortEndVerticesX.length;
+      expect(Math.abs(avgEscortBeamX - expectedPartedX)).toBeLessThan(4);
+    });
+
+    it('[R3 P2-2] skips generic white elite brackets/amber chevron on Veilcaster (keeping Ironspine intact) and draws tether anchor halos AFTER Pass 2 fodder', () => {
+      // 1. Veilcaster Form 1 at lodTier='elite' emits ZERO white elite brackets (0xe6e8ec) & ZERO hardcoded amber chevron (0xf59e0b)
+      const sVeil = attachSceneMocks(new AshtideScene(), true);
+      const veilByKind = makeVeilcasterAsher({ id: 5001, formIndex: 1 });
+      sVeil.worldGfx.clear();
+      sVeil.drawAsher(sVeil.worldGfx, veilByKind, 270, 260, 1, 'elite');
+      expect(sVeil.worldGfx.ops.some((o) => o.color === 0xe6e8ec)).toBe(false);
+      expect(sVeil.worldGfx.ops.some((o) => o.color === 0xf59e0b)).toBe(false);
+
+      // Also skips when identified by tidebringerId even if kind differs
+      const veilById = makeVeilcasterAsher({
+        id: 5002,
+        kind: 'custom-veil-boss',
+        tidebringerId: 'tidebringer-veilcaster',
+        formIndex: 1,
+      });
+      sVeil.worldGfx.clear();
+      sVeil.drawAsher(sVeil.worldGfx, veilById, 270, 260, 1, 'elite');
+      expect(sVeil.worldGfx.ops.some((o) => o.color === 0xe6e8ec)).toBe(false);
+      expect(sVeil.worldGfx.ops.some((o) => o.color === 0xf59e0b)).toBe(false);
+
+      // Ironspine at lodTier='elite' remains UNCHANGED (still draws 0xe6e8ec brackets & 0xf59e0b chevron)
+      const iron = makeIronspineAsher({ id: 5003, formIndex: 1 });
+      sVeil.worldGfx.clear();
+      sVeil.drawAsher(sVeil.worldGfx, iron, 270, 260, 1, 'elite');
+      expect(sVeil.worldGfx.ops.some((o) => o.color === 0xe6e8ec)).toBe(true);
+      expect(sVeil.worldGfx.ops.some((o) => o.color === 0xf59e0b)).toBe(true);
+
+      // 2. Pass 2.5 Tether Anchor Halos draw AFTER Pass 2 fodder placed later in sim.ashers and BEFORE Pass 3 Boss body
+      const sOrder = attachSceneMocks(new AshtideScene(), true);
+      const boss = makeVeilcasterAsher({ id: 5010, x: 270, y: 260, formIndex: 1, activeTetherCount: 1 });
+      const husk = makeTetheredHusk(5011, 5010, 210, 290);
+      const fodderAfterHusk = makeCrawlerFodder(5012, 212, 292);
+      sOrder.sim.ashers = [boss, husk, fodderAfterHusk];
+      sOrder.worldGfx.clear();
+      sOrder.renderWorld(1);
+
+      const ops = sOrder.worldGfx.ops;
+      const huskIdx = ops.findIndex((o) => o.color === 0x574c66 || o.color === 0x32263d);
+      const fodderIdx = ops.findIndex((o, idx) => idx > huskIdx && o.color === 0x4e5460);
+      const anchorHaloIdx = ops.findIndex((o, idx) => idx > fodderIdx && o.color === 0x0b1220);
+      const veilHullIdx = ops.findIndex((o) => o.color === 0x26203d);
+
+      expect(huskIdx).toBeGreaterThanOrEqual(0);
+      expect(fodderIdx).toBeGreaterThan(huskIdx);
+      expect(anchorHaloIdx).toBeGreaterThan(fodderIdx);
+      expect(veilHullIdx).toBeGreaterThan(anchorHaloIdx);
+      expect(sOrder.worldGfx.strokePathCount).toBe(0);
+      // Pass 2.5 scratch arrays must be emptied after renderWorld AND cleared on handleSceneCleanup teardown
+      expect(sOrder.tetheredEscortScratch.length).toBe(0);
+      expect(sOrder.tetheredEscortDrawXScratch.length).toBe(0);
+      expect(sOrder.tetheredEscortDrawYScratch.length).toBe(0);
+      sOrder.tetheredEscortScratch.push(husk);
+      sOrder.tetheredEscortDrawXScratch.push(210);
+      sOrder.tetheredEscortDrawYScratch.push(290);
+      sOrder.lastBossBarTetherCount = 2;
+      expect(typeof sOrder.cleanupSceneLifecycle).toBe('function');
+      sOrder.cleanupSceneLifecycle?.();
+      expect(sOrder.tetheredEscortScratch.length).toBe(0);
+      expect(sOrder.tetheredEscortDrawXScratch.length).toBe(0);
+      expect(sOrder.tetheredEscortDrawYScratch.length).toBe(0);
+      expect(sOrder.lastBossBarTetherCount).toBe(-1);
     });
   });
 });

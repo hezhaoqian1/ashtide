@@ -72,6 +72,7 @@ const ACID_SPIT_FLASH_CORE_MAX = 0.85;
 const ACID_SPIT_NON_FLASH_MUZZLE_PEAK = 0.58;
 const HEAT_SPIT_NON_FLASH_MUZZLE_PEAK = 0.64;
 const ACID_SPIT_FLASH_MUZZLE_BASE = 0.62;
+const HEAT_SPIT_FLASH_MUZZLE_BASE = 0.66;
 const ACID_SPIT_FLASH_MUZZLE_MAX = 0.9;
 const ACID_SPIT_NON_FLASH_IMPACT_PEAK = 0.62;
 const ACID_SPIT_FLASH_IMPACT_BASE = 0.64;
@@ -1341,9 +1342,9 @@ export class HordeSpecialFxController {
         0,
         ACID_SPIT_FLASH_CORE_MAX,
       );
+      const flashMuzzleBase = isHeat ? HEAT_SPIT_FLASH_MUZZLE_BASE : ACID_SPIT_FLASH_MUZZLE_BASE;
       slot.muzzleAlpha = clamp(
-        lerp(ACID_SPIT_FLASH_MUZZLE_BASE, ACID_SPIT_FLASH_MUZZLE_MAX, flashIntensity) *
-          muzzleEnvelope,
+        lerp(flashMuzzleBase, ACID_SPIT_FLASH_MUZZLE_MAX, flashIntensity) * muzzleEnvelope,
         0,
         ACID_SPIT_FLASH_MUZZLE_MAX,
       );
