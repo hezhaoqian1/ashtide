@@ -660,6 +660,61 @@ describe('R24 In-Run Scene Combat Audit (R24-5, R24-6c, R24-7, SweepCallout-vs-P
     expect(flushReadyAlphas[0]!).toBeLessThan(flushReadyAlphas[1]!);
     expect(flushReadyAlphas[1]!).toBeLessThan(flushReadyAlphas[2]!);
     expect(flushReadyAlphas[2]!).toBeLessThan(flushReadyAlphas[3]!);
+
+    // Verify crimson 0xf87171 spark Flash-OFF remap (0xf47070 @ 0.68, WCAG >= 3.0:1) & strict monotonicity across 0% < 5% < 10% < 25% < 50% < 100% (tide-core R24-5)
+    for (const r of s.impactRings) {
+      r.active = false;
+    }
+    const crimsonLevels = [
+      { flashEnabled: false, flashIntensity: 0 },
+      { flashEnabled: true, flashIntensity: 0.05 },
+      { flashEnabled: true, flashIntensity: 0.1 },
+      { flashEnabled: true, flashIntensity: 0.25 },
+      { flashEnabled: true, flashIntensity: 0.5 },
+      { flashEnabled: true, flashIntensity: 1.0 },
+    ] as const;
+    const crimsonLums: number[] = [];
+    for (let idx = 0; idx < crimsonLevels.length; idx += 1) {
+      const lvl = crimsonLevels[idx]!;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lvl };
+      s.particles.length = 0;
+      s.particles.push({
+        active: true,
+        x: 270,
+        y: 420,
+        vx: 160,
+        vy: -90,
+        size: 8,
+        color: 0xf87171,
+        alpha: 1,
+        elapsedMs: 0,
+        lifeMs: 220,
+        rotation: 0,
+        vRot: 0,
+        kind: 'spark',
+      });
+      fxGfx.clear();
+      s.renderWorld(1);
+
+      const sparkTris = fxGfx.triangles.filter((t) => {
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        return Math.abs(cx - 270) < 12 && Math.abs(cy - 420) < 12;
+      });
+      expect(sparkTris.length).toBeGreaterThanOrEqual(2);
+      const tri = sparkTris[0]!;
+      if (idx === 0) {
+        expect(tri.color).toBe(0xf47070);
+        expect(tri.alpha).toBeCloseTo(0.68, 3);
+        expect(wcagContrast(tri.color, tri.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      } else if (idx === 3 || idx === 4) {
+        expect(tri.color).not.toBe(0xf87171);
+      }
+      crimsonLums.push(relativeLuminanceHex(blendOverHex(tri.color, tri.alpha, ASPHALT_HEX)));
+    }
+    for (let i = 1; i < crimsonLums.length; i += 1) {
+      expect(crimsonLums[i]!).toBeGreaterThan(crimsonLums[i - 1]!);
+    }
   });
 
   it('[R24-6c · P2] skips ordinary crawlers in preStepAsherById while seeding all HP trails & preserving specials, and resolves returning_blade pre-step snapshots in O(1)', () => {

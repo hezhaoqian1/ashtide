@@ -217,7 +217,8 @@ function buildJaggedRingTable(segs: number): Float32Array {
   const step = TWO_PI / count;
   for (let i = 0; i < count; i += 1) {
     const a = i * step;
-    const jitter = 1 + 0.036 * Math.sin(a * 3 + 0.4) + 0.024 * Math.cos(a * 5 - 0.7);
+    // Keep peak radial factor strictly <= 1.0 so jagged burn craters never exceed caller-clamped radius bounds
+    const jitter = 0.94 + 0.036 * Math.sin(a * 3 + 0.4) + 0.024 * Math.cos(a * 5 - 0.7);
     table[i * 2] = Math.cos(a) * jitter;
     table[i * 2 + 1] = Math.sin(a) * jitter;
   }
@@ -577,7 +578,7 @@ function fillPolyRing(
     return;
   }
   const halfW = width * 0.5;
-  const innerR = Math.max(0.5, r - halfW);
+  const innerR = Math.max(0, r - halfW);
   const outerR = r + halfW;
   const stride = Math.max(1, Math.trunc(dashStride));
 
@@ -1454,13 +1455,15 @@ export function drawBurnZone(
 
   // 2. Soft warm molten-ember inner ring (r * 0.56, monotonic <= 0.14 Flash-OFF / <= 0.24 Flash-ON)
   const innerRingAlpha = clamp((0.14 + (0.06 + 0.04 * pulse01) * effFlash) * tone.fade, 0, 0.24);
+  const innerRingW = Math.min(Math.max(2.4, radius * 0.085), radius * 0.44);
   g.fillStyle(tone.rimColor, innerRingAlpha);
-  fillPolyRing(g, x, y, radius * 0.56, Math.max(2.4, radius * 0.085), UNIT_CIRCLE_16);
+  fillPolyRing(g, x, y, radius * 0.56, innerRingW, UNIT_CIRCLE_16);
 
   // 3. Four staggered asymmetric kinked 2-segment slag fracture veins (r * 0.15..0.68, dark recess + molten ember core)
   const recessAlpha = 0.86 * tone.fade;
   const veinCoreAlpha = tone.rimAlpha * 0.92;
   const veinTipAlpha = tone.rimAlpha * 0.86;
+  const maxVeinW = radius * 0.62;
   for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
     const off = v * 7;
     const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
@@ -1469,7 +1472,9 @@ export function drawBurnZone(
     const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
     const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
     const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
-    const coreW = BURN_SLAG_VEIN_TABLE[off + 6]!;
+    const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
+    const recessW1 = Math.min(coreW + 2.2, maxVeinW);
+    const recessW2 = Math.min(coreW + 1.8, maxVeinW);
 
     const p0x = x + Math.cos(baseAngle) * r0;
     const p0y = y + Math.sin(baseAngle) * r0;
@@ -1479,20 +1484,25 @@ export function drawBurnZone(
     const p2y = y + Math.sin(a2) * r2;
 
     // Dark scorched fracture recess backing
-    fillThickLine(g, p0x, p0y, p1x, p1y, coreW + 2.2, BURN_CHAR_OUTER, recessAlpha);
-    fillThickLine(g, p1x, p1y, p2x, p2y, coreW + 1.8, BURN_CHAR_OUTER, recessAlpha);
+    fillThickLine(g, p0x, p0y, p1x, p1y, recessW1, BURN_CHAR_OUTER, recessAlpha);
+    fillThickLine(g, p1x, p1y, p2x, p2y, recessW2, BURN_CHAR_OUTER, recessAlpha);
     // Glowing molten ember fracture core
     fillThickLine(g, p0x, p0y, p1x, p1y, coreW, tone.rimColor, veinCoreAlpha);
     fillThickLine(g, p1x, p1y, p2x, p2y, coreW * 0.78, tone.fleckColor, veinTipAlpha);
   }
 
-  // 4. Pulsing jagged WCAG-safe outer ember rim + crackling inner ember highlights
+  // 4. Pulsing jagged WCAG-safe outer ember rim (bounded strictly inside radius for all radius > 0) + crackling inner ember highlights
+  const outerRimW = Math.min(3.2, radius * 0.45);
+  const outerRimR = Math.max(outerRimW * 0.5, radius - outerRimW * 0.5);
   g.fillStyle(tone.rimColor, tone.rimAlpha);
-  fillPolyRing(g, x, y, radius, 3.2, BURN_JAGGED_RING_16);
+  fillPolyRing(g, x, y, outerRimR, outerRimW, BURN_JAGGED_RING_16);
+  const innerRimW = Math.min(1.6, radius * 0.24);
+  const innerRimR = Math.min(radius * 0.86, Math.max(innerRimW * 0.5, radius - innerRimW * 0.5));
   g.fillStyle(tone.fleckColor, tone.rimAlpha * 0.84);
-  fillPolyRing(g, x, y, radius * 0.86, 1.6, BURN_JAGGED_RING_16, 2);
+  fillPolyRing(g, x, y, innerRimR, innerRimW, BURN_JAGGED_RING_16, 2);
 
   // 5. Five tiny orbiting/flickering ember sparks (< 2.0 Hz flicker, Flash-OFF steady, WCAG >= 3.0:1)
+  const maxOrbitSparkSize = radius * 0.24;
   for (let k = 0; k < BURN_ZONE_ORBIT_SPARK_COUNT; k += 1) {
     const off = k * 5;
     const orbAngle =
@@ -1503,7 +1513,10 @@ export function drawBurnZone(
       effFlash > 0
         ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * sparkHz + seedBase * 3.7 + k * 1.9)
         : 0;
-    const sparkSize = BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01);
+    const sparkSize = Math.min(
+      BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01),
+      maxOrbitSparkSize,
+    );
     const sparkAlpha = clamp(
       (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
       0,
@@ -1526,26 +1539,39 @@ export function drawBurnZone(
     );
   }
 
-  // 6. Deterministic rising ember flecks (triangle sparks drifting upward, WCAG >= 3.0:1)
+  // 6. Deterministic rising ember flecks (triangle sparks drifting upward, clamped inside radius, WCAG >= 3.0:1)
+  const maxFleckSize = radius * 0.25;
+  const maxFleckSway = Math.min(3.5, radius * 0.15);
   for (let i = 0; i < BURN_ZONE_FLECK_COUNT; i += 1) {
     const phaseRaw = seedBase + (i + 0.5) * GOLDEN_RATIO_CONJUGATE + timeSec * (0.45 + (i % 3) * 0.14);
     const cycle = phaseRaw - Math.floor(phaseRaw);
     const angle = (i * 2.3999632 + seedBase * 5.1) % TWO_PI;
     const radialDist = radius * (0.18 + ((i * 7) % 10) * 0.068);
-    const fx = x + Math.cos(angle) * radialDist + Math.sin(cycle * TWO_PI + i) * 3.5;
-    const fy = y + Math.sin(angle) * radialDist * 0.75 - cycle * Math.min(28, radius * 0.46);
     const env = Math.sin(cycle * Math.PI);
-    const size = (2.4 + (i % 3) * 0.7) * (0.65 + 0.35 * env);
+    const size = Math.min((2.4 + (i % 3) * 0.7) * (0.65 + 0.35 * env), maxFleckSize);
+    const padX = size * 0.85;
+    const padTop = size * 1.25;
+    const padBottom = size * 0.65;
+    const fx = clamp(
+      x + Math.cos(angle) * radialDist + Math.sin(cycle * TWO_PI + i) * maxFleckSway,
+      x - radius + padX,
+      x + radius - padX,
+    );
+    const fy = clamp(
+      y + Math.sin(angle) * radialDist * 0.75 - cycle * Math.min(28, radius * 0.46),
+      y - radius + padTop,
+      y + radius - padBottom,
+    );
     const fleckAlpha = tone.fleckAlpha * (0.74 + 0.26 * env);
 
     g.fillStyle(tone.fleckColor, fleckAlpha);
     g.fillTriangle(
       fx,
-      fy - size * 1.25,
-      fx + size * 0.85,
-      fy + size * 0.65,
-      fx - size * 0.85,
-      fy + size * 0.65,
+      fy - padTop,
+      fx + padX,
+      fy + padBottom,
+      fx - padX,
+      fy + padBottom,
     );
   }
 }
