@@ -6,6 +6,7 @@ import {
 import {
   COMBAT_A11Y_TOAST_Y,
   ONBOARDING_BANNER_BOSS_Y,
+  ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
   ONBOARDING_ROAD_GUIDE_Y,
   ONBOARDING_TOUCH_COLORS,
@@ -518,12 +519,15 @@ interface SceneTestAccess {
   settlementRollMs: number;
   pendingCardIndex: number | null;
   hoveredUpgradeIndex: number;
+  touchUpgradePressedCardIdx: number;
   upgradeInputLockMs: number;
   armoryOpen: boolean;
   armoryInputLockMs: number;
+  touchArmoryPressedTargetId: string | null;
   armoryMidRunRestartArmed: boolean;
   bannerTimerMs: number;
   bossBarBoundsApplied: boolean;
+  bossLawBadgeVisible: boolean;
   audioMuted: boolean;
   accessibility: {
     shakeEnabled: boolean;
@@ -566,6 +570,13 @@ interface SceneTestAccess {
   armoryPreviewBtnLabel: StubTextView;
   armorySectionCards: StubTextView;
   armorySectionBonuses: StubTextView;
+  armoryProgressLabel: StubTextView;
+  upgradeCardSlots: Array<{
+    badgeText: StubTextView;
+    categoryText: StubTextView;
+    titleText: StubTextView;
+    summaryText: StubTextView;
+  }>;
   armoryCardSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
   armoryBonusSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
   showcaseHintLabel: StubTextView;
@@ -2806,5 +2817,583 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         win.navigator = savedNavigator;
       }
     }
+  });
+
+  it('16. Touch Tactile Press Feedback (Upgrade + Armory live drag-off cancel), R3.2 Armory Collection Progress Summary (y=766, 3 states, 0 churn), and Ashencrown Live Law Badge Onboarding & Sweep-Callout Clearance', () => {
+    const srgbToLin = (c8: number): number => {
+      const srgb = c8 / 255;
+      return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+    };
+    const relLum = (hex: number): number =>
+      0.2126 * srgbToLin((hex >>> 16) & 0xff) +
+      0.7152 * srgbToLin((hex >>> 8) & 0xff) +
+      0.0722 * srgbToLin(hex & 0xff);
+    const blendHex = (fg: number, alpha: number, bg: number): number => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = Math.round(((fg >>> 16) & 0xff) * a + ((bg >>> 16) & 0xff) * (1 - a));
+      const g = Math.round(((fg >>> 8) & 0xff) * a + ((bg >>> 8) & 0xff) * (1 - a));
+      const b = Math.round((fg & 0xff) * a + (bg & 0xff) * (1 - a));
+      return ((r << 16) | (g << 8) | b) >>> 0;
+    };
+    const contrastRatio = (a: number, b: number): number => {
+      const l1 = relLum(a);
+      const l2 = relLum(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const hasTactileOverlay = (
+      gfx: StubGfxView,
+      r: { x: number; y: number; w: number; h: number },
+    ): boolean => {
+      const hasWash = gfx.fillRects.some(
+        (rect) =>
+          rect.color === 0x38bdf8 &&
+          Math.abs(rect.alpha - 0.14) < 0.005 &&
+          rect.x === r.x &&
+          rect.y === r.y &&
+          rect.w === r.w &&
+          rect.h === r.h,
+      );
+      const hasTopTrim = gfx.fillRects.some(
+        (rect) =>
+          rect.color === 0x38bdf8 &&
+          Math.abs(rect.alpha - 0.96) < 0.005 &&
+          rect.x === r.x &&
+          rect.y === r.y &&
+          rect.w === r.w &&
+          rect.h === 2,
+      );
+      return hasWash && hasTopTrim;
+    };
+
+    const getLaunchTactileOverlay = (
+      gfx: StubGfxView,
+      r: { x: number; y: number; w: number; h: number },
+    ) => {
+      const wash = gfx.fillRects.find(
+        (rect) =>
+          rect.color === 0x0b0e14 &&
+          Math.abs(rect.alpha - 0.2) < 0.005 &&
+          rect.x === r.x &&
+          rect.y === r.y &&
+          rect.w === r.w &&
+          rect.h === r.h,
+      );
+      const topTrim = gfx.fillRects.find(
+        (rect) =>
+          rect.color === 0xffffff &&
+          Math.abs(rect.alpha - 1) < 0.005 &&
+          rect.x === r.x &&
+          rect.y === r.y &&
+          rect.w === r.w &&
+          rect.h === 2,
+      );
+      return { wash, topTrim };
+    };
+
+    const countTactileCyanRects = (gfx: StubGfxView): number =>
+      gfx.fillRects.filter(
+        (rect) =>
+          (rect.color === 0x38bdf8 &&
+            (Math.abs(rect.alpha - 0.14) < 0.005 || Math.abs(rect.alpha - 0.96) < 0.005)) ||
+          (rect.color === 0x0b0e14 && Math.abs(rect.alpha - 0.2) < 0.005) ||
+          (rect.color === 0xffffff && Math.abs(rect.alpha - 1) < 0.005),
+      ).length;
+
+    // --- Part A: Upgrade Card Touch Tactile Press Feedback + Hold-Through-Lock + PointerId Isolation + Live Drag-Off Cancel ---
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Activate touch mode cleanly
+    s.input.emit('pointerdown', makePointer(1, 270, 460, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 460, true, false));
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+    // Enter Upgrade phase with 3 choices
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+      { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+      { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    s.renderOverlays();
+
+    // Hold-through-lock regression: touch starting during 240ms input lock MUST NOT light up on pointermove OR commit on pointerup after lock expires!
+    expect(s.upgradeInputLockMs).toBeGreaterThan(0);
+    s.input.emit('pointerdown', makePointer(2, 270, 440, true, true));
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+    advanceMs(scene, 260, 50); // clear 240ms upgrade lock while Finger #2 is STILL held!
+    expect(s.upgradeInputLockMs).toBe(0);
+    s.input.emit('pointermove', makePointer(2, 272, 442, true, true));
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+    s.renderOverlays();
+    expect(s.upgradeCardSlots[1]!.badgeText.style.color).toBe('#e89b3c');
+    s.input.emit('pointerup', makePointer(2, 272, 442, true, false));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+
+    // Steady idle frames do 0 redraw and keep Card 1 unhighlighted
+    expect(s.hoveredUpgradeIndex).toBe(-1);
+    expect(s.upgradeCardSlots[1]!.badgeText.style.color).toBe('#e89b3c');
+    expect(s.upgradeCardSlots[1]!.titleText.style.color).toBe('#f4efe6');
+    const idleUpgradeClears = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 6; f += 1) {
+      s.renderOverlays();
+    }
+    expect(s.overlayGfx.clearCalls).toBe(idleUpgradeClears);
+
+    // Touch pointerdown on Card 1 (Finger id=1, y=398..562) -> sets touchUpgradePressedCardIdx === 1 and repaints highlight with 0 earcut
+    s.input.emit('pointerdown', makePointer(1, 270, 440, true, true));
+    expect(s.touchUpgradePressedCardIdx).toBe(1);
+    expect(s.hoveredUpgradeIndex).toBe(-1); // zero stale hover in touch mode!
+    expect(s.pendingCardIndex).toBeNull();
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(idleUpgradeClears + 1);
+    expect(s.upgradeCardSlots[1]!.badgeText.style.color).toBe('#fff5c0');
+    expect(s.upgradeCardSlots[1]!.titleText.style.color).toBe('#fffdf7');
+    expect(s.upgradeCardSlots[1]!.summaryText.style.color).toBe('#e2e8f0');
+    expect(s.upgradeCardSlots[0]!.badgeText.style.color).toBe('#e89b3c');
+    expect(s.upgradeCardSlots[2]!.badgeText.style.color).toBe('#e89b3c');
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillCircleCalls).toBe(0);
+    expect(s.overlayGfx.arcCalls).toBe(0);
+
+    // Stray mouse pointermove with event.pointerId === 1 (matching Phaser touch slot id=1) MUST NOT clear Finger #1's press highlight!
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 1));
+    expect(s.touchUpgradePressedCardIdx).toBe(1);
+
+    // Idle frames while thumb stays down inside threshold do 0 extra redraws
+    const heldUpgradeClears = s.overlayGfx.clearCalls;
+    s.renderOverlays();
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(heldUpgradeClears);
+
+    // Live drag-off cancel: dragging > 28px (40px downward) via pointermove clears highlight BEFORE pointerup!
+    s.input.emit('pointermove', makePointer(1, 270, 480, true, true));
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(heldUpgradeClears + 1);
+    expect(s.upgradeCardSlots[1]!.badgeText.style.color).toBe('#e89b3c');
+    expect(s.upgradeCardSlots[1]!.titleText.style.color).toBe('#f4efe6');
+
+    // Releasing after drag-off leaves pendingCardIndex === null
+    s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+
+    // Pressing Card 0 -> pointercancel clears touchUpgradePressedCardIdx === -1 & highlight
+    s.input.emit('pointerdown', makePointer(2, 270, 260, true, true));
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+    s.renderOverlays();
+    expect(s.upgradeCardSlots[0]!.badgeText.style.color).toBe('#fff5c0');
+    s.input.emit('pointercancel', makePointer(2, 270, 260, true, false));
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+    s.renderOverlays();
+    expect(s.upgradeCardSlots[0]!.badgeText.style.color).toBe('#e89b3c');
+
+    // Pressing Card 0 -> pointerup with wasCanceled:true clears touchUpgradePressedCardIdx === -1 without picking
+    s.input.emit('pointerdown', makePointer(2, 270, 260, true, true));
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+    s.input.emit('pointerup', makePointer(2, 270, 260, true, false, undefined, true));
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+    expect(s.pendingCardIndex).toBeNull();
+
+    // Clean press on Card 1 & release inside threshold commits pendingCardIndex === 1 and clears -1
+    s.input.emit('pointerdown', makePointer(2, 270, 440, true, true));
+    expect(s.touchUpgradePressedCardIdx).toBe(1);
+    s.renderOverlays();
+    expect(s.upgradeCardSlots[1]!.badgeText.style.color).toBe('#fff5c0');
+    s.input.emit('pointerup', makePointer(2, 276, 448, true, false));
+    expect(s.pendingCardIndex).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+
+    // --- Part B: Armory Touch Tactile Press Feedback + Hold-Through-Lock + PointerId Isolation + WCAG Launch CTA ---
+    s.pendingCardIndex = null;
+    s.sim.phase = 'combat';
+
+    // Armory hold-through-lock regression: touch starting during 180ms openArmory(180) lock stays null even after lock ticks to 0!
+    s.openArmory(180);
+    expect(s.armoryInputLockMs).toBe(180);
+    s.input.emit('pointerdown', makePointer(1, 300, 210, true, true));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    s.input.emit('pointermove', makePointer(1, 302, 212, true, true));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.renderOverlays();
+    expect(countTactileCyanRects(s.overlayGfx)).toBe(0);
+    s.input.emit('pointerup', makePointer(1, 302, 212, true, false));
+    expect(scene.getMetaStore().getState().ash).toBe(100);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+
+    const idleArmoryClears = s.overlayGfx.clearCalls;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(idleArmoryClears);
+
+    // B1. Press 'turret:1' (Finger id=1, Slot [2]: x=276, y=190, w=234, h=68) -> paints 0x38bdf8 tactile border on exact rect
+    const turret1Rect = { x: 276, y: 190, w: 234, h: 68 };
+    s.input.emit('pointerdown', makePointer(1, 300, 210, true, true));
+    expect(s.touchArmoryPressedTargetId).toBe('turret:1');
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(idleArmoryClears + 1);
+    expect(hasTactileOverlay(s.overlayGfx, turret1Rect)).toBe(true);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillCircleCalls).toBe(0);
+    expect(s.overlayGfx.arcCalls).toBe(0);
+
+    // Stray mouse pointermove with event.pointerId === 1 MUST NOT clear Finger #1's Armory press highlight!
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 1));
+    expect(s.touchArmoryPressedTargetId).toBe('turret:1');
+
+    // Dragging >28px via pointermove clears touchArmoryPressedTargetId === null LIVE BEFORE pointerup and removes highlight!
+    s.input.emit('pointermove', makePointer(1, 300, 248, true, true));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.renderOverlays();
+    expect(countTactileCyanRects(s.overlayGfx)).toBe(0);
+    // Release cancels cleanly without spending Ash!
+    s.input.emit('pointerup', makePointer(1, 300, 248, true, false));
+    expect(scene.getMetaStore().getState().ash).toBe(100);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+
+    // B2. Press 'preview' -> paints 0x38bdf8 highlight on ARMORY_PREVIEW_BTN; dragging off into y=185 dead zone clears BEFORE pointerup!
+    s.input.emit('pointerdown', makePointer(3, ARMORY_PREVIEW_BTN.x + 20, 155, true, true));
+    expect(s.touchArmoryPressedTargetId).toBe('preview');
+    s.renderOverlays();
+    expect(hasTactileOverlay(s.overlayGfx, ARMORY_PREVIEW_BTN)).toBe(true);
+    s.input.emit('pointermove', makePointer(3, ARMORY_PREVIEW_BTN.x + 20, 185, true, true));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.renderOverlays();
+    expect(countTactileCyanRects(s.overlayGfx)).toBe(0);
+    s.input.emit('pointerup', makePointer(3, ARMORY_PREVIEW_BTN.x + 20, 185, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+
+    // B3. Mid-run split 'launch' (amber & armed crimson WCAG >= 3.0:1 UI / >= 4.5:1 text) + 'resume'
+    const midrunLaunchRect = { x: 190, y: 788, w: 320, h: 48 };
+    const resumeBtnRect = { x: 30, y: 788, w: 140, h: 48 };
+    // Normal amber mid-run 'launch' press
+    s.input.emit('pointerdown', makePointer(3, 350, 812, true, true));
+    expect(s.touchArmoryPressedTargetId).toBe('launch');
+    s.renderOverlays();
+    expect(hasTactileOverlay(s.overlayGfx, midrunLaunchRect)).toBe(false); // zero low-contrast cyan on bright amber!
+    const amberLaunch = getLaunchTactileOverlay(s.overlayGfx, midrunLaunchRect);
+    expect(amberLaunch.wash).toBeDefined();
+    expect(amberLaunch.topTrim).toBeDefined();
+    const depressedAmber = blendHex(amberLaunch.wash!.color, amberLaunch.wash!.alpha, 0xf59e0b);
+    expect(contrastRatio(0x0b0e14, depressedAmber)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(amberLaunch.topTrim!.color, depressedAmber)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(amberLaunch.topTrim!.color, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+    s.input.emit('pointercancel', makePointer(3, 350, 812, true, false));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.renderOverlays();
+    expect(countTactileCyanRects(s.overlayGfx)).toBe(0);
+
+    // Mid-run active progress -> tapping 'launch' arms crimson restart + sets 180ms armoryInputLockMs + resets pressed target;
+    // pressing crimson 'launch' after lock expires paints WCAG-compliant depressed crimson highlight!
+    s.sim.tide = 3;
+    s.sim.kills = 25;
+    s.input.emit('pointerdown', makePointer(3, 350, 812, true, true));
+    s.input.emit('pointerup', makePointer(3, 350, 812, true, false));
+    expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    s.input.emit('pointerdown', makePointer(3, 350, 812, true, true));
+    expect(s.touchArmoryPressedTargetId).toBe('launch');
+    s.renderOverlays();
+    const crimsonLaunch = getLaunchTactileOverlay(s.overlayGfx, midrunLaunchRect);
+    expect(crimsonLaunch.wash).toBeDefined();
+    expect(crimsonLaunch.topTrim).toBeDefined();
+    const depressedCrimson = blendHex(crimsonLaunch.wash!.color, crimsonLaunch.wash!.alpha, 0xf87171);
+    expect(contrastRatio(0x0b0e14, depressedCrimson)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(crimsonLaunch.topTrim!.color, depressedCrimson)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(crimsonLaunch.topTrim!.color, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+    s.input.emit('pointercancel', makePointer(3, 350, 812, true, false));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.armoryMidRunRestartArmed = false;
+
+    s.input.emit('pointerdown', makePointer(3, 100, 812, true, true));
+    expect(s.touchArmoryPressedTargetId).toBe('resume');
+    s.renderOverlays();
+    expect(hasTactileOverlay(s.overlayGfx, resumeBtnRect)).toBe(true);
+    s.input.emit('pointerup', makePointer(3, 100, 812, true, false, undefined, true));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    expect(s.armoryOpen).toBe(true);
+
+    // B3b. Press 'card:0' (x=30, y=440, w=234, h=60) & 'bonus:0' (x=30, y=600, w=234, h=68) tactile highlight + live drag-off cancel
+    const card0Rect = { x: 30, y: 440, w: 234, h: 60 };
+    s.input.emit('pointerdown', makePointer(3, 80, 460, true, true));
+    expect(s.touchArmoryPressedTargetId).toBe('card:0');
+    s.renderOverlays();
+    expect(hasTactileOverlay(s.overlayGfx, card0Rect)).toBe(true);
+    s.input.emit('pointermove', makePointer(3, 80, 500, true, true));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.input.emit('pointerup', makePointer(3, 80, 500, true, false));
+    expect(scene.getMetaStore().getState().ash).toBe(100);
+
+    const bonus0Rect = { x: 30, y: 600, w: 234, h: 68 };
+    s.input.emit('pointerdown', makePointer(3, 80, 620, true, true));
+    expect(s.touchArmoryPressedTargetId).toBe('bonus:0');
+    s.renderOverlays();
+    expect(hasTactileOverlay(s.overlayGfx, bonus0Rect)).toBe(true);
+    s.input.emit('pointercancel', makePointer(3, 80, 620, true, false));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+
+    // B4. End-screen full-width 'launch' (ARMORY_LAUNCH_BTN: x=90, y=788, w=360, h=48)
+    const fullLaunchRect = { x: 90, y: 788, w: 360, h: 48 };
+    s.sim.phase = 'defeat';
+    s.openArmory(0);
+    s.renderOverlays();
+    s.input.emit('pointerdown', makePointer(3, 270, 812, true, true));
+    expect(s.touchArmoryPressedTargetId).toBe('launch');
+    s.renderOverlays();
+    const fullAmberLaunch = getLaunchTactileOverlay(s.overlayGfx, fullLaunchRect);
+    expect(fullAmberLaunch.wash).toBeDefined();
+    expect(fullAmberLaunch.topTrim).toBeDefined();
+    s.input.emit('pointermove', makePointer(3, 270, 770, true, true));
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    s.renderOverlays();
+    expect(countTactileCyanRects(s.overlayGfx)).toBe(0);
+    s.input.emit('pointerup', makePointer(3, 270, 770, true, false));
+    expect(s.armoryOpen).toBe(true);
+
+    // --- Part C: R3.2 Armory Collection Progress Summary (y=766, 3 WCAG states, hidden on close, 0 idle churn) ---
+    // (a) 0 affordable (starter state, ash=0)
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.renderOverlays();
+    expect(s.armoryProgressLabel.visible).toBe(true);
+    expect(s.armoryProgressLabel.y).toBe(766);
+    expect(s.armoryProgressLabel.y).toBeGreaterThan(744); // clears ARMORY_BONUS_GRID bottom (600 + 2*68 + 8 = 744)
+    expect(s.armoryProgressLabel.y).toBeLessThan(788); // clears ARMORY_LAUNCH_BTN top (788)
+    expect(s.armoryProgressLabel.text).toBe('武装进度：炮型 1/6 · 规则卡 0/4 · 改装 0/19');
+    expect(s.armoryProgressLabel.style.color).toBe('#cbd5e1');
+    // Idle frames emit 0 setText churn
+    const progressCallsIdle = s.armoryProgressLabel.setTextCalls;
+    s.renderOverlays();
+    s.renderOverlays();
+    expect(s.armoryProgressLabel.setTextCalls).toBe(progressCallsIdle);
+
+    // (b) Affordable items present (ash=100)
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    const expectedAffordable = scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount;
+    expect(expectedAffordable).toBeGreaterThan(0);
+    s.renderOverlays();
+    expect(s.armoryProgressLabel.text).toBe(
+      `武装进度：炮型 1/6 · 规则卡 0/4 · 改装 0/19 · 可解锁 ${expectedAffordable} 项`,
+    );
+    expect(s.armoryProgressLabel.style.color).toBe('#86efac');
+
+    // (c) 100% maxed collection (all 6 turrets, all 4 unlockable cards, all 19 bonus levels)
+    scene.getMetaStore().resetForTesting({
+      ash: 500,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'ashlance', 'cinderlob', 'tidereel'],
+      selectedTurretId: 'tidereel',
+      unlockedCardIds: [
+        'chassis-cold-bore-chamber',
+        'survival-recoil-bulwark',
+        'ballistics-shrapnel-deathburst',
+        'tide-glass-bounty',
+      ],
+      bonusLevels: {
+        hull_reinforce: 5,
+        barrel_calibration: 5,
+        cooling_manifold: 5,
+        ash_salvage: 4,
+      },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.renderOverlays();
+    expect(s.armoryProgressLabel.text).toBe(
+      '武装进度：炮型 6/6 · 规则卡 4/4 · 改装 19/19 · 全武装满级',
+    );
+    expect(s.armoryProgressLabel.style.color).toBe('#fde68a');
+    expect(measure12px(s.armoryProgressLabel.text)).toBeLessThan(480);
+
+    // Opening Turret Showcase hides armoryProgressLabel cleanly (and closing Showcase restores it)
+    s.input.emit('pointerdown', makePointer(3, ARMORY_PREVIEW_BTN.x + 20, 155, true, true));
+    s.input.emit('pointerup', makePointer(3, ARMORY_PREVIEW_BTN.x + 20, 155, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    s.renderOverlays();
+    expect(s.armoryProgressLabel.visible).toBe(false);
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    s.renderOverlays();
+    expect(s.armoryProgressLabel.visible).toBe(true);
+
+    // Closing Armory hides armoryProgressLabel cleanly
+    s.armoryOpen = false;
+    s.renderOverlays();
+    expect(s.armoryProgressLabel.visible).toBe(false);
+    s.events.emit('shutdown');
+
+    // --- Part D: Ashencrown Live Law Badge (y=109..129) Onboarding & Sweep-Callout Clearance ---
+    const lawScene = new AshtideScene();
+    lawScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    lawScene.create();
+    const ls = lawScene as unknown as SceneTestAccess;
+
+    // Clear opening tide banner so Step 1 onboarding banner is visible
+    advanceMs(lawScene, 1600, 50);
+    expect(ls.bannerTimerMs).toBe(0);
+    expect(ls.onboardingStepTagLabel.visible).toBe(true);
+
+    // 1. Standard Boss without Law Badge (ironspine): onboarding banner sits at y=118..148 & sweepCallout >= 166
+    ls.sim.tide = 5;
+    ls.sim.ashers.push({
+      id: 9997,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      x: 270,
+      y: 260,
+      vx: 0,
+      vy: 0,
+      radius: 34,
+      hp: 800,
+      maxHp: 1000,
+      shield: 0,
+      maxShield: 0,
+      armor: 4,
+      hardness: 2,
+      speed: 20,
+      contactDamage: 20,
+      reward: 10,
+      isBoss: true,
+      formIndex: 1,
+      hitFlashMs: 0,
+      entranceComplete: true,
+      tidebringerId: 'tidebringer-ironspine',
+    });
+    lawScene.update(2000, 16.67);
+    expect(ls.bossBarBoundsApplied).toBe(true);
+    expect(ls.bossLawBadgeVisible).toBe(false);
+    expect(ls.onboardingStepTagLabel.y).toBe(
+      ONBOARDING_BANNER_BOSS_Y + ONBOARDING_BANNER_RECT.h * 0.5,
+    ); // 133 (inside 118..148)
+    ls.dispatchKillClusters(
+      [
+        {
+          tier: 'sweep',
+          count: 4,
+          x: 270,
+          y: 90,
+          spanRadius: 20,
+          angle: -Math.PI / 2,
+          hasCrit: false,
+          isBoss: false,
+          particleBudget: 6,
+          ringCount: 1,
+          ringRadius: 40,
+          ringAlpha: 0.6,
+          shakePower: 0,
+          calloutText: '横扫 ×4',
+          chainPointCount: 0,
+          chainPointsX: [0],
+          chainPointsY: [0],
+        },
+      ],
+      true,
+      true,
+      false,
+    );
+    expect(ls.sweepCalloutLabel.visible).toBe(true);
+    expect(ls.sweepCalloutLabel.y).toBe(166); // exact 166 floor without Law Badge
+
+    // 2. Ashencrown Boss with Live Law Badge (y=109..129): live-shifts onboarding banner to y=136..166 & nudges active callout from 166 -> >= 184!
+    ls.sim.ashers.length = 0;
+    ls.sim.tide = 20;
+    ls.sim.ashers.push({
+      id: 9998,
+      kind: 'tidebringer-ashencrown',
+      name: '烬冕执潮者',
+      archetype: 'warden',
+      x: 270,
+      y: 260,
+      vx: 0,
+      vy: 0,
+      radius: 36,
+      hp: 1800,
+      maxHp: 2000,
+      shield: 0,
+      maxShield: 0,
+      armor: 4,
+      hardness: 2,
+      speed: 18,
+      contactDamage: 24,
+      reward: 20,
+      isBoss: true,
+      formIndex: 1,
+      hitFlashMs: 0,
+      entranceComplete: true,
+      tidebringerId: 'tidebringer-ashencrown',
+    });
+    lawScene.update(2050, 16.67);
+    expect(ls.bossBarBoundsApplied).toBe(true);
+    expect(ls.bossLawBadgeVisible).toBe(true);
+    expect(
+      ls.hudGfx.fillRects.some(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_LAW_BADGE_Y &&
+          r.w === ONBOARDING_BANNER_RECT.w &&
+          r.h === ONBOARDING_BANNER_RECT.h,
+      ),
+    ).toBe(true);
+    expect(ls.onboardingStepTagLabel.y).toBe(
+      ONBOARDING_BANNER_LAW_BADGE_Y + ONBOARDING_BANNER_RECT.h * 0.5,
+    ); // 151 (inside 136..166, clearing Live Law Badge 109..129 by 7px!)
+    expect(ls.onboardingPromptLabel.y).toBe(
+      ONBOARDING_BANNER_LAW_BADGE_Y + ONBOARDING_BANNER_RECT.h * 0.5,
+    );
+    // Previously placed y=166 callout was live-nudged to >= 184 by renderOnboardingHud!
+    expect(ls.sweepCalloutLabel.y).toBeGreaterThanOrEqual(184);
+
+    // 3. Fresh high-road kill cluster while Ashencrown Law Badge + onboarding active also spawns strictly at y >= 184!
+    ls.dispatchKillClusters(
+      [
+        {
+          tier: 'sweep',
+          count: 5,
+          x: 270,
+          y: 90,
+          spanRadius: 20,
+          angle: -Math.PI / 2,
+          hasCrit: false,
+          isBoss: false,
+          particleBudget: 6,
+          ringCount: 1,
+          ringRadius: 40,
+          ringAlpha: 0.6,
+          shakePower: 0,
+          calloutText: '横扫 ×5',
+          chainPointCount: 0,
+          chainPointsX: [0],
+          chainPointsY: [0],
+        },
+      ],
+      true,
+      true,
+      false,
+    );
+    expect(ls.sweepCalloutLabel.visible).toBe(true);
+    expect(ls.sweepCalloutLabel.y).toBeGreaterThanOrEqual(184);
+    ls.events.emit('shutdown');
   });
 });
