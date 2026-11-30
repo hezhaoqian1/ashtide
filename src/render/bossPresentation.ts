@@ -115,7 +115,7 @@ export interface BossSnapshot {
   readonly maxShield: number;
   readonly formIndex: number;
   readonly tidebringerId?: TidebringerId | string;
-  readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | null;
+  readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
   readonly phaseTransitionTicks?: number;
 }
 

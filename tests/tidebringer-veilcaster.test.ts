@@ -1,0 +1,1242 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ProceduralSoundEngine,
+  type AudioBufferLike,
+  type AudioBufferSourceNodeLike,
+  type AudioContextLike,
+  type AudioNodeLike,
+  type AudioParamLike,
+  type BiquadFilterNodeLike,
+  type DynamicsCompressorNodeLike,
+  type GainNodeLike,
+  type OscillatorNodeLike,
+} from '../src/audio/index.ts';
+import {
+  ASHLINGS,
+  FIELD_TUNINGS,
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGER_BY_TIDE,
+  TIDEBRINGERS,
+  TIDES,
+  TURRETS,
+  UPGRADE_CARDS,
+  getTidebringerPresentation,
+  type TidebringerDef,
+} from '../src/data/index.ts';
+import {
+  adaptSimEventsToRenderEvents,
+  adaptSimStateToRenderSnapshot,
+} from '../src/render/simAdapter.ts';
+import {
+  BOSS_CORRIDOR_HALF_WIDTH,
+  BOSS_ENGAGE_Y,
+  BOSS_WARNING_LEAD_TICKS,
+  DEFAULT_ASHER_SPEC,
+  DEFAULT_TURRET_SPEC,
+  DEFENSE_LINE_Y,
+  HIGHWAY_LANES,
+  ROAD_TO_WORLD_SCALE,
+  TICK_RATE,
+  TURRET_X,
+  applyUpgradeCard,
+  computeShieldTetherReduction,
+  countLiveShieldTethers,
+  createSimState,
+  getDefaultTideConfig,
+  hashSimState,
+  isBossEntering,
+  makeWardenSpec,
+  spawnTidebringerSummons,
+  stepSim,
+  type Asher,
+  type BossAbilityEvent,
+  type BossPhaseChangeEvent,
+  type BossSpawnEvent,
+  type BossWarningEvent,
+  type HitEvent,
+  type KillEvent,
+  type RunEndEvent,
+  type SimEvent,
+  type SimState,
+  type TideConfig,
+  type TurretHitEvent,
+  type TurretSpec,
+} from '../src/sim/index.ts';
+import { validateGameData, type GameDataBundle } from '../tools/balance/validate.ts';
+
+function makeVeilcasterSoloTide(
+  extraGroups: TideConfig['groups'] = [],
+  startDelayTicks = 0,
+): (tide: number) => TideConfig {
+  return (tide) => ({
+    tide: tide === 1 ? 10 : tide,
+    name: '灰幕铸潮者单测潮',
+    isBossTide: true,
+    intermissionTicks: 0,
+    groups: [
+      {
+        spec: makeWardenSpec(10),
+        count: 1,
+        spawnIntervalTicks: 1,
+        startDelayTicks,
+        laneX: [HIGHWAY_LANES[2]!],
+      },
+      ...extraGroups,
+    ],
+  });
+}
+
+function makePrecisionTurret(overrides: Partial<TurretSpec> = {}): TurretSpec {
+  return {
+    ...DEFAULT_TURRET_SPEC,
+    spreadRad: 0,
+    critChance: 0,
+    projectileSpeed: 6000,
+    fireRate: 10,
+    heatPerShot: 0,
+    maxHeat: 100,
+    coolRate: 0,
+    ...overrides,
+  };
+}
+
+function findBoss(state: SimState): Asher {
+  const boss = state.ashers.find((a) => a.isBoss);
+  if (!boss) {
+    throw new Error('Expected live Tidebringer boss in state.ashers');
+  }
+  return boss;
+}
+
+function makeMinimalAudioCtx(): {
+  readonly ctx: AudioContextLike;
+  oscCount: () => number;
+  advanceSec: (dt: number) => void;
+} {
+  let nowSec = 0;
+  let createdOscs = 0;
+  const makeParam = (initial = 0): AudioParamLike => ({
+    value: initial,
+    setValueAtTime() {},
+    linearRampToValueAtTime() {},
+    exponentialRampToValueAtTime() {},
+    cancelScheduledValues() {},
+  });
+  const nodeBase: AudioNodeLike = {
+    connect(dest) {
+      return dest;
+    },
+    disconnect() {},
+  };
+  const ctx: AudioContextLike = {
+    get state() {
+      return 'running' as const;
+    },
+    get currentTime() {
+      return nowSec;
+    },
+    sampleRate: 44100,
+    destination: nodeBase,
+    resume: () => Promise.resolve(),
+    close: () => Promise.resolve(),
+    createGain: (): GainNodeLike => ({
+      ...nodeBase,
+      gain: makeParam(1),
+    }),
+    createOscillator: (): OscillatorNodeLike => {
+      createdOscs += 1;
+      return {
+        ...nodeBase,
+        type: 'sine',
+        frequency: makeParam(440),
+        onended: null,
+        start() {},
+        stop() {},
+      };
+    },
+    createBiquadFilter: (): BiquadFilterNodeLike => ({
+      ...nodeBase,
+      type: 'lowpass',
+      frequency: makeParam(1000),
+      Q: makeParam(1),
+    }),
+    createDynamicsCompressor: (): DynamicsCompressorNodeLike => ({
+      ...nodeBase,
+      threshold: makeParam(-14),
+      knee: makeParam(18),
+      ratio: makeParam(4),
+      attack: makeParam(0.003),
+      release: makeParam(0.15),
+    }),
+    createBuffer: (_channels: number, length: number, sampleRate: number): AudioBufferLike => {
+      const data = new Float32Array(length);
+      return {
+        length,
+        sampleRate,
+        getChannelData: () => data,
+      };
+    },
+    createBufferSource: (): AudioBufferSourceNodeLike => ({
+      ...nodeBase,
+      buffer: null,
+      loop: false,
+      onended: null,
+      start() {},
+      stop() {},
+    }),
+  };
+  return {
+    ctx,
+    oscCount: () => createdOscs,
+    advanceSec: (dt: number) => {
+      nowSec += dt;
+    },
+  };
+}
+
+function cloneValidBundle(): {
+  turrets: typeof TURRETS;
+  cards: typeof UPGRADE_CARDS;
+  ashlings: typeof ASHLINGS;
+  tides: typeof TIDES;
+  tunings: typeof FIELD_TUNINGS;
+  tidebringers: TidebringerDef[];
+} {
+  return {
+    turrets: TURRETS,
+    cards: UPGRADE_CARDS,
+    ashlings: ASHLINGS,
+    tides: TIDES,
+    tunings: FIELD_TUNINGS,
+    tidebringers: TIDEBRINGERS.map((tb) => structuredClone(tb)),
+  };
+}
+
+describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () => {
+  it('1. spawns tidebringer-veilcaster on default Tide 10 with 2s warning, corridor parting, entrance invulnerability, and one-shot Phase 1 fissure-husk flank summons', () => {
+    const def = TIDEBRINGER_BY_TIDE[10];
+    expect(def).toBeDefined();
+    expect(def?.id).toBe('tidebringer-veilcaster');
+    expect(TIDEBRINGER_BY_ID['tidebringer-veilcaster']).toBe(def);
+
+    const presentation = getTidebringerPresentation(def!);
+    expect(presentation).toEqual({
+      id: 'tidebringer-veilcaster',
+      tideNumber: 10,
+      name: '灰幕铸潮者',
+      subtitle: '护盾织网',
+      formNames: ['灰幕织盾', '交叉火力', '孤幕崩压'],
+      phaseThresholds: [0.65, 0.32],
+      deathTier: 'standard',
+    });
+
+    const t10 = getDefaultTideConfig(10);
+    expect(t10.isBossTide).toBe(true);
+    const bossGroup = t10.groups.find((g) => g.spec.isBoss);
+    expect(bossGroup?.spec.id).toBe('tidebringer-veilcaster');
+    expect(bossGroup?.spec.maxHp).toBe(504); // 420 * 1.2
+    expect(bossGroup?.spec.maxShield).toBe(81); // round(504 * 0.16)
+    expect(bossGroup?.spec.shieldTetherReduction).toBe(0.45);
+    expect(bossGroup?.spec.shieldTetherMaxLinks).toBe(2);
+    expect(bossGroup?.startDelayTicks).toBe(Math.round(3 * TICK_RATE));
+
+    const state = createSimState(10001, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({ damage: 500 }),
+      tideProvider: () => ({ ...getDefaultTideConfig(10), tide: 10, intermissionTicks: 0 }),
+    });
+
+    let warningEv: BossWarningEvent | undefined;
+    let spawnEv: BossSpawnEvent | undefined;
+    let corridorPartingObserved = false;
+
+    for (let t = 0; t < 200; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const w = evs.find((e): e is BossWarningEvent => e.type === 'boss_warning');
+      if (w && !warningEv) {
+        warningEv = w;
+      }
+      const s = evs.find((e): e is BossSpawnEvent => e.type === 'boss_spawn');
+      if (s && !spawnEv) {
+        spawnEv = s;
+        break;
+      }
+      if (warningEv && !spawnEv) {
+        const nonBossUpper = state.ashers.filter(
+          (a) => !a.isBoss && a.hp > 0 && a.y > 40 && a.y < 300,
+        );
+        if (
+          nonBossUpper.length > 0 &&
+          nonBossUpper.some((a) => Math.abs(a.x - TURRET_X) >= BOSS_CORRIDOR_HALF_WIDTH)
+        ) {
+          corridorPartingObserved = true;
+        }
+      }
+    }
+
+    expect(warningEv).toBeDefined();
+    expect(warningEv?.name).toBe('灰幕铸潮者');
+    expect(warningEv?.leadTicks).toBe(BOSS_WARNING_LEAD_TICKS);
+    expect(corridorPartingObserved).toBe(true);
+
+    expect(spawnEv).toBeDefined();
+    expect(spawnEv?.name).toBe('灰幕铸潮者');
+    expect(spawnEv?.formIndex).toBe(1);
+
+    const boss = findBoss(state);
+    expect(boss.kind).toBe('tidebringer-veilcaster');
+    expect(boss.tidebringerId).toBe('tidebringer-veilcaster');
+    expect(boss.radius).toBe(46);
+    expect(boss.hp).toBe(504);
+    expect(boss.shield).toBe(81);
+    expect(isBossEntering(boss)).toBe(true);
+    expect(boss.phase1SummonTriggered).toBe(false);
+
+    // While entering (y < BOSS_ENGAGE_Y = 148): fully invulnerable AND no Phase 1 summons yet
+    let hitsWhileEntering = 0;
+    let entranceFinishTick = -1;
+    let phase1SummonEvs: BossAbilityEvent[] = [];
+
+    for (let t = 0; t < 350; t += 1) {
+      const wasEntering = isBossEntering(boss);
+      const evs = stepSim(state, { aimX: boss.x, aimY: Math.max(80, boss.y), holdFire: wasEntering });
+      for (const ev of evs) {
+        if (wasEntering && ev.type === 'hit' && ev.targetId === boss.id) {
+          hitsWhileEntering += 1;
+        }
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'summon') {
+          phase1SummonEvs.push(ev);
+        }
+      }
+      if (wasEntering && !isBossEntering(boss)) {
+        entranceFinishTick = state.tick;
+        break;
+      }
+      expect(boss.summonedInPhaseCount).toBe(0);
+    }
+
+    expect(hitsWhileEntering).toBe(0);
+    expect(entranceFinishTick).toBeGreaterThan(0);
+    expect(boss.y).toBeGreaterThanOrEqual(BOSS_ENGAGE_Y);
+    expect(boss.phase1SummonTriggered).toBe(true);
+
+    // Phase 1 onEnterCount: 2 fissure-husk flank escorts spawned ONCE with summonerBossId === boss.id
+    expect(phase1SummonEvs.length).toBe(1);
+    expect(phase1SummonEvs[0]!.value).toBe(2);
+    expect(boss.summonedInPhaseCount).toBe(2);
+    expect(boss.activeTetherCount).toBe(2);
+
+    const tetheredEscorts = state.ashers.filter(
+      (a) => !a.isBoss && a.hp > 0 && a.summonerBossId === boss.id,
+    );
+    expect(tetheredEscorts.length).toBe(2);
+    expect(tetheredEscorts.every((e) => e.kind === 'fissure-husk')).toBe(true);
+
+    // Stepping another 60 ticks must NOT duplicate onEnterCount summons
+    const extraSummons: BossAbilityEvent[] = [];
+    for (let t = 0; t < 60; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'summon') {
+          extraSummons.push(ev);
+        }
+      }
+    }
+    expect(extraSummons.length).toBe(0);
+    expect(boss.summonedInPhaseCount).toBe(2);
+  });
+
+  it('2. enforces P1 shield_tether (45% unshreddable DR + 18% escort_bulwark), emits shield_tether trigger on last escort kill, restores 100% damage, and re-tethers on periodic summon', () => {
+    const state = createSimState(10002, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({ damage: 100 }),
+      tideProvider: makeVeilcasterSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'escort_outside', maxHp: 500, speed: 0, armor: 0 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[4]!],
+        },
+      ]),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    const outside = state.ashers.find((a) => a.kind === 'escort_outside')!;
+    boss.x = TURRET_X;
+    boss.y = 320;
+    outside.x = TURRET_X + 180; // > 180 * 0.75 = 135px aura
+    outside.y = 320;
+
+    // Trigger entrance completion & Phase 1 onEnterCount summons (2 fissure-husk)
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(boss.entranceComplete).toBe(true);
+    expect(boss.phase1SummonTriggered).toBe(true);
+    const escorts = state.ashers.filter((a) => a.summonerBossId === boss.id);
+    expect(escorts.length).toBe(2);
+    expect(countLiveShieldTethers(state, boss)).toBe(2);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0.45);
+    expect(boss.activeTetherCount).toBe(2);
+
+    // Keep escorts parked cleanly inside aura (dist = 100 <= 135) and clear line of sight to boss
+    const escortA = escorts[0]!;
+    const escortB = escorts[1]!;
+    escortA.x = TURRET_X - 100;
+    escortA.y = 320;
+    escortA.speed = 0;
+    escortA.vy = 0;
+    escortB.x = TURRET_X + 100;
+    escortB.y = 320;
+    escortB.speed = 0;
+    escortB.vy = 0;
+    boss.speed = 0;
+    boss.vy = 0;
+
+    // A. Hit boss with armorShred = 1.0 while tethered -> tether DR (45%) MUST NOT be bypassed by armorShred!
+    // Shield damage should be exact 55 (100 * (1 - 0.45)) even with 100% armorShred.
+    state.cardMods.baseArmorShred = 1.0;
+    let tetheredShieldHit: HitEvent | undefined;
+    for (let t = 0; t < 15 && !tetheredShieldHit; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      tetheredShieldHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+    }
+    expect(tetheredShieldHit).toBeDefined();
+    expect(tetheredShieldHit?.shieldDamage).toBeCloseTo(55, 5);
+    expect(tetheredShieldHit?.armorMitigated).toBeCloseTo(45, 5);
+
+    // Also verify tethered HP damage when boss shield is 0 and armorShred = 1.0 -> exact 55 HP damage
+    boss.shield = 0;
+    const hpBeforeTethered = boss.hp;
+    state.turret.fireCooldown = 0;
+    let tetheredHpHit: HitEvent | undefined;
+    for (let t = 0; t < 15 && !tetheredHpHit; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      tetheredHpHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+    }
+    expect(tetheredHpHit?.hpDamage).toBeCloseTo(55, 5);
+    expect(boss.hp).toBeCloseTo(hpBeforeTethered - 55, 5);
+
+    // B. Verify escort_bulwark 18% DR on nearby escort vs 0% outside aura
+    escortA.shield = 0;
+    escortA.hp = 200;
+    escortA.maxHp = 200;
+    const escortAHpBefore = escortA.hp;
+    state.turret.fireCooldown = 0;
+    let escortInsideHit: HitEvent | undefined;
+    for (let t = 0; t < 15 && !escortInsideHit; t += 1) {
+      const evs = stepSim(state, { aimX: escortA.x, aimY: escortA.y, holdFire: t === 0 });
+      escortInsideHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === escortA.id);
+    }
+    expect(escortInsideHit?.damage).toBeCloseTo(82, 5); // 18% escort_bulwark DR
+    expect(escortA.hp).toBeCloseTo(Math.max(0, escortAHpBefore - 82), 5);
+
+    state.turret.fireCooldown = 0;
+    let outsideHit: HitEvent | undefined;
+    for (let t = 0; t < 15 && !outsideHit; t += 1) {
+      const evs = stepSim(state, { aimX: outside.x, aimY: outside.y, holdFire: t === 0 });
+      outsideHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === outside.id);
+    }
+    expect(outsideHit?.damage).toBeCloseTo(100, 5); // 0% outside aura
+
+    // C. Kill escortA only -> activeTetherCount drops 2 -> 1, NO shield_tether break event yet, DR still 45%
+    escortA.hp = 10;
+    state.turret.fireCooldown = 0;
+    let breakAfterFirstKill = false;
+    for (let t = 0; t < 15 && escortA.hp > 0; t += 1) {
+      const evs = stepSim(state, { aimX: escortA.x, aimY: escortA.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether')) {
+        breakAfterFirstKill = true;
+      }
+    }
+    expect(breakAfterFirstKill).toBe(false);
+    expect(boss.activeTetherCount).toBe(1);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0.45);
+
+    // D. Kill escortB -> activeTetherCount drops 1 -> 0, emits boss_ability(shield_tether, trigger, 0)
+    escortB.shield = 0;
+    escortB.hp = 10;
+    state.turret.fireCooldown = 0;
+    let tetherBreakEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 15 && !tetherBreakEv; t += 1) {
+      const evs = stepSim(state, { aimX: escortB.x, aimY: escortB.y, holdFire: t === 0 });
+      tetherBreakEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.phase === 'trigger',
+      );
+    }
+    expect(tetherBreakEv).toBeDefined();
+    expect(tetherBreakEv?.targetId).toBe(boss.id);
+    expect(tetherBreakEv?.kind).toBe('tidebringer-veilcaster');
+    expect(tetherBreakEv?.value).toBe(0);
+    expect(boss.activeTetherCount).toBe(0);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0);
+
+    // E. Hit Veilcaster now -> exact 100% damage (100 HP) restored!
+    const hpBeforeUntethered = boss.hp;
+    state.turret.fireCooldown = 0;
+    let untetheredHit: HitEvent | undefined;
+    for (let t = 0; t < 15 && !untetheredHit; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      untetheredHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === boss.id);
+    }
+    expect(untetheredHit?.hpDamage).toBeCloseTo(100, 5);
+    expect(boss.hp).toBeCloseTo(hpBeforeUntethered - 100, 5);
+
+    // F. Advance to Phase 1 periodic summon (11.0s = 660 ticks) -> spawns 3rd fissure-husk (maxTotalSummons = 3) and re-engages tether!
+    let periodicSummonSeen = false;
+    for (let t = 0; t < 700 && !periodicSummonSeen; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'summon')) {
+        periodicSummonSeen = true;
+      }
+    }
+    expect(periodicSummonSeen).toBe(true);
+    expect(boss.summonedInPhaseCount).toBe(3);
+    expect(boss.activeTetherCount).toBe(1);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0.45);
+  });
+
+  it('3. enforces Phase-Gate anti-skip clamp at 65% (328 HP) and 32% (162 HP) with transition invulnerability and clears tether on Phase 2 entry', () => {
+    const state = createSimState(10003, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    // Complete entrance & spawn 2 tethered escorts; keep them alive to verify Phase 2 clears tether!
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(boss.activeTetherCount).toBe(2);
+
+    // Fire 9999-damage burst at boss -> must clamp strictly at ceil(504 * 0.65) = 328, NEVER skip Phase 2!
+    let phase2Ev: BossPhaseChangeEvent | undefined;
+    for (let t = 0; t < 15 && !phase2Ev; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      phase2Ev = evs.find((e): e is BossPhaseChangeEvent => e.type === 'boss_phase_change');
+    }
+
+    expect(phase2Ev).toBeDefined();
+    expect(phase2Ev?.fromForm).toBe(1);
+    expect(phase2Ev?.toForm).toBe(2);
+    expect(phase2Ev?.phaseName).toBe('交叉火力');
+    expect(phase2Ev?.shieldGranted).toBe(50); // round(504 * 0.10)
+    expect(boss.hp).toBe(328); // ceil(504 * 0.65)
+    expect(boss.formIndex).toBe(2);
+    expect(boss.phaseTransitionTicks).toBe(Math.round(0.45 * TICK_RATE)); // 27 ticks
+    expect(boss.shieldTetherReduction).toBe(0);
+    expect(boss.shieldTetherMaxLinks).toBe(0);
+    expect(boss.activeTetherCount).toBe(0);
+    expect(computeShieldTetherReduction(state, boss)).toBe(0);
+
+    // Clear escorts for clean line of sight, verify invulnerability across remaining stagger ticks
+    state.ashers = state.ashers.filter((a) => a.isBoss);
+    for (let t = 0; t < 26; t += 1) {
+      state.turret.fireCooldown = 0;
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      expect(evs.some((e) => e.type === 'hit' && e.targetId === boss.id)).toBe(false);
+      expect(boss.hp).toBe(328);
+    }
+    expect(boss.phaseTransitionTicks).toBe(1);
+
+    // End stagger on next tick
+    state.projectiles = [];
+    stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    expect(boss.phaseTransitionTicks).toBe(0);
+
+    // Fire 9999-damage burst -> clamps strictly at ceil(504 * 0.32) = 162 into Phase 3!
+    state.turret.fireCooldown = 0;
+    let phase3Ev: BossPhaseChangeEvent | undefined;
+    for (let t = 0; t < 15 && !phase3Ev; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      phase3Ev = evs.find((e): e is BossPhaseChangeEvent => e.type === 'boss_phase_change');
+    }
+    expect(phase3Ev).toBeDefined();
+    expect(phase3Ev?.fromForm).toBe(2);
+    expect(phase3Ev?.toForm).toBe(3);
+    expect(phase3Ev?.phaseName).toBe('孤幕崩压');
+    expect(phase3Ev?.shieldGranted).toBe(40); // round(504 * 0.08)
+    expect(boss.hp).toBe(162); // ceil(504 * 0.32)
+    expect(boss.formIndex).toBe(3);
+    expect(boss.phaseTransitionTicks).toBe(Math.round(0.5 * TICK_RATE)); // 30 ticks
+  });
+
+  it('4. executes P2 交叉火力: halts at stopRange=380 (y=535), summons ember-spitters, telegraphs ranged_barrage 0.95s -> 6 dmg, and withholds fire out of range', () => {
+    const state = createSimState(10004, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 220; // Out of barrage range: 820 - 220 = 600 > 520 * 0.75 = 390
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+    // Trigger Phase 2
+    for (let t = 0; t < 15 && boss.formIndex === 1; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(2);
+    expect(boss.stopRange).toBeCloseTo(380 * ROAD_TO_WORLD_SCALE, 5); // 285 -> stopY = 535
+
+    // Verify 2 entry ember-spitters summoned
+    const entrySpitters = state.ashers.filter(
+      (a) => !a.isBoss && a.kind === 'ember-spitter' && a.summonerBossId === boss.id,
+    );
+    expect(entrySpitters.length).toBe(2);
+    expect(boss.summonedInPhaseCount).toBe(2);
+
+    // Remove spitters so turret_hit events come ONLY from Veilcaster's ranged_barrage
+    state.ashers = state.ashers.filter((a) => a.isBoss);
+
+    // Wait out stagger + pin Veilcaster out of range (y = 220, speed = 0) past 5.2s cooldown -> MUST NOT fire!
+    boss.speed = 0;
+    boss.vy = 0;
+    let outOfRangeBarrageEvents = 0;
+    for (let t = 0; t < 360; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'ranged_barrage') {
+          outOfRangeBarrageEvents += 1;
+        }
+      }
+    }
+    expect(outOfRangeBarrageEvents).toBe(0);
+    expect(state.hp).toBe(500);
+    expect(boss.telegraphKind).toBeNull();
+
+    // Now move Veilcaster just above stopY (y = 510, within 390px range) with real P2 speed (28)
+    boss.y = 510;
+    boss.speed = 28;
+    boss.pressureCooldownTicks = 5;
+
+    let teleTick = -1;
+    let triggerTick = -1;
+    let barrageTurretHit: TurretHitEvent | undefined;
+    let sawRenderBarrageSnap = false;
+    let sawRenderBarrageTeleEvent = false;
+    let sawRenderBarrageTriggerEvent = false;
+    const hpBeforeBarrage = state.hp;
+
+    for (let t = 0; t < 200; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const rSnap = adaptSimStateToRenderSnapshot(state);
+      const rEvs = adaptSimEventsToRenderEvents(evs, state);
+      const rBoss = rSnap.enemies.find((e) => e.isBoss);
+      if (rBoss?.telegraphKind === 'ranged_barrage') {
+        sawRenderBarrageSnap = true;
+      }
+      for (const rev of rEvs) {
+        if (rev.type === 'boss_ability' && rev.abilityKind === 'ranged_barrage') {
+          if (rev.phase === 'telegraph') sawRenderBarrageTeleEvent = true;
+          if (rev.phase === 'trigger') sawRenderBarrageTriggerEvent = true;
+        }
+      }
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'ranged_barrage') {
+          if (ev.phase === 'telegraph' && teleTick < 0) {
+            teleTick = ev.tick;
+            expect(ev.value).toBe(3);
+          } else if (ev.phase === 'trigger' && triggerTick < 0) {
+            triggerTick = ev.tick;
+            expect(ev.value).toBe(3);
+          }
+        } else if (ev.type === 'turret_hit' && ev.targetId === boss.id && !barrageTurretHit) {
+          barrageTurretHit = ev;
+        }
+      }
+      // Keep spitters from periodic summons from polluting turret_hit
+      if (state.ashers.length > 1) {
+        state.ashers = state.ashers.filter((a) => a.isBoss);
+      }
+    }
+
+    // Halted exactly at stopY = 820 - 380 * 0.75 = 535
+    expect(boss.y).toBeCloseTo(DEFENSE_LINE_Y - 380 * ROAD_TO_WORLD_SCALE, 5);
+    expect(boss.vy).toBe(0);
+
+    // Exact 0.95s (57 ticks) telegraph -> 3 * 2 = 6 hull damage, cleanly forwarded by simAdapter
+    expect(teleTick).toBeGreaterThan(0);
+    expect(triggerTick - teleTick).toBe(Math.round(0.95 * TICK_RATE));
+    expect(sawRenderBarrageSnap).toBe(true);
+    expect(sawRenderBarrageTeleEvent).toBe(true);
+    expect(sawRenderBarrageTriggerEvent).toBe(true);
+    expect(barrageTurretHit).toBeDefined();
+    expect(barrageTurretHit?.damage).toBe(6);
+    expect(state.hp).toBe(hpBeforeBarrage - 6);
+    expect(state.tideState.breachedInTide).toBe(1);
+    expect(state.tideState.hullLossInTide).toBe(6);
+
+    // Verify breach/incoming damage multiplier scales ranged_barrage cleanly (tide-blood-surge 1.4x -> round(6*1.4)=8)
+    expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
+    boss.pressureCooldownTicks = 1;
+    let scaledHit: TurretHitEvent | undefined;
+    for (let t = 0; t < 80 && !scaledHit; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      scaledHit = evs.find((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === boss.id);
+      if (state.ashers.length > 1) {
+        state.ashers = state.ashers.filter((a) => a.isBoss);
+      }
+    }
+    expect(scaledHit?.damage).toBe(Math.round(6 * state.cardMods.breachDamageMultiplier));
+  });
+
+  it('5. executes P3 孤幕崩压: marches forward (stopRange=0) while firing 3x3=9 ranged_barrage on 4.8s cadence and accounts entry cinder-darts in totalToSpawn', () => {
+    const state = createSimState(10005, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 450;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+    // Advance P1 -> P2
+    for (let t = 0; t < 15 && boss.formIndex === 1; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    state.ashers = state.ashers.filter((a) => a.isBoss);
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    }
+
+    // Advance P2 -> P3
+    for (let t = 0; t < 15 && boss.formIndex === 2; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(3);
+    expect(boss.stopRange).toBe(0);
+    expect(boss.speed).toBe(34);
+    expect(boss.summonedInPhaseCount).toBe(2);
+
+    const p3Escorts = state.ashers.filter(
+      (a) => !a.isBoss && a.kind === 'cinder-dart' && a.summonerBossId === boss.id,
+    );
+    expect(p3Escorts.length).toBe(2);
+
+    // Park P3 escorts off to the side so they do not interfere while we inspect P3 marching + barrage cadence
+    p3Escorts[0]!.x = HIGHWAY_LANES[0]!;
+    p3Escorts[0]!.y = 280;
+    p3Escorts[0]!.speed = 0;
+    p3Escorts[0]!.vy = 0;
+    p3Escorts[1]!.x = HIGHWAY_LANES[4]!;
+    p3Escorts[1]!.y = 280;
+    p3Escorts[1]!.speed = 0;
+    p3Escorts[1]!.vy = 0;
+
+    // Wait out 30-tick Phase 3 stagger, then march and observe 2 barrages
+    boss.y = 390;
+    const yStart = boss.y;
+    const teleTicks: number[] = [];
+    const triggerTicks: number[] = [];
+    const barrageDamages: number[] = [];
+
+    for (let t = 0; t < 760 && triggerTicks.length < 2; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'ranged_barrage') {
+          if (ev.phase === 'telegraph') {
+            teleTicks.push(ev.tick);
+          } else if (ev.phase === 'trigger') {
+            triggerTicks.push(ev.tick);
+          }
+        } else if (ev.type === 'turret_hit' && ev.targetId === boss.id) {
+          barrageDamages.push(ev.damage);
+        }
+      }
+    }
+
+    // Marched steadily forward toward defense line during Phase 3 barrages
+    expect(boss.y).toBeGreaterThan(yStart + 250);
+    expect(triggerTicks.length).toBe(2);
+    expect(triggerTicks[0]! - teleTicks[0]!).toBe(Math.round(0.85 * TICK_RATE)); // 51 ticks
+    expect(teleTicks[1]! - triggerTicks[0]!).toBe(Math.round(4.8 * TICK_RATE)); // 288 ticks
+    expect(barrageDamages).toEqual([9, 9]); // 3 * 3 = 9 dmg per barrage
+
+    // Kill Veilcaster while its P3 summoned cinder-darts are still alive -> tide MUST NOT early-clear!
+    let bossKilled = false;
+    let clearedEarly = false;
+    for (let t = 0; t < 20 && !bossKilled; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      if (evs.some((e): e is KillEvent => e.type === 'kill' && e.isBoss)) {
+        bossKilled = true;
+      }
+      if (evs.some((e) => e.type === 'tide_clear')) {
+        clearedEarly = true;
+      }
+    }
+    expect(bossKilled).toBe(true);
+    expect(clearedEarly).toBe(false);
+    expect(state.phase).toBe('combat');
+    expect(state.ashers.some((a) => a.id === p3Escorts[0]!.id)).toBe(true);
+    expect(state.tideProgress).toBeLessThan(1);
+
+    // Kill remaining P3 escorts -> tide now clears cleanly
+    for (const esc of p3Escorts) {
+      for (let t = 0; t < 20 && esc.hp > 0 && state.phase === 'combat'; t += 1) {
+        stepSim(state, { aimX: esc.x, aimY: esc.y, holdFire: true });
+      }
+    }
+    expect(state.phase).toBe('victory');
+    expect(state.tideProgress).toBe(1);
+  });
+
+  it('6. preserves bit-identical determinism, hash sensitivity for all new fields, adapter forwarding, and soundEngine synthesis', () => {
+    function runTide10Battle(seed: number): {
+      readonly hashes: string[];
+      readonly phasesSeen: number[];
+      readonly abilitiesSeen: string[];
+      readonly sawTetherActive: boolean;
+      readonly sawSummonerLink: boolean;
+    } {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 2000,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 42,
+          fireRate: 9,
+          pierce: 2,
+          heatPerShot: 1.2,
+          coolRate: 24,
+        },
+        tideProvider: () => ({ ...getDefaultTideConfig(10), tide: 10, intermissionTicks: 0 }),
+      });
+
+      const hashes: string[] = [hashSimState(state)];
+      const phasesSeen: number[] = [];
+      const abilitiesSeen: string[] = [];
+      let sawTetherActive = false;
+      let sawSummonerLink = false;
+
+      for (let t = 0; t < 2400 && state.phase === 'combat'; t += 1) {
+        const engageable = state.ashers
+          .filter((a) => a.hp > 0 && a.y + a.radius > 74 && !isBossEntering(a) && (a.phaseTransitionTicks ?? 0) <= 0)
+          .sort((a, b) => {
+            // Target tethered escorts first, then closest threat / boss
+            const aTethered = a.summonerBossId !== undefined ? 0 : 1;
+            const bTethered = b.summonerBossId !== undefined ? 0 : 1;
+            if (aTethered !== bTethered) return aTethered - bTethered;
+            return b.y - a.y || a.id - b.id;
+          });
+        const target = engageable[0];
+        const evs: readonly SimEvent[] = stepSim(state, {
+          aimX: target?.x ?? TURRET_X,
+          aimY: target?.y ?? 250,
+          holdFire: target !== undefined,
+        });
+        hashes.push(hashSimState(state));
+
+        const renderSnap = adaptSimStateToRenderSnapshot(state);
+        const renderEvs = adaptSimEventsToRenderEvents(evs, state);
+        const bossSnap = renderSnap.enemies.find((e) => e.isBoss);
+        if (bossSnap && bossSnap.shieldTetherActive && (bossSnap.shieldTetherCount ?? 0) > 0) {
+          sawTetherActive = true;
+        }
+        if (renderSnap.enemies.some((e) => e.summonerBossId !== undefined)) {
+          sawSummonerLink = true;
+        }
+        for (const rev of renderEvs) {
+          if (rev.type === 'boss_phase_change') {
+            phasesSeen.push(rev.toForm);
+          } else if (rev.type === 'boss_ability') {
+            abilitiesSeen.push(`${rev.abilityKind}:${rev.phase}`);
+          }
+        }
+      }
+
+      // StructuredClone & JSON round-trip parity
+      const cloned = structuredClone(state);
+      const jsonRoundTripped = JSON.parse(JSON.stringify(state)) as SimState;
+      expect(hashSimState(cloned)).toBe(hashSimState(state));
+      expect(hashSimState(jsonRoundTripped)).toBe(hashSimState(state));
+
+      return {
+        hashes,
+        phasesSeen,
+        abilitiesSeen,
+        sawTetherActive,
+        sawSummonerLink,
+      };
+    }
+
+    const runA = runTide10Battle(20261130);
+    const runB = runTide10Battle(20261130);
+    expect(runA.hashes).toEqual(runB.hashes);
+    expect(runA.phasesSeen).toEqual([2, 3]);
+    expect(runA.abilitiesSeen).toContain('summon:trigger');
+    expect(runA.abilitiesSeen).toContain('shield_tether:trigger');
+    expect(runA.sawTetherActive).toBe(true);
+    expect(runA.sawSummonerLink).toBe(true);
+
+    // Explicit hash sensitivity check on EVERY newly introduced field on PendingSpawn.spec and Asher
+    const baseState = createSimState(10006, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: () => getDefaultTideConfig(10),
+    });
+    const basePendingHash = hashSimState(baseState);
+    const bossPendingIdx = baseState.tideState.pendingSpawns.findIndex((p) => p.spec.isBoss);
+    expect(bossPendingIdx).toBeGreaterThanOrEqual(0);
+
+    const modSpecDr = structuredClone(baseState);
+    modSpecDr.tideState.pendingSpawns[bossPendingIdx] = {
+      ...modSpecDr.tideState.pendingSpawns[bossPendingIdx]!,
+      spec: {
+        ...modSpecDr.tideState.pendingSpawns[bossPendingIdx]!.spec,
+        shieldTetherReduction: 0.3,
+      },
+    };
+    expect(hashSimState(modSpecDr)).not.toBe(basePendingHash);
+
+    const modSpecLinks = structuredClone(baseState);
+    modSpecLinks.tideState.pendingSpawns[bossPendingIdx] = {
+      ...modSpecLinks.tideState.pendingSpawns[bossPendingIdx]!,
+      spec: {
+        ...modSpecLinks.tideState.pendingSpawns[bossPendingIdx]!.spec,
+        shieldTetherMaxLinks: 3,
+      },
+    };
+    expect(hashSimState(modSpecLinks)).not.toBe(basePendingHash);
+
+    // Spawn boss + escorts and verify all 5 new Asher fields alter hashSimState
+    const liveState = createSimState(10007, {
+      totalTides: 1,
+      enableUpgrades: false,
+      tideProvider: makeVeilcasterSoloTide(),
+    });
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const liveBoss = findBoss(liveState);
+    liveBoss.y = 320;
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const baseLiveHash = hashSimState(liveState);
+
+    const m1 = structuredClone(liveState);
+    m1.ashers.find((a) => a.isBoss)!.phase1SummonTriggered = false;
+    expect(hashSimState(m1)).not.toBe(baseLiveHash);
+
+    const m2 = structuredClone(liveState);
+    m2.ashers.find((a) => a.isBoss)!.shieldTetherReduction = 0.25;
+    expect(hashSimState(m2)).not.toBe(baseLiveHash);
+
+    const m3 = structuredClone(liveState);
+    m3.ashers.find((a) => a.isBoss)!.shieldTetherMaxLinks = 4;
+    expect(hashSimState(m3)).not.toBe(baseLiveHash);
+
+    const m4 = structuredClone(liveState);
+    m4.ashers.find((a) => a.isBoss)!.activeTetherCount = 1;
+    expect(hashSimState(m4)).not.toBe(baseLiveHash);
+
+    const m5 = structuredClone(liveState);
+    m5.ashers.find((a) => !a.isBoss)!.summonerBossId = 9999;
+    expect(hashSimState(m5)).not.toBe(baseLiveHash);
+
+    // Audio synthesis for new boss abilities
+    const audioHarness = makeMinimalAudioCtx();
+    const engine = new ProceduralSoundEngine({ contextFactory: () => audioHarness.ctx });
+    engine.unlock();
+    const beforeOscs = audioHarness.oscCount();
+    expect(engine.playBossAbility('ranged_barrage', 'telegraph')).toBe(true);
+    audioHarness.advanceSec(0.2);
+    expect(engine.playBossAbility('ranged_barrage', 'trigger')).toBe(true);
+    audioHarness.advanceSec(0.2);
+    expect(engine.playBossAbility('shield_tether', 'trigger')).toBe(true);
+    audioHarness.advanceSec(0.2);
+    expect(engine.playBossAbility('charge_interrupt', 'trigger')).toBe(true);
+    audioHarness.advanceSec(0.2);
+    expect(engine.playBossAbility('rule_override', 'trigger')).toBe(true);
+    expect(audioHarness.oscCount()).toBeGreaterThanOrEqual(beforeOscs + 5);
+  });
+
+  it('7. validates deathTier, shieldTether, chargeInterrupt, and ruleOverride (valid + fail-closed invalid cases)', () => {
+    // Valid baseline with both real Tidebringers passes
+    const baseBundle: GameDataBundle = cloneValidBundle();
+    expect(validateGameData(baseBundle).ok).toBe(true);
+
+    // Valid full configuration exercising deathTier:'climax', shieldTether, chargeInterrupt, and all 3 ruleOverride variants
+    const validExtended = cloneValidBundle();
+    const veil = validExtended.tidebringers[1]!;
+    const iron = validExtended.tidebringers[0]!;
+    validExtended.tidebringers = [
+      {
+        ...iron,
+        deathTier: 'climax',
+        phases: [
+          {
+            ...iron.phases[0],
+            ruleOverride: {
+              kind: 'thermal_suppression',
+              label: '一律·熄冷压膛',
+              summary: '炮台被动散热降至 72%',
+              coolRateMultiplier: 0.72,
+            },
+          },
+          {
+            ...iron.phases[1],
+            ruleOverride: {
+              kind: 'swarm_tempo_surge',
+              label: '二律·灰潮沸腾',
+              summary: '全场灰者移速提升 18% 并获得 18% 护幕',
+              enemySpeedMultiplier: 1.18,
+              escortDamageReduction: 0.18,
+            },
+          },
+          {
+            ...iron.phases[2],
+            chargeInterrupt: {
+              damageThresholdRatio: 0.14,
+              staggerSec: 1.2,
+              pushbackRoadUnits: 60,
+            },
+            ruleOverride: {
+              kind: 'redline_brinkmanship',
+              label: '三律·红线死斗',
+              summary: '单发产热 1.22 倍，半热以上增伤 25%',
+              heatPerShotMultiplier: 1.22,
+              heatThresholdRatio: 0.5,
+              hotDamageBonusRatio: 0.25,
+            },
+          },
+        ],
+      },
+      veil,
+    ];
+    const validRes = validateGameData(validExtended);
+    expect(validRes.ok).toBe(true);
+    expect(validRes.errors).toEqual([]);
+
+    // Invalid deathTier
+    const badDeathTier = cloneValidBundle();
+    badDeathTier.tidebringers[1] = {
+      ...veil,
+      deathTier: 'mega' as TidebringerDef['deathTier'],
+    };
+    const deathRes = validateGameData(badDeathTier);
+    expect(deathRes.ok).toBe(false);
+    expect(deathRes.errors.some((e) => e.includes('deathTier'))).toBe(true);
+
+    // Invalid shieldTether: bossDamageReduction > 0.75, non-integer maxLinks, and missing phase.summon
+    const badTether = cloneValidBundle();
+    badTether.tidebringers[1] = {
+      ...veil,
+      phases: [
+        {
+          ...veil.phases[0],
+          summon: undefined,
+          shieldTether: { bossDamageReduction: 0.9, maxLinks: 1.5 },
+        },
+        veil.phases[1],
+        veil.phases[2],
+      ],
+    };
+    const tetherRes = validateGameData(badTether);
+    expect(tetherRes.ok).toBe(false);
+    expect(tetherRes.errors.some((e) => e.includes('bossDamageReduction'))).toBe(true);
+    expect(tetherRes.errors.some((e) => e.includes('maxLinks'))).toBe(true);
+    expect(tetherRes.errors.some((e) => e.includes('requires phase.summon'))).toBe(true);
+
+    // Invalid chargeInterrupt: threshold > 0.35, staggerSec <= 0, pushback < 0, and non-lunge_surge pressure
+    const badInterrupt = cloneValidBundle();
+    badInterrupt.tidebringers[1] = {
+      ...veil,
+      phases: [
+        veil.phases[0],
+        {
+          ...veil.phases[1],
+          chargeInterrupt: {
+            damageThresholdRatio: 0.5,
+            staggerSec: 0,
+            pushbackRoadUnits: -10,
+          },
+        },
+        veil.phases[2],
+      ],
+    };
+    const interruptRes = validateGameData(badInterrupt);
+    expect(interruptRes.ok).toBe(false);
+    expect(interruptRes.errors.some((e) => e.includes('damageThresholdRatio'))).toBe(true);
+    expect(interruptRes.errors.some((e) => e.includes('staggerSec'))).toBe(true);
+    expect(interruptRes.errors.some((e) => e.includes('pushbackRoadUnits'))).toBe(true);
+    expect(interruptRes.errors.some((e) => e.includes('lunge_surge'))).toBe(true);
+
+    // Invalid ruleOverride: forbidden clone term + out-of-bounds numbers on all 3 kinds
+    const badRule = cloneValidBundle();
+    badRule.tidebringers[0] = {
+      ...iron,
+      phases: [
+        {
+          ...iron.phases[0],
+          ruleOverride: {
+            kind: 'thermal_suppression',
+            label: 'Boss 热律',
+            summary: 'Wave 压制',
+            coolRateMultiplier: 1.2,
+          },
+        },
+        {
+          ...iron.phases[1],
+          ruleOverride: {
+            kind: 'swarm_tempo_surge',
+            label: '沸腾',
+            summary: '加速',
+            enemySpeedMultiplier: 0.9,
+            escortDamageReduction: 0.8,
+          },
+        },
+        {
+          ...iron.phases[2],
+          ruleOverride: {
+            kind: 'redline_brinkmanship',
+            label: '红线',
+            summary: '过载',
+            heatPerShotMultiplier: Number.NaN,
+            heatThresholdRatio: 1.0,
+            hotDamageBonusRatio: -0.2,
+          },
+        },
+      ],
+    };
+    const ruleRes = validateGameData(badRule);
+    expect(ruleRes.ok).toBe(false);
+    expect(ruleRes.errors.some((e) => e.includes('forbidden clone term'))).toBe(true);
+    expect(ruleRes.errors.some((e) => e.includes('coolRateMultiplier'))).toBe(true);
+    expect(ruleRes.errors.some((e) => e.includes('enemySpeedMultiplier'))).toBe(true);
+    expect(ruleRes.errors.some((e) => e.includes('escortDamageReduction'))).toBe(true);
+    expect(ruleRes.errors.some((e) => e.includes('heatPerShotMultiplier'))).toBe(true);
+    expect(ruleRes.errors.some((e) => e.includes('heatThresholdRatio'))).toBe(true);
+    expect(ruleRes.errors.some((e) => e.includes('hotDamageBonusRatio'))).toBe(true);
+  });
+
+  it('8. handles mid-compaction simultaneous breach, self-destruct tether break, fatal ranged_barrage defeat, and NaN summon count safely', () => {
+    // 8A. Mid-compaction simultaneous grunt breach + 1-of-2 tethered escort breach must NOT double-count surviving escort
+    const breachState = createSimState(10008, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 10 }),
+      tideProvider: makeVeilcasterSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'breach_grunt', maxHp: 50, speed: 60, armor: 0 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[0]!],
+        },
+      ]),
+    });
+    stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(breachState);
+    const grunt = breachState.ashers.find((a) => a.kind === 'breach_grunt')!;
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const escorts = breachState.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+    expect(escorts.length).toBe(2);
+    const escortA = escorts[0]!;
+    const escortB = escorts[1]!;
+
+    // Order [grunt, escortA, escortB, boss]: grunt & escortB breach on the exact same tick while escortA survives
+    grunt.y = DEFENSE_LINE_Y - 0.1;
+    grunt.vy = 60;
+    escortA.y = 350;
+    escortA.vy = 10;
+    escortB.y = DEFENSE_LINE_Y - 0.1;
+    escortB.vy = 60;
+    breachState.ashers = [grunt, escortA, escortB, boss];
+
+    const evs1 = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(boss.activeTetherCount).toBe(1);
+    expect(evs1.some((e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether')).toBe(false);
+
+    // 8B. Last tethered escort self-destructs on ranged attack -> activeTetherCount drops 1 -> 0 & emits shield_tether break
+    escortA.stopRange = 200;
+    escortA.y = DEFENSE_LINE_Y - 190;
+    escortA.rangedAttackIntervalTicks = 10;
+    escortA.rangedCooldownTicks = 1;
+    escortA.selfDestructOnAttack = true;
+    const evs2 = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(boss.activeTetherCount).toBe(0);
+    expect(
+      evs2.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.phase === 'trigger' && e.value === 0,
+      ),
+    ).toBe(true);
+
+    // 8C. NaN requestedCount in spawnTidebringerSummons must return 0 without NaN state corruption
+    const p1Summon = TIDEBRINGER_BY_ID['tidebringer-veilcaster'].phases[0].summon!;
+    const prevSummoned = boss.summonedInPhaseCount;
+    const prevTotal = breachState.tideState.totalToSpawn;
+    const spawnedNan = spawnTidebringerSummons(breachState, boss, p1Summon, Number.NaN, [], {
+      findBestLateralX: () => TURRET_X,
+      minClearanceToAshers: () => 50,
+    });
+    expect(spawnedNan).toBe(0);
+    expect(boss.summonedInPhaseCount).toBe(prevSummoned);
+    expect(breachState.tideState.totalToSpawn).toBe(prevTotal);
+
+    // 8D. Fatal ranged_barrage cleanly transitions to defeat, hp === 0, emits run_end(defeat), and skips further breaches/movement
+    const lethalState = createSimState(10009, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 9999 }),
+      tideProvider: makeVeilcasterSoloTide([
+        {
+          spec: { ...DEFAULT_ASHER_SPEC, id: 'trailing_grunt', maxHp: 50, speed: 100, armor: 0 },
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [HIGHWAY_LANES[0]!],
+        },
+      ]),
+    });
+    stepSim(lethalState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const lBoss = findBoss(lethalState);
+    const trailing = lethalState.ashers.find((a) => a.kind === 'trailing_grunt')!;
+    lBoss.x = TURRET_X;
+    lBoss.y = 450;
+    stepSim(lethalState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    // Push boss to Phase 2
+    for (let t = 0; t < 15 && lBoss.formIndex === 1; t += 1) {
+      stepSim(lethalState, { aimX: lBoss.x, aimY: lBoss.y, holdFire: t === 0 });
+    }
+    lethalState.ashers = [lBoss, trailing];
+    lBoss.phaseTransitionTicks = 0;
+    lBoss.y = 500;
+    lBoss.telegraphKind = 'ranged_barrage';
+    lBoss.telegraphTicksLeft = 1;
+    lBoss.telegraphTotalTicks = 57;
+    trailing.y = DEFENSE_LINE_Y - 0.1;
+    trailing.vy = 100;
+    const trailingYBefore = trailing.y;
+    lethalState.hp = 4; // 6-damage barrage is lethal
+
+    const lethalEvs = stepSim(lethalState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(lethalState.hp).toBe(0);
+    expect(lethalState.phase).toBe('defeat');
+    const runEnd = lethalEvs.find((e): e is RunEndEvent => e.type === 'run_end');
+    expect(runEnd?.outcome).toBe('defeat');
+    // Trailing grunt must NOT advance or emit a post-mortem breach after fatal barrage
+    expect(trailing.y).toBe(trailingYBefore);
+    expect(lethalEvs.filter((e) => e.type === 'turret_hit').length).toBe(1);
+  });
+});

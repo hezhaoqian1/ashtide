@@ -238,7 +238,7 @@ interface AshtideTelemetryAsher {
   readonly hp: number;
   readonly maxHp: number;
   readonly shield: number;
-  readonly telegraphKind: 'heat_flare' | 'lunge_surge' | null;
+  readonly telegraphKind: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
   readonly flashing: boolean;
 }
 

@@ -59,12 +59,15 @@ export interface RenderEnemySnapshot {
   readonly isBoss?: boolean;
   readonly hardness?: number;
   readonly formIndex?: number;
-  readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | null;
+  readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
   readonly telegraphProgress?: number;
   readonly surgeActive?: boolean;
   readonly escortAuraRadius?: number;
   readonly phaseTransitionActive?: boolean;
   readonly entranceActive?: boolean;
+  readonly summonerBossId?: string;
+  readonly shieldTetherActive?: boolean;
+  readonly shieldTetherCount?: number;
 }
 
 export interface RenderProjectileSnapshot {
@@ -210,7 +213,14 @@ export interface RenderBossAbilityEvent {
   readonly type: 'boss_ability';
   readonly targetId: string;
   readonly kind: string;
-  readonly abilityKind: 'heat_flare' | 'lunge_surge' | 'summon';
+  readonly abilityKind:
+    | 'heat_flare'
+    | 'lunge_surge'
+    | 'summon'
+    | 'ranged_barrage'
+    | 'shield_tether'
+    | 'charge_interrupt'
+    | 'rule_override';
   readonly phase: 'telegraph' | 'trigger';
   readonly x: number;
   readonly y: number;
