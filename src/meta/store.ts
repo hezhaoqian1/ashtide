@@ -39,6 +39,7 @@ import {
   type MetaPurchaseFailureReason,
   type MetaPurchaseResult,
   type MetaSaveData,
+  type MetaSaveResult,
   type MetaStoreListener,
   type MetaTurretCatalogEntry,
   type ResolvedMetaSimOptions,
@@ -77,6 +78,7 @@ export class MetaProgressionStore {
   private readonly storage: StorageLike | null;
   private state: MetaSaveData;
   private loadStatus: MetaLoadStatus;
+  private lastSaveResult: MetaSaveResult = { ok: true };
   private readonly listeners = new Set<MetaStoreListener>();
 
   public constructor(storage?: StorageLike | null) {
@@ -92,6 +94,10 @@ export class MetaProgressionStore {
 
   public getLoadStatus(): MetaLoadStatus {
     return this.loadStatus;
+  }
+
+  public getLastSaveResult(): MetaSaveResult {
+    return { ...this.lastSaveResult };
   }
 
   public getCatalogSnapshot(): MetaCatalogSnapshot {
@@ -453,8 +459,13 @@ export class MetaProgressionStore {
         })
       : base;
     this.loadStatus = 'fresh';
+    this.lastSaveResult = { ok: true };
     if (overrides !== undefined) {
-      saveMetaSave(this.storage, this.state);
+      const result = saveMetaSave(this.storage, this.state);
+      this.lastSaveResult = result;
+      if (result.ok) {
+        this.loadStatus = 'ok';
+      }
     }
     this.notify();
     return this.getState();
@@ -471,7 +482,11 @@ export class MetaProgressionStore {
   }
 
   private persistAndNotify(): void {
-    saveMetaSave(this.storage, this.state);
+    const result = saveMetaSave(this.storage, this.state);
+    this.lastSaveResult = result;
+    if (result.ok) {
+      this.loadStatus = 'ok';
+    }
     this.notify();
   }
 

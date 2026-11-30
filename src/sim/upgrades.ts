@@ -187,6 +187,9 @@ export function createDefaultCardModifiers(): CardModifiers {
     counterSalvoShots: 0,
     counterSalvoHeatRefund: 0,
     counterSalvoFireStaggerSec: 0,
+    counterSalvoDamageMult: 1,
+    counterSalvoCooldownSec: 0,
+    counterSalvoCooldownTicks: 0,
     hasManualVentBarrier: false,
     ventBarrierMinPeakHeat: 100,
     ventBarrierCoolTargetHeat: 0,
@@ -1008,6 +1011,10 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
     }
 
     case 'hit_triggered_counter_salvo': {
+      const ext = effect as typeof effect & {
+        readonly counterDamageMultiplier?: number;
+        readonly counterCooldownSec?: number;
+      };
       const prevShots = Math.trunc(sanitizeFinite(cm.counterSalvoShots, 0, 0, 20));
       cm.counterSalvoShots = Math.min(
         20,
@@ -1021,6 +1028,21 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         sanitizeFinite(cm.counterSalvoFireStaggerSec, 0, 0, 60) +
           sanitizeFinite(effect.fireStaggerSec, 0, 0, 60),
       );
+      if (ext.counterDamageMultiplier !== undefined) {
+        const nextMult = sanitizeFinite(ext.counterDamageMultiplier, 1, 0, 100);
+        cm.counterSalvoDamageMult = round4(
+          sanitizeFinite(cm.counterSalvoDamageMult, 1, 0, 100) * nextMult,
+        );
+      }
+      if (ext.counterCooldownSec !== undefined) {
+        const prevCdSec = sanitizeFinite(cm.counterSalvoCooldownSec, 0, 0, 600);
+        const nextCdSec = sanitizeFinite(ext.counterCooldownSec, 0, 0, 600);
+        cm.counterSalvoCooldownSec = round4(
+          prevCdSec > 0 && nextCdSec > 0
+            ? Math.min(prevCdSec, nextCdSec)
+            : Math.max(prevCdSec, nextCdSec),
+        );
+      }
       break;
     }
 

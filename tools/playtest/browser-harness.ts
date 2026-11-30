@@ -1,0 +1,1307 @@
+import type { TurretId } from '../../src/data/types.ts';
+import { createBotPolicyRuntime } from './bot-policy.ts';
+import type { SeededMetaStoragePayload } from './meta-seed.ts';
+import type { BotPolicyName, PlaytestMode } from './types.ts';
+
+export interface BrowserHarnessConfig {
+  readonly mode: PlaytestMode;
+  readonly turretId: TurretId;
+  readonly policy: BotPolicyName;
+  readonly maxFrames: number;
+  readonly warmupFrames: number;
+  readonly ticksPerFrame: number;
+  readonly screenshotsEnabled: boolean;
+  readonly metaSeed: SeededMetaStoragePayload;
+}
+
+/**
+ * Drift-free virtual timestamp for deterministic step `stepIndex` (`0, 1, 2, ...`).
+ * Adding a tiny 1e-6 ms nudge per step prevents IEEE-754 accumulation underflow across
+ * 60,000+ frames (zero 0-tick frames and zero 2-tick frames).
+ */
+export function computeVirtualNowMs(stepIndex: number, ticksPerFrame: number): number {
+  const safeTicks = Math.max(1, Math.min(3, Math.trunc(ticksPerFrame || 1)));
+  const stepMs = (1000 / 60) * safeTicks;
+  return 1000 + stepIndex * (stepMs + 1e-6);
+}
+
+/**
+ * Generates the self-contained browser bootstrap script injected via
+ * `Page.addScriptToEvaluateOnNewDocument` so:
+ * 1. `localStorage` is seeded with a valid checksummed meta v2 envelope BEFORE Phaser reads it.
+ * 2. Real `performance.now` and `requestAnimationFrame` are captured BEFORE deterministic virtual
+ *    clock shims are installed, ensuring real WebGL rendering, unpolluted `frameWorkMs` timing,
+ *    and 100% deterministic tick-exact gameplay across isolated runs.
+ * 3. Bot policy runtime (`bot-policy.ts`) is embedded verbatim with zero drift from unit tests
+ *    and executes strictly OUTSIDE the measured `tWorkStart..tAfter` frame-work window.
+ */
+export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string {
+  const serializedConfig = JSON.stringify({
+    mode: config.mode,
+    turretId: config.turretId,
+    policy: config.policy,
+    maxFrames: config.maxFrames,
+    warmupFrames: Math.max(0, Math.trunc(config.warmupFrames)),
+    ticksPerFrame: config.ticksPerFrame,
+    screenshotsEnabled: config.screenshotsEnabled,
+    metaPrimaryKey: config.metaSeed.primaryKey,
+    metaBackupKey: config.metaSeed.backupKey,
+    metaSerializedEnvelope: config.metaSeed.serializedEnvelope,
+  });
+
+  const embeddedBotPolicyFactory = createBotPolicyRuntime.toString();
+
+  return `(function initAshtidePlaytestHarness(cfg) {
+  if (window.__ashtidePlaytestInstalled) {
+    return;
+  }
+  window.__ashtidePlaytestInstalled = true;
+
+  // 1. Seed checksummed meta save v2 envelope into localStorage before app boot
+  try {
+    if (
+      window.location &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+      window.localStorage
+    ) {
+      window.localStorage.setItem(cfg.metaPrimaryKey, cfg.metaSerializedEnvelope);
+      window.localStorage.setItem(cfg.metaBackupKey, cfg.metaSerializedEnvelope);
+    }
+  } catch {
+    // Ignore on about:blank or restricted origins
+  }
+
+  // 2. Capture native timing primitives BEFORE overriding for determinism
+  const realPerfNow = window.performance.now.bind(window.performance);
+  const realRaf = window.requestAnimationFrame.bind(window);
+  const realCaf = window.cancelAnimationFrame.bind(window);
+
+  // Measure real timer granularity & COOP/COEP isolation before boot
+  const crossOriginIsolated = Boolean(window.crossOriginIsolated);
+  const timerResolutionMs = (function measureTimerResolutionMs() {
+    let minDelta = Infinity;
+    let positiveSteps = 0;
+    let prev = realPerfNow();
+    for (let i = 0; i < 2000 && positiveSteps < 10; i += 1) {
+      const cur = realPerfNow();
+      const diff = cur - prev;
+      if (diff > 0) {
+        positiveSteps += 1;
+        if (diff < minDelta) {
+          minDelta = diff;
+        }
+        prev = cur;
+      }
+    }
+    if (!Number.isFinite(minDelta)) {
+      return 0;
+    }
+    return Math.round(minDelta * 10000) / 10000;
+  })();
+
+  // Passive WebGL / Canvas2D renderer detection (per-canvas WeakMap; never creates a conflicting context)
+  let rendererType = 'unknown';
+  let webglVendor = null;
+  let webglRenderer = null;
+  let rendererResolvedFromDisplayCanvas = false;
+  const canvasContextMap = new WeakMap();
+  let fallbackRendererInfo = null;
+  try {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    if (typeof origGetContext === 'function') {
+      HTMLCanvasElement.prototype.getContext = function patchedGetContext(type) {
+        const ctx = origGetContext.apply(this, arguments);
+        if (ctx) {
+          let detectedType = null;
+          if (type === 'webgl2') {
+            detectedType = 'webgl2';
+          } else if (type === 'webgl' || type === 'experimental-webgl') {
+            detectedType = 'webgl';
+          } else if (type === '2d') {
+            detectedType = 'canvas2d';
+          }
+          if (detectedType !== null) {
+            let vendor = null;
+            let renderer = null;
+            if (detectedType === 'webgl2' || detectedType === 'webgl') {
+              try {
+                const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+                if (dbg) {
+                  const v = ctx.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
+                  const r = ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+                  vendor = typeof v === 'string' && v.length > 0 ? v : null;
+                  renderer = typeof r === 'string' && r.length > 0 ? r : null;
+                } else {
+                  const v = ctx.getParameter(ctx.VENDOR);
+                  const r = ctx.getParameter(ctx.RENDERER);
+                  vendor = typeof v === 'string' && v.length > 0 ? v : null;
+                  renderer = typeof r === 'string' && r.length > 0 ? r : null;
+                }
+              } catch {
+                // Ignore WebGL parameter query errors
+              }
+            }
+            const info = { type: detectedType, vendor, renderer };
+            const prev = canvasContextMap.get(this);
+            if (!prev || (prev.type === 'webgl' && detectedType === 'webgl2')) {
+              canvasContextMap.set(this, info);
+            }
+            if (
+              fallbackRendererInfo === null ||
+              (fallbackRendererInfo.type !== 'webgl2' && detectedType === 'webgl2')
+            ) {
+              fallbackRendererInfo = info;
+            }
+          }
+        }
+        return ctx;
+      };
+    }
+  } catch {
+    // Ignore prototype wrap errors
+  }
+
+  function resolveMountedRendererInfo() {
+    if (rendererResolvedFromDisplayCanvas) {
+      return;
+    }
+    const displayCanvas =
+      document.querySelector('#app canvas') || document.querySelector('canvas');
+    if (displayCanvas) {
+      const info = canvasContextMap.get(displayCanvas);
+      if (info) {
+        rendererType = info.type;
+        webglVendor = info.vendor;
+        webglRenderer = info.renderer;
+        rendererResolvedFromDisplayCanvas = true;
+        return;
+      }
+    }
+    if (rendererType === 'unknown' && fallbackRendererInfo !== null) {
+      rendererType = fallbackRendererInfo.type;
+      webglVendor = fallbackRendererInfo.vendor;
+      webglRenderer = fallbackRendererInfo.renderer;
+    }
+  }
+
+  // 3. Shared pure bot policy runtime (zero drift from tools/playtest/bot-policy.ts)
+  const botPolicy = (${embeddedBotPolicyFactory})();
+  const botController = botPolicy.createControllerState();
+
+  // 4. Deterministic drift-free virtual clock (advances strictly via integer stepIndex)
+  const FIXED_DT_MS = 1000 / 60;
+  const SAFE_TICKS_PER_FRAME = Math.max(1, Math.min(3, Math.trunc(cfg.ticksPerFrame || 1)));
+  const VIRTUAL_STEP_MS = FIXED_DT_MS * SAFE_TICKS_PER_FRAME;
+  let stepIndex = 0;
+  let virtualNowMs = 1000;
+
+  try {
+    Object.defineProperty(window.performance, 'now', {
+      configurable: true,
+      writable: true,
+      value: function deterministicPerfNow() {
+        return virtualNowMs;
+      },
+    });
+  } catch {
+    window.performance.now = function deterministicPerfNow() {
+      return virtualNowMs;
+    };
+  }
+
+  // 5. Metrics & bot state
+  const WORLD_WIDTH = botPolicy.CONSTANTS.WORLD_WIDTH;
+  const WORLD_HEIGHT = botPolicy.CONSTANTS.WORLD_HEIGHT;
+
+  let renderedFrames = 0;
+  let measuredFrames = 0;
+  let firstTelemetryWallMs = null;
+  let measuredStartWallMs = null;
+  let finishedWallMs = null;
+  let prevRealRafMs = null;
+  let screenshotPauseStartMs = null;
+  let totalScreenshotPauseMs = 0;
+  let finished = false;
+  let outcome = cfg.mode === 'stress' ? 'stress_complete' : 'timeout';
+  let endPhaseSettleFrames = 0;
+  let pausedForScreenshot = null;
+
+  let lastPhase = 'combat';
+  let lastTide = 1;
+  let lastTelemetry = null;
+  let lastPreDefeatTelemetry = null;
+  let deathContext = null;
+
+  let rightMouseHeld = false;
+  let lastClientX = 0;
+  let lastClientY = 0;
+  let cachedCanvasEl = null;
+  let cachedCanvasRect = null;
+  let cachedCanvasResizeObserver = null;
+  let lastHeapSampleFrame = -1;
+
+  let upgradePhaseElapsedMs = 0;
+  let pendingUpgradePick = null;
+  const appliedCardIds = [];
+
+  let prevOverheated = false;
+  let prevThrottleTier = null;
+  let prevKills = 0;
+  let overheatCount = 0;
+  let throttleDownCount = 0;
+  let throttleUpCount = 0;
+  let observedThrottleChanges = 0;
+  let combatFrames = 0;
+  let redlineFrames = 0;
+  let overheatedFrames = 0;
+  const throttleTierFrames = [0, 0, 0, 0];
+  let damageOverlapsPeak = 0;
+  let bossEncountered = false;
+  let bossDisplayName = null;
+  let bossBarVisibleFrames = 0;
+  let viewportBackingWidth = null;
+  let viewportBackingHeight = null;
+  let textResolution = null;
+
+  const upgradesPicked = [];
+  const peakConcurrentByTide = Object.create(null);
+  const tideTimelineMap = new Map();
+  const bossEncounterMap = new Map();
+  const bossAsherSeenOnTide = new Set();
+
+  const rafDtMs = [];
+  const frameWorkMs = [];
+  const combatRafDtMs = [];
+  const combatFrameWorkMs = [];
+  const combatFrameWorkByTide = Object.create(null);
+  const heapSamplesMb = [];
+  const screenshotPauseWindows = [];
+
+  let bootLongTaskCount = 0;
+  let bootMaxLongTaskMs = 0;
+  let combatLongTaskCount = 0;
+  let combatMaxLongTaskMs = 0;
+  const combatLongTasks = [];
+
+  const capturedScreenshots = {
+    earlyCombat: false,
+    redlineOrOverheat: false,
+    peakHorde: false,
+    lowHp: false,
+    upgrade: false,
+    boss: false,
+    final: false,
+  };
+
+  function round2(v) {
+    if (!Number.isFinite(v)) return 0;
+    return Math.round(v * 100) / 100;
+  }
+
+  function round1(v) {
+    if (!Number.isFinite(v)) return 0;
+    return Math.round(v * 10) / 10;
+  }
+
+  function round4(v) {
+    if (!Number.isFinite(v)) return 0;
+    return Math.round(v * 10000) / 10000;
+  }
+
+  function overlapsScreenshotPause(startTime) {
+    for (let i = 0; i < screenshotPauseWindows.length; i += 1) {
+      const win = screenshotPauseWindows[i];
+      if (!win) continue;
+      if (startTime >= win.start && (win.end === null || startTime <= win.end)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Long-task observer gated against finish / screenshot pauses / warmup, split into Boot vs Combat
+  try {
+    if (typeof PerformanceObserver === 'function') {
+      const observer = new PerformanceObserver((list) => {
+        if (finished || pausedForScreenshot !== null) {
+          return;
+        }
+        const entries = list.getEntries();
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i];
+          if (!entry || !Number.isFinite(entry.duration)) {
+            continue;
+          }
+          const startTime = Number.isFinite(entry.startTime) ? entry.startTime : 0;
+          if (overlapsScreenshotPause(startTime)) {
+            continue;
+          }
+          if (firstTelemetryWallMs === null || startTime < firstTelemetryWallMs) {
+            bootLongTaskCount += 1;
+            if (entry.duration > bootMaxLongTaskMs) {
+              bootMaxLongTaskMs = entry.duration;
+            }
+          } else if (
+            lastPhase === 'combat' &&
+            startTime >= firstTelemetryWallMs &&
+            (cfg.warmupFrames === 0 ||
+              (measuredStartWallMs !== null && startTime >= measuredStartWallMs))
+          ) {
+            combatLongTaskCount += 1;
+            if (entry.duration > combatMaxLongTaskMs) {
+              combatMaxLongTaskMs = entry.duration;
+            }
+            if (combatLongTasks.length < 50) {
+              combatLongTasks.push({
+                startMs: round2(startTime),
+                durationMs: round2(entry.duration),
+                frame: renderedFrames,
+                tide: lastTide,
+                phase: lastPhase,
+              });
+            }
+          }
+        }
+      });
+      observer.observe({ type: 'longtask', buffered: true });
+    }
+  } catch {
+    // Ignore if longtask observer is unavailable
+  }
+
+  // Invalidate cached canvas rect on viewport resize or canvas CSS reflow
+  window.addEventListener('resize', () => {
+    cachedCanvasRect = null;
+  });
+
+  function getCachedCanvasAndRect() {
+    if (!cachedCanvasEl || !cachedCanvasEl.isConnected) {
+      if (cachedCanvasResizeObserver) {
+        try {
+          cachedCanvasResizeObserver.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+        cachedCanvasResizeObserver = null;
+      }
+      cachedCanvasEl =
+        document.querySelector('#app canvas') || document.querySelector('canvas');
+      cachedCanvasRect = null;
+      if (cachedCanvasEl && typeof ResizeObserver === 'function') {
+        try {
+          cachedCanvasResizeObserver = new ResizeObserver(() => {
+            cachedCanvasRect = null;
+          });
+          cachedCanvasResizeObserver.observe(cachedCanvasEl);
+        } catch {
+          cachedCanvasResizeObserver = null;
+        }
+      }
+    }
+    if (!cachedCanvasEl) {
+      return { canvas: null, rect: null };
+    }
+    if (
+      cachedCanvasRect === null ||
+      !(cachedCanvasRect.width > 0) ||
+      !(cachedCanvasRect.height > 0)
+    ) {
+      cachedCanvasRect = cachedCanvasEl.getBoundingClientRect();
+    }
+    return { canvas: cachedCanvasEl, rect: cachedCanvasRect };
+  }
+
+  function notifyHost(payload) {
+    if (typeof window.__playtestNotify === 'function') {
+      try {
+        window.__playtestNotify(JSON.stringify(payload));
+      } catch {
+        // Ignore bridge errors
+      }
+    }
+  }
+
+  function dispatchKeyTap(key, code, keyCode) {
+    const makeEv = (type) => {
+      const ev = new KeyboardEvent(type, {
+        key,
+        code,
+        keyCode,
+        which: keyCode,
+        bubbles: true,
+        cancelable: true,
+        repeat: false,
+      });
+      if (ev.keyCode !== keyCode) {
+        Object.defineProperty(ev, 'keyCode', { value: keyCode });
+      }
+      if (ev.which !== keyCode) {
+        Object.defineProperty(ev, 'which', { value: keyCode });
+      }
+      return ev;
+    };
+    window.dispatchEvent(makeEv('keydown'));
+    window.dispatchEvent(makeEv('keyup'));
+  }
+
+  function dispatchMouse(canvas, type, clientX, clientY, button, buttons) {
+    canvas.dispatchEvent(
+      new MouseEvent(type, {
+        clientX,
+        clientY,
+        button,
+        buttons,
+        bubbles: true,
+        cancelable: true,
+        view: window,
+      }),
+    );
+  }
+
+  function releaseRightMouse(canvas) {
+    if (rightMouseHeld && canvas) {
+      dispatchMouse(canvas, 'mouseup', lastClientX, lastClientY, 2, 0);
+      rightMouseHeld = false;
+    }
+  }
+
+  function applyBotPolicy(t) {
+    if (cfg.mode !== 'normal' || !t) {
+      return;
+    }
+    const { canvas, rect } = getCachedCanvasAndRect();
+
+    if (t.phase === 'upgrade') {
+      releaseRightMouse(canvas);
+      upgradePhaseElapsedMs += VIRTUAL_STEP_MS;
+
+      if (upgradePhaseElapsedMs >= 300 && pendingUpgradePick === null) {
+        const choices = Array.isArray(t.upgradeChoices) ? t.upgradeChoices : [];
+        const slotIndex = botPolicy.selectUpgradeChoiceIndex(cfg.policy, cfg.turretId, choices, {
+          hp: typeof t.hp === 'number' ? t.hp : null,
+          maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
+          tide: t.tide,
+          appliedCardIds,
+        });
+        const safeSlot = Math.max(0, Math.min(3, Math.trunc(slotIndex)));
+        const chosen = choices[safeSlot];
+        pendingUpgradePick = {
+          frame: renderedFrames,
+          tick: t.tick,
+          tide: t.tide,
+          slotIndex: safeSlot,
+          draftKind: t.activeDraftKind ?? (chosen && chosen.kind ? chosen.kind : null),
+          cardId: chosen && typeof chosen.id === 'string' ? chosen.id : null,
+          cardName: chosen && typeof chosen.name === 'string' ? chosen.name : null,
+        };
+        const digit = String(safeSlot + 1);
+        dispatchKeyTap(digit, 'Digit' + digit, 49 + safeSlot);
+      }
+      return;
+    }
+
+    upgradePhaseElapsedMs = 0;
+    pendingUpgradePick = null;
+
+    if (t.phase !== 'combat') {
+      releaseRightMouse(canvas);
+      return;
+    }
+
+    const aimDecision = botPolicy.decideAim(
+      cfg.policy,
+      cfg.turretId,
+      Array.isArray(t.ashers) ? t.ashers : [],
+      appliedCardIds,
+    );
+
+    const throttleDecision = botPolicy.decideThrottleAction(
+      cfg.policy,
+      cfg.turretId,
+      {
+        tick: t.tick,
+        hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
+        hp: typeof t.hp === 'number' ? t.hp : null,
+        maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
+        hasEngageable: aimDecision.hasEngageable,
+        ashers: Array.isArray(t.ashers) ? t.ashers : [],
+        turret: t.turret ?? null,
+      },
+      botController,
+      appliedCardIds,
+    );
+
+    const wantHoldFire = Boolean(aimDecision.holdFire || throttleDecision.holdFire);
+
+    if (canvas && rect && rect.width > 0 && rect.height > 0) {
+      const clientX = rect.left + (aimDecision.aimX / WORLD_WIDTH) * rect.width;
+      const clientY = rect.top + (aimDecision.aimY / WORLD_HEIGHT) * rect.height;
+      lastClientX = clientX;
+      lastClientY = clientY;
+
+      dispatchMouse(canvas, 'mousemove', clientX, clientY, 0, rightMouseHeld ? 2 : 0);
+
+      if (wantHoldFire && !rightMouseHeld) {
+        dispatchMouse(canvas, 'mousedown', clientX, clientY, 2, 2);
+        rightMouseHeld = true;
+      } else if (!wantHoldFire && rightMouseHeld) {
+        dispatchMouse(canvas, 'mouseup', clientX, clientY, 2, 0);
+        rightMouseHeld = false;
+      }
+    }
+
+    if (throttleDecision.action === 'down') {
+      dispatchKeyTap('q', 'KeyQ', 81);
+      throttleDownCount += 1;
+    } else if (throttleDecision.action === 'up') {
+      dispatchKeyTap('e', 'KeyE', 69);
+      throttleUpCount += 1;
+    }
+  }
+
+  function sampleHeapIfDue(force) {
+    if (!force && renderedFrames % 60 !== 0) {
+      return;
+    }
+    if (lastHeapSampleFrame === renderedFrames) {
+      return;
+    }
+    const mem = window.performance && window.performance.memory;
+    if (mem && Number.isFinite(mem.usedJSHeapSize)) {
+      const mb = Math.round((mem.usedJSHeapSize / (1024 * 1024)) * 100) / 100;
+      heapSamplesMb.push(mb);
+      lastHeapSampleFrame = renderedFrames;
+    }
+  }
+
+  function requestScreenshotPause(key, t) {
+    const pauseNow = realPerfNow();
+    screenshotPauseWindows.push({ start: pauseNow, end: null });
+    if (!finished && measuredStartWallMs !== null) {
+      screenshotPauseStartMs = pauseNow;
+    }
+    pausedForScreenshot = {
+      key,
+      frame: renderedFrames,
+      tick: t.tick,
+      tide: t.tide,
+      phase: t.phase,
+    };
+    realRaf(() => {
+      notifyHost({
+        type: 'screenshot',
+        key,
+        frame: renderedFrames,
+        tick: t.tick,
+        tide: t.tide,
+        phase: t.phase,
+      });
+    });
+  }
+
+  function getOrCreateTideTimeline(tide, tick, hp) {
+    let entry = tideTimelineMap.get(tide);
+    if (!entry) {
+      entry = {
+        tide,
+        startTick: tick,
+        endTick: tick,
+        hpStart: hp,
+        hpEnd: hp,
+        hpLost: 0,
+        prevHp: hp,
+        killsInTide: 0,
+        overheatsInTide: 0,
+        peakConcurrent: 0,
+        combatFrames: 0,
+        redlineFrames: 0,
+        overheatedFrames: 0,
+        throttleTierFrames: [0, 0, 0, 0],
+      };
+      tideTimelineMap.set(tide, entry);
+    }
+    return entry;
+  }
+
+  function buildDeathContext(sourceT, defeatTick, defeatTide) {
+    const ashers = Array.isArray(sourceT.ashers) ? sourceT.ashers : [];
+    const alive = [];
+    const activeByKind = Object.create(null);
+    let bossAsher = null;
+
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i];
+      if (!a || !(a.hp > 0)) continue;
+      alive.push(a);
+      const kindKey = typeof a.kind === 'string' ? a.kind : 'unknown';
+      activeByKind[kindKey] = (activeByKind[kindKey] ?? 0) + 1;
+      if (a.isBoss && bossAsher === null) {
+        bossAsher = a;
+      }
+    }
+
+    alive.sort((a, b) => {
+      if (b.simY !== a.simY) return b.simY - a.simY;
+      return a.id - b.id;
+    });
+
+    const nearDefenseLineTop5 = [];
+    const limit = Math.min(5, alive.length);
+    for (let i = 0; i < limit; i += 1) {
+      const a = alive[i];
+      nearDefenseLineTop5.push({
+        kind: typeof a.kind === 'string' ? a.kind : 'unknown',
+        simX: round1(a.simX),
+        simY: round1(a.simY),
+        hp: round1(a.hp),
+        shield: round1(a.shield),
+      });
+    }
+
+    const turret = sourceT.turret;
+    const heatRatio =
+      turret && turret.maxHeat > 0 ? round4(Math.max(0, turret.heat / turret.maxHeat)) : 0;
+    const bossAlive = bossAsher !== null || Boolean(sourceT.boss && sourceT.boss.barVisible);
+    const bossHpRatio =
+      bossAsher && bossAsher.maxHp > 0
+        ? round4(Math.max(0, Math.min(1, bossAsher.hp / bossAsher.maxHp)))
+        : sourceT.boss && sourceT.boss.barVisible && Number.isFinite(sourceT.boss.hpRatio)
+          ? round4(Math.max(0, Math.min(1, sourceT.boss.hpRatio)))
+          : null;
+
+    return {
+      tick: defeatTick,
+      tide: defeatTide,
+      turretOverheated: Boolean(turret && turret.overheated),
+      turretHeatRatio: heatRatio,
+      throttleTier: turret && Number.isFinite(turret.throttleTier) ? turret.throttleTier : 1,
+      activeAsherCount: Math.max(
+        alive.length,
+        sourceT.horde && Number.isFinite(sourceT.horde.activeCount) ? sourceT.horde.activeCount : 0,
+      ),
+      reserveCount:
+        sourceT.horde && Number.isFinite(sourceT.horde.reserveCount)
+          ? sourceT.horde.reserveCount
+          : 0,
+      activeByKind: { ...activeByKind },
+      nearDefenseLineTop5,
+      bossAlive,
+      bossDisplayName:
+        bossAlive && sourceT.boss && typeof sourceT.boss.displayName === 'string' && sourceT.boss.displayName.length > 0
+          ? sourceT.boss.displayName
+          : bossAsher && typeof bossAsher.name === 'string'
+            ? bossAsher.name
+            : null,
+      bossFormIndex: bossAsher
+        ? bossAsher.formIndex
+        : bossAlive && sourceT.boss && Number.isFinite(sourceT.boss.formIndex)
+          ? sourceT.boss.formIndex
+          : 0,
+      bossHpRatio,
+    };
+  }
+
+  function recordPostFrameMetrics(t, isWarmupFrame) {
+    lastTelemetry = t;
+    lastPhase = t.phase;
+    lastTide = t.tide;
+
+    if (t.viewport) {
+      if (Number.isFinite(t.viewport.backingWidth)) {
+        viewportBackingWidth = t.viewport.backingWidth;
+      }
+      if (Number.isFinite(t.viewport.backingHeight)) {
+        viewportBackingHeight = t.viewport.backingHeight;
+      }
+      if (Number.isFinite(t.viewport.textResolution)) {
+        textResolution = t.viewport.textResolution;
+      }
+    }
+
+    if (pendingUpgradePick !== null) {
+      const consumed = t.phase !== 'upgrade' || t.tick !== pendingUpgradePick.tick;
+      if (consumed) {
+        upgradesPicked.push(pendingUpgradePick);
+        if (typeof pendingUpgradePick.cardId === 'string' && pendingUpgradePick.cardId.length > 0) {
+          appliedCardIds.push(pendingUpgradePick.cardId);
+        }
+        if (t.phase === 'upgrade') {
+          upgradePhaseElapsedMs = 0;
+        }
+      } else {
+        // Input lock still active; retry after ~60ms virtual time
+        upgradePhaseElapsedMs = 240;
+      }
+      pendingUpgradePick = null;
+    }
+
+    const finiteHp = typeof t.hp === 'number' && Number.isFinite(t.hp) ? t.hp : null;
+    if (t.phase === 'combat' && finiteHp !== null && finiteHp > 0) {
+      lastPreDefeatTelemetry = t;
+    }
+    if (t.phase === 'defeat' && deathContext === null) {
+      const hasDefeatAshers =
+        Array.isArray(t.ashers) && t.ashers.some((a) => Boolean(a && a.hp > 0));
+      const ctxSource = hasDefeatAshers || lastPreDefeatTelemetry === null ? t : lastPreDefeatTelemetry;
+      deathContext = buildDeathContext(ctxSource, t.tick, t.tide);
+    }
+
+    const activeNow = Math.max(
+      t.horde && Number.isFinite(t.horde.activeCount) ? t.horde.activeCount : 0,
+      Array.isArray(t.ashers) ? t.ashers.length : 0,
+    );
+
+    const isOverheatEdge = Boolean(t.turret && !prevOverheated && t.turret.overheated);
+    if (t.turret) {
+      if (isOverheatEdge && !isWarmupFrame) {
+        overheatCount += 1;
+      }
+      prevOverheated = Boolean(t.turret.overheated);
+
+      if (prevThrottleTier !== null && t.turret.throttleTier !== prevThrottleTier && !isWarmupFrame) {
+        observedThrottleChanges += 1;
+      }
+      prevThrottleTier = t.turret.throttleTier;
+    }
+
+    const killDelta = Math.max(0, (Number.isFinite(t.kills) ? t.kills : 0) - prevKills);
+    prevKills = Number.isFinite(t.kills) ? t.kills : prevKills;
+
+    if (!isWarmupFrame) {
+      const tideKey = String(t.tide);
+      const prevPeak = peakConcurrentByTide[tideKey] ?? 0;
+      if (activeNow > prevPeak) {
+        peakConcurrentByTide[tideKey] = activeNow;
+      }
+
+      const tl = getOrCreateTideTimeline(t.tide, t.tick, finiteHp);
+      tl.endTick = t.tick;
+      tl.hpEnd = finiteHp;
+      if (tl.prevHp !== null && finiteHp !== null && finiteHp < tl.prevHp) {
+        tl.hpLost = round2(tl.hpLost + (tl.prevHp - finiteHp));
+      }
+      tl.prevHp = finiteHp;
+      tl.killsInTide += killDelta;
+      if (isOverheatEdge) {
+        tl.overheatsInTide += 1;
+      }
+      if (activeNow > tl.peakConcurrent) {
+        tl.peakConcurrent = activeNow;
+      }
+
+      if (t.phase === 'combat') {
+        combatFrames += 1;
+        tl.combatFrames += 1;
+        if (t.turret) {
+          if (t.turret.inRedlineZone && !t.turret.overheated) {
+            redlineFrames += 1;
+            tl.redlineFrames += 1;
+          }
+          if (t.turret.overheated) {
+            overheatedFrames += 1;
+            tl.overheatedFrames += 1;
+          }
+          const tierIdx = Math.max(0, Math.min(3, Math.trunc(t.turret.throttleTier || 0)));
+          throttleTierFrames[tierIdx] += 1;
+          tl.throttleTierFrames[tierIdx] += 1;
+        }
+      }
+
+      if (Number.isFinite(t.damageOverlaps) && t.damageOverlaps > damageOverlapsPeak) {
+        damageOverlapsPeak = t.damageOverlaps;
+      }
+    }
+
+    // Track multi-Boss encounter history without overwriting earlier milestone tides
+    let liveBossAsher = null;
+    if (Array.isArray(t.ashers)) {
+      for (let i = 0; i < t.ashers.length; i += 1) {
+        const a = t.ashers[i];
+        if (a && a.isBoss && a.hp > 0) {
+          liveBossAsher = a;
+          break;
+        }
+      }
+    }
+    const hasBossAsher = liveBossAsher !== null;
+    const bossUiActive = Boolean(t.boss && (t.boss.barVisible || t.boss.warningActive));
+    if (bossUiActive || hasBossAsher) {
+      bossEncountered = true;
+      const explicitName =
+        t.boss && typeof t.boss.displayName === 'string' && t.boss.displayName.length > 0
+          ? t.boss.displayName
+          : liveBossAsher && typeof liveBossAsher.name === 'string' && liveBossAsher.name.length > 0
+            ? liveBossAsher.name
+            : '';
+      if (explicitName.length > 0) {
+        bossDisplayName = explicitName;
+      } else if (bossDisplayName === null) {
+        bossDisplayName = '执潮者';
+      }
+      if (t.boss && t.boss.barVisible) {
+        bossBarVisibleFrames += 1;
+      }
+      let enc = bossEncounterMap.get(t.tide);
+      if (!enc) {
+        enc = {
+          tide: t.tide,
+          displayName: explicitName.length > 0 ? explicitName : '执潮者',
+          firstSeenTick: t.tick,
+          defeatedTick: null,
+          defeated: false,
+          minHpRatio: 1,
+          maxFormSeen: 1,
+        };
+        bossEncounterMap.set(t.tide, enc);
+      } else if (explicitName.length > 0) {
+        enc.displayName = explicitName;
+      }
+      if (hasBossAsher) {
+        bossAsherSeenOnTide.add(t.tide);
+        if (liveBossAsher.maxHp > 0) {
+          const ratio = round4(Math.max(0, Math.min(1, liveBossAsher.hp / liveBossAsher.maxHp)));
+          if (ratio < enc.minHpRatio) {
+            enc.minHpRatio = ratio;
+          }
+        }
+        if (liveBossAsher.formIndex > enc.maxFormSeen) {
+          enc.maxFormSeen = liveBossAsher.formIndex;
+        }
+      } else if (t.boss && t.boss.barVisible) {
+        if (Number.isFinite(t.boss.hpRatio)) {
+          const ratio = round4(Math.max(0, Math.min(1, t.boss.hpRatio)));
+          if (ratio < enc.minHpRatio) {
+            enc.minHpRatio = ratio;
+          }
+        }
+        if (Number.isFinite(t.boss.formIndex) && t.boss.formIndex > enc.maxFormSeen) {
+          enc.maxFormSeen = t.boss.formIndex;
+        }
+      }
+    }
+
+    if (t.phase !== 'defeat') {
+      for (const [encTide, enc] of bossEncounterMap) {
+        if (enc.defeated) continue;
+        const bossDiedNow =
+          (t.tide === encTide && Boolean(t.boss && t.boss.deathFxActive)) ||
+          t.tide > encTide ||
+          (t.tide === encTide && (t.phase === 'upgrade' || t.phase === 'victory')) ||
+          (t.tide === encTide &&
+            bossAsherSeenOnTide.has(encTide) &&
+            !hasBossAsher &&
+            t.phase === 'combat' &&
+            !(t.boss && t.boss.warningActive));
+        if (bossDiedNow) {
+          enc.defeated = true;
+          enc.defeatedTick = t.tick;
+          enc.minHpRatio = 0;
+        }
+      }
+    }
+
+    if (!isWarmupFrame) {
+      sampleHeapIfDue(false);
+    }
+
+    // Determine end condition
+    let reachedEnd = false;
+    if (cfg.mode === 'normal') {
+      if (t.phase === 'victory' || t.phase === 'defeat') {
+        endPhaseSettleFrames += 1;
+        const settlementReady = Boolean(t.meta && t.meta.settlementRollComplete);
+        if (endPhaseSettleFrames >= 2 && (settlementReady || endPhaseSettleFrames >= 60)) {
+          finished = true;
+          outcome = t.phase;
+          reachedEnd = true;
+        }
+      } else {
+        endPhaseSettleFrames = 0;
+        if (renderedFrames >= cfg.maxFrames) {
+          finished = true;
+          outcome = 'timeout';
+          reachedEnd = true;
+        }
+      }
+    } else if (measuredFrames >= cfg.maxFrames) {
+      finished = true;
+      outcome = 'stress_complete';
+      reachedEnd = true;
+    }
+
+    if (reachedEnd) {
+      finishedWallMs = realPerfNow();
+      sampleHeapIfDue(true);
+      const { canvas } = getCachedCanvasAndRect();
+      releaseRightMouse(canvas);
+      if (cachedCanvasResizeObserver) {
+        try {
+          cachedCanvasResizeObserver.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+        cachedCanvasResizeObserver = null;
+      }
+      if (cfg.screenshotsEnabled && !capturedScreenshots.final) {
+        capturedScreenshots.final = true;
+        requestScreenshotPause('final', t);
+      } else {
+        notifyHost({
+          type: 'done',
+          outcome,
+          frame: renderedFrames,
+          tick: t.tick,
+          tide: t.tide,
+          phase: t.phase,
+        });
+      }
+      return;
+    }
+
+    // Mid-run screenshot moments (skip during warmup)
+    if (!isWarmupFrame && cfg.screenshotsEnabled && pausedForScreenshot === null) {
+      const hasMidRoadCombat =
+        Array.isArray(t.ashers) &&
+        t.ashers.some((asher) => Boolean(asher && asher.hp > 0 && asher.simY >= 240));
+
+      if (
+        !capturedScreenshots.earlyCombat &&
+        ((cfg.mode === 'normal' &&
+          t.phase === 'combat' &&
+          ((renderedFrames >= 180 && (hasMidRoadCombat || t.kills >= 2)) ||
+            (renderedFrames >= 360 && Array.isArray(t.ashers) && t.ashers.length > 0))) ||
+          (cfg.mode === 'stress' && measuredFrames >= 60))
+      ) {
+        capturedScreenshots.earlyCombat = true;
+        requestScreenshotPause('early-combat', t);
+        return;
+      }
+
+      if (cfg.mode === 'normal') {
+        if (
+          !capturedScreenshots.redlineOrOverheat &&
+          t.phase === 'combat' &&
+          renderedFrames > 60 &&
+          t.turret &&
+          (t.turret.inRedlineZone || t.turret.overheated)
+        ) {
+          capturedScreenshots.redlineOrOverheat = true;
+          requestScreenshotPause('redline-or-overheat', t);
+          return;
+        }
+        if (
+          !capturedScreenshots.peakHorde &&
+          t.phase === 'combat' &&
+          t.tide >= 8 &&
+          activeNow >= 25
+        ) {
+          capturedScreenshots.peakHorde = true;
+          requestScreenshotPause('peak-horde', t);
+          return;
+        }
+        if (
+          !capturedScreenshots.lowHp &&
+          t.phase === 'combat' &&
+          finiteHp !== null &&
+          typeof t.maxHp === 'number' &&
+          t.maxHp > 0 &&
+          finiteHp > 0 &&
+          finiteHp / t.maxHp <= 0.35
+        ) {
+          capturedScreenshots.lowHp = true;
+          requestScreenshotPause('low-hp', t);
+          return;
+        }
+        if (
+          !capturedScreenshots.upgrade &&
+          t.phase === 'upgrade' &&
+          upgradePhaseElapsedMs >= 160
+        ) {
+          capturedScreenshots.upgrade = true;
+          requestScreenshotPause('upgrade', t);
+          return;
+        }
+        if (
+          !capturedScreenshots.boss &&
+          t.boss &&
+          t.boss.barVisible &&
+          ((!t.boss.warningActive && t.boss.fullyInFrame && bossBarVisibleFrames >= 90) ||
+            bossBarVisibleFrames >= 180)
+        ) {
+          capturedScreenshots.boss = true;
+          requestScreenshotPause('boss', t);
+          return;
+        }
+      }
+    }
+
+    if (renderedFrames % 600 === 0) {
+      notifyHost({
+        type: 'progress',
+        frame: renderedFrames,
+        tick: t.tick,
+        tide: t.tide,
+        kills: t.kills,
+        phase: t.phase,
+      });
+    }
+  }
+
+  // 6. Real-rAF driven deterministic frame pump
+  const pendingCallbacks = new Map();
+  let nextHandle = 1;
+  let rafScheduled = false;
+  let nativeRafHandle = 0;
+
+  function scheduleNativeRafIfNeeded() {
+    if (!rafScheduled && pausedForScreenshot === null && pendingCallbacks.size > 0) {
+      rafScheduled = true;
+      nativeRafHandle = realRaf(onRealRaf);
+    }
+  }
+
+  function onRealRaf() {
+    rafScheduled = false;
+    nativeRafHandle = 0;
+    if (pausedForScreenshot !== null) {
+      return;
+    }
+
+    const batch = Array.from(pendingCallbacks.values());
+    pendingCallbacks.clear();
+    if (batch.length === 0) {
+      return;
+    }
+
+    const readTelemetry = window.__ashtideTelemetry;
+    const hasTelemetry = typeof readTelemetry === 'function';
+
+    if (!hasTelemetry) {
+      for (let i = 0; i < batch.length; i += 1) {
+        batch[i](virtualNowMs);
+      }
+      return;
+    }
+
+    if (finished) {
+      for (let i = 0; i < batch.length; i += 1) {
+        batch[i](virtualNowMs);
+      }
+      return;
+    }
+
+    const tBefore = realPerfNow();
+    if (firstTelemetryWallMs === null) {
+      firstTelemetryWallMs = tBefore;
+      resolveMountedRendererInfo();
+      if (cfg.mode === 'normal') {
+        lastTelemetry = readTelemetry();
+        lastPhase = lastTelemetry.phase;
+        lastTide = lastTelemetry.tide;
+      }
+      notifyHost({
+        type: 'booted',
+        frame: 0,
+        tick: lastTelemetry ? lastTelemetry.tick : 0,
+        tide: lastTelemetry ? lastTelemetry.tide : 1,
+      });
+    }
+
+    const isWarmupFrame = renderedFrames < cfg.warmupFrames;
+    const rafDt = prevRealRafMs !== null ? tBefore - prevRealRafMs : null;
+    prevRealRafMs = tBefore;
+
+    // B1: Bot input runs strictly BEFORE tWorkStart and is skipped completely in stress mode
+    if (cfg.mode === 'normal' && lastTelemetry !== null) {
+      applyBotPolicy(lastTelemetry);
+    }
+
+    const tWorkStart = realPerfNow();
+    stepIndex += 1;
+    virtualNowMs = 1000 + stepIndex * (VIRTUAL_STEP_MS + 1e-6);
+    for (let i = 0; i < batch.length; i += 1) {
+      batch[i](virtualNowMs);
+    }
+    const tAfter = realPerfNow();
+    const workMs = tAfter - tWorkStart;
+    renderedFrames += 1;
+
+    // B1: Single telemetry read per frame, strictly AFTER tAfter
+    const telemetryAfter = readTelemetry();
+
+    if (!isWarmupFrame) {
+      if (measuredStartWallMs === null) {
+        measuredStartWallMs = tBefore;
+      }
+      measuredFrames += 1;
+      if (rafDt !== null) {
+        rafDtMs.push(rafDt);
+      }
+      frameWorkMs.push(workMs);
+
+      if (telemetryAfter.phase === 'combat') {
+        if (rafDt !== null) {
+          combatRafDtMs.push(rafDt);
+        }
+        combatFrameWorkMs.push(workMs);
+        const tideKey = String(telemetryAfter.tide);
+        let arr = combatFrameWorkByTide[tideKey];
+        if (!arr) {
+          arr = [];
+          combatFrameWorkByTide[tideKey] = arr;
+        }
+        arr.push(workMs);
+      }
+    }
+
+    recordPostFrameMetrics(telemetryAfter, isWarmupFrame);
+  }
+
+  window.requestAnimationFrame = function patchedRequestAnimationFrame(callback) {
+    const id = nextHandle;
+    nextHandle += 1;
+    pendingCallbacks.set(id, callback);
+    scheduleNativeRafIfNeeded();
+    return id;
+  };
+
+  window.cancelAnimationFrame = function patchedCancelAnimationFrame(id) {
+    pendingCallbacks.delete(id);
+    if (pendingCallbacks.size === 0 && rafScheduled && nativeRafHandle !== 0) {
+      realCaf(nativeRafHandle);
+      nativeRafHandle = 0;
+      rafScheduled = false;
+    }
+  };
+
+  window.__playtestResume = function playtestResume() {
+    const wasFinished = finished;
+    const last = lastTelemetry;
+    const resumeNow = realPerfNow();
+    if (screenshotPauseWindows.length > 0) {
+      const openWin = screenshotPauseWindows[screenshotPauseWindows.length - 1];
+      if (openWin && openWin.end === null) {
+        openWin.end = resumeNow;
+      }
+    }
+    if (!wasFinished && screenshotPauseStartMs !== null) {
+      totalScreenshotPauseMs += Math.max(0, resumeNow - screenshotPauseStartMs);
+      screenshotPauseStartMs = null;
+    }
+    pausedForScreenshot = null;
+    prevRealRafMs = null;
+    if (wasFinished) {
+      notifyHost({
+        type: 'done',
+        outcome,
+        frame: renderedFrames,
+        tick: last ? last.tick : 0,
+        tide: last ? last.tide : 0,
+        phase: last ? last.phase : 'defeat',
+      });
+      return;
+    }
+    scheduleNativeRafIfNeeded();
+  };
+
+  window.__playtestGetResult = function playtestGetResult() {
+    resolveMountedRendererInfo();
+    const t =
+      lastTelemetry ??
+      (typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null);
+    const endWall = finishedWallMs ?? realPerfNow();
+    const startWall = measuredStartWallMs ?? firstTelemetryWallMs;
+    const rawWallMs = startWall !== null ? Math.max(0, endWall - startWall) : 0;
+    const wallDurationMs = Math.max(0, rawWallMs - totalScreenshotPauseMs);
+
+    const tideTimeline = Array.from(tideTimelineMap.values())
+      .sort((a, b) => a.tide - b.tide)
+      .map((entry) => ({
+        tide: entry.tide,
+        startTick: entry.startTick,
+        endTick: entry.endTick,
+        hpStart: entry.hpStart,
+        hpEnd: entry.hpEnd,
+        hpLost: entry.hpLost,
+        killsInTide: entry.killsInTide,
+        overheatsInTide: entry.overheatsInTide,
+        peakConcurrent: entry.peakConcurrent,
+        combatFrames: entry.combatFrames,
+        redlineFrames: entry.redlineFrames,
+        overheatedFrames: entry.overheatedFrames,
+        throttleTierFrames: [
+          entry.throttleTierFrames[0],
+          entry.throttleTierFrames[1],
+          entry.throttleTierFrames[2],
+          entry.throttleTierFrames[3],
+        ],
+      }));
+
+    const bossEncounters = Array.from(bossEncounterMap.values()).sort((a, b) => a.tide - b.tide);
+
+    return {
+      finished,
+      outcome,
+      renderedFrames,
+      warmupFrames: Math.min(renderedFrames, cfg.warmupFrames),
+      measuredFrames,
+      reportedSeed: t && typeof t.seed === 'number' && Number.isFinite(t.seed) ? t.seed : null,
+      finalTide: t ? t.tide : 0,
+      finalTick: t ? t.tick : 0,
+      kills: t ? t.kills : 0,
+      finalHp: t && typeof t.hp === 'number' && Number.isFinite(t.hp) ? t.hp : null,
+      maxHp: t && typeof t.maxHp === 'number' && Number.isFinite(t.maxHp) ? t.maxHp : null,
+      lastRunAshEarned:
+        t && t.meta && typeof t.meta.lastRunAshEarned === 'number' && Number.isFinite(t.meta.lastRunAshEarned)
+          ? t.meta.lastRunAshEarned
+          : null,
+      overheatCount,
+      throttleDownCount,
+      throttleUpCount,
+      observedThrottleChanges,
+      combatFrames,
+      redlineFrames,
+      overheatedFrames,
+      throttleTierFrames: [
+        throttleTierFrames[0],
+        throttleTierFrames[1],
+        throttleTierFrames[2],
+        throttleTierFrames[3],
+      ],
+      upgradesPicked,
+      peakConcurrentByTide: { ...peakConcurrentByTide },
+      tideTimeline,
+      bossEncountered,
+      bossDisplayName,
+      bossEncounters,
+      deathContext,
+      damageOverlapsPeak,
+      metaLoadStatus: t && t.meta ? t.meta.loadStatus : null,
+      selectedTurretConfirmed: t && t.meta ? t.meta.selectedTurretId : null,
+      rafDtMs,
+      frameWorkMs,
+      combatRafDtMs,
+      combatFrameWorkMs,
+      combatFrameWorkByTide,
+      longTaskCount: bootLongTaskCount + combatLongTaskCount,
+      maxLongTaskMs: Math.max(bootMaxLongTaskMs, combatMaxLongTaskMs),
+      bootLongTaskCount,
+      bootMaxLongTaskMs,
+      combatLongTaskCount,
+      combatMaxLongTaskMs,
+      combatLongTasks,
+      heapSamplesMb,
+      wallDurationMs,
+      screenshotPauseMs: totalScreenshotPauseMs,
+      crossOriginIsolated,
+      timerResolutionMs,
+      rendererType,
+      webglVendor,
+      webglRenderer,
+      viewportBackingWidth,
+      viewportBackingHeight,
+      textResolution,
+    };
+  };
+})(${serializedConfig});`;
+}

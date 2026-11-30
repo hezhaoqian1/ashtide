@@ -226,6 +226,8 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.splitCount ?? 0);
     h = hashInt32(h, a.rangedCooldownTicks ?? 0);
     h = hashInt32(h, a.rangedAttackIntervalTicks ?? 0);
+    h = hashInt32(h, a.meleeAttackCooldownTicks ?? 0);
+    h = hashInt32(h, a.meleeAttackIntervalTicks ?? 0);
     h = hashFloat64(h, a.turretHeatOnHit ?? 0);
     h = hashBool(h, a.selfDestructOnAttack === true);
     h = hashFloat64(h, a.bulwarkAura?.radius ?? 0);
@@ -383,6 +385,9 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, cm.counterSalvoShots);
   h = hashFloat64(h, cm.counterSalvoHeatRefund);
   h = hashFloat64(h, cm.counterSalvoFireStaggerSec);
+  h = hashFloat64(h, cm.counterSalvoDamageMult);
+  h = hashFloat64(h, cm.counterSalvoCooldownSec);
+  h = hashInt32(h, cm.counterSalvoCooldownTicks);
   h = hashBool(h, cm.hasManualVentBarrier);
   h = hashFloat64(h, cm.ventBarrierMinPeakHeat);
   h = hashFloat64(h, cm.ventBarrierCoolTargetHeat);

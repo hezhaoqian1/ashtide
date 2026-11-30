@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import { ASHLING_BY_ID } from '../src/data/enemies.ts';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
-import { TURRET_BY_ID } from '../src/data/turrets.ts';
-import type { CardEffect, TurretId } from '../src/data/types.ts';
+import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
+import type { CardEffect, TurretId, UpgradeCardDef } from '../src/data/types.ts';
 import {
   ARMORED_ASHER_SPEC,
   DEFAULT_ASHER_SPEC,
@@ -20,7 +20,9 @@ import {
   applyUpgradeCard,
   beginTide,
   createSimState,
+  fastForwardSimToTide,
   hashSimState,
+  isCardImplemented,
   makeAsherSpecFromDef,
   makeTidebringerSpec,
   stepSim,
@@ -1274,5 +1276,283 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     expect(flareEvs.some((e) => e.type === 'turret_hit' && e.isSelfBurn === true)).toBe(true);
     expect(flareEvs.some((e) => e.type === 'overheat_blast')).toBe(false);
     expect(flareEvs.filter((e) => e.type === 'run_end').length).toBe(1);
+  });
+
+  it('integrates regenerating_aegis_plate & hit_triggered_counter_salvo cleanly with Boss melee breach cooldowns and optional counterCooldownSec / counterDamageMultiplier', () => {
+    const aegisEff = getCardEffect('survival-ablative-plates', 'regenerating_aegis_plate');
+    const canonicalEff = getCardEffect(
+      'survival-reactive-counterbarrage',
+      'hit_triggered_counter_salvo',
+    );
+    const expectedAegisTicks = Math.max(1, Math.round(aegisEff.rechargeSec * TICK_RATE));
+
+    // A. Boss melee breach cooldown with Aegis + Counter-Salvo: no double-trigger, Boss persists clamped at defenseLineY,
+    //    and Counter-Salvo snipes the living Boss directly at defenseLineY when a melee strike damages hull
+    const state = createSimState(3101, {
+      maxHp: 200,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 50,
+        critChance: 0,
+        coolRate: 0,
+        knockback: 40,
+      },
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(state, 'survival-ablative-plates')).toBe(true);
+    expect(applyUpgradeCard(state, 'survival-reactive-counterbarrage')).toBe(true);
+
+    const maxHpAfterAegis = state.maxHp; // Math.round(200 * 0.72) = 144
+    expect(state.hp).toBe(maxHpAfterAegis);
+    expect(state.cardMods.aegisReady).toBe(true);
+
+    const boss = makeTestAsher({
+      id: 950,
+      kind: 'ash-warden',
+      name: '灰狱守卫',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 0.5,
+      vy: 60,
+      speed: 60,
+      radius: 26,
+      hp: 2000,
+      maxHp: 2000,
+      armor: 0,
+      kbResist: 1, // immune to knockback so Boss remains clamped at defenseLineY across cooldown cycle
+      contactDamage: 25,
+      isBoss: true,
+      entranceComplete: true,
+      meleeAttackIntervalTicks: 90,
+      meleeAttackCooldownTicks: 0,
+    });
+    state.ashers.push(boss);
+
+    // Tick 1: Boss reaches defenseLineY -> Aegis absorbs 1st melee strike, Boss stays alive & sets melee cooldown = 90 (no double-trigger!)
+    const evs1 = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(state.hp).toBe(maxHpAfterAegis);
+    expect(state.tideState.breachedInTide).toBe(0);
+    expect(state.cardMods.aegisReady).toBe(false);
+    expect(state.cardMods.aegisCooldownTicks).toBe(expectedAegisTicks);
+    expect(evs1.some((e) => e.type === 'turret_hit')).toBe(false);
+    expect(evs1.some((e) => e.type === 'hit' && e.targetId === boss.id)).toBe(false);
+    expect(boss.hp).toBe(2000);
+    expect(boss.y).toBe(DEFENSE_LINE_Y);
+    expect(boss.vy).toBe(0);
+    expect(boss.meleeAttackCooldownTicks).toBe(90);
+    expect(state.ashers.some((a) => a.id === boss.id)).toBe(true);
+
+    // Ticks 2..89: Boss sits on melee cooldown at defenseLineY; zero strikes or counter-salvos fire
+    for (let t = 0; t < 89; t += 1) {
+      const evsWait = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(evsWait.some((e) => e.type === 'turret_hit')).toBe(false);
+      expect(evsWait.some((e) => e.type === 'hit' && e.targetId === boss.id)).toBe(false);
+    }
+    expect(boss.meleeAttackCooldownTicks).toBe(1);
+    expect(state.hp).toBe(maxHpAfterAegis);
+
+    // Keep Aegis down on Tick 90 so the 2nd melee strike hits hull and triggers Counter-Salvo on the living Boss at defenseLineY
+    state.cardMods.aegisReady = false;
+    state.cardMods.aegisCooldownTicks = 500;
+    state.turret.heat = 40;
+    const evs2 = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(state.hp).toBe(maxHpAfterAegis - 25);
+    expect(state.tideState.breachedInTide).toBe(1);
+    expect(evs2.some((e) => e.type === 'turret_hit' && e.targetId === boss.id && e.damage === 25)).toBe(true);
+    const bossCounterHits = evs2.filter((e) => e.type === 'hit' && e.targetId === boss.id);
+    expect(bossCounterHits.length).toBe(1);
+    expect(boss.hp).toBeCloseTo(2000 - 50, 4);
+    expect(boss.meleeAttackCooldownTicks).toBe(90);
+    expect(boss.y).toBe(DEFENSE_LINE_Y);
+    expect(state.turret.heat).toBeCloseTo(40 - canonicalEff.heatRefundOnHit, 4);
+
+    // B. Forward-compat optional counterDamageMultiplier & counterCooldownSec on hit_triggered_counter_salvo
+    //    plus zero null-target crash when Boss is out of spec.range
+    const canonicalCounter = CARD_BY_ID['survival-reactive-counterbarrage']!;
+    const customCounterCard: UpgradeCardDef = {
+      ...canonicalCounter,
+      id: 'custom-counter-salvo-tuned',
+      ruleHook: {
+        ...canonicalCounter.ruleHook,
+        effects: [
+          {
+            ...canonicalEff,
+            counterShots: 1,
+            heatRefundOnHit: 10,
+            fireStaggerSec: 0.2,
+            counterDamageMultiplier: 0.6,
+            counterCooldownSec: 1.0,
+          } as CardEffect,
+        ],
+      },
+    };
+
+    const tunedState = createSimState(3102, {
+      maxHp: 300,
+      enableUpgrades: false,
+      upgradeCards: [customCounterCard],
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 100,
+        critChance: 0,
+        coolRate: 0,
+        range: 300,
+      },
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(tunedState, 'custom-counter-salvo-tuned')).toBe(true);
+    expect(tunedState.cardMods.counterSalvoDamageMult).toBeCloseTo(0.6, 4);
+    expect(tunedState.cardMods.counterSalvoCooldownSec).toBeCloseTo(1.0, 4);
+    expect(tunedState.cardMods.counterSalvoCooldownTicks).toBe(0);
+
+    const tunedBoss = makeTestAsher({
+      id: 960,
+      kind: 'ash-warden',
+      name: '灰狱守卫',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y,
+      vy: 0,
+      speed: 60,
+      radius: 26,
+      hp: 2000,
+      maxHp: 2000,
+      armor: 0,
+      kbResist: 1,
+      contactDamage: 10,
+      isBoss: true,
+      entranceComplete: true,
+      meleeAttackIntervalTicks: 10,
+      meleeAttackCooldownTicks: 0,
+    });
+    tunedState.ashers.push(tunedBoss);
+    tunedState.turret.heat = 50;
+
+    // Hit 1 (tick 1): Counter-Salvo fires at 0.6x damage (60) and arms 60-tick (1.0s) cooldown
+    const tEvs1 = stepSim(tunedState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(tEvs1.filter((e) => e.type === 'hit' && e.targetId === tunedBoss.id).length).toBe(1);
+    expect(tunedBoss.hp).toBeCloseTo(2000 - 60, 4);
+    expect(tunedState.turret.heat).toBeCloseTo(40, 4);
+    expect(tunedState.cardMods.counterSalvoCooldownTicks).toBe(TICK_RATE);
+
+    // Advance 10 ticks -> Boss strikes again while Counter-Salvo is still on cooldown -> NO counter shot, NO extra heat refund
+    let hit2Events: readonly ReturnType<typeof stepSim>[number][] = [];
+    for (let t = 0; t < 10; t += 1) {
+      hit2Events = stepSim(tunedState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(hit2Events.some((e) => e.type === 'turret_hit' && e.targetId === tunedBoss.id)).toBe(true);
+    expect(hit2Events.some((e) => e.type === 'hit' && e.targetId === tunedBoss.id)).toBe(false);
+    expect(tunedBoss.hp).toBeCloseTo(2000 - 60, 4);
+    expect(tunedState.turret.heat).toBeCloseTo(40, 4);
+    expect(tunedState.cardMods.counterSalvoCooldownTicks).toBe(TICK_RATE - 10);
+
+    // Advance 50 more ticks (total 60 ticks = 1.0s since Hit 1) -> cooldown hits 0 on tick 61 -> Boss strike triggers Counter-Salvo again!
+    let hit3Events: readonly ReturnType<typeof stepSim>[number][] = [];
+    for (let t = 0; t < 50; t += 1) {
+      hit3Events = stepSim(tunedState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(hit3Events.some((e) => e.type === 'turret_hit' && e.targetId === tunedBoss.id)).toBe(true);
+    expect(hit3Events.filter((e) => e.type === 'hit' && e.targetId === tunedBoss.id).length).toBe(1);
+    expect(tunedBoss.hp).toBeCloseTo(2000 - 120, 4);
+    expect(tunedState.turret.heat).toBeCloseTo(30, 4);
+    expect(tunedState.cardMods.counterSalvoCooldownTicks).toBe(TICK_RATE);
+
+    // Out-of-range living Boss + solo breacher edge case: zero null-target crash
+    const outOfRangeState = createSimState(3103, {
+      maxHp: 200,
+      enableUpgrades: false,
+      turretSpec: { ...DEFAULT_TURRET_SPEC, range: 10 }, // shorter than turret-to-defenseLine distance (58px)
+      tideProvider: makeStaticTideProvider(
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0 },
+        { count: 0 },
+      ),
+    });
+    expect(applyUpgradeCard(outOfRangeState, 'survival-reactive-counterbarrage')).toBe(true);
+    outOfRangeState.ashers.push(
+      makeTestAsher({
+        id: 970,
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y,
+        hp: 1000,
+        maxHp: 1000,
+        contactDamage: 10,
+        isBoss: true,
+        entranceComplete: true,
+        meleeAttackIntervalTicks: 60,
+        meleeAttackCooldownTicks: 0,
+      }),
+    );
+    const oorEvs = stepSim(outOfRangeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(outOfRangeState.hp).toBe(190);
+    expect(oorEvs.some((e) => e.type === 'hit')).toBe(false);
+    expect(outOfRangeState.ashers[0]!.hp).toBe(1000);
+  });
+
+  it('fastForwardSimToTide (?tide=10) auto-drafts cleanly across ALL 20/20 canonical cards with bit-identical determinism', () => {
+    expect(UPGRADE_CARDS.length).toBe(20);
+    expect(IMPLEMENTED_UPGRADE_CARDS.length).toBe(20);
+    expect(UPGRADE_CARDS.every((card) => isCardImplemented(card))).toBe(true);
+
+    const batch2CardIds = new Set([
+      'survival-ablative-plates',
+      'survival-reactive-counterbarrage',
+      'survival-emergency-purge-shield',
+      'tide-armor-salvage-bounty',
+      'tide-split-harvest',
+    ]);
+    const observedBatch2Cards = new Set<string>();
+
+    // Sweep deterministic seeds across Tide 10 jump to confirm all 5 Batch 2 cards enter the live auto-draft pool
+    // and preserve hp === maxHp, clean per-tide resets, and bit-identical hashes
+    for (let s = 0; s < 40; s += 1) {
+      const seed = 4200 + s;
+      const state = createSimState(seed, { startTide: 10 });
+      expect(state.tide).toBe(10);
+      expect(state.phase).toBe('combat');
+      expect(state.hp).toBe(state.maxHp);
+      expect(state.appliedUpgrades.length).toBe(9);
+      expect(state.cardMods.ventBarrierHp).toBe(0);
+      expect(state.cardMods.ventBarrierArmed).toBe(false);
+      expect(state.cardMods.offspringHarvestStacks).toBe(0);
+      expect(state.cardMods.counterSalvoCooldownTicks).toBe(0);
+      expect(state.cardMods.aegisReady).toBe(state.cardMods.aegisRechargeSec > 0);
+      expect(state.cardMods.aegisCooldownTicks).toBe(0);
+
+      for (const id of state.appliedUpgrades) {
+        if (batch2CardIds.has(id)) {
+          observedBatch2Cards.add(id);
+        }
+      }
+    }
+    expect(observedBatch2Cards.size).toBe(batch2CardIds.size);
+
+    // Bit-identical determinism across twin startTide: 10 runs + explicit fastForwardSimToTide + JSON round-trip
+    // for every canonical turret
+    for (const turretDef of TURRETS) {
+      const opts = turretDefToCreateSimOptions(turretDef);
+      const runA = createSimState(7710, { ...opts, startTide: 10 });
+      const runB = createSimState(7710, { ...opts });
+      fastForwardSimToTide(runB, 10);
+
+      expect(hashSimState(runA)).toBe(hashSimState(runB));
+      expect(runA.appliedUpgrades).toEqual(runB.appliedUpgrades);
+      expect(runA.hp).toBe(runA.maxHp);
+      expect(hashSimState(JSON.parse(JSON.stringify(runA)) as SimState)).toBe(hashSimState(runA));
+
+      // Step 120 ticks of Tide 10 combat on both runs and verify bit-identical post-combat hash
+      for (let t = 0; t < 120; t += 1) {
+        const input: SimInput = { aimX: TURRET_X, aimY: 220, holdFire: t % 6 < 4 };
+        stepSim(runA, input);
+        stepSim(runB, input);
+      }
+      expect(hashSimState(runA)).toBe(hashSimState(runB));
+    }
   });
 });

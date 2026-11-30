@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
+import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretId } from '../data/types.ts';
 import {
   MetaProgressionStore,
@@ -79,6 +80,7 @@ import {
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
 import {
   AIM_Y_MIN_OFFSET,
+  DEFAULT_MAX_TIDES,
   DEFENSE_LINE_Y,
   FIXED_DT_MS,
   ROAD_LEFT,
@@ -99,7 +101,9 @@ import {
   replenishStressAshers,
   stepSim,
   stressAimForTick,
+  turretDefToCreateSimOptions,
   type Asher,
+  type CreateSimOptions,
   type RunSummary,
   type SimEvent,
   type SimPhase,
@@ -257,6 +261,9 @@ interface AshtidePresentationTelemetry {
   readonly phase: SimPhase;
   readonly hp: number;
   readonly maxHp: number;
+  readonly devStartTide: number | null;
+  readonly scrap: number;
+  readonly appliedUpgrades: readonly string[];
   readonly activeDraftKind: TideDraftKind | null;
   readonly upgradeChoices: readonly AshtideTelemetryUpgradeChoice[];
   readonly kills: number;
@@ -1186,11 +1193,100 @@ function strokePolyRoundedRect(
   g.strokePath();
 }
 
+export interface SceneQueryConfig {
+  readonly seed: number | null;
+  readonly stressTargetCount: number;
+  readonly stressDisableHitstop: boolean;
+  readonly devStartTide: number | null;
+  readonly devTurretOverride: TurretId | null;
+}
+
+export function parseSceneQueryConfig(search: string): SceneQueryConfig {
+  let seed: number | null = null;
+  let stressTargetCount = 0;
+  let stressDisableHitstop = false;
+  let devStartTide: number | null = null;
+  let devTurretOverride: TurretId | null = null;
+
+  if (typeof search !== 'string' || search.length <= 1) {
+    return {
+      seed,
+      stressTargetCount,
+      stressDisableHitstop,
+      devStartTide,
+      devTurretOverride,
+    };
+  }
+
+  const params = new URLSearchParams(search);
+  const rawSeed = params.get('seed');
+  if (rawSeed !== null && rawSeed.trim().length > 0) {
+    const parsedSeed = Number(rawSeed.trim());
+    if (
+      Number.isFinite(parsedSeed) &&
+      Number.isInteger(parsedSeed) &&
+      parsedSeed >= 0 &&
+      parsedSeed <= 0xffffffff
+    ) {
+      seed = parsedSeed >>> 0;
+    }
+  }
+
+  const rawStress = params.get('stress');
+  if (rawStress !== null && rawStress.trim().length > 0) {
+    const parsedStress = Number.parseInt(rawStress, 10);
+    if (Number.isFinite(parsedStress) && parsedStress > 0) {
+      stressTargetCount = clamp(parsedStress, 1, 500);
+      const rawNoHitstop = params.get('nohitstop');
+      stressDisableHitstop = rawNoHitstop === '1' || rawNoHitstop === 'true';
+      return {
+        seed,
+        stressTargetCount,
+        stressDisableHitstop,
+        devStartTide,
+        devTurretOverride,
+      };
+    }
+  }
+
+  const rawTide = params.get('tide');
+  if (rawTide !== null) {
+    const trimmedTide = rawTide.trim();
+    if (/^\d+$/.test(trimmedTide)) {
+      const parsedTide = Number(trimmedTide);
+      if (Number.isFinite(parsedTide) && parsedTide >= 2) {
+        devStartTide = clamp(Math.trunc(parsedTide), 2, DEFAULT_MAX_TIDES);
+      }
+    }
+  }
+
+  const rawTurret = params.get('turret');
+  if (rawTurret !== null) {
+    const normalizedTurret = rawTurret.trim().toLowerCase();
+    if (
+      normalizedTurret.length > 0 &&
+      Object.prototype.hasOwnProperty.call(TURRET_BY_ID, normalizedTurret)
+    ) {
+      devTurretOverride = normalizedTurret as TurretId;
+    }
+  }
+
+  return {
+    seed,
+    stressTargetCount,
+    stressDisableHitstop,
+    devStartTide,
+    devTurretOverride,
+  };
+}
+
 export class AshtideScene extends Phaser.Scene {
   private sim!: SimState;
   private runSeed = 20261129;
   private stressTargetCount = 0;
   private stressDisableHitstop = false;
+  private devStartTide: number | null = null;
+  private devTurretOverride: TurretId | null = null;
 
   private accumulatorMs = 0;
   private currentRenderAlpha = 1;
@@ -1684,6 +1780,10 @@ export class AshtideScene extends Phaser.Scene {
     super('AshtideScene');
   }
 
+  private isDevJumpMode(): boolean {
+    return this.devStartTide !== null || this.devTurretOverride !== null;
+  }
+
   public getMetaStore(): MetaProgressionStore {
     if (this.metaStore === null) {
       this.metaStore = new MetaProgressionStore();
@@ -1700,21 +1800,21 @@ export class AshtideScene extends Phaser.Scene {
     if (!this.sim || (this.sim.phase !== 'victory' && this.sim.phase !== 'defeat')) {
       return null;
     }
-    const isStressMode = this.stressTargetCount > 0;
+    const isMetaDisabled = this.stressTargetCount > 0 || this.isDevJumpMode();
     const summary = this.sim.summary;
     const finalTide = summary?.finalTide ?? this.lastRunSettlement?.finalTide ?? this.sim.tide;
     const finalKills = summary?.kills ?? this.lastRunSettlement?.kills ?? this.sim.kills;
     return buildRunSettlementViewState({
       active: !this.armoryOpen,
-      isStressMode,
+      isStressMode: isMetaDisabled,
       outcome: this.sim.phase,
       tideReached: finalTide,
       kills: finalKills,
       scrap: summary?.scrap ?? this.sim.scrap,
       score: summary?.score ?? this.sim.score,
       runDurationMs: summary?.elapsedMs ?? this.sim.elapsedMs,
-      settlement: isStressMode ? null : this.lastRunSettlement,
-      fallbackAshBalance: isStressMode ? 0 : this.getMetaStore().getState().ash,
+      settlement: isMetaDisabled ? null : this.lastRunSettlement,
+      fallbackAshBalance: isMetaDisabled ? 0 : this.getMetaStore().getState().ash,
       elapsedMs: this.settlementRollMs,
       durationMs: SETTLEMENT_ROLL_DURATION_MS,
     });
@@ -1776,39 +1876,18 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private readStressQueryConfig(): void {
-    this.stressTargetCount = 0;
-    this.stressDisableHitstop = false;
     const search =
       typeof window !== 'undefined' && typeof window.location?.search === 'string'
         ? window.location.search
         : '';
-    if (search.length <= 1) {
-      return;
+    const parsed = parseSceneQueryConfig(search);
+    if (parsed.seed !== null) {
+      this.runSeed = parsed.seed;
     }
-    const params = new URLSearchParams(search);
-    const rawSeed = params.get('seed');
-    if (rawSeed !== null && rawSeed.trim().length > 0) {
-      const parsedSeed = Number(rawSeed.trim());
-      if (
-        Number.isFinite(parsedSeed) &&
-        Number.isInteger(parsedSeed) &&
-        parsedSeed >= 0 &&
-        parsedSeed <= 0xffffffff
-      ) {
-        this.runSeed = parsedSeed >>> 0;
-      }
-    }
-    const rawStress = params.get('stress');
-    if (rawStress === null || rawStress.trim().length === 0) {
-      return;
-    }
-    const parsed = Number.parseInt(rawStress, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      return;
-    }
-    this.stressTargetCount = clamp(parsed, 1, 500);
-    const rawNoHitstop = params.get('nohitstop');
-    this.stressDisableHitstop = rawNoHitstop === '1' || rawNoHitstop === 'true';
+    this.stressTargetCount = parsed.stressTargetCount;
+    this.stressDisableHitstop = parsed.stressDisableHitstop;
+    this.devStartTide = parsed.devStartTide;
+    this.devTurretOverride = parsed.devTurretOverride;
   }
 
   private syncCameraViewport(): void {
@@ -2666,6 +2745,9 @@ export class AshtideScene extends Phaser.Scene {
         phase: this.sim.phase,
         hp: this.sim.hp,
         maxHp: this.sim.maxHp,
+        devStartTide: this.devStartTide,
+        scrap: this.sim.scrap,
+        appliedUpgrades: this.sim.appliedUpgrades,
         activeDraftKind: this.sim.activeDraftKind,
         upgradeChoices,
         kills: this.sim.kills,
@@ -2845,6 +2927,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (
           this.stressTargetCount === 0 &&
+          !this.isDevJumpMode() &&
           this.endCooldownMs <= 0 &&
           (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat')
         ) {
@@ -2990,7 +3073,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
           if (this.endCooldownMs <= 0) {
-            if (this.stressTargetCount > 0) {
+            if (this.stressTargetCount > 0 || this.isDevJumpMode()) {
               this.runSeed += 1;
               this.startNewRun(this.runSeed);
             } else {
@@ -3304,9 +3387,26 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
-    this.sim = isStressMode
-      ? createStressSimState(seed, this.stressTargetCount)
-      : createSimState(seed, this.getMetaStore().buildSimOptions());
+    if (isStressMode) {
+      this.sim = createStressSimState(seed, this.stressTargetCount);
+    } else {
+      const metaOptions = this.getMetaStore().buildSimOptions();
+      const simOptions: CreateSimOptions =
+        this.devTurretOverride !== null || this.devStartTide !== null
+          ? {
+              ...metaOptions,
+              ...(this.devTurretOverride !== null
+                ? turretDefToCreateSimOptions(TURRET_BY_ID[this.devTurretOverride], {
+                    damageBonusRatio: metaOptions.damageBonusRatio,
+                    coolRateBonusRatio: metaOptions.coolRateBonusRatio,
+                    maxHpBonus: metaOptions.maxHpBonus,
+                  })
+                : {}),
+              ...(this.devStartTide !== null ? { startTide: this.devStartTide } : {}),
+            }
+          : metaOptions;
+      this.sim = createSimState(seed, simOptions);
+    }
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
     this.hitstopController.setConfig({ enabled: !isStressMode || !this.stressDisableHitstop });
@@ -3442,7 +3542,7 @@ export class AshtideScene extends Phaser.Scene {
       this.onboardingHintMs = 0;
       this.onboardingHintLabel.setVisible(false);
     }
-    this.armoryPillLabel?.setVisible(!isStressMode);
+    this.armoryPillLabel?.setVisible(!isStressMode && !this.isDevJumpMode());
     this.consumeSimEvents(this.sim.lastEvents);
   }
 
@@ -8941,6 +9041,7 @@ export class AshtideScene extends Phaser.Scene {
 
     const remainingAshers =
       this.sim.tideState.pendingSpawns.length + this.sim.ashers.length;
+    const devJumpTag = this.devStartTide !== null ? ` [跳关 T${this.devStartTide}]` : '';
 
     if (this.sim.phase === 'upgrade') {
       this.lastHudTide = -1;
@@ -8951,7 +9052,9 @@ export class AshtideScene extends Phaser.Scene {
         this.sim.upgradeChoices[0]?.kind === 'field_tuning';
       this.setTextIfChanged(
         this.tideLabel,
-        `第 ${this.sim.tide} 潮肃清 · ${isFieldTuning ? '野战整备' : '规则改写'}`,
+        this.devStartTide !== null
+          ? `第 ${this.sim.tide} 潮·${isFieldTuning ? '整备' : '改写'}${devJumpTag}`
+          : `第 ${this.sim.tide} 潮肃清 · ${isFieldTuning ? '野战整备' : '规则改写'}`,
       );
       const nextTide = Math.min(this.sim.totalTides, this.sim.tide + 1);
       this.setTextIfChanged(this.remainLabel, `下一潮：第 ${nextTide} / ${this.sim.totalTides} 潮`);
@@ -8960,11 +9063,11 @@ export class AshtideScene extends Phaser.Scene {
       this.lastHudTotalTides = -1;
       this.lastHudRemain = -1;
       if (this.sim.tideState.pendingUpgradeAfterClear) {
-        this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮 肃清！`);
+        this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} 潮 肃清！${devJumpTag}`);
         this.setTextIfChanged(this.remainLabel, '正在准备战利品强化...');
       } else {
         const secLeft = (this.sim.tideState.intermissionTicksLeft / TICK_RATE).toFixed(1);
-        this.setTextIfChanged(this.tideLabel, `潮间休整 · ${secLeft}s`);
+        this.setTextIfChanged(this.tideLabel, `潮间休整 · ${secLeft}s${devJumpTag}`);
         this.setTextIfChanged(
           this.remainLabel,
           `下一潮：第 ${this.sim.tide + 1} / ${this.sim.totalTides} 潮`,
@@ -8974,7 +9077,10 @@ export class AshtideScene extends Phaser.Scene {
       if (this.sim.tide !== this.lastHudTide || this.sim.totalTides !== this.lastHudTotalTides) {
         this.lastHudTide = this.sim.tide;
         this.lastHudTotalTides = this.sim.totalTides;
-        this.setTextIfChanged(this.tideLabel, `第 ${this.sim.tide} / ${this.sim.totalTides} 潮`);
+        this.setTextIfChanged(
+          this.tideLabel,
+          `第 ${this.sim.tide} / ${this.sim.totalTides} 潮${devJumpTag}`,
+        );
       }
       if (remainingAshers !== this.lastHudRemain) {
         this.lastHudRemain = remainingAshers;
@@ -10673,16 +10779,16 @@ export class AshtideScene extends Phaser.Scene {
     this.hideUpgradeOverlayTexts();
 
     if (this.sim.phase === 'victory' || this.sim.phase === 'defeat') {
-      const isStressMode = this.stressTargetCount > 0;
+      const isMetaDisabled = this.stressTargetCount > 0 || this.isDevJumpMode();
       const summary = this.sim.summary;
       const finalTide = summary?.finalTide ?? this.lastRunSettlement?.finalTide ?? this.sim.tide;
       const finalKills = summary?.kills ?? this.lastRunSettlement?.kills ?? this.sim.kills;
       const scrap = summary?.scrap ?? this.sim.scrap;
       const score = summary?.score ?? this.sim.score;
       const elapsedTenths = Math.round(((summary?.elapsedMs ?? this.sim.elapsedMs) / 1000) * 10);
-      const settlement = isStressMode ? null : this.lastRunSettlement;
+      const settlement = isMetaDisabled ? null : this.lastRunSettlement;
       const finalAshEarned = settlement ? Math.max(0, Math.round(settlement.totalAshEarned)) : 0;
-      const finalAshBalance = isStressMode
+      const finalAshBalance = isMetaDisabled
         ? 0
         : settlement
           ? Math.max(0, Math.round(settlement.newAshBalance))
@@ -10692,7 +10798,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementOverlayDrawnComplete &&
         this.settlementRollMs >= SETTLEMENT_ROLL_DURATION_MS &&
         this.lastSettlementPhase === this.sim.phase &&
-        this.lastSettlementStressMode === isStressMode &&
+        this.lastSettlementStressMode === isMetaDisabled &&
         this.lastSettlementRollTide === finalTide &&
         this.lastSettlementRollKills === finalKills &&
         this.lastSettlementRollAshEarned === finalAshEarned &&
@@ -10703,7 +10809,7 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         return;
       }
-      const endKey = `${this.sim.phase}|${isStressMode ? 1 : 0}|${finalTide}|${finalKills}|${scrap}|${score}|${elapsedTenths}|${finalAshEarned}|${finalAshBalance}|${Math.round(this.settlementRollMs)}`;
+      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${finalTide}|${finalKills}|${scrap}|${score}|${elapsedTenths}|${finalAshEarned}|${finalAshBalance}|${Math.round(this.settlementRollMs)}`;
       if (this.lastOverlayHadGraphics && endKey === this.lastEndOverlayKey) {
         return;
       }
@@ -10885,7 +10991,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private renderEndOverlay(g: Phaser.GameObjects.Graphics): void {
     const isVictory = this.sim.phase === 'victory';
-    const isStressMode = this.stressTargetCount > 0;
+    const isMetaDisabled = this.stressTargetCount > 0 || this.isDevJumpMode();
 
     // Pure zero-earcut fillRect + drawRectTrimFast Settlement veil, card, and CTA button
     g.fillStyle(0x07090d, 0.78);
@@ -10904,7 +11010,7 @@ export class AshtideScene extends Phaser.Scene {
       0.95,
     );
 
-    if (!isStressMode) {
+    if (!isMetaDisabled) {
       g.fillStyle(0xf59e0b, 0.98);
       g.fillRect(
         SETTLEMENT_CTA_BTN.x,
@@ -10930,7 +11036,7 @@ export class AshtideScene extends Phaser.Scene {
     const scrap = summary?.scrap ?? this.sim.scrap;
     const score = summary?.score ?? this.sim.score;
     const elapsedTenths = Math.round(((summary?.elapsedMs ?? this.sim.elapsedMs) / 1000) * 10);
-    const settlement = isStressMode ? null : this.lastRunSettlement;
+    const settlement = isMetaDisabled ? null : this.lastRunSettlement;
     const roll = computeSettlementRollDisplay(
       settlement,
       finalTide,
@@ -10939,13 +11045,13 @@ export class AshtideScene extends Phaser.Scene {
       SETTLEMENT_ROLL_DURATION_MS,
     );
     const displayAshBalance =
-      !isStressMode && settlement === null
+      !isMetaDisabled && settlement === null
         ? this.getMetaStore().getState().ash
         : roll.ashBalance;
 
     const dirty =
       this.lastSettlementPhase !== this.sim.phase ||
-      this.lastSettlementStressMode !== isStressMode ||
+      this.lastSettlementStressMode !== isMetaDisabled ||
       this.lastSettlementRollTide !== roll.tideReached ||
       this.lastSettlementRollKills !== roll.kills ||
       this.lastSettlementRollAshEarned !== roll.ashEarned ||
@@ -10957,7 +11063,7 @@ export class AshtideScene extends Phaser.Scene {
 
     if (dirty) {
       this.lastSettlementPhase = this.sim.phase;
-      this.lastSettlementStressMode = isStressMode;
+      this.lastSettlementStressMode = isMetaDisabled;
       this.lastSettlementRollTide = roll.tideReached;
       this.lastSettlementRollKills = roll.kills;
       this.lastSettlementRollAshEarned = roll.ashEarned;
@@ -10971,7 +11077,7 @@ export class AshtideScene extends Phaser.Scene {
       this.setColorIfChanged(this.overlayTitle, isVictory ? '#fde047' : '#f87171');
 
       const sec = (elapsedTenths / 10).toFixed(1);
-      const ashLine = isStressMode
+      const ashLine = isMetaDisabled
         ? ''
         : `\n灰烬收益：+${roll.ashEarned}（累计 ${displayAshBalance}）`;
       this.setTextIfChanged(
@@ -10979,7 +11085,7 @@ export class AshtideScene extends Phaser.Scene {
         `抵达潮次：第 ${roll.tideReached} 潮\n击杀灰者：${roll.kills}\n回收废料：${scrap}   得分：${score}\n坚守时长：${sec} 秒${ashLine}`,
       );
 
-      if (isStressMode) {
+      if (isMetaDisabled) {
         this.setTextIfChanged(this.overlayHint, '点击画布或按 R 立即重开');
       } else {
         this.setTextIfChanged(this.settlementCtaLabel, '前往军械库');
@@ -10992,7 +11098,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.overlayTitle.setVisible(true);
     this.overlayStats.setVisible(true);
-    this.settlementCtaLabel?.setVisible(!isStressMode);
+    this.settlementCtaLabel?.setVisible(!isMetaDisabled);
     this.overlayHint.setVisible(true);
     // Draw the [H] Armory pill on overlayGfx AFTER the dark veil so border & label stay full WCAG contrast
     this.drawArmoryPill(g, true);
@@ -11002,6 +11108,7 @@ export class AshtideScene extends Phaser.Scene {
   private isArmoryPillVisible(): boolean {
     return (
       this.stressTargetCount === 0 &&
+      !this.isDevJumpMode() &&
       !this.armoryOpen &&
       this.sim !== undefined &&
       this.sim.phase !== 'upgrade'
@@ -11043,7 +11150,11 @@ export class AshtideScene extends Phaser.Scene {
   private settleRunOnce(
     summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>,
   ): RunAshSettlement | null {
-    if (this.hasSettledCurrentRun || this.stressTargetCount > 0) {
+    if (
+      this.hasSettledCurrentRun ||
+      this.stressTargetCount > 0 ||
+      this.isDevJumpMode()
+    ) {
       return this.lastRunSettlement;
     }
     this.hasSettledCurrentRun = true;
@@ -11052,7 +11163,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private openArmoryFromSettlement(): void {
-    if (this.stressTargetCount > 0) {
+    if (this.stressTargetCount > 0 || this.isDevJumpMode()) {
       return;
     }
     this.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
@@ -11063,7 +11174,11 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private openArmory(): void {
-    if (this.stressTargetCount > 0 || this.sim?.phase === 'upgrade') {
+    if (
+      this.stressTargetCount > 0 ||
+      this.isDevJumpMode() ||
+      this.sim?.phase === 'upgrade'
+    ) {
       return;
     }
     if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
@@ -11087,7 +11202,11 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private toggleArmory(): void {
-    if (this.stressTargetCount > 0 || this.sim?.phase === 'upgrade') {
+    if (
+      this.stressTargetCount > 0 ||
+      this.isDevJumpMode() ||
+      this.sim?.phase === 'upgrade'
+    ) {
       return;
     }
     if (!this.armoryOpen) {

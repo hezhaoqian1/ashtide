@@ -738,7 +738,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effectiveArmor));
     const unshreddedDamage =
       blastEff.damage * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100));
-    expect(expectedArmoredDamage).toBeGreaterThan(unshreddedDamage + 35);
+    expect(expectedArmoredDamage).toBeGreaterThan(unshreddedDamage * 1.5);
     expect(nearArmored.hp).toBeCloseTo(500 - expectedArmoredDamage, 3);
     expect(nearArmored.y).toBeCloseTo(700 - expectedWorldKnockback, 3);
 
@@ -982,8 +982,27 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       { count: 1, startDelayTicks: 0, laneX: [TURRET_X], intermissionTicks: 12 },
     );
 
+    // Compute exact maximum mutually-compatible picks from IMPLEMENTED_UPGRADE_CARDS (honoring excludedTurrets & exclusiveGroup)
+    const seenGroups = new Set<string>();
+    let expectedMaxDrafts = 0;
+    for (const card of IMPLEMENTED_UPGRADE_CARDS) {
+      if (card.draftPolicy.excludedTurrets?.some((tid) => tid === DEFAULT_TURRET_SPEC.id)) {
+        continue;
+      }
+      const group = card.draftPolicy.exclusiveGroup;
+      if (group !== undefined) {
+        if (!seenGroups.has(group)) {
+          seenGroups.add(group);
+          expectedMaxDrafts += 1;
+        }
+      } else {
+        expectedMaxDrafts += card.draftPolicy.maxStacks;
+      }
+    }
+    const totalTides = expectedMaxDrafts + 2;
+
     const state = createSimState(2601, {
-      totalTides: 22,
+      totalTides,
       maxHp: 600,
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -1009,8 +1028,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       });
     };
 
-    // Clear Tides 1..20 and pick all 20 implemented rule cards (with empty fieldTunings, every tide falls back to rule_card)
-    for (let expectedTide = 1; expectedTide <= 20; expectedTide += 1) {
+    // Clear Tides 1..expectedMaxDrafts and pick all mutually-compatible implemented rule cards (with empty fieldTunings, every tide falls back to rule_card)
+    for (let expectedTide = 1; expectedTide <= expectedMaxDrafts; expectedTide += 1) {
       for (let t = 0; t < 2400 && state.phase !== 'upgrade'; t += 1) {
         stepAiming();
       }
@@ -1022,11 +1041,11 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       expect(state.tide).toBe(expectedTide + 1);
     }
 
-    expect(state.appliedUpgrades.length).toBe(20);
+    expect(state.appliedUpgrades.length).toBe(expectedMaxDrafts);
     expect(countEligibleUpgrades(state)).toBe(0);
     expect(rollUpgradeChoices(state, 3)).toEqual([]);
 
-    // Clear Tide 21 with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into Tide 22 -> victory
+    // Clear next tide with 0 cards left -> must NOT enter upgrade, must pass through normal intermission into final tide -> victory
     let sawNormalIntermission = false;
     let sawExtraUpgrade = false;
     for (let t = 0; t < 4000 && state.phase !== 'victory'; t += 1) {
@@ -1041,7 +1060,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     expect(sawNormalIntermission).toBe(true);
     expect(sawExtraUpgrade).toBe(false);
     expect(state.phase).toBe('victory');
-    expect(state.tide).toBe(22);
+    expect(state.tide).toBe(totalTides);
 
     // Custom upgradeCards pool: respects minTide (aligned to upcomingTide = state.tide + 1), excludedTurrets, and exclusiveGroup
     const customCards: readonly UpgradeCardDef[] = [
@@ -1391,6 +1410,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'counterSalvoShots',
       'counterSalvoHeatRefund',
       'counterSalvoFireStaggerSec',
+      'counterSalvoDamageMult',
+      'counterSalvoCooldownSec',
+      'counterSalvoCooldownTicks',
       'hasManualVentBarrier',
       'ventBarrierMinPeakHeat',
       'ventBarrierCoolTargetHeat',
@@ -1413,7 +1435,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'offspringHarvestStacks',
     ];
     expect(cardModKeys.length).toBe(Object.keys(base.cardMods).length);
-    expect(cardModKeys.length).toBe(89);
+    expect(cardModKeys.length).toBe(92);
     for (const key of cardModKeys) {
       mutateAndCompare((s) => {
         const current = s.cardMods[key];
@@ -1520,8 +1542,14 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       },
     });
     brokenTurretState.tide = 4;
+    const appliedExclusiveGroups = new Set<string>();
     for (const card of IMPLEMENTED_UPGRADE_CARDS) {
-      expect(applyUpgradeCard(brokenTurretState, card.id)).toBe(true);
+      const group = card.draftPolicy.exclusiveGroup;
+      const shouldApply = group === undefined || !appliedExclusiveGroups.has(group);
+      expect(applyUpgradeCard(brokenTurretState, card.id)).toBe(shouldApply);
+      if (shouldApply && group !== undefined) {
+        appliedExclusiveGroups.add(group);
+      }
     }
     for (const tuning of FIELD_TUNINGS) {
       expect(applyFieldTuning(brokenTurretState, tuning.id)).toBe(true);
@@ -2756,10 +2784,27 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(afterSlagCap.length).toBe(4);
     expect(afterSlagCap.some((c) => c.id === 'tuning-slag-coating')).toBe(false);
 
-    // Unlimited tunings (hull-patch, bulkhead-brace) keep stacking cleanly past 5
+    // Respect bulkhead-brace maxStacks dynamically (capped when maxStacks is set, unlimited otherwise)
+    const braceMaxStacks = FIELD_TUNING_BY_ID['tuning-bulkhead-brace']?.maxStacks;
+    if (braceMaxStacks !== undefined) {
+      for (let i = 1; i <= braceMaxStacks; i += 1) {
+        expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(true);
+        expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(i);
+      }
+      expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(false);
+      expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(braceMaxStacks);
+    } else {
+      for (let i = 1; i <= 6; i += 1) {
+        expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(true);
+        expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(i);
+      }
+    }
+
+    // Unlimited tuning (hull-patch) keeps stacking cleanly past 5 while damaged
     for (let i = 1; i <= 6; i += 1) {
-      expect(applyFieldTuning(state, 'tuning-bulkhead-brace')).toBe(true);
-      expect(getOwnedTuningCount(state, 'tuning-bulkhead-brace')).toBe(i);
+      state.hp = Math.min(state.hp, state.maxHp - 1);
+      expect(applyFieldTuning(state, 'tuning-hull-patch')).toBe(true);
+      expect(getOwnedTuningCount(state, 'tuning-hull-patch')).toBe(i);
     }
 
     // 3. Rule card minTide strictly aligned to upcomingTide = state.tide + 1 (matching src/data/draft.ts)
