@@ -16,6 +16,7 @@ import {
   RULE_CARD_DRAFT_TIDES,
   RULE_TARGETS,
   RULE_TRIGGERS,
+  TIDEBRINGER_DEATH_TIERS,
   TIDEBRINGER_IDS,
   TIDE_PHASES,
   TURRET_DELIVERIES,
@@ -1689,6 +1690,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       } else {
         seenTidebringerTides.add(tb.tideNumber);
       }
+      if (tb.deathTier !== undefined && !inList(TIDEBRINGER_DEATH_TIERS, tb.deathTier)) {
+        errors.push(
+          `${tbCtx}: deathTier (${String(tb.deathTier)}) must be one of [${TIDEBRINGER_DEATH_TIERS.join(', ')}]`,
+        );
+      }
       if (!isFiniteNum(tb.spawnDelaySec) || tb.spawnDelaySec < 0) {
         errors.push(`${tbCtx}: spawnDelaySec must be >= 0`);
       }
@@ -1941,6 +1947,131 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             default: {
               const unknownPr: never = pr;
               errors.push(`${pCtx}: unrecognized pressure kind "${String(unknownPr)}"`);
+            }
+          }
+        }
+
+        if (phase.shieldTether !== undefined) {
+          const st = phase.shieldTether;
+          if (
+            !isFiniteNum(st.bossDamageReduction) ||
+            st.bossDamageReduction <= 0 ||
+            st.bossDamageReduction > 0.75
+          ) {
+            errors.push(`${pCtx}.shieldTether: bossDamageReduction must be in (0, 0.75]`);
+          }
+          if (!isFiniteNum(st.maxLinks) || !Number.isInteger(st.maxLinks) || st.maxLinks < 1) {
+            errors.push(`${pCtx}.shieldTether: maxLinks must be an integer >= 1`);
+          }
+          if (phase.summon === undefined) {
+            errors.push(
+              `${pCtx}.shieldTether: requires phase.summon so tethered escorts can spawn`,
+            );
+          }
+        }
+
+        if (phase.chargeInterrupt !== undefined) {
+          const ci = phase.chargeInterrupt;
+          if (
+            !isFiniteNum(ci.damageThresholdRatio) ||
+            ci.damageThresholdRatio <= 0 ||
+            ci.damageThresholdRatio > 0.35
+          ) {
+            errors.push(`${pCtx}.chargeInterrupt: damageThresholdRatio must be in (0, 0.35]`);
+          }
+          if (!isFiniteNum(ci.staggerSec) || ci.staggerSec <= 0) {
+            errors.push(`${pCtx}.chargeInterrupt: staggerSec must be > 0`);
+          }
+          if (!isFiniteNum(ci.pushbackRoadUnits) || ci.pushbackRoadUnits < 0) {
+            errors.push(`${pCtx}.chargeInterrupt: pushbackRoadUnits must be >= 0`);
+          }
+          if (phase.pressure?.kind !== 'lunge_surge') {
+            errors.push(
+              `${pCtx}.chargeInterrupt: requires phase.pressure.kind === "lunge_surge"`,
+            );
+          }
+        }
+
+        if (phase.ruleOverride !== undefined) {
+          const ro = phase.ruleOverride;
+          if (!isNonEmptyString(ro.label)) {
+            errors.push(`${pCtx}.ruleOverride: label must be non-empty`);
+          } else {
+            checkOriginality(ro.label, `${pCtx}.ruleOverride.label`, errors);
+          }
+          if (!isNonEmptyString(ro.summary)) {
+            errors.push(`${pCtx}.ruleOverride: summary must be non-empty`);
+          } else {
+            checkOriginality(ro.summary, `${pCtx}.ruleOverride.summary`, errors);
+          }
+          switch (ro.kind) {
+            case 'thermal_suppression':
+              if (
+                !isFiniteNum(ro.coolRateMultiplier) ||
+                ro.coolRateMultiplier <= 0 ||
+                ro.coolRateMultiplier >= 1
+              ) {
+                errors.push(
+                  `${pCtx}.ruleOverride[thermal_suppression]: coolRateMultiplier must be in (0, 1)`,
+                );
+              }
+              break;
+            case 'swarm_tempo_surge':
+              if (
+                !isFiniteNum(ro.enemySpeedMultiplier) ||
+                ro.enemySpeedMultiplier <= 1 ||
+                ro.enemySpeedMultiplier > 2.5
+              ) {
+                errors.push(
+                  `${pCtx}.ruleOverride[swarm_tempo_surge]: enemySpeedMultiplier must be in (1, 2.5]`,
+                );
+              }
+              if (
+                !isFiniteNum(ro.escortDamageReduction) ||
+                ro.escortDamageReduction < 0 ||
+                ro.escortDamageReduction > 0.5
+              ) {
+                errors.push(
+                  `${pCtx}.ruleOverride[swarm_tempo_surge]: escortDamageReduction must be in [0, 0.5]`,
+                );
+              }
+              break;
+            case 'redline_brinkmanship':
+              if (
+                !isFiniteNum(ro.heatPerShotMultiplier) ||
+                ro.heatPerShotMultiplier <= 1 ||
+                ro.heatPerShotMultiplier > 2.5
+              ) {
+                errors.push(
+                  `${pCtx}.ruleOverride[redline_brinkmanship]: heatPerShotMultiplier must be in (1, 2.5]`,
+                );
+              }
+              if (
+                !isFiniteNum(ro.heatThresholdRatio) ||
+                ro.heatThresholdRatio <= 0 ||
+                ro.heatThresholdRatio >= 1
+              ) {
+                errors.push(
+                  `${pCtx}.ruleOverride[redline_brinkmanship]: heatThresholdRatio must be in (0, 1)`,
+                );
+              }
+              if (
+                !isFiniteNum(ro.hotDamageBonusRatio) ||
+                ro.hotDamageBonusRatio <= 0 ||
+                ro.hotDamageBonusRatio > 1.5
+              ) {
+                errors.push(
+                  `${pCtx}.ruleOverride[redline_brinkmanship]: hotDamageBonusRatio must be in (0, 1.5]`,
+                );
+              }
+              break;
+            default: {
+              const unknownRo: never = ro;
+              const unknownKind =
+                typeof unknownRo === 'object' && unknownRo !== null && 'kind' in unknownRo
+                  ? (unknownRo as { readonly kind?: unknown }).kind
+                  : unknownRo;
+              errors.push(`${pCtx}.ruleOverride: unrecognized kind "${String(unknownKind)}"`);
             }
           }
         }

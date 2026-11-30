@@ -14,6 +14,7 @@ export {
   TIDE_DRAFT_KINDS,
   RULE_CARD_DRAFT_TIDES,
   TIDEBRINGER_IDS,
+  TIDEBRINGER_DEATH_TIERS,
 } from './types.ts';
 
 export type {
@@ -45,9 +46,14 @@ export type {
   FieldTuningDef,
   FieldTuningOfferOptions,
   TidebringerId,
+  TidebringerDeathTier,
   TidebringerPhaseIndex,
   TidebringerSummonDef,
   TidebringerPressureDef,
+  TidebringerShieldTetherDef,
+  TidebringerChargeInterruptDef,
+  TidebringerRuleOverride,
+  TidebringerPresentation,
   TidebringerPhaseDef,
   TidebringerDef,
 } from './types.ts';
@@ -66,5 +72,6 @@ export {
   TIDEBRINGERS,
   TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
+  getTidebringerPresentation,
 } from './tidebringers.ts';
 export { TIDES } from './tides.ts';

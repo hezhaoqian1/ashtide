@@ -16,8 +16,15 @@ export type {
   TurretDelivery,
 } from '../data/types.ts';
 
-export type BossTelegraphKind = 'heat_flare' | 'lunge_surge' | null;
-export type BossAbilityKind = 'heat_flare' | 'lunge_surge' | 'summon';
+export type BossTelegraphKind = 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
+export type BossAbilityKind =
+  | 'heat_flare'
+  | 'lunge_surge'
+  | 'summon'
+  | 'ranged_barrage'
+  | 'shield_tether'
+  | 'charge_interrupt'
+  | 'rule_override';
 export type BossAbilityPhase = 'telegraph' | 'trigger';
 
 export type AsherArchetype =
@@ -134,6 +141,8 @@ export interface AsherSpec {
   readonly stopRange?: number;
   readonly escortAuraRadius?: number;
   readonly escortDamageReduction?: number;
+  readonly shieldTetherReduction?: number;
+  readonly shieldTetherMaxLinks?: number;
   readonly splitIntoId?: string;
   readonly splitCount?: number;
   readonly attackCooldownSec?: number;
@@ -244,6 +253,11 @@ export interface Asher {
   surgeTicksLeft?: number;
   summonCooldownTicks?: number;
   summonedInPhaseCount?: number;
+  summonerBossId?: number;
+  phase1SummonTriggered?: boolean;
+  shieldTetherReduction?: number;
+  shieldTetherMaxLinks?: number;
+  activeTetherCount?: number;
   splitIntoId?: string;
   splitCount?: number;
   rangedCooldownTicks?: number;

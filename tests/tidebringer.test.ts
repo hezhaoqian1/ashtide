@@ -1532,10 +1532,17 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(getTideHpScale(25)).toBeCloseTo(2.0, 6);
   });
 
-  it('[Audit 2afaf20 P1-2] aligns colossal Boss sim hitbox (44px) 1:1 with visual hull so aiming at visible shoulder (dx=+-38px) hits 11/11 shots', () => {
+  it('[Audit 2afaf20 P1-2] aligns colossal Boss sim hitbox (44px+) 1:1 with visual hull so aiming at visible shoulder (dx=+-38px) hits 11/11 shots', () => {
+    const expectedRadiusByTide: Readonly<Record<number, number>> = {
+      5: 44,
+      10: 46,
+      15: 44,
+      20: 44,
+    };
     for (const bossTide of [5, 10, 15, 20] as const) {
       const spec = makeWardenSpec(bossTide);
-      expect(spec.radius).toBe(44);
+      expect(spec.radius).toBe(expectedRadiusByTide[bossTide]);
+      expect(spec.radius).toBeGreaterThanOrEqual(44);
       expect(computeBossVisualRadius(spec.radius)).toBe(spec.radius);
     }
 
