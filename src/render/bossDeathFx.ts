@@ -21,6 +21,13 @@ export const MIN_SMOKE_PUFFS = 14;
 export const MAX_EXPLOSION_BLASTS = 8;
 export const MAX_SHOCK_RINGS = 8;
 
+/** Expanded internal pool capacities supporting Tier 1..4 Tidebringer death profiles (up to 6 stages, 56 scrap, 22 smoke) with zero drops. */
+export const BOSS_DEATH_POOL_SCRAP_CAPACITY = 60;
+export const BOSS_DEATH_POOL_SMOKE_CAPACITY = 24;
+export const BOSS_DEATH_POOL_BLAST_CAPACITY = 10;
+export const BOSS_DEATH_POOL_RING_CAPACITY = 10;
+const MAX_SCHEDULED_DETONATION_STAGES = 6;
+
 /** WCAG 2.1 SC 2.3.1: strict large-area detonation glow alpha ceiling when flashEnabled=true. */
 export const BOSS_DEATH_MAX_CORE_GLOW_ALPHA = 0.62;
 
@@ -92,6 +99,24 @@ export type BossExplosionStageKind =
   | 'right_spine'
   | 'furnace_collapse';
 
+export type BossDetonationStageKind =
+  | BossExplosionStageKind
+  | 'abyssal_rupture'
+  | 'sovereign_crown_collapse'
+  | 'finale_supernova';
+
+export interface BossDeathProfileOverride {
+  readonly detonationTimestampsMs?: readonly number[];
+  readonly detonationStageKinds?: readonly BossDetonationStageKind[];
+  readonly scrapCount?: number;
+  readonly smokeCount?: number;
+  readonly primaryCoreColorFlash?: number;
+  readonly secondaryShockColorFlash?: number;
+  readonly secondaryShockColorSteady?: number;
+  readonly maxCoreGlowAlpha?: number;
+  readonly maxShakePx?: number;
+}
+
 export type ScrapDebrisKind =
   | 'armor_plate'
   | 'iron_spine'
@@ -101,7 +126,7 @@ export type ScrapDebrisKind =
 
 export interface BossExplosionBlast {
   readonly stageIndex: number;
-  readonly stageKind: BossExplosionStageKind;
+  readonly stageKind: BossDetonationStageKind;
   readonly x: number;
   readonly y: number;
   readonly radius: number;
@@ -120,7 +145,7 @@ export interface BossExplosionBlast {
 
 export interface BossShockRing {
   readonly stageIndex: number;
-  readonly stageKind: BossExplosionStageKind;
+  readonly stageKind: BossDetonationStageKind;
   readonly x: number;
   readonly y: number;
   readonly radius: number;
@@ -198,7 +223,7 @@ export interface BossDeathStepFeedback {
 
 interface MutableBossExplosionBlast {
   stageIndex: number;
-  stageKind: BossExplosionStageKind;
+  stageKind: BossDetonationStageKind;
   x: number;
   y: number;
   radius: number;
@@ -223,7 +248,7 @@ interface BlastMeta {
 
 interface MutableBossShockRing {
   stageIndex: number;
-  stageKind: BossExplosionStageKind;
+  stageKind: BossDetonationStageKind;
   x: number;
   y: number;
   radius: number;
@@ -319,7 +344,7 @@ interface MutableBossDeathStepFeedback {
 
 interface ScheduledDetonation {
   stageIndex: number;
-  stageKind: BossExplosionStageKind;
+  stageKind: BossDetonationStageKind;
   triggerAtMs: number;
   x: number;
   y: number;
@@ -437,6 +462,52 @@ function easeOutBlast(progress: number): number {
 }
 
 /** Zero-GC linear interpolation between two 24-bit RGB hex colors. */
+function srgbChannelToLinear8(channel8Bit: number): number {
+  const s = channel8Bit / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function blendedLuminanceOverAsphalt(fgHex: number, alpha: number): number {
+  const a = clamp01(alpha);
+  const inv = 1 - a;
+  const bgR = (BOSS_DEATH_ASPHALT_HEX >>> 16) & 0xff;
+  const bgG = (BOSS_DEATH_ASPHALT_HEX >>> 8) & 0xff;
+  const bgB = BOSS_DEATH_ASPHALT_HEX & 0xff;
+  const r = Math.round(((fgHex >>> 16) & 0xff) * a + bgR * inv);
+  const g = Math.round(((fgHex >>> 8) & 0xff) * a + bgG * inv);
+  const b = Math.round((fgHex & 0xff) * a + bgB * inv);
+  return (
+    0.2126 * srgbChannelToLinear8(r) +
+    0.7152 * srgbChannelToLinear8(g) +
+    0.0722 * srgbChannelToLinear8(b)
+  );
+}
+
+const BOSS_DEATH_ASPHALT_LUMINANCE = blendedLuminanceOverAsphalt(BOSS_DEATH_ASPHALT_HEX, 1);
+
+/**
+ * Guarantees Flash-OFF shock rings and origin cues meet WCAG 1.4.11 >= 3.0:1 over #25282f asphalt
+ * (using 3.15 ceiling at alpha 0.58 so t=16ms frame 1 stays >= 3.0:1) and preserve strict
+ * luminance monotonicity lum(0% @ 0.58) <= lum(25% flash @ 0.63) across all Tiers 1-4.
+ */
+function resolveSafeNonFlashRingColor(
+  candidateSteadyColor: number | undefined,
+  flashRingColor: number,
+): number {
+  if (candidateSteadyColor === undefined || !Number.isFinite(candidateSteadyColor)) {
+    return BOSS_DEATH_NON_FLASH_RING_COLOR;
+  }
+  const steadyLum = blendedLuminanceOverAsphalt(candidateSteadyColor, 0.58);
+  const steadyCr =
+    (Math.max(steadyLum, BOSS_DEATH_ASPHALT_LUMINANCE) + 0.05) /
+    (Math.min(steadyLum, BOSS_DEATH_ASPHALT_LUMINANCE) + 0.05);
+  const flashFloorLum = blendedLuminanceOverAsphalt(flashRingColor, 0.63);
+  if (steadyCr >= 3.15 && steadyLum <= flashFloorLum + 1e-6) {
+    return candidateSteadyColor;
+  }
+  return BOSS_DEATH_NON_FLASH_RING_COLOR;
+}
+
 export function lerpHexColor(fromHex: number, toHex: number, t: number): number {
   const u = clamp01(t);
   const fr = (fromHex >>> 16) & 0xff;
@@ -625,8 +696,52 @@ function createInitialSchedule(): ScheduledDetonation[] {
       spawnedVisuals: false,
       emittedEvent: false,
     },
+    {
+      stageIndex: 4,
+      stageKind: 'sovereign_crown_collapse',
+      triggerAtMs: 640,
+      x: 0,
+      y: 0,
+      startRadius: 20,
+      endRadius: 186,
+      blastLifeMs: 500,
+      ringLifeMs: 490,
+      startLineWidth: 6.4,
+      endLineWidth: 1.8,
+      shakeMagnitude: 5.8,
+      flashPeak: 0.2,
+      flashCoreColor: 0xfbbf24,
+      flashRingColor: 0xfde047,
+      sparkCount: 12,
+      smokeCount: 3,
+      spawnedVisuals: false,
+      emittedEvent: false,
+    },
+    {
+      stageIndex: 5,
+      stageKind: 'finale_supernova',
+      triggerAtMs: 880,
+      x: 0,
+      y: 0,
+      startRadius: 26,
+      endRadius: 224,
+      blastLifeMs: 560,
+      ringLifeMs: 540,
+      startLineWidth: 7.8,
+      endLineWidth: 2.2,
+      shakeMagnitude: BOSS_DEATH_MAX_SHAKE_PX,
+      flashPeak: 0.22,
+      flashCoreColor: 0xfef08a,
+      flashRingColor: 0xfbbf24,
+      sparkCount: 14,
+      smokeCount: 3,
+      spawnedVisuals: false,
+      emittedEvent: false,
+    },
   ];
 }
+
+const DEFAULT_STAGE_TEMPLATES: readonly ScheduledDetonation[] = createInitialSchedule();
 
 /**
  * Zero-GC pre-allocated metallic scrap debris pool with 2.5D parabolic bounce physics,
@@ -647,14 +762,14 @@ export class ScrapDebrisPool {
   constructor() {
     this.slots = [];
     this.meta = [];
-    for (let i = 0; i < MAX_SCRAP_PIECES; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
       this.slots.push(createEmptyScrap());
       this.meta.push({ active: false, fadeStartMs: SCRAP_LINGER_UNTIL_MS });
     }
   }
 
   getCapacity(): number {
-    return MAX_SCRAP_PIECES;
+    return BOSS_DEATH_POOL_SCRAP_CAPACITY;
   }
 
   getActiveCount(): number {
@@ -666,7 +781,7 @@ export class ScrapDebrisPool {
   }
 
   reset(): void {
-    for (let i = 0; i < MAX_SCRAP_PIECES; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
       const m = this.meta[i];
       const slot = this.slots[i];
       if (m) {
@@ -683,7 +798,7 @@ export class ScrapDebrisPool {
   }
 
   /**
-   * Launches a deterministic radial field of 36..40 pooled metallic scrap pieces.
+   * Launches a deterministic radial field of pooled metallic scrap pieces (default 36..40; up to 60 with profile).
    */
   launchBurst(
     originX: number,
@@ -710,7 +825,7 @@ export class ScrapDebrisPool {
 
     const count =
       requestedCount !== undefined && Number.isFinite(requestedCount)
-        ? Math.floor(clamp(requestedCount, MIN_SCRAP_PIECES, MAX_SCRAP_PIECES))
+        ? Math.floor(clamp(requestedCount, 1, BOSS_DEATH_POOL_SCRAP_CAPACITY))
         : prng.int(MIN_SCRAP_PIECES, MAX_SCRAP_PIECES);
 
     const sectorStep = TWO_PI / count;
@@ -844,7 +959,7 @@ export class ScrapDebrisPool {
       const groundDamp = Math.exp(-SCRAP_GROUND_FRICTION_PER_SEC * subDtSec);
       const spinDamp = Math.exp(-SCRAP_SPIN_FRICTION_PER_SEC * subDtSec);
 
-      for (let i = 0; i < MAX_SCRAP_PIECES; i += 1) {
+      for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
         const m = this.meta[i];
         const slot = this.slots[i];
         if (!m || !slot || !m.active) {
@@ -970,7 +1085,7 @@ export class ScrapDebrisPool {
     const out = this.activeView;
     out.length = 0;
     let count = 0;
-    for (let i = 0; i < MAX_SCRAP_PIECES; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
       const m = this.meta[i];
       const slot = this.slots[i];
       if (m && slot && m.active) {
@@ -1043,9 +1158,14 @@ export class BossDeathFxController {
   private originX = 0;
   private originY = 0;
   private originVisualRadius = DEFAULT_VISUAL_RADIUS;
+  private activeStageCount = 4;
+  private activeCoreGlowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA;
+  private activeCoreGlowPeak = BOSS_DEATH_CORE_GLOW_PEAK_ALPHA;
+  private activeMaxShakePx = BOSS_DEATH_MAX_SHAKE_PX;
+  private activeNonFlashRingColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
 
   constructor() {
-    for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       this.blastSlots.push(createEmptyBlast());
       this.blastMeta.push({
         active: false,
@@ -1053,7 +1173,7 @@ export class BossDeathFxController {
         flashCoreColor: 0xffb454,
       });
     }
-    for (let i = 0; i < MAX_SHOCK_RINGS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
       this.ringSlots.push(createEmptyRing());
       this.ringMeta.push({
         active: false,
@@ -1062,7 +1182,7 @@ export class BossDeathFxController {
         flashColor: 0xff9f43,
       });
     }
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
       this.smokeSlots.push(createEmptySmoke());
       this.smokeMeta.push({
         active: false,
@@ -1072,6 +1192,32 @@ export class BossDeathFxController {
     }
   }
 
+  private restoreStageFromTemplate(stageIdx: number): ScheduledDetonation | undefined {
+    const stage = this.schedule[stageIdx];
+    const tpl = DEFAULT_STAGE_TEMPLATES[stageIdx];
+    if (!stage || !tpl) {
+      return stage;
+    }
+    stage.stageIndex = tpl.stageIndex;
+    stage.stageKind = tpl.stageKind;
+    stage.triggerAtMs = tpl.triggerAtMs;
+    stage.startRadius = tpl.startRadius;
+    stage.endRadius = tpl.endRadius;
+    stage.blastLifeMs = tpl.blastLifeMs;
+    stage.ringLifeMs = tpl.ringLifeMs;
+    stage.startLineWidth = tpl.startLineWidth;
+    stage.endLineWidth = tpl.endLineWidth;
+    stage.shakeMagnitude = tpl.shakeMagnitude;
+    stage.flashPeak = tpl.flashPeak;
+    stage.flashCoreColor = tpl.flashCoreColor;
+    stage.flashRingColor = tpl.flashRingColor;
+    stage.sparkCount = tpl.sparkCount;
+    stage.smokeCount = tpl.smokeCount;
+    stage.spawnedVisuals = false;
+    stage.emittedEvent = false;
+    return stage;
+  }
+
   triggerBossDeath(
     x: number,
     y: number,
@@ -1079,6 +1225,7 @@ export class BossDeathFxController {
     roadBounds: BossDeathRoadBounds,
     seed?: number,
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
+    deathProfile?: BossDeathProfileOverride,
   ): void {
     this.reset();
     sanitizeRoadBounds(roadBounds, this.roadBounds);
@@ -1098,48 +1245,144 @@ export class BossDeathFxController {
     this.sequenceRunning = true;
     this.sequenceElapsedMs = 0;
 
-    // Distribute 14..16 smoke puffs across the 4 staged detonations (6 + 3 + 3 + 2..4)
-    const totalSmokeBudget = this.prng.int(MIN_SMOKE_PUFFS, MAX_SMOKE_PUFFS);
-    const stage3SmokeCount = Math.max(2, totalSmokeBudget - 12);
+    if (deathProfile === undefined) {
+      this.activeStageCount = 4;
+      this.activeCoreGlowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA;
+      this.activeCoreGlowPeak = BOSS_DEATH_CORE_GLOW_PEAK_ALPHA;
+      this.activeMaxShakePx = BOSS_DEATH_MAX_SHAKE_PX;
+      this.activeNonFlashRingColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+
+      // Distribute 14..16 smoke puffs across the 4 staged detonations (6 + 3 + 3 + 2..4)
+      const totalSmokeBudget = this.prng.int(MIN_SMOKE_PUFFS, MAX_SMOKE_PUFFS);
+      const stage3SmokeCount = Math.max(2, totalSmokeBudget - 12);
+
+      const stage0 = this.restoreStageFromTemplate(0);
+      const stage1 = this.restoreStageFromTemplate(1);
+      const stage2 = this.restoreStageFromTemplate(2);
+      const stage3 = this.restoreStageFromTemplate(3);
+
+      if (stage0) {
+        stage0.x = safeX;
+        stage0.y = safeY;
+        stage0.smokeCount = 6;
+      }
+      if (stage1) {
+        stage1.x = safeX - safeRadius * 0.55;
+        stage1.y = safeY - safeRadius * 0.28;
+        stage1.smokeCount = 3;
+      }
+      if (stage2) {
+        stage2.x = safeX + safeRadius * 0.52;
+        stage2.y = safeY + safeRadius * 0.22;
+        stage2.smokeCount = 3;
+      }
+      if (stage3) {
+        stage3.x = safeX;
+        stage3.y = safeY;
+        stage3.smokeCount = stage3SmokeCount;
+      }
+
+      // Launch Stage 2 radial metallic scrap debris immediately on Boss destruction
+      this.scrapPool.launchBurst(safeX, safeY, safeRadius, this.roadBounds, this.prng);
+
+      // Spawn Stage 0 (0ms) primary core visuals immediately honoring accessibility so 115ms hitstop frames are flash-safe
+      if (stage0) {
+        this.spawnDetonationVisuals(stage0, 0, safeA11y);
+        stage0.spawnedVisuals = true;
+      }
+
+      this.rebuildVisualViews();
+      return;
+    }
+
+    // Profile-driven multi-tier Boss death spectacle (Tier 1..4: 4..6 stages, up to 56 scrap & 22 smoke, zero drops)
+    const rawTimestamps =
+      deathProfile.detonationTimestampsMs !== undefined &&
+      deathProfile.detonationTimestampsMs.length > 0
+        ? deathProfile.detonationTimestampsMs
+        : BOSS_DETONATION_TIMESTAMPS_MS;
+    const stageCount = Math.floor(clamp(rawTimestamps.length, 1, MAX_SCHEDULED_DETONATION_STAGES));
+    this.activeStageCount = stageCount;
+
+    const rawGlowMax =
+      deathProfile.maxCoreGlowAlpha !== undefined && Number.isFinite(deathProfile.maxCoreGlowAlpha)
+        ? deathProfile.maxCoreGlowAlpha
+        : BOSS_DEATH_MAX_CORE_GLOW_ALPHA;
+    this.activeCoreGlowCeiling = clamp(rawGlowMax, 0, BOSS_DEATH_MAX_CORE_GLOW_ALPHA);
+    this.activeCoreGlowPeak = Math.min(BOSS_DEATH_CORE_GLOW_PEAK_ALPHA, this.activeCoreGlowCeiling);
+
+    const rawShakeMax =
+      deathProfile.maxShakePx !== undefined && Number.isFinite(deathProfile.maxShakePx)
+        ? deathProfile.maxShakePx
+        : BOSS_DEATH_MAX_SHAKE_PX;
+    this.activeMaxShakePx = clamp(rawShakeMax, 0, BOSS_DEATH_MAX_SHAKE_PX);
+    this.activeNonFlashRingColor = resolveSafeNonFlashRingColor(
+      deathProfile.secondaryShockColorSteady,
+      deathProfile.secondaryShockColorFlash ?? 0xff9f43,
+    );
+
+    const totalSmokeBudget =
+      deathProfile.smokeCount !== undefined && Number.isFinite(deathProfile.smokeCount)
+        ? Math.floor(clamp(deathProfile.smokeCount, 1, BOSS_DEATH_POOL_SMOKE_CAPACITY))
+        : this.prng.int(MIN_SMOKE_PUFFS, MAX_SMOKE_PUFFS);
+    const stage0Smoke =
+      stageCount === 1
+        ? totalSmokeBudget
+        : Math.min(totalSmokeBudget, Math.max(1, Math.ceil(totalSmokeBudget * 0.3)));
+    const remainingSmoke = Math.max(0, totalSmokeBudget - stage0Smoke);
+    const laterStages = Math.max(1, stageCount - 1);
+    const baseLaterSmoke = Math.floor(remainingSmoke / laterStages);
+    const extraLaterSmoke = remainingSmoke % laterStages;
+
+    for (let i = 0; i < stageCount; i += 1) {
+      const stage = this.restoreStageFromTemplate(i);
+      if (!stage) {
+        continue;
+      }
+      const ts = rawTimestamps[i];
+      stage.triggerAtMs = ts !== undefined && Number.isFinite(ts) && ts >= 0 ? ts : stage.triggerAtMs;
+      const customKind = deathProfile.detonationStageKinds?.[i];
+      if (customKind !== undefined) {
+        stage.stageKind = customKind;
+      }
+      stage.shakeMagnitude = Math.min(stage.shakeMagnitude, this.activeMaxShakePx);
+      if (deathProfile.primaryCoreColorFlash !== undefined) {
+        stage.flashCoreColor = deathProfile.primaryCoreColorFlash;
+      }
+      if (deathProfile.secondaryShockColorFlash !== undefined) {
+        stage.flashRingColor = deathProfile.secondaryShockColorFlash;
+      }
+
+      if (i === 0 || i === stageCount - 1) {
+        stage.x = safeX;
+        stage.y = safeY;
+      } else if (i === 1) {
+        stage.x = safeX - safeRadius * 0.55;
+        stage.y = safeY - safeRadius * 0.28;
+      } else if (i === 2) {
+        stage.x = safeX + safeRadius * 0.52;
+        stage.y = safeY + safeRadius * 0.22;
+      } else if (i === 3) {
+        stage.x = safeX - safeRadius * 0.38;
+        stage.y = safeY + safeRadius * 0.42;
+      } else {
+        stage.x = safeX + safeRadius * 0.42;
+        stage.y = safeY - safeRadius * 0.36;
+      }
+
+      stage.smokeCount =
+        i === 0
+          ? stage0Smoke
+          : baseLaterSmoke + (i - 1 < extraLaterSmoke ? 1 : 0);
+    }
+
+    const requestedScrap =
+      deathProfile.scrapCount !== undefined && Number.isFinite(deathProfile.scrapCount)
+        ? deathProfile.scrapCount
+        : undefined;
+    this.scrapPool.launchBurst(safeX, safeY, safeRadius, this.roadBounds, this.prng, requestedScrap);
 
     const stage0 = this.schedule[0];
-    const stage1 = this.schedule[1];
-    const stage2 = this.schedule[2];
-    const stage3 = this.schedule[3];
-
-    if (stage0) {
-      stage0.x = safeX;
-      stage0.y = safeY;
-      stage0.smokeCount = 6;
-      stage0.spawnedVisuals = false;
-      stage0.emittedEvent = false;
-    }
-    if (stage1) {
-      stage1.x = safeX - safeRadius * 0.55;
-      stage1.y = safeY - safeRadius * 0.28;
-      stage1.smokeCount = 3;
-      stage1.spawnedVisuals = false;
-      stage1.emittedEvent = false;
-    }
-    if (stage2) {
-      stage2.x = safeX + safeRadius * 0.52;
-      stage2.y = safeY + safeRadius * 0.22;
-      stage2.smokeCount = 3;
-      stage2.spawnedVisuals = false;
-      stage2.emittedEvent = false;
-    }
-    if (stage3) {
-      stage3.x = safeX;
-      stage3.y = safeY;
-      stage3.smokeCount = stage3SmokeCount;
-      stage3.spawnedVisuals = false;
-      stage3.emittedEvent = false;
-    }
-
-    // Launch Stage 2 radial metallic scrap debris immediately on Boss destruction
-    this.scrapPool.launchBurst(safeX, safeY, safeRadius, this.roadBounds, this.prng);
-
-    // Spawn Stage 0 (0ms) primary core visuals immediately honoring accessibility so 115ms hitstop frames are flash-safe
     if (stage0) {
       this.spawnDetonationVisuals(stage0, 0, safeA11y);
       stage0.spawnedVisuals = true;
@@ -1165,7 +1408,7 @@ export class BossDeathFxController {
     fb.coreGlowY = this.originY;
     fb.coreGlowRadius = 0;
     fb.nonFlashCueAlpha = 0;
-    fb.nonFlashCueColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+    fb.nonFlashCueColor = this.activeNonFlashRingColor;
     fb.nonFlashCueX = this.originX;
     fb.nonFlashCueY = this.originY;
     fb.nonFlashCueRadius = 0;
@@ -1188,14 +1431,14 @@ export class BossDeathFxController {
 
     this.sequenceElapsedMs += dt;
 
-    // Evaluate staggered multi-stage detonations (0ms, 135ms, 265ms, 410ms)
+    // Evaluate staggered multi-stage detonations (4..6 stages depending on Boss tier)
     let triggeredCount = 0;
     let maxRawShake = 0;
     let lastTriggeredStage = -1;
     let lastBlastX = this.originX;
     let lastBlastY = this.originY;
 
-    for (let i = 0; i < this.schedule.length; i += 1) {
+    for (let i = 0; i < this.activeStageCount; i += 1) {
       const stage = this.schedule[i];
       if (!stage || stage.emittedEvent) {
         continue;
@@ -1220,7 +1463,7 @@ export class BossDeathFxController {
     this.rebuildVisualViews();
 
     const appliedShake = shakeAllowed
-      ? clamp(maxRawShake * shakeIntensity, 0, BOSS_DEATH_MAX_SHAKE_PX)
+      ? clamp(maxRawShake * shakeIntensity, 0, this.activeMaxShakePx)
       : 0;
 
     fb.secondaryBlastCount = triggeredCount;
@@ -1262,7 +1505,7 @@ export class BossDeathFxController {
     fb.coreGlowY = this.originY;
     fb.coreGlowRadius = 0;
     fb.nonFlashCueAlpha = 0;
-    fb.nonFlashCueColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+    fb.nonFlashCueColor = this.activeNonFlashRingColor;
     fb.nonFlashCueX = this.originX;
     fb.nonFlashCueY = this.originY;
     fb.nonFlashCueRadius = 0;
@@ -1274,21 +1517,21 @@ export class BossDeathFxController {
     const flashIntensity = clamp01(accessibility.flashIntensity);
     const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
 
-    for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       const m = this.blastMeta[i];
       const slot = this.blastSlots[i];
       if (m && slot && m.active) {
         this.syncBlastVisuals(slot, m, flashAllowed, flashIntensity);
       }
     }
-    for (let i = 0; i < MAX_SHOCK_RINGS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
       const m = this.ringMeta[i];
       const slot = this.ringSlots[i];
       if (m && slot && m.active) {
         this.syncRingVisuals(slot, m, flashAllowed, flashIntensity);
       }
     }
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
       const m = this.smokeMeta[i];
       const slot = this.smokeSlots[i];
       if (m && slot && m.active) {
@@ -1307,11 +1550,11 @@ export class BossDeathFxController {
     flashIntensity: number,
   ): void {
     if (flashAllowed) {
-      const glowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA * flashIntensity;
+      const glowCeiling = this.activeCoreGlowCeiling * flashIntensity;
       if (this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS) {
         const glowProgress = clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS);
         const rawGlowAlpha =
-          BOSS_DEATH_CORE_GLOW_PEAK_ALPHA * flashIntensity * Math.pow(1 - glowProgress, 3.6);
+          this.activeCoreGlowPeak * flashIntensity * Math.pow(1 - glowProgress, 3.6);
         fb.coreGlowAlpha = clamp(rawGlowAlpha, 0, glowCeiling);
         fb.coreGlowX = this.originX;
         fb.coreGlowY = this.originY;
@@ -1391,8 +1634,13 @@ export class BossDeathFxController {
   reset(): void {
     this.sequenceRunning = false;
     this.sequenceElapsedMs = 0;
+    this.activeStageCount = 4;
+    this.activeCoreGlowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA;
+    this.activeCoreGlowPeak = BOSS_DEATH_CORE_GLOW_PEAK_ALPHA;
+    this.activeMaxShakePx = BOSS_DEATH_MAX_SHAKE_PX;
+    this.activeNonFlashRingColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
 
-    for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       const m = this.blastMeta[i];
       if (m) {
         m.active = false;
@@ -1401,7 +1649,7 @@ export class BossDeathFxController {
     this.activeBlastCount = 0;
     this.activeExplosionsView.length = 0;
 
-    for (let i = 0; i < MAX_SHOCK_RINGS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
       const m = this.ringMeta[i];
       if (m) {
         m.active = false;
@@ -1410,7 +1658,7 @@ export class BossDeathFxController {
     this.activeRingCount = 0;
     this.activeRingsView.length = 0;
 
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
       const m = this.smokeMeta[i];
       if (m) {
         m.active = false;
@@ -1457,7 +1705,7 @@ export class BossDeathFxController {
     ) {
       return true;
     }
-    for (let i = 0; i < this.schedule.length; i += 1) {
+    for (let i = 0; i < this.activeStageCount; i += 1) {
       const stage = this.schedule[i];
       if (stage && !stage.emittedEvent) {
         return true;
@@ -1615,7 +1863,7 @@ export class BossDeathFxController {
   }
 
   private advanceBlasts(dtMs: number, flashAllowed: boolean, flashIntensity: number): void {
-    for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       const m = this.blastMeta[i];
       const slot = this.blastSlots[i];
       if (!m || !slot || !m.active) {
@@ -1646,18 +1894,18 @@ export class BossDeathFxController {
 
     if (flashAllowed) {
       const rawFlash = meta.flashPeak * flashIntensity * Math.pow(1 - progress, 1.75);
-      slot.flashAlpha = clamp(rawFlash, 0, BOSS_DEATH_MAX_CORE_GLOW_ALPHA * flashIntensity);
+      slot.flashAlpha = clamp(rawFlash, 0, this.activeCoreGlowCeiling * flashIntensity);
       slot.coreColor = meta.flashCoreColor;
       slot.outerColor = 0x3b2a22;
     } else {
       slot.flashAlpha = 0;
-      slot.coreColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+      slot.coreColor = this.activeNonFlashRingColor;
       slot.outerColor = 0x332a25;
     }
   }
 
   private advanceRings(dtMs: number, flashAllowed: boolean, flashIntensity: number): void {
-    for (let i = 0; i < MAX_SHOCK_RINGS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
       const m = this.ringMeta[i];
       const slot = this.ringSlots[i];
       if (!m || !slot || !m.active) {
@@ -1688,12 +1936,12 @@ export class BossDeathFxController {
     if (flashAllowed) {
       slot.isNonFlashSilhouette = false;
       slot.color = meta.flashColor;
-      slot.innerColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+      slot.innerColor = this.activeNonFlashRingColor;
       // Floor 0.58 keeps 25% flash (0.63) >= 3.57:1 over #25282f and strictly >= 0% ochre lum (0.1776)
       slot.alpha = (0.58 + 0.2 * flashIntensity) * Math.pow(1 - progress, 1.3);
     } else {
       slot.isNonFlashSilhouette = true;
-      slot.color = BOSS_DEATH_NON_FLASH_RING_COLOR;
+      slot.color = this.activeNonFlashRingColor;
       slot.innerColor = SCRAP_RIM_COLORS[2];
       // 0xd4a56a @ 0.58 over #25282f = 3.19:1 (WCAG >= 3.0:1); exponent 1.3 matches flash decay
       // so lum(0%) <= lum(50%) <= lum(100%) holds across the entire progress in [0, 1] lifetime.
@@ -1711,7 +1959,7 @@ export class BossDeathFxController {
     const centerX = (this.roadBounds.left + this.roadBounds.right) * 0.5;
     const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
 
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
       const m = this.smokeMeta[i];
       const slot = this.smokeSlots[i];
       if (!m || !slot || !m.active) {
@@ -1765,7 +2013,7 @@ export class BossDeathFxController {
   }
 
   private acquireBlastIndex(): number {
-    for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       const m = this.blastMeta[i];
       if (m && !m.active) {
         return i;
@@ -1775,7 +2023,7 @@ export class BossDeathFxController {
   }
 
   private acquireRingIndex(): number {
-    for (let i = 0; i < MAX_SHOCK_RINGS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
       const m = this.ringMeta[i];
       if (m && !m.active) {
         return i;
@@ -1785,7 +2033,7 @@ export class BossDeathFxController {
   }
 
   private acquireSmokeIndex(): number {
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
       const m = this.smokeMeta[i];
       if (m && !m.active) {
         return i;
@@ -1798,7 +2046,7 @@ export class BossDeathFxController {
     const blasts = this.activeExplosionsView;
     blasts.length = 0;
     let blastCount = 0;
-    for (let i = 0; i < MAX_EXPLOSION_BLASTS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       const m = this.blastMeta[i];
       const slot = this.blastSlots[i];
       if (m && slot && m.active) {
@@ -1811,7 +2059,7 @@ export class BossDeathFxController {
     const rings = this.activeRingsView;
     rings.length = 0;
     let ringCount = 0;
-    for (let i = 0; i < MAX_SHOCK_RINGS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_RING_CAPACITY; i += 1) {
       const m = this.ringMeta[i];
       const slot = this.ringSlots[i];
       if (m && slot && m.active) {
@@ -1824,7 +2072,7 @@ export class BossDeathFxController {
     const smoke = this.activeSmokeView;
     smoke.length = 0;
     let smokeCount = 0;
-    for (let i = 0; i < MAX_SMOKE_PUFFS; i += 1) {
+    for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
       const m = this.smokeMeta[i];
       const slot = this.smokeSlots[i];
       if (m && slot && m.active) {
