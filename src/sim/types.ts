@@ -191,6 +191,7 @@ export interface TideState {
   bossWarningTicksLeft: number;
   bossWarningName: string;
   bossWarningEmitted: boolean;
+  hasFiredInTide?: boolean;
 }
 
 export interface TurretState {
@@ -293,6 +294,7 @@ export interface Projectile {
   piercedCount: number;
   bouncesLeft: number;
   bouncedCount: number;
+  ricochetTargetId?: number;
   armorShredBonus?: number;
   armorShredMult?: number;
   hitIds: number[];
@@ -478,6 +480,7 @@ export interface HitEvent {
   readonly piercedCount: number;
   readonly angle: number;
   readonly flashMs: number;
+  readonly isCounterSalvo?: boolean;
 }
 
 export interface KillEvent {

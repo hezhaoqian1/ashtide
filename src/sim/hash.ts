@@ -135,6 +135,7 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, ts.bossWarningTicksLeft);
   h = hashString(h, ts.bossWarningName);
   h = hashBool(h, ts.bossWarningEmitted);
+  h = hashBool(h, ts.hasFiredInTide === true);
   h = hashInt32(h, ts.pendingSpawns.length);
   for (let i = 0; i < ts.pendingSpawns.length; i += 1) {
     const p = ts.pendingSpawns[i]!;
@@ -261,6 +262,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, p.piercedCount);
     h = hashInt32(h, p.bouncesLeft);
     h = hashInt32(h, p.bouncedCount);
+    h = hashInt32(h, p.ricochetTargetId ?? 0);
     h = hashFloat64(h, p.armorShredBonus ?? 0);
     h = hashFloat64(h, p.armorShredMult ?? 1);
     h = hashInt32(h, p.lifeTicks);
