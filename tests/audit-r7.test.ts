@@ -506,14 +506,18 @@ describe('R7 Independent 5-Category Audit Reproduction Suite (A1-A10)', () => {
     expect(hpBorder).toBeDefined();
     expect(contrastRatio(compositeHex(numToHex(hpBorder!.color), '#1f242d', hpBorder!.alpha), '#1f242d')).toBeGreaterThanOrEqual(3.0);
 
-    // Distinct heat bar trough border (zero-strokePath drawRectTrimFast 0x64748b fill) passing >= 3.0:1 against both outer #0d1015 & inner #1f242d
-    const heatBorder = s.hudGfx.fills.find((f) => f.color === 0x64748b);
+    // Distinct heat bar trough border (zero-strokePath fillRect 0x64748b rim) passing >= 3.0:1 against both outer #0d1015 & inner #1f242d
+    const heatBorder =
+      s.hudGfx.fills.find((f) => f.color === 0x64748b) ??
+      s.hudGfx.lines.filter((l) => l.color === 0x64748b && l.width === 1)[1];
     expect(heatBorder).toBeDefined();
     expect(contrastRatio(compositeHex(numToHex(heatBorder!.color), '#0d1015', heatBorder!.alpha), '#0d1015')).toBeGreaterThanOrEqual(3.0);
     expect(contrastRatio(compositeHex(numToHex(heatBorder!.color), '#1f242d', heatBorder!.alpha), '#1f242d')).toBeGreaterThanOrEqual(3.0);
 
-    // Onboarding pill border 0x758090 (zero-strokePath drawRectTrimFast fill) vs asphalt #25282f
-    const hintBorder = s.hudGfx.fills.find((f) => f.color === 0x758090);
+    // Onboarding pill border 0x758090 (zero-strokePath fillRect rim) vs asphalt #25282f
+    const hintBorder =
+      s.hudGfx.fills.find((f) => f.color === 0x758090) ??
+      s.hudGfx.lines.find((l) => l.color === 0x758090 && l.width === 1);
     expect(hintBorder).toBeDefined();
     expect(contrastRatio(compositeHex(numToHex(hintBorder!.color), '#25282f', hintBorder!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
 

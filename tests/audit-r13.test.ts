@@ -394,13 +394,16 @@ interface R13SceneAccess {
   aimY: number;
   visualTimeMs: number;
   breachFlashMs: number;
+  breachFlashCooldownMs: number;
   breachFlashPeakScale: number;
+  onboardingHintMs: number;
   bossBarBoundsApplied: boolean;
   sweepCalloutTimerMs: number;
   overheatReticleLabel: R13MockText;
   sweepCalloutLabel: R13MockText;
   bossPresentation: import('../src/render/bossPresentation').BossPresentationController;
   bossDeathFx: BossDeathFxController;
+  lastBossDeathFeedback: import('../src/render/bossDeathFx').BossDeathStepFeedback | null;
   killClusterer: import('../src/render/killCluster').KillClusterer;
   cameraShake: {
     addImpulse(mag: number, angle?: number, dur?: number): number;
@@ -416,6 +419,21 @@ interface R13SceneAccess {
   renderWorld(alpha?: number): void;
   renderHud(): void;
   drawTurret(g: unknown, fx: unknown, angle: number, recoil: number): void;
+  drawTurretRotatedRect(
+    g: unknown,
+    originX: number,
+    originY: number,
+    cos: number,
+    sin: number,
+    perpX: number,
+    perpY: number,
+    x0: number,
+    x1: number,
+    halfW: number,
+    fill: number,
+    stroke: number,
+  ): void;
+  drawBossDeathExplosions(fx: unknown, flashVisible: boolean): void;
   drawAsher(g: unknown, asher: Asher, rx?: number, ry?: number, activeCount?: number, lod?: string): void;
   drawBossHudAndWarning(g: unknown): void;
 }
@@ -918,5 +936,358 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       expect(lums[0]!, `${sc.label} 0% <= 50%`).toBeLessThanOrEqual(lums[1]! + 1e-6);
       expect(lums[1]!, `${sc.label} 50% <= 100%`).toBeLessThanOrEqual(lums[2]! + 1e-6);
     }
+  });
+
+  it('R13-7a: rapid 150ms (6.7 Hz) turret_hit events keep repeat-hit HUD border swing < 0.08 (<= 3 flashes/s)', () => {
+    // Rapid 150ms (6.7 Hz) physical turret_hit stream at Flash 100% must stay <= 3 flashes/s with repeat-hit Δlum < 0.08
+    const strobeScene = new AshtideScene();
+    const { hudGfx: strobeHud } = attachSceneMocks(strobeScene, false);
+    const ss = strobeScene as unknown as R13SceneAccess;
+    ss.sim.phase = 'combat';
+    ss.sim.ashers = [];
+    ss.syncAsherByIdIndex();
+    ss.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+    ss.breachFlashMs = 0;
+    ss.breachFlashCooldownMs = 0;
+    ss.breachFlashPeakScale = 1;
+
+    const bgLum = hexRelLum(0x181a1f);
+    const hitTimes = [0, 150, 300, 450, 600, 750, 900];
+    let hitIdx = 0;
+    let prevLum = bgLum;
+    let largeUpwardFlashes = 0;
+    let maxCooldownRepeatJump = 0;
+
+    for (let ms = 0; ms <= 1000; ms += 10) {
+      const hadCooldown = ss.breachFlashCooldownMs > 0;
+      let firedThisStep = false;
+      if (hitIdx < hitTimes.length && ms >= hitTimes[hitIdx]!) {
+        ss.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 100 + hitIdx,
+            targetId: 500 + hitIdx,
+            damage: 8,
+            remainingHp: 92 - hitIdx * 8,
+            sourceX: 270,
+            sourceY: 820,
+          },
+        ]);
+        hitIdx += 1;
+        firedThisStep = true;
+      }
+
+      strobeHud.clear();
+      ss.renderHud();
+      const border = strobeHud.strokeRects.find((r) => (r.x === 1 || r.x === 3) && r.w > 500 && r.h > 900);
+      const curLum = border ? hexRelLum(blendOverBg(border.color, border.alpha, 0x181a1f)) : bgLum;
+      const deltaUp = curLum - prevLum;
+      if (deltaUp >= 0.08) {
+        largeUpwardFlashes += 1;
+      }
+      if (firedThisStep && hadCooldown && deltaUp > maxCooldownRepeatJump) {
+        maxCooldownRepeatJump = deltaUp;
+      }
+      prevLum = curLum;
+      ss.updateVisualEffects(10, 10, 0);
+    }
+
+    expect(largeUpwardFlashes).toBeLessThanOrEqual(3);
+    expect(maxCooldownRepeatJump).toBeLessThan(0.08);
+  });
+
+  it('R13-7b: [B] 50% scales breach border cleanly between 0% and 100%, and Flash-OFF ranged spitter world strip stays >= 3.0:1 while Flash-ON honors peakScale', () => {
+    const sampleBreachMode = (
+      isSpitter: boolean,
+      flashEnabled: boolean,
+      flashIntensity: number,
+    ) => {
+      const sc = new AshtideScene();
+      const { fxGfx, hudGfx } = attachSceneMocks(sc, false);
+      const acc = sc as unknown as R13SceneAccess;
+      acc.sim.phase = 'combat';
+      acc.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
+      acc.breachFlashMs = 0;
+      acc.breachFlashCooldownMs = 0;
+      acc.breachFlashPeakScale = 1;
+
+      if (isSpitter) {
+        const spitter: Asher = {
+          ...makeCrawler(777, 240, 340),
+          kind: 'ember-spitter',
+          archetype: 'spitter',
+          radius: 14,
+        };
+        acc.sim.ashers = [spitter];
+      } else {
+        acc.sim.ashers = [];
+      }
+      acc.syncAsherByIdIndex();
+      acc.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 200,
+          targetId: isSpitter ? 777 : 888,
+          damage: isSpitter ? 4 : 12,
+          remainingHp: 88,
+          sourceX: 240,
+          sourceY: isSpitter ? 340 : 820,
+        },
+      ]);
+
+      fxGfx.clear();
+      hudGfx.clear();
+      acc.renderWorld(1);
+      acc.renderHud();
+
+      const border = hudGfx.strokeRects.find((r) => (r.x === 1 || r.x === 3) && r.w > 500 && r.h > 900);
+      const worldStrip = fxGfx.lineCalls.find((l) => l.width === 3);
+      expect(border).toBeDefined();
+      expect(worldStrip).toBeDefined();
+      return {
+        borderAlpha: border!.alpha,
+        borderLum: hexRelLum(blendOverBg(border!.color, border!.alpha, 0x181a1f)),
+        borderCr: contrastRatioHex(border!.color, border!.alpha, 0x181a1f),
+        stripAlpha: worldStrip!.alpha,
+        stripLum: hexRelLum(blendOverBg(worldStrip!.color, worldStrip!.alpha, 0x25282f)),
+        stripCr: contrastRatioHex(worldStrip!.color, worldStrip!.alpha, 0x25282f),
+      };
+    };
+
+    const full0 = sampleBreachMode(false, false, 0);
+    const full50 = sampleBreachMode(false, true, 0.5);
+    const full100 = sampleBreachMode(false, true, 1.0);
+    expect(full0.borderCr).toBeGreaterThanOrEqual(3.0);
+    expect(full50.borderCr).toBeGreaterThanOrEqual(3.0);
+    expect(full100.borderCr).toBeGreaterThanOrEqual(3.0);
+    expect(full0.borderLum).toBeLessThanOrEqual(full50.borderLum + 1e-6);
+    expect(full50.borderLum).toBeLessThanOrEqual(full100.borderLum + 1e-6);
+    // 50% must actually step down noticeably from 100% (not 0.83 vs 0.92)
+    expect(full100.borderAlpha - full50.borderAlpha).toBeGreaterThanOrEqual(0.12);
+
+    const spit0 = sampleBreachMode(true, false, 0);
+    const spit50 = sampleBreachMode(true, true, 0.5);
+    const spit100 = sampleBreachMode(true, true, 1.0);
+    expect(spit0.stripCr).toBeGreaterThanOrEqual(3.0);
+    expect(spit50.stripCr).toBeGreaterThanOrEqual(3.0);
+    expect(spit100.stripCr).toBeGreaterThanOrEqual(3.0);
+    expect(spit0.stripLum).toBeLessThanOrEqual(spit50.stripLum + 1e-6);
+    expect(spit50.stripLum).toBeLessThanOrEqual(spit100.stripLum + 1e-6);
+    // Flash-ON world strip must honor breachFlashPeakScale (spitter < full physical breach)
+    expect(spit100.stripAlpha).toBeLessThan(full100.stripAlpha - 0.1);
+  });
+
+  it('R13-8a: BossDeathFx core enforces CR >= 3.0:1, lum(0%) <= lum(50%) <= lum(100%), and composite flash <= 0.62', () => {
+    const asphalt = 0x25282f;
+    for (const dtMs of [0, 16]) {
+      const sampleBossDeathCore = (flashEnabled: boolean, flashIntensity: number) => {
+        const sc = new AshtideScene();
+        const { fxGfx } = attachSceneMocks(sc, false);
+        const acc = sc as unknown as R13SceneAccess;
+        const a11y: AccessibilitySettings = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled,
+          flashIntensity,
+        };
+        acc.accessibility = a11y;
+        acc.bossDeathFx.triggerBossDeath(
+          270,
+          280,
+          44,
+          { left: 50, right: 490, top: 66, bottom: 820 },
+          111,
+          a11y,
+        );
+        if (dtMs > 0) {
+          acc.updateVisualEffects(dtMs, dtMs, 0);
+        } else {
+          acc.lastBossDeathFeedback = acc.bossDeathFx.syncAccessibility(a11y);
+        }
+        fxGfx.clear();
+        acc.drawBossDeathExplosions(fxGfx, flashEnabled && flashIntensity > 0);
+
+        const flashColors = new Set([0xfef08a, 0xffb454, 0xff8a3d, 0xff9438, 0xff9e44]);
+        let transmittance = 1;
+        for (const f of fxGfx.fillCalls) {
+          if (flashColors.has(f.color) && f.alpha > 0) {
+            transmittance *= 1 - f.alpha;
+          }
+        }
+        const compositeFlash = 1 - transmittance;
+
+        if (!flashEnabled || flashIntensity <= 0) {
+          const blastRing = fxGfx.lineCalls.find(
+            (l) => l.color === 0xd4a56a && Math.abs(l.width - 2.2) < 0.05,
+          );
+          const cueRing = fxGfx.lineCalls.find(
+            (l) => l.color === 0xd4a56a && Math.abs(l.width - 3.2) < 0.05,
+          );
+          expect(blastRing, `t=${dtMs} 0% blast ring`).toBeDefined();
+          expect(cueRing, `t=${dtMs} 0% cue ring`).toBeDefined();
+          return {
+            coreLum: Math.max(
+              hexRelLum(blendOverBg(blastRing!.color, blastRing!.alpha, asphalt)),
+              hexRelLum(blendOverBg(cueRing!.color, cueRing!.alpha, asphalt)),
+            ),
+            coreCr: Math.min(
+              contrastRatioHex(blastRing!.color, blastRing!.alpha, asphalt),
+              contrastRatioHex(cueRing!.color, cueRing!.alpha, asphalt),
+            ),
+            compositeFlash,
+          };
+        }
+        const glowFill = fxGfx.fillCalls.find((f) => f.color === 0xfef08a);
+        expect(glowFill, `t=${dtMs} flash=${flashIntensity} coreGlow`).toBeDefined();
+        return {
+          coreLum: hexRelLum(blendOverBg(glowFill!.color, glowFill!.alpha, asphalt)),
+          coreCr: contrastRatioHex(glowFill!.color, glowFill!.alpha, asphalt),
+          compositeFlash,
+        };
+      };
+
+      const bd0 = sampleBossDeathCore(false, 0);
+      const bd50 = sampleBossDeathCore(true, 0.5);
+      const bd100 = sampleBossDeathCore(true, 1.0);
+      expect(bd0.coreCr, `t=${dtMs} bd0 CR`).toBeGreaterThanOrEqual(3.0);
+      expect(bd50.coreCr, `t=${dtMs} bd50 CR`).toBeGreaterThanOrEqual(3.0);
+      expect(bd100.coreCr, `t=${dtMs} bd100 CR`).toBeGreaterThanOrEqual(3.0);
+      expect(bd0.coreLum, `t=${dtMs} bd0 <= bd50`).toBeLessThanOrEqual(bd50.coreLum + 1e-6);
+      expect(bd50.coreLum, `t=${dtMs} bd50 <= bd100`).toBeLessThanOrEqual(bd100.coreLum + 1e-6);
+      expect(bd50.compositeFlash).toBeLessThanOrEqual(0.62 + 1e-6);
+      expect(bd100.compositeFlash).toBeLessThanOrEqual(0.62 + 1e-6);
+    }
+  });
+
+  it('R13-8b: Boss lunge_surge outer streak enforces CR >= 3.0:1 and lum(0%) <= lum(50%) <= lum(100%)', () => {
+    const asphalt = 0x25282f;
+    const sampleSurgeOuter = (flashEnabled: boolean, flashIntensity: number) => {
+      const sc = new AshtideScene();
+      const { worldGfx } = attachSceneMocks(sc, false);
+      const acc = sc as unknown as R13SceneAccess;
+      acc.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
+      const boss = makeBoss({ formIndex: 3, escortAuraRadius: 0, surgeTicksLeft: 25 });
+      worldGfx.clear();
+      acc.drawAsher(worldGfx, boss, boss.x, boss.y, 1, 'elite');
+      const outerStreak = worldGfx.lineCalls.find((l) => Math.abs(l.width - 3.2) < 0.05);
+      expect(outerStreak).toBeDefined();
+      return {
+        lum: hexRelLum(blendOverBg(outerStreak!.color, outerStreak!.alpha, asphalt)),
+        cr: contrastRatioHex(outerStreak!.color, outerStreak!.alpha, asphalt),
+      };
+    };
+    const sg0 = sampleSurgeOuter(false, 0);
+    const sg50 = sampleSurgeOuter(true, 0.5);
+    const sg100 = sampleSurgeOuter(true, 1.0);
+    expect(sg0.cr).toBeGreaterThanOrEqual(3.0);
+    expect(sg50.cr).toBeGreaterThanOrEqual(3.0);
+    expect(sg100.cr).toBeGreaterThanOrEqual(3.0);
+    expect(sg0.lum).toBeLessThanOrEqual(sg50.lum + 1e-6);
+    expect(sg50.lum).toBeLessThanOrEqual(sg100.lum + 1e-6);
+  });
+
+  it('R13-8c: Boss heat_flare telegraph ring enforces CR >= 3.0:1 and lum(0%) <= lum(50%) <= lum(100%) across all phases & pulse angles', () => {
+    const asphalt = 0x25282f;
+    const radPerMs = (Math.PI * 2 * 1.83) / 1000;
+    const pulseTimes = [
+      (Math.PI * 1.5) / radPerMs, // trough (sin = -1)
+      0, // midpoint (sin = 0)
+      (Math.PI * 0.5) / radPerMs, // peak (sin = +1)
+    ];
+    for (const ticksLeft of [54, 27, 1]) {
+      for (const visualTimeMs of pulseTimes) {
+        const sampleHeatFlare = (flashEnabled: boolean, flashIntensity: number) => {
+          const sc = new AshtideScene();
+          const { worldGfx } = attachSceneMocks(sc, false);
+          const acc = sc as unknown as R13SceneAccess;
+          acc.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
+          acc.visualTimeMs = visualTimeMs;
+          const boss = makeBoss({
+            formIndex: 2,
+            escortAuraRadius: 0,
+            telegraphKind: 'heat_flare',
+            telegraphTicksLeft: ticksLeft,
+            telegraphTotalTicks: 54,
+          });
+          worldGfx.clear();
+          acc.drawAsher(worldGfx, boss, boss.x, boss.y, 1, 'elite');
+          const teleRingCalls = worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.5) < 0.05);
+          const teleRing = teleRingCalls[teleRingCalls.length - 1];
+          const teleArc = worldGfx.lineCalls.find((l) => Math.abs(l.width - 3.5) < 0.05);
+          expect(teleRing).toBeDefined();
+          expect(teleArc).toBeDefined();
+          return {
+            lum: hexRelLum(blendOverBg(teleRing!.color, teleRing!.alpha, asphalt)),
+            cr: contrastRatioHex(teleRing!.color, teleRing!.alpha, asphalt),
+            arcLum: hexRelLum(blendOverBg(teleArc!.color, teleArc!.alpha, asphalt)),
+            arcCr: contrastRatioHex(teleArc!.color, teleArc!.alpha, asphalt),
+          };
+        };
+        const hf0 = sampleHeatFlare(false, 0);
+        const hf50 = sampleHeatFlare(true, 0.5);
+        const hf100 = sampleHeatFlare(true, 1.0);
+        expect(hf0.cr, `ticksLeft=${ticksLeft} hf0 CR`).toBeGreaterThanOrEqual(3.0);
+        expect(hf50.cr, `ticksLeft=${ticksLeft} hf50 CR`).toBeGreaterThanOrEqual(3.0);
+        expect(hf100.cr, `ticksLeft=${ticksLeft} hf100 CR`).toBeGreaterThanOrEqual(3.0);
+        expect(hf0.lum, `ticksLeft=${ticksLeft} hf0 <= hf50`).toBeLessThanOrEqual(hf50.lum + 1e-6);
+        expect(hf50.lum, `ticksLeft=${ticksLeft} hf50 <= hf100`).toBeLessThanOrEqual(hf100.lum + 1e-6);
+        expect(hf0.arcCr, `ticksLeft=${ticksLeft} hf0 arc CR`).toBeGreaterThanOrEqual(3.0);
+        expect(hf50.arcCr, `ticksLeft=${ticksLeft} hf50 arc CR`).toBeGreaterThanOrEqual(3.0);
+        expect(hf100.arcCr, `ticksLeft=${ticksLeft} hf100 arc CR`).toBeGreaterThanOrEqual(3.0);
+        expect(hf0.arcLum, `ticksLeft=${ticksLeft} hf0 <= hf50 arc`).toBeLessThanOrEqual(hf50.arcLum + 1e-6);
+        expect(hf50.arcLum, `ticksLeft=${ticksLeft} hf50 <= hf100 arc`).toBeLessThanOrEqual(hf100.arcLum + 1e-6);
+      }
+    }
+  });
+
+  it('R13-9a: idle combat renderHud() executes 0 fillPath() calls on hudGfx', () => {
+    const scene = new AshtideScene();
+    const { hudGfx } = attachSceneMocks(scene, true);
+    const s = scene as unknown as R13SceneAccess;
+    s.sim.phase = 'combat';
+    s.renderHud();
+
+    for (const [heat, onboardingMs] of [
+      [0, 0],
+      [60, 0],
+      [80, 0],
+      [60, 4000],
+    ] as const) {
+      s.sim.turret.heat = heat;
+      s.sim.turret.inRedlineZone = heat >= 70 && heat <= 90;
+      s.onboardingHintMs = onboardingMs;
+      hudGfx.clear();
+      s.renderHud();
+      expect(hudGfx.fillPathCount, `heat=${heat} onboarding=${onboardingMs}`).toBe(0);
+    }
+  });
+
+  it('R13-9b: WebGL drawTurret() executes 0 fillPath() on worldGfx and drawTurretRotatedRect avoids fillPath/strokePath on WebGL while keeping Canvas fallback', () => {
+    const scene = new AshtideScene();
+    const { worldGfx, fxGfx } = attachSceneMocks(scene, true);
+    const s = scene as unknown as R13SceneAccess;
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = 80;
+    s.sim.turret.inRedlineZone = true;
+
+    worldGfx.clear();
+    fxGfx.clear();
+    s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0.25);
+    expect(worldGfx.fillPathCount).toBe(0);
+
+    worldGfx.clear();
+    s.drawTurretRotatedRect(worldGfx, 270, 860, 0, -1, 1, 0, 6, 30, 8.5, 0x4b5563, 0x111827);
+    expect(worldGfx.fillPathCount).toBe(0);
+    expect(worldGfx.strokePathCount).toBe(0);
+
+    const canvasGfx = new R13MockGraphics(false);
+    s.drawTurretRotatedRect(canvasGfx, 270, 860, 0, -1, 1, 0, 6, 30, 8.5, 0x4b5563, 0x111827);
+    expect(canvasGfx.fillPathCount).toBe(1);
+    expect(canvasGfx.strokePathCount).toBe(1);
+  });
+
+  it('R13-9c: consumeSimEvents shake coalescers are hoisted methods on AshtideScene.prototype (zero per-tick closures)', () => {
+    const proto = AshtideScene.prototype as unknown as Record<string, unknown>;
+    expect(typeof proto.considerCustomShake).toBe('function');
+    expect(typeof proto.considerShake).toBe('function');
   });
 });

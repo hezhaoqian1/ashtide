@@ -3156,7 +3156,6 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
 
     // 8. Exposing throttleTier activates turretTagLabel with cached tier + trend string
     s.sim.turret.throttleTier = 2;
-    s.sim.turret.throttleLabel = '急射';
     s.renderHud();
     expect(raw.turretTagLabel.visible).toBe(true);
     expect(raw.turretTagLabel.text.startsWith('急射')).toBe(true);
@@ -3184,7 +3183,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       pointerDownLeft: boolean;
     };
     const ventSpy = vi.spyOn(s.soundEngine, 'playHeatVent');
-    const lockClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
+    const lockClickSpy = vi.spyOn(s.soundEngine, 'playOverheatMisfireClick');
 
     // 1. Live Net-Heat Tier 1 firing (+5/s net with continuous -16/s passive cool between shots):
     //    must NEVER misfire playHeatVent(false) between bullets and must stabilize on '▲' without flicker
@@ -3207,7 +3206,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(ventSpy).toHaveBeenCalledTimes(0);
 
     // 2. Switching down to Tier 0 (省热, net -9.86/s) while hot & holding fire:
-    //    stabilizes on '▼' ('省热 ▼') and fires playHeatVent(false) AT MOST ONCE (never per shot)
+    //    stabilizes on '▼' ('省热 ▼') and keeps playHeatVent(false) strictly silent while holding fire (R14-1)
     s.sim.turret.heat = 78;
     s.sim.turret.throttleTier = 0;
     raw.resetHeatTrendTracker();
@@ -3221,8 +3220,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     s.renderHud();
     expect(raw.heatTrendLabel.text).toBe('▼');
     expect(raw.turretTagLabel.text).toBe('省热 ▼');
-    expect(ventSpy).toHaveBeenCalledTimes(1);
-    expect(ventSpy).toHaveBeenCalledWith(false);
+    expect(ventSpy).toHaveBeenCalledTimes(0);
 
     // 3. Exhausted kill_heat_vent budget during normal passive cooling must NOT false-trigger playHeatVent(true)
     ventSpy.mockClear();
@@ -3232,7 +3230,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     raw.recordSimHeatStep(beforePassive, false, 'combat', true, true);
     expect(ventSpy).not.toHaveBeenCalledWith(true);
 
-    // 4. Redline projectile renders distinct superheated crimson-gold tracer (0xff451a outer + 0xfde047 core)
+    // 4. Redline projectile renders distinct fiery orange-red + molten-gold tracer (0xff451a outer + 0xfde047 core)
     s.sim.projectiles = [
       {
         id: 777,
@@ -3301,7 +3299,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     scene.update(180, 16.67);
     expect(s.sim.turret.throttleTier).toBe(2);
 
-    // 6. Fresh combat click while overheated triggers dry-fire playOverheatLockedClick()
+    // 6. Fresh combat click while overheated triggers single-dispatch playOverheatMisfireClick() with zero next-frame double click
     s.sim.phase = 'combat';
     s.sim.turret.overheated = true;
     s.sim.turret.heat = 100;
@@ -3314,8 +3312,10 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       rightButtonDown: () => false,
     });
     expect(lockClickSpy).toHaveBeenCalledTimes(1);
+    scene.update(200, 16.67);
+    expect(lockClickSpy).toHaveBeenCalledTimes(1);
 
-    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.inRedline across boundary crossings & NaN heat never poisons heatDeltaRing
+    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.isRedline across boundary crossings & NaN heat never poisons smoothedHeatDeltaPerSec
     s.sim.turret.overheated = false;
     s.consumeSimEvents([
       {
@@ -3329,7 +3329,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
         inRedline: true,
       },
     ]);
-    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(true);
+    expect((scene as unknown as { muzzleFlash: { isRedline: boolean } }).muzzleFlash.isRedline).toBe(true);
     s.consumeSimEvents([
       {
         type: 'fire',
@@ -3342,7 +3342,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
         inRedline: false,
       },
     ]);
-    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(false);
+    expect((scene as unknown as { muzzleFlash: { isRedline: boolean } }).muzzleFlash.isRedline).toBe(false);
 
     s.sim.turret.heat = Number.NaN;
     raw.recordSimHeatStep(Number.POSITIVE_INFINITY, false, 'combat', false, false);

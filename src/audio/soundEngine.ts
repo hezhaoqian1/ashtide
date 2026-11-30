@@ -2070,6 +2070,56 @@ export class ProceduralSoundEngine {
     );
   }
 
+  playOverheatLockedClick(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'overheat_locked_click',
+      throttleMs: OVERHEAT_LOCKED_CLICK_COOLDOWN_MS,
+      priority: 1,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    // Crisp dry-fire jammed-breech metallic clack when clicking while overheated
+    return this.renderVoice(
+      [
+        {
+          shape: 'square',
+          startHz: 240,
+          endHz: 135,
+          durationSec: 0.022,
+          attackSec: 0.001,
+          peakGain: 0.055,
+          filter: {
+            type: 'bandpass',
+            startHz: 950,
+            q: 2.2,
+          },
+        },
+      ],
+      [
+        {
+          color: 'white',
+          durationSec: 0.028,
+          attackSec: 0.001,
+          peakGain: 0.042,
+          filter: {
+            type: 'bandpass',
+            startHz: 2400,
+            endHz: 1400,
+            q: 3.0,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
   playOverheatMisfireClick(): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -2118,56 +2168,6 @@ export class ProceduralSoundEngine {
             startHz: 2600,
             endHz: 1200,
             q: 3.2,
-          },
-        },
-      ],
-      slot,
-    );
-  }
-
-  playOverheatLockedClick(): boolean {
-    if (!this.canSynthesize()) {
-      return false;
-    }
-
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'overheat_locked_click',
-      throttleMs: OVERHEAT_LOCKED_CLICK_COOLDOWN_MS,
-      priority: 1,
-      singleVoice: true,
-    });
-    if (!slot) {
-      return false;
-    }
-
-    // Crisp dry-fire jammed-breech metallic clack when clicking while overheated
-    return this.renderVoice(
-      [
-        {
-          shape: 'square',
-          startHz: 240,
-          endHz: 135,
-          durationSec: 0.022,
-          attackSec: 0.001,
-          peakGain: 0.055,
-          filter: {
-            type: 'bandpass',
-            startHz: 950,
-            q: 2.2,
-          },
-        },
-      ],
-      [
-        {
-          color: 'white',
-          durationSec: 0.028,
-          attackSec: 0.001,
-          peakGain: 0.042,
-          filter: {
-            type: 'bandpass',
-            startHz: 2400,
-            endHz: 1400,
-            q: 3.0,
           },
         },
       ],
