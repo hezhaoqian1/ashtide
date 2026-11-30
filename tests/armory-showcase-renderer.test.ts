@@ -918,8 +918,11 @@ describe('Layout geometry non-overlap and containment', () => {
     expect(SETTLEMENT_NEW_BEST_BADGE.x).toBeGreaterThan(355);
 
     expect(rectContains(settlementCard, SETTLEMENT_MILESTONE_BAR)).toBe(true);
-    expect(SETTLEMENT_MILESTONE_BAR.y).toBeGreaterThan(overlayStatsBottom);
-    expect(SETTLEMENT_MILESTONE_BAR.y + SETTLEMENT_MILESTONE_BAR.h).toBeLessThan(settlementCtaTop);
+    expect(SETTLEMENT_MILESTONE_BAR.h).toBeGreaterThanOrEqual(22);
+    expect(SETTLEMENT_MILESTONE_BAR.y - overlayStatsBottom).toBeGreaterThanOrEqual(7);
+    expect(settlementCtaTop - (SETTLEMENT_MILESTONE_BAR.y + SETTLEMENT_MILESTONE_BAR.h)).toBeGreaterThanOrEqual(5);
+    // Inner fill bar (h - 4) provides crisp vertical padding around 11px bold text + 2px stroke
+    expect(SETTLEMENT_MILESTONE_BAR.h - 4).toBeGreaterThanOrEqual(18);
     expect(rectsOverlap(SETTLEMENT_NEW_BEST_BADGE, SETTLEMENT_MILESTONE_BAR)).toBe(false);
   });
 
@@ -928,6 +931,15 @@ describe('Layout geometry non-overlap and containment', () => {
     expect(SHOWCASE_STAT_BAR_AREA.y).toBeGreaterThan(SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h);
     expect(SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h).toBeLessThan(SHOWCASE_LAUNCH_BTN.y);
     expect(SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h).toBeLessThan(SHOWCASE_CLOSE_BTN.y);
+
+    // Touch-safe >= 16px horizontal gap between Showcase CTA buttons with symmetric modal framing
+    const ctaGap = SHOWCASE_CLOSE_BTN.x - (SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w);
+    expect(ctaGap).toBeGreaterThanOrEqual(16);
+    expect(SHOWCASE_LAUNCH_BTN.w).toBe(SHOWCASE_CLOSE_BTN.w);
+    expect(SHOWCASE_LAUNCH_BTN.h).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_CLOSE_BTN.h).toBeGreaterThanOrEqual(44);
+    expect(rectContains(SHOWCASE_MODAL_RECT, SHOWCASE_LAUNCH_BTN)).toBe(true);
+    expect(rectContains(SHOWCASE_MODAL_RECT, SHOWCASE_CLOSE_BTN)).toBe(true);
 
     const cells = [0, 1, 2, 3].map((i) => getShowcaseStatBarRect(i));
     for (let i = 0; i < cells.length; i += 1) {
@@ -949,14 +961,19 @@ describe('Layout geometry non-overlap and containment', () => {
     expect(ARMORY_UNLOCK_PULSE_DURATION_MS).toBe(420);
   });
 
-  it('keeps ARMORY_PREVIEW_BTN inside ARMORY_PANEL, right of section title, and strictly above turret grid', () => {
+  it('keeps ARMORY_PREVIEW_BTN inside ARMORY_PANEL, touch-sized, right of section title, and clearing divider & turret grid', () => {
     const armoryPanel: Rect = { x: 18, y: 78, w: 504, h: 816 };
+    const armoryHeaderDividerY = 138;
     const armorySectionTitleRight = 280;
     const armoryTurretGridTop = 174;
 
     expect(rectContains(armoryPanel, ARMORY_PREVIEW_BTN)).toBe(true);
+    expect(ARMORY_PREVIEW_BTN.w).toBeGreaterThanOrEqual(108);
+    expect(ARMORY_PREVIEW_BTN.h).toBeGreaterThanOrEqual(26);
     expect(ARMORY_PREVIEW_BTN.x).toBeGreaterThan(armorySectionTitleRight);
-    expect(ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h).toBeLessThan(armoryTurretGridTop);
+    expect(ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w).toBeLessThanOrEqual(armoryPanel.x + armoryPanel.w);
+    expect(ARMORY_PREVIEW_BTN.y - armoryHeaderDividerY).toBeGreaterThanOrEqual(4);
+    expect(armoryTurretGridTop - (ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h)).toBeGreaterThanOrEqual(6);
   });
 });
 

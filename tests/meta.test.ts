@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HEAT_MAX, TURRETS, TURRET_BY_ID, type UpgradeCardDef } from '../src/data/index.ts';
+import { CARD_BY_ID, HEAT_MAX, TURRETS, TURRET_BY_ID, type TurretId, type UpgradeCardDef } from '../src/data/index.ts';
 import {
   MAX_BEST_TIDE,
   MAX_SAFE_META_INT,
@@ -33,8 +33,14 @@ import {
   type StorageLike,
 } from '../src/meta/index.ts';
 import {
+  ARMORY_CARD_CONCISE_TAGS,
+  ARMORY_CARD_TILE_MAX_WIDTH_PX,
   buildRunSettlementViewState,
+  estimateCjk11PxWidth,
+  formatArmoryCardExclusionTag,
+  formatArmoryCardTileSubtext,
   formatAshBreakdownText,
+  type RunSettlementViewInput,
 } from '../src/game/settlementFlow.ts';
 import {
   DEFAULT_MAX_HP,
@@ -2920,6 +2926,300 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
     expect(stressTurretNamesAccessed).toBe(1);
     expect(normalAffordableView.hasAffordableUnlock).toBe(true);
     expect(normalAffordableView.unlockTeaserText).toBe('可解锁新炮「折潮」');
+  });
+
+  it('formats concise Armory card tile subtext with zero truncation across all 4 canonical unlockable cards and fits <= 214px at 11px CJK width', () => {
+    const measure11px = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        w += str.charCodeAt(i) > 0xff ? 11 : 6.2;
+      }
+      return w;
+    };
+
+    expect(ARMORY_CARD_TILE_MAX_WIDTH_PX).toBe(214);
+    expect(Object.isFrozen(ARMORY_CARD_CONCISE_TAGS)).toBe(true);
+
+    const unlockableMetaCards = META_CARD_UNLOCKS.filter((c) => !c.starter);
+    expect(unlockableMetaCards).toHaveLength(4);
+
+    const expectedLockedSubtext: Readonly<Record<string, string>> = {
+      'chassis-cold-bore-chamber': '65灰 · 冷枪首弹增伤',
+      'survival-recoil-bulwark': '75灰 · 停火缓慢修墙',
+      'ballistics-shrapnel-deathburst': '85灰 · 击杀溅射爆炸',
+      'tide-glass-bounty': '95灰 · 不适断脊 · 脆皮高回报',
+    };
+
+    for (const entry of unlockableMetaCards) {
+      const def = CARD_BY_ID[entry.id];
+      expect(def, `canonical card ${entry.id} exists in CARD_BY_ID`).toBeDefined();
+      expect(ARMORY_CARD_CONCISE_TAGS[entry.id], `${entry.id} has concise tag`).toBeDefined();
+
+      // Locked state across all turrets
+      for (const turret of TURRETS) {
+        const lockedText = formatArmoryCardTileSubtext({
+          id: entry.id,
+          cost: entry.cost,
+          unlocked: false,
+          summary: def!.ruleHook.ruleChangeSummary,
+          excludedTurrets: def!.draftPolicy.excludedTurrets,
+          selectedTurretId: turret.id,
+        });
+        expect(lockedText).toBe(expectedLockedSubtext[entry.id]);
+        expect(lockedText).not.toContain('...');
+        expect(lockedText).not.toContain('…');
+        expect(measure11px(lockedText)).toBeLessThanOrEqual(ARMORY_CARD_TILE_MAX_WIDTH_PX);
+        expect(estimateCjk11PxWidth(lockedText)).toBeCloseTo(measure11px(lockedText), 6);
+
+        // Unlocked state semantics across all turrets
+        const unlockedText = formatArmoryCardTileSubtext({
+          id: entry.id,
+          cost: entry.cost,
+          unlocked: true,
+          summary: def!.ruleHook.ruleChangeSummary,
+          excludedTurrets: def!.draftPolicy.excludedTurrets,
+          selectedTurretId: turret.id,
+        });
+        const excluded = def!.draftPolicy.excludedTurrets ?? [];
+        if (excluded.includes(turret.id)) {
+          expect(unlockedText).toBe('已入池（当前炮型不抽取）');
+        } else if (excluded.length > 0) {
+          expect(unlockedText).toBe('已入池 · 不适断脊');
+        } else {
+          expect(unlockedText).toBe('已入池 · 局内可抽取');
+        }
+        expect(unlockedText).not.toContain('...');
+        expect(unlockedText).not.toContain('…');
+        expect(measure11px(unlockedText)).toBeLessThanOrEqual(ARMORY_CARD_TILE_MAX_WIDTH_PX);
+      }
+    }
+
+    // 2 exclusions still fit concise tag; 3+ exclusions omit tag cleanly without overflow
+    const twoExcl = formatArmoryCardTileSubtext({
+      id: 'tide-glass-bounty',
+      cost: 95,
+      unlocked: false,
+      summary: CARD_BY_ID['tide-glass-bounty']!.ruleHook.ruleChangeSummary,
+      excludedTurrets: ['ridgebreaker', 'ridgebreaker', 'mawbore'],
+    });
+    expect(twoExcl).toBe('95灰 · 不适断脊/裂口 · 脆皮高回报');
+    expect(measure11px(twoExcl)).toBeLessThanOrEqual(214);
+
+    const threeExcl = formatArmoryCardTileSubtext({
+      id: 'tide-glass-bounty',
+      cost: 95,
+      unlocked: false,
+      summary: CARD_BY_ID['tide-glass-bounty']!.ruleHook.ruleChangeSummary,
+      excludedTurrets: ['ridgebreaker', 'mawbore', 'cinderlob'],
+    });
+    expect(threeExcl).toBe('95灰 · 不适断脊/裂口/余烬');
+    expect(threeExcl).not.toContain('...');
+    expect(threeExcl).not.toContain('…');
+    expect(measure11px(threeExcl)).toBeLessThanOrEqual(214);
+
+    // Extreme 6-turret exclusion still clamps strictly within 214px with no dangling separator before …
+    const allSixExcl = formatArmoryCardTileSubtext({
+      id: 'tide-glass-bounty',
+      cost: 95,
+      unlocked: false,
+      summary: CARD_BY_ID['tide-glass-bounty']!.ruleHook.ruleChangeSummary,
+      excludedTurrets: TURRETS.map((t) => t.id),
+    });
+    expect(measure11px(allSixExcl)).toBeLessThanOrEqual(214);
+    expect(allSixExcl).not.toMatch(/[\s·/]…$/);
+
+    // Exclusion tag deduplication & prototype safety
+    expect(formatArmoryCardExclusionTag(['ridgebreaker', 'ridgebreaker', 'mawbore'])).toBe(
+      '不适断脊/裂口',
+    );
+    expect(
+      formatArmoryCardExclusionTag(['constructor' as TurretId, 'toString' as TurretId]),
+    ).toBe('');
+
+    // Safe fallback for future unknown card IDs (long summary, short summary, empty summary, prototype key)
+    const futureLong = formatArmoryCardTileSubtext({
+      id: 'future-experimental-frost-rail',
+      cost: 110,
+      unlocked: false,
+      summary:
+        '每次命中目标后附加深度冻结与持续冰霜破甲效果（仅对大型目标有效）；但射速小幅降低。',
+    });
+    expect(futureLong.startsWith('110灰 · ')).toBe(true);
+    expect(futureLong).toContain('…');
+    expect(futureLong).not.toContain('...');
+    expect(futureLong).not.toMatch(/[\s，、；：·/]…$/);
+    expect(measure11px(futureLong)).toBeLessThanOrEqual(214);
+
+    const futureShort = formatArmoryCardTileSubtext({
+      id: 'future-compact-card',
+      cost: 70,
+      unlocked: false,
+      summary: '命中附带减速（测试说明）；额外效果。',
+    });
+    expect(futureShort).toBe('70灰 · 命中附带减速');
+    expect(futureShort).not.toContain('…');
+    expect(measure11px(futureShort)).toBeLessThanOrEqual(214);
+
+    const futureEmpty = formatArmoryCardTileSubtext({
+      id: 'future-blank-card',
+      cost: 80,
+      unlocked: false,
+      summary: '   （仅括号）  ',
+    });
+    expect(futureEmpty).toBe('80灰');
+
+    const futureWithExcl = formatArmoryCardTileSubtext({
+      id: 'future-excl-card',
+      cost: 105,
+      unlocked: false,
+      summary: '近距命中附加电弧连锁伤害；但远距伤害衰减。',
+      excludedTurrets: ['ashrain'],
+    });
+    expect(futureWithExcl.startsWith('105灰 · 不适骤雨 · ')).toBe(true);
+    expect(measure11px(futureWithExcl)).toBeLessThanOrEqual(214);
+
+    // Prototype-chain card ID & NaN cost/maxWidthPx stay completely safe
+    const protoCard = formatArmoryCardTileSubtext({
+      id: 'toString',
+      cost: Number.NaN,
+      unlocked: false,
+      summary: '未来卡测试摘要',
+      maxWidthPx: Number.NaN,
+    });
+    expect(protoCard).toBe('0灰 · 未来卡测试摘要');
+    expect(protoCard).not.toContain('function');
+
+    // Exact integer-tenths width math (zero IEEE-754 drift, strict order-independence)
+    expect(estimateCjk11PxWidth('一二abcde')).toBe(53);
+    expect(estimateCjk11PxWidth('abcde一二')).toBe(53);
+    expect(estimateCjk11PxWidth('10灰 · abcde一二')).toBe(
+      estimateCjk11PxWidth('10灰 · ') + estimateCjk11PxWidth('abcde一二'),
+    );
+    const exactBoundarySubtext = formatArmoryCardTileSubtext({
+      id: 'future-card',
+      cost: 10,
+      unlocked: false,
+      summary: 'abcde一二',
+      maxWidthPx: 95,
+    });
+    expect(exactBoundarySubtext).toBe('10灰 · abcde一二');
+    expect(estimateCjk11PxWidth(exactBoundarySubtext)).toBeLessThanOrEqual(95);
+    // Extreme huge maxWidthPx & non-string runtime inputs never hang or throw
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'future-card',
+        cost: 10,
+        unlocked: false,
+        summary: '命中附带减速',
+        maxWidthPx: Number.MAX_VALUE,
+      }),
+    ).toBe('10灰 · 命中附带减速');
+    expect(estimateCjk11PxWidth(undefined as unknown as string)).toBe(0);
+
+    // Malformed / punctuated fallback summaries strip leading+trailing punctuation & never emit bare punctuation
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'future-punct-only',
+        cost: 80,
+        unlocked: false,
+        summary: '   （仅括号）。 ',
+      }),
+    ).toBe('80灰');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'future-trailing-comma',
+        cost: 70,
+        unlocked: false,
+        summary: '命中减速，（测试）；额外效果',
+      }),
+    ).toBe('70灰 · 命中减速');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'future-non-string-summary',
+        cost: 80,
+        unlocked: false,
+        summary: null as unknown as string,
+      }),
+    ).toBe('80灰');
+
+    // Prototype / unknown selectedTurretId never falsely triggers current-turret exclusion
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'tide-glass-bounty',
+        cost: 95,
+        unlocked: true,
+        summary: CARD_BY_ID['tide-glass-bounty']!.ruleHook.ruleChangeSummary,
+        excludedTurrets: ['ridgebreaker', 'toString' as TurretId],
+        selectedTurretId: 'toString' as TurretId,
+      }),
+    ).toBe('已入池 · 不适断脊');
+  });
+
+  it('switches Settlement secondaryHintText cleanly for touch mode while keeping desktop default byte-identical and pure', () => {
+    const baseInput: RunSettlementViewInput = {
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 8,
+      kills: 120,
+      scrap: 300,
+      score: 1800,
+      runDurationMs: 65_000,
+      settlement: null,
+      milestones: null,
+      elapsedMs: 900,
+    };
+
+    // Desktop default (omitted isTouchMode and explicit false) stay byte-identical
+    const desktopOmitted = buildRunSettlementViewState(baseInput);
+    const desktopFalse = buildRunSettlementViewState({ ...baseInput, isTouchMode: false });
+    expect(desktopOmitted.secondaryHintText).toBe(
+      '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+    );
+    expect(desktopFalse).toEqual(desktopOmitted);
+
+    const desktopStress = buildRunSettlementViewState({ ...baseInput, isStressMode: true });
+    const desktopStressFalse = buildRunSettlementViewState({
+      ...baseInput,
+      isStressMode: true,
+      isTouchMode: false,
+    });
+    expect(desktopStress.secondaryHintText).toBe('点击画布或按 R 立即重开');
+    expect(desktopStressFalse).toEqual(desktopStress);
+
+    // Touch mode: normal run (defeat & victory) and stress mode contain zero PC keyboard shortcuts
+    for (const outcome of ['defeat', 'victory'] as const) {
+      const touchNormal = buildRunSettlementViewState({
+        ...baseInput,
+        outcome,
+        isTouchMode: true,
+      });
+      expect(touchNormal.secondaryHintText).toBe('轻点上方按钮前往军械库');
+      expect(touchNormal.secondaryHintText).not.toMatch(/Enter|Space|\[H\]|\[R\]|\bR\b/);
+      expect(touchNormal.primaryCtaLabel).toBe('前往军械库');
+
+      const touchStress = buildRunSettlementViewState({
+        ...baseInput,
+        outcome,
+        isStressMode: true,
+        isTouchMode: true,
+      });
+      expect(touchStress.secondaryHintText).toBe('轻点屏幕任意处重新开局');
+      expect(touchStress.secondaryHintText).not.toMatch(/Enter|Space|\[H\]|\[R\]|\bR\b/);
+      expect(touchStress.primaryCtaLabel).toBe('立即重开');
+    }
+
+    // Pure isolation check on src/game/settlementFlow.ts
+    const settlementSource = readFileSync(
+      resolve(process.cwd(), 'src/game/settlementFlow.ts'),
+      'utf8',
+    );
+    expect(settlementSource).not.toMatch(/\bphaser\b/i);
+    expect(settlementSource).not.toMatch(/\bwindow\b/);
+    expect(settlementSource).not.toMatch(/\bdocument\b/);
+    expect(settlementSource).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+    expect(settlementSource).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
+    expect(settlementSource).not.toMatch(/(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸/i);
   });
 });
 
