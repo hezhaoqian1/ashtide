@@ -794,11 +794,12 @@ export function spawnAsherFromSpec(
 
     const def = TIDEBRINGER_BY_ID[spec.tidebringerId];
     const phase1 = def?.phases[0];
+    const openingLead = def?.id === 'tidebringer-breachfang' ? 0.35 : 1;
     asher.pressureCooldownTicks =
       phase1?.pressure?.kind === 'heat_flare' ||
       phase1?.pressure?.kind === 'lunge_surge' ||
       phase1?.pressure?.kind === 'ranged_barrage'
-        ? Math.max(1, Math.round(phase1.pressure.intervalSec * TICK_RATE))
+        ? Math.max(1, Math.round(phase1.pressure.intervalSec * openingLead * TICK_RATE))
         : 0;
     asher.telegraphKind = null;
     asher.telegraphTicksLeft = 0;
