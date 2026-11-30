@@ -935,6 +935,75 @@ function drawPierceSlugPreview(
   );
 }
 
+function pointToSegDistSq(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 1e-9) {
+    const dx = px - ax;
+    const dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  const t = clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0, 1);
+  const projX = ax + abx * t;
+  const projY = ay + aby * t;
+  const dx = px - projX;
+  const dy = py - projY;
+  return dx * dx + dy * dy;
+}
+
+function tryDrawRapidBracket(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  rawX: number,
+  rawY: number,
+  bCos: number,
+  bSin: number,
+  bPerpX: number,
+  bPerpY: number,
+  sidePerpX: number,
+  sidePerpY: number,
+  serifSign: number,
+  bracketMinX: number,
+  bracketMaxX: number,
+  bracketMinY: number,
+  bracketMaxY: number,
+  minClearSq: number,
+): void {
+  const bx = clamp(rawX, bracketMinX, bracketMaxX);
+  const by = clamp(rawY, bracketMinY, bracketMaxY);
+  // Suppress clipped edge-side bracket if clamping flips it across the aim ray or pushes it into reticle/overheat ring
+  if ((bx - cx) * sidePerpX + (by - cy) * sidePerpY <= 1e-4) {
+    return;
+  }
+  const p0x = bx - bCos * 8;
+  const p0y = by - bSin * 8;
+  const p1x = bx + bCos * 8;
+  const p1y = by + bSin * 8;
+  const p2x = p1x + serifSign * bPerpX * 3.5;
+  const p2y = p1y + serifSign * bPerpY * 3.5;
+  const p3x = p0x + serifSign * bPerpX * 3.5;
+  const p3y = p0y + serifSign * bPerpY * 3.5;
+  if (
+    pointToSegDistSq(cx, cy, p0x, p0y, p1x, p1y) < minClearSq ||
+    pointToSegDistSq(cx, cy, p1x, p1y, p2x, p2y) < minClearSq ||
+    pointToSegDistSq(cx, cy, p0x, p0y, p3x, p3y) < minClearSq
+  ) {
+    return;
+  }
+  fillThickLineStyled(g, p0x, p0y, p1x, p1y, 2.2);
+  fillThickLineStyled(g, p1x, p1y, p2x, p2y, 2.0);
+  fillThickLineStyled(g, p0x, p0y, p3x, p3y, 2.0);
+}
+
 function drawRapidStreamPreview(
   g: GraphicsLike,
   turretX: number,
@@ -994,55 +1063,64 @@ function drawRapidStreamPreview(
   const color = lerpColorHex(steadyColor, flashColor, effFlash);
   const alpha = computePulseAlpha(0.78, 0.1, 0.08, effFlash, pulse01);
 
-  // Left dynamic bloom bracket tick (tilted outward by -tiltRad, clears generic r=10px reticle & r=18px overheat ring)
+  // Left & right dynamic bloom bracket ticks (clamped inside road guardrails with 11px vertex pad so zero stroke
+  // pixel protrudes past guardrails, and suppressed on the clipped wall side whenever clamping would enter the
+  // r=10px reticle ring / r=18px overheat cooldown ring or flip across the aim axis)
+  const edgePad = 11;
+  if (minX + edgePad > maxX - edgePad || minY + edgePad > maxCursorY - edgePad) {
+    return;
+  }
+  const bracketMinX = minX + edgePad;
+  const bracketMaxX = maxX - edgePad;
+  const bracketMinY = minY + edgePad;
+  const bracketMaxY = maxCursorY - edgePad;
+  const minClearR = overheated ? 22.5 : 14.5;
+  const minClearSq = minClearR * minClearR;
+
+  g.fillStyle(color, alpha);
+
   const lCos = Math.cos(aimAngle - tiltRad);
   const lSin = Math.sin(aimAngle - tiltRad);
-  const lPerpX = -lSin;
-  const lPerpY = lCos;
-  const lx = cx + perpX * bloomHalfPx;
-  const ly = cy + perpY * bloomHalfPx;
-  g.fillStyle(color, alpha);
-  fillThickLineStyled(g, lx - lCos * 8, ly - lSin * 8, lx + lCos * 8, ly + lSin * 8, 2.2);
-  fillThickLineStyled(
+  tryDrawRapidBracket(
     g,
-    lx + lCos * 8,
-    ly + lSin * 8,
-    lx + lCos * 8 - lPerpX * 3.5,
-    ly + lSin * 8 - lPerpY * 3.5,
-    2.0,
-  );
-  fillThickLineStyled(
-    g,
-    lx - lCos * 8,
-    ly - lSin * 8,
-    lx - lCos * 8 - lPerpX * 3.5,
-    ly - lSin * 8 - lPerpY * 3.5,
-    2.0,
+    cx,
+    cy,
+    cx + perpX * bloomHalfPx,
+    cy + perpY * bloomHalfPx,
+    lCos,
+    lSin,
+    -lSin,
+    lCos,
+    perpX,
+    perpY,
+    -1,
+    bracketMinX,
+    bracketMaxX,
+    bracketMinY,
+    bracketMaxY,
+    minClearSq,
   );
 
-  // Right dynamic bloom bracket tick (tilted outward by +tiltRad)
   const rCos = Math.cos(aimAngle + tiltRad);
   const rSin = Math.sin(aimAngle + tiltRad);
-  const rPerpX = -rSin;
-  const rPerpY = rCos;
-  const rx = cx - perpX * bloomHalfPx;
-  const ry = cy - perpY * bloomHalfPx;
-  fillThickLineStyled(g, rx - rCos * 8, ry - rSin * 8, rx + rCos * 8, ry + rSin * 8, 2.2);
-  fillThickLineStyled(
+  tryDrawRapidBracket(
     g,
-    rx + rCos * 8,
-    ry + rSin * 8,
-    rx + rCos * 8 + rPerpX * 3.5,
-    ry + rSin * 8 + rPerpY * 3.5,
-    2.0,
-  );
-  fillThickLineStyled(
-    g,
-    rx - rCos * 8,
-    ry - rSin * 8,
-    rx - rCos * 8 + rPerpX * 3.5,
-    ry - rSin * 8 + rPerpY * 3.5,
-    2.0,
+    cx,
+    cy,
+    cx - perpX * bloomHalfPx,
+    cy - perpY * bloomHalfPx,
+    rCos,
+    rSin,
+    -rSin,
+    rCos,
+    -perpX,
+    -perpY,
+    1,
+    bracketMinX,
+    bracketMaxX,
+    bracketMinY,
+    bracketMaxY,
+    minClearSq,
   );
 }
 
