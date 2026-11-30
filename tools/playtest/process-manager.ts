@@ -273,7 +273,7 @@ export async function ensureViteServer(
     cwd: projectRoot,
     env: {
       ...process.env,
-      PORT: String(port),
+      ASHTIDE_QA_PORT: String(port),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,

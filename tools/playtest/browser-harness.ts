@@ -215,8 +215,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
   let renderedFrames = 0;
   let measuredFrames = 0;
+  let hitstopFrozenFrames = 0;
   let firstTelemetryWallMs = null;
   let measuredStartWallMs = null;
+  let combatWallDurationMs = 0;
   let finishedWallMs = null;
   let prevRealRafMs = null;
   let screenshotPauseStartMs = null;
@@ -267,7 +269,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const peakConcurrentByTide = Object.create(null);
   const tideTimelineMap = new Map();
   const bossEncounterMap = new Map();
-  const bossAsherSeenOnTide = new Set();
 
   const rafDtMs = [];
   const frameWorkMs = [];
@@ -857,7 +858,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         enc.displayName = explicitName;
       }
       if (hasBossAsher) {
-        bossAsherSeenOnTide.add(t.tide);
         if (liveBossAsher.maxHp > 0) {
           const ratio = round4(Math.max(0, Math.min(1, liveBossAsher.hp / liveBossAsher.maxHp)));
           if (ratio < enc.minHpRatio) {
@@ -880,18 +880,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (t.phase !== 'defeat') {
+    if (t.phase !== 'defeat' && cfg.mode === 'normal') {
       for (const [encTide, enc] of bossEncounterMap) {
         if (enc.defeated) continue;
+        // [C1-5] Never falsely stamp a vanished/breached Boss as defeated=true during combat.
+        // Confirm defeat strictly via deathFxActive, advancing past encTide, or entering upgrade/victory.
         const bossDiedNow =
           (t.tide === encTide && Boolean(t.boss && t.boss.deathFxActive)) ||
           t.tide > encTide ||
-          (t.tide === encTide && (t.phase === 'upgrade' || t.phase === 'victory')) ||
-          (t.tide === encTide &&
-            bossAsherSeenOnTide.has(encTide) &&
-            !hasBossAsher &&
-            t.phase === 'combat' &&
-            !(t.boss && t.boss.warningActive));
+          (t.tide === encTide && (t.phase === 'upgrade' || t.phase === 'victory'));
         if (bossDiedNow) {
           enc.defeated = true;
           enc.defeatedTick = t.tick;
@@ -989,11 +986,23 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           requestScreenshotPause('redline-or-overheat', t);
           return;
         }
+        // [C1-4] Require >= 18 ashers visibly on the road (simY >= 180) and active mid-road combat
+        // so peak-horde never fires on an empty highway while enemies are hidden in horizon mist.
+        let visibleRoadAshers = 0;
+        if (Array.isArray(t.ashers)) {
+          for (let i = 0; i < t.ashers.length; i += 1) {
+            const a = t.ashers[i];
+            if (a && a.hp > 0 && a.simY >= 180 && a.simY <= 820) {
+              visibleRoadAshers += 1;
+            }
+          }
+        }
         if (
           !capturedScreenshots.peakHorde &&
           t.phase === 'combat' &&
           t.tide >= 8 &&
-          activeNow >= 25
+          visibleRoadAshers >= 18 &&
+          hasMidRoadCombat
         ) {
           capturedScreenshots.peakHorde = true;
           requestScreenshotPause('peak-horde', t);
@@ -1108,8 +1117,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     const isWarmupFrame = renderedFrames < cfg.warmupFrames;
-    const rafDt = prevRealRafMs !== null ? tBefore - prevRealRafMs : null;
-    prevRealRafMs = tBefore;
+    // [C3-5] Strictly exclude the warmup->measured boundary from rafDtMs by resetting
+    // prevRealRafMs on the last warmup frame so measured frame 1 establishes the baseline.
+    const rafDt = !isWarmupFrame && prevRealRafMs !== null ? tBefore - prevRealRafMs : null;
+    prevRealRafMs = isWarmupFrame ? null : tBefore;
 
     // B1: Bot input runs strictly BEFORE tWorkStart and is skipped completely in stress mode
     if (cfg.mode === 'normal' && lastTelemetry !== null) {
@@ -1134,14 +1145,20 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         measuredStartWallMs = tBefore;
       }
       measuredFrames += 1;
+      if (typeof telemetryAfter.hitstopMs === 'number' && Number.isFinite(telemetryAfter.hitstopMs) && telemetryAfter.hitstopMs > 0) {
+        hitstopFrozenFrames += 1;
+      }
       if (rafDt !== null) {
         rafDtMs.push(rafDt);
       }
       frameWorkMs.push(workMs);
 
       if (telemetryAfter.phase === 'combat') {
-        if (rafDt !== null) {
+        if (lastPhase === 'combat' && rafDt !== null) {
           combatRafDtMs.push(rafDt);
+          combatWallDurationMs += rafDt;
+        } else {
+          combatWallDurationMs += workMs;
         }
         combatFrameWorkMs.push(workMs);
         const tideKey = String(telemetryAfter.tide);
@@ -1291,7 +1308,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       combatMaxLongTaskMs,
       combatLongTasks,
       heapSamplesMb,
+      hitstopFrozenFrames,
       wallDurationMs,
+      combatWallDurationMs,
       screenshotPauseMs: totalScreenshotPauseMs,
       crossOriginIsolated,
       timerResolutionMs,

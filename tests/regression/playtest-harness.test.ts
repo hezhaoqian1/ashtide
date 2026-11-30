@@ -13,7 +13,7 @@ import { FIXED_DT_MS, TURRET_X, TURRET_Y } from '../../src/sim/constants.ts';
 import { createSimState, stepSim } from '../../src/sim/engine.ts';
 import { spawnAsherFromSpec } from '../../src/sim/tide.ts';
 import { turretDefToCreateSimOptions } from '../../src/sim/turretAdapter.ts';
-import { applyUpgradeCard } from '../../src/sim/upgrades.ts';
+import { applyFieldTuning, applyUpgradeCard } from '../../src/sim/upgrades.ts';
 import { createBotPolicyRuntime } from '../../tools/playtest/bot-policy.ts';
 import {
   buildBrowserHarnessScript,
@@ -31,7 +31,6 @@ import {
   buildPlaytestMetaStoragePayload,
 } from '../../tools/playtest/meta-seed.ts';
 import {
-  findFreePort,
   launchHeadlessChrome,
   parseDevToolsPortFromStderr,
   probeAshtideHttp,
@@ -41,13 +40,17 @@ import {
   DEFAULT_NORMAL_MAX_FRAMES,
   DEFAULT_STRESS_MAX_FRAMES,
   DEFAULT_STRESS_WARMUP_FRAMES,
+  getProjectRoot,
   normalizeRunOptions,
+  readGitMetadata,
 } from '../../tools/playtest/runner.ts';
 import {
   compareDeterminism,
   computeHeapSummary,
   evaluateDifficultyGate,
+  evaluatePolicyPairGate,
 } from '../../tools/playtest/stats.ts';
+import viteQaConfig, { createViteQaConfig } from '../../tools/playtest/vite-qa.config.ts';
 import type {
   HarnessResultPayload,
   PlaytestRunReport,
@@ -55,7 +58,6 @@ import type {
   TelemetrySnapshot,
   TelemetryUpgradeChoice,
 } from '../../tools/playtest/types.ts';
-import viteQaConfig from '../../tools/playtest/vite-qa.config.ts';
 
 function createMemoryStorage(): StorageLike {
   const store = new Map<string, string>();
@@ -92,6 +94,10 @@ function makeAsher(overrides: Partial<TelemetryAsherSnapshot> = {}): TelemetryAs
     telegraphKind: overrides.telegraphKind ?? null,
     flashing: overrides.flashing ?? false,
     ...(overrides.invulnerable !== undefined ? { invulnerable: overrides.invulnerable } : {}),
+    ...(overrides.summonerBossId !== undefined ? { summonerBossId: overrides.summonerBossId } : {}),
+    ...(overrides.shieldTetherActive !== undefined
+      ? { shieldTetherActive: overrides.shieldTetherActive }
+      : {}),
   };
 }
 
@@ -183,6 +189,11 @@ function makeSampleRunReport(overrides?: {
     environment: {
       gitCommit: 'cccee9a',
       gitDirty: false,
+      gameTreeHash: 'abcdef123456-12345678',
+      gameDirty: false,
+      qaHarnessTreeHash: '9876543210ab',
+      qaHarnessDirty: false,
+      screenshotsEnabled: true,
       pace: 'fast',
       policy,
       policyVersion: policy === 'tactical' ? 'tactical-v2' : 'dumb-v1',
@@ -208,10 +219,14 @@ function makeSampleRunReport(overrides?: {
     difficultyGate: evaluateDifficultyGate(gameplay, mode),
     performance: {
       wallDurationMs: 12000,
+      combatWallDurationMs: 11800,
       screenshotPauseMs: 0,
       warmupFrames: 0,
       measuredFrames: 32000,
+      hitstopFrozenFrames: 0,
+      hitstopFrozenFrameRatio: 0,
       effectiveFps: 2666.67,
+      combatEffectiveFps: 2711.86,
       rafDtMs: zeroStats,
       frameWorkMs: zeroStats,
       combatRafDtMs: zeroStats,
@@ -230,6 +245,9 @@ function makeSampleRunReport(overrides?: {
       heapPeakMb: 41,
       cdpJsHeapUsedMb: 41,
       cdpJsHeapTotalMb: 64,
+      cdpPostGcStartMb: 38,
+      cdpPostGcEndMb: 39,
+      cdpRetainedDeltaMb: 1,
       cdpHeapTimeline: [
         { frame: 600, tide: 1, usedMb: 40 },
         { frame: 1200, tide: 1, usedMb: 41 },
@@ -260,8 +278,17 @@ function runRealSimThrottleTrial(options: {
   readonly turretId: TurretId;
   readonly policy: 'tactical' | 'dumb';
   readonly cardIds?: readonly string[];
+  readonly tuningIds?: readonly string[];
+  readonly hpRatio?: number;
   readonly totalTicks: number;
-}): { readonly overheatCount: number; readonly redlineTicks: number; readonly totalTicks: number } {
+}): {
+  readonly overheatCount: number;
+  readonly redlineTicks: number;
+  readonly tier0Ticks: number;
+  readonly redlineRatio: number;
+  readonly tier0Ratio: number;
+  readonly totalTicks: number;
+} {
   const bot = createBotPolicyRuntime();
   const controller = bot.createControllerState();
   const def = TURRET_BY_ID[options.turretId];
@@ -276,10 +303,19 @@ function runRealSimThrottleTrial(options: {
   for (let i = 0; i < cardIds.length; i += 1) {
     applyUpgradeCard(sim, cardIds[i]!);
   }
+  const tuningIds = options.tuningIds ?? [];
+  for (let i = 0; i < tuningIds.length; i += 1) {
+    applyFieldTuning(sim, tuningIds[i]!);
+  }
+  if (options.hpRatio !== undefined) {
+    sim.hp = Math.max(1, Math.round(sim.maxHp * options.hpRatio));
+  }
+  const allAppliedIds = [...cardIds, ...tuningIds];
 
   let overheatCount = 0;
   let prevOverheated = false;
   let redlineTicks = 0;
+  let tier0Ticks = 0;
 
   for (let i = 0; i < options.totalTicks; i += 1) {
     // Keep a durable engageable target directly ahead on the highway so firing runs continuously
@@ -347,7 +383,7 @@ function runRealSimThrottleTrial(options: {
         },
       },
       controller,
-      cardIds,
+      allAppliedIds,
     );
 
     const throttleDelta =
@@ -367,9 +403,19 @@ function runRealSimThrottleTrial(options: {
     if (sim.turret.inRedlineZone && !sim.turret.overheated) {
       redlineTicks += 1;
     }
+    if (sim.turret.throttleTier === 0) {
+      tier0Ticks += 1;
+    }
   }
 
-  return { overheatCount, redlineTicks, totalTicks: options.totalTicks };
+  return {
+    overheatCount,
+    redlineTicks,
+    tier0Ticks,
+    redlineRatio: options.totalTicks > 0 ? redlineTicks / options.totalTicks : 0,
+    tier0Ratio: options.totalTicks > 0 ? tier0Ticks / options.totalTicks : 0,
+    totalTicks: options.totalTicks,
+  };
 }
 
 describe('Playtest Harness Regression Suite', () => {
@@ -965,7 +1011,9 @@ describe('Playtest Harness Regression Suite', () => {
     it('computeHeapSummary computes startMb, peakMb, endMb, and slopeMbPer1kFrames accurately', () => {
       const growing = computeHeapSummary([
         { frame: 0, usedMb: 50 },
+        { frame: 500, usedMb: 52.5 },
         { frame: 1000, usedMb: 55 },
+        { frame: 1500, usedMb: 57.5 },
         { frame: 2000, usedMb: 60 },
       ]);
       expect(growing).toEqual({
@@ -979,6 +1027,8 @@ describe('Playtest Harness Regression Suite', () => {
         { frame: 600, usedMb: 42 },
         { frame: 1200, usedMb: 42 },
         { frame: 1800, usedMb: 42 },
+        { frame: 2400, usedMb: 42 },
+        { frame: 3000, usedMb: 42 },
       ]);
       expect(flat).toEqual({
         startMb: 42,
@@ -1048,22 +1098,53 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('waitForPortClosed returns true on closed ports, CDP handshake respects AbortSignal, and vite-qa.config sets COOP/COEP headers', async () => {
-      const closedPort = await findFreePort();
-      await expect(waitForPortClosed(closedPort, 1_000)).resolves.toBe(true);
+    it('waitForPortClosed tracks real listen->close transition, CDP handshake respects AbortSignal, and createViteQaConfig isolates ASHTIDE_QA_PORT', async () => {
+      // [C2-2] Test real bound->closed transition on a port we own (zero ephemeral port TOCTOU, try/finally cleanup)
+      const tempServer = createNetServer();
+      let ownedPort = 0;
+      let tempServerClosed = false;
+      const closeTempServer = async (): Promise<void> => {
+        if (tempServerClosed) return;
+        tempServerClosed = true;
+        await new Promise<void>((resolveClose) => {
+          tempServer.close(() => resolveClose());
+        });
+      };
+      try {
+        await new Promise<void>((resolveListen, rejectListen) => {
+          tempServer.once('error', rejectListen);
+          tempServer.listen(0, '127.0.0.1', () => resolveListen());
+        });
+        const boundAddr = tempServer.address();
+        if (boundAddr === null || typeof boundAddr === 'string') {
+          throw new Error('Failed to bind temporary TCP port');
+        }
+        ownedPort = boundAddr.port;
+        await expect(waitForPortClosed(ownedPort, 80)).resolves.toBe(false);
+        await closeTempServer();
+        await expect(waitForPortClosed(ownedPort, 1_500)).resolves.toBe(true);
+      } finally {
+        await closeTempServer();
+      }
 
       const abortController = new AbortController();
       abortController.abort(new Error('SIGINT test abort'));
 
       await expect(
-        waitForPageTarget(closedPort, 5_000, { signal: abortController.signal }),
+        waitForPageTarget(ownedPort, 5_000, { signal: abortController.signal }),
       ).rejects.toThrow(/SIGINT test abort/);
 
       const client = new CdpClient();
       await expect(
-        client.connect(`ws://127.0.0.1:${closedPort}/devtools/page/fake`, 5_000, abortController.signal),
+        client.connect(`ws://127.0.0.1:${ownedPort}/devtools/page/fake`, 5_000, abortController.signal),
       ).rejects.toThrow(/SIGINT test abort/);
 
+      // [C2-3] Pure factory isolates QA port from ambient PORT env vars
+      expect(createViteQaConfig(undefined).server.port).toBe(16786);
+      expect(createViteQaConfig(undefined).server.strictPort).toBe(true);
+      expect(createViteQaConfig('0').server.port).toBe(0);
+      expect(createViteQaConfig('0').server.strictPort).toBe(false);
+      expect(createViteQaConfig('not-a-port').server.port).toBe(16786);
       expect(viteQaConfig.server.host).toBe('127.0.0.1');
       expect(viteQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
       expect(viteQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
@@ -1483,7 +1564,10 @@ describe('Playtest Harness Regression Suite', () => {
         }
 
         public disconnect(): void {
-          // No-op in test shim
+          const idx = resizeObserverCallbacks.indexOf(this.cb);
+          if (idx >= 0) {
+            resizeObserverCallbacks.splice(idx, 1);
+          }
         }
       }
 
@@ -1675,7 +1759,17 @@ describe('Playtest Harness Regression Suite', () => {
       };
       box.registerGameRaf(gameLoop);
 
+      // [C2-1] Trigger resize and ResizeObserver MID-RUN to verify live canvas rect cache invalidation!
       for (let i = 0; i < 80; i += 1) {
+        if (i === 10) {
+          expect(box.appCanvas.rectReadCount).toBe(1);
+          box.triggerWindowResize();
+        } else if (i === 12) {
+          expect(box.appCanvas.rectReadCount).toBe(2);
+          box.triggerCanvasResizeObserver();
+        } else if (i === 14) {
+          expect(box.appCanvas.rectReadCount).toBe(3);
+        }
         if (!box.pumpOneNativeRaf()) break;
         if (box.notifications.some((n) => n['type'] === 'done')) break;
       }
@@ -1692,10 +1786,10 @@ describe('Playtest Harness Regression Suite', () => {
       // C2-3: booted notification emitted on frame 0
       expect(box.notifications[0]?.['type']).toBe('booted');
 
-      // B1: getBoundingClientRect cached (not called 60 times), invalidated on resize & ResizeObserver
-      expect(box.appCanvas.rectReadCount).toBe(1);
-      box.triggerWindowResize();
+      // B1 & C2-1: getBoundingClientRect cached across 60 frames (only 3 reads: boot + window resize + ResizeObserver)
+      expect(box.appCanvas.rectReadCount).toBe(3);
       box.triggerCanvasResizeObserver();
+      expect(box.appCanvas.rectReadCount).toBe(3);
 
       // C1-1: RMB holdFire pressed for far mawbore target, ZERO LMB mousedown, released on finish
       expect(box.mouseEvents.some((e) => e.type === 'mousedown' && e.button === 0)).toBe(false);
@@ -2148,6 +2242,220 @@ describe('Playtest Harness Regression Suite', () => {
         draftKind: 'rule_card',
       });
     });
+
+    it('[C1-4] peak-horde screenshot waits for >= 18 visible on-road ashers (simY >= 180) instead of empty horizon mist', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        policy: 'dumb',
+        turretId: 'ashrain',
+        maxFrames: 40,
+        warmupFrames: 0,
+        screenshotsEnabled: true,
+      });
+      let frameIdx = 0;
+      const makeCrowdSnapshot = (idx: number): TelemetrySnapshot => {
+        const onRoad = idx >= 15;
+        const ashers = Array.from({ length: 28 }, (_, i) =>
+          makeAsher({
+            id: i + 1,
+            simX: 120 + (i % 7) * 45,
+            simY: onRoad ? 210 + Math.floor(i / 7) * 45 : 85 + (i % 4) * 12,
+          }),
+        );
+        return makeTelemetrySnapshot({
+          tick: idx,
+          tide: 8,
+          phase: 'combat',
+          ashers,
+          horde: {
+            activeCount: 28,
+            reserveCount: 20,
+            horizonPressure: 0.4,
+            swarmLodCount: 0,
+            eliteCount: 2,
+            lastKillClusterTier: null,
+            lastKillClusterCount: 0,
+            lastAggregatedHits: 0,
+            lastAggregatedSpawns: 0,
+          },
+        });
+      };
+      box.setTelemetry(makeCrowdSnapshot(1));
+      const gameLoop = (): void => {
+        frameIdx += 1;
+        box.advanceWallMs(2);
+        box.setTelemetry(makeCrowdSnapshot(frameIdx));
+        box.registerGameRaf(gameLoop);
+      };
+      box.registerGameRaf(gameLoop);
+      for (let i = 0; i < 60; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        const shot = box.notifications.find((n) => n['type'] === 'screenshot');
+        if (shot) {
+          if (shot['key'] === 'peak-horde') break;
+          box.resumeFromScreenshot();
+        }
+      }
+      const peakShot = box.notifications.find(
+        (n) => n['type'] === 'screenshot' && n['key'] === 'peak-horde',
+      );
+      expect(peakShot).toBeDefined();
+      expect(Number(peakShot?.['frame'])).toBeGreaterThanOrEqual(15);
+    });
+
+    it('[C1-5] bossEncounters does NOT falsely stamp a vanished/breached Boss as defeated=true, minHpRatio=0', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        policy: 'dumb',
+        turretId: 'ashrain',
+        maxFrames: 12,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+      let frameIdx = 0;
+      const makeBossSnapshot = (idx: number): TelemetrySnapshot => {
+        const bossStillAlive = idx <= 4;
+        return makeTelemetrySnapshot({
+          tick: idx,
+          tide: 5,
+          phase: 'combat',
+          kills: 50,
+          hp: bossStillAlive ? 126 : 91,
+          maxHp: 126,
+          ashers: bossStillAlive
+            ? [
+                makeAsher({
+                  id: 99,
+                  kind: 'tidebringer-ironspine',
+                  name: '执潮者 · 铁脊',
+                  isBoss: true,
+                  simY: 790,
+                  hp: 224,
+                  maxHp: 560,
+                }),
+              ]
+            : [makeAsher({ id: 100, simY: 400 })],
+          boss: {
+            warningActive: false,
+            barVisible: bossStillAlive,
+            displayName: '执潮者 · 铁脊',
+            formIndex: 2,
+            formLabel: 'II',
+            hpRatio: bossStillAlive ? 0.4 : 0,
+            visualRadius: 44,
+            fullyInFrame: bossStillAlive,
+            scrapCount: 0,
+            deathFxActive: false,
+          },
+        });
+      };
+      box.setTelemetry(makeBossSnapshot(1));
+      const gameLoop = (): void => {
+        frameIdx += 1;
+        box.advanceWallMs(2);
+        box.setTelemetry(makeBossSnapshot(frameIdx));
+        box.registerGameRaf(gameLoop);
+      };
+      box.registerGameRaf(gameLoop);
+      for (let i = 0; i < 20; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const result = box.getResult();
+      expect(result.bossEncounters).toHaveLength(1);
+      expect(result.bossEncounters[0]?.defeated).toBe(false);
+      expect(result.bossEncounters[0]?.minHpRatio).toBeCloseTo(0.4, 2);
+    });
+
+    it('[C3-5] rafDtMs excludes warmup-to-measured boundary interval', () => {
+      const box = createHarnessSandbox({
+        mode: 'stress',
+        policy: 'tactical',
+        turretId: 'ashrain',
+        warmupFrames: 5,
+        maxFrames: 10,
+        screenshotsEnabled: false,
+      });
+      let frameIdx = 0;
+      box.setTelemetry(makeTelemetrySnapshot({ tick: 1, tide: 1, phase: 'combat' }));
+      const gameLoop = (): void => {
+        frameIdx += 1;
+        box.advanceWallMs(2);
+        box.setTelemetry(makeTelemetrySnapshot({ tick: frameIdx, tide: 1, phase: 'combat' }));
+        box.registerGameRaf(gameLoop);
+      };
+      box.registerGameRaf(gameLoop);
+      for (let i = 0; i < 30; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const res = box.getResult();
+      expect(res.measuredFrames).toBe(10);
+      expect(res.rafDtMs).toHaveLength(9);
+    });
+
+    it('[C3-5] combatWallDurationMs strictly excludes intermission, upgrade, and post-defeat settlement wall time', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        policy: 'dumb',
+        turretId: 'ashrain',
+        maxFrames: 25,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+      let frameIdx = 0;
+      const makePhaseSnap = (idx: number): TelemetrySnapshot => {
+        if (idx <= 3 || (idx >= 9 && idx <= 10)) {
+          return makeTelemetrySnapshot({ tick: idx, tide: 1, phase: 'combat' });
+        }
+        if (idx <= 8) {
+          return makeTelemetrySnapshot({ tick: idx, tide: 1, phase: 'intermission' });
+        }
+        if (idx <= 15) {
+          return makeTelemetrySnapshot({ tick: idx, tide: 1, phase: 'upgrade' });
+        }
+        return makeTelemetrySnapshot({
+          tick: idx,
+          tide: 1,
+          phase: 'defeat',
+          meta: {
+            ash: 0,
+            totalAshEarned: 0,
+            selectedTurretId: 'ashrain',
+            unlockedTurretCount: 6,
+            unlockedCardCount: 6,
+            loadStatus: 'ok',
+            armoryOpen: false,
+            lastRunAshEarned: 10,
+            settlementOpen: true,
+            settlementRollMs: 400,
+            settlementRollComplete: idx >= 18,
+          },
+        });
+      };
+      box.setTelemetry(makePhaseSnap(1));
+      const gameLoop = (): void => {
+        frameIdx += 1;
+        // Combat frames take 2ms; non-combat (intermission/upgrade/defeat) take 12ms
+        const isCombatFrame = frameIdx <= 3 || (frameIdx >= 9 && frameIdx <= 10);
+        box.advanceWallMs(isCombatFrame ? 2 : 12);
+        box.setTelemetry(makePhaseSnap(frameIdx));
+        box.registerGameRaf(gameLoop);
+      };
+      box.registerGameRaf(gameLoop);
+      for (let i = 0; i < 30; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const res = box.getResult();
+      expect(res.outcome).toBe('defeat');
+      expect(res.combatFrames).toBe(5);
+      // Total wall time includes 13 non-combat frames (~156ms), while combatWallDurationMs covers
+      // ONLY the 5 combat frames (~10ms), even across the intermission->combat boundary on frame 9.
+      expect(res.wallDurationMs).toBeGreaterThanOrEqual(120);
+      expect(res.combatWallDurationMs).toBeGreaterThan(0);
+      expect(res.combatWallDurationMs).toBeLessThanOrEqual(12);
+    });
   });
 
   describe('10. Deep Bot Policy, Node Type-Stripping, In-Flight Abort & B3 Cleanup', () => {
@@ -2221,10 +2529,17 @@ describe('Playtest Harness Regression Suite', () => {
     });
 
     it('aborts waitForPageTarget and CdpClient.connect in-flight against a stalling local TCP server', async () => {
+      // [C2-2] Trigger AbortController deterministically from inside the TCP connection handler
+      // instead of relying on wall-clock setTimeout(60) + Date.now() bounds.
       const openSockets = new Set<{ destroy(): void }>();
+      let onNextConnect: (() => void) | null = null;
       const stallingServer = createNetServer((socket) => {
         openSockets.add(socket);
-        // Accept TCP socket and intentionally never respond to test in-flight abort
+        const cb = onNextConnect;
+        onNextConnect = null;
+        if (cb) {
+          cb();
+        }
       });
       await new Promise<void>((resolveListen, rejectListen) => {
         stallingServer.once('error', rejectListen);
@@ -2238,21 +2553,27 @@ describe('Playtest Harness Regression Suite', () => {
         }
 
         const ac1 = new AbortController();
-        const t1 = Date.now();
-        setTimeout(() => ac1.abort(new Error('in-flight http abort')), 60);
+        let httpConnected = false;
+        onNextConnect = () => {
+          httpConnected = true;
+          ac1.abort(new Error('in-flight http abort'));
+        };
         await expect(
           waitForPageTarget(addr.port, 10_000, { signal: ac1.signal }),
         ).rejects.toThrow(/in-flight http abort/);
-        expect(Date.now() - t1).toBeLessThan(2_000);
+        expect(httpConnected).toBe(true);
 
         const ac2 = new AbortController();
-        const t2 = Date.now();
-        setTimeout(() => ac2.abort(new Error('in-flight ws abort')), 60);
+        let wsConnected = false;
+        onNextConnect = () => {
+          wsConnected = true;
+          ac2.abort(new Error('in-flight ws abort'));
+        };
         const client = new CdpClient();
         await expect(
           client.connect(`ws://127.0.0.1:${addr.port}/devtools/page/stall`, 10_000, ac2.signal),
         ).rejects.toThrow(/in-flight ws abort/);
-        expect(Date.now() - t2).toBeLessThan(2_000);
+        expect(wsConnected).toBe(true);
       } finally {
         for (const sock of openSockets) {
           sock.destroy();
@@ -2451,6 +2772,435 @@ describe('Playtest Harness Regression Suite', () => {
       });
       expect(stressRun.difficultyGate.evaluated).toBe(false);
       expect(stressRun.difficultyGate.passed).toBe(true);
+    });
+  });
+
+  describe('12. R24 4-Category Audit Regression Tests (C1-1..C1-6, C2-1..C2-5, C3-2..C3-5, C4-1)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[C1-1/C2-5] tactical cinderlob & heavy cannons escape Tier-0 lock-in and maintain Redline without Tier-0 starvation', () => {
+      const ctrl = bot.createControllerState();
+      const upshift = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          hitstopMs: 0,
+          hp: 128,
+          maxHp: 128,
+          hasEngageable: true,
+          ashers: [makeAsher({ simY: 420 })],
+          turret: {
+            heat: 68,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: false,
+          },
+        },
+        ctrl,
+        [],
+      );
+      expect(upshift.action).toBe('up');
+
+      for (const turretId of PLAYTEST_TURRET_IDS) {
+        const trial = runRealSimThrottleTrial({
+          turretId,
+          policy: 'tactical',
+          totalTicks: 1_200,
+        });
+        expect(trial.overheatCount, `${turretId} overheated`).toBe(0);
+        // Physics-calibrated bounds: all 6 turrets hold >= 75% Redline (80.7%-89.4% observed)
+        // and stay <= 62% Tier 0 (respecting mawbore's 56.2% conservation-of-heat floor while catching 70-84% lock-in).
+        expect(trial.redlineRatio, `${turretId} redlineRatio too low`).toBeGreaterThanOrEqual(0.75);
+        expect(trial.tier0Ratio, `${turretId} starved in Tier 0`).toBeLessThanOrEqual(0.62);
+      }
+
+      // [R24 Review Blocking #2] High-fireRate redline-adrenaline (55% HP) + 5x feed-servo + kill-vent
+      // MUST NOT overheat on ashlance or tidereel!
+      for (const turretId of ['ashlance', 'tidereel'] as const) {
+        const boosted = runRealSimThrottleTrial({
+          turretId,
+          policy: 'tactical',
+          cardIds: ['survival-redline-adrenaline', 'chassis-kill-vent'],
+          tuningIds: [
+            'tuning-feed-servo',
+            'tuning-feed-servo',
+            'tuning-feed-servo',
+            'tuning-feed-servo',
+            'tuning-feed-servo',
+          ],
+          hpRatio: 0.55,
+          totalTicks: 1_200,
+        });
+        expect(boosted.overheatCount, `${turretId} overheated under redline-adrenaline + 5x feed-servo`).toBe(0);
+      }
+
+      // [R24 Review Blocking #2] Non-shot heat_flare spike MUST NOT falsely latch inSafeMidReload at Tier 1
+      const flareCtrl = bot.createControllerState();
+      // Tick 100: Boss telegraphing heat_flare at 65% heat (< flare safeCeiling 0.705, stays in Tier 1)
+      const preFlare = bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 100,
+          hitstopMs: 0,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: true,
+          ashers: [makeAsher({ isBoss: true, simY: 320, telegraphKind: 'heat_flare' })],
+          turret: { heat: 65, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: false },
+        },
+        flareCtrl,
+        [],
+      );
+      expect(preFlare.action).toBe('none');
+      // Tick 101: heat_flare lands (+22 heat -> 87%) and telegraph clears; MUST downshift immediately (never inSafeMidReload!)
+      const postFlare = bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 101,
+          hitstopMs: 0,
+          hp: 124,
+          maxHp: 124,
+          hasEngageable: true,
+          ashers: [makeAsher({ isBoss: true, simY: 320, telegraphKind: null })],
+          turret: { heat: 87, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        flareCtrl,
+        [],
+      );
+      expect(postFlare.action).toBe('down');
+    });
+
+    it('[C1-2] tactical skips invulnerable Bosses and prioritizes Veilcaster shieldTether flank anchors (1-based formIndex=1)', () => {
+      const invulnBoss = makeAsher({
+        id: 100,
+        kind: 'tidebringer-ironspine',
+        name: '执潮者 · 铁脊',
+        isBoss: true,
+        simX: 270,
+        simY: 360,
+        invulnerable: true,
+      });
+      const escort = makeAsher({ id: 101, kind: 'ash-dragger', simX: 160, simY: 320 });
+      const skipAim = bot.decideAim('tactical', 'ashrain', [invulnBoss, escort], []);
+      expect(skipAim.aimX).toBe(160);
+      expect(skipAim.aimY).toBe(320);
+
+      // 1-based formIndex === 1 triggers Veilcaster Phase-1 tether anchor fallback
+      const veilcasterP1 = makeAsher({
+        id: 200,
+        kind: 'tidebringer-veilcaster',
+        name: '执潮者 · 灰幕铸潮者',
+        isBoss: true,
+        formIndex: 1,
+        simX: 270,
+        simY: 360,
+        hp: 420,
+        maxHp: 420,
+      });
+      const anchor = makeAsher({
+        id: 201,
+        kind: 'fissure-husk',
+        name: '裂腔母灰',
+        simX: 110,
+        simY: 350,
+        hp: 46,
+        maxHp: 46,
+      });
+      for (const turretId of PLAYTEST_TURRET_IDS) {
+        const aim = bot.decideAim('tactical', turretId, [veilcasterP1, anchor], []);
+        expect(Math.abs(aim.aimX - anchor.simX), `${turretId} should snap to flank tether anchor`).toBeLessThan(40);
+      }
+
+      // Phase 2 (formIndex === 2) WITHOUT explicit summonerBossId/shieldTetherActive must NOT trigger fallback
+      const veilcasterP2 = makeAsher({
+        id: 200,
+        kind: 'tidebringer-veilcaster',
+        name: '执潮者 · 灰幕铸潮者',
+        isBoss: true,
+        formIndex: 2,
+        simX: 270,
+        simY: 360,
+        hp: 250,
+        maxHp: 420,
+      });
+      const farHusk = makeAsher({
+        id: 202,
+        kind: 'fissure-husk',
+        name: '裂腔母灰',
+        simX: 110,
+        simY: 350,
+        hp: 46,
+        maxHp: 46,
+      });
+      const p2Aim = bot.decideAim('tactical', 'ridgebreaker', [veilcasterP2, farHusk], []);
+      expect(p2Aim.aimX).toBe(270);
+
+      // Explicit summonerBossId + shieldTetherActive: true must win over a closer unlinked fissure-husk
+      const closerUnlinkedHusk = makeAsher({
+        id: 2020,
+        kind: 'fissure-husk',
+        name: '裂腔母灰',
+        simX: 210,
+        simY: 500,
+        hp: 46,
+        maxHp: 46,
+      });
+      const explicitAnchor = makeAsher({
+        id: 203,
+        kind: 'fissure-husk',
+        name: '裂腔母灰',
+        simX: 430,
+        simY: 350,
+        summonerBossId: 200,
+      });
+      expect(explicitAnchor.summonerBossId).toBe(200);
+      const explicitAim = bot.decideAim(
+        'tactical',
+        'ridgebreaker',
+        [{ ...veilcasterP2, shieldTetherActive: true }, closerUnlinkedHusk, explicitAnchor],
+        [],
+      );
+      expect(explicitAim.aimX).toBe(430);
+
+      // Phase 2/3 summons also carry summonerBossId === boss.id in tidebringer.ts, but when
+      // shieldTetherActive === false (or absent outside Phase 1), tactical must NOT treat them as tether anchors
+      const p2Summon = makeAsher({
+        id: 204,
+        kind: 'ash-dragger',
+        name: '痂灰蠕者',
+        simX: 430,
+        simY: 340,
+        summonerBossId: 200,
+      });
+      const noTetherExplicitFalseAim = bot.decideAim(
+        'tactical',
+        'ridgebreaker',
+        [{ ...veilcasterP2, shieldTetherActive: false }, p2Summon],
+        [],
+      );
+      expect(noTetherExplicitFalseAim.aimX).toBe(270);
+
+      const p2SummonImplicitNoTetherAim = bot.decideAim(
+        'tactical',
+        'ridgebreaker',
+        [veilcasterP2, p2Summon],
+        [],
+      );
+      expect(p2SummonImplicitNoTetherAim.aimX).toBe(270);
+    });
+
+    it('[C1-3] tactical drafting avoids overheat-only traps and mawbore charge-capacitor trap', () => {
+      const ctx = { hp: 100, maxHp: 130, tide: 5, appliedCardIds: [] as readonly string[] };
+      for (const turretId of PLAYTEST_TURRET_IDS) {
+        const idxBlast = bot.selectUpgradeChoiceIndex(
+          'tactical',
+          turretId,
+          [
+            { id: 'chassis-overheat-blast', name: '熔芯泄爆', kind: 'rule_card' },
+            { id: 'survival-ablative-plates', name: '剥蚀护板', kind: 'rule_card' },
+          ],
+          ctx,
+        );
+        expect(idxBlast, `${turretId} should not pick overheat-blast`).toBe(1);
+
+        const idxPurge = bot.selectUpgradeChoiceIndex(
+          'tactical',
+          turretId,
+          [
+            { id: 'survival-emergency-purge-shield', name: '紧急泄压罩', kind: 'rule_card' },
+            { id: 'tide-armor-salvage-bounty', name: '重甲赏金', kind: 'rule_card' },
+          ],
+          ctx,
+        );
+        expect(idxPurge, `${turretId} should not pick emergency-purge-shield`).toBe(1);
+      }
+
+      const mawboreIdx = bot.selectUpgradeChoiceIndex(
+        'tactical',
+        'mawbore',
+        [
+          { id: 'chassis-charge-capacitor', name: '蓄压重发', kind: 'rule_card' },
+          { id: 'survival-ablative-plates', name: '剥蚀护板', kind: 'rule_card' },
+        ],
+        ctx,
+      );
+      expect(mawboreIdx).toBe(1);
+    });
+
+    it('[C1-6] cinderlob matches canonical 0.75x world speed, keeps >24 cluster search active, and tidereel preserves aim ray angle on wall clamp', () => {
+      const draggerAim = bot.decideAim(
+        'tactical',
+        'cinderlob',
+        [makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 300 })],
+        [],
+      );
+      expect(draggerAim.aimY).toBeCloseTo(315, 1);
+
+      const snaredAim = bot.decideAim(
+        'tactical',
+        'cinderlob',
+        [makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 300 })],
+        ['ballistics-gravity-tether'],
+      );
+      expect(snaredAim.aimY).toBeLessThanOrEqual(311);
+
+      // 30 enemies: 28 isolated far apart, plus 2 tight enemies 100px apart (both within BLAST_RADIUS=70 of midpoint)
+      const crowd: TelemetryAsherSnapshot[] = [];
+      for (let i = 0; i < 28; i += 1) {
+        crowd.push(
+          makeAsher({
+            id: i + 1,
+            kind: 'ash-dragger',
+            simX: 70 + (i % 3) * 180,
+            simY: 100 + Math.floor(i / 3) * 20,
+          }),
+        );
+      }
+      // Two high-threat husk targets near y=640 separated by 100px -> midpoint (250, 658) hits both!
+      crowd.push(makeAsher({ id: 101, kind: 'fissure-husk', simX: 200, simY: 640 }));
+      crowd.push(makeAsher({ id: 102, kind: 'fissure-husk', simX: 300, simY: 640 }));
+      const crowdAim = bot.decideAim('tactical', 'cinderlob', crowd, []);
+      expect(Math.abs(crowdAim.aimX - 250)).toBeLessThanOrEqual(5);
+
+      // tidereel near left road wall: clamped aim must remain colinear with ray from (TURRET_X, TURRET_Y)
+      const wallTarget = makeAsher({ id: 1, simX: 60, simY: 500 });
+      const reelAim = bot.decideAim('tactical', 'tidereel', [wallTarget], []);
+      const targetAngle = Math.atan2(wallTarget.simY - 860, wallTarget.simX - 270);
+      const aimAngle = Math.atan2(reelAim.aimY - 860, reelAim.aimX - 270);
+      expect(Math.abs(aimAngle - targetAngle)).toBeLessThan(0.02);
+    });
+
+    it('[C3-2] computeHeapSummary suppresses garbage slope when < 5 samples or frame span < 2000', () => {
+      const twoPointStress = computeHeapSummary([
+        { frame: 600, usedMb: 24.81 },
+        { frame: 1120, usedMb: 82.87 },
+      ]);
+      expect(twoPointStress.slopeMbPer1kFrames).toBeNull();
+      expect(twoPointStress.peakMb).toBe(82.87);
+
+      const validSeries = computeHeapSummary([
+        { frame: 600, usedMb: 30 },
+        { frame: 1200, usedMb: 31 },
+        { frame: 1800, usedMb: 32 },
+        { frame: 2400, usedMb: 33 },
+        { frame: 3000, usedMb: 34 },
+      ]);
+      expect(validSeries.slopeMbPer1kFrames).toBeCloseTo(1.667, 2);
+    });
+
+    it('[C3-3] stress defaults noHitstop=true while normal defaults false', () => {
+      expect(normalizeRunOptions({ mode: 'stress' }).noHitstop).toBe(true);
+      expect(normalizeRunOptions({ mode: 'stress', noHitstop: false }).noHitstop).toBe(false);
+      expect(normalizeRunOptions({ mode: 'normal' }).noHitstop).toBe(false);
+    });
+
+    it('[C4-1] evaluateDifficultyGate flags dumb T20 victory, dumb 0-damage T1-T9, and low-pressure T1-T10', () => {
+      const makeTimeline = (upToTide: number, losses: Readonly<Record<number, number>> = {}) =>
+        Array.from({ length: upToTide }, (_, idx) => {
+          const tide = idx + 1;
+          const hpLost = losses[tide] ?? 0;
+          return {
+            tide,
+            startTick: idx * 1000 + 1,
+            endTick: (idx + 1) * 1000,
+            hpStart: 148,
+            hpEnd: 148 - hpLost,
+            hpLost,
+            killsInTide: 30,
+            overheatsInTide: 0,
+            peakConcurrent: 20,
+            combatFrames: 900,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, 900, 0, 0] as const,
+          };
+        });
+
+      // Blind spot A: dumb-mawbore winning T20 with -8 HP across T1-T10
+      const dumbMawboreWin = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          turretId: 'mawbore',
+          policy: 'dumb',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 18,
+          maxHp: 154,
+          tideTimeline: makeTimeline(20, { 5: 4, 10: 4 }),
+        },
+      });
+      expect(dumbMawboreWin.difficultyGate.passed).toBe(false);
+      expect(dumbMawboreWin.difficultyGate.alarms.map((a) => a.code)).toContain('dumb_cleared_t20');
+      expect(dumbMawboreWin.difficultyGate.alarms.map((a) => a.code)).toContain(
+        'dumb_low_pressure_t1_t10',
+      );
+
+      // Blind spot B: dumb-ashrain seed=42 taking 0 damage across T1-T9, only -32 on T10
+      const dumbZeroT1T9 = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'dumb',
+          outcome: 'defeat',
+          finalTide: 18,
+          finalHp: 0,
+          maxHp: 132,
+          tideTimeline: makeTimeline(18, { 10: 32 }),
+        },
+      });
+      expect(dumbZeroT1T9.difficultyGate.passed).toBe(false);
+      expect(dumbZeroT1T9.difficultyGate.alarms.map((a) => a.code)).toContain(
+        'dumb_zero_damage_t1_t9',
+      );
+
+      // Cross-policy sanity gate: flags tactical tying/losing to dumb AND >65% Tier-0 starvation
+      const dumbCinder = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { turretId: 'cinderlob', policy: 'dumb', outcome: 'defeat', finalTide: 15 },
+      });
+      const starvedTactical = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'cinderlob',
+          policy: 'tactical',
+          outcome: 'defeat',
+          finalTide: 15,
+          combatFrames: 1000,
+          throttleTierFrames: [810, 120, 50, 20],
+        },
+      });
+      const pairEval = evaluatePolicyPairGate(dumbCinder, starvedTactical);
+      expect(pairEval.passed).toBe(false);
+      expect(pairEval.tacticalTier0Ratio).toBeCloseTo(0.81, 2);
+      expect(pairEval.alarms.map((a) => a.code)).toContain('tactical_underperformed_dumb');
+      expect(pairEval.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      const healthyTactical = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'cinderlob',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          combatFrames: 1000,
+          throttleTierFrames: [280, 520, 150, 50],
+        },
+      });
+      expect(evaluatePolicyPairGate(dumbCinder, healthyTactical).passed).toBe(true);
+    });
+
+    it('[C3-1] readGitMetadata separates gameTreeHash/gameDirty from qaHarnessTreeHash/qaHarnessDirty', () => {
+      const meta = readGitMetadata(getProjectRoot());
+      expect(meta.gitCommit).toMatch(/^[0-9a-f]{7,}$/i);
+      expect(meta.gameTreeHash).toMatch(/^[0-9a-f]{7,}-[0-9a-f]{7,}$/i);
+      expect(meta.qaHarnessTreeHash).toMatch(/^[0-9a-f]{7,}$/i);
+      expect(typeof meta.gameDirty).toBe('boolean');
+      expect(typeof meta.qaHarnessDirty).toBe('boolean');
+      expect(meta.gitDirty).toBe(meta.gameDirty);
     });
   });
 });

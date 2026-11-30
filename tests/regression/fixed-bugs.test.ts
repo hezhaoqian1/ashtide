@@ -18,6 +18,7 @@ import {
 import {
   BOSS_ENGAGE_Y,
   DEFAULT_ASHER_SPEC,
+  DEFENSE_LINE_Y,
   FIXED_DT,
   MAX_AIM_ANGLE,
   MIN_AIM_ANGLE,
@@ -28,6 +29,8 @@ import {
   TOP_ENGAGE_Y,
   applyUpgradeCard,
   beginTide,
+  computeShieldTetherReduction,
+  countLiveShieldTethers,
   createSimState,
   hashSimState,
   isBossCorridorActive,
@@ -1880,5 +1883,122 @@ describe('Guardian 5: meta progression dual-slot failover, corruption repair & c
         expect(maxBurnZones, 'cinderlob should spawn active BurnZones').toBeGreaterThanOrEqual(1);
       }
     }
+  });
+});
+
+// ============================================================================
+// Guardian 6: Tide 10 Veilcaster shieldTether (R23-5) & Boss Wall Melee Siege
+//             (9dc2fc8 / df816c3 / 188fe96 / 6e4f8e1)
+// ============================================================================
+describe('Regression Guardian 6: Veilcaster shieldTether off-screen guard & Boss wall melee siege', () => {
+  it('ignores off-screen flank anchors (y + radius <= TOP_ENGAGE_Y) and drops Veilcaster DR when on-road anchors die', () => {
+    const veilDef = TIDEBRINGER_BY_ID['tidebringer-veilcaster'];
+    const sim = createSimState(20261129, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+      maxHp: 500,
+    });
+
+    const boss = spawnAsherFromSpec(
+      sim,
+      {
+        ...DEFAULT_ASHER_SPEC,
+        id: veilDef.id,
+        name: veilDef.name,
+        archetype: 'armored',
+        maxHp: veilDef.baseHp,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        radius: 44,
+        contactDamage: 25,
+        reward: 100,
+        isBoss: true,
+        kbResist: 1,
+      },
+      270,
+      [],
+      320,
+    );
+    boss.entranceComplete = true;
+    const expectedDr = veilDef.phases[0]!.shieldTether?.bossDamageReduction ?? 0.45;
+    boss.shieldTetherReduction = expectedDr;
+    boss.shieldTetherMaxLinks = veilDef.phases[0]!.shieldTether?.maxLinks ?? 2;
+
+    // Off-screen anchor above TOP_ENGAGE_Y (y + radius <= 74): MUST NOT grant tether DR (R23-5)
+    const offscreenAnchor = spawnAsherFromSpec(
+      sim,
+      { ...DEFAULT_ASHER_SPEC, id: 'fissure-husk', maxHp: 50, radius: 14, speed: 0 },
+      120,
+      [],
+      TOP_ENGAGE_Y - 20,
+    );
+    offscreenAnchor.summonerBossId = boss.id;
+    expect(countLiveShieldTethers(sim, boss)).toBe(0);
+    expect(computeShieldTetherReduction(sim, boss)).toBe(0);
+
+    // Move anchor onto engageable road: tether immediately engages at canonical DR
+    offscreenAnchor.y = 320;
+    expect(countLiveShieldTethers(sim, boss)).toBe(1);
+    expect(computeShieldTetherReduction(sim, boss)).toBeCloseTo(expectedDr, 4);
+
+    // Kill anchor -> tether DR immediately drops back to 0
+    offscreenAnchor.hp = 0;
+    expect(countLiveShieldTethers(sim, boss)).toBe(0);
+    expect(computeShieldTetherReduction(sim, boss)).toBe(0);
+  });
+
+  it('keeps Boss alive at defenseLineY on melee siege cadence instead of self-destructing on first contact', () => {
+    const sim = createSimState(20261129, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID['ashrain']),
+      enableUpgrades: false,
+      tideProvider: createQuietTideProvider(),
+      maxHp: 500,
+    });
+
+    const intervalTicks = 30;
+    const boss = spawnAsherFromSpec(
+      sim,
+      {
+        ...DEFAULT_ASHER_SPEC,
+        id: 'tidebringer-ironspine',
+        name: '执潮者 · 铁脊',
+        archetype: 'armored',
+        maxHp: 600,
+        maxShield: 0,
+        armor: 0,
+        speed: 40,
+        radius: 44,
+        contactDamage: 20,
+        reward: 100,
+        isBoss: true,
+        kbResist: 1,
+      },
+      270,
+      [],
+      DEFENSE_LINE_Y - 1,
+    );
+    boss.entranceComplete = true;
+    boss.meleeAttackIntervalTicks = intervalTicks;
+    boss.meleeAttackCooldownTicks = 0;
+
+    let turretHits = 0;
+    for (let t = 0; t < intervalTicks + 5; t += 1) {
+      const evs = stepSim(sim, { aimX: 270, aimY: 200, holdFire: false });
+      for (let i = 0; i < evs.length; i += 1) {
+        const ev = evs[i]!;
+        if (ev.type === 'turret_hit' && ev.targetId === boss.id) {
+          turretHits += 1;
+        }
+      }
+    }
+
+    const survivingBoss = sim.ashers.find((a) => a.id === boss.id);
+    expect(survivingBoss, 'Boss must persist at defenseLineY on melee siege').toBeDefined();
+    expect(survivingBoss!.hp).toBeGreaterThan(0);
+    expect(survivingBoss!.y).toBe(DEFENSE_LINE_Y);
+    expect(turretHits).toBeGreaterThanOrEqual(2);
+    expect(sim.hp).toBe(500 - turretHits * 20);
   });
 });
