@@ -11,6 +11,9 @@ import {
 /** Heavy impactful hitstop duration on Boss kill (clearly heavier than regular 56ms kill). */
 export const BOSS_KILL_HITSTOP_MS = 115;
 
+/** Grand Climax Tide 20 Tidebringer kill hitstop duration (distinct from standard 115ms Boss kill). */
+export const BOSS_CLIMAX_KILL_HITSTOP_MS = 145;
+
 export const BOSS_DEATH_TOTAL_DURATION_MS = 2600;
 export const BOSS_DEATH_EXPLOSION_STAGE_MS = 920;
 

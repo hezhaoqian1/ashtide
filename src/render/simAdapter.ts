@@ -1,3 +1,5 @@
+import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
+import type { TidebringerDeathTier, TidebringerRuleOverride } from '../data/types';
 import { BOSS_CORRIDOR_HALF_WIDTH, BOSS_WARNING_LEAD_TICKS } from '../sim/constants';
 import { isBossEntering } from '../sim/tide';
 import type {
@@ -171,6 +173,8 @@ export interface RenderAsherSnapshot extends RenderEnemySnapshot {
   readonly telegraphDamageTaken?: number;
   readonly chargeInterruptThresholdRatio?: number;
   readonly chargeInterruptStaggerTicks?: number;
+  readonly activeRuleOverride?: TidebringerRuleOverride | null;
+  readonly deathTier?: TidebringerDeathTier;
 }
 
 export interface SimRenderWorldSnapshot extends RenderWorldSnapshot {
@@ -200,6 +204,15 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
       !phaseTransitionActive &&
       (asher.shieldTetherReduction ?? 0) > 0 &&
       shieldTetherCount > 0;
+    const tbDef =
+      asher.isBoss && asher.tidebringerId !== undefined
+        ? TIDEBRINGER_BY_ID[asher.tidebringerId]
+        : undefined;
+    const activeRuleOverride =
+      tbDef !== undefined && !entranceActive && asher.hp > 0
+        ? (tbDef.phases[asher.formIndex - 1]?.ruleOverride ?? null)
+        : null;
+    const deathTier = tbDef !== undefined ? (tbDef.deathTier ?? 'standard') : undefined;
 
     return {
       id: String(asher.id),
@@ -236,6 +249,8 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
       ...(shieldTetherActive || asher.isBoss
         ? { shieldTetherActive, shieldTetherCount }
         : {}),
+      ...(asher.isBoss ? { activeRuleOverride } : {}),
+      ...(deathTier !== undefined ? { deathTier } : {}),
     };
   });
 

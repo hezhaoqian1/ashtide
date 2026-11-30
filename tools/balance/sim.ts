@@ -2317,6 +2317,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let killVentBudget = mods.killHeatRefundMaxPerSec;
     const tidebringerDef = tidebringerByTide.get(tide.tideNumber);
     let tidebringerSpawned = false;
+    let activeTidebringer: ActiveEnemy | undefined;
 
     const effectiveSpawnYLimit = SPAWN_Y_LIMIT * mods.spawnWidthMult;
 
@@ -2380,7 +2381,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       };
       const pressureInterval =
         p0.pressure !== undefined && 'intervalSec' in p0.pressure
-          ? p0.pressure.intervalSec * (tb.id === 'tidebringer-breachfang' ? 0.35 : 1)
+          ? p0.pressure.intervalSec *
+            (tb.id === 'tidebringer-breachfang' || tb.id === 'tidebringer-ashencrown' ? 0.35 : 1)
           : 0;
       const bossEnemy: ActiveEnemy = {
         id: nextEnemyId++,
@@ -2411,6 +2413,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         stopRange: p0.stopRange,
       };
       enemies.push(bossEnemy);
+      activeTidebringer = bossEnemy;
       if (p0.summon !== undefined && p0.summon.onEnterCount > 0) {
         const escortDef = ashlingById.get(p0.summon.ashlingId);
         if (escortDef !== undefined) {
@@ -2458,7 +2461,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.tbSummonTimer = nextPhase.summon !== undefined ? nextPhase.summon.intervalSec : 0;
       target.tbPressureTimer =
         nextPhase.pressure?.kind === 'ranged_barrage' ||
-        (tb.id === 'tidebringer-breachfang' &&
+        ((tb.id === 'tidebringer-breachfang' || tb.id === 'tidebringer-ashencrown') &&
           (nextPhase.pressure?.kind === 'heat_flare' ||
             nextPhase.pressure?.kind === 'lunge_surge'))
           ? nextPhase.pressure.intervalSec * 0.35
@@ -2533,21 +2536,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
       }
-      // Tidebringer escort_bulwark aura mitigates damage dealt to nearby non-Tidebringer Ashlings
-      if (target.tidebringer === undefined && tidebringerSpawned) {
+      // Tidebringer escort_bulwark aura & swarm_tempo_surge global ruleOverride (non-stacking max DR for non-bosses)
+      if (target.tidebringer === undefined && activeTidebringer !== undefined && activeTidebringer.alive) {
+        const boss = activeTidebringer;
+        const phase = boss.tidebringer?.phases[boss.tbPhaseIdx];
         let bestBulwarkDr = 0;
-        for (let b = 0; b < enemies.length; b++) {
-          const boss = enemies[b];
-          if (boss === undefined || !boss.alive || boss.tidebringer === undefined) {
-            continue;
+        if (phase?.pressure?.kind === 'escort_bulwark') {
+          if (Math.hypot(target.x - boss.x, target.y - boss.y) <= phase.pressure.auraRadius) {
+            bestBulwarkDr = phase.pressure.escortDamageReduction;
           }
-          const phase = boss.tidebringer.phases[boss.tbPhaseIdx];
-          if (phase?.pressure?.kind === 'escort_bulwark') {
-            if (Math.hypot(target.x - boss.x, target.y - boss.y) <= phase.pressure.auraRadius) {
-              if (phase.pressure.escortDamageReduction > bestBulwarkDr) {
-                bestBulwarkDr = phase.pressure.escortDamageReduction;
-              }
-            }
+        }
+        if (phase?.ruleOverride?.kind === 'swarm_tempo_surge') {
+          const rawLawDr = phase.ruleOverride.escortDamageReduction;
+          const safeLawDr = Number.isFinite(rawLawDr) ? clamp(rawLawDr, 0, 0.5) : 0;
+          if (safeLawDr > bestBulwarkDr) {
+            bestBulwarkDr = safeLawDr;
           }
         }
         if (bestBulwarkDr > 0) {
@@ -3040,6 +3043,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
 
       // 2. Enemy movement, Tidebringer phase mechanics & hull attacks
+      const movePhaseRo =
+        activeTidebringer !== undefined && activeTidebringer.alive
+          ? activeTidebringer.tidebringer?.phases[activeTidebringer.tbPhaseIdx]?.ruleOverride
+          : undefined;
+      const tickLawNonBossSpeedMult =
+        movePhaseRo?.kind === 'swarm_tempo_surge' &&
+        Number.isFinite(movePhaseRo.enemySpeedMultiplier)
+          ? clamp(movePhaseRo.enemySpeedMultiplier, 1, 2.5)
+          : 1;
       const enemyCountMove = enemies.length;
       for (let i = 0; i < enemyCountMove; i++) {
         const e = enemies[i];
@@ -3208,7 +3220,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
-        let moveSpeed = getLiveEnemySpeed(e) * mods.enemySpeedMult;
+        const lawNonBossSpeedMult = e.tidebringer === undefined ? tickLawNonBossSpeedMult : 1;
+        let moveSpeed = getLiveEnemySpeed(e) * mods.enemySpeedMult * lawNonBossSpeedMult;
         if (e.snareTimer > 0) {
           // Heavy armor (high knockbackResist) partially resists snare slow by 50% of its knockbackResist
           const snareResist = clamp(e.knockbackResist, 0, 1) * 0.5;
@@ -3459,6 +3472,22 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         telemetry.overdriveActiveTicks += 1;
       }
 
+      // Resolve active Tidebringer global rule override for turret thermal & AI pre-fire lookahead (O(1))
+      let lawCoolMult = 1;
+      let lawHeatPerShotMult = 1;
+      if (activeTidebringer !== undefined && activeTidebringer.alive) {
+        const ro = activeTidebringer.tidebringer?.phases[activeTidebringer.tbPhaseIdx]?.ruleOverride;
+        if (ro?.kind === 'thermal_suppression') {
+          lawCoolMult = Number.isFinite(ro.coolRateMultiplier)
+            ? clamp(ro.coolRateMultiplier, 0.05, 1)
+            : 1;
+        } else if (ro?.kind === 'redline_brinkmanship') {
+          lawHeatPerShotMult = Number.isFinite(ro.heatPerShotMultiplier)
+            ? clamp(ro.heatPerShotMultiplier, 1, 2.5)
+            : 1;
+        }
+      }
+
       // 6. Turret heat & firing
       if (overheatLockTimer > 0) {
         nonFiringNonOverheatSec = 0;
@@ -3471,7 +3500,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       } else {
         heat = Math.max(
           0,
-          heat - turret.stats.coolPerSec * tuningMods.coolRateMult * mods.passiveCoolMult * DT,
+          heat -
+            turret.stats.coolPerSec *
+              tuningMods.coolRateMult *
+              mods.passiveCoolMult *
+              lawCoolMult *
+              DT,
         );
         if (Number.isFinite(mods.killHeatRefundMaxPerSec)) {
           killVentBudget = Math.min(
@@ -3562,6 +3596,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               ((turret.stats.heatPerShot *
                 tuningMods.heatPerShotMult *
                 heatPerShotScale *
+                lawHeatPerShotMult *
                 mods.chargeHeatPerShotMult *
                 mods.overheatHeatPerShotMult) /
                 effectiveHeatMax) *
@@ -3704,10 +3739,38 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               telemetry.splitProjectilesFired += projCount - turret.stats.projectileCount;
             }
 
+            // Re-resolve live Law 3 per shot inside multi-shot ticks so mid-tick Boss death or P2->P3 swap takes effect immediately (O(1))
+            let shotLawHeatPerShotMult = 1;
+            let shotLawRedlineThresholdRatio = 1;
+            let shotLawHotDamageBonus = 0;
+            if (activeTidebringer !== undefined && activeTidebringer.alive) {
+              const shotRo =
+                activeTidebringer.tidebringer?.phases[activeTidebringer.tbPhaseIdx]?.ruleOverride;
+              if (shotRo?.kind === 'redline_brinkmanship') {
+                shotLawHeatPerShotMult = Number.isFinite(shotRo.heatPerShotMultiplier)
+                  ? clamp(shotRo.heatPerShotMultiplier, 1, 2.5)
+                  : 1;
+                shotLawRedlineThresholdRatio = Number.isFinite(shotRo.heatThresholdRatio)
+                  ? clamp(shotRo.heatThresholdRatio, 0, 1)
+                  : 1;
+                shotLawHotDamageBonus = Number.isFinite(shotRo.hotDamageBonusRatio)
+                  ? clamp(shotRo.hotDamageBonusRatio, 0, 1.5)
+                  : 0;
+              }
+            }
+
+            const lawHotDamageMult =
+              shotLawHotDamageBonus > 0 &&
+              overheatLockTimer <= 0 &&
+              effectiveHeatMax > 0 &&
+              heat / effectiveHeatMax >= shotLawRedlineThresholdRatio - 1e-9
+                ? 1 + shotLawHotDamageBonus
+                : 1;
             const baseShotDamageMult =
               tuningMods.damageMult *
               mods.splitDamageMult *
               mods.chargeDamageMult *
+              lawHotDamageMult *
               (1 + activeOverclockDamageBonus);
             let shotDamageMult = baseShotDamageMult;
             let shotArmorShred = baseArmorShred;
@@ -3751,6 +3814,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               turret.stats.heatPerShot *
               tuningMods.heatPerShotMult *
               heatPerShotScale *
+              shotLawHeatPerShotMult *
               mods.chargeHeatPerShotMult *
               mods.overheatHeatPerShotMult;
             const postShotPeakHeat = heat;

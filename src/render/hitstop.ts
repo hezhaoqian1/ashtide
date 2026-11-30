@@ -36,6 +36,7 @@ export class HitstopController {
   private config: HitstopConfig;
   private freezeRemainingMs = 0;
   private activeFreezeElapsedMs = 0;
+  private activeFreezeBaseMaxMs = 0;
   private activePriority = 0;
   private cooldownSinceFreezeEndMs = Number.POSITIVE_INFINITY;
   private budgetRemainingMs = DEFAULT_MAX_FROZEN_MS_PER_SEC;
@@ -96,17 +97,20 @@ export class HitstopController {
     if (!this.config.enabled || scale <= 0) {
       this.freezeRemainingMs = 0;
       this.activeFreezeElapsedMs = 0;
+      this.activeFreezeBaseMaxMs = 0;
       this.activePriority = 0;
       return;
     }
     if (this.freezeRemainingMs > 0) {
+      const bossKillMs = Number.isFinite(this.config.bossKillMs)
+        ? this.config.bossKillMs
+        : this.config.maxMs;
       const activeMaxMs =
-        this.activePriority === 4 && config.maxMs === undefined
-          ? Math.max(
-              this.config.maxMs,
-              Number.isFinite(this.config.bossKillMs) ? this.config.bossKillMs : this.config.maxMs,
-            )
-          : this.config.maxMs;
+        this.activePriority === 4 && config.maxMs === undefined && config.bossKillMs === undefined
+          ? Math.max(this.config.maxMs, bossKillMs, this.activeFreezeBaseMaxMs)
+          : this.activePriority === 4 && config.maxMs === undefined
+            ? Math.max(this.config.maxMs, bossKillMs)
+            : this.config.maxMs;
       const maxAllowedTotalMs = activeMaxMs * scale;
       const maxRemainingMs = Math.max(0, maxAllowedTotalMs - this.activeFreezeElapsedMs);
       if (maxRemainingMs < this.freezeRemainingMs) {
@@ -114,6 +118,7 @@ export class HitstopController {
         if (this.freezeRemainingMs <= 1e-9) {
           this.freezeRemainingMs = 0;
           this.activeFreezeElapsedMs = 0;
+          this.activeFreezeBaseMaxMs = 0;
           this.activePriority = 0;
           this.cooldownSinceFreezeEndMs = 0;
         }
@@ -121,12 +126,8 @@ export class HitstopController {
     }
   }
 
-  private resolveDurationMs(kind: HitstopKind): number {
+  private resolveBaseDurationMs(kind: HitstopKind, durationOverrideMs?: number): number {
     if (!this.config.enabled) {
-      return 0;
-    }
-    const scale = clamp01(this.config.scale);
-    if (scale <= 0) {
       return 0;
     }
     let rawMs: number;
@@ -144,20 +145,34 @@ export class HitstopController {
         rawMs = this.config.killMs;
         break;
       case 'boss_kill':
-        rawMs = this.config.bossKillMs;
+        rawMs =
+          durationOverrideMs !== undefined && Number.isFinite(durationOverrideMs) && durationOverrideMs > 0
+            ? durationOverrideMs
+            : this.config.bossKillMs;
         break;
     }
     const minMs = Math.max(0, Number.isFinite(this.config.minMs) ? this.config.minMs : 0);
     const maxMs = Math.max(minMs, Number.isFinite(this.config.maxMs) ? this.config.maxMs : minMs);
-    const upperCapMs =
+    const bossCapMs =
       kind === 'boss_kill'
-        ? Math.max(maxMs, Number.isFinite(this.config.bossKillMs) ? this.config.bossKillMs : maxMs)
+        ? Math.max(
+            maxMs,
+            Number.isFinite(this.config.bossKillMs) ? this.config.bossKillMs : maxMs,
+            durationOverrideMs !== undefined && Number.isFinite(durationOverrideMs)
+              ? Math.min(200, Math.max(0, durationOverrideMs))
+              : 0,
+          )
         : maxMs;
-    return clamp(rawMs, minMs, upperCapMs) * scale;
+    return clamp(rawMs, minMs, bossCapMs);
   }
 
-  trigger(kind: HitstopKind): boolean {
-    const durationMs = this.resolveDurationMs(kind);
+  trigger(kind: HitstopKind, durationOverrideMs?: number): boolean {
+    const scale = clamp01(this.config.scale);
+    if (scale <= 0) {
+      return false;
+    }
+    const baseMs = this.resolveBaseDurationMs(kind, durationOverrideMs);
+    const durationMs = baseMs * scale;
     if (durationMs <= 0) {
       return false;
     }
@@ -173,6 +188,7 @@ export class HitstopController {
           return false;
         }
         this.freezeRemainingMs = maxRemaining;
+        this.activeFreezeBaseMaxMs = baseMs;
         this.activePriority = rank;
         if (this.budgetRemainingMs !== Number.POSITIVE_INFINITY) {
           this.budgetRemainingMs = Math.max(0, this.budgetRemainingMs - deltaMs);
@@ -189,7 +205,6 @@ export class HitstopController {
     }
 
     if (this.budgetRemainingMs !== Number.POSITIVE_INFINITY && rank < 4) {
-      const scale = clamp01(this.config.scale);
       const capacity = this.getBudgetCapacityMs();
       const reserveMs =
         rank === 1
@@ -202,6 +217,7 @@ export class HitstopController {
 
     this.freezeRemainingMs = durationMs;
     this.activeFreezeElapsedMs = 0;
+    this.activeFreezeBaseMaxMs = baseMs;
     this.activePriority = rank;
     this.cooldownSinceFreezeEndMs = 0;
     if (this.budgetRemainingMs !== Number.POSITIVE_INFINITY) {
@@ -249,6 +265,7 @@ export class HitstopController {
       if (this.freezeRemainingMs <= 1e-9) {
         this.freezeRemainingMs = 0;
         this.activeFreezeElapsedMs = 0;
+        this.activeFreezeBaseMaxMs = 0;
         this.activePriority = 0;
         this.cooldownSinceFreezeEndMs = 0;
       }
@@ -261,6 +278,7 @@ export class HitstopController {
     const effectiveDtMs = dt - this.freezeRemainingMs;
     this.freezeRemainingMs = 0;
     this.activeFreezeElapsedMs = 0;
+    this.activeFreezeBaseMaxMs = 0;
     this.activePriority = 0;
     this.cooldownSinceFreezeEndMs = effectiveDtMs;
     this.refillBudget(effectiveDtMs);
@@ -281,6 +299,7 @@ export class HitstopController {
   reset(): void {
     this.freezeRemainingMs = 0;
     this.activeFreezeElapsedMs = 0;
+    this.activeFreezeBaseMaxMs = 0;
     this.activePriority = 0;
     this.cooldownSinceFreezeEndMs = Number.POSITIVE_INFINITY;
     this.budgetRemainingMs = this.getBudgetCapacityMs();
