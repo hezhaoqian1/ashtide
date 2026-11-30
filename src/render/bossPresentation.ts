@@ -1,6 +1,7 @@
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
 import type { TidebringerId } from '../data/types';
 import { clamp, clamp01, sanitizeDtMs, type AccessibilitySettings } from './config';
+import { getTidebringerFormProfile, getTidebringerVisualBundle } from './tidebringerRegistry';
 
 /** Fixed simulation tick rate (Hz) used to align warning lead ticks with seconds. */
 export const BOSS_SIM_TICK_RATE = 60;
@@ -86,6 +87,7 @@ export const PARTING_Y_FADE_END = 800;
 const TWO_PI = Math.PI * 2;
 const GENERIC_BOSS_TITLE = '执潮者';
 const IRONSPINE_SUBTITLE = '铁脊重甲单位压境 · 清理中路防线';
+const VEILCASTER_SUBTITLE = '织盾链结展开 · 优先转火斩断侧翼护盾随从';
 const GENERIC_BOSS_SUBTITLE = '重甲执潮单位压境 · 清理中路防线';
 const EMPTY_NOTCHES: readonly number[] = [];
 
@@ -306,10 +308,19 @@ const FORM_PROFILES_STEADY: Readonly<Record<BossFormIndex, BossFormVisualProfile
 const ROMAN_PREFIXES: readonly [string, string, string] = ['Ⅰ', 'Ⅱ', 'Ⅲ'];
 const CN_FORM_PREFIXES: readonly [string, string, string] = ['形态一', '形态二', '形态三'];
 
-// Precompute data-driven notch ratios, labels, and phase callouts once at module load (zero hot-path allocations).
+// Precompute data-driven notch ratios, labels, callouts, and form visual profiles once at module load (zero 60Hz allocations).
 const NOTCHES_BY_TIDEBRINGER_ID: Record<string, readonly number[]> = {};
 const FORM_LABELS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
 const PHASE_CALLOUTS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
+const FORM_PROFILES_FLASH_BY_ID: Record<
+  string,
+  Readonly<Record<BossFormIndex, BossFormVisualProfile>>
+> = {};
+const FORM_PROFILES_STEADY_BY_ID: Record<
+  string,
+  Readonly<Record<BossFormIndex, BossFormVisualProfile>>
+> = {};
+const BOSS_NAME_SUFFIXES = [GENERIC_BOSS_TITLE, '铸潮者', '冲潮者'] as const;
 
 for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
   const def = TIDEBRINGER_BY_ID[id];
@@ -335,6 +346,23 @@ for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
     `${CN_FORM_PREFIXES[1]} · ${p1}`,
     `${CN_FORM_PREFIXES[2]} · ${p2}`,
   ];
+
+  if (id === 'tidebringer-ironspine') {
+    FORM_PROFILES_FLASH_BY_ID[id] = FORM_PROFILES_FLASH;
+    FORM_PROFILES_STEADY_BY_ID[id] = FORM_PROFILES_STEADY;
+  } else {
+    const bundle = getTidebringerVisualBundle(def.tideNumber, id);
+    FORM_PROFILES_FLASH_BY_ID[id] = Object.freeze<Record<BossFormIndex, BossFormVisualProfile>>({
+      1: getTidebringerFormProfile(bundle, 1, true, p0),
+      2: getTidebringerFormProfile(bundle, 2, true, p1),
+      3: getTidebringerFormProfile(bundle, 3, true, p2),
+    });
+    FORM_PROFILES_STEADY_BY_ID[id] = Object.freeze<Record<BossFormIndex, BossFormVisualProfile>>({
+      1: getTidebringerFormProfile(bundle, 1, false, p0),
+      2: getTidebringerFormProfile(bundle, 2, false, p1),
+      3: getTidebringerFormProfile(bundle, 3, false, p2),
+    });
+  }
 }
 
 const DEFAULT_TIDEBRINGER_NOTCHES: readonly number[] =
@@ -363,10 +391,14 @@ function isTidebringerId(value: string | undefined): value is TidebringerId {
 }
 
 export function normalizeBossFormIndex(formIndex: number): BossFormIndex {
-  if (!Number.isFinite(formIndex) || formIndex <= 1) {
+  if (!Number.isFinite(formIndex)) {
     return 1;
   }
-  if (formIndex === 2 || Math.trunc(formIndex) === 2) {
+  const t = Math.trunc(formIndex);
+  if (t <= 1) {
+    return 1;
+  }
+  if (t === 2) {
     return 2;
   }
   return 3;
@@ -388,12 +420,15 @@ export function formatBossDisplayName(rawName?: string, tidebringerId?: string):
     const rest = source.slice('执潮者·'.length).trim();
     return rest.length > 0 ? `${GENERIC_BOSS_TITLE} · ${rest}` : GENERIC_BOSS_TITLE;
   }
-  if (source.endsWith(GENERIC_BOSS_TITLE) && source.length > GENERIC_BOSS_TITLE.length) {
-    const epithet = source.slice(0, source.length - GENERIC_BOSS_TITLE.length).trim();
-    if (epithet.length > 0) {
-      return `${GENERIC_BOSS_TITLE} · ${epithet}`;
+  for (let i = 0; i < BOSS_NAME_SUFFIXES.length; i += 1) {
+    const suffix = BOSS_NAME_SUFFIXES[i]!;
+    if (source.endsWith(suffix) && source.length > suffix.length) {
+      const epithet = source.slice(0, source.length - suffix.length).trim();
+      if (epithet.length > 0) {
+        return `${GENERIC_BOSS_TITLE} · ${epithet}`;
+      }
+      return GENERIC_BOSS_TITLE;
     }
-    return GENERIC_BOSS_TITLE;
   }
   return `${GENERIC_BOSS_TITLE} · ${source}`;
 }
@@ -405,15 +440,38 @@ export function formatBossWarningSubtitle(rawName?: string, tidebringerId?: stri
   if (typeof rawName === 'string' && rawName.includes('铁脊')) {
     return IRONSPINE_SUBTITLE;
   }
+  if (tidebringerId === 'tidebringer-veilcaster') {
+    return VEILCASTER_SUBTITLE;
+  }
+  if (typeof rawName === 'string' && rawName.includes('灰幕')) {
+    return VEILCASTER_SUBTITLE;
+  }
+  if (isTidebringerId(tidebringerId)) {
+    const dataSubtitle = TIDEBRINGER_BY_ID[tidebringerId].subtitle.trim();
+    if (dataSubtitle.length > 0) {
+      return dataSubtitle;
+    }
+  }
   return GENERIC_BOSS_SUBTITLE;
 }
 
 export function getBossFormVisualProfile(
   formIndex: BossFormIndex | number,
   flashVisible: boolean,
+  tidebringerId?: string,
 ): BossFormVisualProfile {
   const normalized = normalizeBossFormIndex(formIndex);
-  return flashVisible ? FORM_PROFILES_FLASH[normalized] : FORM_PROFILES_STEADY[normalized];
+  if (tidebringerId === undefined || tidebringerId === 'tidebringer-ironspine') {
+    return flashVisible ? FORM_PROFILES_FLASH[normalized] : FORM_PROFILES_STEADY[normalized];
+  }
+  const precomputed = flashVisible
+    ? FORM_PROFILES_FLASH_BY_ID[tidebringerId]
+    : FORM_PROFILES_STEADY_BY_ID[tidebringerId];
+  if (precomputed !== undefined) {
+    return precomputed[normalized];
+  }
+  const bundle = getTidebringerVisualBundle(5, tidebringerId);
+  return getTidebringerFormProfile(bundle, normalized, flashVisible);
 }
 
 export function getBossPhaseNotches(tidebringerId?: string): readonly number[] {
@@ -639,6 +697,7 @@ export class BossPresentationController {
   private lastCorridorLaneX = DEFAULT_BOSS_CENTER_LANE_X;
 
   private trackedBossId: number | null = null;
+  private walkInCompletedBossId: number | null = null;
   private hadAliveBoss = false;
   private lastBossFormIndex: BossFormIndex = 1;
   private lastBossTidebringerId: string | undefined = undefined;
@@ -748,6 +807,7 @@ export class BossPresentationController {
     this.lastCorridorLaneX = DEFAULT_BOSS_CENTER_LANE_X;
 
     this.trackedBossId = null;
+    this.walkInCompletedBossId = null;
     this.hadAliveBoss = false;
     this.lastBossFormIndex = 1;
     this.lastBossTidebringerId = undefined;
@@ -770,6 +830,7 @@ export class BossPresentationController {
 
     this.warningState.bannerTitle = GENERIC_BOSS_TITLE;
     this.warningState.bannerSubtitle = GENERIC_BOSS_SUBTITLE;
+    this.warningState.chevronPhase = 0;
     this.barState.displayName = GENERIC_BOSS_TITLE;
 
     this.resetWarningOutputs(DEFAULT_BOSS_CENTER_LANE_X);
@@ -789,11 +850,15 @@ export class BossPresentationController {
     fromForm: number,
     toForm: number,
     accessibility?: BossFlashAccessibility,
+    tidebringerId?: string,
   ): BossBarState {
     const normalizedFrom = normalizeBossFormIndex(fromForm);
     const normalizedTo = normalizeBossFormIndex(toForm);
     if (normalizedTo === normalizedFrom) {
       return this.barState;
+    }
+    if (tidebringerId !== undefined) {
+      this.lastBossTidebringerId = tidebringerId;
     }
 
     const flashEnabled = accessibility?.flashEnabled ?? this.lastFlashEnabled;
@@ -883,6 +948,9 @@ export class BossPresentationController {
       this.walkInState.visualRadius = visualRadius;
       this.walkInState.entryProgress = walk.entryProgress;
       this.walkInState.fullyInFrame = walk.fullyInFrame;
+      if (walk.fullyInFrame) {
+        this.walkInCompletedBossId = activeBoss.id;
+      }
     } else {
       this.resetWalkInOutputs();
     }
@@ -890,7 +958,10 @@ export class BossPresentationController {
     // 2. Evaluate Pre-Arrival Warning & Center-Corridor Parting Cue.
     const incomingPending = findIncomingBossPendingSpawn(input.pendingSpawns, safeTideTick);
     const pendingWarning = incomingPending !== null;
-    const walkInWarning = bossAlive && !this.walkInState.fullyInFrame;
+    const walkInWarning =
+      bossAlive &&
+      !this.walkInState.fullyInFrame &&
+      this.walkInCompletedBossId !== activeBoss.id;
     const warningActive = pendingWarning || walkInWarning;
 
     const warning = this.warningState;
@@ -938,6 +1009,7 @@ export class BossPresentationController {
       let warningProgress: number;
       let ticksUntilSpawn: number;
       let walkInTaper: number;
+      let bannerWalkInTaper: number;
       let warningIntensity: number;
       let corridorAlpha: number;
 
@@ -945,6 +1017,7 @@ export class BossPresentationController {
         ticksUntilSpawn = Math.max(1, incomingPending.spawnAtTick - safeTideTick);
         warningProgress = clamp01(1 - ticksUntilSpawn / WARNING_LEAD_TICKS);
         walkInTaper = 1;
+        bannerWalkInTaper = 1;
         warningIntensity = smoothstep01(clamp01(0.25 + warningProgress * 0.95));
         corridorAlpha = clamp(0.35 + 0.55 * smoothstep01(warningProgress), 0, 0.9);
       } else {
@@ -952,16 +1025,18 @@ export class BossPresentationController {
         warningProgress = 1;
         const entryProgress = this.walkInState.entryProgress;
         walkInTaper = entryProgress <= 0.65 ? 1 : clamp01((1 - entryProgress) / 0.35);
+        bannerWalkInTaper = clamp01((0.55 - entryProgress) / 0.4);
         warningIntensity = walkInTaper;
         corridorAlpha = 0.88 * walkInTaper;
       }
 
-      // Banner slide/fade envelope: >= 1.8s full readability across the 2.0s pre-arrival span.
+      // Banner slide/fade envelope: >= 1.8s full readability across the 2.0s pre-arrival span,
+      // tapering smoothly across entryProgress [0.15, 0.55] before Boss descends into mid-screen.
       const fadeInT =
         warningProgress > 0.08
           ? 1
           : clamp01(this.warningElapsedMs / WARNING_BANNER_FADE_IN_MS);
-      const bannerAlpha = easeOutCubic(fadeInT) * walkInTaper;
+      const bannerAlpha = easeOutCubic(fadeInT) * bannerWalkInTaper;
       const bannerSlideOffsetY = -WARNING_BANNER_SLIDE_PX * (1 - easeOutCubic(fadeInT));
 
       // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), or steady 0.55 amber-crimson when flash off.
@@ -1057,7 +1132,7 @@ export class BossPresentationController {
     const bar = this.barState;
     bar.formIndex = toForm;
     bar.formLabel = getBossFormLabel(toForm, tidebringerId);
-    bar.profile = getBossFormVisualProfile(toForm, flashVisible);
+    bar.profile = getBossFormVisualProfile(toForm, flashVisible, tidebringerId);
     bar.justShiftedPhase = true;
     this.syncPhaseOutputs(flashEnabled, flashIntensity);
   }
@@ -1205,7 +1280,7 @@ export class BossPresentationController {
       bar.displayName = this.cachedDisplayName;
       bar.formIndex = formIndex;
       bar.formLabel = getBossFormLabel(formIndex, tbId);
-      bar.profile = getBossFormVisualProfile(formIndex, flashVisible);
+      bar.profile = getBossFormVisualProfile(formIndex, flashVisible, tbId);
       bar.hpRatio = hpRatio;
       bar.hpTrailRatio = clamp(this.hpTrailRatio, hpRatio, 1);
       bar.shieldRatio = shieldRatio;
@@ -1241,7 +1316,11 @@ export class BossPresentationController {
       bar.hpTrailRatio = clamp01(this.hpTrailRatio);
       bar.shieldRatio = 0;
       bar.shieldCurrent = 0;
-      bar.profile = getBossFormVisualProfile(this.lastBossFormIndex, flashVisible);
+      bar.profile = getBossFormVisualProfile(
+        this.lastBossFormIndex,
+        flashVisible,
+        this.lastBossTidebringerId,
+      );
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
       return;
     }
@@ -1266,7 +1345,11 @@ export class BossPresentationController {
         bar.hpTrailRatio = clamp01(this.hpTrailRatio);
         bar.shieldRatio = 0;
         bar.shieldCurrent = 0;
-        bar.profile = getBossFormVisualProfile(this.lastBossFormIndex, flashVisible);
+        bar.profile = getBossFormVisualProfile(
+          this.lastBossFormIndex,
+          flashVisible,
+          this.lastBossTidebringerId,
+        );
         this.syncPhaseOutputs(flashEnabled, flashIntensity);
         return;
       }
@@ -1293,6 +1376,7 @@ export class BossPresentationController {
     this.lastCorridorLaneX = roadCenterX;
 
     this.trackedBossId = null;
+    this.walkInCompletedBossId = null;
     this.hadAliveBoss = false;
     this.lastBossFormIndex = 1;
     this.lastBossTidebringerId = undefined;
@@ -1307,6 +1391,16 @@ export class BossPresentationController {
     this.shatteredNotchRatio = null;
     this.shatteredNotchRemainingMs = 0;
     this.explicitShiftLatch = false;
+
+    this.cachedRawBossName = '';
+    this.cachedTidebringerId = undefined;
+    this.cachedDisplayName = GENERIC_BOSS_TITLE;
+    this.cachedSubtitle = GENERIC_BOSS_SUBTITLE;
+
+    this.warningState.bannerTitle = GENERIC_BOSS_TITLE;
+    this.warningState.bannerSubtitle = GENERIC_BOSS_SUBTITLE;
+    this.warningState.chevronPhase = 0;
+    this.barState.displayName = GENERIC_BOSS_TITLE;
 
     this.resetWarningOutputs(roadCenterX);
     this.resetWalkInOutputs();

@@ -109,7 +109,12 @@ export function countLiveShieldTethers(
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (!a.isBoss && a.hp > 0 && a.summonerBossId === boss.id) {
+    if (
+      !a.isBoss &&
+      a.hp > 0 &&
+      a.summonerBossId === boss.id &&
+      a.y + a.radius > TOP_ENGAGE_Y
+    ) {
       count += 1;
       if (count >= maxLinks) {
         return maxLinks;
@@ -502,11 +507,12 @@ export function transitionTidebringerPhase(
     asher.escortAuraRadius = 0;
     asher.escortDamageReduction = 0;
     asher.pressureCooldownTicks =
-      nextPhase.pressure?.kind === 'heat_flare' ||
-      nextPhase.pressure?.kind === 'lunge_surge' ||
       nextPhase.pressure?.kind === 'ranged_barrage'
-        ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * TICK_RATE))
-        : 0;
+        ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * 0.35 * TICK_RATE))
+        : nextPhase.pressure?.kind === 'heat_flare' ||
+            nextPhase.pressure?.kind === 'lunge_surge'
+          ? Math.max(1, Math.round(nextPhase.pressure.intervalSec * TICK_RATE))
+          : 0;
   }
   helpers.registerAuraEmitter?.(asher);
 
@@ -780,7 +786,7 @@ export function stepTidebringerAbilities(
         asher.kbResist = phase.knockbackResist;
         const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
         asher.pressureCooldownTicks = nextCd;
-        if (nextCd <= 0) {
+        if (nextCd <= 0 && asher.y < state.world.defenseLineY - 2) {
           const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
           asher.telegraphKind = 'lunge_surge';
           asher.telegraphTicksLeft = totalTicks;

@@ -903,20 +903,25 @@ function stripLeadingRomanPrefix(trimmedName: string): string {
 function lookupAbilityPreset(abilityKind: string): AbilityTelegraphPreset {
   switch (abilityKind) {
     case 'lunge_surge':
+    case 'charge_interrupt':
       return ABILITY_PRESET_LUNGE_SURGE;
     case 'heat_flare':
       return ABILITY_PRESET_HEAT_FLARE;
     case 'summon_escort':
+    case 'summon':
       return ABILITY_PRESET_SUMMON_ESCORT;
     case 'shield_overcharge':
+    case 'shield_tether':
       return ABILITY_PRESET_SHIELD_OVERCHARGE;
     case 'ash_barrage':
+    case 'ranged_barrage':
       return ABILITY_PRESET_ASH_BARRAGE;
     case 'gravity_pull':
       return ABILITY_PRESET_GRAVITY_PULL;
     case 'fissure_slam':
       return ABILITY_PRESET_FISSURE_SLAM;
     case 'overclock_nova':
+    case 'rule_override':
       return ABILITY_PRESET_OVERCLOCK_NOVA;
     default:
       break;
@@ -924,19 +929,19 @@ function lookupAbilityPreset(abilityKind: string): AbilityTelegraphPreset {
 
   // Case-insensitive match fallback for future/external event casing.
   if (abilityKind.length > 0) {
-    if (equalsAsciiCI(abilityKind, 'lunge_surge')) {
+    if (equalsAsciiCI(abilityKind, 'lunge_surge') || equalsAsciiCI(abilityKind, 'charge_interrupt')) {
       return ABILITY_PRESET_LUNGE_SURGE;
     }
     if (equalsAsciiCI(abilityKind, 'heat_flare')) {
       return ABILITY_PRESET_HEAT_FLARE;
     }
-    if (equalsAsciiCI(abilityKind, 'summon_escort')) {
+    if (equalsAsciiCI(abilityKind, 'summon_escort') || equalsAsciiCI(abilityKind, 'summon')) {
       return ABILITY_PRESET_SUMMON_ESCORT;
     }
-    if (equalsAsciiCI(abilityKind, 'shield_overcharge')) {
+    if (equalsAsciiCI(abilityKind, 'shield_overcharge') || equalsAsciiCI(abilityKind, 'shield_tether')) {
       return ABILITY_PRESET_SHIELD_OVERCHARGE;
     }
-    if (equalsAsciiCI(abilityKind, 'ash_barrage')) {
+    if (equalsAsciiCI(abilityKind, 'ash_barrage') || equalsAsciiCI(abilityKind, 'ranged_barrage')) {
       return ABILITY_PRESET_ASH_BARRAGE;
     }
     if (equalsAsciiCI(abilityKind, 'gravity_pull')) {
@@ -945,7 +950,7 @@ function lookupAbilityPreset(abilityKind: string): AbilityTelegraphPreset {
     if (equalsAsciiCI(abilityKind, 'fissure_slam')) {
       return ABILITY_PRESET_FISSURE_SLAM;
     }
-    if (equalsAsciiCI(abilityKind, 'overclock_nova')) {
+    if (equalsAsciiCI(abilityKind, 'overclock_nova') || equalsAsciiCI(abilityKind, 'rule_override')) {
       return ABILITY_PRESET_OVERCLOCK_NOVA;
     }
   }
@@ -955,8 +960,8 @@ function lookupAbilityPreset(abilityKind: string): AbilityTelegraphPreset {
 
 /**
  * Resolves the presentation tier (1..4) for a Tidebringer with zero hot-path allocations.
- * Prioritizes explicit semantic ID tokens (`ironspine`, `slag`/`molten`/`furnace`/`cinder`,
- * `abyss`/`brood`/`void`/`rot`/`spine3`, `sovereign`/`final`/`omega`/`ashlord`/`terminus`,
+ * Prioritizes explicit semantic ID tokens (`ironspine`, `veil`/`slag`/`molten`/`furnace`/`cinder`,
+ * `breach`/`abyss`/`brood`/`void`/`rot`/`spine3`, `ashencrown`/`sovereign`/`final`/`omega`/`ashlord`/`terminus`,
  * and tier digits `4`/`3`/`2`), then falls back deterministically by tide number.
  */
 export function resolveTidebringerTier(
@@ -968,18 +973,19 @@ export function resolveTidebringerTier(
     if (tidebringerId === 'tidebringer-ironspine') {
       return 1;
     }
-    if (tidebringerId === 'tidebringer-slagcore') {
+    if (tidebringerId === 'tidebringer-slagcore' || tidebringerId === 'tidebringer-veilcaster') {
       return 2;
     }
-    if (tidebringerId === 'tidebringer-abyssal') {
+    if (tidebringerId === 'tidebringer-abyssal' || tidebringerId === 'tidebringer-breachfang') {
       return 3;
     }
-    if (tidebringerId === 'tidebringer-sovereign') {
+    if (tidebringerId === 'tidebringer-sovereign' || tidebringerId === 'tidebringer-ashencrown') {
       return 4;
     }
 
     // Tier 4 Grand Finale semantic tokens (highest precedence).
     if (
+      includesAsciiCI(tidebringerId, 'ashencrown') ||
       includesAsciiCI(tidebringerId, 'sovereign') ||
       includesAsciiCI(tidebringerId, 'final') ||
       includesAsciiCI(tidebringerId, 'omega') ||
@@ -989,8 +995,9 @@ export function resolveTidebringerTier(
       return 4;
     }
 
-    // Tier 3 Abyssal Broodlord semantic tokens.
+    // Tier 3 Abyssal Broodlord / Breachfang semantic tokens.
     if (
+      includesAsciiCI(tidebringerId, 'breach') ||
       includesAsciiCI(tidebringerId, 'abyss') ||
       includesAsciiCI(tidebringerId, 'brood') ||
       includesAsciiCI(tidebringerId, 'void') ||
@@ -1000,8 +1007,9 @@ export function resolveTidebringerTier(
       return 3;
     }
 
-    // Tier 2 Slagcore Colossus semantic tokens.
+    // Tier 2 Slagcore Colossus / Veilcaster semantic tokens.
     if (
+      includesAsciiCI(tidebringerId, 'veil') ||
       includesAsciiCI(tidebringerId, 'slag') ||
       includesAsciiCI(tidebringerId, 'molten') ||
       includesAsciiCI(tidebringerId, 'furnace') ||
