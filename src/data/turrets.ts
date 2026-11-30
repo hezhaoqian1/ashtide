@@ -15,7 +15,7 @@ const RIDGEBREAKER: TurretDef = {
     pierce: 6,
     spreadDeg: 0,
     heatSpreadDeg: 0,
-    heatPerShot: 18.0,
+    heatPerShot: 17.3,
     coolPerSec: 19.6,
     overheatLockSec: 1.38,
     knockback: 50,
@@ -34,8 +34,8 @@ const RIDGEBREAKER: TurretDef = {
     burnDurationSec: 0,
   },
   hull: {
-    maxHp: 124,
-    tideClearRepair: 22,
+    maxHp: 158,
+    tideClearRepair: 34,
   },
   feel: {
     hitstopMs: 56,
@@ -48,7 +48,7 @@ const RIDGEBREAKER: TurretDef = {
   ],
   weaknesses: [
     '低射速（1.58/s）叠加高单发伤（98），面对横向分散的各类杂兵（蠕者、疾足、母灰与幼体）普遍严重溢出伤害且转火吃力',
-    '单发产热高（18.0/发），无脑连射极易在错位时触发 1.38 秒过热锁死',
+    '单发产热高（17.3/发），无脑连射极易在错位时触发 1.38 秒过热锁死',
     '缺乏横向范围覆盖，面对分散多线快冲时容错极低',
   ],
 };
@@ -61,18 +61,18 @@ const ASHRAIN: TurretDef = {
     '高频倾泻的炽热弹幕；冷管时精准扫射、升温后弹道大幅绽放，奖励在过热红线边缘点控呼吸并用射速碾碎疾冲群。',
   delivery: 'rapid_stream',
   stats: {
-    damage: 16.6,
+    damage: 16.8,
     fireRate: 8.9,
     projectileCount: 1,
     projectileSpeed: 1050,
     pierce: 2,
     spreadDeg: 1.4,
-    heatSpreadDeg: 8.2,
+    heatSpreadDeg: 5.8,
     heatPerShot: 2.66,
     coolPerSec: 20.6,
     overheatLockSec: 1.05,
     knockback: 6,
-    armorShred: 0.24,
+    armorShred: 0.28,
     critChance: 0.12,
     critMultiplier: 1.6,
     range: 860,
@@ -87,8 +87,8 @@ const ASHRAIN: TurretDef = {
     burnDurationSec: 0,
   },
   hull: {
-    maxHp: 126,
-    tideClearRepair: 23,
+    maxHp: 172,
+    tideClearRepair: 36,
   },
   feel: {
     hitstopMs: 32,
@@ -100,8 +100,8 @@ const ASHRAIN: TurretDef = {
     '较高被动散热（20.6/s）与较短过热锁死（1.05s），控热容错更灵活',
   ],
   weaknesses: [
-    '低破甲（24%）且仅 2 层浅贯穿，面对熔甲重灰护甲减伤时输出锐减',
-    '高热扩散剧烈（满热额外 +8.2°），过热边缘难以精准点杀远排烬喉远吐',
+    '低破甲（28%）且仅 2 层浅贯穿，面对熔甲重灰护甲减伤时输出锐减',
+    '高热扩散剧烈（满热额外 +5.8°），过热边缘难以精准点杀远排烬喉远吐',
     '单发击退微弱（6），对高抗击退重型灰者几乎无法阻挡推进',
   ],
 };
@@ -123,7 +123,7 @@ const CINDERLOB: TurretDef = {
     heatSpreadDeg: 3.8,
     heatPerShot: 22.5,
     coolPerSec: 17.2,
-    overheatLockSec: 1.3,
+    overheatLockSec: 1.38,
     knockback: 24,
     armorShred: 0.35,
     critChance: 0.1,
@@ -136,12 +136,12 @@ const CINDERLOB: TurretDef = {
     fuseSec: 0.5,
     blastRadius: 70,
     returnDamageMult: 0,
-    burnDps: 14.0,
+    burnDps: 12.6,
     burnDurationSec: 2.6,
   },
   hull: {
-    maxHp: 128,
-    tideClearRepair: 23,
+    maxHp: 132,
+    tideClearRepair: 27,
   },
   feel: {
     hitstopMs: 48,
@@ -154,8 +154,8 @@ const CINDERLOB: TurretDef = {
   ],
   weaknesses: [
     '0.50 秒固定引信延迟令 124 u/s 掠灰疾足极易冲出 70 单位爆心（位移 62.0 单位），容错高度依赖提前量预判',
-    '射速最慢（0.96/s）且单发产热高（22.5/发）、过热锁死偏长（1.30s），空窗期被贴脸极为致命',
-    '单发空窗与引信延迟下缺乏贴脸自保手段（128 HP），一旦漏怪进入火区盲区极易大失血',
+    '射速最慢（0.96/s）且单发产热高（22.5/发）、过热锁死长达 1.38s，空窗期被贴脸极为致命',
+    '单发空窗与引信延迟下缺乏贴脸自保手段（132 HP），一旦漏怪进入火区盲区极易大失血',
   ],
 };
 
@@ -164,7 +164,7 @@ const MAWBORE: TurretDef = {
   name: '裂口',
   subtitle: '近距霰炮',
   personality:
-    '宽扇面 5 枚重霰弹伴随剧烈距离衰减；远端仅能勉强刮擦，但凡灰者敢压进 270 路距死区便会被满扇齐射与叠加击退瞬间掀翻。',
+    '宽扇面 5 枚重霰弹伴随剧烈距离衰减；远端仅能勉强刮擦，但凡灰者敢压进 280 路距死区便会被满扇齐射与叠加击退瞬间掀翻。',
   delivery: 'breach_scatter',
   stats: {
     damage: 56,
@@ -174,7 +174,7 @@ const MAWBORE: TurretDef = {
     pierce: 3,
     spreadDeg: 19,
     heatSpreadDeg: 4.5,
-    heatPerShot: 16.2,
+    heatPerShot: 15.6,
     coolPerSec: 20.0,
     overheatLockSec: 1.12,
     knockback: 6,
@@ -182,8 +182,8 @@ const MAWBORE: TurretDef = {
     critChance: 0.13,
     critMultiplier: 1.65,
     range: 760,
-    optimalRangeMax: 270,
-    farRangeDamageMult: 0.44,
+    optimalRangeMax: 280,
+    farRangeDamageMult: 0.47,
     pierceDamageRamp: 0,
     pierceArmorShredRamp: 0,
     fuseSec: 0,
@@ -193,21 +193,21 @@ const MAWBORE: TurretDef = {
     burnDurationSec: 0,
   },
   hull: {
-    maxHp: 130,
-    tideClearRepair: 21,
+    maxHp: 160,
+    tideClearRepair: 33,
   },
   feel: {
     hitstopMs: 52,
     recoilTier: 'heavy',
   },
   strengths: [
-    '270 路距内无距离衰减、贴脸（≤133）5 枚重霰弹全额交叠单发高达 280 伤并自带 3 层短距破阵贯穿与叠加击退',
+    '280 路距内无距离衰减、贴脸（≤133）5 枚重霰弹全额交叠单发高达 280 伤并自带 3 层短距破阵贯穿与叠加击退',
     '19° 宽扇面天然横扫掠灰疾足、蠕行前排与裂灰幼体群，不惧多线贴脸突袭',
-    '130 炮体耐久居全炮之首并配 21 潮间修复，支撑敢放怪进近区再开火的胆识打法',
+    '160 高额炮体耐久配 33 潮间修复，支撑敢放怪进近区再开火的胆识打法',
   ],
   weaknesses: [
-    '宽扇面叠加陡峭距离衰减（760 满射程降至 44%），点杀 660 路距站桩烬喉远吐极其吃力',
-    '760 最短射程叠加较高产热（16.2/发）与满热 +4.5° 散射扩张，远距盲目连射会迅速过热哑火',
+    '宽扇面叠加陡峭距离衰减（760 满射程降至 47%），点杀 660 路距站桩烬喉远吐极其吃力',
+    '760 最短射程叠加较高产热（15.6/发）与满热 +4.5° 散射扩张，远距盲目连射会迅速过热哑火',
     '破甲中等（46%）且弹丸高度依赖近距交叠，面对远处熔甲重灰集群时输出锐减',
   ],
 };
@@ -246,8 +246,8 @@ const ASHLANCE: TurretDef = {
     burnDurationSec: 0,
   },
   hull: {
-    maxHp: 124,
-    tideClearRepair: 23,
+    maxHp: 128,
+    tideClearRepair: 26,
   },
   feel: {
     hitstopMs: 42,
@@ -261,7 +261,7 @@ const ASHLANCE: TurretDef = {
   weaknesses: [
     '首目标基础伤偏温和（38.0，后期无法单发点杀落单高倍率蠕者）且初始破甲仅 39%，面对孤立贴脸目标单挑效率远逊重轨炮',
     '连续开火产热明显高于散热（12.0/发 vs 18.4/s）且过热锁死达 1.28 秒，贪枪失控极易被高速掠灰疾足贴脸破防',
-    '124 炮体耐久与极低击退要求保持精准纵列串杀，错失连穿窗口时极易被群殴重创',
+    '128 炮体耐久与极低击退要求保持精准纵列串杀，错失连穿窗口时极易被群殴重创',
   ],
 };
 
@@ -270,10 +270,10 @@ const TIDEREEL: TurretDef = {
   name: '折潮',
   subtitle: '回旋投刃',
   personality:
-    '掷出宽幅旋锯沿目标线 4 层去程削甲，抵达顶点悬停 0.45 秒后沿侧翼弧线折返，以 134% 高伤回程二段斩杀侧翼与后排灰者。',
+    '掷出宽幅旋锯沿目标线 4 层去程削甲，抵达顶点悬停 0.45 秒后沿侧翼弧线折返，以 128% 高伤回程二段斩杀侧翼与后排灰者。',
   delivery: 'returning_blade',
   stats: {
-    damage: 33.5,
+    damage: 32.6,
     fireRate: 1.5,
     projectileCount: 1,
     projectileSpeed: 880,
@@ -294,25 +294,25 @@ const TIDEREEL: TurretDef = {
     pierceArmorShredRamp: 0,
     fuseSec: 0.45,
     blastRadius: 26,
-    returnDamageMult: 1.34,
+    returnDamageMult: 1.28,
     burnDps: 0,
     burnDurationSec: 0,
   },
   hull: {
-    maxHp: 120,
-    tideClearRepair: 22,
+    maxHp: 162,
+    tideClearRepair: 35,
   },
   feel: {
     hitstopMs: 44,
     recoilTier: 'medium',
   },
   strengths: [
-    '去程 100% + 侧弧回程 134% 双段 4 层切割，密集灰潮与慢速重甲常吃满二段重创',
+    '去程 100% + 侧弧回程 128% 双段 4 层切割，密集灰潮与慢速重甲常吃满二段重创',
     '26 单位宽幅刃域覆盖双线通道，顺手清扫邻道侧翼与裂灰幼体群',
     '已掷出的旋刃在过热锁死期间仍会按时折返收割，与杀烬急冷形成绝佳缩锁联动',
   ],
   weaknesses: [
-    '0.45 秒折返延迟导致高速掠灰疾足极易冲离回程弧线，单段去程直伤（33.5）偏温和',
+    '0.45 秒折返延迟导致高速掠灰疾足极易冲离回程弧线，单段去程直伤（32.6）偏温和',
     '900 射程与 11 轻击退面对多线重甲冲线时缺乏硬控推回手段',
     '过热锁死长达 1.40 秒，一旦失手拉爆热量槽便会陷入停火真空',
   ],

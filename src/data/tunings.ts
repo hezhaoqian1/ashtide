@@ -3,56 +3,57 @@ import type { FieldTuningDef } from './types.ts';
 const BARREL_RIFLING: FieldTuningDef = {
   id: 'tuning-barrel-rifling',
   name: '膛线精校',
-  summary: '炮弹基础伤害永久 +0.9%（单局最多叠加 5 层），稳步拉高单发击穿效率。',
+  summary: '炮弹基础伤害永久 +1.1%（单局最多叠加 5 层），稳步拉高单发击穿效率。',
   maxStacks: 5,
   effect: {
     kind: 'barrel_damage',
-    damageBonusRatio: 0.009,
+    damageBonusRatio: 0.011,
   },
 };
 
 const FEED_SERVO: FieldTuningDef = {
   id: 'tuning-feed-servo',
   name: '供弹伺服',
-  summary: '自动开火射速永久 +0.9% 且单发产热降低 0.4%（单局最多叠加 5 层），微调爆发与续航。',
+  summary: '自动开火射速永久 +1.1% 且单发产热降低 0.5%（单局最多叠加 5 层），微调爆发与续航。',
   maxStacks: 5,
   effect: {
     kind: 'fire_cadence',
-    fireRateBonusRatio: 0.009,
-    heatPerShotMultiplier: 0.996,
+    fireRateBonusRatio: 0.011,
+    heatPerShotMultiplier: 0.995,
   },
 };
 
 const COOLING_FINS: FieldTuningDef = {
   id: 'tuning-cooling-fins',
   name: '散热扩容',
-  summary: '散热速率永久 +1.0%，热量上限提高 +1 点（单局最多叠加 5 层）。',
+  summary: '散热速率永久 +1.2%，热量上限提高 +2 点（单局最多叠加 5 层）。',
   maxStacks: 5,
   effect: {
     kind: 'cooling_capacity',
-    coolRateBonusRatio: 0.01,
-    heatCapacityBonus: 1,
+    coolRateBonusRatio: 0.012,
+    heatCapacityBonus: 2,
   },
 };
 
 const HULL_PATCH: FieldTuningDef = {
   id: 'tuning-hull-patch',
   name: '防线抢修',
-  summary: '立刻抢修恢复 15 点炮体耐久（独立应急焊补，不受潮间修复折减；仅在耐久受损时出现）。',
+  summary: '立刻抢修恢复 22 点炮体耐久（独立应急焊补，不受潮间修复折减；仅在耐久受损时出现）。',
   effect: {
     kind: 'hull_repair',
-    instantRepair: 15,
+    instantRepair: 22,
   },
 };
 
 const BULKHEAD_BRACE: FieldTuningDef = {
   id: 'tuning-bulkhead-brace',
   name: '壁垒加固',
-  summary: '炮体基础最大耐久永久 +6（受耐久倍率影响），并同步修复等量实增耐久。',
+  summary: '炮体基础最大耐久永久 +11（受耐久倍率影响，单局最多叠加 5 层），并同步修复等量实增耐久。',
+  maxStacks: 5,
   effect: {
     kind: 'hull_plating',
-    maxHpBonus: 6,
-    instantRepair: 6,
+    maxHpBonus: 11,
+    instantRepair: 11,
   },
 };
 

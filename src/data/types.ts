@@ -334,6 +334,10 @@ export type CardEffect =
       readonly heatRefundOnHit: number;
       /** Recoil stagger delay (sec) added to normal fire cooldown upon taking hull damage. */
       readonly fireStaggerSec: number;
+      /** Internal cooldown (sec) between counter-salvo triggers so swarm bites cannot machine-gun zero-heat snipes. Required (> 0) by validateGameData; optional in TS only for synthetic unit-test fixtures. */
+      readonly counterCooldownSec?: number;
+      /** Optional damage multiplier in (0, 1] applied to each counter shot (default 1.0). */
+      readonly counterDamageMultiplier?: number;
     }
   | {
       readonly kind: 'manual_vent_barrier';
@@ -341,7 +345,7 @@ export type CardEffect =
       readonly minPeakHeat: number;
       /** Cool-down target heat threshold that completes the vent and awards barrier. */
       readonly coolTargetHeat: number;
-      /** Temporary barrier HP gained on completing a disciplined manual vent (capped per tide). */
+      /** Temporary barrier HP gained on completing a disciplined manual vent (persists across tides, wiped on overheat). */
       readonly barrierGrant: number;
       /** Maximum temporary barrier pool allowed at once. */
       readonly maxBarrier: number;
