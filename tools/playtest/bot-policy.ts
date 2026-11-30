@@ -66,6 +66,9 @@ export interface BotPolicyRuntime {
     readonly BOSS_ENGAGE_Y: number;
     readonly MAX_AIM_Y: number;
   };
+  readonly KNOWN_RULE_CARD_IDS: readonly string[];
+  readonly KNOWN_TUNING_IDS: readonly string[];
+  readonly KNOWN_ASHLING_IDS: readonly string[];
   getPolicyVersion(policy: BotPolicyName): string;
   createControllerState(): BotControllerState;
   isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean;
@@ -146,6 +149,47 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
 
   const TIER_HEAT_MULT: readonly [number, number, number, number] = [0.45, 1.0, 1.2, 1.9];
   const TIER_RATE_MULT: readonly [number, number, number, number] = [0.65, 1.0, 1.28, 1.55];
+
+  const KNOWN_RULE_CARD_IDS: readonly string[] = [
+    'ballistics-trifurcate-prism',
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'chassis-overheat-blast',
+    'ballistics-ricochet-edge',
+    'tide-blood-surge',
+    'chassis-cold-bore-chamber',
+    'chassis-charge-capacitor',
+    'chassis-alternating-barrels',
+    'ballistics-shrapnel-deathburst',
+    'ballistics-gravity-tether',
+    'ballistics-sniper-horizon',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-reactive-counterbarrage',
+    'survival-emergency-purge-shield',
+    'tide-armor-salvage-bounty',
+    'tide-narrow-choke',
+    'tide-split-harvest',
+    'tide-glass-bounty',
+  ];
+
+  const KNOWN_TUNING_IDS: readonly string[] = [
+    'tuning-barrel-rifling',
+    'tuning-feed-servo',
+    'tuning-cooling-fins',
+    'tuning-hull-patch',
+    'tuning-bulkhead-brace',
+    'tuning-slag-coating',
+  ];
+
+  const KNOWN_ASHLING_IDS: readonly string[] = [
+    'ash-dragger',
+    'cinder-dart',
+    'slag-carapace',
+    'fissure-husk',
+    'ember-spitter',
+    'ash-mite',
+  ];
 
   function clamp(value: number, min: number, max: number): number {
     if (value < min) {
@@ -1584,6 +1628,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       BOSS_ENGAGE_Y,
       MAX_AIM_Y,
     },
+    KNOWN_RULE_CARD_IDS,
+    KNOWN_TUNING_IDS,
+    KNOWN_ASHLING_IDS,
     getPolicyVersion,
     createControllerState,
     isEngageableAsher,
