@@ -79,6 +79,7 @@ export function turretDefToSimSpec(
     DEFAULT_TURRET_SPEC.projectileSpeed,
   );
   const baseSpreadDeg = sanitizeNonNegativeFinite(def.stats.spreadDeg, 0);
+  const baseHeatSpreadDeg = sanitizeNonNegativeFinite(def.stats.heatSpreadDeg, 0);
   const basePierce = Number.isFinite(def.stats.pierce) ? Math.trunc(def.stats.pierce) : 1;
   const baseCount = Number.isFinite(def.stats.projectileCount)
     ? Math.max(1, Math.trunc(def.stats.projectileCount))
@@ -94,6 +95,25 @@ export function turretDefToSimSpec(
     1,
     sanitizeNonNegativeFinite(def.stats.critMultiplier, DEFAULT_TURRET_SPEC.critMultiplier),
   );
+
+  const knockback = sanitizeNonNegativeFinite(def.stats.knockback, 0);
+  const range = sanitizeNonNegativeFinite(def.stats.range, 0);
+  const optimalRangeMax = sanitizeNonNegativeFinite(def.stats.optimalRangeMax, range);
+  const farRangeDamageMult = Math.min(
+    1,
+    sanitizeNonNegativeFinite(def.stats.farRangeDamageMult, 1),
+  );
+  const pierceDamageRamp = sanitizeNonNegativeFinite(def.stats.pierceDamageRamp, 0);
+  const pierceArmorShredRamp = Math.min(
+    1,
+    sanitizeNonNegativeFinite(def.stats.pierceArmorShredRamp, 0),
+  );
+  const fuseSec = sanitizeNonNegativeFinite(def.stats.fuseSec, 0);
+  const blastRadius = sanitizeNonNegativeFinite(def.stats.blastRadius, 0);
+  const returnDamageMult = sanitizeNonNegativeFinite(def.stats.returnDamageMult, 0);
+  const baseBurnDps = sanitizeNonNegativeFinite(def.stats.burnDps, 0);
+  const burnDurationSec = sanitizeNonNegativeFinite(def.stats.burnDurationSec, 0);
+  const hitstopMs = sanitizeNonNegativeFinite(def.feel.hitstopMs, 40);
 
   return {
     id: def.id,
@@ -112,6 +132,23 @@ export function turretDefToSimSpec(
     coolRate: round2(baseCool * (1 + coolBonus)),
     overheatCoolRate,
     overheatUnlockRatio: unlockRatio,
+    delivery: def.delivery,
+    knockback,
+    heatSpreadRad: (baseHeatSpreadDeg * Math.PI) / 180 / 2,
+    range,
+    optimalRangeMax,
+    farRangeDamageMult,
+    pierceDamageRamp,
+    pierceArmorShredRamp,
+    fuseSec,
+    blastRadius,
+    returnDamageMult,
+    burnDps: baseBurnDps > 0 ? round2(baseBurnDps * (1 + damageBonus)) : 0,
+    burnDurationSec,
+    feel: {
+      hitstopMs,
+      recoilTier: def.feel.recoilTier,
+    },
   };
 }
 
