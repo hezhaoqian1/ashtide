@@ -15,6 +15,7 @@ import {
   HitstopController,
   HordeSpecialFxController,
   KillClusterer,
+  REDLINE_ENTER_FLASH_MS,
   SCRAP_MOLTEN_COLOR,
   THROTTLE_SWITCH_FLASH_MS,
   TOP_HUD_EMERGENCE_SHADOW_BANDS,
@@ -67,6 +68,7 @@ import {
   TURRET_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  computeNetHeatPerSec,
   createSimState,
   createStressSimState,
   isBossCorridorActive,
@@ -108,8 +110,10 @@ const DEFENSE_HP_TRAIL_HOLD_MS = 140;
 const DEFENSE_HP_TRAIL_DECAY_PER_SEC = 1.15;
 // WCAG 2.1 SC 2.3.1: keep all saturated red overheat pulses synchronized below 2.0 Hz (0.0115 rad/ms = 1.83 Hz)
 const OVERHEAT_PULSE_RAD_PER_MS = 0.0115;
-const OVERHEAT_STEAM_INTERVAL_MS = 55;
-const OVERHEAT_STEAM_LIFE_MS = 360;
+const OVERHEAT_STEAM_INTERVAL_MS = 70;
+const OVERHEAT_STEAM_LIFE_MS = 760;
+const OVERHEAT_MISFIRE_CADENCE_MS = 340;
+const OVERHEAT_MISFIRE_TWITCH_MS = 110;
 const MAX_PARTICLES = 220;
 const MAX_IMPACT_RINGS = 24;
 const MAX_BLAST_BANDS = 6;
@@ -370,7 +374,7 @@ interface MuzzleFlash {
   angle: number;
   remainingMs: number;
   totalMs: number;
-  inRedline: boolean;
+  isRedline: boolean;
 }
 
 export interface AsherBarLayout {
@@ -551,6 +555,26 @@ function fillConvexPolyFan(
   }
   g.closePath();
   g.fillPath();
+}
+
+function drawRectTrimFast(
+  g: Phaser.GameObjects.Graphics,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  t: number,
+  color: number,
+  alpha: number,
+): void {
+  g.fillStyle(color, alpha);
+  g.fillRect(rx, ry, rw, t);
+  g.fillRect(rx, ry + rh - t, rw, t);
+  const innerH = rh - t * 2;
+  if (innerH > 0) {
+    g.fillRect(rx, ry + t, t, innerH);
+    g.fillRect(rx + rw - t, ry + t, t, innerH);
+  }
 }
 
 function fillTriangleFan(
@@ -1179,6 +1203,7 @@ export class AshtideScene extends Phaser.Scene {
   private hasShownOnboardingHint = false;
   private a11yToastMs = 0;
   private breachFlashMs = 0;
+  private breachFlashTotalMs = 260;
   private breachFlashCooldownMs = 0;
   private breachFlashPeakScale = 1;
   private defenseHpTrailRatio = 1;
@@ -1204,7 +1229,7 @@ export class AshtideScene extends Phaser.Scene {
     angle: -Math.PI / 2,
     remainingMs: 0,
     totalMs: 55,
-    inRedline: false,
+    isRedline: false,
   };
 
   private hpTrailMap = new Map<number, HpTrailEntry>();
@@ -1249,6 +1274,9 @@ export class AshtideScene extends Phaser.Scene {
     redlineMaxRatio?: number;
     redlineDamageBonus?: number;
     switchFlashElapsedMs?: number;
+    redlineEnterElapsedMs?: number;
+    shakeEnabled?: boolean;
+    shakeIntensity?: number;
   } = {
     heatRatio: 0,
     overheated: false,
@@ -1260,10 +1288,6 @@ export class AshtideScene extends Phaser.Scene {
   private throttleCacheHeat = Number.NaN;
   private throttleCacheHeatDelta = Number.NaN;
   private smoothedHeatDeltaPerSec = 0;
-  private readonly heatDeltaRing = new Float64Array(32);
-  private heatDeltaRingHead = 0;
-  private heatDeltaRingCount = 0;
-  private heatDeltaRingSum = 0;
   private wasActivelyCooling = false;
   private throttleCacheOverheated = false;
   private throttleCacheTier: number | undefined = undefined;
@@ -1273,8 +1297,11 @@ export class AshtideScene extends Phaser.Scene {
   private throttleCacheMaxRatio: number | undefined = undefined;
   private throttleCacheBonus: number | undefined = undefined;
   private throttleCacheSwitchMs = Number.NaN;
+  private throttleCacheRedlineEnterMs = Number.NaN;
   private throttleCacheFlashEnabled = true;
   private throttleCacheFlashIntensity = Number.NaN;
+  private throttleCacheShakeEnabled = true;
+  private throttleCacheShakeIntensity = Number.NaN;
   private readonly hordeKillHitstopScratch = {
     activeAsherCount: 0,
     isBoss: false,
@@ -1290,12 +1317,27 @@ export class AshtideScene extends Phaser.Scene {
     hardness: 0,
   };
   private wasInRedlineZone = false;
-  private wasInDangerZone = false;
+  private redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
+  private overheatMisfireCooldownMs = 0;
+  private overheatMisfireTwitchMs = 0;
   private lastKnownThrottleTier: number | null = null;
   private throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
   private pendingThrottleDelta = 0;
   private wheelDeltaAccum = 0;
   private lastWheelEventMs = -1000;
+  private readonly seenProjectileIds = new Set<number>();
+  private readonly redlineProjectileIds = new Set<number>();
+  private hadRedlineProjectileInFlight = false;
+  private readonly simInputScratch: {
+    aimX: number;
+    aimY: number;
+    holdFire: boolean;
+    throttleDelta?: number;
+  } = {
+    aimX: TURRET_X,
+    aimY: 260,
+    holdFire: false,
+  };
   private readonly horizonHordeScratch = createHorizonHordeScratch();
   private readonly eliteMarkerScratch: MutableEliteMarkerSpec = {
     badgeKind: 'armor_chevron',
@@ -1591,24 +1633,28 @@ export class AshtideScene extends Phaser.Scene {
           const isStressMode = this.stressTargetCount > 0;
           const throttleDelta = this.pendingThrottleDelta;
           this.pendingThrottleDelta = 0;
-          const simInput = isStressMode
-            ? throttleDelta !== 0
-              ? { ...stressAimForTick(this.sim.tick), throttleDelta }
-              : stressAimForTick(this.sim.tick)
-            : {
-                aimX: this.aimX,
-                aimY: this.aimY,
-                holdFire: this.computeHoldFire(),
-                ...(throttleDelta !== 0 ? { throttleDelta } : {}),
-              };
+          const simInput = this.simInputScratch;
           if (isStressMode) {
+            const stressInput = stressAimForTick(this.sim.tick);
+            simInput.aimX = stressInput.aimX;
+            simInput.aimY = stressInput.aimY;
+            simInput.holdFire = stressInput.holdFire ?? true;
             this.aimX = simInput.aimX;
             this.aimY = simInput.aimY;
+          } else {
+            simInput.aimX = this.aimX;
+            simInput.aimY = this.aimY;
+            simInput.holdFire = this.computeHoldFire();
           }
+          simInput.throttleDelta = throttleDelta;
           const heatBeforeTick = this.sim.turret.heat;
           const overheatedBeforeTick = this.sim.turret.overheated;
           const phaseBeforeTick = this.sim.phase;
+          const killRefundBudgetBefore = this.sim.cardMods.killHeatRefundBudget;
+          const simHoldFire = simInput.holdFire;
+          this.hadRedlineProjectileInFlight = this.redlineProjectileIds.size > 0;
           const events = stepSim(this.sim, simInput);
+          this.syncRedlineProjectiles(this.sim.turret.inRedlineZone && !this.sim.turret.overheated);
           if (isStressMode) {
             replenishStressAshers(this.sim, this.stressTargetCount);
           }
@@ -1619,12 +1665,19 @@ export class AshtideScene extends Phaser.Scene {
               break;
             }
           }
+          const killVentMaxPerSec = this.sim.cardMods.killHeatRefundMaxPerSec;
+          const killVentRefunded =
+            hadKillEvent &&
+            (killVentMaxPerSec > 0
+              ? killRefundBudgetBefore > this.sim.cardMods.killHeatRefundBudget + 1e-6
+              : this.sim.killHeatRefund > 0 && heatBeforeTick > 0);
           this.recordSimHeatStep(
             heatBeforeTick,
             overheatedBeforeTick,
             phaseBeforeTick,
             hadKillEvent,
-            simInput.holdFire !== false,
+            simHoldFire,
+            killVentRefunded,
           );
           this.ensureAsherByIdIndex();
           this.seedHpTrails();
@@ -1652,6 +1705,12 @@ export class AshtideScene extends Phaser.Scene {
             this.lastBossDeathFeedback = null;
             this.bossInputScratch.pendingSpawns = [];
             this.bossInputScratch.activeBoss = null;
+            this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
+            this.overheatMisfireCooldownMs = 0;
+            this.overheatMisfireTwitchMs = 0;
+            this.seenProjectileIds.clear();
+            this.redlineProjectileIds.clear();
+            this.hadRedlineProjectileInFlight = false;
             this.sweepCalloutTimerMs = 0;
             this.sweepCalloutLabel.setVisible(false);
             this.renderInterp.snap(this.sim);
@@ -1755,6 +1814,12 @@ export class AshtideScene extends Phaser.Scene {
     this.sweepCalloutTimerMs = 0;
     this.sweepCalloutLabel.setVisible(false);
     this.hideBossHudLabels();
+    this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
+    this.overheatMisfireCooldownMs = 0;
+    this.overheatMisfireTwitchMs = 0;
+    this.seenProjectileIds.clear();
+    this.redlineProjectileIds.clear();
+    this.hadRedlineProjectileInFlight = false;
     this.onboardingHintLabel.setVisible(false);
     this.hoveredUpgradeIndex = this.hitTestUpgradeCard(this.aimX, this.aimY);
     this.prevPhase = 'upgrade';
@@ -2305,8 +2370,15 @@ export class AshtideScene extends Phaser.Scene {
         this.suppressLeftFireUntilRelease = false;
         this.pointerDownLeft = true;
         this.leftClickBuffered = true;
-        if (this.sim?.phase === 'combat' && this.sim.turret.overheated) {
-          this.soundEngine.playOverheatLockedClick();
+        if (
+          this.sim?.phase === 'combat' &&
+          this.sim.turret.overheated &&
+          this.overheatMisfireCooldownMs <= 0
+        ) {
+          this.soundEngine.playOverheatMisfireClick();
+          this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;
+          this.overheatMisfireTwitchMs = OVERHEAT_MISFIRE_TWITCH_MS;
+          this.emitOverheatMisfirePuff();
         }
       }
 
@@ -2504,7 +2576,13 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingFrameShakeSuppressed = false;
       this.pendingFrameShakeFromBossDeath = false;
       this.wasInRedlineZone = false;
-      this.wasInDangerZone = false;
+      this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
+      this.overheatMisfireCooldownMs = 0;
+      this.overheatMisfireTwitchMs = 0;
+      this.seenProjectileIds.clear();
+      this.redlineProjectileIds.clear();
+      this.hadRedlineProjectileInFlight = false;
+      this.breachFlashTotalMs = 260;
       this.resetHeatTrendTracker();
       this.lastKnownThrottleTier = null;
       this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
@@ -2565,6 +2643,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hitFlashController.reset();
     this.cameraShake.reset();
     this.breachFlashMs = 0;
+    this.breachFlashTotalMs = 260;
     this.breachFlashCooldownMs = 0;
     this.breachFlashPeakScale = 1;
     this.defenseHpTrailRatio =
@@ -2578,7 +2657,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hoveredUpgradeIndex = -1;
     this.resetHudThrottleCache();
     this.muzzleFlash.remainingMs = 0;
-    this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.isRedline = false;
     this.hpTrailMap.clear();
     this.ensureAsherByIdIndex();
     this.particleCursor = 0;
@@ -2593,7 +2672,12 @@ export class AshtideScene extends Phaser.Scene {
     this.hordeSpecialFx.reset();
     this.lastBossDeathFeedback = null;
     this.wasInRedlineZone = false;
-    this.wasInDangerZone = false;
+    this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
+    this.overheatMisfireCooldownMs = 0;
+    this.overheatMisfireTwitchMs = 0;
+    this.seenProjectileIds.clear();
+    this.redlineProjectileIds.clear();
+    this.hadRedlineProjectileInFlight = false;
     this.resetHeatTrendTracker();
     this.lastKnownThrottleTier = null;
     this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
@@ -2922,6 +3006,48 @@ export class AshtideScene extends Phaser.Scene {
     p.kind = kind;
   }
 
+  private syncRedlineProjectiles(redlineBoostNow: boolean): void {
+    const projs = this.sim.projectiles;
+    if (projs.length === 0) {
+      if (this.seenProjectileIds.size > 0) {
+        this.seenProjectileIds.clear();
+      }
+      if (this.redlineProjectileIds.size > 0) {
+        this.redlineProjectileIds.clear();
+      }
+      return;
+    }
+    let hasLiveRedline = false;
+    for (let i = 0; i < projs.length; i += 1) {
+      const id = projs[i]!.id;
+      if (!this.seenProjectileIds.has(id)) {
+        this.seenProjectileIds.add(id);
+        if (redlineBoostNow) {
+          this.redlineProjectileIds.add(id);
+        }
+      }
+      if (this.redlineProjectileIds.has(id)) {
+        hasLiveRedline = true;
+      }
+    }
+    if (!hasLiveRedline && this.redlineProjectileIds.size > 0) {
+      this.redlineProjectileIds.clear();
+    }
+    if (this.seenProjectileIds.size > projs.length * 2 + 16) {
+      this.aliveIdScratch.clear();
+      for (let i = 0; i < projs.length; i += 1) {
+        this.aliveIdScratch.add(projs[i]!.id);
+      }
+      for (const id of this.seenProjectileIds) {
+        if (!this.aliveIdScratch.has(id)) {
+          this.seenProjectileIds.delete(id);
+          this.redlineProjectileIds.delete(id);
+        }
+      }
+      this.aliveIdScratch.clear();
+    }
+  }
+
   private emitOverheatSteam(): void {
     const turret = this.sim.turret;
     const angle = this.renderInterp.getTurretAngle(turret.aimAngle, this.currentRenderAlpha);
@@ -2930,17 +3056,89 @@ export class AshtideScene extends Phaser.Scene {
     const perpX = -sin;
     const perpY = cos;
 
-    for (let s = 0; s < 2; s += 1) {
-      const side = s === 0 ? -1 : 1;
-      const along = TURRET_MUZZLE_LENGTH * (0.42 + this.nextVisualRand() * 0.45);
-      const sx = turret.x + cos * along + perpX * side * 9;
-      const sy = turret.y + sin * along + perpY * side * 9;
-      const outSpeed = 28 + this.nextVisualRand() * 30;
-      const vx = perpX * side * outSpeed + (this.nextVisualRand() - 0.5) * 18;
-      const vy = perpY * side * (outSpeed * 0.55) - (56 + this.nextVisualRand() * 44);
-      const size = 5.5 + this.nextVisualRand() * 3;
-      const color = s === 0 ? 0xe2e8f0 : 0xcbd5e1;
+    // Sustained pressurized venting steam from twin side vents + jammed muzzle
+    for (let s = 0; s < 3; s += 1) {
+      const side = s === 0 ? -1 : s === 1 ? 1 : 0;
+      const along =
+        side === 0
+          ? TURRET_MUZZLE_LENGTH * 0.85
+          : TURRET_MUZZLE_LENGTH * (0.38 + this.nextVisualRand() * 0.45);
+      const sx = turret.x + cos * along + perpX * side * 10;
+      const sy = turret.y + sin * along + perpY * side * 10;
+      const outSpeed = side === 0 ? 18 + this.nextVisualRand() * 24 : 34 + this.nextVisualRand() * 38;
+      const vx =
+        side === 0
+          ? cos * outSpeed + (this.nextVisualRand() - 0.5) * 24
+          : perpX * side * outSpeed + (this.nextVisualRand() - 0.5) * 20;
+      const vy =
+        side === 0
+          ? sin * outSpeed - (48 + this.nextVisualRand() * 34)
+          : perpY * side * (outSpeed * 0.55) - (62 + this.nextVisualRand() * 48);
+      const size = 6.5 + this.nextVisualRand() * 4;
+      const color = s === 0 ? 0xf1f5f9 : s === 1 ? 0xe2e8f0 : 0xcbd5e1;
       this.spawnParticle(sx, sy, vx, vy, size, color, OVERHEAT_STEAM_LIFE_MS, 'steam');
+    }
+  }
+
+  private emitOverheatSteamBurst(): void {
+    const turret = this.sim.turret;
+    const angle = this.renderInterp.getTurretAngle(turret.aimAngle, this.currentRenderAlpha);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const perpX = -sin;
+    const perpY = cos;
+
+    // Dramatic pressurized steam plume on overheat lockout (22 billowing puffs across side vents & barrel)
+    for (let i = 0; i < 22; i += 1) {
+      const side = i < 9 ? -1 : i < 18 ? 1 : 0;
+      const along =
+        side === 0
+          ? TURRET_MUZZLE_LENGTH * (0.72 + this.nextVisualRand() * 0.25)
+          : TURRET_MUZZLE_LENGTH * (0.28 + this.nextVisualRand() * 0.56);
+      const sx = turret.x + cos * along + perpX * side * (9 + this.nextVisualRand() * 5);
+      const sy = turret.y + sin * along + perpY * side * (9 + this.nextVisualRand() * 5);
+      const burstSpeed =
+        side === 0 ? 52 + this.nextVisualRand() * 68 : 68 + this.nextVisualRand() * 92;
+      const vx =
+        side === 0
+          ? cos * burstSpeed + (this.nextVisualRand() - 0.5) * 46
+          : perpX * side * burstSpeed + cos * (this.nextVisualRand() - 0.3) * 32;
+      const vy =
+        side === 0
+          ? sin * burstSpeed - (55 + this.nextVisualRand() * 55)
+          : perpY * side * (burstSpeed * 0.5) - (70 + this.nextVisualRand() * 75);
+      const size = 7.5 + this.nextVisualRand() * 7;
+      const color = i % 3 === 0 ? 0xf8fafc : i % 3 === 1 ? 0xe2e8f0 : 0xcbd5e1;
+      const lifeMs = 680 + this.nextVisualRand() * 240;
+      this.spawnParticle(sx, sy, vx, vy, size, color, lifeMs, 'steam');
+    }
+  }
+
+  private emitOverheatMisfirePuff(): void {
+    const turret = this.sim.turret;
+    const angle = this.renderInterp.getTurretAngle(turret.aimAngle, this.currentRenderAlpha);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const perpX = -sin;
+    const perpY = cos;
+    const mx = turret.x + cos * (TURRET_MUZZLE_LENGTH - 3);
+    const my = turret.y + sin * (TURRET_MUZZLE_LENGTH - 3);
+
+    // Dry dark-soot sputter puffs from jammed muzzle (zero bright flash)
+    for (let i = 0; i < 2; i += 1) {
+      const side = i === 0 ? -1 : 1;
+      const vx = cos * (24 + this.nextVisualRand() * 20) + perpX * side * 26;
+      const vy = sin * (24 + this.nextVisualRand() * 20) + perpY * side * 20 - 34;
+      this.spawnParticle(
+        mx + perpX * side * 3,
+        my + perpY * side * 3,
+        vx,
+        vy,
+        5 + this.nextVisualRand() * 2.5,
+        i === 0 ? 0xa1aebf : 0x94a3b8,
+        320 + this.nextVisualRand() * 110,
+        'steam',
+      );
     }
   }
 
@@ -2950,36 +3148,56 @@ export class AshtideScene extends Phaser.Scene {
     angle: number,
     isCrit: boolean,
     flashVisible: boolean,
+    isRedline = false,
   ): void {
-    const count = isCrit ? 10 : 6;
+    const count = isRedline ? (isCrit ? 14 : 10) : isCrit ? 10 : 6;
+    const speedScale = isRedline ? 1.32 : 1;
+    const sparkSize = isRedline ? (isCrit ? 5.8 : 4.4) : isCrit ? 4.2 : 2.8;
     const baseBack = angle + Math.PI;
     for (let i = 0; i < count; i += 1) {
-      const spread = (this.nextVisualRand() - 0.5) * 1.9;
-      const speed = (isCrit ? 170 : 120) + this.nextVisualRand() * (isCrit ? 190 : 130);
+      const spread = (this.nextVisualRand() - 0.5) * (isRedline ? 2.2 : 1.9);
+      const speed =
+        ((isCrit ? 170 : 120) + this.nextVisualRand() * (isCrit ? 190 : 130)) * speedScale;
       const dir = baseBack + spread;
-      const color = isCrit
-        ? i % 2 === 0
-          ? flashVisible
-            ? 0xffdf5a
-            : 0xd99226
-          : flashVisible
-            ? 0xffffff
-            : 0xe89b3c
-        : i % 2 === 0
-          ? flashVisible
-            ? 0xffb347
-            : 0xc98a3a
-          : flashVisible
-            ? 0xffe9b0
-            : 0xd99226;
+      let color: number;
+      if (isRedline) {
+        color =
+          i % 3 === 0
+            ? flashVisible
+              ? 0xff4d1f
+              : 0xe65c28
+            : i % 3 === 1
+              ? flashVisible
+                ? 0xfde047
+                : 0xd99226
+              : flashVisible
+                ? 0xfff3b0
+                : 0xe89b3c;
+      } else {
+        color = isCrit
+          ? i % 2 === 0
+            ? flashVisible
+              ? 0xffdf5a
+              : 0xd99226
+            : flashVisible
+              ? 0xffffff
+              : 0xe89b3c
+          : i % 2 === 0
+            ? flashVisible
+              ? 0xffb347
+              : 0xc98a3a
+            : flashVisible
+              ? 0xffe9b0
+              : 0xd99226;
+      }
       this.spawnParticle(
         x,
         y,
         Math.cos(dir) * speed,
         Math.sin(dir) * speed,
-        isCrit ? 4.2 : 2.8,
+        sparkSize,
         color,
-        140 + this.nextVisualRand() * 140,
+        (isRedline ? 175 : 140) + this.nextVisualRand() * 145,
         'spark',
       );
     }
@@ -3096,12 +3314,13 @@ export class AshtideScene extends Phaser.Scene {
           this.muzzleFlash.angle = ev.angle;
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
-          this.muzzleFlash.inRedline =
+          this.muzzleFlash.isRedline =
             typeof ev.inRedline === 'boolean'
               ? ev.inRedline
               : !turret.overheated &&
-                ev.heatRatio >= turret.redlineMinRatio &&
-                ev.heatRatio <= turret.redlineMaxRatio;
+                (turret.inRedlineZone ||
+                  (ev.heatRatio >= turret.redlineMinRatio &&
+                    ev.heatRatio <= turret.redlineMaxRatio));
           // Regular gunfire relies on physical barrel recoil — zero camera shake
           break;
         }
@@ -3170,8 +3389,22 @@ export class AshtideScene extends Phaser.Scene {
           this.hitBatchView.push(hitSlot);
 
           // Hard-cap total hit-spark emissions per tick (even on 25-crit AoE blasts) so particle pool never floods
+          const isRedlineHit =
+            (this.sim.turret.inRedlineZone && !this.sim.turret.overheated) ||
+            this.hadRedlineProjectileInFlight;
           if (sparkBurstsThisTick < 7) {
-            this.emitHitSparks(ev.x, ev.y, ev.angle, ev.isCrit, flashVisible);
+            this.emitHitSparks(ev.x, ev.y, ev.angle, ev.isCrit, flashVisible, isRedlineHit);
+            if (isRedlineHit && sparkBurstsThisTick < 5) {
+              this.spawnImpactRing(
+                ev.x,
+                ev.y,
+                4,
+                ev.isCrit ? 26 : 19,
+                0xff6b2b,
+                150,
+                0.72,
+              );
+            }
             sparkBurstsThisTick += 1;
           }
           if (ev.isCrit && !killedAsher?.isBoss) {
@@ -3239,7 +3472,9 @@ export class AshtideScene extends Phaser.Scene {
           if (ev.entered) {
             this.considerShake('overheat', this.sim.turret.aimAngle + Math.PI);
             this.overheatSteamTimerMs = 0;
-            this.emitOverheatSteam();
+            this.overheatMisfireCooldownMs = 240;
+            this.overheatMisfireTwitchMs = 0;
+            this.emitOverheatSteamBurst();
           }
           break;
         }
@@ -3288,9 +3523,11 @@ export class AshtideScene extends Phaser.Scene {
           if (this.breachFlashCooldownMs <= 0) {
             if (isRangedAttacker) {
               this.breachFlashMs = 190;
+              this.breachFlashTotalMs = 190;
               this.breachFlashPeakScale = 0.42;
             } else {
               this.breachFlashMs = 260;
+              this.breachFlashTotalMs = 260;
               this.breachFlashPeakScale = 1;
             }
             this.breachFlashCooldownMs = 550;
@@ -3809,6 +4046,18 @@ export class AshtideScene extends Phaser.Scene {
         this.throttleSwitchFlashMs + rawDtMs,
       );
     }
+    if (this.redlineEnterFlashMs < REDLINE_ENTER_FLASH_MS) {
+      this.redlineEnterFlashMs = Math.min(
+        REDLINE_ENTER_FLASH_MS,
+        this.redlineEnterFlashMs + rawDtMs,
+      );
+    }
+    if (this.overheatMisfireCooldownMs > 0) {
+      this.overheatMisfireCooldownMs = Math.max(0, this.overheatMisfireCooldownMs - rawDtMs);
+    }
+    if (this.overheatMisfireTwitchMs > 0) {
+      this.overheatMisfireTwitchMs = Math.max(0, this.overheatMisfireTwitchMs - rawDtMs);
+    }
     if (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission') {
       this.resetHeatTrendTracker();
     }
@@ -3829,17 +4078,36 @@ export class AshtideScene extends Phaser.Scene {
       redlineState.inRedlineZone &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
+      this.redlineEnterFlashMs = 0;
+      this.throttleCacheRedlineEnterMs = Number.NaN;
       this.soundEngine.playRedlineEnter();
     }
     this.wasInRedlineZone = redlineState.inRedlineZone;
+    // Continuous urgency-scaled warning pulses (>90% heat -> faster cadence & sharper rising pitch)
     if (
-      !this.wasInDangerZone &&
       redlineState.inDangerZone &&
+      !this.sim.turret.overheated &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
-      this.soundEngine.playRedlineWarnPulse();
+      this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
     }
-    this.wasInDangerZone = redlineState.inDangerZone;
+
+    // Overheat lockout "哑火" (misfire) feedback when player attempts to fire while jammed
+    if (this.sim.turret.overheated && this.sim.phase === 'combat') {
+      const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
+      const manualPause =
+        this.pointerDownRight || ((this.spaceKey?.isDown ?? false) && !leftHeld);
+      const attemptingFire = !manualPause && (leftHeld || this.computeHoldFire());
+      if (attemptingFire && this.overheatMisfireCooldownMs <= 0) {
+        this.soundEngine.playOverheatMisfireClick();
+        this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;
+        this.overheatMisfireTwitchMs = OVERHEAT_MISFIRE_TWITCH_MS;
+        this.emitOverheatMisfirePuff();
+      }
+    } else {
+      this.overheatMisfireCooldownMs = 0;
+      this.overheatMisfireTwitchMs = 0;
+    }
 
     // Synchronized "停 → 亮 → 数字" handoff: pending reveal counts down during hitstop freeze,
     // while hit-flash decay pauses during freeze so short 32-36ms armored flashes stay intact.
@@ -4665,7 +4933,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx)
     if (this.breachFlashMs > 0) {
-      const breachRatio = clamp(this.breachFlashMs / 260, 0, 1);
+      const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
       // Normalize defense-line strip onset to 190ms so Flash-OFF ranged spitter onset stays >= 3.22:1 vs #25282f
       const stripRatio = clamp(this.breachFlashMs / 190, 0, 1);
       if (flashVisible) {
@@ -4800,6 +5068,8 @@ export class AshtideScene extends Phaser.Scene {
     this.lastFrameEliteCount = eliteCount;
 
     // Draw projectiles at interpolated positions (zero-earcut, zero-batchLine triangle quads)
+    const projRedlineState = this.sampleThrottleRedlineState();
+    this.syncRedlineProjectiles(projRedlineState.projectileRedlineBoost);
     for (let i = 0; i < this.sim.projectiles.length; i += 1) {
       const p = this.sim.projectiles[i]!;
       const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
@@ -4809,44 +5079,49 @@ export class AshtideScene extends Phaser.Scene {
       const nx = p.vx / speed;
       const ny = p.vy / speed;
       const isBounced = p.bouncedCount > 0;
-      const isRedline = p.inRedline === true;
-      const tailLen = p.isCrit
-        ? isRedline
-          ? 33
-          : 30
-        : isBounced
-          ? 28
-          : isRedline
-            ? 27
+      const isRedlineShot =
+        typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id);
+      const tailLen = isRedlineShot
+        ? p.isCrit
+          ? 42
+          : isBounced
+            ? 36
+            : 34
+        : p.isCrit
+          ? 30
+          : isBounced
+            ? 28
             : 22;
       const tailX = px - nx * tailLen;
       const tailY = py - ny * tailLen;
 
       // Outer tracer glow + bright core head (2 quads, zero earcut / batchLine)
-      const tipR = p.isCrit ? p.radius * 0.9 : p.radius * 0.7;
+      const tipR = (p.isCrit ? p.radius * 0.9 : p.radius * 0.7) * (isRedlineShot ? 1.25 : 1);
       const headX = px + nx * tipR * 1.1;
       const headY = py + ny * tipR * 1.1;
       const outerColor = isBounced
         ? 0x38bdf8
-        : p.isCrit
-          ? isRedline
-            ? 0xfacc15
-            : 0xfbbf24
-          : isRedline
-            ? 0xf97316
+        : isRedlineShot
+          ? flashVisible
+            ? 0xff451a
+            : 0xe85a2b
+          : p.isCrit
+            ? 0xfbbf24
             : 0xf59e0b;
-      const outerWidth = isBounced
+      const outerWidth = isRedlineShot
         ? p.isCrit
-          ? 7
-          : 5.5
-        : p.isCrit
-          ? isRedline
-            ? 6.8
-            : 6
-          : isRedline
-            ? 5.2
+          ? 8.6
+          : isBounced
+            ? 7.6
+            : 6.6
+        : isBounced
+          ? p.isCrit
+            ? 7
+            : 5.5
+          : p.isCrit
+            ? 6
             : 4;
-      const outerAlpha = isBounced ? 0.8 : isRedline ? (p.isCrit ? 0.78 : 0.72) : 0.55;
+      const outerAlpha = isBounced ? 0.8 : isRedlineShot ? 0.86 : 0.55;
       fillThickLineFast(
         fx,
         tailX,
@@ -4858,14 +5133,34 @@ export class AshtideScene extends Phaser.Scene {
         outerAlpha,
       );
 
+      const coreWidth = isRedlineShot
+        ? p.isCrit
+          ? 4.6
+          : 3.8
+        : p.isCrit
+          ? 3.4
+          : isBounced
+            ? 2.8
+            : 2.4;
+      const coreColor = isBounced
+        ? 0xe0f2fe
+        : isRedlineShot
+          ? p.isCrit
+            ? 0xfffbeb
+            : flashVisible
+              ? 0xfde047
+              : 0xf59e0b
+          : p.isCrit
+            ? 0xfef08a
+            : 0xffffff;
       fillThickLineFast(
         fx,
-        px - nx * (tailLen * 0.55),
-        py - ny * (tailLen * 0.55),
+        px - nx * (tailLen * (isRedlineShot ? 0.65 : 0.55)),
+        py - ny * (tailLen * (isRedlineShot ? 0.65 : 0.55)),
         headX,
         headY,
-        p.isCrit ? (isRedline ? 3.8 : 3.4) : isBounced ? 2.8 : isRedline ? 2.9 : 2.4,
-        isBounced ? 0xe0f2fe : p.isCrit ? (isRedline ? 0xffffff : 0xfef08a) : isRedline ? 0xfef08a : 0xffffff,
+        coreWidth,
+        coreColor,
         0.98,
       );
     }
@@ -4954,7 +5249,10 @@ export class AshtideScene extends Phaser.Scene {
       let alpha: number;
       if (flashVisible) {
         const isWarmDark =
-          ringColor === 0xf87171 || ringColor === 0xfb923c || ringColor === 0xf59e0b;
+          ringColor === 0xf87171 ||
+          ringColor === 0xfb923c ||
+          ringColor === 0xf59e0b ||
+          ringColor === 0xff6b2b;
         const floorAlpha = isWarmDark ? Math.min(ring.alpha, 0.64) : Math.min(ring.alpha, 0.48);
         const peakAlpha = isWarmDark ? Math.max(ring.alpha, 0.76) : ring.alpha;
         alpha = (1 - t) * (floorAlpha + (peakAlpha - floorAlpha) * flashIntensity);
@@ -5073,34 +5371,23 @@ export class AshtideScene extends Phaser.Scene {
         fillThickLineFast(fx, p.x, p.y, p.x - dx, p.y - dy, 2, sparkColor, sparkAlpha);
       } else if (p.kind === 'steam') {
         const lifeT = clamp(p.elapsedMs / Math.max(1, p.lifeMs), 0, 1);
-        const steamRadius = p.size * (1 + lifeT * 1.45);
+        const steamRadius = p.size * (1 + lifeT * 1.7);
+        const isSootPuff = p.color === 0x94a3b8 || p.color === 0xa1aebf;
         if (flashVisible) {
-          fx.fillStyle(p.color, p.alpha * (0.28 + 0.24 * flashIntensity));
-          fillPolyDisk(fx, p.x, p.y, steamRadius, 8);
-          drawPrecomputedRingFast(
-            fx,
-            p.x,
-            p.y,
-            steamRadius * 0.92,
-            8,
-            1.5,
-            0xf8fafc,
-            p.alpha * (0.38 + 0.34 * flashIntensity),
+          // Layered 12-sided organic volumetric steam cloud (no harsh sharp octagon rings; strictly >= 0% steady lum)
+          fx.fillStyle(p.color, p.alpha * (0.38 + 0.32 * flashIntensity));
+          fillPolyDisk(fx, p.x, p.y, steamRadius, 12);
+          fx.fillStyle(
+            isSootPuff ? p.color : 0xf8fafc,
+            p.alpha * (isSootPuff ? 0.24 + 0.16 * flashIntensity : 0.26 + 0.28 * flashIntensity),
           );
+          fillPolyDisk(fx, p.x, p.y - steamRadius * 0.12, steamRadius * 0.62, 10);
         } else {
-          // Low-luminance non-flashing smoke puffs when flash is disabled
-          fx.fillStyle(0x64748b, p.alpha * 0.34);
-          fillPolyDisk(fx, p.x, p.y, steamRadius, 8);
-          drawPrecomputedRingFast(
-            fx,
-            p.x,
-            p.y,
-            steamRadius * 0.92,
-            8,
-            1.2,
-            0x94a3b8,
-            p.alpha * 0.38,
-          );
+          // Non-flashing organic cool-grey volumetric smoke plume when flash is disabled (zero bright 0xf8fafc/0xe2e8f0)
+          fx.fillStyle(0x94a3b8, p.alpha * 0.34);
+          fillPolyDisk(fx, p.x, p.y, steamRadius, 12);
+          fx.fillStyle(0x94a3b8, p.alpha * 0.22);
+          fillPolyDisk(fx, p.x, p.y - steamRadius * 0.12, steamRadius * 0.58, 10);
         }
       } else {
         const half = p.size * 0.5;
@@ -5217,6 +5504,10 @@ export class AshtideScene extends Phaser.Scene {
         const minReticleLabelY =
           bannerBottom > 0 ? Math.max(baseMinReticleY, bannerBottom + 16) : baseMinReticleY;
         let labelY = clamp(clampedReticleY + 28, minReticleLabelY, WORLD_HEIGHT - 68);
+        // Flip overheat reticle label ABOVE reticle near lower defense line so it never collides with turretTagLabel (y=852..872) or turret cap
+        if (labelY > DEFENSE_LINE_Y - 6) {
+          labelY = clamp(clampedReticleY - 28, minReticleLabelY, DEFENSE_LINE_Y - 6);
+        }
         // Clear opaque Boss Warning banner (y = 216..284) so overheat countdown stays unobstructed
         const activeBossWarn = this.bossPresentation.getState().warning;
         if (
@@ -6360,7 +6651,7 @@ export class AshtideScene extends Phaser.Scene {
     const p3y = originY + sin * x1 - perpY * halfW;
     const p4x = originX + cos * x0 - perpX * halfW;
     const p4y = originY + sin * x0 - perpY * halfW;
-    if (typeof g.fillTriangle === 'function') {
+    if (typeof (g as unknown as { fillTriangle?: unknown }).fillTriangle === 'function') {
       g.fillStyle(fill, 1);
       fillQuadFast(g, p1x, p1y, p2x, p2y, p3x, p3y, p4x, p4y);
       CARAPACE_VERTS_SCRATCH[0] = p1x;
@@ -6407,32 +6698,39 @@ export class AshtideScene extends Phaser.Scene {
           this.accessibility.flashIntensity
         : 0;
 
+    // Heat gauge arc & 4-pip throttle arc anchored inside the static bunker rim
+    const redlineState = this.sampleThrottleRedlineState();
+    const heatRatio = redlineState.heatRatio;
+    const allowLocalJitter =
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
+      !this.hitstopController.isFrozen;
+    const tx = turret.x + (allowLocalJitter ? redlineState.turretJitterX : 0);
+    const ty = turret.y + (allowLocalJitter ? redlineState.turretJitterY : 0);
+
     // Overheat radial thermal glow halo around turret (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1 vs #2f343e)
     if (turret.overheated) {
       if (flashVisible) {
         const intensity = this.accessibility.flashIntensity;
         const ringAlpha = 0.78 + 0.17 * intensity * (0.5 + 0.5 * hotPulse);
         fx.fillStyle(0xef4444, (0.14 + 0.14 * hotPulse) * intensity);
-        fillPolyDisk(fx, turret.x, turret.y, 46 + hotPulse * 6, 16);
+        fillPolyDisk(fx, tx, ty, 46 + hotPulse * 6, 16);
         fx.lineStyle(2.5, 0xf87171, ringAlpha);
-        strokePolyRing(fx, turret.x, turret.y, 40 + hotPulse * 3, 20);
+        strokePolyRing(fx, tx, ty, 40 + hotPulse * 3, 20);
       } else {
         // Steady WCAG 1.4.11 (3.15:1 vs #2f343e, lum 0.2147 <= 50% lum 0.248) warning ring when flash disabled
         fx.lineStyle(2.2, 0xf07878, 0.74);
-        strokePolyRing(fx, turret.x, turret.y, 40, 20);
+        strokePolyRing(fx, tx, ty, 40, 20);
       }
     }
 
-    // Heat gauge arc circling the turret base inside the bunker rim
-    const redlineState = this.sampleThrottleRedlineState();
-    const heatRatio = redlineState.heatRatio;
     const arcRadius = 34;
     const arcStart = -Math.PI + 0.22;
     const arcEnd = -0.22;
     const arcSpan = arcEnd - arcStart;
 
-    g.lineStyle(4.5, 0x161920, 0.9);
-    strokePolyArc(g, turret.x, turret.y, arcRadius, arcStart, arcEnd, 16);
+    // Unified recessed dark instrument channel at r=34 backing both upper heat arc and lower 4-pip throttle arc
+    g.lineStyle(5.0, 0x161920, 0.92);
+    strokePolyRing(g, turret.x, turret.y, arcRadius, 24);
 
     // 70%..90% redline sweet-spot bracket on the turret arc (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1)
     const rlArcStart = arcStart + arcSpan * redlineState.redlineMinRatio;
@@ -6487,14 +6785,23 @@ export class AshtideScene extends Phaser.Scene {
       redlineState.redlineBracketAlpha,
     );
 
-    // Turret-adjacent 4-pip throttle arc & Tier-3 overdrive shimmer (activates when sim exposes throttleTier)
+    // Turret-adjacent 4-pip throttle arc inside bunker (r=34 -> y_bottom=895.6, >=10.4px above bottom bar, clears 6.5px shake)
+    // Dark 0x161920 backing arc guarantees WCAG 1.4.11 >= 5.04:1 unlit and >= 6.24:1 Tier-3 lit
     if (redlineState.hasSimThrottle) {
       if (redlineState.overdriveShimmerAlpha > 0.01) {
-        fx.lineStyle(2.2, redlineState.turretTierColor, redlineState.overdriveShimmerAlpha);
-        strokePolyRing(fx, turret.x, turret.y, 43, 18);
+        drawPrecomputedRingFast(
+          fx,
+          turret.x,
+          turret.y,
+          39.5,
+          18,
+          2.2,
+          redlineState.turretTierColor,
+          redlineState.overdriveShimmerAlpha,
+        );
       }
-      const pipRadius = 42;
-      const pipSpan = 0.24;
+      const pipRadius = 34;
+      const pipSpan = 0.25;
       const pipGap = 0.1;
       const totalPipArc = 4 * pipSpan + 3 * pipGap;
       const pipStartBase = Math.PI * 0.5 - totalPipArc * 0.5;
@@ -6502,13 +6809,46 @@ export class AshtideScene extends Phaser.Scene {
         const segStart = pipStartBase + p * (pipSpan + pipGap);
         const segEnd = segStart + pipSpan;
         const lit = p <= redlineState.tier;
-        // WCAG 1.4.11: unlit 0x8b95a3 @ 0.88 over #2f343e bunker = 3.53:1 (>= 3.0:1)
         g.lineStyle(lit ? 3.2 : 2.2, lit ? redlineState.turretTierColor : 0x8b95a3, lit ? 0.96 : 0.88);
         strokePolyArc(g, turret.x, turret.y, pipRadius, segStart, segEnd, 4);
       }
     }
 
-    // Turret swivel base ring (glows incandescent red while overheated)
+    // Expanding Redline-entry ignition flash ring around turret (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1 across full 0..280ms)
+    if (redlineState.redlineEnterRingScale > 0) {
+      const enterR = 26 * redlineState.redlineEnterRingScale;
+      if (flashVisible) {
+        // Floor 0.50 with 0xfde047 yields lum 0.2507 (CR 3.58:1) > 0% steady 0xd99226@0.70 lum 0.2125 (CR 3.12:1)
+        const ringAlpha = clamp(0.5 + redlineState.redlineEnterFlashAlpha * 0.48, 0.5, 0.96);
+        drawPrecomputedRingFast(
+          fx,
+          tx,
+          ty,
+          enterR,
+          18,
+          3.2,
+          0xfde047,
+          ringAlpha,
+        );
+        if (redlineState.redlineEnterFlashAlpha > 0.01) {
+          fx.fillStyle(0xff7c48, redlineState.redlineEnterFlashAlpha * 0.36);
+          fillPolyDisk(fx, tx, ty, 28, 14);
+        }
+      } else if (redlineState.redlineEnterSteadyRingAlpha > 0.01) {
+        drawPrecomputedRingFast(
+          fx,
+          tx,
+          ty,
+          enterR,
+          18,
+          2.6,
+          0xd99226,
+          0.7,
+        );
+      }
+    }
+
+    // Turret swivel base ring (glows incandescent red while overheated, rattles locally >90%)
     const baseFill = turret.overheated
       ? lerpColor(0x7f1d1d, 0xef4444, 0.35 + 0.45 * hotPulse)
       : 0x374151;
@@ -6516,14 +6856,14 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(baseFill, 1);
     g.lineStyle(2, baseStroke, 1);
     if (typeof (g as unknown as { fillTriangle?: unknown }).fillTriangle === 'function') {
-      fillPolyDisk(g, turret.x, turret.y, 24, 16);
-      strokePolyRing(g, turret.x, turret.y, 24, 16);
+      fillPolyDisk(g, tx, ty, 24, 16);
+      strokePolyRing(g, tx, ty, 24, 16);
     } else {
       g.beginPath();
       for (let i = 0; i < 16; i += 1) {
         const a = (i / 16) * Math.PI * 2;
-        const px = turret.x + Math.cos(a) * 24;
-        const py = turret.y + Math.sin(a) * 24;
+        const px = tx + Math.cos(a) * 24;
+        const py = ty + Math.sin(a) * 24;
         if (i === 0) g.moveTo(px, py);
         else g.lineTo(px, py);
       }
@@ -6532,33 +6872,53 @@ export class AshtideScene extends Phaser.Scene {
       g.strokePath();
     }
 
-    // Imminent-overheat (>=90%) peripheral danger collar around turret base (WCAG >= 3.0:1, zero strokePath)
+    // Imminent-overheat (>=90%) urgent peripheral danger collar + outer 2.55Hz warning ring (WCAG >= 3.0:1, zero strokePath)
     if (redlineState.inDangerZone && redlineState.dangerBorderAlpha > 0.01) {
       drawPrecomputedRingFast(
         fx,
-        turret.x,
-        turret.y,
+        tx,
+        ty,
         26.5,
         16,
-        2.2,
+        2.4,
         redlineState.dangerBorderColor,
         redlineState.dangerBorderAlpha,
       );
+      if (redlineState.dangerUrgentPulseAlpha > 0.01) {
+        // Monotonic 0% (0xf07878@0.74 = CR 3.15:1, lum 0.2147) <= 50% (0xf87171@0.77..0.845) <= 100% (0xf87171@0.80..0.95)
+        drawPrecomputedRingFast(
+          fx,
+          tx,
+          ty,
+          30.5 + redlineState.dangerUrgency * 3.5,
+          18,
+          2.2,
+          flashVisible ? 0xf87171 : 0xf07878,
+          redlineState.dangerUrgentPulseAlpha,
+        );
+      }
     }
 
-    // Twin-jacketed autocannon barrel with interpolated recoil
-    const barrelStart = 6 - recoilOffset;
-    const barrelEnd = TURRET_MUZZLE_LENGTH - recoilOffset;
+    // Twin-jacketed autocannon barrel with interpolated recoil, jammed overheat retract & dry misfire twitch
+    const misfireTwitchPx =
+      this.overheatMisfireTwitchMs > 0
+        ? Math.sin((this.overheatMisfireTwitchMs / OVERHEAT_MISFIRE_TWITCH_MS) * Math.PI) * 2.4
+        : 0;
+    const totalRetract = recoilOffset + redlineState.overheatBarrelRetractPx - misfireTwitchPx;
+    const barrelStart = 6 - totalRetract;
+    const barrelEnd = TURRET_MUZZLE_LENGTH - totalRetract;
 
-    // Cooling jacket
+    // Cooling jacket (warm crimson-bronze tint while superheated in redline/danger)
     const jacketColor = turret.overheated
       ? lerpColor(0x991b1b, 0xf97316, 0.3 + 0.45 * hotPulse)
-      : 0x4b5563;
+      : redlineState.inRedlineZone || redlineState.inDangerZone
+        ? lerpColor(0x4b5563, 0xb91c1c, redlineState.inDangerZone ? 0.58 : 0.38)
+        : 0x4b5563;
     const jacketStroke = turret.overheated ? 0x450a0a : 0x111827;
     this.drawTurretRotatedRect(
       g,
-      turret.x,
-      turret.y,
+      tx,
+      ty,
       cos,
       sin,
       perpX,
@@ -6569,16 +6929,38 @@ export class AshtideScene extends Phaser.Scene {
       jacketColor,
       jacketStroke,
     );
+    // Fiery red-orange outer barrel heat aura sheath in redline/danger (drawn BEFORE vent-slot glow so R13-6 reads vent glow last)
+    if (redlineState.barrelHotAuraAlpha > 0.01) {
+      const auraStart = barrelStart + 1;
+      const auraEnd = barrelEnd - 3;
+      const auraHalfW = 11.2;
+      const ax0 = tx + cos * auraStart;
+      const ay0 = ty + sin * auraStart;
+      const ax1 = tx + cos * auraEnd;
+      const ay1 = ty + sin * auraEnd;
+      fx.fillStyle(flashVisible ? 0xff4d1f : 0xd95326, redlineState.barrelHotAuraAlpha);
+      fillQuadFast(
+        fx,
+        ax0 - perpX * auraHalfW,
+        ay0 - perpY * auraHalfW,
+        ax1 - perpX * auraHalfW,
+        ay1 - perpY * auraHalfW,
+        ax1 + perpX * auraHalfW,
+        ay1 + perpY * auraHalfW,
+        ax0 + perpX * auraHalfW,
+        ay0 + perpY * auraHalfW,
+      );
+    }
     // Progressive barrel thermal glow core over a recessed dark thermal-vent slot (0x11151d)
     // Guarantees blended WCAG 1.4.11 >= 3.0:1 across redline, danger, and overheat for 0%/50%/100% flash
     if (redlineState.barrelGlowAlpha > 0.01) {
       const slotStart = barrelStart + 3;
       const slotEnd = barrelEnd - 8;
-      const slotHalfW = 4.4;
-      const sx0 = turret.x + cos * slotStart;
-      const sy0 = turret.y + sin * slotStart;
-      const sx1 = turret.x + cos * slotEnd;
-      const sy1 = turret.y + sin * slotEnd;
+      const slotHalfW = 5.0;
+      const sx0 = tx + cos * slotStart;
+      const sy0 = ty + sin * slotStart;
+      const sx1 = tx + cos * slotEnd;
+      const sy1 = ty + sin * slotEnd;
       g.fillStyle(0x11151d, 1);
       fillQuadFast(
         g,
@@ -6594,11 +6976,11 @@ export class AshtideScene extends Phaser.Scene {
 
       const glowStart = barrelStart + 4;
       const glowEnd = barrelEnd - 9;
-      const glowHalfW = 3.2;
-      const gx0 = turret.x + cos * glowStart;
-      const gy0 = turret.y + sin * glowStart;
-      const gx1 = turret.x + cos * glowEnd;
-      const gy1 = turret.y + sin * glowEnd;
+      const glowHalfW = 3.8;
+      const gx0 = tx + cos * glowStart;
+      const gy0 = ty + sin * glowStart;
+      const gx1 = tx + cos * glowEnd;
+      const gy1 = ty + sin * glowEnd;
       fx.fillStyle(redlineState.barrelGlowColor, redlineState.barrelGlowAlpha);
       fillQuadFast(
         fx,
@@ -6612,14 +6994,16 @@ export class AshtideScene extends Phaser.Scene {
         gy0 + perpY * glowHalfW,
       );
     }
-    // Inner muzzle barrel
+    // Inner muzzle barrel (glows hot orange-red in redline/danger; scorched dull dark-red when jammed)
     const barrelColor = turret.overheated
-      ? lerpColor(0xdc2626, 0xfef08a, 0.25 + 0.35 * hotPulse)
-      : lerpColor(0x9ca3af, 0xf97316, heatRatio * 0.75);
+      ? lerpColor(0x991b1b, 0xef4444, 0.2 + 0.25 * hotPulse)
+      : redlineState.inRedlineZone || redlineState.inDangerZone
+        ? lerpColor(0xf97316, 0xff451a, redlineState.inDangerZone ? 0.85 : 0.55)
+        : lerpColor(0x9ca3af, 0xf97316, heatRatio * 0.75);
     this.drawTurretRotatedRect(
       g,
-      turret.x,
-      turret.y,
+      tx,
+      ty,
       cos,
       sin,
       perpX,
@@ -6639,14 +7023,14 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(capColor, 1);
     g.lineStyle(2, capStroke, 1);
     if (typeof (g as unknown as { fillTriangle?: unknown }).fillTriangle === 'function') {
-      fillPolyDisk(g, turret.x, turret.y, 15, 16);
-      strokePolyRing(g, turret.x, turret.y, 15, 16);
+      fillPolyDisk(g, tx, ty, 15, 16);
+      strokePolyRing(g, tx, ty, 15, 16);
     } else {
       g.beginPath();
       for (let i = 0; i < 16; i += 1) {
         const a = (i / 16) * Math.PI * 2;
-        const px = turret.x + Math.cos(a) * 15;
-        const py = turret.y + Math.sin(a) * 15;
+        const px = tx + Math.cos(a) * 15;
+        const py = ty + Math.sin(a) * 15;
         if (i === 0) g.moveTo(px, py);
         else g.lineTo(px, py);
       }
@@ -6656,14 +7040,14 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Thermal-aware Status LED on turret cap over a dark bezel (WCAG >= 4.98:1, monotonic 0%<=50%<=100%)
-    const ledX = turret.x - cos * 4;
-    const ledY = turret.y - sin * 4;
+    const ledX = tx - cos * 4;
+    const ledY = ty - sin * 4;
     g.fillStyle(0x0f172a, 1);
     fillPolyDisk(g, ledX, ledY, turret.overheated ? 5.6 : 4.8, 8);
     g.fillStyle(redlineState.turretLedColor, 1);
     fillPolyDisk(g, ledX, ledY, turret.overheated ? 4.0 : 3.4, 8);
 
-    // Muzzle flash star (respects flashEnabled / flashIntensity; muted dark ember vent when disabled)
+    // Muzzle flash star (respects flashEnabled / flashIntensity; amplified crimson-gold flare in Redline)
     if (this.muzzleFlash.remainingMs > 0) {
       const t = this.muzzleFlash.remainingMs / this.muzzleFlash.totalMs;
       const mx = this.muzzleFlash.x;
@@ -6672,17 +7056,14 @@ export class AshtideScene extends Phaser.Scene {
       const mSin = Math.sin(this.muzzleFlash.angle);
       const mPerpX = -mSin;
       const mPerpY = mCos;
+      const rlScale = this.muzzleFlash.isRedline ? 1.32 : 1;
 
       if (flashVisible) {
         const flashIntensity = this.accessibility.flashIntensity;
-        const rlScale = this.muzzleFlash.inRedline ? 1.2 : 1;
         const tipLen = (18 * t + 8) * rlScale;
-        const sideW = (8 * t + 3) * (this.muzzleFlash.inRedline ? 1.15 : 1);
+        const sideW = (8 * t + 3) * rlScale;
 
-        fx.fillStyle(
-          this.muzzleFlash.inRedline ? 0xf97316 : 0xf59e0b,
-          (this.muzzleFlash.inRedline ? 0.82 : 0.75) * t * flashIntensity,
-        );
+        fx.fillStyle(this.muzzleFlash.isRedline ? 0xff451a : 0xf59e0b, 0.78 * t * flashIntensity);
         fillQuadFast(
           fx,
           mx + mCos * tipLen,
@@ -6695,12 +7076,12 @@ export class AshtideScene extends Phaser.Scene {
           my - mPerpY * sideW,
         );
 
-        fx.fillStyle(this.muzzleFlash.inRedline ? 0xfef08a : 0xffffff, 0.95 * t * flashIntensity);
-        fillPolyDisk(fx, mx + mCos * 4, my + mSin * 4, (5 * t + 2) * (this.muzzleFlash.inRedline ? 1.15 : 1), 12);
+        fx.fillStyle(this.muzzleFlash.isRedline ? 0xfde047 : 0xffffff, 0.95 * t * flashIntensity);
+        fillPolyDisk(fx, mx + mCos * 4, my + mSin * 4, (5 * t + 2) * rlScale, 12);
       } else {
         // Non-flashing low-luminance ember puff so muzzle discharge remains legible without strobe
-        fx.fillStyle(0x9a5b25, 0.34 * t);
-        fillPolyDisk(fx, mx + mCos * 5, my + mSin * 5, 4 * t + 2, 10);
+        fx.fillStyle(this.muzzleFlash.isRedline ? 0xc25420 : 0x9a5b25, 0.36 * t);
+        fillPolyDisk(fx, mx + mCos * 5, my + mSin * 5, (4 * t + 2) * rlScale, 10);
       }
     }
   }
@@ -6740,7 +7121,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Viewport-locked defense breach edge frame (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1 vs #181a1f)
     if (this.breachFlashMs > 0) {
-      const breachRatio = clamp(this.breachFlashMs / 260, 0, 1);
+      const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
       const breachFlashVisible =
         this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
       if (breachFlashVisible) {
@@ -6810,18 +7191,9 @@ export class AshtideScene extends Phaser.Scene {
         this.onboardingHintMs < ONBOARDING_FADE_MS
           ? this.onboardingHintMs / ONBOARDING_FADE_MS
           : 1;
-      this.drawIndustrialHudBox(
-        g,
-        WORLD_WIDTH / 2 - 118,
-        786,
-        236,
-        20,
-        0x0d1015,
-        0.86 * hintFade,
-        0x758090,
-        0.96 * hintFade,
-        1,
-      );
+      g.fillStyle(0x0d1015, 0.86 * hintFade);
+      g.fillRect(WORLD_WIDTH / 2 - 118, 786, 236, 20);
+      drawRectTrimFast(g, WORLD_WIDTH / 2 - 118, 786, 236, 20, 1, 0x758090, 0.96 * hintFade);
     }
 
     const remainingAshers =
@@ -6959,25 +7331,26 @@ export class AshtideScene extends Phaser.Scene {
     const rlMaxX = heatBarX + heatBarW * redlineState.redlineMaxRatio;
     const rlWidth = Math.max(2, rlMaxX - rlMinX);
 
-    // Pure fillRect heat bar trough, border & fill (matching drawIndustrialHudBox — zero earcut fillPath / strokePath per 60Hz frame)
+    // Paint active redline outer glow halo BEFORE the heat bar trough so bar interior contrast (6.09:1) is never washed out
+    if (redlineState.inRedlineZone && redlineState.redlineGlowAlpha > 0.01) {
+      g.fillStyle(redlineState.redlineBracketColor, redlineState.redlineGlowAlpha);
+      g.fillRect(rlMinX - 2, heatBarY - 3, rlWidth + 4, heatBarH + 6);
+    }
+
+    // Zero-earcut / zero-strokePath 5px heat trough + active fill
     g.fillStyle(0x1f242d, 1);
     g.fillRect(heatBarX, heatBarY, heatBarW, heatBarH);
     // Subtle dark-amber redline zone floor inside 70%..90% trough
     g.fillStyle(redlineState.inRedlineZone ? 0x5c3a0f : 0x2e261a, 0.9);
     g.fillRect(rlMinX, heatBarY + 0.5, rlWidth, heatBarH - 1);
-    g.fillStyle(0x64748b, 0.95);
-    g.fillRect(heatBarX, heatBarY - 0.5, heatBarW, 1);
-    g.fillRect(heatBarX, heatBarY + heatBarH - 0.5, heatBarW, 1);
-    g.fillRect(heatBarX - 0.5, heatBarY, 1, heatBarH);
-    g.fillRect(heatBarX + heatBarW - 0.5, heatBarY, 1, heatBarH);
+    drawRectTrimFast(g, heatBarX, heatBarY, heatBarW, heatBarH, 1, 0x64748b, 0.95);
 
     if (heatRatio > 0.005) {
       g.fillStyle(redlineState.barFillColor, 1);
       g.fillRect(heatBarX, heatBarY, Math.max(5, heatBarW * heatRatio), heatBarH);
     }
 
-    // Active redline indicator: crisp steady border always drawn (pure fillRect, zero strokeRect),
-    // with < 2Hz glow layered additively on top when flash enabled (monotonic 0% <= 50% <= 100%)
+    // Active redline indicator: crisp steady border around 70%..90% zone (pure fillRect, zero strokeRect)
     if (redlineState.inRedlineZone) {
       const flashVisibleNow =
         this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
@@ -6988,10 +7361,6 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(rlMinX - 1, heatBarY + heatBarH + 0.5, rlWidth + 2, 1.5);
       g.fillRect(rlMinX - 1, heatBarY - 2, 1.5, heatBarH + 4);
       g.fillRect(rlMaxX - 0.5, heatBarY - 2, 1.5, heatBarH + 4);
-      if (redlineState.redlineGlowAlpha > 0.01) {
-        g.fillStyle(redlineState.redlineBracketColor, redlineState.redlineGlowAlpha);
-        g.fillRect(rlMinX - 1, heatBarY - 2, rlWidth + 2, heatBarH + 4);
-      }
     }
 
     // Twin 70% & 90% redline sweet-spot calibration brackets
@@ -7231,10 +7600,6 @@ export class AshtideScene extends Phaser.Scene {
 
   private resetHeatTrendTracker(): void {
     this.smoothedHeatDeltaPerSec = 0;
-    this.heatDeltaRing.fill(0);
-    this.heatDeltaRingHead = 0;
-    this.heatDeltaRingCount = 0;
-    this.heatDeltaRingSum = 0;
     this.wasActivelyCooling = false;
     this.throttleCacheHeatDelta = Number.NaN;
   }
@@ -7244,7 +7609,8 @@ export class AshtideScene extends Phaser.Scene {
     wasOverheated: boolean,
     phaseBefore: SimPhase,
     hadKillEvent: boolean,
-    isHoldingFire = false,
+    holdFire = false,
+    killVentRefunded?: boolean,
   ): void {
     const phaseNow = this.sim.phase;
     if (phaseNow !== 'combat' && phaseNow !== 'intermission') {
@@ -7254,34 +7620,20 @@ export class AshtideScene extends Phaser.Scene {
     const turret = this.sim.turret;
     const heatAfter = turret.heat;
     const finiteHeat = Number.isFinite(heatBefore) && Number.isFinite(heatAfter);
-    const tickDelta = finiteHeat ? heatAfter - heatBefore : 0;
-    const deltaPerSec = tickDelta * TICK_RATE;
+    const deltaPerSec = finiteHeat ? (heatAfter - heatBefore) * TICK_RATE : 0;
 
-    // Fixed-60Hz 32-tick (0.533s) zero-GC sliding window averages across discrete Net-Heat shots
-    // and continuous passive cooling ticks so the ▲/◆/▼ indicator never flickers per bullet.
-    const ring = this.heatDeltaRing;
-    const cap = ring.length;
-    if (this.heatDeltaRingCount < cap) {
-      ring[this.heatDeltaRingHead] = tickDelta;
-      this.heatDeltaRingSum += tickDelta;
-      this.heatDeltaRingCount += 1;
-    } else {
-      this.heatDeltaRingSum += tickDelta - ring[this.heatDeltaRingHead]!;
-      ring[this.heatDeltaRingHead] = tickDelta;
-    }
-    this.heatDeltaRingHead = (this.heatDeltaRingHead + 1) % cap;
-    // Periodically recompute exact sum at wraparound to eliminate any long-run float drift
-    if (this.heatDeltaRingHead === 0) {
-      let exactSum = 0;
-      for (let i = 0; i < this.heatDeltaRingCount; i += 1) {
-        exactSum += ring[i]!;
+    // Under Net-Heat continuous cooling, impulsive shots + inter-shot cooling would make a raw 60Hz EMA oscillate
+    // across +-1.5/s at 7-10Hz. While actively firing in combat, track true net thermal rate via computeNetHeatPerSec
+    // (0Hz flicker across all 6 turrets & 4 tiers); when paused/cooling or driven directly by tests, track measured delta.
+    if (holdFire && !turret.overheated && phaseNow === 'combat') {
+      const netRate = computeNetHeatPerSec(turret.spec, turret.throttleTier);
+      this.smoothedHeatDeltaPerSec = Number.isFinite(netRate) ? netRate : 0;
+    } else if (finiteHeat) {
+      this.smoothedHeatDeltaPerSec += (deltaPerSec - this.smoothedHeatDeltaPerSec) * 0.22;
+      if (!Number.isFinite(this.smoothedHeatDeltaPerSec)) {
+        this.smoothedHeatDeltaPerSec = 0;
       }
-      this.heatDeltaRingSum = exactSum;
     }
-    this.smoothedHeatDeltaPerSec =
-      this.heatDeltaRingCount > 0 && Number.isFinite(this.heatDeltaRingSum)
-        ? (this.heatDeltaRingSum / this.heatDeltaRingCount) * TICK_RATE
-        : 0;
 
     const unlockedFromOverheat = wasOverheated && !turret.overheated;
     if (unlockedFromOverheat || turret.overheated || !finiteHeat) {
@@ -7289,45 +7641,35 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
-    // 1. Kill-vent refund cue: fires ONLY when a real kill refund lowered heat strictly beyond normal passive cool
     const rawCoolRate = Number.isFinite(turret.spec.coolRate) ? Math.max(0, turret.spec.coolRate) : 0;
     const rawCoolBonus = Number.isFinite(this.sim.cardMods.tuningCoolRateBonus)
       ? Math.max(0, this.sim.cardMods.tuningCoolRateBonus)
       : 0;
-    const tuningCoolMult = 1 + rawCoolBonus;
-    const passiveCoolPerTick = (rawCoolRate * tuningCoolMult) / TICK_RATE;
-    const realKillVentDrop =
-      hadKillEvent &&
-      this.sim.killHeatRefund > 0 &&
-      heatBefore > 0 &&
-      heatBefore - heatAfter > passiveCoolPerTick + 0.05;
+    const passiveCoolPerTick = (rawCoolRate * (1 + rawCoolBonus)) / TICK_RATE;
+    const actualKillVent =
+      killVentRefunded !== undefined
+        ? killVentRefunded
+        : hadKillEvent &&
+          this.sim.killHeatRefund > 0 &&
+          heatBefore > 0 &&
+          heatBefore - heatAfter > passiveCoolPerTick + 0.05;
 
-    if (realKillVentDrop) {
+    // 1. Kill-vent refund cue: fires ONLY when kill-heat-refund actually deducted from leaky bucket / lowered heat
+    if (actualKillVent) {
       this.soundEngine.playHeatVent(true);
-    } else if (phaseBefore === 'combat' && phaseNow === 'combat' && heatBefore >= 25) {
-      // 2. Active cooling hiss:
-      //    - When not holding fire ([Space]/standby), fire once on the immediate rising edge (deltaPerSec < -4).
-      //    - When actively firing under Net-Heat (e.g. shifting down into Tier 0 省热), fire at most once
-      //      only when sustained net cooling is confirmed (smoothedHeatDeltaPerSec < -4), never between Tier 1-3 bullets.
-      const enteringStandbyCool = !isHoldingFire && deltaPerSec < -4;
-      const enteringNetTierCool =
-        isHoldingFire && this.heatDeltaRingCount >= 12 && this.smoothedHeatDeltaPerSec < -4;
-      if (!this.wasActivelyCooling && (enteringStandbyCool || enteringNetTierCool)) {
-        this.soundEngine.playHeatVent(false);
-      }
+    } else if (
+      !holdFire &&
+      phaseBefore === 'combat' &&
+      phaseNow === 'combat' &&
+      !this.wasActivelyCooling &&
+      heatBefore >= 25 &&
+      deltaPerSec < -4
+    ) {
+      // 2. Active [Space]/standby cooling hiss: strict single rising edge when NOT holding fire (zero inter-shot spam)
+      this.soundEngine.playHeatVent(false);
     }
 
-    if (phaseNow !== 'combat') {
-      this.wasActivelyCooling = false;
-    } else if (!isHoldingFire) {
-      this.wasActivelyCooling = deltaPerSec < -4;
-    } else if (this.wasActivelyCooling) {
-      // Keep latch held during Tier 0 firing shots until net heat trend genuinely flips back positive
-      this.wasActivelyCooling = this.smoothedHeatDeltaPerSec < -1.5;
-    } else {
-      this.wasActivelyCooling =
-        this.heatDeltaRingCount >= 12 && this.smoothedHeatDeltaPerSec < -4;
-    }
+    this.wasActivelyCooling = !holdFire && phaseNow === 'combat' && deltaPerSec < -4;
   }
 
   private sampleThrottleRedlineState(): ThrottleRedlineState {
@@ -7342,6 +7684,8 @@ export class AshtideScene extends Phaser.Scene {
     const bonus = simThrottle?.redlineDamageBonus;
     const flashEnabled = this.accessibility.flashEnabled;
     const flashIntensity = this.accessibility.flashIntensity;
+    const shakeEnabled = this.accessibility.shakeEnabled;
+    const shakeIntensity = this.accessibility.shakeIntensity;
     const quantizedHeatDelta = Math.round(this.smoothedHeatDeltaPerSec * 2) * 0.5;
     if (
       this.throttleCacheVisualTimeMs === this.visualTimeMs &&
@@ -7355,8 +7699,11 @@ export class AshtideScene extends Phaser.Scene {
       this.throttleCacheMaxRatio === maxRatio &&
       this.throttleCacheBonus === bonus &&
       this.throttleCacheSwitchMs === this.throttleSwitchFlashMs &&
+      this.throttleCacheRedlineEnterMs === this.redlineEnterFlashMs &&
       this.throttleCacheFlashEnabled === flashEnabled &&
-      this.throttleCacheFlashIntensity === flashIntensity
+      this.throttleCacheFlashIntensity === flashIntensity &&
+      this.throttleCacheShakeEnabled === shakeEnabled &&
+      this.throttleCacheShakeIntensity === shakeIntensity
     ) {
       return this.throttleStateScratch;
     }
@@ -7371,8 +7718,11 @@ export class AshtideScene extends Phaser.Scene {
     this.throttleCacheMaxRatio = maxRatio;
     this.throttleCacheBonus = bonus;
     this.throttleCacheSwitchMs = this.throttleSwitchFlashMs;
+    this.throttleCacheRedlineEnterMs = this.redlineEnterFlashMs;
     this.throttleCacheFlashEnabled = flashEnabled;
     this.throttleCacheFlashIntensity = flashIntensity;
+    this.throttleCacheShakeEnabled = shakeEnabled;
+    this.throttleCacheShakeIntensity = shakeIntensity;
 
     const inp = this.throttleInputScratch;
     inp.heatRatio = heatRatio;
@@ -7386,30 +7736,10 @@ export class AshtideScene extends Phaser.Scene {
     inp.redlineMaxRatio = maxRatio;
     inp.redlineDamageBonus = bonus;
     inp.switchFlashElapsedMs = this.throttleSwitchFlashMs;
+    inp.redlineEnterElapsedMs = this.redlineEnterFlashMs;
+    inp.shakeEnabled = shakeEnabled;
+    inp.shakeIntensity = shakeIntensity;
     return resolveThrottleRedlineState(inp, this.accessibility, this.throttleStateScratch);
-  }
-
-  private drawIndustrialHudBox(
-    g: Phaser.GameObjects.Graphics,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    fillColor: number,
-    fillAlpha: number,
-    borderColor: number,
-    borderAlpha: number,
-    borderW = 1.2,
-  ): void {
-    // Pure fillRect beveled-inset HUD plate (zero earcut fillPath / zero batchLine strokePath per frame)
-    g.fillStyle(fillColor, fillAlpha);
-    g.fillRect(x + 1, y, w - 2, h);
-    g.fillRect(x, y + 1, w, h - 2);
-    g.fillStyle(borderColor, borderAlpha);
-    g.fillRect(x + 1, y, w - 2, borderW);
-    g.fillRect(x + 1, y + h - borderW, w - 2, borderW);
-    g.fillRect(x, y + 1, borderW, h - 2);
-    g.fillRect(x + w - borderW, y + 1, borderW, h - 2);
   }
 
   private drawBottomBarThrottleControls(
@@ -7422,43 +7752,48 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const layout = DEFAULT_THROTTLE_CONTROLS_LAYOUT;
-    const borderColor =
-      state.switchSteadyRimAlpha > 0.01 || state.switchFlashAlpha > 0.01
-        ? state.turretTierColor
-        : 0x6a7380;
+    const switchActive = this.throttleSwitchFlashMs < THROTTLE_SWITCH_FLASH_MS;
+    const borderColor = switchActive ? state.turretTierColor : 0x6a7380;
+    const switchRimAlpha = switchActive
+      ? this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0
+        ? clamp(0.84 + 0.16 * this.accessibility.flashIntensity, 0.84, 1)
+        : 0.82
+      : 1;
 
-    // Down '-' pill (disabled border 0x606c80 = 3.22:1 WCAG 1.4.11 over #181c23)
+    // Down '-' armored plate (zero earcut/strokePath/closures per frame; disabled border 0x606c80 = 3.22:1 WCAG 1.4.11 over #181c23)
     const downEnabled = state.tier > 0;
-    this.drawIndustrialHudBox(
+    g.fillStyle(0x181c23, 0.94);
+    g.fillRect(layout.down.x, layout.down.y, layout.down.w, layout.down.h);
+    drawRectTrimFast(
       g,
       layout.down.x,
       layout.down.y,
       layout.down.w,
       layout.down.h,
-      0x181c23,
-      0.94,
+      1.2,
       downEnabled ? borderColor : 0x606c80,
-      1,
+      downEnabled ? switchRimAlpha : 1,
     );
     g.fillStyle(downEnabled ? 0xf4efe6 : 0x8490a3, 1);
     g.fillRect(layout.down.x + layout.down.w * 0.5 - 6, layout.down.y + layout.down.h * 0.5 - 1.2, 12, 2.4);
 
     // Center 4-pip tier readout badge (unlit pips 0x606c80 @ 1.0 = 3.35:1 WCAG 1.4.11 over #141820)
-    this.drawIndustrialHudBox(
+    g.fillStyle(0x141820, 0.94);
+    g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
+    if (state.switchFlashAlpha > 0.01) {
+      g.fillStyle(state.turretTierColor, state.switchFlashAlpha * 0.32);
+      g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
+    }
+    drawRectTrimFast(
       g,
       layout.badge.x,
       layout.badge.y,
       layout.badge.w,
       layout.badge.h,
-      0x141820,
-      0.94,
+      1.2,
       state.turretTierColor,
       state.switchFlashAlpha > 0.01 ? 1 : 0.78,
     );
-    if (state.switchFlashAlpha > 0.01) {
-      g.fillStyle(state.turretTierColor, state.switchFlashAlpha * 0.32);
-      g.fillRect(layout.badge.x + 1, layout.badge.y + 1, layout.badge.w - 2, layout.badge.h - 2);
-    }
     const pipW = 7;
     const pipGap = 2.5;
     const totalPipW = 4 * pipW + 3 * pipGap;
@@ -7472,18 +7807,19 @@ export class AshtideScene extends Phaser.Scene {
     this.setTextIfChanged(this.throttleTierLabel, state.tierLabel);
     this.throttleTierLabel.setVisible(true);
 
-    // Up '+' pill (disabled border 0x606c80 = 3.22:1 WCAG 1.4.11 over #181c23)
+    // Up '+' armored plate (disabled border 0x606c80 = 3.22:1 WCAG 1.4.11 over #181c23)
     const upEnabled = state.tier < 3;
-    this.drawIndustrialHudBox(
+    g.fillStyle(0x181c23, 0.94);
+    g.fillRect(layout.up.x, layout.up.y, layout.up.w, layout.up.h);
+    drawRectTrimFast(
       g,
       layout.up.x,
       layout.up.y,
       layout.up.w,
       layout.up.h,
-      0x181c23,
-      0.94,
+      1.2,
       upEnabled ? borderColor : 0x606c80,
-      1,
+      upEnabled ? switchRimAlpha : 1,
     );
     g.fillStyle(upEnabled ? 0xf4efe6 : 0x8490a3, 1);
     const upCx = layout.up.x + layout.up.w * 0.5;
@@ -7735,7 +8071,7 @@ export class AshtideScene extends Phaser.Scene {
           clamp(b.alpha * (0.56 + 0.24 * flashIntensity), 0, 0.8),
         );
       } else {
-        // Non-flash charred core + WCAG >= 3.0:1 amber silhouette ring (0xd4a56a @ 0.58 -> lum 0.1767, CR 3.19:1 <= 50% coreGlow)
+        // Non-flash charred core + high-contrast amber silhouette ring (0xd4a56a @ 0.58 -> CR 3.19:1 at t=0, 3.06:1 at t=16ms <= 50% lum)
         fx.fillStyle(0x3b2f26, b.alpha * 0.52);
         fillPolyDisk(fx, b.x, b.y, b.radius * 0.48, 12);
         drawPrecomputedRingFast(
@@ -7754,7 +8090,7 @@ export class AshtideScene extends Phaser.Scene {
       const rayInner = b.radius * 0.45;
       const rayOuter = b.radius * 1.18;
       const rayColor = flashVisible ? 0xfde047 : 0xd4a56a;
-      const rayAlpha = b.alpha * (flashVisible ? 0.3 + 0.55 * flashIntensity : 0.62);
+      const rayAlpha = b.alpha * (flashVisible ? 0.48 + 0.36 * flashIntensity : 0.56);
       for (let s = 0; s < sparkRays; s += 1) {
         const ang = b.sparkSeedAngle + (s / sparkRays) * Math.PI * 2;
         const c = Math.cos(ang);
@@ -7794,7 +8130,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // 3. WCAG-capped central molten core glow (composite <= 0.62) or crisp non-flash cue ring
+    // 3. WCAG-capped central molten core glow (composite <= 0.62) or crisp non-flash fallback ring when no blast disks active
     const fb = this.lastBossDeathFeedback;
     if (fb !== null) {
       if (flashVisible && fb.coreGlowAlpha > 0.01 && fb.coreGlowRadius > 2) {
@@ -7804,7 +8140,11 @@ export class AshtideScene extends Phaser.Scene {
           fx.fillStyle(0xfef08a, glowAlpha);
           fillPolyDisk(fx, fb.coreGlowX, fb.coreGlowY, fb.coreGlowRadius, 16);
         }
-      } else if (fb.nonFlashCueAlpha > 0.01 && fb.nonFlashCueRadius > 2) {
+      } else if (
+        !flashVisible &&
+        fb.nonFlashCueAlpha > 0.01 &&
+        fb.nonFlashCueRadius > 2
+      ) {
         drawPrecomputedRingFast(
           fx,
           fb.nonFlashCueX,
@@ -7986,8 +8326,8 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      // Phase-switch edge flash burst (monotonic 0% < 50% < 100% luminance, WCAG >= 3.0:1 across all modes)
-      if (bar.phaseFlashAlpha > 0.02) {
+      // Phase-switch edge flash burst (monotonic 0% <= 50% <= 100% luminance across entire 0..420ms lifetime, WCAG >= 3.0:1)
+      if (bar.phaseFlashAlpha > 0.001) {
         const pfa = bar.phaseFlashAlpha;
         if (bar.phaseFlashIsSteady || !flashVisible) {
           const steadyPhaseAlpha = clamp(pfa * 1.32, 0, 0.72);
@@ -7995,8 +8335,8 @@ export class AshtideScene extends Phaser.Scene {
           g.strokeRect(panelX - 2, panelY - 2, panelW + 4, panelH + 4);
           g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
         } else {
-          const fadeGate = clamp(pfa / 0.04, 0, 1);
-          const flashPhaseStroke = clamp((0.5 + pfa * 0.44) * fadeGate, 0, 0.88);
+          // Floor 0.50 with 0xfbbf24 yields lum 0.1945 > 0% steady lum 0.1563 even at the 415ms tail, scaling monotonically to 0.90
+          const flashPhaseStroke = clamp(0.5 + pfa * 0.47, 0.5, 0.9);
           g.fillStyle(0xfbbf24, pfa * 0.24);
           g.fillRect(panelX, panelY, panelW, panelH);
           g.lineStyle(5, 0xfbbf24, flashPhaseStroke);

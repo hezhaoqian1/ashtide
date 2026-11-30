@@ -19,6 +19,10 @@ export const DEFAULT_REDLINE_DAMAGE_BONUS = 0.28;
 export const REDLINE_PULSE_HZ = 1.75;
 export const OVERDRIVE_SHIMMER_HZ = 1.4;
 export const THROTTLE_SWITCH_FLASH_MS = 180;
+export const REDLINE_ENTER_FLASH_MS = 280;
+export const DANGER_URGENT_PULSE_HZ = 2.55;
+export const TURRET_DANGER_MAX_JITTER_PX = 2.5;
+export const OVERHEAT_BARREL_RETRACT_PX = 4.5;
 export const BARREL_GLOW_START_RATIO = 0.45;
 export const BARREL_GLOW_MAX_ALPHA = 0.68;
 export const BARREL_GLOW_PULSE_HZ = REDLINE_PULSE_HZ;
@@ -41,7 +45,10 @@ export interface ThrottleRedlineInput {
   readonly redlineMaxRatio?: number;
   readonly redlineDamageBonus?: number;
   readonly switchFlashElapsedMs?: number;
+  readonly redlineEnterElapsedMs?: number;
   readonly heatDeltaPerSec?: number;
+  readonly shakeEnabled?: boolean;
+  readonly shakeIntensity?: number;
 }
 
 export interface ThrottleRedlineState {
@@ -66,9 +73,19 @@ export interface ThrottleRedlineState {
   readonly overdriveShimmerAlpha: number;
   readonly switchFlashAlpha: number;
   readonly switchSteadyRimAlpha: number;
+  readonly redlineEnterFlashAlpha: number;
+  readonly redlineEnterSteadyRingAlpha: number;
+  readonly redlineEnterRingScale: number;
+  readonly projectileRedlineBoost: boolean;
+  readonly barrelHotAuraAlpha: number;
   readonly barrelGlowColor: number;
   readonly barrelGlowAlpha: number;
   readonly inDangerZone: boolean;
+  readonly dangerUrgency: number;
+  readonly dangerUrgentPulseAlpha: number;
+  readonly turretJitterX: number;
+  readonly turretJitterY: number;
+  readonly overheatBarrelRetractPx: number;
   readonly dangerBorderColor: number;
   readonly dangerBorderAlpha: number;
   readonly heatTrend: HeatTrendKind;
@@ -102,9 +119,19 @@ export interface MutableThrottleRedlineState {
   overdriveShimmerAlpha: number;
   switchFlashAlpha: number;
   switchSteadyRimAlpha: number;
+  redlineEnterFlashAlpha: number;
+  redlineEnterSteadyRingAlpha: number;
+  redlineEnterRingScale: number;
+  projectileRedlineBoost: boolean;
+  barrelHotAuraAlpha: number;
   barrelGlowColor: number;
   barrelGlowAlpha: number;
   inDangerZone: boolean;
+  dangerUrgency: number;
+  dangerUrgentPulseAlpha: number;
+  turretJitterX: number;
+  turretJitterY: number;
+  overheatBarrelRetractPx: number;
   dangerBorderColor: number;
   dangerBorderAlpha: number;
   heatTrend: HeatTrendKind;
@@ -206,29 +233,57 @@ const OVERDRIVE_SHIMMER_MAX_ALPHA = 0.3;
 const SWITCH_FLASH_MAX_ALPHA = 0.65;
 const SWITCH_STEADY_RIM_ALPHA = 0.85;
 
+const REDLINE_ENTER_FLASH_MAX_ALPHA = 0.85;
+const REDLINE_ENTER_STEADY_RING_ALPHA = 0.78;
+const REDLINE_ENTER_RING_START_SCALE = 1.0;
+const REDLINE_ENTER_RING_SCALE_SPAN = 0.85;
+
+const BARREL_HOT_AURA_REDLINE_STEADY_ALPHA = 0.22;
+const BARREL_HOT_AURA_REDLINE_FLASH_BOOST = 0.02;
+const BARREL_HOT_AURA_REDLINE_PULSE_SWING = 0.14;
+const BARREL_HOT_AURA_REDLINE_MAX_ALPHA = 0.38;
+const BARREL_HOT_AURA_DANGER_STEADY_ALPHA = 0.28;
+const BARREL_HOT_AURA_DANGER_FLASH_BOOST = 0.06;
+const BARREL_HOT_AURA_DANGER_PULSE_SWING = 0.18;
+const BARREL_HOT_AURA_DANGER_MAX_ALPHA = 0.52;
+const BARREL_HOT_AURA_OVERHEAT_ALPHA = 0.2;
+
+const DANGER_URGENT_STEADY_ALPHA = 0.74;
+const DANGER_URGENT_FLASH_BOOST = 0.06;
+const DANGER_URGENT_PULSE_SWING_ALPHA = 0.15;
+const DANGER_URGENT_PULSE_MAX_ALPHA = 0.95;
+
+const TURRET_JITTER_BASE_AMP_PX = 1.1;
+const TURRET_JITTER_URGENCY_SPAN_PX = 1.4;
+const TURRET_JITTER_X_FREQ_A_HZ = 29;
+const TURRET_JITTER_X_FREQ_B_HZ = 43;
+const TURRET_JITTER_Y_FREQ_A_HZ = 37;
+const TURRET_JITTER_Y_FREQ_B_HZ = 53;
+
 // Peripheral turret barrel thermal glow & imminent-overheat collar palette.
-// Every flash & steady tone meets blended WCAG 1.4.11 >= 3.0:1 over the recessed 0x11151d thermal vent slot
-// across redline, danger, and overheat with strict luminance monotonicity lum(0%) <= lum(50%) <= lum(100%).
+// Every flash & steady tone meets blended WCAG 1.4.11 >= 3.0:1 over BOTH the dark turret body (0x1c212b)
+// and the recessed 0x11151d thermal vent slot across redline, danger, and overheat with strict luminance
+// monotonicity lum(0%) <= lum(50%) <= lum(100%).
 const BARREL_GLOW_COLOR_WARM_FLASH = 0xf59e0b;
 const BARREL_GLOW_COLOR_WARM_STEADY = 0xd99226;
-const BARREL_GLOW_COLOR_REDLINE_FLASH = 0xfbbf24;
-const BARREL_GLOW_COLOR_REDLINE_STEADY = 0xe5a535;
+const BARREL_GLOW_COLOR_REDLINE_FLASH = 0xff7c48;
+const BARREL_GLOW_COLOR_REDLINE_STEADY = 0xf77f4e;
 const BARREL_GLOW_COLOR_DANGER_FLASH = 0xfb923c;
 const BARREL_GLOW_COLOR_DANGER_STEADY = 0xf58c42;
 const BARREL_GLOW_COLOR_OVERHEAT_FLASH = 0xf87171;
 const BARREL_GLOW_COLOR_OVERHEAT_STEADY = 0xf27a7a;
 
 const BARREL_GLOW_WARM_END_STEADY_ALPHA = 0.5;
-const BARREL_GLOW_REDLINE_START_STEADY_ALPHA = 0.52;
-const BARREL_GLOW_REDLINE_END_STEADY_ALPHA = 0.57;
-const BARREL_GLOW_DANGER_START_STEADY_ALPHA = 0.58;
-const BARREL_GLOW_DANGER_END_STEADY_ALPHA = 0.6;
-const BARREL_GLOW_OVERHEAT_STEADY_BASE = 0.605;
-const BARREL_GLOW_OVERHEAT_STEADY_SPAN = 0.01;
-const BARREL_GLOW_FLASH_BOOST_RATIO = 0.06;
-const BARREL_GLOW_PULSE_REDLINE_SWING = 0.04;
-const BARREL_GLOW_PULSE_DANGER_SWING = 0.045;
-const BARREL_GLOW_PULSE_OVERHEAT_SWING = 0.05;
+const BARREL_GLOW_REDLINE_START_STEADY_ALPHA = 0.592;
+const BARREL_GLOW_REDLINE_END_STEADY_ALPHA = 0.6;
+const BARREL_GLOW_DANGER_START_STEADY_ALPHA = 0.602;
+const BARREL_GLOW_DANGER_END_STEADY_ALPHA = 0.606;
+const BARREL_GLOW_OVERHEAT_STEADY_BASE = 0.608;
+const BARREL_GLOW_OVERHEAT_STEADY_SPAN = 0.007;
+const BARREL_GLOW_FLASH_BOOST_RATIO = 0.065;
+const BARREL_GLOW_PULSE_REDLINE_SWING = 0.024;
+const BARREL_GLOW_PULSE_DANGER_SWING = 0.028;
+const BARREL_GLOW_PULSE_OVERHEAT_SWING = 0.036;
 
 const DANGER_BORDER_COLOR_FLASH = 0xfb923c;
 const DANGER_BORDER_COLOR_STEADY = 0xe66a2e;
@@ -378,9 +433,19 @@ export function createThrottleRedlineScratch(): MutableThrottleRedlineState {
     overdriveShimmerAlpha: 0,
     switchFlashAlpha: 0,
     switchSteadyRimAlpha: 0,
+    redlineEnterFlashAlpha: 0,
+    redlineEnterSteadyRingAlpha: 0,
+    redlineEnterRingScale: 0,
+    projectileRedlineBoost: false,
+    barrelHotAuraAlpha: 0,
     barrelGlowColor: BARREL_GLOW_COLOR_WARM_FLASH,
     barrelGlowAlpha: 0,
     inDangerZone: false,
+    dangerUrgency: 0,
+    dangerUrgentPulseAlpha: 0,
+    turretJitterX: 0,
+    turretJitterY: 0,
+    overheatBarrelRetractPx: 0,
     dangerBorderColor: DANGER_BORDER_COLOR_FLASH,
     dangerBorderAlpha: 0,
     heatTrend: 'steady',
@@ -523,6 +588,107 @@ export function resolveThrottleRedlineState(
       switchSteadyRimAlpha = SWITCH_STEADY_RIM_ALPHA;
     }
   }
+
+  let redlineEnterFlashAlpha = 0;
+  let redlineEnterSteadyRingAlpha = 0;
+  let redlineEnterRingScale = 0;
+  const redlineEnterElapsed = input.redlineEnterElapsedMs;
+  if (
+    redlineEnterElapsed !== undefined &&
+    Number.isFinite(redlineEnterElapsed) &&
+    redlineEnterElapsed >= 0 &&
+    redlineEnterElapsed < REDLINE_ENTER_FLASH_MS
+  ) {
+    const enterProgress = redlineEnterElapsed / REDLINE_ENTER_FLASH_MS;
+    const invProgress = 1 - enterProgress;
+    const easeOutQuad = 1 - invProgress * invProgress;
+    redlineEnterRingScale =
+      REDLINE_ENTER_RING_START_SCALE + REDLINE_ENTER_RING_SCALE_SPAN * easeOutQuad;
+    if (flashVisible) {
+      redlineEnterFlashAlpha = clamp(
+        REDLINE_ENTER_FLASH_MAX_ALPHA * invProgress * invProgress * flashIntensity,
+        0,
+        REDLINE_ENTER_FLASH_MAX_ALPHA,
+      );
+    } else {
+      redlineEnterSteadyRingAlpha = REDLINE_ENTER_STEADY_RING_ALPHA;
+    }
+  }
+
+  const projectileRedlineBoost = inRedlineZone && !overheated;
+
+  const dangerUrgency =
+    inDangerZone && !overheated
+      ? clamp01((heatRatio - redlineMaxRatio) / Math.max(0.01, 1 - redlineMaxRatio))
+      : 0;
+
+  const dangerUrgentPulse =
+    flashVisible && inDangerZone && !overheated
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * DANGER_URGENT_PULSE_HZ)
+      : 0;
+
+  let dangerUrgentPulseAlpha = 0;
+  if (inDangerZone && !overheated) {
+    dangerUrgentPulseAlpha = flashVisible
+      ? clamp(
+          DANGER_URGENT_STEADY_ALPHA +
+            (DANGER_URGENT_FLASH_BOOST + DANGER_URGENT_PULSE_SWING_ALPHA * dangerUrgentPulse) *
+              flashIntensity,
+          0,
+          DANGER_URGENT_PULSE_MAX_ALPHA,
+        )
+      : DANGER_URGENT_STEADY_ALPHA;
+  }
+
+  let barrelHotAuraAlpha = 0;
+  if (overheated) {
+    barrelHotAuraAlpha = BARREL_HOT_AURA_OVERHEAT_ALPHA;
+  } else if (inDangerZone) {
+    barrelHotAuraAlpha = flashVisible
+      ? clamp(
+          BARREL_HOT_AURA_DANGER_STEADY_ALPHA +
+            (BARREL_HOT_AURA_DANGER_FLASH_BOOST +
+              BARREL_HOT_AURA_DANGER_PULSE_SWING * dangerUrgentPulse) *
+              flashIntensity,
+          0,
+          BARREL_HOT_AURA_DANGER_MAX_ALPHA,
+        )
+      : BARREL_HOT_AURA_DANGER_STEADY_ALPHA;
+  } else if (inRedlineZone) {
+    barrelHotAuraAlpha = flashVisible
+      ? clamp(
+          BARREL_HOT_AURA_REDLINE_STEADY_ALPHA +
+            (BARREL_HOT_AURA_REDLINE_FLASH_BOOST +
+              BARREL_HOT_AURA_REDLINE_PULSE_SWING * redlinePulse) *
+              flashIntensity,
+          0,
+          BARREL_HOT_AURA_REDLINE_MAX_ALPHA,
+        )
+      : BARREL_HOT_AURA_REDLINE_STEADY_ALPHA;
+  }
+
+  const shakeEnabled = input.shakeEnabled !== undefined ? Boolean(input.shakeEnabled) : true;
+  const shakeIntensity = clamp01(sanitizeFinite(input.shakeIntensity, 1));
+  let turretJitterX = 0;
+  let turretJitterY = 0;
+  if (inDangerZone && !overheated && shakeEnabled && shakeIntensity > 0) {
+    const jitterAmp = Math.min(
+      TURRET_DANGER_MAX_JITTER_PX,
+      (TURRET_JITTER_BASE_AMP_PX + TURRET_JITTER_URGENCY_SPAN_PX * dangerUrgency) * shakeIntensity,
+    );
+    const rawX =
+      0.65 * Math.sin(timeSec * TWO_PI * TURRET_JITTER_X_FREQ_A_HZ) +
+      0.35 * Math.cos(timeSec * TWO_PI * TURRET_JITTER_X_FREQ_B_HZ);
+    const rawY =
+      0.65 * Math.cos(timeSec * TWO_PI * TURRET_JITTER_Y_FREQ_A_HZ) +
+      0.35 * Math.sin(timeSec * TWO_PI * TURRET_JITTER_Y_FREQ_B_HZ);
+    const mag = Math.hypot(rawX, rawY);
+    const norm = mag > 1 ? 1 / mag : 1;
+    turretJitterX = rawX * norm * jitterAmp || 0;
+    turretJitterY = rawY * norm * jitterAmp || 0;
+  }
+
+  const overheatBarrelRetractPx = overheated ? OVERHEAT_BARREL_RETRACT_PX : 0;
 
   let barrelGlowColor: number;
   if (overheated) {
@@ -708,9 +874,19 @@ export function resolveThrottleRedlineState(
   state.overdriveShimmerAlpha = overdriveShimmerAlpha;
   state.switchFlashAlpha = switchFlashAlpha;
   state.switchSteadyRimAlpha = switchSteadyRimAlpha;
+  state.redlineEnterFlashAlpha = redlineEnterFlashAlpha;
+  state.redlineEnterSteadyRingAlpha = redlineEnterSteadyRingAlpha;
+  state.redlineEnterRingScale = redlineEnterRingScale;
+  state.projectileRedlineBoost = projectileRedlineBoost;
+  state.barrelHotAuraAlpha = barrelHotAuraAlpha;
   state.barrelGlowColor = barrelGlowColor;
   state.barrelGlowAlpha = barrelGlowAlpha;
   state.inDangerZone = inDangerZone;
+  state.dangerUrgency = dangerUrgency;
+  state.dangerUrgentPulseAlpha = dangerUrgentPulseAlpha;
+  state.turretJitterX = turretJitterX;
+  state.turretJitterY = turretJitterY;
+  state.overheatBarrelRetractPx = overheatBarrelRetractPx;
   state.dangerBorderColor = dangerBorderColor;
   state.dangerBorderAlpha = dangerBorderAlpha;
   state.heatTrend = heatTrend;

@@ -3,6 +3,7 @@ import {
   BARREL_GLOW_MAX_ALPHA,
   BARREL_GLOW_PULSE_HZ,
   BARREL_GLOW_START_RATIO,
+  DANGER_URGENT_PULSE_HZ,
   DEFAULT_REDLINE_DAMAGE_BONUS,
   DEFAULT_REDLINE_MAX_RATIO,
   DEFAULT_REDLINE_MIN_RATIO,
@@ -14,9 +15,12 @@ import {
   HORDE_HITSTOP_DENSE_THRESHOLD,
   HORDE_MULTIKILL_THRESHOLD,
   OVERDRIVE_SHIMMER_HZ,
+  OVERHEAT_BARREL_RETRACT_PX,
+  REDLINE_ENTER_FLASH_MS,
   REDLINE_PULSE_HZ,
   THROTTLE_SWITCH_FLASH_MS,
   THROTTLE_TIER_LABELS,
+  TURRET_DANGER_MAX_JITTER_PX,
   TURRET_DARK_BG_HEX,
   createThrottleRedlineScratch,
   hitTestThrottleControl,
@@ -39,6 +43,7 @@ const BOTTOM_HUD_BG_HEX = 0x0d1015;
 const TURRET_BUNKER_BG_HEX = 0x181c23;
 const TURRET_LED_BEZEL_BG_HEX = 0x0f172a;
 const DARK_TURRET_BG_HEX = 0x1c212b;
+const RECESSED_VENT_BG_HEX = 0x11151d;
 
 function parseCssHex(cssHex: string): number {
   const match = /^#([0-9a-fA-F]{6})$/.exec(cssHex.trim());
@@ -897,7 +902,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
         );
 
         expect(s55.barrelGlowColor).toBe(0xf59e0b);
-        expect(s78.barrelGlowColor).toBe(0xfbbf24);
+        expect(s78.barrelGlowColor).toBe(0xff7c48);
         expect(s94.barrelGlowColor).toBe(0xfb923c);
         expect(sOver.barrelGlowColor).toBe(0xf87171);
 
@@ -1546,6 +1551,545 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(coldIdle.turretLedColor).toBe(0x38bdf8);
       expect(coldIdle.turretTagText).toBe('');
       expect(coldIdle.turretTagColorCss).toBe('#e2e8f0');
+    });
+  });
+
+  describe('8. Thermal state player-feedback cues (redline entry flash, fiery red-orange glow & aura, danger urgency & jitter, overheat retract)', () => {
+    it('resolves redline entry flash ease-out decay, steady non-flash lock-in ring, and easeOutQuad ring scale over 0..280ms', () => {
+      expect(REDLINE_ENTER_FLASH_MS).toBe(280);
+
+      const a11yOff = { flashEnabled: false, flashIntensity: 1 };
+      const a11yZero = { flashEnabled: true, flashIntensity: 0 };
+      const a11y50 = { flashEnabled: true, flashIntensity: 0.5 };
+      const a11y100 = { flashEnabled: true, flashIntensity: 1.0 };
+
+      // Inactive values (undefined, negative, at/past 280ms, NaN, Infinity) -> strictly 0
+      for (const elapsed of [
+        undefined,
+        -10,
+        -0.01,
+        REDLINE_ENTER_FLASH_MS,
+        REDLINE_ENTER_FLASH_MS + 100,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        const sOn = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.78, redlineEnterElapsedMs: elapsed }),
+          a11y100,
+        );
+        const sOff = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.78, redlineEnterElapsedMs: elapsed }),
+          a11yOff,
+        );
+        expect(sOn.redlineEnterFlashAlpha).toBe(0);
+        expect(sOn.redlineEnterSteadyRingAlpha).toBe(0);
+        expect(sOn.redlineEnterRingScale).toBe(0);
+        expect(sOff.redlineEnterFlashAlpha).toBe(0);
+        expect(sOff.redlineEnterSteadyRingAlpha).toBe(0);
+        expect(sOff.redlineEnterRingScale).toBe(0);
+      }
+
+      // Active window 0..280ms: smooth ease-out decay peaking at 0.85 * flashIntensity & strict 0% <= 50% <= 100%
+      const start100 = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.75, redlineEnterElapsedMs: 0 }),
+        a11y100,
+      );
+      const start50 = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.75, redlineEnterElapsedMs: 0 }),
+        a11y50,
+      );
+      const startOff = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.75, redlineEnterElapsedMs: 0 }),
+        a11yOff,
+      );
+      const startZero = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.75, redlineEnterElapsedMs: 0 }),
+        a11yZero,
+      );
+
+      expect(start100.redlineEnterFlashAlpha).toBeCloseTo(0.85, 6);
+      expect(start50.redlineEnterFlashAlpha).toBeCloseTo(0.425, 6);
+      expect(startOff.redlineEnterFlashAlpha).toBe(0);
+      expect(startZero.redlineEnterFlashAlpha).toBe(0);
+
+      expect(start100.redlineEnterSteadyRingAlpha).toBe(0);
+      expect(start50.redlineEnterSteadyRingAlpha).toBe(0);
+      expect(startOff.redlineEnterSteadyRingAlpha).toBe(0.78);
+      expect(startZero.redlineEnterSteadyRingAlpha).toBe(0.78);
+
+      expect(start100.redlineEnterRingScale).toBeCloseTo(1.0, 6);
+      expect(startOff.redlineEnterRingScale).toBeCloseTo(1.0, 6);
+
+      // Midpoint at 140ms (progress = 0.5): easeOutQuad = 0.75 -> scale = 1.0 + 0.85 * 0.75 = 1.6375
+      const mid100 = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.75, redlineEnterElapsedMs: 140 }),
+        a11y100,
+      );
+      const mid50 = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.75, redlineEnterElapsedMs: 140 }),
+        a11y50,
+      );
+      const midOff = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.75, redlineEnterElapsedMs: 140 }),
+        a11yOff,
+      );
+      expect(mid100.redlineEnterRingScale).toBeCloseTo(1.6375, 6);
+      expect(midOff.redlineEnterRingScale).toBeCloseTo(1.6375, 6);
+      expect(mid100.redlineEnterFlashAlpha).toBeCloseTo(0.85 * 0.25, 6);
+      expect(mid50.redlineEnterFlashAlpha).toBeCloseTo(0.85 * 0.25 * 0.5, 6);
+      expect(midOff.redlineEnterSteadyRingAlpha).toBe(0.78);
+
+      // Smooth monotonic decay for flash alpha and monotonic expansion for ring scale across 0..279ms
+      let prevFlash = 1;
+      let prevScale = 0.99;
+      for (let elapsed = 0; elapsed < REDLINE_ENTER_FLASH_MS; elapsed += 14) {
+        const s0 = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.8, redlineEnterElapsedMs: elapsed }),
+          a11yOff,
+        );
+        const s50 = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.8, redlineEnterElapsedMs: elapsed }),
+          a11y50,
+        );
+        const s100 = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.8, redlineEnterElapsedMs: elapsed }),
+          a11y100,
+        );
+        expect(s100.redlineEnterFlashAlpha).toBeLessThanOrEqual(prevFlash);
+        expect(s100.redlineEnterRingScale).toBeGreaterThanOrEqual(prevScale);
+        expect(s100.redlineEnterRingScale).toBeLessThanOrEqual(1.85);
+        expect(s50.redlineEnterFlashAlpha).toBeGreaterThanOrEqual(s0.redlineEnterFlashAlpha);
+        expect(s100.redlineEnterFlashAlpha).toBeGreaterThanOrEqual(s50.redlineEnterFlashAlpha);
+        prevFlash = s100.redlineEnterFlashAlpha;
+        prevScale = s100.redlineEnterRingScale;
+      }
+
+      const nearEnd = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.8, redlineEnterElapsedMs: REDLINE_ENTER_FLASH_MS - 0.1 }),
+        a11y100,
+      );
+      expect(nearEnd.redlineEnterRingScale).toBeCloseTo(1.85, 2);
+      expect(nearEnd.redlineEnterFlashAlpha).toBeGreaterThanOrEqual(0);
+      expect(nearEnd.redlineEnterFlashAlpha).toBeLessThan(0.01);
+    });
+
+    it('uses fiery red-orange redline barrel glow passing blended WCAG >= 3.0:1 over BOTH #1c212b and #11151d with strict lum(0%) <= lum(50%) <= lum(100%)', () => {
+      const a11yOff = { flashEnabled: false, flashIntensity: 0 };
+      const a11y50 = { flashEnabled: true, flashIntensity: 0.5 };
+      const a11y100 = { flashEnabled: true, flashIntensity: 1.0 };
+
+      // Redline barrel glow must be unmistakably fiery red-orange (high red, lower green than yellow 0xfbbf24)
+      const rlOn = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.8 }), a11y100);
+      const rlOff = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.8 }), a11yOff);
+      expect(rlOn.barrelGlowColor).toBe(0xff7c48);
+      expect(rlOff.barrelGlowColor).toBe(0xf77f4e);
+      expect((rlOn.barrelGlowColor >> 16) & 0xff).toBeGreaterThanOrEqual(0xf0);
+      expect((rlOn.barrelGlowColor >> 8) & 0xff).toBeLessThan(0x90);
+      expect(rlOn.barrelGlowColor).not.toBe(0xfbbf24);
+
+      const thermalCases: ReadonlyArray<{ readonly heatRatio: number; readonly overheated: boolean }> = [
+        { heatRatio: 0.7, overheated: false },
+        { heatRatio: 0.78, overheated: false },
+        { heatRatio: 0.89, overheated: false },
+        { heatRatio: 0.9, overheated: false },
+        { heatRatio: 0.95, overheated: false },
+        { heatRatio: 1.0, overheated: false },
+        { heatRatio: 0.85, overheated: true },
+        { heatRatio: 1.0, overheated: true },
+      ];
+
+      for (const tc of thermalCases) {
+        for (let tMs = 0; tMs <= 800; tMs += 40) {
+          const inp = makeRedlineInput({
+            heatRatio: tc.heatRatio,
+            overheated: tc.overheated,
+            visualTimeMs: tMs,
+          });
+          const s0 = resolveThrottleRedlineState(inp, a11yOff);
+          const s50 = resolveThrottleRedlineState(inp, a11y50);
+          const s100 = resolveThrottleRedlineState(inp, a11y100);
+
+          for (const bgHex of [DARK_TURRET_BG_HEX, RECESSED_VENT_BG_HEX]) {
+            const blend0 = blendOverBg(s0.barrelGlowColor, s0.barrelGlowAlpha, bgHex);
+            const blend50 = blendOverBg(s50.barrelGlowColor, s50.barrelGlowAlpha, bgHex);
+            const blend100 = blendOverBg(s100.barrelGlowColor, s100.barrelGlowAlpha, bgHex);
+
+            expect(wcagContrastRatio(blend0, bgHex)).toBeGreaterThanOrEqual(3.0);
+            expect(wcagContrastRatio(blend50, bgHex)).toBeGreaterThanOrEqual(3.0);
+            expect(wcagContrastRatio(blend100, bgHex)).toBeGreaterThanOrEqual(3.0);
+
+            const lum0 = relativeLuminance(blend0);
+            const lum50 = relativeLuminance(blend50);
+            const lum100 = relativeLuminance(blend100);
+            expect(lum50).toBeGreaterThanOrEqual(lum0);
+            expect(lum100).toBeGreaterThanOrEqual(lum50);
+          }
+        }
+      }
+    });
+
+    it('resolves projectileRedlineBoost and barrelHotAuraAlpha accurately across cool, warm, redline, danger, and overheat', () => {
+      const a11yOff = { flashEnabled: false, flashIntensity: 0 };
+      const a11y50 = { flashEnabled: true, flashIntensity: 0.5 };
+      const a11y100 = { flashEnabled: true, flashIntensity: 1.0 };
+
+      // Below redline -> projectileRedlineBoost false, barrelHotAuraAlpha 0
+      for (const heat of [0, 0.35, 0.45, 0.69]) {
+        const s = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: heat }), a11y100);
+        expect(s.projectileRedlineBoost).toBe(false);
+        expect(s.barrelHotAuraAlpha).toBe(0);
+      }
+
+      // Redline zone (0.70..0.90) -> projectileRedlineBoost true
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.7 }), a11y100)
+          .projectileRedlineBoost,
+      ).toBe(true);
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.82 }), a11y100)
+          .projectileRedlineBoost,
+      ).toBe(true);
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.9 }), a11y100)
+          .projectileRedlineBoost,
+      ).toBe(true);
+
+      // Explicit override and critical/overheated suppression
+      expect(
+        resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.65, inRedlineZone: true }),
+          a11y100,
+        ).projectileRedlineBoost,
+      ).toBe(true);
+      expect(
+        resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.8, inRedlineZone: false }),
+          a11y100,
+        ).projectileRedlineBoost,
+      ).toBe(false);
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.95 }), a11y100)
+          .projectileRedlineBoost,
+      ).toBe(false);
+      expect(
+        resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.82, overheated: true, inRedlineZone: true }),
+          a11y100,
+        ).projectileRedlineBoost,
+      ).toBe(false);
+
+      // Redline barrelHotAuraAlpha: steady 0.22 when Flash-OFF, 0.24..0.38 at 100%, monotonic 0% <= 50% <= 100%
+      let rlMin = 1;
+      let rlMax = 0;
+      for (let t = 0; t <= 1000; t += 10) {
+        const inp = makeRedlineInput({ heatRatio: 0.8, visualTimeMs: t });
+        const s0 = resolveThrottleRedlineState(inp, a11yOff);
+        const s50 = resolveThrottleRedlineState(inp, a11y50);
+        const s100 = resolveThrottleRedlineState(inp, a11y100);
+        expect(s0.barrelHotAuraAlpha).toBeCloseTo(0.22, 6);
+        expect(s50.barrelHotAuraAlpha).toBeGreaterThanOrEqual(s0.barrelHotAuraAlpha);
+        expect(s100.barrelHotAuraAlpha).toBeGreaterThanOrEqual(s50.barrelHotAuraAlpha);
+        expect(s100.barrelHotAuraAlpha).toBeGreaterThanOrEqual(0.24 - 1e-6);
+        expect(s100.barrelHotAuraAlpha).toBeLessThanOrEqual(0.38 + 1e-6);
+        rlMin = Math.min(rlMin, s100.barrelHotAuraAlpha);
+        rlMax = Math.max(rlMax, s100.barrelHotAuraAlpha);
+      }
+      expect(rlMin).toBeLessThan(0.25);
+      expect(rlMax).toBeGreaterThan(0.37);
+
+      // Danger barrelHotAuraAlpha: steady 0.28 when Flash-OFF, 0.34..0.52 at 100%, monotonic 0% <= 50% <= 100%
+      let dgMin = 1;
+      let dgMax = 0;
+      for (let t = 0; t <= 1000; t += 10) {
+        const inp = makeRedlineInput({ heatRatio: 0.95, visualTimeMs: t });
+        const s0 = resolveThrottleRedlineState(inp, a11yOff);
+        const s50 = resolveThrottleRedlineState(inp, a11y50);
+        const s100 = resolveThrottleRedlineState(inp, a11y100);
+        expect(s0.barrelHotAuraAlpha).toBeCloseTo(0.28, 6);
+        expect(s50.barrelHotAuraAlpha).toBeGreaterThanOrEqual(s0.barrelHotAuraAlpha);
+        expect(s100.barrelHotAuraAlpha).toBeGreaterThanOrEqual(s50.barrelHotAuraAlpha);
+        expect(s100.barrelHotAuraAlpha).toBeGreaterThanOrEqual(0.34 - 1e-6);
+        expect(s100.barrelHotAuraAlpha).toBeLessThanOrEqual(0.52 + 1e-6);
+        dgMin = Math.min(dgMin, s100.barrelHotAuraAlpha);
+        dgMax = Math.max(dgMax, s100.barrelHotAuraAlpha);
+      }
+      expect(dgMin).toBeLessThan(0.35);
+      expect(dgMax).toBeGreaterThan(0.51);
+
+      // Overheat barrelHotAuraAlpha: steady 0.20 dim ember regardless of flash setting or time
+      for (const a11y of [a11yOff, a11y50, a11y100]) {
+        const ov = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.95, overheated: true, visualTimeMs: 320 }),
+          a11y,
+        );
+        expect(ov.barrelHotAuraAlpha).toBeCloseTo(0.2, 6);
+      }
+    });
+
+    it('drives dangerUrgency and dangerUrgentPulseAlpha at DANGER_URGENT_PULSE_HZ = 2.55 Hz (< 3.0 Hz WCAG) with strictly monotonic 0% <= 50% <= 100% alpha & WCAG >= 3.0:1', () => {
+      expect(DANGER_URGENT_PULSE_HZ).toBe(2.55);
+      expect(DANGER_URGENT_PULSE_HZ).toBeGreaterThan(REDLINE_PULSE_HZ);
+      expect(DANGER_URGENT_PULSE_HZ).toBeLessThan(3.0);
+
+      const a11yOff = { flashEnabled: false, flashIntensity: 1 };
+      const a11yZero = { flashEnabled: true, flashIntensity: 0 };
+      const a11y50 = { flashEnabled: true, flashIntensity: 0.5 };
+      const a11y100 = { flashEnabled: true, flashIntensity: 1.0 };
+
+      // Inactive outside danger zone or while overheated
+      for (const inp of [
+        makeRedlineInput({ heatRatio: 0.5 }),
+        makeRedlineInput({ heatRatio: 0.899 }),
+        makeRedlineInput({ heatRatio: 1.0, overheated: true }),
+      ]) {
+        const sOn = resolveThrottleRedlineState(inp, a11y100);
+        const sOff = resolveThrottleRedlineState(inp, a11yOff);
+        expect(sOn.dangerUrgency).toBe(0);
+        expect(sOn.dangerUrgentPulseAlpha).toBe(0);
+        expect(sOff.dangerUrgency).toBe(0);
+        expect(sOff.dangerUrgentPulseAlpha).toBe(0);
+      }
+
+      // Linear dangerUrgency ramp across 90%..100%
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.9 }), a11y100).dangerUrgency,
+      ).toBeCloseTo(0, 6);
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.95 }), a11y100).dangerUrgency,
+      ).toBeCloseTo(0.5, 6);
+      expect(
+        resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 1.0 }), a11y100).dangerUrgency,
+      ).toBeCloseTo(1.0, 6);
+
+      // Degenerate redlineMaxRatio === 1.0 stays finite
+      const degen = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 1.0, redlineMinRatio: 0.8, redlineMaxRatio: 1.0 }),
+        a11y100,
+      );
+      expect(Number.isFinite(degen.dangerUrgency)).toBe(true);
+      expect(degen.dangerUrgency).toBe(0);
+
+      // Measure actual urgent pulse frequency over 4s (strictly < 3.0 Hz and > 2.0 Hz) and monotonic [0.74, 0.95]
+      const scratch = createThrottleRedlineScratch();
+      const durationSec = 4;
+      const stepMs = 10;
+      const sampleCount = (durationSec * 1000) / stepMs;
+      const fullSamples: number[] = [];
+      const steadySamples: number[] = [];
+
+      for (let i = 0; i <= sampleCount; i += 1) {
+        const tMs = i * stepMs;
+        const inp = makeRedlineInput({ heatRatio: 0.96, visualTimeMs: tMs });
+        const s100 = resolveThrottleRedlineState(inp, a11y100, scratch);
+        const alpha100 = s100.dangerUrgentPulseAlpha;
+        expect(alpha100).toBeGreaterThanOrEqual(0.8 - 1e-6);
+        expect(alpha100).toBeLessThanOrEqual(0.95 + 1e-6);
+        fullSamples.push(alpha100);
+
+        const s50 = resolveThrottleRedlineState(inp, a11y50, scratch);
+        const alpha50 = s50.dangerUrgentPulseAlpha;
+        expect(alpha50).toBeGreaterThanOrEqual(0.77 - 1e-6);
+        expect(alpha50).toBeLessThanOrEqual(alpha100 + 1e-6);
+
+        const sOff = resolveThrottleRedlineState(inp, a11yOff, scratch);
+        const alphaOff = sOff.dangerUrgentPulseAlpha;
+        expect(alphaOff).toBe(0.74);
+        expect(alphaOff).toBeLessThanOrEqual(alpha50 + 1e-6);
+        steadySamples.push(alphaOff);
+
+        const sZero = resolveThrottleRedlineState(inp, a11yZero, scratch);
+        expect(sZero.dangerUrgentPulseAlpha).toBe(0.74);
+      }
+
+      let peaks = 0;
+      for (let i = 1; i < fullSamples.length - 1; i += 1) {
+        const prev = fullSamples[i - 1] ?? 0;
+        const curr = fullSamples[i] ?? 0;
+        const next = fullSamples[i + 1] ?? 0;
+        if (curr > prev && curr >= next) {
+          peaks += 1;
+        }
+      }
+      const measuredHz = peaks / durationSec;
+      expect(measuredHz).toBeGreaterThan(2.0);
+      expect(measuredHz).toBeLessThan(3.0);
+      expect(Math.min(...fullSamples)).toBeLessThan(0.81);
+      expect(Math.max(...fullSamples)).toBeGreaterThan(0.94);
+      expect(Math.max(...steadySamples) - Math.min(...steadySamples)).toBe(0);
+    });
+
+    it('produces deterministic bounded local turret jitter (<= 2.5px) in danger zone and respects shakeEnabled/shakeIntensity', () => {
+      expect(TURRET_DANGER_MAX_JITTER_PX).toBe(2.5);
+      const a11y = { flashEnabled: true, flashIntensity: 1 };
+
+      // Strictly 0 outside danger zone, while overheated, or with shake disabled / zero / negative
+      const suppressedCases: ReadonlyArray<ThrottleRedlineInput> = [
+        makeRedlineInput({ heatRatio: 0.2, visualTimeMs: 320 }),
+        makeRedlineInput({ heatRatio: 0.85, visualTimeMs: 320 }),
+        makeRedlineInput({ heatRatio: 1.0, overheated: true, visualTimeMs: 320 }),
+        makeRedlineInput({ heatRatio: 0.96, visualTimeMs: 320, shakeEnabled: false }),
+        makeRedlineInput({ heatRatio: 0.96, visualTimeMs: 320, shakeEnabled: true, shakeIntensity: 0 }),
+        makeRedlineInput({ heatRatio: 0.96, visualTimeMs: 320, shakeIntensity: -0.5 }),
+      ];
+      for (const inp of suppressedCases) {
+        const s = resolveThrottleRedlineState(inp, a11y);
+        expect(s.turretJitterX).toBe(0);
+        expect(s.turretJitterY).toBe(0);
+      }
+
+      // Deterministic for identical visualTimeMs
+      const inpDet = makeRedlineInput({ heatRatio: 0.97, visualTimeMs: 413 });
+      const d1 = resolveThrottleRedlineState(inpDet, a11y);
+      const d2 = resolveThrottleRedlineState(inpDet, a11y);
+      expect(d1.turretJitterX).toBe(d2.turretJitterX);
+      expect(d1.turretJitterY).toBe(d2.turretJitterY);
+
+      // Strictly bounded <= 2.5px (per-axis and Euclidean), grows with urgency, and scales linearly with shakeIntensity
+      let maxMagAt90 = 0;
+      let maxMagAt100 = 0;
+      const xs = new Set<number>();
+      for (let t = 0; t <= 500; t += 7) {
+        const s90 = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.9, visualTimeMs: t }),
+          a11y,
+        );
+        const s100 = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 1.0, visualTimeMs: t }),
+          a11y,
+        );
+        const sHalf = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 1.0, visualTimeMs: t, shakeIntensity: 0.5 }),
+          a11y,
+        );
+        const sOverAmp = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 1.0, visualTimeMs: t, shakeIntensity: 4.0 }),
+          a11y,
+        );
+
+        expect(Math.abs(s100.turretJitterX)).toBeLessThanOrEqual(TURRET_DANGER_MAX_JITTER_PX + 1e-9);
+        expect(Math.abs(s100.turretJitterY)).toBeLessThanOrEqual(TURRET_DANGER_MAX_JITTER_PX + 1e-9);
+        expect(Math.hypot(s100.turretJitterX, s100.turretJitterY)).toBeLessThanOrEqual(
+          TURRET_DANGER_MAX_JITTER_PX + 1e-9,
+        );
+        expect(Math.hypot(sOverAmp.turretJitterX, sOverAmp.turretJitterY)).toBeLessThanOrEqual(
+          TURRET_DANGER_MAX_JITTER_PX + 1e-9,
+        );
+
+        expect(sHalf.turretJitterX).toBeCloseTo(s100.turretJitterX * 0.5, 6);
+        expect(sHalf.turretJitterY).toBeCloseTo(s100.turretJitterY * 0.5, 6);
+
+        maxMagAt90 = Math.max(maxMagAt90, Math.hypot(s90.turretJitterX, s90.turretJitterY));
+        maxMagAt100 = Math.max(maxMagAt100, Math.hypot(s100.turretJitterX, s100.turretJitterY));
+        xs.add(Math.round(s100.turretJitterX * 1000));
+      }
+
+      expect(xs.size).toBeGreaterThan(20);
+      expect(maxMagAt90).toBeGreaterThan(0.8);
+      expect(maxMagAt90).toBeLessThanOrEqual(1.1 + 1e-6);
+      expect(maxMagAt100).toBeGreaterThan(maxMagAt90);
+      expect(maxMagAt100).toBeLessThanOrEqual(TURRET_DANGER_MAX_JITTER_PX + 1e-6);
+    });
+
+    it('outputs overheatBarrelRetractPx = 4.5 when overheated (0 otherwise), reuses scratch in-place, and guards NaN inputs', () => {
+      expect(OVERHEAT_BARREL_RETRACT_PX).toBe(4.5);
+
+      const scratch = createThrottleRedlineScratch();
+      expect(scratch.redlineEnterFlashAlpha).toBe(0);
+      expect(scratch.redlineEnterSteadyRingAlpha).toBe(0);
+      expect(scratch.redlineEnterRingScale).toBe(0);
+      expect(scratch.projectileRedlineBoost).toBe(false);
+      expect(scratch.barrelHotAuraAlpha).toBe(0);
+      expect(scratch.dangerUrgency).toBe(0);
+      expect(scratch.dangerUrgentPulseAlpha).toBe(0);
+      expect(scratch.turretJitterX).toBe(0);
+      expect(scratch.turretJitterY).toBe(0);
+      expect(scratch.overheatBarrelRetractPx).toBe(0);
+
+      // Step 1: Active redline entry + danger zone shaking
+      const step1 = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 0.9,
+          visualTimeMs: 120,
+          redlineEnterElapsedMs: 40,
+          shakeEnabled: true,
+          shakeIntensity: 1,
+        }),
+        { flashEnabled: true, flashIntensity: 1 },
+        scratch,
+      );
+      expect(step1).toBe(scratch);
+      expect(step1.redlineEnterFlashAlpha).toBeGreaterThan(0);
+      expect(step1.redlineEnterRingScale).toBeGreaterThan(1.0);
+      expect(step1.projectileRedlineBoost).toBe(true);
+      expect(step1.barrelHotAuraAlpha).toBeGreaterThan(0.3);
+      expect(step1.dangerUrgentPulseAlpha).toBeGreaterThan(0);
+      expect(Math.hypot(step1.turretJitterX, step1.turretJitterY)).toBeGreaterThan(0);
+      expect(step1.overheatBarrelRetractPx).toBe(0);
+
+      // Step 2: Overheated dead-gun lock
+      const step2 = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 1.0,
+          overheated: true,
+          visualTimeMs: 240,
+        }),
+        { flashEnabled: false, flashIntensity: 0 },
+        scratch,
+      );
+      expect(step2).toBe(scratch);
+      expect(step2.overheatBarrelRetractPx).toBe(4.5);
+      expect(step2.projectileRedlineBoost).toBe(false);
+      expect(step2.barrelHotAuraAlpha).toBeCloseTo(0.2, 6);
+      expect(step2.dangerUrgency).toBe(0);
+      expect(step2.dangerUrgentPulseAlpha).toBe(0);
+      expect(step2.turretJitterX).toBe(0);
+      expect(step2.turretJitterY).toBe(0);
+      expect(step2.redlineEnterFlashAlpha).toBe(0);
+      expect(step2.redlineEnterSteadyRingAlpha).toBe(0);
+      expect(step2.redlineEnterRingScale).toBe(0);
+
+      // Step 3: Cooled down -> all fields cleanly cleared in-place
+      const step3 = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.15, overheated: false, visualTimeMs: 600 }),
+        { flashEnabled: true, flashIntensity: 1 },
+        scratch,
+      );
+      expect(step3).toBe(scratch);
+      expect(step3.overheatBarrelRetractPx).toBe(0);
+      expect(step3.projectileRedlineBoost).toBe(false);
+      expect(step3.barrelHotAuraAlpha).toBe(0);
+      expect(step3.dangerUrgency).toBe(0);
+      expect(step3.dangerUrgentPulseAlpha).toBe(0);
+      expect(step3.turretJitterX).toBe(0);
+      expect(step3.turretJitterY).toBe(0);
+
+      // NaN / non-finite safety across all new inputs & outputs
+      const nanSafe = resolveThrottleRedlineState(
+        {
+          heatRatio: 0.96,
+          overheated: false,
+          visualTimeMs: Number.NaN,
+          redlineEnterElapsedMs: Number.NaN,
+          shakeEnabled: true,
+          shakeIntensity: Number.NaN,
+        },
+        { flashEnabled: true, flashIntensity: Number.NaN },
+        scratch,
+      );
+      expect(nanSafe).toBe(scratch);
+      expect(Number.isFinite(nanSafe.redlineEnterFlashAlpha)).toBe(true);
+      expect(Number.isFinite(nanSafe.redlineEnterSteadyRingAlpha)).toBe(true);
+      expect(Number.isFinite(nanSafe.redlineEnterRingScale)).toBe(true);
+      expect(Number.isFinite(nanSafe.barrelHotAuraAlpha)).toBe(true);
+      expect(Number.isFinite(nanSafe.dangerUrgency)).toBe(true);
+      expect(Number.isFinite(nanSafe.dangerUrgentPulseAlpha)).toBe(true);
+      expect(Number.isFinite(nanSafe.turretJitterX)).toBe(true);
+      expect(Number.isFinite(nanSafe.turretJitterY)).toBe(true);
+      expect(Number.isFinite(nanSafe.overheatBarrelRetractPx)).toBe(true);
+      expect(Math.hypot(nanSafe.turretJitterX, nanSafe.turretJitterY)).toBeLessThanOrEqual(
+        TURRET_DANGER_MAX_JITTER_PX + 1e-9,
+      );
     });
   });
 });

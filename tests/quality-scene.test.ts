@@ -3183,7 +3183,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       pointerDownLeft: boolean;
     };
     const ventSpy = vi.spyOn(s.soundEngine, 'playHeatVent');
-    const lockClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
+    const lockClickSpy = vi.spyOn(s.soundEngine, 'playOverheatMisfireClick');
 
     // 1. Live Net-Heat Tier 1 firing (+5/s net with continuous -16/s passive cool between shots):
     //    must NEVER misfire playHeatVent(false) between bullets and must stabilize on '▲' without flicker
@@ -3206,7 +3206,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(ventSpy).toHaveBeenCalledTimes(0);
 
     // 2. Switching down to Tier 0 (省热, net -9.86/s) while hot & holding fire:
-    //    stabilizes on '▼' ('省热 ▼') and fires playHeatVent(false) AT MOST ONCE (never per shot)
+    //    stabilizes on '▼' ('省热 ▼') and keeps playHeatVent(false) strictly silent while holding fire (R14-1)
     s.sim.turret.heat = 78;
     s.sim.turret.throttleTier = 0;
     raw.resetHeatTrendTracker();
@@ -3220,8 +3220,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     s.renderHud();
     expect(raw.heatTrendLabel.text).toBe('▼');
     expect(raw.turretTagLabel.text).toBe('省热 ▼');
-    expect(ventSpy).toHaveBeenCalledTimes(1);
-    expect(ventSpy).toHaveBeenCalledWith(false);
+    expect(ventSpy).toHaveBeenCalledTimes(0);
 
     // 3. Exhausted kill_heat_vent budget during normal passive cooling must NOT false-trigger playHeatVent(true)
     ventSpy.mockClear();
@@ -3231,7 +3230,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     raw.recordSimHeatStep(beforePassive, false, 'combat', true, true);
     expect(ventSpy).not.toHaveBeenCalledWith(true);
 
-    // 4. Redline projectile renders distinct molten-gold tracer (0xf97316 outer + 0xfef08a core)
+    // 4. Redline projectile renders distinct fiery orange-red + molten-gold tracer (0xff451a outer + 0xfde047 core)
     s.sim.projectiles = [
       {
         id: 777,
@@ -3261,8 +3260,8 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     const hasStyle = (color: number, alpha: number) =>
       fxFillSpy.mock.calls.some((c) => c[0] === color && Math.abs((c[1] ?? 0) - alpha) < 0.02) ||
       fxLineSpy.mock.calls.some((c) => c[1] === color && Math.abs((c[2] ?? 0) - alpha) < 0.02);
-    expect(hasStyle(0xf97316, 0.72)).toBe(true);
-    expect(hasStyle(0xfef08a, 0.98)).toBe(true);
+    expect(hasStyle(0xff451a, 0.86)).toBe(true);
+    expect(hasStyle(0xfde047, 0.98)).toBe(true);
     fxFillSpy.mockRestore();
     fxLineSpy.mockRestore();
 
@@ -3314,7 +3313,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     });
     expect(lockClickSpy).toHaveBeenCalledTimes(1);
 
-    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.inRedline across boundary crossings & NaN heat never poisons heatDeltaRing
+    // 7. Pre-shot FireEvent.inRedline syncs muzzleFlash.isRedline across boundary crossings & NaN heat never poisons heatDeltaRing
     s.sim.turret.overheated = false;
     s.consumeSimEvents([
       {
@@ -3328,7 +3327,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
         inRedline: true,
       },
     ]);
-    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(true);
+    expect((scene as unknown as { muzzleFlash: { isRedline: boolean } }).muzzleFlash.isRedline).toBe(true);
     s.consumeSimEvents([
       {
         type: 'fire',
@@ -3341,7 +3340,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
         inRedline: false,
       },
     ]);
-    expect((scene as unknown as { muzzleFlash: { inRedline: boolean } }).muzzleFlash.inRedline).toBe(false);
+    expect((scene as unknown as { muzzleFlash: { isRedline: boolean } }).muzzleFlash.isRedline).toBe(false);
 
     s.sim.turret.heat = Number.NaN;
     raw.recordSimHeatStep(Number.POSITIVE_INFINITY, false, 'combat', false, false);
