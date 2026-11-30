@@ -267,6 +267,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let textResolution = null;
 
   const upgradesPicked = [];
+  const seenAsherIds = new Set();
+  const seenAshlingKinds = Object.create(null);
+  const seenNonBossAshlingKinds = new Set();
+  const offeredCardIds = Object.create(null);
+  let lastRecordedDraftKey = null;
+  const knownAshlingIdSet = new Set(
+    Array.isArray(botPolicy.KNOWN_ASHLING_IDS) ? botPolicy.KNOWN_ASHLING_IDS : [],
+  );
+  const knownCardOrTuningIdSet = new Set([
+    ...(Array.isArray(botPolicy.KNOWN_RULE_CARD_IDS) ? botPolicy.KNOWN_RULE_CARD_IDS : []),
+    ...(Array.isArray(botPolicy.KNOWN_TUNING_IDS) ? botPolicy.KNOWN_TUNING_IDS : []),
+  ]);
   const peakConcurrentByTide = Object.create(null);
   const tideTimelineMap = new Map();
   const bossEncounterMap = new Map();
@@ -709,6 +721,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     };
   }
 
+  function syncAppliedUpgrades(t) {
+    if (!t || !Array.isArray(t.appliedUpgrades)) {
+      return;
+    }
+    appliedCardIds.length = 0;
+    for (let i = 0; i < t.appliedUpgrades.length; i += 1) {
+      const id = t.appliedUpgrades[i];
+      if (typeof id === 'string' && id.length > 0) {
+        appliedCardIds.push(id);
+      }
+    }
+  }
+
   function recordPostFrameMetrics(t, isWarmupFrame) {
     lastTelemetry = t;
     lastPhase = t.phase;
@@ -741,6 +766,47 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         upgradePhaseElapsedMs = 240;
       }
       pendingUpgradePick = null;
+    }
+
+    syncAppliedUpgrades(t);
+
+    if (Array.isArray(t.ashers)) {
+      for (let i = 0; i < t.ashers.length; i += 1) {
+        const a = t.ashers[i];
+        if (!a || typeof a.id !== 'number' || !Number.isFinite(a.id)) {
+          continue;
+        }
+        if (seenAsherIds.has(a.id)) {
+          continue;
+        }
+        seenAsherIds.add(a.id);
+        const kindKey = typeof a.kind === 'string' && a.kind.length > 0 ? a.kind : 'unknown';
+        seenAshlingKinds[kindKey] = (seenAshlingKinds[kindKey] ?? 0) + 1;
+        if (!a.isBoss) {
+          seenNonBossAshlingKinds.add(kindKey);
+        }
+      }
+    }
+
+    if (t.phase === 'upgrade' && Array.isArray(t.upgradeChoices) && t.upgradeChoices.length > 0) {
+      let draftKey = String(t.tide) + ':' + String(t.tick) + ':' + String(t.activeDraftKind ?? '');
+      for (let i = 0; i < t.upgradeChoices.length; i += 1) {
+        const c = t.upgradeChoices[i];
+        if (c && typeof c.id === 'string' && c.id.length > 0) {
+          draftKey += ':' + c.id;
+        }
+      }
+      if (draftKey !== lastRecordedDraftKey) {
+        lastRecordedDraftKey = draftKey;
+        for (let i = 0; i < t.upgradeChoices.length; i += 1) {
+          const c = t.upgradeChoices[i];
+          if (c && typeof c.id === 'string' && c.id.length > 0) {
+            offeredCardIds[c.id] = (offeredCardIds[c.id] ?? 0) + 1;
+          }
+        }
+      }
+    } else if (t.phase !== 'upgrade') {
+      lastRecordedDraftKey = null;
     }
 
     const finiteHp = typeof t.hp === 'number' && Number.isFinite(t.hp) ? t.hp : null;
@@ -1135,6 +1201,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       resolveMountedRendererInfo();
       const bootTelemetry = readTelemetry();
       lastTelemetry = bootTelemetry;
+      syncAppliedUpgrades(bootTelemetry);
+      if (bootTelemetry && Number.isFinite(bootTelemetry.kills)) {
+        prevKills = bootTelemetry.kills;
+      }
+      if (bootTelemetry && bootTelemetry.turret) {
+        prevOverheated = Boolean(bootTelemetry.turret.overheated);
+        if (
+          typeof bootTelemetry.turret.throttleTier === 'number' &&
+          Number.isFinite(bootTelemetry.turret.throttleTier)
+        ) {
+          prevThrottleTier = bootTelemetry.turret.throttleTier;
+        }
+      }
       lastPhase = bootTelemetry ? bootTelemetry.phase : 'combat';
       lastTide = bootTelemetry ? bootTelemetry.tide : 1;
       notifyHost({
@@ -1336,6 +1415,37 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     const bossEncounters = Array.from(bossEncounterMap.values()).sort((a, b) => a.tide - b.tide);
 
+    const sortedSeenAshlingKinds = {};
+    const seenKindKeys = Object.keys(seenAshlingKinds).sort();
+    for (let i = 0; i < seenKindKeys.length; i += 1) {
+      const k = seenKindKeys[i];
+      Object.defineProperty(sortedSeenAshlingKinds, k, {
+        value: seenAshlingKinds[k],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    const sortedOfferedCardIds = {};
+    const offeredKeys = Object.keys(offeredCardIds).sort();
+    for (let i = 0; i < offeredKeys.length; i += 1) {
+      const k = offeredKeys[i];
+      Object.defineProperty(sortedOfferedCardIds, k, {
+        value: offeredCardIds[k],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+
+    const unrecognizedAshlingKinds = Array.from(seenNonBossAshlingKinds)
+      .filter((k) => !knownAshlingIdSet.has(k))
+      .sort();
+    const unrecognizedOfferedCardIds = offeredKeys
+      .filter((k) => !knownCardOrTuningIdSet.has(k))
+      .sort();
+
     return {
       finished,
       outcome,
@@ -1343,6 +1453,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       warmupFrames: Math.min(renderedFrames, cfg.warmupFrames),
       measuredFrames,
       reportedSeed: t && typeof t.seed === 'number' && Number.isFinite(t.seed) ? t.seed : null,
+      reportedStartTide:
+        t && typeof t.devStartTide === 'number' && Number.isFinite(t.devStartTide)
+          ? t.devStartTide
+          : null,
       finalTide: t ? t.tide : 0,
       finalTick: t ? t.tick : 0,
       kills: t ? t.kills : 0,
@@ -1366,6 +1480,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         throttleTierFrames[3],
       ],
       upgradesPicked,
+      seenAshlingKinds: sortedSeenAshlingKinds,
+      offeredCardIds: sortedOfferedCardIds,
+      unrecognizedAshlingKinds,
+      unrecognizedOfferedCardIds,
       peakConcurrentByTide: { ...peakConcurrentByTide },
       tideTimeline,
       bossEncountered,

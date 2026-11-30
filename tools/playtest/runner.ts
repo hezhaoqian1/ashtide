@@ -132,6 +132,7 @@ export function buildPlaytestUrl(
   mode: PlaytestMode,
   seed: number,
   noHitstop: boolean,
+  startTide: number | null = null,
 ): string {
   const params = new URLSearchParams();
   if (mode === 'stress') {
@@ -141,6 +142,15 @@ export function buildPlaytestUrl(
     }
   }
   params.set('seed', String(seed >>> 0));
+  if (
+    mode === 'normal' &&
+    typeof startTide === 'number' &&
+    Number.isInteger(startTide) &&
+    startTide >= 2 &&
+    startTide <= 20
+  ) {
+    params.set('tide', String(startTide));
+  }
   return `${baseUrl}/?${params.toString()}`;
 }
 
@@ -505,7 +515,14 @@ async function executeIsolatedChromeRun(
     throw createAbortError(abortSignal);
   }
   const chromePath = resolveChromePath(options.chromePath);
-  const url = buildPlaytestUrl(baseUrl, options.mode, options.seed, options.noHitstop);
+  const requestedStartTide = options.startTide ?? null;
+  const url = buildPlaytestUrl(
+    baseUrl,
+    options.mode,
+    options.seed,
+    options.noHitstop,
+    requestedStartTide,
+  );
   const metaSeed = buildPlaytestMetaStoragePayload(options.turret, {
     ...(options.unlockAllCards !== undefined ? { unlockAllCards: options.unlockAllCards } : {}),
   });
@@ -928,6 +945,8 @@ async function executeIsolatedChromeRun(
       policy: options.policy,
       requestedSeed: options.seed,
       seed: rawResult.reportedSeed,
+      requestedStartTide,
+      startTide: rawResult.reportedStartTide ?? null,
       finalTide: rawResult.finalTide,
       finalTick: rawResult.finalTick,
       renderedFrames: rawResult.renderedFrames,
@@ -949,6 +968,10 @@ async function executeIsolatedChromeRun(
       throttleTierFrames: rawResult.throttleTierFrames ?? [0, 0, 0, 0],
       upgradesPickedCount: rawResult.upgradesPicked.length,
       upgradesPicked: rawResult.upgradesPicked,
+      seenAshlingKinds: rawResult.seenAshlingKinds ?? {},
+      offeredCardIds: rawResult.offeredCardIds ?? {},
+      unrecognizedAshlingKinds: rawResult.unrecognizedAshlingKinds ?? [],
+      unrecognizedOfferedCardIds: rawResult.unrecognizedOfferedCardIds ?? [],
       peakConcurrentByTide: rawResult.peakConcurrentByTide,
       tideTimeline: rawResult.tideTimeline ?? [],
       bossEncountered: rawResult.bossEncountered,
@@ -978,6 +1001,7 @@ async function executeIsolatedChromeRun(
         qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
         qaHarnessDirty: gitMeta.qaHarnessDirty,
         unlockAllCards: Boolean(options.unlockAllCards),
+        startTide: requestedStartTide,
         screenshotsEnabled: screenshotDir !== undefined,
         pace: options.pace,
         policy: options.policy,
@@ -1107,6 +1131,18 @@ export function normalizeRunOptions(
     partial.dpr <= 4
       ? partial.dpr
       : 1;
+  let startTide: number | null = null;
+  if (partial.startTide !== undefined && partial.startTide !== null) {
+    if (mode === 'stress') {
+      throw new Error('startTide cannot be combined with mode="stress"');
+    }
+    if (!Number.isInteger(partial.startTide) || partial.startTide < 2 || partial.startTide > 20) {
+      throw new Error(
+        `Invalid startTide=${String(partial.startTide)}: expected integer in [2, 20]`,
+      );
+    }
+    startTide = partial.startTide;
+  }
 
   return {
     turret: partial.turret ?? 'ashrain',
@@ -1117,6 +1153,7 @@ export function normalizeRunOptions(
     // instead of ~12% zero-sim hitstop-frozen frames. Allow explicit noHitstop=false override.
     noHitstop: partial.noHitstop ?? mode === 'stress',
     ...(partial.unlockAllCards !== undefined ? { unlockAllCards: partial.unlockAllCards } : {}),
+    startTide,
     maxFrames:
       partial.maxFrames !== undefined &&
       Number.isInteger(partial.maxFrames) &&

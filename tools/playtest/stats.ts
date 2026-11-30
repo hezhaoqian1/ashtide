@@ -205,11 +205,13 @@ function compareNumberMap(
   });
   for (let i = 0; i < allKeys.length; i += 1) {
     const key = allKeys[i]!;
-    if (a[key] !== b[key]) {
+    const aVal = Object.prototype.hasOwnProperty.call(a, key) ? a[key] : undefined;
+    const bVal = Object.prototype.hasOwnProperty.call(b, key) ? b[key] : undefined;
+    if (aVal !== bVal) {
       mismatches.push({
         field: `${prefix}.${key}`,
-        run1: a[key] ?? null,
-        run2: b[key] ?? null,
+        run1: aVal ?? null,
+        run2: bVal ?? null,
       });
     }
   }
@@ -379,6 +381,24 @@ function compareDeathContext(
   return mismatches;
 }
 
+function compareStringList(
+  field: string,
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): readonly DeterminismMismatch[] {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) {
+    return [{ field, run1: left, run2: right }];
+  }
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) {
+      return [{ field, run1: left, run2: right }];
+    }
+  }
+  return [];
+}
+
 /**
  * Verifies strict equality of all deterministic gameplay metrics across two isolated runs.
  */
@@ -404,6 +424,8 @@ export function compareDeterminism(
     { field: 'policy', v1: g1.policy, v2: g2.policy },
     { field: 'requestedSeed', v1: g1.requestedSeed, v2: g2.requestedSeed },
     { field: 'seed', v1: g1.seed, v2: g2.seed },
+    { field: 'requestedStartTide', v1: g1.requestedStartTide ?? null, v2: g2.requestedStartTide ?? null },
+    { field: 'startTide', v1: g1.startTide ?? null, v2: g2.startTide ?? null },
     { field: 'ticksPerFrame', v1: run1.ticksPerFrame, v2: run2.ticksPerFrame },
     { field: 'finalTide', v1: g1.finalTide, v2: g2.finalTide },
     { field: 'finalTick', v1: g1.finalTick, v2: g2.finalTick },
@@ -458,6 +480,26 @@ export function compareDeterminism(
 
   mismatches.push(...compareUpgradePicks(g1.upgradesPicked, g2.upgradesPicked));
   mismatches.push(
+    ...compareNumberMap('seenAshlingKinds', g1.seenAshlingKinds ?? {}, g2.seenAshlingKinds ?? {}),
+  );
+  mismatches.push(
+    ...compareNumberMap('offeredCardIds', g1.offeredCardIds ?? {}, g2.offeredCardIds ?? {}),
+  );
+  mismatches.push(
+    ...compareStringList(
+      'unrecognizedAshlingKinds',
+      g1.unrecognizedAshlingKinds,
+      g2.unrecognizedAshlingKinds,
+    ),
+  );
+  mismatches.push(
+    ...compareStringList(
+      'unrecognizedOfferedCardIds',
+      g1.unrecognizedOfferedCardIds,
+      g2.unrecognizedOfferedCardIds,
+    ),
+  );
+  mismatches.push(
     ...compareNumberMap('peakConcurrentByTide', g1.peakConcurrentByTide, g2.peakConcurrentByTide),
   );
   mismatches.push(...compareBossEncounters(g1.bossEncounters, g2.bossEncounters));
@@ -510,7 +552,8 @@ export function evaluateDifficultyGate(
   const roundedLossThroughT9 = sawAnyTideUpTo9 ? roundMetric(hpLostThroughTide9, 2) : null;
   const roundedLossThroughT10 = sawAnyTideUpTo10 ? roundMetric(hpLostThroughTide10, 2) : null;
 
-  if (mode !== 'normal') {
+  const effectiveStartTide = gameplay.startTide ?? gameplay.requestedStartTide ?? null;
+  if (mode !== 'normal' || effectiveStartTide !== null) {
     return {
       evaluated: false,
       passed: true,
@@ -669,6 +712,15 @@ export function evaluatePolicyPairGate(
   }
   if (dumbReport.noHitstop !== tacticalReport.noHitstop) {
     provenanceIssues.push(`noHitstop=(${String(dumbReport.noHitstop)}, ${String(tacticalReport.noHitstop)})`);
+  }
+  const dumbReportedStart = d.startTide ?? null;
+  const tactReportedStart = t.startTide ?? null;
+  const dumbRequestedStart = d.requestedStartTide ?? dumbReport.environment.startTide ?? null;
+  const tactRequestedStart = t.requestedStartTide ?? tacticalReport.environment.startTide ?? null;
+  if (dumbReportedStart !== tactReportedStart || dumbRequestedStart !== tactRequestedStart) {
+    provenanceIssues.push(
+      `startTide=(${String(dumbReportedStart)}/${String(dumbRequestedStart)}, ${String(tactReportedStart)}/${String(tactRequestedStart)})`,
+    );
   }
   if (
     Boolean(dumbReport.environment.unlockAllCards) !==

@@ -27,6 +27,7 @@ export interface PlaytestRunOptions {
   readonly policy: BotPolicyName;
   readonly noHitstop: boolean;
   readonly unlockAllCards?: boolean;
+  readonly startTide?: number | null;
   readonly maxFrames: number;
   readonly warmupFrames: number;
   readonly ticksPerFrame: number;
@@ -139,6 +140,8 @@ export interface TelemetrySnapshot {
   readonly seed?: number;
   readonly hp?: number;
   readonly maxHp?: number;
+  readonly devStartTide?: number | null;
+  readonly appliedUpgrades?: readonly string[];
   readonly upgradeChoices?: readonly TelemetryUpgradeChoice[];
 }
 
@@ -256,6 +259,7 @@ export interface PlaytestEnvironmentInfo {
   readonly qaHarnessTreeHash: string | null;
   readonly qaHarnessDirty: boolean | null;
   readonly unlockAllCards: boolean;
+  readonly startTide: number | null;
   readonly screenshotsEnabled: boolean;
   readonly pace: ChromeFramePace;
   readonly policy: BotPolicyName;
@@ -295,6 +299,8 @@ export interface PlaytestGameplayMetrics {
   readonly policy: BotPolicyName;
   readonly requestedSeed: number;
   readonly seed: number | null;
+  readonly requestedStartTide: number | null;
+  readonly startTide: number | null;
   readonly finalTide: number;
   readonly finalTick: number;
   readonly renderedFrames: number;
@@ -316,6 +322,10 @@ export interface PlaytestGameplayMetrics {
   readonly throttleTierFrames: readonly [number, number, number, number];
   readonly upgradesPickedCount: number;
   readonly upgradesPicked: readonly UpgradePickRecord[];
+  readonly seenAshlingKinds: Readonly<Record<string, number>>;
+  readonly offeredCardIds: Readonly<Record<string, number>>;
+  readonly unrecognizedAshlingKinds: readonly string[];
+  readonly unrecognizedOfferedCardIds: readonly string[];
   readonly peakConcurrentByTide: Readonly<Record<string, number>>;
   readonly tideTimeline: readonly TideTimelineEntry[];
   readonly bossEncountered: boolean;
@@ -459,6 +469,7 @@ export interface HarnessResultPayload {
   readonly warmupFrames: number;
   readonly measuredFrames: number;
   readonly reportedSeed: number | null;
+  readonly reportedStartTide: number | null;
   readonly finalTide: number;
   readonly finalTick: number;
   readonly kills: number;
@@ -474,6 +485,10 @@ export interface HarnessResultPayload {
   readonly overheatedFrames: number;
   readonly throttleTierFrames: readonly [number, number, number, number];
   readonly upgradesPicked: readonly UpgradePickRecord[];
+  readonly seenAshlingKinds: Readonly<Record<string, number>>;
+  readonly offeredCardIds: Readonly<Record<string, number>>;
+  readonly unrecognizedAshlingKinds: readonly string[];
+  readonly unrecognizedOfferedCardIds: readonly string[];
   readonly peakConcurrentByTide: Readonly<Record<string, number>>;
   readonly tideTimeline: readonly TideTimelineEntry[];
   readonly bossEncountered: boolean;
