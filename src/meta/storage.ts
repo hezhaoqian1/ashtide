@@ -1,6 +1,8 @@
 import type { TurretId } from '../data/types.ts';
 import {
   META_BONUS_BY_ID,
+  META_CARD_UNLOCKS,
+  META_CARD_UNLOCK_BY_ID,
   STARTER_CARD_IDS,
   STARTER_TURRET_ID,
   STARTER_TURRET_IDS,
@@ -9,10 +11,12 @@ import {
 import {
   MAX_BEST_TIDE,
   MAX_SAFE_META_INT,
+  MAX_UNLOCKED_CARDS,
   META_BONUS_IDS,
   META_SAVE_SCHEMA_VERSION,
   type MetaBonusId,
   type MetaLoadResult,
+  type MetaOnboardingState,
   type MetaSaveData,
   type MetaSaveEnvelope,
   type MetaSaveResult,
@@ -48,6 +52,8 @@ const RECOGNIZED_SAVE_KEYS: ReadonlySet<string> = new Set([
   'victories',
   'bestTide',
   'totalKills',
+  'onboarding',
+  'tutorialCompleted',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -76,6 +82,13 @@ function readVersionNumber(value: unknown, fallback: number): number {
     return fallback;
   }
   return Math.trunc(value);
+}
+
+function readBoolean(value: unknown): { readonly value: boolean; readonly valid: boolean } {
+  if (typeof value !== 'boolean') {
+    return { value: false, valid: false };
+  }
+  return { value, valid: true };
 }
 
 function hasRecognizedSaveFields(obj: Record<string, unknown>): boolean {
@@ -154,6 +167,12 @@ export function createDefaultMetaSaveData(): MetaSaveData {
       bestTide: 0,
       totalKills: 0,
     },
+    onboarding: {
+      completed: false,
+      aimed: false,
+      shiftedThrottle: false,
+      pickedCard: false,
+    },
   };
 }
 
@@ -163,7 +182,10 @@ interface InternalMigrationResult {
   readonly salvagedAnyField: boolean;
 }
 
-function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
+function inspectAndMigrateMetaSave(
+  raw: unknown,
+  envelopeVersion?: number,
+): InternalMigrationResult {
   if (!isPlainObject(raw)) {
     return {
       data: createDefaultMetaSaveData(),
@@ -187,14 +209,17 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
       : hasOwn(src, 'version')
         ? src.version
         : undefined;
-    sourceVersion = readVersionNumber(rawV ?? srcV, 0);
+    sourceVersion = readVersionNumber(
+      rawV,
+      readVersionNumber(envelopeVersion, readVersionNumber(srcV, 0)),
+    );
   } else {
     const srcV = hasOwn(src, 'schemaVersion')
       ? src.schemaVersion
       : hasOwn(src, 'version')
         ? src.version
         : undefined;
-    sourceVersion = readVersionNumber(srcV, 0);
+    sourceVersion = readVersionNumber(envelopeVersion, readVersionNumber(srcV, 0));
   }
 
   let salvagedAnyField = false;
@@ -254,7 +279,8 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
     salvagedAnyField = true;
   }
 
-  const unlockedCardSet = new Set<string>(STARTER_CARD_IDS);
+  const knownCardSet = new Set<string>(STARTER_CARD_IDS);
+  const extraCardSet = new Set<string>();
   const rawCards = hasOwn(src, 'unlockedCardIds')
     ? src.unlockedCardIds
     : hasOwn(src, 'unlockedCards')
@@ -267,8 +293,18 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
       if (typeof candidate === 'string') {
         const trimmed = candidate.trim();
         if (VALID_CARD_ID_PATTERN.test(trimmed)) {
-          unlockedCardSet.add(trimmed);
           anyValidCard = true;
+          if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, trimmed)) {
+            knownCardSet.add(trimmed);
+          } else if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
+            extraCardSet.add(trimmed);
+          }
+          if (
+            knownCardSet.size >= META_CARD_UNLOCKS.length &&
+            extraCardSet.size >= MAX_UNLOCKED_CARDS
+          ) {
+            break;
+          }
         }
       }
     }
@@ -276,7 +312,17 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
       salvagedAnyField = true;
     }
   }
-  const unlockedCardIds: string[] = Array.from(unlockedCardSet);
+  const unlockedCardIds: string[] = Array.from(knownCardSet);
+  if (unlockedCardIds.length > MAX_UNLOCKED_CARDS) {
+    unlockedCardIds.length = MAX_UNLOCKED_CARDS;
+  } else {
+    for (const extraId of extraCardSet) {
+      if (unlockedCardIds.length >= MAX_UNLOCKED_CARDS) {
+        break;
+      }
+      unlockedCardIds.push(extraId);
+    }
+  }
 
   const bonusLevels: MutableMetaBonusLevels = {
     hull_reinforce: 0,
@@ -332,6 +378,72 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
   const victories = victoriesParsed.value;
   const runsCompleted = Math.max(runsParsed.value, victories);
 
+  const hasBonusProgress =
+    bonusLevels.hull_reinforce > 0 ||
+    bonusLevels.barrel_calibration > 0 ||
+    bonusLevels.cooling_manifold > 0 ||
+    bonusLevels.ash_salvage > 0;
+  const hasProgress =
+    runsCompleted > 0 ||
+    totalAshEarned > 0 ||
+    bestTideParsed.value > 0 ||
+    totalKillsParsed.value > 0 ||
+    unlockedTurretIds.length > STARTER_TURRET_IDS.length ||
+    unlockedCardIds.length > STARTER_CARD_IDS.length ||
+    hasBonusProgress;
+
+  let onboarding: MetaOnboardingState | null = null;
+  if (hasOwn(src, 'onboarding') && isPlainObject(src.onboarding)) {
+    const rawOnboarding = src.onboarding;
+    const aimedParsed = readBoolean(
+      hasOwn(rawOnboarding, 'aimed') ? rawOnboarding.aimed : undefined,
+    );
+    const shiftedParsed = readBoolean(
+      hasOwn(rawOnboarding, 'shiftedThrottle') ? rawOnboarding.shiftedThrottle : undefined,
+    );
+    const pickedParsed = readBoolean(
+      hasOwn(rawOnboarding, 'pickedCard') ? rawOnboarding.pickedCard : undefined,
+    );
+    const completedParsed = readBoolean(
+      hasOwn(rawOnboarding, 'completed') ? rawOnboarding.completed : undefined,
+    );
+    if (
+      aimedParsed.valid ||
+      shiftedParsed.valid ||
+      pickedParsed.valid ||
+      completedParsed.valid
+    ) {
+      salvagedAnyField = true;
+      const aimed = aimedParsed.value;
+      const shiftedThrottle = shiftedParsed.value;
+      const pickedCard = pickedParsed.value;
+      const completed = completedParsed.value || (aimed && shiftedThrottle && pickedCard);
+      onboarding = {
+        completed,
+        aimed,
+        shiftedThrottle,
+        pickedCard,
+      };
+    }
+  }
+
+  if (onboarding === null) {
+    if (hasOwn(src, 'tutorialCompleted') && typeof src.tutorialCompleted === 'boolean') {
+      salvagedAnyField = true;
+      const done = src.tutorialCompleted;
+      onboarding = {
+        completed: done,
+        aimed: done,
+        shiftedThrottle: done,
+        pickedCard: done,
+      };
+    } else {
+      onboarding = hasProgress
+        ? { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true }
+        : { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false };
+    }
+  }
+
   return {
     data: {
       schemaVersion: META_SAVE_SCHEMA_VERSION,
@@ -347,6 +459,7 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
         bestTide: bestTideParsed.value,
         totalKills: totalKillsParsed.value,
       },
+      onboarding,
     },
     sourceVersion,
     salvagedAnyField,
@@ -355,7 +468,7 @@ function inspectAndMigrateMetaSave(raw: unknown): InternalMigrationResult {
 
 /**
  * Migrates and sanitizes any raw parsed meta save payload (v0 legacy un-enveloped objects,
- * v1 envelopes/payloads, future schema versions, or partially corrupted objects) into a
+ * v1/v2 envelopes/payloads, future schema versions, or partially corrupted objects) into a
  * guaranteed-valid `MetaSaveData`. Never throws.
  */
 export function migrateAndSanitizeMetaSave(raw: unknown): MetaSaveData {
@@ -531,7 +644,7 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
   if (parsedPrimary.ok) {
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
-      const migrated = inspectAndMigrateMetaSave(primaryEnv.payload);
+      const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
       if (primaryEnv.version < META_SAVE_SCHEMA_VERSION) {
         saveMetaSave(storage, migrated.data);
         return {
@@ -586,9 +699,9 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
   if (parsedBackup.ok) {
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
-      const restored = inspectAndMigrateMetaSave(backupEnv.payload);
+      const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
       if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
-        // Preserve future schema fields verbatim without downgrading .bak to v1
+        // Preserve future schema fields verbatim without downgrading .bak to v2
         if (rawBackup !== null) {
           safeSetItem(storage, META_SAVE_KEY, rawBackup);
         }

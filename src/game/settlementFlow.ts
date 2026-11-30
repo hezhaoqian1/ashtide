@@ -1,4 +1,4 @@
-import type { RunAshSettlement } from '../meta/types.ts';
+import type { MetaUnlockMilestones, RunAshSettlement } from '../meta/types.ts';
 
 /** Default duration (ms) for end-of-run numeric rolling animation. */
 export const SETTLEMENT_ROLL_DURATION_MS = 900;
@@ -52,6 +52,11 @@ export interface RunSettlementViewState {
   readonly titleText: string;
   readonly primaryCtaLabel: string;
   readonly secondaryHintText: string;
+  readonly ashBreakdownText: string;
+  readonly newBestBadgeText: string;
+  readonly hasAffordableUnlock: boolean;
+  readonly unlockTeaserText: string;
+  readonly unlockProgressRatio: number;
 }
 
 export interface BuildRunSettlementViewInput {
@@ -64,6 +69,7 @@ export interface BuildRunSettlementViewInput {
   readonly score: number;
   readonly runDurationMs: number;
   readonly settlement: RunAshSettlement | null;
+  readonly milestones?: MetaUnlockMilestones | null;
   readonly fallbackAshBalance?: number;
   readonly elapsedMs: number;
   readonly durationMs?: number;
@@ -74,6 +80,44 @@ function sanitizeNonNegInt(value: number, fallback = 0): number {
     return Math.max(0, Math.round(Number.isFinite(fallback) ? fallback : 0));
   }
   return Math.max(0, Math.round(value));
+}
+
+function clampRatio01(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  if (value >= 1) {
+    return 1;
+  }
+  return value;
+}
+
+/**
+ * Formats a concise, deterministic Ash settlement breakdown line for the Settlement overlay.
+ * Returns `''` when `settlement` is `null`.
+ */
+export function formatAshBreakdownText(settlement: RunAshSettlement | null): string {
+  if (settlement === null || settlement === undefined) {
+    return '';
+  }
+  const tideAsh = sanitizeNonNegInt(settlement.tideAsh);
+  const killAsh = sanitizeNonNegInt(settlement.killAsh);
+  const victoryBonusAsh = sanitizeNonNegInt(settlement.victoryBonusAsh);
+  const salvageLevel = sanitizeNonNegInt(settlement.salvageLevel);
+
+  const parts: string[] = [`潮次 +${tideAsh}`, `击杀 +${killAsh}`];
+  if (victoryBonusAsh > 0) {
+    parts.push(`通关 +${victoryBonusAsh}`);
+  }
+  if (salvageLevel > 0) {
+    const rawMultiplier =
+      Number.isFinite(settlement.salvageMultiplier) && settlement.salvageMultiplier > 0
+        ? settlement.salvageMultiplier
+        : 1 + salvageLevel * 0.1;
+    const multiplierText = Number(rawMultiplier.toFixed(2)).toString();
+    parts.push(`收集器 ×${multiplierText}`);
+  }
+  return parts.join(' · ');
 }
 
 function interpolateCounter(start: number, target: number, easedProgress: number, complete: boolean): number {
@@ -163,6 +207,51 @@ export function buildRunSettlementViewState(
         }
       : rawRoll;
 
+  const ashBreakdownText = input.isStressMode
+    ? ''
+    : formatAshBreakdownText(input.settlement);
+  const newBestBadgeText =
+    !input.isStressMode && input.settlement?.isNewBestTide === true ? '新纪录！' : '';
+
+  const milestones = input.isStressMode ? null : (input.milestones ?? null);
+  const affordableCount = milestones ? sanitizeNonNegInt(milestones.affordableCount) : 0;
+  const hasAffordableUnlock = milestones !== null && affordableCount > 0;
+
+  let unlockTeaserText = '';
+  let unlockProgressRatio = 0;
+  if (milestones !== null) {
+    if (hasAffordableUnlock) {
+      let firstTurretName = '';
+      const turretNames = milestones.affordableTurretNames;
+      if (Array.isArray(turretNames)) {
+        for (let i = 0; i < turretNames.length; i += 1) {
+          const candidate = turretNames[i];
+          if (typeof candidate === 'string' && candidate.trim().length > 0) {
+            firstTurretName = candidate.trim();
+            break;
+          }
+        }
+      }
+
+      if (firstTurretName.length > 0) {
+        unlockTeaserText =
+          affordableCount > 1
+            ? `可解锁新炮「${firstTurretName}」等 ${affordableCount} 项`
+            : `可解锁新炮「${firstTurretName}」`;
+      } else {
+        unlockTeaserText = `军械库有 ${affordableCount} 项新武装可解锁！`;
+      }
+      unlockProgressRatio = 1;
+    } else if (milestones.nextCheapestUnlock !== null) {
+      const missingAsh = sanitizeNonNegInt(milestones.nextCheapestUnlock.missingAsh);
+      unlockTeaserText = `距「${milestones.nextCheapestUnlock.name}」还差 ${missingAsh} 灰烬`;
+      unlockProgressRatio = clampRatio01(milestones.nextCheapestUnlock.progressRatio);
+    } else {
+      unlockTeaserText = '军械库全部武装已满级';
+      unlockProgressRatio = 1;
+    }
+  }
+
   return {
     active: input.active,
     isStressMode: input.isStressMode,
@@ -179,5 +268,10 @@ export function buildRunSettlementViewState(
     secondaryHintText: input.isStressMode
       ? '点击画布或按 R 立即重开'
       : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+    ashBreakdownText,
+    newBestBadgeText,
+    hasAffordableUnlock,
+    unlockTeaserText,
+    unlockProgressRatio,
   };
 }

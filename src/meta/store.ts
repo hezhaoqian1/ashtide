@@ -13,6 +13,7 @@ import {
   META_TURRET_UNLOCK_BY_ID,
   STARTER_TURRET_ID,
   calculateRunAshSettlement,
+  computeMetaMilestones,
   getMetaBonusNextCost,
   isValidTurretId,
   resolveUnlockedUpgradeCards,
@@ -34,6 +35,7 @@ import {
   type MetaCardCatalogEntry,
   type MetaCatalogSnapshot,
   type MetaLoadStatus,
+  type MetaOnboardingState,
   type MetaPurchaseFailureReason,
   type MetaPurchaseResult,
   type MetaSaveData,
@@ -54,6 +56,7 @@ function cloneMetaSaveData(data: MetaSaveData): MetaSaveData {
     unlockedCardIds: [...data.unlockedCardIds],
     bonusLevels: { ...data.bonusLevels },
     stats: { ...data.stats },
+    onboarding: { ...data.onboarding },
   };
 }
 
@@ -161,6 +164,8 @@ export class MetaProgressionStore {
       selectedTurretId: this.state.selectedTurretId,
       loadStatus: this.loadStatus,
       stats: { ...this.state.stats },
+      onboarding: { ...this.state.onboarding },
+      milestones: computeMetaMilestones(this.state),
       turrets,
       cards,
       bonuses,
@@ -237,11 +242,12 @@ export class MetaProgressionStore {
       return this.fail('insufficient_ash');
     }
 
-    this.state = {
+    const nextState: MetaSaveData = {
       ...this.state,
       ash: this.state.ash - unlockDef.cost,
       unlockedCardIds: [...this.state.unlockedCardIds, cardId],
     };
+    this.state = migrateAndSanitizeMetaSave(nextState);
     this.persistAndNotify();
     return {
       ok: true,
@@ -282,6 +288,48 @@ export class MetaProgressionStore {
       newAshBalance: this.state.ash,
       state: this.getState(),
     };
+  }
+
+  public markOnboardingProgress(patch: Partial<MetaOnboardingState>): MetaSaveData {
+    if (patch === null || typeof patch !== 'object') {
+      return this.getState();
+    }
+    const prev = this.state.onboarding;
+    const aimed = prev.aimed || patch.aimed === true;
+    const shiftedThrottle = prev.shiftedThrottle || patch.shiftedThrottle === true;
+    const pickedCard = prev.pickedCard || patch.pickedCard === true;
+    const completed =
+      prev.completed ||
+      patch.completed === true ||
+      (aimed && shiftedThrottle && pickedCard);
+
+    if (
+      aimed === prev.aimed &&
+      shiftedThrottle === prev.shiftedThrottle &&
+      pickedCard === prev.pickedCard &&
+      completed === prev.completed
+    ) {
+      return this.getState();
+    }
+
+    this.state = {
+      ...this.state,
+      onboarding: {
+        completed,
+        aimed,
+        shiftedThrottle,
+        pickedCard,
+      },
+    };
+    this.persistAndNotify();
+    return this.getState();
+  }
+
+  public completeOnboarding(): MetaSaveData {
+    if (this.state.onboarding.completed) {
+      return this.getState();
+    }
+    return this.markOnboardingProgress({ completed: true });
   }
 
   public settleRun(
@@ -391,8 +439,18 @@ export class MetaProgressionStore {
     }
 
     const base = createDefaultMetaSaveData();
+    const overrideOnboarding =
+      overrides?.onboarding !== null &&
+      typeof overrides?.onboarding === 'object' &&
+      !Array.isArray(overrides.onboarding)
+        ? { ...base.onboarding, ...overrides.onboarding }
+        : base.onboarding;
     this.state = overrides
-      ? migrateAndSanitizeMetaSave({ ...base, ...overrides })
+      ? migrateAndSanitizeMetaSave({
+          ...base,
+          ...overrides,
+          onboarding: overrideOnboarding,
+        })
       : base;
     this.loadStatus = 'fresh';
     if (overrides !== undefined) {
