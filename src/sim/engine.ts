@@ -1480,6 +1480,7 @@ function findBestLateralXGrid(
   maxSettledRadius: number,
   world: SimState['world'],
   bandCache: KnockbackRowBandCache,
+  maxLateralOffset = Number.POSITIVE_INFINITY,
 ): number | null {
   const minX = world.roadLeft + radius;
   const maxX = world.roadRight - radius;
@@ -1494,6 +1495,12 @@ function findBestLateralXGrid(
     return null;
   }
   const clampedBaseX = clamp(baseX, minX, maxX);
+  const searchMinX = Number.isFinite(maxLateralOffset)
+    ? Math.max(minX, clampedBaseX - maxLateralOffset)
+    : minX;
+  const searchMaxX = Number.isFinite(maxLateralOffset)
+    ? Math.min(maxX, clampedBaseX + maxLateralOffset)
+    : maxX;
   if (!hasOverlapWithGrid(clampedBaseX, candY, radius, settled, maxSettledRadius)) {
     return clampedBaseX;
   }
@@ -1636,15 +1643,25 @@ function findBestLateralXGrid(
       candB = kbIntervalStartScratch[slot]! - KNOCKBACK_EDGE_EPS;
     }
 
+    // Intersect free gap [candA, candB] with bounded lateral span [searchMinX, searchMaxX]
+    const winA = Math.max(candA, searchMinX);
+    const winB = Math.min(candB, searchMaxX);
+    if (winA > winB + 1e-6) {
+      continue;
+    }
+
     for (let which = 0; which < 2; which += 1) {
-      const candX = which === 0 ? candA : candB;
-      if (candX < minX || candX > maxX) {
+      const candX = which === 0 ? winA : winB;
+      if (candX < searchMinX || candX > searchMaxX) {
         continue;
       }
       if (hasOverlapWithGrid(candX, candY, radius, settled, maxSettledRadius)) {
         continue;
       }
       const offset = Math.abs(candX - clampedBaseX);
+      if (offset > maxLateralOffset + 1e-6) {
+        continue;
+      }
       const pref = (candX - clampedBaseX) * preferredDir > 0 ? 1 : 0;
       if (
         offset < bestOffset - 1e-6 ||
@@ -1661,6 +1678,8 @@ function findBestLateralXGrid(
   return bestX;
 }
 
+const MAX_KNOCKBACK_LATERAL_SHIFT_PX = 64;
+
 function resolveKnockbackPlacement(
   asher: Asher,
   targetY: number,
@@ -1676,6 +1695,9 @@ function resolveKnockbackPlacement(
 
   const minX = world.roadLeft + asher.radius;
   const maxX = world.roadRight - asher.radius;
+  const maxLatShift = Math.min(MAX_KNOCKBACK_LATERAL_SHIFT_PX, Math.max(40, asher.radius * 3.2));
+  const boundedMinX = Math.max(minX, clampedBaseX - maxLatShift);
+  const boundedMaxX = Math.min(maxX, clampedBaseX + maxLatShift);
   const minY = Math.min(targetY, TOP_ENGAGE_Y + asher.radius);
   const maxY = Math.max(
     minY,
@@ -1693,13 +1715,14 @@ function resolveKnockbackPlacement(
     maxSettledRadius,
     world,
     bandCache,
+    maxLatShift,
   );
   if (lateralAtTarget !== null) {
     return { x: lateralAtTarget, y: startY };
   }
 
-  const stepY = 2;
-  // Snap row scan to a single canonical 2px grid after testing exact startY so ALL live moving
+  const stepY = Math.max(4, Math.round(asher.radius * 0.3));
+  // Snap row scan to a canonical integer grid after testing exact startY so ALL live moving
   // ashers (with arbitrary fractional y) share identical kbBlockedRadiusHalfPx saturation slots.
   const alignedStartY = Math.ceil((startY + 0.5) / stepY) * stepY;
   for (let candY = alignedStartY; candY < maxY - 1e-6; candY += stepY) {
@@ -1712,6 +1735,7 @@ function resolveKnockbackPlacement(
       maxSettledRadius,
       world,
       bandCache,
+      maxLatShift,
     );
     if (candX !== null) {
       return { x: candX, y: candY };
@@ -1728,44 +1752,40 @@ function resolveKnockbackPlacement(
       maxSettledRadius,
       world,
       bandCache,
+      maxLatShift,
     );
     if (candXAtMax !== null) {
       return { x: candXAtMax, y: maxY };
     }
   }
 
-  const sampleYs: number[] = [startY];
-  const sampleStepY = Math.max(8, Math.min(16, asher.radius * 0.8));
-  for (let cy = startY + sampleStepY; cy < maxY - 1e-6; cy += sampleStepY) {
-    sampleYs.push(cy);
-  }
-  if (maxY > startY + 1e-6) {
-    sampleYs.push(maxY);
-  }
-
-  const sampleXs: number[] = [];
-  if (minX > maxX) {
-    sampleXs.push((world.roadLeft + world.roadRight) * 0.5);
-  } else {
-    sampleXs.push(minX);
-    const sampleStepX = Math.max(10, Math.min(20, asher.radius * 0.9));
-    for (let cx = minX + sampleStepX; cx < maxX - 1e-6; cx += sampleStepX) {
-      sampleXs.push(cx);
-    }
-    if (maxX > minX + 1e-6) {
-      sampleXs.push(maxX);
-    }
-  }
+  // Zero-allocation bounded best-clearance fallback inside [boundedMinX, boundedMaxX] x [startY, maxY]
+  const ySpan = Math.max(0, maxY - startY);
+  const ySteps = ySpan > 1e-6 ? Math.min(6, Math.max(2, Math.ceil(ySpan / 28))) : 1;
+  const xSpan = Math.max(0, boundedMaxX - boundedMinX);
+  const xSteps = xSpan > 1e-6 ? 5 : 1;
 
   let bestX = clampedBaseX;
-  let bestY = startY;
+  let bestY = maxY;
   let bestClearance = Number.NEGATIVE_INFINITY;
   let bestOffset = Number.POSITIVE_INFINITY;
 
-  for (let yi = 0; yi < sampleYs.length; yi += 1) {
-    const cy = sampleYs[yi]!;
-    for (let xi = 0; xi < sampleXs.length; xi += 1) {
-      const cx = sampleXs[xi]!;
+  for (let yi = 0; yi < ySteps; yi += 1) {
+    const cy =
+      ySteps === 1
+        ? startY
+        : yi === 0
+          ? maxY
+          : yi === 1
+            ? startY
+            : startY + (ySpan * (yi - 1)) / (ySteps - 1);
+    for (let xi = 0; xi < xSteps; xi += 1) {
+      const cx =
+        xSteps === 1
+          ? clampedBaseX
+          : xi === 0
+            ? clampedBaseX
+            : boundedMinX + (xSpan * (xi - 1)) / (xSteps - 2);
       const clearance = minClearanceToGridBounded(
         cx,
         cy,
@@ -2152,6 +2172,7 @@ function fireTurretVolley(state: SimState, events: SimEvent[]): void {
           : 0;
       shotAngle += fanOffset + jitter;
     }
+    shotAngle = clamp(shotAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
 
     const isCrit = nextFloat(state) < spec.critChance;
     const rawBaseDamage =
@@ -4359,15 +4380,29 @@ function separateMovingAshers(
           if (
             weightAX > 0 &&
             weightBX > 0 &&
-            aBlockedX !== bBlockedX &&
-            distSq >= (minDist * 0.75) * (minDist * 0.75)
+            distSq >= (minDist * 0.68) * (minDist * 0.68)
           ) {
-            if (aBlockedX) {
-              weightAX = 0.25;
-              weightBX = 0.75;
-            } else {
-              weightAX = 0.75;
-              weightBX = 0.25;
+            if (aBlockedX !== bBlockedX) {
+              // Never shove an obstacle-pinned mover back into its flanking stationary spitter;
+              // let the unpinned neighbor absorb lateral separation so the pinned mover clears the doorway.
+              if (aBlockedX) {
+                weightAX = 0;
+                weightBX = 1;
+              } else {
+                weightAX = 1;
+                weightBX = 0;
+              }
+            } else if (aBlockedX && bBlockedX) {
+              // Break symmetric doorway arching between opposing spitters:
+              // front-most mover (larger y, tie-break smaller id) keeps doorway right-of-way.
+              const aLeads = a.y > b.y + 0.5 || (Math.abs(a.y - b.y) <= 0.5 && a.id < b.id);
+              if (aLeads) {
+                weightAX = 0;
+                weightBX = 1;
+              } else {
+                weightAX = 1;
+                weightBX = 0;
+              }
             }
           }
 

@@ -18,6 +18,7 @@ import {
   applyUpgradeCard,
   createSimState,
   createStressSimState,
+  getDefaultTideConfig,
   hashSimState,
   makeDataAsherSpec,
   makeWardenSpec,
@@ -1409,5 +1410,169 @@ describe('200-asher stress scenario determinism and saturation invariants', () =
         `stress placement/replenish overlap: ${worstInfo}`,
       ).toBeGreaterThanOrEqual(0.55);
     }
+  });
+
+  it('[Audit Finding 5.2 P1] prevents Boss-replenishment severe crushing (< 0.55 sumR) across 600 ticks in Stress-200 seeds [1, 7, 17, 99999]', () => {
+    for (const seed of [1, 7, 17, 99999] as const) {
+      const state = createStressSimState(seed, 200);
+      let minRatio = 1;
+      let worstInfo = '';
+
+      const scanMinRatio = (label: string): void => {
+        const eng = state.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+        for (let i = 0; i < eng.length; i += 1) {
+          const a = eng[i]!;
+          for (let j = i + 1; j < eng.length; j += 1) {
+            const b = eng[j]!;
+            const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+            if (ratio < minRatio) {
+              minRatio = ratio;
+              worstInfo = `seed=${seed} ${label} a=${a.id}(${a.kind},boss=${a.isBoss}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind},boss=${b.isBoss}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+            }
+          }
+        }
+      };
+
+      scanMinRatio('tick=0');
+      for (let t = 0; t < 600; t += 1) {
+        stepSim(state, stressAimForTick(t));
+        replenishStressAshers(state, 200);
+        scanMinRatio(`tick=${t + 1}`);
+      }
+
+      expect(
+        minRatio,
+        `Stress-200 Boss-replenishment crush in seed=${seed}: ${worstInfo}`,
+      ).toBeGreaterThanOrEqual(0.55);
+    }
+  });
+
+  it('[Audit Finding 5.3 P1] bounds overheat_blast single-tick lateral shift (|dx| <= 72) on dense Stress-200 & T20 waves without crushing, bounds violations, or nondeterminism', () => {
+    const runBlastScenario = (
+      label: string,
+      buildState: () => SimState,
+      warmupTicks: number,
+      waitForNearWallCount = 0,
+    ): {
+      readonly maxDx: number;
+      readonly worstDxInfo: string;
+      readonly minRatio: number;
+      readonly worstCrushInfo: string;
+      readonly hitCount: number;
+      readonly finalHash: string;
+    } => {
+      const state = buildState();
+      for (let t = 0; t < warmupTicks; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      if (waitForNearWallCount > 0) {
+        for (let extra = 0; extra < 1200; extra += 1) {
+          const nearCount = state.ashers.filter(
+            (a) => a.hp > 0 && a.y + a.radius >= DEFENSE_LINE_Y - 220,
+          ).length;
+          if (nearCount >= waitForNearWallCount) {
+            break;
+          }
+          stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        }
+      }
+
+      // Equip chassis-overheat-blast and prime turret to overheat on the next single shot
+      expect(applyUpgradeCard(state, 'chassis-overheat-blast')).toBe(true);
+      state.turret.spec = {
+        ...state.turret.spec,
+        damage: 1,
+        critChance: 0,
+        spreadRad: 0,
+        projectileCount: 1,
+        maxHeat: 100,
+        heatPerShot: 100,
+      };
+      state.turret.heat = 0;
+      state.turret.overheated = false;
+      state.turret.fireCooldown = 0;
+
+      const prePos = new Map<number, { x: number; y: number }>();
+      for (const a of state.ashers) {
+        if (a.hp > 0) {
+          prePos.set(a.id, { x: a.x, y: a.y });
+        }
+      }
+
+      const evs = stepSim(state, { aimX: ROAD_LEFT, aimY: 120, holdFire: true });
+      const blastEv = evs.find((e) => e.type === 'overheat_blast');
+      expect(blastEv, `${label} should trigger overheat_blast`).toBeDefined();
+      const hitCount = blastEv?.type === 'overheat_blast' ? blastEv.hitCount : 0;
+      expect(hitCount, `${label} blast hitCount`).toBeGreaterThan(10);
+
+      let maxDx = 0;
+      let worstDxInfo = '';
+      for (const a of state.ashers) {
+        if (a.hp <= 0) {
+          continue;
+        }
+        expect(a.x, `${label} left bound`).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+        expect(a.x, `${label} right bound`).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+        expect(a.y, `${label} defenseLine bound`).toBeLessThanOrEqual(DEFENSE_LINE_Y - a.radius + 1e-6);
+        const pre = prePos.get(a.id);
+        if (pre !== undefined) {
+          const dx = Math.abs(a.x - pre.x);
+          if (dx > maxDx) {
+            maxDx = dx;
+            worstDxInfo = `${label} id=${a.id}(${a.kind} r=${a.radius}) pre=(${pre.x.toFixed(1)},${pre.y.toFixed(1)}) post=(${a.x.toFixed(1)},${a.y.toFixed(1)}) |dx|=${dx.toFixed(1)}`;
+          }
+          if (pre.y + a.radius > TOP_ENGAGE_Y) {
+            expect(a.y + a.radius, `${label} engageable bound`).toBeGreaterThan(TOP_ENGAGE_Y);
+          }
+        }
+      }
+
+      let minRatio = 1;
+      let worstCrushInfo = '';
+      const eng = state.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+      for (let i = 0; i < eng.length; i += 1) {
+        const a = eng[i]!;
+        for (let j = i + 1; j < eng.length; j += 1) {
+          const b = eng[j]!;
+          const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+          if (ratio < minRatio) {
+            minRatio = ratio;
+            worstCrushInfo = `${label} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+          }
+        }
+      }
+
+      return {
+        maxDx,
+        worstDxInfo,
+        minRatio,
+        worstCrushInfo,
+        hitCount,
+        finalHash: hashSimState(state),
+      };
+    };
+
+    const stressA = runBlastScenario('Stress-200(seed=42)', () => createStressSimState(42, 200), 10);
+    const stressB = runBlastScenario('Stress-200(seed=42)', () => createStressSimState(42, 200), 10);
+    expect(stressA.finalHash).toBe(stressB.finalHash);
+    expect(stressA.maxDx, `Cross-highway teleport: ${stressA.worstDxInfo}`).toBeLessThanOrEqual(72);
+    expect(stressA.minRatio, `Overheat crush: ${stressA.worstCrushInfo}`).toBeGreaterThanOrEqual(0.55);
+
+    const buildT20 = () =>
+      createSimState(42, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: () => ({
+          ...getDefaultTideConfig(20),
+          tide: 1,
+          intermissionTicks: 0,
+        }),
+      });
+    const t20A = runBlastScenario('T20(seed=42)', buildT20, 620, 30);
+    const t20B = runBlastScenario('T20(seed=42)', buildT20, 620, 30);
+    expect(t20A.finalHash).toBe(t20B.finalHash);
+    expect(t20A.maxDx, `Cross-highway teleport: ${t20A.worstDxInfo}`).toBeLessThanOrEqual(72);
+    expect(t20A.minRatio, `Overheat crush: ${t20A.worstCrushInfo}`).toBeGreaterThanOrEqual(0.55);
   });
 });

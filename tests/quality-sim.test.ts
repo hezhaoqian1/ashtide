@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
   ARMORED_ASHER_SPEC,
@@ -22,6 +23,7 @@ import {
   makeDataAsherSpec,
   makeWardenSpec,
   stepSim,
+  turretDefToCreateSimOptions,
   type AsherSpec,
   type HitEvent,
   type OverheatBlastEvent,
@@ -2180,6 +2182,171 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       ).toBeLessThanOrEqual(240);
       expect(minOnScreenRatio).toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx).toBeLessThanOrEqual(4.5);
+    }
+  });
+
+  it('[Audit Finding 2.2 P2] clamps mawbore scatter shotAngle inside [MIN_AIM_ANGLE, MAX_AIM_ANGLE] so zero pellets fire downward (vy >= 0)', () => {
+    const mawboreOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+    for (const aimPoint of [
+      { label: 'right-edge', aimX: 540, aimY: 844 },
+      { label: 'left-edge', aimX: 0, aimY: 844 },
+    ] as const) {
+      const state = createSimState(2202, {
+        ...mawboreOpts,
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeStaticFormationTide([
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, maxHp: 1_000_000, speed: 0, radius: 17 },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ]),
+      });
+
+      const seenProjIds = new Set<number>();
+      let downwardCount = 0;
+      let worstVy = Number.NEGATIVE_INFINITY;
+
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(state, { aimX: aimPoint.aimX, aimY: aimPoint.aimY, holdFire: true });
+        for (const p of state.projectiles) {
+          if (!seenProjIds.has(p.id)) {
+            seenProjIds.add(p.id);
+            if (p.vy > worstVy) {
+              worstVy = p.vy;
+            }
+            if (p.vy >= 0) {
+              downwardCount += 1;
+            }
+          }
+        }
+      }
+
+      expect(seenProjIds.size, `${aimPoint.label} should fire projectiles`).toBeGreaterThan(20);
+      expect(
+        downwardCount,
+        `${aimPoint.label}: ${downwardCount}/${seenProjIds.size} mawbore pellets fired downward (worst vy=${worstVy.toFixed(2)})`,
+      ).toBe(0);
+    }
+  });
+
+  it('[Audit Finding 5.1 P1] eliminates permanent mid-highway arching deadlocks above halted spitters in T20(42), T20(8), and T18(6)', () => {
+    for (const [targetTide, seed] of [
+      [20, 42],
+      [20, 8],
+      [18, 6],
+    ] as const) {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: () => ({
+          ...getDefaultTideConfig(targetTide),
+          tide: 1,
+          intermissionTicks: 0,
+        }),
+      });
+
+      const prevPos = new Map<number, { x: number; y: number }>();
+      const stallStreak = new Map<number, number>();
+      let maxStall = 0;
+      let worstStallInfo = '';
+      let worstDy = 0;
+      let maxLatDx = 0;
+      let minOnScreenRatio = 1;
+      let worstCrushInfo = '';
+      let postSpitterHaltTicks = 0;
+      let allSpittersHalted = false;
+
+      for (let t = 0; t < 3600 && postSpitterHaltTicks < 1800 && state.phase === 'combat'; t += 1) {
+        prevPos.clear();
+        for (const a of state.ashers) {
+          if (a.hp > 0) {
+            prevPos.set(a.id, { x: a.x, y: a.y });
+          }
+        }
+
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+        if (!allSpittersHalted) {
+          const pendingSpitters = state.tideState.pendingSpawns.some(
+            (p) => p.spec.archetype === 'spitter',
+          );
+          const liveSpitters = state.ashers.filter(
+            (a) => a.hp > 0 && a.archetype === 'spitter',
+          );
+          if (
+            !pendingSpitters &&
+            liveSpitters.length > 0 &&
+            liveSpitters.every((s) => s.vy === 0)
+          ) {
+            allSpittersHalted = true;
+          }
+        }
+        if (allSpittersHalted) {
+          postSpitterHaltTicks += 1;
+        }
+
+        for (const a of state.ashers) {
+          if (a.hp <= 0) {
+            continue;
+          }
+          const prev = prevPos.get(a.id);
+          if (prev !== undefined) {
+            const dy = a.y - prev.y;
+            if (dy < worstDy) {
+              worstDy = dy;
+            }
+            if (!a.isBoss) {
+              const dx = Math.abs(a.x - prev.x);
+              if (dx > maxLatDx) {
+                maxLatDx = dx;
+              }
+            }
+            if (!a.isBoss && a.vy > 0 && a.y > 40 && Math.abs(dy) < 1e-4) {
+              const streak = (stallStreak.get(a.id) ?? 0) + 1;
+              stallStreak.set(a.id, streak);
+              if (streak > maxStall) {
+                maxStall = streak;
+                worstStallInfo = `T${targetTide}(s=${seed}) tick=${t} id=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) streak=${streak}`;
+              }
+            } else {
+              stallStreak.set(a.id, 0);
+            }
+          }
+        }
+
+        if (t % 4 === 0) {
+          const onScreen = state.ashers.filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y);
+          for (let i = 0; i < onScreen.length; i += 1) {
+            const a = onScreen[i]!;
+            for (let j = i + 1; j < onScreen.length; j += 1) {
+              const b = onScreen[j]!;
+              const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+              if (ratio < minOnScreenRatio) {
+                minOnScreenRatio = ratio;
+                worstCrushInfo = `T${targetTide}(s=${seed}) tick=${t} a=${a.id}(${a.kind}@${a.x.toFixed(1)},${a.y.toFixed(1)}) b=${b.id}(${b.kind}@${b.x.toFixed(1)},${b.y.toFixed(1)}) ratio=${ratio.toFixed(3)}`;
+              }
+            }
+          }
+        }
+      }
+
+      expect(allSpittersHalted, `T${targetTide}(s=${seed}) spitters should halt`).toBe(true);
+      expect(
+        maxStall,
+        `Mid-highway arching stall in T${targetTide}(s=${seed}): ${worstStallInfo}`,
+      ).toBeLessThanOrEqual(240);
+      expect(worstDy, `Backward motion in T${targetTide}(s=${seed})`).toBeGreaterThanOrEqual(-1e-9);
+      expect(maxLatDx, `Lateral step spike in T${targetTide}(s=${seed})`).toBeLessThanOrEqual(4.5);
+      expect(
+        minOnScreenRatio,
+        `Crush in T${targetTide}(s=${seed}): ${worstCrushInfo}`,
+      ).toBeGreaterThanOrEqual(0.55);
     }
   });
 });

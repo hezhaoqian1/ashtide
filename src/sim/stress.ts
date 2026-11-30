@@ -302,14 +302,21 @@ export function replenishStressAshers(
     if (spec.isBoss) {
       liveWardens += 1;
     }
-    const minX = state.world.roadLeft + spec.radius;
-    const maxX = state.world.roadRight - spec.radius;
+    // For immovable r=44 Boss wardens, enforce >= 52px flank clearance from both road walls
+    // so armored movers (d=40px) can never get pinned between a wall and a weight=0 Boss.
+    const bossWallMargin = spec.isBoss ? 52 : 0;
+    const minX = state.world.roadLeft + spec.radius + bossWallMargin;
+    const maxX = Math.max(minX, state.world.roadRight - spec.radius - bossWallMargin);
     const spanX = Math.max(0, maxX - minX);
     const baseX = nextRange(state, minX, maxX);
     const baseY = spawnTopY + nextRange(state, 0, maxBandSpanY);
+    const bossMaxY = spec.isBoss
+      ? Math.min(maxFieldY, spawnTopY + 200)
+      : maxFieldY;
+    const effectiveFieldSpanY = Math.max(1, bossMaxY - spawnTopY);
 
     // Evaluate deterministic clearance candidates derived from (baseX, baseY):
-    // prefer the top entry band first, then widen into open highway lanes across [spawnTopY, maxFieldY]
+    // prefer the top entry band first, then widen into open highway lanes across [spawnTopY, bossMaxY]
     // so 200-unit stress replenishment never overpacks the top strip past geometric packing density.
     let bestX = baseX;
     let bestY = baseY;
@@ -340,7 +347,7 @@ export function replenishStressAshers(
         const fracX = ((col + 0.5) / fieldCols + seedFracX * 0.125) % 1;
         const fracY = ((row + 0.5) / fieldRows + seedFracY * 0.1) % 1;
         cx = minX + fracX * spanX;
-        cy = spawnTopY + fracY * fullFieldSpanY;
+        cy = spawnTopY + fracY * effectiveFieldSpanY;
       }
 
       let minRatio = Number.POSITIVE_INFINITY;
@@ -390,6 +397,53 @@ export function replenishStressAshers(
     if (asher.isBoss) {
       asher.entranceComplete = true;
       asher.vy = asher.speed;
+      // Clear any tightly adjacent non-boss movers around the newly replenished Boss
+      // into verified open pockets so weight=0 Boss replenishment never induces 3-way crushing.
+      const roadSpanX = Math.max(0, state.world.roadRight - state.world.roadLeft);
+      for (let j = 0; j < liveAshers.length; j += 1) {
+        const u = liveAshers[j]!;
+        if (u === asher || u.isBoss || u.hp <= 0) {
+          continue;
+        }
+        const sumR = asher.radius + u.radius;
+        if (Math.hypot(u.x - asher.x, u.y - asher.y) < sumR * 1.12) {
+          const uMinX = state.world.roadLeft + u.radius;
+          const uMaxX = state.world.roadRight - u.radius;
+          const uSpanX = Math.max(1, uMaxX - uMinX);
+          let uBestX = u.x;
+          let uBestY = u.y;
+          let uBestClear = -1;
+          for (let c = 1; c <= 40; c += 1) {
+            const fx = (((u.x - uMinX) / uSpanX) + c * 0.61803398875 + j * 0.13) % 1;
+            const fy = (((u.y - spawnTopY) / fullFieldSpanY) + c * 0.38196601125 + j * 0.07) % 1;
+            const ucx = uMinX + fx * Math.max(0, roadSpanX - u.radius * 2);
+            const ucy = spawnTopY + fy * fullFieldSpanY;
+            let minEff = Number.POSITIVE_INFINITY;
+            for (let k = 0; k < liveAshers.length; k += 1) {
+              const other = liveAshers[k]!;
+              if (other === u || other.hp <= 0) continue;
+              const oSumR = u.radius + other.radius;
+              if (oSumR <= 0) continue;
+              const r = Math.hypot(ucx - other.x, ucy - other.y) / oSumR;
+              const eff = other.isBoss ? r * 0.62 : r;
+              if (eff < minEff) {
+                minEff = eff;
+                if (minEff <= uBestClear) break;
+              }
+            }
+            if (minEff > uBestClear) {
+              uBestClear = minEff;
+              uBestX = ucx;
+              uBestY = ucy;
+              if (uBestClear >= 0.85) {
+                break;
+              }
+            }
+          }
+          u.x = uBestX;
+          u.y = uBestY;
+        }
+      }
     }
   }
 

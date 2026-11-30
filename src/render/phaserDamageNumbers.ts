@@ -286,6 +286,7 @@ export class PhaserDamageNumberRenderer {
   private readonly ptTextOut: Point2D = { x: 0, y: 0 };
   private readonly polyScratch = new Float64Array(16);
   private readonly projScratch = new Float64Array(16);
+  private readonly ownedCritBadgeKeys = new Set<string>();
   private destroyed = false;
 
   constructor(
@@ -302,6 +303,9 @@ export class PhaserDamageNumberRenderer {
     this.baseGfx = scene.add.graphics().setDepth(36);
     this.critGfx = scene.add.graphics().setDepth(38);
     this.bakedBadgeTexKey = ensureBakedCritBadgeTexture(scene, this.textResolution);
+    if (this.bakedBadgeTexKey !== null) {
+      this.ownedCritBadgeKeys.add(this.bakedBadgeTexKey);
+    }
     this.bakedBadgeTexRes = this.textResolution;
 
     this.mainTexts = [];
@@ -438,10 +442,23 @@ export class PhaserDamageNumberRenderer {
     this.textResolution = next;
     this.metricsCache.clear();
     if (this.bakedBadgeTexKey !== null) {
+      const prevKey = this.bakedBadgeTexKey;
       const nextKey = ensureBakedCritBadgeTexture(this.scene, next);
       if (nextKey !== null) {
         this.bakedBadgeTexKey = nextKey;
         this.bakedBadgeTexRes = next;
+        this.ownedCritBadgeKeys.add(nextKey);
+        if (prevKey !== nextKey) {
+          // Retarget ALL pooled baked-image badges (cheap texture pointer swap, 0 GPU uploads)
+          // before removing the superseded CanvasTexture so no pooled sprite keeps a stale key.
+          for (let i = 0; i < this.critBadges.length; i += 1) {
+            const badge = this.critBadges[i];
+            if (badge && badge.isBakedImage) {
+              this.syncBadgeResolution(badge);
+            }
+          }
+          this.removeCritBadgeTexture(prevKey);
+        }
       }
     }
     // Lazily update only currently visible slots now; hidden slots upgrade when acquired, avoiding 128-texture stalls
@@ -1146,6 +1163,18 @@ export class PhaserDamageNumberRenderer {
     }
   }
 
+  private removeCritBadgeTexture(key: string): void {
+    const textures = this.scene.textures as
+      | { exists?: (k: string) => boolean; remove?: (k: string) => unknown }
+      | undefined;
+    if (textures && typeof textures.remove === 'function') {
+      if (typeof textures.exists !== 'function' || textures.exists(key)) {
+        textures.remove(key);
+      }
+    }
+    this.ownedCritBadgeKeys.delete(key);
+  }
+
   destroy(): void {
     if (this.destroyed) {
       return;
@@ -1166,5 +1195,10 @@ export class PhaserDamageNumberRenderer {
     }
     this.mainTexts.length = 0;
     this.critBadges.length = 0;
+    for (const key of [...this.ownedCritBadgeKeys]) {
+      this.removeCritBadgeTexture(key);
+    }
+    this.ownedCritBadgeKeys.clear();
+    this.bakedBadgeTexKey = null;
   }
 }

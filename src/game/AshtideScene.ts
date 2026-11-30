@@ -1430,6 +1430,8 @@ export class AshtideScene extends Phaser.Scene {
   };
   private lastUpgradeOverlayKey = '';
   private lastEndOverlayKey = '';
+  private lastArmoryOverlayKey = '';
+  private lastPausedBackdropKey = '';
   private lastOverlayHadGraphics = false;
   private frameHitstopFrozen = false;
   private readonly hitstopStepScratch = {
@@ -1663,6 +1665,8 @@ export class AshtideScene extends Phaser.Scene {
     const nextTextRes = computeTextResolution(zoomX, zoomY);
     if (nextTextRes !== this.textResolution) {
       this.textResolution = nextTextRes;
+      this.lastArmoryOverlayKey = '';
+      this.lastPausedBackdropKey = '';
       this.damageNumberRenderer?.setTextResolution(nextTextRes);
       for (let i = 0; i < this.managedTexts.length; i += 1) {
         const txt = this.managedTexts[i];
@@ -1736,7 +1740,9 @@ export class AshtideScene extends Phaser.Scene {
       Number.isFinite(delta) ? Math.max(0, delta) : FIXED_DT_MS,
       MAX_FRAME_DELTA_MS,
     );
-    this.visualTimeMs += rawDt;
+    if (!this.armoryOpen) {
+      this.visualTimeMs += rawDt;
+    }
 
     if (this.endCooldownMs > 0) {
       this.endCooldownMs = Math.max(0, this.endCooldownMs - rawDt);
@@ -1759,8 +1765,12 @@ export class AshtideScene extends Phaser.Scene {
       this.cameraShake.reset();
       this.cameras.main.setScroll(0, 0);
       this.currentRenderAlpha = 1;
-      this.renderWorld(1);
-      this.renderHud();
+      const armoryBackdropKey = `armory|${this.sim.phase}|${this.audioMuted ? 1 : 0}|${this.accessibility.flashEnabled ? this.accessibility.flashIntensity : 0}|${this.accessibility.shakeEnabled ? this.accessibility.shakeIntensity : 0}|${this.a11yToastMs > 0 ? Math.ceil(this.a11yToastMs / 50) : 0}`;
+      if (armoryBackdropKey !== this.lastPausedBackdropKey) {
+        this.lastPausedBackdropKey = armoryBackdropKey;
+        this.renderWorld(1);
+        this.renderHud();
+      }
       this.renderOverlays();
       return;
     }
@@ -2013,8 +2023,24 @@ export class AshtideScene extends Phaser.Scene {
     const shakeSuspended = hitstopStep.frozen || this.hitstopController.isFrozen;
     this.frameHitstopFrozen = shakeSuspended;
     this.applyCameraShake(rawDt, shakeSuspended);
-    this.renderWorld(this.currentRenderAlpha);
-    this.renderHud();
+    const isSteadyPostRollSettlement =
+      (phaseNow === 'victory' || phaseNow === 'defeat') &&
+      this.settlementRollMs >= SETTLEMENT_ROLL_DURATION_MS &&
+      this.breachFlashMs <= 0 &&
+      this.a11yToastMs <= 0 &&
+      !this.bossDeathFx.isActive();
+    if (isSteadyPostRollSettlement) {
+      const endBackdropKey = `end|${phaseNow}|${this.sim.tide}|${this.sim.kills}|${this.audioMuted ? 1 : 0}|${this.accessibility.flashEnabled ? this.accessibility.flashIntensity : 0}|${this.accessibility.shakeEnabled ? this.accessibility.shakeIntensity : 0}`;
+      if (endBackdropKey !== this.lastPausedBackdropKey) {
+        this.lastPausedBackdropKey = endBackdropKey;
+        this.renderWorld(this.currentRenderAlpha);
+        this.renderHud();
+      }
+    } else {
+      this.lastPausedBackdropKey = '';
+      this.renderWorld(this.currentRenderAlpha);
+      this.renderHud();
+    }
     this.renderOverlays();
   }
 
@@ -2980,6 +3006,8 @@ export class AshtideScene extends Phaser.Scene {
       this.muzzleFlashBrightCooldownMs = 0;
       this.prevHeatRatioForRedline = 0;
       this.lastUpgradeOverlayKey = '';
+      this.lastArmoryOverlayKey = '';
+      this.lastPausedBackdropKey = '';
       this.lastOverlayHadGraphics = false;
       this.overheatMisfireCooldownMs = 0;
       this.overheatMisfireTwitchMs = 0;
@@ -3095,6 +3123,8 @@ export class AshtideScene extends Phaser.Scene {
     this.prevHeatRatioForRedline = 0;
     this.lastUpgradeOverlayKey = '';
     this.lastEndOverlayKey = '';
+    this.lastArmoryOverlayKey = '';
+    this.lastPausedBackdropKey = '';
     this.lastOverlayHadGraphics = false;
     this.frameHitstopFrozen = false;
     this.preStepProjectileCount = 0;
@@ -7978,7 +8008,7 @@ export class AshtideScene extends Phaser.Scene {
     g.strokePath();
 
     // Viewport-locked defense breach edge frame (monotonic 0% <= 50% <= 100% & WCAG >= 3.0:1 vs #181a1f)
-    if (this.breachFlashMs > 0) {
+    if (!this.armoryOpen && this.breachFlashMs > 0) {
       const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
       const breachFlashVisible =
         this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
@@ -8005,6 +8035,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Full-screen 4-edge red overheat alert border (monotonic 0% <= 50% <= 100%, arbitrates side bands vs Boss warning)
     if (
+      !this.armoryOpen &&
       this.sim.turret.overheated &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
@@ -9742,6 +9773,14 @@ export class AshtideScene extends Phaser.Scene {
       this.lastUpgradeOverlayKey = '';
       this.lastSettlementOverlayDrawnComplete = false;
       this.lastEndOverlayKey = '';
+      const store = this.getMetaStore();
+      const meta = store.getState();
+      const bl = meta.bonusLevels;
+      const armoryKey = `${meta.ash}|${meta.selectedTurretId}|${meta.unlockedTurretIds.length}|${meta.unlockedCardIds.length}|${bl.hull_reinforce},${bl.barrel_calibration},${bl.cooling_manifold},${bl.ash_salvage}|${meta.stats.runsCompleted}|${meta.stats.victories}|${meta.stats.bestTide}|${meta.totalAshEarned}|${store.getLoadStatus()}|${this.sim.phase}|${this.armoryNotice}`;
+      if (this.lastOverlayHadGraphics && armoryKey === this.lastArmoryOverlayKey) {
+        return;
+      }
+      this.lastArmoryOverlayKey = armoryKey;
       this.lastOverlayHadGraphics = true;
       g.clear();
       this.hideUpgradeOverlayTexts();
@@ -9751,6 +9790,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
+    this.lastArmoryOverlayKey = '';
     this.hideArmoryOverlayTexts();
 
     if (this.sim.phase === 'upgrade') {
@@ -10179,6 +10219,9 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
     }
     this.resetSettlementOverlayCache();
+    this.lastArmoryOverlayKey = '';
+    this.lastPausedBackdropKey = '';
+    this.breachFlashMs = 0;
     this.armoryOpen = true;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
@@ -10211,6 +10254,8 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
     this.armoryNotice = '';
+    this.lastArmoryOverlayKey = '';
+    this.lastPausedBackdropKey = '';
     this.hideArmoryOverlayTexts();
     this.renderInterp.snap(this.sim);
   }
@@ -10220,6 +10265,8 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryNotice = '';
+    this.lastArmoryOverlayKey = '';
+    this.lastPausedBackdropKey = '';
     this.resetSettlementOverlayCache();
     this.hideArmoryOverlayTexts();
     this.runSeed += 1;
