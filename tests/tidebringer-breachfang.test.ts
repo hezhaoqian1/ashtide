@@ -118,7 +118,7 @@ describe('Tide 15 Tidebringer #3: 蚀壁冲潮者 (tidebringer-breachfang)', () 
     expect(def).toBeDefined();
     expect(def?.id).toBe('tidebringer-breachfang');
     expect(TIDEBRINGER_BY_ID['tidebringer-breachfang']).toBe(def);
-    expect(TIDEBRINGERS.length).toBe(3);
+    expect(TIDEBRINGERS.length).toBe(4);
 
     const presentation = getTidebringerPresentation(def!);
     expect(presentation).toEqual({

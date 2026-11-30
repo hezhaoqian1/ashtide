@@ -89,6 +89,7 @@ const GENERIC_BOSS_TITLE = '执潮者';
 const IRONSPINE_SUBTITLE = '铁脊重甲单位压境 · 清理中路防线';
 const VEILCASTER_SUBTITLE = '织盾链结展开 · 优先转火斩断侧翼护盾随从';
 const BREACHFANG_SUBTITLE = '熔牙高频冲锋 · 趁蓄力前摇红线集火打断';
+const ASHENCROWN_SUBTITLE = '终潮降临 · 三律改写全局规则';
 const GENERIC_BOSS_SUBTITLE = '重甲执潮单位压境 · 清理中路防线';
 const EMPTY_NOTCHES: readonly number[] = [];
 
@@ -452,6 +453,12 @@ export function formatBossWarningSubtitle(rawName?: string, tidebringerId?: stri
   }
   if (typeof rawName === 'string' && rawName.includes('蚀壁')) {
     return BREACHFANG_SUBTITLE;
+  }
+  if (tidebringerId === 'tidebringer-ashencrown') {
+    return ASHENCROWN_SUBTITLE;
+  }
+  if (typeof rawName === 'string' && rawName.includes('终烬')) {
+    return ASHENCROWN_SUBTITLE;
   }
   if (isTidebringerId(tidebringerId)) {
     const dataSubtitle = TIDEBRINGER_BY_ID[tidebringerId].subtitle.trim();

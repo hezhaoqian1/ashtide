@@ -132,6 +132,7 @@ export function buildPlaytestUrl(
   mode: PlaytestMode,
   seed: number,
   noHitstop: boolean,
+  startTide: number | null = null,
 ): string {
   const params = new URLSearchParams();
   if (mode === 'stress') {
@@ -141,6 +142,15 @@ export function buildPlaytestUrl(
     }
   }
   params.set('seed', String(seed >>> 0));
+  if (
+    mode === 'normal' &&
+    typeof startTide === 'number' &&
+    Number.isInteger(startTide) &&
+    startTide >= 2 &&
+    startTide <= 20
+  ) {
+    params.set('tide', String(startTide));
+  }
   return `${baseUrl}/?${params.toString()}`;
 }
 
@@ -459,6 +469,42 @@ function createAbortError(signal: AbortSignal): Error {
   return new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Playtest aborted');
 }
 
+export interface BootTimeoutProbe {
+  readonly hasTelemetry: boolean;
+  readonly frames: number;
+  readonly href?: string;
+  readonly readyState?: string;
+}
+
+export interface BootNetworkFailure {
+  readonly url: string;
+  readonly errorText: string;
+  readonly type?: string;
+}
+
+export function formatBootTimeoutMessage(
+  timeoutMs: number,
+  probe: BootTimeoutProbe | null,
+  consoleErrorCount: number,
+  networkFailures: readonly BootNetworkFailure[],
+): string {
+  const parts = [
+    `hasTelemetry=${String(probe?.hasTelemetry)}`,
+    `frames=${String(probe?.frames)}`,
+    `readyState=${String(probe?.readyState ?? 'unknown')}`,
+    `href=${String(probe?.href ?? 'unknown')}`,
+    `errors=${consoleErrorCount}`,
+  ];
+  if (networkFailures.length > 0) {
+    const sample = networkFailures
+      .slice(0, 3)
+      .map((f) => `${f.type ? `${f.type}:` : ''}${f.url}(${f.errorText})`)
+      .join('; ');
+    parts.push(`networkFailed=${networkFailures.length}[${sample}]`);
+  }
+  return `Game failed to boot or render within ${timeoutMs}ms (${parts.join(', ')})`;
+}
+
 async function executeIsolatedChromeRun(
   options: PlaytestRunOptions,
   baseUrl: string,
@@ -469,7 +515,14 @@ async function executeIsolatedChromeRun(
     throw createAbortError(abortSignal);
   }
   const chromePath = resolveChromePath(options.chromePath);
-  const url = buildPlaytestUrl(baseUrl, options.mode, options.seed, options.noHitstop);
+  const requestedStartTide = options.startTide ?? null;
+  const url = buildPlaytestUrl(
+    baseUrl,
+    options.mode,
+    options.seed,
+    options.noHitstop,
+    requestedStartTide,
+  );
   const metaSeed = buildPlaytestMetaStoragePayload(options.turret, {
     ...(options.unlockAllCards !== undefined ? { unlockAllCards: options.unlockAllCards } : {}),
   });
@@ -526,6 +579,7 @@ async function executeIsolatedChromeRun(
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
     await cdp.send('Log.enable');
+    await cdp.send('Network.enable');
     await cdp.send('Performance.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: options.viewportWidth,
@@ -557,6 +611,42 @@ async function executeIsolatedChromeRun(
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
       let settled = false;
       let receivedAnyActivity = false;
+      const bootRequestUrls = new Map<string, string>();
+      const bootNetworkFailures: BootNetworkFailure[] = [];
+
+      const onRequestWillBeSent = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity) {
+          return;
+        }
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const req = params['request'] as Record<string, unknown> | undefined;
+        const reqUrl = req && typeof req['url'] === 'string' ? req['url'] : '';
+        if (reqId.length > 0 && reqUrl.length > 0 && bootRequestUrls.size < 256) {
+          bootRequestUrls.set(reqId, reqUrl);
+        }
+      };
+
+      const onLoadingFailed = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity || bootNetworkFailures.length >= 10) {
+          return;
+        }
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const errorText =
+          typeof params['errorText'] === 'string' ? params['errorText'] : 'loadingFailed';
+        const type = typeof params['type'] === 'string' ? params['type'] : undefined;
+        const failedUrl = bootRequestUrls.get(reqId) ?? reqId;
+        bootNetworkFailures.push({
+          url: failedUrl,
+          errorText,
+          ...(type !== undefined ? { type } : {}),
+        });
+      };
+
+      const stopBootNetworkListeners = (): void => {
+        cdp.off('Network.requestWillBeSent', onRequestWillBeSent);
+        cdp.off('Network.loadingFailed', onLoadingFailed);
+        bootRequestUrls.clear();
+      };
 
       const finishOk = (): void => {
         if (settled) {
@@ -587,14 +677,19 @@ async function executeIsolatedChromeRun(
       const bootTimer = setTimeout(() => {
         if (!receivedAnyActivity && !settled) {
           void cdp
-            .evaluate<{ readonly hasTelemetry: boolean; readonly frames: number }>(
-              '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0 })',
+            .evaluate<BootTimeoutProbe>(
+              '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0, href: String(window.location && window.location.href ? window.location.href : ""), readyState: String(document && document.readyState ? document.readyState : "") })',
             )
             .then((probe) => {
               if (!probe || !probe.hasTelemetry || probe.frames === 0) {
                 finishErr(
                   new Error(
-                    `Game failed to boot or render within ${DEFAULT_BOOT_TIMEOUT_MS}ms (hasTelemetry=${String(probe?.hasTelemetry)}, frames=${String(probe?.frames)}, errors=${consoleErrors.length})`,
+                    formatBootTimeoutMessage(
+                      DEFAULT_BOOT_TIMEOUT_MS,
+                      probe ?? null,
+                      consoleErrors.length,
+                      bootNetworkFailures,
+                    ),
                   ),
                 );
               }
@@ -616,6 +711,7 @@ async function executeIsolatedChromeRun(
         if (!receivedAnyActivity) {
           receivedAnyActivity = true;
           clearTimeout(bootTimer);
+          stopBootNetworkListeners();
         }
 
         if (msg.type === 'booted') {
@@ -708,6 +804,8 @@ async function executeIsolatedChromeRun(
         finishErr(err);
       };
 
+      cdp.on('Network.requestWillBeSent', onRequestWillBeSent);
+      cdp.on('Network.loadingFailed', onLoadingFailed);
       cdp.on('Runtime.bindingCalled', onBindingCalled);
       const offCdpClose = cdp.onClose((err) => {
         finishErr(new Error(`CDP connection closed unexpectedly during playtest: ${err.message}`));
@@ -724,6 +822,7 @@ async function executeIsolatedChromeRun(
       cleanupRunWatchers = (): void => {
         clearTimeout(overallTimer);
         clearTimeout(bootTimer);
+        stopBootNetworkListeners();
         cdp.off('Runtime.bindingCalled', onBindingCalled);
         offCdpClose();
         offChromeExit();
@@ -846,6 +945,8 @@ async function executeIsolatedChromeRun(
       policy: options.policy,
       requestedSeed: options.seed,
       seed: rawResult.reportedSeed,
+      requestedStartTide,
+      startTide: rawResult.reportedStartTide ?? null,
       finalTide: rawResult.finalTide,
       finalTick: rawResult.finalTick,
       renderedFrames: rawResult.renderedFrames,
@@ -867,6 +968,10 @@ async function executeIsolatedChromeRun(
       throttleTierFrames: rawResult.throttleTierFrames ?? [0, 0, 0, 0],
       upgradesPickedCount: rawResult.upgradesPicked.length,
       upgradesPicked: rawResult.upgradesPicked,
+      seenAshlingKinds: rawResult.seenAshlingKinds ?? {},
+      offeredCardIds: rawResult.offeredCardIds ?? {},
+      unrecognizedAshlingKinds: rawResult.unrecognizedAshlingKinds ?? [],
+      unrecognizedOfferedCardIds: rawResult.unrecognizedOfferedCardIds ?? [],
       peakConcurrentByTide: rawResult.peakConcurrentByTide,
       tideTimeline: rawResult.tideTimeline ?? [],
       bossEncountered: rawResult.bossEncountered,
@@ -896,6 +1001,7 @@ async function executeIsolatedChromeRun(
         qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
         qaHarnessDirty: gitMeta.qaHarnessDirty,
         unlockAllCards: Boolean(options.unlockAllCards),
+        startTide: requestedStartTide,
         screenshotsEnabled: screenshotDir !== undefined,
         pace: options.pace,
         policy: options.policy,
@@ -1025,6 +1131,18 @@ export function normalizeRunOptions(
     partial.dpr <= 4
       ? partial.dpr
       : 1;
+  let startTide: number | null = null;
+  if (partial.startTide !== undefined && partial.startTide !== null) {
+    if (mode === 'stress') {
+      throw new Error('startTide cannot be combined with mode="stress"');
+    }
+    if (!Number.isInteger(partial.startTide) || partial.startTide < 2 || partial.startTide > 20) {
+      throw new Error(
+        `Invalid startTide=${String(partial.startTide)}: expected integer in [2, 20]`,
+      );
+    }
+    startTide = partial.startTide;
+  }
 
   return {
     turret: partial.turret ?? 'ashrain',
@@ -1035,6 +1153,7 @@ export function normalizeRunOptions(
     // instead of ~12% zero-sim hitstop-frozen frames. Allow explicit noHitstop=false override.
     noHitstop: partial.noHitstop ?? mode === 'stress',
     ...(partial.unlockAllCards !== undefined ? { unlockAllCards: partial.unlockAllCards } : {}),
+    startTide,
     maxFrames:
       partial.maxFrames !== undefined &&
       Number.isInteger(partial.maxFrames) &&
