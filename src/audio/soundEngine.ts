@@ -2493,7 +2493,8 @@ export class ProceduralSoundEngine {
   }
 
   private pruneExpiredVoices(nowSec: number): void {
-    for (const handle of Array.from(this.activeVoiceHandles)) {
+    // ES6 Set iteration safely tolerates deleting the current entry without allocating Array.from
+    for (const handle of this.activeVoiceHandles) {
       if (nowSec >= handle.expiresAtSec) {
         handle.release(false);
       }
