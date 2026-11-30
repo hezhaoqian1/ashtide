@@ -1723,6 +1723,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastBossBarMaxHpCeil = -1;
   private lastBossBarShieldCeil = -1;
   private lastBossBarTetherCount = -1;
+  private lastBossBarInterruptStagger = false;
   private lastBossBarTrimHex = -1;
   private lastBossBarTrimCss = '#7dd3fc';
   private lastKnownThrottleTier: number | null = null;
@@ -3523,6 +3524,7 @@ export class AshtideScene extends Phaser.Scene {
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
       this.lastBossBarTetherCount = -1;
+      this.lastBossBarInterruptStagger = false;
       this.killClusterer.reset();
       this.damageAggregator.clear();
       this.bossPresentation.reset();
@@ -3709,6 +3711,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastBossBarMaxHpCeil = -1;
     this.lastBossBarShieldCeil = -1;
     this.lastBossBarTetherCount = -1;
+    this.lastBossBarInterruptStagger = false;
     this.lastBossBarTrimHex = -1;
     this.tetheredEscortScratch.length = 0;
     this.tetheredEscortDrawXScratch.length = 0;
@@ -4331,6 +4334,7 @@ export class AshtideScene extends Phaser.Scene {
     this.killBatchView.length = 0;
     let triggeredHitstop = false;
     let hasUpgradePicked = false;
+    let hasHandledChargeInterruptAudio = false;
     let hasRunEnd = false;
     let triggeredBossDeathThisTick = false;
     let sparkBurstsThisTick = 0;
@@ -4858,7 +4862,7 @@ export class AshtideScene extends Phaser.Scene {
                   Math.cos(ang) * spd,
                   Math.sin(ang) * spd,
                   3.2 + this.nextVisualRand() * 2.0,
-                  flashVisible ? (i % 2 === 0 ? 0xf87171 : 0xfbbf24) : 0xd99226,
+                  flashVisible ? (i % 2 === 0 ? 0xfb923c : 0xfbbf24) : 0xd98632,
                   180 + this.nextVisualRand() * 120,
                   'spark',
                 );
@@ -4886,7 +4890,7 @@ export class AshtideScene extends Phaser.Scene {
                     Math.cos(ang) * spd,
                     Math.sin(ang) * spd,
                     2.6 + this.nextVisualRand() * 1.6,
-                    flashVisible ? (s % 2 === 0 ? 0xfbbf24 : 0xf87171) : 0xd99226,
+                    flashVisible ? (s % 2 === 0 ? 0xfbbf24 : 0xfb923c) : 0xd98632,
                     160 + this.nextVisualRand() * 100,
                     'spark',
                   );
@@ -5079,8 +5083,10 @@ export class AshtideScene extends Phaser.Scene {
                 }
               }
             } else if (ev.abilityKind === 'charge_interrupt') {
-              // Stagger interrupt shock burst: expanding cyan/amber shock rings + WCAG-safe monotonic sparks
+              // Stagger interrupt shock burst: expanding cyan/amber shock rings + WCAG-safe monotonic sparks + hydraulic slam clang SFX
               this.considerCustomShake(3.2, Math.PI / 2, 160);
+              this.soundEngine.playBossAbility('charge_interrupt', 'trigger');
+              hasHandledChargeInterruptAudio = true;
               this.spawnImpactRing(
                 ev.x,
                 ev.y,
@@ -5217,7 +5223,7 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
-    this.dispatchAudioEvents(events, hasUpgradePicked);
+    this.dispatchAudioEvents(events, hasUpgradePicked, hasHandledChargeInterruptAudio);
     this.clearPreStepProjectiles(false);
     this.freshHpTrailIdsScratch.clear();
     this.sameTickFireRayCount = 0;
@@ -5580,18 +5586,34 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private dispatchAudioEvents(events: readonly SimEvent[], hasUpgradePicked: boolean): void {
-    if (!hasUpgradePicked) {
+  private dispatchAudioEvents(
+    events: readonly SimEvent[],
+    hasUpgradePicked: boolean,
+    hasHandledChargeInterruptAudio = false,
+  ): void {
+    if (!hasUpgradePicked && !hasHandledChargeInterruptAudio) {
       this.soundEngine.consumeSimEvents(events);
       return;
     }
-    // Suppress simultaneous tide_start chime when picking an upgrade so the card-pick chord stays crisp
+    // Suppress simultaneous tide_start chime on card pick and avoid double-triggering charge_interrupt SFX
     const filtered: SimEvent[] = [];
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i];
-      if (ev && ev.type !== 'tide_start') {
-        filtered.push(ev);
+      if (!ev) {
+        continue;
       }
+      if (hasUpgradePicked && ev.type === 'tide_start') {
+        continue;
+      }
+      if (
+        hasHandledChargeInterruptAudio &&
+        ev.type === 'boss_ability' &&
+        ev.abilityKind === 'charge_interrupt' &&
+        ev.phase === 'trigger'
+      ) {
+        continue;
+      }
+      filtered.push(ev);
     }
     this.soundEngine.consumeSimEvents(filtered);
   }
@@ -7659,7 +7681,7 @@ export class AshtideScene extends Phaser.Scene {
         const sparkColor =
           !flashVisible && p.color === 0xa3e635
             ? 0x94a3b8
-            : !flashVisible && p.color === 0xfb923c
+            : !flashVisible && (p.color === 0xfb923c || p.color === 0xf87171)
               ? 0xd98632
               : flashVisible && p.color === 0xfb923c
                 ? lerpColor(0xd98632, 0xfb923c, flashIntensity)
@@ -7982,6 +8004,31 @@ export class AshtideScene extends Phaser.Scene {
       out[15] = cy - r * 0.22 - stride * 0.28;
       out[16] = cx - r * 0.74;
       out[17] = cy - r * 0.72;
+      return 9;
+    }
+    if (
+      asher.kind === 'tidebringer-breachfang' ||
+      asher.tidebringerId === 'tidebringer-breachfang'
+    ) {
+      // Breachfang wedge siege-ram hull with heavy armored rear housing & tapered battering prow (9 verts)
+      out[0] = cx - r * 0.66;
+      out[1] = cy - r * 0.9;
+      out[2] = cx + r * 0.66;
+      out[3] = cy - r * 0.9;
+      out[4] = cx + r * 1.06;
+      out[5] = cy - r * 0.3 + stride * 0.25;
+      out[6] = cx + r * 0.84;
+      out[7] = cy + r * 0.42;
+      out[8] = cx + r * 0.4;
+      out[9] = cy + r * 0.88;
+      out[10] = cx;
+      out[11] = cy + r * 1.16;
+      out[12] = cx - r * 0.4;
+      out[13] = cy + r * 0.88;
+      out[14] = cx - r * 0.84;
+      out[15] = cy + r * 0.42;
+      out[16] = cx - r * 1.06;
+      out[17] = cy - r * 0.3 - stride * 0.25;
       return 9;
     }
     if (asher.isBoss || asher.archetype === 'warden') {
@@ -8362,6 +8409,8 @@ export class AshtideScene extends Phaser.Scene {
     const isIronspine = asher.kind === 'tidebringer-ironspine';
     const isVeilcaster =
       asher.kind === 'tidebringer-veilcaster' || asher.tidebringerId === 'tidebringer-veilcaster';
+    const isBreachfang =
+      asher.kind === 'tidebringer-breachfang' || asher.tidebringerId === 'tidebringer-breachfang';
     const wardenForm = isWarden ? asher.formIndex : 0;
     const isMite = !isWarden && asher.kind === 'ash-mite';
     const isSprinter = !isWarden && !isMite && asher.archetype === 'sprinter';
@@ -8378,11 +8427,17 @@ export class AshtideScene extends Phaser.Scene {
           : wardenForm === 2
             ? 0x3e1c3a
             : 0x56162a
-        : isIronspine && wardenForm === 1
-          ? 0x3b4a5e
-          : isIronspine && wardenForm === 2
-            ? 0x4f261c
-            : 0x7f1d1d
+        : isBreachfang
+          ? wardenForm === 1
+            ? 0x3a2018
+            : wardenForm === 2
+              ? 0x451a14
+              : 0x4c1414
+          : isIronspine && wardenForm === 1
+            ? 0x3b4a5e
+            : isIronspine && wardenForm === 2
+              ? 0x4f261c
+              : 0x7f1d1d
       : isSprinter || isMite
         ? 0x2c313c
         : isArmored
@@ -8406,13 +8461,25 @@ export class AshtideScene extends Phaser.Scene {
             : flashVisible
               ? 0xfb7185
               : 0xd96b6b
-        : isIronspine && wardenForm === 1
-          ? 0x7dd3fc
-          : isIronspine && wardenForm === 2
-            ? 0xf59e0b
-            : isIronspine && wardenForm === 3
-              ? 0xf87171
-              : 0xe6e8ec
+        : isBreachfang
+          ? wardenForm === 1
+            ? flashVisible
+              ? 0xfb923c
+              : 0xd98632
+            : wardenForm === 2
+              ? flashVisible
+                ? 0xfbbf24
+                : 0xd99226
+              : flashVisible
+                ? 0xfde047
+                : 0xdcb93a
+          : isIronspine && wardenForm === 1
+            ? 0x7dd3fc
+            : isIronspine && wardenForm === 2
+              ? 0xf59e0b
+              : isIronspine && wardenForm === 3
+                ? 0xf87171
+                : 0xe6e8ec
       : isSprinter || isMite
         ? 0xf59e0b
         : isArmored || asher.archetype === 'spitter'
@@ -8674,8 +8741,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
-    // Skip generic square brackets & hardcoded amber chevron on Veilcaster so its custom wings, hex-aegis & cyan crest remain unobstructed
-    if (lodTier === 'elite' && !isVeilcaster) {
+    // Skip generic square brackets & hardcoded amber chevron on Veilcaster & Breachfang so custom wings/fangs remain unobstructed
+    if (lodTier === 'elite' && !isVeilcaster && !isBreachfang) {
       const marker = getEliteVisualMarker(
         asher.archetype,
         asher.isBoss,
@@ -8932,6 +8999,190 @@ export class AshtideScene extends Phaser.Scene {
           drawPrecomputedRingFast(g, cx, cy, r + 10.5, 6, 2.8, aegisColor, aegisAlpha);
           drawPrecomputedRingFast(g, cx, cy, r + 15.5, 6, 1.6, aegisColor, outerAegisAlpha);
         }
+      } else if (isBreachfang) {
+        // Breachfang #3 (蚀壁冲潮者): bespoke 3-form wedge siege ram + twin molten pincer fangs (100% zero-strokePath on WebGL)
+        const plateFill =
+          wardenForm === 1 ? 0x261510 : wardenForm === 2 ? 0x2e120e : 0x360d0d;
+        const rimColor = hullStroke;
+        const fangOuterColor =
+          wardenForm === 1
+            ? flashVisible
+              ? 0xfb923c
+              : 0xd98632
+            : wardenForm === 2
+              ? flashVisible
+                ? 0xff8a3d
+                : 0xd99226
+              : flashVisible
+                ? 0xfde047
+                : 0xdcb93a;
+        const fangInnerColor =
+          wardenForm === 1
+            ? flashVisible
+              ? 0xfed7aa
+              : 0xdcb98a
+            : wardenForm === 2
+              ? flashVisible
+                ? 0xffedd5
+                : 0xe0cba8
+              : flashVisible
+                ? 0xfef08a
+                : 0xdcc85e;
+
+        // Rear twin hydraulic booster vents flanking the dorsal hull
+        for (let side = -1; side <= 1; side += 2) {
+          const vx = cx + side * r * 0.46;
+          g.fillStyle(plateFill, 1);
+          g.fillRect(vx - r * 0.16, cy - r * 1.06, r * 0.32, r * 0.28);
+          g.fillStyle(fangOuterColor, 0.74 + 0.22 * corePulse);
+          g.fillRect(vx - r * 0.1, cy - r * 1.02, r * 0.2, r * 0.14);
+        }
+
+        // Heavy sloped battering shoulder plates (left & right)
+        for (let side = -1; side <= 1; side += 2) {
+          const px0 = cx + side * r * 0.64;
+          const py0 = cy - r * 0.72;
+          const px1 = cx + side * r * 1.14;
+          const py1 = cy - r * 0.24;
+          const px2 = cx + side * r * 0.96;
+          const py2 = cy + r * 0.44;
+          const px3 = cx + side * r * 0.56;
+          const py3 = cy + r * 0.22;
+          g.fillStyle(plateFill, 0.98);
+          fillQuadFast(g, px0, py0, px1, py1, px2, py2, px3, py3);
+          CARAPACE_VERTS_SCRATCH[0] = px0;
+          CARAPACE_VERTS_SCRATCH[1] = py0;
+          CARAPACE_VERTS_SCRATCH[2] = px1;
+          CARAPACE_VERTS_SCRATCH[3] = py1;
+          CARAPACE_VERTS_SCRATCH[4] = px2;
+          CARAPACE_VERTS_SCRATCH[5] = py2;
+          CARAPACE_VERTS_SCRATCH[6] = px3;
+          CARAPACE_VERTS_SCRATCH[7] = py3;
+          strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 4, 1.8, rimColor, 0.92);
+        }
+
+        // Twin glowing molten pincer fangs flanking the wedge prow (closed in Form 1, flared wide in Forms 2-3)
+        const fangFlare = wardenForm === 1 ? 0.86 : wardenForm === 2 ? 1.14 : 1.06;
+        const fangTipSpread = wardenForm === 1 ? 0.34 : wardenForm === 2 ? 0.68 : 0.48;
+        const fangTipY = cy + r * (wardenForm === 3 ? 1.38 : 1.3);
+        for (let side = -1; side <= 1; side += 2) {
+          const bx0 = cx + side * r * 0.44;
+          const by0 = cy + r * 0.38;
+          const bx1 = cx + side * r * fangFlare;
+          const by1 = cy + r * 0.56;
+          const tx = cx + side * r * fangTipSpread;
+          const ty = fangTipY;
+          const bx2 = cx + side * r * (fangTipSpread + 0.14);
+          const by2 = cy + r * 0.86;
+          // Dark forged iron fang root + incandescent molten blade edge
+          g.fillStyle(plateFill, 1);
+          fillQuadFast(g, bx0, by0, bx1, by1, tx, ty, bx2, by2);
+          g.fillStyle(fangOuterColor, 0.94);
+          if (hasFastTri) {
+            g.fillTriangle(bx1, by1, tx, ty, bx2, by2);
+            g.fillStyle(fangInnerColor, 0.88);
+            g.fillTriangle(
+              cx + side * r * ((fangFlare + fangTipSpread) * 0.5),
+              cy + r * 0.72,
+              tx,
+              ty,
+              bx2,
+              by2,
+            );
+          } else {
+            g.beginPath();
+            g.moveTo(bx1, by1);
+            g.lineTo(tx, ty);
+            g.lineTo(bx2, by2);
+            g.closePath();
+            g.fillPath();
+          }
+          fillThickLineFast(g, bx1, by1, tx, ty, 2.0, rimColor, 0.94);
+        }
+
+        // Wedge siege-ram armored prow plate
+        CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.48;
+        CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.56;
+        CARAPACE_VERTS_SCRATCH[2] = cx + r * 0.48;
+        CARAPACE_VERTS_SCRATCH[3] = cy - r * 0.56;
+        CARAPACE_VERTS_SCRATCH[4] = cx + r * 0.56;
+        CARAPACE_VERTS_SCRATCH[5] = cy + r * 0.24;
+        CARAPACE_VERTS_SCRATCH[6] = cx;
+        CARAPACE_VERTS_SCRATCH[7] = cy + r * 1.06;
+        CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.56;
+        CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.24;
+        g.fillStyle(plateFill, 1);
+        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
+        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 5, 1.6, rimColor, 0.85);
+
+        // Form-specific chest cavity & molten siege furnace core
+        if (wardenForm === 1) {
+          // Form 1 (锋牙突进): armored wedge prow ribs + narrow glowing molten throat slit
+          fillThickLineFast(g, cx - r * 0.36, cy - r * 0.2, cx, cy + r * 0.14, 2.4, rimColor, 0.92);
+          fillThickLineFast(g, cx + r * 0.36, cy - r * 0.2, cx, cy + r * 0.14, 2.4, rimColor, 0.92);
+          fillThickLineFast(g, cx - r * 0.28, cy + r * 0.22, cx, cy + r * 0.52, 2.2, rimColor, 0.9);
+          fillThickLineFast(g, cx + r * 0.28, cy + r * 0.22, cx, cy + r * 0.52, 2.2, rimColor, 0.9);
+          g.fillStyle(fangInnerColor, 0.88);
+          fillQuadFast(
+            g,
+            cx,
+            cy - r * 0.3,
+            cx + r * 0.14,
+            cy - r * 0.06,
+            cx,
+            cy + r * 0.18,
+            cx - r * 0.14,
+            cy - r * 0.06,
+          );
+        } else if (wardenForm === 2) {
+          // Form 2 (炽喉裂锋): split chest cavity exposing bright pulsing molten-orange core
+          const moltenOuter = flashVisible ? 0xff8a3d : 0xd99226;
+          g.fillStyle(0x1f0a06, 1);
+          fillQuadFast(
+            g,
+            cx,
+            cy - r * 0.5,
+            cx + r * 0.42,
+            cy - r * 0.02,
+            cx,
+            cy + r * 0.58,
+            cx - r * 0.42,
+            cy - r * 0.02,
+          );
+          g.fillStyle(moltenOuter, 0.72 + 0.24 * corePulse);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.34, 8);
+          g.fillStyle(fangInnerColor, 0.96);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.2, 8);
+          // Cracked lateral furnace vents
+          fillThickLineFast(g, cx - r * 0.54, cy - r * 0.32, cx - r * 0.24, cy, 2.2, moltenOuter, 0.9);
+          fillThickLineFast(g, cx + r * 0.54, cy - r * 0.32, cx + r * 0.24, cy, 2.2, moltenOuter, 0.9);
+        } else {
+          // Form 3 (终段碾壁): incandescent gold-crimson battering fury + blazing molten furnace rim
+          const crimsonOuter = flashVisible ? 0xef4444 : 0xdc4444;
+          const goldRim = flashVisible ? 0xfde047 : 0xdcb93a;
+          g.fillStyle(crimsonOuter, 0.82 + 0.16 * corePulse);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.4, 8);
+          g.fillStyle(goldRim, 0.92);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.27, 8);
+          g.fillStyle(fangInnerColor, 0.98);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.15, 8);
+          // Incandescent molten furnace rim around siege hull
+          drawPrecomputedRingFast(
+            g,
+            cx,
+            cy,
+            r + 5.5,
+            10,
+            2.2,
+            goldRim,
+            flashVisible ? 0.74 + 0.2 * corePulse : 0.72,
+          );
+        }
+
+        // Fierce downward-angled visor slits
+        const eyeVisorColor = flashVisible ? 0xfef08a : 0xdcb93a;
+        fillThickLineFast(g, cx - r * 0.38, cy + r * 0.44, cx - r * 0.12, cy + r * 0.56, 3.0, eyeVisorColor, 0.96);
+        fillThickLineFast(g, cx + r * 0.38, cy + r * 0.44, cx + r * 0.12, cy + r * 0.56, 3.0, eyeVisorColor, 0.96);
       } else {
         const crownFill =
           isIronspine && wardenForm === 1
@@ -9064,6 +9315,56 @@ export class AshtideScene extends Phaser.Scene {
         drawPrecomputedRingFast(g, cx, cy, r + 13, 8, 1.4, flashVisible ? 0xfbbf24 : 0xd99226, 0.65);
       }
 
+      // Vulnerable interrupt stagger visual (cyan-gold fracture halo + side recoil skid marks; WebGL zero-strokePath, WCAG >= 3.0:1, monotonic)
+      if ((asher.chargeInterruptStaggerTicks ?? 0) > 0) {
+        const staggerCyan = flashVisible ? 0x7dd3fc : 0x5ea3cc;
+        const staggerGold = flashVisible ? 0xfbbf24 : 0xd99226;
+        const skidColor = flashVisible ? 0xcbd5e1 : 0x94a3b8;
+        const ringAlpha = flashVisible ? 0.8 + 0.16 * asherFlashIntensity : 0.78;
+        const skidAlpha = flashVisible ? 0.76 + 0.16 * asherFlashIntensity : 0.74;
+
+        drawPrecomputedRingFast(g, cx, cy, r + 11, 8, 2.8, staggerCyan, ringAlpha);
+        drawPrecomputedRingFast(g, cx, cy, r + 16, 8, 1.8, staggerGold, ringAlpha);
+        for (let k = 0; k < 4; k += 1) {
+          const ang = Math.PI * 0.25 + k * (Math.PI * 0.5);
+          const cos = Math.cos(ang);
+          const sin = Math.sin(ang);
+          fillThickLineFast(
+            g,
+            cx + cos * (r + 5),
+            cy + sin * (r + 5),
+            cx + cos * (r + 22),
+            cy + sin * (r + 22),
+            2.4,
+            staggerGold,
+            ringAlpha,
+          );
+        }
+        for (let side = -1; side <= 1; side += 2) {
+          const sx = cx + side * r * 0.92;
+          fillThickLineFast(
+            g,
+            sx,
+            cy + r * 0.15,
+            sx + side * 4,
+            cy + r * 1.32,
+            2.6,
+            skidColor,
+            skidAlpha,
+          );
+          fillThickLineFast(
+            g,
+            sx + side * 6,
+            cy + r * 0.32,
+            sx + side * 10,
+            cy + r * 1.18,
+            1.8,
+            staggerCyan,
+            ringAlpha,
+          );
+        }
+      }
+
       // Boss ability telegraphs: heat_flare (0.9s), lunge_surge (0.75s), & Veilcaster ranged_barrage (3-laser converging sightlines)
       const teleKind = asher.telegraphKind ?? null;
       const teleTotal = asher.telegraphTotalTicks ?? 0;
@@ -9123,18 +9424,42 @@ export class AshtideScene extends Phaser.Scene {
             chargeColor,
             ringAlpha,
           );
-          // Forward downward charge chevrons showing impending 2.2x rush path (preserves R19-3 Flash-OFF lineStyle telemetry)
+          // Forward downward charge chevrons showing impending rush path
+          // Breachfang uses WebGL zero-strokePath thick lines; Ironspine preserves 3 strokePath lines for R19-3 telemetry
           for (let c = 0; c < 3; c += 1) {
             const cyChev = cy + r + 16 + c * 18;
             const chevAlpha = flashVisible
               ? clamp(0.82 - c * 0.06 + teleProgress * 0.12 + 0.06 * teleFlashIntensity, 0.72, 0.96)
               : clamp(0.76 - c * 0.04 + teleProgress * 0.1, 0.68, 0.88);
-            g.lineStyle(2.8, chargeColor, chevAlpha);
-            g.beginPath();
-            g.moveTo(cx - r * 0.58, cyChev - 8);
-            g.lineTo(cx, cyChev + 4);
-            g.lineTo(cx + r * 0.58, cyChev - 8);
-            g.strokePath();
+            if (isBreachfang && hasFastTri) {
+              fillThickLineFast(
+                g,
+                cx - r * 0.58,
+                cyChev - 8,
+                cx,
+                cyChev + 4,
+                2.8,
+                chargeColor,
+                chevAlpha,
+              );
+              fillThickLineFast(
+                g,
+                cx,
+                cyChev + 4,
+                cx + r * 0.58,
+                cyChev - 8,
+                2.8,
+                chargeColor,
+                chevAlpha,
+              );
+            } else {
+              g.lineStyle(2.8, chargeColor, chevAlpha);
+              g.beginPath();
+              g.moveTo(cx - r * 0.58, cyChev - 8);
+              g.lineTo(cx, cyChev + 4);
+              g.lineTo(cx + r * 0.58, cyChev - 8);
+              g.strokePath();
+            }
           }
         } else if (teleKind === 'ranged_barrage') {
           // Veilcaster 3-laser sightline telegraph from 3 emitters to defenseLineY (WCAG >= 3.0:1, monotonic 0% <= 50% <= 100%, zero strokePath)
@@ -9173,6 +9498,78 @@ export class AshtideScene extends Phaser.Scene {
             const crossHalf = 8 + teleProgress * 5;
             fillThickLineFast(g, targetX - crossHalf, defY, targetX + crossHalf, defY, 2.6, barrageColor, arcAlpha);
             fillThickLineFast(g, targetX, defY - 6, targetX, defY + 6, 2.2, barrageColor, arcAlpha);
+          }
+        }
+
+        // Semicircular Charge-Interrupt Progress Arc (§6.2): forward-facing prow gauge during interruptible telegraphs (WebGL zero-strokePath)
+        const rawInterruptThreshold = asher.chargeInterruptThresholdRatio ?? 0;
+        const effectiveInterruptThreshold =
+          rawInterruptThreshold > 0
+            ? rawInterruptThreshold
+            : isBreachfang
+              ? wardenForm >= 3
+                ? 0.08
+                : 0.06
+              : 0;
+        if (
+          (teleKind === 'lunge_surge' || teleKind === 'ranged_barrage') &&
+          effectiveInterruptThreshold > 0
+        ) {
+          const thresholdHp = Math.max(1, asher.maxHp * effectiveInterruptThreshold);
+          const interruptRatio = clamp((asher.telegraphDamageTaken ?? 0) / thresholdHp, 0, 1);
+          const arcR = r + 18;
+          const arcStart = Math.PI * 0.1;
+          const arcEnd = Math.PI * 0.9;
+          const arcSpan = arcEnd - arcStart;
+          const isHeavyThreshold = effectiveInterruptThreshold >= 0.075 || wardenForm >= 3;
+          const troughW = isHeavyThreshold ? 8.5 : 6.5;
+          const fillW = isHeavyThreshold ? 5.6 : 4.2;
+          const arcSegs = 16;
+
+          // Dark backing trough (0x0b0e14 @ 0.90) + high-contrast outer/inner rim (0x94a3b8, CR >= 4.5:1)
+          drawPolyArcFast(g, cx, cy, arcR, arcStart, arcEnd, arcSegs, troughW, 0x0b0e14, 0.9);
+          drawPolyArcFast(
+            g,
+            cx,
+            cy,
+            arcR + troughW * 0.5 + 0.8,
+            arcStart,
+            arcEnd,
+            arcSegs,
+            1.6,
+            0x94a3b8,
+            0.88,
+          );
+          drawPolyArcFast(
+            g,
+            cx,
+            cy,
+            arcR - troughW * 0.5 - 0.8,
+            arcStart,
+            arcEnd,
+            arcSegs,
+            1.2,
+            0x94a3b8,
+            0.76,
+          );
+
+          // Real-time progress fill (0xfde047 Flash-ON / 0xd99226 steady: WCAG >= 4.5:1 & strictly monotonic 0%<=5%<=...<=100%)
+          if (interruptRatio > 0.005) {
+            const fillColor = flashVisible ? 0xfde047 : 0xd99226;
+            const fillAlpha = flashVisible ? 0.88 + 0.1 * teleFlashIntensity : 0.86;
+            const fillSegs = Math.max(2, Math.round(arcSegs * interruptRatio));
+            drawPolyArcFast(
+              g,
+              cx,
+              cy,
+              arcR,
+              arcStart,
+              arcStart + arcSpan * interruptRatio,
+              fillSegs,
+              fillW,
+              fillColor,
+              fillAlpha,
+            );
           }
         }
       }
@@ -11792,21 +12189,28 @@ export class AshtideScene extends Phaser.Scene {
         activeBoss !== null && this.isShieldTetherVisuallyActive(activeBoss)
           ? Math.max(0, Math.trunc(activeBoss.activeTetherCount ?? 0))
           : 0;
+      const interruptStaggered =
+        activeBoss !== null && (activeBoss.chargeInterruptStaggerTicks ?? 0) > 0;
       if (
         hpCeil !== this.lastBossBarHpCeil ||
         maxHpCeil !== this.lastBossBarMaxHpCeil ||
         shieldCeil !== this.lastBossBarShieldCeil ||
-        tetherCount !== this.lastBossBarTetherCount
+        tetherCount !== this.lastBossBarTetherCount ||
+        interruptStaggered !== this.lastBossBarInterruptStagger
       ) {
         this.lastBossBarHpCeil = hpCeil;
         this.lastBossBarMaxHpCeil = maxHpCeil;
         this.lastBossBarShieldCeil = shieldCeil;
         this.lastBossBarTetherCount = tetherCount;
+        this.lastBossBarInterruptStagger = interruptStaggered;
         const baseText =
           shieldCeil > 0
             ? `${hpCeil} / ${maxHpCeil}  [盾 ${shieldCeil}]`
             : `${hpCeil} / ${maxHpCeil}`;
-        const hpText = tetherCount > 0 ? `${baseText}  [织盾×${tetherCount}]` : baseText;
+        let hpText = tetherCount > 0 ? `${baseText}  [织盾×${tetherCount}]` : baseText;
+        if (interruptStaggered) {
+          hpText = `${hpText}  [破招僵直]`;
+        }
         this.setTextIfChanged(this.bossBarHpLabel, hpText);
       }
       this.bossBarNameLabel.setAlpha(a).setVisible(true);

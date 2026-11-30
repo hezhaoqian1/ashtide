@@ -26,6 +26,9 @@ import {
   type BossSnapshot,
 } from '../src/render/index';
 import {
+  BREACHFANG_BUNDLE,
+  TIDEBRINGER_VISUAL_BUNDLES,
+  VEILCASTER_BUNDLE,
   createBossAbilityTelegraphScratch,
   getTidebringerFormProfile,
   getTidebringerVisualBundle,
@@ -357,6 +360,8 @@ interface SceneAccess {
   };
   soundEngine: {
     playSpitterAcidSpit: () => void;
+    playBossAbility: (abilityKind: string, phase: string) => boolean;
+    consumeSimEvents: (events: readonly SimEvent[]) => void;
   };
   cameraShake: {
     addImpulse: (...args: unknown[]) => number;
@@ -365,6 +370,9 @@ interface SceneAccess {
   tetheredEscortDrawXScratch: number[];
   tetheredEscortDrawYScratch: number[];
   lastBossBarTetherCount: number;
+  lastBossBarInterruptStagger: boolean;
+  particles: Array<{ active: boolean; kind: string; color: number; alpha: number; x: number; y: number; vx: number; vy: number; size: number }>;
+  impactRings: Array<{ active: boolean; color: number }>;
   pendingFrameShakeMag: number;
   idStringCache: Map<number, string>;
   hpTrailMap: Map<number, unknown>;
@@ -543,6 +551,42 @@ function makeIronspineAsher(overrides: Partial<Asher> = {}): Asher {
     hitFlashMs: 0,
     tidebringerId: 'tidebringer-ironspine',
     escortAuraRadius: 140,
+    ...overrides,
+  };
+}
+
+function makeBreachfangAsher(overrides: Partial<Asher> = {}): Asher {
+  return {
+    id: 1501,
+    kind: 'tidebringer-breachfang',
+    name: '蚀壁冲潮者',
+    archetype: 'warden',
+    x: 270,
+    y: 260,
+    vx: 0,
+    vy: 38,
+    speed: 38,
+    radius: 42,
+    hp: 600,
+    maxHp: 600,
+    shield: 108,
+    maxShield: 108,
+    armor: 14,
+    hardness: 0.82,
+    contactDamage: 38,
+    reward: 130,
+    isBoss: true,
+    entranceComplete: true,
+    formIndex: 1,
+    hitFlashMs: 0,
+    tidebringerId: 'tidebringer-breachfang',
+    telegraphKind: null,
+    telegraphTicksLeft: 0,
+    telegraphTotalTicks: 0,
+    telegraphDamageTaken: 0,
+    chargeInterruptThresholdRatio: 0.06,
+    chargeInterruptStaggerTicks: 0,
+    chargeInterruptPushbackPx: 95,
     ...overrides,
   };
 }
@@ -2016,6 +2060,574 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(sOrder.tetheredEscortDrawXScratch.length).toBe(0);
       expect(sOrder.tetheredEscortDrawYScratch.length).toBe(0);
       expect(sOrder.lastBossBarTetherCount).toBe(-1);
+    });
+  });
+
+  describe('6. Commit #11: Breachfang #3 Visuals, Charge-Interrupt Progress Arc & R24-4 / R24-5 Fixes', () => {
+    const BG_1B_HEX = 0x1b1f27;
+    const FLASH_LEVELS = [0, 0.05, 0.1, 0.25, 0.5, 1.0] as const;
+
+    function lerpRgbHex(fromHex: number, toHex: number, t: number): number {
+      const u = Math.max(0, Math.min(1, t));
+      const r = Math.round(((fromHex >>> 16) & 0xff) + (((toHex >>> 16) & 0xff) - ((fromHex >>> 16) & 0xff)) * u);
+      const g = Math.round(((fromHex >>> 8) & 0xff) + (((toHex >>> 8) & 0xff) - ((fromHex >>> 8) & 0xff)) * u);
+      const b = Math.round((fromHex & 0xff) + ((toHex & 0xff) - (fromHex & 0xff)) * u);
+      return ((r << 16) | (g << 8) | b) >>> 0;
+    }
+
+    function makeFlashA11y(fi: number): AccessibilitySettings {
+      return {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled: fi > 0,
+        flashIntensity: fi,
+      };
+    }
+
+    it('1. returns dedicated frozen BREACHFANG_BUNDLE (preserving TIER3_BUNDLE for omitted ID), WCAG >= 3.0:1 & monotonic across forms/warning/death, and BossPresentation parity', () => {
+      // Locked contract: omitted tidebringerId on Tide 15 MUST still return TIER3_BUNDLE (abyssal_broodlord)
+      const tier3 = getTidebringerVisualBundle(15);
+      expect(tier3.silhouette).toBe('abyssal_broodlord');
+      expect(tier3.defaultNotches).toEqual([0.65, 0.3]);
+      expect(resolveTidebringerTier(15, 'tidebringer-breachfang')).toBe(3);
+
+      // Dedicated BREACHFANG_BUNDLE for canonical ID (case-insensitive, zero-GC frozen reference)
+      const breach = getTidebringerVisualBundle(15, 'tidebringer-breachfang');
+      const breachUpper = getTidebringerVisualBundle(5, 'TIDEBRINGER-BREACHFANG');
+      expect(breach).toBe(BREACHFANG_BUNDLE);
+      expect(breach).not.toBe(tier3);
+      expect(breachUpper).toBe(breach);
+      expect(Object.isFrozen(breach)).toBe(true);
+      expect(Object.isFrozen(breach.warning)).toBe(true);
+      expect(Object.isFrozen(breach.death)).toBe(true);
+      expect(Object.isFrozen(breach.formsFlash)).toBe(true);
+      expect(Object.isFrozen(breach.formsSteady)).toBe(true);
+      expect(Object.isFrozen(breach.defaultNotches)).toBe(true);
+
+      expect(breach.tier).toBe(3);
+      expect(breach.idPattern).toBe('tidebringer-breachfang');
+      expect(breach.silhouette).toBe('breachfang_ram');
+      expect(breach.defaultDisplayName).toBe('执潮者 · 蚀壁');
+      expect(breach.warning.defaultBannerTitle).toBe('执潮者 · 蚀壁');
+      expect(breach.warning.defaultBannerSubtitle).toBe('熔牙高频冲锋 · 趁蓄力前摇红线集火打断');
+      expect(breach.visualRadiusMultiplier).toBe(1.12);
+      expect(breach.defaultNotches).toEqual([0.65, 0.3]);
+
+      // Tier 3 warning/hitstop/ashfall/5-stage death pool counts (46 scrap / 18 smoke)
+      expect(breach.warning.warningLeadTicks).toBe(tier3.warning.warningLeadTicks);
+      expect(breach.warning.pulseHz).toBe(tier3.warning.pulseHz);
+      expect(breach.warning.pulseHz).toBeLessThan(2.0);
+      expect(breach.warning.doubleCorridorRails).toBe(true);
+      expect(breach.death.killHitstopMs).toBe(tier3.death.killHitstopMs);
+      expect(breach.death.totalDurationMs).toBe(tier3.death.totalDurationMs);
+      expect(breach.death.detonationTimestampsMs.length).toBe(5);
+      expect(breach.death.detonationStageKinds.length).toBe(5);
+      expect(breach.death.scrapCount).toBe(46);
+      expect(breach.death.smokeCount).toBe(18);
+      expect(breach.death.ashfallCurtainDurationMs).toBe(tier3.death.ashfallCurtainDurationMs);
+      expect(breach.death.maxCoreGlowAlpha).toBeLessThanOrEqual(BOSS_DEATH_MAX_CORE_GLOW_ALPHA);
+      expect(breach.death.maxShakePx).toBeLessThanOrEqual(BOSS_DEATH_MAX_SHAKE_PX);
+      expect(breach.death.primaryCoreColorFlash).not.toBe(tier3.death.primaryCoreColorFlash);
+      expect(breach.death.secondaryShockColorFlash).not.toBe(tier3.death.secondaryShockColorFlash);
+
+      // Exact §4.3 phase banners & molten siege-ram Flash palettes
+      expect(breach.formsFlash[1].phaseBanner).toBe('Ⅰ 锋牙突进');
+      expect(breach.formsFlash[1].barFill).toBe(0xf97316);
+      expect(breach.formsFlash[1].barTrim).toBe(0xfb923c);
+      expect(breach.formsFlash[1].hullFill).toBe(0x3a2018);
+      expect(breach.formsFlash[1].hullRim).toBe(0xfb923c);
+      expect(breach.formsFlash[1].coreColor).toBe(0xfed7aa);
+
+      expect(breach.formsFlash[2].phaseBanner).toBe('Ⅱ 炽喉裂锋');
+      expect(breach.formsFlash[2].barFill).toBe(0xf59e0b);
+      expect(breach.formsFlash[2].barTrim).toBe(0xfde047);
+      expect(breach.formsFlash[2].hullFill).toBe(0x451a14);
+      expect(breach.formsFlash[2].hullRim).toBe(0xfbbf24);
+      expect(breach.formsFlash[2].coreColor).toBe(0xffedd5);
+
+      expect(breach.formsFlash[3].phaseBanner).toBe('Ⅲ 终段碾壁');
+      expect(breach.formsFlash[3].barFill).toBe(0xef4444);
+      expect(breach.formsFlash[3].barTrim).toBe(0xfde047);
+      expect(breach.formsFlash[3].hullFill).toBe(0x4c1414);
+      expect(breach.formsFlash[3].hullRim).toBe(0xfde047);
+      expect(breach.formsFlash[3].coreColor).toBe(0xfef08a);
+
+      // WCAG >= 3.0:1 vs #25282f / #1b1f27 / #0b0e14 AND strict 0% <= 5% <= 10% <= 25% <= 50% <= 100% monotonicity across warning, forms, and death
+      const checkMonotonicPair = (label: string, steadyColor: number, flashColor: number) => {
+        let prevLum = -1;
+        for (const fi of FLASH_LEVELS) {
+          const c = lerpRgbHex(steadyColor, flashColor, fi);
+          expect(wcagContrastRatio(c, BOSS_ASPHALT_HEX), `${label} fi=${fi} vs asphalt`).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(c, BG_1B_HEX), `${label} fi=${fi} vs #1b1f27`).toBeGreaterThanOrEqual(3.0);
+          expect(wcagContrastRatio(c, BOSS_BAR_TROUGH_HEX), `${label} fi=${fi} vs trough`).toBeGreaterThanOrEqual(3.0);
+          const lum = relativeLuminance(c);
+          expect(lum, `${label} lum monotonic at fi=${fi}`).toBeGreaterThanOrEqual(prevLum - 1e-12);
+          prevLum = lum;
+        }
+      };
+
+      checkMonotonicPair('warning.edge', breach.warning.edgeSteadyColor, breach.warning.edgeFlashColor);
+      checkMonotonicPair('warning.corridor', breach.warning.corridorSteadyColor, breach.warning.corridorFlashColor);
+      checkMonotonicPair('death.primaryCore', breach.death.primaryCoreColorSteady, breach.death.primaryCoreColorFlash);
+      checkMonotonicPair('death.secondaryShock', breach.death.secondaryShockColorSteady, breach.death.secondaryShockColorFlash);
+
+      const forms: readonly BossFormIndex[] = [1, 2, 3];
+      for (const f of forms) {
+        const flash = getBossFormVisualProfile(f, true, 'tidebringer-breachfang');
+        const steady = getBossFormVisualProfile(f, false, 'tidebringer-breachfang');
+        expect(flash).toBe(breach.formsFlash[f]);
+        expect(steady).toBe(breach.formsSteady[f]);
+        expect(relativeLuminance(steady.hullFill)).toBeLessThanOrEqual(relativeLuminance(flash.hullFill) + 1e-12);
+        for (const key of ['barFill', 'barTrim', 'hullRim', 'coreColor', 'shieldColor', 'flashBurstColor'] as const) {
+          checkMonotonicPair(`form${f}.${key}`, steady[key], flash[key]);
+        }
+      }
+
+      // Override profile cache must NOT collide between TIER3_BUNDLE & BREACHFANG_BUNDLE
+      const tier3Custom = getTidebringerFormProfile(tier3, 2, true, '自定义阶段');
+      const breachCustom = getTidebringerFormProfile(breach, 2, true, '自定义阶段');
+      expect(breachCustom).not.toBe(tier3Custom);
+      expect(breachCustom.barFill).toBe(breach.formsFlash[2].barFill);
+
+      // BossPresentation identity, subtitle, onPhaseChange, and resetForNewTide parity
+      expect(formatBossDisplayName('蚀壁冲潮者', 'tidebringer-breachfang')).toBe('执潮者 · 蚀壁');
+      expect(formatBossDisplayName(undefined, 'tidebringer-breachfang')).toBe('执潮者 · 蚀壁');
+      expect(formatBossWarningSubtitle('蚀壁冲潮者', 'tidebringer-breachfang')).toBe(
+        '熔牙高频冲锋 · 趁蓄力前摇红线集火打断',
+      );
+      expect(formatBossWarningSubtitle('蚀壁冲潮者')).toBe('熔牙高频冲锋 · 趁蓄力前摇红线集火打断');
+
+      const ctrl = new BossPresentationController();
+      const b2 = ctrl.onPhaseChange(1, 2, DEFAULT_ACCESSIBILITY, 'tidebringer-breachfang');
+      expect(b2.formLabel).toBe('Ⅱ 炽喉裂锋');
+      expect(b2.phaseCalloutText).toBe('形态二 · 炽喉裂锋');
+      expect(b2.shatteredNotchRatio).toBe(0.65);
+      expect(b2.profile).toBe(breach.formsFlash[2]);
+
+      const b3 = ctrl.onPhaseChange(2, 3, DEFAULT_ACCESSIBILITY, 'tidebringer-breachfang');
+      expect(b3.formLabel).toBe('Ⅲ 终段碾壁');
+      expect(b3.phaseCalloutText).toBe('形态三 · 终段碾壁');
+      expect(b3.shatteredNotchRatio).toBe(0.3);
+      expect(b3.profile).toBe(breach.formsFlash[3]);
+
+      const warnState = ctrl.update(
+        makePresInput({
+          tide: 15,
+          tideTick: 80,
+          visualTimeMs: 400,
+          pendingSpawns: [
+            {
+              spawnAtTick: 180,
+              laneX: 270,
+              spec: { isBoss: true, name: '蚀壁冲潮者', tidebringerId: 'tidebringer-breachfang' },
+            },
+          ],
+        }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(warnState.warning.bannerTitle).toBe('执潮者 · 蚀壁');
+      expect(warnState.warning.bannerSubtitle).toBe('熔牙高频冲锋 · 趁蓄力前摇红线集火打断');
+
+      const resetState = ctrl.update(
+        makePresInput({ tide: 16, tideTick: 0, visualTimeMs: 416 }),
+        BOSS_FIXED_DT_MS,
+      );
+      expect(resetState.warning.bannerTitle).toBe('执潮者');
+      expect(resetState.bar.displayName).toBe('执潮者');
+    });
+
+    it('2. [R24-4] BossDeathFxController secondary shock rings across ALL tiers T1-T4 + VEILCASTER + BREACHFANG are strictly monotonic (0%<=5%<=10%<=25%<=50%<=100%) & WCAG >= 3.0:1 at dt=0, 16, 150ms', () => {
+      const breachBundle = getTidebringerVisualBundle(15, 'tidebringer-breachfang');
+      const cases = [
+        { label: 'T1-default', profile: undefined },
+        { label: 'T1-ironspine', profile: TIDEBRINGER_VISUAL_BUNDLES[1].death },
+        { label: 'T2-slagcore', profile: TIDEBRINGER_VISUAL_BUNDLES[2].death },
+        { label: 'T2-veilcaster', profile: VEILCASTER_BUNDLE.death },
+        { label: 'T3-abyssal', profile: TIDEBRINGER_VISUAL_BUNDLES[3].death },
+        { label: 'T3-breachfang', profile: breachBundle.death },
+        { label: 'T4-sovereign', profile: TIDEBRINGER_VISUAL_BUNDLES[4].death },
+      ] as const;
+
+      for (const c of cases) {
+        for (const dtSample of [0, 16, 150] as const) {
+          const ringsByLevel: Array<Array<{ stageIndex: number; lum: number; cr: number; elapsedMs: number }>> = [];
+          for (const fi of FLASH_LEVELS) {
+            const a11y = makeFlashA11y(fi);
+            const fx = new BossDeathFxController();
+            fx.triggerBossDeath(270, 380, 44, ROAD_BOUNDS, 202615, a11y, c.profile);
+            const fb = fx.update(dtSample, a11y);
+            if (fi === 0 && dtSample <= 16) {
+              const cueCr = blendedContrastRatio(
+                fb.nonFlashCueColor,
+                Math.min(0.62, fb.nonFlashCueAlpha * (0.62 / 0.72)),
+                BOSS_ASPHALT_HEX,
+              );
+              expect(cueCr, `${c.label} dt=${dtSample} 0% cue CR`).toBeGreaterThanOrEqual(3.0);
+            }
+            const activeRings = fx.getActiveRingsView();
+            expect(activeRings.length, `${c.label} dt=${dtSample} fi=${fi} active rings`).toBeGreaterThan(0);
+            ringsByLevel.push(
+              activeRings.map((ring) => ({
+                stageIndex: ring.stageIndex,
+                lum: relativeLuminance(blendOverBg(ring.color, ring.alpha, BOSS_ASPHALT_HEX)),
+                cr: blendedContrastRatio(ring.color, ring.alpha, BOSS_ASPHALT_HEX),
+                elapsedMs: ring.elapsedMs,
+              })),
+            );
+          }
+
+          const ringCount = ringsByLevel[0]!.length;
+          for (let rIdx = 0; rIdx < ringCount; rIdx += 1) {
+            let prevLum = -1;
+            for (let lvl = 0; lvl < FLASH_LEVELS.length; lvl += 1) {
+              const sample = ringsByLevel[lvl]![rIdx]!;
+              const fi = FLASH_LEVELS[lvl]!;
+              if (sample.elapsedMs <= 16) {
+                expect(
+                  sample.cr,
+                  `${c.label} dt=${dtSample} stage=${sample.stageIndex} fi=${fi} WCAG CR`,
+                ).toBeGreaterThanOrEqual(3.0);
+              }
+              expect(
+                sample.lum,
+                `${c.label} dt=${dtSample} stage=${sample.stageIndex} lum monotonic at fi=${fi}`,
+              ).toBeGreaterThanOrEqual(prevLum - 1e-6);
+              prevLum = sample.lum;
+            }
+          }
+        }
+      }
+    });
+
+    it('3. [R24-5] Boss turret_hit (melee & barrage) sparks satisfy 0%<=5%<=10%<=25%<=50%<=100% min/max luminance monotonicity, WCAG >= 3.0:1, and Flash-OFF 0xf87171 remap', () => {
+      for (const hitKind of ['melee', 'barrage'] as const) {
+        const sampleSparks = (
+          spawnA11y: AccessibilitySettings,
+          renderA11y: AccessibilitySettings = spawnA11y,
+          isolateSparksOnly = true,
+        ) => {
+          const fresh = attachSceneMocks(new AshtideScene(), true);
+          fresh.accessibility = spawnA11y;
+          const attacker = makeBreachfangAsher({
+            id: 6100,
+            y: hitKind === 'melee' ? fresh.sim.world.defenseLineY : 380,
+          });
+          fresh.sim.ashers = [attacker];
+          fresh.consumeSimEvents([
+            {
+              type: 'turret_hit',
+              tick: 800,
+              targetId: attacker.id,
+              damage: hitKind === 'melee' ? 38 : 6,
+              remainingHp: 62,
+              sourceX: 270,
+              sourceY: attacker.y,
+              attackKind: hitKind,
+            },
+          ]);
+          if (isolateSparksOnly) {
+            for (const ring of fresh.impactRings) {
+              ring.active = false;
+            }
+          }
+          fresh.accessibility = renderA11y;
+          fresh.fxGfx.clear();
+          fresh.renderWorld(1);
+          const tris = fresh.fxGfx.ops.filter(
+            (o) =>
+              o.op === 'tri' &&
+              o.y !== undefined &&
+              Math.abs(o.y - fresh.sim.world.defenseLineY) <= 40,
+          );
+          const expectedMin = isolateSparksOnly ? (hitKind === 'melee' ? 20 : 24) : hitKind === 'melee' ? 48 : 108;
+          expect(tris.length, `${hitKind} (sparksOnly=${isolateSparksOnly}) tri count`).toBe(expectedMin);
+          let minCr = Number.POSITIVE_INFINITY;
+          let minLum = Number.POSITIVE_INFINITY;
+          let maxLum = 0;
+          for (const op of tris) {
+            const cr = blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX);
+            if (cr < minCr) minCr = cr;
+            const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+            if (lum < minLum) minLum = lum;
+            if (lum > maxLum) maxLum = lum;
+          }
+          return { minCr, minLum, maxLum };
+        };
+
+        for (const sparksOnly of [true, false] as const) {
+          let prevMin = -1;
+          let prevMax = -1;
+          for (const fi of FLASH_LEVELS) {
+            const res = sampleSparks(makeFlashA11y(fi), makeFlashA11y(fi), sparksOnly);
+            expect(res.minCr, `${hitKind} sparksOnly=${sparksOnly} fi=${fi} CR`).toBeGreaterThanOrEqual(3.0);
+            expect(
+              res.minLum,
+              `${hitKind} sparksOnly=${sparksOnly} minLum monotonic at fi=${fi}`,
+            ).toBeGreaterThanOrEqual(prevMin - 1e-6);
+            expect(
+              res.maxLum,
+              `${hitKind} sparksOnly=${sparksOnly} maxLum monotonic at fi=${fi}`,
+            ).toBeGreaterThanOrEqual(prevMax - 1e-6);
+            prevMin = res.minLum;
+            prevMax = res.maxLum;
+          }
+        }
+
+        // Mid-flight toggles: 0% -> 5%, 0% -> 50%, 100% -> 0%
+        const s0 = sampleSparks(makeFlashA11y(0), makeFlashA11y(0), true);
+        const s100 = sampleSparks(makeFlashA11y(1), makeFlashA11y(1), true);
+        const sOffTo05 = sampleSparks(makeFlashA11y(0), makeFlashA11y(0.05), true);
+        const sOnToOff = sampleSparks(makeFlashA11y(1), makeFlashA11y(0), true);
+        expect(sOffTo05.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOnToOff.minCr).toBeGreaterThanOrEqual(3.0);
+        expect(sOffTo05.minLum).toBeGreaterThanOrEqual(s0.minLum - 1e-6);
+        expect(sOnToOff.maxLum).toBeLessThanOrEqual(s100.maxLum + 1e-6);
+      }
+
+      // Direct renderParticles Flash-OFF remap + full 0%..100% WCAG & monotonicity check for legacy 0xf87171 spark particles
+      const sRemap = attachSceneMocks(new AshtideScene(), true);
+      let prevLegacyLum = -1;
+      for (const fi of FLASH_LEVELS) {
+        for (const p of sRemap.particles) {
+          p.active = false;
+        }
+        const slot = sRemap.particles[0]!;
+        slot.active = true;
+        slot.kind = 'spark';
+        slot.color = 0xf87171;
+        slot.alpha = 1;
+        slot.x = 270;
+        slot.y = 400;
+        slot.vx = 0;
+        slot.vy = -120;
+        slot.size = 4;
+        sRemap.accessibility = makeFlashA11y(fi);
+        sRemap.fxGfx.clear();
+        sRemap.renderWorld(1);
+        const remappedTris = sRemap.fxGfx.ops.filter(
+          (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 400) <= 30,
+        );
+        expect(remappedTris.length, `0xf87171 spark tris at fi=${fi}`).toBeGreaterThanOrEqual(2);
+        if (fi === 0) {
+          expect(remappedTris.every((o) => o.color === 0xd98632)).toBe(true);
+          expect(remappedTris.some((o) => o.color === 0xf87171)).toBe(false);
+        } else {
+          expect(remappedTris.every((o) => o.color === 0xf87171)).toBe(true);
+        }
+        const op = remappedTris[0]!;
+        expect(
+          blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX),
+          `0xf87171 spark WCAG at fi=${fi}`,
+        ).toBeGreaterThanOrEqual(3.0);
+        const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+        expect(lum, `0xf87171 spark lum monotonic at fi=${fi}`).toBeGreaterThanOrEqual(
+          prevLegacyLum - 1e-6,
+        );
+        prevLegacyLum = lum;
+      }
+    });
+
+    it('4. renders Breachfang 3-form silhouette (zero white brackets, zero WebGL strokePath), monotonic semicircular charge-interrupt arc (0%->50%->90%), stagger halo + [破招僵直] HUD, and wires charge_interrupt SFX', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+
+      // 4A. Forms 1/2/3 bespoke Breachfang hulls, zero white elite brackets (0xe6e8ec), zero generic chevron (0xf59e0b), zero WebGL strokePath/strokeRect
+      const expectedFills = [0x3a2018, 0x451a14, 0x4c1414] as const;
+      for (let f = 1; f <= 3; f += 1) {
+        const bf = makeBreachfangAsher({
+          formIndex: f,
+          telegraphKind: f !== 2 ? 'lunge_surge' : 'heat_flare',
+          telegraphTicksLeft: 24,
+          telegraphTotalTicks: 50,
+          telegraphDamageTaken: f !== 2 ? 18 : 0,
+          chargeInterruptThresholdRatio: f === 3 ? 0.08 : f === 1 ? 0.06 : 0,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bf, 270, 260, 1, 'elite');
+        expect(s.worldGfx.ops.some((o) => o.color === expectedFills[f - 1]), `Form ${f} hullFill`).toBe(true);
+        expect(s.worldGfx.ops.some((o) => o.color === 0xe6e8ec), `Form ${f} no white elite brackets`).toBe(false);
+        expect(s.worldGfx.ops.some((o) => o.color === 0xf59e0b), `Form ${f} no generic amber chevron`).toBe(false);
+        expect(s.worldGfx.strokePathCount, `Form ${f} zero WebGL strokePath`).toBe(0);
+        expect(s.worldGfx.strokeRectCount, `Form ${f} zero WebGL strokeRect`).toBe(0);
+      }
+
+      // Also verify Breachfang identified via tidebringerId skips generic brackets
+      const bfById = makeBreachfangAsher({
+        kind: 'custom-breach-boss',
+        tidebringerId: 'tidebringer-breachfang',
+        formIndex: 1,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bfById, 270, 260, 1, 'elite');
+      expect(s.worldGfx.ops.some((o) => o.color === 0xe6e8ec)).toBe(false);
+
+      // 4B. Semicircular charge-interrupt progress arc grows monotonically 0% -> 50% -> 90% telegraphDamageTaken
+      const sampleInterruptArc = (damagePct: number, formIndex: 1 | 3, a11y: AccessibilitySettings) => {
+        s.accessibility = a11y;
+        const thresholdRatio = formIndex === 3 ? 0.08 : 0.06;
+        const maxHp = 600;
+        const thresholdHp = maxHp * thresholdRatio;
+        const bf = makeBreachfangAsher({
+          formIndex,
+          maxHp,
+          hp: maxHp,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 25,
+          telegraphTotalTicks: 51,
+          telegraphDamageTaken: thresholdHp * damagePct,
+          chargeInterruptThresholdRatio: thresholdRatio,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bf, 270, 260, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const troughTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14);
+        const rimTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x94a3b8);
+        const fillColor = a11y.flashEnabled && a11y.flashIntensity > 0 ? 0xfde047 : 0xd99226;
+        // Isolate arc fill triangles sitting along the prow arc radius (dist from (270, 260) >= r + 10)
+        const r = 44;
+        const fillTris = s.worldGfx.ops.filter((o) => {
+          if (o.op !== 'tri' || o.color !== fillColor || o.x === undefined || o.y === undefined) {
+            return false;
+          }
+          const d = Math.hypot(o.x - 270, o.y - 260);
+          return d >= r + 11 && o.y > 260;
+        });
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const t of troughTris) {
+          minY = Math.min(minY, t.y!, t.y1!, t.y2!);
+          maxY = Math.max(maxY, t.y!, t.y1!, t.y2!);
+        }
+        return { troughTris, rimTris, fillTris, troughSpanY: maxY - minY };
+      };
+
+      const arc0 = sampleInterruptArc(0, 1, DEFAULT_ACCESSIBILITY);
+      const arc50 = sampleInterruptArc(0.5, 1, DEFAULT_ACCESSIBILITY);
+      const arc90 = sampleInterruptArc(0.9, 1, DEFAULT_ACCESSIBILITY);
+      const arc90Form3 = sampleInterruptArc(0.9, 3, DEFAULT_ACCESSIBILITY);
+
+      expect(arc0.troughTris.length).toBeGreaterThanOrEqual(16);
+      expect(arc0.rimTris.length).toBeGreaterThanOrEqual(16);
+      expect(arc0.fillTris.length).toBe(0);
+      expect(arc50.fillTris.length).toBeGreaterThan(0);
+      expect(arc90.fillTris.length).toBeGreaterThan(arc50.fillTris.length);
+      // Form 3 (8% threshold) arc trough is thicker than Form 1 (6% threshold)
+      expect(arc90Form3.troughSpanY).toBeGreaterThan(arc90.troughSpanY);
+
+      // Interrupt progress arc fill WCAG >= 3.0:1 & monotonic 0% <= 5% <= 10% <= 25% <= 50% <= 100%
+      let prevArcLum = -1;
+      for (const fi of FLASH_LEVELS) {
+        const res = sampleInterruptArc(0.75, 1, makeFlashA11y(fi));
+        expect(res.fillTris.length).toBeGreaterThan(0);
+        const op = res.fillTris[0]!;
+        expect(blendedContrastRatio(op.color, op.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        const lum = relativeLuminance(blendOverBg(op.color, op.alpha, BOSS_ASPHALT_HEX));
+        expect(lum, `interrupt arc fill lum monotonic at fi=${fi}`).toBeGreaterThanOrEqual(prevArcLum - 1e-6);
+        prevArcLum = lum;
+      }
+
+      // 4C. Vulnerable interrupt stagger visual (chargeInterruptStaggerTicks > 0, shield=0 to isolate halo from shield arc):
+      // cyan-gold fracture halo + recoil skids, WCAG & monotonic, plus HUD [破招僵直] & teardown cleanup
+      let prevStaggerLum = -1;
+      for (const fi of FLASH_LEVELS) {
+        s.accessibility = makeFlashA11y(fi);
+        const staggered = makeBreachfangAsher({
+          formIndex: 1,
+          shield: 0,
+          maxShield: 108,
+          chargeInterruptStaggerTicks: 42,
+        });
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, staggered, 270, 260, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const cyanHex = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const goldHex = fi > 0 ? 0xfbbf24 : 0xd99226;
+        const skidHex = fi > 0 ? 0xcbd5e1 : 0x94a3b8;
+        const cyanOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === cyanHex);
+        const goldOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === goldHex);
+        const skidOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === skidHex);
+        expect(cyanOp, `stagger cyan halo at fi=${fi}`).toBeDefined();
+        expect(goldOp, `stagger gold fracture halo/spikes at fi=${fi}`).toBeDefined();
+        expect(skidOp, `stagger recoil skid marks at fi=${fi}`).toBeDefined();
+        expect(blendedContrastRatio(cyanOp!.color, cyanOp!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+        const lum = relativeLuminance(blendOverBg(cyanOp!.color, cyanOp!.alpha, BOSS_ASPHALT_HEX));
+        expect(lum, `stagger halo lum monotonic at fi=${fi}`).toBeGreaterThanOrEqual(prevStaggerLum - 1e-6);
+        prevStaggerLum = lum;
+      }
+
+      // Top Boss HP Bar readout appends [破招僵直] while staggered, clears when stagger ends, and resets on scene cleanup
+      s.accessibility = DEFAULT_ACCESSIBILITY;
+      const bossStaggerHud = makeBreachfangAsher({
+        id: 1505,
+        hp: 540,
+        maxHp: 600,
+        shield: 0,
+        maxShield: 108,
+        chargeInterruptStaggerTicks: 30,
+      });
+      s.sim.ashers = [bossStaggerHud];
+      s.bossPresentation.update(
+        { tide: 15, tideTick: 320, pendingSpawns: [], activeBoss: bossStaggerHud, visualTimeMs: 500 },
+        16,
+        DEFAULT_ACCESSIBILITY,
+      );
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).toBe('540 / 600  [破招僵直]');
+      expect(s.lastBossBarInterruptStagger).toBe(true);
+
+      bossStaggerHud.chargeInterruptStaggerTicks = 0;
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossBarHpLabel.text).toBe('540 / 600');
+      expect(s.lastBossBarInterruptStagger).toBe(false);
+
+      // Re-latch stagger and verify handleSceneCleanup resets lastBossBarInterruptStagger cleanly
+      bossStaggerHud.chargeInterruptStaggerTicks = 20;
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.lastBossBarInterruptStagger).toBe(true);
+      expect(typeof s.cleanupSceneLifecycle).toBe('function');
+      s.cleanupSceneLifecycle?.();
+      expect(s.lastBossBarInterruptStagger).toBe(false);
+
+      // 4D. boss_ability 'charge_interrupt' trigger calls soundEngine.playBossAbility('charge_interrupt', 'trigger') once
+      // AND dispatchAudioEvents filters out charge_interrupt:trigger while forwarding sibling events to soundEngine.consumeSimEvents
+      const sAudio = attachSceneMocks(new AshtideScene(), true);
+      const abilitySfxSpy = vi.spyOn(sAudio.soundEngine, 'playBossAbility');
+      const consumeAudioSpy = vi.spyOn(sAudio.soundEngine, 'consumeSimEvents');
+      const chargeInterruptEv: SimEvent = {
+        type: 'boss_ability',
+        tick: 850,
+        targetId: 1505,
+        kind: 'tidebringer-breachfang',
+        abilityKind: 'charge_interrupt',
+        phase: 'trigger',
+        x: 270,
+        y: 340,
+        value: 95,
+      };
+      const siblingEv: SimEvent = {
+        type: 'boss_ability',
+        tick: 850,
+        targetId: 1505,
+        kind: 'tidebringer-breachfang',
+        abilityKind: 'lunge_surge',
+        phase: 'telegraph',
+        x: 270,
+        y: 340,
+        value: 51,
+      };
+      sAudio.consumeSimEvents([chargeInterruptEv, siblingEv]);
+      expect(abilitySfxSpy).toHaveBeenCalledTimes(1);
+      expect(abilitySfxSpy).toHaveBeenCalledWith('charge_interrupt', 'trigger');
+      expect(consumeAudioSpy).toHaveBeenCalledTimes(1);
+      const forwardedEvents = consumeAudioSpy.mock.calls[0]![0];
+      expect(
+        forwardedEvents.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger',
+        ),
+      ).toBe(false);
+      expect(forwardedEvents).toContainEqual(siblingEv);
     });
   });
 });
