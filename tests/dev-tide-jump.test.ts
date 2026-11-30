@@ -1424,4 +1424,179 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
 
     scene.events.emit('shutdown');
   });
+
+  it('[R26-8 P2] prunes dead entity IDs from idStringCache during updateVisualEffects after silent Aegis/VentBarrier breach removals', () => {
+    const mockWin = createMockWindow('?tide=5', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      idStringCache: Map<number, string>;
+      getEntityIdKey: (id: number) => string;
+      updateVisualEffects: (rawDtMs: number, effDtMs: number) => void;
+    };
+
+    // Seed 5 cached entity IDs as if they were damaged earlier, then silently removed by Aegis/VentBarrier breach
+    for (let id = 5001; id <= 5005; id += 1) {
+      expect(internals.getEntityIdKey(id)).toBe(String(id));
+    }
+    expect(internals.idStringCache.size).toBeGreaterThanOrEqual(5);
+
+    // Clear live ashers (simulating silent breach compaction with 0 kill & 0 turret_hit events)
+    internals.sim.ashers.length = 0;
+    internals.updateVisualEffects(16.6, 16.6);
+
+    expect(internals.idStringCache.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
+
+  it('[R27-6 P2] clears asherById cache on upgrade/end-phase transitions and periodically prunes dead idStringCache entries even when idStringCache.size <= liveAsherCount', () => {
+    const mockWin = createMockWindow('?tide=5', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      asherById: Map<number, unknown>;
+      idStringCache: Map<number, string>;
+      getEntityIdKey: (id: number) => string;
+      findAsherById: (id: number) => unknown;
+      freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+      enterUpgradePhase: () => void;
+      updateVisualEffects: (rawDtMs: number, effDtMs: number) => void;
+    };
+
+    // Part A: Populate asherById via findAsherById(), then clear sim.ashers & transition to upgrade / victory
+    const baseAsher = internals.sim.ashers[0];
+    const syntheticAshers = Array.from({ length: 40 }, (_, i) => ({
+      ...(baseAsher ?? {
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        x: 200,
+        y: 200,
+        prevX: 200,
+        prevY: 200,
+        vx: 0,
+        vy: 30,
+        radius: 12,
+        hp: 40,
+        maxHp: 40,
+        armor: 0,
+        damage: 8,
+        reward: 5,
+        speed: 30,
+        kbResist: 0,
+        isBoss: false,
+        hitFlashMs: 0,
+      }),
+      id: 7000 + i,
+    }));
+    internals.sim.ashers = syntheticAshers as SimState['ashers'];
+    expect(internals.findAsherById(7000)).toBeDefined();
+    expect(internals.asherById.size).toBe(40);
+
+    internals.sim.ashers = [];
+    internals.enterUpgradePhase();
+    expect(internals.asherById.size).toBe(0);
+
+    // Re-populate & verify freezeEndPhaseVisuals('victory') also clears asherById
+    internals.sim.ashers = syntheticAshers as SimState['ashers'];
+    expect(internals.findAsherById(7000)).toBeDefined();
+    expect(internals.asherById.size).toBe(40);
+    internals.sim.ashers = [];
+    internals.freezeEndPhaseVisuals('victory');
+    expect(internals.asherById.size).toBe(0);
+
+    // Part B: Dense wave (80 living ashers) with 50 dead silently-breached IDs cached (50 <= 80!)
+    const denseLive = Array.from({ length: 80 }, (_, i) => ({
+      ...syntheticAshers[0]!,
+      id: 8000 + i,
+    }));
+    internals.sim.ashers = denseLive as SimState['ashers'];
+    internals.idStringCache.clear();
+    for (let i = 0; i < 50; i += 1) {
+      internals.getEntityIdKey(9000 + i); // dead breached IDs not in denseLive
+    }
+    expect(internals.idStringCache.size).toBe(50);
+
+    for (let f = 0; f < 35; f += 1) {
+      internals.updateVisualEffects(16.6, 16.6);
+    }
+    expect(internals.idStringCache.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
+
+  it('[QA-02:54 P2] clips main dashed sightline strictly inside [roadLeft, roadRight] and below TOP_ENGAGE_Y at steep lateral aim angles', () => {
+    const mockWin = createMockWindow('?tide=5&turret=tidereel', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      aimX: number;
+      aimY: number;
+      worldGfx: {
+        fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => unknown;
+      };
+      renderInterp: { snap: (sim: SimState) => void };
+      renderWorld: (alpha: number) => void;
+    };
+
+    const recorded: Array<{ x0: number; y0: number; x1: number; y1: number; x2: number; y2: number }> = [];
+    const origFillTriangle = internals.worldGfx.fillTriangle.bind(internals.worldGfx);
+    internals.worldGfx.fillTriangle = (x0, y0, x1, y1, x2, y2) => {
+      recorded.push({ x0, y0, x1, y1, x2, y2 });
+      return origFillTriangle(x0, y0, x1, y1, x2, y2);
+    };
+
+    const roadLeft = internals.sim.world.roadLeft;
+    const roadRight = internals.sim.world.roadRight;
+    const defenseLineY = internals.sim.world.defenseLineY;
+
+    for (const aim of [
+      { label: 'steep-left', x: roadLeft, y: 650 },
+      { label: 'steep-right', x: roadRight, y: 650 },
+    ]) {
+      recorded.length = 0;
+      internals.aimX = aim.x;
+      internals.aimY = aim.y;
+      internals.sim.turret.aimAngle = Math.atan2(
+        aim.y - internals.sim.turret.y,
+        aim.x - internals.sim.turret.x,
+      );
+      internals.renderInterp.snap(internals.sim);
+      internals.renderWorld(1);
+
+      expect(recorded.length).toBeGreaterThan(10);
+      // Every worldGfx triangle inside the combat lane vertical band [74, defenseLineY - 2]
+      // (sightline + aim preview) must stay strictly within [roadLeft, roadRight]
+      for (const t of recorded) {
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        if (maxY < defenseLineY - 2 && minY > 0) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            expect(
+              x,
+              `${aim.label} sightline/preview triangle vertex X=${x.toFixed(1)} leaked past roadLeft=${roadLeft}`,
+            ).toBeGreaterThanOrEqual(roadLeft - 1e-3);
+            expect(
+              x,
+              `${aim.label} sightline/preview triangle vertex X=${x.toFixed(1)} leaked past roadRight=${roadRight}`,
+            ).toBeLessThanOrEqual(roadRight + 1e-3);
+          }
+        }
+      }
+    }
+
+    scene.events.emit('shutdown');
+  });
 });

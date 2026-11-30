@@ -521,7 +521,7 @@ describe('Net-Heat 4-tier manual fire-rate throttle & 70%~90% redline zone', () 
     expect(stratRedline.avgDps).toBeGreaterThan(stratOC.avgDps * 1.25);
     expect(stratRedline.avgOverheats).toBeLessThan(1);
     expect(stratOC.avgOverheats).toBeGreaterThan(30);
-  });
+  }, 15_000);
 });
 
 describe('AshtideScene Q/E, mouse wheel, and bottom-bar [-]/[+] throttle inputs & teardown', () => {

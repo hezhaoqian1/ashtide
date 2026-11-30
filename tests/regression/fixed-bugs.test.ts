@@ -851,7 +851,7 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     }
   });
 
-  it('enforces tidereel hover pierce+1 target cap and applies knockback on hover and return', () => {
+  it('enforces tidereel hover pierce+1 target cap (shared outbound+hover budget) and applies knockback on hover and return', () => {
     const sim = createSimState(707, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel),
       enableUpgrades: false,
@@ -860,17 +860,20 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     const maxHitsPerPhase = sim.turret.spec.pierce + 1;
     expect(maxHitsPerPhase).toBe(4);
 
-    // Place 7 tight high-HP stationary ashers clustered around the hover apex (270, 420),
-    // plus 1 sentinel on the return arc at (270, 620) to verify return-phase knockback independently.
+    // Place 7 high-HP stationary ashers in the lateral hover ring around apex (270, 420):
+    // outside outbound sweep reach (bladeRadius 14.3 + r 8 = 22.3 < |dx| 26..29) yet inside
+    // hover reach (blastRadius 26 + r 8 = 34.0), respecting b4f9bd0's shared outbound+hover pierce cap.
+    // Place 1 sentinel on the flank return arc (242, 640, r=12 -> |dx|=28 > 26.3 outbound reach)
+    // to verify return-phase pierce reset and knockback independently.
     const setupEvents: SimEvent[] = [];
     const apexClusterPositions: ReadonlyArray<readonly [number, number]> = [
-      [270, 420],
-      [252, 412],
-      [288, 412],
-      [252, 428],
-      [288, 428],
-      [270, 402],
-      [270, 438],
+      [244, 420],
+      [296, 420],
+      [243, 408],
+      [297, 408],
+      [243, 432],
+      [297, 432],
+      [241, 420],
     ];
     const clusterAshers: Asher[] = [];
     for (let i = 0; i < apexClusterPositions.length; i += 1) {
@@ -890,16 +893,17 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
     }
     const returnSentinel = spawnAsherFromSpec(
       sim,
-      makeTargetSpec({ id: 'blade_return_sentinel', maxHp: 600, radius: 22 }),
-      270,
+      makeTargetSpec({ id: 'blade_return_sentinel', maxHp: 600, radius: 12 }),
+      242,
       setupEvents,
-      620,
+      640,
     );
 
     // Fire 1 returning blade aimed straight at the apex cluster.
     stepSim(sim, { aimX: 270, aimY: 420, holdFire: true, throttleTier: 1 });
     expect(sim.projectiles).toHaveLength(1);
 
+    const outboundHitIds = new Set<number>();
     const hoverHitIds = new Set<number>();
     const yBeforeHover = new Map<number, number>();
     const yAfterHover = new Map<number, number>();
@@ -937,7 +941,13 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
 
       const evs = stepSim(sim, { aimX: 270, aimY: 420, holdFire: false, throttleTier: 1 });
 
-      if (phaseBefore === 'hover') {
+      if (phaseBefore === 'outbound') {
+        for (const ev of evs) {
+          if (ev.type === 'hit') {
+            outboundHitIds.add(ev.targetId);
+          }
+        }
+      } else if (phaseBefore === 'hover') {
         for (const ev of evs) {
           if (ev.type === 'hit') {
             hoverHitIds.add(ev.targetId);
@@ -954,10 +964,12 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
 
     expect(enteredHover).toBe(true);
     expect(enteredReturn).toBe(true);
+    expect(outboundHitIds.size).toBe(0);
     // Confirm >= 5 targets (all 7) were genuinely inside hover radius when hover began so cap assertion is non-vacuous.
     expect(inRangeAtHoverStart).toBeGreaterThanOrEqual(5);
-    // Even with 7 targets inside hover radius, hover must cap at pierce + 1 (= 4) distinct targets.
+    // Even with 7 targets inside hover radius, shared outbound+hover must cap at pierce + 1 (= 4) distinct targets.
     expect(hoverHitIds.size).toBe(maxHitsPerPhase);
+    expect(outboundHitIds.size + hoverHitIds.size).toBe(maxHitsPerPhase);
 
     for (const hitId of hoverHitIds) {
       const yPrev = yBeforeHover.get(hitId);

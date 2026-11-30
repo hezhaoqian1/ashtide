@@ -231,6 +231,10 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
     phase1.shieldTether !== undefined
       ? Math.max(0, Math.trunc(sanitizeFinite(phase1.shieldTether.maxLinks, 0, 0, 16)))
       : 0;
+  const chargeInterruptThresholdRatio =
+    phase1.chargeInterrupt !== undefined
+      ? clamp(sanitizeFinite(phase1.chargeInterrupt.damageThresholdRatio, 0, 0, 0.35), 0, 0.35)
+      : 0;
 
   return {
     id: def.id,
@@ -254,6 +258,7 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
     escortDamageReduction,
     shieldTetherReduction,
     shieldTetherMaxLinks,
+    chargeInterruptThresholdRatio,
     attackCooldownSec: def.attackCooldownSec,
   };
 }
@@ -789,15 +794,36 @@ export function spawnAsherFromSpec(
 
     const def = TIDEBRINGER_BY_ID[spec.tidebringerId];
     const phase1 = def?.phases[0];
+    const openingLead = def?.id === 'tidebringer-breachfang' ? 0.35 : 1;
     asher.pressureCooldownTicks =
       phase1?.pressure?.kind === 'heat_flare' ||
       phase1?.pressure?.kind === 'lunge_surge' ||
       phase1?.pressure?.kind === 'ranged_barrage'
-        ? Math.max(1, Math.round(phase1.pressure.intervalSec * TICK_RATE))
+        ? Math.max(1, Math.round(phase1.pressure.intervalSec * openingLead * TICK_RATE))
         : 0;
     asher.telegraphKind = null;
     asher.telegraphTicksLeft = 0;
     asher.telegraphTotalTicks = 0;
+    asher.telegraphDamageTaken = 0;
+    const rawInterruptRatio =
+      spec.chargeInterruptThresholdRatio ??
+      phase1?.chargeInterrupt?.damageThresholdRatio ??
+      0;
+    asher.chargeInterruptThresholdRatio = clamp(
+      sanitizeFinite(rawInterruptRatio, 0, 0, 0.35),
+      0,
+      0.35,
+    );
+    asher.chargeInterruptStaggerTicks = 0;
+    asher.chargeInterruptPushbackPx =
+      phase1?.chargeInterrupt !== undefined
+        ? Number(
+            (
+              sanitizeFinite(phase1.chargeInterrupt.pushbackRoadUnits, 0, 0, 300) *
+              ROAD_TO_WORLD_SCALE
+            ).toFixed(4),
+          )
+        : 0;
     asher.surgeTicksLeft = 0;
     asher.summonCooldownTicks =
       phase1?.summon && phase1.summon.periodicCount > 0
@@ -826,6 +852,16 @@ export function spawnAsherFromSpec(
         sanitizeFinite(spec.escortDamageReduction, 0, 0, 0.75),
         0,
         0.75,
+      );
+    }
+    if (
+      spec.chargeInterruptThresholdRatio !== undefined &&
+      spec.chargeInterruptThresholdRatio > 0
+    ) {
+      asher.chargeInterruptThresholdRatio = clamp(
+        sanitizeFinite(spec.chargeInterruptThresholdRatio, 0, 0, 0.35),
+        0,
+        0.35,
       );
     }
     if (

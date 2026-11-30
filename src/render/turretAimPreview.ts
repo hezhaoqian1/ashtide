@@ -1,4 +1,5 @@
 import type { TurretDelivery } from '../data/types.ts';
+import { MAX_AIM_ANGLE, MIN_AIM_ANGLE } from '../sim/constants.ts';
 import { clamp, clamp01 } from './config';
 import type { GraphicsLike } from './turretVisuals';
 
@@ -15,6 +16,8 @@ export interface TurretAimPreviewInput {
   readonly roadLeft: number;
   readonly roadRight: number;
   readonly topEngageY: number;
+  /** Optional visual top clip plane (e.g. Boss HP bar bottom) that clips rendered geometry without shifting sim landing coordinates. */
+  readonly clipTopY?: number;
   readonly defenseLineY: number;
   readonly heatRatio: number;
   readonly spreadRad?: number;
@@ -207,6 +210,10 @@ const clipPolyY0 = new Float64Array(12);
 const clipPolyX1 = new Float64Array(12);
 const clipPolyY1 = new Float64Array(12);
 
+function clampBetween(value: number, a: number, b: number): number {
+  return a <= b ? clamp(value, a, b) : clamp(value, b, a);
+}
+
 function clipPolyAgainstMinX(
   inX: Float64Array,
   inY: Float64Array,
@@ -224,21 +231,19 @@ function clipPolyAgainstMinX(
     const cy = inY[i]!;
     const cIn = cx >= boundX;
     if (cIn) {
-      if (!pIn) {
-        const dx = cx - px;
-        const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+      if (!pIn && cx > boundX) {
+        const t = clamp01((boundX - px) / (cx - px));
         outX[outCount] = boundX;
-        outY[outCount] = py + (cy - py) * t;
+        outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dx = cx - px;
-      const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+    } else if (pIn && px > boundX) {
+      const t = clamp01((boundX - px) / (cx - px));
       outX[outCount] = boundX;
-      outY[outCount] = py + (cy - py) * t;
+      outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
       outCount += 1;
     }
     px = cx;
@@ -265,21 +270,19 @@ function clipPolyAgainstMaxX(
     const cy = inY[i]!;
     const cIn = cx <= boundX;
     if (cIn) {
-      if (!pIn) {
-        const dx = cx - px;
-        const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+      if (!pIn && cx < boundX) {
+        const t = clamp01((boundX - px) / (cx - px));
         outX[outCount] = boundX;
-        outY[outCount] = py + (cy - py) * t;
+        outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dx = cx - px;
-      const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+    } else if (pIn && px < boundX) {
+      const t = clamp01((boundX - px) / (cx - px));
       outX[outCount] = boundX;
-      outY[outCount] = py + (cy - py) * t;
+      outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
       outCount += 1;
     }
     px = cx;
@@ -306,20 +309,18 @@ function clipPolyAgainstMinY(
     const cy = inY[i]!;
     const cIn = cy >= boundY;
     if (cIn) {
-      if (!pIn) {
-        const dy = cy - py;
-        const t = Math.abs(dy) > 1e-12 ? (boundY - py) / dy : 0;
-        outX[outCount] = px + (cx - px) * t;
+      if (!pIn && cy > boundY) {
+        const t = clamp01((boundY - py) / (cy - py));
+        outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
         outY[outCount] = boundY;
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dy = cy - py;
-      const t = Math.abs(dy) > 1e-12 ? (boundY - py) / dy : 0;
-      outX[outCount] = px + (cx - px) * t;
+    } else if (pIn && py > boundY) {
+      const t = clamp01((boundY - py) / (cy - py));
+      outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
       outY[outCount] = boundY;
       outCount += 1;
     }
@@ -347,20 +348,18 @@ function clipPolyAgainstMaxY(
     const cy = inY[i]!;
     const cIn = cy <= boundY;
     if (cIn) {
-      if (!pIn) {
-        const dy = cy - py;
-        const t = Math.abs(dy) > 1e-12 ? (boundY - py) / dy : 0;
-        outX[outCount] = px + (cx - px) * t;
+      if (!pIn && cy < boundY) {
+        const t = clamp01((boundY - py) / (cy - py));
+        outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
         outY[outCount] = boundY;
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dy = cy - py;
-      const t = Math.abs(dy) > 1e-12 ? (boundY - py) / dy : 0;
-      outX[outCount] = px + (cx - px) * t;
+    } else if (pIn && py < boundY) {
+      const t = clamp01((boundY - py) / (cy - py));
+      outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
       outY[outCount] = boundY;
       outCount += 1;
     }
@@ -386,7 +385,14 @@ function fillQuad(
   const qMaxX = Math.max(x0, x1, x2, x3);
   const qMinY = Math.min(y0, y1, y2, y3);
   const qMaxY = Math.max(y0, y1, y2, y3);
-  if (qMaxX <= clipMinX || qMinX >= clipMaxX || qMaxY <= clipMinY || qMinY >= clipMaxY) {
+  if (
+    clipMinX >= clipMaxX ||
+    clipMinY >= clipMaxY ||
+    qMaxX <= clipMinX ||
+    qMinX >= clipMaxX ||
+    qMaxY <= clipMinY ||
+    qMinY >= clipMaxY
+  ) {
     return;
   }
   if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY && qMaxY <= clipMaxY) {
@@ -736,13 +742,13 @@ function drawDelayedMortarPreview(
   const landY = clampedAimY;
   const blastR = clamp(finitePositiveOr(blastRadius, DEFAULT_BLAST_RADIUS), 14, 400);
 
-  // Clip centerlines against [minX+3, maxX-3] x [topEngageY+2, defenseLineY-5.5] so even +/-1.3px
-  // thick-line vertices stay strictly inside [minX, maxX] x [topEngageY, defenseLineY-4].
-  const clipMinX = minX + 3;
-  const clipMaxX = maxX - 3;
-  const clipMinY = minY + 2;
-  const clipMaxY = defenseLineY - 5.5;
-  const hasClipRect = clipMinX < clipMaxX && clipMinY < clipMaxY;
+  // Clip centerlines against [minX+3, maxX-3] x [max(minY, clipMinY)+2, defenseLineY-5.5] so even +/-1.3px
+  // thick-line vertices stay strictly inside [minX, maxX] x [clipMinY, defenseLineY-4] without shifting landY.
+  const localClipMinX = minX + 3;
+  const localClipMaxX = maxX - 3;
+  const localClipMinY = Math.max(minY, clipMinY) + 2;
+  const localClipMaxY = defenseLineY - 5.5;
+  const hasClipRect = localClipMinX < localClipMaxX && localClipMinY < localClipMaxY;
 
   const baseColor = overheated
     ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
@@ -763,10 +769,10 @@ function drawDelayedMortarPreview(
       2.6,
       UNIT_CIRCLE_24,
       2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
   }
 
@@ -782,10 +788,10 @@ function drawDelayedMortarPreview(
       landX - perimIn,
       landY,
       2.2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
     fillClippedThickLineStyled(
       g,
@@ -794,10 +800,10 @@ function drawDelayedMortarPreview(
       landX + perimOut,
       landY,
       2.2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
     fillClippedThickLineStyled(
       g,
@@ -806,10 +812,10 @@ function drawDelayedMortarPreview(
       landX,
       landY - perimIn,
       2.2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
     fillClippedThickLineStyled(
       g,
@@ -818,10 +824,10 @@ function drawDelayedMortarPreview(
       landX,
       landY + perimOut,
       2.2,
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     );
   }
 
@@ -852,10 +858,10 @@ function drawDelayedMortarPreview(
       landY + (dy / dist) * (blastR + 12),
       landX + (dx / dist) * (blastR + 22),
       landY + (dy / dist) * (blastR + 22),
-      clipMinX,
-      clipMaxX,
-      clipMinY,
-      clipMaxY,
+      localClipMinX,
+      localClipMaxX,
+      localClipMinY,
+      localClipMaxY,
     )
   ) {
     fillThickLine(g, clipSegX0, clipSegY0, clipSegX1, clipSegY1, 2.0, baseColor, ringAlpha);
@@ -910,8 +916,9 @@ function drawBreachScatterPreview(
   const coneAlpha = computePulseAlpha(0.8, 0.08, 0.06, effFlash, pulse01);
   const arcAlpha = computePulseAlpha(0.76, 0.1, 0.08, effFlash, pulse01);
 
-  const leftAngle = aimAngle - coneHalfRad;
-  const rightAngle = aimAngle + coneHalfRad;
+  const clampedAimAngle = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+  const leftAngle = Math.max(MIN_AIM_ANGLE, clampedAimAngle - coneHalfRad);
+  const rightAngle = Math.min(MAX_AIM_ANGLE, clampedAimAngle + coneHalfRad);
   const lCos = Math.cos(leftAngle);
   const lSin = Math.sin(leftAngle);
   const rCos = Math.cos(rightAngle);
@@ -1155,6 +1162,123 @@ function drawReturningBladePreview(
   }
 }
 
+function drawFlankingSpreadTicks(
+  g: GraphicsLike,
+  turretX: number,
+  turretY: number,
+  cursorX: number,
+  cursorY: number,
+  aimAngle: number,
+  spreadRad: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxRayY: number,
+  range: number,
+  clearR: number,
+  segmentCount: number,
+  maxSegLen: number,
+  segRatio: number,
+  thickness: number,
+  color: number,
+  alpha: number,
+): void {
+  if (!(spreadRad > 1e-4) || !(thickness > 0) || !(alpha > 0) || segmentCount < 1) {
+    return;
+  }
+  const vx = cursorX - turretX;
+  const vy = cursorY - turretY;
+  const exclRadius = clearR + thickness * 0.6;
+  const exclRadiusSq = exclRadius * exclRadius;
+  const startD = 58;
+
+  const clampedAim = clamp(aimAngle, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+  for (let side = -1; side <= 1; side += 2) {
+    const flankAngle = clamp(clampedAim + side * spreadRad, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+    if (Math.abs(flankAngle - clampedAim) < 1e-4) {
+      continue;
+    }
+    const fCos = Math.cos(flankAngle);
+    const fSin = Math.sin(flankAngle);
+    const clippedDist = computeClippedRayDistance(
+      turretX,
+      turretY,
+      fCos,
+      fSin,
+      range,
+      minX,
+      maxX,
+      minY,
+      maxRayY,
+    );
+    if (clippedDist <= startD + 14) {
+      continue;
+    }
+    const spanD = clippedDist - startD;
+    const stepD = spanD / segmentCount;
+    const segLen = Math.min(maxSegLen, stepD * segRatio);
+    if (segLen < 4) {
+      continue;
+    }
+
+    const fCursorDist = vx * fCos + vy * fSin;
+    const fCursorPerp = Math.abs(-vx * fSin + vy * fCos);
+    const hasExcl = fCursorPerp < exclRadius;
+    const halfChord = hasExcl
+      ? Math.sqrt(Math.max(0, exclRadiusSq - fCursorPerp * fCursorPerp))
+      : 0;
+    const exclMin = fCursorDist - halfChord;
+    const exclMax = fCursorDist + halfChord;
+
+    for (let i = 0; i < segmentCount; i += 1) {
+      const d0 = startD + i * stepD;
+      const d1 = Math.min(clippedDist, d0 + segLen);
+      if (d1 - d0 < 4) {
+        continue;
+      }
+      if (!hasExcl || d1 <= exclMin || d0 >= exclMax) {
+        fillThickLine(
+          g,
+          turretX + fCos * d0,
+          turretY + fSin * d0,
+          turretX + fCos * d1,
+          turretY + fSin * d1,
+          thickness,
+          color,
+          alpha,
+        );
+      } else {
+        const leftEnd = Math.min(d1, exclMin);
+        if (leftEnd - d0 >= 4) {
+          fillThickLine(
+            g,
+            turretX + fCos * d0,
+            turretY + fSin * d0,
+            turretX + fCos * leftEnd,
+            turretY + fSin * leftEnd,
+            thickness,
+            color,
+            alpha,
+          );
+        }
+        const rightStart = Math.max(d0, exclMax);
+        if (d1 - rightStart >= 4) {
+          fillThickLine(
+            g,
+            turretX + fCos * rightStart,
+            turretY + fSin * rightStart,
+            turretX + fCos * d1,
+            turretY + fSin * d1,
+            thickness,
+            color,
+            alpha,
+          );
+        }
+      }
+    }
+  }
+}
+
 function drawEscalatingLancePreview(
   g: GraphicsLike,
   turretX: number,
@@ -1167,6 +1291,7 @@ function drawEscalatingLancePreview(
   minY: number,
   maxCursorY: number,
   range: number,
+  spreadRad: number,
   inRedline: boolean,
   overheated: boolean,
   effFlash: number,
@@ -1303,6 +1428,31 @@ function drawEscalatingLancePreview(
     coreColor,
     coreAlpha,
   );
+
+  // 3. Twin flanking spread-fan guide ticks when upgrades (e.g. Trifurcate Prism) add angular spread
+  if (spreadRad > 1e-4) {
+    drawFlankingSpreadTicks(
+      g,
+      turretX,
+      turretY,
+      cursorX,
+      cursorY,
+      aimAngle,
+      spreadRad,
+      minX,
+      maxX,
+      minY,
+      maxCursorY + CURSOR_DEFENSE_MARGIN,
+      range,
+      clearR,
+      5,
+      22,
+      0.45,
+      1.8,
+      railColor,
+      railAlpha,
+    );
+  }
 }
 
 function drawPierceSlugPreview(
@@ -1317,6 +1467,7 @@ function drawPierceSlugPreview(
   minY: number,
   maxCursorY: number,
   range: number,
+  spreadRad: number,
   inRedline: boolean,
   overheated: boolean,
   effFlash: number,
@@ -1426,6 +1577,31 @@ function drawPierceSlugPreview(
     chevronColor,
     chevronAlpha,
   );
+
+  // 3. Twin flanking spread-fan guide ticks when upgrades (e.g. Trifurcate Prism) add angular spread
+  if (spreadRad > 1e-4) {
+    drawFlankingSpreadTicks(
+      g,
+      turretX,
+      turretY,
+      cx,
+      cy,
+      aimAngle,
+      spreadRad,
+      minX,
+      maxX,
+      minY,
+      maxCursorY + CURSOR_DEFENSE_MARGIN,
+      range,
+      overheated ? 23 : 14,
+      4,
+      22,
+      0.42,
+      2.0,
+      bracketColor,
+      bracketAlpha,
+    );
+  }
 }
 
 function pointToSegDistSq(
@@ -1654,6 +1830,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const aimY = finiteOr(input.aimY, turretY + Math.sin(aimAngle) * fallbackDist);
 
   const heatRatio = clamp01(finiteOr(input.heatRatio, 0));
+  const clampedSpreadRad =
+    input.spreadRad !== undefined && Number.isFinite(input.spreadRad)
+      ? clamp(input.spreadRad, 0, Math.PI * 0.45)
+      : 0;
   const heatSpreadRad = clamp(finiteOr(input.heatSpreadRad, 0), 0, Math.PI * 0.45);
   const shotsFired = finiteOr(input.shotsFired ?? 0, 0);
   const effFlash = effectiveFlash(Boolean(input.flashVisible), input.flashIntensity);
@@ -1668,7 +1848,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const prevClipMaxY = clipMaxY;
   clipMinX = minX;
   clipMaxX = maxX;
-  clipMinY = topEngageY;
+  clipMinY =
+    input.clipTopY !== undefined && Number.isFinite(input.clipTopY)
+      ? clamp(input.clipTopY, topEngageY, defenseLineY)
+      : topEngageY;
   clipMaxY = defenseLineY;
   try {
     switch (input.delivery) {
@@ -1751,6 +1934,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           topEngageY,
           maxCursorY,
           range,
+          clampedSpreadRad,
           inRedline,
           overheated,
           effFlash,
@@ -1771,6 +1955,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           topEngageY,
           maxCursorY,
           range,
+          clampedSpreadRad,
           inRedline,
           overheated,
           effFlash,

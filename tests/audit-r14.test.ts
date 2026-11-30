@@ -756,9 +756,14 @@ describe('R14 Audit Regressions & Redline/Danger/Overheat Feel Upgrades', () => 
       );
       hudGfx.clear();
       s.drawBossHudAndWarning(hudGfx);
-      const edgeBorders = hudGfx.strokeRects.filter(
-        (r) => (r.color === 0xd97706 || r.color === 0xfbbf24) && r.w > 400,
-      );
+      const edgeBorders = [
+        ...hudGfx.strokeRects.filter(
+          (r) => (r.color === 0xd97706 || r.color === 0xfbbf24) && r.w > 500,
+        ),
+        ...hudGfx.fillRects.filter(
+          (r) => (r.color === 0xd97706 || r.color === 0xfbbf24) && r.w > 500 && r.h >= 3 && r.h <= 6,
+        ),
+      ];
       expect(edgeBorders.length).toBeGreaterThan(0);
       const lum = Math.max(
         ...edgeBorders.map((r) => hexRelLum(blendOverBg(r.color, r.alpha, 0x181a1f))),
@@ -1044,7 +1049,7 @@ describe('R14 Audit Regressions & Redline/Danger/Overheat Feel Upgrades', () => 
         fxGfx.clear();
         s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
         const urgentTris = fxGfx.triangles.filter(
-          (t) => t.color === 0xf87171 || t.color === 0xf07878,
+          (t) => t.color === 0xf87171 || t.color === 0xf47070,
         );
         expect(urgentTris.length, `tMs=${tMs} flash=${flashIntensity}`).toBeGreaterThan(0);
         const tri = urgentTris[0]!;

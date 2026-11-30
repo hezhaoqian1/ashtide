@@ -25,6 +25,7 @@ export type BossSilhouetteArchetype =
   | 'ironspine_juggernaut'
   | 'slagcore_colossus'
   | 'veilcaster_prism'
+  | 'breachfang_ram'
   | 'abyssal_broodlord'
   | 'ashen_sovereign';
 
@@ -204,6 +205,17 @@ for (let i = 1; i < VEILCASTER_DEF.phases.length; i += 1) {
 const VEILCASTER_NOTCHES: readonly number[] = freezeValue<readonly number[]>(
   VEILCASTER_RAW_NOTCHES.length > 0 ? VEILCASTER_RAW_NOTCHES : [0.65, 0.32],
 );
+const BREACHFANG_DEF = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
+const BREACHFANG_RAW_NOTCHES: number[] = [];
+for (let i = 1; i < BREACHFANG_DEF.phases.length; i += 1) {
+  const ratio = BREACHFANG_DEF.phases[i]?.hpThresholdRatio;
+  if (ratio !== undefined && Number.isFinite(ratio) && ratio > 0 && ratio < 1) {
+    BREACHFANG_RAW_NOTCHES.push(ratio);
+  }
+}
+const BREACHFANG_NOTCHES: readonly number[] = freezeValue<readonly number[]>(
+  BREACHFANG_RAW_NOTCHES.length > 0 ? BREACHFANG_RAW_NOTCHES : [0.65, 0.3],
+);
 const STANDARD_NOTCHES: readonly number[] = freezeValue<readonly number[]>([0.65, 0.3]);
 const FINALE_NOTCHES: readonly number[] = freezeValue<readonly number[]>([0.75, 0.5, 0.25]);
 
@@ -214,6 +226,10 @@ const TIER1_PHASE3_NAME = IRONSPINE_DEF.phases[2].name;
 const VEILCASTER_PHASE1_NAME = VEILCASTER_DEF.phases[0].name;
 const VEILCASTER_PHASE2_NAME = VEILCASTER_DEF.phases[1].name;
 const VEILCASTER_PHASE3_NAME = VEILCASTER_DEF.phases[2].name;
+
+const BREACHFANG_PHASE1_NAME = BREACHFANG_DEF.phases[0].name;
+const BREACHFANG_PHASE2_NAME = BREACHFANG_DEF.phases[1].name;
+const BREACHFANG_PHASE3_NAME = BREACHFANG_DEF.phases[2].name;
 
 function createFrozenFormProfile(
   formIndex: BossFormIndex,
@@ -641,6 +657,110 @@ const TIER3_BUNDLE: TidebringerVisualBundle = freezeValue<TidebringerVisualBundl
     primaryCoreColorSteady: 0xc88ad6,
     secondaryShockColorFlash: 0xe879f9,
     secondaryShockColorSteady: 0xb874cf,
+    maxCoreGlowAlpha: 0.58,
+    maxShakePx: 6.4,
+    audioFinaleKind: 'abyssal',
+  }),
+});
+
+// Tier 3 (Tide 15 — Bespoke Tidebringer #3): 蚀壁冲潮者 (Breachfang) — molten siege ram, twin fiery pincer fangs -> split furnace throat -> incandescent battering fury.
+export const BREACHFANG_BUNDLE: TidebringerVisualBundle = freezeValue<TidebringerVisualBundle>({
+  tier: 3,
+  idPattern: 'tidebringer-breachfang',
+  defaultDisplayName: '执潮者 · 蚀壁',
+  silhouette: 'breachfang_ram',
+  visualRadiusMultiplier: 1.12,
+  defaultNotches: BREACHFANG_NOTCHES,
+  warning: freezeValue<TidebringerWarningTheme>({
+    warningLeadTicks: 135,
+    pulseHz: 1.85,
+    edgeFlashColor: 0xf97316,
+    edgeSteadyColor: 0xd96b1f,
+    corridorFlashColor: 0xfbbf24,
+    corridorSteadyColor: 0xd99226,
+    doubleCorridorRails: true,
+    imperialGoldTrimColor: null,
+    defaultBannerTitle: '执潮者 · 蚀壁',
+    defaultBannerSubtitle: '熔牙高频冲锋 · 趁蓄力前摇红线集火打断',
+    audioProfile: 'abyss_drone',
+  }),
+  formsFlash: freezeValue<Record<BossFormIndex, BossFormVisualProfile>>({
+    1: createFrozenFormProfile(1, BREACHFANG_PHASE1_NAME, {
+      barFill: 0xf97316,
+      barTrim: 0xfb923c,
+      hullFill: 0x3a2018,
+      hullRim: 0xfb923c,
+      coreColor: 0xfed7aa,
+      shieldColor: 0x38bdf8,
+      flashBurstColor: 0xfed7aa,
+    }),
+    2: createFrozenFormProfile(2, BREACHFANG_PHASE2_NAME, {
+      barFill: 0xf59e0b,
+      barTrim: 0xfde047,
+      hullFill: 0x451a14,
+      hullRim: 0xfbbf24,
+      coreColor: 0xffedd5,
+      shieldColor: 0x38bdf8,
+      flashBurstColor: 0xfde047,
+    }),
+    3: createFrozenFormProfile(3, BREACHFANG_PHASE3_NAME, {
+      barFill: 0xef4444,
+      barTrim: 0xfde047,
+      hullFill: 0x4c1414,
+      hullRim: 0xfde047,
+      coreColor: 0xfef08a,
+      shieldColor: 0x38bdf8,
+      flashBurstColor: 0xfef08a,
+    }),
+  }),
+  formsSteady: freezeValue<Record<BossFormIndex, BossFormVisualProfile>>({
+    1: createFrozenFormProfile(1, BREACHFANG_PHASE1_NAME, {
+      barFill: 0xd96b1f,
+      barTrim: 0xd98632,
+      hullFill: 0x3a2018,
+      hullRim: 0xd98632,
+      coreColor: 0xdcb98a,
+      shieldColor: 0x2fa8dc,
+      flashBurstColor: 0xdcb98a,
+    }),
+    2: createFrozenFormProfile(2, BREACHFANG_PHASE2_NAME, {
+      barFill: 0xd98a1f,
+      barTrim: 0xdcb93a,
+      hullFill: 0x451a14,
+      hullRim: 0xd99226,
+      coreColor: 0xe0cba8,
+      shieldColor: 0x2fa8dc,
+      flashBurstColor: 0xdcb93a,
+    }),
+    3: createFrozenFormProfile(3, BREACHFANG_PHASE3_NAME, {
+      barFill: 0xdc4444,
+      barTrim: 0xdcb93a,
+      hullFill: 0x4c1414,
+      hullRim: 0xdcb93a,
+      coreColor: 0xdcc85e,
+      shieldColor: 0x2fa8dc,
+      flashBurstColor: 0xdcc85e,
+    }),
+  }),
+  death: freezeValue<TidebringerDeathProfile>({
+    isGrandFinale: false,
+    killHitstopMs: 135,
+    totalDurationMs: 3200,
+    detonationTimestampsMs: freezeValue<readonly number[]>([0, 140, 280, 435, 610]),
+    detonationStageKinds: freezeValue<readonly TidebringerDetonationStageKind[]>([
+      'primary_core',
+      'left_carapace',
+      'right_spine',
+      'abyssal_rupture',
+      'furnace_collapse',
+    ]),
+    scrapCount: 46,
+    smokeCount: 18,
+    ashfallCurtainDurationMs: 900,
+    primaryCoreColorFlash: 0xfde047,
+    primaryCoreColorSteady: 0xdca83c,
+    secondaryShockColorFlash: 0xffa040,
+    secondaryShockColorSteady: 0xdca45e,
     maxCoreGlowAlpha: 0.58,
     maxShakePx: 6.4,
     audioFinaleKind: 'abyssal',
@@ -1179,6 +1299,12 @@ export function getTidebringerVisualBundle(
       equalsAsciiCI(tidebringerId, 'tidebringer-veilcaster')
     ) {
       return VEILCASTER_BUNDLE;
+    }
+    if (
+      tidebringerId === 'tidebringer-breachfang' ||
+      equalsAsciiCI(tidebringerId, 'tidebringer-breachfang')
+    ) {
+      return BREACHFANG_BUNDLE;
     }
   }
   const tier = resolveTidebringerTier(tide, tidebringerId);

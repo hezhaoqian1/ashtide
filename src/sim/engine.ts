@@ -100,6 +100,7 @@ const MAX_TICK_LATERAL_STEP = 4.0;
 const MAX_SEPARATION_FWD_MULT = 1.55;
 const KNOCKBACK_OVERLAP_RATIO = 0.96;
 const KNOCKBACK_EDGE_EPS = 0.01;
+const CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO = 0.92;
 const BOSS_PARTING_MAX_Y = 520;
 const BOSS_PARTING_MAX_STEP_X = 2.2;
 const MORTAR_DEFENSE_LINE_MARGIN = 12;
@@ -198,7 +199,26 @@ const placementBandCacheScratch: KnockbackRowBandCache = {
   cMaxY: -1,
   count: 0,
 };
+const chargeClearOverlappedScratch: Asher[] = [];
+const chargeClearSettledScratch: Asher[] = [];
+const chargeClearRowsScratch: number[] = [];
+const chargeClearBandCacheScratch: KnockbackRowBandCache = {
+  cMinY: -1,
+  cMaxY: -1,
+  count: 0,
+};
 const critStatsScratch = { critChance: 0, critMultiplier: 1 };
+const ricochetVelScratch: { vx: number; vy: number; target: Asher | null } = {
+  vx: 0,
+  vy: 0,
+  target: null,
+};
+const pendingRicochetProjsScratch: Projectile[] = [];
+const pendingRicochetTargetsScratch: Asher[] = [];
+const pendingRicochetSpeedsScratch: number[] = [];
+const spawnedRicochetsScratch: Projectile[] = [];
+const projKbCandidatesScratch: KnockbackCandidate[] = [];
+const displacedAsherByIdScratch = new Map<number, Asher>();
 const counterSalvoVisitedScratch: number[] = [];
 const counterSalvoKbScratch: Array<{
   readonly asher: Asher;
@@ -604,10 +624,10 @@ function updateTurretAim(state: SimState, input: SimInput): void {
 
 interface SweptHitCandidate {
   readonly asher: Asher;
-  readonly tHit: number;
-  readonly distSqFromStart: number;
-  readonly hitX: number;
-  readonly hitY: number;
+  tHit: number;
+  distSqFromStart: number;
+  hitX: number;
+  hitY: number;
 }
 
 function testSweptSegmentCircleInto(
@@ -934,6 +954,8 @@ function applyKillHeatVent(
     turret.overheated = false;
     turret.overheatCycleInitialLockSec = 0;
     turret.overheatCycleLockCutUsedSec = 0;
+    turret.fireCooldown = 0;
+    turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
     events.push({
       type: 'overheat',
       tick: state.tick,
@@ -954,6 +976,7 @@ interface DamageApplication {
   readonly shrapnelDepth?: number;
   readonly fromOverheatBlast?: boolean;
   readonly isDot?: boolean;
+  readonly isCounterSalvo?: boolean;
 }
 
 const auraEmittersScratch: Asher[] = [];
@@ -1321,6 +1344,7 @@ function applyDamageToAsher(
       piercedCount: params.piercedCount,
       angle: params.angle,
       flashMs,
+      ...(params.isCounterSalvo === true ? { isCounterSalvo: true } : {}),
     });
   }
 
@@ -1377,7 +1401,14 @@ function applyDamageToAsher(
   }
 
   if (asher.hp > 0) {
-    maybeTriggerTidebringerChargeInterrupt(state, asher, prevShield, totalDamage, events);
+    maybeTriggerTidebringerChargeInterrupt(
+      state,
+      asher,
+      prevShield,
+      totalDamage,
+      events,
+      resolveChargeInterruptPushbackClearance,
+    );
   }
 
   if (asher.hp <= 0) {
@@ -1473,11 +1504,20 @@ function applyDamageToAsher(
           blastTargets.sort(compareAshersById);
           for (let m = 0; m < blastTargets.length; m += 1) {
             const other = blastTargets[m]!;
-            if (other.hp <= 0 || isAsherInvulnerable(other)) {
+            const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
+            if (
+              other.hp <= 0 ||
+              isAsherInvulnerable(other) ||
+              other.y + otherRadius <= TOP_ENGAGE_Y
+            ) {
               continue;
             }
             const dx = other.x - asher.x;
             const dy = other.y - asher.y;
+            const hitReach = shrapnelRadius + asherRadius + otherRadius;
+            if (dx * dx + dy * dy > hitReach * hitReach + 1e-6) {
+              continue;
+            }
             const shrapnelAngle =
               dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : params.angle;
             applyDamageToAsher(
@@ -1740,8 +1780,49 @@ function minClearanceToGridBounded(
   if (minMargin < 0) {
     return minMargin;
   }
-  // Rare positive-clearance fallback: compute exact clearance against settled.
-  return minClearanceToAshers(x, y, radius, settled);
+
+  // Positive-clearance bounded outer ring: search [searchR, searchR + GRID_CELL_SIZE] in O(1)
+  // without ever falling back to an O(N) full-array scan over settled.
+  const expandedR = searchR + GRID_CELL_SIZE;
+  const eMinX = gridCellX(x - expandedR);
+  const eMaxX = gridCellX(x + expandedR);
+  const eMinY = gridCellY(y - expandedR);
+  const eMaxY = gridCellY(y + expandedR);
+
+  for (let cy = eMinY; cy <= eMaxY; cy += 1) {
+    const inInnerY = cy >= cMinY && cy <= cMaxY;
+    const rowOffset = cy * GRID_COLS;
+    for (let cx = eMinX; cx <= eMaxX; cx += 1) {
+      if (inInnerY && cx >= cMinX && cx <= cMaxX) {
+        continue;
+      }
+      let idx = kbGridHead[rowOffset + cx]!;
+      while (idx !== -1) {
+        const other = settled[idx]!;
+        const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+        const dx = x - other.x;
+        const dy = y - other.y;
+        const distSq = dx * dx + dy * dy;
+        const thresh = minDist + cutoff;
+        if (thresh > 0 && distSq < thresh * thresh) {
+          return cutoff - 1;
+        }
+        const margin = Math.sqrt(distSq) - minDist;
+        if (margin < minMargin) {
+          minMargin = margin;
+          if (minMargin < cutoff) {
+            return minMargin;
+          }
+        }
+        idx = kbGridNext[idx]!;
+      }
+    }
+  }
+
+  if (minMargin < Number.POSITIVE_INFINITY) {
+    return minMargin;
+  }
+  return Number.isFinite(cutoff) ? Math.max(GRID_CELL_SIZE, cutoff) : GRID_CELL_SIZE;
 }
 
 function findBestLateralXGrid(
@@ -2171,42 +2252,297 @@ function applySafeKnockbackBatch(
       : clampBehindWallEdge
         ? defenseLineY - b.asher.radius
         : defenseLineY - 0.5;
-    const maxYA = Math.min(a.originalY, capA);
-    const maxYB = Math.min(b.originalY, capB);
+    // Use live asher.y so mid-tick displacements are respected symmetrically:
+    // - Boss charge_interrupt already reduced boss.y (preserving monotonic backward push)
+    // - Non-boss [P0-1] clearance may have shifted a packed unit downward to belowY (never pull it back into the Boss).
+    const baseYA = a.asher.y;
+    const baseYB = b.asher.y;
+    const maxYA = Math.min(baseYA, capA);
+    const maxYB = Math.min(baseYB, capB);
     if (maxYA !== maxYB) {
       return maxYA - maxYB;
     }
-    if (a.originalY !== b.originalY) {
-      return a.originalY - b.originalY;
+    if (baseYA !== baseYB) {
+      return baseYA - baseYB;
     }
     return a.asher.id - b.asher.id;
   });
 
+  let anyDisplaced = false;
   for (let i = 0; i < knockbackCandidates.length; i += 1) {
     const entry = knockbackCandidates[i]!;
     const asher = entry.asher;
+    const baseY = asher.y;
     const minKnockbackY = asher.isBoss
       ? Math.max(BOSS_ENGAGE_Y, 108 + asher.radius)
       : TOP_ENGAGE_Y + asher.radius;
-    const targetY = Math.min(
-      entry.originalY,
-      Math.max(minKnockbackY, entry.originalY - entry.push),
-    );
+    const targetY = Math.min(baseY, Math.max(minKnockbackY, baseY - entry.push));
     const placed = resolveKnockbackPlacement(
       asher,
       targetY,
-      entry.originalY,
+      baseY,
       settled,
       maxSettledRadius,
       state.world,
       entry.desiredX,
       clampBehindWallEdge,
     );
+    if (placed.x !== asher.x || placed.y !== asher.y) {
+      anyDisplaced = true;
+    }
     asher.x = placed.x;
     asher.y = placed.y;
     const settledIdx = settled.length;
     settled.push(asher);
     maxSettledRadius = insertKnockbackSpatialGrid(settledIdx, asher, maxSettledRadius);
+  }
+
+  if (anyDisplaced && state.projectiles.length > 0) {
+    reaimRicochetsAfterKnockback(state, knockbackCandidates);
+  }
+}
+
+function reaimRicochetsAfterKnockback(
+  state: SimState,
+  knockbackCandidates: readonly KnockbackCandidate[],
+): void {
+  const projectiles = state.projectiles;
+  const projLen = projectiles.length;
+  let hasTrackingRicochet = false;
+  for (let i = 0; i < projLen; i += 1) {
+    const p = projectiles[i]!;
+    if (p.bouncedCount > 0 && p.ricochetTargetId !== undefined) {
+      hasTrackingRicochet = true;
+      break;
+    }
+  }
+  if (!hasTrackingRicochet) {
+    return;
+  }
+
+  displacedAsherByIdScratch.clear();
+  try {
+    for (let i = 0; i < knockbackCandidates.length; i += 1) {
+      const asher = knockbackCandidates[i]!.asher;
+      if (asher.hp > 0 && !isAsherInvulnerable(asher)) {
+        displacedAsherByIdScratch.set(asher.id, asher);
+      }
+    }
+    if (displacedAsherByIdScratch.size === 0) {
+      return;
+    }
+
+    const defenseLineY = state.world.defenseLineY;
+    for (let i = 0; i < projLen; i += 1) {
+      const p = projectiles[i]!;
+      if (p.bouncedCount <= 0 || p.ricochetTargetId === undefined) {
+        continue;
+      }
+      const target = displacedAsherByIdScratch.get(p.ricochetTargetId);
+      if (target === undefined || hasHitId(p.hitIds, target.id)) {
+        continue;
+      }
+      const speed = Math.hypot(p.vx, p.vy);
+      if (!(speed > 1e-6)) {
+        continue;
+      }
+      if (
+        p.lifeTicks > 0 &&
+        (target.x - p.x) * p.vx + (target.y - p.y) * p.vy <= 0
+      ) {
+        continue;
+      }
+      const dir = computeRicochetDirection(
+        p.x,
+        p.y,
+        target,
+        p.vx,
+        p.vy,
+        speed,
+        defenseLineY,
+      );
+      p.vx = dir.nx * speed;
+      p.vy = dir.ny * speed;
+    }
+  } finally {
+    displacedAsherByIdScratch.clear();
+  }
+}
+
+function pushUniqueClearRow(rows: number[], rowY: number): void {
+  for (let i = 0; i < rows.length; i += 1) {
+    if (Math.abs(rows[i]! - rowY) <= 1e-6) {
+      return;
+    }
+  }
+  rows.push(rowY);
+}
+
+function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): void {
+  const ashers = state.ashers;
+  const asherLen = ashers.length;
+  if (asherLen < 2 || boss.hp <= 0) {
+    return;
+  }
+
+  chargeClearOverlappedScratch.length = 0;
+  chargeClearSettledScratch.length = 0;
+
+  try {
+    for (let i = 0; i < asherLen; i += 1) {
+      const a = ashers[i]!;
+      if (a.hp <= 0) {
+        continue;
+      }
+      if (!a.isBoss && a.id !== boss.id) {
+        const minClear = (boss.radius + a.radius) * CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO;
+        const dx = a.x - boss.x;
+        const dy = a.y - boss.y;
+        if (dx * dx + dy * dy < minClear * minClear - 1e-6) {
+          chargeClearOverlappedScratch.push(a);
+          continue;
+        }
+      }
+      chargeClearSettledScratch.push(a);
+    }
+
+    if (chargeClearOverlappedScratch.length === 0) {
+      return;
+    }
+
+    if (chargeClearOverlappedScratch.length > 1) {
+      chargeClearOverlappedScratch.sort(compareAshersById);
+    }
+
+    const world = state.world;
+    const roadLeft = world.roadLeft;
+    const roadRight = world.roadRight;
+    const defenseLineY = world.defenseLineY;
+
+    ensureGridCapacity(asherLen);
+    let maxSettledRadius = buildKnockbackSpatialGrid(chargeClearSettledScratch);
+
+    for (let i = 0; i < chargeClearOverlappedScratch.length; i += 1) {
+      const other = chargeClearOverlappedScratch[i]!;
+      const r = other.radius;
+      const minX = roadLeft + r;
+      const maxX = roadRight - r;
+      const minY = TOP_ENGAGE_Y + r;
+      const maxY = Math.max(minY, defenseLineY - r);
+      const baseY = clamp(other.y, minY, maxY);
+      const bossClearDist = (boss.radius + r) * CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO;
+      const bossClearY = boss.radius + r + 4;
+      const belowY = clamp(boss.y + bossClearY, minY, maxY);
+      const aboveY = clamp(boss.y - bossClearY, minY, maxY);
+      const preferBelow = (other.stopRange ?? 0) > 0 || other.y >= boss.y;
+
+      chargeClearRowsScratch.length = 0;
+      pushUniqueClearRow(chargeClearRowsScratch, baseY);
+      if (preferBelow) {
+        pushUniqueClearRow(chargeClearRowsScratch, belowY);
+        pushUniqueClearRow(chargeClearRowsScratch, aboveY);
+        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 32, minY, maxY));
+        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 32, minY, maxY));
+        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 64, minY, maxY));
+        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 64, minY, maxY));
+      } else {
+        pushUniqueClearRow(chargeClearRowsScratch, aboveY);
+        pushUniqueClearRow(chargeClearRowsScratch, belowY);
+        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 32, minY, maxY));
+        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 32, minY, maxY));
+        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y - bossClearY - 64, minY, maxY));
+        pushUniqueClearRow(chargeClearRowsScratch, clamp(boss.y + bossClearY + 64, minY, maxY));
+      }
+
+      let placedX = clampRoadX(other.x, r, roadLeft, roadRight);
+      let placedY = baseY;
+      let placed = false;
+
+      for (let rIdx = 0; rIdx < chargeClearRowsScratch.length; rIdx += 1) {
+        const rowY = chargeClearRowsScratch[rIdx]!;
+        chargeClearBandCacheScratch.cMinY = -1;
+        chargeClearBandCacheScratch.cMaxY = -1;
+        chargeClearBandCacheScratch.count = 0;
+        const clearX = findBestLateralXGrid(
+          other.x,
+          rowY,
+          r,
+          other.id,
+          chargeClearSettledScratch,
+          maxSettledRadius,
+          world,
+          chargeClearBandCacheScratch,
+        );
+        if (clearX !== null) {
+          placedX = clearX;
+          placedY = rowY;
+          placed = true;
+          break;
+        }
+      }
+
+      if (!placed) {
+        let bestClearMargin = Number.NEGATIVE_INFINITY;
+        let bestClearX = placedX;
+        let bestClearY = placedY;
+        let hasClearCandidate = false;
+        let bestBossDist = Number.NEGATIVE_INFINITY;
+        let bestAnyX = placedX;
+        let bestAnyY = placedY;
+        for (let rIdx = 0; rIdx < chargeClearRowsScratch.length; rIdx += 1) {
+          const rowY = chargeClearRowsScratch[rIdx]!;
+          for (let step = 0; step <= 12; step += 1) {
+            const cx =
+              minX <= maxX ? minX + ((maxX - minX) * step) / 12 : (roadLeft + roadRight) * 0.5;
+            const bossDist = Math.hypot(cx - boss.x, rowY - boss.y);
+            const isBossClear = bossDist >= bossClearDist;
+            if (!isBossClear && hasClearCandidate) {
+              continue;
+            }
+            if (isBossClear) {
+              const margin = minClearanceToGridBounded(
+                cx,
+                rowY,
+                r,
+                chargeClearSettledScratch,
+                maxSettledRadius,
+                bestClearMargin,
+              );
+              if (margin > bestClearMargin) {
+                bestClearMargin = margin;
+                bestClearX = cx;
+                bestClearY = rowY;
+                hasClearCandidate = true;
+              }
+            } else if (bossDist > bestBossDist) {
+              bestBossDist = bossDist;
+              bestAnyX = cx;
+              bestAnyY = rowY;
+            }
+          }
+        }
+        if (hasClearCandidate) {
+          placedX = bestClearX;
+          placedY = bestClearY;
+        } else {
+          placedX = bestAnyX;
+          placedY = bestAnyY;
+        }
+      }
+
+      other.x = placedX;
+      other.y = placedY;
+      const settledIdx = chargeClearSettledScratch.length;
+      chargeClearSettledScratch.push(other);
+      maxSettledRadius = insertKnockbackSpatialGrid(settledIdx, other, maxSettledRadius);
+    }
+  } finally {
+    chargeClearOverlappedScratch.length = 0;
+    chargeClearSettledScratch.length = 0;
+    chargeClearRowsScratch.length = 0;
+    chargeClearBandCacheScratch.cMinY = -1;
+    chargeClearBandCacheScratch.cMaxY = -1;
+    chargeClearBandCacheScratch.count = 0;
   }
 }
 
@@ -2259,7 +2595,12 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
   try {
     for (let i = 0; i < targets.length; i += 1) {
       const asher = targets[i]!;
-      if (asher.hp <= 0 || isAsherInvulnerable(asher)) {
+      if (
+        asher.hp <= 0 ||
+        isAsherInvulnerable(asher) ||
+        asher.y + asher.radius <= TOP_ENGAGE_Y ||
+        blastOriginY - asher.y > worldRadius + asher.radius + 1e-6
+      ) {
         continue;
       }
       const dx = asher.x - blastOriginX;
@@ -2373,7 +2714,7 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
       prevTier,
     });
 
-    if (turret.fireCooldown > 0) {
+    if (!turret.overheated && turret.fireCooldown > 0) {
       const cdBeforeRescale = turret.fireCooldown;
       const prevSpec = getThrottleTierSpec(prevTier);
       const nextSpec = getThrottleTierSpec(nextTier);
@@ -2382,7 +2723,7 @@ function updateTurretThrottle(state: SimState, input: SimInput, events: SimEvent
       }
 
       const paidTier = clampThrottleTier(turret.fireCooldownTier ?? prevTier);
-      if (!turret.overheated && nextTier > paidTier) {
+      if (nextTier > paidTier) {
         const paidSpec = getThrottleTierSpec(paidTier);
         const heatDeltaMult = nextSpec.heatPerShotMult - paidSpec.heatPerShotMult;
         const spec = turret.spec;
@@ -2889,6 +3230,7 @@ function fireTurretVolley(
 
   turret.heat = maxHeat > 0 ? Math.min(maxHeat, baseHeat + effectiveHeatPerShot) : 0;
   turret.shotsFired += 1;
+  state.tideState.hasFiredInTide = true;
   turret.recoil = 1;
   turret.fireCooldown += 1 / effectiveFireRate;
   turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
@@ -2995,6 +3337,8 @@ function stepTurret(
           turret.overheated = false;
           turret.overheatCycleInitialLockSec = 0;
           turret.overheatCycleLockCutUsedSec = 0;
+          turret.fireCooldown = 0;
+          turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
           events.push({
             type: 'overheat',
             tick: state.tick,
@@ -3057,6 +3401,9 @@ function stepTurret(
 
   const repairPerSec = sanitizeFinite(state.cardMods.fieldRepairPerSec, 0, 0, 1_000_000);
   if (repairPerSec > 0) {
+    const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
+    const specOptimalRange = sanitizeFinite(spec.optimalRangeMax ?? 0, 0, 0, 100_000);
+    const hasFiredInTide = state.tideState.hasFiredInTide === true;
     let hasEngageableAsher = false;
     for (let i = 0; i < state.ashers.length; i += 1) {
       const asher = state.ashers[i]!;
@@ -3065,6 +3412,19 @@ function stepTurret(
         !isAsherInvulnerable(asher) &&
         asher.y + asher.radius > TOP_ENGAGE_Y
       ) {
+        if (specRange > 0) {
+          const dist = Math.hypot(asher.x - turret.x, asher.y - turret.y);
+          if (dist > specRange + asher.radius + 1e-9) {
+            continue;
+          }
+          if (
+            !hasFiredInTide &&
+            specOptimalRange > 0 &&
+            dist > specOptimalRange + asher.radius + 1e-9
+          ) {
+            continue;
+          }
+        }
         hasEngageableAsher = true;
         break;
       }
@@ -3322,7 +3682,7 @@ function resolveRicochetVelocity(
   excludeIds: readonly number[],
   ricochetWorldRadius: number,
   ricochetMaxDistSq: number,
-): { readonly vx: number; readonly vy: number } | null {
+): { readonly vx: number; readonly vy: number; readonly target: Asher } | null {
   const nextTarget = findRicochetTarget(
     state.ashers,
     candidate.asher,
@@ -3343,7 +3703,10 @@ function resolveRicochetVelocity(
     speed,
     state.world.defenseLineY,
   );
-  return { vx: nx * speed, vy: ny * speed };
+  ricochetVelScratch.vx = nx * speed;
+  ricochetVelScratch.vy = ny * speed;
+  ricochetVelScratch.target = nextTarget;
+  return ricochetVelScratch as { readonly vx: number; readonly vy: number; readonly target: Asher };
 }
 
 function stepBurnZones(state: SimState, events: SimEvent[]): void {
@@ -3522,6 +3885,12 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   try {
     return stepProjectilesAndDamageBody(state, events);
   } finally {
+    ricochetVelScratch.target = null;
+    pendingRicochetProjsScratch.length = 0;
+    pendingRicochetTargetsScratch.length = 0;
+    pendingRicochetSpeedsScratch.length = 0;
+    spawnedRicochetsScratch.length = 0;
+    projKbCandidatesScratch.length = 0;
     releaseActiveAuraEmitters(acquiredAuras);
   }
 }
@@ -3530,7 +3899,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
   const projectiles = state.projectiles;
   const projLen = projectiles.length;
   const ashers = state.ashers;
-  const asherLen = ashers.length;
   const minX = -PROJECTILE_DESPAWN_MARGIN;
   const maxX = state.world.width + PROJECTILE_DESPAWN_MARGIN;
   const minY = -8;
@@ -3662,32 +4030,57 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
   // Build deterministic spatial grid over engageable, non-transitioning ashers once per tick
   let engageableCount = 0;
   let maxAsherRadius = 0;
-  let gridIndexedLen = asherLen;
-  if (asherLen > 0) {
-    ensureGridCapacity(asherLen);
-    gridHead.fill(-1);
-    for (let j = asherLen - 1; j >= 0; j -= 1) {
-      const asher = ashers[j]!;
-      if (
-        asher.hp <= 0 ||
-        isAsherInvulnerable(asher) ||
-        asher.y + asher.radius <= TOP_ENGAGE_Y
-      ) {
-        continue;
+  let gridIndexedLen = 0;
+  let gridEventCursor = events.length;
+  const rebuildSpatialGrid = (): void => {
+    const len = ashers.length;
+    engageableCount = 0;
+    maxAsherRadius = 0;
+    if (len > 0) {
+      ensureGridCapacity(len);
+      gridHead.fill(-1);
+      for (let j = len - 1; j >= 0; j -= 1) {
+        const asher = ashers[j]!;
+        if (
+          asher.hp <= 0 ||
+          isAsherInvulnerable(asher) ||
+          asher.y + asher.radius <= TOP_ENGAGE_Y
+        ) {
+          continue;
+        }
+        if (asher.radius > maxAsherRadius) {
+          maxAsherRadius = asher.radius;
+        }
+        const cell = gridCellY(asher.y) * GRID_COLS + gridCellX(asher.x);
+        gridNext[j] = gridHead[cell]!;
+        gridHead[cell] = j;
+        engageableCount += 1;
       }
-      if (asher.radius > maxAsherRadius) {
-        maxAsherRadius = asher.radius;
-      }
-      const cell = gridCellY(asher.y) * GRID_COLS + gridCellX(asher.x);
-      gridNext[j] = gridHead[cell]!;
-      gridHead[cell] = j;
-      engageableCount += 1;
     }
-  }
+    gridIndexedLen = len;
+  };
+  rebuildSpatialGrid();
 
-  const syncGridAdditions = (): void => {
+  const syncGridAdditions = (): boolean => {
+    // Re-bin in-place if a mid-tick charge_interrupt pushed a Boss across 64px spatial grid rows
+    let displacedExisting = false;
+    while (gridEventCursor < events.length) {
+      const ev = events[gridEventCursor]!;
+      gridEventCursor += 1;
+      if (
+        ev.type === 'boss_ability' &&
+        ev.abilityKind === 'charge_interrupt' &&
+        ev.phase === 'trigger'
+      ) {
+        displacedExisting = true;
+      }
+    }
+    if (displacedExisting) {
+      rebuildSpatialGrid();
+      return true;
+    }
     if (ashers.length <= gridIndexedLen) {
-      return;
+      return false;
     }
     ensureGridCapacity(ashers.length);
     for (let j = gridIndexedLen; j < ashers.length; j += 1) {
@@ -3708,6 +4101,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       engageableCount += 1;
     }
     gridIndexedLen = ashers.length;
+    return false;
   };
 
   const knockbackMap = new Map<
@@ -3804,7 +4198,71 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     }
   };
 
-  const spawnedRicochets: Projectile[] = [];
+  // Zero-allocation mid-sweep re-validation & deterministic re-sort when a prior hit triggers
+  // charge_interrupt pushback + [P0-1] clearance: compacts out targets now off the sweep segment
+  // and re-orders [startIndex .. end] by live (tHit, distSqFromStart, asher.id) so piercing never
+  // tunnels past a closer unit to hit a displaced target behind it.
+  const revalidateRemainingSweptCandidates = (
+    proj: Projectile,
+    startIndex: number,
+  ): void => {
+    let write = startIndex;
+    for (let idx = startIndex; idx < candidates.length; idx += 1) {
+      const cand = candidates[idx]!;
+      const target = cand.asher;
+      if (
+        target.hp <= 0 ||
+        isAsherInvulnerable(target) ||
+        target.y + target.radius <= TOP_ENGAGE_Y ||
+        !testSweptSegmentCircleInto(
+          proj.prevX,
+          proj.prevY,
+          proj.x,
+          proj.y,
+          target.x,
+          target.y,
+          proj.radius + target.radius,
+          sweptHitScratch,
+        )
+      ) {
+        continue;
+      }
+      const startDx = target.x - proj.prevX;
+      const startDy = target.y - proj.prevY;
+      cand.tHit = sweptHitScratch.tHit;
+      cand.distSqFromStart = startDx * startDx + startDy * startDy;
+      cand.hitX = sweptHitScratch.hitX;
+      cand.hitY = sweptHitScratch.hitY;
+      candidates[write] = cand;
+      write += 1;
+    }
+    candidates.length = write;
+    for (let i = startIndex + 1; i < write; i += 1) {
+      const key = candidates[i]!;
+      let j = i - 1;
+      while (j >= startIndex) {
+        const prev = candidates[j]!;
+        const cmp =
+          prev.tHit !== key.tHit
+            ? prev.tHit - key.tHit
+            : prev.distSqFromStart !== key.distSqFromStart
+              ? prev.distSqFromStart - key.distSqFromStart
+              : prev.asher.id - key.asher.id;
+        if (cmp <= 0) {
+          break;
+        }
+        candidates[j + 1] = prev;
+        j -= 1;
+      }
+      candidates[j + 1] = key;
+    }
+  };
+
+  spawnedRicochetsScratch.length = 0;
+  pendingRicochetProjsScratch.length = 0;
+  pendingRicochetTargetsScratch.length = 0;
+  pendingRicochetSpeedsScratch.length = 0;
+  const spawnedRicochets = spawnedRicochetsScratch;
   let survivingWrite = 0;
   let anyAsherKilled = false;
 
@@ -3899,6 +4357,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         const dx = asher.x - tx;
         const dy = asher.y - ty;
         const distSq = dx * dx + dy * dy;
+        const reach = blastR + asher.radius;
+        if (distSq > reach * reach + 1e-6) {
+          continue;
+        }
         const dist = Math.sqrt(distSq);
         if (
           distSq < epicenterDistSq ||
@@ -3963,7 +4425,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           state.nextEntityId += 1;
           const childDamage =
             sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
-          spawnedRicochets.push({
+          const childProj: Projectile = {
             id: childId,
             weaponId: proj.weaponId,
             x: epicenterTarget.x,
@@ -3981,12 +4443,17 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             piercedCount: 0,
             bouncesLeft: proj.bouncesLeft - 1,
             bouncedCount: proj.bouncedCount + 1,
+            ricochetTargetId: nextTarget.id,
             armorShredBonus: proj.armorShredBonus ?? 0,
             ...(proj.armorShredMult !== undefined ? { armorShredMult: proj.armorShredMult } : {}),
             hitIds: [...blastHitIds],
             lifeTicks: 0,
             ...(detKnockback > 0 ? { knockback: detKnockback } : {}),
-          });
+          };
+          spawnedRicochets.push(childProj);
+          pendingRicochetProjsScratch.push(childProj);
+          pendingRicochetTargetsScratch.push(nextTarget);
+          pendingRicochetSpeedsScratch.push(bounceSpeed);
         }
       }
 
@@ -4095,7 +4562,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               } else if (proj.knockback !== undefined && proj.knockback > 0) {
                 queueKnockback(asher, proj.knockback);
               }
-              syncGridAdditions();
+              if (syncGridAdditions()) {
+                revalidateRemainingSweptCandidates(proj, k + 1);
+              }
 
               if (proj.bouncesLeft > 0) {
                 const reservedPierceIds = collectReservedPierceIds(state, proj, candidate);
@@ -4116,7 +4585,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                   state.nextEntityId += 1;
                   const childDamage =
                     sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
-                  spawnedRicochets.push({
+                  const childTarget = ricochetVel.target;
+                  const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
+                  const childProj: Projectile = {
                     id: childId,
                     weaponId: proj.weaponId,
                     x: candidate.hitX,
@@ -4134,6 +4605,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     piercedCount: 0,
                     bouncesLeft: proj.bouncesLeft - 1,
                     bouncedCount: proj.bouncedCount + 1,
+                    ricochetTargetId: childTarget.id,
                     armorShredBonus: proj.armorShredBonus ?? 0,
                     ...(proj.armorShredMult !== undefined
                       ? { armorShredMult: proj.armorShredMult }
@@ -4143,7 +4615,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     ...(proj.knockback !== undefined && proj.knockback > 0
                       ? { knockback: proj.knockback }
                       : {}),
-                  });
+                  };
+                  spawnedRicochets.push(childProj);
+                  pendingRicochetProjsScratch.push(childProj);
+                  pendingRicochetTargetsScratch.push(childTarget);
+                  pendingRicochetSpeedsScratch.push(childSpeed);
                   proj.bouncesLeft = 0;
                 }
               }
@@ -4163,10 +4639,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.bladePhase = 'hover';
           proj.vx = 0;
           proj.vy = 0;
-          proj.hitIds = [];
-          proj.piercedCount = 0;
-          proj.pierceLeft =
-            proj.bladeMaxPierce ?? Math.max(0, Math.trunc(state.turret.spec.pierce));
         }
       } else if (phase === 'hover') {
         proj.prevX = proj.x;
@@ -4232,10 +4704,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (asher.hp <= 0 || isAsherInvulnerable(asher)) {
               continue;
             }
-            proj.hitIds.push(asher.id);
-            resolveProjectileImpact(asher, proj.damage, proj.isCrit, true);
             const dx = asher.x - proj.x;
             const dy = asher.y - proj.y;
+            const hoverReach = hoverRadius + asher.radius;
+            if (dx * dx + dy * dy > hoverReach * hoverReach + 1e-6) {
+              continue;
+            }
+            proj.hitIds.push(asher.id);
+            resolveProjectileImpact(asher, proj.damage, proj.isCrit, true);
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             applyDamageToAsher(
               state,
@@ -4373,7 +4849,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               } else if (proj.knockback !== undefined && proj.knockback > 0) {
                 queueKnockback(asher, proj.knockback);
               }
-              syncGridAdditions();
+              if (syncGridAdditions()) {
+                revalidateRemainingSweptCandidates(proj, k + 1);
+              }
 
               if (proj.bouncesLeft > 0) {
                 const reservedPierceIds = collectReservedPierceIds(state, proj, candidate);
@@ -4394,7 +4872,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                   state.nextEntityId += 1;
                   const childDamage =
                     sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
-                  spawnedRicochets.push({
+                  const childTarget = ricochetVel.target;
+                  const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
+                  const childProj: Projectile = {
                     id: childId,
                     weaponId: proj.weaponId,
                     x: candidate.hitX,
@@ -4412,13 +4892,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     piercedCount: 0,
                     bouncesLeft: proj.bouncesLeft - 1,
                     bouncedCount: proj.bouncedCount + 1,
+                    ricochetTargetId: childTarget.id,
                     armorShredBonus: proj.armorShredBonus ?? 0,
                     ...(proj.armorShredMult !== undefined
                       ? { armorShredMult: proj.armorShredMult }
                       : {}),
                     hitIds: childExcludeIds,
                     lifeTicks: 0,
-                  });
+                  };
+                  spawnedRicochets.push(childProj);
+                  pendingRicochetProjsScratch.push(childProj);
+                  pendingRicochetTargetsScratch.push(childTarget);
+                  pendingRicochetSpeedsScratch.push(childSpeed);
                   proj.bouncesLeft = 0;
                 }
               }
@@ -4602,7 +5087,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         } else if (proj.knockback !== undefined && proj.knockback > 0) {
           queueKnockback(asher, proj.knockback);
         }
-        syncGridAdditions();
+        if (syncGridAdditions()) {
+          revalidateRemainingSweptCandidates(proj, k + 1);
+        }
 
         if (proj.pierceLeft > 0) {
           if (proj.bouncesLeft > 0) {
@@ -4624,7 +5111,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               state.nextEntityId += 1;
               const childBase = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
               const childDamage = childBase * ricochetBouncedMult;
-              spawnedRicochets.push({
+              const childTarget = ricochetVel.target;
+              const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
+              const childProj: Projectile = {
                 id: childId,
                 weaponId: proj.weaponId,
                 ...(proj.delivery !== undefined ? { delivery: proj.delivery } : {}),
@@ -4643,6 +5132,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 piercedCount: 0,
                 bouncesLeft: proj.bouncesLeft - 1,
                 bouncedCount: proj.bouncedCount + 1,
+                ricochetTargetId: childTarget.id,
                 armorShredBonus: proj.armorShredBonus ?? 0,
                 ...(proj.armorShredMult !== undefined
                   ? { armorShredMult: proj.armorShredMult }
@@ -4652,7 +5142,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 ...(proj.knockback !== undefined && proj.knockback > 0
                   ? { knockback: proj.knockback }
                   : {}),
-              });
+              };
+              spawnedRicochets.push(childProj);
+              pendingRicochetProjsScratch.push(childProj);
+              pendingRicochetTargetsScratch.push(childTarget);
+              pendingRicochetSpeedsScratch.push(childSpeed);
               proj.bouncesLeft = 0;
             }
           }
@@ -4669,6 +5163,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           );
 
           if (ricochetVel !== null) {
+            const bounceTarget = ricochetVel.target;
+            const bounceSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
             proj.prevX = candidate.hitX;
             proj.prevY = candidate.hitY;
             proj.x = candidate.hitX;
@@ -4677,11 +5173,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.vy = ricochetVel.vy;
             proj.bouncesLeft -= 1;
             proj.bouncedCount += 1;
+            proj.ricochetTargetId = bounceTarget.id;
             proj.baseDamage = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
             proj.damage = proj.baseDamage * ricochetBouncedMult;
             proj.maxRange = undefined;
             proj.optimalRangeMax = undefined;
             proj.farRangeDamageMult = undefined;
+            pendingRicochetProjsScratch.push(proj);
+            pendingRicochetTargetsScratch.push(bounceTarget);
+            pendingRicochetSpeedsScratch.push(bounceSpeed);
             consumed = false;
             break;
           }
@@ -4742,16 +5242,48 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
   }
 
   if (knockbackMap.size > 0) {
-    const kbCandidates: KnockbackCandidate[] = [];
+    projKbCandidatesScratch.length = 0;
     for (const entry of knockbackMap.values()) {
-      kbCandidates.push({
+      projKbCandidatesScratch.push({
         asher: entry.asher,
-        originalY: entry.originalY,
+        originalY: entry.asher.y,
         push: entry.push,
         ...(entry.lateralShift !== 0 ? { desiredX: entry.asher.x + entry.lateralShift } : {}),
       });
     }
-    applySafeKnockbackBatch(state, kbCandidates);
+    applySafeKnockbackBatch(state, projKbCandidatesScratch);
+    projKbCandidatesScratch.length = 0;
+
+    if (pendingRicochetProjsScratch.length > 0) {
+      const defenseLineY = state.world.defenseLineY;
+      for (let r = 0; r < pendingRicochetProjsScratch.length; r += 1) {
+        const rProj = pendingRicochetProjsScratch[r]!;
+        const rTarget = pendingRicochetTargetsScratch[r]!;
+        const rSpeed = pendingRicochetSpeedsScratch[r]!;
+        if (
+          rTarget.hp > 0 &&
+          !isAsherInvulnerable(rTarget) &&
+          rSpeed > 1e-6 &&
+          rProj.x >= minX &&
+          rProj.x <= maxX &&
+          rProj.y >= minY &&
+          rProj.y <= maxY &&
+          knockbackMap.has(rTarget.id)
+        ) {
+          const dir = computeRicochetDirection(
+            rProj.x,
+            rProj.y,
+            rTarget,
+            rProj.vx,
+            rProj.vy,
+            rSpeed,
+            defenseLineY,
+          );
+          rProj.vx = dir.nx * rSpeed;
+          rProj.vy = dir.ny * rSpeed;
+        }
+      }
+    }
   }
 }
 
@@ -6869,6 +7401,7 @@ function triggerHitCounterSalvo(
   attacker: Asher,
   isMeleeBreach: boolean,
   events: SimEvent[],
+  cardPoolOverride?: readonly UpgradeCardDef[],
 ): void {
   if (state.hp <= 0 || state.phase === 'defeat') {
     return;
@@ -7007,8 +7540,11 @@ function triggerHitCounterSalvo(
 
       const specOptimalRange = sanitizeFinite(spec.optimalRangeMax ?? 0, 0, 0, 100_000);
       const specFarMult = sanitizeFinite(spec.farRangeDamageMult ?? 1, 1, 0, 10);
+      const splitMods = computeSplitProjectileMods(state, cardPoolOverride);
       const counterKb =
-        sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) * snareKnockbackMult;
+        sanitizeFinite(spec.knockback ?? 0, 0, 0, 10_000) *
+        splitMods.damageMult *
+        snareKnockbackMult;
 
       const applyCounterImpact = (
         hitTarget: Asher,
@@ -7070,6 +7606,7 @@ function triggerHitCounterSalvo(
             angle: shotAngle,
             isCrit,
             piercedCount: 0,
+            isCounterSalvo: true,
           },
           events,
         );
@@ -7105,6 +7642,7 @@ function triggerHitCounterSalvo(
             break;
           }
           // Counter shot counts as firing and resets hold-fire field repair timer
+          state.tideState.hasFiredInTide = true;
           cm.fieldRepairHoldTicks = 0;
 
           const dx = target.x - turret.x;
@@ -7225,6 +7763,7 @@ function resolveEnemyAttackOnTurret(
   isMeleeBreach: boolean,
   events: SimEvent[],
   attackKind?: 'breach' | 'melee' | 'spit' | 'barrage',
+  cardPoolOverride?: readonly UpgradeCardDef[],
 ): { readonly blockedByAegis: boolean; readonly hullDamaged: boolean } {
   if (state.hp <= 0 || state.phase === 'defeat') {
     return { blockedByAegis: false, hullDamaged: false };
@@ -7286,13 +7825,17 @@ function resolveEnemyAttackOnTurret(
   }
 
   if (hullDamaged && state.hp > 0) {
-    triggerHitCounterSalvo(state, attacker, isMeleeBreach, events);
+    triggerHitCounterSalvo(state, attacker, isMeleeBreach, events, cardPoolOverride);
   }
 
   return { blockedByAegis: false, hullDamaged };
 }
 
-function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
+function stepAshersAndBreaches(
+  state: SimState,
+  events: SimEvent[],
+  cardPoolOverride?: readonly UpgradeCardDef[],
+): void {
   if (state.phase !== 'combat') {
     return;
   }
@@ -7332,7 +7875,10 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
         }
         const preY = asher.y;
 
-        if ((asher.phaseTransitionTicks ?? 0) > 0) {
+        if (
+          (asher.phaseTransitionTicks ?? 0) > 0 ||
+          (asher.chargeInterruptStaggerTicks ?? 0) > 0
+        ) {
           asher.vx = 0;
           asher.vy = 0;
         } else if (isBossEntering(asher)) {
@@ -7342,12 +7888,28 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
               ? Math.max(MIN_BOSS_ENTRANCE_SPEED, safeBossSpeed * BOSS_ENTRANCE_SPEED_MULT)
               : 0;
           asher.vx = 0;
-          asher.vy = entranceVy;
-          asher.y += entranceVy * FIXED_DT;
-          if (asher.y >= BOSS_ENGAGE_Y) {
-            asher.y = BOSS_ENGAGE_Y;
-            asher.entranceComplete = true;
-            asher.vy = asher.speed;
+          if (entranceVy <= 0) {
+            asher.vy = 0;
+          } else {
+            const entranceStep = entranceVy * FIXED_DT;
+            const combatStep = Math.min(
+              entranceStep,
+              Math.max(MIN_MOVING_ASHER_SPEED, safeBossSpeed) * FIXED_DT,
+            );
+            const nextCombatY = asher.y + combatStep;
+            const nextEntranceY = asher.y + entranceStep;
+            if (nextCombatY >= BOSS_ENGAGE_Y) {
+              asher.y = BOSS_ENGAGE_Y;
+              asher.entranceComplete = true;
+              asher.vy = safeBossSpeed;
+            } else if (nextEntranceY >= BOSS_ENGAGE_Y) {
+              // Smooth deceleration into BOSS_ENGAGE_Y so the final arrival step never exceeds 1.0x combat speed
+              asher.vy = entranceVy;
+              asher.y = nextCombatY;
+            } else {
+              asher.vy = entranceVy;
+              asher.y = nextEntranceY;
+            }
           }
         } else if ((asher.stopRange ?? 0) > 0) {
           const stopY = state.world.defenseLineY - asher.stopRange!;
@@ -7368,6 +7930,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
                     removedSummonedEscortsScratch.push(asher);
                   }
                 }
+                const evLenBeforeAttack = events.length;
                 const attackResult = resolveEnemyAttackOnTurret(
                   state,
                   asher,
@@ -7375,7 +7938,22 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
                   false,
                   events,
                   'spit',
+                  cardPoolOverride,
                 );
+                for (let eIdx = evLenBeforeAttack; eIdx < events.length; eIdx += 1) {
+                  const ev = events[eIdx]!;
+                  if (
+                    ev.type === 'boss_ability' &&
+                    ev.abilityKind === 'charge_interrupt' &&
+                    ev.phase === 'trigger'
+                  ) {
+                    for (let k = 0; k < i; k += 1) {
+                      preMoveXScratch[k] = ashers[k]!.x;
+                      preMoveYScratch[k] = ashers[k]!.y;
+                    }
+                    break;
+                  }
+                }
                 if (!attackResult.blockedByAegis && heatOnHit > 0 && state.hp > 0) {
                   pendingHeatOnHit += heatOnHit;
                 }
@@ -7390,7 +7968,11 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
               }
             }
           } else {
-            if (asher.tidebringerId === undefined && asher.vy === 0 && asher.speed > 0) {
+            if (
+              asher.tidebringerId === undefined &&
+              asher.speed > 0 &&
+              (asher.vy === 0 || (asher.isBoss && asher.vy > asher.speed))
+            ) {
               asher.vy = asher.speed;
             }
             asher.x += asher.vx * FIXED_DT;
@@ -7403,7 +7985,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
           if (
             asher.isBoss &&
             asher.tidebringerId === undefined &&
-            asher.vy === 0 &&
+            (asher.vy === 0 || asher.vy > asher.speed) &&
             asher.speed > 0 &&
             asher.y < state.world.defenseLineY
           ) {
@@ -7418,7 +8000,11 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
           if (asher.isBoss) {
             asher.y = state.world.defenseLineY;
             asher.vy = 0;
-            if ((asher.phaseTransitionTicks ?? 0) > 0 || (asher.stopRange ?? 0) > 0) {
+            if (
+              (asher.phaseTransitionTicks ?? 0) > 0 ||
+              (asher.chargeInterruptStaggerTicks ?? 0) > 0 ||
+              (asher.stopRange ?? 0) > 0
+            ) {
               applyContactHit = false;
             } else {
               const nextCd = Math.max(
@@ -7450,6 +8036,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
                 ? asher.contactDamage
                 : Math.round(asher.contactDamage * effectiveBreachMult);
             const heatOnHit = sanitizeFinite(asher.turretHeatOnHit ?? 0, 0, 0, 1_000_000);
+            const evLenBeforeAttack = events.length;
             const attackResult = resolveEnemyAttackOnTurret(
               state,
               asher,
@@ -7457,7 +8044,22 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
               true,
               events,
               asher.isBoss ? 'melee' : 'breach',
+              cardPoolOverride,
             );
+            for (let eIdx = evLenBeforeAttack; eIdx < events.length; eIdx += 1) {
+              const ev = events[eIdx]!;
+              if (
+                ev.type === 'boss_ability' &&
+                ev.abilityKind === 'charge_interrupt' &&
+                ev.phase === 'trigger'
+              ) {
+                for (let k = 0; k < i; k += 1) {
+                  preMoveXScratch[k] = ashers[k]!.x;
+                  preMoveYScratch[k] = ashers[k]!.y;
+                }
+                break;
+              }
+            }
             if (!attackResult.blockedByAegis && heatOnHit > 0 && state.hp > 0) {
               pendingHeatOnHit += heatOnHit;
             }
@@ -7687,6 +8289,7 @@ export function createSimState(
       bossWarningTicksLeft: 0,
       bossWarningName: '',
       bossWarningEmitted: false,
+      hasFiredInTide: false,
     },
     scrap: 0,
     score: 0,
@@ -7751,8 +8354,10 @@ export function createSimState(
   } else {
     const initEvents: SimEvent[] = [];
     beginTide(state, 1, initEvents, tideProvider);
+    state.tideState.hasFiredInTide = false;
     state.lastEvents = initEvents;
   }
+  state.tideState.hasFiredInTide = false;
 
   return state;
 }
@@ -7850,6 +8455,7 @@ export function stepSim(
 
     const provider = resolveTideProvider(state, tideProviderOverride);
     beginTide(state, clearedTide + 1, events, provider);
+    state.tideState.hasFiredInTide = false;
 
     state.lastEvents = events;
     return events;
@@ -7877,9 +8483,19 @@ export function stepSim(
     if ((asher.phaseTransitionTicks ?? 0) > 0) {
       asher.phaseTransitionTicks = Math.max(0, asher.phaseTransitionTicks! - 1);
     }
+    if ((asher.chargeInterruptStaggerTicks ?? 0) > 0) {
+      asher.chargeInterruptStaggerTicks = Math.max(
+        0,
+        Math.trunc(sanitizeFinite(asher.chargeInterruptStaggerTicks!, 0, 0, 1_000_000)) - 1,
+      );
+    }
     if (asher.isBoss && asher.entranceComplete !== true && asher.y >= BOSS_ENGAGE_Y) {
       asher.entranceComplete = true;
-      if ((asher.phaseTransitionTicks ?? 0) <= 0 && (asher.surgeTicksLeft ?? 0) <= 0) {
+      if (
+        (asher.phaseTransitionTicks ?? 0) <= 0 &&
+        (asher.chargeInterruptStaggerTicks ?? 0) <= 0 &&
+        (asher.surgeTicksLeft ?? 0) <= 0
+      ) {
         asher.vy = asher.speed;
       }
     }
@@ -7914,12 +8530,16 @@ export function stepSim(
     stepProjectilesAndDamage(state, events);
   }
   if (state.phase === 'combat') {
-    stepAshersAndBreaches(state, events);
+    stepAshersAndBreaches(state, events, cardPoolOverride);
   }
 
   if (state.phase === 'combat' || state.phase === 'intermission') {
     const provider = resolveTideProvider(state, tideProviderOverride);
     stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+  }
+
+  if (state.tide !== prevTide) {
+    state.tideState.hasFiredInTide = false;
   }
 
   if (state.phase !== 'combat' || state.tide !== prevTide) {
