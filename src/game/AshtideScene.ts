@@ -3012,14 +3012,28 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private hasEngageableAsher(): boolean {
-    for (let i = 0; i < this.sim.ashers.length; i += 1) {
-      const a = this.sim.ashers[i]!;
+    const turret = this.sim.turret;
+    const range = turret.spec.range;
+    const hasRangeCap = range !== undefined && Number.isFinite(range) && range > 0;
+    const turretX = turret.x;
+    const turretY = turret.y;
+    const ashers = this.sim.ashers;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
       if (
         a.hp > 0 &&
         !isBossEntering(a) &&
         !((a.phaseTransitionTicks ?? 0) > 0) &&
         a.y + a.radius > TOP_ENGAGE_Y
       ) {
+        if (hasRangeCap) {
+          const dx = a.x - turretX;
+          const dy = a.y - turretY;
+          const reach = range + a.radius;
+          if (dx * dx + dy * dy > reach * reach) {
+            continue;
+          }
+        }
         return true;
       }
     }
@@ -3944,7 +3958,10 @@ export class AshtideScene extends Phaser.Scene {
     if (step === 0) {
       return;
     }
-    this.pendingThrottleDelta = clamp(this.pendingThrottleDelta + step, -3, 3);
+    const rawTier = this.sim.turret.throttleTier;
+    const curTier = Number.isFinite(rawTier) ? clamp(rawTier, 0, 3) : 1;
+    const nextTier = clamp(curTier + this.pendingThrottleDelta + step, 0, 3);
+    this.pendingThrottleDelta = nextTier - curTier;
   }
 
   private destroySceneDisplayObjects(): void {
@@ -4721,6 +4738,7 @@ export class AshtideScene extends Phaser.Scene {
     let hasExplicitFireRedline = false;
     let hasRedlineFireThisTick = false;
     let hasOverheatBlastThisTick = false;
+    let hasTurretHitThisTick = false;
     this.sameTickFireRayCount = 0;
     const turretForFire = this.sim.turret;
     for (let i = 0; i < events.length; i += 1) {
@@ -4729,6 +4747,10 @@ export class AshtideScene extends Phaser.Scene {
         sameTickKillCount += 1;
       } else if (ev0?.type === 'overheat_blast') {
         hasOverheatBlastThisTick = true;
+      } else if (ev0?.type === 'turret_hit') {
+        if (ev0.isSelfBurn !== true) {
+          hasTurretHitThisTick = true;
+        }
       } else if (ev0?.type === 'fire') {
         const fireInRedline =
           typeof ev0.inRedline === 'boolean'
@@ -4958,11 +4980,15 @@ export class AshtideScene extends Phaser.Scene {
           handoffIn.armorMitigated = ev.armorMitigated > 0;
           const revealDelayMs = computeDamageNumberHandoffMs(handoffIn);
 
-          const resolvedProjRedline = this.resolveHitProjectileRedline(ev.targetId, ev.x, ev.y);
+          const isCounterSalvoHit =
+            (ev as { readonly isCounterSalvo?: boolean }).isCounterSalvo === true;
+          const resolvedProjRedline = isCounterSalvoHit
+            ? false
+            : this.resolveHitProjectileRedline(ev.targetId, ev.x, ev.y);
           const isRedlineHit =
             resolvedProjRedline !== null
               ? resolvedProjRedline
-              : hasOverheatBlastThisTick
+              : hasOverheatBlastThisTick || hasTurretHitThisTick
                 ? false
                 : this.preStepProjectileCount > 0
                   ? false
