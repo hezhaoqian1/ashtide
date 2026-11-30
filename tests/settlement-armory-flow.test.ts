@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
-import type { RunAshSettlement, StorageLike } from '../src/meta/index.ts';
+import type { MetaUnlockMilestones, RunAshSettlement, StorageLike } from '../src/meta/index.ts';
 import {
   ARMORY_PREVIEW_BTN,
   SETTLEMENT_MILESTONE_BAR,
@@ -690,9 +690,261 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       elapsedMs: 900,
     });
     expect(view.titleText).toBe('二十潮全清');
+    expect(view.isClimaxVictory).toBe(false);
+    expect(view.climaxSubtitleText).toBeNull();
     expect(view.primaryCtaLabel).toBe('前往军械库');
     expect(view.secondaryHintText).toContain('[H] 军械库');
     expect(view.roll.complete).toBe(true);
+  });
+
+  it('supports T20 climax victory presentation contract with compact badge-clearing title and full dramatic subtitle while preserving roll, breakdown, milestone, and touch/desktop copy', () => {
+    const victorySettlement: RunAshSettlement = {
+      outcome: 'victory',
+      finalTide: 20,
+      kills: 240,
+      tideAsh: 100,
+      killAsh: 9,
+      victoryBonusAsh: 75,
+      salvageLevel: 1,
+      salvageMultiplier: 1.1,
+      totalAshEarned: 202,
+      previousAsh: 40,
+      newAshBalance: 242,
+      isNewBestTide: true,
+      prevBestTide: 16,
+      newBestTide: 20,
+    };
+
+    const milestones: MetaUnlockMilestones = {
+      affordableCount: 2,
+      newlyAffordableCount: 2,
+      affordableTurretNames: ['断脊'],
+      nextLockedTurret: null,
+      nextCheapestUnlock: null,
+      unlockedTurretCount: 2,
+      totalTurretCount: 6,
+      unlockedCardCount: 1,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 1,
+      bonusLevelsTotal: 20,
+    };
+
+    for (const elapsedMs of [0, 450, SETTLEMENT_ROLL_DURATION_MS] as const) {
+      const baseVictory = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'victory',
+        tideReached: 20,
+        kills: 240,
+        scrap: 1200,
+        score: 8800,
+        runDurationMs: 240_000,
+        settlement: victorySettlement,
+        milestones,
+        elapsedMs,
+        isTouchMode: false,
+      });
+
+      const climaxDesktop = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'victory',
+        tideReached: 20,
+        kills: 240,
+        scrap: 1200,
+        score: 8800,
+        runDurationMs: 240_000,
+        settlement: victorySettlement,
+        milestones,
+        elapsedMs,
+        isTouchMode: false,
+        isClimaxVictory: true,
+      });
+
+      expect(climaxDesktop.isClimaxVictory).toBe(true);
+      expect(climaxDesktop.titleText).toBe('终烬崩落');
+      expect(climaxDesktop.climaxSubtitleText).toBe('三律灰冠已覆灭 · 二十潮全清');
+
+      // Quantitative layout clearance: overlayTitle is centered at x=270 (34px bold + 6px stroke)
+      // inside SETTLEMENT_PANEL (x=46..494, w=448), clearing SETTLEMENT_NEW_BEST_BADGE (x=374..470)
+      expect(climaxDesktop.titleText.length).toBeLessThanOrEqual(5);
+      const estimatedTitleWidthPx = climaxDesktop.titleText.length * 34 + 6;
+      const titleRightEdgePx = 270 + estimatedTitleWidthPx * 0.5;
+      expect(titleRightEdgePx).toBeLessThan(SETTLEMENT_NEW_BEST_BADGE.x);
+      expect(SETTLEMENT_NEW_BEST_BADGE.x - titleRightEdgePx).toBeGreaterThanOrEqual(20);
+
+      // Subtitle centered below title must comfortably fit inside 412px inner panel width at 14px CJK sizing
+      const subtitle = climaxDesktop.climaxSubtitleText!;
+      let estimatedSubtitleWidthPx = 0;
+      for (let i = 0; i < subtitle.length; i += 1) {
+        estimatedSubtitleWidthPx += subtitle.charCodeAt(i) > 0xff ? 14 : 8;
+      }
+      expect(estimatedSubtitleWidthPx).toBeLessThanOrEqual(412);
+
+      // Rolling counters, breakdown, new-best badge, milestone teaser, CTA, and desktop hint are preserved identically
+      expect(climaxDesktop.roll).toEqual(baseVictory.roll);
+      expect(climaxDesktop.ashBreakdownText).toBe('潮次 +100 · 击杀 +9 · 通关 +75 · 收集器 ×1.1');
+      expect(climaxDesktop.newBestBadgeText).toBe('新纪录！');
+      expect(climaxDesktop.hasAffordableUnlock).toBe(true);
+      expect(climaxDesktop.unlockTeaserText).toBe('可解锁新炮「断脊」等 2 项');
+      expect(climaxDesktop.unlockProgressRatio).toBe(1);
+      expect(climaxDesktop.primaryCtaLabel).toBe('前往军械库');
+      expect(climaxDesktop.secondaryHintText).toBe(
+        '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+      );
+    }
+
+    const climaxTouch = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 240,
+      scrap: 1200,
+      score: 8800,
+      runDurationMs: 240_000,
+      settlement: victorySettlement,
+      milestones,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isTouchMode: true,
+      isClimaxVictory: true,
+    });
+    expect(climaxTouch.isClimaxVictory).toBe(true);
+    expect(climaxTouch.titleText).toBe('终烬崩落');
+    expect(climaxTouch.climaxSubtitleText).toBe('三律灰冠已覆灭 · 二十潮全清');
+    expect(climaxTouch.primaryCtaLabel).toBe('前往军械库');
+    expect(climaxTouch.secondaryHintText).toBe('轻点上方按钮前往军械库');
+  });
+
+  it('clamps isClimaxVictory strictly to false on defeat, mismatched outcomes, stress mode, null settlement, or omitted/false flag', () => {
+    const victorySettlement: RunAshSettlement = {
+      ...sampleSettlement,
+      outcome: 'victory',
+      finalTide: 20,
+      kills: 200,
+      victoryBonusAsh: 75,
+    };
+
+    // 1. Defeat with isClimaxVictory: true -> safely clamped to false
+    const defeatClamped = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 8,
+      kills: 120,
+      scrap: 400,
+      score: 1800,
+      runDurationMs: 80_000,
+      settlement: sampleSettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(defeatClamped.isClimaxVictory).toBe(false);
+    expect(defeatClamped.titleText).toBe('防线失守');
+    expect(defeatClamped.climaxSubtitleText).toBeNull();
+
+    // 2. Defeat with stale/mismatched victory settlement and isClimaxVictory: true -> clamped to false
+    const defeatMismatchedSettlement = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 20,
+      kills: 200,
+      scrap: 400,
+      score: 1800,
+      runDurationMs: 80_000,
+      settlement: victorySettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(defeatMismatchedSettlement.isClimaxVictory).toBe(false);
+    expect(defeatMismatchedSettlement.titleText).toBe('防线失守');
+    expect(defeatMismatchedSettlement.climaxSubtitleText).toBeNull();
+
+    // 3. Victory with mismatched defeat settlement and isClimaxVictory: true -> clamped to false
+    const victoryMismatchedSettlement = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: sampleSettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(victoryMismatchedSettlement.isClimaxVictory).toBe(false);
+    expect(victoryMismatchedSettlement.titleText).toBe('二十潮全清');
+    expect(victoryMismatchedSettlement.climaxSubtitleText).toBeNull();
+
+    // 4. Null settlement with isClimaxVictory: true -> clamped to false
+    const nullSettlementView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: null,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(nullSettlementView.isClimaxVictory).toBe(false);
+    expect(nullSettlementView.titleText).toBe('二十潮全清');
+    expect(nullSettlementView.climaxSubtitleText).toBeNull();
+
+    // 5. Stress mode with isClimaxVictory: true -> clamped to false
+    const stressVictoryView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: true,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: victorySettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(stressVictoryView.isClimaxVictory).toBe(false);
+    expect(stressVictoryView.titleText).toBe('二十潮全清');
+    expect(stressVictoryView.climaxSubtitleText).toBeNull();
+
+    // 6. Omitted vs explicit false on victory preserves existing titleText byte-for-byte
+    const omittedVictory = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: victorySettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+    });
+    const explicitFalseVictory = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: victorySettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: false,
+    });
+    expect(omittedVictory.isClimaxVictory).toBe(false);
+    expect(omittedVictory.titleText).toBe('二十潮全清');
+    expect(omittedVictory.climaxSubtitleText).toBeNull();
+    expect(explicitFalseVictory).toEqual(omittedVictory);
   });
 });
 
