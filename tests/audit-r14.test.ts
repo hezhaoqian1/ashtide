@@ -1049,7 +1049,7 @@ describe('R14 Audit Regressions & Redline/Danger/Overheat Feel Upgrades', () => 
         fxGfx.clear();
         s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
         const urgentTris = fxGfx.triangles.filter(
-          (t) => t.color === 0xf87171 || t.color === 0xf07878,
+          (t) => t.color === 0xf87171 || t.color === 0xf47070,
         );
         expect(urgentTris.length, `tMs=${tMs} flash=${flashIntensity}`).toBeGreaterThan(0);
         const tri = urgentTris[0]!;

@@ -4,7 +4,7 @@ import { TURRET_DELIVERIES } from '../src/data/types.ts';
 import type { SimEvent, SimState } from '../src/sim/types.ts';
 import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants.ts';
 import type { AccessibilitySettings, DamageNumberItem, DamageNumberPool } from '../src/render/index.ts';
-import { fillClippedTriangle } from '../src/render/index.ts';
+import { DEFAULT_ACCESSIBILITY, fillClippedTriangle } from '../src/render/index.ts';
 
 interface RecordedTri {
   x0: number;
@@ -330,6 +330,10 @@ interface BossPresentationStateAccess {
     edgePulseAlpha: number;
     edgeColor: number;
     edgeIsSteady: boolean;
+    corridorLaneX: number;
+    corridorAlpha: number;
+    corridorColor: number;
+    chevronPhase: number;
   };
   bar: {
     visible: boolean;
@@ -347,7 +351,19 @@ interface R26SceneAccess {
   accessibility: AccessibilitySettings;
   aimX: number;
   aimY: number;
-  particles: Array<{ active: boolean; kind: string }>;
+  particles: Array<{
+    active: boolean;
+    kind: string;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    size: number;
+    color: number;
+    alpha: number;
+    elapsedMs: number;
+    lifeMs: number;
+  }>;
   impactRings: Array<{
     active: boolean;
     x: number;
@@ -813,5 +829,289 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       ...fxGfx.triangles.filter((t) => Math.min(t.y0, t.y1, t.y2) < 300).flatMap((t) => [t.y0, t.y1, t.y2]),
     );
     expect(hiddenMinReticleY).toBeLessThan(100);
+  });
+
+  it('[R26-4] renderWorld wires Boss entrance corridor exclusion into DamageNumberPool so popups flank clear of the visual orange corridor and clears on warning exit', () => {
+    const { s } = createSceneHarness(true);
+    s.sim.ashers = [];
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    s.damageNumberPool.clear();
+
+    const warn = s.bossPresentation.getState().warning;
+    warn.warningActive = true;
+    warn.corridorAlpha = 0.85;
+    warn.corridorLaneX = 270;
+    warn.corridorColor = 0xf97316;
+    warn.chevronPhase = 0.2;
+
+    // Spawn 4 normal popups directly inside center corridor x=270, y=340..460
+    for (let i = 0; i < 4; i += 1) {
+      s.damageNumberPool.spawn({
+        x: 270,
+        y: 340 + i * 38,
+        damage: 17,
+        isCrit: false,
+        armorMitigated: false,
+      });
+    }
+
+    s.renderWorld(1);
+    const activeDuringWarn = s.damageNumberPool.getActiveView();
+    expect(activeDuringWarn.length).toBe(4);
+    for (const item of activeDuringWarn) {
+      const halfW = item.boxWidth * 0.5;
+      // Every normal popup must clear the visual orange corridor [270-54, 270+54] = [216, 324]
+      const clearsLeft = item.x + halfW <= 270 - 54;
+      const clearsRight = item.x - halfW >= 270 + 54;
+      expect(
+        clearsLeft || clearsRight,
+        `popup x=${item.x.toFixed(1)} halfW=${halfW.toFixed(1)} must flank clear of orange corridor [216, 324]`,
+      ).toBe(true);
+    }
+
+    // Once Boss warning corridor clears, new center popups stay at center x=270 (no stale exclusion!)
+    warn.warningActive = false;
+    warn.corridorAlpha = 0;
+    s.damageNumberPool.clear();
+    s.renderWorld(1);
+    const centerItem = s.damageNumberPool.spawn({
+      x: 270,
+      y: 380,
+      damage: 24,
+      isCrit: false,
+      armorMitigated: false,
+    });
+    expect(Math.abs(centerItem.x - 270)).toBeLessThan(35);
+  });
+
+  it('[R26-6(1) & (2)] mortar_detonate/overheat_blast sparks and Flash-OFF->ON 0x5ea3cc impactRings clear WCAG >= 3.0:1 and stay strictly monotonic across 0%/5%/25%/50%/100%', () => {
+    const srgbToLin = (c: number) => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    const blendedLum = (fgHex: number, alpha: number, bgHex = 0x25282f) => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = Math.round(((fgHex >>> 16) & 255) * a + ((bgHex >>> 16) & 255) * (1 - a));
+      const g = Math.round(((fgHex >>> 8) & 255) * a + ((bgHex >>> 8) & 255) * (1 - a));
+      const b = Math.round((fgHex & 255) * a + (bgHex & 255) * (1 - a));
+      return 0.2126 * srgbToLin(r) + 0.7152 * srgbToLin(g) + 0.0722 * srgbToLin(b);
+    };
+    const bgL = blendedLum(0x25282f, 1, 0x25282f);
+    const contrast = (fgHex: number, alpha: number) => (blendedLum(fgHex, alpha) + 0.05) / (bgL + 0.05);
+
+    const levels = [
+      { flashEnabled: false, flashIntensity: 0 },
+      { flashEnabled: true, flashIntensity: 0.05 },
+      { flashEnabled: true, flashIntensity: 0.25 },
+      { flashEnabled: true, flashIntensity: 0.5 },
+      { flashEnabled: true, flashIntensity: 1.0 },
+    ] as const;
+
+    // Part A: R26-6(1) — mortar_detonate and overheat_blast s%3===0 sparks spawned while Flash-OFF
+    const { s, fxGfx } = createSceneHarness(true);
+    s.sim.ashers = [];
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    s.muzzleFlash.remainingMs = 0;
+    s.aimX = 270;
+    s.aimY = 760;
+
+    for (const [label, ev] of [
+      [
+        'mortar_detonate',
+        {
+          type: 'mortar_detonate',
+          tick: 15,
+          x: 270,
+          y: 360,
+          radius: 70,
+          damage: 45,
+          burnDurationTicks: 156,
+          hitCount: 1,
+        } as SimEvent,
+      ],
+      [
+        'overheat_blast',
+        {
+          type: 'overheat_blast',
+          tick: 16,
+          x: 270,
+          y: 520,
+          radius: 260,
+          damage: 55,
+          hitCount: 2,
+          knockbackPx: 48,
+        } as SimEvent,
+      ],
+    ] as const) {
+      for (const p of s.particles) {
+        p.active = false;
+      }
+      for (const r of s.impactRings) {
+        r.active = false;
+      }
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      s.consumeSimEvents([ev]);
+      const firstSpark = s.particles.find((p) => p.active && p.kind === 'spark');
+      expect(firstSpark, `${label} spawned s=0 spark`).toBeDefined();
+      expect(firstSpark!.color, `${label} must not bake 0xe89b3c`).not.toBe(0xe89b3c);
+
+      // Isolate just this single spark at (270, 360) and verify 0% <= 5% <= 25% <= 50% <= 100%
+      const capturedColor = firstSpark!.color;
+      for (const p of s.particles) {
+        p.active = false;
+      }
+      for (const r of s.impactRings) {
+        r.active = false;
+      }
+      const slot = s.particles[0]!;
+      slot.active = true;
+      slot.kind = 'spark';
+      slot.x = 270;
+      slot.y = 360;
+      slot.vx = 140;
+      slot.vy = -80;
+      slot.size = 6;
+      slot.color = capturedColor;
+      slot.alpha = 1;
+      slot.elapsedMs = 0;
+      slot.lifeMs = 240;
+
+      const sparkLums: number[] = [];
+      for (const lvl of levels) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lvl };
+        fxGfx.clear();
+        s.renderWorld(1);
+        const tri = fxGfx.triangles.find((t) => {
+          const cx = (t.x0 + t.x1 + t.x2) / 3;
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          return Math.abs(cx - 270) < 25 && Math.abs(cy - 360) < 25;
+        });
+        expect(tri, `${label} spark rendered @ flash=${lvl.flashIntensity}`).toBeDefined();
+        expect(contrast(tri!.color, tri!.alpha), `${label} spark CR >= 3.0`).toBeGreaterThanOrEqual(3.0);
+        sparkLums.push(blendedLum(tri!.color, tri!.alpha));
+      }
+      for (let i = 1; i < sparkLums.length; i += 1) {
+        expect(
+          sparkLums[i]!,
+          `${label} spark lum[${i}] (${sparkLums[i]!.toFixed(4)}) >= lum[${i - 1}] (${sparkLums[i - 1]!.toFixed(4)})`,
+        ).toBeGreaterThanOrEqual(sparkLums[i - 1]! - 1e-6);
+      }
+    }
+
+    // Part B: R26-6(2) — 0x5ea3cc impactRing toggled Flash-OFF -> 5% -> 25% -> 50% -> 100%
+    for (const p of s.particles) {
+      p.active = false;
+    }
+    for (const r of s.impactRings) {
+      r.active = false;
+    }
+    s.impactRings[0]!.active = true;
+    s.impactRings[0]!.x = 270;
+    s.impactRings[0]!.y = 360;
+    s.impactRings[0]!.startRadius = 22;
+    s.impactRings[0]!.endRadius = 64;
+    s.impactRings[0]!.color = 0x5ea3cc;
+    s.impactRings[0]!.elapsedMs = 0;
+    s.impactRings[0]!.lifeMs = 280;
+    s.impactRings[0]!.alpha = 0.72;
+
+    const ringLums: number[] = [];
+    for (const lvl of levels) {
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lvl };
+      fxGfx.clear();
+      s.renderWorld(1);
+      const tri = fxGfx.triangles.find((t) => {
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        return Math.hypot(cx - 270, cy - 360) <= 40;
+      });
+      expect(tri, `0x5ea3cc ring rendered @ flash=${lvl.flashIntensity}`).toBeDefined();
+      expect(contrast(tri!.color, tri!.alpha), `0x5ea3cc ring CR >= 3.0 @ ${lvl.flashIntensity}`).toBeGreaterThanOrEqual(3.0);
+      ringLums.push(blendedLum(tri!.color, tri!.alpha));
+    }
+    for (let i = 1; i < ringLums.length; i += 1) {
+      expect(
+        ringLums[i]!,
+        `0x5ea3cc ring lum[${i}] (${ringLums[i]!.toFixed(4)}) >= lum[${i - 1}] (${ringLums[i - 1]!.toFixed(4)})`,
+      ).toBeGreaterThanOrEqual(ringLums[i - 1]! - 1e-6);
+    }
+  });
+
+  it('[R26-6(3)] drawTurret dangerUrgentPulse ring clears WCAG >= 3.0:1 and stays strictly monotonic across 0%/1%/5%/10%/25%/50%/100% at pulse trough over #181c23, #1c212b, #25282f', () => {
+    const srgbToLin = (c: number) => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    const blendedLum = (fgHex: number, alpha: number, bgHex: number) => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = Math.round(((fgHex >>> 16) & 255) * a + ((bgHex >>> 16) & 255) * (1 - a));
+      const g = Math.round(((fgHex >>> 8) & 255) * a + ((bgHex >>> 8) & 255) * (1 - a));
+      const b = Math.round((fgHex & 255) * a + (bgHex & 255) * (1 - a));
+      return 0.2126 * srgbToLin(r) + 0.7152 * srgbToLin(g) + 0.0722 * srgbToLin(b);
+    };
+    const contrast = (fgHex: number, alpha: number, bgHex: number) =>
+      (blendedLum(fgHex, alpha, bgHex) + 0.05) / (blendedLum(bgHex, 1, bgHex) + 0.05);
+
+    const { s, fxGfx } = createSceneHarness(true);
+    s.sim.ashers = [];
+    s.sim.projectiles = [];
+    s.sim.burnZones = [];
+    s.muzzleFlash.remainingMs = 0;
+    s.particles.length = 0;
+    for (const r of s.impactRings) {
+      r.active = false;
+    }
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.95;
+    s.aimX = 270;
+    s.aimY = 300;
+    // Exact trough of 2.55 Hz dangerUrgentPulse sin wave (sin(1.5*pi) = -1 -> dangerUrgentPulse = 0)
+    (s as unknown as { visualTimeMs: number }).visualTimeMs = 750 / 2.55;
+
+    const tx = s.sim.turret.x;
+    const ty = s.sim.turret.y;
+    const levels = [
+      { flashEnabled: false, flashIntensity: 0 },
+      { flashEnabled: true, flashIntensity: 0.01 },
+      { flashEnabled: true, flashIntensity: 0.05 },
+      { flashEnabled: true, flashIntensity: 0.1 },
+      { flashEnabled: true, flashIntensity: 0.25 },
+      { flashEnabled: true, flashIntensity: 0.5 },
+      { flashEnabled: true, flashIntensity: 1.0 },
+    ] as const;
+
+    const samples: Array<{ level: number; color: number; alpha: number }> = [];
+    for (const lvl of levels) {
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, shakeEnabled: false, shakeIntensity: 0, ...lvl };
+      fxGfx.clear();
+      s.renderWorld(1);
+      // dangerUrgentPulse ring is drawn on fxGfx at r = 39.2 + 0.5 * 2.2 = 40.3px around (tx, ty)
+      const tri = fxGfx.triangles.find((t) => {
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        const dist = Math.hypot(cx - tx, cy - ty);
+        return dist >= 37.5 && dist <= 43.5;
+      });
+      expect(tri, `dangerUrgentPulse ring rendered @ flash=${lvl.flashIntensity}`).toBeDefined();
+      samples.push({ level: lvl.flashIntensity, color: tri!.color, alpha: tri!.alpha });
+    }
+
+    for (const bgHex of [0x181c23, 0x1c212b, 0x25282f, 0x2f343e]) {
+      const lums = samples.map((sample) => {
+        expect(
+          contrast(sample.color, sample.alpha, bgHex),
+          `bg=0x${bgHex.toString(16)} flash=${sample.level} CR >= 3.0`,
+        ).toBeGreaterThanOrEqual(3.0);
+        return blendedLum(sample.color, sample.alpha, bgHex);
+      });
+      for (let i = 1; i < lums.length; i += 1) {
+        expect(
+          lums[i]!,
+          `bg=0x${bgHex.toString(16)} flash=${samples[i]!.level} lum (${lums[i]!.toFixed(4)}) >= flash=${samples[i - 1]!.level} lum (${lums[i - 1]!.toFixed(4)})`,
+        ).toBeGreaterThanOrEqual(lums[i - 1]! - 1e-6);
+      }
+    }
   });
 });
