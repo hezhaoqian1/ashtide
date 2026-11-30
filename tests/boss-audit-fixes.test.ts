@@ -34,6 +34,7 @@ import {
   hashSimState,
   makeDataAsherSpec,
   makeWardenSpec,
+  maybeTriggerTidebringerChargeInterrupt,
   spawnAsherFromSpec,
   spawnTidebringerSummons,
   stepSim,
@@ -1321,5 +1322,801 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     stepSim(state, IDLE_INPUT);
     expect(boss.activeTetherCount).toBe(1);
     expect(computeShieldTetherReduction(state, boss)).toBe(0.45);
+  });
+
+  it('[R3 P1-1] standoff Phase 2 Boss parked at defenseLineY skips melee, phase transition resets meleeAttackCooldownTicks to 0.5x interval, and near-wall ash-mites spawn >= 72px from wall', () => {
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    const state = createSimState(701, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+
+    const boss = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], DEFENSE_LINE_Y);
+    boss.entranceComplete = true;
+    boss.phase1SummonTriggered = true;
+    boss.meleeAttackCooldownTicks = 0;
+
+    const fullMeleeInterval = boss.meleeAttackIntervalTicks ?? 120;
+    const expectedHalfCooldown = Math.max(1, Math.round(fullMeleeInterval * 0.5));
+
+    // Phase 1 -> Phase 2 (standoff stopRange > 0) while parked at defenseLineY
+    const p2Events: SimEvent[] = [];
+    transitionTidebringerPhase(state, boss, ironDef, ironDef.phases[1]!, p2Events, {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+
+    // 1) Stale 0 meleeAttackCooldownTicks must be reset to 0.5x interval on phase transition
+    expect(boss.meleeAttackCooldownTicks).toBe(expectedHalfCooldown);
+    expect(boss.stopRange).toBeGreaterThan(0);
+
+    // 2) Near-wall Phase 2 ash-mite flank summons must leave >= 72px (>= 1.0s reaction time) from defenseLineY
+    const p2Mites = state.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+    expect(p2Mites.length).toBe(3);
+    for (const mite of p2Mites) {
+      expect(mite.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - Math.max(mite.radius + 8, 72));
+      expect((DEFENSE_LINE_Y - mite.y) / mite.speed).toBeGreaterThanOrEqual(1.0);
+      expect(Math.hypot(mite.x - boss.x, mite.y - boss.y)).toBeGreaterThanOrEqual(
+        (boss.radius + mite.radius) * 0.95 - 1e-6,
+      );
+    }
+
+    // 3) Remove mites and run 180 ticks past stagger in standoff Phase 2 while parked at defenseLineY:
+    // Boss MUST NOT melee-slam during standoff stopRange > 0
+    state.ashers = [boss];
+    boss.summonCooldownTicks = 9999;
+    const hpBeforeStandoff = state.hp;
+    let standoffMeleeHits = 0;
+    for (let t = 0; t < 180; t += 1) {
+      const evs = stepSim(state, IDLE_INPUT);
+      for (const ev of evs) {
+        if (ev.type === 'turret_hit' && ev.targetId === boss.id) {
+          standoffMeleeHits += 1;
+        }
+      }
+    }
+    expect(boss.phaseTransitionTicks).toBe(0);
+    expect(standoffMeleeHits).toBe(0);
+    expect(state.hp).toBe(hpBeforeStandoff);
+
+    // 4) Transition into Phase 3 (stopRange === 0) at defenseLineY: melee cooldown resets to 0.5x (no instant tick-1 slam)
+    boss.meleeAttackCooldownTicks = 0;
+    transitionTidebringerPhase(state, boss, ironDef, ironDef.phases[2]!, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    expect(boss.stopRange).toBe(0);
+    expect(boss.meleeAttackCooldownTicks).toBe(expectedHalfCooldown);
+    boss.phaseTransitionTicks = 0;
+
+    // First (expectedHalfCooldown - 1) ticks must NOT strike; exact tick expectedHalfCooldown strikes
+    const hpBeforeP3 = state.hp;
+    for (let t = 0; t < expectedHalfCooldown - 1; t += 1) {
+      const evs = stepSim(state, IDLE_INPUT);
+      expect(evs.some((e) => e.type === 'turret_hit' && e.targetId === boss.id)).toBe(false);
+    }
+    expect(state.hp).toBe(hpBeforeP3);
+    const strikeEvs = stepSim(state, IDLE_INPUT);
+    expect(strikeEvs.some((e) => e.type === 'turret_hit' && e.targetId === boss.id)).toBe(true);
+    expect(state.hp).toBe(hpBeforeP3 - boss.contactDamage);
+  });
+
+  it('[R3 P2-1] spawnTidebringerSummons clamps minY >= 108 + radius + 2 so rear-row escorts never hide beneath Top Boss HP Bar', () => {
+    const cases = [
+      { label: 'Ironspine ash-mite (r=10)', bossTide: 5, ashlingId: 'ash-mite' },
+      { label: 'Veilcaster fissure-husk (r=15)', bossTide: 10, ashlingId: 'fissure-husk' },
+    ];
+
+    for (const tc of cases) {
+      const state = createSimState(702, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const boss = spawnAsherFromSpec(state, makeWardenSpec(tc.bossTide), TURRET_X, [], BOSS_ENGAGE_Y);
+      boss.entranceComplete = true;
+
+      // Pack forward and center-band rows so the summon MUST fall back to the rear row above boss.y
+      const blockerSpec: AsherSpec = {
+        ...DEFAULT_ASHER_SPEC,
+        id: 'top_row_blocker',
+        radius: 22,
+        speed: 0,
+      };
+      for (const rowY of [boss.y + 6, boss.y + boss.radius + 19, boss.y + boss.radius + 39, boss.y + boss.radius + 71]) {
+        for (let bx = ROAD_LEFT + 22; bx <= ROAD_RIGHT - 22; bx += 36) {
+          if (Math.hypot(bx - boss.x, rowY - boss.y) >= (boss.radius + 22) * 0.95) {
+            spawnAsherFromSpec(state, blockerSpec, bx, [], rowY);
+          }
+        }
+      }
+
+      const spawned = spawnTidebringerSummons(
+        state,
+        boss,
+        {
+          ashlingId: tc.ashlingId,
+          onEnterCount: 2,
+          periodicCount: 0,
+          intervalSec: 10,
+          maxTotalSummons: 4,
+          flankOffset: 0,
+        },
+        2,
+        [],
+        {
+          // Force rear-row placement (second candidate row)
+          findBestLateralX: (baseX, candY) => (candY < boss.y - 12 ? baseX : null),
+          minClearanceToAshers: () => 50,
+        },
+      );
+      expect(spawned, tc.label).toBe(2);
+      const escorts = state.ashers.filter((a) => !a.isBoss && a.summonerBossId === boss.id);
+      expect(escorts.length, tc.label).toBe(2);
+      for (const esc of escorts) {
+        expect(esc.y, tc.label).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 108) + esc.radius + 2);
+        expect(esc.y - esc.radius, tc.label).toBeGreaterThanOrEqual(110);
+      }
+    }
+  });
+
+  it('[R3 P1-2] populates TurretHitEvent.attackKind on breach/spit/melee/barrage and suppresses Phase 3 point-blank ranged_barrage stacking at defenseLineY', () => {
+    const state = createSimState(703, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+
+    // 1) Standard non-boss breach -> attackKind: 'breach'
+    const crawler = spawnAsherFromSpec(
+      state,
+      makeDataAsherSpec('ash-dragger'),
+      TURRET_X - 80,
+      [],
+      DEFENSE_LINE_Y - 0.1,
+    );
+    const breachEvs = stepSim(state, IDLE_INPUT);
+    const breachHit = breachEvs.find((e) => e.type === 'turret_hit' && e.targetId === crawler.id);
+    expect(breachHit?.type).toBe('turret_hit');
+    if (breachHit?.type === 'turret_hit') {
+      expect(breachHit.attackKind).toBe('breach');
+    }
+
+    // 2) Ranged spitter attack -> attackKind: 'spit'
+    const spitterSpec = makeDataAsherSpec('ember-spitter');
+    const spitterStopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 200);
+    const spitter = spawnAsherFromSpec(state, spitterSpec, TURRET_X + 80, [], spitterStopY);
+    spitter.rangedCooldownTicks = 1;
+    const spitEvs = stepSim(state, IDLE_INPUT);
+    const spitHit = spitEvs.find((e) => e.type === 'turret_hit' && e.targetId === spitter.id);
+    expect(spitHit?.type).toBe('turret_hit');
+    if (spitHit?.type === 'turret_hit') {
+      expect(spitHit.attackKind).toBe('spit');
+    }
+    state.ashers = [];
+
+    // 3) Veilcaster Phase 3: ranged_barrage mid-road -> attackKind: 'barrage'
+    const veilDef = TIDEBRINGER_BY_ID['tidebringer-veilcaster'];
+    const boss = spawnAsherFromSpec(state, makeWardenSpec(10), TURRET_X, [], 500);
+    boss.entranceComplete = true;
+    transitionTidebringerPhase(state, boss, veilDef, veilDef.phases[2]!, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    state.ashers = [boss];
+    boss.phaseTransitionTicks = 0;
+    boss.y = 500;
+    boss.telegraphKind = 'ranged_barrage';
+    boss.telegraphTicksLeft = 1;
+    boss.telegraphTotalTicks = 51;
+    const barrageEvs = stepSim(state, IDLE_INPUT);
+    const barrageHit = barrageEvs.find((e) => e.type === 'turret_hit' && e.targetId === boss.id);
+    expect(barrageHit?.type).toBe('turret_hit');
+    if (barrageHit?.type === 'turret_hit') {
+      expect(barrageHit.attackKind).toBe('barrage');
+    }
+
+    // 4) Veilcaster Phase 3 parked at defenseLineY: melee fires with attackKind: 'melee', ranged_barrage is suppressed
+    boss.y = DEFENSE_LINE_Y;
+    boss.telegraphKind = null;
+    boss.telegraphTicksLeft = 0;
+    boss.pressureCooldownTicks = 1;
+    boss.meleeAttackCooldownTicks = 1;
+
+    const meleeEvs = stepSim(state, IDLE_INPUT);
+    const meleeHit = meleeEvs.find((e) => e.type === 'turret_hit' && e.targetId === boss.id);
+    expect(meleeHit?.type).toBe('turret_hit');
+    if (meleeHit?.type === 'turret_hit') {
+      expect(meleeHit.attackKind).toBe('melee');
+    }
+
+    let parkedBarrageEvents = 0;
+    for (let t = 0; t < 120; t += 1) {
+      boss.meleeAttackCooldownTicks = 999;
+      const evs = stepSim(state, IDLE_INPUT);
+      for (const ev of evs) {
+        if (ev.type === 'boss_ability' && ev.abilityKind === 'ranged_barrage') {
+          parkedBarrageEvents += 1;
+        }
+      }
+    }
+    expect(parkedBarrageEvents).toBe(0);
+    expect(boss.telegraphKind).toBeNull();
+
+    // 5) Once knocked back off defenseLineY, Veilcaster cleanly resumes ranged_barrage
+    boss.y = DEFENSE_LINE_Y - 40;
+    let resumedBarrage = false;
+    for (let t = 0; t < 5; t += 1) {
+      const evs = stepSim(state, IDLE_INPUT);
+      if (
+        evs.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'ranged_barrage' &&
+            e.phase === 'telegraph',
+        )
+      ) {
+        resumedBarrage = true;
+        break;
+      }
+    }
+    expect(resumedBarrage).toBe(true);
+
+    // 6) In-flight ranged_barrage telegraph that walks onto defenseLineY before completion cancels without firing 'barrage'
+    boss.telegraphKind = 'ranged_barrage';
+    boss.telegraphTicksLeft = 1;
+    boss.telegraphTotalTicks = 51;
+    boss.y = DEFENSE_LINE_Y;
+    boss.meleeAttackCooldownTicks = 999;
+    const hpBeforeArrivalCancel = state.hp;
+    const arrivalEvs = stepSim(state, IDLE_INPUT);
+    expect(state.hp).toBe(hpBeforeArrivalCancel);
+    expect(
+      arrivalEvs.some(
+        (e) =>
+          (e.type === 'boss_ability' &&
+            e.abilityKind === 'ranged_barrage' &&
+            e.phase === 'trigger') ||
+          (e.type === 'turret_hit' && e.attackKind === 'barrage'),
+      ),
+    ).toBe(false);
+    expect(boss.telegraphKind).toBeNull();
+  });
+
+  it('[R3 P1-5] summon & split placement uses spatial grid (no O(N^2) distant-unit scans), stays overlap-free, deterministic, and safe alongside same-tick knockback', () => {
+    const buildCrowdState = (seed: number) => {
+      const state = createSimState(seed, {
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 200,
+          critChance: 0,
+          fireRate: 60,
+          projectileSpeed: 6000,
+          spreadRad: 0,
+          knockback: 35,
+          maxHeat: 1000,
+          heatPerShot: 0,
+        },
+        tideProvider: makeEmptyHoldProvider(),
+      });
+
+      // Spawn 140 distant moving units near y=160..390 (well away from y=650 / y=560)
+      const distantSpec: AsherSpec = {
+        ...DEFAULT_ASHER_SPEC,
+        id: 'distant_crowd',
+        radius: 10,
+        speed: 10,
+        maxHp: 500,
+      };
+      const localBlockerSpec: AsherSpec = {
+        ...distantSpec,
+        id: 'local_blocker',
+        speed: 0,
+      };
+      const distantAshers: Asher[] = [];
+      for (let i = 0; i < 140; i += 1) {
+        const col = i % 14;
+        const row = Math.floor(i / 14);
+        const x = ROAD_LEFT + 18 + col * 30;
+        const y = 160 + row * 24;
+        const u = spawnAsherFromSpec(state, distantSpec, x, [], y);
+        distantAshers.push(u);
+      }
+
+      // Pack local blockers around y=580 so split lateral placement evaluates multiple candidates
+      const broodX = TURRET_X - 80;
+      const bossX = TURRET_X + 80;
+      for (let b = 0; b < 10; b += 1) {
+        const bx = ROAD_LEFT + 28 + b * 40;
+        if (Math.abs(bx - broodX) > 22) {
+          const blk = spawnAsherFromSpec(state, localBlockerSpec, bx, [], 580);
+          blk.vy = 0;
+        }
+      }
+
+      // Place a splitter right in the local crowd at (broodX, 580) with low HP
+      const broodSpec: AsherSpec = {
+        ...makeDataAsherSpec('fissure-husk'),
+        maxHp: 20,
+        maxShield: 0,
+        speed: 0,
+      };
+      const brood = spawnAsherFromSpec(state, broodSpec, broodX, [], 580);
+      brood.vy = 0;
+
+      // Place blockers directly adjacent to brood's split target offsets so lateral search scans candidates
+      for (const offset of [-24, 24]) {
+        const adj = spawnAsherFromSpec(state, localBlockerSpec, broodX + offset, [], 580);
+        adj.vy = 0;
+      }
+
+      // Place Ironspine ahead of the blocker row at (bossX, 660) one shot away from Phase 2 summon, with flank blockers
+      const boss = spawnAsherFromSpec(state, makeWardenSpec(5), bossX, [], 660);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.shield = 0;
+      boss.speed = 0;
+      boss.vy = 0;
+      boss.hp = Math.ceil(boss.maxHp * 0.65) + 10;
+      for (const fdx of [-65, 65]) {
+        const flankBlk = spawnAsherFromSpec(state, localBlockerSpec, bossX + fdx, [], 666);
+        flankBlk.vy = 0;
+      }
+
+      return { state, distantAshers, brood, boss };
+    };
+
+    const run1 = buildCrowdState(704);
+    const run2 = buildCrowdState(704);
+
+    // Instrument x-coordinate reads on a distant unit at y=160 to verify O(1)-local grid queries
+    const probe = run1.distantAshers[0]!;
+    let probeXReads = 0;
+    let probeXVal = probe.x;
+    Object.defineProperty(probe, 'x', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        probeXReads += 1;
+        return probeXVal;
+      },
+      set(v: number) {
+        probeXVal = v;
+      },
+    });
+
+    // Measure baseline idle-tick reads of distant probe.x (movement + separation only)
+    probeXReads = 0;
+    stepSim(run1.state, IDLE_INPUT);
+    stepSim(run2.state, IDLE_INPUT);
+    const baselineReads = probeXReads;
+
+    // Tick 1: Kill fissure-husk splitter at y=650 (triggers spawnSplitOffspring)
+    let splitKilled = false;
+    for (let t = 0; t < 10 && !splitKilled; t += 1) {
+      probeXReads = 0;
+      const evs1 = stepSim(run1.state, { aimX: run1.brood.x, aimY: run1.brood.y, holdFire: t === 0 });
+      stepSim(run2.state, { aimX: run2.brood.x, aimY: run2.brood.y, holdFire: t === 0 });
+      if (evs1.some((e) => e.type === 'kill' && e.targetId === run1.brood.id)) {
+        splitKilled = true;
+        // Spatial grid adds at most O(1) reads (projectile grid + placement grid build), NOT O(candidates * rows) (+70+)
+        expect(probeXReads - baselineReads).toBeLessThanOrEqual(3);
+      }
+    }
+    expect(splitKilled).toBe(true);
+    const splitChildren = run1.state.ashers.filter((a) => a.kind === 'ash-mite');
+    expect(splitChildren.length).toBeGreaterThanOrEqual(2);
+
+    // Tick 2: Push Ironspine into Phase 2 at y=560 (triggers spawnTidebringerSummons)
+    let bossTransitioned = false;
+    for (let t = 0; t < 10 && !bossTransitioned; t += 1) {
+      probeXReads = 0;
+      const evs1 = stepSim(run1.state, { aimX: run1.boss.x, aimY: run1.boss.y, holdFire: t === 0 });
+      stepSim(run2.state, { aimX: run2.boss.x, aimY: run2.boss.y, holdFire: t === 0 });
+      if (evs1.some((e) => e.type === 'boss_phase_change' && e.targetId === run1.boss.id)) {
+        bossTransitioned = true;
+        expect(probeXReads - baselineReads).toBeLessThanOrEqual(3);
+      }
+    }
+    expect(bossTransitioned).toBe(true);
+    expect(hashSimState(run1.state)).toBe(hashSimState(run2.state));
+
+    // Verify all summoned escorts are overlap-free with Boss and inside road bounds
+    const summonedEscorts = run1.state.ashers.filter(
+      (a) => !a.isBoss && a.summonerBossId === run1.boss.id,
+    );
+    expect(summonedEscorts.length).toBe(3);
+    for (const esc of summonedEscorts) {
+      expect(esc.x).toBeGreaterThanOrEqual(ROAD_LEFT + esc.radius - 1e-6);
+      expect(esc.x).toBeLessThanOrEqual(ROAD_RIGHT - esc.radius + 1e-6);
+      expect(Math.hypot(esc.x - run1.boss.x, esc.y - run1.boss.y)).toBeGreaterThanOrEqual(
+        (run1.boss.radius + esc.radius) * 0.95 - 1e-6,
+      );
+    }
+
+    // Verify simultaneous splitter death + neighbor knockback on the same tick via mortar blast never collides grid state
+    const kbState = createSimState(705, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        delivery: 'delayed_mortar',
+        damage: 80,
+        critChance: 0,
+        fireRate: 10,
+        fuseSec: 0.05,
+        blastRadius: 120,
+        knockback: 40,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const kbBrood = spawnAsherFromSpec(
+      kbState,
+      { ...makeDataAsherSpec('fissure-husk'), maxHp: 20, maxShield: 0, speed: 0 },
+      TURRET_X,
+      [],
+      580,
+    );
+    kbBrood.vy = 0;
+    const kbNeighbor = spawnAsherFromSpec(
+      kbState,
+      { ...DEFAULT_ASHER_SPEC, id: 'kb_neighbor', maxHp: 500, radius: 14, speed: 0 },
+      TURRET_X + 36,
+      [],
+      580,
+    );
+    kbNeighbor.vy = 0;
+
+    let mortarDetonated = false;
+    for (let t = 0; t < 15 && !mortarDetonated; t += 1) {
+      const evs = stepSim(kbState, { aimX: TURRET_X, aimY: 580, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'mortar_detonate')) {
+        mortarDetonated = true;
+      }
+    }
+    expect(mortarDetonated).toBe(true);
+    expect(kbNeighbor.y).toBeLessThan(580);
+    const kbChildren = kbState.ashers.filter((a) => a.kind === 'ash-mite');
+    expect(kbChildren.length).toBeGreaterThanOrEqual(2);
+    for (const child of kbChildren) {
+      expect(Math.hypot(child.x - kbNeighbor.x, child.y - kbNeighbor.y)).toBeGreaterThanOrEqual(
+        (child.radius + kbNeighbor.radius) * 0.9 - 1e-6,
+      );
+    }
+  });
+
+  it('[R3 P1-8] burst damage (>= 10% maxHp) or shield shatter during ranged_barrage / lunge_surge telegraph triggers charge_interrupt with full cooldown reset and guards phase/kill/heat_flare', () => {
+    const veilDef = TIDEBRINGER_BY_ID['tidebringer-veilcaster'];
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    const p2Veil = veilDef.phases[1]!;
+    const p3Iron = ironDef.phases[2]!;
+    if (p2Veil.pressure?.kind !== 'ranged_barrage' || p3Iron.pressure?.kind !== 'lunge_surge') {
+      throw new Error('Unexpected tidebringer pressure setup');
+    }
+
+    // 1) Multi-hit >= 10% maxHp damage interrupts Veilcaster ranged_barrage
+    const state1 = createSimState(706, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 30,
+        critChance: 0,
+        fireRate: 60,
+        projectileSpeed: 6000,
+        spreadRad: 0,
+        knockback: 0,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const vBoss = spawnAsherFromSpec(state1, makeWardenSpec(10), TURRET_X, [], 450);
+    vBoss.entranceComplete = true;
+    transitionTidebringerPhase(state1, vBoss, veilDef, p2Veil, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    state1.ashers = [vBoss];
+    vBoss.phaseTransitionTicks = 0;
+    vBoss.shield = 0;
+    vBoss.armor = 0;
+    vBoss.hp = Math.round(vBoss.maxHp * 0.55); // safely between P2 (0.65) and P3 (0.32)
+    vBoss.telegraphKind = 'ranged_barrage';
+    vBoss.telegraphTicksLeft = 40;
+    vBoss.telegraphTotalTicks = 57;
+
+    const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * 0.1));
+    expect(thresholdDmg).toBeGreaterThan(30);
+    expect(thresholdDmg).toBeLessThanOrEqual(60);
+
+    // Hit 1 (30 dmg < 10% maxHp): accumulates telegraphDamageTaken without interrupting
+    let hit1Done = false;
+    for (let t = 0; t < 15 && !hit1Done; t += 1) {
+      const evs = stepSim(state1, { aimX: vBoss.x, aimY: vBoss.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'hit' && e.targetId === vBoss.id)) {
+        hit1Done = true;
+        expect(
+          evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt'),
+        ).toBe(false);
+      }
+    }
+    expect(hit1Done).toBe(true);
+    expect(vBoss.telegraphKind).toBe('ranged_barrage');
+    expect(vBoss.telegraphDamageTaken).toBeCloseTo(30, 6);
+
+    // Hash sensitivity & JSON round-trip for telegraphDamageTaken
+    const hashBefore = hashSimState(state1);
+    const cloned = JSON.parse(JSON.stringify(state1)) as SimState;
+    expect(hashSimState(cloned)).toBe(hashBefore);
+    vBoss.telegraphDamageTaken = 31;
+    expect(hashSimState(state1)).not.toBe(hashBefore);
+    vBoss.telegraphDamageTaken = 30;
+    expect(hashSimState(state1)).toBe(hashBefore);
+
+    // Hit 2 (+30 dmg -> 60 >= thresholdDmg): triggers charge_interrupt!
+    const expectedVeilFullCd = Math.max(1, Math.round(p2Veil.pressure.intervalSec * TICK_RATE));
+    let interrupted = false;
+    let interruptVal = 0;
+    let yAtInterruptTickStart = vBoss.y;
+    for (let t = 0; t < 15 && !interrupted; t += 1) {
+      yAtInterruptTickStart = vBoss.y;
+      const evs = stepSim(state1, { aimX: vBoss.x, aimY: vBoss.y, holdFire: t === 0 });
+      const intr = evs.find(
+        (e) =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === vBoss.id,
+      );
+      if (intr && intr.type === 'boss_ability') {
+        interrupted = true;
+        interruptVal = intr.value;
+      }
+    }
+    expect(interrupted).toBe(true);
+    expect(interruptVal).toBe(60);
+    expect(vBoss.telegraphKind).toBeNull();
+    expect(vBoss.telegraphTicksLeft).toBe(0);
+    expect(vBoss.telegraphTotalTicks).toBe(0);
+    expect(vBoss.telegraphDamageTaken).toBe(0);
+    expect(vBoss.pressureCooldownTicks).toBe(expectedVeilFullCd);
+    expect(vBoss.vy).toBe(0);
+    expect(vBoss.y).toBe(yAtInterruptTickStart);
+    expect(vBoss.phaseTransitionTicks).toBe(0);
+
+    // Advance 60 ticks idle: no ranged_barrage triggers or hull damage
+    const hpBeforeWait = state1.hp;
+    for (let t = 0; t < 60; t += 1) {
+      const evs = stepSim(state1, IDLE_INPUT);
+      expect(
+        evs.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'ranged_barrage' &&
+            e.phase === 'trigger',
+        ),
+      ).toBe(false);
+    }
+    expect(state1.hp).toBe(hpBeforeWait);
+
+    // 2) Shield shatter (< 10% maxHp dmg) interrupts Ironspine Phase 3 lunge_surge
+    const state2 = createSimState(707, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 25,
+        critChance: 0,
+        fireRate: 60,
+        projectileSpeed: 6000,
+        spreadRad: 0,
+        knockback: 0,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const iBoss = spawnAsherFromSpec(state2, makeWardenSpec(5), TURRET_X, [], 450);
+    iBoss.entranceComplete = true;
+    transitionTidebringerPhase(state2, iBoss, ironDef, p3Iron, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    state2.ashers = [iBoss];
+    iBoss.phaseTransitionTicks = 0;
+    iBoss.armor = 0;
+    iBoss.shieldDamageReduction = 0;
+    iBoss.shield = 15; // < 25 dmg, total dmg 25 << 10% of 560 (= 56)
+    iBoss.hp = Math.round(iBoss.maxHp * 0.25);
+    iBoss.telegraphKind = 'lunge_surge';
+    iBoss.telegraphTicksLeft = 30;
+    iBoss.telegraphTotalTicks = 45;
+
+    const expectedIronFullCd = Math.max(1, Math.round(p3Iron.pressure.intervalSec * TICK_RATE));
+    let shieldInterrupted = false;
+    for (let t = 0; t < 15 && !shieldInterrupted; t += 1) {
+      const evs = stepSim(state2, { aimX: iBoss.x, aimY: iBoss.y, holdFire: t === 0 });
+      if (
+        evs.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === iBoss.id,
+        )
+      ) {
+        shieldInterrupted = true;
+      }
+    }
+    expect(shieldInterrupted).toBe(true);
+    expect(iBoss.shield).toBe(0);
+    expect(iBoss.telegraphKind).toBeNull();
+    expect(iBoss.pressureCooldownTicks).toBe(expectedIronFullCd);
+    expect(iBoss.vy).toBe(0);
+
+    // 3) Negative guard A: heat_flare telegraph is NOT interrupted by >= 10% damage
+    const state3 = createSimState(708, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 80,
+        critChance: 0,
+        fireRate: 60,
+        projectileSpeed: 6000,
+        spreadRad: 0,
+        knockback: 0,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const hfBoss = spawnAsherFromSpec(state3, makeWardenSpec(5), TURRET_X, [], 450);
+    hfBoss.entranceComplete = true;
+    transitionTidebringerPhase(state3, hfBoss, ironDef, ironDef.phases[1]!, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    state3.ashers = [hfBoss];
+    hfBoss.phaseTransitionTicks = 0;
+    hfBoss.armor = 0;
+    hfBoss.hp = Math.round(hfBoss.maxHp * 0.55);
+    hfBoss.telegraphKind = 'heat_flare';
+    hfBoss.telegraphTicksLeft = 40;
+    hfBoss.telegraphTotalTicks = 54;
+
+    let hfHit = false;
+    for (let t = 0; t < 15 && !hfHit; t += 1) {
+      const evs = stepSim(state3, { aimX: hfBoss.x, aimY: hfBoss.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'hit' && e.targetId === hfBoss.id)) {
+        hfHit = true;
+        expect(
+          evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt'),
+        ).toBe(false);
+      }
+    }
+    expect(hfHit).toBe(true);
+    expect(hfBoss.telegraphKind).toBe('heat_flare');
+
+    // 4) Negative guard B: phase-transition hit during ranged_barrage emits boss_phase_change, NOT charge_interrupt
+    const state4 = createSimState(709, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 120,
+        critChance: 0,
+        fireRate: 60,
+        projectileSpeed: 6000,
+        spreadRad: 0,
+        knockback: 0,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const ptBoss = spawnAsherFromSpec(state4, makeWardenSpec(10), TURRET_X, [], 450);
+    ptBoss.entranceComplete = true;
+    transitionTidebringerPhase(state4, ptBoss, veilDef, p2Veil, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    state4.ashers = [ptBoss];
+    ptBoss.phaseTransitionTicks = 0;
+    ptBoss.shield = 0;
+    ptBoss.armor = 0;
+    ptBoss.hp = Math.ceil(ptBoss.maxHp * 0.32) + 5;
+    ptBoss.telegraphKind = 'ranged_barrage';
+    ptBoss.telegraphTicksLeft = 40;
+    ptBoss.telegraphTotalTicks = 57;
+
+    let ptFired = false;
+    for (let t = 0; t < 15 && !ptFired; t += 1) {
+      const evs = stepSim(state4, { aimX: ptBoss.x, aimY: ptBoss.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'boss_phase_change' && e.targetId === ptBoss.id)) {
+        ptFired = true;
+        expect(
+          evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt'),
+        ).toBe(false);
+      }
+    }
+    expect(ptFired).toBe(true);
+    expect(ptBoss.formIndex).toBe(3);
+
+    // 5) Negative guard C: lethal killing hit during lunge_surge emits kill, NOT charge_interrupt
+    const state5 = createSimState(710, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 200,
+        critChance: 0,
+        fireRate: 60,
+        projectileSpeed: 6000,
+        spreadRad: 0,
+        knockback: 0,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const killBoss = spawnAsherFromSpec(state5, makeWardenSpec(5), TURRET_X, [], 450);
+    killBoss.entranceComplete = true;
+    transitionTidebringerPhase(state5, killBoss, ironDef, p3Iron, [], {
+      findBestLateralX: (baseX) => baseX,
+      minClearanceToAshers: () => 50,
+    });
+    state5.ashers = [killBoss];
+    killBoss.phaseTransitionTicks = 0;
+    killBoss.shield = 0;
+    killBoss.armor = 0;
+    killBoss.hp = 50;
+    killBoss.telegraphKind = 'lunge_surge';
+    killBoss.telegraphTicksLeft = 30;
+    killBoss.telegraphTotalTicks = 45;
+
+    let killed = false;
+    for (let t = 0; t < 15 && !killed; t += 1) {
+      const evs = stepSim(state5, { aimX: killBoss.x, aimY: killBoss.y, holdFire: t === 0 });
+      if (evs.some((e) => e.type === 'kill' && e.targetId === killBoss.id)) {
+        killed = true;
+        expect(
+          evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt'),
+        ).toBe(false);
+      }
+    }
+    expect(killed).toBe(true);
+
+    // 6) Partial telegraph damage zeroes cleanly when a telegraph completes without interrupting
+    vBoss.telegraphKind = 'ranged_barrage';
+    vBoss.telegraphTicksLeft = 1;
+    vBoss.telegraphTotalTicks = 57;
+    vBoss.telegraphDamageTaken = 30;
+    stepSim(state1, IDLE_INPUT);
+    expect(vBoss.telegraphKind).toBeNull();
+    expect(vBoss.telegraphDamageTaken).toBe(0);
+
+    // 7) Exported maybeTriggerTidebringerChargeInterrupt rejects non-finite damage / shield inputs cleanly
+    vBoss.telegraphKind = 'ranged_barrage';
+    vBoss.telegraphTicksLeft = 20;
+    vBoss.telegraphTotalTicks = 57;
+    vBoss.telegraphDamageTaken = 12;
+    const guardEvs: SimEvent[] = [];
+    expect(maybeTriggerTidebringerChargeInterrupt(state1, vBoss, 0, Number.NaN, guardEvs)).toBe(false);
+    expect(
+      maybeTriggerTidebringerChargeInterrupt(state1, vBoss, 0, Number.POSITIVE_INFINITY, guardEvs),
+    ).toBe(false);
+    expect(maybeTriggerTidebringerChargeInterrupt(state1, vBoss, Number.NaN, 1, guardEvs)).toBe(
+      false,
+    );
+    expect(vBoss.telegraphKind).toBe('ranged_barrage');
+    expect(vBoss.telegraphDamageTaken).toBe(13);
+    expect(guardEvs.length).toBe(0);
   });
 });

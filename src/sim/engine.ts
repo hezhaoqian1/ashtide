@@ -56,6 +56,7 @@ import {
 } from './tide.ts';
 import {
   computeShieldTetherReduction,
+  maybeTriggerTidebringerChargeInterrupt,
   notifySummonedEscortKilled,
   resolveTidebringerPhaseGate,
   stepTidebringerAbilities,
@@ -183,6 +184,16 @@ const hoverTargetsScratch: Asher[] = [];
 const burnZoneTargetsScratch: Asher[] = [];
 const reservedRayHitsScratch: Array<{ id: number; along: number; distSq: number }> = [];
 const sweptHitScratch = { tHit: 0, hitX: 0, hitY: 0 };
+const splitOccupiedScratch: Asher[] = [];
+const splitCandidateRowsScratch: number[] = [];
+let placementGridMaxRadius = 0;
+let placementGridActive = false;
+let placementBandRadius = -1;
+const placementBandCacheScratch: KnockbackRowBandCache = {
+  cMinY: -1,
+  cMaxY: -1,
+  count: 0,
+};
 
 function ensureUniqueRadiiCapacity(needed: number): void {
   if (needed <= uniqueRadiiScratch.length) {
@@ -971,71 +982,95 @@ function spawnSplitOffspring(
   const maxY = state.world.defenseLineY - childSpec.radius - 18;
   const baseY = clamp(parent.y, minY, maxY);
 
-  const occupied: Asher[] = [];
-  for (let i = 0; i < state.ashers.length; i += 1) {
-    const existing = state.ashers[i]!;
-    if (existing.hp > 0 && existing.id !== parent.id) {
-      occupied.push(existing);
-    }
-  }
+  splitOccupiedScratch.length = 0;
+  splitCandidateRowsScratch.length = 0;
 
-  const spreadStep = childSpec.radius * 2.4;
-  for (let i = 0; i < count; i += 1) {
-    const offsetIndex = count > 1 ? i - (count - 1) * 0.5 : 0;
-    const desiredX = clampRoadX(
-      parent.x + offsetIndex * spreadStep,
-      childSpec.radius,
-      state.world.roadLeft,
-      state.world.roadRight,
-    );
-    const candidateRows = [
-      clamp(baseY + (i % 2 === 0 ? -4 : 6), minY, maxY),
-      clamp(baseY - childSpec.radius * 2.2, minY, maxY),
-      clamp(baseY + childSpec.radius * 2.2, minY, maxY),
-    ];
-
-    let spawnX = desiredX;
-    let spawnY = candidateRows[0]!;
-    let placed = false;
-    for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
-      const rowY = candidateRows[rIdx]!;
-      const clearX = findBestLateralX(
-        desiredX,
-        rowY,
-        childSpec.radius,
-        parent.id + i + 1,
-        occupied,
-        state.world,
-      );
-      if (clearX !== null) {
-        spawnX = clearX;
-        spawnY = rowY;
-        placed = true;
-        break;
+  try {
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const existing = state.ashers[i]!;
+      if (existing.hp > 0 && existing.id !== parent.id) {
+        splitOccupiedScratch.push(existing);
       }
     }
 
-    if (!placed) {
-      let bestMargin = Number.NEGATIVE_INFINITY;
-      const minX = state.world.roadLeft + childSpec.radius;
-      const maxX = state.world.roadRight - childSpec.radius;
-      for (let rIdx = 0; rIdx < candidateRows.length; rIdx += 1) {
-        const rowY = candidateRows[rIdx]!;
-        for (let step = 0; step <= 8; step += 1) {
-          const cx = minX + ((maxX - minX) * step) / 8;
-          const margin = minClearanceToAshers(cx, rowY, childSpec.radius, occupied);
-          if (margin > bestMargin) {
-            bestMargin = margin;
-            spawnX = cx;
-            spawnY = rowY;
+    beginPlacementGridBatch(splitOccupiedScratch, count);
+    placementBandRadius = childSpec.radius;
+
+    const spreadStep = childSpec.radius * 2.4;
+    const minX = state.world.roadLeft + childSpec.radius;
+    const maxX = state.world.roadRight - childSpec.radius;
+
+    for (let i = 0; i < count; i += 1) {
+      const offsetIndex = count > 1 ? i - (count - 1) * 0.5 : 0;
+      const desiredX = clampRoadX(
+        parent.x + offsetIndex * spreadStep,
+        childSpec.radius,
+        state.world.roadLeft,
+        state.world.roadRight,
+      );
+      splitCandidateRowsScratch.length = 0;
+      splitCandidateRowsScratch.push(
+        clamp(baseY + (i % 2 === 0 ? -4 : 6), minY, maxY),
+        clamp(baseY - childSpec.radius * 2.2, minY, maxY),
+        clamp(baseY + childSpec.radius * 2.2, minY, maxY),
+      );
+
+      let spawnX = desiredX;
+      let spawnY = splitCandidateRowsScratch[0]!;
+      let placed = false;
+      for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
+        const rowY = splitCandidateRowsScratch[rIdx]!;
+        const clearX = findBestLateralXGrid(
+          desiredX,
+          rowY,
+          childSpec.radius,
+          parent.id + i + 1,
+          splitOccupiedScratch,
+          placementGridMaxRadius,
+          state.world,
+          placementBandCacheScratch,
+        );
+        if (clearX !== null) {
+          spawnX = clearX;
+          spawnY = rowY;
+          placed = true;
+          break;
+        }
+      }
+
+      if (!placed) {
+        let bestMargin = Number.NEGATIVE_INFINITY;
+        for (let rIdx = 0; rIdx < splitCandidateRowsScratch.length; rIdx += 1) {
+          const rowY = splitCandidateRowsScratch[rIdx]!;
+          for (let step = 0; step <= 8; step += 1) {
+            const cx = minX + ((maxX - minX) * step) / 8;
+            const margin = minClearanceToGridBounded(
+              cx,
+              rowY,
+              childSpec.radius,
+              splitOccupiedScratch,
+              placementGridMaxRadius,
+              bestMargin,
+            );
+            if (margin > bestMargin) {
+              bestMargin = margin;
+              spawnX = cx;
+              spawnY = rowY;
+            }
           }
         }
       }
-    }
 
-    const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
-    occupied.push(spawned);
-    registerAuraEmitterIfActive(spawned);
+      const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
+      const occupiedIdx = splitOccupiedScratch.length;
+      splitOccupiedScratch.push(spawned);
+      recordPlacedAsherInGrid(occupiedIdx, spawned);
+      registerAuraEmitterIfActive(spawned);
+    }
+  } finally {
+    endPlacementGridBatch();
+    splitOccupiedScratch.length = 0;
+    splitCandidateRowsScratch.length = 0;
   }
 
   state.tideState.totalToSpawn += count;
@@ -1089,6 +1124,7 @@ function applyDamageToAsher(
         : Math.min(afterAuraDamage, Math.max(1, afterAuraDamage * armorMultiplier))
       : 0;
 
+  const prevShield = asher.shield;
   let shieldDamage = 0;
   let hpDamage = 0;
   if (asher.shield > 0) {
@@ -1169,6 +1205,10 @@ function applyDamageToAsher(
       TIDEBRINGER_SUMMON_HELPERS,
     );
     return;
+  }
+
+  if (asher.hp > 0) {
+    maybeTriggerTidebringerChargeInterrupt(state, asher, prevShield, totalDamage, events);
   }
 
   if (asher.hp <= 0) {
@@ -1275,24 +1315,6 @@ function applyDamageToAsher(
   }
 }
 
-function hasOverlapWithAshers(
-  x: number,
-  y: number,
-  radius: number,
-  others: readonly Asher[],
-): boolean {
-  for (let i = 0; i < others.length; i += 1) {
-    const other = others[i]!;
-    const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
-    const dx = x - other.x;
-    const dy = y - other.y;
-    if (dx * dx + dy * dy < minDist * minDist - 1e-6) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function minClearanceToAshers(
   x: number,
   y: number,
@@ -1311,7 +1333,41 @@ function minClearanceToAshers(
   return minMargin;
 }
 
-function findBestLateralX(
+function beginPlacementGridBatch(occupied: readonly Asher[], extraCapacity: number): void {
+  ensureGridCapacity(occupied.length + Math.max(0, extraCapacity));
+  placementGridMaxRadius = buildKnockbackSpatialGrid(occupied);
+  placementBandCacheScratch.cMinY = -1;
+  placementBandCacheScratch.cMaxY = -1;
+  placementBandCacheScratch.count = 0;
+  placementBandRadius = -1;
+  placementGridActive = true;
+}
+
+function recordPlacedAsherInGrid(occupiedIndex: number, asher: Asher): void {
+  if (!placementGridActive) {
+    return;
+  }
+  ensureGridCapacity(occupiedIndex + 1);
+  placementGridMaxRadius = insertKnockbackSpatialGrid(
+    occupiedIndex,
+    asher,
+    placementGridMaxRadius,
+  );
+  placementBandCacheScratch.cMinY = -1;
+  placementBandCacheScratch.cMaxY = -1;
+  placementBandCacheScratch.count = 0;
+}
+
+function endPlacementGridBatch(): void {
+  placementGridActive = false;
+  placementGridMaxRadius = 0;
+  placementBandCacheScratch.cMinY = -1;
+  placementBandCacheScratch.cMaxY = -1;
+  placementBandCacheScratch.count = 0;
+  placementBandRadius = -1;
+}
+
+function findBestLateralXForPlacement(
   baseX: number,
   candY: number,
   radius: number,
@@ -1319,70 +1375,60 @@ function findBestLateralX(
   settled: readonly Asher[],
   world: SimState['world'],
 ): number | null {
-  const minX = world.roadLeft + radius;
-  const maxX = world.roadRight - radius;
-  if (minX > maxX) {
-    const midX = (world.roadLeft + world.roadRight) * 0.5;
-    return hasOverlapWithAshers(midX, candY, radius, settled) ? null : midX;
-  }
-  const clampedBaseX = clamp(baseX, minX, maxX);
-  if (!hasOverlapWithAshers(clampedBaseX, candY, radius, settled)) {
-    return clampedBaseX;
-  }
-
-  const candidates: number[] = [minX, maxX];
-  for (let i = 0; i < settled.length; i += 1) {
-    const other = settled[i]!;
-    const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
-    const dy = candY - other.y;
-    if (Math.abs(dy) >= minDist) {
-      continue;
-    }
-    const span =
-      Math.sqrt(Math.max(0, minDist * minDist - dy * dy)) + KNOCKBACK_EDGE_EPS;
-    const leftX = other.x - span;
-    const rightX = other.x + span;
-    if (leftX >= minX && leftX <= maxX) {
-      candidates.push(leftX);
-    }
-    if (rightX >= minX && rightX <= maxX) {
-      candidates.push(rightX);
+  if (!placementGridActive) {
+    beginPlacementGridBatch(settled, 0);
+    try {
+      placementBandRadius = radius;
+      return findBestLateralXGrid(
+        baseX,
+        candY,
+        radius,
+        asherId,
+        settled,
+        placementGridMaxRadius,
+        world,
+        placementBandCacheScratch,
+      );
+    } finally {
+      endPlacementGridBatch();
     }
   }
-
-  const midX = (world.roadLeft + world.roadRight) / 2;
-  const preferredDir =
-    clampedBaseX < midX - 1e-3
-      ? 1
-      : clampedBaseX > midX + 1e-3
-        ? -1
-        : asherId % 2 === 0
-          ? 1
-          : -1;
-
-  let bestX: number | null = null;
-  let bestOffset = Number.POSITIVE_INFINITY;
-  let bestPref = -1;
-
-  for (let i = 0; i < candidates.length; i += 1) {
-    const candX = candidates[i]!;
-    if (hasOverlapWithAshers(candX, candY, radius, settled)) {
-      continue;
-    }
-    const offset = Math.abs(candX - clampedBaseX);
-    const pref = (candX - clampedBaseX) * preferredDir > 0 ? 1 : 0;
-    if (
-      offset < bestOffset - 1e-6 ||
-      (Math.abs(offset - bestOffset) <= 1e-6 &&
-        (pref > bestPref || (pref === bestPref && (bestX === null || candX < bestX))))
-    ) {
-      bestOffset = offset;
-      bestPref = pref;
-      bestX = candX;
-    }
+  if (placementBandRadius !== radius) {
+    placementBandCacheScratch.cMinY = -1;
+    placementBandCacheScratch.cMaxY = -1;
+    placementBandCacheScratch.count = 0;
+    placementBandRadius = radius;
   }
+  return findBestLateralXGrid(
+    baseX,
+    candY,
+    radius,
+    asherId,
+    settled,
+    placementGridMaxRadius,
+    world,
+    placementBandCacheScratch,
+  );
+}
 
-  return bestX;
+function minClearanceForPlacement(
+  x: number,
+  y: number,
+  radius: number,
+  others: readonly Asher[],
+  cutoff = Number.NEGATIVE_INFINITY,
+): number {
+  if (!placementGridActive) {
+    return minClearanceToAshers(x, y, radius, others);
+  }
+  return minClearanceToGridBounded(
+    x,
+    y,
+    radius,
+    others,
+    placementGridMaxRadius,
+    cutoff,
+  );
 }
 
 interface KnockbackRowBandCache {
@@ -6269,12 +6315,16 @@ function applyRangedBarrageDamage(
     remainingHp: state.hp,
     sourceX: source.x,
     sourceY: source.y,
+    attackKind: 'barrage',
   });
 }
 
 const TIDEBRINGER_SUMMON_HELPERS: TidebringerSummonHelpers = {
-  findBestLateralX,
-  minClearanceToAshers,
+  beginPlacementBatch: beginPlacementGridBatch,
+  recordPlacedAsher: recordPlacedAsherInGrid,
+  endPlacementBatch: endPlacementGridBatch,
+  findBestLateralX: findBestLateralXForPlacement,
+  minClearanceToAshers: minClearanceForPlacement,
   registerAuraEmitter: registerAuraEmitterIfActive,
 };
 
@@ -6407,6 +6457,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
                   remainingHp: state.hp,
                   sourceX: asher.x,
                   sourceY: asher.y,
+                  attackKind: 'spit',
                 });
               }
               if (heatOnHit > 0) {
@@ -6452,7 +6503,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
         if (asher.isBoss) {
           asher.y = state.world.defenseLineY;
           asher.vy = 0;
-          if ((asher.phaseTransitionTicks ?? 0) > 0) {
+          if ((asher.phaseTransitionTicks ?? 0) > 0 || (asher.stopRange ?? 0) > 0) {
             applyContactHit = false;
           } else {
             const nextCd = Math.max(
@@ -6495,6 +6546,7 @@ function stepAshersAndBreaches(state: SimState, events: SimEvent[]): void {
             remainingHp: state.hp,
             sourceX: asher.x,
             sourceY: asher.y,
+            attackKind: asher.isBoss ? 'melee' : 'breach',
           });
           if (heatOnHit > 0) {
             pendingHeatOnHit += heatOnHit;
