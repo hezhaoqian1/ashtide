@@ -476,7 +476,9 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
   metaStoreRevision: number;
   armoryOpen: boolean;
   armoryInputLockMs: number;
+  armoryMidRunRestartArmed: boolean;
   armoryUnlockPulseMs: number;
+  armoryUnlockPulseRect: { readonly x: number; readonly y: number; readonly w: number; readonly h: number } | null;
   turretShowcase: {
     step: (dtMs: number) => readonly unknown[];
     stepInto: (dtMs: number, outCues: unknown[]) => readonly unknown[];
@@ -527,7 +529,7 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
   armoryResumeLabel: { text: string; visible: boolean };
   overlayTitle: { text: string; visible: boolean; setTextCalls: number };
   overlayStats: { text: string; visible: boolean; setTextCalls: number };
-  settlementBreakdownLabel: { text: string; visible: boolean; setTextCalls: number };
+  settlementBreakdownLabel: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
   settlementNewBestLabel: { text: string; visible: boolean; setTextCalls: number };
   settlementMilestoneLabel: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
   settlementCtaLabel: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
@@ -536,7 +538,7 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
   showcaseBadgeLabel: { text: string; visible: boolean };
   showcaseTitleLabel: { text: string; visible: boolean };
   showcaseDeliveryLabel: { text: string; visible: boolean };
-  showcaseHintLabel: { text: string; visible: boolean };
+  showcaseHintLabel: { text: string; visible: boolean; style: { color: string } };
   showcasePersonalityLabel: {
     text: string;
     visible: boolean;
@@ -552,7 +554,7 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
     nameText: { text: string; visible: boolean };
     valueText: { text: string; visible: boolean };
   }>;
-  showcaseLaunchLabel: { text: string; visible: boolean };
+  showcaseLaunchLabel: { text: string; visible: boolean; style: { color: string } };
   showcaseCloseLabel: { text: string; visible: boolean };
   hudGfx: {
     clearCalls: number;
@@ -1570,10 +1572,20 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryNoticeLabel.text).toContain('存档写入失败');
     expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
 
-    // P2-1: Trigger [M] mute toast while Armory is open -> positioned at y=69 and fades/hides cleanly (never freezes)
+    // D7 + P2-1: Trigger [M] mute toast while Armory is open -> positioned at y=894 (strictly below ARMORY_PANEL bottom 882 and above BOTTOM_BAR_TOP_Y 906) and fades/hides cleanly
+    const armoryPanelRect = s.overlayGfx.fillRects.find(
+      (r) => r.x === 18 && r.y === 78 && r.w === 504 && r.color === 0x11151d,
+    );
+    expect(armoryPanelRect).toBeDefined();
+    expect(armoryPanelRect!.h).toBe(804);
+    const armoryPanelBottom = armoryPanelRect!.y + armoryPanelRect!.h;
+    expect(armoryPanelBottom).toBe(882);
+
     s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
     expect(s.a11yToastLabel.visible).toBe(true);
-    expect(s.a11yToastLabel.y).toBe(69);
+    expect(s.a11yToastLabel.y).toBe(894);
+    expect(s.a11yToastLabel.y).toBeGreaterThan(armoryPanelBottom);
+    expect(s.a11yToastLabel.y).toBeLessThan(906);
     expect(s.a11yToastMs).toBeGreaterThan(0);
 
     advanceMs(scene, 600, 50);
@@ -1612,57 +1624,99 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s.events.emit('shutdown');
   });
 
-  it('11. [C1-2 Mid-Run Armory Exit] [Esc] and 返回战斗 resume identical SimState when loadout unchanged (including A->B->A revert), while loadout change launches fresh run', () => {
+  it('11. [D2 Non-Destructive Mid-Run Armory Exit] [Esc], [H], and 返回战斗 ALWAYS resume identical SimState even after mid-run turret/card/ash_salvage purchases, with 20px button gap and live ash_salvage', () => {
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({
-      ash: 100,
+      ash: 260,
       unlockedTurretIds: ['ashrain', 'ridgebreaker'],
       selectedTurretId: 'ashrain',
     });
     scene.create();
     const s = scene as unknown as SceneTestAccess;
 
-    // Advance mid-run combat a few frames
+    // Advance mid-run combat with active progress (Tide 3, 25 kills)
     advanceMs(scene, 100, 50);
+    s.sim.tide = 3;
+    s.sim.kills = 25;
     const activeSim = s.sim;
     const tickBeforeArmory = activeSim.tick;
     expect(tickBeforeArmory).toBeGreaterThan(0);
 
-    // Open Armory mid-combat -> shows 返回战斗 button
+    // 1. Open Armory mid-combat -> shows 返回战斗 (x=30..170) & 放弃重开 (x=190..510) with 20px horizontal gap
     s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
     expect(s.armoryOpen).toBe(true);
     scene.update(300, 16.67);
     expect(s.armoryResumeLabel.visible).toBe(true);
+    expect(s.armoryLaunchLabel.text).toBe('放弃重开');
 
-    // Press [Esc] without changing loadout -> resumes the EXACT same SimState (zero run loss)
+    const resumeRect = s.overlayGfx.fillRects.find(
+      (r) => r.x === 30 && r.y === 788 && r.w === 140 && r.h === 48 && r.color === 0x1a202c,
+    );
+    const midRunLaunchRect = s.overlayGfx.fillRects.find(
+      (r) => r.x === 190 && r.y === 788 && r.w === 320 && r.h === 48 && r.color === 0xf59e0b,
+    );
+    expect(resumeRect).toBeDefined();
+    expect(midRunLaunchRect).toBeDefined();
+    expect(midRunLaunchRect!.x - (resumeRect!.x + resumeRect!.w)).toBe(20);
+
+    // Clicking inside the 20px gap (x=180, y=812) is a safe no-op (neither resumes nor arms restart)
+    leftClick(s, 180, 812);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryMidRunRestartArmed).toBe(false);
+    expect(s.sim).toBe(activeSim);
+
+    // 2. Press [Esc] without changing loadout -> resumes the EXACT same SimState (zero run loss)
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
     expect(s.armoryOpen).toBe(false);
     expect(s.sim).toBe(activeSim);
     expect(s.sim.tick).toBe(tickBeforeArmory);
 
-    // Reopen Armory -> switch A (ashrain) -> B (ridgebreaker) -> back to A (ashrain)
+    // 3. Reopen Armory, buy ash_salvage bonus (bonus slot 3: col=1, row=1 -> x=393, y=724) -> 返回战斗 stays visible, [H] resumes identical SimState
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    leftClick(s, 393, 724);
+    expect(scene.getMetaStore().getState().bonusLevels.ash_salvage).toBe(1);
+    scene.update(330, 16.67);
+    expect(s.armoryResumeLabel.visible).toBe(true);
+    expect(s.armoryNoticeLabel.text).toContain('本局结算');
+
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).toBe(activeSim);
+
+    // 4. Reopen Armory, switch turret to ridgebreaker AND buy a rule card (slot 0 -> x=147, y=464) -> 返回战斗 MUST STAY VISIBLE!
     s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
     s.keysByCode.get(50)?.emit('down', {}, { repeat: false }); // select ridgebreaker
-    scene.update(350, 16.67);
-    expect(s.armoryResumeLabel.visible).toBe(false); // loadout differs -> full-width 出击
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+    leftClick(s, 147, 464); // buy card slot 0
+    scene.update(360, 16.67);
+    expect(s.armoryResumeLabel.visible).toBe(true);
 
-    s.keysByCode.get(49)?.emit('down', {}, { repeat: false }); // switch back to ashrain
+    // Press [Esc] AFTER loadout changed -> MUST STILL resume active run (NEVER wipe!)
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).toBe(activeSim);
+    expect(s.sim.turret.spec.id).toBe('ashrain'); // active run untouched
+
+    // 5. Reopen Armory with deferred loadout change -> displays explicit next-run notice copy, and clicking 返回战斗 resumes SAME SimState
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
     scene.update(400, 16.67);
-    expect(s.armoryResumeLabel.visible).toBe(true); // reverted -> 返回战斗 restored!
+    expect(s.armoryResumeLabel.visible).toBe(true);
+    expect(s.armoryNoticeLabel.text).toBe('新装备/改装将于下局生效 · [Esc] / [H] 返回战斗');
 
-    // Clicking 返回战斗 (x=94, y=812) resumes SAME SimState with suppressLeftFireUntilRelease=true
-    leftClick(s, 94, 812);
+    leftClick(s, 100, 812); // center of ARMORY_RESUME_BTN (30..170)
     expect(s.armoryOpen).toBe(false);
     expect(s.sim).toBe(activeSim);
     expect(s.suppressLeftFireUntilRelease).toBe(true);
 
-    // Reopen Armory, switch to ridgebreaker, and press [Esc] -> launches fresh run with ridgebreaker
-    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
-    s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
-    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
-    expect(s.armoryOpen).toBe(false);
-    expect(s.sim).not.toBe(activeSim);
-    expect(s.sim.turret.spec.id).toBe('ridgebreaker');
+    // 6. Verify ash_salvage Lv.1 bought mid-run applies LIVE when this resumed run finishes!
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 900, outcome: 'defeat', finalTide: 3, kills: 25, score: 600 },
+    ]);
+    const settled = scene.getRunSettlementViewState()?.settlement;
+    expect(settled).not.toBeNull();
+    expect(settled!.salvageLevel).toBe(1);
+    expect(settled!.salvageMultiplier).toBeCloseTo(1.1, 4);
 
     s.events.emit('shutdown');
   });
@@ -2114,6 +2168,526 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.overlayGfx.clearCalls).toBe(clearsBeforeMutation);
 
     getStateSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
+
+  it('17. [D2 Active Mid-Run 2-Tap Guard, Showcase Key Guard & Pointer Entry Lock] Protects mid-run progress across Armory & Showcase while keeping opening/Settlement 1-tap instant', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // A. Opening screen (Tide 1, 0 kills): pointer click on ARMORY_PILL sets 180ms entry lock; after lock expires, 1-tap launch stays instant
+    const simOpening = s.sim;
+    expect(s.sim.tide).toBe(1);
+    expect(s.sim.kills).toBe(0);
+    leftClick(s, 60, 866); // ARMORY_PILL
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
+
+    // Stray double-click during 180ms pointer lock must NOT arm or launch
+    leftClick(s, 350, 812);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simOpening);
+
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    s.renderOverlays();
+    expect(s.armoryLaunchLabel.text).toBe('出击');
+    // 1-tap launch at opening screen (tide=1, kills=0) launches immediately
+    leftClick(s, 350, 812);
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simOpening);
+
+    // B. Active mid-run battle (Tide 4, 42 kills): Armory & Showcase enforce 2-tap confirm & guard [H] / [Space]
+    s.sim.tide = 4;
+    s.sim.kills = 42;
+    const midRunSim = s.sim;
+
+    // Keyboard [H] stays instant (armoryInputLockMs === 0)
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(0);
+    scene.update(500, 16.67);
+    expect(s.armoryLaunchLabel.text).toBe('放弃重开');
+
+    // [Space] in Armory during active mid-run must NEVER arm or wipe the run
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryMidRunRestartArmed).toBe(false);
+    expect(s.sim).toBe(midRunSim);
+
+    // 1st click on ARMORY_MIDRUN_LAUNCH_BTN arms confirmation without wiping
+    leftClick(s, 350, 812);
+    scene.update(520, 16.67);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(midRunSim);
+    expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(s.armoryLaunchLabel.text).toBe('确认重开');
+    expect(s.armoryNoticeLabel.text).toBe('再点一次确认结束本局并重开（当前进度不结算）');
+    expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+
+    // Clicking another Armory button (turret slot [2] / preview) disarms confirmation cleanly
+    s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
+    scene.update(540, 16.67);
+    expect(s.armoryMidRunRestartArmed).toBe(false);
+    expect(s.armoryLaunchLabel.text).toBe('放弃重开');
+    expect(s.sim).toBe(midRunSim);
+
+    // Open Showcase modal during active mid-run
+    leftClick(
+      s,
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+    );
+    scene.update(560, 16.67);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.showcaseLaunchLabel.text).toBe('放弃重开');
+
+    // Pressing [H] inside Showcase closes Showcase back to Armory (NEVER wipes active run!)
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.sim).toBe(midRunSim);
+
+    // Reopen Showcase: [Space] must NOT wipe run; unarmed launch button is amber 0xf59e0b; 1st click arms crimson 0xf87171 + 0xfecaca trim
+    leftClick(
+      s,
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+    );
+    scene.update(580, 16.67);
+    const unarmedLaunchRects = s.overlayGfx.fillRects.filter(
+      (r) =>
+        r.x === SHOWCASE_LAUNCH_BTN.x &&
+        r.y === SHOWCASE_LAUNCH_BTN.y &&
+        r.w === SHOWCASE_LAUNCH_BTN.w &&
+        r.h === SHOWCASE_LAUNCH_BTN.h,
+    );
+    expect(unarmedLaunchRects.length).toBeGreaterThan(0);
+    expect(unarmedLaunchRects[unarmedLaunchRects.length - 1]!.color).toBe(0xf59e0b);
+    expect(unarmedLaunchRects.some((r) => r.color === 0xf87171)).toBe(false);
+
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+    expect(s.sim).toBe(midRunSim);
+    expect(s.armoryMidRunRestartArmed).toBe(false);
+
+    leftClick(
+      s,
+      SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
+      SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
+    );
+    scene.update(600, 16.67);
+    expect(s.sim).toBe(midRunSim);
+    expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(s.showcaseLaunchLabel.text).toBe('确认重开');
+    expect(s.showcaseHintLabel.text).toBe('再点一次确认结束本局并重开（当前进度不结算）');
+    expect(s.showcaseHintLabel.style.color).toBe('#fca5a5');
+
+    const armedLaunchFill = s.overlayGfx.fillRects
+      .filter(
+        (r) =>
+          r.x === SHOWCASE_LAUNCH_BTN.x &&
+          r.y === SHOWCASE_LAUNCH_BTN.y &&
+          r.w === SHOWCASE_LAUNCH_BTN.w &&
+          r.h === SHOWCASE_LAUNCH_BTN.h,
+      )
+      .at(-1);
+    const armedLaunchTrim = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SHOWCASE_LAUNCH_BTN.x &&
+        r.y === SHOWCASE_LAUNCH_BTN.y &&
+        r.w === SHOWCASE_LAUNCH_BTN.w &&
+        r.h === 2 &&
+        r.color === 0xfecaca,
+    );
+    expect(armedLaunchFill).toBeDefined();
+    expect(armedLaunchFill!.color).toBe(0xf87171);
+    expect(armedLaunchFill!.alpha).toBeCloseTo(0.98, 2);
+    expect(armedLaunchTrim).toBeDefined();
+    expect(contrastRatioHex(armedLaunchFill!.color, armedLaunchFill!.alpha, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(armedLaunchTrim!.color, armedLaunchTrim!.alpha, 0x11151d)).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatioHex(cssHexToInt(s.showcaseLaunchLabel.style.color), 1, armedLaunchFill!.color),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+
+    // Closing Showcase clears armed state so returning to Armory does NOT stay armed
+    leftClick(
+      s,
+      SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
+      SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5,
+    );
+    scene.update(620, 16.67);
+    expect(s.armoryMidRunRestartArmed).toBe(false);
+    expect(s.armoryLaunchLabel.text).toBe('放弃重开');
+
+    // 2-tap confirmation on Armory launch button (1st click arms, 2nd click confirms) launches fresh run with ridgebreaker
+    leftClick(s, 350, 812);
+    expect(s.sim).toBe(midRunSim);
+    expect(s.armoryMidRunRestartArmed).toBe(true);
+    leftClick(s, 350, 812);
+    expect(s.armoryOpen).toBe(false);
+    expect(s.armoryMidRunRestartArmed).toBe(false);
+    expect(s.sim).not.toBe(midRunSim);
+    expect(s.sim.turret.spec.id).toBe('ridgebreaker');
+    expect(s.suppressLeftFireUntilRelease).toBe(true);
+
+    // C. Verify 2nd click inside Showcase also launches cleanly once armed
+    s.sim.tide = 2;
+    s.sim.kills = 10;
+    const midRunSim2 = s.sim;
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    leftClick(
+      s,
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+    );
+    leftClick(
+      s,
+      SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
+      SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
+    );
+    expect(s.sim).toBe(midRunSim2);
+    leftClick(
+      s,
+      SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
+      SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
+    );
+    expect(s.armoryOpen).toBe(false);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.sim).not.toBe(midRunSim2);
+    expect(s.suppressLeftFireUntilRelease).toBe(true);
+
+    // D. Verify [Enter] during active mid-run also requires 2-tap confirmation, while Settlement Showcase [Space] launches in 1 tap
+    s.sim.tide = 2;
+    s.sim.kills = 5;
+    const midRunSim3 = s.sim;
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(s.sim).toBe(midRunSim3);
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(midRunSim3);
+
+    // Settlement Showcase: [Space] launches immediately in 1 tap and [H] returns to Armory without wiping
+    const simBeforeDefeat = s.sim;
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 600, outcome: 'defeat', finalTide: 3, kills: 20, score: 500 },
+    ]);
+    advanceMs(scene, 350, 50);
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    advanceMs(scene, 250, 50);
+    leftClick(
+      s,
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+    );
+    scene.update(900, 16.67);
+    expect(s.showcaseLaunchLabel.text).toBe('立即出击');
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false }); // [H] closes Showcase back to Armory
+    expect(s.armoryOpen).toBe(true);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.sim).toBe(simBeforeDefeat);
+
+    leftClick(
+      s,
+      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+    );
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false }); // [Space] from Settlement Showcase launches in 1 tap
+    expect(s.armoryOpen).toBe(false);
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.sim).not.toBe(simBeforeDefeat);
+
+    s.events.emit('shutdown');
+  });
+
+  it('18. [D6 Save-Write Failure Visibility] Surfaces QuotaExceededError warning on Settlement (zero-alloc steady state) AND never masks write failures after Armory purchases', () => {
+    const measure12px = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        w += str.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return w;
+    };
+    const fakeTextObj = {
+      context: {
+        measureText: (str: string) => ({ width: measure12px(str) }),
+      },
+    };
+    const expectSingleLineSaveErrorNotice = (sc: SceneTestAccess, label: string): void => {
+      const txt = sc.armoryNoticeLabel.text;
+      const noticeWrap = sc.armoryNoticeLabel.style.wordWrap;
+      expect(txt, `${label}: includes save-fail suffix`).toContain('· ⚠ 未能写入存档');
+      expect(sc.armoryNoticeLabel.style.color, `${label}: red-300 warning color`).toBe('#fca5a5');
+      expect(txt, `${label}: no dangling punctuation or double ellipsis`).not.toMatch(/[\s，、；：·（《【「…]…/);
+      expect(measure12px(txt), `${label}: fits <= 450px single line`).toBeLessThanOrEqual(450);
+      expect(noticeWrap?.callback?.(txt, fakeTextObj), `${label}: zero line wrap`).not.toContain('\n');
+    };
+
+    let failWrites = false;
+    const backing = new Map<string, string>();
+    const flakyStorage: StorageLike = {
+      getItem: (k) => backing.get(k) ?? null,
+      setItem: (k, v) => {
+        if (failWrites) {
+          throw new Error('QuotaExceededError');
+        }
+        backing.set(k, v);
+      },
+      removeItem: (k) => {
+        backing.delete(k);
+      },
+    };
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    win.localStorage = flakyStorage;
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 300 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Flip storage into failing mode right before run_end
+    failWrites = true;
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 500, outcome: 'defeat', finalTide: 6, kills: 80, score: 1500 },
+    ]);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+
+    // Settlement must surface clear high-contrast #fca5a5 warning on settlementBreakdownLabel
+    advanceMs(scene, 950, 50);
+    expect(s.settlementBreakdownLabel.visible).toBe(true);
+    expect(s.settlementBreakdownLabel.text).toBe('⚠ 存档写入失败：本局灰烬仅留当前会话');
+    expect(s.settlementBreakdownLabel.style.color).toBe('#fca5a5');
+    expect(contrastRatioHex(cssHexToInt('#fca5a5'), 1, 0x161922)).toBeGreaterThanOrEqual(4.5);
+
+    // Steady-state Settlement frames with saveFailed=true must remain 100% zero-alloc (0 getState, 0 getLastSaveResult, 0 redraws)
+    const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+    const getSaveResSpy = vi.spyOn(scene.getMetaStore(), 'getLastSaveResult');
+    const clearsSteady = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      scene.update(1500 + f * 16.67, 16.67);
+    }
+    expect(getStateSpy).toHaveBeenCalledTimes(0);
+    expect(getSaveResSpy).toHaveBeenCalledTimes(0);
+    expect(s.overlayGfx.clearCalls).toBe(clearsSteady);
+    getStateSpy.mockRestore();
+    getSaveResSpy.mockRestore();
+
+    // Enter Armory -> wait past 240ms lock -> perform turret, card, insufficient-ash card, AND bonus actions while writes fail
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    advanceMs(scene, 250, 50);
+
+    // 1) Turret unlock via keyboard [2]
+    s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
+    s.renderOverlays();
+    expectSingleLineSaveErrorNotice(s, 'turret unlock');
+
+    // 2) Card unlock via click (slot 0 -> x=147, y=464 & slot 1 静默自修 -> x=393, y=464), then re-click already-unlocked slot 1 (372px > 338.8px, no '·' -> genuinely exercises '…' truncation branch)
+    leftClick(s, 147, 464);
+    s.renderOverlays();
+    expectSingleLineSaveErrorNotice(s, 'card unlock slot 0');
+
+    leftClick(s, 393, 464);
+    s.renderOverlays();
+    expectSingleLineSaveErrorNotice(s, 'card unlock slot 1');
+
+    leftClick(s, 393, 464);
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toContain('「静默自修」已入池');
+    expect(s.armoryNoticeLabel.text).toContain('… · ⚠ 未能写入存档');
+    expect(s.armoryNoticeLabel.text).not.toContain('状态下');
+    expectSingleLineSaveErrorNotice(s, 'already-unlocked card slot 1 truncation');
+
+    // 3) Bonus upgrade via click (slot 0 -> x=120, y=640)
+    leftClick(s, 120, 640);
+    s.renderOverlays();
+    expectSingleLineSaveErrorNotice(s, 'bonus upgrade');
+
+    // 4) Already-selected turret keeps single-line save failure visible in #fca5a5
+    s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
+    s.renderOverlays();
+    expectSingleLineSaveErrorNotice(s, 'already-selected turret');
+
+    // 5) Insufficient-ash card click & locked turret sweep (exercises '·' secondary-segment drop cleanly)
+    scene.getMetaStore().resetForTesting({
+      ash: 20,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    leftClick(s, 393, 532); // 薄壳死斗 (95 ash, excludedTurrets: ['ridgebreaker'])
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toContain('灰烬不足');
+    expectSingleLineSaveErrorNotice(s, 'insufficient-ash card');
+
+    // Sweep all locked turrets [3..6] (including cinderlob 余烬) -> keeps Ash cost, zero double ellipsis, fits <= 450px
+    for (const keyCode of [51, 52, 53, 54]) {
+      s.keysByCode.get(keyCode)?.emit('down', {}, { repeat: false });
+      s.renderOverlays();
+      expect(s.armoryNoticeLabel.text).toMatch(/^灰烬不足（需 \d+）：解锁 /);
+      expectSingleLineSaveErrorNotice(s, `insufficient-ash turret key ${keyCode}`);
+    }
+
+    // 6) Mid-run turret switch under failing storage also fits <= 450px on 1 line
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false }); // launch fresh combat run
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false }); // open Armory mid-run
+    s.keysByCode.get(50)?.emit('down', {}, { repeat: false }); // switch ashrain -> ridgebreaker mid-run
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toContain('已装配 断脊');
+    expectSingleLineSaveErrorNotice(s, 'mid-run turret switch');
+
+    // 7) Once storage recovers and a save succeeds, Armory warning clears AND next run Settlement restores normal breakdown text + #cbd5e1 color
+    failWrites = false;
+    s.keysByCode.get(49)?.emit('down', {}, { repeat: false }); // switch back to ashrain -> saves ok
+    s.renderOverlays();
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+    expect(s.armoryNoticeLabel.text).not.toContain('未能写入存档');
+    expect(s.armoryNoticeLabel.style.color).toBe('#cbd5e1');
+
+    // Resume combat and complete run -> Settlement restores normal breakdown text & #cbd5e1 color
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 800, outcome: 'defeat', finalTide: 5, kills: 50, score: 900 },
+    ]);
+    advanceMs(scene, 950, 50);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+    expect(s.settlementBreakdownLabel.visible).toBe(true);
+    expect(s.settlementBreakdownLabel.text).toMatch(/^潮次 \+\d+ · 击杀 \+\d+/);
+    expect(s.settlementBreakdownLabel.style.color).toBe('#cbd5e1');
+
+    s.events.emit('shutdown');
+
+    // 8) Startup storage failure at metaStoreRevision === 0 (before any notify()): queries getLastSaveResult() once, surfaces immediately on Armory & Settlement, stays 0-call cached on steady frames
+    const blockedStorage: StorageLike = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw new Error('SecurityError');
+      },
+      removeItem: () => {},
+    };
+    win.localStorage = blockedStorage;
+    const startupScene = new AshtideScene();
+    startupScene.create();
+    const ss = startupScene as unknown as SceneTestAccess;
+    expect(ss.metaStoreRevision).toBe(0);
+
+    const startupSaveSpy = vi.spyOn(startupScene.getMetaStore(), 'getLastSaveResult');
+    // Open Armory at metaStoreRevision === 0 -> queries getLastSaveResult() strictly ONCE and immediately surfaces save failure
+    ss.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    startupScene.update(100, 16.67);
+    expect(ss.metaStoreRevision).toBe(0);
+    expect(ss.armoryHeaderAsh.text).toContain('保存失败');
+    expect(ss.armoryNoticeLabel.text).toContain('存档写入失败');
+    expect(ss.armoryNoticeLabel.style.color).toBe('#fca5a5');
+    expect(startupSaveSpy).toHaveBeenCalledTimes(1);
+
+    // 60 steady idle Armory frames at metaStoreRevision === 0 emit 0 additional getLastSaveResult() calls and 0 redraws
+    const startupArmoryClears = ss.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      startupScene.update(120 + f * 16.67, 16.67);
+    }
+    expect(startupSaveSpy).toHaveBeenCalledTimes(1);
+    expect(ss.overlayGfx.clearCalls).toBe(startupArmoryClears);
+
+    // Close Armory and enter Settlement directly at metaStoreRevision === 0 -> single rev-0 query serves BOTH Armory and Settlement (still 1 total)
+    ss.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    ss.sim.phase = 'defeat';
+    advanceMs(startupScene, 950, 50);
+    expect(ss.metaStoreRevision).toBe(0);
+    expect(ss.settlementBreakdownLabel.visible).toBe(true);
+    expect(ss.settlementBreakdownLabel.text).toBe('⚠ 存档写入失败：本局灰烬仅留当前会话');
+    expect(ss.settlementBreakdownLabel.style.color).toBe('#fca5a5');
+    expect(startupSaveSpy).toHaveBeenCalledTimes(1);
+
+    startupSaveSpy.mockClear();
+    const startupSettleClears = ss.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      startupScene.update(1500 + f * 16.67, 16.67);
+    }
+    expect(startupSaveSpy).toHaveBeenCalledTimes(0);
+    expect(ss.overlayGfx.clearCalls).toBe(startupSettleClears);
+    startupSaveSpy.mockRestore();
+    ss.events.emit('shutdown');
+
+    // 9) Dev jump mode (?tide=5) remains isolated and never displays save-failure warning on Settlement
+    win.localStorage = flakyStorage;
+    failWrites = true;
+    win.location.search = '?tide=5';
+    const devScene = new AshtideScene();
+    devScene.create();
+    const ds = devScene as unknown as SceneTestAccess;
+    ds.sim.phase = 'defeat';
+    ds.consumeSimEvents([
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 5, kills: 10, score: 200 },
+    ]);
+    advanceMs(devScene, 950, 50);
+    expect(ds.settlementBreakdownLabel.visible).toBe(false);
+    ds.events.emit('shutdown');
+  });
+
+  it('19. [D8a Unlock Pulse Pause During Showcase] Freezes armoryUnlockPulseMs while Unlock Showcase is open so the 420ms golden pulse plays on return to Armory', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 150 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Open Armory and unlock ridgebreaker via pointer click (auto-opens Unlock Showcase)
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    leftClick(s, 390, 208);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.armoryUnlockPulseMs).toBe(420);
+    expect(s.armoryUnlockPulseRect).not.toBeNull();
+
+    // Spend 750ms (> 420ms) inside Unlock Showcase: pulse timer & rect MUST stay frozen!
+    advanceMs(scene, 750, 50);
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.armoryUnlockPulseMs).toBe(420);
+    expect(s.armoryUnlockPulseRect).not.toBeNull();
+
+    // Close Showcase back to Armory -> golden unlock pulse starts playing cleanly
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryUnlockPulseMs).toBe(420);
+
+    // Advance 200ms in Armory -> mid-pulse (220ms left), overlayGfx actively redraws each pulse frame with 0 earcut
+    const clearsBeforePulse = s.overlayGfx.clearCalls;
+    advanceMs(scene, 200, 50);
+    expect(s.armoryUnlockPulseMs).toBe(220);
+    expect(s.armoryUnlockPulseRect).not.toBeNull();
+    expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearsBeforePulse + 2);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+
+    // Advance remaining 250ms -> pulse finishes cleanly, clears pulse rect, and settles to 0 redraws on idle frames
+    advanceMs(scene, 250, 50);
+    expect(s.armoryUnlockPulseMs).toBe(0);
+    expect(s.armoryUnlockPulseRect).toBeNull();
+    scene.update(2000, 16.67);
+    const clearsAfterPulseDone = s.overlayGfx.clearCalls;
+    for (let f = 0; f < 60; f += 1) {
+      scene.update(2020 + f * 16.67, 16.67);
+    }
+    expect(s.overlayGfx.clearCalls).toBe(clearsAfterPulseDone);
+
     s.events.emit('shutdown');
   });
 });
