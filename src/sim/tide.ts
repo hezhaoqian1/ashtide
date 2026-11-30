@@ -27,8 +27,10 @@ import {
   SHIELD_HARDNESS_BONUS,
   TICK_RATE,
 } from './constants.ts';
-import { nextRange } from './rng.ts';
+import { nextFloat, nextRange } from './rng.ts';
 import {
+  applyFieldTuning,
+  applyUpgradeCard,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
@@ -50,6 +52,26 @@ import type {
 export const HIGHWAY_LANES: readonly number[] = [105, 188, 270, 352, 435];
 
 const BOSS_SPAWN_SHIFT_HALF_WIDTH = 60;
+const FAST_FORWARD_MS_PER_TIDE = 24_000;
+
+const simTideProviderRegistry = new WeakMap<SimState, TideProvider>();
+
+export function registerTideProvider(state: SimState, provider: TideProvider): void {
+  simTideProviderRegistry.set(state, provider);
+}
+
+export function resolveTideProvider(
+  state: SimState,
+  override?: TideProvider,
+): TideProvider {
+  return override ?? simTideProviderRegistry.get(state) ?? getDefaultTideConfig;
+}
+
+export interface FastForwardTideOptions {
+  readonly tideProvider?: TideProvider;
+  readonly upgradeCards?: readonly UpgradeCardDef[];
+  readonly fieldTunings?: readonly FieldTuningDef[];
+}
 
 export function isBossEntering(
   asher: Pick<Asher, 'isBoss' | 'entranceComplete' | 'y'>,
@@ -873,6 +895,121 @@ export function beginTide(
     totalTides: state.totalTides,
     isBossTide: state.tideState.isBossTide,
   });
+}
+
+/**
+ * Deterministically fast-forwards a simulation state to `targetTide` (>= 2),
+ * accumulating realistic kills/scrap/score/elapsedMs for each simulated prior cleared tide
+ * and applying the exact same rule-card / field-tuning draft cadence using the sim PRNG.
+ * Finishes by launching `targetTide` cleanly in `'combat'` phase via `beginTide`.
+ */
+export function fastForwardSimToTide(
+  state: SimState,
+  targetTide: number,
+  opts: FastForwardTideOptions = {},
+): SimEvent[] {
+  if (!Number.isFinite(targetTide)) {
+    return [];
+  }
+  const maxTide = Math.trunc(sanitizeFinite(state.totalTides, 1, 1, 1_000));
+  const rawTarget = Math.trunc(targetTide);
+  if (rawTarget < 2 || maxTide < 2) {
+    return [];
+  }
+  const clampedTarget = clamp(rawTarget, 2, maxTide);
+  const startFrom = Math.max(1, Math.trunc(sanitizeFinite(state.tide, 1, 1, maxTide)));
+  if (clampedTarget <= startFrom) {
+    return [];
+  }
+
+  const tideProvider = resolveTideProvider(state, opts.tideProvider);
+  const cardPool = opts.upgradeCards;
+  const tuningPool = opts.fieldTunings;
+
+  state.ashers = [];
+  state.projectiles = [];
+  state.burnZones = [];
+  state.upgradeChoices = [];
+  state.activeDraftKind = null;
+  state.summary = null;
+
+  for (let t = startFrom; t < clampedTarget; t += 1) {
+    const cfg = tideProvider(t);
+    const rewardMultiplier = sanitizeFinite(state.rewardMultiplier, 1, 0, 1_000);
+    let tideKills = 0;
+    let tideRawReward = 0;
+    for (let g = 0; g < cfg.groups.length; g += 1) {
+      const group = cfg.groups[g]!;
+      const count = Math.trunc(sanitizeFinite(group.count, 0, 0, 10_000));
+      const reward = Math.trunc(sanitizeFinite(group.spec.reward, 0, 0, 1_000_000));
+      tideKills += count;
+      tideRawReward += count * reward;
+    }
+    const tideScrap = Math.round(tideRawReward * rewardMultiplier);
+    state.kills += tideKills;
+    state.scrap += tideScrap;
+    state.score += tideScrap * 10;
+    state.elapsedMs += FAST_FORWARD_MS_PER_TIDE;
+    state.tide = t;
+
+    const cm = state.cardMods;
+    const hasWager =
+      cm.cleanClearDamageBonus > 0 ||
+      cm.cleanClearArmorShredBonus > 0 ||
+      cm.cleanClearExtraDraftChoices > 0;
+    if (hasWager) {
+      cm.activeTideArmorShredBonus = clamp(cm.cleanClearArmorShredBonus, 0, 1);
+      cm.activeTideDamageBonus = cm.cleanClearDamageBonus;
+      cm.pendingDraftChoicesCount =
+        3 +
+        Math.max(0, Math.trunc(sanitizeFinite(cm.cleanClearExtraDraftChoices, 0, 0, 10)));
+    }
+
+    if (state.enableUpgrades) {
+      const draftCount = Math.max(
+        1,
+        Math.trunc(sanitizeFinite(cm.pendingDraftChoicesCount, 3, 1, 10)),
+      );
+      const draftKind = resolveDraftOfferKind(state, cardPool, tuningPool);
+      const choices =
+        draftKind === 'rule_card'
+          ? rollUpgradeChoices(state, draftCount, cardPool)
+          : draftKind === 'field_tuning'
+            ? rollFieldTuningChoices(state, draftCount, tuningPool)
+            : [];
+      if (draftKind !== null && choices.length > 0) {
+        const pickIdx = Math.min(
+          choices.length - 1,
+          Math.floor(nextFloat(state) * choices.length),
+        );
+        const chosen = choices[pickIdx]!;
+        if (draftKind === 'field_tuning') {
+          applyFieldTuning(state, chosen.id, tuningPool);
+        } else {
+          applyUpgradeCard(state, chosen.id, cardPool);
+        }
+      }
+      state.upgradeChoices = [];
+      state.activeDraftKind = null;
+    }
+
+    cm.pendingDraftChoicesCount = 3;
+    state.hp = state.maxHp;
+    state.turret.heat = 0;
+    state.turret.overheated = false;
+    state.turret.overheatExtraLockTicks = 0;
+    state.turret.overheatCycleInitialLockSec = 0;
+    state.turret.overheatCycleLockCutUsedSec = 0;
+    state.turret.fireCooldown = 0;
+    state.turret.fireCooldownTier = state.turret.throttleTier;
+    state.turret.recoil = 0;
+    state.turret.inRedlineZone = false;
+  }
+
+  const events: SimEvent[] = [];
+  beginTide(state, clampedTarget, events, tideProvider);
+  state.lastEvents = events;
+  return events;
 }
 
 function findNextPendingBoss(pendingSpawns: readonly PendingSpawn[]): PendingSpawn | null {

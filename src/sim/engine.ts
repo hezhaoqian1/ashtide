@@ -44,11 +44,14 @@ import {
   beginTide,
   computeHardness,
   computeHitFlashMs,
+  fastForwardSimToTide,
   getDefaultTideConfig,
   getTideHpScale,
   isBossCorridorActive,
   isBossEntering,
   makeSummonedAsherSpec,
+  registerTideProvider,
+  resolveTideProvider,
   sanitizeFinite,
   spawnAsherFromSpec,
   stepTideSpawner,
@@ -348,7 +351,6 @@ function hasHitId(hitIds: readonly number[], id: number): boolean {
   return false;
 }
 
-const tideProviderRegistry = new WeakMap<SimState, TideProvider>();
 const cardPoolRegistry = new WeakMap<SimState, readonly UpgradeCardDef[]>();
 
 function computeSplitProjectileMods(
@@ -6854,7 +6856,7 @@ export function createSimState(
     lastEvents: [],
   };
 
-  tideProviderRegistry.set(state, tideProvider);
+  registerTideProvider(state, tideProvider);
   if (options.upgradeCards !== undefined) {
     cardPoolRegistry.set(state, options.upgradeCards);
     registerUpgradeCards(state, options.upgradeCards);
@@ -6863,11 +6865,37 @@ export function createSimState(
     registerFieldTunings(state, options.fieldTunings);
   }
 
-  const initEvents: SimEvent[] = [];
-  beginTide(state, 1, initEvents, tideProvider);
-  state.lastEvents = initEvents;
+  const rawStartTide = options.startTide;
+  if (
+    rawStartTide !== undefined &&
+    Number.isFinite(rawStartTide) &&
+    Math.trunc(rawStartTide) >= 2 &&
+    totalTides >= 2
+  ) {
+    fastForwardSimToTide(state, rawStartTide, {
+      tideProvider,
+      upgradeCards: options.upgradeCards,
+      fieldTunings: options.fieldTunings,
+    });
+  } else {
+    const initEvents: SimEvent[] = [];
+    beginTide(state, 1, initEvents, tideProvider);
+    state.lastEvents = initEvents;
+  }
 
   return state;
+}
+
+function advanceSimTickClock(state: SimState): void {
+  const prevTick = state.tick;
+  const nextTick = prevTick + 1;
+  state.tick = nextTick;
+  const tickDeltaMs =
+    Math.round((nextTick * 1000) / TICK_RATE) -
+    Math.round((prevTick * 1000) / TICK_RATE);
+  state.elapsedMs = Number.isFinite(state.elapsedMs)
+    ? state.elapsedMs + tickDeltaMs
+    : Math.round((nextTick * 1000) / TICK_RATE);
 }
 
 export function stepSim(
@@ -6901,8 +6929,7 @@ export function stepSim(
       return state.lastEvents;
     }
 
-    state.tick += 1;
-    state.elapsedMs = Math.round((state.tick * 1000) / TICK_RATE);
+    advanceSimTickClock(state);
 
     const events: SimEvent[] = [];
     const clearedTide = state.tide;
@@ -6950,10 +6977,7 @@ export function stepSim(
       choiceIndex,
     });
 
-    const provider =
-      tideProviderOverride ??
-      tideProviderRegistry.get(state) ??
-      getDefaultTideConfig;
+    const provider = resolveTideProvider(state, tideProviderOverride);
     beginTide(state, clearedTide + 1, events, provider);
 
     state.lastEvents = events;
@@ -6969,8 +6993,7 @@ export function stepSim(
     return state.lastEvents;
   }
 
-  state.tick += 1;
-  state.elapsedMs = Math.round((state.tick * 1000) / TICK_RATE);
+  advanceSimTickClock(state);
 
   const events: SimEvent[] = [];
 
@@ -7001,10 +7024,7 @@ export function stepSim(
   stepAshersAndBreaches(state, events);
 
   if (state.phase === 'combat' || state.phase === 'intermission') {
-    const provider =
-      tideProviderOverride ??
-      tideProviderRegistry.get(state) ??
-      getDefaultTideConfig;
+    const provider = resolveTideProvider(state, tideProviderOverride);
     stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
   }
 
