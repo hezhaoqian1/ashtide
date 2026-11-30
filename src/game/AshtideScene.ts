@@ -94,6 +94,7 @@ import {
   DEFAULT_MAX_TIDES,
   DEFENSE_LINE_Y,
   FIXED_DT_MS,
+  IMPLEMENTED_UPGRADE_CARDS,
   ROAD_LEFT,
   ROAD_RIGHT,
   TICK_RATE,
@@ -164,6 +165,8 @@ const MAX_IMPACT_RINGS = 24;
 const MAX_BLAST_BANDS = 6;
 const ONBOARDING_HINT_MS = 4200;
 const ONBOARDING_FADE_MS = 800;
+const ONBOARDING_HINT_TEXT_NORMAL = '瞄准 · Q/E换档 · 空格停火 · [H] 军械库';
+const ONBOARDING_HINT_TEXT_NO_ARMORY = '瞄准 · Q/E换档 · 空格停火';
 const A11Y_TOAST_MS = 1100;
 const BOTTOM_BAR_TOP_Y = 906;
 const AUDIO_PILL = { x: 382, y: 917, w: 44, h: 32 } as const;
@@ -320,6 +323,7 @@ interface AshtidePresentationTelemetry {
     readonly deathFxActive: boolean;
   };
   readonly turret: {
+    readonly id: string;
     readonly heat: number;
     readonly maxHeat: number;
     readonly overheated: boolean;
@@ -3001,6 +3005,7 @@ export class AshtideScene extends Phaser.Scene {
           deathFxActive: this.bossDeathFx.isActive(),
         },
         turret: {
+          id: this.sim.turret.spec.id,
           heat: this.sim.turret.heat,
           maxHeat: this.sim.turret.spec.maxHeat,
           overheated: this.sim.turret.overheated,
@@ -3621,7 +3626,12 @@ export class AshtideScene extends Phaser.Scene {
                     maxHpBonus: metaOptions.maxHpBonus,
                   })
                 : {}),
-              ...(this.devStartTide !== null ? { startTide: this.devStartTide } : {}),
+              ...(this.devStartTide !== null
+                ? {
+                    startTide: this.devStartTide,
+                    upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+                  }
+                : {}),
             }
           : metaOptions;
       this.sim = createSimState(seed, simOptions);
@@ -3754,6 +3764,12 @@ export class AshtideScene extends Phaser.Scene {
     this.showBanner(
       isStressMode ? `压测模式 · ${this.stressTargetCount} 灰者` : `第 ${this.sim.tide} 潮 来袭`,
       1500,
+    );
+    this.setTextIfChanged(
+      this.onboardingHintLabel,
+      this.isDevJumpMode() || isStressMode
+        ? ONBOARDING_HINT_TEXT_NO_ARMORY
+        : ONBOARDING_HINT_TEXT_NORMAL,
     );
     if (!isStressMode && !this.hasShownOnboardingHint) {
       this.hasShownOnboardingHint = true;
@@ -4739,13 +4755,14 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'turret_hit': {
-          const livingAttacker = this.findAsherById(ev.targetId);
+          const isSelfBurn = ev.isSelfBurn === true || ev.targetId <= 0;
+          const livingAttacker = isSelfBurn ? null : this.findAsherById(ev.targetId);
           const isRangedAttacker = livingAttacker !== null;
           const isBossAttacker = livingAttacker !== null && livingAttacker.isBoss;
           const isBossMelee =
             isBossAttacker && livingAttacker.y >= this.sim.world.defenseLineY - 2;
-          const preSnap = this.preStepAsherById.get(ev.targetId);
-          if (!isRangedAttacker) {
+          const preSnap = isSelfBurn ? undefined : this.preStepAsherById.get(ev.targetId);
+          if (!isSelfBurn && !isRangedAttacker) {
             // Breached enemy was removed from sim: clean up per-entity render state
             this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
             this.idStringCache.delete(ev.targetId);
@@ -4753,9 +4770,9 @@ export class AshtideScene extends Phaser.Scene {
           }
           // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on breach flashes;
           // do not re-bump breachFlashMs during active cooldown so rapid repeat hits never strobe > 3 Hz,
-          // and keep ranged spitter/barrage shots at a lighter flash peak (<= 0.45) than full physical breaches.
+          // and keep ranged spitter/barrage shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
           if (this.breachFlashCooldownMs <= 0) {
-            if (isRangedAttacker && !isBossMelee) {
+            if (isSelfBurn || (isRangedAttacker && !isBossMelee)) {
               this.breachFlashMs = 190;
               this.breachFlashTotalMs = 190;
               this.breachFlashPeakScale = 0.42;
@@ -4771,7 +4788,9 @@ export class AshtideScene extends Phaser.Scene {
             this.sim.turret.y - ev.sourceY,
             this.sim.turret.x - ev.sourceX,
           );
-          if (!isRangedAttacker) {
+          if (isSelfBurn) {
+            this.considerCustomShake(2.2, -Math.PI / 2, 130);
+          } else if (!isRangedAttacker) {
             this.considerShake('turret_hit', breachAngle);
             this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
             if (
@@ -6284,7 +6303,9 @@ export class AshtideScene extends Phaser.Scene {
     this.onboardingHintLabel = this.createManagedText(
       WORLD_WIDTH / 2,
       772,
-      '瞄准 · Q/E换档 · 空格停火 · [H] 军械库',
+      this.isDevJumpMode() || this.stressTargetCount > 0
+        ? ONBOARDING_HINT_TEXT_NO_ARMORY
+        : ONBOARDING_HINT_TEXT_NORMAL,
       {
         fontFamily,
         fontSize: '11px',
@@ -10253,9 +10274,11 @@ export class AshtideScene extends Phaser.Scene {
         this.onboardingHintMs < ONBOARDING_FADE_MS
           ? this.onboardingHintMs / ONBOARDING_FADE_MS
           : 1;
+      const hintPillW = this.isDevJumpMode() || this.stressTargetCount > 0 ? 176 : 236;
+      const hintPillX = WORLD_WIDTH / 2 - hintPillW / 2;
       g.fillStyle(0x0d1015, 0.86 * hintFade);
-      g.fillRect(WORLD_WIDTH / 2 - 118, 762, 236, 20);
-      drawRectTrimFast(g, WORLD_WIDTH / 2 - 118, 762, 236, 20, 1, 0x758090, 0.96 * hintFade);
+      g.fillRect(hintPillX, 762, hintPillW, 20);
+      drawRectTrimFast(g, hintPillX, 762, hintPillW, 20, 1, 0x758090, 0.96 * hintFade);
     }
 
     const remainingAshers =

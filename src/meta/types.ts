@@ -67,11 +67,15 @@ export interface MetaLoadResult {
   readonly data: MetaSaveData;
   readonly status: MetaLoadStatus;
   readonly sourceVersion?: number;
+  readonly readError?: string;
+  readonly persistResult?: MetaSaveResult;
 }
 
 export interface MetaSaveResult {
   readonly ok: boolean;
   readonly error?: string;
+  readonly primarySaved?: boolean;
+  readonly backupSaved?: boolean;
 }
 
 export interface RunAshSettlement {

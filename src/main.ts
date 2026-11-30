@@ -28,6 +28,10 @@ const config: Phaser.Types.Core.GameConfig = {
   width: initialMetrics.backingWidth,
   height: initialMetrics.backingHeight,
   backgroundColor: '#181a1f',
+  input: {
+    // Enable multi-touch (3 active pointers) for simultaneous thumb aiming + throttle/cool-pad input.
+    activePointers: 3,
+  },
   render: {
     antialias: true,
     roundPixels: false,
