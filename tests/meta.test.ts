@@ -1020,7 +1020,9 @@ describe('AshtideScene minimal Armory bridge & MetaProgressionStore integration'
 
     const s = scene as unknown as InstanceType<typeof MockSceneBase> & {
       sim: ReturnType<typeof createSimState>;
+      overlayStats: { text: string; visible: boolean };
       overlayHint: { text: string; visible: boolean };
+      armoryLaunchLabel: { text: string; visible: boolean };
       consumeSimEvents(events: readonly unknown[]): boolean;
       renderOverlays(): void;
       cameraShake: { addImpulse(mag: number, angle: number, durMs: number): void };
@@ -1045,10 +1047,15 @@ describe('AshtideScene minimal Armory bridge & MetaProgressionStore integration'
     expect(store.getState().ash).toBe(390);
     expect(store.getState().stats.runsCompleted).toBe(1);
 
-    s.renderOverlays();
-    expect(s.overlayHint.text).toContain('本局灰烬 +390');
-    expect(s.overlayHint.text).toContain('累计 390');
+    // Advance settlement roll past 900ms so rolling counters reach exact final values
+    for (let f = 0; f < 20; f += 1) {
+      scene.update(100 + f * 50, 50);
+    }
+    expect(s.overlayStats.text).toContain('抵达潮次：第 20 潮');
+    expect(s.overlayStats.text).toContain('击杀灰者：200');
+    expect(s.overlayStats.text).toContain('灰烬收益：+390（累计 390）');
     expect(s.overlayHint.text).toContain('[H] 军械库');
+    expect(s.armoryLaunchLabel.text).toBe('出击');
 
     // Add shake, then open Armory via [H] key -> must pause sim & zero camera shake
     s.sim.phase = 'combat';
