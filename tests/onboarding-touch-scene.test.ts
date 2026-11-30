@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARMORY_PREVIEW_BTN } from '../src/game/armoryShowcaseRenderer.ts';
+import {
+  ARMORY_PREVIEW_BTN,
+  ARMORY_SHOWCASE_COLORS,
+} from '../src/game/armoryShowcaseRenderer.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
   ONBOARDING_BANNER_BOSS_Y,
   ONBOARDING_BANNER_RECT,
+  ONBOARDING_ROAD_GUIDE_Y,
   ONBOARDING_TOUCH_COLORS,
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
@@ -87,6 +91,16 @@ const { MockSceneBase } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public fillTriangles: Array<{
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: number;
+      alpha: number;
+    }> = [];
     public clearCalls = 0;
     public totalFillRectCalls = 0;
     public fillTriangleCalls = 0;
@@ -109,6 +123,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     public clear(): this {
       this.clearCalls += 1;
       this.fillRects.length = 0;
+      this.fillTriangles.length = 0;
       this.fillTriangleCalls = 0;
       this.fillPathCalls = 0;
       this.strokePathCalls = 0;
@@ -132,8 +147,25 @@ const { MockSceneBase } = vi.hoisted(() => {
       this.fillRects.push({ x, y, w, h, color: this.fillColor, alpha: this.fillAlpha });
       return this;
     }
-    public fillTriangle(): this {
+    public fillTriangle(
+      x0 = 0,
+      y0 = 0,
+      x1 = 0,
+      y1 = 0,
+      x2 = 0,
+      y2 = 0,
+    ): this {
       this.fillTriangleCalls += 1;
+      this.fillTriangles.push({
+        x0,
+        y0,
+        x1,
+        y1,
+        x2,
+        y2,
+        color: this.fillColor,
+        alpha: this.fillAlpha,
+      });
       return this;
     }
     public strokeRect(): this {
@@ -436,6 +468,7 @@ interface StubTextView {
   visible: boolean;
   alpha: number;
   depth: number;
+  fontSizePx: number;
   style: {
     color: string;
     strokeThickness?: number;
@@ -451,6 +484,16 @@ interface StubGfxView {
   totalFillRectCalls: number;
   fillTriangleCalls: number;
   fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }>;
+  fillTriangles: Array<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    color: number;
+    alpha: number;
+  }>;
   fillPathCalls: number;
   strokePathCalls: number;
   fillRoundedRectCalls: number;
@@ -464,7 +507,14 @@ interface SceneTestAccess {
   aimX: number;
   aimY: number;
   pointerDownLeft: boolean;
+  pointerDownRight: boolean;
   leftClickBuffered: boolean;
+  pillPointerCaptured: boolean;
+  suppressLeftFireUntilRelease: boolean;
+  activePointerIds: Set<number>;
+  touchIdentifierToPointerId: Map<number, number>;
+  endCooldownMs: number;
+  settlementRollMs: number;
   pendingCardIndex: number | null;
   hoveredUpgradeIndex: number;
   upgradeInputLockMs: number;
@@ -492,6 +542,7 @@ interface SceneTestAccess {
     isTouchModeActive(): boolean;
     isCoolPadHeld(): boolean;
     isAimPointerActive(): boolean;
+    isUiPointerCaptured(id: number): boolean;
     isPointerSuppressed(id: number): boolean;
     getAimPointerId(): number | null;
   };
@@ -510,7 +561,12 @@ interface SceneTestAccess {
   heatStatusLabel: StubTextView;
   armoryPillLabel: StubTextView;
   armoryNoticeLabel: StubTextView;
+  armorySectionTurrets: StubTextView;
+  armoryPreviewBtnLabel: StubTextView;
+  armorySectionCards: StubTextView;
+  armorySectionBonuses: StubTextView;
   armoryCardSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
+  armoryBonusSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
   showcaseHintLabel: StubTextView;
   showcaseHitPopupLabels: StubTextView[];
   overlayHint: StubTextView;
@@ -519,6 +575,8 @@ interface SceneTestAccess {
   computeHoldFire(): boolean;
   consumeSimEvents(events: readonly unknown[]): boolean;
   enterUpgradePhase(): void;
+  openArmory(inputLockMs?: number): void;
+  isBossOnboardingBannerActive(): boolean;
   dispatchKillClusters(
     clusters: readonly unknown[],
     flashVisible: boolean,
@@ -536,6 +594,7 @@ interface PointerStub {
   button: number;
   wasTouch: boolean;
   wasCanceled: boolean;
+  identifier?: number;
   pointerType?: string;
   event?: { readonly pointerId?: number; readonly pointerType?: string };
   isDown: boolean;
@@ -551,6 +610,7 @@ function makePointer(
   isDown: boolean,
   eventPointerId?: number,
   wasCanceled = false,
+  touchIdentifier?: number,
 ): PointerStub {
   return {
     id,
@@ -559,6 +619,7 @@ function makePointer(
     button: 0,
     wasTouch,
     wasCanceled,
+    ...(touchIdentifier !== undefined ? { identifier: touchIdentifier } : {}),
     pointerType: wasTouch ? 'touch' : 'mouse',
     ...(eventPointerId !== undefined
       ? { event: { pointerId: eventPointerId, pointerType: wasTouch ? 'touch' : 'mouse' } }
@@ -590,6 +651,7 @@ function measure12px(str: string): number {
 
 let savedWindow: unknown;
 let savedDocument: unknown;
+let savedTouchEvent: unknown;
 let nowClockMs = 1000;
 let perfNowSpy: ReturnType<typeof vi.spyOn> | null = null;
 let windowListeners = new Map<string, Set<(ev?: unknown) => void>>();
@@ -607,6 +669,7 @@ function emitWindowEvent(eventName: string, ev?: unknown): void {
 beforeEach(() => {
   savedWindow = (globalThis as Record<string, unknown>).window;
   savedDocument = (globalThis as Record<string, unknown>).document;
+  savedTouchEvent = (globalThis as Record<string, unknown>).TouchEvent;
   nowClockMs = 1000;
   perfNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowClockMs);
   windowListeners = new Map();
@@ -640,6 +703,11 @@ afterEach(() => {
   perfNowSpy = null;
   (globalThis as Record<string, unknown>).window = savedWindow;
   (globalThis as Record<string, unknown>).document = savedDocument;
+  if (savedTouchEvent === undefined) {
+    delete (globalThis as Record<string, unknown>).TouchEvent;
+  } else {
+    (globalThis as Record<string, unknown>).TouchEvent = savedTouchEvent;
+  }
 });
 
 describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settlement polish', () => {
@@ -1008,9 +1076,17 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(2, 276, 448, true, false));
     expect(s.pendingCardIndex).toBe(1);
 
-    // Return to combat & test Armory touch pointerup confirmation + ARMORY_PREVIEW_BTN upward-only slop (y=136..168, clear of Slot [2] y=174)
+    // Return to combat & test Armory touch pointerup confirmation + expanded ARMORY_PREVIEW_BTN touch hitbox (y=138..180, >=10px clear of Slot [2] y=190)
     s.pendingCardIndex = null;
     s.sim.phase = 'combat';
+    // Verify Finding 4 portrait Armory section alignment & bonus slot typography offsets
+    expect(s.armorySectionTurrets.y).toBe(159);
+    expect(s.armoryPreviewBtnLabel.fontSizePx).toBe(12);
+    expect(s.armorySectionCards.y).toBe(424);
+    expect(s.armorySectionBonuses.y).toBe(584);
+    expect(s.armoryBonusSlots[0]!.titleText.y).toBe(620);
+    expect(s.armoryBonusSlots[0]!.subText.y).toBe(646);
+
     // Open Armory via touch tap on expanded ARMORY_PILL slop (x=10, y=844)
     s.input.emit('pointerdown', makePointer(3, 10, 844, true, true));
     s.input.emit('pointerup', makePointer(3, 10, 844, true, false));
@@ -1023,25 +1099,41 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(4, ARMORY_PREVIEW_BTN.x + 60, 150, true, false));
     expect(scene.getTurretShowcaseState().open).toBe(false);
 
-    // Upward-only slop tap at y=138 (4px above ARMORY_PREVIEW_BTN top 142) opens Showcase on pointerup (not pointerdown!)
+    // Expanded touch slop tap at y=138 (4px above ARMORY_PREVIEW_BTN top 142) opens Showcase on pointerup (not pointerdown!)
     s.input.emit('pointerdown', makePointer(4, ARMORY_PREVIEW_BTN.x + 20, 138, true, true));
     expect(scene.getTurretShowcaseState().open).toBe(false);
     s.input.emit('pointerup', makePointer(4, ARMORY_PREVIEW_BTN.x + 22, 140, true, false));
     expect(scene.getTurretShowcaseState().open).toBe(true);
 
-    // Close Showcase via Escape, verify cross-target thumb drift (Preview -> Slot [2], 12px <= 28px) cancels safely without spending Ash!
+    // Close Showcase via Escape; verify bottom edge of TOUCH_ARMORY_PREVIEW_HIT_RECT (y=180) opens Preview
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
     expect(scene.getTurretShowcaseState().open).toBe(false);
-    s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 164, true, true));
-    s.input.emit('pointerup', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 176, true, false));
+    s.input.emit('pointerdown', makePointer(4, ARMORY_PREVIEW_BTN.x + 20, 180, true, true));
+    s.input.emit('pointerup', makePointer(4, ARMORY_PREVIEW_BTN.x + 20, 180, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(scene.getMetaStore().getState().ash).toBe(100);
+
+    // Close Showcase via Escape; verify a slightly low thumb tap in the 10px dead zone (y=185, between TOUCH_ARMORY_PREVIEW_HIT_RECT bottom 180 and Slot [2] top 190) NEVER opens Preview OR buys Slot [2]!
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 185, true, true));
+    s.input.emit('pointerup', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 185, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(scene.getMetaStore().getState().ash).toBe(100);
+
+    // Verify cross-target thumb drift (Preview y=170 -> Slot [2] y=194, 24px <= 28px) cancels safely without spending Ash!
+    s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 170, true, true));
+    s.input.emit('pointerup', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 194, true, false));
     expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
     expect(scene.getMetaStore().getState().ash).toBe(100);
     expect(scene.getTurretShowcaseState().open).toBe(false);
 
     // [A.1] Background/gap-to-button drift (null -> 'turret:1' AND null -> 'launch', <= 28px) MUST NOT spend Ash or launch!
     const simBeforeGapDrift = s.sim;
-    s.input.emit('pointerdown', makePointer(5, 390, 164, true, true)); // gap between section header and Slot [2] (null target)
-    s.input.emit('pointerup', makePointer(5, 390, 180, true, false)); // drifts 16px onto Slot [2] ('turret:1')
+    s.input.emit('pointerdown', makePointer(5, 390, 185, true, true)); // 10px dead-zone gap above Slot [2] (null target)
+    s.input.emit('pointerup', makePointer(5, 390, 196, true, false)); // drifts 11px onto Slot [2] ('turret:1')
     expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
     expect(scene.getMetaStore().getState().ash).toBe(100);
     expect(scene.getTurretShowcaseState().open).toBe(false);
@@ -1058,10 +1150,10 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
 
     // [A.5 Red-Team #1] Real Phaser 3 pointerup with wasCanceled:true on Armory purchase AND launch buttons MUST NOT spend Ash or launch!
     const simBeforeCanceledArmory = s.sim;
-    s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 176, true, true));
+    s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 192, true, true));
     s.input.emit(
       'pointerup',
-      makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 176, true, false, undefined, true),
+      makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 192, true, false, undefined, true),
     );
     expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
     expect(scene.getMetaStore().getState().ash).toBe(100);
@@ -1072,9 +1164,9 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryOpen).toBe(true);
     expect(s.sim).toBe(simBeforeCanceledArmory);
 
-    // Clean tap on Slot [2] top edge (y=176) does NOT trigger Preview slop and unlocks ridgebreaker (proves modal down state reset cleanly!)
-    s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 176, true, true));
-    s.input.emit('pointerup', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 176, true, false));
+    // Clean tap on Slot [2] top edge (y=192, inside ARMORY_TURRET_GRID.y=190) does NOT trigger Preview slop and unlocks ridgebreaker (proves modal down state reset cleanly!)
+    s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 192, true, true));
+    s.input.emit('pointerup', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 192, true, false));
     // Slot [2] is ridgebreaker (cost 80, ash=100) -> unlocks & opens Unlock Showcase for ridgebreaker (NOT preview for ashrain!)
     expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
     expect(scene.getTurretShowcaseState().mode).toBe('unlock');
@@ -1455,7 +1547,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     }
     expect(s.overlayGfx.clearCalls).toBe(steadyArmoryClears);
 
-    // Hybrid mouse exit back on Settlement restores desktop copy & desktop [H] pill via touchMode cache key
+    // Hybrid mouse exit back on Settlement restores desktop copy via touchMode cache key while keeping duplicate bottom-left [H] pill hidden on desktop Settlement too
     s.armoryOpen = false;
     s.sim.phase = 'defeat';
     nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
@@ -1464,6 +1556,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     scene.update(4000, 16.67);
     expect(scene.getRunSettlementViewState()!.secondaryHintText).toContain('[H] 军械库');
     expect(s.overlayHint.text).toContain('[H] 军械库');
+    expect(s.armoryPillLabel.visible).toBe(false);
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 14 && r.y === 852 && r.w === 94),
+    ).toBe(false);
+    // Returning to combat restores [H] Armory pill visibility cleanly
+    s.sim.phase = 'combat';
+    s.renderHud();
     expect(s.armoryPillLabel.visible).toBe(true);
 
     s.events.emit('shutdown');
@@ -1522,23 +1621,36 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayGfx.fillCircleCalls).toBe(0);
     expect(s.overlayGfx.arcCalls).toBe(0);
 
-    // Verify ALL 5 pointer events are bound and strictly removed on SHUTDOWN
+    // Verify ALL pointer + gameout + window touchcancel/pointercancel listeners are bound and strictly removed on SHUTDOWN
     const pointerEvents = [
       'pointerdown',
       'pointermove',
       'pointerup',
       'pointerupoutside',
       'pointercancel',
+      'gameout',
     ] as const;
+    const winObj = (globalThis as Record<string, unknown>).window as {
+      removeEventListener: (ev: string, fn: (e?: unknown) => void) => void;
+    };
+    const removeWinSpy = vi.spyOn(winObj, 'removeEventListener');
     for (const ev of pointerEvents) {
       expect(s.input.listenerCount(ev), `bound ${ev}`).toBeGreaterThan(0);
     }
+    expect(windowListeners.get('pointercancel')?.size ?? 0, 'bound window pointercancel').toBeGreaterThan(0);
+    expect(windowListeners.get('touchcancel')?.size ?? 0, 'bound window touchcancel').toBeGreaterThan(0);
     s.events.emit('shutdown');
     for (const ev of pointerEvents) {
       expect(s.input.listenerCount(ev), `cleaned on SHUTDOWN ${ev}`).toBe(0);
     }
+    expect(windowListeners.get('pointercancel')?.size ?? 0, 'cleaned window pointercancel on SHUTDOWN').toBe(0);
+    expect(windowListeners.get('touchcancel')?.size ?? 0, 'cleaned window touchcancel on SHUTDOWN').toBe(0);
+    expect(
+      removeWinSpy.mock.calls.some((call) => call[0] === 'touchcancel'),
+      'window.removeEventListener(touchcancel) called on SHUTDOWN',
+    ).toBe(true);
 
-    // Verify DESTROY also cleans all 5 pointer listeners cleanly
+    // Verify DESTROY also cleans all pointer + gameout + window touchcancel listeners cleanly
     win.location.search = '';
     const scene2 = new AshtideScene();
     scene2.create();
@@ -1546,10 +1658,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     for (const ev of pointerEvents) {
       expect(s2.input.listenerCount(ev), `scene2 bound ${ev}`).toBeGreaterThan(0);
     }
+    expect(windowListeners.get('touchcancel')?.size ?? 0, 'scene2 bound window touchcancel').toBeGreaterThan(0);
     s2.events.emit('destroy');
     for (const ev of pointerEvents) {
       expect(s2.input.listenerCount(ev), `cleaned on DESTROY ${ev}`).toBe(0);
     }
+    expect(windowListeners.get('touchcancel')?.size ?? 0, 'cleaned window touchcancel on DESTROY').toBe(0);
+    removeWinSpy.mockRestore();
     markSpy.mockRestore();
   });
 
@@ -1703,6 +1818,867 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.keysByCode.get(13)?.emit('down', {}, { repeat: false }); // [Enter] launches from opening Showcase!
     expect(s.armoryOpen).toBe(false);
     expect(s.sim).not.toBe(simFresh);
+
+    s.events.emit('shutdown');
+  });
+
+  it('8. [Track A deferBanner] During opening tide banner (bannerTimerMs > 0), top onboarding banner labels & plate are hidden while spatial road_aim chevrons STILL render with 0 earcut', () => {
+    const deferScene = new AshtideScene();
+    deferScene.create();
+    const ds = deferScene as unknown as SceneTestAccess;
+
+    expect(ds.bannerTimerMs).toBeGreaterThan(0);
+    expect(ds.onboardingFlow.getStep()).toBe('aim');
+    ds.renderHud();
+
+    expect(ds.onboardingStepTagLabel.visible).toBe(false);
+    expect(ds.onboardingPromptLabel.visible).toBe(false);
+    expect(ds.onboardingConfirmLabel.visible).toBe(false);
+    // Zero top banner plate painted at ONBOARDING_BANNER_RECT while tide banner owns top band
+    expect(
+      ds.hudGfx.fillRects.some(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w,
+      ),
+    ).toBe(false);
+    // Spatial road_aim chevrons STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
+    const roadAimChevrons = ds.hudGfx.fillTriangles.filter(
+      (t) => t.y0 === ONBOARDING_ROAD_GUIDE_Y,
+    );
+    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(2);
+    expect(roadAimChevrons.length).toBe(2);
+    expect(ds.hudGfx.fillRoundedRectCalls).toBe(0);
+    expect(ds.hudGfx.strokeRoundedRectCalls).toBe(0);
+    expect(ds.hudGfx.fillCircleCalls).toBe(0);
+    expect(ds.hudGfx.arcCalls).toBe(0);
+    expect(ds.hudGfx.fillPathCalls).toBe(0);
+    expect(ds.hudGfx.strokePathCalls).toBe(0);
+
+    // Boss bar + active tide banner keeps isBossOnboardingBannerActive() === false (no top banner shown)
+    ds.bossBarBoundsApplied = true;
+    expect(ds.isBossOnboardingBannerActive()).toBe(false);
+
+    // Transitioning from combat (deferBanner=true) into Upgrade overlay resets scratch deferBanner=false cleanly
+    ds.sim.phase = 'upgrade';
+    ds.sim.upgradeChoices = [
+      { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+    ];
+    ds.enterUpgradePhase();
+    ds.renderOverlays();
+    expect(ds.bannerTimerMs).toBe(0);
+    // Step 1/3 or Step 3 banner paints on overlayGfx when onboarding is active in Upgrade (never stuck deferred)
+    expect(
+      ds.overlayGfx.fillRects.some(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w,
+      ),
+    ).toBe(true);
+    ds.events.emit('shutdown');
+  });
+
+  it('9. [Track A flashIntensity] drawArmoryPreviewButton renders strictly monotonic 0% < 50% < 100% highlight/accent/border alpha with clean Armory cache invalidation', () => {
+    const flashScene = new AshtideScene();
+    flashScene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    flashScene.create();
+    const fs = flashScene as unknown as SceneTestAccess;
+
+    fs.keysByCode.get(72)?.emit('down', {}, { repeat: false }); // open Armory
+    expect(fs.armoryOpen).toBe(true);
+
+    const samplePreviewButton = (flashEnabled: boolean, flashIntensity: number) => {
+      const clearsBefore = fs.overlayGfx.clearCalls;
+      fs.accessibility = { ...fs.accessibility, flashEnabled, flashIntensity };
+      fs.renderOverlays();
+      const rects = fs.overlayGfx.fillRects.filter(
+        (r) =>
+          r.x >= ARMORY_PREVIEW_BTN.x - 1 &&
+          r.x + r.w <= ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w + 1 &&
+          r.y >= ARMORY_PREVIEW_BTN.y - 1 &&
+          r.y + r.h <= ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h + 1,
+      );
+      const topHighlight = rects.find(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.x === ARMORY_PREVIEW_BTN.x + 2 &&
+          r.y === ARMORY_PREVIEW_BTN.y + 2,
+      );
+      const leftAccent = rects.find(
+        (r) => r.x === ARMORY_PREVIEW_BTN.x + 3 && r.y === ARMORY_PREVIEW_BTN.y + 5,
+      );
+      const topBorder = rects.find(
+        (r) =>
+          r.color === ARMORY_SHOWCASE_COLORS.armoryPreviewBorder &&
+          r.x === ARMORY_PREVIEW_BTN.x &&
+          r.y === ARMORY_PREVIEW_BTN.y &&
+          r.w === ARMORY_PREVIEW_BTN.w,
+      );
+      return {
+        redrew: fs.overlayGfx.clearCalls > clearsBefore,
+        rects,
+        highlightAlpha: topHighlight?.alpha ?? 0,
+        accentAlpha: leftAccent?.alpha ?? 0,
+        accentColor: leftAccent?.color ?? 0,
+        borderAlpha: topBorder?.alpha ?? 0,
+      };
+    };
+
+    const s0 = samplePreviewButton(true, 0);
+    const s50 = samplePreviewButton(true, 0.5);
+    const s100 = samplePreviewButton(true, 1.0);
+
+    expect(s0.redrew).toBe(true);
+    expect(s50.redrew).toBe(true);
+    expect(s100.redrew).toBe(true);
+    // Strict monotonic 0% < 50% < 100% across highlight strip, left amber accent, and outer cyan border
+    expect(s0.highlightAlpha).toBe(0);
+    expect(s50.highlightAlpha).toBeGreaterThan(s0.highlightAlpha);
+    expect(s50.highlightAlpha).toBeLessThan(s100.highlightAlpha);
+    expect(s50.accentAlpha).toBeGreaterThan(s0.accentAlpha);
+    expect(s50.accentAlpha).toBeLessThan(s100.accentAlpha);
+    expect(s50.accentColor).not.toBe(s0.accentColor);
+    expect(s50.accentColor).not.toBe(s100.accentColor);
+    expect(s50.borderAlpha).toBeGreaterThan(s0.borderAlpha);
+    expect(s50.borderAlpha).toBeLessThan(s100.borderAlpha);
+    expect(s50.rects).not.toEqual(s0.rects);
+    expect(s50.rects).not.toEqual(s100.rects);
+    fs.events.emit('shutdown');
+  });
+
+  it('10. [Track A beginModalSession(nowMs)] Holding touch aim in combat -> entering Upgrade/Armory at t=5000 anchors touch activity at 5000 so mouse move at 5400 stays touch and exits cleanly at 5500', () => {
+    const modalScene = new AshtideScene();
+    modalScene.create();
+    const ms = modalScene as unknown as SceneTestAccess;
+
+    nowClockMs = 1000;
+    ms.input.emit('pointerdown', makePointer(1, 270, 420, true, true));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+    expect(ms.touchTracker.isAimPointerActive()).toBe(true);
+
+    nowClockMs = 5000;
+    ms.sim.phase = 'upgrade';
+    ms.sim.upgradeChoices = [
+      { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试一', kind: 'rule_card' },
+      { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试二', kind: 'rule_card' },
+      { id: 'c3', name: '改写丙', category: '生存', summary: '测试三', kind: 'rule_card' },
+    ];
+    ms.enterUpgradePhase();
+    expect(ms.touchTracker.isPointerSuppressed(1)).toBe(true);
+
+    nowClockMs = 5400;
+    ms.input.emit('pointermove', makePointer(0, 270, 280, false, false));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+    expect(ms.hoveredUpgradeIndex).toBe(-1);
+
+    nowClockMs = 5500;
+    ms.input.emit('pointermove', makePointer(0, 270, 280, false, false));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(false);
+
+    // Same timestamp anchor check on openArmory() while holding touch aim
+    ms.sim.phase = 'combat';
+    nowClockMs = 6000;
+    ms.input.emit('pointerdown', makePointer(2, 270, 420, true, true));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+    nowClockMs = 7000;
+    ms.openArmory();
+    nowClockMs = 7400;
+    ms.input.emit('pointermove', makePointer(0, 270, 300, false, false));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+    nowClockMs = 7500;
+    ms.input.emit('pointermove', makePointer(0, 270, 300, false, false));
+    expect(ms.touchTracker.isTouchModeActive()).toBe(false);
+    ms.events.emit('shutdown');
+  });
+
+  it('11. [R3 stale cancel dedupe expiry] Unpaired Phaser cancel at t=1000 followed >100ms later by fresh cancel + paired window cancel leaves no stale count that swallows orphaned { pointerId: 999 } fallback', () => {
+    for (const useWasCanceledPointerUp of [false, true]) {
+      const cancelScene = new AshtideScene();
+      cancelScene.create();
+      const cs = cancelScene as unknown as SceneTestAccess;
+
+      nowClockMs = 1000;
+      // Hold 3 fingers simultaneously: Finger 15 (aim), Finger 16 (cool pad), Finger 17 (secondary aim)
+      cs.input.emit('pointerdown', makePointer(1, 270, 460, true, true, 15));
+      cs.input.emit(
+        'pointerdown',
+        makePointer(2, TOUCH_COOL_PAD_RECT.x + 30, TOUCH_COOL_PAD_RECT.y + 20, true, true, 16),
+      );
+      cs.input.emit('pointerdown', makePointer(3, 210, 420, true, true, 17));
+      expect(cs.touchTracker.getAimPointerId()).toBe(15);
+      expect(cs.touchTracker.isCoolPadHeld()).toBe(true);
+
+      // Unpaired Phaser cancel on Finger 16 at t=1000 (no matching window pointercancel arrives)
+      if (useWasCanceledPointerUp) {
+        cs.input.emit(
+          'pointerup',
+          makePointer(
+            2,
+            TOUCH_COOL_PAD_RECT.x + 30,
+            TOUCH_COOL_PAD_RECT.y + 20,
+            true,
+            false,
+            16,
+            true,
+          ),
+        );
+      } else {
+        cs.input.emit(
+          'pointercancel',
+          makePointer(2, TOUCH_COOL_PAD_RECT.x + 30, TOUCH_COOL_PAD_RECT.y + 20, true, false, 16),
+        );
+      }
+      expect(cs.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(cs.touchTracker.getAimPointerId()).toBe(15);
+
+      // Advance >100ms (t=1200) with NO pointerdown in between -> fresh Phaser cancel on Finger 17 + paired window cancel
+      nowClockMs = 1200;
+      if (useWasCanceledPointerUp) {
+        cs.input.emit('pointerup', makePointer(3, 210, 420, true, false, 17, true));
+      } else {
+        cs.input.emit('pointercancel', makePointer(3, 210, 420, true, false, 17));
+      }
+      // Paired mismatched-ID window pointercancel consumes ONLY the fresh t=1200 cancel (preserving Finger 15)
+      emitWindowEvent('pointercancel', { pointerId: 55 });
+      expect(cs.touchTracker.getAimPointerId()).toBe(15);
+      expect(cs.touchTracker.isAimPointerActive()).toBe(true);
+
+      // Subsequent orphaned window pointercancel { pointerId: 999 } at t=1210 MUST NOT be swallowed -> triggers clearPointerButtons()!
+      nowClockMs = 1210;
+      emitWindowEvent('pointercancel', { pointerId: 999 });
+      expect(
+        cs.touchTracker.isAimPointerActive(),
+        `wasCanceledPointerUp=${String(useWasCanceledPointerUp)}: orphaned fallback must clear stuck aim`,
+      ).toBe(false);
+      expect(cs.pointerDownLeft).toBe(false);
+      cs.events.emit('shutdown');
+    }
+  });
+
+  it('12. [Audit Finding 1 — GAME_OUT touch drift] Multi-touch GAME_OUT preserves Finger #1 aim & Finger #2 Cool Pad while desktop mouse-only GAME_OUT clears mouse buttons cleanly', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    advanceMs(scene, 1600, 50);
+
+    // Seed an engageable enemy so computeHoldFire() reflects Cool Pad cleanly
+    s.sim.ashers.push({
+      id: 9101,
+      kind: 'drifter',
+      name: '游灰者',
+      archetype: 'crawler',
+      x: 270,
+      y: 340,
+      vx: 0,
+      vy: 20,
+      radius: 17,
+      hp: 500,
+      maxHp: 500,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 20,
+      contactDamage: 10,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+
+    // Hold Finger #1 (eventPointerId=15) aiming on highway + Finger #2 (eventPointerId=16) holding Cool Pad
+    s.input.emit('pointerdown', makePointer(1, 270, 500, true, true, 15));
+    s.input.emit(
+      'pointerdown',
+      makePointer(2, TOUCH_COOL_PAD_RECT.x + 30, TOUCH_COOL_PAD_RECT.y + 20, true, true, 16),
+    );
+    expect(s.touchTracker.getAimPointerId()).toBe(15);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    expect(s.computeHoldFire()).toBe(false);
+
+    // Emit GAME_OUT with touchmove event AND no-arg GAME_OUT while multi-touch is active
+    s.input.emit('gameout', 1000, { type: 'touchmove' });
+    expect(s.touchTracker.getAimPointerId()).toBe(15);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    expect(s.computeHoldFire()).toBe(false);
+
+    s.input.emit('gameout');
+    expect(s.touchTracker.getAimPointerId()).toBe(15);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    expect(s.computeHoldFire()).toBe(false);
+
+    // Sliding Finger #1 back onto canvas continues updating aimX/aimY smoothly (zero freeze!)
+    nowClockMs += 40;
+    s.input.emit('pointermove', makePointer(1, 210, 420, true, true, 15));
+    expect(s.aimX).toBe(210);
+    expect(s.aimY).toBe(420 + TOUCH_AIM_OFFSET_Y);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    expect(s.computeHoldFire()).toBe(false);
+
+    // Lift both fingers cleanly, wait >= 500ms, and exit touch mode to verify desktop mouse-only GAME_OUT
+    nowClockMs += 40;
+    s.input.emit(
+      'pointerup',
+      makePointer(2, TOUCH_COOL_PAD_RECT.x + 30, TOUCH_COOL_PAD_RECT.y + 20, true, false, 16),
+    );
+    s.input.emit('pointerup', makePointer(1, 210, 420, true, false, 15));
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 400, false, false));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+
+    // Desktop mouse left + right buttons held -> GAME_OUT clears pointerDownLeft & pointerDownRight cleanly
+    s.input.emit('pointerdown', makePointer(0, 270, 400, false, true));
+    s.input.emit('pointerdown', {
+      id: 0,
+      x: 270,
+      y: 400,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownLeft).toBe(true);
+    expect(s.pointerDownRight).toBe(true);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+
+    s.input.emit('gameout', 2000, { type: 'mouseout' });
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.pointerDownRight).toBe(false);
+    expect(s.leftClickBuffered).toBe(false);
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.activePointerIds.size).toBe(0);
+
+    // [Red-Team Bug #3] Desktop mouse right-click drag-out GAME_OUT leaves zero leaked activePointerIds
+    s.input.emit('pointerdown', {
+      id: 0,
+      x: 270,
+      y: 400,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown: true,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(true);
+    expect(s.activePointerIds.has(0)).toBe(true);
+    s.input.emit('gameout', 2100, { type: 'mouseout' });
+    expect(s.pointerDownRight).toBe(false);
+    expect(s.activePointerIds.size).toBe(0);
+
+    // [Red-Team Bug #3] Desktop mouse UI-captured drag-out (Top HUD y<66 & bottom bar y>=906) GAME_OUT leaks 0 activePointerIds or uiCapturedPointerIds
+    s.input.emit('pointerdown', makePointer(0, 200, 30, false, true));
+    expect(s.activePointerIds.has(0)).toBe(true);
+    expect(s.touchTracker.isUiPointerCaptured(0)).toBe(true);
+    expect(s.pillPointerCaptured).toBe(true);
+    s.input.emit('gameout', 2200, { type: 'mouseout' });
+    expect(s.activePointerIds.size).toBe(0);
+    expect(s.touchTracker.isUiPointerCaptured(0)).toBe(false);
+    expect(s.pillPointerCaptured).toBe(false);
+
+    s.input.emit('pointerdown', makePointer(0, 180, 935, false, true));
+    expect(s.activePointerIds.has(0)).toBe(true);
+    expect(s.touchTracker.isUiPointerCaptured(0)).toBe(true);
+    expect(s.pillPointerCaptured).toBe(true);
+    s.input.emit('gameout', 2300, { type: 'mouseout' });
+    expect(s.activePointerIds.size).toBe(0);
+    expect(s.touchTracker.isUiPointerCaptured(0)).toBe(false);
+    expect(s.pillPointerCaptured).toBe(false);
+
+    // [Red-Team Bug #3] GAME_OUT with { type: 'pointerout', pointerType: 'touch' } right after beginModalSession() is ignored cleanly
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 270, 480, true, true, undefined, false, 301));
+    s.sim.phase = 'upgrade';
+    s.sim.upgradeChoices = [
+      { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试一', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase(); // calls beginModalSession(nowMs): activeTouchPointerIds emptied while id=1 stays suppressed
+    s.suppressLeftFireUntilRelease = true;
+    s.pillPointerCaptured = true;
+    expect(s.touchTracker.isPointerSuppressed(1)).toBe(true);
+    expect(s.activePointerIds.has(1)).toBe(true);
+    s.input.emit('gameout', 2400, { type: 'pointerout', pointerType: 'touch' });
+    expect(s.touchTracker.isPointerSuppressed(1)).toBe(true);
+    expect(s.activePointerIds.has(1)).toBe(true);
+    expect(s.suppressLeftFireUntilRelease).toBe(true);
+    expect(s.pillPointerCaptured).toBe(true);
+
+    s.events.emit('shutdown');
+  });
+
+  it('13. [Audit Finding 2 — pointercancel vs touchcancel namespace & ordering] Touch pointercancel before touchcancel never wipes or cross-cancels fingers; window touchcancel cancels ONLY exact Touch.identifier', () => {
+    class MockTouchEvent {}
+    (globalThis as Record<string, unknown>).TouchEvent = MockTouchEvent;
+
+    try {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+      advanceMs(scene, 1600, 50);
+
+      s.sim.ashers.push({
+        id: 9201,
+        kind: 'drifter',
+        name: '游灰者',
+        archetype: 'crawler',
+        x: 270,
+        y: 340,
+        vx: 0,
+        vy: 20,
+        radius: 17,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 20,
+        contactDamage: 10,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+
+      // Chromium/WebKit Phaser TouchManager pointers: Phaser pool slot id=1/2, native Touch.identifier=101/102 (no event.pointerId!)
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, undefined, false, 101));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          102,
+        ),
+      );
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      // 1a. Browser fires window pointercancel FIRST with mismatched PointerEvent.pointerId=43 -> MUST NOT wipe Finger #1 or #2!
+      emitWindowEvent('pointercancel', { pointerId: 43, pointerType: 'touch' });
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      // 1b. Cross-collision test: window pointercancel { pointerId: 2, pointerType: 'touch' } MUST NOT falsely cancel Phaser slot 2!
+      emitWindowEvent('pointercancel', { pointerId: 2, pointerType: 'touch' });
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      // 2. Window touchcancel fires with changedTouches: [{ identifier: 102 }] -> cancels ONLY Finger #2 Cool Pad while Finger #1 stays aiming & firing!
+      emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 102 }] });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // Finger #1 still tracks movement cleanly
+      nowClockMs += 30;
+      s.input.emit('pointermove', makePointer(1, 225, 410, true, true, undefined, false, 101));
+      expect(s.aimX).toBe(225);
+      expect(s.aimY).toBe(410 + TOUCH_AIM_OFFSET_Y);
+
+      // 3. Phaser-first ordering: Phaser emits pointerup(wasCanceled:true) for identifier 103, then window touchcancel arrives within <=100ms -> Finger #1 preserved!
+      nowClockMs += 40;
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          103,
+        ),
+      );
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      s.input.emit(
+        'pointerup',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          false,
+          undefined,
+          true,
+          103,
+        ),
+      );
+      emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 103 }] });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // 4. Verify identifier === 0 (Chrome/Android primary touch) cancels cleanly by exact identifier without wiping Finger #1!
+      nowClockMs += 150;
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          0,
+        ),
+      );
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 0 }] });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // 5. [Red-Team Bug #1 + Bug #2 pass-through] Primary touch identifier===0 + surviving Finger #2 (identifier=101):
+      // Pre-touch desktop mouse button passes through Bug #2 via wasKnownActive without erasing touch identifier 0 mapping!
+      s.input.emit('pointerup', makePointer(1, 225, 410, true, false, undefined, false, 101));
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+      s.input.emit('pointermove', makePointer(0, 270, 460, false, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      s.input.emit('pointerdown', {
+        id: 0,
+        x: 270,
+        y: 460,
+        button: 2,
+        wasTouch: false,
+        wasCanceled: false,
+        identifier: 0,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => false,
+        rightButtonDown: () => true,
+      });
+      expect(s.activePointerIds.has(0)).toBe(true);
+      expect(s.pointerDownRight).toBe(true);
+
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, undefined, false, 0));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          101,
+        ),
+      );
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.touchIdentifierToPointerId.get(0)).toBe(1);
+      // Pre-touch mouse pointerup (id:0, wasTouch:false, identifier:0) passes through Bug #2 -> releases right-click & preserves touch id 0!
+      s.input.emit('pointerup', makePointer(0, 270, 460, false, false, undefined, false, 0));
+      expect(s.activePointerIds.has(0)).toBe(false);
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.touchIdentifierToPointerId.get(0)).toBe(1);
+      // Mouse pointercancel (id:0, wasTouch:false, identifier:0) & wrong-owner touch pointerup (id:9, identifier:0) also preserve touch id 0!
+      s.input.emit('pointercancel', makePointer(0, 270, 460, false, false, undefined, true, 0));
+      expect(s.touchIdentifierToPointerId.get(0)).toBe(1);
+      s.input.emit('pointerup', makePointer(9, 270, 460, true, false, undefined, false, 0));
+      expect(s.touchIdentifierToPointerId.get(0)).toBe(1);
+      // Advance >100ms past mouse pointercancel dedupe window -> window touchcancel cancels ONLY Finger #1 (id 0) and preserves Finger #2!
+      nowClockMs += 150;
+      emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 0 }] });
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true); // surviving Finger #2 preserved!
+      s.input.emit(
+        'pointerup',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          false,
+          undefined,
+          false,
+          101,
+        ),
+      );
+
+      // 6. Multi-touch changedTouches.length >= 2:
+      // (a) 1 already Phaser-deduped + 1 matched cancel in same event preserves surviving 3rd finger!
+      nowClockMs += 60;
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, undefined, false, 201));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          202,
+        ),
+      );
+      s.input.emit('pointerdown', makePointer(3, 210, 420, true, true, undefined, false, 203));
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      // Phaser cancels Finger #2 (202) first, then window touchcancel reports both 202 (deduped) + 203 (matched)
+      s.input.emit(
+        'pointerup',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          false,
+          undefined,
+          true,
+          202,
+        ),
+      );
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 202 }, { identifier: 203 }],
+      });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.activePointerIds.has(3)).toBe(false);
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // (b) 2 simultaneous matched cancels in same event preserve surviving 3rd finger!
+      nowClockMs += 40;
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          204,
+        ),
+      );
+      s.input.emit('pointerdown', makePointer(3, 210, 420, true, true, undefined, false, 205));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 204 }, { identifier: 205 }],
+      });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.activePointerIds.has(3)).toBe(false);
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // 7. Orphaned window touchcancel with unknown identifier while Cool Pad is held still falls back to clearPointerButtons() so Cool Pad never locks!
+      nowClockMs += 150;
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          104,
+        ),
+      );
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 999 }] });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+
+      s.events.emit('shutdown');
+    } finally {
+      delete (globalThis as Record<string, unknown>).TouchEvent;
+    }
+  });
+
+  it('14. [Audit Finding 3 — Letterbox, iOS ghost mouse click & Top HUD y<66 guard] Suppresses off-canvas letterbox & quiet-window mouse ghost clicks on Settlement/modals and captures Top HUD touches without aim snap or hijack', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 100 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    advanceMs(scene, 1600, 50);
+
+    // --- Part A: Combat top-letterbox (ly = -40) and Top HUD (ly = 30) ---
+    s.sim.ashers.length = 0; // no engageable ashers -> computeHoldFire() is false unless left fire forced
+    s.aimX = 270;
+    s.aimY = 420;
+    expect(s.computeHoldFire()).toBe(false);
+
+    // Off-canvas top letterbox touch (ly = -40): enters touchMode for balanced release, NEVER snaps aim to 74 or forces fire
+    s.input.emit('pointerdown', makePointer(1, 200, -40, true, true, undefined, false, 201));
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(420);
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.computeHoldFire()).toBe(false);
+    s.input.emit('pointerup', makePointer(1, 200, -40, true, false, undefined, false, 201));
+
+    // Top HUD touch (ly = 30 < 66, identifier=0): NEVER snaps aim to TOP_ENGAGE_Y (74) or forces fire
+    // [Red-Team Bug #2] Ghost mouse pointerdown/pointerup (id:0, wasTouch:false, identifier:0) within <500ms while touch holds Top HUD MUST NOT clear pillPointerCaptured or touch mappings!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 200, 30, true, true, undefined, false, 0));
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(420);
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.computeHoldFire()).toBe(false);
+    expect(s.pillPointerCaptured).toBe(true);
+    expect(s.touchTracker.isUiPointerCaptured(2)).toBe(true);
+    expect(s.touchIdentifierToPointerId.get(0)).toBe(2);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(0, 200, 30, false, true, undefined, false, 0));
+    s.input.emit('pointerup', makePointer(0, 200, 30, false, false, undefined, false, 0));
+    expect(s.pillPointerCaptured).toBe(true);
+    expect(s.touchTracker.isUiPointerCaptured(2)).toBe(true);
+    expect(s.touchIdentifierToPointerId.get(0)).toBe(2);
+    s.input.emit('pointerup', makePointer(2, 200, 30, true, false, undefined, false, 0));
+    expect(s.pillPointerCaptured).toBe(false);
+
+    // Multi-touch: Finger #1 aims on highway while Finger #2 touches Top HUD (ly = 30) -> Finger #2 MUST NOT register as secondary aim or hijack aim when Finger #1 lifts!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 270, 500, true, true, undefined, false, 203));
+    expect(s.touchTracker.getAimPointerId()).toBe(1);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(500 + TOUCH_AIM_OFFSET_Y); // 458
+
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(2, 180, 30, true, true, undefined, false, 204));
+    expect(s.touchTracker.getAimPointerId()).toBe(1);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+
+    // Lift Finger #1 while Finger #2 remains held on Top HUD -> aim stops cleanly (NOT hijacked by Finger #2!)
+    nowClockMs += 30;
+    s.input.emit('pointerup', makePointer(1, 270, 500, true, false, undefined, false, 203));
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+
+    // Dragging Finger #2 from Top HUD down onto highway still never hijacks aim
+    nowClockMs += 30;
+    s.input.emit('pointermove', makePointer(2, 180, 300, true, true, undefined, false, 204));
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+    s.input.emit('pointerup', makePointer(2, 180, 300, true, false, undefined, false, 204));
+
+    // --- Part B: iOS Safari Settlement top-letterbox & <500ms synthetic mouse ghost clicks ---
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 500, outcome: 'defeat', finalTide: 5, kills: 50, score: 1000 },
+    ]);
+    advanceMs(scene, 400, 50); // clear 300ms endCooldownMs
+    expect(s.endCooldownMs).toBe(0);
+    expect(s.armoryOpen).toBe(false);
+
+    // Touch tap on top letterbox (ly = -63) refreshes touch quiet window & MUST NOT dismiss Settlement or snap roll
+    const rollBeforeLetterbox = s.settlementRollMs;
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(3, 270, -63, true, true, undefined, false, 205));
+    s.input.emit('pointerup', makePointer(3, 270, -63, true, false, undefined, false, 205));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.settlementRollMs).toBe(rollBeforeLetterbox);
+
+    // Synthetic iOS Safari compatibility mousedown (wasTouch:false) within <500ms at ly=-63 AND at ly=200 MUST NOT dismiss Settlement!
+    nowClockMs += 60;
+    s.input.emit('pointerdown', makePointer(0, 270, -63, false, true));
+    s.input.emit('pointerup', makePointer(0, 270, -63, false, false));
+    expect(s.armoryOpen).toBe(false);
+
+    nowClockMs += 60;
+    s.input.emit('pointerdown', makePointer(0, 270, 200, false, true));
+    s.input.emit('pointerup', makePointer(0, 270, 200, false, false));
+    expect(s.armoryOpen).toBe(false);
+
+    // Even after >= 500ms desktop mouse exit, an off-canvas letterbox click (ly = -63) STILL MUST NOT dismiss Settlement!
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointerdown', makePointer(0, 270, -63, false, true));
+    s.input.emit('pointerup', makePointer(0, 270, -63, false, false));
+    expect(s.armoryOpen).toBe(false);
+
+    // --- Part C: Synthetic iOS mouse ghost clicks (< 500ms after touch) in Upgrade & Armory ---
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试一', kind: 'rule_card' },
+      { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试二', kind: 'rule_card' },
+      { id: 'c3', name: '改写丙', category: '生存', summary: '测试三', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 260, 50); // clear 240ms lock
+    // Touch outside card refreshes touch quiet window; immediate synthetic mouse click on Card 0 MUST NOT pick!
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(4, 270, 120, true, true, undefined, false, 206));
+    s.input.emit('pointerup', makePointer(4, 270, 120, true, false, undefined, false, 206));
+    nowClockMs += 50;
+    s.input.emit('pointerdown', makePointer(0, 270, 280, false, true));
+    s.input.emit('pointerup', makePointer(0, 270, 280, false, false));
+    expect(s.pendingCardIndex).toBeNull();
+
+    // Armory open: touch background then synthetic mouse click on Slot [2] (390, 208) within <500ms MUST NOT spend Ash!
+    s.sim.phase = 'combat';
+    s.openArmory(0);
+    const ashBeforeArmoryGhost = scene.getMetaStore().getState().ash;
+    expect(ashBeforeArmoryGhost).toBeGreaterThanOrEqual(80);
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(5, 320, 155, true, true, undefined, false, 207));
+    s.input.emit('pointerup', makePointer(5, 320, 155, true, false, undefined, false, 207));
+    nowClockMs += 50;
+    s.input.emit('pointerdown', makePointer(0, 390, 208, false, true));
+    s.input.emit('pointerup', makePointer(0, 390, 208, false, false));
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(scene.getMetaStore().getState().ash).toBe(ashBeforeArmoryGhost);
+
+    // --- Part D: Legitimate desktop mouse return after >= 500ms still works cleanly in Upgrade & Settlement ---
+    s.armoryOpen = false;
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    advanceMs(scene, 260, 50); // clear 240ms lock
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointerdown', makePointer(0, 270, 280, false, true));
+    s.input.emit('pointerup', makePointer(0, 270, 280, false, false));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    expect(s.pendingCardIndex).toBe(0);
+
+    // Re-enter touch mode on Settlement, wait >= 500ms -> desktop mouse click inside canvas opens Armory!
+    s.sim.phase = 'defeat';
+    s.endCooldownMs = 0;
+    s.input.emit('pointerdown', makePointer(6, 270, -63, true, true, undefined, false, 208));
+    s.input.emit('pointerup', makePointer(6, 270, -63, true, false, undefined, false, 208));
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    expect(s.armoryOpen).toBe(false);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointerdown', makePointer(0, 270, 200, false, true));
+    s.input.emit('pointerup', makePointer(0, 270, 200, false, false));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    expect(s.armoryOpen).toBe(true);
 
     s.events.emit('shutdown');
   });
