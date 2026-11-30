@@ -53,6 +53,66 @@ export const HIGHWAY_LANES: readonly number[] = [105, 188, 270, 352, 435];
 
 const BOSS_SPAWN_SHIFT_HALF_WIDTH = 60;
 const FAST_FORWARD_MS_PER_TIDE = 24_000;
+const FAST_FORWARD_FINAL_TIDE_TRAP_CARD_ID = 'tide-blood-surge';
+const FAST_FORWARD_COLD_BORE_CARD_ID = 'chassis-cold-bore-chamber';
+const FAST_FORWARD_OVERHEAT_BLAST_CARD_ID = 'chassis-overheat-blast';
+const FAST_FORWARD_KILL_VENT_CARD_ID = 'chassis-kill-vent';
+const FAST_FORWARD_TRIFURCATE_CARD_ID = 'ballistics-trifurcate-prism';
+const FAST_FORWARD_RICOCHET_CARD_ID = 'ballistics-ricochet-edge';
+
+function computeFastForwardRuleCardPenalty(
+  cardId: string,
+  appliedUpgrades: readonly string[],
+  clearedTide: number,
+  targetTide: number,
+): number {
+  let penalty = 0;
+
+  if (
+    cardId === FAST_FORWARD_FINAL_TIDE_TRAP_CARD_ID &&
+    clearedTide === targetTide - 1
+  ) {
+    penalty += 2;
+  }
+
+  let hasColdBore = false;
+  let hasHeatVent = false;
+  let hasTrifurcate = false;
+  let hasRicochet = false;
+  for (let i = 0; i < appliedUpgrades.length; i += 1) {
+    const owned = appliedUpgrades[i]!;
+    if (owned === FAST_FORWARD_COLD_BORE_CARD_ID) {
+      hasColdBore = true;
+    } else if (
+      owned === FAST_FORWARD_OVERHEAT_BLAST_CARD_ID ||
+      owned === FAST_FORWARD_KILL_VENT_CARD_ID
+    ) {
+      hasHeatVent = true;
+    } else if (owned === FAST_FORWARD_TRIFURCATE_CARD_ID) {
+      hasTrifurcate = true;
+    } else if (owned === FAST_FORWARD_RICOCHET_CARD_ID) {
+      hasRicochet = true;
+    }
+  }
+
+  if (
+    (cardId === FAST_FORWARD_COLD_BORE_CARD_ID && hasHeatVent) ||
+    ((cardId === FAST_FORWARD_OVERHEAT_BLAST_CARD_ID ||
+      cardId === FAST_FORWARD_KILL_VENT_CARD_ID) &&
+      hasColdBore)
+  ) {
+    penalty += 2;
+  }
+
+  if (
+    (cardId === FAST_FORWARD_TRIFURCATE_CARD_ID && hasRicochet) ||
+    (cardId === FAST_FORWARD_RICOCHET_CARD_ID && hasTrifurcate)
+  ) {
+    penalty += 2;
+  }
+
+  return penalty;
+}
 
 const simTideProviderRegistry = new WeakMap<SimState, TideProvider>();
 
@@ -1045,11 +1105,37 @@ export function fastForwardSimToTide(
             ? rollFieldTuningChoices(state, draftCount, tuningPool)
             : [];
       if (draftKind !== null && choices.length > 0) {
+        let candidateChoices = choices;
+        if (draftKind === 'rule_card' && choices.length > 1) {
+          let minPenalty = Number.POSITIVE_INFINITY;
+          const penalties: number[] = [];
+          for (let ci = 0; ci < choices.length; ci += 1) {
+            const p = computeFastForwardRuleCardPenalty(
+              choices[ci]!.id,
+              state.appliedUpgrades,
+              t,
+              clampedTarget,
+            );
+            penalties.push(p);
+            if (p < minPenalty) {
+              minPenalty = p;
+            }
+          }
+          const bestChoices: typeof choices = [];
+          for (let ci = 0; ci < choices.length; ci += 1) {
+            if (penalties[ci] === minPenalty) {
+              bestChoices.push(choices[ci]!);
+            }
+          }
+          if (bestChoices.length > 0) {
+            candidateChoices = bestChoices;
+          }
+        }
         const pickIdx = Math.min(
-          choices.length - 1,
-          Math.floor(nextFloat(state) * choices.length),
+          candidateChoices.length - 1,
+          Math.floor(nextFloat(state) * candidateChoices.length),
         );
-        const chosen = choices[pickIdx]!;
+        const chosen = candidateChoices[pickIdx]!;
         if (draftKind === 'field_tuning') {
           applyFieldTuning(state, chosen.id, tuningPool);
         } else {
