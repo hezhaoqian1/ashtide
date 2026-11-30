@@ -200,10 +200,15 @@ function computeClippedRayDistance(
 
 let clipMinX = Number.NEGATIVE_INFINITY;
 let clipMaxX = Number.POSITIVE_INFINITY;
+let clipMinY = Number.NEGATIVE_INFINITY;
 const clipPolyX0 = new Float64Array(8);
 const clipPolyY0 = new Float64Array(8);
 const clipPolyX1 = new Float64Array(8);
 const clipPolyY1 = new Float64Array(8);
+
+function clampBetween(value: number, a: number, b: number): number {
+  return a <= b ? clamp(value, a, b) : clamp(value, b, a);
+}
 
 function clipPolyAgainstMinX(
   inX: Float64Array,
@@ -222,21 +227,19 @@ function clipPolyAgainstMinX(
     const cy = inY[i]!;
     const cIn = cx >= boundX;
     if (cIn) {
-      if (!pIn) {
-        const dx = cx - px;
-        const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+      if (!pIn && cx > boundX) {
+        const t = clamp01((boundX - px) / (cx - px));
         outX[outCount] = boundX;
-        outY[outCount] = py + (cy - py) * t;
+        outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dx = cx - px;
-      const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+    } else if (pIn && px > boundX) {
+      const t = clamp01((boundX - px) / (cx - px));
       outX[outCount] = boundX;
-      outY[outCount] = py + (cy - py) * t;
+      outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
       outCount += 1;
     }
     px = cx;
@@ -263,21 +266,58 @@ function clipPolyAgainstMaxX(
     const cy = inY[i]!;
     const cIn = cx <= boundX;
     if (cIn) {
-      if (!pIn) {
-        const dx = cx - px;
-        const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+      if (!pIn && cx < boundX) {
+        const t = clamp01((boundX - px) / (cx - px));
         outX[outCount] = boundX;
-        outY[outCount] = py + (cy - py) * t;
+        outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
         outCount += 1;
       }
       outX[outCount] = cx;
       outY[outCount] = cy;
       outCount += 1;
-    } else if (pIn) {
-      const dx = cx - px;
-      const t = Math.abs(dx) > 1e-12 ? (boundX - px) / dx : 0;
+    } else if (pIn && px < boundX) {
+      const t = clamp01((boundX - px) / (cx - px));
       outX[outCount] = boundX;
-      outY[outCount] = py + (cy - py) * t;
+      outY[outCount] = clampBetween(py + (cy - py) * t, py, cy);
+      outCount += 1;
+    }
+    px = cx;
+    py = cy;
+    pIn = cIn;
+  }
+  return outCount;
+}
+
+function clipPolyAgainstMinY(
+  inX: Float64Array,
+  inY: Float64Array,
+  inCount: number,
+  boundY: number,
+  outX: Float64Array,
+  outY: Float64Array,
+): number {
+  let outCount = 0;
+  let px = inX[inCount - 1]!;
+  let py = inY[inCount - 1]!;
+  let pIn = py >= boundY;
+  for (let i = 0; i < inCount; i += 1) {
+    const cx = inX[i]!;
+    const cy = inY[i]!;
+    const cIn = cy >= boundY;
+    if (cIn) {
+      if (!pIn && cy > boundY) {
+        const t = clamp01((boundY - py) / (cy - py));
+        outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
+        outY[outCount] = boundY;
+        outCount += 1;
+      }
+      outX[outCount] = cx;
+      outY[outCount] = cy;
+      outCount += 1;
+    } else if (pIn && py > boundY) {
+      const t = clamp01((boundY - py) / (cy - py));
+      outX[outCount] = clampBetween(px + (cx - px) * t, px, cx);
+      outY[outCount] = boundY;
       outCount += 1;
     }
     px = cx;
@@ -300,10 +340,12 @@ function fillQuad(
 ): void {
   const qMinX = Math.min(x0, x1, x2, x3);
   const qMaxX = Math.max(x0, x1, x2, x3);
-  if (qMaxX <= clipMinX || qMinX >= clipMaxX) {
+  const qMinY = Math.min(y0, y1, y2, y3);
+  const qMaxY = Math.max(y0, y1, y2, y3);
+  if (clipMinX >= clipMaxX || qMaxX <= clipMinX || qMinX >= clipMaxX || qMaxY <= clipMinY) {
     return;
   }
-  if (qMinX >= clipMinX && qMaxX <= clipMaxX) {
+  if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY) {
     g.fillTriangle(x0, y0, x1, y1, x2, y2);
     g.fillTriangle(x0, y0, x2, y2, x3, y3);
     return;
@@ -335,6 +377,18 @@ function fillQuad(
   }
   if (qMaxX > clipMaxX) {
     count = clipPolyAgainstMaxX(curX, curY, count, clipMaxX, nextX, nextY);
+    if (count < 3) {
+      return;
+    }
+    const tmpX = curX;
+    const tmpY = curY;
+    curX = nextX;
+    curY = nextY;
+    nextX = tmpX;
+    nextY = tmpY;
+  }
+  if (qMinY < clipMinY) {
+    count = clipPolyAgainstMinY(curX, curY, count, clipMinY, nextX, nextY);
     if (count < 3) {
       return;
     }
@@ -1554,8 +1608,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
 
   const prevClipMinX = clipMinX;
   const prevClipMaxX = clipMaxX;
+  const prevClipMinY = clipMinY;
   clipMinX = minX;
   clipMaxX = maxX;
+  clipMinY = topEngageY;
   try {
     switch (input.delivery) {
       case 'delayed_mortar':
@@ -1691,5 +1747,6 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   } finally {
     clipMinX = prevClipMinX;
     clipMaxX = prevClipMaxX;
+    clipMinY = prevClipMinY;
   }
 }
