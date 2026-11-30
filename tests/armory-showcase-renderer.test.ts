@@ -1252,15 +1252,15 @@ describe('Layout geometry non-overlap and containment', () => {
     const armoryPanel: Rect = { x: 18, y: 78, w: 504, h: 816 };
     const armoryHeaderDividerY = 138;
     const armorySectionTitleRight = 280;
-    const armoryTurretGridTop = 174;
+    const armoryTurretGridTop = 190;
 
     expect(rectContains(armoryPanel, ARMORY_PREVIEW_BTN)).toBe(true);
-    expect(ARMORY_PREVIEW_BTN.w).toBeGreaterThanOrEqual(108);
-    expect(ARMORY_PREVIEW_BTN.h).toBeGreaterThanOrEqual(26);
+    expect(ARMORY_PREVIEW_BTN.w).toBeGreaterThanOrEqual(112);
+    expect(ARMORY_PREVIEW_BTN.h).toBeGreaterThanOrEqual(34);
     expect(ARMORY_PREVIEW_BTN.x).toBeGreaterThan(armorySectionTitleRight);
     expect(ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w).toBeLessThanOrEqual(armoryPanel.x + armoryPanel.w);
     expect(ARMORY_PREVIEW_BTN.y - armoryHeaderDividerY).toBeGreaterThanOrEqual(4);
-    expect(armoryTurretGridTop - (ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h)).toBeGreaterThanOrEqual(6);
+    expect(armoryTurretGridTop - (ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h)).toBeGreaterThanOrEqual(14);
   });
 });
 

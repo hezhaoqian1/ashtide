@@ -648,6 +648,252 @@ describe('delivery-specific mechanics verification', () => {
     expect(returnHitDamage).toBeGreaterThan(outboundHitDamage * 1.3);
   });
 
+  it('R27 parity regression: tidereel (returning_blade) keeps hitIds/piercedCount across outbound -> hover and resets once on hover -> return (2 hits on apex dummy, not 3, while still sweeping un-hit dummies during hover)', () => {
+    const safeAwayX = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w - 10;
+    const safeAwayY = SHOWCASE_TURRET_Y - 50;
+    const baseDamage = TURRET_BY_ID.tidereel.stats.damage;
+    const expectedReturnDamage = baseDamage * TURRET_BY_ID.tidereel.stats.returnDamageMult;
+
+    // 1. Isolated apex dummy (dummies[2] at (216, 348)): exactly 1 outbound + 0 hover + 1 return = 2 hits
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('tidereel', 'preview');
+      const target = ctrl.getRenderState().dummies[2]!;
+      const targetId = target.id;
+      ctrl.setManualAim(target.x, target.y);
+
+      let shot1Fired = false;
+      let shot1Phase: 'outbound' | 'hover' | 'return' | 'done' = 'outbound';
+      let hoverTransitions = 0;
+      let returnTransitions = 0;
+      let piercedOnHoverEntry = -1;
+      let piercedOnReturnEntry = -1;
+      let ringsOnHoverEntry = 0;
+      let outboundHits = 0;
+      let hoverHits = 0;
+      let returnHits = 0;
+      let outboundCueDamage = 0;
+      let returnCueDamage = 0;
+      let prevHpRatio = target.hpRatio;
+
+      for (let tick = 0; tick < 120; tick += 1) {
+        if (!shot1Fired) {
+          ctrl.setManualAim(target.x, target.y);
+        } else {
+          ctrl.setManualAim(safeAwayX, safeAwayY);
+        }
+
+        const phaseBeforeTick = shot1Phase;
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        assertAllFiniteRenderState(state);
+
+        const curTarget = state.dummies.find((d) => d.id === targetId)!;
+        const hpDropped = curTarget.hpRatio < prevHpRatio - 1e-9;
+        prevHpRatio = curTarget.hpRatio;
+
+        if (!shot1Fired && cues.some((c) => c.kind === 'fire')) {
+          shot1Fired = true;
+        }
+
+        if (shot1Fired && shot1Phase !== 'done') {
+          if (hpDropped) {
+            const hitCues = cues.filter(
+              (c): c is Extract<ShowcaseAudioCue, { readonly kind: 'hit' }> => c.kind === 'hit',
+            );
+            expect(hitCues.length).toBe(1);
+            if (phaseBeforeTick === 'outbound') {
+              outboundHits += 1;
+              outboundCueDamage = hitCues[0]!.damage;
+              expect(hitCues[0]!.isCrit).toBe(false);
+            } else if (phaseBeforeTick === 'hover') {
+              hoverHits += 1;
+            } else if (phaseBeforeTick === 'return') {
+              returnHits += 1;
+              returnCueDamage = hitCues[0]!.damage;
+              expect(hitCues[0]!.isCrit).toBe(true);
+            }
+          }
+
+          if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'hover') && hoverTransitions === 0) {
+            hoverTransitions += 1;
+            shot1Phase = 'hover';
+            const shot1 = state.projectiles[0]!;
+            expect(shot1.bladePhase).toBe('hover');
+            piercedOnHoverEntry = shot1.piercedCount ?? -1;
+            ringsOnHoverEntry = state.rings.length;
+          } else if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'return') && returnTransitions === 0) {
+            returnTransitions += 1;
+            shot1Phase = 'return';
+            const shot1 = state.projectiles[0]!;
+            expect(shot1.bladePhase).toBe('return');
+            piercedOnReturnEntry = shot1.piercedCount ?? -1;
+          } else if (shot1Phase === 'return') {
+            const shot1 = state.projectiles[0];
+            if (!shot1 || shot1.bladePhase !== 'return') {
+              shot1Phase = 'done';
+            }
+          }
+        }
+      }
+
+      expect(shot1Fired).toBe(true);
+      expect(hoverTransitions).toBe(1);
+      expect(returnTransitions).toBe(1);
+      expect(ringsOnHoverEntry).toBeGreaterThanOrEqual(1);
+      // hitIds & piercedCount stay intact across outbound -> hover, then reset once on hover -> return
+      expect(outboundHits).toBe(1);
+      expect(hoverHits).toBe(0);
+      expect(returnHits).toBe(1);
+      expect(outboundHits + hoverHits + returnHits).toBe(2);
+      expect(piercedOnHoverEntry).toBe(1);
+      expect(piercedOnReturnEntry).toBe(0);
+      expect(outboundCueDamage).toBeCloseTo(baseDamage, 4);
+      expect(returnCueDamage).toBeCloseTo(expectedReturnDamage, 4);
+      expect(prevHpRatio).toBeGreaterThan(0.25);
+    }
+
+    // 2. Center-column apex dummy (dummies[1] at (270, 304) behind dummies[0]): piercedCount === 2 preserved into hover
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('tidereel', 'preview');
+      const apexDummy = ctrl.getRenderState().dummies[1]!;
+      const apexDummyId = apexDummy.id;
+      ctrl.setManualAim(apexDummy.x, apexDummy.y);
+
+      let shot1Fired = false;
+      let shot1Phase: 'outbound' | 'hover' | 'return' | 'done' = 'outbound';
+      let piercedOnHoverEntry = -1;
+      let piercedOnReturnEntry = -1;
+      let apexOutboundHits = 0;
+      let apexHoverHits = 0;
+      let apexReturnHits = 0;
+      let prevApexHp = apexDummy.hpRatio;
+
+      for (let tick = 0; tick < 120; tick += 1) {
+        if (!shot1Fired) ctrl.setManualAim(apexDummy.x, apexDummy.y);
+        else ctrl.setManualAim(safeAwayX, safeAwayY);
+
+        const phaseBeforeTick = shot1Phase;
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        const curApex = state.dummies.find((d) => d.id === apexDummyId)!;
+        const hpDropped = curApex.hpRatio < prevApexHp - 1e-9;
+        prevApexHp = curApex.hpRatio;
+
+        if (!shot1Fired && cues.some((c) => c.kind === 'fire')) shot1Fired = true;
+
+        if (shot1Fired && shot1Phase !== 'done') {
+          if (hpDropped) {
+            if (phaseBeforeTick === 'outbound') apexOutboundHits += 1;
+            else if (phaseBeforeTick === 'hover') apexHoverHits += 1;
+            else if (phaseBeforeTick === 'return') apexReturnHits += 1;
+          }
+          if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'hover') && piercedOnHoverEntry < 0) {
+            shot1Phase = 'hover';
+            piercedOnHoverEntry = state.projectiles[0]!.piercedCount ?? -1;
+          } else if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'return') && piercedOnReturnEntry < 0) {
+            shot1Phase = 'return';
+            piercedOnReturnEntry = state.projectiles[0]!.piercedCount ?? -1;
+          } else if (shot1Phase === 'return') {
+            const shot1 = state.projectiles[0];
+            if (!shot1 || shot1.bladePhase !== 'return') shot1Phase = 'done';
+          }
+        }
+      }
+
+      expect(piercedOnHoverEntry).toBe(2);
+      expect(piercedOnReturnEntry).toBe(0);
+      expect(apexOutboundHits).toBe(1);
+      expect(apexHoverHits).toBe(0);
+      expect(apexReturnHits).toBe(1);
+    }
+
+    // 3. Un-hit dummy sweeping during hover: dummy killed before Shot 3 outbound respawns under Shot 3 while hovering -> hit ONCE during hover, then once on return
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('tidereel', 'preview');
+      const target = ctrl.getRenderState().dummies[2]!;
+      const targetId = target.id;
+
+      let fireCount = 0;
+      let sawDeadDuringShot3Hover = false;
+      let respawnedDuringShot3Hover = false;
+      let subsequentHoverTicksAfterRespawn = 0;
+      let hoverHitsAfterRespawn = 0;
+      let returnHitsAfterRespawn = 0;
+      let hoverHitDamage = 0;
+      let returnHitDamage = 0;
+      let shot3Hovered = false;
+      let shot3Returned = false;
+      let prevAlive = target.alive;
+      let prevHpRatio = target.hpRatio;
+      let hoverCueCount = 0;
+      let returnCueCount = 0;
+
+      for (let tick = 0; tick < 220; tick += 1) {
+        if (fireCount < 3) ctrl.setManualAim(target.x, target.y);
+        else ctrl.setManualAim(safeAwayX, safeAwayY);
+
+        const wasShot3Hovering = shot3Hovered && !shot3Returned;
+        const alreadyRespawnedBeforeTick = respawnedDuringShot3Hover;
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        const cur = state.dummies.find((d) => d.id === targetId)!;
+
+        for (const cue of cues) {
+          if (cue.kind === 'fire') fireCount += 1;
+          else if (cue.kind === 'blade_phase' && cue.phase === 'hover') {
+            hoverCueCount += 1;
+            if (hoverCueCount === 3) shot3Hovered = true;
+          } else if (cue.kind === 'blade_phase' && cue.phase === 'return') {
+            returnCueCount += 1;
+            if (returnCueCount === 3) shot3Returned = true;
+          }
+        }
+
+        const respawnedThisTick = !prevAlive && cur.alive;
+        if (wasShot3Hovering && !cur.alive) {
+          sawDeadDuringShot3Hover = true;
+        }
+        if (wasShot3Hovering && respawnedThisTick) {
+          respawnedDuringShot3Hover = true;
+        } else if (wasShot3Hovering && alreadyRespawnedBeforeTick) {
+          subsequentHoverTicksAfterRespawn += 1;
+        }
+
+        // Note: stepDummies respawns dummy at hpRatio = 1 before stepProjectiles runs on the same tick.
+        const baselineHp = respawnedThisTick ? 1 : prevHpRatio;
+        if (respawnedDuringShot3Hover && cur.alive && cur.hpRatio < baselineHp - 1e-9) {
+          const hitCues = cues.filter(
+            (c): c is Extract<ShowcaseAudioCue, { readonly kind: 'hit' }> => c.kind === 'hit',
+          );
+          expect(hitCues.length).toBe(1);
+          if (wasShot3Hovering) {
+            hoverHitsAfterRespawn += 1;
+            hoverHitDamage = hitCues[0]!.damage;
+            expect(hitCues[0]!.isCrit).toBe(false);
+          } else if (shot3Returned) {
+            returnHitsAfterRespawn += 1;
+            returnHitDamage = hitCues[0]!.damage;
+            expect(hitCues[0]!.isCrit).toBe(true);
+          }
+        }
+
+        prevAlive = cur.alive;
+        prevHpRatio = cur.hpRatio;
+      }
+
+      expect(sawDeadDuringShot3Hover).toBe(true);
+      expect(respawnedDuringShot3Hover).toBe(true);
+      expect(subsequentHoverTicksAfterRespawn).toBeGreaterThanOrEqual(2);
+      expect(hoverHitsAfterRespawn).toBe(1);
+      expect(returnHitsAfterRespawn).toBe(1);
+      expect(hoverHitDamage).toBeCloseTo(baseDamage, 4);
+      expect(returnHitDamage).toBeCloseTo(expectedReturnDamage, 4);
+    }
+  });
+
   it('ashrain (rapid_stream) sustains high cadence with light recoil and sweeps across staggered dummies', () => {
     const ctrl = new TurretShowcaseController();
     ctrl.open('ashrain', 'preview');
