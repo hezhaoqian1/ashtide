@@ -1,0 +1,525 @@
+import { describe, expect, it } from 'vitest';
+import {
+  FIELD_TUNING_BY_ID,
+  TIDEBRINGER_BY_TIDE,
+  TURRET_BY_ID,
+  TURRETS,
+} from '../src/data/index.ts';
+import {
+  BOSS_ENGAGE_Y,
+  DEFAULT_ASHER_SPEC,
+  TICK_RATE,
+  TOP_ENGAGE_Y,
+  TURRET_X,
+  createSimState,
+  turretDefToSimSpec,
+  type Asher,
+  type SimState,
+} from '../src/sim/index.ts';
+import {
+  MILESTONE_BOSS_TIDES,
+  chooseBotInput,
+  chooseBotThrottleTier,
+  formatBossBenchmarkMarkdown,
+  getFieldTuningLoadoutForTide,
+  parseBossBenchCliArgs,
+  runBossBenchmark,
+  runSingleBossEncounter,
+  selectBotTarget,
+} from '../tools/balance/boss-bench.ts';
+
+function makeManualState(turretId: keyof typeof TURRET_BY_ID = 'ashrain'): SimState {
+  const def = TURRET_BY_ID[turretId];
+  const state = createSimState(777, {
+    turretSpec: turretDefToSimSpec(def),
+    maxHp: def.hull.maxHp,
+    baseArmorShred: def.stats.armorShred,
+    totalTides: 1,
+    enableUpgrades: false,
+  });
+  state.ashers = [];
+  state.tideState.pendingSpawns = [];
+  return state;
+}
+
+function makeAsher(overrides: Partial<Asher> & { readonly id: number }): Asher {
+  return {
+    kind: DEFAULT_ASHER_SPEC.id,
+    name: DEFAULT_ASHER_SPEC.name,
+    archetype: 'crawler',
+    x: TURRET_X,
+    y: 400,
+    vx: 0,
+    vy: 50,
+    radius: 14,
+    hp: 100,
+    maxHp: 100,
+    shield: 0,
+    maxShield: 0,
+    armor: 0,
+    hardness: 0,
+    speed: 50,
+    contactDamage: 12,
+    reward: 10,
+    isBoss: false,
+    formIndex: 0,
+    hitFlashMs: 0,
+    ...overrides,
+  };
+}
+
+describe('boss-bench: progression loadouts', () => {
+  it('returns exact milestone field tuning counts in scaled mode and empty in raw mode', () => {
+    expect(MILESTONE_BOSS_TIDES).toEqual([5, 10, 15, 20]);
+
+    for (const tide of MILESTONE_BOSS_TIDES) {
+      expect(getFieldTuningLoadoutForTide(tide, 'raw')).toEqual([]);
+    }
+
+    const t5 = getFieldTuningLoadoutForTide(5, 'scaled');
+    const t10 = getFieldTuningLoadoutForTide(10, 'scaled');
+    const t15 = getFieldTuningLoadoutForTide(15, 'scaled');
+    const t20 = getFieldTuningLoadoutForTide(20, 'scaled');
+
+    expect(t5.length).toBe(2);
+    expect(t10.length).toBe(4);
+    expect(t15.length).toBe(6);
+    expect(t20.length).toBe(9);
+
+    for (const [tide, loadout] of [
+      [5, t5],
+      [10, t10],
+      [15, t15],
+      [20, t20],
+    ] as const) {
+      const counts = new Map<string, number>();
+      for (const id of loadout) {
+        const def = FIELD_TUNING_BY_ID[id];
+        expect(def).toBeDefined();
+        expect(tide).toBeGreaterThanOrEqual(def?.minTide ?? 1);
+        const next = (counts.get(id) ?? 0) + 1;
+        counts.set(id, next);
+        if (def?.maxStacks !== undefined) {
+          expect(next).toBeLessThanOrEqual(def.maxStacks);
+        }
+      }
+    }
+  });
+});
+
+describe('boss-bench: tactical aiming and throttle bot', () => {
+  it('enforces exact aim priority: (1) lunge_surge boss > (2) tether escorts > (3) near-wall / spitters > (4) boss / closest', () => {
+    const state = makeManualState('ashrain');
+
+    const boss = makeAsher({
+      id: 1,
+      kind: 'tidebringer-veilcaster',
+      name: '灰幕铸潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 46,
+      hp: 500,
+      maxHp: 648,
+      isBoss: true,
+      formIndex: 1,
+      entranceComplete: true,
+      activeTetherCount: 1,
+      telegraphKind: 'lunge_surge',
+    });
+    const tetherEscort = makeAsher({
+      id: 2,
+      kind: 'slag-carapace',
+      archetype: 'armored',
+      x: TURRET_X - 80,
+      y: 380,
+      summonerBossId: boss.id,
+    });
+    const nearWall = makeAsher({
+      id: 3,
+      kind: 'cinder-dart',
+      archetype: 'sprinter',
+      x: TURRET_X + 60,
+      y: 720,
+    });
+    const spitter = makeAsher({
+      id: 4,
+      kind: 'ember-spitter',
+      archetype: 'spitter',
+      x: TURRET_X - 110,
+      y: 325,
+      stopRange: 495,
+    });
+    const regular = makeAsher({
+      id: 5,
+      kind: 'ash-dragger',
+      archetype: 'crawler',
+      x: TURRET_X + 20,
+      y: 550,
+    });
+
+    state.ashers = [regular, spitter, nearWall, tetherEscort, boss];
+
+    // (1) Boss telegraphing lunge_surge takes highest priority
+    expect(selectBotTarget(state)?.id).toBe(boss.id);
+
+    // (2) Without lunge_surge telegraph, active shield tether escort takes priority over near-wall/spitter
+    boss.telegraphKind = null;
+    expect(selectBotTarget(state)?.id).toBe(tetherEscort.id);
+
+    // (3a) Once tether is snapped, urgent near-wall (y > 680) takes priority
+    boss.activeTetherCount = 0;
+    expect(selectBotTarget(state)?.id).toBe(nearWall.id);
+
+    // (3b) Without near-wall threats, ranged spitter takes priority over boss
+    nearWall.hp = 0;
+    expect(selectBotTarget(state)?.id).toBe(spitter.id);
+
+    // (4a) Without near-wall or spitters, focus the engageable boss
+    spitter.hp = 0;
+    expect(selectBotTarget(state)?.id).toBe(boss.id);
+
+    // (4b) If boss is staggered or still entering, fall back to closest engageable threat
+    boss.phaseTransitionTicks = 15;
+    expect(selectBotTarget(state)?.id).toBe(regular.id);
+
+    boss.phaseTransitionTicks = 0;
+    boss.entranceComplete = false;
+    boss.y = BOSS_ENGAGE_Y - 20;
+    expect(selectBotTarget(state)?.id).toBe(regular.id);
+
+    // No engageable enemies -> idle holdFire: false and throttleTier: 0 (no phantom upgrade heat)
+    state.turret.heat = 10;
+    state.ashers = [
+      makeAsher({ id: 9, y: TOP_ENGAGE_Y - 30, radius: 12 }),
+    ];
+    const idleInput = chooseBotInput(state);
+    expect(idleInput.holdFire).toBe(false);
+    expect(idleInput.aimX).toBe(TURRET_X);
+    expect(idleInput.throttleTier).toBe(0);
+  });
+
+  it('matches engine range reach exactly (no phantom muzzle bonus on mawbore) and selects tether escorts transitively regardless of array order', () => {
+    // Mawbore range = 760 world px (TURRET_Y = 860 -> min reachable center = 860 - (760 + 4.5 + 14) = 81.5)
+    const mawState = makeManualState('mawbore');
+    const specRange = mawState.turret.spec.range!;
+    const outOfReachY = mawState.turret.y - (specRange + 25); // inside old +34px muzzle over-reach, outside real range
+    const outOfReach = makeAsher({ id: 30, x: TURRET_X, y: outOfReachY, radius: 14 });
+    expect(outOfReach.y + outOfReach.radius).toBeGreaterThan(TOP_ENGAGE_Y);
+    mawState.ashers = [outOfReach];
+    expect(selectBotTarget(mawState)).toBeNull();
+    expect(chooseBotInput(mawState).holdFire).toBe(false);
+
+    const inReach = makeAsher({ id: 31, x: TURRET_X, y: mawState.turret.y - (specRange - 10), radius: 14 });
+    mawState.ashers = [outOfReach, inReach];
+    expect(selectBotTarget(mawState)?.id).toBe(inReach.id);
+
+    // Transitivity & permutation invariance for tethered escorts (A y=400 dur=100, B y=370 dur=50, C y=340 dur=20)
+    const tState = makeManualState('ashrain');
+    const boss = makeAsher({
+      id: 100,
+      kind: 'tidebringer-veilcaster',
+      isBoss: true,
+      entranceComplete: true,
+      activeTetherCount: 3,
+      y: 320,
+      radius: 46,
+    });
+    const escA = makeAsher({ id: 101, y: 400, hp: 100, shield: 0, summonerBossId: boss.id });
+    const escB = makeAsher({ id: 102, y: 370, hp: 50, shield: 0, summonerBossId: boss.id });
+    const escC = makeAsher({ id: 103, y: 340, hp: 20, shield: 0, summonerBossId: boss.id });
+    const perms = [
+      [boss, escA, escB, escC],
+      [boss, escA, escC, escB],
+      [boss, escB, escA, escC],
+      [boss, escB, escC, escA],
+      [boss, escC, escA, escB],
+      [boss, escC, escB, escA],
+    ];
+    const pickedIds = new Set<number>();
+    for (const order of perms) {
+      tState.ashers = order;
+      const picked = selectBotTarget(tState);
+      expect(picked).not.toBeNull();
+      pickedIds.add(picked!.id);
+    }
+    expect(pickedIds.size).toBe(1);
+    expect([...pickedIds][0]).toBe(escA.id);
+  });
+
+  it('leads moving targets for delayed_mortar (cinderlob) clamped inside road bounds', () => {
+    const state = makeManualState('cinderlob');
+    const runner = makeAsher({
+      id: 11,
+      x: TURRET_X + 10,
+      y: 500,
+      vx: 0,
+      vy: 100,
+    });
+    state.ashers = [runner];
+
+    const input = chooseBotInput(state);
+    expect(input.holdFire).toBe(true);
+    expect(input.aimX).toBeCloseTo(runner.x, 5);
+    expect(input.aimY).toBeCloseTo(500 + 100 * (state.turret.spec.fuseSec ?? 0.5), 5);
+  });
+
+  it('surfs the 70%-90% Redline zone and drops to tier 0 on heat_flare telegraph above 65% heat', () => {
+    const state = makeManualState('ashrain');
+    state.turret.spec = { ...state.turret.spec, maxHeat: 100 };
+
+    state.turret.heat = 40;
+    expect(chooseBotThrottleTier(state)).toBe(3);
+
+    state.turret.heat = 71;
+    expect(chooseBotThrottleTier(state)).toBe(3);
+
+    state.turret.heat = 74;
+    expect(chooseBotThrottleTier(state)).toBe(2);
+
+    state.turret.heat = 80;
+    expect(chooseBotThrottleTier(state)).toBe(1);
+
+    state.turret.heat = 85;
+    expect(chooseBotThrottleTier(state)).toBe(0);
+
+    // Boss telegraphing heat_flare -> preemptive tier 0 when heatRatio > 0.65
+    state.ashers = [
+      makeAsher({
+        id: 20,
+        isBoss: true,
+        entranceComplete: true,
+        y: 450,
+        telegraphKind: 'heat_flare',
+      }),
+    ];
+    state.turret.heat = 65;
+    expect(chooseBotThrottleTier(state)).toBe(3);
+    state.turret.heat = 66;
+    expect(chooseBotThrottleTier(state)).toBe(0);
+  });
+
+  it('steps down heavy heat-per-shot weapons before single-shot overheat', () => {
+    const state = makeManualState('cinderlob');
+    state.turret.spec = { ...state.turret.spec, maxHeat: 100, heatPerShot: 22.5 };
+    // At heat=65, tier 3 (+42.75) would exceed 100; guard should step down to tier 2 (+27 -> 92)
+    state.turret.heat = 65;
+    expect(chooseBotThrottleTier(state)).toBe(2);
+    // At heat=80, even tier 1 (+22.5) would overheat; guard steps down to tier 0 (+10.125 -> 90.125)
+    state.turret.heat = 80;
+    expect(chooseBotThrottleTier(state)).toBe(0);
+  });
+});
+
+describe('boss-bench: real engine encounters, determinism, and formatting', () => {
+  it('runs deterministic Tide 5 Ironspine encounters with reproducible fingerprint and filter-independent seeds', () => {
+    const reportA = runBossBenchmark({
+      tides: [5],
+      runs: 2,
+      seed: 20261129,
+      turret: 'all',
+      mode: 'scaled',
+    });
+    const reportB = runBossBenchmark({
+      tides: [5],
+      runs: 2,
+      seed: 20261129,
+      turret: 'all',
+      mode: 'scaled',
+    });
+    const reportDiffSeed = runBossBenchmark({
+      tides: [5],
+      runs: 2,
+      seed: 123456,
+      turret: 'all',
+      mode: 'scaled',
+    });
+    const reportSingleTurret = runBossBenchmark({
+      tides: [5],
+      runs: 2,
+      seed: 20261129,
+      turret: 'ashrain',
+      mode: 'scaled',
+    });
+
+    expect(reportA.fingerprintHash).toBe(reportB.fingerprintHash);
+    expect(reportA.fingerprintHash).toMatch(/^[0-9a-f]{8}$/);
+    expect(reportA.fingerprintHash).not.toBe(reportDiffSeed.fingerprintHash);
+    expect(reportA.totalEncounters).toBe(TURRETS.length * 2);
+    expect(reportA.byTide.length).toBe(1);
+    expect(reportA.byTideAndTurret.length).toBe(TURRETS.length);
+
+    const tide5 = reportA.byTide[0]!;
+    expect(tide5.tideNumber).toBe(5);
+    expect(tide5.bossId).toBe(TIDEBRINGER_BY_TIDE[5]?.id);
+    expect(tide5.isCanonicalTidebringer).toBe(true);
+    expect(tide5.tuningLoadout.length).toBe(2);
+    expect(tide5.phase2ReachRate).toBe(1);
+    expect(tide5.phase3ReachRate).toBe(1);
+    expect(tide5.avgBossTtkSec).not.toBeNull();
+    expect(tide5.avgBossTtkSec!).toBeGreaterThan(0);
+    expect(tide5.avgTetherBreakSec).toBeNull();
+    expect(tide5.avgBarrageCount).toBe(0);
+    expect(tide5.maxPeakConcurrentAshers).toBeGreaterThan(10);
+
+    // Filter-independent seed verification: ashrain rows must be identical
+    const fullAshrainRuns = reportA.runs.filter((r) => r.turretId === 'ashrain');
+    expect(reportSingleTurret.runs).toEqual(fullAshrainRuns);
+
+    // Markdown output structure verification
+    const md = formatBossBenchmarkMarkdown(reportA, 42);
+    expect(md).toContain('## Ashtide Headless Tidebringer Benchmark');
+    expect(md).toContain('### Per-Tide Aggregate');
+    expect(md).toContain('### Tide × Turret Breakdown');
+    expect(md).toContain('`tidebringer-ironspine`');
+    expect(md).toContain('barrel-rifling');
+    expect(md).toContain('42ms');
+    expect(md).toContain('—');
+  });
+
+  it('tracks Tide 10 Veilcaster shield tether breaks, ranged barrages, and scaled vs raw tunings', () => {
+    const ridgeReport = runBossBenchmark({
+      tides: [10],
+      runs: 1,
+      seed: 20261129,
+      turret: 'ridgebreaker',
+      mode: 'scaled',
+    });
+    const ridgeRun = ridgeReport.runs[0]!;
+    expect(ridgeReport.byTide[0]!.bossId).toBe('tidebringer-veilcaster');
+    expect(ridgeRun.appliedTunings.length).toBe(4);
+    expect(ridgeRun.reachedPhase2).toBe(true);
+    expect(ridgeRun.tetherBreakSec).not.toBeNull();
+    expect(ridgeRun.tetherBreakSec!).toBeGreaterThan(0);
+    expect(ridgeRun.barrageCount).toBeGreaterThanOrEqual(1);
+    expect(ridgeRun.hullDamageTaken).toBe(ridgeRun.startingMaxHp - ridgeRun.remainingHp);
+
+    const mawScaled = runBossBenchmark({
+      tides: [10],
+      runs: 1,
+      seed: 20261129,
+      turret: 'mawbore',
+      mode: 'scaled',
+    });
+    const mawRaw = runBossBenchmark({
+      tides: [10],
+      runs: 1,
+      seed: 20261129,
+      turret: 'mawbore',
+      mode: 'raw',
+    });
+    expect(mawScaled.runs[0]!.bossKilled).toBe(true);
+    expect(mawScaled.runs[0]!.tideCleared).toBe(true);
+    expect(mawScaled.runs[0]!.bossTtkSec).not.toBeNull();
+    expect(mawRaw.runs[0]!.appliedTunings).toEqual([]);
+    expect(mawScaled.runs[0]!.appliedTunings.length).toBe(4);
+    // Paired experiment: raw & scaled share exact encounter seed
+    expect(mawScaled.runs[0]!.runSeed).toBe(mawRaw.runs[0]!.runSeed);
+  });
+
+  it('applies hull_plating tuning on Tide 15 scaled mode and computes hullDamageTaken from post-tuning maxHp', () => {
+    const report = runBossBenchmark({
+      tides: [15],
+      runs: 1,
+      seed: 20261129,
+      turret: 'mawbore',
+      mode: 'scaled',
+      maxTicks: 180,
+    });
+    const run = report.runs[0]!;
+    expect(run.appliedTunings.length).toBe(6);
+    expect(run.appliedTunings).toContain('tuning-bulkhead-brace');
+    expect(run.startingMaxHp).toBe(TURRET_BY_ID.mawbore.hull.maxHp + 6);
+    expect(run.timedOut).toBe(true);
+    expect(run.durationSec).toBeCloseTo(180 / TICK_RATE, 6);
+    expect(run.bossKilled).toBe(false);
+    expect(run.tideCleared).toBe(false);
+    expect(run.bossTtkSec).toBeNull();
+  });
+
+  it('handles non-boss tides and deduplicates tide lists cleanly without NaN', () => {
+    const report = runBossBenchmark({
+      tides: [1, 1],
+      runs: 1,
+      seed: 20261129,
+      turret: 'ashrain',
+      mode: 'scaled',
+    });
+    expect(report.tides).toEqual([1]);
+    expect(report.byTide[0]!.bossId).toBe('none');
+    expect(report.byTide[0]!.isCanonicalTidebringer).toBe(false);
+    expect(report.runs[0]!.bossKilled).toBe(false);
+    expect(report.runs[0]!.bossTtkSec).toBeNull();
+    expect(report.runs[0]!.tideCleared).toBe(true);
+    expect(Number.isNaN(report.byTide[0]!.avgHullDamageTaken)).toBe(false);
+    const md = formatBossBenchmarkMarkdown(report);
+    expect(md).toContain('(`none`)');
+    expect(md).not.toContain('(`none`*)');
+    expect(md).not.toContain('fallback warden');
+  });
+});
+
+describe('boss-bench: CLI argument parsing and option validation', () => {
+  it('parses valid CLI flags cleanly', () => {
+    expect(
+      parseBossBenchCliArgs([
+        '--tide=5,10',
+        '--runs=6',
+        '--seed=20261129',
+        '--turret=ashrain',
+        '--mode=raw',
+        '--max-ticks=3600',
+      ]),
+    ).toEqual({
+      tides: [5, 10],
+      runs: 6,
+      seed: 20261129,
+      turret: 'ashrain',
+      mode: 'raw',
+      maxTicks: 3600,
+    });
+
+    expect(parseBossBenchCliArgs(['--tide=all', '--turret=all', '--mode=scaled'])).toEqual({
+      tides: MILESTONE_BOSS_TIDES,
+      turret: 'all',
+      mode: 'scaled',
+    });
+  });
+
+  it('rejects invalid CLI flags and out-of-range options', () => {
+    expect(() => parseBossBenchCliArgs(['--tide=0'])).toThrow();
+    expect(() => parseBossBenchCliArgs(['--tide=abc'])).toThrow();
+    expect(() => parseBossBenchCliArgs(['--tide='])).toThrow();
+    expect(() => parseBossBenchCliArgs(['--runs=0'])).toThrow();
+    expect(() => parseBossBenchCliArgs(['--seed=NaN'])).toThrow();
+    expect(() => parseBossBenchCliArgs(['--turret=unknown'])).toThrow();
+    expect(() => parseBossBenchCliArgs(['--mode=turbo'])).toThrow();
+    expect(() => parseBossBenchCliArgs(['--unknown=1'])).toThrow();
+
+    expect(() => runBossBenchmark({ tides: [] })).toThrow(RangeError);
+    expect(() => runBossBenchmark({ tides: [0] })).toThrow(RangeError);
+    expect(() => runBossBenchmark({ runs: 0 })).toThrow(RangeError);
+    expect(() => runBossBenchmark({ seed: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+    expect(() => runBossBenchmark({ maxTicks: 0 })).toThrow(RangeError);
+
+    // Direct runSingleBossEncounter parameter validation & -0 seed normalization
+    expect(() => runSingleBossEncounter(0, TURRET_BY_ID.ashrain, 0, 1, 'scaled')).toThrow(RangeError);
+    expect(() => runSingleBossEncounter(Number.NaN, TURRET_BY_ID.ashrain, 0, 1, 'scaled')).toThrow(RangeError);
+    expect(() => runSingleBossEncounter(5, TURRET_BY_ID.ashrain, -1, 1, 'scaled')).toThrow(RangeError);
+    expect(() => runSingleBossEncounter(5, TURRET_BY_ID.ashrain, 0, Number.NaN, 'scaled')).toThrow(RangeError);
+    expect(() =>
+      runSingleBossEncounter(5, TURRET_BY_ID.ashrain, 0, 1, 'turbo' as 'scaled'),
+    ).toThrow(RangeError);
+    expect(() => runSingleBossEncounter(5, TURRET_BY_ID.ashrain, 0, 1, 'scaled', 0)).toThrow(RangeError);
+
+    const negZeroParsed = parseBossBenchCliArgs(['--seed=-0']);
+    expect(Object.is(negZeroParsed.seed, 0)).toBe(true);
+    const negZeroReport = runBossBenchmark({ tides: [1], runs: 1, seed: -0, turret: 'ashrain', maxTicks: 10 });
+    expect(Object.is(negZeroReport.baseSeed, 0)).toBe(true);
+
+    // Non-finite tideNumber guard on getFieldTuningLoadoutForTide (prevents unbounded loop)
+    expect(getFieldTuningLoadoutForTide(Number.POSITIVE_INFINITY, 'scaled')).toEqual([]);
+    expect(getFieldTuningLoadoutForTide(Number.NEGATIVE_INFINITY, 'scaled')).toEqual([]);
+    expect(getFieldTuningLoadoutForTide(Number.NaN, 'scaled')).toEqual([]);
+  });
+});
