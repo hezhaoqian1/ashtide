@@ -73,6 +73,9 @@ interface ParticleSlot {
   lifetimeMs: number;
 }
 
+const EMPTY_HIT_SPARK_OPTIONS: HitSparkOptions = {};
+const EMPTY_KILL_BURST_OPTIONS: KillBurstOptions = {};
+
 function createEmptySlot(): ParticleSlot {
   return {
     active: false,
@@ -187,6 +190,7 @@ export class ParticleBudgetPool {
   }
 
   private acquireSlot(priority: number): ParticleSlot | null {
+    let acquired: ParticleSlot | null = null;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
       if (slot && !slot.active) {
@@ -195,69 +199,62 @@ export class ParticleBudgetPool {
         if (this.activeCount > this.peakActiveCount) {
           this.peakActiveCount = this.activeCount;
         }
-        return slot;
+        acquired = slot;
+        break;
       }
     }
 
-    let victimIndex = -1;
-    let lowestPriority = Number.POSITIVE_INFINITY;
-    let highestProgress = -1;
-    let oldestId = Number.POSITIVE_INFINITY;
+    if (acquired === null) {
+      let victimIndex = -1;
+      let lowestPriority = Number.POSITIVE_INFINITY;
+      let highestProgress = -1;
+      let oldestId = Number.POSITIVE_INFINITY;
 
-    for (let i = 0; i < this.slots.length; i += 1) {
-      const slot = this.slots[i];
-      if (!slot) {
-        continue;
+      for (let i = 0; i < this.slots.length; i += 1) {
+        const slot = this.slots[i];
+        if (!slot) {
+          continue;
+        }
+        const progress = slot.lifetimeMs > 0 ? slot.ageMs / slot.lifetimeMs : 1;
+        const isBetterVictim =
+          slot.priority < lowestPriority ||
+          (slot.priority === lowestPriority &&
+            (progress > highestProgress ||
+              (progress === highestProgress && slot.id < oldestId)));
+        if (isBetterVictim) {
+          lowestPriority = slot.priority;
+          highestProgress = progress;
+          oldestId = slot.id;
+          victimIndex = i;
+        }
       }
-      const progress = slot.lifetimeMs > 0 ? slot.ageMs / slot.lifetimeMs : 1;
-      const isBetterVictim =
-        slot.priority < lowestPriority ||
-        (slot.priority === lowestPriority &&
-          (progress > highestProgress ||
-            (progress === highestProgress && slot.id < oldestId)));
-      if (isBetterVictim) {
-        lowestPriority = slot.priority;
-        highestProgress = progress;
-        oldestId = slot.id;
-        victimIndex = i;
+
+      if (victimIndex === -1 || priority < lowestPriority) {
+        return null;
       }
+
+      const victim = this.slots[victimIndex];
+      if (!victim) {
+        return null;
+      }
+      this.evictedCount += 1;
+      acquired = victim;
     }
 
-    if (victimIndex === -1 || priority < lowestPriority) {
-      return null;
-    }
-
-    const victim = this.slots[victimIndex];
-    if (!victim) {
-      return null;
-    }
-    this.evictedCount += 1;
-    return victim;
-  }
-
-  private initSlot(
-    priority: number,
-    init: (slot: ParticleSlot) => void,
-  ): boolean {
-    const slot = this.acquireSlot(priority);
-    if (!slot) {
-      return false;
-    }
-    slot.id = this.nextId;
+    acquired.id = this.nextId;
     this.nextId += 1;
-    slot.priority = priority;
-    slot.ageMs = 0;
-    slot.alpha = 1;
-    slot.x2 = 0;
-    slot.y2 = 0;
-    slot.vx = 0;
-    slot.vy = 0;
-    slot.drag = 0;
-    slot.spin = 0;
-    slot.length = 0;
-    init(slot);
+    acquired.priority = priority;
+    acquired.ageMs = 0;
+    acquired.alpha = 1;
+    acquired.x2 = 0;
+    acquired.y2 = 0;
+    acquired.vx = 0;
+    acquired.vy = 0;
+    acquired.drag = 0;
+    acquired.spin = 0;
+    acquired.length = 0;
     this.snapshotDirty = true;
-    return true;
+    return acquired;
   }
 
   emitMuzzleFlash(x: number, y: number, angle: number, isHeavy = false): void {
@@ -265,26 +262,30 @@ export class ParticleBudgetPool {
       return;
     }
 
-    this.initSlot(1, (slot) => {
-      slot.kind = 'muzzle_flash';
-      slot.x = x;
-      slot.y = y;
-      slot.angle = angle;
-      slot.startSize = isHeavy ? 17 : 12;
-      slot.size = slot.startSize;
-      slot.endSize = isHeavy ? 5 : 3;
-      slot.length = isHeavy ? 26 : 18;
-      slot.color = PALETTE.projectile.core;
-      slot.strokeColor = PALETTE.projectile.ember;
-      slot.lifetimeMs = isHeavy ? 70 : 52;
-    });
+    const flashSlot = this.acquireSlot(1);
+    if (flashSlot !== null) {
+      flashSlot.kind = 'muzzle_flash';
+      flashSlot.x = x;
+      flashSlot.y = y;
+      flashSlot.angle = angle;
+      flashSlot.startSize = isHeavy ? 17 : 12;
+      flashSlot.size = flashSlot.startSize;
+      flashSlot.endSize = isHeavy ? 5 : 3;
+      flashSlot.length = isHeavy ? 26 : 18;
+      flashSlot.color = PALETTE.projectile.core;
+      flashSlot.strokeColor = PALETTE.projectile.ember;
+      flashSlot.lifetimeMs = isHeavy ? 70 : 52;
+    }
 
     const sparkCount = this.config.muzzleSparksCount;
+    const baseSpeed = isHeavy ? 280 : 210;
+    const sparkLength = isHeavy ? 13 : 9;
     for (let i = 0; i < sparkCount; i += 1) {
       const spread = (this.nextRandom() - 0.5) * 0.42;
       const dir = angle + spread;
-      const speed = (isHeavy ? 280 : 210) + this.nextRandom() * 90;
-      this.initSlot(1, (slot) => {
+      const speed = baseSpeed + this.nextRandom() * 90;
+      const slot = this.acquireSlot(1);
+      if (slot !== null) {
         slot.kind = 'hit_spark';
         slot.x = x;
         slot.y = y;
@@ -295,11 +296,11 @@ export class ParticleBudgetPool {
         slot.startSize = 1.8;
         slot.size = 1.8;
         slot.endSize = 0.6;
-        slot.length = isHeavy ? 13 : 9;
+        slot.length = sparkLength;
         slot.color = PALETTE.projectile.ember;
         slot.strokeColor = PALETTE.projectile.core;
         slot.lifetimeMs = 68;
-      });
+      }
     }
   }
 
@@ -307,7 +308,7 @@ export class ParticleBudgetPool {
     x: number,
     y: number,
     angle: number,
-    options: HitSparkOptions = {},
+    options: HitSparkOptions = EMPTY_HIT_SPARK_OPTIONS,
   ): void {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(angle)) {
       return;
@@ -322,16 +323,30 @@ export class ParticleBudgetPool {
         : this.config.hitSparksNormal;
     const priority = isCrit ? 3 : 2;
     const backAngle = angle + Math.PI;
+    const spreadRange = armorMitigated ? 1.55 : isCrit ? 1.25 : 1.05;
+    const baseSpeed = isCrit ? 290 : armorMitigated ? 240 : 215;
+    const lifetimeMs = isCrit ? 140 : armorMitigated ? 95 : 115;
+    const startSize = isCrit ? 2.8 : 2.1;
+    const length = isCrit ? 20 : armorMitigated ? 12 : 15;
+    const color = isCrit
+      ? PALETTE.damageNumber.crit
+      : armorMitigated
+        ? PALETTE.damageNumber.armored
+        : PALETTE.projectile.core;
+    const strokeColor = isCrit
+      ? PALETTE.projectile.core
+      : armorMitigated
+        ? PALETTE.enemies.armored.shield
+        : PALETTE.projectile.ember;
 
     for (let i = 0; i < count; i += 1) {
-      const spreadRange = armorMitigated ? 1.55 : isCrit ? 1.25 : 1.05;
       const offsetFrac = count > 1 ? i / (count - 1) - 0.5 : 0;
       const jitter = (this.nextRandom() - 0.5) * 0.24;
       const sparkAngle = backAngle + offsetFrac * spreadRange + jitter;
-      const speed = (isCrit ? 290 : armorMitigated ? 240 : 215) + this.nextRandom() * 85;
-      const lifetimeMs = isCrit ? 140 : armorMitigated ? 95 : 115;
+      const speed = baseSpeed + this.nextRandom() * 85;
 
-      this.initSlot(priority, (slot) => {
+      const slot = this.acquireSlot(priority);
+      if (slot !== null) {
         slot.kind = 'hit_spark';
         slot.x = x;
         slot.y = y;
@@ -339,22 +354,14 @@ export class ParticleBudgetPool {
         slot.vy = Math.sin(sparkAngle) * speed;
         slot.drag = 6.0;
         slot.angle = sparkAngle;
-        slot.startSize = isCrit ? 2.8 : 2.1;
-        slot.size = slot.startSize;
+        slot.startSize = startSize;
+        slot.size = startSize;
         slot.endSize = 0.7;
-        slot.length = isCrit ? 20 : armorMitigated ? 12 : 15;
-        slot.color = isCrit
-          ? PALETTE.damageNumber.crit
-          : armorMitigated
-            ? PALETTE.damageNumber.armored
-            : PALETTE.projectile.core;
-        slot.strokeColor = isCrit
-          ? PALETTE.projectile.core
-          : armorMitigated
-            ? PALETTE.enemies.armored.shield
-            : PALETTE.projectile.ember;
+        slot.length = length;
+        slot.color = color;
+        slot.strokeColor = strokeColor;
         slot.lifetimeMs = lifetimeMs;
-      });
+      }
     }
   }
 
@@ -363,7 +370,7 @@ export class ParticleBudgetPool {
     y: number,
     radius: number,
     angle: number,
-    options: KillBurstOptions = {},
+    options: KillBurstOptions = EMPTY_KILL_BURST_OPTIONS,
   ): void {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return;
@@ -372,36 +379,44 @@ export class ParticleBudgetPool {
     const safeAngle = Number.isFinite(angle) ? angle : 0;
     const isBoss = options.isBoss === true;
 
-    this.initSlot(4, (slot) => {
-      slot.kind = 'ash_ring';
-      slot.x = x;
-      slot.y = y;
-      slot.angle = safeAngle;
-      slot.startSize = safeRadius * 0.55;
-      slot.size = slot.startSize;
-      slot.endSize = safeRadius * (isBoss ? 2.6 : 2.15);
-      slot.color = PALETTE.feedback.ashRingOuter;
-      slot.strokeColor = PALETTE.feedback.ashRingInner;
-      slot.lifetimeMs = this.config.killRingLifetimeMs;
-    });
+    const ringSlot = this.acquireSlot(4);
+    if (ringSlot !== null) {
+      ringSlot.kind = 'ash_ring';
+      ringSlot.x = x;
+      ringSlot.y = y;
+      ringSlot.angle = safeAngle;
+      ringSlot.startSize = safeRadius * 0.55;
+      ringSlot.size = ringSlot.startSize;
+      ringSlot.endSize = safeRadius * (isBoss ? 2.6 : 2.15);
+      ringSlot.color = PALETTE.feedback.ashRingOuter;
+      ringSlot.strokeColor = PALETTE.feedback.ashRingInner;
+      ringSlot.lifetimeMs = this.config.killRingLifetimeMs;
+    }
 
     const shardCount = isBoss
       ? this.config.killShardsBossCount
       : this.config.killShardsCount;
     const shardColor = options.color ?? PALETTE.feedback.shellShardFill;
+    const invCount = (Math.PI * 2) / Math.max(1, shardCount);
+    const baseSpeed = isBoss ? 195 : 150;
+    const baseSize = isBoss ? 7.5 : 5.5;
+    const shardLifetimeMs = this.config.killShardsLifetimeMs;
 
     for (let i = 0; i < shardCount; i += 1) {
-      const sector = (Math.PI * 2 * i) / Math.max(1, shardCount);
+      const sector = invCount * i;
       const dir = safeAngle + sector + (this.nextRandom() - 0.5) * 0.45;
-      const speed = (isBoss ? 195 : 150) + this.nextRandom() * 95;
-      const shardSize = (isBoss ? 7.5 : 5.5) + this.nextRandom() * 3.2;
+      const speed = baseSpeed + this.nextRandom() * 95;
+      const shardSize = baseSize + this.nextRandom() * 3.2;
 
-      this.initSlot(3, (slot) => {
+      const slot = this.acquireSlot(3);
+      if (slot !== null) {
+        const cosDir = Math.cos(dir);
+        const sinDir = Math.sin(dir);
         slot.kind = 'shell_shard';
-        slot.x = x + Math.cos(dir) * safeRadius * 0.25;
-        slot.y = y + Math.sin(dir) * safeRadius * 0.25;
-        slot.vx = Math.cos(dir) * speed;
-        slot.vy = Math.sin(dir) * speed;
+        slot.x = x + cosDir * safeRadius * 0.25;
+        slot.y = y + sinDir * safeRadius * 0.25;
+        slot.vx = cosDir * speed;
+        slot.vy = sinDir * speed;
         slot.drag = 4.4;
         slot.angle = dir + this.nextRandom() * Math.PI;
         slot.spin = (this.nextRandom() - 0.5) * 11;
@@ -410,8 +425,8 @@ export class ParticleBudgetPool {
         slot.endSize = shardSize * 0.35;
         slot.color = shardColor;
         slot.strokeColor = PALETTE.feedback.shellShardRim;
-        slot.lifetimeMs = this.config.killShardsLifetimeMs;
-      });
+        slot.lifetimeMs = shardLifetimeMs;
+      }
     }
   }
 
@@ -433,7 +448,8 @@ export class ParticleBudgetPool {
     const safePierce = Number.isFinite(piercedCount) && piercedCount > 0 ? piercedCount : 1;
     const width = Math.min(5.2, 2.2 + safePierce * 0.65);
 
-    this.initSlot(3, (slot) => {
+    const slot = this.acquireSlot(3);
+    if (slot !== null) {
       slot.kind = 'overpen_trail';
       slot.x = x1;
       slot.y = y1;
@@ -447,7 +463,7 @@ export class ParticleBudgetPool {
       slot.color = PALETTE.projectile.overPen;
       slot.strokeColor = PALETTE.projectile.core;
       slot.lifetimeMs = this.config.overPenTrailLifetimeMs;
-    });
+    }
   }
 
   update(dtMs: number): void {

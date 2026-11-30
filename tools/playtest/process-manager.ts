@@ -1,0 +1,546 @@
+/// <reference path="./node-env.d.ts" />
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { createConnection, createServer } from 'node:net';
+import { join, resolve } from 'node:path';
+import type { ChromeFramePace } from './types.ts';
+
+export const DEFAULT_PLAYTEST_PORT = 16786;
+export const DEFAULT_TMP_ROOT = 'D:\\learn-data\\.tmp';
+
+const DEVTOOLS_PORT_REGEX =
+  /DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
+const ANSI_ESCAPE_REGEX = /\x1B\[[0-9;]*[A-Za-z]/g;
+const VITE_LOCAL_URL_REGEX = /http:\/\/127\.0\.0\.1:(\d+)(?:\/|\s|$)/;
+
+export interface ViteServerHandle {
+  readonly port: number;
+  readonly baseUrl: string;
+  readonly ownedByUs: boolean;
+  readonly pid: number | null;
+  stop(): Promise<void>;
+}
+
+export interface HeadlessChromeHandle {
+  readonly pid: number;
+  readonly debugPort: number;
+  readonly profileDir: string;
+  readonly chromeFlags: readonly string[];
+  isAlive(): boolean;
+  onExit(listener: (code: number | null, signal: string | null) => void): () => void;
+  stop(): Promise<void>;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise((resolvePromise, rejectPromise) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      rejectPromise(signal ? createAbortError(signal) : new Error('Operation aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolvePromise();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function createAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  return new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Operation aborted');
+}
+
+export function parseDevToolsPortFromStderr(stderrText: string): number | null {
+  const match = DEVTOOLS_PORT_REGEX.exec(stderrText);
+  if (!match || typeof match[1] !== 'string') {
+    return null;
+  }
+  const parsed = Number(match[1]);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+    return null;
+  }
+  return parsed;
+}
+
+function parseVitePortFromOutput(text: string): number | null {
+  const stripped = text.replace(ANSI_ESCAPE_REGEX, '');
+  const match = VITE_LOCAL_URL_REGEX.exec(stripped);
+  if (!match || typeof match[1] !== 'string') {
+    return null;
+  }
+  const parsed = Number(match[1]);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+    return null;
+  }
+  return parsed;
+}
+
+export function resolveChromePath(explicitPath?: string): string {
+  if (explicitPath !== undefined && explicitPath.trim().length > 0) {
+    const resolved = resolve(explicitPath.trim());
+    if (!existsSync(resolved)) {
+      throw new Error(`Explicit Chrome executable does not exist: ${resolved}`);
+    }
+    return resolved;
+  }
+
+  const envPath = process.env['CHROME_PATH'];
+  if (typeof envPath === 'string' && envPath.trim().length > 0) {
+    const resolvedEnv = resolve(envPath.trim());
+    if (!existsSync(resolvedEnv)) {
+      throw new Error(`CHROME_PATH does not exist: ${resolvedEnv}`);
+    }
+    return resolvedEnv;
+  }
+
+  const localAppData = process.env['LOCALAPPDATA'] ?? '';
+  const candidates: string[] = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  ];
+  if (localAppData.length > 0) {
+    candidates.push(join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+  }
+  candidates.push(
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  );
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  throw new Error(
+    `Could not locate Chrome executable. Set CHROME_PATH or pass --chrome-path. Checked: ${candidates.join(', ')}`,
+  );
+}
+
+export function findFreePort(): Promise<number> {
+  return new Promise<number>((resolvePort, rejectPort) => {
+    const server = createServer();
+    server.once('error', (err) => {
+      rejectPort(err);
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (addr === null || typeof addr === 'string') {
+        server.close(() => {
+          rejectPort(new Error('Failed to allocate ephemeral TCP port'));
+        });
+        return;
+      }
+      const allocatedPort = addr.port;
+      server.close((closeErr) => {
+        if (closeErr) {
+          rejectPort(closeErr);
+        } else {
+          resolvePort(allocatedPort);
+        }
+      });
+    });
+  });
+}
+
+export function isPortListening(port: number, host = '127.0.0.1', timeoutMs = 400): Promise<boolean> {
+  return new Promise<boolean>((resolveListening) => {
+    const socket = createConnection({ host, port });
+    let settled = false;
+
+    const finish = (result: boolean): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      socket.destroy();
+      resolveListening(result);
+    };
+
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+  });
+}
+
+export function killProcessTree(pid: number | undefined): void {
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) {
+    return;
+  }
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 10_000,
+    });
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Process already exited
+  }
+}
+
+export async function waitForPortClosed(port: number, timeoutMs = 5_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const listening = await isPortListening(port, '127.0.0.1', 250);
+    if (!listening) {
+      return true;
+    }
+    await sleep(100);
+  }
+  return false;
+}
+
+export async function probeAshtideHttp(
+  baseUrl: string,
+  timeoutMs = 2_000,
+): Promise<{ readonly ok: boolean; readonly isAshtide: boolean; readonly status: number }> {
+  try {
+    const res = await fetch(`${baseUrl}/`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) {
+      return { ok: false, isAshtide: false, status: res.status };
+    }
+    const html = await res.text();
+    const hasAshtideTitle = html.includes('Ashtide') || html.includes('灰潮');
+    const isAshtide = hasAshtideTitle && html.includes('/src/main.ts');
+    return { ok: true, isAshtide, status: res.status };
+  } catch {
+    return { ok: false, isAshtide: false, status: 0 };
+  }
+}
+
+/**
+ * Ensures Vite is serving Ashtide on `127.0.0.1:${port}` (or an ephemeral port when `port === 0`).
+ * Launches Vite with `tools/playtest/vite-qa.config.ts` so COOP/COEP headers enable high-res timers
+ * without modifying the root `vite.config.ts`.
+ */
+export async function ensureViteServer(
+  projectRoot: string,
+  port = DEFAULT_PLAYTEST_PORT,
+  signal?: AbortSignal,
+): Promise<ViteServerHandle> {
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+
+  if (port > 0) {
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const alreadyListening = await isPortListening(port);
+    if (alreadyListening) {
+      const probe = await probeAshtideHttp(baseUrl, 2_000);
+      if (probe.ok && probe.isAshtide) {
+        return {
+          port,
+          baseUrl,
+          ownedByUs: false,
+          pid: null,
+          stop: async () => {
+            // Do not terminate an externally started dev server
+          },
+        };
+      }
+      throw new Error(
+        `Port ${port} is already occupied by a process that is not serving Ashtide (HTTP status ${probe.status}).`,
+      );
+    }
+  }
+
+  const viteEntry = join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (!existsSync(viteEntry)) {
+    throw new Error(`Vite CLI entrypoint not found at ${viteEntry}`);
+  }
+  const viteQaConfigPath = join(projectRoot, 'tools', 'playtest', 'vite-qa.config.ts');
+  const viteArgs: string[] = [viteEntry];
+  if (existsSync(viteQaConfigPath)) {
+    viteArgs.push('--config', viteQaConfigPath);
+  }
+  viteArgs.push('--port', String(port));
+
+  const child: ChildProcess = spawn(process.execPath, viteArgs, {
+    cwd: projectRoot,
+    env: {
+      ...process.env,
+      PORT: String(port),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+
+  let resolvedPort = port > 0 ? port : 0;
+  const logs: string[] = [];
+  const pushLog = (chunk: string | Uint8Array): void => {
+    const text = typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
+    logs.push(text);
+    if (logs.length > 40) {
+      logs.shift();
+    }
+    if (resolvedPort === 0) {
+      const parsed = parseVitePortFromOutput(logs.join(''));
+      if (parsed !== null) {
+        resolvedPort = parsed;
+      }
+    }
+  };
+  child.stdout?.on('data', pushLog);
+  child.stderr?.on('data', pushLog);
+
+  let exited = false;
+  let exitCode: number | null = null;
+  let spawnError: Error | null = null;
+  child.once('exit', (code) => {
+    exited = true;
+    exitCode = code;
+  });
+  child.once('error', (err) => {
+    spawnError = err;
+  });
+
+  const pid = child.pid ?? null;
+  let stopped = false;
+  const stop = async (): Promise<void> => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    if (pid !== null) {
+      killProcessTree(pid);
+    }
+    if (resolvedPort > 0) {
+      await waitForPortClosed(resolvedPort, 5_000);
+    }
+  };
+
+  const deadline = Date.now() + 20_000;
+  try {
+    while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
+      if (spawnError !== null) {
+        throw spawnError;
+      }
+      if (exited) {
+        throw new Error(
+          `Vite exited early with code ${exitCode} while starting on port ${port}.\n${logs.join('')}`,
+        );
+      }
+      if (resolvedPort > 0) {
+        const candidateBaseUrl = `http://127.0.0.1:${resolvedPort}`;
+        const probe = await probeAshtideHttp(candidateBaseUrl, 1_500);
+        if (probe.ok && probe.isAshtide) {
+          return {
+            port: resolvedPort,
+            baseUrl: candidateBaseUrl,
+            ownedByUs: true,
+            pid,
+            stop,
+          };
+        }
+      }
+      await sleep(150, signal);
+    }
+    throw new Error(
+      `Timed out waiting for Vite on 127.0.0.1:${resolvedPort || port}.\n${logs.join('')}`,
+    );
+  } catch (err) {
+    await stop();
+    throw err;
+  }
+}
+
+export async function launchHeadlessChrome(options: {
+  readonly chromePath: string;
+  readonly tmpRoot: string;
+  readonly debugPort?: number;
+  readonly pace?: ChromeFramePace;
+  readonly viewportWidth?: number;
+  readonly viewportHeight?: number;
+  readonly signal?: AbortSignal;
+}): Promise<HeadlessChromeHandle> {
+  if (options.signal?.aborted) {
+    throw createAbortError(options.signal);
+  }
+
+  const requestedDebugPort = options.debugPort ?? 0;
+  const viewportWidth = options.viewportWidth ?? 1280;
+  const viewportHeight = options.viewportHeight ?? 720;
+
+  mkdirSync(options.tmpRoot, { recursive: true });
+  const uniqueId = `${Date.now()}-${process.pid}-${Math.floor(Math.random() * 1_000_000).toString(36)}`;
+  const profileDir = join(options.tmpRoot, `ashtide-qa-chrome-${uniqueId}`);
+  mkdirSync(profileDir, { recursive: true });
+
+  const pace = options.pace ?? 'fast';
+  const paceFlags: readonly string[] =
+    pace === 'fast'
+      ? ['--disable-gpu-vsync', '--disable-frame-rate-limit', '--run-all-compositor-stages-before-draw']
+      : pace === 'uncapped'
+        ? ['--disable-frame-rate-limit']
+        : [];
+
+  const args: readonly string[] = [
+    '--headless=new',
+    `--remote-debugging-port=${requestedDebugPort}`,
+    '--remote-debugging-address=127.0.0.1',
+    `--user-data-dir=${profileDir}`,
+    `--window-size=${viewportWidth},${viewportHeight}`,
+    '--enable-precise-memory-info',
+    '--autoplay-policy=no-user-gesture-required',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    '--mute-audio',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--disable-sync',
+    '--disable-component-update',
+    ...paceFlags,
+    'about:blank',
+  ];
+
+  let child: ChildProcess | null = null;
+
+  try {
+    child = spawn(options.chromePath, args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
+
+    const stderrLines: string[] = [];
+    let resolvedDebugPort: number | null = requestedDebugPort > 0 ? requestedDebugPort : null;
+
+    child.stderr?.on('data', (chunk) => {
+      const text = typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
+      stderrLines.push(text);
+      if (stderrLines.length > 40) {
+        stderrLines.shift();
+      }
+      if (resolvedDebugPort === null) {
+        const parsed = parseDevToolsPortFromStderr(stderrLines.join(''));
+        if (parsed !== null) {
+          resolvedDebugPort = parsed;
+        }
+      }
+    });
+
+    let spawnError: Error | null = null;
+    let exited = false;
+    let exitCode: number | null = null;
+    let exitSignal: string | null = null;
+    const exitListeners = new Set<(code: number | null, signal: string | null) => void>();
+
+    child.once('error', (err) => {
+      spawnError = err;
+    });
+    child.once('exit', (code, signal) => {
+      exited = true;
+      exitCode = code;
+      exitSignal = signal;
+      for (const listener of exitListeners) {
+        try {
+          listener(code, signal);
+        } catch {
+          // Ignore listener errors during process exit
+        }
+      }
+    });
+
+    const startupDeadline = Date.now() + 15_000;
+    const minWaitUntil = Date.now() + 150;
+    while (true) {
+      if (options.signal?.aborted) {
+        throw createAbortError(options.signal);
+      }
+      if (spawnError !== null) {
+        throw spawnError;
+      }
+      if (exited || (child.pid === undefined && Date.now() >= minWaitUntil)) {
+        throw new Error(
+          `Headless Chrome exited immediately on startup (code=${String(exitCode)}, signal=${String(exitSignal)}).\n${stderrLines.join('')}`,
+        );
+      }
+      if (child.pid !== undefined && resolvedDebugPort !== null && Date.now() >= minWaitUntil) {
+        break;
+      }
+      if (Date.now() >= startupDeadline) {
+        throw new Error(
+          `Timed out waiting for Headless Chrome DevTools port on stderr.\n${stderrLines.join('')}`,
+        );
+      }
+      await sleep(25, options.signal);
+    }
+
+    const pid = child.pid;
+    const debugPort = resolvedDebugPort;
+    let stopped = false;
+
+    const isAlive = (): boolean => !exited && !stopped;
+
+    const onExit = (
+      listener: (code: number | null, signal: string | null) => void,
+    ): (() => void) => {
+      if (exited) {
+        listener(exitCode, exitSignal);
+        return () => {
+          // Already exited
+        };
+      }
+      exitListeners.add(listener);
+      return () => {
+        exitListeners.delete(listener);
+      };
+    };
+
+    const stop = async (): Promise<void> => {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      exitListeners.clear();
+      killProcessTree(pid);
+      await waitForPortClosed(debugPort, 3_000);
+      await sleep(200);
+      try {
+        rmSync(profileDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+      } catch {
+        // Best-effort cleanup; Chrome profile locks on Windows can lag briefly
+      }
+    };
+
+    return {
+      pid,
+      debugPort,
+      profileDir,
+      chromeFlags: args,
+      isAlive,
+      onExit,
+      stop,
+    };
+  } catch (startupErr) {
+    try {
+      killProcessTree(child?.pid);
+    } catch {
+      // Best-effort process cleanup
+    }
+    try {
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+    } catch {
+      // Never allow profile cleanup EBUSY to mask the original Chrome startup error
+    }
+    throw startupErr;
+  }
+}

@@ -1,0 +1,2456 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { stripTypeScriptTypes } from 'node:module';
+import { createServer as createNetServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { TURRET_BY_ID } from '../../src/data/turrets.ts';
+import type { TurretId } from '../../src/data/types.ts';
+import { loadMetaSave } from '../../src/meta/storage.ts';
+import { META_SAVE_SCHEMA_VERSION, type StorageLike } from '../../src/meta/types.ts';
+import { FIXED_DT_MS, TURRET_X, TURRET_Y } from '../../src/sim/constants.ts';
+import { createSimState, stepSim } from '../../src/sim/engine.ts';
+import { spawnAsherFromSpec } from '../../src/sim/tide.ts';
+import { turretDefToCreateSimOptions } from '../../src/sim/turretAdapter.ts';
+import { applyUpgradeCard } from '../../src/sim/upgrades.ts';
+import { createBotPolicyRuntime } from '../../tools/playtest/bot-policy.ts';
+import {
+  buildBrowserHarnessScript,
+  computeVirtualNowMs,
+  type BrowserHarnessConfig,
+} from '../../tools/playtest/browser-harness.ts';
+import {
+  CdpClient,
+  MIN_VALID_SCREENSHOT_BYTES,
+  waitForPageTarget,
+} from '../../tools/playtest/cdp.ts';
+import { parseCliArgs, validateRunReport } from '../../tools/playtest/cli.ts';
+import {
+  PLAYTEST_TURRET_IDS,
+  buildPlaytestMetaStoragePayload,
+} from '../../tools/playtest/meta-seed.ts';
+import {
+  findFreePort,
+  launchHeadlessChrome,
+  parseDevToolsPortFromStderr,
+  probeAshtideHttp,
+  waitForPortClosed,
+} from '../../tools/playtest/process-manager.ts';
+import {
+  DEFAULT_NORMAL_MAX_FRAMES,
+  DEFAULT_STRESS_MAX_FRAMES,
+  DEFAULT_STRESS_WARMUP_FRAMES,
+  normalizeRunOptions,
+} from '../../tools/playtest/runner.ts';
+import {
+  compareDeterminism,
+  computeHeapSummary,
+  evaluateDifficultyGate,
+} from '../../tools/playtest/stats.ts';
+import type {
+  HarnessResultPayload,
+  PlaytestRunReport,
+  TelemetryAsherSnapshot,
+  TelemetrySnapshot,
+  TelemetryUpgradeChoice,
+} from '../../tools/playtest/types.ts';
+import viteQaConfig from '../../tools/playtest/vite-qa.config.ts';
+
+function createMemoryStorage(): StorageLike {
+  const store = new Map<string, string>();
+  return {
+    getItem(key: string): string | null {
+      return store.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      store.set(key, value);
+    },
+    removeItem(key: string): void {
+      store.delete(key);
+    },
+  };
+}
+
+function makeAsher(overrides: Partial<TelemetryAsherSnapshot> = {}): TelemetryAsherSnapshot {
+  const simX = overrides.simX ?? 270;
+  const simY = overrides.simY ?? 360;
+  return {
+    id: overrides.id ?? 1,
+    kind: overrides.kind ?? 'ash-dragger',
+    name: overrides.name ?? '痂灰蠕者',
+    isBoss: overrides.isBoss ?? false,
+    formIndex: overrides.formIndex ?? 0,
+    x: overrides.x ?? simX,
+    y: overrides.y ?? simY,
+    simX,
+    simY,
+    radius: overrides.radius ?? 17,
+    hp: overrides.hp ?? 30,
+    maxHp: overrides.maxHp ?? 30,
+    shield: overrides.shield ?? 0,
+    telegraphKind: overrides.telegraphKind ?? null,
+    flashing: overrides.flashing ?? false,
+    ...(overrides.invulnerable !== undefined ? { invulnerable: overrides.invulnerable } : {}),
+  };
+}
+
+function makeSampleRunReport(overrides?: {
+  readonly mode?: 'normal' | 'stress';
+  readonly ticksPerFrame?: number;
+  readonly policy?: 'tactical' | 'dumb';
+  readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
+  readonly screenshots?: PlaytestRunReport['screenshots'];
+  readonly consoleErrors?: PlaytestRunReport['consoleErrors'];
+}): PlaytestRunReport {
+  const zeroStats = { count: 10, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 };
+  const mode = overrides?.mode ?? 'normal';
+  const policy = overrides?.policy ?? 'tactical';
+  const gameplay: PlaytestRunReport['gameplay'] = {
+    outcome: 'victory',
+    turretId: 'ashrain',
+    simTurretId: mode === 'stress' ? 'autocannon' : 'ashrain',
+    policy,
+    requestedSeed: 424242,
+    seed: 424242,
+    finalTide: 20,
+    finalTick: 32000,
+    renderedFrames: 32000,
+    warmupFrames: 0,
+    measuredFrames: 32000,
+    kills: 420,
+    finalHp: 96,
+    maxHp: 126,
+    lastRunAshEarned: 185,
+    overheatCount: 0,
+    throttleDownCount: 12,
+    throttleUpCount: 14,
+    observedThrottleChanges: 26,
+    combatFrames: 28000,
+    redlineFrames: 21000,
+    redlineFrameRatio: 0.75,
+    overheatedFrames: 0,
+    overheatedFrameRatio: 0,
+    throttleTierFrames: [4000, 18000, 5000, 1000],
+    upgradesPickedCount: 0,
+    upgradesPicked: [],
+    peakConcurrentByTide: { '1': 12, '5': 18 },
+    tideTimeline: [
+      {
+        tide: 1,
+        startTick: 1,
+        endTick: 1200,
+        hpStart: 126,
+        hpEnd: 126,
+        hpLost: 0,
+        killsInTide: 18,
+        overheatsInTide: 0,
+        peakConcurrent: 12,
+        combatFrames: 1100,
+        redlineFrames: 825,
+        overheatedFrames: 0,
+        throttleTierFrames: [100, 700, 200, 100],
+      },
+    ],
+    bossEncountered: true,
+    bossDisplayName: '铁脊执潮者',
+    bossEncounters: [
+      {
+        tide: 5,
+        displayName: '铁脊执潮者',
+        firstSeenTick: 6100,
+        defeatedTick: 7200,
+        defeated: true,
+        minHpRatio: 0,
+        maxFormSeen: 3,
+      },
+    ],
+    deathContext: null,
+    damageOverlapsPeak: 0,
+    consoleErrorCount: 0,
+    metaLoadStatus: 'ok',
+    selectedTurretConfirmed: 'ashrain',
+    ...overrides?.gameplay,
+  };
+  return {
+    schemaVersion: 1,
+    timestampIso: '2026-11-30T00:00:00.000Z',
+    url: 'http://127.0.0.1:16786/?seed=424242',
+    mode,
+    policy,
+    noHitstop: false,
+    ticksPerFrame: overrides?.ticksPerFrame ?? 1,
+    environment: {
+      gitCommit: 'cccee9a',
+      gitDirty: false,
+      pace: 'fast',
+      policy,
+      policyVersion: policy === 'tactical' ? 'tactical-v2' : 'dumb-v1',
+      chromeFlags: ['--headless=new'],
+      chromeVersion: 'HeadlessChrome/132.0.0.0',
+      rendererType: 'webgl2',
+      webglVendor: 'Google Inc.',
+      webglRenderer: 'ANGLE',
+      viewport: {
+        width: 1280,
+        height: 720,
+        dpr: 1,
+        backingWidth: 540,
+        backingHeight: 960,
+        textResolution: 2,
+      },
+      crossOriginIsolated: true,
+      timerResolutionMs: 0.005,
+      nodeVersion: 'v26.0.0',
+      platform: 'win32',
+    },
+    gameplay,
+    difficultyGate: evaluateDifficultyGate(gameplay, mode),
+    performance: {
+      wallDurationMs: 12000,
+      screenshotPauseMs: 0,
+      warmupFrames: 0,
+      measuredFrames: 32000,
+      effectiveFps: 2666.67,
+      rafDtMs: zeroStats,
+      frameWorkMs: zeroStats,
+      combatRafDtMs: zeroStats,
+      combatFrameWorkMs: zeroStats,
+      perfByTide: {
+        '1': { combatFrames: 1100, frameWorkMs: zeroStats, peakConcurrent: 12 },
+      },
+      longTaskCount: 0,
+      maxLongTaskMs: 0,
+      bootLongTaskCount: 0,
+      bootMaxLongTaskMs: 0,
+      combatLongTaskCount: 0,
+      combatMaxLongTaskMs: 0,
+      combatLongTasks: [],
+      heapSamplesMb: [40, 41],
+      heapPeakMb: 41,
+      cdpJsHeapUsedMb: 41,
+      cdpJsHeapTotalMb: 64,
+      cdpHeapTimeline: [
+        { frame: 600, tide: 1, usedMb: 40 },
+        { frame: 1200, tide: 1, usedMb: 41 },
+      ],
+      heapSummary: {
+        startMb: 40,
+        peakMb: 41,
+        endMb: 41,
+        slopeMbPer1kFrames: 1.667,
+      },
+    },
+    screenshots: overrides?.screenshots ?? [
+      {
+        key: 'early-combat',
+        path: 'D:\\learn-data\\.tmp\\early-combat.png',
+        frame: 180,
+        tick: 180,
+        tide: 1,
+        phase: 'combat',
+        bytes: 48_000,
+      },
+    ],
+    consoleErrors: overrides?.consoleErrors ?? [],
+  };
+}
+
+function runRealSimThrottleTrial(options: {
+  readonly turretId: TurretId;
+  readonly policy: 'tactical' | 'dumb';
+  readonly cardIds?: readonly string[];
+  readonly totalTicks: number;
+}): { readonly overheatCount: number; readonly redlineTicks: number; readonly totalTicks: number } {
+  const bot = createBotPolicyRuntime();
+  const controller = bot.createControllerState();
+  const def = TURRET_BY_ID[options.turretId];
+  const adapted = turretDefToCreateSimOptions(def);
+  const sim = createSimState(20261129, {
+    ...adapted,
+    enableUpgrades: false,
+    maxHp: adapted.maxHp * 10,
+  });
+
+  const cardIds = options.cardIds ?? [];
+  for (let i = 0; i < cardIds.length; i += 1) {
+    applyUpgradeCard(sim, cardIds[i]!);
+  }
+
+  let overheatCount = 0;
+  let prevOverheated = false;
+  let redlineTicks = 0;
+
+  for (let i = 0; i < options.totalTicks; i += 1) {
+    // Keep a durable engageable target directly ahead on the highway so firing runs continuously
+    if (sim.ashers.length === 0) {
+      spawnAsherFromSpec(
+        sim,
+        {
+          id: 'slag-carapace',
+          name: '熔甲重灰',
+          archetype: 'armored',
+          maxHp: 500_000,
+          maxShield: 0,
+          armor: 0,
+          speed: 0,
+          radius: 20,
+          contactDamage: 0,
+          reward: 0,
+          kbResist: 1,
+        },
+        TURRET_X,
+        [],
+        340,
+      );
+    } else {
+      const target = sim.ashers[0]!;
+      target.x = TURRET_X;
+      target.y = 340;
+      target.hp = 500_000;
+    }
+
+    const ashersSnap: TelemetryAsherSnapshot[] = sim.ashers.map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      name: a.name,
+      isBoss: a.isBoss,
+      formIndex: a.formIndex,
+      x: a.x,
+      y: a.y,
+      simX: a.x,
+      simY: a.y,
+      radius: a.radius,
+      hp: a.hp,
+      maxHp: a.maxHp,
+      shield: a.shield,
+      telegraphKind: a.telegraphKind ?? null,
+      flashing: false,
+    }));
+
+    const throttleDecision = bot.decideThrottleAction(
+      options.policy,
+      options.turretId,
+      {
+        tick: sim.tick,
+        hitstopMs: 0,
+        hp: sim.hp,
+        maxHp: sim.maxHp,
+        hasEngageable: true,
+        ashers: ashersSnap,
+        turret: {
+          heat: sim.turret.heat,
+          maxHeat: sim.turret.spec.maxHeat,
+          overheated: sim.turret.overheated,
+          throttleTier: sim.turret.throttleTier,
+          inRedlineZone: sim.turret.inRedlineZone,
+        },
+      },
+      controller,
+      cardIds,
+    );
+
+    const throttleDelta =
+      throttleDecision.action === 'down' ? -1 : throttleDecision.action === 'up' ? 1 : 0;
+
+    stepSim(sim, {
+      aimX: TURRET_X,
+      aimY: 340,
+      holdFire: !throttleDecision.holdFire,
+      throttleDelta,
+    });
+
+    if (!prevOverheated && sim.turret.overheated) {
+      overheatCount += 1;
+    }
+    prevOverheated = sim.turret.overheated;
+    if (sim.turret.inRedlineZone && !sim.turret.overheated) {
+      redlineTicks += 1;
+    }
+  }
+
+  return { overheatCount, redlineTicks, totalTicks: options.totalTicks };
+}
+
+describe('Playtest Harness Regression Suite', () => {
+  describe('1. Meta-seed v2 schema compatibility', () => {
+    it('seeds valid checksummed v2 envelopes for all 6 turrets with onboarding completed', () => {
+      expect(PLAYTEST_TURRET_IDS).toHaveLength(6);
+
+      for (const turretId of PLAYTEST_TURRET_IDS) {
+        const payload = buildPlaytestMetaStoragePayload(turretId);
+        const storage = createMemoryStorage();
+        storage.setItem(payload.primaryKey, payload.serializedEnvelope);
+        storage.setItem(payload.backupKey, payload.serializedEnvelope);
+
+        const loaded = loadMetaSave(storage);
+        expect(loaded.status).toBe('ok');
+        expect(loaded.data.schemaVersion).toBe(META_SAVE_SCHEMA_VERSION);
+        expect(loaded.data.selectedTurretId).toBe(turretId);
+        expect(loaded.data.unlockedTurretIds).toHaveLength(6);
+        for (const expectedId of PLAYTEST_TURRET_IDS) {
+          expect(loaded.data.unlockedTurretIds).toContain(expectedId);
+        }
+        expect(loaded.data.bonusLevels).toEqual({
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        });
+        expect(loaded.data.onboarding).toEqual({
+          completed: true,
+          aimed: true,
+          shiftedThrottle: true,
+          pickedCard: true,
+        });
+      }
+    });
+  });
+
+  describe('2. Bot policy C1-1 (Invulnerable Boss, Engagement & Aim Clamping)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('treats entering and invulnerable Bosses as non-engageable, and regular enemies past TOP_ENGAGE_Y as engageable', () => {
+      const enteringBoss = makeAsher({
+        id: 10,
+        isBoss: true,
+        simY: 110,
+        radius: 44,
+        hp: 560,
+      });
+      const invulnerableBoss = makeAsher({
+        id: 11,
+        isBoss: true,
+        simY: 320,
+        radius: 44,
+        hp: 300,
+        invulnerable: true,
+      });
+      const activeBoss = makeAsher({
+        id: 12,
+        isBoss: true,
+        simY: 160,
+        radius: 44,
+        hp: 560,
+      });
+      const peekingRegular = makeAsher({
+        id: 13,
+        isBoss: false,
+        simY: 60,
+        radius: 20,
+        hp: 30,
+      });
+      const offscreenRegular = makeAsher({
+        id: 14,
+        isBoss: false,
+        simY: 50,
+        radius: 20,
+        hp: 30,
+      });
+
+      expect(bot.isEngageableAsher(enteringBoss)).toBe(false);
+      expect(bot.isEngageableAsher(invulnerableBoss)).toBe(false);
+      expect(bot.isEngageableAsher(activeBoss)).toBe(true);
+      expect(bot.isEngageableAsher(peekingRegular)).toBe(true);
+      expect(bot.isEngageableAsher(offscreenRegular)).toBe(false);
+      expect(bot.isEngageableAsher(null)).toBe(false);
+    });
+
+    it('strictly clamps aim coordinates inside [50, 490] x [74, 844] and never touches HUD pills or simY < 0', () => {
+      const extremeCases: readonly TelemetryAsherSnapshot[][] = [
+        [makeAsher({ id: 1, simX: -30, simY: -40, radius: 17 })],
+        [makeAsher({ id: 2, simX: 12, simY: 890, radius: 17 })],
+        [makeAsher({ id: 3, simX: 530, simY: 60, radius: 22 })],
+        [],
+      ];
+
+      for (const policyName of ['tactical', 'dumb'] as const) {
+        for (const ashers of extremeCases) {
+          const decision = bot.decideAim(policyName, 'ashrain', ashers, []);
+          expect(decision.aimX).toBeGreaterThanOrEqual(50);
+          expect(decision.aimX).toBeLessThanOrEqual(490);
+          expect(decision.aimY).toBeGreaterThanOrEqual(74);
+          expect(decision.aimY).toBeLessThanOrEqual(844);
+        }
+      }
+    });
+  });
+
+  describe('3. Bot policy C1-2 (Hitstop Guard, Tick Ack, Redline Cruise & Heavy-Cannon Overshoot)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('emits none during hitstopMs > 0 in both tactical and dumb policies', () => {
+      for (const policyName of ['tactical', 'dumb'] as const) {
+        const ctrl = bot.createControllerState();
+        const decision = bot.decideThrottleAction(
+          policyName,
+          'ashrain',
+          {
+            tick: 100,
+            hitstopMs: 36,
+            hp: 120,
+            maxHp: 126,
+            hasEngageable: true,
+            ashers: [makeAsher()],
+            turret: {
+              heat: 92,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 2,
+              inRedlineZone: false,
+            },
+          },
+          ctrl,
+          [],
+        );
+        expect(decision.action).toBe('none');
+      }
+    });
+
+    it('uses tick-based ack cooldown to prevent double-downshift before sim applies the tier change', () => {
+      const ctrl = bot.createControllerState();
+      const first = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 100,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 126,
+          hasEngageable: true,
+          ashers: [makeAsher()],
+          turret: {
+            heat: 91,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 2,
+            inRedlineZone: false,
+          },
+        },
+        ctrl,
+        [],
+      );
+      expect(first.action).toBe('down');
+      expect(ctrl.pendingTargetTier).toBe(1);
+
+      // 4 ticks later, tier has NOT updated yet -> must NOT double-downshift to Tier 0!
+      const duplicate = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 104,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 126,
+          hasEngageable: true,
+          ashers: [makeAsher()],
+          turret: {
+            heat: 91,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 2,
+            inRedlineZone: false,
+          },
+        },
+        ctrl,
+        [],
+      );
+      expect(duplicate.action).toBe('none');
+
+      // Once sim acknowledges tier === 1 and tick advances, controller can act again
+      const afterAck = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 106,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 126,
+          hasEngageable: true,
+          ashers: [makeAsher()],
+          turret: {
+            heat: 91,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+          },
+        },
+        ctrl,
+        [],
+      );
+      expect(afterAck.action).toBe('down');
+    });
+
+    it('lowers safeCeiling by >= 0.14 when Boss heat_flare telegraph is active', () => {
+      for (const turretId of ['ashrain', 'ridgebreaker', 'cinderlob'] as const) {
+        const normalCeiling = bot.computeSafeCeiling(turretId, 1, 100, [], 120, 120, false);
+        const flareCeiling = bot.computeSafeCeiling(turretId, 1, 100, [], 120, 120, true);
+        expect(normalCeiling - flareCeiling).toBeGreaterThanOrEqual(0.14);
+      }
+    });
+
+    it('prevents single-shot overheat blowups and holds higher Redline uptime in real createSimState trials', () => {
+      const cinderTactical = runRealSimThrottleTrial({
+        turretId: 'cinderlob',
+        policy: 'tactical',
+        totalTicks: 900,
+      });
+      const cinderDumb = runRealSimThrottleTrial({
+        turretId: 'cinderlob',
+        policy: 'dumb',
+        totalTicks: 900,
+      });
+
+      expect(cinderTactical.overheatCount).toBe(0);
+      expect(cinderTactical.redlineTicks).toBeGreaterThan(cinderDumb.redlineTicks);
+
+      const mawboreCharged = runRealSimThrottleTrial({
+        turretId: 'mawbore',
+        policy: 'tactical',
+        cardIds: ['chassis-charge-capacitor'],
+        totalTicks: 900,
+      });
+      expect(mawboreCharged.overheatCount).toBe(0);
+    });
+  });
+
+  describe('4. Bot policy C1-4 & C1-5 (6-Turret Aiming & Card-Aware Picking)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('mawbore holds fire when targets are out of effective scatter range and fires in close range', () => {
+      const farEnemy = makeAsher({ id: 1, kind: 'ash-dragger', simX: TURRET_X, simY: 85 });
+      expect(Math.hypot(farEnemy.simX - TURRET_X, farEnemy.simY - TURRET_Y)).toBeGreaterThan(760);
+      const holdDecision = bot.decideAim('tactical', 'mawbore', [farEnemy], []);
+      expect(holdDecision.hasEngageable).toBe(true);
+      expect(holdDecision.holdFire).toBe(true);
+
+      const closeEnemy = makeAsher({ id: 2, kind: 'ash-dragger', simX: TURRET_X, simY: 640 });
+      const fireDecision = bot.decideAim('tactical', 'mawbore', [closeEnemy], []);
+      expect(fireDecision.hasEngageable).toBe(true);
+      expect(fireDecision.holdFire).toBe(false);
+      expect(fireDecision.aimY).toBe(640);
+    });
+
+    it('cinderlob leads moving cinder-dart by 0.50s and prioritizes dense clusters', () => {
+      const dart = makeAsher({ id: 1, kind: 'cinder-dart', simX: 260, simY: 300 });
+      const lead = bot.decideAim('tactical', 'cinderlob', [dart], []);
+      expect(lead.aimY).toBeCloseTo(300 + 93 * 0.5, 1);
+
+      const clusterAndLone = [
+        makeAsher({ id: 10, kind: 'ash-dragger', simX: 160, simY: 360 }),
+        makeAsher({ id: 11, kind: 'ash-dragger', simX: 185, simY: 375 }),
+        makeAsher({ id: 12, kind: 'fissure-husk', simX: 170, simY: 390 }),
+        makeAsher({ id: 13, kind: 'ash-dragger', simX: 420, simY: 430 }),
+      ];
+      const clusterAim = bot.decideAim('tactical', 'cinderlob', clusterAndLone, []);
+      expect(clusterAim.aimX).toBeLessThan(230);
+    });
+
+    it('tidereel extends aim apex past the deepest aligned target along a column ray', () => {
+      const frontTarget = makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 420 });
+      const backTarget = makeAsher({ id: 2, kind: 'ember-spitter', simX: 270, simY: 250 });
+      const offAxis = makeAsher({ id: 3, kind: 'ash-dragger', simX: 110, simY: 400 });
+
+      const decision = bot.decideAim('tactical', 'tidereel', [frontTarget, backTarget, offAxis], []);
+      expect(Math.abs(decision.aimX - 270)).toBeLessThanOrEqual(2);
+      expect(decision.aimY).toBeLessThan(backTarget.simY);
+      expect(decision.aimY).toBeGreaterThanOrEqual(90);
+    });
+
+    it('ridgebreaker and ashlance favor multi-target piercing rays and parked ember-spitter', () => {
+      const alignedRay = [
+        makeAsher({ id: 1, kind: 'ash-dragger', simX: 330, simY: 560 }),
+        makeAsher({ id: 2, kind: 'ash-dragger', simX: 360, simY: 410 }),
+        makeAsher({ id: 3, kind: 'slag-carapace', simX: 390, simY: 260 }),
+        makeAsher({ id: 4, kind: 'ash-dragger', simX: 130, simY: 520 }),
+      ];
+      for (const turretId of ['ridgebreaker', 'ashlance'] as const) {
+        const pierceAim = bot.decideAim('tactical', turretId, alignedRay, []);
+        expect(pierceAim.aimX).toBeGreaterThan(310);
+
+        const spitterVsDragger = [
+          makeAsher({ id: 20, kind: 'ash-dragger', simX: 140, simY: 430 }),
+          makeAsher({ id: 21, kind: 'ember-spitter', simX: 400, simY: 320 }),
+        ];
+        const spitterAim = bot.decideAim('tactical', turretId, spitterVsDragger, []);
+        expect(spitterAim.aimX).toBeGreaterThan(350);
+      }
+    });
+
+    it('ashrain prefers long-range target with ballistics-sniper-horizon and tactical upgrade picker avoids anti-synergies', () => {
+      const nearTarget = makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 540 });
+      const farTarget = makeAsher({ id: 2, kind: 'ash-dragger', simX: 270, simY: 240 });
+      const sniperAim = bot.decideAim(
+        'tactical',
+        'ashrain',
+        [nearTarget, farTarget],
+        ['ballistics-sniper-horizon'],
+      );
+      expect(sniperAim.aimY).toBeLessThan(300);
+
+      const mawboreChoices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+        { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+        { id: 'chassis-cold-bore-chamber', name: '冷膛首弹', kind: 'rule_card' },
+      ];
+      expect(
+        bot.selectUpgradeChoiceIndex('dumb', 'mawbore', mawboreChoices, {
+          hp: 130,
+          maxHp: 130,
+          tide: 1,
+          appliedCardIds: [],
+        }),
+      ).toBe(0);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'mawbore', mawboreChoices, {
+          hp: 130,
+          maxHp: 130,
+          tide: 1,
+          appliedCardIds: [],
+        }),
+      ).toBe(1);
+
+      const tuningChoices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'tuning-barrel-rifling', name: '膛线精校', kind: 'field_tuning' },
+        { id: 'tuning-hull-patch', name: '防线抢修', kind: 'field_tuning' },
+        { id: 'tuning-cooling-fins', name: '散热扩容', kind: 'field_tuning' },
+      ];
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'cinderlob', tuningChoices, {
+          hp: 40,
+          maxHp: 128,
+          tide: 4,
+          appliedCardIds: [],
+        }),
+      ).toBe(1);
+    });
+  });
+
+  describe('5. Virtual Clock Drift C2-4 & Browser Harness Syntax/Isolation', () => {
+    it('computeVirtualNowMs advances strictly 1 tick per frame across 60,000 frames with zero drift', () => {
+      let prevNow = computeVirtualNowMs(0, 1);
+      let accumulatorMs = 0;
+      let zeroTickFrames = 0;
+      let multiTickFrames = 0;
+      let totalTicks = 0;
+
+      for (let step = 1; step <= 60_000; step += 1) {
+        const now = computeVirtualNowMs(step, 1);
+        accumulatorMs += now - prevNow;
+        prevNow = now;
+        let ticksThisFrame = 0;
+        while (accumulatorMs >= FIXED_DT_MS) {
+          accumulatorMs -= FIXED_DT_MS;
+          ticksThisFrame += 1;
+        }
+        totalTicks += ticksThisFrame;
+        if (ticksThisFrame === 0) {
+          zeroTickFrames += 1;
+        } else if (ticksThisFrame > 1) {
+          multiTickFrames += 1;
+        }
+      }
+
+      expect(zeroTickFrames).toBe(0);
+      expect(multiTickFrames).toBe(0);
+      expect(totalTicks).toBe(60_000);
+    });
+
+    it('buildBrowserHarnessScript compiles via new Function, omits PointerEvent/LMB combat press, and isolates frameWorkMs', () => {
+      const metaSeed = buildPlaytestMetaStoragePayload('ashrain');
+      const script = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 60_000,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: true,
+        metaSeed,
+      });
+
+      expect(() => new Function(script)).not.toThrow();
+      expect(script).not.toContain('PointerEvent');
+      // Normal combat must never press LMB mousedown (only RMB button: 2 for intentional holdFire)
+      expect(script).not.toContain("dispatchMouse(canvas, 'mousedown', clientX, clientY, 1)");
+
+      // B1: tBefore precedes applyBotPolicy, applyBotPolicy precedes tWorkStart, and readTelemetry is NOT inside tWorkStart..tAfter
+      const tBeforeIdx = script.indexOf('const tBefore = realPerfNow();');
+      const applyBotCallIdx = script.indexOf('applyBotPolicy(lastTelemetry);');
+      const workStartIdx = script.indexOf('const tWorkStart = realPerfNow();');
+      const workEndIdx = script.indexOf('const tAfter = realPerfNow();');
+      expect(tBeforeIdx).toBeGreaterThan(-1);
+      expect(applyBotCallIdx).toBeGreaterThan(tBeforeIdx);
+      expect(workStartIdx).toBeGreaterThan(applyBotCallIdx);
+      expect(workEndIdx).toBeGreaterThan(workStartIdx);
+      const measuredSlice = script.slice(workStartIdx, workEndIdx);
+      expect(measuredSlice).not.toContain('readTelemetry');
+      expect(measuredSlice).not.toContain('applyBotPolicy');
+    });
+  });
+
+  describe('6. Stats, Determinism, Heap Slope, Defaults & CLI Validation', () => {
+    it('uses updated default maxFrames and warmupFrames in normalizeRunOptions', () => {
+      const normalOpts = normalizeRunOptions({ mode: 'normal' });
+      expect(normalOpts.maxFrames).toBe(DEFAULT_NORMAL_MAX_FRAMES);
+      expect(normalOpts.maxFrames).toBe(60_000);
+      expect(normalOpts.warmupFrames).toBe(0);
+      expect(normalOpts.policy).toBe('tactical');
+
+      const stressOpts = normalizeRunOptions({ mode: 'stress' });
+      expect(stressOpts.maxFrames).toBe(DEFAULT_STRESS_MAX_FRAMES);
+      expect(stressOpts.maxFrames).toBe(1_000);
+      expect(stressOpts.warmupFrames).toBe(DEFAULT_STRESS_WARMUP_FRAMES);
+      expect(stressOpts.warmupFrames).toBe(120);
+    });
+
+    it('parseCliArgs parses new QA flags and rejects flag swallowing', () => {
+      const parsed = parseCliArgs([
+        '--turret=cinderlob',
+        '--policy=dumb',
+        '--warmup-frames=240',
+        '--allow-timeout',
+        '--viewport=1920x1080',
+        '--dpr=2',
+      ]);
+      expect(parsed.turret).toBe('cinderlob');
+      expect(parsed.policy).toBe('dumb');
+      expect(parsed.warmupFrames).toBe(240);
+      expect(parsed.allowTimeout).toBe(true);
+      expect(parsed.viewportWidth).toBe(1920);
+      expect(parsed.viewportHeight).toBe(1080);
+      expect(parsed.dpr).toBe(2);
+
+      expect(() => parseCliArgs(['--turret', '--seed', '123'])).toThrow(/Missing value/i);
+      expect(() => parseCliArgs(['--policy=unknown'])).toThrow(/Invalid --policy/i);
+      expect(() => parseCliArgs(['--viewport=bad'])).toThrow(/Invalid --viewport/i);
+    });
+
+    it('compareDeterminism detects mismatches across all gameplay parity fields', () => {
+      const base = makeSampleRunReport();
+      expect(compareDeterminism(base, makeSampleRunReport())).toEqual([]);
+
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly mutated: PlaytestRunReport;
+        readonly expectedField: string;
+      }> = [
+        {
+          label: 'requestedSeed',
+          mutated: makeSampleRunReport({ gameplay: { requestedSeed: 999 } }),
+          expectedField: 'requestedSeed',
+        },
+        {
+          label: 'ticksPerFrame',
+          mutated: makeSampleRunReport({ ticksPerFrame: 2 }),
+          expectedField: 'ticksPerFrame',
+        },
+        {
+          label: 'policy',
+          mutated: makeSampleRunReport({ policy: 'dumb', gameplay: { policy: 'dumb' } }),
+          expectedField: 'policy',
+        },
+        {
+          label: 'simTurretId',
+          mutated: makeSampleRunReport({ gameplay: { simTurretId: 'autocannon' } }),
+          expectedField: 'simTurretId',
+        },
+        {
+          label: 'lastRunAshEarned',
+          mutated: makeSampleRunReport({ gameplay: { lastRunAshEarned: 190 } }),
+          expectedField: 'lastRunAshEarned',
+        },
+        {
+          label: 'bossEncounters',
+          mutated: makeSampleRunReport({
+            gameplay: {
+              bossEncounters: [
+                {
+                  tide: 5,
+                  displayName: '铁脊执潮者',
+                  firstSeenTick: 6100,
+                  defeatedTick: 7250,
+                  defeated: true,
+                  minHpRatio: 0,
+                  maxFormSeen: 3,
+                },
+              ],
+            },
+          }),
+          expectedField: 'bossEncounters[0].defeatedTick',
+        },
+        {
+          label: 'deathContext',
+          mutated: makeSampleRunReport({
+            gameplay: {
+              deathContext: {
+                tick: 9000,
+                tide: 8,
+                turretOverheated: true,
+                turretHeatRatio: 1,
+                throttleTier: 2,
+                activeAsherCount: 15,
+                reserveCount: 4,
+                activeByKind: { 'cinder-dart': 6 },
+                nearDefenseLineTop5: [],
+                bossAlive: false,
+                bossDisplayName: null,
+                bossFormIndex: 0,
+                bossHpRatio: null,
+              },
+            },
+          }),
+          expectedField: 'deathContext',
+        },
+      ];
+
+      for (const item of cases) {
+        const mismatches = compareDeterminism(base, item.mutated);
+        expect(mismatches.map((m) => m.field)).toContain(item.expectedField);
+      }
+    });
+
+    it('validateRunReport enforces strict seed, timeout, console errors, and screenshot byte size', () => {
+      const okRes = validateRunReport('Valid', makeSampleRunReport());
+      expect(okRes.ok).toBe(true);
+      expect(okRes.errors).toEqual([]);
+
+      const seedMismatch = validateRunReport(
+        'SeedMismatch',
+        makeSampleRunReport({ gameplay: { requestedSeed: 424242, seed: 20261129 } }),
+      );
+      expect(seedMismatch.ok).toBe(false);
+
+      const nullSeed = validateRunReport(
+        'NullSeed',
+        makeSampleRunReport({ gameplay: { requestedSeed: 424242, seed: null } }),
+      );
+      expect(nullSeed.ok).toBe(false);
+
+      const timeoutReport = makeSampleRunReport({ gameplay: { outcome: 'timeout' } });
+      expect(validateRunReport('TimeoutDenied', timeoutReport).ok).toBe(false);
+      expect(validateRunReport('TimeoutAllowed', timeoutReport, { allowTimeout: true }).ok).toBe(
+        true,
+      );
+
+      const consoleErr = validateRunReport(
+        'ConsoleErr',
+        makeSampleRunReport({
+          gameplay: { consoleErrorCount: 1 },
+          consoleErrors: [{ source: 'exception', text: 'boom' }],
+        }),
+      );
+      expect(consoleErr.ok).toBe(false);
+
+      const tinyShot = validateRunReport(
+        'TinyShot',
+        makeSampleRunReport({
+          screenshots: [
+            {
+              key: 'final',
+              path: 'D:\\learn-data\\.tmp\\final.png',
+              frame: 100,
+              tick: 100,
+              tide: 1,
+              phase: 'defeat',
+              bytes: MIN_VALID_SCREENSHOT_BYTES - 1,
+            },
+          ],
+        }),
+      );
+      expect(tinyShot.ok).toBe(false);
+    });
+
+    it('computeHeapSummary computes startMb, peakMb, endMb, and slopeMbPer1kFrames accurately', () => {
+      const growing = computeHeapSummary([
+        { frame: 0, usedMb: 50 },
+        { frame: 1000, usedMb: 55 },
+        { frame: 2000, usedMb: 60 },
+      ]);
+      expect(growing).toEqual({
+        startMb: 50,
+        peakMb: 60,
+        endMb: 60,
+        slopeMbPer1kFrames: 5,
+      });
+
+      const flat = computeHeapSummary([
+        { frame: 600, usedMb: 42 },
+        { frame: 1200, usedMb: 42 },
+        { frame: 1800, usedMb: 42 },
+      ]);
+      expect(flat).toEqual({
+        startMb: 42,
+        peakMb: 42,
+        endMb: 42,
+        slopeMbPer1kFrames: 0,
+      });
+
+      expect(computeHeapSummary([])).toEqual({
+        startMb: null,
+        peakMb: null,
+        endMb: null,
+        slopeMbPer1kFrames: null,
+      });
+    });
+  });
+
+  describe('7. Process Manager Helpers (C2-3)', () => {
+    it('parseDevToolsPortFromStderr extracts valid ports and ignores unrelated output', () => {
+      expect(
+        parseDevToolsPortFromStderr(
+          '[1130/150000:INFO] Starting\nDevTools listening on ws://127.0.0.1:54321/devtools/browser/9f8e7d\n',
+        ),
+      ).toBe(54321);
+      expect(parseDevToolsPortFromStderr('GPU process started cleanly\n')).toBeNull();
+      expect(
+        parseDevToolsPortFromStderr('DevTools listening on ws://127.0.0.1:99999/devtools/browser/x'),
+      ).toBeNull();
+    });
+
+    it('probeAshtideHttp distinguishes Ashtide HTML from unrelated servers on an ephemeral HTTP server', async () => {
+      let currentBody = '<!doctype html><html><head><title>Other App</title></head><body></body></html>';
+      let currentStatus = 200;
+
+      const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
+        res.writeHead(currentStatus, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(currentBody);
+      });
+
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once('error', rejectListen);
+        server.listen(0, '127.0.0.1', () => resolveListen());
+      });
+
+      try {
+        const addr = server.address();
+        if (addr === null || typeof addr === 'string') {
+          throw new Error('Failed to bind ephemeral HTTP test server');
+        }
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+        const otherRes = await probeAshtideHttp(baseUrl, 2_000);
+        expect(otherRes).toEqual({ ok: true, isAshtide: false, status: 200 });
+
+        currentBody =
+          '<!doctype html><html><head><title>灰潮 · Ashtide</title></head><body><script type="module" src="/src/main.ts"></script></body></html>';
+        const ashtideRes = await probeAshtideHttp(baseUrl, 2_000);
+        expect(ashtideRes).toEqual({ ok: true, isAshtide: true, status: 200 });
+
+        currentStatus = 500;
+        const errRes = await probeAshtideHttp(baseUrl, 2_000);
+        expect(errRes).toEqual({ ok: false, isAshtide: false, status: 500 });
+      } finally {
+        await new Promise<void>((resolveClose) => {
+          server.close(() => resolveClose());
+        });
+      }
+    });
+
+    it('waitForPortClosed returns true on closed ports, CDP handshake respects AbortSignal, and vite-qa.config sets COOP/COEP headers', async () => {
+      const closedPort = await findFreePort();
+      await expect(waitForPortClosed(closedPort, 1_000)).resolves.toBe(true);
+
+      const abortController = new AbortController();
+      abortController.abort(new Error('SIGINT test abort'));
+
+      await expect(
+        waitForPageTarget(closedPort, 5_000, { signal: abortController.signal }),
+      ).rejects.toThrow(/SIGINT test abort/);
+
+      const client = new CdpClient();
+      await expect(
+        client.connect(`ws://127.0.0.1:${closedPort}/devtools/page/fake`, 5_000, abortController.signal),
+      ).rejects.toThrow(/SIGINT test abort/);
+
+      expect(viteQaConfig.server.host).toBe('127.0.0.1');
+      expect(viteQaConfig.server.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(viteQaConfig.server.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+      expect(viteQaConfig.preview.headers['Cross-Origin-Opener-Policy']).toBe('same-origin');
+      expect(viteQaConfig.preview.headers['Cross-Origin-Embedder-Policy']).toBe('require-corp');
+    });
+  });
+
+  describe('8. Additional Edge Cases (Multi-Tick Virtual Clock, Determinism Ratios, Overheat & Emergency Override)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('computeVirtualNowMs keeps exact tick count for ticksPerFrame=2 and ticksPerFrame=3', () => {
+      for (const tpf of [2, 3] as const) {
+        let prevNow = computeVirtualNowMs(0, tpf);
+        let acc = 0;
+        let badFrames = 0;
+        for (let step = 1; step <= 10_000; step += 1) {
+          const now = computeVirtualNowMs(step, tpf);
+          acc += now - prevNow;
+          prevNow = now;
+          let ticks = 0;
+          while (acc >= FIXED_DT_MS) {
+            acc -= FIXED_DT_MS;
+            ticks += 1;
+          }
+          if (ticks !== tpf) {
+            badFrames += 1;
+          }
+        }
+        expect(badFrames).toBe(0);
+      }
+    });
+
+    it('compareDeterminism catches redlineFrameRatio, overheatedFrameRatio, and tideTimeline mismatches', () => {
+      const base = makeSampleRunReport();
+      const redlineDiff = compareDeterminism(
+        base,
+        makeSampleRunReport({ gameplay: { redlineFrameRatio: 0.62 } }),
+      );
+      expect(redlineDiff.map((m) => m.field)).toContain('redlineFrameRatio');
+
+      const overheatDiff = compareDeterminism(
+        base,
+        makeSampleRunReport({ gameplay: { overheatedFrameRatio: 0.05 } }),
+      );
+      expect(overheatDiff.map((m) => m.field)).toContain('overheatedFrameRatio');
+
+      const timelineDiff = compareDeterminism(
+        base,
+        makeSampleRunReport({
+          gameplay: {
+            tideTimeline: [
+              {
+                tide: 1,
+                startTick: 1,
+                endTick: 1200,
+                hpStart: 126,
+                hpEnd: 110,
+                hpLost: 16,
+                killsInTide: 18,
+                overheatsInTide: 0,
+                peakConcurrent: 12,
+                combatFrames: 1100,
+                redlineFrames: 825,
+                overheatedFrames: 0,
+                throttleTierFrames: [100, 700, 200, 100],
+              },
+            ],
+          },
+        }),
+      );
+      expect(timelineDiff.map((m) => m.field)).toContain('tideTimeline[0].hpLost');
+    });
+
+    it('handles overheated state without throttle/holdFire, overrides sniper-horizon on defense emergency, and avoids charge-capacitor on ridgebreaker', () => {
+      const ctrl = bot.createControllerState();
+      const overheatedDecision = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 128,
+          hasEngageable: true,
+          ashers: [makeAsher()],
+          turret: {
+            heat: 95,
+            maxHeat: 100,
+            overheated: true,
+            throttleTier: 0,
+            inRedlineZone: false,
+          },
+        },
+        ctrl,
+        [],
+      );
+      expect(overheatedDecision.action).toBe('none');
+      expect(overheatedDecision.holdFire).toBe(false);
+
+      const emergencyTarget = makeAsher({ id: 1, kind: 'cinder-dart', simX: 220, simY: 700 });
+      const farTarget = makeAsher({ id: 2, kind: 'ash-dragger', simX: 270, simY: 220 });
+      const emergencyAim = bot.decideAim(
+        'tactical',
+        'ashrain',
+        [farTarget, emergencyTarget],
+        ['ballistics-sniper-horizon'],
+      );
+      expect(emergencyAim.aimY).toBe(700);
+
+      const heavyChoices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'chassis-charge-capacitor', name: '蓄压重发', kind: 'rule_card' },
+        { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+        { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+      ];
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', heavyChoices, {
+          hp: 124,
+          maxHp: 124,
+          tide: 3,
+          appliedCardIds: [],
+        }),
+      ).toBe(1);
+    });
+  });
+
+  describe('9. Browser Harness Runtime Execution (B1, NB4, C1-1, C1-6, C3-2, C3-3, C4-2..C4-4)', () => {
+    interface FakeMouseRecord {
+      readonly type: string;
+      readonly button: number;
+      readonly buttons: number;
+      readonly clientX: number;
+      readonly clientY: number;
+    }
+
+    interface FakeKeyRecord {
+      readonly type: string;
+      readonly key: string;
+      readonly code: string;
+      readonly keyCode: number;
+    }
+
+    interface FakeLongTaskEntry {
+      readonly startTime: number;
+      readonly duration: number;
+    }
+
+    interface FakeCanvas {
+      isConnected: boolean;
+      parentElement: { readonly id: string } | null;
+      rectReadCount: number;
+      getContext(type: string): unknown;
+      getBoundingClientRect(): { left: number; top: number; width: number; height: number };
+      dispatchEvent(ev: unknown): boolean;
+    }
+
+    interface HarnessSandbox {
+      readonly notifications: Array<Record<string, unknown>>;
+      readonly mouseEvents: FakeMouseRecord[];
+      readonly keyEvents: FakeKeyRecord[];
+      readonly appCanvas: FakeCanvas;
+      readonly setTelemetry: (t: TelemetrySnapshot) => void;
+      readonly getTelemetryReadCount: () => number;
+      readonly advanceWallMs: (ms: number) => void;
+      readonly getWallMs: () => number;
+      readonly setHeapUsedMb: (mb: number) => void;
+      readonly emitLongTasks: (entries: readonly FakeLongTaskEntry[]) => void;
+      readonly triggerWindowResize: () => void;
+      readonly triggerCanvasResizeObserver: () => void;
+      readonly registerGameRaf: (cb: (virtualNow: number) => void) => number;
+      readonly pumpOneNativeRaf: () => boolean;
+      readonly resumeFromScreenshot: () => void;
+      readonly getResult: () => HarnessResultPayload;
+      readonly makeCanvas: (parentId: string | null) => FakeCanvas;
+    }
+
+    function makeTelemetrySnapshot(overrides: Partial<TelemetrySnapshot> = {}): TelemetrySnapshot {
+      return {
+        seed: 20261129,
+        tick: 1,
+        tide: 1,
+        phase: 'combat',
+        hp: 126,
+        maxHp: 126,
+        activeDraftKind: null,
+        upgradeChoices: [],
+        kills: 0,
+        hitstopMs: 0,
+        renderAlpha: 1,
+        audioMuted: true,
+        viewport: {
+          backingWidth: 540,
+          backingHeight: 960,
+          zoomX: 1,
+          zoomY: 1,
+          textResolution: 2,
+        },
+        ashers: [makeAsher({ id: 1, simX: 270, simY: 360 })],
+        projectilesCount: 0,
+        stressTargetCount: 0,
+        damageNumbers: [],
+        pendingDamageNumbers: 0,
+        damageOverlaps: 0,
+        horde: {
+          activeCount: 1,
+          reserveCount: 0,
+          horizonPressure: 0,
+          swarmLodCount: 0,
+          eliteCount: 0,
+          lastKillClusterTier: null,
+          lastKillClusterCount: 0,
+          lastAggregatedHits: 0,
+          lastAggregatedSpawns: 0,
+        },
+        boss: {
+          warningActive: false,
+          barVisible: false,
+          displayName: '',
+          formIndex: 0,
+          formLabel: '',
+          hpRatio: 1,
+          visualRadius: 0,
+          fullyInFrame: false,
+          scrapCount: 0,
+          deathFxActive: false,
+        },
+        turret: {
+          heat: 40,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 1,
+          throttleLabel: '标准',
+          inRedlineZone: false,
+          redlineDamageBonus: 0,
+        },
+        meta: {
+          ash: 0,
+          totalAshEarned: 0,
+          selectedTurretId: 'ashrain',
+          unlockedTurretCount: 6,
+          unlockedCardCount: 6,
+          loadStatus: 'ok',
+          armoryOpen: false,
+          lastRunAshEarned: 0,
+          settlementOpen: false,
+          settlementRollMs: 0,
+          settlementRollComplete: false,
+        },
+        ...overrides,
+      };
+    }
+
+    function createHarnessSandbox(
+      configOverrides: Partial<BrowserHarnessConfig> = {},
+    ): HarnessSandbox {
+      const turretId = configOverrides.turretId ?? 'ashrain';
+      const metaSeed = buildPlaytestMetaStoragePayload(turretId);
+      const script = buildBrowserHarnessScript({
+        mode: configOverrides.mode ?? 'normal',
+        turretId,
+        policy: configOverrides.policy ?? 'tactical',
+        maxFrames: configOverrides.maxFrames ?? 100,
+        warmupFrames: configOverrides.warmupFrames ?? 0,
+        ticksPerFrame: configOverrides.ticksPerFrame ?? 1,
+        screenshotsEnabled: configOverrides.screenshotsEnabled ?? true,
+        metaSeed,
+      });
+
+      let wallMs = 500;
+      let heapUsedBytes = 42 * 1024 * 1024;
+      let telemetryReadCount = 0;
+      let currentTelemetry: TelemetrySnapshot = makeTelemetrySnapshot({
+        meta: {
+          ash: 0,
+          totalAshEarned: 0,
+          selectedTurretId: turretId,
+          unlockedTurretCount: 6,
+          unlockedCardCount: 6,
+          loadStatus: 'ok',
+          armoryOpen: false,
+          lastRunAshEarned: 0,
+          settlementOpen: false,
+          settlementRollMs: 0,
+          settlementRollComplete: false,
+        },
+      });
+
+      const notifications: Array<Record<string, unknown>> = [];
+      const mouseEvents: FakeMouseRecord[] = [];
+      const keyEvents: FakeKeyRecord[] = [];
+      const resizeListeners: Array<() => void> = [];
+      const resizeObserverCallbacks: Array<() => void> = [];
+      const longTaskObservers: Array<(list: { getEntries(): readonly FakeLongTaskEntry[] }) => void> =
+        [];
+      const nativeRafQueue = new Map<number, () => void>();
+      let nextNativeRafId = 1;
+
+      class FakeHTMLCanvasElement {
+        public isConnected = true;
+        public parentElement: { readonly id: string } | null;
+        public rectReadCount = 0;
+        private readonly contextMap = new Map<string, unknown>();
+
+        public constructor(parentId: string | null) {
+          this.parentElement = parentId !== null ? { id: parentId } : null;
+        }
+
+        public getContext(type: string): unknown {
+          const existing = this.contextMap.get(type);
+          if (existing !== undefined) {
+            return existing;
+          }
+          if (type === 'webgl2' || type === 'webgl' || type === 'experimental-webgl') {
+            const gl = {
+              VENDOR: 0x1f00,
+              RENDERER: 0x1f01,
+              getExtension: (name: string) =>
+                name === 'WEBGL_debug_renderer_info'
+                  ? { UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 }
+                  : null,
+              getParameter: (pname: number) => {
+                if (pname === 0x9245) return 'TestVendor';
+                if (pname === 0x9246) return type === 'webgl2' ? 'TestWebGL2' : 'TestWebGL1';
+                return 'FallbackGL';
+              },
+            };
+            this.contextMap.set(type, gl);
+            return gl;
+          }
+          if (type === '2d') {
+            const ctx2d = { kind: '2d' };
+            this.contextMap.set(type, ctx2d);
+            return ctx2d;
+          }
+          return null;
+        }
+
+        public getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+          this.rectReadCount += 1;
+          return { left: 100, top: 0, width: 540, height: 960 };
+        }
+
+        public dispatchEvent(ev: unknown): boolean {
+          const rec = ev as Partial<FakeMouseRecord>;
+          if (typeof rec.type === 'string') {
+            mouseEvents.push({
+              type: rec.type,
+              button: rec.button ?? 0,
+              buttons: rec.buttons ?? 0,
+              clientX: rec.clientX ?? 0,
+              clientY: rec.clientY ?? 0,
+            });
+          }
+          return true;
+        }
+      }
+
+      class FakeMouseEvent {
+        public readonly type: string;
+        public readonly button: number;
+        public readonly buttons: number;
+        public readonly clientX: number;
+        public readonly clientY: number;
+
+        public constructor(
+          type: string,
+          init?: { button?: number; buttons?: number; clientX?: number; clientY?: number },
+        ) {
+          this.type = type;
+          this.button = init?.button ?? 0;
+          this.buttons = init?.buttons ?? 0;
+          this.clientX = init?.clientX ?? 0;
+          this.clientY = init?.clientY ?? 0;
+        }
+      }
+
+      class FakeKeyboardEvent {
+        public readonly type: string;
+        public readonly key: string;
+        public readonly code: string;
+        public readonly keyCode: number;
+        public readonly which: number;
+
+        public constructor(
+          type: string,
+          init?: { key?: string; code?: string; keyCode?: number; which?: number },
+        ) {
+          this.type = type;
+          this.key = init?.key ?? '';
+          this.code = init?.code ?? '';
+          this.keyCode = init?.keyCode ?? 0;
+          this.which = init?.which ?? 0;
+        }
+      }
+
+      class FakePerformanceObserver {
+        private readonly cb: (list: { getEntries(): readonly FakeLongTaskEntry[] }) => void;
+
+        public constructor(cb: (list: { getEntries(): readonly FakeLongTaskEntry[] }) => void) {
+          this.cb = cb;
+        }
+
+        public observe(): void {
+          longTaskObservers.push(this.cb);
+        }
+      }
+
+      class FakeResizeObserver {
+        private readonly cb: () => void;
+
+        public constructor(cb: () => void) {
+          this.cb = cb;
+        }
+
+        public observe(): void {
+          resizeObserverCallbacks.push(this.cb);
+        }
+
+        public disconnect(): void {
+          // No-op in test shim
+        }
+      }
+
+      const appCanvas = new FakeHTMLCanvasElement('app');
+      const localStore = createMemoryStorage();
+
+      interface FakeWindow {
+        location: { protocol: string };
+        localStorage: StorageLike;
+        crossOriginIsolated: boolean;
+        performance: {
+          now: () => number;
+          memory: { usedJSHeapSize: number };
+        };
+        requestAnimationFrame: (cb: (now: number) => void) => number;
+        cancelAnimationFrame: (id: number) => void;
+        addEventListener: (event: string, listener: () => void) => void;
+        dispatchEvent: (ev: unknown) => boolean;
+        __playtestNotify: (raw: string) => void;
+        __ashtideTelemetry?: () => TelemetrySnapshot;
+        __playtestResume?: () => void;
+        __playtestGetResult?: () => HarnessResultPayload;
+      }
+
+      const fakeWindow: FakeWindow = {
+        location: { protocol: 'http:' },
+        localStorage: localStore,
+        crossOriginIsolated: true,
+        performance: {
+          now: () => {
+            wallMs += 0.005;
+            return wallMs;
+          },
+          memory: {
+            get usedJSHeapSize(): number {
+              return heapUsedBytes;
+            },
+          },
+        },
+        requestAnimationFrame: (cb: (now: number) => void): number => {
+          const id = nextNativeRafId;
+          nextNativeRafId += 1;
+          nativeRafQueue.set(id, () => cb(wallMs));
+          return id;
+        },
+        cancelAnimationFrame: (id: number): void => {
+          nativeRafQueue.delete(id);
+        },
+        addEventListener: (event: string, listener: () => void): void => {
+          if (event === 'resize') {
+            resizeListeners.push(listener);
+          }
+        },
+        dispatchEvent: (ev: unknown): boolean => {
+          const rec = ev as Partial<FakeKeyRecord>;
+          if (typeof rec.type === 'string' && typeof rec.key === 'string') {
+            keyEvents.push({
+              type: rec.type,
+              key: rec.key,
+              code: rec.code ?? '',
+              keyCode: rec.keyCode ?? 0,
+            });
+          }
+          return true;
+        },
+        __playtestNotify: (raw: string): void => {
+          notifications.push(JSON.parse(raw) as Record<string, unknown>);
+        },
+      };
+
+      const fakeDocument = {
+        querySelector: (selector: string): FakeCanvas | null => {
+          if (selector === '#app canvas' || selector === 'canvas') {
+            return appCanvas.isConnected ? appCanvas : null;
+          }
+          return null;
+        },
+      };
+
+      const runner = new Function(
+        'window',
+        'document',
+        'HTMLCanvasElement',
+        'MouseEvent',
+        'KeyboardEvent',
+        'PerformanceObserver',
+        'ResizeObserver',
+        script,
+      ) as (
+        w: FakeWindow,
+        d: typeof fakeDocument,
+        h: typeof FakeHTMLCanvasElement,
+        m: typeof FakeMouseEvent,
+        k: typeof FakeKeyboardEvent,
+        p: typeof FakePerformanceObserver,
+        r: typeof FakeResizeObserver,
+      ) => void;
+
+      runner(
+        fakeWindow,
+        fakeDocument,
+        FakeHTMLCanvasElement,
+        FakeMouseEvent,
+        FakeKeyboardEvent,
+        FakePerformanceObserver,
+        FakeResizeObserver,
+      );
+
+      fakeWindow.__ashtideTelemetry = (): TelemetrySnapshot => {
+        telemetryReadCount += 1;
+        return currentTelemetry;
+      };
+
+      return {
+        notifications,
+        mouseEvents,
+        keyEvents,
+        appCanvas,
+        setTelemetry: (t: TelemetrySnapshot) => {
+          currentTelemetry = t;
+        },
+        getTelemetryReadCount: () => telemetryReadCount,
+        advanceWallMs: (ms: number) => {
+          wallMs += ms;
+        },
+        getWallMs: () => wallMs,
+        setHeapUsedMb: (mb: number) => {
+          heapUsedBytes = mb * 1024 * 1024;
+        },
+        emitLongTasks: (entries: readonly FakeLongTaskEntry[]) => {
+          for (let i = 0; i < longTaskObservers.length; i += 1) {
+            longTaskObservers[i]!({ getEntries: () => entries });
+          }
+        },
+        triggerWindowResize: () => {
+          for (let i = 0; i < resizeListeners.length; i += 1) {
+            resizeListeners[i]!();
+          }
+        },
+        triggerCanvasResizeObserver: () => {
+          for (let i = 0; i < resizeObserverCallbacks.length; i += 1) {
+            resizeObserverCallbacks[i]!();
+          }
+        },
+        registerGameRaf: (cb: (virtualNow: number) => void): number =>
+          fakeWindow.requestAnimationFrame(cb),
+        pumpOneNativeRaf: (): boolean => {
+          const first = nativeRafQueue.entries().next();
+          if (first.done) {
+            return false;
+          }
+          const [id, fn] = first.value;
+          nativeRafQueue.delete(id);
+          fn();
+          return true;
+        },
+        resumeFromScreenshot: () => {
+          fakeWindow.__playtestResume?.();
+        },
+        getResult: () => {
+          if (!fakeWindow.__playtestGetResult) {
+            throw new Error('__playtestGetResult missing');
+          }
+          return fakeWindow.__playtestGetResult();
+        },
+        makeCanvas: (parentId: string | null) => new FakeHTMLCanvasElement(parentId),
+      };
+    }
+
+    it('stops at renderedFrames >= maxFrames in normal mode, caches canvas rect, emits RMB holdFire (never LMB), and deduplicates frame-60 heap samples', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'mawbore',
+        policy: 'tactical',
+        maxFrames: 60,
+        warmupFrames: 5,
+        screenshotsEnabled: false,
+      });
+
+      const farTarget = makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 85 });
+      let frameTick = 0;
+      box.setTelemetry(makeTelemetrySnapshot({ tick: 0, ashers: [farTarget] }));
+
+      const gameLoop = (): void => {
+        frameTick += 1;
+        box.advanceWallMs(2);
+        box.setTelemetry(makeTelemetrySnapshot({ tick: frameTick, ashers: [farTarget] }));
+        box.registerGameRaf(gameLoop);
+      };
+      box.registerGameRaf(gameLoop);
+
+      for (let i = 0; i < 80; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const result = box.getResult();
+      expect(result.finished).toBe(true);
+      expect(result.outcome).toBe('timeout');
+      // C3-2: normal mode stops at renderedFrames >= cfg.maxFrames (60), with 5 warmup + 55 measured
+      expect(result.renderedFrames).toBe(60);
+      expect(result.warmupFrames).toBe(5);
+      expect(result.measuredFrames).toBe(55);
+      expect(result.frameWorkMs).toHaveLength(55);
+
+      // C2-3: booted notification emitted on frame 0
+      expect(box.notifications[0]?.['type']).toBe('booted');
+
+      // B1: getBoundingClientRect cached (not called 60 times), invalidated on resize & ResizeObserver
+      expect(box.appCanvas.rectReadCount).toBe(1);
+      box.triggerWindowResize();
+      box.triggerCanvasResizeObserver();
+
+      // C1-1: RMB holdFire pressed for far mawbore target, ZERO LMB mousedown, released on finish
+      expect(box.mouseEvents.some((e) => e.type === 'mousedown' && e.button === 0)).toBe(false);
+      expect(
+        box.mouseEvents.some((e) => e.type === 'mousedown' && e.button === 2 && e.buttons === 2),
+      ).toBe(true);
+      expect(
+        box.mouseEvents.some((e) => e.type === 'mouseup' && e.button === 2 && e.buttons === 0),
+      ).toBe(true);
+
+      // C3-5: frame 60 is both a periodic sample AND end frame -> must NOT duplicate
+      expect(result.heapSamplesMb).toHaveLength(1);
+    });
+
+    it('detects Canvas2D even when Phaser calls getContext("2d") before appending canvas to #app after a detached WebGL probe', () => {
+      const box = createHarnessSandbox({
+        mode: 'stress',
+        maxFrames: 2,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+
+      // Simulate Phaser.Device.Features probing WebGL on a detached probe canvas
+      const probeCanvas = box.makeCanvas(null);
+      probeCanvas.getContext('webgl');
+
+      // Simulate Phaser CanvasRenderer creating 2D context BEFORE AddToDOM appends canvas to #app
+      box.appCanvas.parentElement = null;
+      box.appCanvas.isConnected = false;
+      box.appCanvas.getContext('2d');
+      box.appCanvas.parentElement = { id: 'app' };
+      box.appCanvas.isConnected = true;
+
+      const step = (): void => {
+        box.registerGameRaf(step);
+      };
+      box.registerGameRaf(step);
+      for (let i = 0; i < 4; i += 1) {
+        box.pumpOneNativeRaf();
+      }
+
+      const result = box.getResult();
+      expect(result.rendererType).toBe('canvas2d');
+      expect(result.webglVendor).toBeNull();
+      expect(result.webglRenderer).toBeNull();
+    });
+
+    it('gates NB4 longtasks by startTime pause overlap and excludes stress warmup longtasks from combatLongTaskCount', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        maxFrames: 500,
+        warmupFrames: 0,
+        screenshotsEnabled: true,
+      });
+
+      // Boot longtask before first telemetry
+      box.emitLongTasks([{ startTime: 100, duration: 80 }]);
+
+      let tick = 0;
+      const step = (): void => {
+        tick += 1;
+        box.advanceWallMs(4);
+        // Trigger redline-or-overheat screenshot after frame 60
+        const inRedline = tick >= 62;
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick,
+            turret: {
+              heat: inRedline ? 80 : 40,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              throttleLabel: '标准',
+              inRedlineZone: inRedline,
+              redlineDamageBonus: inRedline ? 0.45 : 0,
+            },
+          }),
+        );
+        box.registerGameRaf(step);
+      };
+      box.registerGameRaf(step);
+
+      // Pump until screenshot pause is requested on frame 62
+      let pauseFrameStart = 0;
+      for (let i = 0; i < 65; i += 1) {
+        pauseFrameStart = box.getWallMs();
+        box.pumpOneNativeRaf();
+        if (box.notifications.some((n) => n['type'] === 'screenshot')) {
+          break;
+        }
+      }
+      // Pump the 1 realRaf that delivers the screenshot notification if not yet sent
+      if (!box.notifications.some((n) => n['type'] === 'screenshot')) {
+        box.pumpOneNativeRaf();
+      }
+      expect(box.notifications.some((n) => n['type'] === 'screenshot')).toBe(true);
+
+      const pauseWindowMid = box.getWallMs() + 5;
+      box.advanceWallMs(30);
+      // Longtask while paused -> ignored
+      box.emitLongTasks([{ startTime: pauseWindowMid, duration: 75 }]);
+
+      box.resumeFromScreenshot();
+
+      // After resume:
+      // 1) A real combat longtask that started BEFORE screenshot pause (same rAF frame, duration extends past pauseStart) -> MUST BE COUNTED
+      // 2) A delayed longtask whose startTime was inside the screenshot pause window -> MUST BE IGNORED
+      box.emitLongTasks([
+        { startTime: pauseFrameStart - 1, duration: 62 },
+        { startTime: pauseWindowMid, duration: 70 },
+      ]);
+
+      const res = box.getResult();
+      expect(res.bootLongTaskCount).toBe(1);
+      expect(res.bootMaxLongTaskMs).toBe(80);
+      expect(res.combatLongTaskCount).toBe(1);
+      expect(res.combatMaxLongTaskMs).toBe(62);
+
+      // Now verify stress warmup excludes warmup longtasks from combatLongTaskCount
+      const stressBox = createHarnessSandbox({
+        mode: 'stress',
+        maxFrames: 5,
+        warmupFrames: 5,
+        screenshotsEnabled: false,
+      });
+      const stressLoop = (): void => {
+        stressBox.advanceWallMs(4);
+        stressBox.registerGameRaf(stressLoop);
+      };
+      stressBox.registerGameRaf(stressLoop);
+
+      // Pump 2 warmup frames and emit a longtask during warmup
+      stressBox.pumpOneNativeRaf();
+      stressBox.pumpOneNativeRaf();
+      stressBox.emitLongTasks([{ startTime: stressBox.getWallMs() - 1, duration: 90 }]);
+      // Finish remaining warmup + measured frames
+      for (let i = 0; i < 12; i += 1) {
+        if (!stressBox.pumpOneNativeRaf()) break;
+      }
+      const stressRes = stressBox.getResult();
+      expect(stressRes.warmupFrames).toBe(5);
+      expect(stressRes.measuredFrames).toBe(5);
+      expect(stressRes.combatLongTaskCount).toBe(0);
+    });
+
+    it('preserves Boss displayName across empty-name frames, tracks multi-Boss history, captures 3 new screenshots, and falls back to pre-defeat ashers for deathContext', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        maxFrames: 400,
+        warmupFrames: 0,
+        screenshotsEnabled: true,
+      });
+
+      const t5Boss = makeAsher({
+        id: 500,
+        kind: 'ash_warden_1',
+        name: '铁脊执潮者',
+        isBoss: true,
+        formIndex: 2,
+        simX: 270,
+        simY: 260,
+        hp: 400,
+        maxHp: 800,
+      });
+      const horde25: TelemetryAsherSnapshot[] = Array.from({ length: 25 }, (_, idx) =>
+        makeAsher({ id: 100 + idx, kind: 'cinder-dart', simX: 120 + (idx % 5) * 70, simY: 500 + idx * 8 }),
+      );
+
+      let stepIdx = 0;
+      const loop = (): void => {
+        stepIdx += 1;
+        box.advanceWallMs(2);
+        if (stepIdx === 1) {
+          // T5 Boss active with real displayName
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 6000,
+              tide: 5,
+              ashers: [t5Boss],
+              boss: {
+                warningActive: false,
+                barVisible: true,
+                displayName: '铁脊执潮者',
+                formIndex: 2,
+                formLabel: '二阶',
+                hpRatio: 0.5,
+                visualRadius: 44,
+                fullyInFrame: true,
+                scrapCount: 0,
+                deathFxActive: false,
+              },
+            }),
+          );
+        } else if (stepIdx === 2) {
+          // Frame where boss bar is visible but displayName is temporarily empty -> must NOT overwrite with '执潮者'
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 6001,
+              tide: 5,
+              ashers: [],
+              boss: {
+                warningActive: true,
+                barVisible: true,
+                displayName: '',
+                formIndex: 2,
+                formLabel: '二阶',
+                hpRatio: 0.4,
+                visualRadius: 44,
+                fullyInFrame: true,
+                scrapCount: 0,
+                deathFxActive: false,
+              },
+            }),
+          );
+        } else if (stepIdx === 3) {
+          // T5 Boss defeated
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 6100,
+              tide: 5,
+              ashers: [],
+              boss: {
+                warningActive: false,
+                barVisible: false,
+                displayName: '铁脊执潮者',
+                formIndex: 2,
+                formLabel: '',
+                hpRatio: 0,
+                visualRadius: 44,
+                fullyInFrame: true,
+                scrapCount: 4,
+                deathFxActive: true,
+              },
+            }),
+          );
+        } else if (stepIdx === 4) {
+          // T8 peak-horde (>= 25 active) + low HP (<= 35%) + T10 Boss later
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 9000,
+              tide: 8,
+              hp: 30,
+              maxHp: 126,
+              ashers: horde25,
+              horde: {
+                activeCount: 25,
+                reserveCount: 6,
+                horizonPressure: 0.8,
+                swarmLodCount: 0,
+                eliteCount: 2,
+                lastKillClusterTier: null,
+                lastKillClusterCount: 0,
+                lastAggregatedHits: 0,
+                lastAggregatedSpawns: 0,
+              },
+            }),
+          );
+        } else if (stepIdx === 5) {
+          // T10 Boss active with low HP so low-hp triggers cleanly after peak-horde
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 12000,
+              tide: 10,
+              hp: 20,
+              maxHp: 126,
+              ashers: [
+                makeAsher({
+                  id: 900,
+                  kind: 'ash_warden_2',
+                  name: '烬潮执潮者',
+                  isBoss: true,
+                  formIndex: 3,
+                  simX: 270,
+                  simY: 320,
+                  hp: 600,
+                  maxHp: 1200,
+                }),
+                makeAsher({ id: 901, kind: 'cinder-dart', simX: 260, simY: 790, hp: 17 }),
+              ],
+              horde: {
+                activeCount: 2,
+                reserveCount: 3,
+                horizonPressure: 0.4,
+                swarmLodCount: 0,
+                eliteCount: 1,
+                lastKillClusterTier: null,
+                lastKillClusterCount: 0,
+                lastAggregatedHits: 0,
+                lastAggregatedSpawns: 0,
+              },
+              boss: {
+                warningActive: false,
+                barVisible: true,
+                displayName: '烬潮执潮者',
+                formIndex: 3,
+                formLabel: '三阶',
+                hpRatio: 0.5,
+                visualRadius: 48,
+                fullyInFrame: true,
+                scrapCount: 0,
+                deathFxActive: false,
+              },
+            }),
+          );
+        } else {
+          // Defeat frame with cleared ashers -> deathContext MUST fall back to lastPreDefeatTelemetry
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 12001,
+              tide: 10,
+              phase: 'defeat',
+              hp: 0,
+              maxHp: 126,
+              ashers: [],
+              meta: {
+                ash: 120,
+                totalAshEarned: 120,
+                selectedTurretId: 'ashrain',
+                unlockedTurretCount: 6,
+                unlockedCardCount: 6,
+                loadStatus: 'ok',
+                armoryOpen: false,
+                lastRunAshEarned: 120,
+                settlementOpen: true,
+                settlementRollMs: 1000,
+                settlementRollComplete: true,
+              },
+            }),
+          );
+        }
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      const screenshotKeys: string[] = [];
+      let handledNoteCount = 0;
+      for (let i = 0; i < 40; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        while (handledNoteCount < box.notifications.length) {
+          const note = box.notifications[handledNoteCount]!;
+          handledNoteCount += 1;
+          if (note['type'] === 'screenshot') {
+            screenshotKeys.push(String(note['key']));
+            box.resumeFromScreenshot();
+          }
+        }
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res = box.getResult();
+      expect(res.outcome).toBe('defeat');
+      expect(res.lastRunAshEarned).toBe(120);
+      expect(res.bossEncounters).toHaveLength(2);
+      expect(res.bossEncounters[0]).toMatchObject({
+        tide: 5,
+        displayName: '铁脊执潮者',
+        defeated: true,
+        defeatedTick: 6100,
+        minHpRatio: 0,
+        maxFormSeen: 2,
+      });
+      expect(res.bossEncounters[1]).toMatchObject({
+        tide: 10,
+        displayName: '烬潮执潮者',
+        defeated: false,
+        maxFormSeen: 3,
+      });
+      expect(screenshotKeys).toContain('peak-horde');
+      expect(screenshotKeys).toContain('low-hp');
+      expect(screenshotKeys).toContain('final');
+      expect(res.deathContext).not.toBeNull();
+      expect(res.deathContext?.activeAsherCount).toBe(2);
+      expect(res.deathContext?.bossAlive).toBe(true);
+      expect(res.deathContext?.bossDisplayName).toBe('烬潮执潮者');
+      expect(res.deathContext?.nearDefenseLineTop5[0]?.simY).toBe(790);
+    });
+
+    it('waits >= 300ms virtual time in upgrade phase (C1-6), retries if input lock active, and records applied upgrades', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'mawbore',
+        policy: 'tactical',
+        maxFrames: 40,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+
+      const choices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+        { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+        { id: 'chassis-cold-bore-chamber', name: '冷膛首弹', kind: 'rule_card' },
+      ];
+      let phase: TelemetrySnapshot['phase'] = 'upgrade';
+      let tick = 500;
+      let digitPressCount = 0;
+
+      box.setTelemetry(
+        makeTelemetrySnapshot({
+          tick,
+          tide: 1,
+          phase,
+          activeDraftKind: 'rule_card',
+          upgradeChoices: choices,
+        }),
+      );
+
+      const loop = (): void => {
+        // Count Digit2 keydown events; reject first attempt to simulate input lock, accept second
+        const digit2Presses = box.keyEvents.filter(
+          (ev) => ev.type === 'keydown' && ev.code === 'Digit2',
+        ).length;
+        if (digit2Presses > digitPressCount) {
+          digitPressCount = digit2Presses;
+          if (digitPressCount >= 2 && phase === 'upgrade') {
+            tick += 1;
+            phase = 'combat';
+          }
+        }
+        box.setTelemetry(
+          makeTelemetrySnapshot({
+            tick,
+            tide: phase === 'upgrade' ? 1 : 2,
+            phase,
+            activeDraftKind: phase === 'upgrade' ? 'rule_card' : null,
+            upgradeChoices: phase === 'upgrade' ? choices : [],
+          }),
+        );
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      // First 17 frames (17 * 16.67ms = 283.3ms < 300ms): must NOT emit Digit key yet!
+      for (let i = 0; i < 17; i += 1) {
+        box.pumpOneNativeRaf();
+      }
+      expect(box.keyEvents.some((ev) => ev.code.startsWith('Digit'))).toBe(false);
+
+      // Continue remaining frames: frame 18 hits >= 300ms (rejected by simulated lock), retry succeeds ~4 frames later
+      for (let i = 0; i < 25; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res = box.getResult();
+      expect(digitPressCount).toBe(2);
+      expect(res.upgradesPicked).toHaveLength(1);
+      expect(res.upgradesPicked[0]).toMatchObject({
+        slotIndex: 1,
+        cardId: 'chassis-kill-vent',
+        draftKind: 'rule_card',
+      });
+    });
+  });
+
+  describe('10. Deep Bot Policy, Node Type-Stripping, In-Flight Abort & B3 Cleanup', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('preserves Tier-0 holdFire across hitstopMs > 0 in tactical mode and does not hold fire on mawbore when an ember-spitter is in range', () => {
+      const ctrl = bot.createControllerState();
+      const decision = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 250,
+          hitstopMs: 12,
+          hp: 120,
+          maxHp: 128,
+          hasEngageable: true,
+          ashers: [makeAsher()],
+          turret: {
+            heat: 94,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: false,
+          },
+        },
+        ctrl,
+        [],
+      );
+      expect(decision.action).toBe('none');
+      expect(decision.holdFire).toBe(true);
+
+      const dragger = makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 380 });
+      const spitter = makeAsher({ id: 2, kind: 'ember-spitter', simX: 270, simY: 325 });
+      const mawboreDecision = bot.decideAim('tactical', 'mawbore', [dragger, spitter], []);
+      expect(mawboreDecision.holdFire).toBe(false);
+    });
+
+    it('achieves zero overheats across all 6 turrets and cinderlob+overheat-blast in real createSimState trials', () => {
+      for (const turretId of PLAYTEST_TURRET_IDS) {
+        const trial = runRealSimThrottleTrial({
+          turretId,
+          policy: 'tactical',
+          totalTicks: 900,
+        });
+        expect(trial.overheatCount).toBe(0);
+      }
+      const cinderBlast = runRealSimThrottleTrial({
+        turretId: 'cinderlob',
+        policy: 'tactical',
+        cardIds: ['chassis-overheat-blast'],
+        totalTicks: 900,
+      });
+      expect(cinderBlast.overheatCount).toBe(0);
+    });
+
+    it('Node native stripTypeScriptTypes produces browser-executable createBotPolicyRuntime with zero TS remnants', () => {
+      const rawTs = readFileSync('tools/playtest/bot-policy.ts', 'utf8');
+      const stripped = stripTypeScriptTypes(rawTs, { mode: 'strip' });
+      const startIdx = stripped.indexOf('export function createBotPolicyRuntime');
+      expect(startIdx).toBeGreaterThan(-1);
+      const fnSource = stripped.slice(startIdx).replace(/^export\s+/, '');
+      const factory = new Function(`return (${fnSource});`)() as () => ReturnType<
+        typeof createBotPolicyRuntime
+      >;
+      const runtime = factory();
+      expect(runtime.getPolicyVersion('tactical')).toBe('tactical-v2');
+      expect(
+        runtime.decideAim('tactical', 'cinderlob', [makeAsher({ kind: 'cinder-dart', simY: 300 })], [])
+          .aimY,
+      ).toBeCloseTo(346.5, 1);
+    });
+
+    it('aborts waitForPageTarget and CdpClient.connect in-flight against a stalling local TCP server', async () => {
+      const openSockets = new Set<{ destroy(): void }>();
+      const stallingServer = createNetServer((socket) => {
+        openSockets.add(socket);
+        // Accept TCP socket and intentionally never respond to test in-flight abort
+      });
+      await new Promise<void>((resolveListen, rejectListen) => {
+        stallingServer.once('error', rejectListen);
+        stallingServer.listen(0, '127.0.0.1', () => resolveListen());
+      });
+
+      try {
+        const addr = stallingServer.address();
+        if (addr === null || typeof addr === 'string') {
+          throw new Error('Failed to bind stalling TCP server');
+        }
+
+        const ac1 = new AbortController();
+        const t1 = Date.now();
+        setTimeout(() => ac1.abort(new Error('in-flight http abort')), 60);
+        await expect(
+          waitForPageTarget(addr.port, 10_000, { signal: ac1.signal }),
+        ).rejects.toThrow(/in-flight http abort/);
+        expect(Date.now() - t1).toBeLessThan(2_000);
+
+        const ac2 = new AbortController();
+        const t2 = Date.now();
+        setTimeout(() => ac2.abort(new Error('in-flight ws abort')), 60);
+        const client = new CdpClient();
+        await expect(
+          client.connect(`ws://127.0.0.1:${addr.port}/devtools/page/stall`, 10_000, ac2.signal),
+        ).rejects.toThrow(/in-flight ws abort/);
+        expect(Date.now() - t2).toBeLessThan(2_000);
+      } finally {
+        for (const sock of openSockets) {
+          sock.destroy();
+        }
+        openSockets.clear();
+        await new Promise<void>((resolveClose) => {
+          stallingServer.close(() => resolveClose());
+        });
+      }
+    });
+
+    it('launchHeadlessChrome preserves original spawn ENOENT error and cleans up profileDir on startup failure (B3)', async () => {
+      const testTmpRoot = join(tmpdir(), `ashtide-qa-b3-test-${Date.now()}-${process.pid}`);
+      mkdirSync(testTmpRoot, { recursive: true });
+      try {
+        await expect(
+          launchHeadlessChrome({
+            chromePath: join(testTmpRoot, 'definitely-missing-chrome-binary.exe'),
+            tmpRoot: testTmpRoot,
+          }),
+        ).rejects.toThrow(/ENOENT/i);
+
+        const leftover = readdirSync(testTmpRoot);
+        expect(leftover).toEqual([]);
+      } finally {
+        if (existsSync(testTmpRoot)) {
+          rmSync(testTmpRoot, { recursive: true, force: true });
+        }
+      }
+    });
+
+    it('compareDeterminism covers mode/noHitstop/warmup/combat/throttleTierFrames and CLI rejects whitespace paths while accepting --port=0', () => {
+      const base = makeSampleRunReport();
+      expect(
+        compareDeterminism(base, makeSampleRunReport({ mode: 'stress' })).map((m) => m.field),
+      ).toContain('mode');
+      expect(
+        compareDeterminism(base, makeSampleRunReport({ gameplay: { warmupFrames: 120 } })).map(
+          (m) => m.field,
+        ),
+      ).toContain('warmupFrames');
+      expect(
+        compareDeterminism(
+          base,
+          makeSampleRunReport({ gameplay: { throttleTierFrames: [4000, 17999, 5001, 1000] } }),
+        ).map((m) => m.field),
+      ).toContain('throttleTierFrames[1]');
+
+      expect(() => parseCliArgs(['--out=   '])).toThrow(/Missing value/i);
+      expect(() => parseCliArgs(['--screenshot-dir', '   '])).toThrow(/Missing value/i);
+      expect(parseCliArgs(['--port=0']).port).toBe(0);
+    });
+  });
+
+  describe('11. Two-Tier Difficulty Gate & Dumb Policy Invariants', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('dumb policy aims nearest engageable, NEVER shifts throttle or holds fire, and always picks slot 0', () => {
+      const ctrl = bot.createControllerState();
+      const heats = [0, 35, 72, 88, 99];
+      for (let i = 0; i < heats.length; i += 1) {
+        const res = bot.decideThrottleAction(
+          'dumb',
+          'cinderlob',
+          {
+            tick: 100 + i * 20,
+            hitstopMs: 0,
+            hp: 80,
+            maxHp: 128,
+            hasEngageable: true,
+            ashers: [makeAsher({ isBoss: true, simY: 300, telegraphKind: 'ranged_barrage' })],
+            turret: {
+              heat: heats[i]!,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: heats[i]! >= 70 && heats[i]! <= 90,
+            },
+          },
+          ctrl,
+          [],
+        );
+        expect(res.action).toBe('none');
+        expect(res.holdFire).toBe(false);
+      }
+
+      const farSpitter = makeAsher({ id: 1, kind: 'ember-spitter', simX: 270, simY: 325 });
+      const nearCrawler = makeAsher({ id: 2, kind: 'ash-dragger', simX: 270, simY: 620 });
+      const aim = bot.decideAim('dumb', 'ashlance', [farSpitter, nearCrawler], []);
+      expect(aim.aimY).toBe(620);
+      expect(aim.holdFire).toBe(false);
+
+      const choices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+        { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+      ];
+      expect(
+        bot.selectUpgradeChoiceIndex('dumb', 'mawbore', choices, {
+          hp: 20,
+          maxHp: 130,
+          tide: 5,
+          appliedCardIds: [],
+        }),
+      ).toBe(0);
+    });
+
+    it('evaluateDifficultyGate alarms when dumb clears Tide 10 undamaged or tactical dies before Tide 8', () => {
+      const makeTimeline = (upToTide: number, lossOnTide?: { tide: number; loss: number }) =>
+        Array.from({ length: upToTide }, (_, idx) => {
+          const tide = idx + 1;
+          const hpLost = lossOnTide && lossOnTide.tide === tide ? lossOnTide.loss : 0;
+          return {
+            tide,
+            startTick: idx * 1000 + 1,
+            endTick: (idx + 1) * 1000,
+            hpStart: 126,
+            hpEnd: 126 - hpLost,
+            hpLost,
+            killsInTide: 30,
+            overheatsInTide: 0,
+            peakConcurrent: 20,
+            combatFrames: 900,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, 900, 0, 0] as const,
+          };
+        });
+
+      // Alarm 1: Dumb clears T10 undamaged (reaches T15 at 126/126) -> ALARM @tide-sys
+      const dumbTooEasy = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          policy: 'dumb',
+          outcome: 'defeat',
+          finalTide: 15,
+          finalHp: 126,
+          maxHp: 126,
+          tideTimeline: makeTimeline(15),
+        },
+      });
+      expect(dumbTooEasy.difficultyGate.evaluated).toBe(true);
+      expect(dumbTooEasy.difficultyGate.passed).toBe(false);
+      expect(dumbTooEasy.difficultyGate.hpLostThroughTide10).toBe(0);
+      expect(dumbTooEasy.difficultyGate.alarms).toHaveLength(1);
+      expect(dumbTooEasy.difficultyGate.alarms[0]?.code).toBe('dumb_no_damage_past_t10');
+      expect(dumbTooEasy.difficultyGate.alarms[0]?.notify).toBe('@tide-sys');
+
+      // Healthy dumb run: takes 18 HP damage on T7 before clearing T10 -> PASS
+      const dumbHealthy = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          policy: 'dumb',
+          outcome: 'defeat',
+          finalTide: 12,
+          tideTimeline: makeTimeline(12, { tide: 7, loss: 18 }),
+        },
+      });
+      expect(dumbHealthy.difficultyGate.passed).toBe(true);
+      expect(dumbHealthy.difficultyGate.hpLostThroughTide10).toBe(18);
+      expect(dumbHealthy.difficultyGate.alarms).toEqual([]);
+
+      // Alarm 2: Tactical dies at T7 (< T8) -> ALARM @tide-sys
+      const tacticalTooHard = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          policy: 'tactical',
+          outcome: 'defeat',
+          finalTide: 7,
+          finalHp: 0,
+          tideTimeline: makeTimeline(7, { tide: 7, loss: 126 }),
+        },
+      });
+      expect(tacticalTooHard.difficultyGate.passed).toBe(false);
+      expect(tacticalTooHard.difficultyGate.alarms).toHaveLength(1);
+      expect(tacticalTooHard.difficultyGate.alarms[0]?.code).toBe('tactical_died_before_t8');
+      expect(tacticalTooHard.difficultyGate.alarms[0]?.notify).toBe('@tide-sys');
+
+      // Healthy tactical run: dies at T8 (>= T8) -> PASS
+      const tacticalAtT8 = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          policy: 'tactical',
+          outcome: 'defeat',
+          finalTide: 8,
+          finalHp: 0,
+          tideTimeline: makeTimeline(8, { tide: 8, loss: 126 }),
+        },
+      });
+      expect(tacticalAtT8.difficultyGate.passed).toBe(true);
+      expect(tacticalAtT8.difficultyGate.alarms).toEqual([]);
+
+      // Stress mode is not evaluated by difficulty gate
+      const stressRun = makeSampleRunReport({
+        mode: 'stress',
+        gameplay: { outcome: 'stress_complete', finalTide: 1 },
+      });
+      expect(stressRun.difficultyGate.evaluated).toBe(false);
+      expect(stressRun.difficultyGate.passed).toBe(true);
+    });
+  });
+});

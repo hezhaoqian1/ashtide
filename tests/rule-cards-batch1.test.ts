@@ -388,7 +388,7 @@ describe('Batch 1 canonical rule-rewriting cards (5 cards)', () => {
     stepSim(state, { aimX: TURRET_X, aimY: runner.y, holdFire: false });
     expect(runner.y - yAfterExpiry).toBeCloseTo(100 * FIXED_DT, 4);
 
-    // Verify kbResist = 0.8 -> effective slow = 1 - (1 - 0.56)*(1 - 0.4) = 0.736
+    // Verify kbResist = 0.8 -> effective slow = 1 - (1 - slowSpeedMultiplier)*(1 - 0.8 * 0.5)
     runner.kbResist = 0.8;
     runner.y = 220;
     state.turret.fireCooldown = 0;
@@ -401,7 +401,8 @@ describe('Batch 1 canonical rule-rewriting cards (5 cards)', () => {
     expect(armoredHit).toBeDefined();
     const yHeavyBefore = runner.y;
     stepSim(state, { aimX: TURRET_X, aimY: 220, holdFire: false });
-    expect(runner.y - yHeavyBefore).toBeCloseTo(100 * 0.736 * FIXED_DT, 4);
+    const expectedHeavyMult = 1 - (1 - eff.slowSpeedMultiplier) * (1 - 0.8 * 0.5);
+    expect(runner.y - yHeavyBefore).toBeCloseTo(100 * expectedHeavyMult * FIXED_DT, 4);
 
     // Overheat blast knockback also multiplied by snareKnockbackMult (0)
     runner.kbResist = 0;

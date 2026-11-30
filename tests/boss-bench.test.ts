@@ -429,7 +429,14 @@ describe('boss-bench: real engine encounters, determinism, and formatting', () =
     const run = report.runs[0]!;
     expect(run.appliedTunings.length).toBe(6);
     expect(run.appliedTunings).toContain('tuning-bulkhead-brace');
-    expect(run.startingMaxHp).toBe(TURRET_BY_ID.mawbore.hull.maxHp + 6);
+    const braceEffect = FIELD_TUNING_BY_ID['tuning-bulkhead-brace']!.effect;
+    const expectedHullPlatingBonus =
+      braceEffect.kind === 'hull_plating' ? braceEffect.maxHpBonus : 0;
+    const braceCount = run.appliedTunings.filter((id) => id === 'tuning-bulkhead-brace').length;
+    expect(braceCount).toBeGreaterThanOrEqual(1);
+    expect(run.startingMaxHp).toBe(
+      TURRET_BY_ID.mawbore.hull.maxHp + expectedHullPlatingBonus * braceCount,
+    );
     expect(run.timedOut).toBe(true);
     expect(run.durationSec).toBeCloseTo(180 / TICK_RATE, 6);
     expect(run.bossKilled).toBe(false);
