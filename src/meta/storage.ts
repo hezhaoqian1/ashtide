@@ -1,3 +1,4 @@
+import { CARD_BY_ID } from '../data/cards.ts';
 import type { TurretId } from '../data/types.ts';
 import {
   META_BONUS_BY_ID,
@@ -31,6 +32,9 @@ export const META_SAVE_FUTURE_BACKUP_KEY = 'ashtide.meta.save.future.bak';
 const FNV_OFFSET_BASIS = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
 const VALID_CARD_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
+const NON_META_CANONICAL_CARD_COUNT = Object.keys(CARD_BY_ID).filter(
+  (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
+).length;
 
 const RECOGNIZED_SAVE_KEYS: ReadonlySet<string> = new Set([
   'schemaVersion',
@@ -114,6 +118,7 @@ function collectValidTurrets(rawTurrets: unknown, unlockedTurretSet: Set<TurretI
 function collectValidCards(
   rawCards: unknown,
   knownCardSet: Set<string>,
+  canonicalCardSet: Set<string>,
   extraCardSet: Set<string>,
 ): boolean {
   if (!Array.isArray(rawCards)) {
@@ -128,11 +133,15 @@ function collectValidCards(
         if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, trimmed)) {
           knownCardSet.add(trimmed);
           anyKnownCard = true;
+        } else if (Object.prototype.hasOwnProperty.call(CARD_BY_ID, trimmed)) {
+          canonicalCardSet.add(trimmed);
+          anyKnownCard = true;
         } else if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
           extraCardSet.add(trimmed);
         }
         if (
           knownCardSet.size >= META_CARD_UNLOCKS.length &&
+          canonicalCardSet.size >= NON_META_CANONICAL_CARD_COUNT &&
           extraCardSet.size >= MAX_UNLOCKED_CARDS
         ) {
           break;
@@ -330,13 +339,33 @@ function inspectAndMigrateMetaSave(
   }
 
   const knownCardSet = new Set<string>(STARTER_CARD_IDS);
-  const extraCardSet = new Set<string>();
+  let canonicalCardSet = new Set<string>();
+  let extraCardSet = new Set<string>();
   let anyKnownCard = false;
   if (hasOwn(src, 'unlockedCardIds')) {
-    anyKnownCard = collectValidCards(src.unlockedCardIds, knownCardSet, extraCardSet);
+    anyKnownCard = collectValidCards(
+      src.unlockedCardIds,
+      knownCardSet,
+      canonicalCardSet,
+      extraCardSet,
+    );
   }
   if (!anyKnownCard && hasOwn(src, 'unlockedCards')) {
-    anyKnownCard = collectValidCards(src.unlockedCards, knownCardSet, extraCardSet);
+    const fallbackCanonicalCardSet = new Set<string>();
+    const fallbackExtraCardSet = new Set<string>();
+    const fallbackAnyKnownCard = collectValidCards(
+      src.unlockedCards,
+      knownCardSet,
+      fallbackCanonicalCardSet,
+      fallbackExtraCardSet,
+    );
+    if (fallbackAnyKnownCard) {
+      anyKnownCard = true;
+      canonicalCardSet = fallbackCanonicalCardSet;
+      extraCardSet = fallbackExtraCardSet;
+    } else if (extraCardSet.size === 0 && fallbackExtraCardSet.size > 0) {
+      extraCardSet = fallbackExtraCardSet;
+    }
   }
   if (anyKnownCard) {
     salvagedAnyField = true;
@@ -345,6 +374,12 @@ function inspectAndMigrateMetaSave(
   if (unlockedCardIds.length > MAX_UNLOCKED_CARDS) {
     unlockedCardIds.length = MAX_UNLOCKED_CARDS;
   } else {
+    for (const canonicalId of canonicalCardSet) {
+      if (unlockedCardIds.length >= MAX_UNLOCKED_CARDS) {
+        break;
+      }
+      unlockedCardIds.push(canonicalId);
+    }
     for (const extraId of extraCardSet) {
       if (unlockedCardIds.length >= MAX_UNLOCKED_CARDS) {
         break;
@@ -746,7 +781,7 @@ function selectFutureArchivePayload(
   }
   if (
     backupIsTrustedFuture &&
-    (best === null || compareFuturePrecedence(backupFuture, best.info) >= 0)
+    (best === null || compareFuturePrecedence(backupFuture, best.info) > 0)
   ) {
     best = { raw: rawBackup, info: backupFuture };
   }
@@ -958,7 +993,7 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
     const primaryEnv = verifyMetaEnvelope(parsedPrimary.value);
     if (primaryEnv.valid && primaryEnv.payload !== undefined) {
       const migrated = inspectAndMigrateMetaSave(primaryEnv.payload, primaryEnv.version);
-      const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, primaryEnv.version);
+      const primaryPayloadVersion = readPayloadVersion(primaryEnv.payload, 0);
       const needsMigration =
         primaryEnv.version < META_SAVE_SCHEMA_VERSION ||
         (primaryEnv.version === META_SAVE_SCHEMA_VERSION &&
@@ -1017,7 +1052,7 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
             if (
               rawFutureArchive !== rawBackup &&
               (!archivedFuture.isFuture ||
-                compareFuturePrecedence(backupFuture, archivedFuture) >= 0)
+                compareFuturePrecedence(backupFuture, archivedFuture) > 0)
             ) {
               const archiveRes = trySetItem(
                 storage,
@@ -1132,10 +1167,9 @@ export function loadMetaSave(storage: StorageLike | null): MetaLoadResult {
     const backupEnv = verifyMetaEnvelope(parsedBackup.value);
     if (backupEnv.valid && backupEnv.payload !== undefined) {
       const restored = inspectAndMigrateMetaSave(backupEnv.payload, backupEnv.version);
-      const backupPayloadVersion = readPayloadVersion(backupEnv.payload, backupEnv.version);
       const backupSourceVersion =
         backupEnv.version <= META_SAVE_SCHEMA_VERSION
-          ? Math.min(backupEnv.version, backupPayloadVersion)
+          ? Math.min(backupEnv.version, readPayloadVersion(backupEnv.payload, 0))
           : backupEnv.version;
       let persistResult: MetaSaveResult;
       if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
