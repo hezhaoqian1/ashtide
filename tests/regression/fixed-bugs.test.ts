@@ -4,6 +4,7 @@ import { TURRETS, TURRET_BY_ID } from '../../src/data/turrets.ts';
 import {
   META_SAVE_BACKUP_KEY,
   META_SAVE_KEY,
+  META_SAVE_SCHEMA_VERSION,
   META_TURRET_UNLOCKS,
   MetaProgressionStore,
   calculateRunAshSettlement,
@@ -1696,10 +1697,11 @@ describe('Guardian 5: meta progression dual-slot failover, corruption repair & c
     expect(repairedNaN.data.selectedTurretId).toBe('ashrain');
     expect(repairedNaN.data.bonusLevels.hull_reinforce).toBe(5);
 
-    // Case 5 (0d7ca89): Future-schema (v: 2) backup failover preserves .bak verbatim without downgrading to v1.
+    // Case 5 (0d7ca89): Future-schema (v > META_SAVE_SCHEMA_VERSION) backup failover preserves .bak verbatim without downgrading.
+    const futureSchemaVersion = META_SAVE_SCHEMA_VERSION + 1;
     const futurePayload = {
       ...createDefaultMetaSaveData(),
-      schemaVersion: 2,
+      schemaVersion: futureSchemaVersion,
       ash: 420,
       totalAshEarned: 500,
       unlockedTurretIds: ['ashrain', 'ridgebreaker'],
@@ -1707,7 +1709,7 @@ describe('Guardian 5: meta progression dual-slot failover, corruption repair & c
       futureFeatureFlag: 'preserve-me',
     };
     const rawFutureEnvelope = JSON.stringify({
-      v: 2,
+      v: futureSchemaVersion,
       checksum: computeMetaChecksum(futurePayload),
       payload: futurePayload,
     });
@@ -1716,7 +1718,7 @@ describe('Guardian 5: meta progression dual-slot failover, corruption repair & c
 
     const futureRecovered = loadMetaSave(storage);
     expect(futureRecovered.status).toBe('recovered_from_backup');
-    expect(futureRecovered.sourceVersion).toBe(2);
+    expect(futureRecovered.sourceVersion).toBe(futureSchemaVersion);
     expect(futureRecovered.data.ash).toBe(420);
     expect(futureRecovered.data.selectedTurretId).toBe('ridgebreaker');
     expect(storage.getItem(META_SAVE_BACKUP_KEY)).toBe(rawFutureEnvelope);
