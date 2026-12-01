@@ -10757,8 +10757,6 @@ export class AshtideScene extends Phaser.Scene {
     const sightFlashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
     const aimDirX = Math.cos(renderAimAngle);
     const aimDirY = Math.sin(renderAimAngle);
-    const sightStartX = turret.x + aimDirX * (TURRET_MUZZLE_LENGTH + 8);
-    const sightStartY = turret.y + aimDirY * (TURRET_MUZZLE_LENGTH + 8);
     const sightColor = turret.overheated
       ? 0xf87171
       : !holdFire
@@ -10768,72 +10766,77 @@ export class AshtideScene extends Phaser.Scene {
             ? lerpColor(0xf0ba45, 0xfde047, sightFlashIntensity)
             : 0xf0ba45
           : 0xe2e8f0;
-    const sightAlpha = turret.overheated
-      ? 0.78
-      : !holdFire
-        ? 0.72
-        : this.pointerDownLeft
-          ? 0.58
-          : 0.48;
 
-    let sightLen = 460;
-    const sightMinX = this.sim.world.roadLeft + 1;
-    const sightMaxX = this.sim.world.roadRight - 1;
-    const sightMinY = TOP_ENGAGE_Y + 1;
-    if (aimDirX > 1e-6) {
-      sightLen = Math.min(sightLen, (sightMaxX - sightStartX) / aimDirX);
-    } else if (aimDirX < -1e-6) {
-      sightLen = Math.min(sightLen, (sightMinX - sightStartX) / aimDirX);
-    }
-    if (aimDirY < -1e-6) {
-      sightLen = Math.min(sightLen, (sightMinY - sightStartY) / aimDirY);
-    }
-    sightLen = Math.max(0, sightLen);
-    if (typeof g.fillTriangle === 'function') {
-      if (sightLen > 1e-6) {
-        // Two-pass fillStyle batching (42 alternating switches/frame -> 2): all 3.2px backing dashes, then all 1.5px foreground dashes
-        g.fillStyle(0x0d1015, 0.55);
+    if (this.sim.phase !== 'victory') {
+      const sightStartX = turret.x + aimDirX * (TURRET_MUZZLE_LENGTH + 8);
+      const sightStartY = turret.y + aimDirY * (TURRET_MUZZLE_LENGTH + 8);
+      const sightAlpha = turret.overheated
+        ? 0.78
+        : !holdFire
+          ? 0.72
+          : this.pointerDownLeft
+            ? 0.58
+            : 0.48;
+
+      let sightLen = 460;
+      const sightMinX = this.sim.world.roadLeft + 1;
+      const sightMaxX = this.sim.world.roadRight - 1;
+      const sightMinY = TOP_ENGAGE_Y + 1;
+      if (aimDirX > 1e-6) {
+        sightLen = Math.min(sightLen, (sightMaxX - sightStartX) / aimDirX);
+      } else if (aimDirX < -1e-6) {
+        sightLen = Math.min(sightLen, (sightMinX - sightStartX) / aimDirX);
+      }
+      if (aimDirY < -1e-6) {
+        sightLen = Math.min(sightLen, (sightMinY - sightStartY) / aimDirY);
+      }
+      sightLen = Math.max(0, sightLen);
+      if (typeof g.fillTriangle === 'function') {
+        if (sightLen > 1e-6) {
+          // Two-pass fillStyle batching (42 alternating switches/frame -> 2): all 3.2px backing dashes, then all 1.5px foreground dashes
+          g.fillStyle(0x0d1015, 0.55);
+          for (let d = 0; d < sightLen; d += 22) {
+            const dEnd = Math.min(sightLen, d + 10);
+            fillThickLineFast(
+              g,
+              sightStartX + aimDirX * d,
+              sightStartY + aimDirY * d,
+              sightStartX + aimDirX * dEnd,
+              sightStartY + aimDirY * dEnd,
+              3.2,
+              0x0d1015,
+              0.55,
+              WORLD_PROJECTILE_CLIP_BOUNDS,
+              true,
+            );
+          }
+          g.fillStyle(sightColor, sightAlpha);
+          for (let d = 0; d < sightLen; d += 22) {
+            const dEnd = Math.min(sightLen, d + 10);
+            fillThickLineFast(
+              g,
+              sightStartX + aimDirX * d,
+              sightStartY + aimDirY * d,
+              sightStartX + aimDirX * dEnd,
+              sightStartY + aimDirY * dEnd,
+              1.5,
+              sightColor,
+              sightAlpha,
+              WORLD_PROJECTILE_CLIP_BOUNDS,
+              true,
+            );
+          }
+        }
+      } else {
+        g.lineStyle(1.5, sightColor, sightAlpha);
+        g.beginPath();
         for (let d = 0; d < sightLen; d += 22) {
           const dEnd = Math.min(sightLen, d + 10);
-          fillThickLineFast(
-            g,
-            sightStartX + aimDirX * d,
-            sightStartY + aimDirY * d,
-            sightStartX + aimDirX * dEnd,
-            sightStartY + aimDirY * dEnd,
-            3.2,
-            0x0d1015,
-            0.55,
-            WORLD_PROJECTILE_CLIP_BOUNDS,
-            true,
-          );
+          g.moveTo(sightStartX + aimDirX * d, sightStartY + aimDirY * d);
+          g.lineTo(sightStartX + aimDirX * dEnd, sightStartY + aimDirY * dEnd);
         }
-        g.fillStyle(sightColor, sightAlpha);
-        for (let d = 0; d < sightLen; d += 22) {
-          const dEnd = Math.min(sightLen, d + 10);
-          fillThickLineFast(
-            g,
-            sightStartX + aimDirX * d,
-            sightStartY + aimDirY * d,
-            sightStartX + aimDirX * dEnd,
-            sightStartY + aimDirY * dEnd,
-            1.5,
-            sightColor,
-            sightAlpha,
-            WORLD_PROJECTILE_CLIP_BOUNDS,
-            true,
-          );
-        }
+        g.strokePath();
       }
-    } else {
-      g.lineStyle(1.5, sightColor, sightAlpha);
-      g.beginPath();
-      for (let d = 0; d < sightLen; d += 22) {
-        const dEnd = Math.min(sightLen, d + 10);
-        g.moveTo(sightStartX + aimDirX * d, sightStartY + aimDirY * d);
-        g.lineTo(sightStartX + aimDirX * dEnd, sightStartY + aimDirY * dEnd);
-      }
-      g.strokePath();
     }
 
     // Top Boss HP bar spans y=66..108 (plus Live Law Badge y=109..129 when active); raise aim-preview & reticle clearance
@@ -16301,7 +16304,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Touch upward-offset aim tether (0 earcut, 0 alloc) while an active touch aim finger is down;
-    // clamp Y to bossBarMinReticleY so tether/fingertip cue never pierces the Boss HP bar or Live Law Badge
+    // clamp Y to bossBarMinReticleY and ray-project aimX on ray deliveries so tether/fingertip cue
+    // never pierces the Boss HP bar or Live Law Badge and stays aligned with renderWorld's reticleX
     if (
       !this.armoryOpen &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
@@ -16312,17 +16316,39 @@ export class AshtideScene extends Phaser.Scene {
         const bossPres = this.bossPresentation.getState();
         const bossBarActive = bossPres.bar.visible && bossPres.bar.alpha > 0.01;
         if (bossBarActive) {
+          const turret = this.sim.turret;
           const lawBadgeActive =
             this.bossLawBadgeVisible || getActiveTidebringerRuleOverride(this.sim) !== null;
           const bossBarMinReticleY = lawBadgeActive
-            ? this.sim.turret.overheated
+            ? turret.overheated
               ? 151
               : 146
-            : this.sim.turret.overheated
+            : turret.overheated
               ? 131
               : 126;
-          this.touchFingerScratch.aimY = Math.max(this.touchFingerScratch.aimY, bossBarMinReticleY);
+          const rawAimY = this.touchFingerScratch.aimY;
+          const delivery = turret.spec.delivery;
+          const isPointTargetedDelivery =
+            delivery === 'delayed_mortar' || delivery === 'returning_blade';
+          this.touchFingerScratch.aimY = Math.max(rawAimY, bossBarMinReticleY);
           this.touchFingerScratch.y = Math.max(this.touchFingerScratch.y, bossBarMinReticleY);
+          if (rawAimY < bossBarMinReticleY && !isPointTargetedDelivery) {
+            const renderAimAngle = this.renderInterp.getTurretAngle(
+              turret.aimAngle,
+              this.currentRenderAlpha,
+            );
+            const aimDirY = Math.sin(renderAimAngle);
+            if (aimDirY < -1e-6) {
+              const projT = (bossBarMinReticleY - turret.y) / aimDirY;
+              if (projT > 0) {
+                this.touchFingerScratch.aimX = clamp(
+                  turret.x + Math.cos(renderAimAngle) * projT,
+                  0,
+                  WORLD_WIDTH,
+                );
+              }
+            }
+          }
         }
         drawTouchAimTether(
           g,
