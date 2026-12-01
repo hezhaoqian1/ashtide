@@ -499,10 +499,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           speed = a.simY >= 325 ? 0 : 127.5; // 170 * 0.75, stopY = 820 - 660 * 0.75 = 325
           break;
         case 'slag-aegis':
-          speed = 33; // 44 * 0.75
+          speed = 37.5; // 50 * 0.75
           break;
         case 'scorch-hexer':
-          speed = a.simY >= 415 ? 0 : 43.5; // 58 * 0.75, stopY = 820 - 540 * 0.75 = 415
+          speed = a.simY >= 415 ? 0 : 86.25; // 115 * 0.75, stopY = 820 - 540 * 0.75 = 415
           break;
         case 'ash-warder':
           speed = 28.5; // 38 * 0.75
