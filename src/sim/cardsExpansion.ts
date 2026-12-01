@@ -3058,8 +3058,10 @@ function triggerArcConductorChain(
         }
         reboundTarget.arcAnchorTicksLeft = 0;
         arcVisitedAsherIdsScratch.push(reboundTarget.id);
-        const dx = reboundTarget.x - curX;
-        const dy = reboundTarget.y - curY;
+        const hitX = reboundTarget.x;
+        const hitY = reboundTarget.y;
+        const dx = hitX - curX;
+        const dy = hitY - curY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         invokeExpansionApplyDamage(
           callbacks,
@@ -3067,8 +3069,8 @@ function triggerArcConductorChain(
           reboundTarget,
           arcDamage,
           arcShred,
-          reboundTarget.x,
-          reboundTarget.y,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
@@ -3083,14 +3085,14 @@ function triggerArcConductorChain(
           tick: state.tick,
           fromX: curX,
           fromY: curY,
-          toX: reboundTarget.x,
-          toY: reboundTarget.y,
+          toX: hitX,
+          toY: hitY,
           damage: arcDamage,
           viaPylon: true,
           arcSource: 'conductor',
         });
-        curX = reboundTarget.x;
-        curY = reboundTarget.y;
+        curX = hitX;
+        curY = hitY;
         curIsFromPylon = false;
         hopsDone += 1;
         continue;
@@ -3178,8 +3180,10 @@ function triggerArcConductorChain(
       if (pickAsher && bestAsher !== null) {
         bestAsher.arcAnchorTicksLeft = 0;
         arcVisitedAsherIdsScratch.push(bestAsher.id);
-        const dx = bestAsher.x - curX;
-        const dy = bestAsher.y - curY;
+        const hitX = bestAsher.x;
+        const hitY = bestAsher.y;
+        const dx = hitX - curX;
+        const dy = hitY - curY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         invokeExpansionApplyDamage(
           callbacks,
@@ -3187,8 +3191,8 @@ function triggerArcConductorChain(
           bestAsher,
           arcDamage,
           arcShred,
-          bestAsher.x,
-          bestAsher.y,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
@@ -3203,14 +3207,14 @@ function triggerArcConductorChain(
           tick: state.tick,
           fromX: curX,
           fromY: curY,
-          toX: bestAsher.x,
-          toY: bestAsher.y,
+          toX: hitX,
+          toY: hitY,
           damage: arcDamage,
           viaPylon: false,
           arcSource: 'conductor',
         });
-        curX = bestAsher.x;
-        curY = bestAsher.y;
+        curX = hitX;
+        curY = hitY;
         curIsFromPylon = false;
         hopsDone += 1;
       } else if (bestPylon !== null) {
@@ -3828,8 +3832,12 @@ function handlePainShackleMainHit(
         shackleActiveLinksScratch[i]!.cooldownTicksLeft = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
         partner.lastPainShackleTransferTick = state.tick;
         target.lastPainShackleSourceTick = state.tick;
-        const dx = partner.x - target.x;
-        const dy = partner.y - target.y;
+        const fromX = target.x;
+        const fromY = target.y;
+        const hitX = partner.x;
+        const hitY = partner.y;
+        const dx = hitX - fromX;
+        const dy = hitY - fromY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const shackleArmorShred = clamp(
           sanitizeFinite(em.shackleArmorShred ?? 0.5, 0.5, 0, 1),
@@ -3842,8 +3850,8 @@ function handlePainShackleMainHit(
           partner,
           transferDmg,
           shackleArmorShred,
-          partner.x,
-          partner.y,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
@@ -3856,10 +3864,10 @@ function handlePainShackleMainHit(
         events.push({
           type: 'arc_chain',
           tick: state.tick,
-          fromX: target.x,
-          fromY: target.y,
-          toX: partner.x,
-          toY: partner.y,
+          fromX,
+          fromY,
+          toX: hitX,
+          toY: hitY,
           damage: transferDmg,
           viaPylon: false,
           arcSource: 'shackle',
@@ -4768,8 +4776,10 @@ export function stepDeployablesExpansion(
               continue;
             }
             pulsedAny = true;
-            const dx = target.x - d.x;
-            const dy = target.y - d.y;
+            const hitX = target.x;
+            const hitY = target.y;
+            const dx = hitX - d.x;
+            const dy = hitY - d.y;
             const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             invokeExpansionApplyDamage(
               callbacks,
@@ -4777,8 +4787,8 @@ export function stepDeployablesExpansion(
               target,
               pylonPulseDmg,
               pylonPulseShred,
-              target.x,
-              target.y,
+              hitX,
+              hitY,
               angle,
               'arc_chain',
               events,
@@ -4792,8 +4802,8 @@ export function stepDeployablesExpansion(
               tick: state.tick,
               fromX: d.x,
               fromY: d.y,
-              toX: target.x,
-              toY: target.y,
+              toX: hitX,
+              toY: hitY,
               damage: pylonPulseDmg,
               viaPylon: true,
               arcSource: 'pylon',
@@ -4913,8 +4923,10 @@ function triggerArcPylonRelay(
         continue;
       }
       const wasAnchored = (target.arcAnchorTicksLeft ?? 0) > 0;
-      const dx = target.x - pylon.x;
-      const dy = target.y - pylon.y;
+      const hitX = target.x;
+      const hitY = target.y;
+      const dx = hitX - pylon.x;
+      const dy = hitY - pylon.y;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
       invokeExpansionApplyDamage(
         callbacks,
@@ -4922,8 +4934,8 @@ function triggerArcPylonRelay(
         target,
         relayDmg,
         relayShred,
-        target.x,
-        target.y,
+        hitX,
+        hitY,
         angle,
         'arc_chain',
         events,
@@ -4939,8 +4951,8 @@ function triggerArcPylonRelay(
         tick: state.tick,
         fromX: pylon.x,
         fromY: pylon.y,
-        toX: target.x,
-        toY: target.y,
+        toX: hitX,
+        toY: hitY,
         damage: relayDmg,
         viaPylon: true,
         arcSource: 'pylon',
