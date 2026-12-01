@@ -261,6 +261,14 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.quenchSlowTicksLeft ?? 0);
     h = hashFloat64(h, a.quenchSlowSpeedMult ?? 1);
     h = hashInt32(h, a.lastFuelAirHitTick ?? -1);
+    if (a.lastPainShackleTransferTick !== undefined && a.lastPainShackleTransferTick >= 0) {
+      h = hashInt32(h, 0x50535431);
+      h = hashInt32(h, a.lastPainShackleTransferTick);
+    }
+    if (a.lastPainShackleSourceTick !== undefined && a.lastPainShackleSourceTick >= 0) {
+      h = hashInt32(h, 0x50535331);
+      h = hashInt32(h, a.lastPainShackleSourceTick);
+    }
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -323,6 +331,9 @@ export function hashSimState(state: SimState): string {
     h = hashBool(h, p.isRicochetShot === true);
     if (p.isHighThrottleShot === true) {
       h = hashInt32(h, 0x51a7c3);
+    }
+    if (p.inLaw3Hot === true) {
+      h = hashInt32(h, 0x1a3f9d);
     }
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
@@ -611,6 +622,9 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.quenchMinHeatRatio ?? 0.6);
   h = hashInt32(h, em?.quenchCooldownResetTicks ?? 0);
   h = hashInt32(h, em?.quenchCooldownTicks ?? 0);
+  if (em !== undefined && em.quenchMinVentHeat !== undefined && em.quenchMinVentHeat !== 0) {
+    h = hashFloat64(h, em.quenchMinVentHeat);
+  }
   h = hashFloat64(h, em?.quenchMaxVentHeat ?? 0);
   h = hashFloat64(h, em?.quenchRangeRoadUnits ?? 0);
   h = hashFloat64(h, em?.quenchConeHalfAngleDeg ?? 0);

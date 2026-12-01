@@ -5661,17 +5661,17 @@ describe('Playtest Harness Regression Suite', () => {
       );
       expect(
         quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : null,
-      ).toBeCloseTo(0.45, 6);
+      ).toBeCloseTo(0.55, 6);
       expect(quench?.kind === 'quench_discharge_cone' ? quench.minHeatRatio : null).toBeCloseTo(0.6, 6);
       const fuelAir = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']?.ruleHook.effects.find(
         (e) => e.kind === 'scorch_fuel_air_blast',
       );
       expect(
         fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : null,
-      ).toBeCloseTo(1.1, 6);
+      ).toBeCloseTo(1.08, 6);
       expect(
         fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : null,
-      ).toBeCloseTo(0.9, 6);
+      ).toBeCloseTo(0.94, 6);
       const shackle = EXPANSION_CARD_BY_ID['ballistics-pain-shackle']?.ruleHook.effects.find(
         (e) => e.kind === 'pain_shackle_link',
       );

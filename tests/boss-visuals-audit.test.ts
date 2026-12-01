@@ -37,6 +37,7 @@ import {
 } from '../src/render/index';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers';
 import { DEFENSE_LINE_Y, ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y } from '../src/sim/constants';
+import { hashSimState } from '../src/sim/hash';
 import {
   CLIMAX_VICTORY_SUBTITLE_TEXT,
   CLIMAX_VICTORY_TITLE_TEXT,
@@ -6805,11 +6806,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(s.bannerLabel.text, `${pc.phaseName} preserves canonical bannerLabel.text`).toBe(pc.expectedTitle);
         expect(internals.bossPhaseSubLabel.visible, `${pc.phaseName} shows bossPhaseSubLabel`).toBe(true);
         expect(internals.bossPhaseSubLabel.text).toContain(pc.expectedSubContains);
-        expect(internals.getBannerPlateBottomY()).toBe(internals.getBannerCenterY() + 31);
+        expect(internals.getBannerPlateBottomY()).toBe(internals.getBannerCenterY() + 37);
         const plateRect = s.hudGfx.ops.find(
-          (o) => o.op === 'rect' && o.color === 0x0c0e13 && (o.h ?? 0) === 48 && (o.w ?? 0) >= 240,
+          (o) => o.op === 'rect' && o.color === 0x0c0e13 && (o.h ?? 0) === 54 && (o.w ?? 0) >= 240,
         );
-        expect(plateRect, `${pc.phaseName} draws 48px expanded dark plate`).toBeDefined();
+        expect(plateRect, `${pc.phaseName} draws 54px expanded dark plate`).toBeDefined();
         expect(plateRect!.y, `${pc.phaseName} plate top clears Boss HP bar / Law Badge`).toBeGreaterThanOrEqual(
           pc.minPlateTopY,
         );
@@ -8107,6 +8108,766 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const zeroBar = sampleTopStaggerBar(0, false, 0);
       expect(zeroBar, 'stagger bar disappears cleanly once stagger ticks reach 0').toBeUndefined();
       expect(s.bossBarHpLabel.text).toBe('540 / 600');
+    });
+  });
+
+  describe('Commit #33 — R14 Audit Fixes ([R14-1..R14-4])', () => {
+    it('1. [R14-1 · P0] backs top Boss HP bar 3px stagger strip with a full-width dark sub-track (CR >= 5.0:1) and carves phase notches on top of it', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        renderHud: () => void;
+      };
+      s.sim.tide = 15;
+      s.sim.phase = 'combat';
+
+      for (const formIndex of [1, 2, 3] as const) {
+        for (const flashOn of [false, true] as const) {
+          const bf = makeBreachfangAsher({
+            id: 3301,
+            formIndex,
+            x: 270,
+            y: 300,
+            hp: 420,
+            maxHp: 600,
+            shield: 0,
+            maxShield: 0,
+            chargeInterruptStaggerTicks: formIndex === 3 ? 36 : 40,
+          });
+          s.sim.ashers = [bf];
+          s.accessibility = {
+            ...DEFAULT_ACCESSIBILITY,
+            flashEnabled: flashOn,
+            flashIntensity: flashOn ? 1 : 0,
+          };
+          internals.updateVisualEffects(16, 16, 0);
+          s.hudGfx.clear();
+          internals.renderHud();
+          expect(s.hudGfx.strokePathCount).toBe(0);
+
+          const goldHex = flashOn ? 0xfbbf24 : 0xd99226;
+          const staggerIdx = s.hudGfx.ops.findIndex(
+            (o) =>
+              o.op === 'rect' &&
+              o.color === goldHex &&
+              o.h === 3 &&
+              (o.y ?? 0) >= 88 &&
+              (o.y ?? 0) <= 104 &&
+              (o.w ?? 0) >= 2,
+          );
+          expect(staggerIdx, `F${formIndex} flash=${flashOn}: stagger strip drawn`).toBeGreaterThanOrEqual(0);
+          const staggerOp = s.hudGfx.ops[staggerIdx]!;
+
+          // Full-width dark sub-track (0x0b0e14, h=4, y = staggerOp.y - 1) MUST be drawn directly BEFORE the 3px golden strip
+          const subTrackIdx = s.hudGfx.ops.findIndex(
+            (o, idx) =>
+              idx < staggerIdx &&
+              o.op === 'rect' &&
+              o.color === 0x0b0e14 &&
+              o.h === 4 &&
+              o.y === (staggerOp.y ?? 0) - 1 &&
+              (o.w ?? 0) >= 350,
+          );
+          expect(
+            subTrackIdx,
+            `F${formIndex} flash=${flashOn}: opaque 0x0b0e14 dark sub-track precedes 3px stagger strip`,
+          ).toBeGreaterThanOrEqual(0);
+          const subTrackOp = s.hudGfx.ops[subTrackIdx]!;
+          const crVsSubTrack = blendedContrastRatio(
+            staggerOp.color ?? 0,
+            staggerOp.alpha ?? 1,
+            subTrackOp.color ?? 0x0b0e14,
+          );
+          expect(
+            crVsSubTrack,
+            `F${formIndex} flash=${flashOn}: stagger strip CR vs 0x0b0e14 sub-track >= 5.0:1`,
+          ).toBeGreaterThanOrEqual(5.0);
+
+          // Carved phase notches (0x06080c, h = bh + 4 = 16) MUST be drawn AFTER the stagger strip so they cleanly carve across it
+          const notchIndices = s.hudGfx.ops
+            .map((o, idx) => ({ o, idx }))
+            .filter(({ o }) => o.op === 'rect' && o.color === 0x06080c && o.h === 16 && o.w === 3)
+            .map(({ idx }) => idx);
+          expect(notchIndices.length, `F${formIndex}: 2 carved phase notches (65%/30%) present`).toBe(2);
+          for (const nIdx of notchIndices) {
+            expect(
+              nIdx,
+              `F${formIndex} flash=${flashOn}: carved phase notch (${nIdx}) drawn AFTER stagger strip (${staggerIdx})`,
+            ).toBeGreaterThan(staggerIdx);
+          }
+        }
+      }
+    });
+
+    it('2. [R14-2 · P1] clips Breachfang stagger arc strictly below top Boss HP bar (y >= 110), anchors countdown around 6 oclock, and clears r+7 shield arc with fracture ticks', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        renderWorld: (alpha: number) => void;
+      };
+      s.sim.tide = 15;
+      s.sim.phase = 'combat';
+
+      const renderAtTopPushback = (staggerTicks: number) => {
+        const bf = makeBreachfangAsher({
+          id: 3302,
+          formIndex: 1,
+          x: 270,
+          y: 157, // exact pushback floor: 108 + 49
+          radius: 49, // real Breachfang world radius
+          shield: 60,
+          maxShield: 108,
+          chargeInterruptStaggerTicks: staggerTicks,
+        });
+        s.sim.ashers = [bf];
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        s.worldGfx.clear();
+        internals.renderWorld(1);
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        return s.worldGfx.ops.filter((o) => o.op === 'tri');
+      };
+
+      // A. At full stagger (54t) pushed back to y=157, ZERO outer stagger trough/arc/tick triangles may intrude behind Top Boss HP Bar (y < 110)
+      const fullTris = renderAtTopPushback(54);
+      const outerStaggerTris = fullTris.filter((t) => {
+        if (t.color !== 0x0b0e14 && t.color !== 0xfbbf24 && t.color !== 0x7dd3fc) return false;
+        const d0 = Math.hypot((t.x ?? 0) - 270, (t.y ?? 0) - 157);
+        const d1 = Math.hypot((t.x1 ?? 0) - 270, (t.y1 ?? 0) - 157);
+        const d2 = Math.hypot((t.x2 ?? 0) - 270, (t.y2 ?? 0) - 157);
+        return Math.max(d0, d1, d2) >= 59; // outside body & shield arc
+      });
+      expect(outerStaggerTris.length).toBeGreaterThan(20);
+      for (const t of outerStaggerTris) {
+        const minY = Math.min(t.y ?? 999, t.y1 ?? 999, t.y2 ?? 999);
+        expect(minY, 'every stagger arc/trough/tick vertex must stay >= 110 below Top Boss HP Bar').toBeGreaterThanOrEqual(
+          110 - 1e-6,
+        );
+      }
+
+      // B. At 15% remaining stagger (8/54t), the golden countdown arc is anchored symmetrically around 6 oclock (y > cy + 50), 100% unobstructed!
+      const lowTris = renderAtTopPushback(8);
+      const lowGoldArcTris = lowTris.filter((t) => {
+        if (t.color !== 0xfbbf24) return false;
+        const d = Math.hypot((t.x ?? 0) - 270, (t.y ?? 0) - 157);
+        return d >= 72; // outer staggerArcR (~78px)
+      });
+      expect(lowGoldArcTris.length, '15% stagger arc visible at outer staggerArcR').toBeGreaterThanOrEqual(6);
+      for (const t of lowGoldArcTris) {
+        const minY = Math.min(t.y ?? 999, t.y1 ?? 999, t.y2 ?? 999);
+        expect(minY, '15% remaining countdown arc anchored at 6 oclock (facing player, y > cy + 50)').toBeGreaterThan(
+          157 + 50,
+        );
+      }
+
+      // C. All 4 diagonal golden fracture ticks clear the r+7 Boss shield arc (outer rim r+8.6 = 57.6px)
+      const midTris = renderAtTopPushback(27);
+      const midBf = makeBreachfangAsher({
+        id: 3303,
+        formIndex: 1,
+        x: 270,
+        y: 360,
+        radius: 49,
+        shield: 60,
+        maxShield: 108,
+        chargeInterruptStaggerTicks: 27,
+      });
+      s.sim.ashers = [midBf];
+      s.worldGfx.clear();
+      internals.renderWorld(1);
+      const tickGoldTris = s.worldGfx.ops.filter((t) => {
+        if (t.op !== 'tri' || t.color !== 0xfbbf24) return false;
+        const maxD = Math.max(
+          Math.hypot((t.x ?? 0) - 270, (t.y ?? 0) - 360),
+          Math.hypot((t.x1 ?? 0) - 270, (t.y1 ?? 0) - 360),
+          Math.hypot((t.x2 ?? 0) - 270, (t.y2 ?? 0) - 360),
+        );
+        const minD = Math.min(
+          Math.hypot((t.x ?? 0) - 270, (t.y ?? 0) - 360),
+          Math.hypot((t.x1 ?? 0) - 270, (t.y1 ?? 0) - 360),
+          Math.hypot((t.x2 ?? 0) - 270, (t.y2 ?? 0) - 360),
+        );
+        // Select diagonal fracture ticks between shield rim (50px) and outer countdown trough (74px)
+        return maxD < 73 && minD > 50;
+      });
+      expect(tickGoldTris.length, '4 diagonal fracture ticks rendered (8 tris)').toBe(8);
+      for (const t of tickGoldTris) {
+        const minD = Math.min(
+          Math.hypot((t.x ?? 0) - 270, (t.y ?? 0) - 360),
+          Math.hypot((t.x1 ?? 0) - 270, (t.y1 ?? 0) - 360),
+          Math.hypot((t.x2 ?? 0) - 270, (t.y2 ?? 0) - 360),
+        );
+        expect(minD, 'fracture tick inner edge clears r+7 shield arc outer rim (49+8.6=57.6px)').toBeGreaterThanOrEqual(
+          59,
+        );
+      }
+      expect(midTris.length).toBeGreaterThan(0);
+    });
+
+    it('3. [R14-3 · P1] stamps exact sim-authored inLaw3Hot on same-tick multi-shot threshold crossing AND inherits it onto ricochet children', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        update: (time: number, delta: number) => void;
+        hitstopController: { reset: () => void };
+        impactRings: Array<{ active: boolean; x: number; y: number; color: number }>;
+        pointerDown: boolean;
+        aimWorldX: number;
+        aimWorldY: number;
+      };
+      const crownL3 = makeAshencrownAsher({ id: 3310, formIndex: 3, x: 270, y: 260, entranceComplete: true });
+      crownL3.hp = 2200;
+      crownL3.maxHp = 2200;
+      crownL3.shield = 0;
+      crownL3.maxShield = 0;
+      crownL3.summonCooldownTicks = 999;
+      crownL3.pressureCooldownTicks = 999;
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.tideState.tideTick = 300;
+      s.sim.tideState.pendingSpawns = [];
+      s.sim.ashers = [crownL3];
+      s.sim.projectiles = [];
+
+      // Case A: Turret starts at 47% heat (< 50%), high fireRate allows 2 shots in 1 tick:
+      // shot #1 fires at 47% (cold, raises heat > 50%), shot #2 fires in the SAME tick at >= 50% (HOT +35%!)
+      s.sim.turret.spec = {
+        ...s.sim.turret.spec,
+        critChance: 0,
+        fireRate: 120, // 2 shots per 1/60s tick
+        heatPerShot: 5,
+        maxHeat: 100,
+        coolRate: 0,
+        projectileCount: 1,
+        projectileSpeed: 600,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        delivery: 'rapid_stream',
+      };
+      s.sim.turret.heat = 47;
+      s.sim.turret.overheated = false;
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.fireCooldown = 0.001; // 0.001 - 1/60 = -0.01567s -> fires 2 shots at 120/s (0.00833s each) in 1 tick!
+      internals.pointerDown = true;
+      internals.aimWorldX = 270;
+      internals.aimWorldY = 260;
+      internals.hitstopController.reset();
+      internals.update(16, 17);
+
+      expect(s.sim.projectiles.length, 'Case A precondition: >= 2 shots fired in same tick').toBeGreaterThanOrEqual(2);
+      const [shot1, shot2] = s.sim.projectiles;
+      expect(shot1!.inLaw3Hot, 'shot #1 fired below 50% heat has inLaw3Hot === false').toBe(false);
+      expect(shot2!.inLaw3Hot, 'shot #2 fired in same tick after crossing 50% has inLaw3Hot === true').toBe(true);
+      expect(shot2!.baseDamage, 'shot #2 actually received +35% Law 3 damage bonus').toBeGreaterThan(
+        shot1!.baseDamage * 1.25,
+      );
+      // Verify hashSimState sensitivity for inLaw3Hot while preserving legacy undefined === false parity
+      const hHot = hashSimState(s.sim);
+      shot2!.inLaw3Hot = false;
+      const hFalse = hashSimState(s.sim);
+      delete shot2!.inLaw3Hot;
+      const hUndef = hashSimState(s.sim);
+      expect(hHot, 'hashSimState diverges when projectile.inLaw3Hot === true').not.toBe(hFalse);
+      expect(hUndef, 'hashSimState treats undefined === false for legacy golden hash compatibility').toBe(hFalse);
+      shot2!.inLaw3Hot = true;
+
+      // Deliver ONLY shot2 to Ashencrown after turret cools to 10% -> MUST emit 0xdcb93a Law 3 ring!
+      shot2!.x = crownL3.x;
+      shot2!.y = crownL3.y + crownL3.radius * 0.5;
+      shot2!.prevX = crownL3.x;
+      shot2!.prevY = crownL3.y + crownL3.radius * 0.5 + 10;
+      shot2!.vx = 0;
+      shot2!.vy = -600;
+      s.sim.projectiles = [shot2!];
+      s.sim.turret.heat = 10;
+      s.sim.turret.fireCooldown = 99;
+      for (const r of internals.impactRings) r.active = false;
+      internals.hitstopController.reset();
+      internals.update(34, 17);
+      expect(
+        internals.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+        'same-tick threshold-crossing shot #2 emits 0xdcb93a Law 3 golden ring on Boss hit',
+      ).toBe(true);
+
+      // Case B: Hot projectile hits an escort husk and spawns a ricochet child onto Ashencrown -> child inherits inLaw3Hot === true & emits 0xdcb93a ring!
+      const husk: Asher = {
+        id: 3311,
+        kind: 'ash-husk',
+        name: '余灰躯壳',
+        archetype: 'crawler',
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: 0,
+        speed: 0,
+        radius: 16,
+        hp: 400,
+        maxHp: 400,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        contactDamage: 5,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      };
+      s.sim.ashers = [crownL3, husk];
+      s.sim.cardMods.ricochetBounces = 1;
+      s.sim.cardMods.ricochetSearchRadius = 260;
+      s.sim.cardMods.ricochetBouncedDamageMult = 0.85;
+      const parentHotProj: Projectile = {
+        id: 9331,
+        weaponId: s.sim.turret.spec.id,
+        x: husk.x,
+        y: husk.y + 4,
+        prevX: husk.x,
+        prevY: husk.y + 20,
+        vx: 0,
+        vy: -900,
+        radius: 8,
+        damage: 40,
+        baseDamage: 40,
+        isCrit: false,
+        inRedline: false,
+        inLaw3Hot: true,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 1,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 3,
+        delivery: 'rapid_stream',
+      };
+      s.sim.projectiles = [parentHotProj];
+      s.sim.turret.heat = 0;
+      s.sim.turret.fireCooldown = 99;
+      for (const r of internals.impactRings) r.active = false;
+      internals.hitstopController.reset();
+      internals.update(51, 17);
+
+      const ricochetChild = s.sim.projectiles.find((p) => p.bouncedCount >= 1);
+      expect(ricochetChild, 'Case B precondition: hot projectile spawned ricochet child').toBeDefined();
+      expect(ricochetChild!.inLaw3Hot, 'ricochet child inherits inLaw3Hot === true from hot parent').toBe(true);
+
+      // Deliver ricochet child into Ashencrown while turret is at 0% heat
+      ricochetChild!.x = crownL3.x;
+      ricochetChild!.y = crownL3.y + crownL3.radius * 0.5;
+      ricochetChild!.prevX = crownL3.x;
+      ricochetChild!.prevY = crownL3.y + crownL3.radius * 0.5 + 10;
+      ricochetChild!.vx = 0;
+      ricochetChild!.vy = -900;
+      s.sim.turret.heat = 0;
+      s.sim.turret.fireCooldown = 99;
+      for (const r of internals.impactRings) r.active = false;
+      internals.hitstopController.reset();
+      internals.update(68, 17);
+      expect(
+        internals.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+        'ricochet child from Law 3 hot shot emits 0xdcb93a Law 3 golden ring on Boss hit',
+      ).toBe(true);
+    });
+
+    it('4. [R14-4 · P1] does not rebuild the 166-entry asherById Map when bullets increment sim.nextEntityId, while still rebuilding immediately on Asher spawn/death', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        syncAsherByIdIndex: () => void;
+        ensureAsherByIdIndex: () => void;
+        findAsherById: (id: number) => Asher | null;
+      };
+      const horde: Asher[] = Array.from({ length: 166 }, (_, i) => ({
+        id: 5000 + i,
+        kind: 'ash-husk',
+        name: '余灰躯壳',
+        archetype: 'crawler',
+        x: 100 + (i % 10) * 34,
+        y: 160 + Math.floor(i / 10) * 26,
+        vx: 0,
+        vy: 15,
+        speed: 15,
+        radius: 12,
+        hp: 80,
+        maxHp: 80,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        contactDamage: 5,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      }));
+      s.sim.ashers = horde;
+      internals.ensureAsherByIdIndex(); // initial warm build
+      expect(internals.findAsherById(5000)?.id).toBe(5000);
+      expect(internals.findAsherById(5165)?.id).toBe(5165);
+
+      const syncSpy = vi.spyOn(internals, 'syncAsherByIdIndex');
+      // Simulate 20 projectile fires / ricochets incrementing sim.nextEntityId without mutating sim.ashers
+      for (let shot = 0; shot < 20; shot += 1) {
+        s.sim.nextEntityId += 1;
+        internals.ensureAsherByIdIndex();
+        expect(internals.findAsherById(5080)?.id).toBe(5080);
+      }
+      expect(
+        syncSpy,
+        '20 bullet spawns (nextEntityId increments) must cause 0 asherById Map rebuilds',
+      ).toHaveBeenCalledTimes(0);
+
+      // Spawning a new Asher into sim.ashers MUST immediately rebuild the index
+      const spawned: Asher = { ...horde[0]!, id: 9999 };
+      horde.push(spawned);
+      s.sim.nextEntityId += 1;
+      expect(internals.findAsherById(9999)?.id).toBe(9999);
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+
+      // Same-tick kill + spawn (net length unchanged) MUST also rebuild via kills + lastId
+      horde.shift();
+      horde.push({ ...horde[0]!, id: 10000 });
+      s.sim.kills += 1;
+      expect(internals.findAsherById(10000)?.id).toBe(10000);
+      expect(internals.findAsherById(5000)).toBeNull();
+      expect(syncSpy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('Commit #34 — Cross-Team Audit Clues ([R40-X2, R40-X1/D4, R40-X3, R40-D5, R39-D5, R39-D6])', () => {
+    it('1. [R40-X2 · P0] gates Veilcaster tether-snap bright arcs with shared 340ms arcChainBrightCooldownMs (<= 2.94Hz anti-strobe)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        arcChainFxPool: Array<{ active: boolean; bright: boolean; toX: number }>;
+        arcChainBrightCooldownMs: number;
+        capturePreStepAsherSnapshots: () => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+      };
+      const veil = makeVeilcasterAsher({
+        id: 3401,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        activeTetherCount: 2,
+        shieldTetherReduction: 0.45,
+      });
+      const huskA = makeTetheredHusk(3402, veil.id, 180, 340);
+      const huskB = makeTetheredHusk(3403, veil.id, 360, 340);
+      s.sim.tide = 10;
+      s.sim.phase = 'combat';
+      s.sim.tick = 1400;
+      s.sim.ashers = [veil, huskA, huskB];
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      internals.arcChainBrightCooldownMs = 0;
+
+      // Snap #1 at tick 1400: arms 340ms bright cooldown & spawns bright arc
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 1;
+      s.sim.ashers = [veil, huskB];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1400,
+          targetId: huskA.id,
+          kind: huskA.kind,
+          x: huskA.x,
+          y: huskA.y,
+          radius: huskA.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 2,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 10,
+        },
+      ]);
+      const arc1 = internals.arcChainFxPool.find((b) => b.active && Math.abs(b.toX - huskA.x) < 1);
+      expect(arc1, 'first tether-snap arc spawned').toBeDefined();
+      expect(arc1!.bright, 'first tether-snap arc allowed bright when cooldown is 0').toBe(true);
+      expect(
+        internals.arcChainBrightCooldownMs,
+        'first tether-snap arms shared 340ms bright-arc anti-strobe cooldown',
+      ).toBeGreaterThanOrEqual(340);
+
+      // Snap #2 staggered 100ms later (tick 1406, cooldown still 240ms > 0) MUST NOT emit a second bright strobe arc
+      internals.updateVisualEffects(100, 100, 0);
+      s.sim.tick = 1406;
+      for (const b of internals.arcChainFxPool) b.active = false;
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 0;
+      s.sim.ashers = [veil];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1406,
+          targetId: huskB.id,
+          kind: huskB.kind,
+          x: huskB.x,
+          y: huskB.y,
+          radius: huskB.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 2,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 10,
+        },
+      ]);
+      const arc2 = internals.arcChainFxPool.find((b) => b.active && Math.abs(b.toX - huskB.x) < 1);
+      expect(arc2, 'second staggered tether-snap arc spawned').toBeDefined();
+      expect(arc2!.bright, 'second tether-snap within 340ms cooldown MUST suppress bright flash').toBe(false);
+    });
+
+    it('2. [R40-X1 / R40-D4 · P1] flushes Veilcaster partial tether-snap micro-shake (1.6px) into recordFrameShake on the same tick', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        capturePreStepAsherSnapshots: () => void;
+        recordFrameShake: (mag: number, angle: number, durationMs: number, fromBossDeath: boolean) => void;
+      };
+      const veil = makeVeilcasterAsher({
+        id: 3410,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        activeTetherCount: 2,
+        shieldTetherReduction: 0.45,
+      });
+      const huskA = makeTetheredHusk(3411, veil.id, 180, 340);
+      const huskB = makeTetheredHusk(3412, veil.id, 360, 340);
+      s.sim.tide = 10;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [veil, huskA, huskB];
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, shakeEnabled: true };
+
+      const shakeSpy = vi.spyOn(internals, 'recordFrameShake');
+      internals.capturePreStepAsherSnapshots();
+      veil.activeTetherCount = 1;
+      s.sim.ashers = [veil, huskB];
+      // 2-kill tick (tethered escort + nearby grunt) buffers into 55ms KillClusterer window (0 immediate kill shake),
+      // so tether-snap considerCustomShake(1.6, PI/2, 90) MUST flush into recordFrameShake on the same tick!
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1410,
+          targetId: huskA.id,
+          kind: huskA.kind,
+          x: huskA.x,
+          y: huskA.y,
+          radius: huskA.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 1,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 10,
+        },
+        {
+          type: 'kill',
+          tick: 1410,
+          targetId: 3419,
+          kind: 'ash-dragger',
+          x: huskA.x + 24,
+          y: huskA.y + 8,
+          radius: 12,
+          angle: -Math.PI / 2,
+          overkillDamage: 1,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 5,
+        },
+      ]);
+      const snapShakeCalls = shakeSpy.mock.calls.filter(
+        ([mag, angle, dur]) =>
+          Math.abs(mag - 1.6) < 0.05 && Math.abs(angle - Math.PI / 2) < 0.05 && dur === 90,
+      );
+      expect(
+        snapShakeCalls.length,
+        'partial tether-snap micro-shake (1.6px, PI/2, 90ms) MUST reach recordFrameShake before tick flush',
+      ).toBe(1);
+    });
+
+    it('3. [R40-X3 · P2] emits ONLY the solar-gold Law 3 impact ring (not stacked orange redline + golden double ring) when hitting T20 Ashencrown P3 in native redline', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        impactRings: Array<{ active: boolean; x: number; y: number; color: number }>;
+      };
+      const crownL3 = makeAshencrownAsher({ id: 3420, formIndex: 3, x: 270, y: 260, entranceComplete: true });
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [crownL3];
+      s.sim.turret.heat = 82;
+      s.sim.turret.inRedlineZone = true;
+      s.sim.turret.overheated = false;
+      for (const r of internals.impactRings) r.active = false;
+
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 1420,
+          targetId: crownL3.id,
+          x: crownL3.x,
+          y: crownL3.y,
+          damage: 55,
+          isCrit: false,
+          shieldDamage: 0,
+          hpDamage: 55,
+          armorMitigated: 0,
+          hardness: 0.4,
+          piercedCount: 0,
+          angle: -Math.PI / 2,
+          flashMs: 80,
+        },
+      ]);
+      const activeAtBoss = internals.impactRings.filter(
+        (r) => r.active && Math.abs(r.x - crownL3.x) < 1 && Math.abs(r.y - crownL3.y) < 1,
+      );
+      expect(activeAtBoss.some((r) => r.color === 0xdcb93a), 'Law 3 golden ring emitted').toBe(true);
+      expect(
+        activeAtBoss.some((r) => r.color === 0xff6b2b),
+        'ordinary orange redline ring MUST NOT double-stack on same pixel as Law 3 golden ring',
+      ).toBe(false);
+    });
+
+    it('4. [R40-D5 · P2] suppresses celebratory 链结全破! callout when #14 Aegis shield absorbs last tethered escort breach without emitting turret_hit(breach)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        capturePreStepAsherSnapshots: () => void;
+        sweepCalloutLabel: AuditMockText;
+        sweepCalloutTimerMs: number;
+        sweepCalloutBossKind: string | null;
+      };
+      const veil = makeVeilcasterAsher({
+        id: 3430,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        activeTetherCount: 1,
+        shieldTetherReduction: 0.45,
+      });
+      const huskAegis = makeTetheredHusk(3431, veil.id, 270, DEFENSE_LINE_Y - 2);
+      s.sim.tide = 10;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [veil, huskAegis];
+      internals.sweepCalloutTimerMs = 0;
+      internals.sweepCalloutBossKind = null;
+      internals.sweepCalloutLabel.setVisible(false);
+      internals.sweepCalloutLabel.setText('');
+
+      internals.capturePreStepAsherSnapshots();
+      // Escort vanished via #14 Aegis breach absorption: removed from sim.ashers, NO kill event, NO turret_hit(breach)
+      veil.activeTetherCount = 0;
+      s.sim.ashers = [veil];
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1430,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'shield_tether',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 0,
+        } as SimEvent,
+      ]);
+      expect(
+        internals.sweepCalloutLabel.visible,
+        'Aegis-absorbed tethered escort breach (no kill event) must NOT show celebratory 链结全破!',
+      ).toBe(false);
+    });
+
+    it('5. [R39-D5 · P2] expands 2-line phase banner plate to 54px with titleY=bannerY-1 so 20px bold+4px stroke title clears top gold trim without clipping', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossPhaseSubLabel: AuditMockText;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        renderHud: () => void;
+        getBannerCenterY: () => number;
+        getBannerPlateBottomY: () => number;
+      };
+      const crown = makeAshencrownAsher({ id: 3440, formIndex: 2, x: 270, y: 260, entranceComplete: true });
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [crown];
+      internals.updateVisualEffects(16, 16, 0);
+      s.consumeSimEvents([
+        {
+          type: 'boss_phase_change',
+          tick: 1440,
+          targetId: crown.id,
+          kind: crown.kind,
+          name: crown.name,
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '二律·灰潮沸腾',
+        } as SimEvent,
+      ]);
+      s.hudGfx.clear();
+      internals.renderHud();
+
+      const bannerY = internals.getBannerCenterY();
+      const plateY = bannerY - 17;
+      const plateRect = s.hudGfx.ops.find(
+        (o) => o.op === 'rect' && o.color === 0x0c0e13 && (o.w ?? 0) >= 240 && o.y === plateY,
+      );
+      expect(plateRect, 'dark 2-line banner plate drawn at pinned plateY = bannerY - 17').toBeDefined();
+      expect(plateRect!.h, '2-line phase banner plateH expanded to 54px').toBe(54);
+      expect(internals.getBannerPlateBottomY()).toBe(bannerY + 37);
+      // 20px bold + 4px stroke => ~12px half-height; titleY - plateY must be >= 15px to clear 1.5px top gold trim!
+      expect(s.bannerLabel.y - plateY, 'title center clears top gold trim by >= 15px').toBeGreaterThanOrEqual(15);
+      // Bottom subtitle center leaves >= 12px to plate bottom (plateY + 54)
+      expect(plateY + 54 - internals.bossPhaseSubLabel.y, 'subtitle clears bottom trim by >= 12px').toBeGreaterThanOrEqual(
+        12,
+      );
+    });
+
+    it('6. [R39-D6 · P2] skips out-of-bounds blastBands front line in non-WebGL Canvas2D fallback instead of clamping onto highway border', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        blastBands: Array<{
+          active: boolean;
+          startY: number;
+          endY: number;
+          leftX: number;
+          rightX: number;
+          elapsedMs: number;
+          lifeMs: number;
+        }>;
+        renderWorld: (alpha: number) => void;
+      };
+      s.sim.tide = 5;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [];
+      // Force non-WebGL fallback by removing fillTriangle on fxGfx
+      (s.fxGfx as unknown as { fillTriangle?: unknown }).fillTriangle = undefined;
+
+      for (const flashEnabled of [true, false] as const) {
+        for (const b of internals.blastBands) b.active = false;
+        const band = internals.blastBands[0]!;
+        band.active = true;
+        band.startY = 820;
+        band.endY = 40; // out of bounds above TOP_ENGAGE_Y (74)
+        band.leftX = ROAD_LEFT;
+        band.rightX = ROAD_RIGHT;
+        band.lifeMs = 340;
+        band.elapsedMs = 300; // frontY = 40 < TOP_ENGAGE_Y (74)
+        s.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled,
+          flashIntensity: flashEnabled ? 1 : 0,
+        };
+        s.fxGfx.clear();
+        internals.renderWorld(1);
+        const bandFrontColor = flashEnabled ? 0xfff7ed : 0xf59e0b;
+        const clampedFrontStrokes = s.fxGfx.ops.filter(
+          (o) => o.op === 'strokePath' && o.color === bandFrontColor,
+        );
+        expect(
+          clampedFrontStrokes.length,
+          `flash=${flashEnabled}: out-of-bounds frontY=40 must NOT clamp-stroke along TOP_ENGAGE_Y border`,
+        ).toBe(0);
+        expect(
+          s.fxGfx.pathYs.some((y) => Math.abs(y - TOP_ENGAGE_Y) < 1e-3),
+          `flash=${flashEnabled}: no clamped front line path at TOP_ENGAGE_Y (74)`,
+        ).toBe(false);
+      }
     });
   });
 });

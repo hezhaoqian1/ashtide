@@ -969,8 +969,8 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     expect(ONBOARDING_ROAD_GUIDE_Y).toBeGreaterThan(TOP_ENGAGE_Y);
     expect(ONBOARDING_ROAD_GUIDE_Y).toBeLessThan(DEFENSE_LINE_Y);
 
-    // Default throttle highlight encloses [-]/tier/[+] and strictly clears [M] audio pill (x=382)
-    const audioPill: TouchRect = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 44, h: 32 };
+    // Default throttle highlight encloses [-]/tier/[+] and strictly clears [M] audio pill (x=390)
+    const audioPill: TouchRect = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 };
     expect(rectContains(DEFAULT_THROTTLE_HIGHLIGHT_RECT, DEFAULT_THROTTLE_CONTROLS_LAYOUT.down)).toBe(true);
     expect(rectContains(DEFAULT_THROTTLE_HIGHLIGHT_RECT, DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge)).toBe(true);
     expect(rectContains(DEFAULT_THROTTLE_HIGHLIGHT_RECT, DEFAULT_THROTTLE_CONTROLS_LAYOUT.up)).toBe(true);
@@ -1109,17 +1109,16 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     expect(recNotDeferred.rects.filter((r) => r.y < 160).length).toBe(6);
   });
 
-  it('Audit D5, D7 & DEFECT-8: keeps COMBAT_A11Y_TOAST_Y at exact midpoint 836 (>= 2px clearance for 16px text) and defers onboarding banner during active tide banners', () => {
-    // Combat a11y toast Y sits at exact midpoint between defense hazard stripe bottom (DEFENSE_LINE_Y + 6 = 826) and TOUCH_COOL_PAD_RECT.y (846)
+  it('Audit D5, D7 & DEFECT-8: keeps COMBAT_A11Y_TOAST_Y at 836 (>= 2px clear of hazard stripe, >= 10px clear of TOUCH_COOL_PAD_RECT) and defers onboarding banner during active tide banners', () => {
+    // Combat a11y toast Y=836 clears defense hazard stripe bottom (DEFENSE_LINE_Y + 6 = 826) and shifted TOUCH_COOL_PAD_RECT.y (854)
     const hazardStripeBottom = DEFENSE_LINE_Y + 6;
     expect(COMBAT_A11Y_TOAST_Y).toBe(836);
-    expect(COMBAT_A11Y_TOAST_Y).toBe((hazardStripeBottom + TOUCH_COOL_PAD_RECT.y) / 2);
     expect(COMBAT_A11Y_TOAST_Y).toBeGreaterThan(hazardStripeBottom);
     expect(COMBAT_A11Y_TOAST_Y).toBeLessThan(TOUCH_COOL_PAD_RECT.y);
-    // 16px-tall toast text (+/-8px -> y=828..844) clears both boundaries by >= 2px and clears cool pad heat strip (884..888)
+    // 16px-tall toast text (+/-8px -> y=828..844) clears hazard stripe by >= 2px, Cool Pad by >= 10px, and heat strip (888..892)
     const toastHalfH = 8;
     expect(COMBAT_A11Y_TOAST_Y - toastHalfH - hazardStripeBottom).toBeGreaterThanOrEqual(2);
-    expect(TOUCH_COOL_PAD_RECT.y - (COMBAT_A11Y_TOAST_Y + toastHalfH)).toBeGreaterThanOrEqual(2);
+    expect(TOUCH_COOL_PAD_RECT.y - (COMBAT_A11Y_TOAST_Y + toastHalfH)).toBeGreaterThanOrEqual(10);
     const coolPadHeatStripTop = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8;
     expect(COMBAT_A11Y_TOAST_Y + toastHalfH).toBeLessThan(coolPadHeatStripTop);
 
@@ -1231,9 +1230,9 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       w: 5,
       h: layout.up.h,
     };
-    const audioPill: TouchRect = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 44, h: 32 };
+    const audioPill: TouchRect = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 };
 
-    // Outer bounds sit cleanly in bottom bar and strictly left of AUDIO_PILL (x=382)
+    // Outer bounds sit cleanly in bottom bar and strictly left of AUDIO_PILL (x=390, touch left=388)
     expect(GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.y).toBeGreaterThan(TOUCH_BOTTOM_BAR_TOP_Y);
     expect(
       GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.y + GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.h,
@@ -1298,6 +1297,41 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       expect(rectsOverlap(strip, layout.up)).toBe(false);
       expect(rectsOverlap(strip, audioPill)).toBe(false);
     }
+  });
+
+  it('Wave-7 BUG-1 & BUG-2: shifted Cool Pad (y=854..896) clears defense-line aim (<=850), COMBAT_A11Y_TOAST_Y, and bottom bar, while #21 highlight clears [M] touch left (>=388) by >=6.25px', () => {
+    expect(TOUCH_COOL_PAD_RECT).toEqual({ x: 420, y: 854, w: 106, h: 42 });
+    expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(850);
+    expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(COMBAT_A11Y_TOAST_Y + 8);
+    expect(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
+
+    // Centered label Y (854 + 42/2 = 875) sits symmetrically between active top accent bar (859..862) and heat strip (888..892)
+    const labelCenterY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    const recActive = createStrictRecorder();
+    drawTouchCoolPad(recActive.g, {
+      active: true,
+      overheated: false,
+      heatRatio: 0.75,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    assertCleanRecorder(recActive);
+    for (const r of recActive.rects) {
+      expect(rectContains(TOUCH_COOL_PAD_RECT, r)).toBe(true);
+    }
+    const accentBar = recActive.rects.find((r) => r.y === TOUCH_COOL_PAD_RECT.y + 5 && r.h === 3);
+    const heatTrough = recActive.rects.find((r) => r.y === TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8 && r.h === 4);
+    expect(accentBar).toBeDefined();
+    expect(heatTrough).toBeDefined();
+    expect(labelCenterY - (accentBar!.y + accentBar!.h)).toBeGreaterThanOrEqual(6);
+    expect(heatTrough!.y - labelCenterY).toBeGreaterThanOrEqual(6);
+
+    // #21 Gearshift Surge highlight right edge (381.75) strictly clears [M] touch left (388) by >= 6.25px
+    const gsRightX =
+      GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.x + GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.w;
+    const audioTouchLeftX = TOUCH_AUDIO_PILL_LEFT_X - TOUCH_PILL_SLOP_X;
+    expect(audioTouchLeftX).toBeGreaterThanOrEqual(388);
+    expect(audioTouchLeftX - gsRightX).toBeGreaterThanOrEqual(6.25);
   });
 });
 
