@@ -8,6 +8,8 @@ import { SHOWCASE_CLOSE_BTN } from '../src/game/turretShowcase.ts';
 import { ONBOARDING_CONFIRM_DONE_MS } from '../src/game/onboardingFlow.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
+  DEFAULT_THROTTLE_HIGHLIGHT_RECT,
+  GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_BOSS_Y,
   ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
@@ -35,6 +37,7 @@ import {
   TOP_ENGAGE_Y,
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
+import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion.ts';
 import type { SimState } from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
@@ -5159,6 +5162,216 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(0, overlapX, overlapY, false, false));
     expect(s.armoryOpen).toBe(false);
     expect(s.sim).not.toBe(simDesktop);
+
+    s.events.emit('shutdown');
+  });
+
+  it('29. [BUG-5A] window storage event live-syncs onboarding progression and dismisses active tutorial banners/rims/labels across combat & upgrade without redundant writeback or breaking local confirm toasts', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    s.bannerTimerMs = 0;
+
+    // 1. Fresh Tab A renders Step 1 ('1/3') banner and road_aim cue
+    s.renderHud();
+    expect(s.onboardingFlow.getStep()).toBe('aim');
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('1/3');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // 2. External Tab B completes Step 1 only -> storage event advances Tab A cleanly to Step 2 ('2/3') with no spurious confirm toast
+    const markSpy = vi.spyOn(scene.getMetaStore(), 'markOnboardingProgress');
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+    expect(s.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(s.onboardingFlow.isCompleted()).toBe(false);
+    expect(markSpy).not.toHaveBeenCalled();
+
+    s.renderHud();
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('2/3');
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+
+    // 3. Enter upgrade phase (Step 3 '3/3' banner + card focus rim on overlayGfx) -> external Tab B completes onboarding!
+    s.sim.phase = 'upgrade';
+    s.sim.upgradeChoices = [
+      { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    s.renderHud();
+    s.renderOverlays();
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('3/3');
+    expect(
+      s.overlayGfx.fillRects.some(
+        (r) => r.x === ONBOARDING_BANNER_RECT.x && r.y === ONBOARDING_BANNER_RECT.y,
+      ),
+    ).toBe(true);
+
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+
+    // Immediately dismissed without waiting for reload AND without writing redundant patch back
+    expect(s.onboardingFlow.isCompleted()).toBe(true);
+    expect(s.onboardingFlow.getStep()).toBe('done');
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    expect(markSpy).not.toHaveBeenCalled();
+
+    // Upgrade overlay cache invalidated -> redraws crisply without Step 3 banner plate
+    s.renderOverlays();
+    expect(
+      s.overlayGfx.fillRects.some(
+        (r) => r.x === ONBOARDING_BANNER_RECT.x && r.y === ONBOARDING_BANNER_RECT.y,
+      ),
+    ).toBe(false);
+
+    // Back in combat: zero onboarding banner/bracket/labels rendered
+    s.sim.phase = 'combat';
+    s.renderHud();
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) => r.x === ONBOARDING_BANNER_RECT.x && r.y === ONBOARDING_BANNER_RECT.y,
+      ),
+    ).toBe(false);
+
+    markSpy.mockRestore();
+    s.events.emit('shutdown');
+
+    // 4. Regression guard: single-tab local Step 3 completion still shows '✓ 上手完成' confirm toast (subscribe echo is a no-op)
+    const sceneLocal = new AshtideScene();
+    sceneLocal.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    sceneLocal.create();
+    const sL = sceneLocal as unknown as SceneTestAccess;
+    sL.bannerTimerMs = 0;
+    sL.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 30, cardId: 'c1', cardName: '测试卡', tide: 2 },
+    ]);
+    sL.bannerTimerMs = 0;
+    sL.renderHud();
+    expect(sL.onboardingFlow.isCompleted()).toBe(true);
+    expect(sL.onboardingConfirmLabel.visible).toBe(true);
+    expect(sL.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+    sL.events.emit('shutdown');
+  });
+
+  it('30. [BUG-5B] Step 2 throttle highlight switches to GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT when #21 Gearshift Surge is active with zero overlap against #21 bars and AUDIO_PILL', () => {
+    const rectsOverlap = (
+      a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ): boolean => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    s.bannerTimerMs = 0;
+    s.accessibility.flashEnabled = false; // deterministic steady bracket color ONBOARDING_TOUCH_COLORS.throttleBracketSteady
+
+    const layout = DEFAULT_THROTTLE_CONTROLS_LAYOUT;
+    const gearshiftCapBar = {
+      x: layout.badge.x,
+      y: layout.badge.y - 5.5,
+      w: layout.badge.w,
+      h: 3,
+    };
+    const gearshiftVerticalBar = {
+      x: layout.up.x + layout.up.w + 2.5,
+      y: layout.up.y,
+      w: 5,
+      h: layout.up.h,
+    };
+    const audioPill = { x: 382, y: 917, w: 44, h: 32 };
+
+    // 1. Without #21 Gearshift Surge -> uses DEFAULT_THROTTLE_HIGHLIGHT_RECT
+    s.renderHud();
+    const defaultBracketStrips = s.hudGfx.fillRects.filter(
+      (r) => r.y >= 906 && r.color === ONBOARDING_TOUCH_COLORS.throttleBracketSteady,
+    );
+    expect(defaultBracketStrips).toHaveLength(4);
+    expect(
+      defaultBracketStrips.some(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(true);
+
+    // 2. Enable #21 Gearshift Surge (active surge draws both vertical stack and cap bar) -> switches cleanly to GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT
+    const em = getOrCreateExpansionMods(s.sim);
+    em.hasGearshiftSurge = true;
+    em.gearshiftSurgeActive = true;
+    em.gearshiftSurgeExpireTicks = 90;
+    em.gearshiftSurgeWindowTicks = 60;
+    em.gearshiftSurgeShotsUsed = 0;
+    em.gearshiftMinShots = 1;
+    em.gearshiftMaxShots = 4;
+
+    s.renderHud();
+    // Confirm #21 vertical bar and cap bar actually rendered in this frame
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === gearshiftVerticalBar.x &&
+          r.y === gearshiftVerticalBar.y &&
+          r.w === gearshiftVerticalBar.w &&
+          r.h === gearshiftVerticalBar.h,
+      ),
+    ).toBe(true);
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === gearshiftCapBar.x &&
+          r.y === gearshiftCapBar.y &&
+          r.w === gearshiftCapBar.w &&
+          r.h === gearshiftCapBar.h,
+      ),
+    ).toBe(true);
+
+    // Confirm Step 2 bracket switched to GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT with ZERO overlap against #21 bars and AUDIO_PILL
+    const gsBracketStrips = s.hudGfx.fillRects.filter(
+      (r) => r.y >= 906 && r.color === ONBOARDING_TOUCH_COLORS.throttleBracketSteady,
+    );
+    expect(gsBracketStrips).toHaveLength(4);
+    expect(
+      gsBracketStrips.some(
+        (r) =>
+          r.x === GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(true);
+    for (const strip of gsBracketStrips) {
+      expect(rectsOverlap(strip, gearshiftCapBar)).toBe(false);
+      expect(rectsOverlap(strip, gearshiftVerticalBar)).toBe(false);
+      expect(rectsOverlap(strip, audioPill)).toBe(false);
+      expect(strip.x + strip.w).toBeLessThan(audioPill.x);
+    }
 
     s.events.emit('shutdown');
   });

@@ -49,6 +49,7 @@ import {
 import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
+  GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_RECT,
   drawOnboardingCue,
   drawTouchAimTether,
@@ -3171,8 +3172,20 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedLoadoutSignatureRevision = -1;
     this.cachedMetaSaveFailed = false;
     this.cachedMetaSaveFailedRevision = -1;
-    this.unsubscribeMetaStore = store.subscribe(() => {
+    this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
+      if (!this.isMetaPersistenceDisabled() && this.onboardingFlow) {
+        if (this.onboardingFlow.syncExternalProgress(nextState.onboarding)) {
+          if (
+            this.onboardingFlow.isCompleted() ||
+            (this.sim?.phase === 'upgrade' && nextState.onboarding.pickedCard)
+          ) {
+            this.hideOnboardingCueLabels();
+          }
+          this.resetArmoryOverlayCache();
+          this.resetUpgradeOverlayCache();
+        }
+      }
     });
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -17107,7 +17120,10 @@ export class AshtideScene extends Phaser.Scene {
       cueIn.bossLawBadgeActive = bossLawBadgeActive;
       cueIn.flashEnabled = this.accessibility.flashEnabled;
       cueIn.flashIntensity = this.accessibility.flashIntensity;
-      cueIn.throttleHighlightRect = DEFAULT_THROTTLE_HIGHLIGHT_RECT;
+      cueIn.throttleHighlightRect =
+        this.sim.expansionMods?.hasGearshiftSurge === true
+          ? GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT
+          : DEFAULT_THROTTLE_HIGHLIGHT_RECT;
       cueIn.upgradeHighlightRect = undefined;
       cueIn.deferBanner = deferBanner;
       drawOnboardingCue(g, cueIn);
