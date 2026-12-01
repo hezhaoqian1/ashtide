@@ -119,14 +119,14 @@ export const TOUCH_COOL_PAD_SLOP_Y = 3;
 /**
  * Expanded touch hit rect for TOUCH_COOL_PAD_RECT ({ x: 420, y: 854, w: 106, h: 42 }) in logical 540x960 coords.
  * Strictly begins at y=851 (matching TOUCH_ARMORY_PILL_HIT_RECT.y) so right-flank defense-line touch aiming
- * (rawY <= 850 -> aimY <= 808) never misfires Cool Pad, while expanding to 118x49 logical px (~85x35.4 CSS px
- * on 390x844, bottom y=900 cleanly clearing BOTTOM_BAR_TOP_Y = 906 and bottom-bar pill touch top = 909).
+ * (rawY <= 850 -> aimY <= 808) never misfires Cool Pad, while expanding to 118x54 logical px (~85.2x39.0 CSS px
+ * on 390x844, bottom y=905 closing the y=901..905 seam while strictly clearing BOTTOM_BAR_TOP_Y = 906).
  */
 export const TOUCH_COOL_PAD_HIT_RECT: TouchRect = Object.freeze({
   x: 414,
   y: 851,
   w: 118,
-  h: 49,
+  h: 54,
 });
 
 /** Upward finger-clearance offset so the player's thumb never hides targets or damage numbers. */
@@ -142,14 +142,14 @@ export const TOUCH_PILL_SLOP_X = 2;
  * Expanded touch hit rect for ARMORY_PILL ({ x: 14, y: 852, w: 94, h: 28 }) in logical 540x960 coords.
  * Shifts cleanly below rawY = 850 (TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y = 808 - (-42)) so Lane-1
  * defense-line touch aiming (rawY <= 850) never misfires the Armory pill, while expanding downward
- * to 104x49 logical px (~75x35.4 CSS px on 390x844, bottom y=900 clearing BOTTOM_BAR_TOP_Y = 906,
- * DEFENSE_LINE_Y = 820, turret center x=270, and TOUCH_COOL_PAD_RECT).
+ * to 104x54 logical px (~75.1x39.0 CSS px on 390x844, bottom y=905 closing the y=901..905 seam while
+ * strictly clearing BOTTOM_BAR_TOP_Y = 906, DEFENSE_LINE_Y = 820, turret center x=270, and TOUCH_COOL_PAD_RECT).
  */
 export const TOUCH_ARMORY_PILL_HIT_RECT: TouchRect = Object.freeze({
   x: 8,
   y: 851,
   w: 104,
-  h: 49,
+  h: 54,
 });
 
 /** Vertical touch slop expanding bottom-bar pills from 32 to 48 logical px (~34.7 CSS px on 390x844). */
@@ -304,7 +304,7 @@ export function hitTestRectWithSlop(
 }
 
 /**
- * Hit-tests the mobile hold-to-cool pad: uses TOUCH_COOL_PAD_HIT_RECT (414..532, 851..900) in touch mode
+ * Hit-tests the mobile hold-to-cool pad: uses TOUCH_COOL_PAD_HIT_RECT (414..532, 851..905) in touch mode
  * so right-flank defense-line aiming (rawY <= 850) is never hijacked, and exact TOUCH_COOL_PAD_RECT for mouse.
  */
 export function hitTestTouchCoolPad(px: number, py: number, isTouch: boolean): boolean {
