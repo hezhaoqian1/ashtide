@@ -78,17 +78,17 @@ const REDLINE_ADRENALINE: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '炮体每损失 10% 耐久，射速提高 16%，但每发射击产热同步增加 2.0%，且潮间自动修复量降至 55%（不适用于近距顶线换血的裂口霰炮）。',
+      '炮体每损失 10% 耐久，射速提高 13%，但每发射击产热同步增加 9.5%，且潮间自动修复量降至 50%（不适用于近距顶线换血的裂口霰炮）。',
     playstyleShift:
       '把耐久条从纯容错槽变成可主动控血的爆发燃料，鼓励老手精准卖血卡在半血以下换取高射速爆发，同时严控加速攀升的热槽。',
     tradeoffSummary:
-      '高速倾泻叠加每发 +2.0% 增热会令每秒产热迅速冲顶，加上潮间修复永久降至 55%，任何一次贪枪过热或远吐补刀都可能直接终结整局。',
+      '高速倾泻叠加每发 +9.5% 增热会令每秒产热迅速冲顶（同步封堵 0 档省热红线零过热白嫖），加上潮间修复永久降至 50%，任何一次贪枪过热或远吐补刀都可能直接终结整局。',
     effects: [
       {
         kind: 'missing_hp_overdrive',
-        fireRatePer10PctMissing: 0.16,
-        heatPerShotPer10PctMissing: 0.02,
-        tideRepairMultiplier: 0.55,
+        fireRatePer10PctMissing: 0.13,
+        heatPerShotPer10PctMissing: 0.095,
+        tideRepairMultiplier: 0.5,
       },
     ],
   },
@@ -383,19 +383,19 @@ const SNIPER_HORIZON: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '命中距炮台 590 单位以外的灰者时伤害提升至 130% 且暴击率 +10%；但命中 310 单位以内的近身目标时伤害降至 72%（不适用于近距霰炮裂口，不影响燃雷留地焦区）。',
+      '命中距炮台 650 单位以外的灰者时伤害提升至 120% 且暴击率 +14%；但命中 370 单位以内的近身目标时伤害降至 66%（不适用于近距霰炮裂口，不影响燃雷留地焦区）。',
     playstyleShift:
-      '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 590 路距外激进抢先截杀每一批灰者，严防任何单位跨过 310 近距衰减死线。',
+      '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 650 路距外激进抢先截杀每一批灰者，严防任何单位跨过 370 近距衰减死线。',
     tradeoffSummary:
-      '一旦漏防让掠灰疾足或裂灰幼体冲进 310 单位近廊，输出骤跌至 72% 导致越近越打不动，极易被贴脸滚雪球破防。',
+      '一旦漏防让掠灰疾足或裂灰幼体冲进 370 单位近廊，输出骤跌至 66% 导致越近越打不动，极易被贴脸滚雪球破防。',
     effects: [
       {
         kind: 'long_range_acceleration',
-        farThreshold: 590,
-        farDamageMultiplier: 1.3,
-        farCritChanceBonus: 0.1,
-        nearThreshold: 310,
-        nearDamageMultiplier: 0.72,
+        farThreshold: 650,
+        farDamageMultiplier: 1.2,
+        farCritChanceBonus: 0.14,
+        nearThreshold: 370,
+        nearDamageMultiplier: 0.66,
       },
     ],
   },
@@ -613,9 +613,9 @@ const SPLIT_HARVEST: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '第 3 潮解禁（常规自第 3 潮清潮起可抽取），裂腔母灰死亡时额外多裂出 1 只裂灰幼体（四分裂）且持有时自第 3 潮起每潮增派 2 只裂腔母灰；本潮内每击杀 1 只裂生幼体叠加 +2.0% 暴击率与 +4.0% 暴击倍率（每潮上限 12 层，换潮重置；不适用于断脊重轨炮与裂口霰炮）。',
+      '第 3 潮解禁（常规自第 3 潮清潮起可抽取），裂腔母灰死亡时额外多裂出 1 只裂灰幼体（四分裂）且持有时自第 3 潮起每潮增派 2 只裂腔母灰；本潮内每击杀 1 只裂生幼体叠加 +1.5% 暴击率与 +2.5% 暴击倍率（每潮上限 12 层，换潮重置；不适用于断脊重轨炮与裂口霰炮）。',
     playstyleShift:
-      '把凶险的四分裂幼潮变成「前期养暴击的赏金牧场」：刻意在每潮前半段优先清群收割裂灰幼体叠满 12 层（+24% 暴率 / +48% 暴伤），再拿满配暴击碾碎潮末重甲。',
+      '把凶险的四分裂幼潮变成「前期养暴击的赏金牧场」：刻意在每潮前半段优先清群收割裂灰幼体叠满 12 层（+18% 暴率 / +30% 暴伤），再拿满配暴击碾碎潮末重甲。',
     tradeoffSummary:
       '每只裂腔母灰四分裂且每潮额外增刷 2 只母体，若清群射速或火区衔接断档，成倍涌出的高速裂灰幼体将在叠满层数前率先啃穿炮壁。',
     effects: [
@@ -624,8 +624,8 @@ const SPLIT_HARVEST: UpgradeCardDef = {
         extraOffspringPerSplit: 1,
         extraSplittersPerTide: 2,
         minExtraTide: 3,
-        critChancePerOffspringKill: 0.02,
-        critMultPerOffspringKill: 0.04,
+        critChancePerOffspringKill: 0.015,
+        critMultPerOffspringKill: 0.025,
         maxStacksPerTide: 12,
       },
     ],
@@ -648,17 +648,17 @@ const GLASS_BOUNTY: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '全局灰者生命与护盾降至 77%，但灰者移速提至 108% 且炮体承受的全部伤害（含过热自灼）放大至 135%（不适用于高单发溢出断脊重轨炮）。',
+      '全局灰者生命与护盾降至 82%，但灰者移速提至 110% 且炮体承受的全部伤害（含过热自灼）放大至 140%（不适用于高单发溢出断脊重轨炮）。',
     playstyleShift:
-      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.35 倍剧痛瞬间惩罚。',
+      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.40 倍剧痛瞬间惩罚。',
     tradeoffSummary:
-      '敌潮提速 8% 令留给反应与散热的窗口缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.35 倍痛击结算，高压终潮容错大幅收紧。',
+      '敌潮提速 10% 令留给反应与散热的窗口缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.40 倍痛击结算，高压终潮容错大幅收紧。',
     effects: [
       {
         kind: 'mutual_fragility_pact',
-        enemyHpMultiplier: 0.77,
-        incomingDamageMultiplier: 1.35,
-        enemySpeedMultiplier: 1.08,
+        enemyHpMultiplier: 0.82,
+        incomingDamageMultiplier: 1.4,
+        enemySpeedMultiplier: 1.1,
       },
     ],
   },
