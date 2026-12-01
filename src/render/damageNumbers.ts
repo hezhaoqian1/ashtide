@@ -183,27 +183,6 @@ const STD_COMBO_TAPER_NEG: readonly [
   Object.freeze({ scaleMult: 0.85, alphaMult: 0.78, riseMult: 0.66, driftVx: -13 }),
 ]);
 
-function normalizeRoadBounds(bounds: RenderRoadBounds | null | undefined): RenderRoadBounds | null {
-  if (!bounds) {
-    return null;
-  }
-  if (
-    !Number.isFinite(bounds.left) ||
-    !Number.isFinite(bounds.right) ||
-    !Number.isFinite(bounds.top) ||
-    !Number.isFinite(bounds.bottom)
-  ) {
-    return null;
-  }
-  const left = Math.min(bounds.left, bounds.right);
-  const right = Math.max(bounds.left, bounds.right);
-  const top = Math.min(bounds.top, bounds.bottom);
-  const bottom = Math.max(bounds.top, bounds.bottom);
-  return bounds.orientation !== undefined
-    ? { left, right, top, bottom, orientation: bounds.orientation }
-    : { left, right, top, bottom };
-}
-
 function fillNormalizedRoadBounds(
   bounds: RenderRoadBounds | null | undefined,
   out: MutableRoadBounds,
@@ -219,10 +198,14 @@ function fillNormalizedRoadBounds(
   ) {
     return null;
   }
-  out.left = Math.min(bounds.left, bounds.right);
-  out.right = Math.max(bounds.left, bounds.right);
-  out.top = Math.min(bounds.top, bounds.bottom);
-  out.bottom = Math.max(bounds.top, bounds.bottom);
+  const left = Math.min(bounds.left, bounds.right);
+  const right = Math.max(bounds.left, bounds.right);
+  const top = Math.min(bounds.top, bounds.bottom);
+  const bottom = Math.max(bounds.top, bounds.bottom);
+  out.left = left;
+  out.right = right;
+  out.top = top;
+  out.bottom = bottom;
   out.orientation = bounds.orientation;
   return out;
 }
@@ -519,6 +502,13 @@ export class DamageNumberPool {
   private config: DamageNumbersConfig;
   private slots: DamageNumberSlot[];
   private roadBounds: RenderRoadBounds | null;
+  private readonly roadBoundsScratch: MutableRoadBounds = {
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    orientation: undefined,
+  };
   private prngState: number;
   private nextId = 1;
   private clockMs = 0;
@@ -646,7 +636,7 @@ export class DamageNumberPool {
     this.relocatedThisFrame = new Uint8Array(cap);
     this.relocBackoffFrames = new Uint8Array(cap);
     this.corridorBackoffFrames = new Uint8Array(cap);
-    this.roadBounds = normalizeRoadBounds(bounds);
+    this.roadBounds = fillNormalizedRoadBounds(bounds, this.roadBoundsScratch);
     this.prngState = (seed >>> 0) || 0x9e3779b9;
   }
 
@@ -655,7 +645,7 @@ export class DamageNumberPool {
   }
 
   setBounds(bounds: RenderRoadBounds | null): void {
-    this.roadBounds = normalizeRoadBounds(bounds);
+    this.roadBounds = fillNormalizedRoadBounds(bounds, this.roadBoundsScratch);
     if (this.roadBounds === null) {
       return;
     }

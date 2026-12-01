@@ -64,6 +64,30 @@ export class RenderInterpolationTracker {
   private prevTurretRecoil = 0;
   private hasSnapshot = false;
 
+  private readonly recyclePoint = (pt: TrackedVec2): void => {
+    if (this.pointPool.length < 512) {
+      this.pointPool.push(pt);
+    }
+  };
+
+  private readonly pruneUnusedAsher = (pt: TrackedVec2, id: number): void => {
+    if (pt.gen !== this.captureGen) {
+      this.prevAshers.delete(id);
+      if (this.pointPool.length < 512) {
+        this.pointPool.push(pt);
+      }
+    }
+  };
+
+  private readonly pruneUnusedProjectile = (pt: TrackedVec2, id: number): void => {
+    if (pt.gen !== this.captureGen) {
+      this.prevProjectiles.delete(id);
+      if (this.pointPool.length < 512) {
+        this.pointPool.push(pt);
+      }
+    }
+  };
+
   private acquirePoint(x: number, y: number, gen: number): TrackedVec2 {
     const recycled = this.pointPool.pop();
     if (recycled !== undefined) {
@@ -73,17 +97,6 @@ export class RenderInterpolationTracker {
       return recycled;
     }
     return { x, y, gen };
-  }
-
-  private releaseUnused(map: Map<number, TrackedVec2>, currentGen: number): void {
-    for (const [id, pt] of map) {
-      if (pt.gen !== currentGen) {
-        map.delete(id);
-        if (this.pointPool.length < 512) {
-          this.pointPool.push(pt);
-        }
-      }
-    }
   }
 
   /**
@@ -106,7 +119,7 @@ export class RenderInterpolationTracker {
       }
     }
     if (this.prevAshers.size > asherLen) {
-      this.releaseUnused(this.prevAshers, gen);
+      this.prevAshers.forEach(this.pruneUnusedAsher);
     }
 
     const projectiles = sim.projectiles;
@@ -123,7 +136,7 @@ export class RenderInterpolationTracker {
       }
     }
     if (this.prevProjectiles.size > projLen) {
-      this.releaseUnused(this.prevProjectiles, gen);
+      this.prevProjectiles.forEach(this.pruneUnusedProjectile);
     }
 
     this.prevTurretAngle = sim.turret.aimAngle;
@@ -140,18 +153,14 @@ export class RenderInterpolationTracker {
   }
 
   public clear(): void {
-    this.prevAshers.forEach((pt) => {
-      if (this.pointPool.length < 512) {
-        this.pointPool.push(pt);
-      }
-    });
-    this.prevProjectiles.forEach((pt) => {
-      if (this.pointPool.length < 512) {
-        this.pointPool.push(pt);
-      }
-    });
-    this.prevAshers.clear();
-    this.prevProjectiles.clear();
+    if (this.prevAshers.size > 0) {
+      this.prevAshers.forEach(this.recyclePoint);
+      this.prevAshers.clear();
+    }
+    if (this.prevProjectiles.size > 0) {
+      this.prevProjectiles.forEach(this.recyclePoint);
+      this.prevProjectiles.clear();
+    }
     this.prevTurretAngle = -Math.PI / 2;
     this.prevTurretRecoil = 0;
     this.hasSnapshot = false;
