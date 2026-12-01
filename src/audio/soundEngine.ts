@@ -1,4 +1,4 @@
-import type { BossAbilityKind, BossAbilityPhase, SimEvent } from '../sim/types.ts';
+import type { BossAbilityKind, BossAbilityPhase, DeployableKind, SimEvent } from '../sim/types.ts';
 import {
   DEFAULT_AUDIO_SETTINGS,
   MAX_AUDIO_VOICES,
@@ -123,6 +123,13 @@ export const VOLATILE_DETONATE_THROTTLE_MS = 130;
 export const ASHER_ENRAGE_THROTTLE_MS = 220;
 export const BARRIER_DEFLECT_THROTTLE_MS = 55;
 export const SHIELD_BLOCK_CLANG_THROTTLE_MS = 36;
+export const GUARDRAIL_BOUNCE_THROTTLE_MS = 42;
+export const OVERKILL_BLAST_THROTTLE_MS = 65;
+export const EMBER_DETONATE_THROTTLE_MS = 75;
+export const ARC_CHAIN_THROTTLE_MS = 48;
+export const SHIELD_DISCHARGE_THROTTLE_MS = 110;
+export const DEPLOYABLE_SPAWN_THROTTLE_MS = 140;
+export const DEPLOYABLE_FIRE_THROTTLE_MS = 70;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -226,6 +233,24 @@ function clamp01(value: number): number {
   }
   if (value >= 1) {
     return 1;
+  }
+  return value;
+}
+
+function clampFiniteRange(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+  if (value <= min) {
+    return min;
+  }
+  if (value >= max) {
+    return max;
   }
   return value;
 }
@@ -595,6 +620,27 @@ export class ProceduralSoundEngine {
           break;
         case 'throttle_change':
           this.playThrottleChange(event.tier, event.prevTier);
+          break;
+        case 'guardrail_bounce':
+          this.playGuardrailBounce(event.side);
+          break;
+        case 'overkill_blast':
+          this.playOverkillBlast(event.radiusPx);
+          break;
+        case 'ember_detonate':
+          this.playEmberDetonate(event.charges);
+          break;
+        case 'arc_chain':
+          this.playArcChain(event.viaPylon);
+          break;
+        case 'shield_discharge':
+          this.playShieldDischarge(event.shieldSpent);
+          break;
+        case 'deployable_spawn':
+          this.playDeployableSpawn(event.kind);
+          break;
+        case 'deployable_fire':
+          this.playDeployableFire(event.kind);
           break;
         case 'upgrade_offered':
         case 'run_end':
@@ -3993,6 +4039,553 @@ export class ProceduralSoundEngine {
             startHz: 1400 * pitch,
             endHz: 1050 * pitch,
             q: 4.5,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playGuardrailBounce(side?: 'left' | 'right'): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:guardrail_bounce',
+      GUARDRAIL_BOUNCE_THROTTLE_MS,
+      2,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const sideScale = side === 'left' ? 0.96 : side === 'right' ? 1.04 : 1.0;
+    const jitter = 0.985 + this.nextRandom() * 0.03;
+    const pitch = sideScale * jitter;
+
+    return this.renderVoice(
+      [
+        // Crisp highway-steel ricochet fundamental ping (1180Hz -> 1620Hz triangle, 75ms)
+        {
+          shape: 'triangle',
+          startHz: 1180 * pitch,
+          endHz: 1620 * pitch,
+          durationSec: 0.075,
+          attackSec: 0.001,
+          peakGain: 0.058,
+          filter: {
+            type: 'bandpass',
+            startHz: 1650 * pitch,
+            endHz: 2400 * pitch,
+            q: 3.6,
+          },
+        },
+        // Bright harmonic steel overtone shimmer (2360Hz -> 1840Hz sine, 62ms)
+        {
+          shape: 'sine',
+          startHz: 2360 * pitch,
+          endHz: 1840 * pitch,
+          durationSec: 0.062,
+          attackSec: 0.001,
+          peakGain: 0.034,
+        },
+      ],
+      [
+        // Short crisp metallic rail graze transient (white noise bandpass 3600Hz -> 2500Hz, Q = 3.8, 36ms)
+        {
+          color: 'white',
+          durationSec: 0.036,
+          attackSec: 0.001,
+          peakGain: 0.024,
+          filter: {
+            type: 'bandpass',
+            startHz: 3600 * pitch,
+            endHz: 2500 * pitch,
+            q: 3.8,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playOverkillBlast(radiusPx?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:overkill_blast',
+      OVERKILL_BLAST_THROTTLE_MS,
+      2,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedRadius = clampFiniteRange(radiusPx, 40, 180, 90);
+    const intensity = (clampedRadius - 40) / 140;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.72 + intensity * 0.42;
+    const durScale = 0.85 + intensity * 0.35;
+    const lowShift = 1.08 - intensity * 0.22;
+
+    return this.renderVoice(
+      [
+        // Directional concussive sub-punch (sine 195Hz -> 46Hz, smoothly deepened by radius)
+        {
+          shape: 'sine',
+          startHz: 195 * lowShift * pitch,
+          endHz: 46 * lowShift * pitch,
+          durationSec: 0.145 * durScale,
+          attackSec: 0.001,
+          peakGain: 0.165 * gainScale,
+        },
+        // Crisp directional shatter snap (sawtooth 860Hz -> 230Hz through bandpass)
+        {
+          shape: 'sawtooth',
+          startHz: 860 * pitch,
+          endHz: 230 * pitch,
+          durationSec: 0.068 * durScale,
+          attackSec: 0.001,
+          peakGain: 0.092 * gainScale,
+          filter: {
+            type: 'bandpass',
+            startHz: 1650 * pitch,
+            endHz: 520 * pitch,
+            q: 1.9,
+          },
+        },
+      ],
+      [
+        // Crisp pressure crack & directional shrapnel burst (white noise bandpass)
+        {
+          color: 'white',
+          durationSec: 0.125 * durScale,
+          attackSec: 0.001,
+          peakGain: 0.125 * gainScale,
+          filter: {
+            type: 'bandpass',
+            startHz: (2800 - intensity * 500) * pitch,
+            endHz: (640 - intensity * 140) * pitch,
+            q: 1.5,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playEmberDetonate(charges?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const clampedCharges = clampFiniteRange(charges, 1, 4, 1);
+    const slot = this.prepareVoiceSlot(
+      'card:ember_detonate',
+      EMBER_DETONATE_THROTTLE_MS,
+      clampedCharges >= 2 ? 3 : 2,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const chargeNorm = (clampedCharges - 1) / 3;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.68 + chargeNorm * 0.38;
+    const durScale = 0.82 + chargeNorm * 0.45;
+    const weightDrop = 1.0 - chargeNorm * 0.22;
+
+    return this.renderVoice(
+      [
+        // Immediate thermal primer ignition snap (triangle 1180..1340Hz -> 340Hz, 42ms)
+        {
+          shape: 'triangle',
+          startHz: (1180 + chargeNorm * 160) * pitch,
+          endHz: 340 * pitch,
+          startOffsetSec: 0,
+          durationSec: 0.042,
+          attackSec: 0.001,
+          peakGain: 0.115 * gainScale,
+        },
+        // Delayed (+14ms) deep thermite thump scaled by charge weight (sine)
+        {
+          shape: 'sine',
+          startHz: 132 * weightDrop * pitch,
+          endHz: 36 * weightDrop * pitch,
+          startOffsetSec: 0.014,
+          durationSec: 0.205 * durScale,
+          attackSec: 0.002,
+          peakGain: 0.195 * gainScale,
+        },
+      ],
+      [
+        // Delayed (+14ms) lowpass thermite combustion bloom (pink noise lowpass)
+        {
+          color: 'pink',
+          startOffsetSec: 0.014,
+          durationSec: 0.215 * durScale,
+          attackSec: 0.003,
+          peakGain: 0.145 * gainScale,
+          filter: {
+            type: 'lowpass',
+            startHz: (1450 - chargeNorm * 280) * pitch,
+            endHz: (240 - chargeNorm * 50) * pitch,
+            q: 1.3 + chargeNorm * 0.5,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playArcChain(viaPylon?: boolean): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:arc_chain',
+      ARC_CHAIN_THROTTLE_MS,
+      2,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const tones: ToneLayerSpec[] = [
+      // Sharp high-voltage electric arc snap-zap (sawtooth 2450Hz -> 860Hz, 68ms)
+      {
+        shape: 'sawtooth',
+        startHz: 2450 * pitch,
+        endHz: 860 * pitch,
+        durationSec: 0.068,
+        attackSec: 0.001,
+        peakGain: 0.105,
+        filter: {
+          type: 'bandpass',
+          startHz: 3200 * pitch,
+          endHz: 1450 * pitch,
+          q: 2.6,
+        },
+      },
+    ];
+    if (viaPylon === true) {
+      // Unmistakably distinct lower Tesla-transformer harmonic coil hum/ring (220Hz -> 330Hz, 135ms)
+      tones.push({
+        shape: 'triangle',
+        startHz: 220 * pitch,
+        endHz: 330 * pitch,
+        startOffsetSec: 0.004,
+        durationSec: 0.135,
+        attackSec: 0.004,
+        peakGain: 0.115,
+        filter: {
+          type: 'bandpass',
+          startHz: 440 * pitch,
+          endHz: 660 * pitch,
+          q: 3.4,
+        },
+      });
+    }
+
+    return this.renderVoice(
+      tones,
+      [
+        // Crisp high-voltage plasma arc crackle (white noise highpass 3800Hz -> 2200Hz, 55ms)
+        {
+          color: 'white',
+          durationSec: 0.055,
+          attackSec: 0.001,
+          peakGain: 0.095,
+          filter: {
+            type: 'highpass',
+            startHz: 3800 * pitch,
+            endHz: 2200 * pitch,
+            q: 1.8,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playShieldDischarge(shieldSpent?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:shield_discharge',
+      SHIELD_DISCHARGE_THROTTLE_MS,
+      3,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedSpent = clampFiniteRange(shieldSpent, 1, 30, 10);
+    const scaleNorm = (clampedSpent - 1) / 29;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.72 + scaleNorm * 0.44;
+    const durScale = 0.84 + scaleNorm * 0.38;
+
+    return this.renderVoice(
+      [
+        // Capacitive electromagnetic discharge surge (ascending sawtooth through sweeping bandpass)
+        {
+          shape: 'sawtooth',
+          startHz: (210 + scaleNorm * 50) * pitch,
+          endHz: (640 + scaleNorm * 220) * pitch,
+          durationSec: 0.165 * durScale,
+          attackSec: 0.005,
+          peakGain: 0.125 * gainScale,
+          filter: {
+            type: 'bandpass',
+            startHz: 480 * pitch,
+            endHz: (1950 + scaleNorm * 450) * pitch,
+            q: 2.2,
+          },
+        },
+        // Ascending harmonic chime shimmer (sine octave lift, +12ms)
+        {
+          shape: 'sine',
+          startHz: (720 + scaleNorm * 140) * pitch,
+          endHz: (1440 + scaleNorm * 320) * pitch,
+          startOffsetSec: 0.012,
+          durationSec: 0.175 * durScale,
+          attackSec: 0.003,
+          peakGain: 0.115 * gainScale,
+        },
+      ],
+      [
+        // Filtered capacitive release hiss (white noise bandpass 2400Hz -> 4200Hz)
+        {
+          color: 'white',
+          startOffsetSec: 0.006,
+          durationSec: 0.18 * durScale,
+          attackSec: 0.004,
+          peakGain: 0.095 * gainScale,
+          filter: {
+            type: 'bandpass',
+            startHz: 2400 * pitch,
+            endHz: 4200 * pitch,
+            q: 2.1,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playDeployableSpawn(kind?: DeployableKind): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:deployable_spawn',
+      DEPLOYABLE_SPAWN_THROTTLE_MS,
+      3,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    if (kind === 'arc_pylon') {
+      // High-voltage arc pylon deploy: rising coil hum + ascending harmonic shimmer + corona hiss
+      return this.renderVoice(
+        [
+          {
+            shape: 'sawtooth',
+            startHz: 140 * pitch,
+            endHz: 420 * pitch,
+            durationSec: 0.24,
+            attackSec: 0.014,
+            peakGain: 0.13,
+            filter: {
+              type: 'bandpass',
+              startHz: 320 * pitch,
+              endHz: 1180 * pitch,
+              q: 2.8,
+            },
+          },
+          {
+            shape: 'sine',
+            startHz: 840 * pitch,
+            endHz: 1680 * pitch,
+            startOffsetSec: 0.03,
+            durationSec: 0.2,
+            attackSec: 0.008,
+            peakGain: 0.105,
+          },
+        ],
+        [
+          {
+            color: 'white',
+            startOffsetSec: 0.015,
+            durationSec: 0.21,
+            attackSec: 0.01,
+            peakGain: 0.085,
+            filter: {
+              type: 'highpass',
+              startHz: 3400 * pitch,
+              endHz: 5200 * pitch,
+              q: 2.0,
+            },
+          },
+        ],
+        slot,
+      );
+    }
+
+    // Shoulder autocannon / default mechanical deploy: steel clamp-lock thud + crisp dual-latch click
+    return this.renderVoice(
+      [
+        {
+          shape: 'triangle',
+          startHz: 215 * pitch,
+          endHz: 78 * pitch,
+          startOffsetSec: 0,
+          durationSec: 0.115,
+          attackSec: 0.002,
+          peakGain: 0.15,
+          filter: {
+            type: 'lowpass',
+            startHz: 760 * pitch,
+            endHz: 280 * pitch,
+            q: 1.6,
+          },
+        },
+        {
+          shape: 'square',
+          startHz: 1120 * pitch,
+          endHz: 680 * pitch,
+          startOffsetSec: 0.024,
+          durationSec: 0.032,
+          attackSec: 0.001,
+          peakGain: 0.075,
+          filter: {
+            type: 'bandpass',
+            startHz: 1650 * pitch,
+            q: 3.0,
+          },
+        },
+        {
+          shape: 'square',
+          startHz: 1480 * pitch,
+          endHz: 940 * pitch,
+          startOffsetSec: 0.062,
+          durationSec: 0.038,
+          attackSec: 0.001,
+          peakGain: 0.08,
+          filter: {
+            type: 'bandpass',
+            startHz: 2150 * pitch,
+            q: 3.2,
+          },
+        },
+      ],
+      [
+        {
+          color: 'white',
+          startOffsetSec: 0.024,
+          durationSec: 0.045,
+          attackSec: 0.001,
+          peakGain: 0.065,
+          filter: {
+            type: 'bandpass',
+            startHz: 2400 * pitch,
+            endHz: 1350 * pitch,
+            q: 2.8,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playDeployableFire(kind?: DeployableKind): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:deployable_fire',
+      DEPLOYABLE_FIRE_THROTTLE_MS,
+      1,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    if (kind === 'arc_pylon') {
+      // Quiet compact brighter mini-spark tick (priority 1, <= 0.09 peak, <= 0.055s)
+      return this.renderVoice(
+        [
+          {
+            shape: 'sine',
+            startHz: 1750 * pitch,
+            endHz: 920 * pitch,
+            durationSec: 0.042,
+            attackSec: 0.001,
+            peakGain: 0.046,
+          },
+        ],
+        [
+          {
+            color: 'white',
+            durationSec: 0.032,
+            attackSec: 0.001,
+            peakGain: 0.038,
+            filter: {
+              type: 'highpass',
+              startHz: 3400 * pitch,
+              q: 1.6,
+            },
+          },
+        ],
+        slot,
+      );
+    }
+
+    // Quiet compact pneumatic/mechanical flank sentry pop (priority 1, <= 0.09 peak, <= 0.055s)
+    return this.renderVoice(
+      [
+        {
+          shape: 'triangle',
+          startHz: 460 * pitch,
+          endHz: 185 * pitch,
+          durationSec: 0.048,
+          attackSec: 0.001,
+          peakGain: 0.052,
+        },
+      ],
+      [
+        {
+          color: 'white',
+          durationSec: 0.034,
+          attackSec: 0.001,
+          peakGain: 0.034,
+          filter: {
+            type: 'bandpass',
+            startHz: 2200 * pitch,
+            endHz: 1150 * pitch,
+            q: 2.2,
           },
         },
       ],
