@@ -978,10 +978,54 @@ export type ExternalMetaSaveInspection =
 
 /**
  * Reads the exact raw primary save string from `META_SAVE_KEY` without throwing.
- * Used by `MetaProgressionStore` for the O(1) fast-path external change check.
  */
 export function readMetaSavePrimaryRaw(storage: StorageLike | null): StorageReadResult {
   return tryGetItem(storage, META_SAVE_KEY);
+}
+
+/**
+ * Reads the exact raw backup save string from `META_SAVE_BACKUP_KEY` without throwing.
+ */
+export function readMetaSaveBackupRaw(storage: StorageLike | null): StorageReadResult {
+  return tryGetItem(storage, META_SAVE_BACKUP_KEY);
+}
+
+export interface MetaSaveRawPairReadResult {
+  readonly ok: boolean;
+  readonly primaryRaw: string | null;
+  readonly backupRaw: string | null;
+  readonly error?: string;
+}
+
+/**
+ * Reads the exact raw primary (`META_SAVE_KEY`) and backup (`META_SAVE_BACKUP_KEY`)
+ * save strings without throwing or JSON parsing. Used by `MetaProgressionStore` for
+ * the O(1) zero-parse cross-tab change check across both keys.
+ */
+export function readMetaSaveRawPair(storage: StorageLike | null): MetaSaveRawPairReadResult {
+  const primaryRead = tryGetItem(storage, META_SAVE_KEY);
+  if (!primaryRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: null,
+      backupRaw: null,
+      error: primaryRead.error ?? 'storage_read_failed',
+    };
+  }
+  const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
+  if (!backupRead.ok) {
+    return {
+      ok: false,
+      primaryRaw: primaryRead.value,
+      backupRaw: null,
+      error: backupRead.error ?? 'storage_read_failed',
+    };
+  }
+  return {
+    ok: true,
+    primaryRaw: primaryRead.value,
+    backupRaw: backupRead.value,
+  };
 }
 
 /**
@@ -992,6 +1036,7 @@ export function readMetaSavePrimaryRaw(storage: StorageLike | null): StorageRead
 export function inspectExternalMetaSave(
   storage: StorageLike | null,
   preReadPrimary?: string | null,
+  preReadBackup?: string | null,
 ): ExternalMetaSaveInspection {
   if (storage === null) {
     return { status: 'empty' };
@@ -1010,14 +1055,19 @@ export function inspectExternalMetaSave(
     rawPrimary = preReadPrimary;
   }
 
-  const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
-  if (!backupRead.ok) {
-    return {
-      status: 'storage_error',
-      error: backupRead.error ?? 'storage_read_failed',
-    };
+  let rawBackup: string | null;
+  if (preReadBackup === undefined) {
+    const backupRead = tryGetItem(storage, META_SAVE_BACKUP_KEY);
+    if (!backupRead.ok) {
+      return {
+        status: 'storage_error',
+        error: backupRead.error ?? 'storage_read_failed',
+      };
+    }
+    rawBackup = backupRead.value;
+  } else {
+    rawBackup = preReadBackup;
   }
-  const rawBackup = backupRead.value;
 
   if (rawPrimary === null && rawBackup === null) {
     return { status: 'empty' };
@@ -1113,6 +1163,7 @@ export function inspectExternalMetaSave(
 export interface MetaSaveWithRawResult {
   readonly result: MetaSaveResult;
   readonly encoded: string;
+  readonly backupRaw: string | null;
 }
 
 export function saveMetaSaveWithRaw(
@@ -1123,6 +1174,7 @@ export function saveMetaSaveWithRaw(
     return {
       result: { ok: false, error: 'no_storage', primarySaved: false, backupSaved: false },
       encoded: '',
+      backupRaw: null,
     };
   }
   const encoded = JSON.stringify(createMetaSaveEnvelope(data));
@@ -1138,6 +1190,7 @@ export function saveMetaSaveWithRaw(
         backupSaved: false,
       },
       encoded,
+      backupRaw: backupRead.ok ? backupRead.value : null,
     };
   }
   const rawPrimary = primaryRead.value;
@@ -1165,6 +1218,7 @@ export function saveMetaSaveWithRaw(
           backupSaved: false,
         },
         encoded,
+        backupRaw: rawBackup,
       };
     }
   }
@@ -1179,6 +1233,7 @@ export function saveMetaSaveWithRaw(
         backupSaved: false,
       },
       encoded,
+      backupRaw: rawBackup,
     };
   }
   const backupWrite = trySetItem(storage, META_SAVE_BACKUP_KEY, encoded, 'backup_write_failed');
@@ -1191,11 +1246,13 @@ export function saveMetaSaveWithRaw(
         backupSaved: false,
       },
       encoded,
+      backupRaw: rawBackup,
     };
   }
   return {
     result: { ok: true, primarySaved: true, backupSaved: true },
     encoded,
+    backupRaw: encoded,
   };
 }
 
@@ -1215,6 +1272,7 @@ export function saveMetaSave(
 export interface MetaLoadWithRawResult {
   readonly loadResult: MetaLoadResult;
   readonly primaryRaw: string | null;
+  readonly backupRaw: string | null;
 }
 
 export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRawResult {
@@ -1230,6 +1288,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
         readError: primaryRead.error ?? backupRead.error ?? 'storage_read_failed',
       },
       primaryRaw: null,
+      backupRaw: null,
     };
   }
 
@@ -1246,7 +1305,11 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
 
   const persistLoadedSave = (
     data: MetaSaveData,
-  ): { readonly persistResult: MetaSaveResult; readonly primaryRaw: string | null } => {
+  ): {
+    readonly persistResult: MetaSaveResult;
+    readonly primaryRaw: string | null;
+    readonly backupRaw: string | null;
+  } => {
     if (partialReadError !== undefined) {
       return {
         persistResult: {
@@ -1256,12 +1319,14 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
           backupSaved: false,
         },
         primaryRaw: rawPrimary,
+        backupRaw: rawBackup,
       };
     }
     const { result, encoded } = saveMetaSaveWithRaw(storage, data);
     return {
       persistResult: result,
       primaryRaw: result.ok || result.primarySaved === true ? encoded : rawPrimary,
+      backupRaw: result.ok || result.backupSaved === true ? encoded : rawBackup,
     };
   };
 
@@ -1279,6 +1344,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
               status: 'fresh',
             },
       primaryRaw: null,
+      backupRaw: null,
     };
   }
 
@@ -1297,7 +1363,11 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
           primaryPayloadVersion < META_SAVE_SCHEMA_VERSION);
       if (needsMigration) {
         const sourceVersion = Math.min(primaryEnv.version, primaryPayloadVersion);
-        const { persistResult, primaryRaw: nextPrimaryRaw } = persistLoadedSave(migrated.data);
+        const {
+          persistResult,
+          primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
+        } = persistLoadedSave(migrated.data);
         return {
           loadResult:
             partialReadError !== undefined
@@ -1315,9 +1385,11 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
                   persistResult,
                 },
           primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
         };
       }
       let healPersistResult: MetaSaveResult | undefined;
+      let nextBackupRaw: string | null = rawBackup;
       if (partialReadError === undefined && rawPrimary !== null && rawBackup !== rawPrimary) {
         const backupFuture = inspectFutureSaveRaw(rawBackup);
         const backupIsValidEnvelope = isValidChecksummedEnvelopeRaw(rawBackup);
@@ -1335,7 +1407,9 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
               rawPrimary,
               'backup_write_failed',
             );
-            if (!healRes.ok) {
+            if (healRes.ok) {
+              nextBackupRaw = rawPrimary;
+            } else {
               healPersistResult = {
                 ok: false,
                 error: healRes.error,
@@ -1379,7 +1453,9 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
               rawPrimary,
               'backup_write_failed',
             );
-            if (!healRes.ok) {
+            if (healRes.ok) {
+              nextBackupRaw = rawPrimary;
+            } else {
               healPersistResult = {
                 ok: false,
                 error: healRes.error,
@@ -1399,6 +1475,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
           ...(healPersistResult !== undefined ? { persistResult: healPersistResult } : {}),
         },
         primaryRaw: rawPrimary,
+        backupRaw: nextBackupRaw,
       };
     }
 
@@ -1414,6 +1491,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
       if (migrated.salvagedAnyField && (backupEnv === null || !backupEnv.valid)) {
         if (detectedVersion > META_SAVE_SCHEMA_VERSION) {
           let healPersistResult: MetaSaveResult | undefined;
+          let nextBackupRaw: string | null = rawBackup;
           if (
             partialReadError === undefined &&
             rawPrimary !== null &&
@@ -1430,7 +1508,9 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
               rawPrimary,
               'backup_write_failed',
             );
-            if (!healRes.ok) {
+            if (healRes.ok) {
+              nextBackupRaw = rawPrimary;
+            } else {
               healPersistResult = {
                 ok: false,
                 error: healRes.error,
@@ -1448,9 +1528,14 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
               ...(healPersistResult !== undefined ? { persistResult: healPersistResult } : {}),
             },
             primaryRaw: rawPrimary,
+            backupRaw: nextBackupRaw,
           };
         }
-        const { persistResult, primaryRaw: nextPrimaryRaw } = persistLoadedSave(migrated.data);
+        const {
+          persistResult,
+          primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
+        } = persistLoadedSave(migrated.data);
         return {
           loadResult:
             partialReadError !== undefined
@@ -1468,6 +1553,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
                   persistResult,
                 },
           primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
         };
       }
     }
@@ -1484,6 +1570,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
           : backupEnv.version;
       let persistResult: MetaSaveResult;
       let nextPrimaryRaw: string | null = rawPrimary;
+      let nextBackupRaw: string | null = rawBackup;
       if (backupEnv.version > META_SAVE_SCHEMA_VERSION) {
         // Preserve future schema fields verbatim without downgrading .bak to v2
         if (partialReadError !== undefined) {
@@ -1523,6 +1610,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
         const persisted = persistLoadedSave(restored.data);
         persistResult = persisted.persistResult;
         nextPrimaryRaw = persisted.primaryRaw;
+        nextBackupRaw = persisted.backupRaw;
       }
       return {
         loadResult:
@@ -1541,6 +1629,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
                 persistResult,
               },
         primaryRaw: nextPrimaryRaw,
+        backupRaw: nextBackupRaw,
       };
     }
     if (
@@ -1552,6 +1641,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
       if (restored.salvagedAnyField) {
         let persistResult: MetaSaveResult;
         let nextPrimaryRaw: string | null = rawPrimary;
+        let nextBackupRaw: string | null = rawBackup;
         if (restored.sourceVersion > META_SAVE_SCHEMA_VERSION) {
           if (partialReadError !== undefined) {
             persistResult = {
@@ -1590,6 +1680,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
           const persisted = persistLoadedSave(restored.data);
           persistResult = persisted.persistResult;
           nextPrimaryRaw = persisted.primaryRaw;
+          nextBackupRaw = persisted.backupRaw;
         }
         return {
           loadResult:
@@ -1608,6 +1699,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
                   persistResult,
                 },
           primaryRaw: nextPrimaryRaw,
+          backupRaw: nextBackupRaw,
         };
       }
     }
@@ -1637,7 +1729,11 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
     }
   }
 
-  const { persistResult, primaryRaw: nextPrimaryRaw } = persistLoadedSave(repaired);
+  const {
+    persistResult,
+    primaryRaw: nextPrimaryRaw,
+    backupRaw: nextBackupRaw,
+  } = persistLoadedSave(repaired);
   return {
     loadResult:
       partialReadError !== undefined
@@ -1655,6 +1751,7 @@ export function loadMetaSaveWithRaw(storage: StorageLike | null): MetaLoadWithRa
             persistResult,
           },
     primaryRaw: nextPrimaryRaw,
+    backupRaw: nextBackupRaw,
   };
 }
 

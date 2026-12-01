@@ -348,6 +348,7 @@ const SETTLEMENT_HINT_Y = 688;
 const ARMORY_SETTLEMENT_INPUT_LOCK_MS = 240;
 const ARMORY_POINTER_INPUT_LOCK_MS = 180;
 const ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE = '再点一次确认结束本局并重开（当前进度不结算）';
+const ARMORY_DEV_CARDS_READONLY_NOTICE = '测试卡池模式不可消耗灰烬或改写存档';
 const ARMORY_SAVE_FAIL_SUFFIX = ' · ⚠ 未能写入存档';
 const ARMORY_NOTICE_SINGLE_LINE_MAX_PX = 450;
 const ARMORY_PANEL = { x: 18, y: 78, w: 504, h: 804 } as const;
@@ -2177,6 +2178,7 @@ export class AshtideScene extends Phaser.Scene {
   private devStartTide: number | null = null;
   private devTurretOverride: TurretId | null = null;
   private devCardsMode: DevCardsMode | null = null;
+  private devCardsSelectedTurretId: TurretId | null = null;
 
   private accumulatorMs = 0;
   private currentRenderAlpha = 1;
@@ -3195,6 +3197,13 @@ export class AshtideScene extends Phaser.Scene {
     return this.stressTargetCount > 0 || this.isDevJumpMode() || this.devCardsMode !== null;
   }
 
+  private getSelectedArmoryTurretId(): TurretId {
+    if (this.devCardsMode !== null && this.devCardsSelectedTurretId !== null) {
+      return this.devCardsSelectedTurretId;
+    }
+    return this.getMetaStore().getState().selectedTurretId;
+  }
+
   public getMetaStore(): MetaProgressionStore {
     if (this.metaStore === null) {
       this.metaStore = new MetaProgressionStore();
@@ -3242,6 +3251,7 @@ export class AshtideScene extends Phaser.Scene {
       settlement: isMetaDisabled ? null : this.lastRunSettlement,
       milestones,
       fallbackAshBalance: metaState !== null ? metaState.ash : 0,
+      liveAshBalance: metaState !== null ? metaState.ash : undefined,
       elapsedMs: this.settlementRollMs,
       durationMs: SETTLEMENT_ROLL_DURATION_MS,
       isTouchMode: this.touchTracker.isTouchModeActive(),
@@ -3274,12 +3284,14 @@ export class AshtideScene extends Phaser.Scene {
     const store = this.getMetaStore();
     this.unsubscribeMetaStore?.();
     this.metaStoreRevision = 0;
+    this.devCardsSelectedTurretId = null;
     this.cachedLoadoutSignature = '';
     this.cachedLoadoutSignatureRevision = -1;
     this.cachedMetaSaveFailed = false;
     this.cachedMetaSaveFailedRevision = -1;
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
+      this.devCardsSelectedTurretId = null;
       if (!this.isMetaPersistenceDisabled() && this.onboardingFlow) {
         if (this.onboardingFlow.syncExternalProgress(nextState.onboarding)) {
           if (
@@ -5121,7 +5133,7 @@ export class AshtideScene extends Phaser.Scene {
           return {
             ash: st.ash,
             totalAshEarned: st.totalAshEarned,
-            selectedTurretId: st.selectedTurretId,
+            selectedTurretId: this.getSelectedArmoryTurretId(),
             unlockedTurretCount: st.unlockedTurretIds.length,
             unlockedCardCount: st.unlockedCardIds.length,
             loadStatus: store.getLoadStatus(),
@@ -6969,10 +6981,13 @@ export class AshtideScene extends Phaser.Scene {
               ),
             ]
           : null;
+      const effectiveTurretOverride =
+        this.devTurretOverride ??
+        (this.devCardsMode !== null ? this.devCardsSelectedTurretId : null);
       const simOptions: CreateSimOptions = {
         ...metaOptions,
-        ...(this.devTurretOverride !== null
-          ? turretDefToCreateSimOptions(TURRET_BY_ID[this.devTurretOverride], {
+        ...(effectiveTurretOverride !== null
+          ? turretDefToCreateSimOptions(TURRET_BY_ID[effectiveTurretOverride], {
               damageBonusRatio: metaOptions.damageBonusRatio,
               coolRateBonusRatio: metaOptions.coolRateBonusRatio,
               maxHpBonus: metaOptions.maxHpBonus,
@@ -15467,7 +15482,7 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
 
-        // Top angular prism altar crest
+        // Top angular prism altar crest (highway-clipped)
         const crestTopY = cy - r * (wardenForm === 3 ? 1.32 : 1.24);
         CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.44;
         CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.88;
@@ -15476,10 +15491,10 @@ export class AshtideScene extends Phaser.Scene {
         CARAPACE_VERTS_SCRATCH[4] = cx + r * 0.44;
         CARAPACE_VERTS_SCRATCH[5] = cy - r * 0.88;
         g.fillStyle(wingFill, 1);
-        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 3);
-        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 3, 1.8, wingRim, 0.92);
+        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 3, WORLD_HIGHWAY_CLIP_BOUNDS);
+        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 3, 1.8, wingRim, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-        // Inner hex-altar sanctum cavity
+        // Inner hex-altar sanctum cavity (highway-clipped)
         const cavityFill =
           wardenForm === 1 ? 0x151126 : wardenForm === 2 ? 0x260f24 : 0x380b19;
         CARAPACE_VERTS_SCRATCH[0] = cx;
@@ -15495,15 +15510,15 @@ export class AshtideScene extends Phaser.Scene {
         CARAPACE_VERTS_SCRATCH[10] = cx - r * 0.56;
         CARAPACE_VERTS_SCRATCH[11] = cy - r * 0.22;
         g.fillStyle(cavityFill, 1);
-        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 6);
-        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 6, 1.4, wingRim, 0.72);
+        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
+        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 6, 1.4, wingRim, 0.72, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-        // Form-specific Veilcaster prism core & 3 forward barrage emitters
+        // Form-specific Veilcaster prism core & 3 forward barrage emitters (highway-clipped)
         if (wardenForm === 1) {
           // Form 1 (灰幕织盾): radiant cyan hex-weave core + active hex-aegis halo
           const cyanCore = flashVisible ? 0x7dd3fc : 0x5ea3cc;
           g.fillStyle(0x38bdf8, 0.55 + 0.25 * corePulse);
-          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.3, 6);
+          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.3, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(cyanCore, 0.95);
           fillQuadFast(
             g,
@@ -15515,42 +15530,65 @@ export class AshtideScene extends Phaser.Scene {
             cy + r * 0.18,
             cx - r * 0.2,
             cy - r * 0.04,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
           );
         } else if (wardenForm === 2) {
           // Form 2 (交叉火力): glowing amber prism core + 3 forward barrage emitter muzzles
           const emitterColor = flashVisible ? 0xfbbf24 : 0xd99226;
           g.fillStyle(emitterColor, 0.64 + 0.28 * corePulse);
-          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.34, 6);
+          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.34, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(flashVisible ? 0xfef08a : 0xd99226, 0.95);
-          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.18, 6);
+          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.18, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
           // 3 forward barrage emitter barrels & glowing tips
           for (let m = -1; m <= 1; m += 1) {
             const mx = cx + m * r * 0.58;
             const my = cy + (m === 0 ? r * 0.72 : r * 0.55);
             g.fillStyle(0x1e1326, 1);
-            g.fillRect(mx - 4.5, my - 8, 9, 12);
+            fillClippedRectFast(g, mx - 4.5, my - 8, 9, 12, WORLD_HIGHWAY_CLIP_BOUNDS);
             g.fillStyle(emitterColor, 0.96);
-            fillQuadFast(g, mx, my - 4, mx + 5, my + 2, mx, my + 7, mx - 5, my + 2);
+            fillQuadFast(
+              g,
+              mx,
+              my - 4,
+              mx + 5,
+              my + 2,
+              mx,
+              my + 7,
+              mx - 5,
+              my + 2,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
           }
         } else {
           // Form 3 (孤幕崩压): fractured crimson-magenta hull + blazing 3-emitter red-gold core (< 2.0 Hz pulse when flash on, steady 0xd99226 when off)
           const outerCore = flashVisible ? 0xfb7185 : 0xd96b6b;
           const innerCore = flashVisible ? 0xfde047 : 0xd99226;
           g.fillStyle(outerCore, 0.76 + 0.2 * corePulse);
-          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.38, 6);
+          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.38, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(innerCore, 0.95);
-          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.22, 6);
+          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.22, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
           // Fracture energy veins radiating to 3 blazing barrage emitters
           for (let m = -1; m <= 1; m += 1) {
             const mx = cx + m * r * 0.58;
             const my = cy + (m === 0 ? r * 0.72 : r * 0.55);
-            fillThickLineFast(g, cx, cy, mx, my, 2.0, outerCore, 0.86);
+            fillThickLineFast(g, cx, cy, mx, my, 2.0, outerCore, 0.86, WORLD_HIGHWAY_CLIP_BOUNDS);
             g.fillStyle(innerCore, 0.96);
-            fillQuadFast(g, mx, my - 4.5, mx + 5.5, my + 2, mx, my + 8, mx - 5.5, my + 2);
+            fillQuadFast(
+              g,
+              mx,
+              my - 4.5,
+              mx + 5.5,
+              my + 2,
+              mx,
+              my + 8,
+              mx - 5.5,
+              my + 2,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
           }
         }
 
-        // Slanted luminous ocular visors
+        // Slanted luminous ocular visors (highway-clipped)
         const visorColor =
           wardenForm === 1
             ? flashVisible
@@ -15559,8 +15597,8 @@ export class AshtideScene extends Phaser.Scene {
             : flashVisible
               ? 0xfef08a
               : 0xd99226;
-        fillThickLineFast(g, cx - r * 0.42, cy + r * 0.28, cx - r * 0.16, cy + r * 0.38, 3.0, visorColor, 0.98);
-        fillThickLineFast(g, cx + r * 0.42, cy + r * 0.28, cx + r * 0.16, cy + r * 0.38, 3.0, visorColor, 0.98);
+        fillThickLineFast(g, cx - r * 0.42, cy + r * 0.28, cx - r * 0.16, cy + r * 0.38, 3.0, visorColor, 0.98, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillThickLineFast(g, cx + r * 0.42, cy + r * 0.28, cx + r * 0.16, cy + r * 0.38, 3.0, visorColor, 0.98, WORLD_HIGHWAY_CLIP_BOUNDS);
 
         // Pulsing cyan hex-aegis halo whenever shield tether links are active (consistent guard across all 3 passes; WCAG >= 3.0:1 & monotonic)
         if (this.isShieldTetherVisuallyActive(asher)) {
@@ -15602,13 +15640,13 @@ export class AshtideScene extends Phaser.Scene {
                 ? 0xfef08a
                 : 0xdcc85e;
 
-        // Rear twin hydraulic booster vents flanking the dorsal hull
+        // Rear twin hydraulic booster vents flanking the dorsal hull (highway-clipped)
         for (let side = -1; side <= 1; side += 2) {
           const vx = cx + side * r * 0.46;
           g.fillStyle(plateFill, 1);
-          g.fillRect(vx - r * 0.16, cy - r * 1.06, r * 0.32, r * 0.28);
+          fillClippedRectFast(g, vx - r * 0.16, cy - r * 1.06, r * 0.32, r * 0.28, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(fangOuterColor, 0.74 + 0.22 * corePulse);
-          g.fillRect(vx - r * 0.1, cy - r * 1.02, r * 0.2, r * 0.14);
+          fillClippedRectFast(g, vx - r * 0.1, cy - r * 1.02, r * 0.2, r * 0.14, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
 
         // Heavy sloped battering shoulder plates (left & right)
@@ -15690,7 +15728,7 @@ export class AshtideScene extends Phaser.Scene {
           fillThickLineFast(g, bx1, by1, tx, ty, 2.0, rimColor, 0.94, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
 
-        // Wedge siege-ram armored prow plate
+        // Wedge siege-ram armored prow plate (highway-clipped)
         CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.48;
         CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.56;
         CARAPACE_VERTS_SCRATCH[2] = cx + r * 0.48;
@@ -15702,16 +15740,16 @@ export class AshtideScene extends Phaser.Scene {
         CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.56;
         CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.24;
         g.fillStyle(plateFill, 1);
-        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
-        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 5, 1.6, rimColor, 0.85);
+        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
+        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 5, 1.6, rimColor, 0.85, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-        // Form-specific chest cavity & molten siege furnace core
+        // Form-specific chest cavity & molten siege furnace core (highway-clipped)
         if (wardenForm === 1) {
           // Form 1 (锋牙突进): armored wedge prow ribs + narrow glowing molten throat slit
-          fillThickLineFast(g, cx - r * 0.36, cy - r * 0.2, cx, cy + r * 0.14, 2.4, rimColor, 0.92);
-          fillThickLineFast(g, cx + r * 0.36, cy - r * 0.2, cx, cy + r * 0.14, 2.4, rimColor, 0.92);
-          fillThickLineFast(g, cx - r * 0.28, cy + r * 0.22, cx, cy + r * 0.52, 2.2, rimColor, 0.9);
-          fillThickLineFast(g, cx + r * 0.28, cy + r * 0.22, cx, cy + r * 0.52, 2.2, rimColor, 0.9);
+          fillThickLineFast(g, cx - r * 0.36, cy - r * 0.2, cx, cy + r * 0.14, 2.4, rimColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx + r * 0.36, cy - r * 0.2, cx, cy + r * 0.14, 2.4, rimColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx - r * 0.28, cy + r * 0.22, cx, cy + r * 0.52, 2.2, rimColor, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx + r * 0.28, cy + r * 0.22, cx, cy + r * 0.52, 2.2, rimColor, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(fangInnerColor, 0.88);
           fillQuadFast(
             g,
@@ -15723,6 +15761,7 @@ export class AshtideScene extends Phaser.Scene {
             cy + r * 0.18,
             cx - r * 0.14,
             cy - r * 0.06,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
           );
         } else if (wardenForm === 2) {
           // Form 2 (炽喉裂锋): split chest cavity exposing bright pulsing molten-orange core
@@ -15738,24 +15777,25 @@ export class AshtideScene extends Phaser.Scene {
             cy + r * 0.58,
             cx - r * 0.42,
             cy - r * 0.02,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
           );
           g.fillStyle(moltenOuter, 0.72 + 0.24 * corePulse);
-          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.34, 8);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.34, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(fangInnerColor, 0.96);
-          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.2, 8);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.2, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           // Cracked lateral furnace vents
-          fillThickLineFast(g, cx - r * 0.54, cy - r * 0.32, cx - r * 0.24, cy, 2.2, moltenOuter, 0.9);
-          fillThickLineFast(g, cx + r * 0.54, cy - r * 0.32, cx + r * 0.24, cy, 2.2, moltenOuter, 0.9);
+          fillThickLineFast(g, cx - r * 0.54, cy - r * 0.32, cx - r * 0.24, cy, 2.2, moltenOuter, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx + r * 0.54, cy - r * 0.32, cx + r * 0.24, cy, 2.2, moltenOuter, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
         } else {
           // Form 3 (终段碾壁): incandescent gold-crimson battering fury + blazing molten furnace rim
           const crimsonOuter = flashVisible ? 0xef4444 : 0xdc4444;
           const goldRim = flashVisible ? 0xfde047 : 0xdcb93a;
           g.fillStyle(crimsonOuter, 0.82 + 0.16 * corePulse);
-          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.4, 8);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(goldRim, 0.92);
-          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.27, 8);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.27, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(fangInnerColor, 0.98);
-          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.15, 8);
+          fillPolyDisk(g, cx, cy + r * 0.02, r * 0.15, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           // Incandescent molten furnace rim around siege hull (highway-clipped)
           drawPrecomputedRingFast(
             g,
@@ -15770,10 +15810,10 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
 
-        // Fierce downward-angled visor slits
+        // Fierce downward-angled visor slits (highway-clipped)
         const eyeVisorColor = flashVisible ? 0xfef08a : 0xdcb93a;
-        fillThickLineFast(g, cx - r * 0.38, cy + r * 0.44, cx - r * 0.12, cy + r * 0.56, 3.0, eyeVisorColor, 0.96);
-        fillThickLineFast(g, cx + r * 0.38, cy + r * 0.44, cx + r * 0.12, cy + r * 0.56, 3.0, eyeVisorColor, 0.96);
+        fillThickLineFast(g, cx - r * 0.38, cy + r * 0.44, cx - r * 0.12, cy + r * 0.56, 3.0, eyeVisorColor, 0.96, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillThickLineFast(g, cx + r * 0.38, cy + r * 0.44, cx + r * 0.12, cy + r * 0.56, 3.0, eyeVisorColor, 0.96, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else if (isAshencrown) {
         // Ashencrown #4 (终烬执潮者 · 三律灰冠): three-petal imperial crown + rotating 3-law astral rings (100% WebGL zero-strokePath, Flash-OFF monotonic)
         const plateFill =
@@ -15938,16 +15978,16 @@ export class AshtideScene extends Phaser.Scene {
           CARAPACE_VERTS_SCRATCH[7] = py3;
           strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 4, 1.8, crownGold, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-          // Flanking emitter node along lower crown rim
+          // Flanking emitter node along lower crown rim (highway-clipped)
           const ex = cx + side * r * 0.58;
           const ey = cy + r * 0.62;
           g.fillStyle(plateFill, 1);
-          fillPolyDisk(g, ex, ey, r * 0.14, 6);
+          fillPolyDisk(g, ex, ey, r * 0.14, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(primaryLawColor, flashVisible ? 0.8 + 0.16 * asherFlashIntensity : 0.76);
-          fillPolyDisk(g, ex, ey, r * 0.08, 6);
+          fillPolyDisk(g, ex, ey, r * 0.08, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
 
-        // 4. Sovereign core sigil plate & 3-Law solar core (large glow strictly <= 0.62 WCAG ceiling)
+        // 4. Sovereign core sigil plate & 3-Law solar core (large glow strictly <= 0.62 WCAG ceiling, highway-clipped)
         CARAPACE_VERTS_SCRATCH[0] = cx;
         CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.6;
         CARAPACE_VERTS_SCRATCH[2] = cx + r * 0.52;
@@ -15961,25 +16001,25 @@ export class AshtideScene extends Phaser.Scene {
         CARAPACE_VERTS_SCRATCH[10] = cx - r * 0.52;
         CARAPACE_VERTS_SCRATCH[11] = cy - r * 0.08;
         g.fillStyle(plateFill, 1);
-        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 6);
-        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 6, 1.8, rimColor, 0.9);
+        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
+        strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 6, 1.8, rimColor, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
 
         const coreGlowAlpha = flashVisible
           ? clamp(0.46 + 0.14 * asherFlashIntensity + 0.02 * corePulse, 0.46, 0.62)
           : 0.44;
         g.fillStyle(primaryLawColor, coreGlowAlpha);
-        fillPolyDisk(g, cx, cy + r * 0.02, r * (wardenForm === 3 ? 0.4 : 0.34), 8);
+        fillPolyDisk(g, cx, cy + r * 0.02, r * (wardenForm === 3 ? 0.4 : 0.34), 8, WORLD_HIGHWAY_CLIP_BOUNDS);
         g.fillStyle(crownGold, flashVisible ? 0.76 + 0.16 * asherFlashIntensity : 0.72);
-        fillPolyDisk(g, cx, cy + r * 0.02, r * 0.24, 8);
+        fillPolyDisk(g, cx, cy + r * 0.02, r * 0.24, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
         g.fillStyle(coreLightColor, flashVisible ? 0.88 + 0.1 * asherFlashIntensity : 0.84);
-        fillPolyDisk(g, cx, cy + r * 0.02, r * 0.14, 8);
+        fillPolyDisk(g, cx, cy + r * 0.02, r * 0.14, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-        // 5. Sovereign eye visor slits (Flash-OFF monotonic)
+        // 5. Sovereign eye visor slits (Flash-OFF monotonic, highway-clipped)
         const sovereignEyeColor = flashVisible
           ? lerpColor(0xdcb93a, 0xfef08a, asherFlashIntensity)
           : 0xdcb93a;
-        fillThickLineFast(g, cx - r * 0.36, cy + r * 0.42, cx - r * 0.1, cy + r * 0.52, 2.8, sovereignEyeColor, 0.94);
-        fillThickLineFast(g, cx + r * 0.36, cy + r * 0.42, cx + r * 0.1, cy + r * 0.52, 2.8, sovereignEyeColor, 0.94);
+        fillThickLineFast(g, cx - r * 0.36, cy + r * 0.42, cx - r * 0.1, cy + r * 0.52, 2.8, sovereignEyeColor, 0.94, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillThickLineFast(g, cx + r * 0.36, cy + r * 0.42, cx + r * 0.1, cy + r * 0.52, 2.8, sovereignEyeColor, 0.94, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
         const crownFill =
           isIronspine && wardenForm === 1
@@ -16054,7 +16094,7 @@ export class AshtideScene extends Phaser.Scene {
         fillClippedRectFast(g, cx - r * 1.06, cy - r * 0.42, r * 0.28, r * 0.76, WORLD_HIGHWAY_CLIP_BOUNDS);
         fillClippedRectFast(g, cx + r * 0.78, cy - r * 0.42, r * 0.28, r * 0.76, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-        // Inner carapace & form-specific spine / core visual (zero-earcut convex fan)
+        // Inner carapace & form-specific spine / core visual (zero-earcut convex fan, highway-clipped)
         const coreCavityFill =
           isIronspine && wardenForm === 1
             ? 0x1e293b
@@ -16072,26 +16112,26 @@ export class AshtideScene extends Phaser.Scene {
         CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.54;
         CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.22;
         g.fillStyle(coreCavityFill, 1);
-        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
+        fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
         if (isIronspine && wardenForm === 1) {
           // Form 1 (铁脊坚壁): sealed steel spine chevron plates with a narrow cyan-amber core vent (zero strokePath on WebGL)
-          fillThickLineFast(g, cx - r * 0.42, cy - r * 0.28, cx, cy - r * 0.02, 2.2, 0x94a3b8, 0.92);
-          fillThickLineFast(g, cx, cy - r * 0.02, cx + r * 0.42, cy - r * 0.28, 2.2, 0x94a3b8, 0.92);
-          fillThickLineFast(g, cx - r * 0.38, cy + r * 0.04, cx, cy + r * 0.3, 2.2, 0x94a3b8, 0.92);
-          fillThickLineFast(g, cx, cy + r * 0.3, cx + r * 0.38, cy + r * 0.04, 2.2, 0x94a3b8, 0.92);
+          fillThickLineFast(g, cx - r * 0.42, cy - r * 0.28, cx, cy - r * 0.02, 2.2, 0x94a3b8, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx, cy - r * 0.02, cx + r * 0.42, cy - r * 0.28, 2.2, 0x94a3b8, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx - r * 0.38, cy + r * 0.04, cx, cy + r * 0.3, 2.2, 0x94a3b8, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx, cy + r * 0.3, cx + r * 0.38, cy + r * 0.04, 2.2, 0x94a3b8, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(0x38bdf8, 0.75);
-          fillPolyDisk(g, cx, cy - r * 0.06, r * 0.16, 8);
+          fillPolyDisk(g, cx, cy - r * 0.06, r * 0.16, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
         } else if (isIronspine && wardenForm === 2) {
           // Form 2 (裂脊召潮): cracked glowing molten-amber dorsal fissures + exposed amber core (zero strokePath on WebGL)
-          fillThickLineFast(g, cx - r * 0.58, cy - r * 0.48, cx - r * 0.14, cy - r * 0.06, 2.2, 0xf59e0b, 0.9);
-          fillThickLineFast(g, cx - r * 0.14, cy - r * 0.06, cx - r * 0.48, cy + r * 0.3, 2.2, 0xf59e0b, 0.9);
-          fillThickLineFast(g, cx + r * 0.58, cy - r * 0.48, cx + r * 0.14, cy - r * 0.06, 2.2, 0xf59e0b, 0.9);
-          fillThickLineFast(g, cx + r * 0.14, cy - r * 0.06, cx + r * 0.48, cy + r * 0.3, 2.2, 0xf59e0b, 0.9);
+          fillThickLineFast(g, cx - r * 0.58, cy - r * 0.48, cx - r * 0.14, cy - r * 0.06, 2.2, 0xf59e0b, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx - r * 0.14, cy - r * 0.06, cx - r * 0.48, cy + r * 0.3, 2.2, 0xf59e0b, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx + r * 0.58, cy - r * 0.48, cx + r * 0.14, cy - r * 0.06, 2.2, 0xf59e0b, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(g, cx + r * 0.14, cy - r * 0.06, cx + r * 0.48, cy + r * 0.3, 2.2, 0xf59e0b, 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(0xf97316, 0.6 + 0.32 * corePulse);
-          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.34, 8);
+          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.34, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(flashVisible ? 0xfef08a : 0xd99226, 0.95);
-          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.2, 8);
+          fillPolyDisk(g, cx, cy - r * 0.04, r * 0.2, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
         } else {
           // Form 3 (灼核碾线) & generic wardens: wide exposed incandescent scorched core (>= 3.3:1 vs cavity)
           const coreOuterR = isIronspine && wardenForm === 3 ? r * 0.4 : r * 0.32;
@@ -16100,26 +16140,26 @@ export class AshtideScene extends Phaser.Scene {
             isIronspine && wardenForm === 3 ? 0xef4444 : 0xf97316,
             (isIronspine && wardenForm === 3 ? 0.82 : 0.62) + 0.18 * corePulse,
           );
-          fillPolyDisk(g, cx, cy - r * 0.04, coreOuterR, 8);
+          fillPolyDisk(g, cx, cy - r * 0.04, coreOuterR, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           g.fillStyle(flashVisible ? 0xfef08a : 0xd99226, 0.95);
-          fillPolyDisk(g, cx, cy - r * 0.04, coreInnerR, 8);
+          fillPolyDisk(g, cx, cy - r * 0.04, coreInnerR, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
 
-        // Blazing downward eyes (R26-5: dim in Flash-OFF to steady WCAG-safe tones, monotonic across 0%..100%)
+        // Blazing downward eyes (R26-5: dim in Flash-OFF to steady WCAG-safe tones, monotonic across 0%..100%, highway-clipped)
         const eyeR = Math.max(2.6, r * 0.12);
         const isIronForm1 = isIronspine && wardenForm === 1;
         const steadyEyeColor = isIronForm1 ? 0x5ea3cc : 0xd99226;
         const eyeColor = flashVisible ? (isIronForm1 ? 0x7dd3fc : 0xfde047) : steadyEyeColor;
         g.fillStyle(eyeColor, 1);
-        fillPolyDisk(g, cx - r * 0.32, cy + r * 0.42, eyeR, 6);
-        fillPolyDisk(g, cx + r * 0.32, cy + r * 0.42, eyeR, 6);
+        fillPolyDisk(g, cx - r * 0.32, cy + r * 0.42, eyeR, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillPolyDisk(g, cx + r * 0.32, cy + r * 0.42, eyeR, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
         const hiSize = Math.max(2, r * 0.1);
         const eyeHighlightColor = flashVisible
           ? lerpColor(eyeColor, 0xffffff, asherFlashIntensity)
           : steadyEyeColor;
         g.fillStyle(eyeHighlightColor, 1);
-        g.fillRect(cx - r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize);
-        g.fillRect(cx + r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize);
+        fillClippedRectFast(g, cx - r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillClippedRectFast(g, cx + r * 0.32 - hiSize * 0.5, cy + r * 0.45 - hiSize * 0.5, hiSize, hiSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
 
       // Phase transition stagger barrier ring (0.45s / 0.50s morph invulnerability cue; zero strokePath on WebGL, highway-clipped)
@@ -18166,7 +18206,7 @@ export class AshtideScene extends Phaser.Scene {
     const autoStandby = !manualPause && !this.computeHoldFire();
     const specName =
       this.armoryOpen && this.stressTargetCount === 0 && !this.isDevJumpMode()
-        ? (TURRET_BY_ID[this.getMetaStore().getState().selectedTurretId]?.name ??
+        ? (TURRET_BY_ID[this.getSelectedArmoryTurretId()]?.name ??
           this.sim.turret.spec.name)
         : this.sim.turret.spec.name;
     const redlineState = this.sampleThrottleRedlineState();
@@ -21333,7 +21373,10 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementRollTide === rawRoll.tideReached &&
         this.lastSettlementRollKills === rawRoll.kills &&
         this.lastSettlementRollAshEarned === rawRoll.ashEarned &&
-        (settlement !== null || isMetaDisabled) &&
+        (isMetaDisabled ||
+          (settlement !== null &&
+            this.lastSettlementViewRef !== null &&
+            this.lastSettlementViewRef.roll.targetAshBalance === rawRoll.targetAshBalance)) &&
         this.lastSettlementRollAshBalance === rawRoll.ashBalance &&
         this.lastSettlementScrap === scrap &&
         this.lastSettlementScore === score &&
@@ -21368,6 +21411,7 @@ export class AshtideScene extends Phaser.Scene {
         settlement,
         milestones,
         fallbackAshBalance: metaState !== null ? metaState.ash : 0,
+        liveAshBalance: metaState !== null ? metaState.ash : undefined,
         elapsedMs: this.settlementRollMs,
         durationMs: SETTLEMENT_ROLL_DURATION_MS,
         isTouchMode,
@@ -22154,8 +22198,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     const st = this.getMetaStore().getState();
     const bl = st.bonusLevels;
+    const selectedTurretId = this.getSelectedArmoryTurretId();
     // Exclude ash_salvage: it applies live during run-end settleRun() and never requires restarting the active run
-    const sig = `${st.selectedTurretId}|${st.unlockedCardIds.join(',')}|${bl.hull_reinforce},${bl.barrel_calibration},${bl.cooling_manifold}`;
+    const sig = `${selectedTurretId}|${st.unlockedCardIds.join(',')}|${bl.hull_reinforce},${bl.barrel_calibration},${bl.cooling_manifold}`;
     this.cachedLoadoutSignature = sig;
     this.cachedLoadoutSignatureRevision = this.metaStoreRevision;
     return sig;
@@ -22537,12 +22582,25 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
-    if (entry.selected) {
+    const selectedTurretId = this.getSelectedArmoryTurretId();
+    if (entry.id === selectedTurretId) {
       this.armoryNotice = `${entry.name}（${this.summarizeArmoryCopy(entry.personality, 16)}）· 点「试射当前炮」试射`;
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
     if (entry.unlocked) {
+      if (this.isMetaPersistenceDisabled()) {
+        this.devCardsSelectedTurretId = entry.id;
+        this.cachedLoadoutSignatureRevision = -1;
+        this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.resetArmoryOverlayCache();
+        this.resetPausedBackdropCache();
+        this.armoryNotice =
+          isMidRun && this.armoryLoadoutChanged
+            ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+            : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
+        return;
+      }
       const res = store.selectTurret(entry.id);
       if (res.ok) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
@@ -22553,6 +22611,12 @@ export class AshtideScene extends Phaser.Scene {
             : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
       }
       this.appendSaveFailureNoticeIfNeeded();
+      return;
+    }
+    if (this.isMetaPersistenceDisabled()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
       return;
     }
     const res = store.purchaseTurret(entry.id);
@@ -22597,6 +22661,12 @@ export class AshtideScene extends Phaser.Scene {
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
+    if (this.isMetaPersistenceDisabled()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
+      return;
+    }
     const res = this.getMetaStore().purchaseCard(entry.id);
     if (res.ok) {
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
@@ -22621,6 +22691,12 @@ export class AshtideScene extends Phaser.Scene {
     if (entry.isMaxed || entry.nextCost === null) {
       this.armoryNotice = `${entry.name} 已达最高等级`;
       this.appendSaveFailureNoticeIfNeeded();
+      return;
+    }
+    if (this.isMetaPersistenceDisabled()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
@@ -22712,7 +22788,7 @@ export class AshtideScene extends Phaser.Scene {
     const previewHitRect = isTouch ? TOUCH_ARMORY_PREVIEW_HIT_RECT : ARMORY_PREVIEW_BTN;
     if (this.isPointInRect(px, py, previewHitRect)) {
       this.clearArmoryRestartConfirm();
-      const selectedId = this.getMetaStore().getState().selectedTurretId;
+      const selectedId = this.getSelectedArmoryTurretId();
       this.openTurretShowcase(selectedId, 'preview');
       return;
     }
@@ -23097,7 +23173,8 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryNoticeLabel,
       saveFailed ||
         (activeMidRunProgress && this.armoryMidRunRestartArmed) ||
-        this.armoryNotice.startsWith('灰烬不足')
+        this.armoryNotice.startsWith('灰烬不足') ||
+        this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE
         ? '#fca5a5'
         : '#cbd5e1',
     );
@@ -23119,6 +23196,7 @@ export class AshtideScene extends Phaser.Scene {
     );
     this.armoryPreviewBtnLabel.setVisible(true);
 
+    const selectedTurretId = this.getSelectedArmoryTurretId();
     for (let i = 0; i < this.armoryTurretSlots.length; i += 1) {
       const slot = this.armoryTurretSlots[i]!;
       const entry = snapshot.turrets[i];
@@ -23128,9 +23206,10 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       const rect = this.getArmoryTurretSlotRect(i);
+      const isSelected = entry.id === selectedTurretId;
 
-      const bgColor = entry.selected ? 0x1d293a : entry.unlocked ? 0x171c26 : 0x12161f;
-      const borderColor = entry.selected
+      const bgColor = isSelected ? 0x1d293a : entry.unlocked ? 0x171c26 : 0x12161f;
+      const borderColor = isSelected
         ? 0xfbbf24
         : entry.unlocked
           ? 0x8194ad
@@ -23145,16 +23224,16 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        entry.selected ? 2 : 1,
+        isSelected ? 2 : 1,
         borderColor,
         1,
       );
 
       this.setTextIfChanged(slot.titleText, `[${i + 1}] ${entry.name} · ${entry.subtitle}`);
-      this.setColorIfChanged(slot.titleText, entry.selected ? '#fef3c7' : '#f1f5f9');
+      this.setColorIfChanged(slot.titleText, isSelected ? '#fef3c7' : '#f1f5f9');
       slot.titleText.setVisible(true);
 
-      const subStr = entry.selected
+      const subStr = isSelected
         ? '已装配出战'
         : entry.unlocked
           ? '已解锁 · 点击装配'
@@ -23162,7 +23241,7 @@ export class AshtideScene extends Phaser.Scene {
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,
-        entry.selected
+        isSelected
           ? '#4ade80'
           : entry.unlocked
             ? '#93c5fd'
@@ -23205,14 +23284,14 @@ export class AshtideScene extends Phaser.Scene {
 
       const excludedTurrets = entry.def.draftPolicy.excludedTurrets;
       const isExcludedForSelected =
-        excludedTurrets !== undefined && excludedTurrets.includes(snapshot.selectedTurretId);
+        excludedTurrets !== undefined && excludedTurrets.includes(selectedTurretId);
       const subTextStr = formatArmoryCardTileSubtext({
         id: entry.id,
         cost: entry.cost,
         unlocked: entry.unlocked,
         summary: getCardVisualMeta(entry.id)?.cardSummary ?? entry.summary,
         excludedTurrets,
-        selectedTurretId: snapshot.selectedTurretId,
+        selectedTurretId,
       });
       const subColor = entry.unlocked
         ? isExcludedForSelected
