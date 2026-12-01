@@ -344,6 +344,7 @@ const SETTLEMENT_HINT_Y = 688;
 const ARMORY_SETTLEMENT_INPUT_LOCK_MS = 240;
 const ARMORY_POINTER_INPUT_LOCK_MS = 180;
 const ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE = '再点一次确认结束本局并重开（当前进度不结算）';
+const ARMORY_DEV_CARDS_READONLY_NOTICE = '测试卡池模式不可消耗灰烬或改写存档';
 const ARMORY_SAVE_FAIL_SUFFIX = ' · ⚠ 未能写入存档';
 const ARMORY_NOTICE_SINGLE_LINE_MAX_PX = 450;
 const ARMORY_PANEL = { x: 18, y: 78, w: 504, h: 804 } as const;
@@ -2132,6 +2133,7 @@ export class AshtideScene extends Phaser.Scene {
   private devStartTide: number | null = null;
   private devTurretOverride: TurretId | null = null;
   private devCardsMode: DevCardsMode | null = null;
+  private devCardsSelectedTurretId: TurretId | null = null;
 
   private accumulatorMs = 0;
   private currentRenderAlpha = 1;
@@ -3113,6 +3115,13 @@ export class AshtideScene extends Phaser.Scene {
     return this.stressTargetCount > 0 || this.isDevJumpMode() || this.devCardsMode !== null;
   }
 
+  private getSelectedArmoryTurretId(): TurretId {
+    if (this.devCardsMode !== null && this.devCardsSelectedTurretId !== null) {
+      return this.devCardsSelectedTurretId;
+    }
+    return this.getMetaStore().getState().selectedTurretId;
+  }
+
   public getMetaStore(): MetaProgressionStore {
     if (this.metaStore === null) {
       this.metaStore = new MetaProgressionStore();
@@ -3160,6 +3169,7 @@ export class AshtideScene extends Phaser.Scene {
       settlement: isMetaDisabled ? null : this.lastRunSettlement,
       milestones,
       fallbackAshBalance: metaState !== null ? metaState.ash : 0,
+      liveAshBalance: metaState !== null ? metaState.ash : undefined,
       elapsedMs: this.settlementRollMs,
       durationMs: SETTLEMENT_ROLL_DURATION_MS,
       isTouchMode: this.touchTracker.isTouchModeActive(),
@@ -3192,12 +3202,14 @@ export class AshtideScene extends Phaser.Scene {
     const store = this.getMetaStore();
     this.unsubscribeMetaStore?.();
     this.metaStoreRevision = 0;
+    this.devCardsSelectedTurretId = null;
     this.cachedLoadoutSignature = '';
     this.cachedLoadoutSignatureRevision = -1;
     this.cachedMetaSaveFailed = false;
     this.cachedMetaSaveFailedRevision = -1;
     this.unsubscribeMetaStore = store.subscribe((nextState) => {
       this.metaStoreRevision += 1;
+      this.devCardsSelectedTurretId = null;
       if (!this.isMetaPersistenceDisabled() && this.onboardingFlow) {
         if (this.onboardingFlow.syncExternalProgress(nextState.onboarding)) {
           if (
@@ -4901,7 +4913,7 @@ export class AshtideScene extends Phaser.Scene {
           return {
             ash: st.ash,
             totalAshEarned: st.totalAshEarned,
-            selectedTurretId: st.selectedTurretId,
+            selectedTurretId: this.getSelectedArmoryTurretId(),
             unlockedTurretCount: st.unlockedTurretIds.length,
             unlockedCardCount: st.unlockedCardIds.length,
             loadStatus: store.getLoadStatus(),
@@ -6698,10 +6710,13 @@ export class AshtideScene extends Phaser.Scene {
               ),
             ]
           : null;
+      const effectiveTurretOverride =
+        this.devTurretOverride ??
+        (this.devCardsMode !== null ? this.devCardsSelectedTurretId : null);
       const simOptions: CreateSimOptions = {
         ...metaOptions,
-        ...(this.devTurretOverride !== null
-          ? turretDefToCreateSimOptions(TURRET_BY_ID[this.devTurretOverride], {
+        ...(effectiveTurretOverride !== null
+          ? turretDefToCreateSimOptions(TURRET_BY_ID[effectiveTurretOverride], {
               damageBonusRatio: metaOptions.damageBonusRatio,
               coolRateBonusRatio: metaOptions.coolRateBonusRatio,
               maxHpBonus: metaOptions.maxHpBonus,
@@ -16975,7 +16990,7 @@ export class AshtideScene extends Phaser.Scene {
     const autoStandby = !manualPause && !this.computeHoldFire();
     const specName =
       this.armoryOpen && this.stressTargetCount === 0 && !this.isDevJumpMode()
-        ? (TURRET_BY_ID[this.getMetaStore().getState().selectedTurretId]?.name ??
+        ? (TURRET_BY_ID[this.getSelectedArmoryTurretId()]?.name ??
           this.sim.turret.spec.name)
         : this.sim.turret.spec.name;
     const redlineState = this.sampleThrottleRedlineState();
@@ -20043,7 +20058,10 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementRollTide === rawRoll.tideReached &&
         this.lastSettlementRollKills === rawRoll.kills &&
         this.lastSettlementRollAshEarned === rawRoll.ashEarned &&
-        (settlement !== null || isMetaDisabled) &&
+        (isMetaDisabled ||
+          (settlement !== null &&
+            this.lastSettlementViewRef !== null &&
+            this.lastSettlementViewRef.roll.targetAshBalance === rawRoll.targetAshBalance)) &&
         this.lastSettlementRollAshBalance === rawRoll.ashBalance &&
         this.lastSettlementScrap === scrap &&
         this.lastSettlementScore === score &&
@@ -20078,6 +20096,7 @@ export class AshtideScene extends Phaser.Scene {
         settlement,
         milestones,
         fallbackAshBalance: metaState !== null ? metaState.ash : 0,
+        liveAshBalance: metaState !== null ? metaState.ash : undefined,
         elapsedMs: this.settlementRollMs,
         durationMs: SETTLEMENT_ROLL_DURATION_MS,
         isTouchMode,
@@ -20814,8 +20833,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     const st = this.getMetaStore().getState();
     const bl = st.bonusLevels;
+    const selectedTurretId = this.getSelectedArmoryTurretId();
     // Exclude ash_salvage: it applies live during run-end settleRun() and never requires restarting the active run
-    const sig = `${st.selectedTurretId}|${st.unlockedCardIds.join(',')}|${bl.hull_reinforce},${bl.barrel_calibration},${bl.cooling_manifold}`;
+    const sig = `${selectedTurretId}|${st.unlockedCardIds.join(',')}|${bl.hull_reinforce},${bl.barrel_calibration},${bl.cooling_manifold}`;
     this.cachedLoadoutSignature = sig;
     this.cachedLoadoutSignatureRevision = this.metaStoreRevision;
     return sig;
@@ -21197,12 +21217,25 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
-    if (entry.selected) {
+    const selectedTurretId = this.getSelectedArmoryTurretId();
+    if (entry.id === selectedTurretId) {
       this.armoryNotice = `${entry.name}（${this.summarizeArmoryCopy(entry.personality, 16)}）· 点「试射当前炮」试射`;
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
     if (entry.unlocked) {
+      if (this.isMetaPersistenceDisabled()) {
+        this.devCardsSelectedTurretId = entry.id;
+        this.cachedLoadoutSignatureRevision = -1;
+        this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.resetArmoryOverlayCache();
+        this.resetPausedBackdropCache();
+        this.armoryNotice =
+          isMidRun && this.armoryLoadoutChanged
+            ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+            : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
+        return;
+      }
       const res = store.selectTurret(entry.id);
       if (res.ok) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
@@ -21213,6 +21246,12 @@ export class AshtideScene extends Phaser.Scene {
             : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
       }
       this.appendSaveFailureNoticeIfNeeded();
+      return;
+    }
+    if (this.isMetaPersistenceDisabled()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
       return;
     }
     const res = store.purchaseTurret(entry.id);
@@ -21256,6 +21295,12 @@ export class AshtideScene extends Phaser.Scene {
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
+    if (this.isMetaPersistenceDisabled()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
+      return;
+    }
     const res = this.getMetaStore().purchaseCard(entry.id);
     if (res.ok) {
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
@@ -21280,6 +21325,12 @@ export class AshtideScene extends Phaser.Scene {
     if (entry.isMaxed || entry.nextCost === null) {
       this.armoryNotice = `${entry.name} 已达最高等级`;
       this.appendSaveFailureNoticeIfNeeded();
+      return;
+    }
+    if (this.isMetaPersistenceDisabled()) {
+      this.armoryMidRunRestartArmed = false;
+      this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
+      this.resetArmoryOverlayCache();
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
@@ -21371,7 +21422,7 @@ export class AshtideScene extends Phaser.Scene {
     const previewHitRect = isTouch ? TOUCH_ARMORY_PREVIEW_HIT_RECT : ARMORY_PREVIEW_BTN;
     if (this.isPointInRect(px, py, previewHitRect)) {
       this.clearArmoryRestartConfirm();
-      const selectedId = this.getMetaStore().getState().selectedTurretId;
+      const selectedId = this.getSelectedArmoryTurretId();
       this.openTurretShowcase(selectedId, 'preview');
       return;
     }
@@ -21756,7 +21807,8 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryNoticeLabel,
       saveFailed ||
         (activeMidRunProgress && this.armoryMidRunRestartArmed) ||
-        this.armoryNotice.startsWith('灰烬不足')
+        this.armoryNotice.startsWith('灰烬不足') ||
+        this.armoryNotice === ARMORY_DEV_CARDS_READONLY_NOTICE
         ? '#fca5a5'
         : '#cbd5e1',
     );
@@ -21778,6 +21830,7 @@ export class AshtideScene extends Phaser.Scene {
     );
     this.armoryPreviewBtnLabel.setVisible(true);
 
+    const selectedTurretId = this.getSelectedArmoryTurretId();
     for (let i = 0; i < this.armoryTurretSlots.length; i += 1) {
       const slot = this.armoryTurretSlots[i]!;
       const entry = snapshot.turrets[i];
@@ -21787,9 +21840,10 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       const rect = this.getArmoryTurretSlotRect(i);
+      const isSelected = entry.id === selectedTurretId;
 
-      const bgColor = entry.selected ? 0x1d293a : entry.unlocked ? 0x171c26 : 0x12161f;
-      const borderColor = entry.selected
+      const bgColor = isSelected ? 0x1d293a : entry.unlocked ? 0x171c26 : 0x12161f;
+      const borderColor = isSelected
         ? 0xfbbf24
         : entry.unlocked
           ? 0x8194ad
@@ -21804,16 +21858,16 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        entry.selected ? 2 : 1,
+        isSelected ? 2 : 1,
         borderColor,
         1,
       );
 
       this.setTextIfChanged(slot.titleText, `[${i + 1}] ${entry.name} · ${entry.subtitle}`);
-      this.setColorIfChanged(slot.titleText, entry.selected ? '#fef3c7' : '#f1f5f9');
+      this.setColorIfChanged(slot.titleText, isSelected ? '#fef3c7' : '#f1f5f9');
       slot.titleText.setVisible(true);
 
-      const subStr = entry.selected
+      const subStr = isSelected
         ? '已装配出战'
         : entry.unlocked
           ? '已解锁 · 点击装配'
@@ -21821,7 +21875,7 @@ export class AshtideScene extends Phaser.Scene {
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,
-        entry.selected
+        isSelected
           ? '#4ade80'
           : entry.unlocked
             ? '#93c5fd'
@@ -21864,14 +21918,14 @@ export class AshtideScene extends Phaser.Scene {
 
       const excludedTurrets = entry.def.draftPolicy.excludedTurrets;
       const isExcludedForSelected =
-        excludedTurrets !== undefined && excludedTurrets.includes(snapshot.selectedTurretId);
+        excludedTurrets !== undefined && excludedTurrets.includes(selectedTurretId);
       const subTextStr = formatArmoryCardTileSubtext({
         id: entry.id,
         cost: entry.cost,
         unlocked: entry.unlocked,
         summary: entry.summary,
         excludedTurrets,
-        selectedTurretId: snapshot.selectedTurretId,
+        selectedTurretId,
       });
       const subColor = entry.unlocked
         ? isExcludedForSelected

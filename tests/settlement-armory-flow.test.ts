@@ -1127,6 +1127,136 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       }),
     ).toBe(`${base} · 点「出击」开战`);
   });
+
+  it('[Wave-5 BUG-3] synchronizes roll.ashBalance & roll.targetAshBalance with liveAshBalance (including 0, spent down to 6, earned up to 90, and mid-roll interpolation) while keeping ashEarned exact', () => {
+    const runSettlement: RunAshSettlement = {
+      outcome: 'defeat',
+      finalTide: 3,
+      kills: 45,
+      tideAsh: 24,
+      killAsh: 6,
+      victoryBonusAsh: 0,
+      salvageLevel: 0,
+      salvageMultiplier: 1,
+      totalAshEarned: 30,
+      previousAsh: 0,
+      newAshBalance: 30,
+      isNewBestTide: true,
+      prevBestTide: 0,
+      newBestTide: 3,
+    };
+
+    const baseInput = {
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat' as const,
+      tideReached: 3,
+      kills: 45,
+      scrap: 120,
+      score: 900,
+      runDurationMs: 42_000,
+      settlement: runSettlement,
+      durationMs: SETTLEMENT_ROLL_DURATION_MS,
+    };
+
+    // 1. Complete roll: cross-tab spend down to 6 (e.g. -24 on 壁垒补强 Lv.1)
+    const spentTo6 = buildRunSettlementViewState({
+      ...baseInput,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      liveAshBalance: 6,
+    });
+    expect(spentTo6.roll.complete).toBe(true);
+    expect(spentTo6.roll.ashEarned).toBe(30);
+    expect(spentTo6.roll.ashBalance).toBe(6);
+    expect(spentTo6.roll.targetAshBalance).toBe(6);
+
+    // 2. Complete roll: cross-tab spend down to exact 0 (MUST NOT fall back to 30!)
+    const spentTo0 = buildRunSettlementViewState({
+      ...baseInput,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      liveAshBalance: 0,
+    });
+    expect(spentTo0.roll.complete).toBe(true);
+    expect(spentTo0.roll.ashEarned).toBe(30);
+    expect(spentTo0.roll.ashBalance).toBe(0);
+    expect(spentTo0.roll.targetAshBalance).toBe(0);
+
+    // 3. Complete roll: cross-tab gain up to 90
+    const gainedTo90 = buildRunSettlementViewState({
+      ...baseInput,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      liveAshBalance: 90,
+    });
+    expect(gainedTo90.roll.complete).toBe(true);
+    expect(gainedTo90.roll.ashEarned).toBe(30);
+    expect(gainedTo90.roll.ashBalance).toBe(90);
+    expect(gainedTo90.roll.targetAshBalance).toBe(90);
+
+    // 4. Mid-roll interpolation: smoothly rolls toward liveAshBalance (6, 0, 90) with zero end-of-roll jump
+    const midSpent6 = buildRunSettlementViewState({
+      ...baseInput,
+      elapsedMs: 450,
+      liveAshBalance: 6,
+    });
+    expect(midSpent6.roll.complete).toBe(false);
+    expect(midSpent6.roll.targetAshBalance).toBe(6);
+    expect(midSpent6.roll.ashBalance).toBeGreaterThan(0);
+    expect(midSpent6.roll.ashBalance).toBeLessThan(6);
+
+    const midGained90 = buildRunSettlementViewState({
+      ...baseInput,
+      elapsedMs: 450,
+      liveAshBalance: 90,
+    });
+    expect(midGained90.roll.complete).toBe(false);
+    expect(midGained90.roll.targetAshBalance).toBe(90);
+    expect(midGained90.roll.ashBalance).toBeGreaterThan(30);
+    expect(midGained90.roll.ashBalance).toBeLessThan(90);
+
+    // Downward mid-roll when previousAsh (50) > liveAshBalance (0): smoothly clamps to non-negative integer
+    const midDownward = buildRunSettlementViewState({
+      ...baseInput,
+      settlement: sampleSettlement, // previousAsh=50, newAshBalance=158
+      elapsedMs: 450,
+      liveAshBalance: 0,
+    });
+    expect(midDownward.roll.complete).toBe(false);
+    expect(midDownward.roll.targetAshBalance).toBe(0);
+    expect(midDownward.roll.ashBalance).toBeGreaterThan(0);
+    expect(midDownward.roll.ashBalance).toBeLessThan(50);
+
+    // 5. Defensive clamping & ignore cases: negative clamps to 0; NaN/Infinity/omitted/stress ignore liveAshBalance
+    const negLive = buildRunSettlementViewState({
+      ...baseInput,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      liveAshBalance: -15,
+    });
+    expect(negLive.roll.ashBalance).toBe(0);
+    expect(negLive.roll.targetAshBalance).toBe(0);
+
+    const nanLive = buildRunSettlementViewState({
+      ...baseInput,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      liveAshBalance: Number.NaN,
+    });
+    expect(nanLive.roll.ashBalance).toBe(30);
+    expect(nanLive.roll.targetAshBalance).toBe(30);
+
+    const infLive = buildRunSettlementViewState({
+      ...baseInput,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      liveAshBalance: Number.POSITIVE_INFINITY,
+    });
+    expect(infLive.roll.ashBalance).toBe(30);
+
+    const stressLive = buildRunSettlementViewState({
+      ...baseInput,
+      isStressMode: true,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      liveAshBalance: 90,
+    });
+    expect(stressLive.roll.ashBalance).toBe(30);
+  });
 });
 
 describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement -> Armory -> "出击" loop', () => {

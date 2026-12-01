@@ -548,6 +548,12 @@ interface SceneTestAccess {
   upgradeInputLockMs: number;
   armoryOpen: boolean;
   armoryInputLockMs: number;
+  armoryNotice: string;
+  lastRunSettlement: {
+    readonly totalAshEarned: number;
+    readonly previousAsh: number;
+    readonly newAshBalance: number;
+  } | null;
   touchArmoryDownPointerId: number | null;
   touchArmoryPressedTargetId: string | null;
   touchArmoryPillDownPointerId: number | null;
@@ -653,6 +659,7 @@ interface SceneTestAccess {
   showcaseHitPopupLabels: StubTextView[];
   settlementCtaLabel: StubTextView;
   settlementQuickRestartLabel: StubTextView;
+  overlayStats: StubTextView;
   overlayHint: StubTextView;
   hudGfx: StubGfxView;
   overlayGfx: StubGfxView;
@@ -664,6 +671,9 @@ interface SceneTestAccess {
   openTurretShowcase(turretId: string, mode: 'unlock' | 'preview'): void;
   toggleArmory(): void;
   isArmoryPillVisible(): boolean;
+  getArmoryTurretSlotRect(index: number): { x: number; y: number; w: number; h: number };
+  getArmoryCardSlotRect(index: number): { x: number; y: number; w: number; h: number };
+  getArmoryBonusSlotRect(index: number): { x: number; y: number; w: number; h: number };
   startNewRun(seed: number, preserveSuppressedPointers?: boolean): void;
   isBossOnboardingBannerActive(): boolean;
   getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
@@ -5372,6 +5382,339 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(rectsOverlap(strip, audioPill)).toBe(false);
       expect(strip.x + strip.w).toBeLessThan(audioPill.x);
     }
+
+    s.events.emit('shutdown');
+  });
+
+  it('31. [Wave-5 BUG-2] ?cards=expansion and ?cards=all Armory refuse Ash-spending turret/card/bonus purchases (pointer & keyboard) with zero localStorage mutation while preserving unlocked turret selection & live HUD sync', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const expectedNotice = '测试卡池模式不可消耗灰烬或改写存档';
+
+    for (const query of ['?cards=expansion', '?cards=all'] as const) {
+      win.location.search = query;
+      try {
+        const seeded = migrateAndSanitizeMetaSave({
+          ash: 300,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+          unlockedCardIds: [],
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        saveMetaSave(win.localStorage, seeded);
+        const beforePrimaryRaw = win.localStorage.getItem(META_SAVE_KEY);
+        const beforeBackupRaw = win.localStorage.getItem(META_SAVE_BACKUP_KEY);
+        const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+
+        const scene = new AshtideScene();
+        scene.create();
+        const s = scene as unknown as SceneTestAccess;
+
+        // Combat Armory remains openable
+        expect(s.isArmoryPillVisible()).toBe(true);
+        expect(s.onboardingHintLabel.text).toContain('[H] 军械库');
+        s.keysByCode.get(72)?.emit('down'); // [H]
+        expect(s.armoryOpen).toBe(true);
+        s.renderOverlays();
+
+        // 1. Pointer click on locked turret slot [3] (mawbore, index 2) refuses purchase & never writes localStorage
+        s.armoryMidRunRestartArmed = true;
+        const lockedTurretRect = s.getArmoryTurretSlotRect(2);
+        s.input.emit(
+          'pointerdown',
+          makePointer(
+            0,
+            lockedTurretRect.x + lockedTurretRect.w * 0.5,
+            lockedTurretRect.y + lockedTurretRect.h * 0.5,
+            false,
+            true,
+          ),
+        );
+        s.input.emit(
+          'pointerup',
+          makePointer(
+            0,
+            lockedTurretRect.x + lockedTurretRect.w * 0.5,
+            lockedTurretRect.y + lockedTurretRect.h * 0.5,
+            false,
+            false,
+          ),
+        );
+        expect(scene.getMetaStore().getState().ash).toBe(300);
+        expect(scene.getMetaStore().getState().unlockedTurretIds).toEqual([
+          'ashrain',
+          'ridgebreaker',
+        ]);
+        expect(scene.getTurretShowcaseState().open).toBe(false);
+        expect(s.armoryMidRunRestartArmed).toBe(false);
+        expect(s.armoryNotice).toBe(expectedNotice);
+        s.renderOverlays();
+        expect(s.armoryNoticeLabel.text).toBe(expectedNotice);
+
+        // 2. Keyboard [3] (keyCode 51) on locked turret also refuses purchase
+        s.armoryNotice = '';
+        s.keysByCode.get(51)?.emit('down', undefined, { repeat: false });
+        expect(scene.getMetaStore().getState().ash).toBe(300);
+        expect(scene.getMetaStore().getState().unlockedTurretIds).toEqual([
+          'ashrain',
+          'ridgebreaker',
+        ]);
+        expect(s.armoryNotice).toBe(expectedNotice);
+
+        // 3. Pointer click on locked rule card slot [0] (chassis-cold-bore-chamber) refuses purchase
+        s.armoryNotice = '';
+        s.armoryMidRunRestartArmed = true;
+        const lockedCardRect = s.getArmoryCardSlotRect(0);
+        s.input.emit(
+          'pointerdown',
+          makePointer(
+            0,
+            lockedCardRect.x + lockedCardRect.w * 0.5,
+            lockedCardRect.y + lockedCardRect.h * 0.5,
+            false,
+            true,
+          ),
+        );
+        s.input.emit(
+          'pointerup',
+          makePointer(
+            0,
+            lockedCardRect.x + lockedCardRect.w * 0.5,
+            lockedCardRect.y + lockedCardRect.h * 0.5,
+            false,
+            false,
+          ),
+        );
+        expect(scene.getMetaStore().getState().ash).toBe(300);
+        expect(scene.getMetaStore().getState().unlockedCardIds).not.toContain(
+          'chassis-cold-bore-chamber',
+        );
+        expect(s.armoryMidRunRestartArmed).toBe(false);
+        expect(s.armoryNotice).toBe(expectedNotice);
+        s.renderOverlays();
+        expect(s.armoryNoticeLabel.text).toBe(expectedNotice);
+
+        // 4. Pointer click on non-maxed bonus slot [0] (hull_reinforce) refuses purchase
+        s.armoryNotice = '';
+        s.armoryMidRunRestartArmed = true;
+        const bonusRect = s.getArmoryBonusSlotRect(0);
+        s.input.emit(
+          'pointerdown',
+          makePointer(
+            0,
+            bonusRect.x + bonusRect.w * 0.5,
+            bonusRect.y + bonusRect.h * 0.5,
+            false,
+            true,
+          ),
+        );
+        s.input.emit(
+          'pointerup',
+          makePointer(
+            0,
+            bonusRect.x + bonusRect.w * 0.5,
+            bonusRect.y + bonusRect.h * 0.5,
+            false,
+            false,
+          ),
+        );
+        expect(scene.getMetaStore().getState().ash).toBe(300);
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(0);
+        expect(s.armoryMidRunRestartArmed).toBe(false);
+        expect(s.armoryNotice).toBe(expectedNotice);
+        s.renderOverlays();
+        expect(s.armoryNoticeLabel.text).toBe(expectedNotice);
+
+        // 5. Clicking already-unlocked turret slot [2] (ridgebreaker) still equips for live HUD sync & preview WITHOUT mutating localStorage
+        const unlockedTurretRect = s.getArmoryTurretSlotRect(1);
+        s.input.emit(
+          'pointerdown',
+          makePointer(
+            0,
+            unlockedTurretRect.x + unlockedTurretRect.w * 0.5,
+            unlockedTurretRect.y + unlockedTurretRect.h * 0.5,
+            false,
+            true,
+          ),
+        );
+        s.input.emit(
+          'pointerup',
+          makePointer(
+            0,
+            unlockedTurretRect.x + unlockedTurretRect.w * 0.5,
+            unlockedTurretRect.y + unlockedTurretRect.h * 0.5,
+            false,
+            false,
+          ),
+        );
+        s.renderHud();
+        s.renderOverlays();
+        expect(s.heatStatusLabel.text).toContain('断脊');
+        expect(s.armoryTurretSlots[1]!.subText.text).toBe('已装配出战');
+
+        // Preview button opens Showcase for the newly equipped unlocked turret & Enter launches with it, still 0 localStorage writes!
+        s.input.emit(
+          'pointerdown',
+          makePointer(
+            0,
+            ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+            ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+            false,
+            true,
+          ),
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+        s.keysByCode.get(27)?.emit('down', undefined, { repeat: false }); // [Esc] closes Showcase
+        advanceMs(scene, 200, 50); // clear 180ms showcase close lock
+        s.keysByCode.get(13)?.emit('down', undefined, { repeat: false }); // [Enter] launches fresh run
+        expect(s.armoryOpen).toBe(false);
+        expect(s.sim.turret.spec.id).toBe('ridgebreaker');
+
+        // Zero localStorage writes occurred across the entire Armory session!
+        expect(setItemSpy).not.toHaveBeenCalled();
+        expect(win.localStorage.getItem(META_SAVE_KEY)).toBe(beforePrimaryRaw);
+        expect(win.localStorage.getItem(META_SAVE_BACKUP_KEY)).toBe(beforeBackupRaw);
+
+        setItemSpy.mockRestore();
+        s.events.emit('shutdown');
+      } finally {
+        win.location.search = prevSearch;
+      }
+    }
+  });
+
+  it('32. [Wave-5 BUG-3] Cross-tab window storage sync keeps Settlement overlayStats "累计 N" 1:1 synchronized with settlementMilestoneLabel across spend to 6, spend to 0, earn to 90, and mid-roll updates without stale cache hits', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 0,
+      },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Settle a defeat run on Tab A (starting from ash=0 -> earns +30 Ash, newAshBalance=30)
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 900, outcome: 'defeat', finalTide: 3, kills: 60, score: 1500 },
+    ]);
+    const settled = s.lastRunSettlement;
+    expect(settled).not.toBeNull();
+    const earned = settled!.totalAshEarned;
+    const initialBal = settled!.newAshBalance;
+    expect(earned).toBeGreaterThan(0);
+
+    // Roll completes -> steady-state Layer-1 cache hits with zero extra clears
+    advanceMs(scene, 950, 50);
+    s.renderOverlays();
+    expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 ${initialBal}）`);
+    const clearsAfterComplete = s.overlayGfx.clearCalls;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsAfterComplete);
+
+    // 1. Tab B buys 壁垒补强 Lv.1 (-24 Ash) leaving live ash = 6 -> BOTH overlayStats & milestone bar sync 1:1!
+    const baseState = scene.getMetaStore().getState();
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        ...baseState,
+        ash: 6,
+        bonusLevels: { ...baseState.bonusLevels, hull_reinforce: 1 },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+    s.renderOverlays();
+    expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBe(6);
+    expect(scene.getRunSettlementViewState()?.roll.targetAshBalance).toBe(6);
+    expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 6）`);
+    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 18 灰烬');
+
+    // Layer-1 cache re-engages cleanly in steady state after cross-tab update
+    const clearsAfter6 = s.overlayGfx.clearCalls;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsAfter6);
+
+    // 2. Tab B spends remaining Ash down to exact 0 -> overlayStats shows 累计 0 (never falls back to settled balance!)
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        ...baseState,
+        ash: 0,
+        bonusLevels: { ...baseState.bonusLevels, hull_reinforce: 1 },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+    s.renderOverlays();
+    expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBe(0);
+    expect(scene.getRunSettlementViewState()?.roll.targetAshBalance).toBe(0);
+    expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 0）`);
+    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 24 灰烬');
+
+    // 3. Tab B finishes a run earning up to 90 Ash -> overlayStats shows 累计 90 AND milestone unlocks 「断脊」!
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        ...baseState,
+        ash: 90,
+        bonusLevels: { ...baseState.bonusLevels, hull_reinforce: 1 },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+    s.renderOverlays();
+    expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBe(90);
+    expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 90）`);
+    expect(s.settlementMilestoneLabel.text).toContain('可解锁新炮「断脊」');
+
+    // 4. Mid-roll cross-tab sync: rewind roll to mid-roll (250ms), Tab B sets ash=120 -> Layer-2 cache never freezes ashBalance
+    s.settlementRollMs = 250;
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        ...baseState,
+        ash: 120,
+        bonusLevels: { ...baseState.bonusLevels, hull_reinforce: 1 },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+    s.renderOverlays();
+    const midRollBal1 = scene.getRunSettlementViewState()!.roll.ashBalance;
+    expect(midRollBal1).toBeGreaterThan(0);
+    expect(midRollBal1).toBeLessThan(120);
+    expect(s.overlayStats.text).toContain(`（累计 ${midRollBal1}）`);
+
+    // Advance mid-roll without another storage event -> Layer-2 must NOT freeze on rawRoll match!
+    s.settlementRollMs = 600;
+    s.renderOverlays();
+    const midRollBal2 = scene.getRunSettlementViewState()!.roll.ashBalance;
+    expect(midRollBal2).toBeGreaterThan(midRollBal1);
+    expect(midRollBal2).toBeLessThan(120);
+    expect(s.overlayStats.text).toContain(`（累计 ${midRollBal2}）`);
+
+    // Finish roll -> exact 120 with zero jump
+    s.settlementRollMs = 950;
+    s.renderOverlays();
+    expect(scene.getRunSettlementViewState()!.roll.ashBalance).toBe(120);
+    expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 120）`);
 
     s.events.emit('shutdown');
   });

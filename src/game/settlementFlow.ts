@@ -104,6 +104,8 @@ export interface BuildRunSettlementViewInput {
   readonly settlement: RunAshSettlement | null;
   readonly milestones?: MetaUnlockMilestones | null;
   readonly fallbackAshBalance?: number;
+  /** Live wallet Ash balance from MetaProgressionStore so cross-tab storage sync keeps Settlement total Ash synchronized with milestone progress. */
+  readonly liveAshBalance?: number;
   readonly elapsedMs: number;
   readonly durationMs?: number;
   /** When true, switches Settlement secondary hint copy to touch-first wording without PC key hints. */
@@ -492,15 +494,40 @@ export function buildRunSettlementViewState(
     durationMs,
   );
   const fallbackBal = sanitizeNonNegInt(input.fallbackAshBalance ?? 0);
-  const roll: RunSettlementRollDisplay =
-    input.settlement === null && !input.isStressMode && fallbackBal > 0
-      ? {
-          ...rawRoll,
-          ashBalance: fallbackBal,
-          previousAshBalance: fallbackBal,
-          targetAshBalance: fallbackBal,
-        }
-      : rawRoll;
+  let roll: RunSettlementRollDisplay = rawRoll;
+  if (input.settlement === null && !input.isStressMode && fallbackBal > 0) {
+    roll = {
+      ...rawRoll,
+      ashBalance: fallbackBal,
+      previousAshBalance: fallbackBal,
+      targetAshBalance: fallbackBal,
+    };
+  } else if (
+    !input.isStressMode &&
+    input.settlement !== null &&
+    input.liveAshBalance !== undefined &&
+    Number.isFinite(input.liveAshBalance)
+  ) {
+    const liveBal = sanitizeNonNegInt(input.liveAshBalance, rawRoll.targetAshBalance);
+    if (liveBal !== rawRoll.targetAshBalance) {
+      roll = rawRoll.complete
+        ? {
+            ...rawRoll,
+            ashBalance: liveBal,
+            targetAshBalance: liveBal,
+          }
+        : {
+            ...rawRoll,
+            ashBalance: interpolateCounter(
+              rawRoll.previousAshBalance,
+              liveBal,
+              rawRoll.easedProgress,
+              false,
+            ),
+            targetAshBalance: liveBal,
+          };
+    }
+  }
 
   const ashBreakdownText = input.isStressMode
     ? ''
