@@ -233,12 +233,12 @@ Purchasing a locked turret deducts its Ash cost, unlocks it, and **auto-selects*
 ### Permanent Capped Bonuses (`META_BONUSES`)
 | `MetaBonusId` | Name | Effect / Level | Max Level | Level Costs (Ash) | Track Sum |
 | --- | --- | --- | ---: | --- | ---: |
-| `hull_reinforce` | 壁垒补强 | `+6` max HP | 5 | `[24, 81, 125, 185, 260]` | `675` |
-| `barrel_calibration` | 膛线定标 | `+2.5%` damage | 5 | `[25, 95, 145, 200, 290]` | `755` |
-| `cooling_manifold` | 散热歧管 | `+3%` passive coolRate | 5 | `[24, 81, 125, 185, 260]` | `675` |
-| `ash_salvage` | 灰烬收集器 | `+10%` end-of-run Ash | 4 | `[30, 110, 185, 275]` | `600` |
+| `hull_reinforce` | 壁垒补强 | `+6` max HP | 5 | `[20, 85, 125, 185, 260]` | `675` |
+| `barrel_calibration` | 膛线定标 | `+2.5%` damage | 5 | `[22, 98, 145, 200, 290]` | `755` |
+| `cooling_manifold` | 散热歧管 | `+3%` passive coolRate | 5 | `[20, 85, 125, 185, 260]` | `675` |
+| `ash_salvage` | 灰烬收集器 | `+10%` end-of-run Ash | 4 | `[25, 115, 185, 275]` | `600` |
 
-- **First-Run Unlock Pacing & Total Economy Invariant**: Lv.1 bonus costs (`24 / 25 / 24 / 30`) make 3 permanent upgrades immediately reachable after a natural Run-1 Tide-5 defeat (`~27 Ash`), while preserving strictly monotonic curves, identical max-level stats (`+30 HP`, `+12.5%` damage, `+15%` coolRate, `+40%` Ash), identical per-track sums (`675 / 755 / 675 / 600` = `2,705` Ash), and the exact **`3,855 Ash` grand total** (`830` turrets + `320` cards + `2,705` bonuses).
+- **First-Run Unlock Pacing & Total Economy Invariant**: Lv.1 bonus costs (`20 / 22 / 20 / 25`) make 3 permanent upgrades immediately reachable after an early Run-1 Tide-4 defeat (`~22 Ash`: `壁垒补强 20`, `散热歧管 20`, `膛线定标 22`) and all 4 immediately reachable after a Run-1 Tide-5 defeat (`~27 Ash`, adding `灰烬收集器 25`), while preserving strictly monotonic curves, identical max-level stats (`+30 HP`, `+12.5%` damage, `+15%` coolRate, `+40%` Ash), identical per-track sums (`675 / 755 / 675 / 600` = `2,705` Ash), and the exact **`3,855 Ash` grand total** (`830` turrets + `320` cards + `2,705` bonuses).
 
 ### End-of-Run Ash Settlement (`calculateRunAshSettlement`)
 ```ts

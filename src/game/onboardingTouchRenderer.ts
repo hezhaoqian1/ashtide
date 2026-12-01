@@ -331,7 +331,7 @@ export function drawTouchAimTether(
       const t = i * 0.25;
       const tx = fx + (ax - fx) * t;
       const ty = fy + (ay - fy) * t;
-      g.fillStyle(tetherColor, clamp((0.58 + 0.1 * i) * flashScale, 0, 0.96));
+      g.fillStyle(tetherColor, clamp((0.6 + 0.1 * i) * flashScale, 0, 0.96));
       g.fillRect(tx - 1, ty - 2, 2, 4);
     }
   }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UPGRADE_CARDS } from '../src/data/cards.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { MetaUnlockMilestones, RunAshSettlement, StorageLike } from '../src/meta/index.ts';
 import {
@@ -1159,7 +1160,7 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       durationMs: SETTLEMENT_ROLL_DURATION_MS,
     };
 
-    // 1. Complete roll: cross-tab spend down to 6 (e.g. -24 on 壁垒补强 Lv.1)
+    // 1. Complete roll: cross-tab spend down to 6 (e.g. -20 on 壁垒补强 Lv.1 + partial)
     const spentTo6 = buildRunSettlementViewState({
       ...baseInput,
       elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
@@ -1256,6 +1257,507 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       liveAshBalance: 90,
     });
     expect(stressLive.roll.ashBalance).toBe(30);
+  });
+
+  it('[R27 P3] synchronizes milestone unlockProgressRatio & unlockTeaserText smoothly with rolling roll.ashBalance while keeping CTA/badges flicker-free and post-roll byte-identical', () => {
+    // 1. Unaffordable run rolling 0 -> 15 toward 24-cost 壁垒补强 (0/24 -> 8/24 -> 15/24)
+    const unaffordableSettlement: RunAshSettlement = {
+      outcome: 'defeat',
+      finalTide: 3,
+      kills: 75,
+      tideAsh: 12,
+      killAsh: 3,
+      victoryBonusAsh: 0,
+      salvageLevel: 0,
+      salvageMultiplier: 1,
+      totalAshEarned: 15,
+      previousAsh: 0,
+      newAshBalance: 15,
+      isNewBestTide: true,
+      prevBestTide: 0,
+      newBestTide: 3,
+    };
+    const unaffordableMilestones: MetaUnlockMilestones = {
+      affordableCount: 0,
+      newlyAffordableCount: 0,
+      affordableTurretNames: [],
+      nextLockedTurret: {
+        kind: 'turret',
+        id: 'ridgebreaker',
+        name: '断脊',
+        subtitle: '重轨炮',
+        cost: 80,
+        missingAsh: 65,
+        progressRatio: 15 / 80,
+      },
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 24,
+        missingAsh: 9,
+        progressRatio: 15 / 24,
+      },
+      unlockedTurretCount: 1,
+      totalTurretCount: 6,
+      unlockedCardCount: 0,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 0,
+      bonusLevelsTotal: 19,
+    };
+    const makeUnaffordableView = (elapsedMs: number) =>
+      buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 3,
+        kills: 75,
+        scrap: 90,
+        score: 640,
+        runDurationMs: 36_000,
+        settlement: unaffordableSettlement,
+        milestones: unaffordableMilestones,
+        liveAshBalance: 15,
+        elapsedMs,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+
+    const uStart = makeUnaffordableView(0);
+    expect(uStart.roll.complete).toBe(false);
+    expect(uStart.roll.ashBalance).toBe(0);
+    expect(uStart.unlockProgressRatio).toBeCloseTo(0, 6);
+    expect(uStart.unlockTeaserText).toBe('距「壁垒补强」还差 24 灰烬');
+    expect(uStart.hasAffordableUnlock).toBe(false);
+    expect(uStart.primaryCtaLabel).toBe('前往军械库');
+    expect(uStart.quickRestartCtaLabel).toBe('[R] 再来一局');
+    expect(uStart.newBestBadgeText).toBe('新纪录！');
+
+    // t = 300ms -> linear = 1/3, eased = 5/9, floor(15 * 5/9) = 8 -> 8/24 = 0.3333..., 还差 16
+    const uMid = makeUnaffordableView(300);
+    expect(uMid.roll.complete).toBe(false);
+    expect(uMid.roll.ashBalance).toBe(8);
+    expect(uMid.unlockProgressRatio).toBeCloseTo(8 / 24, 6);
+    expect(uMid.unlockTeaserText).toBe('距「壁垒补强」还差 16 灰烬');
+    expect(uMid.hasAffordableUnlock).toBe(false);
+
+    // Monotonic sweep across 0..1200ms with zero overshoot or CTA flicker
+    let prevRatio = -1;
+    for (let t = 0; t <= 1200; t += 50) {
+      const cur = makeUnaffordableView(t);
+      expect(cur.unlockProgressRatio).toBeGreaterThanOrEqual(prevRatio - 1e-9);
+      expect(cur.unlockProgressRatio).toBeLessThanOrEqual(15 / 24 + 1e-9);
+      expect(cur.hasAffordableUnlock).toBe(false);
+      expect(cur.primaryCtaLabel).toBe('前往军械库');
+      expect(cur.quickRestartCtaLabel).toBe('[R] 再来一局');
+      expect(cur.newBestBadgeText).toBe('新纪录！');
+      prevRatio = cur.unlockProgressRatio;
+    }
+
+    const uDone = makeUnaffordableView(SETTLEMENT_ROLL_DURATION_MS);
+    expect(uDone.roll.complete).toBe(true);
+    expect(uDone.roll.ashBalance).toBe(15);
+    expect(uDone.unlockProgressRatio).toBeCloseTo(15 / 24, 6);
+    expect(uDone.unlockTeaserText).toBe('距「壁垒补强」还差 9 灰烬');
+
+    // 2. Threshold-crossing run rolling 10 -> 30 across 24-cost 壁垒补强
+    const crossingSettlement: RunAshSettlement = {
+      ...unaffordableSettlement,
+      totalAshEarned: 20,
+      previousAsh: 10,
+      newAshBalance: 30,
+    };
+    const crossingMilestones: MetaUnlockMilestones = {
+      ...unaffordableMilestones,
+      affordableCount: 3,
+      newlyAffordableCount: 3,
+      affordableTurretNames: [],
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 24,
+        missingAsh: 0,
+        progressRatio: 1,
+      },
+    };
+    const makeCrossingView = (elapsedMs: number) =>
+      buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 4,
+        kills: 100,
+        scrap: 150,
+        score: 1200,
+        runDurationMs: 48_000,
+        settlement: crossingSettlement,
+        milestones: crossingMilestones,
+        liveAshBalance: 30,
+        elapsedMs,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+
+    // t = 0ms -> roll.ashBalance = 10 < 24: bar at 10/24, countdown text, CTA stays anchored (hasAffordableUnlock === true)
+    const c0 = makeCrossingView(0);
+    expect(c0.roll.complete).toBe(false);
+    expect(c0.roll.ashBalance).toBe(10);
+    expect(c0.unlockProgressRatio).toBeCloseTo(10 / 24, 6);
+    expect(c0.unlockTeaserText).toBe('距「壁垒补强」还差 14 灰烬');
+    expect(c0.hasAffordableUnlock).toBe(true);
+    expect(c0.primaryCtaLabel).toBe('前往军械库');
+    expect(c0.quickRestartCtaLabel).toBe('[R] 再来一局');
+    expect(c0.newBestBadgeText).toBe('新纪录！');
+
+    // t = 300ms -> roll.ashBalance = 10 + floor(20 * 5/9) = 21 < 24: still counting down
+    const cBefore = makeCrossingView(300);
+    expect(cBefore.roll.ashBalance).toBe(21);
+    expect(cBefore.unlockProgressRatio).toBeCloseTo(21 / 24, 6);
+    expect(cBefore.unlockTeaserText).toBe('距「壁垒补强」还差 3 灰烬');
+    expect(cBefore.hasAffordableUnlock).toBe(true);
+
+    // t = 450ms -> roll.ashBalance = 10 + floor(20 * 0.75) = 25 >= 24: crosses threshold -> 1.0 + celebratory 可解锁!
+    const cCrossed = makeCrossingView(450);
+    expect(cCrossed.roll.complete).toBe(false);
+    expect(cCrossed.roll.ashBalance).toBe(25);
+    expect(cCrossed.unlockProgressRatio).toBe(1);
+    expect(cCrossed.unlockTeaserText).toBe('军械库有 3 项新武装可解锁！');
+    expect(cCrossed.hasAffordableUnlock).toBe(true);
+
+    // Post-roll (t = 900ms & 1200ms): byte-identical to final milestones
+    const cDone = makeCrossingView(SETTLEMENT_ROLL_DURATION_MS);
+    const cAfter = makeCrossingView(1200);
+    expect(cDone.roll.complete).toBe(true);
+    expect(cDone.unlockProgressRatio).toBe(1);
+    expect(cDone.unlockTeaserText).toBe('军械库有 3 项新武装可解锁！');
+    expect(cAfter.unlockProgressRatio).toBe(cDone.unlockProgressRatio);
+    expect(cAfter.unlockTeaserText).toBe(cDone.unlockTeaserText);
+
+    // 3. Already-affordable before run (30 -> 60 across 24-cost item) shows 1.0 & celebratory 可解锁 from t=0ms
+    const alreadyAffordable = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 6,
+      kills: 150,
+      scrap: 240,
+      score: 1800,
+      runDurationMs: 65_000,
+      settlement: { ...crossingSettlement, totalAshEarned: 30, previousAsh: 30, newAshBalance: 60 },
+      milestones: crossingMilestones,
+      elapsedMs: 0,
+      durationMs: SETTLEMENT_ROLL_DURATION_MS,
+    });
+    expect(alreadyAffordable.unlockProgressRatio).toBe(1);
+    expect(alreadyAffordable.unlockTeaserText).toBe('军械库有 3 项新武装可解锁！');
+    expect(alreadyAffordable.hasAffordableUnlock).toBe(true);
+
+    // 4. Maxed Armory (affordableCount === 0, nextCheapestUnlock === null) stays maxed at t=0ms
+    const maxedView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 5000,
+      runDurationMs: 120_000,
+      settlement: { ...crossingSettlement, outcome: 'victory', totalAshEarned: 50, previousAsh: 100, newAshBalance: 150 },
+      milestones: {
+        ...unaffordableMilestones,
+        nextLockedTurret: null,
+        nextCheapestUnlock: null,
+      },
+      elapsedMs: 0,
+      durationMs: SETTLEMENT_ROLL_DURATION_MS,
+    });
+    expect(maxedView.unlockProgressRatio).toBe(1);
+    expect(maxedView.unlockTeaserText).toBe('军械库全部武装已满级');
+  });
+
+  it('[R27 P3] guards stale hasAffordableUnlock=false snapshots and preserves live milestones during hasExternalLiveSync mid-roll', () => {
+    const baseLockedTurret = {
+      kind: 'turret' as const,
+      id: 'ridgebreaker',
+      name: '断脊',
+      subtitle: '重轨炮',
+      cost: 80,
+      missingAsh: 60,
+      progressRatio: 20 / 80,
+    };
+
+    // 1. Defensive case: stale/synthetic hasAffordableUnlock === false with nextCost <= roll.ashBalance < targetAshBalance
+    //    MUST NOT enter the rolling branch and emit contradictory 100% bar (1.0) alongside "还差 1 灰烬"!
+    const staleRollSettlement: RunAshSettlement = {
+      outcome: 'defeat',
+      finalTide: 6,
+      kills: 150,
+      tideAsh: 24,
+      killAsh: 6,
+      victoryBonusAsh: 0,
+      salvageLevel: 0,
+      salvageMultiplier: 1,
+      totalAshEarned: 30,
+      previousAsh: 20,
+      newAshBalance: 50,
+      isNewBestTide: false,
+      prevBestTide: 8,
+      newBestTide: 8,
+    };
+    const staleZeroMissingMilestones: MetaUnlockMilestones = {
+      affordableCount: 0,
+      newlyAffordableCount: 0,
+      affordableTurretNames: [],
+      nextLockedTurret: baseLockedTurret,
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 20,
+        missingAsh: 0,
+        progressRatio: 1,
+      },
+      unlockedTurretCount: 1,
+      totalTurretCount: 6,
+      unlockedCardCount: 0,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 0,
+      bonusLevelsTotal: 19,
+    };
+    const stalePartialMilestones: MetaUnlockMilestones = {
+      ...staleZeroMissingMilestones,
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 20,
+        missingAsh: 5,
+        progressRatio: 15 / 20,
+      },
+    };
+
+    for (const elapsedMs of [0, 300] as const) {
+      const staleZeroView = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 6,
+        kills: 150,
+        scrap: 180,
+        score: 1500,
+        runDurationMs: 52_000,
+        settlement: staleRollSettlement,
+        milestones: staleZeroMissingMilestones,
+        liveAshBalance: 50,
+        elapsedMs,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+      // roll.ashBalance is 20 (t=0) or 36 (t=300): nextCost (20) <= roll.ashBalance < targetAshBalance (50)
+      expect(staleZeroView.roll.complete).toBe(false);
+      expect(staleZeroView.roll.ashBalance).toBeGreaterThanOrEqual(20);
+      expect(staleZeroView.roll.ashBalance).toBeLessThan(50);
+      expect(staleZeroView.hasAffordableUnlock).toBe(false);
+      expect(staleZeroView.unlockProgressRatio).toBe(1);
+      expect(staleZeroView.unlockTeaserText).not.toBe('距「壁垒补强」还差 1 灰烬');
+      expect(staleZeroView.unlockTeaserText).toBe('距「壁垒补强」还差 0 灰烬');
+
+      const stalePartialView = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 6,
+        kills: 150,
+        scrap: 180,
+        score: 1500,
+        runDurationMs: 52_000,
+        settlement: staleRollSettlement,
+        milestones: stalePartialMilestones,
+        liveAshBalance: 50,
+        elapsedMs,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+      expect(stalePartialView.unlockProgressRatio).toBeCloseTo(15 / 20, 6);
+      expect(stalePartialView.unlockTeaserText).toBe('距「壁垒补强」还差 5 灰烬');
+    }
+
+    // 2. hasExternalLiveSync + milestones at mid-roll (t = 0ms & t = 300ms):
+    // 2a. Cross-tab increase: 0 -> 17 synced to liveAshBalance: 180 with affordable milestones
+    //     must immediately surface unlockProgressRatio === 1 and celebratory 可解锁 (never masked by previousAsh: 0)
+    const run0To17: RunAshSettlement = {
+      outcome: 'defeat',
+      finalTide: 3,
+      kills: 125,
+      tideAsh: 12,
+      killAsh: 5,
+      victoryBonusAsh: 0,
+      salvageLevel: 0,
+      salvageMultiplier: 1,
+      totalAshEarned: 17,
+      previousAsh: 0,
+      newAshBalance: 17,
+      isNewBestTide: true,
+      prevBestTide: 0,
+      newBestTide: 3,
+    };
+    const liveAffordableMilestones: MetaUnlockMilestones = {
+      affordableCount: 5,
+      newlyAffordableCount: 5,
+      affordableTurretNames: ['断脊'],
+      nextLockedTurret: { ...baseLockedTurret, missingAsh: 0, progressRatio: 1 },
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 20,
+        missingAsh: 0,
+        progressRatio: 1,
+      },
+      unlockedTurretCount: 1,
+      totalTurretCount: 6,
+      unlockedCardCount: 0,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 0,
+      bonusLevelsTotal: 19,
+    };
+    for (const elapsedMs of [0, 300] as const) {
+      const syncedUp = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 3,
+        kills: 125,
+        scrap: 95,
+        score: 760,
+        runDurationMs: 34_000,
+        settlement: run0To17,
+        milestones: liveAffordableMilestones,
+        liveAshBalance: 180,
+        elapsedMs,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+      expect(syncedUp.roll.complete).toBe(false);
+      expect(syncedUp.roll.targetAshBalance).toBe(180);
+      expect(syncedUp.hasAffordableUnlock).toBe(true);
+      expect(syncedUp.unlockProgressRatio).toBe(1);
+      expect(syncedUp.unlockTeaserText).toBe('可解锁新炮「断脊」等 5 项');
+    }
+
+    // 2b. Cross-tab decrease: 0 -> 30 synced to liveAshBalance: 6 and 0, AND 50 -> 158 synced to liveAshBalance: 6
+    //     with unaffordable milestones must immediately reflect live 6/20 (还差 14 灰烬) and 0/20 (还差 20 灰烬)
+    const run0To30: RunAshSettlement = {
+      ...run0To17,
+      finalTide: 6,
+      kills: 150,
+      tideAsh: 24,
+      killAsh: 6,
+      totalAshEarned: 30,
+      previousAsh: 0,
+      newAshBalance: 30,
+    };
+    const liveUnaffordable6: MetaUnlockMilestones = {
+      affordableCount: 0,
+      newlyAffordableCount: 0,
+      affordableTurretNames: [],
+      nextLockedTurret: { ...baseLockedTurret, missingAsh: 74, progressRatio: 6 / 80 },
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 20,
+        missingAsh: 14,
+        progressRatio: 6 / 20,
+      },
+      unlockedTurretCount: 1,
+      totalTurretCount: 6,
+      unlockedCardCount: 0,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 0,
+      bonusLevelsTotal: 19,
+    };
+    const liveUnaffordable0: MetaUnlockMilestones = {
+      ...liveUnaffordable6,
+      nextLockedTurret: { ...baseLockedTurret, missingAsh: 80, progressRatio: 0 },
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        subtitle: 'Lv.1',
+        cost: 20,
+        missingAsh: 20,
+        progressRatio: 0,
+      },
+    };
+
+    for (const elapsedMs of [0, 300] as const) {
+      const syncedDownTo6 = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 6,
+        kills: 150,
+        scrap: 160,
+        score: 1400,
+        runDurationMs: 46_000,
+        settlement: run0To30,
+        milestones: liveUnaffordable6,
+        liveAshBalance: 6,
+        elapsedMs,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+      expect(syncedDownTo6.roll.complete).toBe(false);
+      expect(syncedDownTo6.roll.targetAshBalance).toBe(6);
+      expect(syncedDownTo6.hasAffordableUnlock).toBe(false);
+      expect(syncedDownTo6.unlockProgressRatio).toBeCloseTo(6 / 20, 6);
+      expect(syncedDownTo6.unlockTeaserText).toBe('距「壁垒补强」还差 14 灰烬');
+
+      const syncedDownTo0 = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 6,
+        kills: 150,
+        scrap: 160,
+        score: 1400,
+        runDurationMs: 46_000,
+        settlement: run0To30,
+        milestones: liveUnaffordable0,
+        liveAshBalance: 0,
+        elapsedMs,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+      expect(syncedDownTo0.roll.complete).toBe(false);
+      expect(syncedDownTo0.roll.targetAshBalance).toBe(0);
+      expect(syncedDownTo0.hasAffordableUnlock).toBe(false);
+      expect(syncedDownTo0.unlockProgressRatio).toBe(0);
+      expect(syncedDownTo0.unlockTeaserText).toBe('距「壁垒补强」还差 20 灰烬');
+
+      // 50 -> 158 synced down to liveAshBalance: 6 (previousAsh 50 > nextCost 20 > live 6)
+      const synced50To158DownTo6 = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 8,
+        kills: 120,
+        scrap: 240,
+        score: 2100,
+        runDurationMs: 70_000,
+        settlement: sampleSettlement, // previousAsh: 50, newAshBalance: 158
+        milestones: liveUnaffordable6,
+        liveAshBalance: 6,
+        elapsedMs,
+        durationMs: SETTLEMENT_ROLL_DURATION_MS,
+      });
+      expect(synced50To158DownTo6.roll.complete).toBe(false);
+      expect(synced50To158DownTo6.roll.targetAshBalance).toBe(6);
+      expect(synced50To158DownTo6.hasAffordableUnlock).toBe(false);
+      expect(synced50To158DownTo6.unlockProgressRatio).toBeCloseTo(6 / 20, 6);
+      expect(synced50To158DownTo6.unlockTeaserText).toBe('距「壁垒补强」还差 14 灰烬');
+    }
   });
 });
 
@@ -1520,8 +2022,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         trigger: (s) => s.keysByCode.get(32)?.emit('down', {}, { repeat: false }),
       },
       {
-        label: 'press H key immediately (100ms)',
-        advanceBeforeMs: 100,
+        label: 'press H key after endCooldownMs (350ms)',
+        advanceBeforeMs: 350,
         trigger: (s) => s.keysByCode.get(72)?.emit('down', {}, { repeat: false }),
       },
     ];
@@ -1836,13 +2338,17 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.sim.phase).toBe('combat');
     expect(s.armoryInputLockMs).toBe(0);
 
-    // Also test rapid double-tap [H] from Settlement: OS repeat ignored, 1st opens Armory with 240ms lock, 2nd stays in Armory
+    // Also test rapid double-tap [H] from Settlement: blocked during endCooldownMs > 0, then OS repeat ignored, 1st opens Armory with 240ms lock, 2nd stays in Armory
     const simRun3 = s.sim;
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
       { type: 'run_end', tick: 1200, outcome: 'defeat', finalTide: 4, kills: 40, score: 650 },
     ]);
     advanceMs(scene, 100, 50);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    advanceMs(scene, 250, 50);
+    expect(s.endCooldownMs).toBe(0);
     s.keysByCode.get(72)?.emit('down', {}, { repeat: true });
     expect(s.armoryOpen).toBe(false);
     s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
@@ -3362,7 +3868,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
   });
 
   it('20. [Settlement 1-Tap Quick Restart + Defect #1 Visual Hierarchy] Primary amber follows hasAffordableUnlock (Run-1 amber Quick Restart + slate Armory CTA; affordable amber Armory CTA + slate Quick Restart; WCAG >= 3.0:1 / >= 4.5:1, 0 earcut, 0 post-roll redraws), enforces endCooldownMs, restarts cleanly on desktop click, and hides in stress/dev-jump modes', () => {
-    // 20a. Early Run-1 defeat (+17 Ash -> 17 < 24 cheapest -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
+    // 20a. Early Run-1 defeat (+17 Ash -> 17 < 20 cheapest -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({ ash: 0 });
     scene.create();
@@ -3370,7 +3876,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
-      // tide 4 defeat: tideAsh = 3*4 + 4 = 16; kills 25 -> killAsh = 1; total = 17 -> bal = 17 (< 24 cheapest)
+      // tide 4 defeat: tideAsh = 3*4 + 4 = 16; kills 25 -> killAsh = 1; total = 17 -> bal = 17 (< 20 cheapest)
       { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
     ]);
     expect(scene.getMetaStore().getState().ash).toBe(17);
@@ -3782,7 +4288,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
     expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
 
-    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode (35 - 24 = 11 < 24 cheapest) -> touch 轻点「出击」开战
+    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode (35 - 20 = 15 < 20 cheapest) -> touch 轻点「出击」开战
     scene.getMetaStore().resetForTesting({ ash: 35 });
     s.input.emit('pointerdown', {
       x: 120,
@@ -3804,6 +4310,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     });
     s.renderOverlays();
     expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(scene.getMetaStore().getState().ash).toBe(15);
+    expect(scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount).toBe(0);
     expect(s.armoryNoticeLabel.text).toContain('已强化 壁垒补强 至 Lv.1');
     expect(s.armoryNoticeLabel.text).toContain(' · 轻点「出击」开战');
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
@@ -4033,6 +4541,513 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.sim).not.toBe(simClimax);
     expect(s.sim.phase).toBe('combat');
     expect(s.climaxVictoryOutro.getSnapshot().act).toBe('idle');
+
+    s.events.emit('shutdown');
+  });
+
+  it('29. [R27 P3] Live AshtideScene rolling milestone bar & teaser: monotonic cyan fill for unaffordable runs, cyan->green+gold flip at threshold crossing with zero CTA flicker, and zero post-roll churn/reads', () => {
+    const maxMilestoneInnerW = SETTLEMENT_MILESTONE_BAR.w - 4;
+    const findMilestoneFill = (s: SceneTestAccess) =>
+      s.overlayGfx.fillRects.find(
+        (r) =>
+          r.x === SETTLEMENT_MILESTONE_BAR.x + 2 &&
+          r.y === SETTLEMENT_MILESTONE_BAR.y + 2 &&
+          r.h === SETTLEMENT_MILESTONE_BAR.h - 4,
+      );
+    const findMilestoneTopBorder = (s: SceneTestAccess) =>
+      s.overlayGfx.fillRects.find(
+        (r) =>
+          r.x === SETTLEMENT_MILESTONE_BAR.x &&
+          r.y === SETTLEMENT_MILESTONE_BAR.y &&
+          r.w === SETTLEMENT_MILESTONE_BAR.w &&
+          r.h < 4,
+      );
+    const findPrimaryCtaFill = (s: SceneTestAccess) =>
+      s.overlayGfx.fillRects.find(
+        (r) =>
+          r.x === SETTLEMENT_CTA_BTN.x &&
+          r.y === SETTLEMENT_CTA_BTN.y &&
+          r.w === SETTLEMENT_CTA_BTN.w &&
+          r.h === SETTLEMENT_CTA_BTN.h,
+      );
+    const findQuickRestartFill = (s: SceneTestAccess) =>
+      s.overlayGfx.fillRects.find(
+        (r) =>
+          r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+          r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+          r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+          r.h === SETTLEMENT_QUICK_RESTART_BTN.h,
+      );
+
+    // --- 29a. Unaffordable run (0 -> 17 vs cheapest 20 壁垒补强) ---
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 0 });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      // defeat tide 3 + 125 kills => tideAsh = 2*4 + 4 = 12, killAsh = floor(125*0.04) = 5 => total = 17
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 320, outcome: 'defeat', finalTide: 3, kills: 125, score: 900 },
+      ]);
+
+      s.renderOverlays();
+      const clears0 = s.overlayGfx.clearCalls;
+      expect(s.settlementMilestoneLabel.visible).toBe(true);
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 20 灰烬');
+      expect(findMilestoneFill(s)).toBeUndefined();
+      expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
+      expect(findPrimaryCtaFill(s)?.color).toBe(0x1a202c);
+      expect(findQuickRestartFill(s)?.color).toBe(0xf59e0b);
+
+      // t = 200ms -> eased = 32/81, ashBalance = floor(17 * 32/81) = 6 -> 6/20, 还差 14
+      advanceMs(scene, 200, 50);
+      const clears200 = s.overlayGfx.clearCalls;
+      const fill200 = findMilestoneFill(s);
+      expect(clears200).toBeGreaterThan(clears0);
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 14 灰烬');
+      expect(fill200).toBeDefined();
+      expect(fill200!.color).toBe(0x38bdf8);
+      expect(fill200!.w).toBeCloseTo(maxMilestoneInnerW * (6 / 20), 4);
+      expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
+
+      // t = 450ms -> eased = 0.75, ashBalance = floor(17 * 0.75) = 12 -> 12/20, 还差 8
+      advanceMs(scene, 250, 50);
+      const clears450 = s.overlayGfx.clearCalls;
+      const fill450 = findMilestoneFill(s);
+      expect(clears450).toBeGreaterThan(clears200);
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 8 灰烬');
+      expect(fill450).toBeDefined();
+      expect(fill450!.color).toBe(0x38bdf8);
+      expect(fill450!.w).toBeCloseTo(maxMilestoneInnerW * (12 / 20), 4);
+      expect(fill450!.w).toBeGreaterThan(fill200!.w);
+
+      // t = 900ms -> roll complete, ashBalance = 17 -> 17/20, 还差 3
+      advanceMs(scene, 450, 50);
+      const clears900 = s.overlayGfx.clearCalls;
+      const fill900 = findMilestoneFill(s);
+      expect(clears900).toBeGreaterThan(clears450);
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 3 灰烬');
+      expect(fill900).toBeDefined();
+      expect(fill900!.color).toBe(0x38bdf8);
+      expect(fill900!.w).toBeCloseTo(maxMilestoneInnerW * (17 / 20), 4);
+      expect(fill900!.w).toBeGreaterThan(fill450!.w);
+      expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
+      expect(s.overlayGfx.strokeRectCalls).toBe(0);
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+      expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+
+      // Post-roll steady frames: 0 overlayGfx.clearCalls, 0 label setTextCalls, 0 metaStore.getState() calls
+      const steadyClears = s.overlayGfx.clearCalls;
+      const steadyLabelCalls = s.settlementMilestoneLabel.setTextCalls;
+      const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+      advanceMs(scene, 1000, 16.67);
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+      expect(s.settlementMilestoneLabel.setTextCalls).toBe(steadyLabelCalls);
+      expect(getStateSpy).toHaveBeenCalledTimes(0);
+
+      s.events.emit('shutdown');
+    }
+
+    // --- 29b. Threshold-crossing run (0 -> 22 vs cheapest 20 壁垒补强) ---
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 0 });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      // defeat tide 4 + 150 kills => tideAsh = 3*4 + 4 = 16, killAsh = floor(150*0.04) = 6 => total = 22 (3 Lv.1 unlocks: 20/20/22)
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 4, kills: 150, score: 1300 },
+      ]);
+
+      // t = 0ms: roll.ashBalance = 0 < 20 -> cyan border, countdown label, primary CTA ALREADY amber with zero flicker
+      s.renderOverlays();
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 20 灰烬');
+      expect(findMilestoneFill(s)).toBeUndefined();
+      expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
+      expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
+      expect(findQuickRestartFill(s)?.color).toBe(0x1a202c);
+
+      // t = 250ms: eased = 155/324, ashBalance = floor(22 * 155/324) = 10 < 20 -> cyan fill (0x38bdf8), cyan border, CTA still amber
+      advanceMs(scene, 250, 50);
+      const fill250 = findMilestoneFill(s);
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 10 灰烬');
+      expect(fill250).toBeDefined();
+      expect(fill250!.color).toBe(0x38bdf8);
+      expect(fill250!.w).toBeCloseTo(maxMilestoneInnerW * (10 / 20), 4);
+      expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
+      expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
+      expect(findQuickRestartFill(s)?.color).toBe(0x1a202c);
+
+      // t = 500ms: eased = 65/81, ashBalance = floor(22 * 65/81) = 17 < 20 -> still cyan fill (0x38bdf8), growing wider, CTA still amber
+      advanceMs(scene, 250, 50);
+      const fill500 = findMilestoneFill(s);
+      expect(s.settlementMilestoneLabel.text).toBe('距「壁垒补强」还差 3 灰烬');
+      expect(fill500).toBeDefined();
+      expect(fill500!.color).toBe(0x38bdf8);
+      expect(fill500!.w).toBeCloseTo(maxMilestoneInnerW * (17 / 20), 4);
+      expect(fill500!.w).toBeGreaterThan(fill250!.w);
+      expect(findMilestoneTopBorder(s)?.color).toBe(0x67b8e8);
+      expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
+
+      // t = 700ms: eased = 77/81, ashBalance = floor(22 * 77/81) = 20 >= 20 -> crosses threshold mid-roll!
+      // Bar flips to celebratory green (0x22c55e) at 100% width + gold border, label flips to 可解锁, CTA stays amber!
+      advanceMs(scene, 200, 50);
+      const viewCrossed = scene.getRunSettlementViewState()!;
+      expect(viewCrossed.roll.complete).toBe(false);
+      expect(viewCrossed.roll.ashBalance).toBe(20);
+      expect(s.settlementMilestoneLabel.text).toContain('可解锁');
+      expect(s.settlementMilestoneLabel.text).toBe('军械库有 3 项新武装可解锁！');
+      const fill700 = findMilestoneFill(s);
+      expect(fill700).toBeDefined();
+      expect(fill700!.color).toBe(0x22c55e);
+      expect(fill700!.w).toBeCloseTo(maxMilestoneInnerW, 4);
+      const border700 = findMilestoneTopBorder(s);
+      expect(border700).toBeDefined();
+      expect(border700!.color).not.toBe(0x67b8e8);
+      expect((border700!.color >> 16) & 0xff).toBeGreaterThanOrEqual(0xf0);
+      expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
+      expect(findQuickRestartFill(s)?.color).toBe(0x1a202c);
+
+      // t = 900ms: roll complete at 22 Ash -> stays green 100% + celebratory label + amber CTA
+      advanceMs(scene, 200, 50);
+      const viewFinal = scene.getRunSettlementViewState()!;
+      expect(viewFinal.roll.complete).toBe(true);
+      expect(viewFinal.roll.ashBalance).toBe(22);
+      expect(s.settlementMilestoneLabel.text).toBe('军械库有 3 项新武装可解锁！');
+      const fill900 = findMilestoneFill(s);
+      expect(fill900).toBeDefined();
+      expect(fill900!.color).toBe(0x22c55e);
+      expect(fill900!.w).toBeCloseTo(maxMilestoneInnerW, 4);
+      expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
+      expect(s.overlayGfx.strokeRectCalls).toBe(0);
+      expect(s.overlayGfx.strokePathCalls).toBe(0);
+      expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+
+      // Post-roll steady frames (t > 900ms): 0 overlayGfx.clearCalls, 0 settlementMilestoneLabel.setTextCalls, 0 metaStore.getState() calls
+      const steadyClears = s.overlayGfx.clearCalls;
+      const steadyLabelCalls = s.settlementMilestoneLabel.setTextCalls;
+      const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+      advanceMs(scene, 1000, 16.67);
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+      expect(s.settlementMilestoneLabel.setTextCalls).toBe(steadyLabelCalls);
+      expect(getStateSpy).toHaveBeenCalledTimes(0);
+
+      s.events.emit('shutdown');
+    }
+
+    // --- 29c. Already-affordable before run (30 -> 52 vs cheapest 20): green + gold immediately at t = 0ms ---
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 30 });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        { type: 'run_end', tick: 420, outcome: 'defeat', finalTide: 4, kills: 150, score: 1300 },
+      ]);
+
+      s.renderOverlays();
+      const fill0 = findMilestoneFill(s);
+      expect(s.settlementMilestoneLabel.text).toContain('可解锁');
+      expect(fill0).toBeDefined();
+      expect(fill0!.color).toBe(0x22c55e);
+      expect(fill0!.w).toBeCloseTo(maxMilestoneInnerW, 4);
+      expect(findMilestoneTopBorder(s)?.color).not.toBe(0x67b8e8);
+      expect(findPrimaryCtaFill(s)?.color).toBe(0xf59e0b);
+
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('30. [Wave-6 BUG-2] Meta-disabled (?cards=all / ?tide=20) Settlement enforces touch pointerup tap-threshold (28px) and preserves pointer suppression on touch & mouse restart', () => {
+    type Bug2SceneAccess = SceneTestAccess & {
+      runSeed: number;
+      touchSettlementDownPointerId: number | null;
+      touchSettlementDownTargetId: 'cta' | 'restart' | null;
+      activePointerIds: Set<number>;
+      touchTracker: {
+        isTouchModeActive: () => boolean;
+        isPointerSuppressed: (pointerId: number) => boolean;
+      };
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+
+    const makePtr = (
+      id: number,
+      x: number,
+      y: number,
+      wasTouch: boolean,
+      isDown: boolean,
+    ) => ({
+      id,
+      x,
+      y,
+      button: 0,
+      wasTouch,
+      isDown,
+      leftButtonDown: () => isDown,
+      rightButtonDown: () => false,
+    });
+
+    try {
+      // --- 30a. ?cards=all touch Settlement: drag > 28px blocked, bottom-bar release blocked, clean tap confirms + preserves resting finger suppression ---
+      win.location.search = '?cards=all';
+      const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+      const sceneTouch = new AshtideScene();
+      sceneTouch.create();
+      const st = sceneTouch as unknown as Bug2SceneAccess;
+
+      // Finger #1 enters touch mode in combat and stays held across defeat
+      st.input.emit('pointerdown', makePtr(1, 260, 480, true, true));
+      expect(st.touchTracker.isTouchModeActive()).toBe(true);
+      expect(st.activePointerIds.has(1)).toBe(true);
+
+      st.sim.phase = 'defeat';
+      st.consumeSimEvents([
+        { type: 'run_end', tick: 360, outcome: 'defeat', finalTide: 5, kills: 60, score: 1100 },
+      ]);
+      expect(st.touchTracker.isPointerSuppressed(1)).toBe(true);
+      advanceMs(sceneTouch, 350, 50);
+      expect(st.endCooldownMs).toBe(0);
+
+      const simBeforeTouch = st.sim;
+      const seedBeforeTouch = st.runSeed;
+
+      // Drag > 28px on meta-disabled Settlement MUST NOT restart on pointerdown OR pointerup
+      st.input.emit('pointerdown', makePtr(2, 220, 420, true, true));
+      expect(st.sim, 'pointerdown must not immediately restart in touch mode').toBe(simBeforeTouch);
+      expect(st.sim.phase).toBe('defeat');
+      expect(st.touchSettlementDownPointerId).toBe(2);
+      expect(st.touchSettlementDownTargetId).toBe('restart');
+
+      st.input.emit('pointermove', makePtr(2, 220, 460, true, true));
+      st.input.emit('pointerup', makePtr(2, 220, 460, true, false));
+      expect(st.sim, 'dragging > 28px must cancel restart').toBe(simBeforeTouch);
+      expect(st.sim.phase).toBe('defeat');
+      expect(st.touchSettlementDownPointerId).toBeNull();
+
+      // Releasing inside bottom bar band (y >= 906) even within 28px must not restart
+      st.input.emit('pointerdown', makePtr(3, 220, 900, true, true));
+      expect(st.sim).toBe(simBeforeTouch);
+      st.input.emit('pointerup', makePtr(3, 220, 912, true, false));
+      expect(st.sim, 'releasing in bottom bar band must not restart').toBe(simBeforeTouch);
+
+      // Clean tap (<= 28px) restarts next run cleanly AND preserves resting Finger #1 suppression
+      st.input.emit('pointerdown', makePtr(4, 200, 400, true, true));
+      expect(st.sim, 'fresh touch down waits for pointerup').toBe(simBeforeTouch);
+      expect(st.touchSettlementDownPointerId).toBe(4);
+      st.input.emit('pointerup', makePtr(4, 210, 408, true, false));
+
+      expect(st.sim, 'clean touch tap restarts next run').not.toBe(simBeforeTouch);
+      expect(st.sim.phase).toBe('combat');
+      expect(st.runSeed).toBe(seedBeforeTouch + 1);
+      expect(st.armoryOpen).toBe(false);
+      expect(st.touchTracker.isPointerSuppressed(1)).toBe(true);
+      expect(st.activePointerIds.has(1)).toBe(true);
+
+      // Moving still-held resting Finger #1 must NOT fire or hijack aim
+      st.input.emit('pointermove', makePtr(1, 290, 440, true, true));
+      expect(st.pointerDownLeft).toBe(false);
+      expect(setItemSpy).toHaveBeenCalledTimes(0);
+
+      st.events.emit('shutdown');
+      setItemSpy.mockRestore();
+
+      // --- 30b. ?tide=20 desktop mouse Settlement: pointerdown restarts while preserving suppressLeftFireUntilRelease ---
+      win.location.search = '?tide=20';
+      const sceneMouse = new AshtideScene();
+      sceneMouse.create();
+      const sm = sceneMouse as unknown as Bug2SceneAccess;
+
+      sm.sim.tide = 20;
+      sm.sim.phase = 'victory';
+      sm.consumeSimEvents([
+        { type: 'run_end', tick: 900, outcome: 'victory', finalTide: 20, kills: 200, score: 8000 },
+      ]);
+      advanceMs(sceneMouse, 350, 50);
+      expect(sm.endCooldownMs).toBe(0);
+
+      const simBeforeMouse = sm.sim;
+      const seedBeforeMouse = sm.runSeed;
+
+      // Desktop left mouse down restarts immediately while suppressing left fire until release
+      sm.input.emit('pointerdown', makePtr(0, 200, 400, false, true));
+      expect(sm.sim).not.toBe(simBeforeMouse);
+      expect(sm.sim.phase).toBe('combat');
+      expect(sm.runSeed).toBe(seedBeforeMouse + 1);
+      expect(sm.armoryOpen).toBe(false);
+      expect(sm.suppressLeftFireUntilRelease).toBe(true);
+      expect(sm.pillPointerCaptured).toBe(true);
+      expect(sm.pointerDownLeft).toBe(false);
+      expect(sm.touchTracker.isPointerSuppressed(0)).toBe(true);
+
+      // Dragging still-held mouse button must NOT fire before mouseup
+      sm.input.emit('pointermove', makePtr(0, 240, 360, false, true));
+      expect(sm.suppressLeftFireUntilRelease).toBe(true);
+      expect(sm.pointerDownLeft).toBe(false);
+
+      // Mouse release clears suppression cleanly
+      sm.input.emit('pointerup', makePtr(0, 240, 360, false, false));
+      expect(sm.suppressLeftFireUntilRelease).toBe(false);
+      expect(sm.touchTracker.isPointerSuppressed(0)).toBe(false);
+
+      sm.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+    }
+  });
+
+  it('31. [Wave-6 BUG-3 + Touch Polish A/B] Guards [H] against defeat endCooldownMs > 0, renders touch Armory "已解锁 · 轻点装配", and positions upgrade-phase a11yToastLabel clear of detail panel', () => {
+    type Bug3PolishSceneAccess = SceneTestAccess & {
+      armoryTurretSlots: Array<{
+        titleText: { text: string; visible: boolean };
+        subText: { text: string; visible: boolean };
+      }>;
+      upgradeHeader: { y: number; visible: boolean };
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    scene.create();
+    const s = scene as unknown as Bug3PolishSceneAccess;
+
+    // --- 31a. [Wave-6 BUG-3]: [H] during defeat endCooldownMs > 0 must NOT open Armory ---
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 320, outcome: 'defeat', finalTide: 4, kills: 45, score: 850 },
+    ]);
+    expect(s.endCooldownMs).toBe(300);
+
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen, '[H] at t=0ms (endCooldownMs=300) must stay on Settlement').toBe(false);
+
+    advanceMs(scene, 200, 50);
+    expect(s.endCooldownMs).toBe(100);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen, '[H] at t=200ms (endCooldownMs=100) must stay on Settlement').toBe(false);
+
+    advanceMs(scene, 150, 50);
+    expect(s.endCooldownMs).toBe(0);
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: true });
+    expect(s.armoryOpen, '[H] OS key repeat must be ignored').toBe(false);
+
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen, '[H] opens Armory cleanly once endCooldownMs === 0').toBe(true);
+    expect(s.armoryInputLockMs).toBe(240);
+
+    // --- 31b. Polish A: Armory unlocked turret subtext uses "已解锁 · 点击装配" on desktop and "已解锁 · 轻点装配" in touch mode ---
+    s.renderOverlays();
+    expect(s.armoryTurretSlots[0]?.subText.text).toBe('已装配出战');
+    expect(s.armoryTurretSlots[1]?.subText.text).toBe('已解锁 · 点击装配');
+
+    // Switch into touch mode via touch pointer interaction on empty Armory background
+    advanceMs(scene, 300, 50);
+    s.input.emit('pointerdown', {
+      id: 1,
+      x: 270,
+      y: 120,
+      button: 0,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 1,
+      x: 270,
+      y: 120,
+      button: 0,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    s.renderOverlays();
+    expect(s.armoryTurretSlots[0]?.subText.text).toBe('已装配出战');
+    expect(s.armoryTurretSlots[1]?.subText.text).toBe('已解锁 · 轻点装配');
+
+    // Armory-open a11y toast remains at y=894
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(894);
+
+    // --- 31c. Polish B: Upgrade-phase a11yToastLabel clears Step 3 banner (<=104), upgradeHeader (>=131), and detail panels (754..872 / 820..902) ---
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false }); // launch fresh combat run
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim.phase).toBe('combat');
+
+    s.sim.phase = 'upgrade';
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(118);
+    expect(s.a11yToastLabel.y - 7.5, 'clears Step 3 onboarding banner bottom (104)').toBeGreaterThan(104);
+    expect(s.a11yToastLabel.y + 7.5, 'clears upgradeHeader top (131)').toBeLessThan(131);
+    expect(s.a11yToastLabel.y + 7.5, 'clears upgrade detail panel top (754)').toBeLessThan(754);
+
+    // Combat phase returns toast to COMBAT_A11Y_TOAST_Y (836)
+    s.sim.phase = 'combat';
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(836);
+
+    // Live in-flight relocation WITHOUT re-toggling [M]: combat (836) -> enterUpgradePhase (118)
+    const starterCard = UPGRADE_CARDS[1]!; // chassis-kill-vent (eligible on all 6 turrets)
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      {
+        id: starterCard.id,
+        name: starterCard.name,
+        category: '规则卡',
+        summary: starterCard.ruleHook.ruleChangeSummary,
+        kind: 'rule_card',
+      },
+    ];
+    (s as unknown as { enterUpgradePhase: () => void }).enterUpgradePhase();
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(118);
+
+    // Live in-flight relocation WITHOUT re-toggling [M]: upgrade (118) -> card pick back to combat (836)
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false }); // refresh full 1100ms timer at y=118
+    expect(s.a11yToastLabel.y).toBe(118);
+    (s as unknown as { upgradeInputLockMs: number }).upgradeInputLockMs = 0;
+    (s as unknown as { pendingCardIndex: number | null }).pendingCardIndex = 0;
+    scene.update(0, 16);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(836);
+
+    // Live in-flight relocation WITHOUT re-toggling [M]: upgrade (118) -> startNewRun (836)
+    s.sim.phase = 'upgrade';
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.y).toBe(118);
+    (s as unknown as { startNewRun: (seed: number) => void }).startNewRun(20261299);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(836);
+
+    // Live in-flight relocation WITHOUT re-toggling [M]: upgrade (118) -> freezeEndPhaseVisuals (836)
+    s.sim.phase = 'upgrade';
+    s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+    expect(s.a11yToastLabel.y).toBe(118);
+    s.sim.phase = 'defeat';
+    (s as unknown as { freezeEndPhaseVisuals: (p: 'victory' | 'defeat') => void }).freezeEndPhaseVisuals('defeat');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.y).toBe(836);
 
     s.events.emit('shutdown');
   });
