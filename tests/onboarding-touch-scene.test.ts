@@ -3706,7 +3706,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
     expect(s.touchTracker.isTouchModeActive()).toBe(true);
 
-    // Early Run-1 defeat (+17 Ash -> 17 Ash total < 24 cheapest, affordableCount === 0)
+    // Early Run-1 defeat (+17 Ash -> 17 Ash total < 20 cheapest, affordableCount === 0)
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
       { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
@@ -4477,7 +4477,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryHeaderAsh.text).toContain('150');
     expect(s.armoryTurretSlots[1]!.subText.text).toContain('已装配');
 
-    // 4. Open Settlement (0 affordable initially: 5 + 12 = 17 Ash < 24 cheapest), then external Tab B writes 180 Ash via storage event ->
+    // 4. Open Settlement (0 affordable initially: 5 + 12 = 17 Ash < 20 cheapest), then external Tab B writes 180 Ash via storage event ->
     //    live-updates Settlement milestone teaser to affordable state with zero stale cache!
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Armory
     scene.getMetaStore().resetForTesting({
@@ -5633,7 +5633,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.renderOverlays();
     expect(s.overlayGfx.clearCalls).toBe(clearsAfterComplete);
 
-    // 1. Tab B buys 壁垒补强 Lv.1 (-24 Ash) leaving live ash = 6 -> BOTH overlayStats & milestone bar sync 1:1!
+    // 1. Tab B buys 壁垒补强 Lv.1 (-20 Ash) leaving live ash = 6 -> BOTH overlayStats & milestone bar sync 1:1!
     const baseState = scene.getMetaStore().getState();
     saveMetaSave(
       win.localStorage,
@@ -5648,7 +5648,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBe(6);
     expect(scene.getRunSettlementViewState()?.roll.targetAshBalance).toBe(6);
     expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 6）`);
-    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 18 灰烬');
+    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 14 灰烬');
 
     // Layer-1 cache re-engages cleanly in steady state after cross-tab update
     const clearsAfter6 = s.overlayGfx.clearCalls;
@@ -5669,7 +5669,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(scene.getRunSettlementViewState()?.roll.ashBalance).toBe(0);
     expect(scene.getRunSettlementViewState()?.roll.targetAshBalance).toBe(0);
     expect(s.overlayStats.text).toContain(`灰烬收益：+${earned}（累计 0）`);
-    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 24 灰烬');
+    expect(s.settlementMilestoneLabel.text).toBe('距「散热歧管」还差 20 灰烬');
 
     // 3. Tab B finishes a run earning up to 90 Ash -> overlayStats shows 累计 90 AND milestone unlocks 「断脊」!
     saveMetaSave(
