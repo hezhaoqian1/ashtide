@@ -258,6 +258,9 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.arcAnchorTicksLeft ?? 0);
     h = hashInt32(h, a.arcAnchorAttachedTick ?? -999);
     h = hashInt32(h, a.lastOverkillHitTick ?? -1);
+    h = hashInt32(h, a.quenchSlowTicksLeft ?? 0);
+    h = hashFloat64(h, a.quenchSlowSpeedMult ?? 1);
+    h = hashInt32(h, a.lastFuelAirHitTick ?? -1);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -318,6 +321,9 @@ export function hashSimState(state: SimState): string {
     h = hashBool(h, p.isAegisForgeShot === true);
     h = hashBool(h, p.isDeployableShot === true);
     h = hashBool(h, p.isRicochetShot === true);
+    if (p.isHighThrottleShot === true) {
+      h = hashInt32(h, 0x51a7c3);
+    }
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
@@ -336,6 +342,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, z.armorShred ?? 0);
     h = hashInt32(h, z.remainingTicks);
     h = hashInt32(h, z.maxTicks);
+    h = hashInt32(h, z.createdAtTick ?? 0);
   }
 
   const deployables = state.deployables ?? [];
@@ -356,6 +363,18 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, d.maxHp);
     h = hashInt32(h, d.createdAtTick);
     h = hashInt32(h, d.side);
+  }
+
+  const painShackles = state.painShackles ?? [];
+  h = hashInt32(h, painShackles.length);
+  for (let i = 0; i < painShackles.length; i += 1) {
+    const link = painShackles[i]!;
+    h = hashInt32(h, link.id);
+    h = hashInt32(h, link.aId);
+    h = hashInt32(h, link.bId);
+    h = hashInt32(h, link.remainingTicks);
+    h = hashInt32(h, link.maxTicks);
+    h = hashInt32(h, link.cooldownTicksLeft ?? 0);
   }
 
   h = hashBool(h, state.enableUpgrades);
@@ -535,6 +554,7 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.arcArmorShred ?? 0);
   h = hashInt32(h, em?.arcDischargeCooldownDurationTicks ?? 0);
   h = hashInt32(h, em?.arcDischargeCooldownTicks ?? 0);
+  h = hashInt32(h, em?.lastArcDischargeTick ?? -1);
   h = hashBool(h, em?.hasAegisDischarge === true);
   h = hashFloat64(h, em?.aegisTideStartShield ?? 0);
   h = hashFloat64(h, em?.aegisMinMaxBarrier ?? 0);
@@ -586,6 +606,69 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, em?.pylonGlobalRelayCooldownTicks ?? 0);
   h = hashFloat64(h, em?.pylonDirectDamageMult ?? 1);
   h = hashFloat64(h, em?.pylonHeatAccumulator ?? 0);
+  // Batch 2A expansion modifiers (undefined hashes identically to default ExpansionCardModifiers)
+  h = hashBool(h, em?.hasQuenchDischarge === true);
+  h = hashFloat64(h, em?.quenchMinHeatRatio ?? 0.6);
+  h = hashInt32(h, em?.quenchCooldownResetTicks ?? 0);
+  h = hashInt32(h, em?.quenchCooldownTicks ?? 0);
+  h = hashFloat64(h, em?.quenchMaxVentHeat ?? 0);
+  h = hashFloat64(h, em?.quenchRangeRoadUnits ?? 0);
+  h = hashFloat64(h, em?.quenchConeHalfAngleDeg ?? 0);
+  h = hashFloat64(h, em?.quenchBaseDamage ?? 0);
+  h = hashFloat64(h, em?.quenchDamagePerVentedHeat ?? 0);
+  h = hashFloat64(h, em?.quenchArmorShred ?? 0);
+  h = hashFloat64(h, em?.quenchSlowSpeedMult ?? 1);
+  h = hashInt32(h, em?.quenchSlowDurationTicks ?? 0);
+  h = hashFloat64(h, em?.quenchCoolTierFireRateMult ?? 0.65);
+  h = hashInt32(h, em?.quenchRecoveryDurationTicks ?? 0);
+  h = hashInt32(h, em?.quenchRecoveryTicks ?? 0);
+  h = hashBool(h, em?.hasCasingBypass === true);
+  h = hashFloat64(h, em?.casingBypassRatio ?? 0);
+  h = hashFloat64(h, em?.casingHeavyArmorShredBonus ?? 0);
+  h = hashFloat64(h, em?.casingUnshieldedDamageMult ?? 1);
+  h = hashBool(h, em?.casingSuppressShieldBreak === true);
+  h = hashBool(h, em?.hasScorchFuelAir === true);
+  h = hashInt32(h, em?.fuelAirArmingGraceTicks ?? 0);
+  h = hashFloat64(h, em?.fuelAirBlastRadiusMult ?? 1);
+  h = hashFloat64(h, em?.fuelAirMaxBlastRadiusPx ?? 0);
+  h = hashFloat64(h, em?.fuelAirRemainingBurnRatio ?? 0);
+  h = hashFloat64(h, em?.fuelAirFlatBonusDamage ?? 0);
+  h = hashFloat64(h, em?.fuelAirMinDamageCap ?? 0);
+  h = hashFloat64(h, em?.fuelAirMaxBaseDamageCapMult ?? 0);
+  h = hashFloat64(h, em?.fuelAirArmorShred ?? 0);
+  h = hashInt32(h, em?.fuelAirMaxDetonationsPerTick ?? 0);
+  h = hashInt32(h, em?.fuelAirDetonationsThisTick ?? 0);
+  h = hashFloat64(h, em?.fuelAirHeatMult ?? 1);
+  h = hashFloat64(h, em?.fuelAirMortarBlastMult ?? 1);
+  h = hashBool(h, em?.hasPainShackle === true);
+  h = hashInt32(h, em?.shackleLinkTimeoutTicks ?? 0);
+  h = hashFloat64(h, em?.shackleLinkMaxDistRoadUnits ?? 0);
+  h = hashInt32(h, em?.shackleDurationTicks ?? 0);
+  h = hashInt32(h, em?.shackleMaxActiveLinks ?? 0);
+  h = hashFloat64(h, em?.shackleBreakDistRoadUnits ?? 0);
+  h = hashFloat64(h, em?.shackleTransferRatio ?? 0);
+  h = hashFloat64(h, em?.shackleBossTransferRatio ?? 0);
+  h = hashFloat64(h, em?.shackleMaxBaseDamageCapMult ?? 0);
+  h = hashFloat64(h, em?.shackleActiveHeatMult ?? 1);
+  h = hashInt32(h, em?.lastShackleTargetId ?? 0);
+  h = hashInt32(h, em?.lastShackleHitTick ?? -1);
+  h = hashBool(h, em?.hasBulwarkSlam === true);
+  h = hashFloat64(h, em?.bulwarkTideStartShield ?? 0);
+  h = hashFloat64(h, em?.bulwarkMinMaxBarrier ?? 0);
+  h = hashFloat64(h, em?.bulwarkAbsorbThreshold ?? 0);
+  h = hashFloat64(h, em?.bulwarkMinShatterAbsorb ?? 0);
+  h = hashInt32(h, em?.bulwarkCooldownResetTicks ?? 0);
+  h = hashInt32(h, em?.bulwarkCooldownTicks ?? 0);
+  h = hashFloat64(h, em?.bulwarkMaxCycleAbsorbCap ?? 0);
+  h = hashFloat64(h, em?.bulwarkSlamRadiusRoadUnits ?? 0);
+  h = hashFloat64(h, em?.bulwarkBaseDamage ?? 0);
+  h = hashFloat64(h, em?.bulwarkDamagePerAbsorbed ?? 0);
+  h = hashFloat64(h, em?.bulwarkArmorShred ?? 0);
+  h = hashFloat64(h, em?.bulwarkKnockbackRoadUnits ?? 0);
+  h = hashFloat64(h, em?.bulwarkKbResistBypassRatio ?? 0);
+  h = hashFloat64(h, em?.bulwarkNormalKnockbackMult ?? 1);
+  h = hashFloat64(h, em?.bulwarkDirectDamageMult ?? 1);
+  h = hashFloat64(h, em?.bulwarkAbsorbedAccum ?? 0);
   const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;
   h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);
   if (Array.isArray(lastOfferedRuleCardIds)) {
@@ -594,6 +677,13 @@ export function hashSimState(state: SimState): string {
     }
   }
   h = hashInt32(h, em?.consecutiveNoExpansionDrafts ?? 0);
+  const poolCardIds = em?.poolCardIds;
+  h = hashInt32(h, Array.isArray(poolCardIds) ? poolCardIds.length : 0);
+  if (Array.isArray(poolCardIds)) {
+    for (let i = 0; i < poolCardIds.length; i += 1) {
+      h = hashString(h, poolCardIds[i] ?? '');
+    }
+  }
 
   h = hashString(h, state.activeDraftKind ?? '');
 

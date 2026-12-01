@@ -724,15 +724,16 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     const storage = createMemoryStorage();
     const store = new MetaProgressionStore(storage);
 
-    // 1. Fresh default resolveUnlockedUpgradeCards() and buildSimOptions() -> 16 starter base + 10 Batch-1 expansion = 26 unique cards
+    // 1. Fresh default resolveUnlockedUpgradeCards() and buildSimOptions() -> 16 starter base + all implemented expansion cards
+    const expectedFreshDefaultCount = 16 + EXPANSION_IMPLEMENTED_CARDS.length;
     const resolvedDefault = resolveUnlockedUpgradeCards(STARTER_CARD_IDS);
     const freshDefaultOpts = store.buildSimOptions();
     expect(freshDefaultOpts.upgradeCards.map((c) => c.id)).toEqual(
       resolvedDefault.map((c) => c.id),
     );
-    expect(freshDefaultOpts.upgradeCards.length).toBe(26);
+    expect(freshDefaultOpts.upgradeCards.length).toBe(expectedFreshDefaultCount);
     const freshIds = new Set(freshDefaultOpts.upgradeCards.map((c) => c.id));
-    expect(freshIds.size).toBe(26);
+    expect(freshIds.size).toBe(expectedFreshDefaultCount);
 
     for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
       expect(freshIds.has(expCard.id), `default pool must include Batch-1 card ${expCard.id}`).toBe(
@@ -751,7 +752,10 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     const rolledFresh = rollUpgradeChoices(freshSim, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
     const rolledFreshIds = new Set(rolledFresh.map((c) => c.id));
     for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
-      if (!(expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain')) {
+      if (
+        !(expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
+        expCard.draftPolicy.requiresBurnSource !== true
+      ) {
         expect(rolledFreshIds.has(expCard.id)).toBe(true);
       }
     }
@@ -771,16 +775,15 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
       expect(freshBaseIds.has(gatedId)).toBe(false);
     }
 
-    // 4. Unlocking all 4 META_GATED_CARD_IDS grows default pool 26 -> 30 (all ALL_IMPLEMENTED_UPGRADE_CARDS) and base override 16 -> 20
+    // 4. Unlocking all 4 META_GATED_CARD_IDS grows default pool to ALL_IMPLEMENTED_UPGRADE_CARDS and base override 16 -> 20
     store.resetForTesting({ ash: 1_000 });
     for (const gatedId of META_GATED_CARD_IDS) {
       expect(store.purchaseCard(gatedId).ok).toBe(true);
     }
     const fullDefaultOpts = store.buildSimOptions();
     expect(fullDefaultOpts.upgradeCards.length).toBe(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
-    expect(fullDefaultOpts.upgradeCards.length).toBe(30);
     const fullDefaultIds = new Set(fullDefaultOpts.upgradeCards.map((c) => c.id));
-    expect(fullDefaultIds.size).toBe(30);
+    expect(fullDefaultIds.size).toBe(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
     for (const card of ALL_IMPLEMENTED_UPGRADE_CARDS) {
       expect(fullDefaultIds.has(card.id)).toBe(true);
     }

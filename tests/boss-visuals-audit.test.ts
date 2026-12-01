@@ -6279,4 +6279,508 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       }
     });
   });
+
+  describe('Commit #27 — R11 Audit Fixes ([R11-3, R11-4, R11-5, R11-6])', () => {
+    it('1. [R11-3 · P1] renders protection cues on Boss escort_bulwark & Law-2 swarm_tempo_surge grunts without double-drawing Boss ground aura (WCAG >= 3.0:1 vs #333845, 0 strokePath)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const renderWorld = (s as unknown as { renderWorld: (a: number) => void }).renderWorld.bind(s);
+
+      // A. Ironspine P1 escort_bulwark marks nearby grunts with cyan protection rim/chevron (entering Boss does NOT)
+      const ironP1 = makeIronspineAsher({
+        id: 2701,
+        formIndex: 1,
+        x: 270,
+        y: 260,
+        radius: 28.5,
+        entranceComplete: true,
+        escortAuraRadius: 105,
+        escortDamageReduction: 0.25,
+      });
+      const nearGrunt = makeIronspineAsher({
+        id: 2702,
+        isBoss: false,
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        x: 220,
+        y: 290,
+        radius: 17,
+        hp: 30,
+        maxHp: 30,
+        shield: 0,
+        maxShield: 0,
+        tidebringerId: undefined,
+        escortAuraRadius: 0,
+      });
+      s.sim.tide = 5;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [ironP1, nearGrunt];
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      s.worldGfx.clear();
+      renderWorld(1);
+      expect(s.worldGfx.strokePathCount, 'Ironspine bulwark render emits 0 strokePath').toBe(0);
+      // Verify grunt draws cyan bulwark protection rim (BULWARK_MEMBER_RIM_STEADY_COLOR = 0x60bcd8 / 0x7dd3fc)
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
+      const cyanProtectedTris = s.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && (o.color === 0x60bcd8 || o.color === 0x7dd3fc),
+      );
+      expect(
+        cyanProtectedTris.length,
+        'grunt inside Ironspine P1 escort_bulwark renders cyan protection rim/chevron',
+      ).toBeGreaterThanOrEqual(4);
+
+      // Entering Boss must NOT protect grunts
+      ironP1.entranceComplete = false;
+      ironP1.y = 110;
+      renderWorld(1);
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
+      const enteringCyanTris = s.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && (o.color === 0x60bcd8 || o.color === 0x7dd3fc),
+      );
+      expect(enteringCyanTris.length, 'entering Boss must NOT grant escort_bulwark cue').toBe(0);
+
+      // B. Ashencrown P2 Law-2 swarm_tempo_surge marks buffed grunts in standard & swarm_lod tiers
+      const ashenF2 = makeAshencrownAsher({ id: 2703, formIndex: 2, x: 270, y: 260 });
+      s.sim.tide = 20;
+      s.sim.ashers = [ashenF2, nearGrunt];
+      for (const tier of ['standard', 'swarm_lod'] as const) {
+        let prevLum = -1;
+        for (const lv of [
+          { enabled: false, intensity: 0 },
+          { enabled: true, intensity: 0.05 },
+          { enabled: true, intensity: 0.5 },
+          { enabled: true, intensity: 1.0 },
+        ]) {
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: lv.enabled, flashIntensity: lv.intensity };
+          renderWorld(1);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 80, tier);
+          expect(s.worldGfx.strokePathCount, `Law-2 ${tier} grunt 0 strokePath`).toBe(0);
+          const lawTris = s.worldGfx.ops.filter(
+            (o) => o.op === 'tri' && (o.color === 0xd99226 || ((o.color ?? 0) >= 0xd99226 && (o.color ?? 0) <= 0xfbbf24)),
+          );
+          expect(lawTris.length, `Law-2 ${tier} grunt renders amber haste rim/chevron`).toBeGreaterThanOrEqual(4);
+          const sample = lawTris[0]!;
+          const lum = relativeLuminance(blendOverBg(sample.color ?? 0, sample.alpha ?? 1, 0x333845));
+          const crDash = blendedContrastRatio(sample.color ?? 0, sample.alpha ?? 1, 0x333845);
+          expect(crDash, `Law-2 ${tier} haste rim CR >= 3.0:1 vs #333845`).toBeGreaterThanOrEqual(3.0);
+          expect(lum).toBeGreaterThanOrEqual(prevLum - 1e-5);
+          prevLum = lum;
+        }
+      }
+
+      // Law 1 does NOT draw Law-2 haste rim
+      ashenF2.formIndex = 1;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      renderWorld(1);
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 80, 'swarm_lod');
+      expect(s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xd99226).length).toBe(0);
+    });
+
+    it('2. [R11-4 · P1] exempts rank-4 boss_kill hitstop from priorityCooldownMs after crit/kill freezes and fires 48ms mini-hitstop on boss_phase_change & charge_interrupt', () => {
+      const hs = new HitstopController();
+      expect(hs.trigger('crit')).toBe(true);
+      hs.advance(48); // freeze ends; cooldownSinceFreezeEndMs = 0 < 45ms priorityCooldownMs
+      expect(hs.trigger('crit'), 'second rank-2 crit within 45ms remains gated').toBe(false);
+      expect(
+        hs.trigger('boss_kill', BOSS_CLIMAX_KILL_HITSTOP_MS),
+        'rank-4 climax boss_kill immediately after crit freeze MUST NOT be dropped',
+      ).toBe(true);
+      expect(hs.remainingMs).toBe(BOSS_CLIMAX_KILL_HITSTOP_MS);
+
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const boss = makeIronspineAsher({ id: 2710, formIndex: 2, x: 270, y: 260 });
+      s.sim.ashers = [boss];
+      s.hitstopController.reset();
+      s.consumeSimEvents([
+        {
+          type: 'boss_phase_change',
+          tick: 600,
+          targetId: boss.id,
+          kind: boss.kind,
+          name: boss.name,
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '裂脊召潮',
+        } as SimEvent,
+      ]);
+      expect(s.hitstopController.remainingMs, 'boss_phase_change fires 48ms mini-hitstop').toBe(48);
+
+      s.hitstopController.reset();
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 660,
+          targetId: boss.id,
+          kind: boss.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: boss.x,
+          y: boss.y,
+        } as SimEvent,
+      ]);
+      expect(s.hitstopController.remainingMs, 'charge_interrupt fires 48ms mini-hitstop').toBe(48);
+    });
+
+    it('3. [R11-5 · P2] raises Boss march-in outer amber ring Flash-OFF CR >= 3.05:1 over #333845 lane dashes with 6-level monotonicity', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const enteringBoss = makeIronspineAsher({
+        id: 2720,
+        x: 270,
+        y: 120,
+        radius: 28.5,
+        entranceComplete: false,
+      });
+      const levels = [
+        { enabled: false, intensity: 0 },
+        { enabled: true, intensity: 0.01 },
+        { enabled: true, intensity: 0.05 },
+        { enabled: true, intensity: 0.25 },
+        { enabled: true, intensity: 0.5 },
+        { enabled: true, intensity: 1.0 },
+      ];
+      let prevLum = -1;
+      for (const lv of levels) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: lv.enabled, flashIntensity: lv.intensity };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, enteringBoss, enteringBoss.x, enteringBoss.y, 1, 'elite', true);
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        // March-in outer ring uses amber color interpolated 0xd99226 -> 0xfbbf24 (radius r+13, drawn at end of isWarden)
+        const outerTris = s.worldGfx.ops.filter((o) => {
+          if (o.op !== 'tri') return false;
+          const c = o.color ?? 0;
+          const cr = (c >> 16) & 0xff;
+          const cg = (c >> 8) & 0xff;
+          const cb = c & 0xff;
+          return cr >= 0xd8 && cg >= 0x90 && cg <= 0xc0 && cb <= 0x2a && (o.alpha ?? 1) < 0.85;
+        });
+        expect(outerTris.length, `entering Boss outer ring tris at intensity=${lv.intensity}`).toBeGreaterThanOrEqual(16);
+        const tri = outerTris[outerTris.length - 1]!;
+        const lum = relativeLuminance(blendOverBg(tri.color ?? 0, tri.alpha ?? 1, 0x333845));
+        const crDash = blendedContrastRatio(tri.color ?? 0, tri.alpha ?? 1, 0x333845);
+        expect(crDash, `march-in outer ring CR >= 3.05:1 vs #333845 at intensity=${lv.intensity}`).toBeGreaterThanOrEqual(
+          3.05,
+        );
+        expect(lum).toBeGreaterThanOrEqual(prevLum - 1e-5);
+        prevLum = lum;
+      }
+    });
+
+    it('4. [R11-6 · P2] spawns traveling ranged_barrage bolts (12-slot zero-GC) and renders downward heat_flare highway wave + projected turret heat-gauge surge preview', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        blastBands: Array<{
+          active: boolean;
+          leftX: number;
+          rightX: number;
+          startY: number;
+          endY: number;
+          elapsedMs: number;
+          lifeMs: number;
+        }>;
+        barrageBoltPool: Array<{
+          active: boolean;
+          sx: number;
+          sy: number;
+          tx: number;
+          ty: number;
+          elapsedMs: number;
+          lifeMs: number;
+        }>;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        renderWorld: (alpha: number) => void;
+        renderHud: () => void;
+        resetExpansionFxPools: () => void;
+      };
+
+      // A. Traveling ranged_barrage bolts
+      const veil = makeVeilcasterAsher({ id: 2730, formIndex: 2, x: 270, y: 240 });
+      s.sim.ashers = [veil];
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 500,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'ranged_barrage',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 3,
+        } as SimEvent,
+      ]);
+      expect(internals.barrageBoltPool.length, 'fixed 12-slot barrageBoltPool').toBe(12);
+      expect(internals.barrageBoltPool.filter((b) => b.active).length).toBe(3);
+
+      internals.updateVisualEffects(80, 80, 0);
+      let prevBoltLum = -1;
+      for (const lv of [
+        { enabled: false, intensity: 0 },
+        { enabled: true, intensity: 0.05 },
+        { enabled: true, intensity: 0.5 },
+        { enabled: true, intensity: 1.0 },
+      ]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: lv.enabled, flashIntensity: lv.intensity };
+        s.fxGfx.clear();
+        internals.renderWorld(1);
+        expect(s.fxGfx.strokePathCount).toBe(0);
+        const boltTris = s.fxGfx.ops.filter((o) => o.op === 'tri' && o.color !== 0x0d1015);
+        expect(boltTris.length, 'barrage bolts emit triangles on fxGfx').toBeGreaterThanOrEqual(6);
+        let maxLum = 0;
+        for (const tri of boltTris) {
+          for (const vx of [tri.x, tri.x1, tri.x2].filter((v): v is number => v !== undefined)) {
+            expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+            expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          }
+          for (const vy of [tri.y, tri.y1, tri.y2].filter((v): v is number => v !== undefined)) {
+            expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+            expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+          }
+          const lum = relativeLuminance(blendOverBg(tri.color ?? 0, tri.alpha ?? 1, 0x333845));
+          if (lum > maxLum) maxLum = lum;
+        }
+        const crDash = (maxLum + 0.05) / (relativeLuminance(0x333845) + 0.05);
+        expect(crDash, 'barrage bolt CR >= 3.0:1 vs #333845').toBeGreaterThanOrEqual(3.0);
+        expect(maxLum).toBeGreaterThanOrEqual(prevBoltLum - 1e-5);
+        prevBoltLum = maxLum;
+      }
+      internals.resetExpansionFxPools();
+      expect(internals.barrageBoltPool.filter((b) => b.active).length).toBe(0);
+
+      // B. Downward heat_flare highway thermal sweep
+      const ironP2 = makeIronspineAsher({ id: 2731, formIndex: 2, x: 270, y: 260, telegraphKind: null });
+      s.sim.ashers = [ironP2];
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 520,
+          targetId: ironP2.id,
+          kind: ironP2.kind,
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: ironP2.x,
+          y: ironP2.y,
+        } as SimEvent,
+      ]);
+      const band = internals.blastBands.find((b) => b.active);
+      expect(band, 'heat_flare trigger spawns downward highway blastBand').toBeDefined();
+      expect(band!.startY).toBeLessThan(band!.endY);
+      expect(band!.endY).toBe(DEFENSE_LINE_Y);
+
+      internals.updateVisualEffects(120, 120, 0);
+      s.fxGfx.clear();
+      internals.renderWorld(1);
+      expect(s.fxGfx.strokePathCount).toBe(0);
+      const downCurtains = s.fxGfx.ops.filter(
+        (o) =>
+          o.op === 'rect' &&
+          Math.abs((o.w ?? 0) - (ROAD_RIGHT - ROAD_LEFT)) < 1 &&
+          (o.h ?? 0) >= 20 &&
+          (o.y ?? 0) >= 260 &&
+          (o.y ?? 0) + (o.h ?? 0) <= DEFENSE_LINE_Y + 8,
+      );
+      expect(downCurtains.length, 'downward heat_flare band renders curtain & wake rects').toBeGreaterThanOrEqual(2);
+      band!.active = false;
+
+      // C. Projected heat_flare surge preview on turret arc & bottom heat bar during telegraph
+      ironP2.telegraphKind = 'heat_flare';
+      ironP2.telegraphTicksLeft = 30;
+      ironP2.telegraphTotalTicks = 54;
+      s.sim.phase = 'combat';
+      s.sim.turret.heat = 86;
+      s.sim.turret.overheated = false;
+
+      const sampleSurgeRect = (flashEnabled: boolean, flashIntensity: number) => {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
+        s.worldGfx.clear();
+        s.hudGfx.clear();
+        internals.renderWorld(1);
+        internals.renderHud();
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        expect(s.hudGfx.strokePathCount).toBe(0);
+        const expectedStartX = 18 + 206 * 0.86;
+        return s.hudGfx.ops.find(
+          (o) =>
+            o.op === 'rect' &&
+            Math.abs((o.x ?? 0) - expectedStartX) < 2 &&
+            Math.abs((o.y ?? 0) - 939) < 1 &&
+            (o.w ?? 0) > 10 &&
+            (o.h ?? 0) === 5,
+        );
+      };
+
+      const offSurge = sampleSurgeRect(false, 0);
+      expect(offSurge, 'Flash-OFF bottom heat bar draws projected heat_flare surge segment').toBeDefined();
+      expect(offSurge!.color).toBe(0xd97706);
+      expect(sampleSurgeRect(true, 1), 'Flash-ON draws projected surge segment').toBeDefined();
+
+      ironP2.telegraphKind = null;
+      ironP2.telegraphTicksLeft = 0;
+      expect(sampleSurgeRect(true, 1), 'clears projected surge segment once telegraph ends').toBeUndefined();
+    });
+  });
+
+  describe('Commit #28 — Boss Phase-Change Tactical Counterplay Subtitle Banner', () => {
+    it('1. renders 2nd-line tactical counterplay & Law subtitle inside downward-expanded drawBannerPlate (+14px) while preserving canonical bannerLabel.text and Top HUD/Law clearance', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossPhaseSubLabel: AuditMockText;
+        showBanner: (message: string, durationMs: number, subtitle?: string) => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        getBannerCenterY: () => number;
+        getBannerPlateBottomY: () => number;
+        renderHud: () => void;
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      s.sim.phase = 'combat';
+
+      // Regular banner keeps single-line 34px plate and bossPhaseSubLabel hidden
+      const iron = makeIronspineAsher({ id: 2801, formIndex: 1, x: 270, y: 260 });
+      s.sim.tide = 5;
+      s.sim.ashers = [iron];
+      internals.showBanner('第 5 潮 来袭', 1400);
+      internals.renderHud();
+      expect(internals.bossPhaseSubLabel.visible, 'regular banner hides bossPhaseSubLabel').toBe(false);
+      const baseBottomY = internals.getBannerPlateBottomY();
+      expect(baseBottomY).toBe(internals.getBannerCenterY() + 17);
+
+      // Boss phase changes across all 4 Tidebringers display concise tactical cue / Law summary
+      const phaseCases = [
+        {
+          boss: makeIronspineAsher({ id: 2802, formIndex: 2, x: 270, y: 260 }),
+          tide: 5,
+          fromForm: 1 as const,
+          toForm: 2 as const,
+          phaseName: '裂脊召潮',
+          expectedTitle: '铁脊执潮者 · 形态二：裂脊召潮',
+          expectedSubContains: '热浪',
+          minPlateTopY: 112,
+        },
+        {
+          boss: makeVeilcasterAsher({ id: 2803, formIndex: 2, x: 270, y: 260 }),
+          tide: 10,
+          fromForm: 1 as const,
+          toForm: 2 as const,
+          phaseName: '交叉火力',
+          expectedTitle: '灰幕铸潮者 · 形态二：交叉火力',
+          expectedSubContains: '齐射',
+          minPlateTopY: 112,
+        },
+        {
+          boss: makeBreachfangAsher({ id: 2804, formIndex: 3, x: 270, y: 260 }),
+          tide: 15,
+          fromForm: 2 as const,
+          toForm: 3 as const,
+          phaseName: '终段碾壁',
+          expectedTitle: '蚀壁冲潮者 · 形态三：终段碾壁',
+          expectedSubContains: '冲锋',
+          minPlateTopY: 112,
+        },
+        {
+          boss: makeAshencrownAsher({ id: 2805, formIndex: 2, x: 270, y: 260 }),
+          tide: 20,
+          fromForm: 1 as const,
+          toForm: 2 as const,
+          phaseName: '二律·灰潮沸腾',
+          expectedTitle: '终烬执潮者 · 形态二：二律·灰潮沸腾',
+          expectedSubContains: '15%',
+          minPlateTopY: 133, // clears Live Law Badge (y=109..129)
+        },
+      ];
+
+      for (const pc of phaseCases) {
+        s.sim.tide = pc.tide;
+        s.sim.ashers = [pc.boss];
+        internals.updateVisualEffects(16, 16, 0);
+        s.consumeSimEvents([
+          {
+            type: 'boss_phase_change',
+            tick: 700,
+            targetId: pc.boss.id,
+            kind: pc.boss.kind,
+            name: pc.boss.name,
+            fromForm: pc.fromForm,
+            toForm: pc.toForm,
+            phaseName: pc.phaseName,
+          } as SimEvent,
+        ]);
+        s.hudGfx.clear();
+        internals.renderHud();
+        expect(s.hudGfx.strokePathCount, `${pc.phaseName} zero WebGL strokePath`).toBe(0);
+        expect(s.bannerLabel.text, `${pc.phaseName} preserves canonical bannerLabel.text`).toBe(pc.expectedTitle);
+        expect(internals.bossPhaseSubLabel.visible, `${pc.phaseName} shows bossPhaseSubLabel`).toBe(true);
+        expect(internals.bossPhaseSubLabel.text).toContain(pc.expectedSubContains);
+        expect(internals.getBannerPlateBottomY()).toBe(internals.getBannerCenterY() + 31);
+        const plateRect = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.color === 0x0c0e13 && (o.h ?? 0) === 48 && (o.w ?? 0) >= 240,
+        );
+        expect(plateRect, `${pc.phaseName} draws 48px expanded dark plate`).toBeDefined();
+        expect(plateRect!.y, `${pc.phaseName} plate top clears Boss HP bar / Law Badge`).toBeGreaterThanOrEqual(
+          pc.minPlateTopY,
+        );
+        expect(internals.bossPhaseSubLabel.y).toBeGreaterThan(s.bannerLabel.y + 14);
+      }
+    });
+
+    it('2. clears bossPhaseSubLabel with zero residue across regular banner overwrite, timer expiry, upgrade, warning takeover, and restart', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossPhaseSubLabel: AuditMockText;
+        showBanner: (message: string, durationMs: number, subtitle?: string) => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        renderHud: () => void;
+        enterUpgradePhase: () => void;
+        startNewRun: (seed?: number) => void;
+        getBannerCenterY: () => number;
+        getBannerPlateBottomY: () => number;
+      };
+      const iron = makeIronspineAsher({ id: 2810, formIndex: 2, x: 270, y: 260 });
+      s.sim.tide = 5;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [iron];
+
+      const firePhase = () => {
+        s.consumeSimEvents([
+          {
+            type: 'boss_phase_change',
+            tick: 750,
+            targetId: iron.id,
+            kind: iron.kind,
+            name: iron.name,
+            fromForm: 1,
+            toForm: 2,
+            phaseName: '裂脊召潮',
+          } as SimEvent,
+        ]);
+        internals.renderHud();
+        expect(internals.bossPhaseSubLabel.visible).toBe(true);
+      };
+
+      // A. Regular banner overwrite clears subtitle and restores +17 bottomY
+      firePhase();
+      internals.showBanner('已装配 · 熔芯泄爆 · 第 5 潮', 1500);
+      internals.renderHud();
+      expect(internals.bossPhaseSubLabel.visible, 'regular banner clears bossPhaseSubLabel').toBe(false);
+      expect(internals.getBannerPlateBottomY()).toBe(internals.getBannerCenterY() + 17);
+
+      // B. Timer expiry fades & hides bossPhaseSubLabel
+      firePhase();
+      internals.updateVisualEffects(2500, 2500, 0);
+      expect(internals.bossPhaseSubLabel.visible, 'timer expiry hides bossPhaseSubLabel').toBe(false);
+
+      // C. enterUpgradePhase & startNewRun clear bossPhaseSubLabel
+      firePhase();
+      internals.enterUpgradePhase();
+      expect(internals.bossPhaseSubLabel.visible, 'enterUpgradePhase hides bossPhaseSubLabel').toBe(false);
+
+      s.sim.phase = 'combat';
+      s.sim.ashers = [iron];
+      firePhase();
+      internals.startNewRun(20261206);
+      expect(internals.bossPhaseSubLabel.visible, 'startNewRun hides bossPhaseSubLabel').toBe(false);
+    });
+  });
 });
