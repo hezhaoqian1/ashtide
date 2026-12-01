@@ -1,0 +1,1174 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_VOICES, ProceduralSoundEngine } from '../src/audio/soundEngine.ts';
+import type {
+  AudioBufferLike,
+  AudioBufferSourceNodeLike,
+  AudioContextLike,
+  AudioContextStateLike,
+  AudioNodeLike,
+  AudioParamLike,
+  BiquadFilterNodeLike,
+  DynamicsCompressorNodeLike,
+  GainNodeLike,
+  OscillatorNodeLike,
+} from '../src/audio/types.ts';
+import type { HitEvent, SimEvent } from '../src/sim/types.ts';
+
+type OpKind = 'set' | 'lin' | 'exp' | 'cancel';
+
+interface CapturedParamOp {
+  readonly op: OpKind;
+  readonly value: number;
+  readonly time: number;
+}
+
+class CaptureAudioParam implements AudioParamLike {
+  value: number;
+  readonly ops: CapturedParamOp[] = [];
+  private lastScheduledValue: number;
+
+  constructor(initial: number) {
+    this.value = initial;
+    this.lastScheduledValue = initial;
+  }
+
+  setValueAtTime(v: number, t: number): void {
+    if (!Number.isFinite(v) || !Number.isFinite(t)) {
+      throw new RangeError(`setValueAtTime requires finite args, got (${v}, ${t})`);
+    }
+    this.value = v;
+    this.lastScheduledValue = v;
+    this.ops.push({ op: 'set', value: v, time: t });
+  }
+
+  linearRampToValueAtTime(v: number, t: number): void {
+    if (!Number.isFinite(v) || !Number.isFinite(t)) {
+      throw new RangeError(`linearRampToValueAtTime requires finite args, got (${v}, ${t})`);
+    }
+    this.value = v;
+    this.lastScheduledValue = v;
+    this.ops.push({ op: 'lin', value: v, time: t });
+  }
+
+  exponentialRampToValueAtTime(v: number, t: number): void {
+    if (!Number.isFinite(v) || v <= 0) {
+      throw new RangeError(`exponentialRampToValueAtTime target must be > 0, got ${v}`);
+    }
+    if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime start must be > 0, got ${this.lastScheduledValue}`,
+      );
+    }
+    if (!Number.isFinite(t) || t < 0) {
+      throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${t}`);
+    }
+    this.value = v;
+    this.lastScheduledValue = v;
+    this.ops.push({ op: 'exp', value: v, time: t });
+  }
+
+  cancelScheduledValues(t: number): void {
+    this.ops.push({ op: 'cancel', value: 0, time: t });
+  }
+}
+
+class CaptureAudioNode implements AudioNodeLike {
+  readonly connections: AudioNodeLike[] = [];
+  disconnectCount = 0;
+
+  connect(dest: AudioNodeLike): AudioNodeLike {
+    this.connections.push(dest);
+    return dest;
+  }
+
+  disconnect(): void {
+    this.disconnectCount += 1;
+  }
+}
+
+class CaptureGainNode extends CaptureAudioNode implements GainNodeLike {
+  readonly gain = new CaptureAudioParam(1);
+}
+
+class CaptureBiquadFilterNode extends CaptureAudioNode implements BiquadFilterNodeLike {
+  type: BiquadFilterType = 'lowpass';
+  readonly frequency = new CaptureAudioParam(350);
+  readonly Q = new CaptureAudioParam(1);
+}
+
+class CaptureCompressorNode extends CaptureAudioNode implements DynamicsCompressorNodeLike {
+  readonly threshold = new CaptureAudioParam(-24);
+  readonly knee = new CaptureAudioParam(30);
+  readonly ratio = new CaptureAudioParam(12);
+  readonly attack = new CaptureAudioParam(0.003);
+  readonly release = new CaptureAudioParam(0.25);
+}
+
+class CaptureAudioBuffer implements AudioBufferLike {
+  readonly length: number;
+  readonly sampleRate: number;
+  readonly kind: 'white' | 'pink';
+  readonly data: Float32Array;
+
+  constructor(length: number, sampleRate: number, kind: 'white' | 'pink') {
+    this.length = length;
+    this.sampleRate = sampleRate;
+    this.kind = kind;
+    this.data = new Float32Array(length);
+  }
+
+  getChannelData(_channel: number): Float32Array {
+    return this.data;
+  }
+}
+
+interface TriggerableCaptureSource {
+  readonly disconnectCount: number;
+  triggerEnded(): void;
+}
+
+class CaptureOscillatorNode
+  extends CaptureAudioNode
+  implements OscillatorNodeLike, TriggerableCaptureSource
+{
+  type: OscillatorType = 'sine';
+  readonly frequency = new CaptureAudioParam(440);
+  onended: (() => unknown) | null = null;
+  startedAt: number | null = null;
+  stoppedAt: number | null = null;
+  private endedFired = false;
+
+  start(when = 0): void {
+    this.startedAt = when;
+  }
+
+  stop(when = 0): void {
+    this.stoppedAt = when;
+  }
+
+  triggerEnded(): void {
+    if (this.endedFired) {
+      return;
+    }
+    this.endedFired = true;
+    const handler = this.onended;
+    if (handler !== null) {
+      handler();
+    }
+  }
+}
+
+class CaptureBufferSourceNode
+  extends CaptureAudioNode
+  implements AudioBufferSourceNodeLike, TriggerableCaptureSource
+{
+  buffer: AudioBufferLike | null = null;
+  loop = false;
+  onended: (() => unknown) | null = null;
+  startedAt: number | null = null;
+  startedOffset: number | undefined = undefined;
+  stoppedAt: number | null = null;
+  private endedFired = false;
+
+  start(when = 0, offset?: number): void {
+    this.startedAt = when;
+    this.startedOffset = offset;
+  }
+
+  stop(when = 0): void {
+    this.stoppedAt = when;
+  }
+
+  triggerEnded(): void {
+    if (this.endedFired) {
+      return;
+    }
+    this.endedFired = true;
+    const handler = this.onended;
+    if (handler !== null) {
+      handler();
+    }
+  }
+}
+
+class CaptureAudioContext implements AudioContextLike {
+  state: AudioContextStateLike = 'running';
+  currentTime = 1.0;
+  readonly sampleRate: number;
+  readonly destination = new CaptureAudioNode();
+  readonly oscs: CaptureOscillatorNode[] = [];
+  readonly bufs: CaptureBufferSourceNode[] = [];
+  readonly createdBuffers: CaptureAudioBuffer[] = [];
+  readonly allSources: TriggerableCaptureSource[] = [];
+  readonly allVoiceNodes: CaptureAudioNode[] = [];
+
+  constructor(sampleRate = 44100) {
+    this.sampleRate = sampleRate;
+  }
+
+  markGraphInitialized(): void {
+    this.allVoiceNodes.length = 0;
+  }
+
+  triggerAllEnded(): void {
+    for (let i = 0; i < this.allSources.length; i += 1) {
+      this.allSources[i]?.triggerEnded();
+    }
+  }
+
+  resume(): Promise<void> {
+    this.state = 'running';
+    return Promise.resolve();
+  }
+
+  close(): Promise<void> {
+    this.state = 'closed';
+    return Promise.resolve();
+  }
+
+  createOscillator(): CaptureOscillatorNode {
+    const n = new CaptureOscillatorNode();
+    this.oscs.push(n);
+    this.allSources.push(n);
+    this.allVoiceNodes.push(n);
+    return n;
+  }
+
+  createGain(): CaptureGainNode {
+    const n = new CaptureGainNode();
+    this.allVoiceNodes.push(n);
+    return n;
+  }
+
+  createBiquadFilter(): CaptureBiquadFilterNode {
+    const n = new CaptureBiquadFilterNode();
+    this.allVoiceNodes.push(n);
+    return n;
+  }
+
+  createBuffer(_ch: number, len: number, sr: number): CaptureAudioBuffer {
+    const kind: 'white' | 'pink' = this.createdBuffers.length === 0 ? 'white' : 'pink';
+    const b = new CaptureAudioBuffer(len, sr, kind);
+    this.createdBuffers.push(b);
+    return b;
+  }
+
+  createBufferSource(): CaptureBufferSourceNode {
+    const n = new CaptureBufferSourceNode();
+    this.bufs.push(n);
+    this.allSources.push(n);
+    this.allVoiceNodes.push(n);
+    return n;
+  }
+
+  createDynamicsCompressor(): CaptureCompressorNode {
+    return new CaptureCompressorNode();
+  }
+}
+
+interface FilterSnapshot {
+  readonly type: BiquadFilterType;
+  readonly qOps: readonly CapturedParamOp[];
+  readonly freqOps: readonly CapturedParamOp[];
+}
+
+interface OscSnapshot {
+  readonly type: OscillatorType;
+  readonly startedAt: number | null;
+  readonly stoppedAt: number | null;
+  readonly freqOps: readonly CapturedParamOp[];
+  readonly filter: FilterSnapshot | null;
+  readonly gainOps: readonly CapturedParamOp[] | null;
+}
+
+interface NoiseSnapshot {
+  readonly color: 'white' | 'pink' | null;
+  readonly loop: boolean;
+  readonly startedAt: number | null;
+  readonly startedOffset: number | undefined;
+  readonly stoppedAt: number | null;
+  readonly filter: FilterSnapshot | null;
+  readonly gainOps: readonly CapturedParamOp[] | null;
+}
+
+interface VoiceSnapshot {
+  readonly played: boolean;
+  readonly oscs: readonly OscSnapshot[];
+  readonly noises: readonly NoiseSnapshot[];
+}
+
+function snapFilter(node: CaptureAudioNode): FilterSnapshot | null {
+  const first = node.connections[0];
+  if (first instanceof CaptureBiquadFilterNode) {
+    return {
+      type: first.type,
+      qOps: first.Q.ops,
+      freqOps: first.frequency.ops,
+    };
+  }
+  return null;
+}
+
+function snapGain(node: CaptureAudioNode): readonly CapturedParamOp[] | null {
+  const first = node.connections[0];
+  if (first instanceof CaptureGainNode) {
+    return first.gain.ops;
+  }
+  if (first instanceof CaptureBiquadFilterNode) {
+    const next = first.connections[0];
+    if (next instanceof CaptureGainNode) {
+      return next.gain.ops;
+    }
+  }
+  return null;
+}
+
+function sliceVoiceSnapshot(
+  ctx: CaptureAudioContext,
+  played: boolean,
+  oscStart: number,
+  bufStart: number,
+): VoiceSnapshot {
+  return {
+    played,
+    oscs: ctx.oscs.slice(oscStart).map((o) => ({
+      type: o.type,
+      startedAt: o.startedAt,
+      stoppedAt: o.stoppedAt,
+      freqOps: o.frequency.ops,
+      filter: snapFilter(o),
+      gainOps: snapGain(o),
+    })),
+    noises: ctx.bufs.slice(bufStart).map((b) => ({
+      color: b.buffer instanceof CaptureAudioBuffer ? b.buffer.kind : null,
+      loop: b.loop,
+      startedAt: b.startedAt,
+      startedOffset: b.startedOffset,
+      stoppedAt: b.stoppedAt,
+      filter: snapFilter(b),
+      gainOps: snapGain(b),
+    })),
+  };
+}
+
+function captureIsolated(fn: (engine: ProceduralSoundEngine) => boolean): VoiceSnapshot {
+  const ctx = new CaptureAudioContext(44100);
+  const engine = new ProceduralSoundEngine({
+    contextFactory: () => ctx,
+    seed: 0x41a01,
+  });
+  engine.unlock();
+  const played = fn(engine);
+  const snap = sliceVoiceSnapshot(ctx, played, 0, 0);
+  engine.dispose();
+  return snap;
+}
+
+async function sha256Bytes(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+  const view = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < view.length; i += 1) {
+    hex += view[i]!.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+async function sha256Json(value: unknown): Promise<string> {
+  return sha256Bytes(new TextEncoder().encode(JSON.stringify(value)));
+}
+
+async function sha256Float32(arr: Float32Array): Promise<string> {
+  return sha256Bytes(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength));
+}
+
+function extractMethodBody(source: string, methodSignaturePrefix: string): string {
+  const needle = `\n  ${methodSignaturePrefix}`;
+  const start = source.indexOf(needle);
+  if (start === -1) {
+    throw new Error(`Method signature not found: ${methodSignaturePrefix}`);
+  }
+  const openBrace = source.indexOf('{', start);
+  if (openBrace === -1) {
+    throw new Error(`Opening brace not found for: ${methodSignaturePrefix}`);
+  }
+  let depth = 0;
+  for (let i = openBrace; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(start, i + 1);
+      }
+    }
+  }
+  throw new Error(`Unclosed method body for: ${methodSignaturePrefix}`);
+}
+
+function makeHitEvent(
+  tick: number,
+  index: number,
+  overrides: {
+    readonly isCrit?: boolean;
+    readonly armorMitigated?: number;
+    readonly hardness?: number;
+    readonly piercedCount?: number;
+  } = {},
+): HitEvent {
+  return {
+    type: 'hit',
+    tick,
+    targetId: 4100 + tick * 32 + index,
+    x: 270,
+    y: 420 - index * 14,
+    damage: 36,
+    isCrit: overrides.isCrit ?? false,
+    shieldDamage: 0,
+    hpDamage: 36,
+    armorMitigated: overrides.armorMitigated ?? 0,
+    hardness: overrides.hardness ?? 0.35,
+    piercedCount: overrides.piercedCount ?? 0,
+    angle: -Math.PI / 2,
+    flashMs: 65,
+  };
+}
+
+// Pre-refactor bit-exact SHA-256 golden checksums captured from unmodified src/audio/soundEngine.ts @ 2839361
+const GOLDEN_NOISE_BUFFER_DIGESTS: Readonly<
+  Record<
+    string,
+    { readonly sr: number; readonly seed: number; readonly len: number; readonly white: string; readonly pink: string }
+  >
+> = {
+  '44100:0x41a01': {
+    sr: 44100,
+    seed: 0x41a01,
+    len: 44100,
+    white: '2c16a229d509d6cad2cbc9abdcd6e008bd41edab7104392d971fa91d1ccf2dc9',
+    pink: '3346bf719c3dd0719d6b5c609f3732c5f72c6e8c55fceb4fa417ca057a819ed6',
+  },
+  '48000:0x41a02': {
+    sr: 48000,
+    seed: 0x41a02,
+    len: 48000,
+    white: '95184c086e05fd4cd61cd3e7ac456118655e88f61c40b487931b018e6e5731e6',
+    pink: 'd6f5eb1c004de15314384212a7ab5af208f2fe13a751c479afebd7b93eb1021c',
+  },
+};
+
+const GOLDEN_ISOLATED_DIGESTS: Readonly<
+  Record<string, { readonly sha256: string; readonly oscs: number; readonly noises: number }>
+> = {
+  playTurretHit: {
+    sha256: '6f7d13487a128161e69af2f1c7097e51a9234be24ba99ba365d83d496198b430',
+    oscs: 3,
+    noises: 0,
+  },
+  'playOverheat:entered': {
+    sha256: 'ded6826b1eecd0d21dd1e688f1fbeae98b7a8946bc3c2d71b2ccd81bdbd82386',
+    oscs: 2,
+    noises: 1,
+  },
+  'playOverheat:exited': {
+    sha256: 'a8985e2f2ddcd524e8aa3d764bd23ba98fd1b6d105ff49768bb5d4a30a36ec34',
+    oscs: 1,
+    noises: 0,
+  },
+  playOverheatBlast: {
+    sha256: 'ca504df5c2d44fe2e6c951fdde2723ef7ba842d312acd20723c4a1d6ee072dc5',
+    oscs: 1,
+    noises: 1,
+  },
+  'playThrottleChange:tier0_down': {
+    sha256: 'c7ea5157cbf485641fa746c8bdfeeef99b8b05b492e0a4e8ac32b87523665433',
+    oscs: 1,
+    noises: 1,
+  },
+  'playThrottleChange:tier1_up': {
+    sha256: 'f7eb92afc4f33c4b046b3b38f1a1419de7196516e261564e1163e80caebc661e',
+    oscs: 1,
+    noises: 1,
+  },
+  'playThrottleChange:tier2_flat': {
+    sha256: '6908c2f24aba611ea140aa885c0bcf5ef3efe8dee70d71010be4e581c0b2ba35',
+    oscs: 1,
+    noises: 1,
+  },
+  'playThrottleChange:tier3_up': {
+    sha256: 'a578201f42180852f2ec0ae5f2ec349a4b96286e88687476eb9458880e43c2be',
+    oscs: 1,
+    noises: 1,
+  },
+  playRedlineEnter: {
+    sha256: '3fc4d7b5a375ed02dc2b6260a2f07b0413c8e8484451750beaef9b3f1d61ee7c',
+    oscs: 2,
+    noises: 0,
+  },
+  'playRedlineWarnPulse:default': {
+    sha256: '47f9f09d5f63d9005ef885c6862abd813aa883aec182b924ad2069335d6b110a',
+    oscs: 2,
+    noises: 0,
+  },
+  'playRedlineWarnPulse:heat095': {
+    sha256: 'ad51cf8f97e046c8d4cd7f58382ddeff0d7abe36725d88c17b93a2d0766684f1',
+    oscs: 2,
+    noises: 0,
+  },
+  'playRedlineWarnPulse:heat100': {
+    sha256: '3fab8bbafd59b6eee291d6121304e8ca82d92fbc78299429e4d3439553cd4578',
+    oscs: 2,
+    noises: 0,
+  },
+  'playHeatVent:manual': {
+    sha256: '87d83424162a8854a04f82be44bd55cb87fcf9a6b034882ec83e45adf062f38b',
+    oscs: 1,
+    noises: 1,
+  },
+  'playHeatVent:kill': {
+    sha256: '8c2566f0874f57a22c66339483352a40b7e8ba142297d04ae99a8f9bebacf9e3',
+    oscs: 1,
+    noises: 1,
+  },
+  playOverheatLockedClick: {
+    sha256: '823c30427b70bcaa6daa7ed57b9a30196e9c49d87cfc90c172f02fe6f784763a',
+    oscs: 1,
+    noises: 1,
+  },
+  playOverheatMisfireClick: {
+    sha256: '8fdc65d0c1f1d5c0506b549205f4f45917bede493f669bdeaf9c497b5b788073',
+    oscs: 2,
+    noises: 1,
+  },
+  playSpitterAcidSpit: {
+    sha256: '7312843729039f8d1c55215e720b39976e700e5e8782999b7b54c302bee222b9',
+    oscs: 1,
+    noises: 1,
+  },
+  playSplitterRupture: {
+    sha256: '0b87bc5d7e64e950ec27dbbc72726f9b02a246d43bcc90f45ff53e6a1ae997a7',
+    oscs: 1,
+    noises: 1,
+  },
+  playHeatHexBolt: {
+    sha256: '3982f40e4629e99413824fbefdd3fec88838da19005f5d039443c5a1dfa8ce83',
+    oscs: 1,
+    noises: 2,
+  },
+  playVolatileDetonate: {
+    sha256: '03c2f12f5d2f7ee9af263a1a7dc65274cea322e21b1ac9936f52f4a9e09c6272',
+    oscs: 2,
+    noises: 1,
+  },
+  playAsherEnrage: {
+    sha256: '5c7a548b0dea8a9bcfa3a2930a27962059d4b62b033e815651cc4d9a71f0ce40',
+    oscs: 2,
+    noises: 1,
+  },
+};
+
+const GOLDEN_INTERLEAVED_FULL_SHA256 =
+  '265bd24df86c771f97735664f2cf03a33cdeb962a46f579f2577e1ad0a0dfccf';
+
+const GOLDEN_INTERLEAVED_STEP_DIGESTS: Readonly<Record<string, string>> = {
+  turret_hit: '0b1005c8350bf2ae638c920413932044e2dee8693b4626a03d6dbf5b4e19a45e',
+  overheat_entered: 'b77831a7b2dbbdfefde8e844fd8562ea796a12406ef2cb4f57754f168962474a',
+  heat_hex_bolt: '65dd89e10b5a4278e0881fb162bc933ff94d26b4365fa37eec7050670d558089',
+  overheat_exited: 'd06183e542dc642575692c9213b213475a0c80233e30f56ee3dffea6765b5a8f',
+  redline_warn_100: '91c5786cbf15191fda7410d3ed2296ce315b29155801c1ad4bf65a25936034a9',
+  volatile_detonate: '76efaecbc3c195302500e595227b4f558ed9df6e71488dc1e35d1b93bf84effd',
+  redline_enter: '164f5ad1d67e9227e2e8041135df71f63297fc58e317fa64ef42d5ec39367b7a',
+  overheat_misfire: 'c41795f1982171298c67ee6ff08c2e4459b18f3b46e61dfb30bb619b47854ccd',
+  asher_enrage: 'e42f55c7a426ccca309ccee1884f391f31f1d5eb938f8328828dd1f248bd0a1d',
+  throttle_flat_t2: 'bfe7fb2220877de0f20d83b10ebc24515f38a7c86e52b2df06a14ee62f2d5757',
+  overheat_locked_click: 'c08517753d86d71ec76769c852aa9338aa9483ddbf5f20da3d94e65b3c047e49',
+  splitter_rupture: '6c4cb382914c848c17370f99e825c69951992453fe6f9acd4fa57d80be5dc5e6',
+  heat_vent_kill: '5168e690262a7cf6ae67a439b8cd688d465e3ccb98376edf339fae4523718cca',
+  heat_vent_manual: '83cde3ec7513b1827d8343191c62be12aa1fcdb9c25c014910736c59da2bfe16',
+  spitter_acid_spit: '836f536fc4194d4085429fcb4ff15e2ee10d5b76cf6e0afe62e82474bc8b8703',
+  overheat_blast: '417df143f4f4098871992e103b9419bbc676513afa803025de0548ed94c85838',
+  throttle_up_t3: 'e49b0228c406986d56feb91ad460fb50ebd04bf1e62b33e3802d5df116e77644',
+  throttle_down_t0: '707f0cc5479c584e6297768ba483f76e643a87cb55b7c54e85bf31d77066690a',
+  redline_warn_default: '94e109a44de6b6481e1c43a5ebd16d84850deb1a0a7e87b4c40d977c7ff76a0e',
+  redline_warn_095: '35e34de82a55b153897c4bb78dc0da792e8f0249deed322c8ed08d985499e161',
+  mortar_detonate_cross: 'ed5d6d1cb10bc1e4cbd40d4413e60a9049415da81104a1a4fab4971d11a4bc9d',
+  turret_hit_after_mortar: '012192b672f76ad2af8e4228932e237bd1dfdd51bcc20d5c5f8dc025dd5f27b4',
+  deployable_cannon_cross: 'be3f52a01eec457b656a8d49162aba6078e12b150bc622cb68172cea86408eec',
+  volatile_after_cannon: 'b05a015e75556f52cbbc52f8d58109a33aee2fad7fd4aef3cc2200ad1602d11f',
+};
+
+// All 33 combat SFX methods (19 from R37-B + 14 newly converted in R38-A)
+const ALL_33_ZERO_GC_COMBAT_METHODS = [
+  // R37-B (19 methods)
+  'playFire(',
+  'playTurretFire(',
+  'playMortarDetonate(',
+  'playBladeHoverOrReturn(',
+  'playHit(',
+  'playKill(',
+  'playBarrierDeflect(',
+  'playShieldBlockClang(',
+  'playGuardrailBounce(',
+  'playOverkillBlast(',
+  'playEmberDetonate(',
+  'playArcChain(',
+  'playShieldDischarge(',
+  'playDeployableSpawn(',
+  'playDeployableFire(',
+  'playQuenchCone(',
+  'playFuelAirBlast(',
+  'playBulwarkSlam(',
+  'playPainShackleLink(',
+  // R38-A (14 newly converted methods)
+  'playTurretHit(',
+  'playOverheat(',
+  'playOverheatBlast(',
+  'playThrottleChange(',
+  'playRedlineEnter(',
+  'playRedlineWarnPulse(',
+  'playHeatVent(',
+  'playOverheatLockedClick(',
+  'playOverheatMisfireClick(',
+  'playSpitterAcidSpit(',
+  'playSplitterRupture(',
+  'playHeatHexBolt(',
+  'playVolatileDetonate(',
+  'playAsherEnrage(',
+] as const;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])', () => {
+  it('enforces true zero-GC scalar Mulberry32 PRNG (nextRandom & populateNoiseBuffers) and zero inline array/object allocations across all 33 combat SFX methods ([R41-J1])', () => {
+    const sourcePath = resolve(process.cwd(), 'src/audio/soundEngine.ts');
+    const source = readFileSync(sourcePath, 'utf8');
+
+    // 1. mulberry32Step helper returning { state, value } objects must be completely eliminated
+    expect(source).not.toContain('mulberry32Step');
+
+    // 2. nextRandom() must mutate this.rngState in place with zero object allocations
+    const nextRandomBody = extractMethodBody(source, 'private nextRandom(');
+    expect(nextRandomBody).not.toMatch(/\breturn\s*\{/);
+    expect(nextRandomBody).not.toContain('mulberry32Step');
+    expect(nextRandomBody).toContain('0x6d2b79f5');
+    expect(nextRandomBody).toContain('Math.imul');
+
+    // 3. populateNoiseBuffers() must run an allocation-free scalar Mulberry32 loop (zero { state, value } & zero closure)
+    const populateBody = extractMethodBody(source, 'private populateNoiseBuffers(');
+    expect(populateBody).not.toContain('mulberry32Step');
+    expect(populateBody).not.toMatch(/=>/);
+    expect(populateBody).not.toMatch(/\breturn\s*\{/);
+    expect(populateBody).toContain('0x6d2b79f5');
+    expect(populateBody).toContain('Math.imul');
+
+    // 4. All 33 combat SFX methods (19 from R37-B + 14 newly converted) must allocate ZERO inline tones[]/noises[]/filter objects
+    expect(ALL_33_ZERO_GC_COMBAT_METHODS.length).toBe(33);
+    const offendingMethods: string[] = [];
+    for (const methodSig of ALL_33_ZERO_GC_COMBAT_METHODS) {
+      const body = extractMethodBody(source, methodSig);
+      expect(body, `${methodSig} must call this.renderVoice`).toContain('this.renderVoice(');
+
+      const hasInlineTones = /this\.renderVoice\s*\(\s*\[/.test(body);
+      const hasInlineNoises = /this\.renderVoice\s*\([^)]*,\s*\[/.test(body);
+      const hasLocalTonesArray = /\bToneLayerSpec\[\]\s*=\s*\[/.test(body);
+      const hasInlinePush = /\.push\s*\(\s*\{/.test(body);
+      const hasInlineFilterObj = /\bfilter\s*:\s*\{/.test(body);
+
+      if (
+        hasInlineTones ||
+        hasInlineNoises ||
+        hasLocalTonesArray ||
+        hasInlinePush ||
+        hasInlineFilterObj
+      ) {
+        offendingMethods.push(methodSig);
+      }
+    }
+    expect(offendingMethods).toEqual([]);
+
+    // 5. Hygiene redlines across src/audio/soundEngine.ts
+    expect(source).not.toMatch(/\bany\b/);
+    expect(source).not.toMatch(/@ts-ignore|eslint-disable|console\.log|Math\.random/);
+    expect(source).not.toMatch(/Set\s*<\s*ActiveVoiceHandle\s*>/);
+    expect(source).not.toMatch(/for\s*\([^)]*\bof\s+this\.activeVoiceHandles\b/);
+    expect(source).not.toMatch(/\bwave\b|\bWave\b|\bzombie\b|僵尸|丧尸/);
+  });
+
+  it('produces 100% bit-exact white and pink noise buffers across 44.1kHz and 48kHz unlock() with zero PRNG object allocations ([R41-J1])', async () => {
+    for (const [key, golden] of Object.entries(GOLDEN_NOISE_BUFFER_DIGESTS)) {
+      const ctx = new CaptureAudioContext(golden.sr);
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        seed: golden.seed,
+      });
+      engine.unlock();
+
+      expect(ctx.createdBuffers.length, `${key} buffer count`).toBe(2);
+      const whiteBuf = ctx.createdBuffers[0]!;
+      const pinkBuf = ctx.createdBuffers[1]!;
+      expect(whiteBuf.kind).toBe('white');
+      expect(pinkBuf.kind).toBe('pink');
+      expect(whiteBuf.length).toBe(golden.len);
+      expect(pinkBuf.length).toBe(golden.len);
+
+      expect(await sha256Float32(whiteBuf.data), `${key} white noise SHA-256`).toBe(golden.white);
+      expect(await sha256Float32(pinkBuf.data), `${key} pink noise SHA-256`).toBe(golden.pink);
+      engine.dispose();
+    }
+  });
+
+  it('preserves 100% bit-exact acoustic parity across all 14 newly converted combat SFX methods (21 variants) ([R41-J1])', async () => {
+    const cases: ReadonlyArray<{ readonly key: string; readonly run: (e: ProceduralSoundEngine) => boolean }> = [
+      { key: 'playTurretHit', run: (e) => e.playTurretHit() },
+      { key: 'playOverheat:entered', run: (e) => e.playOverheat(true) },
+      { key: 'playOverheat:exited', run: (e) => e.playOverheat(false) },
+      { key: 'playOverheatBlast', run: (e) => e.playOverheatBlast() },
+      { key: 'playThrottleChange:tier0_down', run: (e) => e.playThrottleChange(0, 1) },
+      { key: 'playThrottleChange:tier1_up', run: (e) => e.playThrottleChange(1, 0) },
+      { key: 'playThrottleChange:tier2_flat', run: (e) => e.playThrottleChange(2, 2) },
+      { key: 'playThrottleChange:tier3_up', run: (e) => e.playThrottleChange(3, 2) },
+      { key: 'playRedlineEnter', run: (e) => e.playRedlineEnter() },
+      { key: 'playRedlineWarnPulse:default', run: (e) => e.playRedlineWarnPulse() },
+      { key: 'playRedlineWarnPulse:heat095', run: (e) => e.playRedlineWarnPulse(0.95) },
+      { key: 'playRedlineWarnPulse:heat100', run: (e) => e.playRedlineWarnPulse(1.0) },
+      { key: 'playHeatVent:manual', run: (e) => e.playHeatVent(false) },
+      { key: 'playHeatVent:kill', run: (e) => e.playHeatVent(true) },
+      { key: 'playOverheatLockedClick', run: (e) => e.playOverheatLockedClick() },
+      { key: 'playOverheatMisfireClick', run: (e) => e.playOverheatMisfireClick() },
+      { key: 'playSpitterAcidSpit', run: (e) => e.playSpitterAcidSpit() },
+      { key: 'playSplitterRupture', run: (e) => e.playSplitterRupture() },
+      { key: 'playHeatHexBolt', run: (e) => e.playHeatHexBolt() },
+      { key: 'playVolatileDetonate', run: (e) => e.playVolatileDetonate() },
+      { key: 'playAsherEnrage', run: (e) => e.playAsherEnrage() },
+    ];
+
+    expect(cases.length).toBe(21);
+
+    for (const c of cases) {
+      const golden = GOLDEN_ISOLATED_DIGESTS[c.key];
+      expect(golden, `Missing golden entry for ${c.key}`).toBeDefined();
+      const snap = captureIsolated(c.run);
+      expect(snap.played, `${c.key} must play`).toBe(true);
+      expect(snap.oscs.length, `${c.key} osc count`).toBe(golden!.oscs);
+      expect(snap.noises.length, `${c.key} noise count`).toBe(golden!.noises);
+      expect(await sha256Json(snap), `${c.key} bit-exact acoustic digest`).toBe(golden!.sha256);
+    }
+  });
+
+  it('guarantees zero stale scratch leakage and bit-exact parity across a 24-step interleaved sequence of all 14 newly converted methods + R37-B cross-transitions ([R41-J1])', async () => {
+    const ctx = new CaptureAudioContext(44100);
+    const engine = new ProceduralSoundEngine({
+      contextFactory: () => ctx,
+      maxVoices: 64,
+      seed: 0x41a99,
+    });
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    const steps: ReadonlyArray<{ readonly label: string; readonly run: () => boolean }> = [
+      { label: 'turret_hit', run: () => engine.playTurretHit() },
+      { label: 'overheat_entered', run: () => engine.playOverheat(true) },
+      { label: 'heat_hex_bolt', run: () => engine.playHeatHexBolt() },
+      { label: 'overheat_exited', run: () => engine.playOverheat(false) },
+      { label: 'redline_warn_100', run: () => engine.playRedlineWarnPulse(1.0) },
+      { label: 'volatile_detonate', run: () => engine.playVolatileDetonate() },
+      { label: 'redline_enter', run: () => engine.playRedlineEnter() },
+      { label: 'overheat_misfire', run: () => engine.playOverheatMisfireClick() },
+      { label: 'asher_enrage', run: () => engine.playAsherEnrage() },
+      { label: 'throttle_flat_t2', run: () => engine.playThrottleChange(2, 2) },
+      { label: 'overheat_locked_click', run: () => engine.playOverheatLockedClick() },
+      { label: 'splitter_rupture', run: () => engine.playSplitterRupture() },
+      { label: 'heat_vent_kill', run: () => engine.playHeatVent(true) },
+      { label: 'heat_vent_manual', run: () => engine.playHeatVent(false) },
+      { label: 'spitter_acid_spit', run: () => engine.playSpitterAcidSpit() },
+      { label: 'overheat_blast', run: () => engine.playOverheatBlast() },
+      { label: 'throttle_up_t3', run: () => engine.playThrottleChange(3, 2) },
+      { label: 'throttle_down_t0', run: () => engine.playThrottleChange(0, 1) },
+      { label: 'redline_warn_default', run: () => engine.playRedlineWarnPulse() },
+      { label: 'redline_warn_095', run: () => engine.playRedlineWarnPulse(0.95) },
+      { label: 'mortar_detonate_cross', run: () => engine.playMortarDetonate(95) },
+      { label: 'turret_hit_after_mortar', run: () => engine.playTurretHit() },
+      { label: 'deployable_cannon_cross', run: () => engine.playDeployableSpawn('shoulder_autocannon') },
+      { label: 'volatile_after_cannon', run: () => engine.playVolatileDetonate() },
+    ];
+
+    const captured: Record<string, VoiceSnapshot> = {};
+    for (const step of steps) {
+      ctx.currentTime += 1.0;
+      const oscStart = ctx.oscs.length;
+      const bufStart = ctx.bufs.length;
+      const played = step.run();
+      const snap = sliceVoiceSnapshot(ctx, played, oscStart, bufStart);
+      captured[step.label] = snap;
+
+      expect(snap.played, `interleaved step ${step.label} must play`).toBe(true);
+      expect(await sha256Json(snap), `interleaved step ${step.label} bit-exact digest`).toBe(
+        GOLDEN_INTERLEAVED_STEP_DIGESTS[step.label],
+      );
+    }
+
+    expect(await sha256Json(captured)).toBe(GOLDEN_INTERLEAVED_FULL_SHA256);
+
+    // Targeted anti-leakage checks across high-risk scratch transitions:
+    // 1. overheat_entered immediately after turret_hit (filters on tone1 & tone2, +150ms offset on tone2)
+    const overheatAfterTurretHit = captured['overheat_entered']!;
+    expect(overheatAfterTurretHit.oscs.map((o) => o.filter !== null)).toEqual([false, false]);
+    expect(overheatAfterTurretHit.oscs[0]!.startedAt).toBe(overheatAfterTurretHit.oscs[1]!.startedAt);
+
+    // 2. overheat_exited immediately after heat_hex_bolt (filtered tone0, 2 noises with +25ms offset on noise1)
+    const exitAfterHeatHex = captured['overheat_exited']!;
+    expect(exitAfterHeatHex.oscs.length).toBe(1);
+    expect(exitAfterHeatHex.oscs[0]!.filter).toBeNull();
+    expect(exitAfterHeatHex.noises.length).toBe(0);
+
+    // 3. volatile_detonate immediately after redline_warn_100 (2 filtered tones, +40ms offset on tone1)
+    const volatileAfterWarn = captured['volatile_detonate']!;
+    expect(volatileAfterWarn.oscs.map((o) => o.filter !== null)).toEqual([false, false]);
+    expect(volatileAfterWarn.oscs[0]!.startedAt).toBe(volatileAfterWarn.oscs[1]!.startedAt);
+
+    // 4. throttle_flat_t2 immediately after asher_enrage (swept filtered tone0, swept pink bandpass noise0)
+    const flatThrottleAfterEnrage = captured['throttle_flat_t2']!;
+    expect(flatThrottleAfterEnrage.oscs[0]!.filter).toBeNull();
+    expect(flatThrottleAfterEnrage.oscs[0]!.freqOps.length).toBe(1); // no leaked endHz
+    expect(flatThrottleAfterEnrage.noises[0]!.color).toBe('white');
+    expect(flatThrottleAfterEnrage.noises[0]!.filter!.type).toBe('highpass');
+    expect(flatThrottleAfterEnrage.noises[0]!.filter!.freqOps.length).toBe(1); // no leaked endHz
+
+    // 5. volatile_after_cannon immediately after deployable_cannon_cross (3 filtered tones, staggered offsets)
+    const volatileAfterCannon = captured['volatile_after_cannon']!;
+    expect(volatileAfterCannon.oscs.map((o) => o.filter !== null)).toEqual([false, false]);
+    expect(volatileAfterCannon.oscs[0]!.startedAt).toBe(volatileAfterCannon.oscs[1]!.startedAt);
+
+    ctx.triggerAllEnded();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (const node of ctx.allVoiceNodes) {
+      expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    engine.dispose();
+  });
+
+  it('coalesces same-tick piercing hit events to max piercedCount + matching hardness so piercedCount>=2 harmonic ping is never swallowed, while preserving Option A telemetry & simultaneous crit/armored/normal hits ([R41-J2])', () => {
+    const seed = 0x41b01;
+
+    // 1. Direct reference for piercedCount = 5, hardness = 0.72
+    const refCtx = new CaptureAudioContext(44100);
+    const refEngine = new ProceduralSoundEngine({ contextFactory: () => refCtx, seed });
+    refEngine.unlock();
+    expect(
+      refEngine.playHit({
+        isCrit: false,
+        armorMitigated: false,
+        hardness: 0.72,
+        piercedCount: 5,
+      }),
+    ).toBe(true);
+    const refSnap = sliceVoiceSnapshot(refCtx, true, 0, 0);
+    expect(refSnap.oscs.length).toBe(2);
+    expect(refSnap.noises.length).toBe(1);
+    refEngine.dispose();
+
+    // 2. Bug case: same-tick [hit(piercedCount=1, hardness=0.2), hit(piercedCount=5, hardness=0.72)]
+    // Previously piercedCount=1 claimed hit:pierce (18ms throttle) with 1 osc and dropped piercedCount=5's 880*1.30Hz harmonic ping!
+    const batchCtx = new CaptureAudioContext(44100);
+    const batchEngine = new ProceduralSoundEngine({ contextFactory: () => batchCtx, seed });
+    batchEngine.unlock();
+    batchCtx.markGraphInitialized();
+
+    const playHitSpy = vi.spyOn(batchEngine, 'playHit');
+    batchEngine.consumeSimEvents([
+      makeHitEvent(10, 0, { piercedCount: 1, hardness: 0.2 }),
+      makeHitEvent(10, 1, { piercedCount: 5, hardness: 0.72 }),
+    ]);
+
+    expect(playHitSpy).toHaveBeenCalledTimes(1);
+    expect(batchEngine.getTelemetry().playedCount).toBe(1);
+    expect(batchEngine.getTelemetry().throttledCount).toBe(1); // Option A: 1 suppressed duplicate pierced hit
+
+    const batchSnap = sliceVoiceSnapshot(batchCtx, true, 0, 0);
+    expect(batchSnap.oscs.length).toBe(2);
+    expect(batchSnap.noises.length).toBe(1);
+    // Verify exact 880 * (1 + 5 * 0.06) = 1144 Hz harmonic ping oscillator + Q=6.0 bandpass filter
+    const pingOsc = batchSnap.oscs[1]!;
+    expect(pingOsc.type).toBe('sine');
+    expect(pingOsc.freqOps[0]!.value).toBeCloseTo(880 * 1.3, 4);
+    expect(pingOsc.filter?.type).toBe('bandpass');
+    expect(pingOsc.filter?.qOps[0]?.value).toBeCloseTo(6.0, 4);
+    // 100% bit-exact match with direct playHit({ piercedCount: 5, hardness: 0.72 })
+    expect(batchSnap).toEqual(refSnap);
+    batchCtx.triggerAllEnded();
+    expect(batchEngine.getTelemetry().activeVoices).toBe(0);
+    batchEngine.dispose();
+
+    // 3. Multi-target unordered batch [1, 4, 2, 5, 3] -> plays pierce=5 once, throttles 4 duplicates
+    const multiCtx = new CaptureAudioContext(44100);
+    const multiEngine = new ProceduralSoundEngine({ contextFactory: () => multiCtx, seed });
+    multiEngine.unlock();
+    multiEngine.consumeSimEvents([
+      makeHitEvent(12, 0, { piercedCount: 1, hardness: 0.1 }),
+      makeHitEvent(12, 1, { piercedCount: 4, hardness: 0.4 }),
+      makeHitEvent(12, 2, { piercedCount: 2, hardness: 0.2 }),
+      makeHitEvent(12, 3, { piercedCount: 5, hardness: 0.72 }),
+      makeHitEvent(12, 4, { piercedCount: 3, hardness: 0.3 }),
+    ]);
+    expect(multiEngine.getTelemetry().playedCount).toBe(1);
+    expect(multiEngine.getTelemetry().throttledCount).toBe(4);
+    expect(sliceVoiceSnapshot(multiCtx, true, 0, 0)).toEqual(refSnap);
+    multiEngine.dispose();
+
+    // 4. Simultaneous crit + armored + normal + pierced(1, 5) in the same batch:
+    // ALL 4 distinct hit categories play without cross-throttling or scratch leakage!
+    const mixedCtx = new CaptureAudioContext(44100);
+    const mixedEngine = new ProceduralSoundEngine({ contextFactory: () => mixedCtx, seed });
+    mixedEngine.unlock();
+    mixedCtx.markGraphInitialized();
+
+    const mixedSpy = vi.spyOn(mixedEngine, 'playHit');
+    mixedEngine.consumeSimEvents([
+      makeHitEvent(20, 0, { piercedCount: 1, hardness: 0.2 }),
+      makeHitEvent(20, 1, { isCrit: true, piercedCount: 2, hardness: 0.5 }),
+      makeHitEvent(20, 2, { armorMitigated: 10, piercedCount: 3, hardness: 1.0 }),
+      makeHitEvent(20, 3, { piercedCount: 0, hardness: 0.35 }),
+      makeHitEvent(20, 4, { piercedCount: 5, hardness: 0.72 }),
+    ]);
+
+    // 4 calls to playHit: crit, armored, normal (immediate) + 1 coalesced pierce(5) at flush
+    expect(mixedSpy).toHaveBeenCalledTimes(4);
+    expect(mixedEngine.getTelemetry().playedCount).toBe(4);
+    expect(mixedEngine.getTelemetry().throttledCount).toBe(1);
+    // Total oscillators: crit(2) + armored(2) + normal(1) + pierce5(2) = 7
+    expect(mixedCtx.oscs.length).toBe(7);
+    // Total noise sources: crit(0) + armored(1) + normal(1) + pierce5(1) = 3
+    expect(mixedCtx.bufs.length).toBe(3);
+    // Final voice flushed is pierce=5 -> its harmonic ping oscillator is the last osc at 880 * 1.30 Hz
+    const finalPingOsc = mixedCtx.oscs[mixedCtx.oscs.length - 1]!;
+    expect(finalPingOsc.type).toBe('sine');
+    expect(finalPingOsc.frequency.ops[0]!.value).toBeCloseTo(880 * 1.3, 4);
+
+    mixedCtx.triggerAllEnded();
+    expect(mixedEngine.getTelemetry().activeVoices).toBe(0);
+    for (const node of mixedCtx.allVoiceNodes) {
+      expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    mixedEngine.dispose();
+
+    // 5. Boundary sanitization: NaN / -2 / 0.5 / +Infinity stay normal hits (hit:normal), while 999 clamps to pierce=6
+    const edgeCtx = new CaptureAudioContext(44100);
+    const edgeEngine = new ProceduralSoundEngine({ contextFactory: () => edgeCtx, seed });
+    edgeEngine.unlock();
+    edgeEngine.consumeSimEvents([
+      makeHitEvent(30, 0, { piercedCount: Number.NaN, hardness: 0.3 }),
+      makeHitEvent(30, 1, { piercedCount: 0.5, hardness: 0.3 }),
+      makeHitEvent(30, 2, { piercedCount: -2, hardness: 0.3 }),
+      makeHitEvent(30, 3, { piercedCount: Number.POSITIVE_INFINITY, hardness: 0.3 }),
+    ]);
+    // 1 normal hit played (1 osc + 1 noise), 3 throttled by HIT_NORMAL_THROTTLE_MS
+    expect(edgeEngine.getTelemetry().playedCount).toBe(1);
+    expect(edgeEngine.getTelemetry().throttledCount).toBe(3);
+    expect(edgeCtx.oscs.length).toBe(1);
+
+    edgeCtx.currentTime += 0.1;
+    const oscBeforeCap = edgeCtx.oscs.length;
+    edgeEngine.consumeSimEvents([
+      makeHitEvent(31, 0, { piercedCount: 1, hardness: 0.2 }),
+      makeHitEvent(31, 1, { piercedCount: 999, hardness: 0.8 }),
+    ]);
+    const capOscs = edgeCtx.oscs.slice(oscBeforeCap);
+    expect(capOscs.length).toBe(2);
+    expect(capOscs[1]!.frequency.ops[0]!.value).toBeCloseTo(880 * 1.36, 4);
+    edgeEngine.dispose();
+  });
+
+  it('does not credit spurious throttledCount when synthesis becomes unavailable mid-batch before deferred pierced-hit flush ([R41-J2])', () => {
+    const midBatchEvents: readonly SimEvent[] = [
+      makeHitEvent(40, 0, { piercedCount: 1, hardness: 0.2 }),
+      makeHitEvent(40, 1, { piercedCount: 4, hardness: 0.5 }),
+      makeHitEvent(40, 2, { piercedCount: 5, hardness: 0.72 }),
+      {
+        type: 'turret_hit',
+        tick: 40,
+        targetId: 901,
+        damage: 10,
+        remainingHp: 90,
+        sourceX: 270,
+        sourceY: 740,
+      },
+    ];
+
+    // (a1) Mid-batch AudioContext transition to 'suspended' before deferred pierced-hit flush
+    const suspendCtx = new CaptureAudioContext(44100);
+    const suspendEngine = new ProceduralSoundEngine({
+      contextFactory: () => suspendCtx,
+      seed: 0x41d01,
+    });
+    suspendEngine.unlock();
+    const origSuspendOsc = suspendCtx.createOscillator.bind(suspendCtx);
+    vi.spyOn(suspendCtx, 'createOscillator').mockImplementationOnce(() => {
+      suspendCtx.state = 'suspended';
+      return origSuspendOsc();
+    });
+    const suspendPlayHitSpy = vi.spyOn(suspendEngine, 'playHit');
+    suspendEngine.consumeSimEvents(midBatchEvents);
+    expect(suspendEngine.getTelemetry().playedCount).toBe(1);
+    expect(suspendEngine.getTelemetry().throttledCount).toBe(0);
+    expect(suspendPlayHitSpy).not.toHaveBeenCalled();
+    suspendEngine.dispose();
+
+    // (a2) Mid-batch mute before deferred pierced-hit flush
+    const muteCtx = new CaptureAudioContext(44100);
+    const muteEngine = new ProceduralSoundEngine({
+      contextFactory: () => muteCtx,
+      seed: 0x41d02,
+    });
+    muteEngine.unlock();
+    const origMuteOsc = muteCtx.createOscillator.bind(muteCtx);
+    vi.spyOn(muteCtx, 'createOscillator').mockImplementationOnce(() => {
+      muteEngine.setMuted(true);
+      return origMuteOsc();
+    });
+    const mutePlayHitSpy = vi.spyOn(muteEngine, 'playHit');
+    muteEngine.consumeSimEvents(midBatchEvents);
+    expect(muteEngine.getTelemetry().playedCount).toBe(1);
+    expect(muteEngine.getTelemetry().throttledCount).toBe(0);
+    expect(mutePlayHitSpy).not.toHaveBeenCalled();
+    muteEngine.dispose();
+
+    // (a3) Mid-batch dispose before deferred pierced-hit flush
+    const disposeCtx = new CaptureAudioContext(44100);
+    const disposeEngine = new ProceduralSoundEngine({
+      contextFactory: () => disposeCtx,
+      seed: 0x41d03,
+    });
+    disposeEngine.unlock();
+    const origTurretHit = disposeEngine.playTurretHit.bind(disposeEngine);
+    vi.spyOn(disposeEngine, 'playTurretHit').mockImplementationOnce(() => {
+      const played = origTurretHit();
+      disposeEngine.dispose();
+      return played;
+    });
+    const disposePlayHitSpy = vi.spyOn(disposeEngine, 'playHit');
+    disposeEngine.consumeSimEvents(midBatchEvents);
+    expect(disposeEngine.getTelemetry().playedCount).toBe(1);
+    expect(disposeEngine.getTelemetry().throttledCount).toBe(0);
+    expect(disposePlayHitSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not credit spurious throttledCount when deferred pierced-hit playHit throws in WebAudio ([R41-J2])', () => {
+    const faultCtx = new CaptureAudioContext(44100);
+    const faultEngine = new ProceduralSoundEngine({
+      contextFactory: () => faultCtx,
+      seed: 0x41d04,
+    });
+    faultEngine.unlock();
+    faultCtx.markGraphInitialized();
+    vi.spyOn(faultCtx, 'createOscillator').mockImplementationOnce(() => {
+      throw new Error('simulated WebAudio oscillator failure');
+    });
+    const faultPlayHitSpy = vi.spyOn(faultEngine, 'playHit');
+    faultEngine.consumeSimEvents([
+      makeHitEvent(50, 0, { piercedCount: 1, hardness: 0.2 }),
+      makeHitEvent(50, 1, { piercedCount: 3, hardness: 0.45 }),
+      makeHitEvent(50, 2, { piercedCount: 5, hardness: 0.72 }),
+    ]);
+    expect(faultPlayHitSpy).toHaveBeenCalledTimes(1);
+    expect(faultEngine.getTelemetry().playedCount).toBe(0);
+    expect(faultEngine.getTelemetry().throttledCount).toBe(0);
+    expect(faultEngine.getTelemetry().activeVoices).toBe(0);
+
+    // Recovery after fault: next pierced batch plays cleanly, and subsequent within-window batch accounts all throttles
+    faultEngine.consumeSimEvents([
+      makeHitEvent(51, 0, { piercedCount: 1, hardness: 0.2 }),
+      makeHitEvent(51, 1, { piercedCount: 4, hardness: 0.6 }),
+    ]);
+    expect(faultEngine.getTelemetry().playedCount).toBe(1);
+    expect(faultEngine.getTelemetry().throttledCount).toBe(1);
+
+    faultCtx.currentTime += 0.005; // 5ms < 18ms HIT_PIERCE_THROTTLE_MS
+    faultEngine.consumeSimEvents([
+      makeHitEvent(52, 0, { piercedCount: 1, hardness: 0.2 }),
+      makeHitEvent(52, 1, { piercedCount: 2, hardness: 0.3 }),
+      makeHitEvent(52, 2, { piercedCount: 5, hardness: 0.72 }),
+    ]);
+    expect(faultEngine.getTelemetry().playedCount).toBe(1);
+    expect(faultEngine.getTelemetry().throttledCount).toBe(4);
+
+    faultCtx.triggerAllEnded();
+    expect(faultEngine.getTelemetry().activeVoices).toBe(0);
+    for (const node of faultCtx.allVoiceNodes) {
+      expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    faultEngine.dispose();
+  });
+
+  it('survives a 60-tick 60Hz multi-pierce + combat-SFX storm with zero Set iterators, zero Array copy helpers, bounded MAX_VOICES, and leak-free cleanup', () => {
+    const ctx = new CaptureAudioContext(44100);
+    const engine = new ProceduralSoundEngine({ contextFactory: () => ctx, seed: 0x41c01 });
+    engine.unlock();
+    ctx.markGraphInitialized();
+
+    const setIterSpy = vi.spyOn(Set.prototype, Symbol.iterator);
+    const setValuesSpy = vi.spyOn(Set.prototype, 'values');
+    const filterSpy = vi.spyOn(Array.prototype, 'filter');
+    const mapSpy = vi.spyOn(Array.prototype, 'map');
+    const sliceSpy = vi.spyOn(Array.prototype, 'slice');
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+
+    const batch: readonly SimEvent[] = [
+      makeHitEvent(1, 0, { piercedCount: 1, hardness: 0.2 }),
+      makeHitEvent(1, 1, { piercedCount: 3, hardness: 0.5 }),
+      makeHitEvent(1, 2, { piercedCount: 5, hardness: 0.8 }),
+      makeHitEvent(1, 3, { isCrit: true, piercedCount: 0, hardness: 0.5 }),
+      makeHitEvent(1, 4, { armorMitigated: 8, piercedCount: 0, hardness: 1.0 }),
+      {
+        type: 'turret_hit',
+        tick: 1,
+        targetId: 901,
+        damage: 10,
+        remainingHp: 90,
+        sourceX: 270,
+        sourceY: 740,
+      },
+      { type: 'overheat', tick: 1, entered: true },
+      { type: 'overheat_blast', tick: 1, x: 270, y: 780, radius: 140, hitCount: 3 },
+    ];
+
+    for (let tick = 0; tick < 60; tick += 1) {
+      ctx.currentTime = 1.0 + tick / 60;
+      engine.consumeSimEvents(batch);
+      if (tick % 4 === 0) engine.playThrottleChange((tick / 4) % 4, ((tick / 4) + 3) % 4);
+      if (tick % 8 === 0) engine.playRedlineEnter();
+      if (tick % 6 === 0) engine.playRedlineWarnPulse(0.92 + (tick % 8) * 0.01);
+      if (tick % 5 === 0) engine.playHeatVent(tick % 10 === 0);
+      if (tick % 7 === 0) engine.playOverheatLockedClick();
+      if (tick % 9 === 0) engine.playOverheatMisfireClick();
+      if (tick % 3 === 0) engine.playSpitterAcidSpit();
+      if (tick % 4 === 0) engine.playSplitterRupture();
+      if (tick % 5 === 0) engine.playHeatHexBolt();
+      if (tick % 6 === 0) engine.playVolatileDetonate();
+      if (tick % 7 === 0) engine.playAsherEnrage();
+
+      expect(engine.getTelemetry().activeVoices).toBeLessThanOrEqual(MAX_VOICES);
+    }
+
+    expect(setIterSpy).not.toHaveBeenCalled();
+    expect(setValuesSpy).not.toHaveBeenCalled();
+    expect(filterSpy).not.toHaveBeenCalled();
+    expect(mapSpy).not.toHaveBeenCalled();
+    expect(sliceSpy).not.toHaveBeenCalled();
+    expect(sortSpy).not.toHaveBeenCalled();
+    expect(engine.getTelemetry().playedCount).toBeGreaterThan(80);
+
+    ctx.triggerAllEnded();
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+    for (const node of ctx.allVoiceNodes) {
+      expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+    }
+    engine.dispose();
+  });
+});
