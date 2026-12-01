@@ -30,6 +30,22 @@ import {
   AshlingAuraCollapsePool,
   AshlingDebutBannerController,
   AshlingShieldShatterPool,
+  CINDER_BROOD_EYE_FLASH_HEX,
+  CINDER_BROOD_EYE_STEADY_HEX,
+  CINDER_BROOD_HULL_FILL_HEX,
+  CINDER_BROOD_POD_BROKEN_FLASH_HEX,
+  CINDER_BROOD_POD_BROKEN_STEADY_HEX,
+  CINDER_BROOD_POD_CORE_FLASH_HEX,
+  CINDER_BROOD_POD_CORE_STEADY_HEX,
+  CINDER_BROOD_POD_SHIELDED_FLASH_HEX,
+  CINDER_BROOD_POD_STEADY_HEX,
+  CINDER_BROOD_PULSE_HZ,
+  CINDER_BROOD_RIM_FLASH_HEX,
+  CINDER_BROOD_RIM_STEADY_HEX,
+  CINDER_BROOD_SHIELD_BACK_HEX,
+  CINDER_BROOD_SHIELD_FLASH_HEX,
+  CINDER_BROOD_SHIELD_STEADY_HEX,
+  CINDER_BROOD_SPINE_HEX,
   DEFAULT_DEFENSE_LINE_Y,
   FLARE_SKITTER_CORE_PULSE_HZ,
   FLARE_SKITTER_FLASH_EYE_HEX,
@@ -51,6 +67,7 @@ import {
   drawAshWarderBulwarkField,
   drawAshWarderDetailOverlay,
   drawAshlingDebutBannerPlate,
+  drawCinderBroodDetailOverlay,
   drawFlareSkitterDetailOverlay,
   drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
@@ -765,8 +782,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       'scorch-hexer',
       'ash-warder',
       'flare-skitter',
+      'cinder-brood',
     ]);
-    expect(EXPANSION_ASHLINGS).toHaveLength(4);
+    expect(EXPANSION_ASHLINGS).toHaveLength(5);
 
     const aegis = EXPANSION_ASHLING_BY_ID['slag-aegis'];
     expect(aegis).toBeDefined();
@@ -7038,14 +7056,15 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         reward: 31,
       };
 
-      // Case A: default splitterExtraOffspring = 0 -> exact 2 dorsal pods (8 tris of 0xe879f9 @ 0.95) & 2-way rupture
+      // Case A: default splitterExtraOffspring = 0 -> exact 2 dorsal amber-gold diamond pods (8 tris: 4 outer + 4 core) & 2-way rupture
       s.sim.cardMods.splitterExtraOffspring = 0;
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, brood, brood.x, brood.y, 1, 'standard');
-      const podsZero = s.worldGfx.triangles.filter(
-        (t) => t.color === 0xe879f9 && Math.abs(t.alpha - 0.95) < 1e-4,
-      );
-      expect(podsZero.length).toBe(8); // 2 pods x 4 tris per 6-seg disk
+      const isBroodPodTri = (t: RecordedTri): boolean =>
+        t.color === CINDER_BROOD_POD_SHIELDED_FLASH_HEX ||
+        t.color === CINDER_BROOD_POD_CORE_FLASH_HEX;
+      const podsZero = s.worldGfx.triangles.filter(isBroodPodTri);
+      expect(podsZero.length).toBe(8); // 2 diamond pods x (2 outer + 2 core tris)
 
       s.hordeSpecialFx.reset();
       s.sim.ashers = [brood];
@@ -7059,14 +7078,12 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       const twoWayTriCount = s.fxGfx.triangles.length;
       expect(twoWayTriCount).toBeGreaterThan(10);
 
-      // Case B: tide-split-harvest active (splitterExtraOffspring = 1) -> exact 3 dorsal pods (12 tris) & 3-way rupture (+2 center filament tris)
+      // Case B: tide-split-harvest active (splitterExtraOffspring = 1) -> exact 3 dorsal diamond pods (12 tris) & 3-way rupture (+2 center filament tris)
       s.sim.cardMods.splitterExtraOffspring = 1;
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, brood, brood.x, brood.y, 1, 'standard');
-      const podsHarvest = s.worldGfx.triangles.filter(
-        (t) => t.color === 0xe879f9 && Math.abs(t.alpha - 0.95) < 1e-4,
-      );
-      expect(podsHarvest.length).toBe(12); // 3 pods x 4 tris per 6-seg disk
+      const podsHarvest = s.worldGfx.triangles.filter(isBroodPodTri);
+      expect(podsHarvest.length).toBe(12); // 3 diamond pods x (2 outer + 2 core tris)
 
       s.hordeSpecialFx.reset();
       s.sim.ashers = [brood];
@@ -7085,10 +7102,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       s.sim.cardMods.splitterExtraOffspring = 0;
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, fractionalBrood, fractionalBrood.x, fractionalBrood.y, 1, 'standard');
-      const podsFractional = s.worldGfx.triangles.filter(
-        (t) => t.color === 0xe879f9 && Math.abs(t.alpha - 0.95) < 1e-4,
-      );
-      expect(podsFractional.length).toBe(8); // 2 pods matching Math.trunc(2.4) === 2
+      const podsFractional = s.worldGfx.triangles.filter(isBroodPodTri);
+      expect(podsFractional.length).toBe(8); // 2 diamond pods matching Math.trunc(2.4) === 2
       s.hordeSpecialFx.reset();
       s.sim.ashers = [fractionalBrood];
       s.capturePreStepAsherSnapshots();
@@ -8146,8 +8161,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         'scorch-hexer',
         'ash-warder',
         'flare-skitter',
+        'cinder-brood',
       ]);
-      expect(EXPANSION_ASHLINGS).toHaveLength(4);
+      expect(EXPANSION_ASHLINGS).toHaveLength(5);
 
       const warderDef = EXPANSION_ASHLING_BY_ID['ash-warder'];
       expect(warderDef).toBeDefined();
@@ -12216,8 +12232,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         'scorch-hexer',
         'ash-warder',
         'flare-skitter',
+        'cinder-brood',
       ]);
-      expect(EXPANSION_ASHLINGS).toHaveLength(4);
+      expect(EXPANSION_ASHLINGS).toHaveLength(5);
 
       const skitterDef = EXPANSION_ASHLING_BY_ID['flare-skitter'];
       expect(skitterDef).toBeDefined();
@@ -14848,6 +14865,1754 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       runOpposeCase('abreast-id-tiebreak', expectedStopY - 17, expectedStopY - 17);
       // B. Front-led (dy = -2 < -0.5) with front.id < back.id (also unreachable in R1!)
       runOpposeCase('front-led-lower-id', expectedStopY - 16, expectedStopY - 18);
+    });
+  });
+
+  describe('25. Slice 5: #11 cinder-brood (T12)', () => {
+    it('25.1 Data contract (speed 44, hp 76, shield 55 @ 42% DR, splitCount 2 cinder-dart, debutTide 12), T12 exact totals (118->110 raw, 142->131 split, 8===8 ranged), & partial/full Yield-to-SSOT', () => {
+      expect(EXPANSION_ASHLING_IDS).toEqual([
+        'slag-aegis',
+        'scorch-hexer',
+        'ash-warder',
+        'flare-skitter',
+        'cinder-brood',
+      ]);
+      expect(EXPANSION_ASHLINGS).toHaveLength(5);
+
+      const broodDef = EXPANSION_ASHLING_BY_ID['cinder-brood'];
+      expect(broodDef).toBeDefined();
+      expect(resolveAshlingDefById('cinder-brood')).toBe(broodDef);
+      expect(broodDef).toMatchObject({
+        id: 'cinder-brood',
+        name: '灰巢重母',
+        archetype: 'splitter',
+        hp: 76,
+        shield: 55,
+        shieldDamageReduction: 0.42,
+        speed: 44,
+        contactDamage: 12,
+        attackRange: 0,
+        attackCooldownSec: 1.5,
+        splitIntoId: 'cinder-dart',
+        splitCount: 2,
+        armorHardness: 0.72,
+        knockbackResist: 0.5,
+        threatWeight: 2.6,
+        visualRadius: 16,
+        debutTide: 12,
+        debutTitle: '新灰者登场 · 灰巢重母',
+        debutCue: '厚盾裂巢吐出2只疾足 · 远距破盾早清',
+        debutAccentHex: CINDER_BROOD_RIM_FLASH_HEX,
+        debutSteadyAccentHex: CINDER_BROOD_RIM_STEADY_HEX,
+      });
+      expect(broodDef!.debutCue.length).toBeLessThanOrEqual(24);
+      expect(contrastRatioHex(broodDef!.debutAccentHex, 1, 0x0c0f15)).toBeGreaterThanOrEqual(10.0);
+      expect(contrastRatioHex(broodDef!.debutSteadyAccentHex, 1, 0x0c0f15)).toBeGreaterThanOrEqual(
+        6.5,
+      );
+      expect(contrastRatioHex(broodDef!.debutAccentHex, 1, ASPHALT_HEX)).toBeGreaterThanOrEqual(
+        7.5,
+      );
+      expect(
+        contrastRatioHex(broodDef!.debutSteadyAccentHex, 1, ASPHALT_HEX),
+      ).toBeGreaterThanOrEqual(5.0);
+
+      // Originality terminology guard
+      const forbidden =
+        /僵尸|丧尸|波次|(?<![a-z])(?:zombies?|plants?|zergs?|waves?|boss(?:es)?)(?![a-z])/iu;
+      for (const txt of [
+        broodDef!.id,
+        broodDef!.name,
+        broodDef!.debutTitle,
+        broodDef!.debutCue,
+      ]) {
+        expect(forbidden.test(txt), `forbidden term in "${txt}"`).toBe(false);
+      }
+
+      // Debut metadata lookup on T12
+      expect(ASHLING_DEBUT_BY_TIDE[12]?.ashlingId).toBe('cinder-brood');
+      expect(resolveAshlingDebutForTide(12)).toEqual({
+        ashlingId: 'cinder-brood',
+        name: '灰巢重母',
+        debutTide: 12,
+        title: '新灰者登场 · 灰巢重母',
+        cue: '厚盾裂巢吐出2只疾足 · 远距破盾早清',
+        accentHex: CINDER_BROOD_RIM_FLASH_HEX,
+        steadyAccentHex: CINDER_BROOD_RIM_STEADY_HEX,
+      });
+
+      // Sim spec forwarding via makeDataAsherSpec & makeAsherSpecFromDef
+      const spec = makeDataAsherSpec('cinder-brood', 1);
+      expect(spec).toEqual(makeAsherSpecFromDef(broodDef!, 1));
+      expect(spec.id).toBe('cinder-brood');
+      expect(spec.archetype).toBe('splitter');
+      expect(spec.maxHp).toBe(76);
+      expect(spec.maxShield).toBe(55);
+      expect(spec.shieldDamageReduction).toBeCloseTo(0.42, 6);
+      expect(spec.speed).toBe(33); // 44 road u/s * 0.75 ROAD_TO_WORLD_SCALE
+      expect(spec.radius).toBe(16);
+      expect(spec.contactDamage).toBe(12);
+      expect(spec.reward).toBe(31); // Math.round(12 * 2.6)
+      expect(spec.hardness).toBeCloseTo(0.72, 6);
+      expect(spec.kbResist).toBeCloseTo(0.5, 6);
+      expect(spec.stopRange).toBe(0);
+      expect(spec.splitIntoId).toBe('cinder-dart');
+      expect(spec.splitCount).toBe(2);
+
+      // Live TIDES[11] (Tide 12) exact replacement totals + zero unreduced remainder
+      const t12Rule = EXPANSION_TIDE_REPLACEMENTS[12];
+      expect(t12Rule).toBeDefined();
+      const t12Base = TIDES[11]!;
+      expect(t12Base.tideNumber).toBe(12);
+      const t12Resolved = resolveExpansionTideSpawnGroups(12, t12Base.groups);
+      expect(t12Resolved).not.toBe(t12Base.groups);
+
+      const sumCount = (groups: typeof t12Base.groups): number =>
+        groups.reduce((acc, g) => acc + g.count, 0);
+      const sumByKind = (groups: typeof t12Base.groups, id: string): number =>
+        groups.filter((g) => g.ashlingId === id).reduce((acc, g) => acc + g.count, 0);
+      const splitTotal = (groups: typeof t12Base.groups): number =>
+        sumCount(groups) +
+        sumByKind(groups, 'fissure-husk') * 3 +
+        sumByKind(groups, 'cinder-brood') * 2;
+      const netLivingSplitTotal = (groups: typeof t12Base.groups): number =>
+        sumCount(groups) +
+        sumByKind(groups, 'fissure-husk') * 2 +
+        sumByKind(groups, 'cinder-brood') * 1;
+      const rangedCount = (groups: typeof t12Base.groups): number =>
+        sumByKind(groups, 'ember-spitter') + sumByKind(groups, 'scorch-hexer');
+
+      // Live T12 baseline sanity
+      expect(sumByKind(t12Base.groups, 'slag-carapace')).toBe(4);
+      expect(sumByKind(t12Base.groups, 'ash-dragger')).toBe(84);
+      expect(sumByKind(t12Base.groups, 'cinder-dart')).toBe(14);
+      expect(sumByKind(t12Base.groups, 'fissure-husk')).toBe(8);
+      expect(sumByKind(t12Base.groups, 'ember-spitter')).toBe(8);
+      expect(sumCount(t12Base.groups)).toBe(118);
+      expect(splitTotal(t12Base.groups)).toBe(142);
+      expect(rangedCount(t12Base.groups)).toBe(8);
+
+      // Resolved T12 exact per-species counts & ZERO unreduced remainder
+      expect(sumByKind(t12Resolved, 'cinder-brood')).toBe(3);
+      expect(sumByKind(t12Resolved, 'slag-aegis')).toBe(2);
+      expect(sumByKind(t12Resolved, 'ash-warder')).toBe(2);
+      expect(sumByKind(t12Resolved, 'flare-skitter')).toBe(3);
+      expect(sumByKind(t12Resolved, 'scorch-hexer')).toBe(3);
+      expect(sumByKind(t12Resolved, 'slag-carapace')).toBe(2);
+      expect(sumByKind(t12Resolved, 'ash-dragger')).toBe(74);
+      expect(sumByKind(t12Resolved, 'cinder-dart')).toBe(11);
+      expect(sumByKind(t12Resolved, 'fissure-husk')).toBe(5);
+      expect(sumByKind(t12Resolved, 'ember-spitter')).toBe(5);
+      expect(sumCount(t12Resolved)).toBe(110);
+      expect(sumCount(t12Resolved)).toBeLessThanOrEqual(sumCount(t12Base.groups));
+      expect(splitTotal(t12Resolved)).toBe(131);
+      expect(splitTotal(t12Resolved)).toBeLessThanOrEqual(splitTotal(t12Base.groups));
+      expect(netLivingSplitTotal(t12Resolved)).toBe(123);
+      expect(netLivingSplitTotal(t12Resolved)).toBeLessThanOrEqual(
+        netLivingSplitTotal(t12Base.groups),
+      );
+      expect(rangedCount(t12Resolved)).toBe(8);
+      expect(rangedCount(t12Resolved)).toBe(rangedCount(t12Base.groups));
+
+      // getDefaultTideConfig(12) wires cinder-brood with hpScale 1.28 (round(76*1.28)=97, round(55*1.28)=70)
+      const t12Config = getDefaultTideConfig(12);
+      const broodGroup = t12Config.groups.find((g) => g.spec.id === 'cinder-brood');
+      expect(broodGroup).toBeDefined();
+      expect(broodGroup!.count).toBe(3);
+      expect(broodGroup!.spec.maxHp).toBe(Math.round(76 * 1.28));
+      expect(broodGroup!.spec.maxShield).toBe(Math.round(55 * 1.28));
+      expect(broodGroup!.spec.shieldDamageReduction).toBeCloseTo(0.42, 6);
+      expect(broodGroup!.spec.speed).toBe(33);
+      expect(broodGroup!.spec.splitIntoId).toBe('cinder-dart');
+      expect(broodGroup!.spec.splitCount).toBe(2);
+
+      // Yield-to-SSOT guard on T12: full merge returns exact reference; partial merge injects only missing species
+      const fullMergedT12 = [
+        ...t12Base.groups,
+        { ashlingId: 'cinder-brood', count: 3, startDelaySec: 0.9, intervalSec: 3.6 },
+        { ashlingId: 'slag-aegis', count: 2, startDelaySec: 0.4, intervalSec: 4.4 },
+        { ashlingId: 'ash-warder', count: 2, startDelaySec: 1.1, intervalSec: 4.4 },
+        { ashlingId: 'flare-skitter', count: 3, startDelaySec: 1.5, intervalSec: 1.9 },
+        { ashlingId: 'scorch-hexer', count: 3, startDelaySec: 1.2, intervalSec: 1.5 },
+      ] as const;
+      expect(resolveExpansionTideSpawnGroups(12, fullMergedT12)).toBe(fullMergedT12);
+
+      const partialMergedT12 = [
+        ...t12Base.groups,
+        { ashlingId: 'slag-aegis', count: 2, startDelaySec: 0.4, intervalSec: 4.4 },
+        { ashlingId: 'ash-warder', count: 2, startDelaySec: 1.1, intervalSec: 4.4 },
+        { ashlingId: 'flare-skitter', count: 3, startDelaySec: 1.5, intervalSec: 1.9 },
+        { ashlingId: 'scorch-hexer', count: 3, startDelaySec: 1.2, intervalSec: 1.5 },
+      ] as const;
+      const partialResolved = resolveExpansionTideSpawnGroups(12, partialMergedT12);
+      expect(partialResolved).not.toBe(partialMergedT12);
+      expect(sumByKind(partialResolved, 'cinder-brood')).toBe(3);
+      expect(sumByKind(partialResolved, 'slag-aegis')).toBe(2);
+      expect(sumByKind(partialResolved, 'ash-warder')).toBe(2);
+      expect(sumByKind(partialResolved, 'flare-skitter')).toBe(3);
+      expect(sumByKind(partialResolved, 'scorch-hexer')).toBe(3);
+    });
+
+    it('25.2 Gameplay feel shift proof: (a) early mid-road kill vs close-range defense-line kill spawning 2 fast 124 u/s cinder-darts, (b) tide-split-harvest +1 spawns 3 cinder-darts, (c) shield break transitions brood armor cleanly', () => {
+      const broodSpec = makeDataAsherSpec('cinder-brood', 1);
+
+      // (a) Early mid-road kill (y=260) vs close-range defense-line kill (y=DEFENSE_LINE_Y - 30)
+      const runSplitKillScenario = (killY: number) => {
+        const st = createSimState(202651, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 300,
+          turretSpec: makePrecisionTurret({
+            damage: 20,
+            fireRate: 3,
+            projectileSpeed: 900,
+            heatPerShot: 0,
+            coolRate: 0,
+          }),
+          tideProvider: makeSoloTide(
+            [
+              {
+                spec: { ...broodSpec, maxHp: 20, maxShield: 0 },
+                count: 1,
+                spawnIntervalTicks: 1,
+                startDelayTicks: 0,
+                laneX: [TURRET_X],
+              },
+            ],
+            12,
+          ),
+        });
+        stepSim(st, { aimX: TURRET_X, aimY: killY, holdFire: false });
+        const brood = st.ashers.find((a) => a.kind === 'cinder-brood')!;
+        expect(brood).toBeDefined();
+        brood.x = TURRET_X;
+        brood.y = killY;
+
+        let spawnedDarts = 0;
+        let dartSpeedObserved = 0;
+        let dartBreaches = 0;
+
+        for (let t = 0; t < 240 && st.phase === 'combat'; t += 1) {
+          const live = st.ashers.filter((a) => a.hp > 0).sort((a, b) => b.y - a.y);
+          const target = live[0];
+          const evs = stepSim(st, {
+            aimX: target?.x ?? TURRET_X,
+            aimY: target?.y ?? killY,
+            holdFire: target !== undefined,
+          });
+          for (const a of st.ashers) {
+            if (a.kind === 'cinder-dart' && a.isOffspring === true) {
+              dartSpeedObserved = Math.max(dartSpeedObserved, a.speed);
+            }
+          }
+          if (spawnedDarts === 0) {
+            const dartsNow = st.ashers.filter(
+              (a) => a.kind === 'cinder-dart' && a.isOffspring === true,
+            );
+            if (dartsNow.length > 0) {
+              spawnedDarts = dartsNow.length;
+            }
+          }
+          for (const ev of evs) {
+            if (ev.type === 'turret_hit' && ev.attackKind === 'breach') {
+              dartBreaches += 1;
+            }
+          }
+        }
+        return {
+          spawnedDarts,
+          dartSpeedObserved,
+          dartBreaches,
+          hullLost: st.maxHp - st.hp,
+          kills: st.kills,
+        };
+      };
+
+      const earlyKill = runSplitKillScenario(260);
+      const lateKill = runSplitKillScenario(DEFENSE_LINE_Y - 30);
+
+      // Early mid-road kill spawns 2 fast cinder-darts (93 px/s = 124 road u/s) and intercepts BOTH cleanly
+      expect(earlyKill.spawnedDarts).toBe(2);
+      expect(earlyKill.dartSpeedObserved).toBeCloseTo(93, 2); // 124 road u/s * 0.75
+      expect(earlyKill.dartBreaches).toBe(0);
+      expect(earlyKill.hullLost).toBe(0);
+      expect(earlyKill.kills).toBe(3); // 1 cinder-brood + 2 cinder-darts
+
+      // Close-range kill at defense line leaves insufficient time to intercept both 124 u/s darts -> immediate breach!
+      expect(lateKill.spawnedDarts).toBe(2);
+      expect(lateKill.dartSpeedObserved).toBeCloseTo(93, 2);
+      expect(lateKill.dartBreaches).toBeGreaterThanOrEqual(1);
+      expect(lateKill.hullLost).toBeGreaterThan(earlyKill.hullLost);
+
+      // (b) tide-split-harvest (+1 offspring) spawns exact 3 cinder-darts cleanly
+      const splitHarvestCard = UPGRADE_CARDS.find((c) => c.id === 'tide-split-harvest')!;
+      expect(splitHarvestCard).toBeDefined();
+      const harvestSim = createSimState(202652, {
+        totalTides: 1,
+        enableUpgrades: false,
+        turretSpec: makePrecisionTurret({ damage: 600 }),
+        tideProvider: makeSoloTide(
+          [{ spec: broodSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] }],
+          12,
+        ),
+      });
+      expect(applyUpgradeCard(harvestSim, splitHarvestCard.id)).toBe(true);
+      expect(harvestSim.cardMods.splitterExtraOffspring).toBe(1);
+
+      stepSim(harvestSim, { aimX: TURRET_X, aimY: 320, holdFire: false });
+      const harvestBrood = harvestSim.ashers.find((a) => a.kind === 'cinder-brood')!;
+      harvestBrood.y = 320;
+      for (let t = 0; t < 12; t += 1) {
+        stepSim(harvestSim, { aimX: harvestBrood.x, aimY: harvestBrood.y, holdFire: t === 0 });
+        if (harvestSim.ashers.some((a) => a.kind === 'cinder-dart')) {
+          break;
+        }
+      }
+      const harvestDarts = harvestSim.ashers.filter((a) => a.kind === 'cinder-dart');
+      expect(harvestDarts).toHaveLength(3);
+      for (const dart of harvestDarts) {
+        expect(dart.isOffspring).toBe(true);
+        expect(dart.speed).toBeCloseTo(93, 2);
+      }
+
+      // (c) Shield break transitions brood armor cleanly (42% shield DR while shielded -> full HP damage & hardness drop post-break)
+      const armorSim = createSimState(202653, {
+        totalTides: 1,
+        enableUpgrades: false,
+        turretSpec: makePrecisionTurret({
+          damage: 30,
+          fireRate: 10,
+          projectileSpeed: 6000,
+          heatPerShot: 0,
+          coolRate: 0,
+        }),
+        tideProvider: makeSoloTide(
+          [
+            {
+              spec: { ...broodSpec, speed: 0 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X],
+            },
+          ],
+          12,
+        ),
+      });
+      stepSim(armorSim, { aimX: TURRET_X, aimY: 360, holdFire: false });
+      const armorBrood = armorSim.ashers.find((a) => a.kind === 'cinder-brood')!;
+      armorBrood.x = TURRET_X;
+      armorBrood.y = 360;
+      expect(armorBrood.shield).toBe(55);
+      expect(armorBrood.hp).toBe(76);
+      expect(armorBrood.hardness).toBeCloseTo(0.72, 6);
+
+      // Shot 1 (shielded): 30 * (1 - 0.42) = 17.4 shield damage, 0 HP loss
+      const fireSingleShot = (): HitEvent | undefined => {
+        let hitEv: HitEvent | undefined;
+        for (let step = 0; step < 12; step += 1) {
+          const evs = stepSim(armorSim, { aimX: TURRET_X, aimY: 360, holdFire: step === 0 });
+          const found = evs.find(
+            (e): e is HitEvent => e.type === 'hit' && e.targetId === armorBrood.id,
+          );
+          if (found !== undefined) {
+            hitEv = found;
+            break;
+          }
+        }
+        return hitEv;
+      };
+
+      const hit1 = fireSingleShot();
+      expect(hit1).toBeDefined();
+      expect(armorBrood.shield).toBeCloseTo(55 - 30 * 0.58, 3); // 37.6
+      expect(armorBrood.hp).toBe(76);
+      expect(computeAshlingEffectiveHardness(armorBrood, computeHardness)).toBeCloseTo(0.72, 6);
+
+      // Advance cooldown and break shield across remaining shots
+      for (let shot = 0; shot < 4 && armorBrood.shield > 0; shot += 1) {
+        armorSim.turret.fireCooldown = 0;
+        fireSingleShot();
+      }
+      expect(armorBrood.shield).toBe(0);
+      expect(armorBrood.hp).toBeGreaterThan(30);
+      // Post-shield-break hardness transitions down from 0.72 -> 0.54 (0.72 * 0.75)
+      expect(computeAshlingEffectiveHardness(armorBrood, computeHardness)).toBeCloseTo(
+        0.72 * 0.75,
+        6,
+      );
+
+      // Post-break shot deals full unmitigated 30 damage directly to HP (no 42% shield DR)
+      const hpBeforeUnshieldedShot = armorBrood.hp;
+      armorSim.turret.fireCooldown = 0;
+      const postBreakHit = fireSingleShot();
+      expect(postBreakHit).toBeDefined();
+      expect(hpBeforeUnshieldedShot - armorBrood.hp).toBeCloseTo(30, 3);
+    });
+
+    it('25.3 Silhouette, detail overlay, swarm_lod & WebGL/Canvas2D clipping + Bulwark crown SAT compliance: 8-vert convex CW twin-incubator hull, <=34 tris overlay, 2-pod vs 3-pod delta, shield plate present vs broken zero-color, exact no-hitFlash elite tri count, 6-level per-layer monotonicity & WCAG >=3.01:1 over 4 road surfaces + 1x/2x #9 aura, flash-scaled flipped shield bar clearance, C2-1 Canvas2D full-detail clip, C2-2 Bulwark crown SAT zero-overlap, swarm_lod & 11 invalid/degenerate zero-draw guards', () => {
+      const ALL_FOUR_ROAD_SURFACES = [0x1e2128, 0x25282f, 0x2c303a, 0x333845] as const;
+      const ROAD_LINE_HEX = 0x333845;
+      const clipBounds = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+      const shieldedBroodSnap = { kind: 'cinder-brood', shield: 55, maxShield: 55 };
+      const brokenBroodSnap = { kind: 'cinder-brood', shield: 0, maxShield: 55 };
+
+      const lerpHexLocal = (a: number, b: number, t: number): number => {
+        const k = Math.max(0, Math.min(1, t));
+        const r8 = Math.round(((a >>> 16) & 0xff) + (((b >>> 16) & 0xff) - ((a >>> 16) & 0xff)) * k);
+        const g8 = Math.round(((a >>> 8) & 0xff) + (((b >>> 8) & 0xff) - ((a >>> 8) & 0xff)) * k);
+        const b8 = Math.round((a & 0xff) + ((b & 0xff) - (a & 0xff)) * k);
+        return ((r8 << 16) | (g8 << 8) | b8) >>> 0;
+      };
+
+      const isEmeraldTeal = (hex: number): boolean => {
+        const r8 = (hex >>> 16) & 0xff;
+        const g8 = (hex >>> 8) & 0xff;
+        const b8 = hex & 0xff;
+        return r8 <= 64 && g8 >= 160 && b8 >= 150 && g8 > b8;
+      };
+
+      const isSkyBlueBulwark = (hex: number): boolean => {
+        const r8 = (hex >>> 16) & 0xff;
+        const g8 = (hex >>> 8) & 0xff;
+        const b8 = hex & 0xff;
+        return r8 >= 90 && r8 <= 140 && g8 >= 180 && b8 >= 210 && b8 > g8;
+      };
+
+      const convexPolysOverlap = (
+        a: ReadonlyArray<readonly [number, number]>,
+        b: ReadonlyArray<readonly [number, number]>,
+      ): boolean => {
+        for (const poly of [a, b]) {
+          for (let i = 0; i < poly.length; i += 1) {
+            const p1 = poly[i]!;
+            const p2 = poly[(i + 1) % poly.length]!;
+            const nx = -(p2[1] - p1[1]);
+            const ny = p2[0] - p1[0];
+            let minA = Number.POSITIVE_INFINITY;
+            let maxA = Number.NEGATIVE_INFINITY;
+            for (const p of a) {
+              const d = p[0] * nx + p[1] * ny;
+              if (d < minA) minA = d;
+              if (d > maxA) maxA = d;
+            }
+            let minB = Number.POSITIVE_INFINITY;
+            let maxB = Number.NEGATIVE_INFINITY;
+            for (const p of b) {
+              const d = p[0] * nx + p[1] * ny;
+              if (d < minB) minB = d;
+              if (d > maxB) maxB = d;
+            }
+            if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) {
+              return false;
+            }
+          }
+        }
+        return true;
+      };
+
+      const buildWcagSurfacesForFlash = (effFlash: number): readonly number[] => {
+        const auraDiscHex =
+          effFlash > 0 ? lerpHexLocal(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+        const auraPeakAlpha = 0.06 + 0.08 * effFlash;
+        const asphalt1 = blendOverBg(auraDiscHex, auraPeakAlpha, ASPHALT_HEX);
+        const asphalt2 = blendOverBg(auraDiscHex, auraPeakAlpha, asphalt1);
+        const roadLine1 = blendOverBg(auraDiscHex, auraPeakAlpha, ROAD_LINE_HEX);
+        const roadLine2 = blendOverBg(auraDiscHex, auraPeakAlpha, roadLine1);
+        return [
+          ...ALL_FOUR_ROAD_SURFACES,
+          asphalt1,
+          asphalt2,
+          roadLine1,
+          roadLine2,
+        ];
+      };
+
+      // A. 8-vert strictly convex CW twin-incubator heavy brood hull
+      const out = new Float64Array(24);
+      expect(writeExpansionAshlingHullVerts(shieldedBroodSnap, 270, 360, 0, 0, out)).toBe(0);
+      expect(writeExpansionAshlingHullVerts(shieldedBroodSnap, 270, 360, -6, 0, out)).toBe(0);
+      expect(writeExpansionAshlingHullVerts(shieldedBroodSnap, Number.NaN, 360, 16, 0, out)).toBe(0);
+      expect(
+        writeExpansionAshlingHullVerts(shieldedBroodSnap, 270, 360, 16, 0, new Float64Array(8)),
+      ).toBe(0);
+
+      for (const stride of [-99, -1.8, 0, 1.8, 99]) {
+        const count = writeExpansionAshlingHullVerts(shieldedBroodSnap, 270, 360, 16, stride, out);
+        expect(count).toBe(8);
+        let signedArea2 = 0;
+        let minX = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < count; i += 1) {
+          const x0 = out[i * 2]!;
+          const y0 = out[i * 2 + 1]!;
+          const x1 = out[((i + 1) % count) * 2]!;
+          const y1 = out[((i + 1) % count) * 2 + 1]!;
+          const x2 = out[((i + 2) % count) * 2]!;
+          const y2 = out[((i + 2) % count) * 2 + 1]!;
+          signedArea2 += x0 * y1 - x1 * y0;
+          const cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1);
+          expect(cross).toBeGreaterThan(0); // strictly convex CW across full sway range
+          if (x0 < minX) minX = x0;
+          if (x0 > maxX) maxX = x0;
+          if (y0 < minY) minY = y0;
+          if (y0 > maxY) maxY = y0;
+        }
+        expect(signedArea2).toBeGreaterThan(0);
+        const widthRatio = (maxX - minX) / 16;
+        const heightRatio = (maxY - minY) / 16;
+        expect(widthRatio).toBeCloseTo(2.48, 2);
+        expect(heightRatio).toBeCloseTo(1.84, 2);
+        expect(widthRatio / heightRatio).toBeGreaterThan(1.3); // broad twin-incubator brood vs narrow ash-warder/fissure-husk
+        expect((signedArea2 * 0.5) / (16 * 16)).toBeGreaterThan(3.7);
+      }
+
+      // B. drawCinderBroodDetailOverlay: pulse < 2Hz, 11 invalid/degenerate zero-draw guards (WebGL + Canvas2D),
+      //    <= 34 tris, 2-pod vs 3-pod delta, shielded vs broken shield transition, 6-level per-layer monotonicity + WCAG >= 3.01:1
+      expect(CINDER_BROOD_PULSE_HZ).toBe(1.6);
+      expect(CINDER_BROOD_PULSE_HZ).toBeLessThan(2.0);
+      expect(CINDER_BROOD_POD_STEADY_HEX).toBe(0xd99226);
+      expect(CINDER_BROOD_POD_SHIELDED_FLASH_HEX).toBe(0xfbbf24);
+      expect(CINDER_BROOD_POD_BROKEN_STEADY_HEX).toBe(0xe5a432);
+      expect(CINDER_BROOD_POD_BROKEN_FLASH_HEX).toBe(0xfde047);
+      expect(CINDER_BROOD_POD_CORE_STEADY_HEX).toBe(0xead87a);
+      expect(CINDER_BROOD_POD_CORE_FLASH_HEX).toBe(0xfef9c3);
+      expect(CINDER_BROOD_EYE_STEADY_HEX).toBe(0xd99226);
+      expect(CINDER_BROOD_EYE_FLASH_HEX).toBe(0xfde047);
+
+      const invalidOverlayInputs: ReadonlyArray<{
+        readonly label: string;
+        readonly cx: number;
+        readonly cy: number;
+        readonly r: number;
+        readonly bounds?: { minX: number; maxX: number; minY: number; maxY: number };
+      }> = [
+        { label: 'r === 0', cx: 270, cy: 360, r: 0, bounds: clipBounds },
+        { label: 'r < 0', cx: 270, cy: 360, r: -5, bounds: clipBounds },
+        { label: 'r === NaN', cx: 270, cy: 360, r: Number.NaN, bounds: clipBounds },
+        { label: 'cx === NaN', cx: Number.NaN, cy: 360, r: 16, bounds: clipBounds },
+        { label: 'cy === Infinity', cx: 270, cy: Number.POSITIVE_INFINITY, r: 16, bounds: clipBounds },
+        { label: 'clipBounds minX === maxX', cx: 270, cy: 360, r: 16, bounds: { minX: 270, maxX: 270, minY: 100, maxY: 600 } },
+        { label: 'clipBounds minX > maxX', cx: 270, cy: 360, r: 16, bounds: { minX: 300, maxX: 200, minY: 100, maxY: 600 } },
+        { label: 'clipBounds minY === maxY', cx: 270, cy: 360, r: 16, bounds: { minX: 100, maxX: 400, minY: 360, maxY: 360 } },
+        { label: 'clipBounds minY > maxY', cx: 270, cy: 360, r: 16, bounds: { minX: 100, maxX: 400, minY: 500, maxY: 200 } },
+        { label: 'clipBounds minX === NaN', cx: 270, cy: 360, r: 16, bounds: { minX: Number.NaN, maxX: 400, minY: 100, maxY: 600 } },
+        { label: 'clipBounds maxX === Infinity', cx: 270, cy: 360, r: 16, bounds: { minX: 100, maxX: Number.POSITIVE_INFINITY, minY: 100, maxY: 600 } },
+      ];
+      expect(invalidOverlayInputs).toHaveLength(11);
+      for (const bad of invalidOverlayInputs) {
+        const badWebGl = new RecordingWebGLGraphics();
+        drawCinderBroodDetailOverlay(
+          badWebGl,
+          shieldedBroodSnap,
+          bad.cx,
+          bad.cy,
+          bad.r,
+          0,
+          2,
+          true,
+          1,
+          156,
+          bad.bounds,
+        );
+        expect(badWebGl.triangles.length, `WebGL tris for ${bad.label}`).toBe(0);
+        expect(badWebGl.rects.length, `WebGL rects for ${bad.label}`).toBe(0);
+        expect(badWebGl.strokePathCount, `WebGL strokePath for ${bad.label}`).toBe(0);
+
+        let badCanvasCalls = 0;
+        const badCanvas: AshlingVisualGraphicsLike = {
+          fillStyle: () => { badCanvasCalls += 1; },
+          lineStyle: () => { badCanvasCalls += 1; },
+          fillRect: () => { badCanvasCalls += 1; },
+          beginPath: () => { badCanvasCalls += 1; },
+          moveTo: () => { badCanvasCalls += 1; },
+          lineTo: () => { badCanvasCalls += 1; },
+          closePath: () => { badCanvasCalls += 1; },
+          fillPath: () => { badCanvasCalls += 1; },
+          strokePath: () => { badCanvasCalls += 1; },
+        };
+        drawCinderBroodDetailOverlay(
+          badCanvas,
+          shieldedBroodSnap,
+          bad.cx,
+          bad.cy,
+          bad.r,
+          0,
+          2,
+          true,
+          1,
+          156,
+          bad.bounds,
+        );
+        expect(badCanvasCalls, `Canvas2D calls for ${bad.label}`).toBe(0);
+      }
+
+      // 2-pod vs 3-pod delta & shielded vs broken shield plate presence/absence
+      const gSh2 = new RecordingWebGLGraphics();
+      const gSh3 = new RecordingWebGLGraphics();
+      const gBr2 = new RecordingWebGLGraphics();
+      const gBr3 = new RecordingWebGLGraphics();
+      drawCinderBroodDetailOverlay(gSh2, shieldedBroodSnap, 270, 360, 16, 0, 2, true, 1, 156, clipBounds);
+      drawCinderBroodDetailOverlay(gSh3, shieldedBroodSnap, 270, 360, 16, 0, 3, true, 1, 156, clipBounds);
+      drawCinderBroodDetailOverlay(gBr2, brokenBroodSnap, 270, 360, 16, 0, 2, true, 1, 156, clipBounds);
+      drawCinderBroodDetailOverlay(gBr3, brokenBroodSnap, 270, 360, 16, 0, 3, true, 1, 156, clipBounds);
+      expect(gSh2.strokePathCount).toBe(0);
+      expect(gSh3.strokePathCount).toBe(0);
+      expect(gBr2.strokePathCount).toBe(0);
+      expect(gBr3.strokePathCount).toBe(0);
+      expect(gSh2.triangles.length).toBe(28); // 4 spine + 8 pods (2x4) + 16 4-seg front shield plate
+      expect(gSh3.triangles.length).toBe(32); // +4 tris for 3rd brood pod (<= 34!)
+      expect(gSh3.triangles.length).toBeLessThanOrEqual(34);
+      expect(gBr2.triangles.length).toBe(16); // 4 spine + 8 exposed pods + 4 prow cracks (ZERO shield plate!)
+      expect(gBr3.triangles.length).toBe(20); // +4 tris for 3rd brood pod
+
+      // Shielded has 8 backing + 8 rim shield-plate tris; broken has ZERO shield-plate colors!
+      expect(gSh2.triangles.filter((t) => t.color === CINDER_BROOD_SHIELD_BACK_HEX)).toHaveLength(8);
+      expect(gSh2.triangles.filter((t) => t.color === CINDER_BROOD_SHIELD_FLASH_HEX)).toHaveLength(8);
+      const shieldPlateColors = new Set([
+        CINDER_BROOD_SHIELD_BACK_HEX,
+        CINDER_BROOD_SHIELD_STEADY_HEX,
+        CINDER_BROOD_SHIELD_FLASH_HEX,
+      ]);
+      for (const tri of [...gBr2.triangles, ...gBr3.triangles]) {
+        expect(shieldPlateColors.has(tri.color)).toBe(false);
+      }
+
+      // Exposed pods swell visibly larger when shield breaks
+      const podSpanY = (tris: readonly RecordedTri[]): number => {
+        let lo = Number.POSITIVE_INFINITY;
+        let hi = Number.NEGATIVE_INFINITY;
+        for (const t of tris) {
+          lo = Math.min(lo, t.y0, t.y1, t.y2);
+          hi = Math.max(hi, t.y0, t.y1, t.y2);
+        }
+        return hi - lo;
+      };
+      const shPodSpan = podSpanY(gSh2.triangles.slice(4, 6));
+      const brPodSpan = podSpanY(gBr2.triangles.slice(4, 6));
+      expect(brPodSpan).toBeGreaterThan(shPodSpan * 1.15);
+
+      // 6-level per-layer strict monotonicity (at BOTH pulse peak 156ms AND trough 469ms)
+      // + WCAG >= 3.01:1 over all 4 dark road surfaces + 1x & 2x #9 peak teal aura!
+      const darkStructColors = new Set([CINDER_BROOD_SPINE_HEX, CINDER_BROOD_SHIELD_BACK_HEX]);
+      const flashSteps = [
+        [false, 0],
+        [true, 0.05],
+        [true, 0.25],
+        [true, 0.5],
+        [true, 0.75],
+        [true, 1.0],
+      ] as const;
+
+      for (const sampleTimeMs of [156, 469] as const) {
+        // Shielded per-layer series
+        const shPodOuterLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const shPodCoreLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const shPlateRimLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const shEyeLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        // Broken-shield per-layer series
+        const brPodOuterLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const brPodCoreLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const brCrackLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const brEyeLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+
+        for (const [fOn, fInt] of flashSteps) {
+          const effFlash = fOn ? fInt : 0;
+          const wcagSurfaces = buildWcagSurfacesForFlash(effFlash);
+
+          // Check hullStroke WCAG >= 3.01:1 at every flash level over all surfaces
+          const hullStrokeHex =
+            effFlash > 0
+              ? lerpHexLocal(CINDER_BROOD_RIM_STEADY_HEX, CINDER_BROOD_RIM_FLASH_HEX, effFlash)
+              : CINDER_BROOD_RIM_STEADY_HEX;
+          for (const bgHex of wcagSurfaces) {
+            expect(
+              contrastRatioHex(hullStrokeHex, 1, bgHex),
+              `hullStroke WCAG @ eff=${effFlash}, bg=#${bgHex.toString(16)}`,
+            ).toBeGreaterThanOrEqual(3.01);
+          }
+
+          // Shielded overlay
+          const gSh = new RecordingWebGLGraphics();
+          drawCinderBroodDetailOverlay(
+            gSh,
+            shieldedBroodSnap,
+            270,
+            360,
+            16,
+            0,
+            2,
+            fOn,
+            fInt,
+            sampleTimeMs,
+            clipBounds,
+          );
+          expect(gSh.triangles.length).toBe(28);
+          const shPodOuterTris = gSh.triangles.slice(4, 8);
+          const shPodCoreTris = gSh.triangles.slice(8, 12);
+          const shPlateRimTris = gSh.triangles.slice(20, 28);
+          const shEyeRects = gSh.rects.filter((rc) => !darkStructColors.has(rc.color));
+          expect(shEyeRects).toHaveLength(2);
+          for (const bgHex of wcagSurfaces) {
+            for (const tri of [...shPodOuterTris, ...shPodCoreTris, ...shPlateRimTris]) {
+              expect(
+                contrastRatioHex(tri.color, tri.alpha, bgHex),
+                `shielded tri WCAG @ t=${sampleTimeMs}, eff=${effFlash}, bg=#${bgHex.toString(16)}`,
+              ).toBeGreaterThanOrEqual(3.01);
+            }
+            for (const eye of shEyeRects) {
+              expect(
+                contrastRatioHex(eye.color, eye.alpha, bgHex),
+                `shielded eye WCAG @ t=${sampleTimeMs}, eff=${effFlash}, bg=#${bgHex.toString(16)}`,
+              ).toBeGreaterThanOrEqual(3.01);
+            }
+          }
+
+          // Broken-shield overlay
+          const gBr = new RecordingWebGLGraphics();
+          drawCinderBroodDetailOverlay(
+            gBr,
+            brokenBroodSnap,
+            270,
+            360,
+            16,
+            0,
+            2,
+            fOn,
+            fInt,
+            sampleTimeMs,
+            clipBounds,
+          );
+          expect(gBr.triangles.length).toBe(16);
+          const expectedShieldRimHex =
+            effFlash > 0
+              ? lerpHexLocal(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+              : CINDER_BROOD_SHIELD_STEADY_HEX;
+          expect(
+            gBr.triangles.filter(
+              (t) =>
+                t.color === CINDER_BROOD_SHIELD_BACK_HEX || t.color === expectedShieldRimHex,
+            ),
+          ).toHaveLength(0);
+          const brPodOuterTris = gBr.triangles.slice(4, 8);
+          const brPodCoreTris = gBr.triangles.slice(8, 12);
+          const brCrackTris = gBr.triangles.slice(12, 16);
+          const brEyeRects = gBr.rects.filter((rc) => !darkStructColors.has(rc.color));
+          expect(brEyeRects).toHaveLength(2);
+          for (const bgHex of wcagSurfaces) {
+            for (const tri of [...brPodOuterTris, ...brPodCoreTris, ...brCrackTris]) {
+              expect(
+                contrastRatioHex(tri.color, tri.alpha, bgHex),
+                `broken tri WCAG @ t=${sampleTimeMs}, eff=${effFlash}, bg=#${bgHex.toString(16)}`,
+              ).toBeGreaterThanOrEqual(3.01);
+            }
+            for (const eye of brEyeRects) {
+              expect(
+                contrastRatioHex(eye.color, eye.alpha, bgHex),
+                `broken eye WCAG @ t=${sampleTimeMs}, eff=${effFlash}, bg=#${bgHex.toString(16)}`,
+              ).toBeGreaterThanOrEqual(3.01);
+            }
+          }
+
+          for (let sIdx = 0; sIdx < ALL_FOUR_ROAD_SURFACES.length; sIdx += 1) {
+            const bgHex = ALL_FOUR_ROAD_SURFACES[sIdx]!;
+            shPodOuterLum[sIdx]!.push(
+              hexRelLum(blendOverBg(shPodOuterTris[0]!.color, shPodOuterTris[0]!.alpha, bgHex)),
+            );
+            shPodCoreLum[sIdx]!.push(
+              hexRelLum(blendOverBg(shPodCoreTris[0]!.color, shPodCoreTris[0]!.alpha, bgHex)),
+            );
+            shPlateRimLum[sIdx]!.push(
+              hexRelLum(blendOverBg(shPlateRimTris[0]!.color, shPlateRimTris[0]!.alpha, bgHex)),
+            );
+            shEyeLum[sIdx]!.push(
+              hexRelLum(blendOverBg(shEyeRects[0]!.color, shEyeRects[0]!.alpha, bgHex)),
+            );
+            brPodOuterLum[sIdx]!.push(
+              hexRelLum(blendOverBg(brPodOuterTris[0]!.color, brPodOuterTris[0]!.alpha, bgHex)),
+            );
+            brPodCoreLum[sIdx]!.push(
+              hexRelLum(blendOverBg(brPodCoreTris[0]!.color, brPodCoreTris[0]!.alpha, bgHex)),
+            );
+            brCrackLum[sIdx]!.push(
+              hexRelLum(blendOverBg(brCrackTris[0]!.color, brCrackTris[0]!.alpha, bgHex)),
+            );
+            brEyeLum[sIdx]!.push(
+              hexRelLum(blendOverBg(brEyeRects[0]!.color, brEyeRects[0]!.alpha, bgHex)),
+            );
+          }
+        }
+
+        for (const seriesBySurface of [
+          shPodOuterLum,
+          shPodCoreLum,
+          shPlateRimLum,
+          shEyeLum,
+          brPodOuterLum,
+          brPodCoreLum,
+          brCrackLum,
+          brEyeLum,
+        ]) {
+          for (const series of seriesBySurface) {
+            expect(series).toHaveLength(6);
+            for (let i = 1; i < series.length; i += 1) {
+              expect(series[i]!).toBeGreaterThan(series[i - 1]!);
+            }
+          }
+        }
+      }
+
+      // Flash-OFF strict time invariance (both shielded and broken)
+      for (const snap of [shieldedBroodSnap, brokenBroodSnap]) {
+        const refG = new RecordingWebGLGraphics();
+        drawCinderBroodDetailOverlay(refG, snap, 270, 360, 16, 0, 2, false, 0, 0, clipBounds);
+        for (const tMs of [156, 312, 469, 987]) {
+          const cmpG = new RecordingWebGLGraphics();
+          drawCinderBroodDetailOverlay(cmpG, snap, 270, 360, 16, 0, 2, false, 0, tMs, clipBounds);
+          expect(cmpG.triangles).toEqual(refG.triangles);
+          expect(cmpG.rects).toEqual(refG.rects);
+        }
+      }
+
+      // WebGL + Canvas2D clipping on all 4 road borders + completely outside zero-draw
+      for (const [ex, ey] of [
+        [ROAD_LEFT + 2, 360],
+        [ROAD_RIGHT - 2, 360],
+        [270, TOP_ENGAGE_Y + 2],
+        [270, DEFENSE_LINE_Y - 2],
+      ] as const) {
+        const edgeGfx = new RecordingWebGLGraphics();
+        drawCinderBroodDetailOverlay(
+          edgeGfx,
+          shieldedBroodSnap,
+          ex,
+          ey,
+          16,
+          0,
+          2,
+          true,
+          1,
+          156,
+          clipBounds,
+        );
+        expect(edgeGfx.strokePathCount).toBe(0);
+        for (const t of edgeGfx.triangles) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            expect(x).toBeGreaterThanOrEqual(clipBounds.minX - 1e-6);
+            expect(x).toBeLessThanOrEqual(clipBounds.maxX + 1e-6);
+          }
+          for (const y of [t.y0, t.y1, t.y2]) {
+            expect(y).toBeGreaterThanOrEqual(clipBounds.minY - 1e-6);
+            expect(y).toBeLessThanOrEqual(clipBounds.maxY + 1e-6);
+          }
+        }
+        for (const rc of edgeGfx.rects) {
+          expect(rc.x).toBeGreaterThanOrEqual(clipBounds.minX - 1e-6);
+          expect(rc.x + rc.w).toBeLessThanOrEqual(clipBounds.maxX + 1e-6);
+          expect(rc.y).toBeGreaterThanOrEqual(clipBounds.minY - 1e-6);
+          expect(rc.y + rc.h).toBeLessThanOrEqual(clipBounds.maxY + 1e-6);
+        }
+
+        const pathPts: Array<{ x: number; y: number }> = [];
+        const canvasRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+        const canvasFallback: AshlingVisualGraphicsLike = {
+          fillStyle: () => {},
+          lineStyle: () => {},
+          fillRect: (x, y, w, h) => {
+            canvasRects.push({ x, y, w, h });
+          },
+          beginPath: () => {},
+          moveTo: (x, y) => {
+            pathPts.push({ x, y });
+          },
+          lineTo: (x, y) => {
+            pathPts.push({ x, y });
+          },
+          closePath: () => {},
+          fillPath: () => {},
+          strokePath: () => {},
+        };
+        drawCinderBroodDetailOverlay(
+          canvasFallback,
+          shieldedBroodSnap,
+          ex,
+          ey,
+          16,
+          0,
+          2,
+          true,
+          1,
+          156,
+          clipBounds,
+        );
+        expect(pathPts.length).toBeGreaterThan(0);
+        for (const pt of pathPts) {
+          expect(pt.x).toBeGreaterThanOrEqual(clipBounds.minX - 1e-6);
+          expect(pt.x).toBeLessThanOrEqual(clipBounds.maxX + 1e-6);
+          expect(pt.y).toBeGreaterThanOrEqual(clipBounds.minY - 1e-6);
+          expect(pt.y).toBeLessThanOrEqual(clipBounds.maxY + 1e-6);
+        }
+        for (const rc of canvasRects) {
+          expect(rc.x).toBeGreaterThanOrEqual(clipBounds.minX - 1e-6);
+          expect(rc.x + rc.w).toBeLessThanOrEqual(clipBounds.maxX + 1e-6);
+          expect(rc.y).toBeGreaterThanOrEqual(clipBounds.minY - 1e-6);
+          expect(rc.y + rc.h).toBeLessThanOrEqual(clipBounds.maxY + 1e-6);
+        }
+      }
+
+      let outsideCalls = 0;
+      const outsideCanvas: AshlingVisualGraphicsLike = {
+        fillStyle: () => { outsideCalls += 1; },
+        lineStyle: () => { outsideCalls += 1; },
+        fillRect: () => { outsideCalls += 1; },
+        beginPath: () => { outsideCalls += 1; },
+        moveTo: () => { outsideCalls += 1; },
+        lineTo: () => { outsideCalls += 1; },
+        closePath: () => { outsideCalls += 1; },
+        fillPath: () => { outsideCalls += 1; },
+        strokePath: () => { outsideCalls += 1; },
+      };
+      drawCinderBroodDetailOverlay(
+        outsideCanvas,
+        shieldedBroodSnap,
+        ROAD_LEFT - 50,
+        360,
+        16,
+        0,
+        2,
+        true,
+        1,
+        156,
+        clipBounds,
+      );
+      expect(outsideCalls).toBe(0);
+
+      // C. AshtideScene: exact no-hitFlash elite tri count (proves elite bracket & generic shield-arc skip + fillConvexPolyFan),
+      //    flash-scaled flipped-below shield bar clearance (C2-3), C2-1 full-detail Canvas2D clipping,
+      //    C2-2 Bulwark crown SAT zero-overlap, swarm_lod shielded vs broken-shield, and hitFlash/non-flash contour clipping
+      const sceneVis = new AshtideScene();
+      sceneVis.create();
+      const sV = sceneVis as unknown as SceneProbe;
+      try {
+        sV.worldGfx = new RecordingWebGLGraphics();
+        const broodEntity: Asher = {
+          id: 9011,
+          kind: 'cinder-brood',
+          name: '灰巢重母',
+          archetype: 'splitter',
+          x: 270,
+          y: 320,
+          vx: 0,
+          vy: 33,
+          radius: 16,
+          hp: 76,
+          maxHp: 76,
+          shield: 55,
+          maxShield: 55,
+          armor: 0,
+          hardness: 0.72,
+          speed: 33,
+          contactDamage: 12,
+          reward: 31,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          splitIntoId: 'cinder-dart',
+          splitCount: 2,
+        };
+        const brokenBroodEntity: Asher = { ...broodEntity, id: 9012, shield: 0 };
+
+        // Exact no-hitFlash elite tri count:
+        // 6 (hullStroke via fillConvexPolyFan) + 6 (hullFill via fillConvexPolyFan) + 28 (shielded 2-pod overlay) = 40!
+        // Proves BOTH elite bracket skip (0 bracket tris) AND generic shield-arc skip (0 0x38bdf8/0x7dd3fc arc tris)!
+        sV.accessibility = { ...sV.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        sV.visualTimeMs = 156;
+        sV.sim.cardMods.splitterExtraOffspring = 0;
+        sV.worldGfx.clear();
+        sV.drawAsher(sV.worldGfx, broodEntity, 270, 320, 1, 'elite');
+        expect(sV.worldGfx.strokePathCount).toBe(0);
+        expect(sV.worldGfx.triangles.length).toBe(40);
+        expect(
+          sV.worldGfx.triangles.filter((t) => t.color === 0x38bdf8 || t.color === 0x7dd3fc),
+        ).toHaveLength(0);
+
+        // With tide-split-harvest (+1 offspring): exact 44 tris (6 + 6 + 32)
+        sV.sim.cardMods.splitterExtraOffspring = 1;
+        sV.worldGfx.clear();
+        sV.drawAsher(sV.worldGfx, broodEntity, 270, 320, 1, 'elite');
+        expect(sV.worldGfx.triangles.length).toBe(44);
+        sV.sim.cardMods.splitterExtraOffspring = 0;
+
+        // Broken-shield elite: exact 28 tris (6 + 6 + 16), zero shield-plate color!
+        sV.worldGfx.clear();
+        sV.drawAsher(sV.worldGfx, brokenBroodEntity, 270, 320, 1, 'elite');
+        expect(sV.worldGfx.triangles.length).toBe(28);
+        expect(
+          sV.worldGfx.triangles.filter(
+            (t) =>
+              t.color === CINDER_BROOD_SHIELD_BACK_HEX ||
+              t.color === CINDER_BROOD_SHIELD_FLASH_HEX,
+          ),
+        ).toHaveLength(0);
+
+        // Flipped-below shield bar (near top edge y=92, belowOffsetPx=12): aligned with C2-3 flash-scaled border
+        // (Flash-ON 1.0 -> 0x7dd3fc @ alpha 1.0; Flash-OFF 0 -> 0x5ea3cc @ alpha 0.85) & >= 2px clearance below front shield plate
+        const flippedBarLayout = computeAsherBarLayout(92, 16, false, true, undefined, 12);
+        expect(flippedBarLayout.visible).toBe(true);
+        expect(flippedBarLayout.flippedBelow).toBe(true);
+        expect(flippedBarLayout.shY).not.toBeNull();
+
+        sV.accessibility = { ...sV.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        sV.worldGfx.clear();
+        sV.drawAsher(sV.worldGfx, broodEntity, 270, 92, 1, 'elite');
+        const shieldPlateTrisOn = sV.worldGfx.triangles.filter(
+          (t) =>
+            t.color === CINDER_BROOD_SHIELD_BACK_HEX ||
+            t.color === CINDER_BROOD_SHIELD_FLASH_HEX,
+        );
+        expect(shieldPlateTrisOn.length).toBe(16);
+        const shieldPlateMaxYOn = Math.max(
+          ...shieldPlateTrisOn.flatMap((t) => [t.y0, t.y1, t.y2]),
+        );
+        const shieldBarRimOn = sV.worldGfx.rects.filter(
+          (rc) =>
+            Math.abs(rc.y - (flippedBarLayout.shY! - 1)) < 0.05 &&
+            Math.abs(rc.h - 6) < 0.05 &&
+            rc.w >= 36,
+        );
+        expect(shieldBarRimOn).toHaveLength(1);
+        expect(shieldBarRimOn[0]!.color).toBe(0x7dd3fc);
+        expect(shieldBarRimOn[0]!.alpha).toBeCloseTo(1.0, 5);
+        expect(shieldBarRimOn[0]!.y - shieldPlateMaxYOn).toBeGreaterThanOrEqual(2);
+
+        sV.accessibility = { ...sV.accessibility, flashEnabled: false, flashIntensity: 0 };
+        sV.worldGfx.clear();
+        sV.drawAsher(sV.worldGfx, broodEntity, 270, 92, 1, 'elite');
+        const shieldPlateTrisOff = sV.worldGfx.triangles.filter(
+          (t) =>
+            t.color === CINDER_BROOD_SHIELD_BACK_HEX ||
+            t.color === CINDER_BROOD_SHIELD_STEADY_HEX,
+        );
+        expect(shieldPlateTrisOff.length).toBe(16);
+        const shieldPlateMaxYOff = Math.max(
+          ...shieldPlateTrisOff.flatMap((t) => [t.y0, t.y1, t.y2]),
+        );
+        const shieldBarRimOff = sV.worldGfx.rects.filter(
+          (rc) =>
+            Math.abs(rc.y - (flippedBarLayout.shY! - 1)) < 0.05 &&
+            Math.abs(rc.h - 6) < 0.05 &&
+            rc.w >= 36,
+        );
+        expect(shieldBarRimOff).toHaveLength(1);
+        expect(shieldBarRimOff[0]!.color).toBe(0x5ea3cc);
+        expect(shieldBarRimOff[0]!.alpha).toBeCloseTo(0.85, 5);
+        expect(shieldBarRimOff[0]!.y - shieldPlateMaxYOff).toBeGreaterThanOrEqual(2);
+
+        // swarm_lod shielded vs broken-shield: dark violet spine 0x1b1222, Flash-modulated shield accent vs exposed amber pod diamond,
+        // Flash-modulated eyes, WCAG >= 3.01:1, strict 6-point per-layer monotonicity, Flash-OFF time-invariance, clipped on WebGL + Canvas2D
+        const lodHullStrokeLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const lodShieldAccentLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const lodBrokenPodOuterLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const lodBrokenPodCoreLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+        const lodEyeLum: number[][] = ALL_FOUR_ROAD_SURFACES.map(() => []);
+
+        for (const [fOn, fInt] of flashSteps) {
+          const effFlash = fOn ? fInt : 0;
+          const wcagSurfaces = buildWcagSurfacesForFlash(effFlash);
+          const expectedRim =
+            effFlash > 0
+              ? lerpHexLocal(CINDER_BROOD_RIM_STEADY_HEX, CINDER_BROOD_RIM_FLASH_HEX, effFlash)
+              : CINDER_BROOD_RIM_STEADY_HEX;
+          const expectedShieldAccent =
+            effFlash > 0
+              ? lerpHexLocal(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+              : CINDER_BROOD_SHIELD_STEADY_HEX;
+          const expectedLodEye =
+            effFlash > 0
+              ? lerpHexLocal(CINDER_BROOD_EYE_STEADY_HEX, CINDER_BROOD_EYE_FLASH_HEX, effFlash)
+              : CINDER_BROOD_EYE_STEADY_HEX;
+
+          sV.accessibility = { ...sV.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+
+          // Shielded swarm_lod
+          sV.worldGfx.clear();
+          sV.drawAsher(sV.worldGfx, broodEntity, 270, 320, 120, 'swarm_lod');
+          expect(sV.worldGfx.strokePathCount).toBe(0);
+          expect(sV.worldGfx.triangles.length).toBe(6); // 3 hullStroke + 3 hullFill (NO exposed pod diamond!)
+          expect(sV.worldGfx.rects[0]!.color).toBe(CINDER_BROOD_SPINE_HEX);
+          const shLodHullStroke = sV.worldGfx.triangles.slice(0, 3);
+          const shLodHullFill = sV.worldGfx.triangles.slice(3, 6);
+          expect(shLodHullStroke[0]!.color).toBe(expectedRim);
+          expect(shLodHullFill[0]!.color).toBe(CINDER_BROOD_HULL_FILL_HEX);
+          const shAccentRects = sV.worldGfx.rects.filter((rc) => rc.color === expectedShieldAccent);
+          expect(shAccentRects).toHaveLength(2);
+          const shLodEyes = sV.worldGfx.rects.filter((rc) => rc.color === expectedLodEye);
+          expect(shLodEyes).toHaveLength(2);
+
+          // Broken-shield swarm_lod
+          sV.worldGfx.clear();
+          sV.drawAsher(sV.worldGfx, brokenBroodEntity, 270, 320, 120, 'swarm_lod');
+          expect(sV.worldGfx.strokePathCount).toBe(0);
+          expect(sV.worldGfx.triangles.length).toBe(10); // 3 hullStroke + 3 hullFill + 2 podOuter + 2 podCore
+          expect(sV.worldGfx.rects[0]!.color).toBe(CINDER_BROOD_SPINE_HEX);
+          expect(
+            sV.worldGfx.rects.filter(
+              (rc) =>
+                rc.color === CINDER_BROOD_SHIELD_BACK_HEX || rc.color === expectedShieldAccent,
+            ),
+          ).toHaveLength(0);
+          const brLodPodOuter = sV.worldGfx.triangles.slice(6, 8);
+          const brLodPodCore = sV.worldGfx.triangles.slice(8, 10);
+
+          if (!fOn) {
+            const forbiddenFlash = new Set([
+              CINDER_BROOD_RIM_FLASH_HEX,
+              CINDER_BROOD_SHIELD_FLASH_HEX,
+              CINDER_BROOD_POD_BROKEN_FLASH_HEX,
+              CINDER_BROOD_POD_CORE_FLASH_HEX,
+              CINDER_BROOD_EYE_FLASH_HEX,
+            ]);
+            for (const tri of sV.worldGfx.triangles) {
+              expect(forbiddenFlash.has(tri.color)).toBe(false);
+            }
+            for (const rc of sV.worldGfx.rects) {
+              expect(forbiddenFlash.has(rc.color)).toBe(false);
+            }
+            const refLodTris = [...sV.worldGfx.triangles];
+            const refLodRects = [...sV.worldGfx.rects];
+            sV.visualTimeMs = 777;
+            sV.worldGfx.clear();
+            sV.drawAsher(sV.worldGfx, brokenBroodEntity, 270, 320, 120, 'swarm_lod');
+            expect(sV.worldGfx.triangles).toEqual(refLodTris);
+            expect(sV.worldGfx.rects).toEqual(refLodRects);
+          }
+
+          for (const bgHex of [...wcagSurfaces, CINDER_BROOD_HULL_FILL_HEX]) {
+            expect(contrastRatioHex(shLodHullStroke[0]!.color, 1, bgHex)).toBeGreaterThanOrEqual(
+              3.01,
+            );
+            expect(
+              contrastRatioHex(shAccentRects[0]!.color, shAccentRects[0]!.alpha, bgHex),
+            ).toBeGreaterThanOrEqual(3.01);
+            expect(
+              contrastRatioHex(brLodPodOuter[0]!.color, brLodPodOuter[0]!.alpha, bgHex),
+            ).toBeGreaterThanOrEqual(3.01);
+            expect(
+              contrastRatioHex(brLodPodCore[0]!.color, brLodPodCore[0]!.alpha, bgHex),
+            ).toBeGreaterThanOrEqual(3.01);
+            expect(contrastRatioHex(shLodEyes[0]!.color, 1, bgHex)).toBeGreaterThanOrEqual(3.01);
+          }
+
+          for (let sIdx = 0; sIdx < ALL_FOUR_ROAD_SURFACES.length; sIdx += 1) {
+            const bgHex = ALL_FOUR_ROAD_SURFACES[sIdx]!;
+            lodHullStrokeLum[sIdx]!.push(
+              hexRelLum(blendOverBg(shLodHullStroke[0]!.color, 1, bgHex)),
+            );
+            lodShieldAccentLum[sIdx]!.push(
+              hexRelLum(blendOverBg(shAccentRects[0]!.color, shAccentRects[0]!.alpha, bgHex)),
+            );
+            lodBrokenPodOuterLum[sIdx]!.push(
+              hexRelLum(blendOverBg(brLodPodOuter[0]!.color, brLodPodOuter[0]!.alpha, bgHex)),
+            );
+            lodBrokenPodCoreLum[sIdx]!.push(
+              hexRelLum(blendOverBg(brLodPodCore[0]!.color, brLodPodCore[0]!.alpha, bgHex)),
+            );
+            lodEyeLum[sIdx]!.push(hexRelLum(blendOverBg(shLodEyes[0]!.color, 1, bgHex)));
+          }
+        }
+
+        for (const seriesBySurface of [
+          lodHullStrokeLum,
+          lodShieldAccentLum,
+          lodBrokenPodOuterLum,
+          lodBrokenPodCoreLum,
+          lodEyeLum,
+        ]) {
+          for (const series of seriesBySurface) {
+            expect(series).toHaveLength(6);
+            for (let i = 1; i < series.length; i += 1) {
+              expect(series[i]!).toBeGreaterThan(series[i - 1]!);
+            }
+          }
+        }
+
+        // swarm_lod Canvas2D clipping check at road edge (both shielded and broken)
+        for (const entity of [broodEntity, brokenBroodEntity]) {
+          const pts: Array<{ x: number; y: number }> = [];
+          const rects: Array<{ x: number; y: number; w: number; h: number }> = [];
+          const c2d: AshlingVisualGraphicsLike & { strokeRect: () => void } = {
+            fillStyle: () => {},
+            lineStyle: () => {},
+            fillRect: (x, y, w, h) => { rects.push({ x, y, w, h }); },
+            strokeRect: () => {},
+            beginPath: () => {},
+            moveTo: (x, y) => { pts.push({ x, y }); },
+            lineTo: (x, y) => { pts.push({ x, y }); },
+            closePath: () => {},
+            fillPath: () => {},
+            strokePath: () => {},
+          };
+          sV.drawAsher(
+            c2d as unknown as RecordingWebGLGraphics,
+            entity,
+            ROAD_LEFT + 3,
+            320,
+            120,
+            'swarm_lod',
+          );
+          expect(pts.length).toBeGreaterThan(0);
+          for (const pt of pts) {
+            expect(pt.x).toBeGreaterThanOrEqual(clipBounds.minX - 1e-6);
+            expect(pt.x).toBeLessThanOrEqual(clipBounds.maxX + 1e-6);
+          }
+          for (const rc of rects) {
+            expect(rc.x).toBeGreaterThanOrEqual(clipBounds.minX - 1e-6);
+            expect(rc.x + rc.w).toBeLessThanOrEqual(clipBounds.maxX + 1e-6);
+          }
+        }
+
+        // C2-1 Full-detail Canvas2D drawAsher clipping for #11 cinder-brood (shielded & broken)
+        // straddling left guardrail (x=66) & top HUD (y=74), plus right guardrail & bottom defense wall
+        sV.accessibility = { ...sV.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        sV.visualTimeMs = 156;
+        for (const [label, entity] of [
+          ['shielded #11 cinder-brood', broodEntity],
+          ['broken #11 cinder-brood', brokenBroodEntity],
+        ] as const) {
+          for (const [posLabel, px, py] of [
+            ['top-left guardrail/HUD (66, 74)', 66, TOP_ENGAGE_Y],
+            ['right guardrail (474, 360)', 474, 360],
+            ['bottom defense wall (66, 816)', 66, DEFENSE_LINE_Y - 4],
+          ] as const) {
+            const c2dVerts: Array<{ x: number; y: number }> = [];
+            const c2dRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+            let c2dStrokePathCount = 0;
+            const canvas2D: AshlingVisualGraphicsLike & { strokeRect: () => void } = {
+              fillStyle: () => {},
+              lineStyle: () => {},
+              fillRect: (x, y, w, h) => {
+                c2dRects.push({ x, y, w, h });
+              },
+              strokeRect: () => {},
+              beginPath: () => {},
+              moveTo: (x, y) => {
+                c2dVerts.push({ x, y });
+              },
+              lineTo: (x, y) => {
+                c2dVerts.push({ x, y });
+              },
+              closePath: () => {},
+              fillPath: () => {},
+              strokePath: () => {
+                c2dStrokePathCount += 1;
+              },
+            };
+            const placed: Asher = { ...entity, x: px, y: py };
+            sV.drawAsher(
+              canvas2D as unknown as RecordingWebGLGraphics,
+              placed,
+              px,
+              py,
+              1,
+              'elite',
+            );
+            expect(c2dStrokePathCount, `${label} ${posLabel}: strokePathCount === 0`).toBe(0);
+            expect(c2dVerts.length, `${label} ${posLabel}: emits clipped vertices`).toBeGreaterThan(
+              0,
+            );
+            for (const v of c2dVerts) {
+              expect(
+                v.x,
+                `${label} ${posLabel}: vx=${v.x.toFixed(2)} >= ${ROAD_LEFT}`,
+              ).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(
+                v.x,
+                `${label} ${posLabel}: vx=${v.x.toFixed(2)} <= ${ROAD_RIGHT}`,
+              ).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              expect(
+                v.y,
+                `${label} ${posLabel}: vy=${v.y.toFixed(2)} >= ${TOP_ENGAGE_Y}`,
+              ).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(
+                v.y,
+                `${label} ${posLabel}: vy=${v.y.toFixed(2)} <= ${DEFENSE_LINE_Y}`,
+              ).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+            for (const rc of c2dRects) {
+              expect(rc.x, `${label} ${posLabel}: rx >= ${ROAD_LEFT}`).toBeGreaterThanOrEqual(
+                ROAD_LEFT - 1e-6,
+              );
+              expect(rc.x + rc.w, `${label} ${posLabel}: rx+rw <= ${ROAD_RIGHT}`).toBeLessThanOrEqual(
+                ROAD_RIGHT + 1e-6,
+              );
+              expect(rc.y, `${label} ${posLabel}: ry >= ${TOP_ENGAGE_Y}`).toBeGreaterThanOrEqual(
+                TOP_ENGAGE_Y - 1e-6,
+              );
+              expect(
+                rc.y + rc.h,
+                `${label} ${posLabel}: ry+rh <= ${DEFENSE_LINE_Y}`,
+              ).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+        }
+
+        // White hit-flash (6-tri fillConvexPolyFan) + Flash-OFF non-flash contour both clip inside WORLD_HIGHWAY_CLIP_BOUNDS
+        sV.hitFlashController.trigger(sV.getEntityIdKey(broodEntity.id), 0.72, false);
+        sV.accessibility = { ...sV.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        sV.worldGfx.clear();
+        sV.drawAsher(sV.worldGfx, broodEntity, 270, 320, 1, 'elite');
+        expect(sV.worldGfx.strokePathCount).toBe(0);
+        const centerFlashTris = sV.worldGfx.triangles.filter((t) => t.color === 0xfffdf7);
+        expect(centerFlashTris).toHaveLength(6); // exact 8-vert fillConvexPolyFan (vCount - 2 === 6)!
+
+        sV.worldGfx.clear();
+        sV.drawAsher(sV.worldGfx, broodEntity, ROAD_LEFT + 4, 320, 1, 'elite');
+        const edgeFlashTris = sV.worldGfx.triangles.filter((t) => t.color === 0xfffdf7);
+        expect(edgeFlashTris.length).toBeGreaterThanOrEqual(4);
+        for (const t of edgeFlashTris) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            expect(x).toBeGreaterThanOrEqual(clipBounds.minX - 1e-6);
+            expect(x).toBeLessThanOrEqual(clipBounds.maxX + 1e-6);
+          }
+        }
+
+        // Flash-OFF non-flash contour clips cleanly inside WORLD_HIGHWAY_CLIP_BOUNDS
+        sV.accessibility = { ...sV.accessibility, flashEnabled: false, flashIntensity: 0 };
+        sV.worldGfx.clear();
+        sV.drawAsher(sV.worldGfx, broodEntity, ROAD_LEFT + 4, 320, 1, 'elite');
+        expect(sV.worldGfx.strokePathCount).toBe(0);
+        const cueTris = sV.worldGfx.triangles.filter(
+          (t) => t.color === 0x9fd4e8 || t.color === 0xe6e8ec,
+        );
+        expect(cueTris.length).toBeGreaterThan(8);
+        for (const t of cueTris) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            expect(x).toBeGreaterThanOrEqual(clipBounds.minX - 1e-6);
+            expect(x).toBeLessThanOrEqual(clipBounds.maxX + 1e-6);
+          }
+        }
+
+        // C2-2 Bulwark Crown SAT zero-overlap for #11 cinder-brood (shielded & broken):
+        // BULWARK_CROWN_ARC_UNIT_6 + Boss chevron (source=1) AND #9 emerald-teal triad crest (source=2)
+        // must have ZERO overlap with brood hull/overlay, ZERO self-overlap, and >= 0.25px clearance below overhead HP bar rim
+        sV.fxGfx = new RecordingWebGLGraphics();
+        sV.hudGfx = new RecordingWebGLGraphics();
+        sV.accessibility = { ...sV.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        const warderEmitter: Asher = {
+          id: 25301,
+          kind: 'ash-warder',
+          name: '灰幕护卫',
+          archetype: 'armored',
+          x: 200,
+          y: 360,
+          vx: 0,
+          vy: 28,
+          speed: 28,
+          radius: 20,
+          hp: 72,
+          maxHp: 72,
+          armor: 0,
+          shield: 48,
+          maxShield: 48,
+          hardness: 0.62,
+          contactDamage: 6,
+          reward: 26,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          bulwarkAura: { radius: 135, damageReduction: 0.32 },
+        };
+        const bossEmitter: Asher = {
+          id: 25302,
+          kind: 'tidebringer-ironspine',
+          name: '铁脊潮主',
+          archetype: 'warden',
+          x: 380,
+          y: 360,
+          vx: 0,
+          vy: 0,
+          speed: 0,
+          radius: 38,
+          hp: 1200,
+          maxHp: 1200,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.3,
+          contactDamage: 20,
+          reward: 150,
+          isBoss: true,
+          formIndex: 0,
+          hitFlashMs: 0,
+          entranceComplete: true,
+          escortAuraRadius: 120,
+          escortDamageReduction: 0.25,
+        };
+        sV.sim.ashers = [warderEmitter, bossEmitter];
+        sV.worldGfx.clear();
+        sV.renderWorld(1);
+
+        const broodSatVariants: ReadonlyArray<{
+          readonly label: string;
+          readonly base: Asher;
+          readonly expectedHullTris: number;
+        }> = [
+          { label: '#11 cinder-brood shielded', base: broodEntity, expectedHullTris: 40 },
+          { label: '#11 cinder-brood broken', base: brokenBroodEntity, expectedHullTris: 28 },
+        ];
+
+        for (const timeMs of [0, 143, 428] as const) {
+          sV.visualTimeMs = timeMs;
+          for (const expectedSource of [1, 2] as const) {
+            const allyX = expectedSource === 2 ? 190 : 410;
+            for (let vIdx = 0; vIdx < broodSatVariants.length; vIdx += 1) {
+              const variant = broodSatVariants[vIdx]!;
+              const ally: Asher = {
+                ...variant.base,
+                id: 25310 + expectedSource * 10 + vIdx,
+                x: allyX,
+                y: 360,
+              };
+              const tag = `${variant.label} src=${expectedSource} t=${timeMs}`;
+              expect(sV.classifyBulwarkProtectionSource(ally), tag).toBe(expectedSource);
+
+              sV.worldGfx.clear();
+              sV.drawAsher(sV.worldGfx, ally, ally.x, ally.y, 1, 'elite');
+              expect(sV.worldGfx.strokePathCount, tag).toBe(0);
+
+              const matchBulwark = (color: number) =>
+                expectedSource === 2 ? isEmeraldTeal(color) : isSkyBlueBulwark(color);
+              const bulwarkTris = sV.worldGfx.triangles.filter(
+                (t) =>
+                  matchBulwark(t.color) &&
+                  Math.min(t.y0, t.y1, t.y2) < ally.y - ally.radius * 0.45,
+              );
+              const expectedBulwarkCount = expectedSource === 2 ? 18 : 16;
+              expect(bulwarkTris.length, `${tag}: Bulwark tri count`).toBe(expectedBulwarkCount);
+
+              const hullTris = sV.worldGfx.triangles.filter((t) => !bulwarkTris.includes(t));
+              expect(hullTris.length, `${tag}: brood hull+overlay tri count`).toBe(
+                variant.expectedHullTris,
+              );
+
+              // 1. ZERO SAT overlap between Bulwark crown/emblem and #11 cinder-brood hull/overlay
+              for (const bt of bulwarkTris) {
+                const bPoly: ReadonlyArray<readonly [number, number]> = [
+                  [bt.x0, bt.y0],
+                  [bt.x1, bt.y1],
+                  [bt.x2, bt.y2],
+                ];
+                for (const ht of hullTris) {
+                  const hPoly: ReadonlyArray<readonly [number, number]> = [
+                    [ht.x0, ht.y0],
+                    [ht.x1, ht.y1],
+                    [ht.x2, ht.y2],
+                  ];
+                  expect(
+                    convexPolysOverlap(bPoly, hPoly),
+                    `${tag}: Bulwark indicator overlapped #11 cinder-brood hull/overlay!`,
+                  ).toBe(false);
+                }
+              }
+
+              // 2. ZERO self-overlap among Bulwark sub-parts (arc vs Boss chevron, or arc vs #9 triad pips)
+              const arcTris = bulwarkTris.slice(0, 12);
+              if (expectedSource === 1) {
+                const chevTris = bulwarkTris.slice(12, 16);
+                for (const at of arcTris) {
+                  const aPoly: ReadonlyArray<readonly [number, number]> = [
+                    [at.x0, at.y0],
+                    [at.x1, at.y1],
+                    [at.x2, at.y2],
+                  ];
+                  for (const ct of chevTris) {
+                    const cPoly: ReadonlyArray<readonly [number, number]> = [
+                      [ct.x0, ct.y0],
+                      [ct.x1, ct.y1],
+                      [ct.x2, ct.y2],
+                    ];
+                    expect(
+                      convexPolysOverlap(aPoly, cPoly),
+                      `${tag}: Bulwark crown arc overlapped Boss chevron!`,
+                    ).toBe(false);
+                  }
+                }
+              } else {
+                const centerPipTris = bulwarkTris.slice(12, 14);
+                const leftWingTris = bulwarkTris.slice(14, 16);
+                const rightWingTris = bulwarkTris.slice(16, 18);
+                const groups = [arcTris, centerPipTris, leftWingTris, rightWingTris] as const;
+                for (let gA = 0; gA < groups.length; gA += 1) {
+                  for (let gB = gA + 1; gB < groups.length; gB += 1) {
+                    for (const ta of groups[gA]!) {
+                      const pA: ReadonlyArray<readonly [number, number]> = [
+                        [ta.x0, ta.y0],
+                        [ta.x1, ta.y1],
+                        [ta.x2, ta.y2],
+                      ];
+                      for (const tb of groups[gB]!) {
+                        const pB: ReadonlyArray<readonly [number, number]> = [
+                          [tb.x0, tb.y0],
+                          [tb.x1, tb.y1],
+                          [tb.x2, tb.y2],
+                        ];
+                        expect(
+                          convexPolysOverlap(pA, pB),
+                          `${tag}: #9 triad sub-parts (${gA} vs ${gB}) self-overlapped!`,
+                        ).toBe(false);
+                      }
+                    }
+                  }
+                }
+              }
+
+              // 3. >= 0.25px vertical clearance below overhead HP bar rim bottom (cy - r - 7.5)
+              const hpRimBottomY = ally.y - ally.radius - 7.5;
+              for (const bt of bulwarkTris) {
+                const triMinY = Math.min(bt.y0, bt.y1, bt.y2);
+                expect(
+                  triMinY,
+                  `${tag}: triMinY=${triMinY.toFixed(3)} must clear HP bar rim bottom ${hpRimBottomY.toFixed(3)} by >= 0.25px`,
+                ).toBeGreaterThanOrEqual(hpRimBottomY + 0.25);
+              }
+            }
+          }
+        }
+      } finally {
+        sV.events.emit('shutdown');
+      }
+    });
+
+    it('25.4 ?tide=12 deterministic twin replay + JSON round-trip (hashSimState), T12 crowd separation smoke, and AshtideScene T12 Debut Banner lifecycle', () => {
+      // A. hashSimState sensitivity on pendingSpawns & live cinder-brood
+      const freshT12 = createSimState(20261212, {
+        startTide: 12,
+        totalTides: 12,
+        enableUpgrades: false,
+        maxHp: 5000,
+      });
+      const pendingIdx = freshT12.tideState.pendingSpawns.findIndex(
+        (p) => p.spec.id === 'cinder-brood',
+      );
+      expect(pendingIdx).toBeGreaterThanOrEqual(0);
+      const basePendingHash = hashSimState(freshT12);
+      const origPending = freshT12.tideState.pendingSpawns[pendingIdx]!;
+      freshT12.tideState.pendingSpawns[pendingIdx] = {
+        ...origPending,
+        spec: { ...origPending.spec, splitCount: 3 },
+      };
+      expect(hashSimState(freshT12)).not.toBe(basePendingHash);
+      freshT12.tideState.pendingSpawns[pendingIdx] = {
+        ...origPending,
+        spec: { ...origPending.spec, shieldDamageReduction: 0.1 },
+      };
+      expect(hashSimState(freshT12)).not.toBe(basePendingHash);
+      freshT12.tideState.pendingSpawns[pendingIdx] = origPending;
+      expect(hashSimState(freshT12)).toBe(basePendingHash);
+
+      // B. ?tide=12 deterministic twin replay + JSON round-trip
+      const runTide12Replay = (seed: number) => {
+        const state = createSimState(seed, {
+          startTide: 12,
+          totalTides: 12,
+          enableUpgrades: false,
+          maxHp: 5000,
+        });
+        const hashes: string[] = [];
+        let sawCinderBrood = false;
+        let sawSlagAegis = false;
+        let sawAshWarder = false;
+        let sawFlareSkitter = false;
+        let sawScorchHexer = false;
+
+        for (let t = 0; t < 420 && state.phase === 'combat'; t += 1) {
+          const target = state.ashers
+            .filter((a) => a.hp > 0)
+            .sort((a, b) => b.y - a.y)[0];
+          stepSim(state, {
+            aimX: target?.x ?? TURRET_X,
+            aimY: target?.y ?? 260,
+            holdFire: target !== undefined && t % 5 !== 0,
+          });
+          for (const a of state.ashers) {
+            if (a.kind === 'cinder-brood') sawCinderBrood = true;
+            if (a.kind === 'slag-aegis') sawSlagAegis = true;
+            if (a.kind === 'ash-warder') sawAshWarder = true;
+            if (a.kind === 'flare-skitter') sawFlareSkitter = true;
+            if (a.kind === 'scorch-hexer') sawScorchHexer = true;
+          }
+          hashes.push(hashSimState(state));
+        }
+        const roundTripped = JSON.parse(JSON.stringify(state)) as SimState;
+        expect(hashSimState(roundTripped)).toBe(hashSimState(state));
+        return {
+          hashes,
+          sawCinderBrood,
+          sawSlagAegis,
+          sawAshWarder,
+          sawFlareSkitter,
+          sawScorchHexer,
+        };
+      };
+
+      const runA = runTide12Replay(20261212);
+      const runB = runTide12Replay(20261212);
+      expect(runA.sawCinderBrood).toBe(true);
+      expect(runA.sawSlagAegis).toBe(true);
+      expect(runA.sawAshWarder).toBe(true);
+      expect(runA.sawFlareSkitter).toBe(true);
+      expect(runA.sawScorchHexer).toBe(true);
+      expect(runA.hashes).toEqual(runB.hashes);
+
+      // Verify live asher hashSimState sensitivity on cinder-brood
+      const liveHashProbe = createSimState(20261212, {
+        startTide: 12,
+        totalTides: 12,
+        enableUpgrades: false,
+        maxHp: 5000,
+      });
+      let liveBrood: Asher | undefined;
+      for (let t = 0; t < 180 && liveBrood === undefined; t += 1) {
+        stepSim(liveHashProbe, { aimX: TURRET_X, aimY: 260, holdFire: false });
+        liveBrood = liveHashProbe.ashers.find((a) => a.kind === 'cinder-brood');
+      }
+      expect(liveBrood).toBeDefined();
+      const h0 = hashSimState(liveHashProbe);
+      const origSplitCount = liveBrood!.splitCount;
+      const origShield = liveBrood!.shield;
+      liveBrood!.splitCount = 3;
+      expect(hashSimState(liveHashProbe)).not.toBe(h0);
+      liveBrood!.splitCount = origSplitCount;
+      liveBrood!.shield = 0;
+      expect(hashSimState(liveHashProbe)).not.toBe(h0);
+      liveBrood!.shield = origShield;
+      expect(hashSimState(liveHashProbe)).toBe(h0);
+
+      // C. Tide 12 crowd-separation smoke (0 crushed pairs < 0.55 sumR, 0 >=3s stalls)
+      const sepState = createSimState(20261212, {
+        startTide: 12,
+        totalTides: 12,
+        enableUpgrades: false,
+        maxHp: 5000,
+      });
+      const engagedSinceTick = new Map<number, number>();
+      const lastProgressY = new Map<number, { y: number; tick: number }>();
+      let crushedCount = 0;
+      let stalledCount = 0;
+      let sawBroodOnHighway = false;
+
+      for (let tick = 1; tick <= 900 && sepState.phase === 'combat'; tick += 1) {
+        stepSim(sepState, { aimX: TURRET_X, aimY: 260, holdFire: false });
+        const active = sepState.ashers.filter(
+          (a) => a.hp > 0 && a.y > 104 && a.y < 820 - a.radius - 6,
+        );
+        for (const a of active) {
+          if (a.kind === 'cinder-brood') {
+            sawBroodOnHighway = true;
+          }
+          if (a.vy <= 0) {
+            continue;
+          }
+          if (!engagedSinceTick.has(a.id)) {
+            engagedSinceTick.set(a.id, tick);
+            lastProgressY.set(a.id, { y: a.y, tick });
+          } else {
+            const prev = lastProgressY.get(a.id)!;
+            if (a.y - prev.y >= 1.0) {
+              lastProgressY.set(a.id, { y: a.y, tick });
+            } else if (tick - prev.tick >= 180) {
+              stalledCount += 1;
+            }
+          }
+        }
+        for (let i = 0; i < active.length; i += 1) {
+          const a = active[i]!;
+          if (tick - (engagedSinceTick.get(a.id) ?? tick) < 15) continue;
+          for (let j = i + 1; j < active.length; j += 1) {
+            const b = active[j]!;
+            if (tick - (engagedSinceTick.get(b.id) ?? tick) < 15) continue;
+            if (Math.hypot(a.x - b.x, a.y - b.y) < 0.55 * (a.radius + b.radius)) {
+              crushedCount += 1;
+            }
+          }
+        }
+      }
+      expect(sawBroodOnHighway).toBe(true);
+      expect(crushedCount).toBe(0);
+      expect(stalledCount).toBe(0);
+
+      // D. AshtideScene ?tide=12 Debut Banner lifecycle (wrapped in try/finally shutdown)
+      (globalThis as Record<string, unknown>).window = {
+        devicePixelRatio: 1,
+        location: { search: '?tide=12&seed=20261212' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const t12Scene = new AshtideScene();
+      t12Scene.create();
+      const s12 = t12Scene as unknown as SceneProbe;
+      try {
+        s12.worldGfx = new RecordingWebGLGraphics();
+        s12.fxGfx = new RecordingWebGLGraphics();
+        s12.hudGfx = new RecordingWebGLGraphics();
+
+        expect(s12.sim.tide).toBe(12);
+        expect(s12.ashlingDebutBanner.getViewState().active).toBe(false);
+        // Hold right-click cooling so hands-free auto-fire does not snipe cinder-brood #1 before emergence
+        s12.pointerDownRight = true;
+
+        let t12EmergedTick = -1;
+        let firstBroodY = Number.NEGATIVE_INFINITY;
+        for (let tick = 1; tick <= 600; tick += 1) {
+          t12Scene.update(tick * 17, FIXED_DT_MS);
+          const brood = s12.sim.ashers
+            .filter((a) => a.kind === 'cinder-brood' && a.hp > 0)
+            .sort((a, b) => b.y - a.y)[0];
+          const active = s12.ashlingDebutBanner.getViewState().active;
+          if (
+            brood === undefined ||
+            brood.y - brood.radius < ASHLING_DEBUT_CLEAR_Y ||
+            s12.bannerTimerMs > 0
+          ) {
+            expect(active).toBe(false);
+          } else {
+            expect(active).toBe(true);
+            t12EmergedTick = tick;
+            firstBroodY = brood.y;
+            break;
+          }
+        }
+        expect(t12EmergedTick).toBeGreaterThan(50);
+        expect(firstBroodY - 16).toBeGreaterThanOrEqual(ASHLING_DEBUT_CLEAR_Y);
+        expect(s12.ashlingDebutTitleLabel.visible).toBe(true);
+        expect(s12.ashlingDebutTitleLabel.text).toBe('新灰者登场 · 灰巢重母');
+        expect(s12.ashlingDebutCueLabel.text).toBe('厚盾裂巢吐出2只疾足 · 远距破盾早清');
+
+        const view = s12.ashlingDebutBanner.getViewState();
+        expect(view.ashlingId).toBe('cinder-brood');
+        expect(view.accentHex).toBe(CINDER_BROOD_RIM_FLASH_HEX);
+        expect(view.steadyAccentHex).toBe(CINDER_BROOD_RIM_STEADY_HEX);
+
+        // Plate draws cleanly with zero strokePath
+        const plateGfx = new RecordingWebGLGraphics();
+        drawAshlingDebutBannerPlate(plateGfx, view, 540, true, 1);
+        expect(plateGfx.strokePathCount).toBe(0);
+        expect(plateGfx.rects.length).toBeGreaterThanOrEqual(4);
+
+        // Dismiss cleanly on tide_clear
+        s12.consumeSimEvents([{ type: 'tide_clear', tick: t12EmergedTick + 1, tide: 12 }]);
+        expect(s12.ashlingDebutBanner.getViewState().active).toBe(false);
+        expect(s12.ashlingDebutTitleLabel.visible).toBe(false);
+      } finally {
+        s12.events.emit('shutdown');
+      }
     });
   });
 });

@@ -53,6 +53,7 @@ export const EXPANSION_ASHLING_IDS = [
   'scorch-hexer',
   'ash-warder',
   'flare-skitter',
+  'cinder-brood',
 ] as const;
 export type ExpansionAshlingId = (typeof EXPANSION_ASHLING_IDS)[number];
 
@@ -153,11 +154,36 @@ const FLARE_SKITTER: ExpansionAshlingDef = {
   debutSteadyAccentHex: 0xd99226,
 };
 
+const CINDER_BROOD: ExpansionAshlingDef = {
+  id: 'cinder-brood',
+  name: '灰巢重母',
+  archetype: 'splitter',
+  hp: 76,
+  shield: 55,
+  shieldDamageReduction: 0.42,
+  speed: 44,
+  contactDamage: 12,
+  attackRange: 0,
+  attackCooldownSec: 1.5,
+  splitIntoId: 'cinder-dart',
+  splitCount: 2,
+  armorHardness: 0.72,
+  knockbackResist: 0.5,
+  threatWeight: 2.6,
+  visualRadius: 16,
+  debutTide: 12,
+  debutTitle: '新灰者登场 · 灰巢重母',
+  debutCue: '厚盾裂巢吐出2只疾足 · 远距破盾早清',
+  debutAccentHex: 0xf0abfc,
+  debutSteadyAccentHex: 0xcf7ce6,
+};
+
 export const EXPANSION_ASHLINGS: readonly ExpansionAshlingDef[] = [
   SLAG_AEGIS,
   SCORCH_HEXER,
   ASH_WARDER,
   FLARE_SKITTER,
+  CINDER_BROOD,
 ];
 
 export const EXPANSION_ASHLING_BY_ID: Readonly<Record<string, ExpansionAshlingDef>> = {
@@ -165,6 +191,7 @@ export const EXPANSION_ASHLING_BY_ID: Readonly<Record<string, ExpansionAshlingDe
   [SCORCH_HEXER.id]: SCORCH_HEXER,
   [ASH_WARDER.id]: ASH_WARDER,
   [FLARE_SKITTER.id]: FLARE_SKITTER,
+  [CINDER_BROOD.id]: CINDER_BROOD,
 };
 
 export const ASHLING_DEBUT_BY_TIDE: Readonly<Record<number, AshlingDebutMeta>> = {
@@ -203,6 +230,15 @@ export const ASHLING_DEBUT_BY_TIDE: Readonly<Record<number, AshlingDebutMeta>> =
     cue: FLARE_SKITTER.debutCue,
     accentHex: FLARE_SKITTER.debutAccentHex,
     steadyAccentHex: FLARE_SKITTER.debutSteadyAccentHex,
+  },
+  [CINDER_BROOD.debutTide]: {
+    ashlingId: CINDER_BROOD.id,
+    name: CINDER_BROOD.name,
+    debutTide: CINDER_BROOD.debutTide,
+    title: CINDER_BROOD.debutTitle,
+    cue: CINDER_BROOD.debutCue,
+    accentHex: CINDER_BROOD.debutAccentHex,
+    steadyAccentHex: CINDER_BROOD.debutSteadyAccentHex,
   },
 };
 
@@ -291,6 +327,49 @@ export const EXPANSION_TIDE_REPLACEMENTS: Readonly<Record<number, AshlingTideRep
         count: 2,
         startDelaySec: 1.4,
         intervalSec: 1.8,
+      },
+    ],
+  },
+  12: {
+    tideNumber: 12,
+    introducedIds: ['cinder-brood', 'slag-aegis', 'ash-warder', 'flare-skitter', 'scorch-hexer'],
+    reduceCounts: {
+      'slag-carapace': 2,
+      'ash-dragger': 10,
+      'cinder-dart': 3,
+      'fissure-husk': 3,
+      'ember-spitter': 3,
+    },
+    addGroups: [
+      {
+        ashlingId: 'cinder-brood',
+        count: 3,
+        startDelaySec: 0.9,
+        intervalSec: 3.6,
+      },
+      {
+        ashlingId: 'slag-aegis',
+        count: 2,
+        startDelaySec: 0.4,
+        intervalSec: 4.4,
+      },
+      {
+        ashlingId: 'ash-warder',
+        count: 2,
+        startDelaySec: 1.1,
+        intervalSec: 4.4,
+      },
+      {
+        ashlingId: 'flare-skitter',
+        count: 3,
+        startDelaySec: 1.5,
+        intervalSec: 1.9,
+      },
+      {
+        ashlingId: 'scorch-hexer',
+        count: 3,
+        startDelaySec: 1.2,
+        intervalSec: 1.5,
       },
     ],
   },

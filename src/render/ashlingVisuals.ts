@@ -67,6 +67,23 @@ export const FLARE_SKITTER_FLASH_OUTER_HEX = 0xfba83c;
 export const FLARE_SKITTER_STEADY_EYE_HEX = 0xd99226;
 export const FLARE_SKITTER_FLASH_EYE_HEX = 0xfdba74;
 
+export const CINDER_BROOD_PULSE_HZ = 1.6;
+export const CINDER_BROOD_HULL_FILL_HEX = 0x36243d;
+export const CINDER_BROOD_SPINE_HEX = 0x1b1222;
+export const CINDER_BROOD_RIM_STEADY_HEX = 0xcf7ce6;
+export const CINDER_BROOD_RIM_FLASH_HEX = 0xf0abfc;
+export const CINDER_BROOD_SHIELD_BACK_HEX = 0x1e1629;
+export const CINDER_BROOD_SHIELD_STEADY_HEX = 0xd482ec;
+export const CINDER_BROOD_SHIELD_FLASH_HEX = 0xf5c2ff;
+export const CINDER_BROOD_POD_STEADY_HEX = 0xd99226;
+export const CINDER_BROOD_POD_SHIELDED_FLASH_HEX = 0xfbbf24;
+export const CINDER_BROOD_POD_BROKEN_STEADY_HEX = 0xe5a432;
+export const CINDER_BROOD_POD_BROKEN_FLASH_HEX = 0xfde047;
+export const CINDER_BROOD_POD_CORE_STEADY_HEX = 0xead87a;
+export const CINDER_BROOD_POD_CORE_FLASH_HEX = 0xfef9c3;
+export const CINDER_BROOD_EYE_STEADY_HEX = 0xd99226;
+export const CINDER_BROOD_EYE_FLASH_HEX = 0xfde047;
+
 export const MAX_SHIELD_SHATTER_BURSTS = 8;
 export const SHIELD_SHATTER_SHARD_COUNT = 4;
 export const SHIELD_SHATTER_LIFE_MS = 300;
@@ -162,6 +179,15 @@ const BARRICADE_PROW_POS_7 = new Float32Array([
   1.36, 0.58,
 ]);
 const BARRICADE_PROW_NORM_7 = buildPolylineOutwardMiterNormals(BARRICADE_PROW_POS_7);
+// 4-segment front metallic-violet carapace shield prow for #11 cinder-brood (5 precomputed verts, span = 2.16r)
+const CINDER_BROOD_PROW_POS_5 = new Float32Array([
+  -1.08, 0.44,
+  -0.66, 0.92,
+  0.0, 1.04,
+  0.66, 0.92,
+  1.08, 0.44,
+]);
+const CINDER_BROOD_PROW_NORM_5 = buildPolylineOutwardMiterNormals(CINDER_BROOD_PROW_POS_5);
 const SHATTER_RING_UNIT_16 = buildUnitCircleTable(16);
 const BULWARK_CIRCLE_UNIT_24 = buildUnitCircleTable(24);
 const CORE_DISK_UNIT_8 = buildUnitCircleTable(8);
@@ -1786,6 +1812,8 @@ function fillDiskFast(
  * - `ash-warder` returns an 8-vert strictly convex clockwise diamond beacon-altar monolith for fillConvexPolyFan.
  * - `flare-skitter` returns an 8-vert strictly convex clockwise bulbous powder-sac beetle hull (2.36r wide)
  *   for fillTriangleFan / fillConvexPolyFan, unmistakably distinct from `cinder-dart`'s slender dart wedge.
+ * - `cinder-brood` returns an 8-vert strictly convex clockwise twin-incubator heavy brood hull (2.48r x 1.84r)
+ *   for fillConvexPolyFan, clearly distinct from slender `fissure-husk` and armored `slag-aegis` / `ash-warder`.
  * - `scorch-hexer` returns a strictly star-shaped clockwise 11-vert tuning-fork hull around (cx, cy)
  *   for fillStarPolyFast.
  */
@@ -1798,6 +1826,37 @@ export function writeExpansionAshlingHullVerts(
   out: Float64Array,
 ): number {
   const safeStride = Number.isFinite(stride) ? stride : 0;
+
+  if (asher.kind === 'cinder-brood') {
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(r) ||
+      r <= 0 ||
+      out.length < 16
+    ) {
+      return 0;
+    }
+    // Cinder-Brood (#11): broad 8-vert strictly convex CW twin-incubator heavy brood hull (2.48r x 1.84r)
+    const sway = clamp(safeStride * 0.1, -r * 0.08, r * 0.08);
+    out[0] = cx - r * 0.68;
+    out[1] = cy - r * 0.94;
+    out[2] = cx + r * 0.68;
+    out[3] = cy - r * 0.94;
+    out[4] = cx + r * 1.24;
+    out[5] = cy - r * 0.3 + sway;
+    out[6] = cx + r * 1.18;
+    out[7] = cy + r * 0.34 + sway;
+    out[8] = cx + r * 0.62;
+    out[9] = cy + r * 0.9;
+    out[10] = cx - r * 0.62;
+    out[11] = cy + r * 0.9;
+    out[12] = cx - r * 1.18;
+    out[13] = cy + r * 0.34 - sway;
+    out[14] = cx - r * 1.24;
+    out[15] = cy - r * 0.3 - sway;
+    return 8;
+  }
 
   if (asher.kind === 'flare-skitter') {
     if (
@@ -3446,6 +3505,283 @@ export function drawFlareSkitterDetailOverlay(
     sacCy + innerR,
     cx - innerR,
     sacCy,
+    clipBounds,
+  );
+}
+
+/**
+ * Draws full-detail `#11 cinder-brood` twin-incubator heavy brood overlay:
+ * 1. Recessed dark dorsal incubator cradle (`0x1b1222`, 4 tris) + dark dorsal spine ridge (`fillClippedRectFast`, 0 tris)
+ * 2. 2 (or 3 when `podCount >= 3` for `tide-split-harvest` parity) amber-gold diamond brood pods
+ *    (outer diamond + bright inner core diamond: 8 tris for 2 pods / 12 tris for 3 pods),
+ *    pulsing gently (`1.6 Hz < 2.0 Hz`) while shielded and flaring brightly & swelling when shield breaks (`shield <= 0`)
+ * 3. Shielded (`shield > 0`): protruding 4-segment front metallic-violet carapace shield plate
+ *    (`0x1e1629` backing 8 tris + `0xd482ec -> 0xf5c2ff` high-contrast bevel 8 tris = 16 tris);
+ *    vanishes completely when `shield <= 0`, replaced by twin glowing exposed prow fracture cracks (4 tris)
+ * 4. Fierce Flash-modulated amber-gold twin eyes (`0xd99226 -> 0xfde047`, `fillClippedRectFast`, 0 tris)
+ * Total: 28 tris (shielded, 2 pods) / 32 tris (shielded, 3 pods) / 16 tris (broken, 2 pods) / 20 tris (broken, 3 pods) — all `<= 34` tris.
+ * Zero WebGL strokePath, zero per-frame allocations, 100% WebGL & Canvas2D highway clipping parity,
+ * WCAG >= 3.01:1 across ALL 4 dark road surfaces + 1x & 2x `#9 ash-warder` peak teal aura at matching flash levels,
+ * time-invariant at Flash-OFF, strictly per-layer monotonic across `{0, 5, 25, 50, 75, 100}%`.
+ */
+export function drawCinderBroodDetailOverlay(
+  g: AshlingVisualGraphicsLike,
+  asher: AshlingVisualSnapshot,
+  cx: number,
+  cy: number,
+  r: number,
+  stride: number,
+  podCount: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  visualTimeMs: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const maxReach = r * 1.35 + 6;
+    if (
+      cx + maxReach <= clipBounds.minX ||
+      cx - maxReach >= clipBounds.maxX ||
+      cy + maxReach <= clipBounds.minY ||
+      cy - maxReach >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+
+  const safeStride = Number.isFinite(stride) ? stride : 0;
+  const podSway = clamp(safeStride * 0.1, -r * 0.08, r * 0.08) * 0.4;
+  const hasShield = Number.isFinite(asher.shield) && asher.shield > 0;
+  const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const pulse01 =
+    effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * CINDER_BROOD_PULSE_HZ) : 0;
+
+  // 1. Recessed dark dorsal incubator cradle (6-vert convex CW poly => 4 tris) + dark spine ridge (0 tris)
+  POLY_SCRATCH[0] = cx - r * 0.52;
+  POLY_SCRATCH[1] = cy - r * 0.68;
+  POLY_SCRATCH[2] = cx + r * 0.52;
+  POLY_SCRATCH[3] = cy - r * 0.68;
+  POLY_SCRATCH[4] = cx + r * 0.88;
+  POLY_SCRATCH[5] = cy - r * 0.06;
+  POLY_SCRATCH[6] = cx + r * 0.54;
+  POLY_SCRATCH[7] = cy + r * 0.52;
+  POLY_SCRATCH[8] = cx - r * 0.54;
+  POLY_SCRATCH[9] = cy + r * 0.52;
+  POLY_SCRATCH[10] = cx - r * 0.88;
+  POLY_SCRATCH[11] = cy - r * 0.06;
+  g.fillStyle(CINDER_BROOD_SPINE_HEX, 0.96);
+  fillConvexPolyFast(g, POLY_SCRATCH, 6, clipBounds);
+
+  const ridgeW = Math.max(2.6, r * 0.2);
+  g.fillStyle(CINDER_BROOD_SPINE_HEX, 1);
+  fillClippedRectFast(g, cx - ridgeW * 0.5, cy - r * 0.72, ridgeW, r * 1.18, clipBounds);
+
+  // 2. 2 (or 3 for tide-split-harvest) amber-gold diamond brood pods
+  const podOuterColor = hasShield
+    ? effFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_STEADY_HEX, CINDER_BROOD_POD_SHIELDED_FLASH_HEX, effFlash)
+      : CINDER_BROOD_POD_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_BROKEN_STEADY_HEX, CINDER_BROOD_POD_BROKEN_FLASH_HEX, effFlash)
+      : CINDER_BROOD_POD_BROKEN_STEADY_HEX;
+  const podOuterAlpha = hasShield
+    ? clamp(0.88 + (0.06 + 0.04 * pulse01) * effFlash, 0.88, 0.98)
+    : clamp(0.9 + (0.06 + 0.03 * pulse01) * effFlash, 0.9, 0.99);
+  const podCoreColor =
+    effFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_CORE_STEADY_HEX, CINDER_BROOD_POD_CORE_FLASH_HEX, effFlash)
+      : CINDER_BROOD_POD_CORE_STEADY_HEX;
+  const podCoreAlpha = hasShield
+    ? clamp(0.9 + (0.05 + 0.03 * pulse01) * effFlash, 0.9, 0.98)
+    : clamp(0.92 + (0.05 + 0.03 * pulse01) * effFlash, 0.92, 1);
+  const podScale = hasShield
+    ? 1 + (0.03 + 0.06 * pulse01) * effFlash
+    : 1.14 + (0.06 + 0.14 * pulse01) * effFlash;
+
+  const basePodR = resolvedPodCount === 3 ? Math.max(3.2, r * 0.22) : Math.max(3.6, r * 0.25);
+  const podR = basePodR * podScale;
+  const coreR = podR * (hasShield ? 0.52 : 0.6);
+
+  const leftPodX = cx - r * 0.54;
+  const rightPodX = cx + r * 0.54;
+  const twinPodBaseY = resolvedPodCount === 3 ? cy - r * 0.3 : cy - r * 0.14;
+  const leftPodY = twinPodBaseY - podSway;
+  const rightPodY = twinPodBaseY + podSway;
+  const centerPodY = cy + r * 0.04;
+
+  // Batched outer amber-gold pod diamonds (4 tris for 2 pods / 6 tris for 3 pods)
+  g.fillStyle(podOuterColor, podOuterAlpha);
+  fillQuadFast(
+    g,
+    leftPodX,
+    leftPodY - podR,
+    leftPodX + podR,
+    leftPodY,
+    leftPodX,
+    leftPodY + podR,
+    leftPodX - podR,
+    leftPodY,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    rightPodX,
+    rightPodY - podR,
+    rightPodX + podR,
+    rightPodY,
+    rightPodX,
+    rightPodY + podR,
+    rightPodX - podR,
+    rightPodY,
+    clipBounds,
+  );
+  if (resolvedPodCount === 3) {
+    fillQuadFast(
+      g,
+      cx,
+      centerPodY - podR,
+      cx + podR,
+      centerPodY,
+      cx,
+      centerPodY + podR,
+      cx - podR,
+      centerPodY,
+      clipBounds,
+    );
+  }
+
+  // Batched bright inner core diamonds (4 tris for 2 pods / 6 tris for 3 pods)
+  g.fillStyle(podCoreColor, podCoreAlpha);
+  fillQuadFast(
+    g,
+    leftPodX,
+    leftPodY - coreR,
+    leftPodX + coreR,
+    leftPodY,
+    leftPodX,
+    leftPodY + coreR,
+    leftPodX - coreR,
+    leftPodY,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    rightPodX,
+    rightPodY - coreR,
+    rightPodX + coreR,
+    rightPodY,
+    rightPodX,
+    rightPodY + coreR,
+    rightPodX - coreR,
+    rightPodY,
+    clipBounds,
+  );
+  if (resolvedPodCount === 3) {
+    fillQuadFast(
+      g,
+      cx,
+      centerPodY - coreR,
+      cx + coreR,
+      centerPodY,
+      cx,
+      centerPodY + coreR,
+      cx - coreR,
+      centerPodY,
+      clipBounds,
+    );
+  }
+
+  // 3. Shielded: protruding 4-segment front metallic-violet carapace shield plate (16 tris);
+  //    Broken (shield <= 0): vanishes completely, replaced by exposed front prow fissure cracks (4 tris)
+  if (hasShield) {
+    const shieldRimColor =
+      effFlash > 0
+        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+        : CINDER_BROOD_SHIELD_STEADY_HEX;
+    const shieldRimAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      CINDER_BROOD_PROW_POS_5,
+      CINDER_BROOD_PROW_NORM_5,
+      -3.2,
+      2.6,
+      CINDER_BROOD_SHIELD_BACK_HEX,
+      0.96,
+      clipBounds,
+    );
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      CINDER_BROOD_PROW_POS_5,
+      CINDER_BROOD_PROW_NORM_5,
+      1.8,
+      4.2,
+      shieldRimColor,
+      shieldRimAlpha,
+      clipBounds,
+    );
+  } else {
+    const crackAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+    fillThickLineFast(
+      g,
+      cx - r * 0.78,
+      cy + r * 0.38,
+      cx - r * 0.22,
+      cy + r * 0.8,
+      1.9,
+      podOuterColor,
+      crackAlpha,
+      clipBounds,
+    );
+    fillThickLineFast(
+      g,
+      cx + r * 0.78,
+      cy + r * 0.38,
+      cx + r * 0.22,
+      cy + r * 0.8,
+      1.9,
+      podOuterColor,
+      crackAlpha,
+      clipBounds,
+    );
+  }
+
+  // 4. Fierce amber-gold twin eyes (clipped rects, 0 tris)
+  const eyeColor =
+    effFlash > 0
+      ? lerpColorHex(CINDER_BROOD_EYE_STEADY_HEX, CINDER_BROOD_EYE_FLASH_HEX, effFlash)
+      : CINDER_BROOD_EYE_STEADY_HEX;
+  const eyeAlpha = clamp(0.9 + 0.1 * effFlash, 0.9, 1);
+  const eyeW = Math.max(3.2, r * 0.22);
+  const eyeH = Math.max(2.6, r * 0.17);
+  g.fillStyle(eyeColor, eyeAlpha);
+  fillClippedRectFast(
+    g,
+    cx - r * 0.34 - eyeW * 0.5,
+    cy + r * 0.46 - eyeH * 0.5,
+    eyeW,
+    eyeH,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx + r * 0.34 - eyeW * 0.5,
+    cy + r * 0.46 - eyeH * 0.5,
+    eyeW,
+    eyeH,
     clipBounds,
   );
 }
