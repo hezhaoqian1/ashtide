@@ -9732,4 +9732,280 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(steelArcTris.length, 'Breachfang lunge_surge keeps neutral 0x94a3b8 arc rim').toBeGreaterThanOrEqual(16);
     });
   });
+
+  describe('Commit #41: T20 P3 dual-cue subtitle, heat_flare Boss overheat-danger ring, >=75% near-break tip & non-pushback lunge arc-snap', () => {
+    it('1. T20 Ashencrown P3 banner subtitle surfaces both Law 3 (+50% dmg) and interruptible lunge_surge within 24 chars', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        resolveBossPhaseBannerSubtitle: (kind: string, toForm: number) => string;
+      };
+      const subP3 = internals.resolveBossPhaseBannerSubtitle('tidebringer-ashencrown', 3);
+      expect(subP3).toBe('产热+18%·≥50%伤+50%｜可断冲锋');
+      expect(subP3.length).toBeLessThanOrEqual(24);
+      expect(subP3).toContain('+50%');
+      expect(subP3).toContain('冲锋');
+    });
+
+    it('2. renders WCAG >= 3.5:1 6-level monotonic coral-rose danger ring + downward chevrons on Boss during imminent-overheat heat_flare (0 strokePath, safe control clean)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const bfP2 = makeBreachfangAsher({
+        id: 4101,
+        formIndex: 2,
+        x: 270,
+        y: 380,
+        entranceComplete: true,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 54,
+      });
+      s.sim.ashers = [bfP2];
+      s.sim.phase = 'combat';
+      s.sim.turret.overheated = false;
+      s.sim.turret.spec = { ...s.sim.turret.spec, maxHeat: 100 };
+
+      // Safe control: 40 + 16 = 56 < 100 -> ZERO coral-rose danger ring
+      s.sim.turret.heat = 40;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bfP2, bfP2.x, bfP2.y, 1, 'elite');
+      expect(s.worldGfx.strokePathCount).toBe(0);
+      const safeDangerTris = s.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && (o.color === 0xff9494 || o.color === 0xffb4be || o.color === 0xfc8181 || o.color === 0xfda4af),
+      );
+      expect(safeDangerTris.length, 'safe heat_flare renders zero overheat-danger coral geometry').toBe(0);
+
+      // Imminent overheat: 88 + 16 = 104 >= 100 -> renders dark 0x0d1015@0.88 backing + coral-rose ring + 2 downward chevrons
+      // strictly outside Breachfang P2 molten pincer fangs (71.89px) & shrinking amber ring (r+31.25=80.25px),
+      // WCAG >= 3.0:1 raw AND >= 6.5:1 over dark backing against #685434 highway centerline across all 6 Flash levels
+      s.sim.turret.heat = 88;
+      let prevLum = -1;
+      for (const fi of [0, 0.25, 0.5, 0.75, 0.9, 1.0]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        (s as unknown as { visualTimeMs: number }).visualTimeMs = 180;
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bfP2, bfP2.x, bfP2.y, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        // [R19-1] Dark 0x0d1015 @ 0.88 backing ring + 2 chevron backings (>= 44 tris)
+        const darkBackingTris = s.worldGfx.ops.filter(
+          (o) => o.op === 'tri' && o.color === 0x0d1015 && Math.abs((o.alpha ?? 0) - 0.88) < 1e-4,
+        );
+        expect(darkBackingTris.length, `fi=${fi}: [R19-1] dark 0x0d1015@0.88 backing >= 44 tris`).toBeGreaterThanOrEqual(44);
+        // Coral-rose lerps strictly from 0xff9494 (fi=0) to 0xffb4be (fi=1)
+        const coralTris = s.worldGfx.ops.filter((o) => {
+          if (o.op !== 'tri' || o.color === undefined) return false;
+          const rCh = (o.color >> 16) & 255;
+          const gCh = (o.color >> 8) & 255;
+          const bCh = o.color & 255;
+          return rCh === 255 && gCh >= 148 && gCh <= 180 && bCh >= 148 && bCh <= 190;
+        });
+        expect(coralTris.length, `fi=${fi}: danger ring + 2 chevrons >= 44 tris`).toBeGreaterThanOrEqual(44);
+        // [R19-2] Every danger ring / chevron vertex clears Breachfang P2 fangs (71.89px) & shrinking amber ring (r+31.25=80.25px)
+        const minPolarDist = Math.min(
+          ...coralTris.map((o) => Math.hypot((o.x ?? bfP2.x) - bfP2.x, (o.y ?? bfP2.y) - bfP2.y)),
+        );
+        expect(minPolarDist, `fi=${fi}: [R19-2] danger ring clears Breachfang P2 fangs (71.89px) & amber ring (80.25px)`).toBeGreaterThanOrEqual(81.5);
+        const sample = coralTris[0]!;
+        const backedStripe = blendOverBg(0x0d1015, 0.88, 0x685434);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, backedStripe), `fi=${fi}: [R19-1] backed CR vs #685434 >= 6.5:1`).toBeGreaterThanOrEqual(6.5);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x685434), `fi=${fi}: [R19-1] raw CR vs #685434 >= 3.0:1`).toBeGreaterThanOrEqual(3.0);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x333845), `fi=${fi}: CR vs #333845 >= 4.5:1`).toBeGreaterThanOrEqual(4.5);
+        expect(blendedContrastRatio(sample.color!, sample.alpha ?? 1, 0x3d4252), `fi=${fi}: CR vs #3d4252 >= 4.0:1`).toBeGreaterThanOrEqual(4.0);
+        const curLum = relativeLuminance(blendOverBg(sample.color!, sample.alpha ?? 1, backedStripe));
+        if (prevLum >= 0) {
+          expect(curLum, `fi=${fi}: strictly monotonic luminance`).toBeGreaterThan(prevLum);
+        }
+        prevLum = curLum;
+      }
+
+      // Redline Governor (#22) cap respect: T20 P1 heat_flare (+8) at heat=83 with cap=0.90 triggers danger ring
+      const crownP1 = makeAshencrownAsher({
+        id: 4102,
+        formIndex: 1,
+        x: 270,
+        y: 380,
+        entranceComplete: true,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 54,
+      });
+      s.sim.ashers = [crownP1];
+      s.sim.turret.heat = 83;
+      if (s.sim.expansionMods) {
+        s.sim.expansionMods.hasRedlineGovernor = true;
+        s.sim.expansionMods.redlineGovForcedOverheatRatio = 0.9;
+      }
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, crownP1, crownP1.x, crownP1.y, 1, 'elite');
+      const govDangerTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xff9494);
+      expect(govDangerTris.length, 'T20 P1 +8 flare crossing #22 90% governor cap triggers Flash-OFF danger ring').toBeGreaterThanOrEqual(44);
+    });
+
+    it('3. renders >=75% near-break perpendicular leading tip on interrupt progress arc (cyan on shielded barrage, white-gold on lunge) without affecting 50% or 100% states', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const bf = makeBreachfangAsher({
+        id: 4103,
+        formIndex: 1,
+        x: 270,
+        y: 380,
+        maxHp: 2000,
+        hp: 2000,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        chargeInterruptThresholdRatio: 0.1, // threshold = 200
+        telegraphDamageTaken: 100, // 50%
+      });
+
+      // Control @ 50%: zero near-break tip on prow arc (y > bf.y + 40)
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bf, bf.x, bf.y, 1, 'elite');
+      expect(
+        s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xfef08a && (o.y ?? 0) > bf.y + 40).length,
+      ).toBe(0);
+
+      // Near-break @ 85%: white-gold tip (0xfef08a Flash-ON / 0xe5c87b Flash-OFF)
+      bf.telegraphDamageTaken = 170;
+      for (const fi of [0, 1]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bf, bf.x, bf.y, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const expectedTip = fi > 0 ? 0xfef08a : 0xe5c87b;
+        const tipTris = s.worldGfx.ops.filter(
+          (o) => o.op === 'tri' && o.color === expectedTip && (o.y ?? 0) > bf.y + 40,
+        );
+        expect(tipTris.length, `fi=${fi}: lunge near-break tip renders 2 tris`).toBe(2);
+      }
+
+      // Control @ 100%: zero near-break tip on prow arc (arc full)
+      bf.telegraphDamageTaken = 200;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, bf, bf.x, bf.y, 1, 'elite');
+      expect(
+        s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0xfef08a && (o.y ?? 0) > bf.y + 40).length,
+      ).toBe(0);
+
+      // Shielded barrage near-break @ 85%: bright ice-cyan tip (0xbae6fd Flash-ON / 0x7dd3fc Flash-OFF)
+      const crownP2 = makeAshencrownAsher({
+        id: 4104,
+        formIndex: 2,
+        x: 270,
+        y: 440,
+        maxHp: 7200,
+        hp: 4000,
+        shield: 720,
+        maxShield: 720,
+        entranceComplete: true,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 75,
+        chargeInterruptThresholdRatio: 0.03, // threshold = 216
+        telegraphDamageTaken: 184, // ~85%
+      });
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, crownP2, crownP2.x, crownP2.y, 1, 'elite');
+      const cyanTipTris = s.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && o.color === 0xbae6fd && (o.y ?? 0) > crownP2.y + 40,
+      );
+      expect(cyanTipTris.length, 'shielded barrage near-break tip renders bright 0xbae6fd 2 tris').toBe(2);
+    });
+
+    it('4. emits extra forward-arc shatter ring + 4 recoil sparks (0 shards, 0 clang) on non-pushback lunge_surge interrupt (T20 P3 / T5 P3) without changing pushback Breachfang', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        consumeSimEvents: (events: readonly SimEvent[]) => void;
+        preStepAsherById: Map<number, { kind: string; x: number; y: number; radius: number; hp: number; maxHp: number; formIndex: number; telegraphKind: string | null }>;
+        impactRings: Array<{ active: boolean; color: number; maxR: number; alpha: number }>;
+        particles: Array<{ active: boolean; kind: string; color: number }>;
+        soundEngine: { playShieldBlockClang: () => void };
+      };
+      let clangCalls = 0;
+      internals.soundEngine.playShieldBlockClang = () => {
+        clangCalls += 1;
+      };
+
+      const crownP3 = makeAshencrownAsher({
+        id: 4105,
+        formIndex: 3,
+        x: 270,
+        y: 460,
+        shield: 0,
+        maxShield: 864,
+        chargeInterruptPushbackPx: 0,
+      });
+      s.sim.ashers = [crownP3];
+      internals.preStepAsherById.set(crownP3.id, {
+        kind: crownP3.kind,
+        x: crownP3.x,
+        y: crownP3.y,
+        radius: crownP3.radius,
+        hp: crownP3.hp,
+        maxHp: crownP3.maxHp,
+        formIndex: 3,
+        telegraphKind: 'lunge_surge',
+      });
+      for (const r of internals.impactRings) r.active = false;
+      for (const p of internals.particles) p.active = false;
+
+      internals.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 240,
+          targetId: crownP3.id,
+          kind: crownP3.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: crownP3.x,
+          y: crownP3.y,
+        } as SimEvent,
+      ]);
+
+      expect(internals.impactRings.filter((r) => r.active).length, 'non-pushback T20 P3 lunge interrupt emits 3 rings (2 base + 1 forward arc-snap)').toBe(3);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'spark').length, '10 base + 4 forward recoil sparks = 14').toBe(14);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length, 'zero shards on non-pushback non-backfire lunge interrupt').toBe(0);
+      expect(clangCalls, 'zero shield clang SFX on non-backfire lunge interrupt').toBe(0);
+
+      // Control: Breachfang pushback interrupt keeps exactly 2 base rings + 10 sparks + 6 drag shards
+      const bf = makeBreachfangAsher({
+        id: 4106,
+        formIndex: 1,
+        x: 270,
+        y: 320,
+        chargeInterruptPushbackPx: 78.75,
+      });
+      s.sim.ashers = [bf];
+      internals.preStepAsherById.set(bf.id, {
+        kind: bf.kind,
+        x: bf.x,
+        y: 398,
+        radius: bf.radius,
+        hp: bf.hp,
+        maxHp: bf.maxHp,
+        formIndex: 1,
+        telegraphKind: 'lunge_surge',
+      });
+      for (const r of internals.impactRings) r.active = false;
+      for (const p of internals.particles) p.active = false;
+
+      internals.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 300,
+          targetId: bf.id,
+          kind: bf.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: bf.x,
+          y: bf.y,
+        } as SimEvent,
+      ]);
+      expect(internals.impactRings.filter((r) => r.active).length, 'Breachfang pushback interrupt preserves exact 2 base rings').toBe(2);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'spark').length, 'Breachfang pushback preserves exact 10 sparks').toBe(10);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length, 'Breachfang pushback preserves exact 6 drag shards').toBe(6);
+    });
+  });
 });

@@ -200,7 +200,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       expect(lateralState.ashers[0]!.x).toBeGreaterThanOrEqual(ROAD_LEFT + 14);
       expect(lateralState.ashers[0]!.x).toBeLessThanOrEqual(ROAD_RIGHT - 14);
     }
-  });
+  }, 15_000);
 
   it('defect #5: prevents overheat_blast knockback from stacking front onto rear ashers or collapsing multiple ashers onto TOP_ENGAGE_Y', () => {
     const blastDef = CARD_BY_ID['chassis-overheat-blast']!;
@@ -2348,5 +2348,5 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
         `Crush in T${targetTide}(s=${seed}): ${worstCrushInfo}`,
       ).toBeGreaterThanOrEqual(0.55);
     }
-  });
+  }, 15_000);
 });

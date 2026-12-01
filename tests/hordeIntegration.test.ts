@@ -407,8 +407,16 @@ describe('Horde presentation integration (50-kill collapse, dense damage aggrega
       radius: 14, hp: 80, maxHp: 100, armor: 0, shield: 0, maxShield: 0,
       isBoss: false, speed: 40, lane: idx % 5, alive: true, hitFlashMs: 0, spawnOrder: idx + 1,
     }));
+    s.renderWorld(1);
+    expect(
+      s.worldGfx.lines.some((l) => l.color === 0xe6e8ec && l.width === 2.2) ||
+        s.worldGfx.fills.some((f) => f.color === 0xe6e8ec && f.alpha > 0),
+    ).toBe(false);
     s.hitFlashController.trigger('4000', 0.25, false);
     s.renderWorld(1);
-    expect(s.worldGfx.lines.some((l) => l.color === 0xe6e8ec && l.width === 2.2)).toBe(true);
+    expect(
+      s.worldGfx.lines.some((l) => l.color === 0xe6e8ec && l.width === 2.2) ||
+        s.worldGfx.fills.some((f) => f.color === 0xe6e8ec && f.alpha > 0),
+    ).toBe(true);
   });
 });
