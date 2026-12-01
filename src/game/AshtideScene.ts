@@ -271,6 +271,7 @@ const OVERHEAT_STEAM_INTERVAL_MS = 70;
 const OVERHEAT_STEAM_LIFE_MS = 760;
 const OVERHEAT_MISFIRE_CADENCE_MS = 340;
 const OVERHEAT_MISFIRE_TWITCH_MS = 110;
+const SHOT_INPUT_BUFFER_MS = 120;
 // WCAG 2.1 SC 2.3.1: clamp redline ignition ring & audio cue to <= 1.33 Hz even under boundary oscillation
 const REDLINE_ENTER_COOLDOWN_MS = 750;
 // WCAG 2.1 SC 2.3.1: clamp bright white/yellow muzzle flash cores to <= 2.94 Hz (< 3 Hz) under rapid fire
@@ -2252,7 +2253,21 @@ export class AshtideScene extends Phaser.Scene {
   private aimY = 300;
   private pointerDownLeft = false;
   private pointerDownRight = false;
-  private leftClickBuffered = false;
+  private leftClickBufferMs = 0;
+  private overheatMisfireTapMs = 0;
+
+  private get leftClickBuffered(): boolean {
+    return this.leftClickBufferMs > 0;
+  }
+
+  private set leftClickBuffered(value: boolean) {
+    if (value) {
+      this.leftClickBufferMs = SHOT_INPUT_BUFFER_MS;
+    } else {
+      this.leftClickBufferMs = 0;
+      this.overheatMisfireTapMs = 0;
+    }
+  }
   private suppressLeftFireUntilRelease = false;
   private pillPointerCaptured = false;
   private touchTracker: TouchInputTracker = new TouchInputTracker();
@@ -3558,6 +3573,17 @@ export class AshtideScene extends Phaser.Scene {
           const isStressMode = this.stressTargetCount > 0;
           const throttleDelta = this.pendingThrottleDelta;
           this.pendingThrottleDelta = 0;
+          if (
+            this.sim.phase !== 'combat' ||
+            this.pointerDownRight ||
+            this.touchTracker.isCoolPadHeld()
+          ) {
+            this.leftClickBuffered = false;
+          } else if (this.sim.turret.overheated) {
+            this.leftClickBufferMs = 0;
+          } else if (this.leftClickBufferMs > 0) {
+            this.leftClickBufferMs = Math.max(0, this.leftClickBufferMs - FIXED_DT_MS);
+          }
           const simInput = this.simInputScratch;
           if (isStressMode) {
             const stressInput = stressAimForTick(this.sim.tick);
@@ -3574,6 +3600,7 @@ export class AshtideScene extends Phaser.Scene {
           simInput.throttleDelta = throttleDelta;
           const heatBeforeTick = this.sim.turret.heat;
           const overheatedBeforeTick = this.sim.turret.overheated;
+          const shotsBeforeTick = this.sim.turret.shotsFired;
           const inRedlineBeforeTick = this.sim.turret.inRedlineZone && !overheatedBeforeTick;
           const phaseBeforeTick = this.sim.phase;
           const killRefundBudgetBefore = this.sim.cardMods.killHeatRefundBudget;
@@ -3667,7 +3694,15 @@ export class AshtideScene extends Phaser.Scene {
             killVentRefunded,
           );
           // Lazy asherById index: avoid rebuilding 200-entry Map on 0-hit ticks; findAsherById rebuilds on demand
-          this.leftClickBuffered = false;
+          // Consume shot-input buffer immediately once a shot actually fires (or on overheat/phase leave)
+          if (this.sim.phase !== 'combat') {
+            this.leftClickBuffered = false;
+          } else if (
+            this.sim.turret.shotsFired > shotsBeforeTick ||
+            this.sim.turret.overheated
+          ) {
+            this.leftClickBufferMs = 0;
+          }
           const triggeredHitstop = this.consumeSimEvents(events);
           this.detectAshlingShieldShatters();
           this.checkAshlingDebutEmergence();
@@ -3877,6 +3912,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideOnboardingCueLabels();
     this.accumulatorMs = 0;
     this.pendingThrottleDelta = 0;
+    this.leftClickBuffered = false;
     this.hordeSpecialFx.reset();
     this.hitFlashController.reset();
     this.damageAggregator.clear();
@@ -5028,6 +5064,14 @@ export class AshtideScene extends Phaser.Scene {
         handleConfirmKeyDown(false, event);
       };
       const onSpaceKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
+        if (
+          event?.repeat !== true &&
+          !this.armoryOpen &&
+          this.sim?.phase === 'combat' &&
+          !this.pointerDownLeft
+        ) {
+          this.leftClickBuffered = false;
+        }
         handleConfirmKeyDown(true, event);
       };
       armoryToggleKey.on('down', onArmoryToggleDown);
@@ -5228,6 +5272,9 @@ export class AshtideScene extends Phaser.Scene {
 
       if (!wasTouch) {
         this.pointerDownRight = pointer.rightButtonDown();
+        if (this.pointerDownRight) {
+          this.leftClickBuffered = false;
+        }
         const leftDown = pointer.leftButtonDown();
         if (!leftDown && !this.touchTracker.isAimPointerActive()) {
           this.suppressLeftFireUntilRelease = false;
@@ -5288,6 +5335,9 @@ export class AshtideScene extends Phaser.Scene {
             role: 'ui',
             nowMs,
           });
+        }
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.leftClickBuffered = false;
         }
         return;
       }
@@ -5541,6 +5591,7 @@ export class AshtideScene extends Phaser.Scene {
       // Right-bunker hold-to-cool ("按住散热") pad in touch mode (multi-touch safe alongside Finger #1 aim)
       if (isLeftClick && useTouchHit && hitTestTouchCoolPad(lx, ly, true)) {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'cool', nowMs });
+        this.leftClickBuffered = false;
         return;
       }
 
@@ -5548,6 +5599,7 @@ export class AshtideScene extends Phaser.Scene {
         this.aimX = lx;
         this.aimY = ly;
         this.pointerDownRight = true;
+        this.leftClickBuffered = false;
       } else if (isLeftClick) {
         this.clearPendingTouchArmoryPillTap();
         const prevAimId = this.touchTracker.getAimPointerId();
@@ -5560,19 +5612,28 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.suppressLeftFireUntilRelease = false;
         this.pointerDownLeft = true;
-        this.leftClickBuffered = true;
-        if (
-          this.sim?.phase === 'combat' &&
-          this.sim.turret.overheated &&
-          !this.touchTracker.isCoolPadHeld() &&
-          !this.hitstopController.isFrozen &&
-          !this.frameHitstopFrozen &&
-          this.overheatMisfireCooldownMs <= 0
-        ) {
-          this.soundEngine.playOverheatMisfireClick();
-          this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;
-          this.overheatMisfireTwitchMs = OVERHEAT_MISFIRE_TWITCH_MS;
-          this.emitOverheatMisfirePuff();
+        const manualCoolPause = this.pointerDownRight || this.touchTracker.isCoolPadHeld();
+        const inActiveCombat = this.sim?.phase === 'combat';
+        if (!inActiveCombat || manualCoolPause) {
+          this.leftClickBuffered = false;
+        } else if (this.sim.turret.overheated) {
+          this.leftClickBufferMs = 0;
+          if (
+            !this.hitstopController.isFrozen &&
+            !this.frameHitstopFrozen &&
+            this.overheatMisfireCooldownMs <= 0
+          ) {
+            this.soundEngine.playOverheatMisfireClick();
+            this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;
+            this.overheatMisfireTwitchMs = OVERHEAT_MISFIRE_TWITCH_MS;
+            this.emitOverheatMisfirePuff();
+            this.overheatMisfireTapMs = 0;
+          } else {
+            this.overheatMisfireTapMs = SHOT_INPUT_BUFFER_MS;
+          }
+        } else {
+          this.overheatMisfireTapMs = 0;
+          this.leftClickBufferMs = SHOT_INPUT_BUFFER_MS;
         }
       }
     };
@@ -5740,12 +5801,18 @@ export class AshtideScene extends Phaser.Scene {
           this.suppressLeftFireUntilRelease = false;
         } else if (!wasTouch) {
           this.pointerDownRight = pointer.rightButtonDown();
+          if (this.pointerDownRight || !allowModalConfirm) {
+            this.leftClickBuffered = false;
+          }
           const leftDown = pointer.leftButtonDown();
           if (!leftDown) {
             this.suppressLeftFireUntilRelease = false;
           }
           this.pointerDownLeft = leftDown && !this.suppressLeftFireUntilRelease;
         } else {
+          if (!allowModalConfirm) {
+            this.leftClickBuffered = false;
+          }
           this.suppressLeftFireUntilRelease = false;
           this.pointerDownLeft = false;
         }
@@ -5935,6 +6002,8 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.hasActiveTouchPointer() ||
           this.pointerDownLeft ||
           this.pointerDownRight ||
+          this.leftClickBuffered ||
+          this.overheatMisfireTapMs > 0 ||
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
           this.touchArmoryPillDownPointerId !== null ||
@@ -5958,6 +6027,8 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.hasActiveTouchPointer() ||
         this.pointerDownLeft ||
         this.pointerDownRight ||
+        this.leftClickBuffered ||
+        this.overheatMisfireTapMs > 0 ||
         this.touchUpgradeDownPointerId !== null ||
         this.touchArmoryDownPointerId !== null ||
         this.touchArmoryPillDownPointerId !== null ||
@@ -6050,6 +6121,8 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.hasActiveTouchPointer() ||
           this.pointerDownLeft ||
           this.pointerDownRight ||
+          this.leftClickBuffered ||
+          this.overheatMisfireTapMs > 0 ||
           this.touchUpgradeDownPointerId !== null ||
           this.touchArmoryDownPointerId !== null ||
           this.touchArmoryPillDownPointerId !== null ||
@@ -6505,6 +6578,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private onClimaxOutroEnteredSettlement(): void {
+    this.leftClickBuffered = false;
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras?.main?.setScroll(0, 0);
@@ -7616,12 +7690,15 @@ export class AshtideScene extends Phaser.Scene {
     let hasRedlineFireThisTick = false;
     let hasOverheatBlastThisTick = false;
     let hasTurretHitThisTick = false;
+    let hasRunEndInBatch = false;
     this.sameTickFireRayCount = 0;
     const turretForFire = this.sim.turret;
     for (let i = 0; i < events.length; i += 1) {
       const ev0 = events[i];
       if (ev0?.type === 'kill') {
         sameTickKillCount += 1;
+      } else if (ev0?.type === 'run_end') {
+        hasRunEndInBatch = true;
       } else if (ev0?.type === 'overheat_blast') {
         hasOverheatBlastThisTick = true;
       } else if (ev0?.type === 'turret_hit') {
@@ -8064,7 +8141,19 @@ export class AshtideScene extends Phaser.Scene {
             this.overheatSteamTimerMs = 0;
             this.overheatMisfireCooldownMs = 240;
             this.overheatMisfireTwitchMs = 0;
+            this.leftClickBuffered = false;
             this.emitOverheatSteamBurst();
+          } else {
+            this.overheatMisfireCooldownMs = 0;
+            this.overheatMisfireTwitchMs = 0;
+            this.leftClickBuffered = false;
+            if (this.sim.phase === 'combat' && !hasUpgradePicked && !hasRunEndInBatch) {
+              const turret = this.sim.turret;
+              const aimAngle = Number.isFinite(turret.aimAngle) ? turret.aimAngle : -Math.PI / 2;
+              const muzzleX = turret.x + Math.cos(aimAngle) * TURRET_MUZZLE_LENGTH;
+              const muzzleY = turret.y + Math.sin(aimAngle) * TURRET_MUZZLE_LENGTH;
+              this.spawnImpactRing(muzzleX, muzzleY, 6, 30, 0x7dd3fc, 190, 0.72);
+            }
           }
           break;
         }
@@ -9602,11 +9691,16 @@ export class AshtideScene extends Phaser.Scene {
     // Overheat lockout "哑火" (misfire) feedback when player attempts to fire while jammed (pauses during hitstop freeze)
     if (this.sim.turret.overheated && this.sim.phase === 'combat') {
       if (effDtMs > 0) {
-        const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
+        const manualCoolHold = this.touchTracker.isCoolPadHeld() || this.pointerDownRight;
+        if (manualCoolHold) {
+          this.leftClickBuffered = false;
+        } else if (this.overheatMisfireTapMs > 0) {
+          this.overheatMisfireTapMs = Math.max(0, this.overheatMisfireTapMs - effDtMs);
+        }
+        const leftHeld =
+          this.pointerDownLeft || this.leftClickBuffered || this.overheatMisfireTapMs > 0;
         const manualPause =
-          this.touchTracker.isCoolPadHeld() ||
-          this.pointerDownRight ||
-          ((this.spaceKey?.isDown ?? false) && !leftHeld);
+          manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
         // Only emit misfire dry-clicks & recoil twitch on deliberate trigger pulls (LMB), never hands-free auto-fire
         const attemptingFire = !manualPause && leftHeld;
         if (attemptingFire && this.overheatMisfireCooldownMs <= 0) {
@@ -9614,11 +9708,14 @@ export class AshtideScene extends Phaser.Scene {
           this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;
           this.overheatMisfireTwitchMs = OVERHEAT_MISFIRE_TWITCH_MS;
           this.emitOverheatMisfirePuff();
+          this.overheatMisfireTapMs = 0;
+          this.leftClickBufferMs = 0;
         }
       }
     } else {
       this.overheatMisfireCooldownMs = 0;
       this.overheatMisfireTwitchMs = 0;
+      this.overheatMisfireTapMs = 0;
     }
 
     // Synchronized "停 → 亮 → 数字" handoff: pending reveal counts down during hitstop freeze,
