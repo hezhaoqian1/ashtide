@@ -806,6 +806,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
   asher.vy = 0;
 
   // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter)
+  let actualBackfireShieldDamage = 0;
   if (
     interruptedKind === 'ranged_barrage' &&
     Number.isFinite(asher.shield) &&
@@ -818,7 +819,9 @@ export function maybeTriggerTidebringerChargeInterrupt(
         BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
     );
     if (backfireShield > 0) {
-      asher.shield = Math.max(0, asher.shield - backfireShield);
+      const shieldBeforeBackfire = asher.shield;
+      asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+      actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
     }
   }
 
@@ -860,6 +863,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     asher.kbResist = clamp(sanitizeFinite(phase.knockbackResist, 0, 0, 1), 0, 1);
   }
 
+  const roundedBackfireShield = Math.round(actualBackfireShieldDamage);
   events.push({
     type: 'boss_ability',
     tick: state.tick,
@@ -870,6 +874,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     x: asher.x,
     y: asher.y,
     value: Math.round(accumulatedDmg),
+    ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
   });
   return true;
 }
