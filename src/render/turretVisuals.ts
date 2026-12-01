@@ -183,7 +183,7 @@ const THERMAL_WARM_STEADY = 0xe89b3c;
 const THERMAL_WARM_FLASH = 0xfccf4d;
 const THERMAL_REDLINE_STEADY = 0xf2a33c;
 const THERMAL_REDLINE_FLASH = 0xfde047;
-const THERMAL_CRITICAL_STEADY = 0xf58458;
+const THERMAL_CRITICAL_STEADY = 0xfca474;
 const THERMAL_CRITICAL_FLASH = 0xffa67a;
 
 const LANCE_CYAN_STEADY = 0x5bb8e8;
@@ -195,7 +195,7 @@ const LANCE_GOLD_FLASH = 0xfde047;
 const LANCE_CORE_GOLD_STEADY = 0xfae29c;
 const LANCE_CORE_GOLD_FLASH = 0xfffbeb;
 
-const MORTAR_RETICLE_STEADY = 0xee8f42;
+const MORTAR_RETICLE_STEADY = 0xf5a646;
 const MORTAR_RETICLE_FLASH = 0xfde047;
 
 const BLADE_OUTBOUND_STEADY = 0x82b4cf;
@@ -205,7 +205,7 @@ const BLADE_HOT_FLASH = 0xfef08a;
 
 const BURN_CHAR_OUTER = 0x141316;
 const BURN_CHAR_INNER = 0x221714;
-const BURN_RIM_STEADY = 0xea8b38;
+const BURN_RIM_STEADY = 0xf2ab44;
 const BURN_RIM_FLASH = 0xfde047;
 const BURN_FLECK_STEADY = 0xf09d3e;
 const BURN_FLECK_FLASH = 0xfef08a;
@@ -949,7 +949,7 @@ function fillTurretThermalPalette(
 
   if (overheated || (!inRedline && h >= 0.9)) {
     out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
-    out.alpha = lerp(0.82, 0.96, effFlash);
+    out.alpha = lerp(0.84, 0.96, effFlash);
     out.accentColor = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
     out.accentAlpha = lerp(0.78, 0.94, effFlash);
     return out;
@@ -1393,7 +1393,7 @@ export function drawDeliveryProjectile(
         const outerColor = isRedline
           ? lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_REDLINE_FLASH, effFlash)
           : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
-        const outerAlpha = lerp(0.76, 0.94, effFlash);
+        const outerAlpha = lerp(0.84, 0.94, effFlash);
         const coreColor = lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
         const coreAlpha = lerp(0.9, 1.0, effFlash);
 
@@ -1631,8 +1631,8 @@ export function drawDeliveryProjectile(
         const pulse01 =
           effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * MORTAR_RETICLE_PULSE_HZ) : 0;
         const reticleColor = lerpColorHex(MORTAR_RETICLE_STEADY, MORTAR_RETICLE_FLASH, effFlash);
-        const reticleAlpha = clamp(0.78 + (0.08 + 0.1 * pulse01) * effFlash, 0.78, 0.96);
-        const innerReticleAlpha = clamp(0.74 + (0.08 + 0.1 * pulse01) * effFlash, 0.74, 0.94);
+        const reticleAlpha = clamp(0.86 + (0.04 + 0.06 * pulse01) * effFlash, 0.86, 0.96);
+        const innerReticleAlpha = clamp(0.82 + (0.06 + 0.06 * pulse01) * effFlash, 0.82, 0.94);
 
         // 1. Ground impact blastRadius reticle (precomputed polygon segments, ZERO arc/strokeCircle)
         // Optional reticleClipBounds keeps the ground reticle strictly inside the combat highway while

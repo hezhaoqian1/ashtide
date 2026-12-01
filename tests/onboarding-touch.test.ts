@@ -1012,7 +1012,7 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(maxDefenseAimRawY);
     expect(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
 
-    // Explicit TOUCH_COOL_PAD_HIT_RECT (118x49 logical, y=851..900) matches TOUCH_ARMORY_PILL_HIT_RECT vertical band
+    // Explicit TOUCH_COOL_PAD_HIT_RECT (118x54 logical, y=851..905) matches TOUCH_ARMORY_PILL_HIT_RECT vertical band
     const expandedLeft = TOUCH_COOL_PAD_HIT_RECT.x;
     const expandedRight = TOUCH_COOL_PAD_HIT_RECT.x + TOUCH_COOL_PAD_HIT_RECT.w;
     const expandedTop = TOUCH_COOL_PAD_HIT_RECT.y;
@@ -1021,7 +1021,7 @@ describe('TouchControls & TouchInputTracker', () => {
     const expandedH = TOUCH_COOL_PAD_HIT_RECT.h;
 
     expect(expandedW).toBe(118);
-    expect(expandedH).toBe(49);
+    expect(expandedH).toBe(54);
     expect(expandedLeft).toBe(TOUCH_COOL_PAD_RECT.x - TOUCH_COOL_PAD_SLOP_X);
     expect(expandedRight).toBe(TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w + TOUCH_COOL_PAD_SLOP_X);
     expect(expandedTop).toBe(TOUCH_COOL_PAD_RECT.y - TOUCH_COOL_PAD_SLOP_Y);
@@ -1030,12 +1030,12 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(expandedLeft).toBeGreaterThan(TURRET_TAG_RIGHT_X);
     expect(expandedRight).toBeLessThanOrEqual(WORLD_WIDTH);
     expect(expandedTop).toBeGreaterThan(DEFENSE_LINE_Y);
-    expect(expandedBottom).toBe(900);
+    expect(expandedBottom).toBe(905);
     expect(expandedBottom).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
     // Also clears bottom-bar touch slop top edges (throttle 907, a11y pills 909)
     expect(expandedBottom).toBeLessThan(DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.y - TOUCH_SLOP_PX);
 
-    // Verify real CSS tap-target size on 390x844 portrait phone (~85.2 x 35.4 CSS px)
+    // Verify real CSS tap-target size on 390x844 portrait phone (~85.2 x 39.0 CSS px)
     const mobileViewport = computeViewportScale({
       viewportWidth: 390,
       viewportHeight: 844,
@@ -1766,7 +1766,7 @@ describe('TouchControls & TouchInputTracker', () => {
   it('Audit D8b: TOUCH_ARMORY_PILL_HIT_RECT & hitTestTouchArmoryPill expand armory tap target (>= 30 CSS px) with strict neighbor clearance', () => {
     const RAW_ARMORY_PILL = { x: 14, y: 852, w: 94, h: 28 };
 
-    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 49 });
+    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 54 });
     expect(Object.isFrozen(TOUCH_ARMORY_PILL_HIT_RECT)).toBe(true);
 
     // Strictly encloses raw ARMORY_PILL
@@ -1779,10 +1779,10 @@ describe('TouchControls & TouchInputTracker', () => {
       RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h,
     );
 
-    // Strict clearance from viewport edge, DEFENSE_LINE_Y, BOTTOM_BAR_TOP_Y (<= 900), TURRET_X, and TOUCH_COOL_PAD_RECT
+    // Strict clearance from viewport edge, DEFENSE_LINE_Y, BOTTOM_BAR_TOP_Y (<= 905), TURRET_X, and TOUCH_COOL_PAD_RECT
     expect(TOUCH_ARMORY_PILL_HIT_RECT.x).toBeGreaterThanOrEqual(0);
     expect(TOUCH_ARMORY_PILL_HIT_RECT.y).toBeGreaterThan(DEFENSE_LINE_Y);
-    expect(TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h).toBeLessThanOrEqual(900);
+    expect(TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h).toBeLessThanOrEqual(905);
     expect(TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h).toBeLessThan(
       TOUCH_BOTTOM_BAR_TOP_Y,
     );
@@ -1805,11 +1805,12 @@ describe('TouchControls & TouchInputTracker', () => {
     // Hit-test boundaries & NaN resilience
     expect(hitTestTouchArmoryPill(61, 866)).toBe(true); // raw pill center
     expect(hitTestTouchArmoryPill(8, 851)).toBe(true); // expanded top-left
-    expect(hitTestTouchArmoryPill(112, 900)).toBe(true); // expanded bottom-right
+    expect(hitTestTouchArmoryPill(112, 905)).toBe(true); // expanded bottom-right
     expect(hitTestTouchArmoryPill(7.9, 866)).toBe(false);
     expect(hitTestTouchArmoryPill(112.1, 866)).toBe(false);
     expect(hitTestTouchArmoryPill(61, 850.9)).toBe(false);
-    expect(hitTestTouchArmoryPill(61, 900.1)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, 905.1)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, 906)).toBe(false);
     expect(hitTestTouchArmoryPill(Number.NaN, 866)).toBe(false);
     expect(hitTestTouchArmoryPill(61, Number.POSITIVE_INFINITY)).toBe(false);
     expect(hitTestTouchArmoryPill(61, Number.NEGATIVE_INFINITY)).toBe(false);
@@ -1839,9 +1840,9 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(hitTestTouchArmoryPill(61, 895)).toBe(true);
     expect(hitTestTouchArmoryPill(10, 892)).toBe(true);
 
-    // Bottom edge <= 900 clears TOUCH_BOTTOM_BAR_TOP_Y (906) cleanly
+    // Bottom edge <= 905 clears TOUCH_BOTTOM_BAR_TOP_Y (906) cleanly
     const hitBottomY = TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h;
-    expect(hitBottomY).toBeLessThanOrEqual(900);
+    expect(hitBottomY).toBeLessThanOrEqual(905);
     expect(hitBottomY).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
     expect(isInBottomBarBand(hitBottomY)).toBe(false);
   });
@@ -2937,13 +2938,13 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(canvasCss).not.toMatch(/\bmax-(?:width|height|inline-size|block-size)\b/i);
   });
 
-  it('Wave-7 BUG-1: right-flank Cool Pad shifts to y=854..896 with explicit touch hit rect (414..532, 851..900) protecting rawY <= 850 defense-line aim', () => {
+  it('Wave-7 BUG-1: right-flank Cool Pad shifts to y=854..896 with explicit touch hit rect (414..532, 851..905) protecting rawY <= 850 defense-line aim', () => {
     const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 808 - (-42) = 850
     expect(maxDefenseAimRawY).toBe(850);
 
     // Shifted visual rect: { x: 420, y: 854, w: 106, h: 42 } -> bottom 896 (10px clear of bottom bar 906)
     expect(TOUCH_COOL_PAD_RECT).toEqual({ x: 420, y: 854, w: 106, h: 42 });
-    expect(TOUCH_COOL_PAD_HIT_RECT).toEqual({ x: 414, y: 851, w: 118, h: 49 });
+    expect(TOUCH_COOL_PAD_HIT_RECT).toEqual({ x: 414, y: 851, w: 118, h: 54 });
     expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(maxDefenseAimRawY);
     expect(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h).toBe(896);
     expect(TOUCH_BOTTOM_BAR_TOP_Y - (TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h)).toBe(10);
@@ -2957,14 +2958,15 @@ describe('Mobile viewport & pure-module contracts', () => {
       }
     }
 
-    // Touch hit rect exact inclusive boundaries: x in [414..532], y in [851..900] (symmetric with Armory pill y=851..900)
+    // Touch hit rect exact inclusive boundaries: x in [414..532], y in [851..905] (symmetric with Armory pill y=851..905)
     expect(hitTestTouchCoolPad(414, 851, true)).toBe(true);
-    expect(hitTestTouchCoolPad(532, 900, true)).toBe(true);
+    expect(hitTestTouchCoolPad(532, 905, true)).toBe(true);
     expect(hitTestTouchCoolPad(473, 875, true)).toBe(true);
     expect(hitTestTouchCoolPad(413.9, 875, true)).toBe(false);
     expect(hitTestTouchCoolPad(532.1, 875, true)).toBe(false);
     expect(hitTestTouchCoolPad(473, 850.9, true)).toBe(false);
-    expect(hitTestTouchCoolPad(473, 900.1, true)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 905.1, true)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 906, true)).toBe(false);
 
     // Mouse mode strictly uses visual rect (420..526, 854..896)
     expect(hitTestTouchCoolPad(420, 854, false)).toBe(true);
@@ -3032,6 +3034,42 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(hitTestTouchBottomBarPills(433, 933, gap4Pills)).toBe(0);
     expect(hitTestTouchBottomBarPills(434, 933, gap4Pills)).toBe(-1);
     expect(hitTestTouchBottomBarPills(435, 933, gap4Pills)).toBe(1);
+  });
+
+  it('Wave-8 BUG-4: TOUCH_COOL_PAD_HIT_RECT & TOUCH_ARMORY_PILL_HIT_RECT cover y=851..905 (h=54) to close the y=901..905 seam while strictly clearing rawY <= 850 and BOTTOM_BAR_TOP_Y = 906', () => {
+    const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 850
+    expect(maxDefenseAimRawY).toBe(850);
+    expect(TOUCH_BOTTOM_BAR_TOP_Y).toBe(906);
+
+    expect(TOUCH_COOL_PAD_HIT_RECT).toEqual({ x: 414, y: 851, w: 118, h: 54 });
+    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 54 });
+
+    // Seam strip y=901..905 hits Cool Pad and Armory Pill cleanly
+    expect(hitTestTouchCoolPad(470, 903, true)).toBe(true);
+    expect(hitTestTouchArmoryPill(55, 903)).toBe(true);
+    for (let y = 901; y <= 905; y += 1) {
+      expect(hitTestTouchCoolPad(470, y, true)).toBe(true);
+      expect(hitTestTouchArmoryPill(55, y)).toBe(true);
+      expect(isInBottomBarBand(y)).toBe(false);
+    }
+
+    // Strict exclusion of defense-line aim ceiling (y=850) and bottom-bar top (y=906)
+    expect(hitTestTouchCoolPad(470, 850, true)).toBe(false);
+    expect(hitTestTouchCoolPad(470, 906, true)).toBe(false);
+    expect(hitTestTouchArmoryPill(55, 850)).toBe(false);
+    expect(hitTestTouchArmoryPill(55, 906)).toBe(false);
+    expect(isInBottomBarBand(906)).toBe(true);
+
+    // Verify expanded height = 54 logical px (~39.0 CSS px on 390x844 phone)
+    const mobileViewport = computeViewportScale({
+      viewportWidth: 390,
+      viewportHeight: 844,
+      devicePixelRatio: 3,
+      logicalWidth: WORLD_WIDTH,
+      logicalHeight: WORLD_HEIGHT,
+    });
+    const cssHeight = TOUCH_COOL_PAD_HIT_RECT.h * (mobileViewport.displayHeight / WORLD_HEIGHT);
+    expect(cssHeight).toBeGreaterThanOrEqual(38.5);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {

@@ -1242,7 +1242,8 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(eff.tideStartShield).toBe(14);
     expect(eff.hitsPerShieldRefill).toBe(2);
     expect(eff.shieldRefillAmount).toBe(4);
-    expect(eff.forgeCooldownSec).toBe(0.25);
+    expect(eff.forgeCooldownSec).toBe(0.45);
+    expect(eff.maxShieldForgedPerTide).toBe(36);
     expect(eff.empoweredDamageMultiplier).toBe(1.32);
     expect(eff.unempoweredDirectDamageMultiplier).toBe(0.92);
     expect(eff.empoweredWindowSec).toBe(0.4);
@@ -1437,7 +1438,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(eff.turretDamage).toBe(10);
     expect(eff.turretRangeRoadUnits).toBe(400);
     expect(eff.tideStartAmmoCharges).toBe(3);
-    expect(eff.mainTurretFireRateMultiplier).toBe(0.9);
+    expect(eff.mainTurretFireRateMultiplier).toBe(0.94);
     expect(eff.mainTurretHeatMultiplier).toBe(1.08);
     expect(eff.minBaseHeatFloorRatio).toBe(0.85);
     const baseFireRate = 2.0;
@@ -2058,7 +2059,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     let maxGlobalChargesSeen = 0;
     let maxBurnZonesSeen = 0;
 
-    for (let t = 0; t < 720; t += 1) {
+    for (let t = 0; t < 780; t += 1) {
       const holdFire = t % 120 < 80; // periodic 40-tick pauses to trigger mass ember detonations
       const tier = ((Math.floor(t / 70) % 3) + 1) as 1 | 2 | 3;
       const aimX = ROAD_LEFT + ((t * 17) % (ROAD_RIGHT - ROAD_LEFT));
@@ -3746,7 +3747,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(eff.tideStartShield).toBe(14);
     expect(eff.hitsPerShieldRefill).toBe(2);
     expect(eff.shieldRefillAmount).toBe(4);
-    expect(eff.forgeCooldownSec).toBe(0.25);
+    expect(eff.forgeCooldownSec).toBe(0.45);
+    expect(eff.maxShieldForgedPerTide).toBe(36);
     expect(eff.shieldCostPerTrigger).toBe(6);
     expect(eff.minDischargeIntervalSec).toBe(0.3);
     expect(eff.empoweredWindowSec).toBe(0.4);
@@ -3815,7 +3817,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(eff.tideStartAmmoCharges).toBe(3);
     expect(eff.heatPerCharge).toBe(10);
     expect(eff.minBaseHeatFloorRatio).toBe(0.85);
-    expect(eff.mainTurretFireRateMultiplier).toBe(0.9);
+    expect(eff.mainTurretFireRateMultiplier).toBe(0.94);
     expect(eff.mainTurretHeatMultiplier).toBe(1.08);
 
     const sim = createSimState(10801, {
@@ -4112,7 +4114,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'ridgebreaker']");
     expect(doc).toContain('hitsPerShieldRefill: 2');
     expect(doc).toContain('shieldRefillAmount: 4');
-    expect(doc).toContain('forgeCooldownSec: 0.25');
+    expect(doc).toContain('forgeCooldownSec: 0.45');
+    expect(doc).toContain('maxShieldForgedPerTide: 36');
     expect(doc).toContain('empoweredWindowSec: 0.4');
     expect(doc).toContain('empoweredMaxShots: 4');
     expect(doc).toContain('empoweredDamageMultiplier: 1.32');
@@ -4124,7 +4127,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('turretRangeRoadUnits: 400');
     expect(doc).toContain('tideStartAmmoCharges: 3');
     expect(doc).toContain('heatPerCharge: 10');
-    expect(doc).toContain('mainTurretFireRateMultiplier: 0.9');
+    expect(doc).toContain('mainTurretFireRateMultiplier: 0.94');
     expect(doc).toContain('mainTurretHeatMultiplier: 1.08');
     expect(doc).toContain('heatSpentThreshold: 125');
     expect(doc).toContain('pylonLifetimeSec: 10.0');
@@ -4641,11 +4644,11 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     });
     stackSim.tide = 2;
     expect(applyUpgradeCard(stackSim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(stackSim.cardMods.ventBarrierHp).toBe(16);
+    expect(stackSim.cardMods.ventBarrierHp).toBe(12);
     clearTide(stackSim);
     stepAndCollect(stackSim, 10, { aimX: TURRET_X, aimY: 400, holdFire: false });
     expect(stackSim.phase).toBe('upgrade');
-    expect(stackSim.cardMods.ventBarrierHp).toBe(16);
+    expect(stackSim.cardMods.ventBarrierHp).toBe(12);
 
     // Force #49 into slot 0 of upgrade choices and select it via stepSim input
     const card49 = EXPANSION_CARD_BY_ID['survival-aegis-discharge']!;
@@ -4664,7 +4667,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     stepSim(stackSim, { aimX: TURRET_X, aimY: 400, holdFire: false, selectedCardIndex: 0 });
     expect(stackSim.phase).toBe('combat');
     expect(stackSim.tide).toBe(3);
-    expect(stackSim.cardMods.ventBarrierHp).toBe(30);
+    expect(stackSim.cardMods.ventBarrierHp).toBe(26);
   });
 
   it('[P2-2] #21 x #22 heat multiplier clamps strictly at EXPANSION_HEAT_MULT_FLOOR (0.65)', () => {
@@ -5155,7 +5158,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     dualShieldSim.tide = 2;
     expect(applyUpgradeCard(dualShieldSim, 'survival-kinetic-bulwark-slam')).toBe(true);
     expect(applyUpgradeCard(dualShieldSim, 'survival-aegis-discharge')).toBe(true);
-    expect(dualShieldSim.cardMods.ventBarrierHp).toBe(30);
+    expect(dualShieldSim.cardMods.ventBarrierHp).toBe(26);
     onBeginTideExpansion(dualShieldSim, []);
     expect(dualShieldSim.cardMods.ventBarrierHp).toBe(24);
   });

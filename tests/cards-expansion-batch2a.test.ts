@@ -1101,7 +1101,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const baseBlastR = getEffectiveTurretBlastRadius(mortarSim);
     mortarSim.tide = 3;
     applyUpgradeCard(mortarSim, 'ballistics-scorch-fuel-air');
-    expect(getEffectiveTurretBlastRadius(mortarSim)).toBeCloseTo(baseBlastR * 0.94, 2);
+    expect(getEffectiveTurretBlastRadius(mortarSim)).toBeCloseTo(baseBlastR * 0.95, 2);
 
     mortarSim.burnZones.push({
       id: 8201,
@@ -1368,7 +1368,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
     expect(sim.cardMods.ventBarrierMax).toBe(48);
-    expect(sim.cardMods.ventBarrierHp).toBe(16);
+    expect(sim.cardMods.ventBarrierHp).toBe(12);
     expect(sim.turret.spec.knockback).toBeCloseTo(10, 4); // 20 * 0.50
     expect(sim.expansionMods!.bulwarkDirectDamageMult).toBeCloseTo(0.92, 4);
     expect(sim.expansionMods!.bulwarkMinShatterAbsorb).toBe(10);
@@ -1397,7 +1397,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(sim.cardMods.ventBarrierHp).toBe(22);
     sim.cardMods.ventBarrierHp = 10;
     onBeginTideExpansion(sim, []);
-    expect(sim.cardMods.ventBarrierHp).toBe(16);
+    expect(sim.cardMods.ventBarrierHp).toBe(12);
 
     // Commutativity with #16 and #49 across pickup orders
     const orderA = createSimState(5002, { enableUpgrades: false, tideProvider: makeEmptyTideProvider(), includeExpansionCards: true });
@@ -1554,8 +1554,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const shatterEvs = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const shatterSlam = shatterEvs.find((e): e is BulwarkSlamEvent => e.type === 'bulwark_slam')!;
     expect(shatterSlam).toBeDefined();
-    expect(shatterSlam.damage).toBeCloseTo(65 * (10 / 15) + 10 * 1.2, 2);
-    expect(700 - scaledVictim.y).toBeCloseTo(101.25 * (10 / 15), 2);
+    expect(shatterSlam.damage).toBeCloseTo(65 * (10 / 14) + 10 * 1.2, 2);
+    expect(700 - scaledVictim.y).toBeCloseTo(101.25 * (10 / 14), 2);
 
     // 4. [Prior P1-4] #11 Snare KB compliance: with ballistics-gravity-tether (snareKnockbackMult=0), #50 slam deals damage but 0 knockback!
     const snareBulwark = createSimState(5012, {
@@ -1829,8 +1829,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
   it('[bbbbfd95 · Fix 1] #37 scorch-fuel-air: mortar triggering fuel-air suppresses spawning replacement burn zone, tunes ratio=1.45/flat=28/cap=110 with Math.min(minCap, Math.max(45, specDmg*2)), and updates copy + docs', () => {
     const eff = getExpansionEffect('ballistics-scorch-fuel-air', 'scorch_fuel_air_blast');
-    expect(eff.remainingBurnDamageRatio).toBe(1.45);
-    expect(eff.flatBonusDamage).toBe(28);
+    expect(eff.remainingBurnDamageRatio).toBe(1.65);
+    expect(eff.flatBonusDamage).toBe(34);
     expect(eff.minDamageCap).toBe(110);
 
     // Copy + docs check
@@ -2104,8 +2104,8 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const eff50 = getExpansionEffect('survival-kinetic-bulwark-slam', 'kinetic_bulwark_slam');
     const meta50 = getCardVisualMeta('survival-kinetic-bulwark-slam')!;
     expect(card50.draftPolicy.minTide).toBe(3);
-    expect(eff50.tideStartShield).toBe(16);
-    expect(eff50.absorbTriggerThreshold).toBe(15);
+    expect(eff50.tideStartShield).toBe(12);
+    expect(eff50.absorbTriggerThreshold).toBe(14);
     expect(meta50.detailSummary).toContain(`基础 ${eff50.baseDamage} + ${eff50.damagePerAbsorbed}×吸伤`);
     expect(/\d/.test(meta50.cardSummary)).toBe(false);
 
@@ -2120,9 +2120,9 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(false);
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(sim.cardMods.ventBarrierHp).toBe(16);
+    expect(sim.cardMods.ventBarrierHp).toBe(12);
 
-    // Solo #50 triggers cleanly on 15 absorbed while 1 barrier still remains!
+    // Solo #50 triggers cleanly on 12-HP shatter (>= 10 minShatterAbsorb)!
     const target = makeTestAsher({ id: 95171, x: TURRET_X, y: 700, hp: 500, maxHp: 500 });
     const breacher = makeTestAsher({
       id: 95172,
@@ -2135,7 +2135,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     sim.ashers.push(target, breacher);
     const evs = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     expect(evs.some((e) => e.type === 'bulwark_slam')).toBe(true);
-    expect(sim.cardMods.ventBarrierHp).toBeCloseTo(1, 2);
+    expect(sim.cardMods.ventBarrierHp).toBeCloseTo(0, 2);
 
     // Cross-tide retention cap is 24
     sim.cardMods.ventBarrierHp = 40;

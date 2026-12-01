@@ -258,6 +258,13 @@ let statVisitedScratch = new Uint8Array(512);
 let statClusterScratch = new Int32Array(512);
 let statSortedByXScratch = new Int32Array(512);
 let statPushDirScratch = new Int8Array(512);
+let statChainScratch = new Int32Array(512);
+let statPartDirScratch = new Int8Array(512);
+let bossPartDirScratch = new Int8Array(512);
+let bossPartStepScratch = new Float64Array(512);
+const bossHopSepScratch = new Float64Array(8);
+const bossHopCapScratch = new Float64Array(8);
+const bossHopRelayableScratch = new Float64Array(8);
 let uniqueRadiiScratch = new Float64Array(64);
 let groupClusterStartScratch = new Int32Array(64);
 let groupClusterEndScratch = new Int32Array(64);
@@ -833,6 +840,10 @@ function ensureGridCapacity(size: number): void {
   statClusterScratch = new Int32Array(cap);
   statSortedByXScratch = new Int32Array(cap);
   statPushDirScratch = new Int8Array(cap);
+  statChainScratch = new Int32Array(cap);
+  statPartDirScratch = new Int8Array(cap);
+  bossPartDirScratch = new Int8Array(cap);
+  bossPartStepScratch = new Float64Array(cap);
 }
 
 function gridCellX(x: number): number {
@@ -975,7 +986,7 @@ export function getEffectiveTurretBlastRadius(
     em.hasScorchFuelAir === true &&
     state.turret.spec.delivery === 'delayed_mortar'
   ) {
-    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.94, 0.94, 0.1, 10);
+    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.95, 0.95, 0.1, 10);
   }
   return baseBlastRadius * blastRadiusMult;
 }
@@ -1824,6 +1835,73 @@ function computeEffectiveHardness(target: Asher): number {
   return computeAshlingEffectiveHardness(target, computeHardness);
 }
 
+function triggerArmorBreakSalvage(
+  state: SimState,
+  sourceAsher: Asher,
+  events: SimEvent[],
+  depth = 0,
+): void {
+  const cm = state.cardMods;
+  const healOnBreak = sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000);
+  if (healOnBreak > 0 && state.hp > 0) {
+    const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+    state.hp = normalizeHp(state.hp + healOnBreak, safeMaxHp);
+  }
+  const pulseRadiusRoad = sanitizeFinite(cm.salvagePulseRadius, 0, 0, 10_000);
+  const stripRatio = clamp(
+    sanitizeFinite(cm.salvageNearbyShieldStripRatio, 0, 0, 1),
+    0,
+    1,
+  );
+  if (pulseRadiusRoad > 0 && stripRatio > 0) {
+    const pulseWorldR = pulseRadiusRoad * ROAD_TO_WORLD_SCALE;
+    const ashers = state.ashers;
+    for (let m = 0; m < ashers.length; m += 1) {
+      const other = ashers[m]!;
+      const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
+      if (
+        other.id === sourceAsher.id ||
+        other.hp <= 0 ||
+        other.shield <= 0 ||
+        isAsherProtectedFromDamage(other, state.tick) ||
+        other.y + otherRadius <= TOP_ENGAGE_Y
+      ) {
+        continue;
+      }
+      const dx = other.x - sourceAsher.x;
+      const dy = other.y - sourceAsher.y;
+      const hitReach = pulseWorldR + otherRadius;
+      if (dx * dx + dy * dy <= hitReach * hitReach) {
+        const prevOtherShield = other.shield;
+        other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
+        if (other.tidebringerId === undefined) {
+          other.hardness = computeEffectiveHardness(other);
+        }
+        if (other.isBoss && prevOtherShield > other.shield) {
+          const otherShieldBeforeInterrupt = other.shield;
+          const otherInterrupted = maybeTriggerTidebringerChargeInterrupt(
+            state,
+            other,
+            prevOtherShield,
+            prevOtherShield - other.shield,
+            events,
+            resolveChargeInterruptPushbackClearance,
+          );
+          if (
+            otherInterrupted &&
+            depth < 1 &&
+            otherShieldBeforeInterrupt > 0 &&
+            other.shield <= 0 &&
+            !isShieldBreakSuppressedExpansion(state)
+          ) {
+            triggerArmorBreakSalvage(state, other, events, depth + 1);
+          }
+        }
+      }
+    }
+  }
+}
+
 function applyDamageToAsher(
   state: SimState,
   asher: Asher,
@@ -1990,55 +2068,7 @@ function applyDamageToAsher(
   }
 
   if (shieldBroken && !isShieldBreakSuppressedExpansion(state)) {
-    const cm = state.cardMods;
-    const healOnBreak = sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000);
-    if (healOnBreak > 0 && state.hp > 0) {
-      const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-      state.hp = normalizeHp(state.hp + healOnBreak, safeMaxHp);
-    }
-    const pulseRadiusRoad = sanitizeFinite(cm.salvagePulseRadius, 0, 0, 10_000);
-    const stripRatio = clamp(
-      sanitizeFinite(cm.salvageNearbyShieldStripRatio, 0, 0, 1),
-      0,
-      1,
-    );
-    if (pulseRadiusRoad > 0 && stripRatio > 0) {
-      const pulseWorldR = pulseRadiusRoad * ROAD_TO_WORLD_SCALE;
-      const ashers = state.ashers;
-      for (let m = 0; m < ashers.length; m += 1) {
-        const other = ashers[m]!;
-        const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
-        if (
-          other.id === asher.id ||
-          other.hp <= 0 ||
-          other.shield <= 0 ||
-          isAsherProtectedFromDamage(other, state.tick) ||
-          other.y + otherRadius <= TOP_ENGAGE_Y
-        ) {
-          continue;
-        }
-        const dx = other.x - asher.x;
-        const dy = other.y - asher.y;
-        const hitReach = pulseWorldR + otherRadius;
-        if (dx * dx + dy * dy <= hitReach * hitReach) {
-          const prevOtherShield = other.shield;
-          other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
-          if (other.tidebringerId === undefined) {
-            other.hardness = computeEffectiveHardness(other);
-          }
-          if (other.isBoss && prevOtherShield > other.shield) {
-            maybeTriggerTidebringerChargeInterrupt(
-              state,
-              other,
-              prevOtherShield,
-              prevOtherShield - other.shield,
-              events,
-              resolveChargeInterruptPushbackClearance,
-            );
-          }
-        }
-      }
-    }
+    triggerArmorBreakSalvage(state, asher, events, 0);
   }
 
   if (pendingTransition !== null) {
@@ -2054,7 +2084,8 @@ function applyDamageToAsher(
   }
 
   if (asher.hp > 0) {
-    maybeTriggerTidebringerChargeInterrupt(
+    const shieldBeforeInterrupt = asher.shield;
+    const interrupted = maybeTriggerTidebringerChargeInterrupt(
       state,
       asher,
       prevShield,
@@ -2062,6 +2093,15 @@ function applyDamageToAsher(
       events,
       resolveChargeInterruptPushbackClearance,
     );
+    if (
+      interrupted &&
+      !shieldBroken &&
+      shieldBeforeInterrupt > 0 &&
+      asher.shield <= 0 &&
+      !isShieldBreakSuppressedExpansion(state)
+    ) {
+      triggerArmorBreakSalvage(state, asher, events, 0);
+    }
   }
 
   if (asher.hp <= 0) {
@@ -5621,6 +5661,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.isAegisForgeShot === true,
           projHitOutcomeScratch.isCrit,
           isMortarRicochet,
+          false,
+          proj,
         );
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
@@ -5881,6 +5923,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projHitOutcomeScratch.isCrit,
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
+                proj,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6095,6 +6138,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               projHitOutcomeScratch.isCrit,
               isHoverRicochet,
               !isHoverRicochet && priorHitCount > 0,
+              proj,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -6279,6 +6323,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projHitOutcomeScratch.isCrit,
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
+                proj,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6578,6 +6623,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             projHitOutcomeScratch.isCrit,
             isLinearRicochet,
             !isLinearRicochet && priorHitCount > 0,
+            proj,
           );
         }
         if (asher.hp <= 0) {
@@ -6862,6 +6908,114 @@ function canStationaryLateralSeparate(asher: Asher): boolean {
   return !asher.isBoss && asher.speed > 0 && (asher.stopRange ?? 0) > 0;
 }
 
+function computeBossEffectiveStepY(m: Asher): number {
+  if ((m.phaseTransitionTicks ?? 0) > 0 || (m.chargeInterruptStaggerTicks ?? 0) > 0) {
+    return 0;
+  }
+  return Math.max(m.vy, m.speed) * computeEffectiveSnareMult(m) * FIXED_DT;
+}
+
+function shouldDepartingBossYield(
+  boss: Asher,
+  s: Asher,
+  moving: readonly Asher[],
+): boolean {
+  const sumR = boss.radius + s.radius;
+  if (s.y - boss.y > -sumR * 0.62 || moving.length <= 1) {
+    return false;
+  }
+  for (let om = 0; om < moving.length; om += 1) {
+    const m2 = moving[om]!;
+    if (!m2.isBoss || m2.id === boss.id || isBossEntering(m2)) {
+      continue;
+    }
+    const m2SumR = s.radius + m2.radius;
+    const m2StepY = computeBossEffectiveStepY(m2);
+    const m2Band = m2SumR * ASHER_SEPARATION_RATIO + Math.max(24, m2StepY * 45) + 40;
+    if (m2.y <= s.y + m2SumR * 0.62 && m2.y >= s.y - m2Band) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function clampStationarySepStep(
+  selfIdx: number,
+  partnerIdx: number,
+  s: Asher,
+  dir: number,
+  step: number,
+  stationary: readonly Asher[],
+  stationaryLen: number,
+  moving: readonly Asher[],
+  movingLen: number,
+): number {
+  if (step <= 1e-6 || dir === 0) {
+    return 0;
+  }
+  let clamped = step;
+  // Never shove a stationary unit into a living non-boss mover (< 0.68 * sumR) or moving Boss (< 0.62 * sumR)
+  for (let mi = 0; mi < movingLen; mi += 1) {
+    const m = moving[mi]!;
+    const sumR = s.radius + m.radius;
+    if (sumR <= 0) {
+      continue;
+    }
+    const reqDist = m.isBoss ? sumR * 0.62 : sumR * 0.68;
+    const dy = m.y - s.y;
+    const inBossCorridor =
+      m.isBoss &&
+      !isBossEntering(m) &&
+      dy < 0 &&
+      -dy <=
+        sumR * ASHER_SEPARATION_RATIO +
+          Math.max(24, computeBossEffectiveStepY(m) * 45) +
+          40;
+    if ((dy < reqDist && dy > -reqDist) || inBossCorridor) {
+      const dxDir = (m.x - s.x) * dir;
+      if (dxDir > 1e-6) {
+        const reqDx = inBossCorridor
+          ? reqDist
+          : Math.sqrt(Math.max(0, reqDist * reqDist - dy * dy));
+        const avail = dxDir - reqDx;
+        if (avail < clamped) {
+          clamped = avail > 0 ? avail : 0;
+          if (clamped <= 1e-6) {
+            return 0;
+          }
+        }
+      }
+    }
+  }
+  // Never shove a stationary unit through or crushingly into another stationary neighbor on the push side
+  for (let k = 0; k < stationaryLen; k += 1) {
+    if (k === selfIdx || k === partnerIdx) {
+      continue;
+    }
+    const w = stationary[k]!;
+    const sumR = s.radius + w.radius;
+    if (sumR <= 0) {
+      continue;
+    }
+    const reqDist = canStationaryLateralSeparate(w) ? sumR * 0.68 : sumR * 0.85;
+    const dy = w.y - s.y;
+    if (dy < reqDist && dy > -reqDist) {
+      const dxDir = (w.x - s.x) * dir;
+      if (dxDir > 1e-6) {
+        const reqDx = Math.sqrt(Math.max(0, reqDist * reqDist - dy * dy));
+        const avail = dxDir - reqDx;
+        if (avail < clamped) {
+          clamped = avail > 0 ? avail : 0;
+          if (clamped <= 1e-6) {
+            return 0;
+          }
+        }
+      }
+    }
+  }
+  return clamped;
+}
+
 function separateStationaryRangedAshers(
   stationary: readonly Asher[],
   stationaryPreXs: Float64Array,
@@ -6948,9 +7102,8 @@ function separateStationaryRangedAshers(
         if (absDx >= targetAbsDx - 1e-4) {
           continue;
         }
-        hadOverlap = true;
-        const weightA = canA && !canB ? 1 : !canA && canB ? 0 : b.radius / sumR;
-        const weightB = canA && !canB ? 0 : !canA && canB ? 1 : a.radius / sumR;
+        let weightA = canA && !canB ? 1 : !canA && canB ? 0 : b.radius / sumR;
+        let weightB = canA && !canB ? 0 : !canA && canB ? 1 : a.radius / sumR;
 
         let dirX: number;
         let neededDx: number;
@@ -6978,6 +7131,14 @@ function separateStationaryRangedAshers(
                       : -1;
             neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
           }
+          const minImmovDist = sumR * 0.85 - 1e-3;
+          if (
+            movingLen > 0 &&
+            (bossPartDirScratch[i] === -dirX || bossPartDirScratch[i] === 2) &&
+            dx * dx + dy * dy >= minImmovDist * minImmovDist
+          ) {
+            continue;
+          }
         } else if (weightA === 0 && weightB === 1) {
           const dxBA = -dx;
           const canPassLeft = a.x - targetAbsDx >= roadLeft + b.radius - 1e-3;
@@ -7004,6 +7165,14 @@ function separateStationaryRangedAshers(
                       : -1;
             neededDx = Math.max(0, targetAbsDx - Math.abs(dxBA));
           }
+          const minImmovDist = sumR * 0.85 - 1e-3;
+          if (
+            movingLen > 0 &&
+            (bossPartDirScratch[j] === -bDirX || bossPartDirScratch[j] === 2) &&
+            dx * dx + dy * dy >= minImmovDist * minImmovDist
+          ) {
+            continue;
+          }
           dirX = -bDirX;
         } else {
           if (Math.abs(dx) > 1e-3) {
@@ -7020,24 +7189,204 @@ function separateStationaryRangedAshers(
                     : -1;
           }
           neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+
+          // R29-D1 + Boss clearance: Never close a sub-passable vise onto a moving Boss or an
+          // already-present living mover vertically inside the spitter line when separating two
+          // overlapping partable spitters — shift weight onto the clear side ONLY when that side
+          // is clear of both road bounds and other stationary units. Boss protection takes priority
+          // over regular movers because moving Bosses never yield laterally.
+          const aFightsBossPart =
+            movingLen > 0 && (bossPartDirScratch[i] === -dirX || bossPartDirScratch[i] === 2);
+          const bFightsBossPart =
+            movingLen > 0 && (bossPartDirScratch[j] === dirX || bossPartDirScratch[j] === 2);
+          const minPartPackDist = sumR * 0.68 - 1e-3;
+          const meetsPartPack = dx * dx + dy * dy >= minPartPackDist * minPartPackDist;
+          if (aFightsBossPart && bFightsBossPart && meetsPartPack) {
+            continue;
+          }
+          if (aFightsBossPart && !bFightsBossPart && canB && meetsPartPack) {
+            weightA = 0;
+            weightB = 1;
+          } else if (bFightsBossPart && !aFightsBossPart && canA && meetsPartPack) {
+            weightA = 1;
+            weightB = 0;
+          } else if (movingLen > 0 && neededDx > 1e-6) {
+            let aClosesOnBoss = false;
+            let bClosesOnBoss = false;
+            let aClosesOnMover = false;
+            let bClosesOnMover = false;
+            for (let mi = 0; mi < movingLen; mi += 1) {
+              const m = moving[mi]!;
+              const aSumR = a.radius + m.radius;
+              const bSumR = b.radius + m.radius;
+              if (m.isBoss) {
+                const aMinDist = aSumR * ASHER_SEPARATION_RATIO;
+                if (!aClosesOnBoss && Math.abs(m.y - a.y) < aMinDist + 24) {
+                  const mdxA = (m.x - a.x) * dirX;
+                  if (mdxA > 0 && mdxA < aMinDist + 4) {
+                    aClosesOnBoss = true;
+                  }
+                }
+                const bMinDist = bSumR * ASHER_SEPARATION_RATIO;
+                if (!bClosesOnBoss && Math.abs(m.y - b.y) < bMinDist + 24) {
+                  const mdxB = (m.x - b.x) * -dirX;
+                  if (mdxB > 0 && mdxB < bMinDist + 4) {
+                    bClosesOnBoss = true;
+                  }
+                }
+                continue;
+              }
+              if (!aClosesOnMover && Math.abs(m.y - a.y) < aSumR * 0.65) {
+                const mdxA = (m.x - a.x) * dirX;
+                if (mdxA > 0 && mdxA < aSumR * 1.15) {
+                  aClosesOnMover = true;
+                }
+              }
+              if (!bClosesOnMover && Math.abs(m.y - b.y) < bSumR * 0.65) {
+                const mdxB = (m.x - b.x) * -dirX;
+                if (mdxB > 0 && mdxB < bSumR * 1.15) {
+                  bClosesOnMover = true;
+                }
+              }
+            }
+            const shiftToB =
+              (aClosesOnBoss && !bClosesOnBoss) ||
+              (!aClosesOnBoss && !bClosesOnBoss && aClosesOnMover && !bClosesOnMover);
+            const shiftToA =
+              (bClosesOnBoss && !aClosesOnBoss) ||
+              (!aClosesOnBoss && !bClosesOnBoss && bClosesOnMover && !aClosesOnMover);
+            if (shiftToB) {
+              const bDir = -dirX;
+              const bRoom =
+                bDir > 0 ? roadRight - b.radius - b.x : b.x - (roadLeft + b.radius);
+              let bClearOfStat = bRoom >= neededDx - 1e-3;
+              if (bClearOfStat) {
+                for (let k = 0; k < stationaryLen; k += 1) {
+                  if (k === i || k === j) continue;
+                  const w = stationary[k]!;
+                  const wSumR = b.radius + w.radius;
+                  const wdy = w.y - b.y;
+                  if (Math.abs(wdy) < wSumR) {
+                    const wdx = (w.x - b.x) * bDir;
+                    if (wdx > 0 && wdx - Math.sqrt(Math.max(0, wSumR * wSumR - wdy * wdy)) < neededDx - 1e-3) {
+                      bClearOfStat = false;
+                      break;
+                    }
+                  }
+                }
+              }
+              if (bClearOfStat) {
+                weightA = 0;
+                weightB = 1;
+              }
+            } else if (shiftToA) {
+              const aRoom =
+                dirX > 0 ? roadRight - a.radius - a.x : a.x - (roadLeft + a.radius);
+              let aClearOfStat = aRoom >= neededDx - 1e-3;
+              if (aClearOfStat) {
+                for (let k = 0; k < stationaryLen; k += 1) {
+                  if (k === i || k === j) continue;
+                  const w = stationary[k]!;
+                  const wSumR = a.radius + w.radius;
+                  const wdy = w.y - a.y;
+                  if (Math.abs(wdy) < wSumR) {
+                    const wdx = (w.x - a.x) * dirX;
+                    if (wdx > 0 && wdx - Math.sqrt(Math.max(0, wSumR * wSumR - wdy * wdy)) < neededDx - 1e-3) {
+                      aClearOfStat = false;
+                      break;
+                    }
+                  }
+                }
+              }
+              if (aClearOfStat) {
+                weightA = 1;
+                weightB = 0;
+              }
+            }
+          }
         }
 
+        hadOverlap = true;
         const pushX = Math.min(MAX_SEPARATION_X_STEP * 1.5, neededDx);
         if (pushX > 0) {
           const preXB = stationaryPreXs[j]!;
-          const nextAX = a.x + dirX * pushX * weightA;
-          const nextBX = b.x - dirX * pushX * weightB;
+          const rawStepA = weightA > 0 ? pushX * weightA : 0;
+          const rawStepB = weightB > 0 ? pushX * weightB : 0;
+          const safeStepA =
+            rawStepA > 0
+              ? clampStationarySepStep(
+                  i,
+                  j,
+                  a,
+                  dirX,
+                  rawStepA,
+                  stationary,
+                  stationaryLen,
+                  moving,
+                  movingLen,
+                )
+              : 0;
+          const safeStepB =
+            rawStepB > 0
+              ? clampStationarySepStep(
+                  j,
+                  i,
+                  b,
+                  -dirX,
+                  rawStepB,
+                  stationary,
+                  stationaryLen,
+                  moving,
+                  movingLen,
+                )
+              : 0;
+          const nextAX = a.x + dirX * rawStepA;
+          const nextBX = b.x - dirX * rawStepB;
           const clampedAX =
-            weightA > 0 ? clampMoverX(nextAX, a.radius, preXA, roadLeft, roadRight) : a.x;
+            weightA > 0
+              ? clampMoverX(a.x + dirX * safeStepA, a.radius, preXA, roadLeft, roadRight)
+              : a.x;
           const clampedBX =
-            weightB > 0 ? clampMoverX(nextBX, b.radius, preXB, roadLeft, roadRight) : b.x;
+            weightB > 0
+              ? clampMoverX(b.x - dirX * safeStepB, b.radius, preXB, roadLeft, roadRight)
+              : b.x;
           const blockedA = weightA > 0 ? nextAX - clampedAX : 0;
           const blockedB = weightB > 0 ? nextBX - clampedBX : 0;
-          if (weightA > 0) {
-            a.x = clampMoverX(clampedAX - blockedB, a.radius, preXA, roadLeft, roadRight);
+          a.x = clampedAX;
+          b.x = clampedBX;
+          if (weightA > 0 && Math.abs(blockedB) > 1e-6) {
+            const rebDirA = -blockedB > 0 ? 1 : -1;
+            const rebStepA = clampStationarySepStep(
+              i,
+              j,
+              a,
+              rebDirA,
+              Math.abs(blockedB),
+              stationary,
+              stationaryLen,
+              moving,
+              movingLen,
+            );
+            if (rebStepA > 1e-6) {
+              a.x = clampMoverX(a.x + rebDirA * rebStepA, a.radius, preXA, roadLeft, roadRight);
+            }
           }
-          if (weightB > 0) {
-            b.x = clampMoverX(clampedBX - blockedA, b.radius, preXB, roadLeft, roadRight);
+          if (weightB > 0 && Math.abs(blockedA) > 1e-6) {
+            const rebDirB = -blockedA > 0 ? 1 : -1;
+            const rebStepB = clampStationarySepStep(
+              j,
+              i,
+              b,
+              rebDirB,
+              Math.abs(blockedA),
+              stationary,
+              stationaryLen,
+              moving,
+              movingLen,
+            );
+            if (rebStepB > 1e-6) {
+              b.x = clampMoverX(b.x + rebDirB * rebStepB, b.radius, preXB, roadLeft, roadRight);
+            }
           }
         }
       }
@@ -7064,6 +7413,1105 @@ function computeMaxForwardY(
   return Math.max(origY, fwdCap);
 }
 
+function computeStationaryPackedBound(
+  selfIdx: number,
+  s: Asher,
+  dir: number,
+  stationary: readonly Asher[],
+  stationaryLen: number,
+  moving: readonly Asher[],
+  movingLen: number,
+  bossId: number,
+  bossX: number,
+  hasOtherActiveBoss: boolean,
+  roadLeft: number,
+  roadRight: number,
+): number {
+  let anchorEdgeX = dir < 0 ? roadLeft + s.radius : roadRight - s.radius;
+  let nearestImmovX = dir < 0 ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+  let hasImmov = false;
+  let hasAnyImmovStat = false;
+  let nearestBoss: Asher | null = null;
+  let innerMoverSepWidth = 0;
+
+  for (let k = 0; k < stationaryLen; k += 1) {
+    if (k === selfIdx) {
+      continue;
+    }
+    const w = stationary[k]!;
+    if (canStationaryLateralSeparate(w)) {
+      continue;
+    }
+    hasAnyImmovStat = true;
+    const sumR = s.radius + w.radius;
+    if (sumR <= 0 || Math.abs(w.y - s.y) >= sumR) {
+      continue;
+    }
+    const dxDir = (w.x - s.x) * dir;
+    if (dxDir > 1e-6) {
+      const wFloor = w.x - dir * (sumR * 0.85);
+      if (dir < 0 ? wFloor > anchorEdgeX : wFloor < anchorEdgeX) {
+        anchorEdgeX = wFloor;
+        nearestImmovX = w.x;
+        hasImmov = true;
+        nearestBoss = null;
+      }
+    }
+  }
+
+  // Coexisting other moving Bosses and rail-pinned non-boss movers are laterally immovable anchors
+  // on the target side.
+  for (let mi = 0; mi < movingLen; mi += 1) {
+    const m = moving[mi]!;
+    if (m.id === bossId) {
+      continue;
+    }
+    if (!m.isBoss) {
+      const sumR = s.radius + m.radius;
+      if (sumR <= 0) {
+        continue;
+      }
+      const clearDist = sumR * 0.62;
+      if (m.y >= s.y + clearDist || m.y < s.y - (sumR * 1.8 + 24)) {
+        continue;
+      }
+      if ((m.x - s.x) * dir <= 1e-6) {
+        if (
+          (s.x - bossX) * dir > 1e-6 &&
+          (m.x - bossX) * dir > -1e-6 &&
+          (s.x - m.x) * dir >= -1e-6 &&
+          Math.abs(m.y - s.y) >= clearDist
+        ) {
+          innerMoverSepWidth += 2 * m.radius * 0.72;
+        }
+        continue;
+      }
+      let mOuterEdgeX = dir > 0 ? roadRight - m.radius : roadLeft + m.radius;
+      let mOuterAnchorX = dir > 0 ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+      let hasMOuterAnchor = false;
+      let mOuterBoss: Asher | null = null;
+
+      if (hasAnyImmovStat) {
+        for (let k = 0; k < stationaryLen; k += 1) {
+          if (k === selfIdx) {
+            continue;
+          }
+          const w = stationary[k]!;
+          if (canStationaryLateralSeparate(w)) {
+            continue;
+          }
+          const wmSumR = m.radius + w.radius;
+          if (
+            wmSumR <= 0 ||
+            (Math.abs(w.y - m.y) >= wmSumR && Math.abs(w.y - s.y) >= s.radius + w.radius)
+          ) {
+            continue;
+          }
+          if ((w.x - m.x) * dir > 1e-6) {
+            const wFloor = w.x - dir * (wmSumR * 0.68);
+            if (dir < 0 ? wFloor > mOuterEdgeX : wFloor < mOuterEdgeX) {
+              mOuterEdgeX = wFloor;
+              mOuterAnchorX = w.x;
+              hasMOuterAnchor = true;
+              mOuterBoss = null;
+            }
+          }
+        }
+      }
+
+      if (hasOtherActiveBoss) {
+        for (let oi = 0; oi < movingLen; oi += 1) {
+          if (oi === mi) {
+            continue;
+          }
+          const o = moving[oi]!;
+          if (!o.isBoss || o.id === bossId || isBossEntering(o)) {
+            continue;
+          }
+          const omSumR = m.radius + o.radius;
+          if (omSumR <= 0 || (o.x - m.x) * dir <= 1e-6) {
+            continue;
+          }
+          const oStepY = computeBossEffectiveStepY(o);
+          const oBand = omSumR * ASHER_SEPARATION_RATIO + Math.max(24, oStepY * 45) + 40;
+          if (o.y < Math.min(m.y, s.y) - oBand || o.y > Math.max(m.y, s.y) + omSumR) {
+            continue;
+          }
+          const oFloor = o.x - dir * (omSumR * 0.62);
+          if (dir < 0 ? oFloor > mOuterEdgeX : oFloor < mOuterEdgeX) {
+            mOuterEdgeX = oFloor;
+            mOuterAnchorX = o.x;
+            hasMOuterAnchor = true;
+            mOuterBoss = o.y <= s.y ? o : null;
+          }
+        }
+      }
+
+      let mPackedOuter = 0;
+      for (let oi = 0; oi < movingLen; oi += 1) {
+        if (oi === mi) {
+          continue;
+        }
+        const o = moving[oi]!;
+        if (o.isBoss || o.id === bossId) {
+          continue;
+        }
+        const omSumR = m.radius + o.radius;
+        if (omSumR <= 0 || Math.abs(o.y - m.y) >= omSumR) {
+          continue;
+        }
+        if ((o.x - m.x) * dir <= 1e-6) {
+          continue;
+        }
+        if (hasMOuterAnchor && (dir < 0 ? o.x <= mOuterAnchorX : o.x >= mOuterAnchorX)) {
+          continue;
+        }
+        mPackedOuter += 2 * o.radius * 0.72;
+      }
+      for (let k = 0; k < stationaryLen; k += 1) {
+        if (k === selfIdx) {
+          continue;
+        }
+        const w = stationary[k]!;
+        if (!canStationaryLateralSeparate(w)) {
+          continue;
+        }
+        const swSumR = s.radius + w.radius;
+        if (swSumR <= 0 || Math.abs(w.y - s.y) >= swSumR) {
+          continue;
+        }
+        if ((w.x - m.x) * dir < -1e-6) {
+          continue;
+        }
+        if (hasMOuterAnchor && (dir < 0 ? w.x <= mOuterAnchorX : w.x >= mOuterAnchorX)) {
+          continue;
+        }
+        mPackedOuter += 2 * w.radius * 0.72;
+      }
+
+      const mEffMaxX = mOuterEdgeX - dir * mPackedOuter;
+      const clearX =
+        m.y > s.y
+          ? Math.sqrt(Math.max(0, clearDist * clearDist - (m.y - s.y) * (m.y - s.y)))
+          : clearDist;
+      const mFloor = mEffMaxX - dir * clearX;
+      if (dir < 0 ? mFloor > anchorEdgeX : mFloor < anchorEdgeX) {
+        anchorEdgeX = mFloor;
+        nearestImmovX = m.x;
+        hasImmov = true;
+        nearestBoss = mOuterBoss;
+      }
+      continue;
+    }
+    if (isBossEntering(m)) {
+      continue;
+    }
+    const sumR = s.radius + m.radius;
+    if (sumR <= 0) {
+      continue;
+    }
+    const dxDir = (m.x - s.x) * dir;
+    if (dxDir <= 1e-6) {
+      continue;
+    }
+    const mStepY = computeBossEffectiveStepY(m);
+    const mBand = sumR * ASHER_SEPARATION_RATIO + Math.max(24, mStepY * 45) + 40;
+    if (m.y < s.y - mBand) {
+      continue;
+    }
+    let betweenWidth = 0;
+    for (let k = 0; k < stationaryLen; k += 1) {
+      if (k === selfIdx) {
+        continue;
+      }
+      const w = stationary[k]!;
+      if (!canStationaryLateralSeparate(w)) {
+        continue;
+      }
+      const swSumR = s.radius + w.radius;
+      if (swSumR <= 0 || Math.abs(w.y - s.y) >= swSumR) {
+        continue;
+      }
+      if ((w.x - s.x) * dir <= 1e-6 || (m.x - w.x) * dir <= 1e-6) {
+        continue;
+      }
+      betweenWidth += 2 * w.radius * 0.68;
+    }
+    const clearDist = sumR * 0.62;
+    let clearX = clearDist;
+    let futureDy = m.y - s.y;
+    if (m.y > s.y || betweenWidth <= 1e-6) {
+      const estTicks = Math.max(0, (dxDir - clearDist - betweenWidth) / MAX_TICK_LATERAL_STEP);
+      futureDy = m.y + mStepY * estTicks - s.y;
+      if (futureDy >= clearDist) {
+        continue;
+      }
+      if (futureDy > 0) {
+        clearX = Math.sqrt(Math.max(0, clearDist * clearDist - futureDy * futureDy));
+      }
+    }
+    const mFloor = m.x - dir * clearX;
+    if (dir < 0 ? mFloor > anchorEdgeX : mFloor < anchorEdgeX) {
+      anchorEdgeX = mFloor;
+      nearestImmovX = m.x;
+      hasImmov = true;
+      nearestBoss = m.y <= s.y && futureDy <= 0 ? m : null;
+    }
+  }
+
+  let sepWidth = 0;
+  for (let k = 0; k < stationaryLen; k += 1) {
+    if (k === selfIdx) {
+      continue;
+    }
+    const w = stationary[k]!;
+    if (!canStationaryLateralSeparate(w)) {
+      continue;
+    }
+    const sumR = s.radius + w.radius;
+    if (sumR <= 0 || Math.abs(w.y - s.y) >= sumR) {
+      continue;
+    }
+    const dxDir = (w.x - s.x) * dir;
+    if (dxDir <= 1e-6) {
+      continue;
+    }
+    if (hasImmov && (dir < 0 ? w.x <= nearestImmovX : w.x >= nearestImmovX)) {
+      continue;
+    }
+    sepWidth += 2 * w.radius * 0.68;
+  }
+
+  // When the tightest anchor in `dir` is another moving Boss (e.g., wall-side dual-Boss or
+  // 3-Boss chain), walk outward across chained Boss pockets (up to 8 hops, zero allocations)
+  // to propagate any far-side overflow into `sepWidth`, or credit actively relayable spitters
+  // when `nearestBoss` has free far-side capacity and enough vertical time to relay them safely.
+  if (nearestBoss !== null && s.radius > 0) {
+    const unitStride = 2 * s.radius * 0.68;
+    let hopBoss: Asher | null = nearestBoss;
+    let prevHopX = s.x;
+    let hopCount = 0;
+    while (hopBoss !== null && hopCount < 8) {
+      const hbSumR = s.radius + hopBoss.radius;
+      const farInnerEdge = hopBoss.x + dir * (hbSumR * 0.62);
+      let farOuterEdge = dir < 0 ? roadLeft + s.radius : roadRight - s.radius;
+      let farAnchorX = dir < 0 ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+      let hasFarAnchor = false;
+      let nextHopBoss: Asher | null = null;
+
+      for (let k = 0; k < stationaryLen; k += 1) {
+        if (k === selfIdx) {
+          continue;
+        }
+        const w = stationary[k]!;
+        if (canStationaryLateralSeparate(w)) {
+          continue;
+        }
+        const wSumR = s.radius + w.radius;
+        if (wSumR <= 0 || Math.abs(w.y - s.y) >= wSumR) {
+          continue;
+        }
+        if ((w.x - hopBoss.x) * dir > 1e-6) {
+          const wFloor = w.x - dir * (wSumR * 0.85);
+          if (dir < 0 ? wFloor > farOuterEdge : wFloor < farOuterEdge) {
+            farOuterEdge = wFloor;
+            farAnchorX = w.x;
+            hasFarAnchor = true;
+            nextHopBoss = null;
+          }
+        }
+      }
+      for (let mi = 0; mi < movingLen; mi += 1) {
+        const m2 = moving[mi]!;
+        if (!m2.isBoss || m2.id === bossId || m2.id === hopBoss.id || isBossEntering(m2)) {
+          continue;
+        }
+        const m2SumR = s.radius + m2.radius;
+        if (m2SumR <= 0) {
+          continue;
+        }
+        const m2StepY = computeBossEffectiveStepY(m2);
+        const m2Band = m2SumR * ASHER_SEPARATION_RATIO + Math.max(24, m2StepY * 45) + 40;
+        if (m2.y > s.y + m2SumR * ASHER_SEPARATION_RATIO || m2.y < s.y - m2Band) {
+          continue;
+        }
+        if ((m2.x - hopBoss.x) * dir > 1e-6) {
+          const m2Floor = m2.x - dir * (m2SumR * 0.62);
+          if (dir < 0 ? m2Floor > farOuterEdge : m2Floor < farOuterEdge) {
+            farOuterEdge = m2Floor;
+            farAnchorX = m2.x;
+            hasFarAnchor = true;
+            nextHopBoss = m2.y <= s.y ? m2 : null;
+          }
+        }
+      }
+
+      let farSepWidth = 0;
+      for (let k = 0; k < stationaryLen; k += 1) {
+        if (k === selfIdx) {
+          continue;
+        }
+        const w = stationary[k]!;
+        if (!canStationaryLateralSeparate(w)) {
+          continue;
+        }
+        const wSumR = s.radius + w.radius;
+        if (wSumR <= 0 || Math.abs(w.y - s.y) >= wSumR) {
+          continue;
+        }
+        if (dir < 0 ? w.x > hopBoss.x : w.x < hopBoss.x) {
+          continue;
+        }
+        if (hasFarAnchor && (dir < 0 ? w.x <= farAnchorX : w.x >= farAnchorX)) {
+          continue;
+        }
+        farSepWidth += 2 * w.radius * 0.68;
+      }
+
+      let relayableWidth = 0;
+      const hbDy = s.y - hopBoss.y;
+      if (hbDy > 0) {
+        const hbStepY = computeBossEffectiveStepY(hopBoss);
+        const hbMinDist = hbSumR * ASHER_SEPARATION_RATIO;
+        const hbFastStepX = Math.max(MAX_SEPARATION_X_STEP, Math.min(3.9, hbStepY * 2.2));
+        const hbInvCrossHypot = 1 / Math.hypot(hbFastStepX, hbStepY);
+        const hbSafeClear = hbSumR * 0.62;
+        for (let k = 0; k < stationaryLen; k += 1) {
+          if (k === selfIdx) {
+            continue;
+          }
+          const w = stationary[k]!;
+          if (!canStationaryLateralSeparate(w)) {
+            continue;
+          }
+          const wSumR = s.radius + w.radius;
+          if (wSumR <= 0 || Math.abs(w.y - s.y) >= wSumR) {
+            continue;
+          }
+          if (
+            hopCount === 0
+              ? (w.x - prevHopX) * dir <= 1e-6
+              : dir < 0
+                ? w.x > prevHopX
+                : w.x < prevHopX
+          ) {
+            continue;
+          }
+          const dw = (hopBoss.x - w.x) * dir;
+          if (dw <= 1e-6 || dw >= hbMinDist) {
+            continue;
+          }
+          const minCrossDist = (hbFastStepX * hbDy - hbStepY * dw) * hbInvCrossHypot;
+          if (minCrossDist >= hbSafeClear - 1e-3) {
+            relayableWidth += 2 * w.radius * 0.68;
+          }
+        }
+      }
+
+      const farSpan = (farInnerEdge - farOuterEdge) * -dir;
+      const farCapWidth =
+        farSpan >= -1e-3 ? (1 + Math.floor((farSpan + 1e-3) / unitStride)) * unitStride : 0;
+      bossHopSepScratch[hopCount] = farSepWidth;
+      bossHopCapScratch[hopCount] = farCapWidth;
+      bossHopRelayableScratch[hopCount] = relayableWidth;
+      prevHopX = hopBoss.x;
+      hopCount += 1;
+      hopBoss = nextHopBoss;
+    }
+
+    // Propagate demand inward from the outermost hop to hop 0, crediting each hop Boss's
+    // actively relayable spitters (bounded by outer free capacity) before carrying overflow inward.
+    let outerOverflow = 0;
+    for (let h = hopCount - 1; h >= 0; h -= 1) {
+      const hopDemand = bossHopSepScratch[h]! + outerOverflow;
+      const hopCap = bossHopCapScratch[h]!;
+      if (hopDemand > hopCap) {
+        if (h > 0) {
+          outerOverflow = hopDemand - hopCap;
+        } else {
+          sepWidth += hopDemand - hopCap;
+        }
+      } else {
+        outerOverflow = 0;
+        const farFreeWidth = hopCap - hopDemand;
+        const relayableWidth = bossHopRelayableScratch[h]!;
+        if (farFreeWidth >= unitStride - 1e-3 && relayableWidth > 1e-4) {
+          if (h > 0) {
+            const innerDemand = bossHopSepScratch[h - 1]!;
+            const relayCredit = Math.min(innerDemand, Math.min(farFreeWidth, relayableWidth));
+            bossHopSepScratch[h - 1] = innerDemand - relayCredit;
+          } else if (sepWidth > 1e-4) {
+            const relayCredit = Math.min(sepWidth, Math.min(farFreeWidth, relayableWidth));
+            sepWidth -= relayCredit;
+          }
+        }
+      }
+    }
+  }
+
+  return anchorEdgeX - dir * (sepWidth + innerMoverSepWidth);
+}
+
+function computeMoverEffectiveOuterStopX(
+  m: Asher,
+  excludeStatIdx: number,
+  excludeBossId: number,
+  dir: number,
+  stationary: readonly Asher[],
+  stationaryLen: number,
+  moving: readonly Asher[],
+  movingLen: number,
+  roadLeft: number,
+  roadRight: number,
+): number {
+  const mMaxX = dir > 0 ? roadRight - m.radius : roadLeft + m.radius;
+  let mEffMaxX = mMaxX;
+  let outerAnchorEdgeX = mMaxX;
+  let outerAnchorX = dir > 0 ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+  let hasOuterAnchor = false;
+
+  // Pass 1: anchor only on truly immovable outer bounds (road rail, immovable stationary units,
+  // and other moving Bosses) so partable outer spitters never masquerade as rigid walls.
+  for (let wIdx = 0; wIdx < stationaryLen; wIdx += 1) {
+    if (wIdx === excludeStatIdx) {
+      continue;
+    }
+    const w = stationary[wIdx]!;
+    if (canStationaryLateralSeparate(w)) {
+      continue;
+    }
+    const wmSumR = m.radius + w.radius;
+    if (wmSumR <= 0) {
+      continue;
+    }
+    const wReq = wmSumR * 0.68;
+    const wdy = w.y - m.y;
+    if (wdy >= wReq || wdy <= -wReq) {
+      continue;
+    }
+    const wdx = (w.x - m.x) * dir;
+    if (wdx <= 1e-6) {
+      continue;
+    }
+    const wClearX = Math.sqrt(Math.max(0, wReq * wReq - wdy * wdy));
+    const wStopX = w.x - dir * wClearX;
+    if (dir > 0 ? wStopX < mEffMaxX : wStopX > mEffMaxX) {
+      mEffMaxX = wStopX;
+    }
+    if (dir > 0 ? wStopX < outerAnchorEdgeX : wStopX > outerAnchorEdgeX) {
+      outerAnchorEdgeX = wStopX;
+      outerAnchorX = w.x;
+      hasOuterAnchor = true;
+    }
+  }
+
+  for (let oi = 0; oi < movingLen; oi += 1) {
+    const o = moving[oi]!;
+    if (!o.isBoss || o.id === m.id || o.id === excludeBossId) {
+      continue;
+    }
+    const omSumR = m.radius + o.radius;
+    if (omSumR <= 0) {
+      continue;
+    }
+    const oReq = omSumR * 0.62;
+    const ody = o.y - m.y;
+    const inOtherBossCorridor =
+      !isBossEntering(o) &&
+      ody < 0 &&
+      -ody <=
+        omSumR * ASHER_SEPARATION_RATIO +
+          Math.max(24, computeBossEffectiveStepY(o) * 45) +
+          40;
+    if ((ody >= oReq || ody <= -oReq) && !inOtherBossCorridor) {
+      continue;
+    }
+    const odx = (o.x - m.x) * dir;
+    if (odx <= 1e-6) {
+      continue;
+    }
+    const oClearX = inOtherBossCorridor
+      ? oReq
+      : Math.sqrt(Math.max(0, oReq * oReq - ody * ody));
+    const oStopX = o.x - dir * oClearX;
+    if (dir > 0 ? oStopX < mEffMaxX : oStopX > mEffMaxX) {
+      mEffMaxX = oStopX;
+    }
+    if (dir > 0 ? oStopX < outerAnchorEdgeX : oStopX > outerAnchorEdgeX) {
+      outerAnchorEdgeX = oStopX;
+      outerAnchorX = o.x;
+      hasOuterAnchor = true;
+    }
+  }
+
+  // Pass 2: accumulate packed outer width of movable units (non-boss movers and partable
+  // stationary units) lying between m and the true outer anchor.
+  let packedOuterWidth = 0;
+  for (let oi = 0; oi < movingLen; oi += 1) {
+    const o = moving[oi]!;
+    if (o.isBoss || o.id === m.id || o.id === excludeBossId) {
+      continue;
+    }
+    const omSumR = m.radius + o.radius;
+    if (omSumR <= 0) {
+      continue;
+    }
+    const oReq = omSumR * 0.72;
+    const ody = o.y - m.y;
+    if (ody >= oReq || ody <= -oReq) {
+      continue;
+    }
+    const odx = (o.x - m.x) * dir;
+    if (odx <= 1e-6) {
+      continue;
+    }
+    const oClearX = Math.sqrt(Math.max(0, oReq * oReq - ody * ody));
+    const oStopX = o.x - dir * oClearX;
+    if (dir > 0 ? oStopX < mEffMaxX : oStopX > mEffMaxX) {
+      mEffMaxX = oStopX;
+    }
+    if (!hasOuterAnchor || (dir > 0 ? o.x < outerAnchorX : o.x > outerAnchorX)) {
+      packedOuterWidth += 2 * o.radius * 0.72 * (oClearX / oReq);
+    }
+  }
+  for (let wIdx = 0; wIdx < stationaryLen; wIdx += 1) {
+    if (wIdx === excludeStatIdx) {
+      continue;
+    }
+    const w = stationary[wIdx]!;
+    if (!canStationaryLateralSeparate(w)) {
+      continue;
+    }
+    const wmSumR = m.radius + w.radius;
+    if (wmSumR <= 0) {
+      continue;
+    }
+    const wReq = wmSumR * 0.68;
+    const wdy = w.y - m.y;
+    if (wdy >= wReq || wdy <= -wReq) {
+      continue;
+    }
+    const wdx = (w.x - m.x) * dir;
+    if (wdx <= 1e-6) {
+      continue;
+    }
+    if (hasOuterAnchor && (dir > 0 ? w.x >= outerAnchorX : w.x <= outerAnchorX)) {
+      continue;
+    }
+    const wClearX = Math.sqrt(Math.max(0, wReq * wReq - wdy * wdy));
+    packedOuterWidth += 2 * w.radius * 0.68 * (wClearX / wReq);
+  }
+  if (packedOuterWidth > 1e-6) {
+    const packedStopX = outerAnchorEdgeX - dir * packedOuterWidth;
+    if (dir > 0 ? packedStopX < mEffMaxX : packedStopX > mEffMaxX) {
+      mEffMaxX = packedStopX;
+    }
+  }
+
+  return mEffMaxX;
+}
+
+function computeRailPinnedMoverDirectOverlapRoom(
+  uIdx: number,
+  u: Asher,
+  m: Asher,
+  boss: Asher,
+  bossSource: Asher,
+  dir: number,
+  stationary: readonly Asher[],
+  stationaryLen: number,
+  moving: readonly Asher[],
+  movingLen: number,
+  roadLeft: number,
+  roadRight: number,
+): number {
+  const mSumR = u.radius + m.radius;
+  const mFloorDist = mSumR * 0.60;
+  const mdy = m.y - u.y;
+  if (mdy >= mFloorDist || mdy <= -mFloorDist) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const mdx = (m.x - u.x) * dir;
+  if (mdx <= -1e-3) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const mEffMaxX = computeMoverEffectiveOuterStopX(
+    m,
+    uIdx,
+    boss.id,
+    dir,
+    stationary,
+    stationaryLen,
+    moving,
+    movingLen,
+    roadLeft,
+    roadRight,
+  );
+  let reqDxM = Math.sqrt(Math.max(0, mFloorDist * mFloorDist - mdy * mdy));
+  if (mdy < 0 && -mdy < mSumR * 0.55) {
+    const upperFloor = mSumR * 0.58;
+    if (upperFloor > reqDxM) {
+      reqDxM = upperFloor;
+    }
+  }
+  const effTargetMX =
+    dir > 0
+      ? Math.min(mEffMaxX, m.x + MAX_SEPARATION_X_STEP * 0.75)
+      : Math.max(mEffMaxX, m.x - MAX_SEPARATION_X_STEP * 0.75);
+  const effDx = (effTargetMX - u.x) * dir;
+  if (effDx - reqDxM >= MAX_TICK_LATERAL_STEP) {
+    return effDx - reqDxM;
+  }
+  const corridor = (mEffMaxX - boss.x) * dir;
+  if (corridor > 1e-3) {
+    let innerChainWidth = 0;
+    for (let k = 0; k < stationaryLen; k += 1) {
+      if (k === uIdx) {
+        continue;
+      }
+      const w = stationary[k]!;
+      if (!canStationaryLateralSeparate(w) || statPartDirScratch[k] === -dir) {
+        continue;
+      }
+      const wSumR = u.radius + w.radius;
+      if (wSumR <= 0 || Math.abs(w.y - u.y) >= wSumR) {
+        continue;
+      }
+      if ((w.x - boss.x) * dir > -1e-3 && (u.x - w.x) * dir > 1e-6) {
+        innerChainWidth += 2 * w.radius * 0.68;
+      }
+    }
+    const bossSumR = boss.radius + bossSource.radius;
+    const bossDy = bossSource.y - boss.y;
+    const bossFloorDist = bossSumR * 0.60;
+    const bossFloorDx =
+      Math.sqrt(Math.max(0, bossFloorDist * bossFloorDist - bossDy * bossDy)) + innerChainWidth;
+    const totalFloor = bossFloorDx + reqDxM;
+    if (totalFloor > corridor && totalFloor > 1e-6) {
+      if (mdy <= -mSumR * 0.56) {
+        reqDxM = 0;
+      } else {
+        // Equalize clearance ratio between Boss and rail-pinned mover when corridor cannot hold
+        // 0.60 for both, preventing disproportionate Boss starvation when the mover is exiting.
+        const effMdy =
+          mdy > 0 ? mdy + Math.max(m.vy, m.speed) * FIXED_DT * 0.5 : mdy;
+        let lo = 0;
+        let hi = 0.60;
+        for (let iter = 0; iter < 8; iter += 1) {
+          const mid = (lo + hi) * 0.5;
+          const bDist = bossSumR * mid;
+          const mDist = mSumR * mid;
+          const bNeed =
+            Math.sqrt(Math.max(0, bDist * bDist - bossDy * bossDy)) + innerChainWidth;
+          const mNeed = Math.sqrt(Math.max(0, mDist * mDist - effMdy * effMdy));
+          if (bNeed + mNeed <= corridor) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        const eqMDist = mSumR * lo;
+        const eqReqDxM = Math.sqrt(Math.max(0, eqMDist * eqMDist - effMdy * effMdy));
+        if (eqReqDxM < reqDxM) {
+          reqDxM = eqReqDxM;
+        }
+      }
+    }
+  }
+  return effDx - reqDxM;
+}
+
+function tryCompressStationaryChainForBoss(
+  sourceIdx: number,
+  dir: number,
+  chainNeed: number,
+  boss: Asher,
+  sourceDirectOverlap: boolean,
+  stationary: readonly Asher[],
+  stationaryLen: number,
+  stationaryPreXs: Float64Array,
+  moving: readonly Asher[],
+  movingLen: number,
+  roadLeft: number,
+  roadRight: number,
+): number {
+  if (chainNeed <= 1e-4 || stationaryLen < 2) {
+    return 0;
+  }
+
+  for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+    statVisitedScratch[sIdx] = 0;
+  }
+  statVisitedScratch[sourceIdx] = 1;
+
+  // Seed BFS with every direct downstream partable blocker of sourceIdx within 0.68*sumR + chainNeed.
+  const source = stationary[sourceIdx]!;
+  let chainLen = 0;
+  for (let wIdx = 0; wIdx < stationaryLen; wIdx += 1) {
+    if (statVisitedScratch[wIdx] !== 0) {
+      continue;
+    }
+    const w = stationary[wIdx]!;
+    if (!canStationaryLateralSeparate(w) || statPartDirScratch[wIdx] === -dir) {
+      continue;
+    }
+    const sumR = source.radius + w.radius;
+    if (sumR <= 0) {
+      continue;
+    }
+    const reqDist = sumR * 0.68;
+    const dy = w.y - source.y;
+    if (dy >= reqDist || dy <= -reqDist) {
+      continue;
+    }
+    const dxDir = (w.x - source.x) * dir;
+    if (dxDir <= 1e-6) {
+      continue;
+    }
+    const reqDx = Math.sqrt(Math.max(0, reqDist * reqDist - dy * dy));
+    if (dxDir - reqDx < chainNeed - 1e-4) {
+      statVisitedScratch[wIdx] = 1;
+      statChainScratch[chainLen] = wIdx;
+      chainLen += 1;
+    }
+  }
+  if (chainLen === 0) {
+    return 0;
+  }
+
+  // BFS-collect downstream partable neighbors within 0.68*sumR + chainNeed, bridging across
+  // intervening non-boss movers only while source still lacks 0.62*sumR (+4px margin) Boss clearance
+  // so outer partable spitters harvest slack up to an outer Boss 0.62 floor without dual-Boss tug-of-war.
+  const sourceNeedsBridge =
+    (source.x - boss.x) * dir < (boss.radius + source.radius) * 0.62 + 4;
+  let head = 0;
+  while (head < chainLen) {
+    const uIdx = statChainScratch[head]!;
+    head += 1;
+    const u = stationary[uIdx]!;
+    for (let wIdx = 0; wIdx < stationaryLen; wIdx += 1) {
+      if (statVisitedScratch[wIdx] !== 0) {
+        continue;
+      }
+      const w = stationary[wIdx]!;
+      if (!canStationaryLateralSeparate(w) || statPartDirScratch[wIdx] === -dir) {
+        continue;
+      }
+      const sumR = u.radius + w.radius;
+      if (sumR <= 0) {
+        continue;
+      }
+      const reqDist = sumR * 0.68;
+      const dy = w.y - u.y;
+      if (dy >= reqDist || dy <= -reqDist) {
+        continue;
+      }
+      const dxDir = (w.x - u.x) * dir;
+      if (dxDir <= 1e-6) {
+        continue;
+      }
+      const reqDx = Math.sqrt(Math.max(0, reqDist * reqDist - dy * dy));
+      if (dxDir - reqDx < chainNeed - 1e-4) {
+        statVisitedScratch[wIdx] = 1;
+        statChainScratch[chainLen] = wIdx;
+        chainLen += 1;
+      }
+    }
+    if (!sourceNeedsBridge) {
+      continue;
+    }
+    for (let mi = 0; mi < movingLen; mi += 1) {
+      const m = moving[mi]!;
+      if (m.isBoss || m.id === boss.id) {
+        continue;
+      }
+      const umSumR = u.radius + m.radius;
+      if (umSumR <= 0) {
+        continue;
+      }
+      const umReq = umSumR * 0.72;
+      const umdy = m.y - u.y;
+      if (umdy >= umReq || umdy <= -umReq) {
+        continue;
+      }
+      const umdx = (m.x - u.x) * dir;
+      if (umdx <= 1e-6) {
+        continue;
+      }
+      const umReqDx = Math.sqrt(Math.max(0, umReq * umReq - umdy * umdy));
+      if (umdx - umReqDx >= chainNeed - 1e-4) {
+        continue;
+      }
+      const mPushNeed = chainNeed - Math.max(0, umdx - umReqDx);
+      for (let wIdx = 0; wIdx < stationaryLen; wIdx += 1) {
+        if (statVisitedScratch[wIdx] !== 0) {
+          continue;
+        }
+        const w = stationary[wIdx]!;
+        if (!canStationaryLateralSeparate(w) || statPartDirScratch[wIdx] === -dir) {
+          continue;
+        }
+        const mwSumR = m.radius + w.radius;
+        if (mwSumR <= 0) {
+          continue;
+        }
+        const mwReq = mwSumR * 0.72;
+        const mwdy = w.y - m.y;
+        if (mwdy >= mwReq || mwdy <= -mwReq) {
+          continue;
+        }
+        const mwdx = (w.x - m.x) * dir;
+        if (mwdx <= 1e-6) {
+          continue;
+        }
+        const mwReqDx = Math.sqrt(Math.max(0, mwReq * mwReq - mwdy * mwdy));
+        if (mwdx - mwReqDx < mPushNeed - 1e-4) {
+          statVisitedScratch[wIdx] = 1;
+          statChainScratch[chainLen] = wIdx;
+          chainLen += 1;
+        }
+      }
+    }
+  }
+
+  // Insertion-sort statChainScratch outermost-first in `dir` (descending x for +1, ascending x for -1, tie-break sIdx).
+  for (let i = 1; i < chainLen; i += 1) {
+    const keyIdx = statChainScratch[i]!;
+    const keyX = stationary[keyIdx]!.x;
+    let k = i - 1;
+    while (k >= 0) {
+      const prevIdx = statChainScratch[k]!;
+      const prevX = stationary[prevIdx]!.x;
+      const shouldSwap =
+        dir > 0
+          ? prevX < keyX || (prevX === keyX && prevIdx > keyIdx)
+          : prevX > keyX || (prevX === keyX && prevIdx > keyIdx);
+      if (!shouldSwap) {
+        break;
+      }
+      statChainScratch[k + 1] = prevIdx;
+      k -= 1;
+    }
+    statChainScratch[k + 1] = keyIdx;
+  }
+
+  // Shift each unit outermost-first up to chainNeed, harvesting all elastic 0.68/0.85 packing slack,
+  // and propagate bossPartDirScratch so separateStationaryRangedAshers never pushes compressed units back into the Boss.
+  let partPackRatio = 0.68;
+  let shiftedAny = false;
+  for (let ci = 0; ci < chainLen; ci += 1) {
+    const uIdx = statChainScratch[ci]!;
+    const u = stationary[uIdx]!;
+    const prevBossDirU = bossPartDirScratch[uIdx]!;
+    if (prevBossDirU === 0) {
+      bossPartDirScratch[uIdx] = dir;
+    } else if (prevBossDirU !== dir) {
+      bossPartDirScratch[uIdx] = 2;
+    }
+    if (statPartDirScratch[uIdx] === 0) {
+      statPartDirScratch[uIdx] = dir;
+    }
+
+    const preXU = stationaryPreXs[uIdx]!;
+    let step = chainNeed;
+    const roadRoom = dir > 0 ? roadRight - u.radius - u.x : u.x - (roadLeft + u.radius);
+    const tickRoom =
+      dir > 0 ? preXU + MAX_TICK_LATERAL_STEP - u.x : u.x - (preXU - MAX_TICK_LATERAL_STEP);
+    if (roadRoom < step) step = roadRoom;
+    if (tickRoom < step) step = tickRoom;
+    if (step <= 1e-6) {
+      continue;
+    }
+
+    // Respect all movers except the parting Boss itself (including other moving Bosses and regular movers).
+    for (let mi = 0; mi < movingLen; mi += 1) {
+      const m = moving[mi]!;
+      if (m.id === boss.id) {
+        continue;
+      }
+      if (!m.isBoss && sourceDirectOverlap) {
+        const moverRoom = computeRailPinnedMoverDirectOverlapRoom(
+          uIdx,
+          u,
+          m,
+          boss,
+          source,
+          dir,
+          stationary,
+          stationaryLen,
+          moving,
+          movingLen,
+          roadLeft,
+          roadRight,
+        );
+        if (moverRoom < step) {
+          step = moverRoom > 0 ? moverRoom : 0;
+          if (step <= 1e-6) {
+            break;
+          }
+        }
+        continue;
+      }
+      const mSumR = u.radius + m.radius;
+      const minClear = m.isBoss ? mSumR * 0.62 : mSumR * 0.72;
+      const mdy = m.y - u.y;
+      const inBossCorridor =
+        m.isBoss &&
+        !isBossEntering(m) &&
+        mdy < 0 &&
+        -mdy <=
+          mSumR * ASHER_SEPARATION_RATIO +
+            Math.max(24, computeBossEffectiveStepY(m) * 45) +
+            40;
+      if ((mdy < minClear && mdy > -minClear) || inBossCorridor) {
+        const mdx = (m.x - u.x) * dir;
+        if (mdx > -1e-3) {
+          let reqDx = inBossCorridor
+            ? minClear
+            : Math.sqrt(Math.max(0, minClear * minClear - mdy * mdy));
+          if (m.isBoss && sourceDirectOverlap && mdy > 0 && !inBossCorridor) {
+            const corridor = (m.x - boss.x) * dir;
+            if (corridor > 1e-3) {
+              let rawInnerDiam = 0;
+              for (let k = 0; k < stationaryLen; k += 1) {
+                if (k === uIdx) {
+                  continue;
+                }
+                const w = stationary[k]!;
+                if (!canStationaryLateralSeparate(w) || statPartDirScratch[k] === -dir) {
+                  continue;
+                }
+                const wSumR = u.radius + w.radius;
+                if (wSumR <= 0 || Math.abs(w.y - u.y) >= wSumR) {
+                  continue;
+                }
+                if ((w.x - boss.x) * dir > -1e-3 && (u.x - w.x) * dir > 1e-6) {
+                  rawInnerDiam += 2 * w.radius;
+                }
+              }
+              const bossSumR = boss.radius + source.radius;
+              const bossDy = source.y - boss.y;
+              const bossClear62 = bossSumR * 0.62;
+              const bossNeed62 =
+                Math.sqrt(Math.max(0, bossClear62 * bossClear62 - bossDy * bossDy)) +
+                rawInnerDiam * 0.68;
+              if (bossNeed62 + reqDx > corridor) {
+                let packFactor = 0.68;
+                let lo = 0;
+                let hi = 0.62;
+                for (let iter = 0; iter < 8; iter += 1) {
+                  const mid = (lo + hi) * 0.5;
+                  const bDist = bossSumR * mid;
+                  const mDist = mSumR * mid;
+                  const bNeed =
+                    Math.sqrt(Math.max(0, bDist * bDist - bossDy * bossDy)) +
+                    rawInnerDiam * packFactor;
+                  const mNeed = Math.sqrt(Math.max(0, mDist * mDist - mdy * mdy));
+                  if (bNeed + mNeed <= corridor) {
+                    lo = mid;
+                  } else {
+                    hi = mid;
+                  }
+                }
+                if (lo < 0.56 && rawInnerDiam > 1e-3) {
+                  packFactor = 0.62;
+                  lo = 0;
+                  hi = 0.62;
+                  for (let iter = 0; iter < 8; iter += 1) {
+                    const mid = (lo + hi) * 0.5;
+                    const bDist = bossSumR * mid;
+                    const mDist = mSumR * mid;
+                    const bNeed =
+                      Math.sqrt(Math.max(0, bDist * bDist - bossDy * bossDy)) +
+                      rawInnerDiam * packFactor;
+                    const mNeed = Math.sqrt(Math.max(0, mDist * mDist - mdy * mdy));
+                    if (bNeed + mNeed <= corridor) {
+                      lo = mid;
+                    } else {
+                      hi = mid;
+                    }
+                  }
+                  if (packFactor < partPackRatio) {
+                    partPackRatio = packFactor;
+                  }
+                }
+                const eqMDist = mSumR * lo;
+                const eqReqDx = Math.sqrt(Math.max(0, eqMDist * eqMDist - mdy * mdy));
+                if (eqReqDx < reqDx) {
+                  reqDx = eqReqDx;
+                }
+              }
+            }
+          } else if (!m.isBoss && mdy < 0 && -mdy < mSumR * 0.55) {
+            const mEffMaxX = computeMoverEffectiveOuterStopX(
+              m,
+              uIdx,
+              boss.id,
+              dir,
+              stationary,
+              stationaryLen,
+              moving,
+              movingLen,
+              roadLeft,
+              roadRight,
+            );
+            const mRailRoom = Math.max(0, (mEffMaxX - m.x) * dir);
+            if (mRailRoom < mSumR * 0.35) {
+              const upperFloor = Math.min(minClear, mSumR * 0.64);
+              if (upperFloor > reqDx) {
+                reqDx = upperFloor;
+              }
+            }
+          }
+          const moverRoom = mdx - reqDx;
+          if (moverRoom < step) {
+            step = moverRoom > 0 ? moverRoom : 0;
+            if (step <= 1e-6) {
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (step <= 1e-6) {
+      continue;
+    }
+
+    // Clamp against every downstream stationary neighbor at partPackRatio (0.68 normal / 0.62 emergency) or 0.85 (immovable).
+    for (let wIdx = 0; wIdx < stationaryLen; wIdx += 1) {
+      if (wIdx === uIdx) {
+        continue;
+      }
+      const w = stationary[wIdx]!;
+      const wSumR = u.radius + w.radius;
+      if (wSumR <= 0) {
+        continue;
+      }
+      const reqDist = canStationaryLateralSeparate(w) ? wSumR * partPackRatio : wSumR * 0.85;
+      const wdy = w.y - u.y;
+      if (wdy < reqDist && wdy > -reqDist) {
+        const wdx = (w.x - u.x) * dir;
+        if (wdx > 1e-6) {
+          const reqDx = Math.sqrt(Math.max(0, reqDist * reqDist - wdy * wdy));
+          const room = wdx - reqDx;
+          if (room < step) {
+            step = room > 0 ? room : 0;
+            if (step <= 1e-6) {
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (step > 1e-6) {
+      u.x = clampMoverX(u.x + dir * step, u.radius, preXU, roadLeft, roadRight);
+      shiftedAny = true;
+    }
+  }
+  return shiftedAny ? partPackRatio : partPackRatio < 0.68 ? -partPackRatio : 0;
+}
+
 function partStationarySpittersForMovingBosses(
   moving: readonly Asher[],
   stationary: readonly Asher[],
@@ -7073,12 +8521,38 @@ function partStationarySpittersForMovingBosses(
   midX: number,
 ): boolean {
   let shiftedAny = false;
+  const stationaryLen = stationary.length;
+  for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+    bossPartDirScratch[sIdx] = 0;
+  }
+  let activeBossCount = 0;
+  for (let mIdx = 0; mIdx < moving.length; mIdx += 1) {
+    const m = moving[mIdx]!;
+    if (m.isBoss && !isBossEntering(m)) {
+      activeBossCount += 1;
+    }
+  }
+  if (activeBossCount === 0) {
+    return false;
+  }
+  const hasOtherActiveBoss = activeBossCount > 1;
   for (let mIdx = 0; mIdx < moving.length; mIdx += 1) {
     const boss = moving[mIdx]!;
     if (!boss.isBoss || isBossEntering(boss)) {
       continue;
     }
-    for (let sIdx = 0; sIdx < stationary.length; sIdx += 1) {
+    const bossStepY = computeBossEffectiveStepY(boss);
+    const rawBossStepY =
+      (boss.phaseTransitionTicks ?? 0) > 0 || (boss.chargeInterruptStaggerTicks ?? 0) > 0
+        ? 0
+        : Math.max(boss.vy, boss.speed) * FIXED_DT;
+    const approachPad = Math.max(24, bossStepY * 45) + (hasOtherActiveBoss ? 40 : 0);
+    const fastStepX = Math.max(MAX_SEPARATION_X_STEP, Math.min(3.9, rawBossStepY * 2.2));
+    const approachStepX = Math.min(fastStepX, Math.max(1.6, bossStepY * 1.9));
+    const invCrossHypot = 1 / Math.hypot(fastStepX, bossStepY);
+
+    let affectedCount = 0;
+    for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
       const s = stationary[sIdx]!;
       if (s.isBoss || !((s.stopRange ?? 0) > 0) || !(s.speed > 0)) {
         continue;
@@ -7092,8 +8566,37 @@ function partStationarySpittersForMovingBosses(
       const dy = s.y - boss.y;
       const directOverlap = dx * dx + dy * dy < minDist * minDist;
       const inApproachBand =
-        boss.y >= s.y - minDist - 24 && boss.y <= s.y + minDist && Math.abs(dx) < minDist;
+        boss.y >= s.y - minDist - approachPad && boss.y <= s.y && Math.abs(dx) < minDist;
       if (!directOverlap && !inApproachBand) {
+        // Hold boundary spitters already resting at the Boss approach edge (|dx| <= minDist + 1)
+        // or post-equator circle edge (dy < 0 && -dy < minDist && |dx| <= chordX + 4, when not
+        // yielding) so separateStationaryRangedAshers cannot ping-pong them back into the Boss lane.
+        let shouldHold =
+          boss.y >= s.y - minDist - approachPad &&
+          boss.y <= s.y &&
+          Math.abs(dx) <= minDist + 1 &&
+          Math.abs(dx) > 1e-3;
+        if (!shouldHold && dy < 0 && -dy < minDist && Math.abs(dx) > 1e-3) {
+          const chordX = Math.sqrt(Math.max(0, minDist * minDist - dy * dy));
+          if (Math.abs(dx) <= chordX + 4 && !shouldDepartingBossYield(boss, s, moving)) {
+            shouldHold = true;
+          }
+        }
+        if (shouldHold) {
+          const holdDir = dx > 0 ? 1 : -1;
+          const prevHold = bossPartDirScratch[sIdx]!;
+          if (prevHold === 0) {
+            bossPartDirScratch[sIdx] = holdDir;
+          } else if (prevHold !== holdDir) {
+            bossPartDirScratch[sIdx] = 2;
+          }
+        }
+        continue;
+      }
+      // If this Boss has already cleared more than 0.62 * sumR below the spitter and is moving
+      // strictly away, yield whenever another moving Boss is actively approaching/overlapping
+      // this spitter band so the departing Boss never traps spitters in the oncoming Boss's lane.
+      if (shouldDepartingBossYield(boss, s, moving)) {
         continue;
       }
       const minRoadX = roadLeft + s.radius;
@@ -7101,45 +8604,850 @@ function partStationarySpittersForMovingBosses(
       const targetAbsDx = directOverlap
         ? Math.sqrt(Math.max(0, minDist * minDist - dy * dy))
         : minDist;
-      const canPassLeft = boss.x - targetAbsDx >= minRoadX - 1e-3;
-      const canPassRight = boss.x + targetAbsDx <= maxRoadX + 1e-3;
+
       let dirX: number;
-      let neededDx: number;
-      if (!canPassLeft && canPassRight) {
-        dirX = 1;
-        neededDx = Math.max(0, targetAbsDx - dx);
-      } else if (canPassLeft && !canPassRight) {
-        dirX = -1;
-        neededDx = Math.max(0, targetAbsDx + dx);
+      let isCrossing = false;
+      let multiBossRelay = false;
+      if (dy >= 0) {
+        // While Boss is above or at the spitter equator, judge side feasibility by full packed
+        // equator clearance (>= 0.62*sumR) rather than the shrunken chord targetAbsDx, and keep
+        // packed-bound early-crossing active even after directOverlap becomes true so wall-side
+        // spitters never oscillate back into the guardrail and cross through the Boss's center.
+        const safeBossClear = sumR * 0.62;
+        const needPackedBound = stationaryLen > 1 || moving.length > 1;
+        const effMinX = needPackedBound
+          ? computeStationaryPackedBound(
+              sIdx,
+              s,
+              -1,
+              stationary,
+              stationaryLen,
+              moving,
+              moving.length,
+              boss.id,
+              boss.x,
+              hasOtherActiveBoss,
+              roadLeft,
+              roadRight,
+            )
+          : minRoadX;
+        const effMaxX = needPackedBound
+          ? computeStationaryPackedBound(
+              sIdx,
+              s,
+              1,
+              stationary,
+              stationaryLen,
+              moving,
+              moving.length,
+              boss.id,
+              boss.x,
+              hasOtherActiveBoss,
+              roadLeft,
+              roadRight,
+            )
+          : maxRoadX;
+        const leftAvailDx = Math.max(0, boss.x - effMinX);
+        const rightAvailDx = Math.max(0, effMaxX - boss.x);
+        const fitLeft = leftAvailDx >= safeBossClear - 1e-3;
+        const fitRight = rightAvailDx >= safeBossClear - 1e-3;
+        multiBossRelay = hasOtherActiveBoss && (!fitLeft || !fitRight);
+        const crossStepX = multiBossRelay ? Math.max(fastStepX, 3.85) : fastStepX;
+        const crossInvHypot = multiBossRelay
+          ? 1 / Math.hypot(crossStepX, bossStepY)
+          : invCrossHypot;
+
+        if (dx < -1e-3) {
+          const wallBoundedLeft = effMinX <= minRoadX + 1e-3 || !hasOtherActiveBoss;
+          const unmaskLeft = !wallBoundedLeft && fitRight;
+          const stayLeftClear = unmaskLeft ? leftAvailDx : Math.max(leftAvailDx, -dx);
+          const switchMargin = stayLeftClear < sumR * 0.50 ? sumR * 0.04 : sumR * 0.08;
+          if (fitLeft) {
+            dirX = -1;
+          } else if (fitRight || rightAvailDx > stayLeftClear + switchMargin) {
+            const minCrossDist = (crossStepX * dy + bossStepY * dx) * crossInvHypot;
+            const minStayLeft = Math.max(leftAvailDx, -dx);
+            const allowFallbackCross =
+              stayLeftClear < sumR * 0.57 &&
+              minCrossDist > stayLeftClear + 1e-3 &&
+              (!unmaskLeft ||
+                minCrossDist >= sumR * 0.56 ||
+                (minStayLeft < sumR * 0.57 && minCrossDist > minStayLeft + 1e-3));
+            if (minCrossDist >= safeBossClear - 1e-3 || allowFallbackCross) {
+              dirX = 1;
+              isCrossing = true;
+            } else {
+              dirX = -1;
+            }
+          } else {
+            dirX = -1;
+          }
+        } else if (dx > 1e-3) {
+          const wallBoundedRight = effMaxX >= maxRoadX - 1e-3 || !hasOtherActiveBoss;
+          const unmaskRight = !wallBoundedRight && fitLeft;
+          const stayRightClear = unmaskRight ? rightAvailDx : Math.max(rightAvailDx, dx);
+          const switchMargin = stayRightClear < sumR * 0.50 ? sumR * 0.04 : sumR * 0.08;
+          if (fitRight) {
+            dirX = 1;
+          } else if (fitLeft || leftAvailDx > stayRightClear + switchMargin) {
+            const minCrossDist = (crossStepX * dy - bossStepY * dx) * crossInvHypot;
+            const minStayRight = Math.max(rightAvailDx, dx);
+            const allowFallbackCross =
+              stayRightClear < sumR * 0.57 &&
+              minCrossDist > stayRightClear + 1e-3 &&
+              (!unmaskRight ||
+                minCrossDist >= sumR * 0.56 ||
+                (minStayRight < sumR * 0.57 && minCrossDist > minStayRight + 1e-3));
+            if (minCrossDist >= safeBossClear - 1e-3 || allowFallbackCross) {
+              dirX = -1;
+              isCrossing = true;
+            } else {
+              dirX = 1;
+            }
+          } else {
+            dirX = 1;
+          }
+        } else {
+          if (!fitLeft && fitRight) {
+            dirX = 1;
+          } else if (fitLeft && !fitRight) {
+            dirX = -1;
+          } else if (rightAvailDx > leftAvailDx + 1e-3) {
+            dirX = 1;
+          } else if (leftAvailDx > rightAvailDx + 1e-3) {
+            dirX = -1;
+          } else {
+            dirX =
+              boss.x < midX - 1e-3
+                ? 1
+                : boss.x > midX + 1e-3
+                  ? -1
+                  : (boss.id + s.id) % 2 === 0
+                    ? 1
+                    : -1;
+          }
+          isCrossing = true;
+        }
       } else {
-        dirX =
-          Math.abs(dx) > 1e-3
-            ? dx > 0
-              ? 1
-              : -1
-            : boss.x < midX - 1e-3
+        // Boss has already passed below the spitter equator (dy < 0): always push away on the
+        // current side and never reverse a spitter across the Boss's rear center.
+        if (dx > 1e-3) {
+          dirX = 1;
+        } else if (dx < -1e-3) {
+          dirX = -1;
+        } else {
+          dirX =
+            boss.x < midX - 1e-3
               ? 1
               : boss.x > midX + 1e-3
                 ? -1
                 : (boss.id + s.id) % 2 === 0
                   ? 1
                   : -1;
-        neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+        }
       }
-      const pushX = Math.min(MAX_TICK_LATERAL_STEP, neededDx);
-      if (pushX > 1e-6) {
-        s.x = clampMoverX(
-          s.x + dirX * pushX,
-          s.radius,
-          stationaryPreXs[sIdx]!,
-          roadLeft,
-          roadRight,
-        );
-        shiftedAny = true;
+
+      const desiredAbsDx = isCrossing ? minDist : targetAbsDx;
+      const neededDx = Math.max(0, desiredAbsDx - dx * dirX);
+      const stepCap =
+        isCrossing && multiBossRelay
+          ? Math.max(fastStepX, 3.85)
+          : isCrossing || directOverlap || multiBossRelay
+            ? fastStepX
+            : approachStepX;
+      const rawPushX = Math.min(stepCap, neededDx);
+      if (rawPushX <= 1e-6) {
+        const prevHold = bossPartDirScratch[sIdx]!;
+        if (prevHold === 0) {
+          bossPartDirScratch[sIdx] = dirX;
+        } else if (prevHold !== dirX) {
+          bossPartDirScratch[sIdx] = 2;
+        }
+        continue;
+      }
+
+      statSortedByXScratch[affectedCount] = sIdx;
+      statPushDirScratch[sIdx] = dirX;
+      bossPartStepScratch[sIdx] = rawPushX;
+      affectedCount += 1;
+    }
+
+    if (affectedCount === 0) {
+      continue;
+    }
+
+    for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+      statPartDirScratch[sIdx] = 0;
+    }
+    for (let ai = 0; ai < affectedCount; ai += 1) {
+      const sIdx = statSortedByXScratch[ai]!;
+      const pDir = statPushDirScratch[sIdx]!;
+      statPartDirScratch[sIdx] = pDir;
+      const prevBossDir = bossPartDirScratch[sIdx]!;
+      if (prevBossDir === 0) {
+        bossPartDirScratch[sIdx] = pDir;
+      } else if (prevBossDir !== pDir) {
+        bossPartDirScratch[sIdx] = 2;
+      }
+    }
+
+    for (let i = 1; i < affectedCount; i += 1) {
+      const keyIdx = statSortedByXScratch[i]!;
+      const keyX = stationary[keyIdx]!.x;
+      let k = i - 1;
+      while (
+        k >= 0 &&
+        (stationary[statSortedByXScratch[k]!]!.x > keyX ||
+          (stationary[statSortedByXScratch[k]!]!.x === keyX &&
+            statSortedByXScratch[k]! > keyIdx))
+      ) {
+        statSortedByXScratch[k + 1] = statSortedByXScratch[k]!;
+        k -= 1;
+      }
+      statSortedByXScratch[k + 1] = keyIdx;
+    }
+
+    // Apply right-moving spitters rightmost-first, then left-moving spitters leftmost-first so
+    // packed rows shift in lockstep without inter-spitter lag or tunneling.
+    for (let pass = 0; pass < 2; pass += 1) {
+      const targetDir = pass === 0 ? 1 : -1;
+      const start = pass === 0 ? affectedCount - 1 : 0;
+      const end = pass === 0 ? -1 : affectedCount;
+      const step = pass === 0 ? -1 : 1;
+      for (let oi = start; oi !== end; oi += step) {
+        const sIdx = statSortedByXScratch[oi]!;
+        const dirX = statPushDirScratch[sIdx]!;
+        if (dirX !== targetDir) {
+          continue;
+        }
+        const s = stationary[sIdx]!;
+        const sSumR = boss.radius + s.radius;
+        const sMinDist = sSumR * ASHER_SEPARATION_RATIO;
+        const sdx = s.x - boss.x;
+        const sdy = s.y - boss.y;
+        const directOverlap = sdx * sdx + sdy * sdy < sMinDist * sMinDist;
+        let pushX = bossPartStepScratch[sIdx]!;
+        if (pushX > 1e-6) {
+          for (let mi = 0; mi < moving.length; mi += 1) {
+            const m = moving[mi]!;
+            if (m.id === boss.id) {
+              continue;
+            }
+            const mSumR = s.radius + m.radius;
+            const mdy = m.y - s.y;
+            if (!m.isBoss && directOverlap) {
+              // Never crush a rail-pinned non-boss mover against the road guardrail during Boss
+              // directOverlap; maintain a >= 0.60 * mSumR floor (equalizing corridor ratios or
+              // yielding under a vertically-clear stalled mover when the corridor is tight).
+              const room = computeRailPinnedMoverDirectOverlapRoom(
+                sIdx,
+                s,
+                m,
+                boss,
+                s,
+                dirX,
+                stationary,
+                stationaryLen,
+                moving,
+                moving.length,
+                roadLeft,
+                roadRight,
+              );
+              if (room < pushX) {
+                pushX = room > 0 ? room : 0;
+                if (pushX <= 1e-6) {
+                  break;
+                }
+              }
+              continue;
+            }
+            const minClear = m.isBoss ? mSumR * 0.62 : mSumR * 0.78;
+            const inOtherBossCorridor =
+              m.isBoss &&
+              !isBossEntering(m) &&
+              mdy < 0 &&
+              -mdy <=
+                mSumR * ASHER_SEPARATION_RATIO +
+                  Math.max(24, computeBossEffectiveStepY(m) * 45) +
+                  40;
+            if ((mdy < minClear && mdy > -minClear) || inOtherBossCorridor) {
+              const mdx = (m.x - s.x) * dirX;
+              if (mdx > -1e-3) {
+                let reqDx = inOtherBossCorridor
+                  ? minClear
+                  : Math.sqrt(Math.max(0, minClear * minClear - mdy * mdy));
+                if (!m.isBoss && mdy < 0 && -mdy < mSumR * 0.55) {
+                  const mEffMaxX = computeMoverEffectiveOuterStopX(
+                    m,
+                    sIdx,
+                    boss.id,
+                    dirX,
+                    stationary,
+                    stationaryLen,
+                    moving,
+                    moving.length,
+                    roadLeft,
+                    roadRight,
+                  );
+                  const mRailRoom = Math.max(0, (mEffMaxX - m.x) * dirX);
+                  if (mRailRoom < mSumR * 0.35) {
+                    const upperFloor = Math.min(minClear, mSumR * 0.64);
+                    if (upperFloor > reqDx) {
+                      reqDx = upperFloor;
+                    }
+                  }
+                }
+                const room = mdx - reqDx;
+                if (room < pushX) {
+                  pushX = room > 0 ? room : 0;
+                  if (pushX <= 1e-6) {
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        }
+        // If a packed partable stationary neighbor outside Boss minDist blocks our Boss-parting step,
+        // elastically compress that downstream stationary chain outermost-first at 0.68/0.85 packing
+        // (and propagate bossPartDirScratch), then enforce the hard non-tunneling clamp below.
+        let partClampRatio = 0.68;
+        if (pushX > 1e-6 && stationaryLen > 1) {
+          let maxPushFromImmov = pushX;
+          let minPartableRoom = pushX;
+          let hasPartableBlocker = false;
+          for (let k = 0; k < stationaryLen; k += 1) {
+            if (k === sIdx) {
+              continue;
+            }
+            const w = stationary[k]!;
+            const wSumR = s.radius + w.radius;
+            if (wSumR <= 0) {
+              continue;
+            }
+            const isPartableW = canStationaryLateralSeparate(w);
+            const reqDist = isPartableW ? wSumR * 0.68 : wSumR * 0.85;
+            const wdy = w.y - s.y;
+            if (wdy < reqDist && wdy > -reqDist) {
+              const wdx = (w.x - s.x) * dirX;
+              if (wdx > 1e-6) {
+                const reqDx = Math.sqrt(Math.max(0, reqDist * reqDist - wdy * wdy));
+                const room = wdx - reqDx;
+                const wCanShift = isPartableW && statPartDirScratch[k] !== -dirX;
+                if (wCanShift) {
+                  if (room < minPartableRoom) {
+                    minPartableRoom = room;
+                    hasPartableBlocker = true;
+                  }
+                } else if (room < maxPushFromImmov) {
+                  maxPushFromImmov = room > 0 ? room : 0;
+                }
+              }
+            }
+          }
+          if (hasPartableBlocker && maxPushFromImmov > 1e-4) {
+            const chainNeed = maxPushFromImmov - (minPartableRoom > 0 ? minPartableRoom : 0);
+            if (chainNeed > 1e-4) {
+              const compressedRatio = tryCompressStationaryChainForBoss(
+                sIdx,
+                dirX,
+                chainNeed,
+                boss,
+                directOverlap,
+                stationary,
+                stationaryLen,
+                stationaryPreXs,
+                moving,
+                moving.length,
+                roadLeft,
+                roadRight,
+              );
+              if (compressedRatio > 0) {
+                shiftedAny = true;
+                partClampRatio = compressedRatio;
+              } else if (compressedRatio < 0) {
+                partClampRatio = -compressedRatio;
+              }
+            }
+          }
+        }
+        // Never let Boss-parting shove a stationary unit through or crushingly into a stationary neighbor
+        if (pushX > 1e-6 && stationaryLen > 1) {
+          for (let k = 0; k < stationaryLen; k += 1) {
+            if (k === sIdx) {
+              continue;
+            }
+            const w = stationary[k]!;
+            const wSumR = s.radius + w.radius;
+            if (wSumR <= 0) {
+              continue;
+            }
+            const reqDist = canStationaryLateralSeparate(w)
+              ? wSumR * partClampRatio
+              : wSumR * 0.85;
+            const wdy = w.y - s.y;
+            if (wdy < reqDist && wdy > -reqDist) {
+              const wdx = (w.x - s.x) * dirX;
+              if (wdx > 1e-6) {
+                const reqDx = Math.sqrt(Math.max(0, reqDist * reqDist - wdy * wdy));
+                const room = wdx - reqDx;
+                if (room < pushX) {
+                  pushX = room > 0 ? room : 0;
+                  if (pushX <= 1e-6) {
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (pushX > 1e-6) {
+          s.x = clampMoverX(
+            s.x + dirX * pushX,
+            s.radius,
+            stationaryPreXs[sIdx]!,
+            roadLeft,
+            roadRight,
+          );
+          shiftedAny = true;
+        }
       }
     }
   }
   return shiftedAny;
+}
+
+function tryShiftStationaryChain(
+  startIdx: number,
+  dir: number,
+  desiredStep: number,
+  stationary: readonly Asher[],
+  stationaryLen: number,
+  stationaryPreXs: Float64Array,
+  moving: readonly Asher[],
+  movingLen: number,
+  pocketMoverIdx: number,
+  roadLeft: number,
+  roadRight: number,
+): number {
+  if (desiredStep <= 1e-4) {
+    return 0;
+  }
+  const first = stationary[startIdx]!;
+  if (
+    !canStationaryLateralSeparate(first) ||
+    statPartDirScratch[startIdx] === -dir ||
+    statPartDirScratch[startIdx] === 2
+  ) {
+    return 0;
+  }
+
+  for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+    statVisitedScratch[sIdx] = 0;
+  }
+  statVisitedScratch[startIdx] = 1;
+  statChainScratch[0] = startIdx;
+  let chainLen = 1;
+  let head = 0;
+  let avail = desiredStep;
+
+  while (head < chainLen) {
+    const uIdx = statChainScratch[head]!;
+    head += 1;
+    const u = stationary[uIdx]!;
+    if (
+      !canStationaryLateralSeparate(u) ||
+      statPartDirScratch[uIdx] === -dir ||
+      statPartDirScratch[uIdx] === 2
+    ) {
+      return 0;
+    }
+
+    const preXU = stationaryPreXs[uIdx]!;
+    const roadRoom = dir > 0 ? roadRight - u.radius - u.x : u.x - (roadLeft + u.radius);
+    const tickRoom =
+      dir > 0 ? preXU + MAX_TICK_LATERAL_STEP - u.x : u.x - (preXU - MAX_TICK_LATERAL_STEP);
+    if (roadRoom < avail) avail = roadRoom;
+    if (tickRoom < avail) avail = tickRoom;
+    if (avail <= 1e-4) {
+      return 0;
+    }
+
+    // Verify all-mover clearance (>= 0.72 * sumR for regular movers, full separation ratio for moving Bosses)
+    // including movers below clusterMaxY and approaching Bosses.
+    for (let mi = 0; mi < movingLen; mi += 1) {
+      if (mi === pocketMoverIdx) {
+        continue;
+      }
+      const m = moving[mi]!;
+      const mSumR = u.radius + m.radius;
+      const minClear = m.isBoss ? mSumR * ASHER_SEPARATION_RATIO : mSumR * 0.72;
+      const mdy = m.y - u.y;
+      const inBossCorridor =
+        m.isBoss &&
+        !isBossEntering(m) &&
+        mdy < 0 &&
+        -mdy <=
+          mSumR * ASHER_SEPARATION_RATIO +
+            Math.max(24, computeBossEffectiveStepY(m) * 45) +
+            40;
+      if ((mdy < minClear && mdy > -minClear) || inBossCorridor) {
+        const mdx = (m.x - u.x) * dir;
+        if (mdx > -1e-3) {
+          const reqDx = inBossCorridor
+            ? minClear
+            : Math.sqrt(Math.max(0, minClear * minClear - mdy * mdy));
+          const moverRoom = mdx - reqDx;
+          if (moverRoom < avail) {
+            avail = moverRoom;
+            if (avail <= 1e-4) {
+              return 0;
+            }
+          }
+        }
+      }
+    }
+
+    // Collect colliding partable stationary neighbors into chain; clamp strictly before immovable ones
+    for (let wIdx = 0; wIdx < stationaryLen; wIdx += 1) {
+      if (statVisitedScratch[wIdx] !== 0) {
+        continue;
+      }
+      const w = stationary[wIdx]!;
+      const sumR = u.radius + w.radius;
+      if (sumR <= 0) {
+        continue;
+      }
+      const dy = w.y - u.y;
+      if (dy >= sumR || dy <= -sumR) {
+        continue;
+      }
+      const dxDir = (w.x - u.x) * dir;
+      if (dxDir <= -1e-6) {
+        continue;
+      }
+      const reqSepX = Math.sqrt(Math.max(0, sumR * sumR - dy * dy));
+      const gap = dxDir - reqSepX;
+      if (gap < avail - 1e-4) {
+        if (canStationaryLateralSeparate(w)) {
+          if (statPartDirScratch[wIdx] === -dir || statPartDirScratch[wIdx] === 2) {
+            return 0;
+          }
+          statVisitedScratch[wIdx] = 1;
+          statChainScratch[chainLen] = wIdx;
+          chainLen += 1;
+        } else {
+          if (gap < avail) {
+            avail = gap;
+            if (avail <= 1e-4) {
+              return 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (avail <= 1e-4) {
+    return 0;
+  }
+  for (let ci = 0; ci < chainLen; ci += 1) {
+    const uIdx = statChainScratch[ci]!;
+    const u = stationary[uIdx]!;
+    u.x = clampMoverX(u.x + dir * avail, u.radius, stationaryPreXs[uIdx]!, roadLeft, roadRight);
+    statPartDirScratch[uIdx] = dir;
+  }
+  return avail;
+}
+
+function partStationarySpittersForPocketedMovers(
+  moving: readonly Asher[],
+  stationary: readonly Asher[],
+  stationaryPreXs: Float64Array,
+  roadLeft: number,
+  roadRight: number,
+): boolean {
+  const movingLen = moving.length;
+  const stationaryLen = stationary.length;
+  if (movingLen === 0 || stationaryLen === 0) {
+    return false;
+  }
+
+  let hasPartable = false;
+  for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+    statPartDirScratch[sIdx] = bossPartDirScratch[sIdx]!;
+    if (canStationaryLateralSeparate(stationary[sIdx]!)) {
+      hasPartable = true;
+    }
+  }
+  if (!hasPartable) {
+    return false;
+  }
+
+  let shiftedAny = false;
+  for (let mi = 0; mi < movingLen; mi += 1) {
+    const a = moving[mi]!;
+    if (a.isBoss || a.y <= 0) {
+      continue;
+    }
+    const minRoadX = roadLeft + a.radius;
+    const maxRoadX = roadRight - a.radius;
+
+    let leftIdx = -1;
+    let leftX = Number.NEGATIVE_INFINITY;
+    let rightIdx = -1;
+    let rightX = Number.POSITIVE_INFINITY;
+
+    for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+      const u = stationary[sIdx]!;
+      const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+      if (uMinDist <= 0) {
+        continue;
+      }
+      if (a.y > u.y + uMinDist * 0.25 || a.y < u.y - uMinDist * 0.88) {
+        continue;
+      }
+      const dx = a.x - u.x;
+      if (dx >= 0) {
+        if (dx < uMinDist * 2.0 && u.x > leftX) {
+          leftX = u.x;
+          leftIdx = sIdx;
+        }
+      } else {
+        if (-dx < uMinDist * 2.0 && u.x < rightX) {
+          rightX = u.x;
+          rightIdx = sIdx;
+        }
+      }
+    }
+
+    if (leftIdx >= 0 && rightIdx >= 0) {
+      const leftU = stationary[leftIdx]!;
+      const rightU = stationary[rightIdx]!;
+      const minL = (a.radius + leftU.radius) * ASHER_SEPARATION_RATIO;
+      const minR = (a.radius + rightU.radius) * ASHER_SEPARATION_RATIO;
+      const span = rightU.x - leftU.x;
+      const reqSpan = minL + minR;
+      const dlx = a.x - leftU.x;
+      const dly = a.y - leftU.y;
+      const drx = a.x - rightU.x;
+      const dry = a.y - rightU.y;
+      const overlapsFlank =
+        dlx * dlx + dly * dly < minL * minL || drx * drx + dry * dry < minR * minR;
+      const inDeepPocketY =
+        leftU.y - a.y < minL * 0.72 ||
+        rightU.y - a.y < minR * 0.72 ||
+        (overlapsFlank && (leftU.y - a.y < minL * 0.85 || rightU.y - a.y < minR * 0.85));
+      if (span < reqSpan + 1.5 && inDeepPocketY) {
+        const needed = reqSpan + 1.5 - span;
+        const halfStep = Math.min(1.4, needed * 0.55);
+        const movedL = tryShiftStationaryChain(
+          leftIdx,
+          -1,
+          halfStep,
+          stationary,
+          stationaryLen,
+          stationaryPreXs,
+          moving,
+          movingLen,
+          mi,
+          roadLeft,
+          roadRight,
+        );
+        const movedR = tryShiftStationaryChain(
+          rightIdx,
+          1,
+          halfStep,
+          stationary,
+          stationaryLen,
+          stationaryPreXs,
+          moving,
+          movingLen,
+          mi,
+          roadLeft,
+          roadRight,
+        );
+        if (movedL > 0 || movedR > 0) {
+          shiftedAny = true;
+        }
+        const rem = needed - movedL - movedR;
+        if (rem > 0.1) {
+          if (movedL <= 1e-4 && movedR > 1e-4) {
+            tryShiftStationaryChain(
+              rightIdx,
+              1,
+              Math.min(1.8 - movedR, rem),
+              stationary,
+              stationaryLen,
+              stationaryPreXs,
+              moving,
+              movingLen,
+              mi,
+              roadLeft,
+              roadRight,
+            );
+          } else if (movedR <= 1e-4 && movedL > 1e-4) {
+            tryShiftStationaryChain(
+              leftIdx,
+              -1,
+              Math.min(1.8 - movedL, rem),
+              stationary,
+              stationaryLen,
+              stationaryPreXs,
+              moving,
+              movingLen,
+              mi,
+              roadLeft,
+              roadRight,
+            );
+          }
+        }
+      }
+    } else if (leftIdx < 0 && rightIdx >= 0) {
+      const rightU = stationary[rightIdx]!;
+      const minR = (a.radius + rightU.radius) * ASHER_SEPARATION_RATIO;
+      const wallGap = rightU.x - minRoadX;
+      const nearLeftRail = a.x <= minRoadX + (a.radius + rightU.radius) * 0.45;
+      const inRailPocketY =
+        rightU.y - a.y < minR * 0.64 ||
+        (a.x <= minRoadX + 2.5 && rightU.y - a.y < minR * 0.76);
+      if (wallGap < minR - 0.5 && nearLeftRail && inRailPocketY) {
+        const needed = minR - wallGap;
+        const movedR = tryShiftStationaryChain(
+          rightIdx,
+          1,
+          Math.min(1.6, needed),
+          stationary,
+          stationaryLen,
+          stationaryPreXs,
+          moving,
+          movingLen,
+          mi,
+          roadLeft,
+          roadRight,
+        );
+        if (movedR > 0) {
+          shiftedAny = true;
+        }
+      }
+    } else if (rightIdx < 0 && leftIdx >= 0) {
+      const leftU = stationary[leftIdx]!;
+      const minL = (a.radius + leftU.radius) * ASHER_SEPARATION_RATIO;
+      const wallGap = maxRoadX - leftU.x;
+      const nearRightRail = a.x >= maxRoadX - (a.radius + leftU.radius) * 0.45;
+      const inRailPocketY =
+        leftU.y - a.y < minL * 0.64 ||
+        (a.x >= maxRoadX - 2.5 && leftU.y - a.y < minL * 0.76);
+      if (wallGap < minL - 0.5 && nearRightRail && inRailPocketY) {
+        const needed = minL - wallGap;
+        const movedL = tryShiftStationaryChain(
+          leftIdx,
+          -1,
+          Math.min(1.6, needed),
+          stationary,
+          stationaryLen,
+          stationaryPreXs,
+          moving,
+          movingLen,
+          mi,
+          roadLeft,
+          roadRight,
+        );
+        if (movedL > 0) {
+          shiftedAny = true;
+        }
+      }
+    }
+  }
+  return shiftedAny;
+}
+
+function clampLateralStepAgainstMovers(
+  selfIdx: number,
+  a: Asher,
+  dirX: number,
+  pushX: number,
+  movingLen: number,
+  maxRadius: number,
+  targetRatio: number,
+): number {
+  if (movingLen < 2 || pushX <= 1e-6 || dirX === 0) {
+    return pushX;
+  }
+  const searchMarginX = MAX_TICK_LATERAL_STEP + BOSS_PARTING_MAX_STEP_X + 6;
+  const searchMarginY = 6;
+  const searchDistX = (a.radius + maxRadius) * ASHER_SEPARATION_RATIO + searchMarginX;
+  const searchDistY = (a.radius + maxRadius) * ASHER_SEPARATION_RATIO + searchMarginY;
+  const cMinX = gridCellX(a.x - searchDistX);
+  const cMaxX = gridCellX(a.x + searchDistX);
+  const cMinY = gridCellY(a.y - searchDistY);
+  const cMaxY = gridCellY(a.y + searchDistY);
+  let clamped = pushX;
+  for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+    const rowOffset = cy * GRID_COLS;
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      let j = gridHead[rowOffset + cx]!;
+      while (j !== -1) {
+        if (j !== selfIdx) {
+          const other = movingScratch[j]!;
+          const mSumR = a.radius + other.radius;
+          // Trailing followers (>= 0.35 * sumR behind a) only enforce a 0.68 * minDist floor
+          // so front leaders steering around spitters are never frozen by trailers behind them,
+          // closing the dead-zone gap below openDoorwayBypass (0.45 * reqDist).
+          const effRatio = a.y - other.y >= mSumR * 0.35 ? Math.min(targetRatio, 0.68) : targetRatio;
+          const reqDist = mSumR * ASHER_SEPARATION_RATIO * effRatio;
+          const mdy = other.y - a.y;
+          if (mdy < reqDist && mdy > -reqDist) {
+            const mdx = (other.x - a.x) * dirX;
+            if (mdx > -1e-3) {
+              const reqDx = Math.sqrt(Math.max(0, reqDist * reqDist - mdy * mdy));
+              const avail = mdx - reqDx;
+              if (avail < clamped) {
+                clamped = avail > 0 ? avail : 0;
+                if (clamped <= 1e-6) {
+                  return 0;
+                }
+              }
+            }
+          }
+        }
+        j = gridNext[j]!;
+      }
+    }
+  }
+  return clamped;
+}
+
+function clampLateralStepAgainstStationary(
+  a: Asher,
+  dirX: number,
+  stepX: number,
+  stationaryLen: number,
+  targetRatio: number,
+): number {
+  if (stationaryLen === 0 || stepX <= 1e-6 || dirX === 0) {
+    return stepX;
+  }
+  let clamped = stepX;
+  for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
+    const u = stationaryScratch[sIdx]!;
+    const reqDist = (a.radius + u.radius) * targetRatio;
+    const udy = u.y - a.y;
+    if (udy < reqDist && udy > -reqDist) {
+      const udx = (u.x - a.x) * dirX;
+      if (udx > -1e-3) {
+        const reqDx = Math.sqrt(Math.max(0, reqDist * reqDist - udy * udy));
+        const avail = udx - reqDx;
+        if (avail < clamped) {
+          clamped = avail > 0 ? avail : 0;
+          if (clamped <= 1e-6) {
+            return 0;
+          }
+        }
+      }
+    }
+  }
+  return clamped;
 }
 
 function selectBestClusterGapInto(
@@ -7300,8 +9608,9 @@ function precomputeStationaryClusters(
             continue;
           }
           const linkDist = uMinDist + vMinDist + 0.5;
+          const maxLinkDy = Math.min(uMinDist, vMinDist) + Math.min(u.radius, v.radius);
           const ldx = u.x - v.x;
-          if (ldx * ldx + ldy * ldy < linkDist * linkDist) {
+          if (Math.abs(ldy) <= maxLinkDy && ldx * ldx + ldy * ldy < linkDist * linkDist) {
             statVisitedScratch[vIdx] = 1;
             statClusterScratch[cLen] = vIdx;
             cLen += 1;
@@ -7516,6 +9825,13 @@ function separateMovingAshers(
         roadRight,
         midX,
       );
+      partStationarySpittersForPocketedMovers(
+        movingScratch,
+        stationaryScratch,
+        stationaryPreXScratch,
+        roadLeft,
+        roadRight,
+      );
     }
     if (stationaryLen > 1) {
       separateStationaryRangedAshers(
@@ -7639,6 +9955,32 @@ function separateMovingAshers(
 
   for (let i = 0; i < movingLen; i += 1) {
     statBrakeExemptScratch[i] = 0;
+    statPushDirScratch[i] = 0;
+  }
+
+  // Sort moving indices front-to-back (descending y, tie-break ascending id) ONCE before Step 1
+  // so Step 1 gap allocation agrees with Step 2 aWins priority (preventing trailer-steals-gap
+  // ordering inversions in 52.5px doorways like T5 s=1750).
+  if (stationaryLen > 0 && movingLen > 0) {
+    for (let i = 0; i < movingLen; i += 1) {
+      movingOrderScratch[i] = i;
+    }
+    for (let oi = 1; oi < movingLen; oi += 1) {
+      const keyIdx = movingOrderScratch[oi]!;
+      const keyA = movingScratch[keyIdx]!;
+      let k = oi - 1;
+      while (k >= 0) {
+        const prevIdx = movingOrderScratch[k]!;
+        const prevA = movingScratch[prevIdx]!;
+        if (prevA.y < keyA.y || (prevA.y === keyA.y && prevA.id > keyA.id)) {
+          movingOrderScratch[k + 1] = prevIdx;
+          k -= 1;
+        } else {
+          break;
+        }
+      }
+      movingOrderScratch[k + 1] = keyIdx;
+    }
   }
 
   let anyMovingOverlap = false;
@@ -7646,14 +9988,11 @@ function separateMovingAshers(
     let hadDeepOverlap = false;
     let hadSevereCrush = false;
 
-    for (let i = 0; i < movingLen; i += 1) {
-      statPushDirScratch[i] = 0;
-    }
-
     // Step 1: Resolve moving ashers steering around precomputed stationary obstacle clusters
-    // (zero per-pass BFS and zero closures; all lateral steps strictly bounded by clampMoverX)
+    // in front-to-back order (zero per-pass BFS and zero closures; all steps bounded by clampMoverX)
     if (stationaryLen > 0) {
-      for (let i = 0; i < movingLen; i += 1) {
+      for (let oi = 0; oi < movingLen; oi += 1) {
+        const i = movingOrderScratch[oi]!;
         const groupIdx = moverRadiusGroupScratch[i]!;
         if (groupIdx < 0) {
           continue;
@@ -7694,16 +10033,25 @@ function separateMovingAshers(
             const flags = clusterFlagsScratch[cIdx]!;
             const canPassLeft = (flags & 1) !== 0;
             const canPassRight = (flags & 2) !== 0;
+            const leftWallGap = seed.x - minRoadX;
+            const rightWallGap = maxRoadX - seed.x;
+            const absSeedDy = Math.abs(seedDy);
             const squeezePassLeft =
               !canPassLeft &&
               seedDx < -1e-3 &&
               seedDy > -seedMinDist * 0.65 &&
-              seed.x - minRoadX >= seedSumR * 0.72;
+              (leftWallGap >= seedSumR * 0.72 ||
+                (leftWallGap >= seedSumR * 0.55 &&
+                  leftWallGap > absSeedDy + seedSumR * 0.02) ||
+                (absSeedDy < seedSumR * 0.55 && leftWallGap > absSeedDy));
             const squeezePassRight =
               !canPassRight &&
               seedDx > 1e-3 &&
               seedDy > -seedMinDist * 0.65 &&
-              maxRoadX - seed.x >= seedSumR * 0.72;
+              (rightWallGap >= seedSumR * 0.72 ||
+                (rightWallGap >= seedSumR * 0.55 &&
+                  rightWallGap > absSeedDy + seedSumR * 0.02) ||
+                (absSeedDy < seedSumR * 0.55 && rightWallGap > absSeedDy));
             if (squeezePassLeft || squeezePassRight) {
               statBrakeExemptScratch[i] = 1;
             }
@@ -7723,18 +10071,12 @@ function separateMovingAshers(
               : seedMinDist;
             let dirX: number;
             let neededDx: number;
-            if (!effectiveCanPassLeft && effectiveCanPassRight) {
+            if (a.y <= seed.y && !effectiveCanPassLeft && effectiveCanPassRight) {
               dirX = 1;
-              neededDx = Math.max(
-                0,
-                (a.y <= seed.y ? seedMinDist : targetAbsDx) - seedDx,
-              );
-            } else if (effectiveCanPassLeft && !effectiveCanPassRight) {
+              neededDx = Math.max(0, seedMinDist - seedDx);
+            } else if (a.y <= seed.y && effectiveCanPassLeft && !effectiveCanPassRight) {
               dirX = -1;
-              neededDx = Math.max(
-                0,
-                (a.y <= seed.y ? seedMinDist : targetAbsDx) + seedDx,
-              );
+              neededDx = Math.max(0, seedMinDist + seedDx);
             } else {
               dirX =
                 Math.abs(seedDx) > 1e-3
@@ -7750,7 +10092,12 @@ function separateMovingAshers(
                         : -1;
               neededDx = Math.max(0, targetAbsDx - Math.abs(seedDx));
             }
-            if (seedDirectOverlap) {
+            const seedCrossingTop =
+              seedDy < 0 &&
+              ((!effectiveCanPassLeft && effectiveCanPassRight && seedDx < seedMinDist * 0.5) ||
+                (!effectiveCanPassRight && effectiveCanPassLeft && seedDx > -seedMinDist * 0.5));
+            const seedFlankClear = !seedCrossingTop && Math.abs(seedDx) >= seedSumR * 0.66;
+            if (sepPass === 0 && seedDirectOverlap && !seedFlankClear) {
               const prevDir = statPushDirScratch[i]!;
               statPushDirScratch[i] = prevDir === 0 || prevDir === dirX ? dirX : 2;
             }
@@ -7768,7 +10115,15 @@ function separateMovingAshers(
                     Math.max(0, targetAbsDx - Math.abs(seedDx)),
                     Math.max(0, seedMinDist * 0.75 - Math.sqrt(seedDistSq)),
                   );
-            const pushX = Math.min(maxStep, effectiveNeededDx);
+            const pushX = clampLateralStepAgainstMovers(
+              i,
+              a,
+              dirX,
+              Math.min(maxStep, effectiveNeededDx),
+              movingLen,
+              maxRadius,
+              !seedDirectOverlap ? 0.80 : seedDeepOverlap ? 0.73 : 0.76,
+            );
             if (pushX > 0) {
               a.x = clampMoverX(a.x + dirX * pushX, a.radius, preXA, roadLeft, roadRight);
             }
@@ -7786,6 +10141,7 @@ function separateMovingAshers(
                   ((!effectiveCanPassLeft && effectiveCanPassRight && dxAfter < seedMinDist * 0.5) ||
                     (!effectiveCanPassRight && effectiveCanPassLeft && dxAfter > -seedMinDist * 0.5));
                 const squeezingSide = dirY < 0 && (squeezePassLeft || squeezePassRight);
+                const flankCleared = !crossingTopCap && Math.abs(dxAfter) >= seedSumR * 0.66;
                 const origAY = a.y;
                 const aWasEngageable = origAY + a.radius > TOP_ENGAGE_Y;
                 const engageMinAY = aWasEngageable
@@ -7793,7 +10149,7 @@ function separateMovingAshers(
                   : Math.min(origAY, 0.01);
                 const minAY = Math.max(preYA, engageMinAY);
                 const maxAY = computeMaxForwardY(a, preYA, origAY, defenseLineY);
-                if (!squeezingSide) {
+                if (!squeezingSide && !flankCleared) {
                   if (dirY < 0 && (crossingTopCap || distAfter < seedMinDist * 0.90)) {
                     const brakeY = Math.min(
                       overlapAfter,
@@ -7829,19 +10185,35 @@ function separateMovingAshers(
             continue;
           }
 
+          const flags = clusterFlagsScratch[cIdx]!;
+          const canPassLeft = (flags & 1) !== 0;
+          const canPassRight = (flags & 2) !== 0;
+          const minClusterId = clusterMinIdScratch[cIdx]!;
+
           let hasDirectOverlap = false;
           let hasDeepDirectOverlap = false;
+          let hasPreStepUnflankedOverlap = false;
           for (let ci = 0; ci < cLen; ci += 1) {
             const u = stationaryScratch[clusterMembersScratch[cOffset + ci]!]!;
-            const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+            const uSumR = a.radius + u.radius;
+            const uMinDist = uSumR * ASHER_SEPARATION_RATIO;
             const udx = a.x - u.x;
             const udy = a.y - u.y;
             const udSq = udx * udx + udy * udy;
             if (udSq < uMinDist * uMinDist) {
               hasDirectOverlap = true;
+              if (udy < 0) {
+                const blockedRailSide =
+                  (!canPassLeft && canPassRight && udx < 0) ||
+                  (!canPassRight && canPassLeft && udx > 0);
+                if (blockedRailSide || Math.abs(udx) < uSumR * 0.66) {
+                  hasPreStepUnflankedOverlap = true;
+                }
+              } else if (Math.abs(udx) < uSumR * 0.66) {
+                hasPreStepUnflankedOverlap = true;
+              }
               if (udSq < (uMinDist * 0.75) * (uMinDist * 0.75)) {
                 hasDeepDirectOverlap = true;
-                break;
               }
             }
           }
@@ -7855,11 +10227,6 @@ function separateMovingAshers(
           if (!hasDirectOverlap && !inApproachEnvelope) {
             continue;
           }
-
-          const flags = clusterFlagsScratch[cIdx]!;
-          const canPassLeft = (flags & 1) !== 0;
-          const canPassRight = (flags & 2) !== 0;
-          const minClusterId = clusterMinIdScratch[cIdx]!;
 
           if (a.y > clusterMaxY) {
             for (let ci = 0; ci < cLen; ci += 1) {
@@ -7879,9 +10246,11 @@ function separateMovingAshers(
                     : (a.id + u.id) % 2 === 0
                       ? 1
                       : -1;
-                const prevDir = statPushDirScratch[i]!;
-                statPushDirScratch[i] =
-                  prevDir === 0 || prevDir === outDirX ? outDirX : 2;
+                if (sepPass === 0) {
+                  const prevDir = statPushDirScratch[i]!;
+                  statPushDirScratch[i] =
+                    prevDir === 0 || prevDir === outDirX ? outDirX : 2;
+                }
                 const targetAbsDx = Math.sqrt(Math.max(0, uMinDist * uMinDist - udy * udy));
                 const neededDx = Math.max(0, targetAbsDx - Math.abs(udx));
                 const uDeep = dSq < (uMinDist * 0.75) * (uMinDist * 0.75);
@@ -7909,6 +10278,17 @@ function separateMovingAshers(
                       pushX = safePush;
                     }
                   }
+                }
+                if (pushX > 0) {
+                  pushX = clampLateralStepAgainstMovers(
+                    i,
+                    a,
+                    outDirX,
+                    pushX,
+                    movingLen,
+                    maxRadius,
+                    uDeep ? 0.73 : 0.76,
+                  );
                 }
                 if (pushX > 0) {
                   a.x = clampMoverX(a.x + outDirX * pushX, a.radius, preXA, roadLeft, roadRight);
@@ -8024,13 +10404,22 @@ function separateMovingAshers(
                   }
                   if (!gapOccupiedByLeader) {
                     const dxGap = localGapX - a.x;
-                    const pushX = Math.min(
-                      hasDeepDirectOverlap ? deepStatStepX : statStepX,
-                      Math.abs(dxGap),
+                    const gapDir = dxGap > 0 ? 1 : dxGap < 0 ? -1 : 0;
+                    const pushX = clampLateralStepAgainstMovers(
+                      i,
+                      a,
+                      gapDir,
+                      Math.min(
+                        hasDeepDirectOverlap ? deepStatStepX : statStepX,
+                        Math.abs(dxGap),
+                      ),
+                      movingLen,
+                      maxRadius,
+                      0.82,
                     );
                     if (pushX > 1e-6) {
                       a.x = clampMoverX(
-                        a.x + (dxGap > 0 ? pushX : -pushX),
+                        a.x + gapDir * pushX,
                         a.radius,
                         preXA,
                         roadLeft,
@@ -8045,32 +10434,45 @@ function separateMovingAshers(
                         origAY,
                         maxAY,
                       );
-                    }
-                    tookLocalGap = true;
-                    statBrakeExemptScratch[i] = inCollapsingVise ? 2 : 1;
-                    if (inCollapsingVise) {
+                      tookLocalGap = true;
+                      statBrakeExemptScratch[i] = 2;
                       statPushDirScratch[i] = 2;
-                    } else if (hasDirectOverlap && Math.abs(dxGap) > 1e-3) {
-                      const gapDirX = dxGap > 0 ? 1 : -1;
-                      const prevDir = statPushDirScratch[i]!;
-                      statPushDirScratch[i] = prevDir === 0 || prevDir === gapDirX ? gapDirX : 2;
+                    } else {
+                      // Only exempt from Y-braking when horizontally clear of flanking spitters
+                      // (or aligned in the throat); never skip Y-braking while directly atop a spitter.
+                      const clearOfLeftU =
+                        leftU === null || a.x - leftU.x >= (a.radius + leftU.radius) * 0.65;
+                      const clearOfRightU =
+                        rightU === null || rightU.x - a.x >= (a.radius + rightU.radius) * 0.65;
+                      const alignedInLocalGap =
+                        Math.abs(a.x - localGapX) <= 5 || (clearOfLeftU && clearOfRightU);
+                      if (alignedInLocalGap) {
+                        tookLocalGap = true;
+                        statBrakeExemptScratch[i] = 1;
+                      } else {
+                        queuedAtLocalGap = true;
+                      }
+                      if (hasDirectOverlap && Math.abs(dxGap) > 1e-3) {
+                        const gapDirX = dxGap > 0 ? 1 : -1;
+                        const prevDir = statPushDirScratch[i]!;
+                        statPushDirScratch[i] = prevDir === 0 || prevDir === gapDirX ? gapDirX : 2;
+                      }
                     }
                   } else {
-                    // Queue cleanly behind the leader: skip cluster-bypass side shove into the
-                    // leader, while STILL running direct spitter push-out & Y-braking below.
-                    queuedAtLocalGap = true;
+                    // Only suppress cluster-bypass when already right at the occupied throat and
+                    // dirX would shove directly into the leader; if dirX routes AWAY from the
+                    // clogged gap (or a is still far from the throat), allow normal guarded bypass
+                    // so heavy/flanking units never freeze in circular waits behind occupied gaps.
+                    if ((localGapX - a.x) * dirX > 0 && Math.abs(localGapX - a.x) <= a.radius * 1.2) {
+                      queuedAtLocalGap = true;
+                    }
                   }
                 }
               }
             }
 
             if (!tookLocalGap) {
-              if (statBrakeExemptScratch[i] === 2) {
-                statPushDirScratch[i] = 2;
-              } else if (hasDirectOverlap && !queuedAtLocalGap) {
-                const prevDir = statPushDirScratch[i]!;
-                statPushDirScratch[i] = prevDir === 0 || prevDir === dirX ? dirX : 2;
-              }
+              let effectivePinDir = hasDirectOverlap && !queuedAtLocalGap ? dirX : 0;
               if (sepPass === 0 && !queuedAtLocalGap) {
                 const neededDx =
                   dirX > 0 ? Math.max(0, clusterRight - a.x) : Math.max(0, a.x - clusterLeft);
@@ -8096,9 +10498,10 @@ function separateMovingAshers(
                         deepestPenU = u;
                       }
                     }
-                    // Only treat u as a lateral path blocker when a is vertically inside u's mid-body
-                    // (|udy| < 0.55 * uMinDist), never when gliding around the upper arc above the cluster.
-                    if (Math.abs(udy) < uMinDist * 0.55 && (u.x - a.x) * dirX > 0) {
+                    // Synchronized 0.60 * uMinDist upper-arc threshold with sepPass > 0 penU guard:
+                    // eliminates the [0.55, 0.62) sepPass=0 vs sepPass=1 cancellation dead zone while
+                    // guaranteeing >= 0.588 sumR clearance even directly over a stationary member.
+                    if (Math.abs(udy) < uMinDist * 0.60 && (u.x - a.x) * dirX > 0) {
                       const clearDx = Math.sqrt(Math.max(0, uMinDist * uMinDist - udy * udy));
                       const safeGap = Math.abs(u.x - a.x) - clearDx;
                       if (safeGap < pushX) {
@@ -8108,40 +10511,16 @@ function separateMovingAshers(
                     }
                   }
                 }
-                // R28-A1 guard: during proactive approach-envelope steering (!hasDirectOverlap),
-                // never shove laterally into an adjacent moving neighbor below a safe 0.78*sumR
-                // cushion (ignoring vertical-only |mDy| >= 0.78*sumR and behind dxToOther <= 0).
-                if (!hasDirectOverlap && pushX > 0 && movingLen >= 2) {
-                  const searchDist = (a.radius + maxRadius) * 0.78 + pushX + 8;
-                  const cMinX = gridCellX(a.x - searchDist);
-                  const cMaxX = gridCellX(a.x + searchDist);
-                  const cMinY = gridCellY(a.y - searchDist);
-                  const cMaxY = gridCellY(a.y + searchDist);
-                  for (let cy = cMinY; cy <= cMaxY && pushX > 0; cy += 1) {
-                    const rowOffset = cy * GRID_COLS;
-                    for (let cx = cMinX; cx <= cMaxX && pushX > 0; cx += 1) {
-                      let mIdx = gridHead[rowOffset + cx]!;
-                      while (mIdx !== -1) {
-                        if (mIdx !== i) {
-                          const other = movingScratch[mIdx]!;
-                          const mMinDist = (a.radius + other.radius) * 0.78;
-                          const mDy = a.y - other.y;
-                          const dxToOther = (other.x - a.x) * dirX;
-                          if (Math.abs(mDy) < mMinDist && dxToOther > 1e-3) {
-                            const clearDx = Math.sqrt(Math.max(0, mMinDist * mMinDist - mDy * mDy));
-                            const safeGap = Math.max(0, dxToOther - clearDx);
-                            if (safeGap < pushX) {
-                              pushX = safeGap;
-                              if (pushX <= 0) {
-                                break;
-                              }
-                            }
-                          }
-                        }
-                        mIdx = gridNext[mIdx]!;
-                      }
-                    }
-                  }
+                if (pushX > 0) {
+                  pushX = clampLateralStepAgainstMovers(
+                    i,
+                    a,
+                    dirX,
+                    pushX,
+                    movingLen,
+                    maxRadius,
+                    !hasDirectOverlap ? 0.80 : hasDeepDirectOverlap ? 0.73 : 0.76,
+                  );
                 }
                 if (pushX > 0) {
                   a.x = clampMoverX(a.x + dirX * pushX, a.radius, preXA, roadLeft, roadRight);
@@ -8149,6 +10528,7 @@ function separateMovingAshers(
                   const pDx = a.x - deepestPenU.x;
                   const pDy = a.y - deepestPenU.y;
                   const escapeDirX = Math.abs(pDx) > 1e-3 ? (pDx > 0 ? 1 : -1) : -dirX;
+                  effectivePinDir = escapeDirX;
                   const targetAbsDx = Math.sqrt(
                     Math.max(0, deepestPenMinDist * deepestPenMinDist - pDy * pDy),
                   );
@@ -8156,7 +10536,12 @@ function separateMovingAshers(
                     maxClusterStep,
                     Math.max(0, targetAbsDx - Math.abs(pDx)),
                   );
-                  // Keep escape away from any opposite-side cluster member at the same Y
+                  // Keep escape away from road wall and any opposite-side cluster member at the same Y
+                  const wallGap =
+                    escapeDirX > 0 ? Math.max(0, maxRoadX - a.x) : Math.max(0, a.x - minRoadX);
+                  if (wallGap < escapeStep) {
+                    escapeStep = wallGap;
+                  }
                   for (let ci = 0; ci < cLen; ci += 1) {
                     const u = stationaryScratch[clusterMembersScratch[cOffset + ci]!]!;
                     if (u === deepestPenU) continue;
@@ -8168,6 +10553,17 @@ function separateMovingAshers(
                         escapeStep = midGap;
                       }
                     }
+                  }
+                  if (escapeStep > 0) {
+                    escapeStep = clampLateralStepAgainstMovers(
+                      i,
+                      a,
+                      escapeDirX,
+                      escapeStep,
+                      movingLen,
+                      maxRadius,
+                      0.75,
+                    );
                   }
                   if (escapeStep > 0) {
                     a.x = clampMoverX(
@@ -8192,12 +10588,11 @@ function separateMovingAshers(
                   const udx = a.x - u.x;
                   const udy = a.y - u.y;
                   const udSq = udx * udx + udy * udy;
-                  // Do not trigger opposite-dirX penU reversal when gliding over the upper arc
-                  // (udy < 0 && -udy >= 0.62 * uMinDist -> clearance >= 0.608 sumR even at dx=0),
+                  // Synchronized with sepPass === 0 (0.60 * uMinDist -> clearance >= 0.588 sumR at dx=0),
                   // eliminating sepPass=0 vs sepPass=1 oscillation deadlocks above halted spitters.
                   if (
                     udSq < (uMinDist * 0.72) * (uMinDist * 0.72) &&
-                    !(udy < 0 && -udy >= uMinDist * 0.62)
+                    !(udy < 0 && -udy >= uMinDist * 0.60)
                   ) {
                     const ud = Math.sqrt(udSq);
                     const depth = uMinDist - ud;
@@ -8214,6 +10609,7 @@ function separateMovingAshers(
                   const targetAbsDx = Math.sqrt(Math.max(0, penMinDist * penMinDist - pDy * pDy));
                   const pDx = a.x - penU.x;
                   const escapeDirX = Math.abs(pDx) > 1e-3 ? (pDx > 0 ? 1 : -1) : dirX;
+                  effectivePinDir = escapeDirX;
                   const neededDx = Math.min(
                     Math.max(0, targetAbsDx - Math.abs(pDx)),
                     Math.max(0, penMinDist * 0.75 - penDist),
@@ -8243,21 +10639,40 @@ function separateMovingAshers(
                   }
                 }
               }
+              if (sepPass === 0) {
+                if (statBrakeExemptScratch[i] === 2) {
+                  statPushDirScratch[i] = 2;
+                } else if (effectivePinDir !== 0 && hasPreStepUnflankedOverlap) {
+                  const prevDir = statPushDirScratch[i]!;
+                  statPushDirScratch[i] =
+                    prevDir === 0 || prevDir === effectivePinDir ? effectivePinDir : 2;
+                }
+              }
 
               if (a.y > 0) {
                 let worstOverlap = 0;
                 let worstMinDist = 0;
                 let worstDirY = 0;
                 let worstNormalY = 1;
+                let allTopFlanksCleared = true;
                 for (let ci = 0; ci < cLen; ci += 1) {
                   const u = stationaryScratch[clusterMembersScratch[cOffset + ci]!]!;
-                  const uMinDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO;
+                  const uSumR = a.radius + u.radius;
+                  const uMinDist = uSumR * ASHER_SEPARATION_RATIO;
                   const dxAfter = a.x - u.x;
                   const dyAfter = a.y - u.y;
                   const distAfterSq = dxAfter * dxAfter + dyAfter * dyAfter;
                   if (distAfterSq < uMinDist * uMinDist) {
                     const distAfter = Math.sqrt(distAfterSq);
                     const overlapAfter = uMinDist - distAfter;
+                    if (dyAfter < 0) {
+                      const blockedRailSide =
+                        (!canPassLeft && canPassRight && dxAfter < 0) ||
+                        (!canPassRight && canPassLeft && dxAfter > 0);
+                      if (blockedRailSide || Math.abs(dxAfter) < uSumR * 0.66) {
+                        allTopFlanksCleared = false;
+                      }
+                    }
                     if (overlapAfter > worstOverlap) {
                       worstOverlap = overlapAfter;
                       worstMinDist = uMinDist;
@@ -8277,6 +10692,7 @@ function separateMovingAshers(
                   if (
                     statBrakeExemptScratch[i] === 0 &&
                     worstDirY < 0 &&
+                    !allTopFlanksCleared &&
                     (sepPass === 0 || worstOverlap > worstMinDist * 0.10)
                   ) {
                     const headOnTop = worstNormalY > 0.65 || worstOverlap > worstMinDist * 0.12;
@@ -8315,6 +10731,7 @@ function separateMovingAshers(
 
             if (sepPass === 0) {
               const dxGap = bestGapX - a.x;
+              const gapDir = dxGap > 0 ? 1 : dxGap < 0 ? -1 : 0;
               const baseStep = Math.max(a.vy, a.speed) * FIXED_DT;
               const softGapStep =
                 movingLen >= 2 ? Math.min(statStepX, Math.max(0.9, baseStep * 1.6)) : statStepX;
@@ -8323,10 +10740,21 @@ function separateMovingAshers(
                 : hasDirectOverlap
                   ? statStepX
                   : softGapStep;
-              const pushX = Math.min(gapStep, Math.abs(dxGap));
+              let pushX = clampLateralStepAgainstMovers(
+                i,
+                a,
+                gapDir,
+                Math.min(gapStep, Math.abs(dxGap)),
+                movingLen,
+                maxRadius,
+                !hasDirectOverlap ? 0.80 : hasDeepDirectOverlap ? 0.73 : 0.76,
+              );
+              if (pushX > 1e-6) {
+                pushX = clampLateralStepAgainstStationary(a, gapDir, pushX, stationaryLen, 0.78);
+              }
               if (pushX > 1e-6) {
                 a.x = clampMoverX(
-                  a.x + (dxGap > 0 ? pushX : -pushX),
+                  a.x + gapDir * pushX,
                   a.radius,
                   preXA,
                   roadLeft,
@@ -8370,9 +10798,11 @@ function separateMovingAshers(
                     : a.x >= worstU.x
                       ? 1
                       : -1;
-                const prevDir = statPushDirScratch[i]!;
-                statPushDirScratch[i] =
-                  prevDir === 0 || prevDir === outDirX ? outDirX : 2;
+                if (sepPass === 0) {
+                  const prevDir = statPushDirScratch[i]!;
+                  statPushDirScratch[i] =
+                    prevDir === 0 || prevDir === outDirX ? outDirX : 2;
+                }
 
                 const dxAfter = a.x - worstU.x;
                 const dyAfter = a.y - worstU.y;
@@ -8416,9 +10846,17 @@ function separateMovingAshers(
       }
     }
 
-    // Step 2: Moving-vs-moving separation over the pre-collected deterministic candidate pairs
+    // Step 2: Moving-vs-moving separation over the pre-collected deterministic candidate pairs.
+    // Symmetric Gauss-Seidel (alternating sweep direction on odd sepPass) eliminates ascending-ID
+    // compression bias where higher-ID neighbors systematically re-crush lower-ID pairs.
     if (pairCount > 0) {
-      for (let p = 0; p < pairCount; p += 1) {
+      const reverseSweep = stationaryLen > 0 && (sepPass & 1) === 1;
+      // On late corrective passes (sepPass >= 3) near stationary obstacles,
+      // restrict separation to compressed pairs (< 0.78 on pass 3, < 0.70 on severe-crush passes 4-5)
+      // so shallow neighbors can never re-crush a severely compressed pair on the final pass.
+      const lateActiveRatio = sepPass >= 4 ? 0.70 : sepPass === 3 ? 0.78 : 1.0;
+      for (let pStep = 0; pStep < pairCount; pStep += 1) {
+        const p = reverseSweep ? pairCount - 1 - pStep : pStep;
         const i = pairAScratch[p]!;
         const j = pairBScratch[p]!;
         const a = movingScratch[i]!;
@@ -8437,7 +10875,11 @@ function separateMovingAshers(
           continue;
         }
         const distSq = dx * dx + dy * dy;
-        if (distSq >= minDist * minDist) {
+        const activeDist =
+          lateActiveRatio < 1 && stationaryLen > 0 && a.y > 20 && b.y > 20
+            ? minDist * lateActiveRatio
+            : minDist;
+        if (distSq >= activeDist * activeDist) {
           continue;
         }
         anyMovingOverlap = true;
@@ -8456,8 +10898,15 @@ function separateMovingAshers(
           let neededDx: number;
           if (weightA === 0 && weightB === 1) {
             const dxBA = -dx;
-            const canPassLeft = a.x - minDist >= roadLeft + b.radius - 1e-3;
-            const canPassRight = a.x + minDist <= roadRight - b.radius + 1e-3;
+            const dyBA = -dy;
+            const leftGap = a.x - (roadLeft + b.radius);
+            const rightGap = roadRight - b.radius - a.x;
+            const canPassLeft =
+              leftGap >= minDist - 1e-3 ||
+              (dxBA < -1e-3 && dyBA > -sumR * 0.56 && leftGap >= sumR * 0.56);
+            const canPassRight =
+              rightGap >= minDist - 1e-3 ||
+              (dxBA > 1e-3 && dyBA > -sumR * 0.56 && rightGap >= sumR * 0.56);
             let bDirX: number;
             if (!canPassLeft && canPassRight) {
               bDirX = 1;
@@ -8482,8 +10931,14 @@ function separateMovingAshers(
             }
             dirX = -bDirX;
           } else if (weightA === 1 && weightB === 0) {
-            const canPassLeft = b.x - minDist >= roadLeft + a.radius - 1e-3;
-            const canPassRight = b.x + minDist <= roadRight - a.radius + 1e-3;
+            const leftGap = b.x - (roadLeft + a.radius);
+            const rightGap = roadRight - a.radius - b.x;
+            const canPassLeft =
+              leftGap >= minDist - 1e-3 ||
+              (dx < -1e-3 && dy > -sumR * 0.56 && leftGap >= sumR * 0.56);
+            const canPassRight =
+              rightGap >= minDist - 1e-3 ||
+              (dx > 1e-3 && dy > -sumR * 0.56 && rightGap >= sumR * 0.56);
             if (!canPassLeft && canPassRight) {
               dirX = 1;
               neededDx = Math.max(0, targetAbsDx - dx);
@@ -8543,7 +10998,9 @@ function separateMovingAshers(
           const bWallBlocked =
             (dirX > 0 && b.x <= roadLeft + b.radius + 0.5) ||
             (dirX < 0 && b.x >= roadRight - b.radius - 0.5);
-          const abreastForWallMerge = Math.abs(dy) <= minDist * 0.45;
+          // Cover the full guardrail-corner dead zone (up to ~0.581 * minDist) where a wall-pinned
+          // mover blocks a spitter-steered mover's 0.68-clamped lateral step from reaching 0.66 flank clear.
+          const abreastForWallMerge = Math.abs(dy) <= minDist * 0.60;
           let aWallMergeRightOfWay =
             abreastForWallMerge &&
             aWallBlocked &&
@@ -8581,7 +11038,7 @@ function separateMovingAshers(
                 const other = movingScratch[mi]!;
                 const mMinDist = (b.radius + other.radius) * ASHER_SEPARATION_RATIO;
                 if (
-                  Math.abs(other.y - b.y) < mMinDist &&
+                  Math.abs(other.y - b.y) < mMinDist * 0.72 &&
                   (other.x - b.x) * bEscapeDir > 0 &&
                   Math.abs(other.x - b.x) < mMinDist + 4
                 ) {
@@ -8611,7 +11068,7 @@ function separateMovingAshers(
                 const other = movingScratch[mi]!;
                 const mMinDist = (a.radius + other.radius) * ASHER_SEPARATION_RATIO;
                 if (
-                  Math.abs(other.y - a.y) < mMinDist &&
+                  Math.abs(other.y - a.y) < mMinDist * 0.72 &&
                   (other.x - a.x) * aEscapeDir > 0 &&
                   Math.abs(other.x - a.x) < mMinDist + 4
                 ) {
@@ -8622,71 +11079,64 @@ function separateMovingAshers(
             }
           }
           const deepOverlap = distSq < (minDist * 0.75) * (minDist * 0.75);
+          const dist = Math.sqrt(distSq);
+          const distRatio = minDist > 1e-6 ? dist / minDist : 1;
           let weightAX = weightA;
           let weightBX = weightB;
-          if (
-            weightAX > 0 &&
-            weightBX > 0 &&
-            distSq >= (minDist * 0.55) * (minDist * 0.55)
-          ) {
+          if (weightAX > 0 && weightBX > 0) {
             if (aWallMergeRightOfWay) {
               weightAX = 0;
               weightBX = 1;
             } else if (bWallMergeRightOfWay) {
               weightAX = 1;
               weightBX = 0;
-            } else if (aBlockedX !== bBlockedX) {
-              // Never shove an obstacle-pinned mover back into its flanking stationary spitter;
-              // grant a bounded doorway-clearing boost (<= 0.75) only at mild overlap (!deepOverlap)
-              // so a spitter-grazing mover's per-unit push (<= 0.75 * 1.95 = 1.46px) stays strictly
-              // below a symmetric deep-overlap restoring push (0.5 * 3.51 = 1.755px) and never
-              // crushes an adjacent pair below 0.55 sumR.
-              if (aBlockedX) {
-                weightAX = 0;
-                if (!deepOverlap) {
-                  weightBX = Math.min(0.75, weightB * 1.5);
-                }
+            } else if (pinA === 2 && pinB === 2 && distRatio >= 0.68) {
+              // Both movers are bilaterally flanked by opposing spitters; suppress sideways shove
+              // only while well clear of 0.55 sumR and let vertical separation resolve ordering.
+              weightAX = 0;
+              weightBX = 0;
+            } else if (aBlockedX || bBlockedX) {
+              // R28-A1b: Replace discontinuous 0.55 * minDist & deepOverlap weight cliffs with smooth
+              // continuous ramps over [0.62, 0.78] / [0.78, 0.90] so 2-tick limit cycles vanish and
+              // full symmetric restoring force engages smoothly before any pair approaches 0.55 sumR.
+              // When the pinned unit leads an unpinned trailing follower by >= 0.45 * sumR vertically
+              // (matching clampLateralStepAgainstMovers's 0.68 follower floor), keep the leader
+              // shielded down to 0.68 * minDist so trailers never shove front leaders back onto spitters.
+              const aWins =
+                aBlockedX !== bBlockedX
+                  ? aBlockedX
+                  : a.y > b.y + 0.5 || (Math.abs(a.y - b.y) <= 0.5 && a.id < b.id);
+              const winnerLeadsUnpinnedTrailer =
+                aBlockedX !== bBlockedX &&
+                (aWins ? a.y - b.y >= sumR * 0.35 : b.y - a.y >= sumR * 0.35);
+              const asymLow = winnerLeadsUnpinnedTrailer ? 0.58 : 0.62;
+              const asymHigh = winnerLeadsUnpinnedTrailer ? 0.68 : 0.78;
+              const asymBlend = clamp((distRatio - asymLow) / (asymHigh - asymLow), 0, 1);
+              const boostBlend = clamp((distRatio - asymHigh) / (0.90 - asymHigh), 0, 1);
+              if (aWins) {
+                weightAX = weightA * (1 - asymBlend);
+                weightBX = weightB + (Math.min(0.65, weightB * 1.3) - weightB) * boostBlend;
               } else {
-                if (!deepOverlap) {
-                  weightAX = Math.min(0.75, weightA * 1.5);
-                }
-                weightBX = 0;
-              }
-            } else if (aBlockedX && bBlockedX) {
-              if (pinA === 2 && pinB === 2) {
-                // Both movers are bilaterally flanked by opposing spitters; suppress sideways shove
-                // and let vertical separation resolve ordering without crushing either into a spitter.
-                weightAX = 0;
-                weightBX = 0;
-              } else {
-                // Break symmetric doorway arching between opposing spitters:
-                // front-most mover (larger y, tie-break smaller id) keeps doorway right-of-way.
-                const aLeads = a.y > b.y + 0.5 || (Math.abs(a.y - b.y) <= 0.5 && a.id < b.id);
-                if (aLeads) {
-                  weightAX = 0;
-                  if (!deepOverlap) {
-                    weightBX = Math.min(0.75, weightB * 1.5);
-                  }
-                } else {
-                  if (!deepOverlap) {
-                    weightAX = Math.min(0.75, weightA * 1.5);
-                  }
-                  weightBX = 0;
-                }
+                weightAX = weightA + (Math.min(0.65, weightA * 1.3) - weightA) * boostBlend;
+                weightBX = weightB * (1 - asymBlend);
               }
             }
           }
 
-          const dist = Math.sqrt(distSq);
           const radialOverlap = minDist - dist;
           const penRatio = minDist > 1e-6 ? radialOverlap / minDist : 1;
-          const maxPushX = deepOverlap ? MAX_SEPARATION_X_STEP * 1.35 : MAX_SEPARATION_X_STEP * 0.75;
-          // Proportional contact stiffness (Hertzian-like): mild grazes push gently while deep overlaps
-          // command strong restoring force, so two 85%-clear neighbors never crush a 3rd unit below 55%.
-          const stiffness =
-            penRatio >= 0.30 ? 0.90 : penRatio >= 0.18 ? 0.55 : 0.28;
+          // Strictly monotonic Hertzian force ceiling: deeper overlaps (< 0.65) ALWAYS overpower
+          // shallower adjacent overlaps (0.73..0.85), preventing multi-body compression collapses.
+          const mildBase = stationaryLen === 0 ? 0.58 : 0.44;
+          const mildFloor = stationaryLen === 0 ? 0.60 : 0.46;
+          const maxPushX = clamp(
+            MAX_SEPARATION_X_STEP * (mildBase + penRatio * 2.05),
+            MAX_SEPARATION_X_STEP * mildFloor,
+            MAX_SEPARATION_X_STEP * 1.55,
+          );
+          const stiffness = clamp(0.28 + Math.max(0, penRatio - 0.12) * 2.5, 0.28, 0.95);
           const overlapScaledDx =
-            deepOverlap || Math.abs(dy) <= Math.abs(dx) * 0.75
+            deepOverlap || Math.abs(dy) <= Math.abs(dx) * 1.15
               ? Math.min(neededDx, radialOverlap * (1 + stiffness))
               : Math.min(neededDx, radialOverlap * stiffness * 2.0);
           const pushX =
@@ -8699,25 +11149,80 @@ function separateMovingAshers(
 
           if (pushX > 0) {
             const preXB = movingPreXScratch[j]!;
-            const nextAX = a.x + dirX * pushX * weightAX;
-            const nextBX = b.x - dirX * pushX * weightBX;
+            const rawStepA = weightAX > 0 ? pushX * weightAX : 0;
+            const rawStepB = weightBX > 0 ? pushX * weightBX : 0;
+            const safeStepA =
+              stationaryLen > 0 && rawStepA > 0
+                ? clampLateralStepAgainstStationary(a, dirX, rawStepA, stationaryLen, 0.68)
+                : rawStepA;
+            const safeStepB =
+              stationaryLen > 0 && rawStepB > 0
+                ? clampLateralStepAgainstStationary(b, -dirX, rawStepB, stationaryLen, 0.68)
+                : rawStepB;
+            const nextAX = a.x + dirX * rawStepA;
+            const nextBX = b.x - dirX * rawStepB;
             const clampedAX =
-              weightAX > 0 ? clampMoverX(nextAX, a.radius, preXA, roadLeft, roadRight) : a.x;
+              weightAX > 0
+                ? clampMoverX(a.x + dirX * safeStepA, a.radius, preXA, roadLeft, roadRight)
+                : a.x;
             const clampedBX =
-              weightBX > 0 ? clampMoverX(nextBX, b.radius, preXB, roadLeft, roadRight) : b.x;
+              weightBX > 0
+                ? clampMoverX(b.x - dirX * safeStepB, b.radius, preXB, roadLeft, roadRight)
+                : b.x;
             const absDxPair = Math.abs(dx);
             const aBehindB = b.y - a.y > 4 && b.y - a.y > absDxPair * 0.5;
             const bBehindA = a.y - b.y > 4 && a.y - b.y > absDxPair * 0.5;
-            const blockedA = weightAX > 0 && !aBehindB ? nextAX - clampedAX : 0;
-            const blockedB = weightBX > 0 && !bBehindA ? nextBX - clampedBX : 0;
-            a.x =
-              weightAX > 0
-                ? clampMoverX(clampedAX - blockedB, a.radius, preXA, roadLeft, roadRight)
-                : clampedAX;
-            b.x =
-              weightBX > 0
-                ? clampMoverX(clampedBX - blockedA, b.radius, preXB, roadLeft, roadRight)
-                : clampedBX;
+            const severeWallCrush = distSq < (minDist * 0.62) * (minDist * 0.62);
+            const blockedA = weightAX > 0 && (!aBehindB || severeWallCrush) ? nextAX - clampedAX : 0;
+            const blockedB = weightBX > 0 && (!bBehindA || severeWallCrush) ? nextBX - clampedBX : 0;
+            a.x = clampedAX;
+            b.x = clampedBX;
+            if (weightAX > 0 && Math.abs(blockedB) > 1e-6) {
+              const reboundA = -blockedB;
+              const rebDirA = reboundA > 0 ? 1 : -1;
+              const rebStepA =
+                stationaryLen > 0
+                  ? clampLateralStepAgainstStationary(
+                      a,
+                      rebDirA,
+                      Math.abs(reboundA),
+                      stationaryLen,
+                      0.68,
+                    )
+                  : Math.abs(reboundA);
+              if (rebStepA > 1e-6) {
+                a.x = clampMoverX(
+                  a.x + rebDirA * rebStepA,
+                  a.radius,
+                  preXA,
+                  roadLeft,
+                  roadRight,
+                );
+              }
+            }
+            if (weightBX > 0 && Math.abs(blockedA) > 1e-6) {
+              const reboundB = -blockedA;
+              const rebDirB = reboundB > 0 ? 1 : -1;
+              const rebStepB =
+                stationaryLen > 0
+                  ? clampLateralStepAgainstStationary(
+                      b,
+                      rebDirB,
+                      Math.abs(reboundB),
+                      stationaryLen,
+                      0.68,
+                    )
+                  : Math.abs(reboundB);
+              if (rebStepB > 1e-6) {
+                b.x = clampMoverX(
+                  b.x + rebDirB * rebStepB,
+                  b.radius,
+                  preXB,
+                  roadLeft,
+                  roadRight,
+                );
+              }
+            }
           }
 
           // Apply Y separation & braking uniformly once both units reach y >= 0,
@@ -8787,14 +11292,32 @@ function separateMovingAshers(
                 (distAfterSq < (minDist * 0.96) * (minDist * 0.96) &&
                   (deepAfter || Math.abs(dyAfter) >= Math.abs(dxAfter) * 0.25)) ||
                 bothAtEntry;
+              const aOpenDoorwayRow =
+                !severeAfter &&
+                dirY < 0 &&
+                pinA === 0 &&
+                dispA > 0.05 &&
+                dispB <= 0.05 &&
+                Math.abs(dyAfter) <= minDist * 0.45 &&
+                (pinB !== 0 || (aWallBlocked && !bWallBlocked));
+              const bOpenDoorwayRow =
+                !severeAfter &&
+                dirY > 0 &&
+                pinB === 0 &&
+                dispB > 0.05 &&
+                dispA <= 0.05 &&
+                Math.abs(dyAfter) <= minDist * 0.45 &&
+                (pinA !== 0 || (bWallBlocked && !aWallBlocked));
+              const aRowExempt = (aWallMergeRightOfWay && !severeAfter) || aOpenDoorwayRow;
+              const bRowExempt = (bWallMergeRightOfWay && !severeAfter) || bOpenDoorwayRow;
               const stepA =
                 shouldBrake &&
                 dirY < 0 &&
                 !a.isBoss &&
                 aClosingOrSevere &&
-                !(aWallMergeRightOfWay && !severeAfter)
+                !aRowExempt
                   ? Math.min(overlapAfter, Math.max(pushY * weightA, origAY - minAY))
-                  : dirY < 0 && (!aClosingOrSevere || (aWallMergeRightOfWay && !severeAfter))
+                  : dirY < 0 && (!aClosingOrSevere || aRowExempt)
                     ? 0
                     : pushY * weightA;
               const stepB =
@@ -8802,9 +11325,9 @@ function separateMovingAshers(
                 dirY > 0 &&
                 !b.isBoss &&
                 bClosingOrSevere &&
-                !(bWallMergeRightOfWay && !severeAfter)
+                !bRowExempt
                   ? Math.min(overlapAfter, Math.max(pushY * weightB, origBY - minBY))
-                  : dirY > 0 && (!bClosingOrSevere || (bWallMergeRightOfWay && !severeAfter))
+                  : dirY > 0 && (!bClosingOrSevere || bRowExempt)
                     ? 0
                     : pushY * weightB;
 
@@ -8825,6 +11348,32 @@ function separateMovingAshers(
               }
             }
           }
+        }
+
+      // Post-pass verification over candidate pairs so mid-pass re-compression by later pairs
+      // can never mask a severe crush (< 0.64 * minDist) and trigger premature early exit.
+      if (!hadDeepOverlap || !hadSevereCrush) {
+        for (let p = 0; p < pairCount; p += 1) {
+          const a = movingScratch[pairAScratch[p]!]!;
+          const b = movingScratch[pairBScratch[p]!]!;
+          const minDist = (a.radius + b.radius) * ASHER_SEPARATION_RATIO;
+          const fdx = a.x - b.x;
+          if (fdx >= minDist || fdx <= -minDist) {
+            continue;
+          }
+          const fdy = a.y - b.y;
+          if (fdy >= minDist || fdy <= -minDist) {
+            continue;
+          }
+          const fDistSq = fdx * fdx + fdy * fdy;
+          if (fDistSq < (minDist * 0.72) * (minDist * 0.72)) {
+            hadDeepOverlap = true;
+            if (fDistSq < (minDist * 0.64) * (minDist * 0.64)) {
+              hadSevereCrush = true;
+              break;
+            }
+          }
+        }
       }
     }
 
@@ -8898,9 +11447,14 @@ function separateMovingAshers(
               if (u.y <= a.y) {
                 continue;
               }
-              const reqDist = (a.radius + u.radius) * ASHER_SEPARATION_RATIO * 0.90;
+              const uSumR = a.radius + u.radius;
+              const reqDist = uSumR * ASHER_SEPARATION_RATIO * 0.90;
               const dx = a.x - u.x;
               if (dx >= reqDist || dx <= -reqDist) {
+                continue;
+              }
+              // Flank already cleared (>= 0.66 sumR horizontal clearance): downward motion cannot reduce distance below 0.66 sumR
+              if (Math.abs(dx) >= uSumR * 0.66) {
                 continue;
               }
               const dy = a.y - u.y;
@@ -8984,12 +11538,22 @@ function separateMovingAshers(
                         }
                       }
                     }
+                    const openDoorwayBypass =
+                      !isDeeplyOverlapping &&
+                      leadY <= reqDist * 0.45 &&
+                      statPushDirScratch[i] === 0 &&
+                      dispA > 0.05 &&
+                      dispB <= 0.05 &&
+                      (statPushDirScratch[j] !== 0 ||
+                        (aWallPinLeft && b.x > a.x + a.radius) ||
+                        (aWallPinRight && b.x < a.x - a.radius));
                     if (
                       distSq < reqDist * reqDist &&
                       isClosingOrDeep &&
                       isActuallyAhead &&
                       !newerLeapfrogAtEntry &&
-                      !wallMergeBypass
+                      !wallMergeBypass &&
+                      !openDoorwayBypass
                     ) {
                       const safeY = b.y - Math.sqrt(Math.max(0, reqDist * reqDist - dx * dx));
                       if (safeY < a.y) {

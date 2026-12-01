@@ -60,7 +60,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     fuelAirHeatMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:
-      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.94,
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.95,
     feedServoFireRateBonus:
       feedServo?.kind === 'fire_cadence' ? feedServo.fireRateBonusRatio : 0.013,
     feedServoHeatMult:
@@ -70,9 +70,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     killVentPassiveCoolMult:
       killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.66,
     coolingFinsCoolRateBonus:
-      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.0075,
+      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.017,
     trifurcateDamageMult:
-      trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.47,
+      trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
   };
 }
 

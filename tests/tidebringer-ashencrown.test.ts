@@ -44,7 +44,11 @@ import {
   type TurretHitEvent,
   type TurretSpec,
 } from '../src/sim/index.ts';
-import { runBossBenchmark } from '../tools/balance/boss-bench.ts';
+import {
+  chooseBotThrottleTier,
+  runBossBenchmark,
+  selectBotTarget,
+} from '../tools/balance/boss-bench.ts';
 import { simulateRun } from '../tools/balance/sim.ts';
 import { validateGameData, type GameDataBundle } from '../tools/balance/validate.ts';
 
@@ -588,7 +592,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(law3Ev?.value).toBe(3);
     expect(boss.formIndex).toBe(3);
     expect(boss.hp).toBe(Math.ceil(7200 * 0.33)); // 2376
-    expect(boss.shield).toBe(Math.round(7200 * 0.28)); // 2016
+    expect(boss.shield).toBe(Math.round(7200 * 0.12)); // 864
     expect(
       state.ashers.filter(
         (a) => !a.isBoss && a.kind === 'cinder-dart' && a.summonerBossId === boss.id,
@@ -597,10 +601,10 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(getActiveTidebringerRuleOverride(state)).toEqual({
       kind: 'redline_brinkmanship',
       label: '红线死斗',
-      summary: '单发产热 +18%，热量≥50% 伤害 +35%',
+      summary: '单发产热 +18%，热量≥50% 伤害 +50%',
       heatPerShotMultiplier: 1.18,
       heatThresholdRatio: 0.5,
-      hotDamageBonusRatio: 0.35,
+      hotDamageBonusRatio: 0.5,
     });
 
     // Wait out 36-tick P3 stagger
@@ -670,11 +674,11 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
 
     const warmShot = shootDummyAtHeat(50);
     expect(warmShot.heatDelta).toBeCloseTo(10 * 1.18, 5);
-    expect(warmShot.dmg).toBeCloseTo(135, 4); // >=50% heat -> 1.35x
+    expect(warmShot.dmg).toBeCloseTo(150, 4); // >=50% heat -> 1.50x
 
     const redlineShot = shootDummyAtHeat(75);
     expect(redlineShot.heatDelta).toBeCloseTo(10 * 1.18, 5);
-    expect(redlineShot.dmg).toBeCloseTo(100 * (1 + REDLINE_DAMAGE_BONUS) * 1.35, 4); // 1.45 * 1.35 = 1.9575x!
+    expect(redlineShot.dmg).toBeCloseTo(100 * (1 + REDLINE_DAMAGE_BONUS) * 1.5, 4); // 1.45 * 1.50 = 2.175x!
 
     // Verify mid-cooldown throttle upshift heat top-up ALSO scales by 1.18x
     state.turret.spec = makePrecisionTurret({ damage: 10, heatPerShot: 10, coolRate: 0, fireRate: 2 });
@@ -714,12 +718,12 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       mortarBlastHit ??= evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === dummy.id);
     }
     expect(mortarBlastHit).toBeDefined();
-    expect(mortarBlastHit?.hpDamage).toBeCloseTo(lobSpec.damage * 1.35, 3);
+    expect(mortarBlastHit?.hpDamage).toBeCloseTo(lobSpec.damage * 1.5, 3);
     expect(state.burnZones.length).toBeGreaterThanOrEqual(1);
-    expect(state.burnZones[0]!.dps).toBeCloseTo((lobSpec.burnDps ?? 0) * 1.35, 3);
+    expect(state.burnZones[0]!.dps).toBeCloseTo((lobSpec.burnDps ?? 0) * 1.5, 3);
     state.burnZones = [];
 
-    // Verify tidereel returning_blade outbound AND return hits both inherit Law 3 +35% damage at >=50% heat
+    // Verify tidereel returning_blade outbound AND return hits both inherit Law 3 +50% damage at >=50% heat
     const reelSpec = turretDefToSimSpec(TURRET_BY_ID.tidereel);
     state.turret.spec = {
       ...reelSpec,
@@ -743,14 +747,14 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       }
     }
     expect(bladeHits.length).toBeGreaterThanOrEqual(2);
-    expect(bladeHits[0]!.hpDamage).toBeCloseTo(reelSpec.damage * 1.35, 3);
+    expect(bladeHits[0]!.hpDamage).toBeCloseTo(reelSpec.damage * 1.5, 3);
     expect(bladeHits[1]!.hpDamage).toBeCloseTo(
-      reelSpec.damage * 1.35 * (reelSpec.returnDamageMult ?? 1),
+      reelSpec.damage * 1.5 * (reelSpec.returnDamageMult ?? 1),
       3,
     );
     state.projectiles = [];
 
-    // Verify ricochet bounced hit inherits Law 3 +35% damage at >=50% heat
+    // Verify ricochet bounced hit inherits Law 3 +50% damage at >=50% heat
     const dummy2: Asher = {
       ...dummy,
       id: 9102,
@@ -777,8 +781,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       primaryHit ??= evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === dummy.id);
       bounceHit ??= evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === dummy2.id);
     }
-    expect(primaryHit?.hpDamage).toBeCloseTo(135, 3);
-    expect(bounceHit?.hpDamage).toBeCloseTo(135 * 0.7, 3);
+    expect(primaryHit?.hpDamage).toBeCloseTo(150, 3);
+    expect(bounceHit?.hpDamage).toBeCloseTo(150 * 0.7, 3);
     state.cardMods.ricochetBounces = prevRicochetBounces;
     state.cardMods.ricochetBouncedDamageMult = prevRicochetMult;
     state.cardMods.ricochetSearchRadius = prevRicochetRange;
@@ -1202,8 +1206,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     }
     expect(boss.formIndex).toBe(2);
     expect(boss.shield).toBe(Math.round(7200 * p2.shieldGrantRatio));
-    expect(boss.chargeInterruptThresholdRatio, 'Law-2 ranged_barrage stamps 0.05 (5%) interrupt threshold').toBeCloseTo(
-      0.05,
+    expect(boss.chargeInterruptThresholdRatio, 'Law-2 ranged_barrage stamps 0.03 (3%) interrupt threshold').toBeCloseTo(
+      0.03,
       6,
     );
 
@@ -1255,5 +1259,360 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     }
     expect(boss.formIndex).toBe(3);
     expect(boss.chargeInterruptThresholdRatio, 'P3 transition resets chargeInterruptThresholdRatio cleanly to 0').toBe(0);
+  });
+
+  it('10. [R16 C2-1 / C2-2 / C5-1] triggers #17 salvage on barrage backfire shield break (engine + sim.ts parity), emits backfireShieldDamage SSOT, trims P3 shield sponge + boosts Law 3 Redline reward, and makes boss-bench interrupt ranged_barrage', () => {
+    // A. [C5-1] Ashencrown P3 shield wall trimmed & Law 3 Redline reward boosted (while keeping baseHp=4500 / maxHp=7200)
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const p3 = def.phases[2]!;
+    expect(def.baseHp, 'baseHp stays 4500 (7200 maxHp parity)').toBe(4500);
+    expect(p3.shieldGrantRatio, 'P3 static shield trimmed <= 0.14 (eliminates 2016-shield wall)').toBeLessThanOrEqual(
+      0.14,
+    );
+    expect(p3.shieldDamageReduction, 'P3 shield DR trimmed <= 0.25').toBeLessThanOrEqual(0.25);
+    expect(p3.armorHardness, 'P3 hardness trimmed <= 0.42').toBeLessThanOrEqual(0.42);
+    expect(p3.ruleOverride?.kind).toBe('redline_brinkmanship');
+    if (p3.ruleOverride?.kind === 'redline_brinkmanship') {
+      expect(p3.ruleOverride.hotDamageBonusRatio, 'Law 3 hot bonus boosted >= 0.50').toBeGreaterThanOrEqual(0.5);
+    }
+
+    // B. [C2-1 & C2-2 Engine] Ranged-barrage 30% backfire breaking remaining shield fires #17 salvage heal + nearby strip AND emits backfireShieldDamage
+    const state = createSimState(20160, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 200,
+      turretSpec: makePrecisionTurret({ damage: 3000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    // Push into Phase 2
+    for (let t = 0; t < 15 && boss.formIndex < 2; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(2);
+    expect(boss.chargeInterruptThresholdRatio, 'Law-2 ranged_barrage threshold reachable at 0.03 (216 dmg)').toBeCloseTo(
+      0.03,
+      6,
+    );
+
+    // Wait out transition stagger, equip #17 armor_break_salvage_surge, place shielded escort nearby
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    }
+    state.ashers = [boss];
+    boss.y = 440;
+    boss.shield = 250; // Direct hit will deal ~228 shield dmg? No: prime telegraphDamageTaken=190, hit deals 40 shield dmg (250 -> 210 > 0), then 216 backfire shatters 210 -> 0!
+    boss.pressureCooldownTicks = 1;
+    stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    expect(boss.telegraphKind).toBe('ranged_barrage');
+
+    // [C5-1 boss-bench] selectBotTarget & chooseBotThrottleTier MUST prioritize interruptible ranged_barrage
+    const urgentEscort: Asher = {
+      ...DEFAULT_ASHER_SPEC,
+      id: 9601,
+      kind: 'slag-carapace',
+      name: '熔甲重灰',
+      archetype: 'armored',
+      x: boss.x + 50,
+      y: boss.y + 10,
+      vx: 0,
+      vy: 0,
+      radius: 16,
+      hp: 200,
+      maxHp: 200,
+      shield: 100,
+      maxShield: 100,
+      armor: 0,
+      hardness: 0.5,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+    state.ashers.push(urgentEscort);
+    expect(selectBotTarget(state)?.id, 'boss-bench selectBotTarget prioritizes interruptible ranged_barrage').toBe(
+      boss.id,
+    );
+    state.turret.heat = state.turret.spec.maxHeat * 0.87; // > 0.85 normal cooldown, < 0.90 interrupt burst threshold
+    state.turret.spec = makePrecisionTurret({ damage: 50, heatPerShot: 1 });
+    expect(
+      chooseBotThrottleTier(state),
+      'boss-bench chooseBotThrottleTier stays aggressive (>= 2) during interruptible ranged_barrage',
+    ).toBeGreaterThanOrEqual(2);
+
+    // Trigger backfire shield shatter: prime telegraphDamageTaken=190, hit deals ~40 shield dmg (250 -> ~210 > 0), backfire 216 drops shield -> 0
+    state.hp = 150;
+    state.turret.heat = 0;
+    state.turret.overheated = false;
+    state.cardMods.salvageHullHealOnBreak = 3;
+    state.cardMods.salvagePulseRadius = 215;
+    state.cardMods.salvageNearbyShieldStripRatio = 0.62;
+    boss.telegraphDamageTaken = 190;
+    state.turret.spec = makePrecisionTurret({ damage: 52.6316 }); // 52.6316 * (1 - 0.24) = 40 shield dmg -> 250 -> 210 (>0), total 230 >= 216 -> backfire shatters 210 -> 0!
+    state.turret.fireCooldown = 0;
+
+    let interruptEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 12 && !interruptEv; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      interruptEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+      );
+    }
+    expect(interruptEv, 'ranged_barrage interrupted by primed hit').toBeDefined();
+    expect(boss.shield, 'backfire shattered remaining 210 shield to 0').toBe(0);
+    expect(
+      (interruptEv as BossAbilityEvent & { backfireShieldDamage?: number })?.backfireShieldDamage,
+      '[C2-2] charge_interrupt event records exact backfireShieldDamage (210)',
+    ).toBe(210);
+    expect(state.hp, '[C2-1] #17 hull heal (+3 HP) triggers when barrage backfire breaks shield').toBe(153);
+    expect(
+      urgentEscort.shield,
+      '[C2-1] #17 nearby shield strip pulse fires when barrage backfire breaks shield',
+    ).toBeCloseTo(38, 1);
+
+    // Render adapter forwards backfireShieldDamage cleanly
+    const adapted = adaptSimEventsToRenderEvents([interruptEv!]);
+    expect(
+      (adapted[0] as { backfireShieldDamage?: number } | undefined)?.backfireShieldDamage,
+      'simAdapter forwards backfireShieldDamage on boss_ability',
+    ).toBe(210);
+
+    // Control: direct hit breaks small remaining shield (20 -> 0) BEFORE interrupt -> NO backfireShieldDamage, NO double #17 heal!
+    boss.shield = 20;
+    boss.telegraphKind = 'ranged_barrage';
+    boss.telegraphTicksLeft = 40;
+    boss.telegraphTotalTicks = 75;
+    boss.telegraphDamageTaken = 0;
+    boss.telegraphShieldDamageTaken = 0;
+    urgentEscort.shield = 100;
+    state.hp = 150;
+    state.turret.spec = makePrecisionTurret({ damage: 300 }); // breaks 20 shield + overflows 274 HP >= 216 threshold -> 0 backfire
+    state.turret.fireCooldown = 0;
+    let directBreakEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 12 && !directBreakEv; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      directBreakEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+      );
+    }
+    expect(directBreakEv).toBeDefined();
+    expect(
+      (directBreakEv as BossAbilityEvent & { backfireShieldDamage?: number })?.backfireShieldDamage,
+      '[C2-2] zero backfire when direct hit already broke shield before interrupt',
+    ).toBeUndefined();
+    expect(state.hp, '[C2-1] #17 heals exactly ONCE (+3 HP, no double trigger)').toBe(153);
+
+    // C. [C2-1 tools/balance/sim.ts parity] Backfire shattering Boss shield triggers armorSalvagePulses & hullRepaired
+    const salvageCard = UPGRADE_CARDS.find((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'armor_break_salvage_surge'),
+    )!;
+    const parityBundle = cloneValidBundle();
+    const baseTide = parityBundle.tides[0]!;
+    parityBundle.tides = [
+      {
+        ...baseTide,
+        tideNumber: 1,
+        hpScale: 1,
+        groups: [],
+      },
+    ];
+    parityBundle.tidebringers = [
+      {
+        ...def,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2000, // 3% Law barrage threshold = 60 dmg; shieldGrantRatio = 0.10 -> 200 shield -> 30% backfire = 60 shield
+        phases: [
+          {
+            ...def.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            speed: 0,
+            stopRange: 500,
+            shieldGrantRatio: 0.1, // 200 shield: Shot #1 (t=0, pre-telegraph) -> 125; Shot #2 (t=1s, in telegraph) -> 50 (>0) -> 60 backfire shatters 50 -> 0!
+            shieldDamageReduction: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              range: 1100,
+              intervalSec: 0.5,
+              telegraphSec: 2.0,
+              projectileCount: 1,
+              damagePerHit: 10,
+            },
+            ruleOverride: def.phases[1]!.ruleOverride,
+          },
+          { ...def.phases[1]!, phaseIndex: 2, hpThresholdRatio: 0.5, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+          { ...def.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+        ],
+      },
+    ];
+    const customTurret = {
+      ...TURRET_BY_ID.ridgebreaker,
+      stats: {
+        ...TURRET_BY_ID.ridgebreaker.stats,
+        damage: 75,
+        fireRate: 1.0,
+        range: 1100,
+        critChance: 0,
+        heatPerShot: 0,
+      },
+    };
+    parityBundle.turrets = TURRETS.map((t) => (t.id === 'ridgebreaker' ? customTurret : t));
+    const simRun = simulateRun({
+      data: parityBundle,
+      turretId: 'ridgebreaker',
+      seed: 20261202,
+      profile: 'ace',
+      enableDraft: false,
+      startingCardIds: [salvageCard.id],
+    });
+    expect(
+      simRun.telemetry.armorSalvagePulses,
+      '[C2-1 sim.ts] backfire shattering Boss shield triggers armorSalvagePulses >= 1',
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it('11. [R18-2 sim.ts parity] #17 nearby strip pulse triggering Boss barrage backfire shield shatter awards bounded depth-1 salvage pulse and hull heal', () => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown']!;
+    const salvageCard = UPGRADE_CARDS.find((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'armor_break_salvage_surge'),
+    )!;
+    const salvageEffect = salvageCard.ruleHook.effects.find(
+      (e) => e.kind === 'armor_break_salvage_surge',
+    )!;
+    expect(salvageEffect.kind).toBe('armor_break_salvage_surge');
+    const healOnBreak = salvageEffect.kind === 'armor_break_salvage_surge' ? salvageEffect.hullHealOnBreak : 0;
+    expect(healOnBreak).toBeGreaterThan(0);
+
+    const bundle = cloneValidBundle();
+    const baseTide = bundle.tides[0]!;
+    const armoredBase = bundle.ashlings.find((a) => a.id === 'slag-carapace')!;
+    const runnerBase = bundle.ashlings.find((a) => a.id === 'cinder-dart')!;
+    bundle.ashlings = bundle.ashlings.map((a) => {
+      if (a.id === armoredBase.id) {
+        return {
+          ...a,
+          hp: 40,
+          shield: 40,
+          armorHardness: 0,
+          shieldDamageReduction: 0,
+          speed: 5,
+          contactDamage: 0,
+          threatWeight: 100,
+        };
+      }
+      if (a.id === runnerBase.id) {
+        return {
+          ...a,
+          hp: 50,
+          shield: 0,
+          armorHardness: 0,
+          speed: 5000,
+          contactDamage: 20,
+          attackCooldownSec: 0.4,
+          threatWeight: 50,
+        };
+      }
+      return a;
+    });
+    bundle.tides = [
+      {
+        ...baseTide,
+        tideNumber: 1,
+        hpScale: 1,
+        groups: [
+          // Escort #1 at t=0 (pre-telegraph): 1-shot by Shot #1 -> pulse #1 strips Boss shield 200 -> 92
+          { ashlingId: armoredBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+          // Fast hull scratch at t=0.05s: lands 1 hit (-20 HP) at t~0.45s, then 1-shot by Shot #2 at t=1.0s
+          { ashlingId: runnerBase.id, count: 1, startDelaySec: 0.05, intervalSec: 1 },
+          // Escort #2 at t=1.50s (prioritized via threatWeight:100): 1-shot by Shot #3 at t=2.0s during Boss barrage telegraph
+          // -> pulse #2 strips Boss 92 -> 42.32 (stripped 49.68 >= 30 threshold) -> 60 backfire shatters 42.32 -> 0 -> pulse #3!
+          { ashlingId: armoredBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+        ],
+      },
+    ];
+    bundle.tidebringers = [
+      {
+        ...def,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 1000, // 3% Law barrage threshold = 30 dmg; shieldGrantRatio = 0.20 -> 200 shield -> 30% backfire = 60 shield
+        phases: [
+          {
+            ...def.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            speed: 0,
+            stopRange: 500,
+            shieldGrantRatio: 0.2,
+            shieldDamageReduction: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              range: 1100,
+              intervalSec: 1.5, // opening lead 0.35 * 1.5 = 0.525s -> telegraph active across t = [0.525s, 3.525s]
+              telegraphSec: 3.0,
+              projectileCount: 1,
+              damagePerHit: 10,
+            },
+            ruleOverride: def.phases[1]!.ruleOverride,
+          },
+          { ...def.phases[1]!, phaseIndex: 2, hpThresholdRatio: 0.5, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+          { ...def.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+        ],
+      },
+    ];
+    const customTurret = {
+      ...TURRET_BY_ID.ridgebreaker,
+      stats: {
+        ...TURRET_BY_ID.ridgebreaker.stats,
+        damage: 100,
+        fireRate: 1.0,
+        pierce: 1,
+        knockback: 0,
+        range: 1100,
+        critChance: 0,
+        heatPerShot: 0,
+      },
+    };
+    bundle.turrets = TURRETS.map((t) => (t.id === 'ridgebreaker' ? customTurret : t));
+
+    const res = simulateRun({
+      data: bundle,
+      turretId: 'ridgebreaker',
+      seed: 20261202,
+      profile: 'tactical',
+      enableDraft: false,
+      startingCardIds: [salvageCard.id],
+    });
+    expect(res.won).toBe(true);
+    expect(res.telemetry.totalKills).toBe(4);
+    expect(res.telemetry.shotsFired).toBe(13);
+    expect(
+      res.telemetry.armorSalvagePulses,
+      '[R18-2 sim.ts] escort #1 + escort #2 + Boss backfire shield shatter = 3 salvage pulses',
+    ).toBe(3);
+    expect(
+      res.telemetry.hullRepaired,
+      '[R18-2 sim.ts] escort #2 + Boss backfire shatter heal hull twice after runner scratch',
+    ).toBeCloseTo(healOnBreak * 2, 5);
   });
 });

@@ -2069,6 +2069,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       crownBoss.x = TURRET_X;
       crownBoss.y = 320;
       crownBoss.entranceComplete = true;
+      crownBoss.phase1SummonTriggered = true;
       crownBoss.shield = 0;
       for (let t = 0; t < 15 && crownBoss.formIndex < 2; t += 1) {
         stepSim(crownState, { aimX: crownBoss.x, aimY: crownBoss.y, holdFire: t === 0 });
@@ -2662,7 +2663,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     });
 
     it('preserves bit-identical determinism across all 10 Batch 1 expansion cards and recovers cleanly after a mid-tick exception', () => {
-      // Golden hashes synced after dev-cards Audit P0/P1 fix (#36 3+0.14x tuning & #42/#56 shrapnelDepth=1)
+      // Golden hashes synced after Live Audit-Fix LIVE-1..LIVE-4 + Commit B v11 crowd-separation merge
       const r1 = runBatch1All10Scenario('ridgebreaker', 34051);
       const r2 = runBatch1All10Scenario('ridgebreaker', 34051);
       expect(r1.appliedCount).toBe(10);
@@ -2672,7 +2673,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(r1.eventTypes.ember_detonate ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.shield_discharge ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.deployable_spawn ?? 0).toBeGreaterThan(0);
-      expect(r1.hash).toBe('cd0888e7');
+      expect(r1.hash).toBe('bb345600');
       expect(r2.hash).toBe(r1.hash);
       expect(r2.eventLog).toEqual(r1.eventLog);
 
@@ -2680,7 +2681,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const c2 = runBatch1All10Scenario('cinderlob', 34052);
       expect(c1.eventTypes.mortar_detonate ?? 0).toBeGreaterThan(0);
       expect(c1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
-      expect(c1.hash).toBe('53554c2d');
+      expect(c1.hash).toBe('917008c8');
       expect(c2.hash).toBe(c1.hash);
       expect(c2.eventLog).toEqual(c1.eventLog);
 
@@ -2688,7 +2689,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const t2 = runBatch1All10Scenario('tidereel', 34053);
       expect(t1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
       expect(t1.eventTypes.overkill_blast ?? 0).toBeGreaterThan(0);
-      expect(t1.hash).toBe('ae299f8d');
+      expect(t1.hash).toBe('2b9cd28b');
       expect(t2.hash).toBe(t1.hash);
       expect(t2.eventLog).toEqual(t1.eventLog);
 
@@ -2708,7 +2709,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
 
       // Immediately after the thrown tick, a fresh run must remain 100% bit-identical (zero leaked scratch flags/refs)
       const afterThrow = runBatch1All10Scenario('ridgebreaker', 34051);
-      expect(afterThrow.hash).toBe('cd0888e7');
+      expect(afterThrow.hash).toBe('bb345600');
       expect(afterThrow.eventLog).toEqual(r1.eventLog);
     });
   });
@@ -3936,8 +3937,8 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       )!;
       const bulwarkEff = bulwarkCard.ruleHook.effects.find((e) => e.kind === 'kinetic_bulwark_slam');
       const bulwarkStartShield =
-        bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.tideStartShield : 16;
-      expect(bulwarkStartShield).toBe(16);
+        bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.tideStartShield : 12;
+      expect(bulwarkStartShield).toBe(12);
 
       // A. Picking canonical #50 破罩反震壁 (+16 additive draft bonus, maxBarrier: 48) while #16 is armed:
       //    Cleared-tide cool-down resolves FIRST under cleared tide's ventBarrierMax (36), BEFORE prePickBarrierHp
@@ -3994,9 +3995,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const bulwarkZeroR1 = runBulwarkPick(0, 17201);
       const bulwarkZeroR2 = runBulwarkPick(0, 17201);
       expect(bulwarkZeroR1.tide).toBe(4);
-      // 20 (cleared-tide #16) + 16 (newly drafted #50) = exact 36 (proves prePickBarrierHp does NOT wipe #16's 20!)
+      // 20 (cleared-tide #16) + 12 (newly drafted #50) = exact 32 (proves prePickBarrierHp does NOT wipe #16's 20!)
       expect(bulwarkZeroR1.ventBarrierHp).toBe(purgeEff.barrierGrant + bulwarkStartShield);
-      expect(bulwarkZeroR1.ventBarrierHp).toBe(36);
+      expect(bulwarkZeroR1.ventBarrierHp).toBe(32);
       expect(bulwarkZeroR1.ventBarrierMax).toBe(48);
       expect(bulwarkZeroR1.ventBarrierArmed).toBe(false);
       expect(bulwarkZeroR2.hash).toBe(bulwarkZeroR1.hash);
@@ -4240,6 +4241,287 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const inRangeEvs = stepSim(inRangeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
       expect(inRangeEvs.filter((e) => e.type === 'hit' && e.isCounterSalvo === true).length).toBe(1);
       expect(inRangeState.turret.fireCooldown).toBeCloseTo(eff.fireStaggerSec, 4);
+    });
+  });
+
+  describe('18. [R42-D3 · P1] Boss ranged_barrage 30% maxShield backfire triggers #17 tide-armor-salvage-bounty', () => {
+    function makeAshencrownP2(
+      id: number,
+      overrides: Partial<Asher> = {},
+    ): Asher {
+      const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown']!;
+      const bossSpec = makeTidebringerSpec(def, 1);
+      return makeTestAsher({
+        id,
+        kind: def.id,
+        name: def.name,
+        archetype: 'warden',
+        x: TURRET_X,
+        y: 460,
+        radius: bossSpec.radius,
+        speed: 0,
+        hp: 4000,
+        maxHp: 7200,
+        shield: 250,
+        maxShield: 720,
+        armor: 0,
+        shieldDamageReduction: 0,
+        isBoss: true,
+        formIndex: 2,
+        entranceComplete: true,
+        phase1SummonTriggered: true,
+        tidebringerId: def.id,
+        phaseTransitionTicks: 0,
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+        chargeInterruptThresholdRatio: 0.05,
+        telegraphKind: 'ranged_barrage',
+        telegraphDamageTaken: 300,
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 75,
+        ...overrides,
+      });
+    }
+
+    function makeSalvageTestState(seed: number): SimState {
+      const state = createSimState(seed, {
+        maxHp: 120,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0,
+          damage: 100,
+          pierce: 1,
+          critChance: 0,
+          coolRate: 0,
+          projectileSpeed: 2400,
+        },
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 0 },
+          { count: 0 },
+        ),
+      });
+      state.tide = 20;
+      state.hp = 80;
+      return state;
+    }
+
+    it('(A) triggers #17 hull heal (+3) & nearby 62% shield-strip pulse when ranged_barrage backfire shatters remaining Boss shield', () => {
+      const eff = getCardEffect('tide-armor-salvage-bounty', 'armor_break_salvage_surge');
+      const runCase = (seed: number) => {
+        const state = makeSalvageTestState(seed);
+        expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+
+        const boss = makeAshencrownP2(42301);
+        const nearbyCarapace = makeTestAsher({
+          id: 42302,
+          kind: 'slag-carapace',
+          archetype: 'armored',
+          x: TURRET_X + 100,
+          y: 460,
+          radius: 16,
+          speed: 0,
+          hp: 300,
+          maxHp: 300,
+          shield: 155,
+          maxShield: 155,
+        });
+        state.ashers.push(boss, nearbyCarapace);
+
+        let interruptEvents = 0;
+        let hitEvents = 0;
+        for (let t = 0; t < 20 && hitEvents === 0; t += 1) {
+          const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+          for (const ev of evs) {
+            if (ev.type === 'hit' && ev.targetId === boss.id) {
+              hitEvents += 1;
+            }
+            if (
+              ev.type === 'boss_ability' &&
+              ev.targetId === boss.id &&
+              ev.abilityKind === 'charge_interrupt'
+            ) {
+              interruptEvents += 1;
+            }
+          }
+        }
+
+        return {
+          hitEvents,
+          interruptEvents,
+          bossShield: boss.shield,
+          hp: state.hp,
+          nearbyShield: nearbyCarapace.shield,
+          hash: hashSimState(state),
+          jsonHash: hashSimState(JSON.parse(JSON.stringify(state)) as SimState),
+        };
+      };
+
+      const r1 = runCase(42301);
+      const r2 = runCase(42301);
+      expect(r1.hitEvents).toBe(1);
+      expect(r1.interruptEvents).toBe(1);
+      // Direct 100 dmg leaves shield=150 > 0, then 30% maxShield (-216) backfire drops shield to 0
+      expect(r1.bossShield).toBe(0);
+      // #17 MUST heal turret 80 -> 83 and strip nearby slag-carapace by 62% (155 * 0.38 = 58.9)
+      expect(r1.hp).toBe(80 + eff.hullHealOnBreak);
+      expect(r1.nearbyShield).toBeCloseTo(155 * (1 - eff.nearbyShieldStripRatio), 4);
+      expect(r2.hash).toBe(r1.hash);
+      expect(r1.jsonHash).toBe(r1.hash);
+    });
+
+    it('(B) suppresses #17 backfire salvage trigger when isShieldBreakSuppressedExpansion (#31 ballistics-casing-bypass) is active', () => {
+      const state = makeSalvageTestState(42311);
+      expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(state, 'ballistics-casing-bypass', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      expect(cardsExpansion.isShieldBreakSuppressedExpansion(state)).toBe(true);
+
+      const boss = makeAshencrownP2(42311);
+      const nearbyCarapace = makeTestAsher({
+        id: 42312,
+        kind: 'slag-carapace',
+        archetype: 'armored',
+        x: TURRET_X + 100,
+        y: 460,
+        radius: 16,
+        speed: 0,
+        hp: 300,
+        maxHp: 300,
+        shield: 155,
+        maxShield: 155,
+      });
+      state.ashers.push(boss, nearbyCarapace);
+
+      let interruptEvents = 0;
+      let hitEvents = 0;
+      for (let t = 0; t < 20 && hitEvents === 0; t += 1) {
+        const evs = stepSim(state, {
+          aimX: boss.x,
+          aimY: boss.y,
+          holdFire: t === 0,
+          throttleTier: 0,
+        });
+        for (const ev of evs) {
+          if (ev.type === 'hit' && ev.targetId === boss.id) {
+            hitEvents += 1;
+          }
+          if (
+            ev.type === 'boss_ability' &&
+            ev.targetId === boss.id &&
+            ev.abilityKind === 'charge_interrupt'
+          ) {
+            interruptEvents += 1;
+          }
+        }
+      }
+
+      expect(hitEvents).toBe(1);
+      expect(interruptEvents).toBe(1);
+      expect(boss.shield).toBe(0);
+      // #31 suppresses all shield-break triggers, including backfire shatter
+      expect(state.hp).toBe(80);
+      expect(nearbyCarapace.shield).toBe(155);
+    });
+
+    it('(C) triggers #17 exactly ONCE when direct bullet already broke Boss shield before ranged_barrage interrupt', () => {
+      const eff = getCardEffect('tide-armor-salvage-bounty', 'armor_break_salvage_surge');
+      const state = makeSalvageTestState(42321);
+      expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+
+      // shield=80 < 100 direct dmg -> direct bullet breaks shield (shieldBroken=true, preInterruptShield=0)
+      const boss = makeAshencrownP2(42321, { shield: 80 });
+      const nearbyCarapace = makeTestAsher({
+        id: 42322,
+        kind: 'slag-carapace',
+        archetype: 'armored',
+        x: TURRET_X + 100,
+        y: 460,
+        radius: 16,
+        speed: 0,
+        hp: 300,
+        maxHp: 300,
+        shield: 155,
+        maxShield: 155,
+      });
+      state.ashers.push(boss, nearbyCarapace);
+
+      let interruptEvents = 0;
+      let hitEvents = 0;
+      for (let t = 0; t < 20 && hitEvents === 0; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        for (const ev of evs) {
+          if (ev.type === 'hit' && ev.targetId === boss.id) {
+            hitEvents += 1;
+          }
+          if (
+            ev.type === 'boss_ability' &&
+            ev.targetId === boss.id &&
+            ev.abilityKind === 'charge_interrupt'
+          ) {
+            interruptEvents += 1;
+          }
+        }
+      }
+
+      expect(hitEvents).toBe(1);
+      expect(interruptEvents).toBe(1);
+      expect(boss.shield).toBe(0);
+      // Must fire ONCE (+3 -> 83, 155 * 0.38 = 58.9), NOT twice (+6 -> 86, 22.382)
+      expect(state.hp).toBe(80 + eff.hullHealOnBreak);
+      expect(nearbyCarapace.shield).toBeCloseTo(155 * (1 - eff.nearbyShieldStripRatio), 4);
+    });
+
+    it('(D) chains salvage cleanly with bounded depth when Boss A strip interrupts Boss B backfire shield-break (zero infinite recursion)', () => {
+      const eff = getCardEffect('tide-armor-salvage-bounty', 'armor_break_salvage_surge');
+      const state = makeSalvageTestState(42331);
+      expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+
+      // Boss A at x=150, Boss B at x=270 (120px from A -> inside A's 161.25+radius pulse),
+      // Boss C at x=390 (240px from A -> outside A's pulse; 120px from B -> inside B's pulse),
+      // nearbyCarapace at (370, 520) (228px from A -> outside A's pulse; 116.6px from B -> inside B's pulse).
+      const bossA = makeAshencrownP2(42331, { x: 150, y: 460, shield: 250, telegraphDamageTaken: 300 });
+      const bossB = makeAshencrownP2(42332, { x: 270, y: 460, shield: 300, telegraphDamageTaken: 200 });
+      const bossC = makeAshencrownP2(42333, { x: 390, y: 460, shield: 300, telegraphDamageTaken: 200 });
+      const nearBossBCarapace = makeTestAsher({
+        id: 42334,
+        kind: 'slag-carapace',
+        archetype: 'armored',
+        x: 370,
+        y: 520,
+        radius: 16,
+        speed: 0,
+        hp: 300,
+        maxHp: 300,
+        shield: 100,
+        maxShield: 100,
+      });
+      state.ashers.push(bossA, bossB, bossC, nearBossBCarapace);
+
+      const interruptedBossIds = new Set<number>();
+      let hitEvents = 0;
+      for (let t = 0; t < 25 && hitEvents === 0; t += 1) {
+        const evs = stepSim(state, { aimX: bossA.x, aimY: bossA.y, holdFire: t === 0 });
+        for (const ev of evs) {
+          if (ev.type === 'hit' && ev.targetId === bossA.id) {
+            hitEvents += 1;
+          }
+          if (ev.type === 'boss_ability' && ev.abilityKind === 'charge_interrupt') {
+            interruptedBossIds.add(ev.targetId);
+          }
+        }
+      }
+
+      expect(hitEvents).toBe(1);
+      expect(interruptedBossIds.has(bossA.id)).toBe(true);
+      expect(interruptedBossIds.has(bossB.id)).toBe(true);
+      expect(interruptedBossIds.has(bossC.id)).toBe(true);
+      expect(bossA.shield).toBe(0);
+      expect(bossB.shield).toBe(0);
+      expect(bossC.shield).toBe(0);
+      // Boss A salvage (+3) -> strips Boss B (300 -> 114, interrupts -> backfire 0) -> Boss B chained salvage (+3, allowBossInterruptChain=false)
+      // -> strips nearBossBCarapace (100 -> 38) and Boss C (300 -> 114, interrupts -> backfire 0), depth-bounded so Boss C does NOT chain a 3rd heal.
+      expect(state.hp).toBe(80 + eff.hullHealOnBreak * 2);
+      expect(nearBossBCarapace.shield).toBeCloseTo(100 * (1 - eff.nearbyShieldStripRatio), 4);
     });
   });
 });

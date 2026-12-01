@@ -413,8 +413,12 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (1): boss telegraphing lunge_surge
-  if (engageableBoss !== null && engageableBoss.telegraphKind === 'lunge_surge') {
+  // Priority (1): boss telegraphing lunge_surge or ranged_barrage (both interruptible via explicit ratio or universal 10% fallback)
+  if (
+    engageableBoss !== null &&
+    (engageableBoss.telegraphKind === 'lunge_surge' ||
+      engageableBoss.telegraphKind === 'ranged_barrage')
+  ) {
     return engageableBoss;
   }
 
@@ -499,8 +503,8 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
       if (a.telegraphKind === 'heat_flare') {
         bossTelegraphingHeatFlare = true;
       } else if (
-        a.telegraphKind === 'lunge_surge' &&
-        (a.chargeInterruptThresholdRatio ?? 0) > 0
+        a.telegraphKind === 'lunge_surge' ||
+        a.telegraphKind === 'ranged_barrage'
       ) {
         bossTelegraphingChargeInterrupt = true;
       }

@@ -365,6 +365,7 @@ export interface Projectile {
   isHighThrottleShot?: boolean;
   isDeployableShot?: boolean;
   isRicochetShot?: boolean;
+  emberPlantsCount?: number;
 }
 
 export const MAX_DEPLOYABLES = 6;
@@ -611,6 +612,8 @@ export interface ExpansionCardModifiers {
   aegisEmpoweredMaxShots: number;
   aegisEmpoweredRemainingTicks: number;
   aegisEmpoweredShotsLeft: number;
+  aegisMaxShieldForgedPerTide: number;
+  aegisForgedInTide: number;
   hasShoulderAutocannon: boolean;
   shoulderFireIntervalTicks: number;
   shoulderTurretDamage: number;
@@ -705,6 +708,7 @@ export interface ExpansionCardModifiers {
   bulwarkNormalKnockbackMult: number;
   bulwarkDirectDamageMult: number;
   bulwarkAbsorbedAccum: number;
+  bulwarkRebuiltInTide: number;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
@@ -880,6 +884,8 @@ export interface BossAbilityEvent {
   readonly x: number;
   readonly y: number;
   readonly value: number;
+  /** Actual shield shattered by ranged_barrage interrupt backfire (omitted when 0). */
+  readonly backfireShieldDamage?: number;
 }
 
 export interface UpgradeOfferedEvent {
@@ -997,6 +1003,8 @@ export interface FuelAirBlastEvent {
   readonly y: number;
   readonly radiusPx: number;
   readonly damage: number;
+  readonly hitCount?: number;
+  readonly eventSpan?: number;
 }
 
 export interface BulwarkSlamEvent {

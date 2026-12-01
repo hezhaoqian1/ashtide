@@ -2839,14 +2839,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         boss: ActiveEnemy,
         prevBossShield: number,
         dealtDamage: number,
-      ): void => {
+      ): boolean => {
         if (
           boss.tidebringer === undefined ||
           boss.hp <= 0 ||
           dealtDamage <= 0 ||
           boss.tbTelegraphTimer <= 0
         ) {
-          return;
+          return false;
         }
         const tbPhase = boss.tidebringer.phases[boss.tbPhaseIdx];
         const pr = tbPhase?.pressure;
@@ -2856,7 +2856,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           pr === undefined ||
           (pr.kind !== 'lunge_surge' && pr.kind !== 'ranged_barrage')
         ) {
-          return;
+          return false;
         }
         boss.tbTelegraphDamage += dealtDamage;
         const shieldDealt =
@@ -2866,7 +2866,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           ci !== undefined
             ? clamp(ci.damageThresholdRatio, 0, 0.35)
             : pr.kind === 'ranged_barrage' && tbPhase.ruleOverride !== undefined
-              ? 0.05
+              ? 0.03
               : 0.1;
         const damageThreshold =
           ci !== undefined
@@ -2881,11 +2881,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           boss.tbTelegraphDamage = 0;
           boss.tbTelegraphShieldDamage = 0;
           boss.tbSurgeTimer = 0;
+          let backfireBrokeShield = false;
           if (pr.kind === 'ranged_barrage' && boss.shield > 0 && tbPhase.shieldGrantRatio > 0) {
             const phaseMaxShield = Math.round(boss.maxHp * tbPhase.shieldGrantRatio);
             const backfireShield = Math.round(phaseMaxShield * 0.3);
             if (backfireShield > 0) {
-              boss.shield = Math.max(0, boss.shield - backfireShield);
+              const shieldBeforeBackfire = boss.shield;
+              boss.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+              if (shieldBeforeBackfire > 0 && boss.shield <= 0) {
+                backfireBrokeShield = true;
+              }
             }
           }
           if (ci !== undefined) {
@@ -2894,12 +2899,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
           boss.tbPressureTimer = pr.intervalSec;
           boss.knockbackResist = tbPhase.knockbackResist;
+          return backfireBrokeShield;
         }
+        return false;
       };
 
       const phaseChanged = target.tbPhaseIdx !== prevPhaseIdx;
       if (!phaseChanged) {
-        applyBossTelegraphInterruptProgress(target, prevShield, dealt);
+        if (applyBossTelegraphInterruptProgress(target, prevShield, dealt)) {
+          shieldBroken = true;
+        }
       }
 
       if (isBurn) {
@@ -2907,36 +2916,46 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
 
       if (shieldBroken && mods.hasArmorBreakSalvage) {
-        telemetry.armorSalvagePulses += 1;
-        if (mods.salvageHullHealOnBreak > 0 && hp > 0) {
-          const beforeHp = hp;
-          hp = Math.min(effectiveMaxHp, hp + mods.salvageHullHealOnBreak);
-          telemetry.hullRepaired += hp - beforeHp;
-        }
-        if (mods.salvagePulseRadius > 0 && mods.salvageNearbyShieldStripRatio > 0) {
-          const pulseR = mods.salvagePulseRadius;
-          const stripRatio = mods.salvageNearbyShieldStripRatio;
-          for (let k = 0; k < enemies.length; k++) {
-            const other = enemies[k];
-            if (
-              other === undefined ||
-              !other.alive ||
-              other.id === target.id ||
-              other.shield <= 0 ||
-              other.tbStaggerTimer > 0
-            ) {
-              continue;
-            }
-            if (Math.hypot(other.x - target.x, other.y - target.y) <= pulseR) {
-              const prevOtherShield = other.shield;
-              other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
-              const stripped = prevOtherShield - other.shield;
-              if (other.tidebringer !== undefined && stripped > 0) {
-                applyBossTelegraphInterruptProgress(other, prevOtherShield, stripped);
+        const triggerArmorBreakSalvageSim = (source: ActiveEnemy, depth: number): void => {
+          telemetry.armorSalvagePulses += 1;
+          if (mods.salvageHullHealOnBreak > 0 && hp > 0) {
+            const beforeHp = hp;
+            hp = Math.min(effectiveMaxHp, hp + mods.salvageHullHealOnBreak);
+            telemetry.hullRepaired += hp - beforeHp;
+          }
+          if (mods.salvagePulseRadius > 0 && mods.salvageNearbyShieldStripRatio > 0) {
+            const pulseR = mods.salvagePulseRadius;
+            const stripRatio = mods.salvageNearbyShieldStripRatio;
+            for (let k = 0; k < enemies.length; k++) {
+              const other = enemies[k];
+              if (
+                other === undefined ||
+                !other.alive ||
+                other.id === source.id ||
+                other.shield <= 0 ||
+                other.tbStaggerTimer > 0
+              ) {
+                continue;
+              }
+              if (Math.hypot(other.x - source.x, other.y - source.y) <= pulseR) {
+                const prevOtherShield = other.shield;
+                other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
+                const stripped = prevOtherShield - other.shield;
+                if (other.tidebringer !== undefined && stripped > 0) {
+                  const backfireBrokeOtherShield = applyBossTelegraphInterruptProgress(
+                    other,
+                    prevOtherShield,
+                    stripped,
+                  );
+                  if (backfireBrokeOtherShield && depth < 1) {
+                    triggerArmorBreakSalvageSim(other, depth + 1);
+                  }
+                }
               }
             }
           }
-        }
+        };
+        triggerArmorBreakSalvageSim(target, 0);
       }
 
       if (target.hp > 0) {

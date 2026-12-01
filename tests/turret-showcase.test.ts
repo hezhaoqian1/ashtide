@@ -2325,7 +2325,7 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
     expect(source).not.toMatch(/\bcues\.push\s*\(\s*\{/);
   });
 
-  it('tide-core P3 regression: separates simultaneous and rapid consecutive hitPopups cleanly (|dx| >= 24 || |dy| >= 14), stays strictly inside SHOWCASE_LANE_RECT, and allocates zero GC slots', () => {
+  it('tide-core P3 / R31 regression: separates simultaneous and rapid consecutive hitPopups cleanly (|dx| >= 24 || |dy| >= 20 for 20x19px Phaser Text clearance), stays strictly inside SHOWCASE_LANE_RECT, and allocates zero GC slots', () => {
     const laneLeft = SHOWCASE_LANE_RECT.x;
     const laneRight = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w;
     const laneTop = SHOWCASE_LANE_RECT.y;
@@ -2338,14 +2338,14 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
         const a = popups[i]!;
         expect(a.x, `${label} popup[${i}].x left margin`).toBeGreaterThanOrEqual(laneLeft + 12);
         expect(a.x, `${label} popup[${i}].x right margin`).toBeLessThanOrEqual(laneRight - 12);
-        expect(a.y, `${label} popup[${i}].y top margin`).toBeGreaterThanOrEqual(laneTop + 10);
+        expect(a.y, `${label} popup[${i}].y top margin`).toBeGreaterThanOrEqual(laneTop + 12);
         expect(a.y, `${label} popup[${i}].y bottom margin`).toBeLessThanOrEqual(laneBottom - 10);
         for (let j = i + 1; j < popups.length; j += 1) {
           const b = popups[j]!;
           const dx = Math.abs(a.x - b.x);
           const dy = Math.abs(a.y - b.y);
           expect(
-            dx >= 24 || dy >= 14,
+            dx >= 24 || dy >= 20,
             `${label} overlap at t=${state.elapsedMs}ms: popup[${i}]="${a.text}"(${a.x.toFixed(1)},${a.y.toFixed(1)}) vs popup[${j}]="${b.text}"(${b.x.toFixed(1)},${b.y.toFixed(1)}) dx=${dx.toFixed(1)} dy=${dy.toFixed(1)}`,
           ).toBe(true);
         }
@@ -2421,6 +2421,7 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
     }
 
     // 3. Full auto-sweep across ALL 6 canonical turrets (including cinderlob burn saturation & tidereel blade double-hits)
+    let sawMaxCapPopups = false;
     for (const def of TURRETS) {
       const ctrl = new TurretShowcaseController();
       ctrl.open(def.id, 'preview');
@@ -2429,6 +2430,37 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
         const state = ctrl.fillRenderState(scratch);
         expect(scratch.hitPopups).toBe(hitPopupsArrRef);
         assertNoPopupOverlaps(state, `auto-${def.id}`);
+        if (state.hitPopups.length === SHOWCASE_MAX_HIT_POPUPS) {
+          sawMaxCapPopups = true;
+        }
+      }
+    }
+    expect(sawMaxCapPopups).toBe(true);
+
+    // 4. Top-edge knockback clamping (ridgebreaker) & 50ms max-dt saturation (ashrain/cinderlob): no ceiling compression or grazing
+    {
+      const topCtrl = new TurretShowcaseController();
+      topCtrl.open('ridgebreaker', 'preview');
+      let sawTopEdgePopup = false;
+      for (let tick = 0; tick < 200; tick += 1) {
+        topCtrl.setManualAim(SHOWCASE_TURRET_X, laneTop + 40);
+        topCtrl.stepInto(16, outCues);
+        const state = topCtrl.fillRenderState(scratch);
+        assertNoPopupOverlaps(state, 'ridgebreaker-top-edge');
+        if (state.hitPopups.some((h) => h.y <= laneTop + 48)) {
+          sawTopEdgePopup = true;
+        }
+      }
+      expect(sawTopEdgePopup).toBe(true);
+
+      for (const id of ['ashrain', 'cinderlob'] as const) {
+        const dt50Ctrl = new TurretShowcaseController();
+        dt50Ctrl.open(id, 'preview');
+        for (let tick = 0; tick < 120; tick += 1) {
+          dt50Ctrl.stepInto(50, outCues);
+          const state = dt50Ctrl.fillRenderState(scratch);
+          assertNoPopupOverlaps(state, `dt50-${id}`);
+        }
       }
     }
   });
