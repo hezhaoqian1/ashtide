@@ -975,7 +975,7 @@ export function getEffectiveTurretBlastRadius(
     em.hasScorchFuelAir === true &&
     state.turret.spec.delivery === 'delayed_mortar'
   ) {
-    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.94, 0.94, 0.1, 10);
+    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.95, 0.95, 0.1, 10);
   }
   return baseBlastRadius * blastRadiusMult;
 }
@@ -1285,10 +1285,11 @@ function applyKillHeatVent(
     1_000_000,
   );
   const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-  const maxPerSec = sanitizeFinite(state.cardMods.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
-  let budget = maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
 
   if (!turret.overheated) {
+    const maxPerSec = sanitizeFinite(state.cardMods.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
+    let budget =
+      maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
     const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
     const vented = Math.min(currentHeat, cappedRefund);
     turret.heat = Math.max(0, currentHeat - vented);
@@ -1353,14 +1354,10 @@ function applyKillHeatVent(
     }
   }
 
-  // While overheated, kill_heat_vent applies ONLY overheatLockCutSec (never double-deducts rawKillRefund).
+  // [C4-2] While overheated, kill_heat_vent applies ONLY overheatLockCutSec (never double-deducts rawKillRefund),
+  // bounded strictly by maxLockCutRatio (50% of original overheat lock duration) and decoupled from killHeatRefundBudget.
   if (cutSec > 0 && remCycleCutSec > 1e-9) {
-    const lockHeatRate = Math.max(1, overheatCoolRate);
-    let effectiveCutSec =
-      maxPerSec > 0 ? Math.min(cutSec, budget / lockHeatRate) : cutSec;
-    if (hasCycleLockCap) {
-      effectiveCutSec = Math.min(effectiveCutSec, remCycleCutSec);
-    }
+    const effectiveCutSec = hasCycleLockCap ? Math.min(cutSec, remCycleCutSec) : cutSec;
     if (effectiveCutSec > 0) {
       const cutTicks = effectiveCutSec * TICK_RATE;
       if (extraLockTicks > 0) {
@@ -1368,21 +1365,15 @@ function applyKillHeatVent(
         const wouldExceedCycleCap =
           hasCycleLockCap && Math.round(consumedTicks) / TICK_RATE > remCycleCutSec + 1e-9;
         const nextExtraLockTicks =
-          ((maxPerSec > 0 || hasCycleLockCap) && effectiveCutSec < cutSec) || wouldExceedCycleCap
+          (hasCycleLockCap && effectiveCutSec < cutSec) || wouldExceedCycleCap
             ? Math.max(0, extraLockTicks - Math.floor(consumedTicks + 1e-9))
             : Math.max(0, Math.round(extraLockTicks - consumedTicks));
         const shavedTicks = Math.max(0, extraLockTicks - nextExtraLockTicks);
         extraLockTicks = nextExtraLockTicks;
-        if (shavedTicks > 0) {
+        if (shavedTicks > 0 && hasCycleLockCap) {
           const shavedSec = shavedTicks / TICK_RATE;
-          if (maxPerSec > 0) {
-            budget = Math.max(0, budget - shavedSec * lockHeatRate);
-            state.cardMods.killHeatRefundBudget = budget;
-          }
-          if (hasCycleLockCap) {
-            usedCycleCutSec += shavedSec;
-            remCycleCutSec = Math.max(0, remCycleCutSec - shavedSec);
-          }
+          usedCycleCutSec += shavedSec;
+          remCycleCutSec = Math.max(0, remCycleCutSec - shavedSec);
         }
         const remSec = Math.min(
           remCycleCutSec,
@@ -1390,17 +1381,12 @@ function applyKillHeatVent(
         );
         if (remSec > 0 && overheatCoolRate > 0) {
           const rawHeatCut = overheatCoolRate * remSec;
-          const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
           const remAboveUnlock = Math.max(0, currentHeat - unlockThreshold);
-          const actualHeatCut = Math.min(remAboveUnlock, allowedHeatCut);
+          const actualHeatCut = Math.min(remAboveUnlock, rawHeatCut);
           turret.heat =
             actualHeatCut >= remAboveUnlock && remAboveUnlock > 0
               ? Math.min(currentHeat, unlockThreshold)
               : Math.max(0, currentHeat - actualHeatCut);
-          if (maxPerSec > 0 && actualHeatCut > 0) {
-            budget = Math.max(0, budget - actualHeatCut);
-            state.cardMods.killHeatRefundBudget = budget;
-          }
           if (hasCycleLockCap && actualHeatCut > 0) {
             const cutHeatSec = actualHeatCut / overheatCoolRate;
             usedCycleCutSec += cutHeatSec;
@@ -1409,17 +1395,12 @@ function applyKillHeatVent(
         }
       } else if (overheatCoolRate > 0) {
         const rawHeatCut = overheatCoolRate * effectiveCutSec;
-        const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
         const remAboveUnlock = Math.max(0, currentHeat - unlockThreshold);
-        const actualHeatCut = Math.min(remAboveUnlock, allowedHeatCut);
+        const actualHeatCut = Math.min(remAboveUnlock, rawHeatCut);
         turret.heat =
           actualHeatCut >= remAboveUnlock && remAboveUnlock > 0
             ? Math.min(currentHeat, unlockThreshold)
             : Math.max(0, currentHeat - actualHeatCut);
-        if (maxPerSec > 0 && actualHeatCut > 0) {
-          budget = Math.max(0, budget - actualHeatCut);
-          state.cardMods.killHeatRefundBudget = budget;
-        }
         if (hasCycleLockCap && actualHeatCut > 0) {
           const cutHeatSec = actualHeatCut / overheatCoolRate;
           usedCycleCutSec += cutHeatSec;
@@ -1843,6 +1824,73 @@ function computeEffectiveHardness(target: Asher): number {
   return computeAshlingEffectiveHardness(target, computeHardness);
 }
 
+function triggerArmorBreakSalvage(
+  state: SimState,
+  sourceAsher: Asher,
+  events: SimEvent[],
+  depth = 0,
+): void {
+  const cm = state.cardMods;
+  const healOnBreak = sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000);
+  if (healOnBreak > 0 && state.hp > 0) {
+    const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+    state.hp = normalizeHp(state.hp + healOnBreak, safeMaxHp);
+  }
+  const pulseRadiusRoad = sanitizeFinite(cm.salvagePulseRadius, 0, 0, 10_000);
+  const stripRatio = clamp(
+    sanitizeFinite(cm.salvageNearbyShieldStripRatio, 0, 0, 1),
+    0,
+    1,
+  );
+  if (pulseRadiusRoad > 0 && stripRatio > 0) {
+    const pulseWorldR = pulseRadiusRoad * ROAD_TO_WORLD_SCALE;
+    const ashers = state.ashers;
+    for (let m = 0; m < ashers.length; m += 1) {
+      const other = ashers[m]!;
+      const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
+      if (
+        other.id === sourceAsher.id ||
+        other.hp <= 0 ||
+        other.shield <= 0 ||
+        isAsherProtectedFromDamage(other, state.tick) ||
+        other.y + otherRadius <= TOP_ENGAGE_Y
+      ) {
+        continue;
+      }
+      const dx = other.x - sourceAsher.x;
+      const dy = other.y - sourceAsher.y;
+      const hitReach = pulseWorldR + otherRadius;
+      if (dx * dx + dy * dy <= hitReach * hitReach) {
+        const prevOtherShield = other.shield;
+        other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
+        if (other.tidebringerId === undefined) {
+          other.hardness = computeEffectiveHardness(other);
+        }
+        if (other.isBoss && prevOtherShield > other.shield) {
+          const otherShieldBeforeInterrupt = other.shield;
+          const otherInterrupted = maybeTriggerTidebringerChargeInterrupt(
+            state,
+            other,
+            prevOtherShield,
+            prevOtherShield - other.shield,
+            events,
+            resolveChargeInterruptPushbackClearance,
+          );
+          if (
+            otherInterrupted &&
+            depth < 1 &&
+            otherShieldBeforeInterrupt > 0 &&
+            other.shield <= 0 &&
+            !isShieldBreakSuppressedExpansion(state)
+          ) {
+            triggerArmorBreakSalvage(state, other, events, depth + 1);
+          }
+        }
+      }
+    }
+  }
+}
+
 function applyDamageToAsher(
   state: SimState,
   asher: Asher,
@@ -2009,55 +2057,7 @@ function applyDamageToAsher(
   }
 
   if (shieldBroken && !isShieldBreakSuppressedExpansion(state)) {
-    const cm = state.cardMods;
-    const healOnBreak = sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000);
-    if (healOnBreak > 0 && state.hp > 0) {
-      const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-      state.hp = normalizeHp(state.hp + healOnBreak, safeMaxHp);
-    }
-    const pulseRadiusRoad = sanitizeFinite(cm.salvagePulseRadius, 0, 0, 10_000);
-    const stripRatio = clamp(
-      sanitizeFinite(cm.salvageNearbyShieldStripRatio, 0, 0, 1),
-      0,
-      1,
-    );
-    if (pulseRadiusRoad > 0 && stripRatio > 0) {
-      const pulseWorldR = pulseRadiusRoad * ROAD_TO_WORLD_SCALE;
-      const ashers = state.ashers;
-      for (let m = 0; m < ashers.length; m += 1) {
-        const other = ashers[m]!;
-        const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
-        if (
-          other.id === asher.id ||
-          other.hp <= 0 ||
-          other.shield <= 0 ||
-          isAsherProtectedFromDamage(other, state.tick) ||
-          other.y + otherRadius <= TOP_ENGAGE_Y
-        ) {
-          continue;
-        }
-        const dx = other.x - asher.x;
-        const dy = other.y - asher.y;
-        const hitReach = pulseWorldR + otherRadius;
-        if (dx * dx + dy * dy <= hitReach * hitReach) {
-          const prevOtherShield = other.shield;
-          other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
-          if (other.tidebringerId === undefined) {
-            other.hardness = computeEffectiveHardness(other);
-          }
-          if (other.isBoss && prevOtherShield > other.shield) {
-            maybeTriggerTidebringerChargeInterrupt(
-              state,
-              other,
-              prevOtherShield,
-              prevOtherShield - other.shield,
-              events,
-              resolveChargeInterruptPushbackClearance,
-            );
-          }
-        }
-      }
-    }
+    triggerArmorBreakSalvage(state, asher, events, 0);
   }
 
   if (pendingTransition !== null) {
@@ -2073,7 +2073,8 @@ function applyDamageToAsher(
   }
 
   if (asher.hp > 0) {
-    maybeTriggerTidebringerChargeInterrupt(
+    const shieldBeforeInterrupt = asher.shield;
+    const interrupted = maybeTriggerTidebringerChargeInterrupt(
       state,
       asher,
       prevShield,
@@ -2081,6 +2082,15 @@ function applyDamageToAsher(
       events,
       resolveChargeInterruptPushbackClearance,
     );
+    if (
+      interrupted &&
+      !shieldBroken &&
+      shieldBeforeInterrupt > 0 &&
+      asher.shield <= 0 &&
+      !isShieldBreakSuppressedExpansion(state)
+    ) {
+      triggerArmorBreakSalvage(state, asher, events, 0);
+    }
   }
 
   if (asher.hp <= 0) {
@@ -5640,6 +5650,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.isAegisForgeShot === true,
           projHitOutcomeScratch.isCrit,
           isMortarRicochet,
+          false,
+          proj,
         );
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
@@ -5900,6 +5912,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projHitOutcomeScratch.isCrit,
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
+                proj,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6114,6 +6127,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               projHitOutcomeScratch.isCrit,
               isHoverRicochet,
               !isHoverRicochet && priorHitCount > 0,
+              proj,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -6298,6 +6312,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projHitOutcomeScratch.isCrit,
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
+                proj,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6597,6 +6612,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             projHitOutcomeScratch.isCrit,
             isLinearRicochet,
             !isLinearRicochet && priorHitCount > 0,
+            proj,
           );
         }
         if (asher.hp <= 0) {
@@ -9330,6 +9346,7 @@ function triggerHitCounterSalvo(
     syncTurretThrottleDerived(turret);
   }
 
+  let firedCounterShot = false;
   if (counterShots > 0) {
     const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
 
@@ -9447,6 +9464,7 @@ function triggerHitCounterSalvo(
           if (target.hp <= 0 || isAsherProtectedFromDamage(target, state.tick)) {
             break;
           }
+          firedCounterShot = true;
           // Counter shot counts as firing and resets hold-fire field repair timer
           state.tideState.hasFiredInTide = true;
           cm.fieldRepairHoldTicks = 0;
@@ -9536,7 +9554,7 @@ function triggerHitCounterSalvo(
     }
   }
 
-  if (wasNotOverheated && fireStaggerSec > 0) {
+  if (wasNotOverheated && fireStaggerSec > 0 && (firedCounterShot || counterShots <= 0)) {
     const tierSpec = getThrottleTierSpec(turret.throttleTier);
     const baseFireRate = sanitizeFinite(
       spec.fireRate,
@@ -10312,11 +10330,26 @@ export function stepSim(
     const chosen = state.upgradeChoices[choiceIndex]!;
     const chosenKind: TideDraftKind = chosen.kind ?? state.activeDraftKind ?? 'rule_card';
     const wasOverheated = state.turret.overheated;
+    const upgradeMaxHeat = sanitizeFinite(
+      state.turret.spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
     const hadPendingVentBarrier =
       !wasOverheated &&
+      upgradeMaxHeat > 0 &&
       state.cardMods.hasManualVentBarrier &&
       state.cardMods.ventBarrierArmed &&
       canGrantManualVentBarrierInTide(state.cardMods);
+    const prevVentBarrierHp = state.cardMods.ventBarrierHp;
+    const prevVentBarrierArmed = state.cardMods.ventBarrierArmed;
+    const prevVentBarrierGrantsInTide = state.cardMods.ventBarrierGrantsInTide;
+    // Resolve cleared tide's post-clear cool-down under cleared tide's ventBarrierMax BEFORE applying
+    // the next tide's upgrade so cap-raising/barrier upgrades (#49/#50) cannot leak past cleared-tide cap.
+    if (hadPendingVentBarrier) {
+      awardManualVentBarrierIfAllowed(state.cardMods);
+    }
     const prePickBarrierHp = sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000);
     const hadAegisBeforePick = state.expansionMods?.hasAegisDischarge === true;
     const hadBulwarkBeforePick = state.expansionMods?.hasBulwarkSlam === true;
@@ -10325,6 +10358,15 @@ export function stepSim(
         ? applyFieldTuning(state, chosen.id, tuningPoolOverride)
         : applyUpgradeCard(state, chosen.id, cardPoolOverride);
     if (!applied) {
+      if (hadPendingVentBarrier) {
+        state.cardMods.ventBarrierHp = prevVentBarrierHp;
+        state.cardMods.ventBarrierArmed = prevVentBarrierArmed;
+        if (prevVentBarrierGrantsInTide === undefined) {
+          delete (state.cardMods as { ventBarrierGrantsInTide?: number }).ventBarrierGrantsInTide;
+        } else {
+          state.cardMods.ventBarrierGrantsInTide = prevVentBarrierGrantsInTide;
+        }
+      }
       state.lastEvents = [];
       return state.lastEvents;
     }
@@ -10346,9 +10388,6 @@ export function stepSim(
     const events: SimEvent[] = [];
     const clearedTide = state.tide;
 
-    if (hadPendingVentBarrier) {
-      awardManualVentBarrierIfAllowed(state.cardMods);
-    }
     const carriedBarrierBeforeBeginTide =
       newlyDraftedBarrierBonus > 0
         ? Math.min(

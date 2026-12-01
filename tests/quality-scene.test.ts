@@ -3473,11 +3473,15 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       fxRaw.lineStyle = origLineStyle;
       // Find the ring draw call (0xd4a56a in Flash-OFF, or remapped Flash-ON color)
       const mappedFlashColor =
-        liveRing!.color === 0xef4444
-          ? 0xf87171
-          : liveRing!.color === 0xf97316 || liveRing!.color === 0xb8864b
-            ? 0xfb923c
-            : liveRing!.color === 0xd99226
+        liveRing!.color === 0xef4444 || liveRing!.color === 0xf87171
+          ? 0xfca5a5
+          : liveRing!.color === 0xf97316 ||
+              liveRing!.color === 0xb8864b ||
+              liveRing!.color === 0xff6b2b ||
+              liveRing!.color === 0xd4a56a ||
+              liveRing!.color === 0xfb923c
+            ? 0xfdba74
+            : liveRing!.color === 0xd99226 || liveRing!.color === 0xf59e0b
               ? 0xfbbf24
               : liveRing!.color;
       const targetColor = flashEnabled && flashIntensity > 0 ? mappedFlashColor : 0xd4a56a;

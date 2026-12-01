@@ -959,7 +959,7 @@ describe('R14 Audit Regressions & Redline/Danger/Overheat Feel Upgrades', () => 
       fxGfx.clear();
       s.renderWorld(1);
       const ringTris = fxGfx.triangles.filter(
-        (t) => (t.color === 0xff6b2b || t.color === 0xd4a56a) && t.alpha >= 0.4,
+        (t) => (t.color === 0xfdba74 || t.color === 0xff6b2b || t.color === 0xd4a56a) && t.alpha >= 0.4,
       );
       expect(ringTris.length).toBeGreaterThan(0);
       const tri = ringTris[0]!;

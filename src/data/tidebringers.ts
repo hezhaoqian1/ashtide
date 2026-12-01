@@ -317,7 +317,7 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
  * Three-law endgame culmination rewriting global combat rules on every phase transition:
  *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 82% while venting +8 heat_flare and summoning ember-spitters.
  *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage and continuous fissure-husk reinforcements.
- *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +35% damage at >=50% heat (1.9575x stacked with redline) during relentless lunge_surges.
+ *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +50% damage at >=50% heat (2.175x stacked with redline) during relentless lunge_surges.
  */
 const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-ashencrown',
@@ -372,9 +372,9 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       transitionStaggerSec: 0.55,
       speed: 32,
       stopRange: 340,
-      shieldGrantRatio: 0.18,
-      shieldDamageReduction: 0.35,
-      armorHardness: 0.44,
+      shieldGrantRatio: 0.1,
+      shieldDamageReduction: 0.24,
+      armorHardness: 0.38,
       knockbackResist: 0.86,
       summon: {
         ashlingId: 'fissure-husk',
@@ -388,7 +388,7 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
         kind: 'ranged_barrage',
         range: 600,
         intervalSec: 6.2,
-        telegraphSec: 1.0,
+        telegraphSec: 1.25,
         projectileCount: 4,
         damagePerHit: 3,
       },
@@ -407,9 +407,9 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       transitionStaggerSec: 0.6,
       speed: 14,
       stopRange: 0,
-      shieldGrantRatio: 0.28,
-      shieldDamageReduction: 0.4,
-      armorHardness: 0.5,
+      shieldGrantRatio: 0.12,
+      shieldDamageReduction: 0.22,
+      armorHardness: 0.4,
       knockbackResist: 0.92,
       summon: {
         ashlingId: 'cinder-dart',
@@ -430,10 +430,10 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       ruleOverride: {
         kind: 'redline_brinkmanship',
         label: '红线死斗',
-        summary: '单发产热 +18%，热量≥50% 伤害 +35%',
+        summary: '单发产热 +18%，热量≥50% 伤害 +50%',
         heatPerShotMultiplier: 1.18,
         heatThresholdRatio: 0.5,
-        hotDamageBonusRatio: 0.35,
+        hotDamageBonusRatio: 0.5,
       },
     },
   ],

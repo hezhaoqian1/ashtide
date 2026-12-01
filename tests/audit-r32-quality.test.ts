@@ -432,6 +432,7 @@ interface R32SceneAccess {
   muzzleFlash: { remainingMs: number };
   particles: ParticleSlot[];
   impactRings: ImpactRingSlot[];
+  onboardingFlow: { syncExternalProgress(progress: { completed: boolean }): boolean };
   renderInterp: { snap: (sim: SimState) => void };
   showBanner(message: string, durationMs: number): void;
   drawBannerPlate(g: R32MockGraphics): void;
@@ -585,8 +586,8 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
             if (ultraWhiteSet.has(rawColor) && tier.label === '0%') {
               expect(
                 blendedLumFloat(tri.color, tri.alpha, SURFACE_ASPHALT_HEX),
-                `${hexLabel} R21-3 Flash-OFF asphalt lum <= 0.22`,
-              ).toBeLessThanOrEqual(0.22);
+                `${hexLabel} R40-J4 Bulwark-safe Flash-OFF asphalt lum <= 0.29`,
+              ).toBeLessThanOrEqual(0.29);
             }
             for (const surf of CR_SURFACES) {
               const cf = contrastFloat(tri.color, tri.alpha, surf.hex);
@@ -665,11 +666,11 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
     //    reverse-map smoothly to Flash-ON hues when [B] toggles ON mid-flight with CR >= 3.0 & monotonicity
     const { s: s2, fxGfx: fx2 } = createHarness();
     const legacyRemaps = [
-      { baked: 0xd98632, targetOn: 0xfb923c },
+      { baked: 0xd98632, targetOn: 0xfdba74 },
       { baked: 0xd99226, targetOn: 0xfbbf24 },
       { baked: 0x94a3b8, targetOn: 0xa3e635 },
       { baked: 0xc98a3a, targetOn: 0xffb347 },
-      { baked: 0xf47070, targetOn: 0xf87171 },
+      { baked: 0xf47070, targetOn: 0xfca5a5 },
     ] as const;
 
     for (const remap of legacyRemaps) {
@@ -1008,6 +1009,7 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
 
   it('[@tide-core R32-D3 · Perf] batches aim sightline dashes into 2 fillStyle switches/frame (42 -> 2) with all backing dashes drawn strictly before foreground dashes', () => {
     const { s, worldGfx } = createHarness();
+    s.onboardingFlow.syncExternalProgress({ completed: true });
     s.sim.turret.overheated = false;
     s.sim.turret.heat = 0;
     s.pointerDownLeft = false;

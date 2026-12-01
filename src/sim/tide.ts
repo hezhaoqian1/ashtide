@@ -235,6 +235,21 @@ export function getTideHpScale(tideNumber: number): number {
   return 1;
 }
 
+export const LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.03;
+export const BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO = 0.3;
+
+export function resolveTidebringerPhaseInterruptThresholdRatio(
+  phase: Pick<TidebringerDef['phases'][number], 'chargeInterrupt' | 'pressure' | 'ruleOverride'>,
+): number {
+  if (phase.chargeInterrupt !== undefined) {
+    return clamp(sanitizeFinite(phase.chargeInterrupt.damageThresholdRatio, 0, 0, 0.35), 0, 0.35);
+  }
+  if (phase.pressure?.kind === 'ranged_barrage' && phase.ruleOverride !== undefined) {
+    return LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO;
+  }
+  return 0;
+}
+
 export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
   const phase1 = def.phases[0];
@@ -262,10 +277,7 @@ export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec
     phase1.shieldTether !== undefined
       ? Math.max(0, Math.trunc(sanitizeFinite(phase1.shieldTether.maxLinks, 0, 0, 16)))
       : 0;
-  const chargeInterruptThresholdRatio =
-    phase1.chargeInterrupt !== undefined
-      ? clamp(sanitizeFinite(phase1.chargeInterrupt.damageThresholdRatio, 0, 0, 0.35), 0, 0.35)
-      : 0;
+  const chargeInterruptThresholdRatio = resolveTidebringerPhaseInterruptThresholdRatio(phase1);
 
   return {
     id: def.id,

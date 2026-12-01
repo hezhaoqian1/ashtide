@@ -1,5 +1,7 @@
 export const MAX_SHAKE_PX = 6.5;
 export const MAX_TRAUMA_PER_SEC = 12.0;
+export const MAX_CONTINUOUS_ACTIVE_MS = 420;
+export const SHAKE_REFRACTORY_MS = 180;
 
 const MIN_PULSE_DURATION_MS = 80;
 const MAX_PULSE_DURATION_MS = 220;
@@ -17,8 +19,8 @@ const HEAVY_REFRACTORY_COOLDOWN_MS = 285;
 const HEAVY_ESCALATION_DELTA_PX = 0.5;
 const POST_BUDGET_SATURATION_MIN_ACTIVE_MS = 80;
 const MAX_CONTINUOUS_LIGHT_ACTIVE_MS = 380;
-const MAX_CONTINUOUS_ACTIVE_MS = 420;
 const MAX_CONTINUOUS_ESCALATION_ACTIVE_MS = 260;
+const CALM_RESET_MS = 150;
 
 export type ShakeImpulseKind =
   | 'crit'
@@ -87,8 +89,9 @@ function clampValue(value: number, min: number, max: number): number {
  * - Zero Phaser / DOM dependencies for deterministic unit testing.
  * - Directional damped cosine recoil (`exp(-decay * t) * cos(omega * t)`) with a small
  *   in-phase orthogonal micro-offset — strictly linear per pulse, zero circular Lissajous spin.
- * - Hard displacement cap (`MAX_SHAKE_PX = 6.5`) and 1-second leaky-bucket trauma budget
- *   that smoothly compresses rapid kill streaks so continuous shaking cannot occur.
+ * - Hard displacement cap (`MAX_SHAKE_PX = 6.5`), 1-second leaky-bucket trauma budget, and a
+ *   hard continuous-shake ceiling (`MAX_CONTINUOUS_ACTIVE_MS = 420ms`) with a guaranteed
+ *   `SHAKE_REFRACTORY_MS = 180ms` zero-output rest window so prolonged motion cannot occur.
  * - Strict `{ x: 0, y: 0 }` output whenever `suspended === true` (hitstop / upgrade / end overlays).
  */
 export class CameraShakeController {
@@ -98,6 +101,8 @@ export class CameraShakeController {
   private heavyCooldownMs = 0;
   private lastHeavyMag = 0;
   private continuousActiveMs = 0;
+  private calmStreakMs = 0;
+  private continuousRefractoryMs = 0;
   private orthoSign = 1;
 
   public constructor() {
@@ -127,6 +132,9 @@ export class CameraShakeController {
     if (!Number.isFinite(rawMagnitude) || rawMagnitude <= 0) {
       return 0;
     }
+    if (this.continuousRefractoryMs > 0) {
+      return 0;
+    }
 
     const cappedMag = Math.min(rawMagnitude, MAX_SHAKE_PX);
     const isHeavy = cappedMag >= HEAVY_IMPULSE_THRESHOLD_PX;
@@ -146,7 +154,9 @@ export class CameraShakeController {
       return 0;
     }
     // Global continuous-shake ceiling: prevent mixed heavy + light streams from tag-teaming past
-    // MAX_CONTINUOUS_ACTIVE_MS, while allowing genuine climax escalations below the escalation cap.
+    // MAX_CONTINUOUS_ACTIVE_MS, while allowing genuine climax escalations below the escalation cap
+    // clamped cleanly to the remaining continuous budget.
+    let effectiveDuration = safeDuration;
     if (
       this.continuousActiveMs > 0 &&
       this.continuousActiveMs + safeDuration > MAX_CONTINUOUS_ACTIVE_MS
@@ -159,6 +169,10 @@ export class CameraShakeController {
         this.saturationCooldownMs = Math.max(this.saturationCooldownMs, LIGHT_SATURATION_COOLDOWN_MS);
         return 0;
       }
+      effectiveDuration = Math.max(
+        MIN_PULSE_DURATION_MS,
+        Math.min(safeDuration, MAX_CONTINUOUS_ACTIVE_MS - this.continuousActiveMs),
+      );
     }
     const remainingBudget = Math.max(0, MAX_TRAUMA_PER_SEC - this.traumaBudgetUsed);
     const budgetFactor = remainingBudget / MAX_TRAUMA_PER_SEC;
@@ -167,6 +181,8 @@ export class CameraShakeController {
     if (applied < MIN_EFFECTIVE_AMPLITUDE) {
       return 0;
     }
+
+    this.calmStreakMs = 0;
 
     const nextBudget = Math.min(MAX_TRAUMA_PER_SEC, this.traumaBudgetUsed + applied);
     const isSaturatedLight =
@@ -179,12 +195,15 @@ export class CameraShakeController {
     const safeAngle = Number.isFinite(dirAngleRad) ? dirAngleRad : DEFAULT_VERTICAL_ANGLE;
 
     if (isSaturatedLight) {
-      this.saturationCooldownMs = Math.max(LIGHT_SATURATION_COOLDOWN_MS, safeDuration + 105);
+      this.saturationCooldownMs = Math.max(LIGHT_SATURATION_COOLDOWN_MS, effectiveDuration + 105);
     }
     if (isHeavy) {
       const burstRestMs = Math.min(165, 80 + Math.round(this.continuousActiveMs * 0.45));
-      this.heavyCooldownMs = Math.max(HEAVY_REFRACTORY_COOLDOWN_MS, safeDuration + burstRestMs);
-      this.saturationCooldownMs = Math.max(this.saturationCooldownMs, safeDuration + burstRestMs);
+      this.heavyCooldownMs = Math.max(HEAVY_REFRACTORY_COOLDOWN_MS, effectiveDuration + burstRestMs);
+      this.saturationCooldownMs = Math.max(
+        this.saturationCooldownMs,
+        effectiveDuration + burstRestMs,
+      );
       this.lastHeavyMag = cappedMag;
     }
 
@@ -207,7 +226,7 @@ export class CameraShakeController {
     slot.axisX = rawX / norm;
     slot.axisY = rawY / norm;
     slot.elapsedMs = 0;
-    slot.durationMs = safeDuration;
+    slot.durationMs = effectiveDuration;
 
     return applied;
   }
@@ -241,16 +260,14 @@ export class CameraShakeController {
           }
           anyActive = true;
         }
-        if (!anyActive) {
-          this.continuousActiveMs = Math.max(0, this.continuousActiveMs - safeDt);
+        if (!anyActive && this.continuousRefractoryMs <= 0) {
+          this.calmStreakMs += safeDt;
+          if (this.calmStreakMs >= CALM_RESET_MS) {
+            this.continuousActiveMs = 0;
+          }
         }
       }
-      if (out !== undefined) {
-        out.x = 0;
-        out.y = 0;
-        return out;
-      }
-      return ZERO_SHAKE_OFFSET;
+      return this.writeZeroOffset(out);
     }
 
     if (this.saturationCooldownMs > 0 && safeDt > 0) {
@@ -262,11 +279,19 @@ export class CameraShakeController {
         this.lastHeavyMag = 0;
       }
     }
+    if (this.continuousRefractoryMs > 0) {
+      if (safeDt > 0) {
+        this.continuousRefractoryMs = Math.max(0, this.continuousRefractoryMs - safeDt);
+      }
+      return this.writeZeroOffset(out);
+    }
 
     let domAxisX = 0;
     let domAxisY = 1;
     let maxWeight = -1;
     let totalScalar = 0;
+    let hadActivePulse = false;
+    let activeStepMs = 0;
 
     // First pass: age active pulses and identify the single dominant linear recoil axis
     // so overlapping phase-shifted impulses never combine into 2D elliptical Lissajous swirl.
@@ -275,18 +300,33 @@ export class CameraShakeController {
       if (!pulse.active) {
         continue;
       }
+      hadActivePulse = true;
 
       if (!pulse.sampledOnce) {
         if (safeDt >= pulse.durationMs) {
+          if (pulse.durationMs > activeStepMs) {
+            activeStepMs = pulse.durationMs;
+          }
           pulse.active = false;
           continue;
         }
+        if (safeDt > activeStepMs) {
+          activeStepMs = safeDt;
+        }
         pulse.sampledOnce = true;
       } else {
+        const remainingMs = Math.max(0, pulse.durationMs - pulse.elapsedMs);
         pulse.elapsedMs += safeDt;
         if (pulse.elapsedMs >= pulse.durationMs) {
+          const spentMs = Math.min(safeDt, remainingMs);
+          if (spentMs > activeStepMs) {
+            activeStepMs = spentMs;
+          }
           pulse.active = false;
           continue;
+        }
+        if (safeDt > activeStepMs) {
+          activeStepMs = safeDt;
         }
       }
 
@@ -302,9 +342,44 @@ export class CameraShakeController {
       }
     }
 
+    // Hard continuous-shake cutoff & calm recovery (synced with ScreenShakeController 420ms/180ms/150ms):
+    // guarantees uninterrupted active shake never exceeds MAX_CONTINUOUS_ACTIVE_MS under any frame rate
+    // or escalation chain, with exact post-cap overshoot accounting into SHAKE_REFRACTORY_MS.
+    if (safeDt > 0) {
+      if (hadActivePulse) {
+        const clampedActiveMs = Math.min(safeDt, activeStepMs);
+        const calmStepMs = safeDt - clampedActiveMs;
+        this.continuousActiveMs += clampedActiveMs;
+        if (this.continuousActiveMs >= MAX_CONTINUOUS_ACTIVE_MS) {
+          const postCapElapsedMs =
+            calmStepMs + (this.continuousActiveMs - MAX_CONTINUOUS_ACTIVE_MS);
+          this.clearActivePulses();
+          this.continuousActiveMs = 0;
+          this.calmStreakMs = 0;
+          this.saturationCooldownMs = 0;
+          this.heavyCooldownMs = 0;
+          this.lastHeavyMag = 0;
+          this.continuousRefractoryMs = Math.max(0, SHAKE_REFRACTORY_MS - postCapElapsedMs);
+          return this.writeZeroOffset(out);
+        }
+        if (calmStepMs > 0) {
+          this.calmStreakMs = calmStepMs;
+          if (this.calmStreakMs >= CALM_RESET_MS) {
+            this.continuousActiveMs = 0;
+          }
+        } else {
+          this.calmStreakMs = 0;
+        }
+      } else {
+        this.calmStreakMs += safeDt;
+        if (this.calmStreakMs >= CALM_RESET_MS) {
+          this.continuousActiveMs = 0;
+        }
+      }
+    }
+
     // Second pass: project all active pulses onto the single dominant linear axis
     if (maxWeight > 0) {
-      this.continuousActiveMs += safeDt;
       for (let i = 0; i < this.pulses.length; i += 1) {
         const pulse = this.pulses[i]!;
         if (!pulse.active) {
@@ -320,8 +395,6 @@ export class CameraShakeController {
         const proj = Math.abs(alignment) < 0.25 ? (alignment >= 0 ? 0.25 : -0.25) : alignment;
         totalScalar += displacement * proj;
       }
-    } else {
-      this.continuousActiveMs = Math.max(0, this.continuousActiveMs - safeDt);
     }
 
     const sumX = domAxisX * totalScalar;
@@ -329,12 +402,7 @@ export class CameraShakeController {
 
     const mag = Math.hypot(sumX, sumY);
     if (mag < ZERO_SNAP_EPSILON) {
-      if (out !== undefined) {
-        out.x = 0;
-        out.y = 0;
-        return out;
-      }
-      return ZERO_SHAKE_OFFSET;
+      return this.writeZeroOffset(out);
     }
     let rx = sumX;
     let ry = sumY;
@@ -357,12 +425,10 @@ export class CameraShakeController {
     this.heavyCooldownMs = 0;
     this.lastHeavyMag = 0;
     this.continuousActiveMs = 0;
+    this.calmStreakMs = 0;
+    this.continuousRefractoryMs = 0;
     this.orthoSign = 1;
-    for (let i = 0; i < this.pulses.length; i += 1) {
-      const pulse = this.pulses[i]!;
-      pulse.active = false;
-      pulse.sampledOnce = false;
-    }
+    this.clearActivePulses();
   }
 
   public getActivePulseCount(): number {
@@ -377,6 +443,31 @@ export class CameraShakeController {
 
   public getTraumaBudgetUsed(): number {
     return this.traumaBudgetUsed;
+  }
+
+  public getContinuousActiveMs(): number {
+    return this.continuousActiveMs;
+  }
+
+  public getRefractoryRemainingMs(): number {
+    return this.continuousRefractoryMs;
+  }
+
+  private writeZeroOffset(out?: MutableShakeOffset): ShakeOffset {
+    if (out !== undefined) {
+      out.x = 0;
+      out.y = 0;
+      return out;
+    }
+    return ZERO_SHAKE_OFFSET;
+  }
+
+  private clearActivePulses(): void {
+    for (let i = 0; i < this.pulses.length; i += 1) {
+      const pulse = this.pulses[i]!;
+      pulse.active = false;
+      pulse.sampledOnce = false;
+    }
   }
 
   private acquireSlot(): DampedPulseSlot {

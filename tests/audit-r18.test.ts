@@ -916,7 +916,12 @@ describe('R18 Strict 5-Category Quality Audit + Live Screenshot Regressions', ()
           s.fxGfx.clear();
           s.renderWorld(1);
           const tri = s.fxGfx.triangles.find(
-            (tr) => tr.color === ringColor || tr.color === 0xf87171 || tr.color === 0xd4a56a,
+            (tr) =>
+              tr.color === ringColor ||
+              tr.color === 0xfca5a5 ||
+              tr.color === 0xfdba74 ||
+              tr.color === 0xf87171 ||
+              tr.color === 0xd4a56a,
           );
           expect(tri).toBeDefined();
           lums.push(hexRelLum(blendOverBg(tri!.color, tri!.alpha, 0x25282f)));
