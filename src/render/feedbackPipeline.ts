@@ -95,6 +95,7 @@ export class FeedbackPipeline {
   private batchHeavyTraumaAdded = 0;
   private batchHeavyEventCount = 0;
   private readonly killedInBatchScratch = new Set<string>();
+  private readonly killedIdsArrayScratch: string[] = [];
   private readonly handoffInputScratch = {
     hitstopMs: 0,
     flashDurationMs: 0,
@@ -273,7 +274,9 @@ export class FeedbackPipeline {
     }
 
     const killedInBatch = this.killedInBatchScratch;
+    const killedIds = this.killedIdsArrayScratch;
     killedInBatch.clear();
+    killedIds.length = 0;
     const shakeCfg = this.currentFeelConfig.screenShake;
 
     // Pass 1: resolve same-batch kills and escalated hitstop duration up front so damage numbers
@@ -281,7 +284,10 @@ export class FeedbackPipeline {
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i]!;
       if (event.type === 'kill') {
-        killedInBatch.add(event.targetId);
+        if (!killedInBatch.has(event.targetId)) {
+          killedInBatch.add(event.targetId);
+          killedIds.push(event.targetId);
+        }
         this.hitstop.trigger(event.isBoss ? 'boss_kill' : 'kill');
       } else if (event.type === 'hit') {
         const hitstopKind = event.isCrit
@@ -452,10 +458,11 @@ export class FeedbackPipeline {
       this.pushHeavyTrauma(batchMaxHeavyTrauma, batchHeavyDirX, batchHeavyDirY);
     }
 
-    for (const targetId of killedInBatch) {
-      this.hitFlash.clearTarget(targetId);
+    for (let i = 0; i < killedIds.length; i += 1) {
+      this.hitFlash.clearTarget(killedIds[i]!);
     }
     killedInBatch.clear();
+    killedIds.length = 0;
   }
 
   /**
@@ -525,6 +532,8 @@ export class FeedbackPipeline {
     this.muzzleFlashCooldownMs = 0;
     this.normalTraumaBudgetUsed = 0;
     this.heavyTraumaBudgetUsed = 0;
+    this.killedInBatchScratch.clear();
+    this.killedIdsArrayScratch.length = 0;
     this.shakeScratch.offsetX = 0;
     this.shakeScratch.offsetY = 0;
     this.shakeScratch.rotationRad = 0;
