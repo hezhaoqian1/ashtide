@@ -301,6 +301,8 @@ export interface Asher {
   quenchSlowTicksLeft?: number;
   quenchSlowSpeedMult?: number;
   lastFuelAirHitTick?: number;
+  lastPainShackleTransferTick?: number;
+  lastPainShackleSourceTick?: number;
 }
 
 export interface Projectile {

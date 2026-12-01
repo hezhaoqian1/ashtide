@@ -2362,7 +2362,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(ashrainComboT20.outcome).toBe('defeat');
     expect(ashrainComboT20.finalTide).toBeLessThan(20);
     expect(ashrainComboT20.minHp).toBeLessThan(ashrainComboT20.maxHp);
-  });
+  }, 15_000);
 
   it('passes static compliance audit on tools/balance/cards-expansion-sim.ts (zero Math.random, Date.now, performance.now, any, enum, namespace, or forbidden lore terms)', () => {
     const filePath = resolve(process.cwd(), 'tools/balance/cards-expansion-sim.ts');

@@ -75,7 +75,7 @@ const MAX_TICKS_PER_TIDE = 180 * TICK_RATE;
 const QUENCH_DEFAULT_MIN_HEAT_RATIO = 0.6;
 const QUENCH_DEFAULT_RANGE_ROAD_UNITS = 340;
 const QUENCH_DEFAULT_HALF_ANGLE_DEG = 12;
-const QUENCH_DEFAULT_MAX_VENT_HEAT = 38;
+const QUENCH_DEFAULT_MAX_VENT_HEAT = 28;
 const FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS = 15;
 const SHACKLE_DEFAULT_LINK_TIMEOUT_TICKS = 150;
 const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 210;
@@ -1350,7 +1350,7 @@ function predictNextShotHeat(
         ((em.gearshiftSurgeWindowTicks ?? 0) > 0 ||
           (em.gearshiftSurgeShotsUsed ?? 0) < (em.gearshiftMinShots ?? 1)));
     if (surgeActive) {
-      mult *= em.gearshiftSurgeHeatMult ?? 0.55;
+      mult *= em.gearshiftSurgeHeatMult ?? 0.65;
     } else if (
       (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
     ) {
@@ -1794,7 +1794,7 @@ export function chooseExpansionBotInput(
   }
 
   // #21 Gearshift Surge: actively shift tier only when surge cooldown is ready, surge is inactive,
-  // and not locked inside #23's 0.65x quench recovery span
+  // and not locked inside #23's 0.55x quench recovery span
   // (predictNextShotHeat already accounts for gearshiftStaleHeatMult)
   let willTriggerGearshiftSurge = false;
   if (hasGearshift && !turret.overheated && !quenchInRecovery && em !== undefined) {
@@ -1857,7 +1857,7 @@ export function chooseExpansionBotInput(
         : 0.96;
     const hardLimitHeat = maxHeat * hardLimitRatio;
     const expectedQuenchVent = willTriggerQuench
-      ? Math.min(heat, Math.min(em?.quenchMaxVentHeat ?? QUENCH_DEFAULT_MAX_VENT_HEAT, Math.max(em?.quenchMinVentHeat ?? 12, Math.max(0, heat - maxHeat * 0.45) * 0.72)))
+      ? Math.min(heat, Math.min(em?.quenchMaxVentHeat ?? QUENCH_DEFAULT_MAX_VENT_HEAT, Math.max(em?.quenchMinVentHeat ?? 10, Math.max(0, heat - maxHeat * 0.45) * 0.72)))
       : 0;
     const effectiveHeat = Math.max(0, heat - expectedQuenchVent);
 

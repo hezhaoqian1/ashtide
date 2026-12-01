@@ -261,6 +261,14 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.quenchSlowTicksLeft ?? 0);
     h = hashFloat64(h, a.quenchSlowSpeedMult ?? 1);
     h = hashInt32(h, a.lastFuelAirHitTick ?? -1);
+    if (a.lastPainShackleTransferTick !== undefined && a.lastPainShackleTransferTick >= 0) {
+      h = hashInt32(h, 0x50535431);
+      h = hashInt32(h, a.lastPainShackleTransferTick);
+    }
+    if (a.lastPainShackleSourceTick !== undefined && a.lastPainShackleSourceTick >= 0) {
+      h = hashInt32(h, 0x50535331);
+      h = hashInt32(h, a.lastPainShackleSourceTick);
+    }
   }
 
   h = hashInt32(h, state.projectiles.length);

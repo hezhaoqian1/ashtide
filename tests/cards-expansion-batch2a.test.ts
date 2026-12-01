@@ -277,15 +277,15 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(forbiddenTerm.test(simExpSrc)).toBe(false);
   });
 
-  it('#23 chassis-quench-discharge: high-heat shift into Tier 0 dynamically vents 12–38 heat, scales cryo cone (~56–125) with slow & 35% shred, enforces 4.00s cooldown, and softens post-vent slowdown to 0.65x for 0.70s', () => {
+  it('#23 chassis-quench-discharge: high-heat shift into Tier 0 dynamically vents 10–28 heat, scales cryo cone (~42–84) with slow & 35% shred, enforces 4.00s cooldown, and sets Tier 0 & 0.70s recovery to 0.55x', () => {
     const eff = getExpansionEffect('chassis-quench-discharge', 'quench_discharge_cone');
     expect(eff).toMatchObject({
-      minHeatRatio: 0.6, minVentHeat: 12, maxVentHeat: 38, baseDamage: 24,
-      damagePerVentedHeat: 2.65, coolTierFireRateMultiplier: 0.65, recoveryDurationSec: 0.7,
+      minHeatRatio: 0.6, minVentHeat: 10, maxVentHeat: 28, baseDamage: 18,
+      damagePerVentedHeat: 2.35, coolTierFireRateMultiplier: 0.55, recoveryDurationSec: 0.7,
     });
     const meta23 = getCardVisualMeta('chassis-quench-discharge')!;
-    expect(meta23.detailSummary).toContain('0.7 秒射速降为 65%');
-    expect(meta23.detailSummary).toContain('泄热 12–38 点并按泄热量造成约 56–125 锥形伤害');
+    expect(meta23.detailSummary).toContain('0 档与卸压后 0.7 秒射速降为 55%');
+    expect(meta23.detailSummary).toContain('泄热 10–28 点并按泄热量造成约 42–84 锥形伤害');
     expect(/\d/.test(meta23.cardSummary)).toBe(false);
 
     const baseSpec = {
@@ -411,8 +411,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(sim.expansionMods!.quenchCooldownTicks).toBe(Math.round(eff.cooldownSec * TICK_RATE)); // 240
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(Math.round(eff.recoveryDurationSec * TICK_RATE)); // 42 (0.7s)
 
-    // Verify exact damage = 24 + 21.6 * 2.65 = 81.24 with 35% armor shred
-    const expectedRaw = 24 + 21.6 * 2.65; // 81.24
+    // Verify exact damage = 18 + 21.6 * 2.35 = 68.76 with 35% armor shred
+    const expectedRaw = 18 + 21.6 * 2.35; // 68.76
     const effArmor = 100 * (1 - 0.35); // 65
     const expectedArmoredDmg = expectedRaw * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effArmor));
     expect(500 - inConeArmor.hp).toBeCloseTo(expectedArmoredDmg, 2);
@@ -484,13 +484,13 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       const ev = stepSim(sim, { aimX: TURRET_X, aimY: 600, holdFire: false, throttleTier: 0 }).find((e): e is QuenchConeEvent => e.type === 'quench_cone')!;
       return { vented: ev.ventedHeat, dmg: 500 - t.hp, endHeat: sim.turret.heat };
     };
-    const [q60, q95, q100] = [runQuenchAtHeat(60), runQuenchAtHeat(95), runQuenchAtHeat(100)] as const;
-    expect(q60).toEqual({ vented: 12, dmg: expect.closeTo(55.8, 2), endHeat: 48 });
-    expect(q95).toEqual({ vented: 36, dmg: expect.closeTo(119.4, 2), endHeat: 59 });
-    expect(q100).toEqual({ vented: 38, dmg: expect.closeTo(124.7, 2), endHeat: 62 });
-    expect(q95.vented > q60.vented && q95.dmg > q60.dmg).toBe(true);
+    const [q60, q80, q95] = [runQuenchAtHeat(60), runQuenchAtHeat(80), runQuenchAtHeat(95)] as const;
+    expect(q60).toEqual({ vented: 10.8, dmg: expect.closeTo(43.38, 2), endHeat: 49.2 });
+    expect(q80).toEqual({ vented: 25.2, dmg: expect.closeTo(77.22, 2), endHeat: 54.8 });
+    expect(q95).toEqual({ vented: 28, dmg: expect.closeTo(83.8, 2), endHeat: 67 });
+    expect(q95.vented > q80.vented && q80.vented > q60.vented && q95.dmg > q60.dmg).toBe(true);
 
-    // 5. Softened fire-rate curve: Tier 0 stays at baseline 0.65x (no slow-turret gun-jam feel), and Tier 1/2/3 stay untouched outside recovery!
+    // 5. Balanced Tier 0 fire-rate tradeoff: Tier 0 drops from baseline 0.65x to 0.55x (11 shots vs 13 in 2.0s), while Tier 1/2/3 stay untouched outside recovery!
     const rateBaseline = createSimState(2302, {
       turretSpec: { ...baseSpec, fireRate: 10, maxHeat: 10_000, heatPerShot: 0 },
       enableUpgrades: false,
@@ -507,10 +507,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     keepCombatOpen(rateQuench);
     applyUpgradeCard(rateQuench, 'chassis-quench-discharge');
 
-    // Run 120 ticks (2.0s) in Tier 0: baseline & quench both fire 10 * 0.65 * 2 = 13 shots
+    // Run 120 ticks (2.0s) in Tier 0: baseline fires 10*0.65*2 = 13 shots; quench fires 10*0.55*2 = 11 shots
     stepAndCollect(rateBaseline, 120, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 0 });
     stepAndCollect(rateQuench, 120, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 0 });
-    expect(rateQuench.turret.shotsFired).toBe(13);
+    expect(rateQuench.turret.shotsFired).toBe(11);
     expect(rateBaseline.turret.shotsFired).toBe(13);
 
     // Tier 1, 2, 3 remain 100% untouched
@@ -524,7 +524,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       expect(rateQuench.turret.shotsFired).toBe(rateBaseline.turret.shotsFired);
     }
 
-    // 6. [P0-2] Anti-exploit: 1-tick T0 flicker STILL enforces 0.65x fire rate for full 0.70s (42-tick) recovery even after shifting right back to Tier 2, then resumes normal 1.28x Tier 2 rate!
+    // 6. [P0-2] Anti-exploit: 1-tick T0 flicker STILL enforces 0.55x fire rate for full 0.70s (42-tick) recovery even after shifting right back to Tier 2, then resumes normal 1.28x Tier 2 rate!
     const flickerSim = createSimState(2304, {
       turretSpec: { ...baseSpec, fireRate: 10, maxHeat: 100, heatPerShot: 0, coolRate: 0 },
       enableUpgrades: false,
@@ -542,8 +542,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     flickerSim.turret.shotsFired = 0;
     flickerSim.turret.fireCooldown = 0;
     stepAndCollect(flickerSim, 42, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
-    // Even in Tier 2, fire rate was held to 0.65x (5 shots in 0.70s, vs normal Tier 2 ~9 shots)!
-    expect(flickerSim.turret.shotsFired).toBe(5);
+    // Even in Tier 2, fire rate was held to 0.55x (4 shots in 0.70s, vs normal Tier 2 ~9 shots)!
+    expect(flickerSim.turret.shotsFired).toBe(4);
     expect(flickerSim.expansionMods!.quenchRecoveryTicks).toBe(0);
     // After recovery ends, Tier 2 immediately resumes full 1.28x fire rate (~13 shots in 1.0s)!
     flickerSim.turret.shotsFired = 0;
@@ -639,21 +639,19 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const hit1 = evs1.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 311)!;
     expect(hit1).toBeDefined();
     expect(hit1.bypassedShield).toBe(true);
-    expect(hit1.hpDamage).toBeCloseTo(45, 2);
-    expect(hit1.shieldDamage).toBeCloseTo(55 * (1 - 0.6 * 0.75), 2); // 30.25
-    expect(shielded.hp).toBeCloseTo(55, 2);
-    expect(shielded.shield).toBeCloseTo(169.75, 2);
+    expect(hit1.hpDamage).toBeCloseTo(55, 2);
+    expect(hit1.shieldDamage).toBeCloseTo(45 * (1 - 0.6 * 0.75), 2); // 24.75
+    expect(shielded.hp).toBeCloseTo(45, 2);
+    expect(shielded.shield).toBeCloseTo(175.25, 2);
 
-    // 3. Subsequent Tier-2 shots kill the normal shielded asher DIRECTLY through its remaining >100 shield!
-    sim.turret.fireCooldown = 0;
-    stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
+    // 3. Subsequent Tier-2 shot kills the normal shielded asher DIRECTLY through its remaining >150 shield!
     sim.turret.fireCooldown = 0;
     const evs2 = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     expect(evs2.some((e) => e.type === 'kill' && e.targetId === 311)).toBe(true);
     expect(shielded.hp).toBe(0);
-    expect(shielded.shield).toBeGreaterThan(100); // died while shield still intact!
+    expect(shielded.shield).toBeGreaterThan(140); // died while shield still intact!
 
-    // 4. Unmet condition (Tier 1, piercedCount=0) vs shielded target: NO bypass, NO bypassedShield flag, suffers 0.94x direct damage (94 into shield)!
+    // 4. Unmet condition (Tier 1, piercedCount=0) vs shielded target: NO bypass, NO bypassedShield flag, and shielded target is EXEMPT from 0.94x unshielded tax (full 100 into shield)!
     const shieldedT1 = makeTestAsher({
       id: 3111,
       x: TURRET_X,
@@ -669,7 +667,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const hitT1 = evsT1.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 3111)!;
     expect(hitT1.bypassedShield).toBeUndefined();
     expect(hitT1.hpDamage).toBeCloseTo(0, 4);
-    expect(hitT1.shieldDamage).toBeCloseTo(94, 2);
+    expect(hitT1.shieldDamage).toBeCloseTo(100, 2);
     sim.ashers.length = 0;
 
     // 4b. Firing-tier snapshot anti-exploit & mid-flight cool protection (synthetic delayed_mortar, since cinderlob is excluded):
@@ -754,9 +752,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     )!;
     expect(honestHit).toBeDefined();
     expect(honestHit.bypassedShield).toBe(true);
-    expect(honestHit.hpDamage).toBeCloseTo(45, 2);
+    expect(honestHit.hpDamage).toBeCloseTo(55, 2);
 
-    // 5. Active condition via pierce (Tier 1, piercedCount >= 1): 1st hit gets 0.94x & no bypass, 2nd pierced hit gets full 45% shield bypass & bypassedShield=true!
+    // 5. Active condition via pierce (Tier 1, piercedCount >= 1): 1st hit vs shielded gets no bypass (exempt from 0.94x), 2nd pierced hit gets full 55% shield bypass & bypassedShield=true!
     const pierceSim = createSimState(3104, {
       turretSpec: { ...baseSpec, pierce: 2 },
       enableUpgrades: false,
@@ -774,10 +772,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const backHit = pierceEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 3122)!;
     expect(frontHit.bypassedShield).toBeUndefined();
     expect(frontHit.hpDamage).toBeCloseTo(0, 4);
-    expect(frontHit.shieldDamage).toBeCloseTo(94, 2);
+    expect(frontHit.shieldDamage).toBeCloseTo(100, 2);
     expect(backHit.bypassedShield).toBe(true);
-    expect(backHit.hpDamage).toBeCloseTo(45, 2);
-    expect(backHit.shieldDamage).toBeCloseTo(55, 2);
+    expect(backHit.hpDamage).toBeCloseTo(55, 2);
+    expect(backHit.shieldDamage).toBeCloseTo(45, 2);
 
     // 6. Armored-only target (shield=0, armor=100) at Tier 2: NO 0.94x penalty, gains +25% armor shred, and bypassedShield stays undefined!
     const armoredOnly = makeTestAsher({
@@ -799,7 +797,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(armHit.damage).toBeCloseTo(expectedArmDmg, 2);
     sim.ashers.length = 0;
 
-    // 7. Hard Tradeoff: Unshielded & unarmored target takes 0.94x main damage (94) even at Tier 2, while BurnZone DoT is unaffected!
+    // 7. Hard Tradeoff: Unshielded & unarmored target takes 0.94x main damage (94) on Tier 0/1 first hit (!conditionActive && !targetProtected), full 100 at Tier 2, while BurnZone DoT is unaffected!
     const unshielded = makeTestAsher({
       id: 312,
       x: TURRET_X,
@@ -812,7 +810,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     });
     sim.ashers.push(unshielded);
     sim.turret.fireCooldown = 0;
-    const evs3 = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
+    const evs3 = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }));
     const unshHit = evs3.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 312)!;
     expect(unshHit.bypassedShield).toBeUndefined();
     expect(unshHit.damage).toBeCloseTo(100 * 0.94, 2);
@@ -991,8 +989,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.tide = 3;
     expect(applyUpgradeCard(sim, 'ballistics-scorch-fuel-air')).toBe(true);
 
-    // Hard Tradeoff 1: global heatPerShot × 1.10
-    expect(sim.turret.spec.heatPerShot).toBeCloseTo(10 * 1.1, 4);
+    // Hard Tradeoff 1: global heatPerShot × 1.08
+    expect(sim.turret.spec.heatPerShot).toBeCloseTo(10 * 1.08, 4);
 
     // 1. Arming grace (< 15 ticks): fresh BurnZone MUST NOT detonate on direct hit!
     const target = makeTestAsher({ id: 371, x: TURRET_X, y: 620, hp: 5000, maxHp: 5000 });
@@ -1103,7 +1101,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const baseBlastR = getEffectiveTurretBlastRadius(mortarSim);
     mortarSim.tide = 3;
     applyUpgradeCard(mortarSim, 'ballistics-scorch-fuel-air');
-    expect(getEffectiveTurretBlastRadius(mortarSim)).toBeCloseTo(baseBlastR * 0.9, 2);
+    expect(getEffectiveTurretBlastRadius(mortarSim)).toBeCloseTo(baseBlastR * 0.94, 2);
 
     mortarSim.burnZones.push({
       id: 8201,
@@ -1370,7 +1368,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
     expect(sim.cardMods.ventBarrierMax).toBe(48);
-    expect(sim.cardMods.ventBarrierHp).toBe(18);
+    expect(sim.cardMods.ventBarrierHp).toBe(16);
     expect(sim.turret.spec.knockback).toBeCloseTo(10, 4); // 20 * 0.50
     expect(sim.expansionMods!.bulwarkDirectDamageMult).toBeCloseTo(0.92, 4);
     expect(sim.expansionMods!.bulwarkMinShatterAbsorb).toBe(10);
@@ -1390,7 +1388,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     stepSim(rainBulwark, { aimX: TURRET_X, aimY: 400, holdFire: true });
     expect(rainBulwark.projectiles[0]!.damage).toBeCloseTo(rainOrigDmg * 0.92, 2);
 
-    // Cross-tide barrier retention capped at 24 (36 -> 24); mid barrier preserved (22 -> 22); lower barrier topped up to 18 (10 -> 18)
+    // Cross-tide barrier retention capped at 24 (36 -> 24); mid barrier preserved (22 -> 22); lower barrier topped up to 16 (10 -> 16)
     sim.cardMods.ventBarrierHp = 36;
     onBeginTideExpansion(sim, []);
     expect(sim.cardMods.ventBarrierHp).toBe(24);
@@ -1399,7 +1397,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(sim.cardMods.ventBarrierHp).toBe(22);
     sim.cardMods.ventBarrierHp = 10;
     onBeginTideExpansion(sim, []);
-    expect(sim.cardMods.ventBarrierHp).toBe(18);
+    expect(sim.cardMods.ventBarrierHp).toBe(16);
 
     // Commutativity with #16 and #49 across pickup orders
     const orderA = createSimState(5002, { enableUpgrades: false, tideProvider: makeEmptyTideProvider(), includeExpansionCards: true });
@@ -1456,17 +1454,17 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       y: DEFENSE_LINE_Y - 1,
       vy: 120,
       speed: 120,
-      contactDamage: 15,
+      contactDamage: 12,
     });
     sim.ashers.push(victimNoResist, victimHighResist, outOfRange, cornerOutsideSemicircle, breacher1);
 
-    // 1st breach absorbs 15 (< 25, barrier remains 33 > 0) -> NO slam yet
+    // 1st breach absorbs 12 (< 15, barrier remains 36 > 0) -> NO slam yet
     const evsFirst = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     expect(evsFirst.filter((e) => e.type === 'bulwark_slam').length).toBe(0);
-    expect(sim.cardMods.ventBarrierHp).toBeCloseTo(33, 2);
-    expect(sim.expansionMods!.bulwarkAbsorbedAccum).toBeCloseTo(15, 2);
+    expect(sim.cardMods.ventBarrierHp).toBeCloseTo(36, 2);
+    expect(sim.expansionMods!.bulwarkAbsorbedAccum).toBeCloseTo(12, 2);
 
-    // 2nd breach absorbs 15 (total 30 >= 25, barrier remains 18) -> TRIGGERS bulwark_slam!
+    // 2nd breach absorbs 18 (total 30 >= 15, barrier remains 18) -> TRIGGERS bulwark_slam!
     sim.ashers.push(
       makeTestAsher({
         id: 505,
@@ -1474,7 +1472,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
         y: DEFENSE_LINE_Y - 1,
         vy: 120,
         speed: 120,
-        contactDamage: 15,
+        contactDamage: 18,
       }),
     );
     const evsSecond = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
@@ -1538,7 +1536,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(microShatterEvs.filter((e) => e.type === 'bulwark_slam').length).toBe(0);
     expect(sim.expansionMods!.bulwarkCooldownTicks).toBe(0);
 
-    // 3b. 10-HP shatter (>= 10, < 16) scales base damage & knockback proportionally (scale = 10 / 16 = 0.625)!
+    // 3b. 10-HP shatter (>= 10, < 15) scales base damage & knockback proportionally (scale = 10 / 15)!
     const scaledVictim = makeTestAsher({ id: 5071, x: TURRET_X, y: 700, hp: 500, maxHp: 500, kbResist: 0 });
     sim.ashers = [scaledVictim];
     sim.cardMods.ventBarrierHp = 10;
@@ -1550,14 +1548,14 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
         y: DEFENSE_LINE_Y - 1,
         vy: 120,
         speed: 120,
-        contactDamage: 15, // shatters 10-HP barrier -> scale = 10/16 = 0.625 -> dmg = 65*0.625 + 10*1.2 = 52.625, kb = 101.25*0.625 = 63.28125!
+        contactDamage: 15, // shatters 10-HP barrier -> scale = 10/15
       }),
     );
     const shatterEvs = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const shatterSlam = shatterEvs.find((e): e is BulwarkSlamEvent => e.type === 'bulwark_slam')!;
     expect(shatterSlam).toBeDefined();
-    expect(shatterSlam.damage).toBeCloseTo(65 * (10 / 16) + 10 * 1.2, 2);
-    expect(700 - scaledVictim.y).toBeCloseTo(101.25 * (10 / 16), 2);
+    expect(shatterSlam.damage).toBeCloseTo(65 * (10 / 15) + 10 * 1.2, 2);
+    expect(700 - scaledVictim.y).toBeCloseTo(101.25 * (10 / 15), 2);
 
     // 4. [Prior P1-4] #11 Snare KB compliance: with ballistics-gravity-tether (snareKnockbackMult=0), #50 slam deals damage but 0 knockback!
     const snareBulwark = createSimState(5012, {
@@ -1838,7 +1836,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     // Copy + docs check
     const card37 = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']!;
     const meta37 = getCardVisualMeta('ballistics-scorch-fuel-air')!;
-    expect(meta37.cardSummary).toContain('迫炮引爆焦区时不留新火区');
+    expect(meta37.cardSummary).toContain('迫炮引爆不留新火');
     expect(meta37.detailSummary).toContain('迫炮引爆焦区时不留新火区');
     expect(card37.ruleHook.ruleChangeSummary).toContain('迫炮引爆焦区时不留新火区');
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
@@ -1940,10 +1938,10 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
     expect(card31.draftPolicy.minTide).toBe(5);
     expect(card31.draftPolicy.excludedTurrets).toContain('cinderlob');
-    expect(eff31.shieldBypassRatio).toBe(0.45);
+    expect(eff31.shieldBypassRatio).toBe(0.55);
     expect(eff31.unshieldedDamageMultiplier).toBe(0.94);
-    expect(meta31.detailSummary).toContain('45%');
-    expect(meta31.detailSummary).toContain('无盾常规灰者');
+    expect(meta31.detailSummary).toContain('55%');
+    expect(meta31.detailSummary).toContain('仅低档未贯穿命中无盾常规灰者');
     expect(meta31.detailSummary).not.toContain('无盾无甲');
     expect(/\d/.test(meta31.cardSummary)).toBe(false);
 
@@ -2014,11 +2012,11 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const bossHit = bossEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 95153)!;
     expect(bossHit.damage).toBeCloseTo(100, 2);
 
-    // Unshielded crawler still takes softened 0.94x penalty
+    // Unshielded crawler on low-tier first hit (!conditionActive && !targetProtected) takes softened 0.94x penalty
     const crawler = makeTestAsher({ id: 95154, archetype: 'crawler', x: TURRET_X, y: 500, hp: 500, maxHp: 500 });
     sim.ashers = [crawler];
     sim.turret.fireCooldown = 0;
-    const crEvs = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
+    const crEvs = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }));
     const crHit = crEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 95154)!;
     expect(crHit.damage).toBeCloseTo(94, 2);
   });
@@ -2101,13 +2099,13 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(5000 - t2.hp).toBeCloseTo(40 * 0.5, 2);
   });
 
-  it('[bbbbfd95 · Fix 7b] #50 bulwark-slam: minTide=3, tideStartShield=18, absorbTriggerThreshold=16 (< start shield so solo #50 triggers cleanly!), and cross-tide retention cap=24', () => {
+  it('[bbbbfd95 · Fix 7b] #50 bulwark-slam: minTide=3, tideStartShield=16, absorbTriggerThreshold=15 (< start shield so solo #50 triggers cleanly!), and cross-tide retention cap=24', () => {
     const card50 = EXPANSION_CARD_BY_ID['survival-kinetic-bulwark-slam']!;
     const eff50 = getExpansionEffect('survival-kinetic-bulwark-slam', 'kinetic_bulwark_slam');
     const meta50 = getCardVisualMeta('survival-kinetic-bulwark-slam')!;
     expect(card50.draftPolicy.minTide).toBe(3);
-    expect(eff50.tideStartShield).toBe(18);
-    expect(eff50.absorbTriggerThreshold).toBe(16);
+    expect(eff50.tideStartShield).toBe(16);
+    expect(eff50.absorbTriggerThreshold).toBe(15);
     expect(meta50.detailSummary).toContain(`基础 ${eff50.baseDamage} + ${eff50.damagePerAbsorbed}×吸伤`);
     expect(/\d/.test(meta50.cardSummary)).toBe(false);
 
@@ -2122,9 +2120,9 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(false);
     sim.tide = 2;
     expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(sim.cardMods.ventBarrierHp).toBe(18);
+    expect(sim.cardMods.ventBarrierHp).toBe(16);
 
-    // Solo #50 triggers cleanly on 16 absorbed while 2 barrier still remains!
+    // Solo #50 triggers cleanly on 15 absorbed while 1 barrier still remains!
     const target = makeTestAsher({ id: 95171, x: TURRET_X, y: 700, hp: 500, maxHp: 500 });
     const breacher = makeTestAsher({
       id: 95172,
@@ -2132,12 +2130,12 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
       y: DEFENSE_LINE_Y - 1,
       vy: 120,
       speed: 120,
-      contactDamage: 16,
+      contactDamage: 15,
     });
     sim.ashers.push(target, breacher);
     const evs = stepSim(sim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     expect(evs.some((e) => e.type === 'bulwark_slam')).toBe(true);
-    expect(sim.cardMods.ventBarrierHp).toBeCloseTo(2, 2);
+    expect(sim.cardMods.ventBarrierHp).toBeCloseTo(1, 2);
 
     // Cross-tide retention cap is 24
     sim.cardMods.ventBarrierHp = 40;

@@ -17,6 +17,7 @@ import {
   computePierceAndBankshotMult,
   computeProjectileRangeFalloffMult,
   expansionShotModsScratch,
+  getCrossTideBarrierRetentionCap,
   getUnshieldedIncomingDamageMultExpansion,
   isShieldBreakSuppressedExpansion,
   onAsherKilledExpansion,
@@ -974,7 +975,7 @@ export function getEffectiveTurretBlastRadius(
     em.hasScorchFuelAir === true &&
     state.turret.spec.delivery === 'delayed_mortar'
   ) {
-    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.9, 0.9, 0.1, 10);
+    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.94, 0.94, 0.1, 10);
   }
   return baseBlastRadius * blastRadiusMult;
 }
@@ -1918,7 +1919,7 @@ function applyDamageToAsher(
     const effectiveShieldDr =
       rawShieldDr > 0 ? clamp(rawShieldDr * (1 - armorShred), 0, 0.95) : 0;
     if (applyCasingBypass) {
-      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.45, 0.45, 0, 1), 0, 1);
+      const bypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.55, 0.55, 0, 1), 0, 1);
       const bypassHpPart = afterArmorDamage * bypassRatio;
       if (bypassHpPart > 0) {
         bypassedShield = true;
@@ -4968,7 +4969,7 @@ function resolveProjectileImpact(
     const conditionActive = isHighThrottleShot || piercedCount >= 1;
     const targetProtected =
       asher.shield > 0 || asher.armor > 0 || asher.isBoss || asher.archetype === 'armored';
-    if (!conditionActive || !targetProtected) {
+    if (!conditionActive && !targetProtected) {
       dmg *= sanitizeFinite(em.casingUnshieldedDamageMult ?? 0.94, 0.94, 0.05, 10);
     }
   }
@@ -10307,6 +10308,9 @@ export function stepSim(
       state.cardMods.hasManualVentBarrier &&
       state.cardMods.ventBarrierArmed &&
       canGrantManualVentBarrierInTide(state.cardMods);
+    const prePickBarrierHp = sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000);
+    const hadAegisBeforePick = state.expansionMods?.hasAegisDischarge === true;
+    const hadBulwarkBeforePick = state.expansionMods?.hasBulwarkSlam === true;
     const applied =
       chosenKind === 'field_tuning'
         ? applyFieldTuning(state, chosen.id, tuningPoolOverride)
@@ -10314,6 +10318,18 @@ export function stepSim(
     if (!applied) {
       state.lastEvents = [];
       return state.lastEvents;
+    }
+    const newlyDraftedAegisBonus =
+      !hadAegisBeforePick && state.expansionMods?.hasAegisDischarge === true
+        ? sanitizeFinite(state.expansionMods.aegisTideStartShield ?? 14, 14, 0, 1_000_000)
+        : 0;
+    const newlyDraftedBulwarkBonus =
+      !hadBulwarkBeforePick && state.expansionMods?.hasBulwarkSlam === true
+        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 16, 16, 0, 1_000_000)
+        : 0;
+    const newlyDraftedBarrierBonus = newlyDraftedAegisBonus + newlyDraftedBulwarkBonus;
+    if (newlyDraftedBarrierBonus > 0) {
+      state.cardMods.ventBarrierHp = prePickBarrierHp;
     }
 
     advanceSimTickClock(state);
@@ -10324,6 +10340,13 @@ export function stepSim(
     if (hadPendingVentBarrier) {
       awardManualVentBarrierIfAllowed(state.cardMods);
     }
+    const carriedBarrierBeforeBeginTide =
+      newlyDraftedBarrierBonus > 0
+        ? Math.min(
+            sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, state.cardMods.ventBarrierMax),
+            getCrossTideBarrierRetentionCap(state),
+          )
+        : 0;
     state.upgradeChoices = [];
     state.activeDraftKind = null;
     state.projectiles = [];
@@ -10369,6 +10392,13 @@ export function stepSim(
 
     const provider = resolveTideProvider(state, tideProviderOverride);
     beginTide(state, clearedTide + 1, events, provider);
+    if (newlyDraftedBarrierBonus > 0) {
+      const maxBar = sanitizeFinite(state.cardMods.ventBarrierMax, 0, 0, 1_000_000);
+      const draftTotal = Math.min(maxBar, round2(carriedBarrierBeforeBeginTide + newlyDraftedBarrierBonus));
+      if (draftTotal > state.cardMods.ventBarrierHp) {
+        state.cardMods.ventBarrierHp = draftTotal;
+      }
+    }
     state.tideState.hasFiredInTide = false;
 
     state.lastEvents = events;
