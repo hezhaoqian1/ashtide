@@ -805,9 +805,9 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     expect(crawlerChev).toBeDefined();
     expect(contrastRatioHex(crawlerChev!.color, crawlerChev!.alpha, 0x333842)).toBeGreaterThanOrEqual(3.0);
 
-    // 2. Non-flash / cooldown muzzle ember plume >= 3.0:1 over #25282f asphalt AND bright muzzle flash monotonicity
+    // 2. Non-flash unthrottled muzzle ember plume >= 3.0:1 over #25282f asphalt AND bright muzzle flash monotonicity
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
-    s.muzzleFlash = { remainingMs: 55, totalMs: 55, isRedline: false, bright: false };
+    s.muzzleFlash = { remainingMs: 55, totalMs: 55, isRedline: false, bright: true };
     s.fxGfx.clear();
     s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0);
     const emberFill = s.fxGfx.fillCalls.find((f) => f.color === 0xd99226 || f.color === 0x9a5b25);

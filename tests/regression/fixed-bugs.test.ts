@@ -441,7 +441,7 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
   it('caps total kill_heat_vent lock-cut at maxLockCutRatio (50%) across base and extraLockTicks cycles and preserves sub-threshold heat (e381514, 8d58825)', () => {
     const baseSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
     // Part A: Pure chassis-kill-vent 3.0s base overheat lock (maxHeat=40, unlockRatio=0.25, overheatCoolRate=10)
-    // saturates the 50% lock-cut ceiling (1.5s = 15 heat) before the leaky bucket bottlenecks it.
+    // saturates the 50% lock-cut ceiling (1.5s = 15 heat) via [C4-2] decoupled overheat kill lock-cut.
     const sim = createSimState(404, {
       ...baseSpec,
       turretSpec: {
@@ -552,7 +552,7 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     // Place 30 targets strictly outside overheat_blast radius (firstY = turret.y - blastRadius - 18 ~= 602,
     // spaced 18px apart down to ~80) so the 700 px/s bolt reaches the first target in ~0.31s (shaving
     // extraLockTicks under both 0.55s and 0.35s extra-lock tunings) and keeps killing for ~0.78s so
-    // leaky-bucket supply (~18.2 heat) saturates the 50% lock-cut cap.
+    // decoupled [C4-2] overheat kill lock-cuts saturate the 50% lock-cut cap cleanly.
     const comboFirstY = Math.floor(comboSim.turret.y - comboSim.cardMods.overheatBlastRadius - 18);
     for (let i = 0; i < 30; i += 1) {
       spawnAsherFromSpec(
@@ -619,9 +619,9 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(comboLockedTicks).toBeGreaterThanOrEqual(Math.floor(comboInitialLockSec * 0.5 * TICK_RATE));
     expect(comboLockedTicks).toBeLessThan(Math.ceil(comboInitialLockSec * 0.6 * TICK_RATE));
 
-    // Part C (8d58825): When overheated with extraLockTicks > 0 and heat already at unlockThreshold,
-    // kill_heat_vent MUST NOT waste refund/cycle-cut budget venting heat below unlockThreshold;
-    // it preserves heat === unlockThreshold and redirects budget to shaving extraLockTicks.
+    // Part C (8d58825 / C4-2): When overheated with extraLockTicks > 0 and heat already at unlockThreshold,
+    // kill_heat_vent MUST NOT vent heat below unlockThreshold or drain normal-state killHeatRefundBudget;
+    // it preserves heat === unlockThreshold and applies full decoupled lock-cut to extraLockTicks.
     const subThreshSim = createSimState(406, {
       ...baseSpec,
       turretSpec: {
@@ -682,7 +682,12 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(subThreshSim.turret.heat).toBe(unlockThreshold);
     const shavedExtraByKills =
       initialExtraLockTicks - passiveTicks - subThreshSim.turret.overheatExtraLockTicks;
-    expect(shavedExtraByKills).toBeGreaterThanOrEqual(10);
+    // [C4-2 / R37-4] 6 decoupled kills shave 6 * round(0.14 * 60) = 48 ticks without draining killHeatRefundBudget
+    expect(shavedExtraByKills).toBeGreaterThanOrEqual(45);
+    expect(subThreshSim.cardMods.killHeatRefundBudget).toBeCloseTo(
+      subThreshSim.cardMods.killHeatRefundMaxPerSec,
+      6,
+    );
     expect(subThreshSim.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
       shavedExtraByKills / TICK_RATE,
       4,

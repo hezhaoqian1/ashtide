@@ -560,6 +560,8 @@ interface SceneTestAccess {
   touchArmoryDownPointerId: number | null;
   touchArmoryPressedTargetId: string | null;
   touchArmoryPillDownPointerId: number | null;
+  touchThrottleDownPointerId: number | null;
+  pendingThrottleDelta: number;
   touchSettlementDownPointerId: number | null;
   touchSettlementDownX: number;
   touchSettlementDownY: number;
@@ -1198,7 +1200,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryBonusSlots[0]!.titleText.y).toBe(620);
     expect(s.armoryBonusSlots[0]!.subText.y).toBe(646);
 
-    // Open Armory via touch tap on expanded ARMORY_PILL downward slop (x=10, y=892 inside { x:8, y:851, w:104, h:49 })
+    // Open Armory via touch tap on expanded ARMORY_PILL downward slop (x=10, y=892 inside { x:8, y:851, w:104, h:54 })
     s.input.emit('pointerdown', makePointer(3, 10, 892, true, true));
     expect(s.armoryOpen).toBe(false);
     s.input.emit('pointerup', makePointer(3, 10, 892, true, false));
@@ -1650,12 +1652,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayGfx.clearCalls).toBe(steadySettlementClears);
     getStateSpy.mockRestore();
 
-    // Open Armory in touch mode -> defaultNotice uses touch-friendly wording <= 410px, and idle Armory stays 0-redraw
+    // Open Armory in touch mode (22 Ash -> 3 affordable Lv.1 bonuses) -> actionable touch guidance <= 410px, and idle Armory stays 0-redraw
     s.input.emit('pointerdown', makePointer(2, 270, 580, true, true)); // SETTLEMENT_CTA_BTN
     s.input.emit('pointerup', makePointer(2, 270, 580, true, false));
     expect(s.armoryOpen).toBe(true);
     scene.update(3000, 16.67);
-    expect(s.armoryNoticeLabel.text).toBe('轻点炮型装配或试射 · 轻点解锁规则卡与改装');
+    expect(s.armoryNoticeLabel.text).toBe('▼ 下方永久改装可解锁 3 项 · 轻点金框强化');
+    expect(s.armoryNoticeLabel.style.color).toBe('#fbbf24');
     expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(410);
 
     const steadyArmoryClears = s.overlayGfx.clearCalls;
@@ -3878,7 +3881,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const s = scene as unknown as SceneTestAccess;
 
     // 1. Lane-1 defense-line touch aim at (95, 846) starts aiming at aimY=804 and NEVER opens Armory
-    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 49 });
+    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 54 });
     s.input.emit('pointerdown', makePointer(1, 95, 846, true, true));
     expect(s.armoryOpen).toBe(false);
     expect(s.touchTracker.isAimPointerActive()).toBe(true);
@@ -6357,5 +6360,352 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.audioMuted).toBe(mutedBeforeResume);
 
     s.events.emit('shutdown');
+  });
+
+  it('38. [Wave-8 BUG-3] Bottom-bar throttle [-]/[+] touch taps confirm on pointerup (never on pointerdown), cancel on drag-off/cancel/blur/modal/resume, keep multi-touch aim independent, and keep desktop clicks immediate', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Advance past intro banner so combat sim steps normally
+    advanceMs(scene, 1600, 50);
+    const stepOneTick = (): void => {
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+    };
+
+    // 1. Desktop mode: mouse click on [+] (353, 933) and [-] (269, 933) stays immediate on pointerdown
+    const initialTier = s.sim.turret.throttleTier; // 1
+    expect(initialTier).toBe(1);
+    s.input.emit('pointerdown', makePointer(0, 353, 933, false, true));
+    expect(s.pendingThrottleDelta).toBe(1);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(2);
+    s.input.emit('pointerup', makePointer(0, 353, 933, false, false));
+
+    s.input.emit('pointerdown', makePointer(0, 269, 933, false, true));
+    expect(s.pendingThrottleDelta).toBe(-1);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(1);
+    s.input.emit('pointerup', makePointer(0, 269, 933, false, false));
+
+    // 2. Touch mode: pointerdown on [+] (353, 950) does NOT shift throttle immediately; clean pointerup (<= 28px) confirms!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 353, 950, true, true));
+    expect(s.touchThrottleDownPointerId).toBe(1);
+    expect(s.pendingThrottleDelta).toBe(0);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(1);
+    s.input.emit('pointerup', makePointer(1, 356, 946, true, false));
+    expect(s.touchThrottleDownPointerId).toBeNull();
+    expect(s.pendingThrottleDelta).toBe(1);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(2);
+
+    // Clean touch tap on [-] (264, 950) -> pointerdown does not shift yet, pointerup confirms -1
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 264, 950, true, true));
+    expect(s.pendingThrottleDelta).toBe(0);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(2);
+    s.input.emit('pointerup', makePointer(2, 268, 946, true, false));
+    expect(s.pendingThrottleDelta).toBe(-1);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(1);
+
+    // 3. Drag upward from [-] (264, 950) to (264, 880) cancels cleanly -> 0 throttle shift (both direct release AND drag-back release)
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(3, 264, 950, true, true));
+    expect(s.pendingThrottleDelta).toBe(0);
+    s.input.emit('pointermove', makePointer(3, 264, 880, true, true));
+    expect(s.touchThrottleDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(3, 264, 880, true, false));
+    expect(s.pendingThrottleDelta).toBe(0);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(1);
+
+    // Drag upward from [+] (353, 950) to (353, 880) and back to (353, 950) before release -> stays cancelled!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, 353, 950, true, true));
+    s.input.emit('pointermove', makePointer(4, 353, 880, true, true));
+    expect(s.touchThrottleDownPointerId).toBeNull();
+    s.input.emit('pointermove', makePointer(4, 353, 950, true, true));
+    s.input.emit('pointerup', makePointer(4, 353, 950, true, false));
+    expect(s.pendingThrottleDelta).toBe(0);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(1);
+
+    // Horizontal drag off [-] (264, 933) to badge/other button (311, 933) and back -> cancelled!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(5, 264, 933, true, true));
+    s.input.emit('pointermove', makePointer(5, 311, 933, true, true));
+    s.input.emit('pointermove', makePointer(5, 264, 933, true, true));
+    s.input.emit('pointerup', makePointer(5, 264, 933, true, false));
+    expect(s.pendingThrottleDelta).toBe(0);
+
+    // 4. All cancel/interruption guards clear pending throttle tap with 0 shift:
+    // 4a. pointercancel & wasCanceled:true pointerup
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(6, 353, 950, true, true));
+    s.input.emit('pointercancel', makePointer(6, 353, 950, true, false));
+    s.input.emit('pointerup', makePointer(6, 353, 950, true, false));
+    expect(s.pendingThrottleDelta).toBe(0);
+
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(6, 353, 950, true, true));
+    s.input.emit('pointerup', makePointer(6, 353, 950, true, false, undefined, true));
+    expect(s.pendingThrottleDelta).toBe(0);
+
+    // 4b. pointerupoutside
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(7, 353, 950, true, true));
+    s.input.emit('pointerupoutside', makePointer(7, 353, 950, true, false));
+    expect(s.pendingThrottleDelta).toBe(0);
+
+    // 4c. window touchcancel
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(8, 353, 950, true, true, 81, false, 61));
+    emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 61 }] });
+    s.input.emit('pointerup', makePointer(8, 353, 950, true, false, 81, false, 61));
+    expect(s.pendingThrottleDelta).toBe(0);
+
+    // 4d. window pointercancel
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(8, 353, 950, true, true, 82));
+    emitWindowEvent('pointercancel', { pointerId: 82, pointerType: 'pen' });
+    s.input.emit('pointerup', makePointer(8, 353, 950, true, false, 82));
+    expect(s.pendingThrottleDelta).toBe(0);
+
+    // 4e. window blur (resetHeldInputs)
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(9, 353, 950, true, true));
+    emitWindowEvent('blur');
+    s.input.emit('pointerup', makePointer(9, 353, 950, true, false));
+    expect(s.pendingThrottleDelta).toBe(0);
+
+    // 4f. enterUpgradePhase mid-press
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(10, 353, 950, true, true));
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    s.input.emit('pointerup', makePointer(10, 353, 950, true, false));
+    expect(s.pendingThrottleDelta).toBe(0);
+    s.sim.phase = 'combat';
+
+    // 4g. closeArmoryResumeRun(true) clears pending throttle lock & prevents lockout or spurious shift
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(11, 353, 950, true, true));
+    expect(s.touchThrottleDownPointerId).toBe(11);
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(true);
+    expect(s.touchThrottleDownPointerId).toBeNull();
+    // Finger #11 lifting later MUST NOT shift throttle
+    s.input.emit('pointerup', makePointer(11, 353, 950, true, false));
+    expect(s.pendingThrottleDelta).toBe(0);
+
+    // 5. Colliding hybrid mouse pointermove / pointerup / pointercancel (same event.pointerId, wasTouch: false)
+    //    MUST NOT corrupt, cancel, or prematurely confirm a held touch throttle tap!
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(12, 353, 950, true, true, 85));
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 85));
+    expect(s.touchThrottleDownPointerId).toBe(85);
+    expect(s.pendingThrottleDelta).toBe(0);
+    expect(s.touchTracker.isUiPointerCaptured(85)).toBe(true);
+    // Colliding non-touch mouse pointerup off-button (10, 10) must NOT cancel or evict Finger #12
+    s.input.emit('pointerup', makePointer(0, 10, 10, false, false, 85));
+    expect(s.touchThrottleDownPointerId).toBe(85);
+    expect(s.pendingThrottleDelta).toBe(0);
+    expect(s.touchTracker.isUiPointerCaptured(85)).toBe(true);
+    // Colliding non-touch mouse pointerup on-button (353, 950) must NOT prematurely trigger throttle
+    s.input.emit('pointerup', makePointer(0, 353, 950, false, false, 85));
+    expect(s.touchThrottleDownPointerId).toBe(85);
+    expect(s.pendingThrottleDelta).toBe(0);
+    expect(s.touchTracker.isUiPointerCaptured(85)).toBe(true);
+    // Colliding non-touch mouse pointercancel must NOT cancel or evict Finger #12
+    s.input.emit('pointercancel', makePointer(0, 10, 10, false, false, 85));
+    expect(s.touchThrottleDownPointerId).toBe(85);
+    expect(s.pendingThrottleDelta).toBe(0);
+    expect(s.touchTracker.isUiPointerCaptured(85)).toBe(true);
+    // Genuine touch pointerup from Finger #12 confirms [+] cleanly
+    s.input.emit('pointerup', makePointer(12, 353, 950, true, false, 85));
+    expect(s.touchThrottleDownPointerId).toBeNull();
+    expect(s.pendingThrottleDelta).toBe(1);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(2);
+
+    // 6. Multi-touch independence alongside Finger #1 active combat aim + single-finger throttle lock
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(20, 270, 500, true, true));
+    expect(s.touchTracker.getAimPointerId()).toBe(20);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+    expect(s.pointerDownLeft).toBe(true);
+
+    // Finger #2 holds [-] (264, 950) while Finger #3 brushes [+] (353, 950) -> single-finger lock blocks Finger #3
+    s.input.emit('pointerdown', makePointer(21, 264, 950, true, true));
+    s.input.emit('pointerdown', makePointer(22, 353, 950, true, true));
+    expect(s.pendingThrottleDelta).toBe(0);
+    s.input.emit('pointerup', makePointer(22, 353, 950, true, false));
+    expect(s.pendingThrottleDelta).toBe(0); // Finger #3 blocked by lock
+    s.input.emit('pointerup', makePointer(21, 264, 950, true, false));
+    expect(s.pendingThrottleDelta).toBe(-1); // Finger #2 confirms [-]
+    expect(s.touchTracker.getAimPointerId()).toBe(20);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+    expect(s.pointerDownLeft).toBe(true);
+    stepOneTick();
+    expect(s.sim.turret.throttleTier).toBe(1);
+    s.input.emit('pointerup', makePointer(20, 270, 500, true, false));
+
+    // 7. Defensive guard: bottom-bar pointerdown while sim is null must never throw TypeError
+    const savedSim = s.sim;
+    (s as unknown as { sim: unknown }).sim = null;
+    try {
+      expect(() => {
+        s.input.emit('pointerdown', makePointer(25, 353, 950, true, true));
+        s.input.emit('pointerup', makePointer(25, 353, 950, true, false));
+      }).not.toThrow();
+      expect(s.touchThrottleDownPointerId).toBeNull();
+    } finally {
+      (s as unknown as { sim: unknown }).sim = savedSim;
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('39. [Wave-8 BUG-4] Uncaptured y=901..905 seam strip above bottom bar routes Cool Pad (470,903), Armory Pill (55,903), and center seam (270,903) without aim snap or buffered fire', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Enter touch mode at a known combat aim point (270, 500 -> aim 270, 458)
+    s.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 500, true, false));
+    s.leftClickBuffered = false;
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+    expect(s.isArmoryPillVisible()).toBe(true);
+
+    // 1. Right seam (470, 903) & bottom edge (470, 905) activate Cool Pad cleanly with zero aim snap or buffered shot
+    for (const [pid, y] of [
+      [10, 903],
+      [11, 905],
+    ] as const) {
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(pid, 470, y, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.aimX).toBe(270);
+      expect(s.aimY).toBe(458);
+      expect(s.leftClickBuffered).toBe(false);
+      s.input.emit('pointerup', makePointer(pid, 470, y, true, false));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+    }
+
+    // 2. Left seam (55, 903) & bottom edge (55, 905) capture pending Armory Pill tap with zero aim snap or buffered shot
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(12, 55, 903, true, true));
+    expect(s.touchArmoryPillDownPointerId).toBe(12);
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+    expect(s.leftClickBuffered).toBe(false);
+    expect(s.pointerDownLeft).toBe(false);
+    // Cancel via drag-off so Armory stays closed for subsequent seam checks
+    s.input.emit('pointermove', makePointer(12, 160, 903, true, true));
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(12, 160, 903, true, false));
+    expect(s.armoryOpen).toBe(false);
+
+    // Clean pointerup at (55, 905) confirms Armory Pill tap
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(13, 55, 905, true, true));
+    expect(s.touchArmoryPillDownPointerId).toBe(13);
+    expect(s.aimY).toBe(458);
+    expect(s.leftClickBuffered).toBe(false);
+    s.input.emit('pointerup', makePointer(13, 55, 905, true, false));
+    expect(s.armoryOpen).toBe(true);
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+
+    // 3. Center seam (270, 903), adjacent seam points, AND subpixel float DPR seams (900.5 & 905.5)
+    //    capture strictly as 'ui' (zero aim snap, zero buffered fire) and release cleanly on pointerup & pointercancel
+    for (const [pid, x, y, cancelInstead] of [
+      [14, 270, 903, false],
+      [15, 150, 901, false],
+      [16, 353, 904, false],
+      [17, 404, 905, false],
+      [30, 270, 900.5, false],
+      [31, 270, 905.5, false],
+      [32, 470, 905.5, false],
+      [33, 55, 905.5, true],
+    ] as const) {
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(pid, x, y, true, true));
+      expect(s.touchTracker.isUiPointerCaptured(pid)).toBe(true);
+      expect(s.pillPointerCaptured).toBe(true);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+      expect(s.aimX).toBe(270);
+      expect(s.aimY).toBe(458);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      s.input.emit(cancelInstead ? 'pointercancel' : 'pointerup', makePointer(pid, x, y, true, false));
+      expect(s.touchTracker.isUiPointerCaptured(pid)).toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+    }
+
+    // 4. Multi-touch safety: Finger #1 holds combat aim (220, 480 -> aim 220, 438) while Finger #2 touches center seam (270, 903)
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(18, 220, 480, true, true));
+    expect(s.touchTracker.getAimPointerId()).toBe(18);
+    expect(s.aimX).toBe(220);
+    expect(s.aimY).toBe(438);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerdown', makePointer(19, 270, 903, true, true));
+    expect(s.touchTracker.isUiPointerCaptured(19)).toBe(true);
+    expect(s.touchTracker.getAimPointerId()).toBe(18);
+    expect(s.aimX).toBe(220);
+    expect(s.aimY).toBe(438);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makePointer(19, 270, 903, true, false));
+    s.input.emit('pointerup', makePointer(18, 220, 480, true, false));
+
+    // 5. Defense-line aim ceiling (y=850) remains 100% legitimate combat aim (aimY=808)
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(20, 470, 850, true, true));
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+    expect(s.aimY).toBe(808);
+    s.input.emit('pointerup', makePointer(20, 470, 850, true, false));
+
+    s.events.emit('shutdown');
+
+    // 6. When Armory Pill is hidden (e.g. dev-jump ?tide=3), (55, 903) still captures as 'ui' with zero aim snap or buffered shot
+    (globalThis as unknown as { window: { location: { search: string } } }).window.location.search = '?tide=3';
+    const sceneDevJump = new AshtideScene();
+    sceneDevJump.create();
+    const s2 = sceneDevJump as unknown as SceneTestAccess;
+    expect(s2.isArmoryPillVisible()).toBe(false);
+    s2.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+    s2.input.emit('pointerup', makePointer(1, 270, 500, true, false));
+    s2.leftClickBuffered = false;
+    nowClockMs += 20;
+    s2.input.emit('pointerdown', makePointer(2, 55, 903, true, true));
+    expect(s2.touchTracker.isUiPointerCaptured(2)).toBe(true);
+    expect(s2.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s2.aimX).toBe(270);
+    expect(s2.aimY).toBe(458);
+    expect(s2.leftClickBuffered).toBe(false);
+    s2.input.emit('pointerup', makePointer(2, 55, 903, true, false));
+    s2.events.emit('shutdown');
+    (globalThis as unknown as { window: { location: { search: string } } }).window.location.search = '';
   });
 });
