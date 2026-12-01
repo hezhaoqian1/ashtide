@@ -1,6 +1,6 @@
 # 《灰潮（Ashtide）》平衡模拟基线与调参日志（BALANCE）
 
-> 归属：系统组（`tide-sys`）| 固定种子集：`--seed=20261129` | 版本：Stage-1（3 炮）→ Round 2A（6 炮×6 卡）→ Round 3（6 炮型 × 20 正交质变卡 × 6 野战整备微调 × 双层三选一引擎 × 20 潮）
+> 归属：系统组（`tide-sys`）| 固定种子集：`--seed=20261129` | 版本：Stage-1（3 炮）→ Round 2A（6 炮×6 卡）→ Round 3–6（6 炮 × 20 质变卡 × 6 野战整备 × 20 潮大潮重构）→ Round 7/8（`fb4dcdc` / `10eb863` / `c026d80`：T5–T10 曲线平滑、全 6 炮真机 `src/sim/` 达标与 R8 四类严审 7 条硬门禁）
 
 ---
 
@@ -560,3 +560,104 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
   1. **`紧急泄压罩`（`Eq10 Tac -12.2pp / Eq10 Ace -10.0pp / LOO Ace -3.9pp / AdjCond Ace -1.7pp`）**：Pass-3/4 实装「换潮保留、过热清零（`24/44` 护罩）」后已彻底摘除 `pair-matrix` 死卡（`ace` 单卡达 `8.9% / T17.11`，`mawbore 53.3%`），`Eq10 Tac` 亦从 `-27.2pp` 改善 `+15.0pp`；但在 10 卡整局中仍因 `overheat_stance` 互斥让渡 `熔芯泄爆` 且当前无低档射速必须完全停火冷回，紧接落地的 **Commit #3 手动 4 档射速**将补齐其核心打法闭环。
   2. **`蓄压重发`（`Eq10 Tac -6.7pp / LOO Tac -11.7pp / LOO Ace -3.3pp / AdjCond Ace +0.7pp`）**：在 `mawbore` 上搭 `紧急泄压罩 (100%)` / `静默自修 (100%)` / `破甲熔炉 (93.3%)` 极强，但在 `ashrain` 上 `0.58x` 低射速遇散怪容错较严（`tactical` 控线稍差即拉低均值），属高操作门槛情境卡。
   3. **`冷膛首弹`（`Eq10 Ace -11.7pp / LOO Ace +1.7pp / AdjCond Ace -1.8pp`）与 `奇偶双膛`（`Eq10 Ace -10.0pp / LOO Ace +0.7pp / AdjCond Ace -2.1pp`）**：剔除后均对 `ace` 有微正贡献（`LOO Ace +1.7pp / +0.7pp`），但在 T1 强制盲起手（`Eq10`）下因早潮无重甲与热节奏限制偏弱；随着 Commit #4 引入更多高护盾灰者（如 `炉盾前卫` `190` 盾）与 Commit #3 档位控温落地，其机制收益将进一步放大。
+
+
+---
+
+## 10. Round 7/8：T5–T10 曲线平滑、全 6 炮真机引擎达标与 R8 四类严审加固（`fb4dcdc` / `10eb863` / `c026d80`）
+
+本轮围绕试玩组真机反馈（`@tide-qa [22:52]/[04:55]` `survival-ablative-plates` 过短冷却护航笨档通关与 `ashrain` 第 10 潮垂直掉血悬崖）及导演质量抽查要求，分三笔原子提交落地：
+1. **`fb4dcdc`（Commit 1）**：`剥蚀护板` 冷却 `2.75s → 8.5s`、`静默自修` 补 `maxRepairPerTide: 18`、`紧急泄压罩` 补 `maxGrantsPerTide: 1`、解锁 `ashlance` `三棱折裂` 消除单炮卡、T5 铁脊 `heat_flare → 16`、R7 校验守卫；
+2. **`10eb863`（Commit 2，已由 `@tide-core [06:19]` 原样保真并入 `github/main@749fcc2`）**：平滑第 5–10 潮爬坡曲线（T10 移除 `slag-carapace` 叠甲并缩减 `ember-spitter` 为 `3+2`，保留 `ash-dragger 38+36` 守住 T10 同屏 `>= 50`；`ember-spitter` 提速至 `170`、`HP 30`、`攻击 2 / 1.35s`、`射程 660`；`ash-dragger 46`、`fissure-husk 50`），并将全部 6 炮收紧至真机 `src/sim/` 双档达标区间；
+3. **`c026d80`（Commit 3A，独立只读四类严审 `4c6ef989` → 先红后绿修复 → 复审 `ec013bf3` `VERDICT: APPROVE`）**：补齐 `tools/balance/validate.ts` **7 条防绕过硬门禁**，`壁垒加固` 调为 `maxHpBonus: 9 / instantRepair: 6`（消除严格碾压 `防线抢修 +10`），`受创反倾` `fireStaggerSec 0.72 → 0.55`（`< counterCooldownSec: 0.70` 根除永久僵直），修正 `骤雨 (116 HP)` 文案「最脆 → 偏脆」，同步 `tools/balance/sim.ts:1171` 折潮 AI 权重 `-0.01 → -0.06`。
+
+### 10.1 关键改动先红后绿实证（Live RED → GREEN）
+
+- **`10eb863`（在隔离工作树将 `10eb863` 测试回放到改前基线 `fb4dcdc`）**：
+  - 改前 **4 项真红**：`tests/data-validation.test.ts:2075`（`mawbore.hull.maxHp` `160 < 172`）、`tests/balance-sim.test.ts:4582` `[R7-C1]`（`ventBarriersEarned 0 < 1`）、`tests/balance-sim.test.ts:4759` `[R7-M1]`（`maxEnemyAbsY undefined`）与 `tests/balance-sim.test.ts:4772` `[R7-C2/H1/H3]`（`max ace turret WR 0.9667 > 0.95`）；
+  - 改后全绿：`tests/data-validation.test.ts` 28/28、7 核心套件 **105/105 PASS**、`tests/balance-sim.test.ts` **57/57 PASS**。
+- **`c026d80`（`[R8-Audit]` 新增回归测试）**：
+  - 改前在 `10eb863` 上实跑 **RED**（`tests/data-validation.test.ts:2096` `[R8-Audit]` `must reject aegis rechargeSec <= multi-bolt ranged_barrage intervalSec (5.2s): expected false to be true`）；
+  - 改后全绿：`tsc --noEmit` & `--erasableSyntaxOnly` 0 错、`validate.ts` 0 错、7 核心套件 **106/106 PASS**、`tests/balance-sim.test.ts` **57/57 PASS**。
+
+### 10.2 真机 `src/sim/` 官方 `tide-qa` 10 种子双档全 6 炮矩阵（`c026d80`，`dumb-v1` vs `tactical-v2`，120 局）
+
+| 炮型 | 笨档胜局 | 笨档均死潮 `[min..max]` | 笨档 `T3+` 掉血潮占比 | 笨档均过热 | 笨档门禁 | 战术档胜局 | 战术均潮 | 战术过热 | 对偶门禁 | 战术胜局终潮残血示例 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `ridgebreaker`（断脊） | **0/10** | **9.0** `[4..15]` | 53/70 (`76%`) | 38.2 | **10/10** | **5/10** | 19.1 | **0** | **10/10** | `103/103 × 5` |
+| `ashrain`（骤雨） | **0/10** | **9.6** `[6..16]` | 48/76 (`63%`) | 24.8 | **10/10** | **8/10** | 20.0 | **0** | **10/10** | `104/104 × 5` |
+| `cinderlob`（余烬） | **0/10** | **9.3** `[5..15]` | 52/73 (`71%`) | 12.7 | **10/10** | **5/10** | 20.0 | **0** | **10/10** | `102/112, 112/112 × 3, 49/112` |
+| `mawbore`（裂口） | **0/10** | **9.4** `[5..17]` | 57/74 (`77%`) | 12.4 | **10/10** | **9/10** | 20.0 | **0** | **10/10** | `124/124 × 4, 116/124` |
+| `ashlance`（贯灰） | **0/10** | **9.3** `[5..13]` | 46/73 (`63%`) | 26.8 | **10/10** | **7/10** | 19.8 | **0** | **10/10** | `124/124, 112/112 × 3, 65/124` |
+| `tidereel`（折潮） | **0/10** | **8.2** `[7..10]` | 34/62 (`55%`) | 22.4 | **10/10** | **5/10** | 20.0 | **0** | **10/10** | `52/121, 41/121, 70/121, 74/121, 69/121` |
+
+- **全 6 炮真机门禁达成**：笨档 **`0/10` 胜**、平均死于第 **`8.2~9.6` 潮**、**`60/60` 笨档门禁 0 告警**；战术档 **`5~9/10` 胜**、**`0` 过热**、**`60/60` 对偶门禁全绿**。
+- **`ashrain` 4 种子 T10 掉血悬崖修复前后对比（`PLAYTEST.md` 4 种子 `dumb-v1`）**：
+  - `seed=20261129`：改前 `T1..T9 122..119 (-L0..-L8) → T10 54 (-L61/-L105) → T11 0` ｜ `c026d80` 改后 `T4:111(-L10) → T5:38(-L78) → T6:0(-L38)`（`oh=19`，压力前移至 T4–T6，无 T10 断崖）；
+  - `seed=20261130`：改前 `T1..T6 132 → T9 93(-L46) → T10 0(-L93/-L107)` ｜ `c026d80` 改后 `T6:113(-L4) → T9:86(-L40) → T10:76(-L15) → T13:66(-L25) → T14:15(-L56) → T16:0`（`oh=48`，T10 仅 `-L15`）；
+  - `seed=42`：改前 `T1..T9 122..132 → T10 0(-L132)/25(-L118)` ｜ `c026d80` 改后 `T3..T13 每潮 -L5 → T14:134(-L10) → T15:105(-L36) → T16:0(-L105)`（`oh=35`，T10 仅 `-L5`）；
+  - `seed=1001`：改前 `T1..T9 122..132 → T10 77(-L60) → T11 0(-L77)` ｜ `c026d80` 改后 `T3:116(-L4) → T6:113(-L8) → T7:98(-L20) → T8:87(-L16) → T9:0(-L87)`（`oh=17`，逐潮渐进失血）。
+
+### 10.3 Round 8（`c026d80`）1000 局三档固定种子、发牌公平性与 186 组矩阵基线
+
+| 策略档 (`profile`) | 局数 | 总胜率 | 均到达潮 | 全局极峰 | T3/T10/T20 均峰 | T5/T10 通过率 | T20 均掉血（掉血局%） | 复现指纹 |
+|---|---:|---:|---:|---:|---|---:|---:|---|
+| `novice` | 1000 | **13.3%** | 13.84 | 193 | 31.9 / 66.0 / 154.3 | 95.9% / 73.6% | 90.1 (`84.1%`) | `688db4e7` |
+| `tactical` | 1000 | **39.8%** | 18.08 | 193 | 26.9 / 59.9 / 143.2 | 100.0% / 99.0% | 56.3 (`58.4%`) | `de1ff8e4` |
+| `ace` | 1000 | **59.4%** | 18.90 | 191 | 24.6 / 56.4 / 144.7 | 100.0% / 99.6% | 41.2 (`62.1%`) | `81734699` |
+
+- **分炮 1000 局三档胜率（`novice / tactical / ace`，6/6 严格单调）**：
+  - `ridgebreaker`：`0.0% (T9.01)` < `1.2% (T15.03)` < `9.0% (T17.22)`
+  - `ashrain`：`13.8% (T15.37)` < `50.3% (T19.18)` < `57.5% (T19.38)`
+  - `cinderlob`：`12.0% (T12.39)` < `69.5% (T18.32)` < `73.1% (T18.59)`
+  - `mawbore`：`7.8% (T13.26)` < `32.9% (T17.70)` < `62.3% (T18.95)`
+  - `ashlance`：`2.4% (T13.08)` < `34.3% (T18.29)` < `61.4% (T19.28)`
+  - `tidereel`：`44.0% (T19.95)` < `50.6% (T20.00)` < `93.4% (T20.00)`
+- **20 卡 `ace` 抓位分布**：`30.0%`（`三棱折裂`）~ `68.3%`（`远界惯性`），全 20 卡均 `< 74%` 且无 `0%` 死卡。
+- **3000 轮三选一发牌公平性**（`draft-audit.ts --offers=3000 --seed=20261129`，指纹 **`35806f89`**）：`mean spread = 0.89`、`max = 2`、`spread <= 2 = 100.0%`、`distinctCategories >= 2 = 100.0%`、`distinctRuleTargets >= 2 = 100.0%`、最小发牌 `944`（`三棱折裂`）、最大发牌 `3791`（`滞灰锚索`）、**`0` 张零发牌卡**。
+- **186 组两两交互矩阵**（`pair-matrix.ts --runs=15 --seed=20261129`，因 `ashlance` 解锁 `三棱折裂` 从 184 增至 186 组）：
+  - `tactical`（指纹 **`8ce6dfc2`**）：中位 `0.0%`，`20` 组警报、`4` 张死单卡（`三棱折裂` / `杀烬急冷` / `濒死狂振` / `熔芯泄爆`）、`8` 格单炮负收益陷阱；
+  - `ace`（指纹 **`7c323f61`**）：中位 `4.0%`，`43` 组警报（0 组全炮必胜对）、`5` 张死单卡（同上 4 张 + `奇偶双膛`）、`8` 格单炮负收益陷阱。
+
+### 10.4 全 20 卡无偏胜率贡献消融与明显偏弱卡清单（`r6_ablation.ts`，30 局/适用炮，`--seed=20261129`）
+
+在 `10eb863` 最新 6 炮与曲线基线上运行全 20 卡等额 10 卡（`Eq10`）、留一法（`LOO`）与同炮调整条件胜率（`AdjCond`）三维度消融（`c026d80` 仅收口了 `壁垒加固 9/6`、`受创反倾 0.55s`、`骤雨` 文案与 1 行 AI 权，未改其余卡牌倍率）：
+
+| 排名 | 卡牌（ID） | 适用炮 | `Eq10 Tac` | `Eq10 Ace` | `LOO Tac` | `LOO Ace` | `AdjCond Tac` | `AdjCond Ace` | `Ace` 抓位（最高炮） |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | **路障跳弹** (`ballistics-ricochet-edge`) | 3 | +6.7pp | **+16.7pp** | +1.1pp | **+17.8pp** | +6.2pp | +11.3pp | 57.8% (`mawbore 65.5%`) |
+| 2 | **催潮赌注** (`tide-blood-surge`) | 6 | **+18.9pp** | **+10.6pp** | **+9.4pp** | **+13.3pp** | **+11.4pp** | **+14.5pp** | 68.2% (`tidereel 79.3%`) |
+| 3 | **紧急泄压罩** (`survival-emergency-purge-shield`) | 6 | +13.3pp | +9.4pp | -0.6pp | +5.6pp | +5.6pp | +16.1pp | 64.9% (`cinderlob 73.9%`) |
+| 4 | **断桥窄道** (`tide-narrow-choke`) | 3 | +15.6pp | +5.6pp | -3.3pp | +8.9pp | +9.0pp | +11.3pp | 66.5% (`ashlance 69.2%`) |
+| 5 | **受创反倾** (`survival-reactive-counterbarrage`) | 4 | +11.7pp | +5.0pp | -5.0pp | +1.7pp | +0.3pp | +3.3pp | 63.4% (`ashlance 64.4%`) |
+| 6 | **薄壳死斗** (`tide-glass-bounty`) | 5 | +10.7pp | +3.3pp | -4.0pp | +2.7pp | +5.8pp | +6.0pp | 63.5% (`ashlance 68.5%`) |
+| 7 | **破甲熔炉** (`tide-armor-salvage-bounty`) | 6 | +5.6pp | +1.1pp | -8.9pp | +3.9pp | +2.9pp | +6.3pp | 62.8% (`cinderlob 74.5%`) |
+| 8 | **碎壳殉爆** (`ballistics-shrapnel-deathburst`) | 5 | +8.7pp | +3.3pp | +3.3pp | +0.0pp | +0.2pp | +3.0pp | 68.3% (`mawbore 72.9%`) |
+| 9 | **濒死狂振** (`survival-redline-adrenaline`) | 5 | +8.0pp | -5.3pp | -2.0pp | -0.0pp | +1.8pp | -0.3pp | 66.3% (`ashlance 69.0%`) |
+| 10 | **奇偶双膛** (`chassis-alternating-barrels`) | 5 | -1.3pp | -7.3pp | -4.0pp | +1.3pp | -0.3pp | -3.1pp | 63.0% (`ridgebreaker 73.2%`) |
+| 11 | **远界惯性** (`ballistics-sniper-horizon`) | 5 | +2.0pp | -6.7pp | -6.0pp | -2.0pp | +0.8pp | -1.2pp | 69.6% (`tidereel 76.7%`) |
+| 12 | **杀烬急冷** (`chassis-kill-vent`) | 6 | **-7.2pp** | **-7.8pp** | **-6.1pp** | -1.1pp | **-4.6pp** | **-4.6pp** | 65.1% (`ashrain 76.3%`) |
+| 13 | **蓄压重发** (`chassis-charge-capacitor`) | 2 | +3.3pp | -3.3pp | -5.0pp | -6.7pp | -4.1pp | -3.2pp | 56.4% (`ashrain 60.3%`) |
+| 14 | **静默自修** (`survival-recoil-bulwark`) | 6 | -2.8pp | -0.6pp | -8.3pp | -10.0pp | +0.8pp | +1.6pp | 65.2% (`mawbore 73.7%`) |
+| 15 | **滞灰锚索** (`ballistics-gravity-tether`) | 6 | +6.7pp | -7.8pp | -2.8pp | -3.3pp | +4.1pp | -0.2pp | 59.5% (`mawbore 72.9%`) |
+| 16 | **裂殖悬赏** (`tide-split-harvest`) | 5 | +6.0pp | -3.3pp | -12.0pp | -9.3pp | +6.1pp | +2.5pp | 63.2% (`ashrain 72.9%`) |
+| 17 | **剥蚀护板** (`survival-ablative-plates`) | 6 | -0.0pp | -5.6pp | -11.1pp | -8.9pp | +1.4pp | +0.2pp | 59.2% (`tidereel 81.7%`) |
+| 18 | **三棱折裂** (`ballistics-trifurcate-prism`) | 2 | **-3.3pp** | **-5.0pp** | -1.7pp | **-11.7pp** | **-8.7pp** | **-13.4pp** | 33.0% (`ridgebreaker 37.8%`) |
+| 19 | **冷膛首弹** (`chassis-cold-bore-chamber`) | 6 | **-7.2pp** | **-13.3pp** | **-5.6pp** | **-5.6pp** | **-2.6pp** | **-4.4pp** | 62.4% (`tidereel 75.0%`) |
+| 20 | **熔芯泄爆** (`chassis-overheat-blast`) | 6 | **-16.7pp** | **-21.1pp** | **-7.8pp** | **-6.7pp** | **-11.2pp** | **-22.7pp** | 44.9% (`tidereel 63.0%`) |
+
+- **明显偏弱 / 负贡献卡坦诚清单（全维度呈负收益；在 `c026d80` 最新 10 卡复验中 3/4 仍全维负值、`三棱折裂` 5/6 维负值〔仅 `LOO Tac +1.7pp`〕，同时 `受创反倾` 因修复 `0.55s` 僵直锁死已转正为 `Eq10 +3.3/+9.2pp, LOO +2.5/+5.0pp, AdjCond +4.9/+8.3pp`）**：
+  1. **`熔芯泄爆`（`chassis-overheat-blast`，`10eb863`: `Eq10 -16.7/-21.1pp`、`LOO -7.8/-6.7pp`、`AdjCond -11.2/-22.7pp`；`c026d80` 10 卡复验: `Eq10 -16.1/-26.7pp`、`LOO -12.8/-6.1pp`、`AdjCond -14.5/-22.0pp`）**：`10eb863` 将除折潮外各炮 `overheatLockSec` 拉长至 **`4.2–11.2s`** 后，该卡 **`+0.82s`** 额外锁死与 **`1.12×`** 产热代价远大于 `232u` 震爆收益（唯独 `tidereel 1.5s` 短锁仍可触发正收益），并同步压低其在 186 矩阵中的单卡/双卡表现。
+  2. **`冷膛首弹`（`chassis-cold-bore-chamber`，`10eb863`: `Eq10 -7.2/-13.3pp`、`LOO -5.6/-5.6pp`、`AdjCond -2.6/-4.4pp`；`c026d80` 10 卡复验: `Eq10 -3.9/-15.6pp`、`LOO -5.0/-6.1pp`、`AdjCond -4.9/-5.8pp`）**：在大潮高密度下频繁连续压火，导致该卡 **`>58%` 高热 `0.75×` 伤与 `96%` 被动散热惩罚**几乎全程吃满，而 **`<28%`** 冷膛窗触发频率偏低。
+  3. **`三棱折裂`（`ballistics-trifurcate-prism`，`10eb863`: `Eq10 -3.3/-5.0pp`、`LOO Ace -11.7pp`、`AdjCond -8.7/-13.4pp`，`ace` 抓位最低 `33.0%`；`c026d80` 10 卡复验: `Eq10 -11.7/-3.3pp`、`LOO +1.7/-8.3pp`、`AdjCond -12.1/-17.9pp`）**：对 `ashlance` 解锁后虽消除了单炮独占卡，但 `0.41x` 单束伤倍叠加 `pierceDelta: -2` 削弱了 `ashlance` 末段 `pierceDamageRamp`/`pierceArmorShredRamp` 递进收益（`ashlance` 单卡跌 `2.80` 潮）；而对 `ridgebreaker` 搭 `催潮赌注` 仍是其最高 2 卡组合（`26.7%`）。
+  4. **`杀烬急冷`（`chassis-kill-vent`，`10eb863`: `Eq10 -7.2/-7.8pp`、`LOO -6.1/-1.1pp`、`AdjCond -4.6/-4.6pp`；`c026d80` 10 卡复验: `Eq10 -9.4/-8.3pp`、`LOO -5.0/-2.8pp`、`AdjCond -5.2/-3.9pp`）**：**`-44%`（被动散热降至 `56%`）** 的被动散热惩罚在 1D 简模低杂兵击杀间隔期拖累明显，需结合核心组 `[P2-3]` 过热排热口径统一后重调。
+- **同期偏强卡观察（紧接 Commit 3C 统筹再平衡）**：
+  - **`催潮赌注`（`tide-blood-surge`，`c026d80`: `Eq10 +21.1/+9.4pp`、`LOO +6.7/+14.4pp`、`AdjCond +10.6/+11.7pp`）**与 **`路障跳弹`（`ballistics-ricochet-edge`，`c026d80`: `Eq10 +12.2/+12.2pp`、`LOO +7.8/+20.0pp`、`AdjCond +9.0/+15.4pp`）**在紧数值环境中对高熟练度收益显著领先；其中 `催潮赌注` 与 `薄壳死斗` 在 186 组矩阵中带动多组 `cinderlob`/`ashlance`/`tidereel` 单炮 `>= 85%` 警报，将与上述 4 张弱卡一并紧接落地统一再平衡，随后再同步 `github/main` 四执潮者并校准 T15/T20 真机 DPS 保真度（取代旧三执潮者 1D 基线）。
+
+### 10.5 R8 校验器 7 条硬门禁与 3 项真机 `src/sim/` 跨组交接
+
+- **系统组已闭环（`c026d80`）**：`tools/balance/validate.ts` 新增 7 条结构性硬门禁（`maxRepairPerTide`、`maxGrantsPerTide`、`maxHeatRefundPerSec` + `maxLockCutRatio <= 0.75` + `[H6]` 净热窗口、`fireStaggerSec < counterCooldownSec`、`excludedTurrets` 留 `>= 2` 炮、`regenerating_aegis_plate` 取消 `projectileCount === 1` 漏洞覆盖执潮者多弹齐射、`FIELD_TUNINGS` 非支配 `hull_repair >= 1.5x hull_plating`）。
+- **已按边界在 `SYNC.md [09:44]` 交接给 `@tide-core` / `@tide-boss` 的 3 项真机 `src/sim/` 违约**（系统组不越权改 `src/sim/`）：
+  1. **`[P0-1]`**：真机 `src/sim/` 尚未实装 `maxRepairPerTide: 18` 与 `maxGrantsPerTide: 1`，5 门长程炮开潮 0 开火可原地回血（实测 `+48.51 HP`），且 `src/sim/tide.ts:959` 清零 `ventBarrierHp` 与文案「换潮保留」相反；
+  2. **`[P0-2]`**：`src/sim/tidebringer.ts:1020-1025` 将 3 弹齐射合并为单次伤害调用，导致 `剥蚀护板` 单块全吞 3 发齐射；
+  3. **`[P2-3]`**：`src/sim/engine.ts:841-937` 在过热分支同时扣 `rawKillRefund` 与 `cutSec`，使 `杀烬急冷` 在 `mawbore` 上单杀缩锁达 `0.60s`（宣称 `0.15s` 的 4 倍）。
