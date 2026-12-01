@@ -6972,6 +6972,214 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(getPendingCount()).toBe(0);
     expect(loadMetaSave(backing).data.ash).toBe(diskAshB + expectedAddedAsh);
   });
+
+  it('11. [Audit Defect #4] future_version_conflict enter & clear (empty / equal v2 / early-return mutations) bump revision and notify subscribers while keeping O(1) steady-state no-op', () => {
+    const backing = createMemoryStorage();
+    let getPrimaryCalls = 0;
+    let getBackupCalls = 0;
+    const spyStorage: StorageLike = {
+      getItem: (key) => {
+        if (key === META_SAVE_KEY) {
+          getPrimaryCalls += 1;
+        } else if (key === META_SAVE_BACKUP_KEY) {
+          getBackupCalls += 1;
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => backing.setItem(key, value),
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const initialSave = migrateAndSanitizeMetaSave({
+      ash: 20,
+      totalAshEarned: 20,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      bonusLevels: { hull_reinforce: 5, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    saveMetaSave(backing, initialSave);
+
+    const tabA = new MetaProgressionStore(spyStorage);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+
+    const observed: Array<{ readonly rev: number; readonly saveOk: boolean; readonly error?: string }> = [];
+    tabA.subscribe(() => {
+      const res = tabA.getLastSaveResult();
+      observed.push({ rev: tabA.revision, saveOk: res.ok, error: res.error });
+    });
+
+    const v99Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 999, unlockedTurretIds: ['ashrain'] }),
+      schemaVersion: 99,
+    };
+    const v99Raw = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    // 1. Tab B writes v99 -> syncFromStorage() returns false, flips lastSaveResult.ok to false,
+    //    increments revision, and notifies subscribers immediately
+    const rev0 = tabA.revision;
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(tabA.revision).toBe(rev0 + 1);
+    expect(observed.length).toBe(1);
+    expect(observed[0]).toMatchObject({ rev: rev0 + 1, saveOk: false });
+    expect(observed[0]!.error).toContain('future_version_conflict');
+
+    // 2. Repeated steady-state syncFromStorage() while v99 is unchanged -> O(1) fast path:
+    //    0 revision bumps, 0 subscriber calls, single primary getItem & 0 backup reads
+    getPrimaryCalls = 0;
+    getBackupCalls = 0;
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.revision).toBe(rev0 + 1);
+    expect(observed.length).toBe(1);
+    expect(getPrimaryCalls).toBe(2);
+    expect(getBackupCalls).toBe(0);
+
+    // 3. Tab B clears storage (case 'empty') -> syncFromStorage() returns false, restores
+    //    lastSaveResult.ok === true, increments revision, and notifies subscribers
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(tabA.revision).toBe(rev0 + 2);
+    expect(observed.length).toBe(2);
+    expect(observed[1]).toEqual({ rev: rev0 + 2, saveOk: true, error: undefined });
+
+    // Steady-state empty fast path -> 0 bumps, 0 calls
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.revision).toBe(rev0 + 2);
+    expect(observed.length).toBe(2);
+
+    // 4. Tab B writes v99 again, then writes an equal v2 save matching tabA.getState()
+    //    (areMetaSavesEqual === true) -> syncFromStorage() returns false on both transitions,
+    //    updates lastSaveResult.ok, increments revision, and invokes subscribers on both!
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.revision).toBe(rev0 + 3);
+    expect(observed.length).toBe(3);
+    expect(observed[2]!.saveOk).toBe(false);
+
+    saveMetaSave(backing, tabA.getState());
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(tabA.revision).toBe(rev0 + 4);
+    expect(observed.length).toBe(4);
+    expect(observed[3]).toEqual({ rev: rev0 + 4, saveOk: true, error: undefined });
+
+    // 5. Pending-mutation path (pendingMutations.length > 0) where replayed state equals local state
+    //    when v99 clears back to v2 -> still notifies subscribers so save-failed warning clears
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    tabA.markOnboardingProgress({ shiftedThrottle: true }); // buffered under v99 -> rev0 + 5
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    const revAfterPending = tabA.revision;
+    const obsAfterPending = observed.length;
+    saveMetaSave(backing, initialSave); // base lacks shiftedThrottle, replay produces exact tabA.getState()
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(tabA.revision).toBe(revAfterPending + 1);
+    expect(observed.length).toBe(obsAfterPending + 1);
+    expect(observed[observed.length - 1]!.saveOk).toBe(true);
+
+    // 6. Early-return mutation paths (selectTurret, purchaseTurret, purchaseCard, purchaseBonus,
+    //    markOnboardingProgress) also bump revision & notify subscribers when saveStatusChanged === true
+    const assertEarlyReturnSync = (action: () => void, expectedOk: boolean): void => {
+      const beforeRev = tabA.revision;
+      const beforeObs = observed.length;
+      action();
+      expect(tabA.getLastSaveResult().ok).toBe(expectedOk);
+      expect(tabA.revision).toBe(beforeRev + 1);
+      expect(observed.length).toBe(beforeObs + 1);
+      expect(observed[observed.length - 1]!.saveOk).toBe(expectedOk);
+    };
+
+    // selectTurret no-op (already selected) enters v99 conflict; selectTurret not_unlocked clears via empty
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      expect(tabA.selectTurret('ashrain').ok).toBe(true);
+    }, false);
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    assertEarlyReturnSync(() => {
+      expect(tabA.selectTurret('ridgebreaker')).toMatchObject({ ok: false, reason: 'not_unlocked' });
+    }, true);
+
+    // purchaseTurret already_unlocked enters v99; purchaseTurret insufficient_ash clears via equal v2
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseTurret('ashrain')).toMatchObject({ ok: false, reason: 'already_unlocked' });
+    }, false);
+    saveMetaSave(backing, tabA.getState());
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseTurret('ridgebreaker')).toMatchObject({ ok: false, reason: 'insufficient_ash' });
+    }, true);
+
+    // purchaseCard already_unlocked enters v99; purchaseCard insufficient_ash clears via empty
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseCard(STARTER_CARD_IDS[0]!)).toMatchObject({ ok: false, reason: 'already_unlocked' });
+    }, false);
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseCard('chassis-cold-bore-chamber')).toMatchObject({
+        ok: false,
+        reason: 'insufficient_ash',
+      });
+    }, true);
+
+    // purchaseBonus max_level enters v99; purchaseBonus insufficient_ash clears via equal v2
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseBonus('hull_reinforce')).toMatchObject({ ok: false, reason: 'max_level' });
+    }, false);
+    saveMetaSave(backing, tabA.getState());
+    assertEarlyReturnSync(() => {
+      expect(tabA.purchaseBonus('barrel_calibration')).toMatchObject({
+        ok: false,
+        reason: 'insufficient_ash',
+      });
+    }, true);
+
+    // markOnboardingProgress no-op enters v99 & clears via empty
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    assertEarlyReturnSync(() => {
+      tabA.markOnboardingProgress({ aimed: true });
+    }, false);
+    // Repeated steady-state early-return while v99 unchanged -> 0 bumps, 0 subscriber calls
+    const revSteady = tabA.revision;
+    const obsSteady = observed.length;
+    tabA.markOnboardingProgress({ aimed: true });
+    expect(tabA.selectTurret('ashrain').ok).toBe(true);
+    expect(tabA.revision).toBe(revSteady);
+    expect(observed.length).toBe(obsSteady);
+    // Different future-schema payload while already in conflict (ok: false -> false) -> 0 spurious bumps
+    const v100Payload = { ...v99Payload, schemaVersion: 100 };
+    backing.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ v: 100, checksum: computeMetaChecksum(v100Payload), payload: v100Payload }),
+    );
+    expect(tabA.syncFromStorage()).toBe(false);
+    expect(tabA.getLastSaveResult().error).toContain('schema v100');
+    expect(tabA.revision).toBe(revSteady);
+    expect(observed.length).toBe(obsSteady);
+
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    assertEarlyReturnSync(() => {
+      tabA.markOnboardingProgress({ aimed: true });
+    }, true);
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID

@@ -116,6 +116,7 @@ function clampMetaInt(value: number, max = MAX_SAFE_META_INT): number {
 
 interface ExternalSyncOutcome {
   readonly synced: boolean;
+  readonly saveStatusChanged?: boolean;
   readonly storageError?: string;
 }
 
@@ -212,14 +213,15 @@ export class MetaProgressionStore {
    * Returns `true` when external storage updated this store's state (bumping `revision`
    * and notifying subscribers), or `false` on the O(1) steady-state no-op fast path
    * or when storage is unchanged, empty, corrupted, future-schema, or unreadable.
+   * Also bumps `revision` and notifies subscribers whenever `getLastSaveResult().ok`
+   * changes (e.g. entering or clearing a `future_version_conflict`).
    */
   public syncFromStorage(): boolean {
     const sync = this.syncExternalStorage();
-    if (!sync.synced) {
-      return false;
+    if (sync.synced || sync.saveStatusChanged === true) {
+      this.commitSyncedStateOnly();
     }
-    this.commitSyncedStateOnly();
-    return true;
+    return sync.synced;
   }
 
   public getCatalogSnapshot(): MetaCatalogSnapshot {
@@ -306,13 +308,13 @@ export class MetaProgressionStore {
     }
     const sync = this.syncExternalStorage();
     if (!this.state.unlockedTurretIds.includes(turretId)) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return this.fail('not_unlocked');
     }
     if (this.state.selectedTurretId === turretId) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return {
@@ -343,13 +345,13 @@ export class MetaProgressionStore {
     const sync = this.syncExternalStorage();
     const unlockDef = META_TURRET_UNLOCK_BY_ID[turretId];
     if (this.state.unlockedTurretIds.includes(turretId)) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return this.fail('already_unlocked');
     }
     if (this.state.ash < unlockDef.cost) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return this.fail('insufficient_ash');
@@ -379,13 +381,13 @@ export class MetaProgressionStore {
     }
     const sync = this.syncExternalStorage();
     if (this.state.unlockedCardIds.includes(cardId)) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return this.fail('already_unlocked');
     }
     if (this.state.ash < unlockDef.cost) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return this.fail('insufficient_ash');
@@ -417,13 +419,13 @@ export class MetaProgressionStore {
     const currentLevel = this.state.bonusLevels[bonusId];
     const nextCost = getMetaBonusNextCost(bonusId, currentLevel);
     if (nextCost === null) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return this.fail('max_level');
     }
     if (this.state.ash < nextCost) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return this.fail('insufficient_ash');
@@ -483,7 +485,7 @@ export class MetaProgressionStore {
       pickedCard === prev.pickedCard &&
       completed === prev.completed
     ) {
-      if (sync.synced) {
+      if (sync.synced || sync.saveStatusChanged === true) {
         this.commitSyncedStateOnly();
       }
       return this.getState();
@@ -943,6 +945,7 @@ export class MetaProgressionStore {
       return { synced: false };
     }
 
+    const prevLastSaveOk = this.lastSaveResult.ok;
     const inspected = inspectExternalMetaSave(this.storage, rawPrimary);
     switch (inspected.status) {
       case 'storage_error':
@@ -955,7 +958,7 @@ export class MetaProgressionStore {
             this.lastSaveResult = { ok: true };
           }
         }
-        return { synced: false };
+        return { synced: false, saveStatusChanged: prevLastSaveOk !== this.lastSaveResult.ok };
       case 'future_version':
         this.lastSyncedRaw = rawPrimary;
         this.externalFutureVersion = inspected.version;
@@ -965,7 +968,7 @@ export class MetaProgressionStore {
           primarySaved: false,
           backupSaved: false,
         };
-        return { synced: false };
+        return { synced: false, saveStatusChanged: prevLastSaveOk !== this.lastSaveResult.ok };
       case 'corrupted':
         this.lastSyncedRaw = rawPrimary;
         return { synced: false };
@@ -979,6 +982,7 @@ export class MetaProgressionStore {
             this.lastSaveResult = { ok: true };
           }
         }
+        const saveStatusChanged = prevLastSaveOk !== this.lastSaveResult.ok;
         if (inspected.status === 'ok') {
           this.loadStatus = 'ok';
         } else if (this.loadStatus === 'fresh') {
@@ -988,20 +992,20 @@ export class MetaProgressionStore {
           const merged = mergeMonotonicMetaSave(inspected.data, this.state);
           this.lastSyncedState = cloneMetaSaveData(merged);
           if (areMetaSavesEqual(this.state, merged)) {
-            return { synced: false };
+            return { synced: false, saveStatusChanged };
           }
           this.state = merged;
-          return { synced: true };
+          return { synced: true, saveStatusChanged };
         }
         const base = mergeMonotonicMetaSave(inspected.data, this.lastSyncedState);
         this.lastSyncedState = cloneMetaSaveData(base);
         const replayed = this.replayPendingMutations(base);
         this.pendingMutations = replayed.remaining;
         if (areMetaSavesEqual(this.state, replayed.state)) {
-          return { synced: false };
+          return { synced: false, saveStatusChanged };
         }
         this.state = replayed.state;
-        return { synced: true };
+        return { synced: true, saveStatusChanged };
       }
     }
   }
