@@ -8490,7 +8490,7 @@ describe('Playtest Harness Regression Suite', () => {
         0,
         0.75,
       );
-      expect(fuelAirCinder).toBeCloseTo(baseCinder * 1.1, 4);
+      expect(fuelAirCinder).toBeCloseTo(baseCinder * readLiveBotCardConstants().fuelAirHeatMult, 4);
 
       const baseMaw = bot.computeEffectiveHeatPerShot('mawbore', [], 100, 100, 0, 0.75);
       const shackleMaw = bot.computeEffectiveHeatPerShot(
@@ -8848,9 +8848,9 @@ describe('Playtest Harness Regression Suite', () => {
       expect(qCtrl.ventBarrierCycleActive).toBe(false);
     });
 
-    it('[R33-3] #37 uses 63px mortar blast radius, #49 counts as direct-damage tax, and #31 is downscored on pierce-1 turrets', () => {
-      // (a) With #37 scorch-fuel-air (0.90x -> 63px blast radius), two ember-spitters at x=201 and x=339
-      // (dx=138 > 2*63=126) CANNOT both be hit from midpoint x=270; bot must target one cleanly rather than missing at midpoint!
+    it('[R33-3] #37 uses shrunk mortar blast radius (65.8px), #49 counts as direct-damage tax, and #31 is downscored on low-pierce turrets', () => {
+      // (a) With #37 scorch-fuel-air (0.94x -> 65.8px blast radius), two ember-spitters at x=201 and x=339
+      // (dx=138 > 2*65.8=131.6) CANNOT both be hit from midpoint x=270; bot must target one cleanly rather than missing at midpoint!
       const s1 = makeAsher({ id: 910, kind: 'ember-spitter', simX: 201, simY: 330, radius: 10 });
       const s2 = makeAsher({ id: 911, kind: 'ember-spitter', simX: 339, simY: 330, radius: 10 });
       const aimFuelAir = bot.decideAim('tactical', 'cinderlob', [s1, s2], ['ballistics-scorch-fuel-air']);
@@ -9576,13 +9576,19 @@ describe('Playtest Harness Regression Suite', () => {
       expect(inConeDec.action, 'in-cone engageable enemy MUST allow quench dump').toBe('down');
     });
 
-    it('[R35-4] createBotPolicyRuntime() defaults match live main@6c367f6 readLiveBotCardConstants() 1:1', () => {
+    it('[R35-4] createBotPolicyRuntime() defaults match live main@aa00a66 readLiveBotCardConstants() 1:1', () => {
       const defaultBot = createBotPolicyRuntime();
       const liveBot = createBotPolicyRuntime(readLiveBotCardConstants());
       expect(
         defaultBot.computeEffectiveHeatPerShot('cinderlob', ['survival-redline-adrenaline'], 25, 100, 0, 0.75),
       ).toBeCloseTo(
         liveBot.computeEffectiveHeatPerShot('cinderlob', ['survival-redline-adrenaline'], 25, 100, 0, 0.75),
+        6,
+      );
+      expect(
+        defaultBot.computeEffectiveHeatPerShot('cinderlob', ['ballistics-scorch-fuel-air'], 100, 100, 0, 0.75),
+      ).toBeCloseTo(
+        liveBot.computeEffectiveHeatPerShot('cinderlob', ['ballistics-scorch-fuel-air'], 100, 100, 0, 0.75),
         6,
       );
       expect(

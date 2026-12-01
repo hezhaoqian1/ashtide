@@ -1,4 +1,5 @@
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
+import { EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
 import { createBotPolicyRuntime, type BotCardConstants } from './bot-policy.ts';
@@ -6,8 +7,8 @@ import type { SeededMetaStoragePayload } from './meta-seed.ts';
 import type { BotPolicyName, PlaytestMode } from './types.ts';
 
 /**
- * [R34-1A] Reads live SSOT card constants from `src/data/cards.ts` so browser-harness injection
- * and regression tests never drift across balance updates (e.g. main vs dev-sys@c7fc2cd).
+ * [R34-1A] Reads live SSOT card constants from `src/data/cards.ts` and `src/data/cardsExpansion.ts`
+ * so browser-harness injection and regression tests never drift across balance updates.
  */
 export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const adr = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')?.ruleHook.effects.find(
@@ -22,11 +23,17 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')?.ruleHook.effects.find(
     (e) => e.kind === 'long_range_acceleration',
   );
+  const quench = EXPANSION_CARD_BY_ID['chassis-quench-discharge']?.ruleHook.effects.find(
+    (e) => e.kind === 'quench_discharge_cone',
+  );
+  const fuelAir = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']?.ruleHook.effects.find(
+    (e) => e.kind === 'scorch_fuel_air_blast',
+  );
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
     adrenalineHeatPer10PctMissing:
-      adr?.kind === 'missing_hp_overdrive' ? adr.heatPerShotPer10PctMissing : 0.095,
+      adr?.kind === 'missing_hp_overdrive' ? adr.heatPerShotPer10PctMissing : 0.08,
     chargeCapacitorFireRateMult:
       cap?.kind === 'charge_release_cadence' ? cap.fireRateMultiplier : 0.62,
     chargeCapacitorHeatMult:
@@ -37,6 +44,14 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       sniper?.kind === 'long_range_acceleration'
         ? sniper.farThreshold * ROAD_TO_WORLD_SCALE
         : 650 * ROAD_TO_WORLD_SCALE,
+    quenchCoolFireRateMult:
+      quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.55,
+    quenchRecoveryTicks:
+      quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
+    fuelAirHeatMult:
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
+    fuelAirBlastRadiusMult:
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.94,
   };
 }
 

@@ -38,6 +38,10 @@ export interface BotCardConstants {
   readonly chargeCapacitorHeatMult?: number;
   readonly glassBountySpeedMult?: number;
   readonly sniperFarWorldPx?: number;
+  readonly quenchCoolFireRateMult?: number;
+  readonly quenchRecoveryTicks?: number;
+  readonly fuelAirHeatMult?: number;
+  readonly fuelAirBlastRadiusMult?: number;
 }
 
 export interface BotAimDecision {
@@ -172,7 +176,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const BOSS_RADIUS_MAX = 200;
   const MAX_AIM_Y = 844;
 
-  // [R34-1A / R35-4] Live SSOT card constants injected from UPGRADE_CARDS by browser-harness.ts (with main@6c367f6 defaults)
+  // [R34-1A / R35-4] Live SSOT card constants injected from UPGRADE_CARDS / EXPANSION_CARD_BY_ID (with main@aa00a66 defaults)
   const ADRENALINE_FR_SCALE =
     typeof cardConstants?.adrenalineFireRatePer10PctMissing === 'number' &&
     Number.isFinite(cardConstants.adrenalineFireRatePer10PctMissing)
@@ -182,7 +186,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.adrenalineHeatPer10PctMissing === 'number' &&
     Number.isFinite(cardConstants.adrenalineHeatPer10PctMissing)
       ? cardConstants.adrenalineHeatPer10PctMissing * 10
-      : 0.95;
+      : 0.8;
   const CHARGE_CAP_FR_MULT =
     typeof cardConstants?.chargeCapacitorFireRateMult === 'number' &&
     Number.isFinite(cardConstants.chargeCapacitorFireRateMult)
@@ -203,6 +207,26 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.sniperFarWorldPx)
       ? cardConstants.sniperFarWorldPx
       : 487.5;
+  const QUENCH_COOL_FR_MULT =
+    typeof cardConstants?.quenchCoolFireRateMult === 'number' &&
+    Number.isFinite(cardConstants.quenchCoolFireRateMult)
+      ? cardConstants.quenchCoolFireRateMult
+      : 0.55;
+  const QUENCH_RECOVERY_TICKS =
+    typeof cardConstants?.quenchRecoveryTicks === 'number' &&
+    Number.isFinite(cardConstants.quenchRecoveryTicks)
+      ? Math.max(1, Math.round(cardConstants.quenchRecoveryTicks))
+      : 42;
+  const FUEL_AIR_HEAT_MULT =
+    typeof cardConstants?.fuelAirHeatMult === 'number' &&
+    Number.isFinite(cardConstants.fuelAirHeatMult)
+      ? cardConstants.fuelAirHeatMult
+      : 1.08;
+  const FUEL_AIR_BLAST_MULT =
+    typeof cardConstants?.fuelAirBlastRadiusMult === 'number' &&
+    Number.isFinite(cardConstants.fuelAirBlastRadiusMult)
+      ? cardConstants.fuelAirBlastRadiusMult
+      : 0.94;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -544,9 +568,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
       heatPerShot *= 1.08;
     }
-    // [B2A-1] #37 scorch-fuel-air applies permanent 1.10x shot heat (546bbb8)
+    // [B2A-1] #37 scorch-fuel-air applies permanent shot heat multiplier (live SSOT: 1.08x on main@aa00a66)
     if (hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')) {
-      heatPerShot *= 1.1;
+      heatPerShot *= FUEL_AIR_HEAT_MULT;
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
@@ -886,8 +910,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     appliedCardIds: readonly string[],
     ashencrownForm = 0,
   ): BotAimDecision {
-    // [R33-3] #37 scorch-fuel-air shrinks base mortar blast radius by 0.90x (70 -> 63px, engine.ts:972)
-    const BLAST_RADIUS = hasCard(appliedCardIds, 'ballistics-scorch-fuel-air') ? 63 : 70;
+    // [R33-3] #37 scorch-fuel-air shrinks base mortar blast radius by live SSOT multiplier (70 * 0.94 = 65.8px on main@aa00a66)
+    const BLAST_RADIUS = hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')
+      ? 70 * FUEL_AIR_BLAST_MULT
+      : 70;
     const FUSE_SEC = 0.5;
     const activeAshencrownForm =
       ashencrownForm > 0 ? ashencrownForm : detectActiveAshencrownForm(engageable);
@@ -1563,7 +1589,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         quenchTriggeredThisTick = true;
         controller.quenchCooldownUntilTick = tick + 240;
-        controller.quenchRecoveryEndTick = tick + 60;
+        controller.quenchRecoveryEndTick = tick + QUENCH_RECOVERY_TICKS;
         controller.ventBarrierArmed = false;
         controller.ventBarrierCycleActive = false;
       }
@@ -1574,7 +1600,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
     const effectiveTierRateMult = (tier: number): number =>
       hasQuenchDischarge && (tier === 0 || tick < controller.quenchRecoveryEndTick)
-        ? 0.45
+        ? QUENCH_COOL_FR_MULT
         : (TIER_RATE_MULT[tier] ?? 1.0);
 
     // [R31-2 / R33-6] Track #21 chassis-gearshift-surge timers (2.60s / 156t cooldown, 0.80s / 48t surge window,
