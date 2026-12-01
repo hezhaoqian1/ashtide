@@ -548,6 +548,21 @@ interface SceneProbe {
   worldGfx: RecordingWebGLGraphics;
   fxGfx: RecordingWebGLGraphics;
   hudGfx: RecordingWebGLGraphics;
+  particles: Array<{
+    active: boolean;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    size: number;
+    color: number;
+    alpha: number;
+    elapsedMs: number;
+    lifeMs: number;
+    rotation: number;
+    vRot: number;
+    kind: 'spark' | 'shard' | 'steam';
+  }>;
   aimX: number;
   aimY: number;
   pointerDownLeft: boolean;
@@ -10107,6 +10122,577 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(hexOnly.length).toBe(12);
       const diamondsOnly = gfx.triangles.slice(68, 80);
       expect(diamondsOnly.length).toBe(12);
+    });
+  });
+
+  describe('Commit 12: Post-Slice3 Own-Scope Visual/WCAG/LOD Audit Closure (#20.1-#20.3)', () => {
+    it('20.1 [P1 Cat 2] #8 scorch-hexer muzzle droplet sparks meet WCAG >= 3.0:1 over #333845 road lines in Flash-OFF (keeping p.color=0xd98632) and stay strictly monotonic across 0%/5%/25%/50%/100% over all 4 dark surfaces', () => {
+      const DARK_SURFACES = [0x181c23, 0x25282f, 0x2c313c, 0x333845] as const;
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+
+        // Part A: Live Flash-OFF launch from #8 scorch-hexer spawns exact p.color=0xd98632 (4 droplets)
+        // and renders at alpha=0.78 -> CR >= 3.0:1 over ALL 4 dark surfaces including #333845 road lines!
+        for (const p of s.particles) p.active = false;
+        s.hordeSpecialFx.reset();
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+        const hexer: Asher = {
+          id: 20101,
+          kind: 'scorch-hexer',
+          name: '炙喉热蚀',
+          archetype: 'spitter',
+          x: 270,
+          y: 260,
+          vx: 0,
+          vy: 0,
+          speed: 43.5,
+          radius: 14,
+          hp: 42,
+          maxHp: 42,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.18,
+          contactDamage: 3,
+          reward: 21,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          turretHeatOnHit: 9,
+          stopRange: 405,
+        };
+        s.sim.ashers = [hexer];
+        s.syncAsherByIdIndex();
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 120,
+            targetId: hexer.id,
+            damage: 3,
+            remainingHp: 497,
+            sourceX: hexer.x,
+            sourceY: hexer.y,
+          },
+        ]);
+
+        const spawnedDroplets = s.particles.filter(
+          (p) => p.active && p.kind === 'spark' && p.color === 0xd98632,
+        );
+        expect(spawnedDroplets).toHaveLength(4);
+
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.fxGfx.strokePathCount).toBe(0);
+        const flashOffDropletTris = s.fxGfx.triangles.filter((t) => {
+          const cx = (t.x0 + t.x1 + t.x2) / 3;
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          return t.color === 0xd98632 && Math.hypot(cx - hexer.x, cy - (hexer.y + 8)) < 25;
+        });
+        expect(flashOffDropletTris.length).toBeGreaterThanOrEqual(8);
+        for (const tri of flashOffDropletTris) {
+          expect(tri.alpha).toBeCloseTo(0.78, 3);
+          for (const bg of DARK_SURFACES) {
+            expect(
+              contrastRatioHex(tri.color, tri.alpha, bg),
+              `Flash-OFF droplet CR over 0x${bg.toString(16)}`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+        }
+
+        // Part B: Both heat-hex spark colors (0xd98632 & 0xfb923c) are strictly monotonic across
+        // {0%, 5%, 25%, 50%, 100%} and meet WCAG >= 3.0:1 over all 4 dark surfaces
+        s.sim.ashers = [];
+        s.hordeSpecialFx.reset();
+        const flashLevels = [
+          [false, 0],
+          [true, 0.05],
+          [true, 0.25],
+          [true, 0.5],
+          [true, 1.0],
+        ] as const;
+
+        for (const seedColor of [0xd98632, 0xfb923c] as const) {
+          for (const p of s.particles) p.active = false;
+          const sp = s.particles[0]!;
+          sp.active = true;
+          sp.kind = 'spark';
+          sp.x = 270;
+          sp.y = 360;
+          sp.vx = 90;
+          sp.vy = 90;
+          sp.size = 3.2;
+          sp.color = seedColor;
+          sp.alpha = 1;
+          sp.elapsedMs = 0;
+          sp.lifeMs = 180;
+
+          const samples: Array<{ color: number; alpha: number }> = [];
+          for (const [flashEnabled, flashIntensity] of flashLevels) {
+            s.accessibility = { ...s.accessibility, flashEnabled, flashIntensity };
+            s.fxGfx.clear();
+            s.renderWorld(1);
+            expect(s.fxGfx.strokePathCount).toBe(0);
+            const tri = s.fxGfx.triangles.find((t) => {
+              const cx = (t.x0 + t.x1 + t.x2) / 3;
+              const cy = (t.y0 + t.y1 + t.y2) / 3;
+              return Math.hypot(cx - 270, cy - 360) < 25;
+            });
+            expect(tri).toBeDefined();
+            samples.push({ color: tri!.color, alpha: tri!.alpha });
+          }
+
+          // Flash-OFF steady 0xd98632 @ 0.78 -> Flash-ON 100% 0xfb923c @ 1.0
+          expect(samples[0]!.color).toBe(0xd98632);
+          expect(samples[0]!.alpha).toBeCloseTo(0.78, 4);
+          expect(samples[4]!.color).toBe(0xfb923c);
+          expect(samples[4]!.alpha).toBeCloseTo(1.0, 4);
+
+          for (const bg of DARK_SURFACES) {
+            const lums = samples.map((sample, idx) => {
+              const cr = contrastRatioHex(sample.color, sample.alpha, bg);
+              expect(
+                cr,
+                `seed=0x${seedColor.toString(16)} levelIdx=${idx} bg=0x${bg.toString(16)} CR >= 3.0`,
+              ).toBeGreaterThanOrEqual(3.0);
+              return hexRelLum(blendOverBg(sample.color, sample.alpha, bg));
+            });
+            for (let i = 1; i < lums.length; i += 1) {
+              expect(
+                lums[i]!,
+                `seed=0x${seedColor.toString(16)} bg=0x${bg.toString(16)} lum[${i}] > lum[${i - 1}]`,
+              ).toBeGreaterThan(lums[i - 1]!);
+            }
+          }
+        }
+
+        // Part C: Non-heat sparks (e.g. 0xa3e635, 0xffffff) retain original 0.68 Flash-OFF alpha
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+        for (const nonHeatColor of [0xa3e635, 0xffffff] as const) {
+          for (const p of s.particles) p.active = false;
+          const sp = s.particles[0]!;
+          sp.active = true;
+          sp.kind = 'spark';
+          sp.x = 270;
+          sp.y = 360;
+          sp.vx = 100;
+          sp.vy = -100;
+          sp.size = 3.2;
+          sp.color = nonHeatColor;
+          sp.alpha = 1;
+          sp.elapsedMs = 0;
+          sp.lifeMs = 180;
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const tri = s.fxGfx.triangles.find((t) => {
+            const cx = (t.x0 + t.x1 + t.x2) / 3;
+            const cy = (t.y0 + t.y1 + t.y2) / 3;
+            return Math.hypot(cx - 270, cy - 360) < 25;
+          });
+          expect(tri).toBeDefined();
+          expect(tri!.alpha).toBeCloseTo(0.68, 4);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('20.2 [P2 Cat 2] #9 ash-warder flipped-below shield bar clears lower teal shield arc by >= 2px (belowOffsetPx=12) and uses teal-emerald identity tint (0x38a89d / 0x0c2422 / 0x2dd4bf) without altering slag-aegis or slag-carapace', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        const warder: Asher = {
+          id: 20201,
+          kind: 'ash-warder',
+          name: '灰幕护卫',
+          archetype: 'armored',
+          x: 270,
+          y: 110,
+          vx: 0,
+          vy: 28,
+          speed: 28,
+          radius: 20,
+          hp: 72,
+          maxHp: 72,
+          armor: 0,
+          shield: 48,
+          maxShield: 48,
+          hardness: 0.62,
+          contactDamage: 6,
+          reward: 26,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+        };
+
+        // Part A: Top-entry flipped-below positions (y <= 116.5) clear the lower teal shield arc (cy + 29.7)
+        for (const entryY of [85, 110] as const) {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, { ...warder, y: entryY }, 270, entryY, 1, 'elite');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+
+          // #9 ash-warder shield bar uses teal-emerald palette (NOT Boss/Aegis sky-cyan)
+          const shRim = s.worldGfx.rects.find(
+            (rc) => rc.color === 0x38a89d && Math.abs(rc.alpha - 0.85) < 1e-3 && rc.h === 6,
+          );
+          const shTrough = s.worldGfx.rects.find((rc) => rc.color === 0x0c2422 && rc.h === 4);
+          const shFill = s.worldGfx.rects.find((rc) => rc.color === 0x2dd4bf && rc.h === 4);
+          expect(shRim, `y=${entryY} teal rim`).toBeDefined();
+          expect(shTrough, `y=${entryY} dark teal trough`).toBeDefined();
+          expect(shFill, `y=${entryY} teal fill`).toBeDefined();
+
+          // Zero sky-cyan shield bar rects on #9 ash-warder
+          expect(
+            s.worldGfx.rects.some(
+              (rc) => rc.color === 0x5ea3cc || rc.color === 0x0c1f2e || rc.color === 0x38bdf8,
+            ),
+          ).toBe(false);
+
+          // Lower teal shield arc bottom edge vs flipped-below shield bar
+          const shieldArcTris = s.worldGfx.triangles.filter(
+            (t) =>
+              (t.color === 0x2ea89a || t.color === 0x2dd4bf || t.color === 0x38a89d) &&
+              Math.max(t.y0, t.y1, t.y2) > entryY + 18,
+          );
+          expect(shieldArcTris.length).toBeGreaterThanOrEqual(8);
+          const lowestArcY = Math.max(...shieldArcTris.map((t) => Math.max(t.y0, t.y1, t.y2)));
+          expect(lowestArcY).toBeLessThanOrEqual(entryY + 29.8);
+
+          // belowOffsetPx=12 places shY = entryY + 20 + 12 = entryY + 32 -> clears arc by >= 2.0px
+          // and even outer rim top edge (shRim.y = shY - 1 = entryY + 31) clears lowestArcY!
+          expect(shFill!.y).toBeCloseTo(entryY + 32, 3);
+          expect(shFill!.y - lowestArcY).toBeGreaterThanOrEqual(2.0);
+          expect(shRim!.y).toBeGreaterThan(lowestArcY);
+        }
+
+        // WCAG >= 3.0:1 for teal-emerald rim & fill over asphalt (#25282f), road lines (#333845), and trough (#0c2422)
+        expect(contrastRatioHex(0x38a89d, 0.85, 0x25282f)).toBeGreaterThanOrEqual(3.4);
+        expect(contrastRatioHex(0x38a89d, 0.85, 0x333845)).toBeGreaterThanOrEqual(3.3);
+        expect(contrastRatioHex(0x2dd4bf, 1.0, 0x25282f)).toBeGreaterThanOrEqual(7.9);
+        expect(contrastRatioHex(0x2dd4bf, 1.0, 0x333845)).toBeGreaterThanOrEqual(6.2);
+        expect(contrastRatioHex(0x2dd4bf, 1.0, 0x0c2422)).toBeGreaterThanOrEqual(8.0);
+
+        // Part B: Overhead position (y=360) and edge clamping (x=70, x=470) keep teal-emerald bar inside [50, 490]
+        for (const edgeX of [70, 470] as const) {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, { ...warder, x: edgeX, y: 360 }, edgeX, 360, 1, 'elite');
+          const shRects = s.worldGfx.rects.filter(
+            (rc) =>
+              (rc.color === 0x38a89d || rc.color === 0x0c2422 || rc.color === 0x2dd4bf) &&
+              rc.y < 360 - 20 &&
+              rc.w >= 40,
+          );
+          expect(shRects).toHaveLength(3);
+          for (const rc of shRects) {
+            expect(rc.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+            expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+          }
+        }
+
+        // Part C: Non-regression on slag-aegis (belowOffsetPx=13, sky-cyan) and slag-carapace (belowOffsetPx=8, sky-cyan)
+        const aegis: Asher = {
+          ...warder,
+          id: 20202,
+          kind: 'slag-aegis',
+          name: '炉盾前卫',
+          hp: 42,
+          maxHp: 42,
+          shield: 155,
+          maxShield: 155,
+          bulwarkAura: undefined,
+        };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, aegis, 270, 110, 1, 'elite');
+        const aegisFill = s.worldGfx.rects.find((rc) => rc.color === 0x38bdf8 && rc.h === 4);
+        expect(aegisFill).toBeDefined();
+        expect(aegisFill!.y).toBeCloseTo(110 + 20 + 13, 3);
+        expect(s.worldGfx.rects.some((rc) => rc.color === 0x5ea3cc && rc.h === 6)).toBe(true);
+        expect(s.worldGfx.rects.some((rc) => rc.color === 0x0c1f2e && rc.h === 4)).toBe(true);
+
+        const carapace: Asher = {
+          ...warder,
+          id: 20203,
+          kind: 'slag-carapace',
+          name: '熔渣重壳',
+          hp: 165,
+          maxHp: 165,
+          shield: 120,
+          maxShield: 155,
+          bulwarkAura: undefined,
+        };
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, carapace, 270, 110, 1, 'elite');
+        const carapaceFill = s.worldGfx.rects.find((rc) => rc.color === 0x38bdf8 && rc.h === 4);
+        expect(carapaceFill).toBeDefined();
+        expect(carapaceFill!.y).toBeCloseTo(110 + 20 + 8, 3);
+        expect(s.worldGfx.rects.some((rc) => rc.color === 0x5ea3cc && rc.h === 6)).toBe(true);
+        expect(s.worldGfx.rects.some((rc) => rc.color === 0x0c1f2e && rc.h === 4)).toBe(true);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('20.3 [P2 Cat 2] swarm_lod #7 slag-aegis & #8 scorch-hexer render distinct dark dorsal spines (0x111722 / 0x160d0b) and flash-modulated accents & eyes (WCAG >= 3.0:1, strictly monotonic 0%/25%/50%/100%, zero strokePath, highway-clipped)', () => {
+      const AEGIS_HULL_HEX = 0x262c36;
+      const HEXER_HULL_HEX = 0x291714;
+      const ROAD_LINE_HEX = 0x333845;
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+
+        const flashSweep = [
+          [false, 0],
+          [true, 0.25],
+          [true, 0.5],
+          [true, 1.0],
+        ] as const;
+
+        // Sub-test A: #7 slag-aegis swarm_lod
+        const aegis: Asher = {
+          id: 20301,
+          kind: 'slag-aegis',
+          name: '炉盾前卫',
+          archetype: 'armored',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 33,
+          speed: 33,
+          radius: 20,
+          hp: 42,
+          maxHp: 42,
+          armor: 0,
+          shield: 155,
+          maxShield: 155,
+          hardness: 0.95,
+          contactDamage: 11,
+          reward: 28,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        };
+
+        const aegisAccentLumsHull: number[] = [];
+        const aegisAccentLumsAsphalt: number[] = [];
+        const aegisEyeLumsHull: number[] = [];
+        const aegisEyeLumsAsphalt: number[] = [];
+        const aegisSacSize = Math.max(3, aegis.radius * 0.34);
+        const aegisEyeSize = Math.max(2.2, aegis.radius * 0.24);
+
+        for (const [flashEnabled, flashIntensity] of flashSweep) {
+          s.accessibility = { ...s.accessibility, flashEnabled, flashIntensity };
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, aegis, 270, 360, 120, 'swarm_lod');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+
+          // Dark recessed dorsal spine 0x111722 (NOT low-contrast 0x334155!)
+          expect(s.worldGfx.rects.some((rc) => rc.color === 0x111722)).toBe(true);
+          expect(s.worldGfx.rects.some((rc) => rc.color === 0x334155)).toBe(false);
+
+          // Dorsal accent rect (modulated 0x5ea3cc -> 0x67e8f9, NOT static 0xd4a56a)
+          const accentRect = s.worldGfx.rects.find(
+            (rc) =>
+              Math.abs(rc.w - aegisSacSize) < 0.05 &&
+              Math.abs(rc.h - aegisSacSize) < 0.05 &&
+              rc.y < 360,
+          );
+          expect(accentRect).toBeDefined();
+          expect(accentRect!.color).not.toBe(0xd4a56a);
+          if (!flashEnabled) {
+            expect(accentRect!.color).toBe(0x5ea3cc);
+          } else if (flashIntensity === 1) {
+            expect(accentRect!.color).toBe(0x67e8f9);
+          }
+          expect(contrastRatioHex(accentRect!.color, accentRect!.alpha, AEGIS_HULL_HEX)).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatioHex(accentRect!.color, accentRect!.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatioHex(accentRect!.color, accentRect!.alpha, ROAD_LINE_HEX)).toBeGreaterThanOrEqual(3.0);
+          aegisAccentLumsHull.push(
+            hexRelLum(blendOverBg(accentRect!.color, accentRect!.alpha, AEGIS_HULL_HEX)),
+          );
+          aegisAccentLumsAsphalt.push(
+            hexRelLum(blendOverBg(accentRect!.color, accentRect!.alpha, ASPHALT_HEX)),
+          );
+
+          // Twin eyes (modulated 0xd99226 -> 0xfde68a, zero static Flash-OFF neon 0xfde68a!)
+          const eyeRects = s.worldGfx.rects.filter(
+            (rc) =>
+              Math.abs(rc.w - aegisEyeSize) < 0.05 &&
+              Math.abs(rc.h - aegisEyeSize) < 0.05 &&
+              rc.y > 360,
+          );
+          expect(eyeRects).toHaveLength(2);
+          if (!flashEnabled) {
+            expect(eyeRects.every((rc) => rc.color === 0xd99226)).toBe(true);
+            expect(eyeRects.some((rc) => rc.color === 0xfde68a)).toBe(false);
+          } else if (flashIntensity === 1) {
+            expect(eyeRects.every((rc) => rc.color === 0xfde68a)).toBe(true);
+          }
+          for (const er of eyeRects) {
+            expect(contrastRatioHex(er.color, er.alpha, AEGIS_HULL_HEX)).toBeGreaterThanOrEqual(5.0);
+            expect(contrastRatioHex(er.color, er.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(5.5);
+            expect(contrastRatioHex(er.color, er.alpha, ROAD_LINE_HEX)).toBeGreaterThanOrEqual(4.0);
+          }
+          aegisEyeLumsHull.push(
+            hexRelLum(blendOverBg(eyeRects[0]!.color, eyeRects[0]!.alpha, AEGIS_HULL_HEX)),
+          );
+          aegisEyeLumsAsphalt.push(
+            hexRelLum(blendOverBg(eyeRects[0]!.color, eyeRects[0]!.alpha, ASPHALT_HEX)),
+          );
+        }
+
+        for (const series of [
+          aegisAccentLumsHull,
+          aegisAccentLumsAsphalt,
+          aegisEyeLumsHull,
+          aegisEyeLumsAsphalt,
+        ]) {
+          for (let i = 1; i < series.length; i += 1) {
+            expect(series[i]!).toBeGreaterThan(series[i - 1]!);
+          }
+        }
+
+        // Sub-test B: #8 scorch-hexer swarm_lod
+        const hexer: Asher = {
+          id: 20302,
+          kind: 'scorch-hexer',
+          name: '炙喉热蚀',
+          archetype: 'spitter',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 43.5,
+          speed: 43.5,
+          radius: 14,
+          hp: 42,
+          maxHp: 42,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.18,
+          contactDamage: 3,
+          reward: 21,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          turretHeatOnHit: 9,
+          stopRange: 405,
+        };
+
+        const hexerAccentLumsHull: number[] = [];
+        const hexerAccentLumsAsphalt: number[] = [];
+        const hexerEyeLumsHull: number[] = [];
+        const hexerEyeLumsAsphalt: number[] = [];
+        const hexerSacSize = Math.max(3, hexer.radius * 0.34);
+        const hexerEyeSize = Math.max(2.2, hexer.radius * 0.24);
+
+        for (const [flashEnabled, flashIntensity] of flashSweep) {
+          s.accessibility = { ...s.accessibility, flashEnabled, flashIntensity };
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, hexer, 270, 360, 120, 'swarm_lod');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+
+          // Dark soot dorsal channel 0x160d0b (NOT low-contrast 0x3b231e!)
+          expect(s.worldGfx.rects.some((rc) => rc.color === 0x160d0b)).toBe(true);
+          expect(s.worldGfx.rects.some((rc) => rc.color === 0x3b231e)).toBe(false);
+
+          // Dorsal accent rect (modulated 0xd99226 -> 0xfb923c, NOT static neon 0xf97316!)
+          const accentRect = s.worldGfx.rects.find(
+            (rc) =>
+              Math.abs(rc.w - hexerSacSize) < 0.05 &&
+              Math.abs(rc.h - hexerSacSize) < 0.05 &&
+              rc.y < 360,
+          );
+          expect(accentRect).toBeDefined();
+          expect(accentRect!.color).not.toBe(0xf97316);
+          if (!flashEnabled) {
+            expect(accentRect!.color).toBe(0xd99226);
+          } else if (flashIntensity === 1) {
+            expect(accentRect!.color).toBe(0xfb923c);
+          }
+          expect(contrastRatioHex(accentRect!.color, accentRect!.alpha, HEXER_HULL_HEX)).toBeGreaterThanOrEqual(5.5);
+          expect(contrastRatioHex(accentRect!.color, accentRect!.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(5.0);
+          expect(contrastRatioHex(accentRect!.color, accentRect!.alpha, ROAD_LINE_HEX)).toBeGreaterThanOrEqual(4.0);
+          hexerAccentLumsHull.push(
+            hexRelLum(blendOverBg(accentRect!.color, accentRect!.alpha, HEXER_HULL_HEX)),
+          );
+          hexerAccentLumsAsphalt.push(
+            hexRelLum(blendOverBg(accentRect!.color, accentRect!.alpha, ASPHALT_HEX)),
+          );
+
+          // Twin eyes (modulated 0xd99226 -> 0xfb923c, zero static Flash-OFF neon 0xfb923c!)
+          const eyeRects = s.worldGfx.rects.filter(
+            (rc) =>
+              Math.abs(rc.w - hexerEyeSize) < 0.05 &&
+              Math.abs(rc.h - hexerEyeSize) < 0.05 &&
+              rc.y > 360,
+          );
+          expect(eyeRects).toHaveLength(2);
+          if (!flashEnabled) {
+            expect(eyeRects.every((rc) => rc.color === 0xd99226)).toBe(true);
+            expect(eyeRects.some((rc) => rc.color === 0xfb923c)).toBe(false);
+          } else if (flashIntensity === 1) {
+            expect(eyeRects.every((rc) => rc.color === 0xfb923c)).toBe(true);
+          }
+          for (const er of eyeRects) {
+            expect(contrastRatioHex(er.color, er.alpha, HEXER_HULL_HEX)).toBeGreaterThanOrEqual(6.0);
+            expect(contrastRatioHex(er.color, er.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(5.5);
+            expect(contrastRatioHex(er.color, er.alpha, ROAD_LINE_HEX)).toBeGreaterThanOrEqual(4.0);
+          }
+          hexerEyeLumsHull.push(
+            hexRelLum(blendOverBg(eyeRects[0]!.color, eyeRects[0]!.alpha, HEXER_HULL_HEX)),
+          );
+          hexerEyeLumsAsphalt.push(
+            hexRelLum(blendOverBg(eyeRects[0]!.color, eyeRects[0]!.alpha, ASPHALT_HEX)),
+          );
+        }
+
+        for (const series of [
+          hexerAccentLumsHull,
+          hexerAccentLumsAsphalt,
+          hexerEyeLumsHull,
+          hexerEyeLumsAsphalt,
+        ]) {
+          for (let i = 1; i < series.length; i += 1) {
+            expect(series[i]!).toBeGreaterThan(series[i - 1]!);
+          }
+        }
+
+        // Sub-test C: Highway clipping — all swarm_lod rects for #7 & #8 at road edges stay inside [50, 490] x [74, 820]
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+        for (const unit of [aegis, hexer] as const) {
+          for (const [edgeX, edgeY] of [
+            [ROAD_LEFT + 2, TOP_ENGAGE_Y + 2],
+            [ROAD_RIGHT - 2, TOP_ENGAGE_Y + 2],
+          ] as const) {
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, { ...unit, x: edgeX, y: edgeY }, edgeX, edgeY, 120, 'swarm_lod');
+            expect(s.worldGfx.strokePathCount).toBe(0);
+            for (const rc of s.worldGfx.rects) {
+              expect(rc.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              expect(rc.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(rc.y + rc.h).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
     });
   });
 });

@@ -10785,6 +10785,7 @@ export class AshtideScene extends Phaser.Scene {
           p.color === 0xa3e635;
         const isAmberWarmSpark = p.color === 0xffb347 || p.color === 0xf59e0b;
         const isCyanSpark = p.color === 0x7dd3fc || p.color === 0x5ea3cc;
+        const isHeatHexSpark = p.color === 0xd98632 || p.color === 0xfb923c;
         const sparkColor =
           !flashVisible && p.color === 0xa3e635
             ? 0x94a3b8
@@ -10792,9 +10793,9 @@ export class AshtideScene extends Phaser.Scene {
               ? 0x5ea3cc
               : flashVisible && isCyanSpark
                 ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
-                : !flashVisible && p.color === 0xfb923c
+                : !flashVisible && isHeatHexSpark
                   ? 0xd98632
-                  : flashVisible && p.color === 0xfb923c
+                  : flashVisible && isHeatHexSpark
                     ? lerpColor(0xd98632, 0xfb923c, flashIntensity)
                     : !flashVisible && p.color === 0xf87171
                       ? 0xf47070
@@ -10806,16 +10807,21 @@ export class AshtideScene extends Phaser.Scene {
                             ? 0xd99226
                             : p.color;
         // Ultra-white sparks stay <= 0.64 at 50% (R8-2) while strictly exceeding 0% lum across all 4 dark surfaces
-        // (#181c23..#333845) for all flashIntensity > 0; Flash-OFF floor 0.68 guarantees WCAG >= 3.10:1 over #25282f.
+        // (#181c23..#333845) for all flashIntensity > 0; heat-hex sparks use a 0.78 Flash-OFF floor for WCAG >= 3.09:1
+        // over #333845 road lines while other sparks keep the 0.68 floor (>= 3.10:1 over #25282f).
         const sparkAlpha = !flashVisible
-          ? p.alpha * 0.68
-          : isUltraWhiteSpark
-            ? p.alpha * (0.44 + 0.4 * flashIntensity)
-            : isBrightSpark
-              ? p.alpha * (0.54 + 0.42 * flashIntensity)
-              : isAmberWarmSpark
-                ? p.alpha * (0.64 + 0.36 * flashIntensity)
-                : p.alpha * (0.68 + 0.32 * flashIntensity);
+          ? isHeatHexSpark
+            ? p.alpha * 0.78
+            : p.alpha * 0.68
+          : isHeatHexSpark
+            ? p.alpha * (0.78 + 0.22 * flashIntensity)
+            : isUltraWhiteSpark
+              ? p.alpha * (0.44 + 0.4 * flashIntensity)
+              : isBrightSpark
+                ? p.alpha * (0.54 + 0.42 * flashIntensity)
+                : isAmberWarmSpark
+                  ? p.alpha * (0.64 + 0.36 * flashIntensity)
+                  : p.alpha * (0.68 + 0.32 * flashIntensity);
         fillThickLineFast(
           fx,
           p.x,
@@ -11797,9 +11803,18 @@ export class AshtideScene extends Phaser.Scene {
       lodFlags.isVolatile = asher.selfDestructOnAttack === true;
       const lodStyle = resolveSwarmLodStyle(asher.archetype, asher.kind, lodFlags);
       const isAshWarderLod = asher.kind === 'ash-warder';
+      const isSlagAegisLod = asher.kind === 'slag-aegis';
+      const isScorchHexerLod = asher.kind === 'scorch-hexer';
       const spineW = Math.max(3, r * 0.42);
       const spineH = Math.max(4, r * 0.68);
-      g.fillStyle(isAshWarderLod ? 0x121c26 : lodStyle.spineColor, 0.92);
+      const lodSpineColor = isAshWarderLod
+        ? 0x121c26
+        : isSlagAegisLod
+          ? 0x111722
+          : isScorchHexerLod
+            ? 0x160d0b
+            : lodStyle.spineColor;
+      g.fillStyle(lodSpineColor, 0.92);
       fillClippedRectFast(g, cx - spineW * 0.5, cy - r * 0.54, spineW, spineH, WORLD_HIGHWAY_CLIP_BOUNDS);
       if (
         lodStyle.isSpitter ||
@@ -11832,7 +11847,16 @@ export class AshtideScene extends Phaser.Scene {
           );
         } else {
           const sacSize = Math.max(3, r * 0.34);
-          g.fillStyle(lodStyle.accentColor, 0.95);
+          const lodAccentColor = isSlagAegisLod
+            ? asherFlashIntensity > 0
+              ? lerpColor(0x5ea3cc, 0x67e8f9, asherFlashIntensity)
+              : 0x5ea3cc
+            : isScorchHexerLod
+              ? asherFlashIntensity > 0
+                ? lerpColor(0xd99226, 0xfb923c, asherFlashIntensity)
+                : 0xd99226
+              : lodStyle.accentColor;
+          g.fillStyle(lodAccentColor, 0.95);
           fillClippedRectFast(g, cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
       }
@@ -11853,7 +11877,15 @@ export class AshtideScene extends Phaser.Scene {
         ? asherFlashIntensity > 0
           ? lerpColor(0x67ccc0, 0x5eead4, asherFlashIntensity)
           : 0x67ccc0
-        : lodStyle.eyeColor;
+        : isSlagAegisLod
+          ? asherFlashIntensity > 0
+            ? lerpColor(0xd99226, 0xfde68a, asherFlashIntensity)
+            : 0xd99226
+          : isScorchHexerLod
+            ? asherFlashIntensity > 0
+              ? lerpColor(0xd99226, 0xfb923c, asherFlashIntensity)
+              : 0xd99226
+            : lodStyle.eyeColor;
       g.fillStyle(lodEyeColor, 1);
       fillClippedRectFast(g, cx - lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       fillClippedRectFast(g, cx + lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
@@ -13670,7 +13702,7 @@ export class AshtideScene extends Phaser.Scene {
       asher.isBoss,
       hasShield,
       this.barLayoutScratch,
-      asher.kind === 'slag-aegis' && hasShield ? 13 : 8,
+      asher.kind === 'slag-aegis' && hasShield ? 13 : asher.kind === 'ash-warder' && hasShield ? 12 : 8,
     );
     if (!barLayout.visible) {
       return;
@@ -13736,18 +13768,20 @@ export class AshtideScene extends Phaser.Scene {
       g.lineStyle(1.5, 0x94a3b8, 0.85);
       g.strokeRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
     }
-    // Flush 4px bright cyan shield bar directly above HP bar (wider 1.22x proportion cue for glass-core heavy-shield enemies)
+    // Flush 4px bright cyan shield bar directly above HP bar (wider 1.22x proportion cue for glass-core heavy-shield enemies;
+    // #9 ash-warder uses its teal-emerald identity palette to distinguish snipeable Bulwark emitters from Boss/Aegis sky-cyan)
     if (hasShield && barLayout.shY !== null) {
       const shRatio = clamp(asher.shield / asher.maxShield, 0, 1);
       const shW = isGlassCoreHeavyShield ? Math.round(barW * 1.22) : barW;
       const shX = clamp(renderX - shW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - shW - 2);
       const shH = 4;
       const shY = barLayout.shY;
-      g.fillStyle(0x5ea3cc, 0.85);
+      const isAshWarderShieldBar = asher.kind === 'ash-warder';
+      g.fillStyle(isAshWarderShieldBar ? 0x38a89d : 0x5ea3cc, 0.85);
       g.fillRect(shX - 1.5, shY - 1, shW + 3, shH + 2);
-      g.fillStyle(0x0c1f2e, 1);
+      g.fillStyle(isAshWarderShieldBar ? 0x0c2422 : 0x0c1f2e, 1);
       g.fillRect(shX, shY, shW, shH);
-      g.fillStyle(0x38bdf8, 1);
+      g.fillStyle(isAshWarderShieldBar ? 0x2dd4bf : 0x38bdf8, 1);
       g.fillRect(shX, shY, shW * shRatio, shH);
     }
   }
