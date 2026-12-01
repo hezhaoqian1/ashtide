@@ -1800,9 +1800,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             let reheatTicks = 0;
             while (simHeat < HEAT_MAX - 1e-9 && reheatTicks < 60 * 60) {
               if (cdSec > 0) cdSec -= dt;
-              while (cdSec <= 1e-9 && simHeat < HEAT_MAX - 1e-9) {
+              let shotsInTick = 0;
+              while (cdSec <= 1e-9 && simHeat < HEAT_MAX - 1e-9 && shotsInTick < 8) {
                 simHeat += t3ShotHeat;
                 cdSec += t3ShotIntervalSec;
+                shotsInTick += 1;
               }
               if (simHeat < HEAT_MAX - 1e-9) {
                 simHeat = Math.max(0, simHeat - coolPerTick);
@@ -3511,6 +3513,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!validMaxVent) {
           errors.push(`${cardContext}[quench_discharge_cone]: maxVentHeat must be in (0, ${HEAT_MAX}]`);
         }
+        const validMinVent =
+          isFiniteNum(effect.minVentHeat) &&
+          effect.minVentHeat >= 0 &&
+          effect.minVentHeat <= (validMaxVent ? effect.maxVentHeat + 1e-9 : HEAT_MAX);
+        if (!validMinVent) {
+          errors.push(
+            `${cardContext}[quench_discharge_cone]: minVentHeat must be finite and in [0, ${validMaxVent ? effect.maxVentHeat : HEAT_MAX}]`,
+          );
+        }
         if (validCd && validMaxVent && effect.maxVentHeat / effect.cooldownSec > 10 + 1e-9) {
           errors.push(
             `${cardContext}[quench_discharge_cone]: maxVentHeat / cooldownSec (${(effect.maxVentHeat / effect.cooldownSec).toFixed(2)}/s) must be <= 10.0/s`,
@@ -3583,14 +3594,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           );
         }
         if (
-          validMinHeat &&
+          validMinVent &&
           validMaxVent &&
           isFiniteNum(effect.damagePerVentedHeat) &&
           effect.damagePerVentedHeat > 0 &&
-          effect.maxVentHeat <= effect.minHeatRatio * HEAT_MAX + 1e-9
+          effect.minVentHeat >= effect.maxVentHeat - 1e-9
         ) {
           warnings.push(
-            `${cardContext}[quench_discharge_cone]: maxVentHeat (${effect.maxVentHeat}) <= minHeatRatio*HEAT_MAX (${(effect.minHeatRatio * HEAT_MAX).toFixed(1)}) constant-folds vented damage`,
+            `${cardContext}[quench_discharge_cone]: minVentHeat (${effect.minVentHeat}) >= maxVentHeat (${effect.maxVentHeat}) constant-folds vented damage`,
           );
         }
         if (validCd && isFiniteNum(effect.slowDurationSec) && effect.slowDurationSec >= effect.cooldownSec - 1e-9) {
