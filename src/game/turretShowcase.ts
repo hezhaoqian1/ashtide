@@ -36,7 +36,10 @@ const LANE_TOP = SHOWCASE_LANE_RECT.y;
 const LANE_BOTTOM = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h;
 
 const POPUP_MIN_SEP_X = 26;
-const POPUP_MIN_SEP_Y = 16;
+// 21px vertical clearance strictly exceeds rendered 20x19px hit-number glyph bounds across full 520ms drift (R31).
+const POPUP_MIN_SEP_Y = 21;
+// 22px fallback grid step yields 13 rows x 16 cols = 208 cells (>> 11 * 4 = 44 max blocked cells).
+const POPUP_GRID_STEP_Y = 22;
 const POPUP_MIN_X = LANE_LEFT + 18;
 const POPUP_MAX_X = LANE_RIGHT - 18;
 // 28px top spawn margin > 12px ceiling + 14.56px max 520ms drift so popups never compress at the ceiling.
@@ -45,41 +48,46 @@ const POPUP_MAX_SPAWN_Y = LANE_BOTTOM - 28;
 // Flat (dx, dy) offset pairs for deterministic zero-GC hit popup de-overlap (X sign alternates per spawn).
 const POPUP_CANDIDATE_OFFSETS: readonly number[] = Object.freeze([
   0, 0,
-  0, -16,
+  0, -22,
   28, 0,
   -28, 0,
-  14, -16,
-  -14, -16,
-  0, -24,
-  14, -24,
-  -14, -24,
-  28, -16,
-  -28, -16,
-  0, -32,
-  14, -32,
-  -14, -32,
-  28, -32,
-  -28, -32,
+  14, -22,
+  -14, -22,
+  0, -33,
+  14, -33,
+  -14, -33,
+  28, -22,
+  -28, -22,
+  0, -44,
+  14, -44,
+  -14, -44,
+  28, -44,
+  -28, -44,
   42, 0,
   -42, 0,
-  42, -16,
-  -42, -16,
-  0, 16,
-  28, 16,
-  -28, 16,
+  42, -22,
+  -42, -22,
+  0, 22,
+  14, 22,
+  -14, 22,
+  28, 22,
+  -28, 22,
   56, 0,
   -56, 0,
-  56, -16,
-  -56, -16,
-  0, -48,
-  28, -48,
-  -28, -48,
-  56, -32,
-  -56, -32,
+  56, -22,
+  -56, -22,
+  0, -66,
+  28, -66,
+  -28, -66,
+  56, -44,
+  -56, -44,
+  0, 44,
+  28, 44,
+  -28, 44,
   84, 0,
   -84, 0,
-  84, -16,
-  -84, -16,
+  84, -22,
+  -84, -22,
 ]);
 
 const MAX_STEP_DT_MS = 50;
@@ -1820,7 +1828,7 @@ export class TurretShowcaseController {
     }
 
     if (!placed) {
-      outer: for (let gy = POPUP_MIN_SPAWN_Y; gy <= POPUP_MAX_SPAWN_Y; gy += POPUP_MIN_SEP_Y) {
+      outer: for (let gy = POPUP_MIN_SPAWN_Y; gy <= POPUP_MAX_SPAWN_Y; gy += POPUP_GRID_STEP_Y) {
         for (let gx = POPUP_MIN_X; gx <= POPUP_MAX_X; gx += POPUP_MIN_SEP_X) {
           if (!this.hasHitPopupOverlap(gx, gy, evictIdx)) {
             resolvedX = gx;

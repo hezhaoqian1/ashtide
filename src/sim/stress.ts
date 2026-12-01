@@ -416,6 +416,61 @@ export function replenishStressAshers(
       }
     }
 
+    if (bestClearance < 0.72) {
+      for (let c = 1; c <= 128; c += 1) {
+        const fracX = (((seedFracX + c * 0.7548776662466927 + i * 0.13) % 1) + 1) % 1;
+        const fracY = (((seedFracY + c * 0.5698402909980532 + i * 0.07) % 1) + 1) % 1;
+        const cx = minX + fracX * spanX;
+        const cy = spawnTopY + fracY * effectiveFieldSpanY;
+
+        let minRatio = Number.POSITIVE_INFINITY;
+        for (let j = 0; j < liveAshers.length; j += 1) {
+          const u = liveAshers[j]!;
+          if (u.hp <= 0) {
+            continue;
+          }
+          const sumR = spec.radius + u.radius;
+          if (sumR <= 0) {
+            continue;
+          }
+          const dx = cx - u.x;
+          const bossPad =
+            spec.isBoss && u.isBoss ? 1.8 : u.isBoss || spec.isBoss ? 1.55 : 1.1;
+          if (dx > sumR * bossPad || dx < -sumR * bossPad) {
+            continue;
+          }
+          const dy = cy - u.y;
+          if (dy > sumR * bossPad || dy < -sumR * bossPad) {
+            continue;
+          }
+          const rawRatio = Math.hypot(dx, dy) / sumR;
+          const ratio =
+            spec.isBoss && u.isBoss
+              ? rawRatio < 1.05
+                ? rawRatio - 2
+                : rawRatio * 0.45
+              : u.isBoss || spec.isBoss
+                ? rawRatio * 0.65
+                : rawRatio;
+          if (ratio < minRatio) {
+            minRatio = ratio;
+            if (minRatio <= bestClearance) {
+              break;
+            }
+          }
+        }
+
+        if (minRatio > bestClearance) {
+          bestClearance = minRatio;
+          bestX = cx;
+          bestY = cy;
+          if (bestClearance >= 0.85) {
+            break;
+          }
+        }
+      }
+    }
+
     const asher = spawnAsherFromSpec(state, spec, bestX, silentEvents, bestY);
     if (asher.isBoss) {
       asher.entranceComplete = true;
@@ -436,9 +491,9 @@ export function replenishStressAshers(
           let uBestX = u.x;
           let uBestY = u.y;
           let uBestClear = -1;
-          for (let c = 1; c <= 40; c += 1) {
-            const fx = (((u.x - uMinX) / uSpanX) + c * 0.61803398875 + j * 0.13) % 1;
-            const fy = (((u.y - spawnTopY) / fullFieldSpanY) + c * 0.38196601125 + j * 0.07) % 1;
+          for (let c = 1; c <= 128; c += 1) {
+            const fx = ((((u.x - uMinX) / uSpanX) + c * 0.7548776662466927 + j * 0.13) % 1 + 1) % 1;
+            const fy = ((((u.y - spawnTopY) / fullFieldSpanY) + c * 0.5698402909980532 + j * 0.07) % 1 + 1) % 1;
             const ucx = uMinX + fx * Math.max(0, roadSpanX - u.radius * 2);
             const ucy = spawnTopY + fy * fullFieldSpanY;
             let minEff = Number.POSITIVE_INFINITY;

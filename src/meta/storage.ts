@@ -1219,6 +1219,50 @@ export function inspectExternalMetaSave(
   return { status: 'corrupted' };
 }
 
+export interface CorruptedMetaSaveSalvageResult {
+  readonly data: MetaSaveData;
+  readonly sourceVersion: number;
+  readonly salvagedAnyField: boolean;
+}
+
+/**
+ * Pure read-only best-effort partial-field salvage from corrupted/tampered raw primary & backup JSON strings.
+ * Shared between boot `loadMetaSaveWithRaw()` and `MetaProgressionStore.recoverFromReadError()`.
+ */
+export function salvageCorruptedMetaSavePair(
+  rawPrimary: string | null,
+  rawBackup: string | null,
+): CorruptedMetaSaveSalvageResult {
+  const parsedPrimary = safeParseJson(rawPrimary);
+  const parsedBackup = safeParseJson(rawBackup);
+
+  if (parsedPrimary.ok && isPlainObject(parsedPrimary.value)) {
+    const candidate = inspectAndMigrateMetaSave(parsedPrimary.value);
+    if (candidate.salvagedAnyField) {
+      return {
+        data: candidate.data,
+        sourceVersion: candidate.sourceVersion,
+        salvagedAnyField: true,
+      };
+    }
+  }
+  if (parsedBackup.ok && isPlainObject(parsedBackup.value)) {
+    const backupCandidate = inspectAndMigrateMetaSave(parsedBackup.value);
+    if (backupCandidate.salvagedAnyField) {
+      return {
+        data: backupCandidate.data,
+        sourceVersion: backupCandidate.sourceVersion,
+        salvagedAnyField: true,
+      };
+    }
+  }
+  return {
+    data: createDefaultMetaSaveData(),
+    sourceVersion: 0,
+    salvagedAnyField: false,
+  };
+}
+
 export interface MetaSaveWithRawResult {
   readonly result: MetaSaveResult;
   readonly encoded: string;
@@ -1754,28 +1798,9 @@ export function loadMetaSaveWithRaw(
   }
 
   // 3. Both primary & backup corrupted/tampered -> best-effort partial field recovery
-  let repaired = createDefaultMetaSaveData();
-  let sourceVersion = 0;
-
-  if (parsedPrimary.ok && isPlainObject(parsedPrimary.value)) {
-    const candidate = inspectAndMigrateMetaSave(parsedPrimary.value);
-    if (candidate.salvagedAnyField) {
-      repaired = candidate.data;
-      sourceVersion = candidate.sourceVersion;
-    } else if (parsedBackup.ok && isPlainObject(parsedBackup.value)) {
-      const backupCandidate = inspectAndMigrateMetaSave(parsedBackup.value);
-      if (backupCandidate.salvagedAnyField) {
-        repaired = backupCandidate.data;
-        sourceVersion = backupCandidate.sourceVersion;
-      }
-    }
-  } else if (parsedBackup.ok && isPlainObject(parsedBackup.value)) {
-    const backupCandidate = inspectAndMigrateMetaSave(parsedBackup.value);
-    if (backupCandidate.salvagedAnyField) {
-      repaired = backupCandidate.data;
-      sourceVersion = backupCandidate.sourceVersion;
-    }
-  }
+  const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
+  const repaired = salvaged.data;
+  const sourceVersion = salvaged.sourceVersion;
 
   const {
     persistResult,

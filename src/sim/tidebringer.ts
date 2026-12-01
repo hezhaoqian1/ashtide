@@ -15,10 +15,12 @@ import {
   TOP_ENGAGE_Y,
 } from './constants.ts';
 import {
+  BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
   getTideHpScale,
   hasTidebringerRuleOverride,
   isBossEntering,
   makeSummonedAsherSpec,
+  resolveTidebringerPhaseInterruptThresholdRatio,
   sanitizeFinite,
   spawnAsherFromSpec,
   updateTideProgress,
@@ -549,13 +551,7 @@ export function transitionTidebringerPhase(
   asher.telegraphShieldDamageTaken = 0;
   asher.chargeInterruptStaggerTicks = 0;
   asher.chargeInterruptThresholdRatio =
-    nextPhase.chargeInterrupt !== undefined
-      ? clamp(
-          sanitizeFinite(nextPhase.chargeInterrupt.damageThresholdRatio, 0, 0, 0.35),
-          0,
-          0.35,
-        )
-      : 0;
+    resolveTidebringerPhaseInterruptThresholdRatio(nextPhase);
   asher.chargeInterruptPushbackPx =
     nextPhase.chargeInterrupt !== undefined
       ? Number(
@@ -799,6 +795,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     return false;
   }
 
+  const interruptedKind = asher.telegraphKind;
   asher.telegraphKind = null;
   asher.telegraphTicksLeft = 0;
   asher.telegraphTotalTicks = 0;
@@ -807,6 +804,26 @@ export function maybeTriggerTidebringerChargeInterrupt(
   asher.surgeTicksLeft = 0;
   asher.vx = 0;
   asher.vy = 0;
+
+  // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter)
+  let actualBackfireShieldDamage = 0;
+  if (
+    interruptedKind === 'ranged_barrage' &&
+    Number.isFinite(asher.shield) &&
+    asher.shield > 0 &&
+    Number.isFinite(asher.maxShield) &&
+    asher.maxShield > 0
+  ) {
+    const backfireShield = Math.round(
+      sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000) *
+        BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO,
+    );
+    if (backfireShield > 0) {
+      const shieldBeforeBackfire = asher.shield;
+      asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+      actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+    }
+  }
 
   if (phaseCi !== undefined) {
     asher.chargeInterruptStaggerTicks = Math.max(
@@ -846,6 +863,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     asher.kbResist = clamp(sanitizeFinite(phase.knockbackResist, 0, 0, 1), 0, 1);
   }
 
+  const roundedBackfireShield = Math.round(actualBackfireShieldDamage);
   events.push({
     type: 'boss_ability',
     tick: state.tick,
@@ -856,6 +874,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     x: asher.x,
     y: asher.y,
     value: Math.round(accumulatedDmg),
+    ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
   });
   return true;
 }

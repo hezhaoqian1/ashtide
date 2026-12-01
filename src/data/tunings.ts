@@ -14,12 +14,12 @@ const BARREL_RIFLING: FieldTuningDef = {
 const FEED_SERVO: FieldTuningDef = {
   id: 'tuning-feed-servo',
   name: '供弹伺服',
-  summary: '自动开火射速永久 +1.1% 且单发产热降低 0.5%（单局最多叠加 5 层），微调爆发与续航。',
+  summary: '自动开火射速永久 +1.3% 且单发产热降低 0.8%（单局最多叠加 5 层），强化爆发与红线续航。',
   maxStacks: 5,
   effect: {
     kind: 'fire_cadence',
-    fireRateBonusRatio: 0.011,
-    heatPerShotMultiplier: 0.995,
+    fireRateBonusRatio: 0.013,
+    heatPerShotMultiplier: 0.992,
   },
 };
 

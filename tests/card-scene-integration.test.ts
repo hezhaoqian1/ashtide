@@ -1141,7 +1141,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
               ax = best.x;
               ay = best.y;
             }
-            const fire = !sim.turret.overheated && sim.turret.heat < 85;
+            const heatCap = sim.expansionMods?.hasRedlineGovernor ? 78 : 85;
+            const fire = !sim.turret.overheated && sim.turret.heat < heatCap;
             stepSim(sim, { aimX: ax, aimY: ay, holdFire: fire, throttleTier: fire ? 2 : 0 });
           }
         }
