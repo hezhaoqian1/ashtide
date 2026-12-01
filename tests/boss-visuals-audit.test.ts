@@ -6621,4 +6621,166 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(sampleSurgeRect(true, 1), 'clears projected surge segment once telegraph ends').toBeUndefined();
     });
   });
+
+  describe('Commit #28 — Boss Phase-Change Tactical Counterplay Subtitle Banner', () => {
+    it('1. renders 2nd-line tactical counterplay & Law subtitle inside downward-expanded drawBannerPlate (+14px) while preserving canonical bannerLabel.text and Top HUD/Law clearance', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossPhaseSubLabel: AuditMockText;
+        showBanner: (message: string, durationMs: number, subtitle?: string) => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        getBannerCenterY: () => number;
+        getBannerPlateBottomY: () => number;
+        renderHud: () => void;
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      s.sim.phase = 'combat';
+
+      // Regular banner keeps single-line 34px plate and bossPhaseSubLabel hidden
+      const iron = makeIronspineAsher({ id: 2801, formIndex: 1, x: 270, y: 260 });
+      s.sim.tide = 5;
+      s.sim.ashers = [iron];
+      internals.showBanner('第 5 潮 来袭', 1400);
+      internals.renderHud();
+      expect(internals.bossPhaseSubLabel.visible, 'regular banner hides bossPhaseSubLabel').toBe(false);
+      const baseBottomY = internals.getBannerPlateBottomY();
+      expect(baseBottomY).toBe(internals.getBannerCenterY() + 17);
+
+      // Boss phase changes across all 4 Tidebringers display concise tactical cue / Law summary
+      const phaseCases = [
+        {
+          boss: makeIronspineAsher({ id: 2802, formIndex: 2, x: 270, y: 260 }),
+          tide: 5,
+          fromForm: 1 as const,
+          toForm: 2 as const,
+          phaseName: '裂脊召潮',
+          expectedTitle: '铁脊执潮者 · 形态二：裂脊召潮',
+          expectedSubContains: '热浪',
+          minPlateTopY: 112,
+        },
+        {
+          boss: makeVeilcasterAsher({ id: 2803, formIndex: 2, x: 270, y: 260 }),
+          tide: 10,
+          fromForm: 1 as const,
+          toForm: 2 as const,
+          phaseName: '交叉火力',
+          expectedTitle: '灰幕铸潮者 · 形态二：交叉火力',
+          expectedSubContains: '齐射',
+          minPlateTopY: 112,
+        },
+        {
+          boss: makeBreachfangAsher({ id: 2804, formIndex: 3, x: 270, y: 260 }),
+          tide: 15,
+          fromForm: 2 as const,
+          toForm: 3 as const,
+          phaseName: '终段碾壁',
+          expectedTitle: '蚀壁冲潮者 · 形态三：终段碾壁',
+          expectedSubContains: '冲锋',
+          minPlateTopY: 112,
+        },
+        {
+          boss: makeAshencrownAsher({ id: 2805, formIndex: 2, x: 270, y: 260 }),
+          tide: 20,
+          fromForm: 1 as const,
+          toForm: 2 as const,
+          phaseName: '二律·灰潮沸腾',
+          expectedTitle: '终烬执潮者 · 形态二：二律·灰潮沸腾',
+          expectedSubContains: '15%',
+          minPlateTopY: 133, // clears Live Law Badge (y=109..129)
+        },
+      ];
+
+      for (const pc of phaseCases) {
+        s.sim.tide = pc.tide;
+        s.sim.ashers = [pc.boss];
+        internals.updateVisualEffects(16, 16, 0);
+        s.consumeSimEvents([
+          {
+            type: 'boss_phase_change',
+            tick: 700,
+            targetId: pc.boss.id,
+            kind: pc.boss.kind,
+            name: pc.boss.name,
+            fromForm: pc.fromForm,
+            toForm: pc.toForm,
+            phaseName: pc.phaseName,
+          } as SimEvent,
+        ]);
+        s.hudGfx.clear();
+        internals.renderHud();
+        expect(s.hudGfx.strokePathCount, `${pc.phaseName} zero WebGL strokePath`).toBe(0);
+        expect(s.bannerLabel.text, `${pc.phaseName} preserves canonical bannerLabel.text`).toBe(pc.expectedTitle);
+        expect(internals.bossPhaseSubLabel.visible, `${pc.phaseName} shows bossPhaseSubLabel`).toBe(true);
+        expect(internals.bossPhaseSubLabel.text).toContain(pc.expectedSubContains);
+        expect(internals.getBannerPlateBottomY()).toBe(internals.getBannerCenterY() + 31);
+        const plateRect = s.hudGfx.ops.find(
+          (o) => o.op === 'rect' && o.color === 0x0c0e13 && (o.h ?? 0) === 48 && (o.w ?? 0) >= 240,
+        );
+        expect(plateRect, `${pc.phaseName} draws 48px expanded dark plate`).toBeDefined();
+        expect(plateRect!.y, `${pc.phaseName} plate top clears Boss HP bar / Law Badge`).toBeGreaterThanOrEqual(
+          pc.minPlateTopY,
+        );
+        expect(internals.bossPhaseSubLabel.y).toBeGreaterThan(s.bannerLabel.y + 14);
+      }
+    });
+
+    it('2. clears bossPhaseSubLabel with zero residue across regular banner overwrite, timer expiry, upgrade, warning takeover, and restart', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossPhaseSubLabel: AuditMockText;
+        showBanner: (message: string, durationMs: number, subtitle?: string) => void;
+        updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
+        renderHud: () => void;
+        enterUpgradePhase: () => void;
+        startNewRun: (seed?: number) => void;
+        getBannerCenterY: () => number;
+        getBannerPlateBottomY: () => number;
+      };
+      const iron = makeIronspineAsher({ id: 2810, formIndex: 2, x: 270, y: 260 });
+      s.sim.tide = 5;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [iron];
+
+      const firePhase = () => {
+        s.consumeSimEvents([
+          {
+            type: 'boss_phase_change',
+            tick: 750,
+            targetId: iron.id,
+            kind: iron.kind,
+            name: iron.name,
+            fromForm: 1,
+            toForm: 2,
+            phaseName: '裂脊召潮',
+          } as SimEvent,
+        ]);
+        internals.renderHud();
+        expect(internals.bossPhaseSubLabel.visible).toBe(true);
+      };
+
+      // A. Regular banner overwrite clears subtitle and restores +17 bottomY
+      firePhase();
+      internals.showBanner('已装配 · 熔芯泄爆 · 第 5 潮', 1500);
+      internals.renderHud();
+      expect(internals.bossPhaseSubLabel.visible, 'regular banner clears bossPhaseSubLabel').toBe(false);
+      expect(internals.getBannerPlateBottomY()).toBe(internals.getBannerCenterY() + 17);
+
+      // B. Timer expiry fades & hides bossPhaseSubLabel
+      firePhase();
+      internals.updateVisualEffects(2500, 2500, 0);
+      expect(internals.bossPhaseSubLabel.visible, 'timer expiry hides bossPhaseSubLabel').toBe(false);
+
+      // C. enterUpgradePhase & startNewRun clear bossPhaseSubLabel
+      firePhase();
+      internals.enterUpgradePhase();
+      expect(internals.bossPhaseSubLabel.visible, 'enterUpgradePhase hides bossPhaseSubLabel').toBe(false);
+
+      s.sim.phase = 'combat';
+      s.sim.ashers = [iron];
+      firePhase();
+      internals.startNewRun(20261206);
+      expect(internals.bossPhaseSubLabel.visible, 'startNewRun hides bossPhaseSubLabel').toBe(false);
+    });
+  });
 });
