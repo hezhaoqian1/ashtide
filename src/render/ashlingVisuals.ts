@@ -50,7 +50,7 @@ export const ASHLING_VISUALS_ASPHALT_HEX = 0x25282f;
 export const SLAG_AEGIS_CORE_PULSE_HZ = 1.5;
 export const SCORCH_HEXER_IDLE_PULSE_HZ = 1.4;
 export const SCORCH_HEXER_STEADY_HEX = 0xd99226;
-export const SCORCH_HEXER_FLASH_OUTER_HEX = 0xfb923c;
+export const SCORCH_HEXER_FLASH_OUTER_HEX = 0xfba83c;
 export const SCORCH_HEXER_FLASH_CORE_HEX = 0xfef08a;
 
 export const ASH_WARDER_AURA_PULSE_HZ = 1.35;
@@ -2093,10 +2093,22 @@ export function drawSlagAegisDetailOverlay(
   if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
-  }
   const safeStride = Number.isFinite(stride) ? stride : 0;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const reachX = r * 1.5 + 10;
+    const reachY = r * 1.3 + Math.abs(safeStride) * 0.2 + 10;
+    if (
+      cx + reachX <= clipBounds.minX ||
+      cx - reachX >= clipBounds.maxX ||
+      cy + reachY <= clipBounds.minY ||
+      cy - reachY >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
 
   if (asher.shield > 0) {
     const shieldFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
@@ -2132,8 +2144,8 @@ export function drawSlagAegisDetailOverlay(
     fillClippedRectFast(g, cx - r * 0.56, cy - r * 0.66, stripeW, stripeH, clipBounds);
     fillClippedRectFast(g, cx + r * 0.56 - stripeW, cy - r * 0.66, stripeW, stripeH, clipBounds);
 
-    // 3. Bold twin warm-gold ocular visors (WCAG > 11:1 vs #262c36 obsidian-iron hull)
-    g.fillStyle(0xfde68a, 1);
+    // 3. Bold twin Flash-modulated warm-gold ocular visors (0xd99226 -> 0xfde68a, matching swarm_lod)
+    g.fillStyle(shieldStudColor, 1);
     fillClippedRectFast(g, cx - r * 0.48, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2), clipBounds);
     fillClippedRectFast(g, cx + r * 0.12, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2), clipBounds);
 
@@ -2258,11 +2270,11 @@ export function drawSlagAegisDetailOverlay(
   fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds);
   fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds);
 
-  // Slender exposed warm-gold twin ocular slits
-  g.fillStyle(0xfde68a, 1);
+  // Slender exposed Flash-modulated warm-gold twin ocular slits (matching swarm_lod 0xd99226 -> 0xfde68a)
+  g.fillStyle(crackColor, 1);
   fillClippedRectFast(g, cx - r * 0.34, cy + r * 0.36, r * 0.24, Math.max(3.0, r * 0.15), clipBounds);
   fillClippedRectFast(g, cx + r * 0.1, cy + r * 0.36, r * 0.24, Math.max(3.0, r * 0.15), clipBounds);
-  g.fillStyle(0xfffbeb, 0.95);
+  g.fillStyle(coreInnerColor, 0.95);
   fillClippedRectFast(g, cx - r * 0.26, cy + r * 0.4, r * 0.1, Math.max(1.6, r * 0.07), clipBounds);
   fillClippedRectFast(g, cx + r * 0.16, cy + r * 0.4, r * 0.1, Math.max(1.6, r * 0.07), clipBounds);
 }
@@ -2388,11 +2400,22 @@ export function drawScorchHexerDetailOverlay(
   if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
-  }
-
   const safeStride = Number.isFinite(stride) ? stride : 0;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const reachX = r * 1.1 + 8;
+    const reachY = r * 1.5 + Math.abs(safeStride) * 0.15 + 8;
+    if (
+      cx + reachX <= clipBounds.minX ||
+      cx - reachX >= clipBounds.maxX ||
+      cy + reachY <= clipBounds.minY ||
+      cy - reachY >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
   const charge = clamp01(Number.isFinite(chargeRatio) ? chargeRatio : 0);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const outerColor =
@@ -2433,7 +2456,7 @@ export function drawScorchHexerDetailOverlay(
   fillClippedRectFast(g, rightStackX, rightStackY, stackW, stackH, clipBounds);
   const ventLift = 2.0 * charge;
   const ventLipH = 2.4 + ventLift;
-  g.fillStyle(outerColor, 0.86 + 0.12 * effFlash);
+  g.fillStyle(outerColor, 0.88 + 0.1 * effFlash);
   fillClippedRectFast(g, leftStackX, leftStackY - ventLift, stackW, ventLipH, clipBounds);
   fillClippedRectFast(g, rightStackX, rightStackY - ventLift, stackW, ventLipH, clipBounds);
 
@@ -2506,13 +2529,19 @@ export function drawScorchHexerDetailOverlay(
     );
   }
 
-  // 6. Forward glowing twin eyes (pure clipped rects, 0 tris)
+  // 6. Forward Flash-modulated twin eyes (0xd99226 -> 0xfb923c matching swarm_lod; 0xeab34c -> 0xffedd5 highlight; pure clipped rects, 0 tris)
+  const eyeColor =
+    effFlash > 0 ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, 0xfb923c, effFlash) : SCORCH_HEXER_STEADY_HEX;
+  const eyeHighlightColor =
+    effFlash > 0
+      ? lerpColorHex(SLAG_AEGIS_CORE_STEADY_INNER, 0xffedd5, effFlash)
+      : SLAG_AEGIS_CORE_STEADY_INNER;
   const eyeR = Math.max(2.2, r * 0.15);
   const eyeD = eyeR * 2;
-  g.fillStyle(0xfb923c, 1);
+  g.fillStyle(eyeColor, 1);
   fillClippedRectFast(g, cx - r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, clipBounds);
   fillClippedRectFast(g, cx + r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, clipBounds);
-  g.fillStyle(0xffedd5, 1);
+  g.fillStyle(eyeHighlightColor, 1);
   fillClippedRectFast(g, cx - r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
   fillClippedRectFast(g, cx + r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
 }
@@ -2947,8 +2976,20 @@ export function drawAshWarderDetailOverlay(
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
     return;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const reachX = r * 1.55 + 6;
+    const reachY = r * 1.1 + 6;
+    if (
+      cx + reachX <= clipBounds.minX ||
+      cx - reachX >= clipBounds.maxX ||
+      cy + reachY <= clipBounds.minY ||
+      cy - reachY >= clipBounds.maxY
+    ) {
+      return;
+    }
   }
 
   const safeStride = Number.isFinite(stride) ? stride : 0;
