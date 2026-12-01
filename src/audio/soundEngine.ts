@@ -58,6 +58,15 @@ const WEAPON_THROTTLE_MS: Readonly<Record<AudioWeaponKind, number>> = {
   incendiary_mortar: 80,
 };
 
+const WEAPON_THROTTLE_KEYS: Readonly<Record<AudioWeaponKind, string>> = {
+  heavy_cannon: 'fire:heavy_cannon',
+  autocannon: 'fire:autocannon',
+  scattergun: 'fire:scattergun',
+  pierce_lance: 'fire:pierce_lance',
+  boomerang_blade: 'fire:boomerang_blade',
+  incendiary_mortar: 'fire:incendiary_mortar',
+};
+
 const DELIVERY_THROTTLE_MS: Readonly<Record<TurretDelivery, number>> = {
   rapid_stream: 38,
   pierce_slug: 80,
@@ -65,6 +74,15 @@ const DELIVERY_THROTTLE_MS: Readonly<Record<TurretDelivery, number>> = {
   escalating_lance: 60,
   delayed_mortar: 80,
   returning_blade: 70,
+};
+
+const DELIVERY_THROTTLE_KEYS: Readonly<Record<TurretDelivery, string>> = {
+  rapid_stream: 'turret_fire:rapid_stream',
+  pierce_slug: 'turret_fire:pierce_slug',
+  breach_scatter: 'turret_fire:breach_scatter',
+  escalating_lance: 'turret_fire:escalating_lance',
+  delayed_mortar: 'turret_fire:delayed_mortar',
+  returning_blade: 'turret_fire:returning_blade',
 };
 
 export const MORTAR_DETONATE_COOLDOWN_MS = 90;
@@ -129,28 +147,39 @@ type ScheduledSourceEntry =
       readonly bufferOffset: number;
     };
 
+type VoicePriority = 1 | 2 | 3 | 4;
+
 interface ActiveVoiceHandle {
   readonly tag: string;
-  readonly priority: number;
+  readonly priority: VoicePriority;
   readonly startedAtSec: number;
   readonly expiresAtSec: number;
   release(stopSources?: boolean): void;
 }
 
-interface VoiceSlotSpec {
-  readonly throttleKey: string;
-  readonly throttleMs: number;
-  readonly priority: number;
-  readonly singleVoice?: boolean;
+interface MutablePreparedVoiceSlot {
+  throttleKey: string;
+  throttleMs: number;
+  priority: VoicePriority;
+  nowSec: number;
+  nowMs: number;
+  preemptCandidate: ActiveVoiceHandle | null;
 }
 
 interface PreparedVoiceSlot {
   readonly throttleKey: string;
   readonly throttleMs: number;
-  readonly priority: number;
+  readonly priority: VoicePriority;
   readonly nowSec: number;
   readonly nowMs: number;
   readonly preemptCandidate: ActiveVoiceHandle | null;
+}
+
+interface MutablePlayHitSoundOptions {
+  isCrit: boolean;
+  armorMitigated: boolean;
+  hardness: number | undefined;
+  piercedCount: number | undefined;
 }
 
 interface ToneLayerSpec {
@@ -328,8 +357,22 @@ export class ProceduralSoundEngine {
   private playedCount = 0;
   private throttledCount = 0;
 
-  private readonly activeVoiceHandles = new Set<ActiveVoiceHandle>();
+  private readonly activeVoiceHandles: ActiveVoiceHandle[] = [];
   private readonly lastPlayedMs = new Map<string, number>();
+  private readonly preparedSlotScratch: MutablePreparedVoiceSlot = {
+    throttleKey: '',
+    throttleMs: 0,
+    priority: 1,
+    nowSec: 0,
+    nowMs: 0,
+    preemptCandidate: null,
+  };
+  private readonly hitOptsScratch: MutablePlayHitSoundOptions = {
+    isCrit: false,
+    armorMitigated: false,
+    hardness: undefined,
+    piercedCount: undefined,
+  };
 
   constructor(options: ProceduralSoundEngineOptions = {}) {
     this.contextFactory = options.contextFactory ?? defaultContextFactory;
@@ -463,7 +506,7 @@ export class ProceduralSoundEngine {
     const unlocked = this.isUnlocked && !this.disposed && this.ctx !== null && this.ctx.state === 'running';
     return {
       unlocked,
-      activeVoices: this.activeVoiceHandles.size,
+      activeVoices: this.activeVoiceHandles.length,
       maxVoices: this.maxVoices,
       playedCount: this.playedCount,
       throttledCount: this.throttledCount,
@@ -477,7 +520,11 @@ export class ProceduralSoundEngine {
     }
 
     let tideChimedInBatch = false;
-    for (const event of events) {
+    for (let i = 0; i < events.length; i += 1) {
+      const event = events[i];
+      if (event === undefined) {
+        continue;
+      }
       switch (event.type) {
         case 'fire': {
           const eventDelivery =
@@ -501,14 +548,15 @@ export class ProceduralSoundEngine {
         case 'blade_return':
           this.playBladeHoverOrReturn('return');
           break;
-        case 'hit':
-          this.playHit({
-            isCrit: event.isCrit,
-            armorMitigated: event.armorMitigated > 0,
-            hardness: event.hardness,
-            piercedCount: event.piercedCount,
-          });
+        case 'hit': {
+          const hitOpts = this.hitOptsScratch;
+          hitOpts.isCrit = event.isCrit;
+          hitOpts.armorMitigated = event.armorMitigated > 0;
+          hitOpts.hardness = event.hardness;
+          hitOpts.piercedCount = event.piercedCount;
+          this.playHit(hitOpts);
           break;
+        }
         case 'kill':
           this.playKill(event.isBoss, event.kind);
           break;
@@ -579,11 +627,11 @@ export class ProceduralSoundEngine {
     }
 
     const kind = resolveAudioWeaponKind(weaponId);
-    const slot = this.prepareVoiceSlot({
-      throttleKey: `fire:${kind}`,
-      throttleMs: WEAPON_THROTTLE_MS[kind],
-      priority: 1,
-    });
+    const slot = this.prepareVoiceSlot(
+      WEAPON_THROTTLE_KEYS[kind],
+      WEAPON_THROTTLE_MS[kind],
+      1,
+    );
     if (!slot) {
       return false;
     }
@@ -809,11 +857,11 @@ export class ProceduralSoundEngine {
     const resolvedDelivery: TurretDelivery = isTurretDelivery(delivery)
       ? delivery
       : 'rapid_stream';
-    const slot = this.prepareVoiceSlot({
-      throttleKey: `turret_fire:${resolvedDelivery}`,
-      throttleMs: DELIVERY_THROTTLE_MS[resolvedDelivery],
-      priority: 1,
-    });
+    const slot = this.prepareVoiceSlot(
+      DELIVERY_THROTTLE_KEYS[resolvedDelivery],
+      DELIVERY_THROTTLE_MS[resolvedDelivery],
+      1,
+    );
     if (!slot) {
       return false;
     }
@@ -1106,11 +1154,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'mortar_detonate',
-      throttleMs: MORTAR_DETONATE_COOLDOWN_MS,
-      priority: 2,
-    });
+    const slot = this.prepareVoiceSlot('mortar_detonate', MORTAR_DETONATE_COOLDOWN_MS, 2);
     if (!slot) {
       return false;
     }
@@ -1209,12 +1253,12 @@ export class ProceduralSoundEngine {
     }
 
     const resolvedPhase: BladeAudioPhase = phase === 'hover' ? 'hover' : 'return';
-    const slot = this.prepareVoiceSlot({
-      throttleKey: `blade:${resolvedPhase}`,
-      throttleMs: BLADE_PHASE_COOLDOWN_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot(
+      resolvedPhase === 'hover' ? 'blade:hover' : 'blade:return',
+      BLADE_PHASE_COOLDOWN_MS,
+      2,
+      true,
+    );
     if (!slot) {
       return false;
     }
@@ -1334,11 +1378,7 @@ export class ProceduralSoundEngine {
     }
 
     if (opts.isCrit) {
-      const slot = this.prepareVoiceSlot({
-        throttleKey: 'hit:crit',
-        throttleMs: HIT_CRIT_THROTTLE_MS,
-        priority: 2,
-      });
+      const slot = this.prepareVoiceSlot('hit:crit', HIT_CRIT_THROTTLE_MS, 2);
       if (!slot) {
         return false;
       }
@@ -1369,11 +1409,7 @@ export class ProceduralSoundEngine {
     }
 
     if (opts.armorMitigated) {
-      const slot = this.prepareVoiceSlot({
-        throttleKey: 'hit:armored',
-        throttleMs: HIT_ARMORED_THROTTLE_MS,
-        priority: 1,
-      });
+      const slot = this.prepareVoiceSlot('hit:armored', HIT_ARMORED_THROTTLE_MS, 1);
       if (!slot) {
         return false;
       }
@@ -1415,11 +1451,11 @@ export class ProceduralSoundEngine {
 
     const pierceCount = sanitizePiercedCount(opts.piercedCount);
     const isPiercedHit = pierceCount >= 1;
-    const slot = this.prepareVoiceSlot({
-      throttleKey: isPiercedHit ? 'hit:pierce' : 'hit:normal',
-      throttleMs: isPiercedHit ? HIT_PIERCE_THROTTLE_MS : HIT_NORMAL_THROTTLE_MS,
-      priority: 1,
-    });
+    const slot = this.prepareVoiceSlot(
+      isPiercedHit ? 'hit:pierce' : 'hit:normal',
+      isPiercedHit ? HIT_PIERCE_THROTTLE_MS : HIT_NORMAL_THROTTLE_MS,
+      1,
+    );
     if (!slot) {
       return false;
     }
@@ -1488,11 +1524,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'kill:normal',
-      throttleMs: KILL_THROTTLE_MS,
-      priority: 2,
-    });
+    const slot = this.prepareVoiceSlot('kill:normal', KILL_THROTTLE_MS, 2);
     if (!slot) {
       return false;
     }
@@ -1535,12 +1567,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'kill:boss',
-      throttleMs: BOSS_DEATH_THROTTLE_MS,
-      priority: 4,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('kill:boss', BOSS_DEATH_THROTTLE_MS, 4, true);
     if (!slot) {
       return false;
     }
@@ -1690,12 +1717,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'kill:boss',
-      throttleMs: BOSS_DEATH_THROTTLE_MS,
-      priority: 4,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('kill:boss', BOSS_DEATH_THROTTLE_MS, 4, true);
     if (!slot) {
       return false;
     }
@@ -1911,12 +1933,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'overheat',
-      throttleMs: 0,
-      priority: 3,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('overheat', 0, 3, true);
     if (!slot) {
       return false;
     }
@@ -1985,11 +2002,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'overheat_blast',
-      throttleMs: 0,
-      priority: 3,
-    });
+    const slot = this.prepareVoiceSlot('overheat_blast', 0, 3);
     if (!slot) {
       return false;
     }
@@ -2028,11 +2041,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'turret_hit',
-      throttleMs: TURRET_HIT_THROTTLE_MS,
-      priority: 3,
-    });
+    const slot = this.prepareVoiceSlot('turret_hit', TURRET_HIT_THROTTLE_MS, 3);
     if (!slot) {
       return false;
     }
@@ -2085,12 +2094,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'boss_warning',
-      throttleMs: BOSS_WARNING_THROTTLE_MS,
-      priority: 4,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('boss_warning', BOSS_WARNING_THROTTLE_MS, 4, true);
     if (!slot) {
       return false;
     }
@@ -2099,6 +2103,7 @@ export class ProceduralSoundEngine {
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
     if (!ctx || !voiceBus || !pinkBuffer) {
+      this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
@@ -2205,6 +2210,7 @@ export class ProceduralSoundEngine {
 
       return this.commitVoice(scheduledSources, nodes, slot);
     } catch {
+      this.preparedSlotScratch.preemptCandidate = null;
       for (const entry of scheduledSources) {
         safeDisconnect(entry.source);
       }
@@ -2220,12 +2226,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'boss_spawn',
-      throttleMs: 0,
-      priority: 4,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('boss_spawn', 0, 4, true);
     if (!slot) {
       return false;
     }
@@ -2234,6 +2235,7 @@ export class ProceduralSoundEngine {
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
     if (!ctx || !voiceBus || !pinkBuffer) {
+      this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
@@ -2323,6 +2325,7 @@ export class ProceduralSoundEngine {
 
       return this.commitVoice(scheduledSources, nodes, slot);
     } catch {
+      this.preparedSlotScratch.preemptCandidate = null;
       for (const entry of scheduledSources) {
         safeDisconnect(entry.source);
       }
@@ -2338,12 +2341,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'boss_phase_change',
-      throttleMs: BOSS_PHASE_CHANGE_THROTTLE_MS,
-      priority: 4,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('boss_phase_change', BOSS_PHASE_CHANGE_THROTTLE_MS, 4, true);
     if (!slot) {
       return false;
     }
@@ -2499,13 +2497,14 @@ export class ProceduralSoundEngine {
 
     const abilityCooldown = BOSS_ABILITY_COOLDOWN_MS[abilityKind];
     const throttleMs = abilityCooldown?.[phase] ?? 100;
-    const priority = phase === 'trigger' ? (abilityKind === 'rule_override' ? 4 : 3) : 2;
-    const slot = this.prepareVoiceSlot({
-      throttleKey: `boss_ability:${abilityKind}:${phase}`,
+    const priority: VoicePriority =
+      phase === 'trigger' ? (abilityKind === 'rule_override' ? 4 : 3) : 2;
+    const slot = this.prepareVoiceSlot(
+      `boss_ability:${abilityKind}:${phase}`,
       throttleMs,
       priority,
-      singleVoice: true,
-    });
+      true,
+    );
     if (!slot) {
       return false;
     }
@@ -3241,12 +3240,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'tide_chime',
-      throttleMs: 0,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('tide_chime', 0, 2, true);
     if (!slot) {
       return false;
     }
@@ -3279,12 +3273,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'upgrade_select',
-      throttleMs: 0,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('upgrade_select', 0, 2, true);
     if (!slot) {
       return false;
     }
@@ -3315,12 +3304,7 @@ export class ProceduralSoundEngine {
     const clampedPrevTier =
       prevTier !== undefined ? sanitizeThrottleTier(prevTier, clampedTier) : clampedTier;
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'throttle_change',
-      throttleMs: THROTTLE_CHANGE_THROTTLE_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('throttle_change', THROTTLE_CHANGE_THROTTLE_MS, 2, true);
     if (!slot) {
       return false;
     }
@@ -3368,12 +3352,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'redline_enter',
-      throttleMs: REDLINE_ENTER_THROTTLE_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('redline_enter', REDLINE_ENTER_THROTTLE_MS, 2, true);
     if (!slot) {
       return false;
     }
@@ -3423,12 +3402,7 @@ export class ProceduralSoundEngine {
     const pitchScale = hasHeatRatio ? 1 + urgency * 0.42 : 1;
     const secondTickOffsetSec = hasHeatRatio ? 0.058 - urgency * 0.018 : 0.058;
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'redline_warn_pulse',
-      throttleMs,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('redline_warn_pulse', throttleMs, 2, true);
     if (!slot) {
       return false;
     }
@@ -3476,12 +3450,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'heat_vent',
-      throttleMs: HEAT_VENT_COOLDOWN_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('heat_vent', HEAT_VENT_COOLDOWN_MS, 2, true);
     if (!slot) {
       return false;
     }
@@ -3554,12 +3523,12 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'overheat_locked_click',
-      throttleMs: OVERHEAT_LOCKED_CLICK_COOLDOWN_MS,
-      priority: 1,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot(
+      'overheat_locked_click',
+      OVERHEAT_LOCKED_CLICK_COOLDOWN_MS,
+      1,
+      true,
+    );
     if (!slot) {
       return false;
     }
@@ -3604,12 +3573,12 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'overheat_misfire',
-      throttleMs: OVERHEAT_MISFIRE_COOLDOWN_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot(
+      'overheat_misfire',
+      OVERHEAT_MISFIRE_COOLDOWN_MS,
+      2,
+      true,
+    );
     if (!slot) {
       return false;
     }
@@ -3659,12 +3628,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'spitter_spit',
-      throttleMs: SPITTER_SPIT_THROTTLE_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('spitter_spit', SPITTER_SPIT_THROTTLE_MS, 2, true);
     if (!slot) {
       return false;
     }
@@ -3705,12 +3669,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'splitter_rupture',
-      throttleMs: SPLITTER_RUPTURE_THROTTLE_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('splitter_rupture', SPLITTER_RUPTURE_THROTTLE_MS, 2, true);
     if (!slot) {
       return false;
     }
@@ -3750,12 +3709,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'heat_hex_bolt',
-      throttleMs: HEAT_HEX_BOLT_THROTTLE_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('heat_hex_bolt', HEAT_HEX_BOLT_THROTTLE_MS, 2, true);
     if (!slot) {
       return false;
     }
@@ -3816,12 +3770,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'volatile_detonate',
-      throttleMs: VOLATILE_DETONATE_THROTTLE_MS,
-      priority: 3,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('volatile_detonate', VOLATILE_DETONATE_THROTTLE_MS, 3, true);
     if (!slot) {
       return false;
     }
@@ -3872,12 +3821,7 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    const slot = this.prepareVoiceSlot({
-      throttleKey: 'asher_enrage',
-      throttleMs: ASHER_ENRAGE_THROTTLE_MS,
-      priority: 2,
-      singleVoice: true,
-    });
+    const slot = this.prepareVoiceSlot('asher_enrage', ASHER_ENRAGE_THROTTLE_MS, 2, true);
     if (!slot) {
       return false;
     }
@@ -3937,10 +3881,14 @@ export class ProceduralSoundEngine {
     this.isUnlocked = false;
     this.unlockAttemptToken += 1;
 
-    for (const handle of Array.from(this.activeVoiceHandles)) {
-      handle.release(true);
+    for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
+      const handle = this.activeVoiceHandles[i];
+      if (handle !== undefined) {
+        handle.release(true);
+      }
     }
-    this.activeVoiceHandles.clear();
+    this.activeVoiceHandles.length = 0;
+    this.preparedSlotScratch.preemptCandidate = null;
     this.lastPlayedMs.clear();
 
     const ctxToClose = this.ctx;
@@ -4155,19 +4103,46 @@ export class ProceduralSoundEngine {
     return this.nextRandom() * durationSec * 0.75;
   }
 
+  private hasActiveVoiceHandle(handle: ActiveVoiceHandle): boolean {
+    const handles = this.activeVoiceHandles;
+    for (let i = 0; i < handles.length; i += 1) {
+      if (handles[i] === handle) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private removeActiveVoiceHandle(handle: ActiveVoiceHandle): boolean {
+    const handles = this.activeVoiceHandles;
+    for (let i = 0; i < handles.length; i += 1) {
+      if (handles[i] === handle) {
+        const lastHandle = handles.pop();
+        if (lastHandle !== undefined && i < handles.length) {
+          handles[i] = lastHandle;
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
   private pruneExpiredVoices(nowSec: number): void {
-    // ES6 Set iteration safely tolerates deleting the current entry without allocating Array.from
-    for (const handle of this.activeVoiceHandles) {
-      if (nowSec >= handle.expiresAtSec) {
+    const handles = this.activeVoiceHandles;
+    for (let i = handles.length - 1; i >= 0; i -= 1) {
+      const handle = handles[i];
+      if (handle !== undefined && nowSec >= handle.expiresAtSec) {
         handle.release(false);
       }
     }
   }
 
-  private findPreemptionCandidate(priority: number): ActiveVoiceHandle | null {
+  private findPreemptionCandidate(priority: VoicePriority): ActiveVoiceHandle | null {
     let candidate: ActiveVoiceHandle | null = null;
-    for (const handle of this.activeVoiceHandles) {
-      if (handle.priority >= priority) {
+    const handles = this.activeVoiceHandles;
+    for (let i = 0; i < handles.length; i += 1) {
+      const handle = handles[i];
+      if (handle === undefined || handle.priority >= priority) {
         continue;
       }
       if (
@@ -4185,45 +4160,52 @@ export class ProceduralSoundEngine {
     return candidate;
   }
 
-  private prepareVoiceSlot(spec: VoiceSlotSpec): PreparedVoiceSlot | null {
+  private prepareVoiceSlot(
+    throttleKey: string,
+    throttleMs: number,
+    priority: VoicePriority,
+    singleVoice = false,
+  ): PreparedVoiceSlot | null {
     const nowSec = this.getSafeCurrentTime();
-    this.pruneExpiredVoices(nowSec);
-
     const nowMs = nowSec * 1000;
-    if (spec.throttleMs > 0) {
-      const prevMs = this.lastPlayedMs.get(spec.throttleKey);
-      if (prevMs !== undefined && nowMs >= prevMs && nowMs - prevMs < spec.throttleMs) {
+    if (throttleMs > 0) {
+      const prevMs = this.lastPlayedMs.get(throttleKey);
+      if (prevMs !== undefined && nowMs >= prevMs && nowMs - prevMs < throttleMs) {
         this.throttledCount += 1;
         return null;
       }
     }
 
+    this.pruneExpiredVoices(nowSec);
+
     let preemptCandidate: ActiveVoiceHandle | null = null;
-    if (spec.singleVoice) {
-      for (const handle of this.activeVoiceHandles) {
-        if (handle.tag === spec.throttleKey) {
+    if (singleVoice) {
+      const handles = this.activeVoiceHandles;
+      for (let i = 0; i < handles.length; i += 1) {
+        const handle = handles[i];
+        if (handle !== undefined && handle.tag === throttleKey) {
           preemptCandidate = handle;
           break;
         }
       }
     }
 
-    if (preemptCandidate === null && this.activeVoiceHandles.size >= this.maxVoices) {
-      preemptCandidate = this.findPreemptionCandidate(spec.priority);
+    if (preemptCandidate === null && this.activeVoiceHandles.length >= this.maxVoices) {
+      preemptCandidate = this.findPreemptionCandidate(priority);
       if (preemptCandidate === null) {
         this.throttledCount += 1;
         return null;
       }
     }
 
-    return {
-      throttleKey: spec.throttleKey,
-      throttleMs: spec.throttleMs,
-      priority: spec.priority,
-      nowSec,
-      nowMs,
-      preemptCandidate,
-    };
+    const slot = this.preparedSlotScratch;
+    slot.throttleKey = throttleKey;
+    slot.throttleMs = throttleMs;
+    slot.priority = priority;
+    slot.nowSec = nowSec;
+    slot.nowMs = nowMs;
+    slot.preemptCandidate = preemptCandidate;
+    return slot;
   }
 
   private scheduleADREnvelope(
@@ -4330,6 +4312,7 @@ export class ProceduralSoundEngine {
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     if (!ctx || !voiceBus) {
+      this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
@@ -4422,6 +4405,7 @@ export class ProceduralSoundEngine {
 
       return this.commitVoice(scheduledSources, nodes, slot);
     } catch {
+      this.preparedSlotScratch.preemptCandidate = null;
       for (const entry of scheduledSources) {
         safeDisconnect(entry.source);
       }
@@ -4437,6 +4421,9 @@ export class ProceduralSoundEngine {
     nodes: readonly AudioNodeLike[],
     slot: PreparedVoiceSlot,
   ): boolean {
+    const preemptCandidate = slot.preemptCandidate;
+    this.preparedSlotScratch.preemptCandidate = null;
+
     if (scheduledSources.length === 0) {
       for (const node of nodes) {
         safeDisconnect(node);
@@ -4471,11 +4458,11 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    if (slot.preemptCandidate !== null && this.activeVoiceHandles.has(slot.preemptCandidate)) {
-      slot.preemptCandidate.release(true);
+    if (preemptCandidate !== null && this.hasActiveVoiceHandle(preemptCandidate)) {
+      preemptCandidate.release(true);
     }
 
-    if (this.activeVoiceHandles.size >= this.maxVoices) {
+    if (this.activeVoiceHandles.length >= this.maxVoices) {
       for (const entry of scheduledSources) {
         entry.source.onended = null;
         safeStop(entry.source);
@@ -4508,7 +4495,7 @@ export class ProceduralSoundEngine {
           return;
         }
         released = true;
-        this.activeVoiceHandles.delete(handle);
+        this.removeActiveVoiceHandle(handle);
         for (const entry of scheduledSources) {
           entry.source.onended = null;
           if (stopSources) {
@@ -4522,7 +4509,7 @@ export class ProceduralSoundEngine {
       },
     };
 
-    this.activeVoiceHandles.add(handle);
+    this.activeVoiceHandles.push(handle);
     this.playedCount += 1;
     if (slot.throttleMs > 0) {
       this.lastPlayedMs.set(slot.throttleKey, slot.nowMs);
