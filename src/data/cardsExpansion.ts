@@ -33,7 +33,7 @@ export function buildBaseCardOneLiner(card: UpgradeCardDef): string {
       return `每损10%耐久提速${formatOneLinerPct(eff.fireRatePer10PctMissing)}增热${formatOneLinerPct(eff.heatPerShotPer10PctMissing)}，潮间修${formatOneLinerPct(eff.tideRepairMultiplier)}`;
     case 'overheat_blast': {
       const heatAddPct = Math.max(0, (eff.heatPerShotMultiplier ?? 1) - 1);
-      return `过热释${formatOneLinerNumber(eff.radius)}距震爆，产热+${formatOneLinerPct(heatAddPct)}锁死+${formatOneLinerNumber(eff.extraLockSec)}秒`;
+      return `过热释强力震爆，产热+${formatOneLinerPct(heatAddPct)}锁死+${formatOneLinerNumber(eff.extraLockSec)}秒`;
     }
     case 'ricochet_on_hit':
       return `命中跳弹${formatOneLinerNumber(eff.bounces)}次打${formatOneLinerPct(eff.bouncedDamageMultiplier)}，但直伤降至${formatOneLinerPct(eff.directDamageMultiplier)}`;
@@ -50,7 +50,7 @@ export function buildBaseCardOneLiner(card: UpgradeCardDef): string {
     case 'impact_snare_anchor':
       return `命中挂${formatOneLinerNumber(eff.durationSec)}秒${formatOneLinerPct(eff.slowSpeedMultiplier)}速锚，击退归零直伤${formatOneLinerPct(eff.directDamageMultiplier)}`;
     case 'long_range_acceleration':
-      return `${formatOneLinerNumber(eff.farThreshold)}外伤${formatOneLinerPct(eff.farDamageMultiplier)}+${formatOneLinerPct(eff.farCritChanceBonus)}暴，${formatOneLinerNumber(eff.nearThreshold)}近降至${formatOneLinerPct(eff.nearDamageMultiplier)}`;
+      return `远距伤${formatOneLinerPct(eff.farDamageMultiplier)}+${formatOneLinerPct(eff.farCritChanceBonus)}暴，近身降至${formatOneLinerPct(eff.nearDamageMultiplier)}`;
     case 'regenerating_aegis_plate':
       return `每${formatOneLinerNumber(eff.rechargeSec)}秒再生护板挡单次攻击，最大耐久-${formatOneLinerPct(1 - eff.maxHpMultiplier)}`;
     case 'hold_fire_field_repair': {
@@ -83,6 +83,126 @@ export function buildBaseCardOneLiner(card: UpgradeCardDef): string {
 function getDynamicBaseOneLiner(cardId: string): string {
   const card = CARD_BY_ID[cardId];
   return card ? buildBaseCardOneLiner(card) : '';
+}
+
+/**
+ * Dynamically derives player-readable hover/long-press exact numeric detail
+ * for any of the 20 baseline cards from live `CARD_BY_ID` effect values.
+ * Strictly excludes coordinates, raw world distance units, and internal formulas.
+ */
+export function buildBaseCardDetailSummary(card: UpgradeCardDef): string {
+  const eff = card.ruleHook.effects[0];
+  if (eff === undefined) {
+    return card.ruleHook.ruleChangeSummary;
+  }
+  switch (eff.kind) {
+    case 'split_projectile': {
+      const pierceStr =
+        eff.pierceDelta >= 0
+          ? `+${formatOneLinerNumber(eff.pierceDelta)}`
+          : formatOneLinerNumber(eff.pierceDelta);
+      return `齐射 ${formatOneLinerNumber(eff.countMultiplier)} 束（${formatOneLinerNumber(eff.spreadAddDeg)}° 扇面）· 单束伤害与击退 ${formatOneLinerPct(eff.damageMultiplier)} · 贯穿 ${pierceStr}（最低 1）`;
+    }
+    case 'kill_heat_vent': {
+      const capStr =
+        typeof eff.maxHeatRefundPerSec === 'number' && Number.isFinite(eff.maxHeatRefundPerSec)
+          ? `（上限 ${formatOneLinerNumber(eff.maxHeatRefundPerSec)}/秒）`
+          : '';
+      return `击杀排热 ${formatOneLinerNumber(eff.heatRefund)}${capStr} · 过热击杀缩锁 ${formatOneLinerNumber(eff.overheatLockCutSec)} 秒 · 被动散热降至 ${formatOneLinerPct(eff.passiveCoolMultiplier)}`;
+    }
+    case 'missing_hp_overdrive':
+      return `每损 10% 耐久：射速 +${formatOneLinerPct(eff.fireRatePer10PctMissing)}、产热 +${formatOneLinerPct(eff.heatPerShotPer10PctMissing)} · 潮间自动修复降至 ${formatOneLinerPct(eff.tideRepairMultiplier)}`;
+    case 'overheat_blast': {
+      const heatAddPct = Math.max(0, (eff.heatPerShotMultiplier ?? 1) - 1);
+      return `过热热浪：${formatOneLinerNumber(eff.damage)} 伤、强力击退、${formatOneLinerPct(eff.armorShred)} 破甲 · 单发产热 +${formatOneLinerPct(heatAddPct)} · 过热锁死 +${formatOneLinerNumber(eff.extraLockSec)} 秒`;
+    }
+    case 'ricochet_on_hit':
+      return `命中向近邻弹跳 ${formatOneLinerNumber(eff.bounces)} 次 · 跳弹 ${formatOneLinerPct(eff.bouncedDamageMultiplier)} 伤害并继承特效 · 直击伤害降至 ${formatOneLinerPct(eff.directDamageMultiplier)}`;
+    case 'tide_rush_wager':
+      return `刷怪加速 ${formatOneLinerPct(eff.spawnRateMultiplier - 1)}、灰者移速 +${formatOneLinerPct(eff.enemySpeedMultiplier - 1)}、破防伤 ${formatOneLinerPct(eff.breachDamageTakenMultiplier)} · 掉血≤${formatOneLinerPct(eff.cleanClearMaxHullLossRatio ?? 0)}下潮 +${formatOneLinerPct(eff.cleanClearNextTideDamageBonus)} 伤、+${formatOneLinerPct(eff.cleanClearNextTideArmorShredBonus)} 破甲、选卡 +${formatOneLinerNumber(eff.cleanClearExtraDraftChoices)}`;
+    case 'cold_bore_burst':
+      return `热量<${formatOneLinerNumber(eff.coldThreshold)}%：伤 ${formatOneLinerPct(eff.coldDamageMultiplier)}、破甲 +${formatOneLinerPct(eff.coldArmorShredBonus)} · 热量>${formatOneLinerNumber(eff.hotThreshold)}%：伤降至 ${formatOneLinerPct(eff.hotDamageMultiplier)} · 被动散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)}`;
+    case 'charge_release_cadence':
+      return `射速 ${formatOneLinerPct(eff.fireRateMultiplier)} · 单发伤 ${formatOneLinerPct(eff.damageMultiplier)}、贯穿 +${formatOneLinerNumber(eff.pierceBonus)}、击退 ${formatOneLinerPct(eff.knockbackMultiplier)} · 单发产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)}`;
+    case 'alternating_salvo_polarity':
+      return `奇数发：${formatOneLinerPct(eff.oddDamageMultiplier)} 伤、+${formatOneLinerPct(eff.oddArmorShredBonus)} 破甲、无击退 · 偶数发：${formatOneLinerPct(eff.evenDamageMultiplier)} 伤、${formatOneLinerNumber(eff.evenKnockbackMultiplier)} 倍击退、无破甲`;
+    case 'corpse_shrapnel_burst':
+      return `击杀溅射目标 ${formatOneLinerPct(eff.maxHpDamageRatio)} 最大生命（${formatOneLinerPct(eff.armorShred)} 破甲，至多连爆 2 层）· 血量>${formatOneLinerPct(eff.healthyTargetThreshold)}直伤 ${formatOneLinerPct(eff.healthyTargetDamageMultiplier)}`;
+    case 'impact_snare_anchor':
+      return `命中减速至 ${formatOneLinerPct(eff.slowSpeedMultiplier)}（持续 ${formatOneLinerNumber(eff.durationSec)} 秒，重甲抗性减半抵消）· 全局击退归零 · 直伤 ${formatOneLinerPct(eff.directDamageMultiplier)}`;
+    case 'long_range_acceleration':
+      return `远距命中：伤 ${formatOneLinerPct(eff.farDamageMultiplier)}、暴击 +${formatOneLinerPct(eff.farCritChanceBonus)} · 近身命中：伤降至 ${formatOneLinerPct(eff.nearDamageMultiplier)}`;
+    case 'regenerating_aegis_plate':
+      return `完全抵消 1 次灰者攻击（不挡过热自灼）· ${formatOneLinerNumber(eff.rechargeSec)} 秒未受击再生 · 最大耐久降至 ${formatOneLinerPct(eff.maxHpMultiplier)}`;
+    case 'hold_fire_field_repair': {
+      const maxPerTide = (eff as { readonly maxRepairPerTide?: number }).maxRepairPerTide;
+      const capStr =
+        typeof maxPerTide === 'number' && Number.isFinite(maxPerTide) && maxPerTide > 0
+          ? `（单潮上限 ${formatOneLinerNumber(maxPerTide)}）`
+          : '';
+      return `交战停火 ${formatOneLinerNumber(eff.holdDelaySec)} 秒启动自修，每秒回 ${formatOneLinerNumber(eff.repairPerSec)} 耐久${capStr} · 潮间修复降至 ${formatOneLinerPct(eff.tideRepairMultiplier)}`;
+    }
+    case 'hit_triggered_counter_salvo':
+      return `受创零热反击 ${formatOneLinerNumber(eff.counterShots)} 发并排热 ${formatOneLinerNumber(eff.heatRefundOnHit)}（过热也可触发）· 常规开火僵直 +${formatOneLinerNumber(eff.fireStaggerSec)} 秒`;
+    case 'manual_vent_barrier':
+      return `热量≥${formatOneLinerNumber(eff.minPeakHeat)}%后停火冷至≤${formatOneLinerNumber(eff.coolTargetHeat)}%获 ${formatOneLinerNumber(eff.barrierGrant)} 护罩（上限 ${formatOneLinerNumber(eff.maxBarrier)}）· 过热清罩并自灼 ${formatOneLinerNumber(eff.overheatSelfDamage)} 伤`;
+    case 'armor_break_salvage_surge':
+      return `每潮增派 ${formatOneLinerNumber(eff.extraArmoredPerTide)} 名重甲 · 击碎护盾剥离周围 ${formatOneLinerPct(eff.nearbyShieldStripRatio)} 残盾并修补 ${formatOneLinerNumber(eff.hullHealOnBreak)} 耐久`;
+    case 'corridor_chokepoint_compression':
+      return `刷怪通道宽度缩至 ${formatOneLinerPct(eff.spawnWidthMultiplier)} · 全局灰者生命与护盾提至 ${formatOneLinerPct(eff.enemyHpMultiplier)}`;
+    case 'splitter_frenzy_harvest':
+      return `每潮增派 ${formatOneLinerNumber(eff.extraSplittersPerTide)} 只母体且多裂 ${formatOneLinerNumber(eff.extraOffspringPerSplit)} 只幼体 · 每杀 1 幼体暴击 +${formatOneLinerPct(eff.critChancePerOffspringKill)}、暴伤 +${formatOneLinerPct(eff.critMultPerOffspringKill)}（上限 ${formatOneLinerNumber(eff.maxStacksPerTide)} 层）`;
+    case 'mutual_fragility_pact':
+      return `灰者血盾降至 ${formatOneLinerPct(eff.enemyHpMultiplier)} · 灰者移速 ${formatOneLinerPct(eff.enemySpeedMultiplier)} · 炮体承伤放大至 ${formatOneLinerPct(eff.incomingDamageMultiplier)}`;
+    default: {
+      const _exhaustive: never = eff;
+      void _exhaustive;
+      return card.ruleHook.ruleChangeSummary;
+    }
+  }
+}
+
+function getDynamicBaseDetailSummary(cardId: string): string {
+  const card = CARD_BY_ID[cardId];
+  return card ? buildBaseCardDetailSummary(card) : '';
+}
+
+/**
+ * Dynamically derives player-readable hover/long-press exact numeric detail
+ * for any expansion card from its live effect parameters (zero coordinates or dev formulas).
+ */
+export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): string {
+  const eff = card.ruleHook.effects[0];
+  if (eff === undefined) {
+    return card.oneLiner;
+  }
+  switch (eff.kind) {
+    case 'throttle_gearshift_surge':
+      return `主动切档启 ${formatOneLinerNumber(eff.windowSec)} 秒脉涌（${formatOneLinerNumber(eff.minShots)}–${formatOneLinerNumber(eff.maxShots)} 发，冷却 ${formatOneLinerNumber(eff.triggerCooldownSec)} 秒）：产热 ${formatOneLinerPct(eff.surgeHeatMultiplier)}、伤 ${formatOneLinerPct(eff.surgeDamageMultiplier)}、暴击 +${formatOneLinerPct(eff.bonusCritChance)} · 未启新脉涌连射超 ${formatOneLinerNumber(eff.staleTierThresholdSec)} 秒产热 ${formatOneLinerPct(eff.staleTierHeatMultiplier)}`;
+    case 'redline_governor_valve':
+      return `红线内产热 ${formatOneLinerPct(eff.redlineHeatMultiplier)}、贯穿 +${formatOneLinerNumber(eff.redlinePierceBonus)}（迫炮爆径 ${formatOneLinerPct(eff.redlineMortarBlastMult)}）、+${formatOneLinerPct(eff.redlineArmorShredBonus)} 破甲 · 低于红线伤 ${formatOneLinerPct(eff.subRedlineDamageMultiplier)} · 触及 ${formatOneLinerPct(eff.forcedOverheatRatio)} 立即强锁`;
+    case 'skewer_rupture_ramp':
+      return `首击伤害 ${formatOneLinerPct(eff.firstHitDamageMultiplier)} · 后续每多穿 1 人 +${formatOneLinerPct(eff.perPierceDamageBonus)} 伤（上限 ${formatOneLinerNumber(eff.maxRampStacks)} 层）并挂 ${formatOneLinerNumber(eff.ruptureDurationSec)} 秒 +${formatOneLinerPct(eff.ruptureIncomingBonus)} 易伤`;
+    case 'guardrail_bankshot_ricochet':
+      return `护栏反弹最多 ${formatOneLinerNumber(eff.maxWallBounces)} 次：伤害 ${formatOneLinerPct(eff.bankedDamageMultiplier)}、贯穿 +${formatOneLinerNumber(eff.bankedPierceBonus)}、破甲 +${formatOneLinerPct(eff.bankedArmorShredBonus)}、射程 ${formatOneLinerPct(eff.bankedRangeMultiplier)} · 未反弹直射 ${formatOneLinerPct(eff.unbankedDamageMultiplier)}`;
+    case 'overkill_concussion_blast':
+      return `击杀溢出伤 ${formatOneLinerPct(eff.overkillTransferRatio)} 沿弹道轰出 ${formatOneLinerNumber(eff.coneHalfAngleDeg * 2)}° 冲击锥（${formatOneLinerPct(eff.armorShred)} 破甲、附带击退）· 常规直伤 ${formatOneLinerPct(eff.directDamageMultiplier)}`;
+    case 'ember_detonator_charges':
+      return `命中埋 ${formatOneLinerNumber(eff.chargeDurationSec)} 秒灰雷（单目标满 ${formatOneLinerNumber(eff.maxChargesPerTarget)} 枚 ${formatOneLinerPct(eff.autoOverloadDamageMultiplier)} 伤早爆）· 停火或过热 ${formatOneLinerNumber(eff.holdFireDetonateSec)} 秒全屏引爆并留 ${formatOneLinerNumber(eff.burnDurationSec)} 秒火区 · 直伤 ${formatOneLinerPct(eff.directDamageMultiplier)}`;
+    case 'arc_conductor_web':
+      return `命中挂 ${formatOneLinerNumber(eff.anchorDurationSec)} 秒磁锚（全屏上限 ${formatOneLinerNumber(eff.maxGlobalAnchors)} 个）· 再击带锚目标向最多 ${formatOneLinerNumber(eff.maxHops)} 个近邻拉出 ${formatOneLinerPct(eff.arcDamageRatio)} 伤高破甲电弧 · 直伤 ${formatOneLinerPct(eff.directDamageMultiplier)}`;
+    case 'aegis_shield_discharge':
+      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 护罩 · 0 档命中蓄盾 · 2/3 档耗 ${formatOneLinerNumber(eff.shieldCostPerTrigger)} 盾启 ${formatOneLinerNumber(eff.empoweredWindowSec)} 秒重轰（${formatOneLinerPct(eff.empoweredDamageMultiplier)} 伤、+${formatOneLinerPct(eff.empoweredArmorShredBonus)} 破甲、强击退）· 无盾受击 ${formatOneLinerPct(eff.unshieldedIncomingDamageMultiplier)}`;
+    case 'shoulder_autocannon_pair':
+      return `每产 ${formatOneLinerNumber(eff.heatPerCharge)} 热蓄 1 发（上限 ${formatOneLinerNumber(eff.maxAmmoCharges)} 发，开潮带 ${formatOneLinerNumber(eff.tideStartAmmoCharges)} 发）· 非过热停火/0 档双哨自动近防 · 主炮射速 ${formatOneLinerPct(eff.mainTurretFireRateMultiplier)}、产热 ${formatOneLinerPct(eff.mainTurretHeatMultiplier)}`;
+    case 'arc_pylon_beacon_deploy':
+      return `每累产 ${formatOneLinerNumber(eff.heatSpentThreshold)} 热立 1 座 ${formatOneLinerNumber(eff.pylonLifetimeSec)} 秒导电塔（最多 ${formatOneLinerNumber(eff.maxActivePylons)} 座）自动电击并折出 ${formatOneLinerNumber(eff.relayMaxTargets)} 道 ${formatOneLinerPct(eff.relayDamageRatio)} 伤电弧 · 主炮直伤 ${formatOneLinerPct(eff.mainTurretDirectDamageMultiplier)}`;
+    default: {
+      const _exhaustive: never = eff;
+      void _exhaustive;
+      return card.oneLiner;
+    }
+  }
 }
 
 export const CARD_ARCHETYPES = [
@@ -338,6 +458,10 @@ export interface CardVisualMeta {
   readonly archetype: CardArchetype;
   readonly rarity: CardRarity;
   readonly oneLiner: string;
+  /** <= 2-line player-facing plain summary shown on 3-choice card face (zero coordinates/internal params). */
+  readonly cardSummary: string;
+  /** Exact gameplay numeric breakdown shown ONLY on hover / long-press detail panel (zero coordinates/raw units). */
+  readonly detailSummary: string;
   readonly synergyPartnerIds: readonly string[];
 }
 
@@ -470,7 +594,7 @@ const GUARDRAIL_BANKSHOT: ExpansionUpgradeCardDef = {
     targetRule: 'projectile_trajectory',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '直线弹体触碰公路左右钢护栏（x = 50 或 x = 490）时不销毁，执行 1 次镜面反弹（每弹上限 1 次）：保留已命中名单（不二次命中同一目标）并重置贯穿递增计数、补充 +1 层贯穿、最大射程延长至基线 1.25x（不改变近距衰减基准曲线），折返段伤害跃升至 128%、破甲 +20%（跳弹不继承折返增伤与破甲）；但未经反弹的常规直射伤害永久降至 84%（不适用于燃雷迫炮、折潮投刃与骤雨机炮）。',
+      '直线弹体触碰公路左右钢护栏时不销毁，执行 1 次镜面反弹（每弹上限 1 次）：保留已命中名单（不二次命中同一目标）并重置贯穿递增计数、补充 +1 层贯穿、最大射程延长至基线 1.25x，折返段伤害跃升至 128%、破甲 +20%（跳弹不继承折返增伤与破甲）；但未经反弹的常规直射伤害永久降至 84%（不适用于燃雷迫炮、折潮投刃与骤雨机炮）。',
     playstyleShift:
       '开创「公路台球斜射流」——刻意朝左右护栏斜射弹幕，借 128% 破甲反弹线横切整排横列灰者，或绕过前排肉盾侧击后排远吐。',
     tradeoffSummary:
@@ -507,7 +631,7 @@ const OVERKILL_CONCUSSION: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '主炮非跳弹直击或回旋命中击杀灰者时，沿击杀弹体行进方向向死者身后展开半角 45°（总张角 90°）、射程 65 路距的定向溢伤冲击锥，传递税前溢出伤害（>= 1）的 65%（40% 破甲、击退 24 路距，单次封顶为主炮单发基伤 × 1.50，同帧最多触发 2 次且每名目标同帧至多受击 1 次、绝不递归）；但主炮直击与回旋伤害永久降至 88%（不适用于骤雨机炮与燃雷迫炮）。',
+      '主炮非跳弹直击或回旋命中击杀灰者时，沿击杀弹体行进方向向死者身后展开 90° 定向溢伤冲击锥，传递税前溢出伤害的 65%（40% 破甲并附带强力击退，单次封顶为主炮单发基伤 × 1.50，同帧最多触发 2 次且每名目标同帧至多受击 1 次、绝不递归）；但主炮直击与回旋伤害永久降至 88%（不适用于骤雨机炮与燃雷迫炮）。',
     playstyleShift:
       '把重轨炮、霰炮与长矛「打小怪浪费伤害」的弱点翻盘为纵深穿刺爆破——故意轰杀挡在重甲正前方的裂灰幼体或疾足，把溢出伤害顺着弹道直灌进身后重甲脸上。',
     tradeoffSummary:
@@ -546,7 +670,7 @@ const EMBER_DETONATOR: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮命中存活灰者埋入 1 枚 6.00 秒「延时灰雷」（间隔按 max(0.25, 0.9/射速) 秒缩放、单目标 4 枚、全屏 40 枚顶旧；秒杀 0 雷者甩附 1 枚至 80 距近邻）。停火或过热满 0.50 秒同步全屏引爆，每枚半径 66 距炸出 4 + 基伤×√弹片×0.22（35% 破甲，同帧叠加按 1/0.5/0.25/0 递减）并留 1.50 秒 12 DPS 焦区；叠满 4 枚则 50% 伤早爆且不留焦区；主炮直伤降至 80%。',
+      '主炮命中灰者埋下 6 秒「延时灰雷」（单目标最多 4 枚、全屏上限 40 枚；击杀无雷目标会将 1 枚甩附给身旁灰者）。停火或过热满 0.5 秒同步全屏引爆造成高破甲范围伤害并留下 1.5 秒焦土火区；单目标叠满 4 枚时半伤早爆且不留火区；主炮常规直伤降至 80%。',
     playstyleShift:
       '将按死扳机倾泻改写为极具仪式感的「全场扫射涂雷 → 松手停火半拍 → 全屏满额连环总起爆」节奏爆破流，高伤炮击杀残血小怪也能顺手将灰雷甩上身旁重甲。',
     tradeoffSummary:
@@ -589,7 +713,7 @@ const ARC_CONDUCTOR: ExpansionUpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '主炮非跳弹命中无锚灰者植入 4.50 秒「导弧锚」（全屏上限 8 枚顶旧；秒杀无锚者转锚至 120 距近邻）。命中已带锚目标且冷却（0.20 秒）就绪时，向 165 距内其余未电击带锚灰者或导电塔拉出高压弧链（最多 4 跳，经塔可额外折返 1 跳），每跳造成税前无直伤税基伤（封顶 2.0x 单发基伤）×0.40（45% 破甲、不递归）并耗参与锚（空跳不耗）；主炮直伤永久降至 84%（焦区不受影响）。',
+      '主炮非跳弹命中无锚灰者植入 4.50 秒「导弧锚」（全屏上限 8 枚顶旧；秒杀无锚者自动转锚给身旁近邻）。命中已带锚目标且冷却（0.20 秒）就绪时，向附近其余未电击带锚灰者或导电塔拉出高压弧链（最多 4 跳，经塔可额外折返 1 跳），每跳造成 40% 触发弹基伤（45% 破甲、不递归）并消耗参与锚（空跳不耗）；主炮直伤永久降至 84%（焦区不受影响）。',
     playstyleShift:
       '把传统单点射击变成「电路布线艺术」——先横扫给 3~5 只灰者挂上导弧节点（重炮秒杀小怪也会自动把锚甩给近邻），再一发高伤重炮击中核心节点拉亮横跨全屏的高压电弧网。',
     tradeoffSummary:
@@ -627,7 +751,7 @@ const AEGIS_DISCHARGE: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '选卡铸造 24 点临时护罩、每潮开局保底补足至 24 点（共享池，上限至少 48）。仅在 0 省热档开火每累计 2 次主炮命中补铸 4 点护罩（冷却 0.25 秒）；2/3 档开火、护罩 ≥ 6 且冷却（0.30 秒）就绪时，耗 6 盾开启 0.40 秒重轰窗（1–4 发）：窗内伤害提至 132%、破甲 +18% 并附总计 +15 距击退（多弹片均摊）。未强化直伤降至 98%（焦区不受影响），护罩归零时敌方伤害放大至 122%。',
+      '选卡铸造 24 点临时护罩、每潮开局保底补足至 24 点（共享池，上限至少 48）。仅在 0 省热档开火每累计 2 次主炮命中补铸 4 点护罩（冷却 0.25 秒）；2/3 档开火、护罩 ≥ 6 且冷却（0.30 秒）就绪时，耗 6 盾开启 0.40 秒重轰窗（1–4 发）：窗内伤害提至 132%、破甲 +18% 并附带强力额外击退（多弹片均摊）。未强化直伤降至 98%（焦区不受影响），护罩归零时敌方伤害放大至 122%。',
     playstyleShift:
       '把节流阀四档改造成「0 档蓄盾、1 档过渡、2/3 档烧盾」的攻防节奏——先在 0 省热档稳健命中铸盾扛线，遇重甲波峰或执潮者破防窗再推入 2/3 档连耗 4 轮 6 盾开启 0.40 秒 132% 破甲重轰窗（慢炮保底 1 发、骤雨最多 4 发）。',
     tradeoffSummary:
@@ -671,11 +795,11 @@ const SHOULDER_AUTOCANNON: ExpansionUpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '公路左右路肩常驻 2 座不可摧毁的蓄能哨炮（(34, 710) 与 (506, 710)，每潮初始 3 发充能，上限 12 发）。仅在 1/2/3 档开火时静默按等效产热蓄能（每 10 点等效热 +1 充能，单发保底按基础产热 85% 计入，满仓清零余热）；非过热且停火或切 0 档时双哨以每门 3.20 发/秒近防掩护（每发耗 1 充能、10 伤、30% 破甲、零暴零击退、射程 360 距；过热期间双哨同步停火）；但主炮射速降至 90% 且产热 +15%。',
+      '公路左右路肩常驻 2 座不可摧毁的蓄能哨炮（每潮初始 3 发充能，上限 12 发）。仅在 1/2/3 档开火时静默按等效产热蓄能（每 10 点等效热 +1 充能，单发保底按基础产热 85% 计入，满仓清零余热）；非过热且停火或切 0 档时双哨以每门 3.20 发/秒自动近防掩护（每发耗 1 充能、10 伤、30% 破甲、零暴零击退；过热期间双哨同步停火）；但主炮射速降至 90% 且产热 +15%。',
     playstyleShift:
-      '把单点炮台升格为「1–3 档压制按热蓄弹 → 主动停火散热或切 0 档由双翼近防哨炮无缝接管 360 距近线掩护」的控温轮射阵地，奖励有纪律的不炸膛节奏。',
+      '把单点炮台升格为「1–3 档压制按热蓄弹 → 主动停火散热或切 0 档由双翼近防哨炮无缝接管近线掩护」的控温轮射阵地，奖励有纪律的不炸膛节奏。',
     tradeoffSummary:
-      '主炮射速 -10%、产热 +15%，过热锁死期间双哨同步停火无法替你兜底，且哨炮射程仅 360 路距纯近防、0 档与停火绝不蓄能，无法挂机白嫖或压制后排远吐。',
+      '主炮射速 -10%、产热 +15%，过热锁死期间双哨同步停火无法替你兜底，且哨炮仅负责近线防守、0 档与停火绝不蓄能，无法挂机白嫖或压制后排远吐。',
     effects: [
       {
         kind: 'shoulder_autocannon_pair',
@@ -711,7 +835,7 @@ const ARC_PYLON_BEACON: ExpansionUpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '主炮每累产 125 点等效热（单发保底计 85% 基础产热），在瞄准点（钳制 x∈[78,462], y∈[180,740]）立 1 座 10.0 秒「导电塔」（上限 2 座）：每 1.50 秒向 115 距内 1 怪放电 14 伤（35% 破甲）；主炮弹体穿塔（不耗贯穿）或迫炮爆及塔身（全局 0.40 秒冷却，空塔不耗）向 160 距内至多 3 怪折出税前无直伤税基伤（封顶 2.0x）×0.50 强弧（45% 破甲，联动磁锚总弧 ≤5）；主炮直伤降至 92%。',
+      '主炮每累产 125 点热量即在瞄准处的公路上立起 1 座持续 10 秒的「导电塔」（全场上限 2 座），定期自动电击身旁灰者；主炮子弹穿过塔身（不耗贯穿）或迫炮波及塔身时，向周围至多 3 名灰者折射强力破甲电弧（50% 基伤、45% 破甲）；主炮直伤降至 92%。',
     playstyleShift:
       '亲手把高速公路改造成「可穿透高压靶场」——把导电塔精准插在重甲堆或执潮者脚下，让主炮火力顺路穿塔同时直击后方目标并折射三束强弧盈利。',
     tradeoffSummary:
@@ -790,6 +914,8 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     archetype: 'pierce',
     rarity: CARD_BY_ID['ballistics-trifurcate-prism']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('ballistics-trifurcate-prism'),
+    cardSummary: '开火分裂成三束扇面齐射覆盖更宽防线，但单束伤害与穿透力明显降低。',
+    detailSummary: getDynamicBaseDetailSummary('ballistics-trifurcate-prism'),
     synergyPartnerIds: [
       'ballistics-skewer-rupture',
       'ballistics-guardrail-bankshot',
@@ -800,78 +926,104 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     archetype: 'thermal',
     rarity: CARD_BY_ID['chassis-kill-vent']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('chassis-kill-vent'),
+    cardSummary: '击杀灰者立刻排热并在过热时缩减锁死时间，但平时自然散热明显变慢。',
+    detailSummary: getDynamicBaseDetailSummary('chassis-kill-vent'),
     synergyPartnerIds: ['chassis-overheat-blast', 'chassis-gearshift-surge'],
   },
   'survival-redline-adrenaline': {
     archetype: 'thermal',
     rarity: CARD_BY_ID['survival-redline-adrenaline']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('survival-redline-adrenaline'),
+    cardSummary: '防线越残射速越狂暴，但产热同步攀升，潮间自动修复减半。',
+    detailSummary: getDynamicBaseDetailSummary('survival-redline-adrenaline'),
     synergyPartnerIds: ['chassis-redline-governor', 'survival-ablative-plates'],
   },
   'chassis-overheat-blast': {
     archetype: 'thermal',
     rarity: CARD_BY_ID['chassis-overheat-blast']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('chassis-overheat-blast'),
+    cardSummary: '过热时向炮壁前方轰出强力热浪击退灰潮，但产热略增且过热锁死更久。',
+    detailSummary: getDynamicBaseDetailSummary('chassis-overheat-blast'),
     synergyPartnerIds: ['chassis-kill-vent', 'ballistics-shrapnel-deathburst'],
   },
   'ballistics-ricochet-edge': {
     archetype: 'chain',
     rarity: CARD_BY_ID['ballistics-ricochet-edge']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('ballistics-ricochet-edge'),
+    cardSummary: '命中后子弹会弹向身旁另一名灰者补出重击，但直接命中伤害变低。',
+    detailSummary: getDynamicBaseDetailSummary('ballistics-ricochet-edge'),
     synergyPartnerIds: ['ballistics-arc-conductor', 'tide-narrow-choke'],
   },
   'tide-blood-surge': {
     archetype: 'shield',
     rarity: CARD_BY_ID['tide-blood-surge']?.rarity ?? 'relic',
     oneLiner: getDynamicBaseOneLiner('tide-blood-surge'),
+    cardSummary: '敌潮更急、破防更痛；若本潮几乎无伤守住，下潮全面超频并多一选卡位。',
+    detailSummary: getDynamicBaseDetailSummary('tide-blood-surge'),
     synergyPartnerIds: ['survival-ablative-plates', 'survival-aegis-discharge'],
   },
   'chassis-cold-bore-chamber': {
     archetype: 'thermal',
     rarity: CARD_BY_ID['chassis-cold-bore-chamber']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('chassis-cold-bore-chamber'),
+    cardSummary: '低温点射伤害大涨且附带破甲，但高热持续扫射会明显变软、散热略降。',
+    detailSummary: getDynamicBaseDetailSummary('chassis-cold-bore-chamber'),
     synergyPartnerIds: ['survival-emergency-purge-shield', 'survival-recoil-bulwark'],
   },
   'chassis-charge-capacitor': {
     archetype: 'pierce',
     rarity: CARD_BY_ID['chassis-charge-capacitor']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('chassis-charge-capacitor'),
+    cardSummary: '射速放缓改为蓄压重炮，单发伤害、穿透与击退全面暴涨，但产热大增。',
+    detailSummary: getDynamicBaseDetailSummary('chassis-charge-capacitor'),
     synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-overkill-concussion'],
   },
   'chassis-alternating-barrels': {
     archetype: 'pierce',
     rarity: CARD_BY_ID['chassis-alternating-barrels']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('chassis-alternating-barrels'),
+    cardSummary: '单双发严格交替：奇数发专攻破甲无击退，偶数发强力震退但不破甲。',
+    detailSummary: getDynamicBaseDetailSummary('chassis-alternating-barrels'),
     synergyPartnerIds: ['ballistics-skewer-rupture', 'tide-armor-salvage-bounty'],
   },
   'ballistics-shrapnel-deathburst': {
     archetype: 'blast',
     rarity: CARD_BY_ID['ballistics-shrapnel-deathburst']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('ballistics-shrapnel-deathburst'),
+    cardSummary: '击杀灰者立刻炸出范围碎壳还能二次连锁，但打高血量目标伤害变低。',
+    detailSummary: getDynamicBaseDetailSummary('ballistics-shrapnel-deathburst'),
     synergyPartnerIds: ['ballistics-overkill-concussion', 'ballistics-ember-detonator'],
   },
   'ballistics-gravity-tether': {
     archetype: 'chain',
     rarity: CARD_BY_ID['ballistics-gravity-tether']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('ballistics-gravity-tether'),
+    cardSummary: '命中大幅拖慢灰者推进速度，但失去全部击退效果且直伤略微下降。',
+    detailSummary: getDynamicBaseDetailSummary('ballistics-gravity-tether'),
     synergyPartnerIds: ['ballistics-ember-detonator', 'ballistics-arc-pylon-beacon'],
   },
   'ballistics-sniper-horizon': {
     archetype: 'pierce',
     rarity: CARD_BY_ID['ballistics-sniper-horizon']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('ballistics-sniper-horizon'),
+    cardSummary: '趁灰者还在远处狙杀伤害与暴击大涨，一旦放进近身伤害会明显衰减。',
+    detailSummary: getDynamicBaseDetailSummary('ballistics-sniper-horizon'),
     synergyPartnerIds: ['ballistics-overkill-concussion', 'chassis-shoulder-autocannon'],
   },
   'survival-ablative-plates': {
     archetype: 'shield',
     rarity: CARD_BY_ID['survival-ablative-plates']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('survival-ablative-plates'),
+    cardSummary: '装上可自动再生的护板完整挡下一次破防攻击，但炮体最大耐久略降。',
+    detailSummary: getDynamicBaseDetailSummary('survival-ablative-plates'),
     synergyPartnerIds: ['tide-blood-surge', 'survival-aegis-discharge'],
   },
   'survival-recoil-bulwark': {
     archetype: 'shield',
     rarity: CARD_BY_ID['survival-recoil-bulwark']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('survival-recoil-bulwark'),
+    cardSummary: '交战中主动停火片刻就能持续焊接回血，但潮间自动修复大幅减少。',
+    detailSummary: getDynamicBaseDetailSummary('survival-recoil-bulwark'),
     synergyPartnerIds: [
       'ballistics-ember-detonator',
       'survival-emergency-purge-shield',
@@ -882,12 +1034,16 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     archetype: 'shield',
     rarity: CARD_BY_ID['survival-reactive-counterbarrage']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('survival-reactive-counterbarrage'),
+    cardSummary: '防线挨打立刻零热狙击反杀并顺带排热，但会打断片刻常规开火节奏。',
+    detailSummary: getDynamicBaseDetailSummary('survival-reactive-counterbarrage'),
     synergyPartnerIds: ['survival-redline-adrenaline', 'ballistics-ricochet-edge'],
   },
   'survival-emergency-purge-shield': {
     archetype: 'shield',
     rarity: CARD_BY_ID['survival-emergency-purge-shield']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('survival-emergency-purge-shield'),
+    cardSummary: '打热后主动停火降温即可赚取厚护罩；一旦失手过热会清空护罩并自灼。',
+    detailSummary: getDynamicBaseDetailSummary('survival-emergency-purge-shield'),
     synergyPartnerIds: [
       'survival-aegis-discharge',
       'ballistics-ember-detonator',
@@ -898,24 +1054,32 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     archetype: 'chain',
     rarity: CARD_BY_ID['tide-armor-salvage-bounty']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('tide-armor-salvage-bounty'),
+    cardSummary: '每潮增派重甲灰者，但击碎护盾会震裂周边护盾并顺手修复防线耐久。',
+    detailSummary: getDynamicBaseDetailSummary('tide-armor-salvage-bounty'),
     synergyPartnerIds: ['survival-aegis-discharge', 'ballistics-arc-conductor'],
   },
   'tide-narrow-choke': {
     archetype: 'pierce',
     rarity: CARD_BY_ID['tide-narrow-choke']?.rarity ?? 'common',
     oneLiner: getDynamicBaseOneLiner('tide-narrow-choke'),
+    cardSummary: '把灰潮收束进更窄的断桥通道方便集中贯穿，但所有灰者血盾变厚。',
+    detailSummary: getDynamicBaseDetailSummary('tide-narrow-choke'),
     synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-overkill-concussion'],
   },
   'tide-split-harvest': {
     archetype: 'blast',
     rarity: CARD_BY_ID['tide-split-harvest']?.rarity ?? 'rare',
     oneLiner: getDynamicBaseOneLiner('tide-split-harvest'),
+    cardSummary: '分裂怪变多且裂出更多幼体，但每收割幼体都会在本潮持续叠高暴击。',
+    detailSummary: getDynamicBaseDetailSummary('tide-split-harvest'),
     synergyPartnerIds: ['ballistics-overkill-concussion', 'chassis-gearshift-surge'],
   },
   'tide-glass-bounty': {
     archetype: 'pierce',
     rarity: CARD_BY_ID['tide-glass-bounty']?.rarity ?? 'relic',
     oneLiner: getDynamicBaseOneLiner('tide-glass-bounty'),
+    cardSummary: '全场灰者变得极脆一打就碎，但推进更快且任何失误破防都会痛上加痛。',
+    detailSummary: getDynamicBaseDetailSummary('tide-glass-bounty'),
     synergyPartnerIds: ['ballistics-overkill-concussion', 'survival-ablative-plates'],
   },
 };
@@ -925,6 +1089,8 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: GEARSHIFT_SURGE.archetype,
     rarity: GEARSHIFT_SURGE.rarity,
     oneLiner: GEARSHIFT_SURGE.oneLiner,
+    cardSummary: '主动切档触发短暂脉涌：降热、增伤又加暴击；久站同一档位产热会飙升。',
+    detailSummary: buildExpansionCardDetailSummary(GEARSHIFT_SURGE),
     synergyPartnerIds: [
       'chassis-redline-governor',
       'ballistics-skewer-rupture',
@@ -935,12 +1101,16 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: REDLINE_GOVERNOR.archetype,
     rarity: REDLINE_GOVERNOR.rarity,
     oneLiner: REDLINE_GOVERNOR.oneLiner,
+    cardSummary: '压在红线内开火降热并额外穿透，但低于红线变弱、触及高位立刻强锁。',
+    detailSummary: buildExpansionCardDetailSummary(REDLINE_GOVERNOR),
     synergyPartnerIds: ['chassis-gearshift-surge', 'ballistics-skewer-rupture'],
   },
   [SKEWER_RUPTURE.id]: {
     archetype: SKEWER_RUPTURE.archetype,
     rarity: SKEWER_RUPTURE.rarity,
     oneLiner: SKEWER_RUPTURE.oneLiner,
+    cardSummary: '子弹越穿越痛，后续贯穿目标越打越重并挂上易伤，但首击伤害略降。',
+    detailSummary: buildExpansionCardDetailSummary(SKEWER_RUPTURE),
     synergyPartnerIds: [
       'chassis-redline-governor',
       'ballistics-guardrail-bankshot',
@@ -952,12 +1122,16 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: GUARDRAIL_BANKSHOT.archetype,
     rarity: GUARDRAIL_BANKSHOT.rarity,
     oneLiner: GUARDRAIL_BANKSHOT.oneLiner,
+    cardSummary: '子弹撞上公路护栏镜面反弹，折轨后威力、穿透与破甲飙升；直射略降。',
+    detailSummary: buildExpansionCardDetailSummary(GUARDRAIL_BANKSHOT),
     synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-overkill-concussion'],
   },
   [OVERKILL_CONCUSSION.id]: {
     archetype: OVERKILL_CONCUSSION.archetype,
     rarity: OVERKILL_CONCUSSION.rarity,
     oneLiner: OVERKILL_CONCUSSION.oneLiner,
+    cardSummary: '击杀溢出的多余伤害沿弹道轰出扇形冲击波击退后排，但常规直伤略降。',
+    detailSummary: buildExpansionCardDetailSummary(OVERKILL_CONCUSSION),
     synergyPartnerIds: [
       'ballistics-guardrail-bankshot',
       'ballistics-skewer-rupture',
@@ -968,6 +1142,8 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: EMBER_DETONATOR.archetype,
     rarity: EMBER_DETONATOR.rarity,
     oneLiner: EMBER_DETONATOR.oneLiner,
+    cardSummary: '命中给灰者埋下延时灰雷，停火片刻全屏引爆并留下火区，但直伤下降。',
+    detailSummary: buildExpansionCardDetailSummary(EMBER_DETONATOR),
     synergyPartnerIds: [
       'survival-emergency-purge-shield',
       'survival-aegis-discharge',
@@ -978,12 +1154,16 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: ARC_CONDUCTOR.archetype,
     rarity: ARC_CONDUCTOR.rarity,
     oneLiner: ARC_CONDUCTOR.oneLiner,
+    cardSummary: '命中给灰者挂上导弧磁锚，再击带锚目标拉出破甲电网，但直伤下降。',
+    detailSummary: buildExpansionCardDetailSummary(ARC_CONDUCTOR),
     synergyPartnerIds: ['ballistics-arc-pylon-beacon', 'chassis-shoulder-autocannon'],
   },
   [AEGIS_DISCHARGE.id]: {
     archetype: AEGIS_DISCHARGE.archetype,
     rarity: AEGIS_DISCHARGE.rarity,
     oneLiner: AEGIS_DISCHARGE.oneLiner,
+    cardSummary: '低档慢射蓄积护罩，切到高档耗盾打出高破甲重轰；无盾时挨打更痛。',
+    detailSummary: buildExpansionCardDetailSummary(AEGIS_DISCHARGE),
     synergyPartnerIds: [
       'survival-emergency-purge-shield',
       'ballistics-ember-detonator',
@@ -994,6 +1174,8 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: SHOULDER_AUTOCANNON.archetype,
     rarity: SHOULDER_AUTOCANNON.rarity,
     oneLiner: SHOULDER_AUTOCANNON.oneLiner,
+    cardSummary: '开火产热为两侧路肩哨炮装弹，停火或低档自动近防掩护；主炮略慢更热。',
+    detailSummary: buildExpansionCardDetailSummary(SHOULDER_AUTOCANNON),
     synergyPartnerIds: [
       'ballistics-arc-pylon-beacon',
       'ballistics-arc-conductor',
@@ -1004,6 +1186,8 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     archetype: ARC_PYLON_BEACON.archetype,
     rarity: ARC_PYLON_BEACON.rarity,
     oneLiner: ARC_PYLON_BEACON.oneLiner,
+    cardSummary: '累产热量在路中竖起导电塔自动电击，子弹穿塔折射三路电弧，主伤略降。',
+    detailSummary: buildExpansionCardDetailSummary(ARC_PYLON_BEACON),
     synergyPartnerIds: ['ballistics-arc-conductor', 'chassis-shoulder-autocannon'],
   },
 };

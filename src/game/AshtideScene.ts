@@ -324,6 +324,7 @@ const ARMORY_TURRET_SLOTS = 6;
 const ARMORY_CARD_SLOTS = 4;
 const ARMORY_BONUS_SLOTS = 4;
 const UPGRADE_INPUT_LOCK_MS = 240;
+const TOUCH_UPGRADE_LONG_PRESS_MS = 320;
 const UPGRADE_CARD_COUNT = 4;
 const UPGRADE_CARD_X = 48;
 const UPGRADE_CARD_W = 444;
@@ -336,11 +337,13 @@ const UPGRADE_CARD_COMPACT_GAP = 12;
 const UPGRADE_CARD_CHAMFER = 10;
 const UPGRADE_SUMMARY_TEXT_OFFSET_X = 20;
 const UPGRADE_SUMMARY_WRAP_W = UPGRADE_CARD_W - 34;
+const UPGRADE_DETAIL_WRAP_W = UPGRADE_CARD_W - 28;
 const UPGRADE_SUMMARY_CJK_LINE_HEIGHT_RATIO = 1.32;
 const UPGRADE_KEY_HINTS = ['1', '1 / 2', '1 / 2 / 3', '1 / 2 / 3 / 4'] as const;
 const UPGRADE_SUMMARY_STANDARD_TIERS: readonly (readonly [number, number])[] = Object.freeze([
-  [13, 2.5],
-  [12, 2],
+  [14, 5],
+  [13, 3.5],
+  [12, 2.5],
   [11.5, 2],
   [11, 1.5],
   [10.5, 1.5],
@@ -351,6 +354,7 @@ const UPGRADE_SUMMARY_STANDARD_TIERS: readonly (readonly [number, number])[] = O
   [8, 0],
 ]);
 const UPGRADE_SUMMARY_COMPACT_TIERS: readonly (readonly [number, number])[] = Object.freeze([
+  [13, 3.5],
   [12, 2],
   [11, 1.5],
   [10.5, 1.5],
@@ -547,17 +551,17 @@ const UPGRADE_CARD_LAYOUT_COMPACT: UpgradeCardLayout = Object.freeze({
   gap: UPGRADE_CARD_COMPACT_GAP,
   badgeOffsetX: 46,
   categoryOffsetX: 78,
-  titleOffsetYWithOneLiner: 39.5,
-  titleOffsetYNoOneLiner: 41,
+  titleOffsetYWithOneLiner: 44,
+  titleOffsetYNoOneLiner: 44,
   oneLinerOffsetY: 58,
-  summaryOffsetY: 67,
-  summaryOffsetYWithOneLiner: 67,
-  summaryOffsetYNoOneLiner: 55,
-  safeBottomInset: 6,
+  summaryOffsetY: 68,
+  summaryOffsetYWithOneLiner: 68,
+  summaryOffsetYNoOneLiner: 68,
+  safeBottomInset: 10,
   badgeFontSize: 14,
   categoryFontSize: 12,
   pillFontSize: 10,
-  titleFontSizeWithOneLiner: 14,
+  titleFontSizeWithOneLiner: 16,
   titleFontSizeNoOneLiner: 16,
   oneLinerFontSize: 10,
 });
@@ -569,17 +573,17 @@ const UPGRADE_CARD_LAYOUT_STANDARD: UpgradeCardLayout = Object.freeze({
   gap: UPGRADE_CARD_GAP,
   badgeOffsetX: 48,
   categoryOffsetX: 84,
-  titleOffsetYWithOneLiner: 48,
-  titleOffsetYNoOneLiner: 51,
+  titleOffsetYWithOneLiner: 54,
+  titleOffsetYNoOneLiner: 54,
   oneLinerOffsetY: 68,
-  summaryOffsetY: 78,
-  summaryOffsetYWithOneLiner: 78,
-  summaryOffsetYNoOneLiner: 68,
-  safeBottomInset: 6,
+  summaryOffsetY: 82,
+  summaryOffsetYWithOneLiner: 82,
+  summaryOffsetYNoOneLiner: 82,
+  safeBottomInset: 12,
   badgeFontSize: 16,
   categoryFontSize: 13,
   pillFontSize: 11,
-  titleFontSizeWithOneLiner: 16,
+  titleFontSizeWithOneLiner: 18,
   titleFontSizeNoOneLiner: 18,
   oneLinerFontSize: 11,
 });
@@ -1900,6 +1904,9 @@ export class AshtideScene extends Phaser.Scene {
   private touchUpgradeDownX = 0;
   private touchUpgradeDownY = 0;
   private touchUpgradeDownPointerId: number | null = null;
+  private touchUpgradeDownMs = 0;
+  private touchUpgradeLongPressTriggered = false;
+  private touchUpgradeDetailIndex = -1;
   private touchArmoryDownX = 0;
   private touchArmoryDownY = 0;
   private touchArmoryDownPointerId: number | null = null;
@@ -2000,6 +2007,10 @@ export class AshtideScene extends Phaser.Scene {
   private overlayHint!: Phaser.GameObjects.Text;
   private upgradeHeader!: Phaser.GameObjects.Text;
   private upgradeSubHint!: Phaser.GameObjects.Text;
+  private upgradeDetailTitle!: Phaser.GameObjects.Text;
+  private upgradeDetailBody!: Phaser.GameObjects.Text;
+  private upgradeDetailAppliedText = '';
+  private upgradeDetailAppliedCompact: boolean | null = null;
   private upgradeCardSlots: UpgradeCardSlot[] = [];
   private metaStore: MetaProgressionStore | null = null;
   private metaStoreRevision = 0;
@@ -2230,6 +2241,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastUpgradeOverlayDraftKind: TideDraftKind | null = null;
   private lastUpgradeOverlayLocked = -1;
   private lastUpgradeOverlayHovered = -2;
+  private lastUpgradeOverlayDetailIndex = -2;
   private lastUpgradeOverlayDisplayCount = -1;
   private lastUpgradeOverlayTouchMode = false;
   private lastUpgradeOverlayFlashKey = -1;
@@ -3052,13 +3064,16 @@ export class AshtideScene extends Phaser.Scene {
             const phaseAfterPick = this.getSimPhase();
             if (phaseAfterPick === 'upgrade') {
               this.enterUpgradePhase();
-            } else if (phaseAfterPick === 'victory' || phaseAfterPick === 'defeat') {
-              this.hitstopController.reset();
-              this.cameraShake.reset();
-              this.cameras.main.setScroll(0, 0);
-              this.preStepAsherById.clear();
-              this.activeBulwarkEmitterCount = 0;
-              this.renderInterp.snap(this.sim);
+            } else {
+              this.clearPendingTouchModalTaps();
+              if (phaseAfterPick === 'victory' || phaseAfterPick === 'defeat') {
+                this.hitstopController.reset();
+                this.cameraShake.reset();
+                this.cameras.main.setScroll(0, 0);
+                this.preStepAsherById.clear();
+                this.activeBulwarkEmitterCount = 0;
+                this.renderInterp.snap(this.sim);
+              }
             }
           }
         }
@@ -3353,10 +3368,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void {
     this.touchTracker.beginModalSession();
-    this.touchUpgradeDownCardIdx = null;
-    this.touchUpgradeDownPointerId = null;
-    this.touchArmoryDownPointerId = null;
-    this.touchArmoryDownTargetId = null;
+    this.clearPendingTouchModalTaps();
     this.coolPadLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
     this.accumulatorMs = 0;
@@ -3449,10 +3461,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hadRedlineProjectileInFlight = false;
     this.resetExpansionFxPools();
     this.touchTracker.beginModalSession();
-    this.touchUpgradeDownCardIdx = null;
-    this.touchUpgradeDownPointerId = null;
-    this.touchArmoryDownPointerId = null;
-    this.touchArmoryDownTargetId = null;
+    this.clearPendingTouchModalTaps();
     this.coolPadLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
     this.onboardingHintLabel.setVisible(false);
@@ -3711,8 +3720,43 @@ export class AshtideScene extends Phaser.Scene {
   private clearPendingTouchModalTaps(): void {
     this.touchUpgradeDownCardIdx = null;
     this.touchUpgradeDownPointerId = null;
+    this.touchUpgradeDownMs = 0;
+    this.touchUpgradeLongPressTriggered = false;
+    this.touchUpgradeDetailIndex = -1;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
+  }
+
+  private resolveUpgradeDetailIndex(
+    displayCount: number,
+    hovered: number,
+    isTouchMode: boolean,
+    isFieldTuning: boolean,
+  ): number {
+    if (isFieldTuning || displayCount <= 0) {
+      this.touchUpgradeDetailIndex = -1;
+      return -1;
+    }
+    if (this.upgradeInputLockMs > 0) {
+      return -1;
+    }
+    if (isTouchMode) {
+      if (
+        this.touchUpgradeDownPointerId !== null &&
+        this.touchUpgradeDownCardIdx !== null &&
+        !this.touchUpgradeLongPressTriggered
+      ) {
+        const nowMs = this.getMonotonicNowMs();
+        if (nowMs - this.touchUpgradeDownMs >= TOUCH_UPGRADE_LONG_PRESS_MS) {
+          this.touchUpgradeLongPressTriggered = true;
+          this.touchUpgradeDetailIndex = this.touchUpgradeDownCardIdx;
+        }
+      }
+      return this.touchUpgradeDetailIndex >= 0 && this.touchUpgradeDetailIndex < displayCount
+        ? this.touchUpgradeDetailIndex
+        : -1;
+    }
+    return hovered >= 0 && hovered < displayCount ? hovered : -1;
   }
 
   private getMonotonicNowMs(): number {
@@ -4326,6 +4370,15 @@ export class AshtideScene extends Phaser.Scene {
           this.hoveredUpgradeIndex = this.hitTestUpgradeCard(lx, ly);
         } else {
           this.hoveredUpgradeIndex = -1;
+          if (
+            this.touchUpgradeDownPointerId === pointerId &&
+            !isTouchTapWithinThreshold(this.touchUpgradeDownX, this.touchUpgradeDownY, lx, ly)
+          ) {
+            this.touchUpgradeDownPointerId = null;
+            this.touchUpgradeDownCardIdx = null;
+            this.touchUpgradeDownMs = 0;
+            this.touchUpgradeLongPressTriggered = false;
+          }
         }
         return;
       }
@@ -4512,9 +4565,14 @@ export class AshtideScene extends Phaser.Scene {
               this.touchUpgradeDownX = lx;
               this.touchUpgradeDownY = ly;
               this.touchUpgradeDownPointerId = pointerId;
+              this.touchUpgradeDownMs = nowMs;
+              this.touchUpgradeLongPressTriggered = false;
             } else {
               this.touchUpgradeDownCardIdx = null;
               this.touchUpgradeDownPointerId = null;
+              this.touchUpgradeDownMs = 0;
+              this.touchUpgradeLongPressTriggered = false;
+              this.touchUpgradeDetailIndex = -1;
             }
           } else {
             this.aimX = lx;
@@ -4612,9 +4670,29 @@ export class AshtideScene extends Phaser.Scene {
         const downCardIdx = this.touchUpgradeDownCardIdx;
         const downX = this.touchUpgradeDownX;
         const downY = this.touchUpgradeDownY;
+        const heldMs = nowMs - this.touchUpgradeDownMs;
+        const wasLongPress =
+          this.touchUpgradeLongPressTriggered ||
+          (downCardIdx !== null && heldMs >= TOUCH_UPGRADE_LONG_PRESS_MS);
         this.touchUpgradeDownPointerId = null;
         this.touchUpgradeDownCardIdx = null;
-        if (
+        this.touchUpgradeDownMs = 0;
+        this.touchUpgradeLongPressTriggered = false;
+        if (wasLongPress) {
+          if (
+            allowModalConfirm &&
+            !wasCanceled &&
+            !wasSuppressed &&
+            !this.armoryOpen &&
+            this.sim?.phase === 'upgrade' &&
+            this.upgradeInputLockMs <= 0 &&
+            downCardIdx !== null &&
+            isTouchTapWithinThreshold(downX, downY, lx, ly) &&
+            this.hitTestUpgradeCard(lx, ly) === downCardIdx
+          ) {
+            this.touchUpgradeDetailIndex = downCardIdx;
+          }
+        } else if (
           allowModalConfirm &&
           !wasCanceled &&
           !wasSuppressed &&
@@ -4625,6 +4703,7 @@ export class AshtideScene extends Phaser.Scene {
           isTouchTapWithinThreshold(downX, downY, lx, ly) &&
           this.hitTestUpgradeCard(lx, ly) === downCardIdx
         ) {
+          this.touchUpgradeDetailIndex = -1;
           this.tryQueueUpgradeCard(downCardIdx);
         }
       }
@@ -4703,6 +4782,8 @@ export class AshtideScene extends Phaser.Scene {
       if (this.touchUpgradeDownPointerId === pointerId) {
         this.touchUpgradeDownPointerId = null;
         this.touchUpgradeDownCardIdx = null;
+        this.touchUpgradeDownMs = 0;
+        this.touchUpgradeLongPressTriggered = false;
       }
       if (this.touchArmoryDownPointerId === pointerId) {
         this.touchArmoryDownPointerId = null;
@@ -4753,6 +4834,8 @@ export class AshtideScene extends Phaser.Scene {
         if (matchedUpgrade) {
           this.touchUpgradeDownPointerId = null;
           this.touchUpgradeDownCardIdx = null;
+          this.touchUpgradeDownMs = 0;
+          this.touchUpgradeLongPressTriggered = false;
         }
         if (matchedArmory) {
           this.touchArmoryDownPointerId = null;
@@ -8924,9 +9007,9 @@ export class AshtideScene extends Phaser.Scene {
         '',
         {
           fontFamily,
-          fontSize: '13px',
-          color: '#cbd5e1',
-          lineSpacing: 2.5,
+          fontSize: '14px',
+          color: '#e2e8f0',
+          lineSpacing: 5,
           wordWrap: {
             width: UPGRADE_SUMMARY_WRAP_W,
             callback: (text: string, textObj: Phaser.GameObjects.Text) =>
@@ -8949,10 +9032,37 @@ export class AshtideScene extends Phaser.Scene {
         summaryText,
         styledCompact: false,
         titleFontSizeApplied: UPGRADE_CARD_LAYOUT_STANDARD.titleFontSizeWithOneLiner,
-        summaryFontSizeApplied: 13,
-        summaryLineSpacingApplied: 2.5,
+        summaryFontSizeApplied: 14,
+        summaryLineSpacingApplied: 5,
       });
     }
+
+    this.upgradeDetailTitle = this.createManagedText(UPGRADE_CARD_X + 16, 772, '', {
+      fontFamily,
+      fontSize: '12.5px',
+      fontStyle: 'bold',
+      color: '#90cbeb',
+    })
+      .setOrigin(0, 0.5)
+      .setDepth(66)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.upgradeDetailBody = this.createManagedText(UPGRADE_CARD_X + 16, 790, '', {
+      fontFamily,
+      fontSize: '12.5px',
+      color: '#e2e8f0',
+      lineSpacing: 3,
+      wordWrap: {
+        width: UPGRADE_DETAIL_WRAP_W,
+        callback: (text: string, textObj: Phaser.GameObjects.Text) =>
+          this.wrapCjkText(text, textObj, UPGRADE_DETAIL_WRAP_W),
+      },
+    })
+      .setOrigin(0, 0)
+      .setDepth(66)
+      .setScrollFactor(0)
+      .setVisible(false);
 
     this.armoryPillLabel = this.createManagedText(
       ARMORY_PILL.x + ARMORY_PILL.w * 0.5,
@@ -16241,6 +16351,8 @@ export class AshtideScene extends Phaser.Scene {
   private hideUpgradeOverlayTexts(): void {
     this.upgradeHeader.setVisible(false);
     this.upgradeSubHint.setVisible(false);
+    this.upgradeDetailTitle?.setVisible(false);
+    this.upgradeDetailBody?.setVisible(false);
     for (let i = 0; i < this.upgradeCardSlots.length; i += 1) {
       const slot = this.upgradeCardSlots[i]!;
       slot.badgeText.setVisible(false);
@@ -16322,6 +16434,9 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private resetUpgradeOverlayCache(): void {
+    this.touchUpgradeDetailIndex = -1;
+    this.upgradeDetailAppliedText = '';
+    this.upgradeDetailAppliedCompact = null;
     if (!this.lastUpgradeOverlayValid) {
       return;
     }
@@ -16330,6 +16445,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastUpgradeOverlayDraftKind = null;
     this.lastUpgradeOverlayLocked = -1;
     this.lastUpgradeOverlayHovered = -2;
+    this.lastUpgradeOverlayDetailIndex = -2;
     this.lastUpgradeOverlayDisplayCount = -1;
     this.lastUpgradeOverlayTouchMode = false;
     this.lastUpgradeOverlayFlashKey = -1;
@@ -16504,6 +16620,12 @@ export class AshtideScene extends Phaser.Scene {
         : 0;
       const isFieldTuningDraft =
         this.sim.activeDraftKind === 'field_tuning' || choices[0]?.kind === 'field_tuning';
+      const detailIdx = this.resolveUpgradeDetailIndex(
+        displayCount,
+        hovered,
+        isTouchMode,
+        isFieldTuningDraft,
+      );
       let hasRelicChoice = false;
       if (!isFieldTuningDraft) {
         for (let i = 0; i < displayCount; i += 1) {
@@ -16528,6 +16650,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastUpgradeOverlayDraftKind === this.sim.activeDraftKind &&
         this.lastUpgradeOverlayLocked === locked &&
         this.lastUpgradeOverlayHovered === hovered &&
+        this.lastUpgradeOverlayDetailIndex === detailIdx &&
         this.lastUpgradeOverlayDisplayCount === displayCount &&
         this.lastUpgradeOverlayTouchMode === isTouchMode &&
         this.lastUpgradeOverlayFlashKey === flashKey &&
@@ -16570,6 +16693,7 @@ export class AshtideScene extends Phaser.Scene {
       this.lastUpgradeOverlayDraftKind = this.sim.activeDraftKind;
       this.lastUpgradeOverlayLocked = locked;
       this.lastUpgradeOverlayHovered = hovered;
+      this.lastUpgradeOverlayDetailIndex = detailIdx;
       this.lastUpgradeOverlayDisplayCount = displayCount;
       this.lastUpgradeOverlayTouchMode = isTouchMode;
       this.lastUpgradeOverlayFlashKey = flashKey;
@@ -16751,15 +16875,21 @@ export class AshtideScene extends Phaser.Scene {
       isTouchMode
         ? isFieldTuning
           ? '轻点一张卡片挑选野战整备'
-          : '轻点一张卡片装配规则改写'
+          : '轻点选卡 · 长按卡片查看精确数值'
         : isFieldTuning
           ? `点击卡片或按数字键 ${keyHintList} 挑选一项野战整备`
-          : `点击卡片或按数字键 ${keyHintList} 装配一项规则改写`,
+          : `点击或按 ${keyHintList} 选卡 · 悬停查看精确数值`,
     );
     this.upgradeSubHint.setAlpha(this.upgradeInputLockMs > 0 ? 0.55 : 0.95);
     this.upgradeSubHint.setVisible(true);
 
     this.hoveredUpgradeIndex = isTouchMode ? -1 : this.hitTestUpgradeCard(this.aimX, this.aimY);
+    const detailIdx = this.resolveUpgradeDetailIndex(
+      displayCount,
+      this.hoveredUpgradeIndex,
+      isTouchMode,
+      isFieldTuning,
+    );
 
     const flashEnabled = this.accessibility.flashEnabled;
     const flashIntensity =
@@ -16785,15 +16915,16 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       const cardY = layout.startY + i * (layout.cardH + layout.gap);
-      const isHovered = this.hoveredUpgradeIndex === i && this.upgradeInputLockMs <= 0;
+      const isHovered =
+        (this.hoveredUpgradeIndex === i || detailIdx === i) && this.upgradeInputLockMs <= 0;
       const choiceIsFieldTuning = isFieldTuning || choice.kind === 'field_tuning';
       const visualMeta = choiceIsFieldTuning ? undefined : getCardVisualMeta(choice.id);
       const archetype = this.resolveUpgradeChoiceArchetype(choice, choiceIsFieldTuning);
       const rarity = this.resolveUpgradeChoiceRarity(choice, choiceIsFieldTuning);
       const archStyle = getArchetypeVisualStyle(archetype);
       const rarityStyle = getRarityVisualStyle(rarity);
-      const oneLiner = choiceIsFieldTuning ? '' : (choice.oneLiner ?? visualMeta?.oneLiner ?? '');
-      const hasOneLiner = oneLiner.length > 0;
+      const cardFaceSummary =
+        !choiceIsFieldTuning && visualMeta !== undefined ? visualMeta.cardSummary : choice.summary;
       const hasSynergy =
         !choiceIsFieldTuning && hasActiveSynergyPartner(choice.id, this.sim.appliedUpgrades);
 
@@ -16806,26 +16937,22 @@ export class AshtideScene extends Phaser.Scene {
         slot.styledCompact = layout.compact;
       }
 
-      const targetTitleFs = hasOneLiner
-        ? layout.titleFontSizeWithOneLiner
-        : layout.titleFontSizeNoOneLiner;
+      const targetTitleFs = layout.titleFontSizeNoOneLiner;
       if (slot.titleFontSizeApplied !== targetTitleFs) {
         slot.titleText.setFontSize(targetTitleFs);
         slot.titleFontSizeApplied = targetTitleFs;
       }
 
-      const summaryOffsetY = hasOneLiner
-        ? layout.summaryOffsetYWithOneLiner
-        : layout.summaryOffsetYNoOneLiner;
+      const summaryOffsetY = layout.summaryOffsetYNoOneLiner;
       const availSummaryH = Math.max(
         36,
         layout.cardH - layout.safeBottomInset - summaryOffsetY,
       );
 
-      // Estimate realistic CJK Canvas wrapped height (1.32x fontSize per line + lineSpacing) across
-      // adaptive tiers so all 30 cards (including 305-char #56) fit inside both 3-choice (h=164) and 4-choice (h=144).
+      // Estimate realistic CJK Canvas wrapped height (1.32x fontSize per line + lineSpacing);
+      // all 30 real cards use <= 2-line cardSummary at crisp 14px/13px harmonious with the title.
       let summaryWidthUnits = 0;
-      const summaryStr = choice.summary;
+      const summaryStr = cardFaceSummary;
       for (let c = 0; c < summaryStr.length; c += 1) {
         const code = summaryStr.charCodeAt(c);
         summaryWidthUnits += code > 0xff ? 1 : code === 32 ? 0.34 : 0.6;
@@ -16948,27 +17075,16 @@ export class AshtideScene extends Phaser.Scene {
         slot.synergyText.setVisible(false);
       }
 
-      // Card body: Title -> optional highlighted archetype oneLiner -> adaptive detailed summary
+      // Card body: crisp Title + <= 2-line plain description (exact numbers moved to hover/long-press detail panel)
       const bodyTextX = UPGRADE_CARD_X + UPGRADE_SUMMARY_TEXT_OFFSET_X;
-      const titleOffsetY = hasOneLiner
-        ? layout.titleOffsetYWithOneLiner
-        : layout.titleOffsetYNoOneLiner;
-      slot.titleText.setPosition(bodyTextX, cardY + titleOffsetY);
+      slot.titleText.setPosition(bodyTextX, cardY + layout.titleOffsetYNoOneLiner);
       this.setTextIfChanged(slot.titleText, choice.name);
       this.setColorIfChanged(slot.titleText, isHovered ? '#fffdf7' : '#f4efe6');
       slot.titleText.setVisible(true);
-
-      if (hasOneLiner) {
-        slot.oneLinerText.setPosition(bodyTextX, cardY + layout.oneLinerOffsetY);
-        this.setTextIfChanged(slot.oneLinerText, oneLiner);
-        this.setColorIfChanged(slot.oneLinerText, archStyle.textCss);
-        slot.oneLinerText.setVisible(true);
-      } else {
-        slot.oneLinerText.setVisible(false);
-      }
+      slot.oneLinerText.setVisible(false);
 
       slot.summaryText.setPosition(bodyTextX, cardY + summaryOffsetY);
-      this.setTextIfChanged(slot.summaryText, choice.summary);
+      this.setTextIfChanged(slot.summaryText, cardFaceSummary);
       // Real Canvas overflow guard: if measured Phaser Text height still exceeds availSummaryH,
       // step down through smaller remaining font tiers until it fits cleanly inside the card.
       while (
@@ -16985,10 +17101,68 @@ export class AshtideScene extends Phaser.Scene {
         slot.summaryFontSizeApplied = targetSummaryFs;
         slot.summaryText.setLineSpacing(targetSummaryLs);
         slot.summaryLineSpacingApplied = targetSummaryLs;
-        slot.summaryText.setText(choice.summary);
+        slot.summaryText.setText(cardFaceSummary);
       }
-      this.setColorIfChanged(slot.summaryText, isHovered ? '#e2e8f0' : '#cbd5e1');
+      this.setColorIfChanged(slot.summaryText, isHovered ? '#f1f5f9' : '#dce4ee');
       slot.summaryText.setVisible(true);
+    }
+
+    // Hover (desktop) / Long-Press (touch) exact numeric detail panel below cards (zero card/bottom-bar overlap)
+    const detailChoice =
+      detailIdx >= 0 && detailIdx < displayCount ? choices[detailIdx] : undefined;
+    const detailMeta =
+      detailChoice !== undefined && !isFieldTuning && detailChoice.kind !== 'field_tuning'
+        ? getCardVisualMeta(detailChoice.id)
+        : undefined;
+    if (detailChoice !== undefined && detailMeta !== undefined && detailMeta.detailSummary.length > 0) {
+      const detailStyle = getArchetypeVisualStyle(detailMeta.archetype);
+      const panelY = layout.compact ? 820 : 754;
+      const panelH = layout.compact ? 82 : 118;
+      const panelX = UPGRADE_CARD_X;
+      const panelW = UPGRADE_CARD_W;
+      g.fillStyle(0x0d121a, 0.96);
+      g.fillRect(panelX, panelY, panelW, panelH);
+      g.fillStyle(detailStyle.borderHex, 0.95);
+      g.fillRect(panelX, panelY, 4, panelH);
+      drawRectTrimFast(g, panelX, panelY, panelW, panelH, 1.5, detailStyle.borderHex, 0.85);
+
+      const titleY = layout.compact ? panelY + 12 : panelY + 17;
+      const bodyY = layout.compact ? panelY + 23 : panelY + 33;
+      const availDetailH = Math.max(28, panelY + panelH - 6 - bodyY);
+      this.upgradeDetailTitle.setPosition(panelX + 14, titleY);
+      this.setTextIfChanged(this.upgradeDetailTitle, `精确数值 · ${detailChoice.name}`);
+      this.setColorIfChanged(this.upgradeDetailTitle, detailStyle.textCss);
+      this.upgradeDetailTitle.setVisible(true);
+
+      this.upgradeDetailBody.setPosition(panelX + 14, bodyY);
+      if (
+        this.upgradeDetailAppliedText !== detailMeta.detailSummary ||
+        this.upgradeDetailAppliedCompact !== layout.compact
+      ) {
+        let detailFs = layout.compact ? 11 : 12.5;
+        let detailLs = layout.compact ? 1.5 : 3;
+        this.upgradeDetailBody.setFontSize(detailFs);
+        this.upgradeDetailBody.setLineSpacing(detailLs);
+        this.upgradeDetailBody.setText(detailMeta.detailSummary);
+        while (
+          detailFs > 9 &&
+          typeof this.upgradeDetailBody.height === 'number' &&
+          Number.isFinite(this.upgradeDetailBody.height) &&
+          this.upgradeDetailBody.height > availDetailH
+        ) {
+          detailFs = Math.max(9, detailFs - 0.5);
+          detailLs = detailFs <= 10 ? 1 : Math.max(1, detailLs - 0.5);
+          this.upgradeDetailBody.setFontSize(detailFs);
+          this.upgradeDetailBody.setLineSpacing(detailLs);
+          this.upgradeDetailBody.setText(detailMeta.detailSummary);
+        }
+        this.upgradeDetailAppliedText = detailMeta.detailSummary;
+        this.upgradeDetailAppliedCompact = layout.compact;
+      }
+      this.upgradeDetailBody.setVisible(true);
+    } else {
+      this.upgradeDetailTitle.setVisible(false);
+      this.upgradeDetailBody.setVisible(false);
     }
 
     // Paint Step 3 onboarding banner / active confirm toast & card focus rim crisply above the dark upgrade veil (0 earcut, 0 alloc)
@@ -17426,10 +17600,7 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementRollChimePlayed = true;
     }
     this.touchTracker.beginModalSession();
-    this.touchUpgradeDownCardIdx = null;
-    this.touchUpgradeDownPointerId = null;
-    this.touchArmoryDownPointerId = null;
-    this.touchArmoryDownTargetId = null;
+    this.clearPendingTouchModalTaps();
     this.coolPadLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
     this.turretShowcase.close();
@@ -17601,12 +17772,13 @@ export class AshtideScene extends Phaser.Scene {
 
   private handleArmoryCardAction(entry: MetaCardCatalogEntry, slotIndex: number): void {
     this.clearArmoryRestartConfirm();
+    const cardSummaryText = getCardVisualMeta(entry.id)?.cardSummary ?? entry.summary;
     const exclusionTag = this.formatCardExclusionTag(entry);
     const exclusionSuffix = exclusionTag.length > 0 ? `（${exclusionTag}）` : '';
     const isMidRun = this.canResumeMidRunFromArmory();
     if (entry.unlocked) {
       const summaryMax = Math.max(8, 22 - exclusionSuffix.length);
-      this.armoryNotice = `「${entry.name}」已入池${exclusionSuffix}：${this.summarizeArmoryCopy(entry.summary, summaryMax)}`;
+      this.armoryNotice = `「${entry.name}」已入池${exclusionSuffix}：${this.summarizeArmoryCopy(cardSummaryText, summaryMax)}`;
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
@@ -17621,7 +17793,7 @@ export class AshtideScene extends Phaser.Scene {
         : `已解锁规则卡「${entry.name}」（-${res.costSpent} 灰烬）${exclusionSuffix}`;
     } else if (res.reason === 'insufficient_ash') {
       const summaryMax = Math.max(6, 17 - exclusionSuffix.length);
-      this.armoryNotice = `灰烬不足（需 ${entry.cost}）：「${entry.name}」${exclusionSuffix} · ${this.summarizeArmoryCopy(entry.summary, summaryMax)}`;
+      this.armoryNotice = `灰烬不足（需 ${entry.cost}）：「${entry.name}」${exclusionSuffix} · ${this.summarizeArmoryCopy(cardSummaryText, summaryMax)}`;
     }
     this.appendSaveFailureNoticeIfNeeded();
   }
@@ -18136,7 +18308,7 @@ export class AshtideScene extends Phaser.Scene {
         id: entry.id,
         cost: entry.cost,
         unlocked: entry.unlocked,
-        summary: entry.summary,
+        summary: getCardVisualMeta(entry.id)?.cardSummary ?? entry.summary,
         excludedTurrets,
         selectedTurretId: snapshot.selectedTurretId,
       });
