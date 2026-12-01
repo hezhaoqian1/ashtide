@@ -1,4 +1,10 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
+import {
+  EXPANSION_UPGRADE_CARDS,
+  getCardVisualMeta,
+  type AnyUpgradeCardDef,
+  type ExpansionUpgradeCardDef,
+} from '../data/cardsExpansion.ts';
 import { generateFieldTuningOffer, getTideDraftKind } from '../data/draft.ts';
 import { FIELD_TUNINGS } from '../data/tunings.ts';
 import type {
@@ -8,6 +14,10 @@ import type {
   TideDraftKind,
   UpgradeCardDef,
 } from '../data/types.ts';
+import {
+  applyExpansionCardEffect,
+  isImplementedExpansionEffect,
+} from './cardsExpansion.ts';
 import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
 import { nextFloat } from './rng.ts';
 import type {
@@ -18,6 +28,17 @@ import type {
 } from './types.ts';
 
 export { UPGRADE_CARDS } from '../data/cards.ts';
+export {
+  ALL_CARD_BY_ID,
+  ALL_UPGRADE_CARDS,
+  BASE_CARD_VISUAL_META_BY_ID,
+  CARD_ARCHETYPES,
+  CARD_VISUAL_META_BY_ID,
+  EXPANSION_CARD_BY_ID,
+  EXPANSION_UPGRADE_CARDS,
+  getActiveSynergyPartners,
+  getCardVisualMeta,
+} from '../data/cardsExpansion.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 export { RULE_CARD_DRAFT_TIDES } from '../data/types.ts';
 export { getTideDraftKind } from '../data/draft.ts';
@@ -58,17 +79,20 @@ const IMPLEMENTED_CARD_EFFECT_KINDS: ReadonlySet<string> = new Set(
   IMPLEMENTED_CARD_EFFECT_KIND_LIST,
 );
 
-function isImplementedCardEffect(effect: CardEffect): effect is ImplementedCardEffect {
+function isImplementedCardEffect(
+  effect: { readonly kind: string },
+): effect is ImplementedCardEffect {
   return IMPLEMENTED_CARD_EFFECT_KINDS.has(effect.kind);
 }
 
-export function isCardImplemented(card: UpgradeCardDef): boolean {
+export function isCardImplemented(card: AnyUpgradeCardDef): boolean {
   const effects = card.ruleHook.effects;
   if (effects.length === 0) {
     return false;
   }
   for (let i = 0; i < effects.length; i += 1) {
-    if (!isImplementedCardEffect(effects[i]!)) {
+    const eff = effects[i]!;
+    if (!isImplementedCardEffect(eff) && !isImplementedExpansionEffect(eff)) {
       return false;
     }
   }
@@ -81,7 +105,21 @@ export const IMPLEMENTED_UPGRADE_CARDS: readonly UpgradeCardDef[] =
 export const IMPLEMENTED_UPGRADE_CARD_IDS: readonly string[] =
   IMPLEMENTED_UPGRADE_CARDS.map((card) => card.id);
 
-const upgradeCardsRegistry = new WeakMap<SimState, readonly UpgradeCardDef[]>();
+export const EXPANSION_IMPLEMENTED_CARDS: readonly ExpansionUpgradeCardDef[] =
+  EXPANSION_UPGRADE_CARDS.filter(isCardImplemented);
+
+export const EXPANSION_IMPLEMENTED_CARD_IDS: readonly string[] =
+  EXPANSION_IMPLEMENTED_CARDS.map((card) => card.id);
+
+export const ALL_IMPLEMENTED_UPGRADE_CARDS: readonly AnyUpgradeCardDef[] = [
+  ...IMPLEMENTED_UPGRADE_CARDS,
+  ...EXPANSION_IMPLEMENTED_CARDS,
+];
+
+export const ALL_IMPLEMENTED_UPGRADE_CARD_IDS: readonly string[] =
+  ALL_IMPLEMENTED_UPGRADE_CARDS.map((card) => card.id);
+
+const upgradeCardsRegistry = new WeakMap<SimState, readonly AnyUpgradeCardDef[]>();
 const fieldTuningsRegistry = new WeakMap<SimState, readonly FieldTuningDef[]>();
 
 function clamp(value: number, min: number, max: number): number {
@@ -230,7 +268,7 @@ export function createDefaultCardModifiers(): CardModifiers {
 
 export function registerUpgradeCards(
   state: SimState,
-  cards: readonly UpgradeCardDef[],
+  cards: readonly AnyUpgradeCardDef[],
 ): void {
   upgradeCardsRegistry.set(state, cards);
 }
@@ -244,8 +282,8 @@ export function registerFieldTunings(
 
 function resolveCardPool(
   state: SimState,
-  cardPool?: readonly UpgradeCardDef[],
-): readonly UpgradeCardDef[] {
+  cardPool?: readonly AnyUpgradeCardDef[],
+): readonly AnyUpgradeCardDef[] {
   return cardPool ?? upgradeCardsRegistry.get(state) ?? UPGRADE_CARDS;
 }
 
@@ -289,8 +327,8 @@ export function getOwnedTuningCount(state: SimState, tuningId: string): number {
 
 function isCardEligible(
   state: SimState,
-  card: UpgradeCardDef,
-  pool: readonly UpgradeCardDef[],
+  card: AnyUpgradeCardDef,
+  pool: readonly AnyUpgradeCardDef[],
 ): boolean {
   if (!isCardImplemented(card)) {
     return false;
@@ -333,7 +371,7 @@ function isCardEligible(
 
 export function countEligibleUpgrades(
   state: SimState,
-  cardPool?: readonly UpgradeCardDef[],
+  cardPool?: readonly AnyUpgradeCardDef[],
 ): number {
   const pool = resolveCardPool(state, cardPool);
   let count = 0;
@@ -348,7 +386,7 @@ export function countEligibleUpgrades(
 export function rollUpgradeChoices(
   state: SimState,
   count = 3,
-  cardPool?: readonly UpgradeCardDef[],
+  cardPool?: readonly AnyUpgradeCardDef[],
 ): UpgradeChoiceView[] {
   const targetCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 3;
   if (targetCount === 0) {
@@ -356,7 +394,7 @@ export function rollUpgradeChoices(
   }
 
   const pool = resolveCardPool(state, cardPool);
-  const eligible: UpgradeCardDef[] = [];
+  const eligible: AnyUpgradeCardDef[] = [];
   for (let i = 0; i < pool.length; i += 1) {
     const card = pool[i]!;
     if (isCardEligible(state, card, pool)) {
@@ -379,12 +417,24 @@ export function rollUpgradeChoices(
   const choices: UpgradeChoiceView[] = [];
   for (let i = 0; i < take; i += 1) {
     const card = eligible[i]!;
+    const visualMeta = getCardVisualMeta(card.id);
     choices.push({
       id: card.id,
       name: card.name,
       category: mapCardCategory(card.category),
       summary: card.ruleHook.ruleChangeSummary,
       kind: 'rule_card',
+      ...(visualMeta !== undefined
+        ? {
+            archetype: visualMeta.archetype,
+            rarity: visualMeta.rarity,
+            oneLiner: visualMeta.oneLiner,
+          }
+        : {
+            rarity: card.rarity,
+            ...('archetype' in card ? { archetype: card.archetype } : {}),
+            ...('oneLiner' in card ? { oneLiner: card.oneLiner } : {}),
+          }),
     });
   }
   return choices;
@@ -476,7 +526,7 @@ export function rollFieldTuningChoices(
 
 export function resolveDraftOfferKind(
   state: SimState,
-  cardPool?: readonly UpgradeCardDef[],
+  cardPool?: readonly AnyUpgradeCardDef[],
   tuningPool?: readonly FieldTuningDef[],
 ): TideDraftKind | null {
   const scheduled = getTideDraftKind(state.tide);
@@ -1180,10 +1230,10 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
 export function applyUpgradeCard(
   state: SimState,
   cardId: string,
-  cardPool?: readonly UpgradeCardDef[],
+  cardPool?: readonly AnyUpgradeCardDef[],
 ): boolean {
   const pool = resolveCardPool(state, cardPool);
-  let card: UpgradeCardDef | undefined;
+  let card: AnyUpgradeCardDef | undefined;
   for (let i = 0; i < pool.length; i += 1) {
     if (pool[i]!.id === cardId) {
       card = pool[i]!;
@@ -1198,6 +1248,8 @@ export function applyUpgradeCard(
     const effect = card.ruleHook.effects[i]!;
     if (isImplementedCardEffect(effect)) {
       applyCardEffect(state, effect);
+    } else if (isImplementedExpansionEffect(effect)) {
+      applyExpansionCardEffect(state, effect);
     }
   }
   state.appliedUpgrades.push(card.id);

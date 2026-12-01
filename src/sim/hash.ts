@@ -249,6 +249,14 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, a.unshieldedHardness ?? -1);
     h = hashInt32(h, a.offspringSpawnTick ?? 0);
     h = hashBool(h, a.shieldBlocksPierce === true);
+    h = hashInt32(h, a.ruptureMarkTicksLeft ?? 0);
+    h = hashFloat64(h, a.ruptureBonusRatio ?? 0);
+    h = hashInt32(h, a.emberChargeCount ?? 0);
+    h = hashInt32(h, a.emberChargeTicksLeft ?? 0);
+    h = hashInt32(h, a.emberLastAttachTick ?? -999);
+    h = hashInt32(h, a.arcAnchorTicksLeft ?? 0);
+    h = hashInt32(h, a.arcAnchorAttachedTick ?? -999);
+    h = hashInt32(h, a.lastOverkillHitTick ?? -1);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -280,6 +288,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.originY ?? 0);
     h = hashFloat64(h, p.traveledDist ?? 0);
     h = hashFloat64(h, p.maxRange ?? 0);
+    h = hashFloat64(h, p.falloffMaxRange ?? 0);
     h = hashFloat64(h, p.optimalRangeMax ?? 0);
     h = hashFloat64(h, p.farRangeDamageMult ?? 1);
     h = hashFloat64(h, p.knockback ?? 0);
@@ -302,6 +311,12 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.returnStartX ?? 0);
     h = hashFloat64(h, p.returnStartY ?? 0);
     h = hashInt32(h, p.bladeMaxPierce ?? 0);
+    h = hashInt32(h, p.wallBouncesLeft ?? 0);
+    h = hashBool(h, p.hasWallBounced === true);
+    h = hashBool(h, p.isShieldEmpowered === true);
+    h = hashBool(h, p.isAegisForgeShot === true);
+    h = hashBool(h, p.isDeployableShot === true);
+    h = hashBool(h, p.isRicochetShot === true);
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
@@ -320,6 +335,26 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, z.armorShred ?? 0);
     h = hashInt32(h, z.remainingTicks);
     h = hashInt32(h, z.maxTicks);
+  }
+
+  const deployables = state.deployables ?? [];
+  h = hashInt32(h, deployables.length);
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    h = hashInt32(h, d.id);
+    h = hashString(h, d.kind);
+    h = hashFloat64(h, d.x);
+    h = hashFloat64(h, d.y);
+    h = hashFloat64(h, d.radius);
+    h = hashBool(h, d.permanent);
+    h = hashInt32(h, d.remainingTicks);
+    h = hashInt32(h, d.maxTicks);
+    h = hashInt32(h, d.actionCooldownTicks);
+    h = hashInt32(h, d.relayCooldownTicks);
+    h = hashFloat64(h, d.hp);
+    h = hashFloat64(h, d.maxHp);
+    h = hashInt32(h, d.createdAtTick);
+    h = hashInt32(h, d.side);
   }
 
   h = hashBool(h, state.enableUpgrades);
@@ -424,6 +459,132 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.fieldRepairUsedInTide ?? 0);
   h = hashInt32(h, cm.ventBarrierMaxGrantsPerTide ?? 0);
   h = hashInt32(h, cm.ventBarrierGrantsInTide ?? 0);
+  // Batch 1 expansion modifiers (undefined hashes identically to default ExpansionCardModifiers)
+  const em = state.expansionMods;
+  h = hashBool(h, em?.hasGearshiftSurge === true);
+  h = hashInt32(h, em?.gearshiftTriggerCooldownTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftWindowDurationTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftMinShots ?? 0);
+  h = hashInt32(h, em?.gearshiftMaxShots ?? 0);
+  h = hashFloat64(h, em?.gearshiftSurgeHeatMult ?? 1);
+  h = hashFloat64(h, em?.gearshiftSurgeDamageMult ?? 1);
+  h = hashFloat64(h, em?.gearshiftBonusCritChance ?? 0);
+  h = hashInt32(h, em?.gearshiftStaleThresholdTicks ?? 0);
+  h = hashFloat64(h, em?.gearshiftStaleHeatMult ?? 1);
+  h = hashInt32(h, em?.gearshiftCooldownTicks ?? 0);
+  h = hashBool(h, em?.gearshiftSurgeActive === true);
+  h = hashInt32(h, em?.gearshiftSurgeWindowTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftSurgeExpireTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftSurgeShotsUsed ?? 0);
+  h = hashInt32(h, em?.sameTierFiringTicks ?? 0);
+  h = hashInt32(h, em?.gearshiftHoldReleaseTicks ?? 0);
+  h = hashBool(h, em?.hasRedlineGovernor === true);
+  h = hashFloat64(h, em?.redlineGovHeatMult ?? 1);
+  h = hashInt32(h, em?.redlineGovPierceBonus ?? 0);
+  h = hashFloat64(h, em?.redlineGovMortarBlastMult ?? 1);
+  h = hashFloat64(h, em?.redlineGovArmorShredBonus ?? 0);
+  h = hashFloat64(h, em?.redlineGovForcedOverheatRatio ?? 1);
+  h = hashFloat64(h, em?.redlineGovSubRedlineDamageMult ?? 1);
+  h = hashBool(h, em?.hasSkewerRupture === true);
+  h = hashFloat64(h, em?.skewerFirstHitDamageMult ?? 1);
+  h = hashFloat64(h, em?.skewerPerPierceBonus ?? 0);
+  h = hashInt32(h, em?.skewerMaxRampStacks ?? 0);
+  h = hashFloat64(h, em?.skewerTotalPierceRampHardCap ?? 0);
+  h = hashFloat64(h, em?.skewerRuptureIncomingBonus ?? 0);
+  h = hashInt32(h, em?.skewerRuptureDurationTicks ?? 0);
+  h = hashInt32(h, em?.guardrailMaxWallBounces ?? 0);
+  h = hashFloat64(h, em?.guardrailUnbankedDamageMult ?? 1);
+  h = hashFloat64(h, em?.guardrailBankedDamageMult ?? 1);
+  h = hashInt32(h, em?.guardrailBankedPierceBonus ?? 0);
+  h = hashFloat64(h, em?.guardrailBankedArmorShredBonus ?? 0);
+  h = hashFloat64(h, em?.guardrailBankedRangeMult ?? 1);
+  h = hashBool(h, em?.hasOverkillConcussion === true);
+  h = hashFloat64(h, em?.overkillDirectDamageMult ?? 1);
+  h = hashFloat64(h, em?.overkillTransferRatio ?? 0);
+  h = hashFloat64(h, em?.overkillRadiusRoadUnits ?? 0);
+  h = hashFloat64(h, em?.overkillConeHalfAngleDeg ?? 0);
+  h = hashFloat64(h, em?.overkillArmorShred ?? 0);
+  h = hashFloat64(h, em?.overkillKnockbackRoadUnits ?? 0);
+  h = hashFloat64(h, em?.overkillMaxBaseDamageMult ?? 0);
+  h = hashInt32(h, em?.overkillMaxTriggersPerTick ?? 0);
+  h = hashInt32(h, em?.overkillTriggersThisTick ?? 0);
+  h = hashBool(h, em?.hasEmberDetonator === true);
+  h = hashFloat64(h, em?.emberDirectDamageMult ?? 1);
+  h = hashInt32(h, em?.emberMaxChargesPerTarget ?? 0);
+  h = hashInt32(h, em?.emberMaxGlobalCharges ?? 0);
+  h = hashInt32(h, em?.emberChargeDurationTicks ?? 0);
+  h = hashInt32(h, em?.emberAttachCooldownTicks ?? 0);
+  h = hashInt32(h, em?.emberHoldFireDetonateTicks ?? 0);
+  h = hashFloat64(h, em?.emberFlatBlastDamage ?? 0);
+  h = hashFloat64(h, em?.emberBaseDamageScale ?? 0);
+  h = hashFloat64(h, em?.emberAutoOverloadDamageMult ?? 1);
+  h = hashFloat64(h, em?.emberBlastRadiusRoadUnits ?? 0);
+  h = hashFloat64(h, em?.emberArmorShred ?? 0);
+  h = hashInt32(h, em?.emberBurnDurationTicks ?? 0);
+  h = hashFloat64(h, em?.emberBurnDps ?? 0);
+  h = hashInt32(h, em?.emberHoldFireTicks ?? 0);
+  h = hashInt32(h, em?.globalEmberChargeCount ?? 0);
+  h = hashBool(h, em?.hasArcConductor === true);
+  h = hashFloat64(h, em?.arcDirectDamageMult ?? 1);
+  h = hashInt32(h, em?.arcAnchorDurationTicks ?? 0);
+  h = hashInt32(h, em?.arcMaxGlobalAnchors ?? 0);
+  h = hashFloat64(h, em?.arcChainRadiusRoadUnits ?? 0);
+  h = hashInt32(h, em?.arcMaxHops ?? 0);
+  h = hashFloat64(h, em?.arcDamageRatio ?? 0);
+  h = hashFloat64(h, em?.arcArmorShred ?? 0);
+  h = hashInt32(h, em?.arcDischargeCooldownDurationTicks ?? 0);
+  h = hashInt32(h, em?.arcDischargeCooldownTicks ?? 0);
+  h = hashBool(h, em?.hasAegisDischarge === true);
+  h = hashFloat64(h, em?.aegisTideStartShield ?? 0);
+  h = hashFloat64(h, em?.aegisMinMaxBarrier ?? 0);
+  h = hashInt32(h, em?.aegisHitsPerRefill ?? 0);
+  h = hashFloat64(h, em?.aegisShieldRefillAmount ?? 0);
+  h = hashInt32(h, em?.aegisForgeCooldownResetTicks ?? 0);
+  h = hashFloat64(h, em?.aegisShieldCostPerTrigger ?? 0);
+  h = hashInt32(h, em?.aegisDischargeIntervalTicks ?? 0);
+  h = hashFloat64(h, em?.aegisEmpoweredDamageMult ?? 1);
+  h = hashFloat64(h, em?.aegisUnempoweredDirectMult ?? 1);
+  h = hashFloat64(h, em?.aegisEmpoweredArmorShredBonus ?? 0);
+  h = hashFloat64(h, em?.aegisEmpoweredKnockbackRoadUnits ?? 0);
+  h = hashFloat64(h, em?.aegisUnshieldedIncomingMult ?? 1);
+  h = hashInt32(h, em?.aegisHitCounter ?? 0);
+  h = hashInt32(h, em?.aegisForgeCooldownTicks ?? 0);
+  h = hashInt32(h, em?.aegisDischargeCooldownTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredWindowTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredMaxShots ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredRemainingTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredShotsLeft ?? 0);
+  h = hashBool(h, em?.hasShoulderAutocannon === true);
+  h = hashInt32(h, em?.shoulderFireIntervalTicks ?? 0);
+  h = hashFloat64(h, em?.shoulderTurretDamage ?? 0);
+  h = hashFloat64(h, em?.shoulderTurretArmorShred ?? 0);
+  h = hashFloat64(h, em?.shoulderTurretRangePx ?? 0);
+  h = hashInt32(h, em?.shoulderMaxAmmoCharges ?? 0);
+  h = hashInt32(h, em?.shoulderTideStartAmmoCharges ?? 0);
+  h = hashFloat64(h, em?.shoulderHeatPerCharge ?? 0);
+  h = hashFloat64(h, em?.shoulderMinBaseHeatFloorRatio ?? 0);
+  h = hashInt32(h, em?.shoulderAmmoCharges ?? 0);
+  h = hashFloat64(h, em?.shoulderChargeHeatAccumulator ?? 0);
+  h = hashInt32(h, em?.lastMainHitAsherId ?? 0);
+  h = hashInt32(h, em?.lastMainHitTick ?? -1);
+  h = hashBool(h, em?.hasArcPylon === true);
+  h = hashFloat64(h, em?.pylonHeatThreshold ?? 0);
+  h = hashFloat64(h, em?.pylonMinBaseHeatFloorRatio ?? 0);
+  h = hashInt32(h, em?.pylonLifetimeTicks ?? 0);
+  h = hashInt32(h, em?.pylonMaxActive ?? 0);
+  h = hashInt32(h, em?.pylonPulseIntervalTicks ?? 0);
+  h = hashFloat64(h, em?.pylonPulseRadiusRoadUnits ?? 0);
+  h = hashInt32(h, em?.pylonPulseMaxTargets ?? 0);
+  h = hashFloat64(h, em?.pylonPulseDamage ?? 0);
+  h = hashFloat64(h, em?.pylonPulseArmorShred ?? 0);
+  h = hashFloat64(h, em?.pylonRelayRadiusRoadUnits ?? 0);
+  h = hashInt32(h, em?.pylonRelayMaxTargets ?? 0);
+  h = hashFloat64(h, em?.pylonRelayDamageRatio ?? 0);
+  h = hashFloat64(h, em?.pylonRelayArmorShred ?? 0);
+  h = hashInt32(h, em?.pylonRelayCooldownDurationTicks ?? 0);
+  h = hashInt32(h, em?.pylonGlobalRelayCooldownTicks ?? 0);
+  h = hashFloat64(h, em?.pylonDirectDamageMult ?? 1);
+  h = hashFloat64(h, em?.pylonHeatAccumulator ?? 0);
 
   h = hashString(h, state.activeDraftKind ?? '');
 
@@ -448,6 +609,9 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, choice.category);
     h = hashString(h, choice.summary);
     h = hashString(h, choice.kind ?? '');
+    h = hashString(h, choice.archetype ?? '');
+    h = hashString(h, choice.rarity ?? '');
+    h = hashString(h, choice.oneLiner ?? '');
   }
 
   if (state.summary !== null) {
