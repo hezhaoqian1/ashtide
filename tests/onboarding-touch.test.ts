@@ -837,6 +837,164 @@ describe('OnboardingFlowController', () => {
     midInterruptCtrl.step(1, 'combat', false);
     expect(midInterruptCtrl.getViewState(viewInput).confirmAlpha).toBe(0);
   });
+
+  it('BUG-5A: syncExternalProgress monotonically merges multi-tab progress, clears stale patches/timers on completion, and preserves single-tab confirm toasts', () => {
+    const viewInput = {
+      phase: 'combat' as const,
+      isTouchMode: false,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    // 1. Fresh controller receives external completed=true while holding active aim toast & unflushed patch
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    ctrl.recordAimMove(200, 400);
+    ctrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(ctrl.recordHit(1)).toEqual({ aimed: true });
+    expect(ctrl.hasPendingPatch()).toBe(true);
+    expect(ctrl.getViewState(viewInput).confirmText).toBe('✓ 瞄准就绪');
+    expect(ctrl.getViewState(viewInput).confirmAlpha).toBe(1);
+    expect(ctrl.step(1000, 'combat', false)).toBe(false); // accrue stepElapsedMs on throttle_redline
+
+    expect(
+      ctrl.syncExternalProgress({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(true);
+    expect(ctrl.isCompleted()).toBe(true);
+    expect(ctrl.getStep()).toBe('done');
+    expect(ctrl.getProgressSnapshot()).toEqual({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    expect(ctrl.hasPendingPatch()).toBe(false);
+    expect(ctrl.consumePendingPatch()).toBeNull();
+    expect(ctrl.consumeStepCompletedCue()).toBe(false);
+    const doneView = ctrl.getViewState(viewInput);
+    expect(doneView.active).toBe(false);
+    expect(doneView.bannerVisible).toBe(false);
+    expect(doneView.cueTarget).toBe('none');
+    expect(doneView.confirmText).toBe('');
+    expect(doneView.confirmAlpha).toBe(0);
+
+    // Steady-state no-op returns false (O(1) zero-churn) and never regresses on stale false fields
+    expect(
+      ctrl.syncExternalProgress({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(false);
+    expect(
+      ctrl.syncExternalProgress({
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      }),
+    ).toBe(false);
+    expect(ctrl.isCompleted()).toBe(true);
+
+    // 2. Partial external advancement: advances step cleanly without double-triggering confirm toasts or losing timeout budget
+    const partialCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    expect(partialCtrl.step(4000, 'combat', false)).toBe(false);
+    expect(partialCtrl.syncExternalProgress({ aimed: true })).toBe(true);
+    expect(partialCtrl.getStep()).toBe('throttle_redline');
+    expect(partialCtrl.isCompleted()).toBe(false);
+    expect(partialCtrl.consumeStepCompletedCue()).toBe(false);
+    expect(partialCtrl.getViewState(viewInput).confirmAlpha).toBe(0);
+    // Reset stepElapsedMs grants full Step 2 timeout budget (16000ms)
+    expect(partialCtrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS - 100, 'combat', false)).toBe(false);
+    expect(partialCtrl.getStep()).toBe('throttle_redline');
+
+    // External pickedCard while throttle still incomplete keeps currentStep on first incomplete step ('throttle_redline')
+    expect(partialCtrl.syncExternalProgress({ pickedCard: true })).toBe(true);
+    expect(partialCtrl.getStep()).toBe('throttle_redline');
+    expect(partialCtrl.isCompleted()).toBe(false);
+    expect(partialCtrl.getProgressSnapshot()).toEqual({
+      completed: false,
+      aimed: true,
+      shiftedThrottle: false,
+      pickedCard: true,
+    });
+    // Upgrade view now hides Step 3 banner because pickedCard is already externally satisfied
+    expect(
+      partialCtrl.getViewState({ ...viewInput, phase: 'upgrade' }).bannerVisible,
+    ).toBe(false);
+
+    // Completing final remaining milestone externally transitions cleanly to completed=true & done
+    expect(partialCtrl.syncExternalProgress({ shiftedThrottle: true })).toBe(true);
+    expect(partialCtrl.isCompleted()).toBe(true);
+    expect(partialCtrl.getStep()).toBe('done');
+    expect(partialCtrl.getViewState(viewInput).active).toBe(false);
+
+    // 3. Selective stale pendingPatch clearing: preserves local unflushed milestone not yet in external state
+    const patchCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    patchCtrl.recordAimMove(200, 400);
+    patchCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    patchCtrl.recordHit(1);
+    expect(patchCtrl.hasPendingPatch()).toBe(true);
+    // External only reports shiftedThrottle -> aimed remains pending, shiftedThrottle is NOT duplicated
+    expect(patchCtrl.syncExternalProgress({ shiftedThrottle: true })).toBe(true);
+    expect(patchCtrl.getStep()).toBe('pick_card');
+    expect(patchCtrl.consumePendingPatch()).toEqual({ aimed: true });
+    // Now external reports aimed=true on a fresh unflushed aim patch -> clears redundant patch bit cleanly
+    const redundantCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    redundantCtrl.recordAimMove(200, 400);
+    redundantCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    redundantCtrl.recordHit(1);
+    expect(redundantCtrl.hasPendingPatch()).toBe(true);
+    expect(redundantCtrl.syncExternalProgress({ aimed: true })).toBe(true);
+    expect(redundantCtrl.hasPendingPatch()).toBe(false);
+    expect(redundantCtrl.consumePendingPatch()).toBeNull();
+
+    // 4. Single-tab local completion toast survival: synchronous subscribe echo after local recordCardPicked() is a no-op
+    const localDoneCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(localDoneCtrl.recordCardPicked()).toEqual({ pickedCard: true, completed: true });
+    expect(localDoneCtrl.consumePendingPatch()).toEqual({ pickedCard: true, completed: true });
+    expect(
+      localDoneCtrl.syncExternalProgress({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(false);
+    const preservedToast = localDoneCtrl.getViewState(viewInput);
+    expect(preservedToast.active).toBe(true);
+    expect(preservedToast.confirmText).toBe('✓ 上手完成');
+    expect(preservedToast.confirmAlpha).toBe(1);
+
+    // 5. Disabled controller ignores external sync
+    const disabledCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+      disabled: true,
+    });
+    expect(disabledCtrl.syncExternalProgress({ completed: true })).toBe(false);
+    expect(disabledCtrl.isCompleted()).toBe(false);
+  });
 });
 
 describe('TouchControls & TouchInputTracker', () => {

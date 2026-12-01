@@ -16,6 +16,7 @@ import type {
   AshlingDef,
   FieldTuningDef,
   TidebringerDef,
+  TidebringerPhaseDef,
   TideDef,
   TurretDef,
   TurretId,
@@ -1489,6 +1490,11 @@ function isEnemyImminentMelee(enemy: ActiveEnemy, closeThreshold: number): boole
   return enemy.x <= 1e-6 || (enemy.stopRange <= 40 && enemy.x <= closeThreshold);
 }
 
+function isInterruptibleBossTelegraph(phase: TidebringerPhaseDef | undefined): boolean {
+  const kind = phase?.pressure?.kind;
+  return kind === 'lunge_surge' || kind === 'ranged_barrage';
+}
+
 function enemyThreatScore(
   enemy: ActiveEnemy,
   profile: SkillProfile,
@@ -1525,7 +1531,7 @@ function enemyThreatScore(
     profile !== 'novice' &&
     enemy.tidebringer !== undefined &&
     enemy.tbTelegraphTimer > 0 &&
-    enemy.tidebringer.phases[enemy.tbPhaseIdx]?.chargeInterrupt !== undefined
+    isInterruptibleBossTelegraph(enemy.tidebringer.phases[enemy.tbPhaseIdx])
   ) {
     if (enemy.x <= 560) {
       score += profile === 'ace' ? 6.8 : 4.8;
@@ -2829,49 +2835,60 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tryAdvanceTidebringerPhase(target);
       }
 
-      const phaseChanged = target.tbPhaseIdx !== prevPhaseIdx;
-      if (
-        !phaseChanged &&
-        target.tidebringer !== undefined &&
-        target.hp > 0 &&
-        dealt > 0 &&
-        target.tbTelegraphTimer > 0
-      ) {
-        const tbPhase = target.tidebringer.phases[target.tbPhaseIdx];
+      const applyBossTelegraphInterruptProgress = (
+        boss: ActiveEnemy,
+        prevBossShield: number,
+        dealtDamage: number,
+      ): void => {
+        if (
+          boss.tidebringer === undefined ||
+          boss.hp <= 0 ||
+          dealtDamage <= 0 ||
+          boss.tbTelegraphTimer <= 0
+        ) {
+          return;
+        }
+        const tbPhase = boss.tidebringer.phases[boss.tbPhaseIdx];
         const pr = tbPhase?.pressure;
         const ci = tbPhase?.chargeInterrupt;
         if (
-          tbPhase !== undefined &&
-          pr !== undefined &&
-          (pr.kind === 'lunge_surge' || pr.kind === 'ranged_barrage')
+          tbPhase === undefined ||
+          pr === undefined ||
+          (pr.kind !== 'lunge_surge' && pr.kind !== 'ranged_barrage')
         ) {
-          target.tbTelegraphDamage += dealt;
-          const shieldDealt =
-            prevShield > 0 ? Math.max(0, prevShield - Math.max(0, target.shield)) : 0;
-          target.tbTelegraphShieldDamage += shieldDealt;
-          const thresholdRatio =
-            ci !== undefined ? clamp(ci.damageThresholdRatio, 0, 0.35) : 0.1;
-          const damageThreshold =
-            ci !== undefined
-              ? Math.max(1, Math.ceil(target.maxHp * thresholdRatio - 1e-9))
-              : Math.max(1, Math.round(target.maxHp * thresholdRatio));
-          const shieldShattered = prevShield > 0 && target.shield <= 0;
-          const minMeaningfulShield = Math.max(10, damageThreshold * 0.2);
-          const meaningfulShieldBreak =
-            shieldShattered && target.tbTelegraphShieldDamage >= minMeaningfulShield;
-          if (meaningfulShieldBreak || target.tbTelegraphDamage >= damageThreshold) {
-            target.tbTelegraphTimer = 0;
-            target.tbTelegraphDamage = 0;
-            target.tbTelegraphShieldDamage = 0;
-            target.tbSurgeTimer = 0;
-            if (ci !== undefined) {
-              target.tbInterruptStaggerTimer = ci.staggerSec;
-              target.x = Math.min(ROAD_LENGTH, target.x + ci.pushbackRoadUnits);
-            }
-            target.tbPressureTimer = pr.intervalSec;
-            target.knockbackResist = tbPhase.knockbackResist;
-          }
+          return;
         }
+        boss.tbTelegraphDamage += dealtDamage;
+        const shieldDealt =
+          prevBossShield > 0 ? Math.max(0, prevBossShield - Math.max(0, boss.shield)) : 0;
+        boss.tbTelegraphShieldDamage += shieldDealt;
+        const thresholdRatio =
+          ci !== undefined ? clamp(ci.damageThresholdRatio, 0, 0.35) : 0.1;
+        const damageThreshold =
+          ci !== undefined
+            ? Math.max(1, Math.ceil(boss.maxHp * thresholdRatio - 1e-9))
+            : Math.max(1, Math.round(boss.maxHp * thresholdRatio));
+        const shieldShattered = prevBossShield > 0 && boss.shield <= 0;
+        const minMeaningfulShield = Math.max(10, damageThreshold * 0.2);
+        const meaningfulShieldBreak =
+          shieldShattered && boss.tbTelegraphShieldDamage >= minMeaningfulShield;
+        if (meaningfulShieldBreak || boss.tbTelegraphDamage >= damageThreshold) {
+          boss.tbTelegraphTimer = 0;
+          boss.tbTelegraphDamage = 0;
+          boss.tbTelegraphShieldDamage = 0;
+          boss.tbSurgeTimer = 0;
+          if (ci !== undefined) {
+            boss.tbInterruptStaggerTimer = ci.staggerSec;
+            boss.x = Math.min(ROAD_LENGTH, boss.x + ci.pushbackRoadUnits);
+          }
+          boss.tbPressureTimer = pr.intervalSec;
+          boss.knockbackResist = tbPhase.knockbackResist;
+        }
+      };
+
+      const phaseChanged = target.tbPhaseIdx !== prevPhaseIdx;
+      if (!phaseChanged) {
+        applyBossTelegraphInterruptProgress(target, prevShield, dealt);
       }
 
       if (isBurn) {
@@ -2890,11 +2907,22 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           const stripRatio = mods.salvageNearbyShieldStripRatio;
           for (let k = 0; k < enemies.length; k++) {
             const other = enemies[k];
-            if (other === undefined || !other.alive || other.id === target.id || other.shield <= 0) {
+            if (
+              other === undefined ||
+              !other.alive ||
+              other.id === target.id ||
+              other.shield <= 0 ||
+              other.tbStaggerTimer > 0
+            ) {
               continue;
             }
             if (Math.hypot(other.x - target.x, other.y - target.y) <= pulseR) {
-              other.shield = Math.max(0, other.shield * (1 - stripRatio));
+              const prevOtherShield = other.shield;
+              other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
+              const stripped = prevOtherShield - other.shield;
+              if (other.tidebringer !== undefined && stripped > 0) {
+                applyBossTelegraphInterruptProgress(other, prevOtherShield, stripped);
+              }
             }
           }
         }
@@ -3488,7 +3516,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     e.tbSurgeTimer = pr.durationSec;
                     e.knockbackResist = pr.surgeKnockbackResist;
                   } else if (pr.kind === 'ranged_barrage') {
-                    // Mirror src/sim/tidebringer.ts:1002,1041 — wall-parked Boss stops firing ranged_barrage (melee only)
+                    // Mirror src/sim/tidebringer.ts:1124,1164 — wall-parked Boss stops firing ranged_barrage (melee only)
                     if (e.x > 2 / 0.75 && e.x <= pr.range + 1e-6) {
                       e.tbPressureTimer = pr.intervalSec;
                       const safeBolts = Math.max(1, Math.trunc(pr.projectileCount));
@@ -3859,7 +3887,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           const tbPhaseCur = e.tidebringer?.phases[e.tbPhaseIdx];
           const tbPressure = tbPhaseCur?.pressure;
           if (
-            tbPhaseCur?.chargeInterrupt !== undefined &&
+            isInterruptibleBossTelegraph(tbPhaseCur) &&
             e.tbTelegraphTimer > 0 &&
             isWithinTurretRange(e, turret.stats.range)
           ) {

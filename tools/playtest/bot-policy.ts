@@ -10,12 +10,20 @@ export interface BotControllerState {
   lastHeatRatio: number;
   lastShotTick: number;
   lastShotTier: number;
+  cooldownHighTier: number;
   lastObservedTier: number;
   hadHeatFlarePrevTick: boolean;
   ventBarrierCycleActive: boolean;
   lastVentBarrierTick: number;
   ventBarrierGrantedTide: number;
   lastVentTide: number;
+  lastHoldFire: boolean;
+  ventBarrierArmed: boolean;
+  gearshiftTide: number;
+  gearshiftCooldownUntilTick: number;
+  gearshiftSurgeEndTick: number;
+  gearshiftSurgeShotsUsed: number;
+  gearshiftStaleStartTick: number;
 }
 
 export interface BotAimDecision {
@@ -91,6 +99,7 @@ export interface BotPolicyRuntime {
     maxHp: number | null | undefined,
     ashencrownForm?: number,
     currentHeatRatio?: number,
+    gearshiftHeatMult?: number,
   ): number;
   computeSafeCeiling(
     turretId: string,
@@ -103,6 +112,7 @@ export interface BotPolicyRuntime {
     ashencrownForm?: number,
     flareMarginOverride?: number,
     currentHeatRatio?: number,
+    gearshiftHeatMult?: number,
   ): number;
   decideAim(
     policy: BotPolicyName,
@@ -252,12 +262,20 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       lastHeatRatio: -1,
       lastShotTick: -1000,
       lastShotTier: -1,
+      cooldownHighTier: -1,
       lastObservedTier: 1,
       hadHeatFlarePrevTick: false,
       ventBarrierCycleActive: false,
       lastVentBarrierTick: -1000,
       ventBarrierGrantedTide: -1,
       lastVentTide: -1,
+      lastHoldFire: false,
+      ventBarrierArmed: false,
+      gearshiftTide: -1,
+      gearshiftCooldownUntilTick: -1000,
+      gearshiftSurgeEndTick: -1000,
+      gearshiftSurgeShotsUsed: 0,
+      gearshiftStaleStartTick: -1,
     };
   }
 
@@ -359,7 +377,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       }
       if (Array.isArray(appliedCardIds)) {
         if (hasCard(appliedCardIds, 'tide-blood-surge')) {
-          speed *= 1.02;
+          speed *= 1.04;
         }
         if (hasCard(appliedCardIds, 'tide-glass-bounty')) {
           speed *= 1.06;
@@ -432,6 +450,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     maxHp: number | null | undefined,
     ashencrownForm = 0,
     currentHeatRatio = -1,
+    gearshiftHeatMult?: number,
   ): number {
     let heatPerShot = BASE_HEAT_PER_SHOT[turretId] ?? 12.0;
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
@@ -463,9 +482,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (ashencrownForm === 3) {
       heatPerShot *= 1.18;
     }
-    // [R30-2] #21 gearshift-surge imposes 1.30x heat when remaining in one tier > 2.2s (132 ticks)
+    // [R30-2 / R31-2] #21 gearshift-surge: 0.55x during 0.80s surge window, 1.0x fresh (<2.2s),
+    // 1.30x only when stale (>=2.2s); default to conservative 1.30x when called statelessly.
     if (hasCard(appliedCardIds, 'chassis-gearshift-surge')) {
-      heatPerShot *= 1.3;
+      const mult =
+        typeof gearshiftHeatMult === 'number' && Number.isFinite(gearshiftHeatMult)
+          ? gearshiftHeatMult
+          : 1.3;
+      heatPerShot *= mult;
     }
     // [R30-2] #22 redline-governor grants 0.76x shot heat (1e36192) ONLY when heatRatioBeforeShot >= 0.70
     // (leave un-discounted when currentHeatRatio < 0.70 or for upshift surcharges passed as -1)
@@ -488,6 +512,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     maxHp: number | null | undefined,
     ashencrownForm = 0,
     currentHeatRatio = -1,
+    gearshiftHeatMult?: number,
   ): number {
     const safeMaxHeat = Number.isFinite(maxHeat) && maxHeat > 0 ? maxHeat : 100;
     const effHeat = computeEffectiveHeatPerShot(
@@ -497,6 +522,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       maxHp,
       ashencrownForm,
       currentHeatRatio,
+      gearshiftHeatMult,
     );
     const mult = TIER_HEAT_MULT[clampTier(tier)] ?? 1.0;
     return (effHeat * mult) / safeMaxHeat;
@@ -513,10 +539,11 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     ashencrownForm = 0,
     flareMarginOverride?: number,
     currentHeatRatio = -1,
+    gearshiftHeatMult?: number,
   ): number {
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
     const overheatLimit = hasRedlineGov ? 0.9 : 1.0;
-    const maxCeiling = hasRedlineGov ? 0.87 : 0.89;
+    const maxCeiling = hasRedlineGov ? 0.88 : 0.89;
     const nextShot = computeNextShotHeatRatio(
       turretId,
       currentTier,
@@ -526,6 +553,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       maxHp,
       ashencrownForm,
       currentHeatRatio,
+      gearshiftHeatMult,
     );
     const flareMargin =
       typeof flareMarginOverride === 'number' && Number.isFinite(flareMarginOverride)
@@ -535,7 +563,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
             ? 0.1
             : 0.18
           : 0;
-    const baseCeiling = Math.min(maxCeiling, overheatLimit - 0.015 - nextShot);
+    const govSafetyMargin = hasRedlineGov ? (currentHeatRatio >= 0.7 ? 0.008 : 0.012) : 0.015;
+    const baseCeiling = Math.min(maxCeiling, overheatLimit - govSafetyMargin - nextShot);
     return clamp(baseCeiling - flareMargin, 0.25, maxCeiling);
   }
 
@@ -1303,30 +1332,96 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     }
 
     const currentTier = clampTier(turret.throttleTier);
-    const heatRatio = clamp(turret.heat / turret.maxHeat, 0, 1.5);
+    const maxHeatSafe = turret.maxHeat > 0 && Number.isFinite(turret.maxHeat) ? turret.maxHeat : 100;
+    const heatRatio = clamp(turret.heat / maxHeatSafe, 0, 1.5);
     const tick = Number.isFinite(snapshot.tick) ? snapshot.tick : 0;
+    const currentTide =
+      typeof snapshot.tide === 'number' && Number.isFinite(snapshot.tide)
+        ? Math.trunc(snapshot.tide)
+        : null;
 
     const ashencrownForm = detectActiveAshencrownForm(snapshot.ashers);
     let hasHeatFlareTelegraph = false;
     let hasHeavyHeatFlareTelegraph = false;
+    let asherHeatThreat = 0;
+    let maxAsherSimY = 0;
     if (Array.isArray(snapshot.ashers)) {
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
         const a = snapshot.ashers[i];
-        if (a && a.hp > 0 && a.telegraphKind === 'heat_flare') {
+        if (!a || !(a.hp > 0)) {
+          continue;
+        }
+        if (a.simY > maxAsherSimY) {
+          maxAsherSimY = a.simY;
+        }
+        if (a.telegraphKind === 'heat_flare') {
           hasHeatFlareTelegraph = true;
           const isAshencrown =
             a.kind === 'tidebringer-ashencrown' ||
             (typeof a.name === 'string' && a.name.indexOf('终烬') >= 0);
           if (!isAshencrown) {
             hasHeavyHeatFlareTelegraph = true;
-            break;
           }
+        }
+        // [R31-1] Account for non-telegraphed heat-on-hit ashers (#8 scorch-hexer +9 at stopY=415,
+        // flare-skitter +10 on imminent breach) so tactical-v2 never gets surprise-overheated.
+        if (a.kind === 'scorch-hexer' && a.simY >= 340) {
+          asherHeatThreat += 9 / maxHeatSafe;
+        } else if (a.kind === 'flare-skitter' && a.simY >= 620) {
+          asherHeatThreat += 10 / maxHeatSafe;
         }
       }
     }
 
+    const prevHeatRatio = controller.lastHeatRatio;
+    const prevHoldFire = controller.lastHoldFire;
     const prevObservedTier = controller.lastObservedTier;
     const prevHadHeatFlare = controller.hadHeatFlarePrevTick;
+    const hasGearshiftSurge = hasCard(appliedCardIds, 'chassis-gearshift-surge');
+
+    // [R31-2] Track #21 chassis-gearshift-surge timers (2.60s / 156t cooldown, 0.80s / 48t surge window,
+    // 2.20s / 132t stale-tier tax) so bot uses accurate 0.55x / 1.0x / 1.30x shot heat & shifts on beat.
+    if (hasGearshiftSurge) {
+      if (currentTide !== null && controller.gearshiftTide !== currentTide) {
+        controller.gearshiftTide = currentTide;
+        controller.gearshiftCooldownUntilTick = -1000;
+        controller.gearshiftSurgeEndTick = -1000;
+        controller.gearshiftSurgeShotsUsed = 0;
+        controller.gearshiftStaleStartTick = -1;
+      }
+      if (turret.overheated) {
+        controller.gearshiftSurgeEndTick = -1000;
+        controller.gearshiftSurgeShotsUsed = 0;
+        controller.gearshiftStaleStartTick = -1;
+      } else {
+        if (
+          prevHeatRatio >= 0 &&
+          currentTier !== prevObservedTier &&
+          tick >= controller.gearshiftCooldownUntilTick
+        ) {
+          controller.gearshiftCooldownUntilTick = tick + 156;
+          controller.gearshiftSurgeEndTick = tick + 48;
+          controller.gearshiftSurgeShotsUsed = 0;
+          controller.gearshiftStaleStartTick = tick;
+        } else if (controller.gearshiftStaleStartTick < 0 && snapshot.hasEngageable) {
+          controller.gearshiftStaleStartTick = tick;
+        }
+      }
+    } else {
+      controller.gearshiftCooldownUntilTick = -1000;
+      controller.gearshiftSurgeEndTick = -1000;
+      controller.gearshiftSurgeShotsUsed = 0;
+      controller.gearshiftStaleStartTick = -1;
+    }
+
+    const activeGearshiftMult = !hasGearshiftSurge
+      ? 1.0
+      : tick <= controller.gearshiftSurgeEndTick - 2 && controller.gearshiftSurgeShotsUsed < 4
+        ? 0.55
+        : controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 124
+          ? 1.3
+          : 1.0;
+
     const nextShotCurrentForDetect = computeNextShotHeatRatio(
       turretId,
       currentTier,
@@ -1335,6 +1430,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.hp,
       snapshot.maxHp,
       ashencrownForm,
+      prevHeatRatio >= 0 ? prevHeatRatio : heatRatio,
+      activeGearshiftMult,
     );
     const effRateForDetect = computeEffectiveFireRate(
       turretId,
@@ -1352,32 +1449,47 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       controller.lastShotTick >= 0 && tick >= controller.lastShotTick
         ? tick - controller.lastShotTick
         : prevReloadForDetect;
-    const heatDelta = controller.lastHeatRatio >= 0 ? heatRatio - controller.lastHeatRatio : 0;
-    // Record a real barrel shot without false triggers from heat_flare, ember-spitter heatOnHit,
-    // or mid-cooldown upshift surcharges:
-    // - Same/lower tier: heat jump > 0.5% after at least 75% of reload elapsed.
-    // - Upshift tick (e.g. 0->1 when cooldown reached ~0): require BOTH >= 85% reload elapsed AND
-    //   heatDelta >= 0.85 * nextShotCurrent so surcharge + spitter hits never falsely latch inSafeMidReload.
+    const heatDelta = prevHeatRatio >= 0 ? heatRatio - prevHeatRatio : 0;
+    // [R29-D1-2 / R31-1] Combine Boss heat_flare (+8 Ashencrown P1 -> 0.10, +16 Ironspine/Breachfang -> 0.18)
+    // with active #8 scorch-hexer (+9 each) & approaching flare-skitter (+10) heat-on-hit reserve.
+    const bossFlareMargin = hasHeatFlareTelegraph ? (hasHeavyHeatFlareTelegraph ? 0.18 : 0.1) : 0;
+    const asherHeatMargin = asherHeatThreat > 0 ? Math.min(0.3, asherHeatThreat + 0.025) : 0;
+    const flareMargin = Math.min(0.36, bossFlareMargin + asherHeatMargin);
+
+    // Record a real barrel shot without false triggers from heat_flare, scorch-hexer/flare-skitter
+    // external heat, holdFire pauses, or mid-cooldown upshift surcharges.
+    // Lower bound scales with nextShot so low-heat ashrain #21+#22 surge shots (+0.0026) are tracked
+    // while +9 scorch-hexer spits (+0.086) never forge a heavy-cannon barrel shot.
+    const minBarrelDelta = Math.max(0.001, nextShotCurrentForDetect * 0.68 - 0.006);
+    const maxBarrelDelta = nextShotCurrentForDetect * 1.25 + 0.008;
     const detectedBarrelShot =
-      controller.lastHeatRatio >= 0 &&
+      prevHeatRatio >= 0 &&
+      !prevHoldFire &&
       !prevHadHeatFlare &&
       !hasHeatFlareTelegraph &&
       ((currentTier <= prevObservedTier &&
-        heatDelta > 0.005 &&
+        heatDelta >= minBarrelDelta &&
+        heatDelta <= maxBarrelDelta &&
         ticksSincePrevShot >= Math.floor(prevReloadForDetect * 0.75)) ||
         (currentTier > prevObservedTier &&
           ticksSincePrevShot >= Math.floor(prevReloadForDetect * 0.85) &&
           nextShotCurrentForDetect > 0.02 &&
-          heatDelta >= nextShotCurrentForDetect * 0.85));
+          heatDelta >= nextShotCurrentForDetect * 0.85 &&
+          heatDelta <= nextShotCurrentForDetect * 1.6 + 0.05));
     if (detectedBarrelShot) {
       controller.lastShotTick = tick;
       controller.lastShotTier = currentTier;
+      controller.cooldownHighTier = currentTier;
+      if (hasGearshiftSurge && tick <= controller.gearshiftSurgeEndTick) {
+        controller.gearshiftSurgeShotsUsed += 1;
+      }
+    } else if (controller.cooldownHighTier >= 0 && currentTier > controller.cooldownHighTier) {
+      controller.cooldownHighTier = currentTier;
     }
     controller.lastHeatRatio = heatRatio;
     controller.lastObservedTier = currentTier;
     controller.hadHeatFlarePrevTick = hasHeatFlareTelegraph;
-    // [R29-D1-2] Ashencrown Phase 1 heat_flare is +8 (0.10 margin); Ironspine (+16) / Breachfang (+16) use 0.18 margin
-    const flareMargin = hasHeatFlareTelegraph ? (hasHeavyHeatFlareTelegraph ? 0.18 : 0.1) : 0;
+
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
     const overheatLimit = hasRedlineGov ? 0.9 : 1.0;
     const safeCeiling = computeSafeCeiling(
@@ -1391,7 +1503,31 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       ashencrownForm,
       flareMargin,
       heatRatio,
+      activeGearshiftMult,
     );
+
+    const finish = (action: 'up' | 'down' | 'none', holdFire: boolean): BotThrottleDecision => {
+      controller.lastHoldFire = holdFire;
+      return { action, holdFire, safeCeiling };
+    };
+
+    // [R31-2] Mirror live engine.ts:4037-4048 ventBarrierArmed: ONLY verified barrel shots
+    // pushing >=55% (with no active heat-on-hit threat) arm emergency-purge-shield;
+    // external heat flares and post-intermission residual heat NEVER arm it.
+    if (hasCard(appliedCardIds, 'survival-emergency-purge-shield')) {
+      if (currentTide !== null && controller.lastVentTide !== currentTide) {
+        controller.lastVentTide = currentTide;
+        controller.ventBarrierCycleActive = false;
+        controller.ventBarrierArmed = false;
+      }
+      if (turret.overheated) {
+        controller.ventBarrierArmed = false;
+      } else if (detectedBarrelShot && heatRatio >= 0.55 && asherHeatMargin === 0) {
+        controller.ventBarrierArmed = true;
+      }
+    } else {
+      controller.ventBarrierArmed = false;
+    }
 
     // Clear ack once sim reflects the requested tier
     if (controller.pendingTargetTier !== null && currentTier === controller.pendingTargetTier) {
@@ -1407,16 +1543,19 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.maxHp,
       ashencrownForm,
       heatRatio,
+      activeGearshiftMult,
     );
     const imminentOverheatAtT0 =
       !turret.overheated &&
       currentTier === 0 &&
-      heatRatio + nextShot0 + flareMargin >= overheatLimit - 0.03;
-    // [R26-1.1 / R30-2] When net-heating even in Tier 0 (e.g. chassis-kill-vent + redline-adrenaline),
-    // briefly feather RMB above tier0RedlineCap so shots land inside Redline [0.70, 0.90]
-    // (or strictly below 0.90 forced overheat under chassis-redline-governor).
-    const t0UpperBound = hasRedlineGov ? 0.87 : 0.9;
-    const tier0RedlineCap = Math.max(0.71, t0UpperBound - nextShot0 - flareMargin);
+      heatRatio + nextShot0 + flareMargin >= overheatLimit - 0.025;
+    // [R26-1.1 / R30-2 / R31-1] When net-heating even in Tier 0 or facing scorch-hexer/flare heat,
+    // briefly feather RMB above tier0RedlineCap so shots stay strictly below overheatLimit.
+    const t0UpperBound = hasRedlineGov ? 0.875 : 0.9;
+    const tier0RedlineCap = Math.max(
+      flareMargin > 0 ? 0.45 : 0.71,
+      t0UpperBound - nextShot0 - flareMargin,
+    );
     const holdFireAtT0 =
       imminentOverheatAtT0 ||
       (!turret.overheated &&
@@ -1427,17 +1566,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     // Hitstop guard: never emit Q/E while frozen (prevents duplicate stacked shifts),
     // while preserving Tier-0 holdFire in tactical mode so RMB is not dropped right before unfreeze.
     if (Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0) {
-      return {
-        action: 'none',
-        holdFire: policy === 'tactical' && holdFireAtT0,
-        safeCeiling,
-      };
+      return finish('none', policy === 'tactical' && holdFireAtT0);
     }
 
     if (turret.overheated) {
       controller.pendingTargetTier = null;
       controller.ventBarrierCycleActive = false;
-      return { action: 'none', holdFire: false, safeCeiling };
+      controller.ventBarrierArmed = false;
+      return finish('none', false);
     }
 
     // Check if an unacknowledged throttle shift is still in flight
@@ -1456,7 +1592,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
 
     // Dumb tier: aim nearest, NEVER shift throttle, never hold fire, pick first card
     if (policy === 'dumb') {
-      return { action: 'none', holdFire: false, safeCeiling };
+      return finish('none', false);
     }
 
     // Tactical policy: Redline [0.70, 0.90] cruise + single-shot overshoot guard (C1-1 fixed)
@@ -1469,6 +1605,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.maxHp,
       ashencrownForm,
       heatRatio,
+      activeGearshiftMult,
     );
     const nextShot2 = computeNextShotHeatRatio(
       turretId,
@@ -1479,6 +1616,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.maxHp,
       ashencrownForm,
       heatRatio,
+      activeGearshiftMult,
     );
     const nextShot3 = computeNextShotHeatRatio(
       turretId,
@@ -1489,6 +1627,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.maxHp,
       ashencrownForm,
       heatRatio,
+      activeGearshiftMult,
     );
     const nextShotCurrent = computeNextShotHeatRatio(
       turretId,
@@ -1499,6 +1638,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.maxHp,
       ashencrownForm,
       heatRatio,
+      activeGearshiftMult,
     );
     const safeCeilingTier1 = computeSafeCeiling(
       turretId,
@@ -1511,6 +1651,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       ashencrownForm,
       flareMargin,
       heatRatio,
+      activeGearshiftMult,
     );
 
     const shouldHoldFireOnDownshift = (): boolean => {
@@ -1526,32 +1667,17 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         snapshot.maxHp,
         ashencrownForm,
         heatRatio,
+        activeGearshiftMult,
       );
-      return heatRatio + nextShotAfterDown + flareMargin >= overheatLimit - 0.03;
+      return heatRatio + nextShotAfterDown + flareMargin >= overheatLimit - 0.025;
     };
 
-    // [R25-1.3 / R26-1.1 / R29-D1-1] Active manual_vent_barrier (survival-emergency-purge-shield):
-    // vent 56% -> <=47% (+20 barrier, maxGrantsPerTide: 1, cap 36 retained across tides).
-    // Evaluated BEFORE cold-bore so cold-bore never dead-codes emergency-purge-shield when external heat pushes >=56%.
+    // [R25-1.3 / R26-1.1 / R29-D1-1 / R31-2] Active manual_vent_barrier (survival-emergency-purge-shield):
+    // ONLY vent when genuinely armed by barrel shots (heat>=55%), cooling to <=47% (+20 barrier, max 1/tide).
     if (hasCard(appliedCardIds, 'survival-emergency-purge-shield')) {
-      const currentTide =
-        typeof snapshot.tide === 'number' && Number.isFinite(snapshot.tide)
-          ? Math.trunc(snapshot.tide)
-          : null;
-      if (currentTide !== null && controller.lastVentTide !== currentTide) {
-        controller.lastVentTide = currentTide;
-        controller.ventBarrierCycleActive = false;
-      }
       const grantAlreadyUsedThisTide =
         currentTide !== null && controller.ventBarrierGrantedTide === currentTide;
 
-      let maxAsherSimY = 0;
-      for (let i = 0; i < snapshot.ashers.length; i += 1) {
-        const a = snapshot.ashers[i];
-        if (a && a.hp > 0 && a.simY > maxAsherSimY) {
-          maxAsherSimY = a.simY;
-        }
-      }
       const hpRatioNow =
         typeof snapshot.hp === 'number' &&
         typeof snapshot.maxHp === 'number' &&
@@ -1564,21 +1690,24 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         hpRatioNow < 0.8 && maxAsherSimY < 560 && tick - controller.lastVentBarrierTick >= 540;
       const quietVentWindow = maxAsherSimY < 380 && tick - controller.lastVentBarrierTick >= 600;
       if (
+        controller.ventBarrierArmed &&
         !grantAlreadyUsedThisTide &&
         !controller.ventBarrierCycleActive &&
         (hurtVentWindow || quietVentWindow) &&
         heatRatio >= 0.56 &&
         heatRatio < 0.84 &&
-        !hasHeatFlareTelegraph
+        !hasHeatFlareTelegraph &&
+        asherHeatMargin === 0
       ) {
         controller.ventBarrierCycleActive = true;
       }
       if (controller.ventBarrierCycleActive) {
-        if (maxAsherSimY >= 600 || hasHeatFlareTelegraph) {
+        if (maxAsherSimY >= 600 || hasHeatFlareTelegraph || asherHeatMargin > 0) {
           controller.ventBarrierCycleActive = false;
           controller.lastVentBarrierTick = Math.max(controller.lastVentBarrierTick, tick - 360);
         } else if (heatRatio <= 0.47) {
           controller.ventBarrierCycleActive = false;
+          controller.ventBarrierArmed = false;
           controller.lastVentBarrierTick = tick;
           if (currentTide !== null) {
             controller.ventBarrierGrantedTide = currentTide;
@@ -1587,9 +1716,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           if (currentTier > 1 && canEmitShift) {
             controller.lastThrottleTick = tick;
             controller.pendingTargetTier = currentTier - 1;
-            return { action: 'down', holdFire: true, safeCeiling };
+            return finish('down', true);
           }
-          return { action: 'none', holdFire: true, safeCeiling };
+          return finish('none', true);
         }
       }
     } else {
@@ -1606,7 +1735,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     const reloadTicks = Math.max(1, Math.floor(60 / (effFireRate * curRateMult)));
     const ticksSinceShot =
       tick >= controller.lastShotTick ? tick - controller.lastShotTick : reloadTicks;
-    // [R25-1.2] Mirror src/sim/engine.ts:2328-2381 mid-cooldown upshift heat surcharge so tactical
+    // [R25-1.2] Mirror src/sim/engine.ts mid-cooldown upshift heat surcharge so tactical
     // never upshifts 0->1 or 1->2 while fireCooldown > 0 only to immediately bounce back down.
     const effHeatPerShot = computeEffectiveHeatPerShot(
       turretId,
@@ -1614,8 +1743,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       snapshot.hp,
       snapshot.maxHp,
       ashencrownForm,
+      -1,
+      activeGearshiftMult,
     );
-    const maxHeatSafe = turret.maxHeat > 0 && Number.isFinite(turret.maxHeat) ? turret.maxHeat : 100;
     const lastTierForReload = controller.lastShotTier >= 0 ? controller.lastShotTier : currentTier;
     const lastRateMult = TIER_RATE_MULT[lastTierForReload] ?? 1.0;
     const lastReloadTicks = Math.max(1, Math.floor(60 / (effFireRate * lastRateMult)));
@@ -1627,14 +1757,16 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       if (remFrac <= 0 || controller.lastShotTier < 0) {
         return 0;
       }
-      const paidMult = TIER_HEAT_MULT[controller.lastShotTier] ?? 1.0;
+      const paidTier =
+        controller.cooldownHighTier >= 0 ? controller.cooldownHighTier : controller.lastShotTier;
+      const paidMult = TIER_HEAT_MULT[paidTier] ?? 1.0;
       const nextMult = TIER_HEAT_MULT[targetTier] ?? 1.0;
       if (nextMult <= paidMult) {
         return 0;
       }
       return ((nextMult - paidMult) * effHeatPerShot * remFrac) / maxHeatSafe;
     };
-    const canSafelyUpshiftTo = (targetTier: number): boolean => {
+    const canSafelyUpshiftTo = (targetTier: number, multOverride = activeGearshiftMult): boolean => {
       const surcharge = estimateUpshiftSurcharge(targetTier);
       const postSurchargeHeat = heatRatio + surcharge;
       const nextCeiling = computeSafeCeiling(
@@ -1648,6 +1780,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         ashencrownForm,
         flareMargin,
         postSurchargeHeat,
+        multOverride,
       );
       const nextShotForTarget = computeNextShotHeatRatio(
         turretId,
@@ -1658,125 +1791,222 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         snapshot.maxHp,
         ashencrownForm,
         postSurchargeHeat,
+        multOverride,
       );
+      const ceilingEps = hasRedlineGov ? 0.004 : 0.015;
+      const upshiftOhBuf =
+        hasRedlineGov && postSurchargeHeat >= 0.7 ? 0.01 : hasRedlineGov ? 0.018 : 0.04;
       return (
-        postSurchargeHeat < nextCeiling - 0.015 &&
-        postSurchargeHeat + nextShotForTarget + flareMargin < overheatLimit - 0.04
+        postSurchargeHeat < nextCeiling - ceilingEps &&
+        postSurchargeHeat + nextShotForTarget + flareMargin < overheatLimit - upshiftOhBuf
       );
     };
 
-    // [C1-1 / R28-D1.2 / R29-D1-2] While a heavy cannon (reloadTicks >= 16) is mid-reload after a verified Tier-1 shot,
-    // cool passively in Tier 1 instead of dropping to Tier 0 on tick +1; tighten under Ashencrown Law 1 (0.82x cooling).
-    const midReloadFrac = ashencrownForm === 1 ? 0.68 : 0.82;
-    const midReloadMarginTicks = ashencrownForm === 1 ? 8 : 6;
+    // [C1-1 / R28-D1.2 / R29-D1-2 / R31-2] While a heavy cannon (reloadTicks >= 16) is mid-reload after
+    // a verified shot, cool passively in that tier instead of dropping on tick +1 (which expands remaining
+    // cooldown and cools cinderlob straight below 0.70 Redline). Under #22 redline-governor on slow heavy
+    // cannons (cinderlob: Tier-1 cooling 18.6 > 17.1 Redline shot), trim remaining cooldown via a brief
+    // paid Tier-2 acceleration window so the next Tier-1 shot lands cleanly inside [0.70, 0.72].
+    const isSlowGovCannon =
+      hasRedlineGov && (BASE_HEAT_PER_SHOT[turretId] ?? 12) / maxHeatSafe >= 0.2 && flareMargin === 0;
+    const midReloadFrac =
+      ashencrownForm === 1
+        ? isSlowGovCannon && reloadTicks >= 35
+          ? 0.72
+          : 0.68
+        : isSlowGovCannon && currentTier === 2
+          ? 0.78
+          : isSlowGovCannon && reloadTicks >= 30
+            ? 0.88
+            : 0.82;
+    const midReloadMarginTicks =
+      ashencrownForm === 1
+        ? 8
+        : isSlowGovCannon && currentTier === 2
+          ? 8
+          : isSlowGovCannon && reloadTicks >= 30
+            ? 4
+            : 6;
     const safeMidReloadWindow = Math.min(
       Math.floor(reloadTicks * midReloadFrac),
       reloadTicks - midReloadMarginTicks,
     );
-    const inSafeMidReload =
-      currentTier === 1 &&
+    const inSlowGovTier2Boost =
+      isSlowGovCannon &&
+      currentTier === 2 &&
       controller.lastShotTier === 1 &&
-      reloadTicks >= 16 &&
-      safeMidReloadWindow > 0 &&
+      controller.cooldownHighTier >= 2 &&
       ticksSinceShot >= 0 &&
-      ticksSinceShot < safeMidReloadWindow &&
+      ticksSinceShot < Math.min(Math.floor(lastReloadTicks * 0.86), lastReloadTicks - 6) &&
+      heatRatio >= 0.72;
+    const inSafeMidReload =
+      (((currentTier === 1 || (currentTier === 2 && flareMargin === 0)) &&
+        controller.lastShotTier === currentTier &&
+        reloadTicks >= 16 &&
+        safeMidReloadWindow > 0 &&
+        ticksSinceShot >= 0 &&
+        ticksSinceShot < safeMidReloadWindow) ||
+        inSlowGovTier2Boost) &&
       !hasHeatFlareTelegraph &&
       !prevHadHeatFlare &&
-      heatRatio < overheatLimit - 0.015;
+      asherHeatMargin === 0 &&
+      heatRatio + flareMargin < overheatLimit - 0.02;
 
-    // [R28-D1.1] Cold-bore-chamber (<0.28 heat = +36% dmg, >0.58 heat = 0.75x):
-    // - During Ashencrown Phase 3 (redline_brinkmanship +35% dmg >=50% heat -> 1.45*1.35*0.75 = 1.468x > 1.36x), pivot to Redline surfing.
-    // - Otherwise, stay in Tier 1 during heavy-cannon mid-reload cooling, burst Tier 2 while <0.34,
-    //   and only dip to Tier 0 above 0.34 (returning to Tier 1 at <=0.28) to avoid Tier-0 starvation.
-    if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber') && ashencrownForm !== 3) {
-      if (currentTier > 1 && heatRatio >= 0.32 && canEmitShift) {
+    if (
+      isSlowGovCannon &&
+      currentTier === 1 &&
+      controller.lastShotTier === 1 &&
+      !hasHeatFlareTelegraph &&
+      !prevHadHeatFlare &&
+      snapshot.hasEngageable &&
+      canEmitShift &&
+      heatRatio >= 0.73 &&
+      heatRatio <= 0.775 &&
+      remFrac >= 0.18 &&
+      remFrac <= 0.34
+    ) {
+      const surgeHeat = heatRatio + estimateUpshiftSurcharge(2);
+      if (surgeHeat < overheatLimit - 0.06) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = 2;
+        return finish('up', false);
+      }
+    }
+
+    // [R28-D1.1 / R31-2] Cold-bore-chamber (post-97a57cc: <25% heat = 1.51x dmg + 30% shred,
+    // >52% heat = 0.73x; beats Ashencrown P3 Redline 1.45*1.35*0.73 = 1.429x):
+    // Stay in Tier 1 (avoiding Tier-0 starvation) and feather RMB above 24.5% so shots land strictly <25%.
+    if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber')) {
+      const coldTarget = 0.244;
+      if (
+        currentTier > 1 &&
+        (heatRatio >= 0.245 || heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03) &&
+        canEmitShift
+      ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
-        return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
+        return finish('down', shouldHoldFireOnDownshift());
       }
       if (
         currentTier === 1 &&
-        (!inSafeMidReload || heatRatio >= safeCeiling) &&
-        heatRatio >= 0.34 &&
+        (heatRatio >= safeCeiling || (!inSafeMidReload && heatRatio >= 0.38)) &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 0;
-        return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
+        return finish('down', shouldHoldFireOnDownshift());
       }
       if (
         currentTier === 0 &&
         snapshot.hasEngageable &&
-        heatRatio <= 0.28 &&
-        heatRatio + estimateUpshiftSurcharge(1) < 0.34 &&
+        heatRatio <= coldTarget &&
+        heatRatio + estimateUpshiftSurcharge(1) < 0.248 &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
-        return { action: 'up', holdFire: false, safeCeiling };
+        return finish('up', false);
       }
       if (
         currentTier === 1 &&
         snapshot.hasEngageable &&
-        heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < 0.34 &&
+        heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < coldTarget &&
         canSafelyUpshiftTo(2) &&
         canEmitShift
       ) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 2;
-        return { action: 'up', holdFire: false, safeCeiling };
+        return finish('up', false);
       }
-      return {
-        action: 'none',
-        holdFire:
-          imminentOverheatAtT0 ||
+      const holdForColdBore =
+        heatRatio >= 0.245 && (heatRatio >= 0.5 || maxAsherSimY < 680);
+      return finish(
+        'none',
+        imminentOverheatAtT0 ||
+          holdForColdBore ||
           (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.02),
-        safeCeiling,
-      };
+      );
     }
 
+    const overheatBuffer = hasRedlineGov && heatRatio >= 0.7 ? 0.008 : hasRedlineGov ? 0.015 : 0.035;
     if (
       !inSafeMidReload &&
       (heatRatio >= safeCeiling ||
-        (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.035))
+        (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - overheatBuffer))
     ) {
       if (currentTier > 0) {
         if (canEmitShift) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = currentTier - 1;
-          return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
+          return finish('down', shouldHoldFireOnDownshift());
         }
-        return {
-          action: 'none',
-          holdFire: heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.02,
-          safeCeiling,
-        };
+        return finish(
+          'none',
+          heatRatio + nextShotCurrent + flareMargin >= overheatLimit - (hasRedlineGov ? 0.01 : 0.02),
+        );
       }
-      return { action: 'none', holdFire: holdFireAtT0, safeCeiling };
+      return finish('none', holdFireAtT0);
     }
 
     if (!canEmitShift) {
-      return { action: 'none', holdFire: holdFireAtT0, safeCeiling };
+      return finish('none', holdFireAtT0);
     }
 
-    // Fast climb into Redline [0.70, 0.90] when below 0.68 and targets are engageable.
-    // On heavy cannons (nextShot1 >= 0.08), avoid climbing to Tier 2/3 when the next lower-tier
-    // shot already enters Redline (>= 0.70), preventing 2-tick 1->2->1 overshoot bounces (R25-1.2).
-    if (heatRatio < 0.68 && snapshot.hasEngageable) {
+    // [R31-2] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge (0.55x heat,
+    // 1.18x dmg, +25% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
+    if (
+      hasGearshiftSurge &&
+      !inSafeMidReload &&
+      snapshot.hasEngageable &&
+      tick >= controller.gearshiftCooldownUntilTick &&
+      (controller.gearshiftStaleStartTick < 0 || tick - controller.gearshiftStaleStartTick >= 110)
+    ) {
+      if (currentTier === 1) {
+        if (canSafelyUpshiftTo(2, 0.55)) {
+          controller.lastThrottleTick = tick;
+          controller.pendingTargetTier = 2;
+          return finish('up', false);
+        }
+        if (heatRatio >= safeCeiling - 0.04 && (!hasRedlineGov || heatRatio >= 0.8)) {
+          controller.lastThrottleTick = tick;
+          controller.pendingTargetTier = 0;
+          return finish('down', shouldHoldFireOnDownshift());
+        }
+      } else if (currentTier === 0 && canSafelyUpshiftTo(1, 0.55)) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = 1;
+        return finish('up', false);
+      } else if (currentTier >= 2) {
+        controller.lastThrottleTick = tick;
+        controller.pendingTargetTier = currentTier - 1;
+        return finish('down', shouldHoldFireOnDownshift());
+      }
+    }
+
+    // Fast climb into Redline [0.70, 0.90] when below 0.68 (or < 0.70 under #22 redline-governor)
+    // and targets are engageable. On heavy cannons (nextShot1 >= 0.08), avoid climbing to Tier 2/3
+    // when the next lower-tier shot already enters Redline (>= 0.70), EXCEPT under #22 redline-governor
+    // on ultra-heavy slow cannons (nextShot1 >= 0.20, e.g. cinderlob) where Tier-2's shorter 40t reload
+    // is needed to arrive inside [0.70, 0.72] after firing instead of cooling below 0.70 in Tier 1.
+    const climbThreshold = hasRedlineGov ? 0.7 : 0.68;
+    if (heatRatio < climbThreshold && snapshot.hasEngageable) {
       const heavyCannon = nextShot1 >= 0.08;
+      const allowGovTier2Climb = isSlowGovCannon;
       let desiredTier = 1;
       if (
         heatRatio < 0.52 &&
-        (!heavyCannon || heatRatio + nextShot2 < 0.70) &&
+        (!heavyCannon || heatRatio + nextShot2 < 0.7) &&
         heatRatio + nextShot3 + flareMargin < overheatLimit - 0.11
       ) {
         desiredTier = 3;
       } else if (
-        (!heavyCannon || heatRatio + nextShot1 < 0.70) &&
-        heatRatio + nextShot2 + flareMargin < overheatLimit - 0.09
+        (!heavyCannon || heatRatio + nextShot1 < 0.7 || allowGovTier2Climb) &&
+        heatRatio + nextShot2 + flareMargin < overheatLimit - (allowGovTier2Climb ? 0.015 : 0.09)
       ) {
         desiredTier = 2;
-      } else if (heatRatio + nextShot1 + flareMargin < overheatLimit - 0.04) {
+      } else if (
+        heatRatio + nextShot1 + flareMargin < overheatLimit - (hasRedlineGov ? 0.012 : 0.04)
+      ) {
         desiredTier = 1;
       } else {
         desiredTier = 0;
@@ -1787,26 +2017,45 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         if (canSafelyUpshiftTo(nextTier)) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = nextTier;
-          return { action: 'up', holdFire: false, safeCeiling };
+          return finish('up', false);
         }
-        return { action: 'none', holdFire: false, safeCeiling };
+        return finish('none', false);
       }
-      if (currentTier > desiredTier) {
+      if (currentTier > desiredTier && !inSafeMidReload) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
-        return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
+        return finish('down', shouldHoldFireOnDownshift());
       }
-      return { action: 'none', holdFire: false, safeCeiling };
+      return finish('none', false);
     }
 
     // Cruise inside Redline sweet spot [0.68, safeCeiling) without Tier-0 lock-in (C1-1)
     // and without mid-cooldown upshift surcharge bounce thrashing (R25-1.2).
-    if (currentTier >= 2 && heatRatio >= Math.min(hasRedlineGov ? 0.79 : 0.82, safeCeiling - 0.04)) {
+    if (
+      hasGearshiftSurge &&
+      activeGearshiftMult < 0.8 &&
+      currentTier === 1 &&
+      snapshot.hasEngageable &&
+      heatRatio < 0.78 &&
+      canSafelyUpshiftTo(2)
+    ) {
+      controller.lastThrottleTick = tick;
+      controller.pendingTargetTier = 2;
+      return finish('up', false);
+    }
+    if (
+      !inSafeMidReload &&
+      currentTier >= 2 &&
+      heatRatio >= Math.min(hasRedlineGov ? 0.8 : 0.82, safeCeiling - 0.04)
+    ) {
       controller.lastThrottleTick = tick;
       controller.pendingTargetTier = currentTier - 1;
-      return { action: 'down', holdFire: shouldHoldFireOnDownshift(), safeCeiling };
+      return finish('down', shouldHoldFireOnDownshift());
     }
-    const tier1ResumeThreshold = Math.min(0.79, safeCeilingTier1 - 0.025);
+    const tier1ResumeThreshold = Math.min(
+      0.79,
+      safeCeilingTier1 - (hasRedlineGov ? 0.006 : 0.025),
+    );
     if (
       currentTier === 0 &&
       snapshot.hasEngageable &&
@@ -1815,10 +2064,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     ) {
       controller.lastThrottleTick = tick;
       controller.pendingTargetTier = 1;
-      return { action: 'up', holdFire: false, safeCeiling };
+      return finish('up', false);
     }
 
-    return { action: 'none', holdFire: holdFireAtT0, safeCeiling };
+    return finish('none', holdFireAtT0);
   }
 
   function scoreUpgradeChoice(
@@ -1955,10 +2204,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         return 32;
       case 'chassis-cold-bore-chamber':
         return ownsKillVent || ownsRedlineGov ? 2 : 8;
-      // Batch 1 expansion cards (3d91855)
+      // Batch 1 expansion cards (3d91855 / 1e36192)
       case 'chassis-redline-governor':
-        // High-value Redline cruise (+1 pierce, +12% shred, 0.60x redline heat); conflicts with cold-bore (<28% heat)
-        return ownsColdBore ? 20 : 86;
+        // High-value Redline cruise (+1 pierce/+15% blast, +8% shred, 0.76x redline heat); conflicts with cold-bore (<25% heat)
+        return ownsColdBore ? 20 : turretId === 'cinderlob' ? 70 : 86;
       case 'chassis-gearshift-surge':
         return 78;
       case 'ballistics-skewer-rupture':

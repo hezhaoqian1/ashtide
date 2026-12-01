@@ -52,7 +52,7 @@ import {
   resolveBossAbilityVisual,
   resolveTidebringerTier,
 } from '../src/render/tidebringerRegistry';
-import type { Asher, SimEvent, SimState } from '../src/sim/types';
+import type { Asher, Projectile, SimEvent, SimState } from '../src/sim/types';
 
 vi.mock('phaser', () => {
   class MockScene {
@@ -94,7 +94,7 @@ vi.mock('phaser', () => {
   };
 });
 
-import { AshtideScene } from '../src/game/AshtideScene';
+import { AshtideScene, computeAsherBarLayout } from '../src/game/AshtideScene';
 
 const ROAD_BOUNDS: BossDeathRoadBounds = {
   left: 50,
@@ -1599,7 +1599,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(s.worldGfx.strokeRectCount).toBe(0);
       }
 
-      // 2. Ironspine lunge_surge progress ring uses drawPolyArcFast (only 3 chevron lines preserved for R19-3)
+      // 2. Ironspine lunge_surge progress ring & chevrons use WebGL triangle fast path (0 strokePath, [C4-1])
       const lungeBoss = makeIronspineAsher({
         formIndex: 3,
         telegraphKind: 'lunge_surge',
@@ -1609,7 +1609,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       });
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, lungeBoss, lungeBoss.x, lungeBoss.y, 1, 'elite');
-      expect(s.worldGfx.strokePathCount).toBe(3);
+      expect(s.worldGfx.strokePathCount).toBe(0);
       expect(s.worldGfx.strokeRectCount).toBe(0);
 
       // 3. Steady-state Boss HP bar (no warning / no phase-switch border) emits 0 strokePath & 0 strokeRect
@@ -3253,7 +3253,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         }
       }
 
-      // Ironspine lunge_surge chevrons stay at cy + r + 16 + c * 18 (100% untouched for R19-3)
+      // Ironspine lunge_surge chevrons stay at cy + r + 16 + c * 18 (WebGL triangle fast path, 0 strokePath)
       const iron = makeIronspineAsher({
         id: 8250,
         telegraphKind: 'lunge_surge',
@@ -3263,9 +3263,12 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       const ironR = computeBossVisualRadius(iron.radius);
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, iron, cx, cy, 1, 'elite');
-      // First chevron vertex y is cyChev - 8 = cy + ironR + 16 - 8 = cy + ironR + 8
-      expect(s.worldGfx.pathYs).toContain(cy + ironR + 8);
-      expect(s.worldGfx.pathYs).toContain(cy + ironR + 20);
+      // First chevron sits around cyChev - 8 = cy + ironR + 8 to cyChev + 4 = cy + ironR + 20
+      const ironChevVertYs = s.worldGfx.ops
+        .filter((o) => o.op === 'tri' && o.color !== 0x0b0e14 && o.color !== 0x94a3b8)
+        .flatMap((o) => [o.y, o.y1, o.y2].filter((v): v is number => v !== undefined));
+      expect(ironChevVertYs.some((vy) => Math.abs(vy - (cy + ironR + 8)) <= 2)).toBe(true);
+      expect(ironChevVertYs.some((vy) => Math.abs(vy - (cy + ironR + 20)) <= 2)).toBe(true);
     });
 
     it('4. [P2-1] caps rendered Veilcaster tether beams & Pass 2.5 anchor halos strictly at shieldTetherMaxLinks in array order', () => {
@@ -5195,6 +5198,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(s.overlayGfx.strokePathCount).toBe(0);
       }
 
+      // Act 3 breathing loop above ticked climaxVictoryOutro directly without scene.update(); clear expired post-skip cooldown before [R]
+      s.endCooldownMs = 0;
       s.keysByCode.get(82)?.emit('down', {}, { repeat: false });
       expect(internals.lastSettlementViewRef).toBeNull();
       expect(internals.lastSettlementStatsViewRef).toBeNull();
@@ -5299,6 +5304,709 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         true,
       );
       expect(sMid.fxGfx.ops.some((o) => o.op === 'tri' && o.color === 0xfef08a && o.alpha > 0.01)).toBe(true);
+    });
+  });
+
+  describe('Commit #24 — R8 Render/HUD/Outro/Perf Quality Hardening', () => {
+    const assertOpsInHighway = (ops: DrawRecord[], label: string): void => {
+      for (const op of ops) {
+        if (op.op === 'tri') {
+          const xs = [op.x, op.x1, op.x2].filter((v): v is number => v !== undefined);
+          const ys = [op.y, op.y1, op.y2].filter((v): v is number => v !== undefined);
+          for (const vx of xs) {
+            expect(vx, `${label} tri X >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+            expect(vx, `${label} tri X <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          }
+          for (const vy of ys) {
+            expect(vy, `${label} tri Y >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+            expect(vy, `${label} tri Y <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+          }
+        } else if (
+          op.op === 'rect' &&
+          op.x !== undefined &&
+          op.y !== undefined &&
+          op.w !== undefined &&
+          op.h !== undefined
+        ) {
+          expect(op.x, `${label} rect X >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+          expect(op.x + op.w, `${label} rect X+W <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          expect(op.y, `${label} rect Y >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect(op.y + op.h, `${label} rect Y+H <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        }
+      }
+    };
+
+    const makeTestProjectile = (id: number, overrides: Partial<Projectile> = {}): Projectile => ({
+      id,
+      weaponId: 'ash-gatling',
+      x: 270,
+      y: 420,
+      prevX: 270,
+      prevY: 440,
+      vx: 0,
+      vy: -600,
+      radius: 5,
+      damage: 20,
+      baseDamage: 20,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 60,
+      ...overrides,
+    });
+
+    it('1. [C2-1 · P1] suppresses frozen mid-flight projectiles and delayed_mortar landing rings during T20 Climax Victory Outro while preserving non-climax rendering', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.sim.tide = 20;
+      s.sim.ashers = [];
+      s.sim.projectiles = [
+        makeTestProjectile(9101, { delivery: 'rapid_stream', x: 240, y: 460, prevX: 240, prevY: 480 }),
+        makeTestProjectile(9102, {
+          weaponId: 'saw-boomerang',
+          delivery: 'returning_blade',
+          x: 310,
+          y: 380,
+          prevX: 310,
+          prevY: 400,
+          bladePhase: 'outbound',
+        }),
+        makeTestProjectile(9103, {
+          weaponId: 'cinderlob-mortar',
+          delivery: 'delayed_mortar',
+          x: 270,
+          y: 520,
+          prevX: 270,
+          prevY: 530,
+          targetX: 270,
+          targetY: 360,
+          blastRadius: 72,
+          mortarProgress: 0.55,
+          fuseRemainingTicks: 18,
+          fuseTicks: 40,
+        }),
+      ];
+
+      // During T20 Climax Victory Outro: ZERO frozen mid-flight projectile / mortar-ring ops on fxGfx
+      s.sim.phase = 'victory';
+      s.climaxVictoryTriggeredThisRun = true;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.fxGfx.ops.length, 'T20 climax victory outro must suppress frozen projectiles & mortar rings').toBe(0);
+
+      // During normal combat (or non-climax victory), projectiles & mortar rings still render
+      s.climaxVictoryTriggeredThisRun = false;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.fxGfx.ops.length, 'non-climax victory still renders projectiles').toBeGreaterThan(20);
+    });
+
+    it('2. [C2-2 · P1] guards [R] on victory/defeat and [H] on victory with endCooldownMs + Act 1/2 skip, and resets bossDeathFx & banished phantoms on openArmory', () => {
+      // 2A. [R] on defeat respects endCooldownMs > 0
+      const sDef = attachSceneMocks(new AshtideScene(), true);
+      const defeatSim = sDef.sim;
+      sDef.sim.phase = 'defeat';
+      sDef.consumeSimEvents([
+        { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 7, kills: 80, score: 1200 },
+      ]);
+      expect(sDef.endCooldownMs).toBe(300);
+      sDef.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+      expect(sDef.sim, '[R] during defeat endCooldownMs > 0 must NOT restart').toBe(defeatSim);
+      expect(sDef.sim.phase).toBe('defeat');
+      sDef.endCooldownMs = 0;
+      sDef.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+      expect(sDef.sim, '[R] after defeat endCooldownMs === 0 restarts cleanly').not.toBe(defeatSim);
+      expect(sDef.sim.phase).toBe('combat');
+
+      // 2B. [R] during T20 Climax Outro Act 1/2: blocked during endCooldownMs > 0, skips to Settlement when cooled, respects post-skip 200ms cooldown, then restarts
+      const sVicR = attachSceneMocks(new AshtideScene(), true);
+      const vicSimR = sVicR.sim;
+      sVicR.sim.tide = 20;
+      sVicR.sim.phase = 'victory';
+      sVicR.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1200,
+          targetId: 2401,
+          kind: 'tidebringer-ashencrown',
+          x: 270,
+          y: 340,
+          radius: 44,
+          angle: -Math.PI / 2,
+          overkillDamage: 30,
+          isCrit: false,
+          isBoss: true,
+          isSplit: false,
+          reward: 220,
+        },
+        { type: 'run_end', tick: 1200, outcome: 'victory', finalTide: 20, kills: 300, score: 12000 },
+      ]);
+      expect(sVicR.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+      expect(sVicR.endCooldownMs).toBe(300);
+
+      sVicR.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+      expect(sVicR.sim, '[R] during Act 1 endCooldownMs > 0 stays in run').toBe(vicSimR);
+      expect(sVicR.climaxVictoryOutro.isHoldingSettlement(), '[R] during Act 1 endCooldownMs > 0 does NOT skip').toBe(true);
+
+      sVicR.endCooldownMs = 0;
+      sVicR.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+      expect(sVicR.sim, '[R] during Act 1/2 skips to Settlement instead of instant restart').toBe(vicSimR);
+      expect(sVicR.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+      expect(sVicR.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+      expect(sVicR.endCooldownMs).toBe(200);
+
+      sVicR.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+      expect(sVicR.sim, '[R] during post-skip 200ms cooldown must NOT restart').toBe(vicSimR);
+
+      sVicR.endCooldownMs = 0;
+      sVicR.keysByCode.get(82)?.emit('down', {}, { repeat: false });
+      expect(sVicR.sim, '[R] on cooled Act 3 Settlement restarts cleanly').not.toBe(vicSimR);
+      expect(sVicR.sim.phase).toBe('combat');
+
+      // 2C. [H] during T20 Climax Outro Act 1/2 & Act 3 + openArmory FX cleanup
+      const sVicH = attachSceneMocks(new AshtideScene(), true);
+      const internalsH = sVicH as unknown as {
+        armoryOpen: boolean;
+        lastBossDeathFeedback: unknown;
+      };
+      const ashenH = makeAshencrownAsher({ id: 2402, x: 270, y: 340 });
+      const escortH = makeIronspineAsher({ id: 2403, isBoss: false, kind: 'crawler', x: 220, y: 400, radius: 16 });
+      sVicH.sim.tide = 20;
+      sVicH.sim.ashers = [ashenH, escortH];
+      sVicH.capturePreStepAsherSnapshots();
+      sVicH.sim.ashers = [];
+      sVicH.sim.phase = 'victory';
+      sVicH.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1210,
+          targetId: 2402,
+          kind: 'tidebringer-ashencrown',
+          x: 270,
+          y: 340,
+          radius: 44,
+          angle: -Math.PI / 2,
+          overkillDamage: 30,
+          isCrit: false,
+          isBoss: true,
+          isSplit: false,
+          reward: 220,
+        },
+        { type: 'run_end', tick: 1210, outcome: 'victory', finalTide: 20, kills: 300, score: 12000 },
+      ]);
+      expect(sVicH.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+      expect(sVicH.bossDeathFx.isActive()).toBe(true);
+      expect(sVicH.activeBanishedPhantomCount).toBe(1);
+      expect(internalsH.lastBossDeathFeedback).not.toBeNull();
+
+      // [H] during endCooldownMs > 0 in Act 1: ignored
+      sVicH.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(internalsH.armoryOpen).toBe(false);
+      expect(sVicH.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+      // [H] after cooldown in Act 1/2: skips to Act 3 Settlement (does NOT jump straight into Armory)
+      sVicH.endCooldownMs = 0;
+      sVicH.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(internalsH.armoryOpen).toBe(false);
+      expect(sVicH.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+      expect(sVicH.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+      expect(sVicH.endCooldownMs).toBe(200);
+
+      // [H] during post-skip 200ms cooldown: still blocked
+      sVicH.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(internalsH.armoryOpen).toBe(false);
+
+      // [H] after post-skip cooldown: opens Armory AND clears bossDeathFx, lastBossDeathFeedback, and banished phantoms!
+      sVicH.endCooldownMs = 0;
+      sVicH.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(internalsH.armoryOpen).toBe(true);
+      expect(sVicH.bossDeathFx.isActive(), 'openArmory must reset active bossDeathFx').toBe(false);
+      expect(internalsH.lastBossDeathFeedback, 'openArmory must null lastBossDeathFeedback').toBeNull();
+      expect(sVicH.activeBanishedPhantomCount, 'openArmory must clear activeBanishedPhantomCount').toBe(0);
+      expect(sVicH.banishedAsherPhantoms.some((p) => p.active)).toBe(false);
+    });
+
+    it('3. [C3-1 · P1] clips drawBossScrapDebrisAndSmoke (smoke, embers, ground shadows, cogs, spines, plates) strictly inside WORLD_HIGHWAY_CLIP_BOUNDS', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const drawScrap = (s as unknown as {
+        drawBossScrapDebrisAndSmoke: (g: AuditMockGraphics, flashVisible: boolean) => void;
+      }).drawBossScrapDebrisAndSmoke.bind(s);
+
+      const corners: ReadonlyArray<{ label: string; x: number; y: number }> = [
+        { label: 'top-left', x: 56, y: 82 },
+        { label: 'top-right', x: 484, y: 82 },
+        { label: 'bottom-left', x: 56, y: 812 },
+        { label: 'bottom-right', x: 484, y: 812 },
+      ];
+      for (const corner of corners) {
+        s.bossDeathFx.reset();
+        s.bossDeathFx.triggerBossDeath(corner.x, corner.y, 44, ROAD_BOUNDS, 20261202, DEFAULT_ACCESSIBILITY);
+        for (const dt of [80, 140, 220] as const) {
+          s.bossDeathFx.update(dt, DEFAULT_ACCESSIBILITY);
+          s.worldGfx.clear();
+          drawScrap(s.worldGfx, true);
+          expect(s.worldGfx.ops.length, `${corner.label} dt=${dt} must emit smoke/scrap ops`).toBeGreaterThan(20);
+          expect(s.worldGfx.strokePathCount, `${corner.label} dt=${dt} zero strokePath`).toBe(0);
+          assertOpsInHighway(s.worldGfx.ops, `drawBossScrapDebrisAndSmoke ${corner.label} dt=${dt}`);
+        }
+      }
+    });
+
+    it('4. [C4-1 · P1] emits ZERO WebGL strokePath on Ironspine P3 lunge_surge chevrons, clips them strictly inside WORLD_HIGHWAY_CLIP_BOUNDS, and preserves Canvas fallback', () => {
+      // WebGL fast path (fillTriangle present): 0 strokePath, clipped triangles inside highway
+      const sWebGL = attachSceneMocks(new AshtideScene(), true);
+      for (const pos of [
+        { label: 'mid-road', x: 270, y: 260 },
+        { label: 'near-wall', x: 270, y: 745 },
+        { label: 'near-left-wall', x: 74, y: 745 },
+        { label: 'near-right-wall', x: 466, y: 745 },
+      ] as const) {
+        const iron = makeIronspineAsher({
+          id: 2410,
+          formIndex: 3,
+          x: pos.x,
+          y: pos.y,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 20,
+          telegraphTotalTicks: 45,
+        });
+        sWebGL.worldGfx.clear();
+        sWebGL.drawAsher(sWebGL.worldGfx, iron, pos.x, pos.y, 1, 'elite');
+        expect(sWebGL.worldGfx.strokePathCount, `Ironspine P3 ${pos.label} zero WebGL strokePath`).toBe(0);
+        expect(sWebGL.worldGfx.strokeRectCount, `Ironspine P3 ${pos.label} zero WebGL strokeRect`).toBe(0);
+        const ironR = computeBossVisualRadius(iron.radius);
+        const chevTris = sWebGL.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'tri' &&
+            o.color !== 0x0b0e14 &&
+            o.color !== 0x94a3b8 &&
+            o.y !== undefined &&
+            Math.max(o.y, o.y1 ?? o.y, o.y2 ?? o.y) > pos.y + ironR + 14,
+        );
+        expect(chevTris.length, `Ironspine P3 ${pos.label} emits chevron triangles`).toBeGreaterThanOrEqual(4);
+        assertOpsInHighway(chevTris, `Ironspine P3 chevrons ${pos.label}`);
+      }
+
+      // Non-fillTriangle Canvas mock fallback stays intact
+      const sCanvas = attachSceneMocks(new AshtideScene(), false);
+      const ironCanvas = makeIronspineAsher({
+        id: 2411,
+        formIndex: 3,
+        x: 270,
+        y: 260,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 20,
+        telegraphTotalTicks: 45,
+      });
+      sCanvas.worldGfx.clear();
+      sCanvas.drawAsher(sCanvas.worldGfx, ironCanvas, 270, 260, 1, 'elite');
+      expect(sCanvas.worldGfx.strokePathCount).toBeGreaterThanOrEqual(3);
+    });
+
+    it('5. [C5-2 · P1] draws universal Charge-Interrupt Progress Arc across all 4 Bosses (default 0.1 threshold) and reflects cumulative shield-shatter proximity', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+
+      const countInterruptFillTris = (ops: DrawRecord[]): number =>
+        ops.filter((o) => o.op === 'tri' && o.color === 0xfde047 && Math.abs(o.alpha - 0.98) < 0.02).length;
+      const countInterruptTroughTris = (ops: DrawRecord[]): number =>
+        ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14 && Math.abs(o.alpha - 0.9) < 0.02).length;
+
+      // 5A. Universal default 0.1 threshold on Ironspine P3, Veilcaster P2, Ashencrown P2 & P3
+      const bosses: ReadonlyArray<{ label: string; make: (dmg: number) => Asher }> = [
+        {
+          label: 'Ironspine P3 lunge_surge',
+          make: (dmg) =>
+            makeIronspineAsher({
+              formIndex: 3,
+              maxHp: 1000,
+              shield: 0,
+              maxShield: 0,
+              telegraphKind: 'lunge_surge',
+              telegraphTicksLeft: 25,
+              telegraphTotalTicks: 45,
+              chargeInterruptThresholdRatio: undefined,
+              telegraphDamageTaken: dmg,
+            }),
+        },
+        {
+          label: 'Veilcaster P2 ranged_barrage',
+          make: (dmg) =>
+            makeVeilcasterAsher({
+              formIndex: 2,
+              maxHp: 1000,
+              shield: 0,
+              maxShield: 0,
+              telegraphKind: 'ranged_barrage',
+              telegraphTicksLeft: 25,
+              telegraphTotalTicks: 50,
+              chargeInterruptThresholdRatio: undefined,
+              telegraphDamageTaken: dmg,
+            }),
+        },
+        {
+          label: 'Ashencrown P2 ranged_barrage',
+          make: (dmg) =>
+            makeAshencrownAsher({
+              formIndex: 2,
+              maxHp: 1000,
+              shield: 0,
+              maxShield: 0,
+              telegraphKind: 'ranged_barrage',
+              telegraphTicksLeft: 25,
+              telegraphTotalTicks: 54,
+              chargeInterruptThresholdRatio: undefined,
+              telegraphDamageTaken: dmg,
+            }),
+        },
+        {
+          label: 'Ashencrown P3 lunge_surge',
+          make: (dmg) =>
+            makeAshencrownAsher({
+              formIndex: 3,
+              maxHp: 1000,
+              shield: 0,
+              maxShield: 0,
+              telegraphKind: 'lunge_surge',
+              telegraphTicksLeft: 25,
+              telegraphTotalTicks: 54,
+              chargeInterruptThresholdRatio: undefined,
+              telegraphDamageTaken: dmg,
+            }),
+        },
+      ];
+
+      for (const entry of bosses) {
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, entry.make(0), 270, 320, 1, 'elite');
+        expect(countInterruptTroughTris(s.worldGfx.ops), `${entry.label} renders trough at 0%`).toBeGreaterThanOrEqual(32);
+        const fill0 = countInterruptFillTris(s.worldGfx.ops);
+        expect(fill0, `${entry.label} 0 damage -> 0% fill`).toBe(0);
+
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, entry.make(50), 270, 320, 1, 'elite'); // 50% of 0.1 * 1000
+        const fill50 = countInterruptFillTris(s.worldGfx.ops);
+        expect(fill50, `${entry.label} 50% damage fills half arc`).toBe(16);
+
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, entry.make(100), 270, 320, 1, 'elite'); // 100% of 0.1 * 1000
+        const fill100 = countInterruptFillTris(s.worldGfx.ops);
+        expect(fill100, `${entry.label} 100% damage fills full arc`).toBe(32);
+        expect(fill100).toBeGreaterThan(fill50);
+      }
+
+      // 5B. Cumulative shield-shatter proximity (maxHp=2000, threshold=0.1 -> thresholdHp=200, minMeaningfulShield=40)
+      const makeShieldedBoss = (shield: number, shieldTaken: number, dmgTaken = 0): Asher =>
+        makeIronspineAsher({
+          formIndex: 3,
+          maxHp: 2000,
+          hp: 1200,
+          shield,
+          maxShield: 200,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: 25,
+          telegraphTotalTicks: 45,
+          chargeInterruptThresholdRatio: undefined,
+          telegraphDamageTaken: dmgTaken,
+          telegraphShieldDamageTaken: shieldTaken,
+        });
+
+      // Untouched shield (0 damage taken) still shows 0%
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, makeShieldedBoss(120, 0, 0), 270, 320, 1, 'elite');
+      expect(countInterruptFillTris(s.worldGfx.ops), 'untouched shield stays at 0%').toBe(0);
+
+      // Meaningful shield half broken (60 / 120 = 50%, total 120 >= 40) -> 50% fill (16 tris)
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, makeShieldedBoss(60, 60, 0), 270, 320, 1, 'elite');
+      const shieldFill50 = countInterruptFillTris(s.worldGfx.ops);
+      expect(shieldFill50, '50% meaningful shield break shows 50% arc').toBe(16);
+
+      // Near-shatter (108 / 120 = 90%) -> > 50% fill
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, makeShieldedBoss(12, 108, 0), 270, 320, 1, 'elite');
+      const shieldFill90 = countInterruptFillTris(s.worldGfx.ops);
+      expect(shieldFill90, '90% meaningful shield break grows arc monotonically').toBeGreaterThan(shieldFill50);
+
+      // Trivial sub-threshold shield (10 + 10 = 20 < minMeaningfulShield=40) does NOT falsely inflate arc
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, makeShieldedBoss(10, 10, 0), 270, 320, 1, 'elite');
+      expect(countInterruptFillTris(s.worldGfx.ops), 'non-meaningful tiny shield stays at 0%').toBe(0);
+
+      // Math.max(damageRatio, shieldBreakRatio): 75% damageRatio beats 25% shieldBreakRatio
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, makeShieldedBoss(90, 30, 150), 270, 320, 1, 'elite');
+      expect(countInterruptFillTris(s.worldGfx.ops), 'higher damageRatio overrides lower shieldBreakRatio').toBe(24);
+    });
+
+    it('6. [b763fbac #3 · P1 & C1-2 visual] clears Top Boss HP Bar (110px) & Live Law Badge (131px) for escort overhead HP bars, #42 markers, and Boss walk-in fullyInFrame', () => {
+      // 6A. computeAsherBarLayout optional safeTopY parameter
+      const defaultLayout = computeAsherBarLayout(136, 17, false, false);
+      expect(defaultLayout.flippedBelow).toBe(false);
+      const bossBarLayout = computeAsherBarLayout(136, 17, false, false, undefined, 8, 110);
+      expect(bossBarLayout.flippedBelow, 'escort at y=136 flips below Boss HP bar (safeTopY=110)').toBe(true);
+      expect(bossBarLayout.topEdge).toBeGreaterThanOrEqual(110);
+
+      const underBossBarOnly = computeAsherBarLayout(152, 17, false, false, undefined, 8, 110);
+      expect(underBossBarOnly.flippedBelow).toBe(false);
+      const lawBadgeLayout = computeAsherBarLayout(152, 17, false, false, undefined, 8, 131);
+      expect(lawBadgeLayout.flippedBelow, 'escort at y=152 flips below Law Badge (safeTopY=131)').toBe(true);
+      expect(lawBadgeLayout.topEdge).toBeGreaterThanOrEqual(131);
+
+      // Live drawAsher honors bossLawBadgeVisible -> 131 in BOTH full-detail & swarm_lod
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        asherMarkerClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+        bossWalkInScratch: { renderY: number; entryProgress: number; fullyInFrame: boolean };
+      };
+      internals.bossBarBoundsApplied = true;
+      internals.bossLawBadgeVisible = true;
+      const topEscort = makeIronspineAsher({
+        id: 2420,
+        isBoss: false,
+        kind: 'cinder-dart',
+        archetype: 'sprinter',
+        x: 270,
+        y: 152,
+        radius: 17,
+        hp: 40,
+        maxHp: 100,
+        shield: 0,
+        maxShield: 0,
+        emberChargeCount: 3,
+        ruptureMarkTicksLeft: 30,
+      });
+
+      for (const lod of ['standard', 'swarm_lod'] as const) {
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, topEscort, 270, 152, 1, lod);
+        const barRects = s.worldGfx.ops.filter(
+          (o) =>
+            o.op === 'rect' &&
+            o.color === 0x94a3b8 &&
+            Math.abs(o.alpha - 0.85) < 0.02 &&
+            o.y !== undefined,
+        );
+        expect(barRects.length, `escort HP bar drawn in ${lod}`).toBeGreaterThan(0);
+        for (const br of barRects) {
+          expect(br.y!, `escort HP bar in ${lod} clears Law Badge y=131`).toBeGreaterThanOrEqual(131);
+        }
+      }
+
+      // 6B. #42 expansion marker clip minY raises to 131 under Live Law Badge
+      s.sim.ashers = [topEscort];
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(internals.asherMarkerClipScratch.minY, 'marker clip minY clears Law Badge (131)').toBe(131);
+      const markerTris = s.fxGfx.ops.filter((o) => o.op === 'tri');
+      expect(markerTris.length).toBeGreaterThan(0);
+      for (const tri of markerTris) {
+        for (const vy of [tri.y, tri.y1, tri.y2].filter((v): v is number => v !== undefined)) {
+          expect(vy, 'expansion marker tri Y >= 131 under Law Badge').toBeGreaterThanOrEqual(131 - 1e-4);
+        }
+      }
+
+      // 6C. computeBossWalkInRenderY aligns Ashencrown fullyInFrame with Law Badge bottom (130 + visualRadius)
+      const sWalk = attachSceneMocks(new AshtideScene(), true);
+      const walkInternals = sWalk as unknown as {
+        bossWalkInScratch: { renderY: number; entryProgress: number; fullyInFrame: boolean };
+      };
+      const ashenWalkIn = makeAshencrownAsher({ id: 2425, formIndex: 1, x: 270, y: 165, radius: 44, entranceComplete: false });
+      sWalk.sim.tide = 20;
+      sWalk.sim.ashers = [ashenWalkIn];
+      sWalk.updateVisualEffects(16, 16, 0);
+      sWalk.renderWorld(1);
+      // visualRadius = 44: 108 + 44 = 152 < 165 < 174 = 130 + 44 -> MUST NOT be fullyInFrame yet!
+      expect(sWalk.bossPresentation.getState().walkIn.fullyInFrame, 'Ashencrown at y=165 not yet clear of Law Badge (174)').toBe(false);
+      expect(walkInternals.bossWalkInScratch.fullyInFrame, 'renderWorld walkInScratch matches Law Badge floor (174)').toBe(false);
+
+      ashenWalkIn.y = 175;
+      sWalk.updateVisualEffects(16, 16, 0);
+      sWalk.renderWorld(1);
+      expect(sWalk.bossPresentation.getState().walkIn.fullyInFrame, 'Ashencrown at y=175 clears Law Badge').toBe(true);
+      expect(walkInternals.bossWalkInScratch.fullyInFrame, 'renderWorld walkInScratch at y=175 clears Law Badge').toBe(true);
+    });
+
+    it('7. [C3-2, C3-4, b763fbac #5, C4-3 · P2] clips Veilcaster tethers & charge_interrupt sparks, rescales amber drag shards live on [B] toggle, and eliminates 200-entry T20 preStepAsherById churn', () => {
+      // 7A. [C3-2] Veilcaster tether beams & lock emblems clipped inside WORLD_HIGHWAY_CLIP_BOUNDS
+      const sTether = attachSceneMocks(new AshtideScene(), true);
+      const veilEdge = makeVeilcasterAsher({
+        id: 2430,
+        formIndex: 2,
+        x: 56,
+        y: 790,
+        shield: 180,
+        maxShield: 180,
+        shieldTetherMaxLinks: 2,
+      });
+      const anchorEdge = makeIronspineAsher({
+        id: 2431,
+        isBoss: false,
+        kind: 'cinder-dart',
+        x: 52,
+        y: 816,
+        radius: 16,
+        summonerBossId: 2430,
+      });
+      sTether.sim.ashers = [veilEdge, anchorEdge];
+      sTether.worldGfx.clear();
+      sTether.drawBossGroundLayer(sTether.worldGfx, veilEdge, 56, 790, true);
+      expect(sTether.worldGfx.ops.length).toBeGreaterThan(10);
+      expect(sTether.worldGfx.strokePathCount).toBe(0);
+      assertOpsInHighway(sTether.worldGfx.ops, 'Veilcaster edge tether beams & lock emblems');
+
+      // 7B. [C3-4] Boss charge_interrupt radial sparks clipped strictly inside WORLD_HIGHWAY_CLIP_BOUNDS
+      const sSpark = attachSceneMocks(new AshtideScene(), true);
+      sSpark.sim.ashers = [];
+      sSpark.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1250,
+          targetId: 2435,
+          kind: 'tidebringer-breachfang',
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: 270,
+          y: 814,
+          value: 130,
+        },
+      ]);
+      // Advance 60ms so downward radial sparks travel past DEFENSE_LINE_Y = 820
+      sSpark.updateVisualEffects(60, 60, 0);
+      for (const ring of sSpark.impactRings) {
+        ring.active = false;
+      }
+      sSpark.fxGfx.clear();
+      sSpark.renderWorld(1);
+      expect(sSpark.fxGfx.ops.length, 'charge_interrupt radial sparks render near wall').toBeGreaterThan(0);
+      assertOpsInHighway(sSpark.fxGfx.ops, 'charge_interrupt radial sparks near defenseLineY');
+
+      // 7C. [b763fbac #5] Amber drag shards (0xfbbf24 & 0xd99226) rescale live on [B] Flash toggle with WCAG >= 3.0:1 & strict monotonicity
+      const sShard = attachSceneMocks(new AshtideScene(), true);
+      for (const p of sShard.particles) p.active = false;
+      const pOn = sShard.particles[0]!;
+      pOn.active = true;
+      pOn.kind = 'shard';
+      pOn.x = 250;
+      pOn.y = 400;
+      pOn.vx = 0;
+      pOn.vy = -120;
+      pOn.size = 5;
+      pOn.color = 0xfbbf24;
+      pOn.alpha = 1;
+      pOn.elapsedMs = 0;
+      pOn.lifeMs = 240;
+      pOn.rotation = 0;
+      pOn.vRot = 0;
+
+      const pOff = sShard.particles[1]!;
+      pOff.active = true;
+      pOff.kind = 'shard';
+      pOff.x = 290;
+      pOff.y = 400;
+      pOff.vx = 0;
+      pOff.vy = -120;
+      pOff.size = 5;
+      pOff.color = 0xd99226;
+      pOff.alpha = 1;
+      pOff.elapsedMs = 0;
+      pOff.lifeMs = 240;
+      pOff.rotation = 0;
+      pOff.vRot = 0;
+
+      const flashLevels = [0, 0.05, 0.25, 0.5, 1.0] as const;
+      let prevShardLum = -1;
+      for (const fi of flashLevels) {
+        sShard.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: fi > 0, flashIntensity: fi };
+        sShard.fxGfx.clear();
+        sShard.renderWorld(1);
+        const tris = sShard.fxGfx.ops.filter(
+          (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 400) < 25,
+        );
+        expect(tris.length, `fi=${fi} emits 2 quads (4 tris) for both amber shards`).toBe(4);
+        const onTri = tris[0]!;
+        const offTri = tris[2]!;
+        expect(onTri.color, `fi=${fi} 0xfbbf24 & 0xd99226 shards match live color`).toBe(offTri.color);
+        expect(onTri.alpha, `fi=${fi} 0xfbbf24 & 0xd99226 shards match live alpha`).toBeCloseTo(offTri.alpha, 5);
+        if (fi === 0) {
+          expect(onTri.color).toBe(0xd99226);
+          expect(onTri.alpha).toBeCloseTo(0.72, 5);
+        } else if (fi === 1) {
+          expect(onTri.color).toBe(0xfbbf24);
+          expect(onTri.alpha).toBeCloseTo(1.0, 5);
+        }
+        const cr = blendedContrastRatio(onTri.color, onTri.alpha, BOSS_ASPHALT_HEX);
+        expect(cr, `fi=${fi} amber drag shard WCAG >= 3.0:1`).toBeGreaterThanOrEqual(3.0);
+        const lum = relativeLuminance(blendOverBg(onTri.color, onTri.alpha, BOSS_ASPHALT_HEX));
+        expect(lum, `fi=${fi} amber drag shard monotonic lum`).toBeGreaterThanOrEqual(prevShardLum - 1e-6);
+        if (fi > 0) {
+          expect(lum, `fi=${fi} strictly brighter than previous tier`).toBeGreaterThan(prevShardLum);
+        }
+        prevShardLum = lum;
+      }
+
+      // 7D. [C4-3] T20 Climax Boss + 4 specials + 200 ordinary crawlers: ONLY Boss + 4 specials enter preStepAsherById (size === 5), linear pool capped at 48 routine crawlers, phantoms still capture 48!
+      const sPerf = attachSceneMocks(new AshtideScene(), true);
+      const perfInternals = sPerf as unknown as {
+        preStepAsherCount: number;
+      };
+      const climaxBoss = makeAshencrownAsher({ id: 3000, x: 270, y: 340 });
+      const specials: Asher[] = [
+        makeIronspineAsher({ id: 3001, isBoss: false, kind: 'fissure-husk', splitIntoId: 'ash-mite', splitCount: 3, x: 180, y: 360, radius: 18 }),
+        makeIronspineAsher({ id: 3002, isBoss: false, kind: 'scorch-hexer', turretHeatOnHit: 18, x: 220, y: 380, radius: 16 }),
+        makeIronspineAsher({ id: 3003, isBoss: false, kind: 'kiln-ram', enraged: false, enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2 }, x: 320, y: 380, radius: 20 }),
+        makeIronspineAsher({ id: 3004, isBoss: false, kind: 'cinder-brood', splitIntoId: 'ash-mite', splitCount: 2, x: 360, y: 360, radius: 18 }),
+      ];
+      const ordinaryCrawlers: Asher[] = [];
+      for (let i = 0; i < 200; i += 1) {
+        ordinaryCrawlers.push(
+          makeIronspineAsher({
+            id: 4000 + i,
+            isBoss: false,
+            kind: 'crawler',
+            archetype: 'crawler',
+            x: 80 + (i % 10) * 38,
+            y: 200 + Math.floor(i / 10) * 24,
+            radius: 14,
+          }),
+        );
+      }
+      sPerf.sim.tide = 20;
+      sPerf.sim.ashers = [climaxBoss, ...specials, ...ordinaryCrawlers];
+      sPerf.capturePreStepAsherSnapshots();
+
+      expect(sPerf.preStepAsherById.size, 'ONLY Boss + 4 specials enter preStepAsherById on T20 (zero 200-entry Map churn)').toBe(5);
+      expect(sPerf.preStepAsherById.has(3000)).toBe(true);
+      for (const sp of specials) {
+        expect(sPerf.preStepAsherById.has(sp.id)).toBe(true);
+      }
+      expect(perfInternals.preStepAsherCount, 'linear pool holds Boss + 4 specials + 48 capped climax crawlers').toBe(53);
+
+      // Killing Ashencrown still captures full 48 banished phantoms from linear preStepAsherPool
+      sPerf.sim.ashers = [];
+      sPerf.sim.phase = 'victory';
+      sPerf.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 1300,
+          targetId: 3000,
+          kind: 'tidebringer-ashencrown',
+          x: 270,
+          y: 340,
+          radius: 44,
+          angle: -Math.PI / 2,
+          overkillDamage: 40,
+          isCrit: false,
+          isBoss: true,
+          isSplit: false,
+          reward: 220,
+        },
+        { type: 'run_end', tick: 1300, outcome: 'victory', finalTide: 20, kills: 400, score: 15000 },
+      ]);
+      expect(sPerf.activeBanishedPhantomCount, 'captureBanishedAsherPhantoms still captures full 48 phantoms').toBe(48);
     });
   });
 });

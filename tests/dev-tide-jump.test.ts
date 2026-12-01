@@ -1585,6 +1585,8 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     const roadLeft = internals.sim.world.roadLeft;
     const roadRight = internals.sim.world.roadRight;
     const defenseLineY = internals.sim.world.defenseLineY;
+    // Isolate sightline + aim-preview triangles: #55 shoulder_autocannon intentionally mounts pods on outer shoulders (x=34/506)
+    internals.sim.deployables = [];
 
     for (const aim of [
       { label: 'steep-left', x: roadLeft, y: 650 },
