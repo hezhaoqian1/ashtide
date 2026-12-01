@@ -4781,6 +4781,31 @@ export class AshtideScene extends Phaser.Scene {
     this.clearPendingTouchSettlementTap();
   }
 
+  private canShowUpgradeChoiceDetail(cardIdx: number): boolean {
+    if (
+      !this.sim ||
+      this.sim.phase !== 'upgrade' ||
+      this.sim.activeDraftKind === 'field_tuning'
+    ) {
+      return false;
+    }
+    const choices = this.sim.upgradeChoices;
+    if (
+      choices[0]?.kind === 'field_tuning' ||
+      cardIdx < 0 ||
+      cardIdx >= choices.length ||
+      cardIdx >= UPGRADE_CARD_COUNT
+    ) {
+      return false;
+    }
+    const choice = choices[cardIdx];
+    if (choice === undefined || choice.kind === 'field_tuning') {
+      return false;
+    }
+    const meta = getCardVisualMeta(choice.id);
+    return meta !== undefined && meta.detailSummary.length > 0;
+  }
+
   private resolveUpgradeDetailIndex(
     displayCount: number,
     hovered: number,
@@ -4789,28 +4814,46 @@ export class AshtideScene extends Phaser.Scene {
   ): number {
     if (isFieldTuning || displayCount <= 0) {
       this.touchUpgradeDetailIndex = -1;
+      this.touchUpgradeLongPressTriggered = false;
       return -1;
+    }
+    if (!isTouchMode) {
+      this.touchUpgradeDetailIndex = -1;
+      this.touchUpgradeLongPressTriggered = false;
+      if (this.upgradeInputLockMs > 0) {
+        return -1;
+      }
+      return hovered >= 0 && hovered < displayCount && this.canShowUpgradeChoiceDetail(hovered)
+        ? hovered
+        : -1;
     }
     if (this.upgradeInputLockMs > 0) {
       return -1;
     }
-    if (isTouchMode) {
-      if (
-        this.touchUpgradeDownPointerId !== null &&
-        this.touchUpgradeDownCardIdx !== null &&
-        !this.touchUpgradeLongPressTriggered
-      ) {
-        const nowMs = this.getMonotonicNowMs();
-        if (nowMs - this.touchUpgradeDownMs >= TOUCH_UPGRADE_LONG_PRESS_MS) {
-          this.touchUpgradeLongPressTriggered = true;
-          this.touchUpgradeDetailIndex = this.touchUpgradeDownCardIdx;
-        }
+    if (
+      this.touchUpgradeDownPointerId !== null &&
+      this.touchUpgradeDownCardIdx !== null &&
+      this.touchUpgradePressedCardIdx === this.touchUpgradeDownCardIdx &&
+      !this.touchUpgradeLongPressTriggered &&
+      this.canShowUpgradeChoiceDetail(this.touchUpgradeDownCardIdx)
+    ) {
+      const nowMs = this.getMonotonicNowMs();
+      if (nowMs - this.touchUpgradeDownMs >= TOUCH_UPGRADE_LONG_PRESS_MS) {
+        this.touchUpgradeLongPressTriggered = true;
+        this.touchUpgradeDetailIndex = this.touchUpgradeDownCardIdx;
       }
-      return this.touchUpgradeDetailIndex >= 0 && this.touchUpgradeDetailIndex < displayCount
-        ? this.touchUpgradeDetailIndex
-        : -1;
     }
-    return hovered >= 0 && hovered < displayCount ? hovered : -1;
+    if (
+      this.touchUpgradeDetailIndex >= 0 &&
+      this.touchUpgradeDetailIndex < displayCount &&
+      this.canShowUpgradeChoiceDetail(this.touchUpgradeDetailIndex)
+    ) {
+      return this.touchUpgradeDetailIndex;
+    }
+    if (this.touchUpgradeDetailIndex !== -1) {
+      this.touchUpgradeDetailIndex = -1;
+    }
+    return -1;
   }
 
   private getMonotonicNowMs(): number {
@@ -5485,6 +5528,10 @@ export class AshtideScene extends Phaser.Scene {
 
       if (!wasTouch && !isDown) {
         this.touchTracker.exitTouchModeOnMouse(nowMs);
+        if (!this.touchTracker.isTouchModeActive()) {
+          this.touchUpgradeDetailIndex = -1;
+          this.touchUpgradeLongPressTriggered = false;
+        }
       }
 
       if (this.armoryOpen) {
@@ -5673,6 +5720,8 @@ export class AshtideScene extends Phaser.Scene {
         if (this.touchTracker.isTouchModeActive()) {
           return;
         }
+        this.touchUpgradeDetailIndex = -1;
+        this.touchUpgradeLongPressTriggered = false;
       }
       if (this.touchArmoryPillDownPointerId === pointerId) {
         this.clearPendingTouchArmoryPillTap();
@@ -6055,9 +6104,11 @@ export class AshtideScene extends Phaser.Scene {
         const downX = this.touchUpgradeDownX;
         const downY = this.touchUpgradeDownY;
         const heldMs = nowMs - this.touchUpgradeDownMs;
+        const supportsDetail =
+          downCardIdx !== null && this.canShowUpgradeChoiceDetail(downCardIdx);
         const wasLongPress =
-          this.touchUpgradeLongPressTriggered ||
-          (downCardIdx !== null && heldMs >= TOUCH_UPGRADE_LONG_PRESS_MS);
+          supportsDetail &&
+          (this.touchUpgradeLongPressTriggered || heldMs >= TOUCH_UPGRADE_LONG_PRESS_MS);
         this.touchUpgradeDownPointerId = null;
         this.touchUpgradeDownCardIdx = null;
         this.touchUpgradePressedCardIdx = -1;
@@ -22909,7 +22960,8 @@ export class AshtideScene extends Phaser.Scene {
     if (fadeAlpha > 0.01) {
       const msIn = this.settlementMilestoneScratch;
       msIn.hasNewBest = !isMetaDisabled && view.newBestBadgeText.length > 0;
-      msIn.hasAffordableUnlock = !isMetaDisabled && view.hasAffordableUnlock;
+      msIn.hasAffordableUnlock =
+        !isMetaDisabled && view.hasAffordableUnlock && view.unlockProgressRatio >= 1;
       msIn.unlockProgressRatio = !isMetaDisabled ? view.unlockProgressRatio : 0;
       msIn.showMilestoneBar = !isMetaDisabled && view.unlockTeaserText.length > 0;
       msIn.flashEnabled = this.accessibility.flashEnabled;

@@ -72,7 +72,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 6,
     unitLabel: '耐久',
     maxLevel: 5,
-    costs: [24, 81, 125, 185, 260],
+    costs: [20, 85, 125, 185, 260],
   },
   {
     id: 'barrel_calibration',
@@ -81,7 +81,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.025,
     unitLabel: '% 伤害',
     maxLevel: 5,
-    costs: [25, 95, 145, 200, 290],
+    costs: [22, 98, 145, 200, 290],
   },
   {
     id: 'cooling_manifold',
@@ -90,7 +90,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.03,
     unitLabel: '% 散热',
     maxLevel: 5,
-    costs: [24, 81, 125, 185, 260],
+    costs: [20, 85, 125, 185, 260],
   },
   {
     id: 'ash_salvage',
@@ -99,7 +99,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.1,
     unitLabel: '% 灰烬',
     maxLevel: 4,
-    costs: [30, 110, 185, 275],
+    costs: [25, 115, 185, 275],
   },
 ] as const;
 
@@ -185,7 +185,7 @@ export function calculateRunAshSettlement(
   const safePreviousAsh = clampInt(previousAsh, 0, MAX_SAFE_META_INT);
 
   // Calibrated by tide-sys 180-run headless economy simulation (T1..T20 horde density):
-  // Run-1 T5 (~27 Ash) reaches 24/25 Lv.1 bonuses immediately; 2nd turret Run 2-3; full unlock ~Run 14-17 (3,855 Ash total).
+  // Run-1 T4 early defeat (~22 Ash) reaches 3 Lv.1 bonuses (20/20/22) and T5 defeat (~27 Ash) reaches all 4 (20/22/20/25); 2nd turret Run 2-3; full unlock ~Run 14-17 (3,855 Ash total).
   const rawTideAsh =
     outcome === 'victory'
       ? finalTide * 5
