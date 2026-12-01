@@ -670,7 +670,15 @@ describe('Synergy Input-Feel & Aim-Preview Audit Fixes (RED -> GREEN)', () => {
   });
 
   it('[Synergy-7 P2] drawTurretAimPreview forwards spreadRad on pierce_slug & escalating_lance with WCAG >= 3.0:1, [B]-monotonicity, 0 OOB, and reticle/overheat clearance', () => {
-    const trifurcateSpreadRad = (15 * Math.PI) / 360; // 7.5 deg half-angle (15 deg total fan)
+    const trifurcateCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism');
+    const trifurcateSplitEffect = trifurcateCard?.ruleHook.effects.find(
+      (e) => e.kind === 'split_projectile',
+    );
+    expect(trifurcateSplitEffect?.kind).toBe('split_projectile');
+    const trifurcateSpreadDeg =
+      trifurcateSplitEffect?.kind === 'split_projectile' ? trifurcateSplitEffect.spreadAddDeg : 0;
+    expect(trifurcateSpreadDeg).toBeGreaterThan(0);
+    const trifurcateSpreadRad = (trifurcateSpreadDeg * Math.PI) / 360;
     const deliveries = ['pierce_slug', 'escalating_lance'] as const;
 
     for (const delivery of deliveries) {
