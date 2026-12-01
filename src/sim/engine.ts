@@ -75,6 +75,7 @@ import {
   computeHardness,
   computeHitFlashMs,
   fastForwardSimToTide,
+  getBossEngageY,
   getDefaultTideConfig,
   getTideHpScale,
   isBossCorridorActive,
@@ -1938,9 +1939,20 @@ function applyDamageToAsher(
         const dy = other.y - asher.y;
         const hitReach = pulseWorldR + otherRadius;
         if (dx * dx + dy * dy <= hitReach * hitReach) {
-          other.shield = Math.max(0, other.shield * (1 - stripRatio));
+          const prevOtherShield = other.shield;
+          other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
           if (other.tidebringerId === undefined) {
             other.hardness = computeEffectiveHardness(other);
+          }
+          if (other.isBoss && prevOtherShield > other.shield) {
+            maybeTriggerTidebringerChargeInterrupt(
+              state,
+              other,
+              prevOtherShield,
+              prevOtherShield - other.shield,
+              events,
+              resolveChargeInterruptPushbackClearance,
+            );
           }
         }
       }
@@ -2008,6 +2020,7 @@ function applyDamageToAsher(
       for (let m = 0; m < state.ashers.length; m += 1) {
         const other = state.ashers[m]!;
         if (other.id !== asher.id && !other.isBoss) {
+          releaseAsherEmberCharges(state, other);
           other.hp = 0;
           other.shield = 0;
           other.splitCount = 0;
@@ -3117,13 +3130,14 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
 
     ensureGridCapacity(asherLen);
     let maxSettledRadius = buildKnockbackSpatialGrid(chargeClearSettledScratch);
+    const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
 
     for (let i = 0; i < chargeClearOverlappedScratch.length; i += 1) {
       const other = chargeClearOverlappedScratch[i]!;
       const r = other.radius;
       const minX = roadLeft + r;
       const maxX = roadRight - r;
-      const minY = TOP_ENGAGE_Y + r;
+      const minY = Math.max(TOP_ENGAGE_Y, hudBottom) + r + 2;
       const hasStopRange = (other.stopRange ?? 0) > 0;
       const isHeatRanged =
         hasStopRange &&
@@ -3374,6 +3388,8 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
       if (a.hp > 0) {
         ashers[aliveWrite] = a;
         aliveWrite += 1;
+      } else {
+        releaseAsherEmberCharges(state, a);
       }
     }
     ashers.length = aliveWrite;
@@ -4751,6 +4767,8 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
       if (a.hp > 0) {
         ashers[asherWrite] = a;
         asherWrite += 1;
+      } else {
+        releaseAsherEmberCharges(state, a);
       }
     }
     ashers.length = asherWrite;
@@ -6542,6 +6560,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       if (a.hp > 0) {
         ashers[asherWrite] = a;
         asherWrite += 1;
+      } else {
+        releaseAsherEmberCharges(state, a);
       }
     }
     ashers.length = asherWrite;
@@ -9430,6 +9450,7 @@ function stepAshersAndBreaches(
           asher.vx = 0;
           asher.vy = 0;
         } else if (isBossEntering(asher)) {
+          const bossEngageY = getBossEngageY(asher);
           const safeBossSpeed = sanitizeFinite(asher.speed, 0, 0, 5_000);
           const entranceVy =
             safeBossSpeed > 0 || asher.tidebringerId !== undefined
@@ -9446,12 +9467,12 @@ function stepAshersAndBreaches(
             );
             const nextCombatY = asher.y + combatStep;
             const nextEntranceY = asher.y + entranceStep;
-            if (nextCombatY >= BOSS_ENGAGE_Y) {
-              asher.y = BOSS_ENGAGE_Y;
+            if (nextCombatY >= bossEngageY) {
+              asher.y = bossEngageY;
               asher.entranceComplete = true;
               asher.vy = safeBossSpeed;
-            } else if (nextEntranceY >= BOSS_ENGAGE_Y) {
-              // Smooth deceleration into BOSS_ENGAGE_Y so the final arrival step never exceeds 1.0x combat speed
+            } else if (nextEntranceY >= bossEngageY) {
+              // Smooth deceleration into bossEngageY so the final arrival step never exceeds 1.0x combat speed
               asher.vy = entranceVy;
               asher.y = nextCombatY;
             } else {
@@ -9684,7 +9705,11 @@ function stepAshersAndBreaches(
           applySafeKnockbackBatch(state, counterSalvoKbScratch, false, counterSalvoKbCount);
           resetCounterSalvoKbScratch();
         }
-        if (pendingHeatOnHit > 0 && state.hp > 0) {
+        if (
+          pendingHeatOnHit > 0 &&
+          state.hp > 0 &&
+          (ashers.length > 0 || state.tideState.pendingSpawns.length > 0)
+        ) {
           applyTurretHeatFlare(state, pendingHeatOnHit, events);
           let aliveWrite = 0;
           for (let i = 0; i < ashers.length; i += 1) {
@@ -9692,6 +9717,8 @@ function stepAshersAndBreaches(
             if (a.hp > 0) {
               ashers[aliveWrite] = a;
               aliveWrite += 1;
+            } else {
+              releaseAsherEmberCharges(state, a);
             }
           }
           ashers.length = aliveWrite;
@@ -9962,6 +9989,16 @@ function advanceSimTickClock(state: SimState): void {
     : Math.round((nextTick * 1000) / TICK_RATE);
 }
 
+function isFinalTideClearedForVictory(state: SimState): boolean {
+  return (
+    state.phase === 'combat' &&
+    state.hp > 0 &&
+    state.tide >= state.totalTides &&
+    state.tideState.pendingSpawns.length === 0 &&
+    state.ashers.length === 0
+  );
+}
+
 export function stepSim(
   state: SimState,
   input: SimInput,
@@ -10088,7 +10125,7 @@ export function stepSim(
           Math.trunc(sanitizeFinite(asher.chargeInterruptStaggerTicks!, 0, 0, 1_000_000)) - 1,
         );
       }
-      if (asher.isBoss && asher.entranceComplete !== true && asher.y >= BOSS_ENGAGE_Y) {
+      if (asher.isBoss && asher.entranceComplete !== true && asher.y >= getBossEngageY(asher)) {
         asher.entranceComplete = true;
         if (
           (asher.phaseTransitionTicks ?? 0) <= 0 &&
@@ -10123,21 +10160,44 @@ export function stepSim(
     syncTidebringerPhase1Entrance(state, events, TIDEBRINGER_SUMMON_HELPERS);
 
     const prevTide = state.tide;
+    const hadEntitiesAtTickStart =
+      state.ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
+    const provider = resolveTideProvider(state, tideProviderOverride);
+    let finalizedEarlyVictory = false;
     stepBurnZones(state, events);
-    updateTurretAim(state, input);
-    stepTurret(state, input, events, cardPoolOverride);
-    stepDeployablesExpansion(state, input, events, DEFAULT_EXPANSION_CALLBACKS);
-    if (state.phase === 'combat' || state.phase === 'intermission') {
-      stepProjectilesAndDamage(state, events);
+    if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+      stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+      finalizedEarlyVictory = true;
     }
-    if (state.phase === 'combat') {
+    if (!finalizedEarlyVictory) {
+      updateTurretAim(state, input);
+      stepTurret(state, input, events, cardPoolOverride);
+      if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+        finalizedEarlyVictory = true;
+      }
+    }
+    if (!finalizedEarlyVictory) {
+      stepDeployablesExpansion(state, input, events, DEFAULT_EXPANSION_CALLBACKS);
+      if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+        finalizedEarlyVictory = true;
+      }
+    }
+    if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
+      stepProjectilesAndDamage(state, events);
+      if (hadEntitiesAtTickStart && isFinalTideClearedForVictory(state)) {
+        stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
+        finalizedEarlyVictory = true;
+      }
+    }
+    if (!finalizedEarlyVictory && state.phase === 'combat') {
       stepAshersAndBreaches(state, events, cardPoolOverride);
     }
 
     let ranTideSpawnerFromLive = false;
-    if (state.phase === 'combat' || state.phase === 'intermission') {
+    if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
       ranTideSpawnerFromLive = true;
-      const provider = resolveTideProvider(state, tideProviderOverride);
       stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
     }
     if (
