@@ -2412,10 +2412,14 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
       const ricochetDirectMult =
         ricochetEff && ricochetEff.kind === 'ricochet_on_hit'
           ? ricochetEff.directDamageMultiplier
-          : 0.72;
+          : 0.68;
+      const ricochetBouncedMult =
+        ricochetEff && ricochetEff.kind === 'ricochet_on_hit'
+          ? ricochetEff.bouncedDamageMultiplier
+          : 1.02;
       expect(aHit.damage).toBeCloseTo(100 * ricochetDirectMult * 1.28, 2); // primary banked hit gets 1.28x (after #05 direct mult)
-      // Ricochet B strictly strips BOTH 1.28x banked dmg AND +20% banked armorShredBonus -> uses unbanked base (100 * 1.04) * unbankedArmorMult!
-      expect(bHit.damage).toBeCloseTo(100 * 1.04 * unbankedArmorMult, 2);
+      // Ricochet B strictly strips BOTH 1.28x banked dmg AND +20% banked armorShredBonus -> uses unbanked base (100 * bouncedMult) * unbankedArmorMult!
+      expect(bHit.damage).toBeCloseTo(100 * ricochetBouncedMult * unbankedArmorMult, 2);
     }
 
     // 3. Projectile exiting top edge (y < -8) before crossing roadLeft emits ZERO phantom guardrail_bounce events

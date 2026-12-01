@@ -1210,8 +1210,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(state.turret.heat).toBeCloseTo(expectedHeatAfterOneTick, 3);
 
       // B. Overheat with extraLockTicks > 0: 1 kill shaves ONLY cutTicks off extraLockTicks and leaves heat untouched at 100!
+      const ashrainExtraOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
       const extraState = createSimState(5802, {
-        ...mawOpts,
+        ...ashrainExtraOpts,
         enableUpgrades: false,
         tideProvider: makeStaticTideProvider(
           { ...DEFAULT_ASHER_SPEC, maxHp: 5000, speed: 0 },
