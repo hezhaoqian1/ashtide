@@ -2401,6 +2401,10 @@ export function drawScorchHexerDetailOverlay(
 
   // 5. Charging convergence ring around muzzle (ONLY while charging => +12 tris)
   if (charge > 0.01) {
+    const chargeRingColor =
+      effFlash > 0
+        ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, FLARE_SKITTER_FLASH_OUTER_HEX, effFlash)
+        : SCORCH_HEXER_STEADY_HEX;
     drawRingFast(
       g,
       cx,
@@ -2408,8 +2412,8 @@ export function drawScorchHexerDetailOverlay(
       r * (0.52 - 0.2 * charge),
       HEX_UNIT_6,
       1.6 + 1.0 * charge,
-      outerColor,
-      0.78 + 0.18 * effFlash,
+      chargeRingColor,
+      0.86 + 0.14 * effFlash,
       clipBounds,
     );
   }
@@ -2577,8 +2581,8 @@ export class AshlingShieldShatterPool {
       effFlash > 0
         ? lerpColorHex(SHIELD_SHATTER_STEADY_EDGE_COLOR, SHIELD_SHATTER_FLASH_EDGE_COLOR, effFlash)
         : SHIELD_SHATTER_STEADY_EDGE_COLOR;
-    const ringPeakAlpha = 0.78 + 0.18 * effFlash;
-    const edgePeakAlpha = 0.84 + 0.12 * effFlash;
+    const ringPeakAlpha = 0.88 + 0.1 * effFlash;
+    const edgePeakAlpha = 0.88 + 0.08 * effFlash;
 
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -2870,7 +2874,7 @@ export function drawAshWarderDetailOverlay(
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
       : ASH_WARDER_STEADY_TEAL_HEX;
-  const wingTealAlpha = clamp(0.86 + 0.12 * effFlash, 0, 0.98);
+  const wingTealAlpha = clamp(0.88 + 0.12 * effFlash, 0, 1);
   const crystalColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)

@@ -729,7 +729,7 @@ interface SceneProbe {
   drawHordeSpecialFx: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
   enterUpgradePhase: () => void;
   startNewRun: (seed: number) => void;
-  consumeSimEvents: (events: readonly unknown[]) => boolean;
+  consumeSimEvents: (events: readonly unknown[], overheatedBeforeTick?: boolean) => boolean;
   events: { emit: (ev: string, ...args: unknown[]) => void };
 }
 
@@ -2227,7 +2227,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     s.drawAsher(s.worldGfx, aegisAsher, 270, 360, 1, 'elite');
     expect(s.worldGfx.strokePathCount).toBe(0);
     expect(s.worldGfx.triangles.some((t) => t.color === 0x262c36)).toBe(true); // forged obsidian-iron hull
-    expect(s.worldGfx.triangles.some((t) => t.color === 0x94a3b8)).toBe(true); // steel rim
+    expect(s.worldGfx.triangles.some((t) => t.color === 0xcbd5e1)).toBe(true); // flash-scaled steel rim (0x94a3b8 -> 0xcbd5e1)
     const totalGpuTris = s.worldGfx.triangles.length + s.worldGfx.rects.length * 2;
     expect(totalGpuTris).toBeLessThanOrEqual(72);
 
@@ -5979,7 +5979,11 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         s.drawAsher(s.worldGfx, { ...edgeHexer, x: edgeX }, edgeX, 380, 1, 'elite');
         const hpBarRects = s.worldGfx.rects.filter(
           (rc) =>
-            (rc.color === 0x94a3b8 || rc.color === 0x0c0e13 || rc.color === 0xf97316 || rc.color === 0xf43f5e) &&
+            (rc.color === 0x94a3b8 ||
+              rc.color === 0xcbd5e1 ||
+              rc.color === 0x0c0e13 ||
+              rc.color === 0xf97316 ||
+              rc.color === 0xf43f5e) &&
             rc.y < 380 - 14 &&
             rc.w >= 14,
         );
@@ -6020,7 +6024,9 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       for (const edgeX of [70, 470]) {
         s.worldGfx.clear();
         s.drawAsher(s.worldGfx, { ...edgeCarapace, x: edgeX }, edgeX, 380, 1, 'elite');
-        const hpRim = s.worldGfx.rects.find((rc) => rc.color === 0x94a3b8 && rc.y < 380 - 20 && rc.w >= 40);
+        const hpRim = s.worldGfx.rects.find(
+          (rc) => (rc.color === 0x94a3b8 || rc.color === 0xcbd5e1) && rc.y < 380 - 20 && rc.w >= 40,
+        );
         const hpTrough = s.worldGfx.rects.find((rc) => rc.color === 0x0c0e13 && rc.y < 380 - 20 && rc.w >= 40);
         const shRim = s.worldGfx.rects.find(
           (rc) => (rc.color === 0x5ea3cc || rc.color === 0x7dd3fc) && rc.y < 380 - 20 && rc.w >= 40,
@@ -6067,7 +6073,11 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         s.drawAsher(s.worldGfx, { ...edgeSwarmDragger, x: edgeX }, edgeX, 380, 80, 'swarm_lod');
         const swarmBarRects = s.worldGfx.rects.filter(
           (rc) =>
-            (rc.color === 0x94a3b8 || rc.color === 0x06080c || rc.color === 0xf97316 || rc.color === 0xf43f5e) &&
+            (rc.color === 0x94a3b8 ||
+              rc.color === 0xcbd5e1 ||
+              rc.color === 0x06080c ||
+              rc.color === 0xf97316 ||
+              rc.color === 0xf43f5e) &&
             rc.y < 380 - 12 &&
             rc.w >= 12,
         );
@@ -6258,7 +6268,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         expect(impactLums[i]!).toBeGreaterThanOrEqual(impactLums[i - 1]! - 1e-6);
       }
 
-      // Defense-line (y=820) & left-edge (x=54) heat impact clipping guard
+      // Defense-line (y=820) & left-edge (x=54) heat impact clipping guard (un-sheared at y=820, strictly <= BOTTOM_BAR_TOP_Y=906)
       const edgeA11y: AccessibilitySettings = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
       s.hordeSpecialFx.reset();
       s.hordeSpecialFx.triggerSpitterAttack(64, 415, 54, DEFENSE_LINE_Y, edgeA11y, 'heat');
@@ -6274,7 +6284,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         }
         for (const y of [tri.y0, tri.y1, tri.y2]) {
           expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
-          expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          expect(y).toBeLessThanOrEqual(906 + 1e-6);
         }
       }
 
@@ -11015,7 +11025,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           // Overhead HP bar outer rim occupies [barY - 1.5, barY + 6 + 1.5]
           const hpRimRect = s.worldGfx.rects.find(
             (rc) =>
-              rc.color === 0x94a3b8 &&
+              (rc.color === 0x94a3b8 || rc.color === 0xcbd5e1) &&
               Math.abs(rc.y - (layout.barY - 1.5)) < 0.05 &&
               Math.abs(rc.h - 9) < 0.05,
           );
@@ -11382,7 +11392,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
 
         c2d.clear();
         s.hordeSpecialFx.reset();
-        s.hordeSpecialFx.triggerSpitterAttack(ROAD_LEFT + 2, TOP_ENGAGE_Y + 2, ROAD_LEFT + 4, DEFENSE_LINE_Y, s.accessibility, 'heat');
+        s.hordeSpecialFx.triggerSpitterAttack(ROAD_LEFT + 2, TOP_ENGAGE_Y + 2, ROAD_LEFT + 4, DEFENSE_LINE_Y - 1, s.accessibility, 'heat');
         s.hordeSpecialFx.update(175, s.accessibility);
         s.drawHordeSpecialFx(c2d as unknown as RecordingWebGLGraphics, true);
         expect(c2d.vertices.length).toBeGreaterThan(0);
@@ -12890,7 +12900,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(ignoreRes.overheatCount).toBeGreaterThan(interceptRes.overheatCount);
     });
 
-    it('23.3 Silhouette & visual compliance: 8-vert convex CW bulbous hull, detail overlay (===30 tris, exact elite ===46 tris, WCAG >=3.01:1 vs all 4 dark road surfaces + 1x/2x #9 teal aura, Flash-OFF steady, strict per-layer 0/5/25/50/75/100% monotonicity, invalid/degenerate zero-draw guards, WebGL & Canvas2D clipBounds), swarm_lod & hitFlash', () => {
+    it('23.3 Silhouette & visual compliance: 8-vert convex CW bulbous hull, detail overlay (===30 tris, exact elite ===42 tris, WCAG >=3.01:1 vs all 4 dark road surfaces + 1x/2x #9 teal aura, Flash-OFF steady, strict per-layer 0/5/25/50/75/100% monotonicity, invalid/degenerate zero-draw guards, WebGL & Canvas2D clipBounds), swarm_lod & hitFlash', () => {
       const ALL_FOUR_ROAD_SURFACES = [0x1e2128, 0x25282f, 0x2c303a, 0x333845] as const;
       const ROAD_LINE_HEX = 0x333845;
       const clipBounds = {
@@ -13303,7 +13313,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       drawFlareSkitterDetailOverlay(outsideCanvas, ROAD_LEFT - 40, 360, 11, true, 1, 138, clipBounds);
       expect(outsideCalls).toBe(0);
 
-      // C. AshtideScene exact elite tri count (===46), swarm_lod per-layer monotonicity & WCAG, & hitFlash compliance
+      // C. AshtideScene exact elite tri count (===42), swarm_lod per-layer monotonicity & WCAG, & hitFlash compliance
       const sceneVis = new AshtideScene();
       sceneVis.create();
       const sV = sceneVis as unknown as SceneProbe;
@@ -13343,13 +13353,13 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           selfDestructOnAttack: undefined,
         };
 
-        // Exact no-hitFlash elite triangle count === 46 (8 stroke + 8 fill + 30 overlay: proves BOTH elite bracket skip AND zero generic volatile-core double-draw)
+        // Exact no-hitFlash elite triangle count === 42 (6 stroke + 6 fill + 30 overlay: proves fillConvexPolyFan + elite bracket skip + zero generic volatile-core double-draw)
         sV.accessibility = { ...sV.accessibility, flashEnabled: true, flashIntensity: 1.0 };
         sV.visualTimeMs = 138;
         sV.worldGfx.clear();
         sV.drawAsher(sV.worldGfx, skitterEntity, 270, 320, 1, 'elite');
         expect(sV.worldGfx.strokePathCount).toBe(0);
-        expect(sV.worldGfx.triangles.length).toBe(46);
+        expect(sV.worldGfx.triangles.length).toBe(42);
 
         // swarm_lod Flash-OFF invariance, zero unmodulated flash colors, WCAG >= 3.01 vs #1b1412 & ALL 4 dark road surfaces + 1x/2x #9 teal aura,
         // and strict PER-LAYER 6-point monotonicity (hullStroke, outerDiamond, innerDiamond, eyes)
@@ -16811,6 +16821,822 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         expect(s12.ashlingDebutTitleLabel.visible).toBe(false);
       } finally {
         s12.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('Commit 16: Post-Slice4 5-Class Audit Visual/Perf Closure (#26.1-#26.4)', () => {
+    const ROAD_LINE_HEX = 0x333845;
+    const BOTTOM_BAR_TOP_Y = 906;
+    const SIX_FLASH_LEVELS: ReadonlyArray<readonly [boolean, number]> = [
+      [false, 0],
+      [true, 0.05],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 0.75],
+      [true, 1.0],
+    ];
+
+    const lerpHexColor = (a: number, b: number, t: number): number => {
+      const k = Math.max(0, Math.min(1, t));
+      const r8 = Math.round(((a >>> 16) & 0xff) + (((b >>> 16) & 0xff) - ((a >>> 16) & 0xff)) * k);
+      const g8 = Math.round(((a >>> 8) & 0xff) + (((b >>> 8) & 0xff) - ((a >>> 8) & 0xff)) * k);
+      const b8 = Math.round((a & 0xff) + ((b & 0xff) - (a & 0xff)) * k);
+      return ((r8 << 16) | (g8 << 8) | b8) >>> 0;
+    };
+
+    const buildRoadAndDoubleAuraBgs = (effFlash: number): readonly [number, number, number] => {
+      const discHex = effFlash > 0 ? lerpHexColor(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+      const auraAlpha = 0.06 + 0.08 * effFlash;
+      const bg1 = blendOverBg(discHex, auraAlpha, ROAD_LINE_HEX);
+      const bg2 = blendOverBg(discHex, auraAlpha, bg1);
+      return [ROAD_LINE_HEX, bg1, bg2];
+    };
+
+    const isEmeraldTealC16 = (hex: number): boolean => {
+      const r8 = (hex >>> 16) & 0xff;
+      const g8 = (hex >>> 8) & 0xff;
+      const b8 = hex & 0xff;
+      return r8 <= 64 && g8 >= 160 && b8 >= 150 && g8 > b8;
+    };
+
+    const isSkyBlueBulwarkC16 = (hex: number): boolean => {
+      const r8 = (hex >>> 16) & 0xff;
+      const g8 = (hex >>> 8) & 0xff;
+      const b8 = hex & 0xff;
+      return r8 >= 90 && r8 <= 140 && g8 >= 180 && b8 >= 210 && b8 > g8;
+    };
+
+    it('26.1 [Defect 1] #8 heat-bolt impact & #10 volatile detonation un-shear at DEFENSE_LINE_Y (<= BOTTOM_BAR_TOP_Y), clear WCAG >= 3.01:1 over bare/1x/2x #9 aura across all 6 flash levels, and suppress false heat-spike rings when overheated or destroyed', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        const fullFlash: AccessibilitySettings = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        // A1. #8 heat-bolt impact at DEFENSE_LINE_Y (820) expands cleanly below 820 while staying <= 906
+        s.accessibility = fullFlash;
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerSpitterAttack(270, 415, 270, DEFENSE_LINE_Y, fullFlash, 'heat');
+        s.hordeSpecialFx.update(220, fullFlash);
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        expect(s.fxGfx.strokePathCount).toBe(0);
+        const heatMaxY = Math.max(...s.fxGfx.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(heatMaxY, '#8 defense-line heat impact must not shear at y=820').toBeGreaterThan(DEFENSE_LINE_Y + 8);
+        expect(heatMaxY, '#8 defense-line heat impact must stay above bottom bar y=906').toBeLessThanOrEqual(
+          BOTTOM_BAR_TOP_Y + 1e-6,
+        );
+
+        // Mid-highway #8 heat impact (targetY < DEFENSE_LINE_Y) still clips strictly <= DEFENSE_LINE_Y
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerSpitterAttack(270, 415, 270, DEFENSE_LINE_Y - 12, fullFlash, 'heat');
+        s.hordeSpecialFx.update(220, fullFlash);
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        const midHeatMaxY = Math.max(...s.fxGfx.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+        expect(midHeatMaxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+
+        // A2. #10 volatile detonation at DEFENSE_LINE_Y & DEFENSE_LINE_Y + 1.4 expands below 820, <= 906
+        for (const detY of [DEFENSE_LINE_Y, DEFENSE_LINE_Y + 1.4] as const) {
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerVolatileDetonation(270, detY, 11, fullFlash, 10);
+          s.hordeSpecialFx.update(100, fullFlash);
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, true);
+          expect(s.fxGfx.strokePathCount).toBe(0);
+          const detMaxY = Math.max(...s.fxGfx.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+          expect(detMaxY, `#10 detonation at y=${detY} must not shear at y=820`).toBeGreaterThan(
+            DEFENSE_LINE_Y + 12,
+          );
+          expect(detMaxY, `#10 detonation at y=${detY} must stay <= BOTTOM_BAR_TOP_Y`).toBeLessThanOrEqual(
+            BOTTOM_BAR_TOP_Y + 1e-6,
+          );
+        }
+        // Mid-highway #10 detonation (y < DEFENSE_LINE_Y) still clips strictly <= DEFENSE_LINE_Y
+        s.hordeSpecialFx.reset();
+        s.hordeSpecialFx.triggerVolatileDetonation(270, DEFENSE_LINE_Y - 8, 11, fullFlash, 10);
+        s.hordeSpecialFx.update(100, fullFlash);
+        s.fxGfx.clear();
+        s.drawHordeSpecialFx(s.fxGfx, true);
+        expect(Math.max(...s.fxGfx.triangles.flatMap((t) => [t.y0, t.y1, t.y2]))).toBeLessThanOrEqual(
+          DEFENSE_LINE_Y + 1e-6,
+        );
+
+        // B. #10 volatile detonation WCAG >= 3.01:1 over bare #333845, 1x & 2x #9 peak teal aura across all 6 flash levels,
+        //    with Flash-ON outer ring lifted to 0xfba83c and strictly monotonic luminance (both with & without heat spike)
+        for (const heatAdded of [10, 0] as const) {
+          const outerLums: number[] = [];
+          const heatLums: number[] = [];
+          for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+            const effFlash = fOn ? fInt : 0;
+            const a11y: AccessibilitySettings = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+            s.accessibility = a11y;
+            s.hordeSpecialFx.reset();
+            s.hordeSpecialFx.triggerVolatileDetonation(270, DEFENSE_LINE_Y, 11, a11y, heatAdded);
+            s.fxGfx.clear();
+            s.drawHordeSpecialFx(s.fxGfx, effFlash > 0);
+            expect(s.fxGfx.strokePathCount).toBe(0);
+
+            const bgs = buildRoadAndDoubleAuraBgs(effFlash);
+            const expectedOuterColor = effFlash > 0 ? 0xfba83c : 0xd99226;
+            const expectedHeatColor = effFlash > 0 ? 0xfde047 : 0xd9a838;
+            // First 32 tris = 16-seg outer ring
+            const outerRingTris = s.fxGfx.triangles.slice(0, 32);
+            expect(outerRingTris).toHaveLength(32);
+            expect(outerRingTris.every((t) => t.color === expectedOuterColor)).toBe(true);
+            for (const tri of outerRingTris) {
+              for (const bg of bgs) {
+                expect(
+                  contrastRatioHex(tri.color, tri.alpha, bg),
+                  `#10 outer ring heat=${heatAdded} f=${effFlash} bg=#${bg.toString(16)}`,
+                ).toBeGreaterThanOrEqual(3.01);
+              }
+            }
+            outerLums.push(hexRelLum(blendOverBg(outerRingTris[0]!.color, outerRingTris[0]!.alpha, ROAD_LINE_HEX)));
+
+            // Primary ring + shard triangles (excluding soft core glow alpha < 0.55) all clear >= 3.01:1
+            const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55);
+            expect(primaryTris.length).toBeGreaterThanOrEqual(heatAdded > 0 ? 32 + 24 + 12 : 32 + 12);
+            for (const tri of primaryTris) {
+              for (const bg of bgs) {
+                expect(
+                  contrastRatioHex(tri.color, tri.alpha, bg),
+                  `#10 primary tri color=#${tri.color.toString(16)} a=${tri.alpha.toFixed(3)} f=${effFlash} bg=#${bg.toString(16)}`,
+                ).toBeGreaterThanOrEqual(3.01);
+              }
+            }
+            if (heatAdded > 0) {
+              const heatRingTris = s.fxGfx.triangles.slice(32, 56);
+              expect(heatRingTris).toHaveLength(24);
+              expect(heatRingTris.every((t) => t.color === expectedHeatColor)).toBe(true);
+              heatLums.push(hexRelLum(blendOverBg(heatRingTris[0]!.color, heatRingTris[0]!.alpha, ROAD_LINE_HEX)));
+            }
+          }
+          for (let i = 1; i < outerLums.length; i += 1) {
+            expect(outerLums[i]!).toBeGreaterThan(outerLums[i - 1]!);
+          }
+          if (heatAdded > 0) {
+            for (let i = 1; i < heatLums.length; i += 1) {
+              expect(heatLums[i]!).toBeGreaterThan(heatLums[i - 1]!);
+            }
+          }
+        }
+
+        // C. Overheated & destroyed turret suppress false golden heat-spike ring on #10 breach
+        const makeSkitterAtLine = (id: number): Asher => ({
+          id,
+          kind: 'flare-skitter',
+          name: '燃爆疾虫',
+          archetype: 'sprinter',
+          x: 270,
+          y: DEFENSE_LINE_Y - 0.5,
+          vx: 0,
+          vy: 84,
+          speed: 84,
+          radius: 11,
+          hp: 26,
+          maxHp: 26,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.12,
+          contactDamage: 14,
+          reward: 19,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          turretHeatOnHit: 10,
+          selfDestructOnAttack: true,
+        });
+
+        // C1. Already overheated before breach (real scene.update): turret stays overheated & hasHeatSpike MUST be false
+        s.sim.phase = 'combat';
+        s.sim.hp = 100;
+        s.sim.turret.overheated = true;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+        s.sim.ashers = [makeSkitterAtLine(26101)];
+        s.hordeSpecialFx.reset();
+        scene.update(50, FIXED_DT_MS);
+        expect(s.sim.turret.overheated).toBe(true);
+        expect(s.hordeSpecialFx.getActiveVolatileDetonationsView()).toHaveLength(1);
+        expect(
+          s.hordeSpecialFx.getActiveVolatileDetonationsView()[0]!.hasHeatSpike,
+          'already-overheated turret must NOT show false golden heat-spike ring',
+        ).toBe(false);
+
+        // C2. Fatal breach (remainingHp <= 0, turret NOT overheated): real scene.update passes heatAdded === 0
+        //     (before freezeEndPhaseVisuals clears defeat FX) AND direct consumeSimEvents yields hasHeatSpike === false
+        const sceneFatal = new AshtideScene();
+        sceneFatal.create();
+        const sFatal = sceneFatal as unknown as SceneProbe;
+        try {
+          sFatal.sim.phase = 'combat';
+          sFatal.sim.hp = 10; // < 14 contactDamage -> remainingHp <= 0
+          sFatal.sim.turret.overheated = false;
+          sFatal.sim.turret.heat = 10;
+          sFatal.sim.turret.fireCooldown = 10;
+          sFatal.sim.ashers = [makeSkitterAtLine(26102)];
+          sFatal.hordeSpecialFx.reset();
+          const fatalDetSpy = vi.spyOn(sFatal.hordeSpecialFx, 'triggerVolatileDetonation');
+          sceneFatal.update(50, FIXED_DT_MS);
+          expect(fatalDetSpy).toHaveBeenCalledTimes(1);
+          expect(
+            fatalDetSpy.mock.calls[0]![4],
+            'destroyed turret (remainingHp <= 0) must pass heatAdded === 0 (no false golden heat-spike ring)',
+          ).toBe(0);
+
+          // Direct consumeSimEvents verification before defeat cleanup
+          sFatal.sim.phase = 'combat';
+          sFatal.sim.turret.overheated = false;
+          const skFatal = makeSkitterAtLine(26105);
+          sFatal.sim.ashers = [skFatal];
+          sFatal.capturePreStepAsherSnapshots();
+          sFatal.sim.ashers = [];
+          sFatal.hordeSpecialFx.reset();
+          sFatal.consumeSimEvents(
+            [
+              {
+                type: 'turret_hit',
+                tick: 101,
+                damage: 14,
+                remainingHp: 0,
+                sourceX: 270,
+                sourceY: DEFENSE_LINE_Y,
+                targetId: skFatal.id,
+              } satisfies TurretHitEvent,
+            ],
+            false,
+          );
+          expect(sFatal.hordeSpecialFx.getActiveVolatileDetonationsView()).toHaveLength(1);
+          expect(sFatal.hordeSpecialFx.getActiveVolatileDetonationsView()[0]!.hasHeatSpike).toBe(false);
+        } finally {
+          sFatal.events.emit('shutdown');
+        }
+
+        // C3. Direct consumeSimEvents with overheatedBeforeTick=true vs surviving non-overheated breach
+        s.sim.phase = 'combat';
+        s.sim.hp = 100;
+        s.sim.turret.overheated = false;
+        const skA = makeSkitterAtLine(26103);
+        const skB = makeSkitterAtLine(26104);
+        s.sim.ashers = [skA, skB];
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers = [];
+        s.hordeSpecialFx.reset();
+        s.consumeSimEvents(
+          [
+            {
+              type: 'turret_hit',
+              tick: 100,
+              damage: 14,
+              remainingHp: 86,
+              sourceX: 270,
+              sourceY: DEFENSE_LINE_Y,
+              targetId: skA.id,
+            } satisfies TurretHitEvent,
+            {
+              type: 'overheat',
+              tick: 100,
+              entered: true,
+            } satisfies OverheatEvent,
+            {
+              type: 'turret_hit',
+              tick: 100,
+              damage: 14,
+              remainingHp: 72,
+              sourceX: 270,
+              sourceY: DEFENSE_LINE_Y,
+              targetId: skB.id,
+            } satisfies TurretHitEvent,
+          ],
+          false,
+        );
+        const sameTickDets = s.hordeSpecialFx.getActiveVolatileDetonationsView();
+        expect(sameTickDets).toHaveLength(2);
+        expect(sameTickDets[0]!.hasHeatSpike).toBe(true);
+        expect(sameTickDets[1]!.hasHeatSpike).toBe(false);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('26.2 [Defect 2 + R42-X1] #8 charging ring, #9 wing antennas & swarm_lod emitter, overhead HP bar rim, #7 hull rim, and Shield Shatter clear WCAG >= 3.01:1 over 2x #9 peak teal aura across all 6 flash levels monotonically', () => {
+      const clipBounds = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+
+        const aegisAsher: Asher = {
+          id: 26201,
+          kind: 'slag-aegis',
+          name: '炉盾前卫',
+          archetype: 'armored',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 33,
+          speed: 33,
+          radius: 20,
+          hp: 25,
+          maxHp: 42,
+          shield: 155,
+          maxShield: 155,
+          armor: 0,
+          hardness: 0.95,
+          baseHardness: 0.95,
+          unshieldedHardness: 0.15,
+          contactDamage: 11,
+          reward: 28,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        };
+        const warderAsher: Asher = {
+          id: 26202,
+          kind: 'ash-warder',
+          name: '灰幕护卫',
+          archetype: 'armored',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 28,
+          speed: 28,
+          radius: 20,
+          hp: 40,
+          maxHp: 72,
+          shield: 48,
+          maxShield: 48,
+          armor: 0,
+          hardness: 0.62,
+          contactDamage: 6,
+          reward: 26,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+        };
+        const damagedDragger: Asher = {
+          id: 26203,
+          kind: 'ash-dragger',
+          name: '痂灰蠕者',
+          archetype: 'crawler',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 30,
+          speed: 30,
+          radius: 12,
+          hp: 15,
+          maxHp: 30,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.25,
+          contactDamage: 5,
+          reward: 7,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        };
+
+        const hexerRingLums: number[] = [];
+        const warderWingLums: number[] = [];
+        const warderLodEmitLums: number[] = [];
+        const hpRimFullLums: number[] = [];
+        const hpRimLodLums: number[] = [];
+        const aegisHullRimLums: number[] = [];
+        const shatterRingLums: number[] = [];
+        const shatterEdgeLums: number[] = [];
+
+        const shatterPool = new AshlingShieldShatterPool();
+        shatterPool.triggerShieldShatter(270, 360, 20);
+
+        for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+          const effFlash = fOn ? fInt : 0;
+          const bgs = buildRoadAndDoubleAuraBgs(effFlash);
+          const bg2x = bgs[2];
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+
+          // (a) #8 scorch-hexer charging convergence ring: 0xd99226 -> 0xfba83c @ 0.86 + 0.14 * effFlash
+          const hexGfx = new RecordingWebGLGraphics();
+          drawScorchHexerDetailOverlay(
+            hexGfx,
+            { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+            270,
+            360,
+            14,
+            0,
+            0.7,
+            fOn,
+            fInt,
+            200,
+            clipBounds,
+          );
+          expect(hexGfx.strokePathCount).toBe(0);
+          // Charging convergence ring is the final 12 triangles (6 segs * 2 tris)
+          const chargeRingTris = hexGfx.triangles.slice(-12);
+          expect(chargeRingTris).toHaveLength(12);
+          const expectedHexRingColor = effFlash > 0 ? lerpHexColor(0xd99226, 0xfba83c, effFlash) : 0xd99226;
+          expect(chargeRingTris.every((t) => t.color === expectedHexRingColor)).toBe(true);
+          expect(chargeRingTris[0]!.alpha).toBeCloseTo(0.86 + 0.14 * effFlash, 5);
+          for (const bg of bgs) {
+            expect(
+              contrastRatioHex(chargeRingTris[0]!.color, chargeRingTris[0]!.alpha, bg),
+              `#8 charging ring f=${effFlash} bg=#${bg.toString(16)}`,
+            ).toBeGreaterThanOrEqual(3.15);
+          }
+          hexerRingLums.push(hexRelLum(blendOverBg(chargeRingTris[0]!.color, chargeRingTris[0]!.alpha, ROAD_LINE_HEX)));
+
+          // (b1) #9 ash-warder protruding wing antennas (drawAshWarderDetailOverlay): alpha 0.88 + 0.12 * effFlash
+          const warderGfx = new RecordingWebGLGraphics();
+          drawAshWarderDetailOverlay(
+            warderGfx,
+            { kind: 'ash-warder', shield: 48, maxShield: 48 },
+            270,
+            360,
+            20,
+            0,
+            fOn,
+            fInt,
+            200,
+            clipBounds,
+          );
+          const expectedTeal = effFlash > 0 ? lerpHexColor(0x38a89d, 0x2dd4bf, effFlash) : 0x38a89d;
+          const wingTris = warderGfx.triangles.filter((t) => t.color === expectedTeal);
+          expect(wingTris.length).toBeGreaterThanOrEqual(8);
+          expect(wingTris[0]!.alpha).toBeCloseTo(0.88 + 0.12 * effFlash, 5);
+          expect(
+            contrastRatioHex(wingTris[0]!.color, wingTris[0]!.alpha, bg2x),
+            `#9 wing antenna f=${effFlash} over 2x aura`,
+          ).toBeGreaterThanOrEqual(3.01);
+          warderWingLums.push(hexRelLum(blendOverBg(wingTris[0]!.color, wingTris[0]!.alpha, ROAD_LINE_HEX)));
+
+          // (b2) #9 ash-warder swarm_lod emitter diamond: alpha 0.88 + 0.10 * effFlash (< 0.99 so #19.5 emitter filter stays distinct from hull)
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, warderAsher, 270, 360, 120, 'swarm_lod');
+          const lodEmitTris = s.worldGfx.triangles.filter((t) => t.color === expectedTeal && t.alpha < 0.99);
+          // Emitter diamond is emitted after the 6 hull tris (3 outline + 3 fill)
+          const emitDiamondTri = s.worldGfx.triangles[6]!;
+          expect(emitDiamondTri.color).toBe(expectedTeal);
+          expect(emitDiamondTri.alpha).toBeCloseTo(0.88 + 0.1 * effFlash, 5);
+          expect(lodEmitTris.length).toBeGreaterThanOrEqual(2);
+          expect(
+            contrastRatioHex(emitDiamondTri.color, emitDiamondTri.alpha, bg2x),
+            `#9 swarm_lod emitter f=${effFlash} over 2x aura`,
+          ).toBeGreaterThanOrEqual(3.01);
+          warderLodEmitLums.push(hexRelLum(blendOverBg(emitDiamondTri.color, emitDiamondTri.alpha, ROAD_LINE_HEX)));
+
+          // (c1) Overhead HP bar rim (full-detail WebGL & swarm_lod WebGL)
+          const expectedSlate = effFlash > 0 ? lerpHexColor(0x94a3b8, 0xcbd5e1, effFlash) : 0x94a3b8;
+          const expectedHpRimAlpha = 0.9 + 0.1 * effFlash;
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, damagedDragger, 270, 360, 1, 'standard');
+          const fullHpRim = s.worldGfx.rects.find((rc) => rc.color === expectedSlate && rc.y < 360 - 12 && rc.w >= 36);
+          expect(fullHpRim, `full-detail HP bar rim @ f=${effFlash}`).toBeDefined();
+          expect(fullHpRim!.alpha).toBeCloseTo(expectedHpRimAlpha, 5);
+          expect(
+            contrastRatioHex(fullHpRim!.color, fullHpRim!.alpha, bg2x),
+            `full-detail HP rim f=${effFlash} over 2x aura`,
+          ).toBeGreaterThanOrEqual(3.4);
+          hpRimFullLums.push(hexRelLum(blendOverBg(fullHpRim!.color, fullHpRim!.alpha, ROAD_LINE_HEX)));
+
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, damagedDragger, 270, 360, 120, 'swarm_lod');
+          const lodHpRim = s.worldGfx.rects.find((rc) => rc.color === expectedSlate && rc.y < 360 - 12 && rc.w >= 28);
+          expect(lodHpRim, `swarm_lod HP bar rim @ f=${effFlash}`).toBeDefined();
+          expect(lodHpRim!.alpha).toBeCloseTo(expectedHpRimAlpha, 5);
+          expect(
+            contrastRatioHex(lodHpRim!.color, lodHpRim!.alpha, bg2x),
+            `swarm_lod HP rim f=${effFlash} over 2x aura`,
+          ).toBeGreaterThanOrEqual(3.4);
+          hpRimLodLums.push(hexRelLum(blendOverBg(lodHpRim!.color, lodHpRim!.alpha, ROAD_LINE_HEX)));
+
+          // (c2) #7 slag-aegis hull rim (lerpColor(0x94a3b8, 0xcbd5e1, effFlash) @ 1.0)
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, aegisAsher, 270, 360, 1, 'elite');
+          const aegisHullRimTris = s.worldGfx.triangles.filter((t) => t.color === expectedSlate && t.alpha === 1);
+          expect(aegisHullRimTris.length, `#7 hull rim tris @ f=${effFlash}`).toBeGreaterThanOrEqual(4);
+          expect(
+            contrastRatioHex(aegisHullRimTris[0]!.color, aegisHullRimTris[0]!.alpha, bg2x),
+            `#7 hull rim f=${effFlash} over 2x aura`,
+          ).toBeGreaterThanOrEqual(3.8);
+          aegisHullRimLums.push(
+            hexRelLum(blendOverBg(aegisHullRimTris[0]!.color, aegisHullRimTris[0]!.alpha, ROAD_LINE_HEX)),
+          );
+
+          // (e) @tide-juice [R42-X1]: AshlingShieldShatterPool ring & shard edge clear >= 3.10:1 over 2x aura
+          const shatterGfx = new RecordingWebGLGraphics();
+          shatterPool.draw(shatterGfx, fOn, fInt, clipBounds);
+          expect(shatterGfx.strokePathCount).toBe(0);
+          const expectedShatterColor = effFlash > 0 ? lerpHexColor(0x5ea3cc, 0x67e8f9, effFlash) : 0x5ea3cc;
+          const shatterRingTris = shatterGfx.triangles.slice(0, 32);
+          const shatterShardEdgeTris = shatterGfx.triangles.slice(-8);
+          expect(shatterRingTris.every((t) => t.color === expectedShatterColor)).toBe(true);
+          expect(shatterShardEdgeTris.every((t) => t.color === expectedShatterColor)).toBe(true);
+          expect(shatterRingTris[0]!.alpha).toBeCloseTo(0.88 + 0.1 * effFlash, 5);
+          expect(shatterShardEdgeTris[0]!.alpha).toBeCloseTo(0.88 + 0.08 * effFlash, 5);
+          expect(
+            contrastRatioHex(shatterRingTris[0]!.color, shatterRingTris[0]!.alpha, bg2x),
+            `shatter ring f=${effFlash} over 2x aura`,
+          ).toBeGreaterThanOrEqual(3.1);
+          expect(
+            contrastRatioHex(shatterShardEdgeTris[0]!.color, shatterShardEdgeTris[0]!.alpha, bg2x),
+            `shatter shard edge f=${effFlash} over 2x aura`,
+          ).toBeGreaterThanOrEqual(3.1);
+          shatterRingLums.push(
+            hexRelLum(blendOverBg(shatterRingTris[0]!.color, shatterRingTris[0]!.alpha, ROAD_LINE_HEX)),
+          );
+          shatterEdgeLums.push(
+            hexRelLum(blendOverBg(shatterShardEdgeTris[0]!.color, shatterShardEdgeTris[0]!.alpha, ROAD_LINE_HEX)),
+          );
+        }
+
+        // Strict 6-level monotonicity across EVERY audited primitive
+        for (const series of [
+          hexerRingLums,
+          warderWingLums,
+          warderLodEmitLums,
+          hpRimFullLums,
+          hpRimLodLums,
+          aegisHullRimLums,
+          shatterRingLums,
+          shatterEdgeLums,
+        ]) {
+          expect(series).toHaveLength(6);
+          for (let i = 1; i < series.length; i += 1) {
+            expect(series[i]!).toBeGreaterThan(series[i - 1]!);
+          }
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('26.3 [Defect 3] swarm_lod Bulwark C2-2 parity: #9 ash-warder renders chevron-free 3-diamond triad crest (6 tris, pairwise disjoint, 0 sky-blue) & Boss chevron clears ash-mite HP bar rim by >= 1.5px', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.visualTimeMs = 185;
+
+        const boss: Asher = {
+          id: 26301,
+          kind: 'tidebringer-ironspine',
+          name: '铁脊潮主',
+          archetype: 'warden',
+          x: 340,
+          y: 340,
+          vx: 0,
+          vy: 0,
+          speed: 0,
+          radius: 38,
+          hp: 1200,
+          maxHp: 1200,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.3,
+          contactDamage: 20,
+          reward: 150,
+          isBoss: true,
+          formIndex: 0,
+          hitFlashMs: 0,
+          entranceComplete: true,
+          escortAuraRadius: 110,
+          escortDamageReduction: 0.25,
+        };
+        const warder: Asher = {
+          id: 26302,
+          kind: 'ash-warder',
+          name: '灰幕护卫',
+          archetype: 'armored',
+          x: 190,
+          y: 340,
+          vx: 0,
+          vy: 28,
+          speed: 28,
+          radius: 20,
+          hp: 72,
+          maxHp: 72,
+          armor: 0,
+          shield: 48,
+          maxShield: 48,
+          hardness: 0.62,
+          contactDamage: 6,
+          reward: 26,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+        };
+
+        const radii = [8, 10, 12, 14, 20] as const;
+        for (const r of radii) {
+          const bossAlly: Asher = {
+            id: 26310 + r,
+            kind: r <= 10 ? 'ash-mite' : 'ash-dragger',
+            name: r <= 10 ? '裂灰幼体' : '拖行灰者',
+            archetype: r <= 10 ? 'sprinter' : 'crawler',
+            x: 395, // inside Boss aura (55px <= 110), outside Warder aura (205px > 101.25)
+            y: 340,
+            vx: 0,
+            vy: 30,
+            speed: 30,
+            radius: r,
+            hp: 10,
+            maxHp: 30,
+            armor: 0,
+            shield: 0,
+            maxShield: 0,
+            hardness: 0.1,
+            contactDamage: 4,
+            reward: 5,
+            isBoss: false,
+            formIndex: 0,
+            hitFlashMs: 0,
+          };
+          const warderAlly: Asher = {
+            ...bossAlly,
+            id: 26350 + r,
+            x: 140, // inside Warder aura (50px <= 101.25), outside Boss aura (200px > 110)
+          };
+
+          s.sim.ashers = [boss, warder, bossAlly, warderAlly];
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+          s.worldGfx.clear();
+          s.renderWorld(1);
+
+          const outerTopY = 340 - (r + 1.8) * 0.82;
+          const lodHpBarRimBottom = 340 - r - 15 + 4 + 1.5;
+
+          // 1. Boss escort_bulwark in swarm_lod: ONLY 4 sky-blue chevron tris, >= 1.5px HP bar rim clearance, < outerTopY
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, bossAlly, bossAlly.x, bossAlly.y, 120, 'swarm_lod');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const bossTris = s.worldGfx.triangles.filter((t) => isSkyBlueBulwarkC16(t.color));
+          expect(bossTris, `Boss swarm_lod chevron r=${r} === 4 tris`).toHaveLength(4);
+          expect(s.worldGfx.triangles.filter((t) => isEmeraldTealC16(t.color))).toHaveLength(0);
+          for (const tri of bossTris) {
+            const triMinY = Math.min(tri.y0, tri.y1, tri.y2);
+            const triMaxY = Math.max(tri.y0, tri.y1, tri.y2);
+            expect(
+              triMinY - lodHpBarRimBottom,
+              `Boss swarm_lod chevron r=${r} HP bar clearance >= 1.5px`,
+            ).toBeGreaterThanOrEqual(1.5);
+            expect(triMaxY, `Boss swarm_lod chevron r=${r} clears hull outerTopY`).toBeLessThan(outerTopY);
+          }
+
+          // 2. #9 ash-warder in swarm_lod: chevron-free 3-diamond triad crest (exact 6 tris = 3 disjoint diamonds)
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, warderAlly, warderAlly.x, warderAlly.y, 120, 'swarm_lod');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          const warderTris = s.worldGfx.triangles.filter((t) => isEmeraldTealC16(t.color));
+          expect(warderTris, `#9 swarm_lod triad crest r=${r} === 6 tris`).toHaveLength(6);
+          expect(s.worldGfx.triangles.filter((t) => isSkyBlueBulwarkC16(t.color))).toHaveLength(0);
+
+          // Split into 3 diamonds (2 tris each) and verify pairwise disjoint X-boxes & vertical clearances
+          const boxes = [0, 2, 4].map((idx) => {
+            const tA = warderTris[idx]!;
+            const tB = warderTris[idx + 1]!;
+            const xs = [tA.x0, tA.x1, tA.x2, tB.x0, tB.x1, tB.x2];
+            const ys = [tA.y0, tA.y1, tA.y2, tB.y0, tB.y1, tB.y2];
+            return {
+              minX: Math.min(...xs),
+              maxX: Math.max(...xs),
+              minY: Math.min(...ys),
+              maxY: Math.max(...ys),
+            };
+          });
+          boxes.sort((a, b) => a.minX - b.minX);
+          // Left micro-diamond strictly left of center diamond, center strictly left of right micro-diamond (gap >= 0.9px)
+          expect(boxes[1]!.minX - boxes[0]!.maxX, `#9 triad left-center gap r=${r}`).toBeGreaterThanOrEqual(0.9);
+          expect(boxes[2]!.minX - boxes[1]!.maxX, `#9 triad center-right gap r=${r}`).toBeGreaterThanOrEqual(0.9);
+          // Center diamond taller (pipR=2.0 -> 4.0px) than flanking micro-diamonds (wingR=1.25 -> 2.5px) — proves chevron-free triad!
+          expect(boxes[1]!.maxY - boxes[1]!.minY).toBeCloseTo(4.0, 4);
+          expect(boxes[0]!.maxY - boxes[0]!.minY).toBeCloseTo(2.5, 4);
+          expect(boxes[2]!.maxY - boxes[2]!.minY).toBeCloseTo(2.5, 4);
+          for (const b of boxes) {
+            expect(b.minY - lodHpBarRimBottom, `#9 triad r=${r} HP bar clearance >= 1.5px`).toBeGreaterThanOrEqual(1.5);
+            expect(outerTopY - b.maxY, `#9 triad r=${r} hull clearance >= 1.5px`).toBeGreaterThanOrEqual(1.5);
+          }
+        }
+
+        // 3. #9 triad crest clears WCAG >= 3.01:1 over 2x #9 peak teal aura across all 6 flash levels monotonically
+        const miteAlly: Asher = {
+          id: 26399,
+          kind: 'ash-mite',
+          name: '裂灰幼体',
+          archetype: 'sprinter',
+          x: 140,
+          y: 340,
+          vx: 0,
+          vy: 92,
+          speed: 92,
+          radius: 8,
+          hp: 6,
+          maxHp: 12,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.05,
+          contactDamage: 3,
+          reward: 2,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        };
+        s.sim.ashers = [warder, miteAlly];
+        const triadLums: number[] = [];
+        for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+          const effFlash = fOn ? fInt : 0;
+          const bgs = buildRoadAndDoubleAuraBgs(effFlash);
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+          s.worldGfx.clear();
+          s.renderWorld(1);
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, miteAlly, miteAlly.x, miteAlly.y, 120, 'swarm_lod');
+          const triadTris = s.worldGfx.triangles.filter((t) => isEmeraldTealC16(t.color));
+          expect(triadTris).toHaveLength(6);
+          for (const bg of bgs) {
+            expect(contrastRatioHex(triadTris[0]!.color, triadTris[0]!.alpha, bg)).toBeGreaterThanOrEqual(3.01);
+          }
+          triadLums.push(hexRelLum(blendOverBg(triadTris[0]!.color, triadTris[0]!.alpha, ROAD_LINE_HEX)));
+        }
+        for (let i = 1; i < triadLums.length; i += 1) {
+          expect(triadLums[i]!).toBeGreaterThan(triadLums[i - 1]!);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('26.4 [Defect 5] #10 flare-skitter hull uses fillConvexPolyFan (6 tris/pass on outline, fill, and hit-flash, cutting elite total 46 -> 42 and hit-flash 54 -> 48)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        const skitter: Asher = {
+          id: 26401,
+          kind: 'flare-skitter',
+          name: '燃爆疾虫',
+          archetype: 'sprinter',
+          x: 270,
+          y: 320,
+          vx: 0,
+          vy: 84,
+          radius: 11,
+          hp: 26,
+          maxHp: 26,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.12,
+          speed: 84,
+          contactDamage: 14,
+          reward: 19,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          turretHeatOnHit: 10,
+          selfDestructOnAttack: true,
+        };
+
+        // 1. No hitFlash: 6 outline + 6 fill + 30 overlay === 42 tris (25% hull reduction vs 8+8)
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        s.visualTimeMs = 138;
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, skitter, 270, 320, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const outlineTris = s.worldGfx.triangles.slice(0, 6);
+        const fillTris = s.worldGfx.triangles.slice(6, 12);
+        expect(outlineTris.every((t) => t.color === 0xfba83c)).toBe(true);
+        expect(fillTris.every((t) => t.color === 0x1b1412)).toBe(true);
+        expect(s.worldGfx.triangles.length).toBe(42);
+
+        // 2. Active hitFlash: white hit-flash pass also emits exactly 6 tris (total === 48 vs 54)
+        s.hitFlashController.trigger(s.getEntityIdKey(skitter.id), skitter.hardness, false);
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, skitter, 270, 320, 1, 'elite');
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        const whiteFlashTris = s.worldGfx.triangles.filter((t) => t.color === 0xfffdf7);
+        expect(whiteFlashTris).toHaveLength(6);
+        expect(s.worldGfx.triangles.length).toBe(48);
+      } finally {
+        s.events.emit('shutdown');
       }
     });
   });
