@@ -9,6 +9,7 @@ import {
   META_SAVE_KEY,
   MetaProgressionStore,
   computeMetaMilestones,
+  getMetaBonusNextCost,
   type MetaBonusCatalogEntry,
   type MetaCardCatalogEntry,
   type MetaLoadStatus,
@@ -6576,7 +6577,9 @@ export class AshtideScene extends Phaser.Scene {
     const handleVisibilityChange = (): void => {
       if (document.hidden) {
         this.resetHeldInputs();
+        return;
       }
+      this.getMetaStore().syncFromStorage();
     };
     const handleAudioUnlock = (event?: Event): void => {
       if ((event as { readonly repeat?: boolean } | undefined)?.repeat === true) {
@@ -7037,6 +7040,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.turretShowcase.close();
+    this.getMetaStore().syncFromStorage();
     this.cachedLoadoutSignature = '';
     this.cachedLoadoutSignatureRevision = -1;
     this.cachedMetaSaveFailed = false;
@@ -22517,6 +22521,7 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       return;
     }
+    this.getMetaStore().syncFromStorage();
     if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
       if (this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) {
         this.skipClimaxOutroToSettlement();
@@ -22660,6 +22665,7 @@ export class AshtideScene extends Phaser.Scene {
   private handleArmoryTurretAction(index: number, fromPointer = false): void {
     this.clearArmoryRestartConfirm();
     const store = this.getMetaStore();
+    store.syncFromStorage();
     const snapshot = store.getCatalogSnapshot();
     const entry: MetaTurretCatalogEntry | undefined = snapshot.turrets[index];
     if (!entry) {
@@ -22688,6 +22694,7 @@ export class AshtideScene extends Phaser.Scene {
       const res = store.selectTurret(entry.id);
       if (res.ok) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
@@ -22727,6 +22734,22 @@ export class AshtideScene extends Phaser.Scene {
             `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 点「试射当前炮」试射`,
             res.state,
           );
+    } else if (res.reason === 'already_unlocked') {
+      this.resetArmoryOverlayCache();
+      this.resetPausedBackdropCache();
+      if (res.state.selectedTurretId === entry.id) {
+        this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+        this.armoryNotice = `${entry.name} 已装配 · 点「试射当前炮」试射`;
+      } else {
+        const selectRes = store.selectTurret(entry.id);
+        if (selectRes.ok) {
+          this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+          this.armoryNotice =
+            isMidRun && this.armoryLoadoutChanged
+              ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗`
+              : `已装配 ${entry.name}（${entry.subtitle}）· ${this.summarizeArmoryCopy(entry.personality, 18)}`;
+        }
+      }
     } else if (res.reason === 'insufficient_ash') {
       this.armoryNotice = `灰烬不足（需 ${entry.cost}）：解锁 ${entry.name} · ${this.summarizeArmoryCopy(entry.personality, 16)}`;
     }
@@ -22763,6 +22786,10 @@ export class AshtideScene extends Phaser.Scene {
             `已解锁规则卡「${entry.name}」（-${res.costSpent} 灰烬）${exclusionSuffix}`,
             res.state,
           );
+    } else if (res.reason === 'already_unlocked') {
+      this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
+      this.resetArmoryOverlayCache();
+      this.armoryNotice = `${entry.name} 已解锁并加入抽卡池`;
     } else if (res.reason === 'insufficient_ash') {
       const summaryMax = Math.max(6, 17 - exclusionSuffix.length);
       this.armoryNotice = `灰烬不足（需 ${entry.cost}）：「${entry.name}」${exclusionSuffix} · ${this.summarizeArmoryCopy(cardSummaryText, summaryMax)}`;
@@ -22786,22 +22813,31 @@ export class AshtideScene extends Phaser.Scene {
     const isMidRun = this.canResumeMidRunFromArmory();
     const res = this.getMetaStore().purchaseBonus(entry.id);
     if (res.ok) {
+      const nextLevel = res.state.bonusLevels[entry.id];
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.soundEngine.playUpgradeSelect();
       this.armoryUnlockPulseRect = this.getArmoryBonusSlotRect(slotIndex);
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
       if (isMidRun && entry.id === 'ash_salvage') {
-        this.armoryNotice = `已强化 ${entry.name} 至 Lv.${entry.level + 1}（-${res.costSpent} 灰烬，本局结算生效）`;
+        this.armoryNotice = `已强化 ${entry.name} 至 Lv.${nextLevel}（-${res.costSpent} 灰烬，本局结算生效）`;
       } else if (isMidRun) {
-        this.armoryNotice = `已强化 ${entry.name} 至 Lv.${entry.level + 1}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`;
+        this.armoryNotice = `已强化 ${entry.name} 至 Lv.${nextLevel}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`;
       } else {
         this.armoryNotice = this.formatPostSettlementPurchaseNotice(
-          `已强化 ${entry.name} 至 Lv.${entry.level + 1}（-${res.costSpent} 灰烬）`,
+          `已强化 ${entry.name} 至 Lv.${nextLevel}（-${res.costSpent} 灰烬）`,
           res.state,
         );
       }
+    } else if (res.reason === 'max_level') {
+      this.resetArmoryOverlayCache();
+      this.armoryNotice = `${entry.name} 已达最高等级`;
     } else if (res.reason === 'insufficient_ash') {
-      this.armoryNotice = `灰烬不足：升级 ${entry.name} 需要 ${entry.nextCost} 灰烬`;
+      this.resetArmoryOverlayCache();
+      const liveCost = getMetaBonusNextCost(entry.id, res.state.bonusLevels[entry.id]);
+      this.armoryNotice =
+        liveCost === null
+          ? `${entry.name} 已达最高等级`
+          : `灰烬不足：升级 ${entry.name} 需要 ${liveCost} 灰烬`;
     }
     this.appendSaveFailureNoticeIfNeeded();
   }
@@ -22851,6 +22887,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private handleArmoryClick(px: number, py: number, isTouch = false): void {
+    this.getMetaStore().syncFromStorage();
     if (this.turretShowcase.isOpen()) {
       if (this.isPointInRect(px, py, SHOWCASE_LAUNCH_BTN)) {
         this.requestArmoryLaunch(true);

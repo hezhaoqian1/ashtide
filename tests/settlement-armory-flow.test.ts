@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPGRADE_CARDS } from '../src/data/cards.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
-import type { MetaUnlockMilestones, RunAshSettlement, StorageLike } from '../src/meta/index.ts';
+import {
+  createDefaultMetaSaveData,
+  saveMetaSave,
+  type MetaBonusCatalogEntry,
+  type MetaCardCatalogEntry,
+  type MetaUnlockMilestones,
+  type RunAshSettlement,
+  type StorageLike,
+} from '../src/meta/index.ts';
 import {
   ARMORY_PREVIEW_BTN,
   SETTLEMENT_MILESTONE_BAR,
@@ -19,7 +27,7 @@ import {
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
 } from '../src/game/turretShowcase.ts';
-import type { createSimState } from '../src/sim/index.ts';
+import { applyUpgradeCard, rollUpgradeChoices, type createSimState } from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -5050,5 +5058,347 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.a11yToastLabel.y).toBe(836);
 
     s.events.emit('shutdown');
+  });
+
+  it('32. [Wave-7 BUG-4] Syncs cross-tab saves on visibilitychange return, startNewRun(), openArmory(), and Armory interactions, and handles stale Armory notices & already_unlocked/max_level cleanly', () => {
+    type Bug4SceneAccess = SceneTestAccess & {
+      armoryNotice: string;
+      openArmory: (inputLockMs?: number) => void;
+      startNewRun: (seed: number, fromPointerClick?: boolean) => void;
+      handleArmoryTurretAction: (index: number, fromPointer?: boolean) => void;
+      handleArmoryCardAction: (entry: MetaCardCatalogEntry, slotIndex: number) => void;
+      handleArmoryBonusAction: (entry: MetaBonusCatalogEntry, slotIndex: number) => void;
+      handleArmoryClick: (px: number, py: number, isTouch?: boolean) => void;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+
+    // --- 32a. Direct backing-storage update WITHOUT window.storage event: visibilitychange (hidden=false) + direct startNewRun() + openArmory() ---
+    {
+      const docListeners = new Map<string, Set<() => void>>();
+      const mockDoc = {
+        hidden: false,
+        addEventListener: (event: string, fn: () => void) => {
+          let set = docListeners.get(event);
+          if (!set) {
+            set = new Set();
+            docListeners.set(event, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          docListeners.get(event)?.delete(fn);
+        },
+      };
+      (globalThis as Record<string, unknown>).document = mockDoc;
+
+      const sharedStorage = createMemoryStorage();
+      win.localStorage = sharedStorage;
+
+      const scene1 = new AshtideScene();
+      scene1.create();
+      const s1 = scene1 as unknown as Bug4SceneAccess;
+      expect(scene1.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+      expect(scene1.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(0);
+      expect(scene1.getMetaStore().getState().unlockedCardIds).not.toContain(
+        'chassis-cold-bore-chamber',
+      );
+
+      // Scene 2 shares the same backing storage and does NOT receive visibilitychange
+      const scene2 = new AshtideScene();
+      scene2.create();
+      const s2 = scene2 as unknown as Bug4SceneAccess;
+      expect(s2.sim.turret.spec.id).toBe('ashrain');
+      expect(s2.sim.maxHp).toBe(TURRET_BY_ID.ashrain.hull.maxHp);
+      expect(
+        rollUpgradeChoices(s2.sim, 99).some((c) => c.id === 'chassis-cold-bore-chamber'),
+      ).toBe(false);
+
+      // Scene 3 shares the same backing storage and opens Armory later without visibilitychange/window.storage
+      const scene3 = new AshtideScene();
+      scene3.create();
+      const s3 = scene3 as unknown as Bug4SceneAccess;
+
+      // Tab B writes updated save directly into backing storage WITHOUT firing window.storage!
+      const base = createDefaultMetaSaveData();
+      const crossTabSave = {
+        ...base,
+        ash: 310,
+        totalAshEarned: 500,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'] as const,
+        selectedTurretId: 'ridgebreaker' as const,
+        unlockedCardIds: [...base.unlockedCardIds, 'chassis-cold-bore-chamber'],
+        bonusLevels: {
+          ...base.bonusLevels,
+          hull_reinforce: 2,
+        },
+      };
+      const saveRes = saveMetaSave(sharedStorage, crossTabSave);
+      expect(saveRes.ok).toBe(true);
+
+      // Backgrounding (hidden = true) resets held inputs without syncing
+      s1.pointerDownLeft = true;
+      const revBeforeHide = s1.metaStoreRevision;
+      mockDoc.hidden = true;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      expect(s1.pointerDownLeft).toBe(false);
+      expect(s1.metaStoreRevision).toBe(revBeforeHide);
+
+      // Returning to foreground (hidden = false) syncs store immediately via visibilitychange
+      mockDoc.hidden = false;
+      for (const fn of docListeners.get('visibilitychange') ?? []) {
+        fn();
+      }
+      const synced1 = scene1.getMetaStore().getState();
+      expect(s1.metaStoreRevision).toBeGreaterThan(revBeforeHide);
+      expect(synced1.ash).toBe(310);
+      expect(synced1.selectedTurretId).toBe('ridgebreaker');
+      expect(synced1.unlockedTurretIds).toContain('ridgebreaker');
+      expect(synced1.bonusLevels.hull_reinforce).toBe(2);
+      expect(synced1.unlockedCardIds).toContain('chassis-cold-bore-chamber');
+
+      // Scene 2 launches a fresh run directly via startNewRun() WITHOUT visibilitychange or window.storage
+      s2.startNewRun(20261242, false);
+      expect(s2.sim.turret.spec.id).toBe('ridgebreaker');
+      expect(s2.sim.maxHp).toBe(TURRET_BY_ID.ridgebreaker.hull.maxHp + 12);
+      expect(
+        scene2
+          .getMetaStore()
+          .buildSimOptions()
+          .upgradeCards.some((c) => c.id === 'chassis-cold-bore-chamber'),
+      ).toBe(true);
+      expect(
+        rollUpgradeChoices(s2.sim, 99).some((c) => c.id === 'chassis-cold-bore-chamber'),
+      ).toBe(true);
+      expect(applyUpgradeCard(s2.sim, 'chassis-cold-bore-chamber')).toBe(true);
+
+      // Scene 3 opens Armory directly WITHOUT visibilitychange or window.storage -> live Ash & unlocks reflected immediately
+      s3.openArmory();
+      s3.renderOverlays();
+      expect(scene3.getMetaStore().getState().ash).toBe(310);
+      expect(scene3.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+      expect(s3.armoryHeaderAsh.text).toContain('灰烬 310');
+
+      s1.events.emit('shutdown');
+      s2.events.emit('shutdown');
+      s3.events.emit('shutdown');
+    }
+
+    // --- 32b. Open Armory with stale snapshot while backing storage mutates behind it ---
+    // 32b-1: hull_reinforce Lv.0 -> external Lv.1 + ash=180 -> handleArmoryBonusAction says Lv.2 & -85 灰烬 (NOT Lv.1)
+    {
+      const storage = createMemoryStorage();
+      win.localStorage = storage;
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 200 });
+      scene.create();
+      const s = scene as unknown as Bug4SceneAccess;
+      s.openArmory();
+
+      const staleBonusEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+      expect(staleBonusEntry.id).toBe('hull_reinforce');
+      expect(staleBonusEntry.level).toBe(0);
+      expect(staleBonusEntry.nextCost).toBe(20);
+
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storage, {
+        ...base,
+        ash: 180,
+        totalAshEarned: 200,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 1 },
+      });
+
+      s.handleArmoryBonusAction(staleBonusEntry, 0);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(2);
+      expect(scene.getMetaStore().getState().ash).toBe(95);
+      expect(s.armoryNotice).toContain('Lv.2');
+      expect(s.armoryNotice).toContain('-85 灰烬');
+      expect(s.armoryNotice).not.toContain('Lv.1');
+
+      s.events.emit('shutdown');
+    }
+
+    // 32b-2: hull_reinforce Lv.0 -> external Lv.1 + ash=50 -> handleArmoryBonusAction says 需要 85 灰烬 (NOT 需要 20 灰烬)
+    {
+      const storage = createMemoryStorage();
+      win.localStorage = storage;
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 50 });
+      scene.create();
+      const s = scene as unknown as Bug4SceneAccess;
+      s.openArmory();
+
+      const staleBonusEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+      expect(staleBonusEntry.level).toBe(0);
+      expect(staleBonusEntry.nextCost).toBe(20);
+
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storage, {
+        ...base,
+        ash: 50,
+        totalAshEarned: 70,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 1 },
+      });
+
+      s.handleArmoryBonusAction(staleBonusEntry, 0);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(s.armoryNotice).toContain('需要 85 灰烬');
+      expect(s.armoryNotice).not.toContain('需要 20 灰烬');
+
+      s.events.emit('shutdown');
+    }
+
+    // 32b-3: hull_reinforce Lv.0 -> external Lv.5 maxed -> handleArmoryBonusAction shows 已达最高等级
+    {
+      const storage = createMemoryStorage();
+      win.localStorage = storage;
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 500 });
+      scene.create();
+      const s = scene as unknown as Bug4SceneAccess;
+      s.openArmory();
+
+      const staleBonusEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+      expect(staleBonusEntry.isMaxed).toBe(false);
+
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storage, {
+        ...base,
+        ash: 500,
+        totalAshEarned: 1200,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 5 },
+      });
+
+      s.handleArmoryBonusAction(staleBonusEntry, 0);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(5);
+      expect(s.armoryNotice).toBe('壁垒补强 已达最高等级');
+
+      s.events.emit('shutdown');
+    }
+
+    // 32b-4: external unlock ridgebreaker with ashrain selected -> handleArmoryTurretAction (normal AND race already_unlocked) selects ridgebreaker & syncs HUD
+    {
+      const storage = createMemoryStorage();
+      win.localStorage = storage;
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 100 });
+      scene.create();
+      const s = scene as unknown as Bug4SceneAccess;
+      s.openArmory();
+      scene.update(100, 16.67);
+      expect(s.heatStatusLabel.text).toContain('骤雨');
+
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storage, {
+        ...base,
+        ash: 20,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+
+      s.handleArmoryTurretAction(1, false);
+      expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+      expect(scene.getMetaStore().getState().ash).toBe(20);
+      expect(s.armoryNotice).toContain('已装配 断脊');
+      scene.update(130, 16.67);
+      expect(s.heatStatusLabel.text).toContain('断脊');
+      s.events.emit('shutdown');
+
+      // Race condition: storage unlocks ridgebreaker right between getCatalogSnapshot() and purchaseTurret()
+      const raceStorage = createMemoryStorage();
+      win.localStorage = raceStorage;
+      const raceScene = new AshtideScene();
+      raceScene.getMetaStore().resetForTesting({ ash: 100 });
+      raceScene.create();
+      const rs = raceScene as unknown as Bug4SceneAccess;
+      rs.openArmory();
+      raceScene.update(100, 16.67);
+
+      const store = raceScene.getMetaStore();
+      const origSnapshot = store.getCatalogSnapshot.bind(store);
+      const purchaseSpy = vi.spyOn(store, 'purchaseTurret');
+      const selectSpy = vi.spyOn(store, 'selectTurret');
+      vi.spyOn(store, 'getCatalogSnapshot').mockImplementationOnce(() => {
+        const snap = origSnapshot();
+        // Mutate backing storage AFTER snapshot was taken so purchaseTurret hits reason === 'already_unlocked'
+        saveMetaSave(raceStorage, {
+          ...base,
+          ash: 20,
+          totalAshEarned: 100,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+        });
+        return snap;
+      });
+
+      rs.handleArmoryTurretAction(1, false);
+      expect(purchaseSpy).toHaveBeenCalledWith('ridgebreaker');
+      expect(purchaseSpy.mock.results[0]?.value).toMatchObject({
+        ok: false,
+        reason: 'already_unlocked',
+      });
+      expect(selectSpy).toHaveBeenCalledWith('ridgebreaker');
+      expect(store.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(store.getState().ash).toBe(20);
+      expect(rs.armoryNotice).toContain('已装配 断脊');
+      raceScene.update(130, 16.67);
+      expect(rs.heatStatusLabel.text).toContain('断脊');
+      rs.events.emit('shutdown');
+    }
+
+    // 32b-5: external unlock card behind open Armory -> stale handleArmoryCardAction shows 已解锁 notice (not silently swallowed!) & handleArmoryClick syncs before snapshot
+    {
+      const storage = createMemoryStorage();
+      win.localStorage = storage;
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 100 });
+      scene.create();
+      const s = scene as unknown as Bug4SceneAccess;
+      s.openArmory();
+
+      const staleCardEntry = scene
+        .getMetaStore()
+        .getCatalogSnapshot()
+        .cards.filter((c) => !c.starter)[0]!;
+      expect(staleCardEntry.id).toBe('chassis-cold-bore-chamber');
+      expect(staleCardEntry.unlocked).toBe(false);
+
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(storage, {
+        ...base,
+        ash: 35,
+        totalAshEarned: 100,
+        unlockedCardIds: [...base.unlockedCardIds, 'chassis-cold-bore-chamber'],
+      });
+
+      s.handleArmoryCardAction(staleCardEntry, 0);
+      expect(scene.getMetaStore().getState().ash).toBe(35);
+      expect(scene.getMetaStore().getState().unlockedCardIds).toContain(
+        'chassis-cold-bore-chamber',
+      );
+      expect(s.armoryNotice).toContain('已解锁');
+      expect(s.armoryNotice).toBe(`${staleCardEntry.name} 已解锁并加入抽卡池`);
+
+      // Also verify handleArmoryClick syncs storage before reading snapshot (e.g., clicking bonus slot 0 after external Lv.1 + ash=180)
+      saveMetaSave(storage, {
+        ...base,
+        ash: 180,
+        totalAshEarned: 200,
+        unlockedCardIds: [...base.unlockedCardIds, 'chassis-cold-bore-chamber'],
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 1 },
+      });
+      // Bonus slot 0 center: ARMORY_BONUS_GRID (x=30, y=632, colW=234, rowH=60) -> (147, 662)
+      s.handleArmoryClick(147, 662, false);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(2);
+      expect(s.armoryNotice).toContain('Lv.2');
+      expect(s.armoryNotice).toContain('-85 灰烬');
+
+      s.events.emit('shutdown');
+    }
   });
 });
