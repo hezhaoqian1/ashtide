@@ -173,7 +173,7 @@ export function createOnboardingViewScratch(): MutableOnboardingViewState {
  * Guides new players through aiming, throttle/redline heat management, and upgrade card
  * picking during live play without modal walls or combat pauses.
  *
- * `step(dtMs, phase)` is strictly zero-allocation.
+ * `step(dtMs, phase, bannerDeferred)` is strictly zero-allocation.
  */
 export class OnboardingFlowController {
   private readonly disabled: boolean;
@@ -367,15 +367,18 @@ export class OnboardingFlowController {
 
   /**
    * Advances onboarding timers and timeout fallbacks.
+   * When `bannerDeferred` is true (e.g., a central tide/card/debut banner hides onboarding HUD),
+   * freezes `confirmRemainingMs` and `stepElapsedMs` so confirmation toasts and step timeouts
+   * are never silently consumed while hidden.
    * Strictly zero-allocation on every frame.
    * Returns `true` if a step completed during this frame.
    */
-  step(dtMs: number, phase: SimPhase): boolean {
+  step(dtMs: number, phase: SimPhase, bannerDeferred = false): boolean {
     if (this.disabled) {
       return false;
     }
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
-    if (safeDt <= 0) {
+    if (safeDt <= 0 || bannerDeferred === true) {
       return false;
     }
 

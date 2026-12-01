@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
 } from '../src/game/armoryShowcaseRenderer.ts';
+import { ONBOARDING_CONFIRM_DONE_MS } from '../src/game/onboardingFlow.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
   ONBOARDING_BANNER_BOSS_Y,
@@ -13,10 +15,17 @@ import {
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
   TOUCH_AIM_OFFSET_Y,
+  TOUCH_ARMORY_PILL_HIT_RECT,
   TOUCH_COOL_PAD_RECT,
   TOUCH_MODE_MOUSE_EXIT_QUIET_MS,
 } from '../src/game/touchControls.ts';
-import type { StorageLike } from '../src/meta/index.ts';
+import {
+  META_SAVE_BACKUP_KEY,
+  META_SAVE_KEY,
+  migrateAndSanitizeMetaSave,
+  saveMetaSave,
+  type StorageLike,
+} from '../src/meta/index.ts';
 import { DEFAULT_THROTTLE_CONTROLS_LAYOUT } from '../src/render/throttleRedline.ts';
 import {
   DEFENSE_LINE_Y,
@@ -466,7 +475,11 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene, SETTLEMENT_QUICK_RESTART_BTN } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  SETTLEMENT_CTA_BTN,
+  SETTLEMENT_QUICK_RESTART_BTN,
+} from '../src/game/AshtideScene.ts';
 
 interface StubTextView {
   x: number;
@@ -476,6 +489,7 @@ interface StubTextView {
   alpha: number;
   depth: number;
   fontSizePx: number;
+  lineSpacing: number;
   setTextCalls: number;
   style: {
     color: string;
@@ -525,11 +539,15 @@ interface SceneTestAccess {
   settlementRollMs: number;
   pendingCardIndex: number | null;
   hoveredUpgradeIndex: number;
+  touchUpgradeDownPointerId: number | null;
   touchUpgradePressedCardIdx: number;
   upgradeInputLockMs: number;
   armoryOpen: boolean;
   armoryInputLockMs: number;
+  touchArmoryDownPointerId: number | null;
   touchArmoryPressedTargetId: string | null;
+  touchArmoryPillDownPointerId: number | null;
+  touchSettlementDownPointerId: number | null;
   touchSettlementPressedTargetId: 'restart' | null;
   armoryMidRunRestartArmed: boolean;
   bannerTimerMs: number;
@@ -574,7 +592,18 @@ interface SceneTestAccess {
     recordHit(kills?: number): unknown;
     recordRedlineEntered(): unknown;
     recordCardPicked(): unknown;
-    step(dtMs: number, phase: string): boolean;
+    step(dtMs: number, phase: string, bannerDeferred?: boolean): boolean;
+    getViewState(input: {
+      readonly phase: string;
+      readonly isTouchMode: boolean;
+      readonly visualTimeMs: number;
+      readonly flashEnabled: boolean;
+      readonly flashIntensity: number;
+    }): {
+      readonly active: boolean;
+      readonly confirmText: string;
+      readonly confirmAlpha: number;
+    };
   };
   bannerLabel: StubTextView;
   overheatReticleLabel: StubTextView;
@@ -593,6 +622,11 @@ interface SceneTestAccess {
   armorySectionCards: StubTextView;
   armorySectionBonuses: StubTextView;
   armoryProgressLabel: StubTextView;
+  armoryHeaderAsh: StubTextView;
+  armoryTurretSlots: Array<{ titleText: StubTextView; subText: StubTextView }>;
+  settlementMilestoneLabel: StubTextView;
+  metaStoreRevision: number;
+  renderOverlays(): void;
   upgradeCardSlots: Array<{
     badgeText: StubTextView;
     categoryText: StubTextView;
@@ -1130,9 +1164,10 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.armoryBonusSlots[0]!.titleText.y).toBe(620);
     expect(s.armoryBonusSlots[0]!.subText.y).toBe(646);
 
-    // Open Armory via touch tap on expanded ARMORY_PILL slop (x=10, y=844)
-    s.input.emit('pointerdown', makePointer(3, 10, 844, true, true));
-    s.input.emit('pointerup', makePointer(3, 10, 844, true, false));
+    // Open Armory via touch tap on expanded ARMORY_PILL downward slop (x=10, y=892 inside { x:8, y:851, w:104, h:49 })
+    s.input.emit('pointerdown', makePointer(3, 10, 892, true, true));
+    expect(s.armoryOpen).toBe(false);
+    s.input.emit('pointerup', makePointer(3, 10, 892, true, false));
     expect(s.armoryOpen).toBe(true);
     advanceMs(scene, 200, 50); // clear 180ms entry lock
 
@@ -1437,8 +1472,8 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       shiftedThrottle: true,
       pickedCard: true,
     });
-    // [A.2] Post-onboarding Upgrade phase (after confirm fades) MUST stay 0-redraw steady state!
-    advanceMs(scene, 1300, 50);
+    // [A.2] Post-onboarding Upgrade phase (after 1500ms card banner + 1200ms deferred confirm fades) MUST stay 0-redraw steady state!
+    advanceMs(scene, 2800, 50);
     s.sim.phase = 'upgrade';
     s.enterUpgradePhase();
     advanceMs(scene, 300, 50); // clear upgrade lock
@@ -1682,18 +1717,24 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     }
     expect(windowListeners.get('pointercancel')?.size ?? 0, 'bound window pointercancel').toBeGreaterThan(0);
     expect(windowListeners.get('touchcancel')?.size ?? 0, 'bound window touchcancel').toBeGreaterThan(0);
+    expect(windowListeners.get('storage')?.size ?? 0, 'bound window storage').toBeGreaterThan(0);
     s.events.emit('shutdown');
     for (const ev of pointerEvents) {
       expect(s.input.listenerCount(ev), `cleaned on SHUTDOWN ${ev}`).toBe(0);
     }
     expect(windowListeners.get('pointercancel')?.size ?? 0, 'cleaned window pointercancel on SHUTDOWN').toBe(0);
     expect(windowListeners.get('touchcancel')?.size ?? 0, 'cleaned window touchcancel on SHUTDOWN').toBe(0);
+    expect(windowListeners.get('storage')?.size ?? 0, 'cleaned window storage on SHUTDOWN').toBe(0);
     expect(
       removeWinSpy.mock.calls.some((call) => call[0] === 'touchcancel'),
       'window.removeEventListener(touchcancel) called on SHUTDOWN',
     ).toBe(true);
+    expect(
+      removeWinSpy.mock.calls.some((call) => call[0] === 'storage'),
+      'window.removeEventListener(storage) called on SHUTDOWN',
+    ).toBe(true);
 
-    // Verify DESTROY also cleans all pointer + gameout + window touchcancel listeners cleanly
+    // Verify DESTROY also cleans all pointer + gameout + window touchcancel + window storage listeners cleanly
     win.location.search = '';
     const scene2 = new AshtideScene();
     scene2.create();
@@ -1702,11 +1743,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s2.input.listenerCount(ev), `scene2 bound ${ev}`).toBeGreaterThan(0);
     }
     expect(windowListeners.get('touchcancel')?.size ?? 0, 'scene2 bound window touchcancel').toBeGreaterThan(0);
+    expect(windowListeners.get('storage')?.size ?? 0, 'scene2 bound window storage').toBeGreaterThan(0);
     s2.events.emit('destroy');
     for (const ev of pointerEvents) {
       expect(s2.input.listenerCount(ev), `cleaned on DESTROY ${ev}`).toBe(0);
     }
     expect(windowListeners.get('touchcancel')?.size ?? 0, 'cleaned window touchcancel on DESTROY').toBe(0);
+    expect(windowListeners.get('storage')?.size ?? 0, 'cleaned window storage on DESTROY').toBe(0);
     removeWinSpy.mockRestore();
     markSpy.mockRestore();
   });
@@ -3781,5 +3824,658 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(7, 240, 460, true, false));
 
     s.events.emit('shutdown');
+  });
+
+  it('19. [Audit #1] Armory pill touch protection: Lane-1 aim (95,846) never misfires Armory, active aim blocks 2nd-finger pill brush, swipe/cancel aborts cleanly, downward slop (10,892) commits on pointerup, desktop click stays immediate', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Lane-1 defense-line touch aim at (95, 846) starts aiming at aimY=804 and NEVER opens Armory
+    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 49 });
+    s.input.emit('pointerdown', makePointer(1, 95, 846, true, true));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.aimX).toBe(95);
+    expect(s.aimY).toBe(804); // 846 + TOUCH_AIM_OFFSET_Y (-42)
+    expect(s.pointerDownLeft).toBe(true);
+
+    // 2. While Finger #1 is actively aiming, Finger #2 brushing Armory pill (50, 870) MUST NOT open Armory or disrupt Finger #1!
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(2, 50, 870, true, true));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    expect(s.touchTracker.isUiPointerCaptured(2)).toBe(true);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.aimX).toBe(95);
+    expect(s.aimY).toBe(804);
+    expect(s.pointerDownLeft).toBe(true);
+
+    s.input.emit('pointermove', makePointer(2, 52, 871, true, true));
+    s.input.emit('pointerup', makePointer(2, 52, 871, true, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.aimX).toBe(95);
+    expect(s.aimY).toBe(804);
+    expect(s.pointerDownLeft).toBe(true);
+
+    // Release Finger #1 aim
+    s.input.emit('pointerup', makePointer(1, 95, 846, true, false));
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+
+    // 3. Single-finger swipe off Armory pill (50, 870) -> (180, 870) cancels cleanly on pointermove, even if dragged back before pointerup!
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(3, 50, 870, true, true));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchArmoryPillDownPointerId).toBe(3);
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+
+    s.input.emit('pointermove', makePointer(3, 180, 870, true, true));
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    // Dragging back onto pill after leaving threshold MUST remain cancelled
+    s.input.emit('pointermove', makePointer(3, 50, 870, true, true));
+    s.input.emit('pointerup', makePointer(3, 50, 870, true, false));
+    expect(s.armoryOpen).toBe(false);
+
+    // 4. pointercancel, wasCanceled:true, pointerupoutside, and window blur all clear pending pill tap without opening Armory
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(4, 50, 870, true, true));
+    expect(s.touchArmoryPillDownPointerId).toBe(4);
+    s.input.emit('pointercancel', makePointer(4, 50, 870, true, false));
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    expect(s.armoryOpen).toBe(false);
+
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(4, 50, 870, true, true));
+    s.input.emit('pointerup', makePointer(4, 50, 870, true, false, undefined, true));
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    expect(s.armoryOpen).toBe(false);
+
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(4, 50, 870, true, true));
+    s.input.emit('pointerupoutside', makePointer(4, 50, 870, true, false));
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    expect(s.armoryOpen).toBe(false);
+
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(4, 50, 870, true, true));
+    expect(s.touchArmoryPillDownPointerId).toBe(4);
+    emitWindowEvent('blur');
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(4, 50, 870, true, false));
+    expect(s.armoryOpen).toBe(false);
+
+    // window touchcancel (exact identifier) and window pointercancel (exact pointerId) clear pending Armory pill tap cleanly
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(4, 50, 870, true, true, undefined, false, 77));
+    expect(s.touchArmoryPillDownPointerId).toBe(4);
+    emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 77 }] });
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(4, 50, 870, true, false, undefined, false, 77));
+    expect(s.armoryOpen).toBe(false);
+
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(4, 50, 870, true, true));
+    expect(s.touchArmoryPillDownPointerId).toBe(4);
+    emitWindowEvent('pointercancel', { pointerId: 4, pointerType: 'pen' });
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(4, 50, 870, true, false));
+    expect(s.armoryOpen).toBe(false);
+
+    // 5. Palm resting on Armory pill (50, 870) while Finger #2 begins highway aim (270, 460) cancels pending pill tap!
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(5, 50, 870, true, true));
+    expect(s.touchArmoryPillDownPointerId).toBe(5);
+    s.input.emit('pointerdown', makePointer(6, 270, 460, true, true));
+    expect(s.touchTracker.isAimPointerActive()).toBe(true);
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(5, 50, 870, true, false));
+    expect(s.armoryOpen).toBe(false);
+    s.input.emit('pointerup', makePointer(6, 270, 460, true, false));
+
+    // 6. Clean single-finger touch tap on downward slop (10, 892) stays closed on pointerdown;
+    //    colliding hybrid mouse pointermove (event.pointerId===7, isDown:false) MUST NOT corrupt held pill state or exit touchMode!
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(7, 10, 892, true, true, 7));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchArmoryPillDownPointerId).toBe(7);
+    expect(s.touchTracker.isUiPointerCaptured(7)).toBe(true);
+    expect(s.pillPointerCaptured).toBe(true);
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 7));
+    expect(s.touchArmoryPillDownPointerId).toBe(7);
+    expect(s.touchTracker.isUiPointerCaptured(7)).toBe(true);
+    expect(s.pillPointerCaptured).toBe(true);
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    s.input.emit('pointerup', makePointer(7, 12, 894, true, false, 7));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBeGreaterThan(0);
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+
+    // 6b. Lost pointerup (touch pointermove with isDown:false at pill) & recycled pointerId on off-canvas / Cool Pad
+    //     MUST clear stale touchArmoryPillDownPointerId so Armory never opens unexpectedly!
+    advanceMs(scene, 200, 50);
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    nowClockMs += 30;
+    s.input.emit('pointerdown', makePointer(8, 50, 870, true, true, 8));
+    expect(s.touchArmoryPillDownPointerId).toBe(8);
+    s.input.emit('pointermove', makePointer(8, 50, 870, true, false, 8)); // dropped pointerup -> isDown=false
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(8, 50, 870, true, false, 8));
+    expect(s.armoryOpen).toBe(false);
+
+    // Recycled pointerId without intervening move -> off-canvas pointerdown clears stale pill state
+    s.input.emit('pointerdown', makePointer(9, 50, 870, true, true, 9));
+    expect(s.touchArmoryPillDownPointerId).toBe(9);
+    s.input.emit('pointerdown', makePointer(9, -20, 400, true, true, 9)); // off-canvas letterbox reuse
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(9, 50, 870, true, false, 9));
+    expect(s.armoryOpen).toBe(false);
+
+    // Recycled pointerId on Cool Pad also clears stale pill state
+    s.input.emit('pointerdown', makePointer(10, 50, 870, true, true, 10));
+    expect(s.touchArmoryPillDownPointerId).toBe(10);
+    s.input.emit(
+      'pointerdown',
+      makePointer(10, TOUCH_COOL_PAD_RECT.x + 20, TOUCH_COOL_PAD_RECT.y + 20, true, true, 10),
+    );
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(10, 50, 870, true, false, 10));
+    expect(s.armoryOpen).toBe(false);
+
+    // 7. Exit touch mode via mouse quiet window and verify desktop mouse click on ARMORY_PILL still opens immediately on pointerdown!
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+    s.input.emit('pointerdown', makePointer(0, 60, 866, false, true));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    expect(s.armoryOpen).toBe(true);
+    s.input.emit('pointerup', makePointer(0, 60, 866, false, false));
+
+    s.events.emit('shutdown');
+  });
+
+  it('20. [Audit #2] Multi-finger press hijack guard in Upgrade, Armory, and Settlement touch modals preserves Finger #1 held target undisturbed', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Enter touch mode
+    s.input.emit('pointerdown', makePointer(1, 270, 460, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 460, true, false));
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+    // --- A. Upgrade modal multi-finger hijack guard ---
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+      { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+      { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 260, 50); // clear 240ms input lock
+
+    // Finger #1 holds Card 0 (y=216..380)
+    s.input.emit('pointerdown', makePointer(1, 270, 260, true, true));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+
+    // Finger #2 taps Card 2 (y=580..744) & lifts -> MUST NOT hijack or pick Card 2, and Finger #1 press stays intact!
+    s.input.emit('pointerdown', makePointer(2, 270, 620, true, true));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+    s.input.emit('pointerup', makePointer(2, 270, 620, true, false));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+
+    // Finger #3 touches blank space (20, 200) & lifts -> MUST NOT erase Finger #1 press!
+    s.input.emit('pointerdown', makePointer(3, 20, 200, true, true));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+    s.input.emit('pointerup', makePointer(3, 20, 200, true, false));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+
+    // Finger #4 touches Card 1 & cancels -> Finger #1 still undisturbed
+    s.input.emit('pointerdown', makePointer(4, 270, 440, true, true));
+    s.input.emit('pointercancel', makePointer(4, 270, 440, true, false));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+
+    // Releasing Finger #1 commits Card 0 cleanly!
+    s.input.emit('pointerup', makePointer(1, 272, 264, true, false));
+    expect(s.pendingCardIndex).toBe(0);
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+    expect(s.touchUpgradePressedCardIdx).toBe(-1);
+
+    // Polish: Finger #1 cancelled while Finger #2 held -> Finger #2 lifts inert, then Finger #3 taps cleanly!
+    s.pendingCardIndex = null;
+    s.input.emit('pointerdown', makePointer(11, 270, 260, true, true));
+    s.input.emit('pointerdown', makePointer(12, 270, 620, true, true));
+    s.input.emit('pointercancel', makePointer(11, 270, 260, true, false));
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+    s.input.emit('pointerup', makePointer(12, 270, 620, true, false));
+    expect(s.pendingCardIndex).toBeNull();
+    s.input.emit('pointerdown', makePointer(13, 270, 440, true, true));
+    s.input.emit('pointerup', makePointer(13, 270, 440, true, false));
+    expect(s.pendingCardIndex).toBe(1);
+
+    // --- B. Armory modal multi-finger hijack guard ---
+    s.pendingCardIndex = null;
+    s.sim.phase = 'combat';
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    const simBeforeArmory = s.sim;
+
+    // Finger #1 holds owned Slot [1] ('turret:0', x=30..264, y=190..258)
+    s.input.emit('pointerdown', makePointer(1, 150, 215, true, true));
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    expect(s.touchArmoryPressedTargetId).toBe('turret:0');
+
+    // Finger #2 taps unowned Slot [2] ('turret:1', ridgebreaker cost 80, x=276..510, y=190..258) & lifts -> MUST NOT buy or hijack!
+    s.input.emit('pointerdown', makePointer(2, 390, 215, true, true));
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    expect(s.touchArmoryPressedTargetId).toBe('turret:0');
+    s.input.emit('pointerup', makePointer(2, 390, 215, true, false));
+    expect(scene.getMetaStore().getState().ash).toBe(100);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    expect(s.touchArmoryPressedTargetId).toBe('turret:0');
+
+    // Finger #3 taps Launch button (350, 812) & lifts -> MUST NOT launch or hijack!
+    s.input.emit('pointerdown', makePointer(3, 350, 812, true, true));
+    s.input.emit('pointerup', makePointer(3, 350, 812, true, false));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBeforeArmory);
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    expect(s.touchArmoryPressedTargetId).toBe('turret:0');
+
+    // Finger #4 taps blank space (320, 155) & lifts -> MUST NOT clear Finger #1 press!
+    s.input.emit('pointerdown', makePointer(4, 320, 155, true, true));
+    s.input.emit('pointerup', makePointer(4, 320, 155, true, false));
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    expect(s.touchArmoryPressedTargetId).toBe('turret:0');
+
+    // Releasing Finger #1 cleanly completes Slot [1] tap without spending Ash!
+    s.input.emit('pointerup', makePointer(1, 152, 218, true, false));
+    expect(s.touchArmoryDownPointerId).toBeNull();
+    expect(s.touchArmoryPressedTargetId).toBeNull();
+    expect(scene.getMetaStore().getState().ash).toBe(100);
+    expect(scene.getMetaStore().getState().selectedTurretId).toBe('ashrain');
+
+    // --- C. Settlement modal multi-finger hijack guard ---
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 200, outcome: 'defeat', finalTide: 3, kills: 15, score: 300 },
+    ]);
+    advanceMs(scene, 950, 50); // clear 300ms cooldown & finish roll
+    const simBeforeSettlement = s.sim;
+
+    const restartCx = SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5;
+    const restartCy = SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h * 0.5;
+    const ctaCx = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+    const ctaCy = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+
+    // Finger #1 holds SETTLEMENT_QUICK_RESTART_BTN
+    s.input.emit('pointerdown', makePointer(1, restartCx, restartCy, true, true));
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    expect(s.touchSettlementPressedTargetId).toBe('restart');
+
+    // Finger #2 brushes blank space & lifts -> MUST NOT cancel Finger #1 held restart!
+    s.input.emit('pointerdown', makePointer(2, 100, 220, true, true));
+    s.input.emit('pointerup', makePointer(2, 100, 220, true, false));
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    expect(s.touchSettlementPressedTargetId).toBe('restart');
+
+    // Finger #3 brushes SETTLEMENT_CTA_BTN & lifts -> MUST NOT hijack into Armory while Finger #1 holds restart!
+    s.input.emit('pointerdown', makePointer(3, ctaCx, ctaCy, true, true));
+    s.input.emit('pointerup', makePointer(3, ctaCx, ctaCy, true, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).toBe(simBeforeSettlement);
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    expect(s.touchSettlementPressedTargetId).toBe('restart');
+
+    // Releasing Finger #1 commits quick restart cleanly!
+    s.input.emit('pointerup', makePointer(1, restartCx + 3, restartCy - 2, true, false));
+    expect(s.touchSettlementDownPointerId).toBeNull();
+    expect(s.touchSettlementPressedTargetId).toBeNull();
+    expect(s.sim).not.toBe(simBeforeSettlement);
+    expect(s.sim.phase).toBe('combat');
+
+    s.events.emit('shutdown');
+  });
+
+  it('21. [Audit #4] Full 20-card UPGRADE_CARDS overflow regression across 3-card (164px) and 4-card (144px) upgrade layouts including survival-reactive-counterbarrage', () => {
+    expect(UPGRADE_CARDS.length).toBe(20);
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    const categoryLabel = (category: string): string => {
+      switch (category) {
+        case 'chassis':
+          return '炮体改造';
+        case 'ballistics':
+          return '弹道附加';
+        case 'survival':
+          return '生存';
+        case 'tide':
+          return '潮汐规则';
+        default:
+          return '规则改写';
+      }
+    };
+
+    const measureWrappedHeight = (
+      summaryText: StubTextView,
+      summary: string,
+    ): { readonly lines: number; readonly heightPx: number; readonly fs: number; readonly ls: number } => {
+      const fs = summaryText.fontSizePx;
+      const ls = summaryText.lineSpacing;
+      const wrapCallback = summaryText.style.wordWrap?.callback;
+      expect(typeof wrapCallback).toBe('function');
+      const mockTextObj = {
+        context: {
+          measureText: (str: string) => {
+            let width = 0;
+            for (let i = 0; i < str.length; i += 1) {
+              width += str.charCodeAt(i) > 0xff ? fs : fs * 0.56;
+            }
+            return { width };
+          },
+        },
+      };
+      const wrapped = wrapCallback!(summary, mockTextObj);
+      const lines = wrapped.split('\n').length;
+      // Conservative 1.35x CJK glyph line height + inter-line spacing
+      const heightPx = lines * (fs * 1.35) + Math.max(0, lines - 1) * ls;
+      return { lines, heightPx, fs, ls };
+    };
+
+    const layouts: ReadonlyArray<{
+      readonly displayCount: 3 | 4;
+      readonly cardH: number;
+      readonly summaryOffsetY: number;
+    }> = [
+      { displayCount: 3, cardH: 164, summaryOffsetY: 66 },
+      { displayCount: 4, cardH: 144, summaryOffsetY: 52 },
+    ];
+
+    let checkedReactive3Card = false;
+    let checkedReactive4Card = false;
+
+    for (const cfg of layouts) {
+      const maxSummaryHeightPx = cfg.cardH - cfg.summaryOffsetY - 6;
+      for (let start = 0; start < UPGRADE_CARDS.length; start += cfg.displayCount) {
+        const batch = [];
+        for (let slotIdx = 0; slotIdx < cfg.displayCount; slotIdx += 1) {
+          const card = UPGRADE_CARDS[(start + slotIdx) % UPGRADE_CARDS.length]!;
+          batch.push({
+            id: card.id,
+            name: card.name,
+            category: categoryLabel(card.category),
+            summary: card.ruleHook.ruleChangeSummary,
+            kind: 'rule_card' as const,
+          });
+        }
+
+        s.sim.phase = 'upgrade';
+        s.sim.activeDraftKind = 'rule_card';
+        s.sim.upgradeChoices = batch;
+        s.enterUpgradePhase();
+        s.renderOverlays();
+
+        for (let slotIdx = 0; slotIdx < cfg.displayCount; slotIdx += 1) {
+          const choice = batch[slotIdx]!;
+          const summaryText = s.upgradeCardSlots[slotIdx]!.summaryText;
+          const m = measureWrappedHeight(summaryText, choice.summary);
+
+          expect(
+            m.heightPx,
+            `${cfg.displayCount}-card overflow on ${choice.id}: fs=${m.fs}, ls=${m.ls}, lines=${m.lines}, height=${m.heightPx.toFixed(1)} > limit=${maxSummaryHeightPx}`,
+          ).toBeLessThanOrEqual(maxSummaryHeightPx);
+
+          if (choice.id === 'survival-reactive-counterbarrage') {
+            expect(m.fs).toBe(11);
+            expect(m.ls).toBe(1.5);
+            expect(m.lines).toBeLessThanOrEqual(5);
+            if (cfg.displayCount === 3) {
+              checkedReactive3Card = true;
+            } else {
+              checkedReactive4Card = true;
+            }
+          }
+        }
+      }
+    }
+
+    expect(checkedReactive3Card).toBe(true);
+    expect(checkedReactive4Card).toBe(true);
+    s.events.emit('shutdown');
+  });
+
+  it('22. [Audit #6] Wiring bannerDeferred to onboardingFlow.step() preserves full 1200ms ✓ 上手完成 toast across 1500ms card banner and freezes during Ashling debut banner', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Clear opening 1500ms tide banner first
+    advanceMs(scene, 1600, 50);
+    expect(s.bannerTimerMs).toBe(0);
+    expect(s.onboardingFlow.getStep()).toBe('pick_card');
+
+    // Enter Upgrade phase and pick the first upgrade card -> sets bannerTimerMs=1500 ('已装配 · 三棱折裂') AND triggers '✓ 上手完成' (1200ms)
+    s.sim.phase = 'upgrade';
+    s.sim.upgradeChoices = [
+      { id: 'c1', name: '三棱折裂', category: '弹道附加', summary: '测试效果', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    s.sim.phase = 'combat';
+    s.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 30, cardId: 'c1', cardName: '三棱折裂', tide: 2 },
+    ]);
+    expect(s.bannerTimerMs).toBe(1500);
+    expect(s.onboardingFlow.isCompleted()).toBe(true);
+
+    const sampleConfirmView = () =>
+      s.onboardingFlow.getViewState({
+        phase: 'combat',
+        isTouchMode: false,
+        visualTimeMs: 500,
+        flashEnabled: true,
+        flashIntensity: 1,
+      });
+
+    // Advance 1400ms while central card banner (1500ms) is still active -> '✓ 上手完成' stays frozen (confirmAlpha === 1) & hidden behind banner!
+    advanceMs(scene, 1400, 50);
+    expect(s.bannerTimerMs).toBeGreaterThan(0);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    const midBannerView = sampleConfirmView();
+    expect(midBannerView.active).toBe(true);
+    expect(midBannerView.confirmText).toBe('✓ 上手完成');
+    expect(midBannerView.confirmAlpha).toBe(1);
+
+    // Advance remaining 100ms so bannerTimerMs reaches 0 -> '✓ 上手完成' immediately becomes visible at full alpha!
+    advanceMs(scene, 100, 50);
+    expect(s.bannerTimerMs).toBe(0);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+    expect(s.onboardingConfirmLabel.alpha).toBe(1);
+
+    // Plays cleanly for full 1200ms (ONBOARDING_CONFIRM_DONE_MS): steady at 750ms, fading at 1000ms, hidden after 1200ms!
+    expect(ONBOARDING_CONFIRM_DONE_MS).toBe(1200);
+    advanceMs(scene, 750, 50);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+    expect(s.onboardingConfirmLabel.alpha).toBe(1);
+
+    advanceMs(scene, 250, 50); // 200ms remaining in 420ms fade tail
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.alpha).toBeGreaterThan(0);
+    expect(s.onboardingConfirmLabel.alpha).toBeLessThan(1);
+
+    advanceMs(scene, 250, 50); // past full 1200ms duration
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    const doneView = sampleConfirmView();
+    expect(doneView.active).toBe(false);
+    expect(doneView.confirmAlpha).toBe(0);
+
+    s.events.emit('shutdown');
+
+    // Also verify Ashling Debut banner defers & freezes confirm toast until debut banner dismisses
+    const debutScene = new AshtideScene();
+    debutScene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    debutScene.create();
+    const ds = debutScene as unknown as SceneTestAccess;
+    advanceMs(debutScene, 1600, 50); // clear opening banner
+    expect(ds.bannerTimerMs).toBe(0);
+
+    // Trigger Step 1 confirm toast ('✓ 瞄准就绪', 1100ms) while Tide 6 Ashling Debut banner is active
+    ds.onboardingFlow.recordAimMove(200, 400);
+    ds.onboardingFlow.recordAimMove(320, 400);
+    ds.onboardingFlow.recordHit(1);
+    expect(ds.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+
+    // Step 1200ms (> 1100ms Step 1 confirm toast!) while debut banner is active -> toast MUST stay preserved at alpha 1!
+    advanceMs(debutScene, 1200, 50);
+    const debutFrozenView = ds.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(debutFrozenView.confirmText).toBe('✓ 瞄准就绪');
+    expect(debutFrozenView.confirmAlpha).toBe(1);
+    expect(ds.onboardingConfirmLabel.visible).toBe(false);
+
+    // Dismiss debut banner -> '✓ 瞄准就绪' immediately renders visibly & fades after 1100ms
+    ds.ashlingDebutBanner.dismiss();
+    debutScene.update(4000, 50);
+    expect(ds.onboardingConfirmLabel.visible).toBe(true);
+    expect(ds.onboardingConfirmLabel.text).toBe('✓ 瞄准就绪');
+    advanceMs(debutScene, 1150, 50);
+    expect(ds.onboardingConfirmLabel.visible).toBe(false);
+
+    ds.events.emit('shutdown');
+  });
+
+  it('23. [Audit #3] window storage event live-syncs open Armory & Settlement UI, ignores unrelated keys, handles missing event safely, and detaches on shutdown', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 20,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Open Armory showing 20 Ash & only ashrain unlocked
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toContain('20');
+    expect(s.armoryTurretSlots[1]!.subText.text).toContain('80');
+    const revBefore = s.metaStoreRevision;
+
+    // 2. Unrelated storage key MUST be ignored with 0 syncFromStorage() calls
+    const syncSpy = vi.spyOn(scene.getMetaStore(), 'syncFromStorage');
+    emitWindowEvent('storage', { key: 'other.app.key' });
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    // 3. External Tab B unlocks & equips ridgebreaker with 150 Ash left -> storage event live-refreshes open Armory!
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 150,
+        totalAshEarned: 230,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    expect(s.metaStoreRevision).toBeGreaterThan(revBefore);
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toContain('150');
+    expect(s.armoryTurretSlots[1]!.subText.text).toContain('已装配');
+
+    // 4. Open Settlement (0 affordable initially at 25 Ash), then external Tab B writes 180 Ash via storage event ->
+    //    live-updates Settlement milestone teaser to affordable state with zero stale cache!
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Armory
+    scene.getMetaStore().resetForTesting({
+      ash: 25,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', outcome: 'defeat', finalTide: 3, kills: 10 },
+    ]);
+    s.renderOverlays();
+    expect(s.settlementMilestoneLabel.text).toContain('还差');
+
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 180,
+        totalAshEarned: 180,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    emitWindowEvent('storage', { key: META_SAVE_BACKUP_KEY });
+    s.renderOverlays();
+    expect(s.settlementMilestoneLabel.text).toContain('可解锁');
+
+    // 5. key: null (Storage.clear broadcast) & undefined event MUST NOT throw
+    expect(() => emitWindowEvent('storage', { key: null })).not.toThrow();
+    expect(() => emitWindowEvent('storage')).not.toThrow();
+
+    // 6. Post-shutdown storage events MUST NOT invoke syncFromStorage()
+    syncSpy.mockClear();
+    s.events.emit('shutdown');
+    emitWindowEvent('storage', { key: META_SAVE_KEY });
+    expect(syncSpy).not.toHaveBeenCalled();
+    syncSpy.mockRestore();
   });
 });
