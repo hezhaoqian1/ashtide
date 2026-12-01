@@ -553,7 +553,7 @@ export type FieldTuningEffect =
     }
   | {
       readonly kind: 'hull_plating';
-      /** Flat bonus added to base max hull HP (scaled by maxHpMultiplier); heals the realized max-HP increase. */
+      /** Flat bonus added to base max hull HP (scaled by maxHpMultiplier); heals up to instantRepair (clamped to the realized max-HP gain). */
       readonly maxHpBonus: number;
       readonly instantRepair: number;
     }
@@ -769,7 +769,7 @@ export interface TidebringerDef {
   readonly spawnDelaySec: number;
   /** Unscaled base HP pool shared across all 3 phases (multiplied by tide.hpScale & enemyHpMult). */
   readonly baseHp: number;
-  /** Collision/silhouette radius in road units (× 0.75 -> px in src/sim). */
+  /** Base silhouette radius in road units; src/sim computes colossal world px via Math.max(44, Math.round(bodyRadius * 0.75 * 1.54)). */
   readonly bodyRadius: number;
   /** Defense line breach / melee strike damage. */
   readonly contactDamage: number;
