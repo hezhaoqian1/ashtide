@@ -15,6 +15,8 @@ export const ASHLING_DEBUT_TOTAL_MS =
 
 export const ASHLING_DEBUT_PLATE_BASE_Y = 74;
 export const ASHLING_DEBUT_PLATE_HEIGHT = 46;
+export const ASHLING_DEBUT_CLEAR_Y =
+  ASHLING_DEBUT_PLATE_BASE_Y + ASHLING_DEBUT_PLATE_HEIGHT + 4;
 export const ASHLING_DEBUT_PLATE_MARGIN_X = 56;
 export const ASHLING_DEBUT_BACKDROP_HEX = 0x0c0f15;
 
@@ -111,7 +113,8 @@ export class AshlingDebutBannerController {
 
   /**
    * Arrival-synced zero-allocation debut trigger: fires on the exact tick the debuting
-   * Ashling species first crosses below `topEngageY` (`y + radius > topEngageY`).
+   * Ashling species fully clears below `clearY` (`y - radius >= clearY`) so the opaque
+   * debut banner plate never occludes the emerging unit.
    */
   public onSpeciesEmerged(
     tideNumber: number,
@@ -121,10 +124,10 @@ export class AshlingDebutBannerController {
       readonly y: number;
       readonly radius: number;
     }[],
-    topEngageY: number,
+    clearY: number,
     isStressMode: boolean,
   ): boolean {
-    if (isStressMode || !Number.isFinite(tideNumber) || !Number.isFinite(topEngageY)) {
+    if (isStressMode || !Number.isFinite(tideNumber) || !Number.isFinite(clearY)) {
       return false;
     }
     const meta = ASHLING_DEBUT_BY_TIDE[Math.trunc(tideNumber)];
@@ -133,7 +136,14 @@ export class AshlingDebutBannerController {
     }
     for (let i = 0; i < ashers.length; i += 1) {
       const asher = ashers[i]!;
-      if (asher.hp > 0 && asher.kind === meta.ashlingId && asher.y + asher.radius > topEngageY) {
+      if (
+        asher.hp > 0 &&
+        asher.kind === meta.ashlingId &&
+        Number.isFinite(asher.y) &&
+        Number.isFinite(asher.radius) &&
+        asher.radius >= 0 &&
+        asher.y - asher.radius >= clearY
+      ) {
         this.activateMeta(meta);
         return true;
       }

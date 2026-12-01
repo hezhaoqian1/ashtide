@@ -77,6 +77,7 @@ import {
   type TurretShowcaseRenderState,
 } from './turretShowcase.ts';
 import {
+  ASHLING_DEBUT_CLEAR_Y,
   AshlingDebutBannerController,
   AshlingShieldShatterPool,
   BOSS_BAR_TRAIL_HEX,
@@ -647,8 +648,11 @@ export function computeAsherBarLayout(
   isBoss: boolean,
   hasShield: boolean,
   out?: MutableAsherBarLayout,
+  belowOffsetPx = 8,
 ): AsherBarLayout {
   const shH = 4;
+  const safeBelowOffsetPx =
+    Number.isFinite(belowOffsetPx) && belowOffsetPx >= 0 ? belowOffsetPx : 8;
   const overheadBarY = asherY - radius - (isBoss ? 20 : 15);
   const overheadShY = hasShield ? overheadBarY - shH - 2.5 : null;
   const overheadTopEdge = overheadShY !== null ? overheadShY - 1 : overheadBarY - 1.5;
@@ -667,7 +671,7 @@ export function computeAsherBarLayout(
     flippedBelow = false;
   } else {
     visible = asherY + radius > TOP_BAR_VISIBLE_CULL_Y;
-    const belowBaseY = asherY + radius + 8;
+    const belowBaseY = asherY + radius + safeBelowOffsetPx;
     flippedBelow = true;
     if (hasShield) {
       shY = Math.max(TOP_BAR_SAFE_Y + 1, belowBaseY);
@@ -806,9 +810,54 @@ function fillConvexPolyFan(
   g: Phaser.GameObjects.Graphics,
   verts: Float64Array,
   count: number,
+  clipBounds?: TurretClipBounds,
 ): void {
   if (count < 3) {
     return;
+  }
+  if (clipBounds !== undefined) {
+    const { minX, maxX, minY, maxY } = clipBounds;
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxY) ||
+      !(minX < maxX) ||
+      !(minY < maxY)
+    ) {
+      return;
+    }
+    if (typeof g.fillTriangle === 'function') {
+      let needsClip = false;
+      for (let i = 0; i < count; i += 1) {
+        const vx = verts[i * 2]!;
+        const vy = verts[i * 2 + 1]!;
+        if (vx < minX || vx > maxX || vy < minY || vy > maxY) {
+          needsClip = true;
+          break;
+        }
+      }
+      const x0 = verts[0]!;
+      const y0 = verts[1]!;
+      if (needsClip) {
+        for (let i = 1; i < count - 1; i += 1) {
+          fillClippedTriangle(
+            g,
+            x0,
+            y0,
+            verts[i * 2]!,
+            verts[i * 2 + 1]!,
+            verts[(i + 1) * 2]!,
+            verts[(i + 1) * 2 + 1]!,
+            minX,
+            maxX,
+            minY,
+            maxY,
+          );
+        }
+        return;
+      }
+    }
   }
   if (typeof g.fillTriangle === 'function') {
     const x0 = verts[0]!;
@@ -2218,7 +2267,8 @@ export class AshtideScene extends Phaser.Scene {
   private preStepProjectileCount = 0;
   private readonly preStepAsherPool: PreStepAsherSnap[] = [];
   private readonly preStepAsherById = new Map<number, PreStepAsherSnap>();
-  private readonly preShieldedAegisIds = new Set<number>();
+  private preShieldedAegisIds = new Int32Array(64);
+  private preShieldedAegisCount = 0;
   private readonly ashlingShatterPool = new AshlingShieldShatterPool();
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
@@ -2859,7 +2909,7 @@ export class AshtideScene extends Phaser.Scene {
               this.cameraShake.reset();
               this.cameras.main.setScroll(0, 0);
               this.preStepAsherById.clear();
-              this.preShieldedAegisIds.clear();
+              this.preShieldedAegisCount = 0;
               this.ashlingShatterPool.reset();
               this.ashlingDebutBanner.dismiss();
               this.hideAshlingDebutLabels();
@@ -3179,7 +3229,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.dismiss();
     this.hideAshlingDebutLabels();
-    this.preShieldedAegisIds.clear();
+    this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0);
     if (endPhase === 'defeat') {
       this.bossDeathFx.reset();
@@ -3243,7 +3293,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.dismiss();
     this.hideAshlingDebutLabels();
-    this.preShieldedAegisIds.clear();
+    this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0);
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = 0;
@@ -3296,9 +3346,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.preStepAsherById.size > 0) {
       this.preStepAsherById.clear();
     }
-    if (this.preShieldedAegisIds.size > 0) {
-      this.preShieldedAegisIds.clear();
-    }
+    this.preShieldedAegisCount = 0;
     const ashers = this.sim.ashers;
     let poolIdx = 0;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -3314,7 +3362,7 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       if (a.kind === 'slag-aegis' && a.shield > 0) {
-        this.preShieldedAegisIds.add(a.id);
+        this.recordPreShieldedAegisId(a.id);
       }
       const needsPreStepSnap =
         a.splitIntoId !== undefined ||
@@ -3377,21 +3425,59 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private recordPreShieldedAegisId(id: number): void {
+    if (this.hasPreShieldedAegisId(id)) {
+      return;
+    }
+    if (this.preShieldedAegisCount >= this.preShieldedAegisIds.length) {
+      const next = new Int32Array(this.preShieldedAegisIds.length * 2);
+      next.set(this.preShieldedAegisIds);
+      this.preShieldedAegisIds = next;
+    }
+    this.preShieldedAegisIds[this.preShieldedAegisCount] = id;
+    this.preShieldedAegisCount += 1;
+  }
+
+  private hasPreShieldedAegisId(id: number): boolean {
+    const ids = this.preShieldedAegisIds;
+    const count = this.preShieldedAegisCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private consumePreShieldedAegisId(id: number): boolean {
+    const ids = this.preShieldedAegisIds;
+    const count = this.preShieldedAegisCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        const lastIdx = count - 1;
+        ids[i] = ids[lastIdx]!;
+        this.preShieldedAegisCount = lastIdx;
+        return true;
+      }
+    }
+    return false;
+  }
+
   private detectAshlingShieldShatters(): void {
     if (
-      this.preShieldedAegisIds.size === 0 ||
+      this.preShieldedAegisCount === 0 ||
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat'
     ) {
       return;
     }
     const ashers = this.sim.ashers;
-    for (let i = 0; i < ashers.length; i += 1) {
+    for (let i = 0; i < ashers.length && this.preShieldedAegisCount > 0; i += 1) {
       const a = ashers[i];
       if (!a || a.isBoss || a.kind !== 'slag-aegis' || a.shield > 0) {
         continue;
       }
-      if (this.preShieldedAegisIds.delete(a.id)) {
+      if (this.consumePreShieldedAegisId(a.id)) {
         this.ashlingShatterPool.triggerShieldShatter(a.x, a.y, a.radius);
       }
     }
@@ -5110,6 +5196,7 @@ export class AshtideScene extends Phaser.Scene {
       this.showcaseCuesScratch.length = 0;
       this.lastShowcaseTitleTurretId = null;
       this.damageNumberRenderer?.destroy();
+      this.hideAshlingDebutLabels();
       this.destroySceneDisplayObjects();
       this.soundEngine.dispose();
       this.soundEngineDisposed = true;
@@ -5200,8 +5287,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingDebutBanner.reset();
-      this.hideAshlingDebutLabels();
-      this.preShieldedAegisIds.clear();
+      this.preShieldedAegisCount = 0;
       this.lastBossDeathFeedback = null;
       this.bossBarBoundsApplied = false;
       this.damageNumberTopBound = -1;
@@ -5452,7 +5538,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.reset();
     this.hideAshlingDebutLabels();
-    this.preShieldedAegisIds.clear();
+    this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0, false);
     this.hideBossHudLabels();
     this.sweepCalloutTimerMs = 0;
@@ -6307,11 +6393,11 @@ export class AshtideScene extends Phaser.Scene {
               ? computeBossVisualRadius(targetAsher.radius)
               : targetAsher.radius
             : 17;
-          if (ev.shieldDamage > 0 && this.preShieldedAegisIds.has(ev.targetId)) {
+          if (ev.shieldDamage > 0 && this.hasPreShieldedAegisId(ev.targetId)) {
             const shieldNowBroken =
               killedThisTick || (liveAsher !== null && liveAsher.shield <= 0);
             if (shieldNowBroken) {
-              this.preShieldedAegisIds.delete(ev.targetId);
+              this.consumePreShieldedAegisId(ev.targetId);
               this.ashlingShatterPool.triggerShieldShatter(entityX, entityY, entityRadius);
             }
           }
@@ -6397,7 +6483,7 @@ export class AshtideScene extends Phaser.Scene {
           this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
           this.idStringCache.delete(ev.targetId);
           this.releaseHpTrailEntry(ev.targetId);
-          if (this.preShieldedAegisIds.delete(ev.targetId)) {
+          if (this.consumePreShieldedAegisId(ev.targetId)) {
             this.ashlingShatterPool.triggerShieldShatter(ev.x, ev.y, ev.radius);
           }
           const killIdx = this.killBatchView.length;
@@ -6546,22 +6632,27 @@ export class AshtideScene extends Phaser.Scene {
             this.idStringCache.delete(ev.targetId);
             this.releaseHpTrailEntry(ev.targetId);
           }
+          const dealtHullDamage = Number.isFinite(ev.damage) && ev.damage > 0;
+          let handledTurretHitAudio = false;
           // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on breach flashes;
           // do not re-bump breachFlashMs during active cooldown so rapid repeat hits never strobe > 3 Hz,
           // and keep ranged spitter/barrage shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
-          if (this.breachFlashCooldownMs <= 0) {
-            if (isSelfBurn || (isRangedAttacker && !isBossMelee)) {
-              this.breachFlashMs = 190;
-              this.breachFlashTotalMs = 190;
-              this.breachFlashPeakScale = 0.42;
-            } else {
-              this.breachFlashMs = 260;
-              this.breachFlashTotalMs = 260;
-              this.breachFlashPeakScale = 1;
+          // Only trigger full/light red breach flash & HP trail hold when hull damage was actually dealt.
+          if (dealtHullDamage) {
+            if (this.breachFlashCooldownMs <= 0) {
+              if (isSelfBurn || (isRangedAttacker && !isBossMelee)) {
+                this.breachFlashMs = 190;
+                this.breachFlashTotalMs = 190;
+                this.breachFlashPeakScale = 0.42;
+              } else {
+                this.breachFlashMs = 260;
+                this.breachFlashTotalMs = 260;
+                this.breachFlashPeakScale = 1;
+              }
+              this.breachFlashCooldownMs = 550;
             }
-            this.breachFlashCooldownMs = 550;
+            this.defenseHpTrailHoldMs = DEFENSE_HP_TRAIL_HOLD_MS;
           }
-          this.defenseHpTrailHoldMs = DEFENSE_HP_TRAIL_HOLD_MS;
           const breachAngle = Math.atan2(
             this.sim.turret.y - ev.sourceY,
             this.sim.turret.x - ev.sourceX,
@@ -6569,7 +6660,11 @@ export class AshtideScene extends Phaser.Scene {
           if (isSelfBurn) {
             this.considerCustomShake(2.2, -Math.PI / 2, 130);
           } else if (!isRangedAttacker) {
-            this.considerShake('turret_hit', breachAngle);
+            if (dealtHullDamage) {
+              this.considerShake('turret_hit', breachAngle);
+            } else {
+              this.considerCustomShake(2.1, breachAngle, 130);
+            }
             this.emitKillShatter(ev.sourceX, ev.sourceY, 16, Math.PI / 2, false);
             if (
               preSnap !== undefined &&
@@ -6585,6 +6680,7 @@ export class AshtideScene extends Phaser.Scene {
               );
               this.soundEngine.playVolatileDetonate();
               this.handledTurretHitAudioEventsScratch.push(ev);
+              handledTurretHitAudio = true;
             }
           } else if (isBossAttacker) {
             const roadMinX = this.sim.world.roadLeft + 24;
@@ -6671,6 +6767,7 @@ export class AshtideScene extends Phaser.Scene {
               this.soundEngine.playSpitterAcidSpit();
             }
             this.handledTurretHitAudioEventsScratch.push(ev);
+            handledTurretHitAudio = true;
             // Muzzle droplets on launch (defense-line impact splash ring owned solely by hordeSpecialFx on arrival)
             const dropletColor = isHeatHex
               ? flashVisible
@@ -6694,6 +6791,9 @@ export class AshtideScene extends Phaser.Scene {
                 'spark',
               );
             }
+          }
+          if (!dealtHullDamage && !handledTurretHitAudio) {
+            this.handledTurretHitAudioEventsScratch.push(ev);
           }
           break;
         }
@@ -6947,7 +7047,7 @@ export class AshtideScene extends Phaser.Scene {
           this.ashlingShatterPool.reset();
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
-          this.preShieldedAegisIds.clear();
+          this.preShieldedAegisCount = 0;
           this.syncDamageNumberTopBound(false, 0);
           if (ev.outcome === 'defeat') {
             this.bossDeathFx.reset();
@@ -11488,9 +11588,11 @@ export class AshtideScene extends Phaser.Scene {
         stride,
         HULL_VERTS_SCRATCH,
       );
+      const hullClipBounds =
+        asher.kind === 'slag-aegis' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined;
       g.fillStyle(hullStroke, 1);
       if (isArmored) {
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else {
         fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
       }
@@ -11498,7 +11600,7 @@ export class AshtideScene extends Phaser.Scene {
       vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
       g.fillStyle(hullFill, 1);
       if (isArmored) {
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else {
         fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
       }
@@ -12494,6 +12596,7 @@ export class AshtideScene extends Phaser.Scene {
         flashVisible,
         asherFlashIntensity,
         this.visualTimeMs,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
     } else if (isArmored) {
       // Steel-blue heavy shoulder armor plates (nested fillRects, zero strokeRect/batchLine)
@@ -12864,7 +12967,11 @@ export class AshtideScene extends Phaser.Scene {
         const whiteAlpha = clamp(controlledFlash.alpha, 0, largeCap);
         if (whiteAlpha > 0.01) {
           g.fillStyle(0xfffdf7, whiteAlpha);
-          fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
+          if (isArmored && asher.kind === 'slag-aegis') {
+            fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
+          } else {
+            fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
+          }
         }
         if (controlledFlash.nonFlashCueAlpha > 0.01) {
           const cueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
@@ -12902,6 +13009,7 @@ export class AshtideScene extends Phaser.Scene {
       asher.isBoss,
       hasShield,
       this.barLayoutScratch,
+      asher.kind === 'slag-aegis' && hasShield ? 13 : 8,
     );
     if (!barLayout.visible) {
       return;
@@ -14864,7 +14972,7 @@ export class AshtideScene extends Phaser.Scene {
       this.ashlingDebutBanner.onSpeciesEmerged(
         this.sim.tide,
         this.sim.ashers,
-        TOP_ENGAGE_Y,
+        ASHLING_DEBUT_CLEAR_Y,
         this.stressTargetCount > 0,
       )
     ) {

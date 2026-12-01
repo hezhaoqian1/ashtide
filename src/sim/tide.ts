@@ -3,6 +3,7 @@ import { TIDES } from '../data/tides.ts';
 import {
   resolveAshlingDefById,
   resolveExpansionTideSpawnGroups,
+  resolveShieldBlocksPierce,
   resolveUnshieldedHardness,
 } from './ashlings.ts';
 import type {
@@ -274,6 +275,7 @@ export interface SimAshlingDef extends AshlingDef {
   readonly bulwarkAura?: BulwarkAuraSpec;
   readonly enrage?: EnrageSpec;
   readonly unshieldedHardness?: number;
+  readonly shieldBlocksPierce?: boolean;
   readonly visualRadius?: number;
 }
 
@@ -348,6 +350,7 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
       : undefined;
 
   const unshieldedHardness = resolveUnshieldedHardness(def);
+  const shieldBlocksPierce = resolveShieldBlocksPierce(def);
 
   return {
     id: def.id,
@@ -362,6 +365,7 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
     reward,
     hardness: def.armorHardness,
     ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
+    ...(shieldBlocksPierce ? { shieldBlocksPierce: true } : {}),
     shieldDamageReduction: def.shieldDamageReduction,
     kbResist: def.knockbackResist,
     stopRange,
@@ -847,6 +851,9 @@ export function spawnAsherFromSpec(
   } else {
     if (spec.unshieldedHardness !== undefined && Number.isFinite(spec.unshieldedHardness)) {
       asher.unshieldedHardness = clamp(spec.unshieldedHardness, 0, 1);
+    }
+    if (spec.shieldBlocksPierce === true) {
+      asher.shieldBlocksPierce = true;
     }
     if (spec.stopRange !== undefined && spec.stopRange > 0) {
       asher.stopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
