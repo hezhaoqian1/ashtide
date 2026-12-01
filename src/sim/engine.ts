@@ -39,7 +39,11 @@ import {
   getThrottleTierSpec,
   isInRedlineZone,
 } from './constants.ts';
-import { clampRangedReentryCooldown, computeAshlingEffectiveHardness } from './ashlings.ts';
+import {
+  clampRangedReentryCooldown,
+  computeAshlingEffectiveHardness,
+  shouldShieldBlockPierce,
+} from './ashlings.ts';
 import { initRngState, nextFloat, nextRange } from './rng.ts';
 import {
   beginTide,
@@ -4535,6 +4539,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               }
               proj.hitIds.push(asher.id);
               resolveProjectileImpact(asher, proj.damage, proj.isCrit, true);
+              const shieldBeforeHit = asher.shield;
               applyDamageToAsher(
                 state,
                 asher,
@@ -4556,6 +4561,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               }
               if (syncGridAdditions()) {
                 revalidateRemainingSweptCandidates(proj, k + 1);
+              }
+
+              if (shouldShieldBlockPierce(asher, shieldBeforeHit)) {
+                proj.pierceLeft = 0;
               }
 
               if (proj.bouncesLeft > 0) {
@@ -5060,6 +5069,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           1,
         );
 
+        const shieldBeforeHit = asher.shield;
         applyDamageToAsher(
           state,
           asher,
@@ -5081,6 +5091,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         }
         if (syncGridAdditions()) {
           revalidateRemainingSweptCandidates(proj, k + 1);
+        }
+
+        if (shouldShieldBlockPierce(asher, shieldBeforeHit)) {
+          proj.pierceLeft = 0;
         }
 
         if (proj.pierceLeft > 0) {

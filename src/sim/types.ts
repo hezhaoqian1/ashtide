@@ -137,6 +137,7 @@ export interface AsherSpec {
   readonly tidebringerId?: TidebringerId;
   readonly hardness?: number;
   readonly unshieldedHardness?: number;
+  readonly shieldBlocksPierce?: boolean;
   readonly shieldDamageReduction?: number;
   readonly kbResist?: number;
   readonly stopRange?: number;
@@ -236,6 +237,7 @@ export interface Asher {
   hardness: number;
   baseHardness?: number;
   unshieldedHardness?: number;
+  shieldBlocksPierce?: boolean;
   speed: number;
   contactDamage: number;
   reward: number;

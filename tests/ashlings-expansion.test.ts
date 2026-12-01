@@ -7,6 +7,7 @@ import {
   EXPANSION_TIDE_REPLACEMENTS,
 } from '../src/data/ashlingsExpansion.ts';
 import { TIDES } from '../src/data/tides.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   ASHLING_DEBUT_FADE_IN_MS,
   ASHLING_DEBUT_HOLD_MS,
@@ -51,7 +52,10 @@ import {
   resolveAshlingDebutForTide,
   resolveAshlingDefById,
   resolveExpansionTideSpawnGroups,
+  resolveShieldBlocksPierce,
+  shouldShieldBlockPierce,
   stepSim,
+  turretDefToCreateSimOptions,
   type HitEvent,
   type SimAshlingDef,
   type SimState,
@@ -594,13 +598,16 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       attackCooldownSec: 1.5,
       armorHardness: 0.95,
       unshieldedHardness: 0.15,
+      shieldBlocksPierce: true,
       knockbackResist: 0.45,
       threatWeight: 2.3,
       visualRadius: 20,
       debutTide: 6,
+      debutCue: '阻穿厚盾72%减伤 · 破盾后34血一击即溃',
       debutAccentHex: 0x67e8f9,
       debutSteadyAccentHex: 0x5ea3cc,
     });
+    expect(aegis!.debutCue.length).toBeLessThanOrEqual(24);
     expect(aegis!.unshieldedHardness!).toBeLessThan(aegis!.armorHardness);
 
     // Originality check across all expansion text fields
@@ -2027,5 +2034,397 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
     }
     expect(spitter.y).toBeGreaterThanOrEqual(spitterStopY);
     expect(spitter.rangedCooldownTicks).toBe(5);
+  });
+
+  it('11. #7 slag-aegis tower-shield pierce intercept (shieldBlocksPierce): stops linear pierce & outbound sawblade while shielded, preserves ricochet deflection, restores pierce post-break, and hashes deterministically', () => {
+    // 1. Pure unit edge cases for shouldShieldBlockPierce & resolveShieldBlocksPierce
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, 190)).toBe(true);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, 0.001)).toBe(true);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, 0)).toBe(false);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, -1)).toBe(false);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, Number.NaN)).toBe(false);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, Number.POSITIVE_INFINITY)).toBe(
+      false,
+    );
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: false }, 190)).toBe(false);
+    expect(shouldShieldBlockPierce({}, 190)).toBe(false);
+
+    expect(resolveShieldBlocksPierce({ id: 'slag-aegis' })).toBe(true);
+    expect(resolveShieldBlocksPierce({ id: 'slag-aegis', shieldBlocksPierce: false })).toBeUndefined();
+    expect(resolveShieldBlocksPierce({ id: 'slag-carapace' })).toBeUndefined();
+    expect(resolveShieldBlocksPierce({ id: 'toString' })).toBeUndefined();
+
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+    const carapaceSpec = makeDataAsherSpec('slag-carapace', 1);
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+    expect(aegisSpec.shieldBlocksPierce).toBe(true);
+    expect(carapaceSpec.shieldBlocksPierce).toBeUndefined();
+
+    const ridgeBaseOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+    const ridgeDeterministicSpec: TurretSpec = {
+      ...ridgeBaseOpts.turretSpec,
+      critChance: 0,
+      spreadRad: 0,
+      heatSpreadRad: 0,
+    };
+
+    const runLineShot = (
+      frontSpec: typeof aegisSpec,
+      frontShieldOverride?: number,
+    ): {
+      readonly front: SimState['ashers'][number];
+      readonly behind: SimState['ashers'][number];
+      readonly state: SimState;
+    } => {
+      const state = createSimState(9301, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        baseArmorShred: ridgeBaseOpts.baseArmorShred,
+        turretSpec: ridgeDeterministicSpec,
+        tideProvider: makeSoloTide([
+          { spec: frontSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+          { spec: draggerSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        ]),
+      });
+
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const front = state.ashers.find((a) => a.kind === frontSpec.id)!;
+      const behind = state.ashers.find((a) => a.kind === 'ash-dragger')!;
+      expect(front).toBeDefined();
+      expect(behind).toBeDefined();
+      front.x = TURRET_X;
+      front.y = 420;
+      front.vx = 0;
+      front.vy = 0;
+      front.speed = 0;
+      if (frontShieldOverride !== undefined) {
+        front.shield = frontShieldOverride;
+      }
+      behind.x = TURRET_X;
+      behind.y = 330;
+      behind.vx = 0;
+      behind.vy = 0;
+      behind.speed = 0;
+
+      // Fire 1 straight-up ridgebreaker slug (aimAngle = -Math.PI / 2) and resolve full flight
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      for (let t = 0; t < 45 && state.projectiles.length > 0; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      return { front, behind, state };
+    };
+
+    // 2. Shielded slag-aegis blocks linear pierce (ridgebreaker pierce=6); slag-carapace lets it pierce through!
+    const shieldedAegisRun = runLineShot(aegisSpec);
+    expect(shieldedAegisRun.front.shieldBlocksPierce).toBe(true);
+    expect(shieldedAegisRun.front.shield).toBeLessThan(shieldedAegisRun.front.maxShield);
+    expect(shieldedAegisRun.front.shield).toBeGreaterThan(0);
+    expect(shieldedAegisRun.behind.hp).toBe(shieldedAegisRun.behind.maxHp);
+
+    const shieldedCarapaceRun = runLineShot(carapaceSpec);
+    expect(shieldedCarapaceRun.front.shieldBlocksPierce).toBeUndefined();
+    expect(shieldedCarapaceRun.front.shield).toBeLessThan(shieldedCarapaceRun.front.maxShield);
+    expect(shieldedCarapaceRun.behind.hp).toBeLessThan(shieldedCarapaceRun.behind.maxHp);
+
+    // 3. Shield-breaking shot (shieldBeforeHit = 5 > 0) STILL blocks pierce; post-break (shield = 0) punches through!
+    const breakingRun = runLineShot(aegisSpec, 5);
+    expect(breakingRun.front.shield).toBe(0);
+    expect(breakingRun.behind.hp).toBe(breakingRun.behind.maxHp);
+
+    const unshieldedRun = runLineShot(aegisSpec, 0);
+    expect(unshieldedRun.behind.hp).toBeLessThan(unshieldedRun.behind.maxHp);
+
+    // 4. Ricochet (bouncesLeft > 0) still deflects sideways around shielded slag-aegis without piercing behind
+    const ricochetState = createSimState(9302, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: ridgeBaseOpts.baseArmorShred,
+      turretSpec: ridgeDeterministicSpec,
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        { spec: draggerSpec, count: 2, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    ricochetState.cardMods.ricochetBounces = 1;
+    ricochetState.cardMods.ricochetSearchRadius = 150;
+    stepSim(ricochetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(ricochetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+    const ricAegis = ricochetState.ashers.find((a) => a.kind === 'slag-aegis')!;
+    const draggers = ricochetState.ashers.filter((a) => a.kind === 'ash-dragger');
+    expect(draggers).toHaveLength(2);
+    const ricBehind = draggers[0]!;
+    const ricFlank = draggers[1]!;
+
+    ricAegis.x = TURRET_X;
+    ricAegis.y = 420;
+    ricAegis.vx = 0;
+    ricAegis.vy = 0;
+    ricAegis.speed = 0;
+
+    ricBehind.x = TURRET_X;
+    ricBehind.y = 330;
+    ricBehind.vx = 0;
+    ricBehind.vy = 0;
+    ricBehind.speed = 0;
+
+    ricFlank.x = 340;
+    ricFlank.y = 420;
+    ricFlank.vx = 0;
+    ricFlank.vy = 0;
+    ricFlank.speed = 0;
+
+    stepSim(ricochetState, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    for (let t = 0; t < 60 && ricochetState.projectiles.length > 0; t += 1) {
+      stepSim(ricochetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(ricAegis.shield).toBeLessThan(ricAegis.maxShield);
+    expect(ricBehind.hp).toBe(ricBehind.maxHp);
+    expect(ricFlank.hp).toBeLessThan(ricFlank.maxHp);
+
+    // 5. returning_blade (tidereel):
+    //    (a) outbound stops piercing behind shielded slag-aegis (yet preserves ricochet deflection without leaking reservedPierceIds);
+    //    (b) hover completes cleanly;
+    //    (c) curved return restores pierceLeft and slices bladeBehind -> shielded bladeAegis -> bladeReturnAfter without shieldBlocksPierce blocking return!
+    const bladeOpts = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+    const bladeDeterministicSpec: TurretSpec = {
+      ...bladeOpts.turretSpec,
+      critChance: 0,
+      spreadRad: 0,
+      heatSpreadRad: 0,
+    };
+    const bladeState = createSimState(9303, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: bladeOpts.baseArmorShred,
+      turretSpec: bladeDeterministicSpec,
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        { spec: draggerSpec, count: 2, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X, TURRET_X - 28] },
+      ]),
+    });
+    stepSim(bladeState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    stepSim(bladeState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    const bladeAegis = bladeState.ashers.find((a) => a.kind === 'slag-aegis')!;
+    const bladeDraggers = bladeState.ashers.filter((a) => a.kind === 'ash-dragger');
+    expect(bladeDraggers).toHaveLength(2);
+    const bladeBehind = bladeDraggers[0]!;
+    const bladeReturnAfter = bladeDraggers[1]!;
+    bladeAegis.x = TURRET_X;
+    bladeAegis.y = 440;
+    bladeAegis.vx = 0;
+    bladeAegis.vy = 0;
+    bladeAegis.speed = 0;
+    bladeBehind.x = TURRET_X;
+    bladeBehind.y = 350;
+    bladeBehind.vx = 0;
+    bladeBehind.vy = 0;
+    bladeBehind.speed = 0;
+    // Place bladeReturnAfter off the straight outbound path (TURRET_X - 28) right on the return flank arc (progress ~ 0.54, peakArc = -24px)
+    bladeReturnAfter.x = TURRET_X - 28;
+    bladeReturnAfter.y = 600;
+    bladeReturnAfter.vx = 0;
+    bladeReturnAfter.vy = 0;
+    bladeReturnAfter.speed = 0;
+
+    stepSim(bladeState, { aimX: TURRET_X, aimY: 300, holdFire: true });
+    let hitAegisOnOutbound = false;
+    let hitBehindOnOutbound = false;
+    let hitReturnAfterOnOutbound = false;
+    let hitBehindOnReturn = false;
+    let hitAegisOnReturn = false;
+    let hitReturnAfterOnReturn = false;
+    let aegisStillShieldedOnReturnHit = false;
+    let sawHoverPhase = false;
+    let sawReturnPhase = false;
+
+    for (let t = 0; t < 240 && bladeState.projectiles.length > 0; t += 1) {
+      const bladeBefore = bladeState.projectiles[0]!;
+      const phaseBefore = bladeBefore.bladePhase ?? 'outbound';
+      const aegisShieldBeforeTick = bladeAegis.shield;
+      const evs = stepSim(bladeState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          if (phaseBefore === 'outbound') {
+            if (ev.targetId === bladeAegis.id) {
+              hitAegisOnOutbound = true;
+            }
+            if (ev.targetId === bladeBehind.id) {
+              hitBehindOnOutbound = true;
+            }
+            if (ev.targetId === bladeReturnAfter.id) {
+              hitReturnAfterOnOutbound = true;
+            }
+          } else if (phaseBefore === 'return') {
+            if (ev.targetId === bladeBehind.id) {
+              hitBehindOnReturn = true;
+            }
+            if (ev.targetId === bladeAegis.id) {
+              hitAegisOnReturn = true;
+              aegisStillShieldedOnReturnHit = aegisShieldBeforeTick > 0;
+            }
+            if (ev.targetId === bladeReturnAfter.id) {
+              hitReturnAfterOnReturn = true;
+            }
+          }
+        }
+      }
+      const bladeAfter = bladeState.projectiles[0];
+      if (bladeAfter?.bladePhase === 'hover') {
+        sawHoverPhase = true;
+        expect(bladeBehind.hp).toBe(bladeBehind.maxHp);
+      } else if (bladeAfter?.bladePhase === 'return') {
+        sawReturnPhase = true;
+      }
+    }
+
+    expect(hitAegisOnOutbound).toBe(true);
+    expect(hitBehindOnOutbound).toBe(false);
+    expect(hitReturnAfterOnOutbound).toBe(false);
+    expect(bladeAegis.shield).toBeLessThan(bladeAegis.maxShield);
+    expect(sawHoverPhase).toBe(true);
+    expect(sawReturnPhase).toBe(true);
+    expect(hitBehindOnReturn).toBe(true);
+    expect(bladeBehind.hp).toBeLessThan(bladeBehind.maxHp);
+    expect(hitAegisOnReturn).toBe(true);
+    expect(aegisStillShieldedOnReturnHit).toBe(true);
+    expect(hitReturnAfterOnReturn).toBe(true);
+    expect(bladeReturnAfter.hp).toBeLessThan(bladeReturnAfter.maxHp);
+    expect(bladeState.projectiles).toHaveLength(0);
+
+    // 5b. returning_blade outbound with ricochetBounces=1 still deflects sideways off shielded slag-aegis (no stale reservedPierceIds)
+    const bladeRicState = createSimState(9304, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: bladeOpts.baseArmorShred,
+      turretSpec: bladeDeterministicSpec,
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        { spec: draggerSpec, count: 2, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X, TURRET_X + 70] },
+      ]),
+    });
+    bladeRicState.cardMods.ricochetBounces = 1;
+    bladeRicState.cardMods.ricochetSearchRadius = 150;
+    stepSim(bladeRicState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    stepSim(bladeRicState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    const bladeRicAegis = bladeRicState.ashers.find((a) => a.kind === 'slag-aegis')!;
+    const bladeRicDraggers = bladeRicState.ashers.filter((a) => a.kind === 'ash-dragger');
+    expect(bladeRicDraggers).toHaveLength(2);
+    const bladeRicBehind = bladeRicDraggers[0]!;
+    const bladeRicFlank = bladeRicDraggers[1]!;
+    bladeRicAegis.x = TURRET_X;
+    bladeRicAegis.y = 440;
+    bladeRicAegis.vx = 0;
+    bladeRicAegis.vy = 0;
+    bladeRicAegis.speed = 0;
+    bladeRicBehind.x = TURRET_X;
+    bladeRicBehind.y = 350;
+    bladeRicBehind.vx = 0;
+    bladeRicBehind.vy = 0;
+    bladeRicBehind.speed = 0;
+    bladeRicFlank.x = TURRET_X + 70;
+    bladeRicFlank.y = 440;
+    bladeRicFlank.vx = 0;
+    bladeRicFlank.vy = 0;
+    bladeRicFlank.speed = 0;
+
+    stepSim(bladeRicState, { aimX: TURRET_X, aimY: 300, holdFire: true });
+    let bladeRicBehindHitBeforeReturn = false;
+    let bladeRicFlankHit = false;
+    let sawRicochetChildWithoutReservedBehind = false;
+    for (let t = 0; t < 120 && bladeRicState.projectiles.length > 0; t += 1) {
+      const mainBlade = bladeRicState.projectiles.find((p) => p.delivery === 'returning_blade');
+      const mainPhase = mainBlade?.bladePhase ?? 'outbound';
+      const evs = stepSim(bladeRicState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      const ricChild = bladeRicState.projectiles.find((p) => p.bouncedCount > 0);
+      if (ricChild !== undefined && !ricChild.hitIds.includes(bladeRicBehind.id)) {
+        sawRicochetChildWithoutReservedBehind = true;
+      }
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          if (ev.targetId === bladeRicBehind.id && mainPhase === 'outbound') {
+            bladeRicBehindHitBeforeReturn = true;
+          }
+          if (ev.targetId === bladeRicFlank.id) {
+            bladeRicFlankHit = true;
+          }
+        }
+      }
+      const hasActiveRicChild = bladeRicState.projectiles.some((p) => p.bouncedCount > 0);
+      if (mainPhase === 'hover' && !hasActiveRicChild) {
+        break;
+      }
+    }
+    expect(bladeRicAegis.shield).toBeLessThan(bladeRicAegis.maxShield);
+    expect(bladeRicBehindHitBeforeReturn).toBe(false);
+    expect(sawRicochetChildWithoutReservedBehind).toBe(true);
+    expect(bladeRicFlankHit).toBe(true);
+    expect(bladeRicFlank.hp).toBeLessThan(bladeRicFlank.maxHp);
+
+    // 6. hashSimState sensitivity (live asher + pendingSpawn) & 240-tick Tide 6 ridgebreaker determinism
+    const freshT6 = createSimState(20261201, {
+      startTide: 6,
+      enableUpgrades: false,
+      baseArmorShred: ridgeBaseOpts.baseArmorShred,
+      turretSpec: ridgeBaseOpts.turretSpec,
+    });
+    const pendingIdx = freshT6.tideState.pendingSpawns.findIndex((p) => p.spec.id === 'slag-aegis');
+    expect(pendingIdx).toBeGreaterThanOrEqual(0);
+    const pendingBaseHash = hashSimState(freshT6);
+    const origPending = freshT6.tideState.pendingSpawns[pendingIdx]!;
+    freshT6.tideState.pendingSpawns[pendingIdx] = {
+      ...origPending,
+      spec: { ...origPending.spec, shieldBlocksPierce: false },
+    };
+    expect(hashSimState(freshT6)).not.toBe(pendingBaseHash);
+    freshT6.tideState.pendingSpawns[pendingIdx] = origPending;
+    expect(hashSimState(freshT6)).toBe(pendingBaseHash);
+
+    const runRidgeTide6 = (seed: number) => {
+      const state = createSimState(seed, {
+        startTide: 6,
+        enableUpgrades: false,
+        baseArmorShred: ridgeBaseOpts.baseArmorShred,
+        turretSpec: ridgeBaseOpts.turretSpec,
+      });
+      const hashes: string[] = [hashSimState(state)];
+      let sawLiveAegis = false;
+
+      for (let t = 0; t < 240; t += 1) {
+        const aegis = state.ashers.find((a) => a.kind === 'slag-aegis' && a.hp > 0);
+        const fallback = state.ashers
+          .filter((a) => a.hp > 0)
+          .sort((a, b) => b.y - a.y)[0];
+        const aimTarget = aegis ?? fallback;
+        if (aegis !== undefined) {
+          sawLiveAegis = true;
+        }
+        stepSim(state, {
+          aimX: aimTarget?.x ?? TURRET_X,
+          aimY: aimTarget?.y ?? 260,
+          holdFire: aimTarget !== undefined,
+        });
+        hashes.push(hashSimState(state));
+      }
+      return { state, hashes, sawLiveAegis };
+    };
+
+    const detA = runRidgeTide6(20261201);
+    const detB = runRidgeTide6(20261201);
+    expect(detA.sawLiveAegis).toBe(true);
+    expect(detA.hashes).toEqual(detB.hashes);
+
+    const liveAegis = detA.state.ashers.find((a) => a.kind === 'slag-aegis');
+    expect(liveAegis).toBeDefined();
+    const liveHashBefore = hashSimState(detA.state);
+    const prevFlag = liveAegis!.shieldBlocksPierce;
+    liveAegis!.shieldBlocksPierce = false;
+    expect(hashSimState(detA.state)).not.toBe(liveHashBefore);
+    liveAegis!.shieldBlocksPierce = prevFlag;
+    expect(hashSimState(detA.state)).toBe(liveHashBefore);
   });
 });

@@ -58,6 +58,31 @@ export function resolveUnshieldedHardness(
   return clampUnit(raw);
 }
 
+/**
+ * Resolves optional tower-shield linear pierce intercept flag for an Ashling definition.
+ */
+export function resolveShieldBlocksPierce(
+  def: Pick<SimAshlingDef, 'id' | 'shieldBlocksPierce'>,
+): boolean | undefined {
+  const expansionDef = hasOwn.call(EXPANSION_ASHLING_BY_ID, def.id)
+    ? EXPANSION_ASHLING_BY_ID[def.id]
+    : undefined;
+  return (def.shieldBlocksPierce ?? expansionDef?.shieldBlocksPierce) === true ? true : undefined;
+}
+
+/**
+ * Pure combat predicate: returns true when a tower-shielded Ashling intercepts linear piercing
+ * shots (consuming remaining pierce on contact while shield holds before impact).
+ */
+export function shouldShieldBlockPierce(
+  asher: Pick<Asher, 'shieldBlocksPierce'>,
+  shieldBeforeHit: number,
+): boolean {
+  return (
+    asher.shieldBlocksPierce === true && Number.isFinite(shieldBeforeHit) && shieldBeforeHit > 0
+  );
+}
+
 export type HardnessTargetSnapshot = Pick<
   Asher,
   | 'kind'

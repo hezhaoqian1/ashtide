@@ -32,6 +32,7 @@ export interface ExpansionAshlingDef extends AshlingDef {
   readonly bulwarkAura?: AshlingBulwarkAuraDef;
   readonly enrage?: AshlingEnrageDef;
   readonly unshieldedHardness?: number;
+  readonly shieldBlocksPierce?: boolean;
   readonly visualRadius?: number;
   readonly debutTide: number;
   readonly debutTitle: string;
@@ -63,12 +64,13 @@ const SLAG_AEGIS: ExpansionAshlingDef = {
   attackCooldownSec: 1.5,
   armorHardness: 0.95,
   unshieldedHardness: 0.15,
+  shieldBlocksPierce: true,
   knockbackResist: 0.45,
   threatWeight: 2.3,
   visualRadius: 20,
   debutTide: 6,
   debutTitle: '新灰者登场 · 炉盾前卫',
-  debutCue: '极厚塔盾72%减伤 · 破甲碎盾后34血一击即溃',
+  debutCue: '阻穿厚盾72%减伤 · 破盾后34血一击即溃',
   debutAccentHex: 0x67e8f9,
   debutSteadyAccentHex: 0x5ea3cc,
 };
