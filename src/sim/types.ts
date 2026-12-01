@@ -643,6 +643,7 @@ export interface ExpansionCardModifiers {
   quenchMinHeatRatio: number;
   quenchCooldownResetTicks: number;
   quenchCooldownTicks: number;
+  quenchMinVentHeat: number;
   quenchMaxVentHeat: number;
   quenchRangeRoadUnits: number;
   quenchConeHalfAngleDeg: number;

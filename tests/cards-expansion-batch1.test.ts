@@ -4057,7 +4057,13 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
         : 44;
     expect(meta01.oneLiner).toContain(`降至${expectedSplitPct}%`);
     const meta09 = getCardVisualMeta('chassis-alternating-barrels')!;
-    expect(meta09.oneLiner).toContain('85%');
+    const polarityEff09 = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!
+      .ruleHook.effects.find((e) => e.kind === 'alternating_salvo_polarity');
+    expect(polarityEff09?.kind).toBe('alternating_salvo_polarity');
+    if (polarityEff09?.kind === 'alternating_salvo_polarity') {
+      expect(meta09.oneLiner).toContain(`${Number((polarityEff09.oddDamageMultiplier * 100).toFixed(2))}%`);
+      expect(meta09.oneLiner).toContain(`${Number((polarityEff09.evenDamageMultiplier * 100).toFixed(2))}%`);
+    }
     for (const baseCard of UPGRADE_CARDS) {
       const m = getCardVisualMeta(baseCard.id)!;
       expect(m.oneLiner.length).toBeGreaterThan(0);

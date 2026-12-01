@@ -3434,7 +3434,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.fxGfx.triangles.length).toBe(baseFxTris);
     });
 
-    it('computeEffectiveNetHeatPerSec() accurately models #23 (T0 0.45x fire rate), #37 (+10% without double-counting), and #43 (+12% only while painShackles active) in exact sim parity', () => {
+    it('computeEffectiveNetHeatPerSec() accurately models #23 (T0 0.65x fire rate), #37 (+10% without double-counting), and #43 (+12% only while painShackles active) in exact sim parity', () => {
       const scene = mountScene('?cards=all');
       const s = asInternals(scene);
       s.sim.phase = 'combat';
@@ -3463,19 +3463,19 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         5,
       );
 
-      // 1. #23 Quench Discharge: Tier 0 fire rate drops from 0.65x to 0.45x; Tier 2 unchanged normally,
-      //    AND held at 0.45x while quenchRecoveryTicks > 0 (P0-2 cryo-purge recovery parity)!
+      // 1. #23 Quench Discharge: Tier 0 fire rate stays 0.65x; Tier 2 unchanged normally,
+      //    AND held at 0.65x while quenchRecoveryTicks > 0 (0.70s / 42-tick cryo-purge recovery parity)!
       expect(applyUpgradeCard(s.sim, 'chassis-quench-discharge')).toBe(true);
       s.sim.turret.throttleTier = 0;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * origHeatPerShot * t0Spec.heatPerShotMult - baseCool,
+        origFireRate * 0.65 * origHeatPerShot * t0Spec.heatPerShotMult - baseCool,
         5,
       );
       s.sim.turret.throttleTier = 2;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen - baseCool, 5);
-      s.sim.expansionMods!.quenchRecoveryTicks = 45;
+      s.sim.expansionMods!.quenchRecoveryTicks = 42;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * origHeatPerShot * t2Spec.heatPerShotMult - baseCool,
+        origFireRate * 0.65 * origHeatPerShot * t2Spec.heatPerShotMult - baseCool,
         5,
       );
       s.sim.expansionMods!.quenchRecoveryTicks = 0;
@@ -3501,10 +3501,10 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       ];
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.1 * 1.12 - baseCool, 4);
 
-      // Combined stacking at Tier 0 (#23 0.45x fire rate * #37 1.10x * #43 1.12x)
+      // Combined stacking at Tier 0 (#23 0.65x fire rate * #37 1.10x * #43 1.12x)
       s.sim.turret.throttleTier = 0;
       const stackedT0ExpectedGen =
-        origFireRate * 0.45 * (origHeatPerShot * 1.1) * t0Spec.heatPerShotMult * 1.12;
+        origFireRate * 0.65 * (origHeatPerShot * 1.1) * t0Spec.heatPerShotMult * 1.12;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(stackedT0ExpectedGen - baseCool, 4);
 
       // Exact live sim parity check: step 1 real shot with #23 + #37 + active #43 at Tier 0 and compare per-shot heat & cooldown
@@ -3520,7 +3520,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       // Clearing painShackles immediately removes the +12% heat surcharge
       s.sim.painShackles = [];
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * (origHeatPerShot * 1.1) * t0Spec.heatPerShotMult,
+        origFireRate * 0.65 * (origHeatPerShot * 1.1) * t0Spec.heatPerShotMult,
         4,
       );
     });

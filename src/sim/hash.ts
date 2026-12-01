@@ -611,6 +611,9 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.quenchMinHeatRatio ?? 0.6);
   h = hashInt32(h, em?.quenchCooldownResetTicks ?? 0);
   h = hashInt32(h, em?.quenchCooldownTicks ?? 0);
+  if (em !== undefined && em.quenchMinVentHeat !== undefined && em.quenchMinVentHeat !== 0) {
+    h = hashFloat64(h, em.quenchMinVentHeat);
+  }
   h = hashFloat64(h, em?.quenchMaxVentHeat ?? 0);
   h = hashFloat64(h, em?.quenchRangeRoadUnits ?? 0);
   h = hashFloat64(h, em?.quenchConeHalfAngleDeg ?? 0);

@@ -154,6 +154,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     quenchMinHeatRatio: 0.6,
     quenchCooldownResetTicks: 0,
     quenchCooldownTicks: 0,
+    quenchMinVentHeat: 0,
     quenchMaxVentHeat: 0,
     quenchRangeRoadUnits: 0,
     quenchConeHalfAngleDeg: 0,
@@ -530,7 +531,7 @@ export function computeExpansionThrottleFireRateMult(
       ? overrideQuenchRecoveryActive
       : (em?.quenchRecoveryTicks ?? 0) > 0;
   if (em !== undefined && em.hasQuenchDischarge === true && (tier === 0 || recoveryActive)) {
-    return sanitizeFinite(em.quenchCoolTierFireRateMult ?? 0.45, 0.45, 0.05, 10);
+    return sanitizeFinite(em.quenchCoolTierFireRateMult ?? 0.65, 0.65, 0.05, 10);
   }
   return baseTierFireRateMult;
 }
@@ -1210,16 +1211,17 @@ export function applyExpansionCardEffect(
         Math.round(sanitizeFinite(effect.cooldownSec, 4.0, 0.05, 120) * TICK_RATE),
       );
       em.quenchCooldownTicks = 0;
-      em.quenchMaxVentHeat = round2(sanitizeFinite(effect.maxVentHeat, 25, 0, 1_000_000));
+      em.quenchMaxVentHeat = round2(sanitizeFinite(effect.maxVentHeat, 38, 0, 1_000_000));
+      em.quenchMinVentHeat = round2(clamp(sanitizeFinite(effect.minVentHeat, 12, 0, em.quenchMaxVentHeat), 0, em.quenchMaxVentHeat));
       em.quenchRangeRoadUnits = round2(
         sanitizeFinite(effect.rangeRoadUnits, 340, 1, 10_000),
       );
       em.quenchConeHalfAngleDeg = round2(
         clamp(sanitizeFinite(effect.coneHalfAngleDeg, 12, 1, 180), 1, 180),
       );
-      em.quenchBaseDamage = round2(sanitizeFinite(effect.baseDamage, 55, 0, 1_000_000));
+      em.quenchBaseDamage = round2(sanitizeFinite(effect.baseDamage, 24, 0, 1_000_000));
       em.quenchDamagePerVentedHeat = round4(
-        sanitizeFinite(effect.damagePerVentedHeat, 1.4, 0, 100),
+        sanitizeFinite(effect.damagePerVentedHeat, 2.65, 0, 100),
       );
       em.quenchArmorShred = round4(
         clamp(sanitizeFinite(effect.armorShred, 0.35, 0, 1), 0, 1),
@@ -1232,11 +1234,11 @@ export function applyExpansionCardEffect(
         Math.round(sanitizeFinite(effect.slowDurationSec, 2.2, 0.05, 120) * TICK_RATE),
       );
       em.quenchCoolTierFireRateMult = round4(
-        sanitizeFinite(effect.coolTierFireRateMultiplier, 0.45, 0.05, 10),
+        sanitizeFinite(effect.coolTierFireRateMultiplier, 0.65, 0.05, 10),
       );
       em.quenchRecoveryDurationTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.recoveryDurationSec, 1.0, 0.05, 60) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.recoveryDurationSec, 0.7, 0.05, 60) * TICK_RATE),
       );
       em.quenchRecoveryTicks = 0;
       break;
@@ -1245,7 +1247,7 @@ export function applyExpansionCardEffect(
     case 'casing_bypass_core': {
       em.hasCasingBypass = true;
       em.casingBypassRatio = round4(
-        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.6, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.shieldBypassRatio, 0.45, 0, 1), 0, 1),
       );
       em.casingHeavyArmorShredBonus = round4(
         clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
@@ -1786,7 +1788,7 @@ export function onThrottleChangeExpansion(
     gearshiftTriggered = true;
   }
 
-  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents <=25 heat and fires 340u/24deg cryo cone
+  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 12–38 heat by excess above 45% and fires 340u/24deg cryo cone
   if (
     em.hasQuenchDischarge === true &&
     nextTier === 0 &&
@@ -1811,13 +1813,14 @@ export function onThrottleChangeExpansion(
       em.quenchRecoveryTicks = Math.max(
         1,
         Math.trunc(
-          em.quenchRecoveryDurationTicks > 0 ? em.quenchRecoveryDurationTicks : 60,
+          em.quenchRecoveryDurationTicks > 0 ? em.quenchRecoveryDurationTicks : 42,
         ),
       );
       // Disarm #16 passive vent barrier so instant quench dump cannot complete passive +62 shield loop
       state.cardMods.ventBarrierArmed = false;
-      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? 25, 25, 0, 1_000_000);
-      const ventedHeat = round4(Math.min(curHeat, maxVent));
+      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? 38, 38, 0, 1_000_000);
+      const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat ?? 12, 12, 0, maxVent), 0, maxVent);
+      const ventedHeat = round4(Math.min(curHeat, Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72))));
       turret.heat = Math.max(0, round4(curHeat - ventedHeat));
 
       const rangePx =
@@ -1831,8 +1834,8 @@ export function onThrottleChangeExpansion(
       const coneAngle = turret.aimAngle;
       const coneUx = Math.cos(coneAngle);
       const coneUy = Math.sin(coneAngle);
-      const baseDmg = sanitizeFinite(em.quenchBaseDamage ?? 55, 55, 0, 1_000_000);
-      const dmgPerVented = sanitizeFinite(em.quenchDamagePerVentedHeat ?? 1.4, 1.4, 0, 100);
+      const baseDmg = sanitizeFinite(em.quenchBaseDamage ?? 24, 24, 0, 1_000_000);
+      const dmgPerVented = sanitizeFinite(em.quenchDamagePerVentedHeat ?? 2.65, 2.65, 0, 100);
       const coneDamage = baseDmg + ventedHeat * dmgPerVented;
       const armorShred = clamp(sanitizeFinite(em.quenchArmorShred ?? 0.35, 0.35, 0, 1), 0, 1);
       const slowMult = clamp(
