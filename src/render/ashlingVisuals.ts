@@ -61,6 +61,15 @@ export const ASH_WARDER_STEADY_CREST_HEX = 0x74cfc4;
 export const ASH_WARDER_FLASH_CREST_HEX = 0xccfbf1;
 export const MAX_AURA_COLLAPSE_BURSTS = 6;
 export const AURA_COLLAPSE_LIFE_MS = 280;
+/**
+ * WCAG 2.1 SC 2.3.1 anti-strobe refractory spacing (`>= 340ms` => `<= 2.94 Hz < 3.0 Hz`) between
+ * full-bright `#9 ash-warder` aura-collapse rings during dense T12–T20 multi-kill cascades.
+ */
+export const ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS = 340;
+export const AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX = 0x2ea89a;
+export const AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX = 0x5eead4;
+export const AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX = 0x46bfb1;
+export const AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX = 0x6ee7d8;
 
 export const FLARE_SKITTER_CORE_PULSE_HZ = VOLATILE_CORE_PULSE_HZ;
 export const FLARE_SKITTER_STEADY_HEX = 0xd99226;
@@ -3211,6 +3220,7 @@ export function drawAshWarderDetailOverlay(
 
 interface MutableAuraCollapseSlot {
   active: boolean;
+  bright: boolean;
   x: number;
   y: number;
   auraRadius: number;
@@ -3224,6 +3234,7 @@ interface MutableAuraCollapseSlot {
 function createEmptyAuraCollapseSlot(): MutableAuraCollapseSlot {
   return {
     active: false,
+    bright: true,
     x: 0,
     y: 0,
     auraRadius: 101.25,
@@ -3238,12 +3249,16 @@ function createEmptyAuraCollapseSlot(): MutableAuraCollapseSlot {
 /**
  * Fixed-capacity (6 slots) zero-allocation Bulwark Aura collapse burst pool triggered on `#9 ash-warder`
  * death. Renders an inward-collapsing 6-sided hex ring (`1.0 -> 0.25`) + 6 inward-collapsing radial
- * vertex shards over `280ms`, clipped to highway bounds, zero WebGL strokePath, Flash-OFF..ON monotonic.
+ * vertex shards over `280ms`, clipped to highway bounds, zero WebGL strokePath, Flash-OFF..ON monotonic,
+ * with a `340ms` WCAG 2.1 SC 2.3.1 bright-ring refractory gate (`<= 2.94 Hz`) that downgrades rapid
+ * repeat spawns to a soft non-strobe teal-slate cue (`|ΔL| <= 0.0782 < 0.085` including ring+shard
+ * vertex overlap across asphalt, lane stripe, centerline, hazard stripe, and `2x #9` peak teal aura).
  */
 export class AshlingAuraCollapsePool {
   private readonly slots: MutableAuraCollapseSlot[];
   private activeCount = 0;
   private spawnCounter = 0;
+  private brightCooldownMs = 0;
 
   public constructor() {
     this.slots = [];
@@ -3282,12 +3297,18 @@ export class AshlingAuraCollapsePool {
       }
     }
 
+    const isBright = this.brightCooldownMs <= 0;
+    if (isBright) {
+      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    }
+
     const slot = this.slots[chosenIdx]!;
     if (!slot.active) {
       this.activeCount += 1;
     }
     this.spawnCounter += 1;
     slot.active = true;
+    slot.bright = isBright;
     slot.x = x;
     slot.y = y;
     slot.auraRadius = safeR;
@@ -3298,6 +3319,12 @@ export class AshlingAuraCollapsePool {
 
   public update(effDtMs: number): void {
     const dt = sanitizeDtMs(effDtMs);
+    if (this.brightCooldownMs > 0) {
+      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    }
+    if (this.activeCount <= 0) {
+      return;
+    }
     let live = 0;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -3329,16 +3356,35 @@ export class AshlingAuraCollapsePool {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const ringColor =
+    const brightRingColor =
       effFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
-    const shardColor =
+    const brightShardColor =
       effFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
         : ASH_WARDER_STEADY_CREST_HEX;
-    const ringPeakAlpha = 0.88 + 0.08 * effFlash;
-    const shardPeakAlpha = 0.8 + 0.16 * effFlash;
+    const brightRingPeakAlpha = 0.88 + 0.08 * effFlash;
+    const brightShardPeakAlpha = 0.8 + 0.16 * effFlash;
+
+    const throttledRingColor =
+      effFlash > 0
+        ? lerpColorHex(
+            AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX,
+            AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX,
+            effFlash,
+          )
+        : AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX;
+    const throttledShardColor =
+      effFlash > 0
+        ? lerpColorHex(
+            AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX,
+            AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX,
+            effFlash,
+          )
+        : AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX;
+    const throttledRingPeakAlpha = 0.11 + 0.03 * effFlash;
+    const throttledShardPeakAlpha = 0.08 + 0.02 * effFlash;
 
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -3350,6 +3396,11 @@ export class AshlingAuraCollapsePool {
       if (fade <= 0.02) {
         continue;
       }
+
+      const ringColor = slot.bright ? brightRingColor : throttledRingColor;
+      const shardColor = slot.bright ? brightShardColor : throttledShardColor;
+      const ringPeakAlpha = slot.bright ? brightRingPeakAlpha : throttledRingPeakAlpha;
+      const shardPeakAlpha = slot.bright ? brightShardPeakAlpha : throttledShardPeakAlpha;
 
       // 1. Inward-collapsing 6-sided hex ring (1.0 -> 0.25 auraRadius)
       drawRingFast(
@@ -3395,13 +3446,34 @@ export class AshlingAuraCollapsePool {
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
+      slot.bright = true;
       slot.elapsedMs = 0;
     }
     this.activeCount = 0;
+    this.brightCooldownMs = 0;
   }
 
   public getActiveCount(): number {
     return this.activeCount;
+  }
+
+  public getBrightActiveCount(): number {
+    let count = 0;
+    for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
+      const slot = this.slots[i]!;
+      if (slot.active && slot.bright) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  public hasActiveBrightCooldown(): boolean {
+    return this.brightCooldownMs > 0;
+  }
+
+  public getBrightCooldownMs(): number {
+    return this.brightCooldownMs;
   }
 
   public isActive(): boolean {

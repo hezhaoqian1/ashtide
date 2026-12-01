@@ -109,6 +109,11 @@ import {
   type AshlingVisualGraphicsLike,
 } from '../src/render/index.ts';
 import {
+  ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS,
+  AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX,
+  AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX,
+  AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX,
+  AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX,
   fillClippedConvexPolyCanvas2D,
   fillClippedQuadCanvas2D,
   fillClippedStyledQuadCanvas2D,
@@ -21255,6 +21260,388 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
         withRicochetVictim: true,
       });
       expect(hashSimState(multiA.sim)).toBe(hashSimState(multiB.sim));
+    });
+  });
+
+  describe('33. Commit 28: AshlingAuraCollapsePool 340ms WCAG 2.3.1 Anti-Strobe Gating', () => {
+    const ASPHALT_HEX = ASHLING_VISUALS_ASPHALT_HEX;
+    const SHOULDER_HEX = 0x1e2128;
+    const MID_ROAD_HEX = 0x2c303a;
+    const LANE_STRIPE_HEX = 0x333845;
+    const CENTERLINE_HEX = 0x685434;
+    const DEFENSE_HAZARD_HEX = 0xbc8025;
+    const CLIP_BOUNDS = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    };
+    const SIX_FLASH_LEVELS: ReadonlyArray<readonly [boolean, number]> = [
+      [false, 0],
+      [true, 0.05],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 0.75],
+      [true, 1.0],
+    ];
+
+    const lerpHexColor = (a: number, b: number, t: number): number => {
+      const k = Math.max(0, Math.min(1, t));
+      const r8 = Math.round(((a >>> 16) & 0xff) + (((b >>> 16) & 0xff) - ((a >>> 16) & 0xff)) * k);
+      const g8 = Math.round(((a >>> 8) & 0xff) + (((b >>> 8) & 0xff) - ((a >>> 8) & 0xff)) * k);
+      const b8 = Math.round((a & 0xff) + ((b & 0xff) - (a & 0xff)) * k);
+      return ((r8 << 16) | (g8 << 8) | b8) >>> 0;
+    };
+
+    const buildAuditSurfaces = (effFlash: number): ReadonlyArray<readonly [string, number]> => {
+      const discHex = effFlash > 0 ? lerpHexColor(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+      const auraAlpha = 0.06 + 0.08 * effFlash;
+      const twoAuraOver = (baseHex: number): number =>
+        blendOverBg(discHex, auraAlpha, blendOverBg(discHex, auraAlpha, baseHex));
+      const peakStatic2xAura = blendOverBg(
+        ASH_WARDER_FLASH_TEAL_HEX,
+        0.14,
+        blendOverBg(ASH_WARDER_FLASH_TEAL_HEX, 0.14, LANE_STRIPE_HEX),
+      );
+      return [
+        ['shoulder #1e2128', SHOULDER_HEX],
+        ['asphalt #25282f', ASPHALT_HEX],
+        ['midroad #2c303a', MID_ROAD_HEX],
+        ['lane #333845', LANE_STRIPE_HEX],
+        ['centerline #685434', CENTERLINE_HEX],
+        ['hazard #bc8025', DEFENSE_HAZARD_HEX],
+        ['2x#9(asphalt)', twoAuraOver(ASPHALT_HEX)],
+        ['2x#9(lane)', twoAuraOver(LANE_STRIPE_HEX)],
+        ['2x#9(centerline)', twoAuraOver(CENTERLINE_HEX)],
+        ['2x#9(hazard)', twoAuraOver(DEFENSE_HAZARD_HEX)],
+        ['2x#9(peak-static)', peakStatic2xAura],
+      ];
+    };
+
+    it('33.1 Rapid burst (0/100/200/300/340ms): gates bright rings to >= 340ms (< 3Hz), preserves bit-identical full-bright WCAG >= 3.01:1, and keeps throttled ring/shards/stack strictly |ΔL| <= 0.085 & monotonic across all surfaces and 6 flash levels', () => {
+      expect(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS).toBe(340);
+      const pool = new AshlingAuraCollapsePool();
+      const gfx = new RecordingWebGLGraphics();
+
+      // 1. Rapid staggered spawns at 0, 100, 200, 300, 340ms
+      const spawnTimestamps = [0, 100, 200, 300, 340];
+      const spawnMaxAsphaltDeltas: number[] = [];
+      const brightCountsAtSpawn: number[] = [];
+      let prevT = 0;
+
+      for (const t of spawnTimestamps) {
+        if (t > prevT) {
+          pool.update(t - prevT);
+        }
+        prevT = t;
+        const countBefore = pool.getActiveCount();
+        pool.triggerAuraCollapse(270, 360, 101.25);
+        expect(pool.getActiveCount()).toBe(Math.min(MAX_AURA_COLLAPSE_BURSTS, countBefore + 1));
+        brightCountsAtSpawn.push(pool.getBrightActiveCount());
+
+        // Identify the freshly spawned burst (elapsedMs === 0 -> ring radius 101.25, centroid distance > 75)
+        gfx.clear();
+        pool.draw(gfx, true, 1, CLIP_BOUNDS);
+        expect(gfx.strokePathCount).toBe(0);
+        const burstCount = gfx.triangles.length / 24;
+        let freshBurstStart = -1;
+        for (let b = 0; b < burstCount; b += 1) {
+          const tri0 = gfx.triangles[b * 24]!;
+          const dist = Math.hypot((tri0.x0 + tri0.x1 + tri0.x2) / 3 - 270, (tri0.y0 + tri0.y1 + tri0.y2) / 3 - 360);
+          if (dist > 75) {
+            freshBurstStart = b * 24;
+            break;
+          }
+        }
+        expect(freshBurstStart).toBeGreaterThanOrEqual(0);
+        const freshTris = gfx.triangles.slice(freshBurstStart, freshBurstStart + 24);
+        const bgLum = hexRelLum(ASPHALT_HEX);
+        const maxDL = Math.max(
+          ...freshTris.map((tri) => Math.abs(hexRelLum(blendOverBg(tri.color, tri.alpha, ASPHALT_HEX)) - bgLum)),
+        );
+        spawnMaxAsphaltDeltas.push(maxDL);
+      }
+
+      // 0ms (bright), 100/200ms (still 1 active bright from t=0), 300ms (t=0 expired at 280ms -> 0 bright!), 340ms (new bright -> 1!)
+      expect(brightCountsAtSpawn).toEqual([1, 1, 1, 0, 1]);
+      // 0ms & 340ms MUST be full-bright (ΔL >= 0.45); 100/200/300ms MUST be throttled (|ΔL| <= 0.085 < 0.09)
+      expect(spawnMaxAsphaltDeltas[0]!).toBeGreaterThanOrEqual(0.45);
+      expect(spawnMaxAsphaltDeltas[1]!).toBeLessThanOrEqual(0.085);
+      expect(spawnMaxAsphaltDeltas[2]!).toBeLessThanOrEqual(0.085);
+      expect(spawnMaxAsphaltDeltas[3]!).toBeLessThanOrEqual(0.085);
+      expect(spawnMaxAsphaltDeltas[4]!).toBeGreaterThanOrEqual(0.45);
+
+      // 2. Simultaneous same-tick AoE multi-kill (3 warders at t=0): strictly 1 bright + 2 throttled
+      pool.reset();
+      pool.triggerAuraCollapse(200, 320, 101.25);
+      pool.triggerAuraCollapse(270, 360, 101.25);
+      pool.triggerAuraCollapse(340, 400, 101.25);
+      expect(pool.getActiveCount()).toBe(3);
+      expect(pool.getBrightActiveCount()).toBe(1);
+      expect(pool.hasActiveBrightCooldown()).toBe(true);
+      expect(pool.getBrightCooldownMs()).toBe(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS);
+
+      // 3. Unthrottled spawn (at t=0 and t=340ms) preserves exact original bright colors, alphas, WCAG >= 3.01:1 & monotonicity
+      for (const waitMs of [0, ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS]) {
+        pool.reset();
+        if (waitMs > 0) {
+          pool.triggerAuraCollapse(270, 360, 101.25);
+          pool.update(waitMs);
+        }
+        pool.triggerAuraCollapse(270, 360, 101.25);
+        expect(pool.getBrightActiveCount()).toBe(1);
+        const brightRingLums: number[] = [];
+        for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+          const effFlash = fOn ? fInt : 0;
+          gfx.clear();
+          pool.draw(gfx, fOn, fInt, CLIP_BOUNDS);
+          expect(gfx.strokePathCount).toBe(0);
+          expect(gfx.triangles.length).toBe(24);
+          const ringTri = gfx.triangles[0]!;
+          const shardTri = gfx.triangles[12]!;
+          expect(ringTri.alpha).toBeCloseTo(0.88 + 0.08 * effFlash, 6);
+          expect(shardTri.alpha).toBeCloseTo(0.8 + 0.16 * effFlash, 6);
+          if (effFlash === 0) {
+            expect(ringTri.color).toBe(ASH_WARDER_STEADY_TEAL_HEX);
+            expect(shardTri.color).toBe(ASH_WARDER_STEADY_CREST_HEX);
+          } else if (effFlash === 1) {
+            expect(ringTri.color).toBe(ASH_WARDER_FLASH_TEAL_HEX);
+            expect(shardTri.color).toBe(ASH_WARDER_FLASH_CREST_HEX);
+          }
+          for (const tri of gfx.triangles) {
+            expect(contrastRatioHex(tri.color, tri.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.01);
+            expect(contrastRatioHex(tri.color, tri.alpha, LANE_STRIPE_HEX)).toBeGreaterThanOrEqual(3.01);
+          }
+          brightRingLums.push(hexRelLum(blendOverBg(ringTri.color, ringTri.alpha, ASPHALT_HEX)));
+        }
+        for (let i = 1; i < brightRingLums.length; i += 1) {
+          expect(brightRingLums[i]!).toBeGreaterThan(brightRingLums[i - 1]!);
+        }
+      }
+
+      // 4. Isolated throttled burst: exact |ΔL| <= 0.085 (< 0.09 < 0.10 WCAG 2.3.1) for ring, shard, AND vertex stack
+      // across ALL 11 surfaces & ALL 6 flash levels, strictly monotonic (zero Flash-OFF inversion), and highway-clipped
+      pool.reset();
+      pool.triggerAuraCollapse(-300, 360, 101.25); // offscreen arms 340ms cooldown so draw emits ONLY the throttled burst
+      pool.update(100);
+      pool.triggerAuraCollapse(270, 360, 101.25);
+      expect(pool.getBrightActiveCount()).toBe(1); // offscreen slot 0 is still active & bright; slot 1 at (270,360) is throttled
+
+      const surfaceLumsRing = new Map<string, number[]>();
+      const surfaceLumsShard = new Map<string, number[]>();
+      const surfaceLumsStack = new Map<string, number[]>();
+
+      for (const [fOn, fInt] of SIX_FLASH_LEVELS) {
+        const effFlash = fOn ? fInt : 0;
+        gfx.clear();
+        pool.draw(gfx, fOn, fInt, CLIP_BOUNDS);
+        expect(gfx.strokePathCount).toBe(0);
+        expect(gfx.triangles.length).toBe(24);
+        const ringTri = gfx.triangles[0]!;
+        const shardTri = gfx.triangles[12]!;
+
+        if (effFlash === 0) {
+          expect(ringTri.color).toBe(AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX);
+          expect(shardTri.color).toBe(AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX);
+        } else if (effFlash === 1) {
+          expect(ringTri.color).toBe(AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX);
+          expect(shardTri.color).toBe(AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX);
+        }
+
+        for (const [sName, bgHex] of buildAuditSurfaces(effFlash)) {
+          const bgLum = hexRelLum(bgHex);
+          const outRing = blendOverBg(ringTri.color, ringTri.alpha, bgHex);
+          const outShard = blendOverBg(shardTri.color, shardTri.alpha, bgHex);
+          const outStack = blendOverBg(shardTri.color, shardTri.alpha, outRing);
+          const lRing = hexRelLum(outRing);
+          const lShard = hexRelLum(outShard);
+          const lStack = hexRelLum(outStack);
+
+          expect(Math.abs(lRing - bgLum), `throttled ring |ΔL| over ${sName} @f=${effFlash}`).toBeLessThanOrEqual(0.085);
+          expect(Math.abs(lShard - bgLum), `throttled shard |ΔL| over ${sName} @f=${effFlash}`).toBeLessThanOrEqual(0.085);
+          expect(Math.abs(lStack - bgLum), `throttled vertex stack |ΔL| over ${sName} @f=${effFlash}`).toBeLessThanOrEqual(0.085);
+
+          if (!surfaceLumsRing.has(sName)) {
+            surfaceLumsRing.set(sName, []);
+            surfaceLumsShard.set(sName, []);
+            surfaceLumsStack.set(sName, []);
+          }
+          surfaceLumsRing.get(sName)!.push(lRing);
+          surfaceLumsShard.get(sName)!.push(lShard);
+          surfaceLumsStack.get(sName)!.push(lStack);
+        }
+
+        // Still visibly present on asphalt
+        const asphaltRingDL = hexRelLum(blendOverBg(ringTri.color, ringTri.alpha, ASPHALT_HEX)) - hexRelLum(ASPHALT_HEX);
+        expect(asphaltRingDL).toBeGreaterThan(0.008);
+      }
+
+      // Monotonicity across ALL 11 surfaces & strict increase over asphalt
+      for (const [sName, series] of surfaceLumsRing) {
+        for (let i = 1; i < series.length; i += 1) {
+          expect(series[i]!, `ring monotonic on ${sName}`).toBeGreaterThanOrEqual(series[i - 1]! - 1e-9);
+        }
+      }
+      for (const [sName, series] of surfaceLumsShard) {
+        for (let i = 1; i < series.length; i += 1) {
+          expect(series[i]!, `shard monotonic on ${sName}`).toBeGreaterThanOrEqual(series[i - 1]! - 1e-9);
+        }
+      }
+      for (const [sName, series] of surfaceLumsStack) {
+        for (let i = 1; i < series.length; i += 1) {
+          expect(series[i]!, `stack monotonic on ${sName}`).toBeGreaterThanOrEqual(series[i - 1]! - 1e-9);
+        }
+      }
+      const asphaltRingSeries = surfaceLumsRing.get('asphalt #25282f')!;
+      const asphaltShardSeries = surfaceLumsShard.get('asphalt #25282f')!;
+      for (let i = 1; i < asphaltRingSeries.length; i += 1) {
+        expect(asphaltRingSeries[i]!).toBeGreaterThan(asphaltRingSeries[i - 1]!);
+        expect(asphaltShardSeries[i]!).toBeGreaterThan(asphaltShardSeries[i - 1]!);
+      }
+
+      // Edge highway clipping on throttled burst
+      pool.reset();
+      pool.triggerAuraCollapse(-300, 360, 101.25);
+      pool.triggerAuraCollapse(ROAD_LEFT + 6, TOP_ENGAGE_Y + 6, 101.25);
+      gfx.clear();
+      pool.draw(gfx, true, 1, CLIP_BOUNDS);
+      expect(gfx.strokePathCount).toBe(0);
+      expect(gfx.triangles.length).toBeGreaterThan(0);
+      for (const tri of gfx.triangles) {
+        for (const x of [tri.x0, tri.x1, tri.x2]) {
+          expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+          expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        }
+        for (const y of [tri.y0, tri.y1, tri.y2]) {
+          expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+          expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+        }
+      }
+    });
+
+    it('33.2 Cooldown tail drain ([R46-D1] anti-regression): 280ms expiry drains remaining 60ms while activeCount === 0 (standalone pool & AshtideScene), with NaN/negative guards', () => {
+      const pool = new AshlingAuraCollapsePool();
+      const gfx = new RecordingWebGLGraphics();
+
+      // Invalid trigger inputs must NOT arm bright cooldown
+      pool.triggerAuraCollapse(Number.NaN, 360, 101.25);
+      pool.triggerAuraCollapse(270, 360, 0);
+      pool.triggerAuraCollapse(270, Number.POSITIVE_INFINITY, 101.25);
+      expect(pool.hasActiveBrightCooldown()).toBe(false);
+      expect(pool.getBrightCooldownMs()).toBe(0);
+
+      // Spawn 1 collapse (280ms lifetime, 340ms bright cooldown)
+      pool.triggerAuraCollapse(270, 360, 101.25);
+      expect(pool.getBrightActiveCount()).toBe(1);
+      expect(pool.hasActiveBrightCooldown()).toBe(true);
+      expect(pool.getBrightCooldownMs()).toBe(340);
+
+      // Non-finite / negative dtMs must NOT corrupt brightCooldownMs
+      pool.update(Number.NaN);
+      pool.update(-100);
+      expect(pool.getBrightCooldownMs()).toBe(340);
+
+      // Advance 300ms: burst expired (activeCount === 0, isActive() === false), 40ms remains on bright cooldown
+      pool.update(300);
+      expect(pool.getActiveCount()).toBe(0);
+      expect(pool.isActive()).toBe(false);
+      expect(pool.hasActiveBrightCooldown()).toBe(true);
+      expect(pool.getBrightCooldownMs()).toBe(40);
+
+      // Spawning at 300ms MUST STILL be throttled (40ms cooldown remaining!)
+      pool.triggerAuraCollapse(270, 360, 101.25);
+      expect(pool.getBrightActiveCount()).toBe(0);
+      gfx.clear();
+      pool.draw(gfx, true, 1, CLIP_BOUNDS);
+      const throttledDelta = Math.abs(
+        hexRelLum(blendOverBg(gfx.triangles[0]!.color, gfx.triangles[0]!.alpha, ASPHALT_HEX)) - hexRelLum(ASPHALT_HEX),
+      );
+      expect(throttledDelta).toBeLessThanOrEqual(0.085);
+
+      // Exact [R46-D1] tail drain: reset -> spawn -> update(300) [activeCount=0, 40ms left] -> update(50) [total 350ms >= 340ms] -> spawn MUST be full-bright!
+      pool.reset();
+      pool.triggerAuraCollapse(270, 360, 101.25);
+      pool.update(300);
+      expect(pool.getActiveCount()).toBe(0);
+      expect(pool.isActive()).toBe(false);
+      expect(pool.hasActiveBrightCooldown()).toBe(true);
+      expect(pool.getBrightCooldownMs()).toBe(40);
+      pool.update(50);
+      expect(pool.hasActiveBrightCooldown()).toBe(false);
+      expect(pool.getBrightCooldownMs()).toBe(0);
+
+      pool.triggerAuraCollapse(270, 360, 101.25);
+      expect(pool.getBrightActiveCount()).toBe(1);
+      expect(pool.getBrightCooldownMs()).toBe(340);
+      gfx.clear();
+      pool.draw(gfx, true, 1, CLIP_BOUNDS);
+      expect(gfx.triangles.length).toBe(24);
+      expect(gfx.triangles[0]!.alpha).toBeGreaterThanOrEqual(0.95);
+      expect(contrastRatioHex(gfx.triangles[0]!.color, gfx.triangles[0]!.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.01);
+
+      // End-to-end AshtideScene [R46-D1] verification: scene.update keeps draining remaining 60ms cooldown after 280ms burst expires
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.pointerDownLeft = false;
+        s.ashlingAuraCollapsePool.reset();
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(270, 360, 101.25);
+        expect(s.ashlingAuraCollapsePool.isActive()).toBe(true);
+        expect(s.ashlingAuraCollapsePool.hasActiveBrightCooldown()).toBe(true);
+
+        // Step 18 frames (~300ms > 280ms lifetime, < 340ms cooldown): burst expired while cooldown tail stays active
+        for (let step = 0; step < 18; step += 1) {
+          scene.update(100 + step * FIXED_DT_MS, FIXED_DT_MS);
+        }
+        expect(s.ashlingAuraCollapsePool.isActive()).toBe(false);
+        expect(s.ashlingAuraCollapsePool.hasActiveBrightCooldown()).toBe(true);
+
+        // Step 6 more frames (~100ms, total ~400ms > 340ms): AshtideScene MUST drain tail to 0 (NOT freeze at 60ms!)
+        for (let step = 18; step < 24; step += 1) {
+          scene.update(100 + step * FIXED_DT_MS, FIXED_DT_MS);
+        }
+        expect(s.ashlingAuraCollapsePool.hasActiveBrightCooldown()).toBe(false);
+        expect(s.ashlingAuraCollapsePool.getBrightCooldownMs()).toBe(0);
+
+        // Next isolated kill after tail drain fires full-bright
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(270, 360, 101.25);
+        expect(s.ashlingAuraCollapsePool.getBrightActiveCount()).toBe(1);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('33.3 reset() immediately clears brightCooldownMs and slot bright state so next spawn fires full-bright', () => {
+      const pool = new AshlingAuraCollapsePool();
+      const gfx = new RecordingWebGLGraphics();
+
+      pool.triggerAuraCollapse(270, 360, 101.25);
+      pool.triggerAuraCollapse(310, 360, 101.25); // throttled slot
+      expect(pool.getActiveCount()).toBe(2);
+      expect(pool.getBrightActiveCount()).toBe(1);
+      expect(pool.hasActiveBrightCooldown()).toBe(true);
+
+      pool.reset();
+      expect(pool.getActiveCount()).toBe(0);
+      expect(pool.getBrightActiveCount()).toBe(0);
+      expect(pool.isActive()).toBe(false);
+      expect(pool.hasActiveBrightCooldown()).toBe(false);
+      expect(pool.getBrightCooldownMs()).toBe(0);
+
+      // Immediate spawn after reset() MUST fire full-bright even at Flash-OFF
+      pool.triggerAuraCollapse(270, 360, 101.25);
+      expect(pool.getBrightActiveCount()).toBe(1);
+      expect(pool.getBrightCooldownMs()).toBe(ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS);
+      gfx.clear();
+      pool.draw(gfx, false, 0, CLIP_BOUNDS);
+      expect(gfx.triangles.length).toBe(24);
+      expect(gfx.triangles[0]!.color).toBe(ASH_WARDER_STEADY_TEAL_HEX);
+      expect(gfx.triangles[0]!.alpha).toBeCloseTo(0.88, 6);
+      expect(contrastRatioHex(gfx.triangles[0]!.color, gfx.triangles[0]!.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.01);
     });
   });
 });

@@ -9169,7 +9169,11 @@ export class AshtideScene extends Phaser.Scene {
     if (this.ashlingShatterPool.isActive() && effDtMs > 0) {
       this.ashlingShatterPool.update(effDtMs);
     }
-    if (this.ashlingAuraCollapsePool.isActive() && effDtMs > 0) {
+    if (
+      (this.ashlingAuraCollapsePool.isActive() ||
+        this.ashlingAuraCollapsePool.hasActiveBrightCooldown()) &&
+      effDtMs > 0
+    ) {
       this.ashlingAuraCollapsePool.update(effDtMs);
     }
     if (this.aegisDeflectedBoltActiveCount > 0 && effDtMs > 0) {
