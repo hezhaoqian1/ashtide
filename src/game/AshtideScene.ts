@@ -117,6 +117,7 @@ import {
   drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
   drawSlagAegisShieldHitFlash,
+  drawSlagAegisShieldNonFlashCue,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
   fillBulwarkAuraVisualTone,
@@ -1771,6 +1772,247 @@ export function parseSceneQueryConfig(search: string): SceneQueryConfig {
   };
 }
 
+/**
+ * Zero-GC generation-stamped flat open-addressed integer set.
+ * O(1) `clear()` via generation bump avoids 60Hz V8 `OrderedHashSet` reallocations.
+ */
+class DenseIntKeySet {
+  private keys: Int32Array;
+  private stamps: Uint32Array;
+  private mask: number;
+  private gen = 1;
+  private count = 0;
+
+  public constructor(initialCapacity = 64) {
+    let cap = 16;
+    while (cap < initialCapacity) {
+      cap <<= 1;
+    }
+    this.keys = new Int32Array(cap);
+    this.stamps = new Uint32Array(cap);
+    this.mask = cap - 1;
+  }
+
+  public get size(): number {
+    return this.count;
+  }
+
+  public clear(): void {
+    if (this.count === 0) {
+      return;
+    }
+    this.count = 0;
+    this.gen = (this.gen + 1) >>> 0;
+    if (this.gen === 0) {
+      this.stamps.fill(0);
+      this.gen = 1;
+    }
+  }
+
+  public add(id: number): this {
+    if ((this.count + 1) * 2 >= this.keys.length) {
+      this.grow();
+    }
+    const key = id | 0;
+    const keys = this.keys;
+    const stamps = this.stamps;
+    const mask = this.mask;
+    const gen = this.gen;
+    let slot = (Math.imul(key, 2654435761) >>> 0) & mask;
+    while (stamps[slot] === gen) {
+      if (keys[slot] === key) {
+        return this;
+      }
+      slot = (slot + 1) & mask;
+    }
+    keys[slot] = key;
+    stamps[slot] = gen;
+    this.count += 1;
+    return this;
+  }
+
+  public has(id: number): boolean {
+    if (this.count === 0) {
+      return false;
+    }
+    const key = id | 0;
+    const keys = this.keys;
+    const stamps = this.stamps;
+    const mask = this.mask;
+    const gen = this.gen;
+    let slot = (Math.imul(key, 2654435761) >>> 0) & mask;
+    while (stamps[slot] === gen) {
+      if (keys[slot] === key) {
+        return true;
+      }
+      slot = (slot + 1) & mask;
+    }
+    return false;
+  }
+
+  private grow(): void {
+    const oldKeys = this.keys;
+    const oldStamps = this.stamps;
+    const oldGen = this.gen;
+    const nextCap = oldKeys.length * 2;
+    const nextKeys = new Int32Array(nextCap);
+    const nextStamps = new Uint32Array(nextCap);
+    const nextMask = nextCap - 1;
+    for (let i = 0; i < oldKeys.length; i += 1) {
+      if (oldStamps[i] === oldGen) {
+        const key = oldKeys[i]!;
+        let slot = (Math.imul(key, 2654435761) >>> 0) & nextMask;
+        while (nextStamps[slot] === 1) {
+          slot = (slot + 1) & nextMask;
+        }
+        nextKeys[slot] = key;
+        nextStamps[slot] = 1;
+      }
+    }
+    this.keys = nextKeys;
+    this.stamps = nextStamps;
+    this.mask = nextMask;
+    this.gen = 1;
+  }
+}
+
+/**
+ * Zero-GC generation-stamped flat open-addressed integer-keyed map.
+ * O(1) `clear()` via generation bump eliminates 60Hz V8 `OrderedHashMap` churn while
+ * preserving O(1) `.get()`, `.has()`, `.set()`, and `.size` compatibility.
+ */
+class DenseIntKeyMap<T> {
+  private keys: Int32Array;
+  private stamps: Uint32Array;
+  private values: Array<T | undefined>;
+  private mask: number;
+  private gen = 1;
+  private count = 0;
+
+  public constructor(initialCapacity = 64) {
+    let cap = 16;
+    while (cap < initialCapacity) {
+      cap <<= 1;
+    }
+    this.keys = new Int32Array(cap);
+    this.stamps = new Uint32Array(cap);
+    this.values = new Array<T | undefined>(cap);
+    this.mask = cap - 1;
+  }
+
+  public get size(): number {
+    return this.count;
+  }
+
+  public clear(): void {
+    if (this.count === 0) {
+      return;
+    }
+    this.count = 0;
+    this.gen = (this.gen + 1) >>> 0;
+    if (this.gen === 0) {
+      this.stamps.fill(0);
+      this.gen = 1;
+    }
+  }
+
+  public releaseReferences(): void {
+    this.values.fill(undefined);
+    this.clear();
+  }
+
+  public set(id: number, value: T): this {
+    if ((this.count + 1) * 2 >= this.keys.length) {
+      this.grow();
+    }
+    const key = id | 0;
+    const keys = this.keys;
+    const stamps = this.stamps;
+    const mask = this.mask;
+    const gen = this.gen;
+    let slot = (Math.imul(key, 2654435761) >>> 0) & mask;
+    while (stamps[slot] === gen) {
+      if (keys[slot] === key) {
+        this.values[slot] = value;
+        return this;
+      }
+      slot = (slot + 1) & mask;
+    }
+    keys[slot] = key;
+    stamps[slot] = gen;
+    this.values[slot] = value;
+    this.count += 1;
+    return this;
+  }
+
+  public has(id: number): boolean {
+    if (this.count === 0) {
+      return false;
+    }
+    const key = id | 0;
+    const keys = this.keys;
+    const stamps = this.stamps;
+    const mask = this.mask;
+    const gen = this.gen;
+    let slot = (Math.imul(key, 2654435761) >>> 0) & mask;
+    while (stamps[slot] === gen) {
+      if (keys[slot] === key) {
+        return true;
+      }
+      slot = (slot + 1) & mask;
+    }
+    return false;
+  }
+
+  public get(id: number): T | undefined {
+    if (this.count === 0) {
+      return undefined;
+    }
+    const key = id | 0;
+    const keys = this.keys;
+    const stamps = this.stamps;
+    const mask = this.mask;
+    const gen = this.gen;
+    let slot = (Math.imul(key, 2654435761) >>> 0) & mask;
+    while (stamps[slot] === gen) {
+      if (keys[slot] === key) {
+        return this.values[slot];
+      }
+      slot = (slot + 1) & mask;
+    }
+    return undefined;
+  }
+
+  private grow(): void {
+    const oldKeys = this.keys;
+    const oldStamps = this.stamps;
+    const oldValues = this.values;
+    const oldGen = this.gen;
+    const nextCap = oldKeys.length * 2;
+    const nextKeys = new Int32Array(nextCap);
+    const nextStamps = new Uint32Array(nextCap);
+    const nextValues = new Array<T | undefined>(nextCap);
+    const nextMask = nextCap - 1;
+    for (let i = 0; i < oldKeys.length; i += 1) {
+      if (oldStamps[i] === oldGen) {
+        const key = oldKeys[i]!;
+        let slot = (Math.imul(key, 2654435761) >>> 0) & nextMask;
+        while (nextStamps[slot] === 1) {
+          slot = (slot + 1) & nextMask;
+        }
+        nextKeys[slot] = key;
+        nextStamps[slot] = 1;
+        nextValues[slot] = oldValues[i];
+      }
+    }
+    this.keys = nextKeys;
+    this.stamps = nextStamps;
+    this.values = nextValues;
+    this.mask = nextMask;
+    this.gen = 1;
+  }
+}
+
 export class AshtideScene extends Phaser.Scene {
   private sim!: SimState;
   private runSeed = 20261129;
@@ -2112,18 +2354,20 @@ export class AshtideScene extends Phaser.Scene {
 
   private hpTrailMap = new Map<number, HpTrailEntry>();
   private readonly hpTrailPool: HpTrailEntry[] = [];
-  private readonly freshHpTrailIdsScratch = new Set<number>();
+  private readonly freshHpTrailIdsScratch = new DenseIntKeySet(64);
   private readonly asherById = new Map<number, Asher>();
   private asherByIdRef: readonly Asher[] | null = null;
   private asherByIdNextEntityId = -1;
   private asherByIdLen = -1;
-  private aliveIdScratch = new Set<number>();
+  private readonly aliveIdScratch = new DenseIntKeySet(128);
   private readonly idStringCache = new Map<number, string>();
   private idCachePruneFrames = 0;
-  private readonly killedEntitiesScratch = new Map<
-    number,
-    { readonly x: number; readonly y: number; readonly radius: number; readonly isBoss: boolean }
-  >();
+  private readonly killedEntitiesScratch = new DenseIntKeyMap<{
+    readonly x: number;
+    readonly y: number;
+    readonly radius: number;
+    readonly isBoss: boolean;
+  }>(64);
   private damageNumberPool!: DamageNumberPool;
   private damageNumberRenderer!: PhaserDamageNumberRenderer;
   private readonly killClusterer = new KillClusterer();
@@ -2258,12 +2502,13 @@ export class AshtideScene extends Phaser.Scene {
   private readonly preStepProjById = new Map<number, PreStepProjectileSnap>();
   private preStepProjectileCount = 0;
   private readonly preStepAsherPool: PreStepAsherSnap[] = [];
-  private readonly preStepAsherById = new Map<number, PreStepAsherSnap>();
+  private readonly preStepAsherById = new DenseIntKeyMap<PreStepAsherSnap>(128);
   private preShieldedAegisIds = new Int32Array(64);
   private preShieldedAegisCount = 0;
   private readonly ashlingShatterPool = new AshlingShieldShatterPool();
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
   private pendingDebutFallbackKind = '';
+  private bannerSuppressedByDebut = false;
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
   private readonly bulwarkToneScratch: BulwarkAuraTone = createBulwarkAuraToneScratch();
@@ -2879,10 +3124,12 @@ export class AshtideScene extends Phaser.Scene {
               this.hitstopController.reset();
               this.cameraShake.reset();
               this.cameras.main.setScroll(0, 0);
-              this.preStepAsherById.clear();
+              this.preStepAsherById.releaseReferences();
               this.preShieldedAegisCount = 0;
               this.ashlingShatterPool.reset();
               this.ashlingDebutBanner.dismiss();
+              this.pendingDebutFallbackKind = '';
+              this.bannerSuppressedByDebut = false;
               this.hideAshlingDebutLabels();
               this.activeBulwarkEmitterCount = 0;
               this.renderInterp.snap(this.sim);
@@ -3200,6 +3447,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
+    this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0);
@@ -3222,7 +3470,7 @@ export class AshtideScene extends Phaser.Scene {
     this.seenProjectileIds.clear();
     this.redlineProjectileIds.clear();
     this.bladePhaseByProjId.clear();
-    this.preStepAsherById.clear();
+    this.preStepAsherById.releaseReferences();
     this.clearPreStepProjectiles(true);
     this.asherById.clear();
     this.asherByIdRef = null;
@@ -3265,6 +3513,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
+    this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0);
@@ -3280,7 +3529,7 @@ export class AshtideScene extends Phaser.Scene {
     this.seenProjectileIds.clear();
     this.redlineProjectileIds.clear();
     this.bladePhaseByProjId.clear();
-    this.preStepAsherById.clear();
+    this.preStepAsherById.releaseReferences();
     this.clearPreStepProjectiles(true);
     this.asherById.clear();
     this.asherByIdRef = null;
@@ -5237,7 +5486,7 @@ export class AshtideScene extends Phaser.Scene {
       this.aliveIdScratch.clear();
       this.idStringCache.clear();
       this.idCachePruneFrames = 0;
-      this.killedEntitiesScratch.clear();
+      this.killedEntitiesScratch.releaseReferences();
       this.hitBatchView.length = 0;
       this.killBatchView.length = 0;
       this.hitBatchPool.length = 0;
@@ -5261,6 +5510,7 @@ export class AshtideScene extends Phaser.Scene {
       this.ashlingShatterPool.reset();
       this.ashlingDebutBanner.reset();
       this.pendingDebutFallbackKind = '';
+      this.bannerSuppressedByDebut = false;
       this.preShieldedAegisCount = 0;
       this.lastBossDeathFeedback = null;
       this.bossBarBoundsApplied = false;
@@ -5286,7 +5536,7 @@ export class AshtideScene extends Phaser.Scene {
       this.seenProjectileIds.clear();
       this.redlineProjectileIds.clear();
       this.bladePhaseByProjId.clear();
-      this.preStepAsherById.clear();
+      this.preStepAsherById.releaseReferences();
       this.preStepAsherPool.length = 0;
       this.bulwarkEmitterPool.length = 0;
       this.activeBulwarkEmitterCount = 0;
@@ -5450,13 +5700,13 @@ export class AshtideScene extends Phaser.Scene {
     this.aliveIdScratch.clear();
     this.idStringCache.clear();
     this.idCachePruneFrames = 0;
-    this.killedEntitiesScratch.clear();
+    this.killedEntitiesScratch.releaseReferences();
     this.killClusterer.reset();
     this.damageAggregator.clear();
     this.bossPresentation.reset();
     this.bossDeathFx.reset();
     this.hordeSpecialFx.reset();
-    this.preStepAsherById.clear();
+    this.preStepAsherById.releaseReferences();
     this.preStepProjById.clear();
     this.activeBulwarkEmitterCount = 0;
     this.lastBossDeathFeedback = null;
@@ -5512,6 +5762,7 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.reset();
     this.pendingDebutFallbackKind = '';
+    this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0, false);
@@ -6785,6 +7036,9 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_start': {
+          this.ashlingDebutBanner.dismiss();
+          this.hideAshlingDebutLabels();
+          this.bannerSuppressedByDebut = false;
           this.pendingDebutFallbackKind = '';
           if (ev.tide > 1) {
             this.bossDeathFx.reset();
@@ -6792,10 +7046,18 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (this.sim.tick > 0 && !hasUpgradePicked) {
             this.showBanner(`第 ${ev.tide} 潮 来袭`, 1400);
+          } else {
+            this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
           }
           break;
         }
         case 'tide_clear': {
+          if (this.ashlingDebutBanner.getViewState().active) {
+            this.ashlingDebutBanner.dismiss();
+            this.hideAshlingDebutLabels();
+            this.bannerSuppressedByDebut = false;
+            this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+          }
           if (ev.tide < this.sim.totalTides && this.sim.phase !== 'upgrade') {
             if (this.sim.tideState.pendingUpgradeAfterClear) {
               this.showBanner(`第 ${ev.tide} 潮 肃清！`, 600);
@@ -7035,6 +7297,8 @@ export class AshtideScene extends Phaser.Scene {
           this.ashlingShatterPool.reset();
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
+          this.pendingDebutFallbackKind = '';
+          this.bannerSuppressedByDebut = false;
           this.preShieldedAegisCount = 0;
           this.syncDamageNumberTopBound(false, 0);
           if (ev.outcome === 'defeat') {
@@ -7547,6 +7811,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bannerLabel.setVisible(true);
     this.bannerLabel.setAlpha(1);
     this.bannerTimerMs = durationMs;
+    this.bannerSuppressedByDebut = false;
     this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
     // Keep any already-active sweep callout cleanly below the newly displayed banner plate
     if (this.sweepCalloutTimerMs > 0 && this.sweepCalloutLabel?.visible) {
@@ -7741,20 +8006,38 @@ export class AshtideScene extends Phaser.Scene {
       this.bannerLabel.setAlpha(fade);
       if (this.bannerTimerMs <= 0) {
         this.bannerLabel.setVisible(false);
+        this.bannerSuppressedByDebut = false;
         this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
       }
     }
 
     if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
+      const bossWarn = this.bossPresentation.getState().warning;
+      const bossWarningActive = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
       const debutWasActive = this.ashlingDebutBanner.getViewState().active;
       if (debutWasActive) {
         this.ashlingDebutBanner.update(rawDtMs);
         if (!this.ashlingDebutBanner.getViewState().active) {
           this.hideAshlingDebutLabels();
+          if (this.bannerSuppressedByDebut) {
+            if (this.bannerTimerMs > 0 && !bossWarningActive) {
+              this.bannerLabel?.setVisible(true);
+            }
+            this.bannerSuppressedByDebut = false;
+          }
           this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
         }
-      } else if (this.bannerTimerMs <= 0) {
-        this.checkAshlingDebutEmergence();
+      } else {
+        if (this.bannerSuppressedByDebut) {
+          if (this.bannerTimerMs > 0 && !bossWarningActive) {
+            this.bannerLabel?.setVisible(true);
+          }
+          this.bannerSuppressedByDebut = false;
+          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+        }
+        if (this.bannerTimerMs <= 0) {
+          this.checkAshlingDebutEmergence();
+        }
       }
     }
 
@@ -11364,7 +11647,7 @@ export class AshtideScene extends Phaser.Scene {
         if (barLayout.visible) {
           const barW = Math.max(28, r * 2);
           const barH = 4;
-          const barX = renderX - barW * 0.5;
+          const barX = clamp(renderX - barW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - barW - 2);
           const barY = barLayout.barY;
           const hpRatio = asher.maxHp > 0 ? clamp(asher.hp / asher.maxHp, 0, 1) : 0;
           if (hasFastTri) {
@@ -12998,6 +13281,9 @@ export class AshtideScene extends Phaser.Scene {
           );
           strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 3.2, 0x0d1015, cueAlpha * 0.72, WORLD_HIGHWAY_CLIP_BOUNDS);
           strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, cueCount, 2, cueColor, cueAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+          if (isArmored && asher.kind === 'slag-aegis' && asher.shield > 0) {
+            drawSlagAegisShieldNonFlashCue(g, cx, cy, r, cueAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+          }
           drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 3, 0x0d1015, cueAlpha * 0.72, WORLD_HIGHWAY_CLIP_BOUNDS);
           drawPrecomputedRingFast(g, cx, cy, shrinkRadius, 12, 1.6, cueColor, cueAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
@@ -13031,7 +13317,7 @@ export class AshtideScene extends Phaser.Scene {
     const isGlassCoreHeavyShield =
       !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
     const hpW = isGlassCoreHeavyShield ? Math.round(barW * 0.6) : barW;
-    const hpX = renderX - hpW * 0.5;
+    const hpX = clamp(renderX - hpW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - hpW - 2);
     const barY = barLayout.barY;
 
     // Outer WCAG 1.4.11 (>= 3.0:1) light-slate rim + dark trough (zero strokeRect on WebGL fast path)
@@ -14492,6 +14778,59 @@ export class AshtideScene extends Phaser.Scene {
           bolt.impactAlpha,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
+        if (bolt.variant === 'heat') {
+          const diamondR = Math.max(5, bolt.impactRadius * 0.62);
+          const diamondColor = flashVisible ? bolt.coreColor : 0xeab34c;
+          const diamondAlpha = flashVisible
+            ? bolt.impactAlpha
+            : Math.min(0.76, bolt.impactAlpha * 1.12);
+          const tx = bolt.targetX;
+          const ty = bolt.targetY;
+          fillThickLineFast(
+            fx,
+            tx,
+            ty - diamondR,
+            tx + diamondR,
+            ty,
+            2.0,
+            diamondColor,
+            diamondAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          fillThickLineFast(
+            fx,
+            tx + diamondR,
+            ty,
+            tx,
+            ty + diamondR,
+            2.0,
+            diamondColor,
+            diamondAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          fillThickLineFast(
+            fx,
+            tx,
+            ty + diamondR,
+            tx - diamondR,
+            ty,
+            2.0,
+            diamondColor,
+            diamondAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          fillThickLineFast(
+            fx,
+            tx - diamondR,
+            ty,
+            tx,
+            ty - diamondR,
+            2.0,
+            diamondColor,
+            diamondAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
       }
     }
 
@@ -15029,29 +15368,46 @@ export class AshtideScene extends Phaser.Scene {
   private drawAshlingDebutBanner(g: Phaser.GameObjects.Graphics): void {
     const phase = this.sim?.phase;
     const bossState = this.bossPresentation.getState();
-    const bossActive =
-      (bossState.warning.warningActive && bossState.warning.bannerAlpha > 0.02) ||
-      (bossState.bar.visible && bossState.bar.alpha > 0.01);
-    if (
-      phase === undefined ||
-      phase === 'upgrade' ||
-      phase === 'victory' ||
-      phase === 'defeat' ||
-      this.armoryOpen ||
-      bossActive
-    ) {
+    const bossWarningActive =
+      bossState.warning.warningActive && bossState.warning.bannerAlpha > 0.02;
+    const bossBarActive = bossState.bar.visible && bossState.bar.alpha > 0.01;
+    const bossActive = bossWarningActive || bossBarActive;
+    const isNonCombatModalPhase =
+      phase === undefined || phase === 'upgrade' || phase === 'victory' || phase === 'defeat';
+    if (isNonCombatModalPhase || this.armoryOpen || bossActive) {
       this.hideAshlingDebutLabels();
+      if (this.bannerSuppressedByDebut) {
+        if (isNonCombatModalPhase || bossWarningActive) {
+          // Modal end/upgrade phase or active Boss warning supersedes routine bannerLabel; never flash it.
+          this.bannerSuppressedByDebut = false;
+        } else if (!this.armoryOpen) {
+          // Combat/intermission with Boss HP bar only (no warning banner): restore routine banner cleanly.
+          if (this.bannerTimerMs > 0) {
+            this.bannerLabel?.setVisible(true);
+          }
+          this.bannerSuppressedByDebut = false;
+        }
+        // When solely paused by `this.armoryOpen` in combat/intermission, preserve `bannerSuppressedByDebut`
+        // so closing armory resumes Debut suppression/restoration without leaving a ghost invisible toast.
+      }
       return;
     }
 
     const view = this.ashlingDebutBanner.getViewState();
     if (!view.active || view.alpha <= 0.01) {
       this.hideAshlingDebutLabels();
+      if (this.bannerSuppressedByDebut) {
+        if (this.bannerTimerMs > 0) {
+          this.bannerLabel?.setVisible(true);
+        }
+        this.bannerSuppressedByDebut = false;
+      }
       return;
     }
 
     // Suppress routine tide toast while the dedicated Ashling debut banner owns y=[74..120]
     if (this.bannerTimerMs > 0 && this.bannerLabel?.visible) {
+      this.bannerSuppressedByDebut = true;
       this.bannerLabel.setVisible(false);
     }
 

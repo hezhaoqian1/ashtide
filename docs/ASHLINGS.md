@@ -65,8 +65,8 @@
 | #4 | `fissure-husk`<br>裂腔母灰 | `splitter` | 46 / 0 | 46 / 46 / 46 / 46 | 46 / 0 / 1.35s | 7 / 0.28 / 81ms | 0.25 / 1.40 / 15px / 17 | T3 | 既有 |
 | #5 | `ember-spitter`<br>烬喉远吐 | `spitter` | 32 / 0 | 32 / 32 / 32 / 32 | 64 / 660 / 2.50s | 4 / 0.15 / 90ms | 0.15 / 1.35 / 14px / 16 | T4 | 既有 |
 | #6 | `ash-mite`<br>裂灰幼体 | `sprinter` | 12 / 0 | 12 / 12 / 12 / 12 | 92 / 0 / 1.00s | 3 / 0.05 / 97ms | 0.00 / 0.25 / 10px / 3 | T3 (裂) | 既有 |
-| **#7** | **`slag-aegis`**<br>**炉盾前卫** | `armored` | **42 / 155 (78%)** | **747 / 342 / 296 / 249** | **44 / 0 / 1.50s** | **11 / 0.95→0.15 / 32~35→90ms** | **0.45 / 2.30 / 20px / 28** | **T6** | **M2 已上线 (T6)** |
-| **#8** | **`scorch-hexer`**<br>**炙喉热蚀** | `spitter` | **42 / 0** | **42 / 42 / 42 / 42** | **58 / 540 / 2.65s** | **3 (+9热) / 0.18 / 88ms** | **0.15 / 1.75 / 14px / 21** | **T7** | **M2 已上线 (T7)** |
+| **#7** | **`slag-aegis`**<br>**炉盾前卫** | `armored` | **42 / 155 (78%)** | **747 / 342 / 296 / 249** | **50 / 0 / 1.50s** | **11 / 0.95→0.15 / 32~35→90ms** | **0.45 / 2.30 / 20px / 28** | **T6** | **M2 已上线 (T6)** |
+| **#8** | **`scorch-hexer`**<br>**炙喉热蚀** | `spitter` | **42 / 0** | **42 / 42 / 42 / 42** | **115 / 540 / 2.65s** | **3 (+9热) / 0.18 / 88ms** | **0.15 / 1.75 / 14px / 21** | **T7** | **M2 已上线 (T7)** |
 | **#9** | **`ash-warder`**<br>**灰幕护卫** | `armored` | **72 / 48 (38%)** | **149 / 135 / 131 / 127** | **38 / 0 / 1.60s** | **6 / 0.62 / 42→68ms** | **0.40 / 2.20 / 20px / 26** | **T8** | **M2 规划** |
 | **#10** | **`flare-skitter`**<br>**燃爆疾虫** | `sprinter` | **26 / 0** | **26 / 26 / 26 / 26** | **112 / 0 / 0.60s** | **14 (+10热, 自爆) / 0.12 / 92ms** | **0.10 / 1.55 / 11px / 19** | **T11** | **M2 规划** |
 | **#11** | **`cinder-brood`**<br>**灰巢重母** | `splitter` | **76 / 55 (42%)** | **171 / 150 / 146 / 140** | **36 / 0 / 1.50s** | **12 / 0.72 / 42→63ms** | **0.50 / 2.60 / 16px / 31** | **T12** | **M2 规划** |
@@ -148,7 +148,7 @@
 |---|---|---:|---|
 | 基础定义 | `id` / `name` / `archetype` | `'slag-aegis'` / `'炉盾前卫'` / `'armored'` | 归属 `armored`，触发 `破甲熔炉` / `奇偶双膛` 全联动 |
 | 耐久体格 | `hp` / `shield` / `shieldDamageReduction` | `42` / `155` / `0.78` | 盾血比 **3.69 : 1**（`@tide-sys [10:50]` 裁定）；裸伤总 EHP `747`，68% 破甲总 EHP **`249`** |
-| 机动与攻击 | `speed` / `attackRange` / `contactDamage` / `attackCooldownSec` | `44` / `0` / `11` / `1.50s` | 世界移速 `33.0 px/s`（比熔甲重灰 `24.0 px/s` 快 `+37.5%`，更快替身后队友挡枪） |
+| 机动与攻击 | `speed` / `attackRange` / `contactDamage` / `attackCooldownSec` | `50` / `0` / `11` / `1.50s` | 世界移速 `37.5 px/s`（快于现网 `ash-dragger 46` / `34.5 px/s`，确保 `0.4s` 先锋始终顶在阵前阻穿） |
 | 塔盾阻穿 | `shieldBlocksPierce` | **`true`** | 持盾期间（`shieldBeforeHit > 0`）阻断直线贯穿弹与旋刃去程/悬停穿透；跳弹可侧弹绕盾、迫炮可越盾落炸、旋刃回程可绕后，破盾后立即恢复直穿 |
 | 手感与预算 | `armorHardness` / `unshieldedHardness` / `knockbackResist` / `threatWeight` | `0.95` / **`0.15`** / `0.45` / `2.30` | 世界半径 `20px`；击杀赏金 `28` 废料；`unshieldedHardness` 为灰者组破盾质变扩展字段 |
 
@@ -195,13 +195,13 @@
 |---|---|---:|---|
 | 基础定义 | `id` / `name` / `archetype` | `'scorch-hexer'` / `'炙喉热蚀'` / `'spitter'` | 与 `ember-spitter` 共享远程停驻管线 |
 | 耐久体格 | `hp` / `shield` / `shieldDamageReduction` | `42` / `0` / `0` | 略厚于 `ember-spitter`（`32`），防止被远距溅射误杀，需刻意点名 |
-| 机动与攻击 | `speed` / `attackRange` / `contactDamage` / `attackCooldownSec` | `58` / `540` / `3` / `2.65s` | 世界移速 `43.5 px/s`；停驻线 `stopY = 820 - 540 × 0.75 = 415px`；**2D 最坏需求射程 `ceil(hypot(540, 95)) = 549 <= 760`（PASS）** |
+| 机动与攻击 | `speed` / `attackRange` / `contactDamage` / `attackCooldownSec` | `115` / `540` / `3` / `2.65s` | 世界移速 `86.25 px/s`（`~4.9s` 抵达 `stopY = 415px`，与 `ember-spitter 170` 形成 `+2.2s` 错峰二段节奏）；**2D 最坏需求射程 `ceil(hypot(540, 95)) = 549 <= 760`（PASS）** |
 | 特殊字段 | `turretHeatOnHit` / `chargeTelegraphSec` | **`9`** / **`0.65s`（`39 ticks`）** | 每次远距命中向炮台灌注 `+9` 热量，超过 `maxHeat` 立刻触发标准 `enterTurretOverheat`；`chargeTelegraphSec` 为只读蓄力视觉前摇窗口（零改变原冷却 `2.65s`） |
 | 手感与预算 | `armorHardness` / `knockbackResist` / `threatWeight` | `0.18` / `0.15` / `1.75` | 闪白 `88ms`；世界半径 `14px`；击杀赏金 `21` 废料 |
 
 #### 行为状态机与边界不变量
 1. **三态行为流（`marching` → `charging` → `firing`）**：
-   - `marching`：`y < 415px` 时以 `43.5 px/s` 推进；到达 `stopY = 415px` 后 `vy = 0` 进入驻停；入场首次攻击冷却为 `round(2.65 × 60 × 0.5) = 80 ticks`（`1.33s`，遵循 `src/sim/tide.ts L885`），避免抵达当帧无预警秒射；若被击退至 `y < stopY` 后重新步入 `stopY`，由 `clampRangedReentryCooldown` 将 `rangedCooldownTicks` 保底钳位至 `>= 39 ticks`（`0.65s`），确保每次重新就位均保留完整蓄力前摇、杜绝偷袭秒射。
+   - `marching`：`y < 415px` 时以 `86.25 px/s` 推进；到达 `stopY = 415px` 后 `vy = 0` 进入驻停；入场首次攻击冷却为 `round(2.65 × 60 × 0.5) = 80 ticks`（`1.33s`，遵循 `src/sim/tide.ts L885`），避免抵达当帧无预警秒射；若被击退至 `y < stopY` 后重新步入 `stopY`，由 `clampRangedReentryCooldown` 将 `rangedCooldownTicks` 保底钳位至 `>= 39 ticks`（`0.65s`），确保每次重新就位均保留完整蓄力前摇、杜绝偷袭秒射。
    - `charging`（最后 `0.65s` 蓄力前摇）：当 `y >= stopY` 且 `0 < rangedCooldownTicks <= 39` 时，渲染层通过纯只读函数 `computeScorchHexerChargeRatio(asher)`（`src/sim/ashlings.ts`）读取 `[0, 1]` 蓄力进度，驱动音叉角与热炉囊膨胀收束预警。**若玩家在 `0.65s` 内击杀它，本次灌热弹完全取消**。
    - `firing`：`rangedCooldownTicks` 归零瞬间发射热蚀弹（`attackKind: 'spit'`），对防线造成 `3 × effectiveBreachMult` 伤害并累加 `pendingHeatOnHit += 9`；若当前炮台 `heat + 9 >= maxHeat` 且未处于过热，则当帧拉入标准过热锁死（发 `overheat(entered: true)`）。若炮台已处于过热锁死中，热量仍钳位至 `maxHeat`、不重复重置锁死计时器（防止无限锁死软锁）。
 2. **确定性与规则卡交互**：

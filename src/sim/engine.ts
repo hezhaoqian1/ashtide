@@ -203,6 +203,7 @@ const STATIONARY_CLUSTER_MAX_BAND_Y = 56;
 let reservedRayIdScratch = new Int32Array(64);
 let reservedRayAlongScratch = new Float64Array(64);
 let reservedRayDistSqScratch = new Float64Array(64);
+let reservedRayBlocksPierceScratch = new Uint8Array(64);
 let sameTickOffspringIdsScratch = new Int32Array(64);
 let sameTickOffspringCount = 0;
 
@@ -390,12 +391,15 @@ function ensureReservedRayCapacity(needed: number): void {
   const nextId = new Int32Array(cap);
   const nextAlong = new Float64Array(cap);
   const nextDistSq = new Float64Array(cap);
+  const nextBlocksPierce = new Uint8Array(cap);
   nextId.set(reservedRayIdScratch);
   nextAlong.set(reservedRayAlongScratch);
   nextDistSq.set(reservedRayDistSqScratch);
+  nextBlocksPierce.set(reservedRayBlocksPierceScratch);
   reservedRayIdScratch = nextId;
   reservedRayAlongScratch = nextAlong;
   reservedRayDistSqScratch = nextDistSq;
+  reservedRayBlocksPierceScratch = nextBlocksPierce;
 }
 
 function ensureKbPrePosCapacity(needed: number): void {
@@ -496,6 +500,13 @@ function sortKnockbackCandidates(arr: KnockbackCandidate[], count: number): void
 }
 
 function compareAshersById(a: Asher, b: Asher): number {
+  return a.id - b.id;
+}
+
+function compareHoverTargetsFrontToBack(a: Asher, b: Asher): number {
+  if (a.y !== b.y) {
+    return b.y - a.y;
+  }
   return a.id - b.id;
 }
 
@@ -4208,79 +4219,150 @@ function collectReservedPierceIds(
       return 0;
     }
   }
+  if (projGridStateScratch.engageableCount <= 0) {
+    return 0;
+  }
+  const respectShieldBlockPierce = !(
+    proj.delivery === 'returning_blade' && proj.bladePhase === 'return'
+  );
   ensureReservedRayCapacity(limit + 1);
   let kept = 0;
   const ashers = state.ashers;
-  const asherLen = ashers.length;
-  for (let m = 0; m < asherLen; m += 1) {
-    const other = ashers[m]!;
-    if (
-      other.hp <= 0 ||
-      isAsherInvulnerable(other) ||
-      isSameTickOffspringId(other.id) ||
-      other.y + other.radius <= TOP_ENGAGE_Y ||
-      hasHitId(proj.hitIds, other.id)
-    ) {
-      continue;
+  const pad = proj.radius + projGridStateScratch.maxAsherRadius + 1;
+  const invSpeed = 1 / speed;
+  const dirX = proj.vx * invSpeed;
+  const dirY = proj.vy * invSpeed;
+  const gridMaxX = GRID_ORIGIN_X + GRID_COLS * GRID_CELL_SIZE;
+  const gridMaxY = GRID_ORIGIN_Y + GRID_ROWS * GRID_CELL_SIZE;
+  let exitDist = Number.POSITIVE_INFINITY;
+  if (dirX > 1e-9) {
+    const tx = (gridMaxX + pad - candidate.hitX) / dirX;
+    if (tx > 0 && tx < exitDist) {
+      exitDist = tx;
     }
-    const dx = other.x - candidate.hitX;
-    const dy = other.y - candidate.hitY;
-    const distSq = dx * dx + dy * dy;
-    const combinedR = proj.radius + other.radius;
-    const c = distSq - combinedR * combinedR;
-    let tEntry: number;
-    if (c <= 0) {
-      tEntry = 0;
-    } else {
-      const projDot = dx * proj.vx + dy * proj.vy;
-      if (projDot <= 0) {
-        continue;
+  } else if (dirX < -1e-9) {
+    const tx = (GRID_ORIGIN_X - pad - candidate.hitX) / dirX;
+    if (tx > 0 && tx < exitDist) {
+      exitDist = tx;
+    }
+  }
+  if (dirY > 1e-9) {
+    const ty = (gridMaxY + pad - candidate.hitY) / dirY;
+    if (ty > 0 && ty < exitDist) {
+      exitDist = ty;
+    }
+  } else if (dirY < -1e-9) {
+    const ty = (GRID_ORIGIN_Y - pad - candidate.hitY) / dirY;
+    if (ty > 0 && ty < exitDist) {
+      exitDist = ty;
+    }
+  }
+  const finiteExitDist = Number.isFinite(exitDist)
+    ? exitDist
+    : Number.isFinite(maxForwardDist)
+      ? maxForwardDist
+      : 0;
+  const rayLen = Math.max(0, Math.min(maxForwardDist, finiteExitDist));
+  const endX = candidate.hitX + dirX * rayLen;
+  const endY = candidate.hitY + dirY * rayLen;
+  const segMinX = candidate.hitX < endX ? candidate.hitX : endX;
+  const segMaxX = candidate.hitX > endX ? candidate.hitX : endX;
+  const segMinY = candidate.hitY < endY ? candidate.hitY : endY;
+  const segMaxY = candidate.hitY > endY ? candidate.hitY : endY;
+  const cMinX = gridCellX(segMinX - pad);
+  const cMaxX = gridCellX(segMaxX + pad);
+  const cMinY = gridCellY(segMinY - pad);
+  const cMaxY = gridCellY(segMaxY + pad);
+
+  for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+    const rowOffset = cy * GRID_COLS;
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      let idx = gridHead[rowOffset + cx]!;
+      while (idx !== -1) {
+        const other = ashers[idx]!;
+        idx = gridNext[idx]!;
+        if (
+          other.hp <= 0 ||
+          isAsherInvulnerable(other) ||
+          isSameTickOffspringId(other.id) ||
+          other.y + other.radius <= TOP_ENGAGE_Y ||
+          hasHitId(proj.hitIds, other.id)
+        ) {
+          continue;
+        }
+        const dx = other.x - candidate.hitX;
+        const dy = other.y - candidate.hitY;
+        const distSq = dx * dx + dy * dy;
+        const combinedR = proj.radius + other.radius;
+        const c = distSq - combinedR * combinedR;
+        let tEntry: number;
+        if (c <= 0) {
+          tEntry = 0;
+        } else {
+          const projDot = dx * proj.vx + dy * proj.vy;
+          if (projDot <= 0) {
+            continue;
+          }
+          const quarterDisc = projDot * projDot - speedSq * c;
+          if (quarterDisc < 0) {
+            continue;
+          }
+          tEntry = Math.max(0, (projDot - Math.sqrt(quarterDisc)) / speedSq);
+        }
+        if (tEntry * speed > maxForwardDist + 1e-6) {
+          continue;
+        }
+        const otherId = other.id;
+        if (kept === limit) {
+          const last = limit - 1;
+          const lastAlong = reservedRayAlongScratch[last]!;
+          if (
+            tEntry > lastAlong ||
+            (tEntry === lastAlong &&
+              (distSq > reservedRayDistSqScratch[last]! ||
+                (distSq === reservedRayDistSqScratch[last]! &&
+                  otherId >= reservedRayIdScratch[last]!)))
+          ) {
+            continue;
+          }
+        }
+        const blocksPierce =
+          respectShieldBlockPierce && shouldShieldBlockPierce(other, other.shield) ? 1 : 0;
+        let pos = kept < limit ? kept : limit - 1;
+        while (pos > 0) {
+          const prev = pos - 1;
+          const prevAlong = reservedRayAlongScratch[prev]!;
+          const better =
+            tEntry !== prevAlong
+              ? tEntry < prevAlong
+              : distSq !== reservedRayDistSqScratch[prev]!
+                ? distSq < reservedRayDistSqScratch[prev]!
+                : otherId < reservedRayIdScratch[prev]!;
+          if (!better) {
+            break;
+          }
+          reservedRayIdScratch[pos] = reservedRayIdScratch[prev]!;
+          reservedRayAlongScratch[pos] = prevAlong;
+          reservedRayDistSqScratch[pos] = reservedRayDistSqScratch[prev]!;
+          reservedRayBlocksPierceScratch[pos] = reservedRayBlocksPierceScratch[prev]!;
+          pos = prev;
+        }
+        reservedRayIdScratch[pos] = otherId;
+        reservedRayAlongScratch[pos] = tEntry;
+        reservedRayDistSqScratch[pos] = distSq;
+        reservedRayBlocksPierceScratch[pos] = blocksPierce;
+        if (kept < limit) {
+          kept += 1;
+        }
       }
-      const quarterDisc = projDot * projDot - speedSq * c;
-      if (quarterDisc < 0) {
-        continue;
-      }
-      tEntry = Math.max(0, (projDot - Math.sqrt(quarterDisc)) / speedSq);
     }
-    if (tEntry * speed > maxForwardDist + 1e-6) {
-      continue;
-    }
-    const otherId = other.id;
-    if (kept === limit) {
-      const last = limit - 1;
-      const lastAlong = reservedRayAlongScratch[last]!;
-      if (
-        tEntry > lastAlong ||
-        (tEntry === lastAlong &&
-          (distSq > reservedRayDistSqScratch[last]! ||
-            (distSq === reservedRayDistSqScratch[last]! && otherId >= reservedRayIdScratch[last]!)))
-      ) {
-        continue;
-      }
-    }
-    let pos = kept < limit ? kept : limit - 1;
-    while (pos > 0) {
-      const prev = pos - 1;
-      const prevAlong = reservedRayAlongScratch[prev]!;
-      const better =
-        tEntry !== prevAlong
-          ? tEntry < prevAlong
-          : distSq !== reservedRayDistSqScratch[prev]!
-            ? distSq < reservedRayDistSqScratch[prev]!
-            : otherId < reservedRayIdScratch[prev]!;
-      if (!better) {
+  }
+  if (respectShieldBlockPierce) {
+    for (let i = 0; i < kept; i += 1) {
+      if (reservedRayBlocksPierceScratch[i] === 1) {
+        kept = i + 1;
         break;
       }
-      reservedRayIdScratch[pos] = reservedRayIdScratch[prev]!;
-      reservedRayAlongScratch[pos] = prevAlong;
-      reservedRayDistSqScratch[pos] = reservedRayDistSqScratch[prev]!;
-      pos = prev;
-    }
-    reservedRayIdScratch[pos] = otherId;
-    reservedRayAlongScratch[pos] = tEntry;
-    reservedRayDistSqScratch[pos] = distSq;
-    if (kept < limit) {
-      kept += 1;
     }
   }
   return kept;
@@ -5361,6 +5443,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             sanitizeFinite(proj.blastRadius ?? 0, 0, 0, 10_000),
           );
           hoverTargetsScratch.length = 0;
+          let hasShieldPierceBlocker = false;
           if (projGridStateScratch.engageableCount > 0) {
             const hoverPad = hoverRadius + projGridStateScratch.maxAsherRadius;
             const cMinX = gridCellX(proj.x - hoverPad);
@@ -5384,6 +5467,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     const reach = hoverRadius + a.radius;
                     if (dx * dx + dy * dy <= reach * reach) {
                       hoverTargetsScratch.push(a);
+                      if (!hasShieldPierceBlocker && shouldShieldBlockPierce(a, a.shield)) {
+                        hasShieldPierceBlocker = true;
+                      }
                     }
                   }
                   idx = gridNext[idx]!;
@@ -5392,7 +5478,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             }
           }
           if (hoverTargetsScratch.length > 1) {
-            hoverTargetsScratch.sort(compareAshersById);
+            hoverTargetsScratch.sort(
+              hasShieldPierceBlocker ? compareHoverTargetsFrontToBack : compareAshersById,
+            );
           }
 
           const projArmorShredMult = clamp(

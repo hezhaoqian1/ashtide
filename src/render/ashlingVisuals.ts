@@ -55,6 +55,7 @@ export const SHIELD_SHATTER_FLASH_EDGE_COLOR = 0x67e8f9;
 export const SHIELD_SHATTER_STEADY_EDGE_COLOR = 0x5ea3cc;
 export const SHIELD_SHATTER_DARK_STEEL_COLOR = 0x1e293b;
 export const SHIELD_SHATTER_MID_STEEL_COLOR = 0x475569;
+export const SLAG_AEGIS_NON_FLASH_CUE_HEX = 0xd9b36c;
 
 const SLAG_AEGIS_CORE_STEADY_OUTER = 0xd99226;
 const SLAG_AEGIS_CORE_FLASH_OUTER = 0xfde68a;
@@ -1121,6 +1122,61 @@ export function drawSlagAegisShieldHitFlash(
     5.2,
     0xfffdf7,
     clamp01(alpha),
+    clipBounds,
+  );
+}
+
+/**
+ * Draws a zero-GC clipped dark-backed (0x0d1015) + steady warm amber-ivory (0xd9b36c, WCAG >= 3.0:1 vs #25282f)
+ * non-flashing hit contour along Slag-Aegis's protruding 2.72r flat-chamfered siege-barricade prow wall
+ * when Flash-OFF non-flash cues are active.
+ */
+export function drawSlagAegisShieldNonFlashCue(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0.01
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  const safeAlpha = clamp01(alpha);
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    BARRICADE_PROW_POS_7,
+    BARRICADE_PROW_NORM_7,
+    3.2,
+    7.4,
+    0x0d1015,
+    safeAlpha * 0.72,
+    clipBounds,
+  );
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    BARRICADE_PROW_POS_7,
+    BARRICADE_PROW_NORM_7,
+    4.2,
+    6.4,
+    SLAG_AEGIS_NON_FLASH_CUE_HEX,
+    safeAlpha,
     clipBounds,
   );
 }
