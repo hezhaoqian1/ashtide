@@ -29,6 +29,8 @@ import {
   loadMetaSave,
   mergeMonotonicMetaSave,
   migrateAndSanitizeMetaSave,
+  readMetaSaveBackupRaw,
+  readMetaSaveRawPair,
   resolveUnlockedUpgradeCards,
   saveMetaSave,
   type MetaBonusId,
@@ -722,15 +724,16 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     const storage = createMemoryStorage();
     const store = new MetaProgressionStore(storage);
 
-    // 1. Fresh default resolveUnlockedUpgradeCards() and buildSimOptions() -> 16 starter base + 10 Batch-1 expansion = 26 unique cards
+    // 1. Fresh default resolveUnlockedUpgradeCards() and buildSimOptions() -> 16 starter base + all implemented expansion cards
+    const expectedFreshDefaultCount = 16 + EXPANSION_IMPLEMENTED_CARDS.length;
     const resolvedDefault = resolveUnlockedUpgradeCards(STARTER_CARD_IDS);
     const freshDefaultOpts = store.buildSimOptions();
     expect(freshDefaultOpts.upgradeCards.map((c) => c.id)).toEqual(
       resolvedDefault.map((c) => c.id),
     );
-    expect(freshDefaultOpts.upgradeCards.length).toBe(26);
+    expect(freshDefaultOpts.upgradeCards.length).toBe(expectedFreshDefaultCount);
     const freshIds = new Set(freshDefaultOpts.upgradeCards.map((c) => c.id));
-    expect(freshIds.size).toBe(26);
+    expect(freshIds.size).toBe(expectedFreshDefaultCount);
 
     for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
       expect(freshIds.has(expCard.id), `default pool must include Batch-1 card ${expCard.id}`).toBe(
@@ -749,7 +752,10 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
     const rolledFresh = rollUpgradeChoices(freshSim, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
     const rolledFreshIds = new Set(rolledFresh.map((c) => c.id));
     for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
-      if (!(expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain')) {
+      if (
+        !(expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
+        expCard.draftPolicy.requiresBurnSource !== true
+      ) {
         expect(rolledFreshIds.has(expCard.id)).toBe(true);
       }
     }
@@ -769,16 +775,15 @@ describe('MetaProgressionStore purchases, selection, caps & card pool gating', (
       expect(freshBaseIds.has(gatedId)).toBe(false);
     }
 
-    // 4. Unlocking all 4 META_GATED_CARD_IDS grows default pool 26 -> 30 (all ALL_IMPLEMENTED_UPGRADE_CARDS) and base override 16 -> 20
+    // 4. Unlocking all 4 META_GATED_CARD_IDS grows default pool to ALL_IMPLEMENTED_UPGRADE_CARDS and base override 16 -> 20
     store.resetForTesting({ ash: 1_000 });
     for (const gatedId of META_GATED_CARD_IDS) {
       expect(store.purchaseCard(gatedId).ok).toBe(true);
     }
     const fullDefaultOpts = store.buildSimOptions();
     expect(fullDefaultOpts.upgradeCards.length).toBe(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
-    expect(fullDefaultOpts.upgradeCards.length).toBe(30);
     const fullDefaultIds = new Set(fullDefaultOpts.upgradeCards.map((c) => c.id));
-    expect(fullDefaultIds.size).toBe(30);
+    expect(fullDefaultIds.size).toBe(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
     for (const card of ALL_IMPLEMENTED_UPGRADE_CARDS) {
       expect(fullDefaultIds.has(card.id)).toBe(true);
     }
@@ -6647,13 +6652,19 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     getBackupCalls = 0;
     setItemCalls = 0;
 
-    // Steady-state no-op: returns false, O(1) single primary getItem, zero backup reads, zero writes, zero notifications
-    expect(tabA.syncFromStorage()).toBe(false);
-    expect(tabA.revision).toBe(initialRev);
-    expect(observed).toEqual([]);
-    expect(getPrimaryCalls).toBe(1);
-    expect(getBackupCalls).toBe(0);
-    expect(setItemCalls).toBe(0);
+    // Steady-state no-op: returns false, O(1) single primary + backup raw getItem, zero JSON.parse, zero writes, zero notifications
+    const parseSpy6 = vi.spyOn(JSON, 'parse');
+    try {
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(tabA.revision).toBe(initialRev);
+      expect(observed).toEqual([]);
+      expect(getPrimaryCalls).toBe(1);
+      expect(getBackupCalls).toBe(1);
+      expect(parseSpy6).not.toHaveBeenCalled();
+      expect(setItemCalls).toBe(0);
+    } finally {
+      parseSpy6.mockRestore();
+    }
 
     // Tab B settles a run & buys ridgebreaker
     tabB.settleRun({ outcome: 'victory', finalTide: 20, kills: 200 }); // 183 Ash
@@ -6673,16 +6684,22 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       { ash: 103, rev: initialRev + 1, turrets: ['ashrain', 'ridgebreaker'] },
     ]);
 
-    // Repeated syncFromStorage() calls return false with zero churn and O(1) single primary read
+    // Repeated syncFromStorage() calls return false with zero churn and O(1) primary+backup raw pair check (0 JSON.parse)
     getPrimaryCalls = 0;
     getBackupCalls = 0;
-    expect(tabA.syncFromStorage()).toBe(false);
-    expect(tabA.syncFromStorage()).toBe(false);
-    expect(tabA.revision).toBe(initialRev + 1);
-    expect(observed.length).toBe(1);
-    expect(getPrimaryCalls).toBe(2);
-    expect(getBackupCalls).toBe(0);
-    expect(setItemCalls).toBe(0);
+    const parseSpy6Repeat = vi.spyOn(JSON, 'parse');
+    try {
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(tabA.revision).toBe(initialRev + 1);
+      expect(observed.length).toBe(1);
+      expect(getPrimaryCalls).toBe(2);
+      expect(getBackupCalls).toBe(2);
+      expect(parseSpy6Repeat).not.toHaveBeenCalled();
+      expect(setItemCalls).toBe(0);
+    } finally {
+      parseSpy6Repeat.mockRestore();
+    }
 
     // External storage cleared -> returns false and keeps valid in-memory state safe
     backing.removeItem(META_SAVE_KEY);
@@ -7038,7 +7055,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(mergedCards.unlockedCardIds.length).toBeLessThanOrEqual(256);
     expect(mergedCards.unlockedCardIds).toContain('tide-glass-bounty');
 
-    // 4. Primary succeeds while .bak hits QuotaExceededError -> lastSyncedRaw updates so subsequent syncFromStorage() stays O(1)
+    // 4. Primary succeeds while .bak hits QuotaExceededError -> lastSyncedRaw & lastSyncedBackupRaw stay in sync with disk so subsequent syncFromStorage() stays O(1) with 0 JSON.parse
     const bakFailBacking = createMemoryStorage();
     let getPrimaryCount = 0;
     let getBakCount = 0;
@@ -7065,9 +7082,15 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(partialStore.getLastSaveResult().backupSaved).toBe(false);
     getPrimaryCount = 0;
     getBakCount = 0;
-    expect(partialStore.syncFromStorage()).toBe(false);
-    expect(getPrimaryCount).toBe(1);
-    expect(getBakCount).toBe(0);
+    const parseSpy9 = vi.spyOn(JSON, 'parse');
+    try {
+      expect(partialStore.syncFromStorage()).toBe(false);
+      expect(getPrimaryCount).toBe(1);
+      expect(getBakCount).toBe(1);
+      expect(parseSpy9).not.toHaveBeenCalled();
+    } finally {
+      parseSpy9.mockRestore();
+    }
   });
 
   it('10. [Red-Team R2 Blocker] Coalesces settle_run across select_turret/onboarding and dropped purchase_* barriers so pendingMutations stays strictly bounded', () => {
@@ -7212,15 +7235,21 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(observed[0]!.error).toContain('future_version_conflict');
 
     // 2. Repeated steady-state syncFromStorage() while v99 is unchanged -> O(1) fast path:
-    //    0 revision bumps, 0 subscriber calls, single primary getItem & 0 backup reads
+    //    0 revision bumps, 0 subscriber calls, 1 primary + 1 backup raw getItem per call, 0 JSON.parse
     getPrimaryCalls = 0;
     getBackupCalls = 0;
-    expect(tabA.syncFromStorage()).toBe(false);
-    expect(tabA.syncFromStorage()).toBe(false);
-    expect(tabA.revision).toBe(rev0 + 1);
-    expect(observed.length).toBe(1);
-    expect(getPrimaryCalls).toBe(2);
-    expect(getBackupCalls).toBe(0);
+    const parseSpy11 = vi.spyOn(JSON, 'parse');
+    try {
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(tabA.revision).toBe(rev0 + 1);
+      expect(observed.length).toBe(1);
+      expect(getPrimaryCalls).toBe(2);
+      expect(getBackupCalls).toBe(2);
+      expect(parseSpy11).not.toHaveBeenCalled();
+    } finally {
+      parseSpy11.mockRestore();
+    }
 
     // 3. Tab B clears storage (case 'empty') -> syncFromStorage() returns false, restores
     //    lastSaveResult.ok === true, increments revision, and notifies subscribers
@@ -7398,6 +7427,375 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(migrated.unlockedCardIds, `canonical ${expId} must survive saturation`).toContain(
         expId,
       );
+    }
+  });
+
+  it('13. [R35-D4] Cross-tab backup key sync detects .bak-only updates (null/corrupt/un-enveloped primary), .bak-only v99 future_version_conflict enter & clear, pre-mutation .bak sync, and keeps O(1) zero-parse steady state', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const makeV2Raw = (overrides: Parameters<typeof migrateAndSanitizeMetaSave>[0]): string =>
+        JSON.stringify(createMetaSaveEnvelope(migrateAndSanitizeMetaSave(overrides)));
+
+      const makeV99Raw = (ash: number): string => {
+        const payload = {
+          ...migrateAndSanitizeMetaSave({ ash, unlockedTurretIds: ['ashrain'] }),
+          schemaVersion: 99,
+          futureRelics: ['tide-prism'],
+        };
+        return JSON.stringify({
+          v: 99,
+          checksum: computeMetaChecksum(payload),
+          payload,
+        });
+      };
+
+      // 1. Fresh Tab A (primary === null, .bak === null) + Tab B writes valid v2 ONLY to .bak ->
+      //    syncFromStorage() recovers Tab B's progress with 0 writes, bumps revision, notifies subscribers,
+      //    and subsequent unchanged syncFromStorage() stays O(1) with 0 JSON.parse calls!
+      const backing = createMemoryStorage();
+      let getPrimaryCalls = 0;
+      let getBackupCalls = 0;
+      let setItemCalls = 0;
+      let throwSecurityOnBackup = false;
+      const spyStorage: StorageLike = {
+        getItem(key: string): string | null {
+          if (key === META_SAVE_KEY) {
+            getPrimaryCalls += 1;
+          } else if (key === META_SAVE_BACKUP_KEY) {
+            getBackupCalls += 1;
+            if (throwSecurityOnBackup) {
+              throw new DOMException('Backup read denied', 'SecurityError');
+            }
+          }
+          return backing.getItem(key);
+        },
+        setItem(key: string, value: string): void {
+          setItemCalls += 1;
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const tabA = new MetaProgressionStore(spyStorage);
+      const observed: Array<{
+        readonly ash: number;
+        readonly rev: number;
+        readonly saveOk: boolean;
+        readonly error?: string;
+      }> = [];
+      tabA.subscribe((st) => {
+        const res = tabA.getLastSaveResult();
+        observed.push({ ash: st.ash, rev: tabA.revision, saveOk: res.ok, error: res.error });
+      });
+
+      const rev0 = tabA.revision;
+      const bakV2First = makeV2Raw({
+        ash: 310,
+        totalAshEarned: 390,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+      });
+      backing.setItem(META_SAVE_BACKUP_KEY, bakV2First); // primary remains null!
+      setItemCalls = 0;
+
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().ash).toBe(310);
+      expect(tabA.getState().selectedTurretId).toBe('ridgebreaker');
+      expect(tabA.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker']);
+      expect(tabA.getLoadStatus()).toBe('recovered_from_backup');
+      expect(tabA.revision).toBe(rev0 + 1);
+      expect(setItemCalls).toBe(0);
+      expect(observed).toEqual([{ ash: 310, rev: rev0 + 1, saveOk: true, error: undefined }]);
+
+      // Steady-state no-op when neither primary (null) nor .bak changed -> 1 primary + 1 backup read, 0 JSON.parse
+      getPrimaryCalls = 0;
+      getBackupCalls = 0;
+      parseSpy.mockClear();
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(getPrimaryCalls).toBe(2);
+      expect(getBackupCalls).toBe(2);
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(tabA.revision).toBe(rev0 + 1);
+      expect(observed.length).toBe(1);
+
+      // Second .bak-only update while primary STILL null -> detects rawBackup delta and syncs!
+      const bakV2Second = makeV2Raw({
+        ash: 460,
+        totalAshEarned: 580,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore'],
+        selectedTurretId: 'mawbore',
+      });
+      backing.setItem(META_SAVE_BACKUP_KEY, bakV2Second);
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().ash).toBe(460);
+      expect(tabA.getState().selectedTurretId).toBe('mawbore');
+      expect(tabA.getState().unlockedTurretIds).toEqual(['ashrain', 'ridgebreaker', 'mawbore']);
+      expect(setItemCalls).toBe(0);
+
+      // 2. Corrupt primary stays identical string while Tab B updates ONLY .bak ->
+      //    syncFromStorage() AND pre-mutation sync both pick up the new .bak!
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+      expect(tabA.syncFromStorage()).toBe(false); // same data from bakV2Second, updates lastSyncedRaw='{corrupt-primary'
+      const revBeforeCorruptBak = tabA.revision;
+      const bakV2Third = makeV2Raw({
+        ash: 520,
+        totalAshEarned: 640,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore'],
+        selectedTurretId: 'mawbore',
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      backing.setItem(META_SAVE_BACKUP_KEY, bakV2Third); // primary unchanged ('{corrupt-primary')
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().ash).toBe(520);
+      expect(tabA.revision).toBe(revBeforeCorruptBak + 1);
+
+      // Pre-mutation .bak sync: Tab B updates .bak again (unlocks cinderlob, ash 700) while primary stays '{corrupt-primary';
+      // Tab A calls selectTurret('cinderlob') directly -> MUST sync .bak first so selectTurret succeeds!
+      const bakV2Fourth = makeV2Raw({
+        ash: 700,
+        totalAshEarned: 900,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker', 'mawbore', 'cinderlob'],
+        selectedTurretId: 'mawbore',
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      backing.setItem(META_SAVE_BACKUP_KEY, bakV2Fourth);
+      const selectRes = tabA.selectTurret('cinderlob');
+      expect(selectRes.ok).toBe(true);
+      expect(tabA.getState().ash).toBe(700);
+      expect(tabA.getState().selectedTurretId).toBe('cinderlob');
+      expect(tabA.getState().unlockedTurretIds).toContain('cinderlob');
+      expect(loadMetaSave(backing).data.ash).toBe(700);
+      expect(loadMetaSave(backing).data.selectedTurretId).toBe('cinderlob');
+
+      // 3. Un-enveloped stale v0 primary stays unchanged while Tab B writes valid checksummed v2 .bak ->
+      //    checksummed .bak takes precedence over un-enveloped primary!
+      const v0Backing = createMemoryStorage({
+        [META_SAVE_KEY]: JSON.stringify({ ash: 50, bestTide: 3 }),
+      });
+      const v0Store = new MetaProgressionStore(v0Backing);
+      // Reset backing back to un-enveloped primary + no .bak, sync once so store caches lastSyncedRaw = un-enveloped
+      const rawV0Primary = JSON.stringify({ ash: 60, bestTide: 4 });
+      v0Backing.setItem(META_SAVE_KEY, rawV0Primary);
+      v0Backing.removeItem(META_SAVE_BACKUP_KEY);
+      expect(v0Store.syncFromStorage()).toBe(true);
+      expect(v0Store.getState().ash).toBe(60);
+      // Now Tab B writes valid checksummed v2 ONLY to .bak while rawV0Primary is untouched
+      v0Backing.setItem(
+        META_SAVE_BACKUP_KEY,
+        makeV2Raw({
+          ash: 340,
+          totalAshEarned: 400,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+        }),
+      );
+      expect(v0Store.syncFromStorage()).toBe(true);
+      expect(v0Store.getState().ash).toBe(340);
+      expect(v0Store.getState().selectedTurretId).toBe('ridgebreaker');
+
+      // 4. .bak-only v99 future_version_conflict ENTER & CLEAR (both null primary & corrupt primary)
+      const v99Backing = createMemoryStorage();
+      let v99Writes = 0;
+      const v99TrackedStorage: StorageLike = {
+        getItem: (k) => v99Backing.getItem(k),
+        setItem: (k, v) => {
+          v99Writes += 1;
+          v99Backing.setItem(k, v);
+        },
+        removeItem: (k) => v99Backing.removeItem(k),
+      };
+      const freshTab = new MetaProgressionStore(v99TrackedStorage);
+      const v99Obs: Array<{ readonly rev: number; readonly ok: boolean; readonly err?: string }> =
+        [];
+      freshTab.subscribe(() => {
+        const res = freshTab.getLastSaveResult();
+        v99Obs.push({ rev: freshTab.revision, ok: res.ok, err: res.error });
+      });
+
+      // 4a. Null primary + Tab B writes v99 ONLY to .bak -> enters future_version_conflict + notifies!
+      const v99Raw = makeV99Raw(999);
+      const revFresh0 = freshTab.revision;
+      v99Backing.setItem(META_SAVE_BACKUP_KEY, v99Raw); // primary remains null!
+      expect(freshTab.syncFromStorage()).toBe(false);
+      expect(freshTab.getLastSaveResult().ok).toBe(false);
+      expect(freshTab.getLastSaveResult().error).toContain('future_version_conflict');
+      expect(freshTab.revision).toBe(revFresh0 + 1);
+      expect(v99Obs.length).toBe(1);
+      expect(v99Obs[0]!.ok).toBe(false);
+
+      // Steady-state while .bak v99 unchanged -> 0 JSON.parse, 0 bumps, 0 notifications
+      parseSpy.mockClear();
+      expect(freshTab.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(freshTab.revision).toBe(revFresh0 + 1);
+      expect(v99Obs.length).toBe(1);
+
+      // Mutation under .bak-only v99 conflict -> 0 disk writes, v99 .bak preserved verbatim!
+      v99Writes = 0;
+      freshTab.markOnboardingProgress({ aimed: true });
+      expect(v99Writes).toBe(0);
+      expect(v99Backing.getItem(META_SAVE_KEY)).toBeNull();
+      expect(v99Backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+      expect(freshTab.getLastSaveResult().ok).toBe(false);
+
+      // Tab B clears .bak (storage empty) -> clears conflict, restores ok:true, notifies!
+      const revBeforeClear = freshTab.revision;
+      const obsBeforeClear = v99Obs.length;
+      v99Backing.removeItem(META_SAVE_BACKUP_KEY);
+      expect(freshTab.syncFromStorage()).toBe(false);
+      expect(freshTab.getLastSaveResult().ok).toBe(true);
+      expect(freshTab.revision).toBe(revBeforeClear + 1);
+      expect(v99Obs.length).toBe(obsBeforeClear + 1);
+      expect(v99Obs[v99Obs.length - 1]!.ok).toBe(true);
+
+      // 4b. Corrupt primary + Tab B writes v99 ONLY to .bak -> enters conflict;
+      //     Tab B downgrades .bak to valid v2 (primary STILL corrupt) -> clears conflict & replays pending!
+      v99Backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+      v99Backing.setItem(
+        META_SAVE_BACKUP_KEY,
+        makeV2Raw({
+          ash: 100,
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        }),
+      );
+      expect(freshTab.syncFromStorage()).toBe(true);
+      expect(freshTab.getLastSaveResult().ok).toBe(true);
+      expect(freshTab.getState().onboarding.aimed).toBe(true);
+      expect(freshTab.getState().onboarding.shiftedThrottle).toBe(false);
+      expect(freshTab.getState().onboarding.pickedCard).toBe(false);
+      expect(freshTab.getState().onboarding.completed).toBe(false);
+
+      const revBeforeCorruptV99 = freshTab.revision;
+      v99Backing.setItem(META_SAVE_BACKUP_KEY, v99Raw); // primary STILL '{corrupt-primary'
+      expect(freshTab.syncFromStorage()).toBe(false);
+      expect(freshTab.getLastSaveResult().ok).toBe(false);
+      expect(freshTab.getLastSaveResult().error).toContain('future_version_conflict');
+      expect(freshTab.revision).toBe(revBeforeCorruptV99 + 1);
+
+      v99Writes = 0;
+      const revBeforeShifted = freshTab.revision;
+      freshTab.markOnboardingProgress({ shiftedThrottle: true });
+      expect(freshTab.revision).toBe(revBeforeShifted + 1);
+      expect(freshTab.getLastSaveResult().ok).toBe(false);
+      expect(freshTab.getLastSaveResult().error).toContain('future_version_conflict');
+      expect(v99Writes).toBe(0);
+
+      v99Backing.setItem(
+        META_SAVE_BACKUP_KEY,
+        makeV2Raw({
+          ash: 260,
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        }),
+      );
+      expect(freshTab.syncFromStorage()).toBe(true);
+      expect(freshTab.getLastSaveResult().ok).toBe(true);
+      expect(freshTab.getState().ash).toBe(260);
+      expect(freshTab.getState().onboarding.aimed).toBe(true);
+      expect(freshTab.getState().onboarding.shiftedThrottle).toBe(true);
+      expect(freshTab.getState().onboarding.pickedCard).toBe(false);
+      expect(freshTab.getState().onboarding.completed).toBe(false);
+
+      // 5. Valid v2 primary + older/same-version .bak update -> 0 spurious notifications & O(1) afterwards
+      const v2Backing = createMemoryStorage();
+      saveMetaSave(v2Backing, migrateAndSanitizeMetaSave({ ash: 200, totalAshEarned: 200 }));
+      const v2Store = new MetaProgressionStore(v2Backing);
+      let v2Notifies = 0;
+      v2Store.subscribe(() => {
+        v2Notifies += 1;
+      });
+      const revV2 = v2Store.revision;
+      v2Backing.setItem(META_SAVE_BACKUP_KEY, makeV2Raw({ ash: 50, totalAshEarned: 50 }));
+      expect(v2Store.syncFromStorage()).toBe(false);
+      expect(v2Store.getState().ash).toBe(200);
+      expect(v2Store.revision).toBe(revV2);
+      expect(v2Notifies).toBe(0);
+      // Following steady-state syncFromStorage() MUST NOT re-parse JSON!
+      parseSpy.mockClear();
+      expect(v2Store.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // 6. .bak-only SecurityError during syncFromStorage() & mutation -> never throws, refuses to overwrite
+      expect(readMetaSaveBackupRaw(null)).toEqual({ ok: true, value: null });
+      expect(readMetaSaveRawPair(null)).toEqual({ ok: true, primaryRaw: null, backupRaw: null });
+      throwSecurityOnBackup = true;
+      expect(readMetaSaveBackupRaw(spyStorage).ok).toBe(false);
+      expect(readMetaSaveRawPair(spyStorage).ok).toBe(false);
+      expect(readMetaSaveRawPair(spyStorage).error).toContain('SecurityError');
+      setItemCalls = 0;
+      expect(() => tabA.syncFromStorage()).not.toThrow();
+      expect(tabA.syncFromStorage()).toBe(false);
+      tabA.selectTurret('ashrain');
+      expect(setItemCalls).toBe(0);
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+      expect(tabA.getLastSaveResult().error).toContain('SecurityError');
+      throwSecurityOnBackup = false;
+
+      // 7. Partial-write (.bak QuotaExceededError on Tab A) keeps O(1) zero-parse steady state,
+      //    and later detects Tab B .bak recovery if primary is missing/corrupt!
+      const partialBacking = createMemoryStorage();
+      let failBakWrite = true;
+      const partialStorage: StorageLike = {
+        getItem: (k) => partialBacking.getItem(k),
+        setItem: (k, v) => {
+          if (failBakWrite && k === META_SAVE_BACKUP_KEY) {
+            const err = new Error('QuotaExceededError');
+            err.name = 'QuotaExceededError';
+            throw err;
+          }
+          partialBacking.setItem(k, v);
+        },
+        removeItem: (k) => partialBacking.removeItem(k),
+      };
+      const partialTab = new MetaProgressionStore(partialStorage);
+      partialTab.settleRun({ outcome: 'defeat', finalTide: 4, kills: 30 });
+      expect(partialTab.getLastSaveResult().primarySaved).toBe(true);
+      expect(partialTab.getLastSaveResult().backupSaved).toBe(false);
+      expect(partialBacking.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+      parseSpy.mockClear();
+      expect(partialTab.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // Primary becomes corrupted and Tab B writes valid .bak -> partialTab recovers Tab B's .bak!
+      failBakWrite = false;
+      partialBacking.setItem(META_SAVE_KEY, '{corrupt-primary');
+      expect(partialTab.syncFromStorage()).toBe(false); // caches lastSyncedRaw='{corrupt-primary', lastSyncedBackupRaw=null
+      partialBacking.setItem(
+        META_SAVE_BACKUP_KEY,
+        makeV2Raw({
+          ash: 888,
+          totalAshEarned: 999,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+        }),
+      );
+      expect(partialTab.syncFromStorage()).toBe(true);
+      expect(partialTab.getState().ash).toBe(888);
+      expect(partialTab.getState().selectedTurretId).toBe('ridgebreaker');
+
+      // 8. Startup .bak self-heal QuotaExceededError keeps O(1) zero-parse syncFromStorage()
+      const healBacking = createMemoryStorage();
+      healBacking.setItem(META_SAVE_KEY, makeV2Raw({ ash: 125, totalAshEarned: 125 }));
+      const healFailStorage: StorageLike = {
+        getItem: (k) => healBacking.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_BACKUP_KEY) {
+            const err = new Error('quota exceeded on startup .bak heal');
+            err.name = 'QuotaExceededError';
+            throw err;
+          }
+          healBacking.setItem(k, v);
+        },
+        removeItem: (k) => healBacking.removeItem(k),
+      };
+      const healTab = new MetaProgressionStore(healFailStorage);
+      expect(healTab.getState().ash).toBe(125);
+      expect(healBacking.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+      parseSpy.mockClear();
+      expect(healTab.syncFromStorage()).toBe(false);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
     }
   });
 });

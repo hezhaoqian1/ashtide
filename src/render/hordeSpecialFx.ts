@@ -67,6 +67,8 @@ const ACID_SPIT_IMPACT_START_RADIUS = 8;
 const ACID_SPIT_IMPACT_END_RADIUS = 34;
 
 const ACID_SPIT_NON_FLASH_TRAIL_PEAK = 0.64;
+const HEAT_SPIT_NON_FLASH_TRAIL_PEAK = 0.72;
+const HEAT_SPIT_FLASH_TRAIL_BASE = 0.74;
 const ACID_SPIT_FLASH_TRAIL_MAX = 0.92;
 const ACID_SPIT_FLASH_CORE_MAX = 0.85;
 const ACID_SPIT_NON_FLASH_MUZZLE_PEAK = 0.58;
@@ -81,7 +83,7 @@ const HEAT_SPIT_FLASH_IMPACT_BASE = 0.74;
 const ACID_SPIT_FLASH_IMPACT_MAX = 0.9;
 
 const SPLIT_POD_DEFAULT_RADIUS = 15;
-const SPLIT_POD_NON_FLASH_ALPHA_PEAK = 0.64;
+const SPLIT_POD_NON_FLASH_ALPHA_PEAK = 0.66;
 const SPLIT_POD_FLASH_ALPHA_BASE = 0.8;
 const SPLIT_POD_FLASH_ALPHA_MAX = 0.96;
 const SPLIT_POD_MAX_CORE_ALPHA = 0.55;
@@ -98,14 +100,14 @@ const VOLATILE_DETONATE_DEFAULT_RADIUS = 16;
 const VOLATILE_DETONATE_NON_FLASH_ALPHA_PEAK = 0.72;
 const VOLATILE_DETONATE_FLASH_ALPHA_BASE = 0.76;
 const VOLATILE_DETONATE_FLASH_ALPHA_MAX = 0.96;
-const VOLATILE_DETONATE_NON_FLASH_HEAT_ALPHA_PEAK = 0.6;
+const VOLATILE_DETONATE_NON_FLASH_HEAT_ALPHA_PEAK = 0.63;
 const VOLATILE_DETONATE_FLASH_HEAT_ALPHA_BASE = 0.72;
 const VOLATILE_DETONATE_FLASH_HEAT_ALPHA_MAX = 0.94;
 const VOLATILE_DETONATE_MAX_CORE_ALPHA = 0.54;
 
 const ENRAGE_IGNITION_DEFAULT_RADIUS = 18;
-const ENRAGE_IGNITION_NON_FLASH_ALPHA_PEAK = 0.75;
-const ENRAGE_IGNITION_FLASH_ALPHA_BASE = 0.8;
+const ENRAGE_IGNITION_NON_FLASH_ALPHA_PEAK = 0.8;
+const ENRAGE_IGNITION_FLASH_ALPHA_BASE = 0.82;
 const ENRAGE_IGNITION_FLASH_ALPHA_MAX = 0.96;
 const ENRAGE_IGNITION_MAX_CORE_ALPHA = 0.52;
 
@@ -769,7 +771,7 @@ export function fillBulwarkAuraVisualTone(
 export function createVolatileCoreToneScratch(): VolatileCoreTone {
   return {
     outerColor: VOLATILE_OUTER_STEADY_COLOR,
-    outerAlpha: 0.7,
+    outerAlpha: 0.72,
     coreColor: VOLATILE_CORE_STEADY_COLOR,
     coreAlpha: 0.44,
     pulseScale: 1,
@@ -777,7 +779,7 @@ export function createVolatileCoreToneScratch(): VolatileCoreTone {
 }
 
 /**
- * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.0:1 vs #25282f),
+ * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.0:1 across #181c23..#333845),
  * WCAG 2.1 SC 2.3.1 (<= 1.85 Hz), strictly flash-monotonic volatile core tones.
  */
 export function fillVolatileCoreVisualTone(
@@ -792,7 +794,7 @@ export function fillVolatileCoreVisualTone(
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * VOLATILE_CORE_PULSE_HZ) : 0;
 
   out.outerColor = lerpColorHex(VOLATILE_OUTER_STEADY_COLOR, VOLATILE_OUTER_FLASH_COLOR, effFlash);
-  out.outerAlpha = clamp(0.7 + (0.12 + 0.12 * pulse01) * effFlash, 0, 0.94);
+  out.outerAlpha = clamp(0.72 + (0.1 + 0.12 * pulse01) * effFlash, 0, 0.94);
   out.coreColor = lerpColorHex(VOLATILE_CORE_STEADY_COLOR, VOLATILE_CORE_FLASH_COLOR, effFlash);
   out.coreAlpha = clamp(0.44 + (0.05 + 0.05 * pulse01) * effFlash, 0, VOLATILE_CORE_MAX_ALPHA);
   out.pulseScale = 1 + (0.04 + 0.14 * pulse01) * effFlash;
@@ -807,14 +809,14 @@ export function createEnragedVisualToneScratch(): EnragedVisualTone {
     ventColor: ENRAGED_VENT_STEADY_COLOR,
     ventAlpha: 0.48,
     wakeColor: ENRAGED_WAKE_STEADY_COLOR,
-    wakeAlpha: 0.66,
+    wakeAlpha: 0.72,
     rimColor: ENRAGED_RIM_STEADY_COLOR,
-    rimAlpha: 0.72,
+    rimAlpha: 0.8,
   };
 }
 
 /**
- * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.0:1 vs #25282f),
+ * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.0:1 across #181c23..#333845),
  * WCAG 2.1 SC 2.3.1 (<= 1.85 Hz), strictly flash-monotonic enraged kiln-ram tones.
  */
 export function fillEnragedVisualTone(
@@ -830,9 +832,9 @@ export function fillEnragedVisualTone(
   out.ventColor = lerpColorHex(ENRAGED_VENT_STEADY_COLOR, ENRAGED_VENT_FLASH_COLOR, effFlash);
   out.ventAlpha = clamp(0.48 + (0.035 + 0.035 * pulse01) * effFlash, 0, ENRAGED_VENT_MAX_ALPHA);
   out.wakeColor = lerpColorHex(ENRAGED_WAKE_STEADY_COLOR, ENRAGED_WAKE_FLASH_COLOR, effFlash);
-  out.wakeAlpha = clamp(0.66 + (0.12 + 0.12 * pulse01) * effFlash, 0, 0.9);
+  out.wakeAlpha = clamp(0.72 + (0.08 + 0.1 * pulse01) * effFlash, 0, 0.9);
   out.rimColor = lerpColorHex(ENRAGED_RIM_STEADY_COLOR, ENRAGED_RIM_FLASH_COLOR, effFlash);
-  out.rimAlpha = clamp(0.72 + (0.12 + 0.12 * pulse01) * effFlash, 0, 0.96);
+  out.rimAlpha = clamp(0.8 + (0.08 + 0.08 * pulse01) * effFlash, 0, 0.96);
   return out;
 }
 
@@ -1333,8 +1335,9 @@ export class HordeSpecialFxController {
     if (flashVisible) {
       slot.boltColor = isHeat ? HEAT_SPIT_FLASH_BOLT_COLOR : ACID_SPIT_FLASH_BOLT_COLOR;
       slot.coreColor = isHeat ? HEAT_SPIT_FLASH_CORE_COLOR : ACID_SPIT_FLASH_CORE_COLOR;
+      const flashTrailBase = isHeat ? HEAT_SPIT_FLASH_TRAIL_BASE : ACID_SPIT_NON_FLASH_TRAIL_PEAK;
       slot.trailAlpha = clamp(
-        lerp(ACID_SPIT_NON_FLASH_TRAIL_PEAK, ACID_SPIT_FLASH_TRAIL_MAX, flashIntensity) *
+        lerp(flashTrailBase, ACID_SPIT_FLASH_TRAIL_MAX, flashIntensity) *
           trailEnvelope,
         0,
         ACID_SPIT_FLASH_TRAIL_MAX,
@@ -1360,7 +1363,10 @@ export class HordeSpecialFxController {
     } else {
       slot.boltColor = isHeat ? HEAT_SPIT_NON_FLASH_BOLT_COLOR : ACID_SPIT_NON_FLASH_BOLT_COLOR;
       slot.coreColor = isHeat ? HEAT_SPIT_NON_FLASH_CORE_COLOR : ACID_SPIT_NON_FLASH_CORE_COLOR;
-      slot.trailAlpha = clamp(ACID_SPIT_NON_FLASH_TRAIL_PEAK * trailEnvelope, 0, 0.72);
+      const nonFlashTrailPeak = isHeat
+        ? HEAT_SPIT_NON_FLASH_TRAIL_PEAK
+        : ACID_SPIT_NON_FLASH_TRAIL_PEAK;
+      slot.trailAlpha = clamp(nonFlashTrailPeak * trailEnvelope, 0, 0.72);
       slot.coreAlpha = 0;
       const nonFlashMuzzlePeak = isHeat
         ? HEAT_SPIT_NON_FLASH_MUZZLE_PEAK

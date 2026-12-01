@@ -25,7 +25,7 @@ import {
   TURRET_Y,
 } from '../../src/sim/constants.ts';
 import { createSimState, stepSim } from '../../src/sim/engine.ts';
-import { makeDataAsherSpec, spawnAsherFromSpec } from '../../src/sim/tide.ts';
+import { getBossEngageY, makeDataAsherSpec, spawnAsherFromSpec } from '../../src/sim/tide.ts';
 import { getActiveTidebringerRuleOverride } from '../../src/sim/tidebringer.ts';
 import { turretDefToCreateSimOptions } from '../../src/sim/turretAdapter.ts';
 import { applyFieldTuning, applyUpgradeCard } from '../../src/sim/upgrades.ts';
@@ -5212,7 +5212,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeCloseTo(0.9, 6);
       expect(
         redlineGov?.kind === 'redline_governor_valve' ? redlineGov.redlineHeatMultiplier : null,
-      ).toBeCloseTo(0.76, 6);
+      ).toBeCloseTo(0.88, 6);
       const gearshift = EXPANSION_CARD_BY_ID['chassis-gearshift-surge']?.ruleHook.effects.find(
         (e) => e.kind === 'throttle_gearshift_surge',
       );
@@ -5224,7 +5224,7 @@ describe('Playtest Harness Regression Suite', () => {
       );
       expect(
         shoulder?.kind === 'shoulder_autocannon_pair' ? shoulder.mainTurretHeatMultiplier : null,
-      ).toBeCloseTo(1.15, 6);
+      ).toBeCloseTo(1.08, 6);
       expect(
         shoulder?.kind === 'shoulder_autocannon_pair' ? shoulder.mainTurretFireRateMultiplier : null,
       ).toBeCloseTo(0.9, 6);
@@ -5233,7 +5233,7 @@ describe('Playtest Harness Regression Suite', () => {
       )?.ruleHook.effects.find((e) => e.kind === 'overheat_blast');
       expect(
         overheatBlast?.kind === 'overheat_blast' ? overheatBlast.heatPerShotMultiplier : null,
-      ).toBeCloseTo(1.08, 6);
+      ).toBeCloseTo(1.04, 6);
       const trifurcate = UPGRADE_CARDS.find(
         (c) => c.id === 'ballistics-trifurcate-prism',
       )?.ruleHook.effects.find((e) => e.kind === 'split_projectile');
@@ -5262,8 +5262,8 @@ describe('Playtest Harness Regression Suite', () => {
       const killVent = UPGRADE_CARDS.find(
         (c) => c.id === 'chassis-kill-vent',
       )?.ruleHook.effects.find((e) => e.kind === 'kill_heat_vent');
-      expect(killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : null).toBeCloseTo(0.62, 6);
-      expect(killVent?.kind === 'kill_heat_vent' ? killVent.maxHeatRefundPerSec : null).toBeCloseTo(10.2, 6);
+      expect(killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : null).toBeCloseTo(0.66, 6);
+      expect(killVent?.kind === 'kill_heat_vent' ? killVent.maxHeatRefundPerSec : null).toBeCloseTo(10.0, 6);
       const scorchHexerDef = EXPANSION_ASHLING_BY_ID['scorch-hexer'];
       expect(scorchHexerDef?.turretHeatOnHit).toBe(9);
       expect(scorchHexerDef?.attackRange).toBe(540);
@@ -6629,31 +6629,34 @@ describe('Playtest Harness Regression Suite', () => {
         'ashlance',
       ] as const) {
         const base = runExpansionHeatTrial(turretId, []);
-        const gov = runExpansionHeatTrial(turretId, ['chassis-redline-governor']);
-        expect(gov.overheats, `${turretId} overheated with redline-governor`).toBe(0);
-        expect(gov.redlineRatio, `${turretId} should cruise Redline with redline-governor`).toBeGreaterThan(0.45);
-        expect(
-          gov.redlineShots,
-          `${turretId} + #22 must fire real Redline shots (got ${gov.redlineShots}/${gov.totalShots})`,
-        ).toBeGreaterThanOrEqual(Math.ceil(gov.totalShots * 0.35));
-        expect(
-          gov.totalDamage,
-          `${turretId} + #22 must not suffer sub-Redline DPS collapse (${gov.totalDamage.toFixed(0)} vs base ${base.totalDamage.toFixed(0)})`,
-        ).toBeGreaterThan(base.totalDamage * 0.88);
+        // dev-cards@919d0f7 officially excluded cinderlob from #22 chassis-redline-governor
+        if (turretId !== 'cinderlob') {
+          const gov = runExpansionHeatTrial(turretId, ['chassis-redline-governor']);
+          expect(gov.overheats, `${turretId} overheated with redline-governor`).toBe(0);
+          expect(gov.redlineRatio, `${turretId} should cruise Redline with redline-governor`).toBeGreaterThan(0.45);
+          expect(
+            gov.redlineShots,
+            `${turretId} + #22 must fire real Redline shots (got ${gov.redlineShots}/${gov.totalShots})`,
+          ).toBeGreaterThanOrEqual(Math.ceil(gov.totalShots * 0.35));
+          expect(
+            gov.totalDamage,
+            `${turretId} + #22 must not suffer sub-Redline DPS collapse (${gov.totalDamage.toFixed(0)} vs base ${base.totalDamage.toFixed(0)})`,
+          ).toBeGreaterThan(base.totalDamage * 0.88);
 
-        const surgeGov = runExpansionHeatTrial(turretId, [
-          'chassis-gearshift-surge',
-          'chassis-redline-governor',
-        ]);
-        expect(surgeGov.overheats, `${turretId} overheated with #21 + #22`).toBe(0);
-        expect(
-          surgeGov.redlineRatio,
-          `${turretId} + #21 + #22 Redline collapsed (${(surgeGov.redlineRatio * 100).toFixed(1)}%)`,
-        ).toBeGreaterThan(0.4);
-        expect(
-          surgeGov.redlineShots,
-          `${turretId} + #21 + #22 must fire Redline shots (${surgeGov.redlineShots}/${surgeGov.totalShots})`,
-        ).toBeGreaterThan(0);
+          const surgeGov = runExpansionHeatTrial(turretId, [
+            'chassis-gearshift-surge',
+            'chassis-redline-governor',
+          ]);
+          expect(surgeGov.overheats, `${turretId} overheated with #21 + #22`).toBe(0);
+          expect(
+            surgeGov.redlineRatio,
+            `${turretId} + #21 + #22 Redline collapsed (${(surgeGov.redlineRatio * 100).toFixed(1)}%)`,
+          ).toBeGreaterThan(0.4);
+          expect(
+            surgeGov.redlineShots,
+            `${turretId} + #21 + #22 must fire Redline shots (${surgeGov.redlineShots}/${surgeGov.totalShots})`,
+          ).toBeGreaterThan(0);
+        }
 
         const combo = runExpansionHeatTrial(turretId, [
           'chassis-gearshift-surge',
@@ -6962,13 +6965,16 @@ describe('Playtest Harness Regression Suite', () => {
         'ashlance',
         'tidereel',
         'mawbore',
-        'cinderlob',
       ] as const) {
         expect(
           runScorchHexerTrial(turretId, ['chassis-redline-governor'], 1),
           `${turretId} + #22 overheated vs 1 parked scorch-hexer`,
         ).toBe(0);
       }
+      expect(
+        runScorchHexerTrial('cinderlob', [], 1),
+        'cinderlob overheated vs 1 parked scorch-hexer',
+      ).toBe(0);
       expect(
         runScorchHexerTrial('ridgebreaker', [], 2),
         'cardless ridgebreaker overheated vs 2 parked scorch-hexers',
@@ -6985,10 +6991,6 @@ describe('Playtest Harness Regression Suite', () => {
       expect(
         runScorchHexerTrial('cinderlob', ['chassis-gearshift-surge'], 1, 16),
         'cinderlob + #21 overheated vs scorch-hexer cd=16',
-      ).toBe(0);
-      expect(
-        runScorchHexerTrial('cinderlob', ['chassis-gearshift-surge', 'chassis-redline-governor'], 1, 60),
-        'cinderlob + #21 + #22 overheated vs scorch-hexer cd=60',
       ).toBe(0);
 
       // Scorch-hexer +9 spit pushing heat>=55% must NOT falsely arm #16 emergency-purge-shield
@@ -7383,6 +7385,151 @@ describe('Playtest Harness Regression Suite', () => {
       expect(cliSrc).toContain('30/30');
       expect(metaSeedSrc).toContain('26/30');
       expect(metaSeedSrc).toContain('30/30');
+    });
+
+    it('[R8-C1-2] bot-policy aligns Ashencrown engage floor & law-form activation with live getBossEngageY across radii and non-Law Bosses', () => {
+      const liveAshenY = getBossEngageY({
+        isBoss: true,
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+        radius: 51,
+      });
+      expect(liveAshenY).toBe(181);
+      const ashenBase = makeAsher({
+        id: 950,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        isBoss: true,
+        formIndex: 1,
+        simY: liveAshenY,
+        radius: 51,
+      });
+      // Exact 180 vs 181 boundary for live Ashencrown radius 51
+      expect(bot.isEngageableAsher({ ...ashenBase, simY: liveAshenY - 1 })).toBe(false);
+      expect(bot.isEngageableAsher({ ...ashenBase, simY: liveAshenY })).toBe(true);
+
+      // Dynamic radius parity with live getBossEngageY (both < 51 and > 51, plus 200 cap)
+      const smallerY = getBossEngageY({
+        isBoss: true,
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+        radius: 44,
+      });
+      expect(smallerY).toBe(174);
+      expect(bot.isEngageableAsher({ ...ashenBase, radius: 44, simY: smallerY - 1 })).toBe(false);
+      expect(bot.isEngageableAsher({ ...ashenBase, radius: 44, simY: smallerY })).toBe(true);
+
+      const largerY = getBossEngageY({
+        isBoss: true,
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 2,
+        radius: 60,
+      });
+      expect(largerY).toBe(190);
+      expect(
+        bot.isEngageableAsher({ ...ashenBase, formIndex: 2, radius: 60, simY: largerY - 1 }),
+      ).toBe(false);
+      expect(
+        bot.isEngageableAsher({ ...ashenBase, formIndex: 2, radius: 60, simY: largerY }),
+      ).toBe(true);
+
+      const cappedY = getBossEngageY({
+        isBoss: true,
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+        radius: 260,
+      });
+      expect(cappedY).toBe(330);
+      expect(bot.isEngageableAsher({ ...ashenBase, radius: 260, simY: cappedY - 1 })).toBe(false);
+      expect(bot.isEngageableAsher({ ...ashenBase, radius: 260, simY: cappedY })).toBe(true);
+
+      // Non-Law Boss (Ironspine, live radius 44) stays pinned at 148 (147 false / 148 true)
+      const liveIronY = getBossEngageY({
+        isBoss: true,
+        tidebringerId: 'tidebringer-ironspine',
+        formIndex: 1,
+        radius: 44,
+      });
+      expect(liveIronY).toBe(148);
+      const ironspine = makeAsher({
+        id: 951,
+        kind: 'tidebringer-ironspine',
+        name: '执潮者 · 铁脊',
+        isBoss: true,
+        formIndex: 1,
+        simY: liveIronY,
+        radius: 44,
+      });
+      expect(bot.isEngageableAsher({ ...ironspine, simY: liveIronY - 1 })).toBe(false);
+      expect(bot.isEngageableAsher({ ...ironspine, simY: liveIronY })).toBe(true);
+
+      // Verify detectActiveAshencrownForm gate inside decideThrottleAction:
+      // Form 1 shrinks mid-reload grace window (midReloadFrac 0.82 -> 0.68, safeMidReloadWindow 29 -> 24
+      // on ridgebreaker Tier-1 reloadTicks=36). At ticksSinceShot=26 and heatRatio=0.80 (> safeCeiling),
+      // Form 1 entering at simY=180 MUST NOT trigger early downshift (holds mid-reload: action='none'),
+      // whereas Form 1 engaged at simY=181 MUST trigger early downshift (action='down').
+      const makeRidgeSnap = (boss: ReturnType<typeof makeAsher>, tick: number, heat: number) => ({
+        tick,
+        tide: 20,
+        hp: 100,
+        maxHp: 100,
+        hitstopMs: 0,
+        hasEngageable: true,
+        turret: {
+          heat,
+          maxHeat: 100,
+          throttleTier: 1,
+          overheated: false,
+          inRedlineZone: heat >= 70,
+        },
+        ashers: [boss],
+      });
+      const ctl180 = bot.createControllerState();
+      const ctl181 = bot.createControllerState();
+      // Prime a verified Tier-1 shot at tick=100 (heat jump 0.62 -> 0.80) so lastShotTick=100, lastShotTier=1
+      bot.decideThrottleAction('tactical', 'ridgebreaker', makeRidgeSnap({ ...ashenBase, simY: liveAshenY - 1 }, 99, 62), ctl180, []);
+      bot.decideThrottleAction('tactical', 'ridgebreaker', makeRidgeSnap({ ...ashenBase, simY: liveAshenY - 1 }, 100, 80), ctl180, []);
+      bot.decideThrottleAction('tactical', 'ridgebreaker', makeRidgeSnap({ ...ashenBase, simY: liveAshenY }, 99, 62), ctl181, []);
+      bot.decideThrottleAction('tactical', 'ridgebreaker', makeRidgeSnap({ ...ashenBase, simY: liveAshenY }, 100, 80), ctl181, []);
+      expect(ctl180.lastShotTick).toBe(100);
+      expect(ctl181.lastShotTick).toBe(100);
+
+      // At tick=126 (ticksSinceShot=26: inside 29-tick normal window, outside 24-tick Form-1 window):
+      const dec180 = bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        makeRidgeSnap({ ...ashenBase, simY: liveAshenY - 1 }, 126, 80),
+        ctl180,
+        [],
+      );
+      const dec181 = bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        makeRidgeSnap({ ...ashenBase, simY: liveAshenY }, 126, 80),
+        ctl181,
+        [],
+      );
+      expect(dec180.action).toBe('none');
+      expect(dec181.action).toBe('down');
+
+      // Form 2 law (+15% speed in cinderlob lead) remains active even if simY < 181,
+      // while Form 1 entering at simY=180 does NOT alter lead.
+      const fodder = makeAsher({ id: 952, kind: 'ash-crawler', simX: 270, simY: 420, radius: 14 });
+      const aimNoLaw = bot.decideAim('tactical', 'cinderlob', [fodder], []);
+      const aimForm1Entering = bot.decideAim(
+        'tactical',
+        'cinderlob',
+        [{ ...ashenBase, simY: liveAshenY - 1 }, fodder],
+        [],
+      );
+      const aimForm2AboveFloor = bot.decideAim(
+        'tactical',
+        'cinderlob',
+        [{ ...ashenBase, formIndex: 2, simY: 160 }, fodder],
+        [],
+      );
+      expect(aimForm1Entering.aimY).toBeCloseTo(aimNoLaw.aimY, 6);
+      expect(aimForm2AboveFloor.aimY).toBeGreaterThan(aimNoLaw.aimY);
     });
   });
 });

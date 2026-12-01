@@ -150,6 +150,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
   const ROAD_RIGHT = 490;
   const TOP_ENGAGE_Y = 74;
   const BOSS_ENGAGE_Y = 148;
+  const LAW_BOSS_HUD_BOTTOM_Y = 130;
+  const ASHENCROWN_DEFAULT_RADIUS = 51;
+  const BOSS_RADIUS_MAX = 200;
   const MAX_AIM_Y = 844;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
@@ -205,6 +208,12 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     'survival-aegis-discharge',
     'chassis-shoulder-autocannon',
     'ballistics-arc-pylon-beacon',
+    // Batch 2A expansion cards (546bbb8)
+    'chassis-quench-discharge',
+    'ballistics-casing-bypass',
+    'ballistics-scorch-fuel-air',
+    'ballistics-pain-shackle',
+    'survival-kinetic-bulwark-slam',
   ];
 
   const KNOWN_TUNING_IDS: readonly string[] = [
@@ -279,6 +288,24 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     };
   }
 
+  function isAshencrownSnapshot(a: TelemetryAsherSnapshot): boolean {
+    return (
+      a.kind === 'tidebringer-ashencrown' ||
+      (typeof a.name === 'string' && a.name.indexOf('终烬') >= 0)
+    );
+  }
+
+  function resolveBossEngageY(a: TelemetryAsherSnapshot): number {
+    if (isAshencrownSnapshot(a)) {
+      const radius =
+        typeof a.radius === 'number' && Number.isFinite(a.radius) && a.radius > 0
+          ? Math.min(BOSS_RADIUS_MAX, a.radius)
+          : ASHENCROWN_DEFAULT_RADIUS;
+      return Math.max(BOSS_ENGAGE_Y, LAW_BOSS_HUD_BOTTOM_Y + radius);
+    }
+    return BOSS_ENGAGE_Y;
+  }
+
   function isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean {
     if (a == null || !(a.hp > 0)) {
       return false;
@@ -286,7 +313,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (a.invulnerable === true) {
       return false;
     }
-    if (a.isBoss && a.simY < BOSS_ENGAGE_Y) {
+    if (a.isBoss && a.simY < resolveBossEngageY(a)) {
       return false;
     }
     const radius = typeof a.radius === 'number' && Number.isFinite(a.radius) ? a.radius : 0;
@@ -315,9 +342,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         a &&
         a.isBoss &&
         a.hp > 0 &&
-        (a.simY >= BOSS_ENGAGE_Y || (Number.isFinite(a.formIndex) && a.formIndex >= 2)) &&
-        (a.kind === 'tidebringer-ashencrown' ||
-          (typeof a.name === 'string' && a.name.indexOf('终烬') >= 0))
+        isAshencrownSnapshot(a) &&
+        (a.simY >= resolveBossEngageY(a) || (Number.isFinite(a.formIndex) && a.formIndex >= 2))
       ) {
         return Number.isFinite(a.formIndex) && a.formIndex >= 1 ? Math.trunc(a.formIndex) : 1;
       }
@@ -457,11 +483,11 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       heatPerShot *= 1.66;
     }
     if (hasCard(appliedCardIds, 'chassis-overheat-blast')) {
-      heatPerShot *= 1.08;
+      heatPerShot *= 1.04;
     }
-    // [R30-2] #55 shoulder-autocannon applies 1.15x main turret heat per shot (1e36192)
+    // [R30-2] #55 shoulder-autocannon applies 1.08x main turret heat per shot (546bbb8)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
-      heatPerShot *= 1.15;
+      heatPerShot *= 1.08;
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
@@ -482,7 +508,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (ashencrownForm === 3) {
       heatPerShot *= 1.18;
     }
-    // [R30-2 / R31-2] #21 gearshift-surge: 0.55x during 0.80s surge window, 1.0x fresh (<2.2s),
+    // [R30-2 / R31-2] #21 gearshift-surge: 0.65x during 0.80s surge window (546bbb8), 1.0x fresh (<2.2s),
     // 1.30x only when stale (>=2.2s); default to conservative 1.30x when called statelessly.
     if (hasCard(appliedCardIds, 'chassis-gearshift-surge')) {
       const mult =
@@ -491,14 +517,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           : 1.3;
       heatPerShot *= mult;
     }
-    // [R30-2] #22 redline-governor grants 0.76x shot heat (1e36192) ONLY when heatRatioBeforeShot >= 0.70
+    // [R30-2] #22 redline-governor grants 0.88x shot heat (546bbb8) ONLY when heatRatioBeforeShot >= 0.70
     // (leave un-discounted when currentHeatRatio < 0.70 or for upshift surcharges passed as -1)
     if (
       hasCard(appliedCardIds, 'chassis-redline-governor') &&
       currentHeatRatio >= 0.7 &&
       currentHeatRatio < 0.9
     ) {
-      heatPerShot *= 0.76;
+      heatPerShot *= 0.88;
     }
     return heatPerShot;
   }
@@ -1417,7 +1443,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     const activeGearshiftMult = !hasGearshiftSurge
       ? 1.0
       : tick <= controller.gearshiftSurgeEndTick - 2 && controller.gearshiftSurgeShotsUsed < 4
-        ? 0.55
+        ? 0.65
         : controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 124
           ? 1.3
           : 1.0;
@@ -1952,7 +1978,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       return finish('none', holdFireAtT0);
     }
 
-    // [R31-2] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge (0.55x heat,
+    // [R31-2] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge (0.65x heat,
     // 1.18x dmg, +25% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
     if (
       hasGearshiftSurge &&
@@ -1962,7 +1988,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       (controller.gearshiftStaleStartTick < 0 || tick - controller.gearshiftStaleStartTick >= 110)
     ) {
       if (currentTier === 1) {
-        if (canSafelyUpshiftTo(2, 0.55)) {
+        if (canSafelyUpshiftTo(2, 0.65)) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = 2;
           return finish('up', false);
@@ -1972,7 +1998,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           controller.pendingTargetTier = 0;
           return finish('down', shouldHoldFireOnDownshift());
         }
-      } else if (currentTier === 0 && canSafelyUpshiftTo(1, 0.55)) {
+      } else if (currentTier === 0 && canSafelyUpshiftTo(1, 0.65)) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
         return finish('up', false);
@@ -2230,6 +2256,17 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         return 84;
       case 'ballistics-arc-pylon-beacon':
         return 68;
+      // Batch 2A expansion cards (546bbb8)
+      case 'chassis-quench-discharge':
+        return ownsRedlineGov ? 58 : 74;
+      case 'ballistics-casing-bypass':
+        return turretId === 'ashlance' || turretId === 'ridgebreaker' ? 84 : 74;
+      case 'ballistics-scorch-fuel-air':
+        return turretId === 'cinderlob' ? 88 : 76;
+      case 'ballistics-pain-shackle':
+        return turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 80 : 70;
+      case 'survival-kinetic-bulwark-slam':
+        return hpRatio < 0.75 ? 84 : 76;
       default:
         return 50;
     }
