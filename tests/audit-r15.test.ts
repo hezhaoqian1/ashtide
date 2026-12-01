@@ -753,8 +753,8 @@ describe('R15 Retroactive 5-Category Quality Audit Regressions', () => {
         s.renderWorld(1);
         s.renderHud();
 
-        // World defense-line strip (0xe58635 in Flash-OFF, 0xfb923c in Flash-ON) vs asphalt #25282f
-        const stripRect = fxGfx.fillRects.find((c) => c.color === 0xe58635 || c.color === 0xfb923c);
+        // World defense-line strip (0xf46060 in Flash-OFF, 0xfb923c in Flash-ON) vs asphalt #25282f
+        const stripRect = fxGfx.fillRects.find((c) => c.color === 0xf46060 || c.color === 0xfb923c);
         expect(stripRect).toBeDefined();
         expect(contrastRatioHex(stripRect!.color, stripRect!.alpha, 0x25282f)).toBeGreaterThanOrEqual(3.0);
         worldStripLums.push(hexRelLum(blendOverBg(stripRect!.color, stripRect!.alpha, 0x25282f)));

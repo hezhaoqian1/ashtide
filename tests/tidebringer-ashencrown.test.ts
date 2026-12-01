@@ -427,7 +427,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(law2Ev?.value).toBe(2);
     expect(boss.formIndex).toBe(2);
     expect(boss.hp).toBe(Math.ceil(7200 * 0.66)); // 4752
-    expect(boss.shield).toBe(Math.round(7200 * 0.18)); // 1296
+    expect(boss.shield).toBe(Math.round(7200 * 0.1)); // 720
     expect(boss.phaseTransitionTicks).toBe(Math.round(0.55 * TICK_RATE)); // 33
     expect(getActiveTidebringerRuleOverride(state)).toEqual({
       kind: 'swarm_tempo_surge',
@@ -1166,5 +1166,94 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(t15State.ashers.some((a) => a.isBoss)).toBe(false);
     expect(t15State.ashers.some((a) => a.id === bystander.id && a.hp > 0)).toBe(true);
     expect(t15State.phase).toBe('combat');
+  });
+
+  it('9. [R15-1 · P1 · Class 5] trims Ashencrown P2 static shield sponge, enables 5% ranged_barrage interrupt with 30% shield backfire, and resets threshold cleanly on P3', () => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const p2 = def.phases[1]!;
+    expect(p2.shieldGrantRatio, 'P2 static shield trimmed <= 0.12 (no 1296-shield wall)').toBeLessThanOrEqual(0.12);
+    expect(p2.shieldDamageReduction, 'P2 shield DR trimmed <= 0.28').toBeLessThanOrEqual(0.28);
+    expect(p2.pressure?.kind).toBe('ranged_barrage');
+    if (p2.pressure?.kind === 'ranged_barrage') {
+      expect(p2.pressure.telegraphSec, 'P2 barrage telegraph >= 1.2s for cinderlob/mawbore counterplay').toBeGreaterThanOrEqual(1.2);
+    }
+
+    // Enter Phase 2 -> verify chargeInterruptThresholdRatio === 0.05 (5% = 360 dmg)
+    const state = createSimState(20099, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 200,
+      turretSpec: makePrecisionTurret({ damage: 3000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    // Push into Phase 2
+    for (let t = 0; t < 15 && boss.formIndex < 2; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(2);
+    expect(boss.shield).toBe(Math.round(7200 * p2.shieldGrantRatio));
+    expect(boss.chargeInterruptThresholdRatio, 'Law-2 ranged_barrage stamps 0.05 (5%) interrupt threshold').toBeCloseTo(
+      0.05,
+      6,
+    );
+
+    // Wait out transition stagger and start ranged_barrage telegraph with full P2 shield (720)
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    }
+    state.ashers = [boss];
+    boss.y = 440; // inside ranged_barrage range (600 * 0.75 = 450px from defenseLineY=820 -> y >= 370)
+    boss.shield = boss.maxShield;
+    boss.pressureCooldownTicks = 1;
+    stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+    expect(boss.telegraphKind).toBe('ranged_barrage');
+
+    // Deal ~380 shield damage (>= 5% of 7200 = 360, strictly < old 10% = 720!) -> MUST interrupt barrage AND backfire 30% maxShield!
+    const shieldBeforeShot = boss.shield;
+    const expectedBackfire = Math.round(boss.maxShield * 0.3);
+    state.turret.spec = makePrecisionTurret({ damage: 500 }); // 500 * (1 - 0.24) = 380 shield dmg -> shield 720 - 380 = 340, then -216 backfire = 124!
+    state.turret.fireCooldown = 0;
+    let interrupted = false;
+    for (let t = 0; t < 12 && !interrupted; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      if (
+        evs.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === boss.id,
+        )
+      ) {
+        interrupted = true;
+      }
+    }
+    expect(interrupted, '380 dmg (>= 5% = 360, < old 10% = 720) interrupts P2 ranged_barrage').toBe(true);
+    expect(boss.telegraphKind).toBeNull();
+    expect(boss.chargeInterruptStaggerTicks ?? 0, 'non-Breachfang interrupt keeps 0 stagger ticks').toBe(0);
+    // Shield lost >= direct hit (~380) + 30% maxShield backfire (~216) = ~596 (leaving <= 130 vs ~340 without backfire!)
+    expect(
+      shieldBeforeShot - boss.shield,
+      'barrage interrupt shatters extra 30% maxShield backfire',
+    ).toBeGreaterThanOrEqual(360 + expectedBackfire - 5);
+
+    // Transition into Phase 3 -> chargeInterruptThresholdRatio MUST reset cleanly to 0 (no P2 state residue!)
+    state.turret.spec = makePrecisionTurret({ damage: 4000 });
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && boss.formIndex < 3; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(boss.formIndex).toBe(3);
+    expect(boss.chargeInterruptThresholdRatio, 'P3 transition resets chargeInterruptThresholdRatio cleanly to 0').toBe(0);
   });
 });

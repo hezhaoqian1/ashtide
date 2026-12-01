@@ -3798,6 +3798,7 @@ describe('Ashtide game data validation', () => {
               ...c.ruleHook.effects[0]!,
               kind: 'quench_discharge_cone',
               minHeatRatio: 0.6,
+              minVentHeat: 25,
               maxVentHeat: 25,
               damagePerVentedHeat: 1.4,
             } as (typeof c.ruleHook.effects)[number],
@@ -3806,8 +3807,8 @@ describe('Ashtide game data validation', () => {
       })),
     );
     expect(
-      warnQuenchRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('maxVentHeat')),
-      'must warn when quench_discharge_cone maxVentHeat <= minHeatRatio * HEAT_MAX constant-folds damage',
+      warnQuenchRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('constant-folds')),
+      'must warn when quench_discharge_cone minVentHeat >= maxVentHeat constant-folds damage',
     ).toBe(true);
     const warnBypassRes = validateGameData({
       ...withMutatedExpansion('ballistics-casing-bypass', (c) => ({
@@ -4479,5 +4480,223 @@ describe('Ashtide game data validation', () => {
       },
     }));
     expect(validateGameData(d07InvertingAdr).ok, '[D-07] must reject 0.13/0.095 10%-HP inversion (< 1.05x)').toBe(false);
+  });
+
+  it('[R15-Audit & Commit 4E] closes R15-01..R15-08: purge-shield tightening, blood-surge/kill-vent/turret copy honesty, counter-salvo/alternating/salvage/trifurcate/feed-servo rebalance & validator gaps', () => {
+    const withMutatedCard = (
+      cardId: string,
+      mutate: (c: UpgradeCardDef) => UpgradeCardDef,
+    ): GameDataBundle => ({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) => (c.id === cardId ? mutate(c) : c)),
+    });
+
+    // [R15-01] manual_vent_barrier tightened bounds (blocks 30/45, 45/38 stat-stick probe P1) & live tightening + honest copy
+    const p1PurgeBypass = withMutatedCard('survival-emergency-purge-shield', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'manual_vent_barrier',
+            minPeakHeat: 45,
+            coolTargetHeat: 38,
+            barrierGrant: 30,
+            maxBarrier: 45,
+            overheatSelfDamage: 5,
+            maxGrantsPerTide: 1,
+          },
+        ],
+      },
+    }));
+    const p1PurgeRes = validateGameData(p1PurgeBypass);
+    expect(p1PurgeRes.ok, '[R15-01] must reject 30/45 & 45/38 manual_vent_barrier stat-stick').toBe(false);
+    expect(p1PurgeRes.errors.some((e) => e.includes('manual_vent_barrier') && e.includes('minPeakHeat'))).toBe(true);
+    expect(p1PurgeRes.errors.some((e) => e.includes('manual_vent_barrier') && e.includes('barrierGrant'))).toBe(true);
+    expect(p1PurgeRes.errors.some((e) => e.includes('manual_vent_barrier') && e.includes('maxBarrier'))).toBe(true);
+    const livePurge = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
+    const livePurgeEff = livePurge.ruleHook.effects[0] as Extract<CardEffect, { kind: 'manual_vent_barrier' }>;
+    expect(livePurgeEff.minPeakHeat).toBeGreaterThanOrEqual(55);
+    expect(livePurgeEff.minPeakHeat - livePurgeEff.coolTargetHeat).toBeGreaterThanOrEqual(7);
+    expect(livePurgeEff.barrierGrant).toBeLessThanOrEqual(20);
+    expect(livePurgeEff.maxBarrier).toBeLessThanOrEqual(36);
+    expect(livePurge.ruleHook.ruleChangeSummary).toContain('清潮');
+
+    // [R15-02] tide-blood-surge copy must NOT falsely claim single normal-asher breach breaks 8% cap on all turrets
+    const liveBlood = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!;
+    expect(liveBlood.ruleHook.tradeoffSummary).not.toContain('单次普怪漏防即可击穿');
+
+    // [R15-03 / C4-2] chassis-kill-vent & tidereel copy synced with main@0beb904 decoupled 50% overheat lock-cut
+    const liveKillVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    expect(liveKillVent.ruleHook.ruleChangeSummary).toContain('独立削减');
+    const codexText = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexText).toContain('独立缩锁');
+
+    // [R15-04] survival-reactive-counterbarrage rescues 78.6% stagger self-stun (<=0.35s stagger, >=5 heat refund; preserves 0.68x contract)
+    const liveCounter = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    const liveCounterEff = liveCounter.ruleHook.effects[0] as Extract<CardEffect, { kind: 'hit_triggered_counter_salvo' }>;
+    expect(liveCounterEff.fireStaggerSec).toBeLessThanOrEqual(0.35 + 1e-9);
+    expect(liveCounterEff.heatRefundOnHit).toBeGreaterThanOrEqual(5 - 1e-9);
+
+    // [R15-05] alternating-barrels excludes ridgebreaker trap; armor-salvage-bounty buffed (215 radius / 62% strip); trifurcate-prism nudged for ashlance
+    const liveAlt = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!;
+    expect(liveAlt.draftPolicy.excludedTurrets ?? []).toContain('ridgebreaker');
+    const liveSalvage = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!;
+    const liveSalvageEff = liveSalvage.ruleHook.effects[0] as Extract<CardEffect, { kind: 'armor_break_salvage_surge' }>;
+    expect(liveSalvageEff.pulseRadius).toBeGreaterThanOrEqual(210);
+    expect(liveSalvageEff.nearbyShieldStripRatio).toBeGreaterThanOrEqual(0.6 - 1e-9);
+    const liveTri = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!;
+    const liveTriEff = liveTri.ruleHook.effects[0] as Extract<CardEffect, { kind: 'split_projectile' }>;
+    expect(liveTriEff.damageMultiplier).toBeGreaterThanOrEqual(0.47 - 1e-9);
+    expect(liveTriEff.spreadAddDeg).toBe(23);
+    expect(liveTriEff.pierceDelta).toBe(-1);
+
+    // [R15-06] Validator gaps closed: missing_hp_overdrive pure 1..9 peak sweep, base copy guards, split_projectile tight-boss stat-stick & overheat_blast fuzz guard
+    // 0.12 FR / 0.055 heat passes >= 0.45*FR, 50% HP <= 1.27x (max 1.261x), and 10% HP >= 1.05x (min 1.218x), triggering ONLY the new 1..9 peak guard (1.384x > 1.32x at 20% HP on cinderlob)
+    const r15OverPeakAdr = withMutatedCard('survival-redline-adrenaline', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'missing_hp_overdrive',
+            fireRatePer10PctMissing: 0.12,
+            heatPerShotPer10PctMissing: 0.055,
+            tideRepairMultiplier: 0.5,
+          },
+        ],
+      },
+    }));
+    const r15PeakRes = validateGameData(r15OverPeakAdr);
+    expect(r15PeakRes.ok, '[R15-06] must reject missing_hp_overdrive spiking > 1.32x at 20-30% HP').toBe(false);
+    expect(
+      r15PeakRes.errors.some((e) => e.includes('peak sustained DPS gain') && e.includes('<= 1.32x')),
+      '[R15-06] failure must specifically originate from the new 1..9 peak sweep guard',
+    ).toBe(true);
+    const r15ShortTradeoff = withMutatedCard('chassis-kill-vent', (c) => ({
+      ...c,
+      ruleHook: { ...c.ruleHook, tradeoffSummary: '无' },
+    }));
+    const r15ShortRes = validateGameData(r15ShortTradeoff);
+    expect(r15ShortRes.ok, '[R15-06] must reject base card tradeoffSummary < 12 chars').toBe(false);
+    expect(r15ShortRes.errors.some((e) => e.includes('tradeoffSummary') && e.includes('12 characters'))).toBe(true);
+    const r15BloatedRule = withMutatedCard('chassis-kill-vent', (c) => ({
+      ...c,
+      ruleHook: { ...c.ruleHook, ruleChangeSummary: '超长测试文案'.repeat(55) },
+    }));
+    const r15BloatedRes = validateGameData(r15BloatedRule);
+    expect(r15BloatedRes.ok, '[R15-06] must reject base card ruleChangeSummary > 250 chars').toBe(false);
+    expect(r15BloatedRes.errors.some((e) => e.includes('ruleChangeSummary length') && e.includes('<= 250'))).toBe(true);
+    const r15TightSplit = withMutatedCard('ballistics-trifurcate-prism', (c) => ({
+      ...c,
+      ruleHook: {
+        ...c.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 3,
+            spreadAddDeg: 10,
+            damageMultiplier: 0.48,
+            pierceDelta: 0,
+            blastRadiusMultiplier: 1,
+          },
+        ],
+      },
+    }));
+    const r15SplitRes = validateGameData(r15TightSplit);
+    expect(r15SplitRes.ok, '[R15-06] must reject tight 10-deg 0-pierce-loss 1.44x split_projectile boss stat-stick').toBe(false);
+    expect(r15SplitRes.errors.some((e) => e.includes('split_projectile') && e.includes('pierceDelta <= -1'))).toBe(true);
+    // Fuzz termination guard: non-positive fireRate/heatPerShot must never hang the 60Hz overheat_blast while loop
+    const r15ZeroRateFuzz: GameDataBundle = {
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'tidereel' ? { ...t, stats: { ...t.stats, fireRate: 0, heatPerShot: 0 } } : t,
+      ),
+    };
+    const r15FuzzRes = validateGameData(r15ZeroRateFuzz);
+    expect(r15FuzzRes.ok, '[R15-06] malformed zero-rate turret bundle must terminate cleanly with ok=false').toBe(false);
+
+    // [R15-07] tuning-feed-servo parity rescue under 4-tier Redline
+    const liveFeed = FIELD_TUNINGS.find((t) => t.id === 'tuning-feed-servo')!;
+    expect(liveFeed.effect.kind).toBe('fire_cadence');
+    if (liveFeed.effect.kind === 'fire_cadence') {
+      expect(liveFeed.effect.fireRateBonusRatio).toBeGreaterThanOrEqual(0.013 - 1e-9);
+      expect(liveFeed.effect.heatPerShotMultiplier ?? 1).toBeLessThanOrEqual(0.992 + 1e-9);
+    }
+
+    // [R15-08] Turret pixel-vs-road unit copy honesty on cinderlob & mawbore
+    const cinder = TURRETS.find((t) => t.id === 'cinderlob')!;
+    const maw = TURRETS.find((t) => t.id === 'mawbore')!;
+    expect(cinder.weaknesses.join(' ')).not.toContain('逼近 70 单位爆心边缘');
+    expect(maw.personality).not.toContain('220 路距死区');
+  });
+
+  it('[R41-D1/D3 & C4-2 Sync] guards extreme fireRate=1e15 overheat_blast loop cap, validates quench_discharge_cone.minVentHeat & dynamic fold warning, and syncs #02 kill-vent decoupled lock-cut copy', () => {
+    const withMutatedExpansion = (
+      cardId: string,
+      mutate: (c: (typeof EXPANSION_UPGRADE_CARDS)[number]) => (typeof EXPANSION_UPGRADE_CARDS)[number],
+    ): GameDataBundle => ({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => (c.id === cardId ? mutate(c) : c)),
+    });
+
+    // 1. [R41-D1] Extreme fireRate = 1e15 must terminate instantly (shotsInTick < 8 cap) without hanging
+    const extremeRateBundle: GameDataBundle = {
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'tidereel' ? { ...t, stats: { ...t.stats, fireRate: 1e15, heatPerShot: 0.0001 } } : t,
+      ),
+    };
+    const t0 = Date.now();
+    const extremeRes = validateGameData(extremeRateBundle);
+    expect(Date.now() - t0, '[R41-D1] extreme fireRate=1e15 must terminate in < 1000ms').toBeLessThan(1000);
+    expect(extremeRes.ok).toBe(false);
+
+    // 2. [R41-D3] quench_discharge_cone.minVentHeat validation (rejects NaN, <0, >maxVentHeat) & eliminates false constant-fold warning on live 10..28 curve
+    for (const badMinVent of [Number.NaN, -5, 40]) {
+      const badRes = validateGameData(
+        withMutatedExpansion('chassis-quench-discharge', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'quench_discharge_cone',
+                minVentHeat: badMinVent,
+                maxVentHeat: 28,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      );
+      expect(badRes.ok, `[R41-D3] must reject minVentHeat=${badMinVent}`).toBe(false);
+      expect(
+        badRes.errors.some((e) => e.includes('quench_discharge_cone') && e.includes('minVentHeat')),
+        `[R41-D3] error must cite minVentHeat for ${badMinVent}`,
+      ).toBe(true);
+    }
+    const liveFullRes = validateGameData({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+    });
+    expect(liveFullRes.errors).toEqual([]);
+    expect(
+      liveFullRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('constant-folds')),
+      '[R41-D3] live 10..28 dynamic quench curve must NOT false-positive constant-fold warning',
+    ).toBe(false);
+
+    // 3. [C4-2] #02 kill-vent copy synced to main@0beb904 decoupled 50% overheat lock-cut (no longer falsely claiming shared 10.0/s budget)
+    const liveKillVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    expect(liveKillVent.ruleHook.ruleChangeSummary).not.toContain('共用');
+    expect(liveKillVent.ruleHook.tradeoffSummary).not.toContain('共用');
+    const tidereel = TURRETS.find((t) => t.id === 'tidereel')!;
+    expect(tidereel.strengths.join(' ')).not.toContain('共用');
+    const codexText = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexText).not.toContain('与排热共用');
   });
 });

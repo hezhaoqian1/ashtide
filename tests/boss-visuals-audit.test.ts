@@ -7048,6 +7048,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
               o.color === 0xfef08a ||
               o.color === 0xfff7ed ||
               o.color === 0xfef3c7 ||
+              o.color === 0xfbbf24 ||
               o.color === 0xf59e0b),
         );
         expect(bandRects.length, `${tc.label}: draws blastBand rects`).toBeGreaterThan(0);
@@ -8868,6 +8869,308 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           `flash=${flashEnabled}: no clamped front line path at TOP_ENGAGE_Y (74)`,
         ).toBe(false);
       }
+    });
+  });
+
+  describe('Commit #36 — Boss Counterplay Payoff (Barrage Shield Backfire & Disciplined Heat-Flare Relief)', () => {
+    it('1. upgrades ranged_barrage interrupt with shield drop to 齐射反噬! + shatter ring/8 shards + shield clang (WCAG >= 3.0:1, 6-level monotonic, 0 strokePath) while preserving 齐射打断!/冲锋打断! controls', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        capturePreStepAsherSnapshots: () => void;
+        renderWorld: (alpha: number) => void;
+        sweepCalloutLabel: AuditMockText;
+        impactRings: Array<{ active: boolean; x: number; y: number; endRadius: number; color: number }>;
+        particles: Array<{ active: boolean; x: number; y: number; kind: string; color: number; clipToHighway?: boolean }>;
+        soundEngine: {
+          playBossAbility: (ability: string, phase: string) => void;
+          playShieldBlockClang: () => void;
+        };
+      };
+
+      const levels = [
+        { flashEnabled: false, flashIntensity: 0 },
+        { flashEnabled: true, flashIntensity: 0.05 },
+        { flashEnabled: true, flashIntensity: 0.1 },
+        { flashEnabled: true, flashIntensity: 0.25 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 1.0 },
+      ];
+
+      let prevShardLum = -1;
+      for (const lv of levels) {
+        const crown = makeAshencrownAsher({
+          id: 3601,
+          formIndex: 2,
+          x: 270,
+          y: 440,
+          shield: 720,
+          maxShield: 720,
+          entranceComplete: true,
+        });
+        crown.telegraphKind = 'ranged_barrage';
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.ashers = [crown];
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lv };
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+        const clangSpy = vi.spyOn(internals.soundEngine, 'playShieldBlockClang');
+
+        internals.capturePreStepAsherSnapshots();
+        // Simulate Commit #35 barrage interrupt 30% shield backfire dropping shield 720 -> 124
+        crown.shield = 124;
+        crown.telegraphKind = null;
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 1600,
+            targetId: crown.id,
+            kind: crown.kind,
+            abilityKind: 'charge_interrupt',
+            phase: 'trigger',
+            x: crown.x,
+            y: crown.y,
+            value: 0,
+          } as SimEvent,
+        ]);
+
+        expect(internals.sweepCalloutLabel.text, `fi=${lv.flashIntensity}: upgrades callout to 齐射反噬!`).toBe(
+          '齐射反噬!',
+        );
+        expect(clangSpy, `fi=${lv.flashIntensity}: layers shield shatter clang SFX`).toHaveBeenCalledTimes(1);
+        clangSpy.mockRestore();
+
+        // Extra wide cyan shield-shatter ring (endRadius > 110 vs standard 96)
+        const shatterRing = internals.impactRings.find(
+          (r) => r.active && r.endRadius > 110 && (r.color === 0x7dd3fc || r.color === 0x5ea3cc),
+        );
+        expect(shatterRing, `fi=${lv.flashIntensity}: emits wide cyan shield-shatter outer ring`).toBeDefined();
+
+        // 8 radial highway-clipped shatter shards
+        const shards = internals.particles.filter((p) => p.active && p.kind === 'shard');
+        expect(shards.length, `fi=${lv.flashIntensity}: emits 8 radial backfire shatter shards`).toBe(8);
+        for (const sh of shards) {
+          expect(sh.clipToHighway).toBe(true);
+        }
+
+        // Render shards & verify 0 strokePath, WCAG >= 3.0:1 vs #25282f, and 6-level monotonicity
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) {
+          if (p.kind !== 'shard') p.active = false;
+        }
+        s.fxGfx.clear();
+        internals.renderWorld(1);
+        expect(s.fxGfx.strokePathCount).toBe(0);
+        const shardTris = s.fxGfx.ops.filter(
+          (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 440) <= 60,
+        );
+        expect(shardTris.length).toBe(16); // 8 quad shards = 16 tris
+        let minLum = Number.POSITIVE_INFINITY;
+        for (const tri of shardTris) {
+          const cr = blendedContrastRatio(tri.color ?? 0, tri.alpha ?? 1, BOSS_ASPHALT_HEX);
+          expect(cr, `shard CR >= 3.0:1 at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(3.0);
+          const lum = relativeLuminance(blendOverBg(tri.color ?? 0, tri.alpha ?? 1, BOSS_ASPHALT_HEX));
+          if (lum < minLum) minLum = lum;
+        }
+        expect(minLum, `shard luminance monotonic at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(
+          prevShardLum - 1e-6,
+        );
+        prevShardLum = minLum;
+      }
+
+      // Control A: Unshielded ranged_barrage interrupt (shield 0 -> 0) preserves canonical 齐射打断! & 0 shatter shards/clang
+      const crownUnshielded = makeAshencrownAsher({
+        id: 3602,
+        formIndex: 2,
+        x: 270,
+        y: 440,
+        shield: 0,
+        maxShield: 720,
+        entranceComplete: true,
+      });
+      crownUnshielded.telegraphKind = 'ranged_barrage';
+      s.sim.ashers = [crownUnshielded];
+      for (const p of internals.particles) p.active = false;
+      const ctrlClangA = vi.spyOn(internals.soundEngine, 'playShieldBlockClang');
+      internals.capturePreStepAsherSnapshots();
+      crownUnshielded.telegraphKind = null;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1605,
+          targetId: crownUnshielded.id,
+          kind: crownUnshielded.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: crownUnshielded.x,
+          y: crownUnshielded.y,
+          value: 0,
+        } as SimEvent,
+      ]);
+      expect(internals.sweepCalloutLabel.text).toBe('齐射打断!');
+      expect(ctrlClangA).toHaveBeenCalledTimes(0);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length).toBe(0);
+      ctrlClangA.mockRestore();
+
+      // Control B: Shielded lunge_surge interrupt (Breachfang) preserves 冲锋打断! & 0 shield clang
+      const bf = makeBreachfangAsher({
+        id: 3603,
+        formIndex: 1,
+        x: 270,
+        y: 360,
+        shield: 100,
+        maxShield: 108,
+      });
+      bf.telegraphKind = 'lunge_surge';
+      s.sim.tide = 15;
+      s.sim.ashers = [bf];
+      for (const p of internals.particles) p.active = false;
+      const ctrlClangB = vi.spyOn(internals.soundEngine, 'playShieldBlockClang');
+      internals.capturePreStepAsherSnapshots();
+      bf.shield = 20;
+      bf.telegraphKind = null;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1610,
+          targetId: bf.id,
+          kind: bf.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: bf.x,
+          y: bf.y,
+          value: 0,
+        } as SimEvent,
+      ]);
+      expect(internals.sweepCalloutLabel.text).toBe('冲锋打断!');
+      expect(ctrlClangB).toHaveBeenCalledTimes(0);
+      ctrlClangB.mockRestore();
+    });
+
+    it('2. rewards disciplined non-overheated heat_flare defense on T5 Ironspine with cool-cyan turret relief ring, 6 upward vent sparks (WCAG >= 3.0:1, 6-level monotonic), and playHeatVent(false), keeping crimson penalty on overheat', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        renderWorld: (alpha: number) => void;
+        sweepCalloutLabel: AuditMockText;
+        impactRings: Array<{ active: boolean; x: number; y: number; color: number }>;
+        particles: Array<{ active: boolean; x: number; y: number; vy: number; kind: string; color: number }>;
+        soundEngine: {
+          playHeatVent: (overheated?: boolean) => void;
+        };
+      };
+      const iron = makeIronspineAsher({ id: 3610, formIndex: 2, x: 270, y: 280 });
+      s.sim.tide = 5;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [iron];
+
+      const levels = [
+        { flashEnabled: false, flashIntensity: 0 },
+        { flashEnabled: true, flashIntensity: 0.05 },
+        { flashEnabled: true, flashIntensity: 0.1 },
+        { flashEnabled: true, flashIntensity: 0.25 },
+        { flashEnabled: true, flashIntensity: 0.5 },
+        { flashEnabled: true, flashIntensity: 1.0 },
+      ];
+
+      // Case A: Disciplined cooling (overheated === false) -> cool-cyan relief ring + 6 upward sparks + playHeatVent(false), 0 callout clutter
+      let prevSparkLum = -1;
+      for (const lv of levels) {
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = 52;
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, ...lv };
+        internals.sweepCalloutLabel.setVisible(false);
+        internals.sweepCalloutLabel.setText('');
+        for (const r of internals.impactRings) r.active = false;
+        for (const p of internals.particles) p.active = false;
+        const ventSpy = vi.spyOn(internals.soundEngine, 'playHeatVent');
+
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 1620,
+            targetId: iron.id,
+            kind: iron.kind,
+            abilityKind: 'heat_flare',
+            phase: 'trigger',
+            x: iron.x,
+            y: iron.y,
+            value: 15,
+          } as SimEvent,
+        ]);
+
+        expect(ventSpy, `fi=${lv.flashIntensity}: plays cool relief vent SFX`).toHaveBeenCalledWith(false);
+        ventSpy.mockRestore();
+        expect(internals.sweepCalloutLabel.visible, 'heat_flare relief adds 0 callout clutter').toBe(false);
+
+        const expectedCyan = lv.flashEnabled && lv.flashIntensity > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const turretRing = internals.impactRings.find(
+          (r) => r.active && Math.abs(r.x - s.sim.turret.x) < 1 && Math.abs(r.y - s.sim.turret.y) < 1,
+        );
+        expect(turretRing, `fi=${lv.flashIntensity}: turret bay spawns relief ring`).toBeDefined();
+        expect(turretRing!.color, `fi=${lv.flashIntensity}: non-overheated turret ring is cool-cyan, not punitive red`).toBe(
+          expectedCyan,
+        );
+
+        const ventSparks = internals.particles.filter(
+          (p) => p.active && p.kind === 'spark' && p.color === expectedCyan,
+        );
+        expect(ventSparks.length, `fi=${lv.flashIntensity}: spawns 6 upward relief-vent sparks`).toBe(6);
+        for (const sp of ventSparks) {
+          expect(sp.vy, 'relief-vent spark travels upward').toBeLessThan(0);
+        }
+
+        // Verify spark rendering: 0 strokePath, WCAG >= 3.0:1 vs bunker (#2f343e), monotonic across all 6 Flash levels
+        for (const r of internals.impactRings) r.active = false;
+        s.fxGfx.clear();
+        internals.renderWorld(1);
+        expect(s.fxGfx.strokePathCount).toBe(0);
+        const sparkTris = s.fxGfx.ops.filter((o) => {
+          if (o.op !== 'tri' || (o.y ?? 0) < 820 || (o.y ?? 0) > 906) return false;
+          const c = o.color ?? 0;
+          const rCh = (c >> 16) & 0xff;
+          const bCh = c & 0xff;
+          return bCh > rCh + 40; // isolate cool-cyan relief sparks (0x5ea3cc..0x7dd3fc), excluding turret heat-arc chrome
+        });
+        expect(sparkTris.length, `6 upward relief sparks = 12 tris at fi=${lv.flashIntensity}`).toBe(12);
+        let minLum = Number.POSITIVE_INFINITY;
+        for (const tri of sparkTris) {
+          const cr = blendedContrastRatio(tri.color ?? 0, tri.alpha ?? 1, 0x2f343e);
+          expect(cr, `relief spark CR >= 3.0:1 vs #2f343e bunker at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(3.0);
+          const lum = relativeLuminance(blendOverBg(tri.color ?? 0, tri.alpha ?? 1, 0x2f343e));
+          if (lum < minLum) minLum = lum;
+        }
+        expect(minLum, `relief spark luminance monotonic at fi=${lv.flashIntensity}`).toBeGreaterThanOrEqual(
+          prevSparkLum - 1e-6,
+        );
+        prevSparkLum = minLum;
+      }
+
+      // Case B: Overheated penalty (overheated === true) -> preserves crimson ring, 0 relief sparks, 0 playHeatVent
+      s.sim.turret.overheated = true;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      for (const r of internals.impactRings) r.active = false;
+      for (const p of internals.particles) p.active = false;
+      const ventSpyOver = vi.spyOn(internals.soundEngine, 'playHeatVent');
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1625,
+          targetId: iron.id,
+          kind: iron.kind,
+          abilityKind: 'heat_flare',
+          phase: 'trigger',
+          x: iron.x,
+          y: iron.y,
+          value: 15,
+        } as SimEvent,
+      ]);
+      const penaltyRing = internals.impactRings.find(
+        (r) => r.active && Math.abs(r.x - s.sim.turret.x) < 1 && Math.abs(r.y - s.sim.turret.y) < 1,
+      );
+      expect(penaltyRing?.color, 'overheated turret keeps punitive 0xef4444 crimson ring').toBe(0xef4444);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'spark').length).toBe(0);
+      expect(ventSpyOver).toHaveBeenCalledTimes(0);
+      ventSpyOver.mockRestore();
     });
   });
 });

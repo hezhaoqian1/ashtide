@@ -395,17 +395,6 @@ function hashSeed(seed: number): number {
   return (state ^ (state >>> 16)) >>> 0;
 }
 
-function mulberry32Step(state: number): { readonly state: number; readonly value: number } {
-  const nextState = (state + 0x6d2b79f5) >>> 0;
-  let t = nextState;
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return {
-    state: nextState,
-    value: ((t ^ (t >>> 14)) >>> 0) / 0x100000000,
-  };
-}
-
 function safeDisconnect(node: AudioNodeLike | null | undefined): void {
   if (!node) {
     return;
@@ -715,6 +704,9 @@ export class ProceduralSoundEngine {
     let maxFuelAirRadius = 0;
     let hasBulwarkSlam = false;
     let maxBulwarkSlamRadius = 0;
+    let piercedHitCount = 0;
+    let maxPiercedCount = 0;
+    let maxPiercedHardness: number | undefined = undefined;
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
@@ -745,9 +737,21 @@ export class ProceduralSoundEngine {
           this.playBladeHoverOrReturn('return');
           break;
         case 'hit': {
+          const isArmored = event.armorMitigated > 0;
+          if (!event.isCrit && !isArmored) {
+            const pc = sanitizePiercedCount(event.piercedCount);
+            if (pc >= 1) {
+              if (piercedHitCount === 0 || pc > maxPiercedCount) {
+                maxPiercedCount = pc;
+                maxPiercedHardness = event.hardness;
+              }
+              piercedHitCount += 1;
+              break;
+            }
+          }
           const hitOpts = this.hitOptsScratch;
           hitOpts.isCrit = event.isCrit;
-          hitOpts.armorMitigated = event.armorMitigated > 0;
+          hitOpts.armorMitigated = isArmored;
           hitOpts.hardness = event.hardness;
           hitOpts.piercedCount = event.piercedCount;
           this.playHit(hitOpts);
@@ -900,6 +904,22 @@ export class ProceduralSoundEngine {
     }
     if (hasDeployableFire) {
       this.playDeployableFire(deployableFireKind);
+    }
+    if (piercedHitCount > 0 && this.canSynthesize()) {
+      const hitOpts = this.hitOptsScratch;
+      hitOpts.isCrit = false;
+      hitOpts.armorMitigated = false;
+      hitOpts.hardness = maxPiercedHardness;
+      hitOpts.piercedCount = maxPiercedCount;
+      const beforePlayed = this.playedCount;
+      const beforeThrottled = this.throttledCount;
+      this.playHit(hitOpts);
+      if (
+        piercedHitCount > 1 &&
+        (this.playedCount !== beforePlayed || this.throttledCount !== beforeThrottled)
+      ) {
+        this.throttledCount += piercedHitCount - 1;
+      }
     }
   }
 
@@ -1965,61 +1985,18 @@ export class ProceduralSoundEngine {
 
     if (entered) {
       const base = dbToGain(-5.5);
-      return this.renderVoice(
-        [
-          // Heavier metallic breach-jam slam (square 180Hz -> 72Hz, 50ms)
-          {
-            shape: 'square',
-            startHz: 180,
-            endHz: 72,
-            durationSec: 0.05,
-            attackSec: 0.001,
-            peakGain: base * 0.46,
-          },
-          // Heavy low breach-lock sub-thud (sine 120Hz -> 46Hz, 95ms)
-          {
-            shape: 'sine',
-            startHz: 120,
-            endHz: 46,
-            durationSec: 0.095,
-            attackSec: 0.002,
-            peakGain: base * 0.54,
-          },
-        ],
-        [
-          // Fuller pressurized steam blowoff hiss (white noise bandpass 3100Hz -> 820Hz, Q = 2.0, 520ms)
-          {
-            color: 'white',
-            durationSec: 0.52,
-            attackSec: 0.005,
-            peakGain: base * 0.72,
-            filter: {
-              type: 'bandpass',
-              startHz: 3100,
-              endHz: 820,
-              q: 2.0,
-            },
-          },
-        ],
-        slot,
-      );
+      // Heavier metallic breach-jam slam (square 180Hz -> 72Hz, 50ms)
+      this.setScratchTone(0, 'square', 180, 72, 0.05, 0.001, base * 0.46);
+      // Heavy low breach-lock sub-thud (sine 120Hz -> 46Hz, 95ms)
+      this.setScratchTone(1, 'sine', 120, 46, 0.095, 0.002, base * 0.54);
+      // Fuller pressurized steam blowoff hiss (white noise bandpass 3100Hz -> 820Hz, Q = 2.0, 520ms)
+      this.setScratchNoise(0, 'white', 0.52, 0.005, base * 0.72, 'bandpass', 3100, 820, 2.0);
+      return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
     }
 
     const base = dbToGain(-8);
-    return this.renderVoice(
-      [
-        {
-          shape: 'triangle',
-          startHz: 880,
-          endHz: 1320,
-          durationSec: 0.07,
-          attackSec: 0.001,
-          peakGain: base * 0.85,
-        },
-      ],
-      [],
-      slot,
-    );
+    this.setScratchTone(0, 'triangle', 880, 1320, 0.07, 0.001, base * 0.85);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
   }
 
   playOverheatBlast(): boolean {
@@ -2033,32 +2010,9 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-5);
-    return this.renderVoice(
-      [
-        {
-          shape: 'sine',
-          startHz: 110,
-          endHz: 34,
-          durationSec: 0.32,
-          attackSec: 0.003,
-          peakGain: base * 0.9,
-        },
-      ],
-      [
-        {
-          color: 'white',
-          durationSec: 0.32,
-          attackSec: 0.003,
-          peakGain: base * 0.75,
-          filter: {
-            type: 'lowpass',
-            startHz: 380,
-            q: 0.9,
-          },
-        },
-      ],
-      slot,
-    );
+    this.setScratchTone(0, 'sine', 110, 34, 0.32, 0.003, base * 0.9);
+    this.setScratchNoise(0, 'white', 0.32, 0.003, base * 0.75, 'lowpass', 380, undefined, 0.9);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playTurretHit(): boolean {
@@ -2072,46 +2026,12 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-5.5);
-    return this.renderVoice(
-      [
-        {
-          shape: 'sine',
-          startHz: 95,
-          endHz: 38,
-          durationSec: 0.24,
-          attackSec: 0.002,
-          peakGain: base * 0.85,
-        },
-        {
-          shape: 'square',
-          startHz: 520,
-          startOffsetSec: 0,
-          durationSec: 0.09,
-          attackSec: 0.002,
-          peakGain: base * 0.48,
-          filter: {
-            type: 'lowpass',
-            startHz: 1100,
-            q: 1.0,
-          },
-        },
-        {
-          shape: 'square',
-          startHz: 390,
-          startOffsetSec: 0.15,
-          durationSec: 0.09,
-          attackSec: 0.002,
-          peakGain: base * 0.48,
-          filter: {
-            type: 'lowpass',
-            startHz: 1100,
-            q: 1.0,
-          },
-        },
-      ],
-      [],
-      slot,
-    );
+    this.setScratchTone(0, 'sine', 95, 38, 0.24, 0.002, base * 0.85);
+    this.setScratchTone(1, 'square', 520, undefined, 0.09, 0.002, base * 0.48, 0);
+    this.setScratchToneFilter(1, 'lowpass', 1100, undefined, 1.0);
+    this.setScratchTone(2, 'square', 390, undefined, 0.09, 0.002, base * 0.48, 0.15);
+    this.setScratchToneFilter(2, 'lowpass', 1100, undefined, 1.0);
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[0], slot);
   }
 
   playBossWarningHorn(): boolean {
@@ -3342,34 +3262,21 @@ export class ProceduralSoundEngine {
           ? baseHz * 0.9
           : undefined;
 
-    return this.renderVoice(
-      [
-        // Crisp pitch-stepped industrial resonant body (48ms)
-        {
-          shape: 'triangle',
-          startHz: baseHz,
-          endHz,
-          durationSec: 0.048,
-          attackSec: 0.002,
-          peakGain: 0.13,
-        },
-      ],
-      [
-        // Tactile high-passed steel ratchet click transient (22ms)
-        {
-          color: 'white',
-          durationSec: 0.022,
-          attackSec: 0.001,
-          peakGain: 0.08,
-          filter: {
-            type: 'highpass',
-            startHz: 2400 + clampedTier * 300,
-            q: 1.5,
-          },
-        },
-      ],
-      slot,
+    // Crisp pitch-stepped industrial resonant body (48ms)
+    this.setScratchTone(0, 'triangle', baseHz, endHz, 0.048, 0.002, 0.13);
+    // Tactile high-passed steel ratchet click transient (22ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.022,
+      0.001,
+      0.08,
+      'highpass',
+      2400 + clampedTier * 300,
+      undefined,
+      1.5,
     );
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playRedlineEnter(): boolean {
@@ -3382,36 +3289,12 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    return this.renderVoice(
-      [
-        // Warm rising turbine hum fundamental (240Hz -> 440Hz triangle, 210ms, resonant lowpass swell)
-        {
-          shape: 'triangle',
-          startHz: 240,
-          endHz: 440,
-          durationSec: 0.21,
-          attackSec: 0.015,
-          peakGain: 0.082,
-          filter: {
-            type: 'lowpass',
-            startHz: 750,
-            endHz: 2100,
-            q: 2.0,
-          },
-        },
-        // Exact fifth harmonic rising glide (360Hz -> 660Hz sine, 210ms)
-        {
-          shape: 'sine',
-          startHz: 360,
-          endHz: 660,
-          durationSec: 0.21,
-          attackSec: 0.02,
-          peakGain: 0.056,
-        },
-      ],
-      [],
-      slot,
-    );
+    // Warm rising turbine hum fundamental (240Hz -> 440Hz triangle, 210ms, resonant lowpass swell)
+    this.setScratchTone(0, 'triangle', 240, 440, 0.21, 0.015, 0.082);
+    this.setScratchToneFilter(0, 'lowpass', 750, 2100, 2.0);
+    // Exact fifth harmonic rising glide (360Hz -> 660Hz sine, 210ms)
+    this.setScratchTone(1, 'sine', 360, 660, 0.21, 0.02, 0.056);
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
   }
 
   playRedlineWarnPulse(heatRatio?: number): boolean {
@@ -3432,42 +3315,22 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    return this.renderVoice(
-      [
-        // Tight metallic tick 1: crisp rising thermal chirp (1180Hz -> 1420Hz scaled by urgency, 36ms)
-        {
-          shape: 'triangle',
-          startHz: 1180 * pitchScale,
-          endHz: 1420 * pitchScale,
-          startOffsetSec: 0,
-          durationSec: 0.036,
-          attackSec: 0.002,
-          peakGain: 0.052,
-          filter: {
-            type: 'bandpass',
-            startHz: 1650 * pitchScale,
-            q: 2.6,
-          },
-        },
-        // Tight metallic tick 2 (+58ms -> +40ms): stepped-up imminent-overheat chirp (1360Hz -> 1680Hz scaled by urgency, 42ms)
-        {
-          shape: 'triangle',
-          startHz: 1360 * pitchScale,
-          endHz: 1680 * pitchScale,
-          startOffsetSec: secondTickOffsetSec,
-          durationSec: 0.042,
-          attackSec: 0.002,
-          peakGain: 0.062,
-          filter: {
-            type: 'bandpass',
-            startHz: 1950 * pitchScale,
-            q: 2.8,
-          },
-        },
-      ],
-      [],
-      slot,
+    // Tight metallic tick 1: crisp rising thermal chirp (1180Hz -> 1420Hz scaled by urgency, 36ms)
+    this.setScratchTone(0, 'triangle', 1180 * pitchScale, 1420 * pitchScale, 0.036, 0.002, 0.052, 0);
+    this.setScratchToneFilter(0, 'bandpass', 1650 * pitchScale, undefined, 2.6);
+    // Tight metallic tick 2 (+58ms -> +40ms): stepped-up imminent-overheat chirp (1360Hz -> 1680Hz scaled by urgency, 42ms)
+    this.setScratchTone(
+      1,
+      'triangle',
+      1360 * pitchScale,
+      1680 * pitchScale,
+      0.042,
+      0.002,
+      0.062,
+      secondTickOffsetSec,
     );
+    this.setScratchToneFilter(1, 'bandpass', 1950 * pitchScale, undefined, 2.8);
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
   }
 
   playHeatVent(isKillVent = false): boolean {
@@ -3481,66 +3344,18 @@ export class ProceduralSoundEngine {
     }
 
     if (isKillVent) {
-      return this.renderVoice(
-        [
-          // Brighter metallic relief valve pop for kill-vent heat refund (32ms)
-          {
-            shape: 'triangle',
-            startHz: 2480,
-            endHz: 1480,
-            durationSec: 0.032,
-            attackSec: 0.001,
-            peakGain: 0.026,
-          },
-        ],
-        [
-          // Brisk pneumatic steam-release hiss (bandpass 3600Hz -> 1650Hz, Q = 2.4, 88ms)
-          {
-            color: 'white',
-            durationSec: 0.088,
-            attackSec: 0.003,
-            peakGain: 0.062,
-            filter: {
-              type: 'bandpass',
-              startHz: 3600,
-              endHz: 1650,
-              q: 2.4,
-            },
-          },
-        ],
-        slot,
-      );
+      // Brighter metallic relief valve pop for kill-vent heat refund (32ms)
+      this.setScratchTone(0, 'triangle', 2480, 1480, 0.032, 0.001, 0.026);
+      // Brisk pneumatic steam-release hiss (bandpass 3600Hz -> 1650Hz, Q = 2.4, 88ms)
+      this.setScratchNoise(0, 'white', 0.088, 0.003, 0.062, 'bandpass', 3600, 1650, 2.4);
+      return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
     }
 
-    return this.renderVoice(
-      [
-        // Subtle metallic relief valve tick for active [Space] barrel cooling (24ms)
-        {
-          shape: 'triangle',
-          startHz: 1720,
-          endHz: 1120,
-          durationSec: 0.024,
-          attackSec: 0.001,
-          peakGain: 0.017,
-        },
-      ],
-      [
-        // Gentle pneumatic steam-release hiss (bandpass 2800Hz -> 1350Hz, Q = 2.0, 72ms)
-        {
-          color: 'white',
-          durationSec: 0.072,
-          attackSec: 0.004,
-          peakGain: 0.048,
-          filter: {
-            type: 'bandpass',
-            startHz: 2800,
-            endHz: 1350,
-            q: 2.0,
-          },
-        },
-      ],
-      slot,
-    );
+    // Subtle metallic relief valve tick for active [Space] barrel cooling (24ms)
+    this.setScratchTone(0, 'triangle', 1720, 1120, 0.024, 0.001, 0.017);
+    // Gentle pneumatic steam-release hiss (bandpass 2800Hz -> 1350Hz, Q = 2.0, 72ms)
+    this.setScratchNoise(0, 'white', 0.072, 0.004, 0.048, 'bandpass', 2800, 1350, 2.0);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playOverheatLockedClick(): boolean {
@@ -3559,38 +3374,10 @@ export class ProceduralSoundEngine {
     }
 
     // Crisp dry-fire jammed-breech metallic clack when clicking while overheated
-    return this.renderVoice(
-      [
-        {
-          shape: 'square',
-          startHz: 240,
-          endHz: 135,
-          durationSec: 0.022,
-          attackSec: 0.001,
-          peakGain: 0.055,
-          filter: {
-            type: 'bandpass',
-            startHz: 950,
-            q: 2.2,
-          },
-        },
-      ],
-      [
-        {
-          color: 'white',
-          durationSec: 0.028,
-          attackSec: 0.001,
-          peakGain: 0.042,
-          filter: {
-            type: 'bandpass',
-            startHz: 2400,
-            endHz: 1400,
-            q: 3.0,
-          },
-        },
-      ],
-      slot,
-    );
+    this.setScratchTone(0, 'square', 240, 135, 0.022, 0.001, 0.055);
+    this.setScratchToneFilter(0, 'bandpass', 950, undefined, 2.2);
+    this.setScratchNoise(0, 'white', 0.028, 0.001, 0.042, 'bandpass', 2400, 1400, 3.0);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playOverheatMisfireClick(): boolean {
@@ -3608,44 +3395,13 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    return this.renderVoice(
-      [
-        // Hollow dry striker pin (triangle 340Hz -> 150Hz, 44ms)
-        {
-          shape: 'triangle',
-          startHz: 340,
-          endHz: 150,
-          durationSec: 0.044,
-          attackSec: 0.001,
-          peakGain: 0.036,
-        },
-        // Dull jammed bolt thud (sine 145Hz -> 76Hz, 50ms)
-        {
-          shape: 'sine',
-          startHz: 145,
-          endHz: 76,
-          durationSec: 0.05,
-          attackSec: 0.002,
-          peakGain: 0.028,
-        },
-      ],
-      [
-        // Crisp dry firing-pin click (white noise bandpass 2600Hz -> 1200Hz, Q = 3.2, 22ms)
-        {
-          color: 'white',
-          durationSec: 0.022,
-          attackSec: 0.001,
-          peakGain: 0.042,
-          filter: {
-            type: 'bandpass',
-            startHz: 2600,
-            endHz: 1200,
-            q: 3.2,
-          },
-        },
-      ],
-      slot,
-    );
+    // Hollow dry striker pin (triangle 340Hz -> 150Hz, 44ms)
+    this.setScratchTone(0, 'triangle', 340, 150, 0.044, 0.001, 0.036);
+    // Dull jammed bolt thud (sine 145Hz -> 76Hz, 50ms)
+    this.setScratchTone(1, 'sine', 145, 76, 0.05, 0.002, 0.028);
+    // Crisp dry firing-pin click (white noise bandpass 2600Hz -> 1200Hz, Q = 3.2, 22ms)
+    this.setScratchNoise(0, 'white', 0.022, 0.001, 0.042, 'bandpass', 2600, 1200, 3.2);
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
 
   playSpitterAcidSpit(): boolean {
@@ -3658,35 +3414,11 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    return this.renderVoice(
-      [
-        // Brief descending liquid-ember triangle chirp (580Hz -> 240Hz, 75ms)
-        {
-          shape: 'triangle',
-          startHz: 580,
-          endHz: 240,
-          durationSec: 0.075,
-          attackSec: 0.002,
-          peakGain: 0.065,
-        },
-      ],
-      [
-        // Pressurized bandpass-filtered noise hiss (1400Hz -> 520Hz, Q = 2.4, 90ms)
-        {
-          color: 'white',
-          durationSec: 0.09,
-          attackSec: 0.002,
-          peakGain: 0.095,
-          filter: {
-            type: 'bandpass',
-            startHz: 1400,
-            endHz: 520,
-            q: 2.4,
-          },
-        },
-      ],
-      slot,
-    );
+    // Brief descending liquid-ember triangle chirp (580Hz -> 240Hz, 75ms)
+    this.setScratchTone(0, 'triangle', 580, 240, 0.075, 0.002, 0.065);
+    // Pressurized bandpass-filtered noise hiss (1400Hz -> 520Hz, Q = 2.4, 90ms)
+    this.setScratchNoise(0, 'white', 0.09, 0.002, 0.095, 'bandpass', 1400, 520, 2.4);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playSplitterRupture(): boolean {
@@ -3699,34 +3431,11 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    return this.renderVoice(
-      [
-        // Short low-mid carapace pop (240Hz -> 130Hz triangle, 55ms)
-        {
-          shape: 'triangle',
-          startHz: 240,
-          endHz: 130,
-          durationSec: 0.055,
-          attackSec: 0.002,
-          peakGain: 0.085,
-        },
-      ],
-      [
-        // Crisp high-passed spore crackle burst (1900Hz, 70ms)
-        {
-          color: 'white',
-          durationSec: 0.07,
-          attackSec: 0.001,
-          peakGain: 0.075,
-          filter: {
-            type: 'highpass',
-            startHz: 1900,
-            q: 1.4,
-          },
-        },
-      ],
-      slot,
-    );
+    // Short low-mid carapace pop (240Hz -> 130Hz triangle, 55ms)
+    this.setScratchTone(0, 'triangle', 240, 130, 0.055, 0.002, 0.085);
+    // Crisp high-passed spore crackle burst (1900Hz, 70ms)
+    this.setScratchNoise(0, 'white', 0.07, 0.001, 0.075, 'highpass', 1900, undefined, 1.4);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playHeatHexBolt(): boolean {
@@ -3739,55 +3448,14 @@ export class ProceduralSoundEngine {
       return false;
     }
 
-    return this.renderVoice(
-      [
-        // Scorching thermal zap (sawtooth 560Hz -> 210Hz through resonant lowpass 1850Hz -> 540Hz, 145ms)
-        {
-          shape: 'sawtooth',
-          startHz: 560,
-          endHz: 210,
-          durationSec: 0.145,
-          attackSec: 0.002,
-          peakGain: 0.14,
-          filter: {
-            type: 'lowpass',
-            startHz: 1850,
-            endHz: 540,
-            q: 1.8,
-          },
-        },
-      ],
-      [
-        // Scorching thermal plasma hiss (white noise bandpass 2800Hz -> 920Hz, Q = 2.4, 190ms)
-        {
-          color: 'white',
-          durationSec: 0.19,
-          attackSec: 0.003,
-          peakGain: 0.16,
-          filter: {
-            type: 'bandpass',
-            startHz: 2800,
-            endHz: 920,
-            q: 2.4,
-          },
-        },
-        // Brief falling sear sizzle crackle (white noise highpass 3800Hz -> 2400Hz, +25ms, 75ms)
-        {
-          color: 'white',
-          startOffsetSec: 0.025,
-          durationSec: 0.075,
-          attackSec: 0.001,
-          peakGain: 0.09,
-          filter: {
-            type: 'highpass',
-            startHz: 3800,
-            endHz: 2400,
-            q: 1.6,
-          },
-        },
-      ],
-      slot,
-    );
+    // Scorching thermal zap (sawtooth 560Hz -> 210Hz through resonant lowpass 1850Hz -> 540Hz, 145ms)
+    this.setScratchTone(0, 'sawtooth', 560, 210, 0.145, 0.002, 0.14);
+    this.setScratchToneFilter(0, 'lowpass', 1850, 540, 1.8);
+    // Scorching thermal plasma hiss (white noise bandpass 2800Hz -> 920Hz, Q = 2.4, 190ms)
+    this.setScratchNoise(0, 'white', 0.19, 0.003, 0.16, 'bandpass', 2800, 920, 2.4);
+    // Brief falling sear sizzle crackle (white noise highpass 3800Hz -> 2400Hz, +25ms, 75ms)
+    this.setScratchNoise(1, 'white', 0.075, 0.001, 0.09, 'highpass', 3800, 2400, 1.6, 0.025);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[2], slot);
   }
 
   playVolatileDetonate(): boolean {
@@ -3801,44 +3469,13 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-6.5);
-    return this.renderVoice(
-      [
-        // Punchy low thermal detonation thump (sine 155Hz -> 42Hz, 220ms)
-        {
-          shape: 'sine',
-          startHz: 155,
-          endHz: 42,
-          durationSec: 0.22,
-          attackSec: 0.002,
-          peakGain: base * 0.72,
-        },
-        // Crisp volatile snap crack (triangle 980Hz -> 240Hz, 70ms)
-        {
-          shape: 'triangle',
-          startHz: 980,
-          endHz: 240,
-          durationSec: 0.07,
-          attackSec: 0.001,
-          peakGain: base * 0.42,
-        },
-      ],
-      [
-        // Volatile combustion burst (white noise bandpass 3200Hz -> 680Hz, Q = 1.8, 190ms)
-        {
-          color: 'white',
-          durationSec: 0.19,
-          attackSec: 0.002,
-          peakGain: base * 0.56,
-          filter: {
-            type: 'bandpass',
-            startHz: 3200,
-            endHz: 680,
-            q: 1.8,
-          },
-        },
-      ],
-      slot,
-    );
+    // Punchy low thermal detonation thump (sine 155Hz -> 42Hz, 220ms)
+    this.setScratchTone(0, 'sine', 155, 42, 0.22, 0.002, base * 0.72);
+    // Crisp volatile snap crack (triangle 980Hz -> 240Hz, 70ms)
+    this.setScratchTone(1, 'triangle', 980, 240, 0.07, 0.001, base * 0.42);
+    // Volatile combustion burst (white noise bandpass 3200Hz -> 680Hz, Q = 1.8, 190ms)
+    this.setScratchNoise(0, 'white', 0.19, 0.002, base * 0.56, 'bandpass', 3200, 680, 1.8);
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
 
   playAsherEnrage(): boolean {
@@ -3852,50 +3489,14 @@ export class ProceduralSoundEngine {
     }
 
     const base = dbToGain(-7);
-    return this.renderVoice(
-      [
-        // Rising heavy metallic furnace growl (sawtooth 88Hz -> 168Hz, lowpass 420Hz -> 980Hz, 280ms)
-        {
-          shape: 'sawtooth',
-          startHz: 88,
-          endHz: 168,
-          durationSec: 0.28,
-          attackSec: 0.018,
-          peakGain: base * 0.46,
-          filter: {
-            type: 'lowpass',
-            startHz: 420,
-            endHz: 980,
-            q: 2.2,
-          },
-        },
-        // Rising sub-sine pressure swell (sine 72Hz -> 118Hz, 240ms)
-        {
-          shape: 'sine',
-          startHz: 72,
-          endHz: 118,
-          durationSec: 0.24,
-          attackSec: 0.015,
-          peakGain: base * 0.42,
-        },
-      ],
-      [
-        // Pressurized pink-noise furnace draft surge (bandpass 450Hz -> 1350Hz, Q = 1.9, 260ms)
-        {
-          color: 'pink',
-          durationSec: 0.26,
-          attackSec: 0.016,
-          peakGain: base * 0.48,
-          filter: {
-            type: 'bandpass',
-            startHz: 450,
-            endHz: 1350,
-            q: 1.9,
-          },
-        },
-      ],
-      slot,
-    );
+    // Rising heavy metallic furnace growl (sawtooth 88Hz -> 168Hz, lowpass 420Hz -> 980Hz, 280ms)
+    this.setScratchTone(0, 'sawtooth', 88, 168, 0.28, 0.018, base * 0.46);
+    this.setScratchToneFilter(0, 'lowpass', 420, 980, 2.2);
+    // Rising sub-sine pressure swell (sine 72Hz -> 118Hz, 240ms)
+    this.setScratchTone(1, 'sine', 72, 118, 0.24, 0.015, base * 0.42);
+    // Pressurized pink-noise furnace draft surge (bandpass 450Hz -> 1350Hz, Q = 1.9, 260ms)
+    this.setScratchNoise(0, 'pink', 0.26, 0.016, base * 0.48, 'bandpass', 450, 1350, 1.9);
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
 
   playBarrierDeflect(): boolean {
@@ -4691,15 +4292,14 @@ export class ProceduralSoundEngine {
     pinkBuffer: AudioBufferLike,
   ): void {
     let localState = (this.baseSeed ^ NOISE_BUFFER_SEED_SALT) >>> 0;
-    const nextLocal = (): number => {
-      const step = mulberry32Step(localState);
-      localState = step.state;
-      return step.value;
-    };
 
     const whiteData = whiteBuffer.getChannelData(0);
     for (let i = 0; i < whiteData.length; i += 1) {
-      whiteData[i] = nextLocal() * 2 - 1;
+      localState = (localState + 0x6d2b79f5) >>> 0;
+      let t = localState;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      whiteData[i] = (((t ^ (t >>> 14)) >>> 0) / 0x100000000) * 2 - 1;
     }
 
     const pinkData = pinkBuffer.getChannelData(0);
@@ -4711,7 +4311,11 @@ export class ProceduralSoundEngine {
     let b5 = 0;
     let b6 = 0;
     for (let i = 0; i < pinkData.length; i += 1) {
-      const white = nextLocal() * 2 - 1;
+      localState = (localState + 0x6d2b79f5) >>> 0;
+      let t = localState;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      const white = (((t ^ (t >>> 14)) >>> 0) / 0x100000000) * 2 - 1;
       b0 = 0.99886 * b0 + white * 0.0555179;
       b1 = 0.99332 * b1 + white * 0.0750759;
       b2 = 0.969 * b2 + white * 0.153852;
@@ -4793,9 +4397,12 @@ export class ProceduralSoundEngine {
   }
 
   private nextRandom(): number {
-    const step = mulberry32Step(this.rngState);
-    this.rngState = step.state;
-    return step.value;
+    const nextState = (this.rngState + 0x6d2b79f5) >>> 0;
+    this.rngState = nextState;
+    let t = nextState;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 0x100000000;
   }
 
   private nextPitchFactor(): number {

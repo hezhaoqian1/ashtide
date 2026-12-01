@@ -3737,4 +3737,509 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(state.cardMods.ventBarrierGrantsInTide).toBe(1);
     });
   });
+
+  describe('17. [C4-2 & tide-sys 21:25] Overheat lock-cut decoupling & core card-rule parity (#02/#16/#15)', () => {
+    it('[C4-2] decouples #02 kill_heat_vent overheatLockCutSec from killHeatRefundBudget/overheatCoolRate so tidereel reaches full 50% maxLockCutRatio while non-overheat refund stays capped & overheat_blast stays excluded', () => {
+      const ventEff = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
+      const tidereelOpts = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+      const maxPerSec = ventEff.maxHeatRefundPerSec ?? 10;
+
+      // A. tidereel (overheatLockSec = 1.50s, overheatCoolRate = 50/s):
+      //    With killHeatRefundBudget = 0 AND with full budget, 8 non-blast kills during overheat MUST shave the full
+      //    50% maxLockCutRatio (0.75s = 37.5 heat) instead of being throttled by budget/overheatCoolRate (~27.8% max),
+      //    MUST NOT drain killHeatRefundBudget, and MUST unlock in <= 47 ticks (0.78s) while never exceeding 50% cut!
+      const runTidereelClutch = (initialBudget: number, seed: number) => {
+        const state = createSimState(seed, {
+          ...tidereelOpts,
+          enableUpgrades: false,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 5000, speed: 0 },
+            { count: 0 },
+          ),
+        });
+        expect(applyUpgradeCard(state, 'chassis-kill-vent')).toBe(true);
+        const ohCoolRate = state.turret.spec.overheatCoolRate; // 50/s
+        const baseCoolSec =
+          (state.turret.spec.maxHeat * (1 - state.turret.spec.overheatUnlockRatio)) / ohCoolRate;
+        expect(baseCoolSec).toBeCloseTo(1.5, 4);
+
+        // Place 8 fragile mites along center lane + 1 anchor far away so tide stays active
+        for (let k = 0; k < 8; k += 1) {
+          state.ashers.push(
+            makeTestAsher({
+              id: 17000 + k,
+              kind: 'ash-mite',
+              archetype: 'sprinter',
+              x: TURRET_X,
+              y: 740 - k * 4,
+              radius: 10,
+              hp: 10,
+              maxHp: 10,
+            }),
+          );
+        }
+        state.ashers.push(
+          makeTestAsher({ id: 17099, x: 105, y: 260, hp: 5000, maxHp: 5000 }),
+        );
+        // Simulate an already-in-flight returning blade / sweeping projectile launched before overheat
+        state.projectiles.push({
+          id: state.nextEntityId++,
+          weaponId: state.turret.spec.id,
+          x: TURRET_X,
+          y: 760,
+          prevX: TURRET_X,
+          prevY: 760,
+          vx: 0,
+          vy: -6000,
+          radius: 8,
+          damage: 100,
+          baseDamage: 100,
+          isCrit: false,
+          pierceLeft: 20,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          hitIds: [],
+          lifeTicks: 0,
+        });
+
+        state.turret.overheated = true;
+        state.turret.heat = 100;
+        state.turret.overheatExtraLockTicks = 0;
+        state.turret.overheatCycleInitialLockSec = baseCoolSec;
+        state.turret.overheatCycleLockCutUsedSec = 0;
+        state.cardMods.killHeatRefundBudget = initialBudget;
+
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        const cutAfterKillTick = state.turret.overheatCycleLockCutUsedSec ?? 0;
+        const heatAfterKillTick = state.turret.heat;
+        const overheatedAfterKillTick = state.turret.overheated;
+        const budgetAfterKillTick = state.cardMods.killHeatRefundBudget;
+
+        let ticksToUnlock = 1;
+        while (state.turret.overheated && ticksToUnlock < 120) {
+          stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          ticksToUnlock += 1;
+        }
+        return {
+          kills: state.kills,
+          cutAfterKillTick,
+          heatAfterKillTick,
+          overheatedAfterKillTick,
+          budgetAfterKillTick,
+          ticksToUnlock,
+          overheatedAtEnd: state.turret.overheated,
+          hash: hashSimState(state),
+          jsonHash: hashSimState(JSON.parse(JSON.stringify(state)) as SimState),
+        };
+      };
+
+      const zeroBudgetR1 = runTidereelClutch(0, 17101);
+      const zeroBudgetR2 = runTidereelClutch(0, 17101);
+      const fullBudget = runTidereelClutch(maxPerSec, 17102);
+
+      // Both 0-budget and full-budget MUST hit the exact 50% (0.75s) lock-cut cap (NOT ~0.003s / ~0.20s!)
+      expect(zeroBudgetR1.kills).toBe(8);
+      expect(zeroBudgetR1.overheatedAfterKillTick).toBe(true);
+      expect(zeroBudgetR1.cutAfterKillTick).toBeCloseTo(1.5 * ventEff.maxLockCutRatio!, 4); // 0.75s
+      expect(zeroBudgetR1.heatAfterKillTick).toBeCloseTo(100 - 50 / TICK_RATE - 37.5, 3);
+      expect(zeroBudgetR1.overheatedAtEnd).toBe(false);
+      // 1.5s * 50% = 0.75s = 45 ticks remaining (unlocked at tick 45..46, far faster than old ~65 ticks / 27.8% cap!)
+      expect(zeroBudgetR1.ticksToUnlock).toBeLessThanOrEqual(47);
+      expect(zeroBudgetR1.ticksToUnlock).toBeGreaterThanOrEqual(45);
+      // Overheated lock-cut MUST NOT drain killHeatRefundBudget (refills 1 tick from 0, stays capped at maxPerSec from full)
+      expect(zeroBudgetR1.budgetAfterKillTick).toBeCloseTo(maxPerSec / TICK_RATE, 4);
+      expect(fullBudget.cutAfterKillTick).toBeCloseTo(0.75, 4);
+      expect(fullBudget.budgetAfterKillTick).toBeCloseTo(maxPerSec, 4);
+      // Determinism R1 === R2 + JSON round-trip
+      expect(zeroBudgetR2.hash).toBe(zeroBudgetR1.hash);
+      expect(zeroBudgetR1.jsonHash).toBe(zeroBudgetR1.hash);
+
+      // B. Non-overheat heatRefund STILL strictly obeys maxHeatRefundPerSec (10.0/s) leaky bucket
+      const normalState = createSimState(17103, {
+        ...tidereelOpts,
+        turretSpec: { ...tidereelOpts.turretSpec, coolRate: 0 },
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 5000, speed: 0 },
+          { count: 0 },
+        ),
+      });
+      expect(applyUpgradeCard(normalState, 'chassis-kill-vent')).toBe(true);
+      for (let k = 0; k < 8; k += 1) {
+        normalState.ashers.push(
+          makeTestAsher({ id: 17200 + k, x: TURRET_X, y: 740 - k * 4, radius: 10, hp: 10, maxHp: 10 }),
+        );
+      }
+      normalState.ashers.push(makeTestAsher({ id: 17299, x: 105, y: 260, hp: 5000, maxHp: 5000 }));
+      normalState.projectiles.push({
+        id: normalState.nextEntityId++,
+        weaponId: normalState.turret.spec.id,
+        x: TURRET_X,
+        y: 760,
+        prevX: TURRET_X,
+        prevY: 760,
+        vx: 0,
+        vy: -6000,
+        radius: 8,
+        damage: 100,
+        baseDamage: 100,
+        isCrit: false,
+        pierceLeft: 20,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 0,
+      });
+      normalState.turret.heat = 60;
+      normalState.turret.overheated = false;
+      normalState.cardMods.killHeatRefundBudget = maxPerSec;
+      stepSim(normalState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(normalState.kills).toBe(8);
+      // 8 * 4.4 = 35.2 uncapped, MUST be strictly capped at maxPerSec (10.0) & drain budget to 0!
+      expect(normalState.turret.heat).toBeCloseTo(60 - maxPerSec, 3);
+      expect(normalState.cardMods.killHeatRefundBudget).toBeCloseTo(0, 4);
+
+      // C. overheat_blast kills remain strictly excluded from overheat lock-cut even after decoupling
+      const blastState = createSimState(17104, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 5000, speed: 0 },
+          { count: 0 },
+        ),
+      });
+      expect(applyUpgradeCard(blastState, 'chassis-kill-vent')).toBe(true);
+      expect(applyUpgradeCard(blastState, 'chassis-overheat-blast')).toBe(true);
+      for (let k = 0; k < 4; k += 1) {
+        blastState.ashers.push(
+          makeTestAsher({ id: 17300 + k, x: 120 + k * 50, y: 740, radius: 12, hp: 10, maxHp: 10 }),
+        );
+      }
+      blastState.ashers.push(makeTestAsher({ id: 17399, x: 435, y: 200, hp: 5000, maxHp: 5000 }));
+      blastState.turret.heat = 99;
+      blastState.turret.fireCooldown = 0;
+      const blastEvs = stepSim(blastState, { aimX: 435, aimY: 200, holdFire: true, throttleTier: 3 });
+      expect(blastEvs.some((e) => e.type === 'overheat_blast')).toBe(true);
+      expect(blastState.kills).toBe(4);
+      expect(blastState.turret.overheated).toBe(true);
+      expect(blastState.turret.overheatCycleLockCutUsedSec).toBe(0);
+      expect(blastState.turret.heat).toBe(100);
+    });
+
+    it('[tide-sys 21:25 #16 / dev-cards@04f7efb] resolves cleared-tide manual_vent_barrier under pre-upgrade ventBarrierMax before applying upgrade (preserves #16 +20 with additive #50 +16, blocks cap-leak, preserves rollback & maxHeat>0 guard)', () => {
+      const purgeEff = getCardEffect('survival-emergency-purge-shield', 'manual_vent_barrier');
+      const canonicalPurge = CARD_BY_ID['survival-emergency-purge-shield']!;
+      const bulwarkCard = EXPANSION_UPGRADE_CARDS.find(
+        (c) => c.id === 'survival-kinetic-bulwark-slam',
+      )!;
+      const bulwarkEff = bulwarkCard.ruleHook.effects.find((e) => e.kind === 'kinetic_bulwark_slam');
+      const bulwarkStartShield =
+        bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.tideStartShield : 16;
+      expect(bulwarkStartShield).toBe(16);
+
+      // A. Picking canonical #50 破罩反震壁 (+16 additive draft bonus, maxBarrier: 48) while #16 is armed:
+      //    Cleared-tide cool-down resolves FIRST under cleared tide's ventBarrierMax (36), BEFORE prePickBarrierHp
+      //    is captured for 04f7efb's additive newlyDraftedBarrierBonus!
+      //    - Armed at 0/36: cleared-tide #16 grants 0 -> 20, prePickBarrierHp captures 20 (NOT 0!),
+      //      then #50 adds +16 post-beginTide -> exact 36!
+      //    - Armed at 36/36: cleared-tide #16 stays capped at 36 pre-draft, then #50 adds +16 clamped to 48 -> exact 48!
+      const runBulwarkPick = (initialBarrierHp: number, seed: number) => {
+        const state = createSimState(seed, {
+          totalTides: 5,
+          maxHp: 120,
+          enableUpgrades: true,
+          includeExpansionCards: true,
+          turretSpec: { ...DEFAULT_TURRET_SPEC, maxHeat: 100, coolRate: 20 },
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 0 },
+            { count: 1, laneX: [TURRET_X], intermissionTicks: 36 },
+          ),
+        });
+        expect(applyUpgradeCard(state, 'survival-emergency-purge-shield', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+        state.tide = 3; // upcomingTide = 4 >= #50 minTide (3)
+        state.phase = 'upgrade';
+        state.activeDraftKind = 'rule_card';
+        state.turret.heat = 70;
+        state.turret.overheated = false;
+        state.cardMods.ventBarrierHp = initialBarrierHp;
+        state.cardMods.ventBarrierArmed = true;
+        state.cardMods.ventBarrierGrantsInTide = 0;
+        state.upgradeChoices = [
+          {
+            id: 'survival-kinetic-bulwark-slam',
+            name: '破罩反震壁',
+            category: 'survival',
+            summary: 'test',
+            kind: 'rule_card',
+          },
+        ];
+        stepSim(
+          state,
+          { aimX: TURRET_X, aimY: 200, holdFire: false, selectedCardIndex: 0 },
+          undefined,
+          ALL_IMPLEMENTED_UPGRADE_CARDS,
+        );
+        return {
+          tide: state.tide,
+          ventBarrierHp: state.cardMods.ventBarrierHp,
+          ventBarrierMax: state.cardMods.ventBarrierMax,
+          ventBarrierArmed: state.cardMods.ventBarrierArmed,
+          hash: hashSimState(state),
+          jsonHash: hashSimState(JSON.parse(JSON.stringify(state)) as SimState),
+        };
+      };
+
+      const bulwarkZeroR1 = runBulwarkPick(0, 17201);
+      const bulwarkZeroR2 = runBulwarkPick(0, 17201);
+      expect(bulwarkZeroR1.tide).toBe(4);
+      // 20 (cleared-tide #16) + 16 (newly drafted #50) = exact 36 (proves prePickBarrierHp does NOT wipe #16's 20!)
+      expect(bulwarkZeroR1.ventBarrierHp).toBe(purgeEff.barrierGrant + bulwarkStartShield);
+      expect(bulwarkZeroR1.ventBarrierHp).toBe(36);
+      expect(bulwarkZeroR1.ventBarrierMax).toBe(48);
+      expect(bulwarkZeroR1.ventBarrierArmed).toBe(false);
+      expect(bulwarkZeroR2.hash).toBe(bulwarkZeroR1.hash);
+      expect(bulwarkZeroR1.jsonHash).toBe(bulwarkZeroR1.hash);
+
+      // Sub-check: #16 armed at 36/36 drafting #50 stays capped at 36 pre-draft + 16 draft bonus -> exact 48
+      // (matching cards-expansion-audit-p0.test.ts)
+      const bulwarkFullR1 = runBulwarkPick(purgeEff.maxBarrier, 17205);
+      const bulwarkFullR2 = runBulwarkPick(purgeEff.maxBarrier, 17205);
+      expect(bulwarkFullR1.tide).toBe(4);
+      expect(bulwarkFullR1.ventBarrierHp).toBe(48);
+      expect(bulwarkFullR1.ventBarrierMax).toBe(48);
+      expect(bulwarkFullR1.ventBarrierArmed).toBe(false);
+      expect(bulwarkFullR2.hash).toBe(bulwarkFullR1.hash);
+      expect(bulwarkFullR1.jsonHash).toBe(bulwarkFullR1.hash);
+
+      // B. Full-barrier #16 (36/36, armed) + cap-raising upgrade (maxBarrier: 48, no draft bonus):
+      //    Cleared-tide barrier was ALREADY FULL at 36/36 -> MUST grant +0 (stay exact 36, NOT leak +12 to 48)!
+      const capRaiseCard: UpgradeCardDef = {
+        ...canonicalPurge,
+        id: 'synth-cap-raise-48',
+        ruleHook: {
+          ...canonicalPurge.ruleHook,
+          effects: [{ ...purgeEff, barrierGrant: 0, maxBarrier: 48 }],
+        },
+        draftPolicy: { ...canonicalPurge.draftPolicy, exclusiveGroup: undefined },
+      };
+      const fullCapState = createSimState(17202, {
+        totalTides: 2,
+        maxHp: 120,
+        enableUpgrades: true,
+        upgradeCards: [canonicalPurge, capRaiseCard],
+        turretSpec: { ...DEFAULT_TURRET_SPEC, maxHeat: 100, coolRate: 20 },
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 0 },
+          { count: 1, laneX: [TURRET_X] },
+        ),
+      });
+      expect(applyUpgradeCard(fullCapState, 'survival-emergency-purge-shield')).toBe(true);
+      fullCapState.phase = 'upgrade';
+      fullCapState.activeDraftKind = 'rule_card';
+      fullCapState.turret.heat = 70;
+      fullCapState.turret.overheated = false;
+      fullCapState.cardMods.ventBarrierHp = purgeEff.maxBarrier; // 36 (FULL!)
+      fullCapState.cardMods.ventBarrierArmed = true;
+      fullCapState.cardMods.ventBarrierGrantsInTide = 0;
+      fullCapState.upgradeChoices = [
+        {
+          id: 'synth-cap-raise-48',
+          name: '扩罩测试',
+          category: 'survival',
+          summary: 'test',
+          kind: 'rule_card',
+        },
+      ];
+      stepSim(
+        fullCapState,
+        { aimX: TURRET_X, aimY: 200, holdFire: false, selectedCardIndex: 0 },
+        undefined,
+        [canonicalPurge, capRaiseCard],
+      );
+      expect(fullCapState.tide).toBe(2);
+      expect(fullCapState.cardMods.ventBarrierMax).toBe(48);
+      expect(fullCapState.cardMods.ventBarrierHp).toBe(purgeEff.maxBarrier); // exact 36, NOT 48!
+
+      // C. Rejected upgrade (!applied) MUST cleanly roll back barrier state; maxHeat <= 0 MUST NOT grant
+      const rollbackState = createSimState(17203, {
+        totalTides: 2,
+        maxHp: 120,
+        enableUpgrades: true,
+        turretSpec: { ...DEFAULT_TURRET_SPEC, maxHeat: 100, coolRate: 20 },
+      });
+      expect(applyUpgradeCard(rollbackState, 'survival-emergency-purge-shield')).toBe(true);
+      rollbackState.phase = 'upgrade';
+      rollbackState.activeDraftKind = 'rule_card';
+      rollbackState.cardMods.ventBarrierHp = 0;
+      rollbackState.cardMods.ventBarrierArmed = true;
+      rollbackState.cardMods.ventBarrierGrantsInTide = 0;
+      // Already owns maxStacks: 1 card -> applyUpgradeCard returns false!
+      rollbackState.upgradeChoices = [
+        {
+          id: 'survival-emergency-purge-shield',
+          name: '紧急泄压罩',
+          category: 'survival',
+          summary: 'dup',
+          kind: 'rule_card',
+        },
+      ];
+      const beforeHash = hashSimState(rollbackState);
+      stepSim(rollbackState, { aimX: TURRET_X, aimY: 200, holdFire: false, selectedCardIndex: 0 });
+      expect(rollbackState.phase).toBe('upgrade');
+      expect(rollbackState.cardMods.ventBarrierHp).toBe(0);
+      expect(rollbackState.cardMods.ventBarrierArmed).toBe(true);
+      expect(rollbackState.cardMods.ventBarrierGrantsInTide).toBe(0);
+      expect(hashSimState(rollbackState)).toBe(beforeHash);
+
+      const zeroMaxHeatState = createSimState(17204, {
+        totalTides: 2,
+        maxHp: 120,
+        enableUpgrades: true,
+        turretSpec: { ...DEFAULT_TURRET_SPEC, maxHeat: 0, coolRate: 20 },
+      });
+      expect(applyUpgradeCard(zeroMaxHeatState, 'survival-emergency-purge-shield')).toBe(true);
+      zeroMaxHeatState.phase = 'upgrade';
+      zeroMaxHeatState.activeDraftKind = 'field_tuning';
+      zeroMaxHeatState.cardMods.ventBarrierHp = 0;
+      zeroMaxHeatState.cardMods.ventBarrierArmed = true;
+      zeroMaxHeatState.cardMods.ventBarrierGrantsInTide = 0;
+      zeroMaxHeatState.upgradeChoices = [
+        {
+          id: 'tuning-barrel-rifling',
+          name: '膛线精校',
+          category: 'tuning',
+          summary: 'test',
+          kind: 'field_tuning',
+        },
+      ];
+      stepSim(zeroMaxHeatState, { aimX: TURRET_X, aimY: 200, holdFire: false, selectedCardIndex: 0 });
+      expect(zeroMaxHeatState.tide).toBe(2);
+      expect(zeroMaxHeatState.cardMods.ventBarrierHp).toBe(0);
+    });
+
+    it('[tide-sys 21:25 #15] skips fireStaggerSec (0.55s) on survival-reactive-counterbarrage when target === null (out-of-range spitter or lone melee breacher), while preserving stagger when a counter-shot fires & heat refund on hit', () => {
+      const eff = getCardEffect('survival-reactive-counterbarrage', 'hit_triggered_counter_salvo');
+      const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+
+      // A. Out-of-range living spitter (target === null, 0 counter-shots fired)
+      const runOutOfRange = (seed: number) => {
+        const state = createSimState(seed, {
+          ...mawOpts,
+          turretSpec: { ...mawOpts.turretSpec, critChance: 0, coolRate: 0 },
+          enableUpgrades: false,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 999, speed: 0 },
+            { count: 0 },
+          ),
+        });
+        expect(applyUpgradeCard(state, 'survival-reactive-counterbarrage')).toBe(true);
+        const farSpitterY = TURRET_Y - ((state.turret.spec.range ?? 760) + 20); // 860 - 780 = 80 > TOP_ENGAGE_Y, out of 760 range
+        const farSpitter = makeTestAsher({
+          id: 17501,
+          kind: 'ember-spitter',
+          archetype: 'spitter',
+          x: TURRET_X,
+          y: farSpitterY,
+          stopRange: DEFENSE_LINE_Y - farSpitterY,
+          rangedAttackIntervalTicks: 100,
+          rangedCooldownTicks: 1,
+          contactDamage: 5,
+          hp: 300,
+          maxHp: 300,
+        });
+        state.ashers.push(farSpitter);
+        state.turret.heat = 40;
+        state.turret.fireCooldown = 0;
+        state.cardMods.fieldRepairHoldTicks = 25;
+
+        const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        return {
+          counterHits: evs.filter((e) => e.type === 'hit' && e.isCounterSalvo === true).length,
+          fireCooldown: state.turret.fireCooldown,
+          heat: state.turret.heat,
+          fieldRepairHoldTicks: state.cardMods.fieldRepairHoldTicks,
+          spitterHp: farSpitter.hp,
+          hash: hashSimState(state),
+          jsonHash: hashSimState(JSON.parse(JSON.stringify(state)) as SimState),
+        };
+      };
+
+      const oorR1 = runOutOfRange(17501);
+      const oorR2 = runOutOfRange(17501);
+      expect(oorR1.counterHits).toBe(0);
+      expect(oorR1.spitterHp).toBe(300);
+      // MUST NOT stagger main gun by 0.55s when 0 counter-shots fired!
+      expect(oorR1.fireCooldown).toBe(0);
+      // Heat refund on hit remains intact (contract parity with rule-cards-batch2.test.ts)
+      expect(oorR1.heat).toBeCloseTo(40 - eff.heatRefundOnHit, 4);
+      expect(oorR2.hash).toBe(oorR1.hash);
+      expect(oorR1.jsonHash).toBe(oorR1.hash);
+
+      // B. Lone melee breacher despawning with NO other enemies in range (target === null)
+      const soloBreachState = createSimState(17502, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+        turretSpec: {
+          ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker).turretSpec,
+          critChance: 0,
+          coolRate: 0,
+        },
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 999, speed: 0 },
+          { count: 0 },
+        ),
+      });
+      expect(applyUpgradeCard(soloBreachState, 'survival-reactive-counterbarrage')).toBe(true);
+      soloBreachState.ashers.push(
+        makeTestAsher({
+          id: 17510,
+          x: TURRET_X,
+          y: DEFENSE_LINE_Y - 0.5,
+          vy: 120,
+          speed: 120,
+          contactDamage: 10,
+          hp: 40,
+          maxHp: 40,
+        }),
+      );
+      soloBreachState.turret.heat = 40;
+      soloBreachState.turret.fireCooldown = 0;
+      const soloEvs = stepSim(soloBreachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(soloEvs.some((e) => e.type === 'hit' && e.isCounterSalvo === true)).toBe(false);
+      expect(soloBreachState.turret.fireCooldown).toBe(0);
+
+      // C. Positive control: in-range target DOES fire counter-shot and DOES apply exact fireStaggerSec (0.55s)
+      const inRangeState = createSimState(17503, {
+        ...mawOpts,
+        turretSpec: { ...mawOpts.turretSpec, critChance: 0, coolRate: 0 },
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 999, speed: 0 },
+          { count: 0 },
+        ),
+      });
+      expect(applyUpgradeCard(inRangeState, 'survival-reactive-counterbarrage')).toBe(true);
+      inRangeState.ashers.push(
+        makeTestAsher({
+          id: 17520,
+          kind: 'ember-spitter',
+          archetype: 'spitter',
+          x: TURRET_X,
+          y: DEFENSE_LINE_Y - 260,
+          stopRange: 260,
+          rangedAttackIntervalTicks: 100,
+          rangedCooldownTicks: 1,
+          contactDamage: 5,
+          hp: 500,
+          maxHp: 500,
+        }),
+      );
+      inRangeState.turret.fireCooldown = 0;
+      const inRangeEvs = stepSim(inRangeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(inRangeEvs.filter((e) => e.type === 'hit' && e.isCounterSalvo === true).length).toBe(1);
+      expect(inRangeState.turret.fireCooldown).toBeCloseTo(eff.fireStaggerSec, 4);
+    });
+  });
 });

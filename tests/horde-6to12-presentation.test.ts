@@ -806,14 +806,17 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     expect(l25).toBeLessThanOrEqual(l50 + 1e-6);
     expect(l50).toBeLessThanOrEqual(l100 + 1e-6);
 
-    // Flash-OFF spawn emits muted amber 0xd98632 launch droplets (WCAG 3.16:1 over #25282f) & non-flash heat bolt color
+    // Flash-OFF spawn emits canonical 0xfb923c launch droplets that remap live to muted amber 0xd98632 (WCAG 3.16:1 over #25282f) & non-flash heat bolt color
     for (const p of s.particles) p.active = false;
     s.hordeSpecialFx.reset();
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
     hexer.rangedCooldownTicks = 1;
     scene.update(60, FIXED_DT_MS);
     expect(s.hordeSpecialFx.getActiveSpitsView()[0]!.boltColor).toBe(HEAT_SPIT_NON_FLASH_BOLT_COLOR);
-    expect(s.particles.filter((p) => p.active && p.color === 0xd98632).length).toBe(4);
+    expect(s.particles.filter((p) => p.active && p.color === 0xfb923c).length).toBe(4);
+    s.fxGfx.clear();
+    s.renderWorld(1);
+    expect(s.fxGfx.triangles.filter((t) => t.color === 0xd98632).length).toBeGreaterThanOrEqual(8);
 
     // Acid ember-spitter still routes to variant='acid' & playSpitterAcidSpit()
     s.hordeSpecialFx.reset();
