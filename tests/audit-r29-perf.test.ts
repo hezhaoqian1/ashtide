@@ -13,17 +13,21 @@ import {
   DEFENSE_LINE_Y,
   ROAD_LEFT,
   ROAD_RIGHT,
+  TOP_ENGAGE_Y,
   TURRET_X,
   createSimState,
   createStressSimState,
   hashSimState,
   makeDataAsherSpec,
+  replenishStressAshers,
   stepSim,
+  stressAimForTick,
   type SimState,
 } from '../src/sim/index.ts';
 
 const DAMAGE_NUMBERS_SRC_PATH = resolve(process.cwd(), 'src/render/damageNumbers.ts');
 const SIM_ENGINE_SRC_PATH = resolve(process.cwd(), 'src/sim/engine.ts');
+const SIM_STRESS_SRC_PATH = resolve(process.cwd(), 'src/sim/stress.ts');
 
 const ROAD_BOUNDS: RenderRoadBounds = {
   left: 50,
@@ -1852,5 +1856,164 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
       accB.toString(16).padStart(8, '0'),
       'alternating SimState B (120 ticks) must match isolated deeb7b7 rolling hash',
     ).toBe('d5a14347');
+  }, 30_000);
+});
+
+describe('R48-D4 Stress-200 Replenish & Create Performance Regressions', () => {
+  it('[R48-D4 · P2] keeps warm Stress-200 replenishStressAshers maxReplenishMs < 0.8ms across 600 ticks with bit-identical golden hashes and zero severe overlap', () => {
+    // Warm up V8 JIT on both createStressSimState and Boss/non-boss replenishStressAshers paths
+    for (const warmSeed of [42, 1] as const) {
+      const warm = createStressSimState(warmSeed, 200);
+      for (let t = 0; t < 600; t += 1) {
+        stepSim(warm, stressAimForTick(t));
+        replenishStressAshers(warm, 200);
+      }
+    }
+
+    // 1. Timed Stress-200 (seed=42, 600 ticks) measurement + exact tick-by-tick golden hashes
+    const state = createStressSimState(42, 200);
+    const tick0Hash = hashSimState(state);
+    expect(tick0Hash, 'Stress-200(seed=42) tick-0 createStressSimState hash must match c7507ac').toBe(
+      'abcca47c',
+    );
+
+    let maxReplenishMs = 0;
+    let sumReplenishMs = 0;
+    let bossReplenishCount = 0;
+    let minPairRatio = Number.POSITIVE_INFINITY;
+    let minBossPairRatio = Number.POSITIVE_INFINITY;
+    let rollingAcc = 0x811c9dc5;
+
+    const scanOverlaps = (s: SimState): void => {
+      const ashers = s.ashers;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const a = ashers[i]!;
+        if (a.hp <= 0 || a.y + a.radius <= TOP_ENGAGE_Y) continue;
+        for (let j = i + 1; j < ashers.length; j += 1) {
+          const b = ashers[j]!;
+          if (b.hp <= 0 || b.y + b.radius <= TOP_ENGAGE_Y) continue;
+          const ratio = Math.hypot(a.x - b.x, a.y - b.y) / (a.radius + b.radius);
+          if (ratio < minPairRatio) {
+            minPairRatio = ratio;
+          }
+          if (a.isBoss && b.isBoss && ratio < minBossPairRatio) {
+            minBossPairRatio = ratio;
+          }
+        }
+      }
+    };
+
+    scanOverlaps(state);
+
+    for (let t = 0; t < 600; t += 1) {
+      stepSim(state, stressAimForTick(t));
+      let bossesBefore = 0;
+      for (let i = 0; i < state.ashers.length; i += 1) {
+        const a = state.ashers[i]!;
+        if (a.hp > 0 && a.isBoss) bossesBefore += 1;
+      }
+
+      const t0 = performance.now();
+      replenishStressAshers(state, 200);
+      const dt = performance.now() - t0;
+
+      if (dt > maxReplenishMs) {
+        maxReplenishMs = dt;
+      }
+      sumReplenishMs += dt;
+
+      let bossesAfter = 0;
+      for (let i = 0; i < state.ashers.length; i += 1) {
+        const a = state.ashers[i]!;
+        if (a.hp > 0 && a.isBoss) bossesAfter += 1;
+      }
+      if (bossesAfter > bossesBefore) {
+        bossReplenishCount += bossesAfter - bossesBefore;
+      }
+
+      scanOverlaps(state);
+      rollingAcc = foldTickHashFnv1a(rollingAcc, hashSimState(state));
+    }
+
+    const avgReplenishMs = sumReplenishMs / 600;
+    const finalHash = hashSimState(state);
+    const rollingHash = rollingAcc.toString(16).padStart(8, '0');
+
+    expect(
+      bossReplenishCount,
+      'seed=42 over 600 ticks must exercise Boss replenishment spikes',
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      rollingHash,
+      'Stress-200(seed=42, 600 ticks) rolling hash must stay 100% bit-identical to c7507ac',
+    ).toBe('9477f76b');
+    expect(
+      finalHash,
+      'Stress-200(seed=42, 600 ticks) final hash must stay 100% bit-identical to c7507ac',
+    ).toBe('dadf9474');
+    expect(
+      minPairRatio,
+      `Stress-200(seed=42) min pairwise clearance ratio=${minPairRatio.toFixed(4)} must remain >= 0.55`,
+    ).toBeGreaterThanOrEqual(0.55);
+    expect(
+      minBossPairRatio,
+      `Stress-200(seed=42) min Boss-Boss clearance ratio=${minBossPairRatio.toFixed(4)} must remain >= 1.0`,
+    ).toBeGreaterThanOrEqual(1.0);
+    expect(
+      maxReplenishMs,
+      `warm replenishStressAshers maxReplenishMs=${maxReplenishMs.toFixed(3)}ms (avg=${avgReplenishMs.toFixed(4)}ms) must stay < 0.8ms`,
+    ).toBeLessThan(0.8);
+
+    // 2. Multi-seed createStressSimState + 600-tick replenishStressAshers bit-identical verification
+    const multiSeeds: ReadonlyArray<{
+      readonly seed: number;
+      readonly tick0: string;
+      readonly rolling: string;
+      readonly final: string;
+    }> = [
+      { seed: 1, tick0: '6937758f', rolling: 'cc0108e5', final: 'bf26edcf' },
+      { seed: 7, tick0: 'd2189c7e', rolling: '67d8e11b', final: 'f9fedcb0' },
+      { seed: 17, tick0: '6856e9d5', rolling: 'ebb1284a', final: 'f92b92d7' },
+      { seed: 99999, tick0: 'f97bc0f0', rolling: 'f45cd338', final: '727414d3' },
+    ];
+    for (const entry of multiSeeds) {
+      const s = createStressSimState(entry.seed, 200);
+      expect(
+        hashSimState(s),
+        `createStressSimState(${entry.seed}, 200) tick-0 hash must stay bit-identical to c7507ac`,
+      ).toBe(entry.tick0);
+      let acc = 0x811c9dc5;
+      for (let t = 0; t < 600; t += 1) {
+        stepSim(s, stressAimForTick(t));
+        replenishStressAshers(s, 200);
+        acc = foldTickHashFnv1a(acc, hashSimState(s));
+      }
+      expect(
+        acc.toString(16).padStart(8, '0'),
+        `Stress-200(seed=${entry.seed}, 600 ticks) rolling hash must stay bit-identical to c7507ac`,
+      ).toBe(entry.rolling);
+      expect(
+        hashSimState(s),
+        `Stress-200(seed=${entry.seed}, 600 ticks) final hash must stay bit-identical to c7507ac`,
+      ).toBe(entry.final);
+    }
+
+    // 3. Structural zero-GC invariants on src/sim/stress.ts hot loops
+    const stressSource = readFileSync(SIM_STRESS_SRC_PATH, 'utf8');
+    const createBody = extractMethodBody(stressSource, 'export function createStressSimState(');
+    const replenishBody = extractMethodBody(stressSource, 'export function replenishStressAshers(');
+    expect(
+      createBody.includes('const scorePlacement =') || createBody.includes('const initSpawnEvents'),
+      'createStressSimState must not allocate per-slot scorePlacement closures or temporary event arrays',
+    ).toBe(false);
+    expect(
+      replenishBody.includes('const silentEvents'),
+      'replenishStressAshers must reuse module-level SILENT_EVENTS_SCRATCH instead of allocating a fresh array',
+    ).toBe(false);
+    expect(
+      replenishBody.includes('evalMoverRelocationClearance(') &&
+        createBody.includes('evalMoverRelocationClearance('),
+      'Boss neighbor clearing in both createStressSimState and replenishStressAshers must use preallocated spatial grid + AABB/distSq pruning',
+    ).toBe(true);
   }, 30_000);
 });
