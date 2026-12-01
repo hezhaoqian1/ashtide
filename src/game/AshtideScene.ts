@@ -122,12 +122,14 @@ import {
   drawClimaxTideRecede,
   drawClimaxVictoryCrest,
   drawDeliveryProjectile,
+  drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
   fillBulwarkAuraVisualTone,
   fillClippedTriangle,
   fillEnragedVisualTone,
+  fillStarPolyFast,
   fillVolatileCoreVisualTone,
   getEliteVisualMarker,
   getTurretFeelProfile,
@@ -206,6 +208,7 @@ import {
   TURRET_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  computeScorchHexerChargeRatio,
   computeShieldTetherReduction,
   createSimState,
   createStressSimState,
@@ -8821,6 +8824,8 @@ export class AshtideScene extends Phaser.Scene {
           this.hideAshlingDebutLabels();
           this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
         }
+      } else if (this.bannerTimerMs <= 0) {
+        this.checkAshlingDebutEmergence();
       }
     }
 
@@ -12965,7 +12970,7 @@ export class AshtideScene extends Phaser.Scene {
             : asher.archetype === 'splitter'
               ? 0x574c66
               : asher.kind === 'scorch-hexer'
-                ? 0x3b231e
+                ? 0x291714
                 : asher.archetype === 'spitter'
                   ? 0x45594c
                   : 0x4e5460;
@@ -13021,7 +13026,9 @@ export class AshtideScene extends Phaser.Scene {
         : asher.kind === 'slag-aegis'
           ? 0x94a3b8
           : asher.kind === 'scorch-hexer'
-            ? 0xf97316
+            ? asherFlashIntensity > 0
+              ? lerpColor(0xd99226, 0xfb923c, asherFlashIntensity)
+              : 0xd99226
             : isArmored || asher.archetype === 'spitter'
               ? 0x8b95a3
               : 0xa9aeb5;
@@ -13099,9 +13106,14 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize);
       }
       if (lodStyle.isHeavyShield && asher.shield > 0) {
+        const heavyShieldEdgeColor =
+          asherFlashIntensity > 0
+            ? lerpColor(0x5ea3cc, 0x67e8f9, asherFlashIntensity)
+            : 0x5ea3cc;
+        const heavyShieldEdgeAlpha = 0.88 + 0.07 * asherFlashIntensity;
         g.fillStyle(0x1e293b, 0.96);
         g.fillRect(cx - r * 0.68, cy + r * 0.84, r * 1.36, 4);
-        g.fillStyle(flashVisible ? 0x67e8f9 : 0x5ea3cc, 0.95);
+        g.fillStyle(heavyShieldEdgeColor, heavyShieldEdgeAlpha);
         g.fillRect(cx - r * 0.64, cy + r * 0.96, r * 1.28, 2);
       }
       const lodEyeSize = Math.max(2.2, r * 0.24);
@@ -13282,13 +13294,14 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
-    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang, Ashencrown & Slag-Aegis so custom wings/fangs/crown/barricade remain unobstructed
+    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang, Ashencrown, Slag-Aegis & Scorch-Hexer so custom silhouettes/barricades/smokestacks remain unobstructed
     if (
       lodTier === 'elite' &&
       !isVeilcaster &&
       !isBreachfang &&
       !isAshencrown &&
-      asher.kind !== 'slag-aegis'
+      asher.kind !== 'slag-aegis' &&
+      asher.kind !== 'scorch-hexer'
     ) {
       const marker = getEliteVisualMarker(
         asher.archetype,
@@ -13355,10 +13368,14 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH,
       );
       const hullClipBounds =
-        asher.kind === 'slag-aegis' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined;
+        asher.kind === 'slag-aegis' || asher.kind === 'scorch-hexer'
+          ? WORLD_HIGHWAY_CLIP_BOUNDS
+          : undefined;
       g.fillStyle(hullStroke, 1);
       if (isArmored) {
         fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
+      } else if (asher.kind === 'scorch-hexer') {
+        fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else {
         fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
       }
@@ -13367,6 +13384,8 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(hullFill, 1);
       if (isArmored) {
         fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
+      } else if (asher.kind === 'scorch-hexer') {
+        fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else {
         fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
       }
@@ -14455,9 +14474,23 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(cx - r * 0.36, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
         g.fillRect(cx + r * 0.22, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
       }
+    } else if (asher.kind === 'scorch-hexer') {
+      drawScorchHexerDetailOverlay(
+        g,
+        asher,
+        cx,
+        cy,
+        r,
+        stride,
+        computeScorchHexerChargeRatio(asher, this.sim.world.defenseLineY),
+        flashVisible,
+        asherFlashIntensity,
+        this.visualTimeMs,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
     } else if (asher.archetype === 'spitter' || asher.kind === 'ember-spitter') {
-      const isHeatHexer = asher.kind === 'scorch-hexer' || (asher.turretHeatOnHit ?? 0) > 0;
-      // Ember-spitter (acid-lime) vs scorch-hexer (thermal orange-amber) dorsal sac & eyes
+      const isHeatHexer = (asher.turretHeatOnHit ?? 0) > 0;
+      // Ember-spitter (acid-lime) vs generic heat-spitter fallback (thermal orange-amber) dorsal sac & eyes
       CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.52;
       CARAPACE_VERTS_SCRATCH[1] = cy - r * 0.68;
       CARAPACE_VERTS_SCRATCH[2] = cx + r * 0.52;
@@ -14678,11 +14711,21 @@ export class AshtideScene extends Phaser.Scene {
       if (isHeavyFrontShield) {
         const slabCy = cy + r * 0.1;
         const slabR = r + 5.5;
+        const heavyEdgeColor =
+          asherFlashIntensity > 0
+            ? lerpColor(0x5ea3cc, 0x67e8f9, asherFlashIntensity)
+            : 0x5ea3cc;
+        const heavyEdgeAlpha = 0.88 + 0.07 * asherFlashIntensity;
+        const heavyStudColor =
+          asherFlashIntensity > 0
+            ? lerpColor(0xd99226, 0xfde68a, asherFlashIntensity)
+            : 0xd99226;
+        const heavyStudAlpha = 0.9 + 0.06 * asherFlashIntensity;
         drawPrecomputedArcFast(g, cx, slabCy, slabR, TOWER_SHIELD_ARC_UNIT_8, 7.2, 0x1e293b, 0.96);
         drawPrecomputedArcFast(g, cx, slabCy, slabR - 0.5, TOWER_SHIELD_ARC_UNIT_8, 3.6, 0x475569, 0.95);
-        drawPrecomputedArcFast(g, cx, slabCy, slabR + 2.7, TOWER_SHIELD_ARC_UNIT_8, 2.4, 0x67e8f9, 0.95);
+        drawPrecomputedArcFast(g, cx, slabCy, slabR + 2.7, TOWER_SHIELD_ARC_UNIT_8, 2.4, heavyEdgeColor, heavyEdgeAlpha);
         const studY = slabCy + slabR;
-        g.fillStyle(0xfde68a, 0.96);
+        g.fillStyle(heavyStudColor, heavyStudAlpha);
         fillQuadFast(g, cx, studY - 3.2, cx + 3.2, studY, cx, studY + 3.2, cx - 3.2, studY);
       } else {
         const shieldRadius = r + (isWarden ? 7 : 5);
@@ -14746,6 +14789,8 @@ export class AshtideScene extends Phaser.Scene {
           g.fillStyle(0xfffdf7, whiteAlpha);
           if (isArmored && asher.kind === 'slag-aegis') {
             fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
+          } else if (asher.kind === 'scorch-hexer') {
+            fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
           } else {
             fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
           }
@@ -17258,6 +17303,7 @@ export class AshtideScene extends Phaser.Scene {
   private checkAshlingDebutEmergence(): void {
     if (
       this.sim.phase === 'combat' &&
+      this.bannerTimerMs <= 0 &&
       this.ashlingDebutBanner.onSpeciesEmerged(
         this.sim.tide,
         this.sim.ashers,
