@@ -1,5 +1,6 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
 import {
+  ALL_CARD_BY_ID,
   EXPANSION_CARD_BY_ID,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
@@ -273,6 +274,18 @@ export function registerUpgradeCards(
   cards: readonly AnyUpgradeCardDef[],
 ): void {
   upgradeCardsRegistry.set(state, cards);
+  if (poolHasExpansionCards(cards)) {
+    const seen = new Set<string>();
+    const uniqueIds: string[] = [];
+    for (let i = 0; i < cards.length; i += 1) {
+      const id = cards[i]!.id;
+      if (!seen.has(id)) {
+        seen.add(id);
+        uniqueIds.push(id);
+      }
+    }
+    getOrCreateExpansionMods(state).poolCardIds = uniqueIds;
+  }
 }
 
 export function registerFieldTunings(
@@ -282,11 +295,45 @@ export function registerFieldTunings(
   fieldTuningsRegistry.set(state, tunings);
 }
 
+export function resolveRegisteredCardPool(
+  state: SimState,
+  cardPool?: readonly AnyUpgradeCardDef[],
+): readonly AnyUpgradeCardDef[] {
+  if (cardPool !== undefined) {
+    return cardPool;
+  }
+  const cached = upgradeCardsRegistry.get(state);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const storedIds = state.expansionMods?.poolCardIds;
+  if (Array.isArray(storedIds) && storedIds.length > 0) {
+    const reconstructed: AnyUpgradeCardDef[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < storedIds.length; i += 1) {
+      const id = storedIds[i]!;
+      if (seen.has(id)) {
+        continue;
+      }
+      const def = ALL_CARD_BY_ID[id];
+      if (def !== undefined) {
+        seen.add(id);
+        reconstructed.push(def);
+      }
+    }
+    if (reconstructed.length > 0) {
+      upgradeCardsRegistry.set(state, reconstructed);
+      return reconstructed;
+    }
+  }
+  return UPGRADE_CARDS;
+}
+
 function resolveCardPool(
   state: SimState,
   cardPool?: readonly AnyUpgradeCardDef[],
 ): readonly AnyUpgradeCardDef[] {
-  return cardPool ?? upgradeCardsRegistry.get(state) ?? UPGRADE_CARDS;
+  return resolveRegisteredCardPool(state, cardPool);
 }
 
 function resolveTuningPool(
@@ -355,6 +402,17 @@ function isCardEligible(
     return false;
   }
 
+  if (
+    'requiresBurnSource' in policy &&
+    policy.requiresBurnSource === true &&
+    !(
+      (state.turret.spec.burnDurationSec ?? 0) > 0 ||
+      state.expansionMods?.hasEmberDetonator === true
+    )
+  ) {
+    return false;
+  }
+
   if (policy.exclusiveGroup !== undefined) {
     for (let i = 0; i < pool.length; i += 1) {
       const other = pool[i]!;
@@ -376,9 +434,15 @@ export function countEligibleUpgrades(
   cardPool?: readonly AnyUpgradeCardDef[],
 ): number {
   const pool = resolveCardPool(state, cardPool);
+  const seen = new Set<string>();
   let count = 0;
   for (let i = 0; i < pool.length; i += 1) {
-    if (isCardEligible(state, pool[i]!, pool)) {
+    const card = pool[i]!;
+    if (seen.has(card.id)) {
+      continue;
+    }
+    seen.add(card.id);
+    if (isCardEligible(state, card, pool)) {
       count += 1;
     }
   }
@@ -448,8 +512,13 @@ export function rollUpgradeChoices(
 
   const pool = resolveCardPool(state, cardPool);
   const eligible: AnyUpgradeCardDef[] = [];
+  const seenIds = new Set<string>();
   for (let i = 0; i < pool.length; i += 1) {
     const card = pool[i]!;
+    if (seenIds.has(card.id)) {
+      continue;
+    }
+    seenIds.add(card.id);
     if (isCardEligible(state, card, pool)) {
       eligible.push(card);
     }
@@ -464,10 +533,9 @@ export function rollUpgradeChoices(
 
   if (take < eligible.length && poolHasExpansionCards(pool)) {
     const em = state.expansionMods;
-    const recentIds =
-      em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
-        ? em.lastOfferedRuleCardIds
-        : [];
+    const recentIds = em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
+      ? em.lastOfferedRuleCardIds
+      : [];
     const fresh: AnyUpgradeCardDef[] = [];
     const recent: AnyUpgradeCardDef[] = [];
     for (let i = 0; i < eligible.length; i += 1) {
@@ -497,8 +565,9 @@ export function rollUpgradeChoices(
       if (!hasExpInTake) {
         for (let k = take; k < ordered.length; k += 1) {
           if (isExpansionCardId(ordered[k]!.id)) {
-            const tmp = ordered[take - 1]!;
-            ordered[take - 1] = ordered[k]!;
+            const swapIdx = Math.floor(nextFloat(state) * take);
+            const tmp = ordered[swapIdx]!;
+            ordered[swapIdx] = ordered[k]!;
             ordered[k] = tmp;
             break;
           }

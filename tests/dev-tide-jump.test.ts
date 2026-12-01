@@ -10,6 +10,7 @@ import {
   IMPLEMENTED_UPGRADE_CARDS,
   RULE_CARD_DRAFT_TIDES,
   TURRET_X,
+  applyUpgradeCard,
   countEligibleUpgrades,
   createSimState,
   fastForwardSimToTide,
@@ -1157,9 +1158,15 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
         .map((id) => ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)?.draftPolicy.exclusiveGroup)
         .filter((g): g is string => typeof g === 'string' && g.length > 0),
     );
+    const cardRequiresBurn = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
+      'requiresBurnSource' in c.draftPolicy && c.draftPolicy.requiresBurnSource === true;
+    const simHasBurnSource = (sim: SimState): boolean =>
+      (sim.turret.spec.burnDurationSec ?? 0) > 0 || sim.expansionMods?.hasEmberDetonator === true;
+    const devHasBurn = simHasBurnSource(devInternals.sim);
     const expectedFullTidereelCards = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
       (c) =>
         !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
+        (!cardRequiresBurn(c) || devHasBurn || devEligibleUnion.has(c.id)) &&
         (devEligibleUnion.has(c.id) ||
           !c.draftPolicy.exclusiveGroup ||
           !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
@@ -1196,17 +1203,43 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
         (exp) => !starterMetaCards.some((base) => base.id === exp.id),
       ),
     ];
+    const normalHasBurn = simHasBurnSource(normalInternals.sim);
     expect(countEligibleUpgrades(normalInternals.sim)).toBe(
-      expectedNormalCards.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'))
-        .length,
+      expectedNormalCards.filter(
+        (c) =>
+          !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
+          (!cardRequiresBurn(c) || normalHasBurn),
+      ).length,
     );
     const eligibleExpansionForAshrain = EXPANSION_IMPLEMENTED_CARDS.filter(
-      (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'),
+      (c) =>
+        !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
+        (!cardRequiresBurn(c) || normalHasBurn),
     );
     for (const expCard of eligibleExpansionForAshrain) {
       expect(normalPoolIds.has(expCard.id), `normal run should include ${expCard.id}`).toBe(true);
     }
+    // [P0-3] #37 ballistics-scorch-fuel-air is excluded on ashrain without #36, becomes eligible once #36 is applied, and is eligible natively on cinderlob!
+    expect(normalPoolIds.has('ballistics-scorch-fuel-air')).toBe(false);
+    expect(applyUpgradeCard(normalInternals.sim, 'ballistics-ember-detonator')).toBe(true);
+    const afterEmberIds = new Set(
+      rollUpgradeChoices(normalInternals.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length).map((c) => c.id),
+    );
+    expect(afterEmberIds.has('ballistics-scorch-fuel-air')).toBe(true);
     normalScene.events.emit('shutdown');
+
+    const cinderDevStorage = new Map<string, string>();
+    const cinderDevWin = createMockWindow('?seed=42&tide=10&turret=cinderlob', cinderDevStorage);
+    (globalThis as unknown as { window: MockWindowEnv }).window = cinderDevWin;
+    const cinderDevScene = new AshtideScene();
+    cinderDevScene.create();
+    const cinderInternals = cinderDevScene as unknown as { sim: SimState };
+    const cinderUnion = new Set<string>([
+      ...cinderInternals.sim.appliedUpgrades,
+      ...rollUpgradeChoices(cinderInternals.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length).map((c) => c.id),
+    ]);
+    expect(cinderUnion.has('ballistics-scorch-fuel-air')).toBe(true);
+    cinderDevScene.events.emit('shutdown');
   });
 
   it('isolates Round 2A Settlement milestones, breakdown, New Best, rolling audio, and TurretShowcase from dev-jump runs even with pre-seeded Ash', () => {
@@ -1624,5 +1657,24 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     }
 
     scene.events.emit('shutdown');
+  });
+
+  it('[P0-1] fast-forwarding to startTide: 6 with includeExpansionCards: true records lastOfferedRuleCardIds & consecutiveNoExpansionDrafts while baseline stays undefined', () => {
+    const expSim = createSimState(88101, {
+      startTide: 6,
+      totalTides: 10,
+      includeExpansionCards: true,
+    });
+    expect(expSim.tide).toBe(6);
+    expect(expSim.expansionMods).toBeDefined();
+    expect(expSim.expansionMods!.lastOfferedRuleCardIds.length).toBeGreaterThan(0);
+    expect(expSim.expansionMods!.poolCardIds.length).toBe(ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+
+    const baseSim = createSimState(88101, {
+      startTide: 6,
+      totalTides: 10,
+    });
+    expect(baseSim.tide).toBe(6);
+    expect(baseSim.expansionMods).toBeUndefined();
   });
 });
