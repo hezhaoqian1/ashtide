@@ -138,6 +138,7 @@ export interface ConcussionRingOptions {
   readonly flashIntensity: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly angle?: number | undefined;
+  readonly alphaScale?: number | undefined;
 }
 
 export interface EmberDetonationOptions {
@@ -145,6 +146,7 @@ export interface EmberDetonationOptions {
   readonly flashIntensity: number;
   readonly seed: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
 }
 
 export interface QuenchCryoConeOptions {
@@ -159,6 +161,7 @@ export interface FuelAirDetonationOptions {
   readonly flashIntensity: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly seed?: number | undefined;
+  readonly alphaScale?: number | undefined;
 }
 
 export interface PainShackleTetherOptions {
@@ -3452,10 +3455,10 @@ export function drawAsherExpansionMarkers(
     }
   }
 
-  // 2. #36 延时灰雷: 1–4 crimson ignition diamond pips along bottom perimeter arc (strictly clipped)
+  // 2. #36 延时灰雷: 1–4 crimson ignition diamond pips along outer bottom perimeter arc (radius + 15.5, clear of front shield slabs, strictly clipped)
   if (emberCount > 0) {
     const angles = EMBER_SPREAD_TABLES[emberCount - 1]!;
-    const orbitR = radius + 4.5;
+    const orbitR = radius + 15.5;
     const isFullStack = emberCount >= 4;
     const pipColor = isFullStack
       ? lerpColorHex(0xe66860, 0xffb8ae, effFlash)
@@ -3486,10 +3489,10 @@ export function drawAsherExpansionMarkers(
     }
   }
 
-  // 3. #42 导弧磁锚: sulfur-gold top crown diamond magnetic beacon (perched below overhead HP bar at y - r - 15, strictly clipped)
+  // 3. #42 导弧磁锚: sulfur-gold left-flank diamond magnetic beacon (clear of top Bulwark/Law-2 rim sheen & overhead HP bar, symmetric opposite #28 right flank, strictly clipped)
   if (markers.arcAnchorActive) {
-    const ax = x;
-    const ay = y - radius - 4.5;
+    const ax = x - radius - 6.0;
+    const ay = y;
     const anchorColor = lerpColorHex(0xb9a83a, 0xe3d474, effFlash);
     const anchorAlpha = lerp(0.86, 0.98, effFlash);
 
@@ -3661,7 +3664,7 @@ export function drawGuardrailBankshotSpark(
   const loY = hasClip ? Math.min(opts.clipBounds.minY, opts.clipBounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
 
-  const outerColor = lerpColorHex(0x6ab0d6, 0x9cd4f2, effFlash);
+  const outerColor = lerpColorHex(0x72b8de, 0x9cd4f2, effFlash);
   const coreColor = lerpColorHex(0x8ac4e3, 0xdff4ff, effFlash);
 
   let raySegs = 0;
@@ -3690,7 +3693,7 @@ export function drawGuardrailBankshotSpark(
     raySegs,
     lerp(1.8, 2.5, effFlash),
     outerColor,
-    baseAlpha * lerp(0.76, 0.96, effFlash),
+    baseAlpha * lerp(0.84, 0.96, effFlash),
     opts.clipBounds,
   );
 
@@ -3729,16 +3732,17 @@ export function drawConcussionShockRing(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  if (fade <= 0.001) {
+  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
-  const visFade = 1 - t * t;
+  const visFade = (1 - t * t) * alphaScale;
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const curR = Math.max(4, radius * (0.28 + 0.72 * t));
   const innerR = curR * 0.72;
 
-  const outerColor = lerpColorHex(0xec747a, 0xffa6ac, effFlash);
-  const innerColor = lerpColorHex(0xe8984c, 0xffd596, effFlash);
+  const outerColor = lerpColorHex(0xf88c92, 0xffb4ba, effFlash);
+  const innerColor = lerpColorHex(0xee9e50, 0xffd596, effFlash);
 
   if (opts.angle !== undefined && Number.isFinite(opts.angle)) {
     const halfCone = Math.PI * 0.25; // 45 deg half-angle => 90 deg total directional cone
@@ -3761,14 +3765,14 @@ export function drawConcussionShockRing(
       8,
       lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
       outerColor,
-      visFade * lerp(0.84, 0.98, effFlash),
+      visFade * lerp(0.90, 0.98, effFlash),
       opts.clipBounds,
     );
 
     // 2. Flanking 90-degree directional cone boundary rails
     const flankStartR = curR * 0.16;
     const flankW = lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade);
-    const flankAlpha = visFade * lerp(0.80, 0.94, effFlash);
+    const flankAlpha = visFade * lerp(0.88, 0.96, effFlash);
     if (typeof g.fillTriangle === 'function') {
       let flankStyleSet = false;
       flankStyleSet = emitRadialRibbonFast(
@@ -3857,13 +3861,13 @@ export function drawConcussionShockRing(
       6,
       lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
       innerColor,
-      visFade * lerp(0.78, 0.94, effFlash),
+      visFade * lerp(0.88, 0.96, effFlash),
       opts.clipBounds,
     );
 
     // 4. Center directional impulse spine along opts.angle
     const spineW = lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade);
-    const spineAlpha = visFade * lerp(0.74, 0.92, effFlash);
+    const spineAlpha = visFade * lerp(0.86, 0.94, effFlash);
     if (typeof g.fillTriangle === 'function') {
       emitRadialRibbonFast(
         g,
@@ -3911,7 +3915,7 @@ export function drawConcussionShockRing(
     12,
     lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
     outerColor,
-    visFade * lerp(0.84, 0.98, effFlash),
+    visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
   );
 
@@ -3923,7 +3927,7 @@ export function drawConcussionShockRing(
     8,
     lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
     innerColor,
-    visFade * lerp(0.78, 0.94, effFlash),
+    visFade * lerp(0.88, 0.96, effFlash),
     opts.clipBounds,
   );
 }
@@ -3949,10 +3953,11 @@ export function drawEmberDetonationBurst(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  if (fade <= 0.001) {
+  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
-  const visFade = 1 - t * t;
+  const visFade = (1 - t * t) * alphaScale;
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeCharges = Number.isFinite(charges) ? clamp(Math.floor(charges), 1, 4) : 1;
@@ -3965,8 +3970,8 @@ export function drawEmberDetonationBurst(
   const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
 
   const ringR = Math.max(6, radius * (0.34 + 0.66 * t));
-  const ringColor = lerpColorHex(0xec747a, 0xffa4aa, effFlash);
-  const shardColor = lerpColorHex(0xe8903c, 0xffd28c, effFlash);
+  const ringColor = lerpColorHex(0xf88c92, 0xffb4ba, effFlash);
+  const shardColor = lerpColorHex(0xee9c4a, 0xffd28c, effFlash);
 
   drawRingOutlineFast(
     g,
@@ -3976,7 +3981,7 @@ export function drawEmberDetonationBurst(
     12,
     lerp(2.4, 3.6, effFlash) * (0.5 + 0.5 * fade),
     ringColor,
-    visFade * lerp(0.84, 0.98, effFlash),
+    visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
   );
 
@@ -3984,7 +3989,7 @@ export function drawEmberDetonationBurst(
   const shardCount = 4 + safeCharges * 2;
   const shardDist = radius * (0.22 + 0.72 * t);
   const shardR = (2.4 + safeCharges * 0.35) * (0.45 + 0.55 * fade);
-  const shardAlpha = visFade * lerp(0.84, 0.98, effFlash);
+  const shardAlpha = visFade * lerp(0.88, 0.98, effFlash);
   let shardStyleSet = false;
   for (let i = 0; i < shardCount; i += 1) {
     const baseAngle = (i / shardCount) * TWO_PI;
@@ -4306,9 +4311,9 @@ export function drawQuenchCryoCone(
   const startAngle = angle - halfAngle;
   const endAngle = angle + halfAngle;
 
-  // Monotonic Flash-OFF -> Flash-ON icy cryo palette (componentwise increasing RGB, WCAG >= 3.0:1 vs #22262e)
+  // Monotonic Flash-OFF -> Flash-ON icy cryo palette (componentwise increasing RGB, WCAG >= 3.05:1 over 2x Bulwark aura)
   const plumeFillColor = lerpColorHex(0x2b6e85, 0x7ee8ff, effFlash);
-  const frostColor = lerpColorHex(0x54a8c4, 0x7ee8ff, effFlash);
+  const frostColor = lerpColorHex(0x64bcd8, 0x7ee8ff, effFlash);
   const coreColor = lerpColorHex(0x68bdd6, 0xe8fbff, effFlash);
 
   // 1. Translucent clipped cryo plume wedge split into strictly convex angular slices
@@ -4351,7 +4356,7 @@ export function drawQuenchCryoCone(
 
   // 2. Twin flanking frost rails along startAngle and endAngle
   const railW = lerp(1.6, 2.4, effFlash) * (0.55 + 0.45 * fade);
-  const railAlpha = visFade * lerp(0.78, 0.94, effFlash);
+  const railAlpha = visFade * lerp(0.86, 0.94, effFlash);
   if (typeof g.fillTriangle === 'function') {
     let railStyleSet = false;
     railStyleSet = emitRadialRibbonFast(
@@ -4440,7 +4445,7 @@ export function drawQuenchCryoCone(
     6,
     lerp(2.4, 3.6, effFlash) * (0.55 + 0.45 * fade),
     frostColor,
-    visFade * lerp(0.84, 0.98, effFlash),
+    visFade * lerp(0.88, 0.98, effFlash),
     opts.clipBounds,
     true,
   );
@@ -4454,14 +4459,14 @@ export function drawQuenchCryoCone(
     5,
     lerp(1.5, 2.3, effFlash) * (0.50 + 0.50 * fade),
     coreColor,
-    visFade * lerp(0.72, 0.92, effFlash),
+    visFade * lerp(0.84, 0.94, effFlash),
     opts.clipBounds,
   );
 
   // 4. Central cryo jet plume (center spine + twin inner pressure streams)
   const innerOffset = halfAngle * 0.36;
   const jetW = lerp(1.4, 2.2, effFlash) * (0.55 + 0.45 * fade);
-  const jetAlpha = visFade * lerp(0.78, 0.96, effFlash);
+  const jetAlpha = visFade * lerp(0.84, 0.96, effFlash);
   if (typeof g.fillTriangle === 'function') {
     const halfJetW = jetW * 0.5;
     let jetStyleSet = false;
@@ -4576,7 +4581,7 @@ export function drawQuenchCryoCone(
   }
 
   // 5. Icy diamond frost shards dispersed deterministically inside the cone
-  const shardAlpha = visFade * lerp(0.82, 0.98, effFlash);
+  const shardAlpha = visFade * lerp(0.84, 0.98, effFlash);
   let shardStyleSet = false;
   for (let i = 0; i < 5; i += 1) {
     const baseDistFrac = QUENCH_SHARD_SPEC[i * 3]!;
@@ -4635,10 +4640,11 @@ export function drawFuelAirDetonation(
   }
   const t = clamp01(progress);
   const fade = 1 - t;
-  if (fade <= 0.001) {
+  const alphaScale = opts.alphaScale === undefined || !Number.isFinite(opts.alphaScale) ? 1 : clamp01(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) {
     return;
   }
-  const visFade = 1 - t * t;
+  const visFade = (1 - t * t) * alphaScale;
 
   const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
@@ -4655,9 +4661,9 @@ export function drawFuelAirDetonation(
   const coreR = outerR * (0.48 - 0.14 * t);
   const phase = Math.PI / 8 + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, 5) * 0.22 : 0);
 
-  // Monotonic Flash-OFF -> Flash-ON thermobaric amber-crimson palette (componentwise increasing RGB, WCAG >= 3.0:1 vs #22262e)
+  // Monotonic Flash-OFF -> Flash-ON thermobaric amber-crimson palette (componentwise increasing RGB, WCAG >= 3.05:1 over 2x Bulwark aura)
   const scorchColor = lerpColorHex(0x4d2210, 0x8c3c18, effFlash);
-  const outerRingColor = lerpColorHex(0xe8762e, 0xff7a2f, effFlash);
+  const outerRingColor = lerpColorHex(0xf69248, 0xffb86e, effFlash);
   const innerGlowColor = lerpColorHex(0xdca244, 0xffe082, effFlash);
 
   // 1. Scorched dark-amber inner core (clipped octagon via Sutherland-Hodgman + fillTriangle)
@@ -4712,7 +4718,7 @@ export function drawFuelAirDetonation(
     8,
     lerp(2.8, 4.4, effFlash) * (0.52 + 0.48 * fade),
     outerRingColor,
-    visFade * lerp(0.86, 0.98, effFlash),
+    visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
     true,
   );
@@ -4726,7 +4732,7 @@ export function drawFuelAirDetonation(
     8,
     lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade),
     innerGlowColor,
-    visFade * lerp(0.80, 0.96, effFlash),
+    visFade * lerp(0.88, 0.96, effFlash),
     opts.clipBounds,
   );
 
@@ -4734,7 +4740,7 @@ export function drawFuelAirDetonation(
   const streakStep = TWO_PI / 6;
   const streakInnerR = innerR * 0.48;
   const streakW = lerp(1.6, 2.5, effFlash) * (0.55 + 0.45 * fade);
-  const streakAlpha = visFade * lerp(0.82, 0.96, effFlash);
+  const streakAlpha = visFade * lerp(0.88, 0.96, effFlash);
   if (typeof g.fillTriangle === 'function') {
     const halfStreakW = streakW * 0.5;
     let streakStyleSet = false;
@@ -5052,8 +5058,8 @@ export function drawBulwarkSlamRing(
   const echoR = leadR * 0.72;
   const strutInnerR = leadR * 0.24;
 
-  // Monotonic Flash-OFF -> Flash-ON teal-gold defensive palette (componentwise increasing RGB, WCAG >= 3.0:1 vs #22262e)
-  const tealColor = lerpColorHex(0x40b29e, 0x52e0c8, effFlash);
+  // Monotonic Flash-OFF -> Flash-ON teal-gold defensive palette (componentwise increasing RGB, WCAG >= 3.05:1 over 2x Bulwark aura)
+  const tealColor = lerpColorHex(0x4cc4ae, 0x52e0c8, effFlash);
   const goldColor = lerpColorHex(0xc9a848, 0xf8d264, effFlash);
 
   // 1. Thick leading upward semicircular impact arc (-PI..0) + crisp gold impact rim
@@ -5067,7 +5073,7 @@ export function drawBulwarkSlamRing(
     16,
     lerp(4.0, 5.8, effFlash) * (0.55 + 0.45 * fade),
     tealColor,
-    visFade * lerp(0.82, 0.96, effFlash),
+    visFade * lerp(0.86, 0.96, effFlash),
     opts.clipBounds,
   );
   drawArcOutlineFast(
@@ -5080,7 +5086,7 @@ export function drawBulwarkSlamRing(
     14,
     lerp(1.8, 2.8, effFlash) * (0.55 + 0.45 * fade),
     goldColor,
-    visFade * lerp(0.84, 0.98, effFlash),
+    visFade * lerp(0.88, 0.98, effFlash),
     opts.clipBounds,
   );
 
@@ -5095,13 +5101,13 @@ export function drawBulwarkSlamRing(
     12,
     lerp(2.0, 3.0, effFlash) * (0.50 + 0.50 * fade),
     tealColor,
-    visFade * lerp(0.74, 0.90, effFlash),
+    visFade * lerp(0.84, 0.92, effFlash),
     opts.clipBounds,
   );
 
   // 3. Five upward radial kinetic struts strictly in (-PI, 0) & clipped to clipBounds
   const strutW = lerp(1.7, 2.6, effFlash) * (0.55 + 0.45 * fade);
-  const strutAlpha = visFade * lerp(0.78, 0.94, effFlash);
+  const strutAlpha = visFade * lerp(0.88, 0.96, effFlash);
   if (typeof g.fillTriangle === 'function') {
     const halfStrutW = strutW * 0.5;
     let strutStyleSet = false;
@@ -5414,23 +5420,23 @@ export function drawResonanceCraterFx(
   const midR = outerR * (isDetonate ? 0.66 : 0.74 - 0.06 * stackRatio);
   const reticleR = outerR * (isDetonate ? 0.34 : 0.42 - 0.05 * stackRatio);
 
-  // Monotonic seismic crimson-amber palette (WCAG >= 3.25:1 vs #22262e; Flash-OFF lum < 0.55)
+  // Monotonic seismic crimson-amber palette (WCAG >= 3.05:1 over 2x Bulwark aura; Flash-OFF lum < 0.55)
   const bedColor = lerpColorHex(0x4a2022, 0x7e3438, effFlash);
-  const ringColor = lerpColorHex(lerpColorHex(0xf2787e, 0xf88488, stackRatio), lerpColorHex(0xffa4a8, 0xffbec2, stackRatio), effFlash);
-  const reticleColor = lerpColorHex(lerpColorHex(0xe89c44, 0xf0aa4e, stackRatio), lerpColorHex(0xffd480, 0xffe8a4, stackRatio), effFlash);
+  const ringColor = lerpColorHex(lerpColorHex(0xf89094, 0xfb9a9e, stackRatio), lerpColorHex(0xffb6ba, 0xffc8cc, stackRatio), effFlash);
+  const reticleColor = lerpColorHex(lerpColorHex(0xec9e4a, 0xf0aa4e, stackRatio), lerpColorHex(0xffd480, 0xffe8a4, stackRatio), effFlash);
 
   // 1. Translucent scorched crater bed octagon
   fillClippedOctagon(g, opts.x, opts.y, outerR * (isDetonate ? 0.56 : 0.48), Math.PI / 8, hasClip, loX, hiX, loY, hiY, bedColor, visFade * lerp(isDetonate ? 0.24 : 0.14, isDetonate ? 0.40 : 0.24, effFlash));
 
   // 2. Concentric seismic crater rings (outer full ring + inner detonate echo or stack-segmented anchor arcs)
-  drawRingOutlineFast(g, opts.x, opts.y, outerR, 12, lerp(isDetonate ? 3.0 : 1.9, isDetonate ? 4.4 : 2.8, effFlash) * (isDetonate ? 0.52 + 0.48 * fade : 0.76 + 0.24 * fade), ringColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds, true);
+  drawRingOutlineFast(g, opts.x, opts.y, outerR, 12, lerp(isDetonate ? 3.0 : 1.9, isDetonate ? 4.4 : 2.8, effFlash) * (isDetonate ? 0.52 + 0.48 * fade : 0.76 + 0.24 * fade), ringColor, visFade * lerp(0.90, 0.98, effFlash), opts.bounds, true);
   if (isDetonate) {
-    drawRingOutlineFast(g, opts.x, opts.y, midR, 8, lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade), reticleColor, visFade * lerp(0.84, 0.98, effFlash), opts.bounds);
+    drawRingOutlineFast(g, opts.x, opts.y, midR, 8, lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade), reticleColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
   } else {
     const sectorSpan = TWO_PI / 3;
     const arcSpan = sectorSpan * 0.72;
     const arcW = lerp(1.7, 2.5, effFlash);
-    const arcAlpha = visFade * lerp(0.84, 0.98, effFlash);
+    const arcAlpha = visFade * lerp(0.88, 0.98, effFlash);
     for (let s = 0; s < safeStacks; s += 1) {
       const startA = -Math.PI * 0.5 + s * sectorSpan - arcSpan * 0.5;
       drawArcOutlineFast(g, opts.x, opts.y, midR, startA, startA + arcSpan, 4, arcW, reticleColor, arcAlpha, opts.bounds);
@@ -5450,7 +5456,7 @@ export function drawResonanceCraterFx(
     const tickOutR = outerR * ((i & 1) === 0 ? 0.98 : 0.90);
     tickSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, tickSegs, opts.x + ca * tickInR, opts.y + sa * tickInR, opts.x + ca * tickOutR, opts.y + sa * tickOutR, hasClip, loX, hiX, loY, hiY);
   }
-  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, tickSegs, lerp(isDetonate ? 1.8 : 1.4, isDetonate ? 2.7 : 2.1, effFlash) * (0.58 + 0.42 * fade), reticleColor, visFade * lerp(0.84, 0.98, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, tickSegs, lerp(isDetonate ? 1.8 : 1.4, isDetonate ? 2.7 : 2.1, effFlash) * (0.58 + 0.42 * fade), reticleColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
 
   // 4. Inner resonance lock reticle (4 cardinal crosshair arms + central lock diamond)
   let lockSegs = 0;
@@ -5460,8 +5466,8 @@ export function drawResonanceCraterFx(
   lockSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, lockSegs, opts.x + armIn, opts.y, opts.x + armOut, opts.y, hasClip, loX, hiX, loY, hiY);
   lockSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, lockSegs, opts.x, opts.y - armOut, opts.x, opts.y - armIn, hasClip, loX, hiX, loY, hiY);
   lockSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, lockSegs, opts.x, opts.y + armIn, opts.x, opts.y + armOut, hasClip, loX, hiX, loY, hiY);
-  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, lockSegs, lerp(1.5, 2.2, effFlash), reticleColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
-  fillClippedCenteredDiamond(g, opts.x, opts.y, Math.max(2.6, Math.min(7.5, reticleR * (0.28 + 0.08 * stackRatio))), hasClip, loX, hiX, loY, hiY, reticleColor, visFade * lerp(0.86, 0.98, effFlash));
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, lockSegs, lerp(1.5, 2.2, effFlash), reticleColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds);
+  fillClippedCenteredDiamond(g, opts.x, opts.y, Math.max(2.6, Math.min(7.5, reticleR * (0.28 + 0.08 * stackRatio))), hasClip, loX, hiX, loY, hiY, reticleColor, visFade * lerp(0.88, 0.98, effFlash));
 }
 
 /** #44 蓄荷五击雷: high-voltage jagged sky-to-ground strike ribbon from topY to (x, y) + crackling ground paralyze diamond/octagram ring, clipped to bounds. */
@@ -5489,8 +5495,8 @@ export function drawCapacitorStrikeBolt(
   const loY = hasClip ? Math.min(opts.bounds.minY, opts.bounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(opts.bounds.minY, opts.bounds.maxY) : Infinity;
 
-  // Monotonic high-voltage sulfur-gold & electric-cyan palette (WCAG >= 3.25:1 vs #22262e; Flash-OFF lum < 0.55)
-  const haloColor = lerpColorHex(0x64b0d8, 0x9ce2ff, effFlash);
+  // Monotonic high-voltage sulfur-gold & electric-cyan palette (WCAG >= 3.05:1 over 2x Bulwark aura; Flash-OFF lum < 0.55)
+  const haloColor = lerpColorHex(0x76c2e6, 0x9ce2ff, effFlash);
   const boltColor = lerpColorHex(0xcfbe44, 0xfff6a8, effFlash);
   const sparkColor = lerpColorHex(0x72bce0, 0xc4f0ff, effFlash);
 
@@ -5513,7 +5519,7 @@ export function drawCapacitorStrikeBolt(
     BATCH2B_BOLT_SCRATCH_XY[segCount * 2] = opts.x;
     BATCH2B_BOLT_SCRATCH_XY[segCount * 2 + 1] = opts.y;
 
-    drawPolylineFast(g, BATCH2B_BOLT_SCRATCH_XY, segCount + 1, lerp(5.2, 7.4, effFlash) * (0.55 + 0.45 * fade), haloColor, visFade * lerp(0.42, 0.64, effFlash), opts.bounds);
+    drawPolylineFast(g, BATCH2B_BOLT_SCRATCH_XY, segCount + 1, lerp(5.2, 7.4, effFlash) * (0.55 + 0.45 * fade), haloColor, visFade * lerp(0.78, 0.86, effFlash), opts.bounds);
     drawPolylineFast(g, BATCH2B_BOLT_SCRATCH_XY, segCount + 1, lerp(2.2, 3.2, effFlash) * (0.55 + 0.45 * fade), boltColor, visFade * lerp(0.88, 0.99, effFlash), opts.bounds);
 
     let forkSegs = 0;

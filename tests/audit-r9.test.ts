@@ -559,11 +559,20 @@ describe('R9 5-category audit regressions (R9-1 through R9-9)', () => {
     ).toBeGreaterThanOrEqual(3.0);
 
     // 2. swarm_lod non-flash hit cue must be preceded by a dark 0x0d1015 backing stroke
-    const cueIdx = s.worldGfx.lines.findIndex((l) => l.color === 0xe6e8ec && l.width >= 2);
-    expect(cueIdx).toBeGreaterThan(0);
-    const backing = s.worldGfx.lines[cueIdx - 1]!;
-    expect(backing.color).toBe(0x0d1015);
-    expect(backing.width).toBeGreaterThan(s.worldGfx.lines[cueIdx]!.width);
+    // (Commit 13 routes Canvas2D non-Bosses through highway-clipped strokeClosedPolyFast -> fillStyle/fillPath)
+    const cueLineIdx = s.worldGfx.lines.findIndex((l) => l.color === 0xe6e8ec && l.width >= 2);
+    if (cueLineIdx >= 0) {
+      expect(cueLineIdx).toBeGreaterThan(0);
+      const backing = s.worldGfx.lines[cueLineIdx - 1]!;
+      expect(backing.color).toBe(0x0d1015);
+      expect(backing.width).toBeGreaterThan(s.worldGfx.lines[cueLineIdx]!.width);
+    } else {
+      const cueFillIdx = s.worldGfx.fills.findIndex((f) => f.color === 0xe6e8ec && f.alpha > 0);
+      expect(cueFillIdx).toBeGreaterThan(0);
+      const backing = s.worldGfx.fills[cueFillIdx - 1]!;
+      expect(backing.color).toBe(0x0d1015);
+      expect(backing.alpha).toBeGreaterThan(0);
+    }
   });
 
   it('[R9-9] keeps flash-disabled chainSweeps, impactRings, and blastBands >= 3.0:1 WCAG 1.4.11 against asphalt #25282f', () => {

@@ -1026,7 +1026,7 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
 
     // Sightline dashes along x=270: full upper highway reach (818 -> 75 = 743px / 22px = 34 dashes -> 68 backing tris + 68 foreground tris)
     const sightBackCalls = worldGfx.fillStyleCalls.filter(
-      (c) => c.color === 0x0d1015 && Math.abs(c.alpha - 0.55) < 1e-4,
+      (c) => c.color === 0x0d1015 && Math.abs(c.alpha - 0.85) < 1e-4,
     );
     const sightFgCalls = worldGfx.fillStyleCalls.filter(
       (c) => c.color === 0x60a5fa && Math.abs(c.alpha - 0.72) < 1e-4,
@@ -1042,7 +1042,7 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
 
     const indexedTris = worldGfx.triangles.map((tri, idx) => ({ tri, idx }));
     const backTris = indexedTris.filter(
-      ({ tri }) => tri.color === 0x0d1015 && Math.abs(tri.alpha - 0.55) < 1e-4,
+      ({ tri }) => tri.color === 0x0d1015 && Math.abs(tri.alpha - 0.85) < 1e-4,
     );
     const fgTris = indexedTris.filter(
       ({ tri }) => tri.color === 0x60a5fa && Math.abs(tri.alpha - 0.72) < 1e-4,

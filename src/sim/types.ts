@@ -366,6 +366,7 @@ export interface Projectile {
   isDeployableShot?: boolean;
   isRicochetShot?: boolean;
   emberPlantsCount?: number;
+  emberVolleyId?: number;
 }
 
 export const MAX_DEPLOYABLES = 6;
@@ -581,6 +582,8 @@ export interface ExpansionCardModifiers {
   emberBurnDps: number;
   emberHoldFireTicks: number;
   globalEmberChargeCount: number;
+  /** Bounded (<=16 pairs = 32 ints) flat [volleyId, count] records capping multi-pellet ember plants per volley (zero-GC). */
+  emberVolleyPlants: number[];
   hasArcConductor: boolean;
   arcDirectDamageMult: number;
   arcAnchorDurationTicks: number;
@@ -689,6 +692,8 @@ export interface ExpansionCardModifiers {
   shackleBossTransferRatio: number;
   shackleMaxBaseDamageCapMult: number;
   shackleActiveHeatMult: number;
+  shackleArmorShred: number;
+  shackleDirectDamageMult: number;
   lastShackleTargetId: number;
   lastShackleHitTick: number;
   hasBulwarkSlam: boolean;

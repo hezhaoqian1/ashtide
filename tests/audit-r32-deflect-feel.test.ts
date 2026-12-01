@@ -3051,12 +3051,12 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(blockSparks.length).toBe(6);
       }
 
-      // Case 2: Offset hover blade (dist = 42px > 4px -> bestBladeProj fallback path) hits shielded slag-aegis
+      // Case 2: Offset hover blade (dist = 42px > 4px -> bestBladeProj fallback path) hits front-most shielded slag-aegis before rear second enemy
       {
         const { s } = createSceneHarness('tidereel');
         s.accessibility = makeA11y(true, 1.0);
-        const aegis = makeSlagAegis(1103, 270, 378, 80, 140);
-        const second = makeSlagAegis(1104, 270, 455, 0, 100);
+        const aegis = makeSlagAegis(1103, 270, 462, 80, 140);
+        const second = makeSlagAegis(1104, 270, 385, 0, 100);
         s.sim.ashers = [aegis, second];
         const blade = makeHoverBlade(1202, 270, 420, 10, 3);
         s.sim.projectiles = [blade];
@@ -3086,8 +3086,8 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
       {
         const { s } = createSceneHarness('tidereel');
         s.accessibility = makeA11y(true, 1.0);
-        const aegis = makeSlagAegis(1105, 270, 378, 80, 140);
-        const second = makeSlagAegis(1106, 270, 455, 0, 100);
+        const aegis = makeSlagAegis(1105, 270, 462, 80, 140);
+        const second = makeSlagAegis(1106, 270, 385, 0, 100);
         s.sim.ashers = [aegis, second];
         const blade = makeHoverBlade(1203, 270, 420, 1, 3);
         s.sim.projectiles = [blade];
@@ -3120,7 +3120,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.accessibility = makeA11y(true, 1.0);
         const first = makeSlagAegis(1107, 240, 420, 0, 100);
         const aegis = makeSlagAegis(1108, 300, 420, 80, 140);
-        const third = makeSlagAegis(1109, 270, 455, 0, 100);
+        const third = makeSlagAegis(1109, 270, 385, 0, 100);
         s.sim.ashers = [first, aegis, third];
         const blade = makeHoverBlade(1204, 270, 420, 1, 3);
         s.sim.projectiles = [blade];
@@ -3354,9 +3354,10 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         secondX: number;
         secondY: number;
       }> = [
-        // Offset 25px below slag-aegis (sliceAngle = -PI/2, opposite return's downward arc)
-        { label: '[return, hover] offset 25px below', order: 'return_first', hoverX: 255, hoverY: 497, secondX: 255, secondY: 530 },
-        { label: '[hover, return] offset 25px below', order: 'hover_first', hoverX: 255, hoverY: 497, secondX: 255, secondY: 530 },
+        // Offset 25px below slag-aegis (sliceAngle = -PI/2, opposite return's downward arc);
+        // second sits behind aegis (y=470 < 472, inside hoverReach=49, clear of return arc)
+        { label: '[return, hover] offset 25px below', order: 'return_first', hoverX: 255, hoverY: 497, secondX: 294, secondY: 470 },
+        { label: '[hover, return] offset 25px below', order: 'hover_first', hoverX: 255, hoverY: 497, secondX: 294, secondY: 470 },
         // Offset 25px above along return blade's exact velocity vector (-2.431, +25) -> collinear same angle!
         { label: '[return, hover] offset 25px above (collinear same angle)', order: 'return_first', hoverX: 257.431, hoverY: 447, secondX: 257.431, secondY: 414 },
         { label: '[hover, return] offset 25px above (collinear same angle)', order: 'hover_first', hoverX: 257.431, hoverY: 447, secondX: 257.431, secondY: 414 },
@@ -3826,7 +3827,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         const { s } = createSceneHarness('tidereel');
         s.accessibility = makeA11y(true, 1.0);
         const aegis = { ...makeSlagAegis(1112, 270, 420, 120, 200), kbResist: 1 };
-        const behind = { ...makeSlagAegis(1113, 270, 468, 0, 100), kbResist: 1 };
+        const behind = { ...makeSlagAegis(1113, 308, 419.5, 0, 100), kbResist: 1 };
         s.sim.ashers = [aegis, behind];
         const sentryShot: Projectile = {
           ...makeLinearProjectile(1432, 270, 420.5, -1400, 0, 'ashrain', 'rapid_stream'),
@@ -4577,28 +4578,29 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         const crownHits = s.sim.lastEvents.filter(
           (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === crownT2.id,
         );
-        expect(crownHits.length, 'Dir A: Law-3 Ashencrown received both #06 shrapnel AND fuel_air_blast hits').toBe(2);
+        // bcc469e P0-3 passes shrapnelDepth=2 on #37 fuel_air_blast so live #37 kills do not cascade #06 shrapnel
+        expect(crownHits.length, 'Dir A: Law-3 Ashencrown received direct fuel_air_blast hit (0 cascaded shrapnel under P0-3)').toBe(1);
         expect(
           s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
-          'Dir A: neither #06 shrapnel nor fuel_air_blast on Law-3 Ashencrown may emit golden Law-3 ring',
+          'Dir A: fuel_air_blast on Law-3 Ashencrown may not emit golden Law-3 ring',
         ).toBe(false);
         expect(
           s.particles.some(
             (p) => p.active && p.color === 0xfde047 && Math.hypot(p.x - crownT2.x, p.y - crownT2.y) < 48,
           ),
-          'Dir A: neither #06 shrapnel nor fuel_air_blast on Law-3 Ashencrown may emit Law-3 solar-gold sparks at Boss',
+          'Dir A: fuel_air_blast on Law-3 Ashencrown may not emit Law-3 solar-gold sparks at Boss',
         ).toBe(false);
         const crownEnqueued = enqueuedHits.filter((h) => h.targetId === String(crownT2.id));
         const t1Enqueued = enqueuedHits.filter((h) => h.targetId === String(victimT1.id));
-        expect(crownEnqueued.length).toBe(2);
+        expect(crownEnqueued.length).toBe(1);
         expect(
           crownEnqueued.every((h) => !h.isRedline),
-          'Dir A: both #06 shrapnel and fuel_air hits on T_2 must have isRedline === false',
+          'Dir A: fuel_air hit on T_2 must have isRedline === false',
         ).toBe(true);
         expect(t1Enqueued.length).toBe(1);
         expect(
           t1Enqueued[0]!.isRedline,
-          'Dir A: fuel_air hit on T_1 (before duplicate T_2 shrapnel) must NOT be abandoned (isRedline === false)',
+          'Dir A: fuel_air hit on T_1 must NOT be abandoned (isRedline === false)',
         ).toBe(false);
       }
 
@@ -4665,23 +4667,78 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         const crownHits = s.sim.lastEvents.filter(
           (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === crownTk.id,
         );
-        expect(crownHits.length, 'Dir B: Law-3 Ashencrown received fuel_air_blast FIRST then #06 shrapnel SECOND').toBe(2);
+        expect(crownHits.length, 'Dir B: Law-3 Ashencrown received direct fuel_air_blast hit (0 cascaded shrapnel under P0-3)').toBe(1);
         expect(
           s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
-          'Dir B: neither direct fuel_air_blast nor trailing #06 shrapnel on Law-3 Ashencrown may emit golden Law-3 ring',
+          'Dir B: direct fuel_air_blast on Law-3 Ashencrown may not emit golden Law-3 ring',
         ).toBe(false);
         expect(
           s.particles.some(
             (p) => p.active && p.color === 0xfde047 && Math.hypot(p.x - crownTk.x, p.y - crownTk.y) < 48,
           ),
-          'Dir B: neither direct fuel_air_blast nor trailing #06 shrapnel on Law-3 Ashencrown may emit Law-3 solar-gold sparks at Boss',
+          'Dir B: direct fuel_air_blast on Law-3 Ashencrown may not emit Law-3 solar-gold sparks at Boss',
         ).toBe(false);
         const crownEnqueued = enqueuedHits.filter((h) => h.targetId === String(crownTk.id));
-        expect(crownEnqueued.length).toBe(2);
+        expect(crownEnqueued.length).toBe(1);
         expect(
           crownEnqueued.every((h) => !h.isRedline),
-          'Dir B: both direct fuel_air and trailing #06 shrapnel hits on T_k must have isRedline === false',
+          'Dir B: direct fuel_air hit on T_k must have isRedline === false',
         ).toBe(true);
+      }
+
+      // Synthetic fallback (eventSpan === undefined): verify BOTH Dir A (shrapnel before direct) and Dir B (direct before shrapnel)
+      // collinear nested hits inside fuel_air_blast remain secondary (isRedline === false, 0 Law-3 golden ring).
+      for (const dir of ['A', 'B'] as const) {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.cardMods.corpseShrapnelMaxHpRatio = 0.145;
+        s.sim.cardMods.corpseShrapnelRadius = 48;
+        s.sim.turret.heat = 70;
+        s.sim.turret.overheated = false;
+        const crown = makeAshencrownLaw3(dir === 'A' ? 1722 : 1720, 270, 685);
+        s.sim.ashers = [crown];
+        s.capturePreStepAsherSnapshots();
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        internals.preStepProjectileCount = 0;
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const t1Hit: SimEvent = {
+          type: 'hit', tick: 40, targetId: 1721, x: 270, y: 745, damage: 60, isCrit: false,
+          shieldDamage: 0, hpDamage: 5, armorMitigated: 0, hardness: 0, piercedCount: 0, angle: -Math.PI / 2, flashMs: 65,
+        };
+        const t1Kill: SimEvent = {
+          type: 'kill', tick: 40, targetId: 1721, kind: 'slag-aegis', x: 270, y: 745, radius: 18,
+          angle: -Math.PI / 2, overkillDamage: 55, isCrit: false, isBoss: false, isSplit: false, reward: 10,
+        };
+        const shrapnelHit: SimEvent = {
+          type: 'hit', tick: 40, targetId: crown.id, x: 270, y: 685, damage: 29, isCrit: false,
+          shieldDamage: 0, hpDamage: 29, armorMitigated: 0, hardness: 0.65, piercedCount: 0, angle: -Math.PI / 2, flashMs: 65,
+        };
+        const directCrownHit: SimEvent = {
+          type: 'hit', tick: 40, targetId: crown.id, x: 270, y: 685, damage: 60, isCrit: false,
+          shieldDamage: 0, hpDamage: 60, armorMitigated: 0, hardness: 0.65, piercedCount: 0, angle: -Math.PI / 2, flashMs: 65,
+        };
+        const faEv: SimEvent = {
+          type: 'fuel_air_blast', tick: 40, x: 270, y: 795, radiusPx: 124, damage: 60, hitCount: 2,
+        };
+        s.consumeSimEvents(
+          dir === 'A'
+            ? [t1Hit, t1Kill, shrapnelHit, directCrownHit, faEv]
+            : [directCrownHit, t1Hit, t1Kill, shrapnelHit, faEv],
+        );
+        expect(s.impactRings.some((r) => r.active && r.color === 0xdcb93a), `Synthetic Dir ${dir}: 0 Law-3 ring`).toBe(false);
+        const crownEnq = enqueuedHits.filter((h) => h.targetId === String(crown.id));
+        expect(crownEnq.length, `Synthetic Dir ${dir}: both nested hits enqueued`).toBe(2);
+        expect(crownEnq.every((h) => !h.isRedline), `Synthetic Dir ${dir}: both hits secondary`).toBe(true);
       }
     });
 
@@ -5615,9 +5672,10 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           | { readonly hitCount?: number; readonly eventSpan?: number }
           | undefined;
         expect(faEv, 'Sub-case A: fuel_air_blast detonated').toBeDefined();
-        expect(faEv?.hitCount, 'Sub-case A: exact 2 direct fuel_air_blast hits (T1 + T2)').toBe(2);
+        // bcc469e P0-3 passes shrapnelDepth=2 on #37 so T1 does not emit #06 shrapnel onto S1; #37 directly hits T1, S1, and T2
+        expect(faEv?.hitCount, 'Sub-case A: exact 3 direct fuel_air_blast hits (T1 + S1 + T2 under P0-3)').toBe(3);
         expect(t1.hp, 'Sub-case A: T1 killed by direct #37').toBe(0);
-        expect(s1.hp, 'Sub-case A: S1 killed by T1 depth-1 shrapnel').toBe(0);
+        expect(s1.hp, 'Sub-case A: S1 killed by direct #37').toBe(0);
         expect(t2.hp, 'Sub-case A: T2 survived direct #37 hit').toBeLessThan(400);
 
         const t0Enq = enqueuedHits.filter((h) => h.targetId === String(t0.id));
@@ -5633,7 +5691,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(t1Enq.length).toBe(1);
         expect(t1Enq[0]!.isRedline, 'Sub-case A: T1 direct #37 hit is secondary').toBe(false);
         expect(s1Enq.length).toBe(1);
-        expect(s1Enq[0]!.isRedline, 'Sub-case A: S1 depth-1 shrapnel hit is secondary').toBe(false);
+        expect(s1Enq[0]!.isRedline, 'Sub-case A: S1 direct #37 hit is secondary').toBe(false);
         expect(t2Enq.length).toBe(1);
         expect(t2Enq[0]!.isRedline, 'Sub-case A: T2 direct #37 hit is secondary').toBe(false);
         expect(faEv?.eventSpan, 'Sub-case A: live fuel_air_blast emits exact eventSpan').toBe(5);
@@ -6442,14 +6500,15 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         );
         expect(faIdx, 'Sub-case A precondition: fuel_air_blast detonated').toBeGreaterThan(0);
         expect(zoneSplitterKillIdx, 'Sub-case A precondition: cinder-brood 1952 killed by #37').toBeGreaterThanOrEqual(0);
+        // bcc469e P0-3 passes shrapnelDepth=2 on #37 so live zoneSplitter kill does not emit #06 shrapnel onto existingOffspring
         const offspringHit = capturedLiveEvents.find(
           (e, idx): e is Extract<typeof e, { type: 'hit' }> =>
             idx > zoneSplitterKillIdx && idx < faIdx && e.type === 'hit' && e.targetId === existingOffspring.id,
         );
         expect(
           offspringHit,
-          'Sub-case A precondition: cinder-brood #06 shrapnel hit off-axis ash-mite offspring inside fuel_air_blast',
-        ).toBeDefined();
+          'Sub-case A precondition: P0-3 blocks #06 shrapnel cascade from #37 kill onto off-axis offspring',
+        ).toBeUndefined();
 
         expect(
           s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
@@ -6464,8 +6523,6 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         const crownEnq = enqueuedHits.filter((h) => h.targetId === String(crown.id));
         expect(crownEnq.length).toBeGreaterThanOrEqual(1);
         expect(crownEnq.every((h) => !h.isRedline), 'Sub-case A: Ashencrown hits stay isRedline === false').toBe(true);
-        const offEnq = enqueuedHits.filter((h) => h.targetId === String(existingOffspring.id));
-        expect(offEnq.every((h) => !h.isRedline), 'Sub-case A: offspring shrapnel hit stays isRedline === false').toBe(true);
       }
 
       // Sub-case B: Synthetic fallback (eventSpan === undefined) —
@@ -6536,9 +6593,32 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           spawnSource === 'pre_existing_offspring'
             ? capturedLiveEvents
                 .filter((e) => !(e.type === 'hit' && e.targetId === 1955))
-                .map((e) =>
-                  e.type === 'fuel_air_blast'
-                    ? {
+                .flatMap((e): SimEvent[] => {
+                  if (e.type === 'kill' && e.targetId === 1952) {
+                    // Inject synthetic #06 shrapnel hit on pre-existing off-axis offspring 1953 to keep synthetic fallback covered under P0-3
+                    return [
+                      e,
+                      {
+                        type: 'hit' as const,
+                        tick: e.tick,
+                        targetId: 1953,
+                        x: 350,
+                        y: 795,
+                        damage: 32,
+                        isCrit: false,
+                        shieldDamage: 0,
+                        hpDamage: 32,
+                        armorMitigated: 0,
+                        hardness: 0,
+                        piercedCount: 0,
+                        angle: Math.atan2(795 - e.y, 350 - e.x),
+                        flashMs: 65,
+                      },
+                    ];
+                  }
+                  if (e.type === 'fuel_air_blast') {
+                    return [
+                      {
                         type: 'fuel_air_blast' as const,
                         tick: e.tick,
                         x: e.x,
@@ -6546,9 +6626,11 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
                         radiusPx: e.radiusPx,
                         damage: e.damage,
                         hitCount: 2,
-                      }
-                    : e,
-                )
+                      },
+                    ];
+                  }
+                  return [e];
+                })
             : [
                 spawnSource === 'earlier_split'
                   ? {

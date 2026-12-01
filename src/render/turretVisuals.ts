@@ -179,14 +179,14 @@ const COLOR_CHASSIS_TRIM = 0xd9cbb5;
 // AND strict channel-wise monotonicity steady <= flash so lum(0%) <= lum(50%) <= lum(100%).
 const THERMAL_COOL_STEADY = 0x67b8e8;
 const THERMAL_COOL_FLASH = 0x9be2ff;
-const THERMAL_WARM_STEADY = 0xe89b3c;
+const THERMAL_WARM_STEADY = 0xf2a844;
 const THERMAL_WARM_FLASH = 0xfccf4d;
 const THERMAL_REDLINE_STEADY = 0xf2a33c;
 const THERMAL_REDLINE_FLASH = 0xfde047;
 const THERMAL_CRITICAL_STEADY = 0xfca474;
 const THERMAL_CRITICAL_FLASH = 0xffa67a;
 
-const LANCE_CYAN_STEADY = 0x5bb8e8;
+const LANCE_CYAN_STEADY = 0x62c2f0;
 const LANCE_CYAN_FLASH = 0x9be5ff;
 const LANCE_CORE_CYAN_STEADY = 0xc2e9ff;
 const LANCE_CORE_CYAN_FLASH = 0xf0f9ff;
@@ -198,16 +198,16 @@ const LANCE_CORE_GOLD_FLASH = 0xfffbeb;
 const MORTAR_RETICLE_STEADY = 0xf5a646;
 const MORTAR_RETICLE_FLASH = 0xfde047;
 
-const BLADE_OUTBOUND_STEADY = 0x82b4cf;
+const BLADE_OUTBOUND_STEADY = 0x82bedc;
 const BLADE_OUTBOUND_FLASH = 0xbae6fd;
-const BLADE_HOT_STEADY = 0xf29f38;
+const BLADE_HOT_STEADY = 0xf5a646;
 const BLADE_HOT_FLASH = 0xfef08a;
 
 const BURN_CHAR_OUTER = 0x141316;
 const BURN_CHAR_INNER = 0x221714;
 const BURN_RIM_STEADY = 0xf2ab44;
 const BURN_RIM_FLASH = 0xfde047;
-const BURN_FLECK_STEADY = 0xf09d3e;
+const BURN_FLECK_STEADY = 0xf4a644;
 const BURN_FLECK_FLASH = 0xfef08a;
 
 function buildUnitCircleTable(segs: number): Float32Array {
@@ -262,9 +262,9 @@ interface MutableBurnZoneVisualTone {
 
 const barrelThermalScratch: MutableTurretThermalVisualTone = {
   color: THERMAL_COOL_STEADY,
-  alpha: 0.72,
+  alpha: 0.8,
   accentColor: THERMAL_COOL_STEADY,
-  accentAlpha: 0.72,
+  accentAlpha: 0.8,
 };
 
 const burnZoneToneScratch: MutableBurnZoneVisualTone = {
@@ -959,22 +959,22 @@ function fillTurretThermalPalette(
     out.color = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
     out.alpha = lerp(0.8, 0.96, effFlash);
     out.accentColor = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash);
-    out.accentAlpha = lerp(0.76, 0.92, effFlash);
+    out.accentAlpha = lerp(0.78, 0.92, effFlash);
     return out;
   }
 
   if (h >= 0.45) {
     out.color = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
-    out.alpha = lerp(0.76, 0.92, effFlash);
+    out.alpha = lerp(0.78, 0.92, effFlash);
     out.accentColor = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash);
-    out.accentAlpha = lerp(0.74, 0.9, effFlash);
+    out.accentAlpha = lerp(0.78, 0.92, effFlash);
     return out;
   }
 
   out.color = lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash);
-  out.alpha = lerp(0.72, 0.9, effFlash);
+  out.alpha = lerp(0.8, 0.92, effFlash);
   out.accentColor = lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash);
-  out.accentAlpha = lerp(0.72, 0.88, effFlash);
+  out.accentAlpha = lerp(0.8, 0.9, effFlash);
   return out;
 }
 
@@ -1027,7 +1027,7 @@ function fillBurnZoneVisualTone(
   out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
   out.rimAlpha = clamp((0.78 + (0.08 + 0.08 * pulse01) * effFlash) * fade, 0, 0.96);
   out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
-  out.fleckAlpha = clamp((0.76 + 0.2 * effFlash) * fade, 0, 0.96);
+  out.fleckAlpha = clamp((0.78 + 0.18 * effFlash) * fade, 0, 0.96);
   out.fade = fade;
   return out;
 }
@@ -1425,8 +1425,8 @@ export function drawDeliveryProjectile(
         const wakeLen = (isRedline ? 56 : 46) + (isCrit ? 10 : 0);
         const bodyLen = Math.max(16, radius * 2.4);
         const halfW = Math.max(3.6, radius * 0.72);
-        const wakeColor = lerpColorHex(0xe8903c, 0xfdce52, effFlash);
-        const wakeAlpha = lerp(0.78, 0.94, effFlash);
+        const wakeColor = lerpColorHex(0xf5a646, 0xfdce52, effFlash);
+        const wakeAlpha = lerp(0.84, 0.94, effFlash);
         const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
         const coreAlpha = lerp(0.92, 1.0, effFlash);
 
@@ -1735,7 +1735,7 @@ export function drawDeliveryProjectile(
           : lerpColorHex(BLADE_OUTBOUND_STEADY, BLADE_OUTBOUND_FLASH, effFlash);
         const rimAlpha = isHotPhase
           ? lerp(0.84, 0.98, effFlash)
-          : lerp(0.74, 0.88, effFlash);
+          : lerp(0.78, 0.9, effFlash);
         const hubFill = isHotPhase
           ? lerpColorHex(COLOR_CHASSIS_STEEL, BLADE_HOT_STEADY, 0.45)
           : COLOR_CHASSIS_STEEL;

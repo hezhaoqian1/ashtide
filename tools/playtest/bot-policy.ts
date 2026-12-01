@@ -499,10 +499,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           speed = a.simY >= 325 ? 0 : 127.5; // 170 * 0.75, stopY = 820 - 660 * 0.75 = 325
           break;
         case 'slag-aegis':
-          speed = 33; // 44 * 0.75
+          speed = 37.5; // 50 * 0.75
           break;
         case 'scorch-hexer':
-          speed = a.simY >= 415 ? 0 : 43.5; // 58 * 0.75, stopY = 820 - 540 * 0.75 = 415
+          speed = a.simY >= 415 ? 0 : 86.25; // 115 * 0.75, stopY = 820 - 540 * 0.75 = 415
           break;
         case 'ash-warder':
           speed = 28.5; // 38 * 0.75
@@ -1440,12 +1440,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
     }
 
-    // [R26-1.2 / R32-2] Focus-fire an engageable Boss telegraphing ranged_barrage or lunge_surge
-    // to trigger charge_interrupt (canceling barrage/lunge and knocking back Boss). Wall-range Boss
-    // telegraphs (simY >= 640) override non-Boss breaches unless a non-Boss is practically touching the wall (simY >= 770).
+    // [R26-1.2 / R32-2 / R38-3] Focus-fire an engageable Boss telegraphing ranged_barrage or lunge_surge
+    // to trigger charge_interrupt (canceling barrage/lunge, knocking back Boss, and stripping 30% Ashencrown P2
+    // shield). Wall-range Boss telegraphs (simY >= 640) AND mid-road ranged_barrage telegraphs (Veilcaster P2
+    // simY=535 / Ashencrown P2 simY=565) override non-Boss breaches unless a non-Boss is touching the wall (>= 770).
     if (
       interruptBoss !== null &&
-      (!hasImminentNonBossBreach || (interruptBoss.simY >= 640 && !hasCriticalNonBossBreach))
+      (!hasImminentNonBossBreach ||
+        ((interruptBoss.simY >= 640 || interruptBoss.telegraphKind === 'ranged_barrage') &&
+          !hasCriticalNonBossBreach))
     ) {
       const bossDist = Math.hypot(interruptBoss.simX - TURRET_X, interruptBoss.simY - TURRET_Y);
       if (turretId === 'cinderlob') {
@@ -1520,6 +1523,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let hasHeatFlareTelegraph = false;
     let hasHeavyHeatFlareTelegraph = false;
     let hasActiveHeavyHeatFlareBoss = false;
+    let hasBossInterruptTelegraph = false;
     let asherHeatThreat = 0;
     let maxAsherSimY = 0;
     let hasEnemyInQuenchCone = false;
@@ -1596,6 +1600,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           if (!isAshencrown) {
             hasHeavyHeatFlareTelegraph = true;
           }
+        }
+        // [R38-3] Detect engageable Boss ranged_barrage / lunge_surge interrupt windows so throttle
+        // neither enters/holds #16 manual vent nor starves light turrets in Tier 0 at 0.79..0.84 heat.
+        if (
+          a.isBoss &&
+          isEngageableAsher(a) &&
+          a.shieldTetherActive !== true &&
+          (a.telegraphKind === 'ranged_barrage' || a.telegraphKind === 'lunge_surge')
+        ) {
+          hasBossInterruptTelegraph = true;
         }
         // [R31-1] Account for non-telegraphed heat-on-hit ashers (#8 scorch-hexer +9 at stopY=415,
         // flare-skitter +10 on imminent breach) so tactical-v2 never gets surprise-overheated.
@@ -2033,12 +2047,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         heatRatio >= 0.56 &&
         heatRatio < 0.84 &&
         !hasHeatFlareTelegraph &&
+        !hasBossInterruptTelegraph &&
         asherHeatMargin === 0
       ) {
         controller.ventBarrierCycleActive = true;
       }
       if (controller.ventBarrierCycleActive) {
-        if (maxAsherSimY >= 600 || hasHeatFlareTelegraph || asherHeatMargin > 0) {
+        if (
+          maxAsherSimY >= 600 ||
+          hasHeatFlareTelegraph ||
+          hasBossInterruptTelegraph ||
+          asherHeatMargin > 0
+        ) {
           controller.ventBarrierCycleActive = false;
           controller.lastVentBarrierTick = Math.max(controller.lastVentBarrierTick, tick - 360);
         } else if (heatRatio <= 0.47) {
@@ -2364,7 +2384,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
         return finish('up', shouldHoldFireOnUpshift(1, 0.65));
-      } else if (currentTier >= 2) {
+      } else if (currentTier >= 2 && !holdTier2ForAegisDischarge) {
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
         return finish('down', shouldHoldFireOnDownshift());
@@ -2373,19 +2393,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
     // Fast climb into Redline [0.70, 0.90] when below 0.68 (or < 0.70 under #22 redline-governor)
     // and targets are engageable. On heavy cannons (nextShot1 >= 0.08), avoid climbing to Tier 2/3
-    // when the next lower-tier shot already enters Redline (>= 0.70).
+    // when the next lower-tier shot + upshift surcharge already enters Redline (>= 0.70).
     const climbThreshold = hasRedlineGov ? 0.7 : 0.68;
     if (heatRatio < climbThreshold && snapshot.hasEngageable) {
       const heavyCannon = nextShot1 >= 0.08;
       let desiredTier = 1;
       if (
         heatRatio < 0.52 &&
-        (!heavyCannon || heatRatio + nextShot2 < 0.7) &&
+        (!heavyCannon || heatRatio + nextShot2 + estimateUpshiftSurcharge(3) < 0.7) &&
         heatRatio + nextShot3 + flareMargin < overheatLimit - 0.11
       ) {
         desiredTier = 3;
       } else if (
-        (!heavyCannon || heatRatio + nextShot1 < 0.7) &&
+        (!heavyCannon || heatRatio + nextShot1 + estimateUpshiftSurcharge(2) < 0.7) &&
         heatRatio + nextShot2 + flareMargin < overheatLimit - 0.09
       ) {
         desiredTier = 2;
@@ -2410,14 +2430,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (currentTier === 1 && desiredTier === 0 && avoidBlindQuenchDump) {
           return finish('none', true);
         }
-        // [R35-2 / R37-2] Do not abort an active #21 Tier-2 surge or forged #49 Tier-2 discharge
-        // just because heat passively cooled below climbThreshold mid-reload.
+        // [R35-2 / R37-2 / R38-2] Do not abort Tier 2 back to Tier 1 inside Fast-Climb (< climbThreshold)
+        // when holding a forged #49 discharge or when Tier 2 is still safely below ceiling & overheatLimit
+        // (eliminates zero-shot T1->T2->T1 bounces after upshift surcharge or 1L pre-shift shots cross 0.70).
         if (
           currentTier === 2 &&
           desiredTier === 1 &&
           (holdTier2ForAegisDischarge ||
-            (hasGearshiftSurge &&
-              activeGearshiftMult < 0.8 &&
+            (heatRatio < safeCeiling - 0.03 &&
               heatRatio + nextShotCurrent + flareMargin < overheatLimit - 0.04))
         ) {
           return finish('none', false);
@@ -2431,30 +2451,67 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
     // Cruise inside Redline sweet spot [0.68, safeCeiling) without Tier-0 lock-in (C1-1)
     // and without mid-cooldown upshift surcharge bounce thrashing (R25-1.2 / R35-2 / R36-2).
-    // [R34-1C / R35-2 / R36-2] Under #49 aegis-discharge, pulse Tier 1->2 after Tier-0 forging and hold Tier 2
-    // until an empowered discharge fires, with strict upshift->hold hysteresis so #49+#22 never bounces 0-shot.
+    // [R34-1C / R35-2 / R36-2 / R38-1] Under #49 aegis-discharge, pulse Tier 1->2 after Tier-0 forging and hold Tier 2
+    // until an empowered discharge fires, using post-expiry 1.0x heat if a #21 surge will expire mid-reload.
     const postSurchargeHeatT2 = heatRatio + estimateUpshiftSurcharge(2);
     const surgeSafeTicksLeft = controller.gearshiftSurgeEndTick - 6 - tick;
+    const t2ReloadTicks = Math.max(1, Math.floor(60 / (effFireRate * effectiveTierRateMult(2))));
+    const highCooldownTier = Math.max(
+      lastTierForReload,
+      controller.cooldownHighTier >= 0 ? controller.cooldownHighTier : 0,
+      currentTier,
+    );
+    const minCompressedReloadTicks = Math.max(
+      1,
+      Math.floor(60 / (effFireRate * effectiveTierRateMult(highCooldownTier))),
+    );
+    // [R38-1] Under 1-tick key latency (including after T0->T1 cooldown compression), if a Tier-1 shot
+    // can fire before KeyE lands, it resets cooldown to a full t2ReloadTicks that can outlive a dying #21 surge.
+    const t1ShotImminentOnUpshift =
+      controller.lastShotTier < 0 ||
+      tick - controller.lastShotTick >= minCompressedReloadTicks - 2 ||
+      rescaledT2RemReloadTicks <= 2;
+    const worstT2WaitTicks = t1ShotImminentOnUpshift ? t2ReloadTicks : rescaledT2RemReloadTicks;
+    const surgeCoversT2Shot = surgeSafeTicksLeft > worstT2WaitTicks;
     const wantSurgeT2Upshift =
       hasGearshiftSurge &&
       activeGearshiftMult < 0.8 &&
-      surgeSafeTicksLeft > rescaledT2RemReloadTicks &&
+      surgeCoversT2Shot &&
       heatRatio < 0.78 &&
       postSurchargeHeatT2 < tier2CruiseDownshiftAt(activeGearshiftMult) - 0.005;
+    const aegisT2Mult =
+      hasGearshiftSurge && activeGearshiftMult < 0.8 && !surgeCoversT2Shot
+        ? 1.0
+        : activeGearshiftMult;
+    const nextShot2ForAegis =
+      aegisT2Mult === activeGearshiftMult
+        ? nextShot2
+        : computeNextShotHeatRatio(
+            turretId,
+            2,
+            turret.maxHeat,
+            appliedCardIds,
+            snapshot.hp,
+            snapshot.maxHp,
+            ashencrownForm,
+            postSurchargeHeatT2,
+            aegisT2Mult,
+          );
     const wantAegisT2Upshift =
       hasAegisDischarge &&
       controller.aegisForgedShots >= 2 &&
       heatRatio < 0.81 &&
-      postSurchargeHeatT2 + nextShot2 + flareMargin < overheatLimit - aegisUpshiftBuf;
+      postSurchargeHeatT2 + nextShot2ForAegis + flareMargin < overheatLimit - aegisUpshiftBuf;
+    const targetT2Mult = wantSurgeT2Upshift ? activeGearshiftMult : aegisT2Mult;
     if (
       (wantSurgeT2Upshift || wantAegisT2Upshift) &&
       currentTier === 1 &&
       snapshot.hasEngageable &&
-      canSafelyUpshiftTo(2)
+      canSafelyUpshiftTo(2, targetT2Mult)
     ) {
       controller.lastThrottleTick = tick;
       controller.pendingTargetTier = 2;
-      return finish('up', shouldHoldFireOnUpshift(2, activeGearshiftMult, wantAegisT2Upshift));
+      return finish('up', shouldHoldFireOnUpshift(2, targetT2Mult, wantAegisT2Upshift));
     }
     if (
       !inSafeMidReload &&
@@ -2467,7 +2524,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       return finish('down', shouldHoldFireOnDownshift());
     }
     const tier1ResumeThreshold = Math.min(
-      0.79,
+      hasBossInterruptTelegraph ? 0.84 : 0.79,
       safeCeilingTier1 - (hasRedlineGov ? 0.006 : 0.025),
     );
     if (
