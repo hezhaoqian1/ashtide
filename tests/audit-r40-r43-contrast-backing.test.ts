@@ -1030,6 +1030,8 @@ describe('R40-A: R43 Cat 5 WCAG 1.4.11 Contrast Backing Verification', () => {
       }
 
       // 1c. Pending frame-0 impact slashes also scale backing alpha linearly with slash.alpha
+      // (reset 340ms strobe cooldown from subcheck 1a so this independent pending slash renders unthrottled)
+      renderer.clear();
       const pending: PendingImpactSlash = {
         id: 702,
         originX: 200,

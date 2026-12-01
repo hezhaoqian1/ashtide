@@ -74,10 +74,10 @@ const HEAT_SPIT_NON_FLASH_TRAIL_PEAK = 0.72;
 const HEAT_SPIT_FLASH_TRAIL_BASE = 0.74;
 const ACID_SPIT_FLASH_TRAIL_MAX = 0.92;
 const ACID_SPIT_FLASH_CORE_MAX = 0.85;
-const ACID_SPIT_NON_FLASH_MUZZLE_PEAK = 0.6;
-const HEAT_SPIT_NON_FLASH_MUZZLE_PEAK = 0.72;
-const ACID_SPIT_FLASH_MUZZLE_BASE = 0.62;
-const HEAT_SPIT_FLASH_MUZZLE_BASE = 0.74;
+const ACID_SPIT_NON_FLASH_MUZZLE_PEAK = 0.66;
+const HEAT_SPIT_NON_FLASH_MUZZLE_PEAK = 0.78;
+const ACID_SPIT_FLASH_MUZZLE_BASE = 0.68;
+const HEAT_SPIT_FLASH_MUZZLE_BASE = 0.8;
 const ACID_SPIT_FLASH_MUZZLE_MAX = 0.9;
 const ACID_SPIT_NON_FLASH_IMPACT_PEAK = 0.62;
 const HEAT_SPIT_NON_FLASH_IMPACT_PEAK = 0.72;
@@ -86,7 +86,7 @@ const HEAT_SPIT_FLASH_IMPACT_BASE = 0.74;
 const ACID_SPIT_FLASH_IMPACT_MAX = 0.9;
 
 const SPLIT_POD_DEFAULT_RADIUS = 15;
-const SPLIT_POD_NON_FLASH_ALPHA_PEAK = 0.66;
+const SPLIT_POD_NON_FLASH_ALPHA_PEAK = 0.72;
 const SPLIT_POD_FLASH_ALPHA_BASE = 0.8;
 const SPLIT_POD_FLASH_ALPHA_MAX = 0.96;
 const SPLIT_POD_MAX_CORE_ALPHA = 0.55;
@@ -109,19 +109,19 @@ const VOLATILE_DETONATE_FLASH_HEAT_ALPHA_MAX = 0.94;
 const VOLATILE_DETONATE_MAX_CORE_ALPHA = 0.54;
 
 const ENRAGE_IGNITION_DEFAULT_RADIUS = 18;
-const ENRAGE_IGNITION_NON_FLASH_ALPHA_PEAK = 0.8;
-const ENRAGE_IGNITION_FLASH_ALPHA_BASE = 0.82;
+const ENRAGE_IGNITION_NON_FLASH_ALPHA_PEAK = 0.87;
+const ENRAGE_IGNITION_FLASH_ALPHA_BASE = 0.88;
 const ENRAGE_IGNITION_FLASH_ALPHA_MAX = 0.96;
 const ENRAGE_IGNITION_MAX_CORE_ALPHA = 0.52;
 
 /** Calm peak alpha cap for cooldown-throttled (!bright) rapid repeats (ΔL < 0.09 over #181c23..#333845). */
 const HORDE_THROTTLED_PEAK_ALPHA = 0.24;
 
-const BULWARK_RIM_STEADY_COLOR = 0x5cc2e2;
+const BULWARK_RIM_STEADY_COLOR = 0x64d4ec;
 const BULWARK_RIM_FLASH_COLOR = 0x67e8f9;
 const BULWARK_FILL_STEADY_COLOR = 0x38bdf8;
 const BULWARK_FILL_FLASH_COLOR = 0x67e8f9;
-const BULWARK_MEMBER_RIM_STEADY_COLOR = 0x68c4e4;
+const BULWARK_MEMBER_RIM_STEADY_COLOR = 0x72d0ee;
 const BULWARK_MEMBER_RIM_FLASH_COLOR = 0x7dd3fc;
 
 const VOLATILE_OUTER_STEADY_COLOR = 0xf0a038;
@@ -132,10 +132,10 @@ const VOLATILE_CORE_FLASH_COLOR = 0xfef08a;
 const ENRAGED_VENT_STEADY_COLOR = 0xebce42;
 const ENRAGED_VENT_FLASH_COLOR = 0xfde047;
 const ENRAGED_VENT_MAX_ALPHA = 0.55;
-const ENRAGED_WAKE_STEADY_COLOR = 0xe8aa48;
+const ENRAGED_WAKE_STEADY_COLOR = 0xf2b454;
 const ENRAGED_WAKE_FLASH_COLOR = 0xffc478;
-const ENRAGED_RIM_STEADY_COLOR = 0xe87171;
-const ENRAGED_RIM_FLASH_COLOR = 0xf87171;
+const ENRAGED_RIM_STEADY_COLOR = 0xf28c8c;
+const ENRAGED_RIM_FLASH_COLOR = 0xfca5a5;
 
 export interface SwarmLodVisualFlags {
   readonly hasBulwarkAura?: boolean;
@@ -745,18 +745,18 @@ function easeOutBolt(t: number): number {
 export function createBulwarkAuraToneScratch(): BulwarkAuraTone {
   return {
     rimColor: BULWARK_RIM_STEADY_COLOR,
-    rimAlpha: 0.7,
+    rimAlpha: 0.76,
     fillColor: BULWARK_FILL_STEADY_COLOR,
     fillAlpha: 0.06,
     memberRimColor: BULWARK_MEMBER_RIM_STEADY_COLOR,
-    memberRimAlpha: 0.68,
+    memberRimAlpha: 0.8,
   };
 }
 
 /**
  * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.05:1 across #181c23..#333845
- * including 1x and 2x overlapping aura fills), WCAG 2.1 SC 2.3.1 (<= 1.5 Hz), strictly flash-monotonic
- * cyan-steel Bulwark aura tones.
+ * including 1x and 2x overlapping aura fills & #464b56 shoulder), WCAG 2.1 SC 2.3.1 (<= 1.5 Hz),
+ * strictly flash-monotonic cyan-steel Bulwark aura tones.
  */
 export function fillBulwarkAuraVisualTone(
   out: BulwarkAuraTone,
@@ -769,7 +769,7 @@ export function fillBulwarkAuraVisualTone(
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BULWARK_AURA_PULSE_HZ) : 0;
 
   out.rimColor = lerpColorHex(BULWARK_RIM_STEADY_COLOR, BULWARK_RIM_FLASH_COLOR, effFlash);
-  out.rimAlpha = clamp(0.7 + (0.1 + 0.14 * pulse01) * effFlash, 0, 0.94);
+  out.rimAlpha = clamp(0.76 + (0.04 + 0.14 * pulse01) * effFlash, 0, 0.94);
   out.fillColor = lerpColorHex(BULWARK_FILL_STEADY_COLOR, BULWARK_FILL_FLASH_COLOR, effFlash);
   out.fillAlpha = clamp(
     0.06 + (0.04 + 0.04 * pulse01) * effFlash,
@@ -781,7 +781,7 @@ export function fillBulwarkAuraVisualTone(
     BULWARK_MEMBER_RIM_FLASH_COLOR,
     effFlash,
   );
-  out.memberRimAlpha = clamp(0.68 + (0.08 + 0.12 * pulse01) * effFlash, 0, 0.88);
+  out.memberRimAlpha = clamp(0.8 + (0.04 + 0.06 * pulse01) * effFlash, 0, 0.9);
   return out;
 }
 
@@ -830,16 +830,16 @@ export function createEnragedVisualToneScratch(): EnragedVisualTone {
     ventColor: ENRAGED_VENT_STEADY_COLOR,
     ventAlpha: 0.48,
     wakeColor: ENRAGED_WAKE_STEADY_COLOR,
-    wakeAlpha: 0.72,
+    wakeAlpha: 0.78,
     rimColor: ENRAGED_RIM_STEADY_COLOR,
-    rimAlpha: 0.8,
+    rimAlpha: 0.88,
   };
 }
 
 /**
  * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.05:1 for unbacked trailing
- * wake across #181c23..#333845 including 1x and 2x overlapping Bulwark aura fills; dark-backed
- * flank rim & dorsal furnace vents over #1c1412), WCAG 2.1 SC 2.3.1 (<= 1.85 Hz),
+ * wake & flank rim across #181c23..#333845 including 1x and 2x overlapping Bulwark aura fills
+ * and #464b56 shoulder; dorsal furnace vents dark-backed over #1c1412), WCAG 2.1 SC 2.3.1 (<= 1.85 Hz),
  * strictly flash-monotonic enraged kiln-ram tones.
  */
 export function fillEnragedVisualTone(
@@ -855,9 +855,9 @@ export function fillEnragedVisualTone(
   out.ventColor = lerpColorHex(ENRAGED_VENT_STEADY_COLOR, ENRAGED_VENT_FLASH_COLOR, effFlash);
   out.ventAlpha = clamp(0.48 + (0.035 + 0.035 * pulse01) * effFlash, 0, ENRAGED_VENT_MAX_ALPHA);
   out.wakeColor = lerpColorHex(ENRAGED_WAKE_STEADY_COLOR, ENRAGED_WAKE_FLASH_COLOR, effFlash);
-  out.wakeAlpha = clamp(0.72 + (0.08 + 0.1 * pulse01) * effFlash, 0, 0.9);
+  out.wakeAlpha = clamp(0.78 + (0.04 + 0.08 * pulse01) * effFlash, 0, 0.9);
   out.rimColor = lerpColorHex(ENRAGED_RIM_STEADY_COLOR, ENRAGED_RIM_FLASH_COLOR, effFlash);
-  out.rimAlpha = clamp(0.8 + (0.08 + 0.08 * pulse01) * effFlash, 0, 0.96);
+  out.rimAlpha = clamp(0.88 + (0.06 + 0.02 * pulse01) * effFlash, 0, 0.96);
   return out;
 }
 
@@ -1496,7 +1496,7 @@ export class HordeSpecialFxController {
       const nonFlashMuzzlePeak = isHeat
         ? HEAT_SPIT_NON_FLASH_MUZZLE_PEAK
         : ACID_SPIT_NON_FLASH_MUZZLE_PEAK;
-      slot.muzzleAlpha = clamp(nonFlashMuzzlePeak * muzzleEnvelope, 0, 0.72);
+      slot.muzzleAlpha = clamp(nonFlashMuzzlePeak * muzzleEnvelope, 0, nonFlashMuzzlePeak);
       const nonFlashImpactPeak = isHeat
         ? HEAT_SPIT_NON_FLASH_IMPACT_PEAK
         : ACID_SPIT_NON_FLASH_IMPACT_PEAK;

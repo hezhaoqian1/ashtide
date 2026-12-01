@@ -316,7 +316,15 @@ describe('R7 Independent 5-Category Audit Reproduction Suite (A1-A10)', () => {
     // HitFlashController scratch output
     const flash = new HitFlashController();
     flash.trigger('e1', 0.3, false);
-    const flashOut: HitFlashState = { active: false, alpha: 0, nonFlashCueAlpha: 0, progress: 1, durationMs: 0, isHardHit: false };
+    const flashOut: HitFlashState = {
+      active: false,
+      alpha: 0,
+      nonFlashCueAlpha: 0,
+      progress: 1,
+      durationMs: 0,
+      isHardHit: false,
+      suppressedStrobe: false,
+    };
     expect(flash.getFlashState('e1', DEFAULT_ACCESSIBILITY, flashOut)).toBe(flashOut);
     expect(flashOut.active).toBe(true);
 
