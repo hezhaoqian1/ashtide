@@ -780,7 +780,7 @@ interface ActiveBulwarkEmitter {
 
 const SHIELD_ARC_UNIT_6 = buildUnitArcTable(0.2 * Math.PI, 0.8 * Math.PI, 6);
 const SHIELD_ARC_UNIT_10 = buildUnitArcTable(0.2 * Math.PI, 0.8 * Math.PI, 10);
-const TOP_RIM_ARC_UNIT_6 = buildUnitArcTable(-0.82 * Math.PI, -0.18 * Math.PI, 6);
+const BULWARK_CROWN_ARC_UNIT_6 = buildUnitArcTable(-0.585 * Math.PI, -0.415 * Math.PI, 6);
 const TOWER_SHIELD_ARC_UNIT_8 = buildUnitArcTable(0.14 * Math.PI, 0.86 * Math.PI, 8);
 const VOLATILE_SHARD_UNIT_6 = new Float32Array([
   Math.cos(Math.PI / 6),
@@ -12526,7 +12526,7 @@ export class AshtideScene extends Phaser.Scene {
         const bracketW = isWarden ? 2.2 : 1.8;
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
-        if (hasFastTri) {
+        if (hasFastTri || !isWarden) {
           const eliteClipBounds = !isWarden ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined;
           fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
           fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
@@ -12566,9 +12566,9 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL)
+    // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL and clipped Canvas2D non-Bosses)
     let vCount: number;
-    if (hasFastTri) {
+    if (hasFastTri || !isWarden) {
       vCount = this.writeAsherHullVerts(
         asher,
         cx,
@@ -14010,10 +14010,11 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Protected Bulwark Aura member rim sheen: crisp top arc + rim chevron tucked strictly below
-    // non-Boss overhead HP bar rim (cy - r - 7.5, zero strokePath, WCAG >= 3.0:1 even over double-aura #333845);
-    // allies protected by #9 ash-warder tint the arc, chevron & diamond crest pip in emerald-teal
-    // so players immediately distinguish snipeable warder shields from Boss escort_bulwark.
+    // Protected Bulwark Aura member crown sheen: narrow top crown arc ([-105.3°, -74.7°] at r+3.2, w=1.5 -> outer top cy-r-3.95,
+    // strictly above #1/#3/#7/#8 hulls & #8 charging smokestacks) + separated upper emblem tucked strictly in [cy-r-7.10, cy-r-4.30]
+    // below non-Boss overhead HP bar rim (cy-r-7.5, zero strokePath, WCAG >= 3.0:1 even over double-aura #333845):
+    // - Boss escort_bulwark (source === 1): sky-blue crown arc (12 tris) + sky-blue chevron (4 tris) = 16 tris
+    // - #9 ash-warder (source === 2): emerald-teal crown arc (12 tris) + central diamond crest pip (2 tris) + twin flanking wing pips (4 tris) = 18 tris
     const bulwarkProtectionSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
     if (bulwarkProtectionSource !== 0) {
       const bTone = this.bulwarkToneScratch;
@@ -14031,38 +14032,17 @@ export class AshtideScene extends Phaser.Scene {
         cx,
         cy,
         r + 3.2,
-        TOP_RIM_ARC_UNIT_6,
-        2.0,
-        rimColor,
-        rimAlpha,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
-      const apexY = cy - r - 6.0;
-      fillThickLineFast(
-        g,
-        cx - r * 0.36,
-        apexY + 2.8,
-        cx,
-        apexY,
-        1.8,
-        rimColor,
-        rimAlpha,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
-      fillThickLineFast(
-        g,
-        cx,
-        apexY,
-        cx + r * 0.36,
-        apexY + 2.8,
-        1.8,
+        BULWARK_CROWN_ARC_UNIT_6,
+        1.5,
         rimColor,
         rimAlpha,
         WORLD_HIGHWAY_CLIP_BOUNDS,
       );
       if (isWarderSource) {
-        const pipCy = cy - r - 4.4;
-        const pipR = 2.4;
+        const pipCy = cy - r - 5.65;
+        const pipR = 1.35;
+        const wingOffX = pipR + 2.3;
+        const wingR = 0.95;
         g.fillStyle(rimColor, rimAlpha);
         fillQuadFast(
           g,
@@ -14074,6 +14054,55 @@ export class AshtideScene extends Phaser.Scene {
           pipCy + pipR,
           cx - pipR,
           pipCy,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        fillQuadFast(
+          g,
+          cx - wingOffX,
+          pipCy - wingR,
+          cx - wingOffX + wingR,
+          pipCy,
+          cx - wingOffX,
+          pipCy + wingR,
+          cx - wingOffX - wingR,
+          pipCy,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        fillQuadFast(
+          g,
+          cx + wingOffX,
+          pipCy - wingR,
+          cx + wingOffX + wingR,
+          pipCy,
+          cx + wingOffX,
+          pipCy + wingR,
+          cx + wingOffX - wingR,
+          pipCy,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      } else {
+        const apexY = cy - r - 6.45;
+        const chevHalfW = Math.max(3.6, r * 0.28);
+        fillThickLineFast(
+          g,
+          cx - chevHalfW,
+          apexY + 1.45,
+          cx,
+          apexY,
+          1.3,
+          rimColor,
+          rimAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        fillThickLineFast(
+          g,
+          cx,
+          apexY,
+          cx + chevHalfW,
+          apexY + 1.45,
+          1.3,
+          rimColor,
+          rimAlpha,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
@@ -14224,7 +14253,17 @@ export class AshtideScene extends Phaser.Scene {
       const shH = 4;
       const shY = barLayout.shY;
       const isAshWarderShieldBar = asher.kind === 'ash-warder';
-      g.fillStyle(isAshWarderShieldBar ? 0x38a89d : 0x5ea3cc, isAshWarderShieldBar ? 0.88 : 0.85);
+      const shBorderColor = isAshWarderShieldBar
+        ? asherFlashIntensity > 0
+          ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
+          : 0x38a89d
+        : asherFlashIntensity > 0
+          ? lerpColor(0x5ea3cc, 0x7dd3fc, asherFlashIntensity)
+          : 0x5ea3cc;
+      const shBorderAlpha = isAshWarderShieldBar
+        ? 0.88 + 0.12 * asherFlashIntensity
+        : 0.85 + 0.15 * asherFlashIntensity;
+      g.fillStyle(shBorderColor, shBorderAlpha);
       g.fillRect(shX - 1.5, shY - 1, shW + 3, shH + 2);
       g.fillStyle(isAshWarderShieldBar ? 0x0c2422 : 0x0c1f2e, 1);
       g.fillRect(shX, shY, shW, shH);
