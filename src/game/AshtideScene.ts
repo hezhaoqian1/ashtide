@@ -15503,8 +15503,8 @@ export class AshtideScene extends Phaser.Scene {
       sightLen = Math.max(0, sightLen);
       if (typeof g.fillTriangle === 'function') {
         if (sightLen > 1e-6) {
-          // Two-pass fillStyle batching: all 3.2px backing dashes, then all 1.5px foreground dashes
-          g.fillStyle(0x0d1015, 0.55);
+          // Two-pass fillStyle batching: all 3.2px backing dashes (0.85 alpha -> >= 4.70:1 back/bg & >= 3.9:1 fg/back over #bc8025), then all 1.5px foreground dashes
+          g.fillStyle(0x0d1015, 0.85);
           for (let d = 0; d < sightLen; d += 22) {
             const dEnd = Math.min(sightLen, d + 10);
             fillThickLineFast(
@@ -15515,7 +15515,7 @@ export class AshtideScene extends Phaser.Scene {
               sightStartY + aimDirY * dEnd,
               3.2,
               0x0d1015,
-              0.55,
+              0.85,
               WORLD_PROJECTILE_CLIP_BOUNDS,
               true,
             );
@@ -15537,14 +15537,16 @@ export class AshtideScene extends Phaser.Scene {
             );
           }
         }
-      } else {
-        g.lineStyle(1.5, sightColor, sightAlpha);
+      } else if (sightLen > 1e-6) {
         g.beginPath();
         for (let d = 0; d < sightLen; d += 22) {
           const dEnd = Math.min(sightLen, d + 10);
           g.moveTo(sightStartX + aimDirX * d, sightStartY + aimDirY * d);
           g.lineTo(sightStartX + aimDirX * dEnd, sightStartY + aimDirY * dEnd);
         }
+        g.lineStyle(3.2, 0x0d1015, 0.85);
+        g.strokePath();
+        g.lineStyle(1.5, sightColor, sightAlpha);
         g.strokePath();
       }
     }
@@ -18508,20 +18510,53 @@ export class AshtideScene extends Phaser.Scene {
         const ringR = r * marker.ringRadiusScale;
         const bracketAlpha = 0.72 + 0.26 * marker.threatUrgency;
         const bracketW = isWarden ? 2.2 : 1.8;
+        const bracketBackW = bracketW + 2.0;
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
         if (hasFastTri) {
-          fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
-          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
+          // Dark backing pass (0x0d1015 @ 0.88, +2.0px wider) lifts WCAG 1.4.11 >= 3.8:1 over bare/1x/2x Bulwark aura (batched fillStyle)
+          g.fillStyle(0x0d1015, 0.88);
+          fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 3.8, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 3.8, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+
+          g.fillStyle(marker.rimColor, bracketAlpha);
+          fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+
+          g.fillStyle(marker.accentColor, 0.92);
+          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS, true);
+          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS, true);
         } else {
+          g.lineStyle(bracketBackW, 0x0d1015, 0.88);
+          g.beginPath();
+          g.moveTo(cx - b, cy - b + arm);
+          g.lineTo(cx - b, cy - b);
+          g.lineTo(cx - b + arm, cy - b);
+          g.moveTo(cx + b - arm, cy - b);
+          g.lineTo(cx + b, cy - b);
+          g.lineTo(cx + b, cy - b + arm);
+          g.moveTo(cx - b, cy + b - arm);
+          g.lineTo(cx - b, cy + b);
+          g.lineTo(cx - b + arm, cy + b);
+          g.moveTo(cx + b - arm, cy + b);
+          g.lineTo(cx + b, cy + b);
+          g.lineTo(cx + b, cy + b - arm);
+          g.strokePath();
+
           g.lineStyle(bracketW, marker.rimColor, bracketAlpha);
           g.beginPath();
           g.moveTo(cx - b, cy - b + arm);
@@ -18539,6 +18574,13 @@ export class AshtideScene extends Phaser.Scene {
           g.strokePath();
 
           // Top-prow accent chevron for immediate archetype read inside a dense crowd
+          g.lineStyle(3.8, 0x0d1015, 0.88);
+          g.beginPath();
+          g.moveTo(cx - r * 0.46, cy - r * 1.06);
+          g.lineTo(cx, cy - r * 1.28);
+          g.lineTo(cx + r * 0.46, cy - r * 1.06);
+          g.strokePath();
+
           g.lineStyle(1.8, marker.accentColor, 0.92);
           g.beginPath();
           g.moveTo(cx - r * 0.46, cy - r * 1.06);
