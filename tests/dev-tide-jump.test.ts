@@ -1135,7 +1135,7 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
       'tide-glass-bounty',
     ] as const;
 
-    // 1. Fresh storage with ?tide=10&turret=tidereel has full ALL_IMPLEMENTED_UPGRADE_CARDS eligibility (baseline + Batch 1 expansion)
+    // 1. Fresh storage with ?tide=10&turret=tidereel has full ALL_IMPLEMENTED_UPGRADE_CARDS eligibility (baseline + expansion)
     const devStorage = new Map<string, string>();
     const devWin = createMockWindow('?seed=42&tide=10&turret=tidereel', devStorage);
     (globalThis as unknown as { window: MockWindowEnv }).window = devWin;
@@ -1172,7 +1172,7 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     expect(devStorage.size).toBe(0);
     devScene.events.emit('shutdown');
 
-    // 2. Fresh storage normal run combines starter metaOptions.upgradeCards + Batch 1 expansion cards while keeping locked baseline cards locked
+    // 2. Fresh storage normal run combines starter metaOptions.upgradeCards + expansion cards while keeping locked baseline cards locked
     const normalStorage = new Map<string, string>();
     const normalWin = createMockWindow('', normalStorage);
     (globalThis as unknown as { window: MockWindowEnv }).window = normalWin;

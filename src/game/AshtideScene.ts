@@ -7307,6 +7307,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     let hasLiveRedline = false;
+    let liveBladeCount = 0;
     for (let i = 0; i < projs.length; i += 1) {
       const proj = projs[i]!;
       const id = proj.id;
@@ -7324,6 +7325,7 @@ export class AshtideScene extends Phaser.Scene {
         hasLiveRedline = true;
       }
       if (proj.delivery === 'returning_blade' && proj.bladePhase !== undefined) {
+        liveBladeCount += 1;
         const prevPhase = this.bladePhaseByProjId.get(id);
         if (prevPhase !== proj.bladePhase) {
           this.bladePhaseByProjId.set(id, proj.bladePhase);
@@ -7340,16 +7342,31 @@ export class AshtideScene extends Phaser.Scene {
     if (!hasLiveRedline && this.redlineProjectileIds.size > 0) {
       this.redlineProjectileIds.clear();
     }
-    if (
-      this.seenProjectileIds.size > projs.length * 2 + 16 ||
-      this.bladePhaseByProjId.size > projs.length * 2 + 16
-    ) {
+    if (liveBladeCount === 0 && this.bladePhaseByProjId.size > 0) {
+      this.bladePhaseByProjId.clear();
+    }
+    const pruneSeen = this.seenProjectileIds.size > projs.length * 2 + 16;
+    const pruneBlades = liveBladeCount > 0 && this.bladePhaseByProjId.size > liveBladeCount;
+    if (pruneSeen || pruneBlades) {
       this.aliveIdScratch.clear();
-      for (let i = 0; i < projs.length; i += 1) {
-        this.aliveIdScratch.add(projs[i]!.id);
+      if (pruneSeen) {
+        for (let i = 0; i < projs.length; i += 1) {
+          this.aliveIdScratch.add(projs[i]!.id);
+        }
+        this.seenProjectileIds.forEach(this.pruneStaleSeenProjectileId);
       }
-      this.seenProjectileIds.forEach(this.pruneStaleSeenProjectileId);
-      this.bladePhaseByProjId.forEach(this.pruneStaleBladePhaseEntry);
+      if (pruneBlades) {
+        if (pruneSeen) {
+          this.aliveIdScratch.clear();
+        }
+        for (let i = 0; i < projs.length; i += 1) {
+          const p = projs[i]!;
+          if (p.delivery === 'returning_blade' && p.bladePhase !== undefined) {
+            this.aliveIdScratch.add(p.id);
+          }
+        }
+        this.bladePhaseByProjId.forEach(this.pruneStaleBladePhaseEntry);
+      }
       this.aliveIdScratch.clear();
     }
   }

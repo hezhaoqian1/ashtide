@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CARD_BY_ID } from '../src/data/cards.ts';
+import { EXPANSION_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import { ASHLING_BY_ID } from '../src/data/enemies.ts';
 import { EXPANSION_ASHLING_BY_ID } from '../src/data/ashlingsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
@@ -8,7 +11,9 @@ import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
 import { SHAKE_IMPULSE_PRESETS } from '../src/game/cameraShake.ts';
 import type { HitFlashController } from '../src/render/hitFlash.ts';
+import * as cardsExpansion from '../src/sim/cardsExpansion.ts';
 import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
   ARMOR_MITIGATION_SCALE,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
@@ -199,6 +204,11 @@ const { MockSceneBase } = vi.hoisted(() => {
   }
 
   return { MockSceneBase };
+});
+
+vi.mock('../src/sim/cardsExpansion.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/sim/cardsExpansion.ts')>();
+  return { ...actual };
 });
 
 vi.mock('phaser', () => ({
@@ -2436,6 +2446,207 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
         playTurretHitSpy.mockRestore();
         scene.events.emit('shutdown');
       }
+    });
+  });
+
+  describe('[R34-D5] Zero-GC hoisted projExpansionCallbacks in stepProjectilesAndDamageBody', () => {
+    function runBatch1All10Scenario(
+      turretId: 'ridgebreaker' | 'cinderlob' | 'tidereel',
+      seed: number,
+    ): {
+      readonly hash: string;
+      readonly kills: number;
+      readonly appliedCount: number;
+      readonly eventTypes: Readonly<Record<string, number>>;
+      readonly eventLog: readonly string[];
+    } {
+      const draggerSpec = makeAsherSpecFromDef(ASHLING_BY_ID['ash-dragger']!, 2);
+      const huskSpec = makeAsherSpecFromDef(ASHLING_BY_ID['fissure-husk']!, 2);
+      const state = createSimState(seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID[turretId]),
+        totalTides: 10,
+        enableUpgrades: false,
+        includeExpansionCards: true,
+        maxHp: 500,
+        tideProvider: (tide) => ({
+          tide,
+          name: 'R34-D5',
+          isBossTide: false,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: huskSpec,
+              count: 12,
+              spawnIntervalTicks: 10,
+              startDelayTicks: 0,
+              laneX: [210, 270, 330],
+            },
+            {
+              spec: draggerSpec,
+              count: 28,
+              spawnIntervalTicks: 6,
+              startDelayTicks: 2,
+              laneX: [170, 220, 270, 320, 370],
+            },
+          ],
+        }),
+      });
+      state.tide = 10;
+      let appliedCount = 0;
+      for (const card of EXPANSION_UPGRADE_CARDS) {
+        if (applyUpgradeCard(state, card.id, ALL_IMPLEMENTED_UPGRADE_CARDS)) {
+          appliedCount += 1;
+        }
+      }
+      const eventTypes: Record<string, number> = {};
+      const eventLog: string[] = [];
+      for (let t = 0; t < 480; t += 1) {
+        let target: Asher | null = null;
+        for (const a of state.ashers) {
+          if (a.hp > 0 && a.y > 85 && (target === null || a.y > target.y)) {
+            target = a;
+          }
+        }
+        const aimWall = t % 50 >= 20 && t % 50 < 28;
+        const aimX = aimWall ? state.world.roadRight - 2 : (target ? target.x : TURRET_X);
+        const aimY = aimWall ? 520 : (target ? target.y : 220);
+        const throttleDelta = t % 40 === 10 ? 1 : t % 40 === 25 ? -1 : 0;
+        const evs = stepSim(state, { aimX, aimY, holdFire: t % 60 < 52, throttleDelta });
+        for (const e of evs) {
+          eventTypes[e.type] = (eventTypes[e.type] ?? 0) + 1;
+          eventLog.push(`${e.tick}:${e.type}`);
+        }
+      }
+      return {
+        hash: hashSimState(state),
+        kills: state.kills,
+        appliedCount,
+        eventTypes,
+        eventLog,
+      };
+    }
+
+    it('reuses a single module-scoped ExpansionDamageCallbacks identity across ticks and deliveries with zero per-tick object/closure allocation', () => {
+      // A. Runtime reference-identity proof across multiple ticks & delivery types (ballistic, mortar, returning_blade)
+      const hitCbSpy = vi.spyOn(cardsExpansion, 'onMainHitAsherExpansion');
+      const pylonCbSpy = vi.spyOn(cardsExpansion, 'checkProjectilePylonRelayExpansion');
+      const mortarCbSpy = vi.spyOn(cardsExpansion, 'checkMortarPylonRelayExpansion');
+      const killedCbSpy = vi.spyOn(cardsExpansion, 'onAsherKilledExpansion');
+      try {
+        runBatch1All10Scenario('ridgebreaker', 34051);
+        runBatch1All10Scenario('cinderlob', 34052);
+        runBatch1All10Scenario('tidereel', 34053);
+
+        // Exclude non-projectile kills (e.g. deployables / burn zones using DEFAULT_EXPANSION_CALLBACKS)
+        // by verifying all callbacks passed directly by stepProjectilesAndDamageBody share ONE object identity.
+        const projDirectCbs: cardsExpansion.ExpansionDamageCallbacks[] = [
+          ...hitCbSpy.mock.calls.map((c) => c[7]),
+          ...pylonCbSpy.mock.calls.map((c) => c[3]),
+          ...mortarCbSpy.mock.calls.map((c) => c[6]),
+        ];
+        expect(hitCbSpy.mock.calls.length).toBeGreaterThan(20);
+        expect(pylonCbSpy.mock.calls.length).toBeGreaterThan(20);
+        expect(mortarCbSpy.mock.calls.length).toBeGreaterThan(3);
+        expect(killedCbSpy.mock.calls.length).toBeGreaterThan(20);
+
+        const uniqueCbObjects = new Set(projDirectCbs);
+        expect(uniqueCbObjects.size).toBe(1);
+        const first = projDirectCbs[0]!;
+        for (const cb of projDirectCbs) {
+          expect(cb).toBe(first);
+          expect(cb.applyDamage).toBe(first.applyDamage);
+          expect(cb.queueKnockback).toBe(first.queueKnockback);
+          expect(cb.applyImmediateKnockback).toBe(first.applyImmediateKnockback);
+          expect(cb.markAsherKilled).toBe(first.markAsherKilled);
+          expect(cb.syncGridAdditions).toBe(first.syncGridAdditions);
+        }
+        // Kills occurring inside stepProjectilesAndDamageBody must also receive that exact hoisted object
+        // (never a newly allocated per-tick callback object).
+        const projKillCbs = killedCbSpy.mock.calls
+          .map((c) => c[6])
+          .filter((cb) => cb.queueKnockback !== undefined);
+        expect(projKillCbs.length).toBeGreaterThan(20);
+        for (const cb of projKillCbs) {
+          expect(cb).toBe(first);
+        }
+      } finally {
+        hitCbSpy.mockRestore();
+        pylonCbSpy.mockRestore();
+        mortarCbSpy.mockRestore();
+        killedCbSpy.mockRestore();
+      }
+
+      // B. Static source verification: stepProjectilesAndDamageBody must not allocate a per-tick callbacks object literal
+      const engineSrc = readFileSync(resolve(process.cwd(), 'src/sim/engine.ts'), 'utf8');
+      const bodyStart = engineSrc.indexOf('function stepProjectilesAndDamageBody(');
+      const bodyEnd = engineSrc.indexOf('function canStationaryLateralSeparate(', bodyStart + 1);
+      expect(bodyStart).toBeGreaterThan(-1);
+      expect(bodyEnd).toBeGreaterThan(bodyStart);
+      const bodySrc = engineSrc.slice(bodyStart, bodyEnd);
+      expect(bodySrc).not.toMatch(/const\s+projExpansionCallbacks\s*:\s*ExpansionDamageCallbacks\s*=\s*\{/);
+      expect(bodySrc).toContain('PROJ_EXPANSION_CALLBACKS');
+
+      const wrapperStart = engineSrc.indexOf('function stepProjectilesAndDamage(');
+      const wrapperEnd = engineSrc.indexOf('function stepProjectilesAndDamageBody(', wrapperStart + 1);
+      expect(wrapperStart).toBeGreaterThan(-1);
+      expect(wrapperEnd).toBeGreaterThan(wrapperStart);
+      const wrapperSrc = engineSrc.slice(wrapperStart, wrapperEnd);
+      expect(wrapperSrc).toContain('projExpStateScratch');
+      expect(wrapperSrc).toContain('projExpEventsScratch');
+      expect(wrapperSrc).toContain('projExpAnyAsherKilled');
+      expect(wrapperSrc).toContain('projExpPendingCandidateRevalidate');
+      expect(wrapperSrc).toContain('finally');
+    });
+
+    it('preserves bit-identical determinism across all 10 Batch 1 expansion cards and recovers cleanly after a mid-tick exception', () => {
+      // Golden hashes synced after dev-cards@b1c5854 added lastOfferedRuleCardIds & consecutiveNoExpansionDrafts to hashSimState
+      const r1 = runBatch1All10Scenario('ridgebreaker', 34051);
+      const r2 = runBatch1All10Scenario('ridgebreaker', 34051);
+      expect(r1.appliedCount).toBe(10);
+      expect(r1.eventTypes.guardrail_bounce ?? 0).toBeGreaterThan(0);
+      expect(r1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
+      expect(r1.eventTypes.overkill_blast ?? 0).toBeGreaterThan(0);
+      expect(r1.eventTypes.ember_detonate ?? 0).toBeGreaterThan(0);
+      expect(r1.eventTypes.shield_discharge ?? 0).toBeGreaterThan(0);
+      expect(r1.eventTypes.deployable_spawn ?? 0).toBeGreaterThan(0);
+      expect(r1.hash).toBe('076d5ad9');
+      expect(r2.hash).toBe(r1.hash);
+      expect(r2.eventLog).toEqual(r1.eventLog);
+
+      const c1 = runBatch1All10Scenario('cinderlob', 34052);
+      const c2 = runBatch1All10Scenario('cinderlob', 34052);
+      expect(c1.eventTypes.mortar_detonate ?? 0).toBeGreaterThan(0);
+      expect(c1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
+      expect(c1.hash).toBe('935b4d6d');
+      expect(c2.hash).toBe(c1.hash);
+      expect(c2.eventLog).toEqual(c1.eventLog);
+
+      const t1 = runBatch1All10Scenario('tidereel', 34053);
+      const t2 = runBatch1All10Scenario('tidereel', 34053);
+      expect(t1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
+      expect(t1.eventTypes.overkill_blast ?? 0).toBeGreaterThan(0);
+      expect(t1.hash).toBe('a7d327b9');
+      expect(t2.hash).toBe(t1.hash);
+      expect(t2.eventLog).toEqual(t1.eventLog);
+
+      // Exception safety: a throw inside stepProjectilesAndDamageBody must restore scratch state via finally
+      const boomSpy = vi
+        .spyOn(cardsExpansion, 'onMainHitAsherExpansion')
+        .mockImplementationOnce(() => {
+          throw new Error('synthetic mid-tick expansion throw');
+        });
+      try {
+        expect(() => runBatch1All10Scenario('ridgebreaker', 34051)).toThrow(
+          'synthetic mid-tick expansion throw',
+        );
+      } finally {
+        boomSpy.mockRestore();
+      }
+
+      // Immediately after the thrown tick, a fresh run must remain 100% bit-identical (zero leaked scratch flags/refs)
+      const afterThrow = runBatch1All10Scenario('ridgebreaker', 34051);
+      expect(afterThrow.hash).toBe('076d5ad9');
+      expect(afterThrow.eventLog).toEqual(r1.eventLog);
     });
   });
 });

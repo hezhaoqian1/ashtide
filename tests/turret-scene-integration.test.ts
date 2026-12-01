@@ -191,6 +191,7 @@ interface SceneInternals {
   aimX: number;
   aimY: number;
   pointerDownLeft: boolean;
+  pointerDownRight: boolean;
   worldGfx: { fillTriangleCalls: number; fillRectCalls: number; fillPathCalls: number };
   fxGfx: { fillTriangleCalls: number; fillRectCalls: number; fillPathCalls: number };
   impactRings: Array<{ active: boolean; endRadius: number }>;
@@ -279,18 +280,158 @@ describe('6-Turret Scene Visual, Audio & Feel Integration', () => {
     scene.update(16, 16.67);
     expect(s.sim.projectiles.some((p) => p.delivery === 'returning_blade')).toBe(true);
 
-    // Stop firing and advance until blade reaches apex, hovers (0.45s), returns, and despawns
+    // Suppress hands-free auto-fire via cool-pause (pointerDownRight) so Tide 1 ash-draggers
+    // entering TOP_ENGAGE_Y (speed 46 in 10eb863, crossing around frame 130) do not launch a second blade.
     s.pointerDownLeft = false;
+    s.pointerDownRight = true;
+    let despawnFrame = -1;
     for (let i = 1; i <= 140; i += 1) {
       scene.update(16 + i * 16.67, 16.67);
+      if (despawnFrame === -1 && s.sim.projectiles.length === 0) {
+        despawnFrame = i;
+        expect(s.bladePhaseByProjId.size).toBe(0);
+      }
     }
 
     const phases = bladeAudioSpy.mock.calls.map((c) => c[0]);
+    expect(despawnFrame).toBeGreaterThan(0);
+    expect(despawnFrame).toBeLessThan(140);
     expect(phases).toContain('hover');
     expect(phases).toContain('return');
+    expect(s.sim.projectiles.length).toBe(0);
     expect(s.bladePhaseByProjId.size).toBe(0);
 
     s.events.emit('shutdown');
+  });
+
+  it('prunes expired returning_blade entries from bladePhaseByProjId immediately even when other blades or non-blade projectiles stay in flight or on early shutdown', () => {
+    // Case A: Overlapping blades — Blade #1 expires while Blade #2 is still in flight
+    const sceneA = new AshtideScene();
+    sceneA.create();
+    const sA = sceneA as unknown as SceneInternals;
+
+    sA.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.tidereel);
+    sA.sim.turret.fireCooldown = 0;
+    sA.aimX = 270;
+    sA.aimY = 580;
+    sA.pointerDownLeft = true;
+    sceneA.update(16, 16.67);
+    const firstBladeId = sA.sim.projectiles.find((p) => p.delivery === 'returning_blade')?.id;
+    expect(firstBladeId).toBeDefined();
+    expect(sA.bladePhaseByProjId.size).toBe(1);
+
+    // Advance until Blade #1 is hovering, then fire Blade #2 while Blade #1 is still alive
+    sA.pointerDownLeft = false;
+    sA.pointerDownRight = true;
+    let frame = 1;
+    for (; frame <= 36; frame += 1) {
+      sceneA.update(16 + frame * 16.67, 16.67);
+    }
+    expect(sA.sim.projectiles.some((p) => p.id === firstBladeId)).toBe(true);
+
+    sA.pointerDownRight = false;
+    sA.pointerDownLeft = true;
+    sA.sim.turret.fireCooldown = 0;
+    frame += 1;
+    sceneA.update(16 + frame * 16.67, 16.67);
+    const secondBladeId = sA.sim.projectiles.find(
+      (p) => p.delivery === 'returning_blade' && p.id !== firstBladeId,
+    )?.id;
+    expect(secondBladeId).toBeDefined();
+    expect(sA.bladePhaseByProjId.size).toBe(2);
+
+    // Pause firing and advance until Blade #1 despawns while Blade #2 is still in flight
+    sA.pointerDownLeft = false;
+    sA.pointerDownRight = true;
+    for (let step = 0; step < 40; step += 1) {
+      frame += 1;
+      sceneA.update(16 + frame * 16.67, 16.67);
+      if (!sA.sim.projectiles.some((p) => p.id === firstBladeId)) {
+        break;
+      }
+    }
+    expect(sA.sim.projectiles.some((p) => p.id === firstBladeId)).toBe(false);
+    expect(sA.sim.projectiles.some((p) => p.id === secondBladeId)).toBe(true);
+    // Strict 1:1 lifecycle invariant: expired Blade #1 must be pruned immediately!
+    expect(sA.bladePhaseByProjId.size).toBe(1);
+    expect(sA.bladePhaseByProjId.has(firstBladeId!)).toBe(false);
+    expect(sA.bladePhaseByProjId.has(secondBladeId!)).toBe(true);
+
+    // Advance until Blade #2 also finishes returning
+    for (let step = 0; step < 80; step += 1) {
+      frame += 1;
+      sceneA.update(16 + frame * 16.67, 16.67);
+      if (sA.sim.projectiles.length === 0) {
+        break;
+      }
+    }
+    expect(sA.sim.projectiles.length).toBe(0);
+    expect(sA.bladePhaseByProjId.size).toBe(0);
+    sA.events.emit('shutdown');
+
+    // Case B: Returning blade expires while a non-blade projectile stays alive in sim.projectiles
+    const sceneB = new AshtideScene();
+    sceneB.create();
+    const sB = sceneB as unknown as SceneInternals;
+
+    sB.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.tidereel);
+    sB.sim.turret.fireCooldown = 0;
+    sB.aimX = 270;
+    sB.aimY = 580;
+    sB.pointerDownLeft = true;
+    sceneB.update(16, 16.67);
+    const bladeBId = sB.sim.projectiles.find((p) => p.delivery === 'returning_blade')?.id;
+    expect(bladeBId).toBeDefined();
+
+    // Inject a slow non-blade projectile (e.g., ricochet/slug) that outlives Blade B
+    sB.sim.projectiles.push({
+      id: 99991,
+      weaponId: 'tidereel',
+      x: 270,
+      y: 780,
+      prevX: 270,
+      prevY: 780,
+      vx: 0,
+      vy: -60,
+      radius: 4,
+      damage: 10,
+      baseDamage: 10,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 1,
+      hitIds: [],
+      lifeTicks: 0,
+      delivery: 'pierce_slug',
+    });
+
+    sB.pointerDownLeft = false;
+    sB.pointerDownRight = true;
+    for (let step = 1; step <= 80; step += 1) {
+      sceneB.update(16 + step * 16.67, 16.67);
+      if (!sB.sim.projectiles.some((p) => p.id === bladeBId)) {
+        break;
+      }
+    }
+    expect(sB.sim.projectiles.some((p) => p.id === bladeBId)).toBe(false);
+    expect(sB.sim.projectiles.some((p) => p.id === 99991)).toBe(true);
+    expect(sB.bladePhaseByProjId.size).toBe(0);
+    sB.events.emit('shutdown');
+
+    // Case C: Early shutdown while returning blade is mid-flight clears map immediately
+    const sceneC = new AshtideScene();
+    sceneC.create();
+    const sC = sceneC as unknown as SceneInternals;
+    sC.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.tidereel);
+    sC.sim.turret.fireCooldown = 0;
+    sC.aimX = 270;
+    sC.aimY = 580;
+    sC.pointerDownLeft = true;
+    sceneC.update(16, 16.67);
+    expect(sC.bladePhaseByProjId.size).toBe(1);
+    sC.events.emit('shutdown');
+    expect(sC.bladePhaseByProjId.size).toBe(0);
   });
 
   it('renders all 6 canonical turrets cleanly with bespoke delivery visuals and zero-shake rapid_stream', () => {
