@@ -43,6 +43,7 @@ export interface AshlingVisualSnapshot {
   readonly maxShield: number;
   readonly hp?: number;
   readonly maxHp?: number;
+  readonly enraged?: boolean;
 }
 
 export const ASHLING_VISUALS_ASPHALT_HEX = 0x25282f;
@@ -83,6 +84,50 @@ export const CINDER_BROOD_POD_CORE_STEADY_HEX = 0xead87a;
 export const CINDER_BROOD_POD_CORE_FLASH_HEX = 0xfef9c3;
 export const CINDER_BROOD_EYE_STEADY_HEX = 0xd99226;
 export const CINDER_BROOD_EYE_FLASH_HEX = 0xfde047;
+
+export const KILN_RAM_ENRAGE_PULSE_HZ = 1.8;
+export const KILN_RAM_HULL_CALM_HEX = 0x261d1b;
+export const KILN_RAM_HULL_ENRAGED_HEX = 0x381c18;
+export const KILN_RAM_PROW_BACK_HEX = 0x181312;
+export const KILN_RAM_RIM_CALM_STEADY_HEX = 0xd99226;
+export const KILN_RAM_RIM_CALM_FLASH_HEX = 0xfb923c;
+export const KILN_RAM_RIM_ENRAGED_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_RIM_ENRAGED_FLASH_HEX = 0xfba83c;
+export const KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX = 0x94a3b8;
+export const KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX = 0xcbd5e1;
+export const KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX = 0xfde68a;
+export const KILN_RAM_GRATE_CALM_STEADY_HEX = 0xd99226;
+export const KILN_RAM_GRATE_CALM_FLASH_HEX = 0xfba83c;
+export const KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_GRATE_ENRAGED_OUTER_FLASH_HEX = 0xfba83c;
+export const KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX = 0xead87a;
+export const KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX = 0xfde68a;
+export const KILN_RAM_VENT_CALM_STEADY_HEX = 0xd99226;
+export const KILN_RAM_VENT_CALM_FLASH_HEX = 0xfba83c;
+export const KILN_RAM_VENT_ENRAGED_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_VENT_ENRAGED_FLASH_HEX = 0xfde68a;
+export const KILN_RAM_EYE_CALM_STEADY_HEX = 0xd99226;
+export const KILN_RAM_EYE_CALM_FLASH_HEX = 0xfb923c;
+export const KILN_RAM_EYE_ENRAGED_STEADY_HEX = 0xe5a432;
+export const KILN_RAM_EYE_ENRAGED_FLASH_HEX = 0xfde047;
+
+/**
+ * 8-vert strictly convex CW blunt square-nosed anvil / battering-ram hull for `#12 kiln-ram`
+ * in radius-normalized coordinates (`width = 2.36r`, `height = 2.02r`, flat front ram face = `1.56r`
+ * at `maxY = +1.14r`, tapered rear furnace block at `minY = -0.88r > -1.00r` so hull stroke clears
+ * both the `-1.05r` enraged wake zone and C2-2 Bulwark crown arc).
+ */
+export const KILN_RAM_HULL_UNIT_8 = new Float32Array([
+  -0.76, -0.88,
+  0.76, -0.88,
+  1.12, -0.44,
+  1.18, 0.54,
+  0.78, 1.14,
+  -0.78, 1.14,
+  -1.18, 0.54,
+  -1.12, -0.44,
+]);
 
 export const MAX_SHIELD_SHATTER_BURSTS = 8;
 export const SHIELD_SHATTER_SHARD_COUNT = 4;
@@ -188,6 +233,14 @@ const CINDER_BROOD_PROW_POS_5 = new Float32Array([
   1.08, 0.44,
 ]);
 const CINDER_BROOD_PROW_NORM_5 = buildPolylineOutwardMiterNormals(CINDER_BROOD_PROW_POS_5);
+// 3-segment heavy flat-faced battering-ram prow plate for #12 kiln-ram (4 precomputed verts, span = 2.16r)
+const KILN_RAM_PROW_POS_4 = new Float32Array([
+  -1.08, 0.62,
+  -0.76, 1.06,
+  0.76, 1.06,
+  1.08, 0.62,
+]);
+const KILN_RAM_PROW_NORM_4 = buildPolylineOutwardMiterNormals(KILN_RAM_PROW_POS_4);
 const SHATTER_RING_UNIT_16 = buildUnitCircleTable(16);
 const BULWARK_CIRCLE_UNIT_24 = buildUnitCircleTable(24);
 const CORE_DISK_UNIT_8 = buildUnitCircleTable(8);
@@ -1814,6 +1867,9 @@ function fillDiskFast(
  *   for fillTriangleFan / fillConvexPolyFan, unmistakably distinct from `cinder-dart`'s slender dart wedge.
  * - `cinder-brood` returns an 8-vert strictly convex clockwise twin-incubator heavy brood hull (2.48r x 1.84r)
  *   for fillConvexPolyFan, clearly distinct from slender `fissure-husk` and armored `slag-aegis` / `ash-warder`.
+ * - `kiln-ram` returns an 8-vert strictly convex clockwise blunt square-nosed anvil / battering-ram hull
+ *   (`KILN_RAM_HULL_UNIT_8`, 2.36r x 2.02r, flat 1.56r front face at `+1.14r`, rear `-0.88r > -1.00r`)
+ *   for fillConvexPolyFan.
  * - `scorch-hexer` returns a strictly star-shaped clockwise 11-vert tuning-fork hull around (cx, cy)
  *   for fillStarPolyFast.
  */
@@ -1826,6 +1882,38 @@ export function writeExpansionAshlingHullVerts(
   out: Float64Array,
 ): number {
   const safeStride = Number.isFinite(stride) ? stride : 0;
+
+  if (asher.kind === 'kiln-ram') {
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(r) ||
+      r <= 0 ||
+      out.length < 16
+    ) {
+      return 0;
+    }
+    // Kiln-Ram (#12): 8-vert strictly convex CW blunt anvil battering-ram hull (KILN_RAM_HULL_UNIT_8)
+    // Apply subtle piston sway ONLY to side shoulders (verts 2,3,6,7) so flat rear (-0.88r) & blunt prow (+1.14r) stay rock-solid
+    const sway = clamp(safeStride * 0.08, -r * 0.08, r * 0.08);
+    out[0] = cx + KILN_RAM_HULL_UNIT_8[0]! * r;
+    out[1] = cy + KILN_RAM_HULL_UNIT_8[1]! * r;
+    out[2] = cx + KILN_RAM_HULL_UNIT_8[2]! * r;
+    out[3] = cy + KILN_RAM_HULL_UNIT_8[3]! * r;
+    out[4] = cx + KILN_RAM_HULL_UNIT_8[4]! * r;
+    out[5] = cy + KILN_RAM_HULL_UNIT_8[5]! * r + sway;
+    out[6] = cx + KILN_RAM_HULL_UNIT_8[6]! * r;
+    out[7] = cy + KILN_RAM_HULL_UNIT_8[7]! * r + sway;
+    out[8] = cx + KILN_RAM_HULL_UNIT_8[8]! * r;
+    out[9] = cy + KILN_RAM_HULL_UNIT_8[9]! * r;
+    out[10] = cx + KILN_RAM_HULL_UNIT_8[10]! * r;
+    out[11] = cy + KILN_RAM_HULL_UNIT_8[11]! * r;
+    out[12] = cx + KILN_RAM_HULL_UNIT_8[12]! * r;
+    out[13] = cy + KILN_RAM_HULL_UNIT_8[13]! * r - sway;
+    out[14] = cx + KILN_RAM_HULL_UNIT_8[14]! * r;
+    out[15] = cy + KILN_RAM_HULL_UNIT_8[15]! * r - sway;
+    return 8;
+  }
 
   if (asher.kind === 'cinder-brood') {
     if (
@@ -3784,6 +3872,360 @@ export function drawCinderBroodDetailOverlay(
     g,
     cx + r * 0.34 - eyeW * 0.5,
     cy + r * 0.46 - eyeH * 0.5,
+    eyeW,
+    eyeH,
+    clipBounds,
+  );
+}
+
+/**
+ * Draws full-detail `#12 kiln-ram` cast-iron blast-furnace battering-ram overlay:
+ * 1. Armored dark cast-iron prow battering plate (`0x181312`, 6 tris) + high-contrast prow bevel highlight edge
+ *    (calm forged steel `0x94a3b8 -> 0xcbd5e1`, enraged incandescent orange-gold `0xe5a432 -> 0xfde68a`, 6 tris)
+ * 2. Twin dark cast-iron anvil shoulder cheek gussets (`0x181312`, 4 tris) + recessed dorsal furnace chamber (`fillClippedRectFast`, 0 tris)
+ * 3. 3 horizontal furnace slag grate bars across the torso:
+ *    - Calm (`!enraged`): 3 smoldering amber bars (`0xd99226 -> 0xfba83c`, 6 tris)
+ *    - Enraged (`enraged === true`): 3 swollen incandescent orange-gold outer bars (`0xe5a432 -> 0xfba83c`, 6 tris) +
+ *      3 white-hot inner furnace core bars (`0xead87a -> 0xfde68a`, 6 tris), pulsing at `1.8 Hz < 2.0 Hz` when Flash-ON
+ *      and strictly steady when Flash-OFF
+ * 4. Twin rear furnace vent slits strictly terminating at `y >= cy - 0.82 * r` (0-tri housings + 4-tri glowing slits,
+ *    leaving the `y < cy - 1.05 * r` enraged wake-chevron zone 100% isolated)
+ * 5. Forward furnace ocular visors (`fillClippedRectFast`, 0 tris; calm `0xd99226 -> 0xfb923c`, enraged `0xe5a432 -> 0xfde047`)
+ * Total: 26 tris calm / 32 tris enraged (`<= 34` tris), zero WebGL strokePath, zero per-frame allocations,
+ * 100% WebGL & Canvas2D highway clipping parity, WCAG >= 3.01:1 across ALL 4 dark road surfaces + 1x & 2x `#9` aura,
+ * time-invariant at Flash-OFF, strictly per-layer monotonic across `{0, 5, 25, 50, 75, 100}%`.
+ */
+export function drawKilnRamDetailOverlay(
+  g: AshlingVisualGraphicsLike,
+  asher: AshlingVisualSnapshot,
+  cx: number,
+  cy: number,
+  r: number,
+  stride: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  visualTimeMs: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const maxReach = r * 1.25 + 6;
+    if (
+      cx + maxReach <= clipBounds.minX ||
+      cx - maxReach >= clipBounds.maxX ||
+      cy + maxReach <= clipBounds.minY ||
+      cy - maxReach >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+
+  const safeStride = Number.isFinite(stride) ? stride : 0;
+  const cheekSway = clamp(safeStride * 0.08, -r * 0.08, r * 0.08) * 0.5;
+  const isEnraged =
+    asher.enraged === true ||
+    (asher.enraged === undefined &&
+      asher.hp !== undefined &&
+      asher.maxHp !== undefined &&
+      Number.isFinite(asher.hp) &&
+      Number.isFinite(asher.maxHp) &&
+      asher.maxHp > 0 &&
+      asher.hp <= asher.maxHp * 0.5);
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const pulse01 =
+    isEnraged && effFlash > 0
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * KILN_RAM_ENRAGE_PULSE_HZ)
+      : 0;
+
+  // 1. Armored dark cast-iron prow battering plate (6 tris) + high-contrast bevel highlight edge (6 tris)
+  const prowBevelColor = isEnraged
+    ? effFlash > 0
+      ? lerpColorHex(
+          KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX,
+          KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX,
+          effFlash,
+        )
+      : KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(
+          KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX,
+          KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX,
+          effFlash,
+        )
+      : KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX;
+  const prowBevelAlpha = isEnraged
+    ? clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1)
+    : clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    KILN_RAM_PROW_POS_4,
+    KILN_RAM_PROW_NORM_4,
+    -3.4,
+    2.2,
+    KILN_RAM_PROW_BACK_HEX,
+    0.98,
+    clipBounds,
+  );
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    KILN_RAM_PROW_POS_4,
+    KILN_RAM_PROW_NORM_4,
+    1.6,
+    3.8,
+    prowBevelColor,
+    prowBevelAlpha,
+    clipBounds,
+  );
+
+  // 2. Twin dark cast-iron anvil shoulder cheek gussets (4 tris) + recessed blast-furnace chamber (0 tris)
+  g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
+  fillQuadFast(
+    g,
+    cx - r * 1.06,
+    cy - r * 0.36 - cheekSway,
+    cx - r * 0.78,
+    cy - r * 0.44,
+    cx - r * 0.8,
+    cy + r * 0.48,
+    cx - r * 1.12,
+    cy + r * 0.42 - cheekSway,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx + r * 0.78,
+    cy - r * 0.44,
+    cx + r * 1.06,
+    cy - r * 0.36 + cheekSway,
+    cx + r * 1.12,
+    cy + r * 0.42 + cheekSway,
+    cx + r * 0.8,
+    cy + r * 0.48,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx - r * 0.68,
+    cy - r * 0.54,
+    r * 1.36,
+    r * 0.92,
+    clipBounds,
+  );
+
+  // 3. Three horizontal furnace slag grate bars across the torso (y = -0.40r, -0.10r, +0.20r)
+  //    Calm: 3 smoldering amber bars (6 tris); Enraged: 3 swollen orange-gold outer bars + 3 white-hot inner core bars (12 tris)
+  const grateScale = isEnraged ? 1 + (0.04 + 0.12 * pulse01) * effFlash : 1;
+  const grateHalfW = r * (isEnraged ? 0.6 : 0.56);
+  const grateHalfH = Math.max(1.3, r * (isEnraged ? 0.092 : 0.074) * grateScale);
+  const grateOuterColor = isEnraged
+    ? effFlash > 0
+      ? lerpColorHex(
+          KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX,
+          KILN_RAM_GRATE_ENRAGED_OUTER_FLASH_HEX,
+          effFlash,
+        )
+      : KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(KILN_RAM_GRATE_CALM_STEADY_HEX, KILN_RAM_GRATE_CALM_FLASH_HEX, effFlash)
+      : KILN_RAM_GRATE_CALM_STEADY_HEX;
+  const grateOuterAlpha = isEnraged
+    ? clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1)
+    : clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+
+  const gY0 = cy - r * 0.4;
+  const gY1 = cy - r * 0.1;
+  const gY2 = cy + r * 0.2;
+
+  g.fillStyle(grateOuterColor, grateOuterAlpha);
+  fillQuadFast(
+    g,
+    cx - grateHalfW,
+    gY0 - grateHalfH,
+    cx + grateHalfW,
+    gY0 - grateHalfH,
+    cx + grateHalfW,
+    gY0 + grateHalfH,
+    cx - grateHalfW,
+    gY0 + grateHalfH,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx - grateHalfW,
+    gY1 - grateHalfH,
+    cx + grateHalfW,
+    gY1 - grateHalfH,
+    cx + grateHalfW,
+    gY1 + grateHalfH,
+    cx - grateHalfW,
+    gY1 + grateHalfH,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx - grateHalfW,
+    gY2 - grateHalfH,
+    cx + grateHalfW,
+    gY2 - grateHalfH,
+    cx + grateHalfW,
+    gY2 + grateHalfH,
+    cx - grateHalfW,
+    gY2 + grateHalfH,
+    clipBounds,
+  );
+
+  if (isEnraged) {
+    const coreColor =
+      effFlash > 0
+        ? lerpColorHex(
+            KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX,
+            KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX,
+            effFlash,
+          )
+        : KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX;
+    const coreAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
+    const coreHalfW = grateHalfW * 0.72;
+    const coreHalfH = grateHalfH * 0.48;
+    g.fillStyle(coreColor, coreAlpha);
+    fillQuadFast(
+      g,
+      cx - coreHalfW,
+      gY0 - coreHalfH,
+      cx + coreHalfW,
+      gY0 - coreHalfH,
+      cx + coreHalfW,
+      gY0 + coreHalfH,
+      cx - coreHalfW,
+      gY0 + coreHalfH,
+      clipBounds,
+    );
+    fillQuadFast(
+      g,
+      cx - coreHalfW,
+      gY1 - coreHalfH,
+      cx + coreHalfW,
+      gY1 - coreHalfH,
+      cx + coreHalfW,
+      gY1 + coreHalfH,
+      cx - coreHalfW,
+      gY1 + coreHalfH,
+      clipBounds,
+    );
+    fillQuadFast(
+      g,
+      cx - coreHalfW,
+      gY2 - coreHalfH,
+      cx + coreHalfW,
+      gY2 - coreHalfH,
+      cx + coreHalfW,
+      gY2 + coreHalfH,
+      cx - coreHalfW,
+      gY2 + coreHalfH,
+      clipBounds,
+    );
+  }
+
+  // 4. Twin rear furnace vent slits strictly terminating at y >= cy - 0.82 * r
+  //    (strictly outside the y < cy - 1.05 * r enraged wake-chevron zone; 0-tri housings + 4-tri glowing slits)
+  const ventOffX = r * 0.42;
+  const ventHousingHalfW = Math.max(2.6, r * 0.17);
+  const ventTopY = cy - r * 0.82;
+  const ventBotY = cy - r * 0.6;
+  g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
+  fillClippedRectFast(
+    g,
+    cx - ventOffX - ventHousingHalfW,
+    ventTopY,
+    ventHousingHalfW * 2,
+    ventBotY - ventTopY,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx + ventOffX - ventHousingHalfW,
+    ventTopY,
+    ventHousingHalfW * 2,
+    ventBotY - ventTopY,
+    clipBounds,
+  );
+
+  const ventColor = isEnraged
+    ? effFlash > 0
+      ? lerpColorHex(KILN_RAM_VENT_ENRAGED_STEADY_HEX, KILN_RAM_VENT_ENRAGED_FLASH_HEX, effFlash)
+      : KILN_RAM_VENT_ENRAGED_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(KILN_RAM_VENT_CALM_STEADY_HEX, KILN_RAM_VENT_CALM_FLASH_HEX, effFlash)
+      : KILN_RAM_VENT_CALM_STEADY_HEX;
+  const ventAlpha = isEnraged
+    ? clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1)
+    : clamp(0.88 + 0.08 * effFlash, 0.88, 0.96);
+  const slitHalfW = Math.max(1.5, r * (isEnraged ? 0.115 : 0.085));
+  const slitTopY = isEnraged ? cy - r * 0.82 : cy - r * 0.79;
+  const slitBotY = isEnraged ? cy - r * 0.62 : cy - r * 0.64;
+
+  g.fillStyle(ventColor, ventAlpha);
+  fillQuadFast(
+    g,
+    cx - ventOffX - slitHalfW,
+    slitTopY,
+    cx - ventOffX + slitHalfW,
+    slitTopY,
+    cx - ventOffX + slitHalfW,
+    slitBotY,
+    cx - ventOffX - slitHalfW,
+    slitBotY,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx + ventOffX - slitHalfW,
+    slitTopY,
+    cx + ventOffX + slitHalfW,
+    slitTopY,
+    cx + ventOffX + slitHalfW,
+    slitBotY,
+    cx + ventOffX - slitHalfW,
+    slitBotY,
+    clipBounds,
+  );
+
+  // 5. Forward furnace ocular visors above the blunt prow plate (clipped rects, 0 tris)
+  const eyeColor = isEnraged
+    ? effFlash > 0
+      ? lerpColorHex(KILN_RAM_EYE_ENRAGED_STEADY_HEX, KILN_RAM_EYE_ENRAGED_FLASH_HEX, effFlash)
+      : KILN_RAM_EYE_ENRAGED_STEADY_HEX
+    : effFlash > 0
+      ? lerpColorHex(KILN_RAM_EYE_CALM_STEADY_HEX, KILN_RAM_EYE_CALM_FLASH_HEX, effFlash)
+      : KILN_RAM_EYE_CALM_STEADY_HEX;
+  const eyeAlpha = clamp(0.92 + 0.08 * effFlash, 0.92, 1);
+  const eyeW = Math.max(3.6, r * 0.25);
+  const eyeH = Math.max(2.6, r * 0.16);
+  g.fillStyle(eyeColor, eyeAlpha);
+  fillClippedRectFast(
+    g,
+    cx - r * 0.38 - eyeW * 0.5,
+    cy + r * 0.56 - eyeH * 0.5,
+    eyeW,
+    eyeH,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx + r * 0.38 - eyeW * 0.5,
+    cy + r * 0.56 - eyeH * 0.5,
     eyeW,
     eyeH,
     clipBounds,

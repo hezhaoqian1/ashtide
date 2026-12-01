@@ -107,6 +107,27 @@ import {
   HitFlashController,
   HitstopController,
   HordeSpecialFxController,
+  KILN_RAM_EYE_CALM_FLASH_HEX,
+  KILN_RAM_EYE_CALM_STEADY_HEX,
+  KILN_RAM_EYE_ENRAGED_FLASH_HEX,
+  KILN_RAM_EYE_ENRAGED_STEADY_HEX,
+  KILN_RAM_GRATE_CALM_FLASH_HEX,
+  KILN_RAM_GRATE_CALM_STEADY_HEX,
+  KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX,
+  KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX,
+  KILN_RAM_GRATE_ENRAGED_OUTER_FLASH_HEX,
+  KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX,
+  KILN_RAM_HULL_CALM_HEX,
+  KILN_RAM_HULL_ENRAGED_HEX,
+  KILN_RAM_PROW_BACK_HEX,
+  KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX,
+  KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX,
+  KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX,
+  KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX,
+  KILN_RAM_RIM_CALM_FLASH_HEX,
+  KILN_RAM_RIM_CALM_STEADY_HEX,
+  KILN_RAM_RIM_ENRAGED_FLASH_HEX,
+  KILN_RAM_RIM_ENRAGED_STEADY_HEX,
   KillClusterer,
   REDLINE_ENTER_FLASH_MS,
   SCRAP_MOLTEN_COLOR,
@@ -132,6 +153,7 @@ import {
   drawCinderBroodDetailOverlay,
   drawDeliveryProjectile,
   drawFlareSkitterDetailOverlay,
+  drawKilnRamDetailOverlay,
   drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
   drawSlagAegisShieldHitFlash,
@@ -12110,11 +12132,15 @@ export class AshtideScene extends Phaser.Scene {
               ? CINDER_BROOD_HULL_FILL_HEX
             : asher.archetype === 'splitter'
               ? 0x574c66
-              : asher.kind === 'scorch-hexer'
-                ? 0x291714
-                : asher.archetype === 'spitter'
-                  ? 0x45594c
-                  : 0x4e5460;
+                : asher.kind === 'scorch-hexer'
+                  ? 0x291714
+                  : asher.archetype === 'spitter'
+                    ? 0x45594c
+                    : asher.kind === 'kiln-ram'
+                      ? asher.enraged === true
+                        ? KILN_RAM_HULL_ENRAGED_HEX
+                        : KILN_RAM_HULL_CALM_HEX
+                      : 0x4e5460;
     // High-contrast archetype rims aligned with PALETTE.enemies.*.rim (>= 4.5:1 vs #25282f asphalt)
     const hullStroke = isWarden
       ? isVeilcaster
@@ -12188,6 +12214,22 @@ export class AshtideScene extends Phaser.Scene {
                     asherFlashIntensity,
                   )
                 : CINDER_BROOD_RIM_STEADY_HEX
+            : asher.kind === 'kiln-ram'
+              ? asher.enraged === true
+                ? asherFlashIntensity > 0
+                  ? lerpColor(
+                      KILN_RAM_RIM_ENRAGED_STEADY_HEX,
+                      KILN_RAM_RIM_ENRAGED_FLASH_HEX,
+                      asherFlashIntensity,
+                    )
+                  : KILN_RAM_RIM_ENRAGED_STEADY_HEX
+                : asherFlashIntensity > 0
+                  ? lerpColor(
+                      KILN_RAM_RIM_CALM_STEADY_HEX,
+                      KILN_RAM_RIM_CALM_FLASH_HEX,
+                      asherFlashIntensity,
+                    )
+                  : KILN_RAM_RIM_CALM_STEADY_HEX
             : isArmored || asher.archetype === 'spitter'
               ? 0x8b95a3
               : 0xa9aeb5;
@@ -12198,31 +12240,66 @@ export class AshtideScene extends Phaser.Scene {
       const cx = renderX;
       const cy = renderY;
       const ro = r + 1.8;
-      HULL_VERTS_SCRATCH[0] = cx - ro * 0.72;
-      HULL_VERTS_SCRATCH[1] = cy - ro * 0.82;
-      HULL_VERTS_SCRATCH[2] = cx + ro * 0.72;
-      HULL_VERTS_SCRATCH[3] = cy - ro * 0.82;
-      HULL_VERTS_SCRATCH[4] = cx + ro * 0.96;
-      HULL_VERTS_SCRATCH[5] = cy + ro * 0.14;
-      HULL_VERTS_SCRATCH[6] = cx;
-      HULL_VERTS_SCRATCH[7] = cy + ro * 1.14;
-      HULL_VERTS_SCRATCH[8] = cx - ro * 0.96;
-      HULL_VERTS_SCRATCH[9] = cy + ro * 0.14;
-      g.fillStyle(hullStroke, 1);
-      fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
+      const isKilnRamLod = asher.kind === 'kiln-ram';
+      const lodVertCount = isKilnRamLod ? 6 : 5;
+      if (isKilnRamLod) {
+        // Distinct 6-vert strictly convex CW blunt square-nosed anvil wedge for #12 kiln-ram
+        HULL_VERTS_SCRATCH[0] = cx - ro * 0.76;
+        HULL_VERTS_SCRATCH[1] = cy - ro * 0.86;
+        HULL_VERTS_SCRATCH[2] = cx + ro * 0.76;
+        HULL_VERTS_SCRATCH[3] = cy - ro * 0.86;
+        HULL_VERTS_SCRATCH[4] = cx + ro * 1.12;
+        HULL_VERTS_SCRATCH[5] = cy + ro * 0.42;
+        HULL_VERTS_SCRATCH[6] = cx + ro * 0.76;
+        HULL_VERTS_SCRATCH[7] = cy + ro * 1.1;
+        HULL_VERTS_SCRATCH[8] = cx - ro * 0.76;
+        HULL_VERTS_SCRATCH[9] = cy + ro * 1.1;
+        HULL_VERTS_SCRATCH[10] = cx - ro * 1.12;
+        HULL_VERTS_SCRATCH[11] = cy + ro * 0.42;
+        g.fillStyle(hullStroke, 1);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-      HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
-      HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
-      HULL_VERTS_SCRATCH[2] = cx + r * 0.72;
-      HULL_VERTS_SCRATCH[3] = cy - r * 0.82;
-      HULL_VERTS_SCRATCH[4] = cx + r * 0.96;
-      HULL_VERTS_SCRATCH[5] = cy + r * 0.14;
-      HULL_VERTS_SCRATCH[6] = cx;
-      HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
-      HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
-      HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
-      g.fillStyle(hullFill, 1);
-      fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
+        HULL_VERTS_SCRATCH[0] = cx - r * 0.76;
+        HULL_VERTS_SCRATCH[1] = cy - r * 0.86;
+        HULL_VERTS_SCRATCH[2] = cx + r * 0.76;
+        HULL_VERTS_SCRATCH[3] = cy - r * 0.86;
+        HULL_VERTS_SCRATCH[4] = cx + r * 1.12;
+        HULL_VERTS_SCRATCH[5] = cy + r * 0.42;
+        HULL_VERTS_SCRATCH[6] = cx + r * 0.76;
+        HULL_VERTS_SCRATCH[7] = cy + r * 1.1;
+        HULL_VERTS_SCRATCH[8] = cx - r * 0.76;
+        HULL_VERTS_SCRATCH[9] = cy + r * 1.1;
+        HULL_VERTS_SCRATCH[10] = cx - r * 1.12;
+        HULL_VERTS_SCRATCH[11] = cy + r * 0.42;
+        g.fillStyle(hullFill, 1);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
+      } else {
+        HULL_VERTS_SCRATCH[0] = cx - ro * 0.72;
+        HULL_VERTS_SCRATCH[1] = cy - ro * 0.82;
+        HULL_VERTS_SCRATCH[2] = cx + ro * 0.72;
+        HULL_VERTS_SCRATCH[3] = cy - ro * 0.82;
+        HULL_VERTS_SCRATCH[4] = cx + ro * 0.96;
+        HULL_VERTS_SCRATCH[5] = cy + ro * 0.14;
+        HULL_VERTS_SCRATCH[6] = cx;
+        HULL_VERTS_SCRATCH[7] = cy + ro * 1.14;
+        HULL_VERTS_SCRATCH[8] = cx - ro * 0.96;
+        HULL_VERTS_SCRATCH[9] = cy + ro * 0.14;
+        g.fillStyle(hullStroke, 1);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
+
+        HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
+        HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
+        HULL_VERTS_SCRATCH[2] = cx + r * 0.72;
+        HULL_VERTS_SCRATCH[3] = cy - r * 0.82;
+        HULL_VERTS_SCRATCH[4] = cx + r * 0.96;
+        HULL_VERTS_SCRATCH[5] = cy + r * 0.14;
+        HULL_VERTS_SCRATCH[6] = cx;
+        HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
+        HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
+        HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
+        g.fillStyle(hullFill, 1);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
+      }
 
       // Alive swarm-LOD eyes + dark dorsal spine + 6->12 species/state cues (pure fillRect/fillTriangle, zero strokePath)
       const lodFlags = this.swarmLodFlagsScratch;
@@ -12245,16 +12322,19 @@ export class AshtideScene extends Phaser.Scene {
         ? 0x1b1f27
         : isCinderBroodLod
           ? CINDER_BROOD_SPINE_HEX
-          : isAshWarderLod
-            ? 0x121c26
-            : isSlagAegisLod
-              ? 0x111722
-              : isScorchHexerLod
-                ? 0x160d0b
-                : lodStyle.spineColor;
+          : isKilnRamLod
+            ? KILN_RAM_PROW_BACK_HEX
+            : isAshWarderLod
+              ? 0x121c26
+              : isSlagAegisLod
+                ? 0x111722
+                : isScorchHexerLod
+                  ? 0x160d0b
+                  : lodStyle.spineColor;
       g.fillStyle(lodSpineColor, 0.92);
       fillClippedRectFast(g, cx - spineW * 0.5, cy - r * 0.54, spineW, spineH, WORLD_HIGHWAY_CLIP_BOUNDS);
       if (
+        isKilnRamLod ||
         lodStyle.isSpitter ||
         lodStyle.isSplitter ||
         lodStyle.isVolatile ||
@@ -12262,7 +12342,113 @@ export class AshtideScene extends Phaser.Scene {
         lodStyle.isEnraged ||
         lodStyle.isHeavyShield
       ) {
-        if (isAshWarderLod && lodStyle.isBulwark) {
+        if (isKilnRamLod) {
+          const ramEnraged = asher.enraged === true;
+          const ramBevelColor = ramEnraged
+            ? asherFlashIntensity > 0
+              ? lerpColor(
+                  KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX,
+                  KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX,
+                  asherFlashIntensity,
+                )
+              : KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX
+            : asherFlashIntensity > 0
+              ? lerpColor(
+                  KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX,
+                  KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX,
+                  asherFlashIntensity,
+                )
+              : KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX;
+          const ramBevelAlpha = ramEnraged
+            ? clamp(0.92 + 0.08 * asherFlashIntensity, 0.92, 1)
+            : clamp(0.9 + 0.08 * asherFlashIntensity, 0.9, 0.98);
+          // Blunt dark cast-iron prow bar + bevel edge
+          g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
+          fillClippedRectFast(
+            g,
+            cx - r * 0.72,
+            cy + r * 0.72,
+            r * 1.44,
+            4.2,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          g.fillStyle(ramBevelColor, ramBevelAlpha);
+          fillClippedRectFast(
+            g,
+            cx - r * 0.68,
+            cy + r * 0.88,
+            r * 1.36,
+            2.4,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          // Flash-modulated horizontal furnace grate bars (flares brighter incandescent orange-gold when enraged)
+          const grateW = r * (ramEnraged ? 1.12 : 1.0);
+          const grateH = Math.max(2.2, r * (ramEnraged ? 0.16 : 0.13));
+          const grateColor = ramEnraged
+            ? asherFlashIntensity > 0
+              ? lerpColor(
+                  KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX,
+                  KILN_RAM_GRATE_ENRAGED_OUTER_FLASH_HEX,
+                  asherFlashIntensity,
+                )
+              : KILN_RAM_GRATE_ENRAGED_OUTER_STEADY_HEX
+            : asherFlashIntensity > 0
+              ? lerpColor(
+                  KILN_RAM_GRATE_CALM_STEADY_HEX,
+                  KILN_RAM_GRATE_CALM_FLASH_HEX,
+                  asherFlashIntensity,
+                )
+              : KILN_RAM_GRATE_CALM_STEADY_HEX;
+          const grateAlpha = ramEnraged
+            ? clamp(0.92 + 0.08 * asherFlashIntensity, 0.92, 1)
+            : clamp(0.9 + 0.08 * asherFlashIntensity, 0.9, 0.98);
+          g.fillStyle(grateColor, grateAlpha);
+          fillClippedRectFast(
+            g,
+            cx - grateW * 0.5,
+            cy - r * 0.42,
+            grateW,
+            grateH,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          fillClippedRectFast(
+            g,
+            cx - grateW * 0.5,
+            cy - r * 0.12,
+            grateW,
+            grateH,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          if (ramEnraged) {
+            const coreColor =
+              asherFlashIntensity > 0
+                ? lerpColor(
+                    KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX,
+                    KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX,
+                    asherFlashIntensity,
+                  )
+                : KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX;
+            const coreW = grateW * 0.68;
+            const coreH = Math.max(1.2, grateH * 0.48);
+            g.fillStyle(coreColor, grateAlpha);
+            fillClippedRectFast(
+              g,
+              cx - coreW * 0.5,
+              cy - r * 0.42 + (grateH - coreH) * 0.5,
+              coreW,
+              coreH,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+            fillClippedRectFast(
+              g,
+              cx - coreW * 0.5,
+              cy - r * 0.12 + (grateH - coreH) * 0.5,
+              coreW,
+              coreH,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+          }
+        } else if (isAshWarderLod && lodStyle.isBulwark) {
           const emitColor =
             asherFlashIntensity > 0
               ? lerpColor(0x38a89d, 0x2dd4bf, asherFlashIntensity)
@@ -12467,7 +12653,23 @@ export class AshtideScene extends Phaser.Scene {
                       asherFlashIntensity,
                     )
                   : CINDER_BROOD_EYE_STEADY_HEX
-                : lodStyle.eyeColor;
+                : isKilnRamLod
+                  ? asher.enraged === true
+                    ? asherFlashIntensity > 0
+                      ? lerpColor(
+                          KILN_RAM_EYE_ENRAGED_STEADY_HEX,
+                          KILN_RAM_EYE_ENRAGED_FLASH_HEX,
+                          asherFlashIntensity,
+                        )
+                      : KILN_RAM_EYE_ENRAGED_STEADY_HEX
+                    : asherFlashIntensity > 0
+                      ? lerpColor(
+                          KILN_RAM_EYE_CALM_STEADY_HEX,
+                          KILN_RAM_EYE_CALM_FLASH_HEX,
+                          asherFlashIntensity,
+                        )
+                      : KILN_RAM_EYE_CALM_STEADY_HEX
+                  : lodStyle.eyeColor;
       g.fillStyle(lodEyeColor, 1);
       fillClippedRectFast(g, cx - lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       fillClippedRectFast(g, cx + lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
@@ -12562,14 +12764,14 @@ export class AshtideScene extends Phaser.Scene {
           const whiteAlpha = clamp(controlledFlash.alpha, 0, 0.94);
           if (whiteAlpha > 0.01) {
             g.fillStyle(0xfffdf7, whiteAlpha);
-            fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillConvexPolyFan(g, HULL_VERTS_SCRATCH, lodVertCount, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
           if (controlledFlash.nonFlashCueAlpha > 0.01) {
             const cueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
             const cueColor = controlledFlash.isHardHit ? 0x9fd4e8 : 0xe6e8ec;
             // Dark backing stroke ensures WCAG 1.4.11 contrast over bright crawler/sprinter rims
-            strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, 5, 4.0, 0x0d1015, cueAlpha * 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
-            strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, 5, 2.2, cueColor, cueAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, lodVertCount, 4.0, 0x0d1015, cueAlpha * 0.9, WORLD_HIGHWAY_CLIP_BOUNDS);
+            strokeClosedPolyFast(g, HULL_VERTS_SCRATCH, lodVertCount, 2.2, cueColor, cueAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
         }
       }
@@ -12719,7 +12921,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
-    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang, Ashencrown, Slag-Aegis, Scorch-Hexer, Ash-Warder, Flare-Skitter & Cinder-Brood so custom silhouettes/barricades/smokestacks/wing-antennas/powder-sacs/brood-incubators remain unobstructed
+    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang, Ashencrown, Slag-Aegis, Scorch-Hexer, Ash-Warder, Flare-Skitter, Cinder-Brood & Kiln-Ram so custom silhouettes/barricades/smokestacks/wing-antennas/powder-sacs/brood-incubators/anvil-prows remain unobstructed
     if (
       lodTier === 'elite' &&
       !isVeilcaster &&
@@ -12729,7 +12931,8 @@ export class AshtideScene extends Phaser.Scene {
       asher.kind !== 'scorch-hexer' &&
       asher.kind !== 'ash-warder' &&
       asher.kind !== 'flare-skitter' &&
-      asher.kind !== 'cinder-brood'
+      asher.kind !== 'cinder-brood' &&
+      asher.kind !== 'kiln-ram'
     ) {
       const marker = getEliteVisualMarker(
         asher.archetype,
@@ -12802,7 +13005,8 @@ export class AshtideScene extends Phaser.Scene {
         isArmored ||
         asher.kind === 'ash-warder' ||
         asher.kind === 'cinder-brood' ||
-        asher.kind === 'flare-skitter'
+        asher.kind === 'flare-skitter' ||
+        asher.kind === 'kiln-ram'
       ) {
         fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else if (asher.kind === 'scorch-hexer') {
@@ -12817,7 +13021,8 @@ export class AshtideScene extends Phaser.Scene {
         isArmored ||
         asher.kind === 'ash-warder' ||
         asher.kind === 'cinder-brood' ||
-        asher.kind === 'flare-skitter'
+        asher.kind === 'flare-skitter' ||
+        asher.kind === 'kiln-ram'
       ) {
         fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else if (asher.kind === 'scorch-hexer') {
@@ -14081,6 +14286,19 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(0xfde047, 1);
       fillClippedRectFast(g, cx - r * 0.32 - eyeD * 0.5, cy + r * 0.22 - eyeD * 0.5, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
       fillClippedRectFast(g, cx + r * 0.32 - eyeD * 0.5, cy + r * 0.22 - eyeD * 0.5, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
+    } else if (asher.kind === 'kiln-ram') {
+      drawKilnRamDetailOverlay(
+        g,
+        asher,
+        cx,
+        cy,
+        r,
+        stride,
+        flashVisible,
+        asherFlashIntensity,
+        this.visualTimeMs,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
     } else {
       // Crawler / default: dorsal carapace ridge + downward eyes with white highlights
       CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.54;
@@ -14146,8 +14364,8 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
-    // Non-Boss enraged dorsal furnace exhaust vents & heated crimson flank rims (kiln-ram <= 50% HP, zero strokePath)
-    if (isEnragedNonBoss) {
+    // Non-Boss enraged dorsal furnace exhaust vents & heated crimson flank rims (generic enragers; #12 kiln-ram renders its bespoke slag grate bars & rear furnace vents inside drawKilnRamDetailOverlay)
+    if (isEnragedNonBoss && asher.kind !== 'kiln-ram') {
       const eTone = this.enragedToneScratch;
       fillThickLineFast(
         g,
@@ -14376,7 +14594,8 @@ export class AshtideScene extends Phaser.Scene {
             (isArmored && asher.kind === 'slag-aegis') ||
             asher.kind === 'ash-warder' ||
             asher.kind === 'cinder-brood' ||
-            asher.kind === 'flare-skitter'
+            asher.kind === 'flare-skitter' ||
+            asher.kind === 'kiln-ram'
           ) {
             fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
             if (asher.kind === 'slag-aegis' && asher.shield > 0) {
@@ -14438,7 +14657,9 @@ export class AshtideScene extends Phaser.Scene {
         ? 13
         : (asher.kind === 'ash-warder' || asher.kind === 'cinder-brood') && hasShield
           ? 12
-          : 8,
+          : asher.kind === 'kiln-ram'
+            ? 10
+            : 8,
     );
     if (!barLayout.visible) {
       return;
