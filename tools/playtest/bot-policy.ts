@@ -55,6 +55,8 @@ export interface BotThrottleInput {
   readonly hp: number | null | undefined;
   readonly maxHp: number | null | undefined;
   readonly hasEngageable: boolean;
+  readonly aimX?: number;
+  readonly aimY?: number;
   readonly ashers: readonly TelemetryAsherSnapshot[];
   readonly turret: {
     readonly heat: number;
@@ -170,17 +172,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const BOSS_RADIUS_MAX = 200;
   const MAX_AIM_Y = 844;
 
-  // [R34-1A] Live SSOT card constants injected from UPGRADE_CARDS by browser-harness.ts (with main@5b7be98 defaults)
+  // [R34-1A / R35-4] Live SSOT card constants injected from UPGRADE_CARDS by browser-harness.ts (with main@6c367f6 defaults)
   const ADRENALINE_FR_SCALE =
     typeof cardConstants?.adrenalineFireRatePer10PctMissing === 'number' &&
     Number.isFinite(cardConstants.adrenalineFireRatePer10PctMissing)
       ? cardConstants.adrenalineFireRatePer10PctMissing * 10
-      : 1.6;
+      : 1.3;
   const ADRENALINE_HEAT_SCALE =
     typeof cardConstants?.adrenalineHeatPer10PctMissing === 'number' &&
     Number.isFinite(cardConstants.adrenalineHeatPer10PctMissing)
       ? cardConstants.adrenalineHeatPer10PctMissing * 10
-      : 0.32;
+      : 0.95;
   const CHARGE_CAP_FR_MULT =
     typeof cardConstants?.chargeCapacitorFireRateMult === 'number' &&
     Number.isFinite(cardConstants.chargeCapacitorFireRateMult)
@@ -190,17 +192,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.chargeCapacitorHeatMult === 'number' &&
     Number.isFinite(cardConstants.chargeCapacitorHeatMult)
       ? cardConstants.chargeCapacitorHeatMult
-      : 1.58;
+      : 1.66;
   const GLASS_BOUNTY_SPEED_MULT =
     typeof cardConstants?.glassBountySpeedMult === 'number' &&
     Number.isFinite(cardConstants.glassBountySpeedMult)
       ? cardConstants.glassBountySpeedMult
-      : 1.08;
+      : 1.1;
   const SNIPER_FAR_WORLD_PX =
     typeof cardConstants?.sniperFarWorldPx === 'number' &&
     Number.isFinite(cardConstants.sniperFarWorldPx)
       ? cardConstants.sniperFarWorldPx
-      : 442.5;
+      : 487.5;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -1453,6 +1455,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let asherHeatThreat = 0;
     let maxAsherSimY = 0;
     let hasEnemyInQuenchCone = false;
+    const hasExplicitAim =
+      typeof snapshot.aimX === 'number' &&
+      typeof snapshot.aimY === 'number' &&
+      Number.isFinite(snapshot.aimX) &&
+      Number.isFinite(snapshot.aimY);
+    const quenchAimAngle = hasExplicitAim
+      ? Math.atan2(snapshot.aimY! - TURRET_Y, snapshot.aimX! - TURRET_X)
+      : 0;
+    const QUENCH_HALF_ANGLE_RAD = (12 * Math.PI) / 180;
     if (Array.isArray(snapshot.ashers)) {
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
         const a = snapshot.ashers[i];
@@ -1462,17 +1473,41 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (a.simY > maxAsherSimY) {
           maxAsherSimY = a.simY;
         }
-        // [R34-1B] True 2D radial reach check for #23 quench-discharge cryo cone (340 * 0.75 = 255px + target radius)
-        const quenchTargetRadius = a.isBoss
-          ? 44
-          : a.kind === 'slag-carapace' ||
-              a.kind === 'slag-aegis' ||
-              a.kind === 'ash-warder' ||
-              a.kind === 'kiln-ram'
-            ? 20
-            : 14;
-        if (Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y) <= 255 + quenchTargetRadius) {
-          hasEnemyInQuenchCone = true;
+        // [R34-1B / R35-3] True directional +-12 deg cryo-cone check for #23 quench-discharge
+        // (cardsExpansion.ts:1825-1870: engageable only, live a.radius, dist <= 255 + r, within aim cone)
+        if (!hasEnemyInQuenchCone && isEngageableAsher(a)) {
+          const fallbackRadius = a.isBoss
+            ? 44
+            : a.kind === 'slag-carapace' || a.kind === 'slag-aegis'
+              ? 20
+              : a.kind === 'ash-dragger' ||
+                  a.kind === 'fissure-husk' ||
+                  a.kind === 'ember-spitter' ||
+                  a.kind === 'scorch-hexer'
+                ? 12
+                : 10;
+          const quenchTargetRadius =
+            typeof a.radius === 'number' && Number.isFinite(a.radius) && a.radius > 0
+              ? a.radius
+              : fallbackRadius;
+          const dx = a.simX - TURRET_X;
+          const dy = a.simY - TURRET_Y;
+          const dist = Math.hypot(dx, dy);
+          if (dist <= 255 + quenchTargetRadius) {
+            if (!hasExplicitAim || dist <= quenchTargetRadius) {
+              hasEnemyInQuenchCone = true;
+            } else {
+              let deltaAngle = Math.abs(Math.atan2(dy, dx) - quenchAimAngle);
+              if (deltaAngle > Math.PI) {
+                deltaAngle = 2 * Math.PI - deltaAngle;
+              }
+              const angularAllowance =
+                QUENCH_HALF_ANGLE_RAD + Math.asin(clamp(quenchTargetRadius / dist, 0, 1));
+              if (deltaAngle <= angularAllowance) {
+                hasEnemyInQuenchCone = true;
+              }
+            }
+          }
         }
         if (a.telegraphKind === 'heat_flare') {
           hasHeatFlareTelegraph = true;
@@ -1579,7 +1614,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
     const activeGearshiftMult = !hasGearshiftSurge
       ? 1.0
-      : tick <= controller.gearshiftSurgeEndTick - 2 && controller.gearshiftSurgeShotsUsed < 4
+      : tick <= controller.gearshiftSurgeEndTick - 6 && controller.gearshiftSurgeShotsUsed < 4
         ? 0.65
         : controller.gearshiftStaleStartTick >= 0 && tick - controller.gearshiftStaleStartTick >= 124
           ? 1.3
@@ -1865,7 +1900,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         heatRatio,
         activeGearshiftMult,
       );
-      return heatRatio + nextShotAfterDown + flareMargin >= overheatLimit - 0.025;
+      // [R35-1] Hold fire when EITHER the post-downshift shot OR a 1-tick-delayed current-tier shot
+      // (e.g. #21 surge expiry / browser input latency under #22) would cross overheatLimit.
+      return (
+        heatRatio + nextShotAfterDown + flareMargin >= overheatLimit - 0.025 ||
+        heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.015
+      );
     };
 
     // [R25-1.3 / R26-1.1 / R29-D1-1 / R31-2] Active manual_vent_barrier (survival-emergency-purge-shield):
@@ -2020,8 +2060,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       asherHeatMargin === 0 &&
       heatRatio + flareMargin < overheatLimit - 0.02;
 
-    // [R28-D1.1 / R31-2] Cold-bore-chamber (post-97a57cc: <25% heat = 1.51x dmg + 30% shred,
-    // >52% heat = 0.73x; beats Ashencrown P3 Redline 1.45*1.35*0.73 = 1.429x):
+    // [R28-D1.1 / R31-2 / R35-6] Cold-bore-chamber (main@6c367f6: <25% heat = 1.46x dmg + 24% shred,
+    // >52% heat = 0.73x, 0.90x passiveCool; beats Ashencrown P3 Redline 1.45*1.35*0.73 = 1.429x):
     // Stay in Tier 1 (avoiding Tier-0 starvation) and feather RMB above 24.5% so shots land strictly <25%.
     if (hasCard(appliedCardIds, 'chassis-cold-bore-chamber')) {
       const coldTarget = 0.244;
@@ -2075,9 +2115,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
     }
 
-    // [R33-2 / R34-1B] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown dumps -25 heat
-    // out of Redline and locks all tiers to 0.45x fire rate for 1.0s. Unless an enemy is inside the 2D radial
-    // 255px cryo cone (dist <= 255 + radius) or a flare/heat threat requires emergency vent, stay in Tier 1 & feather RMB.
+    // [R33-2 / R34-1B / R35-3] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown dumps -25 heat
+    // out of Redline and locks all tiers to 0.45x fire rate for 1.0s. Unless an engageable enemy lies inside the
+    // directional +-12 deg 255px cryo cone or a flare/heat threat requires emergency vent, stay in Tier 1 & feather RMB.
     const avoidBlindQuenchDump =
       hasQuenchDischarge &&
       currentTier === 1 &&
@@ -2114,7 +2154,27 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       return finish('none', holdFireAtT0);
     }
 
-    // [R31-2] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge (0.65x heat,
+    // [R35-2] Align Tier 1->2 upshift gates with the Tier 2->1 cruise downshift threshold so
+    // #21 gearshift-surge and #49 aegis-discharge never bounce T1->T2->T1 with 0 shots fired.
+    const tier2CruiseDownshiftAt = (multOverride = activeGearshiftMult): number =>
+      Math.min(
+        hasRedlineGov ? 0.8 : 0.82,
+        computeSafeCeiling(
+          turretId,
+          2,
+          turret.maxHeat,
+          appliedCardIds,
+          snapshot.hp,
+          snapshot.maxHp,
+          hasHeatFlareTelegraph,
+          ashencrownForm,
+          flareMargin,
+          heatRatio + estimateUpshiftSurcharge(2),
+          multOverride,
+        ) - 0.04,
+      );
+
+    // [R31-2 / R35-2] Proactive #21 chassis-gearshift-surge beat: trigger fresh 0.80s surge (0.65x heat,
     // 1.18x dmg, +25% crit) as cooldown finishes and before 2.20s (132t) stale tax kicks in.
     if (
       hasGearshiftSurge &&
@@ -2124,7 +2184,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       (controller.gearshiftStaleStartTick < 0 || tick - controller.gearshiftStaleStartTick >= 110)
     ) {
       if (currentTier === 1) {
-        if (canSafelyUpshiftTo(2, 0.65)) {
+        if (
+          canSafelyUpshiftTo(2, 0.65) &&
+          heatRatio + estimateUpshiftSurcharge(2) < tier2CruiseDownshiftAt(0.65) - 0.005
+        ) {
           controller.lastThrottleTick = tick;
           controller.pendingTargetTier = 2;
           return finish('up', false);
@@ -2188,6 +2251,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (currentTier === 1 && desiredTier === 0 && avoidBlindQuenchDump) {
           return finish('none', true);
         }
+        // [R35-2] Do not abort an active #21 Tier-2 surge just because heat cooled below 68% mid-reload
+        if (
+          currentTier === 2 &&
+          desiredTier === 1 &&
+          hasGearshiftSurge &&
+          activeGearshiftMult < 0.8 &&
+          heatRatio + nextShotCurrent + flareMargin < overheatLimit - 0.04
+        ) {
+          return finish('none', false);
+        }
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = currentTier - 1;
         return finish('down', shouldHoldFireOnDownshift());
@@ -2196,10 +2269,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     // Cruise inside Redline sweet spot [0.68, safeCeiling) without Tier-0 lock-in (C1-1)
-    // and without mid-cooldown upshift surcharge bounce thrashing (R25-1.2).
-    // [R34-1C] Under #49 aegis-discharge, pulse Tier 1->2 after Tier-0 forging to unleash empowered barrages.
+    // and without mid-cooldown upshift surcharge bounce thrashing (R25-1.2 / R35-2).
+    // [R34-1C / R35-2] Under #49 aegis-discharge, pulse Tier 1->2 after Tier-0 forging and hold Tier 2
+    // until an empowered discharge fires (provided nextShotCurrent stays safely below overheatLimit).
+    const postSurchargeHeatT2 = heatRatio + estimateUpshiftSurcharge(2);
+    const remReloadTicks = Math.ceil(remFrac * lastReloadTicks);
+    const surgeSafeTicksLeft = controller.gearshiftSurgeEndTick - 6 - tick;
     if (
-      ((hasGearshiftSurge && activeGearshiftMult < 0.8 && heatRatio < 0.78) ||
+      ((hasGearshiftSurge &&
+        activeGearshiftMult < 0.8 &&
+        surgeSafeTicksLeft > remReloadTicks &&
+        heatRatio < 0.78 &&
+        postSurchargeHeatT2 < tier2CruiseDownshiftAt(activeGearshiftMult) - 0.005) ||
         (hasAegisDischarge && controller.aegisForgedShots >= 2 && heatRatio < 0.81)) &&
       currentTier === 1 &&
       snapshot.hasEngageable &&
@@ -2209,8 +2290,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.pendingTargetTier = 2;
       return finish('up', false);
     }
+    const holdTier2ForAegisDischarge =
+      hasAegisDischarge &&
+      controller.aegisForgedShots >= 2 &&
+      currentTier === 2 &&
+      heatRatio + nextShotCurrent + flareMargin < overheatLimit - 0.025;
     if (
       !inSafeMidReload &&
+      !holdTier2ForAegisDischarge &&
       currentTier >= 2 &&
       heatRatio >= Math.min(hasRedlineGov ? 0.8 : 0.82, safeCeiling - 0.04)
     ) {
@@ -2323,7 +2410,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'chassis-kill-vent': {
         const base =
           turretId === 'ashrain' || turretId === 'mawbore' || turretId === 'tidereel' ? 94 : 86;
-        // [R28-D1.4] Avoid pairing kill-vent (-44% passive cooling) with cold-bore-chamber
+        // [R28-D1.4 / R35-6] Avoid pairing kill-vent (-34% passive cooling) with cold-bore-chamber
         return ownsColdBore ? base - 45 : base;
       }
       case 'ballistics-trifurcate-prism': {
@@ -2399,7 +2486,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'survival-reactive-counterbarrage':
         return 60;
       case 'survival-recoil-bulwark':
-        // [R25-1.3] Pure -75% tide-clear heal trap without an active hold-fire repair camping loop
+        // [R25-1.3 / R35-6] Pure -55% tide-clear heal trap without an active hold-fire repair camping loop
         return 10;
       case 'tide-blood-surge':
         return 40;
