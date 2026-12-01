@@ -70,9 +70,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     killVentPassiveCoolMult:
       killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.66,
     coolingFinsCoolRateBonus:
-      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.0075,
+      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.017,
     trifurcateDamageMult:
-      trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.47,
+      trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
   };
 }
 

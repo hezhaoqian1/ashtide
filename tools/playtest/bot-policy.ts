@@ -253,12 +253,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.coolingFinsCoolRateBonus === 'number' &&
     Number.isFinite(cardConstants.coolingFinsCoolRateBonus)
       ? cardConstants.coolingFinsCoolRateBonus
-      : 0.0075;
+      : 0.017;
   const TRIFURCATE_DMG_MULT =
     typeof cardConstants?.trifurcateDamageMult === 'number' &&
     Number.isFinite(cardConstants.trifurcateDamageMult)
       ? cardConstants.trifurcateDamageMult
-      : 0.47;
+      : 0.42;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
