@@ -35,6 +35,7 @@ import { nextFloat, nextRange } from './rng.ts';
 import {
   applyFieldTuning,
   applyUpgradeCard,
+  normalizeHp,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
@@ -973,8 +974,14 @@ export function beginTide(
   cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
-  cm.ventBarrierHp = 0;
+  const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
+  cm.ventBarrierHp =
+    cm.hasManualVentBarrier && maxVentBar > 0
+      ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))
+      : 0;
   cm.ventBarrierArmed = false;
+  cm.ventBarrierGrantsInTide = 0;
+  cm.fieldRepairUsedInTide = 0;
   cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
     cm.killHeatRefundMaxPerSec,
@@ -1199,7 +1206,7 @@ export function fastForwardSimToTide(
     }
 
     cm.pendingDraftChoicesCount = 3;
-    state.hp = state.maxHp;
+    state.hp = normalizeHp(state.maxHp, state.maxHp);
     state.turret.heat = 0;
     state.turret.overheated = false;
     state.turret.overheatExtraLockTicks = 0;
@@ -1390,7 +1397,7 @@ export function stepTideSpawner(
       const repairMult = sanitizeFinite(state.cardMods.tideRepairMultiplier, 1, 0, 100);
       const totalRepair = Math.round((DEFAULT_TIDE_CLEAR_REPAIR + clearHeal) * repairMult);
       if (totalRepair > 0 && state.hp > 0) {
-        state.hp = Math.min(state.maxHp, state.hp + totalRepair);
+        state.hp = normalizeHp(state.hp + totalRepair, state.maxHp);
       }
 
       const cm = state.cardMods;

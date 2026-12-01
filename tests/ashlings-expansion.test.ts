@@ -1463,7 +1463,10 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
         { spec: aegisSpec, count: 2, spawnIntervalTicks: 120, startDelayTicks: 0, laneX: [TURRET_X] },
       ]),
     });
-    scene.update(16, FIXED_DT_MS);
+    // Advance past any prior hitstop window so the solo slag-aegis spawns deterministically
+    for (let w = 0; w < 6 && s.sim.ashers.length === 0; w += 1) {
+      scene.update(16 + w * 20, FIXED_DT_MS);
+    }
     const liveAegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis')!;
     expect(liveAegis).toBeDefined();
     liveAegis.y = 320;

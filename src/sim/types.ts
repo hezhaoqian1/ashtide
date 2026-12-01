@@ -280,6 +280,7 @@ export interface Asher {
   snareTicksLeft?: number;
   snareSpeedMult?: number;
   isOffspring?: boolean;
+  offspringSpawnTick?: number;
 }
 
 export interface Projectile {
@@ -391,6 +392,8 @@ export interface CardModifiers {
   fieldRepairHoldDelaySec: number;
   fieldRepairPerSec: number;
   fieldRepairHoldTicks: number;
+  fieldRepairMaxPerTide: number;
+  fieldRepairUsedInTide: number;
   enemyHpMultiplier: number;
   incomingDamageMultiplier: number;
   hasAlternatingPolarity: boolean;
@@ -428,6 +431,8 @@ export interface CardModifiers {
   ventBarrierOverheatSelfDamage: number;
   ventBarrierHp: number;
   ventBarrierArmed: boolean;
+  ventBarrierMaxGrantsPerTide: number;
+  ventBarrierGrantsInTide: number;
   salvageExtraArmoredPerTide: number;
   salvageMinExtraTide: number;
   salvagePulseRadius: number;
