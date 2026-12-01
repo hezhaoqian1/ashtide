@@ -121,6 +121,8 @@ const SPLITTER_RUPTURE_THROTTLE_MS = 90;
 export const HEAT_HEX_BOLT_THROTTLE_MS = 120;
 export const VOLATILE_DETONATE_THROTTLE_MS = 130;
 export const ASHER_ENRAGE_THROTTLE_MS = 220;
+export const BARRIER_DEFLECT_THROTTLE_MS = 55;
+export const SHIELD_BLOCK_CLANG_THROTTLE_MS = 36;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
 interface AudioContextConstructorLike {
@@ -3866,6 +3868,131 @@ export class ProceduralSoundEngine {
             startHz: 450,
             endHz: 1350,
             q: 1.9,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playBarrierDeflect(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'barrier:deflect',
+      BARRIER_DEFLECT_THROTTLE_MS,
+      2,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    return this.renderVoice(
+      [
+        // Crisp ascending metallic cyan harmonic ring (660Hz -> 980Hz triangle, 145ms)
+        {
+          shape: 'triangle',
+          startHz: 660 * pitch,
+          endHz: 980 * pitch,
+          durationSec: 0.145,
+          attackSec: 0.002,
+          peakGain: 0.14,
+          filter: {
+            type: 'bandpass',
+            startHz: 1150 * pitch,
+            endHz: 1850 * pitch,
+            q: 1.8,
+          },
+        },
+        // Shimmering octave harmonic chime (1320Hz -> 1760Hz sine, +8ms, 130ms)
+        {
+          shape: 'sine',
+          startHz: 1320 * pitch,
+          endHz: 1760 * pitch,
+          startOffsetSec: 0.008,
+          durationSec: 0.13,
+          attackSec: 0.002,
+          peakGain: 0.11,
+        },
+      ],
+      [
+        // Short crisp filtered deflect surface ping (white noise bandpass 3200Hz -> 2200Hz, Q = 3.4, 55ms)
+        {
+          color: 'white',
+          durationSec: 0.055,
+          attackSec: 0.001,
+          peakGain: 0.08,
+          filter: {
+            type: 'bandpass',
+            startHz: 3200 * pitch,
+            endHz: 2200 * pitch,
+            q: 3.4,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  playShieldBlockClang(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'hit:shield_block',
+      SHIELD_BLOCK_CLANG_THROTTLE_MS,
+      2,
+      false,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    return this.renderVoice(
+      [
+        // Heavy dull obsidian-iron plate fundamental clang (280Hz -> 210Hz triangle, 115ms)
+        {
+          shape: 'triangle',
+          startHz: 280 * pitch,
+          endHz: 210 * pitch,
+          durationSec: 0.115,
+          attackSec: 0.001,
+          peakGain: 0.17,
+          filter: {
+            type: 'lowpass',
+            startHz: 1100 * pitch,
+            endHz: 620 * pitch,
+            q: 2.0,
+          },
+        },
+        // Inharmonic metallic iron-plate bell overtone (590Hz -> 470Hz sine, 95ms)
+        {
+          shape: 'sine',
+          startHz: 590 * pitch,
+          endHz: 470 * pitch,
+          durationSec: 0.095,
+          attackSec: 0.001,
+          peakGain: 0.12,
+        },
+      ],
+      [
+        // Tight bandpass metallic deflection transient (white noise 1400Hz -> 1050Hz, Q = 4.5, 55ms)
+        {
+          color: 'white',
+          durationSec: 0.055,
+          attackSec: 0.001,
+          peakGain: 0.1,
+          filter: {
+            type: 'bandpass',
+            startHz: 1400 * pitch,
+            endHz: 1050 * pitch,
+            q: 4.5,
           },
         },
       ],

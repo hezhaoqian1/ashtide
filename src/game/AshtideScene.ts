@@ -940,6 +940,11 @@ interface PreStepProjectileSnap {
   matchRadius: number;
   preHitIdsRef: readonly number[] | null;
   preHitIdsLen: number;
+  canBePierceBlocked?: boolean;
+  pierceLeft?: number;
+  prePiercedCount?: number;
+  minNextPiercedCount?: number;
+  hadWallBounce?: boolean;
 }
 
 interface PreStepAsherSnap {
@@ -2188,6 +2193,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly tetheredEscortDrawYScratch: number[] = [];
   private readonly filteredAudioEventsScratch: SimEvent[] = [];
   private readonly handledTurretHitAudioEventsScratch: SimEvent[] = [];
+  private readonly handledHitAudioEventsScratch: SimEvent[] = [];
   private lastBossDeathFeedback: BossDeathStepFeedback | null = null;
   private bossDeathCompositeFlashAlpha = 0;
   private bossBarBoundsApplied = false;
@@ -2737,6 +2743,15 @@ export class AshtideScene extends Phaser.Scene {
   private preStepAsherCount = 0;
   private preShieldedAegisIds = new Int32Array(64);
   private preShieldedAegisCount = 0;
+  private prePierceBlockShieldIds = new Int32Array(64);
+  private prePierceBlockShieldCount = 0;
+  private readonly hitProjMatchScratch: {
+    inRedline: boolean | null;
+    canBePierceBlocked: boolean;
+  } = {
+    inRedline: null,
+    canBePierceBlocked: false,
+  };
   private readonly ashlingShatterPool = new AshlingShieldShatterPool();
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
   private pendingDebutFallbackKind = '';
@@ -2760,8 +2775,18 @@ export class AshtideScene extends Phaser.Scene {
     dy: number;
     inRedline: boolean;
     hitsRemaining: number;
+    canBePierceBlocked: boolean;
+    piercePerProj: number;
+    isDeployable: boolean;
+    projCount: number;
+    minNextPiercedCount: number;
+    minAlignCos: number;
   }> = [];
   private sameTickFireRayCount = 0;
+  private liveTickProjMinNextIds = new Int32Array(32);
+  private liveTickProjMinNextVals = new Int32Array(32);
+  private liveTickProjMinNextCount = 0;
+  private hitSecondaryFlagsScratch = new Uint8Array(256);
   private bossWarningPlateBottomY = 0;
   private lastHudTide = -1;
   private lastHudTotalTides = -1;
@@ -3566,6 +3591,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.cameras.main.setScroll(0, 0);
                 this.preStepAsherById.clear();
                 this.preShieldedAegisCount = 0;
+                this.prePierceBlockShieldCount = 0;
                 this.ashlingShatterPool.reset();
                 this.ashlingDebutBanner.dismiss();
                 this.hideAshlingDebutLabels();
@@ -3649,6 +3675,15 @@ export class AshtideScene extends Phaser.Scene {
             let snap = this.preStepProjectiles[i];
             const isMortar = p.delivery === 'delayed_mortar';
             const isBlade = p.delivery === 'returning_blade';
+            const isDeployable = p.isDeployableShot === true;
+            const canBePierceBlocked =
+              !isMortar &&
+              !isDeployable &&
+              (!isBlade || (p.bladePhase ?? 'outbound') === 'outbound') &&
+              p.pierceLeft > 0;
+            const snapPierceLeft = canBePierceBlocked ? p.pierceLeft : 0;
+            const snapPrePierced = Math.max(0, Math.trunc(p.piercedCount));
+            const snapHadWallBounce = p.hasWallBounced === true;
             const hitsRemaining = isMortar
               ? Number.POSITIVE_INFINITY
               : isBlade
@@ -3675,6 +3710,11 @@ export class AshtideScene extends Phaser.Scene {
                 matchRadius,
                 preHitIdsRef: p.hitIds,
                 preHitIdsLen: p.hitIds.length,
+                canBePierceBlocked,
+                pierceLeft: snapPierceLeft,
+                prePiercedCount: snapPrePierced,
+                minNextPiercedCount: snapPrePierced,
+                hadWallBounce: snapHadWallBounce,
               };
               this.preStepProjectiles.push(snap);
             } else {
@@ -3688,8 +3728,13 @@ export class AshtideScene extends Phaser.Scene {
               snap.matchRadius = matchRadius;
               snap.preHitIdsRef = p.hitIds;
               snap.preHitIdsLen = p.hitIds.length;
+              snap.canBePierceBlocked = canBePierceBlocked;
+              snap.pierceLeft = snapPierceLeft;
+              snap.prePiercedCount = snapPrePierced;
+              snap.minNextPiercedCount = snapPrePierced;
+              snap.hadWallBounce = snapHadWallBounce;
             }
-            if (isBlade) {
+            if (!isMortar) {
               this.preStepProjById.set(p.id, snap);
             }
           }
@@ -3951,6 +3996,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.prePierceBlockShieldCount = 0;
     if (!holdingClimaxOutro) {
       this.pendingFrameShakeMag = 0;
       this.pendingFrameShakeSuppressed = true;
@@ -3971,6 +4017,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.filteredAudioEventsScratch.length = 0;
     this.handledTurretHitAudioEventsScratch.length = 0;
+    this.handledHitAudioEventsScratch.length = 0;
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = 0;
     this.muzzleFlashBrightCooldownMs = 0;
@@ -4022,6 +4069,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetBossHudCache();
     this.filteredAudioEventsScratch.length = 0;
     this.handledTurretHitAudioEventsScratch.length = 0;
+    this.handledHitAudioEventsScratch.length = 0;
     this.sweepCalloutTimerMs = 0;
     this.sweepCalloutIsBossPriority = false;
     this.sweepCalloutBossKind = null;
@@ -4032,6 +4080,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.prePierceBlockShieldCount = 0;
     this.syncDamageNumberTopBound(false, 0);
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = 0;
@@ -4089,6 +4138,7 @@ export class AshtideScene extends Phaser.Scene {
       this.preStepAsherById.clear();
     }
     this.preShieldedAegisCount = 0;
+    this.prePierceBlockShieldCount = 0;
     const ashers = this.sim.ashers;
     let hasClimaxBoss = false;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -4115,6 +4165,9 @@ export class AshtideScene extends Phaser.Scene {
       if (!this.hpTrailMap.has(a.id)) {
         const preRatio = a.maxHp > 0 ? clamp(a.hp / a.maxHp, 0, 1) : 0;
         this.hpTrailMap.set(a.id, this.acquireHpTrailEntry(preRatio, 0));
+      }
+      if (a.shieldBlocksPierce === true && a.shield > 0) {
+        this.recordPrePierceBlockShieldId(a.id);
       }
       if (a.isBoss) {
         const tbKey = a.tidebringerId ?? a.kind;
@@ -4284,6 +4337,65 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     return false;
+  }
+
+  private recordPrePierceBlockShieldId(id: number): void {
+    if (this.hasPrePierceBlockShieldId(id)) {
+      return;
+    }
+    if (this.prePierceBlockShieldCount >= this.prePierceBlockShieldIds.length) {
+      const next = new Int32Array(this.prePierceBlockShieldIds.length * 2);
+      next.set(this.prePierceBlockShieldIds);
+      this.prePierceBlockShieldIds = next;
+    }
+    this.prePierceBlockShieldIds[this.prePierceBlockShieldCount] = id;
+    this.prePierceBlockShieldCount += 1;
+  }
+
+  private hasPrePierceBlockShieldId(id: number): boolean {
+    const ids = this.prePierceBlockShieldIds;
+    const count = this.prePierceBlockShieldCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private getLiveTickProjMinNext(projId: number): number {
+    const ids = this.liveTickProjMinNextIds;
+    const count = this.liveTickProjMinNextCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === projId) {
+        return this.liveTickProjMinNextVals[i] ?? 0;
+      }
+    }
+    return 0;
+  }
+
+  private setLiveTickProjMinNext(projId: number, minNext: number): void {
+    const ids = this.liveTickProjMinNextIds;
+    const vals = this.liveTickProjMinNextVals;
+    const count = this.liveTickProjMinNextCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === projId) {
+        vals[i] = minNext;
+        return;
+      }
+    }
+    if (count >= ids.length) {
+      const nextCap = ids.length * 2;
+      const nextIds = new Int32Array(nextCap);
+      const nextVals = new Int32Array(nextCap);
+      nextIds.set(ids);
+      nextVals.set(vals);
+      this.liveTickProjMinNextIds = nextIds;
+      this.liveTickProjMinNextVals = nextVals;
+    }
+    this.liveTickProjMinNextIds[count] = projId;
+    this.liveTickProjMinNextVals[count] = minNext;
+    this.liveTickProjMinNextCount = count + 1;
   }
 
   private detectAshlingShieldShatters(): void {
@@ -6503,6 +6615,7 @@ export class AshtideScene extends Phaser.Scene {
       this.deferSweepCalloutRelocate = false;
       this.filteredAudioEventsScratch.length = 0;
       this.handledTurretHitAudioEventsScratch.length = 0;
+      this.handledHitAudioEventsScratch.length = 0;
       this.killClusterer.reset();
       this.damageAggregator.clear();
       this.damageNumberPool?.clearCorridorExclusion();
@@ -6514,6 +6627,7 @@ export class AshtideScene extends Phaser.Scene {
       this.ashlingDebutBanner.reset();
       this.pendingDebutFallbackKind = '';
       this.preShieldedAegisCount = 0;
+      this.prePierceBlockShieldCount = 0;
       this.lastBossDeathFeedback = null;
       this.bossBarBoundsApplied = false;
       this.damageNumberTopBound = -1;
@@ -6886,6 +7000,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetBossHudCache();
     this.filteredAudioEventsScratch.length = 0;
     this.handledTurretHitAudioEventsScratch.length = 0;
+    this.handledHitAudioEventsScratch.length = 0;
     this.lastHudTide = -1;
     this.lastHudTotalTides = -1;
     this.lastHudRemain = -1;
@@ -6922,6 +7037,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
+    this.prePierceBlockShieldCount = 0;
     this.syncDamageNumberTopBound(false, 0, false);
     this.hideBossHudLabels();
     this.sweepCalloutTimerMs = 0;
@@ -7738,6 +7854,69 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private emitBarrierDeflectFeedback(
+    hitX: number,
+    defenseLineY: number,
+    flashVisible: boolean,
+  ): void {
+    this.spawnImpactRing(
+      hitX,
+      defenseLineY,
+      10,
+      44,
+      flashVisible ? 0x7dd3fc : 0x5ea3cc,
+      210,
+      0.8,
+    );
+    for (let s = 0; s < 6; s += 1) {
+      const ang =
+        -0.82 * Math.PI +
+        (s / 5) * (0.64 * Math.PI) +
+        (this.nextVisualRand() - 0.5) * 0.06;
+      const spd = 105 + this.nextVisualRand() * 125;
+      const color = flashVisible ? (s % 2 === 0 ? 0xe0f2fe : 0x7dd3fc) : 0x5ea3cc;
+      this.spawnParticle(
+        hitX,
+        defenseLineY - 2,
+        Math.cos(ang) * spd,
+        Math.sin(ang) * spd,
+        2.8 + this.nextVisualRand() * 1.5,
+        color,
+        170 + this.nextVisualRand() * 95,
+        'spark',
+      );
+    }
+  }
+
+  private emitShieldPierceBlockSparks(
+    x: number,
+    y: number,
+    angle: number,
+    flashVisible: boolean,
+  ): void {
+    // 6 crisp lateral ricochet sparks spraying off both flanks of the flat tower shield
+    // along angle ± (0.41..0.52)*PI with slight downward deflection toward the turret.
+    for (let s = 0; s < 6; s += 1) {
+      const side = s % 2 === 0 ? -1 : 1;
+      const tier = s >> 1;
+      const offsetRad =
+        (0.42 + tier * 0.045 + (this.nextVisualRand() - 0.5) * 0.03) * Math.PI;
+      const dir = angle + side * offsetRad;
+      const spd = 145 + this.nextVisualRand() * 115;
+      const color = flashVisible ? (s % 2 === 0 ? 0xe0f2fe : 0x7dd3fc) : 0x5ea3cc;
+      this.spawnParticle(
+        x,
+        y,
+        Math.cos(dir) * spd,
+        Math.sin(dir) * spd + 36,
+        3.0 + this.nextVisualRand() * 1.6,
+        color,
+        155 + this.nextVisualRand() * 85,
+        'spark',
+      );
+    }
+  }
+
   private emitKillShatter(
     x: number,
     y: number,
@@ -7784,12 +7963,14 @@ export class AshtideScene extends Phaser.Scene {
     this.hitBatchView.length = 0;
     this.killBatchView.length = 0;
     this.handledTurretHitAudioEventsScratch.length = 0;
+    this.handledHitAudioEventsScratch.length = 0;
     let triggeredHitstop = false;
     let hasUpgradePicked = false;
     let hasHandledChargeInterruptAudio = false;
     let hasRunEnd = false;
     let triggeredBossDeathThisTick = false;
     let sparkBurstsThisTick = 0;
+    let barrierDeflectBurstsThisTick = 0;
     this.tickPendingShakeMag = 0;
     this.tickPendingShakeAngle = Math.PI / 2;
     this.tickPendingShakeDurationMs = 150;
@@ -7800,10 +7981,27 @@ export class AshtideScene extends Phaser.Scene {
     let hasExplicitFireRedline = false;
     let hasRedlineFireThisTick = false;
     let hasOverheatBlastThisTick = false;
+    let overheatBlastMinIdx = -1;
+    let overheatBlastMaxIdx = -1;
+    let lastSectionBoundaryIdx = -1;
     let hasTurretHitThisTick = false;
     let hasRunEndInBatch = false;
     this.sameTickFireRayCount = 0;
+    this.liveTickProjMinNextCount = 0;
+    if (this.hitSecondaryFlagsScratch.length < events.length) {
+      let nextCap = this.hitSecondaryFlagsScratch.length;
+      while (nextCap < events.length) {
+        nextCap *= 2;
+      }
+      this.hitSecondaryFlagsScratch = new Uint8Array(nextCap);
+    }
+    const hitSecondaryFlags = this.hitSecondaryFlagsScratch;
+    hitSecondaryFlags.fill(0, 0, events.length);
     const turretForFire = this.sim.turret;
+    const redlineGovBonusPierce =
+      this.sim.expansionMods?.hasRedlineGovernor === true
+        ? Math.max(0, Math.trunc(this.sim.expansionMods.redlineGovPierceBonus))
+        : 0;
     for (let i = 0; i < events.length; i += 1) {
       const ev0 = events[i];
       if (ev0?.type === 'kill') {
@@ -7812,11 +8010,177 @@ export class AshtideScene extends Phaser.Scene {
         hasRunEndInBatch = true;
       } else if (ev0?.type === 'overheat_blast') {
         hasOverheatBlastThisTick = true;
+        overheatBlastMinIdx = lastSectionBoundaryIdx + 1;
+        overheatBlastMaxIdx = i;
+        for (let j = overheatBlastMinIdx; j < i; j += 1) {
+          if (events[j]?.type === 'hit') {
+            hitSecondaryFlags[j] = 1;
+          }
+        }
+        lastSectionBoundaryIdx = i;
+      } else if (ev0?.type === 'overheat') {
+        lastSectionBoundaryIdx = i;
+      } else if (ev0?.type === 'mortar_detonate') {
+        const mortarLimit = Math.max(0, Math.trunc(ev0.hitCount ?? 0));
+        const mortarReach = (ev0.radius ?? 90) + 64;
+        const mortarReachSq = mortarReach * mortarReach;
+        let marked = 0;
+        for (let j = i - 1; j > lastSectionBoundaryIdx && marked < mortarLimit; j -= 1) {
+          const prev = events[j];
+          if (prev?.type === 'hit' && hitSecondaryFlags[j] === 0) {
+            const mdx = prev.x - ev0.x;
+            const mdy = prev.y - ev0.y;
+            if (mdx * mdx + mdy * mdy <= mortarReachSq) {
+              hitSecondaryFlags[j] = 2;
+              marked += 1;
+            }
+          }
+        }
+        lastSectionBoundaryIdx = i;
+      } else if (ev0?.type === 'arc_chain') {
+        if (ev0.damage > 0) {
+          for (let j = i - 1; j > lastSectionBoundaryIdx; j -= 1) {
+            const prev = events[j];
+            if (
+              prev?.type === 'hit' &&
+              hitSecondaryFlags[j] === 0 &&
+              Math.abs(prev.x - ev0.toX) < 1.5 &&
+              Math.abs(prev.y - ev0.toY) < 1.5
+            ) {
+              hitSecondaryFlags[j] = 1;
+              break;
+            }
+          }
+        }
+      } else if (ev0?.type === 'overkill_blast') {
+        let killIdx = -1;
+        for (let j = i - 1; j > lastSectionBoundaryIdx; j -= 1) {
+          const prev = events[j];
+          if (
+            prev?.type === 'kill' &&
+            Math.abs(prev.x - ev0.x) < 1.5 &&
+            Math.abs(prev.y - ev0.y) < 1.5
+          ) {
+            killIdx = j;
+            break;
+          }
+        }
+        if (killIdx >= 0) {
+          for (let j = killIdx + 1; j < i; j += 1) {
+            if (events[j]?.type === 'hit') {
+              hitSecondaryFlags[j] = 1;
+            }
+          }
+        } else {
+          const okLimit = Math.max(0, Math.trunc(ev0.hitCount));
+          const okReach = ev0.radiusPx + 48;
+          const okReachSq = okReach * okReach;
+          let marked = 0;
+          for (let j = i - 1; j > lastSectionBoundaryIdx && marked < okLimit; j -= 1) {
+            const prev = events[j];
+            if (prev?.type === 'hit' && hitSecondaryFlags[j] === 0) {
+              const odx = prev.x - ev0.x;
+              const ody = prev.y - ev0.y;
+              if (odx * odx + ody * ody <= okReachSq) {
+                hitSecondaryFlags[j] = 1;
+                marked += 1;
+              }
+            }
+          }
+        }
+      } else if (ev0?.type === 'ember_detonate') {
+        const emberLimit = Math.max(0, Math.trunc(ev0.hitCount));
+        const emberReach = ev0.radiusPx + 64;
+        const emberReachSq = emberReach * emberReach;
+        let marked = 0;
+        let lowestMarkedIdx = i;
+        for (let j = i - 1; j > lastSectionBoundaryIdx && marked < emberLimit; j -= 1) {
+          const prev = events[j];
+          if (
+            prev?.type === 'hit' &&
+            hitSecondaryFlags[j] === 0 &&
+            prev.piercedCount === 0 &&
+            !prev.isCrit
+          ) {
+            const edx = prev.x - ev0.x;
+            const edy = prev.y - ev0.y;
+            const edDistSq = edx * edx + edy * edy;
+            if (edDistSq <= emberReachSq) {
+              const expectedAngle = edDistSq > 1e-4 ? Math.atan2(edy, edx) : -Math.PI / 2;
+              if (Math.cos(prev.angle - expectedAngle) > 0.99) {
+                let duplicateTarget = false;
+                for (let k = j + 1; k < i; k += 1) {
+                  if (hitSecondaryFlags[k] === 3) {
+                    const markedEv = events[k];
+                    if (markedEv?.type === 'hit' && markedEv.targetId === prev.targetId) {
+                      duplicateTarget = true;
+                      break;
+                    }
+                  }
+                }
+                if (duplicateTarget) {
+                  break;
+                }
+                hitSecondaryFlags[j] = 3;
+                lowestMarkedIdx = j;
+                marked += 1;
+              }
+            }
+          }
+        }
+        for (let k = lowestMarkedIdx; k < i; k += 1) {
+          if (hitSecondaryFlags[k] === 3) {
+            hitSecondaryFlags[k] = 1;
+          }
+        }
+      } else if (ev0?.type === 'deployable_fire' && ev0.kind === 'shoulder_autocannon') {
+        const ddx = ev0.targetX - ev0.x;
+        const ddy = ev0.targetY - ev0.y;
+        const dLen = Math.hypot(ddx, ddy);
+        if (dLen > 1e-6) {
+          const rayIdx = this.sameTickFireRayCount;
+          let ray = this.sameTickFireRays[rayIdx];
+          const rdx = ddx / dLen;
+          const rdy = ddy / dLen;
+          if (ray === undefined) {
+            ray = {
+              x: ev0.x,
+              y: ev0.y,
+              dx: rdx,
+              dy: rdy,
+              inRedline: false,
+              hitsRemaining: 1,
+              canBePierceBlocked: false,
+              piercePerProj: 0,
+              isDeployable: true,
+              projCount: 1,
+              minNextPiercedCount: 0,
+              minAlignCos: 0.96,
+            };
+            this.sameTickFireRays.push(ray);
+          } else {
+            ray.x = ev0.x;
+            ray.y = ev0.y;
+            ray.dx = rdx;
+            ray.dy = rdy;
+            ray.inRedline = false;
+            ray.hitsRemaining = 1;
+            ray.canBePierceBlocked = false;
+            ray.piercePerProj = 0;
+            ray.isDeployable = true;
+            ray.projCount = 1;
+            ray.minNextPiercedCount = 0;
+            ray.minAlignCos = 0.96;
+          }
+          this.sameTickFireRayCount = rayIdx + 1;
+        }
       } else if (ev0?.type === 'turret_hit') {
+        lastSectionBoundaryIdx = i;
         if (ev0.isSelfBurn !== true) {
           hasTurretHitThisTick = true;
         }
       } else if (ev0?.type === 'fire') {
+        lastSectionBoundaryIdx = i;
         const fireInRedline =
           typeof ev0.inRedline === 'boolean'
             ? ev0.inRedline
@@ -7830,13 +8194,27 @@ export class AshtideScene extends Phaser.Scene {
             hasRedlineFireThisTick = true;
           }
         }
+        const fireDelivery = ev0.delivery ?? turretForFire.spec.delivery ?? 'rapid_stream';
+        const extraRedlinePierce = fireInRedline ? redlineGovBonusPierce : 0;
+        const firePierce =
+          fireDelivery === 'delayed_mortar'
+            ? 0
+            : Math.max(0, Math.trunc(turretForFire.spec.pierce)) + extraRedlinePierce;
         const rayIdx = this.sameTickFireRayCount;
         let ray = this.sameTickFireRays[rayIdx];
         const rdx = Math.cos(ev0.angle);
         const rdy = Math.sin(ev0.angle);
-        const maxRayHits =
-          Math.max(1, Math.trunc(turretForFire.spec.projectileCount)) *
-          (Math.max(0, Math.trunc(turretForFire.spec.pierce)) + 1);
+        const fireProjCount = Math.max(1, Math.trunc(turretForFire.spec.projectileCount));
+        const maxRayHits = fireProjCount * (firePierce + 1);
+        const fireMinAlignCos = Math.min(
+          0.96,
+          Math.cos(
+            Math.min(
+              0.65,
+              (turretForFire.spec.spreadRad + (turretForFire.spec.heatSpreadRad ?? 0)) * 1.15 + 0.04,
+            ),
+          ),
+        );
         if (ray === undefined) {
           ray = {
             x: ev0.muzzleX,
@@ -7845,6 +8223,12 @@ export class AshtideScene extends Phaser.Scene {
             dy: rdy,
             inRedline: fireInRedline,
             hitsRemaining: maxRayHits,
+            canBePierceBlocked: firePierce > 0,
+            piercePerProj: firePierce,
+            isDeployable: false,
+            projCount: fireProjCount,
+            minNextPiercedCount: 0,
+            minAlignCos: fireMinAlignCos,
           };
           this.sameTickFireRays.push(ray);
         } else {
@@ -7854,6 +8238,12 @@ export class AshtideScene extends Phaser.Scene {
           ray.dy = rdy;
           ray.inRedline = fireInRedline;
           ray.hitsRemaining = maxRayHits;
+          ray.canBePierceBlocked = firePierce > 0;
+          ray.piercePerProj = firePierce;
+          ray.isDeployable = false;
+          ray.projCount = fireProjCount;
+          ray.minNextPiercedCount = 0;
+          ray.minAlignCos = fireMinAlignCos;
         }
         this.sameTickFireRayCount = rayIdx + 1;
       }
@@ -7941,6 +8331,54 @@ export class AshtideScene extends Phaser.Scene {
       const liveProjsNow = this.sim.projectiles;
       for (let i = 0; i < liveProjsNow.length; i += 1) {
         this.aliveIdScratch.add(liveProjsNow[i]!.id);
+      }
+    }
+
+    // Deduct surviving unbounced tick-1 main-turret projectiles from sameTickFireRays budget
+    // because all their hits lie on intact [prev -> cur] segments handled exclusively by Step 1;
+    // otherwise trailing collinear Corpse Shrapnel could steal the untouched Step 3 fire ray.
+    if (this.sameTickFireRayCount > 0) {
+      const liveProjsNow = this.sim.projectiles;
+      const rayCountNow = this.sameTickFireRayCount;
+      for (let i = 0; i < liveProjsNow.length; i += 1) {
+        const p = liveProjsNow[i]!;
+        if (
+          p.lifeTicks !== 1 ||
+          p.isDeployableShot === true ||
+          p.delivery === 'delayed_mortar' ||
+          p.bouncedCount !== 0 ||
+          p.hasWallBounced === true
+        ) {
+          continue;
+        }
+        const pVecX = p.vx !== 0 || p.vy !== 0 ? p.vx : p.x - p.prevX;
+        const pVecY = p.vx !== 0 || p.vy !== 0 ? p.vy : p.y - p.prevY;
+        const pSpeed = Math.hypot(pVecX, pVecY);
+        if (pSpeed <= 1e-6) {
+          continue;
+        }
+        const pdx = pVecX / pSpeed;
+        const pdy = pVecY / pSpeed;
+        let bestRayIdx = -1;
+        let bestDot = -2;
+        for (let r = 0; r < rayCountNow; r += 1) {
+          const ray = this.sameTickFireRays[r];
+          if (ray === undefined || ray.isDeployable || ray.hitsRemaining <= 0) {
+            continue;
+          }
+          const dot = pdx * ray.dx + pdy * ray.dy;
+          if (dot > ray.minAlignCos && dot > bestDot) {
+            bestDot = dot;
+            bestRayIdx = r;
+          }
+        }
+        if (bestRayIdx >= 0) {
+          const matchedRay = this.sameTickFireRays[bestRayIdx]!;
+          matchedRay.hitsRemaining = Math.max(
+            0,
+            matchedRay.hitsRemaining - (matchedRay.piercePerProj + 1),
+          );
+        }
       }
     }
 
@@ -8063,6 +8501,10 @@ export class AshtideScene extends Phaser.Scene {
               ? computeBossVisualRadius(targetAsher.radius)
               : targetAsher.radius
             : 17;
+          const targetBlockedPierceShield =
+            ev.shieldDamage > 0 &&
+            (this.hasPrePierceBlockShieldId(ev.targetId) ||
+              (liveAsher !== null && liveAsher.shieldBlocksPierce === true));
           if (ev.shieldDamage > 0 && this.hasPreShieldedAegisId(ev.targetId)) {
             const shieldNowBroken =
               killedThisTick || (liveAsher !== null && liveAsher.shield <= 0);
@@ -8081,9 +8523,26 @@ export class AshtideScene extends Phaser.Scene {
 
           const isCounterSalvoHit =
             (ev as { readonly isCounterSalvo?: boolean }).isCounterSalvo === true;
-          const resolvedProjRedline = isCounterSalvoHit
-            ? false
-            : this.resolveHitProjectileRedline(ev.targetId, ev.x, ev.y);
+          const isOverheatBlastHit =
+            overheatBlastMaxIdx >= 0 && i >= overheatBlastMinIdx && i < overheatBlastMaxIdx;
+          const secondaryFlag = hitSecondaryFlags[i] ?? 0;
+          let resolvedProjRedline: boolean | null;
+          let isPierceBlockedHit = false;
+          if (isCounterSalvoHit || isOverheatBlastHit || secondaryFlag === 1) {
+            resolvedProjRedline = false;
+          } else {
+            const allowPierceBlock = targetBlockedPierceShield && secondaryFlag !== 2;
+            resolvedProjRedline = this.resolveHitProjectileRedline(
+              ev.targetId,
+              ev.x,
+              ev.y,
+              ev.piercedCount,
+              allowPierceBlock,
+              ev.angle,
+            );
+            isPierceBlockedHit =
+              allowPierceBlock && this.hitProjMatchScratch.canBePierceBlocked;
+          }
           const isRedlineHit =
             resolvedProjRedline !== null
               ? resolvedProjRedline
@@ -8130,19 +8589,38 @@ export class AshtideScene extends Phaser.Scene {
 
           // Hard-cap total hit-spark emissions per tick (even on 25-crit AoE blasts) so particle pool never floods
           if (sparkBurstsThisTick < 7) {
-            this.emitHitSparks(ev.x, ev.y, ev.angle, ev.isCrit, flashVisible, isRedlineHit);
-            if (isRedlineHit && sparkBurstsThisTick < 5) {
-              this.spawnImpactRing(
-                ev.x,
-                ev.y,
-                4,
-                ev.isCrit ? 26 : 19,
-                0xff6b2b,
-                150,
-                0.72,
-              );
+            if (isPierceBlockedHit) {
+              this.emitShieldPierceBlockSparks(ev.x, ev.y, ev.angle, flashVisible);
+              if (sparkBurstsThisTick < 5) {
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  5,
+                  22,
+                  flashVisible ? 0x7dd3fc : 0x5ea3cc,
+                  140,
+                  0.76,
+                );
+              }
+            } else {
+              this.emitHitSparks(ev.x, ev.y, ev.angle, ev.isCrit, flashVisible, isRedlineHit);
+              if (isRedlineHit && sparkBurstsThisTick < 5) {
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  4,
+                  ev.isCrit ? 26 : 19,
+                  0xff6b2b,
+                  150,
+                  0.72,
+                );
+              }
             }
             sparkBurstsThisTick += 1;
+          }
+          if (isPierceBlockedHit) {
+            this.soundEngine.playShieldBlockClang();
+            this.handledHitAudioEventsScratch.push(ev);
           }
           if (ev.isCrit && !killedAsher?.isBoss) {
             this.considerShake('crit', ev.angle);
@@ -8509,7 +8987,26 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
           }
-          if (!dealtHullDamage && !handledTurretHitAudio) {
+          if (!dealtHullDamage && !isSelfBurn) {
+            if (barrierDeflectBurstsThisTick < 4) {
+              const deflectX = clamp(
+                ev.sourceX,
+                this.sim.world.roadLeft + 24,
+                this.sim.world.roadRight - 24,
+              );
+              this.emitBarrierDeflectFeedback(
+                deflectX,
+                this.sim.world.defenseLineY,
+                flashVisible,
+              );
+              barrierDeflectBurstsThisTick += 1;
+            }
+            this.soundEngine.playBarrierDeflect();
+            if (!handledTurretHitAudio) {
+              this.handledTurretHitAudioEventsScratch.push(ev);
+              handledTurretHitAudio = true;
+            }
+          } else if (!dealtHullDamage && !handledTurretHitAudio) {
             this.handledTurretHitAudioEventsScratch.push(ev);
           }
           break;
@@ -8852,6 +9349,7 @@ export class AshtideScene extends Phaser.Scene {
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.preShieldedAegisCount = 0;
+          this.prePierceBlockShieldCount = 0;
           if (!holdingClimaxOutro) {
             this.hitstopController.reset();
             this.cameraShake.reset();
@@ -8988,7 +9486,21 @@ export class AshtideScene extends Phaser.Scene {
    * along its tick segment) so non-redline bullets hitting while a redline shot is newly in flight
    * never receive false molten-gold coloring. Returns `null` when invoked outside `stepSim`.
    */
-  private resolveHitProjectileRedline(targetId: number, hitX: number, hitY: number): boolean | null {
+  private resolveHitProjectileRedline(
+    targetId: number,
+    hitX: number,
+    hitY: number,
+    piercedCount = 0,
+    isShieldBlockTarget = false,
+    hitAngle = Number.NaN,
+  ): boolean | null {
+    const out = this.hitProjMatchScratch;
+    out.inRedline = null;
+    out.canBePierceBlocked = false;
+    const hasHitAngle = Number.isFinite(hitAngle);
+    const hitDirX = hasHitAngle ? Math.cos(hitAngle) : 0;
+    const hitDirY = hasHitAngle ? Math.sin(hitAngle) : 0;
+
     // 1. Check living projectiles (pierce / ricochet / returning_blade survivors).
     //    For returning_blade with a preStepProjectiles snapshot, check strictly the newly appended slice
     //    preHitIdsRef[preHitIdsLen..] so stale hover hits and idle phase transitions never hijack unrelated hits,
@@ -8996,31 +9508,43 @@ export class AshtideScene extends Phaser.Scene {
     const liveProjs = this.sim.projectiles;
     const preCount = this.preStepProjectileCount;
     let bestLiveRedline: boolean | null = null;
-    let bestLiveDistSq = 16; // <= 4px from current-tick segment
+    let bestLiveDistSq = 16 + 1e-6; // <= 4px from current-tick segment
+    let bestLiveProj: (typeof liveProjs)[number] | null = null;
+    let bestLivePreSnap: PreStepProjectileSnap | undefined;
     let bestBladeRedline: boolean | null = null;
     let bestBladeDistSq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < liveProjs.length; i += 1) {
       const p = liveProjs[i]!;
+      // Unstepped newly-spawned projectiles (e.g. ricochet childProj with lifeTicks === 0)
+      // did not deal damage on this tick and must never hijack Step 1 matches.
+      if (p.lifeTicks <= 0) {
+        continue;
+      }
       const isBlade = p.delivery === 'returning_blade';
+      const preSnap = preCount > 0 ? this.preStepProjById.get(p.id) : undefined;
       let hitThisTick = false;
 
-      if (isBlade && preCount > 0) {
-        const matchedPreSnap = this.preStepProjById.get(p.id);
-        if (matchedPreSnap !== undefined && matchedPreSnap.preHitIdsRef !== null) {
-          const ref = matchedPreSnap.preHitIdsRef;
-          for (let h = matchedPreSnap.preHitIdsLen; h < ref.length; h += 1) {
-            if (ref[h] === targetId) {
+      if (preSnap !== undefined && preSnap.preHitIdsRef !== null) {
+        const ref = preSnap.preHitIdsRef;
+        for (let h = preSnap.preHitIdsLen; h < ref.length; h += 1) {
+          if (ref[h] === targetId) {
+            hitThisTick = true;
+            break;
+          }
+        }
+        if (!hitThisTick && isBlade && p.hitIds !== ref) {
+          const curHitIds = p.hitIds;
+          for (let h = 0; h < curHitIds.length; h += 1) {
+            if (curHitIds[h] === targetId) {
               hitThisTick = true;
               break;
             }
           }
-          if (!hitThisTick) {
-            continue;
-          }
         }
-      }
-
-      if (!hitThisTick) {
+        if (!hitThisTick) {
+          continue;
+        }
+      } else {
         const hitIds = p.hitIds;
         for (let h = 0; h < hitIds.length; h += 1) {
           if (hitIds[h] === targetId) {
@@ -9030,6 +9554,41 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (!hitThisTick) {
           continue;
+        }
+      }
+
+      if (preSnap !== undefined) {
+        if (preSnap.canBePierceBlocked === true && piercedCount < (preSnap.minNextPiercedCount ?? 0)) {
+          continue;
+        }
+      } else if (p.lifeTicks === 1 && p.isDeployableShot !== true) {
+        if (piercedCount < this.getLiveTickProjMinNext(p.id)) {
+          continue;
+        }
+      }
+      // In sim, any piercing hit on a shielded slag-aegis (isShieldBlockTarget === true) either
+      // consumes the projectile or leaves it in blocked state (blade pierceLeft < 0, or linear
+      // in-place ricochet). Skip surviving UNBLOCKED piercing projectiles so e.g. a later surviving
+      // shot in a dual-shot shield-break never shadows the earlier consumed shield-breaking shot.
+      if (isShieldBlockTarget) {
+        const isLiveBlocked = isBlade
+          ? p.pierceLeft < 0
+          : p.pierceLeft === 0 &&
+            p.bouncedCount >= 1 &&
+            p.x === p.prevX &&
+            p.y === p.prevY;
+        if (!isLiveBlocked) {
+          const isPiercingLive =
+            preSnap !== undefined
+              ? preSnap.canBePierceBlocked === true
+              : p.lifeTicks === 1 &&
+                p.isDeployableShot !== true &&
+                p.delivery !== 'delayed_mortar' &&
+                (!isBlade || p.bladePhase !== 'return') &&
+                (p.pierceLeft > 0 || p.piercedCount > 0);
+          if (isPiercingLive) {
+            continue;
+          }
         }
       }
 
@@ -9045,9 +9604,11 @@ export class AshtideScene extends Phaser.Scene {
       const dx = hitX - (ax + abx * segT);
       const dy = hitY - (ay + aby * segT);
       const distSq = dx * dx + dy * dy;
-      if (distSq <= bestLiveDistSq) {
+      if (distSq < bestLiveDistSq) {
         bestLiveDistSq = distSq;
         bestLiveRedline = p.inRedline === true || this.redlineProjectileIds.has(p.id);
+        bestLiveProj = p;
+        bestLivePreSnap = preSnap;
       } else if (isBlade) {
         const bladePhase = p.bladePhase;
         const hoverReach = Math.max(p.radius, p.blastRadius ?? 26) + 48;
@@ -9060,11 +9621,165 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     }
-    if (bestLiveRedline !== null) {
-      return bestLiveRedline;
+    if (bestLiveRedline !== null && bestLiveProj !== null) {
+      out.inRedline = bestLiveRedline;
+      if (bestLivePreSnap !== undefined) {
+        const wallGain =
+          bestLiveProj.hasWallBounced === true && bestLivePreSnap.hadWallBounce !== true
+            ? Math.max(0, Math.trunc(this.sim.expansionMods?.guardrailBankedPierceBonus ?? 0))
+            : 0;
+        const exactPrePierceTotal =
+          (bestLivePreSnap.pierceLeft ?? 0) + (bestLivePreSnap.prePiercedCount ?? 0) + wallGain;
+        const eligibleLivePierceBlock =
+          bestLivePreSnap.canBePierceBlocked === true ||
+          (wallGain > 0 &&
+            bestLiveProj.delivery !== 'delayed_mortar' &&
+            bestLiveProj.delivery !== 'returning_blade' &&
+            bestLiveProj.isDeployableShot !== true);
+        const liveStateBlocked =
+          bestLiveProj.delivery === 'returning_blade'
+            ? bestLiveProj.pierceLeft < 0
+            : bestLiveProj.pierceLeft === 0 &&
+              bestLiveProj.bouncedCount >= 1 &&
+              bestLiveProj.x === bestLiveProj.prevX &&
+              bestLiveProj.y === bestLiveProj.prevY;
+        if (
+          eligibleLivePierceBlock &&
+          liveStateBlocked &&
+          exactPrePierceTotal > piercedCount &&
+          isShieldBlockTarget
+        ) {
+          out.canBePierceBlocked = true;
+          bestLivePreSnap.pierceLeft = 0;
+          bestLivePreSnap.minNextPiercedCount = 1_000_000;
+        } else {
+          bestLivePreSnap.minNextPiercedCount = Math.max(
+            bestLivePreSnap.minNextPiercedCount ?? 0,
+            piercedCount + 1,
+          );
+        }
+      } else if (bestLiveProj.lifeTicks === 1 && bestLiveProj.isDeployableShot !== true) {
+        if (isShieldBlockTarget) {
+          const extraRedlinePierce =
+            bestLiveRedline && this.sim.expansionMods?.hasRedlineGovernor === true
+              ? Math.max(0, Math.trunc(this.sim.expansionMods.redlineGovPierceBonus))
+              : 0;
+          if (
+            bestLiveProj.delivery === 'returning_blade' &&
+            bestLiveProj.bladePhase !== 'return' &&
+            bestLiveProj.pierceLeft < 0
+          ) {
+            const maxBladePierce =
+              bestLiveProj.bladeMaxPierce ?? Math.max(0, Math.trunc(this.sim.turret.spec.pierce));
+            if (maxBladePierce > piercedCount) {
+              out.canBePierceBlocked = true;
+            }
+          } else if (
+            bestLiveProj.delivery !== 'delayed_mortar' &&
+            bestLiveProj.delivery !== 'returning_blade' &&
+            bestLiveProj.pierceLeft === 0 &&
+            bestLiveProj.bouncedCount === 1 &&
+            bestLiveProj.x === bestLiveProj.prevX &&
+            bestLiveProj.y === bestLiveProj.prevY &&
+            Math.max(0, Math.trunc(this.sim.turret.spec.pierce)) + extraRedlinePierce > piercedCount
+          ) {
+            out.canBePierceBlocked = true;
+          }
+        }
+        this.setLiveTickProjMinNext(
+          bestLiveProj.id,
+          out.canBePierceBlocked
+            ? 1_000_000
+            : Math.max(this.getLiveTickProjMinNext(bestLiveProj.id), piercedCount + 1),
+        );
+        // If a surviving tick-1 projectile bounced in-place, deduct its matched budget from
+        // sameTickFireRays so trailing collinear Corpse Shrapnel cannot re-trigger Step 3.
+        if (bestLiveProj.bouncedCount === 1 && this.sameTickFireRayCount > 0) {
+          const rc = this.sameTickFireRayCount;
+          let bestBounceRayIdx = -1;
+          let bestBouncePerpSq = 18 * 18;
+          for (let r = 0; r < rc; r += 1) {
+            const ray = this.sameTickFireRays[r];
+            if (ray === undefined || ray.isDeployable || ray.hitsRemaining <= 0) {
+              continue;
+            }
+            if (hasHitAngle && hitDirX * ray.dx + hitDirY * ray.dy <= ray.minAlignCos) {
+              continue;
+            }
+            const rx = hitX - ray.x;
+            const ry = hitY - ray.y;
+            const fwd = rx * ray.dx + ry * ray.dy;
+            if (fwd < -(TURRET_MUZZLE_LENGTH + 4) || fwd > 96) {
+              continue;
+            }
+            const perp = rx * -ray.dy + ry * ray.dx;
+            const perpSq = perp * perp;
+            if (perpSq < bestBouncePerpSq) {
+              bestBouncePerpSq = perpSq;
+              bestBounceRayIdx = r;
+            }
+          }
+          if (bestBounceRayIdx >= 0) {
+            const matchedBounceRay = this.sameTickFireRays[bestBounceRayIdx]!;
+            if (out.canBePierceBlocked) {
+              const consumedBudget = Math.max(1, matchedBounceRay.piercePerProj - piercedCount + 1);
+              matchedBounceRay.hitsRemaining = Math.max(
+                0,
+                matchedBounceRay.hitsRemaining - consumedBudget,
+              );
+            } else {
+              matchedBounceRay.hitsRemaining = Math.max(0, matchedBounceRay.hitsRemaining - 1);
+              if (matchedBounceRay.canBePierceBlocked && matchedBounceRay.projCount === 1) {
+                matchedBounceRay.minNextPiercedCount = Math.max(
+                  matchedBounceRay.minNextPiercedCount,
+                  piercedCount + 1,
+                );
+              }
+            }
+          }
+        }
+      }
+      return out.inRedline;
     }
     if (bestBladeRedline !== null) {
-      return bestBladeRedline;
+      out.inRedline = bestBladeRedline;
+      return out.inRedline;
+    }
+
+    // 1.5. Check same-tick point-blank #55 shoulder sentry rays (<= 24px, matching 960px/s = 16px/tick)
+    //      BEFORE Step 2 so tick-1 sentry shots (pierce=0) never steal consumed piercing turret snapshots
+    //      without hijacking mid-road banked shots 180-250px up the road.
+    const rayCount = this.sameTickFireRayCount;
+    if (rayCount > 0 && piercedCount === 0) {
+      let bestDepIdx = -1;
+      let bestDepPerpSq = 100; // <= 10px
+      for (let i = 0; i < rayCount; i += 1) {
+        const ray = this.sameTickFireRays[i];
+        if (ray === undefined || !ray.isDeployable || ray.hitsRemaining <= 0) {
+          continue;
+        }
+        if (hasHitAngle && hitDirX * ray.dx + hitDirY * ray.dy < 0.96) {
+          continue;
+        }
+        const rx = hitX - ray.x;
+        const ry = hitY - ray.y;
+        const fwd = rx * ray.dx + ry * ray.dy;
+        if (fwd < -6 || fwd > 24) {
+          continue;
+        }
+        const perp = rx * -ray.dy + ry * ray.dx;
+        const perpSq = perp * perp;
+        if (perpSq < bestDepPerpSq) {
+          bestDepPerpSq = perpSq;
+          bestDepIdx = i;
+        }
+      }
+      if (bestDepIdx >= 0) {
+        this.sameTickFireRays[bestDepIdx]!.hitsRemaining -= 1;
+        out.inRedline = false;
+        out.canBePierceBlocked = false;
+        return false;
+      }
     }
 
     // 2. Check consumed pre-step projectiles (present before stepSim, removed on hit),
@@ -9081,6 +9796,10 @@ export class AshtideScene extends Phaser.Scene {
         }
         // Skip projectiles that are still alive in sim.projectiles (O(1) lookup via tick-seeded aliveIdScratch)
         if (this.aliveIdScratch.has(snap.id)) {
+          continue;
+        }
+        // Reject secondary 0-pierce hits (e.g. collinear Base-20 Corpse Shrapnel) after snap already matched an earlier hit
+        if (snap.canBePierceBlocked === true && piercedCount < (snap.minNextPiercedCount ?? 0)) {
           continue;
         }
         const ax = snap.x;
@@ -9100,10 +9819,26 @@ export class AshtideScene extends Phaser.Scene {
         const dy = hitY - py;
         const distSq = dx * dx + dy * dy;
         const maxDistSq = snap.matchRadius * snap.matchRadius;
-        if (distSq <= maxDistSq && distSq < bestDistSq) {
-          bestDistSq = distSq;
-          bestIdx = i;
+        if (distSq > maxDistSq || distSq >= bestDistSq) {
+          continue;
         }
+        // Filter piercing linear candidates inline so an unaligned crossing snapshot
+        // can never shadow a true aligned piercing snapshot.
+        if (snap.canBePierceBlocked === true) {
+          if (distSq > 16) {
+            continue;
+          }
+          const speed = Math.hypot(snap.vx, snap.vy);
+          if (
+            hasHitAngle &&
+            speed > 1e-6 &&
+            (hitDirX * snap.vx + hitDirY * snap.vy) / speed <= 0.985
+          ) {
+            continue;
+          }
+        }
+        bestDistSq = distSq;
+        bestIdx = i;
       }
 
       if (bestIdx >= 0) {
@@ -9111,20 +9846,75 @@ export class AshtideScene extends Phaser.Scene {
         if (Number.isFinite(matched.hitsRemaining)) {
           matched.hitsRemaining -= 1;
         }
-        return matched.inRedline;
+        out.inRedline = matched.inRedline;
+        const exactPrePierceTotal = (matched.pierceLeft ?? 0) + (matched.prePiercedCount ?? 0);
+        if (matched.canBePierceBlocked === true && exactPrePierceTotal > piercedCount) {
+          if (isShieldBlockTarget) {
+            out.canBePierceBlocked = true;
+            matched.pierceLeft = 0;
+            matched.hitsRemaining = 0;
+          } else {
+            matched.minNextPiercedCount = Math.max(
+              matched.minNextPiercedCount ?? 0,
+              piercedCount + 1,
+            );
+          }
+        }
+        return out.inRedline;
+      }
+    }
+
+    // 2.5. Wider #55 shoulder sentry fallback strictly AFTER Step 2 (so it cannot steal consumed Step 2
+    //      banked shots) and BEFORE Step 3 turret fire rays (so sentry hits never fall through to turret rays).
+    if (rayCount > 0 && piercedCount === 0) {
+      let bestDepIdx = -1;
+      let bestDepPerpSq = 100; // <= 10px
+      for (let i = 0; i < rayCount; i += 1) {
+        const ray = this.sameTickFireRays[i];
+        if (ray === undefined || !ray.isDeployable || ray.hitsRemaining <= 0) {
+          continue;
+        }
+        if (hasHitAngle && hitDirX * ray.dx + hitDirY * ray.dy < 0.96) {
+          continue;
+        }
+        const rx = hitX - ray.x;
+        const ry = hitY - ray.y;
+        const fwd = rx * ray.dx + ry * ray.dy;
+        if (fwd < -6 || fwd > 420) {
+          continue;
+        }
+        const perp = rx * -ray.dy + ry * ray.dx;
+        const perpSq = perp * perp;
+        if (perpSq < bestDepPerpSq) {
+          bestDepPerpSq = perpSq;
+          bestDepIdx = i;
+        }
+      }
+      if (bestDepIdx >= 0) {
+        this.sameTickFireRays[bestDepIdx]!.hitsRemaining -= 1;
+        out.inRedline = false;
+        out.canBePierceBlocked = false;
+        return false;
       }
     }
 
     // 3. Check same-tick point-blank fire rays (shots spawned & consumed in the same tick,
     //    so they were neither in preStepProjectiles nor in live sim.projectiles).
-    const rayCount = this.sameTickFireRayCount;
     if (rayCount > 0) {
       let bestRayIdx = -1;
       let bestPerpSq = 18 * 18;
       let bestFwd = Number.POSITIVE_INFINITY;
+      let bestRayAligned = false;
       for (let i = 0; i < rayCount; i += 1) {
         const ray = this.sameTickFireRays[i];
-        if (ray === undefined || ray.hitsRemaining <= 0) {
+        if (ray === undefined || ray.isDeployable || ray.hitsRemaining <= 0) {
+          continue;
+        }
+        if (ray.projCount === 1 && ray.canBePierceBlocked && piercedCount < ray.minNextPiercedCount) {
+          continue;
+        }
+        const rayAngleAligned = !hasHitAngle || hitDirX * ray.dx + hitDirY * ray.dy > ray.minAlignCos;
+        if (ray.canBePierceBlocked && !rayAngleAligned) {
           continue;
         }
         const rx = hitX - ray.x;
@@ -9140,15 +9930,33 @@ export class AshtideScene extends Phaser.Scene {
           bestPerpSq = perpSq;
           bestFwd = fwd;
           bestRayIdx = i;
+          bestRayAligned = rayAngleAligned;
         }
       }
       if (bestRayIdx >= 0) {
         const matchedRay = this.sameTickFireRays[bestRayIdx]!;
-        matchedRay.hitsRemaining -= 1;
-        return matchedRay.inRedline;
+        const canBlock =
+          isShieldBlockTarget &&
+          matchedRay.canBePierceBlocked &&
+          bestRayAligned &&
+          matchedRay.piercePerProj > piercedCount;
+        out.inRedline = matchedRay.inRedline;
+        out.canBePierceBlocked = canBlock;
+        if (canBlock) {
+          const consumedBudget = Math.max(1, matchedRay.piercePerProj - piercedCount + 1);
+          matchedRay.hitsRemaining = Math.max(0, matchedRay.hitsRemaining - consumedBudget);
+        } else {
+          matchedRay.hitsRemaining -= 1;
+          if (matchedRay.canBePierceBlocked && matchedRay.projCount === 1) {
+            matchedRay.minNextPiercedCount = Math.max(
+              matchedRay.minNextPiercedCount,
+              piercedCount + 1,
+            );
+          }
+        }
+        return out.inRedline;
       }
     }
-
     return null;
   }
 
@@ -9358,12 +10166,20 @@ export class AshtideScene extends Phaser.Scene {
     }
     const suppressedTurretHits = this.handledTurretHitAudioEventsScratch;
     const hasSuppressedTurretHits = suppressedTurretHits.length > 0;
-    if (!hasUpgradePicked && !hasHandledChargeInterruptAudio && !hasSuppressedTurretHits) {
+    const suppressedHits = this.handledHitAudioEventsScratch;
+    const hasSuppressedHits = suppressedHits.length > 0;
+    if (
+      !hasUpgradePicked &&
+      !hasHandledChargeInterruptAudio &&
+      !hasSuppressedTurretHits &&
+      !hasSuppressedHits
+    ) {
       this.soundEngine.consumeSimEvents(events);
       return;
     }
     // Suppress simultaneous tide_start chime on card pick, avoid double-triggering charge_interrupt SFX,
-    // and skip generic playTurretHit() for events already handled by bespoke spitter/heat-hex/volatile cues.
+    // skip generic playTurretHit() for events handled by bespoke barrier/spitter/heat-hex/volatile cues,
+    // and skip generic playHit() for pierce-blocked tower-shield impacts handled by playShieldBlockClang().
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i];
       if (!ev) {
@@ -9392,9 +10208,22 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
       }
+      if (hasSuppressedHits && ev.type === 'hit') {
+        let alreadyHandled = false;
+        for (let s = 0; s < suppressedHits.length; s += 1) {
+          if (suppressedHits[s] === ev) {
+            alreadyHandled = true;
+            break;
+          }
+        }
+        if (alreadyHandled) {
+          continue;
+        }
+      }
       filtered.push(ev);
     }
     suppressedTurretHits.length = 0;
+    suppressedHits.length = 0;
     this.soundEngine.consumeSimEvents(filtered);
   }
 
@@ -12861,7 +13690,8 @@ export class AshtideScene extends Phaser.Scene {
         const isLegacyAcidSpark = p.color === 0x94a3b8;
         const isAmberWarmSpark = p.color === 0xffb347 || p.color === 0xf59e0b;
         const isLegacyAmberWarmSpark = p.color === 0xc98a3a;
-        const isCyanSpark = p.color === 0x7dd3fc || p.color === 0x5ea3cc;
+        const isIceCyanSpark = p.color === 0xe0f2fe;
+        const isCyanSpark = p.color === 0x7dd3fc || p.color === 0x5ea3cc || isIceCyanSpark;
         const isOrangeEmberSpark =
           p.color === 0xff6b2b || p.color === 0xfb923c || p.color === 0xd98632;
         const isCrimsonSpark = p.color === 0xf87171 || p.color === 0xf47070;
@@ -12876,7 +13706,7 @@ export class AshtideScene extends Phaser.Scene {
                 : 0x94a3b8
               : isCyanSpark
                 ? flashVisible
-                  ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
+                  ? lerpColor(0x5ea3cc, isIceCyanSpark ? 0xe0f2fe : 0x7dd3fc, flashIntensity)
                   : 0x5ea3cc
                 : isOrangeEmberSpark
                   ? flashVisible
@@ -12903,9 +13733,9 @@ export class AshtideScene extends Phaser.Scene {
                               ? p.color
                               : 0xd99226
                             : p.color;
-        // All combat sparks (including reverse-mapped legacy Flash-OFF hues) clear WCAG >= 3.0:1 (float & 8-bit)
-        // across asphalt (#25282f), bunker (#2f343e), and lane marks (#333845) with strict float & 8-bit monotonicity
-        // across #181c23..#333845 for all Flash tiers while preserving R8-2 ultra-white 50% cap (0.64) and R21-3 OFF lum <= 0.22.
+        // All combat sparks (including reverse-mapped legacy Flash-OFF hues & ice-cyan deflect sparks) clear WCAG >= 3.0:1
+        // (float & 8-bit) across asphalt (#25282f), bunker (#2f343e), and lane marks (#333845) with strict float & 8-bit
+        // monotonicity across #181c23..#333845 for all Flash tiers while preserving R8-2 ultra-white 50% cap (0.64) and R21-3 OFF lum <= 0.22.
         const sparkAlpha = !flashVisible
           ? p.alpha *
             (isOrangeEmberSpark || isCrimsonSpark
