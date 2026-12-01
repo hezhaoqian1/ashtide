@@ -111,11 +111,11 @@ const ENRAGE_IGNITION_FLASH_ALPHA_BASE = 0.82;
 const ENRAGE_IGNITION_FLASH_ALPHA_MAX = 0.96;
 const ENRAGE_IGNITION_MAX_CORE_ALPHA = 0.52;
 
-const BULWARK_RIM_STEADY_COLOR = 0x58b4d8;
+const BULWARK_RIM_STEADY_COLOR = 0x5cc2e2;
 const BULWARK_RIM_FLASH_COLOR = 0x67e8f9;
 const BULWARK_FILL_STEADY_COLOR = 0x38bdf8;
 const BULWARK_FILL_FLASH_COLOR = 0x67e8f9;
-const BULWARK_MEMBER_RIM_STEADY_COLOR = 0x60bcd8;
+const BULWARK_MEMBER_RIM_STEADY_COLOR = 0x68c4e4;
 const BULWARK_MEMBER_RIM_FLASH_COLOR = 0x7dd3fc;
 
 const VOLATILE_OUTER_STEADY_COLOR = 0xd99226;
@@ -726,17 +726,18 @@ function easeOutBolt(t: number): number {
 export function createBulwarkAuraToneScratch(): BulwarkAuraTone {
   return {
     rimColor: BULWARK_RIM_STEADY_COLOR,
-    rimAlpha: 0.66,
+    rimAlpha: 0.7,
     fillColor: BULWARK_FILL_STEADY_COLOR,
     fillAlpha: 0.06,
     memberRimColor: BULWARK_MEMBER_RIM_STEADY_COLOR,
-    memberRimAlpha: 0.62,
+    memberRimAlpha: 0.68,
   };
 }
 
 /**
- * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.0:1 vs #25282f),
- * WCAG 2.1 SC 2.3.1 (<= 1.5 Hz), strictly flash-monotonic cyan-steel Bulwark aura tones.
+ * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.05:1 across #181c23..#333845
+ * including 1x and 2x overlapping aura fills), WCAG 2.1 SC 2.3.1 (<= 1.5 Hz), strictly flash-monotonic
+ * cyan-steel Bulwark aura tones.
  */
 export function fillBulwarkAuraVisualTone(
   out: BulwarkAuraTone,
@@ -749,7 +750,7 @@ export function fillBulwarkAuraVisualTone(
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BULWARK_AURA_PULSE_HZ) : 0;
 
   out.rimColor = lerpColorHex(BULWARK_RIM_STEADY_COLOR, BULWARK_RIM_FLASH_COLOR, effFlash);
-  out.rimAlpha = clamp(0.66 + (0.14 + 0.14 * pulse01) * effFlash, 0, 0.94);
+  out.rimAlpha = clamp(0.7 + (0.1 + 0.14 * pulse01) * effFlash, 0, 0.94);
   out.fillColor = lerpColorHex(BULWARK_FILL_STEADY_COLOR, BULWARK_FILL_FLASH_COLOR, effFlash);
   out.fillAlpha = clamp(
     0.06 + (0.04 + 0.04 * pulse01) * effFlash,
@@ -761,7 +762,7 @@ export function fillBulwarkAuraVisualTone(
     BULWARK_MEMBER_RIM_FLASH_COLOR,
     effFlash,
   );
-  out.memberRimAlpha = clamp(0.62 + (0.14 + 0.12 * pulse01) * effFlash, 0, 0.88);
+  out.memberRimAlpha = clamp(0.68 + (0.08 + 0.12 * pulse01) * effFlash, 0, 0.88);
   return out;
 }
 
