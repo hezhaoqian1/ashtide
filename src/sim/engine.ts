@@ -1824,6 +1824,73 @@ function computeEffectiveHardness(target: Asher): number {
   return computeAshlingEffectiveHardness(target, computeHardness);
 }
 
+function triggerArmorBreakSalvage(
+  state: SimState,
+  sourceAsher: Asher,
+  events: SimEvent[],
+  depth = 0,
+): void {
+  const cm = state.cardMods;
+  const healOnBreak = sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000);
+  if (healOnBreak > 0 && state.hp > 0) {
+    const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+    state.hp = normalizeHp(state.hp + healOnBreak, safeMaxHp);
+  }
+  const pulseRadiusRoad = sanitizeFinite(cm.salvagePulseRadius, 0, 0, 10_000);
+  const stripRatio = clamp(
+    sanitizeFinite(cm.salvageNearbyShieldStripRatio, 0, 0, 1),
+    0,
+    1,
+  );
+  if (pulseRadiusRoad > 0 && stripRatio > 0) {
+    const pulseWorldR = pulseRadiusRoad * ROAD_TO_WORLD_SCALE;
+    const ashers = state.ashers;
+    for (let m = 0; m < ashers.length; m += 1) {
+      const other = ashers[m]!;
+      const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
+      if (
+        other.id === sourceAsher.id ||
+        other.hp <= 0 ||
+        other.shield <= 0 ||
+        isAsherProtectedFromDamage(other, state.tick) ||
+        other.y + otherRadius <= TOP_ENGAGE_Y
+      ) {
+        continue;
+      }
+      const dx = other.x - sourceAsher.x;
+      const dy = other.y - sourceAsher.y;
+      const hitReach = pulseWorldR + otherRadius;
+      if (dx * dx + dy * dy <= hitReach * hitReach) {
+        const prevOtherShield = other.shield;
+        other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
+        if (other.tidebringerId === undefined) {
+          other.hardness = computeEffectiveHardness(other);
+        }
+        if (other.isBoss && prevOtherShield > other.shield) {
+          const otherShieldBeforeInterrupt = other.shield;
+          const otherInterrupted = maybeTriggerTidebringerChargeInterrupt(
+            state,
+            other,
+            prevOtherShield,
+            prevOtherShield - other.shield,
+            events,
+            resolveChargeInterruptPushbackClearance,
+          );
+          if (
+            otherInterrupted &&
+            depth < 1 &&
+            otherShieldBeforeInterrupt > 0 &&
+            other.shield <= 0 &&
+            !isShieldBreakSuppressedExpansion(state)
+          ) {
+            triggerArmorBreakSalvage(state, other, events, depth + 1);
+          }
+        }
+      }
+    }
+  }
+}
+
 function applyDamageToAsher(
   state: SimState,
   asher: Asher,
@@ -1990,55 +2057,7 @@ function applyDamageToAsher(
   }
 
   if (shieldBroken && !isShieldBreakSuppressedExpansion(state)) {
-    const cm = state.cardMods;
-    const healOnBreak = sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000);
-    if (healOnBreak > 0 && state.hp > 0) {
-      const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-      state.hp = normalizeHp(state.hp + healOnBreak, safeMaxHp);
-    }
-    const pulseRadiusRoad = sanitizeFinite(cm.salvagePulseRadius, 0, 0, 10_000);
-    const stripRatio = clamp(
-      sanitizeFinite(cm.salvageNearbyShieldStripRatio, 0, 0, 1),
-      0,
-      1,
-    );
-    if (pulseRadiusRoad > 0 && stripRatio > 0) {
-      const pulseWorldR = pulseRadiusRoad * ROAD_TO_WORLD_SCALE;
-      const ashers = state.ashers;
-      for (let m = 0; m < ashers.length; m += 1) {
-        const other = ashers[m]!;
-        const otherRadius = sanitizeFinite(other.radius, 0, 0, 10_000);
-        if (
-          other.id === asher.id ||
-          other.hp <= 0 ||
-          other.shield <= 0 ||
-          isAsherProtectedFromDamage(other, state.tick) ||
-          other.y + otherRadius <= TOP_ENGAGE_Y
-        ) {
-          continue;
-        }
-        const dx = other.x - asher.x;
-        const dy = other.y - asher.y;
-        const hitReach = pulseWorldR + otherRadius;
-        if (dx * dx + dy * dy <= hitReach * hitReach) {
-          const prevOtherShield = other.shield;
-          other.shield = Math.max(0, prevOtherShield * (1 - stripRatio));
-          if (other.tidebringerId === undefined) {
-            other.hardness = computeEffectiveHardness(other);
-          }
-          if (other.isBoss && prevOtherShield > other.shield) {
-            maybeTriggerTidebringerChargeInterrupt(
-              state,
-              other,
-              prevOtherShield,
-              prevOtherShield - other.shield,
-              events,
-              resolveChargeInterruptPushbackClearance,
-            );
-          }
-        }
-      }
-    }
+    triggerArmorBreakSalvage(state, asher, events, 0);
   }
 
   if (pendingTransition !== null) {
@@ -2054,7 +2073,8 @@ function applyDamageToAsher(
   }
 
   if (asher.hp > 0) {
-    maybeTriggerTidebringerChargeInterrupt(
+    const shieldBeforeInterrupt = asher.shield;
+    const interrupted = maybeTriggerTidebringerChargeInterrupt(
       state,
       asher,
       prevShield,
@@ -2062,6 +2082,15 @@ function applyDamageToAsher(
       events,
       resolveChargeInterruptPushbackClearance,
     );
+    if (
+      interrupted &&
+      !shieldBroken &&
+      shieldBeforeInterrupt > 0 &&
+      asher.shield <= 0 &&
+      !isShieldBreakSuppressedExpansion(state)
+    ) {
+      triggerArmorBreakSalvage(state, asher, events, 0);
+    }
   }
 
   if (asher.hp <= 0) {

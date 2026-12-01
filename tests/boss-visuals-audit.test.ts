@@ -4045,7 +4045,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
 
       s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.6;
       s.drawBossHudAndWarning(s.hudGfx);
-      expect(s.bossLawBadgeLabel.text).toContain('[+35% 生效]');
+      expect(s.bossLawBadgeLabel.text).toContain('[+50% 生效]');
 
       s.sim.turret.overheated = true;
       s.drawBossHudAndWarning(s.hudGfx);
@@ -7508,7 +7508,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         internals.renderHud();
         expect(s.hudGfx.strokePathCount).toBe(0);
         expect(internals.bossLawBadgeLabel.text).toContain('【红线死斗】');
-        expect(internals.bossLawBadgeLabel.text).toContain('[+35% 生效]');
+        expect(internals.bossLawBadgeLabel.text).toContain('[+50% 生效]');
 
         const capOp = s.hudGfx.ops.find(
           (o) => o.op === 'rect' && o.x === 52 && o.y === 109 && o.w === 4 && o.h === 20 && o.color !== 0x0b0e14,
@@ -8931,6 +8931,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
             x: crown.x,
             y: crown.y,
             value: 0,
+            backfireShieldDamage: 216,
           } as SimEvent,
         ]);
 
@@ -9171,6 +9172,204 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(internals.particles.filter((p) => p.active && p.kind === 'spark').length).toBe(0);
       expect(ventSpyOver).toHaveBeenCalledTimes(0);
       ventSpyOver.mockRestore();
+    });
+  });
+
+  describe('Commit #37 — R16 Barrage Backfire Event SSOT & Dynamic Law 3 Badge', () => {
+    it('1. [R16 C2-2] gates 齐射反噬! strictly on sim-authored backfireShieldDamage (0 false positives on direct-break or P2->P3 drop, 0 false negatives on same-tick P2->P3 jump or lethal kill)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        capturePreStepAsherSnapshots: () => void;
+        sweepCalloutLabel: AuditMockText;
+        impactRings: Array<{ active: boolean; x: number; y: number; endRadius: number; color: number }>;
+        particles: Array<{ active: boolean; x: number; y: number; kind: string; color: number; clipToHighway?: boolean }>;
+        soundEngine: {
+          playShieldBlockClang: () => void;
+        };
+      };
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+
+      // Case 1 (False Positive Guard A): Boss had 20 shield, direct hit dropped it to 0 BEFORE interrupt -> backfireShieldDamage omitted -> MUST NOT trigger 齐射反噬!
+      const crownA = makeAshencrownAsher({
+        id: 3701,
+        formIndex: 2,
+        x: 270,
+        y: 440,
+        shield: 20,
+        maxShield: 720,
+        entranceComplete: true,
+      });
+      crownA.telegraphKind = 'ranged_barrage';
+      s.sim.ashers = [crownA];
+      for (const r of internals.impactRings) r.active = false;
+      for (const p of internals.particles) p.active = false;
+      const clangA = vi.spyOn(internals.soundEngine, 'playShieldBlockClang');
+      internals.capturePreStepAsherSnapshots();
+      crownA.shield = 0;
+      crownA.telegraphKind = null;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1700,
+          targetId: crownA.id,
+          kind: crownA.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: crownA.x,
+          y: crownA.y,
+          value: 250,
+        } as SimEvent,
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'direct shield break before interrupt keeps 齐射打断!').toBe('齐射打断!');
+      expect(clangA, 'no false shield clang without sim backfire').toHaveBeenCalledTimes(0);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length).toBe(0);
+      clangA.mockRestore();
+
+      // Case 2 (False Positive Guard B): Veilcaster P2 (114 shield) -> same-tick P3 (91 shield) with NO sim backfire -> MUST NOT trigger 齐射反噬!
+      const veil = makeVeilcasterAsher({
+        id: 3702,
+        formIndex: 2,
+        x: 270,
+        y: 420,
+        shield: 114,
+        maxShield: 114,
+        entranceComplete: true,
+      });
+      veil.telegraphKind = 'ranged_barrage';
+      s.sim.tide = 10;
+      s.sim.ashers = [veil];
+      for (const r of internals.impactRings) r.active = false;
+      for (const p of internals.particles) p.active = false;
+      const clangB = vi.spyOn(internals.soundEngine, 'playShieldBlockClang');
+      internals.capturePreStepAsherSnapshots();
+      veil.formIndex = 3;
+      veil.shield = 91;
+      veil.telegraphKind = null;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1710,
+          targetId: veil.id,
+          kind: veil.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: veil.x,
+          y: veil.y,
+          value: 140,
+        } as SimEvent,
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'same-tick Veilcaster P2->P3 drop without backfire keeps 齐射打断!').toBe(
+        '齐射打断!',
+      );
+      expect(clangB).toHaveBeenCalledTimes(0);
+      clangB.mockRestore();
+
+      // Case 3 (False Negative Guard A): Ashencrown P2 (720 shield) backfired 216, then same-tick hit transitioned P2->P3 (shield=864 > 720) -> MUST STILL trigger 齐射反噬!
+      const crownC = makeAshencrownAsher({
+        id: 3703,
+        formIndex: 2,
+        x: 270,
+        y: 440,
+        shield: 720,
+        maxShield: 720,
+        entranceComplete: true,
+      });
+      crownC.telegraphKind = 'ranged_barrage';
+      s.sim.tide = 20;
+      s.sim.ashers = [crownC];
+      for (const r of internals.impactRings) r.active = false;
+      for (const p of internals.particles) p.active = false;
+      const clangC = vi.spyOn(internals.soundEngine, 'playShieldBlockClang');
+      internals.capturePreStepAsherSnapshots();
+      crownC.formIndex = 3;
+      crownC.shield = 864; // > preStep 720!
+      crownC.telegraphKind = null;
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1720,
+          targetId: crownC.id,
+          kind: crownC.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: crownC.x,
+          y: crownC.y,
+          value: 240,
+          backfireShieldDamage: 216,
+        } as SimEvent,
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'same-tick P2->P3 jump preserves 齐射反噬!').toBe('齐射反噬!');
+      expect(clangC).toHaveBeenCalledTimes(1);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length).toBe(8);
+      clangC.mockRestore();
+
+      // Case 4 (False Negative Guard B): Same-tick lethal kill (livingBoss === null) with backfireShieldDamage=216 -> STILL triggers 齐射反噬! + ring/shards
+      const crownD = makeAshencrownAsher({
+        id: 3704,
+        formIndex: 2,
+        x: 270,
+        y: 440,
+        shield: 300,
+        maxShield: 720,
+        entranceComplete: true,
+      });
+      crownD.telegraphKind = 'ranged_barrage';
+      s.sim.ashers = [crownD];
+      for (const r of internals.impactRings) r.active = false;
+      for (const p of internals.particles) p.active = false;
+      const clangD = vi.spyOn(internals.soundEngine, 'playShieldBlockClang');
+      internals.capturePreStepAsherSnapshots();
+      s.sim.ashers = []; // Boss died later in the same tick!
+      s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 1730,
+          targetId: crownD.id,
+          kind: crownD.kind,
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: crownD.x,
+          y: crownD.y,
+          value: 240,
+          backfireShieldDamage: 216,
+        } as SimEvent,
+      ]);
+      expect(internals.sweepCalloutLabel.text, 'same-tick lethal backfire preserves 齐射反噬!').toBe('齐射反噬!');
+      expect(clangD).toHaveBeenCalledTimes(1);
+      expect(internals.particles.filter((p) => p.active && p.kind === 'shard').length).toBe(8);
+      clangD.mockRestore();
+    });
+
+    it('2. [R16 C5-1] dynamically formats Law 3 hot-damage badge from activeLaw.hotDamageBonusRatio ([+50% 生效])', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const internals = s as unknown as {
+        drawBossHudAndWarning: (g: unknown) => void;
+        bossLawBadgeLabel: AuditMockText;
+      };
+      const crown = makeAshencrownAsher({
+        id: 3710,
+        formIndex: 3,
+        x: 270,
+        y: 340,
+        entranceComplete: true,
+      });
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.ashers = [crown];
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.72;
+      s.bossPresentation.update({
+        tide: 20,
+        tideTick: 240,
+        pendingSpawns: [],
+        activeBoss: crown,
+        dtMs: 16,
+      });
+      s.hudGfx.clear();
+      internals.drawBossHudAndWarning(s.hudGfx);
+      expect(internals.bossLawBadgeLabel.text).toContain('[+50% 生效]');
     });
   });
 });

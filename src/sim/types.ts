@@ -884,6 +884,8 @@ export interface BossAbilityEvent {
   readonly x: number;
   readonly y: number;
   readonly value: number;
+  /** Actual shield shattered by ranged_barrage interrupt backfire (omitted when 0). */
+  readonly backfireShieldDamage?: number;
 }
 
 export interface UpgradeOfferedEvent {

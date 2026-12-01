@@ -1049,7 +1049,6 @@ interface PreStepAsherSnap {
   enraged: boolean;
   summonerBossId: number | undefined;
   activeTetherCount: number;
-  shield: number;
 }
 
 const MAX_BANISHED_ASHER_PHANTOMS = 48;
@@ -4614,7 +4613,6 @@ export class AshtideScene extends Phaser.Scene {
             enraged: false,
             summonerBossId: undefined,
             activeTetherCount: a.activeTetherCount ?? 0,
-            shield: Number.isFinite(a.shield) ? a.shield : 0,
           };
           this.preStepAsherPool.push(bossSnap);
         } else {
@@ -4634,7 +4632,6 @@ export class AshtideScene extends Phaser.Scene {
           bossSnap.enraged = false;
           bossSnap.summonerBossId = undefined;
           bossSnap.activeTetherCount = a.activeTetherCount ?? 0;
-          bossSnap.shield = Number.isFinite(a.shield) ? a.shield : 0;
         }
         this.preStepAsherById.set(a.id, bossSnap);
         poolIdx += 1;
@@ -4683,7 +4680,6 @@ export class AshtideScene extends Phaser.Scene {
           enraged: a.enraged === true,
           summonerBossId: a.summonerBossId,
           activeTetherCount: 0,
-          shield: Number.isFinite(a.shield) ? a.shield : 0,
         };
         this.preStepAsherPool.push(snap);
       } else {
@@ -4703,7 +4699,6 @@ export class AshtideScene extends Phaser.Scene {
         snap.enraged = a.enraged === true;
         snap.summonerBossId = a.summonerBossId;
         snap.activeTetherCount = 0;
-        snap.shield = Number.isFinite(a.shield) ? a.shield : 0;
       }
       if (isSpecialAsher) {
         this.preStepAsherById.set(a.id, snap);
@@ -10560,15 +10555,16 @@ export class AshtideScene extends Phaser.Scene {
                 preStep !== undefined && preStep.telegraphKind !== null
                   ? preStep.telegraphKind === 'ranged_barrage'
                   : bossPhaseDef?.pressure?.kind === 'ranged_barrage';
-              const shieldDrop =
-                preStep !== undefined && livingBoss !== null && preStep.shield > 0
-                  ? Math.max(0, preStep.shield - Math.max(0, livingBoss.shield))
-                  : 0;
-              const shieldBackfired = isBarrageInterrupt && shieldDrop > 0;
-              if (shieldBackfired && livingBoss !== null) {
+              const shieldBackfired =
+                typeof ev.backfireShieldDamage === 'number' &&
+                Number.isFinite(ev.backfireShieldDamage) &&
+                ev.backfireShieldDamage > 0;
+              if (shieldBackfired) {
                 // Ranged-barrage 30% shield backfire payoff: shield-shatter outer ring + 8 radial cyan-gold shards + metallic clang SFX
                 this.soundEngine.playShieldBlockClang();
-                const bossVisR = computeBossVisualRadius(livingBoss.radius);
+                const bossVisR = computeBossVisualRadius(
+                  livingBoss?.radius ?? preStep?.radius ?? 46,
+                );
                 this.spawnImpactRing(
                   ev.x,
                   ev.y,
@@ -23087,7 +23083,7 @@ export class AshtideScene extends Phaser.Scene {
             this.lastBossLawBadgeKey = lawKey;
             const badgeText =
               activeLaw.kind === 'redline_brinkmanship'
-                ? `【${activeLaw.label}】${activeLaw.summary} ${turret.overheated ? '[过热]' : law3HotActive ? '[+35% 生效]' : '[未触发]'}`
+                ? `【${activeLaw.label}】${activeLaw.summary} ${turret.overheated ? '[过热]' : law3HotActive ? `[+${Math.round(activeLaw.hotDamageBonusRatio * 100)}% 生效]` : '[未触发]'}`
                 : `【${activeLaw.label}】${activeLaw.summary}`;
             const badgeColor =
               activeLaw.kind === 'thermal_suppression'

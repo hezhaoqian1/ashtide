@@ -2839,14 +2839,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         boss: ActiveEnemy,
         prevBossShield: number,
         dealtDamage: number,
-      ): void => {
+      ): boolean => {
         if (
           boss.tidebringer === undefined ||
           boss.hp <= 0 ||
           dealtDamage <= 0 ||
           boss.tbTelegraphTimer <= 0
         ) {
-          return;
+          return false;
         }
         const tbPhase = boss.tidebringer.phases[boss.tbPhaseIdx];
         const pr = tbPhase?.pressure;
@@ -2856,7 +2856,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           pr === undefined ||
           (pr.kind !== 'lunge_surge' && pr.kind !== 'ranged_barrage')
         ) {
-          return;
+          return false;
         }
         boss.tbTelegraphDamage += dealtDamage;
         const shieldDealt =
@@ -2866,7 +2866,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           ci !== undefined
             ? clamp(ci.damageThresholdRatio, 0, 0.35)
             : pr.kind === 'ranged_barrage' && tbPhase.ruleOverride !== undefined
-              ? 0.05
+              ? 0.03
               : 0.1;
         const damageThreshold =
           ci !== undefined
@@ -2881,11 +2881,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           boss.tbTelegraphDamage = 0;
           boss.tbTelegraphShieldDamage = 0;
           boss.tbSurgeTimer = 0;
+          let backfireBrokeShield = false;
           if (pr.kind === 'ranged_barrage' && boss.shield > 0 && tbPhase.shieldGrantRatio > 0) {
             const phaseMaxShield = Math.round(boss.maxHp * tbPhase.shieldGrantRatio);
             const backfireShield = Math.round(phaseMaxShield * 0.3);
             if (backfireShield > 0) {
-              boss.shield = Math.max(0, boss.shield - backfireShield);
+              const shieldBeforeBackfire = boss.shield;
+              boss.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+              if (shieldBeforeBackfire > 0 && boss.shield <= 0) {
+                backfireBrokeShield = true;
+              }
             }
           }
           if (ci !== undefined) {
@@ -2894,12 +2899,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
           boss.tbPressureTimer = pr.intervalSec;
           boss.knockbackResist = tbPhase.knockbackResist;
+          return backfireBrokeShield;
         }
+        return false;
       };
 
       const phaseChanged = target.tbPhaseIdx !== prevPhaseIdx;
       if (!phaseChanged) {
-        applyBossTelegraphInterruptProgress(target, prevShield, dealt);
+        if (applyBossTelegraphInterruptProgress(target, prevShield, dealt)) {
+          shieldBroken = true;
+        }
       }
 
       if (isBurn) {

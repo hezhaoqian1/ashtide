@@ -235,7 +235,7 @@ export function getTideHpScale(tideNumber: number): number {
   return 1;
 }
 
-export const LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.05;
+export const LAW_BARRAGE_INTERRUPT_THRESHOLD_RATIO = 0.03;
 export const BARRAGE_INTERRUPT_SHIELD_BACKFIRE_RATIO = 0.3;
 
 export function resolveTidebringerPhaseInterruptThresholdRatio(
