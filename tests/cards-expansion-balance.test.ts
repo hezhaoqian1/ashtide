@@ -481,10 +481,10 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
 
   it('executes card-specific 60Hz tactical bot behaviors and synergy-aware draft scoring', () => {
     // #22 Redline Governor: avoids crossing 90% overheat threshold when near 86%
-    const govState = makeBotTestState('ridgebreaker', ['chassis-redline-governor']);
+    const govState = makeBotTestState('ashlance', ['chassis-redline-governor']);
     govState.ashers = [makeAsher({ id: 1, x: TURRET_X, y: 400 })];
     govState.turret.heat = 86;
-    const govInput = chooseExpansionBotInput(govState, 'ridgebreaker', createExpansionBotState());
+    const govInput = chooseExpansionBotInput(govState, 'ashlance', createExpansionBotState());
     expect(govInput.throttleTier).toBe(0);
     expect(govInput.holdFire).toBe(false);
 
@@ -873,7 +873,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
 
     // 3) #22 Redline Governor: genuine sub-redline heat (< 70%, even during #21 surge) does NOT
     // force inRedline or increment #22 telemetry, while genuine pre-shot redline (>= 70%) does
-    const rlState = makeBotTestState('ridgebreaker', [
+    const rlState = makeBotTestState('ashlance', [
       'chassis-redline-governor',
       'chassis-gearshift-surge',
     ]);
@@ -1240,14 +1240,14 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       pylonRelayMaxTargets: 3,
     });
 
-    // At heat 83 on ridgebreaker: 83 + 18*0.45*0.76 = 89.156 >= 88.5 -> holdFire: false (vs old 0.60 -> 87.86)
-    const govFallbackState = makeBotTestState('ridgebreaker', ['chassis-redline-governor']);
+    // At heat 85 on ashlance: 85 + 12*0.45*0.76 = 89.104 >= 88.5 -> holdFire: false (vs old 0.60 -> 88.24)
+    const govFallbackState = makeBotTestState('ashlance', ['chassis-redline-governor']);
     govFallbackState.ashers = [makeAsher({ id: 55, x: TURRET_X, y: 400 })];
-    govFallbackState.turret.heat = 83;
+    govFallbackState.turret.heat = 85;
     delete (govFallbackState.expansionMods as { redlineGovHeatMult?: number }).redlineGovHeatMult;
     const govFallbackInput = chooseExpansionBotInput(
       govFallbackState,
-      'ridgebreaker',
+      'ashlance',
       createExpansionBotState(),
     );
     expect(govFallbackInput.throttleTier).toBe(0);
@@ -1291,7 +1291,12 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(skewerPresets.length).toBe(2);
     for (const preset of skewerPresets) {
       expect(preset.turrets).not.toContain('mawbore');
-      expect(preset.turrets).toEqual(expect.arrayContaining(['ashlance', 'ridgebreaker']));
+      expect(preset.turrets).toContain('ashlance');
+      if (preset.cardIds.includes('chassis-redline-governor')) {
+        expect(preset.turrets).not.toContain('ridgebreaker');
+      } else {
+        expect(preset.turrets).toContain('ridgebreaker');
+      }
     }
 
     // #55 Shoulder Autocannon: clears stale shoulderPauseTicks when overheated and avoids crossing overheat lock

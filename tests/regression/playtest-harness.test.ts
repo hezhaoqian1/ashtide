@@ -7547,8 +7547,8 @@ describe('Playtest Harness Regression Suite', () => {
         'ashlance',
       ] as const) {
         const base = runExpansionHeatTrial(turretId, []);
-        // dev-cards@919d0f7 / a17258d officially excluded cinderlob & mawbore from #22 chassis-redline-governor
-        if (turretId !== 'cinderlob' && turretId !== 'mawbore') {
+        // dev-cards@919d0f7 / a17258d / audit-fix excluded cinderlob, mawbore & ridgebreaker from #22 chassis-redline-governor
+        if (turretId !== 'cinderlob' && turretId !== 'mawbore' && turretId !== 'ridgebreaker') {
           const gov = runExpansionHeatTrial(turretId, ['chassis-redline-governor']);
           expect(gov.overheats, `${turretId} overheated with redline-governor`).toBe(0);
           expect(gov.redlineRatio, `${turretId} should cruise Redline with redline-governor`).toBeGreaterThan(0.45);
@@ -7879,7 +7879,6 @@ describe('Playtest Harness Regression Suite', () => {
 
       for (const turretId of [
         'ashrain',
-        'ridgebreaker',
         'ashlance',
         'tidereel',
       ] as const) {
@@ -8513,11 +8512,11 @@ describe('Playtest Harness Regression Suite', () => {
     const bot = createBotPolicyRuntime(readLiveBotCardConstants());
 
     it('[R32-1] hitstop guard preserves Tier 1-3 RMB holdFire on imminent overheat, active #16 vent, #07 cold-bore, and prior RMB hold', () => {
-      // (a) Real createSimState unfreeze check: ridgebreaker + #22 at Tier 1 heat=86, fireCooldown=0
-      // (ridgebreaker is eligible for #22 after 919d0f7 excluded cinderlob; next Redline shot adds 18*0.88=15.84 -> 101.84 >= 90 forced overheat)
+      // (a) Real createSimState unfreeze check: ashlance + #22 at Tier 1 heat=86, fireCooldown=0
+      // (ashlance is eligible for #22; next Redline shot adds 11.5*0.88=10.12 -> 96.12 >= 90 forced overheat)
       // During hitstopMs > 0, tactical MUST return action='none' AND holdFire=true so unfreeze tick does NOT overheat!
       const sim = createSimState(20261201, {
-        ...turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']!),
+        ...turretDefToCreateSimOptions(TURRET_BY_ID['ashlance']!),
         enableUpgrades: false,
         upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
       });
@@ -8535,7 +8534,7 @@ describe('Playtest Harness Regression Suite', () => {
       const ctl = bot.createControllerState();
       const decHitstop = bot.decideThrottleAction(
         'tactical',
-        'ridgebreaker',
+        'ashlance',
         {
           tick: sim.tick,
           tide: sim.tide,
@@ -9122,8 +9121,8 @@ describe('Playtest Harness Regression Suite', () => {
         'ashrain + #21 + #22 + #43 must have 0 overheats',
       ).toBe(0);
       expect(
-        runCombo('ridgebreaker', ['chassis-gearshift-surge', 'chassis-redline-governor', 'chassis-overheat-blast']),
-        'ridgebreaker + #21 + #22 + #04 must have 0 overheats',
+        runCombo('ashlance', ['chassis-gearshift-surge', 'chassis-redline-governor', 'chassis-overheat-blast']),
+        'ashlance + #21 + #22 + #04 must have 0 overheats',
       ).toBe(0);
     });
 
@@ -9153,9 +9152,9 @@ describe('Playtest Harness Regression Suite', () => {
         ),
       ).toBe(1);
 
-      // (b) Live 2400-tick combat trial: ridgebreaker + #23 + #22 against target at y=380 (outside 255px cone)
+      // (b) Live 2400-tick combat trial: ashlance + #23 + #22 against target at y=380 (outside 255px cone)
       // must NOT dump out of Redline every 4s (keep Redline >= 65% and 0 overheats)
-      const adapted = turretDefToCreateSimOptions(TURRET_BY_ID['ridgebreaker']!);
+      const adapted = turretDefToCreateSimOptions(TURRET_BY_ID['ashlance']!);
       const sim = createSimState(20261201, {
         ...adapted,
         enableUpgrades: false,
@@ -9176,7 +9175,7 @@ describe('Playtest Harness Regression Suite', () => {
       for (let t = 0; t < 2_400; t += 1) {
         const dec = bot.decideThrottleAction(
           'tactical',
-          'ridgebreaker',
+          'ashlance',
           {
             tick: sim.tick,
             tide: 10,
@@ -9743,7 +9742,7 @@ describe('Playtest Harness Regression Suite', () => {
     it('[R35-1] eliminates live-Chrome ridgebreaker Tide-18 #21+#22 overheat under 1-tick downshift latency & surge expiry', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       const sim = createSimState(20261129, {
-        ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
         enableUpgrades: false,
         maxHp: 2000,
         upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
@@ -9778,7 +9777,7 @@ describe('Playtest Harness Regression Suite', () => {
         );
         const dec = bot.decideThrottleAction(
           'tactical',
-          'ridgebreaker',
+          'ashlance',
           {
             tick: sim.tick,
             tide: 18,
@@ -10472,8 +10471,8 @@ describe('Playtest Harness Regression Suite', () => {
         return overheats;
       };
 
-      // Note: #22 chassis-redline-governor excludes cinderlob & mawbore (LIVE-4 a17258d)
-      for (const tid of ['tidereel', 'ridgebreaker', 'ashrain', 'ashlance'] as const) {
+      // Note: #22 chassis-redline-governor excludes cinderlob, mawbore & ridgebreaker
+      for (const tid of ['tidereel', 'ashrain', 'ashlance'] as const) {
         expect(
           runDeterministicBreachfangP2(tid, ['chassis-kill-vent', 'chassis-redline-governor']),
           `${tid} + kill-vent + #22 must NOT checkmate-overheat on Breachfang P2 +16 heat_flare`,
@@ -10510,10 +10509,10 @@ describe('Playtest Harness Regression Suite', () => {
         expect(res.overheats, `tidereel T15 (${lat}L) must have 0 overheats against Breachfang P2 +16 heat_flare`).toBe(0);
       }
 
-      // Ironspine P2 + kill-vent + #22 on ridgebreaker (0L) & tidereel (1L)
-      const ironRidge = runBossFlareTrial('ridgebreaker', 5, ['chassis-kill-vent', 'chassis-redline-governor'], [], 0);
-      expect(ironRidge.bossSawPhase2).toBe(true);
-      expect(ironRidge.overheats, 'ridgebreaker + kill-vent + #22 must have 0 overheats on Ironspine P2').toBe(0);
+      // Ironspine P2 + kill-vent + #22 on ashlance (0L) & tidereel (1L)
+      const ironLance = runBossFlareTrial('ashlance', 5, ['chassis-kill-vent', 'chassis-redline-governor'], [], 0);
+      expect(ironLance.bossSawPhase2).toBe(true);
+      expect(ironLance.overheats, 'ashlance + kill-vent + #22 must have 0 overheats on Ironspine P2').toBe(0);
 
       const ironReel = runBossFlareTrial('tidereel', 5, ['chassis-kill-vent', 'chassis-redline-governor'], [], 1);
       expect(ironReel.bossSawPhase2).toBe(true);
