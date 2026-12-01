@@ -1457,6 +1457,26 @@ function drawBarricadeStripFast(
           cx + reachX > maxX ||
           cy + minLocalY < minY ||
           cy + maxLocalY > maxY;
+      } else if (posTable === CINDER_BROOD_PROW_POS_5) {
+        // Tight AABB bounds verified over all 5 vertices & normals of CINDER_BROOD_PROW_POS_5:
+        // |x| <= 1.08r, y in [0.44r, 1.04r], |nx| <= 0.753, ny in [0.658, 1.017].
+        const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
+        const reachX = r * 1.12 + maxOff * 1.5;
+        const minLocalY = r * 0.42 - maxOff * 1.5;
+        const maxLocalY = r * 1.08 + maxOff * 1.5;
+        if (
+          cx + reachX <= minX ||
+          cx - reachX >= maxX ||
+          cy + maxLocalY <= minY ||
+          cy + minLocalY >= maxY
+        ) {
+          return;
+        }
+        useClip =
+          cx - reachX < minX ||
+          cx + reachX > maxX ||
+          cy + minLocalY < minY ||
+          cy + maxLocalY > maxY;
       } else {
         useClip = true;
       }
@@ -1517,6 +1537,19 @@ function drawBarricadeStripFast(
       const reachX = r * 1.4 + maxOff * 1.5;
       const minLocalY = r * 0.55 - maxOff * 1.5;
       const maxLocalY = r * 1.15 + maxOff * 1.5;
+      if (
+        cx + reachX <= minX ||
+        cx - reachX >= maxX ||
+        cy + maxLocalY <= minY ||
+        cy + minLocalY >= maxY
+      ) {
+        return;
+      }
+    } else if (posTable === CINDER_BROOD_PROW_POS_5) {
+      const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
+      const reachX = r * 1.12 + maxOff * 1.5;
+      const minLocalY = r * 0.42 - maxOff * 1.5;
+      const maxLocalY = r * 1.08 + maxOff * 1.5;
       if (
         cx + reachX <= minX ||
         cx - reachX >= maxX ||
@@ -2555,6 +2588,8 @@ export function drawScorchHexerDetailOverlay(
   fillClippedRectFast(g, cx + r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
 }
 
+export type AshlingShieldShatterVariant = 'aegis' | 'brood';
+
 interface MutableShieldShard {
   x: number;
   y: number;
@@ -2568,6 +2603,7 @@ interface MutableShieldShard {
 
 interface MutableShieldShatterSlot {
   active: boolean;
+  variant: AshlingShieldShatterVariant;
   x: number;
   y: number;
   radius: number;
@@ -2598,6 +2634,7 @@ function createEmptyShard(): MutableShieldShard {
 function createEmptyShatterSlot(): MutableShieldShatterSlot {
   return {
     active: false,
+    variant: 'aegis',
     x: 0,
     y: 0,
     radius: 20,
@@ -2624,7 +2661,12 @@ export class AshlingShieldShatterPool {
     }
   }
 
-  public triggerShieldShatter(x: number, y: number, radius: number): void {
+  public triggerShieldShatter(
+    x: number,
+    y: number,
+    radius: number,
+    variant: AshlingShieldShatterVariant = 'aegis',
+  ): void {
     const safeX = Number.isFinite(x) ? x : 0;
     const safeY = Number.isFinite(y) ? y : 0;
     const safeR = clamp(Number.isFinite(radius) ? radius : 20, 8, 60);
@@ -2654,6 +2696,7 @@ export class AshlingShieldShatterPool {
     }
     this.spawnCounter += 1;
     slot.active = true;
+    slot.variant = variant === 'brood' ? 'brood' : 'aegis';
     slot.x = safeX;
     slot.y = safeY;
     slot.radius = safeR;
@@ -2703,10 +2746,14 @@ export class AshlingShieldShatterPool {
       return;
     }
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const edgeColor =
+    const aegisEdgeColor =
       effFlash > 0
         ? lerpColorHex(SHIELD_SHATTER_STEADY_EDGE_COLOR, SHIELD_SHATTER_FLASH_EDGE_COLOR, effFlash)
         : SHIELD_SHATTER_STEADY_EDGE_COLOR;
+    const broodEdgeColor =
+      effFlash > 0
+        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+        : CINDER_BROOD_SHIELD_STEADY_HEX;
     const ringPeakAlpha = 0.88 + 0.1 * effFlash;
     const edgePeakAlpha = 0.88 + 0.08 * effFlash;
 
@@ -2715,6 +2762,12 @@ export class AshlingShieldShatterPool {
       if (!slot.active) {
         continue;
       }
+      const isBrood = slot.variant === 'brood';
+      const edgeColor = isBrood ? broodEdgeColor : aegisEdgeColor;
+      const darkPlateColor = isBrood
+        ? CINDER_BROOD_SHIELD_BACK_HEX
+        : SHIELD_SHATTER_DARK_STEEL_COLOR;
+      const midPlateColor = isBrood ? CINDER_BROOD_HULL_FILL_HEX : SHIELD_SHATTER_MID_STEEL_COLOR;
 
       // 1. Crisp shield-shatter impact ring (<= 240ms)
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
@@ -2736,7 +2789,7 @@ export class AshlingShieldShatterPool {
         }
       }
 
-      // 2. Four flying dark-steel + cyan-rimmed barricade plate fragments, batched by color pass
+      // 2. Four flying carapace/barricade plate fragments, batched by color pass
       //    (3 fillStyle switches per burst instead of 12, preserving exact painter's order)
       const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
       const shardFade = Math.pow(1 - lifeT, 1.15);
@@ -2752,8 +2805,8 @@ export class AshlingShieldShatterPool {
         SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
       }
 
-      // Pass 1: all 4 dark-steel outer backing plates
-      g.fillStyle(SHIELD_SHATTER_DARK_STEEL_COLOR, steelAlpha);
+      // Pass 1: all 4 dark outer backing plates
+      g.fillStyle(darkPlateColor, steelAlpha);
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -2776,8 +2829,8 @@ export class AshlingShieldShatterPool {
         );
       }
 
-      // Pass 2: all 4 mid-steel inner bevel plates
-      g.fillStyle(SHIELD_SHATTER_MID_STEEL_COLOR, steelAlpha * 0.94);
+      // Pass 2: all 4 mid inner bevel plates
+      g.fillStyle(midPlateColor, steelAlpha * 0.94);
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -2800,7 +2853,7 @@ export class AshlingShieldShatterPool {
         );
       }
 
-      // Pass 3: all 4 high-contrast cyan / steady-cyan outer bevel strips
+      // Pass 3: all 4 high-contrast cyan (#7 slag-aegis) or metallic-violet (#11 cinder-brood) outer bevel strips
       g.fillStyle(edgeColor, edgeAlpha);
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
@@ -2831,6 +2884,7 @@ export class AshlingShieldShatterPool {
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
       slot.active = false;
+      slot.variant = 'aegis';
       slot.elapsedMs = 0;
     }
     this.activeCount = 0;
@@ -3749,6 +3803,10 @@ export function drawCinderBroodDetailOverlay(
     if (hasInvalidClipBounds(clipBounds)) {
       return;
     }
+    // Conservative entry AABB cull dominating every primitive in drawCinderBroodDetailOverlay for all r > 0:
+    // max |dx| <= max(1.08r + 0.753*4.2, 0.54r + max(4.824, 0.335r)) <= 1.08r + 4.83,
+    // max -dy <= max(0.72r, 0.332r + max(4.288, 0.2948r)) <= 0.72r + 4.29,
+    // max +dy <= 1.04r + 1.017*4.2 <= 1.04r + 4.28.
     const maxReach = r * 1.35 + 6;
     if (
       cx + maxReach <= clipBounds.minX ||
@@ -3987,6 +4045,102 @@ export function drawCinderBroodDetailOverlay(
     cy + r * 0.46 - eyeH * 0.5,
     eyeW,
     eyeH,
+    clipBounds,
+  );
+}
+
+/**
+ * Draws a zero-GC clipped white hit-flash overlay (0xfffdf7) across `#11 cinder-brood`'s
+ * protruding 4-segment front metallic-violet carapace shield plate (`CINDER_BROOD_PROW_POS_5`)
+ * so shield impacts illuminate the protruding prow in unison with the twin-incubator hull.
+ */
+export function drawCinderBroodShieldHitFlash(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0.01
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    CINDER_BROOD_PROW_POS_5,
+    CINDER_BROOD_PROW_NORM_5,
+    -3.2,
+    4.2,
+    0xfffdf7,
+    clamp01(alpha),
+    clipBounds,
+  );
+}
+
+/**
+ * Draws a zero-GC clipped dark-backed (0x0d1015) + steady warm amber-ivory (0xd9b36c,
+ * WCAG >= 3.01:1 vs #25282f) non-flashing hit contour along `#11 cinder-brood`'s protruding
+ * 4-segment front carapace shield plate when Flash-OFF non-flash cues are active.
+ */
+export function drawCinderBroodShieldNonFlashCue(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0.01
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  const safeAlpha = clamp01(alpha);
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    CINDER_BROOD_PROW_POS_5,
+    CINDER_BROOD_PROW_NORM_5,
+    2.2,
+    6.4,
+    0x0d1015,
+    safeAlpha * 0.72,
+    clipBounds,
+  );
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    CINDER_BROOD_PROW_POS_5,
+    CINDER_BROOD_PROW_NORM_5,
+    3.2,
+    5.4,
+    SLAG_AEGIS_NON_FLASH_CUE_HEX,
+    safeAlpha,
     clipBounds,
   );
 }
