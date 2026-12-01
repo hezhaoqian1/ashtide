@@ -1442,6 +1442,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   }
 
   // [R8-P1-4] Cross-entity card cap guards: hold_fire_field_repair & kill_heat_vent
+  const tuningTideCount = Math.max(0, EXPECTED_TIDE_COUNT - 1 - RULE_CARD_DRAFT_TIDES.length);
+  const uncappedTuningStacks = Math.max(1, tuningTideCount);
   let maxCoolTuningBonus = 0;
   for (const tuning of bundle.tunings ?? []) {
     if (
@@ -1450,9 +1452,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       tuning.effect.coolRateBonusRatio > 0
     ) {
       const stacks =
-        isFiniteNum(tuning.maxStacks) && Number.isInteger(tuning.maxStacks) && tuning.maxStacks >= 1
-          ? tuning.maxStacks
-          : 5;
+        tuning.maxStacks === undefined
+          ? uncappedTuningStacks
+          : isFiniteNum(tuning.maxStacks) && Number.isInteger(tuning.maxStacks) && tuning.maxStacks >= 1
+            ? tuning.maxStacks
+            : uncappedTuningStacks;
       maxCoolTuningBonus += tuning.effect.coolRateBonusRatio * stacks;
     }
   }
@@ -1747,7 +1751,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             errors.push(`${tCtx}[fire_cadence]: optional heatPerShotMultiplier must be in [0.85, 1.0]`);
           }
           break;
-        case 'cooling_capacity':
+        case 'cooling_capacity': {
           if (!isFiniteNum(eff.coolRateBonusRatio) || eff.coolRateBonusRatio < 0 || eff.coolRateBonusRatio > 0.3) {
             errors.push(`${tCtx}[cooling_capacity]: coolRateBonusRatio must be in [0, 0.30]`);
           }
@@ -1757,7 +1761,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if ((eff.coolRateBonusRatio <= 0) && (eff.heatCapacityBonus <= 0)) {
             errors.push(`${tCtx}[cooling_capacity]: must grant coolRateBonusRatio > 0 or heatCapacityBonus > 0`);
           }
+          const coolStacks =
+            tuning.maxStacks === undefined
+              ? uncappedTuningStacks
+              : isFiniteNum(tuning.maxStacks) && Number.isInteger(tuning.maxStacks) && tuning.maxStacks >= 1
+                ? tuning.maxStacks
+                : uncappedTuningStacks;
+          if (isFiniteNum(eff.coolRateBonusRatio) && eff.coolRateBonusRatio * coolStacks > 0.045 + 1e-9) {
+            errors.push(
+              `${tCtx}[cooling_capacity]: max stacked coolRateBonusRatio (${(eff.coolRateBonusRatio * coolStacks).toFixed(4)}) must be <= 0.045 to avoid dominating other field tunings`,
+            );
+          }
+          if (isFiniteNum(eff.heatCapacityBonus) && eff.heatCapacityBonus * coolStacks > 6 + 1e-9) {
+            errors.push(
+              `${tCtx}[cooling_capacity]: max stacked heatCapacityBonus (${eff.heatCapacityBonus * coolStacks}) must be <= 6 to avoid dominating other field tunings`,
+            );
+          }
           break;
+        }
         case 'hull_repair':
           if (!isFiniteNum(eff.instantRepair) || eff.instantRepair <= 0 || eff.instantRepair > 50) {
             errors.push(`${tCtx}[hull_repair]: instantRepair must be in (0, 50]`);
@@ -1812,9 +1833,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         );
       }
       for (const hr of hullRepairs) {
-        if (hr.effect.instantRepair < hp.effect.instantRepair * 1.5) {
+        if (hr.effect.instantRepair < hp.effect.instantRepair * 2.0) {
           errors.push(
-            `tuning[${hp.id}][hull_plating]: instantRepair (${hp.effect.instantRepair}) dominates tuning[${hr.id}][hull_repair] (${hr.effect.instantRepair}); hull_repair.instantRepair must be >= 1.5x hull_plating.instantRepair`,
+            `tuning[${hp.id}][hull_plating]: instantRepair (${hp.effect.instantRepair}) dominates tuning[${hr.id}][hull_repair] (${hr.effect.instantRepair}); hull_repair.instantRepair must be >= 2.0x hull_plating.instantRepair`,
           );
         }
       }
@@ -1829,7 +1850,6 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         );
       }
     }
-    const tuningTideCount = Math.max(0, EXPECTED_TIDE_COUNT - 1 - RULE_CARD_DRAFT_TIDES.length);
     if (unconditionalEarlyCapacities.length >= 3) {
       // Exact pigeonhole condition: sorting capacities c_1 <= ... <= c_k, worst-case greedy depletion
       // across (tuningTideCount - 1) prior picks still leaves >= 3 options on the final tuning tide

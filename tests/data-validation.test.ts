@@ -2236,4 +2236,86 @@ describe('Ashtide game data validation', () => {
       }
     }
   });
+
+  it('[R9-SpotAudit] closes pure-tuning domination (cooling-fins/bulkhead), trifurcate pierce trap, blood-surge rounding floor, and copy parity', () => {
+    // 1. [C1-2] cooling_capacity tuning must stay capped (<= 4.5% total cool & <= 6 total heat cap) so it cannot dominate all other tunings
+    const coolingFins = FIELD_TUNINGS.find((t) => t.effect.kind === 'cooling_capacity')!;
+    expect(coolingFins.maxStacks, 'cooling_capacity tuning must explicitly specify maxStacks').toBeDefined();
+    if (coolingFins.effect.kind === 'cooling_capacity') {
+      const stacks = coolingFins.maxStacks!;
+      expect(coolingFins.effect.coolRateBonusRatio * stacks).toBeLessThanOrEqual(0.045 + 1e-9);
+      expect(coolingFins.effect.heatCapacityBonus * stacks).toBeLessThanOrEqual(6);
+    }
+    const uncappedCooling = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) => {
+        if (t.effect.kind !== 'cooling_capacity') return t;
+        const { maxStacks: _omitted, ...withoutMaxStacks } = t;
+        return withoutMaxStacks;
+      }),
+    };
+    expect(
+      validateGameData(uncappedCooling).errors.some((e) => e.includes('cooling_capacity') && e.includes('0.045')),
+      'validator must treat omitted maxStacks as full tuning-tide count (9) and reject uncapped cooling_capacity',
+    ).toBe(true);
+    const bloatedCoolRate = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.effect.kind === 'cooling_capacity'
+          ? { ...t, effect: { kind: 'cooling_capacity' as const, coolRateBonusRatio: 0.012, heatCapacityBonus: 1 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(bloatedCoolRate).errors.some((e) => e.includes('cooling_capacity') && e.includes('0.045')),
+      'validator must reject bloated cooling_capacity coolRateBonusRatio',
+    ).toBe(true);
+    const bloatedHeatCap = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.effect.kind === 'cooling_capacity'
+          ? { ...t, effect: { kind: 'cooling_capacity' as const, coolRateBonusRatio: 0.007, heatCapacityBonus: 2 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(bloatedHeatCap).errors.some((e) => e.includes('cooling_capacity') && e.includes('<= 6')),
+      'validator must reject bloated cooling_capacity heatCapacityBonus',
+    ).toBe(true);
+
+    // 2. [C1-3] hull_repair instant heal must be >= 2.0x hull_plating instant heal so bulkhead-brace does not dominate hull-patch
+    const hullPatch = FIELD_TUNINGS.find((t) => t.effect.kind === 'hull_repair')!;
+    const bulkhead = FIELD_TUNINGS.find((t) => t.effect.kind === 'hull_plating')!;
+    if (hullPatch.effect.kind === 'hull_repair' && bulkhead.effect.kind === 'hull_plating') {
+      expect(hullPatch.effect.instantRepair).toBeGreaterThanOrEqual(bulkhead.effect.instantRepair * 2.0);
+    }
+    const weakRepairMargin = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.effect.kind === 'hull_plating'
+          ? { ...t, effect: { kind: 'hull_plating' as const, maxHpBonus: 9, instantRepair: 6 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(weakRepairMargin).errors.some((e) => e.includes('hull_plating') && e.includes('2.0x')),
+      'validator must reject hull_plating instantRepair exceeding 0.5x hull_repair',
+    ).toBe(true);
+
+    // 3. [C3-3] ballistics-trifurcate-prism must keep pierceDelta >= -1 so ashlance retains escalating lance ramp layers (not amputated by -2)
+    const triCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!;
+    const triEff = triCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'split_projectile' }>;
+    expect(triEff.pierceDelta).toBeGreaterThanOrEqual(-1);
+
+    // 4. [C2-1 / C4-S4] tide_rush_wager must have breach multiplier >= 1.25 (survives Math.round on 2/3/4 dmg enemies in src/sim/)
+    const surgeCard = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!;
+    const surgeEff = surgeCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'tide_rush_wager' }>;
+    expect(surgeEff.breachDamageTakenMultiplier).toBeGreaterThanOrEqual(1.25);
+
+    // 5. [C4-3 / C4-4] Copy parity for ablative-plates overheat self-burn timer reset & reactive-counterbarrage nearest-enemy fallback
+    const aegisCard = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
+    expect(aegisCard.ruleHook.ruleChangeSummary).toContain('过热自灼同样重置计时');
+    const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    expect(counterCard.ruleHook.ruleChangeSummary).toContain('最近灰者');
+  });
 });
