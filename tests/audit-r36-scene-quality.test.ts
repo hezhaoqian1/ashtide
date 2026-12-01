@@ -1455,7 +1455,16 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     s.drawAsher(worldGfx, rightSwarm, rightSwarm.x, rightSwarm.y, 12, 'swarm_lod');
 
     // Every Bulwark chevron triangle stays strictly inside [ROAD_LEFT, ROAD_RIGHT] x [130, DEFENSE_LINE_Y]
-    const bulwarkTris = worldGfx.triangles.filter((t) => t.color === 0x7dd3fc || t.color === 0x67e8f9 || t.color === 0x38bdf8 || t.color === 0x5ea3cc);
+    // (accepts both Boss sky-blue escort_bulwark and #9 ash-warder emerald-teal 0x38a89d/0x2dd4bf)
+    const bulwarkTris = worldGfx.triangles.filter(
+      (t) =>
+        t.color === 0x7dd3fc ||
+        t.color === 0x67e8f9 ||
+        t.color === 0x38bdf8 ||
+        t.color === 0x5ea3cc ||
+        t.color === 0x38a89d ||
+        t.color === 0x2dd4bf,
+    );
     expect(bulwarkTris.length, 'swarm_lod bulwark chevron rendered').toBeGreaterThan(0);
     for (const tri of bulwarkTris) {
       for (const vx of [tri.x0, tri.x1, tri.x2]) {
