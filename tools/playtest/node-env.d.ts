@@ -149,8 +149,10 @@ declare module 'node:net' {
 
   export interface Socket {
     setTimeout(timeoutMs: number): this;
-    once(event: 'connect' | 'timeout' | 'close', listener: () => void): this;
+    once(event: 'connect' | 'timeout' | 'close' | 'data', listener: () => void): this;
     once(event: 'error', listener: (err: Error) => void): this;
+    on(event: 'error', listener: (err: Error) => void): this;
+    end(data?: string): this;
     destroy(): void;
   }
 

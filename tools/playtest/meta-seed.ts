@@ -37,10 +37,11 @@ export function isSupportedPlaytestTurret(value: unknown): value is TurretId {
 
 /**
  * Builds a checksum-verified localStorage meta save v2 envelope that unlocks all 6 turrets,
- * equips `selectedTurretId`, keeps the 16 starter base meta cards by default (26/30 live pool
- * once AshtideScene appends the 10 Batch 1 expansion cards) or all 20 base meta cards (30/30 live
- * pool) when `options?.unlockAllCards` is true, zeroes all permanent bonus levels for a fair
- * baseline, and marks onboarding completed so tutorial banners never obstruct runs.
+ * equips `selectedTurretId`, keeps the 16 starter base meta cards by default (26/30 live pool via
+ * `MetaProgressionStore.buildSimOptions()` / `resolveUnlockedUpgradeCards()` defaulting to
+ * `ALL_IMPLEMENTED_UPGRADE_CARDS`) or all 20 base meta cards (30/30 live pool) when
+ * `options?.unlockAllCards` is true, zeroes all permanent bonus levels for a fair baseline, and
+ * marks onboarding completed so tutorial banners never obstruct runs.
  */
 export function buildPlaytestMetaStoragePayload(
   selectedTurretId: TurretId,
