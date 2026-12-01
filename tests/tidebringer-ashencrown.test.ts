@@ -1487,4 +1487,132 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       '[C2-1 sim.ts] backfire shattering Boss shield triggers armorSalvagePulses >= 1',
     ).toBeGreaterThanOrEqual(1);
   });
+
+  it('11. [R18-2 sim.ts parity] #17 nearby strip pulse triggering Boss barrage backfire shield shatter awards bounded depth-1 salvage pulse and hull heal', () => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown']!;
+    const salvageCard = UPGRADE_CARDS.find((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'armor_break_salvage_surge'),
+    )!;
+    const salvageEffect = salvageCard.ruleHook.effects.find(
+      (e) => e.kind === 'armor_break_salvage_surge',
+    )!;
+    expect(salvageEffect.kind).toBe('armor_break_salvage_surge');
+    const healOnBreak = salvageEffect.kind === 'armor_break_salvage_surge' ? salvageEffect.hullHealOnBreak : 0;
+    expect(healOnBreak).toBeGreaterThan(0);
+
+    const bundle = cloneValidBundle();
+    const baseTide = bundle.tides[0]!;
+    const armoredBase = bundle.ashlings.find((a) => a.id === 'slag-carapace')!;
+    const runnerBase = bundle.ashlings.find((a) => a.id === 'cinder-dart')!;
+    bundle.ashlings = bundle.ashlings.map((a) => {
+      if (a.id === armoredBase.id) {
+        return {
+          ...a,
+          hp: 40,
+          shield: 40,
+          armorHardness: 0,
+          shieldDamageReduction: 0,
+          speed: 5,
+          contactDamage: 0,
+          threatWeight: 100,
+        };
+      }
+      if (a.id === runnerBase.id) {
+        return {
+          ...a,
+          hp: 50,
+          shield: 0,
+          armorHardness: 0,
+          speed: 5000,
+          contactDamage: 20,
+          attackCooldownSec: 0.4,
+          threatWeight: 50,
+        };
+      }
+      return a;
+    });
+    bundle.tides = [
+      {
+        ...baseTide,
+        tideNumber: 1,
+        hpScale: 1,
+        groups: [
+          // Escort #1 at t=0 (pre-telegraph): 1-shot by Shot #1 -> pulse #1 strips Boss shield 200 -> 92
+          { ashlingId: armoredBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+          // Fast hull scratch at t=0.05s: lands 1 hit (-20 HP) at t~0.45s, then 1-shot by Shot #2 at t=1.0s
+          { ashlingId: runnerBase.id, count: 1, startDelaySec: 0.05, intervalSec: 1 },
+          // Escort #2 at t=1.50s (prioritized via threatWeight:100): 1-shot by Shot #3 at t=2.0s during Boss barrage telegraph
+          // -> pulse #2 strips Boss 92 -> 42.32 (stripped 49.68 >= 30 threshold) -> 60 backfire shatters 42.32 -> 0 -> pulse #3!
+          { ashlingId: armoredBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+        ],
+      },
+    ];
+    bundle.tidebringers = [
+      {
+        ...def,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 1000, // 3% Law barrage threshold = 30 dmg; shieldGrantRatio = 0.20 -> 200 shield -> 30% backfire = 60 shield
+        phases: [
+          {
+            ...def.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            speed: 0,
+            stopRange: 500,
+            shieldGrantRatio: 0.2,
+            shieldDamageReduction: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              range: 1100,
+              intervalSec: 1.5, // opening lead 0.35 * 1.5 = 0.525s -> telegraph active across t = [0.525s, 3.525s]
+              telegraphSec: 3.0,
+              projectileCount: 1,
+              damagePerHit: 10,
+            },
+            ruleOverride: def.phases[1]!.ruleOverride,
+          },
+          { ...def.phases[1]!, phaseIndex: 2, hpThresholdRatio: 0.5, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+          { ...def.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.2, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+        ],
+      },
+    ];
+    const customTurret = {
+      ...TURRET_BY_ID.ridgebreaker,
+      stats: {
+        ...TURRET_BY_ID.ridgebreaker.stats,
+        damage: 100,
+        fireRate: 1.0,
+        pierce: 1,
+        knockback: 0,
+        range: 1100,
+        critChance: 0,
+        heatPerShot: 0,
+      },
+    };
+    bundle.turrets = TURRETS.map((t) => (t.id === 'ridgebreaker' ? customTurret : t));
+
+    const res = simulateRun({
+      data: bundle,
+      turretId: 'ridgebreaker',
+      seed: 20261202,
+      profile: 'tactical',
+      enableDraft: false,
+      startingCardIds: [salvageCard.id],
+    });
+    expect(res.won).toBe(true);
+    expect(res.telemetry.totalKills).toBe(4);
+    expect(res.telemetry.shotsFired).toBe(13);
+    expect(
+      res.telemetry.armorSalvagePulses,
+      '[R18-2 sim.ts] escort #1 + escort #2 + Boss backfire shield shatter = 3 salvage pulses',
+    ).toBe(3);
+    expect(
+      res.telemetry.hullRepaired,
+      '[R18-2 sim.ts] escort #2 + Boss backfire shatter heal hull twice after runner scratch',
+    ).toBeCloseTo(healOnBreak * 2, 5);
+  });
 });
