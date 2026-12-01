@@ -3979,6 +3979,26 @@ export class AshtideScene extends Phaser.Scene {
         if (this.accumulatorMs > FIXED_DT_MS * MAX_TICKS_PER_FRAME) {
           this.accumulatorMs = 0;
         }
+        if (ticksRan > 0) {
+          const phasePostTick = this.getSimPhase();
+          const holdingClimaxBarDrain =
+            phasePostTick === 'victory' && this.climaxVictoryOutro.isHoldingSettlement();
+          if (
+            phasePostTick === 'combat' ||
+            phasePostTick === 'intermission' ||
+            holdingClimaxBarDrain
+          ) {
+            const bossPres = this.bossPresentation.getState();
+            const barVisible = bossPres.bar.visible && bossPres.bar.alpha > 0.01;
+            const liveLawActive =
+              !holdingClimaxBarDrain &&
+              barVisible &&
+              getActiveTidebringerRuleOverride(this.sim) !== null;
+            if (this.bossLawBadgeVisible !== liveLawActive) {
+              this.syncDamageNumberTopBound(barVisible, undefined, liveLawActive);
+            }
+          }
+        }
         this.prevPhase = this.getSimPhase();
       } else {
         this.prevPhase = this.getSimPhase();
@@ -4221,8 +4241,24 @@ export class AshtideScene extends Phaser.Scene {
     this.sweepCalloutIsBossPriority = false;
     this.sweepCalloutBossKind = null;
     this.sweepCalloutLabel.setVisible(false);
+    this.resetTransientWorldFxPools();
     this.resetExpansionFxPools();
     this.renderInterp.snap(this.sim);
+  }
+
+  private resetTransientWorldFxPools(): void {
+    for (let i = 0; i < this.particles.length; i += 1) {
+      this.particles[i]!.active = false;
+    }
+    for (let i = 0; i < this.impactRings.length; i += 1) {
+      this.impactRings[i]!.active = false;
+    }
+    for (let i = 0; i < this.blastBands.length; i += 1) {
+      this.blastBands[i]!.active = false;
+    }
+    for (let i = 0; i < this.chainSweeps.length; i += 1) {
+      this.chainSweeps[i]!.active = false;
+    }
   }
 
   private enterUpgradePhase(): void {
@@ -4290,6 +4326,9 @@ export class AshtideScene extends Phaser.Scene {
     this.asherByIdLen = -1;
     this.activeBulwarkEmitterCount = 0;
     this.hadRedlineProjectileInFlight = false;
+    this.hordeSpecialFx.reset();
+    this.hitFlashController.reset();
+    this.resetTransientWorldFxPools();
     this.resetExpansionFxPools();
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.clearPendingTouchModalTaps();
@@ -7296,18 +7335,7 @@ export class AshtideScene extends Phaser.Scene {
     this.damageNumberPool.clear();
     this.damageNumberPool.clearCorridorExclusion();
     this.damageNumberRenderer.render([]);
-    for (let i = 0; i < this.particles.length; i += 1) {
-      this.particles[i]!.active = false;
-    }
-    for (let i = 0; i < this.impactRings.length; i += 1) {
-      this.impactRings[i]!.active = false;
-    }
-    for (let i = 0; i < this.blastBands.length; i += 1) {
-      this.blastBands[i]!.active = false;
-    }
-    for (let i = 0; i < this.chainSweeps.length; i += 1) {
-      this.chainSweeps[i]!.active = false;
-    }
+    this.resetTransientWorldFxPools();
     this.resetExpansionFxPools();
 
     this.cameras.main.setScroll(0, 0);
@@ -8829,7 +8857,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       } else if (ev.type === 'boss_phase_change') {
-        if (!triggeredHitstop && this.hitstopController.trigger('crit')) {
+        if (this.hitstopController.trigger('crit')) {
           triggeredHitstop = true;
         }
       } else if (
@@ -8837,7 +8865,7 @@ export class AshtideScene extends Phaser.Scene {
         ev.abilityKind === 'charge_interrupt' &&
         ev.phase === 'trigger'
       ) {
-        if (!triggeredHitstop && this.hitstopController.trigger('crit')) {
+        if (this.hitstopController.trigger('crit')) {
           triggeredHitstop = true;
         }
       } else if (
@@ -14269,57 +14297,67 @@ export class AshtideScene extends Phaser.Scene {
         const curtainY = isDownward ? frontY - curtainH : frontY;
         const curtainAlpha = flashVisible ? 0.14 + 0.1 * flashIntensity : 0.14;
         fx.fillStyle(0xff5a1f, curtainAlpha * fade);
-        fx.fillRect(band.leftX, curtainY, bandW, curtainH);
+        fillClippedRectFast(fx, band.leftX, curtainY, bandW, curtainH, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
       const wakeH = Math.min(trailSpan, 34);
       if (wakeH > 0) {
         const wakeY = isDownward ? frontY - wakeH : frontY;
         const wakeAlpha = flashVisible ? 0.22 + 0.22 * flashIntensity : 0.22;
         fx.fillStyle(0xf97316, wakeAlpha * fade);
-        fx.fillRect(band.leftX, wakeY, bandW, wakeH);
+        fillClippedRectFast(fx, band.leftX, wakeY, bandW, wakeH, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
 
       if (flashVisible) {
         // Incandescent orange-to-white leading heat wall scaled monotonically by flashIntensity
         fx.fillStyle(0xff6b1a, (0.45 + 0.4 * flashIntensity) * fade);
-        fx.fillRect(band.leftX, frontY - 4, bandW, 10);
+        fillClippedRectFast(fx, band.leftX, frontY - 4, bandW, 10, WORLD_HIGHWAY_CLIP_BOUNDS);
         fx.fillStyle(0xfef08a, (0.52 + 0.4 * flashIntensity) * fade);
-        fx.fillRect(band.leftX, frontY - 2, bandW, 5);
+        fillClippedRectFast(fx, band.leftX, frontY - 2, bandW, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
         const frontAlpha = (0.34 + 0.58 * flashIntensity) * fade;
         if (typeof fx.fillTriangle === 'function') {
           fx.fillStyle(0xfff7ed, frontAlpha);
-          fx.fillRect(band.leftX, frontY - 1.25, bandW, 2.5);
+          fillClippedRectFast(fx, band.leftX, frontY - 1.25, bandW, 2.5, WORLD_HIGHWAY_CLIP_BOUNDS);
         } else {
-          fx.lineStyle(2.5, 0xfff7ed, frontAlpha);
-          fx.beginPath();
-          fx.moveTo(band.leftX, frontY);
-          fx.lineTo(band.rightX, frontY);
-          fx.strokePath();
+          const lineY = clamp(frontY, WORLD_HIGHWAY_CLIP_BOUNDS.minY, WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
+          const lineX0 = Math.max(band.leftX, WORLD_HIGHWAY_CLIP_BOUNDS.minX);
+          const lineX1 = Math.min(band.rightX, WORLD_HIGHWAY_CLIP_BOUNDS.maxX);
+          if (lineX1 > lineX0) {
+            fx.lineStyle(2.5, 0xfff7ed, frontAlpha);
+            fx.beginPath();
+            fx.moveTo(lineX0, lineY);
+            fx.lineTo(lineX1, lineY);
+            fx.strokePath();
+          }
         }
 
         // Road-edge containment ticks highlighting full 5-lane width (strictly >= 0% steady luminance)
         const edgeTickH = Math.min(trailSpan + 6, 28);
         const edgeTickY = isDownward ? frontY - edgeTickH + 4 : frontY - 4;
         fx.fillStyle(0xfef3c7, (0.64 + 0.18 * flashIntensity) * fade);
-        fx.fillRect(band.leftX, edgeTickY, 4, edgeTickH);
-        fx.fillRect(band.rightX - 4, edgeTickY, 4, edgeTickH);
+        fillClippedRectFast(fx, band.leftX, edgeTickY, 4, edgeTickH, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillClippedRectFast(fx, band.rightX - 4, edgeTickY, 4, edgeTickH, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
         // Non-flashing WCAG 1.4.11 (>= 3.24:1) amber thermal front perimeter when flash is disabled
         if (typeof fx.fillTriangle === 'function') {
           fx.fillStyle(0xf59e0b, 0.62 * fade);
-          fx.fillRect(band.leftX, frontY - 1.1, bandW, 2.2);
+          fillClippedRectFast(fx, band.leftX, frontY - 1.1, bandW, 2.2, WORLD_HIGHWAY_CLIP_BOUNDS);
         } else {
-          fx.lineStyle(2.2, 0xf59e0b, 0.62 * fade);
-          fx.beginPath();
-          fx.moveTo(band.leftX, frontY);
-          fx.lineTo(band.rightX, frontY);
-          fx.strokePath();
+          const lineY = clamp(frontY, WORLD_HIGHWAY_CLIP_BOUNDS.minY, WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
+          const lineX0 = Math.max(band.leftX, WORLD_HIGHWAY_CLIP_BOUNDS.minX);
+          const lineX1 = Math.min(band.rightX, WORLD_HIGHWAY_CLIP_BOUNDS.maxX);
+          if (lineX1 > lineX0) {
+            fx.lineStyle(2.2, 0xf59e0b, 0.62 * fade);
+            fx.beginPath();
+            fx.moveTo(lineX0, lineY);
+            fx.lineTo(lineX1, lineY);
+            fx.strokePath();
+          }
         }
         const edgeTickH = Math.min(trailSpan + 6, 24);
         const edgeTickY = isDownward ? frontY - edgeTickH + 2 : frontY - 2;
         fx.fillStyle(0xf59e0b, 0.58 * fade);
-        fx.fillRect(band.leftX, edgeTickY, 3, edgeTickH);
-        fx.fillRect(band.rightX - 3, edgeTickY, 3, edgeTickH);
+        fillClippedRectFast(fx, band.leftX, edgeTickY, 3, edgeTickH, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillClippedRectFast(fx, band.rightX - 3, edgeTickY, 3, edgeTickH, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
     }
 
@@ -18165,9 +18203,9 @@ export class AshtideScene extends Phaser.Scene {
             ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
             : 0;
           const surgeColor = flashVisible
-            ? lerpColor(0xd97706, 0xfb923c, turretFlashScale)
-            : 0xd97706;
-          const surgeAlpha = 0.74 + 0.16 * turretFlashScale * (0.4 + 0.6 * surgePulse);
+            ? lerpColor(0xf59e0b, 0xfbbf24, turretFlashScale)
+            : 0xf59e0b;
+          const surgeAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
           const surgeA0 = arcStart + arcSpan * heatRatio;
           const surgeA1 = arcStart + arcSpan * projRatio;
           if (turretFastPath) {
@@ -19197,8 +19235,8 @@ export class AshtideScene extends Phaser.Scene {
           const surgePulse = hudFlashVis
             ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
             : 0;
-          const surgeColor = hudFlashVis ? lerpColor(0xd97706, 0xfb923c, hudFi) : 0xd97706;
-          const surgeAlpha = 0.74 + 0.16 * hudFi * (0.4 + 0.6 * surgePulse);
+          const surgeColor = hudFlashVis ? lerpColor(0xf59e0b, 0xfbbf24, hudFi) : 0xf59e0b;
+          const surgeAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
           const surgeX = heatBarX + heatBarW * heatRatio;
           const surgeW = Math.max(2, heatBarW * (projRatio - heatRatio));
           g.fillStyle(surgeColor, surgeAlpha);
