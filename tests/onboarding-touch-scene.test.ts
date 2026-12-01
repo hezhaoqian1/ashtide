@@ -3057,7 +3057,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayGfx.clearCalls).toBe(idleUpgradeClears + 1);
     expect(s.upgradeCardSlots[1]!.badgeText.style.color).toBe('#fff5c0');
     expect(s.upgradeCardSlots[1]!.titleText.style.color).toBe('#fffdf7');
-    expect(s.upgradeCardSlots[1]!.summaryText.style.color).toBe('#e2e8f0');
+    expect(s.upgradeCardSlots[1]!.summaryText.style.color).toBe('#f1f5f9');
     expect(s.upgradeCardSlots[0]!.badgeText.style.color).toBe('#e89b3c');
     expect(s.upgradeCardSlots[2]!.badgeText.style.color).toBe('#e89b3c');
     expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
@@ -4274,7 +4274,8 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         for (let slotIdx = 0; slotIdx < cfg.displayCount; slotIdx += 1) {
           const choice = batch[slotIdx]!;
           const summaryText = s.upgradeCardSlots[slotIdx]!.summaryText;
-          const m = measureWrappedHeight(summaryText, choice.summary);
+          const renderedSummary = summaryText.text || choice.summary;
+          const m = measureWrappedHeight(summaryText, renderedSummary);
 
           expect(m.fs).toBeGreaterThanOrEqual(cfg.minFs);
           expect(
@@ -4283,9 +4284,9 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
           ).toBeLessThanOrEqual(maxSummaryHeightPx);
 
           if (choice.id === 'survival-reactive-counterbarrage') {
-            expect(m.fs).toBeGreaterThanOrEqual(cfg.displayCount === 3 ? 9.5 : 8.5);
-            expect(m.fs).toBeLessThanOrEqual(11);
-            expect(m.lines).toBeLessThanOrEqual(6);
+            expect(m.fs).toBeGreaterThanOrEqual(cfg.displayCount === 3 ? 12 : 11);
+            expect(m.fs).toBeLessThanOrEqual(14);
+            expect(m.lines).toBeLessThanOrEqual(2);
             if (cfg.displayCount === 3) {
               checkedReactive3Card = true;
             } else {
