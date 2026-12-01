@@ -10235,6 +10235,148 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     });
     expect(loadMetaSave(backingQuotaFuture, { readOnly: true }).data.ash).toBe(120);
   });
+
+  it('Wave-11 BUG-2: clears stale .bak-only partial save failure status when external tab writes healthy mirror or clears storage, with 0 spurious writes', () => {
+    // 1. Runtime .bak-only partial failure -> Tab B writes healthy mirror (both new progression & same-state .bak heal)
+    const backing = createMemoryStorage();
+    saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+    let blockBackupWrite = false;
+    let storeWriteCount = 0;
+    const flakyStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        storeWriteCount += 1;
+        if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+          throw new Error('QuotaExceededError: backup full');
+        }
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+    const tabA = new MetaProgressionStore(flakyStorage);
+    let listenerCalls = 0;
+    tabA.subscribe(() => {
+      listenerCalls += 1;
+    });
+
+    blockBackupWrite = true;
+    const buy = tabA.purchaseBonus('hull_reinforce'); // -20 Ash -> 80 Ash; primary succeeds, .bak throws
+    expect(buy.ok).toBe(true);
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getLastSaveResult().primarySaved).toBe(true);
+    expect(tabA.getLastSaveResult().backupSaved).toBe(false);
+
+    // 1a. Tab B heals .bak with identical healthy state -> Tab A syncFromStorage clears stale error with 0 writes & notifies!
+    blockBackupWrite = false;
+    const rawPrimaryAfterBuy = backing.getItem(META_SAVE_KEY)!;
+    backing.setItem(META_SAVE_BACKUP_KEY, rawPrimaryAfterBuy);
+    const writesBeforeHealSync = storeWriteCount;
+    const callsBeforeHealSync = listenerCalls;
+    expect(tabA.syncFromStorage()).toBe(false); // state unchanged, only saveStatusChanged
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(storeWriteCount).toBe(writesBeforeHealSync); // 0 spurious writes!
+    expect(listenerCalls).toBe(callsBeforeHealSync + 1); // listeners refreshed!
+
+    // 1b. Second .bak-only failure -> Tab B settles new run (healthy primary + .bak) -> clears error & syncs state with 0 writes!
+    blockBackupWrite = true;
+    expect(tabA.purchaseBonus('barrel_calibration').ok).toBe(true); // -22 Ash -> 58 Ash
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getLastSaveResult().primarySaved).toBe(true);
+    expect(tabA.getLastSaveResult().backupSaved).toBe(false);
+    blockBackupWrite = false;
+    const tabB = new MetaProgressionStore(backing);
+    tabB.settleRun({ outcome: 'defeat', finalTide: 4, kills: 100 }); // +20 Ash -> 78 Ash (writes healthy primary + .bak)
+    const writesBeforeTabBSync = storeWriteCount;
+    const callsBeforeTabBSync = listenerCalls;
+    expect(tabA.syncFromStorage()).toBe(true);
+    expect(tabA.getState().ash).toBe(78);
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(storeWriteCount).toBe(writesBeforeTabBSync);
+    expect(listenerCalls).toBe(callsBeforeTabBSync + 1);
+
+    // 2. Boot .bak-only heal failure (v1 -> v2 primary ok, .bak throws) -> external healthy mirror clears error
+    const bootBacking = createMemoryStorage();
+    const v1Payload = {
+      schemaVersion: 1,
+      ash: 60,
+      totalAshEarned: 60,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      unlockedCardIds: [],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      runsPlayed: 1,
+      bestTide: 4,
+      bestScore: 500,
+    };
+    const v1Raw = JSON.stringify({ v: 1, checksum: computeMetaChecksum(v1Payload), payload: v1Payload });
+    bootBacking.setItem(META_SAVE_KEY, v1Raw);
+    let bootBlockBackup = true;
+    let bootWrites = 0;
+    const bootFlaky: StorageLike = {
+      getItem: (k) => bootBacking.getItem(k),
+      setItem: (k, v) => {
+        bootWrites += 1;
+        if (bootBlockBackup && k === META_SAVE_BACKUP_KEY) {
+          throw new Error('QuotaExceededError: boot backup full');
+        }
+        bootBacking.setItem(k, v);
+      },
+      removeItem: (k) => bootBacking.removeItem(k),
+    };
+    const bootStore = new MetaProgressionStore(bootFlaky);
+    expect(bootStore.getLastSaveResult().ok).toBe(false);
+    expect(bootStore.getLastSaveResult().primarySaved).toBe(true);
+    expect(bootStore.getLastSaveResult().backupSaved).toBe(false);
+    bootBlockBackup = false;
+    bootBacking.setItem(META_SAVE_BACKUP_KEY, bootBacking.getItem(META_SAVE_KEY)!);
+    const bootWritesBefore = bootWrites;
+    bootStore.syncFromStorage();
+    expect(bootStore.getLastSaveResult().ok).toBe(true);
+    expect(bootWrites).toBe(bootWritesBefore);
+
+    // 3. Stale .bak-only error cleared cleanly on external storage clear (case 'empty')
+    blockBackupWrite = true;
+    expect(tabA.purchaseBonus('cooling_manifold').ok).toBe(true); // -20 Ash -> 58 Ash
+    expect(tabA.getLastSaveResult().ok).toBe(false);
+    expect(tabA.getLastSaveResult().primarySaved).toBe(true);
+    expect(tabA.getLastSaveResult().backupSaved).toBe(false);
+    blockBackupWrite = false;
+    backing.removeItem(META_SAVE_KEY);
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    const callsBeforeEmpty = listenerCalls;
+    tabA.syncFromStorage();
+    expect(tabA.getLastSaveResult().ok).toBe(true);
+    expect(listenerCalls).toBe(callsBeforeEmpty + 1);
+
+    // 4. Negative guard: genuine unsaved primary failure (pendingMutations > 0) is NOT falsely cleared on external empty
+    //    while quota is still failing, and flushes cleanly once quota recovers
+    let blockAllWrites = true;
+    const primaryFailBacking = createMemoryStorage();
+    saveMetaSave(primaryFailBacking, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+    const primaryFailStorage: StorageLike = {
+      getItem: (k) => primaryFailBacking.getItem(k),
+      setItem: (k, v) => {
+        if (blockAllWrites) {
+          throw new Error('QuotaExceededError: disk full');
+        }
+        primaryFailBacking.setItem(k, v);
+      },
+      removeItem: (k) => primaryFailBacking.removeItem(k),
+    };
+    const pfStore = new MetaProgressionStore(primaryFailStorage);
+    expect(pfStore.purchaseBonus('hull_reinforce').ok).toBe(true); // queued in pendingMutations (80 Ash)
+    expect(pfStore.getLastSaveResult().ok).toBe(false);
+    expect(pfStore.getLastSaveResult().primarySaved).toBe(false);
+    primaryFailBacking.removeItem(META_SAVE_KEY);
+    primaryFailBacking.removeItem(META_SAVE_BACKUP_KEY);
+    pfStore.syncFromStorage(); // still blocked -> must remain ok: false!
+    expect(pfStore.getLastSaveResult().ok).toBe(false);
+    expect(pfStore.getState().bonusLevels.hull_reinforce).toBe(1);
+    blockAllWrites = false;
+    pfStore.syncFromStorage(); // quota freed -> flushes queued purchase cleanly!
+    expect(pfStore.getLastSaveResult().ok).toBe(true);
+    expect(loadMetaSave(primaryFailBacking, { readOnly: true }).data.bonusLevels.hull_reinforce).toBe(1);
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
