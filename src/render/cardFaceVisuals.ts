@@ -94,6 +94,8 @@ export interface WorldDeployableDrawInput {
   readonly maxTicks: number;
   readonly relayCooldownTicks: number;
   readonly actionCooldownTicks?: number | undefined;
+  readonly ammoCharges?: number | undefined;
+  readonly maxAmmoCharges?: number | undefined;
 }
 
 export interface DeployableDrawOptions {
@@ -2117,6 +2119,74 @@ export function drawWorldDeployable(
     if (effFlash > 0) {
       g.lineStyle(1.1, ledColor, effFlash * 0.42);
       strokePolyRing(g, ledX, ledY, Math.max(3.6, r * 0.30), 6);
+    }
+
+    // #55 Wing magazine charge indicator (compact discrete pips or bar strictly inside pedestal via fillRect)
+    const hasAmmoInfo =
+      (dep.ammoCharges !== undefined && Number.isFinite(dep.ammoCharges)) ||
+      (dep.maxAmmoCharges !== undefined &&
+        Number.isFinite(dep.maxAmmoCharges) &&
+        dep.maxAmmoCharges > 0);
+    if (hasAmmoInfo) {
+      const rawMax =
+        dep.maxAmmoCharges !== undefined &&
+        Number.isFinite(dep.maxAmmoCharges) &&
+        dep.maxAmmoCharges > 0
+          ? Math.trunc(dep.maxAmmoCharges)
+          : 4;
+      const maxCharges = clamp(rawMax, 1, 16);
+      const rawCharges =
+        dep.ammoCharges !== undefined && Number.isFinite(dep.ammoCharges)
+          ? Math.trunc(dep.ammoCharges)
+          : 0;
+      const charges = clamp(rawCharges, 0, maxCharges);
+      const bgPadX = 0.6;
+      const bgPadY = 0.5;
+      const borderInset = 0.85;
+      const chamferLimit = 2 * padHalf - padCut - borderInset;
+      const trayH = Math.max(2.2, Math.min(r * 0.21, padHalf * 0.34));
+      const bgH = trayH + bgPadY * 2;
+      const bottomInset = Math.max(1.15, r * 0.09);
+      const bgBottomDy = Math.max(bgH * 0.5, padHalf - bottomInset);
+      const bgTopDy = bgBottomDy - bgH;
+      const maxCornerDy = Math.max(Math.abs(bgBottomDy), Math.abs(bgTopDy));
+      const maxBgHalfW = Math.min(padHalf - borderInset, chamferLimit - maxCornerDy);
+      if (maxBgHalfW > bgPadX + 0.5) {
+        const bgW = maxBgHalfW * 2;
+        const bgX = dep.x - maxBgHalfW;
+        const bgY = dep.y + bgTopDy;
+        const trayW = bgW - bgPadX * 2;
+        const trayX = dep.x - trayW * 0.5;
+        const trayY = bgY + bgPadY;
+        const litColor = lerpColorHex(0x36b89e, 0x6ee7cf, effFlash);
+        const litAlpha = lerp(0.86, 1.0, effFlash);
+        const emptyColor = 0x3b4452;
+
+        g.fillStyle(0x141820, 0.94);
+        g.fillRect(bgX, bgY, bgW, bgH);
+
+        const pipGap = 1.2;
+        const pipW = (trayW - pipGap * (maxCharges - 1)) / maxCharges;
+        if (maxCharges <= 6 && pipW >= 1.5) {
+          for (let p = 0; p < maxCharges; p += 1) {
+            const isLit = p < charges;
+            g.fillStyle(isLit ? litColor : emptyColor, isLit ? litAlpha : 0.88);
+            g.fillRect(trayX + p * (pipW + pipGap), trayY, pipW, trayH);
+          }
+        } else {
+          g.fillStyle(emptyColor, 0.88);
+          g.fillRect(trayX, trayY, trayW, trayH);
+          if (charges > 0) {
+            g.fillStyle(litColor, litAlpha);
+            g.fillRect(
+              trayX,
+              trayY,
+              Math.min(trayW, Math.max(Math.min(2, trayW), trayW * (charges / maxCharges))),
+              trayH,
+            );
+          }
+        }
+      }
     }
     return;
   }
