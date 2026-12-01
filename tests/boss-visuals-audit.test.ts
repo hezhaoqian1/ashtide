@@ -6197,4 +6197,86 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       }
     });
   });
+
+  describe('Commit #26 — R10 Boss Vertical Highway Clipping (TOP_ENGAGE_Y=74 & DEFENSE_LINE_Y=820)', () => {
+    it('1. [R10-1 · P1] clips ALL 4 Bosses across Forms 1-3 strictly inside [TOP_ENGAGE_Y, DEFENSE_LINE_Y] during walk-in and wall contact (0 WebGL strokePath)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      const factories = [
+        {
+          label: 'Ironspine',
+          tide: 5,
+          make: (formIndex: 1 | 2 | 3, y: number) =>
+            makeIronspineAsher({ id: 2600 + formIndex, formIndex, x: 270, y, radius: 28.5 }),
+        },
+        {
+          label: 'Veilcaster',
+          tide: 10,
+          make: (formIndex: 1 | 2 | 3, y: number) =>
+            makeVeilcasterAsher({ id: 2610 + formIndex, formIndex, x: 270, y }),
+        },
+        {
+          label: 'Breachfang',
+          tide: 15,
+          make: (formIndex: 1 | 2 | 3, y: number) =>
+            makeBreachfangAsher({ id: 2620 + formIndex, formIndex, x: 270, y }),
+        },
+        {
+          label: 'Ashencrown',
+          tide: 20,
+          make: (formIndex: 1 | 2 | 3, y: number) =>
+            makeAshencrownAsher({ id: 2630 + formIndex, formIndex, x: 270, y }),
+        },
+      ] as const;
+
+      const yCases = [
+        { posLabel: 'walk-in-top', y: TOP_ENGAGE_Y + 12 },
+        { posLabel: 'wall-contact', y: DEFENSE_LINE_Y },
+      ] as const;
+
+      for (const f of factories) {
+        for (const formIndex of [1, 2, 3] as const) {
+          for (const yc of yCases) {
+            const boss = f.make(formIndex, yc.y);
+            // Activate Top Boss HP Bar as in live gameplay so fallback overhead bar is suppressed
+            s.bossPresentation.update({
+              tide: f.tide,
+              tideTick: 200,
+              pendingSpawns: [],
+              activeBoss: {
+                id: boss.id,
+                name: boss.name,
+                x: boss.x,
+                y: boss.y,
+                radius: boss.radius,
+                hp: boss.hp,
+                maxHp: boss.maxHp,
+                shield: boss.shield,
+                maxShield: boss.maxShield,
+                formIndex: boss.formIndex,
+                tidebringerId: boss.tidebringerId,
+              },
+              dtMs: 16,
+            });
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, boss, boss.x, boss.y, 1, 'elite', true);
+            const tag = `${f.label} F${formIndex} ${yc.posLabel}`;
+            expect(s.worldGfx.strokePathCount, `${tag} zero WebGL strokePath`).toBe(0);
+            for (const op of s.worldGfx.ops) {
+              if (op.op === 'tri') {
+                for (const vy of [op.y, op.y1, op.y2].filter((v): v is number => v !== undefined)) {
+                  expect(vy, `${tag} tri Y >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+                  expect(vy, `${tag} tri Y <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+                }
+              } else if (op.op === 'rect' && op.y !== undefined && op.h !== undefined && op.h > 0) {
+                expect(op.y, `${tag} rect Y >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+                expect(op.y + op.h, `${tag} rect Y+H <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(
+                  DEFENSE_LINE_Y + 1e-4,
+                );
+              }
+            }
+          }
+        }
+      }
+    });
+  });
 });
