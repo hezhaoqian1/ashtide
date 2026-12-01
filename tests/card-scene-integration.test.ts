@@ -2304,14 +2304,18 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.sim.projectiles = [];
       s.sim.deployables = [];
 
-      // Baseline empty fx draw
-      s.sim.ashers = [makeTestAsher({ id: 101, y: 360 })];
+      // Baseline empty fx/world draw (unmarked engageable asher)
+      s.sim.ashers = [makeTestAsher({ id: 101, x: 260, y: 360 })];
       s.fxGfx.resetStats();
+      s.worldGfx.resetStats();
       s.renderWorld(1);
       const baseFxLines = s.fxGfx.lines.length;
       const baseFxTris = s.fxGfx.triangles.length;
+      const baseWorldTris = s.worldGfx.triangles.length;
 
-      // Active engageable asher with all 3 expansion markers
+      // Active engageable non-Boss asher with all 3 expansion markers:
+      // Commit #44 [R20-3] routes non-Boss expansion markers to depth-10 worldGfx (below Boss Pass 3)
+      // while keeping pure fillTriangle quads (zero strokePath/arc/fillPath).
       s.sim.ashers = [
         makeTestAsher({
           id: 102,
@@ -2323,15 +2327,29 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         }),
       ];
       s.fxGfx.resetStats();
+      s.worldGfx.resetStats();
       s.renderWorld(1);
       expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.worldGfx.nanCount).toBe(0);
       expect(s.fxGfx.arcCalls).toBe(0);
+      expect(s.worldGfx.arcCalls).toBe(0);
       expect(s.fxGfx.fillPathCalls).toBe(0);
+      expect(s.worldGfx.fillPathCalls).toBe(0);
       // [R34-D1]: drawAsherExpansionMarkers renders markers with pure fillTriangle quads (zero strokePath)
       expect(s.fxGfx.strokePathCalls).toBe(0);
-      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris + 10);
+      expect(s.worldGfx.strokePathCalls).toBe(0);
+      expect(s.worldGfx.triangles.length).toBeGreaterThan(baseWorldTris + 10);
+      expect(s.fxGfx.triangles.length).toBe(baseFxTris);
 
-      // Dead or above TOP_ENGAGE_Y ashers must NOT draw markers
+      // Dead or above TOP_ENGAGE_Y ashers must NOT draw markers (compare marked vs unmarked exact worldGfx tris)
+      s.sim.ashers = [
+        makeTestAsher({ id: 103, y: 20 }),
+        makeTestAsher({ id: 104, y: 360, hp: 0 }),
+      ];
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const unmarkedDeadOffscreenWorldTris = s.worldGfx.triangles.length;
+
       s.sim.ashers = [
         makeTestAsher({
           id: 103,
@@ -2350,10 +2368,13 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         }),
       ];
       s.fxGfx.resetStats();
+      s.worldGfx.resetStats();
       s.renderWorld(1);
       expect(s.fxGfx.strokePathCalls).toBe(0);
+      expect(s.worldGfx.strokePathCalls).toBe(0);
       expect(s.fxGfx.lines.length).toBe(baseFxLines);
       expect(s.fxGfx.triangles.length).toBe(baseFxTris);
+      expect(s.worldGfx.triangles.length).toBe(unmarkedDeadOffscreenWorldTris);
 
       // Engageable Boss renders expansion markers; entering Boss (invulnerable) does not
       s.sim.ashers = [
@@ -2403,9 +2424,48 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.fxGfx.nanCount).toBe(0);
       expect(s.fxGfx.triangles.length).toBe(baseFxTris);
 
-      // Strict highway boundary clipping on drawAsherExpansionMarkers in Pass 2 & Pass 3:
+      // Strict highway boundary clipping on drawAsherExpansionMarkers in Pass 2 (worldGfx) & Pass 3 (fxGfx):
       // right-edge asher (x = ROAD_RIGHT - radius), bottom-edge asher & Boss (y = 815..816), top-edge asher (y = 58)
       const eps = 1e-4;
+      const triKey = (tri: { x0: number; y0: number; x1: number; y1: number; x2: number; y2: number }): string =>
+        `${tri.x0.toFixed(3)},${tri.y0.toFixed(3)},${tri.x1.toFixed(3)},${tri.y1.toFixed(3)},${tri.x2.toFixed(3)},${tri.y2.toFixed(3)}`;
+      const assertTrisClipped = (
+        tris: ReadonlyArray<{ x0: number; y0: number; x1: number; y1: number; x2: number; y2: number }>,
+        minY: number,
+        label: string,
+      ): void => {
+        for (const tri of tris) {
+          for (const px of [tri.x0, tri.x1, tri.x2]) {
+            expect(px, `${label} tri x`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
+            expect(px, `${label} tri x`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
+          }
+          for (const py of [tri.y0, tri.y1, tri.y2]) {
+            expect(py, `${label} tri y`).toBeGreaterThanOrEqual(minY - eps);
+            expect(py, `${label} tri y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
+          }
+        }
+      };
+      const extractAddedWorldTris = (
+        baseTris: ReadonlyArray<{ x0: number; y0: number; x1: number; y1: number; x2: number; y2: number }>,
+        markedTris: ReadonlyArray<{ x0: number; y0: number; x1: number; y1: number; x2: number; y2: number }>,
+      ) => {
+        const counts = new Map<string, number>();
+        for (const t of baseTris) {
+          const k = triKey(t);
+          counts.set(k, (counts.get(k) ?? 0) + 1);
+        }
+        const added: Array<{ x0: number; y0: number; x1: number; y1: number; x2: number; y2: number }> = [];
+        for (const t of markedTris) {
+          const k = triKey(t);
+          const rem = counts.get(k) ?? 0;
+          if (rem > 0) {
+            counts.set(k, rem - 1);
+          } else {
+            added.push(t);
+          }
+        }
+        return added;
+      };
       const assertFxClipped = (minY: number, label: string): void => {
         for (const ln of s.fxGfx.lines) {
           expect(ln.x0, `${label} line x0`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
@@ -2417,19 +2477,19 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
           expect(ln.y1, `${label} line y1`).toBeGreaterThanOrEqual(minY - eps);
           expect(ln.y1, `${label} line y1`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
         }
-        for (const tri of s.fxGfx.triangles) {
-          for (const px of [tri.x0, tri.x1, tri.x2]) {
-            expect(px, `${label} tri x`).toBeGreaterThanOrEqual(ROAD_LEFT - eps);
-            expect(px, `${label} tri x`).toBeLessThanOrEqual(ROAD_RIGHT + eps);
-          }
-          for (const py of [tri.y0, tri.y1, tri.y2]) {
-            expect(py, `${label} tri y`).toBeGreaterThanOrEqual(minY - eps);
-            expect(py, `${label} tri y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + eps);
-          }
-        }
+        assertTrisClipped(s.fxGfx.triangles, minY, label);
       };
 
       // Right-edge asher + bottom-edge asher + top-edge emerging asher (no Boss HP bar -> minY = TOP_ENGAGE_Y = 74)
+      s.sim.ashers = [
+        makeTestAsher({ id: 201, x: ROAD_RIGHT - 17, y: 400, radius: 17 }),
+        makeTestAsher({ id: 202, x: 270, y: 816, radius: 17 }),
+        makeTestAsher({ id: 203, x: 220, y: 58, radius: 17 }),
+      ];
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const unmarkedBoundaryWorldTris = s.worldGfx.triangles.slice();
+
       s.sim.ashers = [
         makeTestAsher({
           id: 201,
@@ -2460,16 +2520,42 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         }),
       ];
       s.fxGfx.resetStats();
+      s.worldGfx.resetStats();
       s.renderWorld(1);
       expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.worldGfx.nanCount).toBe(0);
       expect(s.fxGfx.fillPathCalls).toBe(0);
-      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris);
-      assertFxClipped(TOP_ENGAGE_Y, 'boundary ashers');
+      expect(s.worldGfx.fillPathCalls).toBe(0);
+      expect(s.fxGfx.triangles.length).toBe(baseFxTris);
+      const boundaryMarkerTris = extractAddedWorldTris(unmarkedBoundaryWorldTris, s.worldGfx.triangles);
+      expect(boundaryMarkerTris.length).toBeGreaterThan(0);
+      assertTrisClipped(boundaryMarkerTris, TOP_ENGAGE_Y, 'boundary ashers (worldGfx)');
+      assertFxClipped(TOP_ENGAGE_Y, 'boundary ashers (fxGfx)');
 
-      // Bottom-edge Boss (Pass 3) + top-edge asher under active Boss HP bar (minY raised to 114)
+      // Bottom-edge Boss (Pass 3 fxGfx) + top-edge asher (Pass 2 worldGfx) under active Boss HP bar (minY raised to 114)
       const bossBar = s.bossPresentation.getState().bar;
       bossBar.visible = true;
       bossBar.alpha = 1;
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 204,
+          kind: 'tidebringer-ironspine',
+          archetype: 'warden',
+          isBoss: true,
+          formIndex: 1,
+          entranceComplete: true,
+          x: 270,
+          y: 815,
+          radius: 32,
+          hp: 900,
+          maxHp: 900,
+        }),
+        makeTestAsher({ id: 205, x: 200, y: 102, radius: 17 }),
+      ];
+      s.worldGfx.resetStats();
+      s.renderWorld(1);
+      const unmarkedBossBarWorldTris = s.worldGfx.triangles.slice();
+
       s.sim.ashers = [
         makeTestAsher({
           id: 204,
@@ -2498,11 +2584,16 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         }),
       ];
       s.fxGfx.resetStats();
+      s.worldGfx.resetStats();
       s.renderWorld(1);
       expect(s.fxGfx.nanCount).toBe(0);
+      expect(s.worldGfx.nanCount).toBe(0);
       expect(s.fxGfx.fillPathCalls).toBe(0);
       expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris);
-      assertFxClipped(114, 'bossBar active + bottom Boss');
+      const bossBarGruntMarkerTris = extractAddedWorldTris(unmarkedBossBarWorldTris, s.worldGfx.triangles);
+      expect(bossBarGruntMarkerTris.length).toBeGreaterThan(0);
+      assertTrisClipped(bossBarGruntMarkerTris, 114, 'bossBar active grunt markers (worldGfx)');
+      assertFxClipped(114, 'bossBar active + bottom Boss (fxGfx)');
       bossBar.visible = false;
       bossBar.alpha = 0;
     });
