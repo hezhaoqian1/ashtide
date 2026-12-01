@@ -7595,5 +7595,143 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         'Pass 2: 0 false Redline hit rings on Boss from passive #56 pylon pulse',
       ).toBe(false);
     });
+
+    it('[R45-D1 Red-Team R2 · P1] #56 relay -> #42 linkage (triggerArcPylonRelay): snapshots pre-pushback anchored Boss coords so downstream anchored target stays reachable, conductorArc.fromX/fromY matches bossArcHit.x/y, and Pass 1/2 leak zero Redline', () => {
+      const { s } = createSceneHarness('ridgebreaker');
+      s.accessibility = makeA11y(true, 1.0);
+      expect(applyUpgradeCard(s.sim, 'ballistics-arc-pylon-beacon', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'ballistics-arc-conductor', ALL_UPGRADE_CARDS)).toBe(true);
+      s.sim.tick = 40;
+      s.sim.tide = 5;
+      s.sim.phase = 'combat';
+      s.sim.tideState.tideTick = 300;
+      s.sim.turret.heat = 82;
+      s.sim.turret.inRedlineZone = true;
+      s.sim.turret.fireCooldown = 10;
+      s.sim.turret.overheated = false;
+      s.pointerDownLeft = false;
+
+      // Redline ridgebreaker shot sweeps (270, 518) -> (270, 498) through pylon (270, 500):
+      // - Anchored Boss (2600) at (360, 460): dist to pylon = hypot(90, -40) = 98.49 <= 120+38 (hit by #56 relay ->
+      //   charge_interrupt pushes Boss back 67.5px to (360, 392.5)!)
+      // - Anchored downstreamTarget (2601) at (440, 540):
+      //   dist to pylon = hypot(170, 40) = 174.64 > 120+21 (NOT directly hit by #56 relay)
+      //   dist from pre-hit Boss (360, 460) ~= 113.5 <= 123.75+21 = 144.75 (REACHABLE by #42 linkage!)
+      //   dist from post-pushback Boss (360, 392.5) ~= 168.2 > 144.75 (SILENTLY DROPPED if linkage reads drifted anchoredTarget.x/y!)
+      const bossStartX = 360;
+      const bossStartY = 460;
+      const boss = makeIronspineLungeBoss(2600, bossStartX, bossStartY, {
+        arcAnchorTicksLeft: 180,
+      });
+      const downstreamTarget = {
+        ...makeSlagAegis(2601, 440, 540, 0, 400),
+        armor: 0,
+        kbResist: 1,
+        arcAnchorTicksLeft: 180,
+      };
+      s.sim.ashers = [boss, downstreamTarget];
+      s.sim.deployables = [makeArcPylon(9601, 270, 500, 60, 0)];
+      const relayShot: Projectile = {
+        ...makeLinearProjectile(2610, 270, 518, -1200, 2, 'ridgebreaker', 'pierce_slug'),
+        damage: 60,
+        baseDamage: 60,
+        inRedline: true,
+      };
+      s.sim.projectiles = [relayShot];
+
+      const internals = s as unknown as {
+        hitSecondaryFlagsScratch: Uint8Array;
+        syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+        damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+      };
+      const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+      const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+      vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+        enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+        origEnqueue(hit);
+      });
+      internals.syncRedlineProjectiles(true, false, false);
+
+      s.update(100, 17);
+
+      const evs = s.sim.lastEvents;
+      const ciEv = evs.find(
+        (e): e is Extract<SimEvent, { type: 'boss_ability' }> =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === boss.id,
+      );
+      expect(ciEv, 'precondition: #56 relay triggered Boss charge_interrupt').toBeDefined();
+      expect(ciEv!.y, 'precondition: charge_interrupt pushed Boss back by exact 67.5px').toBeCloseTo(
+        bossStartY - 67.5,
+        4,
+      );
+
+      const relayArcs = evs.filter(
+        (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+          e.type === 'arc_chain' && e.viaPylon === true && e.arcSource === 'pylon',
+      );
+      const conductorArcs = evs.filter(
+        (e): e is Extract<SimEvent, { type: 'arc_chain' }> =>
+          e.type === 'arc_chain' && e.arcSource === 'conductor',
+      );
+      expect(relayArcs.length, 'precondition: #56 relay emitted 1 pylon arc to anchored Boss').toBe(1);
+      expect(
+        conductorArcs.length,
+        '#56 relay -> #42 linkage must start from pre-pushback Boss coords so downstream anchored target is not silently dropped',
+      ).toBe(1);
+
+      const bossArcHitIdx = evs.findIndex((e) => e.type === 'hit' && e.targetId === boss.id);
+      const downstreamHitIdx = evs.findIndex(
+        (e) => e.type === 'hit' && e.targetId === downstreamTarget.id,
+      );
+      expect(bossArcHitIdx, 'precondition: Boss #56 relay hit emitted').toBeGreaterThanOrEqual(0);
+      expect(
+        downstreamHitIdx,
+        '#42 linkage hit on downstream anchored target must be emitted after Boss relay hit',
+      ).toBeGreaterThan(bossArcHitIdx);
+
+      const bossArcHit = evs[bossArcHitIdx] as Extract<SimEvent, { type: 'hit' }>;
+      const downstreamHit = evs[downstreamHitIdx] as Extract<SimEvent, { type: 'hit' }>;
+      const relayArc = relayArcs[0]!;
+      const conductorArc = conductorArcs[0]!;
+      expect(Math.abs(relayArc.toX - bossArcHit.x)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(relayArc.toY - bossArcHit.y)).toBeLessThanOrEqual(1e-6);
+      expect(
+        Math.abs(conductorArc.fromX - bossArcHit.x),
+        '#42 conductorArc.fromX must match pre-pushback bossArcHit.x (<= 1e-6)',
+      ).toBeLessThanOrEqual(1e-6);
+      expect(
+        Math.abs(conductorArc.fromY - bossArcHit.y),
+        '#42 conductorArc.fromY must match pre-pushback bossArcHit.y (<= 1e-6)',
+      ).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(conductorArc.toX - downstreamHit.x)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(conductorArc.toY - downstreamHit.y)).toBeLessThanOrEqual(1e-6);
+
+      // Pass 1: both #56 relay hit and #42 linkage hit must be marked secondary (1)
+      expect(
+        internals.hitSecondaryFlagsScratch[bossArcHitIdx],
+        'Pass 1: Boss #56 relay hit must be marked secondary (1)',
+      ).toBe(1);
+      expect(
+        internals.hitSecondaryFlagsScratch[downstreamHitIdx],
+        'Pass 1: downstream #42 linkage hit must be marked secondary (1)',
+      ).toBe(1);
+
+      // Pass 2: zero Redline leakage onto either #56 relay or #42 linkage hit
+      expect(enqueuedHits.length, 'Pass 2: exactly 2 secondary arc hits enqueued').toBe(2);
+      const bossEnq = enqueuedHits.find((h) => h.targetId === String(boss.id));
+      const downstreamEnq = enqueuedHits.find((h) => h.targetId === String(downstreamTarget.id));
+      expect(bossEnq?.isRedline, 'Pass 2: Boss #56 relay hit must have isRedline === false').toBe(false);
+      expect(
+        downstreamEnq?.isRedline,
+        'Pass 2: downstream #42 linkage hit must have isRedline === false',
+      ).toBe(false);
+      expect(
+        s.impactRings.some((r) => r.active && r.color === 0xff6b2b && r.startRadius === 4),
+        'Pass 2: 0 false Redline hit rings from #56 relay -> #42 linkage',
+      ).toBe(false);
+    });
   });
 });

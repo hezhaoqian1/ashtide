@@ -421,6 +421,8 @@ const pylonRelayCandidatesScratch: Asher[] = [];
 const pylonRelayDistSqScratch: number[] = [];
 const pylonRelayHitIdsScratch: number[] = [];
 const pylonRelayAnchoredTargetsScratch: Asher[] = [];
+const pylonRelayAnchoredXScratch: number[] = [];
+const pylonRelayAnchoredYScratch: number[] = [];
 const quenchTargetsScratch: Asher[] = [];
 const fuelAirTargetsScratch: Asher[] = [];
 const shacklePartnerIdsScratch: number[] = [];
@@ -3808,6 +3810,8 @@ function handlePainShackleMainHit(
         sourceLastSend !== undefined &&
         sourceLastSend >= 0 &&
         state.tick - sourceLastSend < PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
+      const sourceX = target.x;
+      const sourceY = target.y;
       for (let i = 0; i < shacklePartnerIdsScratch.length; i += 1) {
         if (sourceOnCooldown) {
           break;
@@ -3832,12 +3836,10 @@ function handlePainShackleMainHit(
         shackleActiveLinksScratch[i]!.cooldownTicksLeft = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
         partner.lastPainShackleTransferTick = state.tick;
         target.lastPainShackleSourceTick = state.tick;
-        const fromX = target.x;
-        const fromY = target.y;
         const hitX = partner.x;
         const hitY = partner.y;
-        const dx = hitX - fromX;
-        const dy = hitY - fromY;
+        const dx = hitX - sourceX;
+        const dy = hitY - sourceY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const shackleArmorShred = clamp(
           sanitizeFinite(em.shackleArmorShred ?? 0.5, 0.5, 0, 1),
@@ -3864,8 +3866,8 @@ function handlePainShackleMainHit(
         events.push({
           type: 'arc_chain',
           tick: state.tick,
-          fromX,
-          fromY,
+          fromX: sourceX,
+          fromY: sourceY,
           toX: hitX,
           toY: hitY,
           damage: transferDmg,
@@ -4897,6 +4899,8 @@ function triggerArcPylonRelay(
   pylonRelayDistSqScratch.length = 0;
   pylonRelayHitIdsScratch.length = 0;
   pylonRelayAnchoredTargetsScratch.length = 0;
+  pylonRelayAnchoredXScratch.length = 0;
+  pylonRelayAnchoredYScratch.length = 0;
   try {
     collectNearestAshersInRadius(
       state,
@@ -4960,6 +4964,8 @@ function triggerArcPylonRelay(
       relayArcsEmitted += 1;
       if (wasAnchored) {
         pylonRelayAnchoredTargetsScratch.push(target);
+        pylonRelayAnchoredXScratch.push(hitX);
+        pylonRelayAnchoredYScratch.push(hitY);
       }
     }
 
@@ -4981,8 +4987,8 @@ function triggerArcPylonRelay(
         const anchoredTarget = pylonRelayAnchoredTargetsScratch[k]!;
         const used = triggerArcConductorChain(
           state,
-          anchoredTarget.x,
-          anchoredTarget.y,
+          pylonRelayAnchoredXScratch[k]!,
+          pylonRelayAnchoredYScratch[k]!,
           anchoredTarget,
           safePreRelayDmg,
           events,
@@ -5000,6 +5006,8 @@ function triggerArcPylonRelay(
     pylonRelayDistSqScratch.length = 0;
     pylonRelayHitIdsScratch.length = 0;
     pylonRelayAnchoredTargetsScratch.length = 0;
+    pylonRelayAnchoredXScratch.length = 0;
+    pylonRelayAnchoredYScratch.length = 0;
   }
 }
 
