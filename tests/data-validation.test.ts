@@ -4097,6 +4097,7 @@ describe('Ashtide game data validation', () => {
                 minHeatRatio: 0.001,
                 cooldownSec: 0.26,
                 recoveryDurationSec: 0.25,
+                minVentHeat: 10,
                 maxVentHeat: 100,
                 rangeRoadUnits: 999,
                 coneHalfAngleDeg: 90,
