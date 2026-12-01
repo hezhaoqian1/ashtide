@@ -53,6 +53,7 @@ import {
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
   GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_RECT,
+  ONBOARDING_ROAD_HINT_RECT,
   drawOnboardingCue,
   drawTouchAimTether,
   drawTouchCoolPad,
@@ -3230,6 +3231,7 @@ export class AshtideScene extends Phaser.Scene {
     throttleHighlightRect?: TouchRect;
     upgradeHighlightRect?: TouchRect;
     deferBanner: boolean;
+    showRoadHint: boolean;
   } = {
     view: createOnboardingViewScratch(),
     bossBarActive: false,
@@ -3237,11 +3239,13 @@ export class AshtideScene extends Phaser.Scene {
     flashEnabled: true,
     flashIntensity: 1,
     deferBanner: false,
+    showRoadHint: false,
   };
   private readonly upgradeHighlightRectScratch = { x: 0, y: 0, w: 0, h: 0 };
   private onboardingStepTagLabel!: Phaser.GameObjects.Text;
   private onboardingPromptLabel!: Phaser.GameObjects.Text;
   private onboardingConfirmLabel!: Phaser.GameObjects.Text;
+  private onboardingRoadHintLabel?: Phaser.GameObjects.Text;
   private spaceKey!: Phaser.Input.Keyboard.Key;
   private restartKey!: Phaser.Input.Keyboard.Key;
   private muteToggleKey!: Phaser.Input.Keyboard.Key;
@@ -8681,6 +8685,7 @@ export class AshtideScene extends Phaser.Scene {
       this.activeLaw2TempoSurge = false;
       this.bannerSubtitleText = '';
       this.bossPhaseSubLabel = undefined;
+      this.onboardingRoadHintLabel = undefined;
       this.arcChainBrightCooldownMs = 0;
       this.arcChainBrightBurstTick = -1;
       this.arcChainBrightBurstState = false;
@@ -9240,6 +9245,7 @@ export class AshtideScene extends Phaser.Scene {
     this.onboardingStepTagLabel?.setVisible(false);
     this.onboardingPromptLabel?.setVisible(false);
     this.onboardingConfirmLabel?.setVisible(false);
+    this.onboardingRoadHintLabel?.setVisible(false);
     this.overheatReticleLabel.setVisible(false);
     this.hideUpgradeOverlayTexts();
     this.hideEndOverlayTexts();
@@ -15529,6 +15535,22 @@ export class AshtideScene extends Phaser.Scene {
       },
     )
       .setOrigin(0, 0.5)
+      .setDepth(49)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.onboardingRoadHintLabel = this.createManagedText(
+      ONBOARDING_ROAD_HINT_RECT.x + ONBOARDING_ROAD_HINT_RECT.w * 0.5,
+      ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h * 0.5,
+      '',
+      {
+        fontFamily,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#f8fafc',
+      },
+    )
+      .setOrigin(0.5, 0.5)
       .setDepth(49)
       .setScrollFactor(0)
       .setVisible(false);
@@ -23647,6 +23669,7 @@ export class AshtideScene extends Phaser.Scene {
     this.onboardingStepTagLabel?.setVisible(false);
     this.onboardingPromptLabel?.setVisible(false);
     this.onboardingConfirmLabel?.setVisible(false);
+    this.onboardingRoadHintLabel?.setVisible(false);
   }
 
   private isBossOnboardingBannerActive(): boolean {
@@ -23707,6 +23730,13 @@ export class AshtideScene extends Phaser.Scene {
     const bossLawBadgeActive = bossBarActive && this.bossLawBadgeVisible;
     const deferBanner =
       shouldDeferOnboardingBanner(this.bannerTimerMs) || this.getAshlingDebutPlateBottomY() > 0;
+    const showRoadHint =
+      hudFastPath &&
+      view.active &&
+      view.cueTarget === 'road_aim' &&
+      deferBanner &&
+      !this.armoryOpen &&
+      this.sim?.phase === 'combat';
     // During upgrade phase, renderUpgradeOverlay() owns drawing the onboarding cue above the dark veil
     // on overlayGfx so we skip duplicate 60Hz hudGfx geometry while still syncing depth-66 text labels.
     if (hudFastPath && this.sim.phase !== 'upgrade') {
@@ -23722,10 +23752,12 @@ export class AshtideScene extends Phaser.Scene {
           : DEFAULT_THROTTLE_HIGHLIGHT_RECT;
       cueIn.upgradeHighlightRect = undefined;
       cueIn.deferBanner = deferBanner;
+      cueIn.showRoadHint = showRoadHint;
       drawOnboardingCue(g, cueIn);
     }
 
     if (!deferBanner && (view.bannerVisible || showingConfirm)) {
+      this.onboardingRoadHintLabel?.setVisible(false);
       const bossOnboardingMinY = bossLawBadgeActive ? 184 : 166;
       if (
         bossBarActive &&
@@ -23795,6 +23827,13 @@ export class AshtideScene extends Phaser.Scene {
       }
     } else {
       this.hideOnboardingCueLabels();
+      if (showRoadHint && this.onboardingRoadHintLabel) {
+        this.setTextIfChanged(
+          this.onboardingRoadHintLabel,
+          this.touchTracker.isTouchModeActive() ? '按住拖动瞄准开火' : '移动瞄准 · 自动开火',
+        );
+        this.onboardingRoadHintLabel.setVisible(true);
+      }
     }
   }
 
@@ -27261,6 +27300,7 @@ export class AshtideScene extends Phaser.Scene {
         cueIn.flashIntensity = this.accessibility.flashIntensity;
         cueIn.throttleHighlightRect = undefined;
         cueIn.deferBanner = false;
+        cueIn.showRoadHint = false;
         if (view.cueTarget === 'upgrade_cards' && displayCount > 0) {
           const totalH = displayCount * layout.cardH + Math.max(0, displayCount - 1) * layout.gap;
           this.upgradeHighlightRectScratch.x = UPGRADE_CARD_X - 4;
