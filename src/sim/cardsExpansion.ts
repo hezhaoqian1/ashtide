@@ -1040,7 +1040,7 @@ export function applyExpansionCardEffect(
     case 'arc_conductor_web': {
       em.hasArcConductor = true;
       em.arcDirectDamageMult = round4(
-        sanitizeFinite(effect.directDamageMultiplier, 0.84, 0.05, 10),
+        sanitizeFinite(effect.directDamageMultiplier, 0.88, 0.05, 10),
       );
       em.arcAnchorDurationTicks = Math.max(
         1,
@@ -1055,7 +1055,7 @@ export function applyExpansionCardEffect(
       );
       em.arcMaxHops = Math.max(1, Math.trunc(sanitizeFinite(effect.maxHops, 4, 1, 20)));
       em.arcDamageRatio = round4(
-        sanitizeFinite(effect.arcDamageRatio, 0.4, 0, 10),
+        sanitizeFinite(effect.arcDamageRatio, 0.45, 0, 10),
       );
       em.arcArmorShred = round4(
         clamp(sanitizeFinite(effect.armorShred, 0.45, 0, 1), 0, 1),
@@ -2190,7 +2190,7 @@ export function computeExpansionShotMods(
     out.directDamageMult *= sanitizeFinite(em.emberDirectDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
   if (em.hasArcConductor === true) {
-    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.84, 0.84, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
   }
   if (em.hasArcPylon === true) {
     out.directDamageMult *= sanitizeFinite(em.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
@@ -3014,7 +3014,7 @@ function triggerArcConductorChain(
   );
   const cappedTriggerDmg =
     specDmg > 0 ? Math.min(triggerDamage, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : triggerDamage;
-  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.4, 0.4, 0, 10);
+  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.45, 0.45, 0, 10);
   const arcShred = clamp(sanitizeFinite(em.arcArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
 
   arcVisitedAsherIdsScratch.length = 0;
@@ -3570,6 +3570,7 @@ function triggerFuelAirForCircleOverlap(
   overlapRadiusPx: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  requireEngageableTarget = false,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3585,6 +3586,8 @@ function triggerFuelAirForCircleOverlap(
   }
 
   const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? 15));
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
+  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   let bestIdx = -1;
   let bestId = Number.POSITIVE_INFINITY;
   const zones = state.burnZones;
@@ -3601,6 +3604,12 @@ function triggerFuelAirForCircleOverlap(
     const dy = cy - z.y;
     const reach = z.radius + overlapRadiusPx;
     if (dx * dx + dy * dy <= reach * reach) {
+      if (
+        requireEngageableTarget &&
+        !hasEngageableAsherInRadius(state, z.x, z.y, Math.min(maxRadiusPx, z.radius * radiusMult))
+      ) {
+        continue;
+      }
       if (z.id < bestId) {
         bestId = z.id;
         bestIdx = i;
@@ -3621,7 +3630,7 @@ export function checkMortarFuelAirDetonationExpansion(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
 ): boolean {
-  return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks);
+  return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks, true);
 }
 
 function handlePainShackleMainHit(
@@ -3741,13 +3750,17 @@ function handlePainShackleMainHit(
             }
             const linkId = state.nextEntityId;
             state.nextEntityId += 1;
+            const initialCooldownTicks =
+              prevTick === state.tick
+                ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
+                : inheritedCooldownTicks;
             shackles.push({
               id: linkId,
               aId: prevAsher.id,
               bId: target.id,
               remainingTicks: durationTicks,
               maxTicks: durationTicks,
-              cooldownTicksLeft: inheritedCooldownTicks,
+              cooldownTicksLeft: initialCooldownTicks,
             });
           }
         }
@@ -4176,7 +4189,7 @@ export function onMainHitAsherExpansion(
         const rawPreCrit = isCrit
           ? rawHitDamage / getEffectiveCritMultiplier(state)
           : rawHitDamage;
-        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.84, 0.84, 0.05, 10);
+        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
         const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,

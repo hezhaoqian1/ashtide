@@ -426,6 +426,61 @@ function isCardEligible(
     }
   }
 
+  if (
+    'conflictsWithCardIds' in policy &&
+    policy.conflictsWithCardIds !== undefined &&
+    policy.conflictsWithCardIds.length > 0
+  ) {
+    for (let i = 0; i < policy.conflictsWithCardIds.length; i += 1) {
+      const conflictId = policy.conflictsWithCardIds[i]!;
+      if (conflictId !== card.id && getUpgradeStackCount(state, conflictId) > 0) {
+        return false;
+      }
+    }
+  }
+
+  if (state.appliedUpgrades.length > 0) {
+    for (let i = 0; i < pool.length; i += 1) {
+      const other = pool[i]!;
+      if (other.id === card.id || getUpgradeStackCount(state, other.id) <= 0) {
+        continue;
+      }
+      const otherPolicy = other.draftPolicy;
+      if (
+        'conflictsWithCardIds' in otherPolicy &&
+        otherPolicy.conflictsWithCardIds !== undefined &&
+        otherPolicy.conflictsWithCardIds.includes(card.id)
+      ) {
+        return false;
+      }
+    }
+    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+      const appliedId = state.appliedUpgrades[i]!;
+      if (appliedId === card.id) {
+        continue;
+      }
+      let inPool = false;
+      for (let j = 0; j < pool.length; j += 1) {
+        if (pool[j]!.id === appliedId) {
+          inPool = true;
+          break;
+        }
+      }
+      if (inPool) {
+        continue;
+      }
+      const def = ALL_CARD_BY_ID[appliedId];
+      if (
+        def !== undefined &&
+        'conflictsWithCardIds' in def.draftPolicy &&
+        def.draftPolicy.conflictsWithCardIds !== undefined &&
+        def.draftPolicy.conflictsWithCardIds.includes(card.id)
+      ) {
+        return false;
+      }
+    }
+  }
+
   return true;
 }
 
