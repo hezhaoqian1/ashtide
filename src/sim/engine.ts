@@ -139,7 +139,12 @@ function isAsherInvulnerable(asher: Asher): boolean {
 
 function isOffspringInSpawnGrace(asher: Asher, currentTick: number): boolean {
   const spawnTick = asher.offspringSpawnTick;
-  return spawnTick !== undefined && spawnTick > 0 && currentTick <= spawnTick;
+  return (
+    spawnTick !== undefined &&
+    Number.isFinite(spawnTick) &&
+    spawnTick > 0 &&
+    currentTick <= spawnTick
+  );
 }
 
 function isAsherProtectedFromDamage(asher: Asher, currentTick: number): boolean {
@@ -3075,7 +3080,6 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
     snareKnockbackMult;
   const armorShred = clamp(
     sanitizeFinite(cm.overheatBlastArmorShred, 0, 0, 1) +
-      sanitizeFinite(cm.baseArmorShred, 0, 0, 1) +
       sanitizeFinite(cm.activeTideArmorShredBonus, 0, 0, 1),
     0,
     1,
@@ -8182,7 +8186,7 @@ function applyRangedBarrageDamage(
   const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
   const effectiveBreachMult = breachMult * incomingMult;
   let damage =
-    effectiveBreachMult === 1 ? safeBase : Math.round(safeBase * effectiveBreachMult);
+    effectiveBreachMult === 1 ? safeBase : round2(safeBase * effectiveBreachMult);
   if (damage <= 0) {
     return;
   }
@@ -8194,7 +8198,7 @@ function applyRangedBarrageDamage(
     state.cardMods.aegisCooldownTicks = aegisTicks;
     const singleBoltRaw = safeBase / safeBolts;
     const singleBoltDmg =
-      effectiveBreachMult === 1 ? singleBoltRaw : Math.round(singleBoltRaw * effectiveBreachMult);
+      effectiveBreachMult === 1 ? singleBoltRaw : round2(singleBoltRaw * effectiveBreachMult);
     damage = Math.max(0, round2(damage - singleBoltDmg));
     if (damage <= 0) {
       return;
@@ -8802,7 +8806,7 @@ function stepAshersAndBreaches(
                 const spitDamage =
                   effectiveBreachMult === 1
                     ? asher.contactDamage
-                    : Math.round(asher.contactDamage * effectiveBreachMult);
+                    : round2(asher.contactDamage * effectiveBreachMult);
                 const heatOnHit = sanitizeFinite(asher.turretHeatOnHit ?? 0, 0, 0, 1_000_000);
                 if (asher.selfDestructOnAttack === true) {
                   asher.hp = 0;
@@ -8859,17 +8863,17 @@ function stepAshersAndBreaches(
             asher.y = Math.min(stopY, asher.y + asher.vy * effectiveMoveMult * FIXED_DT);
             if (asher.y >= stopY) {
               asher.vy = 0;
-              if (
-                !asher.isBoss &&
-                asher.tidebringerId === undefined &&
-                (asher.turretHeatOnHit ?? 0) > 0 &&
-                (asher.rangedAttackIntervalTicks ?? 0) > 0
-              ) {
-                asher.rangedCooldownTicks = clampRangedReentryCooldown(
-                  asher.rangedCooldownTicks ?? asher.rangedAttackIntervalTicks!,
-                  asher.rangedAttackIntervalTicks!,
-                );
-              }
+            }
+            if (
+              !asher.isBoss &&
+              asher.tidebringerId === undefined &&
+              (asher.turretHeatOnHit ?? 0) > 0 &&
+              (asher.rangedAttackIntervalTicks ?? 0) > 0
+            ) {
+              asher.rangedCooldownTicks = clampRangedReentryCooldown(
+                asher.rangedCooldownTicks ?? asher.rangedAttackIntervalTicks!,
+                asher.rangedAttackIntervalTicks!,
+              );
             }
           }
         } else {
@@ -8925,7 +8929,7 @@ function stepAshersAndBreaches(
             const breachDamage =
               effectiveBreachMult === 1
                 ? asher.contactDamage
-                : Math.round(asher.contactDamage * effectiveBreachMult);
+                : round2(asher.contactDamage * effectiveBreachMult);
             const heatOnHit = sanitizeFinite(asher.turretHeatOnHit ?? 0, 0, 0, 1_000_000);
             const evLenBeforeAttack = events.length;
             const attackResult = resolveEnemyAttackOnTurret(

@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SimEvent, SimState, TurretDelivery } from '../src/sim/index.ts';
-import { WORLD_WIDTH } from '../src/sim/constants.ts';
+import {
+  DEFENSE_LINE_Y,
+  MAX_AIM_ANGLE,
+  MIN_AIM_ANGLE,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  TOP_ENGAGE_Y,
+  TURRET_MUZZLE_LENGTH,
+  WORLD_WIDTH,
+} from '../src/sim/constants.ts';
 import {
   DEFAULT_ACCESSIBILITY,
   HORDE_FX_ASPHALT_HEX,
@@ -1031,6 +1040,183 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
           }
         }
       }
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('[R31-D · P2] retains full muzzle-to-wall aim sightline dashes on low-flank aims (490,844), (50,844) & (480,795) clipped strictly to [50,490] x [74,906]', () => {
+    const { s, worldGfx } = createSceneHarness();
+    const SIGHT_CLIP_MAX_Y = 906;
+    const SIGHT_COOLING_HEX = 0x60a5fa;
+    const SIGHT_COOLING_ALPHA = 0.72;
+
+    s.sim.ashers = [];
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+    s.pointerDownLeft = false;
+
+    const extractSightlineTris = () => {
+      const back = worldGfx.triangles
+        .map((tri, index) => ({ tri, index }))
+        .filter(
+          ({ tri }) =>
+            tri.color === SIGHT_BACKING_HEX &&
+            Math.abs(tri.alpha - SIGHT_BACKING_ALPHA) < 1e-4,
+        );
+      const fg = worldGfx.triangles
+        .map((tri, index) => ({ tri, index }))
+        .filter(
+          ({ tri }) =>
+            tri.color === SIGHT_COOLING_HEX &&
+            Math.abs(tri.alpha - SIGHT_COOLING_ALPHA) < 1e-4,
+        );
+      return { back, fg };
+    };
+
+    const assertWithinProjectileBounds = (
+      tris: ReadonlyArray<{ readonly tri: RecordedTri }>,
+      label: string,
+    ) => {
+      for (const { tri } of tris) {
+        for (const vx of [tri.x0, tri.x1, tri.x2]) {
+          expect(vx, `${label}: vertex X >= ${ROAD_LEFT}`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+          expect(vx, `${label}: vertex X <= ${ROAD_RIGHT}`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+        }
+        for (const vy of [tri.y0, tri.y1, tri.y2]) {
+          expect(vy, `${label}: vertex Y >= ${TOP_ENGAGE_Y}`).toBeGreaterThanOrEqual(
+            TOP_ENGAGE_Y - 1e-3,
+          );
+          expect(vy, `${label}: vertex Y <= ${SIGHT_CLIP_MAX_Y}`).toBeLessThanOrEqual(
+            SIGHT_CLIP_MAX_Y + 1e-3,
+          );
+        }
+      }
+    };
+
+    // 1. Valid extreme low-flank aims (±9.2° clamped): entire sightline lives in y ∈ [824.6, 853.3] > DEFENSE_LINE_Y (820)
+    for (const flank of [
+      { label: 'low-flank-right (490,844)', x: ROAD_RIGHT, y: 844, wallX: ROAD_RIGHT - 1 },
+      { label: 'low-flank-left (50,844)', x: ROAD_LEFT, y: 844, wallX: ROAD_LEFT + 1 },
+    ] as const) {
+      const rawAngle = Math.atan2(flank.y - s.sim.turret.y, flank.x - s.sim.turret.x);
+      const aimAngle = Math.max(MIN_AIM_ANGLE, Math.min(MAX_AIM_ANGLE, rawAngle));
+      const aimDirX = Math.cos(aimAngle);
+      const aimDirY = Math.sin(aimAngle);
+      const sightStartX = s.sim.turret.x + aimDirX * (TURRET_MUZZLE_LENGTH + 8);
+      const sightStartY = s.sim.turret.y + aimDirY * (TURRET_MUZZLE_LENGTH + 8);
+      const expectedSightLen = Math.min(460, (flank.wallX - sightStartX) / aimDirX);
+      const expectedDashes = Math.ceil(expectedSightLen / 22);
+
+      s.aimX = flank.x;
+      s.aimY = flank.y;
+      s.sim.turret.aimAngle = aimAngle;
+      s.renderInterp.snap(s.sim);
+
+      worldGfx.clear();
+      s.renderWorld(1);
+      expect(worldGfx.strokePathCalls, `${flank.label}: zero strokePath`).toBe(0);
+
+      const { back, fg } = extractSightlineTris();
+      expect(
+        back.length,
+        `${flank.label}: backing triangles emitted for all ${expectedDashes} muzzle-to-wall dashes`,
+      ).toBeGreaterThanOrEqual(expectedDashes * 2);
+      expect(
+        fg.length,
+        `${flank.label}: foreground triangles match backing count`,
+      ).toBe(back.length);
+
+      for (let i = 0; i < fg.length; i += 2) {
+        expect(back[i]!.index, `${flank.label}: backing dash precedes fg dash`).toBeLessThan(
+          fg[i]!.index,
+        );
+      }
+
+      assertWithinProjectileBounds(back, `${flank.label} backing`);
+      assertWithinProjectileBounds(fg, `${flank.label} fg`);
+
+      // Verify full muzzle-to-wall continuity (starts near muzzle, reaches flank wall)
+      const fgXs = fg.flatMap(({ tri }) => [tri.x0, tri.x1, tri.x2]);
+      const fgYs = fg.flatMap(({ tri }) => [tri.y0, tri.y1, tri.y2]);
+      const minDistToMuzzle = fg.reduce((best, { tri }) => {
+        const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+        const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+        return Math.min(best, Math.hypot(cx - sightStartX, cy - sightStartY));
+      }, Number.POSITIVE_INFINITY);
+      expect(minDistToMuzzle, `${flank.label}: lead dash starts at turret muzzle`).toBeLessThan(10);
+      if (aimDirX > 0) {
+        expect(Math.max(...fgXs), `${flank.label}: sightline reaches right wall`).toBeGreaterThanOrEqual(
+          ROAD_RIGHT - 12,
+        );
+      } else {
+        expect(Math.min(...fgXs), `${flank.label}: sightline reaches left wall`).toBeLessThanOrEqual(
+          ROAD_LEFT + 12,
+        );
+      }
+      expect(Math.min(...fgYs), `${flank.label}: low-flank sightline spans below defenseLineY`).toBeGreaterThan(
+        DEFENSE_LINE_Y,
+      );
+    }
+
+    // 2. Mid-low flank (480, 795): crosses DEFENSE_LINE_Y (820) near midpoint (~50%); must keep lead muzzle dashes below y = 820
+    {
+      const rawAngle = Math.atan2(795 - s.sim.turret.y, 480 - s.sim.turret.x);
+      const aimAngle = Math.max(MIN_AIM_ANGLE, Math.min(MAX_AIM_ANGLE, rawAngle));
+      const aimDirX = Math.cos(aimAngle);
+      const aimDirY = Math.sin(aimAngle);
+      const sightStartX = s.sim.turret.x + aimDirX * (TURRET_MUZZLE_LENGTH + 8);
+      const sightStartY = s.sim.turret.y + aimDirY * (TURRET_MUZZLE_LENGTH + 8);
+      const expectedSightLen = Math.min(460, (ROAD_RIGHT - 1 - sightStartX) / aimDirX);
+      const expectedDashes = Math.ceil(expectedSightLen / 22);
+
+      s.aimX = 480;
+      s.aimY = 795;
+      s.sim.turret.aimAngle = aimAngle;
+      s.renderInterp.snap(s.sim);
+
+      worldGfx.clear();
+      s.renderWorld(1);
+      expect(worldGfx.strokePathCalls, '(480,795): zero strokePath').toBe(0);
+
+      const { back, fg } = extractSightlineTris();
+      expect(
+        back.length,
+        `(480,795): all ${expectedDashes} muzzle-to-wall backing dashes retained`,
+      ).toBeGreaterThanOrEqual(expectedDashes * 2);
+      expect(fg.length, '(480,795): fg triangles match backing count').toBe(back.length);
+
+      assertWithinProjectileBounds(back, '(480,795) backing');
+      assertWithinProjectileBounds(fg, '(480,795) fg');
+
+      const backBelowDefense = back.filter(
+        ({ tri }) => Math.min(tri.y0, tri.y1, tri.y2) > DEFENSE_LINE_Y,
+      );
+      const fgBelowDefense = fg.filter(
+        ({ tri }) => Math.min(tri.y0, tri.y1, tri.y2) > DEFENSE_LINE_Y,
+      );
+      const fgAboveDefense = fg.filter(
+        ({ tri }) => Math.max(tri.y0, tri.y1, tri.y2) < DEFENSE_LINE_Y,
+      );
+      expect(
+        backBelowDefense.length,
+        '(480,795): retains lead muzzle backing dashes below y=820',
+      ).toBeGreaterThanOrEqual(8);
+      expect(
+        fgBelowDefense.length,
+        '(480,795): retains lead muzzle foreground dashes below y=820',
+      ).toBeGreaterThanOrEqual(8);
+      expect(
+        fgAboveDefense.length,
+        '(480,795): retains highway foreground dashes above y=820',
+      ).toBeGreaterThanOrEqual(6);
+
+      const minDistToMuzzle = fg.reduce((best, { tri }) => {
+        const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+        const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+        return Math.min(best, Math.hypot(cx - sightStartX, cy - sightStartY));
+      }, Number.POSITIVE_INFINITY);
+      expect(minDistToMuzzle, '(480,795): lead dash starts at turret muzzle below y=820').toBeLessThan(10);
     }
 
     s.events.emit('shutdown');

@@ -26,12 +26,12 @@ const FEED_SERVO: FieldTuningDef = {
 const COOLING_FINS: FieldTuningDef = {
   id: 'tuning-cooling-fins',
   name: '散热扩容',
-  summary: '散热速率永久 +1.2%，热量上限提高 +2 点（单局最多叠加 5 层）。',
+  summary: '散热速率永久 +0.7%，热量上限提高 +1 点（单局最多叠加 5 层）。',
   maxStacks: 5,
   effect: {
     kind: 'cooling_capacity',
-    coolRateBonusRatio: 0.012,
-    heatCapacityBonus: 2,
+    coolRateBonusRatio: 0.007,
+    heatCapacityBonus: 1,
   },
 };
 
@@ -48,12 +48,12 @@ const HULL_PATCH: FieldTuningDef = {
 const BULKHEAD_BRACE: FieldTuningDef = {
   id: 'tuning-bulkhead-brace',
   name: '壁垒加固',
-  summary: '炮体基础最大耐久永久 +9（受耐久倍率影响，单局最多叠加 5 层），并立刻修复 6 点耐久（不超过本次实增上限）。',
+  summary: '炮体基础最大耐久永久 +8（受耐久倍率影响，单局最多叠加 5 层），并立刻修复 4 点耐久（不超过本次实增上限）。',
   maxStacks: 5,
   effect: {
     kind: 'hull_plating',
-    maxHpBonus: 9,
-    instantRepair: 6,
+    maxHpBonus: 8,
+    instantRepair: 4,
   },
 };
 
