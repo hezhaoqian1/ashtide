@@ -42,6 +42,7 @@ const BOSS_WARN_BOUNDS: RenderRoadBounds = {
 
 const BOSS_CROWN_WIDTH_RATIO = 0.9;
 const ENTITY_CORE_RATIO = 0.72;
+const BOSS_CROWN_CLAMP_PAD_PX = 0.5;
 
 function grazesBossForehead(
   item: DamageNumberItem,
@@ -55,6 +56,23 @@ function grazesBossForehead(
     Math.abs(item.x - entityX) < halfW + entityRadius * BOSS_CROWN_WIDTH_RATIO - 1e-4 &&
     item.y + halfH > entityY - entityRadius + 1e-4 &&
     item.y - halfH < entityY + entityRadius * ENTITY_CORE_RATIO - 1e-4
+  );
+}
+
+/** Exact IEEE-754 mirror of DamageNumberPool.overlapsEntityBody (zero epsilon forgiveness). */
+function strictlyOverlapsBossBody(
+  item: DamageNumberItem,
+  entityX: number,
+  entityY: number,
+  entityRadius: number,
+): boolean {
+  const halfW = item.boxWidth * 0.5;
+  const halfH = item.boxHeight * 0.5;
+  const coreR = entityRadius * ENTITY_CORE_RATIO;
+  return (
+    Math.abs(item.x - entityX) < halfW + entityRadius * BOSS_CROWN_WIDTH_RATIO &&
+    item.y + halfH > entityY - entityRadius &&
+    item.y - halfH < entityY + coreR
   );
 }
 
@@ -1079,14 +1097,19 @@ describe('R37-A Boss Forehead Small/Mid Popup Dodge Audit', () => {
       expect(live, `R37-R2-2 frame=${f} bossSlot must stay active`).toBeDefined();
       if (live) {
         assertInsideBounds(live, TOP_134_BOUNDS, `R37-R2-2 frame=${f}`);
+        const paddedFlankWallX = flankWallX + BOSS_CROWN_CLAMP_PAD_PX;
         if (f === 0) {
-          // Confirm Frame 0 actually pinned bossSlot onto the 1-ULP boundary ex + bossHalfX = 333.2
-          expect(Math.abs(live.x - flankWallX)).toBeLessThanOrEqual(0.01);
+          // Confirm Frame 0 actually pinned bossSlot onto the padded Boss flank wall ex + bossHalfX + 0.5 = 333.7
+          expect(Math.abs(live.x - paddedFlankWallX)).toBeLessThanOrEqual(0.01);
         }
         expect(
           live.x,
-          `R37-R2-2 frame=${f}: armored-40 x=${live.x.toFixed(4)} breached Boss flank wall ${flankWallX.toFixed(4)}`,
-        ).toBeGreaterThanOrEqual(flankWallX - 1e-4);
+          `R37-R2-2 frame=${f}: armored-40 x=${live.x.toFixed(4)} breached padded Boss flank wall ${paddedFlankWallX.toFixed(4)}`,
+        ).toBeGreaterThanOrEqual(paddedFlankWallX - 1e-4);
+        expect(
+          strictlyOverlapsBossBody(live, 270, 200, 42),
+          `R37-R2-2 frame=${f}: armored-40 (${live.x.toFixed(4)}, ${live.y.toFixed(2)}) failed strict !overlapsEntityBody`,
+        ).toBe(false);
         expect(
           grazesBossForehead(live, 270, 200, 42),
           `R37-R2-2 frame=${f}: armored-40 (${live.x.toFixed(2)}, ${live.y.toFixed(2)}) shoved into Boss forehead`,
@@ -1142,5 +1165,768 @@ describe('R37-A Boss Forehead Small/Mid Popup Dodge Audit', () => {
       worstOverlaps,
       `R37-R2-3 dense 36-popup Boss+corridor saturation produced up to ${worstOverlaps} overlaps. First: ${firstFailure}`,
     ).toBe(0);
+  });
+});
+
+describe('R42-D5(B) Boss Forehead 1-ULP Outward Pad, 4 Corner Quadrants & Top-Side Hold Audit', () => {
+  it('[R42-D5(B)-1 · 500-Coord IEEE-754 Sweep] applyBossCrownBoundsToRect (right/left/top) and update() holds (bottom/flank) achieve 500/500 (0/500 violations) strict !overlapsEntityBody across arbitrary floating-point Boss coordinates', () => {
+    const sampleCount = 500;
+    let rightFlankStrictFails = 0;
+    let leftFlankStrictFails = 0;
+    let topBandStrictFails = 0;
+    let updateBottomStrictFails = 0;
+    let updateFlankStrictFails = 0;
+    let firstRightFail = '';
+    let firstLeftFail = '';
+    let firstTopFail = '';
+    let firstBotFail = '';
+    let firstUpdFlankFail = '';
+
+    for (let i = 0; i < sampleCount; i += 1) {
+      const ex = 120 + i * 0.6137;
+      const ey = 140 + i * 0.3719;
+      const er = 42;
+
+      // 1. Right-flank applyBossCrownBoundsToRect clamp
+      {
+        const bounds: RenderRoadBounds = {
+          left: ex - 220,
+          right: ex + 260,
+          top: ey - 60,
+          bottom: ey + 260,
+          orientation: 'vertical',
+        };
+        const pool = new DamageNumberPool(
+          { handoffEnabled: true, jitterX: 0, jitterY: 0 },
+          20264201 + i,
+          bounds,
+        );
+        const bossSlot = pool.spawn({
+          x: ex,
+          y: ey,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: true,
+          entityX: ex,
+          entityY: ey,
+          entityRadius: er,
+          revealDelayMs: 0,
+        });
+        pool.spawn({
+          x: ex + 160,
+          y: ey + 120,
+          damage: 31,
+          badgeSuffix: '×2',
+          isCrit: false,
+          armorMitigated: true,
+          targetId: 'press-r',
+          revealDelayMs: 10,
+        });
+        pool.syncTargetPositions((id) =>
+          id === 'press-r' ? { x: bossSlot.x + 40, y: bossSlot.y - 3 } : null,
+        );
+        pool.update(16.67);
+        const view = pool.getActiveView();
+        const live = view.find((it) => it.id === bossSlot.id)!;
+        expect(live).toBeDefined();
+        assertInsideBounds(live, bounds, `R42-1 right i=${i}`);
+        expect(countDamageNumberOverlaps(view)).toBe(0);
+        if (strictlyOverlapsBossBody(live, ex, ey, er) || grazesBossForehead(live, ex, ey, er)) {
+          rightFlankStrictFails += 1;
+          if (!firstRightFail) {
+            firstRightFail = `i=${i} ex=${ex} ey=${ey} x=${live.x} y=${live.y} absDx=${Math.abs(live.x - ex)} bossHalfX=${live.boxWidth * 0.5 + er * BOSS_CROWN_WIDTH_RATIO}`;
+          }
+        }
+      }
+
+      // 2. Left-flank applyBossCrownBoundsToRect clamp
+      {
+        const bounds: RenderRoadBounds = {
+          left: ex - 260,
+          right: ex + 220,
+          top: ey - 60,
+          bottom: ey + 260,
+          orientation: 'vertical',
+        };
+        const pool = new DamageNumberPool(
+          { handoffEnabled: true, jitterX: 0, jitterY: 0 },
+          20264202 + i,
+          bounds,
+        );
+        const bossSlot = pool.spawn({
+          x: ex,
+          y: ey,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: true,
+          entityX: ex,
+          entityY: ey,
+          entityRadius: er,
+          revealDelayMs: 0,
+        });
+        pool.spawn({
+          x: ex - 160,
+          y: ey + 120,
+          damage: 31,
+          badgeSuffix: '×2',
+          isCrit: false,
+          armorMitigated: true,
+          targetId: 'press-l',
+          revealDelayMs: 10,
+        });
+        pool.syncTargetPositions((id) =>
+          id === 'press-l' ? { x: bossSlot.x - 40, y: bossSlot.y - 3 } : null,
+        );
+        pool.update(16.67);
+        const view = pool.getActiveView();
+        const live = view.find((it) => it.id === bossSlot.id)!;
+        expect(live).toBeDefined();
+        assertInsideBounds(live, bounds, `R42-1 left i=${i}`);
+        expect(countDamageNumberOverlaps(view)).toBe(0);
+        if (strictlyOverlapsBossBody(live, ex, ey, er) || grazesBossForehead(live, ex, ey, er)) {
+          leftFlankStrictFails += 1;
+          if (!firstLeftFail) {
+            firstLeftFail = `i=${i} ex=${ex} ey=${ey} x=${live.x} y=${live.y} absDx=${Math.abs(live.x - ex)} bossHalfX=${live.boxWidth * 0.5 + er * BOSS_CROWN_WIDTH_RATIO}`;
+          }
+        }
+      }
+
+      // 3. Top-band applyBossCrownBoundsToRect clamp
+      {
+        const bounds: RenderRoadBounds = {
+          left: ex - 240,
+          right: ex + 240,
+          top: ey - 104.5,
+          bottom: ey + 260,
+          orientation: 'vertical',
+        };
+        const pool = new DamageNumberPool(
+          { handoffEnabled: true, jitterX: 0, jitterY: 0 },
+          20264203 + i,
+          bounds,
+        );
+        const bossSlot = pool.spawn({
+          x: ex,
+          y: ey,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: true,
+          entityX: ex,
+          entityY: ey,
+          entityRadius: er,
+          revealDelayMs: 0,
+        });
+        pool.spawn({
+          x: ex + 120,
+          y: ey + 120,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: true,
+          targetId: 'press-top',
+          revealDelayMs: 0.5,
+        });
+        pool.syncTargetPositions((id) =>
+          id === 'press-top' ? { x: ex, y: ey - 80.5 } : null,
+        );
+        pool.update(1);
+        const view = pool.getActiveView();
+        const live = view.find((it) => it.id === bossSlot.id)!;
+        expect(live).toBeDefined();
+        assertInsideBounds(live, bounds, `R42-1 top i=${i}`);
+        expect(countDamageNumberOverlaps(view)).toBe(0);
+        const topWallY = ey - er - live.boxHeight * 0.5;
+        if (
+          strictlyOverlapsBossBody(live, ex, ey, er) ||
+          grazesBossForehead(live, ex, ey, er) ||
+          live.y > topWallY - BOSS_CROWN_CLAMP_PAD_PX + 1e-4
+        ) {
+          topBandStrictFails += 1;
+          if (!firstTopFail) {
+            firstTopFail = `i=${i} ex=${ex} ey=${ey} y=${live.y} paddedTopY=${topWallY - BOSS_CROWN_CLAMP_PAD_PX} crownY=${ey - er}`;
+          }
+        }
+      }
+
+      // 4. Bottom-side update() hold (below-feet crit rising upward into bossBotY)
+      {
+        const vEr = 36;
+        const critHalfH = 38.5;
+        const bossBotY = ey + vEr * ENTITY_CORE_RATIO + critHalfH;
+        const bounds: RenderRoadBounds = {
+          left: ex - 105,
+          right: ex + 105,
+          top: ey - 65,
+          bottom: bossBotY + 42.5 + 1.0,
+          orientation: 'vertical',
+        };
+        const pool = new DamageNumberPool(
+          { handoffEnabled: false, jitterX: 0, jitterY: 0 },
+          20264204 + i,
+          bounds,
+        );
+        const vTarget = pool.spawn({
+          x: ex,
+          y: ey,
+          damage: 109,
+          badgeSuffix: '×3',
+          isCrit: true,
+          armorMitigated: false,
+          targetId: 'boss-bot-sweep',
+          entityX: ex,
+          entityY: ey,
+          entityRadius: vEr,
+          revealDelayMs: 0,
+        });
+        let failedBot = false;
+        for (let f = 0; f < 8; f += 1) {
+          pool.update(16.67);
+          const live = pool.getActiveView().find((it) => it.id === vTarget.id)!;
+          assertInsideBounds(live, bounds, `R42-1 bot i=${i} f=${f}`);
+          if (strictlyOverlapsBossBody(live, ex, ey, vEr) || grazesBossForehead(live, ex, ey, vEr)) {
+            failedBot = true;
+            if (!firstBotFail) {
+              firstBotFail = `i=${i} f=${f} ex=${ex} ey=${ey} y=${live.y} y-halfH=${live.y - live.boxHeight * 0.5} coreBot=${ey + vEr * ENTITY_CORE_RATIO}`;
+            }
+            break;
+          }
+        }
+        if (failedBot) {
+          updateBottomStrictFails += 1;
+        }
+      }
+
+      // 5. Horizontal-flank update() hold (right-flank armored-40 drifting left against ex + bossHalfX)
+      {
+        const bounds: RenderRoadBounds = {
+          left: ex - 220,
+          right: ex + 220,
+          top: ey - 66,
+          bottom: ey + 300,
+          orientation: 'vertical',
+        };
+        const pool = new DamageNumberPool(
+          { handoffEnabled: false, jitterX: 0, jitterY: 0 },
+          20264205 + i,
+          bounds,
+        );
+        pool.setCorridorExclusion(ex + 90.9, ex + 190, ey + 280);
+        for (const dyOff of [4, 32, 60]) {
+          pool.spawn({
+            x: ex - 78,
+            y: ey + dyOff,
+            damage: 40,
+            isCrit: false,
+            armorMitigated: true,
+            entityX: ex - 78,
+            entityY: ey + dyOff,
+            entityRadius: 16,
+            revealDelayMs: 0,
+          });
+        }
+        pool.spawn({
+          x: ex,
+          y: ey + 104,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: true,
+          entityX: ex,
+          entityY: ey + 104,
+          entityRadius: 16,
+          revealDelayMs: 0,
+        });
+        const hTarget = pool.spawn({
+          x: ex,
+          y: ey,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: true,
+          targetId: 'boss-flank-sweep',
+          entityX: ex,
+          entityY: ey,
+          entityRadius: er,
+          revealDelayMs: 0,
+        });
+        let failedFlank = false;
+        for (let f = 0; f < 10; f += 1) {
+          pool.update(16.67);
+          const live = pool.getActiveView().find((it) => it.id === hTarget.id)!;
+          assertInsideBounds(live, bounds, `R42-1 updFlank i=${i} f=${f}`);
+          if (strictlyOverlapsBossBody(live, ex, ey, er) || grazesBossForehead(live, ex, ey, er)) {
+            failedFlank = true;
+            if (!firstUpdFlankFail) {
+              firstUpdFlankFail = `i=${i} f=${f} ex=${ex} ey=${ey} x=${live.x} absDx=${Math.abs(live.x - ex)} bossHalfX=${live.boxWidth * 0.5 + er * BOSS_CROWN_WIDTH_RATIO}`;
+            }
+            break;
+          }
+        }
+        if (failedFlank) {
+          updateFlankStrictFails += 1;
+        }
+      }
+    }
+
+    const totalSweepFails =
+      rightFlankStrictFails +
+      leftFlankStrictFails +
+      topBandStrictFails +
+      updateBottomStrictFails +
+      updateFlankStrictFails;
+    expect(
+      totalSweepFails,
+      `R42-D5(B)-1 500-coord IEEE-754 sweep failed strict !overlapsEntityBody: rightFlank=${rightFlankStrictFails}/500 (${firstRightFail}), leftFlank=${leftFlankStrictFails}/500 (${firstLeftFail}), topBand=${topBandStrictFails}/500 (${firstTopFail}), updateBottom=${updateBottomStrictFails}/500 (${firstBotFail}), updateFlank=${updateFlankStrictFails}/500 (${firstUpdFlankFail})`,
+    ).toBe(0);
+  });
+
+  it('[R42-D5(B)-2 · 4 Diagonal Corner Quadrants] pairwise separation pushing a Boss corner-quadrant popup diagonally inward never shoves it into the Boss forehead box across all 4 corners', () => {
+    const ex = 270.37;
+    const ey = 300.13;
+    const er = 42;
+    const halfH = 11.2;
+    const bossTopY = ey - er - halfH;
+    const bossBotY = ey + er * ENTITY_CORE_RATIO + halfH;
+
+    // For each of the 4 diagonal corner quadrants, pin an outer-wall press blocker (armored-31×2,
+    // halfW=37.8, padX=41.8) at dx=42px outside bossSlot (ex ± 77.4) so 100% of needX=28.2px pushes
+    // bossSlot horizontally across ex ± bossHalfX unless applyBossCrownBoundsToRect constrains corners.
+    const cornerCases = [
+      {
+        name: 'top-right',
+        side: 1 as const,
+        isTop: true,
+        bounds: {
+          left: ex - 220,
+          right: ex + 161.2,
+          top: bossTopY - 24,
+          bottom: 760,
+          orientation: 'vertical' as const,
+        },
+        shoulderBlockY: ey - er * 0.35,
+        oppCornerY: bossTopY,
+      },
+      {
+        name: 'top-left',
+        side: -1 as const,
+        isTop: true,
+        bounds: {
+          left: ex - 161.2,
+          right: ex + 220,
+          top: bossTopY - 24,
+          bottom: 760,
+          orientation: 'vertical' as const,
+        },
+        shoulderBlockY: ey - er * 0.35,
+        oppCornerY: bossTopY,
+      },
+      {
+        name: 'bottom-right',
+        side: 1 as const,
+        isTop: false,
+        bounds: {
+          left: ex - 220,
+          right: ex + 161.2,
+          top: bossBotY - 28.4 + 0.4 - 24,
+          bottom: 760,
+          orientation: 'vertical' as const,
+        },
+        shoulderBlockY: bossBotY - 28.4 + 0.4,
+        oppCornerY: bossBotY + 0.4,
+      },
+      {
+        name: 'bottom-left',
+        side: -1 as const,
+        isTop: false,
+        bounds: {
+          left: ex - 161.2,
+          right: ex + 220,
+          top: bossBotY - 28.4 + 0.4 - 24,
+          bottom: 760,
+          orientation: 'vertical' as const,
+        },
+        shoulderBlockY: bossBotY - 28.4 + 0.4,
+        oppCornerY: bossBotY + 0.4,
+      },
+    ] as const;
+
+    const cornerFailures: string[] = [];
+
+    for (const c of cornerCases) {
+      const pool = new DamageNumberPool(
+        { handoffEnabled: true, jitterX: 0, jitterY: 0 },
+        20264220 + (c.side > 0 ? 1 : 2) + (c.isTop ? 0 : 10),
+        c.bounds,
+      );
+
+      // Occupy natural shoulderY on both sides + opposite-side corner so bossSlot lands cleanly
+      // in the targeted diagonal corner quadrant at (ex + side * 77.4, cornerY).
+      for (const bx of [ex - 77.4, ex + 77.4]) {
+        pool.spawn({
+          x: bx,
+          y: c.shoulderBlockY + 46,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: true,
+          entityX: bx,
+          entityY: c.shoulderBlockY + 46,
+          entityRadius: 16,
+          revealDelayMs: 0,
+        });
+      }
+      pool.spawn({
+        x: ex - c.side * 77.4,
+        y: c.oppCornerY + 46,
+        damage: 40,
+        isCrit: false,
+        armorMitigated: true,
+        entityX: ex - c.side * 77.4,
+        entityY: c.oppCornerY + 46,
+        entityRadius: 16,
+        revealDelayMs: 0,
+      });
+
+      const bossSlot = pool.spawn({
+        x: ex,
+        y: ey,
+        damage: 40,
+        isCrit: false,
+        armorMitigated: true,
+        entityX: ex,
+        entityY: ey,
+        entityRadius: er,
+        revealDelayMs: 0,
+      });
+      const bossHalfX = bossSlot.boxWidth * 0.5 + er * BOSS_CROWN_WIDTH_RATIO;
+
+      if (c.side > 0) {
+        expect(bossSlot.x, `${c.name}: initial x must be in right quadrant`).toBeGreaterThanOrEqual(
+          ex + bossHalfX,
+        );
+      } else {
+        expect(bossSlot.x, `${c.name}: initial x must be in left quadrant`).toBeLessThanOrEqual(
+          ex - bossHalfX,
+        );
+      }
+      if (c.isTop) {
+        expect(bossSlot.y, `${c.name}: initial y must be in top quadrant`).toBeLessThanOrEqual(
+          bossTopY + 1e-4,
+        );
+      } else {
+        expect(bossSlot.y, `${c.name}: initial y must be in bottom quadrant`).toBeGreaterThanOrEqual(
+          bossBotY - 1e-4,
+        );
+      }
+
+      // Pinned outer-wall press blocker (dx=42px -> needX=28.2 <= needY*1.15) pushes bossSlot
+      // horizontally straight into the Boss corner unless corner bounds hold X outside bossHalfX + pad!
+      pool.spawn({
+        x: ex + c.side * 100,
+        y: 620,
+        damage: 31,
+        badgeSuffix: '×2',
+        isCrit: false,
+        armorMitigated: true,
+        targetId: `corner-press-${c.name}`,
+        revealDelayMs: 0.5,
+      });
+      pool.syncTargetPositions((id) =>
+        id === `corner-press-${c.name}`
+          ? { x: bossSlot.x + c.side * 42, y: bossSlot.y }
+          : null,
+      );
+
+      for (let f = 0; f < 12; f += 1) {
+        pool.update(f === 0 ? 1 : 16.67);
+        const view = pool.getActiveView();
+        expect(countDamageNumberOverlaps(view), `R42-2 ${c.name} f=${f} overlaps`).toBe(0);
+        const live = view.find((it) => it.id === bossSlot.id);
+        expect(live, `R42-2 ${c.name} f=${f} bossSlot active`).toBeDefined();
+        if (live) {
+          assertInsideBounds(live, c.bounds, `R42-2 ${c.name} f=${f}`);
+          if (strictlyOverlapsBossBody(live, ex, ey, er) || grazesBossForehead(live, ex, ey, er)) {
+            cornerFailures.push(
+              `${c.name} f=${f}: overlap pos=(${live.x.toFixed(3)}, ${live.y.toFixed(3)}) |dx|=${Math.abs(live.x - ex).toFixed(3)} bossHalfX=${bossHalfX.toFixed(3)}`,
+            );
+            break;
+          }
+          if (f === 0 && Math.abs(live.x - ex) < bossHalfX + BOSS_CROWN_CLAMP_PAD_PX - 1e-4) {
+            cornerFailures.push(
+              `${c.name} f=0: breached X wall |dx|=${Math.abs(live.x - ex).toFixed(3)} < ${(bossHalfX + BOSS_CROWN_CLAMP_PAD_PX).toFixed(3)}`,
+            );
+            break;
+          }
+        }
+      }
+    }
+
+    // Part 2: Simultaneous 2-blocker diagonal squeeze on all 4 corners (starting strictly >= pad
+    // outside on BOTH X and Y, squeezed from BOTH outer X and outer Y toward Boss center at once).
+    for (const c of cornerCases) {
+      const diagBounds: RenderRoadBounds = {
+        left: 40,
+        right: 500,
+        top: c.isTop ? bossTopY - 64 : bossBotY - 28.4 + 4 - 24,
+        bottom: 760,
+        orientation: 'vertical',
+      };
+      const pool = new DamageNumberPool(
+        { handoffEnabled: true, jitterX: 0, jitterY: 0 },
+        20264250 + (c.side > 0 ? 1 : 2) + (c.isTop ? 0 : 10),
+        diagBounds,
+      );
+      const sBlockY = c.isTop ? ey - er * 0.35 : bossBotY - 28.4 + 4;
+      const oppY = c.isTop ? Math.max(diagBounds.top + 24, sBlockY - 61.2) : bossBotY + 4;
+      for (const bx of [ex - 77.4, ex + 77.4]) {
+        pool.spawn({
+          x: bx,
+          y: sBlockY + 46,
+          damage: 40,
+          isCrit: false,
+          armorMitigated: true,
+          entityX: bx,
+          entityY: sBlockY + 46,
+          entityRadius: 16,
+          revealDelayMs: 0,
+        });
+      }
+      pool.spawn({
+        x: ex - c.side * 77.4,
+        y: oppY + 46,
+        damage: 40,
+        isCrit: false,
+        armorMitigated: true,
+        entityX: ex - c.side * 77.4,
+        entityY: oppY + 46,
+        entityRadius: 16,
+        revealDelayMs: 0,
+      });
+
+      const bossSlot = pool.spawn({
+        x: ex,
+        y: ey,
+        damage: 40,
+        isCrit: false,
+        armorMitigated: true,
+        entityX: ex,
+        entityY: ey,
+        entityRadius: er,
+        revealDelayMs: 0,
+      });
+
+      // Reveal BOTH a horizontal outer presser AND a vertical outer presser simultaneously
+      pool.spawn({
+        x: ex + c.side * 120,
+        y: 620,
+        damage: 31,
+        badgeSuffix: '×2',
+        isCrit: false,
+        armorMitigated: true,
+        targetId: `diag-x-${c.name}`,
+        revealDelayMs: 0.5,
+      });
+      pool.spawn({
+        x: ex + c.side * 120,
+        y: 670,
+        damage: 40,
+        isCrit: false,
+        armorMitigated: true,
+        targetId: `diag-y-${c.name}`,
+        revealDelayMs: 0.5,
+      });
+      pool.syncTargetPositions((id) => {
+        if (id === `diag-x-${c.name}`) {
+          return { x: bossSlot.x + c.side * 42, y: bossSlot.y };
+        }
+        if (id === `diag-y-${c.name}`) {
+          return { x: bossSlot.x, y: bossSlot.y + (c.isTop ? -12 : 12) };
+        }
+        return null;
+      });
+
+      for (let f = 0; f < 12; f += 1) {
+        pool.update(f === 0 ? 1 : 16.67);
+        const view = pool.getActiveView();
+        expect(countDamageNumberOverlaps(view), `R42-2 diag ${c.name} f=${f} overlaps`).toBe(0);
+        const live = view.find((it) => it.id === bossSlot.id);
+        expect(live, `R42-2 diag ${c.name} f=${f} bossSlot active`).toBeDefined();
+        if (live) {
+          assertInsideBounds(live, diagBounds, `R42-2 diag ${c.name} f=${f}`);
+          if (strictlyOverlapsBossBody(live, ex, ey, er) || grazesBossForehead(live, ex, ey, er)) {
+            cornerFailures.push(
+              `diag-${c.name} f=${f}: overlap pos=(${live.x.toFixed(3)}, ${live.y.toFixed(3)})`,
+            );
+            break;
+          }
+        }
+      }
+    }
+
+    expect(
+      cornerFailures,
+      `R42-D5(B)-2 4-corner quadrant pushes failed (${cornerFailures.length}/4): ${cornerFailures.join('; ')}`,
+    ).toEqual([]);
+  });
+
+  it('[R42-D5(B)-3 · Overhead Top-Side Hold & Zero Jitter] update() and syncTargetPositions() hold overhead Boss slots cleanly above bossTopY - pad under downward sepOffsetY rebound and upward Boss targetEntityY shifts', () => {
+    const ex = 270.37;
+    const er = 42;
+    const failures: string[] = [];
+
+    // 1. Direct update() downward rawY rebound on an overhead slot (prevY <= bossTopY + 1e-4):
+    //    bossSlot spawns overhead on Boss (ex, 240.13, r=42) under top=126 (minY=150) at y=168.13.
+    //    An upper blocker at minY=150 pushes bossSlot down to y~177.4 (sepOffsetY > 0). After
+    //    setBounds(top=144 -> minY=168), shifting Boss upward by -12px via syncTargetPositions
+    //    clamps startY at minY=168 while y moves to ~170.8 (still strictly <= newBossTopY=174.93).
+    //    On the next update(16.67), rawY = startY - rise + sepOffsetY rebounds DOWNWARD to ~177 > 174.93!
+    {
+      let bossY = 240.13;
+      const initBounds: RenderRoadBounds = {
+        left: 50,
+        right: 490,
+        top: 126,
+        bottom: 820,
+        orientation: 'vertical',
+      };
+      const pool = new DamageNumberPool(
+        { handoffEnabled: true, jitterX: 0, jitterY: 0 },
+        20264231,
+        initBounds,
+      );
+      const bossSlot = pool.spawn({
+        x: ex,
+        y: bossY,
+        damage: 40,
+        isCrit: false,
+        armorMitigated: true,
+        targetId: 'boss-top-rebound',
+        entityX: ex,
+        entityY: bossY,
+        entityRadius: er,
+        revealDelayMs: 0,
+      });
+      const halfH = bossSlot.boxHeight * 0.5;
+      expect(bossSlot.y).toBeCloseTo(168.13, 1);
+
+      // Reveal upper pin at minY=150 to push bossSlot down into positive sepOffsetY while staying overhead
+      pool.spawn({
+        x: ex + 120,
+        y: 420,
+        damage: 40,
+        isCrit: false,
+        armorMitigated: true,
+        targetId: 'upper-pin-rebound',
+        revealDelayMs: 1,
+      });
+      pool.syncTargetPositions((id) => {
+        if (id === 'upper-pin-rebound') return { x: ex, y: 150 };
+        if (id === 'boss-top-rebound') return { x: ex, y: bossY };
+        return null;
+      });
+      pool.update(2);
+      const afterPush = pool.getActiveView().find((it) => it.id === bossSlot.id)!;
+      expect(afterPush).toBeDefined();
+      expect(afterPush.y).toBeGreaterThan(174);
+      expect(afterPush.y).toBeLessThanOrEqual(bossY - er - halfH + 1e-4);
+
+      // Move upper-pin below minY=168 and sideways before raising ceiling so setBounds topLift === 0
+      pool.syncTargetPositions((id) =>
+        id === 'upper-pin-rebound' ? { x: ex + 160, y: 260 } : null,
+      );
+
+      // Raise ceiling to minY=168 (below bossSlot.y=177.4, right at startY=168.13)
+      const tighterBounds: RenderRoadBounds = {
+        left: 50,
+        right: 490,
+        top: 144,
+        bottom: 820,
+        orientation: 'vertical',
+      };
+      pool.setBounds(tighterBounds);
+
+      // Shift Boss upward by -16px: startY clamps at minY=168 (+8.67px) while y moves -8.8px to ~168.6
+      // (strictly <= newBossTopY - pad = 170.43). The next update() computes rawY ~ 173.8 > 170.93!
+      bossY -= 16;
+      pool.syncTargetPositions((id) =>
+        id === 'boss-top-rebound' ? { x: ex, y: bossY } : null,
+      );
+      const newBossTopY = bossY - er - halfH;
+
+      let prevY = pool.getActiveView().find((it) => it.id === bossSlot.id)!.y;
+      expect(prevY).toBeLessThanOrEqual(newBossTopY - BOSS_CROWN_CLAMP_PAD_PX + 1e-4);
+      for (let f = 0; f < 18; f += 1) {
+        pool.update(16.67);
+        const live = pool.getActiveView().find((it) => it.id === bossSlot.id);
+        if (!live) {
+          break;
+        }
+        assertInsideBounds(live, tighterBounds, `R42-3 rebound f=${f}`);
+        if (
+          strictlyOverlapsBossBody(live, ex, bossY, er) ||
+          live.y > newBossTopY - BOSS_CROWN_CLAMP_PAD_PX + 1e-4
+        ) {
+          failures.push(
+            `rebound f=${f}: y=${live.y.toFixed(3)} > paddedTopY=${(newBossTopY - BOSS_CROWN_CLAMP_PAD_PX).toFixed(3)} (bossTopY=${newBossTopY.toFixed(3)}, strictOverlap=${strictlyOverlapsBossBody(live, ex, bossY, er)})`,
+          );
+          break;
+        }
+        if (f > 0 && live.y - prevY > 0.05) {
+          failures.push(
+            `rebound f=${f}: downward jitter prevY=${prevY.toFixed(3)} -> curY=${live.y.toFixed(3)}`,
+          );
+          break;
+        }
+        prevY = live.y;
+      }
+    }
+
+    // 2. Continuous upward Boss targetEntityY shifts (-18px/frame x 5 frames) overtaking overhead slot
+    {
+      let bossY = 280.13;
+      const pool = new DamageNumberPool(
+        { handoffEnabled: false, jitterX: 0, jitterY: 0 },
+        20264232,
+        TOP_66_BOUNDS,
+      );
+      const bossSlot = pool.spawn({
+        x: ex,
+        y: bossY,
+        damage: 40,
+        isCrit: false,
+        armorMitigated: true,
+        targetId: 'boss-upward-march',
+        entityX: ex,
+        entityY: bossY,
+        entityRadius: er,
+        revealDelayMs: 0,
+      });
+      const halfH = bossSlot.boxHeight * 0.5;
+      for (let f = 0; f < 15; f += 1) {
+        if (f < 5) {
+          bossY -= 18;
+          pool.syncTargetPositions((id) =>
+            id === 'boss-upward-march' ? { x: ex, y: bossY } : null,
+          );
+        }
+        pool.update(16.67);
+        const live = pool.getActiveView().find((it) => it.id === bossSlot.id);
+        if (!live) {
+          break;
+        }
+        assertInsideBounds(live, TOP_66_BOUNDS, `R42-3 upward f=${f}`);
+        const curBossTopY = bossY - er - halfH;
+        if (
+          strictlyOverlapsBossBody(live, ex, bossY, er) ||
+          live.y > curBossTopY - BOSS_CROWN_CLAMP_PAD_PX + 1e-4
+        ) {
+          failures.push(
+            `upward f=${f}: y=${live.y.toFixed(3)} > paddedTopY=${(curBossTopY - BOSS_CROWN_CLAMP_PAD_PX).toFixed(3)} (curBossTopY=${curBossTopY.toFixed(3)}, strictOverlap=${strictlyOverlapsBossBody(live, ex, bossY, er)})`,
+          );
+          break;
+        }
+      }
+    }
+
+    expect(
+      failures,
+      `R42-D5(B)-3 top-side hold failed (${failures.length} failure(s)): ${failures.join('; ')}`,
+    ).toEqual([]);
   });
 });
