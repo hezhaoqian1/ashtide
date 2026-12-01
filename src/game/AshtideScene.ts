@@ -1761,6 +1761,19 @@ export class AshtideScene extends Phaser.Scene {
   private bossBarBoundsApplied = false;
   private bossLawBadgeVisible = false;
   private damageNumberTopBound = -1;
+  private readonly damageBoundsScratch: {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    orientation: 'vertical';
+  } = {
+    left: ROAD_LEFT,
+    right: ROAD_RIGHT,
+    top: TOP_ENGAGE_Y - 8,
+    bottom: DEFENSE_LINE_Y,
+    orientation: 'vertical',
+  };
   private frameShakeActive = false;
   private pendingFrameShakeMag = 0;
   private pendingFrameShakeAngle = Math.PI / 2;
@@ -2247,6 +2260,28 @@ export class AshtideScene extends Phaser.Scene {
   private readonly seenProjectileIds = new Set<number>();
   private readonly redlineProjectileIds = new Set<number>();
   private readonly bladePhaseByProjId = new Map<number, BladePhase>();
+  private readonly pruneStaleSeenProjectileId = (id: number): void => {
+    if (!this.aliveIdScratch.has(id)) {
+      this.seenProjectileIds.delete(id);
+      this.redlineProjectileIds.delete(id);
+      this.bladePhaseByProjId.delete(id);
+    }
+  };
+  private readonly pruneStaleBladePhaseEntry = (_phase: BladePhase, id: number): void => {
+    if (!this.aliveIdScratch.has(id)) {
+      this.bladePhaseByProjId.delete(id);
+    }
+  };
+  private readonly pruneStaleHpTrailEntry = (_entry: HpTrailEntry, id: number): void => {
+    if (!this.aliveIdScratch.has(id)) {
+      this.releaseHpTrailEntry(id);
+    }
+  };
+  private readonly pruneStaleIdStringEntry = (_key: string, id: number): void => {
+    if (!this.aliveIdScratch.has(id)) {
+      this.idStringCache.delete(id);
+    }
+  };
   private hadRedlineProjectileInFlight = false;
   private readonly deliveryProjScratch: {
     x: number;
@@ -5773,18 +5808,8 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < projs.length; i += 1) {
         this.aliveIdScratch.add(projs[i]!.id);
       }
-      for (const id of this.seenProjectileIds) {
-        if (!this.aliveIdScratch.has(id)) {
-          this.seenProjectileIds.delete(id);
-          this.redlineProjectileIds.delete(id);
-          this.bladePhaseByProjId.delete(id);
-        }
-      }
-      for (const id of this.bladePhaseByProjId.keys()) {
-        if (!this.aliveIdScratch.has(id)) {
-          this.bladePhaseByProjId.delete(id);
-        }
-      }
+      this.seenProjectileIds.forEach(this.pruneStaleSeenProjectileId);
+      this.bladePhaseByProjId.forEach(this.pruneStaleBladePhaseEntry);
       this.aliveIdScratch.clear();
     }
   }
@@ -7817,19 +7842,11 @@ export class AshtideScene extends Phaser.Scene {
           this.aliveIdScratch.add(this.sim.ashers[i]!.id);
         }
         if (needTrailPrune) {
-          for (const id of this.hpTrailMap.keys()) {
-            if (!this.aliveIdScratch.has(id)) {
-              this.releaseHpTrailEntry(id);
-            }
-          }
+          this.hpTrailMap.forEach(this.pruneStaleHpTrailEntry);
         }
         if (needIdPrune) {
           this.idCachePruneFrames = 0;
-          for (const id of this.idStringCache.keys()) {
-            if (!this.aliveIdScratch.has(id)) {
-              this.idStringCache.delete(id);
-            }
-          }
+          this.idStringCache.forEach(this.pruneStaleIdStringEntry);
         }
         this.aliveIdScratch.clear();
       }
@@ -10358,6 +10375,7 @@ export class AshtideScene extends Phaser.Scene {
 
         const labelX = clamp(reticleX, 46, WORLD_WIDTH - 46);
         const bannerBottom = this.getBannerPlateBottomY();
+        const debutBottom = this.getAshlingDebutPlateBottomY();
         const onboardingBottom = this.getCombatOnboardingBannerBottomY(this.bossBarBoundsApplied);
         const baseMinReticleY = this.bossLawBadgeVisible
           ? 142
@@ -10367,6 +10385,7 @@ export class AshtideScene extends Phaser.Scene {
         const minReticleLabelY = Math.max(
           baseMinReticleY,
           bannerBottom > 0 ? bannerBottom + 16 : 0,
+          debutBottom > 0 ? debutBottom + 12 : 0,
           onboardingBottom > 0 ? onboardingBottom + 12 : 0,
         );
         let labelY = clamp(clampedReticleY + 28, minReticleLabelY, WORLD_HEIGHT - 68);
@@ -13138,11 +13157,11 @@ export class AshtideScene extends Phaser.Scene {
       : 0x374151;
     const baseStroke = turret.overheated ? 0xfca5a5 : 0x111827;
     g.fillStyle(baseFill, 1);
-    g.lineStyle(2, baseStroke, 1);
     if (typeof (g as unknown as { fillTriangle?: unknown }).fillTriangle === 'function') {
       fillPolyDisk(g, tx, ty, 24, 16);
       drawPrecomputedRingFast(g, tx, ty, 24, 16, 2, baseStroke, 1);
     } else {
+      g.lineStyle(2, baseStroke, 1);
       g.beginPath();
       for (let i = 0; i < 16; i += 1) {
         const a = (i / 16) * Math.PI * 2;
@@ -13433,7 +13452,7 @@ export class AshtideScene extends Phaser.Scene {
         const outerColor = this.muzzleFlash.inRedline ? 0xff6b2b : 0xf59e0b;
         const outerAlpha =
           (this.muzzleFlash.inRedline
-            ? 0.76 + 0.2 * flashIntensity
+            ? 0.82 + 0.14 * flashIntensity
             : 0.62 + 0.34 * flashIntensity) * t;
         fx.fillStyle(outerColor, outerAlpha);
         fillQuadFast(
@@ -14824,13 +14843,8 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     this.damageNumberTopBound = desiredTop;
-    this.damageNumberPool.setBounds({
-      left: ROAD_LEFT,
-      right: ROAD_RIGHT,
-      top: desiredTop,
-      bottom: DEFENSE_LINE_Y,
-      orientation: 'vertical',
-    });
+    this.damageBoundsScratch.top = desiredTop;
+    this.damageNumberPool.setBounds(this.damageBoundsScratch);
   }
 
   private syncDamageNumberCorridorExclusion(warning: {
