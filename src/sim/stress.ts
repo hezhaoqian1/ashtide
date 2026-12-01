@@ -436,9 +436,9 @@ export function replenishStressAshers(
           let uBestX = u.x;
           let uBestY = u.y;
           let uBestClear = -1;
-          for (let c = 1; c <= 40; c += 1) {
-            const fx = (((u.x - uMinX) / uSpanX) + c * 0.61803398875 + j * 0.13) % 1;
-            const fy = (((u.y - spawnTopY) / fullFieldSpanY) + c * 0.38196601125 + j * 0.07) % 1;
+          for (let c = 1; c <= 128; c += 1) {
+            const fx = ((((u.x - uMinX) / uSpanX) + c * 0.7548776662466927 + j * 0.13) % 1 + 1) % 1;
+            const fy = ((((u.y - spawnTopY) / fullFieldSpanY) + c * 0.5698402909980532 + j * 0.07) % 1 + 1) % 1;
             const ucx = uMinX + fx * Math.max(0, roadSpanX - u.radius * 2);
             const ucy = spawnTopY + fy * fullFieldSpanY;
             let minEff = Number.POSITIVE_INFINITY;
