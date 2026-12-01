@@ -1022,7 +1022,7 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
 
     expect(worldGfx.strokePathCalls).toBe(0);
 
-    // Sightline dashes along x=270: 460px / 22px = 21 dashes -> 42 backing tris + 42 foreground tris
+    // Sightline dashes along x=270: full upper highway reach (818 -> 75 = 743px / 22px = 34 dashes -> 68 backing tris + 68 foreground tris)
     const sightBackCalls = worldGfx.fillStyleCalls.filter(
       (c) => c.color === 0x0d1015 && Math.abs(c.alpha - 0.55) < 1e-4,
     );
@@ -1031,11 +1031,11 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
     );
     expect(
       sightBackCalls.length,
-      `sightline backing fillStyle calls=${sightBackCalls.length} must be batched to 1 (not 21)`,
+      `sightline backing fillStyle calls=${sightBackCalls.length} must be batched to 1 (not 34)`,
     ).toBe(1);
     expect(
       sightFgCalls.length,
-      `sightline foreground fillStyle calls=${sightFgCalls.length} must be batched to 1 (not 21)`,
+      `sightline foreground fillStyle calls=${sightFgCalls.length} must be batched to 1 (not 34)`,
     ).toBe(1);
 
     const indexedTris = worldGfx.triangles.map((tri, idx) => ({ tri, idx }));
@@ -1045,8 +1045,8 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
     const fgTris = indexedTris.filter(
       ({ tri }) => tri.color === 0x60a5fa && Math.abs(tri.alpha - 0.72) < 1e-4,
     );
-    expect(backTris.length).toBe(42);
-    expect(fgTris.length).toBe(42);
+    expect(backTris.length).toBe(68);
+    expect(fgTris.length).toBe(68);
 
     // Two-pass ordering: EVERY backing triangle precedes EVERY foreground triangle
     const maxBackIdx = Math.max(...backTris.map((e) => e.idx));

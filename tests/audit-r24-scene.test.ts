@@ -749,8 +749,9 @@ describe('R24 In-Run Scene Combat Audit (R24-5, R24-6c, R24-7, SweepCallout-vs-P
 
     // All 206 living ashers (including Boss & 200 ordinary) must still have HP trails seeded (R23-4b)
     expect(s.hpTrailMap.size).toBe(206);
-    // ONLY the 5 special ashers enter preStepAsherById
-    expect(s.preStepAsherById.size).toBe(5);
+    // ONLY the Boss (for interrupt arc pre-step tracking per 0bac7d8) + 5 special ashers enter preStepAsherById
+    expect(s.preStepAsherById.size).toBe(6);
+    expect(s.preStepAsherById.has(500)).toBe(true);
     for (const specialId of [601, 602, 603, 604, 605]) {
       expect(s.preStepAsherById.has(specialId)).toBe(true);
     }
