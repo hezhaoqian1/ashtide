@@ -722,8 +722,12 @@ describe('R19 Strict 5-Category Quality Audit Regressions', () => {
     bs.worldGfx.clear();
     bs.drawAsher(bs.worldGfx, boss, 270, 120, 1, 'elite');
     expect(bs.worldGfx.lineCalls.some((l) => l.color === 0xfbbf24)).toBe(false);
-    // Lunge surge chevrons in Flash-OFF must use steady 0xe87a3e rather than bright flash coral-red
-    expect(bs.worldGfx.lineCalls.some((l) => l.color === 0xe87a3e)).toBe(true);
+    expect(bs.worldGfx.triangles.some((t) => t.color === 0xfbbf24)).toBe(false);
+    // Lunge surge chevrons in Flash-OFF must use steady 0xe87a3e (WebGL fillThickLineFast triangles or Canvas lineCalls) rather than bright flash coral-red
+    expect(
+      bs.worldGfx.triangles.some((t) => t.color === 0xe87a3e) ||
+        bs.worldGfx.lineCalls.some((l) => l.color === 0xe87a3e),
+    ).toBe(true);
   });
 
   it('R19-4 [Finding 4 Cat 4 掉帧]: steady-state 60Hz worldGfx moves sightline/cap/redline bracket to WebGL triangles & batches throttle pips (<=4 strokePath) and hudGfx emits 0 strokePath & 0 strokeRect', () => {
