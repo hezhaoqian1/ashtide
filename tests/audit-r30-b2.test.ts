@@ -34,7 +34,7 @@ const SURFACE_BUNKER_HEX = 0x2f343e;
 const SURFACE_LANE_DASH_HEX = 0x333845;
 const SURFACE_CENTER_STRIPE_HEX = 0x685434;
 const SIGHT_BACKING_HEX = 0x0d1015;
-const SIGHT_BACKING_ALPHA = 0.55;
+const SIGHT_BACKING_ALPHA = 0.85;
 
 const RAY_DELIVERIES: readonly TurretDelivery[] = [
   'rapid_stream',

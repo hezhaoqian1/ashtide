@@ -2239,7 +2239,7 @@ describe('Batch 2A clipped procedural battlefield FX (#23, #37, #43, #50)', () =
       flashIntensity: 1,
       clipBounds: HIGHWAY_CLIP_BOUNDS,
     });
-    expect(gOff.ops.some((op) => op.color === 0x54a8c4)).toBe(true);
+    expect(gOff.ops.some((op) => op.color === 0x64bcd8)).toBe(true);
     expect(gOn.ops.some((op) => op.color === 0x7ee8ff)).toBe(true);
     expect(gOn.ops.some((op) => op.color === 0xe8fbff)).toBe(true);
 
@@ -2387,8 +2387,8 @@ describe('Batch 2A clipped procedural battlefield FX (#23, #37, #43, #50)', () =
       flashIntensity: 1,
       clipBounds: HIGHWAY_CLIP_BOUNDS,
     });
-    expect(gOff.ops.some((op) => op.color === 0xe8762e)).toBe(true);
-    expect(gOn.ops.some((op) => op.color === 0xff7a2f)).toBe(true);
+    expect(gOff.ops.some((op) => op.color === 0xf69248)).toBe(true);
+    expect(gOn.ops.some((op) => op.color === 0xffb86e)).toBe(true);
     expect(gOn.ops.some((op) => op.color === 0xffe082)).toBe(true);
 
     assertBatch2AFlashMonotonicity((g, flashEnabled, flashIntensity) =>
@@ -2643,7 +2643,7 @@ describe('Batch 2A clipped procedural battlefield FX (#23, #37, #43, #50)', () =
       flashIntensity: 1,
       clipBounds: HIGHWAY_CLIP_BOUNDS,
     });
-    expect(gOff.ops.some((op) => op.color === 0x40b29e)).toBe(true);
+    expect(gOff.ops.some((op) => op.color === 0x4cc4ae)).toBe(true);
     expect(gOn.ops.some((op) => op.color === 0x52e0c8)).toBe(true);
     expect(gOn.ops.some((op) => op.color === 0xf8d264)).toBe(true);
 
@@ -3782,5 +3782,156 @@ describe('cardFaceVisuals static redline audit', () => {
     expect(source).not.toMatch(
       /\b[wW]aves?(?!Shaper)[A-Z0-9_]|[a-z](?<!Periodic)Waves?(?!Shaper)(?![a-z])/,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. [R42-D1 Part 1 · P0], [R42-X2 · P2] & [R39-X3] Red-to-Green Visual Gate
+// ---------------------------------------------------------------------------
+
+describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG & [R39-X3] Marker De-Overlap', () => {
+  const compositeOver = (fgHex: number, alpha: number, bgHex: number): number => {
+    const a = Math.max(0, Math.min(1, alpha));
+    const fr = (fgHex >>> 16) & 0xff, fg = (fgHex >>> 8) & 0xff, fb = fgHex & 0xff;
+    const br = (bgHex >>> 16) & 0xff, bg = (bgHex >>> 8) & 0xff, bb = bgHex & 0xff;
+    return (Math.round(fr * a + br * (1 - a)) << 16) | (Math.round(fg * a + bg * (1 - a)) << 8) | Math.round(fb * a + bb * (1 - a));
+  };
+  const bulwarkBg2x = (flashOn: boolean): number => {
+    const auraHex = flashOn ? 0x67e8f9 : 0x38bdf8;
+    const auraAlpha = flashOn ? 0.14 : 0.06;
+    return compositeOver(auraHex, auraAlpha, compositeOver(auraHex, auraAlpha, 0x333845));
+  };
+
+  it('[R42-D1 Part 1 · P0] ConcussionRing, EmberDetonation & FuelAirDetonation honor alphaScale (default 1, 0 skips, 0.36 keeps Flash-OFF deltaL < 0.09)', () => {
+    const renderers = [
+      {
+        name: 'ConcussionRing',
+        run: (g: ProceduralGraphicsLike, alphaScale?: number) =>
+          drawConcussionShockRing(g, 270, 420, 72, 0.0, { flashEnabled: false, flashIntensity: 0, angle: -Math.PI * 0.5, clipBounds: HIGHWAY_CLIP_BOUNDS, ...(alphaScale !== undefined ? { alphaScale } : {}) }),
+      },
+      {
+        name: 'EmberDetonation',
+        run: (g: ProceduralGraphicsLike, alphaScale?: number) =>
+          drawEmberDetonationBurst(g, 270, 420, 56, 3, 0.0, { flashEnabled: false, flashIntensity: 0, seed: 36, clipBounds: HIGHWAY_CLIP_BOUNDS, ...(alphaScale !== undefined ? { alphaScale } : {}) }),
+      },
+      {
+        name: 'FuelAirDetonation',
+        run: (g: ProceduralGraphicsLike, alphaScale?: number) =>
+          drawFuelAirDetonation(g, 270, 420, 88, 0.0, { flashEnabled: false, flashIntensity: 0, seed: 37, clipBounds: HIGHWAY_CLIP_BOUNDS, ...(alphaScale !== undefined ? { alphaScale } : {}) }),
+      },
+    ];
+    const bgLum22 = computeRelativeLuminance(0x22262e);
+    for (const r of renderers) {
+      const gDefault = new RecordingMockGraphics(true);
+      const gOne = new RecordingMockGraphics(true);
+      const gNaN = new RecordingMockGraphics(true);
+      const gOver = new RecordingMockGraphics(true);
+      const gNeg = new RecordingMockGraphics(true);
+      const gZero = new RecordingMockGraphics(true);
+      const gThrottled = new RecordingMockGraphics(true);
+      r.run(gDefault);
+      r.run(gOne, 1);
+      r.run(gNaN, Number.NaN);
+      r.run(gOver, 2.5);
+      r.run(gNeg, -0.5);
+      r.run(gZero, 0);
+      r.run(gThrottled, 0.36);
+
+      expect(gOne.ops, `${r.name} alphaScale=1 matches default`).toEqual(gDefault.ops);
+      expect(gNaN.ops, `${r.name} alphaScale=NaN defaults to 1`).toEqual(gDefault.ops);
+      expect(gOver.ops, `${r.name} alphaScale=2.5 clamps to 1`).toEqual(gDefault.ops);
+      expect(gNeg.ops.length, `${r.name} alphaScale=-0.5 clamps to 0`).toBe(0);
+      expect(gZero.ops.length, `${r.name} alphaScale=0 emits 0 ops`).toBe(0);
+      expect(gThrottled.ops.length, `${r.name} alphaScale=0.36 matches op count`).toBe(gDefault.ops.length);
+      for (let i = 0; i < gDefault.ops.length; i += 1) {
+        expect(gThrottled.ops[i]!.alpha, `${r.name}[${i}] alpha * 0.36`).toBeCloseTo(gDefault.ops[i]!.alpha * 0.36, 5);
+        const dL = computeRelativeLuminance(compositeOver(gThrottled.ops[i]!.color, gThrottled.ops[i]!.alpha, 0x22262e)) - bgLum22;
+        expect(dL, `${r.name}[${i}] Flash-OFF deltaL < 0.09`).toBeLessThan(0.09);
+      }
+    }
+  });
+
+  it('[R42-X2 · P2] FuelAir, Quench, BulwarkSlam, Overkill, Ember, Bankshot, CapacitorBolt halo & ResonanceCrater clear WCAG >= 3.05:1 over 2x Bulwark aura on #333845 and keep Flash-OFF rawL < 0.55', () => {
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly render: (g: ProceduralGraphicsLike, flashOn: boolean, progress: number) => void;
+      readonly select: (ops: readonly RecordedDrawOp[]) => readonly RecordedDrawOp[];
+    }> = [
+      {
+        name: 'FuelAir',
+        render: (g, on, p) => drawFuelAirDetonation(g, 270, 420, 92, p, { flashEnabled: on, flashIntensity: on ? 1 : 0, seed: 37, clipBounds: HIGHWAY_CLIP_BOUNDS }),
+        select: (ops) => ops.filter((op) => op.alpha >= 0.65),
+      },
+      {
+        name: 'Quench',
+        render: (g, on, p) => drawQuenchCryoCone(g, 270, 800, -Math.PI * 0.5, 220, Math.PI / 15, p, { flashEnabled: on, flashIntensity: on ? 1 : 0, seed: 23, clipBounds: HIGHWAY_CLIP_BOUNDS }),
+        select: (ops) => ops.filter((op) => op.alpha >= 0.65),
+      },
+      {
+        name: 'BulwarkSlam',
+        render: (g, on, p) => drawBulwarkSlamRing(g, 270, 820, 190, p, { flashEnabled: on, flashIntensity: on ? 1 : 0, clipBounds: HIGHWAY_CLIP_BOUNDS }),
+        select: (ops) => ops,
+      },
+      {
+        name: 'Overkill',
+        render: (g, on, p) => drawConcussionShockRing(g, 270, 420, 72, p, { flashEnabled: on, flashIntensity: on ? 1 : 0, angle: -Math.PI * 0.5, clipBounds: HIGHWAY_CLIP_BOUNDS }),
+        select: (ops) => ops,
+      },
+      {
+        name: 'Ember',
+        render: (g, on, p) => drawEmberDetonationBurst(g, 270, 420, 58, 3, p, { flashEnabled: on, flashIntensity: on ? 1 : 0, seed: 36, clipBounds: HIGHWAY_CLIP_BOUNDS }),
+        select: (ops) => ops,
+      },
+      {
+        name: 'Bankshot',
+        render: (g, on) => drawGuardrailBankshotSpark(g, 52, 400, 'left', { alpha: 1, flashEnabled: on, flashIntensity: on ? 1 : 0, seed: 29, clipBounds: HIGHWAY_CLIP_BOUNDS }),
+        select: (ops) => ops,
+      },
+      {
+        name: 'CapacitorStrikeBolt (incl. outer halo)',
+        render: (g, on, p) => drawCapacitorStrikeBolt(g, { x: 270, y: 460, topY: 74, groundRadiusPx: 32, progress: p, flashEnabled: on, flashIntensity: on ? 1 : 0, seed: 44, bounds: HIGHWAY_CLIP_BOUNDS }),
+        select: (ops) => ops,
+      },
+      {
+        name: 'ResonanceCrater (stacks=1)',
+        render: (g, on, p) => drawResonanceCraterFx(g, { x: 270, y: 420, radiusPx: 54, mode: 'detonate', stacks: 1, progress: p, flashEnabled: on, flashIntensity: on ? 1 : 0, seed: 38, bounds: HIGHWAY_CLIP_BOUNDS }),
+        select: (ops) => ops.filter((op) => op.alpha >= 0.65),
+      },
+    ];
+
+    for (const tc of cases) {
+      for (const flashOn of [false, true]) {
+        const bg2x = bulwarkBg2x(flashOn);
+        for (const prog of [0, 0.35]) {
+          const g = new RecordingMockGraphics(true);
+          tc.render(g, flashOn, prog);
+          const selected = tc.select(g.ops);
+          expect(selected.length, `${tc.name} flash=${flashOn} p=${prog}`).toBeGreaterThan(0);
+          for (const op of selected) {
+            const compHex = compositeOver(op.color, op.alpha, bg2x);
+            const cr = computeContrastRatio(compHex, bg2x);
+            expect(cr, `${tc.name} flash=${flashOn} p=${prog} color=0x${op.color.toString(16)} a=${op.alpha.toFixed(3)} CR>=3.05`).toBeGreaterThanOrEqual(3.05);
+            if (!flashOn) {
+              expect(computeRelativeLuminance(op.color), `${tc.name} Flash-OFF rawL < 0.55`).toBeLessThan(0.55);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('[R39-X3] #36 ember pips orbit at radius+15.5 (bottom clear of shield) and #42 arc anchor sits on left flank (x-radius-6, y)', () => {
+    const cx = 270, cy = 420, r = 16;
+    const g36 = new RecordingMockGraphics(true);
+    drawAsherExpansionMarkers(g36, cx, cy, r, { emberCharges: 1, ruptureActive: false, arcAnchorActive: false }, { flashEnabled: false, flashIntensity: 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+    const avgY36 = g36.allVertices.reduce((s, v) => s + v.y, 0) / Math.max(1, g36.allVertices.length);
+    expect(avgY36 - cy).toBeCloseTo(r + 15.5, 1);
+
+    const g42 = new RecordingMockGraphics(true);
+    drawAsherExpansionMarkers(g42, cx, cy, r, { emberCharges: 0, ruptureActive: false, arcAnchorActive: true }, { flashEnabled: false, flashIntensity: 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+    const avgX42 = g42.allVertices.reduce((s, v) => s + v.x, 0) / Math.max(1, g42.allVertices.length);
+    const avgY42 = g42.allVertices.reduce((s, v) => s + v.y, 0) / Math.max(1, g42.allVertices.length);
+    expect(avgX42).toBeCloseTo(cx - r - 6.0, 1);
+    expect(avgY42).toBeCloseTo(cy, 1);
   });
 });

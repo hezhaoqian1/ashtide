@@ -783,9 +783,8 @@ export function evaluatePolicyPairGate(
     );
   }
   if (
-    dumbReport.environment.gameDirty === true ||
-    tacticalReport.environment.gameDirty === true ||
-    dumbReport.environment.gameDirty !== tacticalReport.environment.gameDirty
+    dumbReport.environment.gameDirty !== false ||
+    tacticalReport.environment.gameDirty !== false
   ) {
     provenanceIssues.push(
       `gameDirty=(${String(dumbReport.environment.gameDirty)}, ${String(tacticalReport.environment.gameDirty)})`,
@@ -801,9 +800,8 @@ export function evaluatePolicyPairGate(
     );
   }
   if (
-    dumbReport.environment.qaHarnessDirty === true ||
-    tacticalReport.environment.qaHarnessDirty === true ||
-    dumbReport.environment.qaHarnessDirty !== tacticalReport.environment.qaHarnessDirty
+    dumbReport.environment.qaHarnessDirty !== false ||
+    tacticalReport.environment.qaHarnessDirty !== false
   ) {
     provenanceIssues.push(
       `qaHarnessDirty=(${String(dumbReport.environment.qaHarnessDirty)}, ${String(tacticalReport.environment.qaHarnessDirty)})`,

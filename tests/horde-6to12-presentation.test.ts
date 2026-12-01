@@ -1123,9 +1123,12 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       // Soft aura disc alpha must stay strictly <= 0.14
       const softDiscTris = s.worldGfx.triangles.filter((t) => t.alpha > 0.01 && t.alpha <= 0.141);
       expect(softDiscTris.length).toBeGreaterThanOrEqual(20);
+      const maxSoftDiscOrder = Math.max(...softDiscTris.map((t) => t.order));
 
-      // Ground ring triangles sit at radial distance ~auraR around warder (270, 360) and BEFORE asher hull triangles
+      // Ground ring triangles sit at radial distance ~auraR around warder (270, 360), drawn AFTER the soft aura disc
+      // (excluding pre-pass aim sightline dashes crossing x=270) and BEFORE asher hull triangles
       const ringTris = s.worldGfx.triangles.filter((t) => {
+        if (t.order <= maxSoftDiscOrder) return false;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.abs(Math.hypot(cx - 270, cy - 360) - auraR) < 4 && t.alpha >= 0.6;

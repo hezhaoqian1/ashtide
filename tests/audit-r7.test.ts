@@ -228,8 +228,10 @@ describe('R7 Independent 5-Category Audit Reproduction Suite (A1-A10)', () => {
         shield: 0, maxShield: 0, isBoss: arch === 'warden', speed: 40, lane: 2, alive: true, hitFlashMs: 0, spawnOrder: 1,
       }];
       s.renderWorld(1);
-      // First lineStyle in drawAsher after sightline (width 1.5) is the hull outer outline (width 2 or 2.5)
-      const hullLine = s.worldGfx.lines.find((l) => l.width >= 2);
+      // First lineStyle in drawAsher matching the hull outer outline width (2.5 for warden, 2 for others),
+      // skipping sightline (3.2 dark backing / 1.5 fg) and elite bracket/chevron dark backings (3.8 / 4.2)
+      const expectedHullWidth = arch === 'warden' ? 2.5 : 2;
+      const hullLine = s.worldGfx.lines.find((l) => l.width === expectedHullWidth);
       expect(hullLine, `${arch} missing hull outline`).toBeDefined();
       const ratio = contrastRatio(numToHex(hullLine!.color), '#25282f');
       expect(ratio, `${arch} rim ${numToHex(hullLine!.color)} vs #25282f`).toBeGreaterThanOrEqual(4.5);

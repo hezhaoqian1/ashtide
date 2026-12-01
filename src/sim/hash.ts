@@ -339,6 +339,10 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, 0x454d4231);
       h = hashInt32(h, p.emberPlantsCount);
     }
+    if (p.emberVolleyId !== undefined && p.emberVolleyId > 0) {
+      h = hashInt32(h, 0x454d4232);
+      h = hashInt32(h, p.emberVolleyId);
+    }
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
@@ -559,6 +563,17 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.emberBurnDps ?? 0);
   h = hashInt32(h, em?.emberHoldFireTicks ?? 0);
   h = hashInt32(h, em?.globalEmberChargeCount ?? 0);
+  if (
+    em !== undefined &&
+    Array.isArray(em.emberVolleyPlants) &&
+    em.emberVolleyPlants.length > 0
+  ) {
+    h = hashInt32(h, 0x454d4233);
+    h = hashInt32(h, em.emberVolleyPlants.length);
+    for (let i = 0; i < em.emberVolleyPlants.length; i += 1) {
+      h = hashInt32(h, em.emberVolleyPlants[i] ?? 0);
+    }
+  }
   h = hashBool(h, em?.hasArcConductor === true);
   h = hashFloat64(h, em?.arcDirectDamageMult ?? 1);
   h = hashInt32(h, em?.arcAnchorDurationTicks ?? 0);
@@ -680,6 +695,22 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.shackleBossTransferRatio ?? 0);
   h = hashFloat64(h, em?.shackleMaxBaseDamageCapMult ?? 0);
   h = hashFloat64(h, em?.shackleActiveHeatMult ?? 1);
+  if (
+    em !== undefined &&
+    em.shackleArmorShred !== undefined &&
+    em.shackleArmorShred !== 0.5
+  ) {
+    h = hashInt32(h, 0x53484b31);
+    h = hashFloat64(h, em.shackleArmorShred);
+  }
+  if (
+    em !== undefined &&
+    em.shackleDirectDamageMult !== undefined &&
+    em.shackleDirectDamageMult !== 1
+  ) {
+    h = hashInt32(h, 0x53484b32);
+    h = hashFloat64(h, em.shackleDirectDamageMult);
+  }
   h = hashInt32(h, em?.lastShackleTargetId ?? 0);
   h = hashInt32(h, em?.lastShackleHitTick ?? -1);
   h = hashBool(h, em?.hasBulwarkSlam === true);

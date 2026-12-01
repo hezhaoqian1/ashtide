@@ -1671,7 +1671,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     for (const turret of bundle.turrets) {
       if (isFiniteNum(turret.stats.range) && turret.stats.range < minReachableRange) {
         errors.push(
-          `turret[${turret.id}]: stats.range (${turret.stats.range}) is shorter than 2D worst-case reach ${minReachableRange} for ashling[${farthestAshlingId}].attackRange (${maxAshlingAttackRange}, lane half-width ${LANE_HALF_WIDTH}), causing an unwinnable soft-lock`,
+          `turret[${turret.id}]: stats.range (${turret.stats.range}) is shorter than dual-engine 2D worst-case reach ${minReachableRange} for ashling[${farthestAshlingId}].attackRange (${maxAshlingAttackRange}, road half-width ${LANE_HALF_WIDTH} / 60Hz world corner), causing an unwinnable soft-lock`,
         );
       }
     }
@@ -3398,6 +3398,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         if (!isFiniteNum(effect.forgeCooldownSec) || effect.forgeCooldownSec <= 0 || effect.forgeCooldownSec > 3) {
           errors.push(`${cardContext}[aegis_shield_discharge]: forgeCooldownSec must be in (0, 3.0]`);
+        }
+        const minForgeCap = isFiniteNum(effect.shieldRefillAmount) ? Math.max(0, effect.shieldRefillAmount) : 0;
+        if (
+          !isFiniteNum(effect.maxShieldForgedPerTide) ||
+          effect.maxShieldForgedPerTide <= 0 ||
+          effect.maxShieldForgedPerTide < minForgeCap - 1e-9 ||
+          effect.maxShieldForgedPerTide > 72 + 1e-9
+        ) {
+          errors.push(
+            `${cardContext}[aegis_shield_discharge]: maxShieldForgedPerTide must be finite and in [max(>0, shieldRefillAmount), 72]`,
+          );
         }
         if (!isFiniteNum(effect.shieldCostPerTrigger) || effect.shieldCostPerTrigger < 4 - 1e-9 || (isFiniteNum(effect.minMaxBarrier) && effect.shieldCostPerTrigger > effect.minMaxBarrier)) {
           errors.push(`${cardContext}[aegis_shield_discharge]: shieldCostPerTrigger must be in [4, minMaxBarrier]`);

@@ -373,6 +373,7 @@ interface MutableDamageApplication {
   damageSource?: ExpansionDamageSource;
   isRicochetShot?: boolean;
   isHighThrottleShot?: boolean;
+  armorShredMult?: number;
 }
 function makeMutableDamageAppScratch(): MutableDamageApplication {
   return {
@@ -390,6 +391,7 @@ function makeMutableDamageAppScratch(): MutableDamageApplication {
     damageSource: undefined,
     isRicochetShot: undefined,
     isHighThrottleShot: undefined,
+    armorShredMult: undefined,
   };
 }
 const damageAppScratch: readonly [
@@ -1456,6 +1458,7 @@ interface DamageApplication {
   readonly damageSource?: ExpansionDamageSource;
   readonly isRicochetShot?: boolean;
   readonly isHighThrottleShot?: boolean;
+  readonly armorShredMult?: number;
 }
 
 const expansionImmediateKbScratch: KnockbackCandidate[] = [];
@@ -1934,15 +1937,16 @@ function applyDamageToAsher(
     isNonRicochetMainHit &&
     (params.isHighThrottleShot === true || params.piercedCount >= 1);
 
+  const armorShredMult = clamp(sanitizeFinite(params.armorShredMult ?? 1, 1, 0, 1), 0, 1);
   let armorShred = clamp(sanitizeFinite(params.armorShred, 0, 0, 1), 0, 1);
-  if (casingConditionActive) {
+  if (casingConditionActive && armorShredMult > 0) {
     const heavyShredBonus = clamp(
       sanitizeFinite(em.casingHeavyArmorShredBonus ?? 0.25, 0.25, 0, 1),
       0,
       1,
     );
     if (heavyShredBonus > 0) {
-      armorShred = clamp(armorShred + heavyShredBonus, 0, 1);
+      armorShred = clamp(armorShred + heavyShredBonus * armorShredMult, 0, 1);
     }
   }
   const escortDr = computeEscortBulwarkReduction(state, asher);
@@ -2259,6 +2263,7 @@ function applyDamageToAsher(
             shrapnelApp.damageSource = undefined;
             shrapnelApp.isRicochetShot = undefined;
             shrapnelApp.isHighThrottleShot = undefined;
+            shrapnelApp.armorShredMult = undefined;
             applyDamageToAsher(state, other, shrapnelApp, events);
           }
         } finally {
@@ -3482,6 +3487,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         app.damageSource = undefined;
         app.isRicochetShot = undefined;
         app.isHighThrottleShot = undefined;
+        app.armorShredMult = undefined;
         applyDamageToAsher(state, asher, app, events);
         hitCount += 1;
 
@@ -3853,6 +3859,11 @@ function fireTurretVolley(
   );
   const effectiveCritMult = critStatsScratch.critMultiplier;
 
+  const emberVolleyId =
+    state.expansionMods?.hasEmberDetonator === true && count > 1
+      ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
+      : 0;
+
   for (let i = 0; i < count; i += 1) {
     let spreadOffset = 0;
     if (count === 1) {
@@ -3976,6 +3987,7 @@ function fireTurretVolley(
         ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
           ? { isHighThrottleShot: true }
           : {}),
+        ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         hitIds: [],
         lifeTicks: 0,
         delivery: 'delayed_mortar',
@@ -4101,6 +4113,7 @@ function fireTurretVolley(
         ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
           ? { isHighThrottleShot: true }
           : {}),
+        ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         hitIds: [],
         lifeTicks: 0,
         delivery: 'returning_blade',
@@ -4151,6 +4164,7 @@ function fireTurretVolley(
       ...(expansionShotModsScratch.wallBouncesLeft > 0
         ? { wallBouncesLeft: expansionShotModsScratch.wallBouncesLeft, hasWallBounced: false }
         : {}),
+      ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
       hitIds: [],
       lifeTicks: 0,
       ...(delivery !== undefined ? { delivery } : {}),
@@ -4804,17 +4818,6 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
     0,
     1,
   );
-  const healthyThreshold = clamp(
-    sanitizeFinite(state.cardMods.corpseHealthyThreshold, 1, 0, 1),
-    0,
-    1,
-  );
-  const healthyMult = sanitizeFinite(
-    state.cardMods.corpseHealthyDamageMult,
-    1,
-    0,
-    100,
-  );
   const snareDirectDamageMult = sanitizeFinite(
     state.cardMods.snareDirectDamageMult,
     1,
@@ -4906,10 +4909,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
       }
 
       if (maxDps > 0) {
-        let burnDamage = maxDps * FIXED_DT * snareDirectDamageMult;
-        if (healthyMult !== 1 && asher.maxHp > 0 && asher.hp / asher.maxHp > healthyThreshold) {
-          burnDamage *= healthyMult;
-        }
+        const burnDamage = maxDps * FIXED_DT * snareDirectDamageMult;
         const app = damageAppScratch[0]!;
         app.rawDamage = burnDamage;
         app.armorShred = bestShred;
@@ -4925,6 +4925,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         app.damageSource = undefined;
         app.isRicochetShot = undefined;
         app.isHighThrottleShot = undefined;
+        app.armorShredMult = undefined;
         applyDamageToAsher(state, asher, app, events);
         if (asher.hp <= 0) {
           anyAsherKilled = true;
@@ -5060,6 +5061,7 @@ function applyProjectileHitDamage(
   damageSource?: ExpansionDamageSource,
   isRicochetShot?: boolean,
   isHighThrottleShot?: boolean,
+  armorShredMult?: number,
 ): void {
   const app = damageAppScratch[0]!;
   app.rawDamage = projHitOutcomeScratch.rawDamage;
@@ -5069,13 +5071,14 @@ function applyProjectileHitDamage(
   app.angle = angle;
   app.isCrit = projHitOutcomeScratch.isCrit;
   app.piercedCount = piercedCount;
-  app.shrapnelDepth = undefined;
+  app.shrapnelDepth = damageSource === 'deployable_shot' ? 2 : undefined;
   app.fromOverheatBlast = undefined;
   app.isDot = undefined;
   app.isCounterSalvo = undefined;
   app.damageSource = damageSource;
   app.isRicochetShot = isRicochetShot;
   app.isHighThrottleShot = isHighThrottleShot;
+  app.armorShredMult = armorShredMult;
   applyDamageToAsher(state, asher, app, events);
 }
 
@@ -5647,6 +5650,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           'mortar_direct',
           isMortarRicochet,
           isMortarHighThrottle,
+          projArmorShredMult,
         );
         onMainHitAsherExpansion(
           state,
@@ -5908,6 +5912,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 'returning_blade',
                 isBladeRicochet,
                 isBladeHighThrottle,
+                projArmorShredMult,
               );
               onMainHitAsherExpansion(
                 state,
@@ -6123,6 +6128,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               'returning_blade',
               isHoverRicochet,
               isHoverHighThrottle,
+              projArmorShredMult,
             );
             onMainHitAsherExpansion(
               state,
@@ -6308,6 +6314,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 'returning_blade',
                 isBladeRicochet,
                 isBladeHighThrottle,
+                projArmorShredMult,
               );
               onMainHitAsherExpansion(
                 state,
@@ -6554,6 +6561,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         const isLinearRicochet = proj.isRicochetShot === true || proj.bouncedCount > 0;
         const isLinearHighThrottle = proj.isHighThrottleShot === true;
         let hitArmorShred: number;
+        let linearArmorShredMult = 1;
         if (isDeployableShot) {
           projHitOutcomeScratch.rawDamage = hitRawDamage;
           projHitOutcomeScratch.isCrit = false;
@@ -6576,14 +6584,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.pierceArmorShredRamp > 0
               ? piercedSoFar * proj.pierceArmorShredRamp
               : 0;
-          const projArmorShredMult = clamp(
+          linearArmorShredMult = clamp(
             sanitizeFinite(proj.armorShredMult ?? 1, 1, 0, 1),
             0,
             1,
           );
           hitArmorShred = clamp(
             (activeArmorShred + sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) + rampShred) *
-              projArmorShredMult,
+              linearArmorShredMult,
             0,
             1,
           );
@@ -6607,6 +6615,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isDeployableShot ? 'deployable_shot' : 'direct_projectile',
           isLinearRicochet,
           isLinearHighThrottle,
+          linearArmorShredMult,
         );
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
@@ -11796,6 +11805,7 @@ function applyCounterSalvoImpact(
   app.damageSource = undefined;
   app.isRicochetShot = undefined;
   app.isHighThrottleShot = undefined;
+  app.armorShredMult = undefined;
   applyDamageToAsher(state, hitTarget, app, events);
 
   if (
@@ -12905,7 +12915,7 @@ export function stepSim(
         : 0;
     const newlyDraftedBulwarkBonus =
       !hadBulwarkBeforePick && state.expansionMods?.hasBulwarkSlam === true
-        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 16, 16, 0, 1_000_000)
+        ? sanitizeFinite(state.expansionMods.bulwarkTideStartShield ?? 12, 12, 0, 1_000_000)
         : 0;
     const newlyDraftedBarrierBonus = newlyDraftedAegisBonus + newlyDraftedBulwarkBonus;
     if (newlyDraftedBarrierBonus > 0) {
