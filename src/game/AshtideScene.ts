@@ -20498,19 +20498,34 @@ export class AshtideScene extends Phaser.Scene {
                 ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
                 : 1;
             if (flareHeatAdd > 0 && (simTurret.heat + flareHeatAdd) / maxHeat >= overheatCap - 1e-4) {
+              // [R19-1 / R19-2] Place overheat-danger ring cleanly outside BOTH the shrinking amber ring (max r+31.25)
+              // and Breachfang P2 molten pincer fangs (polar dist 1.467*r = 71.89px), with dark 0x0d1015@0.88 backing
+              // so WCAG CR >= 7.0:1 (backed) & >= 3.0:1 (raw) even directly over the #685434 highway centerline.
+              const dangerRingR = Math.max(interruptArcR, r + 36);
               const dangerColor = flashVisible
-                ? lerpColor(0xfc8181, 0xfda4af, teleFlashIntensity)
-                : 0xfc8181;
+                ? lerpColor(0xff9494, 0xffb4be, teleFlashIntensity)
+                : 0xff9494;
               const dangerAlpha = clamp(
-                0.88 + 0.1 * teleFlashIntensity * (0.5 + 0.5 * telePhase),
-                0.88,
+                0.9 + 0.08 * teleFlashIntensity * (0.5 + 0.5 * telePhase),
+                0.9,
                 0.98,
               );
               drawPrecomputedRingFast(
                 g,
                 cx,
                 cy,
-                r + 16,
+                dangerRingR,
+                20,
+                5.6,
+                0x0d1015,
+                0.88,
+                WORLD_HIGHWAY_CLIP_BOUNDS,
+              );
+              drawPrecomputedRingFast(
+                g,
+                cx,
+                cy,
+                dangerRingR,
                 20,
                 3.0,
                 dangerColor,
@@ -20520,7 +20535,29 @@ export class AshtideScene extends Phaser.Scene {
               const chevSpan = 10;
               const chevDrop = 6.5;
               for (let c = 0; c < 2; c += 1) {
-                const chevY = cy + r + 24 + c * 9;
+                const chevY = cy + dangerRingR + 10 + c * 9;
+                fillThickLineFast(
+                  g,
+                  cx - chevSpan,
+                  chevY - chevDrop,
+                  cx,
+                  chevY,
+                  5.2,
+                  0x0d1015,
+                  0.88,
+                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                );
+                fillThickLineFast(
+                  g,
+                  cx + chevSpan,
+                  chevY - chevDrop,
+                  cx,
+                  chevY,
+                  5.2,
+                  0x0d1015,
+                  0.88,
+                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                );
                 fillThickLineFast(
                   g,
                   cx - chevSpan,
