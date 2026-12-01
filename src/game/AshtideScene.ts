@@ -9493,7 +9493,7 @@ export class AshtideScene extends Phaser.Scene {
           3.2,
           0x0d1015,
           0.55,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
         );
         fillThickLineFast(
           g,
@@ -9504,7 +9504,7 @@ export class AshtideScene extends Phaser.Scene {
           1.5,
           sightColor,
           sightAlpha,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
         );
       }
     } else {
