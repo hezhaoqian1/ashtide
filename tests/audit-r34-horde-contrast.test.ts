@@ -370,7 +370,7 @@ describe('[R36-F3 · P2] HordeSpecialFx 7 Unbacked Highway FX Contrast & 7-Tier 
       );
     }
 
-    expect(scratch.outerAlpha).toBeCloseTo(0.72, 6);
+    expect(scratch.outerAlpha).toBeCloseTo(0.84, 6);
     const peakTone = fillVolatileCoreVisualTone(scratch, true, 1.0, periodMs * 0.25);
     expect(peakTone.outerAlpha).toBeCloseTo(0.94, 6);
 

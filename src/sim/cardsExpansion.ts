@@ -91,6 +91,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     emberBurnDps: 0,
     emberHoldFireTicks: 0,
     globalEmberChargeCount: 0,
+    emberVolleyPlants: [],
     hasArcConductor: false,
     arcDirectDamageMult: 1,
     arcAnchorDurationTicks: 0,
@@ -199,6 +200,8 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     shackleBossTransferRatio: 0,
     shackleMaxBaseDamageCapMult: 0,
     shackleActiveHeatMult: 1,
+    shackleArmorShred: 0.5,
+    shackleDirectDamageMult: 1,
     lastShackleTargetId: 0,
     lastShackleHitTick: -1,
     hasBulwarkSlam: false,
@@ -273,10 +276,12 @@ const ARC_PRECRIT_TRIGGER_CAP_MULT = 2.0;
 const PYLON_RELAY_SHARED_ARC_BUDGET = 5;
 const EMBER_TRANSFER_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
 const EMBER_MAX_PLANTS_PER_PROJECTILE = 2;
+const EMBER_MAX_PLANTS_PER_VOLLEY = 3;
+const EMBER_VOLLEY_HISTORY_MAX_ENTRIES = 16;
 const EMBER_MAX_BURN_ZONES_PER_DETONATION = 4;
 const BULWARK_REBUILD_RANGE_PX = 220 * ROAD_TO_WORLD_SCALE;
 const BULWARK_REBUILD_AMOUNT = 2;
-const BULWARK_MAX_REBUILD_PER_TIDE = 16;
+const BULWARK_MAX_REBUILD_PER_TIDE = 12;
 const ARC_TRANSFER_RADIUS_PX = 120 * ROAD_TO_WORLD_SCALE;
 const SHOULDER_LEFT_X = 34;
 const SHOULDER_RIGHT_X = 506;
@@ -416,6 +421,8 @@ const pylonRelayCandidatesScratch: Asher[] = [];
 const pylonRelayDistSqScratch: number[] = [];
 const pylonRelayHitIdsScratch: number[] = [];
 const pylonRelayAnchoredTargetsScratch: Asher[] = [];
+const pylonRelayAnchoredXScratch: number[] = [];
+const pylonRelayAnchoredYScratch: number[] = [];
 const quenchTargetsScratch: Asher[] = [];
 const fuelAirTargetsScratch: Asher[] = [];
 const shacklePartnerIdsScratch: number[] = [];
@@ -630,15 +637,17 @@ export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
 
 function isAsherInvulnerable(asher: Asher): boolean {
   let engageY = BOSS_ENGAGE_Y;
-  if (asher.isBoss && asher.tidebringerId !== undefined) {
-    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
-    const phaseIdx = (asher.formIndex ?? 1) - 1;
-    if (def?.phases[phaseIdx]?.ruleOverride !== undefined) {
-      const safeRadius = Number.isFinite(asher.radius)
-        ? Math.max(0, Math.min(200, asher.radius))
-        : 0;
-      engageY = Math.max(BOSS_ENGAGE_Y, 130 + safeRadius);
+  if (asher.isBoss) {
+    const safeRadius = Number.isFinite(asher.radius)
+      ? Math.max(0, Math.min(200, asher.radius))
+      : 0;
+    let hasRuleOverride = false;
+    if (asher.tidebringerId !== undefined) {
+      const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+      const phaseIdx = (asher.formIndex ?? 1) - 1;
+      hasRuleOverride = def?.phases[phaseIdx]?.ruleOverride !== undefined;
     }
+    engageY = Math.max(BOSS_ENGAGE_Y, (hasRuleOverride ? 130 : 108) + safeRadius);
   }
   const entering = asher.isBoss && asher.entranceComplete !== true && asher.y < engageY;
   return (asher.phaseTransitionTicks ?? 0) > 0 || entering;
@@ -1027,13 +1036,15 @@ export function applyExpansionCardEffect(
       em.emberBurnDps = round2(sanitizeFinite(effect.burnDps, 10, 0, 1_000_000));
       em.emberHoldFireTicks = 0;
       em.globalEmberChargeCount = 0;
+      if (Array.isArray(em.emberVolleyPlants)) em.emberVolleyPlants.length = 0;
+      else em.emberVolleyPlants = [];
       break;
     }
 
     case 'arc_conductor_web': {
       em.hasArcConductor = true;
       em.arcDirectDamageMult = round4(
-        sanitizeFinite(effect.directDamageMultiplier, 0.84, 0.05, 10),
+        sanitizeFinite(effect.directDamageMultiplier, 0.88, 0.05, 10),
       );
       em.arcAnchorDurationTicks = Math.max(
         1,
@@ -1048,7 +1059,7 @@ export function applyExpansionCardEffect(
       );
       em.arcMaxHops = Math.max(1, Math.trunc(sanitizeFinite(effect.maxHops, 4, 1, 20)));
       em.arcDamageRatio = round4(
-        sanitizeFinite(effect.arcDamageRatio, 0.4, 0, 10),
+        sanitizeFinite(effect.arcDamageRatio, 0.45, 0, 10),
       );
       em.arcArmorShred = round4(
         clamp(sanitizeFinite(effect.armorShred, 0.45, 0, 1), 0, 1),
@@ -1366,7 +1377,7 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.breakDistRoadUnits, 260, 1, 10_000),
       );
       em.shackleTransferRatio = round4(
-        clamp(sanitizeFinite(effect.transferRatio, 0.5, 0, 2), 0, 2),
+        clamp(sanitizeFinite(effect.transferRatio, 0.4, 0, 2), 0, 2),
       );
       em.shackleBossTransferRatio = round4(
         clamp(sanitizeFinite(effect.bossTransferRatio, 0.25, 0, 2), 0, 2),
@@ -1376,6 +1387,12 @@ export function applyExpansionCardEffect(
       );
       em.shackleActiveHeatMult = round4(
         sanitizeFinite(effect.activeHeatMultiplier, 1.12, 1, 10),
+      );
+      em.shackleArmorShred = round4(
+        clamp(sanitizeFinite(effect.armorShred ?? 0.5, 0.5, 0, 1), 0, 1),
+      );
+      em.shackleDirectDamageMult = round4(
+        sanitizeFinite(effect.directDamageMultiplier ?? 0.94, 0.94, 0.05, 10),
       );
       em.lastShackleTargetId = 0;
       em.lastShackleHitTick = -1;
@@ -1487,6 +1504,8 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   if (em.hasEmberDetonator === true) {
     em.emberHoldFireTicks = 0;
     em.globalEmberChargeCount = 0;
+    if (Array.isArray(em.emberVolleyPlants)) em.emberVolleyPlants.length = 0;
+    else em.emberVolleyPlants = [];
   }
   if (em.hasArcConductor === true) {
     em.arcDischargeCooldownTicks = 0;
@@ -1583,6 +1602,8 @@ export function onLeaveCombatExpansion(state: SimState): void {
   if (em.hasEmberDetonator === true) {
     em.emberHoldFireTicks = 0;
     em.globalEmberChargeCount = 0;
+    if (Array.isArray(em.emberVolleyPlants)) em.emberVolleyPlants.length = 0;
+    else em.emberVolleyPlants = [];
   }
   if (em.hasArcConductor === true) {
     em.lastArcDischargeTick = -1;
@@ -1948,7 +1969,7 @@ export function onThrottleChangeExpansion(
             hitAngle,
             'quench_cone',
             events,
-            1,
+            2,
           );
           hitCount += 1;
           if (target.hp <= 0) {
@@ -2173,7 +2194,7 @@ export function computeExpansionShotMods(
     out.directDamageMult *= sanitizeFinite(em.emberDirectDamageMult ?? 0.8, 0.8, 0.05, 10);
   }
   if (em.hasArcConductor === true) {
-    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.84, 0.84, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
   }
   if (em.hasArcPylon === true) {
     out.directDamageMult *= sanitizeFinite(em.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
@@ -2181,8 +2202,11 @@ export function computeExpansionShotMods(
   if (em.hasBulwarkSlam === true) {
     out.directDamageMult *= sanitizeFinite(em.bulwarkDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
   }
+  if (em.hasPainShackle === true) {
+    out.directDamageMult *= sanitizeFinite(em.shackleDirectDamageMult ?? 0.94, 0.94, 0.05, 10);
+  }
 
-  // #37 焦域油气爆: non-fuel-air mortar main blast radius × 0.94
+  // #37 焦域油气爆: non-fuel-air mortar main blast radius × 0.95
   if (em.hasScorchFuelAir === true) {
     out.mortarBlastMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.95, 0.95, 0.1, 10);
   }
@@ -2415,12 +2439,7 @@ function detonateEmberAtPosition(
     ? sanitizeFinite(em.emberAutoOverloadDamageMult ?? 0.5, 0.5, 0.05, 10)
     : 1;
   const specDmg = sanitizeFinite(state.turret.spec.damage, DEFAULT_TURRET_SPEC.damage, 0, 1_000_000);
-  const projCount = Math.max(
-    1,
-    Math.trunc(sanitizeFinite(state.turret.spec.projectileCount, 1, 1, 64)),
-  );
-  const projCountScale = Math.min(1.5, Math.sqrt(projCount));
-  const blastDamage = charges * (flatDmg + specDmg * projCountScale * scale) * overloadMult;
+  const blastDamage = charges * (flatDmg + specDmg * scale) * overloadMult;
   const radiusPx =
     sanitizeFinite(em.emberBlastRadiusRoadUnits ?? 56, 56, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const armorShred = clamp(sanitizeFinite(em.emberArmorShred ?? 0.35, 0.35, 0, 1), 0, 1);
@@ -2480,7 +2499,7 @@ function detonateEmberAtPosition(
         angle,
         'ember_detonate',
         events,
-        1,
+        2,
       );
       hitCount += 1;
       if (target.hp <= 0) {
@@ -2607,7 +2626,7 @@ export function stepTurretPostFireExpansion(
     }
   }
 
-  // #36 埋信引燃栓: intentional cease-fire (holdFire:false && !overheated) for 30 ticks -> 100% mass detonation + 1.5s burn zones;
+  // #36 埋信引燃栓: intentional cease-fire (holdFire:false && !overheated) for 30 ticks -> 100% mass detonation + 1.1s burn zones;
   // accidental overheat lasting 30 ticks -> 0.50x overload detonation with ZERO burn zones.
   if (em.hasEmberDetonator === true) {
     void overheatedBeforeThrottle;
@@ -2999,7 +3018,7 @@ function triggerArcConductorChain(
   );
   const cappedTriggerDmg =
     specDmg > 0 ? Math.min(triggerDamage, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : triggerDamage;
-  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.4, 0.4, 0, 10);
+  const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio ?? 0.45, 0.45, 0, 10);
   const arcShred = clamp(sanitizeFinite(em.arcArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
 
   arcVisitedAsherIdsScratch.length = 0;
@@ -3043,8 +3062,10 @@ function triggerArcConductorChain(
         }
         reboundTarget.arcAnchorTicksLeft = 0;
         arcVisitedAsherIdsScratch.push(reboundTarget.id);
-        const dx = reboundTarget.x - curX;
-        const dy = reboundTarget.y - curY;
+        const hitX = reboundTarget.x;
+        const hitY = reboundTarget.y;
+        const dx = hitX - curX;
+        const dy = hitY - curY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         invokeExpansionApplyDamage(
           callbacks,
@@ -3052,12 +3073,12 @@ function triggerArcConductorChain(
           reboundTarget,
           arcDamage,
           arcShred,
-          reboundTarget.x,
-          reboundTarget.y,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
-          1,
+          2,
         );
         if (reboundTarget.hp <= 0) {
           callbacks.markAsherKilled?.();
@@ -3068,14 +3089,14 @@ function triggerArcConductorChain(
           tick: state.tick,
           fromX: curX,
           fromY: curY,
-          toX: reboundTarget.x,
-          toY: reboundTarget.y,
+          toX: hitX,
+          toY: hitY,
           damage: arcDamage,
           viaPylon: true,
           arcSource: 'conductor',
         });
-        curX = reboundTarget.x;
-        curY = reboundTarget.y;
+        curX = hitX;
+        curY = hitY;
         curIsFromPylon = false;
         hopsDone += 1;
         continue;
@@ -3163,8 +3184,10 @@ function triggerArcConductorChain(
       if (pickAsher && bestAsher !== null) {
         bestAsher.arcAnchorTicksLeft = 0;
         arcVisitedAsherIdsScratch.push(bestAsher.id);
-        const dx = bestAsher.x - curX;
-        const dy = bestAsher.y - curY;
+        const hitX = bestAsher.x;
+        const hitY = bestAsher.y;
+        const dx = hitX - curX;
+        const dy = hitY - curY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         invokeExpansionApplyDamage(
           callbacks,
@@ -3172,12 +3195,12 @@ function triggerArcConductorChain(
           bestAsher,
           arcDamage,
           arcShred,
-          bestAsher.x,
-          bestAsher.y,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
-          1,
+          2,
         );
         if (bestAsher.hp <= 0) {
           callbacks.markAsherKilled?.();
@@ -3188,14 +3211,14 @@ function triggerArcConductorChain(
           tick: state.tick,
           fromX: curX,
           fromY: curY,
-          toX: bestAsher.x,
-          toY: bestAsher.y,
+          toX: hitX,
+          toY: hitY,
           damage: arcDamage,
           viaPylon: false,
           arcSource: 'conductor',
         });
-        curX = bestAsher.x;
-        curY = bestAsher.y;
+        curX = hitX;
+        curY = hitY;
         curIsFromPylon = false;
         hopsDone += 1;
       } else if (bestPylon !== null) {
@@ -3520,7 +3543,7 @@ function detonateFuelAirBurnZone(
         angle,
         'fuel_air_blast',
         events,
-        1,
+        2,
       );
       if (events.length > eventsBefore && events[eventsBefore]?.type === 'hit') {
         hitCount += 1;
@@ -3555,6 +3578,7 @@ function triggerFuelAirForCircleOverlap(
   overlapRadiusPx: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  requireEngageableTarget = false,
 ): boolean {
   const em = state.expansionMods;
   if (
@@ -3570,6 +3594,8 @@ function triggerFuelAirForCircleOverlap(
   }
 
   const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? 15));
+  const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
+  const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   let bestIdx = -1;
   let bestId = Number.POSITIVE_INFINITY;
   const zones = state.burnZones;
@@ -3586,6 +3612,12 @@ function triggerFuelAirForCircleOverlap(
     const dy = cy - z.y;
     const reach = z.radius + overlapRadiusPx;
     if (dx * dx + dy * dy <= reach * reach) {
+      if (
+        requireEngageableTarget &&
+        !hasEngageableAsherInRadius(state, z.x, z.y, Math.min(maxRadiusPx, z.radius * radiusMult))
+      ) {
+        continue;
+      }
       if (z.id < bestId) {
         bestId = z.id;
         bestIdx = i;
@@ -3606,7 +3638,7 @@ export function checkMortarFuelAirDetonationExpansion(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
 ): boolean {
-  return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks);
+  return triggerFuelAirForCircleOverlap(state, tx, ty, blastRadius, events, callbacks, true);
 }
 
 function handlePainShackleMainHit(
@@ -3726,13 +3758,17 @@ function handlePainShackleMainHit(
             }
             const linkId = state.nextEntityId;
             state.nextEntityId += 1;
+            const initialCooldownTicks =
+              prevTick === state.tick
+                ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
+                : inheritedCooldownTicks;
             shackles.push({
               id: linkId,
               aId: prevAsher.id,
               bId: target.id,
               remainingTicks: durationTicks,
               maxTicks: durationTicks,
-              cooldownTicksLeft: inheritedCooldownTicks,
+              cooldownTicksLeft: initialCooldownTicks,
             });
           }
         }
@@ -3789,6 +3825,8 @@ function handlePainShackleMainHit(
         sourceLastSend !== undefined &&
         sourceLastSend >= 0 &&
         state.tick - sourceLastSend < PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
+      const sourceX = target.x;
+      const sourceY = target.y;
       for (let i = 0; i < shacklePartnerIdsScratch.length; i += 1) {
         if (sourceOnCooldown) {
           break;
@@ -3813,21 +3851,28 @@ function handlePainShackleMainHit(
         shackleActiveLinksScratch[i]!.cooldownTicksLeft = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS;
         partner.lastPainShackleTransferTick = state.tick;
         target.lastPainShackleSourceTick = state.tick;
-        const dx = partner.x - target.x;
-        const dy = partner.y - target.y;
+        const hitX = partner.x;
+        const hitY = partner.y;
+        const dx = hitX - sourceX;
+        const dy = hitY - sourceY;
         const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+        const shackleArmorShred = clamp(
+          sanitizeFinite(em.shackleArmorShred ?? 0.5, 0.5, 0, 1),
+          0,
+          1,
+        );
         invokeExpansionApplyDamage(
           callbacks,
           state,
           partner,
           transferDmg,
-          1,
-          partner.x,
-          partner.y,
+          shackleArmorShred,
+          hitX,
+          hitY,
           angle,
           'arc_chain',
           events,
-          1,
+          2,
         );
         if (partner.hp <= 0) {
           callbacks.markAsherKilled?.();
@@ -3836,10 +3881,10 @@ function handlePainShackleMainHit(
         events.push({
           type: 'arc_chain',
           tick: state.tick,
-          fromX: target.x,
-          fromY: target.y,
-          toX: partner.x,
-          toY: partner.y,
+          fromX: sourceX,
+          fromY: sourceY,
+          toX: hitX,
+          toY: hitY,
           damage: transferDmg,
           viaPylon: false,
           arcSource: 'shackle',
@@ -3890,6 +3935,9 @@ export function onBarrierAbsorbedExpansion(
     (em.bulwarkCooldownTicks ?? 0) > 0 ||
     (nextAccum < threshold - 1e-9 && !shatterQualifies)
   ) {
+    if (shattered) {
+      em.bulwarkAbsorbedAccum = 0;
+    }
     return false;
   }
 
@@ -3959,7 +4007,7 @@ export function onBarrierAbsorbedExpansion(
         angle,
         'bulwark_slam',
         events,
-        1,
+        2,
       );
       hitCount += 1;
       if (target.hp <= 0) {
@@ -3994,6 +4042,45 @@ export function onBarrierAbsorbedExpansion(
   });
 
   return true;
+}
+
+function getEmberVolleyPlantCount(em: ExpansionCardModifiers, volleyId: number): number {
+  const hist = em.emberVolleyPlants;
+  if (!Array.isArray(hist)) return 0;
+  for (let i = 0; i + 1 < hist.length; i += 2) {
+    if (hist[i] === volleyId) {
+      const n = hist[i + 1] ?? 0;
+      return Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
+    }
+  }
+  return 0;
+}
+
+function recordEmberVolleyPlant(em: ExpansionCardModifiers, volleyId: number): void {
+  const hist = Array.isArray(em.emberVolleyPlants) ? em.emberVolleyPlants : (em.emberVolleyPlants = []);
+  for (let i = 0; i + 1 < hist.length; i += 2) {
+    if (hist[i] === volleyId) {
+      const prev = hist[i + 1] ?? 0;
+      hist[i + 1] = (Number.isFinite(prev) ? Math.max(0, Math.trunc(prev)) : 0) + 1;
+      return;
+    }
+  }
+  const maxLen = EMBER_VOLLEY_HISTORY_MAX_ENTRIES * 2;
+  if (hist.length >= maxLen) {
+    let oldestIdx = 0;
+    let oldestId = Number.MAX_SAFE_INTEGER;
+    for (let i = 0; i + 1 < hist.length; i += 2) {
+      const id = hist[i] ?? -1;
+      if (id < oldestId) {
+        oldestId = id;
+        oldestIdx = i;
+      }
+    }
+    hist[oldestIdx] = volleyId;
+    hist[oldestIdx + 1] = 1;
+    return;
+  }
+  hist.push(volleyId, 1);
 }
 
 export function onMainHitAsherExpansion(
@@ -4055,12 +4142,12 @@ export function onMainHitAsherExpansion(
     }
   }
 
-  // #28 贯脊裂隙: mark 2nd+ pierced targets, post-bounce hits after an earlier enemy hit, or Tidebringers with rupture (+18% incoming all-source damage for 4.0s)
+  // #28 贯脊裂隙: mark 2nd+ pierced targets or post-bounce hits after an earlier enemy hit with rupture (+18% incoming all-source damage for 4.0s)
   if (
     em.hasSkewerRupture === true &&
     isLinearOrBlade &&
     !isRicochetShot &&
-    (piercedBeforeHit >= 1 || hadPriorHit || asher.isBoss) &&
+    (piercedBeforeHit >= 1 || hadPriorHit) &&
     asher.hp > 0
   ) {
     asher.ruptureMarkTicksLeft = Math.max(1, Math.trunc(em.skewerRuptureDurationTicks ?? 240));
@@ -4070,13 +4157,22 @@ export function onMainHitAsherExpansion(
     );
   }
 
-  // #36 埋信引燃栓: #05 ricochet shots CANNOT attach or transfer ember charges; cap plants per projectile <= 2
+  // #36 埋信引燃栓: #05 ricochet shots CANNOT attach or transfer ember charges;
+  // cap plants per projectile <= 2 AND per multi-pellet volley <= 3
   if (em.hasEmberDetonator === true && !isRicochetShot) {
     const projPlants =
       sourceProjectile !== undefined
         ? Math.max(0, Math.trunc(sourceProjectile.emberPlantsCount ?? 0))
         : 0;
-    if (sourceProjectile === undefined || projPlants < EMBER_MAX_PLANTS_PER_PROJECTILE) {
+    const volleyId =
+      sourceProjectile !== undefined
+        ? Math.max(0, Math.trunc(sourceProjectile.emberVolleyId ?? 0))
+        : 0;
+    const volleyPlants = volleyId > 0 ? getEmberVolleyPlantCount(em, volleyId) : 0;
+    if (
+      (sourceProjectile === undefined || projPlants < EMBER_MAX_PLANTS_PER_PROJECTILE) &&
+      (volleyId <= 0 || volleyPlants < EMBER_MAX_PLANTS_PER_VOLLEY)
+    ) {
       let planted = false;
       if (asher.hp > 0) {
         planted = attachEmberChargeToTarget(state, asher, events, callbacks);
@@ -4086,8 +4182,13 @@ export function onMainHitAsherExpansion(
           planted = attachEmberChargeToTarget(state, transferTarget, events, callbacks);
         }
       }
-      if (planted && sourceProjectile !== undefined) {
-        sourceProjectile.emberPlantsCount = projPlants + 1;
+      if (planted) {
+        if (sourceProjectile !== undefined) {
+          sourceProjectile.emberPlantsCount = projPlants + 1;
+        }
+        if (volleyId > 0) {
+          recordEmberVolleyPlant(em, volleyId);
+        }
       }
     }
   }
@@ -4100,7 +4201,7 @@ export function onMainHitAsherExpansion(
         const rawPreCrit = isCrit
           ? rawHitDamage / getEffectiveCritMultiplier(state)
           : rawHitDamage;
-        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.84, 0.84, 0.05, 10);
+        const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
         const preCritTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,
@@ -4171,10 +4272,11 @@ export function onAsherKilledExpansion(
   }
   const cm = state.cardMods;
 
-  // #50 破罩反震壁: close-defense kill within 220 road units (165px) of defenseLineY rebuilds +2 barrier (capped at 16/tide)
+  // #50 破罩反震壁: close-defense kill (excluding #50's own bulwark_slam) within 220 road units (165px) of defenseLineY rebuilds +2 barrier (capped at 12/tide)
   if (
     em.hasBulwarkSlam === true &&
     state.phase === 'combat' &&
+    damageSource !== 'bulwark_slam' &&
     deadAsher.y >= state.world.defenseLineY - BULWARK_REBUILD_RANGE_PX - 1e-9
   ) {
     const rebuilt = sanitizeFinite(em.bulwarkRebuiltInTide ?? 0, 0, 0, 1_000_000);
@@ -4194,7 +4296,7 @@ export function onAsherKilledExpansion(
   }
 
   // #35 溢伤震爆: directional 90° piercing concussion cone along travel angle
-  // (non-ricochet direct/returning_blade kills only; pre-crit overkill * 0.65, capped <= 1.50x spec.damage, radius 65 road units, max 2 triggers/tick, max 1 blast hit per target per tick, shrapnelDepth=1)
+  // (non-ricochet direct/returning_blade kills only; pre-crit overkill * 0.65, capped <= 1.50x spec.damage, radius 65 road units, max 2 triggers/tick, max 1 blast hit per target per tick, shrapnelDepth=2)
   const preCritOverkill =
     isCrit === true ? overkillDamage / getEffectiveCritMultiplier(state) : overkillDamage;
   if (
@@ -4288,7 +4390,7 @@ export function onAsherKilledExpansion(
             angle,
             'overkill_blast',
             events,
-            1,
+            2,
           );
           hitCount += 1;
           if (target.hp <= 0) {
@@ -4691,8 +4793,10 @@ export function stepDeployablesExpansion(
               continue;
             }
             pulsedAny = true;
-            const dx = target.x - d.x;
-            const dy = target.y - d.y;
+            const hitX = target.x;
+            const hitY = target.y;
+            const dx = hitX - d.x;
+            const dy = hitY - d.y;
             const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             invokeExpansionApplyDamage(
               callbacks,
@@ -4700,12 +4804,12 @@ export function stepDeployablesExpansion(
               target,
               pylonPulseDmg,
               pylonPulseShred,
-              target.x,
-              target.y,
+              hitX,
+              hitY,
               angle,
               'arc_chain',
               events,
-              1,
+              2,
             );
             if (target.hp <= 0) {
               anyAsherKilled = true;
@@ -4715,8 +4819,8 @@ export function stepDeployablesExpansion(
               tick: state.tick,
               fromX: d.x,
               fromY: d.y,
-              toX: target.x,
-              toY: target.y,
+              toX: hitX,
+              toY: hitY,
               damage: pylonPulseDmg,
               viaPylon: true,
               arcSource: 'pylon',
@@ -4810,6 +4914,8 @@ function triggerArcPylonRelay(
   pylonRelayDistSqScratch.length = 0;
   pylonRelayHitIdsScratch.length = 0;
   pylonRelayAnchoredTargetsScratch.length = 0;
+  pylonRelayAnchoredXScratch.length = 0;
+  pylonRelayAnchoredYScratch.length = 0;
   try {
     collectNearestAshersInRadius(
       state,
@@ -4836,8 +4942,10 @@ function triggerArcPylonRelay(
         continue;
       }
       const wasAnchored = (target.arcAnchorTicksLeft ?? 0) > 0;
-      const dx = target.x - pylon.x;
-      const dy = target.y - pylon.y;
+      const hitX = target.x;
+      const hitY = target.y;
+      const dx = hitX - pylon.x;
+      const dy = hitY - pylon.y;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
       invokeExpansionApplyDamage(
         callbacks,
@@ -4845,12 +4953,12 @@ function triggerArcPylonRelay(
         target,
         relayDmg,
         relayShred,
-        target.x,
-        target.y,
+        hitX,
+        hitY,
         angle,
         'arc_chain',
         events,
-        1,
+        2,
       );
       pylonRelayHitIdsScratch.push(target.id);
       if (target.hp <= 0) {
@@ -4862,8 +4970,8 @@ function triggerArcPylonRelay(
         tick: state.tick,
         fromX: pylon.x,
         fromY: pylon.y,
-        toX: target.x,
-        toY: target.y,
+        toX: hitX,
+        toY: hitY,
         damage: relayDmg,
         viaPylon: true,
         arcSource: 'pylon',
@@ -4871,6 +4979,8 @@ function triggerArcPylonRelay(
       relayArcsEmitted += 1;
       if (wasAnchored) {
         pylonRelayAnchoredTargetsScratch.push(target);
+        pylonRelayAnchoredXScratch.push(hitX);
+        pylonRelayAnchoredYScratch.push(hitY);
       }
     }
 
@@ -4892,8 +5002,8 @@ function triggerArcPylonRelay(
         const anchoredTarget = pylonRelayAnchoredTargetsScratch[k]!;
         const used = triggerArcConductorChain(
           state,
-          anchoredTarget.x,
-          anchoredTarget.y,
+          pylonRelayAnchoredXScratch[k]!,
+          pylonRelayAnchoredYScratch[k]!,
           anchoredTarget,
           safePreRelayDmg,
           events,
@@ -4911,6 +5021,8 @@ function triggerArcPylonRelay(
     pylonRelayDistSqScratch.length = 0;
     pylonRelayHitIdsScratch.length = 0;
     pylonRelayAnchoredTargetsScratch.length = 0;
+    pylonRelayAnchoredXScratch.length = 0;
+    pylonRelayAnchoredYScratch.length = 0;
   }
 }
 

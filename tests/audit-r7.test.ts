@@ -228,11 +228,23 @@ describe('R7 Independent 5-Category Audit Reproduction Suite (A1-A10)', () => {
         shield: 0, maxShield: 0, isBoss: arch === 'warden', speed: 40, lane: 2, alive: true, hitFlashMs: 0, spawnOrder: 1,
       }];
       s.renderWorld(1);
-      // First lineStyle in drawAsher after sightline (width 1.5) is the hull outer outline (width 2 or 2.5)
-      const hullLine = s.worldGfx.lines.find((l) => l.width >= 2);
-      expect(hullLine, `${arch} missing hull outline`).toBeDefined();
-      const ratio = contrastRatio(numToHex(hullLine!.color), '#25282f');
-      expect(ratio, `${arch} rim ${numToHex(hullLine!.color)} vs #25282f`).toBeGreaterThanOrEqual(4.5);
+      // Commit 14 (6624efc) routes Canvas2D non-Boss hull outlines through clipped fillStyle(hullStroke, 1)
+      // immediately after the 0x080a0e ground shadow (and optional alpha<1 elite brackets); warden retains lineStyle(2.5),
+      // skipping sightline (3.2 dark backing / 1.5 fg) and elite bracket/chevron dark backings (3.8 / 4.2).
+      let rimColor: number | undefined;
+      if (arch === 'warden') {
+        const hullLine = s.worldGfx.lines.find((l) => l.width === 2.5);
+        expect(hullLine, `${arch} missing hull outline`).toBeDefined();
+        rimColor = hullLine!.color;
+      } else {
+        const shadowIdx = s.worldGfx.fills.findIndex((f) => f.color === 0x080a0e);
+        expect(shadowIdx, `${arch} missing ground shadow`).toBeGreaterThanOrEqual(0);
+        const hullOutlineFill = s.worldGfx.fills.slice(shadowIdx + 1).find((f) => f.alpha === 1);
+        expect(hullOutlineFill, `${arch} missing clipped hull outline fill`).toBeDefined();
+        rimColor = hullOutlineFill!.color;
+      }
+      const ratio = contrastRatio(numToHex(rimColor), '#25282f');
+      expect(ratio, `${arch} rim ${numToHex(rimColor)} vs #25282f`).toBeGreaterThanOrEqual(4.5);
     }
   });
 

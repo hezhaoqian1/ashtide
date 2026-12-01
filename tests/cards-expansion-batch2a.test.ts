@@ -592,7 +592,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     shrapSim.ashers.push(a, b, c);
     stepSim(shrapSim, { aimX: TURRET_X, aimY: TURRET_Y - 220, holdFire: false, throttleTier: 0 });
     expect(a.hp).toBe(0);
-    expect(b.hp).toBe(0);
+    expect(b.hp).toBe(10);
     expect(c.hp).toBe(500);
   });
 
@@ -910,7 +910,11 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     salvageWithBypass.tide = 5;
     salvageWithBypass.hp = 100;
     expect(applyUpgradeCard(salvageWithBypass, 'tide-armor-salvage-bounty')).toBe(true);
-    expect(applyUpgradeCard(salvageWithBypass, 'ballistics-casing-bypass')).toBe(true);
+    // Bidirectional conflict prevents co-drafting #31 + #17; also verify defense-in-depth runtime guard directly
+    expect(applyUpgradeCard(salvageWithBypass, 'ballistics-casing-bypass')).toBe(false);
+    const salvageEm = getOrCreateExpansionMods(salvageWithBypass);
+    salvageEm.hasCasingBypass = true;
+    salvageEm.casingSuppressShieldBreak = true;
     const targetBreak = makeTestAsher({
       id: 318,
       x: TURRET_X,
@@ -1168,7 +1172,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(sim.painShackles?.length ?? 0).toBe(0);
     const aHpAfterShot1 = a.hp;
 
-    // Shot 2 on B (dist = 80px <= 157.5 + 28): creates shackle A-B & transfers 50% (50) with 100% armor bypass onto armored A!
+    // Shot 2 on B (dist = 80px <= 157.5 + 28): creates shackle A-B & transfers 40% of 94 (=37.6) with 50% armor shred onto armored A!
     sim.turret.fireCooldown = 0;
     const linkEvs = stepAndCollect(sim, 25, (t) => ({ aimX: b.x, aimY: b.y, holdFire: t === 0 }));
     expect(sim.painShackles?.length).toBe(1);
@@ -1177,10 +1181,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(arcEvs.length).toBe(1);
     expect(arcEvs[0]!.viaPylon).toBe(false);
     expect(arcEvs[0]!.arcSource).toBe('shackle');
-    expect(arcEvs[0]!.damage).toBeCloseTo(50, 2);
-    // Armored A (armor=200!) takes FULL 50 damage (100% armor bypass!) and NO recursion back onto B!
-    expect(aHpAfterShot1 - a.hp).toBeCloseTo(50, 2);
-    expect(5000 - b.hp).toBeCloseTo(100, 2);
+    expect(arcEvs[0]!.damage).toBeCloseTo(37.6, 2);
+    // Armored A (armor=200, 50% shred -> effectiveArmor=100, scale=50 -> 50/150) takes 37.6 * (50/150) and NO recursion back onto B!
+    expect(aHpAfterShot1 - a.hp).toBeCloseTo(37.6 * (50 / 150), 2);
+    expect(5000 - b.hp).toBeCloseTo(94, 2);
 
     // Hard Tradeoff: while shackle active, next shot adds 10 * 1.12 = 11.2 heat!
     const heatBeforeActiveShot = sim.turret.heat;
@@ -1197,7 +1201,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     });
     keepCombatOpen(bossSim);
     applyUpgradeCard(bossSim, 'ballistics-pain-shackle');
-    applyUpgradeCard(bossSim, 'ballistics-arc-conductor'); // #42 (0.84x direct tax)
+    applyUpgradeCard(bossSim, 'ballistics-arc-conductor'); // #42 (0.88x direct tax)
     applyUpgradeCard(bossSim, 'ballistics-ember-detonator'); // #36 (0.80x direct tax)
     const minion = makeTestAsher({ id: 441, x: TURRET_X - 50, y: 480, hp: 5000, maxHp: 5000 });
     const bossTarget = makeTestAsher({
@@ -1214,9 +1218,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     bossSim.painShackles = [
       { id: 9001, aId: minion.id, bId: bossTarget.id, remainingTicks: 300, maxTicks: 300 },
     ];
-    // Hit minion with guaranteed crit -> pre-crit raw direct = 100 * 0.84 * 0.80 = 67.2 -> Boss receives strictly 25% = 16.8!
+    // Hit minion with guaranteed crit -> pre-crit raw direct = 100 * 0.88 * 0.80 * 0.94 -> Boss receives strictly 25%!
     stepAndCollect(bossSim, 25, (t) => ({ aimX: minion.x, aimY: minion.y, holdFire: t === 0 }));
-    expect(5000 - bossTarget.hp).toBeCloseTo(100 * 0.84 * 0.8 * 0.25, 2);
+    expect(5000 - bossTarget.hp).toBeCloseTo(100 * 0.88 * 0.8 * 0.94 * 0.25, 2);
     // Boss MUST NOT receive #42 arc anchor or #36 ember charges from shackle transfer!
     expect(bossTarget.arcAnchorTicksLeft ?? 0).toBe(0);
     expect(bossTarget.emberChargeCount ?? 0).toBe(0);
@@ -1781,11 +1785,13 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       const copy = structuredClone(probe);
       const em = copy.expansionMods!;
       const cur = em[key];
-      (em as unknown as Record<string, number | boolean | string[]>)[key] =
+      (em as unknown as Record<string, number | boolean | (string | number)[]>)[key] =
         typeof cur === 'boolean'
           ? !cur
           : Array.isArray(cur)
-            ? [...cur, 'probe-id']
+            ? key === 'emberVolleyPlants'
+              ? [1, 1]
+              : [...cur, 'probe-id']
             : cur + 1;
       expect(hashSimState(copy)).not.toBe(baseHash);
     }
@@ -2096,7 +2102,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 2A cards)', () => {
     const volleyEvs = stepAndCollect(cdSim, 8, (t) => ({ aimX: t1.x, aimY: t1.y, holdFire: t === 0 }));
     const shackleArcs = volleyEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle');
     expect(shackleArcs.length).toBe(1);
-    expect(5000 - t2.hp).toBeCloseTo(40 * 0.5, 2);
+    expect(5000 - t2.hp).toBeCloseTo(40 * 0.94 * 0.4, 2);
   });
 
   it('[bbbbfd95 · Fix 7b] #50 bulwark-slam: minTide=3, tideStartShield=16, absorbTriggerThreshold=15 (< start shield so solo #50 triggers cleanly!), and cross-tide retention cap=24', () => {

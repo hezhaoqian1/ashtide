@@ -745,20 +745,17 @@ export class PhaserDamageNumberRenderer {
     const guideDx = cx - ox;
     const guideDy = cy - oy;
     const guideDist = Math.hypot(guideDx, guideDy);
+    const backAlpha = slashAlpha * 0.88;
     if (guideDist > 6) {
       const leadLen = Math.min(10, guideDist * 0.38);
       const ux = guideDx / guideDist;
       const uy = guideDy / guideDist;
-      fillThickSegment(
-        g,
-        ox + ux * 3,
-        oy + uy * 3,
-        ox + ux * (3 + leadLen),
-        oy + uy * (3 + leadLen),
-        1.8,
-        COLOR_CRIT_ACCENT,
-        slashAlpha * 0.78,
-      );
+      const gx0 = ox + ux * 3;
+      const gy0 = oy + uy * 3;
+      const gx1 = ox + ux * (3 + leadLen);
+      const gy1 = oy + uy * (3 + leadLen);
+      fillThickSegment(g, gx0, gy0, gx1, gy1, 3.8, COLOR_STROKE, backAlpha);
+      fillThickSegment(g, gx0, gy0, gx1, gy1, 1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
     }
 
     // Compact diagonal X-fracture at struck entity edge (precomputed trig constants)
@@ -767,6 +764,9 @@ export class PhaserDamageNumberRenderer {
     const c2 = 6.0582; // cos(0.92) * 10
     const s2 = 7.956; // sin(0.92) * 10
 
+    // Paint both dark backing arms before colored arms so arm 2 backing never cuts across gold arm 1
+    fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 4.8, COLOR_STROKE, backAlpha);
+    fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 4.4, COLOR_STROKE, backAlpha);
     fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
     fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
     const safeFlash = clamp01(flashIntensity);
@@ -911,13 +911,16 @@ export class PhaserDamageNumberRenderer {
     g.fillStyle(COLOR_CRIT_ACCENT, alpha);
     fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
 
-    // Crisp diagonal corner gleams (compact, zero clutter)
+    // Crisp diagonal corner gleams with dark backing (compact, zero clutter, WCAG >= 4.1:1 over Bulwark aura)
+    const gleamBackAlpha = alpha * 0.88;
     projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
     projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
+    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 3.6, COLOR_STROKE, gleamBackAlpha);
     fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
 
     projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
     projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
+    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 3.6, COLOR_STROKE, gleamBackAlpha);
     fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
 
     // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)

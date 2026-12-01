@@ -298,6 +298,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let endPhaseEnteredWallMs = null;
   let inEndPhase = false;
   let combatWallDurationMs = 0;
+  let prevCombatEndWallMs = null;
   let finishedWallMs = null;
   let prevRealRafMs = null;
   let screenshotPauseStartMs = null;
@@ -791,7 +792,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
-        hasEngageable: aimDecision.hasEngageable,
+        // [R38-2] Do not report engageable while aim holds fire (e.g. mawbore out of shotgun range)
+        hasEngageable: aimDecision.hasEngageable && !aimDecision.holdFire,
         aimX: aimDecision.aimX,
         aimY: aimDecision.aimY,
         ashers: Array.isArray(t.ashers) ? t.ashers : [],
@@ -1629,15 +1631,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           lastNonCombatEndWallMs = tBefore;
         }
       }
+      // [R43-D3] Only bridge inter-frame combat gaps when BOTH the prior frame ended in combat
+      // (lastWindowWasCombat) AND this frame started in combat (lastPhase === 'combat'), and carry
+      // forward true only when telemetryAfter.phase === 'combat' so 1-frame non-combat gaps never bleed.
       recordCombatWallFrame(
         tBefore,
         tAfter,
         minEnclosingStart,
         renderedFrames,
         combatFrameTide,
-        lastWindowWasCombat,
+        lastWindowWasCombat && lastPhase === 'combat',
       );
-      lastWindowWasCombat = true;
+      lastWindowWasCombat = telemetryAfter.phase === 'combat';
+      if (telemetryAfter.phase !== 'combat' && tAfter > lastNonCombatEndWallMs) {
+        lastNonCombatEndWallMs = tAfter;
+      }
     } else {
       lastWindowWasCombat = false;
       if (tAfter > lastNonCombatEndWallMs) {
@@ -1683,10 +1691,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (telemetryAfter.phase === 'combat') {
         if (lastPhase === 'combat' && rafDt !== null) {
           combatRafDtMs.push(rafDt);
-          combatWallDurationMs += rafDt;
-        } else {
-          combatWallDurationMs += workMs;
         }
+        // [R39-7] Telescope combatWallDurationMs cleanly via prevCombatEndWallMs so segment-start
+        // frame 1 workMs is never double-counted into rafDt_2 (guarantees combatWallDurationMs <= wallDurationMs).
+        if (lastPhase === 'combat' && prevCombatEndWallMs !== null) {
+          combatWallDurationMs += Math.max(0, tAfter - prevCombatEndWallMs);
+        } else {
+          combatWallDurationMs += Math.max(0, tAfter - tBefore);
+        }
+        prevCombatEndWallMs = tAfter;
         combatFrameWorkMs.push(workMs);
         const tideKey = String(telemetryAfter.tide);
         let arr = combatFrameWorkByTide[tideKey];
@@ -1704,7 +1717,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           }
           activeArr.push(workMs);
         }
+      } else {
+        prevCombatEndWallMs = null;
       }
+    } else {
+      prevCombatEndWallMs = null;
     }
 
     recordPostFrameMetrics(telemetryAfter, isWarmupFrame);
@@ -1770,6 +1787,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
     pausedForScreenshot = null;
     prevRealRafMs = null;
+    prevCombatEndWallMs = null;
     if (wasFinished) {
       notifyHost({
         type: 'done',

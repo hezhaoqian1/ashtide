@@ -311,6 +311,87 @@ describe('boss-bench: tactical aiming and throttle bot', () => {
     state.turret.heat = 80;
     expect(chooseBotThrottleTier(state)).toBe(0);
   });
+
+  it('[R18-1] prioritizes universal 10% fallback interrupts (Veilcaster ranged_barrage & Ironspine/Ashencrown P3 lunge_surge) in aim and throttle', () => {
+    const state = makeManualState('ashrain');
+    state.turret.spec = { ...state.turret.spec, maxHeat: 100, heatPerShot: 1 };
+
+    const nearWall = makeAsher({
+      id: 41,
+      kind: 'cinder-dart',
+      archetype: 'sprinter',
+      x: TURRET_X + 40,
+      y: 720,
+    });
+    const veilcaster = makeAsher({
+      id: 42,
+      kind: 'tidebringer-veilcaster',
+      name: '灰幕铸潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 46,
+      hp: 600,
+      maxHp: 648,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      activeTetherCount: 0,
+      telegraphKind: 'ranged_barrage',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0,
+    });
+
+    state.ashers = [nearWall, veilcaster];
+    expect(selectBotTarget(state)?.id).toBe(veilcaster.id);
+
+    // At 87% heat (> 85% normal cooldown threshold, < 90% interrupt burst ceiling), bot stays aggressive (>= 2)
+    state.turret.heat = 87;
+    expect(chooseBotThrottleTier(state)).toBeGreaterThanOrEqual(2);
+
+    // T5 Ironspine P3 / T20 Ashencrown P3 lunge_surge (universal 10% fallback, chargeInterruptThresholdRatio === 0)
+    const ironspineP3 = makeAsher({
+      id: 43,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 44,
+      hp: 150,
+      maxHp: 560,
+      isBoss: true,
+      formIndex: 3,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0,
+    });
+    state.ashers = [nearWall, ironspineP3];
+    expect(selectBotTarget(state)?.id).toBe(ironspineP3.id);
+    expect(chooseBotThrottleTier(state)).toBeGreaterThanOrEqual(2);
+
+    const ashencrownP3 = makeAsher({
+      id: 44,
+      kind: 'tidebringer-ashencrown',
+      name: '终烬执潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 51,
+      hp: 2000,
+      maxHp: 7200,
+      isBoss: true,
+      formIndex: 3,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0,
+    });
+    state.ashers = [nearWall, ashencrownP3];
+    expect(selectBotTarget(state)?.id).toBe(ashencrownP3.id);
+    expect(chooseBotThrottleTier(state)).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('boss-bench: real engine encounters, determinism, and formatting', () => {
