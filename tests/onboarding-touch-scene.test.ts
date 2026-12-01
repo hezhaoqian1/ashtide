@@ -549,7 +549,17 @@ interface SceneTestAccess {
   touchArmoryPressedTargetId: string | null;
   touchArmoryPillDownPointerId: number | null;
   touchSettlementDownPointerId: number | null;
+  touchSettlementDownX: number;
+  touchSettlementDownY: number;
+  touchSettlementDownTargetId: 'cta' | 'restart' | null;
   touchSettlementPressedTargetId: 'cta' | 'restart' | null;
+  climaxVictoryOutro: {
+    isHoldingSettlement(): boolean;
+    getSnapshot(): {
+      readonly active: boolean;
+      readonly act: string;
+    };
+  };
   armoryMidRunRestartArmed: boolean;
   bannerTimerMs: number;
   bossBarBoundsApplied: boolean;
@@ -4253,13 +4263,14 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
           const summaryText = s.upgradeCardSlots[slotIdx]!.summaryText;
           const m = measureWrappedHeight(summaryText, choice.summary);
 
+          expect(m.fs).toBeGreaterThanOrEqual(10);
           expect(
             m.heightPx,
             `${cfg.displayCount}-card overflow on ${choice.id}: fs=${m.fs}, ls=${m.ls}, lines=${m.lines}, height=${m.heightPx.toFixed(1)} > limit=${maxSummaryHeightPx}`,
           ).toBeLessThanOrEqual(maxSummaryHeightPx);
 
           if (choice.id === 'survival-reactive-counterbarrage') {
-            expect(m.fs).toBe(11);
+            expect(m.fs).toBe(10);
             expect(m.ls).toBe(1.5);
             expect(m.lines).toBeLessThanOrEqual(5);
             if (cfg.displayCount === 3) {
@@ -4832,5 +4843,150 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(1, 140, 320, true, false));
 
     s.events.emit('shutdown');
+  });
+
+  it('26. [Climax Outro Touch Handoff] Act 1-2 skip tap & natural 3500ms transition suppress active fingers via beginModalSession, guard pointermove/pointerup while holding Settlement, and accept fresh Act-3 taps cleanly', () => {
+    const ctaCx = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+    const ctaCy = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+    const restartCx = SETTLEMENT_QUICK_RESTART_BTN.x + SETTLEMENT_QUICK_RESTART_BTN.w * 0.5;
+    const restartCy = SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h * 0.5;
+
+    // --- Part A: Skip tap inside SETTLEMENT_CTA_BTN during Act 1-2 suppresses skip finger & never ghost-opens Armory ---
+    const sceneA = new AshtideScene();
+    sceneA.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneA.create();
+    const sA = sceneA as unknown as SceneTestAccess;
+
+    sA.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    sA.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    sA.sim.tide = 20;
+    sA.sim.phase = 'victory';
+    sA.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 9000,
+        targetId: 999,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 260,
+        radius: 42,
+        isBoss: true,
+        overkillDamage: 25,
+        angle: -Math.PI * 0.5,
+        isCrit: true,
+      },
+      { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 420, score: 18000 },
+    ]);
+    expect(sA.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+    // Advance past initial endCooldownMs while still holding Settlement in Act 1-2
+    advanceMs(sceneA, 700, 50);
+    expect(sA.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(sA.endCooldownMs).toBeLessThanOrEqual(0);
+
+    // Tap inside SETTLEMENT_CTA_BTN skips to Act 3 AND immediately suppresses Finger #2
+    nowClockMs += 40;
+    sA.input.emit('pointerdown', makePointer(2, ctaCx, ctaCy, true, true));
+    expect(sA.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    expect(sA.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+    expect(sA.touchTracker.isPointerSuppressed(2)).toBe(true);
+    expect(sA.touchSettlementDownPointerId).toBeNull();
+    expect(sA.touchSettlementPressedTargetId).toBeNull();
+    expect(sA.armoryOpen).toBe(false);
+    expect(sA.endCooldownMs).toBe(200);
+
+    // Even after Act-3 200ms cooldown elapses, moving/lifting suppressed Finger #2 must NOT open Armory
+    advanceMs(sceneA, 250, 50);
+    expect(sA.endCooldownMs).toBeLessThanOrEqual(0);
+    sA.input.emit('pointermove', makePointer(2, ctaCx + 2, ctaCy, true, true));
+    expect(sA.touchSettlementPressedTargetId).toBeNull();
+    sA.input.emit('pointerup', makePointer(2, ctaCx + 2, ctaCy, true, false));
+    expect(sA.armoryOpen).toBe(false);
+
+    // Fresh Finger #3 tap inside SETTLEMENT_CTA_BTN confirms normally
+    nowClockMs += 40;
+    sA.input.emit('pointerdown', makePointer(3, ctaCx, ctaCy, true, true));
+    expect(sA.touchSettlementDownPointerId).toBe(3);
+    expect(sA.touchSettlementPressedTargetId).toBe('cta');
+    sA.input.emit('pointerup', makePointer(3, ctaCx, ctaCy, true, false));
+    expect(sA.armoryOpen).toBe(true);
+    sA.events.emit('shutdown');
+
+    // --- Part B: Defense-in-depth isHoldingSettlement() move/release guards + natural 3500ms resting-finger suppression ---
+    const sceneB = new AshtideScene();
+    sceneB.getMetaStore().resetForTesting({
+      ash: 10,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneB.create();
+    const sB = sceneB as unknown as SceneTestAccess;
+
+    sB.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    sB.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    sB.sim.tide = 20;
+    sB.sim.phase = 'victory';
+    sB.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 9000,
+        targetId: 999,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 260,
+        radius: 42,
+        isBoss: true,
+        overkillDamage: 25,
+        angle: -Math.PI * 0.5,
+        isCrit: true,
+      },
+      { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 420, score: 18000 },
+    ]);
+    expect(sB.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+    // Defense-in-depth: while isHoldingSettlement() === true, stale pending Settlement tap state cannot highlight or confirm
+    const simBeforeHold = sB.sim;
+    sB.endCooldownMs = 0;
+    sB.touchSettlementDownPointerId = 5;
+    sB.touchSettlementDownX = restartCx;
+    sB.touchSettlementDownY = restartCy;
+    sB.touchSettlementDownTargetId = 'restart';
+    sB.touchSettlementPressedTargetId = 'restart';
+    sB.input.emit('pointermove', makePointer(5, restartCx + 1, restartCy, true, true));
+    expect(sB.touchSettlementPressedTargetId).toBeNull();
+    sB.input.emit('pointerup', makePointer(5, restartCx + 1, restartCy, true, false));
+    expect(sB.sim).toBe(simBeforeHold);
+    expect(sB.touchSettlementDownPointerId).toBeNull();
+
+    // Resting Finger #6 placed during Act 1 while endCooldownMs > 0 (does not skip) stays held across natural 3500ms entry
+    sB.endCooldownMs = 400;
+    nowClockMs += 40;
+    sB.input.emit('pointerdown', makePointer(6, restartCx, restartCy, true, true));
+    expect(sB.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(sB.touchTracker.isPointerSuppressed(6)).toBe(false);
+
+    advanceMs(sceneB, 3600, 50);
+    expect(sB.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    expect(sB.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+    expect(sB.touchTracker.isPointerSuppressed(6)).toBe(true);
+    expect(sB.touchSettlementDownPointerId).toBeNull();
+
+    // Wait past Act-3 200ms cooldown and lift resting Finger #6 inside SETTLEMENT_QUICK_RESTART_BTN -> must NOT restart
+    advanceMs(sceneB, 250, 50);
+    sB.input.emit('pointerup', makePointer(6, restartCx, restartCy, true, false));
+    expect(sB.sim).toBe(simBeforeHold);
+    expect(sB.sim.phase).toBe('victory');
+
+    // Fresh Finger #7 tap inside SETTLEMENT_QUICK_RESTART_BTN launches a fresh run cleanly
+    nowClockMs += 40;
+    sB.input.emit('pointerdown', makePointer(7, restartCx, restartCy, true, true));
+    expect(sB.touchSettlementPressedTargetId).toBe('restart');
+    sB.input.emit('pointerup', makePointer(7, restartCx, restartCy, true, false));
+    expect(sB.sim).not.toBe(simBeforeHold);
+    expect(sB.sim.phase).toBe('combat');
+
+    sB.events.emit('shutdown');
   });
 });

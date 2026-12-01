@@ -857,6 +857,55 @@ export class BossPresentationController {
   }
 
   /**
+   * Immediately re-syncs active warning/bar colors and phase-flash outputs when [B] flash
+   * accessibility changes while paused, in Armory, or during hitstop (zero allocations).
+   */
+  syncAccessibility(accessibility: BossFlashAccessibility): BossPresentationState {
+    const flashEnabled = accessibility.flashEnabled;
+    const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
+    const flashVisible = flashEnabled && flashIntensity > 0;
+    this.lastFlashEnabled = flashEnabled;
+    this.lastFlashIntensity = flashIntensity;
+
+    const warning = this.warningState;
+    if (warning.warningActive) {
+      const walkInTaper =
+        warning.warningProgress >= 1
+          ? this.walkInState.entryProgress <= 0.65
+            ? 1
+            : clamp01((1 - this.walkInState.entryProgress) / 0.35)
+          : 1;
+      if (!flashVisible) {
+        warning.edgeIsSteady = true;
+        warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
+        warning.edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
+        warning.corridorColor = WARNING_CORRIDOR_STEADY_COLOR;
+      } else {
+        warning.edgeIsSteady = false;
+        warning.edgeColor = WARNING_EDGE_FLASH_COLOR;
+        const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
+        const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
+        warning.edgePulseAlpha = (0.18 + 0.52 * pulse01) * flashIntensity * walkInTaper;
+        warning.corridorColor = WARNING_CORRIDOR_FLASH_COLOR;
+      }
+    }
+
+    const bar = this.barState;
+    if (bar.visible) {
+      bar.formIndex = this.lastBossFormIndex;
+      bar.formLabel = getBossFormLabel(this.lastBossFormIndex, this.lastBossTidebringerId);
+      bar.profile = getBossFormVisualProfile(
+        this.lastBossFormIndex,
+        flashVisible,
+        this.lastBossTidebringerId,
+      );
+      this.syncPhaseOutputs(flashEnabled, flashIntensity);
+    }
+
+    return this.state;
+  }
+
+  /**
    * Explicitly notifies the controller of a Boss phase transition (e.g. from `boss_phase_change` SimEvent).
    * Safe to call alongside `update()` — duplicate transitions to the same `toForm` are automatically deduplicated.
    */
@@ -1325,6 +1374,8 @@ export class BossPresentationController {
 
       bar.visible = true;
       bar.alpha = 1;
+      bar.formIndex = this.lastBossFormIndex;
+      bar.formLabel = getBossFormLabel(this.lastBossFormIndex, this.lastBossTidebringerId);
       bar.hpRatio = 0;
       bar.hpCurrent = 0;
       bar.hpTrailRatio = clamp01(this.hpTrailRatio);
@@ -1354,6 +1405,8 @@ export class BossPresentationController {
       if (this.killDrainMsLeft > 0) {
         bar.visible = true;
         bar.alpha = clamp01(this.killDrainMsLeft / BOSS_BAR_KILL_DRAIN_MS);
+        bar.formIndex = this.lastBossFormIndex;
+        bar.formLabel = getBossFormLabel(this.lastBossFormIndex, this.lastBossTidebringerId);
         bar.hpRatio = 0;
         bar.hpCurrent = 0;
         bar.hpTrailRatio = clamp01(this.hpTrailRatio);

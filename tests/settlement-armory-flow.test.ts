@@ -3484,10 +3484,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     expect(s.overlayTitle.visible).toBe(true);
     expect(s.overlayTitle.text).toBe('终烬崩落');
-    expect(s.overlayTitle.y).toBe(324);
+    expect(s.overlayTitle.y).toBe(322);
     expect(s.settlementClimaxSubtitleLabel.visible).toBe(true);
     expect(s.settlementClimaxSubtitleLabel.text).toBe('三律灰冠已覆灭 · 二十潮全清');
-    expect(s.settlementClimaxSubtitleLabel.y).toBe(356);
+    expect(s.settlementClimaxSubtitleLabel.y).toBe(355);
     expect(s.settlementClimaxSubtitleLabel.style.color).toBe('#fde68a');
     expect(
       contrastRatioHex(cssHexToInt(s.settlementClimaxSubtitleLabel.style.color), 1, 0x161922),
@@ -3495,12 +3495,12 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
     // Quantitative zero-overlap checks across card top (290), badge (x=374..470, y=312..336), breakdown (y=374), stats (y=390..522)
     const titleHalfH = (s.overlayTitle.fontSizePx + 6) * 0.5; // 20px
-    const titleTop = s.overlayTitle.y - titleHalfH; // 304
-    const titleBottom = s.overlayTitle.y + titleHalfH; // 344
+    const titleTop = s.overlayTitle.y - titleHalfH; // 302
+    const titleBottom = s.overlayTitle.y + titleHalfH; // 342
     const titleRightEdge = 270 + (s.overlayTitle.text.length * 34 + 6) * 0.5; // 341
     const subtitleHalfH = Math.ceil(s.settlementClimaxSubtitleLabel.fontSizePx * 0.5) + 1; // 7px
-    const subtitleTop = s.settlementClimaxSubtitleLabel.y - subtitleHalfH; // 349
-    const subtitleBottom = s.settlementClimaxSubtitleLabel.y + subtitleHalfH; // 363
+    const subtitleTop = s.settlementClimaxSubtitleLabel.y - subtitleHalfH; // 348
+    const subtitleBottom = s.settlementClimaxSubtitleLabel.y + subtitleHalfH; // 362
     const breakdownTop = s.settlementBreakdownLabel.y - 6; // 368
 
     expect(titleTop).toBeGreaterThan(290);
