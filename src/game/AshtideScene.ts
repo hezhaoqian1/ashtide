@@ -1029,6 +1029,8 @@ interface PreStepAsherSnap {
   selfDestructOnAttack: boolean;
   turretHeatOnHit: number;
   enraged: boolean;
+  summonerBossId: number | undefined;
+  activeTetherCount: number;
 }
 
 const MAX_BANISHED_ASHER_PHANTOMS = 48;
@@ -4431,6 +4433,8 @@ export class AshtideScene extends Phaser.Scene {
             selfDestructOnAttack: false,
             turretHeatOnHit: 0,
             enraged: false,
+            summonerBossId: undefined,
+            activeTetherCount: a.activeTetherCount ?? 0,
           };
           this.preStepAsherPool.push(bossSnap);
         } else {
@@ -4448,6 +4452,8 @@ export class AshtideScene extends Phaser.Scene {
           bossSnap.selfDestructOnAttack = false;
           bossSnap.turretHeatOnHit = 0;
           bossSnap.enraged = false;
+          bossSnap.summonerBossId = undefined;
+          bossSnap.activeTetherCount = a.activeTetherCount ?? 0;
         }
         this.preStepAsherById.set(a.id, bossSnap);
         poolIdx += 1;
@@ -4457,6 +4463,7 @@ export class AshtideScene extends Phaser.Scene {
         this.recordPreShieldedAegisId(a.id);
       }
       const isSpecialAsher =
+        a.summonerBossId !== undefined ||
         a.splitIntoId !== undefined ||
         (a.splitCount ?? 0) > 0 ||
         a.selfDestructOnAttack === true ||
@@ -4493,6 +4500,8 @@ export class AshtideScene extends Phaser.Scene {
           selfDestructOnAttack: a.selfDestructOnAttack === true,
           turretHeatOnHit: a.turretHeatOnHit ?? 0,
           enraged: a.enraged === true,
+          summonerBossId: a.summonerBossId,
+          activeTetherCount: 0,
         };
         this.preStepAsherPool.push(snap);
       } else {
@@ -4510,6 +4519,8 @@ export class AshtideScene extends Phaser.Scene {
         snap.selfDestructOnAttack = a.selfDestructOnAttack === true;
         snap.turretHeatOnHit = a.turretHeatOnHit ?? 0;
         snap.enraged = a.enraged === true;
+        snap.summonerBossId = a.summonerBossId;
+        snap.activeTetherCount = 0;
       }
       if (isSpecialAsher) {
         this.preStepAsherById.set(a.id, snap);
@@ -8426,19 +8437,50 @@ export class AshtideScene extends Phaser.Scene {
     isCrit: boolean,
     _flashVisible: boolean,
     isRedline = false,
+    isLawCounter = false,
   ): void {
-    const count = isRedline ? (isCrit ? 14 : 10) : isCrit ? 10 : 6;
-    const speedScale = isRedline ? 1.32 : 1;
-    const sparkSize = isRedline ? (isCrit ? 5.8 : 4.4) : isCrit ? 4.2 : 2.8;
+    const count = isLawCounter
+      ? isRedline
+        ? isCrit
+          ? 16
+          : 12
+        : isCrit
+          ? 12
+          : 9
+      : isRedline
+        ? isCrit
+          ? 14
+          : 10
+        : isCrit
+          ? 10
+          : 6;
+    const speedScale = isLawCounter ? (isRedline ? 1.38 : 1.24) : isRedline ? 1.32 : 1;
+    const sparkSize = isLawCounter
+      ? isRedline
+        ? isCrit
+          ? 6.0
+          : 4.6
+        : isCrit
+          ? 4.8
+          : 3.8
+      : isRedline
+        ? isCrit
+          ? 5.8
+          : 4.4
+        : isCrit
+          ? 4.2
+          : 2.8;
     const baseBack = angle + Math.PI;
     for (let i = 0; i < count; i += 1) {
-      const spread = (this.nextVisualRand() - 0.5) * (isRedline ? 2.2 : 1.9);
+      const spread = (this.nextVisualRand() - 0.5) * (isRedline || isLawCounter ? 2.2 : 1.9);
       const speed =
         ((isCrit ? 170 : 120) + this.nextVisualRand() * (isCrit ? 190 : 130)) * speedScale;
       const dir = baseBack + spread;
       // Store canonical Flash-ON hues; central spark renderer scales Flash-OFF->ON dynamically.
       let color: number;
-      if (isRedline) {
+      if (isLawCounter) {
+        color = i % 3 === 0 ? 0xfde047 : i % 3 === 1 ? 0xfbbf24 : 0xfb923c;
+      } else if (isRedline) {
         color = i % 3 === 0 ? 0xfb923c : i % 3 === 1 ? 0xfde047 : 0xfff3b0;
       } else {
         color = isCrit
@@ -8456,7 +8498,7 @@ export class AshtideScene extends Phaser.Scene {
         Math.sin(dir) * speed,
         sparkSize,
         color,
-        (isRedline ? 175 : 140) + this.nextVisualRand() * 145,
+        (isRedline || isLawCounter ? 175 : 140) + this.nextVisualRand() * 145,
         'spark',
       );
     }
@@ -8576,7 +8618,9 @@ export class AshtideScene extends Phaser.Scene {
     let hasUpgradePicked = false;
     let hasHandledChargeInterruptAudio = false;
     let hasRunEnd = false;
+    let hasBossPhaseChangeInBatch = false;
     let triggeredBossDeathThisTick = false;
+    const activeRuleOverrideKind = getActiveTidebringerRuleOverride(this.sim)?.kind;
     let sparkBurstsThisTick = 0;
     let barrierDeflectBurstsThisTick = 0;
     this.tickPendingShakeMag = 0;
@@ -9223,7 +9267,21 @@ export class AshtideScene extends Phaser.Scene {
                 );
               }
             } else {
-              this.emitHitSparks(ev.x, ev.y, ev.angle, ev.isCrit, flashVisible, isRedlineHit);
+              const isLaw3BossCounterHit =
+                targetAsher?.isBoss === true &&
+                activeRuleOverrideKind === 'redline_brinkmanship' &&
+                !this.sim.turret.overheated &&
+                (isRedlineHit ||
+                  this.sim.turret.heat / Math.max(1, this.sim.turret.spec.maxHeat) >= 0.5 - 1e-9);
+              this.emitHitSparks(
+                ev.x,
+                ev.y,
+                ev.angle,
+                ev.isCrit,
+                flashVisible,
+                isRedlineHit,
+                isLaw3BossCounterHit,
+              );
               if (isRedlineHit && sparkBurstsThisTick < 5) {
                 this.spawnImpactRing(
                   ev.x,
@@ -9233,6 +9291,17 @@ export class AshtideScene extends Phaser.Scene {
                   0xff6b2b,
                   150,
                   0.72,
+                );
+              }
+              if (isLaw3BossCounterHit && sparkBurstsThisTick < 5) {
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  6,
+                  ev.isCrit ? 30 : 23,
+                  0xdcb93a,
+                  165,
+                  0.84,
                 );
               }
             }
@@ -9671,6 +9740,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'boss_phase_change': {
+          hasBossPhaseChangeInBatch = true;
           const formCn = ev.toForm === 2 ? '二' : ev.toForm === 3 ? '三' : String(ev.toForm);
           this.bossPresentation.onPhaseChange(
             ev.fromForm,
@@ -10158,12 +10228,105 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
+    if (
+      !hasRunEnd &&
+      !hasBossPhaseChangeInBatch &&
+      this.sim.phase === 'combat' &&
+      this.preStepAsherById.size > 0
+    ) {
+      this.detectBossShieldTetherSnaps(events, flashVisible);
+    }
+
     this.dispatchAudioEvents(events, hasUpgradePicked, hasHandledChargeInterruptAudio);
     this.clearPreStepProjectiles(false);
     this.freshHpTrailIdsScratch.clear();
     this.sameTickFireRayCount = 0;
     this.aliveIdScratch.clear();
     return triggeredHitstop;
+  }
+
+  private detectBossShieldTetherSnaps(events: readonly SimEvent[], flashVisible: boolean): void {
+    const ashers = this.sim.ashers;
+    for (let bi = 0; bi < ashers.length; bi += 1) {
+      const boss = ashers[bi];
+      if (
+        !boss ||
+        !boss.isBoss ||
+        boss.hp <= 0 ||
+        (boss.shieldTetherReduction ?? 0) <= 0 ||
+        isBossEntering(boss) ||
+        (boss.phaseTransitionTicks ?? 0) > 0
+      ) {
+        continue;
+      }
+      const bossPre = this.preStepAsherById.get(boss.id);
+      if (!bossPre) {
+        continue;
+      }
+      const nextCount = boss.activeTetherCount ?? 0;
+      if (bossPre.activeTetherCount <= nextCount) {
+        continue;
+      }
+      let snappedCount = 0;
+      let lastSnapX = boss.x;
+      let lastSnapY = boss.y;
+      const shatterColor = flashVisible ? 0x7dd3fc : 0x5ea3cc;
+      for (let ei = 0; ei < events.length; ei += 1) {
+        const ev = events[ei]!;
+        if (ev.type !== 'kill') {
+          continue;
+        }
+        const preSnap = this.preStepAsherById.get(ev.targetId);
+        if (!preSnap || preSnap.summonerBossId !== boss.id) {
+          continue;
+        }
+        snappedCount += 1;
+        lastSnapX = preSnap.x;
+        lastSnapY = preSnap.y;
+        this.spawnArcChainFx(
+          boss.x,
+          boss.y,
+          preSnap.x,
+          preSnap.y,
+          true,
+          this.sim.tick,
+          flashVisible,
+        );
+        this.spawnImpactRing(preSnap.x, preSnap.y, 12, 54, shatterColor, 210, 0.86);
+        for (let s = 0; s < 6; s += 1) {
+          const ang = (s / 6) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.25;
+          const spd = 90 + this.nextVisualRand() * 120;
+          this.spawnParticle(
+            preSnap.x,
+            preSnap.y,
+            Math.cos(ang) * spd,
+            Math.sin(ang) * spd,
+            2.8 + this.nextVisualRand() * 1.6,
+            flashVisible ? (s % 2 === 0 ? 0x7dd3fc : 0x38bdf8) : 0x5ea3cc,
+            180 + this.nextVisualRand() * 100,
+            'shard',
+          );
+        }
+      }
+      if (snappedCount > 0 && nextCount > 0) {
+        this.soundEngine.playShieldBlockClang();
+        this.considerCustomShake(1.6, Math.PI / 2, 90);
+        const interruptHolding =
+          this.sweepCalloutTimerMs > 0 &&
+          this.sweepCalloutIsBossPriority &&
+          this.sweepCalloutBossKind === 'interrupt';
+        if (!interruptHolding) {
+          this.showBossCounterplayCallout(
+            `链结击破 · 余${nextCount}链`,
+            lastSnapX,
+            lastSnapY,
+            flashVisible ? '#7dd3fc' : '#9ccce3',
+            760,
+            'tether',
+          );
+        }
+      }
+    }
   }
 
   /**
@@ -21555,19 +21718,31 @@ export class AshtideScene extends Phaser.Scene {
                   ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
                   : 0xe8677a;
         const lawTrimAlpha =
-          (activeLaw.kind === 'redline_brinkmanship' && !law3HotActive
+          (law3HotActive
             ? flashVisible
-              ? 0.88 + 0.08 * flashIntensity
-              : 0.88
-            : flashVisible
-              ? 0.84 + 0.12 * flashIntensity
-              : 0.8) * a;
+              ? 0.9 + 0.08 * flashIntensity
+              : 0.9
+            : activeLaw.kind === 'redline_brinkmanship'
+              ? flashVisible
+                ? 0.88 + 0.08 * flashIntensity
+                : 0.88
+              : flashVisible
+                ? 0.84 + 0.12 * flashIntensity
+                : 0.8) * a;
 
         g.fillStyle(0x0b0e14, 0.94 * a);
         g.fillRect(lawX, lawY, lawW, lawH);
+        if (law3HotActive) {
+          g.fillStyle(lawTrimHex, (flashVisible ? 0.14 + 0.1 * flashIntensity : 0.12) * a);
+          g.fillRect(lawX + 4, lawY + 1, lawW - 8, lawH - 2);
+        }
         g.fillStyle(lawTrimHex, lawTrimAlpha);
         g.fillRect(lawX, lawY, 4, lawH);
         g.fillRect(lawX + lawW - 4, lawY, 4, lawH);
+        if (law3HotActive && !turret.overheated && turret.inRedlineZone) {
+          g.fillRect(lawX + 6, lawY + 3, 3, lawH - 6);
+          g.fillRect(lawX + lawW - 9, lawY + 3, 3, lawH - 6);
+        }
         drawRectTrimFast(g, lawX, lawY, lawW, lawH, 1.4, lawTrimHex, lawTrimAlpha);
 
         if (this.bossLawBadgeLabel) {
