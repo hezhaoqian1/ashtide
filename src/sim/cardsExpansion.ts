@@ -3470,6 +3470,8 @@ function detonateFuelAirBurnZone(
   const blastDamage = Math.min(remainingTotalBurn * burnRatio + flatBonus, damageCap);
   const armorShred = clamp(sanitizeFinite(em.fuelAirArmorShred ?? 0.5, 0.5, 0, 1), 0, 1);
 
+  let hitCount = 0;
+  const eventsStart = events.length;
   fuelAirTargetsScratch.length = 0;
   try {
     const ashers = state.ashers;
@@ -3506,6 +3508,7 @@ function detonateFuelAirBurnZone(
       const dx = target.x - zone.x;
       const dy = target.y - zone.y;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+      const eventsBefore = events.length;
       invokeExpansionApplyDamage(
         callbacks,
         state,
@@ -3519,6 +3522,9 @@ function detonateFuelAirBurnZone(
         events,
         1,
       );
+      if (events.length > eventsBefore && events[eventsBefore]?.type === 'hit') {
+        hitCount += 1;
+      }
       if (target.hp <= 0) {
         callbacks.markAsherKilled?.();
       }
@@ -3535,6 +3541,8 @@ function detonateFuelAirBurnZone(
     y: zone.y,
     radiusPx: blastRadius,
     damage: blastDamage,
+    hitCount,
+    eventSpan: events.length - eventsStart,
   });
 
   return true;

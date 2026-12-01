@@ -24,11 +24,13 @@ import {
   type GraphicsLike,
 } from '../src/render/index.ts';
 import { TURRET_BY_ID, type TurretId } from '../src/data/index.ts';
+import { ALL_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import {
   DEFENSE_LINE_Y,
   ROAD_LEFT,
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
+  applyUpgradeCard,
   createSimState,
   stepSim,
   turretDefToSimSpec,
@@ -3850,6 +3852,3072 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(finalHoverBlade.bladePhase).toBe('return');
         expect(clangSpy, 'genuine finalHoverBlade pierce-block after sentryShot chip must emit 1 clang').toHaveBeenCalledTimes(1);
         expect(hitSpy, 'only sentryShot emits generic playHit (blocked finalHoverBlade suppressed)').toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('[R40-D1 · P1] marks #23 quench_cone hits as secondary (0 false clang / 0 Redline / 0 Law-3 golden sparks, preserving real piercing shot clang)', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        speed: 20,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      // Sub-case A: Shielded slag-aegis (shield=200) inside quench cone on the exact tick a piercing shot flies along that ray ->
+      // quench_cone hit must get 0 clang / 0 Redline styling, AND real piercing shot must still get its 1 true pierce-block clang
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 6;
+        expect(applyUpgradeCard(s.sim, 'chassis-quench-discharge', ALL_UPGRADE_CARDS)).toBe(true);
+        const aegis = { ...makeSlagAegis(1501, 270, 640, 200, 300), kbResist: 1 };
+        s.sim.ashers = [aegis];
+        s.sim.turret.throttleTier = 2;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.aimX = 270;
+        s.aimY = 400;
+        s.pointerDownLeft = false;
+
+        // Piercing slug (inRedline=false, pierceLeft=2) arrives at aegis on the exact same tick as quench_cone
+        const slug: Projectile = {
+          ...makeLinearProjectile(1601, 270, 668, -1800, 2, 'ridgebreaker', 'pierce_slug'),
+          damage: 38,
+          baseDamage: 38,
+          inRedline: false,
+        };
+        s.sim.projectiles = [slug];
+        const internals = s as unknown as {
+          pendingThrottleDelta: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.pendingThrottleDelta = -2; // shift Tier 2 -> 0 triggers #23 quench_cone
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        expect(
+          s.sim.lastEvents.some((e) => e.type === 'quench_cone'),
+          'Sub-case A precondition: quench_cone fired',
+        ).toBe(true);
+        const aegisHits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === aegis.id,
+        );
+        expect(aegisHits.length, 'both quench_cone and piercing slug hit aegis').toBe(2);
+        expect(aegisHits[0]!.shieldDamage, 'quench_cone damaged aegis shield').toBeGreaterThan(0);
+        expect(aegisHits[1]!.shieldDamage, 'piercing slug struck remaining shield').toBeGreaterThan(0);
+        expect(
+          clangSpy,
+          'quench_cone must emit 0 false clang while co-occurring piercing shot still emits its 1 true pierce-block clang',
+        ).toHaveBeenCalledTimes(1);
+        const blockRings = s.impactRings.filter((r) => r.active && r.color === 0x7dd3fc);
+        expect(blockRings.length, 'exact 1 shield-block impact ring emitted').toBe(1);
+        expect(
+          Math.abs(blockRings[0]!.y - aegisHits[1]!.y),
+          'shield-block impact ring must be at piercing slug perimeter impact (aegisHits[1]), NOT quench_cone center (aegisHits[0])',
+        ).toBeLessThan(1.5);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xff6b2b),
+          'quench_cone + non-redline shot must emit 0 false Redline rings',
+        ).toBe(false);
+        expect(enqueuedHits.length, '2 hits enqueued into damageAggregator').toBe(2);
+        expect(
+          enqueuedHits.every((h) => !h.isRedline),
+          'neither quench_cone nor non-redline shot may receive isRedline=true',
+        ).toBe(true);
+      }
+
+      // Sub-case B: quench_cone breaks slag-aegis shield (shield=20 -> 0) BEFORE a co-occurring same-tick turret fire shot arrives -> 0 clangs total
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 6;
+        expect(applyUpgradeCard(s.sim, 'chassis-quench-discharge', ALL_UPGRADE_CARDS)).toBe(true);
+        const aegis = { ...makeSlagAegis(1502, 270, 790, 20, 300), kbResist: 1 };
+        s.sim.ashers = [aegis];
+        s.sim.turret.throttleTier = 2;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 0;
+        s.sim.turret.overheated = false;
+        s.aimX = 270;
+        s.aimY = 400;
+        s.pointerDownLeft = true; // same-tick fire creates sameTickFireRay along exact quench_cone ray!
+        (s as unknown as { pendingThrottleDelta: number }).pendingThrottleDelta = -2;
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        expect(s.sim.lastEvents.some((e) => e.type === 'quench_cone')).toBe(true);
+        expect(s.sim.lastEvents.some((e) => e.type === 'fire')).toBe(true);
+        expect(aegis.shield, 'quench_cone broke shield before same-tick shot arrived').toBe(0);
+        expect(
+          clangSpy,
+          'quench_cone shield-break followed by same-tick unblocked piercing fire must emit 0 false clangs',
+        ).not.toHaveBeenCalled();
+      }
+
+      // Sub-case C: Ashencrown Law 3 active (heat >= 50%, preStepProjectileCount === 0, Redline active) ->
+      // quench_cone hitting Boss must emit 0 golden Law-3 sparks/ring (0xdcb93a / 0xfde047) and 0 Redline styling (0xff6b2b)
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'chassis-quench-discharge', ALL_UPGRADE_CARDS)).toBe(true);
+        const crown = makeAshencrownLaw3(1503, 270, 660);
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.ashers = [crown];
+        s.sim.projectiles = [];
+        s.sim.turret.throttleTier = 2;
+        s.sim.turret.heat = 98.5; // vents 28 -> 70.5, minus 0.34 passive cool -> 70.16 >= 70 REDLINE_MIN_RATIO (tests BOTH Law 3 AND Redline!)
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.aimX = 270;
+        s.aimY = 500;
+        s.pointerDownLeft = false;
+        const internals = s as unknown as {
+          pendingThrottleDelta: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.pendingThrottleDelta = -2;
+
+        s.update(100, 17);
+
+        expect(
+          s.sim.lastEvents.some((e) => e.type === 'quench_cone'),
+          'Sub-case C precondition: quench_cone fired on Law 3 Ashencrown',
+        ).toBe(true);
+        expect(
+          s.sim.turret.inRedlineZone,
+          'Sub-case C precondition: turret remains in Redline zone (>= 70%) after 28-heat quench vent + passive cooling',
+        ).toBe(true);
+        expect(crown.hp, 'Sub-case C precondition: quench_cone damaged Ashencrown').toBeLessThan(2000);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'quench_cone on Law 3 Ashencrown must emit 0 golden Law-3 counterplay rings (0xdcb93a)',
+        ).toBe(false);
+        expect(
+          s.particles.some((p) => p.active && p.color === 0xfde047),
+          'quench_cone on Law 3 Ashencrown must emit 0 Law-3 solar-gold sparks (0xfde047)',
+        ).toBe(false);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xff6b2b),
+          'quench_cone must emit 0 Redline molten-gold rings (0xff6b2b)',
+        ).toBe(false);
+        expect(enqueuedHits.length, '1 quench_cone hit enqueued').toBe(1);
+        expect(
+          enqueuedHits.every((h) => !h.isRedline),
+          'quench_cone hit must have isRedline === false',
+        ).toBe(true);
+      }
+    });
+
+    it('[R40-D1 · P1] marks #37 fuel_air_blast hits as secondary (0 false clang / 0 Redline / 0 Law-3 sparks) without stealing co-occurring or unrelated earlier primary projectile attribution', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        speed: 20,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      // Sub-case A: Cold piercing shot hits front enemy inside armed BurnZone -> triggers #37 fuel_air_blast
+      // hitting collinear ray slag-aegis (shield=200) AND Law-3 Ashencrown, while a second piercing shot strikes ray slag-aegis
+      // on the same tick -> fuel_air_blast emits 0 false clang / 0 Redline / 0 Law-3 sparks AND does not steal slug2's 1 true clang + ring
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false; // isolate #37 fuel_air_blast
+        s.sim.tick = 40;
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 82; // Law 3 >= 50% AND Redline zone
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        const frontTrigger = { ...makeSlagAegis(1510, 270, 450, 0, 200), kbResist: 1 };
+        const rayAegis = { ...makeSlagAegis(1511, 270, 385, 200, 300), kbResist: 1 };
+        const crown = makeAshencrownLaw3(1513, 210, 420);
+        s.sim.ashers = [frontTrigger, rayAegis, crown];
+        s.sim.burnZones = [
+          {
+            id: 9001,
+            x: 270,
+            y: 420,
+            radius: 75,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+
+        // slug1 (non-piercing) hits frontTrigger at y=450 -> triggers fuel_air_blast (hits frontTrigger, rayAegis at center y=385 with angle -PI/2, crown)
+        // slug2 (piercing, pierceLeft=2, piercedCount=0) starts cleanly above frontTrigger (415 < 422) and strikes rayAegis (perimeter y=413) on the exact same tick
+        const slug1: Projectile = {
+          ...makeLinearProjectile(1610, 270, 472, -1800, 0, 'ashrain', 'rapid_stream'),
+          damage: 25,
+          baseDamage: 25,
+          inRedline: false,
+        };
+        const slug2: Projectile = {
+          ...makeLinearProjectile(1611, 270, 415, -1800, 2, 'ridgebreaker', 'pierce_slug'),
+          damage: 35,
+          baseDamage: 35,
+          inRedline: false,
+        };
+        s.sim.projectiles = [slug1, slug2];
+        const internals = s as unknown as {
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.syncRedlineProjectiles(false, false, false);
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        expect(
+          s.sim.lastEvents.some((e) => e.type === 'fuel_air_blast'),
+          'Sub-case A precondition: fuel_air_blast detonated',
+        ).toBe(true);
+        expect(rayAegis.shield, 'rayAegis shield damaged by fuel_air_blast + slug2').toBeLessThan(200);
+        expect(crown.hp, 'fuel_air_blast damaged Law-3 Ashencrown').toBeLessThan(2000);
+        const rayHits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === rayAegis.id,
+        );
+        expect(rayHits.length, 'both fuel_air_blast and piercing slug2 hit rayAegis').toBe(2);
+        expect(
+          clangSpy,
+          'fuel_air_blast must emit 0 false clang while piercing slug2 hitting rayAegis still emits its exact 1 true clang',
+        ).toHaveBeenCalledTimes(1);
+        const blockRings = s.impactRings.filter((r) => r.active && r.color === 0x7dd3fc);
+        expect(blockRings.length, 'exact 1 shield-block impact ring emitted').toBe(1);
+        expect(
+          Math.abs(blockRings[0]!.y - rayHits[1]!.y),
+          'shield-block impact ring must be at piercing slug2 perimeter impact (rayHits[1]), NOT fuel_air_blast center (rayHits[0])',
+        ).toBeLessThan(1.5);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'fuel_air_blast on Law-3 Ashencrown must emit 0 golden Law-3 counterplay rings',
+        ).toBe(false);
+        expect(
+          s.particles.some((p) => p.active && p.color === 0xfde047),
+          'fuel_air_blast on Law-3 Ashencrown must emit 0 Law-3 solar-gold sparks',
+        ).toBe(false);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xff6b2b),
+          'fuel_air_blast + cold slug must emit 0 Redline molten-gold rings',
+        ).toBe(false);
+        expect(enqueuedHits.length, '5 hits enqueued (slug1 + 3 fuel_air + slug2)').toBe(5);
+        expect(
+          enqueuedHits.every((h) => !h.isRedline),
+          'no hit in cold-shot + fuel_air_blast batch may receive isRedline=true',
+        ).toBe(true);
+      }
+
+      // Sub-case B (Zero false-positive guard — primary linear kill aligned with burn zone radial ray):
+      // Primary piercing shot kills shielded slag-aegis (10 shield, 5 hp) directly above burn zone center (same radial angle -PI/2),
+      // triggering fuel_air_blast (0 remaining targets) -> primary shot MUST NOT be marked secondary and MUST keep its 1 true clang
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 6;
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.turret.fireCooldown = 10;
+        s.pointerDownLeft = false;
+
+        const targetAegis = { ...makeSlagAegis(1515, 270, 390, 10, 5), armor: 0, kbResist: 1 };
+        s.sim.ashers = [targetAegis];
+        s.sim.burnZones = [
+          {
+            id: 9002,
+            x: 270,
+            y: 420,
+            radius: 65,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        const slug: Projectile = {
+          ...makeLinearProjectile(1615, 270, 424, -2400, 2, 'ridgebreaker', 'pierce_slug'),
+          damage: 60,
+          baseDamage: 60,
+          inRedline: false,
+        };
+        s.sim.projectiles = [slug];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        expect(s.sim.lastEvents.some((e) => e.type === 'fuel_air_blast')).toBe(true);
+        expect(targetAegis.hp, 'primary piercing slug killed targetAegis').toBe(0);
+        expect(
+          clangSpy,
+          'primary piercing shot that killed shielded aegis along burn-zone radial must NOT be falsely marked secondary (must emit 1 true clang)',
+        ).toHaveBeenCalledTimes(1);
+      }
+
+      // Sub-case C (Zero false-positive guard — hot Redline Law-3 mortar detonating on armed BurnZone):
+      // Hot Redline mortar hits Law-3 Ashencrown and triggers fuel_air_blast right before mortar_detonate ->
+      // mortar's own hit on Ashencrown MUST keep its Law-3 golden ring (0xdcb93a) & Redline ring (0xff6b2b),
+      // while fuel_air_blast's follow-up hit on Ashencrown emits 0 duplicate Law-3/Redline rings!
+      {
+        const { s } = createSceneHarness('cinderlob');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 40;
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        const crown = makeAshencrownLaw3(1516, 270, 390);
+        s.sim.ashers = [crown];
+        s.sim.burnZones = [
+          {
+            id: 9003,
+            x: 270,
+            y: 420,
+            radius: 75,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        const mortarProj: Projectile = {
+          id: 1616,
+          weaponId: 'cinderlob',
+          delivery: 'delayed_mortar',
+          x: 270,
+          y: 420,
+          prevX: 270,
+          prevY: 420,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          damage: 55,
+          baseDamage: 55,
+          isCrit: false,
+          inRedline: true,
+          pierceLeft: 0,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 10,
+          targetX: 270,
+          targetY: 420,
+          fuseRemainingTicks: 1,
+          fuseTicks: 10,
+          blastRadius: 90,
+          burnDurationTicks: 120,
+          burnDps: 18,
+        };
+        s.sim.projectiles = [mortarProj];
+        const internals = s as unknown as {
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.syncRedlineProjectiles(true, false, true);
+
+        s.update(100, 17);
+
+        expect(s.sim.lastEvents.some((e) => e.type === 'fuel_air_blast')).toBe(true);
+        expect(s.sim.lastEvents.some((e) => e.type === 'mortar_detonate')).toBe(true);
+        const crownHits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === crown.id,
+        );
+        expect(crownHits.length, 'both mortar_detonate and fuel_air_blast hit Ashencrown').toBe(2);
+        const law3Rings = s.impactRings.filter((r) => r.active && r.color === 0xdcb93a);
+        const redlineHitRings = s.impactRings.filter(
+          (r) => r.active && r.color === 0xff6b2b && r.startRadius === 4,
+        );
+        expect(
+          law3Rings.length,
+          'ONLY hot mortar hit (1) emits Law-3 golden ring; secondary fuel_air_blast hit emits 0',
+        ).toBe(1);
+        expect(
+          redlineHitRings.length,
+          'Boss #34 Law-3/Redline ring mutex: Law-3 golden ring supersedes Redline ring on Boss, and fuel_air_blast emits 0',
+        ).toBe(0);
+        expect(enqueuedHits.length, '2 hits enqueued (mortar + fuel_air)').toBe(2);
+        expect(enqueuedHits[0]!.isRedline, 'mortar hit (first) is marked isRedline=true').toBe(true);
+        expect(enqueuedHits[1]!.isRedline, 'fuel_air_blast hit (second) is marked isRedline=false').toBe(false);
+      }
+    });
+
+    it('[R40-D1 · P1] marks #50 bulwark_slam hits as secondary (0 Law-3 golden sparks/ring, 0 Redline, 0 false clang on nearby slag-aegis) while preserving recordPrePierceBlockShieldsNear', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 30,
+        speed: 30,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      // Sub-case A: Ashencrown Law 3 melee hits barrier -> triggers #50 bulwark_slam hitting Boss + nearby shielded slag-aegis
+      // with preStepProjectileCount === 0 and heat >= 50% (Redline + Law 3) ->
+      // 0 golden Law-3 rings/sparks, 0 Redline styling, 0 false clang, AND recordPrePierceBlockShieldsNear still records aegis.id
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'survival-kinetic-bulwark-slam', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.cardMods.ventBarrierMax = 60;
+        s.sim.cardMods.ventBarrierHp = 40;
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 82; // Law 3 >= 50% + Redline zone
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.sim.projectiles = [];
+        s.pointerDownLeft = false;
+
+        // Place Ashencrown right at defense line (y === DEFENSE_LINE_Y) so melee triggers barrier absorb (24 >= 16 threshold) -> bulwark_slam
+        const crown = makeAshencrownLaw3(1520, 270, DEFENSE_LINE_Y);
+        const nearbyAegis = { ...makeSlagAegis(1521, 270, 720, 200, 300), kbResist: 0 };
+        s.sim.ashers = [crown, nearbyAegis];
+
+        const internals = s as unknown as {
+          midTickDisplacedIds: Int32Array;
+          midTickDisplacedCount: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        expect(
+          s.sim.lastEvents.some((e) => e.type === 'bulwark_slam'),
+          'Sub-case A precondition: bulwark_slam triggered on Ashencrown Law 3 melee barrier absorb',
+        ).toBe(true);
+        expect(crown.hp, 'bulwark_slam damaged Ashencrown').toBeLessThan(2000);
+        expect(nearbyAegis.shield, 'bulwark_slam damaged nearby shielded slag-aegis').toBeLessThan(200);
+        expect(nearbyAegis.y, 'bulwark_slam knocked back nearby slag-aegis').toBeLessThan(710);
+        expect(
+          clangSpy,
+          'bulwark_slam hitting nearby shielded slag-aegis must emit 0 false shield-block clang',
+        ).not.toHaveBeenCalled();
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'bulwark_slam on Law-3 Ashencrown must emit 0 golden Law-3 counterplay rings (0xdcb93a)',
+        ).toBe(false);
+        expect(
+          s.particles.some((p) => p.active && p.color === 0xfde047),
+          'bulwark_slam on Law-3 Ashencrown must emit 0 Law-3 solar-gold sparks (0xfde047)',
+        ).toBe(false);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xff6b2b),
+          'bulwark_slam must emit 0 Redline molten-gold rings (0xff6b2b)',
+        ).toBe(false);
+        expect(enqueuedHits.length, '2 bulwark_slam hits enqueued (Boss + aegis)').toBe(2);
+        expect(
+          enqueuedHits.every((h) => !h.isRedline),
+          'bulwark_slam hits must have isRedline === false',
+        ).toBe(true);
+        let aegisRecordedDisplaced = false;
+        for (let k = 0; k < internals.midTickDisplacedCount; k += 1) {
+          if (internals.midTickDisplacedIds[k] === nearbyAegis.id) {
+            aegisRecordedDisplaced = true;
+            break;
+          }
+        }
+        expect(
+          aegisRecordedDisplaced,
+          'recordPrePierceBlockShieldsNear must still record nearby shielded slag-aegis as mid-tick displaced',
+        ).toBe(true);
+      }
+
+      // Sub-case B: Turret fires a non-redline piercing shot straight at nearbyAegis (sameTickFireRay) on the same tick
+      // Ashencrown melee triggers bulwark_slam -> piercing shot gets 1 true clang, bulwark_slam gets 0 extra clang & 0 Law-3 ring
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'survival-kinetic-bulwark-slam', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.cardMods.ventBarrierMax = 60;
+        s.sim.cardMods.ventBarrierHp = 40;
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 58; // Law 3 >= 50%, below Redline
+        s.sim.turret.overheated = false;
+        s.sim.turret.fireCooldown = 0;
+        s.sim.projectiles = [];
+        s.aimX = 270;
+        s.aimY = 400;
+        s.pointerDownLeft = true;
+
+        // Place Ashencrown slightly off-ray at (330, DEFENSE_LINE_Y) so vertical shot misses Boss and hits nearbyAegis at (270, 790)
+        const crown = makeAshencrownLaw3(1522, 330, DEFENSE_LINE_Y);
+        const nearbyAegis = { ...makeSlagAegis(1523, 270, 790, 200, 300), kbResist: 0 };
+        s.sim.ashers = [crown, nearbyAegis];
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        expect(s.sim.lastEvents.some((e) => e.type === 'fire')).toBe(true);
+        expect(s.sim.lastEvents.some((e) => e.type === 'bulwark_slam')).toBe(true);
+        const aegisHits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === nearbyAegis.id,
+        );
+        expect(aegisHits.length, 'both piercing shot and bulwark_slam hit nearbyAegis').toBe(2);
+        expect(
+          clangSpy,
+          'only the piercing shot (1) may clang on nearbyAegis; bulwark_slam must emit 0 false clang',
+        ).toHaveBeenCalledTimes(1);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'bulwark_slam hitting off-ray Law-3 Ashencrown must emit 0 golden Law-3 rings',
+        ).toBe(false);
+      }
+    });
+
+    it('[R40-D1 R2 · P1-1] marks #06 Corpse Shrapnel inside #37 fuel_air_blast as secondary in BOTH Direction A (T_1.id < T_2.id) and Direction B (T_k.id < T_m.id)', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        speed: 20,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      // Direction A (T_1.id < T_2.id): fuel_air kills T_1 (1701) -> collinear #06 shrapnel hits T_2 (1702, Law-3 Ashencrown)
+      // BEFORE fuel_air directly hits T_2 (1702). Both shrapnel & direct fuel_air hits (and T_1 hit) must be marked secondary!
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-shrapnel-deathburst', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 70; // Redline (70%->~89%, no overheat!) AND Law 3 >= 50%
+        s.sim.turret.fireCooldown = 0;
+        s.sim.turret.overheated = false;
+        s.sim.projectiles = [];
+        s.aimX = 200;
+        s.aimY = 790;
+        s.pointerDownLeft = true; // same-tick fire hits off-axis trigger at (222, 798) with preStepProjectileCount === 0!
+
+        const trigger = { ...makeSlagAegis(1705, 222, 798, 0, 400), kbResist: 1 };
+        const victimT1 = {
+          ...makeSlagAegis(1701, 270, 745, 0, 5),
+          maxHp: 200,
+          armor: 0,
+          radius: 18,
+          kbResist: 1,
+        };
+        const crownT2 = makeAshencrownLaw3(1702, 270, 685); // strictly collinear F(270,795)->T1(270,745)->T2(270,685), T1.id < T2.id
+        s.sim.ashers = [trigger, victimT1, crownT2];
+        s.sim.burnZones = [
+          {
+            id: 9101,
+            x: 270,
+            y: 795,
+            radius: 85,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+
+        const internals = s as unknown as {
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+
+        s.update(100, 17);
+
+        expect(s.sim.turret.overheated, 'Dir A precondition: turret did not overheat').toBe(false);
+        expect(s.sim.lastEvents.some((e) => e.type === 'fuel_air_blast'), 'Dir A: fuel_air_blast fired').toBe(true);
+        expect(victimT1.hp, 'Dir A: T_1 killed by fuel_air_blast').toBe(0);
+        const crownHits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === crownT2.id,
+        );
+        expect(crownHits.length, 'Dir A: Law-3 Ashencrown received both #06 shrapnel AND fuel_air_blast hits').toBe(2);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Dir A: neither #06 shrapnel nor fuel_air_blast on Law-3 Ashencrown may emit golden Law-3 ring',
+        ).toBe(false);
+        expect(
+          s.particles.some(
+            (p) => p.active && p.color === 0xfde047 && Math.hypot(p.x - crownT2.x, p.y - crownT2.y) < 48,
+          ),
+          'Dir A: neither #06 shrapnel nor fuel_air_blast on Law-3 Ashencrown may emit Law-3 solar-gold sparks at Boss',
+        ).toBe(false);
+        const crownEnqueued = enqueuedHits.filter((h) => h.targetId === String(crownT2.id));
+        const t1Enqueued = enqueuedHits.filter((h) => h.targetId === String(victimT1.id));
+        expect(crownEnqueued.length).toBe(2);
+        expect(
+          crownEnqueued.every((h) => !h.isRedline),
+          'Dir A: both #06 shrapnel and fuel_air hits on T_2 must have isRedline === false',
+        ).toBe(true);
+        expect(t1Enqueued.length).toBe(1);
+        expect(
+          t1Enqueued[0]!.isRedline,
+          'Dir A: fuel_air hit on T_1 (before duplicate T_2 shrapnel) must NOT be abandoned (isRedline === false)',
+        ).toBe(false);
+      }
+
+      // Direction B (T_k.id < T_m.id): fuel_air directly hits T_k (1710, Law-3 Ashencrown) FIRST, then kills T_m (1711)
+      // whose collinear #06 shrapnel hits T_k (1710) SECOND. Both direct fuel_air and trailing shrapnel must be marked secondary!
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-shrapnel-deathburst', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 70; // Redline (70%->~89%, no overheat!) AND Law 3 >= 50%
+        s.sim.turret.fireCooldown = 0;
+        s.sim.turret.overheated = false;
+        s.sim.projectiles = [];
+        s.aimX = 200;
+        s.aimY = 790;
+        s.pointerDownLeft = true;
+
+        const trigger = { ...makeSlagAegis(1715, 222, 798, 0, 400), kbResist: 1 };
+        const crownTk = makeAshencrownLaw3(1710, 270, 685); // SMALLER id (1710 < 1711) -> hit by fuel_air FIRST, then shrapnel SECOND!
+        const victimTm = {
+          ...makeSlagAegis(1711, 270, 745, 0, 5),
+          maxHp: 200,
+          armor: 0,
+          radius: 18,
+          kbResist: 1,
+        };
+        s.sim.ashers = [trigger, crownTk, victimTm];
+        s.sim.burnZones = [
+          {
+            id: 9102,
+            x: 270,
+            y: 795,
+            radius: 85,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+
+        const internals = s as unknown as {
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+
+        s.update(100, 17);
+
+        expect(s.sim.turret.overheated, 'Dir B precondition: turret did not overheat').toBe(false);
+        expect(s.sim.lastEvents.some((e) => e.type === 'fuel_air_blast'), 'Dir B: fuel_air_blast fired').toBe(true);
+        expect(victimTm.hp, 'Dir B: T_m killed by fuel_air_blast').toBe(0);
+        const crownHits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === crownTk.id,
+        );
+        expect(crownHits.length, 'Dir B: Law-3 Ashencrown received fuel_air_blast FIRST then #06 shrapnel SECOND').toBe(2);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Dir B: neither direct fuel_air_blast nor trailing #06 shrapnel on Law-3 Ashencrown may emit golden Law-3 ring',
+        ).toBe(false);
+        expect(
+          s.particles.some(
+            (p) => p.active && p.color === 0xfde047 && Math.hypot(p.x - crownTk.x, p.y - crownTk.y) < 48,
+          ),
+          'Dir B: neither direct fuel_air_blast nor trailing #06 shrapnel on Law-3 Ashencrown may emit Law-3 solar-gold sparks at Boss',
+        ).toBe(false);
+        const crownEnqueued = enqueuedHits.filter((h) => h.targetId === String(crownTk.id));
+        expect(crownEnqueued.length).toBe(2);
+        expect(
+          crownEnqueued.every((h) => !h.isRedline),
+          'Dir B: both direct fuel_air and trailing #06 shrapnel hits on T_k must have isRedline === false',
+        ).toBe(true);
+      }
+    });
+
+    it('[R40-D1 R2 · P1-2] records #35 overkill_blast mid-tick knockback displacement so subsequent #37 fuel_air_blast hits on displaced targets stay secondary (0 false clang / 0 Redline / 0 Law-3 ring)', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        speed: 20,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      // Sub-case A: Live stepSim with #35 overkill_blast + #37 fuel_air_blast firing together ->
+      // overkill_blast knocks back shielded slag-aegis and records it in midTickDisplacedIds, with 0 false clang / 0 Redline
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 6;
+        expect(applyUpgradeCard(s.sim, 'ballistics-overkill-concussion', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        const frontVictim = { ...makeSlagAegis(1720, 270, 440, 0, 5), armor: 0, radius: 16, kbResist: 1 };
+        const backAegis = { ...makeSlagAegis(1721, 270, 395, 200, 300), kbResist: 0 };
+        s.sim.ashers = [frontVictim, backAegis];
+        s.sim.burnZones = [
+          {
+            id: 9103,
+            x: 270,
+            y: 440,
+            radius: 75,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        const slug: Projectile = {
+          ...makeLinearProjectile(1820, 270, 468, -1800, 0, 'ridgebreaker', 'pierce_slug'),
+          damage: 100,
+          baseDamage: 100,
+          inRedline: false,
+        };
+        s.sim.projectiles = [slug];
+
+        const internals = s as unknown as {
+          midTickDisplacedIds: Int32Array;
+          midTickDisplacedCount: number;
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+        };
+        internals.syncRedlineProjectiles(false, false, false);
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        expect(s.sim.lastEvents.some((e) => e.type === 'overkill_blast'), 'Sub-case A: overkill_blast fired').toBe(true);
+        expect(s.sim.lastEvents.some((e) => e.type === 'fuel_air_blast'), 'Sub-case A: fuel_air_blast fired').toBe(true);
+        expect(backAegis.y, 'Sub-case A: backAegis knocked back by #35 overkill_blast').toBeLessThan(390);
+        expect(clangSpy, 'Sub-case A: overkill_blast + fuel_air_blast emit 0 false clang').not.toHaveBeenCalled();
+        let backRecordedDisplaced = false;
+        for (let k = 0; k < internals.midTickDisplacedCount; k += 1) {
+          if (internals.midTickDisplacedIds[k] === backAegis.id) {
+            backRecordedDisplaced = true;
+            break;
+          }
+        }
+        expect(
+          backRecordedDisplaced,
+          'Sub-case A: overkill_blast Pass 1 must record knocked-back target in midTickDisplacedIds',
+        ).toBe(true);
+      }
+
+      // Sub-case B: Displaced target struck by fuel_air_blast AFTER overkill_blast (BOTH killIdx >= 0 and fallback killIdx < 0 loops)
+      // Must NOT fail centerMismatch -> 0 false Law-3 golden ring, 0 false Redline, 0 false clang!
+      for (const withKillEvent of [true, false]) {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 82; // Law 3 + Redline
+        s.sim.turret.inRedlineZone = true;
+        s.sim.turret.overheated = false;
+        s.sim.projectiles = [];
+
+        const crown = makeAshencrownLaw3(1724, 270, 390);
+        const aegis = { ...makeSlagAegis(1725, 270, 340, 200, 300), kbResist: 0 };
+        s.sim.ashers = [crown, aegis];
+        s.capturePreStepAsherSnapshots();
+
+        // Simulate #35 overkill_blast displacing crown (390->372) and aegis (340->322) mid-tick before fuel_air_blast hits them
+        crown.y = 372;
+        aegis.y = 322;
+
+        const internals = s as unknown as {
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+
+        const batch: SimEvent[] = [];
+        if (withKillEvent) {
+          batch.push({
+            type: 'kill',
+            tick: 40,
+            targetId: 1723,
+            kind: 'crawler',
+            x: 270,
+            y: 420,
+            radius: 15,
+            reward: 5,
+            isBoss: false,
+            isCrit: false,
+            isSplit: false,
+            overkillDamage: 50,
+            angle: -Math.PI / 2,
+          });
+        }
+        batch.push(
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: crown.id,
+            x: 270,
+            y: 390,
+            damage: 32,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 32,
+            armorMitigated: 0,
+            hardness: 0.65,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: aegis.id,
+            x: 270,
+            y: 340,
+            damage: 32,
+            isCrit: false,
+            shieldDamage: 32,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.65,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'overkill_blast',
+            tick: 40,
+            x: 270,
+            y: 420,
+            radiusPx: 95,
+            damage: 32,
+            hitCount: 2,
+            angle: -Math.PI / 2,
+          },
+          // Displaced fuel_air_blast hits at new post-knockback centers (y=372 and y=322)!
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: crown.id,
+            x: 270,
+            y: 372,
+            damage: 48,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 48,
+            armorMitigated: 0,
+            hardness: 0.65,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: aegis.id,
+            x: 270,
+            y: 322,
+            damage: 48,
+            isCrit: false,
+            shieldDamage: 48,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.65,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'fuel_air_blast',
+            tick: 40,
+            x: 270,
+            y: 420,
+            radiusPx: 110,
+            damage: 48,
+            hitCount: 2,
+          } as SimEvent,
+        );
+
+        s.consumeSimEvents(batch);
+
+        const label = withKillEvent ? 'killIdx>=0' : 'fallback';
+        expect(clangSpy, `Sub-case B (${label}): 0 false clang on displaced aegis`).not.toHaveBeenCalled();
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          `Sub-case B (${label}): 0 false golden Law-3 rings on displaced Ashencrown`,
+        ).toBe(false);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xff6b2b),
+          `Sub-case B (${label}): 0 false Redline rings on displaced fuel_air_blast targets`,
+        ).toBe(false);
+        expect(enqueuedHits.length, `Sub-case B (${label}): 4 hits enqueued`).toBe(4);
+        expect(
+          enqueuedHits.every((h) => !h.isRedline),
+          `Sub-case B (${label}): all overkill_blast & displaced fuel_air_blast hits must have isRedline === false`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R40-D1 R2 · P1-3] preserves primary hovering returning_blade (tidereel) clang/Redline/Law-3 when 0-hit or cooldown #37 fuel_air_blast detonates', () => {
+      // Sub-case A: Hovering Redline tidereel blade strikes shielded slag-aegis (on lastFuelAirHitTick cooldown) ->
+      // triggers 0-hit fuel_air_blast(hitCount: 0). Blade hit MUST NOT be stolen: 1 true clang + 1 shield-block ring + isRedline=true!
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 6;
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        // aegis on cooldown -> fuel_air_blast hits 0 targets (hitCount === 0)!
+        const aegis = {
+          ...makeSlagAegis(1730, 270, 410, 200, 300),
+          kbResist: 1,
+          lastFuelAirHitTick: 39,
+        };
+        s.sim.ashers = [aegis];
+        s.sim.burnZones = [
+          {
+            id: 9104,
+            x: 270,
+            y: 440,
+            radius: 75,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        // Hovering blade at EXACT burn zone center (270, 440): hover hit emits center (270, 410) & radial angle -PI/2!
+        const hoverBlade: Projectile = {
+          id: 1830,
+          weaponId: 'tidereel',
+          delivery: 'returning_blade',
+          x: 270,
+          y: 440,
+          prevX: 270,
+          prevY: 440,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          damage: 32,
+          baseDamage: 32,
+          isCrit: false,
+          inRedline: true,
+          pierceLeft: 3,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 15,
+          originX: 270,
+          originY: 860,
+          targetX: 270,
+          targetY: 440,
+          blastRadius: 36,
+          bladePhase: 'hover',
+          hoverTicksLeft: 8,
+          returnDamageMult: 1.34,
+          returnFlankSign: 1,
+          returnProgress: 0,
+          returnTotalTicks: 0,
+          bladeMaxPierce: 3,
+        };
+        s.sim.projectiles = [hoverBlade];
+
+        const internals = s as unknown as {
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.syncRedlineProjectiles(true, false, false);
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        const faEv = s.sim.lastEvents.find((e) => e.type === 'fuel_air_blast');
+        expect(faEv, 'Sub-case A: fuel_air_blast detonated').toBeDefined();
+        expect(
+          clangSpy,
+          'Sub-case A: 0-hit fuel_air_blast must NOT steal hovering returning_blade true pierce-block clang',
+        ).toHaveBeenCalledTimes(1);
+        expect(enqueuedHits.length, 'exact 1 hover blade hit enqueued').toBe(1);
+        expect(
+          enqueuedHits[0]!.isRedline,
+          'Sub-case A: hovering Redline blade hit must retain isRedline === true',
+        ).toBe(true);
+        expect(
+          (faEv as { readonly hitCount?: number } | undefined)?.hitCount,
+          'Sub-case A: 0-hit blast emits hitCount === 0',
+        ).toBe(0);
+      }
+
+      // Sub-case B: Hovering Redline blade hits cooldown aegis (1731) -> fuel_air_blast hits 1 OTHER target bystander (1732, hitCount === 1) ->
+      // bystander hit marked secondary (isRedline=false), cooldown aegis hover hit PRESERVED (1 true clang + isRedline=true)!
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 6;
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        const cooldownAegis = {
+          ...makeSlagAegis(1731, 270, 410, 200, 300),
+          kbResist: 1,
+          lastFuelAirHitTick: 39,
+        };
+        // bystander outside hover blade reach (dist=85 > 36+28=64) but inside fuel_air_blast reach (75*1.45+28=136)
+        const bystander = { ...makeSlagAegis(1732, 355, 440, 200, 300), kbResist: 1 };
+        s.sim.ashers = [cooldownAegis, bystander];
+        s.sim.burnZones = [
+          {
+            id: 9105,
+            x: 270,
+            y: 440,
+            radius: 75,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        const hoverBlade: Projectile = {
+          id: 1831,
+          weaponId: 'tidereel',
+          delivery: 'returning_blade',
+          x: 270,
+          y: 440,
+          prevX: 270,
+          prevY: 440,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          damage: 32,
+          baseDamage: 32,
+          isCrit: false,
+          inRedline: true,
+          pierceLeft: 3,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 15,
+          originX: 270,
+          originY: 860,
+          targetX: 270,
+          targetY: 440,
+          blastRadius: 36,
+          bladePhase: 'hover',
+          hoverTicksLeft: 8,
+          returnDamageMult: 1.34,
+          returnFlankSign: 1,
+          returnProgress: 0,
+          returnTotalTicks: 0,
+          bladeMaxPierce: 3,
+        };
+        s.sim.projectiles = [hoverBlade];
+
+        const internals = s as unknown as {
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.syncRedlineProjectiles(true, false, false);
+
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.update(100, 17);
+
+        const faEv = s.sim.lastEvents.find((e) => e.type === 'fuel_air_blast');
+        expect(faEv, 'Sub-case B: fuel_air_blast detonated').toBeDefined();
+        expect(
+          clangSpy,
+          'Sub-case B: cooldown aegis hover hit keeps its 1 true clang while bystander fuel_air hit emits 0 clang',
+        ).toHaveBeenCalledTimes(1);
+        const aegisEnq = enqueuedHits.find((h) => h.targetId === String(cooldownAegis.id));
+        const bystanderEnq = enqueuedHits.find((h) => h.targetId === String(bystander.id));
+        expect(aegisEnq?.isRedline, 'Sub-case B: hover blade hit retains isRedline=true').toBe(true);
+        expect(bystanderEnq?.isRedline, 'Sub-case B: fuel_air_blast hit marked isRedline=false').toBe(false);
+        expect((faEv as { readonly hitCount?: number } | undefined)?.hitCount).toBe(1);
+      }
+
+      // Sub-case C (Synthetic fallback guard — hitCount === undefined):
+      // Even when a synthetic fuel_air_blast event omits hitCount, Pass 1 must still protect a hovering returning_blade hit!
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        const aegis = { ...makeSlagAegis(1735, 270, 410, 200, 300), kbResist: 1 };
+        s.sim.ashers = [aegis];
+        const hoverBlade: Projectile = {
+          id: 1835,
+          weaponId: 'tidereel',
+          delivery: 'returning_blade',
+          x: 270,
+          y: 440,
+          prevX: 270,
+          prevY: 440,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          damage: 32,
+          baseDamage: 32,
+          isCrit: false,
+          inRedline: true,
+          pierceLeft: -1,
+          piercedCount: 1,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [aegis.id],
+          lifeTicks: 16,
+          originX: 270,
+          originY: 860,
+          targetX: 270,
+          targetY: 440,
+          blastRadius: 36,
+          bladePhase: 'hover',
+          hoverTicksLeft: 7,
+          returnDamageMult: 1.34,
+          returnFlankSign: 1,
+          returnProgress: 0,
+          returnTotalTicks: 0,
+          bladeMaxPierce: 3,
+        };
+        s.sim.projectiles = [hoverBlade];
+        s.capturePreStepAsherSnapshots();
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        internals.preStepProjectileCount = 0;
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: aegis.id,
+            x: 270,
+            y: 410,
+            damage: 32,
+            isCrit: false,
+            shieldDamage: 32,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.65,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'fuel_air_blast',
+            tick: 40,
+            x: 270,
+            y: 440,
+            radiusPx: 108,
+            damage: 50,
+          },
+        ]);
+        expect(enqueuedHits.length, 'Sub-case C: 1 hover blade hit enqueued').toBe(1);
+        expect(
+          enqueuedHits[0]!.isRedline,
+          'Sub-case C: synthetic fuel_air_blast without hitCount must still preserve hovering returning_blade Redline attribution',
+        ).toBe(true);
+      }
+    });
+
+    it('[R40-D1 R2 · P1-4] preserves cinderlob Redline/Law-3 mortar attribution when #06 shrapnel or #55 shoulder shot inflates unmarked hits in mortar reach alongside #37 fuel_air_blast', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        speed: 20,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      // Sub-case A: Hot Redline/Law-3 cinderlob mortar kills victim (spawning #06 shrapnel on Ashencrown) + hits Ashencrown
+      // (on fuel-air cooldown -> 0-hit fuel_air_blast) -> mortar hit on Ashencrown MUST keep Law-3 golden ring & isRedline=true!
+      {
+        const { s } = createSceneHarness('cinderlob');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        // Enable #06 corpse shrapnel directly to exercise mortar-kill shrapnel + fuel_air_blast interaction
+        s.sim.cardMods.corpseShrapnelMaxHpRatio = 0.145;
+        s.sim.cardMods.corpseShrapnelRadius = 48;
+        s.sim.cardMods.corpseShrapnelArmorShred = 0.45;
+        s.sim.tick = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        const victim = {
+          ...makeSlagAegis(1740, 270, 420, 0, 5),
+          maxHp: 200,
+          armor: 0,
+          radius: 16,
+          kbResist: 1,
+        };
+        const crown = { ...makeAshencrownLaw3(1741, 270, 385), lastFuelAirHitTick: 39 };
+        s.sim.ashers = [victim, crown];
+        s.sim.burnZones = [
+          {
+            id: 9106,
+            x: 270,
+            y: 420,
+            radius: 75,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        const mortarProj: Projectile = {
+          id: 1840,
+          weaponId: 'cinderlob',
+          delivery: 'delayed_mortar',
+          x: 270,
+          y: 420,
+          prevX: 270,
+          prevY: 420,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          damage: 55,
+          baseDamage: 55,
+          isCrit: false,
+          inRedline: true,
+          inLaw3Hot: true,
+          pierceLeft: 0,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 10,
+          targetX: 270,
+          targetY: 420,
+          fuseRemainingTicks: 1,
+          fuseTicks: 10,
+          blastRadius: 90,
+          burnDurationTicks: 120,
+          burnDps: 18,
+        };
+        s.sim.projectiles = [mortarProj];
+
+        const internals = s as unknown as {
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.syncRedlineProjectiles(true, false, true);
+
+        s.update(100, 17);
+
+        const faEv = s.sim.lastEvents.find((e) => e.type === 'fuel_air_blast');
+        expect(faEv, 'Sub-case A: fuel_air_blast detonated').toBeDefined();
+        expect(s.sim.lastEvents.some((e) => e.type === 'mortar_detonate')).toBe(true);
+        const crownHits = s.sim.lastEvents.filter(
+          (e): e is Extract<typeof e, { type: 'hit' }> => e.type === 'hit' && e.targetId === crown.id,
+        );
+        expect(crownHits.length, 'Ashencrown received #06 shrapnel + mortar hit').toBe(2);
+        const crownEnq = enqueuedHits.filter((h) => h.targetId === String(crown.id));
+        expect(crownEnq.length).toBe(2);
+        expect(
+          crownEnq[1]!.isRedline,
+          'Sub-case A: mortar primary hit on Ashencrown must NOT be stolen by 0-hit fuel_air_blast (must retain isRedline=true)',
+        ).toBe(true);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case A: mortar primary hit on Law-3 Ashencrown must retain its golden Law-3 ring (0xdcb93a)',
+        ).toBe(true);
+        expect((faEv as { readonly hitCount?: number } | undefined)?.hitCount).toBe(0);
+      }
+
+      // Sub-case B: Draft-legal cinderlob + #55 shoulder_autocannon shot hitting bystander inside mortarReach earlier in the same tick,
+      // followed by Redline/Law-3 mortar hitting Ashencrown (on cooldown) + bystander (hit by 1-hit fuel_air_blast) ->
+      // mortar hit on Ashencrown MUST retain its exact Law-3 golden ring & isRedline=true while fuel_air_blast hit stays isRedline=false!
+      {
+        const { s } = createSceneHarness('cinderlob');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'chassis-shoulder-autocannon', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        // bystander inside mortarReach (dist from (270,420) = 40 <= 90+28), struck by #55 shoulder shot FIRST, then mortar, then fuel_air_blast
+        // crown on fuel-air cooldown so fuel_air_blast hits ONLY bystander (hitCount === 1)!
+        const bystander = { ...makeSlagAegis(1745, 230, 420, 0, 300), kbResist: 1 };
+        const crown = { ...makeAshencrownLaw3(1746, 270, 385), lastFuelAirHitTick: 39 };
+        s.sim.ashers = [bystander, crown];
+        s.sim.burnZones = [
+          {
+            id: 9107,
+            x: 270,
+            y: 420,
+            radius: 75,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        const sentryShot: Projectile = {
+          ...makeLinearProjectile(1845, 230, 454, -1400, 0, 'shoulder_autocannon', 'rapid_stream'),
+          damage: 10,
+          baseDamage: 10,
+          inRedline: false,
+          isDeployableShot: true,
+        };
+        const mortarProj: Projectile = {
+          id: 1846,
+          weaponId: 'cinderlob',
+          delivery: 'delayed_mortar',
+          x: 270,
+          y: 420,
+          prevX: 270,
+          prevY: 420,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          damage: 55,
+          baseDamage: 55,
+          isCrit: false,
+          inRedline: true,
+          inLaw3Hot: true,
+          pierceLeft: 0,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 10,
+          targetX: 270,
+          targetY: 420,
+          fuseRemainingTicks: 1,
+          fuseTicks: 10,
+          blastRadius: 90,
+          burnDurationTicks: 120,
+          burnDps: 18,
+        };
+        s.sim.projectiles = [sentryShot, mortarProj];
+
+        const internals = s as unknown as {
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.syncRedlineProjectiles(true, false, true);
+
+        s.update(100, 17);
+
+        const faEv = s.sim.lastEvents.find((e) => e.type === 'fuel_air_blast');
+        expect(faEv, 'Sub-case B: fuel_air_blast detonated').toBeDefined();
+        expect(s.sim.lastEvents.some((e) => e.type === 'mortar_detonate')).toBe(true);
+        const bystanderEnq = enqueuedHits.filter((h) => h.targetId === String(bystander.id));
+        const crownEnq = enqueuedHits.filter((h) => h.targetId === String(crown.id));
+        expect(bystanderEnq.length, 'bystander hit by #55 sentry + mortar + fuel_air').toBe(3);
+        expect(bystanderEnq[0]!.isRedline, '#55 sentry shot has isRedline=false').toBe(false);
+        expect(bystanderEnq[1]!.isRedline, 'mortar hit on bystander has isRedline=true').toBe(true);
+        expect(bystanderEnq[2]!.isRedline, 'fuel_air hit on bystander has isRedline=false').toBe(false);
+        expect(crownEnq.length, 'crown hit ONLY by mortar (on fuel-air cooldown)').toBe(1);
+        expect(
+          crownEnq[0]!.isRedline,
+          'Sub-case B: mortar hit on Law-3 Ashencrown must NOT be stolen by fuel_air_blast despite earlier #55 shot in mortarReach',
+        ).toBe(true);
+        const law3Rings = s.impactRings.filter((r) => r.active && r.color === 0xdcb93a);
+        expect(
+          law3Rings.length,
+          'Sub-case B: mortar hit on Law-3 Ashencrown must emit its exact 1 golden Law-3 ring (0xdcb93a)',
+        ).toBe(1);
+        expect((faEv as { readonly hitCount?: number } | undefined)?.hitCount).toBe(1);
+      }
+    });
+
+    it('[R40-D1 R3 · P1-1] preserves primary hovering tidereel hit on T0 across collinear depth-2 shrapnel kill S1 + direct T2 and exact sReach (+0.5px outside) in both live eventSpan and synthetic fallback', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        speed: 20,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      // Sub-case A: Live stepSim with tidereel + #06 + #36 + #37 collinear lane:
+      // T0 (Law-3 Ashencrown on #37 cooldown, hit by Redline/Law-3 hovering blade at BurnZone center) +
+      // T1 (direct #37 kill, shrapnelDepth=1) + S1 (killed by T1's depth-1 shrapnel -> depth=2 emits 0 shrapnel) +
+      // T2 (direct #37 hit collinear behind S1 within S1's sReach).
+      // T0 MUST retain isRedline === true & Law-3 golden ring (0xdcb93a), while T1/S1/T2 stay isRedline === false!
+      let capturedLiveEvents: readonly SimEvent[] = [];
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-shrapnel-deathburst', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 82;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.turret.overheated = false;
+        s.pointerDownLeft = false;
+
+        // BurnZone & hovering blade at (270, 520), zone radius=100 -> blastRadius=145.
+        // #06 world shrapnel radius = 48 * 0.75 = 36.
+        // T0 (1900) at (270, 560) [dist from blade=40 <= 36+51=87, dist from T1=110 > 36+12+51=99] on #37 cooldown.
+        // T1 (1901) at (270, 450, r=12) [dist from blade=70 > 36+12=48, inside blast=145+12].
+        // S1 (1902) at (270, 420, r=12) [dist from T1=30 <= 36+12+12=60 -> killed by T1 depth-1 shrapnel -> depth-2 emits 0].
+        // T2 (1903) at (270, 380, r=12) [dist from T1=70 > 60, dist from S1=40 <= 60, dist from zone=140 <= 145+12 -> direct #37 hit #2].
+        const t0 = { ...makeAshencrownLaw3(1900, 270, 560), lastFuelAirHitTick: 39 };
+        const t1 = { ...makeSlagAegis(1901, 270, 450, 0, 5), maxHp: 200, armor: 0, radius: 12, kbResist: 1 };
+        const s1 = { ...makeSlagAegis(1902, 270, 420, 0, 5), maxHp: 200, armor: 0, radius: 12, kbResist: 1 };
+        const t2 = { ...makeSlagAegis(1903, 270, 380, 0, 400), maxHp: 400, armor: 0, radius: 12, kbResist: 1 };
+        s.sim.ashers = [t0, t1, s1, t2];
+        s.sim.burnZones = [
+          {
+            id: 9201,
+            x: 270,
+            y: 520,
+            radius: 100,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        const hoverBlade: Projectile = {
+          id: 1990,
+          weaponId: 'tidereel',
+          delivery: 'returning_blade',
+          x: 270,
+          y: 520,
+          prevX: 270,
+          prevY: 520,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          damage: 32,
+          baseDamage: 32,
+          isCrit: false,
+          inRedline: true,
+          inLaw3Hot: true,
+          pierceLeft: 3,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 15,
+          originX: 270,
+          originY: 860,
+          targetX: 270,
+          targetY: 520,
+          blastRadius: 36,
+          bladePhase: 'hover',
+          hoverTicksLeft: 8,
+          returnDamageMult: 1.34,
+          returnFlankSign: 1,
+          returnProgress: 0,
+          returnTotalTicks: 0,
+          bladeMaxPierce: 3,
+        };
+        s.sim.projectiles = [hoverBlade];
+
+        const internals = s as unknown as {
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        internals.syncRedlineProjectiles(true, false, true);
+
+        s.update(100, 17);
+        capturedLiveEvents = [...s.sim.lastEvents];
+
+        const faEv = s.sim.lastEvents.find((e) => e.type === 'fuel_air_blast') as
+          | { readonly hitCount?: number; readonly eventSpan?: number }
+          | undefined;
+        expect(faEv, 'Sub-case A: fuel_air_blast detonated').toBeDefined();
+        expect(faEv?.hitCount, 'Sub-case A: exact 2 direct fuel_air_blast hits (T1 + T2)').toBe(2);
+        expect(t1.hp, 'Sub-case A: T1 killed by direct #37').toBe(0);
+        expect(s1.hp, 'Sub-case A: S1 killed by T1 depth-1 shrapnel').toBe(0);
+        expect(t2.hp, 'Sub-case A: T2 survived direct #37 hit').toBeLessThan(400);
+
+        const t0Enq = enqueuedHits.filter((h) => h.targetId === String(t0.id));
+        const t1Enq = enqueuedHits.filter((h) => h.targetId === String(t1.id));
+        const s1Enq = enqueuedHits.filter((h) => h.targetId === String(s1.id));
+        const t2Enq = enqueuedHits.filter((h) => h.targetId === String(t2.id));
+        expect(t0Enq.length, 'Sub-case A: T0 hit once by hovering blade').toBe(1);
+        expect(t0Enq[0]!.isRedline, 'Sub-case A: T0 hovering blade hit retains isRedline === true').toBe(true);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case A: T0 Law-3 Ashencrown hover blade hit retains golden Law-3 ring (0xdcb93a)',
+        ).toBe(true);
+        expect(t1Enq.length).toBe(1);
+        expect(t1Enq[0]!.isRedline, 'Sub-case A: T1 direct #37 hit is secondary').toBe(false);
+        expect(s1Enq.length).toBe(1);
+        expect(s1Enq[0]!.isRedline, 'Sub-case A: S1 depth-1 shrapnel hit is secondary').toBe(false);
+        expect(t2Enq.length).toBe(1);
+        expect(t2Enq[0]!.isRedline, 'Sub-case A: T2 direct #37 hit is secondary').toBe(false);
+        expect(faEv?.eventSpan, 'Sub-case A: live fuel_air_blast emits exact eventSpan').toBe(5);
+      }
+
+      // Sub-case B: Synthetic fallback (eventSpan === undefined, hitCount: 2) replay of the exact same collinear depth-2 kill lane!
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.cardMods.corpseShrapnelMaxHpRatio = 0.145;
+        s.sim.cardMods.corpseShrapnelRadius = 48;
+        s.sim.turret.heat = 82;
+        s.sim.turret.overheated = false;
+        const t0 = makeAshencrownLaw3(1900, 270, 560);
+        const t2 = { ...makeSlagAegis(1903, 270, 380, 0, 320), maxHp: 400, armor: 0, radius: 12, kbResist: 1 };
+        s.sim.ashers = [t0, t2];
+        const hoverBlade: Projectile = {
+          id: 1991,
+          weaponId: 'tidereel',
+          delivery: 'returning_blade',
+          x: 270,
+          y: 520,
+          prevX: 270,
+          prevY: 520,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          damage: 32,
+          baseDamage: 32,
+          isCrit: false,
+          inRedline: true,
+          inLaw3Hot: true,
+          pierceLeft: 2,
+          piercedCount: 1,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [t0.id],
+          lifeTicks: 16,
+          originX: 270,
+          originY: 860,
+          targetX: 270,
+          targetY: 520,
+          blastRadius: 36,
+          bladePhase: 'hover',
+          hoverTicksLeft: 7,
+          returnDamageMult: 1.34,
+          returnFlankSign: 1,
+          returnProgress: 0,
+          returnTotalTicks: 0,
+          bladeMaxPierce: 3,
+        };
+        s.sim.projectiles = [hoverBlade];
+        s.capturePreStepAsherSnapshots();
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          preStepProjectiles: Array<Record<string, unknown>>;
+          preStepProjById: Map<number, Record<string, unknown>>;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        internals.preStepProjectileCount = 0;
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const syntheticEvents = capturedLiveEvents.map((e) =>
+          e.type === 'fuel_air_blast'
+            ? {
+                type: 'fuel_air_blast' as const,
+                tick: e.tick,
+                x: e.x,
+                y: e.y,
+                radiusPx: e.radiusPx,
+                damage: e.damage,
+                hitCount: 2,
+              }
+            : e,
+        );
+        s.consumeSimEvents(syntheticEvents);
+        const t0Enq = enqueuedHits.filter((h) => h.targetId === '1900');
+        const t1Enq = enqueuedHits.filter((h) => h.targetId === '1901');
+        const s1Enq = enqueuedHits.filter((h) => h.targetId === '1902');
+        const t2Enq = enqueuedHits.filter((h) => h.targetId === '1903');
+        expect(t0Enq[0]?.isRedline, 'Sub-case B (synthetic depth-2): T0 retains isRedline === true').toBe(true);
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case B (synthetic depth-2): T0 retains Law-3 golden ring',
+        ).toBe(true);
+        expect(t1Enq[0]?.isRedline, 'Sub-case B: T1 stays secondary').toBe(false);
+        expect(s1Enq[0]?.isRedline, 'Sub-case B: S1 stays secondary').toBe(false);
+        expect(t2Enq[0]?.isRedline, 'Sub-case B: T2 stays secondary').toBe(false);
+      }
+
+      // Sub-case C: Synthetic fallback (eventSpan === undefined, hitCount: 2) with T2 sitting 0.5px BEYOND exact sReach
+      // (sReach = 36 + 12 + 12 = 60, dist(T1, T2) = 60.5px) — +1px padding bug falsely classified T2 as shrapnel and stole T0!
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.cardMods.corpseShrapnelMaxHpRatio = 0.145;
+        s.sim.cardMods.corpseShrapnelRadius = 48;
+        s.sim.turret.heat = 82;
+        s.sim.turret.overheated = false;
+
+        // T0 shielded slag-aegis (1910) hit by hovering Redline blade at (270, 520) -> true pierce-block clang!
+        // T1 (1911) at (270, 450, r=12) killed by direct #37.
+        // T2 (1912) at (270, 389.5, r=12) -> dist from T1 = 60.5px (EXACTLY 0.5px beyond exact sReach=60.0px!), direct #37 hit #2!
+        const t0 = { ...makeSlagAegis(1910, 270, 560, 200, 300), kbResist: 1 };
+        const t2 = { ...makeSlagAegis(1912, 270, 389.5, 0, 320), maxHp: 400, armor: 0, radius: 12, kbResist: 1 };
+        s.sim.ashers = [t0, t2];
+        const hoverBlade: Projectile = {
+          id: 1992,
+          weaponId: 'tidereel',
+          delivery: 'returning_blade',
+          x: 270,
+          y: 520,
+          prevX: 270,
+          prevY: 520,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          damage: 32,
+          baseDamage: 32,
+          isCrit: false,
+          inRedline: true,
+          pierceLeft: -1,
+          piercedCount: 1,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [t0.id],
+          lifeTicks: 16,
+          originX: 270,
+          originY: 860,
+          targetX: 270,
+          targetY: 520,
+          blastRadius: 36,
+          bladePhase: 'hover',
+          hoverTicksLeft: 7,
+          returnDamageMult: 1.34,
+          returnFlankSign: 1,
+          returnProgress: 0,
+          returnTotalTicks: 0,
+          bladeMaxPierce: 3,
+        };
+        s.sim.projectiles = [hoverBlade];
+        s.capturePreStepAsherSnapshots();
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          preStepProjectiles: Array<Record<string, unknown>>;
+          preStepProjById: Map<number, Record<string, unknown>>;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const bladeSnap = {
+          id: hoverBlade.id,
+          x: 270,
+          y: 520,
+          vx: 0,
+          vy: 0,
+          inRedline: true,
+          inLaw3Hot: false,
+          hitsRemaining: 4,
+          matchRadius: 68,
+          preHitIdsRef: hoverBlade.hitIds,
+          preHitIdsLen: 0,
+          canBePierceBlocked: true,
+          pierceLeft: 3,
+          prePiercedCount: 0,
+          minNextPiercedCount: 0,
+          hadWallBounce: false,
+          preBladePhase: 'hover',
+          preHoverTicksLeft: 8,
+          preStepIndex: 0,
+        };
+        internals.preStepProjectiles[0] = bladeSnap;
+        internals.preStepProjById.set(hoverBlade.id, bladeSnap);
+        internals.preStepProjectileCount = 1;
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: t0.id,
+            x: 270,
+            y: 560,
+            damage: 32,
+            isCrit: false,
+            shieldDamage: 32,
+            hpDamage: 0,
+            armorMitigated: 0,
+            hardness: 0.65,
+            piercedCount: 0,
+            angle: Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: 1911,
+            x: 270,
+            y: 450,
+            damage: 60,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 5,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'kill',
+            tick: 40,
+            targetId: 1911,
+            kind: 'slag-aegis',
+            x: 270,
+            y: 450,
+            radius: 12,
+            angle: -Math.PI / 2,
+            overkillDamage: 55,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 10,
+          },
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: t2.id,
+            x: 270,
+            y: 389.5,
+            damage: 60,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 60,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+          {
+            type: 'fuel_air_blast',
+            tick: 40,
+            x: 270,
+            y: 520,
+            radiusPx: 145,
+            damage: 60,
+            hitCount: 2,
+          },
+        ]);
+        expect(clangSpy, 'Sub-case C (0.5px beyond sReach): T0 keeps its 1 true shield-block clang').toHaveBeenCalledTimes(1);
+        const t0Enq = enqueuedHits.find((h) => h.targetId === String(t0.id));
+        const t1Enq = enqueuedHits.find((h) => h.targetId === '1911');
+        const t2Enq = enqueuedHits.find((h) => h.targetId === String(t2.id));
+        expect(t0Enq?.isRedline, 'Sub-case C: T0 hover blade hit retains isRedline === true').toBe(true);
+        expect(t1Enq?.isRedline, 'Sub-case C: T1 direct #37 hit stays secondary').toBe(false);
+        expect(t2Enq?.isRedline, 'Sub-case C: T2 direct #37 hit stays secondary').toBe(false);
+      }
+    });
+
+    it('[R40-D1 R3 · P1-2] tracks charge_interrupt non-boss relocation in midTickDisplacedIds so relocated non-slag-aegis ashers keep #37 secondary and Pass 2 hover blade matching intact', () => {
+      const makeAshencrownLaw3ChargeReady = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 14,
+        speed: 14,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 50,
+        maxShield: 100,
+        armor: 0,
+        hardness: 0.5,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+        telegraphTotalTicks: 60,
+        telegraphShieldDamageTaken: 40,
+        chargeInterruptPushbackPx: 90,
+      });
+
+      const makeCrawler = (id: number, x: number, y: number, summonerBossId?: number): Asher => ({
+        id,
+        kind: 'ash-dragger',
+        name: '灰拖者',
+        archetype: 'crawler',
+        x,
+        y,
+        vx: 0,
+        vy: 34,
+        speed: 34,
+        radius: 16,
+        hp: 300,
+        maxHp: 300,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        contactDamage: 8,
+        reward: 5,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        kbResist: 1,
+        ...(summonerBossId !== undefined ? { summonerBossId } : {}),
+      });
+
+      // Sub-case A: Live stepSim — Law-3 Ashencrown (1700, charge_interrupt ready) + shielded slag-aegis (1702) +
+      // non-slag-aegis ash-dragger (1705) right behind Boss in Boss's post-pushback landing zone inside BurnZone.
+      // #37 breaks Boss shield -> charge_interrupt relocates 1705 -> #37 hits 1702 & relocated 1705.
+      // ALL #37 hits (1700, 1702, 1705) stay secondary (0 false clang, 0 Law-3 ring/sparks, 0 Redline)
+      // AND midTickDisplacedIds records non-boss 1705!
+      let capturedLiveEvents: readonly SimEvent[] = [];
+      let relocatedCrawlerX = 0;
+      let relocatedCrawlerY = 0;
+      let relocatedBossY = 0;
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 70; // Law-3 >= 50% + Redline zone without overheating
+        s.sim.turret.fireCooldown = 0;
+        s.sim.turret.overheated = false;
+        s.sim.projectiles = [];
+        s.aimX = 180;
+        s.aimY = 470;
+        s.pointerDownLeft = true;
+
+        const crown = makeAshencrownLaw3ChargeReady(1700, 270, 460);
+        const aegis = { ...makeSlagAegis(1702, 210, 440, 200, 300), kbResist: 1 };
+        // Non-slag-aegis crawler positioned directly at Boss's post-pushback y = 460 - 90 = 370 (within BurnZone blast)!
+        const crawler = makeCrawler(1705, 270, 370);
+        // Trigger off-ray at (220, 480) on #37 cooldown so turret fire hits trigger -> detonates BurnZone centered (270, 440)
+        const trigger = { ...makeSlagAegis(1708, 220, 505, 0, 400), kbResist: 1, lastFuelAirHitTick: 39 };
+        s.sim.ashers = [crown, aegis, crawler, trigger];
+        s.sim.burnZones = [
+          {
+            id: 9202,
+            x: 270,
+            y: 440,
+            radius: 100,
+            dps: 30,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        // Fire linear shot aimed at trigger (220, 505) so same-tick fire hits trigger cleanly
+        s.aimX = 220;
+        s.aimY = 505;
+        const shot: Projectile = {
+          ...makeLinearProjectile(1995, 220, 535, -1800, 0, 'ridgebreaker', 'pierce_slug'),
+          damage: 20,
+          baseDamage: 20,
+          inRedline: false,
+          inLaw3Hot: false,
+          pierceLeft: 0,
+        };
+        s.sim.projectiles = [shot];
+        s.pointerDownLeft = false;
+
+        const internals = s as unknown as {
+          midTickDisplacedIds: Int32Array;
+          midTickDisplacedCount: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+
+        s.update(100, 17);
+        capturedLiveEvents = [...s.sim.lastEvents];
+        relocatedCrawlerX = crawler.x;
+        relocatedCrawlerY = crawler.y;
+        relocatedBossY = crown.y;
+
+        expect(
+          s.sim.lastEvents.some(
+            (e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+          ),
+          'Sub-case A precondition: #37 shield-break triggered charge_interrupt',
+        ).toBe(true);
+        expect(s.sim.lastEvents.some((e) => e.type === 'fuel_air_blast'), 'Sub-case A: fuel_air_blast fired').toBe(true);
+        expect(
+          Math.hypot(crawler.x - 270, crawler.y - 370),
+          'Sub-case A precondition: charge_interrupt clearance relocated ash-dragger 1705 > 10px',
+        ).toBeGreaterThan(10);
+        expect(
+          s.sim.lastEvents.some((e) => e.type === 'hit' && e.targetId === 1700),
+          'Sub-case A: #37 hit Boss 1700',
+        ).toBe(true);
+        expect(
+          s.sim.lastEvents.some((e) => e.type === 'hit' && e.targetId === 1702),
+          'Sub-case A: #37 hit shielded slag-aegis 1702',
+        ).toBe(true);
+        expect(
+          s.sim.lastEvents.some((e) => e.type === 'hit' && e.targetId === 1705),
+          'Sub-case A: #37 hit relocated ash-dragger 1705',
+        ).toBe(true);
+
+        expect(clangSpy, 'Sub-case A: 0 false shield-block clang on 1702').not.toHaveBeenCalled();
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case A: 0 false Law-3 golden rings on Boss 1700',
+        ).toBe(false);
+        expect(
+          s.particles.some((p) => p.active && p.color === 0xfde047),
+          'Sub-case A: 0 false Law-3 solar-gold sparks on Boss 1700',
+        ).toBe(false);
+        for (const id of ['1700', '1702', '1705']) {
+          const hit = enqueuedHits.find((h) => h.targetId === id);
+          expect(hit, `Sub-case A: hit enqueued for ${id}`).toBeDefined();
+          expect(hit?.isRedline, `Sub-case A: #37 hit on ${id} stays isRedline === false`).toBe(false);
+        }
+        let crawlerRecordedDisplaced = false;
+        for (let k = 0; k < internals.midTickDisplacedCount; k += 1) {
+          if (internals.midTickDisplacedIds[k] === crawler.id) {
+            crawlerRecordedDisplaced = true;
+            break;
+          }
+        }
+        expect(
+          crawlerRecordedDisplaced,
+          'Sub-case A: charge_interrupt Pass 1 must record relocated non-boss ash-dragger 1705 in midTickDisplacedIds',
+        ).toBe(true);
+      }
+
+      // Sub-case B: Synthetic fallback (eventSpan === undefined) where 1705 is a Boss-summoned escort (in preStepAsherById)
+      // relocated by charge_interrupt -> without charge_interrupt non-boss displacement tracking, centerMismatch broke out
+      // early and leaked Law-3 ring/Redline onto 1700 & false clang onto 1702!
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.turret.heat = 82;
+        s.sim.turret.overheated = false;
+        const crown = makeAshencrownLaw3ChargeReady(1700, 270, 460);
+        const aegis = { ...makeSlagAegis(1702, 210, 440, 200, 300), kbResist: 1 };
+        const escortCrawler = makeCrawler(1705, 270, 370, 1700);
+        s.sim.ashers = [crown, aegis, escortCrawler];
+        s.capturePreStepAsherSnapshots();
+        // Simulate mid-tick charge_interrupt relocation
+        crown.y = relocatedBossY;
+        crown.shield = 0;
+        escortCrawler.x = relocatedCrawlerX;
+        escortCrawler.y = relocatedCrawlerY;
+
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        internals.preStepProjectileCount = 0;
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+
+        const syntheticEvents = capturedLiveEvents
+          .filter((e) => !(e.type === 'hit' && e.targetId === 1708))
+          .map((e) =>
+            e.type === 'fuel_air_blast'
+              ? {
+                  type: 'fuel_air_blast' as const,
+                  tick: e.tick,
+                  x: e.x,
+                  y: e.y,
+                  radiusPx: e.radiusPx,
+                  damage: e.damage,
+                  hitCount: 3,
+                }
+              : e,
+          );
+        s.consumeSimEvents(syntheticEvents);
+
+        expect(clangSpy, 'Sub-case B (synthetic): 0 false clang on 1702').not.toHaveBeenCalled();
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case B (synthetic): 0 false Law-3 ring on Boss 1700',
+        ).toBe(false);
+        for (const id of ['1700', '1702', '1705']) {
+          const hit = enqueuedHits.find((h) => h.targetId === id);
+          expect(hit?.isRedline, `Sub-case B (synthetic): #37 hit on ${id} stays isRedline === false`).toBe(false);
+        }
+      }
+
+      // Sub-case C: Pass 2 hover blade check (resolveHitProjectileRedline) sees displaced non-boss 1705 in midTickDisplacedIds
+      // after charge_interrupt relocates 1705 into a hovering Redline tidereel blade!
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.turret.heat = 82;
+        s.sim.turret.overheated = false;
+        const crown = makeAshencrownLaw3ChargeReady(1700, 270, 460);
+        const escortCrawler = makeCrawler(1705, 270, 370, 1700);
+        const hoverBlade: Projectile = {
+          id: 1996,
+          weaponId: 'tidereel',
+          delivery: 'returning_blade',
+          x: relocatedCrawlerX,
+          y: relocatedCrawlerY + 20,
+          prevX: relocatedCrawlerX,
+          prevY: relocatedCrawlerY + 20,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          damage: 32,
+          baseDamage: 32,
+          isCrit: false,
+          inRedline: true,
+          pierceLeft: 2,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0,
+          hitIds: [],
+          lifeTicks: 15,
+          originX: 270,
+          originY: 860,
+          targetX: relocatedCrawlerX,
+          targetY: relocatedCrawlerY + 20,
+          blastRadius: 36,
+          bladePhase: 'hover',
+          hoverTicksLeft: 8,
+          returnDamageMult: 1.34,
+          returnFlankSign: 1,
+          returnProgress: 0,
+          returnTotalTicks: 0,
+          bladeMaxPierce: 3,
+        };
+        s.sim.ashers = [crown, escortCrawler];
+        s.sim.projectiles = [hoverBlade];
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          preStepProjectiles: Array<Record<string, unknown>>;
+          preStepProjById: Map<number, Record<string, unknown>>;
+          syncRedlineProjectiles: (redlineBoostNow: boolean, emitBladeAudio?: boolean, law3HotNow?: boolean) => void;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        internals.syncRedlineProjectiles(true, false, false);
+        s.capturePreStepAsherSnapshots();
+        const bladeSnap = {
+          id: hoverBlade.id,
+          x: hoverBlade.x,
+          y: hoverBlade.y,
+          vx: 0,
+          vy: 0,
+          inRedline: true,
+          inLaw3Hot: false,
+          hitsRemaining: 4,
+          matchRadius: 68,
+          preHitIdsRef: hoverBlade.hitIds,
+          preHitIdsLen: 0,
+          canBePierceBlocked: true,
+          pierceLeft: 2,
+          prePiercedCount: 0,
+          minNextPiercedCount: 0,
+          hadWallBounce: false,
+          preBladePhase: 'hover',
+          preHoverTicksLeft: 8,
+          preStepIndex: 0,
+        };
+        internals.preStepProjectiles[0] = bladeSnap;
+        internals.preStepProjById.set(hoverBlade.id, bladeSnap);
+        internals.preStepProjectileCount = 1;
+
+        // Simulate charge_interrupt relocating 1705, then hover blade slicing relocated 1705
+        crown.y = relocatedBossY;
+        escortCrawler.x = relocatedCrawlerX;
+        escortCrawler.y = relocatedCrawlerY;
+        hoverBlade.hitIds.push(escortCrawler.id);
+        hoverBlade.piercedCount = 1;
+        hoverBlade.lifeTicks = 16;
+
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 40,
+            targetId: crown.id,
+            kind: crown.kind,
+            abilityKind: 'charge_interrupt',
+            phase: 'trigger',
+            x: crown.x,
+            y: crown.y,
+            value: 90,
+          },
+          {
+            type: 'hit',
+            tick: 40,
+            targetId: escortCrawler.id,
+            x: relocatedCrawlerX,
+            y: relocatedCrawlerY,
+            damage: 32,
+            isCrit: false,
+            shieldDamage: 0,
+            hpDamage: 32,
+            armorMitigated: 0,
+            hardness: 0,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            flashMs: 65,
+          },
+        ]);
+        const crawlerEnq = enqueuedHits.find((h) => h.targetId === String(escortCrawler.id));
+        expect(
+          crawlerEnq?.isRedline,
+          'Sub-case C: Pass 2 hover blade check must see charge_interrupt-displaced non-boss 1705 and retain isRedline === true',
+        ).toBe(true);
+      }
+    });
+
+    it('[R40-D1 R3 · P1-3] recognizes #06 shrapnel from splitter kill onto earlier-section split offspring or Boss-summoned escort inside #37 fuel_air_blast (live eventSpan + synthetic fallback)', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        speed: 20,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      const makeSplitter = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'cinder-brood',
+        name: '余烬母体',
+        archetype: 'splitter',
+        x,
+        y,
+        vx: 0,
+        vy: 24,
+        speed: 24,
+        radius: 16,
+        hp: 5,
+        maxHp: 220,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        contactDamage: 10,
+        reward: 12,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        kbResist: 1,
+        splitIntoId: 'ash-mite',
+        splitCount: 2,
+      });
+
+      // Sub-case A: Live stepSim — Law-3 Ashencrown (1950) + splitter cinder-brood (1952) inside BurnZone +
+      // earlier split offspring ash-mite (1953, spawned on an earlier tick, sitting off-axis near cinder-brood —
+      // NOT in preStepAsherById!). Linear shot triggers #37 fuel_air_blast -> hits Ashencrown (1950) & kills
+      // cinder-brood (1952) -> cinder-brood #06 shrapnel hits ash-mite (1953) off-axis!
+      // On R2: preAsher===undefined triggers impossibleOwnOffspring=true -> breaks scan -> leaks Law-3 ring/Redline onto 1950!
+      let capturedLiveEvents: readonly SimEvent[] = [];
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'ballistics-shrapnel-deathburst', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.heat = 70; // Law-3 >= 50% + Redline zone without overheating, preStepProjectileCount === 0!
+        s.sim.turret.fireCooldown = 0;
+        s.sim.turret.overheated = false;
+        s.sim.projectiles = [];
+        s.aimX = 200;
+        s.aimY = 790;
+        s.pointerDownLeft = true;
+
+        // BurnZone at (270, 795), radius=85 -> blastRadius=123.25.
+        // Same-tick ridgebreaker fire hits trigger (1955) at (222, 798) with preStepProjectileCount === 0!
+        // Crown (1950) at (270, 735), cinder-brood (1952) at (350, 755) [inside blast: dist=89 <= 123.25+16].
+        // Earlier split offspring ash-mite (1953, isOffspring: true, offspringSpawnTick: 35) sits strictly OFF-AXIS
+        // at (350, 795) [directly south of cinder-brood: dist=40 <= 36+16+10=62, shrapnel angle=+PI/2 != BurnZone radial angle 0]!
+        // Put 1953 on #37 cooldown so ONLY cinder-brood's #06 shrapnel hits 1953!
+        const crown = makeAshencrownLaw3(1950, 270, 735);
+        const zoneSplitter = makeSplitter(1952, 350, 755);
+        const existingOffspring: Asher = {
+          id: 1953,
+          kind: 'ash-mite',
+          name: '灰螨',
+          archetype: 'sprinter',
+          x: 350,
+          y: 795,
+          vx: 0,
+          vy: 40,
+          speed: 40,
+          radius: 10,
+          hp: 200,
+          maxHp: 200,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0,
+          contactDamage: 5,
+          reward: 3,
+          isBoss: false,
+          formIndex: 0,
+          isOffspring: true,
+          offspringSpawnTick: 35,
+          hitFlashMs: 0,
+          kbResist: 1,
+          lastFuelAirHitTick: 39,
+        };
+        const trigger = { ...makeSlagAegis(1955, 222, 798, 0, 400), kbResist: 1, lastFuelAirHitTick: 39 };
+        s.sim.ashers = [crown, zoneSplitter, existingOffspring, trigger];
+        s.sim.burnZones = [
+          {
+            id: 9203,
+            x: 270,
+            y: 795,
+            radius: 85,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+
+        const internals = s as unknown as {
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+
+        s.update(100, 17);
+        capturedLiveEvents = [...s.sim.lastEvents];
+
+        const faIdx = capturedLiveEvents.findIndex((e) => e.type === 'fuel_air_blast');
+        const zoneSplitterKillIdx = capturedLiveEvents.findIndex(
+          (e) => e.type === 'kill' && e.targetId === zoneSplitter.id,
+        );
+        expect(faIdx, 'Sub-case A precondition: fuel_air_blast detonated').toBeGreaterThan(0);
+        expect(zoneSplitterKillIdx, 'Sub-case A precondition: cinder-brood 1952 killed by #37').toBeGreaterThanOrEqual(0);
+        const offspringHit = capturedLiveEvents.find(
+          (e, idx): e is Extract<typeof e, { type: 'hit' }> =>
+            idx > zoneSplitterKillIdx && idx < faIdx && e.type === 'hit' && e.targetId === existingOffspring.id,
+        );
+        expect(
+          offspringHit,
+          'Sub-case A precondition: cinder-brood #06 shrapnel hit off-axis ash-mite offspring inside fuel_air_blast',
+        ).toBeDefined();
+
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case A (live eventSpan): Law-3 Ashencrown 1950 stays secondary (0 golden Law-3 ring)',
+        ).toBe(false);
+        expect(
+          s.particles.some(
+            (p) => p.active && p.color === 0xfde047 && Math.hypot(p.x - crown.x, p.y - crown.y) < 48,
+          ),
+          'Sub-case A (live eventSpan): Law-3 Ashencrown 1950 emits 0 solar-gold sparks at Boss',
+        ).toBe(false);
+        const crownEnq = enqueuedHits.filter((h) => h.targetId === String(crown.id));
+        expect(crownEnq.length).toBeGreaterThanOrEqual(1);
+        expect(crownEnq.every((h) => !h.isRedline), 'Sub-case A: Ashencrown hits stay isRedline === false').toBe(true);
+        const offEnq = enqueuedHits.filter((h) => h.targetId === String(existingOffspring.id));
+        expect(offEnq.every((h) => !h.isRedline), 'Sub-case A: offspring shrapnel hit stays isRedline === false').toBe(true);
+      }
+
+      // Sub-case B: Synthetic fallback (eventSpan === undefined) —
+      // 1) earlier_split: earlier-section kill(isSplit: true) BEFORE mortar_detonate (lastSectionBoundaryIdx)
+      // 2) boss_summon: earlier-section boss_ability(summon) BEFORE throttle_change (lastSectionBoundaryIdx)
+      // 3) pre_existing_offspring: Sub-case A live replay with eventSpan stripped (preStepNonBoss tracks 1953)
+      for (const spawnSource of ['earlier_split', 'boss_summon', 'pre_existing_offspring'] as const) {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.cardMods.corpseShrapnelMaxHpRatio = 0.145;
+        s.sim.cardMods.corpseShrapnelRadius = 48;
+        s.sim.turret.heat = 82;
+        s.sim.turret.overheated = false;
+        const crown =
+          spawnSource === 'pre_existing_offspring'
+            ? makeAshencrownLaw3(1950, 270, 735)
+            : makeAshencrownLaw3(1950, 250, 430);
+        if (spawnSource === 'pre_existing_offspring') {
+          s.sim.ashers = [
+            crown,
+            {
+              id: 1953,
+              kind: 'ash-mite',
+              name: '灰螨',
+              archetype: 'sprinter',
+              x: 350,
+              y: 795,
+              vx: 0,
+              vy: 40,
+              speed: 40,
+              radius: 10,
+              hp: 168,
+              maxHp: 200,
+              shield: 0,
+              maxShield: 0,
+              armor: 0,
+              hardness: 0,
+              contactDamage: 5,
+              reward: 3,
+              isBoss: false,
+              formIndex: 0,
+              isOffspring: true,
+              offspringSpawnTick: 35,
+              hitFlashMs: 0,
+              kbResist: 1,
+            },
+          ];
+        } else {
+          s.sim.ashers = [crown];
+        }
+        s.capturePreStepAsherSnapshots();
+
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        internals.preStepProjectileCount = 0;
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+
+        const syntheticEvents: SimEvent[] =
+          spawnSource === 'pre_existing_offspring'
+            ? capturedLiveEvents
+                .filter((e) => !(e.type === 'hit' && e.targetId === 1955))
+                .map((e) =>
+                  e.type === 'fuel_air_blast'
+                    ? {
+                        type: 'fuel_air_blast' as const,
+                        tick: e.tick,
+                        x: e.x,
+                        y: e.y,
+                        radiusPx: e.radiusPx,
+                        damage: e.damage,
+                        hitCount: 2,
+                      }
+                    : e,
+                )
+            : [
+                spawnSource === 'earlier_split'
+                  ? {
+                      type: 'kill' as const,
+                      tick: 40,
+                      targetId: 1951,
+                      kind: 'cinder-brood',
+                      x: 390,
+                      y: 480,
+                      radius: 16,
+                      angle: -Math.PI / 2,
+                      overkillDamage: 10,
+                      isCrit: false,
+                      isBoss: false,
+                      isSplit: true,
+                      reward: 12,
+                    }
+                  : {
+                      type: 'boss_ability' as const,
+                      tick: 40,
+                      targetId: crown.id,
+                      kind: crown.kind,
+                      abilityKind: 'summon' as const,
+                      phase: 'trigger' as const,
+                      x: crown.x,
+                      y: crown.y,
+                      value: 1,
+                    },
+                {
+                  type: 'throttle_change' as const,
+                  tick: 40,
+                  tier: 2,
+                  prevTier: 1,
+                },
+                {
+                  type: 'hit' as const,
+                  tick: 40,
+                  targetId: crown.id,
+                  x: 250,
+                  y: 430,
+                  damage: 60,
+                  isCrit: false,
+                  shieldDamage: 0,
+                  hpDamage: 60,
+                  armorMitigated: 0,
+                  hardness: 0.65,
+                  piercedCount: 0,
+                  angle: -Math.PI / 2,
+                  flashMs: 65,
+                },
+                {
+                  type: 'hit' as const,
+                  tick: 40,
+                  targetId: 1952,
+                  x: 335,
+                  y: 440,
+                  damage: 60,
+                  isCrit: false,
+                  shieldDamage: 0,
+                  hpDamage: 5,
+                  armorMitigated: 0,
+                  hardness: 0,
+                  piercedCount: 0,
+                  angle: Math.atan2(440 - 480, 335 - 250),
+                  flashMs: 65,
+                },
+                {
+                  type: 'kill' as const,
+                  tick: 40,
+                  targetId: 1952,
+                  kind: 'cinder-brood',
+                  x: 335,
+                  y: 440,
+                  radius: 16,
+                  angle: Math.atan2(440 - 480, 335 - 250),
+                  overkillDamage: 55,
+                  isCrit: false,
+                  isBoss: false,
+                  isSplit: true,
+                  reward: 12,
+                },
+                // Offspring / Boss-summoned escort 1999 sits strictly OFF-AXIS at (335, 480) (directly south of cinder-brood:
+                // angle +PI/2, whereas BurnZone (250,480)->(335,480) angle is 0!), killed by cinder-brood #06 shrapnel!
+                {
+                  type: 'hit' as const,
+                  tick: 40,
+                  targetId: 1999,
+                  x: 335,
+                  y: 480,
+                  damage: 32,
+                  isCrit: false,
+                  shieldDamage: 0,
+                  hpDamage: 32,
+                  armorMitigated: 0,
+                  hardness: 0,
+                  piercedCount: 0,
+                  angle: Math.PI / 2,
+                  flashMs: 65,
+                },
+                {
+                  type: 'kill' as const,
+                  tick: 40,
+                  targetId: 1999,
+                  kind: 'cinder-dart',
+                  x: 335,
+                  y: 480,
+                  radius: 12,
+                  angle: Math.PI / 2,
+                  overkillDamage: 0,
+                  isCrit: false,
+                  isBoss: false,
+                  isSplit: false,
+                  reward: 5,
+                },
+                {
+                  type: 'fuel_air_blast' as const,
+                  tick: 40,
+                  x: 250,
+                  y: 480,
+                  radiusPx: 123.25,
+                  damage: 60,
+                  hitCount: 2,
+                },
+              ];
+
+        s.consumeSimEvents(syntheticEvents);
+
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          `Sub-case B (${spawnSource}, synthetic): Law-3 Ashencrown stays secondary (0 golden Law-3 ring)`,
+        ).toBe(false);
+        expect(
+          s.particles.some((p) => p.active && p.color === 0xfde047),
+          `Sub-case B (${spawnSource}, synthetic): Law-3 Ashencrown emits 0 solar-gold sparks`,
+        ).toBe(false);
+        const crownEnq = enqueuedHits.filter((h) => h.targetId === String(crown.id));
+        expect(crownEnq.length).toBeGreaterThanOrEqual(1);
+        expect(
+          crownEnq.every((h) => !h.isRedline),
+          `Sub-case B (${spawnSource}, synthetic): Ashencrown stays isRedline === false`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R40-D1 R3 · P2] does NOT break enclosing bulwark_slam or fuel_air_blast secondary scan when #02 kill-vent emits mid-loop overheat(entered: false)', () => {
+      const makeAshencrownLaw3 = (id: number, x: number, y: number): Asher => ({
+        id,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        archetype: 'warden',
+        x,
+        y,
+        vx: 0,
+        vy: 20,
+        speed: 20,
+        radius: 51,
+        hp: 2000,
+        maxHp: 2200,
+        shield: 0,
+        maxShield: 34,
+        armor: 0,
+        hardness: 0.65,
+        contactDamage: 24,
+        reward: 220,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 3,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ashencrown',
+        summonCooldownTicks: 999,
+        pressureCooldownTicks: 999,
+      });
+
+      // Sub-case A: Live stepSim #50 bulwark_slam + #02 chassis-kill-vent ->
+      // bulwark_slam hits Law-3 Ashencrown (1960), kills 1961 -> #02 emits overheat(entered: false) unlocking turret at >=50% heat ->
+      // hits shielded slag-aegis (1962) -> ALL 3 hits stay secondary (0 Law-3 ring/sparks, 0 false clang, 0 Redline)!
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'chassis-kill-vent', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'survival-kinetic-bulwark-slam', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.cardMods.ventBarrierMax = 60;
+        s.sim.cardMods.ventBarrierHp = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        // Overheated just above unlockThreshold (58) so passive cool keeps overheated=true,
+        // then #02 kill-vent (0.14s * 46 = 6.44 heat) unlocks overheat mid-bulwark_slam while heat stays >= 50 (Law-3 hot)!
+        s.sim.turret.spec = { ...s.sim.turret.spec, overheatUnlockRatio: 0.58 };
+        s.sim.turret.overheated = true;
+        s.sim.turret.overheatExtraLockTicks = 0;
+        s.sim.turret.heat = 59.2;
+        s.sim.turret.fireCooldown = 10;
+        s.sim.projectiles = [];
+        s.pointerDownLeft = false;
+
+        const crown = makeAshencrownLaw3(1960, 270, DEFENSE_LINE_Y);
+        const fodder = { ...makeSlagAegis(1961, 270, 740, 0, 5), armor: 0, radius: 14, kbResist: 1 };
+        const aegis = { ...makeSlagAegis(1962, 230, 740, 200, 300), kbResist: 1 };
+        s.sim.ashers = [crown, fodder, aegis];
+
+        const internals = s as unknown as {
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+
+        s.update(100, 17);
+
+        const slamIdx = s.sim.lastEvents.findIndex((e) => e.type === 'bulwark_slam');
+        const ventUnlockIdx = s.sim.lastEvents.findIndex((e) => e.type === 'overheat' && e.entered === false);
+        const turretHitIdx = s.sim.lastEvents.findIndex((e) => e.type === 'turret_hit');
+        expect(turretHitIdx, 'Sub-case A precondition: turret_hit triggered').toBeGreaterThanOrEqual(0);
+        expect(
+          ventUnlockIdx,
+          'Sub-case A precondition: #02 kill-vent emitted overheat(entered: false) strictly INSIDE bulwark_slam',
+        ).toBeGreaterThan(turretHitIdx);
+        expect(slamIdx, 'Sub-case A precondition: bulwark_slam emitted after mid-loop overheat(entered: false)').toBeGreaterThan(
+          ventUnlockIdx,
+        );
+        expect(s.sim.turret.overheated, 'Sub-case A precondition: turret unlocked at >=50% Law-3 heat').toBe(false);
+        expect(s.sim.turret.heat, 'Sub-case A precondition: heat still >= 50% Law-3 threshold').toBeGreaterThanOrEqual(50);
+
+        expect(clangSpy, 'Sub-case A: 0 false clang on shielded slag-aegis 1962').not.toHaveBeenCalled();
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case A: 0 false Law-3 golden ring on Ashencrown 1960 before mid-loop overheat(entered: false)',
+        ).toBe(false);
+        expect(
+          s.particles.some((p) => p.active && p.color === 0xfde047),
+          'Sub-case A: 0 false Law-3 solar-gold sparks on Ashencrown 1960',
+        ).toBe(false);
+        expect(enqueuedHits.length, 'Sub-case A: all 3 bulwark_slam hits enqueued').toBe(3);
+        expect(enqueuedHits.every((h) => !h.isRedline), 'Sub-case A: all 3 hits stay isRedline === false').toBe(true);
+      }
+
+      // Sub-case B: Live stepSim AND synthetic fallback (eventSpan === undefined) #37 fuel_air_blast + #02 kill-vent
+      let capturedFaEvents: readonly SimEvent[] = [];
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        expect(applyUpgradeCard(s.sim, 'chassis-kill-vent', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.expansionMods!.hasEmberDetonator = false;
+        s.sim.tick = 40;
+        s.sim.phase = 'combat';
+        s.sim.tideState.tideTick = 300;
+        s.sim.turret.spec = { ...s.sim.turret.spec, overheatUnlockRatio: 0.58 };
+        s.sim.turret.overheated = true;
+        s.sim.turret.overheatExtraLockTicks = 0;
+        s.sim.turret.heat = 59.2;
+        s.sim.turret.fireCooldown = 10;
+        s.pointerDownLeft = false;
+
+        const crown = makeAshencrownLaw3(1965, 270, 410);
+        const fodder = { ...makeSlagAegis(1966, 330, 450, 0, 5), armor: 0, radius: 14, kbResist: 1 };
+        const aegis = { ...makeSlagAegis(1967, 210, 450, 200, 300), kbResist: 1 };
+        const trigger = { ...makeSlagAegis(1968, 270, 520, 0, 400), kbResist: 1, lastFuelAirHitTick: 39 };
+        s.sim.ashers = [crown, fodder, aegis, trigger];
+        s.sim.burnZones = [
+          {
+            id: 9204,
+            x: 270,
+            y: 450,
+            radius: 100,
+            dps: 20,
+            armorShred: 0.25,
+            remainingTicks: 180,
+            maxTicks: 180,
+            createdAtTick: 0,
+          },
+        ];
+        const triggerShot: Projectile = {
+          ...makeLinearProjectile(1999, 270, 545, -1800, 0, 'tidereel', 'rapid_stream'),
+          damage: 20,
+          baseDamage: 20,
+          inRedline: false,
+          inLaw3Hot: false,
+          pierceLeft: 0,
+        };
+        s.sim.projectiles = [triggerShot];
+
+        const internals = s as unknown as {
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+
+        s.update(100, 17);
+        capturedFaEvents = [...s.sim.lastEvents];
+
+        const faIdx = capturedFaEvents.findIndex((e) => e.type === 'fuel_air_blast');
+        const ventUnlockIdx = capturedFaEvents.findIndex((e) => e.type === 'overheat' && e.entered === false);
+        expect(ventUnlockIdx, 'Sub-case B precondition: mid-loop overheat(entered: false) emitted').toBeGreaterThanOrEqual(0);
+        expect(faIdx, 'Sub-case B precondition: fuel_air_blast emitted after mid-loop overheat(entered: false)').toBeGreaterThan(
+          ventUnlockIdx,
+        );
+        expect(clangSpy, 'Sub-case B (live): 0 false clang on 1967').not.toHaveBeenCalled();
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case B (live): 0 false Law-3 ring on 1965',
+        ).toBe(false);
+        for (const id of ['1965', '1966', '1967']) {
+          const hit = enqueuedHits.find((h) => h.targetId === id);
+          expect(hit?.isRedline, `Sub-case B (live): #37 hit on ${id} stays isRedline === false`).toBe(false);
+        }
+      }
+
+      // Synthetic fallback (eventSpan === undefined) replay of Sub-case B
+      {
+        const { s } = createSceneHarness('tidereel');
+        s.accessibility = makeA11y(true, 1.0);
+        s.sim.tide = 20;
+        s.sim.phase = 'combat';
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = 56;
+        const crown = makeAshencrownLaw3(1965, 270, 410);
+        const aegis = { ...makeSlagAegis(1967, 210, 450, 200, 300), kbResist: 1 };
+        s.sim.ashers = [crown, aegis];
+        s.capturePreStepAsherSnapshots();
+        const internals = s as unknown as {
+          preStepProjectileCount: number;
+          damageAggregator: { enqueue: (hit: { isRedline?: boolean; targetId: string }) => void };
+        };
+        internals.preStepProjectileCount = 0;
+        const enqueuedHits: Array<{ isRedline: boolean; targetId: string }> = [];
+        const origEnqueue = internals.damageAggregator.enqueue.bind(internals.damageAggregator);
+        vi.spyOn(internals.damageAggregator, 'enqueue').mockImplementation((hit) => {
+          enqueuedHits.push({ isRedline: hit.isRedline === true, targetId: hit.targetId });
+          origEnqueue(hit);
+        });
+        const clangSpy = vi.spyOn(s.soundEngine, 'playShieldBlockClang');
+        const syntheticEvents = capturedFaEvents
+          .filter((e) => !(e.type === 'hit' && e.targetId === 1968))
+          .map((e) =>
+            e.type === 'fuel_air_blast'
+              ? {
+                  type: 'fuel_air_blast' as const,
+                  tick: e.tick,
+                  x: e.x,
+                  y: e.y,
+                  radiusPx: e.radiusPx,
+                  damage: e.damage,
+                  hitCount: 3,
+                }
+              : e,
+          );
+        s.consumeSimEvents(syntheticEvents);
+        expect(clangSpy, 'Sub-case B (synthetic): 0 false clang on 1967').not.toHaveBeenCalled();
+        expect(
+          s.impactRings.some((r) => r.active && r.color === 0xdcb93a),
+          'Sub-case B (synthetic): 0 false Law-3 ring on 1965',
+        ).toBe(false);
+        for (const id of ['1965', '1966', '1967']) {
+          const hit = enqueuedHits.find((h) => h.targetId === id);
+          expect(hit?.isRedline, `Sub-case B (synthetic): #37 hit on ${id} stays isRedline === false`).toBe(false);
+        }
       }
     });
   });
