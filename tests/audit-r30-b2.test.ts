@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SimEvent, SimState, TurretDelivery } from '../src/sim/index.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
+import type { TurretId } from '../src/data/types.ts';
+import {
+  turretDefToCreateSimOptions,
+  type SimEvent,
+  type SimState,
+  type TurretDelivery,
+} from '../src/sim/index.ts';
 import {
   DEFENSE_LINE_Y,
   MAX_AIM_ANGLE,
@@ -14,8 +21,13 @@ import {
   DEFAULT_ACCESSIBILITY,
   HORDE_FX_ASPHALT_HEX,
   type AccessibilitySettings,
+  type ClimaxVictoryOutroController,
   type GraphicsLike,
 } from '../src/render/index.ts';
+import type {
+  MutableTouchAimFingerSnapshot,
+  TouchInputTracker,
+} from '../src/game/touchControls.ts';
 
 const SURFACE_ASPHALT_HEX = HORDE_FX_ASPHALT_HEX; // 0x25282f
 const SURFACE_BUNKER_HEX = 0x2f343e;
@@ -432,9 +444,11 @@ interface R30B2SceneAccess {
   sim: SimState;
   worldGfx: R30B2MockGraphics;
   fxGfx: R30B2MockGraphics;
+  hudGfx: R30B2MockGraphics;
   accessibility: AccessibilitySettings;
   aimX: number;
   aimY: number;
+  currentRenderAlpha: number;
   pointerDownLeft: boolean;
   bossLawBadgeVisible: boolean;
   bossPresentation: {
@@ -442,6 +456,9 @@ interface R30B2SceneAccess {
       bar: { visible: boolean; alpha: number };
     };
   };
+  climaxVictoryOutro: ClimaxVictoryOutroController;
+  touchTracker: TouchInputTracker;
+  touchFingerScratch: MutableTouchAimFingerSnapshot;
   aimPreviewScratch: {
     aimX: number;
     aimY: number;
@@ -458,6 +475,7 @@ interface R30B2SceneAccess {
   renderInterp: { snap: (sim: SimState) => void };
   consumeSimEvents: (events: readonly SimEvent[]) => void;
   renderWorld: (renderAlpha?: number) => void;
+  renderHud: () => void;
   events: { emit: (event: string) => void };
 }
 
@@ -466,14 +484,17 @@ function createSceneHarness(): {
   readonly s: R30B2SceneAccess;
   readonly worldGfx: R30B2MockGraphics;
   readonly fxGfx: R30B2MockGraphics;
+  readonly hudGfx: R30B2MockGraphics;
 } {
   const scene = new AshtideScene();
   scene.create();
   const s = scene as unknown as R30B2SceneAccess;
   const worldGfx = new R30B2MockGraphics();
   const fxGfx = new R30B2MockGraphics();
+  const hudGfx = new R30B2MockGraphics();
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
+  s.hudGfx = hudGfx;
   s.sim.phase = 'combat';
   s.sim.ashers = [];
   s.sim.tideState.pendingSpawns = [];
@@ -486,7 +507,7 @@ function createSceneHarness(): {
   for (const r of s.impactRings) {
     r.active = false;
   }
-  return { scene, s, worldGfx, fxGfx };
+  return { scene, s, worldGfx, fxGfx, hudGfx };
 }
 
 /** Extracts exact crosshair center from the 4 foreground reticle tick fillRects on fxGfx. */
@@ -1218,6 +1239,392 @@ describe('R30-B2 Scene Readability & Ray-Reticle Fixes', () => {
       }, Number.POSITIVE_INFINITY);
       expect(minDistToMuzzle, '(480,795): lead dash starts at turret muzzle below y=820').toBeLessThan(10);
     }
+
+    s.events.emit('shutdown');
+  });
+
+  it('[R33-D2] ray-projects touchFingerScratch.aimX in renderHud to match renderWorld reticleX (<= 0.01px) under Boss Bar & Law Badge on ray turrets while preserving exact rawAimX on point-targeted turrets', () => {
+    const { s, worldGfx, fxGfx, hudGfx } = createSceneHarness();
+    const bar = s.bossPresentation.getState().bar;
+    bar.visible = true;
+    bar.alpha = 1;
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+
+    const rayTurretIds: readonly TurretId[] = ['ashrain', 'ridgebreaker', 'mawbore', 'ashlance'];
+    const pointTurretIds: readonly TurretId[] = ['cinderlob', 'tidereel'];
+
+    const topDrags: readonly { readonly label: string; readonly fx: number; readonly fy: number }[] = [
+      { label: 'top-left-clamped-finger', fx: 54, fy: 116 }, // rawAimY = 74 < 126
+      { label: 'top-right-clamped-finger', fx: 486, fy: 116 }, // rawAimY = 74 < 126
+      { label: 'top-left-tethered-drag', fx: 54, fy: 158 }, // rawAimY = 116 < 126, finger below 151
+    ];
+
+    const regimes: readonly {
+      readonly label: string;
+      readonly lawBadge: boolean;
+      readonly overheated: boolean;
+      readonly minY: number;
+    }[] = [
+      { label: 'bossBar-126', lawBadge: false, overheated: false, minY: 126 },
+      { label: 'bossBar-overheat-131', lawBadge: false, overheated: true, minY: 131 },
+      { label: 'lawBadge-146', lawBadge: true, overheated: false, minY: 146 },
+      { label: 'lawBadge-overheat-151', lawBadge: true, overheated: true, minY: 151 },
+    ];
+
+    const initialScratchRef = s.touchFingerScratch;
+    let pointerSeq = 100;
+
+    // 1. All 4 canonical ray turrets: touchFingerScratch.aimX & tether ticks align within <= 0.01px of true reticleX
+    for (const turretId of rayTurretIds) {
+      const turretSpec = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]).turretSpec;
+      for (const drag of topDrags) {
+        for (const regime of regimes) {
+          s.sim.turret.spec = { ...turretSpec };
+          s.sim.turret.overheated = regime.overheated;
+          s.sim.turret.heat = regime.overheated ? turretSpec.maxHeat : 0;
+          s.bossLawBadgeVisible = regime.lawBadge;
+
+          const pid = pointerSeq++;
+          s.touchTracker.resetAllPointers();
+          s.touchTracker.onPointerDown({
+            pointerId: pid,
+            x: drag.fx,
+            y: drag.fy,
+            wasTouch: true,
+            role: 'aim',
+            nowMs: pointerSeq * 10,
+          });
+          const rawAim = s.touchTracker.getLastAimPoint();
+          s.aimX = rawAim.x;
+          s.aimY = rawAim.y;
+          const aimAngle = Math.atan2(rawAim.y - s.sim.turret.y, rawAim.x - s.sim.turret.x);
+          s.sim.turret.aimAngle = aimAngle;
+          s.renderInterp.snap(s.sim);
+          s.currentRenderAlpha = 1;
+
+          worldGfx.clear();
+          fxGfx.clear();
+          hudGfx.clear();
+          s.renderWorld(1);
+          s.renderHud();
+
+          const ctx = `${turretId} ${drag.label} ${regime.label}`;
+          expect(s.touchFingerScratch, `${ctx}: zero-alloc scratch identity`).toBe(initialScratchRef);
+
+          const reticle = extractReticleCenter(fxGfx);
+          // Guard that the test case genuinely exercises non-trivial horizontal ray projection
+          expect(Math.abs(reticle.x - rawAim.x), `${ctx}: non-trivial ray projection`).toBeGreaterThan(2);
+          expect(reticle.y, `${ctx}: reticle Y at bossBarMinReticleY`).toBeCloseTo(regime.minY, 3);
+
+          expect(
+            Math.abs(s.touchFingerScratch.aimX - reticle.x),
+            `${ctx}: touchFingerScratch.aimX (${s.touchFingerScratch.aimX.toFixed(3)}) matches reticleX (${reticle.x.toFixed(3)}) within <= 0.01px`,
+          ).toBeLessThanOrEqual(0.01);
+          expect(
+            Math.abs(s.touchFingerScratch.aimY - reticle.y),
+            `${ctx}: touchFingerScratch.aimY matches reticleY`,
+          ).toBeLessThanOrEqual(0.01);
+
+          // Verify rendered tether guide ticks on hudGfx interpolate from fingertip to projected reticle
+          const clampedFy = Math.max(drag.fy, regime.minY);
+          const tetherDist = Math.hypot(reticle.x - drag.fx, regime.minY - clampedFy);
+          if (tetherDist >= 8) {
+            const tickRects = hudGfx.fillRects.filter(
+              (r) =>
+                r.color === 0xbae6fd &&
+                Math.abs(r.w - 2) < 1e-4 &&
+                Math.abs(r.h - 4) < 1e-4,
+            );
+            expect(tickRects.length, `${ctx}: 3 tether guide ticks rendered`).toBe(3);
+            for (let i = 0; i < 3; i += 1) {
+              const t = (i + 1) * 0.25;
+              const expectedTx = drag.fx + (reticle.x - drag.fx) * t;
+              const expectedTy = clampedFy + (regime.minY - clampedFy) * t;
+              const actualTx = tickRects[i]!.x + tickRects[i]!.w * 0.5;
+              const actualTy = tickRects[i]!.y + tickRects[i]!.h * 0.5;
+              expect(Math.abs(actualTx - expectedTx), `${ctx}: tick ${i + 1} X`).toBeLessThanOrEqual(0.01);
+              expect(Math.abs(actualTy - expectedTy), `${ctx}: tick ${i + 1} Y`).toBeLessThanOrEqual(0.01);
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Point-targeted turrets (cinderlob, tidereel) preserve exact rawAimX under Boss Bar & Law Badge
+    for (const turretId of pointTurretIds) {
+      const turretSpec = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]).turretSpec;
+      for (const drag of topDrags) {
+        for (const regime of regimes) {
+          s.sim.turret.spec = { ...turretSpec };
+          s.sim.turret.overheated = regime.overheated;
+          s.sim.turret.heat = regime.overheated ? turretSpec.maxHeat : 0;
+          s.bossLawBadgeVisible = regime.lawBadge;
+
+          const pid = pointerSeq++;
+          s.touchTracker.resetAllPointers();
+          s.touchTracker.onPointerDown({
+            pointerId: pid,
+            x: drag.fx,
+            y: drag.fy,
+            wasTouch: true,
+            role: 'aim',
+            nowMs: pointerSeq * 10,
+          });
+          const rawAim = s.touchTracker.getLastAimPoint();
+          s.aimX = rawAim.x;
+          s.aimY = rawAim.y;
+          s.sim.turret.aimAngle = Math.atan2(rawAim.y - s.sim.turret.y, rawAim.x - s.sim.turret.x);
+          s.renderInterp.snap(s.sim);
+          s.currentRenderAlpha = 1;
+
+          worldGfx.clear();
+          fxGfx.clear();
+          hudGfx.clear();
+          s.renderWorld(1);
+          s.renderHud();
+
+          const ctx = `${turretId} ${drag.label} ${regime.label}`;
+          const reticle = extractReticleCenter(fxGfx);
+          expect(s.touchFingerScratch.aimX, `${ctx}: preserves exact rawAimX`).toBe(rawAim.x);
+          expect(Math.abs(s.touchFingerScratch.aimX - reticle.x), `${ctx}: matches reticleX`).toBeLessThanOrEqual(0.01);
+          expect(s.touchFingerScratch.aimY, `${ctx}: clamped aimY`).toBe(regime.minY);
+        }
+      }
+    }
+
+    // 3. Ray turret below Boss-Bar clearance (rawAimY >= bossBarMinReticleY) & with Boss Bar hidden stays untouched
+    const ashrainSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain).turretSpec;
+    s.sim.turret.spec = { ...ashrainSpec };
+    s.sim.turret.overheated = false;
+    s.bossLawBadgeVisible = false;
+
+    // 3a. Boss bar visible, finger at (54, 342) -> rawAimY = 300 >= 126
+    s.touchTracker.resetAllPointers();
+    s.touchTracker.onPointerDown({
+      pointerId: pointerSeq++,
+      x: 54,
+      y: 342,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: pointerSeq * 10,
+    });
+    const lowAim = s.touchTracker.getLastAimPoint();
+    s.aimX = lowAim.x;
+    s.aimY = lowAim.y;
+    s.sim.turret.aimAngle = Math.atan2(lowAim.y - s.sim.turret.y, lowAim.x - s.sim.turret.x);
+    s.renderInterp.snap(s.sim);
+    hudGfx.clear();
+    s.renderHud();
+    expect(s.touchFingerScratch.aimX).toBe(lowAim.x);
+    expect(s.touchFingerScratch.aimY).toBe(lowAim.y);
+
+    // 3b. Boss bar hidden, finger at (54, 116) -> rawAimY = 74
+    bar.visible = false;
+    bar.alpha = 0;
+    s.touchTracker.resetAllPointers();
+    s.touchTracker.onPointerDown({
+      pointerId: pointerSeq++,
+      x: 54,
+      y: 116,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: pointerSeq * 10,
+    });
+    const hiddenBarAim = s.touchTracker.getLastAimPoint();
+    s.aimX = hiddenBarAim.x;
+    s.aimY = hiddenBarAim.y;
+    s.sim.turret.aimAngle = Math.atan2(hiddenBarAim.y - s.sim.turret.y, hiddenBarAim.x - s.sim.turret.x);
+    s.renderInterp.snap(s.sim);
+    hudGfx.clear();
+    s.renderHud();
+    expect(s.touchFingerScratch.aimX).toBe(hiddenBarAim.x);
+    expect(s.touchFingerScratch.aimY).toBe(hiddenBarAim.y);
+
+    s.events.emit('shutdown');
+  });
+
+  it('[R24 Live Playtest Polish] hides combat aim sightline, reticle, and bankshot preview during victory phase (Acts 1-2 holdingClimaxOutro & Act 3) while preserving combat sightline', () => {
+    const { s, worldGfx, fxGfx } = createSceneHarness();
+    const SIGHT_COOLING_HEX = 0x60a5fa;
+    const SIGHT_OVERHEAT_HEX = 0xf87171;
+    const BANKSHOT_HEX_OFF = 0x7bb9db;
+    const BANKSHOT_HEX_ON = 0x90cbeb;
+
+    const countSightlineTris = (gfx: R30B2MockGraphics): { readonly backing: number; readonly fg: number } => {
+      let backing = 0;
+      let fg = 0;
+      for (const tri of gfx.triangles) {
+        const cx = (tri.x0 + tri.x1 + tri.x2) / 3;
+        const cy = (tri.y0 + tri.y1 + tri.y2) / 3;
+        if (cy < TOP_ENGAGE_Y || cy > DEFENSE_LINE_Y + 60) {
+          continue;
+        }
+        if (tri.color === SIGHT_BACKING_HEX && Math.abs(tri.alpha - SIGHT_BACKING_ALPHA) < 1e-4) {
+          backing += 1;
+        } else if (
+          Math.abs(cx - 270) < 3 &&
+          cy > 420 &&
+          cy < 780 &&
+          (tri.color === SIGHT_COOLING_HEX || tri.color === SIGHT_OVERHEAT_HEX)
+        ) {
+          fg += 1;
+        }
+      }
+      return { backing, fg };
+    };
+
+    const countBankshotTris = (gfx: R30B2MockGraphics): number =>
+      gfx.triangles.filter(
+        (tri) => tri.color === BANKSHOT_HEX_OFF || tri.color === BANKSHOT_HEX_ON,
+      ).length;
+
+    const countReticleRects = (gfx: R30B2MockGraphics): number =>
+      gfx.fillRects.filter(
+        (r) =>
+          (Math.abs(r.w - 9) < 0.05 && Math.abs(r.h - 1.6) < 0.05) ||
+          (Math.abs(r.w - 1.6) < 0.05 && Math.abs(r.h - 9) < 0.05),
+      ).length;
+
+    // 1. Baseline combat phase: straight-up blue cooling sightline & crosshair reticle render normally
+    s.sim.phase = 'combat';
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+    s.pointerDownLeft = false;
+    s.aimX = 270;
+    s.aimY = 360;
+    s.sim.turret.aimAngle = -Math.PI / 2;
+    s.renderInterp.snap(s.sim);
+
+    worldGfx.clear();
+    fxGfx.clear();
+    s.renderWorld(1);
+    const combatSight = countSightlineTris(worldGfx);
+    expect(combatSight.backing, 'combat phase emits dashed sightline backing').toBeGreaterThanOrEqual(20);
+    expect(combatSight.fg, 'combat phase emits blue dashed sightline foreground').toBeGreaterThanOrEqual(20);
+    expect(countReticleRects(fxGfx), 'combat phase emits 4 crosshair reticle ticks').toBe(4);
+
+    // 1b. Combat phase with #29 guardrail bankshot enabled on ridgebreaker emits bankshot reflection dashes
+    const ridgeSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker).turretSpec;
+    s.sim.turret.spec = { ...ridgeSpec };
+    s.sim.expansionMods = {
+      ...(s.sim.expansionMods ?? {}),
+      guardrailMaxWallBounces: 1,
+      guardrailBankedRangeMult: 1.25,
+    } as SimState['expansionMods'];
+    s.aimX = ROAD_LEFT;
+    s.aimY = 480;
+    s.sim.turret.aimAngle = Math.atan2(480 - s.sim.turret.y, ROAD_LEFT - s.sim.turret.x);
+    s.renderInterp.snap(s.sim);
+    worldGfx.clear();
+    fxGfx.clear();
+    s.renderWorld(1);
+    expect(countBankshotTris(worldGfx), 'combat phase with #29 renders guardrail bankshot preview').toBeGreaterThan(0);
+
+    // 2. Victory phase across Climax Outro Act 1 (detonation), Act 2 (tide_recede), and Act 3 (settlement)
+    s.sim.phase = 'victory';
+    s.climaxVictoryOutro.start(true);
+
+    const advanceOutroMs = (totalMs: number): void => {
+      for (let rem = totalMs; rem > 0; rem -= 100) {
+        s.climaxVictoryOutro.update(Math.min(100, rem), s.accessibility);
+      }
+    };
+
+    const verifyVictoryClean = (label: string): void => {
+      // Straight-up x=270 cooling & overheated checks (reproducing R24 Tide 20 screenshots 09/10/13/14)
+      for (const overheated of [false, true]) {
+        s.sim.turret.overheated = overheated;
+        s.sim.turret.heat = overheated ? s.sim.turret.spec.maxHeat : 0;
+        s.aimX = 270;
+        s.aimY = 360;
+        s.sim.turret.aimAngle = -Math.PI / 2;
+        s.renderInterp.snap(s.sim);
+
+        worldGfx.clear();
+        fxGfx.clear();
+        s.renderWorld(1);
+
+        const vSight = countSightlineTris(worldGfx);
+        const tag = `${label} (overheated=${overheated})`;
+        expect(vSight.backing, `${tag}: 0 sightline backing dashes`).toBe(0);
+        expect(vSight.fg, `${tag}: 0 sightline foreground dashes`).toBe(0);
+        expect(countReticleRects(fxGfx), `${tag}: 0 reticle ticks`).toBe(0);
+        expect(s.overheatReticleLabel.visible, `${tag}: overheatReticleLabel hidden`).toBe(false);
+      }
+
+      // Angled wall aim with #29 guardrail bankshot enabled must also draw 0 sightline & 0 bankshot dashes
+      s.sim.turret.overheated = false;
+      s.aimX = ROAD_LEFT;
+      s.aimY = 480;
+      s.sim.turret.aimAngle = Math.atan2(480 - s.sim.turret.y, ROAD_LEFT - s.sim.turret.x);
+      s.renderInterp.snap(s.sim);
+      worldGfx.clear();
+      fxGfx.clear();
+      s.renderWorld(1);
+      expect(countSightlineTris(worldGfx).backing, `${label} angled: 0 sightline backing`).toBe(0);
+      expect(countBankshotTris(worldGfx), `${label} angled: 0 bankshot preview dashes`).toBe(0);
+      expect(countReticleRects(fxGfx), `${label} angled: 0 reticle ticks`).toBe(0);
+    };
+
+    // Act 1: detonation (holdingClimaxOutro === true)
+    advanceOutroMs(500);
+    expect(s.climaxVictoryOutro.getSnapshot().act).toBe('detonation');
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    verifyVictoryClean('Act 1 detonation (holdingClimaxOutro=true)');
+
+    // Act 2: tide_recede (holdingClimaxOutro === true)
+    advanceOutroMs(1700); // elapsed = 2200ms
+    expect(s.climaxVictoryOutro.getSnapshot().act).toBe('tide_recede');
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    verifyVictoryClean('Act 2 tide_recede (holdingClimaxOutro=true)');
+
+    // Act 3: settlement (holdingClimaxOutro === false)
+    advanceOutroMs(1600); // elapsed = 3800ms
+    expect(s.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    verifyVictoryClean('Act 3 settlement (holdingClimaxOutro=false)');
+
+    // 3. Fallback non-WebGL graphics surface (no fillTriangle) must also skip sightline strokePath during victory
+    let fallbackStrokeCalls = 0;
+    const fallbackGfx = {
+      clear: () => fallbackGfx,
+      setDepth: () => fallbackGfx,
+      setScrollFactor: () => fallbackGfx,
+      fillStyle: () => fallbackGfx,
+      lineStyle: () => fallbackGfx,
+      fillRect: () => fallbackGfx,
+      strokeRect: () => fallbackGfx,
+      beginPath: () => fallbackGfx,
+      moveTo: () => fallbackGfx,
+      lineTo: () => fallbackGfx,
+      closePath: () => fallbackGfx,
+      fillPath: () => fallbackGfx,
+      strokePath: () => {
+        fallbackStrokeCalls += 1;
+        return fallbackGfx;
+      },
+      generateTexture: () => fallbackGfx,
+      destroy: () => {},
+    };
+    s.sim.turret.spec = { ...turretDefToCreateSimOptions(TURRET_BY_ID.ashrain).turretSpec };
+    s.worldGfx = fallbackGfx as unknown as R30B2MockGraphics;
+    s.aimX = 270;
+    s.aimY = 360;
+    s.sim.turret.aimAngle = -Math.PI / 2;
+    s.renderInterp.snap(s.sim);
+
+    s.sim.phase = 'victory';
+    fallbackStrokeCalls = 0;
+    s.renderWorld(1);
+    const victoryFallbackStrokes = fallbackStrokeCalls;
+
+    s.sim.phase = 'combat';
+    fallbackStrokeCalls = 0;
+    s.renderWorld(1);
+    const combatFallbackStrokes = fallbackStrokeCalls;
+    expect(combatFallbackStrokes, 'combat fallback draws sightline strokePath').toBeGreaterThan(
+      victoryFallbackStrokes,
+    );
 
     s.events.emit('shutdown');
   });

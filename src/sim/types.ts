@@ -263,6 +263,7 @@ export interface Asher {
   telegraphTicksLeft?: number;
   telegraphTotalTicks?: number;
   telegraphDamageTaken?: number;
+  telegraphShieldDamageTaken?: number;
   chargeInterruptThresholdRatio?: number;
   chargeInterruptStaggerTicks?: number;
   chargeInterruptPushbackPx?: number;
@@ -622,6 +623,8 @@ export interface ExpansionCardModifiers {
   pylonGlobalRelayCooldownTicks: number;
   pylonDirectDamageMult: number;
   pylonHeatAccumulator: number;
+  lastOfferedRuleCardIds: string[];
+  consecutiveNoExpansionDrafts: number;
 }
 
 export interface UpgradeChoiceView {
@@ -733,6 +736,7 @@ export interface TurretHitEvent {
   readonly sourceY: number;
   readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
   readonly isSelfBurn?: boolean;
+  readonly blockedByAegis?: boolean;
 }
 
 export interface TideStartEvent {

@@ -77,7 +77,7 @@ function printUsage(): void {
       '  --policy=<tactical|dumb>       Bot policy: tactical (Redline/card-aware) or dumb (nearest/no-shift/slot-0) (default: tactical)',
       '  --no-hitstop                   Append &nohitstop=1 in stress mode (default: on in stress, off in normal)',
       '  --hitstop                      Keep hitstop enabled in stress mode (overrides stress default)',
-      '  --unlock-all-cards             Unlock all 20 meta cards in seeded save (default: starter 16/20 pool)',
+      '  --unlock-all-cards             Unlock all 20 base meta cards -> 30/30 live pool (default: 16 starter base + 10 Batch 1 = 26/30 pool)',
       '  --start-tide=<2..20>           Jump-start normal mode at ?tide=<N> (incompatible with --mode=stress)',
       '  --compare-pair <dumb> <tact>   Evaluate cross-policy pair gate between two saved JSON reports',
       '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',

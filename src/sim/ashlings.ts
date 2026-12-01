@@ -11,6 +11,7 @@ import {
 } from '../data/ashlingsExpansion.ts';
 import { ASHLING_BY_ID } from '../data/enemies.ts';
 import type { TideSpawnGroup as DataTideSpawnGroup } from '../data/types.ts';
+import { DEFENSE_LINE_Y, TICK_RATE } from './constants.ts';
 import type { SimAshlingDef } from './tide.ts';
 import type { Asher } from './types.ts';
 
@@ -226,7 +227,72 @@ export function resolveAshlingDebutForTide(tideNumber: number): AshlingDebutMeta
 /**
  * Guaranteed pre-fire charge telegraph duration for heat-inflicting ranged Ashlings (0.65s at 60Hz).
  */
-export const SCORCH_HEXER_TELEGRAPH_TICKS = 39;
+export const SCORCH_HEXER_CHARGE_SEC = 0.65;
+export const SCORCH_HEXER_CHARGE_TICKS = Math.round(SCORCH_HEXER_CHARGE_SEC * TICK_RATE);
+export const SCORCH_HEXER_STOP_TOLERANCE_PX = 2;
+export const SCORCH_HEXER_TELEGRAPH_TICKS = SCORCH_HEXER_CHARGE_TICKS;
+
+export type ScorchHexerChargeSnapshot = Pick<
+  Asher,
+  | 'kind'
+  | 'y'
+  | 'stopRange'
+  | 'rangedCooldownTicks'
+  | 'rangedAttackIntervalTicks'
+  | 'turretHeatOnHit'
+  | 'isBoss'
+> & {
+  readonly archetype?: Asher['archetype'];
+  readonly hp?: number;
+};
+
+/**
+ * Pure read-only 0.65s (39 ticks) pre-fire charge ratio query derived from existing hashed
+ * `rangedCooldownTicks` (zero new mutable state).
+ */
+export function computeScorchHexerChargeRatio(
+  asher: ScorchHexerChargeSnapshot,
+  defenseLineY = DEFENSE_LINE_Y,
+): number {
+  if (asher.isBoss) {
+    return 0;
+  }
+  if (asher.hp !== undefined && (!Number.isFinite(asher.hp) || asher.hp <= 0)) {
+    return 0;
+  }
+  const isHeatSpitter =
+    asher.kind === 'scorch-hexer' ||
+    (asher.archetype === 'spitter' && (asher.turretHeatOnHit ?? 0) > 0);
+  if (!isHeatSpitter) {
+    return 0;
+  }
+  const stopRange = asher.stopRange;
+  const cd = asher.rangedCooldownTicks;
+  if (
+    stopRange === undefined ||
+    !Number.isFinite(stopRange) ||
+    stopRange <= 0 ||
+    cd === undefined ||
+    !Number.isFinite(cd) ||
+    !Number.isFinite(asher.y) ||
+    !Number.isFinite(defenseLineY)
+  ) {
+    return 0;
+  }
+  const stopY = defenseLineY - stopRange;
+  if (asher.y < stopY - SCORCH_HEXER_STOP_TOLERANCE_PX) {
+    return 0;
+  }
+  const interval = asher.rangedAttackIntervalTicks;
+  const windowTicks =
+    interval !== undefined && Number.isFinite(interval) && interval > 0
+      ? Math.min(SCORCH_HEXER_CHARGE_TICKS, Math.max(1, Math.trunc(interval)))
+      : SCORCH_HEXER_CHARGE_TICKS;
+  if (cd <= 0 || cd > windowTicks) {
+    return 0;
+  }
+  return clampUnit((windowTicks - cd + 1) / windowTicks);
+}
 
 /**
  * Pure reentry cooldown clamp preserving a full telegraph duration after a ranged heat Ashling

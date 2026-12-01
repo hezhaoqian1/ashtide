@@ -140,10 +140,33 @@ export interface FastForwardTideOptions {
   readonly fieldTunings?: readonly FieldTuningDef[];
 }
 
-export function isBossEntering(
-  asher: Pick<Asher, 'isBoss' | 'entranceComplete' | 'y'>,
+export function hasTidebringerRuleOverride(
+  asher: Pick<Asher, 'isBoss'> & Partial<Pick<Asher, 'tidebringerId' | 'formIndex'>>,
 ): boolean {
-  return asher.isBoss && asher.entranceComplete !== true && asher.y < BOSS_ENGAGE_Y;
+  if (!asher.isBoss || asher.tidebringerId === undefined) {
+    return false;
+  }
+  const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+  const phaseIdx = (asher.formIndex ?? 1) - 1;
+  return def?.phases[phaseIdx]?.ruleOverride !== undefined;
+}
+
+export function getBossEngageY(
+  asher: Pick<Asher, 'isBoss'> &
+    Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
+): number {
+  if (hasTidebringerRuleOverride(asher)) {
+    const safeRadius = sanitizeFinite(asher.radius ?? 0, 0, 0, 200);
+    return Math.max(BOSS_ENGAGE_Y, 130 + safeRadius);
+  }
+  return BOSS_ENGAGE_Y;
+}
+
+export function isBossEntering(
+  asher: Pick<Asher, 'isBoss' | 'entranceComplete' | 'y'> &
+    Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
+): boolean {
+  return asher.isBoss && asher.entranceComplete !== true && asher.y < getBossEngageY(asher);
 }
 
 export function isBossCorridorActive(
@@ -731,7 +754,16 @@ export function spawnAsherFromSpec(
   const id = state.nextEntityId;
   state.nextEntityId += 1;
 
-  const entranceComplete = isBoss ? y >= BOSS_ENGAGE_Y : undefined;
+  const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
+  const bossEngageY = isBoss
+    ? getBossEngageY({
+        isBoss,
+        tidebringerId: spec.tidebringerId,
+        formIndex,
+        radius,
+      })
+    : BOSS_ENGAGE_Y;
+  const entranceComplete = isBoss ? y >= bossEngageY : undefined;
   const safeSpeed = sanitizeFinite(speed, 0, 0, 5_000);
   const initialVy =
     isBoss && entranceComplete === false
@@ -739,7 +771,6 @@ export function spawnAsherFromSpec(
         ? Math.max(MIN_BOSS_ENTRANCE_SPEED, safeSpeed * BOSS_ENTRANCE_SPEED_MULT)
         : 0
       : speed;
-  const formIndex = Math.trunc(sanitizeFinite(spec.formIndex ?? 0, 0, 0, 100));
   const hardness =
     spec.hardness !== undefined && Number.isFinite(spec.hardness)
       ? clamp(spec.hardness, 0, 1)
@@ -824,6 +855,7 @@ export function spawnAsherFromSpec(
     asher.telegraphTicksLeft = 0;
     asher.telegraphTotalTicks = 0;
     asher.telegraphDamageTaken = 0;
+    asher.telegraphShieldDamageTaken = 0;
     const rawInterruptRatio =
       spec.chargeInterruptThresholdRatio ??
       phase1?.chargeInterrupt?.damageThresholdRatio ??

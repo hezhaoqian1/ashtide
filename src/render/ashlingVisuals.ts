@@ -41,6 +41,10 @@ export interface AshlingVisualSnapshot {
 
 export const ASHLING_VISUALS_ASPHALT_HEX = 0x25282f;
 export const SLAG_AEGIS_CORE_PULSE_HZ = 1.5;
+export const SCORCH_HEXER_IDLE_PULSE_HZ = 1.4;
+export const SCORCH_HEXER_STEADY_HEX = 0xd99226;
+export const SCORCH_HEXER_FLASH_OUTER_HEX = 0xfb923c;
+export const SCORCH_HEXER_FLASH_CORE_HEX = 0xfef08a;
 
 export const MAX_SHIELD_SHATTER_BURSTS = 8;
 export const SHIELD_SHATTER_SHARD_COUNT = 4;
@@ -138,6 +142,7 @@ const BARRICADE_PROW_POS_7 = new Float32Array([
 const BARRICADE_PROW_NORM_7 = buildPolylineOutwardMiterNormals(BARRICADE_PROW_POS_7);
 const SHATTER_RING_UNIT_16 = buildUnitCircleTable(16);
 const CORE_DISK_UNIT_8 = buildUnitCircleTable(8);
+const HEX_UNIT_6 = buildUnitCircleTable(6);
 const POLY_SCRATCH = new Float64Array(16);
 const SHARD_TRIG_SCRATCH = new Float64Array(SHIELD_SHATTER_SHARD_COUNT * 2);
 
@@ -365,6 +370,108 @@ function fillConvexPolyFast(
       );
     }
     return;
+  }
+  g.beginPath();
+  g.moveTo(verts[0]!, verts[1]!);
+  for (let i = 1; i < count; i += 1) {
+    g.lineTo(verts[i * 2]!, verts[i * 2 + 1]!);
+  }
+  g.closePath?.();
+  g.fillPath?.();
+}
+
+/**
+ * Zero-GC star-shaped polygon fan centered on `(cx, cy)`, optionally clipped triangle-by-triangle
+ * against `clipBounds` via `fillClippedTriangle`. Required for concave star-shaped silhouettes
+ * (such as `scorch-hexer`'s 11-vert tuning-fork hull) where convex fanning from `verts[0]` would
+ * corrupt concave prongs.
+ */
+export function fillStarPolyFast(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  verts: Float64Array,
+  count: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isInteger(count) ||
+    count < 3 ||
+    verts.length < count * 2 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy)
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  if (isFastTriangleGraphics(g)) {
+    let useClip = false;
+    let minX = 0;
+    let maxX = 0;
+    let minY = 0;
+    let maxY = 0;
+    if (clipBounds !== undefined) {
+      minX = clipBounds.minX;
+      maxX = clipBounds.maxX;
+      minY = clipBounds.minY;
+      maxY = clipBounds.maxY;
+      let pMinX = cx;
+      let pMaxX = cx;
+      let pMinY = cy;
+      let pMaxY = cy;
+      for (let i = 0; i < count; i += 1) {
+        const vx = verts[i * 2]!;
+        const vy = verts[i * 2 + 1]!;
+        if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+          return;
+        }
+        if (vx < pMinX) pMinX = vx;
+        else if (vx > pMaxX) pMaxX = vx;
+        if (vy < pMinY) pMinY = vy;
+        else if (vy > pMaxY) pMaxY = vy;
+      }
+      if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
+        return;
+      }
+      useClip = pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY;
+    } else {
+      for (let i = 0; i < count; i += 1) {
+        if (!Number.isFinite(verts[i * 2]!) || !Number.isFinite(verts[i * 2 + 1]!)) {
+          return;
+        }
+      }
+    }
+    let px = verts[0]!;
+    let py = verts[1]!;
+    const firstX = px;
+    const firstY = py;
+    if (useClip) {
+      for (let i = 1; i < count; i += 1) {
+        const nx = verts[i * 2]!;
+        const ny = verts[i * 2 + 1]!;
+        fillClippedTriangle(g, cx, cy, px, py, nx, ny, minX, maxX, minY, maxY);
+        px = nx;
+        py = ny;
+      }
+      fillClippedTriangle(g, cx, cy, px, py, firstX, firstY, minX, maxX, minY, maxY);
+      return;
+    }
+    for (let i = 1; i < count; i += 1) {
+      const nx = verts[i * 2]!;
+      const ny = verts[i * 2 + 1]!;
+      g.fillTriangle(cx, cy, px, py, nx, ny);
+      px = nx;
+      py = ny;
+    }
+    g.fillTriangle(cx, cy, px, py, firstX, firstY);
+    return;
+  }
+  for (let i = 0; i < count; i += 1) {
+    if (!Number.isFinite(verts[i * 2]!) || !Number.isFinite(verts[i * 2 + 1]!)) {
+      return;
+    }
   }
   g.beginPath();
   g.moveTo(verts[0]!, verts[1]!);
@@ -698,7 +805,9 @@ function fillDiskFast(
 /**
  * Writes expansion Ashling hull vertices into `out` (x0, y0, x1, y1, ...).
  * Returns vertex count if handled, or 0 to delegate back to default archetype hull logic.
- * All returned polygons are strictly convex and clockwise so fillConvexPolyFan draws cleanly.
+ * - `slag-aegis` returns strictly convex clockwise polygons for fillConvexPolyFan.
+ * - `scorch-hexer` returns a strictly star-shaped clockwise 11-vert tuning-fork hull around (cx, cy)
+ *   for fillStarPolyFast.
  */
 export function writeExpansionAshlingHullVerts(
   asher: AshlingVisualSnapshot,
@@ -708,11 +817,38 @@ export function writeExpansionAshlingHullVerts(
   stride: number,
   out: Float64Array,
 ): number {
+  const safeStride = Number.isFinite(stride) ? stride : 0;
+
+  if (asher.kind === 'scorch-hexer') {
+    // Scorch-Hexer: narrow elongated triple-prong tuning-fork silhouette (1.44r x 2.16r, 11 star-CW verts)
+    out[0] = cx - r * 0.5;
+    out[1] = cy - r * 0.96;
+    out[2] = cx + r * 0.5;
+    out[3] = cy - r * 0.96;
+    out[4] = cx + r * 0.72;
+    out[5] = cy - r * 0.26 + safeStride * 0.3;
+    out[6] = cx + r * 0.68;
+    out[7] = cy + r * 0.42;
+    out[8] = cx + r * 0.56;
+    out[9] = cy + r * 1.08;
+    out[10] = cx + r * 0.26;
+    out[11] = cy + r * 0.64;
+    out[12] = cx;
+    out[13] = cy + r * 1.2;
+    out[14] = cx - r * 0.26;
+    out[15] = cy + r * 0.64;
+    out[16] = cx - r * 0.56;
+    out[17] = cy + r * 1.08;
+    out[18] = cx - r * 0.68;
+    out[19] = cy + r * 0.42;
+    out[20] = cx - r * 0.72;
+    out[21] = cy - r * 0.26 - safeStride * 0.3;
+    return 11;
+  }
+
   if (asher.kind !== 'slag-aegis') {
     return 0;
   }
-
-  const safeStride = Number.isFinite(stride) ? stride : 0;
 
   if (asher.shield > 0) {
     // Shielded Slag-Aegis: broad flat-prow hexagonal bastion chassis (width = 2.40r, 6 strictly convex clockwise verts)
@@ -946,6 +1082,197 @@ export function drawSlagAegisDetailOverlay(
   g.fillStyle(0xfffbeb, 0.95);
   fillClippedRectFast(g, cx - r * 0.26, cy + r * 0.4, r * 0.1, Math.max(1.6, r * 0.07), clipBounds);
   fillClippedRectFast(g, cx + r * 0.16, cy + r * 0.4, r * 0.1, Math.max(1.6, r * 0.07), clipBounds);
+}
+
+/**
+ * Draws a zero-GC clipped white hit-flash overlay (0xfffdf7) across Slag-Aegis's protruding
+ * 2.72r flat-chamfered siege-barricade prow wall so tower-shield impacts visually flash the
+ * entire shield face in unison with the hexagonal bastion chassis.
+ */
+export function drawSlagAegisShieldHitFlash(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0.01
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    BARRICADE_PROW_POS_7,
+    BARRICADE_PROW_NORM_7,
+    -4.0,
+    5.2,
+    0xfffdf7,
+    clamp01(alpha),
+    clipBounds,
+  );
+}
+
+/**
+ * Draws full-detail Scorch-Hexer (#8) thermal overlay:
+ * - Dark-iron dorsal backplate (3 tris) + twin vertical cast-iron smokestacks with charging vent lips (0 tris)
+ * - Triple-prong tuning-fork thermal conduits (6 tris)
+ * - Expanding dorsal thermal sac (12 tris, 1.0x -> 1.48x during 0.65s charge; strictly steady at Flash-OFF idle)
+ * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 tris => 33 tris charging <= 34)
+ * - Forward glowing twin thermal eyes (0 tris)
+ * Total: 21 tris idle / 33 tris charging, zero strokePath, WCAG >= 3.0:1, monotonic 0/25/50/100%, clipped via clipBounds.
+ */
+export function drawScorchHexerDetailOverlay(
+  g: AshlingVisualGraphicsLike,
+  _asher: AshlingVisualSnapshot,
+  cx: number,
+  cy: number,
+  r: number,
+  stride: number,
+  chargeRatio: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  visualTimeMs: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const safeStride = Number.isFinite(stride) ? stride : 0;
+  const charge = clamp01(Number.isFinite(chargeRatio) ? chargeRatio : 0);
+  const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const outerColor =
+    effFlash > 0
+      ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, SCORCH_HEXER_FLASH_OUTER_HEX, effFlash)
+      : SCORCH_HEXER_STEADY_HEX;
+  const coreColor =
+    effFlash > 0
+      ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, SCORCH_HEXER_FLASH_CORE_HEX, effFlash)
+      : SCORCH_HEXER_STEADY_HEX;
+
+  // 1. Dark-iron dorsal backplate (5-vert convex CW polygon => 3 tris)
+  POLY_SCRATCH[0] = cx - r * 0.46;
+  POLY_SCRATCH[1] = cy - r * 0.74;
+  POLY_SCRATCH[2] = cx + r * 0.46;
+  POLY_SCRATCH[3] = cy - r * 0.74;
+  POLY_SCRATCH[4] = cx + r * 0.5;
+  POLY_SCRATCH[5] = cy + r * 0.12;
+  POLY_SCRATCH[6] = cx;
+  POLY_SCRATCH[7] = cy + r * 0.52;
+  POLY_SCRATCH[8] = cx - r * 0.5;
+  POLY_SCRATCH[9] = cy + r * 0.12;
+  g.fillStyle(0x3b231e, 1);
+  fillConvexPolyFast(g, POLY_SCRATCH, 5, clipBounds);
+
+  // 2. Twin vertical dark-iron smokestacks (pure clipped rects, 0 tris)
+  const stackW = Math.max(3.2, r * 0.24);
+  const stackH = r * 0.72;
+  const leftStackX = cx - r * 0.56 - stackW * 0.5;
+  const rightStackX = cx + r * 0.56 - stackW * 0.5;
+  const leftStackY = cy - r * 0.88 - safeStride * 0.12;
+  const rightStackY = cy - r * 0.88 + safeStride * 0.12;
+  g.fillStyle(0x1e1412, 1);
+  fillClippedRectFast(g, leftStackX - 1.1, leftStackY - 1.1, stackW + 2.2, stackH + 2.2, clipBounds);
+  fillClippedRectFast(g, rightStackX - 1.1, rightStackY - 1.1, stackW + 2.2, stackH + 2.2, clipBounds);
+  g.fillStyle(0x3b231e, 0.96);
+  fillClippedRectFast(g, leftStackX, leftStackY, stackW, stackH, clipBounds);
+  fillClippedRectFast(g, rightStackX, rightStackY, stackW, stackH, clipBounds);
+  const ventLift = 2.0 * charge;
+  const ventLipH = 2.4 + ventLift;
+  g.fillStyle(outerColor, 0.86 + 0.12 * effFlash);
+  fillClippedRectFast(g, leftStackX, leftStackY - ventLift, stackW, ventLipH, clipBounds);
+  fillClippedRectFast(g, rightStackX, rightStackY - ventLift, stackW, ventLipH, clipBounds);
+
+  // 3. Triple-prong tuning-fork thermal conduits (3 x fillThickLineFast => 6 tris)
+  const sideProngW = 1.7 + 0.5 * charge;
+  const sideProngAlpha = 0.88 + 0.1 * effFlash;
+  fillThickLineFast(
+    g,
+    cx - r * 0.48,
+    cy + r * 0.36,
+    cx - r * 0.54,
+    cy + r * 1.04,
+    sideProngW,
+    outerColor,
+    sideProngAlpha,
+    clipBounds,
+  );
+  fillThickLineFast(
+    g,
+    cx + r * 0.48,
+    cy + r * 0.36,
+    cx + r * 0.54,
+    cy + r * 1.04,
+    sideProngW,
+    outerColor,
+    sideProngAlpha,
+    clipBounds,
+  );
+  fillThickLineFast(
+    g,
+    cx,
+    cy + r * 0.42,
+    cx,
+    cy + r * 1.16,
+    1.9 + 0.6 * charge,
+    coreColor,
+    0.92 + 0.06 * effFlash,
+    clipBounds,
+  );
+
+  // 4. Expanding dorsal thermal sac (2 x fillDiskFast with HEX_UNIT_6 => 12 tris)
+  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const idlePulse =
+    effFlash > 0 && charge <= 0.01
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_IDLE_PULSE_HZ)
+      : 0;
+  const sacScale = 1 + 0.48 * charge + 0.05 * idlePulse * effFlash;
+  const sacR = Math.max(3.8, r * 0.34) * sacScale;
+  g.fillStyle(outerColor, 0.88 + 0.1 * effFlash);
+  fillDiskFast(g, cx, cy - r * 0.16, sacR, HEX_UNIT_6, clipBounds);
+  g.fillStyle(coreColor, 0.92 + 0.06 * effFlash);
+  fillDiskFast(g, cx, cy - r * 0.18, sacR * (0.48 + 0.12 * charge), HEX_UNIT_6, clipBounds);
+
+  // 5. Charging convergence ring around muzzle (ONLY while charging => +12 tris)
+  if (charge > 0.01) {
+    drawRingFast(
+      g,
+      cx,
+      cy + r * 0.88,
+      r * (0.52 - 0.2 * charge),
+      HEX_UNIT_6,
+      1.6 + 1.0 * charge,
+      outerColor,
+      0.78 + 0.18 * effFlash,
+      clipBounds,
+    );
+  }
+
+  // 6. Forward glowing twin eyes (pure clipped rects, 0 tris)
+  const eyeR = Math.max(2.2, r * 0.15);
+  const eyeD = eyeR * 2;
+  g.fillStyle(0xfb923c, 1);
+  fillClippedRectFast(g, cx - r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, clipBounds);
+  fillClippedRectFast(g, cx + r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, clipBounds);
+  g.fillStyle(0xffedd5, 1);
+  fillClippedRectFast(g, cx - r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
+  fillClippedRectFast(g, cx + r * 0.3 - 1, cy + r * 0.34 - 1, 2, 2, clipBounds);
 }
 
 interface MutableShieldShard {

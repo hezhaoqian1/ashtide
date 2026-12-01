@@ -151,6 +151,31 @@ export class AshlingDebutBannerController {
     return false;
   }
 
+  /**
+   * Early-kill dead-zone fallback: fires the tide's debut banner when the debuting Ashling
+   * species is engaged/killed in the upper emergence zone before any unit reaches `y - r >= 124`,
+   * guaranteeing first-encounter tactical cue delivery with zero live-unit occlusion.
+   */
+  public onSpeciesEngaged(
+    tideNumber: number,
+    ashlingId: string,
+    isStressMode: boolean,
+  ): boolean {
+    if (isStressMode || !Number.isFinite(tideNumber) || ashlingId.length === 0) {
+      return false;
+    }
+    const meta = ASHLING_DEBUT_BY_TIDE[Math.trunc(tideNumber)];
+    if (
+      meta === undefined ||
+      meta.ashlingId !== ashlingId ||
+      this.shownAshlingIds.has(meta.ashlingId)
+    ) {
+      return false;
+    }
+    this.activateMeta(meta);
+    return true;
+  }
+
   private activateMeta(meta: AshlingDebutMeta): void {
     this.shownAshlingIds.add(meta.ashlingId);
     this.active = true;

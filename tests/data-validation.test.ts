@@ -2250,8 +2250,13 @@ describe('Ashtide game data validation', () => {
       ...cloneBundle(),
       tunings: FIELD_TUNINGS.map((t) => {
         if (t.effect.kind !== 'cooling_capacity') return t;
-        const { maxStacks: _omitted, ...withoutMaxStacks } = t;
-        return withoutMaxStacks;
+        return {
+          id: t.id,
+          name: t.name,
+          summary: t.summary,
+          ...(t.minTide !== undefined ? { minTide: t.minTide } : {}),
+          effect: t.effect,
+        };
       }),
     };
     expect(
@@ -2317,5 +2322,283 @@ describe('Ashtide game data validation', () => {
     expect(aegisCard.ruleHook.ruleChangeSummary).toContain('过热自灼同样重置计时');
     const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
     expect(counterCard.ruleHook.ruleChangeSummary).toContain('最近灰者');
+  });
+
+  it('[R10-Audit] closes overheat-blast lock trap, kill-vent tuning domination, cold-bore redline floor, pooled tuning/wager/ricochet caps, and aegis barrage telegraph loophole', () => {
+    // 1. [P0-1] overheat_blast total silence (overheatLockSec + extraLockSec) on every eligible turret must stay < ROAD_LENGTH / maxSprinterSpeed (8.06s)
+    const maxSprinterSpeed = Math.max(...ASHLINGS.filter((a) => a.archetype === 'sprinter').map((a) => a.speed));
+    const sprinterTraverseSec = 1000 / maxSprinterSpeed;
+    const blastCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!;
+    const blastEff = blastCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'overheat_blast' }>;
+    const blastExcluded = new Set(blastCard.draftPolicy.excludedTurrets ?? []);
+    for (const turret of TURRETS) {
+      if (blastExcluded.has(turret.id)) continue;
+      expect(
+        turret.stats.overheatLockSec + blastEff.extraLockSec,
+        `${turret.id} overheat_blast silence must be < sprinter traverse (${sprinterTraverseSec.toFixed(2)}s)`,
+      ).toBeLessThan(sprinterTraverseSec);
+    }
+    const unexcludedBlast = {
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-overheat-blast'
+          ? { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: [] } }
+          : c,
+      ),
+    };
+    expect(
+      validateGameData(unexcludedBlast).errors.some((e) => e.includes('overheat_blast') && e.includes('sprinter')),
+      'validator must reject overheat_blast on long-lock turrets exceeding sprinter traversal time',
+    ).toBe(true);
+
+    // 2. [P0-2] kill_heat_vent capped cooling must strictly beat max-stacked cooling_capacity tunings on every eligible turret
+    const coolingFins = FIELD_TUNINGS.find((t) => t.effect.kind === 'cooling_capacity')!;
+    const maxCoolTuningRatio =
+      coolingFins.effect.kind === 'cooling_capacity'
+        ? coolingFins.effect.coolRateBonusRatio * (coolingFins.maxStacks ?? 9)
+        : 0;
+    const kvCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    const kvEff = kvCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'kill_heat_vent' }>;
+    for (const turret of TURRETS) {
+      const kvMax = turret.stats.coolPerSec * kvEff.passiveCoolMultiplier + (kvEff.maxHeatRefundPerSec ?? 0);
+      const tuningMax = turret.stats.coolPerSec * (1 + maxCoolTuningRatio);
+      expect(
+        kvMax,
+        `${turret.id} kill_heat_vent cap (${kvMax.toFixed(2)}) must strictly exceed max-stacked cooling_fins (${tuningMax.toFixed(2)})`,
+      ).toBeGreaterThan(tuningMax);
+    }
+    const tuningDominatedKv = {
+      ...cloneBundle(),
+      tunings: [...FIELD_TUNINGS],
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-kill-vent'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [{ ...kvEff, passiveCoolMultiplier: 0.56, maxHeatRefundPerSec: 10.9 }],
+              },
+            }
+          : c,
+      ),
+    };
+    expect(
+      validateGameData(tuningDominatedKv).errors.some((e) => e.includes('kill_heat_vent') && e.includes('cooling_capacity')),
+      'validator must reject kill_heat_vent dominated by max-stacked cooling_capacity tunings',
+    ).toBe(true);
+
+    // 3. [P1-1] cold_bore_burst sustained cold DPS (coldDamageMultiplier * passiveCoolMultiplier) must exceed built-in 1.45x redline bonus
+    const coldCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+    const coldEff = coldCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'cold_bore_burst' }>;
+    expect(
+      coldEff.coldDamageMultiplier * coldEff.passiveCoolMultiplier,
+      'cold_bore_burst cold sustained DPS must beat 1.45x built-in redline',
+    ).toBeGreaterThan(1.45);
+
+    // 4. [P1-2] Pooled stacked tuning caps & fire_cadence net-heat guard
+    const netHeatBypassFeed = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.effect.kind === 'fire_cadence'
+          ? { ...t, maxStacks: 5, effect: { kind: 'fire_cadence' as const, fireRateBonusRatio: 0.01, heatPerShotMultiplier: 0.85 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(netHeatBypassFeed).errors.some((e) => e.includes('fire_cadence') || e.includes('gross')),
+      'validator must reject fire_cadence heatPerShotMultiplier stacking that violates net-heat ceiling',
+    ).toBe(true);
+
+    // Split fire_cadence tunings (pure fire-rate tuning must NOT mask a heat-reducing tuning in [H6] minGrossHeatFactor)
+    const splitFeedBypass = {
+      ...cloneBundle(),
+      tunings: [
+        ...FIELD_TUNINGS.filter((t) => t.effect.kind !== 'fire_cadence'),
+        {
+          id: 'tuning-feed-cool',
+          name: '低温供弹',
+          summary: '微量提速并降低单发产热',
+          maxStacks: 5,
+          effect: { kind: 'fire_cadence' as const, fireRateBonusRatio: 0.001, heatPerShotMultiplier: 0.988 },
+        },
+        {
+          id: 'tuning-feed-fast',
+          name: '高速供弹',
+          summary: '提高自动开火射速',
+          maxStacks: 5,
+          effect: { kind: 'fire_cadence' as const, fireRateBonusRatio: 0.015 },
+        },
+      ],
+    };
+    expect(
+      validateGameData(splitFeedBypass).errors.some((e) => e.includes('kill_heat_vent') && e.includes('gross')),
+      'validator must reject split fire_cadence tunings where a pure fire-rate tuning masks a heat-reducing tuning',
+    ).toBe(true);
+
+    const smuggledSplitFeedBypass = {
+      ...cloneBundle(),
+      tunings: [
+        ...FIELD_TUNINGS.filter((t) => t.effect.kind !== 'fire_cadence'),
+        {
+          id: 'tuning-feed-cool',
+          name: '低温供弹',
+          summary: '微量提速并降低单发产热',
+          maxStacks: 5,
+          effect: { kind: 'fire_cadence' as const, fireRateBonusRatio: 0.001, heatPerShotMultiplier: 0.988 },
+        },
+        {
+          id: 'tuning-feed-fast-smuggled',
+          name: '伪低温高速供弹',
+          summary: '高速供弹夹带微量降热',
+          maxStacks: 5,
+          effect: { kind: 'fire_cadence' as const, fireRateBonusRatio: 0.015, heatPerShotMultiplier: 0.9999 },
+        },
+      ],
+    };
+    expect(
+      validateGameData(smuggledSplitFeedBypass).errors.some((e) => e.includes('kill_heat_vent') && e.includes('gross')),
+      'validator must reject split fire_cadence tunings even when the fast tuning smuggles heatPerShotMultiplier=0.9999',
+    ).toBe(true);
+
+    const uncappedBarrel = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) => {
+        if (t.effect.kind !== 'barrel_damage') return t;
+        return {
+          id: t.id,
+          name: t.name,
+          summary: t.summary,
+          ...(t.minTide !== undefined ? { minTide: t.minTide } : {}),
+          effect: { kind: 'barrel_damage' as const, damageBonusRatio: 0.05 },
+        };
+      }),
+    };
+    expect(
+      validateGameData(uncappedBarrel).errors.some((e) => e.includes('barrel_damage')),
+      'validator must reject bloated stacked barrel_damage tuning',
+    ).toBe(true);
+
+    const earlyArmorPen = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.effect.kind === 'armor_penetration' ? { ...t, minTide: 1 } : t,
+      ),
+    };
+    expect(
+      validateGameData(earlyArmorPen).errors.some((e) => e.includes('armor_penetration') && e.includes('minTide')),
+      'validator must reject armor_penetration tuning offered before earliest armored tide',
+    ).toBe(true);
+
+    const splitCooling = {
+      ...cloneBundle(),
+      tunings: [
+        ...FIELD_TUNINGS,
+        {
+          id: 'tuning-cooling-fins-clone',
+          name: '副散热片',
+          summary: '额外散热扩容',
+          maxStacks: 5,
+          effect: { kind: 'cooling_capacity' as const, coolRateBonusRatio: 0.007, heatCapacityBonus: 1 },
+        },
+      ],
+    };
+    expect(
+      validateGameData(splitCooling).errors.some((e) => e.includes('cooling_capacity') && e.includes('pooled')),
+      'validator must reject pooled cooling_capacity tunings exceeding 0.045 / 6 cap',
+    ).toBe(true);
+
+    // 5. [P1-3] tide_rush_wager & ricochet_on_hit validator ceilings
+    const weakBreachWager = {
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'tide-blood-surge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [
+                  {
+                    ...(c.ruleHook.effects[0] as Extract<CardEffect, { kind: 'tide_rush_wager' }>),
+                    breachDamageTakenMultiplier: 1.12,
+                  },
+                ],
+              },
+            }
+          : c,
+      ),
+    };
+    expect(
+      validateGameData(weakBreachWager).errors.some((e) => e.includes('tide_rush_wager') && e.includes('breachDamageTakenMultiplier')),
+      'validator must reject tide_rush_wager breachDamageTakenMultiplier < 1.25',
+    ).toBe(true);
+
+    const bloatedWager = {
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'tide-blood-surge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [
+                  {
+                    ...(c.ruleHook.effects[0] as Extract<CardEffect, { kind: 'tide_rush_wager' }>),
+                    cleanClearNextTideDamageBonus: 0.5,
+                  },
+                ],
+              },
+            }
+          : c,
+      ),
+    };
+    expect(
+      validateGameData(bloatedWager).errors.some((e) => e.includes('tide_rush_wager') && e.includes('cleanClearNextTideDamageBonus')),
+      'validator must reject tide_rush_wager cleanClearNextTideDamageBonus > 0.35',
+    ).toBe(true);
+
+    const bloatedRico = {
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-ricochet-edge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [
+                  {
+                    ...(c.ruleHook.effects[0] as Extract<CardEffect, { kind: 'ricochet_on_hit' }>),
+                    directDamageMultiplier: 0.72,
+                    bouncedDamageMultiplier: 1.04,
+                  },
+                ],
+              },
+            }
+          : c,
+      ),
+    };
+    expect(
+      validateGameData(bloatedRico).errors.some((e) => e.includes('ricochet_on_hit') && e.includes('1.70')),
+      'validator must reject ricochet_on_hit total bounce multiplier > 1.70',
+    ).toBe(true);
+
+    // 6. [P1-4a] regenerating_aegis_plate must exceed ranged_barrage intervalSec + telegraphSec (5.2 + 0.95 = 6.15s)
+    const telegraphLoophole = {
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-ablative-plates'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [{ kind: 'regenerating_aegis_plate' as const, rechargeSec: 5.5, maxHpMultiplier: 0.9 }],
+              },
+            }
+          : c,
+      ),
+    };
+    expect(
+      validateGameData(telegraphLoophole).errors.some((e) => e.includes('infinite invincibility')),
+      'validator must include ranged_barrage telegraphSec (5.2 + 0.95 = 6.15s) and reject 5.5s aegis',
+    ).toBe(true);
   });
 });

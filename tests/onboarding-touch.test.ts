@@ -714,6 +714,129 @@ describe('OnboardingFlowController', () => {
       pickedCard: true,
     });
   });
+
+  it('Audit #6: bannerDeferred freezes confirmRemainingMs and stepElapsedMs so confirm toasts and step timeouts survive central banners', () => {
+    const viewInput = {
+      phase: 'combat' as const,
+      isTouchMode: false,
+      visualTimeMs: 500,
+      flashEnabled: true,
+      flashIntensity: 1,
+    };
+
+    // 1. Card pick ('✓ 上手完成', 1200ms) stays frozen across a 1500ms central card banner, then plays & fades cleanly over 1200ms
+    const doneCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(doneCtrl.getStep()).toBe('pick_card');
+    expect(doneCtrl.recordCardPicked()).toEqual({ pickedCard: true, completed: true });
+    expect(doneCtrl.isCompleted()).toBe(true);
+    expect(doneCtrl.getStep()).toBe('done');
+
+    for (let elapsed = 0; elapsed < 1500; elapsed += 50) {
+      expect(doneCtrl.step(50, 'combat', true)).toBe(false);
+    }
+    const afterDeferredDone = doneCtrl.getViewState(viewInput);
+    expect(afterDeferredDone.active).toBe(true);
+    expect(afterDeferredDone.confirmText).toBe('✓ 上手完成');
+    expect(afterDeferredDone.confirmAlpha).toBe(1);
+
+    // Un-deferred: full 1200ms confirm toast plays (steady before 35% fade tail, fading during tail, then inactive)
+    expect(doneCtrl.step(780, 'combat', false)).toBe(false);
+    const beforeTail = doneCtrl.getViewState(viewInput);
+    expect(beforeTail.active).toBe(true);
+    expect(beforeTail.confirmText).toBe('✓ 上手完成');
+    expect(beforeTail.confirmAlpha).toBe(1);
+
+    expect(doneCtrl.step(220, 'combat', false)).toBe(false); // 200ms left in 420ms fade tail
+    const midFade = doneCtrl.getViewState(viewInput);
+    expect(midFade.active).toBe(true);
+    expect(midFade.confirmText).toBe('✓ 上手完成');
+    expect(midFade.confirmAlpha).toBeCloseTo(200 / (ONBOARDING_CONFIRM_DONE_MS * 0.35), 5);
+    expect(midFade.confirmAlpha).toBeGreaterThan(0);
+    expect(midFade.confirmAlpha).toBeLessThan(1);
+
+    expect(doneCtrl.step(200, 'combat', false)).toBe(false);
+    const finishedDone = doneCtrl.getViewState(viewInput);
+    expect(finishedDone.active).toBe(false);
+    expect(finishedDone.confirmText).toBe('');
+    expect(finishedDone.confirmAlpha).toBe(0);
+
+    // 2. Step 1 timeout budget (9000ms) is NOT consumed while bannerDeferred = true (e.g., 1500ms Tide 1 banner)
+    const step1TimeoutCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    for (let elapsed = 0; elapsed < 1500; elapsed += 50) {
+      expect(step1TimeoutCtrl.step(50, 'combat', true)).toBe(false);
+    }
+    expect(step1TimeoutCtrl.getStep()).toBe('aim');
+    expect(step1TimeoutCtrl.step(ONBOARDING_AIM_TIMEOUT_MS - 100, 'combat', false)).toBe(false);
+    expect(step1TimeoutCtrl.getStep()).toBe('aim');
+    expect(step1TimeoutCtrl.step(100, 'combat', false)).toBe(true);
+    expect(step1TimeoutCtrl.getStep()).toBe('throttle_redline');
+
+    // 3. Step 1 manual completion ('✓ 瞄准就绪', 1100ms) & Step 2 timeout budget (16000ms) both freeze while bannerDeferred = true
+    const aimConfirmCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    aimConfirmCtrl.recordAimMove(200, 400);
+    aimConfirmCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(aimConfirmCtrl.recordHit(1)).toEqual({ aimed: true });
+    expect(aimConfirmCtrl.getStep()).toBe('throttle_redline');
+
+    // 1500ms (> 1100ms) deferred banner preserves full '✓ 瞄准就绪' toast and freezes Step 2 stepElapsedMs at 0
+    expect(aimConfirmCtrl.step(1500, 'combat', true)).toBe(false);
+    const preservedAimToast = aimConfirmCtrl.getViewState(viewInput);
+    expect(preservedAimToast.confirmText).toBe('✓ 瞄准就绪');
+    expect(preservedAimToast.confirmAlpha).toBe(1);
+
+    // Un-deferred: plays & fades over exact ONBOARDING_CONFIRM_STEP_MS (1100ms)
+    expect(aimConfirmCtrl.step(ONBOARDING_CONFIRM_STEP_MS - 100, 'combat', false)).toBe(false);
+    const fadingAimToast = aimConfirmCtrl.getViewState(viewInput);
+    expect(fadingAimToast.confirmText).toBe('✓ 瞄准就绪');
+    expect(fadingAimToast.confirmAlpha).toBeGreaterThan(0);
+    expect(fadingAimToast.confirmAlpha).toBeLessThan(1);
+
+    expect(aimConfirmCtrl.step(100, 'combat', false)).toBe(false);
+    const clearedAimToast = aimConfirmCtrl.getViewState(viewInput);
+    expect(clearedAimToast.confirmText).toBe('');
+    expect(clearedAimToast.confirmAlpha).toBe(0);
+
+    // Step 2 still has exact remaining timeout (16000 - 1100 = 14900ms), and mid-step deferral (e.g., Ashling Debut) also freezes it
+    expect(
+      aimConfirmCtrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS - ONBOARDING_CONFIRM_STEP_MS - 100, 'combat', false),
+    ).toBe(false);
+    expect(aimConfirmCtrl.getStep()).toBe('throttle_redline');
+    expect(aimConfirmCtrl.step(2000, 'combat', true)).toBe(false);
+    expect(aimConfirmCtrl.getStep()).toBe('throttle_redline');
+    expect(aimConfirmCtrl.step(100, 'combat')).toBe(true); // 2-arg default stays bannerDeferred = false
+    expect(aimConfirmCtrl.getStep()).toBe('pick_card');
+
+    // 4. Mid-toast interruption: a banner appearing mid-toast pauses remaining duration cleanly and resumes afterward
+    const midInterruptCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    midInterruptCtrl.recordCardPicked();
+    midInterruptCtrl.step(600, 'combat', false); // 600ms remaining
+    midInterruptCtrl.step(2000, 'combat', true); // paused behind banner
+    const resumedToast = midInterruptCtrl.getViewState(viewInput);
+    expect(resumedToast.confirmText).toBe('✓ 上手完成');
+    expect(resumedToast.confirmAlpha).toBe(1);
+    midInterruptCtrl.step(599, 'combat', false); // 1ms remaining
+    expect(midInterruptCtrl.getViewState(viewInput).confirmAlpha).toBeGreaterThan(0);
+    midInterruptCtrl.step(1, 'combat', false);
+    expect(midInterruptCtrl.getViewState(viewInput).confirmAlpha).toBe(0);
+  });
 });
 
 describe('TouchControls & TouchInputTracker', () => {
@@ -1473,7 +1596,7 @@ describe('TouchControls & TouchInputTracker', () => {
   it('Audit D8b: TOUCH_ARMORY_PILL_HIT_RECT & hitTestTouchArmoryPill expand armory tap target (>= 30 CSS px) with strict neighbor clearance', () => {
     const RAW_ARMORY_PILL = { x: 14, y: 852, w: 94, h: 28 };
 
-    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 842, w: 108, h: 42 });
+    expect(TOUCH_ARMORY_PILL_HIT_RECT).toEqual({ x: 8, y: 851, w: 104, h: 49 });
     expect(Object.isFrozen(TOUCH_ARMORY_PILL_HIT_RECT)).toBe(true);
 
     // Strictly encloses raw ARMORY_PILL
@@ -1486,9 +1609,10 @@ describe('TouchControls & TouchInputTracker', () => {
       RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h,
     );
 
-    // Strict clearance from viewport edge, DEFENSE_LINE_Y, BOTTOM_BAR_TOP_Y, TURRET_X, and TOUCH_COOL_PAD_RECT
+    // Strict clearance from viewport edge, DEFENSE_LINE_Y, BOTTOM_BAR_TOP_Y (<= 900), TURRET_X, and TOUCH_COOL_PAD_RECT
     expect(TOUCH_ARMORY_PILL_HIT_RECT.x).toBeGreaterThanOrEqual(0);
     expect(TOUCH_ARMORY_PILL_HIT_RECT.y).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h).toBeLessThanOrEqual(900);
     expect(TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h).toBeLessThan(
       TOUCH_BOTTOM_BAR_TOP_Y,
     );
@@ -1509,16 +1633,47 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(cssHeight).toBeGreaterThanOrEqual(30);
 
     // Hit-test boundaries & NaN resilience
-    expect(hitTestTouchArmoryPill(60, 866)).toBe(true); // raw pill center
-    expect(hitTestTouchArmoryPill(8, 842)).toBe(true); // expanded top-left
-    expect(hitTestTouchArmoryPill(116, 884)).toBe(true); // expanded bottom-right
+    expect(hitTestTouchArmoryPill(61, 866)).toBe(true); // raw pill center
+    expect(hitTestTouchArmoryPill(8, 851)).toBe(true); // expanded top-left
+    expect(hitTestTouchArmoryPill(112, 900)).toBe(true); // expanded bottom-right
     expect(hitTestTouchArmoryPill(7.9, 866)).toBe(false);
-    expect(hitTestTouchArmoryPill(116.1, 866)).toBe(false);
-    expect(hitTestTouchArmoryPill(60, 841.9)).toBe(false);
-    expect(hitTestTouchArmoryPill(60, 884.1)).toBe(false);
+    expect(hitTestTouchArmoryPill(112.1, 866)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, 850.9)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, 900.1)).toBe(false);
     expect(hitTestTouchArmoryPill(Number.NaN, 866)).toBe(false);
-    expect(hitTestTouchArmoryPill(60, Number.POSITIVE_INFINITY)).toBe(false);
-    expect(hitTestTouchArmoryPill(60, Number.NEGATIVE_INFINITY)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, Number.POSITIVE_INFINITY)).toBe(false);
+    expect(hitTestTouchArmoryPill(61, Number.NEGATIVE_INFINITY)).toBe(false);
+  });
+
+  it('Audit #1: TOUCH_ARMORY_PILL_HIT_RECT has zero overlap with Lane-1 defense-line touch aiming (x in [50..116], y in [842..850]) while covering visual pill and clearing bottom bar', () => {
+    const RAW_ARMORY_PILL = { x: 14, y: 852, w: 94, h: 28 };
+    const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 808 - (-42) = 850
+    expect(maxDefenseAimRawY).toBe(850);
+    expect(TOUCH_ARMORY_PILL_HIT_RECT.y).toBeGreaterThan(maxDefenseAimRawY);
+
+    // Every Lane-1 defense-line aim thumb point (x in [50, 116], y in [842, 850]) MUST NOT trigger Armory pill
+    for (let x = ROAD_LEFT; x <= 116; x += 1) {
+      for (let y = 842; y <= 850; y += 1) {
+        const aim = computeTouchAimPoint(x, y);
+        expect(aim.y).toBeLessThanOrEqual(TOUCH_AIM_MAX_Y);
+        expect(hitTestTouchArmoryPill(x, y)).toBe(false);
+      }
+    }
+
+    // Visual pill center, all 4 corners, and downward touch slop hit cleanly
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x + RAW_ARMORY_PILL.w * 0.5, RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h * 0.5)).toBe(true);
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x, RAW_ARMORY_PILL.y)).toBe(true);
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x + RAW_ARMORY_PILL.w, RAW_ARMORY_PILL.y)).toBe(true);
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x, RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h)).toBe(true);
+    expect(hitTestTouchArmoryPill(RAW_ARMORY_PILL.x + RAW_ARMORY_PILL.w, RAW_ARMORY_PILL.y + RAW_ARMORY_PILL.h)).toBe(true);
+    expect(hitTestTouchArmoryPill(61, 895)).toBe(true);
+    expect(hitTestTouchArmoryPill(10, 892)).toBe(true);
+
+    // Bottom edge <= 900 clears TOUCH_BOTTOM_BAR_TOP_Y (906) cleanly
+    const hitBottomY = TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h;
+    expect(hitBottomY).toBeLessThanOrEqual(900);
+    expect(hitBottomY).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
+    expect(isInBottomBarBand(hitBottomY)).toBe(false);
   });
 
   it('Audit D8b: hitTestTouchBottomBarPills expands vertical slop and resolves adjacent [M]/[V]/[B] pills by nearest center X without mis-routing', () => {

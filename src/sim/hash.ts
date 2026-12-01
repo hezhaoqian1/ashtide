@@ -219,6 +219,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.telegraphTicksLeft ?? 0);
     h = hashInt32(h, a.telegraphTotalTicks ?? 0);
     h = hashFloat64(h, a.telegraphDamageTaken ?? 0);
+    h = hashFloat64(h, a.telegraphShieldDamageTaken ?? 0);
     h = hashFloat64(h, a.chargeInterruptThresholdRatio ?? 0);
     h = hashInt32(h, a.chargeInterruptStaggerTicks ?? 0);
     h = hashFloat64(h, a.chargeInterruptPushbackPx ?? 0);
@@ -585,6 +586,14 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, em?.pylonGlobalRelayCooldownTicks ?? 0);
   h = hashFloat64(h, em?.pylonDirectDamageMult ?? 1);
   h = hashFloat64(h, em?.pylonHeatAccumulator ?? 0);
+  const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;
+  h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);
+  if (Array.isArray(lastOfferedRuleCardIds)) {
+    for (let i = 0; i < lastOfferedRuleCardIds.length; i += 1) {
+      h = hashString(h, lastOfferedRuleCardIds[i] ?? '');
+    }
+  }
+  h = hashInt32(h, em?.consecutiveNoExpansionDrafts ?? 0);
 
   h = hashString(h, state.activeDraftKind ?? '');
 

@@ -31,8 +31,13 @@ import {
   TURRET_X,
   computeShieldTetherReduction,
   countLiveShieldTethers,
+  createDefaultExpansionCardModifiers,
   createSimState,
+  getActiveTidebringerRuleOverride,
+  getBossEngageY,
   hashSimState,
+  hasTidebringerRuleOverride,
+  isBossEntering,
   makeDataAsherSpec,
   makeWardenSpec,
   maybeTriggerTidebringerChargeInterrupt,
@@ -3627,5 +3632,1360 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(stagApproachA.maxFwdMult).toBeLessThan(2.5);
     expect(stagApproachA.finalY).toBeGreaterThan(stagApproachA.stopY + 20);
     expect(stagApproachA.hash).toBe(stagApproachB.hash);
+  });
+
+  it('[Red-Team A2] Closes 1-HP shield-sliver free charge_interrupt loophole (Breachfang & Ironspine) and mirrors charge_interrupt + multi-bolt Aegis parity in tools/balance/sim.ts', () => {
+    const makeBurstTurret = (damage: number) => ({
+      ...DEFAULT_TURRET_SPEC,
+      damage,
+      critChance: 0,
+      fireRate: 60,
+      projectileSpeed: 6000,
+      spreadRad: 0,
+      knockback: 0,
+      maxHeat: 1000,
+      heatPerShot: 0,
+    });
+
+    // 1. Breachfang P1 (maxHp=2100, ci=0.06 -> damageThreshold=126, minMeaningfulShield=max(10, 25.2)=25.2)
+    const runBreachfangShieldCase = (prevShield: number, shotDamage: number) => {
+      const state = createSimState(2201, {
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: makeBurstTurret(shotDamage),
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const boss = spawnAsherFromSpec(state, makeWardenSpec(15), TURRET_X, [], 420);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.armor = 0;
+      boss.shieldDamageReduction = 0;
+      boss.shield = prevShield;
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 69;
+      boss.telegraphDamageTaken = 0;
+
+      let interrupted = false;
+      let hitLanded = false;
+      for (let t = 0; t < 15 && !hitLanded; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) {
+          hitLanded = true;
+        }
+        if (
+          evs.some(
+            (e) =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'charge_interrupt' &&
+              e.phase === 'trigger' &&
+              e.targetId === boss.id,
+          )
+        ) {
+          interrupted = true;
+        }
+      }
+      return { boss, hitLanded, interrupted };
+    };
+
+    // 1a. 1-HP shield sliver MUST NOT trigger charge_interrupt
+    const bfSliver = runBreachfangShieldCase(1, 10);
+    expect(bfSliver.boss.maxHp).toBe(2100);
+    expect(bfSliver.hitLanded).toBe(true);
+    expect(bfSliver.boss.shield).toBe(0);
+    expect(bfSliver.interrupted).toBe(false);
+    expect(bfSliver.boss.telegraphKind).toBe('lunge_surge');
+    expect(bfSliver.boss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+
+    // 1b. Sub-threshold shield (25 < 25.2) MUST NOT trigger charge_interrupt
+    const bfBelowFloor = runBreachfangShieldCase(25, 30);
+    expect(bfBelowFloor.hitLanded).toBe(true);
+    expect(bfBelowFloor.boss.shield).toBe(0);
+    expect(bfBelowFloor.interrupted).toBe(false);
+    expect(bfBelowFloor.boss.telegraphKind).toBe('lunge_surge');
+
+    // 1c. Meaningful shield break (26 >= 25.2) DOES trigger charge_interrupt even with total dmg 30 < 126
+    const bfMeaningful = runBreachfangShieldCase(26, 30);
+    expect(bfMeaningful.hitLanded).toBe(true);
+    expect(bfMeaningful.boss.shield).toBe(0);
+    expect(bfMeaningful.interrupted).toBe(true);
+    expect(bfMeaningful.boss.telegraphKind).toBeNull();
+    expect(bfMeaningful.boss.telegraphShieldDamageTaken).toBe(0);
+    expect(bfMeaningful.boss.chargeInterruptStaggerTicks).toBe(54);
+
+    // 1d. 1-HP shield sliver + heavy 100-dmg Ridgebreaker shot (accumulatedShieldDmg=1 < 25.2, totalDmg=100 < 126) MUST NOT interrupt
+    const bfHeavySliver = runBreachfangShieldCase(1, 100);
+    expect(bfHeavySliver.hitLanded).toBe(true);
+    expect(bfHeavySliver.boss.shield).toBe(0);
+    expect(bfHeavySliver.boss.telegraphShieldDamageTaken).toBeCloseTo(1, 6);
+    expect(bfHeavySliver.boss.telegraphDamageTaken).toBeCloseTo(100, 6);
+    expect(bfHeavySliver.interrupted).toBe(false);
+    expect(bfHeavySliver.boss.telegraphKind).toBe('lunge_surge');
+
+    // 1e. Multi-hit rapid-fire shield strip (Ashrain 6x18 dmg stripping 100-HP shield -> final prevShield=10 < 25.2,
+    //     totalDmg=108 < 126, cumulative telegraphShieldDamageTaken=100 >= 25.2) MUST interrupt + hash sensitivity!
+    {
+      const state = createSimState(2203, {
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: { ...makeBurstTurret(18), fireRate: 20 },
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const boss = spawnAsherFromSpec(state, makeWardenSpec(15), TURRET_X, [], 420);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.armor = 0;
+      boss.shieldDamageReduction = 0;
+      boss.shield = 100;
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 69;
+      boss.telegraphDamageTaken = 0;
+      boss.telegraphShieldDamageTaken = 0;
+
+      let hits = 0;
+      let interrupted = false;
+      let midHashChecked = false;
+      for (let t = 0; t < 35 && !interrupted; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+        for (const e of evs) {
+          if (e.type === 'hit' && e.targetId === boss.id) {
+            hits += 1;
+          }
+          if (
+            e.type === 'boss_ability' &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger' &&
+            e.targetId === boss.id
+          ) {
+            interrupted = true;
+          }
+        }
+        if (hits === 5 && !midHashChecked) {
+          midHashChecked = true;
+          expect(boss.shield).toBeCloseTo(10, 6);
+          expect(boss.telegraphShieldDamageTaken).toBeCloseTo(90, 6);
+          expect(interrupted).toBe(false);
+          const hBefore = hashSimState(state);
+          boss.telegraphShieldDamageTaken = 91;
+          expect(hashSimState(state)).not.toBe(hBefore);
+          boss.telegraphShieldDamageTaken = 90;
+          expect(hashSimState(state)).toBe(hBefore);
+        }
+      }
+      expect(midHashChecked).toBe(true);
+      expect(hits).toBe(6);
+      expect(boss.shield).toBe(0);
+      expect(interrupted).toBe(true);
+      expect(boss.telegraphKind).toBeNull();
+      expect(boss.telegraphDamageTaken).toBe(0);
+      expect(boss.telegraphShieldDamageTaken).toBe(0);
+      expect(boss.chargeInterruptStaggerTicks).toBe(54);
+    }
+
+    // 2. Ironspine P3 (maxHp=560, fallback 0.10 -> damageThreshold=56, minMeaningfulShield=max(10, 11.2)=11.2)
+    const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+    const p3Iron = ironDef.phases[2];
+    const runIronspineShieldCase = (prevShield: number, shotDamage: number) => {
+      const state = createSimState(2202, {
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: makeBurstTurret(shotDamage),
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const boss = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], 420);
+      boss.entranceComplete = true;
+      transitionTidebringerPhase(state, boss, ironDef, p3Iron, [], {
+        findBestLateralX: (baseX) => baseX,
+        minClearanceToAshers: () => 50,
+      });
+      state.ashers = [boss];
+      boss.phaseTransitionTicks = 0;
+      boss.armor = 0;
+      boss.shieldDamageReduction = 0;
+      boss.shield = prevShield;
+      boss.hp = Math.round(boss.maxHp * 0.25);
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 30;
+      boss.telegraphTotalTicks = 45;
+      boss.telegraphDamageTaken = 0;
+
+      let interrupted = false;
+      let hitLanded = false;
+      for (let t = 0; t < 15 && !hitLanded; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) {
+          hitLanded = true;
+        }
+        if (
+          evs.some(
+            (e) =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'charge_interrupt' &&
+              e.phase === 'trigger' &&
+              e.targetId === boss.id,
+          )
+        ) {
+          interrupted = true;
+        }
+      }
+      return { boss, hitLanded, interrupted };
+    };
+
+    // 2a. 1-HP shield sliver on Ironspine MUST NOT trigger charge_interrupt
+    const ironSliver = runIronspineShieldCase(1, 10);
+    expect(ironSliver.boss.maxHp).toBe(560);
+    expect(ironSliver.hitLanded).toBe(true);
+    expect(ironSliver.boss.shield).toBe(0);
+    expect(ironSliver.interrupted).toBe(false);
+    expect(ironSliver.boss.telegraphKind).toBe('lunge_surge');
+
+    // 2b. Meaningful shield break (12 >= 11.2) on Ironspine DOES trigger charge_interrupt (no stagger)
+    const ironMeaningful = runIronspineShieldCase(12, 15);
+    expect(ironMeaningful.hitLanded).toBe(true);
+    expect(ironMeaningful.boss.shield).toBe(0);
+    expect(ironMeaningful.interrupted).toBe(true);
+    expect(ironMeaningful.boss.telegraphKind).toBeNull();
+    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+
+    // 3. tools/balance/sim.ts parity:
+    //    (a) 0.10 fallback charge_interrupt on ranged_barrage without explicit chargeInterrupt
+    //    (b) 1-HP shield-sliver break does NOT free-interrupt in sim.ts
+    //    (c) Multi-bolt ranged_barrage consumes Aegis for 1 bolt and aggregates remaining bolts into 1 hit (1 counter-salvo)
+    const baseTurret = TURRET_BY_ID['ridgebreaker'];
+    const baseTide1 = TIDES[0]!;
+    const aegisCard = UPGRADE_CARDS.find((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'regenerating_aegis_plate'),
+    )!;
+    const counterCard = UPGRADE_CARDS.find((c) =>
+      c.ruleHook.effects.some((e) => e.kind === 'hit_triggered_counter_salvo'),
+    )!;
+
+    const makeParityBoss = (opts: {
+      baseHp: number;
+      shieldGrantRatio: number;
+      damagePerHit: number;
+      projectileCount: number;
+      intervalSec: number;
+      telegraphSec: number;
+      withExplicitCi: boolean;
+    }): TidebringerDef => {
+      const p1: TidebringerPhaseDef = {
+        phaseIndex: 1,
+        name: '校准相位一',
+        hpThresholdRatio: 1,
+        transitionStaggerSec: 0,
+        speed: 0,
+        stopRange: 700,
+        shieldGrantRatio: opts.shieldGrantRatio,
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        knockbackResist: 1,
+        pressure: {
+          kind: 'ranged_barrage',
+          range: 1100,
+          intervalSec: opts.intervalSec,
+          telegraphSec: opts.telegraphSec,
+          projectileCount: opts.projectileCount,
+          damagePerHit: opts.damagePerHit,
+        },
+        ...(opts.withExplicitCi
+          ? {
+              chargeInterrupt: {
+                damageThresholdRatio: 0.06,
+                staggerSec: 0.9,
+                pushbackRoadUnits: 0,
+              },
+            }
+          : {}),
+      };
+      return {
+        ...TIDEBRINGER_BY_ID['tidebringer-veilcaster'],
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: opts.baseHp,
+        phases: [
+          p1,
+          { ...p1, phaseIndex: 2, hpThresholdRatio: 0.02 },
+          { ...p1, phaseIndex: 3, hpThresholdRatio: 0.01 },
+        ],
+      };
+    };
+
+    const singleTide: TideDef = {
+      ...baseTide1,
+      tideNumber: 1,
+      hpScale: 1,
+      groups: [],
+    };
+
+    // 3a. Fallback 0.10 charge_interrupt in sim.ts (no explicit chargeInterrupt):
+    // Boss maxHp=400 (10% threshold=40), barrage telegraph=1.0s, turret deals 60/shot at 2/s -> interrupts every telegraph, 0 hull dmg!
+    const fallbackBoss = makeParityBoss({
+      baseHp: 400,
+      shieldGrantRatio: 0,
+      damagePerHit: 10,
+      projectileCount: 3,
+      intervalSec: 2.0,
+      telegraphSec: 1.0,
+      withExplicitCi: false,
+    });
+    const fallbackTurret: TurretDef = {
+      ...baseTurret,
+      stats: {
+        ...baseTurret.stats,
+        damage: 60,
+        fireRate: 2.0,
+        range: 1100,
+        heatPerShot: 0,
+        critChance: 0,
+      },
+    };
+    const fallbackRes = simulateRun({
+      data: {
+        turrets: [fallbackTurret],
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: [singleTide],
+        tidebringers: [fallbackBoss],
+      },
+      turretId: fallbackTurret.id,
+      seed: 2210,
+      profile: 'tactical',
+      enableDraft: false,
+    });
+    expect(fallbackRes.won).toBe(true);
+    expect(fallbackRes.telemetry.hullDamageTaken).toBe(0);
+
+    // 3b. 1-HP shield sliver in sim.ts (maxHp=2000, ci=0.06 -> threshold=120, minMeaningfulShield=24):
+    // Boss starts with 1-HP shield (ratio 0.0005), slow 10-dmg turret shatters 1-HP sliver during 0.8s telegraph -> MUST NOT free-interrupt!
+    const sliverBoss = makeParityBoss({
+      baseHp: 2000,
+      shieldGrantRatio: 0.0005, // 1 HP shield
+      damagePerHit: 35,
+      projectileCount: 3,
+      intervalSec: 1.2,
+      telegraphSec: 0.8,
+      withExplicitCi: true,
+    });
+    const chipTurret: TurretDef = {
+      ...baseTurret,
+      stats: {
+        ...baseTurret.stats,
+        damage: 10,
+        fireRate: 2.0,
+        range: 1100,
+        heatPerShot: 0,
+        critChance: 0,
+      },
+    };
+    const sliverRes = simulateRun({
+      data: {
+        turrets: [chipTurret],
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: [singleTide],
+        tidebringers: [sliverBoss],
+      },
+      turretId: chipTurret.id,
+      seed: 2211,
+      profile: 'tactical',
+      enableDraft: false,
+    });
+    // Without the A2 sliver fix, shattering the 1-HP shield free-interrupted the first barrage;
+    // with the fix, the 3x35=105 barrage fires on schedule and drains the 100 HP hull in 1 salvo.
+    expect(sliverRes.won).toBe(false);
+    expect(sliverRes.telemetry.hullDamageTaken).toBeGreaterThanOrEqual(100);
+
+    // 3c. Multi-bolt ranged_barrage Aegis + single-breach counter-salvo parity in sim.ts:
+    // Boss fires 4-bolt barrage (damagePerHit=25 => 100 raw); with Aegis ready, 1 bolt is blocked (aegisBlocks=1),
+    // remaining (4-1)*25 = 75 HP lands in ONE aggregated breach (leaving 25 HP and firing 1 counter-salvo hit).
+    // Salvo 2 (Aegis down) lands 4*25 = 100 HP aggregated in ONE lethal breach (0 extra counter-salvos).
+    const zeroCdCounterCard = {
+      ...counterCard,
+      ruleHook: {
+        ...counterCard.ruleHook,
+        effects: counterCard.ruleHook.effects.map((e) =>
+          e.kind === 'hit_triggered_counter_salvo'
+            ? { ...e, counterCooldownSec: 0, counterShots: 1 }
+            : e,
+        ),
+      },
+    };
+    const longAegisCard = {
+      ...aegisCard,
+      ruleHook: {
+        ...aegisCard.ruleHook,
+        effects: aegisCard.ruleHook.effects.map((e) =>
+          e.kind === 'regenerating_aegis_plate' ? { ...e, rechargeSec: 999 } : e,
+        ),
+      },
+    };
+    const barrageBoss = makeParityBoss({
+      baseHp: 50000,
+      shieldGrantRatio: 0,
+      damagePerHit: 25,
+      projectileCount: 4,
+      intervalSec: 0.5,
+      telegraphSec: 0.2,
+      withExplicitCi: false,
+    });
+    const passiveTurret: TurretDef = {
+      ...baseTurret,
+      stats: {
+        ...baseTurret.stats,
+        damage: 0.01,
+        fireRate: 0.05,
+        range: 1100,
+        heatPerShot: 0,
+        critChance: 0,
+      },
+    };
+    const aegisRes = simulateRun({
+      data: {
+        turrets: [passiveTurret],
+        cards: [longAegisCard, zeroCdCounterCard],
+        ashlings: ASHLINGS,
+        tides: [singleTide],
+        tidebringers: [barrageBoss],
+      },
+      turretId: passiveTurret.id,
+      seed: 2212,
+      profile: 'tactical',
+      startingCardIds: [longAegisCard.id, zeroCdCounterCard.id],
+      enableDraft: false,
+    });
+    expect(aegisRes.won).toBe(false);
+    expect(aegisRes.telemetry.aegisBlocks).toBe(1);
+    // Old per-bolt loop fired 3 counter-salvos on Salvo 1 (25+25+25) and only 100 total hullDmg!
+    expect(aegisRes.telemetry.counterSalvoHits).toBe(1);
+    expect(aegisRes.telemetry.hullDamageTaken).toBe(175);
+
+    // 3d. Multi-hit rapid-fire shield strip in tools/balance/sim.ts:
+    // Boss maxHp=2100 (ci=0.06 -> threshold=126, minMeaningfulShield=25.2) starts with 100-HP shield.
+    // 18-dmg 8/s turret strips shield across multiple shots during 0.70s telegraph (final prevShield=10 < 25.2,
+    // telegraph dmg 90 < 126, cumulative tbTelegraphShieldDamage=82 >= 25.2) -> MUST interrupt barrage!
+    const multiHitBaseBoss = makeParityBoss({
+      baseHp: 2100,
+      shieldGrantRatio: 100 / 2100,
+      damagePerHit: 35,
+      projectileCount: 3,
+      intervalSec: 0.05,
+      telegraphSec: 0.7,
+      withExplicitCi: true,
+    });
+    const p1MultiHit: TidebringerPhaseDef = {
+      ...multiHitBaseBoss.phases[0],
+      chargeInterrupt: multiHitBaseBoss.phases[0].chargeInterrupt
+        ? { ...multiHitBaseBoss.phases[0].chargeInterrupt, staggerSec: 25 }
+        : undefined,
+    };
+    const multiHitBoss: TidebringerDef = {
+      ...multiHitBaseBoss,
+      phases: [
+        p1MultiHit,
+        { ...multiHitBaseBoss.phases[1], pressure: undefined },
+        { ...multiHitBaseBoss.phases[2], pressure: undefined },
+      ],
+    };
+    const ashrainParityTurret: TurretDef = {
+      ...baseTurret,
+      stats: {
+        ...baseTurret.stats,
+        damage: 18,
+        fireRate: 8.0,
+        range: 1100,
+        heatPerShot: 0,
+        critChance: 0,
+        armorShred: 0,
+      },
+    };
+    const multiHitRes = simulateRun({
+      data: {
+        turrets: [ashrainParityTurret],
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: [singleTide],
+        tidebringers: [multiHitBoss],
+      },
+      turretId: ashrainParityTurret.id,
+      seed: 2213,
+      profile: 'tactical',
+      enableDraft: false,
+    });
+    expect(multiHitRes.won).toBe(true);
+    expect(multiHitRes.telemetry.hullDamageTaken).toBe(0);
+  });
+
+  it('[Red-Team A5] Clears Ashencrown Live Law Badge (y=109..129) for rear-fallback summons and knockback/charge_interrupt floors while keeping non-law Bosses unchanged', () => {
+    // 1. Rear-fallback spawnTidebringerSummons: Ashencrown P1 (thermal_suppression) clamps ember-spitter >= 146 (132+14+2=148)
+    const ashSummonState = createSimState(2205, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const ashBoss = spawnAsherFromSpec(ashSummonState, makeWardenSpec(20), TURRET_X, [], BOSS_ENGAGE_Y);
+    ashBoss.entranceComplete = true;
+    expect(hasTidebringerRuleOverride(ashBoss)).toBe(true);
+    expect(getActiveTidebringerRuleOverride(ashSummonState)?.kind).toBe('thermal_suppression');
+
+    const ashSpawned = spawnTidebringerSummons(
+      ashSummonState,
+      ashBoss,
+      {
+        ashlingId: 'ember-spitter',
+        onEnterCount: 2,
+        periodicCount: 0,
+        intervalSec: 15,
+        maxTotalSummons: 2,
+        flankOffset: 0,
+      },
+      2,
+      [],
+      {
+        // Force rear-fallback candidate row above boss.y (clamped at minY)
+        findBestLateralX: (baseX, candY) => (candY <= ashBoss.y ? baseX : null),
+        minClearanceToAshers: () => 50,
+      },
+    );
+    expect(ashSpawned).toBe(2);
+    const ashEscorts = ashSummonState.ashers.filter((a) => !a.isBoss && a.summonerBossId === ashBoss.id);
+    expect(ashEscorts.length).toBe(2);
+    for (const esc of ashEscorts) {
+      expect(esc.y).toBeGreaterThanOrEqual(146);
+      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 132) + esc.radius + 2);
+      expect(esc.y - esc.radius).toBeGreaterThan(129); // Completely clear of Law Badge y=109..129
+    }
+
+    // Non-law Boss (Veilcaster P2 ember-spitter) keeps exact unchanged 108+r+2=124 floor
+    const veilSummonState = createSimState(2206, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], BOSS_ENGAGE_Y);
+    veilBoss.entranceComplete = true;
+    expect(hasTidebringerRuleOverride(veilBoss)).toBe(false);
+    const veilSpawned = spawnTidebringerSummons(
+      veilSummonState,
+      veilBoss,
+      {
+        ashlingId: 'ember-spitter',
+        onEnterCount: 1,
+        periodicCount: 0,
+        intervalSec: 10,
+        maxTotalSummons: 1,
+        flankOffset: 0,
+      },
+      1,
+      [],
+      {
+        findBestLateralX: (baseX, candY) => (candY < veilBoss.y - 12 ? baseX : null),
+        minClearanceToAshers: () => 50,
+      },
+    );
+    expect(veilSpawned).toBe(1);
+    const veilEscort = veilSummonState.ashers.find((a) => !a.isBoss && a.summonerBossId === veilBoss.id)!;
+    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 108) + veilEscort.radius + 2);
+
+    // 2. Knockback floor (src/sim/engine.ts): engaged Ashencrown at y=185 clamps >= max(BOSS_ENGAGE_Y, 130 + radius),
+    //    already-higher Ashencrown at y=155 is never pushed forward, and non-law Breachfang keeps 108 + radius = 157.
+    const kbTurret = {
+      ...DEFAULT_TURRET_SPEC,
+      damage: 10,
+      critChance: 0,
+      fireRate: 20,
+      projectileSpeed: 2400,
+      spreadRad: 0,
+      knockback: 260,
+      maxHeat: 1000,
+      heatPerShot: 0,
+    };
+    const runKbFloor = (tideNumber: number, startY: number) => {
+      const state = createSimState(2207, {
+        turretSpec: kbTurret,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const spec = { ...makeWardenSpec(tideNumber), speed: 0 };
+      const boss = spawnAsherFromSpec(state, spec, TURRET_X, [], startY);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.kbResist = 0;
+
+      let hitLanded = false;
+      for (let t = 0; t < 30 && !hitLanded; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) {
+          hitLanded = true;
+        }
+      }
+      return { boss, hitLanded };
+    };
+
+    const ashKb = runKbFloor(20, 185);
+    const ashMinY = Math.max(BOSS_ENGAGE_Y, 130 + ashKb.boss.radius);
+    expect(ashKb.hitLanded).toBe(true);
+    expect(ashKb.boss.y).toBe(ashMinY);
+    expect(ashKb.boss.y - ashKb.boss.radius).toBeGreaterThan(129);
+
+    const ashHighKb = runKbFloor(20, 155);
+    expect(ashHighKb.hitLanded).toBe(true);
+    expect(ashHighKb.boss.y).toBe(155); // Preserves Math.min(baseY, minBossY) — never pushed forward
+
+    const bfKb = runKbFloor(15, 185);
+    const bfMinY = Math.max(BOSS_ENGAGE_Y, 108 + bfKb.boss.radius);
+    expect(bfKb.hitLanded).toBe(true);
+    expect(bfKb.boss.y).toBe(bfMinY);
+    expect(bfKb.boss.y - bfKb.boss.radius).toBe(108);
+
+    // 3. charge_interrupt pushback floor (src/sim/tidebringer.ts): engaged Ashencrown at y=185 clamps >= max(BOSS_ENGAGE_Y, 130 + radius),
+    //    already-higher Ashencrown at y=155 is never pushed forward, and Breachfang keeps 108 + radius = 157.
+    const runInterruptFloor = (tideNumber: number, startY: number, pushPx: number) => {
+      const state = createSimState(2208, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const boss = spawnAsherFromSpec(state, makeWardenSpec(tideNumber), TURRET_X, [], startY);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 30;
+      boss.telegraphTotalTicks = 60;
+      boss.telegraphDamageTaken = 0;
+      boss.chargeInterruptPushbackPx = pushPx;
+
+      const evs: SimEvent[] = [];
+      const triggered = maybeTriggerTidebringerChargeInterrupt(
+        state,
+        boss,
+        boss.shield,
+        boss.maxHp,
+        evs,
+      );
+      return { boss, triggered };
+    };
+
+    const ashIntr = runInterruptFloor(20, 185, 90);
+    expect(ashIntr.triggered).toBe(true);
+    expect(ashIntr.boss.y).toBe(Math.max(BOSS_ENGAGE_Y, 130 + ashIntr.boss.radius));
+    expect(ashIntr.boss.y - ashIntr.boss.radius).toBeGreaterThan(129);
+
+    const ashHighIntr = runInterruptFloor(20, 155, 90);
+    expect(ashHighIntr.triggered).toBe(true);
+    expect(ashHighIntr.boss.y).toBe(155); // Never pushed forward past baseY
+
+    const bfIntr = runInterruptFloor(15, 185, 90);
+    expect(bfIntr.triggered).toBe(true);
+    expect(bfIntr.boss.y).toBe(Math.max(BOSS_ENGAGE_Y, 108 + bfIntr.boss.radius));
+    expect(bfIntr.boss.y - bfIntr.boss.radius).toBe(108);
+  });
+
+  it('[R8 C5-1] Post-climax burn-zone kill & same-tick scorch-hexer counter-salvo kill finalize clean victory without #16 self-burn defeat or #36 ember charge leaks', () => {
+    // 1. Burn-zone kills Tide 20 Ashencrown while turret is 1 shot from #16 lethal overheat self-burn
+    const burnState = createSimState(8501, {
+      totalTides: 1,
+      maxHp: 500,
+      enableUpgrades: false,
+      includeExpansionCards: true,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 10,
+        fireRate: 20,
+        maxHeat: 100,
+        heatPerShot: 15,
+        coolRate: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    burnState.hp = 5;
+    burnState.turret.heat = 95;
+    burnState.turret.fireCooldown = 0;
+    burnState.cardMods.hasManualVentBarrier = true;
+    burnState.cardMods.ventBarrierOverheatSelfDamage = 20;
+    burnState.expansionMods = {
+      ...createDefaultExpansionCardModifiers(),
+      hasEmberDetonator: true,
+      globalEmberChargeCount: 3,
+    };
+
+    const burnBoss = spawnAsherFromSpec(burnState, makeWardenSpec(20), TURRET_X, [], 220);
+    burnBoss.entranceComplete = true;
+    burnBoss.phase1SummonTriggered = true;
+    burnBoss.formIndex = 3;
+    burnBoss.hp = 5;
+    burnBoss.shield = 0;
+
+    const burnEscort = spawnAsherFromSpec(burnState, makeDataAsherSpec('ember-spitter', 1), TURRET_X + 70, [], 280);
+    burnEscort.emberChargeCount = 3;
+    burnEscort.emberChargeTicksLeft = 180;
+    burnEscort.arcAnchorTicksLeft = 180;
+
+    burnState.burnZones.push({
+      id: 9001,
+      x: burnBoss.x,
+      y: burnBoss.y,
+      radius: 80,
+      dps: 600,
+      remainingTicks: 30,
+      maxTicks: 30,
+      armorShred: 0,
+    });
+
+    const burnEvs = stepSim(burnState, { aimX: TURRET_X, aimY: 220, holdFire: true });
+    expect(burnState.phase).toBe('victory');
+    expect(burnState.hp).toBe(5);
+    expect(burnState.summary?.outcome).toBe('victory');
+    expect(burnEscort.emberChargeCount).toBe(0);
+    expect(burnEscort.arcAnchorTicksLeft).toBe(0);
+    expect(burnState.expansionMods!.globalEmberChargeCount).toBe(0);
+    expect(burnEvs.some((e) => e.type === 'overheat')).toBe(false);
+    expect(burnEvs.some((e) => e.type === 'turret_hit')).toBe(false);
+    expect(burnEvs.some((e) => e.type === 'run_end' && e.outcome === 'victory')).toBe(true);
+
+    // 2. Banishment cleanup in applyDamageToAsher releases #36 globalEmberChargeCount & arcAnchorTicksLeft
+    //    even when combat stays open (e.g. second boss present so onLeaveCombatExpansion does not mask leaks)
+    const leakState = createSimState(8502, {
+      totalTides: 2,
+      maxHp: 500,
+      enableUpgrades: false,
+      includeExpansionCards: true,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 500,
+        fireRate: 20,
+        projectileSpeed: 2400,
+        spreadRad: 0,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    leakState.expansionMods = {
+      ...createDefaultExpansionCardModifiers(),
+      hasEmberDetonator: true,
+      globalEmberChargeCount: 4,
+    };
+
+    const climaxBoss = spawnAsherFromSpec(leakState, makeWardenSpec(20), TURRET_X, [], 240);
+    climaxBoss.entranceComplete = true;
+    climaxBoss.phase1SummonTriggered = true;
+    climaxBoss.formIndex = 3;
+    climaxBoss.hp = 10;
+    climaxBoss.shield = 0;
+    climaxBoss.speed = 0;
+
+    // Second boss keeps combat active after banishment so globalEmberChargeCount is NOT reset by onLeaveCombatExpansion
+    const holdBoss = spawnAsherFromSpec(leakState, makeWardenSpec(5), TURRET_X + 120, [], 260);
+    holdBoss.entranceComplete = true;
+    holdBoss.phase1SummonTriggered = true;
+    holdBoss.speed = 0;
+
+    const taggedEscort = spawnAsherFromSpec(leakState, makeDataAsherSpec('cinder-dart', 1), TURRET_X - 110, [], 300);
+    taggedEscort.emberChargeCount = 4;
+    taggedEscort.emberChargeTicksLeft = 240;
+    taggedEscort.arcAnchorTicksLeft = 240;
+    taggedEscort.speed = 0;
+
+    for (let t = 0; t < 20 && climaxBoss.hp > 0; t += 1) {
+      stepSim(leakState, { aimX: climaxBoss.x, aimY: climaxBoss.y, holdFire: true });
+    }
+    expect(climaxBoss.hp).toBeLessThanOrEqual(0);
+    expect(leakState.phase).toBe('combat');
+    expect(taggedEscort.hp).toBe(0);
+    expect(taggedEscort.emberChargeCount).toBe(0);
+    expect(taggedEscort.arcAnchorTicksLeft).toBe(0);
+    expect(leakState.expansionMods!.globalEmberChargeCount).toBe(0);
+
+    // 3. Same-tick scorch-hexer spit + counter-salvo Ashencrown kill must NOT flush stale pendingHeatOnHit into #16 defeat or spurious overheat
+    const salvoState = createSimState(8503, {
+      totalTides: 1,
+      maxHp: 500,
+      enableUpgrades: false,
+      includeExpansionCards: true,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 400,
+        fireRate: 2,
+        maxHeat: 100,
+        heatPerShot: 0,
+        coolRate: 0,
+        range: 980,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    salvoState.hp = 12;
+    salvoState.turret.heat = 95;
+    salvoState.cardMods.hasManualVentBarrier = true;
+    salvoState.cardMods.ventBarrierOverheatSelfDamage = 20;
+    salvoState.cardMods.counterSalvoShots = 1;
+    salvoState.cardMods.counterSalvoCooldownSec = 0;
+    salvoState.cardMods.ricochetBounces = 1;
+    salvoState.cardMods.ricochetSearchRadius = 400;
+
+    const hexer = spawnAsherFromSpec(salvoState, makeDataAsherSpec('scorch-hexer', 1), TURRET_X, [], 415);
+    hexer.y = salvoState.world.defenseLineY - (hexer.stopRange ?? 0);
+    hexer.vy = 0;
+    hexer.rangedCooldownTicks = 1;
+    hexer.hp = 1000; // survives shot 1 while ricochet kills Ashencrown, then gets banished
+
+    const salvoBoss = spawnAsherFromSpec(salvoState, makeWardenSpec(20), TURRET_X + 40, [], hexer.y - 30);
+    salvoBoss.entranceComplete = true;
+    salvoBoss.phase1SummonTriggered = true;
+    salvoBoss.formIndex = 3;
+    salvoBoss.hp = 10;
+    salvoBoss.shield = 0;
+    salvoBoss.speed = 0;
+
+    const salvoEvs = stepSim(salvoState, IDLE_INPUT);
+    expect(salvoState.phase).toBe('victory');
+    expect(salvoState.hp).toBeGreaterThan(0);
+    expect(salvoState.turret.overheated).toBe(false);
+    expect(salvoEvs.some((e) => e.type === 'overheat')).toBe(false);
+    expect(salvoEvs.some((e) => e.type === 'run_end' && e.outcome === 'victory')).toBe(true);
+  });
+
+  it('[R8 C1-1] resolveChargeInterruptPushbackClearance keeps displaced escorts clear of Top Boss HP Bar (108) and Ashencrown Law Badge (132)', () => {
+    const runPushbackEscortCase = (tideNumber: number, bossStartY: number) => {
+      const state = createSimState(8101 + tideNumber, {
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: tideNumber === 20 ? 900 : 250,
+          critChance: 0,
+          fireRate: 20,
+          projectileSpeed: 2400,
+          spreadRad: 0,
+          knockback: 0,
+          maxHeat: 1000,
+          heatPerShot: 0,
+        },
+        tideProvider: makeEmptyHoldProvider(),
+      });
+      const bossSpec = { ...makeWardenSpec(tideNumber), speed: 0 };
+      const boss = spawnAsherFromSpec(state, bossSpec, TURRET_X, [], bossStartY);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      if (tideNumber === 20) {
+        boss.formIndex = 3;
+      }
+      boss.shield = 0;
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 60;
+      boss.telegraphDamageTaken = 0;
+      boss.chargeInterruptPushbackPx = 120;
+
+      // Place escort right above post-pushback boss center so preferBelow === false (evaluates aboveY first)
+      const postBossY = Math.max(
+        BOSS_ENGAGE_Y,
+        (hasTidebringerRuleOverride(boss) ? 130 : 108) + boss.radius,
+      );
+      const escort = spawnAsherFromSpec(
+        state,
+        { ...makeDataAsherSpec('cinder-dart', 1), speed: 0 },
+        TURRET_X,
+        [],
+        postBossY - 12,
+      );
+      escort.vy = 0;
+
+      // Pack flankers along baseY so lateral slots at baseY are blocked and clearance MUST move vertically to aboveY
+      const flankXs = [72, 100, 128, 156, 184, 212, 328, 356, 384, 412, 440, 468];
+      for (const fx of flankXs) {
+        const blocker = spawnAsherFromSpec(
+          state,
+          { ...makeDataAsherSpec('slag-carapace', 1), speed: 0 },
+          fx,
+          [],
+          escort.y,
+        );
+        blocker.vy = 0;
+      }
+
+      let interrupted = false;
+      for (let t = 0; t < 25 && !interrupted; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+        if (
+          evs.some(
+            (e) =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'charge_interrupt' &&
+              e.phase === 'trigger',
+          )
+        ) {
+          interrupted = true;
+        }
+      }
+      return { boss, escort, interrupted };
+    };
+
+    const ashRes = runPushbackEscortCase(20, 215);
+    expect(ashRes.interrupted).toBe(true);
+    const ashMinY = Math.max(TOP_ENGAGE_Y, 132) + ashRes.escort.radius + 2;
+    expect(ashRes.escort.y).toBeGreaterThanOrEqual(ashMinY);
+    expect(ashRes.escort.y - ashRes.escort.radius).toBeGreaterThan(129);
+
+    const bfRes = runPushbackEscortCase(15, 200);
+    expect(bfRes.interrupted).toBe(true);
+    const bfMinY = Math.max(TOP_ENGAGE_Y, 108) + bfRes.escort.radius + 2;
+    expect(bfRes.escort.y).toBeGreaterThanOrEqual(bfMinY);
+    expect(bfRes.escort.y - bfRes.escort.radius).toBeGreaterThan(108);
+  });
+
+  it('[R8 C1-2] Law-Boss (Ashencrown) completes entrance at y=181 (130+radius) clear of Law Badge while non-law Bosses remain bit-identical at BOSS_ENGAGE_Y (148)', () => {
+    // 1. Ashencrown stays in entrance state past BOSS_ENGAGE_Y (148) until y=181 (130+51)
+    const ashState = createSimState(8120, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeSingleGroupProvider(makeWardenSpec(20), 20, true, TURRET_X),
+    });
+    stepSim(ashState, IDLE_INPUT);
+    const ashBoss = ashState.ashers.find((a) => a.isBoss)!;
+    expect(ashBoss.radius).toBe(51);
+    const expectedAshEngageY = Math.max(BOSS_ENGAGE_Y, 130 + ashBoss.radius); // 181
+    expect(expectedAshEngageY).toBe(181);
+    expect(getBossEngageY(ashBoss)).toBe(181);
+
+    let sawPast148StillEntering = false;
+    let arrivalY = -1;
+    for (let t = 0; t < 300; t += 1) {
+      const wasEntering = isBossEntering(ashBoss);
+      stepSim(ashState, IDLE_INPUT);
+      if (ashBoss.y >= BOSS_ENGAGE_Y && ashBoss.y < expectedAshEngageY - 1e-6) {
+        expect(isBossEntering(ashBoss)).toBe(true);
+        expect(ashBoss.entranceComplete).toBe(false);
+        expect(getActiveTidebringerRuleOverride(ashState)).toBeNull();
+        sawPast148StillEntering = true;
+      }
+      if (wasEntering && !isBossEntering(ashBoss)) {
+        arrivalY = ashBoss.y;
+        break;
+      }
+    }
+    expect(sawPast148StillEntering).toBe(true);
+    expect(arrivalY).toBe(expectedAshEngageY);
+    expect(ashBoss.entranceComplete).toBe(true);
+    expect(ashBoss.y - ashBoss.radius).toBe(130); // Upper hull strictly clears Law Badge y=109..129
+    expect(getActiveTidebringerRuleOverride(ashState)?.kind).toBe('thermal_suppression');
+
+    // 2. Non-law Bosses (Ironspine / Veilcaster / Breachfang) stay bit-identical at BOSS_ENGAGE_Y (148)
+    for (const tideNumber of [5, 10, 15] as const) {
+      const st = createSimState(8120 + tideNumber, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeSingleGroupProvider(makeWardenSpec(tideNumber), tideNumber, true, TURRET_X),
+      });
+      stepSim(st, IDLE_INPUT);
+      const b = st.ashers.find((a) => a.isBoss)!;
+      expect(getBossEngageY(b)).toBe(BOSS_ENGAGE_Y);
+      let nonLawArrival = -1;
+      for (let t = 0; t < 300; t += 1) {
+        const wasEntering = isBossEntering(b);
+        stepSim(st, IDLE_INPUT);
+        if (wasEntering && !isBossEntering(b)) {
+          nonLawArrival = b.y;
+          break;
+        }
+      }
+      expect(nonLawArrival).toBe(BOSS_ENGAGE_Y);
+    }
+  });
+
+  it('[R8 C5-3] Armor-break salvage pulse (salvageNearbyShieldStripRatio) feeds Boss telegraphShieldDamageTaken & triggers charge_interrupt in both engine.ts and balance sim.ts', () => {
+    // 1. Engine: partial strip accumulates telegraphShieldDamageTaken; shattering strip fires charge_interrupt
+    const simState = createSimState(8530, {
+      maxHp: 500,
+      enableUpgrades: false,
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 25,
+        critChance: 0,
+        fireRate: 20,
+        projectileSpeed: 2400,
+        spreadRad: 0,
+        knockback: 0,
+        pierce: 1,
+        maxHeat: 1000,
+        heatPerShot: 0,
+      },
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    simState.cardMods.salvagePulseRadius = 180;
+    simState.cardMods.salvageNearbyShieldStripRatio = 0.25;
+
+    const boss = spawnAsherFromSpec(simState, { ...makeWardenSpec(15), speed: 0 }, TURRET_X - 75, [], 260);
+    boss.entranceComplete = true;
+    boss.phase1SummonTriggered = true;
+    boss.shield = 40;
+    boss.telegraphKind = 'lunge_surge';
+    boss.telegraphTicksLeft = 45;
+    boss.telegraphTotalTicks = 60;
+    boss.telegraphDamageTaken = 0;
+    boss.telegraphShieldDamageTaken = 0;
+
+    // Armored escort within salvagePulseRadius of Boss; turret shoots escort only (different X)
+    const escort1 = spawnAsherFromSpec(
+      simState,
+      { ...makeDataAsherSpec('slag-carapace', 1), speed: 0 },
+      TURRET_X + 10,
+      [],
+      280,
+    );
+    escort1.shield = 1;
+    escort1.hp = 1000;
+
+    for (let t = 0; t < 20 && escort1.shield > 0; t += 1) {
+      stepSim(simState, { aimX: escort1.x, aimY: escort1.y, holdFire: true });
+    }
+    expect(escort1.shield).toBe(0);
+    expect(boss.shield).toBeCloseTo(30, 5);
+    expect(boss.telegraphShieldDamageTaken).toBeCloseTo(10, 5);
+    expect(boss.telegraphDamageTaken).toBeCloseTo(10, 5);
+
+    // Second salvage pulse with stripRatio=1.0 shatters remaining 30 shield (total 40 >= minMeaningfulShield) -> triggers charge_interrupt
+    simState.cardMods.salvageNearbyShieldStripRatio = 1.0;
+    const escort2 = spawnAsherFromSpec(
+      simState,
+      { ...makeDataAsherSpec('slag-carapace', 1), speed: 0 },
+      TURRET_X + 10,
+      [],
+      290,
+    );
+    escort2.shield = 1;
+    escort2.hp = 1000;
+
+    let interruptedBySalvage = false;
+    for (let t = 0; t < 20 && !interruptedBySalvage; t += 1) {
+      const evs = stepSim(simState, { aimX: escort2.x, aimY: escort2.y, holdFire: true });
+      if (
+        evs.some(
+          (e) =>
+            e.type === 'boss_ability' &&
+            e.targetId === boss.id &&
+            e.abilityKind === 'charge_interrupt' &&
+            e.phase === 'trigger',
+        )
+      ) {
+        interruptedBySalvage = true;
+      }
+    }
+    expect(interruptedBySalvage).toBe(true);
+    expect(boss.shield).toBe(0);
+    expect(boss.telegraphKind).toBeNull();
+
+    // 2. tools/balance/sim.ts parity: breaking nearby escort's shield strips Boss shield to 0 and triggers charge_interrupt
+    const baseSalvageCard = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!;
+    const salvageCard = {
+      ...baseSalvageCard,
+      ruleHook: {
+        ...baseSalvageCard.ruleHook,
+        effects: [
+          {
+            kind: 'armor_break_salvage_surge' as const,
+            extraArmoredPerTide: 0,
+            minExtraTide: 99,
+            hullHealOnBreak: 0,
+            pulseRadius: 300,
+            nearbyShieldStripRatio: 1.0,
+          },
+        ],
+      },
+    };
+    const escortDef: AshlingDef = {
+      id: 'c53-escort',
+      name: '测试盾卫',
+      archetype: 'sprinter',
+      hp: 5,
+      shield: 5,
+      shieldDamageReduction: 0,
+      armorHardness: 0,
+      speed: 450,
+      contactDamage: 0,
+      attackRange: 250,
+      attackCooldownSec: 99,
+      knockbackResist: 1,
+      threatWeight: 40,
+    };
+    const salvageP1: TidebringerPhaseDef = {
+      phaseIndex: 1,
+      name: '盾断检验',
+      hpThresholdRatio: 1,
+      transitionStaggerSec: 0,
+      speed: 450,
+      stopRange: 450,
+      shieldGrantRatio: 0.25, // 60 shield (>= minMeaningfulShield 10)
+      shieldDamageReduction: 0.92, // direct shots deal ~2 dmg (cannot interrupt during 0.9s telegraph)
+      armorHardness: 0.4,
+      knockbackResist: 1,
+      pressure: {
+        kind: 'ranged_barrage',
+        range: 600,
+        intervalSec: 8.0, // opening lead 0.35x = 2.8s; post-interrupt reset = 8.0s
+        telegraphSec: 0.9,
+        projectileCount: 4,
+        damagePerHit: 25,
+      },
+    };
+    const salvageBoss: TidebringerDef = {
+      ...TIDEBRINGER_BY_ID['tidebringer-breachfang'],
+      id: 'tidebringer-breachfang',
+      tideNumber: 1,
+      spawnDelaySec: 0,
+      baseHp: 240,
+      contactDamage: 0,
+      phases: [
+        salvageP1,
+        { ...salvageP1, phaseIndex: 2, hpThresholdRatio: 0.02, shieldGrantRatio: 0, pressure: undefined },
+        { ...salvageP1, phaseIndex: 3, hpThresholdRatio: 0.01, shieldGrantRatio: 0, pressure: undefined },
+      ],
+    };
+    const salvageTurret: TurretDef = {
+      ...TURRET_BY_ID['ridgebreaker'],
+      stats: {
+        ...TURRET_BY_ID['ridgebreaker'].stats,
+        damage: 25, // 25*0.08=2/shot vs shield; 25*2.5=62.5 DPS once shield stripped -> kills 240hp in <4s < 8s reset
+        fireRate: 2.5,
+        pierce: 1,
+        heatPerShot: 0,
+        range: 900,
+        critChance: 0,
+      },
+      hull: { maxHp: 500, tideClearRepair: 0 },
+    };
+    const salvageTide: TideDef = {
+      ...TIDES[0]!,
+      tideNumber: 1,
+      label: 'C5-3 破甲打断',
+      hpScale: 1,
+      groups: [
+        {
+          ashlingId: escortDef.id,
+          count: 1,
+          startDelaySec: 2.0, // reaches x~405 at t=3.1s right during Boss's 2.8s..3.7s telegraph
+          intervalSec: 1,
+        },
+      ],
+    };
+    const simRes = simulateRun({
+      data: {
+        turrets: [salvageTurret],
+        cards: [salvageCard],
+        ashlings: [escortDef, ...ASHLINGS],
+        tides: [salvageTide],
+        tidebringers: [salvageBoss],
+      },
+      turretId: salvageTurret.id,
+      seed: 8531,
+      profile: 'novice',
+      startingCardIds: [salvageCard.id],
+      enableDraft: false,
+    });
+    expect(simRes.won).toBe(true);
+    expect(simRes.telemetry.armorSalvagePulses).toBeGreaterThanOrEqual(1);
+    expect(simRes.telemetry.hullDamageTaken).toBe(0);
+  });
+
+  it('[R8 C5-4] tools/balance/sim.ts parity: AI prioritizes & emergency-fires on fallback-interruptible telegraphs (no chargeInterrupt) and wall-parked Boss never double-dips ranged_barrage + melee', () => {
+    // 1. Fallback-interruptible ranged_barrage (chargeInterrupt === undefined):
+    //    Ace AI must swap off a closer non-urgent meat-shield decoy onto the telegraphing Boss to interrupt!
+    const decoyDef: AshlingDef = {
+      id: 'c54-decoy',
+      name: '木桩靶',
+      archetype: 'armored',
+      hp: 8000,
+      shield: 0,
+      shieldDamageReduction: 0,
+      armorHardness: 0,
+      speed: 240,
+      contactDamage: 0,
+      attackRange: 250,
+      attackCooldownSec: 99,
+      knockbackResist: 1,
+      threatWeight: 10,
+    };
+    const fallbackP1: TidebringerPhaseDef = {
+      phaseIndex: 1,
+      name: '回退打断测试',
+      hpThresholdRatio: 1,
+      transitionStaggerSec: 0,
+      speed: 240,
+      stopRange: 440,
+      shieldGrantRatio: 0,
+      shieldDamageReduction: 0,
+      armorHardness: 0,
+      knockbackResist: 1,
+      pressure: {
+        kind: 'ranged_barrage',
+        range: 600,
+        intervalSec: 2.0,
+        telegraphSec: 1.0,
+        projectileCount: 4,
+        damagePerHit: 25,
+      },
+    };
+    const fallbackBoss: TidebringerDef = {
+      ...TIDEBRINGER_BY_ID['tidebringer-veilcaster'],
+      id: 'tidebringer-veilcaster',
+      tideNumber: 1,
+      spawnDelaySec: 0,
+      baseHp: 2000,
+      contactDamage: 0,
+      phases: [
+        fallbackP1,
+        { ...fallbackP1, phaseIndex: 2, hpThresholdRatio: 0.02, pressure: undefined },
+        { ...fallbackP1, phaseIndex: 3, hpThresholdRatio: 0.01, pressure: undefined },
+      ],
+    };
+    const priorityTurret: TurretDef = {
+      ...TURRET_BY_ID['ridgebreaker'],
+      stats: {
+        ...TURRET_BY_ID['ridgebreaker'].stats,
+        damage: 140, // 2 shots (280 >= 200 = 10% fallback threshold) during 1.0s telegraph
+        fireRate: 2.5,
+        pierce: 1,
+        heatPerShot: 0,
+        range: 900,
+        critChance: 0,
+      },
+      hull: { maxHp: 500, tideClearRepair: 0 },
+    };
+    const priorityTide: TideDef = {
+      ...TIDES[0]!,
+      tideNumber: 1,
+      label: 'C5-4 优先打断',
+      hpScale: 1,
+      groups: [
+        {
+          ashlingId: decoyDef.id,
+          count: 1,
+          startDelaySec: 0,
+          intervalSec: 1,
+        },
+      ],
+    };
+    const priorityRes = simulateRun({
+      data: {
+        turrets: [priorityTurret],
+        cards: UPGRADE_CARDS,
+        ashlings: [decoyDef, ...ASHLINGS],
+        tides: [priorityTide],
+        tidebringers: [fallbackBoss],
+      },
+      turretId: priorityTurret.id,
+      seed: 8541,
+      profile: 'ace',
+      enableDraft: false,
+    });
+    expect(priorityRes.won).toBe(true);
+    expect(priorityRes.telemetry.hullDamageTaken).toBe(0);
+
+    // 2. Fallback-interruptible emergency fire: under high heat venting, Ace AI must break hold-fire
+    //    to interrupt a fallback-interruptible ranged_barrage telegraph (chargeInterrupt === undefined)
+    const ventTurret: TurretDef = {
+      ...TURRET_BY_ID['ridgebreaker'],
+      stats: {
+        ...TURRET_BY_ID['ridgebreaker'].stats,
+        damage: 130, // 2 shots = 260 >= 200 fallback threshold
+        fireRate: 4.0,
+        pierce: 1,
+        heatPerShot: 14, // hits vent threshold (~68-86) right before telegraph, forcing hold-fire unless bossChargeInterruptInRange overrides!
+        coolPerSec: 12,
+        overheatLockSec: 2.0,
+        range: 900,
+        critChance: 0,
+        heatSpreadDeg: 4.5, // enables ace conserveSpreadHeat (highHeat=68, resume=46 -> long ~1.8s vent hold!)
+      },
+      hull: { maxHp: 500, tideClearRepair: 0 },
+    };
+    const soloFallbackTide: TideDef = {
+      ...TIDES[0]!,
+      tideNumber: 1,
+      label: 'C5-4 紧急打断',
+      hpScale: 1,
+      groups: [],
+    };
+    const emergencyRes = simulateRun({
+      data: {
+        turrets: [ventTurret],
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: [soloFallbackTide],
+        tidebringers: [fallbackBoss],
+      },
+      turretId: ventTurret.id,
+      seed: 8542,
+      profile: 'ace',
+      enableDraft: false,
+    });
+    expect(emergencyRes.won).toBe(true);
+    expect(emergencyRes.telemetry.hullDamageTaken).toBe(0);
+
+    // 3. Wall-parked ranged_barrage guard (e.x > 2 / 0.75):
+    //    Wall-parked Veilcaster P3 stops firing ranged_barrage and deals melee only (no barrage + melee double-dip).
+    const wallParkP1: TidebringerPhaseDef = {
+      phaseIndex: 1,
+      name: '贴墙停射检验',
+      hpThresholdRatio: 1,
+      transitionStaggerSec: 0,
+      speed: 1500, // reaches wall x=0 in 0.60s before first barrage cooldown (1.5s)
+      stopRange: 0,
+      shieldGrantRatio: 0,
+      shieldDamageReduction: 0,
+      armorHardness: 0,
+      knockbackResist: 1,
+      pressure: {
+        kind: 'ranged_barrage',
+        range: 600,
+        intervalSec: 1.5,
+        telegraphSec: 0.1,
+        projectileCount: 4,
+        damagePerHit: 50, // 200 dmg if it fired while parked
+      },
+    };
+    const wallParkBoss: TidebringerDef = {
+      ...TIDEBRINGER_BY_ID['tidebringer-veilcaster'],
+      id: 'tidebringer-veilcaster',
+      tideNumber: 1,
+      spawnDelaySec: 0,
+      baseHp: 200,
+      contactDamage: 5,
+      attackCooldownSec: 2.0,
+      phases: [
+        wallParkP1,
+        { ...wallParkP1, phaseIndex: 2, hpThresholdRatio: 0.02 },
+        { ...wallParkP1, phaseIndex: 3, hpThresholdRatio: 0.01 },
+      ],
+    };
+    const slowKillTurret: TurretDef = {
+      ...TURRET_BY_ID['ridgebreaker'],
+      stats: {
+        ...TURRET_BY_ID['ridgebreaker'].stats,
+        damage: 20, // kills 200hp boss in ~5s (2-3 melee swings = 10-15 dmg, NEVER 200+ barrage dmg!)
+        fireRate: 2.0,
+        pierce: 1,
+        heatPerShot: 0,
+        range: 900,
+        critChance: 0,
+      },
+      hull: { maxHp: 500, tideClearRepair: 0 },
+    };
+    const wallParkRes = simulateRun({
+      data: {
+        turrets: [slowKillTurret],
+        cards: UPGRADE_CARDS,
+        ashlings: ASHLINGS,
+        tides: [soloFallbackTide],
+        tidebringers: [wallParkBoss],
+      },
+      turretId: slowKillTurret.id,
+      seed: 8543,
+      profile: 'tactical',
+      enableDraft: false,
+    });
+    expect(wallParkRes.won).toBe(true);
+    expect(wallParkRes.telemetry.hullDamageTaken).toBeLessThan(50);
   });
 });
