@@ -332,6 +332,10 @@ export function hashSimState(state: SimState): string {
     if (p.isHighThrottleShot === true) {
       h = hashInt32(h, 0x51a7c3);
     }
+    if (p.emberPlantsCount !== undefined && p.emberPlantsCount > 0) {
+      h = hashInt32(h, 0x454d4231);
+      h = hashInt32(h, p.emberPlantsCount);
+    }
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);
@@ -583,6 +587,18 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, em?.aegisEmpoweredMaxShots ?? 0);
   h = hashInt32(h, em?.aegisEmpoweredRemainingTicks ?? 0);
   h = hashInt32(h, em?.aegisEmpoweredShotsLeft ?? 0);
+  if (
+    em !== undefined &&
+    em.aegisMaxShieldForgedPerTide !== undefined &&
+    em.aegisMaxShieldForgedPerTide > 0
+  ) {
+    h = hashInt32(h, 0x41454731);
+    h = hashFloat64(h, em.aegisMaxShieldForgedPerTide);
+  }
+  if (em !== undefined && em.aegisForgedInTide !== undefined && em.aegisForgedInTide > 0) {
+    h = hashInt32(h, 0x41454732);
+    h = hashFloat64(h, em.aegisForgedInTide);
+  }
   h = hashBool(h, em?.hasShoulderAutocannon === true);
   h = hashInt32(h, em?.shoulderFireIntervalTicks ?? 0);
   h = hashFloat64(h, em?.shoulderTurretDamage ?? 0);
@@ -680,6 +696,10 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.bulwarkNormalKnockbackMult ?? 1);
   h = hashFloat64(h, em?.bulwarkDirectDamageMult ?? 1);
   h = hashFloat64(h, em?.bulwarkAbsorbedAccum ?? 0);
+  if (em !== undefined && em.bulwarkRebuiltInTide !== undefined && em.bulwarkRebuiltInTide > 0) {
+    h = hashInt32(h, 0x42554c31);
+    h = hashFloat64(h, em.bulwarkRebuiltInTide);
+  }
   const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;
   h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);
   if (Array.isArray(lastOfferedRuleCardIds)) {
