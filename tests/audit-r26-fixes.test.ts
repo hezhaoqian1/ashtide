@@ -330,8 +330,10 @@ describe('R26 Audit Fixes (Core)', () => {
         maxHp: 50000,
         upgradeCards: UPGRADE_CARDS,
       });
-      if (!sim.appliedUpgrades.includes('ballistics-shrapnel-deathburst')) {
-        expect(applyUpgradeCard(sim, 'ballistics-shrapnel-deathburst', UPGRADE_CARDS)).toBe(true);
+      const extraCardId =
+        turretId === 'cinderlob' ? 'chassis-kill-vent' : 'ballistics-shrapnel-deathburst';
+      if (!sim.appliedUpgrades.includes(extraCardId)) {
+        expect(applyUpgradeCard(sim, extraCardId, UPGRADE_CARDS)).toBe(true);
       }
       return sim;
     };

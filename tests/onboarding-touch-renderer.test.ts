@@ -10,6 +10,7 @@ import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_BOSS_Y,
+  ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
   ONBOARDING_ROAD_GUIDE_Y,
   ONBOARDING_STEP_BADGE_HEIGHT,
@@ -1063,6 +1064,84 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     expect(shouldDeferOnboardingBanner(Number.NaN)).toBe(false);
     expect(shouldDeferOnboardingBanner(Number.POSITIVE_INFINITY)).toBe(false);
     expect(shouldDeferOnboardingBanner(Number.NEGATIVE_INFINITY)).toBe(false);
+  });
+
+  it('Ashencrown Live Law Badge clearance: ONBOARDING_BANNER_LAW_BADGE_Y=136 clears y=109..129 & Boss warning 216+, preserves Boss/normal layouts with 0 GC & 0 earcut', () => {
+    expect(ONBOARDING_BANNER_LAW_BADGE_Y).toBe(136);
+
+    const normalBanner = getOnboardingBannerRect(false, true);
+    const bossBanner = getOnboardingBannerRect(true, false);
+    const lawBanner = getOnboardingBannerRect(true, true);
+
+    // Zero stray shift when bossBarActive=false, normal Boss shift when bossLawBadgeActive=false
+    expect(normalBanner).toBe(ONBOARDING_BANNER_RECT);
+    expect(normalBanner.y).toBe(74);
+    expect(bossBanner).toBe(getOnboardingBannerRect(true));
+    expect(bossBanner.y).toBe(ONBOARDING_BANNER_BOSS_Y);
+
+    // Frozen zero-GC Law Badge banner clears Live Law Badge (109..129) by >= 7px and Boss warning (216+) by 50px
+    expect(getOnboardingBannerRect(true, true)).toBe(lawBanner);
+    expect(Object.isFrozen(lawBanner)).toBe(true);
+    expect(lawBanner.x).toBe(ONBOARDING_BANNER_RECT.x);
+    expect(lawBanner.y).toBe(136);
+    expect(lawBanner.w).toBe(ONBOARDING_BANNER_RECT.w);
+    expect(lawBanner.h).toBe(ONBOARDING_BANNER_RECT.h);
+    expect(lawBanner.y).toBeGreaterThan(129);
+    expect(lawBanner.y - 129).toBeGreaterThanOrEqual(7);
+    expect(lawBanner.y + lawBanner.h).toBe(166);
+    expect(lawBanner.y + lawBanner.h).toBeLessThan(216);
+    expect(ONBOARDING_ROAD_GUIDE_Y).toBeGreaterThan(lawBanner.y + lawBanner.h);
+
+    // Step badge aligns strictly inside Law Badge banner with zero GC
+    const lawBadge = getOnboardingStepBadgeRect(true, true);
+    expect(getOnboardingStepBadgeRect(true, true)).toBe(lawBadge);
+    expect(Object.isFrozen(lawBadge)).toBe(true);
+    expect(lawBadge.w).toBe(ONBOARDING_STEP_BADGE_WIDTH);
+    expect(lawBadge.h).toBe(ONBOARDING_STEP_BADGE_HEIGHT);
+    expect(lawBadge.y).toBe(141);
+    expect(rectContains(lawBanner, lawBadge)).toBe(true);
+    expect(getOnboardingStepBadgeRect(true, false)).toBe(getOnboardingStepBadgeRect(true));
+    expect(getOnboardingStepBadgeRect(false, true)).toBe(getOnboardingStepBadgeRect(false));
+
+    // drawOnboardingCue with bossBarActive=true & bossLawBadgeActive=true paints banner & badge strictly inside y=136..166 with 0 earcut
+    const ctrl = new OnboardingFlowController({ initialProgress: DEFAULT_ONBOARDING_PROGRESS });
+    const aimView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 250,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    const rec = createStrictRecorder();
+    drawOnboardingCue(rec.g, {
+      view: aimView,
+      bossBarActive: true,
+      bossLawBadgeActive: true,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    assertCleanRecorder(rec);
+    assertInsideViewport(rec);
+    const topBandRects = rec.rects.filter((r) => r.y < 200);
+    expect(topBandRects).toHaveLength(6); // chassis + 4 border rects + step badge
+    for (const r of topBandRects) {
+      expect(r.y).toBeGreaterThanOrEqual(136);
+      expect(r.y + r.h).toBeLessThanOrEqual(166);
+    }
+
+    // deferBanner=true still suppresses Law Badge-shifted banner while preserving mid-highway road_aim chevrons
+    const recDeferred = createStrictRecorder();
+    drawOnboardingCue(recDeferred.g, {
+      view: aimView,
+      bossBarActive: true,
+      bossLawBadgeActive: true,
+      flashEnabled: true,
+      flashIntensity: 1,
+      deferBanner: true,
+    });
+    assertCleanRecorder(recDeferred);
+    expect(recDeferred.rects.filter((r) => r.y < 200)).toHaveLength(0);
+    expect(recDeferred.tris).toHaveLength(2);
   });
 });
 

@@ -378,21 +378,21 @@ describe('boss-bench: real engine encounters, determinism, and formatting', () =
   });
 
   it('tracks Tide 10 Veilcaster shield tether breaks, ranged barrages, and scaled vs raw tunings', () => {
-    const ridgeReport = runBossBenchmark({
+    const tideReelReport = runBossBenchmark({
       tides: [10],
       runs: 1,
       seed: 20261129,
-      turret: 'ridgebreaker',
+      turret: 'tidereel',
       mode: 'scaled',
     });
-    const ridgeRun = ridgeReport.runs[0]!;
-    expect(ridgeReport.byTide[0]!.bossId).toBe('tidebringer-veilcaster');
-    expect(ridgeRun.appliedTunings.length).toBe(4);
-    expect(ridgeRun.reachedPhase2).toBe(true);
-    expect(ridgeRun.tetherBreakSec).not.toBeNull();
-    expect(ridgeRun.tetherBreakSec!).toBeGreaterThan(0);
-    expect(ridgeRun.barrageCount).toBeGreaterThanOrEqual(1);
-    expect(ridgeRun.hullDamageTaken).toBe(ridgeRun.startingMaxHp - ridgeRun.remainingHp);
+    const tideReelRun = tideReelReport.runs[0]!;
+    expect(tideReelReport.byTide[0]!.bossId).toBe('tidebringer-veilcaster');
+    expect(tideReelRun.appliedTunings.length).toBe(4);
+    expect(tideReelRun.reachedPhase2).toBe(true);
+    expect(tideReelRun.tetherBreakSec).not.toBeNull();
+    expect(tideReelRun.tetherBreakSec!).toBeGreaterThan(0);
+    expect(tideReelRun.barrageCount).toBeGreaterThanOrEqual(1);
+    expect(tideReelRun.hullDamageTaken).toBe(tideReelRun.startingMaxHp - tideReelRun.remainingHp);
 
     const mawScaled = runBossBenchmark({
       tides: [10],

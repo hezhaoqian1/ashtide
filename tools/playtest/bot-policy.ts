@@ -130,7 +130,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
   const MAX_AIM_Y = 844;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
-    ashrain: 2.66,
+    ashrain: 3.36,
     ashlance: 12.0,
     tidereel: 14.2,
     mawbore: 16.2,
@@ -140,11 +140,11 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
 
   const BASE_FIRE_RATE: Readonly<Record<string, number>> = {
     ashrain: 8.9,
-    ashlance: 2.0,
-    tidereel: 1.5,
-    mawbore: 1.8,
-    ridgebreaker: 1.58,
-    cinderlob: 0.96,
+    ashlance: 2.55,
+    tidereel: 1.68,
+    mawbore: 1.6,
+    ridgebreaker: 1.62,
+    cinderlob: 1.16,
   };
 
   const TIER_HEAT_MULT: readonly [number, number, number, number] = [0.45, 1.0, 1.2, 1.9];
@@ -259,19 +259,19 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           speed = 69; // 92 * 0.75
           break;
         case 'ash-dragger':
-          speed = 30; // 40 * 0.75
+          speed = 34.5; // 46 * 0.75
           break;
         case 'fissure-husk':
-          speed = 34.5; // 46 * 0.75
+          speed = 37.5; // 50 * 0.75
           break;
         case 'slag-carapace':
           speed = 24; // 32 * 0.75
           break;
         case 'ember-spitter':
-          speed = a.simY >= 325 ? 0 : 48; // 64 * 0.75, stopY = 820 - 660 * 0.75 = 325
+          speed = a.simY >= 325 ? 0 : 127.5; // 170 * 0.75, stopY = 820 - 660 * 0.75 = 325
           break;
         default:
-          speed = 30;
+          speed = 34.5;
           break;
       }
     }
@@ -307,11 +307,11 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
   ): number {
     let fireRate = BASE_FIRE_RATE[turretId] ?? 2.0;
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
-      fireRate *= 0.58;
+      fireRate *= 0.6;
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {
-      fireRate *= 1 + 0.009 * feedServoStacks;
+      fireRate *= 1 + 0.011 * feedServoStacks;
     }
     if (hasCard(appliedCardIds, 'survival-redline-adrenaline')) {
       const missingHpRatio =
@@ -322,7 +322,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         maxHp > 0
           ? clamp(1 - hp / maxHp, 0, 1)
           : 0;
-      fireRate *= 1 + 1.7 * missingHpRatio;
+      fireRate *= 1 + 1.6 * missingHpRatio;
     }
     return fireRate;
   }
@@ -335,10 +335,14 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
   ): number {
     let heatPerShot = BASE_HEAT_PER_SHOT[turretId] ?? 12.0;
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
-      heatPerShot *= 1.72;
+      heatPerShot *= 1.66;
     }
     if (hasCard(appliedCardIds, 'chassis-overheat-blast')) {
-      heatPerShot *= 1.1;
+      heatPerShot *= 1.12;
+    }
+    const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
+    if (feedServoStacks > 0) {
+      heatPerShot *= Math.pow(0.995, feedServoStacks);
     }
     if (hasCard(appliedCardIds, 'survival-redline-adrenaline')) {
       const missingHpRatio =
@@ -349,7 +353,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         maxHp > 0
           ? clamp(1 - hp / maxHp, 0, 1)
           : 0;
-      heatPerShot *= 1 + 0.7 * missingHpRatio;
+      heatPerShot *= 1 + 0.58 * missingHpRatio;
     }
     return heatPerShot;
   }
@@ -1249,7 +1253,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       return { action: 'none', holdFire: imminentOverheatAtT0, safeCeiling };
     }
 
-    // [R25-1.3 / R26-1.1] Active manual_vent_barrier (survival-emergency-purge-shield): vent 46% -> <=34%
+    // [R25-1.3 / R26-1.1] Active manual_vent_barrier (survival-emergency-purge-shield): vent 56% -> <=47%
     // via RMB holdFire ONLY on a bounded cooldown when hurt (hpRatio < 0.80, safe highway maxSimY < 560,
     // cooldown >= 540t) OR during a genuinely quiet opening window (maxSimY < 380, cooldown >= 600t).
     // Step down out of Tier 2/3 while holding fire so breach aborts never drop out of Tier 3 at fireCooldown=0.
@@ -1275,7 +1279,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       if (
         !controller.ventBarrierCycleActive &&
         (hurtVentWindow || quietVentWindow) &&
-        heatRatio >= 0.46 &&
+        heatRatio >= 0.56 &&
         heatRatio < 0.84 &&
         !hasHeatFlareTelegraph
       ) {
@@ -1285,7 +1289,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         if (maxAsherSimY >= 600 || hasHeatFlareTelegraph) {
           controller.ventBarrierCycleActive = false;
           controller.lastVentBarrierTick = Math.max(controller.lastVentBarrierTick, tick - 360);
-        } else if (heatRatio <= 0.34) {
+        } else if (heatRatio <= 0.47) {
           controller.ventBarrierCycleActive = false;
           controller.lastVentBarrierTick = tick;
         } else {
@@ -1364,9 +1368,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     };
 
     // [C1-1] While a heavy cannon (reloadTicks >= 16) is mid-reload after a verified Tier-1 shot,
-    // keep at least 6 ticks of pre-shot safety margin (and <= 72% of effective reload) while
+    // keep at least 6 ticks of pre-shot safety margin (and <= 82% of effective reload) while
     // cooling passively at full coolRate instead of dropping to Tier 0 on tick +1 after every shot.
-    const safeMidReloadWindow = Math.min(Math.floor(reloadTicks * 0.72), reloadTicks - 6);
+    const safeMidReloadWindow = Math.min(Math.floor(reloadTicks * 0.82), reloadTicks - 6);
     const inSafeMidReload =
       currentTier === 1 &&
       controller.lastShotTier === 1 &&

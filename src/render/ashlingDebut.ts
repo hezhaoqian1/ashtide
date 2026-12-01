@@ -4,7 +4,7 @@
  * WCAG 1.4.11 (>= 3.0:1 vs #25282f) and strict 0% <= 25% <= 50% <= 100% monotonicity.
  */
 
-import { ASHLING_DEBUT_BY_TIDE } from '../data/ashlingsExpansion.ts';
+import { ASHLING_DEBUT_BY_TIDE, type AshlingDebutMeta } from '../data/ashlingsExpansion.ts';
 import { clamp, clamp01, sanitizeDtMs } from './config';
 
 export const ASHLING_DEBUT_FADE_IN_MS = 160;
@@ -14,7 +14,7 @@ export const ASHLING_DEBUT_TOTAL_MS =
   ASHLING_DEBUT_FADE_IN_MS + ASHLING_DEBUT_HOLD_MS + ASHLING_DEBUT_FADE_OUT_MS;
 
 export const ASHLING_DEBUT_PLATE_BASE_Y = 74;
-export const ASHLING_DEBUT_PLATE_HEIGHT = 50;
+export const ASHLING_DEBUT_PLATE_HEIGHT = 46;
 export const ASHLING_DEBUT_PLATE_MARGIN_X = 56;
 export const ASHLING_DEBUT_BACKDROP_HEX = 0x0c0f15;
 
@@ -105,6 +105,43 @@ export class AshlingDebutBannerController {
       return false;
     }
 
+    this.activateMeta(meta);
+    return true;
+  }
+
+  /**
+   * Arrival-synced zero-allocation debut trigger: fires on the exact tick the debuting
+   * Ashling species first crosses below `topEngageY` (`y + radius > topEngageY`).
+   */
+  public onSpeciesEmerged(
+    tideNumber: number,
+    ashers: readonly {
+      readonly kind: string;
+      readonly hp: number;
+      readonly y: number;
+      readonly radius: number;
+    }[],
+    topEngageY: number,
+    isStressMode: boolean,
+  ): boolean {
+    if (isStressMode || !Number.isFinite(tideNumber) || !Number.isFinite(topEngageY)) {
+      return false;
+    }
+    const meta = ASHLING_DEBUT_BY_TIDE[Math.trunc(tideNumber)];
+    if (meta === undefined || this.shownAshlingIds.has(meta.ashlingId)) {
+      return false;
+    }
+    for (let i = 0; i < ashers.length; i += 1) {
+      const asher = ashers[i]!;
+      if (asher.hp > 0 && asher.kind === meta.ashlingId && asher.y + asher.radius > topEngageY) {
+        this.activateMeta(meta);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private activateMeta(meta: AshlingDebutMeta): void {
     this.shownAshlingIds.add(meta.ashlingId);
     this.active = true;
     this.elapsedMs = 0;
@@ -114,7 +151,6 @@ export class AshlingDebutBannerController {
     this.viewScratch.accentHex = meta.accentHex;
     this.viewScratch.steadyAccentHex = meta.steadyAccentHex;
     this.syncViewState();
-    return true;
   }
 
   public update(rawDtMs: number): void {
@@ -189,7 +225,7 @@ export class AshlingDebutBannerController {
 }
 
 /**
- * Draws the industrial Ashling debut banner plate cleanly below the top HUD (y in [74, 124]).
+ * Draws the industrial Ashling debut banner plate cleanly below the top HUD (y in [74, 120]).
  * Strictly zero strokePath (pure fillRect), WCAG >= 3.0:1 vs #25282f, monotonic 0/25/50/100%.
  */
 export function drawAshlingDebutBannerPlate(

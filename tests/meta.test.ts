@@ -2966,7 +2966,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
     const expectedLockedSubtext: Readonly<Record<string, string>> = {
       'chassis-cold-bore-chamber': '65灰 · 冷枪首弹增伤',
       'survival-recoil-bulwark': '75灰 · 停火缓慢修墙',
-      'ballistics-shrapnel-deathburst': '85灰 · 击杀溅射爆炸',
+      'ballistics-shrapnel-deathburst': '85灰 · 不适余烬 · 击杀溅射爆炸',
       'tide-glass-bounty': '95灰 · 不适断脊 · 脆皮高回报',
     };
 
@@ -3004,7 +3004,11 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
         if (excluded.includes(turret.id)) {
           expect(unlockedText).toBe('已入池（当前炮型不抽取）');
         } else if (excluded.length > 0) {
-          expect(unlockedText).toBe('已入池 · 不适断脊');
+          expect(unlockedText).toBe(
+            entry.id === 'ballistics-shrapnel-deathburst'
+              ? '已入池 · 不适余烬'
+              : '已入池 · 不适断脊',
+          );
         } else {
           expect(unlockedText).toBe('已入池 · 局内可抽取');
         }

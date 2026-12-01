@@ -638,11 +638,11 @@ describe('R30-A 5-Category Quality Audit Regressions (D1..D5)', () => {
     s.aimX = 270;
     s.aimY = 60;
 
-    // Steady hold state of Ashling debut banner (Tide 6 Slag Aegis, y=74..124)
+    // Steady hold state of Ashling debut banner (Tide 6 Slag Aegis, compact R1.5 h=46 -> y=74..120)
     expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
     s.ashlingDebutBanner.update(160);
     const debutBottomHold = s.getAshlingDebutPlateBottomY();
-    expect(debutBottomHold).toBeGreaterThanOrEqual(124);
+    expect(debutBottomHold).toBeGreaterThanOrEqual(120);
 
     s.renderWorld(1);
     expect(s.overheatReticleLabel.visible).toBe(true);
@@ -651,11 +651,11 @@ describe('R30-A 5-Category Quality Audit Regressions (D1..D5)', () => {
       `overheatReticleLabel.y=${s.overheatReticleLabel.y} must clear Ashling debut plate bottom (${debutBottomHold} + 12 = ${debutBottomHold + 12})`,
     ).toBeGreaterThanOrEqual(debutBottomHold + 12);
 
-    // Fade-in state (plateY=80..130 -> debutBottom=130 -> labelY >= 142)
+    // Fade-in state (plateY=80..126 -> debutBottom=126 -> labelY >= 138)
     s.ashlingDebutBanner.reset();
     expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
     const debutBottomFadeIn = s.getAshlingDebutPlateBottomY();
-    expect(debutBottomFadeIn).toBeGreaterThanOrEqual(130);
+    expect(debutBottomFadeIn).toBeGreaterThanOrEqual(126);
 
     s.renderWorld(1);
     expect(s.overheatReticleLabel.visible).toBe(true);
@@ -670,7 +670,7 @@ describe('R30-A 5-Category Quality Audit Regressions (D1..D5)', () => {
     expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
     s.ashlingDebutBanner.update(160);
     const debutBottomDirect = s.getAshlingDebutPlateBottomY();
-    expect(debutBottomDirect).toBeGreaterThanOrEqual(124);
+    expect(debutBottomDirect).toBeGreaterThanOrEqual(120);
     s.renderWorld(1);
     expect(s.overheatReticleLabel.visible).toBe(true);
     expect(
@@ -738,7 +738,8 @@ describe('R30-A 5-Category Quality Audit Regressions (D1..D5)', () => {
     s.stressTargetCount = 0;
 
     expect(setBoundsSpy).toHaveBeenCalledTimes(5);
-    expect(receivedTops).toEqual([118, 140, 294, 110, TOP_ENGAGE_Y - 8]);
+    // With R28-A3/R29-D3 (9fbc500) active combat onboarding clears Boss bar (148+6=154) and Law Badge (166+6=172).
+    expect(receivedTops).toEqual([154, 172, 294, 110, TOP_ENGAGE_Y - 8]);
     expect(receivedRefs[0]).not.toBeNull();
     for (let i = 1; i < receivedRefs.length; i += 1) {
       expect(

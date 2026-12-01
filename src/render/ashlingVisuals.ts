@@ -59,16 +59,6 @@ const SLAG_AEGIS_CORE_FLASH_INNER = 0xfffbeb;
 
 const TWO_PI = Math.PI * 2;
 
-function buildUnitArcTable(startRad: number, endRad: number, segments: number): Float32Array {
-  const table = new Float32Array((segments + 1) * 2);
-  for (let i = 0; i <= segments; i += 1) {
-    const a = startRad + ((endRad - startRad) * i) / segments;
-    table[i * 2] = Math.cos(a);
-    table[i * 2 + 1] = Math.sin(a);
-  }
-  return table;
-}
-
 function buildUnitCircleTable(segments: number): Float32Array {
   const table = new Float32Array(segments * 2);
   const step = TWO_PI / segments;
@@ -80,10 +70,76 @@ function buildUnitCircleTable(segments: number): Float32Array {
   return table;
 }
 
-const TOWER_SHIELD_ARC_UNIT_8 = buildUnitArcTable(0.14 * Math.PI, 0.86 * Math.PI, 8);
+/**
+ * Computes unit-length (miter-scaled at corners) outward normals pointing toward the advancing
+ * front (+y) for a left-to-right polyline in radius-normalized coordinates.
+ */
+function buildPolylineOutwardMiterNormals(pos: Float32Array): Float32Array {
+  const pts = pos.length >> 1;
+  const norms = new Float32Array(pts * 2);
+  if (pts < 2) {
+    return norms;
+  }
+  const segCount = pts - 1;
+  const segNx = new Float64Array(segCount);
+  const segNy = new Float64Array(segCount);
+  for (let s = 0; s < segCount; s += 1) {
+    const dx = pos[(s + 1) * 2]! - pos[s * 2]!;
+    const dy = pos[(s + 1) * 2 + 1]! - pos[s * 2 + 1]!;
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-9) {
+      segNx[s] = -dy / len;
+      segNy[s] = dx / len;
+    } else {
+      segNx[s] = 0;
+      segNy[s] = 1;
+    }
+  }
+
+  norms[0] = segNx[0]!;
+  norms[1] = segNy[0]!;
+  norms[(pts - 1) * 2] = segNx[segCount - 1]!;
+  norms[(pts - 1) * 2 + 1] = segNy[segCount - 1]!;
+
+  for (let i = 1; i < pts - 1; i += 1) {
+    const nxA = segNx[i - 1]!;
+    const nyA = segNy[i - 1]!;
+    const nxB = segNx[i]!;
+    const nyB = segNy[i]!;
+    const bx = nxA + nxB;
+    const by = nyA + nyB;
+    const bLen = Math.hypot(bx, by);
+    if (bLen > 1e-9) {
+      const ux = bx / bLen;
+      const uy = by / bLen;
+      const dot = Math.max(0.5, ux * nxA + uy * nyA);
+      const scale = Math.min(1.4, 1 / dot);
+      norms[i * 2] = ux * scale;
+      norms[i * 2 + 1] = uy * scale;
+    } else {
+      norms[i * 2] = nxA;
+      norms[i * 2 + 1] = nyA;
+    }
+  }
+  return norms;
+}
+
+// Broad flat-chamfered 6-segment siege-barricade prow wall (7 precomputed verts, span = 2.72r):
+// angled left wing -> wide flat front ram face -> angled right wing; all 12 tris sit below cy + 0.5r.
+const BARRICADE_PROW_POS_7 = new Float32Array([
+  -1.36, 0.58,
+  -1.12, 0.88,
+  -0.74, 1.12,
+  0.0, 1.12,
+  0.74, 1.12,
+  1.12, 0.88,
+  1.36, 0.58,
+]);
+const BARRICADE_PROW_NORM_7 = buildPolylineOutwardMiterNormals(BARRICADE_PROW_POS_7);
 const SHATTER_RING_UNIT_16 = buildUnitCircleTable(16);
 const CORE_DISK_UNIT_8 = buildUnitCircleTable(8);
 const POLY_SCRATCH = new Float64Array(16);
+const SHARD_TRIG_SCRATCH = new Float64Array(SHIELD_SHATTER_SHARD_COUNT * 2);
 
 const SHARD_BASE_ANGLES_4 = new Float32Array([
   0.2 * Math.PI,
@@ -249,36 +305,41 @@ function fillThickLineFast(
   g.strokePath();
 }
 
-function drawArcFast(
+function drawBarricadeStripFast(
   g: AshlingVisualGraphicsLike,
   cx: number,
   cy: number,
   r: number,
-  table: Float32Array,
-  width: number,
+  posTable: Float32Array,
+  normTable: Float32Array,
+  innerOffsetPx: number,
+  outerOffsetPx: number,
   color: number,
   alpha: number,
 ): void {
-  const pts = table.length >> 1;
-  if (pts < 2 || r <= 0) {
+  const pts = posTable.length >> 1;
+  if (pts < 2 || !Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
   }
   if (typeof g.fillTriangle === 'function') {
     g.fillStyle(color, alpha);
-    const halfW = width * 0.5;
-    const innerR = Math.max(0.5, r - halfW);
-    const outerR = r + halfW;
-    let prevInX = cx + table[0]! * innerR;
-    let prevInY = cy + table[1]! * innerR;
-    let prevOutX = cx + table[0]! * outerR;
-    let prevOutY = cy + table[1]! * outerR;
+    const x0 = cx + posTable[0]! * r;
+    const y0 = cy + posTable[1]! * r;
+    const nx0 = normTable[0]!;
+    const ny0 = normTable[1]!;
+    let prevInX = x0 + nx0 * innerOffsetPx;
+    let prevInY = y0 + ny0 * innerOffsetPx;
+    let prevOutX = x0 + nx0 * outerOffsetPx;
+    let prevOutY = y0 + ny0 * outerOffsetPx;
     for (let i = 1; i < pts; i += 1) {
-      const ux = table[i * 2]!;
-      const uy = table[i * 2 + 1]!;
-      const inX = cx + ux * innerR;
-      const inY = cy + uy * innerR;
-      const outX = cx + ux * outerR;
-      const outY = cy + uy * outerR;
+      const px = cx + posTable[i * 2]! * r;
+      const py = cy + posTable[i * 2 + 1]! * r;
+      const nx = normTable[i * 2]!;
+      const ny = normTable[i * 2 + 1]!;
+      const inX = px + nx * innerOffsetPx;
+      const inY = py + ny * innerOffsetPx;
+      const outX = px + nx * outerOffsetPx;
+      const outY = py + ny * outerOffsetPx;
       g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
       g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
       prevInX = inX;
@@ -288,11 +349,16 @@ function drawArcFast(
     }
     return;
   }
+  const midOff = (innerOffsetPx + outerOffsetPx) * 0.5;
+  const width = Math.max(1, Math.abs(outerOffsetPx - innerOffsetPx));
   g.lineStyle(width, color, alpha);
   g.beginPath();
-  g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+  g.moveTo(cx + posTable[0]! * r + normTable[0]! * midOff, cy + posTable[1]! * r + normTable[1]! * midOff);
   for (let i = 1; i < pts; i += 1) {
-    g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+    g.lineTo(
+      cx + posTable[i * 2]! * r + normTable[i * 2]! * midOff,
+      cy + posTable[i * 2 + 1]! * r + normTable[i * 2 + 1]! * midOff,
+    );
   }
   g.strokePath();
 }
@@ -309,7 +375,7 @@ function drawRingFast(
   clipBounds?: TurretClipBounds,
 ): void {
   const count = table.length >> 1;
-  if (count < 3 || r <= 0) {
+  if (count < 3 || !Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
   }
   if (isFastTriangleGraphics(g)) {
@@ -403,7 +469,7 @@ function fillDiskFast(
   table: Float32Array,
 ): void {
   const count = table.length >> 1;
-  if (count < 3 || r <= 0) {
+  if (count < 3 || !Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
     return;
   }
   if (typeof g.fillTriangle === 'function') {
@@ -447,27 +513,23 @@ export function writeExpansionAshlingHullVerts(
     return 0;
   }
 
+  const safeStride = Number.isFinite(stride) ? stride : 0;
+
   if (asher.shield > 0) {
-    // Shielded Slag-Aegis: broad-shouldered fortress bulwark silhouette (9 convex verts)
-    out[0] = cx - r * 0.76;
-    out[1] = cy - r * 0.9;
-    out[2] = cx + r * 0.76;
-    out[3] = cy - r * 0.9;
-    out[4] = cx + r * 1.14;
-    out[5] = cy - r * 0.34 + stride * 0.25;
-    out[6] = cx + r * 1.08;
-    out[7] = cy + r * 0.44 + stride * 0.25;
-    out[8] = cx + r * 0.54;
-    out[9] = cy + r * 1.06;
-    out[10] = cx;
-    out[11] = cy + r * 1.14;
-    out[12] = cx - r * 0.54;
-    out[13] = cy + r * 1.06;
-    out[14] = cx - r * 1.08;
-    out[15] = cy + r * 0.44 - stride * 0.25;
-    out[16] = cx - r * 1.14;
-    out[17] = cy - r * 0.34 - stride * 0.25;
-    return 9;
+    // Shielded Slag-Aegis: broad flat-prow hexagonal bastion chassis (width = 2.40r, 6 strictly convex clockwise verts)
+    out[0] = cx - r * 0.92;
+    out[1] = cy - r * 0.86;
+    out[2] = cx + r * 0.92;
+    out[3] = cy - r * 0.86;
+    out[4] = cx + r * 1.2;
+    out[5] = cy - r * 0.16 + safeStride * 0.18;
+    out[6] = cx + r * 0.96;
+    out[7] = cy + r * 0.82;
+    out[8] = cx - r * 0.96;
+    out[9] = cy + r * 0.82;
+    out[10] = cx - r * 1.2;
+    out[11] = cy - r * 0.16 - safeStride * 0.18;
+    return 6;
   }
 
   // Unshielded Slag-Aegis: dramatically contracted fragile inner endoskeleton (8 convex verts)
@@ -476,15 +538,15 @@ export function writeExpansionAshlingHullVerts(
   out[2] = cx + r * 0.48;
   out[3] = cy - r * 0.68;
   out[4] = cx + r * 0.72;
-  out[5] = cy - r * 0.16 + stride * 0.3;
+  out[5] = cy - r * 0.16 + safeStride * 0.3;
   out[6] = cx + r * 0.58;
-  out[7] = cy + r * 0.42 + stride * 0.2;
+  out[7] = cy + r * 0.42 + safeStride * 0.2;
   out[8] = cx;
   out[9] = cy + r * 0.92;
   out[10] = cx - r * 0.58;
-  out[11] = cy + r * 0.42 - stride * 0.2;
+  out[11] = cy + r * 0.42 - safeStride * 0.2;
   out[12] = cx - r * 0.72;
-  out[13] = cy - r * 0.16 - stride * 0.3;
+  out[13] = cy - r * 0.16 - safeStride * 0.3;
   out[14] = cx - r * 0.48;
   out[15] = cy - r * 0.68;
   return 8;
@@ -492,8 +554,9 @@ export function writeExpansionAshlingHullVerts(
 
 /**
  * Draws full-detail Slag-Aegis armor overlay:
- * - Shielded (shield > 0): heavy riveted steel pauldrons + warm-gold twin visors + curved dark-steel
- *   & ice-cyan edged front tower-shield slab with golden center & flank rivets.
+ * - Shielded (shield > 0): twin forged iron flank bastion clamps + twin vertical gold bastion stripes +
+ *   bold warm-gold ocular visors + broad flat-chamfered 6-segment siege-barricade prow wall (width = 2.72r,
+ *   30 overlay triangles total: 12 dark-steel + 12 cyan energy bevel + 6 gold barricade bolts).
  * - Unshielded (shield <= 0): exposed dark furnace cavity + < 1.7 Hz pulsing warm-gold fragile core
  *   + jagged broken-armor flank cracks + slender visors (strictly ZERO 0x67e8f9 triangles).
  */
@@ -508,70 +571,12 @@ export function drawSlagAegisDetailOverlay(
   flashIntensity: number,
   visualTimeMs: number,
 ): void {
+  if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+    return;
+  }
+  const safeStride = Number.isFinite(stride) ? stride : 0;
+
   if (asher.shield > 0) {
-    // 1. Heavy riveted steel shoulder pauldrons
-    const padW = r * 0.32;
-    const padH = r * 0.86;
-    const leftPadX = cx - r * 1.1;
-    const leftPadY = cy - r * 0.38 - stride * 0.25;
-    const rightPadX = cx + r * 0.78;
-    const rightPadY = cy - r * 0.38 + stride * 0.25;
-    g.fillStyle(0x1e293b, 1);
-    g.fillRect(leftPadX - 1.4, leftPadY - 1.4, padW + 2.8, padH + 2.8);
-    g.fillRect(rightPadX - 1.4, rightPadY - 1.4, padW + 2.8, padH + 2.8);
-    g.fillStyle(0x475569, 0.96);
-    g.fillRect(leftPadX, leftPadY, padW, padH);
-    g.fillRect(rightPadX, rightPadY, padW, padH);
-    g.fillStyle(0x94a3b8, 0.9);
-    g.fillRect(leftPadX + 1, leftPadY + 1, padW - 2, 2.2);
-    g.fillRect(rightPadX + 1, rightPadY + 1, padW - 2, 2.2);
-    // Shoulder rivets
-    g.fillStyle(0xfde68a, 0.92);
-    g.fillRect(leftPadX + padW * 0.35, leftPadY + padH * 0.28, 2.2, 2.2);
-    g.fillRect(leftPadX + padW * 0.35, leftPadY + padH * 0.68, 2.2, 2.2);
-    g.fillRect(rightPadX + padW * 0.35, rightPadY + padH * 0.28, 2.2, 2.2);
-    g.fillRect(rightPadX + padW * 0.35, rightPadY + padH * 0.68, 2.2, 2.2);
-
-    // 2. Reinforced riveted furnace-steel dorsal harness
-    POLY_SCRATCH[0] = cx - r * 0.58;
-    POLY_SCRATCH[1] = cy - r * 0.7;
-    POLY_SCRATCH[2] = cx + r * 0.58;
-    POLY_SCRATCH[3] = cy - r * 0.7;
-    POLY_SCRATCH[4] = cx + r * 0.58;
-    POLY_SCRATCH[5] = cy + r * 0.22;
-    POLY_SCRATCH[6] = cx;
-    POLY_SCRATCH[7] = cy + r * 0.72;
-    POLY_SCRATCH[8] = cx - r * 0.58;
-    POLY_SCRATCH[9] = cy + r * 0.22;
-    g.fillStyle(0x1e293b, 1);
-    fillConvexPolyFast(g, POLY_SCRATCH, 5);
-
-    POLY_SCRATCH[0] = cx - r * 0.46;
-    POLY_SCRATCH[1] = cy - r * 0.58;
-    POLY_SCRATCH[2] = cx + r * 0.46;
-    POLY_SCRATCH[3] = cy - r * 0.58;
-    POLY_SCRATCH[4] = cx + r * 0.46;
-    POLY_SCRATCH[5] = cy + r * 0.16;
-    POLY_SCRATCH[6] = cx;
-    POLY_SCRATCH[7] = cy + r * 0.58;
-    POLY_SCRATCH[8] = cx - r * 0.46;
-    POLY_SCRATCH[9] = cy + r * 0.16;
-    g.fillStyle(0x475569, 0.96);
-    fillConvexPolyFast(g, POLY_SCRATCH, 5);
-
-    fillThickLineFast(g, cx - r * 0.42, cy - r * 0.22, cx, cy + r * 0.14, 2.0, 0x94a3b8, 0.92);
-    fillThickLineFast(g, cx, cy + r * 0.14, cx + r * 0.42, cy - r * 0.22, 2.0, 0x94a3b8, 0.92);
-
-    // 3. Signature warm-gold ocular visors (WCAG >= 7.5:1 vs #475569 hull)
-    g.fillStyle(0xfde68a, 1);
-    g.fillRect(cx - r * 0.46, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18));
-    g.fillRect(cx + r * 0.12, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18));
-    g.fillStyle(0xfffbeb, 0.95);
-    g.fillRect(cx - r * 0.36, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
-    g.fillRect(cx + r * 0.22, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
-
-    // 4. Broad heavy curved front tower-shield slab (16 tris each for 0x1e293b & cyan rim below cy + 0.5r)
-    // Honors Flash-OFF steady high-contrast cyan (#5ea3cc) and strict 0%<=25%<=50%<=100% ramp to #67e8f9
     const shieldFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
     const shieldRimColor =
       shieldFlash > 0
@@ -583,23 +588,88 @@ export function drawSlagAegisDetailOverlay(
         ? lerpColorHex(SLAG_AEGIS_CORE_STEADY_OUTER, SLAG_AEGIS_CORE_FLASH_OUTER, shieldFlash)
         : SLAG_AEGIS_CORE_STEADY_OUTER;
     const shieldStudAlpha = 0.9 + 0.06 * shieldFlash;
-    const slabCy = cy + r * 0.1;
-    const slabR = r + 5.5;
-    drawArcFast(g, cx, slabCy, slabR, TOWER_SHIELD_ARC_UNIT_8, 7.2, 0x1e293b, 0.96);
-    drawArcFast(g, cx, slabCy, slabR - 0.5, TOWER_SHIELD_ARC_UNIT_8, 3.6, 0x475569, 0.95);
-    drawArcFast(g, cx, slabCy, slabR + 2.7, TOWER_SHIELD_ARC_UNIT_8, 2.4, shieldRimColor, shieldRimAlpha);
 
-    // Center & flank diamond gold shield rivets
-    const studY = slabCy + slabR;
+    // 1. Twin forged iron flank bastion clamps (2 clean fillRect pairs, zero micro-rivet clutter)
+    const clampW = r * 0.3;
+    const clampH = r * 0.82;
+    const leftClampX = cx - r * 1.24;
+    const leftClampY = cy - r * 0.44 - safeStride * 0.18;
+    const rightClampX = cx + r * 0.94;
+    const rightClampY = cy - r * 0.44 + safeStride * 0.18;
+    g.fillStyle(0x1e293b, 1);
+    g.fillRect(leftClampX - 1.4, leftClampY - 1.4, clampW + 2.8, clampH + 2.8);
+    g.fillRect(rightClampX - 1.4, rightClampY - 1.4, clampW + 2.8, clampH + 2.8);
+    g.fillStyle(0x475569, 0.96);
+    g.fillRect(leftClampX, leftClampY, clampW, clampH);
+    g.fillRect(rightClampX, rightClampY, clampW, clampH);
+
+    // 2. Twin vertical gold bastion stripes (unmistakable dorsal signature vs slag-carapace)
+    const stripeW = Math.max(2.6, r * 0.14);
+    const stripeH = r * 0.88;
     g.fillStyle(shieldStudColor, shieldStudAlpha);
-    fillQuadFast(g, cx, studY - 3.2, cx + 3.2, studY, cx, studY + 3.2, cx - 3.2, studY);
-    const flankCos = 0.62;
-    const flankSin = 0.784;
-    const lStudX = cx - slabR * flankCos;
-    const rStudX = cx + slabR * flankCos;
-    const flankStudY = slabCy + slabR * flankSin;
-    fillQuadFast(g, lStudX, flankStudY - 2.2, lStudX + 2.2, flankStudY, lStudX, flankStudY + 2.2, lStudX - 2.2, flankStudY);
-    fillQuadFast(g, rStudX, flankStudY - 2.2, rStudX + 2.2, flankStudY, rStudX, flankStudY + 2.2, rStudX - 2.2, flankStudY);
+    g.fillRect(cx - r * 0.56, cy - r * 0.66, stripeW, stripeH);
+    g.fillRect(cx + r * 0.56 - stripeW, cy - r * 0.66, stripeW, stripeH);
+
+    // 3. Bold twin warm-gold ocular visors (WCAG > 11:1 vs #262c36 obsidian-iron hull)
+    g.fillStyle(0xfde68a, 1);
+    g.fillRect(cx - r * 0.48, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2));
+    g.fillRect(cx + r * 0.12, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2));
+
+    // 4. Broad flat-chamfered 6-segment siege-barricade prow wall (width = 2.72r centerline, > 3.0r outer bevel)
+    // Layer 1 (8.0px forged dark-steel wall backing 0x1e293b): exact 12 tris strictly below cy + 0.5r
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      BARRICADE_PROW_POS_7,
+      BARRICADE_PROW_NORM_7,
+      -4.0,
+      4.0,
+      0x1e293b,
+      0.96,
+    );
+    // Layer 2 (2.8px high-contrast cyan energy front bevel #5ea3cc -> #67e8f9): exact 12 tris strictly below cy + 0.5r
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      BARRICADE_PROW_POS_7,
+      BARRICADE_PROW_NORM_7,
+      2.4,
+      5.2,
+      shieldRimColor,
+      shieldRimAlpha,
+    );
+
+    // 5. Three bold diamond gold barricade bolts along the flat wide front ram face (6 tris)
+    const boltY = cy + r * 1.12 + 0.4;
+    const flankBoltOffX = r * 0.68;
+    g.fillStyle(shieldStudColor, shieldStudAlpha);
+    fillQuadFast(g, cx, boltY - 3.4, cx + 3.4, boltY, cx, boltY + 3.4, cx - 3.4, boltY);
+    fillQuadFast(
+      g,
+      cx - flankBoltOffX,
+      boltY - 2.5,
+      cx - flankBoltOffX + 2.5,
+      boltY,
+      cx - flankBoltOffX,
+      boltY + 2.5,
+      cx - flankBoltOffX - 2.5,
+      boltY,
+    );
+    fillQuadFast(
+      g,
+      cx + flankBoltOffX,
+      boltY - 2.5,
+      cx + flankBoltOffX + 2.5,
+      boltY,
+      cx + flankBoltOffX,
+      boltY + 2.5,
+      cx + flankBoltOffX - 2.5,
+      boltY,
+    );
     return;
   }
 
@@ -849,7 +919,8 @@ export class AshlingShieldShatterPool {
         }
       }
 
-      // 2. Four flying dark-steel + cyan-rimmed tower-shield plate fragments
+      // 2. Four flying dark-steel + cyan-rimmed barricade plate fragments, batched by color pass
+      //    (3 fillStyle switches per burst instead of 12, preserving exact painter's order)
       const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
       const shardFade = Math.pow(1 - lifeT, 1.15);
       if (shardFade <= 0.02) {
@@ -860,59 +931,79 @@ export class AshlingShieldShatterPool {
 
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
-        const cos = Math.cos(shard.angle);
-        const sin = Math.sin(shard.angle);
-        // Tangent vector along shield plate length, normal vector pointing outward
+        SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
+        SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
+      }
+
+      // Pass 1: all 4 dark-steel outer backing plates
+      g.fillStyle(SHIELD_SHATTER_DARK_STEEL_COLOR, steelAlpha);
+      for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+        const shard = slot.shards[s]!;
+        const cos = SHARD_TRIG_SCRATCH[s * 2]!;
+        const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
         const tx = -sin;
         const ty = cos;
-        const nx = cos;
-        const ny = sin;
         const hl = shard.halfLen;
         const ht = shard.halfThick;
-
-        // Dark-steel outer backing plate
-        const x0 = shard.x - tx * hl - nx * ht;
-        const y0 = shard.y - ty * hl - ny * ht;
-        const x1 = shard.x + tx * hl - nx * ht;
-        const y1 = shard.y + ty * hl - ny * ht;
-        const x2 = shard.x + tx * hl + nx * ht;
-        const y2 = shard.y + ty * hl + ny * ht;
-        const x3 = shard.x - tx * hl + nx * ht;
-        const y3 = shard.y - ty * hl + ny * ht;
-        g.fillStyle(SHIELD_SHATTER_DARK_STEEL_COLOR, steelAlpha);
-        fillQuadFast(g, x0, y0, x1, y1, x2, y2, x3, y3, clipBounds);
-
-        // Mid-steel inner bevel
-        const ihl = hl * 0.72;
-        const iht = ht * 0.56;
-        g.fillStyle(SHIELD_SHATTER_MID_STEEL_COLOR, steelAlpha * 0.94);
         fillQuadFast(
           g,
-          shard.x - tx * ihl - nx * iht,
-          shard.y - ty * ihl - ny * iht,
-          shard.x + tx * ihl - nx * iht,
-          shard.y + ty * ihl - ny * iht,
-          shard.x + tx * ihl + nx * iht,
-          shard.y + ty * ihl + ny * iht,
-          shard.x - tx * ihl + nx * iht,
-          shard.y - ty * ihl + ny * iht,
+          shard.x - tx * hl - cos * ht,
+          shard.y - ty * hl - sin * ht,
+          shard.x + tx * hl - cos * ht,
+          shard.y + ty * hl - sin * ht,
+          shard.x + tx * hl + cos * ht,
+          shard.y + ty * hl + sin * ht,
+          shard.x - tx * hl + cos * ht,
+          shard.y - ty * hl + sin * ht,
           clipBounds,
         );
+      }
 
-        // High-contrast cyan / steady-cyan outer bevel strip along shard leading edge
-        const rimInner = ht * 0.55;
-        const rimOuter = ht + 1.9;
-        g.fillStyle(edgeColor, edgeAlpha);
+      // Pass 2: all 4 mid-steel inner bevel plates
+      g.fillStyle(SHIELD_SHATTER_MID_STEEL_COLOR, steelAlpha * 0.94);
+      for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+        const shard = slot.shards[s]!;
+        const cos = SHARD_TRIG_SCRATCH[s * 2]!;
+        const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
+        const tx = -sin;
+        const ty = cos;
+        const ihl = shard.halfLen * 0.72;
+        const iht = shard.halfThick * 0.56;
         fillQuadFast(
           g,
-          shard.x - tx * hl + nx * rimInner,
-          shard.y - ty * hl + ny * rimInner,
-          shard.x + tx * hl + nx * rimInner,
-          shard.y + ty * hl + ny * rimInner,
-          shard.x + tx * hl + nx * rimOuter,
-          shard.y + ty * hl + ny * rimOuter,
-          shard.x - tx * hl + nx * rimOuter,
-          shard.y - ty * hl + ny * rimOuter,
+          shard.x - tx * ihl - cos * iht,
+          shard.y - ty * ihl - sin * iht,
+          shard.x + tx * ihl - cos * iht,
+          shard.y + ty * ihl - sin * iht,
+          shard.x + tx * ihl + cos * iht,
+          shard.y + ty * ihl + sin * iht,
+          shard.x - tx * ihl + cos * iht,
+          shard.y - ty * ihl + sin * iht,
+          clipBounds,
+        );
+      }
+
+      // Pass 3: all 4 high-contrast cyan / steady-cyan outer bevel strips
+      g.fillStyle(edgeColor, edgeAlpha);
+      for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+        const shard = slot.shards[s]!;
+        const cos = SHARD_TRIG_SCRATCH[s * 2]!;
+        const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
+        const tx = -sin;
+        const ty = cos;
+        const hl = shard.halfLen;
+        const rimInner = shard.halfThick * 0.55;
+        const rimOuter = shard.halfThick + 1.9;
+        fillQuadFast(
+          g,
+          shard.x - tx * hl + cos * rimInner,
+          shard.y - ty * hl + sin * rimInner,
+          shard.x + tx * hl + cos * rimInner,
+          shard.y + ty * hl + sin * rimInner,
+          shard.x + tx * hl + cos * rimOuter,
+          shard.y + ty * hl + sin * rimOuter,
+          shard.x - tx * hl + cos * rimOuter,
+          shard.y - ty * hl + sin * rimOuter,
           clipBounds,
         );
       }

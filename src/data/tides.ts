@@ -3,7 +3,8 @@ import type { TideDef } from './types.ts';
 export const TIDES: readonly TideDef[] = [
   // =========================================================================
   // 第一阶段：初潮涌动（第 1–5 潮，onboarding）
-  // 小怪 1–2 枪收割，第 3 潮同屏逼近 20+ 只，第 5 潮引入熔甲重灰节奏锚点
+  // 第 1–2 潮建立射击与压线手感；第 3 潮起双梯队前排掩护深后排烬喉远吐，
+  // 逼迫玩家主动越过近点点杀远程，第 5 潮引入铁脊执潮者与熔甲重灰
   // =========================================================================
   {
     tideNumber: 1,
@@ -29,27 +30,34 @@ export const TIDES: readonly TideDef[] = [
   },
   {
     tideNumber: 3,
-    label: '第3潮·裂隙',
+    label: '第3潮·裂隙远袭',
     phase: 'onboarding',
     isEliteTide: false,
     hpScale: 0.93,
     groups: [
-      { ashlingId: 'ash-dragger', count: 26, startDelaySec: 0, intervalSec: 0.14 },
-      { ashlingId: 'fissure-husk', count: 4, startDelaySec: 1.5, intervalSec: 1.6 },
-      { ashlingId: 'cinder-dart', count: 5, startDelaySec: 2.5, intervalSec: 1.0 },
+      { ashlingId: 'ash-dragger', count: 20, startDelaySec: 0, intervalSec: 0.21 },
+      { ashlingId: 'fissure-husk', count: 4, startDelaySec: 0.4, intervalSec: 1.7 },
+      { ashlingId: 'cinder-dart', count: 4, startDelaySec: 1.5, intervalSec: 0.5 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 0.6, intervalSec: 0.5 },
+      { ashlingId: 'ash-dragger', count: 16, startDelaySec: 4.2, intervalSec: 0.24 },
+      { ashlingId: 'cinder-dart', count: 3, startDelaySec: 4.8, intervalSec: 0.5 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 4.5, intervalSec: 0.55 },
     ],
   },
   {
     tideNumber: 4,
-    label: '第4潮·灰酸',
+    label: '第4潮·灰酸交火',
     phase: 'onboarding',
     isEliteTide: false,
     hpScale: 0.97,
     groups: [
-      { ashlingId: 'ash-dragger', count: 32, startDelaySec: 0, intervalSec: 0.13 },
-      { ashlingId: 'cinder-dart', count: 7, startDelaySec: 2.0, intervalSec: 0.9 },
-      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 3.0, intervalSec: 2.0 },
-      { ashlingId: 'fissure-husk', count: 4, startDelaySec: 2.0, intervalSec: 1.8 },
+      { ashlingId: 'ash-dragger', count: 22, startDelaySec: 0, intervalSec: 0.19 },
+      { ashlingId: 'fissure-husk', count: 5, startDelaySec: 0.4, intervalSec: 1.55 },
+      { ashlingId: 'cinder-dart', count: 4, startDelaySec: 1.5, intervalSec: 0.5 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 0.6, intervalSec: 0.5 },
+      { ashlingId: 'ash-dragger', count: 18, startDelaySec: 4.2, intervalSec: 0.22 },
+      { ashlingId: 'cinder-dart', count: 4, startDelaySec: 4.8, intervalSec: 0.48 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 4.5, intervalSec: 0.55 },
     ],
   },
   {
@@ -59,29 +67,37 @@ export const TIDES: readonly TideDef[] = [
     isEliteTide: true,
     hpScale: 1.0,
     groups: [
-      { ashlingId: 'slag-carapace', count: 1, startDelaySec: 1.0, intervalSec: 6.0 },
-      { ashlingId: 'ash-dragger', count: 38, startDelaySec: 0, intervalSec: 0.12 },
-      { ashlingId: 'fissure-husk', count: 5, startDelaySec: 1.5, intervalSec: 1.5 },
-      { ashlingId: 'cinder-dart', count: 8, startDelaySec: 2.5, intervalSec: 0.85 },
-      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 3.5, intervalSec: 2.0 },
+      { ashlingId: 'slag-carapace', count: 1, startDelaySec: 0.8, intervalSec: 4.5 },
+      { ashlingId: 'ash-dragger', count: 24, startDelaySec: 0, intervalSec: 0.18 },
+      { ashlingId: 'fissure-husk', count: 5, startDelaySec: 0.5, intervalSec: 1.45 },
+      { ashlingId: 'cinder-dart', count: 5, startDelaySec: 1.2, intervalSec: 0.44 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 0.5, intervalSec: 0.48 },
+      { ashlingId: 'ash-dragger', count: 22, startDelaySec: 4.1, intervalSec: 0.19 },
+      { ashlingId: 'cinder-dart', count: 5, startDelaySec: 4.6, intervalSec: 0.44 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 4.2, intervalSec: 0.52 },
     ],
   },
 
   // =========================================================================
   // 第二阶段：构筑分叉（第 6–12 潮，branching）
-  // 潮涌持续加压，第 8–10 潮同屏破 50+ 只并产生真实防线掉血，逼迫规则卡构筑
+  // 重甲前锋、快攻侧翼与双波次深后排远吐交替压线，第 5–9 潮渐进施压、
+  // 第 10 潮灰幕铸潮者为平滑峰值，杜绝前 9 潮零压后第 10 潮悬崖式暴毙
   // =========================================================================
   {
     tideNumber: 6,
-    label: '第6潮·重甲前锋',
+    label: '第6潮·重甲远护',
     phase: 'branching',
     isEliteTide: false,
     hpScale: 1.04,
     groups: [
-      { ashlingId: 'slag-carapace', count: 2, startDelaySec: 0.5, intervalSec: 5.5 },
-      { ashlingId: 'ash-dragger', count: 46, startDelaySec: 0, intervalSec: 0.11 },
-      { ashlingId: 'fissure-husk', count: 6, startDelaySec: 1.5, intervalSec: 1.35 },
-      { ashlingId: 'cinder-dart', count: 9, startDelaySec: 2.5, intervalSec: 0.8 },
+      { ashlingId: 'slag-carapace', count: 2, startDelaySec: 0.5, intervalSec: 4.0 },
+      { ashlingId: 'ash-dragger', count: 28, startDelaySec: 0, intervalSec: 0.16 },
+      { ashlingId: 'fissure-husk', count: 7, startDelaySec: 0.5, intervalSec: 1.2 },
+      { ashlingId: 'cinder-dart', count: 8, startDelaySec: 1.2, intervalSec: 0.38 },
+      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 0.5, intervalSec: 0.46 },
+      { ashlingId: 'ash-dragger', count: 24, startDelaySec: 4.2, intervalSec: 0.17 },
+      { ashlingId: 'cinder-dart', count: 8, startDelaySec: 4.6, intervalSec: 0.38 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 4.1, intervalSec: 0.5 },
     ],
   },
   {
@@ -91,10 +107,14 @@ export const TIDES: readonly TideDef[] = [
     isEliteTide: false,
     hpScale: 1.08,
     groups: [
-      { ashlingId: 'cinder-dart', count: 15, startDelaySec: 0.5, intervalSec: 0.52 },
-      { ashlingId: 'ash-dragger', count: 50, startDelaySec: 0, intervalSec: 0.105 },
-      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 2.5, intervalSec: 1.8 },
-      { ashlingId: 'fissure-husk', count: 6, startDelaySec: 2.0, intervalSec: 1.4 },
+      { ashlingId: 'slag-carapace', count: 2, startDelaySec: 0.6, intervalSec: 4.5 },
+      { ashlingId: 'ash-dragger', count: 30, startDelaySec: 0, intervalSec: 0.15 },
+      { ashlingId: 'cinder-dart', count: 9, startDelaySec: 1.2, intervalSec: 0.36 },
+      { ashlingId: 'fissure-husk', count: 7, startDelaySec: 0.5, intervalSec: 1.2 },
+      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 0.5, intervalSec: 0.46 },
+      { ashlingId: 'ash-dragger', count: 26, startDelaySec: 4.2, intervalSec: 0.16 },
+      { ashlingId: 'cinder-dart', count: 8, startDelaySec: 4.6, intervalSec: 0.38 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 4.2, intervalSec: 0.5 },
     ],
   },
   {
@@ -104,11 +124,14 @@ export const TIDES: readonly TideDef[] = [
     isEliteTide: false,
     hpScale: 1.12,
     groups: [
-      { ashlingId: 'slag-carapace', count: 3, startDelaySec: 0.5, intervalSec: 4.5 },
-      { ashlingId: 'ash-dragger', count: 58, startDelaySec: 0, intervalSec: 0.095 },
-      { ashlingId: 'cinder-dart', count: 12, startDelaySec: 2.0, intervalSec: 0.65 },
-      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 2.5, intervalSec: 1.6 },
-      { ashlingId: 'fissure-husk', count: 6, startDelaySec: 1.5, intervalSec: 1.35 },
+      { ashlingId: 'slag-carapace', count: 3, startDelaySec: 0.5, intervalSec: 4.0 },
+      { ashlingId: 'ash-dragger', count: 34, startDelaySec: 0, intervalSec: 0.14 },
+      { ashlingId: 'cinder-dart', count: 9, startDelaySec: 1.2, intervalSec: 0.38 },
+      { ashlingId: 'fissure-husk', count: 7, startDelaySec: 0.5, intervalSec: 1.15 },
+      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 0.5, intervalSec: 0.46 },
+      { ashlingId: 'ash-dragger', count: 30, startDelaySec: 4.2, intervalSec: 0.145 },
+      { ashlingId: 'cinder-dart', count: 8, startDelaySec: 4.6, intervalSec: 0.38 },
+      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 4.2, intervalSec: 0.48 },
     ],
   },
   {
@@ -118,11 +141,14 @@ export const TIDES: readonly TideDef[] = [
     isEliteTide: false,
     hpScale: 1.16,
     groups: [
-      { ashlingId: 'fissure-husk', count: 9, startDelaySec: 0.5, intervalSec: 0.95 },
-      { ashlingId: 'ash-dragger', count: 62, startDelaySec: 0, intervalSec: 0.09 },
-      { ashlingId: 'cinder-dart', count: 13, startDelaySec: 2.0, intervalSec: 0.62 },
-      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 3.0, intervalSec: 1.6 },
-      { ashlingId: 'slag-carapace', count: 2, startDelaySec: 2.0, intervalSec: 5.5 },
+      { ashlingId: 'fissure-husk', count: 8, startDelaySec: 0.4, intervalSec: 0.96 },
+      { ashlingId: 'ash-dragger', count: 36, startDelaySec: 0, intervalSec: 0.13 },
+      { ashlingId: 'cinder-dart', count: 9, startDelaySec: 1.2, intervalSec: 0.38 },
+      { ashlingId: 'slag-carapace', count: 3, startDelaySec: 1.2, intervalSec: 4.2 },
+      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 0.5, intervalSec: 0.46 },
+      { ashlingId: 'ash-dragger', count: 32, startDelaySec: 4.2, intervalSec: 0.135 },
+      { ashlingId: 'cinder-dart', count: 9, startDelaySec: 4.6, intervalSec: 0.38 },
+      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 4.2, intervalSec: 0.48 },
     ],
   },
   {
@@ -132,11 +158,13 @@ export const TIDES: readonly TideDef[] = [
     isEliteTide: true,
     hpScale: 1.2,
     groups: [
-      { ashlingId: 'slag-carapace', count: 3, startDelaySec: 0.5, intervalSec: 4.2 },
-      { ashlingId: 'ash-dragger', count: 72, startDelaySec: 0, intervalSec: 0.08 },
-      { ashlingId: 'fissure-husk', count: 8, startDelaySec: 1.0, intervalSec: 1.05 },
-      { ashlingId: 'cinder-dart', count: 14, startDelaySec: 2.0, intervalSec: 0.6 },
-      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 2.5, intervalSec: 1.55 },
+      { ashlingId: 'ash-dragger', count: 38, startDelaySec: 0, intervalSec: 0.095 },
+      { ashlingId: 'fissure-husk', count: 3, startDelaySec: 1.0, intervalSec: 1.75 },
+      { ashlingId: 'cinder-dart', count: 3, startDelaySec: 1.8, intervalSec: 0.65 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 1.0, intervalSec: 0.65 },
+      { ashlingId: 'ash-dragger', count: 36, startDelaySec: 3.6, intervalSec: 0.095 },
+      { ashlingId: 'cinder-dart', count: 3, startDelaySec: 5.4, intervalSec: 0.65 },
+      { ashlingId: 'ember-spitter', count: 2, startDelaySec: 5.2, intervalSec: 0.7 },
     ],
   },
   {
@@ -146,11 +174,14 @@ export const TIDES: readonly TideDef[] = [
     isEliteTide: false,
     hpScale: 1.24,
     groups: [
-      { ashlingId: 'cinder-dart', count: 19, startDelaySec: 0.5, intervalSec: 0.48 },
-      { ashlingId: 'ash-dragger', count: 78, startDelaySec: 0, intervalSec: 0.075 },
-      { ashlingId: 'fissure-husk', count: 8, startDelaySec: 1.0, intervalSec: 1.05 },
-      { ashlingId: 'slag-carapace', count: 3, startDelaySec: 2.0, intervalSec: 4.5 },
-      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 2.5, intervalSec: 1.55 },
+      { ashlingId: 'ash-dragger', count: 40, startDelaySec: 0, intervalSec: 0.11 },
+      { ashlingId: 'cinder-dart', count: 9, startDelaySec: 1.4, intervalSec: 0.42 },
+      { ashlingId: 'fissure-husk', count: 8, startDelaySec: 0.6, intervalSec: 1.05 },
+      { ashlingId: 'slag-carapace', count: 3, startDelaySec: 1.8, intervalSec: 4.5 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 0.6, intervalSec: 0.5 },
+      { ashlingId: 'ash-dragger', count: 38, startDelaySec: 4.4, intervalSec: 0.115 },
+      { ashlingId: 'cinder-dart', count: 9, startDelaySec: 4.9, intervalSec: 0.42 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 4.6, intervalSec: 0.6 },
     ],
   },
   {
@@ -161,16 +192,20 @@ export const TIDES: readonly TideDef[] = [
     hpScale: 1.28,
     groups: [
       { ashlingId: 'slag-carapace', count: 4, startDelaySec: 0.5, intervalSec: 3.5 },
-      { ashlingId: 'ash-dragger', count: 84, startDelaySec: 0, intervalSec: 0.072 },
-      { ashlingId: 'cinder-dart', count: 14, startDelaySec: 2.0, intervalSec: 0.6 },
-      { ashlingId: 'fissure-husk', count: 8, startDelaySec: 1.0, intervalSec: 1.05 },
-      { ashlingId: 'ember-spitter', count: 6, startDelaySec: 2.5, intervalSec: 1.45 },
+      { ashlingId: 'ash-dragger', count: 44, startDelaySec: 0, intervalSec: 0.1 },
+      { ashlingId: 'cinder-dart', count: 7, startDelaySec: 1.5, intervalSec: 0.45 },
+      { ashlingId: 'fissure-husk', count: 8, startDelaySec: 0.6, intervalSec: 1.05 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 0.6, intervalSec: 0.5 },
+      { ashlingId: 'ash-dragger', count: 40, startDelaySec: 4.4, intervalSec: 0.11 },
+      { ashlingId: 'cinder-dart', count: 7, startDelaySec: 4.9, intervalSec: 0.45 },
+      { ashlingId: 'ember-spitter', count: 4, startDelaySec: 4.6, intervalSec: 0.6 },
     ],
   },
 
   // =========================================================================
   // 第三阶段：终潮洪峰（第 13–20 潮，endgame）
-  // 第 15–20 潮启用双路并行蠕潮，第 20 潮同屏破百，检验完整清群构筑与控热纪律
+  // 第 15–20 潮启用双路并行蠕潮与高密后排远吐，第 20 潮同屏破百，
+  // 检验完整清群构筑、目标切换与控热纪律
   // =========================================================================
   {
     tideNumber: 13,
@@ -183,7 +218,7 @@ export const TIDES: readonly TideDef[] = [
       { ashlingId: 'ash-dragger', count: 92, startDelaySec: 0, intervalSec: 0.068 },
       { ashlingId: 'fissure-husk', count: 9, startDelaySec: 1.0, intervalSec: 1.0 },
       { ashlingId: 'cinder-dart', count: 15, startDelaySec: 2.0, intervalSec: 0.58 },
-      { ashlingId: 'ember-spitter', count: 6, startDelaySec: 2.5, intervalSec: 1.45 },
+      { ashlingId: 'ember-spitter', count: 5, startDelaySec: 2.2, intervalSec: 1.2 },
     ],
   },
   {
@@ -196,7 +231,8 @@ export const TIDES: readonly TideDef[] = [
       { ashlingId: 'fissure-husk', count: 12, startDelaySec: 0.5, intervalSec: 0.8 },
       { ashlingId: 'ash-dragger', count: 98, startDelaySec: 0, intervalSec: 0.064 },
       { ashlingId: 'cinder-dart', count: 16, startDelaySec: 1.5, intervalSec: 0.55 },
-      { ashlingId: 'ember-spitter', count: 6, startDelaySec: 2.5, intervalSec: 1.45 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 1.2, intervalSec: 0.7 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 5.5, intervalSec: 0.75 },
       { ashlingId: 'slag-carapace', count: 3, startDelaySec: 2.0, intervalSec: 4.2 },
     ],
   },
@@ -207,12 +243,13 @@ export const TIDES: readonly TideDef[] = [
     isEliteTide: true,
     hpScale: 1.4,
     groups: [
-      { ashlingId: 'slag-carapace', count: 5, startDelaySec: 0.5, intervalSec: 2.8 },
-      { ashlingId: 'ash-dragger', count: 54, startDelaySec: 0, intervalSec: 0.11 },
-      { ashlingId: 'ash-dragger', count: 54, startDelaySec: 0.05, intervalSec: 0.11 },
-      { ashlingId: 'fissure-husk', count: 9, startDelaySec: 1.0, intervalSec: 0.9 },
-      { ashlingId: 'cinder-dart', count: 16, startDelaySec: 2.0, intervalSec: 0.52 },
-      { ashlingId: 'ember-spitter', count: 6, startDelaySec: 2.5, intervalSec: 1.4 },
+      { ashlingId: 'slag-carapace', count: 3, startDelaySec: 0.8, intervalSec: 4.0 },
+      { ashlingId: 'ash-dragger', count: 38, startDelaySec: 0, intervalSec: 0.13 },
+      { ashlingId: 'ash-dragger', count: 38, startDelaySec: 0.06, intervalSec: 0.13 },
+      { ashlingId: 'fissure-husk', count: 6, startDelaySec: 1.0, intervalSec: 1.2 },
+      { ashlingId: 'cinder-dart', count: 11, startDelaySec: 2.0, intervalSec: 0.62 },
+      { ashlingId: 'ember-spitter', count: 2, startDelaySec: 1.2, intervalSec: 0.8 },
+      { ashlingId: 'ember-spitter', count: 2, startDelaySec: 5.5, intervalSec: 0.85 },
     ],
   },
   {
@@ -227,7 +264,8 @@ export const TIDES: readonly TideDef[] = [
       { ashlingId: 'ash-dragger', count: 57, startDelaySec: 0.05, intervalSec: 0.105 },
       { ashlingId: 'fissure-husk', count: 9, startDelaySec: 1.0, intervalSec: 0.9 },
       { ashlingId: 'slag-carapace', count: 4, startDelaySec: 1.5, intervalSec: 3.4 },
-      { ashlingId: 'ember-spitter', count: 6, startDelaySec: 2.5, intervalSec: 1.4 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 1.2, intervalSec: 0.7 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 5.5, intervalSec: 0.75 },
     ],
   },
   {
@@ -242,7 +280,8 @@ export const TIDES: readonly TideDef[] = [
       { ashlingId: 'ash-dragger', count: 60, startDelaySec: 0.05, intervalSec: 0.098 },
       { ashlingId: 'fissure-husk', count: 9, startDelaySec: 1.0, intervalSec: 0.9 },
       { ashlingId: 'cinder-dart', count: 17, startDelaySec: 2.0, intervalSec: 0.5 },
-      { ashlingId: 'ember-spitter', count: 6, startDelaySec: 2.5, intervalSec: 1.4 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 1.2, intervalSec: 0.7 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 5.5, intervalSec: 0.75 },
     ],
   },
   {
@@ -257,7 +296,8 @@ export const TIDES: readonly TideDef[] = [
       { ashlingId: 'ash-dragger', count: 66, startDelaySec: 0.05, intervalSec: 0.084 },
       { ashlingId: 'fissure-husk', count: 9, startDelaySec: 1.0, intervalSec: 0.88 },
       { ashlingId: 'cinder-dart', count: 17, startDelaySec: 2.0, intervalSec: 0.48 },
-      { ashlingId: 'ember-spitter', count: 7, startDelaySec: 2.5, intervalSec: 1.3 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 1.2, intervalSec: 0.7 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 5.5, intervalSec: 0.75 },
     ],
   },
   {
@@ -272,7 +312,8 @@ export const TIDES: readonly TideDef[] = [
       { ashlingId: 'ash-dragger', count: 72, startDelaySec: 0.05, intervalSec: 0.074 },
       { ashlingId: 'fissure-husk', count: 9, startDelaySec: 1.0, intervalSec: 0.88 },
       { ashlingId: 'cinder-dart', count: 17, startDelaySec: 2.0, intervalSec: 0.48 },
-      { ashlingId: 'ember-spitter', count: 7, startDelaySec: 2.5, intervalSec: 1.3 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 1.2, intervalSec: 0.7 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 5.5, intervalSec: 0.75 },
     ],
   },
   {
@@ -287,7 +328,8 @@ export const TIDES: readonly TideDef[] = [
       { ashlingId: 'ash-dragger', count: 80, startDelaySec: 0.05, intervalSec: 0.064 },
       { ashlingId: 'fissure-husk', count: 9, startDelaySec: 1.0, intervalSec: 0.85 },
       { ashlingId: 'cinder-dart', count: 17, startDelaySec: 1.5, intervalSec: 0.46 },
-      { ashlingId: 'ember-spitter', count: 7, startDelaySec: 2.5, intervalSec: 1.3 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 1.2, intervalSec: 0.7 },
+      { ashlingId: 'ember-spitter', count: 3, startDelaySec: 5.5, intervalSec: 0.75 },
     ],
   },
 ];
