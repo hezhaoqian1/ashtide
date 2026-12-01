@@ -252,10 +252,12 @@ describe('Guardian 1: Net-Heat 4-tier throttle exploit & cooldown scaling (3c5f1
     expect(highWaterSim.turret.heat).toBeCloseTo(heatAfterFirstUpshift, 5);
 
     // Surcharge-induced overheat entry tick keeps full maxHeat and full extraLockTicks without premature cooling.
+    // Use ridgebreaker (eligible for chassis-overheat-blast; cinderlob is excluded per dev-sys Commit 3D).
+    const ridgebreakerOhOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
     const surchargeOhSim = createSimState(104, {
-      ...cinderlobOpts,
+      ...ridgebreakerOhOpts,
       turretSpec: {
-        ...cinderlobOpts.turretSpec,
+        ...ridgebreakerOhOpts.turretSpec,
         coolRate: 0,
       },
     });
@@ -1194,8 +1196,14 @@ describe('Guardian 3: canonical 6-turret delivery combat regressions (5bee5ce, 9
 
     // Part B: Tightly packed full-road multi-asher mortar + overheat_blast knockback saturates the
     // lateral-shift clamp (reaching > 45px under congestion) while strictly keeping |dx| <= 72/tick & in road bounds.
+    const cinderCrowdOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
     const crowdSim = createSimState(809, {
-      ...turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob),
+      ...cinderCrowdOpts,
+      turretSpec: {
+        ...cinderCrowdOpts.turretSpec,
+        // Synthetic delivery probe ID to test mortar + overheat_blast dense knockback clamp together
+        id: 'cinderlob-kb-probe',
+      },
       maxHp: 50_000,
       enableUpgrades: false,
       tideProvider: createQuietTideProvider(),

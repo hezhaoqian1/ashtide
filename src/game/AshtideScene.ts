@@ -124,6 +124,7 @@ import {
   drawDeliveryProjectile,
   drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
+  drawSlagAegisShieldHitFlash,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
   fillBulwarkAuraVisualTone,
@@ -219,6 +220,7 @@ import {
   isBossCorridorActive,
   isBossEntering,
   replenishStressAshers,
+  resolveAshlingDebutForTide,
   stepSim,
   stressAimForTick,
   turretDefToCreateSimOptions,
@@ -2561,6 +2563,7 @@ export class AshtideScene extends Phaser.Scene {
   private preShieldedAegisCount = 0;
   private readonly ashlingShatterPool = new AshlingShieldShatterPool();
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
+  private pendingDebutFallbackKind = '';
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
   private readonly bulwarkToneScratch: BulwarkAuraTone = createBulwarkAuraToneScratch();
@@ -3728,6 +3731,7 @@ export class AshtideScene extends Phaser.Scene {
     this.killClusterer.reset();
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.dismiss();
+    this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     if (!holdingClimaxOutro) {
@@ -3803,6 +3807,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideBossHudLabels();
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.dismiss();
+    this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0);
@@ -5871,6 +5876,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingDebutBanner.reset();
+      this.pendingDebutFallbackKind = '';
       this.preShieldedAegisCount = 0;
       this.lastBossDeathFeedback = null;
       this.bossBarBoundsApplied = false;
@@ -6271,6 +6277,7 @@ export class AshtideScene extends Phaser.Scene {
     this.turretTagLabel?.setVisible(false);
     this.ashlingShatterPool.reset();
     this.ashlingDebutBanner.reset();
+    this.pendingDebutFallbackKind = '';
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.syncDamageNumberTopBound(false, 0, false);
@@ -7566,6 +7573,10 @@ export class AshtideScene extends Phaser.Scene {
               );
               this.soundEngine.playSplitterRupture();
             }
+            const debutMeta = resolveAshlingDebutForTide(this.sim.tide);
+            if (debutMeta !== null && ev.kind === debutMeta.ashlingId) {
+              this.pendingDebutFallbackKind = ev.kind;
+            }
           }
           break;
         }
@@ -7684,7 +7695,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.sourceY,
                 preSnap.radius,
                 this.accessibility,
-                preSnap.turretHeatOnHit,
+                ev.blockedByAegis === true ? 0 : preSnap.turretHeatOnHit,
               );
               this.soundEngine.playVolatileDetonate();
               this.handledTurretHitAudioEventsScratch.push(ev);
@@ -7826,6 +7837,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_start': {
+          this.pendingDebutFallbackKind = '';
           if (ev.tide > 1) {
             this.bossDeathFx.reset();
             this.lastBossDeathFeedback = null;
@@ -13318,7 +13330,14 @@ export class AshtideScene extends Phaser.Scene {
     if (isWarden) {
       fillPolyDisk(g, cx + 2, cy + 7, r * 0.94, 12);
     } else {
-      g.fillRect(cx - r * 0.78 + 2, cy - r * 0.72 + 5, r * 1.56, r * 1.48);
+      fillClippedRectFast(
+        g,
+        cx - r * 0.78 + 2,
+        cy - r * 0.72 + 5,
+        r * 1.56,
+        r * 1.48,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
@@ -14817,6 +14836,9 @@ export class AshtideScene extends Phaser.Scene {
           g.fillStyle(0xfffdf7, whiteAlpha);
           if (isArmored && asher.kind === 'slag-aegis') {
             fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
+            if (asher.shield > 0) {
+              drawSlagAegisShieldHitFlash(g, cx, cy, r, whiteAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            }
           } else if (asher.kind === 'scorch-hexer') {
             fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
           } else {
@@ -14929,7 +14951,7 @@ export class AshtideScene extends Phaser.Scene {
     if (hasShield && barLayout.shY !== null) {
       const shRatio = clamp(asher.shield / asher.maxShield, 0, 1);
       const shW = isGlassCoreHeavyShield ? Math.round(barW * 1.22) : barW;
-      const shX = renderX - shW * 0.5;
+      const shX = clamp(renderX - shW * 0.5, ROAD_LEFT + 2, ROAD_RIGHT - shW - 2);
       const shH = 4;
       const shY = barLayout.shY;
       g.fillStyle(0x5ea3cc, 0.85);
@@ -17352,16 +17374,27 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private checkAshlingDebutEmergence(): void {
-    if (
-      this.sim.phase === 'combat' &&
-      this.bannerTimerMs <= 0 &&
-      this.ashlingDebutBanner.onSpeciesEmerged(
+    if (this.sim.phase !== 'combat' || this.bannerTimerMs > 0) {
+      return;
+    }
+    const isStress = this.stressTargetCount > 0;
+    let triggered = this.ashlingDebutBanner.onSpeciesEmerged(
+      this.sim.tide,
+      this.sim.ashers,
+      ASHLING_DEBUT_CLEAR_Y,
+      isStress,
+    );
+    if (!triggered && this.pendingDebutFallbackKind !== '') {
+      triggered = this.ashlingDebutBanner.onSpeciesEngaged(
         this.sim.tide,
-        this.sim.ashers,
-        ASHLING_DEBUT_CLEAR_Y,
-        this.stressTargetCount > 0,
-      )
-    ) {
+        this.pendingDebutFallbackKind,
+        isStress,
+      );
+      this.pendingDebutFallbackKind = '';
+    } else if (triggered) {
+      this.pendingDebutFallbackKind = '';
+    }
+    if (triggered) {
       this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
     }
   }

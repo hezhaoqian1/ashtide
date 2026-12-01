@@ -1085,6 +1085,47 @@ export function drawSlagAegisDetailOverlay(
 }
 
 /**
+ * Draws a zero-GC clipped white hit-flash overlay (0xfffdf7) across Slag-Aegis's protruding
+ * 2.72r flat-chamfered siege-barricade prow wall so tower-shield impacts visually flash the
+ * entire shield face in unison with the hexagonal bastion chassis.
+ */
+export function drawSlagAegisShieldHitFlash(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0.01
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  drawBarricadeStripFast(
+    g,
+    cx,
+    cy,
+    r,
+    BARRICADE_PROW_POS_7,
+    BARRICADE_PROW_NORM_7,
+    -4.0,
+    5.2,
+    0xfffdf7,
+    clamp01(alpha),
+    clipBounds,
+  );
+}
+
+/**
  * Draws full-detail Scorch-Hexer (#8) thermal overlay:
  * - Dark-iron dorsal backplate (3 tris) + twin vertical cast-iron smokestacks with charging vent lips (0 tris)
  * - Triple-prong tuning-fork thermal conduits (6 tris)

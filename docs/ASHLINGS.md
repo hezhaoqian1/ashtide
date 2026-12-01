@@ -149,12 +149,12 @@
 | 基础定义 | `id` / `name` / `archetype` | `'slag-aegis'` / `'炉盾前卫'` / `'armored'` | 归属 `armored`，触发 `破甲熔炉` / `奇偶双膛` 全联动 |
 | 耐久体格 | `hp` / `shield` / `shieldDamageReduction` | `42` / `155` / `0.78` | 盾血比 **3.69 : 1**（`@tide-sys [10:50]` 裁定）；裸伤总 EHP `747`，68% 破甲总 EHP **`249`** |
 | 机动与攻击 | `speed` / `attackRange` / `contactDamage` / `attackCooldownSec` | `44` / `0` / `11` / `1.50s` | 世界移速 `33.0 px/s`（比熔甲重灰 `24.0 px/s` 快 `+37.5%`，更快替身后队友挡枪） |
-| 塔盾阻穿 | `shieldBlocksPierce` | **`true`** | 持盾期间（`shieldBeforeHit > 0`）阻断直线贯穿弹与旋刃去程穿透；跳弹可侧弹绕盾、迫炮可越盾落炸，破盾后立即恢复直穿 |
+| 塔盾阻穿 | `shieldBlocksPierce` | **`true`** | 持盾期间（`shieldBeforeHit > 0`）阻断直线贯穿弹与旋刃去程/悬停穿透；跳弹可侧弹绕盾、迫炮可越盾落炸、旋刃回程可绕后，破盾后立即恢复直穿 |
 | 手感与预算 | `armorHardness` / `unshieldedHardness` / `knockbackResist` / `threatWeight` | `0.95` / **`0.15`** / `0.45` / `2.30` | 世界半径 `20px`；击杀赏金 `28` 废料；`unshieldedHardness` 为灰者组破盾质变扩展字段 |
 
 #### 行为状态机与边界不变量
 1. **双态转换（`shielded` → `exposed`）与塔盾直线阻穿（`shieldBlocksPierce`）**：
-   - `shield > 0`（持盾阻穿态）：享受 `78%` 护盾减伤（受 `armorShred` 按 `0.78 × (1 - armorShred)` 削减），`hardness = 0.95`，命中塔盾触发 `armorMitigated > 0` 标记与冷灰偏折数字 `//`；**同时通过 `shouldShieldBlockPierce(asher, shieldBeforeHit)` 阻断直线贯穿**——常规直线穿刺弹（`ridgebreaker` / `ashlance` / `ashrain` 及 `mawbore` 正面命盾弹丸）与 `tidereel` 去程旋刃击中持盾塔盾时当即清零 `proj.pierceLeft = 0`（连同击碎塔盾的最后一发亦被塔盾舍身挡住），阻止直接穿盾狙杀身后单位；但**跳弹（`bouncesLeft > 0`）仍可侧向折弹绕盾**、**`cinderlob` 燃雷仍可越盾落炸**、**`tidereel` 侧弧回程仍可绕后收割**。
+   - `shield > 0`（持盾阻穿态）：享受 `78%` 护盾减伤（受 `armorShred` 按 `0.78 × (1 - armorShred)` 削减），`hardness = 0.95`，命中塔盾触发 `armorMitigated > 0` 标记与冷灰偏折数字 `//`；**同时通过 `shouldShieldBlockPierce(asher, shieldBeforeHit)` 阻断直线贯穿**——常规直线穿刺弹（`ridgebreaker` / `ashlance` / `ashrain` 及 `mawbore` 正面命盾弹丸）与 `tidereel` 去程/悬停旋刃击中持盾塔盾时当即清零 `proj.pierceLeft = 0`（连同击碎塔盾的最后一发亦被塔盾舍身挡住），阻止直接穿盾狙杀身后单位；但**跳弹（`bouncesLeft > 0`）仍可侧向折弹绕盾**、**`cinderlob` 燃雷仍可越盾落炸**、**`tidereel` 侧弧回程仍可绕后收割**。
    - `shield` 由 `> 0` 归零当帧（破盾质变）：由 `src/sim/ashlings.ts` 覆写 `asher.hardness = 0.15`（不再沿用通用 `baseHardness × 0.75 = 0.7125`），使后续命中闪白立刻从 **`~32–35ms` 跃升至 `90ms`**，并允许当次破盾溢出伤害按 100% 实伤灌入 `42 HP`（高单发炮可一发穿盾带走）；从下一发（`shieldBeforeHit === 0`）起**立即恢复全额直线贯穿**。
    - **确定性哈希**：`asher.hardness`、`asher.shield`、`asher.baseHardness`（`src/sim/hash.ts` `L198–202`），以及 `unshieldedHardness`（缺省 `-1`）与 `shieldBlocksPierce`（`=== true` 布尔值，待刷队列 `p.spec.shieldBlocksPierce` `L175` 与在场实体 `a.shieldBlocksPierce` `L250`）均已纳入确定性哈希，阻穿与破盾质变保持 100% 重放位一致。
 2. **与规则卡精确交互**：
@@ -451,7 +451,7 @@
 | **第 13 潮** | `kiln-ram` 焦炉撞角 | `endgame` 开篇 | 终局阶段首个纯血狂暴巨锤，完成全 12 物种集结 | 非执潮者潮（零冲突） |
 
 ### 4.2 触发时机、去重与状态机（`src/render/ashlingDebut.ts`）
-1. **无遮挡露头同步触发（`onSpeciesEmerged`，零吞横幅、零空路退场）**：进潮 `t = 0` 先完整播完常规提示条（如 `已装配 · <卡名> · 第 N 潮` 或 `第 N 潮 来袭`）；在 `bannerTimerMs > 0` 期间暂缓触发 Debut 避免吞掉装卡确认，一旦 `bannerTimerMs <= 0` 且当潮首只新灰者完全驶出横幅底界（`hp > 0 && y - radius >= ASHLING_DEBUT_CLEAR_Y = 124`）当帧，由零分配 `onSpeciesEmerged(tideNumber, ashers, clearY, isStressMode)` 精确触发滑入 `AshlingDebutBannerController`（压测模式自动关闭），确保玩家**先看完装卡确认，再边看清晰剪影、边射击、边读一句话对策**。
+1. **无遮挡露头同步触发（`onSpeciesEmerged` + 早杀兜底 `onSpeciesEngaged`，零吞横幅、零空路退场）**：进潮 `t = 0` 先完整播完常规提示条（如 `已装配 · <卡名> · 第 N 潮` 或 `第 N 潮 来袭`）；在 `bannerTimerMs > 0` 期间暂缓触发 Debut 避免吞掉装卡确认，一旦 `bannerTimerMs <= 0` 且当潮首只新灰者完全驶出横幅底界（`hp > 0 && y - radius >= ASHLING_DEBUT_CLEAR_Y = 124`）当帧，由零分配 `onSpeciesEmerged(tideNumber, ashers, clearY, isStressMode)` 精确触发滑入 `AshlingDebutBannerController`（压测模式自动关闭）；若玩家在 `y - radius < 124` 上沿交火区提前击杀首只新灰者，场景记录早杀兜底并在 `bannerTimerMs <= 0` 后经 `onSpeciesEngaged(tideNumber, ashlingId, isStressMode)` 补发提示（因单位已亡故零活体遮挡），确保玩家**先看完装卡确认，再边看清晰剪影或首杀回馈、边读一句话对策**。
 2. **单局严格去重**：控制器维护 `shownAshlingIds: Set<string>`（仅在 `startNewRun` / `reset` 时清空）。每局游戏内每个新物种最多展示 **1 次**；同潮后续同类或高潮次再遇绝不重复弹窗干扰操作。
 3. **阶段清理与互斥**：进入 `upgrade`、`victory`、`defeat`、军械库或执潮者 HUD（`bossWarning` / `bossBar`）激活时立刻退场隐藏，绝不与首领血条/卡面/结算弹窗重叠。
 4. **生命周期时序（总计 `3600ms`，按 `rawDtMs` 步进防顿帧拖长）**：
@@ -502,8 +502,8 @@
 
 | 潮次 (`hpScale`) | 旧配比（基础 / 含裂） | 提案新配比（基础 / 含裂） | 新灰者数 / 权重占比 | 总权重 `旧 → 新 (ΔW)` | 本潮设计意图与战术考题 |
 |---:|---|---|---:|---:|---|
-| **T6** (`1.04`) | 熔2 拖46 裂6 疾9<br>(`63 / 81`) | 熔1 **`盾2`** 拖44 裂6 疾9<br>(`62 / 80`) | `2`<br>(`3.2%` / `9.6%W`) | `47.4 → 47.9`<br>(`+1.1%`) | **【T6 首登 · 炉盾前卫 · 已上线】** 用 2 只塔盾前卫对比 1 只熔甲，教学“78% 极厚盾 + 42 纸血破盾秒杀”质感 |
-| **T7** (`1.08`) | 疾15 拖50 酸4 裂6<br>(`75 / 93`) | 疾15 拖48 酸2 **`热3`** 裂6<br>(`74 / 92`) | `3`<br>(`4.1%` / `9.5%W`) | `54.0 → 55.5`<br>(`+2.7%`) | **【T7 首登 · 炙喉热蚀 · 已上线】** 2 酸 + 3 热双线远距交错压迫，防剥蚀护板白吃，初考读 0.65s 蓄力抢杀控热 |
+| **T6** (`1.04`) | 熔2 拖46 裂6 疾9<br>(`63 / 81`) | 熔1 **`盾2`** 拖44 裂6 疾9<br>(`62 / 80`，现网 `10eb863` 基线 `86 → 85`，`startDelaySec: 0.4s / intervalSec: 4.5s`) | `2`<br>(`3.2%` / `9.6%W`) | `47.4 → 47.9`<br>(`+1.1%`) | **【T6 首登 · 炉盾前卫 · 已上线】** 用 2 只前锋塔盾前卫（`0.4s` 先手压阵、`4.5s` 间隔）对比 1 只熔甲，教学“78% 极厚盾 + 42 纸血破盾秒杀”质感 |
+| **T7** (`1.08`) | 熔2 拖56 疾17 裂7 酸9<br>(`91 / 112`，`10eb863`) | 熔2 拖56 疾17 裂7 酸6 **`热3`**<br>(`91 / 112`，`reduceCounts: { ember-spitter: 3 }`，`startDelaySec: 1.0s / intervalSec: 1.15s`) | `3`<br>(`3.3%` / `7.3%W`) | `70.9 → 72.1`<br>(`+1.7%`) | **【T7 首登 · 炙喉热蚀 · 已上线】** 严格 1:1 置换 3 只酸吐为 3 只热蚀（6 酸 + 3 热 = 9 远程，`91 === 91` 总数对齐 `10eb863`，`1.0s` 入场交错压迫防剥蚀护板白吃），初考读 0.65s 蓄力抢杀控热 |
 | **T8** (`1.12`) | 熔3 拖58 疾12 酸5 裂6<br>(`84 / 102`) | 熔1 **`盾2 幕2`** 拖52 疾12 酸3 **`热2`** 裂6<br>(`80 / 98`) | `6`<br>(`7.5%` / `18.7%W`) | `66.3 → 66.8`<br>(`+0.8%`) | **【T8 首登 · 灰幕护卫】** 双护卫罩住前排重甲与蠕潮，首考“停打前排、先点中排拆护幕” |
 | **T9** (`1.16`) | 裂9 拖62 疾13 酸5 熔2<br>(`91 / 118`) | 裂9 拖56 疾13 酸3 **`热2`** 熔1 **`盾2 幕2`**<br>(`88 / 115`) | `6`<br>(`6.8%` / `16.9%W`) | `70.5 → 74.0`<br>(`+5.0%`) | **【中盘复考】** 无新 Debut；检验护幕+裂腔+热蚀+塔盾四线协同，为 T10 执潮者练兵 |
 | **T10** (`1.20`)<br>*执潮者·灰幕* | 熔0 拖72 裂8 疾14 酸5<br>(`99 / 123`，`dev-sys@10eb863`) | 拖72 裂8 疾14 酸3 **`热2`**<br>(`99 / 123`，零重甲/零护幕) | `2`<br>(`2.0%` / `5.0%W`) | `69.4 → 70.3`<br>(`+1.2%`) | **【灰幕主场 · T10 零重甲红线】** 严格遵守 `@tide-sys [05:26]` 红线：仅以 `scorch-hexer ×2` 替换 `2` 只 `ember-spitter`（零 `slag-carapace`/`slag-aegis`/`ash-warder`、不砍 `ash-dragger` 保 `>= 50` 并发），重甲与护幕压迫集中至 T11–T19 |
@@ -533,8 +533,8 @@
 |---|---|---|---|
 | `src/data/ashlingsExpansion.ts` | 纯数据 | 导出 `EXPANSION_ASHLING_IDS`、`EXPANSION_ASHLINGS`、`EXPANSION_ASHLING_BY_ID`、`ASHLING_DEBUT_BY_TIDE`、`EXPANSION_TIDE_REPLACEMENTS`（随各切片增量注册至全 6 只扩展灰者与 T6–T20 置换表） | 纯可擦除 TypeScript，零外部依赖，通过 `--erasableSyntaxOnly` 与原创词校验 |
 | `src/sim/ashlings.ts` | 纯模拟 | 1) `resolveAshlingDefById(id)`（优先 `ASHLING_BY_ID`，回退 `EXPANSION_ASHLING_BY_ID`）；<br>2) `resolveExpansionTideSpawnGroups(tideNumber, baseGroups)`（Yield-to-SSOT 确定性置换层，T6 `slag-aegis` & T7 `scorch-hexer` 已上线）；<br>3) `resolveUnshieldedHardness(def)` 与 `computeAshlingEffectiveHardness(target, computeBaseHardness)`（`slag-aegis` 破盾骤降至 `0.15`）；<br>4) `resolveShieldBlocksPierce(def)` 与 `shouldShieldBlockPierce(asher, shieldBeforeHit)`（`slag-aegis` 持盾阻断直线贯穿与旋刃去程穿透）；<br>5) `resolveAshlingDebutForTide(tideNumber)`、`clampRangedReentryCooldown(...)`（`>= 39 ticks` 蓄力保底，`y < stopY` 分支无条件护航防绕过）与 `computeScorchHexerChargeRatio(asher)`（`0.65s / 39 ticks` 只读蓄力查询，T7 已上线）；<br>6) 后续切片依次补齐 `#9–#12` 与 150 只全 12 物种混合压测状态生成器 | 严守 `tests/architecture.test.ts`：零 `phaser`/`window`/`document`/`Canvas`/`Math.random`/`Date.now`/`performance.now`；全状态可 JSON 序列化与 `hashSimState` 位一致 |
-| `src/render/ashlingVisuals.ts` | 纯表现 | 1) `writeExpansionAshlingHullVerts(...)` 与 `fillStarPolyFast(...)`（零 GC 逐三角裁切星形多边形扇，供 `scorch-hexer` 11 顶点凹面三叉音叉轮廓与受击闪白使用）；<br>2) `drawSlagAegisDetailOverlay`（平切倒角 `2.72r` 防壁 `30` 三角形）与 `drawScorchHexerDetailOverlay`（双铸铁烟囱 + 音叉热导流 + 膨胀热炉囊 + 蓄力收束环，`21` 闲置 / `33 <= 34` 蓄力三角形，严格护栏裁切）；<br>3) `AshlingShieldShatterPool`（8 槽 × 4 碎板零 GC 按色批处理碎盾池，支持 `TurretClipBounds` 护栏裁切）；<br>4) 零分配预计算几何常量表与无障碍单调色彩工具 | WebGL **`strokePath === 0`**；零每帧 `new` 分配；不修改任何模拟状态；严守既有 `horde-6to12-presentation.test.ts` 全部断言 |
-| `src/render/ashlingDebut.ts` | 纯表现 | `AshlingDebutBannerController`（零 GC 状态机：`onSpeciesEmerged` / `onTideEntered` / `update(rawDtMs)` / `dismiss` / `reset` / `getViewState`）与 `drawAshlingDebutBannerPlate`（紧凑 `h=46` 纯 `fillRect`、`strokePath === 0`、单调亮度） | 仅消费只读潮次与无障碍设置；无障碍 Flash-OFF 稳态零闪烁 |
+| `src/render/ashlingVisuals.ts` | 纯表现 | 1) `writeExpansionAshlingHullVerts(...)` 与 `fillStarPolyFast(...)`（零 GC 逐三角裁切星形多边形扇，供 `scorch-hexer` 11 顶点凹面三叉音叉轮廓与受击闪白使用）；<br>2) `drawSlagAegisDetailOverlay`（平切倒角 `2.72r` 防壁 `30` 三角形）、`drawSlagAegisShieldHitFlash`（持盾前防壁 `0xfffdf7` 裁切闪白）与 `drawScorchHexerDetailOverlay`（双铸铁烟囱 + 音叉热导流 + 膨胀热炉囊 + 蓄力收束环，`21` 闲置 / `33 <= 34` 蓄力三角形，严格护栏裁切）；<br>3) `AshlingShieldShatterPool`（8 槽 × 4 碎板零 GC 按色批处理碎盾池，支持 `TurretClipBounds` 护栏裁切）；<br>4) 零分配预计算几何常量表与无障碍单调色彩工具 | WebGL **`strokePath === 0`**；零每帧 `new` 分配；不修改任何模拟状态；严守既有 `horde-6to12-presentation.test.ts` 全部断言 |
+| `src/render/ashlingDebut.ts` | 纯表现 | `AshlingDebutBannerController`（零 GC 状态机：`onSpeciesEmerged` / `onSpeciesEngaged` / `onTideEntered` / `update(rawDtMs)` / `dismiss` / `reset` / `getViewState`）与 `drawAshlingDebutBannerPlate`（紧凑 `h=46` 纯 `fillRect`、`strokePath === 0`、单调亮度） | 仅消费只读潮次与无障碍设置；无障碍 Flash-OFF 稳态零闪烁 |
 | `src/sim/tide.ts` / `engine.ts` / `AshtideScene.ts` | 最小钩子 | 仅做最小委托调用（数据查表委托、破盾硬度一行挂钩、渲染分发与 Debut 绘制调用），绝不把新灰者大块业务塞回巨型文件 | 保持既有 86 套 1,078 项基线单测 100% 全绿 |
 
 ### 6.2 150 只混合 12 灰者同屏性能预算（`p99 <= 17.0ms` 门禁）
