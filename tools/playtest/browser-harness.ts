@@ -302,6 +302,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const heapSamplesMb = [];
   const heapTimeline = [];
   const screenshotPauseWindows = [];
+  const combatWallWindows = [];
+  let lastWindowWasCombat = false;
+  let warmupResumeWallMs = null;
+  let longTaskObserver = null;
 
   let bootLongTaskCount = 0;
   let bootMaxLongTaskMs = 0;
@@ -345,54 +349,74 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return false;
   }
 
-  // Long-task observer gated against finish / screenshot pauses / warmup, split into Boot vs Combat
-  // [R25-3.3] Filter per-entry via overlapsScreenshotPause(startTime) instead of dropping the whole
-  // callback when pausedForScreenshot !== null, so pre-pause combat longtasks are never lost.
+  function findCombatWindowForLongTask(startTime, durationMs) {
+    const endTime = startTime + Math.max(0, durationMs);
+    for (let i = combatWallWindows.length - 1; i >= 0; i -= 1) {
+      const win = combatWallWindows[i];
+      if (!win) continue;
+      if (startTime >= win.start - 2 && startTime <= win.end && endTime >= win.start) {
+        return win;
+      }
+    }
+    return null;
+  }
+
+  function processLongTaskEntries(entries) {
+    if (!entries || entries.length === 0) {
+      return;
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || !Number.isFinite(entry.duration)) {
+        continue;
+      }
+      const startTime = Number.isFinite(entry.startTime) ? entry.startTime : 0;
+      if (finishedWallMs !== null && startTime > finishedWallMs) {
+        continue;
+      }
+      if (overlapsScreenshotPause(startTime)) {
+        continue;
+      }
+      if (firstTelemetryWallMs === null || startTime < firstTelemetryWallMs) {
+        bootLongTaskCount += 1;
+        if (entry.duration > bootMaxLongTaskMs) {
+          bootMaxLongTaskMs = entry.duration;
+        }
+      } else if (
+        measuredStartWallMs !== null &&
+        startTime >= measuredStartWallMs - 2 &&
+        (warmupResumeWallMs === null || startTime >= warmupResumeWallMs)
+      ) {
+        const combatWin = findCombatWindowForLongTask(startTime, entry.duration);
+        if (combatWin !== null) {
+          combatLongTaskCount += 1;
+          if (entry.duration > combatMaxLongTaskMs) {
+            combatMaxLongTaskMs = entry.duration;
+          }
+          if (combatLongTasks.length < 50) {
+            combatLongTasks.push({
+              startMs: round2(startTime),
+              durationMs: round2(entry.duration),
+              frame: combatWin.lastFrame,
+              tide: combatWin.tide,
+              phase: 'combat',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Long-task observer gated against post-finish / screenshot pauses / warmup, split into Boot vs Combat.
+  // [R25-3.3 / R31-4] Classify per-entry against recorded combatWallWindows instead of mutable
+  // lastPhase/inEndPhase/finished so final-frame stress spikes and combat->upgrade/victory/defeat
+  // transition spikes are never dropped, while warmup & warmupFrames=0 pre-frame-1 spikes are excluded.
   try {
     if (typeof PerformanceObserver === 'function') {
-      const observer = new PerformanceObserver((list) => {
-        if (finished) {
-          return;
-        }
-        const entries = list.getEntries();
-        for (let i = 0; i < entries.length; i += 1) {
-          const entry = entries[i];
-          if (!entry || !Number.isFinite(entry.duration)) {
-            continue;
-          }
-          const startTime = Number.isFinite(entry.startTime) ? entry.startTime : 0;
-          if (overlapsScreenshotPause(startTime)) {
-            continue;
-          }
-          if (firstTelemetryWallMs === null || startTime < firstTelemetryWallMs) {
-            bootLongTaskCount += 1;
-            if (entry.duration > bootMaxLongTaskMs) {
-              bootMaxLongTaskMs = entry.duration;
-            }
-          } else if (
-            !inEndPhase &&
-            lastPhase === 'combat' &&
-            startTime >= firstTelemetryWallMs &&
-            (cfg.warmupFrames === 0 ||
-              (measuredStartWallMs !== null && startTime >= measuredStartWallMs))
-          ) {
-            combatLongTaskCount += 1;
-            if (entry.duration > combatMaxLongTaskMs) {
-              combatMaxLongTaskMs = entry.duration;
-            }
-            if (combatLongTasks.length < 50) {
-              combatLongTasks.push({
-                startMs: round2(startTime),
-                durationMs: round2(entry.duration),
-                frame: renderedFrames,
-                tide: lastTide,
-                phase: lastPhase,
-              });
-            }
-          }
-        }
+      longTaskObserver = new PerformanceObserver((list) => {
+        processLongTaskEntries(list.getEntries());
       });
-      observer.observe({ type: 'longtask', buffered: true });
+      longTaskObserver.observe({ type: 'longtask', buffered: true });
     }
   } catch {
     // Ignore if longtask observer is unavailable
@@ -1200,7 +1224,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (!inEndPhase && renderedFrames % 600 === 0) {
+    if (!isWarmupFrame && !inEndPhase && renderedFrames % 600 === 0) {
       notifyHost({
         type: 'progress',
         frame: renderedFrames,
@@ -1338,6 +1362,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     // B1: Single telemetry read per frame, strictly AFTER tAfter
     const telemetryAfter = readTelemetry();
 
+    const wasInEndPhase = inEndPhase;
     const isEndPhase = telemetryAfter.phase === 'victory' || telemetryAfter.phase === 'defeat';
     if (isEndPhase && !inEndPhase) {
       inEndPhase = true;
@@ -1356,6 +1381,32 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (preFrameHeapMb !== null) {
         recordHeapSampleAt(endPhaseFrozenFrame, preFrameHeapMb);
       }
+    }
+
+    // [R31-4] Record measured combat wall-clock spans (including combat->upgrade/victory/defeat
+    // transition frames) so asynchronous longtask callbacks classify accurately by entry.startTime.
+    const wasCombatFrame =
+      !isWarmupFrame && !wasInEndPhase && (lastPhase === 'combat' || telemetryAfter.phase === 'combat');
+    if (wasCombatFrame) {
+      if (measuredStartWallMs === null) {
+        measuredStartWallMs = tBefore;
+      }
+      if (lastWindowWasCombat && combatWallWindows.length > 0) {
+        const curWin = combatWallWindows[combatWallWindows.length - 1];
+        curWin.end = tAfter;
+        curWin.lastFrame = renderedFrames;
+        curWin.tide = telemetryAfter.tide;
+      } else {
+        combatWallWindows.push({
+          start: tBefore,
+          end: tAfter,
+          lastFrame: renderedFrames,
+          tide: telemetryAfter.tide,
+        });
+        lastWindowWasCombat = true;
+      }
+    } else {
+      lastWindowWasCombat = false;
     }
 
     if (!isWarmupFrame && !isEndPhase && !inEndPhase) {
@@ -1460,6 +1511,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const wasFinished = finished;
     const last = lastTelemetry;
     const resumeNow = realPerfNow();
+    if (pausedForScreenshot === 'warmup-complete') {
+      warmupResumeWallMs = resumeNow;
+    }
+    lastWindowWasCombat = false;
     if (screenshotPauseWindows.length > 0) {
       const openWin = screenshotPauseWindows[screenshotPauseWindows.length - 1];
       if (openWin && openWin.end === null) {
@@ -1490,6 +1545,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   };
 
   window.__playtestGetResult = function playtestGetResult() {
+    // [R31-4] Drain any pending final-frame longtask records queued before report collection
+    if (longTaskObserver && typeof longTaskObserver.takeRecords === 'function') {
+      try {
+        processLongTaskEntries(longTaskObserver.takeRecords());
+      } catch {
+        // Ignore takeRecords errors
+      }
+    }
     resolveMountedRendererInfo();
     const t =
       lastTelemetry ??
