@@ -705,7 +705,9 @@ describe('R24 In-Run Scene Combat Audit (R24-5, R24-6c, R24-7, SweepCallout-vs-P
       const tri = sparkTris[0]!;
       if (idx === 0) {
         expect(tri.color).toBe(0xf47070);
-        expect(tri.alpha).toBeCloseTo(0.68, 3);
+        // R32-Q lifted crimson Flash-OFF spark alpha 0.68 -> 0.77 so 0xf47070 clears WCAG >= 3.0:1 over
+        // asphalt (#25282f), bunker (#2f343e), and lane marks (#333845) while staying strictly below Flash-ON 1%..100%.
+        expect(tri.alpha).toBeCloseTo(0.77, 3);
         expect(wcagContrast(tri.color, tri.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
       } else if (idx === 3 || idx === 4) {
         expect(tri.color).not.toBe(0xf87171);
