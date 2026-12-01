@@ -226,7 +226,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.fuelAirBlastRadiusMult === 'number' &&
     Number.isFinite(cardConstants.fuelAirBlastRadiusMult)
       ? cardConstants.fuelAirBlastRadiusMult
-      : 0.94;
+      : 0.95;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
     ashrain: 3.36,
@@ -525,9 +525,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
       fireRate *= CHARGE_CAP_FR_MULT;
     }
-    // [R30-2] #55 shoulder-autocannon applies 0.90x main turret fire rate (1e36192)
+    // [R30-2] #55 shoulder-autocannon applies 0.94x main turret fire rate (a17258d)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {
-      fireRate *= 0.9;
+      fireRate *= 0.94;
     }
     const feedServoStacks = countCard(appliedCardIds, 'tuning-feed-servo');
     if (feedServoStacks > 0) {

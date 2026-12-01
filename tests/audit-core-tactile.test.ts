@@ -2662,7 +2662,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     });
 
     it('preserves bit-identical determinism across all 10 Batch 1 expansion cards and recovers cleanly after a mid-tick exception', () => {
-      // Golden hashes synced after dev-cards Audit P0/P1 fix (#36 3+0.14x tuning & #42/#56 shrapnelDepth=1)
+      // Golden hashes synced after Live Audit-Fix LIVE-1..LIVE-4 (#49 cap/CD, #36 plant/zone caps & burn, #55 FR/scaling)
       const r1 = runBatch1All10Scenario('ridgebreaker', 34051);
       const r2 = runBatch1All10Scenario('ridgebreaker', 34051);
       expect(r1.appliedCount).toBe(10);
@@ -2672,7 +2672,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(r1.eventTypes.ember_detonate ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.shield_discharge ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.deployable_spawn ?? 0).toBeGreaterThan(0);
-      expect(r1.hash).toBe('cd0888e7');
+      expect(r1.hash).toBe('0cf35e60');
       expect(r2.hash).toBe(r1.hash);
       expect(r2.eventLog).toEqual(r1.eventLog);
 
@@ -2680,7 +2680,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const c2 = runBatch1All10Scenario('cinderlob', 34052);
       expect(c1.eventTypes.mortar_detonate ?? 0).toBeGreaterThan(0);
       expect(c1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
-      expect(c1.hash).toBe('53554c2d');
+      expect(c1.hash).toBe('54a73fd1');
       expect(c2.hash).toBe(c1.hash);
       expect(c2.eventLog).toEqual(c1.eventLog);
 
@@ -2688,7 +2688,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const t2 = runBatch1All10Scenario('tidereel', 34053);
       expect(t1.eventTypes.arc_chain ?? 0).toBeGreaterThan(0);
       expect(t1.eventTypes.overkill_blast ?? 0).toBeGreaterThan(0);
-      expect(t1.hash).toBe('ae299f8d');
+      expect(t1.hash).toBe('99ae39f3');
       expect(t2.hash).toBe(t1.hash);
       expect(t2.eventLog).toEqual(t1.eventLog);
 
@@ -2708,7 +2708,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
 
       // Immediately after the thrown tick, a fresh run must remain 100% bit-identical (zero leaked scratch flags/refs)
       const afterThrow = runBatch1All10Scenario('ridgebreaker', 34051);
-      expect(afterThrow.hash).toBe('cd0888e7');
+      expect(afterThrow.hash).toBe('0cf35e60');
       expect(afterThrow.eventLog).toEqual(r1.eventLog);
     });
   });
@@ -3936,8 +3936,8 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       )!;
       const bulwarkEff = bulwarkCard.ruleHook.effects.find((e) => e.kind === 'kinetic_bulwark_slam');
       const bulwarkStartShield =
-        bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.tideStartShield : 16;
-      expect(bulwarkStartShield).toBe(16);
+        bulwarkEff && bulwarkEff.kind === 'kinetic_bulwark_slam' ? bulwarkEff.tideStartShield : 12;
+      expect(bulwarkStartShield).toBe(12);
 
       // A. Picking canonical #50 破罩反震壁 (+16 additive draft bonus, maxBarrier: 48) while #16 is armed:
       //    Cleared-tide cool-down resolves FIRST under cleared tide's ventBarrierMax (36), BEFORE prePickBarrierHp
@@ -3994,9 +3994,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       const bulwarkZeroR1 = runBulwarkPick(0, 17201);
       const bulwarkZeroR2 = runBulwarkPick(0, 17201);
       expect(bulwarkZeroR1.tide).toBe(4);
-      // 20 (cleared-tide #16) + 16 (newly drafted #50) = exact 36 (proves prePickBarrierHp does NOT wipe #16's 20!)
+      // 20 (cleared-tide #16) + 12 (newly drafted #50) = exact 32 (proves prePickBarrierHp does NOT wipe #16's 20!)
       expect(bulwarkZeroR1.ventBarrierHp).toBe(purgeEff.barrierGrant + bulwarkStartShield);
-      expect(bulwarkZeroR1.ventBarrierHp).toBe(36);
+      expect(bulwarkZeroR1.ventBarrierHp).toBe(32);
       expect(bulwarkZeroR1.ventBarrierMax).toBe(48);
       expect(bulwarkZeroR1.ventBarrierArmed).toBe(false);
       expect(bulwarkZeroR2.hash).toBe(bulwarkZeroR1.hash);

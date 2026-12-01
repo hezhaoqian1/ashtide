@@ -51,7 +51,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     fuelAirHeatMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:
-      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.94,
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.95,
   };
 }
 

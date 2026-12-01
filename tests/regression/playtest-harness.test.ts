@@ -5671,7 +5671,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeCloseTo(1.08, 6);
       expect(
         fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : null,
-      ).toBeCloseTo(0.94, 6);
+      ).toBeCloseTo(0.95, 6);
       const shackle = EXPANSION_CARD_BY_ID['ballistics-pain-shackle']?.ruleHook.effects.find(
         (e) => e.kind === 'pain_shackle_link',
       );
@@ -5696,7 +5696,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeCloseTo(1.08, 6);
       expect(
         shoulder?.kind === 'shoulder_autocannon_pair' ? shoulder.mainTurretFireRateMultiplier : null,
-      ).toBeCloseTo(0.9, 6);
+      ).toBeCloseTo(0.94, 6);
       const overheatBlast = UPGRADE_CARDS.find(
         (c) => c.id === 'chassis-overheat-blast',
       )?.ruleHook.effects.find((e) => e.kind === 'overheat_blast');
@@ -7167,8 +7167,8 @@ describe('Playtest Harness Regression Suite', () => {
         'ashlance',
       ] as const) {
         const base = runExpansionHeatTrial(turretId, []);
-        // dev-cards@919d0f7 officially excluded cinderlob from #22 chassis-redline-governor
-        if (turretId !== 'cinderlob') {
+        // dev-cards@919d0f7 / a17258d officially excluded cinderlob & mawbore from #22 chassis-redline-governor
+        if (turretId !== 'cinderlob' && turretId !== 'mawbore') {
           const gov = runExpansionHeatTrial(turretId, ['chassis-redline-governor']);
           expect(gov.overheats, `${turretId} overheated with redline-governor`).toBe(0);
           expect(gov.redlineRatio, `${turretId} should cruise Redline with redline-governor`).toBeGreaterThan(0.45);
@@ -7502,13 +7502,16 @@ describe('Playtest Harness Regression Suite', () => {
         'ridgebreaker',
         'ashlance',
         'tidereel',
-        'mawbore',
       ] as const) {
         expect(
           runScorchHexerTrial(turretId, ['chassis-redline-governor'], 1),
           `${turretId} + #22 overheated vs 1 parked scorch-hexer`,
         ).toBe(0);
       }
+      expect(
+        runScorchHexerTrial('mawbore', [], 1),
+        'mawbore overheated vs 1 parked scorch-hexer',
+      ).toBe(0);
       expect(
         runScorchHexerTrial('cinderlob', [], 1),
         'cinderlob overheated vs 1 parked scorch-hexer',
@@ -7523,8 +7526,8 @@ describe('Playtest Harness Regression Suite', () => {
         'mawbore + #21 overheated vs scorch-hexer cd=157',
       ).toBe(0);
       expect(
-        runScorchHexerTrial('mawbore', ['chassis-gearshift-surge', 'chassis-redline-governor'], 1, 139),
-        'mawbore + #21 + #22 overheated vs scorch-hexer cd=139',
+        runScorchHexerTrial('ashrain', ['chassis-gearshift-surge', 'chassis-redline-governor'], 1, 139),
+        'ashrain + #21 + #22 overheated vs scorch-hexer cd=139',
       ).toBe(0);
       expect(
         runScorchHexerTrial('cinderlob', ['chassis-gearshift-surge'], 1, 16),
@@ -8620,11 +8623,14 @@ describe('Playtest Harness Regression Suite', () => {
       expect(cinderFuelAir.overheats, 'cinderlob + #37 scorch-fuel-air must stay 0 overheats').toBe(0);
       expect(cinderFuelAir.redlineRatio).toBeGreaterThan(0.25);
 
-      for (const tid of ['ashrain', 'mawbore', 'tidereel', 'ashlance'] as const) {
+      for (const tid of ['ashrain', 'tidereel', 'ashlance'] as const) {
         const res = runBatch2aTrial(tid, ['ballistics-pain-shackle', 'chassis-redline-governor']);
         expect(res.shackleSeen, `${tid} must actively form pain shackles during trial`).toBe(true);
         expect(res.overheats, `${tid} + #43 pain-shackle + #22 must stay 0 overheats`).toBe(0);
       }
+      const mawboreShackle = runBatch2aTrial('mawbore', ['ballistics-pain-shackle']);
+      expect(mawboreShackle.shackleSeen, 'mawbore must actively form pain shackles during trial').toBe(true);
+      expect(mawboreShackle.overheats, 'mawbore + #43 pain-shackle must stay 0 overheats').toBe(0);
 
       const ridgeQuench = runBatch2aTrial('ridgebreaker', [
         'chassis-quench-discharge',
@@ -8732,8 +8738,8 @@ describe('Playtest Harness Regression Suite', () => {
       };
 
       expect(
-        runCombo('mawbore', ['chassis-gearshift-surge', 'chassis-redline-governor', 'ballistics-pain-shackle']),
-        'mawbore + #21 + #22 + #43 must have 0 overheats',
+        runCombo('ashrain', ['chassis-gearshift-surge', 'chassis-redline-governor', 'ballistics-pain-shackle']),
+        'ashrain + #21 + #22 + #43 must have 0 overheats',
       ).toBe(0);
       expect(
         runCombo('ridgebreaker', ['chassis-gearshift-surge', 'chassis-redline-governor', 'chassis-overheat-blast']),

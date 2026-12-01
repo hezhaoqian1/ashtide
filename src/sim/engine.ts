@@ -975,7 +975,7 @@ export function getEffectiveTurretBlastRadius(
     em.hasScorchFuelAir === true &&
     state.turret.spec.delivery === 'delayed_mortar'
   ) {
-    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.94, 0.94, 0.1, 10);
+    blastRadiusMult *= sanitizeFinite(em.fuelAirMortarBlastMult ?? 0.95, 0.95, 0.1, 10);
   }
   return baseBlastRadius * blastRadiusMult;
 }
@@ -5621,6 +5621,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.isAegisForgeShot === true,
           projHitOutcomeScratch.isCrit,
           isMortarRicochet,
+          false,
+          proj,
         );
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
@@ -5881,6 +5883,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projHitOutcomeScratch.isCrit,
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
+                proj,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6095,6 +6098,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               projHitOutcomeScratch.isCrit,
               isHoverRicochet,
               !isHoverRicochet && priorHitCount > 0,
+              proj,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -6279,6 +6283,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projHitOutcomeScratch.isCrit,
                 isBladeRicochet,
                 !isBladeRicochet && priorHitCount > 0,
+                proj,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -6578,6 +6583,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             projHitOutcomeScratch.isCrit,
             isLinearRicochet,
             !isLinearRicochet && priorHitCount > 0,
+            proj,
           );
         }
         if (asher.hp <= 0) {
