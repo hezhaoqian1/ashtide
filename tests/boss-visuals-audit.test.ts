@@ -3777,7 +3777,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         assertMonotonic(shieldRimLums, 'shieldRim');
       }
 
-      // 7C. Non-Boss shielded unit Flash-OFF parity (R42-J4): uses steady 0x5ea3cc @ 0.92 & 0x38bdf8 @ 0.22 in Flash-OFF (zero raw 0x7dd3fc leak)
+      // 7C. Non-Boss shielded unit Flash-OFF parity (R42-J4 + R44-J4): uses steady 0x5ea3cc @ 0.92 over 0x0d1015 @ 0.78 dark casing in Flash-OFF (zero raw 0x7dd3fc leak)
       const sNonBoss = attachSceneMocks(new AshtideScene(), true);
       sNonBoss.accessibility = makeFlashA11y(0);
       const shieldedGrunt: Asher = {
@@ -3792,7 +3792,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x5ea3cc && Math.abs(o.alpha - 0.92) < 1e-4).length,
       ).toBe(12); // 6-seg arc * 2 tris
       expect(
-        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - 0.22) < 1e-4).length,
+        sNonBoss.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0d1015 && Math.abs(o.alpha - 0.78) < 1e-4).length,
       ).toBe(12);
     });
   });
@@ -6434,7 +6434,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
       const cyanProtectedTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0x68c4e4 || o.color === 0x7dd3fc),
+        (o) =>
+          o.op === 'tri' &&
+          (o.color === 0x68c4e4 || o.color === 0x72d0ee || o.color === 0x7dd3fc),
       );
       expect(
         cyanProtectedTris.length,
@@ -6448,7 +6450,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, nearGrunt, nearGrunt.x, nearGrunt.y, 2, 'standard');
       const enteringCyanTris = s.worldGfx.ops.filter(
-        (o) => o.op === 'tri' && (o.color === 0x68c4e4 || o.color === 0x7dd3fc),
+        (o) =>
+          o.op === 'tri' &&
+          (o.color === 0x68c4e4 || o.color === 0x72d0ee || o.color === 0x7dd3fc),
       );
       expect(enteringCyanTris.length, 'entering Boss must NOT grant escort_bulwark cue').toBe(0);
 
@@ -10192,6 +10196,58 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       for (const py of s.worldGfx.pathYs) {
         expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
         expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    });
+  });
+
+  describe('Commit #45: R21 Canvas2D Breachfang fangs & Ashencrown spires highway clipping', () => {
+    it('1. [R21-1] clips Breachfang Canvas2D molten pincer fang blades strictly <= DEFENSE_LINE_Y at melee contact (y = 820)', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const meleeBreachfang = makeBreachfangAsher({
+        id: 4501,
+        formIndex: 3,
+        x: 270,
+        y: DEFENSE_LINE_Y,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: true,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, meleeBreachfang, 270, DEFENSE_LINE_Y, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, '[R21-1] Canvas2D Breachfang fang Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        expect(py, '[R21-1] Canvas2D Breachfang fang Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, '[R21-1] Canvas2D Breachfang fang X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, '[R21-1] Canvas2D Breachfang fang X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+    });
+
+    it('2. [R21-2] clips Ashencrown Canvas2D drawAshencrownSpire crown petals strictly >= TOP_ENGAGE_Y during walk-in (y = 128)', () => {
+      const s = attachSceneMocks(new AshtideScene(), false);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      const walkInAshen = makeAshencrownAsher({
+        id: 4502,
+        formIndex: 3,
+        x: 270,
+        y: 128,
+        shield: 0,
+        maxShield: 0,
+        entranceComplete: false,
+      });
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, walkInAshen, 270, 128, 1, 'elite');
+      expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
+      for (const py of s.worldGfx.pathYs) {
+        expect(py, '[R21-2] Canvas2D Ashencrown spire Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py, '[R21-2] Canvas2D Ashencrown spire Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+      for (const px of s.worldGfx.pathXs) {
+        expect(px, '[R21-2] Canvas2D Ashencrown spire X >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px, '[R21-2] Canvas2D Ashencrown spire X <= ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
       }
     });
   });

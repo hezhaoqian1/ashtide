@@ -9,8 +9,21 @@ import {
   type DamageNumberSpawnParams,
   type RenderRoadBounds,
 } from '../src/render/index.ts';
+import {
+  DEFENSE_LINE_Y,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  TURRET_X,
+  createSimState,
+  createStressSimState,
+  hashSimState,
+  makeDataAsherSpec,
+  stepSim,
+  type SimState,
+} from '../src/sim/index.ts';
 
 const DAMAGE_NUMBERS_SRC_PATH = resolve(process.cwd(), 'src/render/damageNumbers.ts');
+const SIM_ENGINE_SRC_PATH = resolve(process.cwd(), 'src/sim/engine.ts');
 
 const ROAD_BOUNDS: RenderRoadBounds = {
   left: 50,
@@ -1003,4 +1016,841 @@ describe('R29-B2 DamageNumberPool Performance & Zero-GC Audit Regressions', () =
       }
     }
   });
+});
+
+function buildR44DenseSpitterScenario(
+  seed: number,
+  bossCount: number,
+  spitterCount: number,
+  moverCount: number,
+  spitterSpread: 'center' | 'full',
+  bossStartDy = 80,
+): SimState {
+  const spSpec = makeDataAsherSpec('ember-spitter', 15);
+  const drSpec = makeDataAsherSpec('ash-dragger', 15);
+  const arSpec = makeDataAsherSpec('slag-carapace', 15);
+  const stopY = DEFENSE_LINE_Y - (spSpec.stopRange ?? 0);
+
+  const state = createSimState(seed, {
+    totalTides: 1,
+    maxHp: 1_000_000,
+    enableUpgrades: false,
+    tideProvider: (tide) => ({
+      tide,
+      name: 'R44-D1',
+      isBossTide: bossCount > 0,
+      intermissionTicks: 0,
+      groups: [
+        {
+          spec: { ...spSpec, maxHp: 500_000 },
+          count: 1,
+          spawnIntervalTicks: 999_999,
+          startDelayTicks: 999_999,
+          laneX: [TURRET_X],
+        },
+      ],
+    }),
+  });
+
+  for (let i = 0; i < spitterCount; i += 1) {
+    const x =
+      spitterSpread === 'center'
+        ? TURRET_X - 60 + (i * 120) / Math.max(1, spitterCount - 1)
+        : ROAD_LEFT + 20 + (i * (ROAD_RIGHT - ROAD_LEFT - 40)) / Math.max(1, spitterCount - 1);
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'ember-spitter',
+      name: spSpec.name,
+      archetype: spSpec.archetype,
+      x,
+      y: stopY,
+      vx: 0,
+      vy: 0,
+      radius: spSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      stopRange: spSpec.stopRange,
+      rangedAttackIntervalTicks: 999_999,
+      rangedCooldownTicks: 999_999,
+    });
+  }
+
+  for (let b = 0; b < bossCount; b += 1) {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'tidebringer-ashencrown',
+      name: 'Boss',
+      archetype: 'warden',
+      x: bossCount === 1 ? TURRET_X : b === 0 ? 190 : 350,
+      y: stopY - bossStartDy,
+      vx: 0,
+      vy: 24,
+      radius: 51,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 24,
+      contactDamage: 0,
+      reward: 100,
+      isBoss: true,
+      entranceComplete: true,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  }
+
+  for (let i = 0; i < moverCount; i += 1) {
+    const spec = i % 4 === 0 ? arSpec : drSpec;
+    const x = ROAD_LEFT + 20 + ((i * 37) % 400);
+    const y = stopY - 25 + ((i * 19) % 40);
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: spec.id,
+      name: spec.name,
+      archetype: spec.archetype,
+      x,
+      y,
+      vx: 0,
+      vy: spec.speed,
+      radius: spec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  }
+
+  return state;
+}
+
+function foldTickHashFnv1a(acc: number, tickHashHex: string): number {
+  const value = Number.parseInt(tickHashHex, 16) >>> 0;
+  return Math.imul(acc ^ value, 0x01000193) >>> 0;
+}
+
+function runAndFoldTickHashes(
+  state: SimState,
+  ticks: number,
+): { readonly tick1Hash: string; readonly finalHash: string; readonly rollingHash: string } {
+  let acc = 0x811c9dc5;
+  let tick1Hash = '';
+  let finalHash = '';
+  for (let t = 0; t < ticks; t += 1) {
+    stepSim(state, { aimX: TURRET_X, aimY: 200 });
+    const h = hashSimState(state);
+    if (t === 0) {
+      tick1Hash = h;
+    }
+    finalHash = h;
+    acc = foldTickHashFnv1a(acc, h);
+  }
+  return {
+    tick1Hash,
+    finalHash,
+    rollingHash: acc.toString(16).padStart(8, '0'),
+  };
+}
+
+function buildR44MultiYBandMixedStopRangeScenario(seed: number): SimState {
+  const spSpec = makeDataAsherSpec('ember-spitter', 15);
+  const drSpec = makeDataAsherSpec('ash-dragger', 15);
+  const arSpec = makeDataAsherSpec('slag-carapace', 15);
+
+  const state = createSimState(seed, {
+    totalTides: 1,
+    maxHp: 1_000_000,
+    enableUpgrades: false,
+    tideProvider: (tide) => ({
+      tide,
+      name: 'R44-P0-1-MultiYBand',
+      isBossTide: true,
+      intermissionTicks: 0,
+      groups: [
+        {
+          spec: { ...spSpec, maxHp: 500_000 },
+          count: 1,
+          spawnIntervalTicks: 999_999,
+          startDelayTicks: 999_999,
+          laneX: [TURRET_X],
+        },
+      ],
+    }),
+  });
+
+  const pushStationarySpitter = (x: number, stopRange: number): void => {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'ember-spitter',
+      name: spSpec.name,
+      archetype: spSpec.archetype,
+      x,
+      y: DEFENSE_LINE_Y - stopRange,
+      vx: 0,
+      vy: 0,
+      radius: spSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      stopRange,
+      rangedAttackIntervalTicks: 999_999,
+      rangedCooldownTicks: 999_999,
+    });
+  };
+
+  const pushParkedBoss = (x: number, stopRange: number): void => {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'tidebringer-ashencrown',
+      name: 'ParkedBoss',
+      archetype: 'warden',
+      x,
+      y: DEFENSE_LINE_Y - stopRange,
+      vx: 0,
+      vy: 0,
+      radius: 51,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 24,
+      contactDamage: 0,
+      reward: 100,
+      isBoss: true,
+      entranceComplete: true,
+      formIndex: 0,
+      hitFlashMs: 0,
+      stopRange,
+    });
+  };
+
+  // Multi-Y-band tryShiftStationaryChain ordering regression:
+  // id=1 & id=2 (band 6, y=160, stopRange=660) form a tight pocket.
+  // id=3 is an immovable parked Boss in HIGHER band 7 (y=218, stopRange=602, gap=0.3472 < 1.4).
+  // id=4 is a partable spitter in LOWER band 5 (y=152, stopRange=668, gap=0.7972 between 0.3472 and 1.4,
+  // with dy(id4,id3)=66 > sumR=65 so id3 does not block id4).
+  // Unmerged band-by-band scan visits band 5 (id=4) before band 7 (id=3), erroneously enqueuing id=4!
+  pushStationarySpitter(250, 660);
+  pushStationarySpitter(280, 660);
+  pushParkedBoss(309.69, 602);
+  pushStationarySpitter(307.63, 668);
+
+  // Additional mixed stopRange rows (660 -> y=160 band 6, 540 -> y=280 band 8, 512 -> y=308 band 9)
+  // plus a second parked Boss in band 9 to stress multi-band stationary chains across 180 ticks.
+  for (let i = 0; i < 6; i += 1) {
+    pushStationarySpitter(85 + i * 24, i % 2 === 0 ? 660 : 668);
+  }
+  pushParkedBoss(170, 508);
+  for (let i = 0; i < 10; i += 1) {
+    pushStationarySpitter(120 + i * 32, i % 3 === 0 ? 540 : i % 3 === 1 ? 548 : 512);
+  }
+
+  // Pocketed mover directly triggering tryShiftStationaryChain on tick 1
+  state.ashers.push({
+    id: state.nextEntityId++,
+    kind: drSpec.id,
+    name: drSpec.name,
+    archetype: drSpec.archetype,
+    x: 265,
+    y: 152,
+    vx: 0,
+    vy: drSpec.speed,
+    radius: drSpec.radius,
+    hp: 500_000,
+    maxHp: 500_000,
+    shield: 0,
+    maxShield: 0,
+    armor: 0,
+    hardness: 0,
+    speed: drSpec.speed,
+    contactDamage: 0,
+    reward: 1,
+    isBoss: false,
+    formIndex: 0,
+    hitFlashMs: 0,
+  });
+
+  // Additional movers sweeping across both stopRange=660 and stopRange=540 bands
+  for (let i = 0; i < 32; i += 1) {
+    const spec = i % 4 === 0 ? arSpec : drSpec;
+    const x = i < 12 ? ROAD_LEFT + 30 + ((i * 29) % 150) : ROAD_LEFT + 30 + ((i * 41) % 380);
+    const y = i < 12 ? 140 + (i % 5) * 5 : 260 + (i % 6) * 6;
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: spec.id,
+      name: spec.name,
+      archetype: spec.archetype,
+      x,
+      y,
+      vx: 0,
+      vy: spec.speed,
+      radius: spec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  }
+
+  return state;
+}
+
+function buildR44OffRoadExitTruncationScenario(seed: number): SimState {
+  const spSpec = makeDataAsherSpec('ember-spitter', 15);
+  const arSpec = makeDataAsherSpec('slag-carapace', 15);
+  const drSpec = makeDataAsherSpec('ash-dragger', 15);
+  const stopRange = 660;
+  const stopY = DEFENSE_LINE_Y - stopRange; // 160
+
+  const state = createSimState(seed, {
+    totalTides: 1,
+    maxHp: 1_000_000,
+    enableUpgrades: false,
+    tideProvider: (tide) => ({
+      tide,
+      name: 'R44-P1-1-OffRoad-Exit',
+      isBossTide: false,
+      intermissionTicks: 0,
+      groups: [
+        {
+          spec: { ...spSpec, maxHp: 500_000 },
+          count: 1,
+          spawnIntervalTicks: 999_999,
+          startDelayTicks: 999_999,
+          laneX: [TURRET_X],
+        },
+      ],
+    }),
+  });
+
+  // Left-rail and right-rail 2-spitter clusters at y=160 (clusterMaxY=160):
+  // Off-road heavy movers (x=-20 < roadLeft, x=560 > roadRight) clamped by clampRoadX have
+  // preXA +/- MAX_TICK_LATERAL_STEP outside [minRoadX, maxRoadX], so clampMoverX falls back to
+  // [minRoadX, maxRoadX] and shifts ax past maxPossibleAX into overlap with the 2nd cluster member!
+  for (const x of [66, 103.5, 436.5, 474]) {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'ember-spitter',
+      name: spSpec.name,
+      archetype: spSpec.archetype,
+      x,
+      y: stopY,
+      vx: 0,
+      vy: 0,
+      radius: spSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      stopRange,
+      rangedAttackIntervalTicks: 999_999,
+      rangedCooldownTicks: 999_999,
+    });
+  }
+
+  const movers: ReadonlyArray<{ x: number; y: number; heavy: boolean }> = [
+    { x: -20, y: stopY + 9, heavy: true },
+    { x: 62, y: stopY + 32, heavy: false },
+    { x: 560, y: stopY + 9, heavy: true },
+    { x: 478, y: stopY + 32, heavy: false },
+  ];
+  for (const m of movers) {
+    const spec = m.heavy ? arSpec : drSpec;
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: spec.id,
+      name: spec.name,
+      archetype: spec.archetype,
+      x: m.x,
+      y: m.y,
+      vx: 0,
+      vy: spec.speed,
+      radius: spec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  }
+
+  return state;
+}
+
+function buildR44OffRoadEntryScenario(seed: number): SimState {
+  const spSpec = makeDataAsherSpec('ember-spitter', 15);
+  const arSpec = makeDataAsherSpec('slag-carapace', 15);
+  const drSpec = makeDataAsherSpec('ash-dragger', 15);
+  const stopRange = 660;
+  const stopY = DEFENSE_LINE_Y - stopRange; // 160
+
+  const state = createSimState(seed, {
+    totalTides: 1,
+    maxHp: 1_000_000,
+    enableUpgrades: false,
+    tideProvider: (tide) => ({
+      tide,
+      name: 'R44-P1-1-OffRoad',
+      isBossTide: false,
+      intermissionTicks: 0,
+      groups: [
+        {
+          spec: { ...spSpec, maxHp: 500_000 },
+          count: 1,
+          spawnIntervalTicks: 999_999,
+          startDelayTicks: 999_999,
+          laneX: [TURRET_X],
+        },
+      ],
+    }),
+  });
+
+  for (const x of [66, 103.6, 134, 406, 436.4, 474]) {
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'ember-spitter',
+      name: spSpec.name,
+      archetype: spSpec.archetype,
+      x,
+      y: stopY,
+      vx: 0,
+      vy: 0,
+      radius: spSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      stopRange,
+      rangedAttackIntervalTicks: 999_999,
+      rangedCooldownTicks: 999_999,
+    });
+  }
+
+  const offRoadMovers: ReadonlyArray<{ x: number; y: number; heavy: boolean }> = [
+    { x: -20, y: stopY + 3, heavy: true },
+    { x: 12, y: stopY + 6, heavy: false },
+    { x: -35, y: stopY - 12, heavy: true },
+    { x: 560, y: stopY + 3, heavy: true },
+    { x: 522, y: stopY + 6, heavy: false },
+    { x: 585, y: stopY - 12, heavy: true },
+  ];
+  for (const m of offRoadMovers) {
+    const spec = m.heavy ? arSpec : drSpec;
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: spec.id,
+      name: spec.name,
+      archetype: spec.archetype,
+      x: m.x,
+      y: m.y,
+      vx: 0,
+      vy: spec.speed,
+      radius: spec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  }
+
+  return state;
+}
+
+function buildR44CrossEquatorBossDepartureScenario(seed: number): SimState {
+  const state = buildR44DenseSpitterScenario(seed, 2, 30, 120, 'full', 16);
+  const spSpec = makeDataAsherSpec('ember-spitter', 15);
+  const stopY = DEFENSE_LINE_Y - (spSpec.stopRange ?? 0);
+  const bosses = state.ashers.filter((a) => a.isBoss);
+  bosses[0]!.x = 240;
+  bosses[0]!.y = stopY - 12;
+  bosses[1]!.x = 300;
+  bosses[1]!.y = stopY - 76;
+  return state;
+}
+
+function buildR44Over512EntitiesScenario(seed: number): SimState {
+  const spSpec = makeDataAsherSpec('ember-spitter', 15);
+  const drSpec = makeDataAsherSpec('ash-dragger', 15);
+  const arSpec = makeDataAsherSpec('slag-carapace', 15);
+  const stopY = DEFENSE_LINE_Y - (spSpec.stopRange ?? 0);
+
+  const state = createSimState(seed, {
+    totalTides: 1,
+    maxHp: 1_000_000,
+    enableUpgrades: false,
+    tideProvider: (tide) => ({
+      tide,
+      name: 'R44-Over512',
+      isBossTide: true,
+      intermissionTicks: 0,
+      groups: [
+        {
+          spec: { ...drSpec, maxHp: 500_000 },
+          count: 80,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 1,
+          laneX: [110, 190, 270, 350, 430],
+        },
+      ],
+    }),
+  });
+
+  for (let i = 0; i < 40; i += 1) {
+    const sr = i % 2 === 0 ? (spSpec.stopRange ?? 495) : 540;
+    const x = ROAD_LEFT + 18 + ((i * 29) % 404);
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: 'ember-spitter',
+      name: spSpec.name,
+      archetype: spSpec.archetype,
+      x,
+      y: DEFENSE_LINE_Y - sr,
+      vx: 0,
+      vy: 0,
+      radius: spSpec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spSpec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      stopRange: sr,
+      rangedAttackIntervalTicks: 999_999,
+      rangedCooldownTicks: 999_999,
+    });
+  }
+
+  state.ashers.push({
+    id: state.nextEntityId++,
+    kind: 'tidebringer-ashencrown',
+    name: 'Boss',
+    archetype: 'warden',
+    x: TURRET_X,
+    y: stopY - 40,
+    vx: 0,
+    vy: 24,
+    radius: 51,
+    hp: 500_000,
+    maxHp: 500_000,
+    shield: 0,
+    maxShield: 0,
+    armor: 0,
+    hardness: 0,
+    speed: 24,
+    contactDamage: 0,
+    reward: 100,
+    isBoss: true,
+    entranceComplete: true,
+    formIndex: 0,
+    hitFlashMs: 0,
+  });
+
+  // 449 initial movers -> 490 total initial (<512), dynamically crossing 512 mid-run via wave spawns -> 569+
+  for (let i = 0; i < 449; i += 1) {
+    const spec = i % 5 === 0 ? arSpec : drSpec;
+    const x = ROAD_LEFT + 20 + ((i * 37) % 400);
+    const y = 80 + ((i * 23) % 300);
+    state.ashers.push({
+      id: state.nextEntityId++,
+      kind: spec.id,
+      name: spec.name,
+      archetype: spec.archetype,
+      x,
+      y,
+      vx: 0,
+      vy: spec.speed,
+      radius: spec.radius,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: spec.speed,
+      contactDamage: 0,
+      reward: 1,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+  }
+
+  return state;
+}
+
+describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressions', () => {
+  it('[R44-D1 · P1] keeps 1-Boss/0-Boss/2-Boss + 30 stationary spitters + 168-170 movers stepSim under avg < 3.0ms & p95 < 6.0ms with bit-identical golden hashes', () => {
+    const scenarios: ReadonlyArray<{
+      readonly label: string;
+      readonly build: () => SimState;
+      readonly ticks: number;
+      readonly expectedHash: string;
+      readonly checkPerf: boolean;
+    }> = [
+      {
+        label: '1 Boss + 30 spitters + 169 movers',
+        build: () => buildR44DenseSpitterScenario(42, 1, 30, 169, 'center', 80),
+        ticks: 200,
+        expectedHash: 'ea6875b8',
+        checkPerf: true,
+      },
+      {
+        label: '0 Boss + 30 spitters + 170 movers',
+        build: () => buildR44DenseSpitterScenario(43, 0, 30, 170, 'full', 80),
+        ticks: 200,
+        expectedHash: '37f6e2cd',
+        checkPerf: true,
+      },
+      {
+        label: '2 Bosses + 30 spitters + 168 movers',
+        build: () => buildR44DenseSpitterScenario(44, 2, 30, 168, 'full', 80),
+        ticks: 200,
+        expectedHash: '81daede3',
+        checkPerf: true,
+      },
+      {
+        label: 'Stress-200 (seed=42, 240 ticks)',
+        build: () => createStressSimState(42, 200),
+        ticks: 240,
+        expectedHash: '522104f7',
+        checkPerf: false,
+      },
+      {
+        label: 'Natural Tide 20 (seed=7, 360 ticks)',
+        build: () =>
+          createSimState(7, {
+            startTide: 20,
+            maxHp: 1_000_000,
+            enableUpgrades: false,
+          }),
+        ticks: 360,
+        expectedHash: '6b969af5',
+        checkPerf: false,
+      },
+    ];
+
+    // Warm up V8 JIT across all 3 stress paths before timing
+    for (const sc of scenarios) {
+      if (!sc.checkPerf) continue;
+      const warm = sc.build();
+      for (let t = 0; t < 120; t += 1) {
+        stepSim(warm, { aimX: TURRET_X, aimY: 200 });
+      }
+    }
+
+    for (const sc of scenarios) {
+      const state = sc.build();
+      const stepTimesMs: number[] = [];
+      for (let t = 0; t < sc.ticks; t += 1) {
+        const t0 = performance.now();
+        stepSim(state, { aimX: TURRET_X, aimY: 200 });
+        stepTimesMs.push(performance.now() - t0);
+      }
+
+      const finalHash = hashSimState(state);
+      expect(finalHash, `${sc.label} must preserve exact bit-identical sim state hash`).toBe(
+        sc.expectedHash,
+      );
+
+      if (sc.checkPerf) {
+        const sorted = [...stepTimesMs].sort((a, b) => a - b);
+        const avgStepMs =
+          stepTimesMs.reduce((acc, v) => acc + v, 0) / stepTimesMs.length;
+        const p95StepMs = sorted[Math.floor(sorted.length * 0.95)]!;
+        expect(
+          avgStepMs,
+          `${sc.label} avgStepMs=${avgStepMs.toFixed(3)}ms exceeded 3.0ms budget`,
+        ).toBeLessThan(3.0);
+        expect(
+          p95StepMs,
+          `${sc.label} p95StepMs=${p95StepMs.toFixed(3)}ms exceeded 6.0ms budget`,
+        ).toBeLessThan(6.0);
+      }
+    }
+  }, 30_000);
+
+  it('[R44-D1 · P0-1] preserves bit-identical tryShiftStationaryChain ordering across multi-Y-band mixed stopRange (660/540) + parked Bosses', () => {
+    const res = runAndFoldTickHashes(buildR44MultiYBandMixedStopRangeScenario(101), 180);
+    expect(res.tick1Hash, 'tick-1 multi-Y-band tryShiftStationaryChain hash must match deeb7b7').toBe(
+      'f56c8fd3',
+    );
+    expect(res.rollingHash, '180-tick rolling multi-Y-band hash must match deeb7b7').toBe(
+      '32671925',
+    );
+    expect(res.finalHash, '180-tick final multi-Y-band hash must match deeb7b7').toBe('1d8b0b1c');
+  });
+
+  it('[R44-D1 · P1-1] preserves bit-identical runSepPassStationaryClusters (ay > clusterMaxY) under off-road x < roadLeft / x > roadRight entry and exact ULP boundaries', () => {
+    const exitRes = runAndFoldTickHashes(buildR44OffRoadExitTruncationScenario(105), 60);
+    expect(exitRes.tick1Hash, 'tick-1 off-road ay > clusterMaxY hash must match deeb7b7').toBe(
+      'b5b3bc15',
+    );
+    expect(exitRes.rollingHash, '60-tick rolling off-road exit hash must match deeb7b7').toBe(
+      '598bf57c',
+    );
+    expect(exitRes.finalHash, '60-tick final off-road exit hash must match deeb7b7').toBe(
+      'c4da8bbe',
+    );
+
+    const entryRes = runAndFoldTickHashes(buildR44OffRoadEntryScenario(102), 120);
+    expect(entryRes.tick1Hash, 'tick-1 multi-mover off-road entry hash must match deeb7b7').toBe(
+      '615d1af5',
+    );
+    expect(entryRes.rollingHash, '120-tick rolling off-road + ULP boundary hash must match deeb7b7').toBe(
+      '57b61f55',
+    );
+    expect(entryRes.finalHash, '120-tick final off-road + ULP boundary hash must match deeb7b7').toBe(
+      '292c291d',
+    );
+  });
+
+  it('[R44-D1 · P2-1] isolates cachedOuterStatBandScratch & shiftStatBandScratch and resets cachedOuterBandGen on wrap-around', () => {
+    const source = readFileSync(SIM_ENGINE_SRC_PATH, 'utf8');
+    const packedBoundSrc = extractMethodBody(source, 'function computeStationaryPackedBound(');
+    const bumpGenSrc = extractMethodBody(source, 'function bumpPackedBoundCacheGen(');
+    const shiftChainSrc = extractMethodBody(source, 'function tryShiftStationaryChain(');
+    const ensureCapSrc = extractMethodBody(source, 'function ensureGridCapacity(');
+
+    expect(
+      packedBoundSrc.includes('cachedOuterStatBandScratch'),
+      'computeStationaryPackedBound must store its cached band view in dedicated cachedOuterStatBandScratch',
+    ).toBe(true);
+    expect(
+      packedBoundSrc.includes('statBandScratch'),
+      'computeStationaryPackedBound must not implicitly share statBandScratch',
+    ).toBe(false);
+    expect(
+      bumpGenSrc.includes('cachedOuterBandGen = 0'),
+      'bumpPackedBoundCacheGen wrap-around branch must reset cachedOuterBandGen = 0',
+    ).toBe(true);
+    expect(
+      shiftChainSrc.includes('collectSortedYBands(') &&
+        shiftChainSrc.includes('shiftStatBandScratch'),
+      'tryShiftStationaryChain must merge stationary Y-bands via collectSortedYBands into shiftStatBandScratch',
+    ).toBe(true);
+    expect(
+      ensureCapSrc.includes('cachedOuterStatBandScratch = new Int32Array(cap)') &&
+        ensureCapSrc.includes('shiftStatBandScratch = new Int32Array(cap)'),
+      'ensureGridCapacity must resize both cachedOuterStatBandScratch and shiftStatBandScratch',
+    ).toBe(true);
+  });
+
+  it('[R44-D1 · P2-2] preserves bit-identical parity across cross-equator dy < 0 Boss departure, >512 dynamic ensureGridCapacity growth, and alternating dual SimStates', () => {
+    // 1. Cross-equator dy < 0 Boss departure (Boss 1 departs below stopY while Boss 2 approaches)
+    const crossEqState = buildR44CrossEquatorBossDepartureScenario(103);
+    const spStopY = DEFENSE_LINE_Y - (makeDataAsherSpec('ember-spitter', 15).stopRange ?? 0);
+    const crossEqRes = runAndFoldTickHashes(crossEqState, 240);
+    const departedBoss = crossEqState.ashers.find((a) => a.isBoss && a.y > spStopY + 50);
+    expect(departedBoss, 'cross-equator Boss must depart well past spitter equator (dy < 0)').toBeDefined();
+    expect(crossEqRes.rollingHash, '240-tick cross-equator rolling hash must match deeb7b7').toBe(
+      '1bdd8ea7',
+    );
+    expect(crossEqRes.finalHash, '240-tick cross-equator final hash must match deeb7b7').toBe(
+      'd522f8be',
+    );
+
+    // 2. Dynamic >512 entities crossing ensureGridCapacity(512 -> 1024) mid-run
+    const over512State = buildR44Over512EntitiesScenario(104);
+    expect(over512State.ashers.length, 'must start below 512 so growth triggers mid-run').toBeLessThan(512);
+    const over512Res = runAndFoldTickHashes(over512State, 80);
+    expect(over512State.ashers.length, 'must exceed 512 entities to exercise ensureGridCapacity growth').toBeGreaterThan(512);
+    expect(over512Res.rollingHash, '80-tick >512 rolling hash must match deeb7b7').toBe('724527cf');
+    expect(over512Res.finalHash, '80-tick >512 final hash must match deeb7b7').toBe('6920e506');
+
+    // 3. Dual SimState alternating tick-by-tick (zero cross-state cache pollution)
+    const altA = buildR44DenseSpitterScenario(42, 1, 30, 169, 'center', 80);
+    const altB = buildR44MultiYBandMixedStopRangeScenario(101);
+    let accA = 0x811c9dc5;
+    let accB = 0x811c9dc5;
+    for (let t = 0; t < 120; t += 1) {
+      stepSim(altA, { aimX: TURRET_X, aimY: 200 });
+      accA = foldTickHashFnv1a(accA, hashSimState(altA));
+      stepSim(altB, { aimX: TURRET_X, aimY: 200 });
+      accB = foldTickHashFnv1a(accB, hashSimState(altB));
+    }
+    expect(
+      accA.toString(16).padStart(8, '0'),
+      'alternating SimState A (120 ticks) must match isolated deeb7b7 rolling hash',
+    ).toBe('98f603fa');
+    expect(
+      accB.toString(16).padStart(8, '0'),
+      'alternating SimState B (120 ticks) must match isolated deeb7b7 rolling hash',
+    ).toBe('d5a14347');
+  }, 30_000);
 });
