@@ -1463,7 +1463,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s2.events.emit('shutdown');
   });
 
-  it('9. [C5-2 Touch & Armory Pill Guard] Touch tap outside Settlement CTA snaps roll without skipping Settlement, and ARMORY_PILL on Settlement enforces endCooldownMs + 240ms lock', () => {
+  it('9. [C5-2 + QA P2 Settlement Pill Guard] Hides bottom-left [H] Armory pill on ALL Settlement screens (Desktop & Touch, defeat & victory), preserves 300ms cooldown & stray-tap snap, and mid-roll CTA / canvas click / [H] enforces 240ms lock & stops rolling audio', () => {
     const touchTap = (s: SceneTestAccess, x: number, y: number): void => {
       s.input.emit('pointerdown', {
         x,
@@ -1475,7 +1475,13 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         rightButtonDown: () => false,
       });
     };
+    const hasArmoryPillRect = (
+      gfx: { fillRects: Array<{ x: number; y: number; w: number; h: number; color: number }> },
+    ): boolean =>
+      gfx.fillRects.some((r) => r.x === 14 && r.y === 852 && r.w === 94);
 
+    // 9a. Defeat Settlement (Desktop first -> then Touch): pill hidden & 0 ARMORY_PILL gold rect painted,
+    // 300ms cooldown enforced, touch stray tap mid-roll snaps roll without bypassing Settlement, CTA opens with 240ms lock
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({ ash: 100 });
     scene.create();
@@ -1486,22 +1492,31 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       { type: 'run_end', tick: 400, outcome: 'defeat', finalTide: 6, kills: 75, score: 1400 },
     ]);
     expect(s.endCooldownMs).toBe(300);
+    // Desktop defeat Settlement hides bottom-left [H] pill & paints 0 ARMORY_PILL rect on overlayGfx/hudGfx
+    advanceMs(scene, 50, 50);
+    expect(s.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s.overlayGfx)).toBe(false);
+    expect(hasArmoryPillRect(s.hudGfx)).toBe(false);
 
-    // Tapping ARMORY_PILL (60, 866) during endCooldownMs > 0 must NOT bypass Settlement
+    // Tapping old ARMORY_PILL coords (60, 866) during endCooldownMs > 0 must NOT bypass Settlement
     touchTap(s, 60, 866);
     expect(s.armoryOpen).toBe(false);
 
-    // Advance past 300ms cooldown (450ms total -> still mid-roll)
-    advanceMs(scene, 450, 50);
+    // Advance past 300ms cooldown (450ms total -> still mid-roll) in touch mode
+    advanceMs(scene, 400, 50);
     expect(s.endCooldownMs).toBe(0);
     expect(s.settlementRollMs).toBe(450);
+    expect(s.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s.overlayGfx)).toBe(false);
+    expect(hasArmoryPillRect(s.hudGfx)).toBe(false);
 
     // Touch tap outside SETTLEMENT_CTA_BTN mid-roll snaps roll to 900ms WITHOUT dismissing Settlement
     touchTap(s, 270, 180);
     expect(s.settlementRollMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
     expect(s.armoryOpen).toBe(false);
 
-    // Subsequent stray touch tap outside CTA stays on Settlement
+    // Subsequent stray touch taps outside CTA (including old pill coords 60, 866) stay on Settlement
+    touchTap(s, 60, 866);
     touchTap(s, 270, 180);
     expect(s.armoryOpen).toBe(false);
 
@@ -1511,7 +1526,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryInputLockMs).toBe(240);
     s.events.emit('shutdown');
 
-    // Separate run verifying ARMORY_PILL tap mid-roll enters Armory with 240ms lock AND stops rolling audio immediately
+    // 9b. Victory Settlement (Desktop & Touch): pill hidden & 0 ARMORY_PILL gold rect painted,
+    // and tapping SETTLEMENT_CTA_BTN mid-roll enters Armory with 240ms lock AND stops rolling audio immediately
     const scene2 = new AshtideScene();
     scene2.create();
     const s2 = scene2 as unknown as SceneTestAccess;
@@ -1523,10 +1539,14 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     ]);
     advanceMs(scene2, 350, 50);
     expect(s2.endCooldownMs).toBe(0);
+    expect(s2.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s2.overlayGfx)).toBe(false);
+    expect(hasArmoryPillRect(s2.hudGfx)).toBe(false);
     expect(rollTickSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(rollChimeSpy).toHaveBeenCalledTimes(0);
 
-    touchTap(s2, 60, 866);
+    // Touch tap directly on SETTLEMENT_CTA_BTN mid-roll opens Armory with 240ms lock & stops rolling audio immediately
+    touchTap(s2, 270, 580);
     expect(s2.armoryOpen).toBe(true);
     expect(s2.armoryInputLockMs).toBe(240);
     expect(s2.settlementRollMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
@@ -1537,6 +1557,60 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(rollTickSpy.mock.calls.length).toBe(ticksOnArmoryEntry);
     expect(rollChimeSpy.mock.calls.length).toBe(chimesOnArmoryEntry);
     s2.events.emit('shutdown');
+
+    // 9c. Desktop victory Settlement mid-roll via canvas click: 0 ARMORY_PILL painted, 240ms lock & stops rolling audio
+    const scene3 = new AshtideScene();
+    scene3.create();
+    const s3 = scene3 as unknown as SceneTestAccess;
+    const rollTickSpy3 = vi.spyOn(s3.soundEngine, 'playThrottleChange');
+    const rollChimeSpy3 = vi.spyOn(s3.soundEngine, 'playTideChime');
+    s3.sim.phase = 'victory';
+    s3.consumeSimEvents([
+      { type: 'run_end', tick: 900, outcome: 'victory', finalTide: 20, kills: 180, score: 3800 },
+    ]);
+    advanceMs(scene3, 350, 50);
+    expect(s3.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s3.overlayGfx)).toBe(false);
+    expect(rollTickSpy3.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(rollChimeSpy3).toHaveBeenCalledTimes(0);
+
+    leftClick(s3, 270, 300);
+    expect(s3.armoryOpen).toBe(true);
+    expect(s3.armoryInputLockMs).toBe(240);
+    expect(s3.settlementRollMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
+    const ticks3 = rollTickSpy3.mock.calls.length;
+    const chimes3 = rollChimeSpy3.mock.calls.length;
+    advanceMs(scene3, 700, 50);
+    expect(rollTickSpy3.mock.calls.length).toBe(ticks3);
+    expect(rollChimeSpy3.mock.calls.length).toBe(chimes3);
+    s3.events.emit('shutdown');
+
+    // 9d. Desktop defeat Settlement mid-roll via [H] shortcut: 0 ARMORY_PILL painted, 240ms lock & stops rolling audio
+    const scene4 = new AshtideScene();
+    scene4.create();
+    const s4 = scene4 as unknown as SceneTestAccess;
+    const rollTickSpy4 = vi.spyOn(s4.soundEngine, 'playThrottleChange');
+    const rollChimeSpy4 = vi.spyOn(s4.soundEngine, 'playTideChime');
+    s4.sim.phase = 'defeat';
+    s4.consumeSimEvents([
+      { type: 'run_end', tick: 500, outcome: 'defeat', finalTide: 8, kills: 90, score: 1900 },
+    ]);
+    advanceMs(scene4, 350, 50);
+    expect(s4.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s4.overlayGfx)).toBe(false);
+    expect(rollTickSpy4.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(rollChimeSpy4).toHaveBeenCalledTimes(0);
+
+    s4.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s4.armoryOpen).toBe(true);
+    expect(s4.armoryInputLockMs).toBe(240);
+    expect(s4.settlementRollMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
+    const ticks4 = rollTickSpy4.mock.calls.length;
+    const chimes4 = rollChimeSpy4.mock.calls.length;
+    advanceMs(scene4, 700, 50);
+    expect(rollTickSpy4.mock.calls.length).toBe(ticks4);
+    expect(rollChimeSpy4.mock.calls.length).toBe(chimes4);
+    s4.events.emit('shutdown');
   });
 
   it('10. [C1-1 + R21 P2-1/P2-2] Surfaces QuotaExceededError save failure in Armory, decrements a11yToastMs while Armory is open, and makes 0 store.getState() calls on idle Armory frames', () => {

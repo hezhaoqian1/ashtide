@@ -325,6 +325,8 @@ export type CardEffect =
       readonly repairPerSec: number;
       /** Multiplier on automatic between-tide hull repair (0 disables between-tide heal). */
       readonly tideRepairMultiplier: number;
+      /** Optional maximum HP repaired via active field welding within a single tide (caps close-range baiting sustain). */
+      readonly maxRepairPerTide?: number;
     }
   | {
       readonly kind: 'hit_triggered_counter_salvo';
@@ -334,6 +336,10 @@ export type CardEffect =
       readonly heatRefundOnHit: number;
       /** Recoil stagger delay (sec) added to normal fire cooldown upon taking hull damage. */
       readonly fireStaggerSec: number;
+      /** Internal cooldown (sec) between counter-salvo triggers so swarm bites cannot machine-gun zero-heat snipes. Required (> 0) by validateGameData; optional in TS only for synthetic unit-test fixtures. */
+      readonly counterCooldownSec?: number;
+      /** Optional damage multiplier in (0, 1] applied to each counter shot (default 1.0). */
+      readonly counterDamageMultiplier?: number;
     }
   | {
       readonly kind: 'manual_vent_barrier';
@@ -341,12 +347,14 @@ export type CardEffect =
       readonly minPeakHeat: number;
       /** Cool-down target heat threshold that completes the vent and awards barrier. */
       readonly coolTargetHeat: number;
-      /** Temporary barrier HP gained on completing a disciplined manual vent (capped per tide). */
+      /** Temporary barrier HP gained on completing a disciplined manual vent (persists across tides, wiped on overheat). */
       readonly barrierGrant: number;
       /** Maximum temporary barrier pool allowed at once. */
       readonly maxBarrier: number;
       /** Self-inflicted hull burn damage whenever the player slips into overheat. */
       readonly overheatSelfDamage: number;
+      /** Optional maximum number of barrier grants earned within a single tide (caps close-range baiting spam). */
+      readonly maxGrantsPerTide?: number;
     }
   | {
       readonly kind: 'armor_break_salvage_surge';
@@ -588,6 +596,7 @@ export const TIDEBRINGER_IDS = [
   'tidebringer-ironspine',
   'tidebringer-veilcaster',
   'tidebringer-breachfang',
+  'tidebringer-ashencrown',
 ] as const;
 export type TidebringerId = (typeof TIDEBRINGER_IDS)[number];
 

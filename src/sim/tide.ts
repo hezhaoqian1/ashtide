@@ -810,7 +810,8 @@ export function spawnAsherFromSpec(
 
     const def = TIDEBRINGER_BY_ID[spec.tidebringerId];
     const phase1 = def?.phases[0];
-    const openingLead = def?.id === 'tidebringer-breachfang' ? 0.35 : 1;
+    const openingLead =
+      def?.id === 'tidebringer-breachfang' || def?.id === 'tidebringer-ashencrown' ? 0.35 : 1;
     asher.pressureCooldownTicks =
       phase1?.pressure?.kind === 'heat_flare' ||
       phase1?.pressure?.kind === 'lunge_surge' ||

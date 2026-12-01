@@ -498,7 +498,7 @@ export class ProceduralSoundEngine {
           });
           break;
         case 'kill':
-          this.playKill(event.isBoss);
+          this.playKill(event.isBoss, event.kind);
           break;
         case 'overheat':
           this.playOverheat(event.entered);
@@ -519,7 +519,7 @@ export class ProceduralSoundEngine {
           this.playBossPhaseChange(event.toForm);
           break;
         case 'boss_ability':
-          this.playBossAbility(event.abilityKind, event.phase);
+          this.playBossAbility(event.abilityKind, event.phase, event.value);
           break;
         case 'tide_start':
         case 'tide_clear':
@@ -1220,7 +1220,7 @@ export class ProceduralSoundEngine {
             startOffsetSec: 0,
             durationSec: 0.095,
             attackSec: 0.008,
-            peakGain: 0.09,
+            peakGain: 0.14,
             filter: {
               type: 'bandpass',
               startHz: 920 * pitch,
@@ -1234,7 +1234,7 @@ export class ProceduralSoundEngine {
             startOffsetSec: 0.085,
             durationSec: 0.095,
             attackSec: 0.008,
-            peakGain: 0.085,
+            peakGain: 0.135,
             filter: {
               type: 'bandpass',
               startHz: 1040 * pitch,
@@ -1248,7 +1248,7 @@ export class ProceduralSoundEngine {
             startOffsetSec: 0,
             durationSec: 0.185,
             attackSec: 0.012,
-            peakGain: 0.095,
+            peakGain: 0.15,
             filter: {
               type: 'bandpass',
               startHz: 780 * pitch,
@@ -1273,7 +1273,7 @@ export class ProceduralSoundEngine {
           startOffsetSec: 0,
           durationSec: 0.15,
           attackSec: 0.008,
-          peakGain: 0.095,
+          peakGain: 0.15,
           filter: {
             type: 'bandpass',
             startHz: 1180 * pitch,
@@ -1288,7 +1288,7 @@ export class ProceduralSoundEngine {
           startOffsetSec: 0.02,
           durationSec: 0.12,
           attackSec: 0.006,
-          peakGain: 0.065,
+          peakGain: 0.105,
         },
       ],
       [
@@ -1297,7 +1297,7 @@ export class ProceduralSoundEngine {
           startOffsetSec: 0,
           durationSec: 0.16,
           attackSec: 0.01,
-          peakGain: 0.11,
+          peakGain: 0.17,
           filter: {
             type: 'bandpass',
             startHz: 520 * pitch,
@@ -1442,8 +1442,11 @@ export class ProceduralSoundEngine {
     );
   }
 
-  playKill(isBoss = false): boolean {
+  playKill(isBoss = false, kind?: string): boolean {
     if (isBoss) {
+      if (kind === 'tidebringer-ashencrown') {
+        return this.playBossClimaxDeath();
+      }
       return this.playBossDeathExplosion();
     }
 
@@ -1637,6 +1640,231 @@ export class ProceduralSoundEngine {
             startHz: 2100,
             endHz: 460,
             q: 1.1,
+          },
+        },
+      ],
+      slot,
+    );
+  }
+
+  /**
+   * Grand Climax Tide 20 Tidebringer defeat cue: 6-stage cascading industrial collapse
+   * resolving into a resonant +580ms industrial brass victory triad chord (D3/A3/D4/F#4).
+   */
+  playBossClimaxDeath(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot({
+      throttleKey: 'kill:boss',
+      throttleMs: BOSS_DEATH_THROTTLE_MS,
+      priority: 4,
+      singleVoice: true,
+    });
+    if (!slot) {
+      return false;
+    }
+
+    const base = dbToGain(-4.2);
+
+    return this.renderVoice(
+      [
+        // Stage 1 (0ms): Colossal primary core implosion drop (64 Hz -> 22 Hz)
+        {
+          shape: 'sine',
+          startHz: 64,
+          endHz: 22,
+          startOffsetSec: 0,
+          durationSec: 0.42,
+          attackSec: 0.003,
+          peakGain: base * 0.68,
+        },
+        // Stage 2 (+120ms): Carapace fracture sweep
+        {
+          shape: 'sawtooth',
+          startHz: 156,
+          endHz: 42,
+          startOffsetSec: 0.12,
+          durationSec: 0.24,
+          attackSec: 0.002,
+          peakGain: base * 0.3,
+          filter: {
+            type: 'lowpass',
+            startHz: 820,
+            endHz: 160,
+            q: 1.4,
+          },
+        },
+        // Stage 3 (+245ms): Metallic crown shatter clang
+        {
+          shape: 'triangle',
+          startHz: 1840,
+          endHz: 1220,
+          startOffsetSec: 0.245,
+          durationSec: 0.11,
+          attackSec: 0.001,
+          peakGain: base * 0.16,
+          filter: {
+            type: 'highpass',
+            startHz: 1050,
+            q: 1.8,
+          },
+        },
+        // Stage 4 (+380ms): Secondary abyssal rupture sub punch
+        {
+          shape: 'sawtooth',
+          startHz: 124,
+          endHz: 32,
+          startOffsetSec: 0.38,
+          durationSec: 0.26,
+          attackSec: 0.002,
+          peakGain: base * 0.32,
+          filter: {
+            type: 'lowpass',
+            startHz: 680,
+            endHz: 130,
+            q: 1.5,
+          },
+        },
+        // Stage 5 (+530ms): Final sovereign furnace collapse drop
+        {
+          shape: 'sine',
+          startHz: 82,
+          endHz: 26,
+          startOffsetSec: 0.53,
+          durationSec: 0.32,
+          attackSec: 0.003,
+          peakGain: base * 0.46,
+        },
+        // Stage 6 (+580ms): Resonant industrial brass victory fanfare chord (D3 + A3 + D4 + F#4)
+        {
+          shape: 'sawtooth',
+          startHz: 146.83,
+          startOffsetSec: 0.58,
+          durationSec: 0.78,
+          attackSec: 0.055,
+          sustainSec: 0.26,
+          peakGain: base * 0.22,
+          filter: {
+            type: 'lowpass',
+            startHz: 360,
+            midHz: 980,
+            midRatio: 0.45,
+            endHz: 420,
+            q: 1.5,
+          },
+        },
+        {
+          shape: 'sawtooth',
+          startHz: 220,
+          startOffsetSec: 0.59,
+          durationSec: 0.76,
+          attackSec: 0.06,
+          sustainSec: 0.24,
+          peakGain: base * 0.18,
+          filter: {
+            type: 'lowpass',
+            startHz: 440,
+            midHz: 1180,
+            midRatio: 0.45,
+            endHz: 520,
+            q: 1.4,
+          },
+        },
+        {
+          shape: 'triangle',
+          startHz: 293.66,
+          startOffsetSec: 0.6,
+          durationSec: 0.75,
+          attackSec: 0.065,
+          sustainSec: 0.24,
+          peakGain: base * 0.18,
+          filter: {
+            type: 'lowpass',
+            startHz: 620,
+            midHz: 1520,
+            midRatio: 0.45,
+            endHz: 760,
+            q: 1.2,
+          },
+        },
+        {
+          shape: 'triangle',
+          startHz: 369.99,
+          startOffsetSec: 0.615,
+          durationSec: 0.72,
+          attackSec: 0.07,
+          sustainSec: 0.22,
+          peakGain: base * 0.15,
+          filter: {
+            type: 'lowpass',
+            startHz: 760,
+            midHz: 1840,
+            midRatio: 0.45,
+            endHz: 880,
+            q: 1.2,
+          },
+        },
+      ],
+      [
+        // Deep sustained furnace rumble across stages 1..5
+        {
+          color: 'pink',
+          startOffsetSec: 0,
+          durationSec: 0.68,
+          attackSec: 0.004,
+          sustainSec: 0.14,
+          peakGain: base * 0.44,
+          filter: {
+            type: 'lowpass',
+            startHz: 1200,
+            midHz: 460,
+            midRatio: 0.48,
+            endHz: 140,
+            q: 0.9,
+          },
+        },
+        // Primary core crack (0ms)
+        {
+          color: 'white',
+          startOffsetSec: 0,
+          durationSec: 0.18,
+          attackSec: 0.002,
+          peakGain: base * 0.32,
+          filter: {
+            type: 'bandpass',
+            startHz: 1650,
+            endHz: 400,
+            q: 0.85,
+          },
+        },
+        // Secondary crown shatter blast (+245ms)
+        {
+          color: 'white',
+          startOffsetSec: 0.245,
+          durationSec: 0.2,
+          attackSec: 0.002,
+          peakGain: base * 0.32,
+          filter: {
+            type: 'bandpass',
+            startHz: 2200,
+            endHz: 520,
+            q: 1.1,
+          },
+        },
+        // Final supernova rupture crack (+530ms)
+        {
+          color: 'white',
+          startOffsetSec: 0.53,
+          durationSec: 0.24,
+          attackSec: 0.002,
+          peakGain: base * 0.34,
+          filter: {
+            type: 'bandpass',
+            startHz: 2450,
+            endHz: 480,
+            q: 1.0,
           },
         },
       ],
@@ -2229,6 +2457,7 @@ export class ProceduralSoundEngine {
   playBossAbility(
     abilityKind: BossAbilityKind,
     phase: BossAbilityPhase,
+    value?: number,
   ): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -2834,13 +3063,14 @@ export class ProceduralSoundEngine {
             slot,
           );
         }
-        // Solemn industrial anvil strike + dark low-brass power chord (safely gain-bounded)
+        // Solemn industrial anvil strike + dark low-brass power chord (ascending harmonic roots for Laws 1/2/3, safely gain-bounded)
+        const lawScale = value === 2 ? 1.1225 : value === 3 ? 1.2599 : 1;
         return this.renderVoice(
           [
             {
               shape: 'sine',
-              startHz: 98,
-              endHz: 36,
+              startHz: 98 * lawScale,
+              endHz: 36 * lawScale,
               startOffsetSec: 0,
               durationSec: 0.34,
               attackSec: 0.002,
@@ -2848,23 +3078,23 @@ export class ProceduralSoundEngine {
             },
             {
               shape: 'square',
-              startHz: 1180,
-              endHz: 1140,
+              startHz: 1180 * lawScale,
+              endHz: 1140 * lawScale,
               startOffsetSec: 0,
               durationSec: 0.38,
               attackSec: 0.001,
               peakGain: base * 0.18,
               filter: {
                 type: 'bandpass',
-                startHz: 1320,
-                endHz: 1080,
+                startHz: 1320 * lawScale,
+                endHz: 1080 * lawScale,
                 q: 6.5,
               },
             },
             {
               shape: 'triangle',
-              startHz: 2840,
-              endHz: 2720,
+              startHz: 2840 * lawScale,
+              endHz: 2720 * lawScale,
               startOffsetSec: 0,
               durationSec: 0.28,
               attackSec: 0.001,
@@ -2877,7 +3107,7 @@ export class ProceduralSoundEngine {
             },
             {
               shape: 'sawtooth',
-              startHz: 65.4,
+              startHz: 65.4 * lawScale,
               startOffsetSec: 0.018,
               durationSec: 0.62,
               attackSec: 0.035,
@@ -2885,14 +3115,14 @@ export class ProceduralSoundEngine {
               peakGain: base * 0.24,
               filter: {
                 type: 'lowpass',
-                startHz: 480,
-                endHz: 170,
+                startHz: 480 * lawScale,
+                endHz: 170 * lawScale,
                 q: 2.0,
               },
             },
             {
               shape: 'sawtooth',
-              startHz: 98.1,
+              startHz: 98.1 * lawScale,
               startOffsetSec: 0.018,
               durationSec: 0.6,
               attackSec: 0.04,
@@ -2900,14 +3130,14 @@ export class ProceduralSoundEngine {
               peakGain: base * 0.2,
               filter: {
                 type: 'lowpass',
-                startHz: 560,
-                endHz: 200,
+                startHz: 560 * lawScale,
+                endHz: 200 * lawScale,
                 q: 1.9,
               },
             },
             {
               shape: 'triangle',
-              startHz: 130.8,
+              startHz: 130.8 * lawScale,
               startOffsetSec: 0.022,
               durationSec: 0.56,
               attackSec: 0.045,
@@ -2915,8 +3145,8 @@ export class ProceduralSoundEngine {
               peakGain: base * 0.16,
               filter: {
                 type: 'lowpass',
-                startHz: 680,
-                endHz: 240,
+                startHz: 680 * lawScale,
+                endHz: 240 * lawScale,
                 q: 1.6,
               },
             },
@@ -3505,7 +3735,7 @@ export class ProceduralSoundEngine {
           endHz: 210,
           durationSec: 0.145,
           attackSec: 0.002,
-          peakGain: 0.078,
+          peakGain: 0.14,
           filter: {
             type: 'lowpass',
             startHz: 1850,
@@ -3520,7 +3750,7 @@ export class ProceduralSoundEngine {
           color: 'white',
           durationSec: 0.19,
           attackSec: 0.003,
-          peakGain: 0.092,
+          peakGain: 0.16,
           filter: {
             type: 'bandpass',
             startHz: 2800,
@@ -3534,7 +3764,7 @@ export class ProceduralSoundEngine {
           startOffsetSec: 0.025,
           durationSec: 0.075,
           attackSec: 0.001,
-          peakGain: 0.052,
+          peakGain: 0.09,
           filter: {
             type: 'highpass',
             startHz: 3800,

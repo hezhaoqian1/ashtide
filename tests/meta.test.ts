@@ -2966,7 +2966,7 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
     const expectedLockedSubtext: Readonly<Record<string, string>> = {
       'chassis-cold-bore-chamber': '65灰 · 冷枪首弹增伤',
       'survival-recoil-bulwark': '75灰 · 停火缓慢修墙',
-      'ballistics-shrapnel-deathburst': '85灰 · 击杀溅射爆炸',
+      'ballistics-shrapnel-deathburst': '85灰 · 不适余烬 · 击杀溅射爆炸',
       'tide-glass-bounty': '95灰 · 不适断脊 · 脆皮高回报',
     };
 
@@ -3004,7 +3004,11 @@ describe('Unlock milestones (computeMetaMilestones) & Settlement view contract i
         if (excluded.includes(turret.id)) {
           expect(unlockedText).toBe('已入池（当前炮型不抽取）');
         } else if (excluded.length > 0) {
-          expect(unlockedText).toBe('已入池 · 不适断脊');
+          expect(unlockedText).toBe(
+            entry.id === 'ballistics-shrapnel-deathburst'
+              ? '已入池 · 不适余烬'
+              : '已入池 · 不适断脊',
+          );
         } else {
           expect(unlockedText).toBe('已入池 · 局内可抽取');
         }
@@ -3522,7 +3526,7 @@ describe('CodeReviewer 97f26e6 regressions (P1-1..P1-5, P2-1..P2-3)', () => {
     expect(reloaded.data.stats.bestTide).toBe(MAX_BEST_TIDE);
   });
 
-  it('P1-3, P1-4, P1-5: guarantees end-screen Armory pill above veil (depth >= 65 & WCAG >= 3.0:1), locked Armory slot border contrast >= 3.0:1, and non-overlapping 5-line end card', () => {
+  it('P1-3, P1-4, P1-5: guarantees combat Armory pill WCAG contrast & hides competing end-screen pill on Settlement, locked Armory slot border contrast >= 3.0:1, and non-overlapping 5-line end card', () => {
     const scene = new AshtideScene();
     scene.create();
 
@@ -3539,13 +3543,24 @@ describe('CodeReviewer 97f26e6 regressions (P1-1..P1-5, P2-1..P2-3)', () => {
       renderOverlays(): void;
     };
 
-    // P1-3: Combat renders pill on hudGfx at depth 45
+    // P1-3: Combat renders ARMORY_PILL on hudGfx at depth 45 with WCAG >= 3.0:1 border & >= 4.5:1 label contrast
     s.sim.phase = 'combat';
     s.renderHud();
     expect(s.armoryPillLabel.depth).toBe(45);
     expect(s.armoryPillLabel.visible).toBe(true);
+    expect(s.armoryPillLabel.style.color).toBe('#fde68a');
+    const combatPillBg = s.hudGfx.fillRects.find(
+      (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h === 28 && r.color === 0x161a22,
+    );
+    const combatPillBorder = s.hudGfx.fillRects.find(
+      (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h < 2 && r.color === 0xe89b3c,
+    );
+    expect(combatPillBg).toBeDefined();
+    expect(combatPillBorder).toBeDefined();
+    expect(contrastRatioHex(combatPillBorder!.color, combatPillBorder!.alpha, 0x161a22)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(0xfde68a, 1, 0x161a22)).toBeGreaterThanOrEqual(4.5);
 
-    // End screen draws pill onto overlayGfx AFTER dark veil with label depth >= 65
+    // @tide-qa [22:52] P2: Settlement hides the competing bottom-left [H] Armory pill (centered primary CTA owns focus)
     s.sim.phase = 'victory';
     s.consumeSimEvents([
       { type: 'run_end', tick: 600, outcome: 'victory', finalTide: 20, kills: 150, score: 3000 },
@@ -3553,22 +3568,22 @@ describe('CodeReviewer 97f26e6 regressions (P1-1..P1-5, P2-1..P2-3)', () => {
     s.renderHud();
     s.renderOverlays();
 
-    expect(s.armoryPillLabel.depth).toBeGreaterThanOrEqual(65);
-    expect(s.armoryPillLabel.visible).toBe(true);
+    expect(s.armoryPillLabel.visible).toBe(false);
     const veilIdx = s.overlayGfx.fillRects.findIndex(
       (r) => r.x === 0 && r.y === 0 && r.color === 0x07090d,
     );
     const pillBgIdx = s.overlayGfx.fillRects.findIndex(
-      (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h === 28 && r.color === 0x161a22,
+      (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h === 28,
     );
-    const pillBorder = s.overlayGfx.fillRects.find(
+    const pillGoldBorder = s.overlayGfx.fillRects.find(
       (r) => r.x === 14 && r.y === 852 && r.w === 94 && r.h < 2 && r.color === 0xf59e0b,
     );
     expect(veilIdx).toBeGreaterThanOrEqual(0);
-    expect(pillBgIdx).toBeGreaterThan(veilIdx);
-    expect(pillBorder).toBeDefined();
-    expect(contrastRatioHex(pillBorder!.color, pillBorder!.alpha, 0x161a22)).toBeGreaterThanOrEqual(3.0);
-    expect(contrastRatioHex(0xfde68a, 1, 0x161a22)).toBeGreaterThanOrEqual(4.5);
+    expect(pillBgIdx).toBe(-1);
+    expect(pillGoldBorder).toBeUndefined();
+    expect(
+      s.overlayGfx.fillRects.some((r) => r.x === 14 && r.y === 852 && r.w === 94),
+    ).toBe(false);
 
     // P1-5: 5-line overlayStats clears overlayTitle above and overlayHint below with crisp margin
     const statLines = s.overlayStats.text.split('\n').length;

@@ -61,7 +61,7 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
         kind: 'heat_flare',
         intervalSec: 5.5,
         telegraphSec: 0.9,
-        turretHeatAdd: 14,
+        turretHeatAdd: 16,
       },
     },
     {
@@ -312,22 +312,152 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
   ],
 };
 
+/**
+ * Tide 20 Grand Climax Tidebringer: 终烬执潮者 (Ashencrown Tidebringer — 三律灰冠).
+ * Three-law endgame culmination rewriting global combat rules on every phase transition:
+ *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 88% while venting +6 heat_flare and summoning ember-spitters.
+ *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +5% with 5% non-stacking escort DR under 2-bolt ranged_barrage.
+ *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +12% while granting +35% damage at >=50% heat (1.9575x stacked with redline) during relentless lunge_surges.
+ */
+const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
+  id: 'tidebringer-ashencrown',
+  name: '终烬执潮者',
+  subtitle: '三律灰冠',
+  tideNumber: 20,
+  deathTier: 'climax',
+  spawnDelaySec: 1.5,
+  baseHp: 420,
+  bodyRadius: 44,
+  contactDamage: 24,
+  attackCooldownSec: 2.0,
+  reward: 220,
+  threatWeight: 16,
+  phases: [
+    {
+      phaseIndex: 1,
+      name: '一律·熄冷压膛',
+      hpThresholdRatio: 1,
+      transitionStaggerSec: 0,
+      speed: 38,
+      stopRange: 400,
+      shieldGrantRatio: 0.05,
+      shieldDamageReduction: 0.2,
+      armorHardness: 0.65,
+      knockbackResist: 0.85,
+      summon: {
+        ashlingId: 'ember-spitter',
+        onEnterCount: 1,
+        periodicCount: 1,
+        intervalSec: 12.0,
+        maxTotalSummons: 2,
+        flankOffset: 95,
+      },
+      pressure: {
+        kind: 'heat_flare',
+        intervalSec: 8.5,
+        telegraphSec: 0.9,
+        turretHeatAdd: 6,
+      },
+      ruleOverride: {
+        kind: 'thermal_suppression',
+        label: '热律封锁',
+        summary: '炮台被动散热降至 88%',
+        coolRateMultiplier: 0.88,
+      },
+    },
+    {
+      phaseIndex: 2,
+      name: '二律·灰潮沸腾',
+      hpThresholdRatio: 0.66,
+      transitionStaggerSec: 0.55,
+      speed: 36,
+      stopRange: 320,
+      shieldGrantRatio: 0.04,
+      shieldDamageReduction: 0.18,
+      armorHardness: 0.55,
+      knockbackResist: 0.8,
+      summon: {
+        ashlingId: 'fissure-husk',
+        onEnterCount: 1,
+        periodicCount: 1,
+        intervalSec: 12.0,
+        maxTotalSummons: 2,
+        flankOffset: 82,
+      },
+      pressure: {
+        kind: 'ranged_barrage',
+        range: 500,
+        intervalSec: 8.0,
+        telegraphSec: 0.95,
+        projectileCount: 2,
+        damagePerHit: 2,
+      },
+      ruleOverride: {
+        kind: 'swarm_tempo_surge',
+        label: '灰潮沸腾',
+        summary: '全场灰者移速 +5% 且获 5% 护幕',
+        enemySpeedMultiplier: 1.05,
+        escortDamageReduction: 0.05,
+      },
+    },
+    {
+      phaseIndex: 3,
+      name: '三律·红线死斗',
+      hpThresholdRatio: 0.33,
+      transitionStaggerSec: 0.6,
+      speed: 42,
+      stopRange: 0,
+      shieldGrantRatio: 0.03,
+      shieldDamageReduction: 0.15,
+      armorHardness: 0.65,
+      knockbackResist: 0.88,
+      summon: {
+        ashlingId: 'cinder-dart',
+        onEnterCount: 1,
+        periodicCount: 1,
+        intervalSec: 8.5,
+        maxTotalSummons: 3,
+        flankOffset: 80,
+      },
+      pressure: {
+        kind: 'lunge_surge',
+        intervalSec: 6.0,
+        telegraphSec: 0.85,
+        durationSec: 0.9,
+        speedMultiplier: 1.95,
+        surgeKnockbackResist: 0.92,
+      },
+      ruleOverride: {
+        kind: 'redline_brinkmanship',
+        label: '红线死斗',
+        summary: '单发产热 +12%，热量≥50% 伤害 +35%',
+        heatPerShotMultiplier: 1.12,
+        heatThresholdRatio: 0.5,
+        hotDamageBonusRatio: 0.35,
+      },
+    },
+  ],
+};
+
 export const TIDEBRINGERS: readonly TidebringerDef[] = [
   IRONSPINE_TIDEBRINGER,
   VEILCASTER_TIDEBRINGER,
   BREACHFANG_TIDEBRINGER,
+  ASHENCROWN_TIDEBRINGER,
 ];
 
 export const TIDEBRINGER_BY_ID: Readonly<Record<TidebringerId, TidebringerDef>> = {
   'tidebringer-ironspine': IRONSPINE_TIDEBRINGER,
   'tidebringer-veilcaster': VEILCASTER_TIDEBRINGER,
   'tidebringer-breachfang': BREACHFANG_TIDEBRINGER,
+  'tidebringer-ashencrown': ASHENCROWN_TIDEBRINGER,
 };
 
 export const TIDEBRINGER_BY_TIDE: Readonly<Record<number, TidebringerDef>> = {
   [IRONSPINE_TIDEBRINGER.tideNumber]: IRONSPINE_TIDEBRINGER,
   [VEILCASTER_TIDEBRINGER.tideNumber]: VEILCASTER_TIDEBRINGER,
   [BREACHFANG_TIDEBRINGER.tideNumber]: BREACHFANG_TIDEBRINGER,
+  [ASHENCROWN_TIDEBRINGER.tideNumber]: ASHENCROWN_TIDEBRINGER,
 };
 
 export function getTidebringerPresentation(def: TidebringerDef): TidebringerPresentation {

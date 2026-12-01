@@ -1022,9 +1022,14 @@ export function resolveHordeKillHitstopKind(input: HordeKillHitstopInput): Hitst
     sameTickKills >= HORDE_MULTIKILL_THRESHOLD ||
     radius >= HORDE_ELITE_RADIUS_PX ||
     input.kind === 'slag-carapace' ||
+    input.kind === 'slag-aegis' ||
+    input.kind === 'ash-warder' ||
     input.kind === 'ash_armored' ||
     input.kind === 'fissure-husk' ||
+    input.kind === 'cinder-brood' ||
     input.kind === 'ember-spitter' ||
+    input.kind === 'scorch-hexer' ||
+    input.kind === 'kiln-ram' ||
     input.kind === 'armored' ||
     input.kind === 'warden' ||
     input.kind.startsWith('tidebringer-')

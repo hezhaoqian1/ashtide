@@ -1537,7 +1537,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
       5: 44,
       10: 46,
       15: 49,
-      20: 44,
+      20: 51,
     };
     for (const bossTide of [5, 10, 15, 20] as const) {
       const spec = makeWardenSpec(bossTide);

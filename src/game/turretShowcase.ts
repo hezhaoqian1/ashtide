@@ -1371,9 +1371,6 @@ export class TurretShowcaseController {
         p.bladePhase = 'hover';
         p.vx = p.vy = 0;
         p.hoverRemainingMs = BLADE_HOVER_DURATION_MS;
-        p.hitIds.length = 0;
-        p.pierceLeft = p.maxPierceLeft;
-        p.piercedCount = 0;
         this.pushRing(p.x, p.y, 8, 28, 0.72, COLOR_SPARK_HOT, 2.2, 240);
         this.emitBladePhaseCue(cues, 'hover');
       }
