@@ -25,6 +25,9 @@ export const VOLATILE_DETONATE_LIFE_MS = 320;
 export const MAX_ENRAGE_IGNITIONS = 10;
 export const ENRAGE_IGNITION_LIFE_MS = 340;
 
+/** Per-pool WCAG 2.1 SC 2.3.1 refractory cooldown (340 ms => <= 2.94 Hz < 3.0 Hz) for bright bursts. */
+export const HORDE_BRIGHT_COOLDOWN_MS = 340;
+
 export const ACID_SPIT_FLASH_BOLT_COLOR = 0xa3e635;
 export const ACID_SPIT_NON_FLASH_BOLT_COLOR = 0x9fd4a3;
 export const ACID_SPIT_FLASH_CORE_COLOR = 0xecfccb;
@@ -111,6 +114,9 @@ const ENRAGE_IGNITION_FLASH_ALPHA_BASE = 0.82;
 const ENRAGE_IGNITION_FLASH_ALPHA_MAX = 0.96;
 const ENRAGE_IGNITION_MAX_CORE_ALPHA = 0.52;
 
+/** Calm peak alpha cap for cooldown-throttled (!bright) rapid repeats (ΔL < 0.09 over #181c23..#333845). */
+const HORDE_THROTTLED_PEAK_ALPHA = 0.24;
+
 const BULWARK_RIM_STEADY_COLOR = 0x5cc2e2;
 const BULWARK_RIM_FLASH_COLOR = 0x67e8f9;
 const BULWARK_FILL_STEADY_COLOR = 0x38bdf8;
@@ -118,8 +124,8 @@ const BULWARK_FILL_FLASH_COLOR = 0x67e8f9;
 const BULWARK_MEMBER_RIM_STEADY_COLOR = 0x68c4e4;
 const BULWARK_MEMBER_RIM_FLASH_COLOR = 0x7dd3fc;
 
-const VOLATILE_OUTER_STEADY_COLOR = 0xd99226;
-const VOLATILE_OUTER_FLASH_COLOR = 0xfb923c;
+const VOLATILE_OUTER_STEADY_COLOR = 0xf0a038;
+const VOLATILE_OUTER_FLASH_COLOR = 0xfcb852;
 const VOLATILE_CORE_STEADY_COLOR = 0xead87a;
 const VOLATILE_CORE_FLASH_COLOR = 0xfef08a;
 
@@ -421,6 +427,7 @@ export interface AcidSpitBolt {
   readonly muzzleAlpha: number;
   readonly impactAlpha: number;
   readonly impactRadius: number;
+  readonly bright: boolean;
 }
 
 export interface SplitPodBurst {
@@ -440,6 +447,7 @@ export interface SplitPodBurst {
   readonly f1y: number;
   readonly f2x: number;
   readonly f2y: number;
+  readonly bright: boolean;
 }
 
 export interface VolatileDetonationBurst {
@@ -455,6 +463,7 @@ export interface VolatileDetonationBurst {
   readonly coreAlpha: number;
   readonly heatAlpha: number;
   readonly hasHeatSpike: boolean;
+  readonly bright: boolean;
 }
 
 export interface EnrageIgnitionPulse {
@@ -468,6 +477,7 @@ export interface EnrageIgnitionPulse {
   readonly alpha: number;
   readonly coreAlpha: number;
   readonly sparkDist: number;
+  readonly bright: boolean;
 }
 
 export interface BulwarkAuraTone {
@@ -515,6 +525,7 @@ interface MutableAcidSpitBolt {
   muzzleAlpha: number;
   impactAlpha: number;
   impactRadius: number;
+  bright: boolean;
 }
 
 interface MutableSplitPodBurst {
@@ -534,6 +545,7 @@ interface MutableSplitPodBurst {
   f1y: number;
   f2x: number;
   f2y: number;
+  bright: boolean;
 }
 
 interface MutableVolatileDetonationBurst {
@@ -549,6 +561,7 @@ interface MutableVolatileDetonationBurst {
   coreAlpha: number;
   heatAlpha: number;
   hasHeatSpike: boolean;
+  bright: boolean;
 }
 
 interface MutableEnrageIgnitionPulse {
@@ -562,12 +575,14 @@ interface MutableEnrageIgnitionPulse {
   alpha: number;
   coreAlpha: number;
   sparkDist: number;
+  bright: boolean;
 }
 
 interface PoolSlotMeta {
   active: boolean;
   elapsedMs: number;
   spawnSeq: number;
+  bright: boolean;
 }
 
 function createEmptySpitSlot(): MutableAcidSpitBolt {
@@ -590,6 +605,7 @@ function createEmptySpitSlot(): MutableAcidSpitBolt {
     muzzleAlpha: 0,
     impactAlpha: 0,
     impactRadius: ACID_SPIT_IMPACT_START_RADIUS,
+    bright: false,
   };
 }
 
@@ -611,6 +627,7 @@ function createEmptySplitSlot(): MutableSplitPodBurst {
     f1y: 0,
     f2x: 0,
     f2y: 0,
+    bright: false,
   };
 }
 
@@ -628,6 +645,7 @@ function createEmptyVolatileSlot(): MutableVolatileDetonationBurst {
     coreAlpha: 0,
     heatAlpha: 0,
     hasHeatSpike: false,
+    bright: false,
   };
 }
 
@@ -643,6 +661,7 @@ function createEmptyEnrageSlot(): MutableEnrageIgnitionPulse {
     alpha: 0,
     coreAlpha: 0,
     sparkDist: ENRAGE_IGNITION_DEFAULT_RADIUS * 0.45,
+    bright: false,
   };
 }
 
@@ -772,7 +791,7 @@ export function fillBulwarkAuraVisualTone(
 export function createVolatileCoreToneScratch(): VolatileCoreTone {
   return {
     outerColor: VOLATILE_OUTER_STEADY_COLOR,
-    outerAlpha: 0.72,
+    outerAlpha: 0.84,
     coreColor: VOLATILE_CORE_STEADY_COLOR,
     coreAlpha: 0.44,
     pulseScale: 1,
@@ -780,8 +799,9 @@ export function createVolatileCoreToneScratch(): VolatileCoreTone {
 }
 
 /**
- * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.0:1 across #181c23..#333845),
- * WCAG 2.1 SC 2.3.1 (<= 1.85 Hz), strictly flash-monotonic volatile core tones.
+ * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.10:1 for outer glow across
+ * #181c23..#333845 including 1x and 2x overlapping Bulwark aura fills; inner core dark-backed
+ * over #1b1412), WCAG 2.1 SC 2.3.1 (<= 1.85 Hz), strictly 8-bit flash-monotonic volatile core tones.
  */
 export function fillVolatileCoreVisualTone(
   out: VolatileCoreTone,
@@ -795,7 +815,7 @@ export function fillVolatileCoreVisualTone(
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * VOLATILE_CORE_PULSE_HZ) : 0;
 
   out.outerColor = lerpColorHex(VOLATILE_OUTER_STEADY_COLOR, VOLATILE_OUTER_FLASH_COLOR, effFlash);
-  out.outerAlpha = clamp(0.72 + (0.1 + 0.12 * pulse01) * effFlash, 0, 0.94);
+  out.outerAlpha = clamp(0.84 + (0.05 + 0.05 * pulse01) * effFlash, 0, 0.94);
   out.coreColor = lerpColorHex(VOLATILE_CORE_STEADY_COLOR, VOLATILE_CORE_FLASH_COLOR, effFlash);
   out.coreAlpha = clamp(0.44 + (0.05 + 0.05 * pulse01) * effFlash, 0, VOLATILE_CORE_MAX_ALPHA);
   out.pulseScale = 1 + (0.04 + 0.14 * pulse01) * effFlash;
@@ -817,8 +837,9 @@ export function createEnragedVisualToneScratch(): EnragedVisualTone {
 }
 
 /**
- * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.05:1 across #181c23..#333845
- * including 1x and 2x overlapping Bulwark aura fills), WCAG 2.1 SC 2.3.1 (<= 1.85 Hz),
+ * Fills `out` in-place (zero heap allocations) with WCAG 1.4.11 (>= 3.05:1 for unbacked trailing
+ * wake across #181c23..#333845 including 1x and 2x overlapping Bulwark aura fills; dark-backed
+ * flank rim & dorsal furnace vents over #1c1412), WCAG 2.1 SC 2.3.1 (<= 1.85 Hz),
  * strictly flash-monotonic enraged kiln-ram tones.
  */
 export function fillEnragedVisualTone(
@@ -851,52 +872,56 @@ export class HordeSpecialFxController {
   private readonly activeSpitsView: AcidSpitBolt[] = [];
   private activeSpitCount = 0;
   private nextSpitSeq = 0;
+  private spitBrightCdMs = 0;
 
   private readonly splitSlots: MutableSplitPodBurst[];
   private readonly splitMeta: PoolSlotMeta[];
   private readonly activeSplitsView: SplitPodBurst[] = [];
   private activeSplitCount = 0;
   private nextSplitSeq = 0;
+  private splitBrightCdMs = 0;
 
   private readonly volatileSlots: MutableVolatileDetonationBurst[];
   private readonly volatileMeta: PoolSlotMeta[];
   private readonly activeVolatilesView: VolatileDetonationBurst[] = [];
   private activeVolatileCount = 0;
   private nextVolatileSeq = 0;
+  private volatileBrightCdMs = 0;
 
   private readonly enrageSlots: MutableEnrageIgnitionPulse[];
   private readonly enrageMeta: PoolSlotMeta[];
   private readonly activeEnragesView: EnrageIgnitionPulse[] = [];
   private activeEnrageCount = 0;
   private nextEnrageSeq = 0;
+  private enrageBrightCdMs = 0;
 
   constructor() {
     this.spitSlots = [];
     this.spitMeta = [];
     for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
       this.spitSlots.push(createEmptySpitSlot());
-      this.spitMeta.push({ active: false, elapsedMs: 0, spawnSeq: 0 });
+      this.spitMeta.push({ active: false, elapsedMs: 0, spawnSeq: 0, bright: false });
     }
 
     this.splitSlots = [];
     this.splitMeta = [];
     for (let i = 0; i < MAX_SPLIT_POD_BURSTS; i += 1) {
       this.splitSlots.push(createEmptySplitSlot());
-      this.splitMeta.push({ active: false, elapsedMs: 0, spawnSeq: 0 });
+      this.splitMeta.push({ active: false, elapsedMs: 0, spawnSeq: 0, bright: false });
     }
 
     this.volatileSlots = [];
     this.volatileMeta = [];
     for (let i = 0; i < MAX_VOLATILE_DETONATIONS; i += 1) {
       this.volatileSlots.push(createEmptyVolatileSlot());
-      this.volatileMeta.push({ active: false, elapsedMs: 0, spawnSeq: 0 });
+      this.volatileMeta.push({ active: false, elapsedMs: 0, spawnSeq: 0, bright: false });
     }
 
     this.enrageSlots = [];
     this.enrageMeta = [];
     for (let i = 0; i < MAX_ENRAGE_IGNITIONS; i += 1) {
       this.enrageSlots.push(createEmptyEnrageSlot());
-      this.enrageMeta.push({ active: false, elapsedMs: 0, spawnSeq: 0 });
+      this.enrageMeta.push({ active: false, elapsedMs: 0, spawnSeq: 0, bright: false });
     }
   }
 
@@ -924,16 +949,24 @@ export class HordeSpecialFxController {
       return;
     }
 
+    let isBright = false;
+    if (this.spitBrightCdMs <= 0) {
+      isBright = true;
+      this.spitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+    }
+
     this.nextSpitSeq += 1;
     meta.active = true;
     meta.elapsedMs = 0;
     meta.spawnSeq = this.nextSpitSeq;
+    meta.bright = isBright;
 
     slot.sourceX = sourceX;
     slot.sourceY = sourceY;
     slot.targetX = targetX;
     slot.targetY = targetY;
     slot.variant = variant === 'heat' ? 'heat' : 'acid';
+    slot.bright = isBright;
 
     const flashIntensity = resolveFlashIntensity(accessibility);
     this.syncSpitSlot(slot, 0, flashIntensity > 0, flashIntensity);
@@ -960,15 +993,23 @@ export class HordeSpecialFxController {
 
     const safeRadius = radius > 0 ? clamp(radius, 2, 160) : SPLIT_POD_DEFAULT_RADIUS;
 
+    let isBright = false;
+    if (this.splitBrightCdMs <= 0) {
+      isBright = true;
+      this.splitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+    }
+
     this.nextSplitSeq += 1;
     meta.active = true;
     meta.elapsedMs = 0;
     meta.spawnSeq = this.nextSplitSeq;
+    meta.bright = isBright;
 
     slot.x = x;
     slot.y = y;
     slot.radius = safeRadius;
     slot.splitCount = sanitizeSplitCount(splitCount);
+    slot.bright = isBright;
 
     const flashIntensity = resolveFlashIntensity(accessibility);
     this.syncSplitSlot(slot, 0, flashIntensity > 0, flashIntensity);
@@ -996,15 +1037,23 @@ export class HordeSpecialFxController {
     const safeRadius = radius > 0 ? clamp(radius, 4, 220) : VOLATILE_DETONATE_DEFAULT_RADIUS;
     const hasHeatSpike = Number.isFinite(heatAdded) && heatAdded > 0;
 
+    let isBright = false;
+    if (this.volatileBrightCdMs <= 0) {
+      isBright = true;
+      this.volatileBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+    }
+
     this.nextVolatileSeq += 1;
     meta.active = true;
     meta.elapsedMs = 0;
     meta.spawnSeq = this.nextVolatileSeq;
+    meta.bright = isBright;
 
     slot.x = x;
     slot.y = y;
     slot.radius = safeRadius;
     slot.hasHeatSpike = hasHeatSpike;
+    slot.bright = isBright;
 
     const flashIntensity = resolveFlashIntensity(accessibility);
     this.syncVolatileSlot(slot, 0, flashIntensity > 0, flashIntensity);
@@ -1030,14 +1079,22 @@ export class HordeSpecialFxController {
 
     const safeRadius = radius > 0 ? clamp(radius, 4, 220) : ENRAGE_IGNITION_DEFAULT_RADIUS;
 
+    let isBright = false;
+    if (this.enrageBrightCdMs <= 0) {
+      isBright = true;
+      this.enrageBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
+    }
+
     this.nextEnrageSeq += 1;
     meta.active = true;
     meta.elapsedMs = 0;
     meta.spawnSeq = this.nextEnrageSeq;
+    meta.bright = isBright;
 
     slot.x = x;
     slot.y = y;
     slot.radius = safeRadius;
+    slot.bright = isBright;
 
     const flashIntensity = resolveFlashIntensity(accessibility);
     this.syncEnrageSlot(slot, 0, flashIntensity > 0, flashIntensity);
@@ -1045,11 +1102,26 @@ export class HordeSpecialFxController {
   }
 
   update(dtMs: number, accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY): void {
+    const dt = sanitizeDtMs(dtMs);
+    if (dt > 0) {
+      if (this.spitBrightCdMs > 0) {
+        this.spitBrightCdMs = Math.max(0, this.spitBrightCdMs - dt);
+      }
+      if (this.splitBrightCdMs > 0) {
+        this.splitBrightCdMs = Math.max(0, this.splitBrightCdMs - dt);
+      }
+      if (this.volatileBrightCdMs > 0) {
+        this.volatileBrightCdMs = Math.max(0, this.volatileBrightCdMs - dt);
+      }
+      if (this.enrageBrightCdMs > 0) {
+        this.enrageBrightCdMs = Math.max(0, this.enrageBrightCdMs - dt);
+      }
+    }
+
     if (!this.isActive()) {
       return;
     }
 
-    const dt = sanitizeDtMs(dtMs);
     const flashIntensity = resolveFlashIntensity(accessibility);
     const flashVisible = flashIntensity > 0;
 
@@ -1063,6 +1135,8 @@ export class HordeSpecialFxController {
         meta.elapsedMs += dt;
         if (meta.elapsedMs >= ACID_SPIT_LIFE_MS) {
           meta.active = false;
+          meta.bright = false;
+          slot.bright = false;
           slot.trailAlpha = 0;
           slot.coreAlpha = 0;
           slot.muzzleAlpha = 0;
@@ -1084,6 +1158,8 @@ export class HordeSpecialFxController {
         meta.elapsedMs += dt;
         if (meta.elapsedMs >= SPLIT_POD_LIFE_MS) {
           meta.active = false;
+          meta.bright = false;
+          slot.bright = false;
           slot.alpha = 0;
           slot.coreAlpha = 0;
           continue;
@@ -1103,6 +1179,8 @@ export class HordeSpecialFxController {
         meta.elapsedMs += dt;
         if (meta.elapsedMs >= VOLATILE_DETONATE_LIFE_MS) {
           meta.active = false;
+          meta.bright = false;
+          slot.bright = false;
           slot.alpha = 0;
           slot.coreAlpha = 0;
           slot.heatAlpha = 0;
@@ -1123,6 +1201,8 @@ export class HordeSpecialFxController {
         meta.elapsedMs += dt;
         if (meta.elapsedMs >= ENRAGE_IGNITION_LIFE_MS) {
           meta.active = false;
+          meta.bright = false;
+          slot.bright = false;
           slot.alpha = 0;
           slot.coreAlpha = 0;
           continue;
@@ -1211,6 +1291,15 @@ export class HordeSpecialFxController {
     );
   }
 
+  hasActiveBrightCooldown(): boolean {
+    return (
+      this.spitBrightCdMs > 0 ||
+      this.splitBrightCdMs > 0 ||
+      this.volatileBrightCdMs > 0 ||
+      this.enrageBrightCdMs > 0
+    );
+  }
+
   reset(): void {
     for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
       const meta = this.spitMeta[i];
@@ -1219,9 +1308,11 @@ export class HordeSpecialFxController {
         meta.active = false;
         meta.elapsedMs = 0;
         meta.spawnSeq = 0;
+        meta.bright = false;
       }
       if (slot) {
         slot.variant = 'acid';
+        slot.bright = false;
         slot.trailAlpha = 0;
         slot.coreAlpha = 0;
         slot.muzzleAlpha = 0;
@@ -1231,6 +1322,7 @@ export class HordeSpecialFxController {
     this.activeSpitCount = 0;
     this.activeSpitsView.length = 0;
     this.nextSpitSeq = 0;
+    this.spitBrightCdMs = 0;
 
     for (let i = 0; i < MAX_SPLIT_POD_BURSTS; i += 1) {
       const meta = this.splitMeta[i];
@@ -1239,9 +1331,11 @@ export class HordeSpecialFxController {
         meta.active = false;
         meta.elapsedMs = 0;
         meta.spawnSeq = 0;
+        meta.bright = false;
       }
       if (slot) {
         slot.splitCount = 3;
+        slot.bright = false;
         slot.alpha = 0;
         slot.coreAlpha = 0;
       }
@@ -1249,6 +1343,7 @@ export class HordeSpecialFxController {
     this.activeSplitCount = 0;
     this.activeSplitsView.length = 0;
     this.nextSplitSeq = 0;
+    this.splitBrightCdMs = 0;
 
     for (let i = 0; i < MAX_VOLATILE_DETONATIONS; i += 1) {
       const meta = this.volatileMeta[i];
@@ -1257,8 +1352,10 @@ export class HordeSpecialFxController {
         meta.active = false;
         meta.elapsedMs = 0;
         meta.spawnSeq = 0;
+        meta.bright = false;
       }
       if (slot) {
+        slot.bright = false;
         slot.alpha = 0;
         slot.coreAlpha = 0;
         slot.heatAlpha = 0;
@@ -1268,6 +1365,7 @@ export class HordeSpecialFxController {
     this.activeVolatileCount = 0;
     this.activeVolatilesView.length = 0;
     this.nextVolatileSeq = 0;
+    this.volatileBrightCdMs = 0;
 
     for (let i = 0; i < MAX_ENRAGE_IGNITIONS; i += 1) {
       const meta = this.enrageMeta[i];
@@ -1276,8 +1374,10 @@ export class HordeSpecialFxController {
         meta.active = false;
         meta.elapsedMs = 0;
         meta.spawnSeq = 0;
+        meta.bright = false;
       }
       if (slot) {
+        slot.bright = false;
         slot.alpha = 0;
         slot.coreAlpha = 0;
       }
@@ -1285,6 +1385,7 @@ export class HordeSpecialFxController {
     this.activeEnrageCount = 0;
     this.activeEnragesView.length = 0;
     this.nextEnrageSeq = 0;
+    this.enrageBrightCdMs = 0;
   }
 
   private syncSpitSlot(
@@ -1334,6 +1435,28 @@ export class HordeSpecialFxController {
     }
 
     const isHeat = slot.variant === 'heat';
+    if (!slot.bright) {
+      slot.boltColor = isHeat ? HEAT_SPIT_NON_FLASH_BOLT_COLOR : ACID_SPIT_NON_FLASH_BOLT_COLOR;
+      slot.coreColor = isHeat ? HEAT_SPIT_NON_FLASH_CORE_COLOR : ACID_SPIT_NON_FLASH_CORE_COLOR;
+      slot.trailAlpha = clamp(
+        HORDE_THROTTLED_PEAK_ALPHA * trailEnvelope,
+        0,
+        HORDE_THROTTLED_PEAK_ALPHA,
+      );
+      slot.coreAlpha = 0;
+      slot.muzzleAlpha = clamp(
+        HORDE_THROTTLED_PEAK_ALPHA * muzzleEnvelope,
+        0,
+        HORDE_THROTTLED_PEAK_ALPHA,
+      );
+      slot.impactAlpha = clamp(
+        HORDE_THROTTLED_PEAK_ALPHA * impactEnvelope,
+        0,
+        HORDE_THROTTLED_PEAK_ALPHA,
+      );
+      return;
+    }
+
     if (flashVisible) {
       slot.boltColor = isHeat ? HEAT_SPIT_FLASH_BOLT_COLOR : ACID_SPIT_FLASH_BOLT_COLOR;
       slot.coreColor = isHeat ? HEAT_SPIT_FLASH_CORE_COLOR : ACID_SPIT_FLASH_CORE_COLOR;
@@ -1406,6 +1529,18 @@ export class HordeSpecialFxController {
     slot.f2x = slot.x + fanDx;
     slot.f2y = slot.y + fanDy;
 
+    if (!slot.bright) {
+      slot.ringColor = SPLIT_POD_NON_FLASH_RING_COLOR;
+      slot.filamentColor = SPLIT_POD_NON_FLASH_FILAMENT_COLOR;
+      slot.alpha = clamp(
+        HORDE_THROTTLED_PEAK_ALPHA * Math.pow(1 - progress, 1.15),
+        0,
+        HORDE_THROTTLED_PEAK_ALPHA,
+      );
+      slot.coreAlpha = 0;
+      return;
+    }
+
     if (flashVisible) {
       slot.ringColor = SPLIT_POD_FLASH_RING_COLOR;
       slot.filamentColor = SPLIT_POD_FLASH_FILAMENT_COLOR;
@@ -1440,6 +1575,20 @@ export class HordeSpecialFxController {
     slot.progress = progress;
     slot.ringRadius = lerp(slot.radius * 0.45, slot.radius * 2.8, eased);
     slot.heatRingRadius = lerp(slot.radius * 0.3, slot.radius * 2.15, easeOutBolt(progress));
+
+    if (!slot.bright) {
+      slot.ringColor = VOLATILE_DETONATE_NON_FLASH_RING_COLOR;
+      slot.heatRingColor = VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR;
+      const calmAlpha = clamp(
+        HORDE_THROTTLED_PEAK_ALPHA * Math.pow(1 - progress, 1.15),
+        0,
+        HORDE_THROTTLED_PEAK_ALPHA,
+      );
+      slot.alpha = calmAlpha;
+      slot.coreAlpha = 0;
+      slot.heatAlpha = slot.hasHeatSpike ? calmAlpha : 0;
+      return;
+    }
 
     if (flashVisible) {
       slot.ringColor = VOLATILE_DETONATE_FLASH_RING_COLOR;
@@ -1492,6 +1641,18 @@ export class HordeSpecialFxController {
     slot.progress = progress;
     slot.ringRadius = lerp(slot.radius * 0.55, slot.radius * 2.55, eased);
     slot.sparkDist = lerp(slot.radius * 0.45, slot.radius * 2.35, easeOutBolt(progress));
+
+    if (!slot.bright) {
+      slot.ringColor = ENRAGE_IGNITION_NON_FLASH_RING_COLOR;
+      slot.sparkColor = ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR;
+      slot.alpha = clamp(
+        HORDE_THROTTLED_PEAK_ALPHA * Math.pow(1 - progress, 1.15),
+        0,
+        HORDE_THROTTLED_PEAK_ALPHA,
+      );
+      slot.coreAlpha = 0;
+      return;
+    }
 
     if (flashVisible) {
       slot.ringColor = ENRAGE_IGNITION_FLASH_RING_COLOR;

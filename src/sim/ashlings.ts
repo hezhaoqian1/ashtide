@@ -136,8 +136,15 @@ export function computeAshlingEffectiveHardness(
 
 /**
  * Applies expansion tide spawn-group replacements deterministically (pure function).
- * Yield-to-SSOT guard: if baseGroups already contains any introducedIds, returns baseGroups unchanged
- * so future tide-sys roster merges never double-spawn.
+ * Per-species Yield-to-SSOT guard:
+ * - Only positive finite `count` entries in `baseGroups` mark a species as already present (zero-count
+ *   or non-finite stubs never block injection and are omitted from resolved output).
+ * - If every valid group in `rule.addGroups` is already present in `baseGroups`, returns `baseGroups`
+ *   untouched by exact reference identity.
+ * - If only SOME expansion species in `rule.addGroups` / `rule.introducedIds` are already present
+ *   (incremental multi-species SSOT merge on T8–T20), adds ONLY unmerged groups (zero duplication),
+ *   shields already-present expansion species from deduction, and scales `reduceCounts` proportionally
+ *   to the remaining unmerged spawn volume with strict positive-integer count guarantees.
  */
 export function resolveExpansionTideSpawnGroups(
   tideNumber: number,
@@ -151,31 +158,160 @@ export function resolveExpansionTideSpawnGroups(
     return baseGroups;
   }
 
+  const presentIds: Record<string, true> = {};
   for (let i = 0; i < baseGroups.length; i += 1) {
-    const group = baseGroups[i]!;
-    for (let j = 0; j < rule.introducedIds.length; j += 1) {
-      if (group.ashlingId === rule.introducedIds[j]) {
-        return baseGroups;
+    const grp = baseGroups[i]!;
+    const safeCount = Number.isFinite(grp.count) && grp.count > 0 ? Math.trunc(grp.count) : 0;
+    if (safeCount > 0) {
+      presentIds[grp.ashlingId] = true;
+    }
+  }
+
+  let alreadyPresentIntroduced = 0;
+  const seenIntroduced: Record<string, true> = {};
+  for (let j = 0; j < rule.introducedIds.length; j += 1) {
+    const id = rule.introducedIds[j]!;
+    if (!hasOwn.call(seenIntroduced, id)) {
+      seenIntroduced[id] = true;
+      if (hasOwn.call(presentIds, id)) {
+        alreadyPresentIntroduced += 1;
       }
     }
   }
+
+  const filteredAddGroups: DataTideSpawnGroup[] = [];
+  const seenAddIds: Record<string, true> = {};
+  let totalRuleAddCount = 0;
+  let filteredAddCount = 0;
+  for (let i = 0; i < rule.addGroups.length; i += 1) {
+    const added = rule.addGroups[i]!;
+    if (!Number.isFinite(added.count) || added.count <= 0) {
+      continue;
+    }
+    const addCount = Math.trunc(added.count);
+    if (addCount <= 0) {
+      continue;
+    }
+    seenAddIds[added.ashlingId] = true;
+    totalRuleAddCount += addCount;
+    if (!hasOwn.call(presentIds, added.ashlingId)) {
+      filteredAddGroups.push(
+        addCount === added.count
+          ? added
+          : {
+              ...added,
+              count: addCount,
+            },
+      );
+      filteredAddCount += addCount;
+    }
+  }
+
+  if (filteredAddGroups.length === 0) {
+    return baseGroups;
+  }
+
+  const isPartialMerge = alreadyPresentIntroduced > 0 || filteredAddCount < totalRuleAddCount;
+  const reduceRatio =
+    isPartialMerge && totalRuleAddCount > 0 ? clampUnit(filteredAddCount / totalRuleAddCount) : 1;
 
   const remainingReduce: Record<string, number> = {};
   const matchingGroupCounts: Record<string, number> = {};
   if (rule.reduceCounts !== undefined) {
     const reduceKeys = Object.keys(rule.reduceCounts);
-    for (let i = 0; i < reduceKeys.length; i += 1) {
-      const key = reduceKeys[i]!;
-      const amount = rule.reduceCounts[key];
-      if (amount !== undefined && Number.isFinite(amount) && amount > 0) {
-        remainingReduce[key] = Math.trunc(amount);
-        matchingGroupCounts[key] = 0;
+    if (!isPartialMerge) {
+      for (let i = 0; i < reduceKeys.length; i += 1) {
+        const key = reduceKeys[i]!;
+        // Never deduct an already-merged expansion species during SSOT merge
+        if (
+          (hasOwn.call(seenIntroduced, key) || hasOwn.call(seenAddIds, key)) &&
+          hasOwn.call(presentIds, key)
+        ) {
+          continue;
+        }
+        const rawAmount = rule.reduceCounts[key];
+        if (rawAmount !== undefined && Number.isFinite(rawAmount) && rawAmount > 0) {
+          const baseInt = Math.trunc(rawAmount);
+          if (baseInt > 0) {
+            remainingReduce[key] = baseInt;
+            matchingGroupCounts[key] = 0;
+          }
+        }
+      }
+    } else {
+      // Largest-Remainder (Hamilton's Method) apportionment prevents independent Math.round()
+      // from over-deducting multiple unit keys on partial SSOT merges (e.g. {1,1,1} @ 0.5 -> 2, not 3).
+      const eligibleKeys: string[] = [];
+      const eligibleBase: number[] = [];
+      const allocated: number[] = [];
+      const remainders: number[] = [];
+      let totalBaseReduce = 0;
+      let sumFloor = 0;
+
+      for (let i = 0; i < reduceKeys.length; i += 1) {
+        const key = reduceKeys[i]!;
+        if (
+          (hasOwn.call(seenIntroduced, key) || hasOwn.call(seenAddIds, key)) &&
+          hasOwn.call(presentIds, key)
+        ) {
+          continue;
+        }
+        const rawAmount = rule.reduceCounts[key];
+        if (rawAmount !== undefined && Number.isFinite(rawAmount) && rawAmount > 0) {
+          const baseInt = Math.trunc(rawAmount);
+          if (baseInt > 0) {
+            const exact = baseInt * reduceRatio;
+            const floorVal = Math.min(baseInt, Math.max(0, Math.floor(exact)));
+            eligibleKeys.push(key);
+            eligibleBase.push(baseInt);
+            allocated.push(floorVal);
+            remainders.push(exact - floorVal);
+            totalBaseReduce += baseInt;
+            sumFloor += floorVal;
+          }
+        }
+      }
+
+      const targetTotal = Math.min(
+        totalBaseReduce,
+        Math.max(0, Math.round(totalBaseReduce * reduceRatio)),
+      );
+      let extras = Math.max(0, targetTotal - sumFloor);
+      while (extras > 0) {
+        let bestIdx = -1;
+        let bestRem = -1;
+        for (let i = 0; i < eligibleKeys.length; i += 1) {
+          if (allocated[i]! >= eligibleBase[i]!) {
+            continue;
+          }
+          const rem = remainders[i]!;
+          if (bestIdx === -1 || rem > bestRem + 1e-12) {
+            bestIdx = i;
+            bestRem = rem;
+          }
+        }
+        if (bestIdx === -1) {
+          break;
+        }
+        allocated[bestIdx] = allocated[bestIdx]! + 1;
+        remainders[bestIdx] = -1;
+        extras -= 1;
+      }
+
+      for (let i = 0; i < eligibleKeys.length; i += 1) {
+        const effectiveAmount = allocated[i]!;
+        if (effectiveAmount > 0) {
+          const key = eligibleKeys[i]!;
+          remainingReduce[key] = effectiveAmount;
+          matchingGroupCounts[key] = 0;
+        }
       }
     }
     for (let i = 0; i < baseGroups.length; i += 1) {
-      const id = baseGroups[i]!.ashlingId;
-      if (hasOwn.call(matchingGroupCounts, id)) {
-        matchingGroupCounts[id] = (matchingGroupCounts[id] ?? 0) + 1;
+      const grp = baseGroups[i]!;
+      const safeCount = Number.isFinite(grp.count) && grp.count > 0 ? Math.trunc(grp.count) : 0;
+      if (safeCount > 0 && hasOwn.call(matchingGroupCounts, grp.ashlingId)) {
+        matchingGroupCounts[grp.ashlingId] = (matchingGroupCounts[grp.ashlingId] ?? 0) + 1;
       }
     }
   }
@@ -183,16 +319,21 @@ export function resolveExpansionTideSpawnGroups(
   const resolved: DataTideSpawnGroup[] = [];
   for (let i = 0; i < baseGroups.length; i += 1) {
     const group = baseGroups[i]!;
+    const safeCount =
+      Number.isFinite(group.count) && group.count > 0 ? Math.trunc(group.count) : 0;
+    if (safeCount <= 0) {
+      continue;
+    }
     const id = group.ashlingId;
     const toReduce = hasOwn.call(remainingReduce, id) ? remainingReduce[id]! : 0;
     if (toReduce > 0) {
       const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
       // Distribute deductions evenly across twin symmetric spawn groups (e.g. T15-T20 twin ash-dragger)
       const fairShare = Math.ceil(toReduce / remainingMatches);
-      const deducted = Math.min(group.count, fairShare);
+      const deducted = Math.min(safeCount, fairShare);
       remainingReduce[id] = toReduce - deducted;
       matchingGroupCounts[id] = remainingMatches - 1;
-      const nextCount = group.count - deducted;
+      const nextCount = safeCount - deducted;
       if (nextCount > 0) {
         resolved.push({
           ...group,
@@ -200,15 +341,19 @@ export function resolveExpansionTideSpawnGroups(
         });
       }
     } else {
-      resolved.push(group);
+      resolved.push(
+        safeCount === group.count
+          ? group
+          : {
+              ...group,
+              count: safeCount,
+            },
+      );
     }
   }
 
-  for (let i = 0; i < rule.addGroups.length; i += 1) {
-    const added = rule.addGroups[i]!;
-    if (added.count > 0) {
-      resolved.push(added);
-    }
+  for (let i = 0; i < filteredAddGroups.length; i += 1) {
+    resolved.push(filteredAddGroups[i]!);
   }
 
   return resolved;
@@ -229,7 +374,7 @@ export function resolveAshlingDebutForTide(tideNumber: number): AshlingDebutMeta
  */
 export const SCORCH_HEXER_CHARGE_SEC = 0.65;
 export const SCORCH_HEXER_CHARGE_TICKS = Math.round(SCORCH_HEXER_CHARGE_SEC * TICK_RATE);
-export const SCORCH_HEXER_STOP_TOLERANCE_PX = 2;
+export const SCORCH_HEXER_STOP_TOLERANCE_PX = 1e-6;
 export const SCORCH_HEXER_TELEGRAPH_TICKS = SCORCH_HEXER_CHARGE_TICKS;
 
 export type ScorchHexerChargeSnapshot = Pick<
@@ -292,6 +437,56 @@ export function computeScorchHexerChargeRatio(
     return 0;
   }
   return clampUnit((windowTicks - cd + 1) / windowTicks);
+}
+
+/**
+ * Pure deterministic predicate returning true when a non-Boss heat-inflicting ranged Ashling
+ * is stationed at its firing line (`y >= defenseLineY - stopRange - 1e-6`) and actively inside
+ * its `0.65s` pre-fire charge phase (`0 < rangedCooldownTicks <= phaseTicks`).
+ * While braced in this phase, ordinary combat knockback is ignored so micro-knockback cannot
+ * charge-lock it indefinitely; only killing it or a Boss `charge_interrupt` pushback cancels the shot.
+ */
+export function isHeatRangedChargingBraced(
+  asher: {
+    readonly isBoss?: boolean;
+    readonly turretHeatOnHit?: number;
+    readonly stopRange?: number;
+    readonly rangedAttackIntervalTicks?: number;
+    readonly rangedCooldownTicks?: number;
+    readonly y: number;
+  },
+  defenseLineY: number,
+): boolean {
+  if (asher.isBoss) {
+    return false;
+  }
+  const heatOnHit = asher.turretHeatOnHit;
+  const stopRange = asher.stopRange;
+  const interval = asher.rangedAttackIntervalTicks;
+  const cd = asher.rangedCooldownTicks;
+  if (
+    heatOnHit === undefined ||
+    !Number.isFinite(heatOnHit) ||
+    heatOnHit <= 0 ||
+    stopRange === undefined ||
+    !Number.isFinite(stopRange) ||
+    stopRange <= 0 ||
+    interval === undefined ||
+    !Number.isFinite(interval) ||
+    interval <= 0 ||
+    cd === undefined ||
+    !Number.isFinite(cd) ||
+    !Number.isFinite(defenseLineY) ||
+    !Number.isFinite(asher.y)
+  ) {
+    return false;
+  }
+  const windowTicks = Math.min(SCORCH_HEXER_TELEGRAPH_TICKS, Math.max(1, Math.trunc(interval)));
+  return (
+    asher.y >= defenseLineY - stopRange - SCORCH_HEXER_STOP_TOLERANCE_PX &&
+    cd > 0 &&
+    cd <= windowTicks
+  );
 }
 
 /**
