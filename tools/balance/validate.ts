@@ -66,6 +66,27 @@ export interface ValidationResult {
 
 const EXPECTED_TIDE_COUNT = 20;
 const ELITE_TIDE_NUMBERS: readonly number[] = [5, 10, 15, 20];
+// Live 60Hz src/sim/ world highway geometry (ROAD_LEFT=50..ROAD_RIGHT=490 -> half-width 220px, TURRET_Y=860 - DEFENSE_LINE_Y=820 = 40px, 0.75 px/road-unit)
+const WORLD_ROAD_HALF_WIDTH_PX = 220;
+const WORLD_TURRET_DEFENSE_GAP_PX = 40;
+const ROAD_TO_WORLD_SCALE = 0.75;
+
+/**
+ * Dual-engine 2D worst-case turret reach: covers BOTH 1D/2D road-unit corridor
+ * hypot(roadRange, LANE_HALF_WIDTH) AND live 60Hz src/sim/ world-pixel corner
+ * hypot(220 - enemyRadiusPx, 40 + 0.75 * roadRange) so neither engine can soft-lock.
+ */
+function computeWorstCase2DReach(roadRange: number, enemyRadiusPx = 12): number {
+  const road2d = Math.ceil(Math.hypot(roadRange, LANE_HALF_WIDTH));
+  const clampedRadius = Math.max(0, Math.min(WORLD_ROAD_HALF_WIDTH_PX - 1, enemyRadiusPx));
+  const world2d = Math.ceil(
+    Math.hypot(
+      WORLD_ROAD_HALF_WIDTH_PX - clampedRadius,
+      WORLD_TURRET_DEFENSE_GAP_PX + ROAD_TO_WORLD_SCALE * roadRange,
+    ),
+  );
+  return Math.max(road2d, world2d);
+}
 
 const FORBIDDEN_TERM_CHECKS: readonly { readonly label: string; readonly pattern: RegExp }[] = [
   { label: '僵尸', pattern: /僵尸/u },
@@ -518,17 +539,17 @@ function validateCardEffect(
       const hasFireRateDownside =
         isFiniteNum(effect.fireRateMultiplier) &&
         effect.fireRateMultiplier > 0 &&
-        effect.fireRateMultiplier < 1;
+        effect.fireRateMultiplier <= 0.75 + 1e-9;
       if (!hasFireRateDownside) {
         errors.push(
-          `${cardContext}[charge_release_cadence]: fireRateMultiplier must be in (0, 1) to enforce trade-off`,
+          `${cardContext}[charge_release_cadence]: fireRateMultiplier must be in (0, 0.75] to enforce heavy-charge cadence trade-off`,
         );
       }
       const hasHeatDownside =
-        isFiniteNum(effect.heatPerShotMultiplier) && effect.heatPerShotMultiplier > 1;
+        isFiniteNum(effect.heatPerShotMultiplier) && effect.heatPerShotMultiplier >= 1.35 - 1e-9;
       if (!hasHeatDownside) {
         errors.push(
-          `${cardContext}[charge_release_cadence]: heatPerShotMultiplier must be > 1 to enforce trade-off`,
+          `${cardContext}[charge_release_cadence]: heatPerShotMultiplier must be >= 1.35 to enforce per-shot overheat spike trade-off`,
         );
       }
       if (
@@ -544,10 +565,10 @@ function validateCardEffect(
         isFiniteNum(effect.damageMultiplier) &&
         isFiniteNum(effect.heatPerShotMultiplier) &&
         effect.heatPerShotMultiplier > 0 &&
-        effect.damageMultiplier / effect.heatPerShotMultiplier > 0.95 + 1e-9
+        effect.damageMultiplier / effect.heatPerShotMultiplier > 0.98 + 1e-9
       ) {
         errors.push(
-          `${cardContext}[charge_release_cadence]: damageMultiplier / heatPerShotMultiplier (${(effect.damageMultiplier / effect.heatPerShotMultiplier).toFixed(4)}) must be <= 0.95 so heat-limited single-target DPS pays a real trade-off for +pierce`,
+          `${cardContext}[charge_release_cadence]: damageMultiplier / heatPerShotMultiplier (${(effect.damageMultiplier / effect.heatPerShotMultiplier).toFixed(4)}) must be <= 0.98 so heat-limited single-target DPS pays a real trade-off for +pierce`,
         );
       }
       return { hasDownside: hasFireRateDownside && hasHeatDownside };
@@ -568,8 +589,12 @@ function validateCardEffect(
       ) {
         errors.push(`${cardContext}[alternating_salvo_polarity]: oddKnockbackMultiplier must be in [0, 0.50]`);
       }
-      if (!isFiniteNum(effect.evenDamageMultiplier) || effect.evenDamageMultiplier <= 1) {
-        errors.push(`${cardContext}[alternating_salvo_polarity]: evenDamageMultiplier must be > 1`);
+      if (
+        !isFiniteNum(effect.evenDamageMultiplier) ||
+        effect.evenDamageMultiplier <= 1 ||
+        effect.evenDamageMultiplier > 1.35 + 1e-9
+      ) {
+        errors.push(`${cardContext}[alternating_salvo_polarity]: evenDamageMultiplier must be in (1, 1.35]`);
       }
       if (
         !isFiniteNum(effect.evenKnockbackMultiplier) ||
@@ -578,22 +603,31 @@ function validateCardEffect(
       ) {
         errors.push(`${cardContext}[alternating_salvo_polarity]: evenKnockbackMultiplier must be in (1, 3.0]`);
       }
+      if (
+        isFiniteNum(effect.oddKnockbackMultiplier) &&
+        isFiniteNum(effect.evenKnockbackMultiplier) &&
+        (effect.oddKnockbackMultiplier + effect.evenKnockbackMultiplier) / 2 > 1.35 + 1e-9
+      ) {
+        errors.push(
+          `${cardContext}[alternating_salvo_polarity]: average knockback multiplier (${((effect.oddKnockbackMultiplier + effect.evenKnockbackMultiplier) / 2).toFixed(3)}) must be <= 1.35 to prevent blind auto-fire knockback stat upgrades`,
+        );
+      }
       const hasOddDamageDownside =
         isFiniteNum(effect.oddDamageMultiplier) &&
         effect.oddDamageMultiplier > 0 &&
-        effect.oddDamageMultiplier <= 0.96 + 1e-9;
+        effect.oddDamageMultiplier <= 0.9 + 1e-9;
       if (!hasOddDamageDownside) {
         errors.push(
-          `${cardContext}[alternating_salvo_polarity]: oddDamageMultiplier must be in (0, 0.96] to enforce trade-off`,
+          `${cardContext}[alternating_salvo_polarity]: oddDamageMultiplier must be in (0, 0.90] to enforce trade-off`,
         );
       }
       const hasEvenShredDownside =
         isFiniteNum(effect.evenArmorShredMultiplier) &&
         effect.evenArmorShredMultiplier >= 0 &&
-        effect.evenArmorShredMultiplier <= 0.25 + 1e-9;
+        effect.evenArmorShredMultiplier <= 0.1 + 1e-9;
       if (!hasEvenShredDownside) {
         errors.push(
-          `${cardContext}[alternating_salvo_polarity]: evenArmorShredMultiplier must be in [0, 0.25] to enforce meaningful armor-shred trade-off`,
+          `${cardContext}[alternating_salvo_polarity]: evenArmorShredMultiplier must be in [0, 0.10] to enforce meaningful armor-shred trade-off`,
         );
       }
       if (
@@ -655,10 +689,20 @@ function validateCardEffect(
       const hasKnockbackDownside =
         isFiniteNum(effect.knockbackMultiplier) &&
         effect.knockbackMultiplier >= 0 &&
-        effect.knockbackMultiplier <= 0.5 + 1e-9;
+        effect.knockbackMultiplier <= 0.2 + 1e-9;
       if (!hasKnockbackDownside) {
         errors.push(
-          `${cardContext}[impact_snare_anchor]: knockbackMultiplier must be in [0, 0.50] to enforce meaningful knockback trade-off`,
+          `${cardContext}[impact_snare_anchor]: knockbackMultiplier must be in [0, 0.20] to enforce meaningful knockback trade-off`,
+        );
+      }
+      if (
+        isFiniteNum(effect.slowSpeedMultiplier) &&
+        effect.slowSpeedMultiplier < 0.5 &&
+        isFiniteNum(effect.knockbackMultiplier) &&
+        effect.knockbackMultiplier > 0.1 + 1e-9
+      ) {
+        errors.push(
+          `${cardContext}[impact_snare_anchor]: strong snare (slowSpeedMultiplier=${effect.slowSpeedMultiplier} < 0.50) must cap knockbackMultiplier <= 0.10`,
         );
       }
       const hasDirectDamageDownside =
@@ -910,8 +954,8 @@ function validateCardEffect(
           `${cardContext}[armor_break_salvage_surge]: nearbyShieldStripRatio must be in (0, 0.65]`,
         );
       }
-      if (!isFiniteNum(effect.hullHealOnBreak) || effect.hullHealOnBreak < 0 || effect.hullHealOnBreak > 10) {
-        errors.push(`${cardContext}[armor_break_salvage_surge]: hullHealOnBreak must be in [0, 10]`);
+      if (!isFiniteNum(effect.hullHealOnBreak) || effect.hullHealOnBreak < 0 || effect.hullHealOnBreak > 4 + 1e-9) {
+        errors.push(`${cardContext}[armor_break_salvage_surge]: hullHealOnBreak must be in [0, 4]`);
       }
       const hasDownside =
         isFiniteNum(effect.extraArmoredPerTide) &&
@@ -958,15 +1002,19 @@ function validateCardEffect(
       if (
         !isFiniteNum(effect.critChancePerOffspringKill) ||
         effect.critChancePerOffspringKill < 0 ||
-        effect.critChancePerOffspringKill > 1
+        effect.critChancePerOffspringKill > 0.03 + 1e-9
       ) {
         errors.push(
-          `${cardContext}[splitter_frenzy_harvest]: critChancePerOffspringKill must be in [0, 1]`,
+          `${cardContext}[splitter_frenzy_harvest]: critChancePerOffspringKill must be in [0, 0.03]`,
         );
       }
-      if (!isFiniteNum(effect.critMultPerOffspringKill) || effect.critMultPerOffspringKill < 0) {
+      if (
+        !isFiniteNum(effect.critMultPerOffspringKill) ||
+        effect.critMultPerOffspringKill < 0 ||
+        effect.critMultPerOffspringKill > 0.06 + 1e-9
+      ) {
         errors.push(
-          `${cardContext}[splitter_frenzy_harvest]: critMultPerOffspringKill must be >= 0`,
+          `${cardContext}[splitter_frenzy_harvest]: critMultPerOffspringKill must be in [0, 0.06]`,
         );
       }
       const hasCritReward =
@@ -980,10 +1028,10 @@ function validateCardEffect(
       if (
         !isFiniteNum(effect.maxStacksPerTide) ||
         !Number.isInteger(effect.maxStacksPerTide) ||
-        effect.maxStacksPerTide < 1
+        effect.maxStacksPerTide < 6
       ) {
         errors.push(
-          `${cardContext}[splitter_frenzy_harvest]: maxStacksPerTide must be an integer >= 1`,
+          `${cardContext}[splitter_frenzy_harvest]: maxStacksPerTide must be an integer >= 6 to prevent 1-kill permanent crit stat-sticks`,
         );
       }
       if (
@@ -1617,9 +1665,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
   if (maxAshlingAttackRange > 0) {
-    // 2D reachability contract: enemies spawn at |y| <= LANE_HALF_WIDTH and stop at x = attackRange,
-    // so turret 2D Euclidean range must cover the full worst-case corner distance hypot(attackRange, LANE_HALF_WIDTH).
-    const minReachableRange = Math.ceil(Math.hypot(maxAshlingAttackRange, LANE_HALF_WIDTH));
+    // Dual-engine 2D reachability contract: covers both road-unit hypot(attackRange, LANE_HALF_WIDTH)
+    // and live 60Hz src/sim/ world-pixel corner distance hypot(220 - radius, 40 + 0.75 * attackRange).
+    const minReachableRange = computeWorstCase2DReach(maxAshlingAttackRange, 12);
     for (const turret of bundle.turrets) {
       if (isFiniteNum(turret.stats.range) && turret.stats.range < minReachableRange) {
         errors.push(
@@ -2073,16 +2121,26 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           ) {
             continue;
           }
+          // [H6 / R16] Under 4-tier manual throttle:
+          // (1) base kill-vent cooling (without cooling_capacity) must stay < Tier-1 gross fire heat * minGrossHeatFactor (blocks feed-servo smuggling)
+          // (2) kill-vent + max cooling_capacity tunings must stay < Tier-2 sustained burst gross (1.28 * 1.20 = 1.536x)
+          // (3) base kill-vent cooling must strictly beat max-stacked cooling_capacity tuning alone.
           const gross = t.stats.fireRate * t.stats.heatPerShot * minGrossHeatFactor;
+          const tier2BurstGross = gross * 1.28 * 1.2;
+          const baseMaxCool = t.stats.coolPerSec * eff.passiveCoolMultiplier + eff.maxHeatRefundPerSec;
           const maxCoolWithTuning =
             t.stats.coolPerSec * (1 + maxCoolTuningBonus) * eff.passiveCoolMultiplier +
             eff.maxHeatRefundPerSec;
-          if (maxCoolWithTuning >= gross) {
+          if (baseMaxCool >= gross) {
             errors.push(
-              `card[${card.id}][kill_heat_vent]: turret[${t.id}] max cooling with cooling_capacity tunings (${maxCoolWithTuning.toFixed(2)}/s) must stay strictly < gross fire heat (${gross.toFixed(2)}/s)`,
+              `card[${card.id}][kill_heat_vent]: turret[${t.id}] capped kill-vent cooling (${baseMaxCool.toFixed(2)}/s) must stay strictly < gross fire heat (${gross.toFixed(2)}/s)`,
             );
           }
-          const baseMaxCool = t.stats.coolPerSec * eff.passiveCoolMultiplier + eff.maxHeatRefundPerSec;
+          if (maxCoolWithTuning >= tier2BurstGross) {
+            errors.push(
+              `card[${card.id}][kill_heat_vent]: turret[${t.id}] max cooling with cooling_capacity tunings (${maxCoolWithTuning.toFixed(2)}/s) must stay strictly < Tier-2 gross fire heat (${tier2BurstGross.toFixed(2)}/s)`,
+            );
+          }
           const maxTuningCool = t.stats.coolPerSec * (1 + maxCoolTuningBonus);
           if (baseMaxCool <= maxTuningCool) {
             errors.push(
@@ -2358,14 +2416,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               : isFiniteNum(tuning.maxStacks) && Number.isInteger(tuning.maxStacks) && tuning.maxStacks >= 1
                 ? tuning.maxStacks
                 : uncappedTuningStacks;
-          if (isFiniteNum(eff.coolRateBonusRatio) && eff.coolRateBonusRatio * coolStacks > 0.045 + 1e-9) {
+          if (isFiniteNum(eff.coolRateBonusRatio) && eff.coolRateBonusRatio * coolStacks > 0.09 + 1e-9) {
             errors.push(
-              `${tCtx}[cooling_capacity]: max stacked coolRateBonusRatio (${(eff.coolRateBonusRatio * coolStacks).toFixed(4)}) must be <= 0.045 to avoid dominating other field tunings`,
+              `${tCtx}[cooling_capacity]: max stacked coolRateBonusRatio (${(eff.coolRateBonusRatio * coolStacks).toFixed(4)}) must be <= 0.090 to avoid dominating other field tunings`,
             );
           }
-          if (isFiniteNum(eff.heatCapacityBonus) && eff.heatCapacityBonus * coolStacks > 15 + 1e-9) {
+          if (isFiniteNum(eff.heatCapacityBonus) && eff.heatCapacityBonus * coolStacks > 20 + 1e-9) {
             errors.push(
-              `${tCtx}[cooling_capacity]: max stacked heatCapacityBonus (${eff.heatCapacityBonus * coolStacks}) must be <= 15 to avoid dominating other field tunings`,
+              `${tCtx}[cooling_capacity]: max stacked heatCapacityBonus (${eff.heatCapacityBonus * coolStacks}) must be <= 20 to avoid dominating other field tunings`,
             );
           }
           break;
@@ -2519,14 +2577,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         `tunings[fire_cadence]: pooled cumulative heatPerShotMultiplier (${pooledFeedHeatMult.toFixed(4)}) must be >= 0.94 to preserve net-positive fire heat`,
       );
     }
-    if (pooledCoolRate > 0.045 + 1e-9) {
+    if (pooledCoolRate > 0.09 + 1e-9) {
       errors.push(
-        `tunings[cooling_capacity]: pooled max stacked coolRateBonusRatio (${pooledCoolRate.toFixed(4)}) must be <= 0.045`,
+        `tunings[cooling_capacity]: pooled max stacked coolRateBonusRatio (${pooledCoolRate.toFixed(4)}) must be <= 0.090`,
       );
     }
-    if (pooledHeatCap > 15 + 1e-9) {
+    if (pooledHeatCap > 20 + 1e-9) {
       errors.push(
-        `tunings[cooling_capacity]: pooled max stacked heatCapacityBonus (${pooledHeatCap}) must be <= 15`,
+        `tunings[cooling_capacity]: pooled max stacked heatCapacityBonus (${pooledHeatCap}) must be <= 20`,
       );
     }
     if (Number.isFinite(minTurretHpForTuning) && pooledHullPlatingHp > minTurretHpForTuning * 0.45 + 1e-9) {
@@ -2689,7 +2747,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!isFiniteNum(phase.stopRange) || phase.stopRange < 0 || phase.stopRange >= ROAD_LENGTH) {
           errors.push(`${pCtx}: stopRange must be in [0, ${ROAD_LENGTH})`);
         } else if (phase.stopRange > 0 && Number.isFinite(minTurretRange)) {
-          const reqRange = Math.ceil(Math.hypot(phase.stopRange, LANE_HALF_WIDTH));
+          const bossRadiusPx = isFiniteNum(tb.bodyRadius)
+            ? Math.max(12, Math.round(tb.bodyRadius * ROAD_TO_WORLD_SCALE))
+            : 12;
+          const reqRange = computeWorstCase2DReach(phase.stopRange, bossRadiusPx);
           if (reqRange > minTurretRange) {
             errors.push(
               `${pCtx}: stopRange (${phase.stopRange}) requires 2D turret range ${reqRange} > min turret range (${minTurretRange}), causing soft-lock`,
@@ -2836,7 +2897,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 errors.push(`${pCtx}[ranged_barrage]: range must be in (0, ${ROAD_LENGTH})`);
               } else {
                 if (Number.isFinite(minTurretRange)) {
-                  const reqRange = Math.ceil(Math.hypot(pr.range, LANE_HALF_WIDTH));
+                  const bossRadiusPx = isFiniteNum(tb.bodyRadius)
+                    ? Math.max(12, Math.round(tb.bodyRadius * ROAD_TO_WORLD_SCALE))
+                    : 12;
+                  const reqRange = computeWorstCase2DReach(pr.range, bossRadiusPx);
                   if (reqRange > minTurretRange) {
                     errors.push(
                       `${pCtx}[ranged_barrage]: range (${pr.range}) requires 2D turret range ${reqRange} > min turret range (${minTurretRange}), causing soft-lock`,
@@ -3137,20 +3201,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!hasDownside) {
           errors.push(`${cardContext}[skewer_rupture_ramp]: firstHitDamageMultiplier must be in (0, 0.95]`);
         }
-        if (!isFiniteNum(effect.perPierceDamageBonus) || effect.perPierceDamageBonus <= 0 || effect.perPierceDamageBonus > 1) {
-          errors.push(`${cardContext}[skewer_rupture_ramp]: perPierceDamageBonus must be in (0, 1]`);
+        if (!isFiniteNum(effect.perPierceDamageBonus) || effect.perPierceDamageBonus <= 0 || effect.perPierceDamageBonus > 0.35 + 1e-9) {
+          errors.push(`${cardContext}[skewer_rupture_ramp]: perPierceDamageBonus must be in (0, 0.35]`);
         }
-        if (!isFiniteNum(effect.maxRampStacks) || !Number.isInteger(effect.maxRampStacks) || effect.maxRampStacks < 1 || effect.maxRampStacks > 8) {
-          errors.push(`${cardContext}[skewer_rupture_ramp]: maxRampStacks must be an integer in [1, 8]`);
+        if (!isFiniteNum(effect.maxRampStacks) || !Number.isInteger(effect.maxRampStacks) || effect.maxRampStacks < 1 || effect.maxRampStacks > 6) {
+          errors.push(`${cardContext}[skewer_rupture_ramp]: maxRampStacks must be an integer in [1, 6]`);
         }
-        if (!isFiniteNum(effect.totalPierceRampHardCap) || effect.totalPierceRampHardCap <= 1 || effect.totalPierceRampHardCap > 4) {
-          errors.push(`${cardContext}[skewer_rupture_ramp]: totalPierceRampHardCap must be in (1, 4.0]`);
+        if (!isFiniteNum(effect.totalPierceRampHardCap) || effect.totalPierceRampHardCap <= 1 || effect.totalPierceRampHardCap > 3 + 1e-9) {
+          errors.push(`${cardContext}[skewer_rupture_ramp]: totalPierceRampHardCap must be in (1, 3.0]`);
         }
-        if (!isFiniteNum(effect.ruptureIncomingBonus) || effect.ruptureIncomingBonus < 0 || effect.ruptureIncomingBonus > 0.75) {
-          errors.push(`${cardContext}[skewer_rupture_ramp]: ruptureIncomingBonus must be in [0, 0.75]`);
+        if (!isFiniteNum(effect.ruptureIncomingBonus) || effect.ruptureIncomingBonus < 0 || effect.ruptureIncomingBonus > 0.35 + 1e-9) {
+          errors.push(`${cardContext}[skewer_rupture_ramp]: ruptureIncomingBonus must be in [0, 0.35]`);
         }
-        if (!isFiniteNum(effect.ruptureDurationSec) || effect.ruptureDurationSec <= 0 || effect.ruptureDurationSec > 15) {
-          errors.push(`${cardContext}[skewer_rupture_ramp]: ruptureDurationSec must be in (0, 15]`);
+        if (!isFiniteNum(effect.ruptureDurationSec) || effect.ruptureDurationSec <= 0 || effect.ruptureDurationSec > 6 + 1e-9) {
+          errors.push(`${cardContext}[skewer_rupture_ramp]: ruptureDurationSec must be in (0, 6.0]`);
         }
         for (const t of bundle.turrets) {
           if (!excludedSet.has(t.id) && isFiniteNum(t.stats.pierce) && t.stats.pierce < 2) {
@@ -3329,14 +3393,21 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!isFiniteNum(effect.hitsPerShieldRefill) || !Number.isInteger(effect.hitsPerShieldRefill) || effect.hitsPerShieldRefill < 1 || effect.hitsPerShieldRefill > 10) {
           errors.push(`${cardContext}[aegis_shield_discharge]: hitsPerShieldRefill must be an integer in [1, 10]`);
         }
-        if (!isFiniteNum(effect.shieldRefillAmount) || effect.shieldRefillAmount <= 0 || (isFiniteNum(effect.minMaxBarrier) && effect.shieldRefillAmount > effect.minMaxBarrier)) {
-          errors.push(`${cardContext}[aegis_shield_discharge]: shieldRefillAmount must be in (0, minMaxBarrier]`);
+        if (!isFiniteNum(effect.shieldRefillAmount) || effect.shieldRefillAmount <= 0 || effect.shieldRefillAmount > 8 + 1e-9 || (isFiniteNum(effect.minMaxBarrier) && effect.shieldRefillAmount > effect.minMaxBarrier)) {
+          errors.push(`${cardContext}[aegis_shield_discharge]: shieldRefillAmount must be in (0, min(8, minMaxBarrier)]`);
         }
         if (!isFiniteNum(effect.forgeCooldownSec) || effect.forgeCooldownSec <= 0 || effect.forgeCooldownSec > 3) {
           errors.push(`${cardContext}[aegis_shield_discharge]: forgeCooldownSec must be in (0, 3.0]`);
         }
-        if (!isFiniteNum(effect.shieldCostPerTrigger) || effect.shieldCostPerTrigger <= 0 || (isFiniteNum(effect.minMaxBarrier) && effect.shieldCostPerTrigger > effect.minMaxBarrier)) {
-          errors.push(`${cardContext}[aegis_shield_discharge]: shieldCostPerTrigger must be in (0, minMaxBarrier]`);
+        if (!isFiniteNum(effect.shieldCostPerTrigger) || effect.shieldCostPerTrigger < 4 - 1e-9 || (isFiniteNum(effect.minMaxBarrier) && effect.shieldCostPerTrigger > effect.minMaxBarrier)) {
+          errors.push(`${cardContext}[aegis_shield_discharge]: shieldCostPerTrigger must be in [4, minMaxBarrier]`);
+        }
+        if (
+          isFiniteNum(effect.shieldRefillAmount) &&
+          isFiniteNum(effect.shieldCostPerTrigger) &&
+          effect.shieldRefillAmount > effect.shieldCostPerTrigger + 1e-9
+        ) {
+          errors.push(`${cardContext}[aegis_shield_discharge]: shieldRefillAmount (${effect.shieldRefillAmount}) must be <= shieldCostPerTrigger (${effect.shieldCostPerTrigger})`);
         }
         if (!isFiniteNum(effect.minDischargeIntervalSec) || effect.minDischargeIntervalSec <= 0 || effect.minDischargeIntervalSec > 3) {
           errors.push(`${cardContext}[aegis_shield_discharge]: minDischargeIntervalSec must be in (0, 3.0]`);
@@ -3347,8 +3418,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!isFiniteNum(effect.empoweredMaxShots) || !Number.isInteger(effect.empoweredMaxShots) || effect.empoweredMaxShots < 1 || effect.empoweredMaxShots > 8) {
           errors.push(`${cardContext}[aegis_shield_discharge]: empoweredMaxShots must be an integer in [1, 8]`);
         }
-        if (!isFiniteNum(effect.empoweredDamageMultiplier) || effect.empoweredDamageMultiplier <= 1 || effect.empoweredDamageMultiplier > 2.2) {
-          errors.push(`${cardContext}[aegis_shield_discharge]: empoweredDamageMultiplier must be in (1, 2.2]`);
+        if (!isFiniteNum(effect.empoweredDamageMultiplier) || effect.empoweredDamageMultiplier <= 1 || effect.empoweredDamageMultiplier > 1.5 + 1e-9) {
+          errors.push(`${cardContext}[aegis_shield_discharge]: empoweredDamageMultiplier must be in (1, 1.50]`);
         }
         if (!isFiniteNum(effect.empoweredArmorShredBonus) || effect.empoweredArmorShredBonus < 0 || effect.empoweredArmorShredBonus > 0.6) {
           errors.push(`${cardContext}[aegis_shield_discharge]: empoweredArmorShredBonus must be in [0, 0.60]`);
@@ -4435,7 +4506,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
 
       // Cross-entity 2D worst-case turret reachability & Aegis anti-invincibility on expansion ashlings
       if (isFiniteNum(ash.attackRange) && ash.attackRange > 0) {
-        const minReach = Math.ceil(Math.hypot(ash.attackRange, LANE_HALF_WIDTH));
+        const expRadiusPx = isFiniteNum(ash.visualRadius) ? ash.visualRadius : 12;
+        const minReach = computeWorstCase2DReach(ash.attackRange, expRadiusPx);
         for (const turret of bundle.turrets) {
           if (isFiniteNum(turret.stats.range) && turret.stats.range < minReach) {
             errors.push(
