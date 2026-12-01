@@ -10288,7 +10288,8 @@ describe('Playtest Harness Regression Suite', () => {
         return overheats;
       };
 
-      for (const tid of ['tidereel', 'ridgebreaker', 'mawbore', 'ashrain', 'ashlance'] as const) {
+      // Note: #22 chassis-redline-governor excludes cinderlob & mawbore (LIVE-4 a17258d)
+      for (const tid of ['tidereel', 'ridgebreaker', 'ashrain', 'ashlance'] as const) {
         expect(
           runDeterministicBreachfangP2(tid, ['chassis-kill-vent', 'chassis-redline-governor']),
           `${tid} + kill-vent + #22 must NOT checkmate-overheat on Breachfang P2 +16 heat_flare`,
