@@ -117,6 +117,7 @@ import {
   drawAshlingDebutBannerPlate,
   drawBurnZone,
   drawDeliveryProjectile,
+  drawFlareSkitterDetailOverlay,
   drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
   drawSlagAegisShieldHitFlash,
@@ -12037,9 +12038,11 @@ export class AshtideScene extends Phaser.Scene {
               : isIronspine && wardenForm === 2
                 ? 0x4f261c
                 : 0x7f1d1d
-      : isSprinter || isMite
-        ? 0x2c313c
-        : asher.kind === 'slag-aegis'
+      : asher.kind === 'flare-skitter'
+        ? 0x1b1412
+        : isSprinter || isMite
+          ? 0x2c313c
+          : asher.kind === 'slag-aegis'
           ? 0x262c36
           : asher.kind === 'ash-warder'
             ? 0x243442
@@ -12099,9 +12102,13 @@ export class AshtideScene extends Phaser.Scene {
                 : isIronspine && wardenForm === 3
                   ? 0xf87171
                   : 0xe6e8ec
-      : isSprinter || isMite
-        ? 0xf59e0b
-        : asher.kind === 'slag-aegis'
+      : asher.kind === 'flare-skitter'
+        ? asherFlashIntensity > 0
+          ? lerpColor(0xd99226, 0xfba83c, asherFlashIntensity)
+          : 0xd99226
+        : isSprinter || isMite
+          ? 0xf59e0b
+          : asher.kind === 'slag-aegis'
           ? 0x94a3b8
           : asher.kind === 'ash-warder'
             ? asherFlashIntensity > 0
@@ -12160,15 +12167,18 @@ export class AshtideScene extends Phaser.Scene {
       const isAshWarderLod = asher.kind === 'ash-warder';
       const isSlagAegisLod = asher.kind === 'slag-aegis';
       const isScorchHexerLod = asher.kind === 'scorch-hexer';
+      const isFlareSkitterLod = asher.kind === 'flare-skitter';
       const spineW = Math.max(3, r * 0.42);
       const spineH = Math.max(4, r * 0.68);
-      const lodSpineColor = isAshWarderLod
-        ? 0x121c26
-        : isSlagAegisLod
-          ? 0x111722
-          : isScorchHexerLod
-            ? 0x160d0b
-            : lodStyle.spineColor;
+      const lodSpineColor = isFlareSkitterLod
+        ? 0x1b1f27
+        : isAshWarderLod
+          ? 0x121c26
+          : isSlagAegisLod
+            ? 0x111722
+            : isScorchHexerLod
+              ? 0x160d0b
+              : lodStyle.spineColor;
       g.fillStyle(lodSpineColor, 0.92);
       fillClippedRectFast(g, cx - spineW * 0.5, cy - r * 0.54, spineW, spineH, WORLD_HIGHWAY_CLIP_BOUNDS);
       if (
@@ -12198,6 +12208,48 @@ export class AshtideScene extends Phaser.Scene {
             emitCy + emitR,
             cx - emitR,
             emitCy,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        } else if (isFlareSkitterLod && lodStyle.isVolatile) {
+          const vTone = fillVolatileCoreVisualTone(
+            this.volatileToneScratch,
+            flashVisible,
+            asherFlashIntensity,
+            this.visualTimeMs,
+          );
+          const sacOuterColor =
+            asherFlashIntensity > 0
+              ? lerpColor(0xd99226, 0xfba83c, asherFlashIntensity)
+              : 0xd99226;
+          const sacOuterAlpha = clamp(0.84 + (vTone.outerAlpha - 0.7) * 0.65, 0.84, 1);
+          const sacCoreAlpha = clamp(0.84 + (vTone.coreAlpha - 0.44) * 1.2, 0.84, 0.98);
+          const sacCy = cy - r * 0.1;
+          const outerR = Math.max(3.4, r * 0.34) * vTone.pulseScale;
+          const innerR = outerR * 0.56;
+          g.fillStyle(sacOuterColor, sacOuterAlpha);
+          fillQuadFast(
+            g,
+            cx,
+            sacCy - outerR,
+            cx + outerR,
+            sacCy,
+            cx,
+            sacCy + outerR,
+            cx - outerR,
+            sacCy,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          g.fillStyle(vTone.coreColor, sacCoreAlpha);
+          fillQuadFast(
+            g,
+            cx,
+            sacCy - innerR,
+            cx + innerR,
+            sacCy,
+            cx,
+            sacCy + innerR,
+            cx - innerR,
+            sacCy,
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
         } else {
@@ -12244,7 +12296,11 @@ export class AshtideScene extends Phaser.Scene {
             ? asherFlashIntensity > 0
               ? lerpColor(0xd99226, 0xfb923c, asherFlashIntensity)
               : 0xd99226
-            : lodStyle.eyeColor;
+            : isFlareSkitterLod
+              ? asherFlashIntensity > 0
+                ? lerpColor(0xd99226, 0xfdba74, asherFlashIntensity)
+                : 0xd99226
+              : lodStyle.eyeColor;
       g.fillStyle(lodEyeColor, 1);
       fillClippedRectFast(g, cx - lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       fillClippedRectFast(g, cx + lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
@@ -12445,7 +12501,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
-    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang, Ashencrown, Slag-Aegis, Scorch-Hexer & Ash-Warder so custom silhouettes/barricades/smokestacks/wing-antennas remain unobstructed
+    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang, Ashencrown, Slag-Aegis, Scorch-Hexer, Ash-Warder & Flare-Skitter so custom silhouettes/barricades/smokestacks/wing-antennas/powder-sacs remain unobstructed
     if (
       lodTier === 'elite' &&
       !isVeilcaster &&
@@ -12453,7 +12509,8 @@ export class AshtideScene extends Phaser.Scene {
       !isAshencrown &&
       asher.kind !== 'slag-aegis' &&
       asher.kind !== 'scorch-hexer' &&
-      asher.kind !== 'ash-warder'
+      asher.kind !== 'ash-warder' &&
+      asher.kind !== 'flare-skitter'
     ) {
       const marker = getEliteVisualMarker(
         asher.archetype,
@@ -13489,6 +13546,17 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
+    } else if (asher.kind === 'flare-skitter') {
+      drawFlareSkitterDetailOverlay(
+        g,
+        cx,
+        cy,
+        r,
+        flashVisible,
+        asherFlashIntensity,
+        this.visualTimeMs,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
+      );
     } else if (isSprinter) {
       // Swept inner fuselage diamond (2 triangles, zero earcut)
       g.fillStyle(0x1b1f27, 1);
@@ -13799,8 +13867,8 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Non-Boss volatile self-destruct core (flare-skitter: < 2.0 Hz pulsing amber-crimson dorsal core, zero strokePath)
-    if (!isWarden && asher.selfDestructOnAttack === true) {
+    // Non-Boss volatile self-destruct core (generic volatile sprinters; #10 flare-skitter renders its bespoke dorsal powder-sac core in drawFlareSkitterDetailOverlay)
+    if (!isWarden && asher.selfDestructOnAttack === true && asher.kind !== 'flare-skitter') {
       const vTone = fillVolatileCoreVisualTone(
         this.volatileToneScratch,
         flashVisible,

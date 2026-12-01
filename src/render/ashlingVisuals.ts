@@ -6,6 +6,12 @@
 
 import { clamp, clamp01, sanitizeDtMs } from './config';
 import {
+  VOLATILE_CORE_PULSE_HZ,
+  createVolatileCoreToneScratch,
+  fillVolatileCoreVisualTone,
+  type VolatileCoreTone,
+} from './hordeSpecialFx';
+import {
   fillClippedTriangle,
   type GraphicsLike,
   type TurretClipBounds,
@@ -54,6 +60,12 @@ export const ASH_WARDER_STEADY_CREST_HEX = 0x74cfc4;
 export const ASH_WARDER_FLASH_CREST_HEX = 0xccfbf1;
 export const MAX_AURA_COLLAPSE_BURSTS = 6;
 export const AURA_COLLAPSE_LIFE_MS = 280;
+
+export const FLARE_SKITTER_CORE_PULSE_HZ = VOLATILE_CORE_PULSE_HZ;
+export const FLARE_SKITTER_STEADY_HEX = 0xd99226;
+export const FLARE_SKITTER_FLASH_OUTER_HEX = 0xfba83c;
+export const FLARE_SKITTER_STEADY_EYE_HEX = 0xd99226;
+export const FLARE_SKITTER_FLASH_EYE_HEX = 0xfdba74;
 
 export const MAX_SHIELD_SHATTER_BURSTS = 8;
 export const SHIELD_SHATTER_SHARD_COUNT = 4;
@@ -159,6 +171,7 @@ const SHARD_TRIG_SCRATCH = new Float64Array(SHIELD_SHATTER_SHARD_COUNT * 2);
 const CANVAS_CLIP_BUF_A = new Float64Array(64);
 const CANVAS_CLIP_BUF_B = new Float64Array(64);
 const CANVAS_DISK_SCRATCH = new Float64Array(64);
+const FLARE_SKITTER_TONE_SCRATCH: VolatileCoreTone = createVolatileCoreToneScratch();
 
 const SHARD_BASE_ANGLES_4 = new Float32Array([
   0.2 * Math.PI,
@@ -918,6 +931,76 @@ function fillQuadFast(
   g.lineTo(x1, y1);
   g.lineTo(x2, y2);
   g.lineTo(x3, y3);
+  g.closePath?.();
+  g.fillPath?.();
+}
+
+function fillTriFast(
+  g: AshlingVisualGraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+  if (isFastTriangleGraphics(g)) {
+    if (clipBounds !== undefined) {
+      const minX = clipBounds.minX;
+      const maxX = clipBounds.maxX;
+      const minY = clipBounds.minY;
+      const maxY = clipBounds.maxY;
+      const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
+      const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
+      const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
+      const tMaxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : y1 > y2 ? y1 : y2;
+      if (tMaxX <= minX || tMinX >= maxX || tMaxY <= minY || tMinY >= maxY) {
+        return;
+      }
+      if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+        g.fillTriangle(x0, y0, x1, y1, x2, y2);
+        return;
+      }
+      fillClippedTriangle(g, x0, y0, x1, y1, x2, y2, minX, maxX, minY, maxY);
+    } else {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    }
+    return;
+  }
+  if (clipBounds !== undefined) {
+    fillClippedTriangleCanvas2D(
+      g,
+      x0,
+      y0,
+      x1,
+      y1,
+      x2,
+      y2,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+    );
+    return;
+  }
+  g.beginPath();
+  g.moveTo(x0, y0);
+  g.lineTo(x1, y1);
+  g.lineTo(x2, y2);
   g.closePath?.();
   g.fillPath?.();
 }
@@ -1701,6 +1784,8 @@ function fillDiskFast(
  * Returns vertex count if handled, or 0 to delegate back to default archetype hull logic.
  * - `slag-aegis` returns strictly convex clockwise polygons for fillConvexPolyFan.
  * - `ash-warder` returns an 8-vert strictly convex clockwise diamond beacon-altar monolith for fillConvexPolyFan.
+ * - `flare-skitter` returns an 8-vert strictly convex clockwise bulbous powder-sac beetle hull (2.36r wide)
+ *   for fillTriangleFan / fillConvexPolyFan, unmistakably distinct from `cinder-dart`'s slender dart wedge.
  * - `scorch-hexer` returns a strictly star-shaped clockwise 11-vert tuning-fork hull around (cx, cy)
  *   for fillStarPolyFast.
  */
@@ -1713,6 +1798,37 @@ export function writeExpansionAshlingHullVerts(
   out: Float64Array,
 ): number {
   const safeStride = Number.isFinite(stride) ? stride : 0;
+
+  if (asher.kind === 'flare-skitter') {
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(r) ||
+      r <= 0 ||
+      out.length < 16
+    ) {
+      return 0;
+    }
+    // Flare-Skitter (#10): wide 8-vert strictly convex CW bulbous powder-sac beetle silhouette (2.36r x 1.78r)
+    const sway = clamp(safeStride * 0.12, -r * 0.08, r * 0.08);
+    out[0] = cx - r * 0.34;
+    out[1] = cy - r * 0.92;
+    out[2] = cx + r * 0.34;
+    out[3] = cy - r * 0.92;
+    out[4] = cx + r * 1.08;
+    out[5] = cy - r * 0.44 + sway;
+    out[6] = cx + r * 1.18;
+    out[7] = cy + r * 0.2 + sway;
+    out[8] = cx + r * 0.56;
+    out[9] = cy + r * 0.86;
+    out[10] = cx - r * 0.56;
+    out[11] = cy + r * 0.86;
+    out[12] = cx - r * 1.18;
+    out[13] = cy + r * 0.2 - sway;
+    out[14] = cx - r * 1.08;
+    out[15] = cy - r * 0.44 - sway;
+    return 8;
+  }
 
   if (asher.kind === 'ash-warder') {
     if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
@@ -3108,4 +3224,228 @@ export class AshlingAuraCollapsePool {
     const baseHalf = clamp(slot.auraRadius * 0.06, 3.6, 6.2);
     slot.shardHalfSize = Math.max(1.6, baseHalf * (1 - 0.55 * lifeT));
   }
+}
+
+/**
+ * Draws full-detail `#10 flare-skitter` bulbous powder-sac beetle overlay:
+ * 1. Dorsal ribbed dark carapace brackets (`0x2c313c` + `0x1b1f27` rib seams, 4 tris)
+ * 2. Short rear tail ignition vent strictly at `y < cy - 0.72r` (`0x1b1f27` housing + Flash-modulated `0xd99226 -> 0xfba83c` vent, 2 tris)
+ * 3. Twin serrated dark-chitin forward pincers strictly at `y > cy + 0.55r` (`0x1b1f27`, 4 tris) with Flash-modulated glowing amber inner tips (`0xd99226 -> 0xfba83c`, 2 tris) + twin Flash-modulated forward eyes (`fillClippedRectFast`, 0 tris)
+ * 4. Pulsing volatile dorsal powder-sac core centered at `(cx, cy - r * 0.08)` driven by `fillVolatileCoreVisualTone`
+ *    (`1.8 Hz < 2.0 Hz`, steady `scale = 1.0` when Flash-OFF): outer hex ring (12 tris) + volatile hex sac (4 tris) in `amberAccentColor` (`0xd99226 -> 0xfba83c`) + bright inner core diamond (2 tris)
+ * Total: 30 tris (<= 32), zero WebGL strokePath, zero per-frame allocations, strictly clipped to `clipBounds` (both WebGL and Canvas2D fallback),
+ * WCAG >= 3.01:1 across ALL 4 dark road surfaces (`#1e2128`, `#25282f`, `#2c303a`, `#333845`) PLUS 1x & 2x `#9 ash-warder` peak teal aura at matching flash levels,
+ * strictly per-layer monotonic `0% < 5% < 25% < 50% < 75% < 100%`.
+ */
+export function drawFlareSkitterDetailOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  visualTimeMs: number,
+  clipBounds?: TurretClipBounds,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds)) {
+      return;
+    }
+    const maxReach = Math.max(r * 1.25, Math.max(4.0, r * 0.42) * 1.2 + 3.0);
+    if (
+      cx + maxReach <= clipBounds.minX ||
+      cx - maxReach >= clipBounds.maxX ||
+      cy + maxReach <= clipBounds.minY ||
+      cy - maxReach >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const vTone = fillVolatileCoreVisualTone(
+    FLARE_SKITTER_TONE_SCRATCH,
+    flashEnabled && effFlash > 0,
+    effFlash,
+    visualTimeMs,
+  );
+  // Lift alphas cleanly & use warm golden-amber (0xd99226 -> 0xfba83c) so every glowing primitive clears
+  // WCAG >= 3.01:1 over ALL 4 dark road surfaces (#1e2128, #25282f, #2c303a, #333845) PLUS 1x and 2x
+  // #9 ash-warder peak teal aura (0.06 + 0.08 * effFlash), while staying time-invariant at Flash-OFF
+  // and strictly per-layer monotonic across 0/5/25/50/75/100%.
+  const outerAlpha = clamp(0.84 + (vTone.outerAlpha - 0.7) * 0.65, 0.84, 1);
+  const coreAlpha = clamp(0.84 + (vTone.coreAlpha - 0.44) * 1.2, 0.84, 0.98);
+  const amberAccentColor =
+    effFlash > 0
+      ? lerpColorHex(FLARE_SKITTER_STEADY_HEX, FLARE_SKITTER_FLASH_OUTER_HEX, effFlash)
+      : FLARE_SKITTER_STEADY_HEX;
+  const ventAlpha = clamp(0.86 + 0.14 * effFlash, 0.86, 1);
+  const tipAlpha = clamp(0.88 + 0.12 * effFlash, 0.88, 1);
+
+  // 1. Dorsal ribbed dark carapace brackets framing the bulbous powder sac (4 tris + clipped rib seams)
+  g.fillStyle(0x2c313c, 0.98);
+  fillQuadFast(
+    g,
+    cx - r * 1.04,
+    cy - r * 0.34,
+    cx - r * 0.6,
+    cy - r * 0.4,
+    cx - r * 0.64,
+    cy + r * 0.36,
+    cx - r * 1.06,
+    cy + r * 0.22,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx + r * 0.6,
+    cy - r * 0.4,
+    cx + r * 1.04,
+    cy - r * 0.34,
+    cx + r * 1.06,
+    cy + r * 0.22,
+    cx + r * 0.64,
+    cy + r * 0.36,
+    clipBounds,
+  );
+  // Ribbed chitin groove lines across both dorsal brackets (0 tris)
+  const ribH = Math.max(1.2, r * 0.11);
+  g.fillStyle(0x1b1f27, 0.96);
+  fillClippedRectFast(g, cx - r * 1.0, cy - r * 0.18, r * 0.36, ribH, clipBounds);
+  fillClippedRectFast(g, cx - r * 1.02, cy + r * 0.04, r * 0.36, ribH, clipBounds);
+  fillClippedRectFast(g, cx + r * 0.64, cy - r * 0.18, r * 0.36, ribH, clipBounds);
+  fillClippedRectFast(g, cx + r * 0.66, cy + r * 0.04, r * 0.36, ribH, clipBounds);
+
+  // 2. Short rear tail ignition vent strictly at y < cy - 0.72r (0-tri housing + 2-tri vent)
+  g.fillStyle(0x1b1f27, 0.98);
+  fillClippedRectFast(g, cx - r * 0.3, cy - r * 0.94, r * 0.6, r * 0.2, clipBounds);
+  const ventTipY = cy - r * (1.02 + 0.08 * effFlash);
+  g.fillStyle(amberAccentColor, ventAlpha);
+  fillQuadFast(
+    g,
+    cx - r * 0.14,
+    ventTipY,
+    cx + r * 0.14,
+    ventTipY,
+    cx + r * 0.22,
+    cy - r * 0.74,
+    cx - r * 0.22,
+    cy - r * 0.74,
+    clipBounds,
+  );
+
+  // 3. Twin serrated dark-chitin forward pincers strictly at y > cy + 0.55r (4 dark tris + 2 glowing amber tips)
+  g.fillStyle(0x1b1f27, 0.98);
+  fillQuadFast(
+    g,
+    cx - r * 0.74,
+    cy + r * 0.58,
+    cx - r * 0.42,
+    cy + r * 0.62,
+    cx - r * 0.18,
+    cy + r * 1.18,
+    cx - r * 0.52,
+    cy + r * 1.06,
+    clipBounds,
+  );
+  fillQuadFast(
+    g,
+    cx + r * 0.42,
+    cy + r * 0.62,
+    cx + r * 0.74,
+    cy + r * 0.58,
+    cx + r * 0.52,
+    cy + r * 1.06,
+    cx + r * 0.18,
+    cy + r * 1.18,
+    clipBounds,
+  );
+  g.fillStyle(amberAccentColor, tipAlpha);
+  fillTriFast(
+    g,
+    cx - r * 0.44,
+    cy + r * 0.72,
+    cx - r * 0.26,
+    cy + r * 0.78,
+    cx - r * 0.16,
+    cy + r * 1.16,
+    clipBounds,
+  );
+  fillTriFast(
+    g,
+    cx + r * 0.26,
+    cy + r * 0.78,
+    cx + r * 0.44,
+    cy + r * 0.72,
+    cx + r * 0.16,
+    cy + r * 1.16,
+    clipBounds,
+  );
+
+  // Twin Flash-modulated forward eyes behind the pincers (clipped rects, 0 tris)
+  const eyeColor =
+    effFlash > 0
+      ? lerpColorHex(FLARE_SKITTER_STEADY_EYE_HEX, FLARE_SKITTER_FLASH_EYE_HEX, effFlash)
+      : FLARE_SKITTER_STEADY_EYE_HEX;
+  const eyeAlpha = clamp(0.9 + 0.1 * effFlash, 0.9, 1);
+  const eyeSize = Math.max(2.4, r * 0.22);
+  g.fillStyle(eyeColor, eyeAlpha);
+  fillClippedRectFast(
+    g,
+    cx - r * 0.34 - eyeSize * 0.5,
+    cy + r * 0.48 - eyeSize * 0.5,
+    eyeSize,
+    eyeSize,
+    clipBounds,
+  );
+  fillClippedRectFast(
+    g,
+    cx + r * 0.34 - eyeSize * 0.5,
+    cy + r * 0.48 - eyeSize * 0.5,
+    eyeSize,
+    eyeSize,
+    clipBounds,
+  );
+
+  // 4. Pulsing volatile dorsal powder-sac core centered at (cx, cy - r * 0.08):
+  //    outer hex ring (12 tris) + bulbous outer hex sac (4 tris) + bright inner core diamond (2 tris) = 18 tris
+  const sacCy = cy - r * 0.08;
+  const sacR = Math.max(4.0, r * 0.42) * vTone.pulseScale;
+  drawRingFast(
+    g,
+    cx,
+    sacCy,
+    sacR + 1.4,
+    HEX_UNIT_6,
+    1.5,
+    amberAccentColor,
+    outerAlpha,
+    clipBounds,
+  );
+
+  const hexR = sacR * 0.88;
+  for (let i = 0; i < 6; i += 1) {
+    POLY_SCRATCH[i * 2] = cx + HEX_UNIT_6[i * 2]! * hexR;
+    POLY_SCRATCH[i * 2 + 1] = sacCy + HEX_UNIT_6[i * 2 + 1]! * hexR;
+  }
+  g.fillStyle(amberAccentColor, outerAlpha);
+  fillConvexPolyFast(g, POLY_SCRATCH, 6, clipBounds);
+
+  const innerR = sacR * 0.5;
+  g.fillStyle(vTone.coreColor, coreAlpha);
+  fillQuadFast(
+    g,
+    cx,
+    sacCy - innerR,
+    cx + innerR,
+    sacCy,
+    cx,
+    sacCy + innerR,
+    cx - innerR,
+    sacCy,
+    clipBounds,
+  );
 }
