@@ -620,12 +620,17 @@ interface SceneProbe {
   consumePreShieldedAegisId: (id: number) => boolean;
   breachFlashMs: number;
   defenseHpTrailHoldMs: number;
+  cameraShake: {
+    sample: (dtMs: number, reducedMotion: boolean) => { readonly x: number; readonly y: number };
+    reset: () => void;
+  };
   idStringCache: Map<number, string>;
   hpTrailMap: Map<number, unknown>;
   soundEngine: {
     playTurretHit: () => void;
     playVolatileDetonate: () => void;
     playHeatHexBolt: () => void;
+    playSpitterAcidSpit: () => void;
   };
   hordeSpecialFx: {
     triggerSpitterAttack: (
@@ -654,6 +659,19 @@ interface SceneProbe {
     getActiveEnrageIgnitionsView: () => readonly unknown[];
     reset: () => void;
   };
+  aegisDeflectedBolts: readonly {
+    readonly active: boolean;
+    readonly startX: number;
+    readonly startY: number;
+    readonly targetX: number;
+    readonly targetY: number;
+    readonly elapsedMs: number;
+    readonly durationMs: number;
+  }[];
+  aegisDeflectedBoltActiveCount: number;
+  updateAegisDeflectedBolts: (dtMs: number) => void;
+  drawAegisDeflectedBolts: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
+  resetAegisDeflectedBolts: () => void;
   pendingDebutFallbackKind: string;
   bannerSuppressedByDebut: boolean;
   armoryOpen: boolean;
@@ -17850,6 +17868,351 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(
         checkOffspringGeometry(broodFallback.state, broodFallback.offspring, 'brood-fallback'),
       ).toBeGreaterThanOrEqual(0.55);
+    });
+  });
+
+  describe('27. Audit Defect 4a/4b: #14 Aegis Spit Event & #15 Cold-Turret Heat Refund', () => {
+    it('27.1 [Defect 4a] #14 Aegis blocking #8 scorch-hexer ranged heat bolt emits blockedByAegis spit event with 0 heat/hull loss and clean Aegis deflection visuals (zero shake, breach flash, false heat-surge ring, or heat audio)', () => {
+      const hexerDef = EXPANSION_ASHLING_BY_ID['scorch-hexer']!;
+      expect(hexerDef).toBeDefined();
+      const hexerSpec = makeAsherSpecFromDef(hexerDef);
+      const aegisCard = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
+      expect(aegisCard).toBeDefined();
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.pointerDownLeft = false;
+        s.pointerDownRight = false;
+
+        s.sim = createSimState(27041, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({ maxHeat: 100, coolRate: 0, heatPerShot: 0 }),
+          tideProvider: makeSoloTide([
+            {
+              spec: hexerSpec,
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X],
+            },
+          ]),
+        });
+        expect(applyUpgradeCard(s.sim, aegisCard.id)).toBe(true);
+        expect(s.sim.cardMods.aegisReady).toBe(true);
+        const hpBefore = s.sim.hp;
+
+        // Tick 1: spawn scorch-hexer
+        s.sim.turret.fireCooldown = 10;
+        scene.update(100, FIXED_DT_MS);
+        const hexer = s.sim.ashers.find((a) => a.kind === 'scorch-hexer')!;
+        expect(hexer).toBeDefined();
+        hexer.y = s.sim.world.defenseLineY - (hexer.stopRange ?? 0);
+        hexer.vy = 0;
+        hexer.rangedCooldownTicks = 1;
+        s.sim.turret.heat = 0;
+        s.sim.turret.overheated = false;
+        s.sim.turret.fireCooldown = 10;
+        s.breachFlashMs = 0;
+        s.defenseHpTrailHoldMs = 0;
+        s.cameraShake.reset();
+        s.hordeSpecialFx.reset();
+
+        const playHeatHexSpy = vi.spyOn(s.soundEngine, 'playHeatHexBolt');
+        const playAcidSpitSpy = vi.spyOn(s.soundEngine, 'playSpitterAcidSpit');
+        const playTurretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
+
+        // Tick 2: #8 scorch-hexer fires ranged heat bolt into Aegis-ready turret
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        scene.update(120, FIXED_DT_MS);
+
+        // 1. Sim emits turret_hit { damage: 0, blockedByAegis: true, attackKind: 'spit' } with 0 hull loss & 0 heat
+        const hitEv = s.sim.lastEvents.find(
+          (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === hexer.id,
+        );
+        expect(hitEv).toBeDefined();
+        expect(hitEv!.damage).toBe(0);
+        expect(hitEv!.blockedByAegis).toBe(true);
+        expect(hitEv!.attackKind).toBe('spit');
+        expect(s.sim.cardMods.aegisReady).toBe(false);
+        expect(s.sim.hp).toBe(hpBefore);
+        expect(s.sim.turret.heat).toBe(0);
+        expect(s.sim.tideState.breachedInTide).toBe(0);
+        expect(s.sim.tideState.hullLossInTide).toBe(0);
+
+        // 2. Scene routes Aegis-blocked #8 spit into AshtideScene's own 6-slot zero-GC pool
+        //    (zero false heat-surge spit in hordeSpecialFx) with ZERO shake, ZERO breach flash, ZERO heat/hit audio
+        expect(s.hordeSpecialFx.getActiveSpitsView().length).toBe(0);
+        expect(s.aegisDeflectedBoltActiveCount).toBe(1);
+        const activeDeflected = s.aegisDeflectedBolts.find((b) => b.active);
+        expect(activeDeflected).toBeDefined();
+        expect(activeDeflected!.targetY).toBe(DEFENSE_LINE_Y);
+
+        const shakeOffset = s.cameraShake.sample(0, false);
+        expect(Math.hypot(shakeOffset.x, shakeOffset.y)).toBe(0);
+        expect(s.breachFlashMs).toBe(0);
+        expect(s.defenseHpTrailHoldMs).toBe(0);
+        expect(playHeatHexSpy).not.toHaveBeenCalled();
+        expect(playAcidSpitSpy).not.toHaveBeenCalled();
+        expect(playTurretHitSpy).not.toHaveBeenCalled();
+
+        // 3. On arrival (t=175ms), drawAegisDeflectedBolts renders full un-sheared 12-seg sky-cyan Aegis deflection ring
+        //    (clipped to WORLD_PROJECTILE_CLIP_BOUNDS [50,490]x[74,906]), zero false heat-surge ring/diamond,
+        //    WCAG >= 3.01:1 over #25282f, #333845 & #333845 + 2x #9 aura, and strictly monotonic across {0,5,25,50,75,100}%
+        const lerpHex = (a: number, b: number, t: number): number => {
+          const ar = (a >> 16) & 0xff;
+          const ag = (a >> 8) & 0xff;
+          const ab = a & 0xff;
+          const br = (b >> 16) & 0xff;
+          const bg = (b >> 8) & 0xff;
+          const bb = b & 0xff;
+          return (
+            (Math.round(ar + (br - ar) * t) << 16) |
+            (Math.round(ag + (bg - ag) * t) << 8) |
+            Math.round(ab + (bb - ab) * t)
+          );
+        };
+        const ROAD_LINE_HEX = 0x333845;
+        const BOTTOM_BAR_TOP_Y = 906;
+        s.updateAegisDeflectedBolts(175);
+
+        const flashSweep: ReadonlyArray<readonly [boolean, number]> = [
+          [false, 0],
+          [true, 0.05],
+          [true, 0.25],
+          [true, 0.5],
+          [true, 0.75],
+          [true, 1.0],
+        ];
+        const lumAsphalt: number[] = [];
+        const lumDoubleAuraRoadLine: number[] = [];
+
+        for (const [fOn, fInt] of flashSweep) {
+          const effFlash = fOn && fInt > 0 ? fInt : 0;
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+          s.fxGfx.clear();
+          s.drawAegisDeflectedBolts(s.fxGfx, effFlash > 0);
+          expect(s.fxGfx.strokePathCount).toBe(0);
+
+          // Zero false thermal heat-surge diamond or orange impact ring radially around defense line (clear of r=4.4 bolt head)
+          const nearDefenseRadial = s.fxGfx.triangles.filter((t) => {
+            const cx = (t.x0 + t.x1 + t.x2) / 3;
+            const cy = (t.y0 + t.y1 + t.y2) / 3;
+            return Math.abs(cx - TURRET_X) > 5 && cy >= DEFENSE_LINE_Y - 45;
+          });
+          const expectedBoltColor = effFlash > 0 ? lerpHex(0xd99226, 0xfb923c, effFlash) : 0xd99226;
+          const falseHeatRingTris = nearDefenseRadial.filter(
+            (t) =>
+              t.color === 0xfef08a ||
+              t.color === 0xeab34c ||
+              t.color === expectedBoltColor,
+          );
+          expect(falseHeatRingTris.length).toBe(0);
+
+          const expectedAegisColor = effFlash > 0 ? lerpHex(0x67b8de, 0x7dd3fc, effFlash) : 0x67b8de;
+          const aegisRingTris = s.fxGfx.triangles.filter(
+            (t) => t.color === expectedAegisColor,
+          );
+          // Full 12-segment un-sheared ring (24 tris) clipped strictly inside WORLD_PROJECTILE_CLIP_BOUNDS
+          expect(aegisRingTris.length).toBe(24);
+          let hasBelowDefenseLine = false;
+          for (const tri of aegisRingTris) {
+            expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+            expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+            expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+            expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y + 1e-4);
+            if (Math.max(tri.y0, tri.y1, tri.y2) > DEFENSE_LINE_Y + 1) {
+              hasBelowDefenseLine = true;
+            }
+          }
+          expect(hasBelowDefenseLine).toBe(true); // Not sheared flat at y=820!
+
+          // Tier-matched 1x & 2x #9 ash-warder aura backgrounds on asphalt & road line
+          const auraColor = effFlash > 0 ? lerpHex(0x2ea89a, 0x2dd4bf, effFlash) : 0x2ea89a;
+          const auraAlpha = Math.min(0.14, 0.06 + 0.08 * effFlash);
+          const bg1RoadLine = blendOverBg(auraColor, auraAlpha, ROAD_LINE_HEX);
+          const bg2RoadLine = blendOverBg(auraColor, auraAlpha, bg1RoadLine);
+          const ringAlpha = aegisRingTris[0]!.alpha;
+          for (const bg of [ASHLING_VISUALS_ASPHALT_HEX, ROAD_LINE_HEX, bg1RoadLine, bg2RoadLine]) {
+            expect(contrastRatioHex(expectedAegisColor, ringAlpha, bg)).toBeGreaterThanOrEqual(3.01);
+          }
+          lumAsphalt.push(hexRelLum(blendOverBg(expectedAegisColor, ringAlpha, ASHLING_VISUALS_ASPHALT_HEX)));
+          lumDoubleAuraRoadLine.push(hexRelLum(blendOverBg(expectedAegisColor, ringAlpha, bg2RoadLine)));
+        }
+
+        for (let i = 1; i < flashSweep.length; i += 1) {
+          expect(lumAsphalt[i]!).toBeGreaterThanOrEqual(lumAsphalt[i - 1]! - 1e-6);
+          expect(lumDoubleAuraRoadLine[i]!).toBeGreaterThanOrEqual(lumDoubleAuraRoadLine[i - 1]! - 1e-6);
+        }
+
+        // Post-arrival fade (t=310ms): bolt head finished; ring at defense line is ONLY sky-cyan (zero orange/yellow)
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+        s.updateAegisDeflectedBolts(135);
+        s.fxGfx.clear();
+        s.drawAegisDeflectedBolts(s.fxGfx, true);
+        const postArrivalRingTris = s.fxGfx.triangles.filter((t) => {
+          const cx = (t.x0 + t.x1 + t.x2) / 3;
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          return Math.abs(cx - TURRET_X) > 4 && cy >= DEFENSE_LINE_Y - 45;
+        });
+        expect(postArrivalRingTris.some((t) => t.color === 0x7dd3fc)).toBe(true);
+        expect(
+          postArrivalRingTris.some(
+            (t) =>
+              t.color === 0xfb923c ||
+              t.color === 0xd99226 ||
+              t.color === 0xfef08a ||
+              t.color === 0xeab34c,
+          ),
+        ).toBe(false);
+
+        // Lifecycle reset cleanly clears the pool
+        s.startNewRun(27041);
+        expect(s.aegisDeflectedBoltActiveCount).toBe(0);
+        expect(s.aegisDeflectedBolts.some((b) => b.active)).toBe(false);
+
+        playHeatHexSpy.mockRestore();
+        playAcidSpitSpy.mockRestore();
+        playTurretHitSpy.mockRestore();
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('27.2 [Defect 4b] #15 Reactive Counterbarrage preserves full -2 heat refund on cold turret (heat=0/1) for #10 flare-skitter & #8 scorch-hexer, keeps warm parity (heat=20 -> 28), and skips refund while overheated', () => {
+      const skitterSpec = makeAsherSpecFromDef(EXPANSION_ASHLING_BY_ID['flare-skitter']!);
+      const hexerSpec = makeAsherSpecFromDef(EXPANSION_ASHLING_BY_ID['scorch-hexer']!);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+      expect(counterCard).toBeDefined();
+
+      const runSkitterCase = (seed: number, initHeat: number, overheated = false) => {
+        const sim = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({
+            damage: 60,
+            maxHeat: 100,
+            coolRate: 0,
+            overheatCoolRate: 0,
+            heatPerShot: 0,
+            range: 900,
+          }),
+          tideProvider: makeSoloTide([
+            { spec: skitterSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+            {
+              spec: { ...draggerSpec, maxHp: 300, speed: 0 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X + 60],
+            },
+          ]),
+        });
+        expect(applyUpgradeCard(sim, counterCard.id)).toBe(true);
+        stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        const skitter = sim.ashers.find((a) => a.kind === 'flare-skitter')!;
+        const target = sim.ashers.find((a) => a.kind === 'ash-dragger')!;
+        expect(skitter).toBeDefined();
+        expect(target).toBeDefined();
+        target.y = 480;
+        skitter.y = DEFENSE_LINE_Y - 0.5;
+        sim.turret.heat = initHeat;
+        sim.turret.overheated = overheated;
+        sim.cardMods.counterSalvoCooldownTicks = 0;
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        return { sim, evs, target };
+      };
+
+      const runHexerCase = (seed: number, initHeat: number, overheated = false) => {
+        const sim = createSimState(seed, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({
+            damage: 10,
+            maxHeat: 100,
+            coolRate: 0,
+            overheatCoolRate: 0,
+            overheatUnlockRatio: 0,
+            heatPerShot: 0,
+            range: 900,
+          }),
+          tideProvider: makeSoloTide([
+            { spec: hexerSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+          ]),
+        });
+        expect(applyUpgradeCard(sim, counterCard.id)).toBe(true);
+        stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        const hexer = sim.ashers.find((a) => a.kind === 'scorch-hexer')!;
+        expect(hexer).toBeDefined();
+        hexer.y = DEFENSE_LINE_Y - (hexer.stopRange ?? 0);
+        hexer.vy = 0;
+        hexer.rangedCooldownTicks = 1;
+        sim.turret.heat = initHeat;
+        sim.turret.overheated = overheated;
+        sim.cardMods.counterSalvoCooldownTicks = 0;
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        return { sim, evs, hexer };
+      };
+
+      // A. Cold turret (heat = 0) + #10 flare-skitter (+10 heat) -> 8 (full -2 refund preserved!)
+      const skitterCold0 = runSkitterCase(27042, 0);
+      expect(skitterCold0.sim.hp).toBe(500 - 14);
+      expect(skitterCold0.sim.turret.heat).toBeCloseTo(8, 5);
+      expect(skitterCold0.evs.some((e) => e.type === 'hit' && e.targetId === skitterCold0.target.id)).toBe(true);
+
+      // B. Cold turret (heat = 0) + #8 scorch-hexer (+9 heat) -> 7 (full -2 refund preserved!)
+      const hexerCold0 = runHexerCase(27043, 0);
+      expect(hexerCold0.sim.hp).toBe(500 - 3);
+      expect(hexerCold0.sim.turret.heat).toBeCloseTo(7, 5);
+      expect(hexerCold0.evs.some((e) => e.type === 'hit' && e.targetId === hexerCold0.hexer.id)).toBe(true);
+
+      // C. Partially warm turret (heat = 1) + #10 (+10 heat) -> 9; + #8 (+9 heat) -> 8
+      const skitterCold1 = runSkitterCase(27044, 1);
+      expect(skitterCold1.sim.turret.heat).toBeCloseTo(9, 5);
+      const hexerCold1 = runHexerCase(27045, 1);
+      expect(hexerCold1.sim.turret.heat).toBeCloseTo(8, 5);
+
+      // D. Warm turret (heat = 20) + #10 (+10 heat) -> exact parity 28 (20 - 2 + 10)
+      const skitterWarm20 = runSkitterCase(27046, 20);
+      expect(skitterWarm20.sim.turret.heat).toBeCloseTo(28, 5);
+
+      // E. Overheated turret does NOT refund heat (stays overheated at initial heat)
+      const skitterOverheated = runSkitterCase(27047, 60, true);
+      expect(skitterOverheated.sim.turret.overheated).toBe(true);
+      expect(skitterOverheated.sim.turret.heat).toBeCloseTo(60, 5);
+      const hexerOverheatedLow = runHexerCase(27048, 1, true);
+      expect(hexerOverheatedLow.sim.turret.overheated).toBe(true);
+      expect(hexerOverheatedLow.sim.turret.heat).toBeCloseTo(1, 5);
+
+      // F. Zero-heat attacker (ash-dragger) at heat = 0 -> stays 0 cleanly
+      const draggerSim = createSimState(27049, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        turretSpec: makePrecisionTurret({ maxHeat: 100, coolRate: 0, heatPerShot: 0 }),
+        tideProvider: makeSoloTide([
+          { spec: draggerSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        ]),
+      });
+      expect(applyUpgradeCard(draggerSim, counterCard.id)).toBe(true);
+      stepSim(draggerSim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      draggerSim.ashers[0]!.y = DEFENSE_LINE_Y - 0.5;
+      draggerSim.turret.heat = 0;
+      stepSim(draggerSim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(draggerSim.turret.heat).toBe(0);
+
+      // G. Bit-exact determinism on cold-turret #15 refund path
+      const skitterCold0Replay = runSkitterCase(27042, 0);
+      expect(hashSimState(skitterCold0Replay.sim)).toBe(hashSimState(skitterCold0.sim));
     });
   });
 });

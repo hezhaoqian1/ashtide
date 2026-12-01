@@ -3021,6 +3021,24 @@ export class AshtideScene extends Phaser.Scene {
   private preShieldedAegisCount = 0;
   private readonly ashlingShatterPool = new AshlingShieldShatterPool();
   private readonly ashlingAuraCollapsePool = new AshlingAuraCollapsePool();
+  private readonly aegisDeflectedBolts: Array<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    targetX: number;
+    targetY: number;
+    elapsedMs: number;
+    durationMs: number;
+  }> = [
+    { active: false, startX: 0, startY: 0, targetX: 0, targetY: 0, elapsedMs: 0, durationMs: 400 },
+    { active: false, startX: 0, startY: 0, targetX: 0, targetY: 0, elapsedMs: 0, durationMs: 400 },
+    { active: false, startX: 0, startY: 0, targetX: 0, targetY: 0, elapsedMs: 0, durationMs: 400 },
+    { active: false, startX: 0, startY: 0, targetX: 0, targetY: 0, elapsedMs: 0, durationMs: 400 },
+    { active: false, startX: 0, startY: 0, targetX: 0, targetY: 0, elapsedMs: 0, durationMs: 400 },
+    { active: false, startX: 0, startY: 0, targetX: 0, targetY: 0, elapsedMs: 0, durationMs: 400 },
+  ];
+  private aegisDeflectedBoltCursor = 0;
+  private aegisDeflectedBoltActiveCount = 0;
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
   private pendingDebutFallbackKind = '';
   private bannerSuppressedByDebut = false;
@@ -3656,6 +3674,7 @@ export class AshtideScene extends Phaser.Scene {
               this.preShieldedAegisCount = 0;
               this.ashlingShatterPool.reset();
               this.ashlingAuraCollapsePool.reset();
+              this.resetAegisDeflectedBolts();
               this.ashlingDebutBanner.dismiss();
               this.pendingDebutFallbackKind = '';
               this.bannerSuppressedByDebut = false;
@@ -3975,6 +3994,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideBossHudLabels();
     this.ashlingShatterPool.reset();
     this.ashlingAuraCollapsePool.reset();
+    this.resetAegisDeflectedBolts();
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
     this.bannerSuppressedByDebut = false;
@@ -4040,6 +4060,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideBossHudLabels();
     this.ashlingShatterPool.reset();
     this.ashlingAuraCollapsePool.reset();
+    this.resetAegisDeflectedBolts();
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
     this.bannerSuppressedByDebut = false;
@@ -6103,6 +6124,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingAuraCollapsePool.reset();
+      this.resetAegisDeflectedBolts();
       this.ashlingDebutBanner.reset();
       this.pendingDebutFallbackKind = '';
       this.bannerSuppressedByDebut = false;
@@ -6359,6 +6381,7 @@ export class AshtideScene extends Phaser.Scene {
     this.turretTagLabel?.setVisible(false);
     this.ashlingShatterPool.reset();
     this.ashlingAuraCollapsePool.reset();
+    this.resetAegisDeflectedBolts();
     this.ashlingDebutBanner.reset();
     this.pendingDebutFallbackKind = '';
     this.bannerSuppressedByDebut = false;
@@ -7000,7 +7023,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (ev0?.type === 'overheat_blast') {
         hasOverheatBlastThisTick = true;
       } else if (ev0?.type === 'turret_hit') {
-        if (ev0.isSelfBurn !== true) {
+        if (ev0.isSelfBurn !== true && ev0.blockedByAegis !== true) {
           hasTurretHitThisTick = true;
         }
       } else if (ev0?.type === 'fire') {
@@ -7610,7 +7633,7 @@ export class AshtideScene extends Phaser.Scene {
             }
           } else {
             // Living non-boss ranged attacker (ember-spitter / scorch-hexer): light defensive jolt + single-authority traveling bolt
-            this.considerCustomShake(2.1, breachAngle, 130);
+            const blockedByAegis = ev.blockedByAegis === true;
             const hitX = clamp(ev.sourceX, this.sim.world.roadLeft + 24, this.sim.world.roadRight - 24);
             const hitY = this.sim.world.defenseLineY;
             const isHeatHex =
@@ -7618,18 +7641,24 @@ export class AshtideScene extends Phaser.Scene {
               livingAttacker?.kind === 'scorch-hexer' ||
               (preSnap?.turretHeatOnHit ?? 0) > 0 ||
               preSnap?.kind === 'scorch-hexer';
-            this.hordeSpecialFx.triggerSpitterAttack(
-              ev.sourceX,
-              ev.sourceY,
-              hitX,
-              hitY,
-              this.accessibility,
-              isHeatHex ? 'heat' : 'acid',
-            );
-            if (isHeatHex) {
-              this.soundEngine.playHeatHexBolt();
+            if (blockedByAegis) {
+              // #14 Aegis deflected #8 scorch-hexer spit: traveling bolt + sky-cyan deflection ring, zero shake/heat audio
+              this.spawnAegisDeflectedBolt(ev.sourceX, ev.sourceY, hitX, hitY);
             } else {
-              this.soundEngine.playSpitterAcidSpit();
+              this.considerCustomShake(2.1, breachAngle, 130);
+              this.hordeSpecialFx.triggerSpitterAttack(
+                ev.sourceX,
+                ev.sourceY,
+                hitX,
+                hitY,
+                this.accessibility,
+                isHeatHex ? 'heat' : 'acid',
+              );
+              if (isHeatHex) {
+                this.soundEngine.playHeatHexBolt();
+              } else {
+                this.soundEngine.playSpitterAcidSpit();
+              }
             }
             this.handledTurretHitAudioEventsScratch.push(ev);
             handledTurretHitAudio = true;
@@ -7923,6 +7952,7 @@ export class AshtideScene extends Phaser.Scene {
           this.hideBossHudLabels();
           this.ashlingShatterPool.reset();
           this.ashlingAuraCollapsePool.reset();
+          this.resetAegisDeflectedBolts();
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.pendingDebutFallbackKind = '';
@@ -9104,6 +9134,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.ashlingAuraCollapsePool.isActive() && effDtMs > 0) {
       this.ashlingAuraCollapsePool.update(effDtMs);
+    }
+    if (this.aegisDeflectedBoltActiveCount > 0 && effDtMs > 0) {
+      this.updateAegisDeflectedBolts(effDtMs);
     }
   }
 
@@ -11136,6 +11169,9 @@ export class AshtideScene extends Phaser.Scene {
     // Draw ranged ember-spitter acid bolts & fissure-husk 3-way split rupture bursts
     if (this.hordeSpecialFx.isActive()) {
       this.drawHordeSpecialFx(fx, flashVisible);
+    }
+    if (this.aegisDeflectedBoltActiveCount > 0) {
+      this.drawAegisDeflectedBolts(fx, flashVisible);
     }
     if (this.ashlingShatterPool.isActive()) {
       this.ashlingShatterPool.draw(
@@ -15809,6 +15845,209 @@ export class AshtideScene extends Phaser.Scene {
     g.fillRect(plateX, plateY + plateH - 1.5, plateW, 1.5);
     g.fillRect(plateX, plateY, 3, plateH);
     g.fillRect(plateX + plateW - 3, plateY, 3, plateH);
+  }
+
+  private resetAegisDeflectedBolts(): void {
+    const slots = this.aegisDeflectedBolts;
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      slot.active = false;
+      slot.elapsedMs = 0;
+    }
+    this.aegisDeflectedBoltCursor = 0;
+    this.aegisDeflectedBoltActiveCount = 0;
+  }
+
+  private spawnAegisDeflectedBolt(
+    startX: number,
+    startY: number,
+    targetX: number,
+    targetY: number,
+  ): void {
+    if (
+      !Number.isFinite(startX) ||
+      !Number.isFinite(startY) ||
+      !Number.isFinite(targetX) ||
+      !Number.isFinite(targetY)
+    ) {
+      return;
+    }
+    const slots = this.aegisDeflectedBolts;
+    let slotIdx = -1;
+    for (let i = 0; i < slots.length; i += 1) {
+      if (!slots[i]!.active) {
+        slotIdx = i;
+        break;
+      }
+    }
+    if (slotIdx < 0) {
+      slotIdx = this.aegisDeflectedBoltCursor % slots.length;
+      this.aegisDeflectedBoltCursor = (slotIdx + 1) % slots.length;
+    }
+    const slot = slots[slotIdx]!;
+    if (!slot.active) {
+      this.aegisDeflectedBoltActiveCount += 1;
+    }
+    slot.active = true;
+    slot.startX = startX;
+    slot.startY = startY;
+    slot.targetX = targetX;
+    slot.targetY = targetY;
+    slot.elapsedMs = 0;
+    slot.durationMs = 400;
+  }
+
+  private updateAegisDeflectedBolts(dtMs: number): void {
+    if (!Number.isFinite(dtMs) || dtMs <= 0) {
+      return;
+    }
+    const slots = this.aegisDeflectedBolts;
+    let activeCount = 0;
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      if (!slot.active) {
+        continue;
+      }
+      slot.elapsedMs += dtMs;
+      if (slot.elapsedMs >= slot.durationMs) {
+        slot.active = false;
+        slot.elapsedMs = 0;
+      } else {
+        activeCount += 1;
+      }
+    }
+    this.aegisDeflectedBoltActiveCount = activeCount;
+  }
+
+  private drawAegisDeflectedBolts(fx: Phaser.GameObjects.Graphics, flashVisible: boolean): void {
+    const slots = this.aegisDeflectedBolts;
+    const effFlash = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const envelopeExp = effFlash > 0 ? 1.15 : 1.35;
+    const boltColor = effFlash > 0 ? lerpColor(0xd99226, 0xfb923c, effFlash) : 0xd99226;
+    const aegisRingColor = effFlash > 0 ? lerpColor(0x67b8de, 0x7dd3fc, effFlash) : 0x67b8de;
+    const travelMs = 190;
+    const impactStartMs = 171;
+    const muzzleMs = 140;
+
+    for (let i = 0; i < slots.length; i += 1) {
+      const bolt = slots[i]!;
+      if (!bolt.active) {
+        continue;
+      }
+      const elapsed = clamp(bolt.elapsedMs, 0, bolt.durationMs);
+      const fadeSpan = Math.max(1, bolt.durationMs - travelMs);
+      const travelProgress = clamp(elapsed / travelMs, 0, 1);
+      const fadeProgress = elapsed <= travelMs ? 0 : clamp((elapsed - travelMs) / fadeSpan, 0, 1);
+      const invTravel = 1 - travelProgress;
+      const headT = travelProgress >= 1 ? 1 : 1 - invTravel * invTravel;
+      const invFade = 1 - fadeProgress;
+      const easedFade = 1 - invFade * invFade;
+      const tailT =
+        elapsed <= travelMs ? Math.max(0, headT - 0.36) : 0.64 + 0.36 * easedFade;
+      const headX = bolt.startX + (bolt.targetX - bolt.startX) * headT;
+      const headY = bolt.startY + (bolt.targetY - bolt.startY) * headT;
+      const tailX = bolt.startX + (bolt.targetX - bolt.startX) * tailT;
+      const tailY = bolt.startY + (bolt.targetY - bolt.startY) * tailT;
+
+      if (elapsed < muzzleMs) {
+        const muzzleEnv = Math.pow(1 - elapsed / muzzleMs, envelopeExp);
+        const muzzleAlpha = (0.88 + 0.12 * effFlash) * muzzleEnv;
+        if (muzzleAlpha > 0.01) {
+          const muzzleR = 10 + (1 - muzzleEnv) * 8;
+          drawPrecomputedRingFast(
+            fx,
+            bolt.startX,
+            bolt.startY,
+            muzzleR,
+            10,
+            4.4,
+            0x0d1015,
+            muzzleAlpha * 0.72,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+          drawPrecomputedRingFast(
+            fx,
+            bolt.startX,
+            bolt.startY,
+            muzzleR,
+            10,
+            2.2,
+            boltColor,
+            muzzleAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
+      }
+
+      const trailEnv = fadeProgress <= 0 ? 1 : Math.pow(1 - fadeProgress, envelopeExp);
+      const trailAlpha = (0.88 + 0.12 * effFlash) * trailEnv;
+      if (trailAlpha > 0.01) {
+        fillThickLineFast(
+          fx,
+          tailX,
+          tailY,
+          headX,
+          headY,
+          5.2,
+          0x0d1015,
+          trailAlpha * 0.72,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        fillThickLineFast(
+          fx,
+          tailX,
+          tailY,
+          headX,
+          headY,
+          3.0,
+          boltColor,
+          trailAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+        if (travelProgress < 1) {
+          fx.fillStyle(0x0d1015, trailAlpha * 0.72);
+          fillPolyDisk(fx, headX, headY, 5.8, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fx.fillStyle(boltColor, trailAlpha);
+          fillPolyDisk(fx, headX, headY, 4.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
+        }
+      }
+
+      if (elapsed >= impactStartMs) {
+        const impactSpan = Math.max(1, bolt.durationMs - impactStartMs);
+        const impactT = clamp((elapsed - impactStartMs) / impactSpan, 0, 1);
+        const impactEnv = Math.pow(1 - impactT, envelopeExp);
+        const impactAlpha = (0.86 + 0.14 * effFlash) * impactEnv;
+        if (impactAlpha > 0.01) {
+          const impactRadius = 8 + 26 * easedFade;
+          const impactClipBounds =
+            bolt.targetY < DEFENSE_LINE_Y
+              ? WORLD_HIGHWAY_CLIP_BOUNDS
+              : WORLD_PROJECTILE_CLIP_BOUNDS;
+          drawPrecomputedRingFast(
+            fx,
+            bolt.targetX,
+            bolt.targetY,
+            impactRadius,
+            12,
+            4.8,
+            0x0d1015,
+            impactAlpha * 0.72,
+            impactClipBounds,
+          );
+          drawPrecomputedRingFast(
+            fx,
+            bolt.targetX,
+            bolt.targetY,
+            impactRadius,
+            12,
+            2.6,
+            aegisRingColor,
+            impactAlpha,
+            impactClipBounds,
+          );
+        }
+      }
+    }
   }
 
   private drawHordeSpecialFx(fx: Phaser.GameObjects.Graphics, flashVisible: boolean): void {

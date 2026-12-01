@@ -8643,16 +8643,16 @@ function triggerHitCounterSalvo(
   isMeleeBreach: boolean,
   events: SimEvent[],
   cardPoolOverride?: readonly UpgradeCardDef[],
-): void {
+): number {
   if (state.hp <= 0 || state.phase === 'defeat') {
-    return;
+    return 0;
   }
   const cm = state.cardMods;
   const counterShots = Math.trunc(sanitizeFinite(cm.counterSalvoShots, 0, 0, 20));
   const heatRefund = sanitizeFinite(cm.counterSalvoHeatRefund, 0, 0, 1_000_000);
   const fireStaggerSec = sanitizeFinite(cm.counterSalvoFireStaggerSec, 0, 0, 60);
   if (counterShots <= 0 && heatRefund <= 0 && fireStaggerSec <= 0) {
-    return;
+    return 0;
   }
 
   const counterCooldownSec = sanitizeFinite(cm.counterSalvoCooldownSec, 0, 0, 600);
@@ -8660,7 +8660,7 @@ function triggerHitCounterSalvo(
     sanitizeFinite(cm.counterSalvoCooldownTicks, 0, 0, 1_000_000),
   );
   if (counterCooldownSec > 0 && curSalvoCdTicks > 0) {
-    return;
+    return 0;
   }
   if (counterCooldownSec > 0) {
     cm.counterSalvoCooldownTicks = Math.max(1, Math.round(counterCooldownSec * TICK_RATE));
@@ -8670,10 +8670,14 @@ function triggerHitCounterSalvo(
   const turret = state.turret;
   const spec = turret.spec;
   const wasNotOverheated = !turret.overheated;
+  let unspentHeatRefund = 0;
 
   if (wasNotOverheated && heatRefund > 0) {
     const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-    turret.heat = Math.max(0, curHeat - heatRefund);
+    const nextHeat = Math.max(0, curHeat - heatRefund);
+    const appliedRefund = curHeat - nextHeat;
+    unspentHeatRefund = Math.max(0, heatRefund - appliedRefund);
+    turret.heat = nextHeat;
     syncTurretThrottleDerived(turret);
   }
 
@@ -8910,7 +8914,18 @@ function triggerHitCounterSalvo(
     const curCd = sanitizeFinite(turret.fireCooldown, 0, 0, 1_000);
     turret.fireCooldown = Math.min(Math.max(curCd, staggerCap), curCd + fireStaggerSec);
   }
+  return unspentHeatRefund;
 }
+
+const enemyAttackResultScratch: {
+  blockedByAegis: boolean;
+  hullDamaged: boolean;
+  unspentHeatRefund: number;
+} = {
+  blockedByAegis: false,
+  hullDamaged: false,
+  unspentHeatRefund: 0,
+};
 
 function resolveEnemyAttackOnTurret(
   state: SimState,
@@ -8920,9 +8935,17 @@ function resolveEnemyAttackOnTurret(
   events: SimEvent[],
   attackKind?: 'breach' | 'melee' | 'spit' | 'barrage',
   cardPoolOverride?: readonly UpgradeCardDef[],
-): { readonly blockedByAegis: boolean; readonly hullDamaged: boolean } {
+): {
+  readonly blockedByAegis: boolean;
+  readonly hullDamaged: boolean;
+  readonly unspentHeatRefund: number;
+} {
+  const out = enemyAttackResultScratch;
   if (state.hp <= 0 || state.phase === 'defeat') {
-    return { blockedByAegis: false, hullDamaged: false };
+    out.blockedByAegis = false;
+    out.hullDamaged = false;
+    out.unspentHeatRefund = 0;
+    return out;
   }
 
   const cm = state.cardMods;
@@ -8932,7 +8955,12 @@ function resolveEnemyAttackOnTurret(
   if (safeRawDamage > 0 && aegisTicks > 0 && cm.aegisReady) {
     cm.aegisReady = false;
     cm.aegisCooldownTicks = aegisTicks;
-    if (attacker.selfDestructOnAttack === true) {
+    // Emit blockedByAegis event for self-destruct breaches (#10) and #8 scorch-hexer ranged spits
+    // (preserving the ember-spitter zero-event invariant in rule-cards-batch2.test.ts).
+    if (
+      attacker.selfDestructOnAttack === true ||
+      (attackKind === 'spit' && attacker.kind === 'scorch-hexer')
+    ) {
       events.push({
         type: 'turret_hit',
         tick: state.tick,
@@ -8945,7 +8973,10 @@ function resolveEnemyAttackOnTurret(
         blockedByAegis: true,
       });
     }
-    return { blockedByAegis: true, hullDamaged: false };
+    out.blockedByAegis = true;
+    out.hullDamaged = false;
+    out.unspentHeatRefund = 0;
+    return out;
   }
 
   if (safeRawDamage > 0 && aegisTicks > 0) {
@@ -8995,11 +9026,21 @@ function resolveEnemyAttackOnTurret(
     });
   }
 
+  let unspentHeatRefund = 0;
   if (hullDamaged && state.hp > 0) {
-    triggerHitCounterSalvo(state, attacker, isMeleeBreach, events, cardPoolOverride);
+    unspentHeatRefund = triggerHitCounterSalvo(
+      state,
+      attacker,
+      isMeleeBreach,
+      events,
+      cardPoolOverride,
+    );
   }
 
-  return { blockedByAegis: false, hullDamaged };
+  out.blockedByAegis = false;
+  out.hullDamaged = hullDamaged;
+  out.unspentHeatRefund = unspentHeatRefund;
+  return out;
 }
 
 function stepAshersAndBreaches(
@@ -9024,6 +9065,7 @@ function stepAshersAndBreaches(
       const asherLen = ashers.length;
       ensureGridCapacity(asherLen);
       let pendingHeatOnHit = 0;
+      let pendingHeatRefundRemainder = 0;
       const moveLaw = getActiveTidebringerRuleOverride(state);
       const lawNonBossSpeedMult =
         moveLaw?.kind === 'swarm_tempo_surge'
@@ -9133,6 +9175,9 @@ function stepAshersAndBreaches(
                 }
                 if (!attackResult.blockedByAegis && heatOnHit > 0 && state.hp > 0) {
                   pendingHeatOnHit += heatOnHit;
+                }
+                if (attackResult.unspentHeatRefund > 0) {
+                  pendingHeatRefundRemainder += attackResult.unspentHeatRefund;
                 }
                 if (state.hp <= 0) {
                   break;
@@ -9251,6 +9296,9 @@ function stepAshersAndBreaches(
             if (!attackResult.blockedByAegis && heatOnHit > 0 && state.hp > 0) {
               pendingHeatOnHit += heatOnHit;
             }
+            if (attackResult.unspentHeatRefund > 0) {
+              pendingHeatRefundRemainder += attackResult.unspentHeatRefund;
+            }
             if (state.hp <= 0) {
               break;
             }
@@ -9309,8 +9357,9 @@ function stepAshersAndBreaches(
           applySafeKnockbackBatch(state, counterSalvoKbScratch, false, counterSalvoKbCount);
           resetCounterSalvoKbScratch();
         }
-        if (pendingHeatOnHit > 0 && state.hp > 0) {
-          applyTurretHeatFlare(state, pendingHeatOnHit, events);
+        const netHeatOnHit = Math.max(0, pendingHeatOnHit - pendingHeatRefundRemainder);
+        if (netHeatOnHit > 0 && state.hp > 0) {
+          applyTurretHeatFlare(state, netHeatOnHit, events);
           let aliveWrite = 0;
           for (let i = 0; i < ashers.length; i += 1) {
             const a = ashers[i]!;
