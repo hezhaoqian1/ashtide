@@ -1,3 +1,4 @@
+import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import { ASHLING_BY_ID } from '../data/enemies.ts';
 import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
@@ -5,8 +6,8 @@ import type {
   AshlingDef,
   FieldTuningDef,
   TidebringerDef,
-  UpgradeCardDef,
 } from '../data/types.ts';
+import { onBeginTideExpansion } from './cardsExpansion.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -129,7 +130,7 @@ export function resolveTideProvider(
 
 export interface FastForwardTideOptions {
   readonly tideProvider?: TideProvider;
-  readonly upgradeCards?: readonly UpgradeCardDef[];
+  readonly upgradeCards?: readonly AnyUpgradeCardDef[];
   readonly fieldTunings?: readonly FieldTuningDef[];
 }
 
@@ -969,6 +970,7 @@ export function beginTide(
   if (sanitizedKillRefundCap > 0) {
     cm.killHeatRefundBudget = sanitizedKillRefundCap;
   }
+  onBeginTideExpansion(state, events);
 
   const extraArmored = Math.trunc(sanitizeFinite(cm.salvageExtraArmoredPerTide, 0, 0, 100));
   const armoredMinTide = Math.trunc(sanitizeFinite(cm.salvageMinExtraTide, 0, 0, 1_000));
@@ -1257,7 +1259,7 @@ export function stepTideSpawner(
   state: SimState,
   events: SimEvent[],
   tideProvider: TideProvider = getDefaultTideConfig,
-  cardPoolOverride?: readonly UpgradeCardDef[],
+  cardPoolOverride?: readonly AnyUpgradeCardDef[],
   tuningPoolOverride?: readonly FieldTuningDef[],
 ): void {
   if (state.phase === 'intermission') {
