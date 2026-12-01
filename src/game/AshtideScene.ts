@@ -20930,7 +20930,7 @@ export class AshtideScene extends Phaser.Scene {
     const tuningCoolMult =
       1 + (Number.isFinite(cm.tuningCoolRateBonus) ? clamp(cm.tuningCoolRateBonus, 0, 100) : 0);
 
-    // Reflects #23 Quench Discharge holding fire rate at quenchCoolTierFireRateMult (0.45x)
+    // Reflects #23 Quench Discharge holding fire rate at quenchCoolTierFireRateMult (0.55x)
     // whenever throttleTier === 0 OR (em.quenchRecoveryTicks ?? 0) > 0
     const tierFireRateMult = computeExpansionThrottleFireRateMult(
       this.sim,

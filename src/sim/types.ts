@@ -301,6 +301,8 @@ export interface Asher {
   quenchSlowTicksLeft?: number;
   quenchSlowSpeedMult?: number;
   lastFuelAirHitTick?: number;
+  lastPainShackleTransferTick?: number;
+  lastPainShackleSourceTick?: number;
 }
 
 export interface Projectile {
@@ -643,6 +645,7 @@ export interface ExpansionCardModifiers {
   quenchMinHeatRatio: number;
   quenchCooldownResetTicks: number;
   quenchCooldownTicks: number;
+  quenchMinVentHeat: number;
   quenchMaxVentHeat: number;
   quenchRangeRoadUnits: number;
   quenchConeHalfAngleDeg: number;
