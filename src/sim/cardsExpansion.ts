@@ -1,4 +1,5 @@
 import type { ExpansionCardEffect } from '../data/cardsExpansion.ts';
+import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BOSS_ENGAGE_Y,
   DEFAULT_TURRET_SPEC,
@@ -393,7 +394,18 @@ export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
 }
 
 function isAsherInvulnerable(asher: Asher): boolean {
-  const entering = asher.isBoss && asher.entranceComplete !== true && asher.y < BOSS_ENGAGE_Y;
+  let engageY = BOSS_ENGAGE_Y;
+  if (asher.isBoss && asher.tidebringerId !== undefined) {
+    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+    const phaseIdx = (asher.formIndex ?? 1) - 1;
+    if (def?.phases[phaseIdx]?.ruleOverride !== undefined) {
+      const safeRadius = Number.isFinite(asher.radius)
+        ? Math.max(0, Math.min(200, asher.radius))
+        : 0;
+      engageY = Math.max(BOSS_ENGAGE_Y, 130 + safeRadius);
+    }
+  }
+  const entering = asher.isBoss && asher.entranceComplete !== true && asher.y < engageY;
   return (asher.phaseTransitionTicks ?? 0) > 0 || entering;
 }
 
@@ -426,6 +438,8 @@ function compactDeadAshersInPlace(state: SimState): void {
     if (a.hp > 0) {
       ashers[write] = a;
       write += 1;
+    } else {
+      releaseAsherEmberCharges(state, a);
     }
   }
   ashers.length = write;
