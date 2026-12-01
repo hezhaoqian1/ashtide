@@ -541,6 +541,10 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, em?.aegisHitCounter ?? 0);
   h = hashInt32(h, em?.aegisForgeCooldownTicks ?? 0);
   h = hashInt32(h, em?.aegisDischargeCooldownTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredWindowTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredMaxShots ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredRemainingTicks ?? 0);
+  h = hashInt32(h, em?.aegisEmpoweredShotsLeft ?? 0);
   h = hashBool(h, em?.hasShoulderAutocannon === true);
   h = hashInt32(h, em?.shoulderFireIntervalTicks ?? 0);
   h = hashFloat64(h, em?.shoulderTurretDamage ?? 0);

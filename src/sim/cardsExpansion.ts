@@ -110,6 +110,10 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     aegisHitCounter: 0,
     aegisForgeCooldownTicks: 0,
     aegisDischargeCooldownTicks: 0,
+    aegisEmpoweredWindowTicks: 0,
+    aegisEmpoweredMaxShots: 0,
+    aegisEmpoweredRemainingTicks: 0,
+    aegisEmpoweredShotsLeft: 0,
     hasShoulderAutocannon: false,
     shoulderFireIntervalTicks: 0,
     shoulderTurretDamage: 0,
@@ -282,6 +286,7 @@ export const expansionShotModsScratch: ExpansionShotMods = {
 const overkillTargetsScratch: Asher[] = [];
 const overkillSurvivedScratch: Asher[] = [];
 const emberBlastTargetsScratch: Asher[] = [];
+const emberTargetBlastCountScratch = new Map<number, number>();
 const emberMassQueueScratch: Asher[] = [];
 const emberMassXScratch: number[] = [];
 const emberMassYScratch: number[] = [];
@@ -334,6 +339,27 @@ function sanitizeFinite(
   const lowered = safe < min ? min : safe;
   const clamped = max !== undefined && lowered > max ? max : lowered;
   return clamped === 0 ? 0 : clamped;
+}
+
+function getExpansionDirectTaxMult(state: SimState): number {
+  const em = state.expansionMods;
+  if (em === undefined) {
+    return 1;
+  }
+  let taxMult = 1;
+  if (em.hasOverkillConcussion === true) {
+    taxMult *= sanitizeFinite(em.overkillDirectDamageMult ?? 0.88, 0.88, 0.05, 10);
+  }
+  if (em.hasEmberDetonator === true) {
+    taxMult *= sanitizeFinite(em.emberDirectDamageMult ?? 0.8, 0.8, 0.05, 10);
+  }
+  if (em.hasArcConductor === true) {
+    taxMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.84, 0.84, 0.05, 10);
+  }
+  if (em.hasArcPylon === true) {
+    taxMult *= sanitizeFinite(em.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
+  }
+  return taxMult;
 }
 
 function getEffectiveCritMultiplier(state: SimState): number {
@@ -597,7 +623,7 @@ export function applyExpansionCardEffect(
     case 'redline_governor_valve': {
       em.hasRedlineGovernor = true;
       em.redlineGovHeatMult = round4(
-        sanitizeFinite(effect.redlineHeatMultiplier, 0.6, 0, 10),
+        sanitizeFinite(effect.redlineHeatMultiplier, 0.76, 0, 10),
       );
       em.redlineGovPierceBonus = Math.max(
         0,
@@ -607,7 +633,7 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.redlineMortarBlastMult, 1.15, 0.1, 10),
       );
       em.redlineGovArmorShredBonus = round4(
-        clamp(sanitizeFinite(effect.redlineArmorShredBonus, 0.12, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.redlineArmorShredBonus, 0.08, 0, 1), 0, 1),
       );
       em.redlineGovForcedOverheatRatio = round4(
         clamp(sanitizeFinite(effect.forcedOverheatRatio, 0.9, 0.1, 1), 0.1, 1),
@@ -621,10 +647,10 @@ export function applyExpansionCardEffect(
     case 'skewer_rupture_ramp': {
       em.hasSkewerRupture = true;
       em.skewerFirstHitDamageMult = round4(
-        sanitizeFinite(effect.firstHitDamageMultiplier, 0.74, 0.05, 10),
+        sanitizeFinite(effect.firstHitDamageMultiplier, 0.85, 0.05, 10),
       );
       em.skewerPerPierceBonus = round4(
-        sanitizeFinite(effect.perPierceDamageBonus, 0.16, 0, 10),
+        sanitizeFinite(effect.perPierceDamageBonus, 0.22, 0, 10),
       );
       em.skewerMaxRampStacks = Math.max(
         1,
@@ -634,7 +660,7 @@ export function applyExpansionCardEffect(
         sanitizeFinite(effect.totalPierceRampHardCap, 2.25, 1, 100),
       );
       em.skewerRuptureIncomingBonus = round4(
-        sanitizeFinite(effect.ruptureIncomingBonus, 0.14, 0, 10),
+        sanitizeFinite(effect.ruptureIncomingBonus, 0.18, 0, 10),
       );
       em.skewerRuptureDurationTicks = Math.max(
         1,
@@ -724,16 +750,16 @@ export function applyExpansionCardEffect(
         Math.round(sanitizeFinite(effect.holdFireDetonateSec, 0.5, 0.05, 60) * TICK_RATE),
       );
       em.emberFlatBlastDamage = round2(
-        sanitizeFinite(effect.flatBlastDamage, 6, 0, 1_000_000),
+        sanitizeFinite(effect.flatBlastDamage, 4, 0, 1_000_000),
       );
       em.emberBaseDamageScale = round4(
-        sanitizeFinite(effect.baseDamageScale, 0.32, 0, 100),
+        sanitizeFinite(effect.baseDamageScale, 0.22, 0, 100),
       );
       em.emberAutoOverloadDamageMult = round4(
         sanitizeFinite(effect.autoOverloadDamageMultiplier, 0.5, 0.05, 10),
       );
       em.emberBlastRadiusRoadUnits = round2(
-        sanitizeFinite(effect.blastRadiusRoadUnits, 78, 1, 10_000),
+        sanitizeFinite(effect.blastRadiusRoadUnits, 66, 1, 10_000),
       );
       em.emberArmorShred = round4(
         clamp(sanitizeFinite(effect.armorShred, 0.35, 0, 1), 0, 1),
@@ -784,14 +810,14 @@ export function applyExpansionCardEffect(
       const minMax = round2(sanitizeFinite(effect.minMaxBarrier, 48, 1, 1_000_000));
       em.aegisMinMaxBarrier = minMax;
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
-      const tideStart = round2(sanitizeFinite(effect.tideStartShield, 18, 0, 1_000_000));
+      const tideStart = round2(sanitizeFinite(effect.tideStartShield, 24, 0, 1_000_000));
       em.aegisTideStartShield = tideStart;
       em.aegisHitsPerRefill = Math.max(
         1,
-        Math.trunc(sanitizeFinite(effect.hitsPerShieldRefill, 4, 1, 1_000)),
+        Math.trunc(sanitizeFinite(effect.hitsPerShieldRefill, 2, 1, 1_000)),
       );
       em.aegisShieldRefillAmount = round2(
-        sanitizeFinite(effect.shieldRefillAmount, 3, 0, 1_000_000),
+        sanitizeFinite(effect.shieldRefillAmount, 4, 0, 1_000_000),
       );
       em.aegisForgeCooldownResetTicks = Math.max(
         1,
@@ -804,11 +830,21 @@ export function applyExpansionCardEffect(
         1,
         Math.round(sanitizeFinite(effect.minDischargeIntervalSec, 0.3, 0.02, 60) * TICK_RATE),
       );
+      em.aegisEmpoweredWindowTicks = Math.max(
+        1,
+        Math.round(sanitizeFinite(effect.empoweredWindowSec, 0.4, 0.02, 60) * TICK_RATE),
+      );
+      em.aegisEmpoweredMaxShots = Math.max(
+        1,
+        Math.trunc(sanitizeFinite(effect.empoweredMaxShots, 4, 1, 50)),
+      );
+      em.aegisEmpoweredRemainingTicks = 0;
+      em.aegisEmpoweredShotsLeft = 0;
       em.aegisEmpoweredDamageMult = round4(
-        sanitizeFinite(effect.empoweredDamageMultiplier, 1.26, 0.1, 10),
+        sanitizeFinite(effect.empoweredDamageMultiplier, 1.32, 0.1, 10),
       );
       em.aegisUnempoweredDirectMult = round4(
-        sanitizeFinite(effect.unempoweredDirectDamageMultiplier, 0.9, 0.05, 10),
+        sanitizeFinite(effect.unempoweredDirectDamageMultiplier, 0.98, 0.05, 10),
       );
       em.aegisEmpoweredArmorShredBonus = round4(
         clamp(sanitizeFinite(effect.empoweredArmorShredBonus, 0.18, 0, 1), 0, 1),
@@ -831,12 +867,12 @@ export function applyExpansionCardEffect(
       em.hasShoulderAutocannon = true;
       const rate = sanitizeFinite(effect.turretFireRate, 3.2, 0.1, 60);
       em.shoulderFireIntervalTicks = Math.max(1, Math.round(TICK_RATE / rate));
-      em.shoulderTurretDamage = round2(sanitizeFinite(effect.turretDamage, 14, 0, 1_000_000));
+      em.shoulderTurretDamage = round2(sanitizeFinite(effect.turretDamage, 10, 0, 1_000_000));
       em.shoulderTurretArmorShred = round4(
         clamp(sanitizeFinite(effect.turretArmorShred, 0.3, 0, 1), 0, 1),
       );
       em.shoulderTurretRangePx = round2(
-        sanitizeFinite(effect.turretRangeRoadUnits, 520, 1, 10_000) * ROAD_TO_WORLD_SCALE,
+        sanitizeFinite(effect.turretRangeRoadUnits, 360, 1, 10_000) * ROAD_TO_WORLD_SCALE,
       );
       em.shoulderMaxAmmoCharges = Math.max(
         1,
@@ -844,10 +880,10 @@ export function applyExpansionCardEffect(
       );
       em.shoulderTideStartAmmoCharges = Math.min(
         em.shoulderMaxAmmoCharges,
-        Math.max(0, Math.trunc(sanitizeFinite(effect.tideStartAmmoCharges, 4, 0, 200))),
+        Math.max(0, Math.trunc(sanitizeFinite(effect.tideStartAmmoCharges, 3, 0, 200))),
       );
       em.shoulderHeatPerCharge = round2(
-        sanitizeFinite(effect.heatPerCharge, 8, 0.1, 1_000_000),
+        sanitizeFinite(effect.heatPerCharge, 10, 0.1, 1_000_000),
       );
       em.shoulderMinBaseHeatFloorRatio = round4(
         clamp(sanitizeFinite(effect.minBaseHeatFloorRatio, 0.85, 0, 10), 0, 10),
@@ -870,8 +906,8 @@ export function applyExpansionCardEffect(
         0,
         1_000_000,
       );
-      const frMult = sanitizeFinite(effect.mainTurretFireRateMultiplier, 0.92, 0.05, 10);
-      const heatMult = sanitizeFinite(effect.mainTurretHeatMultiplier, 1.12, 0.05, 10);
+      const frMult = sanitizeFinite(effect.mainTurretFireRateMultiplier, 0.9, 0.05, 10);
+      const heatMult = sanitizeFinite(effect.mainTurretHeatMultiplier, 1.15, 0.05, 10);
       state.turret.spec = {
         ...spec,
         fireRate: sanitizeFinite(round4(baseFireRate * frMult), baseFireRate, 0.01, 1_000),
@@ -885,7 +921,7 @@ export function applyExpansionCardEffect(
     case 'arc_pylon_beacon_deploy': {
       em.hasArcPylon = true;
       em.pylonHeatThreshold = round2(
-        sanitizeFinite(effect.heatSpentThreshold, 150, 1, 1_000_000),
+        sanitizeFinite(effect.heatSpentThreshold, 125, 1, 1_000_000),
       );
       em.pylonMinBaseHeatFloorRatio = round4(
         clamp(sanitizeFinite(effect.minBaseHeatFloorRatio, 0.85, 0, 10), 0, 10),
@@ -909,7 +945,7 @@ export function applyExpansionCardEffect(
         1,
         Math.trunc(sanitizeFinite(effect.pulseMaxTargets, 1, 1, 50)),
       );
-      em.pylonPulseDamage = round2(sanitizeFinite(effect.pulseDamage, 10, 0, 1_000_000));
+      em.pylonPulseDamage = round2(sanitizeFinite(effect.pulseDamage, 14, 0, 1_000_000));
       em.pylonPulseArmorShred = round4(
         clamp(sanitizeFinite(effect.pulseArmorShred, 0.35, 0, 1), 0, 1),
       );
@@ -918,10 +954,10 @@ export function applyExpansionCardEffect(
       );
       em.pylonRelayMaxTargets = Math.max(
         1,
-        Math.trunc(sanitizeFinite(effect.relayMaxTargets, 2, 1, 50)),
+        Math.trunc(sanitizeFinite(effect.relayMaxTargets, 3, 1, 50)),
       );
       em.pylonRelayDamageRatio = round4(
-        sanitizeFinite(effect.relayDamageRatio, 0.35, 0, 10),
+        sanitizeFinite(effect.relayDamageRatio, 0.5, 0, 10),
       );
       em.pylonRelayArmorShred = round4(
         clamp(sanitizeFinite(effect.relayArmorShred, 0.45, 0, 1), 0, 1),
@@ -932,7 +968,7 @@ export function applyExpansionCardEffect(
       );
       em.pylonGlobalRelayCooldownTicks = 0;
       em.pylonDirectDamageMult = round4(
-        sanitizeFinite(effect.mainTurretDirectDamageMultiplier, 0.86, 0.05, 10),
+        sanitizeFinite(effect.mainTurretDirectDamageMultiplier, 0.92, 0.05, 10),
       );
       em.pylonHeatAccumulator = em.pylonHeatAccumulator ?? 0;
       break;
@@ -986,15 +1022,18 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   if (em.hasAegisDischarge === true) {
     em.aegisDischargeCooldownTicks = 0;
     em.aegisForgeCooldownTicks = 0;
+    em.aegisEmpoweredRemainingTicks = 0;
+    em.aegisEmpoweredShotsLeft = 0;
     em.aegisHitCounter = 0;
     const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 48, 48, 1, 1_000_000);
     cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), minMax);
-    const tideStart = sanitizeFinite(em.aegisTideStartShield ?? 18, 18, 0, 1_000_000);
-    cm.ventBarrierHp = Math.min(cm.ventBarrierMax, round2(tideStart));
+    const tideStart = sanitizeFinite(em.aegisTideStartShield ?? 24, 24, 0, 1_000_000);
+    const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
+    cm.ventBarrierHp = Math.min(cm.ventBarrierMax, Math.max(curBar, round2(tideStart)));
   }
   if (em.hasShoulderAutocannon === true) {
     const maxCharges = Math.max(1, Math.trunc(em.shoulderMaxAmmoCharges ?? 12));
-    const startCharges = Math.max(0, Math.trunc(em.shoulderTideStartAmmoCharges ?? 4));
+    const startCharges = Math.max(0, Math.trunc(em.shoulderTideStartAmmoCharges ?? 3));
     em.shoulderAmmoCharges = Math.min(maxCharges, startCharges);
     em.shoulderChargeHeatAccumulator = 0;
     em.lastMainHitTick = -1;
@@ -1038,6 +1077,10 @@ export function onLeaveCombatExpansion(state: SimState): void {
   if (em.hasEmberDetonator === true) {
     em.emberHoldFireTicks = 0;
     em.globalEmberChargeCount = 0;
+  }
+  if (em.hasAegisDischarge === true) {
+    em.aegisEmpoweredRemainingTicks = 0;
+    em.aegisEmpoweredShotsLeft = 0;
   }
   if (em.hasShoulderAutocannon === true) {
     em.lastMainHitTick = -1;
@@ -1094,6 +1137,13 @@ export function stepExpansionTickTimers(state: SimState): void {
       0,
       Math.trunc(em.aegisForgeCooldownTicks) - 1,
     );
+  }
+  if (em.hasAegisDischarge === true && (em.aegisEmpoweredRemainingTicks ?? 0) > 0) {
+    const nextEmpRem = Math.max(0, Math.trunc(em.aegisEmpoweredRemainingTicks) - 1);
+    em.aegisEmpoweredRemainingTicks = nextEmpRem;
+    if (nextEmpRem <= 0) {
+      em.aegisEmpoweredShotsLeft = 0;
+    }
   }
   if (em.hasArcPylon === true && (em.pylonGlobalRelayCooldownTicks ?? 0) > 0) {
     em.pylonGlobalRelayCooldownTicks = Math.max(
@@ -1262,9 +1312,9 @@ export function computeExpansionShotMods(
       heatRatioBeforeShot >= redlineMinRatio - 1e-9 &&
       heatRatioBeforeShot < forcedRatio - 1e-9
     ) {
-      out.heatMult *= sanitizeFinite(em.redlineGovHeatMult ?? 0.6, 0.6, 0, 10);
+      out.heatMult *= sanitizeFinite(em.redlineGovHeatMult ?? 0.76, 0.76, 0, 10);
       out.extraArmorShred += clamp(
-        sanitizeFinite(em.redlineGovArmorShredBonus ?? 0.12, 0.12, 0, 1),
+        sanitizeFinite(em.redlineGovArmorShredBonus ?? 0.08, 0.08, 0, 1),
         0,
         1,
       );
@@ -1294,45 +1344,75 @@ export function computeExpansionShotMods(
     out.directDamageMult *= sanitizeFinite(em.arcDirectDamageMult ?? 0.84, 0.84, 0.05, 10);
   }
   if (em.hasArcPylon === true) {
-    out.directDamageMult *= sanitizeFinite(em.pylonDirectDamageMult ?? 0.86, 0.86, 0.05, 10);
+    out.directDamageMult *= sanitizeFinite(em.pylonDirectDamageMult ?? 0.92, 0.92, 0.05, 10);
   }
 
-  // #49 蓄盾重轰: Tier 0 forges shield on hits; ONLY Tier 2/3 spends 6 shield to empower (1.26x);
-  // unempowered main shots (Tier 0, Tier 1, or Tier 2/3 without discharge) deal 0.90x direct damage (burn unaffected).
+  // #49 蓄盾重轰: Tier 0 forges shield on hits; Tier 2/3 spends 6 shield to open 0.40s (1-4 shots) empower span (1.32x);
+  // unempowered main shots (Tier 0, Tier 1, or Tier 2/3 without active span/discharge) deal 0.98x direct damage (burn unaffected).
   if (em.hasAegisDischarge === true) {
-    const unempMult = sanitizeFinite(em.aegisUnempoweredDirectMult ?? 0.9, 0.9, 0.05, 10);
+    const unempMult = sanitizeFinite(em.aegisUnempoweredDirectMult ?? 0.98, 0.98, 0.05, 10);
+    const applyAegisEmpower = (): void => {
+      out.isShieldEmpowered = true;
+      out.directDamageMult *= sanitizeFinite(em.aegisEmpoweredDamageMult ?? 1.32, 1.32, 0.1, 10);
+      out.extraArmorShred += clamp(
+        sanitizeFinite(em.aegisEmpoweredArmorShredBonus ?? 0.18, 0.18, 0, 1),
+        0,
+        1,
+      );
+      const totalKbPx =
+        sanitizeFinite(em.aegisEmpoweredKnockbackRoadUnits ?? 15, 15, 0, 10_000) *
+        ROAD_TO_WORLD_SCALE;
+      const safeCount = Math.max(1, projectileCount);
+      out.extraKnockbackPerProj = (totalKbPx / safeCount) * snareKnockbackMult;
+    };
+
     if (state.turret.throttleTier === 0) {
       out.isAegisForgeShot = true;
       out.directDamageMult *= unempMult;
     } else if (state.turret.throttleTier >= 2) {
-      const cost = sanitizeFinite(em.aegisShieldCostPerTrigger ?? 6, 6, 0.1, 1_000_000);
-      if (
-        cm.ventBarrierHp >= cost - 1e-9 &&
-        (em.aegisDischargeCooldownTicks ?? 0) <= 0
-      ) {
-        cm.ventBarrierHp = Math.max(0, round2(cm.ventBarrierHp - cost));
-        em.aegisDischargeCooldownTicks = em.aegisDischargeIntervalTicks ?? 18;
-        out.isShieldEmpowered = true;
-        out.directDamageMult *= sanitizeFinite(em.aegisEmpoweredDamageMult ?? 1.26, 1.26, 0.1, 10);
-        out.extraArmorShred += clamp(
-          sanitizeFinite(em.aegisEmpoweredArmorShredBonus ?? 0.18, 0.18, 0, 1),
-          0,
-          1,
-        );
-        const totalKbPx =
-          sanitizeFinite(em.aegisEmpoweredKnockbackRoadUnits ?? 15, 15, 0, 10_000) *
-          ROAD_TO_WORLD_SCALE;
-        const safeCount = Math.max(1, projectileCount);
-        out.extraKnockbackPerProj = (totalKbPx / safeCount) * snareKnockbackMult;
-
-        events.push({
-          type: 'shield_discharge',
-          tick: state.tick,
-          shieldSpent: cost,
-          shieldRemaining: cm.ventBarrierHp,
-        });
+      const activeSpanTicks = Math.max(0, Math.trunc(em.aegisEmpoweredRemainingTicks ?? 0));
+      const activeShotsLeft = Math.max(0, Math.trunc(em.aegisEmpoweredShotsLeft ?? 0));
+      if (activeSpanTicks > 0 && activeShotsLeft > 0) {
+        const nextShotsLeft = activeShotsLeft - 1;
+        em.aegisEmpoweredShotsLeft = nextShotsLeft;
+        if (nextShotsLeft <= 0) {
+          em.aegisEmpoweredRemainingTicks = 0;
+        }
+        applyAegisEmpower();
       } else {
-        out.directDamageMult *= unempMult;
+        const cost = sanitizeFinite(em.aegisShieldCostPerTrigger ?? 6, 6, 0.1, 1_000_000);
+        if (
+          cm.ventBarrierHp >= cost - 1e-9 &&
+          (em.aegisDischargeCooldownTicks ?? 0) <= 0
+        ) {
+          cm.ventBarrierHp = Math.max(0, round2(cm.ventBarrierHp - cost));
+          em.aegisDischargeCooldownTicks = em.aegisDischargeIntervalTicks ?? 18;
+          const maxSpanShots = Math.max(
+            1,
+            Math.trunc(em.aegisEmpoweredMaxShots > 0 ? em.aegisEmpoweredMaxShots : 4),
+          );
+          const followUpShots = maxSpanShots - 1;
+          if (followUpShots > 0) {
+            const spanTicks = Math.max(
+              1,
+              Math.trunc(em.aegisEmpoweredWindowTicks > 0 ? em.aegisEmpoweredWindowTicks : 24),
+            );
+            em.aegisEmpoweredRemainingTicks = spanTicks;
+            em.aegisEmpoweredShotsLeft = followUpShots;
+          } else {
+            em.aegisEmpoweredRemainingTicks = 0;
+            em.aegisEmpoweredShotsLeft = 0;
+          }
+          applyAegisEmpower();
+          events.push({
+            type: 'shield_discharge',
+            tick: state.tick,
+            shieldSpent: cost,
+            shieldRemaining: cm.ventBarrierHp,
+          });
+        } else {
+          out.directDamageMult *= unempMult;
+        }
       }
     } else {
       out.directDamageMult *= unempMult;
@@ -1359,7 +1439,7 @@ export function onMainTurretPostFireExpansion(
     if (curCharges >= maxCharges) {
       em.shoulderChargeHeatAccumulator = 0;
     } else {
-      const heatPerCharge = sanitizeFinite(em.shoulderHeatPerCharge ?? 8, 8, 0.1, 1_000_000);
+      const heatPerCharge = sanitizeFinite(em.shoulderHeatPerCharge ?? 10, 10, 0.1, 1_000_000);
       const floorRatio = sanitizeFinite(em.shoulderMinBaseHeatFloorRatio ?? 0.85, 0.85, 0, 10);
       const heatCredit = Math.max(
         Math.max(0, actualHeatAdded),
@@ -1379,7 +1459,7 @@ export function onMainTurretPostFireExpansion(
   // #56 公路导电塔: accumulate equivalent heat & spawn arc_pylon at clamped aim
   if (em.hasArcPylon === true) {
     const floorRatio = sanitizeFinite(em.pylonMinBaseHeatFloorRatio ?? 0.85, 0.85, 0, 10);
-    const threshold = sanitizeFinite(em.pylonHeatThreshold ?? 150, 150, 1, 1_000_000);
+    const threshold = sanitizeFinite(em.pylonHeatThreshold ?? 125, 125, 1, 1_000_000);
     const heatCredit = Math.max(
       Math.max(0, actualHeatAdded),
       Math.max(0, baseHeatPerShot) * floorRatio,
@@ -1472,14 +1552,15 @@ function detonateEmberAtPosition(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
   isAutoOverload = false,
+  overlapCounts?: Map<number, number>,
 ): boolean {
   const em = state.expansionMods;
   if (charges <= 0 || em === undefined) {
     return false;
   }
 
-  const flatDmg = sanitizeFinite(em.emberFlatBlastDamage ?? 6, 6, 0, 1_000_000);
-  const scale = sanitizeFinite(em.emberBaseDamageScale ?? 0.32, 0.32, 0, 100);
+  const flatDmg = sanitizeFinite(em.emberFlatBlastDamage ?? 4, 4, 0, 1_000_000);
+  const scale = sanitizeFinite(em.emberBaseDamageScale ?? 0.22, 0.22, 0, 100);
   const overloadMult = isAutoOverload
     ? sanitizeFinite(em.emberAutoOverloadDamageMult ?? 0.5, 0.5, 0.05, 10)
     : 1;
@@ -1490,7 +1571,7 @@ function detonateEmberAtPosition(
   );
   const blastDamage = charges * (flatDmg + specDmg * Math.sqrt(projCount) * scale) * overloadMult;
   const radiusPx =
-    sanitizeFinite(em.emberBlastRadiusRoadUnits ?? 78, 78, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+    sanitizeFinite(em.emberBlastRadiusRoadUnits ?? 66, 66, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const armorShred = clamp(sanitizeFinite(em.emberArmorShred ?? 0.35, 0.35, 0, 1), 0, 1);
 
   emberBlastTargetsScratch.length = 0;
@@ -1519,6 +1600,21 @@ function detonateEmberAtPosition(
       if (!isAsherEngageable(target)) {
         continue;
       }
+      let overlapMult = 1;
+      if (overlapCounts !== undefined) {
+        const prevHits = overlapCounts.get(target.id) ?? 0;
+        overlapCounts.set(target.id, prevHits + 1);
+        if (prevHits === 0) {
+          overlapMult = 1;
+        } else if (prevHits === 1) {
+          overlapMult = 0.5;
+        } else if (prevHits === 2) {
+          overlapMult = 0.25;
+        } else {
+          continue;
+        }
+      }
+      const effectiveBlastDamage = blastDamage * overlapMult;
       const dx = target.x - detX;
       const dy = target.y - detY;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
@@ -1526,7 +1622,7 @@ function detonateEmberAtPosition(
         state,
         target,
         {
-          rawDamage: blastDamage,
+          rawDamage: effectiveBlastDamage,
           armorShred,
           hitX: target.x,
           hitY: target.y,
@@ -1660,13 +1756,13 @@ export function stepTurretPostFireExpansion(
     }
   }
 
-  // #36 埋信引燃栓: continuous hold-fire release 30 ticks -> mass detonation in ascending id order (also active while overheated)
+  // #36 埋信引燃栓: continuous hold-fire release OR overheated ceasefire for 30 ticks -> synchronous mass detonation in ascending id order
   if (em.hasEmberDetonator === true) {
     void overheatedBeforeThrottle;
     if (
       state.phase === 'combat' &&
       !firedThisTick &&
-      input.holdFire === false
+      (input.holdFire === false || state.turret.overheated)
     ) {
       const nextHold = Math.trunc(em.emberHoldFireTicks ?? 0) + 1;
       em.emberHoldFireTicks = nextHold;
@@ -1676,6 +1772,7 @@ export function stepTurretPostFireExpansion(
         emberMassXScratch.length = 0;
         emberMassYScratch.length = 0;
         emberMassChargesScratch.length = 0;
+        emberTargetBlastCountScratch.clear();
         let anyKilled = false;
         try {
           const ashers = state.ashers;
@@ -1719,6 +1816,8 @@ export function stepTurretPostFireExpansion(
                 emberMassChargesScratch[i]!,
                 events,
                 callbacks,
+                false,
+                emberTargetBlastCountScratch,
               )
             ) {
               anyKilled = true;
@@ -1729,6 +1828,7 @@ export function stepTurretPostFireExpansion(
           emberMassXScratch.length = 0;
           emberMassYScratch.length = 0;
           emberMassChargesScratch.length = 0;
+          emberTargetBlastCountScratch.clear();
         }
         em.emberHoldFireTicks = 0;
         if (anyKilled) {
@@ -1771,10 +1871,10 @@ export function computePierceAndBankshotMult(
     proj.isRicochetShot !== true
   ) {
     if (piercedSoFar === 0) {
-      mult *= sanitizeFinite(em.skewerFirstHitDamageMult ?? 0.74, 0.74, 0.05, 10);
+      mult *= sanitizeFinite(em.skewerFirstHitDamageMult ?? 0.85, 0.85, 0.05, 10);
     } else {
       const maxStacks = Math.max(1, Math.trunc(em.skewerMaxRampStacks ?? 4));
-      const perPierce = sanitizeFinite(em.skewerPerPierceBonus ?? 0.16, 0.16, 0, 10);
+      const perPierce = sanitizeFinite(em.skewerPerPierceBonus ?? 0.22, 0.22, 0, 10);
       const cappedN = Math.min(piercedSoFar, maxStacks);
       const rawHardCap = sanitizeFinite(em.skewerTotalPierceRampHardCap ?? 2.25, 2.25, 0, 100);
       const hardCap = rawHardCap > 0 ? rawHardCap : 2.25;
@@ -2481,13 +2581,13 @@ export function onMainHitAsherExpansion(
     em.lastMainHitTick = state.tick;
   }
 
-  // #49 蓄盾重轰: Tier 0 main hits forge +3 shield per 4 hits, gated by 0.25s (15-tick) forge cooldown
+  // #49 蓄盾重轰: Tier 0 main hits forge +4 shield per 2 hits, gated by 0.25s (15-tick) forge cooldown
   if (em.hasAegisDischarge === true && isAegisForgeShot) {
     const forgeCd = Math.max(0, Math.trunc(em.aegisForgeCooldownTicks ?? 0));
     if (forgeCd <= 0) {
       const cm = state.cardMods;
-      const hitsPerRefill = Math.max(1, Math.trunc(em.aegisHitsPerRefill ?? 4));
-      const refillAmount = sanitizeFinite(em.aegisShieldRefillAmount ?? 3, 3, 0, 1_000_000);
+      const hitsPerRefill = Math.max(1, Math.trunc(em.aegisHitsPerRefill ?? 2));
+      const refillAmount = sanitizeFinite(em.aegisShieldRefillAmount ?? 4, 4, 0, 1_000_000);
       const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 48, 48, 1, 1_000_000);
       const forgeResetTicks = Math.max(1, Math.trunc(em.aegisForgeCooldownResetTicks ?? 15));
       const counter = Math.max(0, Math.trunc(em.aegisHitCounter ?? 0)) + 1;
@@ -2502,7 +2602,7 @@ export function onMainHitAsherExpansion(
     }
   }
 
-  // #28 贯脊裂隙: mark 2nd+ pierced targets with rupture (+14% incoming all-source damage for 4.0s)
+  // #28 贯脊裂隙: mark 2nd+ pierced targets with rupture (+18% incoming all-source damage for 4.0s)
   if (
     em.hasSkewerRupture === true &&
     isLinearOrBlade &&
@@ -2512,7 +2612,7 @@ export function onMainHitAsherExpansion(
     asher.ruptureMarkTicksLeft = Math.max(1, Math.trunc(em.skewerRuptureDurationTicks ?? 240));
     asher.ruptureBonusRatio = Math.max(
       asher.ruptureBonusRatio ?? 0,
-      sanitizeFinite(em.skewerRuptureIncomingBonus ?? 0.14, 0.14, 0, 10),
+      sanitizeFinite(em.skewerRuptureIncomingBonus ?? 0.18, 0.18, 0, 10),
     );
   }
 
@@ -2528,13 +2628,17 @@ export function onMainHitAsherExpansion(
     }
   }
 
-  // #42 导弧磁锚: #05 ricochet shots CANNOT plant, transfer, or trigger anchors; trigger uses pre-crit base <= 2.0x spec.damage
+  // #42 导弧磁锚: #05 ricochet shots CANNOT plant, transfer, or trigger anchors;
+  // trigger uses pre-crit base with expansion direct-tax undone (preventing #42+#56 double-dipping), clamped <= 2.0x spec.damage
   if (em.hasArcConductor === true && !isRicochetShot) {
     if (wasAnchoredBeforeHit) {
       if ((em.arcDischargeCooldownTicks ?? 0) <= 0) {
-        const preCritTriggerDmg = isCrit
+        const rawPreCrit = isCrit
           ? rawHitDamage / getEffectiveCritMultiplier(state)
           : rawHitDamage;
+        const directTaxMult = getExpansionDirectTaxMult(state);
+        const preCritTriggerDmg =
+          directTaxMult < 1 ? rawPreCrit / directTaxMult : rawPreCrit;
         triggerArcConductorChain(
           state,
           asher.x,
@@ -2583,6 +2687,7 @@ export function onAsherKilledExpansion(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
   isCrit = false,
+  isRicochetShot = false,
 ): void {
   // Always deduct non-detonated ember charges on death without exploding
   releaseAsherEmberCharges(state, deadAsher);
@@ -2593,16 +2698,15 @@ export function onAsherKilledExpansion(
   }
   const cm = state.cardMods;
 
-  // #35 溢伤震爆: directional 90° piercing shockwave cone along travel angle
-  // (pre-crit overkill * 0.65, capped <= 1.50x spec.damage, radius 65 road units, max 2 triggers/tick, max 1 blast hit per target per tick, shrapnelDepth=1)
+  // #35 溢伤震爆: directional 90° piercing concussion cone along travel angle
+  // (non-ricochet direct/returning_blade kills only; pre-crit overkill * 0.65, capped <= 1.50x spec.damage, radius 65 road units, max 2 triggers/tick, max 1 blast hit per target per tick, shrapnelDepth=1)
   const preCritOverkill =
     isCrit === true ? overkillDamage / getEffectiveCritMultiplier(state) : overkillDamage;
   if (
     em.hasOverkillConcussion === true &&
+    !isRicochetShot &&
     preCritOverkill >= 1 &&
-    (damageSource === 'direct_projectile' ||
-      damageSource === 'returning_blade' ||
-      damageSource === 'mortar_direct')
+    (damageSource === 'direct_projectile' || damageSource === 'returning_blade')
   ) {
     const maxPerTick = Math.max(1, Math.trunc(em.overkillMaxTriggersPerTick ?? 2));
     const triggersSoFar = Math.max(0, Math.trunc(em.overkillTriggersThisTick ?? 0));
@@ -2621,12 +2725,7 @@ export function onAsherKilledExpansion(
     const blastDmg = Math.min(preCritOverkill * transferRatio, specDmg * maxCapMult);
     if (blastDmg > 0) {
       em.overkillTriggersThisTick = triggersSoFar + 1;
-      let coneAngle = hitAngle;
-      if (damageSource === 'mortar_direct') {
-        const tdx = deadAsher.x - state.turret.x;
-        const tdy = deadAsher.y - state.turret.y;
-        coneAngle = tdx * tdx + tdy * tdy > 1e-9 ? Math.atan2(tdy, tdx) : -Math.PI / 2;
-      }
+      const coneAngle = hitAngle;
       const halfAngleRad =
         (clamp(sanitizeFinite(em.overkillConeHalfAngleDeg ?? 45, 45, 5, 180), 5, 180) * Math.PI) /
         180;
@@ -2953,16 +3052,17 @@ export function stepDeployablesExpansion(
   }
 
   const em = state.expansionMods;
-  // #55 路肩自律哨炮: silent charging while main holds fire in Tier 1/2/3; fires cover salvo when holdFire:false, Tier 0, or overheated
+  // #55 路肩自律哨炮: silent charging while main holds fire in Tier 1/2/3; fires close-defense cover salvo strictly when !overheated && (holdFire:false || Tier 0)
   const shoulderActive =
     em?.hasShoulderAutocannon === true &&
-    (input.holdFire === false || state.turret.throttleTier === 0 || state.turret.overheated);
+    !state.turret.overheated &&
+    (input.holdFire === false || state.turret.throttleTier === 0);
   const shoulderIntervalTicks = Math.max(1, Math.trunc(em?.shoulderFireIntervalTicks ?? 19));
-  const shoulderDmg = sanitizeFinite(em?.shoulderTurretDamage ?? 14, 14, 0, 1_000_000);
+  const shoulderDmg = sanitizeFinite(em?.shoulderTurretDamage ?? 10, 10, 0, 1_000_000);
   const shoulderShred = clamp(sanitizeFinite(em?.shoulderTurretArmorShred ?? 0.3, 0.3, 0, 1), 0, 1);
   const shoulderRangePx = sanitizeFinite(
-    em?.shoulderTurretRangePx ?? 520 * ROAD_TO_WORLD_SCALE,
-    520 * ROAD_TO_WORLD_SCALE,
+    em?.shoulderTurretRangePx ?? 360 * ROAD_TO_WORLD_SCALE,
+    360 * ROAD_TO_WORLD_SCALE,
     1,
     10_000,
   );
@@ -2971,7 +3071,7 @@ export function stepDeployablesExpansion(
   const pylonPulseRadiusPx =
     sanitizeFinite(em?.pylonPulseRadiusRoadUnits ?? 115, 115, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const pylonPulseMaxTargets = Math.max(1, Math.trunc(em?.pylonPulseMaxTargets ?? 1));
-  const pylonPulseDmg = sanitizeFinite(em?.pylonPulseDamage ?? 10, 10, 0, 1_000_000);
+  const pylonPulseDmg = sanitizeFinite(em?.pylonPulseDamage ?? 14, 14, 0, 1_000_000);
   const pylonPulseShred = clamp(
     sanitizeFinite(em?.pylonPulseArmorShred ?? 0.35, 0.35, 0, 1),
     0,
@@ -3174,7 +3274,7 @@ function triggerArcPylonRelay(
   const em = state.expansionMods;
   const relayRadiusPx =
     sanitizeFinite(em?.pylonRelayRadiusRoadUnits ?? 160, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const relayMaxTargets = Math.max(1, Math.trunc(em?.pylonRelayMaxTargets ?? 2));
+  const relayMaxTargets = Math.max(1, Math.trunc(em?.pylonRelayMaxTargets ?? 3));
   const specDmg = sanitizeFinite(
     state.turret.spec.damage,
     DEFAULT_TURRET_SPEC.damage,
@@ -3185,7 +3285,7 @@ function triggerArcPylonRelay(
   const safePreRelayDmg =
     specDmg > 0 ? Math.min(rawPreRelayDmg, specDmg * ARC_PRECRIT_TRIGGER_CAP_MULT) : rawPreRelayDmg;
   const relayDmg =
-    safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio ?? 0.35, 0.35, 0, 10);
+    safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio ?? 0.5, 0.5, 0, 10);
   const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
   if (!(relayDmg > 0)) {
     return false;
@@ -3346,6 +3446,12 @@ function computePylonRelayTriggerDamage(
   if (proj.isCrit === true) {
     dmg /= getEffectiveCritMultiplier(state);
   }
+  // Undo unconditional expansion direct-tax shrinkage (#35/#36/#42/#56) so combining
+  // #42 + #56 does not double-penalize relay/chain damage (still clamped <= 2.0x spec.damage).
+  const directTaxMult = getExpansionDirectTaxMult(state);
+  if (directTaxMult < 1) {
+    dmg /= directTaxMult;
+  }
 
   const ox = proj.originX ?? state.turret.x;
   const oy = proj.originY ?? state.turret.y;
@@ -3396,8 +3502,6 @@ export function checkProjectilePylonRelayExpansion(
   const projRadius = overrideCircleRadius ?? proj.radius;
   let bestPylon: DeployableEntity | null = null;
   let bestMetric = Number.POSITIVE_INFINITY;
-  let bestHitX = proj.x;
-  let bestHitY = proj.y;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
     if (d.kind !== 'arc_pylon' || d.remainingTicks <= 0 || d.relayCooldownTicks > 0) {
@@ -3406,8 +3510,6 @@ export function checkProjectilePylonRelayExpansion(
     const combinedR = projRadius + d.radius;
     let hit: boolean;
     let metric: number;
-    let hitX = d.x;
-    let hitY = d.y;
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
       hit = distSq <= combinedR * combinedR;
@@ -3418,8 +3520,6 @@ export function checkProjectilePylonRelayExpansion(
         hit = false;
       }
       metric = segmentCircleScratch.tHit;
-      hitX = segmentCircleScratch.hitX;
-      hitY = segmentCircleScratch.hitY;
     }
     if (
       hit &&
@@ -3428,25 +3528,13 @@ export function checkProjectilePylonRelayExpansion(
     ) {
       bestMetric = metric;
       bestPylon = d;
-      bestHitX = hitX;
-      bestHitY = hitY;
     }
   }
   if (bestPylon !== null) {
     const triggerDamage = computePylonRelayTriggerDamage(state, proj, bestPylon.x, bestPylon.y);
     if (triggerArcPylonRelay(state, bestPylon, triggerDamage, events, callbacks)) {
-      // Projectile relay consumes 1 pierce (0-pierce projectiles stop at the pylon; delayed_mortar uses checkMortarPylonRelayExpansion)
-      if (proj.pierceLeft > 0) {
-        proj.pierceLeft -= 1;
-        return 'relayed';
-      }
-      if (proj.delivery === 'returning_blade') {
-        proj.pierceLeft = -1;
-        return 'consumed';
-      }
-      proj.x = bestHitX;
-      proj.y = bestHitY;
-      return 'consumed';
+      // Pass-through relay does NOT consume projectile pierce (0.40s global cooldown & shared arc budget <= 5 still enforced)
+      return 'relayed';
     }
   }
   return 'none';
@@ -3493,7 +3581,9 @@ export function checkMortarPylonRelayExpansion(
     }
   }
   if (bestPylon !== null) {
-    const preCritDetDamage = isCrit ? detDamage / getEffectiveCritMultiplier(state) : detDamage;
+    const rawPreCrit = isCrit ? detDamage / getEffectiveCritMultiplier(state) : detDamage;
+    const directTaxMult = getExpansionDirectTaxMult(state);
+    const preCritDetDamage = directTaxMult < 1 ? rawPreCrit / directTaxMult : rawPreCrit;
     triggerArcPylonRelay(state, bestPylon, preCritDetDamage, events, callbacks);
   }
 }

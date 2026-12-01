@@ -578,6 +578,10 @@ export interface ExpansionCardModifiers {
   aegisHitCounter: number;
   aegisForgeCooldownTicks: number;
   aegisDischargeCooldownTicks: number;
+  aegisEmpoweredWindowTicks: number;
+  aegisEmpoweredMaxShots: number;
+  aegisEmpoweredRemainingTicks: number;
+  aegisEmpoweredShotsLeft: number;
   hasShoulderAutocannon: boolean;
   shoulderFireIntervalTicks: number;
   shoulderTurretDamage: number;
