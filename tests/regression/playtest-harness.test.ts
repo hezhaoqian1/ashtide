@@ -11146,7 +11146,7 @@ describe('Playtest Harness Regression Suite', () => {
       ];
       for (const lat of [0, 1] as const) {
         const sim = createSimState(20261129, {
-          ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+          ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
           enableUpgrades: false,
           maxHp: 2000,
           upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
@@ -11171,7 +11171,7 @@ describe('Playtest Harness Regression Suite', () => {
           );
           const dec = bot.decideThrottleAction(
             'tactical',
-            'ridgebreaker',
+            'ashlance',
             {
               tick: sim.tick,
               tide: 10,
@@ -11205,7 +11205,7 @@ describe('Playtest Harness Regression Suite', () => {
           });
           if (!wasOh && sim.turret.overheated) overheats += 1;
         }
-        expect(overheats, `ridgebreaker #21+#22 (${lat}L) must not overheat when stale tax builds with hasEngageable=false`).toBe(0);
+        expect(overheats, `ashlance #21+#22 (${lat}L) must not overheat when stale tax builds with hasEngageable=false`).toBe(0);
       }
 
       // Direct unit check: after 135 unengageable auto-fire ticks cooling toward 68.5% heat, bot MUST recognize
