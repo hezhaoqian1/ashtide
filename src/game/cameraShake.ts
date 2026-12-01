@@ -12,7 +12,7 @@ const ZERO_SNAP_EPSILON = 0.01;
 const DEFAULT_VERTICAL_ANGLE = Math.PI / 2;
 const LIGHT_SATURATION_THRESHOLD = MAX_TRAUMA_PER_SEC * 0.45;
 const HEAVY_IMPULSE_THRESHOLD_PX = 5.0;
-const LIGHT_SATURATION_COOLDOWN_MS = 175;
+const LIGHT_SATURATION_COOLDOWN_MS = 225;
 const HEAVY_REFRACTORY_COOLDOWN_MS = 285;
 const HEAVY_ESCALATION_DELTA_PX = 0.5;
 const POST_BUDGET_SATURATION_MIN_ACTIVE_MS = 80;
@@ -156,9 +156,7 @@ export class CameraShakeController {
         cappedMag > this.lastHeavyMag + HEAVY_ESCALATION_DELTA_PX &&
         this.continuousActiveMs < MAX_CONTINUOUS_ESCALATION_ACTIVE_MS;
       if (!isEscalatingHeavy) {
-        if (!isHeavy) {
-          this.saturationCooldownMs = Math.max(this.saturationCooldownMs, LIGHT_SATURATION_COOLDOWN_MS);
-        }
+        this.saturationCooldownMs = Math.max(this.saturationCooldownMs, LIGHT_SATURATION_COOLDOWN_MS);
         return 0;
       }
     }
@@ -181,7 +179,7 @@ export class CameraShakeController {
     const safeAngle = Number.isFinite(dirAngleRad) ? dirAngleRad : DEFAULT_VERTICAL_ANGLE;
 
     if (isSaturatedLight) {
-      this.saturationCooldownMs = Math.max(LIGHT_SATURATION_COOLDOWN_MS, safeDuration + 45);
+      this.saturationCooldownMs = Math.max(LIGHT_SATURATION_COOLDOWN_MS, safeDuration + 105);
     }
     if (isHeavy) {
       const burstRestMs = Math.min(165, 80 + Math.round(this.continuousActiveMs * 0.45));
@@ -244,7 +242,7 @@ export class CameraShakeController {
           anyActive = true;
         }
         if (!anyActive) {
-          this.continuousActiveMs = 0;
+          this.continuousActiveMs = Math.max(0, this.continuousActiveMs - safeDt);
         }
       }
       if (out !== undefined) {
@@ -323,7 +321,7 @@ export class CameraShakeController {
         totalScalar += displacement * proj;
       }
     } else {
-      this.continuousActiveMs = 0;
+      this.continuousActiveMs = Math.max(0, this.continuousActiveMs - safeDt);
     }
 
     const sumX = domAxisX * totalScalar;

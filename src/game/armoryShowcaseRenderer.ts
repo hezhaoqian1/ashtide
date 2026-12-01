@@ -23,8 +23,8 @@ export const SETTLEMENT_BREAKDOWN_Y = 374;
 export const SETTLEMENT_NEW_BEST_BADGE: Rect = Object.freeze({ x: 374, y: 312, w: 96, h: 24 });
 /** Milestone progress bar clearing overlayStats bottom (522) by 7px and CTA top (556) by 5px. */
 export const SETTLEMENT_MILESTONE_BAR: Rect = Object.freeze({ x: 100, y: 529, w: 340, h: 22 });
-/** Right-aligned `试射当前炮` Armory trigger clearing divider (138), section title (32..280), and turret grid (174). */
-export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 400, y: 142, w: 108, h: 26 });
+/** Right-aligned `试射当前炮` Armory trigger clearing divider (138), section title (32..280), and turret grid (190). */
+export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 396, y: 142, w: 112, h: 34 });
 /** Tactile celebratory Armory unlock pulse duration in milliseconds. */
 export const ARMORY_UNLOCK_PULSE_DURATION_MS = 420;
 /** Full-playfield modal veil clearing top HUD bar (0..66) and bottom bar (906..960). */
@@ -85,8 +85,12 @@ const clamp = (v: number, min: number, max: number): number => {
 };
 const clamp01 = (v: number): number => clamp(v, 0, 1);
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * clamp01(t);
-const effectiveFlash = (enabled: boolean, intensity: number): number =>
-  enabled ? clamp01(finiteOr(intensity, 1)) : 0;
+const effectiveFlash = (enabled: boolean, intensity: number): number => {
+  if (!enabled) return 0;
+  if (Number.isNaN(intensity) || intensity === Number.POSITIVE_INFINITY) return 1;
+  if (intensity === Number.NEGATIVE_INFINITY) return 0;
+  return clamp01(intensity);
+};
 const sanitizeColor = (color: number, fallback: number): number =>
   Number.isFinite(color) && color >= 0 && color <= 0xffffff ? (Math.trunc(color) >>> 0) : fallback;
 const hasOwn = (obj: object, key: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(obj, key);
@@ -220,18 +224,19 @@ export function drawSettlementMilestoneExtras(g: GraphicsLike, input: Settlement
 }
 
 /** Renders the right-aligned `试射当前炮` Armory preview button with WCAG >= 3.0:1 trim. */
-export function drawArmoryPreviewButton(g: GraphicsLike, flashEnabled: boolean): void {
+export function drawArmoryPreviewButton(g: GraphicsLike, flashEnabled: boolean, flashIntensity = 1): void {
   const b = ARMORY_PREVIEW_BTN;
   const c = ARMORY_SHOWCASE_COLORS;
+  const effFlash = effectiveFlash(flashEnabled, flashIntensity);
   g.fillStyle(c.armoryPreviewFill, 0.98);
   g.fillRect(b.x, b.y, b.w, b.h);
-  if (flashEnabled) {
-    g.fillStyle(0xbae6fd, 0.16);
+  if (effFlash > 0) {
+    g.fillStyle(0xbae6fd, lerp(0, 0.16, effFlash));
     g.fillRect(b.x + 2, b.y + 2, b.w - 4, 3);
   }
-  g.fillStyle(flashEnabled ? 0xfbbf24 : 0xf59e0b, flashEnabled ? 0.98 : 0.9);
+  g.fillStyle(lerpColorHex(0xf59e0b, 0xfbbf24, effFlash), lerp(0.9, 0.98, effFlash));
   g.fillRect(b.x + 3, b.y + 5, 2.5, b.h - 10);
-  drawRectBorderFast(g, b.x, b.y, b.w, b.h, 1.5, c.armoryPreviewBorder, flashEnabled ? 1 : 0.94);
+  drawRectBorderFast(g, b.x, b.y, b.w, b.h, 1.5, c.armoryPreviewBorder, lerp(0.94, 1, effFlash));
 }
 
 /** Draws a 420ms celebratory border pulse around a newly unlocked Armory slot (`progress01` in `[0, 1)`). */

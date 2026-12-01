@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CARD_BY_ID,
   FIELD_TUNING_BY_ID,
   TIDEBRINGER_BY_TIDE,
   TURRET_BY_ID,
@@ -22,6 +23,7 @@ import {
   chooseBotThrottleTier,
   formatBossBenchmarkMarkdown,
   getFieldTuningLoadoutForTide,
+  getRuleCardLoadoutForTide,
   parseBossBenchCliArgs,
   runBossBenchmark,
   runSingleBossEncounter,
@@ -378,21 +380,21 @@ describe('boss-bench: real engine encounters, determinism, and formatting', () =
   });
 
   it('tracks Tide 10 Veilcaster shield tether breaks, ranged barrages, and scaled vs raw tunings', () => {
-    const ridgeReport = runBossBenchmark({
+    const tideReelReport = runBossBenchmark({
       tides: [10],
       runs: 1,
       seed: 20261129,
-      turret: 'ridgebreaker',
+      turret: 'tidereel',
       mode: 'scaled',
     });
-    const ridgeRun = ridgeReport.runs[0]!;
-    expect(ridgeReport.byTide[0]!.bossId).toBe('tidebringer-veilcaster');
-    expect(ridgeRun.appliedTunings.length).toBe(4);
-    expect(ridgeRun.reachedPhase2).toBe(true);
-    expect(ridgeRun.tetherBreakSec).not.toBeNull();
-    expect(ridgeRun.tetherBreakSec!).toBeGreaterThan(0);
-    expect(ridgeRun.barrageCount).toBeGreaterThanOrEqual(1);
-    expect(ridgeRun.hullDamageTaken).toBe(ridgeRun.startingMaxHp - ridgeRun.remainingHp);
+    const tideReelRun = tideReelReport.runs[0]!;
+    expect(tideReelReport.byTide[0]!.bossId).toBe('tidebringer-veilcaster');
+    expect(tideReelRun.appliedTunings.length).toBe(4);
+    expect(tideReelRun.reachedPhase2).toBe(true);
+    expect(tideReelRun.tetherBreakSec).not.toBeNull();
+    expect(tideReelRun.tetherBreakSec!).toBeGreaterThan(0);
+    expect(tideReelRun.barrageCount).toBeGreaterThanOrEqual(1);
+    expect(tideReelRun.hullDamageTaken).toBe(tideReelRun.startingMaxHp - tideReelRun.remainingHp);
 
     const mawScaled = runBossBenchmark({
       tides: [10],
@@ -528,5 +530,62 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     expect(getFieldTuningLoadoutForTide(Number.POSITIVE_INFINITY, 'scaled')).toEqual([]);
     expect(getFieldTuningLoadoutForTide(Number.NEGATIVE_INFINITY, 'scaled')).toEqual([]);
     expect(getFieldTuningLoadoutForTide(Number.NaN, 'scaled')).toEqual([]);
+
+    // Tide 20 scaled rule-card loadout preserves T5/T10/T15/raw untouched and respects turret exclusions
+    expect(getRuleCardLoadoutForTide(5, 'scaled', 'ashrain')).toEqual([]);
+    expect(getRuleCardLoadoutForTide(10, 'scaled', 'ashrain')).toEqual([]);
+    expect(getRuleCardLoadoutForTide(15, 'scaled', 'ridgebreaker')).toEqual([]);
+    expect(getRuleCardLoadoutForTide(19, 'scaled', 'ashrain')).toEqual([]);
+    expect(getRuleCardLoadoutForTide(-20, 'scaled', 'ashrain')).toEqual([]);
+    expect(getRuleCardLoadoutForTide(20, 'raw', 'ashrain')).toEqual([]);
+    expect(getRuleCardLoadoutForTide(Number.NaN, 'scaled', 'ashrain')).toEqual([]);
+    expect(getRuleCardLoadoutForTide(Number.POSITIVE_INFINITY, 'scaled', 'ashrain')).toEqual([]);
+    expect(getRuleCardLoadoutForTide(Number.NEGATIVE_INFINITY, 'scaled', 'ashrain')).toEqual([]);
+    for (const turret of TURRETS) {
+      const cards = getRuleCardLoadoutForTide(20, 'scaled', turret.id);
+      expect(cards.length).toBe(8);
+      const seenGroups = new Set<string>();
+      for (const cardId of cards) {
+        const card = CARD_BY_ID[cardId];
+        expect(card).toBeDefined();
+        expect(card!.draftPolicy.excludedTurrets?.includes(turret.id)).not.toBe(true);
+        if (card!.draftPolicy.exclusiveGroup !== undefined) {
+          expect(seenGroups.has(card!.draftPolicy.exclusiveGroup)).toBe(false);
+          seenGroups.add(card!.draftPolicy.exclusiveGroup);
+        }
+      }
+    }
+
+    // Tide 20 scaled vs raw metrics & Markdown reporting fidelity
+    const t20Scaled = runBossBenchmark({
+      tides: [20],
+      runs: 1,
+      seed: 20261129,
+      turret: 'ashrain',
+      mode: 'scaled',
+      maxTicks: 10,
+    });
+    const t20Raw = runBossBenchmark({
+      tides: [20],
+      runs: 1,
+      seed: 20261129,
+      turret: 'ashrain',
+      mode: 'raw',
+      maxTicks: 10,
+    });
+    expect(t20Scaled.runs[0]!.appliedRuleCards.length).toBe(8);
+    expect(t20Scaled.runs[0]!.appliedRuleCards).toContain('survival-ablative-plates');
+    const braceHp =
+      FIELD_TUNING_BY_ID['tuning-bulkhead-brace']!.effect.kind === 'hull_plating'
+        ? FIELD_TUNING_BY_ID['tuning-bulkhead-brace']!.effect.maxHpBonus
+        : 0;
+    const expectedAegisHp = Math.max(1, Math.round((TURRET_BY_ID.ashrain.hull.maxHp + braceHp) * 0.9));
+    expect(t20Scaled.runs[0]!.startingMaxHp).toBe(expectedAegisHp);
+    expect(t20Raw.runs[0]!.appliedRuleCards).toEqual([]);
+    expect(t20Raw.runs[0]!.startingMaxHp).toBe(TURRET_BY_ID.ashrain.hull.maxHp);
+    const t20Md = formatBossBenchmarkMarkdown(t20Scaled);
+    expect(t20Md).toContain('**Rule Card Loadouts** (`applyUpgradeCard`): T20=+8 rule cards/turret');
+    const t20RawMd = formatBossBenchmarkMarkdown(t20Raw);
+    expect(t20RawMd).not.toContain('Rule Card Loadouts');
   });
 });

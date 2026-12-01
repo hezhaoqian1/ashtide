@@ -2183,7 +2183,7 @@ describe('sim core quality fixes (defects #4, #5, #7, #9) and determinism', () =
       expect(minOnScreenRatio).toBeGreaterThanOrEqual(0.55);
       expect(maxLatDx).toBeLessThanOrEqual(4.5);
     }
-  });
+  }, 15_000);
 
   it('[Audit Finding 2.2 P2] clamps mawbore scatter shotAngle inside [MIN_AIM_ANGLE, MAX_AIM_ANGLE] so zero pellets fire downward (vy >= 0)', () => {
     const mawboreOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);

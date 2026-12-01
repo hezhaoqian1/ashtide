@@ -4,7 +4,9 @@ import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
 import type { TurretId } from '../src/data/types.ts';
 import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFAULT_MAX_TIDES,
+  EXPANSION_IMPLEMENTED_CARDS,
   IMPLEMENTED_UPGRADE_CARDS,
   RULE_CARD_DRAFT_TIDES,
   TURRET_X,
@@ -1133,7 +1135,7 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
       'tide-glass-bounty',
     ] as const;
 
-    // 1. Fresh storage with ?tide=10&turret=tidereel has full IMPLEMENTED_UPGRADE_CARDS eligibility
+    // 1. Fresh storage with ?tide=10&turret=tidereel has full ALL_IMPLEMENTED_UPGRADE_CARDS eligibility (baseline + expansion)
     const devStorage = new Map<string, string>();
     const devWin = createMockWindow('?seed=42&tide=10&turret=tidereel', devStorage);
     (globalThis as unknown as { window: MockWindowEnv }).window = devWin;
@@ -1143,14 +1145,24 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     const devInternals = devScene as unknown as { sim: SimState };
     const remainingDevChoices = rollUpgradeChoices(
       devInternals.sim,
-      IMPLEMENTED_UPGRADE_CARDS.length,
+      ALL_IMPLEMENTED_UPGRADE_CARDS.length,
     );
+    const allCardIds = new Set(ALL_IMPLEMENTED_UPGRADE_CARDS.map((c) => c.id));
     const devEligibleUnion = new Set<string>([
-      ...devInternals.sim.appliedUpgrades.filter((id) => id in CARD_BY_ID),
+      ...devInternals.sim.appliedUpgrades.filter((id) => allCardIds.has(id)),
       ...remainingDevChoices.map((c) => c.id),
     ]);
-    const expectedFullTidereelCards = IMPLEMENTED_UPGRADE_CARDS.filter(
-      (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel'),
+    const appliedExclusiveGroups = new Set(
+      devInternals.sim.appliedUpgrades
+        .map((id) => ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === id)?.draftPolicy.exclusiveGroup)
+        .filter((g): g is string => typeof g === 'string' && g.length > 0),
+    );
+    const expectedFullTidereelCards = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
+      (c) =>
+        !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
+        (devEligibleUnion.has(c.id) ||
+          !c.draftPolicy.exclusiveGroup ||
+          !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)),
     );
 
     expect(devEligibleUnion.size).toBe(expectedFullTidereelCards.length);
@@ -1160,7 +1172,7 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     expect(devStorage.size).toBe(0);
     devScene.events.emit('shutdown');
 
-    // 2. Fresh storage normal run keeps starter metaOptions.upgradeCards pool unchanged (locked cards excluded)
+    // 2. Fresh storage normal run combines starter metaOptions.upgradeCards + expansion cards while keeping locked baseline cards locked
     const normalStorage = new Map<string, string>();
     const normalWin = createMockWindow('', normalStorage);
     (globalThis as unknown as { window: MockWindowEnv }).window = normalWin;
@@ -1172,16 +1184,28 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     normalInternals.sim.tide = 10;
     const normalChoices = rollUpgradeChoices(
       normalInternals.sim,
-      IMPLEMENTED_UPGRADE_CARDS.length,
+      ALL_IMPLEMENTED_UPGRADE_CARDS.length,
     );
     const normalPoolIds = new Set(normalChoices.map((c) => c.id));
     for (const lockedId of lockedMetaCardIds) {
       expect(normalPoolIds.has(lockedId), `normal run must keep ${lockedId} locked`).toBe(false);
     }
+    const expectedNormalCards = [
+      ...starterMetaCards,
+      ...EXPANSION_IMPLEMENTED_CARDS.filter(
+        (exp) => !starterMetaCards.some((base) => base.id === exp.id),
+      ),
+    ];
     expect(countEligibleUpgrades(normalInternals.sim)).toBe(
-      starterMetaCards.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'))
+      expectedNormalCards.filter((c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'))
         .length,
     );
+    const eligibleExpansionForAshrain = EXPANSION_IMPLEMENTED_CARDS.filter(
+      (c) => !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain'),
+    );
+    for (const expCard of eligibleExpansionForAshrain) {
+      expect(normalPoolIds.has(expCard.id), `normal run should include ${expCard.id}`).toBe(true);
+    }
     normalScene.events.emit('shutdown');
   });
 
@@ -1450,6 +1474,152 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
     internals.updateVisualEffects(16.6, 16.6);
 
     expect(internals.idStringCache.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
+
+  it('[R27-6 P2] clears asherById cache on upgrade/end-phase transitions and periodically prunes dead idStringCache entries even when idStringCache.size <= liveAsherCount', () => {
+    const mockWin = createMockWindow('?tide=5', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      asherById: Map<number, unknown>;
+      idStringCache: Map<number, string>;
+      getEntityIdKey: (id: number) => string;
+      findAsherById: (id: number) => unknown;
+      freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
+      enterUpgradePhase: () => void;
+      updateVisualEffects: (rawDtMs: number, effDtMs: number) => void;
+    };
+
+    // Part A: Populate asherById via findAsherById(), then clear sim.ashers & transition to upgrade / victory
+    const baseAsher = internals.sim.ashers[0];
+    const syntheticAshers = Array.from({ length: 40 }, (_, i) => ({
+      ...(baseAsher ?? {
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        x: 200,
+        y: 200,
+        prevX: 200,
+        prevY: 200,
+        vx: 0,
+        vy: 30,
+        radius: 12,
+        hp: 40,
+        maxHp: 40,
+        armor: 0,
+        damage: 8,
+        reward: 5,
+        speed: 30,
+        kbResist: 0,
+        isBoss: false,
+        hitFlashMs: 0,
+      }),
+      id: 7000 + i,
+    }));
+    internals.sim.ashers = syntheticAshers as SimState['ashers'];
+    expect(internals.findAsherById(7000)).toBeDefined();
+    expect(internals.asherById.size).toBe(40);
+
+    internals.sim.ashers = [];
+    internals.enterUpgradePhase();
+    expect(internals.asherById.size).toBe(0);
+
+    // Re-populate & verify freezeEndPhaseVisuals('victory') also clears asherById
+    internals.sim.ashers = syntheticAshers as SimState['ashers'];
+    expect(internals.findAsherById(7000)).toBeDefined();
+    expect(internals.asherById.size).toBe(40);
+    internals.sim.ashers = [];
+    internals.freezeEndPhaseVisuals('victory');
+    expect(internals.asherById.size).toBe(0);
+
+    // Part B: Dense wave (80 living ashers) with 50 dead silently-breached IDs cached (50 <= 80!)
+    const denseLive = Array.from({ length: 80 }, (_, i) => ({
+      ...syntheticAshers[0]!,
+      id: 8000 + i,
+    }));
+    internals.sim.ashers = denseLive as SimState['ashers'];
+    internals.idStringCache.clear();
+    for (let i = 0; i < 50; i += 1) {
+      internals.getEntityIdKey(9000 + i); // dead breached IDs not in denseLive
+    }
+    expect(internals.idStringCache.size).toBe(50);
+
+    for (let f = 0; f < 35; f += 1) {
+      internals.updateVisualEffects(16.6, 16.6);
+    }
+    expect(internals.idStringCache.size).toBe(0);
+
+    scene.events.emit('shutdown');
+  });
+
+  it('[QA-02:54 P2] clips main dashed sightline strictly inside [roadLeft, roadRight] and below TOP_ENGAGE_Y at steep lateral aim angles', () => {
+    const mockWin = createMockWindow('?tide=5&turret=tidereel', new Map<string, string>());
+    (globalThis as unknown as { window: MockWindowEnv }).window = mockWin;
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    const internals = scene as unknown as {
+      sim: SimState;
+      aimX: number;
+      aimY: number;
+      worldGfx: {
+        fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => unknown;
+      };
+      renderInterp: { snap: (sim: SimState) => void };
+      renderWorld: (alpha: number) => void;
+    };
+
+    const recorded: Array<{ x0: number; y0: number; x1: number; y1: number; x2: number; y2: number }> = [];
+    const origFillTriangle = internals.worldGfx.fillTriangle.bind(internals.worldGfx);
+    internals.worldGfx.fillTriangle = (x0, y0, x1, y1, x2, y2) => {
+      recorded.push({ x0, y0, x1, y1, x2, y2 });
+      return origFillTriangle(x0, y0, x1, y1, x2, y2);
+    };
+
+    const roadLeft = internals.sim.world.roadLeft;
+    const roadRight = internals.sim.world.roadRight;
+    const defenseLineY = internals.sim.world.defenseLineY;
+
+    for (const aim of [
+      { label: 'steep-left', x: roadLeft, y: 650 },
+      { label: 'steep-right', x: roadRight, y: 650 },
+    ]) {
+      recorded.length = 0;
+      internals.aimX = aim.x;
+      internals.aimY = aim.y;
+      internals.sim.turret.aimAngle = Math.atan2(
+        aim.y - internals.sim.turret.y,
+        aim.x - internals.sim.turret.x,
+      );
+      internals.renderInterp.snap(internals.sim);
+      internals.renderWorld(1);
+
+      expect(recorded.length).toBeGreaterThan(10);
+      // Every worldGfx triangle inside the combat lane vertical band [74, defenseLineY - 2]
+      // (sightline + aim preview) must stay strictly within [roadLeft, roadRight]
+      for (const t of recorded) {
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        if (maxY < defenseLineY - 2 && minY > 0) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            expect(
+              x,
+              `${aim.label} sightline/preview triangle vertex X=${x.toFixed(1)} leaked past roadLeft=${roadLeft}`,
+            ).toBeGreaterThanOrEqual(roadLeft - 1e-3);
+            expect(
+              x,
+              `${aim.label} sightline/preview triangle vertex X=${x.toFixed(1)} leaked past roadRight=${roadRight}`,
+            ).toBeLessThanOrEqual(roadRight + 1e-3);
+          }
+        }
+      }
+    }
 
     scene.events.emit('shutdown');
   });

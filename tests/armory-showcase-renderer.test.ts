@@ -755,6 +755,97 @@ describe('Accessibility flash monotonicity (0% <= 50% <= 100%)', () => {
     expect(rZeroRect.getTotalCalls()).toBe(0);
   });
 
+  it('R26-6(3): drawArmoryPreviewButton honors flashIntensity=0 identically to flashEnabled=false and preserves 0% <= 50% <= 100% WCAG monotonicity', () => {
+    const panelBg = ARMORY_SHOWCASE_COLORS.armoryPanelBg;
+    const fillBg = ARMORY_SHOWCASE_COLORS.armoryPreviewFill;
+
+    const render = (flashEnabled: boolean, flashIntensity?: number) => {
+      const rec = createStrictRecorder();
+      if (flashIntensity === undefined) {
+        drawArmoryPreviewButton(rec.g, flashEnabled);
+      } else {
+        drawArmoryPreviewButton(rec.g, flashEnabled, flashIntensity);
+      }
+      expect(rec.getForbiddenTotal()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toBe(0);
+      expect(rec.getInvalidStyleArgs()).toBe(0);
+      return rec;
+    };
+
+    const rOff2Arg = render(false);
+    const rOff3Arg = render(false, 1);
+    const rOn0 = render(true, 0);
+    const rOn50 = render(true, 0.5);
+    const rOn100 = render(true, 1);
+    const rOn2Arg = render(true);
+
+    // flashEnabled: true, flashIntensity: 0 matches flashEnabled: false identically (and 2-arg calls remain backward-compatible)
+    expect(rOn0.rects).toEqual(rOff3Arg.rects);
+    expect(rOn0.rects).toEqual(rOff2Arg.rects);
+    expect(rOn2Arg.rects).toEqual(rOn100.rects);
+
+    // Steady 0% omits top sheen strip; 50% and 100% draw sheen monotonically
+    const findSheen = (rects: readonly RecordedRect[]) =>
+      rects.find((r) => r.x === ARMORY_PREVIEW_BTN.x + 2 && r.y === ARMORY_PREVIEW_BTN.y + 2 && r.h === 3);
+    const findAccent = (rects: readonly RecordedRect[]) =>
+      rects.find((r) => r.x === ARMORY_PREVIEW_BTN.x + 3 && r.y === ARMORY_PREVIEW_BTN.y + 5);
+    const findTopBorder = (rects: readonly RecordedRect[]) =>
+      rects.find((r) => r.x === ARMORY_PREVIEW_BTN.x && r.y === ARMORY_PREVIEW_BTN.y && r.h < 4);
+
+    expect(findSheen(rOn0.rects)).toBeUndefined();
+    expect(findSheen(rOn50.rects)).toBeDefined();
+    expect(findSheen(rOn100.rects)).toBeDefined();
+    expect(findSheen(rOn50.rects)!.alpha).toBeGreaterThan(0);
+    expect(findSheen(rOn50.rects)!.alpha).toBeLessThan(findSheen(rOn100.rects)!.alpha);
+
+    const accent0 = findAccent(rOn0.rects)!;
+    const accent50 = findAccent(rOn50.rects)!;
+    const accent100 = findAccent(rOn100.rects)!;
+    expect(accent0).toBeDefined();
+    expect(accent50).toBeDefined();
+    expect(accent100).toBeDefined();
+
+    const border0 = findTopBorder(rOn0.rects)!;
+    const border50 = findTopBorder(rOn50.rects)!;
+    const border100 = findTopBorder(rOn100.rects)!;
+    expect(border0).toBeDefined();
+    expect(border50).toBeDefined();
+    expect(border100).toBeDefined();
+
+    // WCAG >= 3.0:1 border contrast at 0%, 50%, 100% against both Armory panel bg and button fill
+    for (const border of [border0, border50, border100]) {
+      expect(blendedContrast(border.color, border.alpha, panelBg)).toBeGreaterThanOrEqual(3.0);
+      expect(blendedContrast(border.color, border.alpha, fillBg)).toBeGreaterThanOrEqual(3.0);
+    }
+
+    // Strict 0% < 50% < 100% luminance monotonicity across accent, border, and overall max luminance
+    const accentLum0 = blendedLuminance(accent0.color, accent0.alpha, fillBg);
+    const accentLum50 = blendedLuminance(accent50.color, accent50.alpha, fillBg);
+    const accentLum100 = blendedLuminance(accent100.color, accent100.alpha, fillBg);
+    expect(accentLum0).toBeLessThan(accentLum50);
+    expect(accentLum50).toBeLessThan(accentLum100);
+
+    const borderLum0 = blendedLuminance(border0.color, border0.alpha, panelBg);
+    const borderLum50 = blendedLuminance(border50.color, border50.alpha, panelBg);
+    const borderLum100 = blendedLuminance(border100.color, border100.alpha, panelBg);
+    expect(borderLum0).toBeLessThan(borderLum50);
+    expect(borderLum50).toBeLessThan(borderLum100);
+
+    const maxLum0 = maxRectLuminance(rOn0.rects, panelBg);
+    const maxLum50 = maxRectLuminance(rOn50.rects, panelBg);
+    const maxLum100 = maxRectLuminance(rOn100.rects, panelBg);
+    expect(maxLum0).toBeLessThanOrEqual(maxLum50);
+    expect(maxLum50).toBeLessThanOrEqual(maxLum100);
+    expect(maxLum100).toBeGreaterThan(maxLum0);
+
+    // Clamping & non-finite resilience (-Infinity -> 0%, NaN/+Infinity -> 100%)
+    expect(render(true, Number.NEGATIVE_INFINITY).rects).toEqual(rOn0.rects);
+    expect(render(true, -0.5).rects).toEqual(rOn0.rects);
+    expect(render(true, Number.NaN).rects).toEqual(rOn100.rects);
+    expect(render(true, Number.POSITIVE_INFINITY).rects).toEqual(rOn100.rects);
+    expect(render(true, 2).rects).toEqual(rOn100.rects);
+  });
+
   it('keeps drawTurretShowcaseModal hit flash and muzzle flash strictly monotonic (0% <= 50% <= 100%)', () => {
     const dummyX = SHOWCASE_TURRET_X;
     const dummyY = 320;
@@ -1161,15 +1252,15 @@ describe('Layout geometry non-overlap and containment', () => {
     const armoryPanel: Rect = { x: 18, y: 78, w: 504, h: 816 };
     const armoryHeaderDividerY = 138;
     const armorySectionTitleRight = 280;
-    const armoryTurretGridTop = 174;
+    const armoryTurretGridTop = 190;
 
     expect(rectContains(armoryPanel, ARMORY_PREVIEW_BTN)).toBe(true);
-    expect(ARMORY_PREVIEW_BTN.w).toBeGreaterThanOrEqual(108);
-    expect(ARMORY_PREVIEW_BTN.h).toBeGreaterThanOrEqual(26);
+    expect(ARMORY_PREVIEW_BTN.w).toBeGreaterThanOrEqual(112);
+    expect(ARMORY_PREVIEW_BTN.h).toBeGreaterThanOrEqual(34);
     expect(ARMORY_PREVIEW_BTN.x).toBeGreaterThan(armorySectionTitleRight);
     expect(ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w).toBeLessThanOrEqual(armoryPanel.x + armoryPanel.w);
     expect(ARMORY_PREVIEW_BTN.y - armoryHeaderDividerY).toBeGreaterThanOrEqual(4);
-    expect(armoryTurretGridTop - (ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h)).toBeGreaterThanOrEqual(6);
+    expect(armoryTurretGridTop - (ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h)).toBeGreaterThanOrEqual(14);
   });
 });
 

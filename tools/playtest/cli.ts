@@ -31,6 +31,7 @@ export interface ParsedCliArgs {
   readonly policy: BotPolicyName;
   readonly noHitstop?: boolean;
   readonly unlockAllCards: boolean;
+  readonly startTide?: number;
   readonly comparePair?: {
     readonly dumbPath: string;
     readonly tacticalPath: string;
@@ -77,6 +78,7 @@ function printUsage(): void {
       '  --no-hitstop                   Append &nohitstop=1 in stress mode (default: on in stress, off in normal)',
       '  --hitstop                      Keep hitstop enabled in stress mode (overrides stress default)',
       '  --unlock-all-cards             Unlock all 20 meta cards in seeded save (default: starter 16/20 pool)',
+      '  --start-tide=<2..20>           Jump-start normal mode at ?tide=<N> (incompatible with --mode=stress)',
       '  --compare-pair <dumb> <tact>   Evaluate cross-policy pair gate between two saved JSON reports',
       '  --allow-timeout                Do not fail CLI exit code on normal-mode timeout outcome',
       `  --max-frames=<int>             Max measured frames (default: ${DEFAULT_NORMAL_MAX_FRAMES} normal, ${DEFAULT_STRESS_MAX_FRAMES} stress)`,
@@ -156,6 +158,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let policy: BotPolicyName = 'tactical';
   let noHitstop: boolean | undefined;
   let unlockAllCards = false;
+  let startTide: number | undefined;
   let comparePair: { readonly dumbPath: string; readonly tacticalPath: string } | undefined;
   let allowTimeout = false;
   let maxFrames: number | undefined;
@@ -251,6 +254,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         seed = parseUint32Arg('--seed', consumeValue().trim());
         break;
       }
+      case '--start-tide': {
+        startTide = parseIntRangeArg('--start-tide', consumeValue().trim(), 2, 20);
+        break;
+      }
       case '--mode': {
         const val = consumeValue().trim();
         if (val !== 'normal' && val !== 'stress') {
@@ -322,6 +329,17 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     }
   }
 
+  if (startTide !== undefined && mode === 'stress') {
+    throw new Error(
+      '--start-tide cannot be combined with --mode=stress (AshtideScene ignores ?tide when ?stress is active)',
+    );
+  }
+  if (noHitstop === true && mode === 'normal') {
+    throw new Error(
+      '--no-hitstop cannot be combined with --mode=normal (AshtideScene ignores ?nohitstop in normal mode)',
+    );
+  }
+
   return {
     help,
     turret,
@@ -330,6 +348,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     policy,
     ...(noHitstop !== undefined ? { noHitstop } : {}),
     unlockAllCards,
+    ...(startTide !== undefined ? { startTide } : {}),
     ...(comparePair !== undefined ? { comparePair } : {}),
     allowTimeout,
     ...(maxFrames !== undefined ? { maxFrames } : {}),
@@ -379,6 +398,11 @@ export function validateRunReport(
       `[${label}] Seed mismatch: requested ${g.requestedSeed}, reported ${String(g.seed)}`,
     );
   }
+  if ((g.requestedStartTide ?? null) !== (g.startTide ?? null)) {
+    errors.push(
+      `[${label}] Start tide mismatch: requested ${String(g.requestedStartTide ?? null)}, reported ${String(g.startTide ?? null)}`,
+    );
+  }
   if (report.mode === 'normal' && g.outcome === 'timeout' && options?.allowTimeout !== true) {
     errors.push(
       `[${label}] Run timed out at frame ${g.renderedFrames} (tide ${g.finalTide}, tick ${g.finalTick}). Pass --allow-timeout to allow incomplete runs.`,
@@ -419,7 +443,7 @@ function printConsoleErrors(label: string, report: PlaytestRunReport): void {
   }
 }
 
-function formatRunSummary(label: string, report: PlaytestRunReport): string {
+export function formatRunSummary(label: string, report: PlaytestRunReport): string {
   const g = report.gameplay;
   const p = report.performance;
   const env = report.environment;
@@ -440,13 +464,30 @@ function formatRunSummary(label: string, report: PlaytestRunReport): string {
           `  difficultyGate: ${report.difficultyGate.evaluated ? 'PASS' : 'N/A'} (T1-T10 hpLost=${String(report.difficultyGate.hpLostThroughTide10 ?? 'n/a')})`,
         ];
 
+  const startTideNote = (g.startTide ?? null) !== null ? ` startTide=T${g.startTide}` : '';
+  const preAppliedCount = g.preAppliedUpgrades?.length ?? 0;
+  const preAppliedNote = preAppliedCount > 0 ? `(pre=${preAppliedCount})` : '';
+  const seenKindsStr = Object.entries(g.seenAshlingKinds ?? {})
+    .map(([kind, count]) => `${kind}:${count}`)
+    .join(', ');
+  const coverageWarnings: string[] = [];
+  if ((g.unrecognizedAshlingKinds?.length ?? 0) > 0) {
+    coverageWarnings.push(`unrecognizedAshlings=[${g.unrecognizedAshlingKinds.join(', ')}]`);
+  }
+  if ((g.unrecognizedOfferedCardIds?.length ?? 0) > 0) {
+    coverageWarnings.push(`unrecognizedCards=[${g.unrecognizedOfferedCardIds.join(', ')}]`);
+  }
+  const coverageLine = `  coverage: seenKinds=${seenKindsStr || 'none'}${coverageWarnings.length > 0 ? ` WARN(${coverageWarnings.join('; ')})` : ''}`;
+  const gameHashStr = `${env.gameTreeHash ?? 'n/a'}${env.gameDirty === true ? '(dirty)' : ''}`;
+
   return [
-    `[${label}] outcome=${g.outcome} turret=${g.turretId} (sim=${g.simTurretId}, confirmed=${g.selectedTurretConfirmed ?? 'n/a'}, load=${g.metaLoadStatus ?? 'n/a'}) policy=${env.policyVersion} seed=${String(g.seed)}/${g.requestedSeed} hp=${String(g.finalHp ?? 'n/a')}/${String(g.maxHp ?? 'n/a')} ash=+${String(g.lastRunAshEarned ?? 'n/a')}`,
-    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(g.redlineFrameRatio * 100).toFixed(1)}% overheated=${(g.overheatedFrameRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
+    `[${label}] outcome=${g.outcome} turret=${g.turretId} (sim=${g.simTurretId}, confirmed=${g.selectedTurretConfirmed ?? 'n/a'}, load=${g.metaLoadStatus ?? 'n/a'}) policy=${env.policyVersion} seed=${String(g.seed)}/${g.requestedSeed}${startTideNote} hp=${String(g.finalHp ?? 'n/a')}/${String(g.maxHp ?? 'n/a')} ash=+${String(g.lastRunAshEarned ?? 'n/a')} vp=${env.viewport.width}x${env.viewport.height}@${env.viewport.dpr}x pace=${env.pace} tpf=${report.ticksPerFrame} noHitstop=${String(report.noHitstop)} game=${gameHashStr}`,
+    `  gameplay: tide=${g.finalTide} tick=${g.finalTick} frames=${g.renderedFrames}(measured=${g.measuredFrames}${warmupNote}) kills=${g.kills} redline=${(g.redlineFrameRatio * 100).toFixed(1)}% overheated=${(g.overheatedFrameRatio * 100).toFixed(1)}% overheats=${g.overheatCount} throttleDown=${g.throttleDownCount} throttleUp=${g.throttleUpCount}(obs=${g.observedThrottleChanges}) upgrades=${g.upgradesPickedCount}${preAppliedNote} boss=${g.bossEncounters.length > 0 ? g.bossEncounters.map((b) => `T${b.tide}:${b.defeated ? 'defeated' : 'alive'}`).join(',') : 'no'} damageOverlapsPeak=${g.damageOverlapsPeak} consoleErrors=${g.consoleErrorCount}`,
     `  hpByTide: ${hpCurve || 'none'}`,
     ...diffGateLines,
     `  peaksByTide: ${peaks || 'none'}`,
-    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} fps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
+    coverageLine,
+    `  perf: wall=${(p.wallDurationMs / 1000).toFixed(2)}s${pauseNote} fps=${p.effectiveFps} rafDt(p50/p95/p99)=${p.rafDtMs.p50}/${p.rafDtMs.p95}/${p.rafDtMs.p99}ms combatWork(p50/p95/p99)=${p.combatFrameWorkMs.p50}/${p.combatFrameWorkMs.p95}/${p.combatFrameWorkMs.p99}ms simActive=${p.simActiveCombatFrameWorkMs.p50}/${p.simActiveCombatFrameWorkMs.p95}/${p.simActiveCombatFrameWorkMs.p99}ms frz=${(p.hitstopFrozenFrameRatio * 100).toFixed(1)}% longTasks(boot=${p.bootLongTaskCount}/combat=${p.combatLongTaskCount}, combatMax=${p.combatMaxLongTaskMs}ms) heapSlope=${p.heapSummary.slopeMbPer1kFrames ?? 'n/a'}MB/1kf gcDelta=${p.cdpRetainedDeltaMb ?? 'n/a'}MB cdpHeap=${p.cdpJsHeapUsedMb ?? 'n/a'}MB coi=${env.crossOriginIsolated} timerRes=${env.timerResolutionMs}ms renderer=${env.rendererType}`,
     `  screenshots (${report.screenshots.length}): ${report.screenshots.map((s) => `${s.key}=${s.path}(${s.bytes}B)`).join(' | ') || 'none'}`,
   ].join('\n');
 }
@@ -490,6 +531,7 @@ async function main(): Promise<void> {
     policy: args.policy,
     ...(args.noHitstop !== undefined ? { noHitstop: args.noHitstop } : {}),
     ...(args.unlockAllCards ? { unlockAllCards: true } : {}),
+    ...(args.startTide !== undefined ? { startTide: args.startTide } : {}),
     ticksPerFrame: args.ticksPerFrame,
     viewportWidth: args.viewportWidth,
     viewportHeight: args.viewportHeight,

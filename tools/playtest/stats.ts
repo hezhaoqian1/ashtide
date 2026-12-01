@@ -1,3 +1,4 @@
+import { createBotPolicyRuntime } from './bot-policy.ts';
 import type {
   BossEncounterRecord,
   CdpHeapTimelineSample,
@@ -205,11 +206,13 @@ function compareNumberMap(
   });
   for (let i = 0; i < allKeys.length; i += 1) {
     const key = allKeys[i]!;
-    if (a[key] !== b[key]) {
+    const aVal = Object.prototype.hasOwnProperty.call(a, key) ? a[key] : undefined;
+    const bVal = Object.prototype.hasOwnProperty.call(b, key) ? b[key] : undefined;
+    if (aVal !== bVal) {
       mismatches.push({
         field: `${prefix}.${key}`,
-        run1: a[key] ?? null,
-        run2: b[key] ?? null,
+        run1: aVal ?? null,
+        run2: bVal ?? null,
       });
     }
   }
@@ -379,6 +382,24 @@ function compareDeathContext(
   return mismatches;
 }
 
+function compareStringList(
+  field: string,
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): readonly DeterminismMismatch[] {
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) {
+    return [{ field, run1: left, run2: right }];
+  }
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) {
+      return [{ field, run1: left, run2: right }];
+    }
+  }
+  return [];
+}
+
 /**
  * Verifies strict equality of all deterministic gameplay metrics across two isolated runs.
  */
@@ -397,12 +418,15 @@ export function compareDeterminism(
   }> = [
     { field: 'mode', v1: run1.mode, v2: run2.mode },
     { field: 'noHitstop', v1: run1.noHitstop, v2: run2.noHitstop },
+    { field: 'unlockAllCards', v1: run1.environment.unlockAllCards, v2: run2.environment.unlockAllCards },
     { field: 'outcome', v1: g1.outcome, v2: g2.outcome },
     { field: 'turretId', v1: g1.turretId, v2: g2.turretId },
     { field: 'simTurretId', v1: g1.simTurretId, v2: g2.simTurretId },
     { field: 'policy', v1: g1.policy, v2: g2.policy },
     { field: 'requestedSeed', v1: g1.requestedSeed, v2: g2.requestedSeed },
     { field: 'seed', v1: g1.seed, v2: g2.seed },
+    { field: 'requestedStartTide', v1: g1.requestedStartTide ?? null, v2: g2.requestedStartTide ?? null },
+    { field: 'startTide', v1: g1.startTide ?? null, v2: g2.startTide ?? null },
     { field: 'ticksPerFrame', v1: run1.ticksPerFrame, v2: run2.ticksPerFrame },
     { field: 'finalTide', v1: g1.finalTide, v2: g2.finalTide },
     { field: 'finalTick', v1: g1.finalTick, v2: g2.finalTick },
@@ -429,6 +453,7 @@ export function compareDeterminism(
     { field: 'consoleErrorCount', v1: g1.consoleErrorCount, v2: g2.consoleErrorCount },
     { field: 'metaLoadStatus', v1: g1.metaLoadStatus, v2: g2.metaLoadStatus },
     { field: 'selectedTurretConfirmed', v1: g1.selectedTurretConfirmed, v2: g2.selectedTurretConfirmed },
+    { field: 'unlockedCardCount', v1: g1.unlockedCardCount, v2: g2.unlockedCardCount },
   ];
 
   for (let i = 0; i < scalarChecks.length; i += 1) {
@@ -455,6 +480,32 @@ export function compareDeterminism(
   }
 
   mismatches.push(...compareUpgradePicks(g1.upgradesPicked, g2.upgradesPicked));
+  mismatches.push(
+    ...compareStringList('appliedUpgrades', g1.appliedUpgrades, g2.appliedUpgrades),
+  );
+  mismatches.push(
+    ...compareStringList('preAppliedUpgrades', g1.preAppliedUpgrades, g2.preAppliedUpgrades),
+  );
+  mismatches.push(
+    ...compareNumberMap('seenAshlingKinds', g1.seenAshlingKinds ?? {}, g2.seenAshlingKinds ?? {}),
+  );
+  mismatches.push(
+    ...compareNumberMap('offeredCardIds', g1.offeredCardIds ?? {}, g2.offeredCardIds ?? {}),
+  );
+  mismatches.push(
+    ...compareStringList(
+      'unrecognizedAshlingKinds',
+      g1.unrecognizedAshlingKinds,
+      g2.unrecognizedAshlingKinds,
+    ),
+  );
+  mismatches.push(
+    ...compareStringList(
+      'unrecognizedOfferedCardIds',
+      g1.unrecognizedOfferedCardIds,
+      g2.unrecognizedOfferedCardIds,
+    ),
+  );
   mismatches.push(
     ...compareNumberMap('peakConcurrentByTide', g1.peakConcurrentByTide, g2.peakConcurrentByTide),
   );
@@ -508,7 +559,8 @@ export function evaluateDifficultyGate(
   const roundedLossThroughT9 = sawAnyTideUpTo9 ? roundMetric(hpLostThroughTide9, 2) : null;
   const roundedLossThroughT10 = sawAnyTideUpTo10 ? roundMetric(hpLostThroughTide10, 2) : null;
 
-  if (mode !== 'normal') {
+  const effectiveStartTide = gameplay.startTide ?? gameplay.requestedStartTide ?? null;
+  if (mode !== 'normal' || effectiveStartTide !== null) {
     return {
       evaluated: false,
       passed: true,
@@ -558,11 +610,27 @@ export function evaluateDifficultyGate(
     });
   }
 
-  // Alarm 3 (C4-1): Dumb tier clears Tide 10 with trivial <= 10% maxHp total loss across T1..T10
+  // Alarm 3 (C4-1 / R26-4.1): Dumb tier reaches Tide 10+ with trivial <= 5% maxHp total loss across T1..T9
   const maxHpRef =
     gameplay.maxHp !== null && Number.isFinite(gameplay.maxHp) && gameplay.maxHp > 0
       ? gameplay.maxHp
       : 120;
+  if (
+    gameplay.policy === 'dumb' &&
+    gameplay.finalTide >= 10 &&
+    sawAnyTideUpTo9 &&
+    roundedLossThroughT9 !== null &&
+    roundedLossThroughT9 > 0 &&
+    roundedLossThroughT9 <= Math.round(maxHpRef * 0.05)
+  ) {
+    alarms.push({
+      code: 'dumb_low_pressure_t1_t9',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 笨档抵达第 10 潮前 T1–T9 累计仅掉血 ${roundedLossThroughT9}（<= 5% 最大耐久 ${maxHpRef}，最终 T${gameplay.finalTide} ${gameplay.outcome}），请 @tide-sys 核查前中盘压迫不足！`,
+    });
+  }
+
+  // Alarm 4 (C4-1): Dumb tier clears Tide 10 with trivial <= 10% maxHp total loss across T1..T10
   if (
     gameplay.policy === 'dumb' &&
     clearedTide10 &&
@@ -577,7 +645,16 @@ export function evaluateDifficultyGate(
     });
   }
 
-  // Alarm 4 (C4-1): Dumb tier beats the entire 20-tide run without throttle control or smart drafting
+  // Alarm 5 (R26-4.1): Dumb tier clears T15 Boss (reaches T16+) without throttle control or smart drafting
+  if (gameplay.policy === 'dumb' && gameplay.finalTide >= 16 && gameplay.outcome !== 'victory') {
+    alarms.push({
+      code: 'dumb_cleared_t15',
+      notify: '@tide-sys',
+      message: `[DIFFICULTY ALARM] ${gameplay.turretId} (seed=${seedLabel}) 笨档（绝不换档/恒选首卡）连破 T5/T10/T15 Boss 抵达 T${gameplay.finalTide}（过热 ${gameplay.overheatCount} 次），请 @tide-sys 核查中后盘难度失衡！`,
+    });
+  }
+
+  // Alarm 6 (C4-1): Dumb tier beats the entire 20-tide run without throttle control or smart drafting
   if (gameplay.policy === 'dumb' && gameplay.outcome === 'victory') {
     alarms.push({
       code: 'dumb_cleared_t20',
@@ -610,8 +687,9 @@ export function evaluateDifficultyGate(
 }
 
 /**
- * Cross-policy sanity gate (C4-1): flags bot regressions where `tactical` underperforms `dumb`
- * on the same turret/seed or starves in Tier 0 (> 65% of combat frames).
+ * Cross-policy sanity gate (C4-1 / R26-3.3 / R26-4.1): validates pair provenance parity
+ * (policy roles, normal mode, turret, seed, hitstop, card pool, gameTreeHash), flags bot
+ * regressions where `tactical` underperforms `dumb`, starves in Tier 0 (> 65%), or overheats.
  */
 export function evaluatePolicyPairGate(
   dumbReport: PlaytestRunReport,
@@ -620,6 +698,181 @@ export function evaluatePolicyPairGate(
   const alarms: PolicyPairGateAlarm[] = [];
   const d = dumbReport.gameplay;
   const t = tacticalReport.gameplay;
+
+  const provenanceIssues: string[] = [];
+  if (dumbReport.mode !== 'normal' || tacticalReport.mode !== 'normal') {
+    provenanceIssues.push(`mode=(${dumbReport.mode}, ${tacticalReport.mode})`);
+  }
+  if (d.policy !== 'dumb' || dumbReport.policy !== 'dumb') {
+    provenanceIssues.push(`dumbReport.policy=${d.policy}`);
+  }
+  if (t.policy !== 'tactical' || tacticalReport.policy !== 'tactical') {
+    provenanceIssues.push(`tacticalReport.policy=${t.policy}`);
+  }
+  if (d.outcome === 'timeout' || t.outcome === 'timeout') {
+    provenanceIssues.push(`outcome=(${d.outcome}, ${t.outcome})`);
+  }
+  if (d.metaLoadStatus !== 'ok' || t.metaLoadStatus !== 'ok') {
+    provenanceIssues.push(
+      `metaLoadStatus=(${String(d.metaLoadStatus)}, ${String(t.metaLoadStatus)})`,
+    );
+  }
+  if (d.selectedTurretConfirmed !== d.turretId || t.selectedTurretConfirmed !== t.turretId) {
+    provenanceIssues.push(
+      `confirmedTurret=(${String(d.selectedTurretConfirmed)}/${d.turretId}, ${String(t.selectedTurretConfirmed)}/${t.turretId})`,
+    );
+  }
+  if (
+    d.consoleErrorCount > 0 ||
+    dumbReport.consoleErrors.length > 0 ||
+    t.consoleErrorCount > 0 ||
+    tacticalReport.consoleErrors.length > 0
+  ) {
+    provenanceIssues.push(
+      `consoleErrors=(${Math.max(d.consoleErrorCount, dumbReport.consoleErrors.length)}, ${Math.max(t.consoleErrorCount, tacticalReport.consoleErrors.length)})`,
+    );
+  }
+  if (d.turretId !== t.turretId) {
+    provenanceIssues.push(`turret=(${d.turretId}, ${t.turretId})`);
+  }
+  if (
+    d.seed === null ||
+    t.seed === null ||
+    d.seed !== d.requestedSeed ||
+    t.seed !== t.requestedSeed ||
+    d.seed !== t.seed ||
+    d.requestedSeed !== t.requestedSeed
+  ) {
+    provenanceIssues.push(
+      `seed=(${String(d.seed)}/${d.requestedSeed}, ${String(t.seed)}/${t.requestedSeed})`,
+    );
+  }
+  if (dumbReport.noHitstop !== tacticalReport.noHitstop) {
+    provenanceIssues.push(`noHitstop=(${String(dumbReport.noHitstop)}, ${String(tacticalReport.noHitstop)})`);
+  }
+  const dumbReportedStart = d.startTide ?? null;
+  const tactReportedStart = t.startTide ?? null;
+  const dumbRequestedStart = d.requestedStartTide ?? dumbReport.environment.startTide ?? null;
+  const tactRequestedStart = t.requestedStartTide ?? tacticalReport.environment.startTide ?? null;
+  if (dumbReportedStart !== tactReportedStart || dumbRequestedStart !== tactRequestedStart) {
+    provenanceIssues.push(
+      `startTide=(${String(dumbReportedStart)}/${String(dumbRequestedStart)}, ${String(tactReportedStart)}/${String(tactRequestedStart)})`,
+    );
+  }
+  if (dumbReport.ticksPerFrame !== tacticalReport.ticksPerFrame) {
+    provenanceIssues.push(
+      `ticksPerFrame=(${dumbReport.ticksPerFrame}, ${tacticalReport.ticksPerFrame})`,
+    );
+  }
+  if (
+    Boolean(dumbReport.environment.unlockAllCards) !==
+      Boolean(tacticalReport.environment.unlockAllCards) ||
+    (d.unlockedCardCount ?? null) !== (t.unlockedCardCount ?? null)
+  ) {
+    provenanceIssues.push(
+      `cardPool=(${String(Boolean(dumbReport.environment.unlockAllCards))}/${String(d.unlockedCardCount ?? null)}, ${String(Boolean(tacticalReport.environment.unlockAllCards))}/${String(t.unlockedCardCount ?? null)})`,
+    );
+  }
+  if (
+    dumbReport.environment.gameTreeHash === null ||
+    tacticalReport.environment.gameTreeHash === null ||
+    dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash
+  ) {
+    provenanceIssues.push(
+      `gameTreeHash=(${String(dumbReport.environment.gameTreeHash)}, ${String(tacticalReport.environment.gameTreeHash)})`,
+    );
+  }
+  if (
+    dumbReport.environment.gameDirty === true ||
+    tacticalReport.environment.gameDirty === true ||
+    dumbReport.environment.gameDirty !== tacticalReport.environment.gameDirty
+  ) {
+    provenanceIssues.push(
+      `gameDirty=(${String(dumbReport.environment.gameDirty)}, ${String(tacticalReport.environment.gameDirty)})`,
+    );
+  }
+  if (
+    dumbReport.environment.qaHarnessTreeHash === null ||
+    tacticalReport.environment.qaHarnessTreeHash === null ||
+    dumbReport.environment.qaHarnessTreeHash !== tacticalReport.environment.qaHarnessTreeHash
+  ) {
+    provenanceIssues.push(
+      `qaHarnessTreeHash=(${String(dumbReport.environment.qaHarnessTreeHash)}, ${String(tacticalReport.environment.qaHarnessTreeHash)})`,
+    );
+  }
+  if (
+    dumbReport.environment.qaHarnessDirty === true ||
+    tacticalReport.environment.qaHarnessDirty === true ||
+    dumbReport.environment.qaHarnessDirty !== tacticalReport.environment.qaHarnessDirty
+  ) {
+    provenanceIssues.push(
+      `qaHarnessDirty=(${String(dumbReport.environment.qaHarnessDirty)}, ${String(tacticalReport.environment.qaHarnessDirty)})`,
+    );
+  }
+  const botRuntime = createBotPolicyRuntime();
+  const expectedDumbVersion = botRuntime.getPolicyVersion('dumb');
+  const expectedTactVersion = botRuntime.getPolicyVersion('tactical');
+  if (
+    dumbReport.environment.policyVersion !== expectedDumbVersion ||
+    tacticalReport.environment.policyVersion !== expectedTactVersion
+  ) {
+    provenanceIssues.push(
+      `policyVersion=(${dumbReport.environment.policyVersion}, ${tacticalReport.environment.policyVersion})`,
+    );
+  }
+  if (d.warmupFrames !== t.warmupFrames) {
+    provenanceIssues.push(`warmupFrames=(${d.warmupFrames}, ${t.warmupFrames})`);
+  }
+  if (
+    dumbReport.environment.viewport.width !== tacticalReport.environment.viewport.width ||
+    dumbReport.environment.viewport.height !== tacticalReport.environment.viewport.height ||
+    dumbReport.environment.viewport.dpr !== tacticalReport.environment.viewport.dpr
+  ) {
+    provenanceIssues.push(
+      `viewport=(${dumbReport.environment.viewport.width}x${dumbReport.environment.viewport.height}@${dumbReport.environment.viewport.dpr}x, ${tacticalReport.environment.viewport.width}x${tacticalReport.environment.viewport.height}@${tacticalReport.environment.viewport.dpr}x)`,
+    );
+  }
+  if (dumbReport.environment.pace !== tacticalReport.environment.pace) {
+    provenanceIssues.push(`pace=(${dumbReport.environment.pace}, ${tacticalReport.environment.pace})`);
+  }
+  if (dumbReport.environment.rendererType !== tacticalReport.environment.rendererType) {
+    provenanceIssues.push(
+      `rendererType=(${dumbReport.environment.rendererType}, ${tacticalReport.environment.rendererType})`,
+    );
+  }
+  if (dumbReport.environment.crossOriginIsolated !== tacticalReport.environment.crossOriginIsolated) {
+    provenanceIssues.push(
+      `crossOriginIsolated=(${String(dumbReport.environment.crossOriginIsolated)}, ${String(tacticalReport.environment.crossOriginIsolated)})`,
+    );
+  }
+  if (dumbReport.environment.chromeVersion !== tacticalReport.environment.chromeVersion) {
+    provenanceIssues.push(
+      `chromeVersion=(${String(dumbReport.environment.chromeVersion)}, ${String(tacticalReport.environment.chromeVersion)})`,
+    );
+  }
+  if (dumbReport.environment.webglRenderer !== tacticalReport.environment.webglRenderer) {
+    provenanceIssues.push(
+      `webglRenderer=(${String(dumbReport.environment.webglRenderer)}, ${String(tacticalReport.environment.webglRenderer)})`,
+    );
+  }
+  if (dumbReport.environment.platform !== tacticalReport.environment.platform) {
+    provenanceIssues.push(
+      `platform=(${dumbReport.environment.platform}, ${tacticalReport.environment.platform})`,
+    );
+  }
+  if (dumbReport.environment.screenshotsEnabled !== tacticalReport.environment.screenshotsEnabled) {
+    provenanceIssues.push(
+      `screenshotsEnabled=(${String(dumbReport.environment.screenshotsEnabled)}, ${String(tacticalReport.environment.screenshotsEnabled)})`,
+    );
+  }
+  if (provenanceIssues.length > 0) {
+    alarms.push({
+      code: 'pair_provenance_mismatch',
+      notify: '@tide-qa',
+      message: `[BOT GATE ALARM] Incomparable policy pair — provenance mismatch: ${provenanceIssues.join(', ')}`,
+    });
+  }
+
   const combatFrames = Math.max(
     t.combatFrames,
     t.throttleTierFrames[0] +
@@ -632,11 +885,22 @@ export function evaluatePolicyPairGate(
 
   const dumbWon = d.outcome === 'victory';
   const tacticalWon = t.outcome === 'victory';
-  if ((dumbWon && !tacticalWon) || (!dumbWon && !tacticalWon && t.finalTide <= d.finalTide)) {
+  const tiedJumpStartTide =
+    dumbReportedStart !== null &&
+    dumbReportedStart === tactReportedStart &&
+    d.finalTide === dumbReportedStart &&
+    t.finalTide === tactReportedStart;
+  const tacticalBeatDumbOnTiedLoss = tiedJumpStartTide && t.kills > d.kills;
+  if (
+    (dumbWon && !tacticalWon) ||
+    (!dumbWon &&
+      !tacticalWon &&
+      (t.finalTide < d.finalTide || (t.finalTide === d.finalTide && !tacticalBeatDumbOnTiedLoss)))
+  ) {
     alarms.push({
       code: 'tactical_underperformed_dumb',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide}) did not outperform dumb (${d.outcome} T${d.finalTide}) — check bot policy / drafting regressions!`,
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical (${t.outcome} T${t.finalTide} kills=${t.kills}) did not outperform dumb (${d.outcome} T${d.finalTide} kills=${d.kills}) — check bot policy / drafting regressions!`,
     });
   }
 
@@ -645,6 +909,14 @@ export function evaluatePolicyPairGate(
       code: 'bot_tier0_starvation',
       notify: '@tide-qa',
       message: `[BOT GATE ALARM] ${t.turretId} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 — check Redline upshift logic!`,
+    });
+  }
+
+  if (t.overheatCount > 0) {
+    alarms.push({
+      code: 'bot_tactical_overheated',
+      notify: '@tide-qa',
+      message: `[BOT GATE ALARM] ${t.turretId} (seed=${String(t.seed ?? t.requestedSeed)}) tactical suffered ${t.overheatCount} overheat(s) — check throttle ceiling / downshift holdFire logic!`,
     });
   }
 

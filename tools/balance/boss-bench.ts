@@ -5,6 +5,7 @@
  */
 
 import {
+  CARD_BY_ID,
   FIELD_TUNING_BY_ID,
   RULE_CARD_DRAFT_TIDES,
   TIDEBRINGERS,
@@ -19,6 +20,7 @@ import {
   TOP_ENGAGE_Y,
   TURRET_X,
   applyFieldTuning,
+  applyUpgradeCard,
   createSimState,
   getDefaultTideConfig,
   getThrottleTierSpec,
@@ -87,7 +89,7 @@ export interface BossBenchmarkOptions {
   readonly seed?: number;
   /** Turret filter ('all' or a specific TurretId). Defaults to 'all'. */
   readonly turret?: TurretId | 'all';
-  /** Progression scaling mode ('scaled' applies milestone field tunings; 'raw' uses unscaled base turret). Defaults to 'scaled'. */
+  /** Progression scaling mode ('scaled' applies milestone field tunings plus canonical Tide 20 rule cards; 'raw' uses unscaled base turret). Defaults to 'scaled'. */
   readonly mode?: BossBenchMode;
   /** Safety tick cap per encounter (60 ticks/sec). Defaults to 14400 (240s). */
   readonly maxTicks?: number;
@@ -100,6 +102,7 @@ export interface BossEncounterRunMetrics {
   readonly runSeed: number;
   readonly mode: BossBenchMode;
   readonly appliedTunings: readonly string[];
+  readonly appliedRuleCards: readonly string[];
   readonly bossKilled: boolean;
   readonly tideCleared: boolean;
   readonly timedOut: boolean;
@@ -247,6 +250,65 @@ export function getFieldTuningLoadoutForTide(
     picks.push('tuning-bulkhead-brace');
   }
 
+  return picks;
+}
+
+// Non-tide-start combat cards only (createSimState begins the tide before cards apply)
+const TIDE20_RULE_CARD_PRIORITY: readonly string[] = [
+  'ballistics-trifurcate-prism',
+  'chassis-kill-vent',
+  'survival-redline-adrenaline',
+  'ballistics-ricochet-edge',
+  'ballistics-shrapnel-deathburst',
+  'ballistics-sniper-horizon',
+  'chassis-alternating-barrels',
+  'survival-ablative-plates',
+  'survival-recoil-bulwark',
+  'survival-emergency-purge-shield',
+  'survival-reactive-counterbarrage',
+  'ballistics-gravity-tether',
+];
+
+const TIDE20_RULE_CARD_COUNT = 8;
+
+/**
+ * Returns the deterministic rule-card loadout for endgame Tide 20 scaled benchmarks.
+ * Earlier milestone tides (T5/T10/T15) and non-'scaled' modes return [] to preserve strict
+ * baseline compatibility and field-tuning-only comparison semantics.
+ */
+export function getRuleCardLoadoutForTide(
+  tideNumber: number,
+  mode: BossBenchMode,
+  turretId: TurretId,
+): readonly string[] {
+  if (mode !== 'scaled' || !Number.isFinite(tideNumber) || Math.trunc(tideNumber) < 20) {
+    return [];
+  }
+  const safeTide = Math.trunc(tideNumber);
+  const picks: string[] = [];
+  const usedGroups = new Set<string>();
+  for (let i = 0; i < TIDE20_RULE_CARD_PRIORITY.length && picks.length < TIDE20_RULE_CARD_COUNT; i += 1) {
+    const id = TIDE20_RULE_CARD_PRIORITY[i]!;
+    const card = CARD_BY_ID[id];
+    if (card === undefined) {
+      continue;
+    }
+    const minTide = card.draftPolicy.minTide ?? 1;
+    if (safeTide < minTide) {
+      continue;
+    }
+    if (card.draftPolicy.excludedTurrets?.includes(turretId)) {
+      continue;
+    }
+    const group = card.draftPolicy.exclusiveGroup;
+    if (group !== undefined && usedGroups.has(group)) {
+      continue;
+    }
+    if (group !== undefined) {
+      usedGroups.add(group);
+    }
+    picks.push(id);
+  }
   return picks;
 }
 
@@ -565,6 +627,15 @@ export function runSingleBossEncounter(
     }
   }
 
+  const cardLoadout = getRuleCardLoadoutForTide(tideNumber, mode, turretDef.id);
+  const appliedRuleCards: string[] = [];
+  for (let i = 0; i < cardLoadout.length; i += 1) {
+    const cardId = cardLoadout[i]!;
+    if (applyUpgradeCard(state, cardId)) {
+      appliedRuleCards.push(cardId);
+    }
+  }
+
   const startingMaxHp = state.maxHp;
 
   let bossSpawnTick: number | null = null;
@@ -664,6 +735,7 @@ export function runSingleBossEncounter(
     runSeed,
     mode,
     appliedTunings,
+    appliedRuleCards,
     bossKilled,
     tideCleared,
     timedOut,
@@ -954,6 +1026,28 @@ export function formatBossBenchmarkMarkdown(
   lines.push(
     `- **Scaling Loadouts** (\`applyFieldTuning\`): ${report.byTide.map((t) => `T${t.tideNumber}=${fmtTuningSummary(t.tuningLoadout)}`).join(' | ')}`,
   );
+  const ruleCardSummaries: string[] = [];
+  for (let i = 0; i < report.byTide.length; i += 1) {
+    const tideNum = report.byTide[i]!.tideNumber;
+    const perTurret = new Map<string, number>();
+    for (let r = 0; r < report.runs.length; r += 1) {
+      const run = report.runs[r]!;
+      if (run.tideNumber === tideNum && run.appliedRuleCards.length > 0 && !perTurret.has(run.turretId)) {
+        perTurret.set(run.turretId, run.appliedRuleCards.length);
+      }
+    }
+    if (perTurret.size > 0) {
+      const counts = [...perTurret.values()];
+      const allSame = counts.every((c) => c === counts[0]);
+      const countSummary = allSame ? `+${counts[0]} rule cards/turret` : `${counts.join('/')} rule cards`;
+      ruleCardSummaries.push(`T${tideNum}=${countSummary}`);
+    }
+  }
+  if (ruleCardSummaries.length > 0) {
+    lines.push(
+      `- **Rule Card Loadouts** (\`applyUpgradeCard\`): ${ruleCardSummaries.join(' | ')}`,
+    );
+  }
   lines.push('');
 
   lines.push('### Per-Tide Aggregate');

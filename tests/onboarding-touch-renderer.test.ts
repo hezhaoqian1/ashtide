@@ -10,6 +10,7 @@ import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
   ONBOARDING_BANNER_BOSS_Y,
+  ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
   ONBOARDING_ROAD_GUIDE_Y,
   ONBOARDING_STEP_BADGE_HEIGHT,
@@ -912,15 +913,143 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     expect(rectsOverlap(DEFAULT_THROTTLE_HIGHLIGHT_RECT, audioPill)).toBe(false);
   });
 
-  it('Audit D5 & D7: keeps COMBAT_A11Y_TOAST_Y clear of DEFENSE_LINE_Y and TOUCH_COOL_PAD_RECT and defers onboarding banner during active tide banners', () => {
-    // Combat a11y toast Y sits cleanly in the corridor between DEFENSE_LINE_Y (820) and TOUCH_COOL_PAD_RECT (846)
-    expect(COMBAT_A11Y_TOAST_Y).toBe(834);
-    expect(COMBAT_A11Y_TOAST_Y).toBeGreaterThan(DEFENSE_LINE_Y);
+  it('Audit DEFECT-5: deferBanner: true suppresses top-band banner & confirm plates while keeping road_aim, throttle_bar, and upgrade_cards spatial cues intact', () => {
+    const ctrl = new OnboardingFlowController({ initialProgress: DEFAULT_ONBOARDING_PROGRESS });
+
+    // 1. Step 1 (road_aim, bannerVisible: true) under both normal & boss bar layouts
+    const aimView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 250,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    for (const bossBarActive of [false, true]) {
+      const rec = createStrictRecorder();
+      drawOnboardingCue(rec.g, {
+        view: aimView,
+        bossBarActive,
+        flashEnabled: true,
+        flashIntensity: 1,
+        deferBanner: true,
+      });
+      assertCleanRecorder(rec);
+      assertInsideViewport(rec);
+      expect(rec.rects.filter((r) => r.y < 160)).toHaveLength(0);
+      // Mid-highway road_aim track + end ticks + pip + 2 chevrons around y=470 still draw
+      expect(rec.rects.length).toBe(4);
+      expect(rec.tris.length).toBe(2);
+      for (const r of rec.rects) {
+        expect(Math.abs(r.y + r.h * 0.5 - ONBOARDING_ROAD_GUIDE_Y)).toBeLessThanOrEqual(4);
+      }
+      for (const tri of rec.tris) {
+        const midY = (tri.y0 + tri.y1 + tri.y2) / 3;
+        expect(Math.abs(midY - ONBOARDING_ROAD_GUIDE_Y)).toBeLessThanOrEqual(8);
+      }
+    }
+
+    // 2. Step 2 (throttle_bar) BOTH while green showingConfirm is active AND after confirm fades
+    ctrl.recordAimMove(200, 460);
+    ctrl.recordAimMove(270, 460);
+    ctrl.recordHit();
+    const throttleWithConfirm = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 400,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(throttleWithConfirm.bannerVisible).toBe(true);
+    expect(throttleWithConfirm.confirmAlpha).toBeGreaterThan(0.01);
+
+    for (const bossBarActive of [false, true]) {
+      const rec = createStrictRecorder();
+      drawOnboardingCue(rec.g, {
+        view: throttleWithConfirm,
+        bossBarActive,
+        flashEnabled: true,
+        flashIntensity: 1,
+        deferBanner: true,
+      });
+      assertCleanRecorder(rec);
+      assertInsideViewport(rec);
+      expect(rec.rects.filter((r) => r.y < 160)).toHaveLength(0);
+      // Throttle highlight bracket at y=912 (4 border rects) + downward triangle still draw
+      expect(rec.rects.length).toBe(4);
+      expect(rec.tris.length).toBe(1);
+      expect(rec.rects.some((r) => r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y)).toBe(true);
+    }
+
+    // 3. Step 3 (upgrade_cards) skips top banner plate while keeping card highlight rim
+    const upgradeView = ctrl.getViewState({
+      phase: 'upgrade',
+      isTouchMode: true,
+      visualTimeMs: 900,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    const cardRect: TouchRect = { x: 40, y: 204, w: 460, h: 140 };
+    const recUpgrade = createStrictRecorder();
+    drawOnboardingCue(recUpgrade.g, {
+      view: upgradeView,
+      bossBarActive: false,
+      flashEnabled: true,
+      flashIntensity: 1,
+      upgradeHighlightRect: cardRect,
+      deferBanner: true,
+    });
+    assertCleanRecorder(recUpgrade);
+    assertInsideViewport(recUpgrade);
+    expect(recUpgrade.rects.filter((r) => r.y < 160)).toHaveLength(0);
+    expect(recUpgrade.rects.length).toBe(4);
+    expect(recUpgrade.rects.some((r) => r.y === cardRect.y)).toBe(true);
+
+    // 4. Confirm-only done toast (bannerVisible=false, showingConfirm=true) emits 0 draw calls when deferBanner: true
+    ctrl.recordThrottleChange();
+    ctrl.recordCardPicked();
+    const doneToastView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1200,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(doneToastView.bannerVisible).toBe(false);
+    expect(doneToastView.confirmAlpha).toBeGreaterThan(0.01);
+    const recDoneDeferred = createStrictRecorder();
+    drawOnboardingCue(recDoneDeferred.g, {
+      view: doneToastView,
+      bossBarActive: false,
+      flashEnabled: true,
+      flashIntensity: 1,
+      deferBanner: true,
+    });
+    expect(recDoneDeferred.getTotalCalls()).toBe(0);
+
+    // 5. deferBanner: false preserves top-band banner plate & badge
+    const recNotDeferred = createStrictRecorder();
+    drawOnboardingCue(recNotDeferred.g, {
+      view: aimView,
+      bossBarActive: false,
+      flashEnabled: true,
+      flashIntensity: 1,
+      deferBanner: false,
+    });
+    assertCleanRecorder(recNotDeferred);
+    expect(recNotDeferred.rects.filter((r) => r.y < 160).length).toBe(6);
+  });
+
+  it('Audit D5, D7 & DEFECT-8: keeps COMBAT_A11Y_TOAST_Y at exact midpoint 836 (>= 2px clearance for 16px text) and defers onboarding banner during active tide banners', () => {
+    // Combat a11y toast Y sits at exact midpoint between defense hazard stripe bottom (DEFENSE_LINE_Y + 6 = 826) and TOUCH_COOL_PAD_RECT.y (846)
+    const hazardStripeBottom = DEFENSE_LINE_Y + 6;
+    expect(COMBAT_A11Y_TOAST_Y).toBe(836);
+    expect(COMBAT_A11Y_TOAST_Y).toBe((hazardStripeBottom + TOUCH_COOL_PAD_RECT.y) / 2);
+    expect(COMBAT_A11Y_TOAST_Y).toBeGreaterThan(hazardStripeBottom);
     expect(COMBAT_A11Y_TOAST_Y).toBeLessThan(TOUCH_COOL_PAD_RECT.y);
-    // 11px bold text with 3px stroke (~14px tall, +/-7px around center) clears both boundaries and heat strip (884..888)
-    const toastHalfH = 7;
-    expect(COMBAT_A11Y_TOAST_Y - toastHalfH).toBeGreaterThan(DEFENSE_LINE_Y);
-    expect(COMBAT_A11Y_TOAST_Y + toastHalfH).toBeLessThan(TOUCH_COOL_PAD_RECT.y);
+    // 16px-tall toast text (+/-8px -> y=828..844) clears both boundaries by >= 2px and clears cool pad heat strip (884..888)
+    const toastHalfH = 8;
+    expect(COMBAT_A11Y_TOAST_Y - toastHalfH - hazardStripeBottom).toBeGreaterThanOrEqual(2);
+    expect(TOUCH_COOL_PAD_RECT.y - (COMBAT_A11Y_TOAST_Y + toastHalfH)).toBeGreaterThanOrEqual(2);
     const coolPadHeatStripTop = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8;
     expect(COMBAT_A11Y_TOAST_Y + toastHalfH).toBeLessThan(coolPadHeatStripTop);
 
@@ -935,6 +1064,84 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     expect(shouldDeferOnboardingBanner(Number.NaN)).toBe(false);
     expect(shouldDeferOnboardingBanner(Number.POSITIVE_INFINITY)).toBe(false);
     expect(shouldDeferOnboardingBanner(Number.NEGATIVE_INFINITY)).toBe(false);
+  });
+
+  it('Ashencrown Live Law Badge clearance: ONBOARDING_BANNER_LAW_BADGE_Y=136 clears y=109..129 & Boss warning 216+, preserves Boss/normal layouts with 0 GC & 0 earcut', () => {
+    expect(ONBOARDING_BANNER_LAW_BADGE_Y).toBe(136);
+
+    const normalBanner = getOnboardingBannerRect(false, true);
+    const bossBanner = getOnboardingBannerRect(true, false);
+    const lawBanner = getOnboardingBannerRect(true, true);
+
+    // Zero stray shift when bossBarActive=false, normal Boss shift when bossLawBadgeActive=false
+    expect(normalBanner).toBe(ONBOARDING_BANNER_RECT);
+    expect(normalBanner.y).toBe(74);
+    expect(bossBanner).toBe(getOnboardingBannerRect(true));
+    expect(bossBanner.y).toBe(ONBOARDING_BANNER_BOSS_Y);
+
+    // Frozen zero-GC Law Badge banner clears Live Law Badge (109..129) by >= 7px and Boss warning (216+) by 50px
+    expect(getOnboardingBannerRect(true, true)).toBe(lawBanner);
+    expect(Object.isFrozen(lawBanner)).toBe(true);
+    expect(lawBanner.x).toBe(ONBOARDING_BANNER_RECT.x);
+    expect(lawBanner.y).toBe(136);
+    expect(lawBanner.w).toBe(ONBOARDING_BANNER_RECT.w);
+    expect(lawBanner.h).toBe(ONBOARDING_BANNER_RECT.h);
+    expect(lawBanner.y).toBeGreaterThan(129);
+    expect(lawBanner.y - 129).toBeGreaterThanOrEqual(7);
+    expect(lawBanner.y + lawBanner.h).toBe(166);
+    expect(lawBanner.y + lawBanner.h).toBeLessThan(216);
+    expect(ONBOARDING_ROAD_GUIDE_Y).toBeGreaterThan(lawBanner.y + lawBanner.h);
+
+    // Step badge aligns strictly inside Law Badge banner with zero GC
+    const lawBadge = getOnboardingStepBadgeRect(true, true);
+    expect(getOnboardingStepBadgeRect(true, true)).toBe(lawBadge);
+    expect(Object.isFrozen(lawBadge)).toBe(true);
+    expect(lawBadge.w).toBe(ONBOARDING_STEP_BADGE_WIDTH);
+    expect(lawBadge.h).toBe(ONBOARDING_STEP_BADGE_HEIGHT);
+    expect(lawBadge.y).toBe(141);
+    expect(rectContains(lawBanner, lawBadge)).toBe(true);
+    expect(getOnboardingStepBadgeRect(true, false)).toBe(getOnboardingStepBadgeRect(true));
+    expect(getOnboardingStepBadgeRect(false, true)).toBe(getOnboardingStepBadgeRect(false));
+
+    // drawOnboardingCue with bossBarActive=true & bossLawBadgeActive=true paints banner & badge strictly inside y=136..166 with 0 earcut
+    const ctrl = new OnboardingFlowController({ initialProgress: DEFAULT_ONBOARDING_PROGRESS });
+    const aimView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 250,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    const rec = createStrictRecorder();
+    drawOnboardingCue(rec.g, {
+      view: aimView,
+      bossBarActive: true,
+      bossLawBadgeActive: true,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    assertCleanRecorder(rec);
+    assertInsideViewport(rec);
+    const topBandRects = rec.rects.filter((r) => r.y < 200);
+    expect(topBandRects).toHaveLength(6); // chassis + 4 border rects + step badge
+    for (const r of topBandRects) {
+      expect(r.y).toBeGreaterThanOrEqual(136);
+      expect(r.y + r.h).toBeLessThanOrEqual(166);
+    }
+
+    // deferBanner=true still suppresses Law Badge-shifted banner while preserving mid-highway road_aim chevrons
+    const recDeferred = createStrictRecorder();
+    drawOnboardingCue(recDeferred.g, {
+      view: aimView,
+      bossBarActive: true,
+      bossLawBadgeActive: true,
+      flashEnabled: true,
+      flashIntensity: 1,
+      deferBanner: true,
+    });
+    assertCleanRecorder(recDeferred);
+    expect(recDeferred.rects.filter((r) => r.y < 200)).toHaveLength(0);
+    expect(recDeferred.tris).toHaveLength(2);
   });
 });
 

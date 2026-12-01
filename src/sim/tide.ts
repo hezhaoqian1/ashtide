@@ -1,12 +1,18 @@
-import { ASHLING_BY_ID } from '../data/enemies.ts';
+import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID, TIDEBRINGER_BY_TIDE } from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
+import {
+  resolveAshlingDefById,
+  resolveExpansionTideSpawnGroups,
+  resolveShieldBlocksPierce,
+  resolveUnshieldedHardness,
+} from './ashlings.ts';
 import type {
   AshlingDef,
   FieldTuningDef,
   TidebringerDef,
-  UpgradeCardDef,
 } from '../data/types.ts';
+import { onBeginTideExpansion } from './cardsExpansion.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -31,6 +37,7 @@ import { nextFloat, nextRange } from './rng.ts';
 import {
   applyFieldTuning,
   applyUpgradeCard,
+  normalizeHp,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
@@ -129,7 +136,7 @@ export function resolveTideProvider(
 
 export interface FastForwardTideOptions {
   readonly tideProvider?: TideProvider;
-  readonly upgradeCards?: readonly UpgradeCardDef[];
+  readonly upgradeCards?: readonly AnyUpgradeCardDef[];
   readonly fieldTunings?: readonly FieldTuningDef[];
 }
 
@@ -268,6 +275,9 @@ export interface SimAshlingDef extends AshlingDef {
   readonly selfDestructOnAttack?: boolean;
   readonly bulwarkAura?: BulwarkAuraSpec;
   readonly enrage?: EnrageSpec;
+  readonly unshieldedHardness?: number;
+  readonly shieldBlocksPierce?: boolean;
+  readonly visualRadius?: number;
 }
 
 /**
@@ -279,29 +289,31 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
   const maxShield = def.shield > 0 ? Math.round(def.shield * safeScale) : 0;
   const speed = Number((def.speed * ROAD_TO_WORLD_SCALE).toFixed(2));
   const radius =
-    def.id === 'ash-mite'
-      ? 10
-      : def.id === 'cinder-dart'
-        ? 11
-        : def.id === 'ash-dragger'
-          ? 12
-          : def.id === 'ember-spitter'
-            ? 14
-            : def.id === 'fissure-husk'
-              ? 15
-              : def.id === 'cinder-brood'
-                ? 16
-                : def.id === 'kiln-ram'
-                  ? 18
-                  : def.archetype === 'armored'
-                    ? 20
-                    : def.archetype === 'spitter'
-                      ? 14
-                      : def.archetype === 'splitter'
-                        ? 15
-                        : def.archetype === 'sprinter'
-                          ? 11
-                          : 12;
+    def.visualRadius !== undefined && Number.isFinite(def.visualRadius) && def.visualRadius > 0
+      ? Math.round(sanitizeFinite(def.visualRadius, 12, 4, 80))
+      : def.id === 'ash-mite'
+        ? 10
+        : def.id === 'cinder-dart'
+          ? 11
+          : def.id === 'ash-dragger'
+            ? 12
+            : def.id === 'ember-spitter'
+              ? 14
+              : def.id === 'fissure-husk'
+                ? 15
+                : def.id === 'cinder-brood'
+                  ? 16
+                  : def.id === 'kiln-ram'
+                    ? 18
+                    : def.archetype === 'armored'
+                      ? 20
+                      : def.archetype === 'spitter'
+                        ? 14
+                        : def.archetype === 'splitter'
+                          ? 15
+                          : def.archetype === 'sprinter'
+                            ? 11
+                            : 12;
   const reward = Math.max(3, Math.round(def.threatWeight * 12));
   const stopRange =
     def.attackRange > 0 ? Number((def.attackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
@@ -338,6 +350,9 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
         }
       : undefined;
 
+  const unshieldedHardness = resolveUnshieldedHardness(def);
+  const shieldBlocksPierce = resolveShieldBlocksPierce(def);
+
   return {
     id: def.id,
     name: def.name,
@@ -350,6 +365,8 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
     contactDamage: def.contactDamage,
     reward,
     hardness: def.armorHardness,
+    ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
+    ...(shieldBlocksPierce ? { shieldBlocksPierce: true } : {}),
     shieldDamageReduction: def.shieldDamageReduction,
     kbResist: def.knockbackResist,
     stopRange,
@@ -368,7 +385,7 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
 
 export function makeDataAsherSpec(ashlingId: string, hpScale = 1): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
-  const def = ASHLING_BY_ID[ashlingId] as SimAshlingDef | undefined;
+  const def = resolveAshlingDefById(ashlingId);
   if (!def) {
     return {
       ...SPRINTER_ASHER_SPEC,
@@ -469,9 +486,10 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
     }
   }
 
+  const resolvedGroups = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
   const groups: TideSpawnGroup[] = [];
-  for (let i = 0; i < tideDef.groups.length; i += 1) {
-    const g = tideDef.groups[i]!;
+  for (let i = 0; i < resolvedGroups.length; i += 1) {
+    const g = resolvedGroups[i]!;
     groups.push({
       spec: makeDataAsherSpec(g.ashlingId, hpScale),
       count: Math.max(1, Math.trunc(g.count)),
@@ -794,16 +812,19 @@ export function spawnAsherFromSpec(
 
     const def = TIDEBRINGER_BY_ID[spec.tidebringerId];
     const phase1 = def?.phases[0];
+    const openingLead =
+      def?.id === 'tidebringer-breachfang' || def?.id === 'tidebringer-ashencrown' ? 0.35 : 1;
     asher.pressureCooldownTicks =
       phase1?.pressure?.kind === 'heat_flare' ||
       phase1?.pressure?.kind === 'lunge_surge' ||
       phase1?.pressure?.kind === 'ranged_barrage'
-        ? Math.max(1, Math.round(phase1.pressure.intervalSec * TICK_RATE))
+        ? Math.max(1, Math.round(phase1.pressure.intervalSec * openingLead * TICK_RATE))
         : 0;
     asher.telegraphKind = null;
     asher.telegraphTicksLeft = 0;
     asher.telegraphTotalTicks = 0;
     asher.telegraphDamageTaken = 0;
+    asher.telegraphShieldDamageTaken = 0;
     const rawInterruptRatio =
       spec.chargeInterruptThresholdRatio ??
       phase1?.chargeInterrupt?.damageThresholdRatio ??
@@ -830,6 +851,12 @@ export function spawnAsherFromSpec(
         : 0;
     asher.summonedInPhaseCount = 0;
   } else {
+    if (spec.unshieldedHardness !== undefined && Number.isFinite(spec.unshieldedHardness)) {
+      asher.unshieldedHardness = clamp(spec.unshieldedHardness, 0, 1);
+    }
+    if (spec.shieldBlocksPierce === true) {
+      asher.shieldBlocksPierce = true;
+    }
     if (spec.stopRange !== undefined && spec.stopRange > 0) {
       asher.stopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
     }
@@ -956,8 +983,14 @@ export function beginTide(
   cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
-  cm.ventBarrierHp = 0;
+  const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
+  cm.ventBarrierHp =
+    cm.hasManualVentBarrier && maxVentBar > 0
+      ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))
+      : 0;
   cm.ventBarrierArmed = false;
+  cm.ventBarrierGrantsInTide = 0;
+  cm.fieldRepairUsedInTide = 0;
   cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
     cm.killHeatRefundMaxPerSec,
@@ -968,6 +1001,7 @@ export function beginTide(
   if (sanitizedKillRefundCap > 0) {
     cm.killHeatRefundBudget = sanitizedKillRefundCap;
   }
+  onBeginTideExpansion(state, events);
 
   const extraArmored = Math.trunc(sanitizeFinite(cm.salvageExtraArmoredPerTide, 0, 0, 100));
   const armoredMinTide = Math.trunc(sanitizeFinite(cm.salvageMinExtraTide, 0, 0, 1_000));
@@ -1182,7 +1216,7 @@ export function fastForwardSimToTide(
     }
 
     cm.pendingDraftChoicesCount = 3;
-    state.hp = state.maxHp;
+    state.hp = normalizeHp(state.maxHp, state.maxHp);
     state.turret.heat = 0;
     state.turret.overheated = false;
     state.turret.overheatExtraLockTicks = 0;
@@ -1256,7 +1290,7 @@ export function stepTideSpawner(
   state: SimState,
   events: SimEvent[],
   tideProvider: TideProvider = getDefaultTideConfig,
-  cardPoolOverride?: readonly UpgradeCardDef[],
+  cardPoolOverride?: readonly AnyUpgradeCardDef[],
   tuningPoolOverride?: readonly FieldTuningDef[],
 ): void {
   if (state.phase === 'intermission') {
@@ -1373,7 +1407,7 @@ export function stepTideSpawner(
       const repairMult = sanitizeFinite(state.cardMods.tideRepairMultiplier, 1, 0, 100);
       const totalRepair = Math.round((DEFAULT_TIDE_CLEAR_REPAIR + clearHeal) * repairMult);
       if (totalRepair > 0 && state.hp > 0) {
-        state.hp = Math.min(state.maxHp, state.hp + totalRepair);
+        state.hp = normalizeHp(state.hp + totalRepair, state.maxHp);
       }
 
       const cm = state.cardMods;

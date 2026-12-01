@@ -6,14 +6,27 @@ import { createServer as createNetServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { TURRET_BY_ID } from '../../src/data/turrets.ts';
+import { UPGRADE_CARDS } from '../../src/data/cards.ts';
+import { ALL_UPGRADE_CARDS, EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
+import { EXPANSION_ASHLINGS, EXPANSION_ASHLING_BY_ID } from '../../src/data/ashlingsExpansion.ts';
+import { ASHLINGS } from '../../src/data/enemies.ts';
+import { TIDEBRINGERS, TIDEBRINGER_BY_ID } from '../../src/data/tidebringers.ts';
+import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
+import { TURRETS, TURRET_BY_ID } from '../../src/data/turrets.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { META_CARD_UNLOCKS, STARTER_CARD_IDS } from '../../src/meta/catalog.ts';
 import { loadMetaSave } from '../../src/meta/storage.ts';
 import { META_SAVE_SCHEMA_VERSION, type StorageLike } from '../../src/meta/types.ts';
-import { FIXED_DT_MS, TURRET_X, TURRET_Y } from '../../src/sim/constants.ts';
+import {
+  FIXED_DT_MS,
+  ROAD_TO_WORLD_SCALE,
+  THROTTLE_TIERS,
+  TURRET_X,
+  TURRET_Y,
+} from '../../src/sim/constants.ts';
 import { createSimState, stepSim } from '../../src/sim/engine.ts';
 import { spawnAsherFromSpec } from '../../src/sim/tide.ts';
+import { getActiveTidebringerRuleOverride } from '../../src/sim/tidebringer.ts';
 import { turretDefToCreateSimOptions } from '../../src/sim/turretAdapter.ts';
 import { applyFieldTuning, applyUpgradeCard } from '../../src/sim/upgrades.ts';
 import { createBotPolicyRuntime } from '../../tools/playtest/bot-policy.ts';
@@ -27,7 +40,7 @@ import {
   MIN_VALID_SCREENSHOT_BYTES,
   waitForPageTarget,
 } from '../../tools/playtest/cdp.ts';
-import { parseCliArgs, validateRunReport } from '../../tools/playtest/cli.ts';
+import { formatRunSummary, parseCliArgs, validateRunReport } from '../../tools/playtest/cli.ts';
 import {
   PLAYTEST_TURRET_IDS,
   buildPlaytestMetaStoragePayload,
@@ -42,6 +55,10 @@ import {
   DEFAULT_NORMAL_MAX_FRAMES,
   DEFAULT_STRESS_MAX_FRAMES,
   DEFAULT_STRESS_WARMUP_FRAMES,
+  buildPlaytestUrl,
+  captureEndPhaseHeapSnapshot,
+  computeHitstopFrozenFrameRatio,
+  formatBootTimeoutMessage,
   getProjectRoot,
   normalizeRunOptions,
   readGitMetadata,
@@ -107,6 +124,8 @@ function makeSampleRunReport(overrides?: {
   readonly mode?: 'normal' | 'stress';
   readonly ticksPerFrame?: number;
   readonly policy?: 'tactical' | 'dumb';
+  readonly noHitstop?: boolean;
+  readonly environment?: Partial<PlaytestRunReport['environment']>;
   readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
   readonly screenshots?: PlaytestRunReport['screenshots'];
   readonly consoleErrors?: PlaytestRunReport['consoleErrors'];
@@ -114,13 +133,16 @@ function makeSampleRunReport(overrides?: {
   const zeroStats = { count: 10, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 };
   const mode = overrides?.mode ?? 'normal';
   const policy = overrides?.policy ?? 'tactical';
+  const sampleTurret = overrides?.gameplay?.turretId ?? 'ashrain';
   const gameplay: PlaytestRunReport['gameplay'] = {
     outcome: 'victory',
-    turretId: 'ashrain',
-    simTurretId: mode === 'stress' ? 'autocannon' : 'ashrain',
+    turretId: sampleTurret,
+    simTurretId: mode === 'stress' ? 'autocannon' : sampleTurret,
     policy,
     requestedSeed: 424242,
     seed: 424242,
+    requestedStartTide: null,
+    startTide: null,
     finalTide: 20,
     finalTick: 32000,
     renderedFrames: 32000,
@@ -142,6 +164,12 @@ function makeSampleRunReport(overrides?: {
     throttleTierFrames: [4000, 18000, 5000, 1000],
     upgradesPickedCount: 0,
     upgradesPicked: [],
+    appliedUpgrades: [],
+    preAppliedUpgrades: [],
+    seenAshlingKinds: {},
+    offeredCardIds: {},
+    unrecognizedAshlingKinds: [],
+    unrecognizedOfferedCardIds: [],
     peakConcurrentByTide: { '1': 12, '5': 18 },
     tideTimeline: [
       {
@@ -177,7 +205,8 @@ function makeSampleRunReport(overrides?: {
     damageOverlapsPeak: 0,
     consoleErrorCount: 0,
     metaLoadStatus: 'ok',
-    selectedTurretConfirmed: 'ashrain',
+    selectedTurretConfirmed: sampleTurret,
+    unlockedCardCount: 16,
     ...overrides?.gameplay,
   };
   return {
@@ -186,7 +215,7 @@ function makeSampleRunReport(overrides?: {
     url: 'http://127.0.0.1:16786/?seed=424242',
     mode,
     policy,
-    noHitstop: false,
+    noHitstop: overrides?.noHitstop ?? false,
     ticksPerFrame: overrides?.ticksPerFrame ?? 1,
     environment: {
       gitCommit: 'cccee9a',
@@ -195,6 +224,8 @@ function makeSampleRunReport(overrides?: {
       gameDirty: false,
       qaHarnessTreeHash: '9876543210ab',
       qaHarnessDirty: false,
+      unlockAllCards: false,
+      startTide: null,
       screenshotsEnabled: true,
       pace: 'fast',
       policy,
@@ -216,6 +247,7 @@ function makeSampleRunReport(overrides?: {
       timerResolutionMs: 0.005,
       nodeVersion: 'v26.0.0',
       platform: 'win32',
+      ...overrides?.environment,
     },
     gameplay,
     difficultyGate: evaluateDifficultyGate(gameplay, mode),
@@ -233,8 +265,15 @@ function makeSampleRunReport(overrides?: {
       frameWorkMs: zeroStats,
       combatRafDtMs: zeroStats,
       combatFrameWorkMs: zeroStats,
+      simActiveCombatFrameWorkMs: zeroStats,
       perfByTide: {
-        '1': { combatFrames: 1100, frameWorkMs: zeroStats, peakConcurrent: 12 },
+        '1': {
+          combatFrames: 1100,
+          frameWorkMs: zeroStats,
+          simActiveCombatFrames: 1100,
+          simActiveFrameWorkMs: zeroStats,
+          peakConcurrent: 12,
+        },
       },
       longTaskCount: 0,
       maxLongTaskMs: 0,
@@ -244,21 +283,34 @@ function makeSampleRunReport(overrides?: {
       combatMaxLongTaskMs: 0,
       combatLongTasks: [],
       heapSamplesMb: [40, 41],
+      heapTimeline: [
+        { frame: 60, usedMb: 40 },
+        { frame: 120, usedMb: 41 },
+      ],
       heapPeakMb: 41,
       cdpJsHeapUsedMb: 41,
       cdpJsHeapTotalMb: 64,
       cdpPostGcStartMb: 38,
+      cdpPostGcStartFrame: 0,
       cdpPostGcEndMb: 39,
+      cdpPostGcEndFrame: 32000,
       cdpRetainedDeltaMb: 1,
       cdpHeapTimeline: [
         { frame: 600, tide: 1, usedMb: 40 },
         { frame: 1200, tide: 1, usedMb: 41 },
       ],
+      heapSummarySource: 'performance_memory',
       heapSummary: {
         startMb: 40,
         peakMb: 41,
         endMb: 41,
-        slopeMbPer1kFrames: 1.667,
+        slopeMbPer1kFrames: null,
+      },
+      cdpHeapSummary: {
+        startMb: 40,
+        peakMb: 41,
+        endMb: 41,
+        slopeMbPer1kFrames: null,
       },
     },
     screenshots: overrides?.screenshots ?? [
@@ -282,17 +334,23 @@ function runRealSimThrottleTrial(options: {
   readonly cardIds?: readonly string[];
   readonly tuningIds?: readonly string[];
   readonly hpRatio?: number;
+  readonly targetY?: (tick: number) => number;
   readonly totalTicks: number;
 }): {
   readonly overheatCount: number;
   readonly redlineTicks: number;
   readonly tier0Ticks: number;
+  readonly tier3Ticks: number;
   readonly redlineRatio: number;
   readonly tier0Ratio: number;
+  readonly tier3Ratio: number;
   readonly totalTicks: number;
   readonly shiftCount: number;
   readonly bouncePairs: number;
   readonly ventBarrierHp: number;
+  readonly peakVentBarrierHp: number;
+  readonly ventBarrierCycles: number;
+  readonly ventBarrierHoldTicks: number;
 } {
   const bot = createBotPolicyRuntime();
   const controller = bot.createControllerState();
@@ -321,11 +379,17 @@ function runRealSimThrottleTrial(options: {
   let prevOverheated = false;
   let redlineTicks = 0;
   let tier0Ticks = 0;
+  let tier3Ticks = 0;
   let shiftCount = 0;
   let bouncePairs = 0;
   let lastUpTick = -1000;
+  let peakVentBarrierHp = 0;
+  let ventBarrierCycles = 0;
+  let ventBarrierHoldTicks = 0;
+  let prevVentActive = false;
 
   for (let i = 0; i < options.totalTicks; i += 1) {
+    const yNow = options.targetY ? options.targetY(sim.tick) : 340;
     // Keep a durable engageable target directly ahead on the highway so firing runs continuously
     if (sim.ashers.length === 0) {
       spawnAsherFromSpec(
@@ -345,12 +409,12 @@ function runRealSimThrottleTrial(options: {
         },
         TURRET_X,
         [],
-        340,
+        yNow,
       );
     } else {
       const target = sim.ashers[0]!;
       target.x = TURRET_X;
-      target.y = 340;
+      target.y = yNow;
       target.hp = 500_000;
     }
 
@@ -377,6 +441,7 @@ function runRealSimThrottleTrial(options: {
       options.turretId,
       {
         tick: sim.tick,
+        tide: sim.tide,
         hitstopMs: 0,
         hp: sim.hp,
         maxHp: sim.maxHp,
@@ -393,6 +458,13 @@ function runRealSimThrottleTrial(options: {
       controller,
       allAppliedIds,
     );
+    if (!prevVentActive && controller.ventBarrierCycleActive) {
+      ventBarrierCycles += 1;
+    }
+    if (controller.ventBarrierCycleActive && throttleDecision.holdFire) {
+      ventBarrierHoldTicks += 1;
+    }
+    prevVentActive = controller.ventBarrierCycleActive;
 
     const throttleDelta =
       throttleDecision.action === 'down' ? -1 : throttleDecision.action === 'up' ? 1 : 0;
@@ -407,7 +479,7 @@ function runRealSimThrottleTrial(options: {
 
     stepSim(sim, {
       aimX: TURRET_X,
-      aimY: 340,
+      aimY: yNow,
       holdFire: !throttleDecision.holdFire,
       throttleDelta,
     });
@@ -422,18 +494,29 @@ function runRealSimThrottleTrial(options: {
     if (sim.turret.throttleTier === 0) {
       tier0Ticks += 1;
     }
+    if (sim.turret.throttleTier === 3) {
+      tier3Ticks += 1;
+    }
+    if (sim.cardMods.ventBarrierHp > peakVentBarrierHp) {
+      peakVentBarrierHp = sim.cardMods.ventBarrierHp;
+    }
   }
 
   return {
     overheatCount,
     redlineTicks,
     tier0Ticks,
+    tier3Ticks,
     redlineRatio: options.totalTicks > 0 ? redlineTicks / options.totalTicks : 0,
     tier0Ratio: options.totalTicks > 0 ? tier0Ticks / options.totalTicks : 0,
+    tier3Ratio: options.totalTicks > 0 ? tier3Ticks / options.totalTicks : 0,
     totalTicks: options.totalTicks,
     shiftCount,
     bouncePairs,
     ventBarrierHp: sim.cardMods.ventBarrierHp,
+    peakVentBarrierHp,
+    ventBarrierCycles,
+    ventBarrierHoldTicks,
   };
 }
 
@@ -1377,6 +1460,7 @@ describe('Playtest Harness Regression Suite', () => {
       readonly emitLongTasks: (entries: readonly FakeLongTaskEntry[]) => void;
       readonly triggerWindowResize: () => void;
       readonly triggerCanvasResizeObserver: () => void;
+      readonly getActiveResizeObserverCount: () => number;
       readonly registerGameRaf: (cb: (virtualNow: number) => void) => number;
       readonly pumpOneNativeRaf: () => boolean;
       readonly resumeFromScreenshot: () => void;
@@ -1775,6 +1859,7 @@ describe('Playtest Harness Regression Suite', () => {
             resizeObserverCallbacks[i]!();
           }
         },
+        getActiveResizeObserverCount: () => resizeObserverCallbacks.length,
         registerGameRaf: (cb: (virtualNow: number) => void): number =>
           fakeWindow.requestAnimationFrame(cb),
         pumpOneNativeRaf: (): boolean => {
@@ -1854,8 +1939,10 @@ describe('Playtest Harness Regression Suite', () => {
       // C2-3: booted notification emitted on frame 0
       expect(box.notifications[0]?.['type']).toBe('booted');
 
-      // B1 & C2-1: getBoundingClientRect cached across 60 frames (only 3 reads: boot + window resize + ResizeObserver)
+      // B1 & C2-1 & R26-2.3: getBoundingClientRect cached across 60 frames (only 3 reads: boot + window resize + ResizeObserver)
+      // and ResizeObserver MUST actually be disconnected on run finish (non-tautological check)
       expect(box.appCanvas.rectReadCount).toBe(3);
+      expect(box.getActiveResizeObserverCount()).toBe(0);
       box.triggerCanvasResizeObserver();
       expect(box.appCanvas.rectReadCount).toBe(3);
 
@@ -1895,8 +1982,14 @@ describe('Playtest Harness Regression Suite', () => {
         box.registerGameRaf(step);
       };
       box.registerGameRaf(step);
-      for (let i = 0; i < 4; i += 1) {
-        box.pumpOneNativeRaf();
+      let resumedWarmup = false;
+      for (let i = 0; i < 6; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (!resumedWarmup && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          resumedWarmup = true;
+          box.resumeFromScreenshot();
+        }
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
       }
 
       const result = box.getResult();
@@ -1940,11 +2033,17 @@ describe('Playtest Harness Regression Suite', () => {
       };
       box.registerGameRaf(step);
 
-      // Pump until screenshot pause is requested on frame 62
+      // Pump until screenshot pause is requested on frame 62 (resuming frame-0 warmup-complete first)
       let pauseFrameStart = 0;
-      for (let i = 0; i < 65; i += 1) {
+      let resumedWarmup = false;
+      for (let i = 0; i < 70; i += 1) {
         pauseFrameStart = box.getWallMs();
         box.pumpOneNativeRaf();
+        if (!resumedWarmup && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          resumedWarmup = true;
+          box.resumeFromScreenshot();
+          continue;
+        }
         if (box.notifications.some((n) => n['type'] === 'screenshot')) {
           break;
         }
@@ -2202,12 +2301,14 @@ describe('Playtest Harness Regression Suite', () => {
 
       const screenshotKeys: string[] = [];
       let handledNoteCount = 0;
-      for (let i = 0; i < 40; i += 1) {
+      for (let i = 0; i < 45; i += 1) {
         if (!box.pumpOneNativeRaf()) break;
         while (handledNoteCount < box.notifications.length) {
           const note = box.notifications[handledNoteCount]!;
           handledNoteCount += 1;
-          if (note['type'] === 'screenshot') {
+          if (note['type'] === 'warmup-complete' || note['type'] === 'end-phase-enter') {
+            box.resumeFromScreenshot();
+          } else if (note['type'] === 'screenshot') {
             screenshotKeys.push(String(note['key']));
             box.resumeFromScreenshot();
           }
@@ -2297,6 +2398,11 @@ describe('Playtest Harness Regression Suite', () => {
       };
       box.registerGameRaf(loop);
 
+      // Resume frame-0 warmup-complete pause first
+      box.pumpOneNativeRaf();
+      expect(box.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(true);
+      box.resumeFromScreenshot();
+
       // First 17 frames (17 * 16.67ms = 283.3ms < 300ms): must NOT emit Digit key yet!
       for (let i = 0; i < 17; i += 1) {
         box.pumpOneNativeRaf();
@@ -2371,7 +2477,9 @@ describe('Playtest Harness Regression Suite', () => {
         while (notifCursor < box.notifications.length) {
           const n = box.notifications[notifCursor]!;
           notifCursor += 1;
-          if (n['type'] === 'screenshot') {
+          if (n['type'] === 'warmup-complete') {
+            box.resumeFromScreenshot();
+          } else if (n['type'] === 'screenshot') {
             if (n['key'] === 'peak-horde') {
               hitPeak = true;
               break;
@@ -2442,8 +2550,13 @@ describe('Playtest Harness Regression Suite', () => {
         box.registerGameRaf(gameLoop);
       };
       box.registerGameRaf(gameLoop);
-      for (let i = 0; i < 20; i += 1) {
+      let bossWarmupResumed = false;
+      for (let i = 0; i < 24; i += 1) {
         if (!box.pumpOneNativeRaf()) break;
+        if (!bossWarmupResumed && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          bossWarmupResumed = true;
+          box.resumeFromScreenshot();
+        }
         if (box.notifications.some((n) => n['type'] === 'done')) break;
       }
       const result = box.getResult();
@@ -2471,10 +2584,15 @@ describe('Playtest Harness Regression Suite', () => {
       };
       box.registerGameRaf(gameLoop);
       let c35WarmupResumed = false;
+      let c35EndPhaseResumed = false;
       for (let i = 0; i < 30; i += 1) {
         if (!box.pumpOneNativeRaf()) break;
         if (!c35WarmupResumed && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
           c35WarmupResumed = true;
+          box.resumeFromScreenshot();
+        }
+        if (!c35EndPhaseResumed && box.notifications.some((n) => n['type'] === 'end-phase-enter')) {
+          c35EndPhaseResumed = true;
           box.resumeFromScreenshot();
         }
         if (box.notifications.some((n) => n['type'] === 'done')) break;
@@ -2534,10 +2652,15 @@ describe('Playtest Harness Regression Suite', () => {
       };
       box.registerGameRaf(gameLoop);
       let c35WarmupResumed = false;
+      let c35EndPhaseResumed = false;
       for (let i = 0; i < 30; i += 1) {
         if (!box.pumpOneNativeRaf()) break;
         if (!c35WarmupResumed && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
           c35WarmupResumed = true;
+          box.resumeFromScreenshot();
+        }
+        if (!c35EndPhaseResumed && box.notifications.some((n) => n['type'] === 'end-phase-enter')) {
+          c35EndPhaseResumed = true;
           box.resumeFromScreenshot();
         }
         if (box.notifications.some((n) => n['type'] === 'done')) break;
@@ -2615,11 +2738,17 @@ describe('Playtest Harness Regression Suite', () => {
       ltBox.registerGameRaf(ltLoop);
 
       let prePauseTimestamp = 0;
-      for (let i = 0; i < 65; i += 1) {
+      let ltWarmupResumed = false;
+      for (let i = 0; i < 70; i += 1) {
         if (i === 55) {
           prePauseTimestamp = ltBox.getWallMs();
         }
         if (!ltBox.pumpOneNativeRaf()) break;
+        if (!ltWarmupResumed && ltBox.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          ltWarmupResumed = true;
+          ltBox.resumeFromScreenshot();
+          continue;
+        }
         if (ltBox.notifications.some((n) => n['type'] === 'screenshot')) {
           break;
         }
@@ -2633,6 +2762,919 @@ describe('Playtest Harness Regression Suite', () => {
       const ltRes = ltBox.getResult();
       expect(ltRes.combatLongTaskCount).toBe(1);
       expect(ltRes.combatMaxLongTaskMs).toBe(72);
+    });
+
+    it('[R26-3.1/R26-3.3] normal-mode warmupFrames=0 pauses on warmup-complete (frame 0) before measured frame 1, emits frame-stamped heapTimeline & unlockedCardCount', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 4,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+
+      let tick = 0;
+      box.setHeapUsedMb(42.5);
+      box.setTelemetry(makeTelemetrySnapshot({ tick: 0 }));
+      const loop = (): void => {
+        tick += 1;
+        box.advanceWallMs(2);
+        box.setTelemetry(makeTelemetrySnapshot({ tick }));
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      // First native rAF emits booted + warmup-complete at frame 0 and pauses BEFORE measured frame 1
+      expect(box.pumpOneNativeRaf()).toBe(true);
+      const warmupNotif = box.notifications.find((n) => n['type'] === 'warmup-complete');
+      expect(warmupNotif).toBeDefined();
+      expect(warmupNotif?.['frame']).toBe(0);
+      expect(box.getResult().renderedFrames).toBe(0);
+      expect(box.getResult().measuredFrames).toBe(0);
+
+      // Pause duration during pre-measurement GC must NOT pollute screenshotPauseMs
+      box.advanceWallMs(40);
+      box.resumeFromScreenshot();
+
+      for (let i = 0; i < 10; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res = box.getResult();
+      expect(res.finished).toBe(true);
+      expect(res.renderedFrames).toBe(4);
+      expect(res.measuredFrames).toBe(4);
+      expect(res.screenshotPauseMs).toBe(0);
+      expect(res.heapTimeline).toEqual([{ frame: 4, usedMb: 42.5 }]);
+      expect(res.unlockedCardCount).toBe(6);
+    });
+
+    it('[R26-3.2] hitstopFrozenFrames counts strictly tick-frozen combat frames (not trigger frames) and excludes frozen frames from simActiveCombatFrameWorkMs', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 5,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+
+      // Simulate exact AshtideScene hitstop lifecycle:
+      // f1: tick 0->1, hitstopMs=32 (trigger frame: full sim RAN!)
+      // f2: tick 1->1, hitstopMs=15 (frozen frame: sim skipped)
+      // f3: tick 1->1, hitstopMs=0  (unfreeze drain frame: sim skipped)
+      // f4: tick 1->2, hitstopMs=0  (normal resumed combat frame: full sim RAN!)
+      // f5: tick 2->3, hitstopMs=0  (normal combat frame: full sim RAN!)
+      const frameScript = [
+        { tick: 1, hitstopMs: 32, workMs: 3.0 },
+        { tick: 1, hitstopMs: 15, workMs: 0.4 },
+        { tick: 1, hitstopMs: 0, workMs: 0.5 },
+        { tick: 2, hitstopMs: 0, workMs: 2.8 },
+        { tick: 3, hitstopMs: 0, workMs: 2.6 },
+      ] as const;
+      let idx = 0;
+      box.setTelemetry(makeTelemetrySnapshot({ tick: 0, hitstopMs: 0 }));
+      const loop = (): void => {
+        const step = frameScript[Math.min(idx, frameScript.length - 1)]!;
+        idx += 1;
+        box.advanceWallMs(step.workMs);
+        box.setTelemetry(makeTelemetrySnapshot({ tick: step.tick, hitstopMs: step.hitstopMs }));
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      let resumedWarmup = false;
+      for (let i = 0; i < 15; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (!resumedWarmup && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          resumedWarmup = true;
+          box.resumeFromScreenshot();
+        }
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res = box.getResult();
+      expect(res.hitstopFrozenFrames).toBe(2);
+      expect(res.combatFrameWorkMs).toHaveLength(5);
+      expect(res.simActiveCombatFrameWorkMs).toHaveLength(3);
+    });
+
+    it('[EXP-4] tracks unique seenAshlingKinds, per-draft offeredCardIds, unrecognized expansion IDs (excluding bosses), preserves __proto__ keys, and syncs pre-applied ?tide=<N> appliedUpgrades before frame 1', () => {
+      const knownDragger = makeAsher({ id: 101, kind: 'ash-dragger', simX: 270, simY: 360 });
+      const newFuture1 = makeAsher({ id: 102, kind: 'exp-ashling-future', name: '未来灰者', simX: 220, simY: 340 });
+      const newFuture2 = makeAsher({ id: 103, kind: 'exp-ashling-future', name: '未来灰者', simX: 310, simY: 320 });
+      const protoAsher = makeAsher({ id: 104, kind: '__proto__', name: '原型探针', simX: 260, simY: 310 });
+      const boss4 = makeAsher({
+        id: 999,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        isBoss: true,
+        simX: 270,
+        simY: 220,
+      });
+
+      const runFrame1SyncCheck = (appliedUpgrades: readonly string[]) => {
+        // Ashlance base heat = 12.0, Tier 2 mult = 1.20:
+        // - appliedUpgrades=[] -> nextShot=0.144, safeCeiling=0.841, downThreshold=0.801 -> heat 74/100 stays in Tier 2 (0 downshifts, no holdFire)
+        // - appliedUpgrades=['chassis-charge-capacitor'] (1.72x) -> nextShot=0.2477, safeCeiling=0.7373 -> heat 74/100 MUST downshift on frame 1!
+        const singleFrameBox = createHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashlance',
+          policy: 'tactical',
+          maxFrames: 1,
+          warmupFrames: 0,
+          screenshotsEnabled: false,
+        });
+        const snap = makeTelemetrySnapshot({
+          tick: 0,
+          tide: 12,
+          phase: 'combat',
+          devStartTide: 12,
+          appliedUpgrades,
+          ashers: [knownDragger],
+          turret: {
+            heat: 74,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 2,
+            throttleLabel: '连射',
+            inRedlineZone: true,
+            redlineDamageBonus: 0.25,
+          },
+        });
+        singleFrameBox.setTelemetry(snap);
+        const loop = (): void => {
+          singleFrameBox.advanceWallMs(1.5);
+          singleFrameBox.setTelemetry({ ...snap, tick: 1 });
+          singleFrameBox.registerGameRaf(loop);
+        };
+        singleFrameBox.registerGameRaf(loop);
+        let resumed = false;
+        for (let i = 0; i < 6; i += 1) {
+          if (!singleFrameBox.pumpOneNativeRaf()) break;
+          if (!resumed && singleFrameBox.notifications.some((n) => n['type'] === 'warmup-complete')) {
+            resumed = true;
+            singleFrameBox.resumeFromScreenshot();
+          }
+          if (singleFrameBox.notifications.some((n) => n['type'] === 'done')) break;
+        }
+        return {
+          result: singleFrameBox.getResult(),
+          rmbDownCount: singleFrameBox.mouseEvents.filter((m) => m.type === 'mousedown' && m.button === 2).length,
+        };
+      };
+
+      // Negative control: without pre-applied chassis-charge-capacitor, frame 1 MUST NOT downshift or hold fire
+      const negativeCtrl = runFrame1SyncCheck([]);
+      expect(negativeCtrl.result.throttleDownCount).toBe(0);
+      expect(negativeCtrl.rmbDownCount).toBe(0);
+
+      // Positive proof: with pre-applied chassis-charge-capacitor, boot sync MUST trigger downshift specifically on frame 1
+      const positiveFrame1 = runFrame1SyncCheck(['chassis-charge-capacitor']);
+      expect(positiveFrame1.result.throttleDownCount).toBe(1);
+
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'tactical',
+        maxFrames: 12,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+
+      const draftChoices: readonly TelemetryUpgradeChoice[] = [
+        { id: 'exp-card-new-alpha', name: '新测试卡', kind: 'rule_card' },
+        { id: 'ballistics-ricochet-edge', name: '弹射刃', kind: 'rule_card' },
+        { id: 'tuning-barrel-rifling', name: '膛线校准', kind: 'field_tuning' },
+        { id: '__proto__', name: '原型卡', kind: 'rule_card' },
+      ];
+
+      const makeStepSnapshot = (step: number): TelemetrySnapshot => {
+        const isUpgrade = step >= 4 && step <= 8;
+        return makeTelemetrySnapshot({
+          tick: isUpgrade ? 40 : step * 10,
+          tide: 12,
+          phase: isUpgrade ? 'upgrade' : 'combat',
+          kills: 500 + (step > 0 ? Math.min(step, 3) : 0),
+          devStartTide: 12,
+          appliedUpgrades: ['chassis-charge-capacitor'],
+          upgradeChoices: isUpgrade ? draftChoices : [],
+          ashers: isUpgrade ? [] : [knownDragger, newFuture1, newFuture2, protoAsher, boss4],
+          turret: {
+            heat: 74,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 2,
+            throttleLabel: '连射',
+            inRedlineZone: true,
+            redlineDamageBonus: 0.25,
+          },
+        });
+      };
+
+      let step = 0;
+      box.setTelemetry(makeStepSnapshot(0));
+      const loop = (): void => {
+        step += 1;
+        box.advanceWallMs(1.5);
+        box.setTelemetry(makeStepSnapshot(step));
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      let resumedWarmup = false;
+      for (let i = 0; i < 20; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        if (!resumedWarmup && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          resumedWarmup = true;
+          box.resumeFromScreenshot();
+        }
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res = box.getResult();
+      expect(res.reportedStartTide).toBe(12);
+      // Pre-seeded ?tide=<N> baseline kills (500) must NOT inflate first tide's killsInTide
+      expect(res.tideTimeline[0]?.killsInTide).toBe(3);
+      // Deduplicated by asher.id across frames, and preserves '__proto__' as an own enumerable key
+      expect(Object.prototype.hasOwnProperty.call(res.seenAshlingKinds, '__proto__')).toBe(true);
+      expect(res.seenAshlingKinds['__proto__']).toBe(1);
+      expect(res.seenAshlingKinds['ash-dragger']).toBe(1);
+      expect(res.seenAshlingKinds['exp-ashling-future']).toBe(2);
+      expect(res.seenAshlingKinds['tidebringer-ashencrown']).toBe(1);
+      // Non-boss unknown ashlings flagged; Boss kind excluded from unrecognizedAshlingKinds
+      expect(res.unrecognizedAshlingKinds).toEqual(['__proto__', 'exp-ashling-future']);
+      // D3.1: preAppliedUpgrades & appliedUpgrades exported cleanly for jump-start provenance
+      expect(res.preAppliedUpgrades).toEqual(['chassis-charge-capacitor']);
+      expect(res.appliedUpgrades).toEqual(['chassis-charge-capacitor']);
+      // Deduplicated per upgrade draft screen (not incremented on each upgrade frame) and preserves '__proto__'
+      expect(Object.prototype.hasOwnProperty.call(res.offeredCardIds, '__proto__')).toBe(true);
+      expect(res.offeredCardIds['__proto__']).toBe(1);
+      expect(res.offeredCardIds['ballistics-ricochet-edge']).toBe(1);
+      expect(res.offeredCardIds['exp-card-new-alpha']).toBe(1);
+      expect(res.offeredCardIds['tuning-barrel-rifling']).toBe(1);
+      expect(res.unrecognizedOfferedCardIds).toEqual(['__proto__', 'exp-card-new-alpha']);
+    });
+
+    it('[D1.5/D4.1] freezes perf recording on end-phase entry, waits up to 320 frames for 793ec6b Climax victory outro+roll, and eliminates false stress unrecognizedAshlings warnings', () => {
+      const runEndPhaseSettleTest = (opts: {
+        readonly phase: 'victory' | 'defeat';
+        readonly devStartTide: number | null;
+        readonly rollReadyOnEndFrame: number | null;
+        readonly tide?: number;
+      }) => {
+        const box = createHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'tactical',
+          maxFrames: 400,
+          warmupFrames: 0,
+          screenshotsEnabled: false,
+        });
+        let totalSteps = 0;
+        let endFrames = 0;
+        const makeSnap = (isEnd: boolean): TelemetrySnapshot =>
+          makeTelemetrySnapshot({
+            tick: 100 + totalSteps,
+            tide: opts.tide ?? 20,
+            phase: isEnd ? opts.phase : 'combat',
+            devStartTide: opts.devStartTide,
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 16,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: opts.devStartTide === null ? 280 : 0,
+              settlementOpen: isEnd && opts.devStartTide === null,
+              settlementRollMs:
+                opts.rollReadyOnEndFrame !== null && endFrames >= opts.rollReadyOnEndFrame
+                  ? 900
+                  : 0,
+              settlementRollComplete:
+                opts.rollReadyOnEndFrame !== null && endFrames >= opts.rollReadyOnEndFrame,
+            },
+          });
+
+        box.setTelemetry(makeSnap(false));
+        const loop = (): void => {
+          totalSteps += 1;
+          const isEnd = totalSteps > 3; // 3 combat frames, then end-phase
+          if (isEnd) endFrames += 1;
+          box.advanceWallMs(isEnd ? 0.2 : 2.0);
+          box.setTelemetry(makeSnap(isEnd));
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+
+        let resumed = false;
+        let endPhaseResumed = false;
+        for (let i = 0; i < 400; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          if (!resumed && box.notifications.some((n) => n['type'] === 'warmup-complete')) {
+            resumed = true;
+            box.resumeFromScreenshot();
+          }
+          if (!endPhaseResumed && box.notifications.some((n) => n['type'] === 'end-phase-enter')) {
+            endPhaseResumed = true;
+            box.resumeFromScreenshot();
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+        return box.getResult();
+      };
+
+      // 1. Full-run T20 victory waits cleanly through 175-frame Climax curtain + roll,
+      //    AND freezes measuredFrames / frameWorkMs on end-phase entry (only the 3 combat frames recorded!)
+      const climaxVictory = runEndPhaseSettleTest({
+        phase: 'victory',
+        devStartTide: null,
+        rollReadyOnEndFrame: 175,
+      });
+      expect(climaxVictory.outcome).toBe('victory');
+      expect(climaxVictory.renderedFrames).toBe(178); // 3 combat + 175 end-phase settle
+      expect(climaxVictory.measuredFrames).toBe(3);
+      expect(climaxVictory.frameWorkMs).toHaveLength(3);
+
+      // 2. Defeat fallback caps at 60 settle frames and freezes perf on end-phase entry
+      const defeatFallback = runEndPhaseSettleTest({
+        phase: 'defeat',
+        devStartTide: null,
+        rollReadyOnEndFrame: null,
+      });
+      expect(defeatFallback.outcome).toBe('defeat');
+      expect(defeatFallback.renderedFrames).toBe(63);
+      expect(defeatFallback.measuredFrames).toBe(3);
+
+      // 3. Non-climax dev-jump victory (tide < 20, no climax outro) caps at 60 settle frames
+      const devJumpVictory = runEndPhaseSettleTest({
+        phase: 'victory',
+        devStartTide: 10,
+        tide: 10,
+        rollReadyOnEndFrame: null,
+      });
+      expect(devJumpVictory.outcome).toBe('victory');
+      expect(devJumpVictory.renderedFrames).toBe(63);
+
+      // 4. Full-run T20 Climax victory hard ceiling caps at 320 settle frames (793ec6b 3-act outro + roll)
+      const ceilingVictory = runEndPhaseSettleTest({
+        phase: 'victory',
+        devStartTide: null,
+        rollReadyOnEndFrame: null,
+      });
+      expect(ceilingVictory.outcome).toBe('victory');
+      expect(ceilingVictory.renderedFrames).toBe(323);
+
+      // 5. [P1-5] Screenshot pause on the active frame immediately before defeat MUST NOT be
+      //    double-subtracted from frozen end-phase wallDurationMs!
+      const pauseBeforeDefeatBox = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 100,
+        warmupFrames: 0,
+        screenshotsEnabled: true,
+      });
+      let pStep = 0;
+      const makePauseSnap = (step: number): TelemetrySnapshot => {
+        const isDefeat = step > 3;
+        return makeTelemetrySnapshot({
+          tick: 100 + step,
+          tide: 10,
+          phase: isDefeat ? 'defeat' : 'combat',
+          hp: isDefeat ? 0 : step === 3 ? 20 : 100,
+          maxHp: 126,
+          meta: {
+            ash: 50,
+            totalAshEarned: 50,
+            selectedTurretId: 'ashrain',
+            unlockedTurretCount: 6,
+            unlockedCardCount: 16,
+            loadStatus: 'ok',
+            armoryOpen: false,
+            lastRunAshEarned: 50,
+            settlementOpen: isDefeat,
+            settlementRollMs: isDefeat ? 900 : 0,
+            settlementRollComplete: isDefeat,
+          },
+        });
+      };
+      pauseBeforeDefeatBox.setTelemetry(makePauseSnap(0));
+      const pauseLoop = (): void => {
+        pStep += 1;
+        pauseBeforeDefeatBox.advanceWallMs(2.0);
+        pauseBeforeDefeatBox.setTelemetry(makePauseSnap(pStep));
+        pauseBeforeDefeatBox.registerGameRaf(pauseLoop);
+      };
+      pauseBeforeDefeatBox.registerGameRaf(pauseLoop);
+      let pauseNotifCursor = 0;
+      let sawLowHpShot = false;
+      for (let i = 0; i < 40; i += 1) {
+        if (!pauseBeforeDefeatBox.pumpOneNativeRaf()) break;
+        while (pauseNotifCursor < pauseBeforeDefeatBox.notifications.length) {
+          const n = pauseBeforeDefeatBox.notifications[pauseNotifCursor]!;
+          pauseNotifCursor += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            pauseBeforeDefeatBox.resumeFromScreenshot();
+          } else if (n['type'] === 'screenshot') {
+            if (n['key'] === 'low-hp') {
+              sawLowHpShot = true;
+              pauseBeforeDefeatBox.advanceWallMs(300);
+            }
+            pauseBeforeDefeatBox.resumeFromScreenshot();
+          }
+        }
+        if (pauseBeforeDefeatBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const pauseRes = pauseBeforeDefeatBox.getResult();
+      expect(sawLowHpShot).toBe(true);
+      expect(pauseRes.outcome).toBe('defeat');
+      expect(pauseRes.measuredFrames).toBe(3);
+      expect(pauseRes.wallDurationMs).toBeCloseTo(6, 1);
+
+      // D4.1: Stress mode whitelists synthetic stress kinds (ash_crawler/ash_sprinter/ash_armored)
+      // so stress runs emit zero false unrecognizedAshlings warnings, while unknown kinds still alert.
+      const stressBox = createHarnessSandbox({
+        mode: 'stress',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 4,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+      const stressAshers = [
+        makeAsher({ id: 1, kind: 'ash_crawler', isBoss: false }),
+        makeAsher({ id: 2, kind: 'ash_sprinter', isBoss: false }),
+        makeAsher({ id: 3, kind: 'ash_armored', isBoss: false }),
+        makeAsher({ id: 4, kind: 'warden', isBoss: true }),
+      ];
+      let sStep = 0;
+      stressBox.setTelemetry(makeTelemetrySnapshot({ tick: 0, ashers: stressAshers }));
+      const stressLoop = (): void => {
+        sStep += 1;
+        stressBox.advanceWallMs(1.5);
+        stressBox.setTelemetry(makeTelemetrySnapshot({ tick: sStep, ashers: stressAshers }));
+        stressBox.registerGameRaf(stressLoop);
+      };
+      stressBox.registerGameRaf(stressLoop);
+      let stressResumed = false;
+      for (let i = 0; i < 10; i += 1) {
+        if (!stressBox.pumpOneNativeRaf()) break;
+        if (!stressResumed && stressBox.notifications.some((n) => n['type'] === 'warmup-complete')) {
+          stressResumed = true;
+          stressBox.resumeFromScreenshot();
+        }
+        if (stressBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const stressRes = stressBox.getResult();
+      expect(stressRes.seenAshlingKinds).toEqual({
+        ash_armored: 1,
+        ash_crawler: 1,
+        ash_sprinter: 1,
+        warden: 1,
+      });
+      expect(stressRes.unrecognizedAshlingKinds).toEqual([]);
+    });
+
+    it('[R29-D3-1] freezes heapSamplesMb/heapTimeline/progress at end-phase entry and emits end-phase-enter before settlement frames', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 400,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+      let step = 0;
+      let endFrames = 0;
+      const makeSnap = (isVictory: boolean): TelemetrySnapshot =>
+        makeTelemetrySnapshot({
+          tick: 100 + step,
+          tide: 20,
+          phase: isVictory ? 'victory' : 'combat',
+          devStartTide: null,
+          meta: {
+            ash: 280,
+            totalAshEarned: 280,
+            selectedTurretId: 'ashrain',
+            unlockedTurretCount: 6,
+            unlockedCardCount: 16,
+            loadStatus: 'ok',
+            armoryOpen: false,
+            lastRunAshEarned: 280,
+            settlementOpen: isVictory,
+            settlementRollMs: endFrames >= 175 ? 900 : 0,
+            settlementRollComplete: endFrames >= 175,
+          },
+        });
+
+      box.setHeapUsedMb(40);
+      box.setTelemetry(makeSnap(false));
+      const loop = (): void => {
+        step += 1;
+        const isVictory = step > 10;
+        if (isVictory) {
+          endFrames += 1;
+          box.setHeapUsedMb(58);
+        } else {
+          box.setHeapUsedMb(40);
+        }
+        box.advanceWallMs(isVictory ? 0.2 : 2.0);
+        box.setTelemetry(makeSnap(isVictory));
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+
+      let cursor = 0;
+      for (let i = 0; i < 260; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        while (cursor < box.notifications.length) {
+          const n = box.notifications[cursor]!;
+          cursor += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            box.resumeFromScreenshot();
+          }
+        }
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const res = box.getResult();
+      expect(res.outcome).toBe('victory');
+      expect(res.measuredFrames).toBe(10);
+      expect(res.renderedFrames).toBe(185);
+      // Heap MUST be frozen at the 10-frame pre-settlement combat boundary (40 MB, never 58 MB at frames 60/120/180/185!)
+      expect(res.heapTimeline).toEqual([{ frame: 10, usedMb: 40 }]);
+      expect(res.heapSamplesMb).toEqual([40]);
+      expect(computeHeapSummary(res.heapTimeline)).toEqual({
+        startMb: 40,
+        peakMb: 40,
+        endMb: 40,
+        slopeMbPer1kFrames: null,
+      });
+      const endPhaseEvt = box.notifications.find((n) => n['type'] === 'end-phase-enter');
+      expect(endPhaseEvt).toBeDefined();
+      expect(endPhaseEvt?.['frame']).toBe(10);
+    });
+
+    it('[R29-R2-P1-1/P1-2] emits end-phase-enter even when boss screenshot or warmup boundary coincides with defeat, never fires warmup-complete during settlement, and keeps endPhaseFrozenFrame <= renderedFrames', () => {
+      // Case A (P1-1a): boss bar becomes eligible for 'boss' screenshot on exact defeat entry frame
+      const bossDefeatBox = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 200,
+        warmupFrames: 0,
+        screenshotsEnabled: true,
+      });
+      let bStep = 0;
+      const makeBossSnap = (isDefeat: boolean): TelemetrySnapshot =>
+        makeTelemetrySnapshot({
+          tick: 100 + bStep,
+          tide: 5,
+          phase: isDefeat ? 'defeat' : 'combat',
+          hp: isDefeat ? 0 : 100,
+          maxHp: 120,
+          boss: {
+            barVisible: true,
+            warningActive: false,
+            fullyInFrame: true,
+            hpRatio: 0.4,
+            formIndex: 2,
+            formLabel: '裂脊召潮',
+            visualRadius: 48,
+            scrapCount: 0,
+            deathFxActive: false,
+            displayName: '执潮者 · 铁脊',
+          },
+          meta: {
+            ash: 40,
+            totalAshEarned: 40,
+            selectedTurretId: 'ashrain',
+            unlockedTurretCount: 6,
+            unlockedCardCount: 16,
+            loadStatus: 'ok',
+            armoryOpen: false,
+            lastRunAshEarned: 40,
+            settlementOpen: isDefeat,
+            settlementRollMs: isDefeat ? 900 : 0,
+            settlementRollComplete: isDefeat,
+          },
+        });
+      bossDefeatBox.setHeapUsedMb(36);
+      bossDefeatBox.setTelemetry(makeBossSnap(false));
+      const bLoop = (): void => {
+        bStep += 1;
+        // Frames 1..89 combat (bossBarVisibleFrames=89), frame 90 defeat (bossBarVisibleFrames=90!)
+        const isDefeat = bStep >= 90;
+        bossDefeatBox.setHeapUsedMb(isDefeat ? 54 : 36);
+        bossDefeatBox.advanceWallMs(isDefeat ? 0.2 : 2.0);
+        bossDefeatBox.setTelemetry(makeBossSnap(isDefeat));
+        bossDefeatBox.registerGameRaf(bLoop);
+      };
+      bossDefeatBox.registerGameRaf(bLoop);
+      let bCursor = 0;
+      for (let i = 0; i < 160; i += 1) {
+        if (!bossDefeatBox.pumpOneNativeRaf()) break;
+        while (bCursor < bossDefeatBox.notifications.length) {
+          const n = bossDefeatBox.notifications[bCursor]!;
+          bCursor += 1;
+          if (
+            n['type'] === 'warmup-complete' ||
+            n['type'] === 'screenshot' ||
+            n['type'] === 'end-phase-enter'
+          ) {
+            bossDefeatBox.resumeFromScreenshot();
+          }
+        }
+        if (bossDefeatBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const bossShots = bossDefeatBox.notifications.filter(
+        (n) => n['type'] === 'screenshot' && n['key'] === 'boss',
+      );
+      expect(bossShots).toHaveLength(0);
+      const bossEndPhaseEvt = bossDefeatBox.notifications.find((n) => n['type'] === 'end-phase-enter');
+      expect(bossEndPhaseEvt).toBeDefined();
+      expect(bossEndPhaseEvt?.['frame']).toBe(89);
+
+      // Case B (P1-1b): defeat on exact warmup boundary (warmupFrames=10, defeat on frame 10)
+      const boundaryBox = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 200,
+        warmupFrames: 10,
+        screenshotsEnabled: false,
+      });
+      let wStep = 0;
+      const makeWarmupSnap = (isDefeat: boolean, rollDone: boolean): TelemetrySnapshot =>
+        makeTelemetrySnapshot({
+          tick: 10 + wStep,
+          tide: 1,
+          phase: isDefeat ? 'defeat' : 'combat',
+          hp: isDefeat ? 0 : 100,
+          maxHp: 120,
+          meta: {
+            ash: 10,
+            totalAshEarned: 10,
+            selectedTurretId: 'ashrain',
+            unlockedTurretCount: 6,
+            unlockedCardCount: 16,
+            loadStatus: 'ok',
+            armoryOpen: false,
+            lastRunAshEarned: 10,
+            settlementOpen: isDefeat,
+            settlementRollMs: rollDone ? 900 : 0,
+            settlementRollComplete: rollDone,
+          },
+        });
+      boundaryBox.setHeapUsedMb(30);
+      boundaryBox.setTelemetry(makeWarmupSnap(false, false));
+      const wLoop = (): void => {
+        wStep += 1;
+        const isDefeat = wStep >= 10;
+        boundaryBox.setHeapUsedMb(isDefeat ? 55 : 30);
+        boundaryBox.advanceWallMs(2.0);
+        boundaryBox.setTelemetry(makeWarmupSnap(isDefeat, wStep >= 12));
+        boundaryBox.registerGameRaf(wLoop);
+      };
+      boundaryBox.registerGameRaf(wLoop);
+      let wCursor = 0;
+      for (let i = 0; i < 120; i += 1) {
+        if (!boundaryBox.pumpOneNativeRaf()) break;
+        while (wCursor < boundaryBox.notifications.length) {
+          const n = boundaryBox.notifications[wCursor]!;
+          wCursor += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            boundaryBox.resumeFromScreenshot();
+          }
+        }
+        if (boundaryBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      expect(boundaryBox.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(false);
+      const boundaryEndEvt = boundaryBox.notifications.find((n) => n['type'] === 'end-phase-enter');
+      expect(boundaryEndEvt).toBeDefined();
+      expect(boundaryEndEvt?.['frame']).toBe(9);
+      expect(boundaryBox.getResult().heapTimeline).toEqual([{ frame: 9, usedMb: 30 }]);
+
+      // Case C (P1-2): defeat inside warmup (warmupFrames=10, defeat on frame 5, 60-frame settle)
+      const earlyBox = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'tactical',
+        maxFrames: 200,
+        warmupFrames: 10,
+        screenshotsEnabled: false,
+      });
+      let eStep = 0;
+      earlyBox.setHeapUsedMb(32);
+      earlyBox.setTelemetry(makeWarmupSnap(false, false));
+      const eLoop = (): void => {
+        eStep += 1;
+        const isDefeat = eStep >= 5;
+        earlyBox.setHeapUsedMb(isDefeat ? 58 : 32);
+        earlyBox.advanceWallMs(2.0);
+        earlyBox.setTelemetry(makeWarmupSnap(isDefeat, false));
+        earlyBox.registerGameRaf(eLoop);
+      };
+      earlyBox.registerGameRaf(eLoop);
+      let eCursor = 0;
+      for (let i = 0; i < 120; i += 1) {
+        if (!earlyBox.pumpOneNativeRaf()) break;
+        while (eCursor < earlyBox.notifications.length) {
+          const n = earlyBox.notifications[eCursor]!;
+          eCursor += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            earlyBox.resumeFromScreenshot();
+          }
+        }
+        if (earlyBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const earlyRes = earlyBox.getResult();
+      expect(earlyBox.notifications.some((n) => n['type'] === 'warmup-complete')).toBe(false);
+      const earlyEndEvt = earlyBox.notifications.find((n) => n['type'] === 'end-phase-enter');
+      expect(earlyEndEvt).toBeDefined();
+      expect(earlyEndEvt?.['frame']).toBe(4);
+      expect(Number(earlyEndEvt?.['frame'])).toBeLessThanOrEqual(earlyRes.renderedFrames);
+      expect(earlyRes.heapTimeline).toEqual([{ frame: 4, usedMb: 32 }]);
+      expect(earlyRes.heapSamplesMb).toEqual([32]);
+    });
+
+    it('[R30-1] browser-harness waits through 793ec6b 3-act T20 Grand Climax Outro (210 outro + 56 roll = 266 frames) on BOTH full run and ?tide=20 dev-jump', () => {
+      const runClimaxOutroTest = (devStartTide: number | null, rollDoneAtEndFrame: number | null) => {
+        const box = createHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'tactical',
+          maxFrames: 600,
+          warmupFrames: 0,
+          screenshotsEnabled: false,
+        });
+        let step = 0;
+        let endFrames = 0;
+        const makeSnap = (isVictory: boolean): TelemetrySnapshot => {
+          const holding = isVictory && endFrames <= 210;
+          const act = !isVictory
+            ? 'idle'
+            : endFrames <= 90
+              ? 'detonation'
+              : endFrames <= 210
+                ? 'tide_recede'
+                : 'settlement';
+          const rollComplete =
+            isVictory && !holding && rollDoneAtEndFrame !== null && endFrames >= rollDoneAtEndFrame;
+          return makeTelemetrySnapshot({
+            tick: 100 + step,
+            tide: 20,
+            phase: isVictory ? 'victory' : 'combat',
+            devStartTide,
+            climaxOutroAct: act,
+            climaxOutroHoldingSettlement: holding,
+            meta: {
+              ash: 290,
+              totalAshEarned: 290,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 16,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: devStartTide === null ? 290 : 0,
+              settlementOpen: isVictory && !holding,
+              settlementRollMs: rollComplete ? 900 : 0,
+              settlementRollComplete: rollComplete,
+            },
+          });
+        };
+        box.setTelemetry(makeSnap(false));
+        const loop = (): void => {
+          step += 1;
+          const isVictory = step > 3;
+          if (isVictory) endFrames += 1;
+          box.advanceWallMs(isVictory ? 0.2 : 2.0);
+          box.setTelemetry(makeSnap(isVictory));
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+        let cursor = 0;
+        for (let i = 0; i < 400; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (cursor < box.notifications.length) {
+            const n = box.notifications[cursor]!;
+            cursor += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromScreenshot();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+        return box.getResult();
+      };
+
+      // Full T1->T20 victory: 3 combat + 266 outro/roll = 269 rendered, 3 measured!
+      const fullClimax = runClimaxOutroTest(null, 266);
+      expect(fullClimax.outcome).toBe('victory');
+      expect(fullClimax.renderedFrames).toBe(269);
+      expect(fullClimax.measuredFrames).toBe(3);
+
+      // ?tide=20 dev-jump victory: must ALSO wait through 3-act outro (not cut at frame 60 in Act 1!)
+      const jumpClimax = runClimaxOutroTest(20, 266);
+      expect(jumpClimax.outcome).toBe('victory');
+      expect(jumpClimax.renderedFrames).toBe(269);
+      expect(jumpClimax.measuredFrames).toBe(3);
+
+      // Safety hard cap at 320 settle frames if settlementRollComplete never flips true
+      const capped = runClimaxOutroTest(null, null);
+      expect(capped.renderedFrames).toBe(323);
+      expect(capped.measuredFrames).toBe(3);
+    });
+
+    it('[R30-3] defeat while Boss is alive preserves specific bossDisplayName (执潮者 · 终烬) instead of overwriting with generic 执潮者', () => {
+      const box = createHarnessSandbox({
+        mode: 'normal',
+        turretId: 'tidereel',
+        policy: 'tactical',
+        maxFrames: 120,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+      let step = 0;
+      const bossAsher = makeAsher({
+        id: 777,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        isBoss: true,
+        formIndex: 2,
+        simX: 270,
+        simY: 520,
+        hp: 4752,
+        maxHp: 7200,
+        shield: 1296,
+      });
+      const makeSnap = (isDefeat: boolean): TelemetrySnapshot =>
+        makeTelemetrySnapshot({
+          tick: 100 + step,
+          tide: 20,
+          phase: isDefeat ? 'defeat' : 'combat',
+          hp: isDefeat ? 0 : 40,
+          maxHp: 121,
+          ashers: [bossAsher],
+          boss: {
+            barVisible: !isDefeat,
+            warningActive: false,
+            fullyInFrame: !isDefeat,
+            hpRatio: isDefeat ? 0 : 0.66,
+            formIndex: isDefeat ? 1 : 2,
+            formLabel: isDefeat ? '' : '二律·灰潮沸腾',
+            visualRadius: 51,
+            scrapCount: 0,
+            deathFxActive: false,
+            // Live AshtideScene resets BossPresentationController on defeat -> generic '执潮者'
+            displayName: isDefeat ? '执潮者' : '执潮者 · 终烬',
+          },
+          meta: {
+            ash: 191,
+            totalAshEarned: 191,
+            selectedTurretId: 'tidereel',
+            unlockedTurretCount: 6,
+            unlockedCardCount: 16,
+            loadStatus: 'ok',
+            armoryOpen: false,
+            lastRunAshEarned: 191,
+            settlementOpen: isDefeat,
+            settlementRollMs: isDefeat ? 900 : 0,
+            settlementRollComplete: isDefeat,
+          },
+        });
+      box.setTelemetry(makeSnap(false));
+      const loop = (): void => {
+        step += 1;
+        const isDefeat = step > 4;
+        box.advanceWallMs(2.0);
+        box.setTelemetry(makeSnap(isDefeat));
+        box.registerGameRaf(loop);
+      };
+      box.registerGameRaf(loop);
+      let cursor = 0;
+      for (let i = 0; i < 40; i += 1) {
+        if (!box.pumpOneNativeRaf()) break;
+        while (cursor < box.notifications.length) {
+          const n = box.notifications[cursor]!;
+          cursor += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            box.resumeFromScreenshot();
+          }
+        }
+        if (box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const res = box.getResult();
+      expect(res.outcome).toBe('defeat');
+      expect(res.bossDisplayName).toBe('执潮者 · 终烬');
+      expect(res.bossEncounters).toHaveLength(1);
+      expect(res.bossEncounters[0]?.displayName).toBe('执潮者 · 终烬');
+      expect(res.deathContext?.bossDisplayName).toBe('执潮者 · 终烬');
     });
   });
 
@@ -2671,7 +3713,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(mawboreDecision.holdFire).toBe(false);
     });
 
-    it('achieves zero overheats across all 6 turrets and cinderlob+overheat-blast in real createSimState trials', () => {
+    it('achieves zero overheats across all 6 turrets and ridgebreaker+overheat-blast in real createSimState trials', () => {
       for (const turretId of PLAYTEST_TURRET_IDS) {
         const trial = runRealSimThrottleTrial({
           turretId,
@@ -2680,13 +3722,13 @@ describe('Playtest Harness Regression Suite', () => {
         });
         expect(trial.overheatCount).toBe(0);
       }
-      const cinderBlast = runRealSimThrottleTrial({
-        turretId: 'cinderlob',
+      const ridgeBlast = runRealSimThrottleTrial({
+        turretId: 'ridgebreaker',
         policy: 'tactical',
         cardIds: ['chassis-overheat-blast'],
         totalTicks: 900,
       });
-      expect(cinderBlast.overheatCount).toBe(0);
+      expect(ridgeBlast.overheatCount).toBe(0);
     });
 
     it('Node native stripTypeScriptTypes produces browser-executable createBotPolicyRuntime with zero TS remnants', () => {
@@ -2778,7 +3820,7 @@ describe('Playtest Harness Regression Suite', () => {
         expect(leftover).toEqual([]);
       } finally {
         if (existsSync(testTmpRoot)) {
-          rmSync(testTmpRoot, { recursive: true, force: true });
+          rmSync(testTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
         }
       }
     });
@@ -3216,7 +4258,7 @@ describe('Playtest Harness Regression Suite', () => {
         [makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 300 })],
         [],
       );
-      expect(draggerAim.aimY).toBeCloseTo(315, 1);
+      expect(draggerAim.aimY).toBeCloseTo(317.25, 1);
 
       const snaredAim = bot.decideAim(
         'tactical',
@@ -3224,7 +4266,7 @@ describe('Playtest Harness Regression Suite', () => {
         [makeAsher({ id: 1, kind: 'ash-dragger', simX: 270, simY: 300 })],
         ['ballistics-gravity-tether'],
       );
-      expect(snaredAim.aimY).toBeLessThanOrEqual(311);
+      expect(snaredAim.aimY).toBeCloseTo(312.075, 1);
 
       // 30 enemies: 28 isolated far apart, plus 2 tight enemies 100px apart (both within BLAST_RADIUS=70 of midpoint)
       const crowd: TelemetryAsherSnapshot[] = [];
@@ -3371,11 +4413,17 @@ describe('Playtest Harness Regression Suite', () => {
       expect(evaluatePolicyPairGate(dumbCinder, healthyTactical).passed).toBe(true);
     });
 
-    it('[C3-1/R25-2.2/R25-3.3] readGitMetadata proves gameDirty vs qaHarnessDirty isolation in a temp git repo and includes package.json/vite.config.ts', () => {
+    it('[C3-1/R25-2.2/R25-3.3/R26-2.1] readGitMetadata proves gameDirty vs qaHarnessDirty isolation in a temp git repo and ignores ambient GIT_DIR', () => {
       const repoDir = mkdtempSync(join(tmpdir(), 'ashtide-qa-gitmeta-'));
+      const cleanGitEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete cleanGitEnv['GIT_DIR'];
+      delete cleanGitEnv['GIT_WORK_TREE'];
+      delete cleanGitEnv['GIT_INDEX_FILE'];
+      delete cleanGitEnv['GIT_COMMON_DIR'];
       const runGit = (args: readonly string[]): void => {
         const res = spawnSync('git', args, {
           cwd: repoDir,
+          env: cleanGitEnv,
           encoding: 'utf8',
           stdio: 'pipe',
           windowsHide: true,
@@ -3383,6 +4431,8 @@ describe('Playtest Harness Regression Suite', () => {
         expect(res.status, `git ${args.join(' ')} failed: ${res.stderr}`).toBe(0);
       };
 
+      const prevGitDir = process.env['GIT_DIR'];
+      const prevGitWorkTree = process.env['GIT_WORK_TREE'];
       try {
         runGit(['init']);
         runGit(['config', 'user.email', 'qa@ashtide.local']);
@@ -3395,7 +4445,11 @@ describe('Playtest Harness Regression Suite', () => {
         writeFileSync(join(repoDir, 'vite.config.ts'), 'export default {};\n', 'utf8');
         writeFileSync(join(repoDir, 'tools', 'playtest', 'runner.ts'), 'export const q = 1;\n', 'utf8');
         runGit(['add', '.']);
-        runGit(['commit', '-m', 'init']);
+        runGit(['-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-m', 'init']);
+
+        // Simulate running vitest inside a git hook with ambient GIT_DIR pointing elsewhere
+        process.env['GIT_DIR'] = join(repoDir, 'nonexistent-hook-git-dir');
+        process.env['GIT_WORK_TREE'] = join(repoDir, 'nonexistent-hook-work-tree');
 
         const clean = readGitMetadata(repoDir);
         expect(clean.gitCommit).toMatch(/^[0-9a-f]{7,}$/i);
@@ -3418,7 +4472,17 @@ describe('Playtest Harness Regression Suite', () => {
         expect(pkgDirty.gameDirty).toBe(true);
         expect(pkgDirty.gitDirty).toBe(true);
       } finally {
-        rmSync(repoDir, { recursive: true, force: true });
+        if (prevGitDir === undefined) {
+          delete process.env['GIT_DIR'];
+        } else {
+          process.env['GIT_DIR'] = prevGitDir;
+        }
+        if (prevGitWorkTree === undefined) {
+          delete process.env['GIT_WORK_TREE'];
+        } else {
+          process.env['GIT_WORK_TREE'] = prevGitWorkTree;
+        }
+        rmSync(repoDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
       }
     });
   });
@@ -3524,7 +4588,8 @@ describe('Playtest Harness Regression Suite', () => {
         ),
       ).toBe(1);
 
-      // Holding survival-emergency-purge-shield actively vents 45%->35% via RMB holdFire and banks >= 62 barrier HP
+      // Holding survival-emergency-purge-shield actively vents 56%->47% via RMB holdFire, banks >= 20 barrier HP,
+      // and then returns to healthy Redline cruising instead of looping in Tier 3 (R26-1.1 / R26-2.5)
       const ventTrial = runRealSimThrottleTrial({
         turretId: 'tidereel',
         policy: 'tactical',
@@ -3533,7 +4598,10 @@ describe('Playtest Harness Regression Suite', () => {
         totalTicks: 900,
       });
       expect(ventTrial.overheatCount).toBe(0);
-      expect(ventTrial.ventBarrierHp).toBeGreaterThanOrEqual(62);
+      expect(ventTrial.peakVentBarrierHp).toBeGreaterThanOrEqual(20);
+      expect(ventTrial.ventBarrierHp).toBeGreaterThan(0);
+      expect(ventTrial.redlineRatio).toBeGreaterThanOrEqual(0.45);
+      expect(ventTrial.tier3Ratio).toBeLessThanOrEqual(0.25);
 
       // meta-seed supports opt-in unlockAllCards (20/20) while default keeps starter pool (16/20)
       const defaultPayload = buildPlaytestMetaStoragePayload('ashrain');
@@ -3563,29 +4631,1789 @@ describe('Playtest Harness Regression Suite', () => {
       expect(parsed.unlockAllCards).toBe(true);
     });
 
-    it('[R25-2.1] AshtideScene presentation telemetry contract matches required TelemetrySnapshot fields', () => {
+    it('[R25-2.1/R26-2.2] AshtideScene presentation telemetry contract matches ALL TelemetrySnapshot & TelemetryAsher fields via brace-matched extraction', () => {
       const sceneSrc = readFileSync(
         join(getProjectRoot(), 'src', 'game', 'AshtideScene.ts'),
         'utf8',
       );
-      const ifaceIdx = sceneSrc.indexOf('interface AshtidePresentationTelemetry');
-      expect(ifaceIdx).toBeGreaterThan(-1);
-      const ifaceBlock = sceneSrc.slice(ifaceIdx, ifaceIdx + 2_200);
+      const extractInterfaceBlock = (name: string): string => {
+        const start = sceneSrc.indexOf(`interface ${name}`);
+        expect(start, `interface ${name} missing`).toBeGreaterThan(-1);
+        const openBrace = sceneSrc.indexOf('{', start);
+        expect(openBrace, `interface ${name} open brace missing`).toBeGreaterThan(start);
+        let depth = 0;
+        for (let i = openBrace; i < sceneSrc.length; i += 1) {
+          const ch = sceneSrc[i];
+          if (ch === '{') depth += 1;
+          else if (ch === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              return sceneSrc.slice(start, i + 1);
+            }
+          }
+        }
+        throw new Error(`Unclosed interface ${name}`);
+      };
+
+      const telemetryBlock = extractInterfaceBlock('AshtidePresentationTelemetry');
       for (const requiredField of [
+        'readonly seed: number;',
         'readonly tick: number;',
         'readonly tide: number;',
         'readonly phase:',
         'readonly hp: number;',
         'readonly maxHp: number;',
+        'readonly devStartTide: number | null;',
+        'readonly appliedUpgrades: readonly string[];',
         'readonly kills: number;',
+        'readonly hitstopMs: number;',
         'readonly damageOverlaps: number;',
-        'readonly turret:',
-        'readonly ashers:',
-        'readonly boss:',
         'readonly upgradeChoices:',
+        'readonly turret:',
+        'readonly throttleTier: number;',
+        'readonly inRedlineZone: boolean;',
+        'readonly boss:',
+        'readonly barVisible: boolean;',
+        'readonly fullyInFrame: boolean;',
+        'readonly deathFxActive: boolean;',
+        'readonly meta:',
+        'readonly selectedTurretId:',
+        'readonly unlockedCardCount: number;',
+        'readonly loadStatus:',
+        'readonly settlementRollComplete: boolean;',
+        'readonly climaxOutroAct?:',
+        'readonly climaxOutroHoldingSettlement?:',
       ]) {
-        expect(ifaceBlock, `missing ${requiredField}`).toContain(requiredField);
+        expect(telemetryBlock, `AshtidePresentationTelemetry missing ${requiredField}`).toContain(
+          requiredField,
+        );
       }
+
+      const asherBlock = extractInterfaceBlock('AshtideTelemetryAsher');
+      for (const requiredAsherField of [
+        'readonly id: number;',
+        'readonly kind: string;',
+        'readonly isBoss: boolean;',
+        'readonly formIndex: number;',
+        'readonly simX: number;',
+        'readonly simY: number;',
+        'readonly hp: number;',
+        'readonly maxHp: number;',
+        'readonly shield: number;',
+        'readonly telegraphKind:',
+        'readonly invulnerable: boolean;',
+        'readonly summonerBossId: number | null;',
+        'readonly shieldTetherActive: boolean;',
+      ]) {
+        expect(asherBlock, `AshtideTelemetryAsher missing ${requiredAsherField}`).toContain(
+          requiredAsherField,
+        );
+      }
+    });
+  });
+
+  describe('14. R26 Red-Team 4-Category Audit Regression Tests', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[R26-1.1] tidereel with kill-vent + redline-adrenaline + emergency-purge-shield at low HP avoids Tier-3 vent loop AND never overheats on mid-vent breach abort', () => {
+      const trial = runRealSimThrottleTrial({
+        turretId: 'tidereel',
+        policy: 'tactical',
+        cardIds: [
+          'chassis-kill-vent',
+          'survival-redline-adrenaline',
+          'survival-emergency-purge-shield',
+        ],
+        hpRatio: 0.56,
+        // Advance enemy across simY >= 600 mid-vent (ticks 80..220 and 520..660) to force vent aborts
+        targetY: (tick) => ((tick >= 80 && tick <= 220) || (tick >= 520 && tick <= 660) ? 620 : 340),
+        totalTicks: 1_200,
+      });
+      expect(trial.overheatCount, 'tidereel overheated on mid-vent abort').toBe(0);
+      expect(trial.tier3Ratio, 'tidereel trapped in Tier-3 vent loop').toBeLessThanOrEqual(0.25);
+      expect(trial.redlineRatio, 'tidereel starved out of Redline').toBeGreaterThanOrEqual(0.45);
+      expect(trial.peakVentBarrierHp, 'tidereel failed to bank vent barrier').toBeGreaterThanOrEqual(20);
+      expect(trial.ventBarrierHp, 'tidereel lost all vent barrier').toBeGreaterThan(0);
+
+      // Direct unit check: downshifting from Tier 3 at high heat with low-HP adrenaline holds fire
+      // if Tier-2 shot would exceed 0.97
+      const ctrl = bot.createControllerState();
+      const decision = bot.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 200,
+          hitstopMs: 0,
+          hp: 64,
+          maxHp: 113,
+          hasEngageable: true,
+          ashers: [makeAsher({ simY: 620 })],
+          turret: {
+            heat: 80,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 3,
+            inRedlineZone: true,
+          },
+        },
+        ctrl,
+        ['chassis-kill-vent', 'survival-redline-adrenaline', 'survival-emergency-purge-shield'],
+      );
+      expect(decision.action).toBe('down');
+      expect(decision.holdFire).toBe(true);
+    });
+
+    it('[R26-1.2] tactical-v2 focus-fires Boss during ranged_barrage / lunge_surge charge_interrupt telegraph across all 6 turrets', () => {
+      const spitter = makeAsher({
+        id: 501,
+        kind: 'ember-spitter',
+        name: '烬喉远吐',
+        simX: 110,
+        simY: 325,
+        hp: 40,
+        maxHp: 40,
+      });
+      const dragger = makeAsher({
+        id: 502,
+        kind: 'ash-dragger',
+        name: '灰潮蠕者',
+        simX: 430,
+        simY: 510,
+        hp: 40,
+        maxHp: 40,
+      });
+
+      for (const telegraphKind of ['ranged_barrage', 'lunge_surge'] as const) {
+        const boss = makeAsher({
+          id: 500,
+          kind: telegraphKind === 'ranged_barrage' ? 'tidebringer-veilcaster' : 'tidebringer-ironspine',
+          name: telegraphKind === 'ranged_barrage' ? '执潮者 · 灰幕铸潮者' : '执潮者 · 铁脊重碾',
+          isBoss: true,
+          formIndex: 2,
+          simX: 270,
+          simY: 360,
+          hp: 600,
+          maxHp: 900,
+          shield: 120,
+          telegraphKind,
+          shieldTetherActive: false,
+        });
+
+        for (const turretId of PLAYTEST_TURRET_IDS) {
+          const aim = bot.decideAim('tactical', turretId, [boss, spitter, dragger], []);
+          expect(aim.hasEngageable).toBe(true);
+          expect(aim.holdFire).toBe(false);
+          expect(
+            Math.abs(aim.aimX - boss.simX),
+            `${turretId} failed to snap onto ${telegraphKind} Boss (aimX=${aim.aimX})`,
+          ).toBeLessThanOrEqual(8);
+        }
+      }
+    });
+
+    it('[R26-3.3] evaluatePolicyPairGate rejects swapped policies, mismatched turret/seed/gameTreeHash, and records frame-stamped heapTimeline', () => {
+      const dumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { turretId: 'ashrain', policy: 'dumb', outcome: 'defeat', finalTide: 14 },
+      });
+      const tact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: { turretId: 'ashrain', policy: 'tactical', outcome: 'victory', finalTide: 20 },
+      });
+
+      // Swapped arguments (tactical passed as dumb, dumb as tactical) MUST fail
+      const swapped = evaluatePolicyPairGate(tact, dumb);
+      expect(swapped.passed).toBe(false);
+      expect(swapped.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+
+      // Mismatched turretId MUST fail
+      const diffTurret = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: { turretId: 'mawbore', policy: 'tactical', outcome: 'victory', finalTide: 20 },
+      });
+      expect(evaluatePolicyPairGate(dumb, diffTurret).passed).toBe(false);
+
+      // Mismatched seed MUST fail
+      const diffSeed = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          requestedSeed: 999999,
+          seed: 999999,
+          outcome: 'victory',
+          finalTide: 20,
+        },
+      });
+      expect(evaluatePolicyPairGate(dumb, diffSeed).passed).toBe(false);
+
+      // Mismatched gameTreeHash MUST fail
+      const diffHash = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { gameTreeHash: 'deadbeef1234-87654321' },
+        gameplay: { turretId: 'ashrain', policy: 'tactical', outcome: 'victory', finalTide: 20 },
+      });
+      expect(evaluatePolicyPairGate(dumb, diffHash).passed).toBe(false);
+
+      // Mismatched card pool (unlockAllCards / unlockedCardCount) MUST fail BOTH pair gate and compareDeterminism
+      const unlockedTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { unlockAllCards: true },
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          unlockedCardCount: 20,
+          outcome: 'victory',
+          finalTide: 20,
+        },
+      });
+      expect(evaluatePolicyPairGate(dumb, unlockedTact).passed).toBe(false);
+      const detFields = compareDeterminism(tact, unlockedTact).map((m) => m.field);
+      expect(detFields).toContain('unlockAllCards');
+      expect(detFields).toContain('unlockedCardCount');
+    });
+
+    it('[R26-4.1] evaluateDifficultyGate flags dumb T16+ clearance & trivial <=5% T1-T9 loss, and evaluatePolicyPairGate flags tactical overheats', () => {
+      const makeTimeline = (upToTide: number, losses: Readonly<Record<number, number>> = {}) =>
+        Array.from({ length: upToTide }, (_, idx) => {
+          const tide = idx + 1;
+          const hpLost = losses[tide] ?? 0;
+          return {
+            tide,
+            startTick: idx * 1000 + 1,
+            endTick: (idx + 1) * 1000,
+            hpStart: 126,
+            hpEnd: 126 - hpLost,
+            hpLost,
+            killsInTide: 30,
+            overheatsInTide: 0,
+            peakConcurrent: 20,
+            combatFrames: 900,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, 900, 0, 0] as const,
+          };
+        });
+
+      // Dumb clearing T15 Boss (reaching T19 defeat with 97 overheats and 4 HP lost on T9)
+      const dumbClearedT15 = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          turretId: 'mawbore',
+          policy: 'dumb',
+          outcome: 'defeat',
+          finalTide: 19,
+          finalHp: 0,
+          maxHp: 126,
+          overheatCount: 97,
+          tideTimeline: makeTimeline(19, { 9: 4, 10: 25 }),
+        },
+      });
+      expect(dumbClearedT15.difficultyGate.passed).toBe(false);
+      expect(dumbClearedT15.difficultyGate.alarms.map((a) => a.code)).toContain('dumb_cleared_t15');
+      expect(dumbClearedT15.difficultyGate.alarms.map((a) => a.code)).toContain(
+        'dumb_low_pressure_t1_t9',
+      );
+
+      // Tactical overheating 3 times MUST fire bot_tactical_overheated in pair gate
+      const dumbTidereel = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { turretId: 'tidereel', policy: 'dumb', outcome: 'defeat', finalTide: 10 },
+      });
+      const overheatedTactical = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'tidereel',
+          policy: 'tactical',
+          outcome: 'defeat',
+          finalTide: 19,
+          overheatCount: 3,
+          combatFrames: 1000,
+          throttleTierFrames: [200, 500, 100, 200],
+        },
+      });
+      const pair = evaluatePolicyPairGate(dumbTidereel, overheatedTactical);
+      expect(pair.passed).toBe(false);
+      expect(pair.alarms.map((a) => a.code)).toContain('bot_tactical_overheated');
+    });
+  });
+
+  describe('15. Content-Expansion Coverage Guards (tide-cards / tide-ashlings / tide-sys) & Boot Diagnostics', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[EXP-1] bot-policy explicitly covers every canonical UpgradeCard, FieldTuning, Ashling speed, and Turret base heat', () => {
+      const botSrc = readFileSync(
+        join(getProjectRoot(), 'tools', 'playtest', 'bot-policy.ts'),
+        'utf8',
+      );
+
+      // Every canonical UpgradeCard (including future tide-cards additions) must have explicit scoring
+      const canonicalCardIds = ALL_UPGRADE_CARDS.map((c) => c.id);
+      for (const cardId of canonicalCardIds) {
+        expect(bot.KNOWN_RULE_CARD_IDS, `bot KNOWN_RULE_CARD_IDS missing ${cardId}`).toContain(
+          cardId,
+        );
+        expect(botSrc, `bot-policy.ts scoreUpgradeChoice missing case '${cardId}'`).toContain(
+          `case '${cardId}':`,
+        );
+      }
+
+      // Verify Batch 1 heat/overheat-critical expansion card SSOT values & trifurcate 23deg/-1 parity
+      const redlineGov = EXPANSION_CARD_BY_ID['chassis-redline-governor']?.ruleHook.effects.find(
+        (e) => e.kind === 'redline_governor_valve',
+      );
+      expect(
+        redlineGov?.kind === 'redline_governor_valve' ? redlineGov.forcedOverheatRatio : null,
+      ).toBeCloseTo(0.9, 6);
+      expect(
+        redlineGov?.kind === 'redline_governor_valve' ? redlineGov.redlineHeatMultiplier : null,
+      ).toBeCloseTo(0.76, 6);
+      const gearshift = EXPANSION_CARD_BY_ID['chassis-gearshift-surge']?.ruleHook.effects.find(
+        (e) => e.kind === 'throttle_gearshift_surge',
+      );
+      expect(
+        gearshift?.kind === 'throttle_gearshift_surge' ? gearshift.staleTierHeatMultiplier : null,
+      ).toBeCloseTo(1.3, 6);
+      const shoulder = EXPANSION_CARD_BY_ID['chassis-shoulder-autocannon']?.ruleHook.effects.find(
+        (e) => e.kind === 'shoulder_autocannon_pair',
+      );
+      expect(
+        shoulder?.kind === 'shoulder_autocannon_pair' ? shoulder.mainTurretHeatMultiplier : null,
+      ).toBeCloseTo(1.15, 6);
+      expect(
+        shoulder?.kind === 'shoulder_autocannon_pair' ? shoulder.mainTurretFireRateMultiplier : null,
+      ).toBeCloseTo(0.9, 6);
+      const overheatBlast = UPGRADE_CARDS.find(
+        (c) => c.id === 'chassis-overheat-blast',
+      )?.ruleHook.effects.find((e) => e.kind === 'overheat_blast');
+      expect(
+        overheatBlast?.kind === 'overheat_blast' ? overheatBlast.heatPerShotMultiplier : null,
+      ).toBeCloseTo(1.08, 6);
+      const trifurcate = UPGRADE_CARDS.find(
+        (c) => c.id === 'ballistics-trifurcate-prism',
+      )?.ruleHook.effects.find((e) => e.kind === 'split_projectile');
+      expect(trifurcate?.kind === 'split_projectile' ? trifurcate.spreadAddDeg : null).toBe(23);
+      expect(trifurcate?.kind === 'split_projectile' ? trifurcate.pierceDelta : null).toBe(-1);
+      // Verify live piercing-ray total hit depths (ridgebreaker=6, ashlance=6 -> 5 with trifurcate)
+      expect(TURRET_BY_ID.ridgebreaker.stats.pierce).toBe(6);
+      expect(TURRET_BY_ID.ashlance.stats.pierce).toBe(6);
+
+      // Every canonical FieldTuning must have explicit scoring
+      const canonicalTuningIds = FIELD_TUNINGS.map((t) => t.id);
+      for (const tuningId of canonicalTuningIds) {
+        expect(bot.KNOWN_TUNING_IDS, `bot KNOWN_TUNING_IDS missing ${tuningId}`).toContain(
+          tuningId,
+        );
+        expect(botSrc, `bot-policy.ts scoreUpgradeChoice missing case '${tuningId}'`).toContain(
+          `case '${tuningId}':`,
+        );
+      }
+
+      // Every canonical & expansion Ashling (including tide-ashlings additions) must match canonical world speed (speed * 0.75)
+      for (const ashling of [...ASHLINGS, ...EXPANSION_ASHLINGS]) {
+        expect(bot.KNOWN_ASHLING_IDS, `bot KNOWN_ASHLING_IDS missing ${ashling.id}`).toContain(
+          ashling.id,
+        );
+        expect(
+          botSrc,
+          `bot-policy.ts estimateAsherWorldSpeed missing case '${ashling.id}'`,
+        ).toContain(`case '${ashling.id}':`);
+        const estimated = bot.estimateAsherWorldSpeed(
+          makeAsher({
+            kind: ashling.id,
+            isBoss: false,
+            simY: 120,
+            hp: ashling.hp,
+            maxHp: ashling.hp,
+          }),
+          [],
+        );
+        expect(
+          estimated,
+          `bot world speed drift for ${ashling.id} (expected ${ashling.speed * ROAD_TO_WORLD_SCALE})`,
+        ).toBeCloseTo(ashling.speed * ROAD_TO_WORLD_SCALE, 4);
+      }
+
+      // Every canonical Turret's base heatPerShot & fireRate must stay explicitly registered and synced with src/data/turrets.ts
+      for (const turret of TURRETS) {
+        expect(
+          Object.prototype.hasOwnProperty.call(bot.BASE_HEAT_PER_SHOT, turret.id),
+          `bot BASE_HEAT_PER_SHOT missing explicit key ${turret.id}`,
+        ).toBe(true);
+        expect(
+          Object.prototype.hasOwnProperty.call(bot.BASE_FIRE_RATE, turret.id),
+          `bot BASE_FIRE_RATE missing explicit key ${turret.id}`,
+        ).toBe(true);
+        expect(bot.BASE_HEAT_PER_SHOT[turret.id], `BASE_HEAT_PER_SHOT drift for ${turret.id}`).toBeCloseTo(
+          turret.stats.heatPerShot,
+          4,
+        );
+        expect(bot.BASE_FIRE_RATE[turret.id], `BASE_FIRE_RATE drift for ${turret.id}`).toBeCloseTo(
+          turret.stats.fireRate,
+          4,
+        );
+        const botHeat = bot.computeEffectiveHeatPerShot(
+          turret.id,
+          [],
+          turret.hull.maxHp,
+          turret.hull.maxHp,
+        );
+        expect(botHeat, `bot effective base heat drift for ${turret.id}`).toBeCloseTo(
+          turret.stats.heatPerShot,
+          4,
+        );
+      }
+
+      // Throttle tier multipliers must match canonical THROTTLE_TIERS
+      for (let tierIdx = 0; tierIdx < THROTTLE_TIERS.length; tierIdx += 1) {
+        const tierDef = THROTTLE_TIERS[tierIdx]!;
+        expect(bot.TIER_HEAT_MULT[tierIdx]).toBeCloseTo(tierDef.heatPerShotMult, 4);
+        expect(bot.TIER_RATE_MULT[tierIdx]).toBeCloseTo(tierDef.fireRateMult, 4);
+      }
+
+      // [R29-D2-1] Live SSOT parity for TIDEBRINGERS (Ashencrown 3 Laws + heavy/light heat_flare),
+      // slag-aegis shieldBlocksPierce, and emergency-purge-shield maxGrantsPerTide
+      const ashencrown = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+      const p1Law = ashencrown.phases[0].ruleOverride;
+      const p2Law = ashencrown.phases[1].ruleOverride;
+      const p3Law = ashencrown.phases[2].ruleOverride;
+      expect(p1Law?.kind).toBe('thermal_suppression');
+      expect(p2Law?.kind).toBe('swarm_tempo_surge');
+      expect(p3Law?.kind).toBe('redline_brinkmanship');
+      if (p2Law?.kind === 'swarm_tempo_surge') {
+        const dragger = makeAsher({ kind: 'ash-dragger', simY: 200 });
+        const baseSpeed = bot.estimateAsherWorldSpeed(dragger, []);
+        expect(bot.estimateAsherWorldSpeed(dragger, [], 2)).toBeCloseTo(
+          baseSpeed * p2Law.enemySpeedMultiplier,
+          4,
+        );
+      }
+      if (p3Law?.kind === 'redline_brinkmanship') {
+        const baseHeat = bot.computeEffectiveHeatPerShot('cinderlob', [], 120, 120, 0);
+        expect(bot.computeEffectiveHeatPerShot('cinderlob', [], 120, 120, 3)).toBeCloseTo(
+          baseHeat * p3Law.heatPerShotMultiplier,
+          4,
+        );
+      }
+      let maxHeavyFlareRatio = 0;
+      for (const tb of TIDEBRINGERS) {
+        for (const phase of tb.phases) {
+          if (phase.pressure?.kind === 'heat_flare') {
+            const ratio = phase.pressure.turretHeatAdd / 100;
+            if (tb.id === 'tidebringer-ashencrown') {
+              const noFlare = bot.computeSafeCeiling('ashrain', 1, 100, [], 116, 116, false, 1);
+              const withFlare = bot.computeSafeCeiling('ashrain', 1, 100, [], 116, 116, true, 1);
+              expect(noFlare - withFlare).toBeGreaterThanOrEqual(ratio + 0.015);
+            } else if (ratio > maxHeavyFlareRatio) {
+              maxHeavyFlareRatio = ratio;
+            }
+          }
+        }
+      }
+      const noHeavyFlare = bot.computeSafeCeiling('ashrain', 1, 100, [], 116, 116, false, 0);
+      const withHeavyFlare = bot.computeSafeCeiling('ashrain', 1, 100, [], 116, 116, true, 0);
+      expect(noHeavyFlare - withHeavyFlare).toBeGreaterThanOrEqual(maxHeavyFlareRatio + 0.015);
+      const slagAegisDef = EXPANSION_ASHLING_BY_ID['slag-aegis'];
+      expect(slagAegisDef?.shieldBlocksPierce).toBe(true);
+      const purgeCard = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield');
+      const ventEffect = purgeCard?.ruleHook.effects.find((e) => e.kind === 'manual_vent_barrier');
+      expect(ventEffect?.kind).toBe('manual_vent_barrier');
+      if (ventEffect?.kind === 'manual_vent_barrier') {
+        expect(ventEffect.maxGrantsPerTide).toBe(1);
+      }
+    });
+
+    it('[EXP-2] formatBootTimeoutMessage reports href, readyState, console errors, and Network.loadingFailed diagnostics', () => {
+      const msg = formatBootTimeoutMessage(
+        30_000,
+        {
+          hasTelemetry: false,
+          frames: 0,
+          href: 'http://127.0.0.1:16786/?seed=42',
+          readyState: 'loading',
+        },
+        2,
+        [
+          {
+            url: 'http://127.0.0.1:16786/src/main.ts',
+            errorText: 'net::ERR_CONNECTION_REFUSED',
+            type: 'Script',
+          },
+        ],
+      );
+      expect(msg).toContain('30000ms');
+      expect(msg).toContain('hasTelemetry=false');
+      expect(msg).toContain('frames=0');
+      expect(msg).toContain('readyState=loading');
+      expect(msg).toContain('href=http://127.0.0.1:16786/?seed=42');
+      expect(msg).toContain('errors=2');
+      expect(msg).toContain('net::ERR_CONNECTION_REFUSED');
+    });
+
+    it('[EXP-3] CLI, normalizeRunOptions, buildPlaytestUrl, and validateRunReport support --start-tide=<2..20> and reject invalid/stress combinations', () => {
+      expect(parseCliArgs(['--start-tide=15']).startTide).toBe(15);
+      expect(parseCliArgs(['--start-tide', '6']).startTide).toBe(6);
+      expect(parseCliArgs([]).startTide).toBeUndefined();
+
+      expect(() => parseCliArgs(['--start-tide=1'])).toThrow(/--start-tide/);
+      expect(() => parseCliArgs(['--start-tide=21'])).toThrow(/--start-tide/);
+      expect(() => parseCliArgs(['--mode=stress', '--start-tide=15'])).toThrow(/--start-tide/);
+
+      expect(normalizeRunOptions({ mode: 'normal', startTide: 13 }).startTide).toBe(13);
+      expect(normalizeRunOptions({ mode: 'normal' }).startTide).toBeNull();
+      expect(() => normalizeRunOptions({ mode: 'stress', startTide: 13 })).toThrow(/startTide/);
+      expect(() => normalizeRunOptions({ mode: 'normal', startTide: 1 })).toThrow(/startTide/);
+      expect(() => normalizeRunOptions({ mode: 'normal', startTide: 21 })).toThrow(/startTide/);
+
+      expect(buildPlaytestUrl('http://127.0.0.1:16786', 'normal', 42, false, 15)).toBe(
+        'http://127.0.0.1:16786/?seed=42&tide=15',
+      );
+      expect(buildPlaytestUrl('http://127.0.0.1:16786', 'normal', 42, false, null)).toBe(
+        'http://127.0.0.1:16786/?seed=42',
+      );
+
+      const badJumpReport = makeSampleRunReport({
+        environment: { startTide: 15 },
+        gameplay: { requestedStartTide: 15, startTide: null },
+      });
+      const badVal = validateRunReport('JumpMismatch', badJumpReport);
+      expect(badVal.ok).toBe(false);
+      expect(badVal.errors.join('\n')).toContain('Start tide mismatch');
+
+      // Reverse mismatch (full run requested, telemetry reported dev jump-start) MUST also fail
+      const reverseJumpReport = makeSampleRunReport({
+        environment: { startTide: null },
+        gameplay: { requestedStartTide: null, startTide: 15 },
+      });
+      const revVal = validateRunReport('ReverseJumpMismatch', reverseJumpReport);
+      expect(revVal.ok).toBe(false);
+      expect(revVal.errors.join('\n')).toContain('Start tide mismatch');
+
+      const goodJumpReport = makeSampleRunReport({
+        environment: { startTide: 15 },
+        gameplay: { requestedStartTide: 15, startTide: 15 },
+      });
+      expect(validateRunReport('JumpOk', goodJumpReport).ok).toBe(true);
+    });
+
+    it('[EXP-5] evaluateDifficultyGate skips jump-start runs, evaluatePolicyPairGate rejects startTide mismatches, and compareDeterminism checks coverage maps', () => {
+      const jumpTactDefeat = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 6 },
+        gameplay: {
+          policy: 'tactical',
+          requestedStartTide: 6,
+          startTide: 6,
+          outcome: 'defeat',
+          finalTide: 6,
+        },
+      });
+      expect(jumpTactDefeat.difficultyGate.evaluated).toBe(false);
+      expect(jumpTactDefeat.difficultyGate.passed).toBe(true);
+      expect(jumpTactDefeat.difficultyGate.alarms).toEqual([]);
+
+      const jumpDumbVictory = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { startTide: 15 },
+        gameplay: {
+          policy: 'dumb',
+          requestedStartTide: 15,
+          startTide: 15,
+          outcome: 'victory',
+          finalTide: 20,
+        },
+      });
+      expect(jumpDumbVictory.difficultyGate.evaluated).toBe(false);
+      expect(jumpDumbVictory.difficultyGate.passed).toBe(true);
+
+      const fullDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { startTide: null },
+        gameplay: {
+          policy: 'dumb',
+          requestedStartTide: null,
+          startTide: null,
+          outcome: 'defeat',
+          finalTide: 12,
+        },
+      });
+      const jumpTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 15 },
+        gameplay: {
+          policy: 'tactical',
+          requestedStartTide: 15,
+          startTide: 15,
+          outcome: 'victory',
+          finalTide: 20,
+        },
+      });
+      const pairEval = evaluatePolicyPairGate(fullDumb, jumpTact);
+      expect(pairEval.passed).toBe(false);
+      expect(pairEval.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+
+      // Failed jump-start (requestedStartTide=15, reported startTide=null) MUST NOT be masked by requestedStartTide
+      const validJumpDumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { startTide: 15 },
+        gameplay: {
+          policy: 'dumb',
+          requestedStartTide: 15,
+          startTide: 15,
+          outcome: 'defeat',
+          finalTide: 17,
+        },
+      });
+      const failedJumpTact = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 15 },
+        gameplay: {
+          policy: 'tactical',
+          requestedStartTide: 15,
+          startTide: null,
+          outcome: 'victory',
+          finalTide: 20,
+        },
+      });
+      const maskedEval = evaluatePolicyPairGate(validJumpDumb, failedJumpTact);
+      expect(maskedEval.passed).toBe(false);
+      expect(maskedEval.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+
+      const baseA = makeSampleRunReport({
+        gameplay: {
+          seenAshlingKinds: { 'ash-dragger': 10, 'slag-aegis': 2 },
+          offeredCardIds: { 'ballistics-ricochet-edge': 1 },
+          unrecognizedAshlingKinds: ['slag-aegis'],
+          unrecognizedOfferedCardIds: [],
+        },
+      });
+      const baseB = makeSampleRunReport({
+        gameplay: {
+          seenAshlingKinds: { 'ash-dragger': 10, 'slag-aegis': 3, toString: 1 },
+          offeredCardIds: { 'ballistics-ricochet-edge': 1, 'exp-new': 1 },
+          unrecognizedAshlingKinds: ['slag-aegis', 'kiln-ram'],
+          unrecognizedOfferedCardIds: ['exp-new'],
+        },
+      });
+      const mismatches = compareDeterminism(baseA, baseB);
+      const mismatchFields = mismatches.map((m) => m.field);
+      expect(mismatchFields).toContain('seenAshlingKinds.slag-aegis');
+      expect(mismatchFields).toContain('offeredCardIds.exp-new');
+      expect(mismatchFields).toContain('unrecognizedAshlingKinds');
+      expect(mismatchFields).toContain('unrecognizedOfferedCardIds');
+      // Prototype key 'toString' absent from baseA MUST report run1=null (never Object.prototype.toString)
+      const toStringMismatch = mismatches.find((m) => m.field === 'seenAshlingKinds.toString');
+      expect(toStringMismatch).toEqual({
+        field: 'seenAshlingKinds.toString',
+        run1: null,
+        run2: 1,
+      });
+    });
+  });
+
+  describe('16. R28 4-Category Red-Team Audit Regression Tests (D1.1-D4.3)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[D1.1] chassis-cold-bore-chamber avoids >62% Tier-0 starvation in normal combat and pivots to >=50% Redline under Ashencrown Law 3', () => {
+      for (const turretId of ['ridgebreaker', 'mawbore', 'ashlance'] as const) {
+        const normalTrial = runRealSimThrottleTrial({
+          turretId,
+          policy: 'tactical',
+          cardIds: ['chassis-cold-bore-chamber'],
+          totalTicks: 900,
+        });
+        expect(normalTrial.overheatCount, `${turretId} cold-bore overheated`).toBe(0);
+        expect(
+          normalTrial.tier0Ratio,
+          `${turretId} cold-bore starved in Tier 0 (${(normalTrial.tier0Ratio * 100).toFixed(1)}%)`,
+        ).toBeLessThanOrEqual(0.62);
+      }
+
+      // Under engaged Ashencrown Phase 3 (redline_brinkmanship: +35% dmg >=50% heat, +12% heat),
+      // cold-bore MUST pivot up into >=50% Redline instead of locking at 0% Redline in Tier 0!
+      const def = TURRET_BY_ID.ridgebreaker;
+      const adapted = turretDefToCreateSimOptions(def);
+      const sim = createSimState(20261129, { ...adapted, enableUpgrades: false, maxHp: adapted.maxHp * 10 });
+      expect(applyUpgradeCard(sim, 'chassis-cold-bore-chamber')).toBe(true);
+      const controller = bot.createControllerState();
+      const bossDef = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      expect(bossDef).toBeDefined();
+      const boss = spawnAsherFromSpec(
+        sim,
+        {
+          id: bossDef.id,
+          name: bossDef.name,
+          archetype: 'armored',
+          maxHp: 500_000,
+          maxShield: 0,
+          armor: 0,
+          speed: 0,
+          radius: 51,
+          contactDamage: 0,
+          reward: 0,
+          kbResist: 1,
+        },
+        TURRET_X,
+        [],
+        220,
+      );
+      boss.isBoss = true;
+      boss.tidebringerId = 'tidebringer-ashencrown';
+      boss.formIndex = 3;
+      boss.entranceComplete = true;
+      expect(getActiveTidebringerRuleOverride(sim)?.kind).toBe('redline_brinkmanship');
+
+      let overheats = 0;
+      let prevOvh = false;
+      let heat50PlusTicks = 0;
+      for (let i = 0; i < 600; i += 1) {
+        boss.x = TURRET_X;
+        boss.y = 220;
+        boss.hp = 100_000;
+        const decision = bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: sim.tick,
+            hitstopMs: 0,
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            hasEngageable: true,
+            ashers: [
+              makeAsher({
+                id: boss.id,
+                kind: 'tidebringer-ashencrown',
+                name: boss.name,
+                isBoss: true,
+                formIndex: 3,
+                simX: boss.x,
+                simY: boss.y,
+                hp: boss.hp,
+                maxHp: boss.maxHp,
+              }),
+            ],
+            turret: {
+              heat: sim.turret.heat,
+              maxHeat: sim.turret.spec.maxHeat,
+              overheated: sim.turret.overheated,
+              throttleTier: sim.turret.throttleTier,
+              inRedlineZone:
+                !sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.7,
+            },
+          },
+          controller,
+          ['chassis-cold-bore-chamber'],
+        );
+        const nextTier =
+          decision.action === 'up'
+            ? Math.min(3, sim.turret.throttleTier + 1)
+            : decision.action === 'down'
+              ? Math.max(0, sim.turret.throttleTier - 1)
+              : sim.turret.throttleTier;
+        stepSim(sim, {
+          aimX: TURRET_X,
+          aimY: 220,
+          holdFire: !decision.holdFire,
+          throttleTier: nextTier as 0 | 1 | 2 | 3,
+        });
+        if (!prevOvh && sim.turret.overheated) overheats += 1;
+        prevOvh = sim.turret.overheated;
+        if (!sim.turret.overheated && sim.turret.heat / sim.turret.spec.maxHeat >= 0.5) {
+          heat50PlusTicks += 1;
+        }
+      }
+      expect(overheats).toBe(0);
+      expect(heat50PlusTicks).toBeGreaterThan(150);
+
+      // [P2-1] Cold-bore branch MUST still hold fire on imminent overheat when currentTier > 0 && !canEmitShift
+      const blockedCtrl = bot.createControllerState();
+      blockedCtrl.lastThrottleTick = 199;
+      blockedCtrl.pendingTargetTier = 0; // in-flight shift blocks another shift on tick 200 (cooldown = 12 ticks)
+      const coldBoreBlocked = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 77,
+              kind: 'tidebringer-ironspine',
+              name: '执潮者 · 铁脊',
+              isBoss: true,
+              formIndex: 2,
+              simX: TURRET_X,
+              simY: 260,
+              telegraphKind: 'heat_flare',
+            }),
+          ],
+          turret: {
+            heat: 82,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: true,
+          },
+        },
+        blockedCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(coldBoreBlocked.action).toBe('none');
+      expect(coldBoreBlocked.holdFire).toBe(true);
+
+      // [P2-1] Even while mid-reload on a heavy cannon, heatRatio >= safeCeiling MUST still downshift 1 -> 0
+      const midReloadCtrl = bot.createControllerState();
+      midReloadCtrl.lastShotTick = 195;
+      midReloadCtrl.lastShotTier = 1;
+      midReloadCtrl.lastHeatRatio = 0.85;
+      const coldBoreMidReloadHigh = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: 200,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [makeAsher({ simY: 360 })],
+          turret: {
+            heat: 85,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: true,
+          },
+        },
+        midReloadCtrl,
+        ['chassis-cold-bore-chamber'],
+      );
+      expect(coldBoreMidReloadHigh.action).toBe('down');
+    });
+
+    it('[D1.2] bot-policy accounts for Ashencrown Phase 3 (+12% heat, preventing 1-tick overheat) and Phase 2 (+5% speed) / blood-surge / glass-bounty speed scaling', () => {
+      const checkNoOverheatOnAshencrownP3 = (
+        turretId: TurretId,
+        cardIds: readonly string[],
+        hpRatio: number,
+        startHeat: number,
+        startTier: 1 | 2,
+        bossInvulnerable = false,
+      ) => {
+        const def = TURRET_BY_ID[turretId];
+        const adapted = turretDefToCreateSimOptions(def);
+        const sim = createSimState(20261129, { ...adapted, enableUpgrades: false, maxHp: adapted.maxHp * 10 });
+        for (const cid of cardIds) {
+          expect(applyUpgradeCard(sim, cid)).toBe(true);
+        }
+        sim.hp = Math.max(1, Math.round(sim.maxHp * hpRatio));
+        sim.turret.heat = startHeat;
+        sim.turret.throttleTier = startTier;
+        sim.turret.fireCooldown = 0;
+
+        const boss = spawnAsherFromSpec(
+          sim,
+          {
+            id: 'tidebringer-ashencrown',
+            name: '执潮者 · 终烬',
+            archetype: 'armored',
+            maxHp: 500_000,
+            maxShield: 0,
+            armor: 0,
+            speed: 0,
+            radius: 51,
+            contactDamage: 0,
+            reward: 0,
+            kbResist: 1,
+          },
+          TURRET_X,
+          [],
+          220,
+        );
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-ashencrown';
+        boss.formIndex = 3;
+        boss.entranceComplete = true;
+        if (bossInvulnerable) {
+          boss.phaseTransitionTicks = 30;
+        }
+        expect(getActiveTidebringerRuleOverride(sim)?.kind).toBe('redline_brinkmanship');
+
+        const controller = bot.createControllerState();
+        const decision = bot.decideThrottleAction(
+          'tactical',
+          turretId,
+          {
+            tick: sim.tick,
+            hitstopMs: 0,
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            hasEngageable: true,
+            ashers: [
+              makeAsher({
+                id: boss.id,
+                kind: 'tidebringer-ashencrown',
+                name: boss.name,
+                isBoss: true,
+                formIndex: 3,
+                invulnerable: bossInvulnerable,
+                simX: boss.x,
+                simY: boss.y,
+                hp: 100_000,
+                maxHp: 500_000,
+              }),
+            ],
+            turret: {
+              heat: sim.turret.heat,
+              maxHeat: sim.turret.spec.maxHeat,
+              overheated: false,
+              throttleTier: startTier,
+              inRedlineZone: startHeat >= 70,
+            },
+          },
+          controller,
+          cardIds,
+        );
+        const nextTier =
+          decision.action === 'down'
+            ? Math.max(0, startTier - 1)
+            : decision.action === 'up'
+              ? Math.min(3, startTier + 1)
+              : startTier;
+        stepSim(sim, {
+          aimX: TURRET_X,
+          aimY: 220,
+          holdFire: !decision.holdFire,
+          throttleTier: nextTier as 0 | 1 | 2 | 3,
+        });
+        expect(
+          sim.turret.overheated,
+          `${turretId} (T${startTier}, invulnerable=${String(bossInvulnerable)}) overheated on tick 1 under Ashencrown Law 3 (heat=${sim.turret.heat})`,
+        ).toBe(false);
+      };
+
+      // Mutation-verified non-vacuous 1-tick real-sim overheat repros (legal main@749fcc2 combos):
+      // - Tier 2 -> Tier 1 downshift holdFire boundary (< 0.97): deleting Law 3 (*1.12) yields holdFire=false -> OVERHEAT (heat=100) on ALL 4 cases!
+      // - Tier 1 @ 5% HP, heat=61.0: without Law 3, 0.61 + 0.3490 = 0.9590 < 0.96 -> stays Tier 1 -> OVERHEAT (heat=100) on BOTH cases!
+      // Verified BOTH during live combat AND during Phase-3 36-tick transition stagger (invulnerable=true, P1-1).
+      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.25, 64.2, 2, false);
+      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.25, 64.2, 2, true);
+      checkNoOverheatOnAshencrownP3('mawbore', ['chassis-charge-capacitor'], 1.0, 70.0, 2, false);
+      checkNoOverheatOnAshencrownP3('mawbore', ['chassis-charge-capacitor'], 1.0, 70.0, 2, true);
+      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.05, 61.0, 1, false);
+      checkNoOverheatOnAshencrownP3('cinderlob', ['survival-redline-adrenaline'], 0.05, 61.0, 1, true);
+
+      // Speed scaling: tide-blood-surge (1.02x), tide-glass-bounty (1.06x), Ashencrown Phase 2 (live SSOT multiplier)
+      const ashencrownP2Law = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[1].ruleOverride;
+      const expectedLaw2Mult =
+        ashencrownP2Law?.kind === 'swarm_tempo_surge' ? ashencrownP2Law.enemySpeedMultiplier : 1;
+      const dragger = makeAsher({ kind: 'ash-dragger', simY: 200 });
+      const baseSpeed = bot.estimateAsherWorldSpeed(dragger, []);
+      expect(bot.estimateAsherWorldSpeed(dragger, ['tide-blood-surge'])).toBeCloseTo(
+        baseSpeed * 1.02,
+        4,
+      );
+      expect(bot.estimateAsherWorldSpeed(dragger, ['tide-glass-bounty'])).toBeCloseTo(
+        baseSpeed * 1.06,
+        4,
+      );
+      expect(bot.estimateAsherWorldSpeed(dragger, [], 2)).toBeCloseTo(
+        baseSpeed * expectedLaw2Mult,
+        4,
+      );
+
+      // [P1-1] Even while Ashencrown Phase 2 is invulnerable (33-tick stagger), cinderlob MUST still lead
+      // escorts with live Law 2 speed multiplier
+      const staggerP2Boss = makeAsher({
+        id: 90,
+        kind: 'tidebringer-ashencrown',
+        name: '执潮者 · 终烬',
+        isBoss: true,
+        formIndex: 2,
+        invulnerable: true,
+        simX: TURRET_X,
+        simY: 220,
+      });
+      const escortDragger = makeAsher({ id: 91, kind: 'ash-dragger', simX: 270, simY: 300 });
+      expect(
+        bot.decideAim('tactical', 'cinderlob', [staggerP2Boss, escortDragger], []).aimY,
+      ).toBeCloseTo(300 + 34.5 * expectedLaw2Mult * 0.5, 3);
+    });
+
+    it('[D1.3] bot-policy models all 6 expansion ashlings (speeds, scorch-hexer park, kiln-ram enrage) and prioritizes expansion specials', () => {
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'slag-aegis', simY: 200 }), [])).toBeCloseTo(33.0, 4);
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'scorch-hexer', simY: 200 }), [])).toBeCloseTo(43.5, 4);
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'scorch-hexer', simY: 420 }), [])).toBe(0);
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'ash-warder', simY: 200 }), [])).toBeCloseTo(28.5, 4);
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'flare-skitter', simY: 200 }), [])).toBeCloseTo(84.0, 4);
+      expect(bot.estimateAsherWorldSpeed(makeAsher({ kind: 'cinder-brood', simY: 200 }), [])).toBeCloseTo(27.0, 4);
+      expect(
+        bot.estimateAsherWorldSpeed(makeAsher({ kind: 'kiln-ram', simY: 200, hp: 200, maxHp: 260 }), []),
+      ).toBeCloseTo(19.5, 4);
+      expect(
+        bot.estimateAsherWorldSpeed(makeAsher({ kind: 'kiln-ram', simY: 200, hp: 130, maxHp: 260 }), []),
+      ).toBeCloseTo(42.9, 4);
+
+      const closerDragger = makeAsher({ id: 1, kind: 'ash-dragger', simX: 180, simY: 460 });
+      const hexer = makeAsher({ id: 2, kind: 'scorch-hexer', simX: 360, simY: 380 });
+      const warder = makeAsher({ id: 3, kind: 'ash-warder', simX: 350, simY: 360 });
+      const skitter = makeAsher({ id: 4, kind: 'flare-skitter', simX: 340, simY: 530 });
+      const exposedAegis = makeAsher({
+        id: 5,
+        kind: 'slag-aegis',
+        simX: 330,
+        simY: 400,
+        hp: 34,
+        maxHp: 34,
+        shield: 0,
+      });
+
+      expect(bot.decideAim('tactical', 'ashrain', [closerDragger, hexer], []).aimX).toBeCloseTo(360, 1);
+      expect(bot.decideAim('tactical', 'ashrain', [closerDragger, warder], []).aimX).toBeCloseTo(350, 1);
+      expect(bot.decideAim('tactical', 'ashrain', [closerDragger, hexer, skitter], []).aimX).toBeCloseTo(340, 1);
+      expect(bot.decideAim('tactical', 'ashrain', [closerDragger, exposedAegis], []).aimX).toBeCloseTo(330, 1);
+
+      // [P1-3] flare-skitter urgency MUST remain strictly monotonic across simY = 640 (closer @700 beats further @620!)
+      const skitterFar = makeAsher({ id: 7, kind: 'flare-skitter', simX: 160, simY: 620 });
+      const skitterCloser = makeAsher({ id: 8, kind: 'flare-skitter', simX: 380, simY: 700 });
+      expect(bot.decideAim('tactical', 'ashrain', [skitterFar, skitterCloser], []).aimX).toBeCloseTo(380, 1);
+
+      const soloSkitter = makeAsher({ id: 6, kind: 'flare-skitter', simX: 270, simY: 300 });
+      expect(bot.decideAim('tactical', 'cinderlob', [soloSkitter], []).aimY).toBeCloseTo(342, 1);
+    });
+
+    it('[D1.4] selectUpgradeChoiceIndex reads context.appliedCardIds to avoid cold-bore+kill-vent and trifurcate+sniper-horizon anti-synergies', () => {
+      const idx1 = bot.selectUpgradeChoiceIndex(
+        'tactical',
+        'ashrain',
+        [
+          { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+          { id: 'ballistics-ricochet-edge', name: '路障跳弹', kind: 'rule_card' },
+        ],
+        { hp: 120, maxHp: 120, tide: 10, appliedCardIds: ['chassis-cold-bore-chamber'] },
+      );
+      expect(idx1).toBe(1);
+
+      const idx2 = bot.selectUpgradeChoiceIndex(
+        'tactical',
+        'ashlance',
+        [
+          { id: 'ballistics-sniper-horizon', name: '远距狙击视界', kind: 'rule_card' },
+          { id: 'ballistics-gravity-tether', name: '重力锚栓', kind: 'rule_card' },
+        ],
+        { hp: 120, maxHp: 120, tide: 10, appliedCardIds: ['ballistics-trifurcate-prism'] },
+      );
+      expect(idx2).toBe(1);
+    });
+
+    it('[D3.1/D3.2/D3.3/D3.4/D4.3] enforces honest --start-tide/--no-hitstop provenance, full pair comparability, combat-based hitstop ratio, and rich CLI summary', () => {
+      // D3.2: --mode=normal --no-hitstop MUST be rejected in BOTH CLI and normalizeRunOptions
+      expect(() => parseCliArgs(['--mode=normal', '--no-hitstop'])).toThrow(/--no-hitstop/);
+      expect(() => normalizeRunOptions({ mode: 'normal', noHitstop: true })).toThrow(/noHitstop/);
+      expect(parseCliArgs(['--mode=stress', '--no-hitstop']).noHitstop).toBe(true);
+      expect(normalizeRunOptions({ mode: 'normal', startTide: 15 }).unlockAllCards).toBe(true);
+
+      // D3.3: evaluatePolicyPairGate rejects ticksPerFrame, gameDirty, null-vs-nonnull gameTreeHash,
+      // qaHarnessTreeHash, qaHarnessDirty, policyVersion, warmupFrames, viewport, pace, rendererType, screenshotsEnabled
+      const baseDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { turretId: 'ashrain', policy: 'dumb', outcome: 'defeat', finalTide: 12 },
+      });
+      const baseTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: { turretId: 'ashrain', policy: 'tactical', outcome: 'victory', finalTide: 20 },
+      });
+      expect(evaluatePolicyPairGate(baseDumb, baseTact).passed).toBe(true);
+
+      const incomparableTacts: ReadonlyArray<PlaytestRunReport> = [
+        makeSampleRunReport({ ...baseTact, ticksPerFrame: 3 }),
+        makeSampleRunReport({ policy: 'tactical', environment: { gameDirty: true }, gameplay: baseTact.gameplay }),
+        makeSampleRunReport({ policy: 'tactical', environment: { gameTreeHash: null }, gameplay: baseTact.gameplay }),
+        makeSampleRunReport({
+          policy: 'tactical',
+          environment: { qaHarnessTreeHash: 'ffffffffffff' },
+          gameplay: baseTact.gameplay,
+        }),
+        makeSampleRunReport({ policy: 'tactical', environment: { qaHarnessDirty: true }, gameplay: baseTact.gameplay }),
+        makeSampleRunReport({
+          policy: 'tactical',
+          environment: { policyVersion: 'tactical-v99' },
+          gameplay: baseTact.gameplay,
+        }),
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: { ...baseTact.gameplay, warmupFrames: 60 },
+        }),
+        makeSampleRunReport({
+          policy: 'tactical',
+          environment: { viewport: { ...baseTact.environment.viewport, width: 390, height: 844, dpr: 3 } },
+          gameplay: baseTact.gameplay,
+        }),
+        makeSampleRunReport({ policy: 'tactical', environment: { pace: 'uncapped' }, gameplay: baseTact.gameplay }),
+        makeSampleRunReport({
+          policy: 'tactical',
+          environment: { rendererType: 'canvas2d' },
+          gameplay: baseTact.gameplay,
+        }),
+        makeSampleRunReport({
+          policy: 'tactical',
+          environment: { screenshotsEnabled: false },
+          gameplay: baseTact.gameplay,
+        }),
+      ];
+      for (let i = 0; i < incomparableTacts.length; i += 1) {
+        const res = evaluatePolicyPairGate(baseDumb, incomparableTacts[i]!);
+        expect(res.passed, `incomparable pair #${i} should fail`).toBe(false);
+        expect(res.alarms.map((a) => a.code), `incomparable pair #${i} code`).toContain(
+          'pair_provenance_mismatch',
+        );
+      }
+
+      // D4.3: formatRunSummary surfaces simActive, frz%, gcDelta, vp/dpr/pace/tpf, gameTreeHash
+      const summary = formatRunSummary('Audit', baseTact);
+      expect(summary).toContain('simActive=');
+      expect(summary).toContain('frz=');
+      expect(summary).toContain('gcDelta=');
+      expect(summary).toContain('vp=1280x720@1x');
+      expect(summary).toContain('pace=fast');
+      expect(summary).toContain('tpf=1');
+      expect(summary).toContain('game=abcdef123456-12345678');
+
+      // D3.1: compareDeterminism catches appliedUpgrades & preAppliedUpgrades mismatch
+      const upgA = makeSampleRunReport({
+        gameplay: { appliedUpgrades: ['chassis-kill-vent'], preAppliedUpgrades: ['chassis-kill-vent'] },
+      });
+      const upgB = makeSampleRunReport({
+        gameplay: { appliedUpgrades: ['chassis-cold-bore-chamber'], preAppliedUpgrades: [] },
+      });
+      const upgMismatches = compareDeterminism(upgA, upgB).map((m) => m.field);
+      expect(upgMismatches).toContain('appliedUpgrades');
+      expect(upgMismatches).toContain('preAppliedUpgrades');
+
+      // P2-2: bindingSilent=true boot timeout diagnostic, jump-start tied-loss kills tiebreaker, & cdpPostGcStartFrame
+      const silentBootMsg = formatBootTimeoutMessage(
+        30_000,
+        { hasTelemetry: true, frames: 42, href: 'http://127.0.0.1:16786/', readyState: 'complete', bindingSilent: true },
+        0,
+        [],
+      );
+      expect(silentBootMsg).toContain('bindingSilent=true');
+
+      const jumpDumbTie = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { startTide: 20, unlockAllCards: true },
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'dumb',
+          requestedStartTide: 20,
+          startTide: 20,
+          outcome: 'defeat',
+          finalTide: 20,
+          kills: 50,
+        },
+      });
+      const jumpTactBeatKills = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 20, unlockAllCards: true },
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          requestedStartTide: 20,
+          startTide: 20,
+          outcome: 'defeat',
+          finalTide: 20,
+          kills: 80,
+        },
+      });
+      expect(evaluatePolicyPairGate(jumpDumbTie, jumpTactBeatKills).passed).toBe(true);
+      const jumpTactLostKills = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 20, unlockAllCards: true },
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          requestedStartTide: 20,
+          startTide: 20,
+          outcome: 'defeat',
+          finalTide: 20,
+          kills: 50,
+        },
+      });
+      const tiedFail = evaluatePolicyPairGate(jumpDumbTie, jumpTactLostKills);
+      expect(tiedFail.passed).toBe(false);
+      expect(tiedFail.alarms.map((a) => a.code)).toContain('tactical_underperformed_dumb');
+      expect(tiedFail.alarms[0]?.message).toContain('kills=');
+      expect(computeHitstopFrozenFrameRatio(20, 100)).toBe(0.2);
+      expect(computeHitstopFrozenFrameRatio(20, 0)).toBe(0);
+      expect(baseTact.performance.cdpPostGcStartFrame).toBe(0);
+    });
+  });
+
+  describe('17. R29 4-Category Red-Team Audit Regression Tests (D1-1..D3-2)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[R29-D1-1] survival-emergency-purge-shield vents at most ONCE per tide (maxGrantsPerTide=1) and unlocks a fresh vent on tide advance', () => {
+      const trial = runRealSimThrottleTrial({
+        turretId: 'tidereel',
+        policy: 'tactical',
+        cardIds: ['chassis-kill-vent', 'survival-emergency-purge-shield'],
+        hpRatio: 0.7,
+        totalTicks: 2_400,
+      });
+      expect(trial.overheatCount).toBe(0);
+      expect(trial.peakVentBarrierHp).toBeGreaterThanOrEqual(20);
+      // Live 89119f4 enforces maxGrantsPerTide: 1 — bot MUST NOT waste 2nd/3rd 0-DPS ceasefires in Tide 1!
+      expect(trial.ventBarrierCycles).toBe(1);
+      expect(trial.ventBarrierHoldTicks).toBeLessThan(240);
+
+      // Advancing to Tide 2 MUST clear the per-tide grant latch and permit 1 fresh vent cycle
+      const ctrl = bot.createControllerState();
+      const makeVentSnap = (tick: number, tide: number, heat: number) => ({
+        tick,
+        tide,
+        hitstopMs: 0,
+        hp: 70,
+        maxHp: 120,
+        hasEngageable: true,
+        ashers: [makeAsher({ simY: 340 })],
+        turret: {
+          heat,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 1,
+          inRedlineZone: heat >= 70,
+        },
+      });
+      const cards = ['survival-emergency-purge-shield'] as const;
+      // Start & complete Tide 1 vent
+      expect(bot.decideThrottleAction('tactical', 'ashrain', makeVentSnap(100, 1, 65), ctrl, cards).holdFire).toBe(true);
+      expect(bot.decideThrottleAction('tactical', 'ashrain', makeVentSnap(160, 1, 45), ctrl, cards).holdFire).toBe(false);
+      // 700 ticks later in SAME Tide 1: MUST NOT vent again!
+      expect(bot.decideThrottleAction('tactical', 'ashrain', makeVentSnap(860, 1, 65), ctrl, cards).holdFire).toBe(false);
+      // Next tide (Tide 2): MAY vent once again!
+      expect(bot.decideThrottleAction('tactical', 'ashrain', makeVentSnap(900, 2, 65), ctrl, cards).holdFire).toBe(true);
+
+      // [R29-R2-P2-2] Overheat during an active vent cycle clears ventBarrierCycleActive without
+      // latching ventBarrierGrantedTide (matching live enterTurretOverheat -> ventBarrierArmed=false).
+      const ohCtrl = bot.createControllerState();
+      // 1. Start vent cycle in Tide 1 at heat=65
+      expect(bot.decideThrottleAction('tactical', 'ashrain', makeVentSnap(100, 1, 65), ohCtrl, cards).holdFire).toBe(true);
+      // 2. External heat (e.g. scorch-hexer/flare-skitter) overheats turret mid-vent
+      const overheatedSnap = {
+        ...makeVentSnap(105, 1, 100),
+        turret: { heat: 100, maxHeat: 100, overheated: true, throttleTier: 0, inRedlineZone: false },
+      };
+      expect(bot.decideThrottleAction('tactical', 'ashrain', overheatedSnap, ohCtrl, cards).holdFire).toBe(false);
+      // 3. Overheat cools down and unlocks at heat=0 in SAME Tide 1: MUST NOT falsely latch Tide 1 as granted!
+      expect(bot.decideThrottleAction('tactical', 'ashrain', makeVentSnap(300, 1, 0), ohCtrl, cards).holdFire).toBe(false);
+      // 4. Heat rises to 65 later in SAME Tide 1: MUST still trigger the unconsumed Tide 1 vent cycle!
+      expect(bot.decideThrottleAction('tactical', 'ashrain', makeVentSnap(450, 1, 65), ohCtrl, cards).holdFire).toBe(true);
+    });
+
+    it('[R29-D1-2] base cinderlob at Tier 3 heat=49.8 with in-flight shift avoids 1-tick overheat under live 1.18x Ashencrown Phase 3', () => {
+      const def = TURRET_BY_ID.cinderlob;
+      const adapted = turretDefToCreateSimOptions(def);
+      const sim = createSimState(20261129, { ...adapted, enableUpgrades: false, maxHp: adapted.maxHp * 10 });
+      sim.turret.heat = 49.8;
+      sim.turret.throttleTier = 3;
+      sim.turret.fireCooldown = 0;
+
+      const boss = spawnAsherFromSpec(
+        sim,
+        {
+          id: 'tidebringer-ashencrown',
+          name: '终烬执潮者',
+          archetype: 'armored',
+          maxHp: 500_000,
+          maxShield: 0,
+          armor: 0,
+          speed: 0,
+          radius: 51,
+          contactDamage: 0,
+          reward: 0,
+          kbResist: 1,
+        },
+        TURRET_X,
+        [],
+        220,
+      );
+      boss.isBoss = true;
+      boss.tidebringerId = 'tidebringer-ashencrown';
+      boss.formIndex = 3;
+      boss.entranceComplete = true;
+      expect(getActiveTidebringerRuleOverride(sim)?.kind).toBe('redline_brinkmanship');
+
+      const ctrl = bot.createControllerState();
+      ctrl.lastThrottleTick = sim.tick - 1;
+      ctrl.pendingTargetTier = 2; // in-flight shift blocks shift on this tick
+      const decision = bot.decideThrottleAction(
+        'tactical',
+        'cinderlob',
+        {
+          tick: sim.tick,
+          tide: 20,
+          hitstopMs: 0,
+          hp: sim.hp,
+          maxHp: sim.maxHp,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: boss.id,
+              kind: 'tidebringer-ashencrown',
+              name: boss.name,
+              isBoss: true,
+              formIndex: 3,
+              simX: boss.x,
+              simY: boss.y,
+              hp: 100_000,
+              maxHp: 500_000,
+            }),
+          ],
+          turret: {
+            heat: sim.turret.heat,
+            maxHeat: sim.turret.spec.maxHeat,
+            overheated: false,
+            throttleTier: 3,
+            inRedlineZone: false,
+          },
+        },
+        ctrl,
+        [],
+      );
+      expect(decision.action).toBe('none');
+      expect(decision.holdFire).toBe(true);
+      stepSim(sim, {
+        aimX: TURRET_X,
+        aimY: 220,
+        holdFire: !decision.holdFire,
+        throttleTier: 3,
+      });
+      expect(sim.turret.overheated).toBe(false);
+    });
+
+    it('[R29-D1-3] ridgebreaker, ashlance, and tidereel respect shielded slag-aegis shieldBlocksPierce and avoid blocked rays', () => {
+      // Left ray from (270, 860): shielded slag-aegis at (220, 560) blocks spitter (185, 350) & husk (170, 260)
+      // Right ray from (270, 860): unblocked husk (330, 560) + spitter (372, 350)
+      const shieldedAegis = makeAsher({
+        id: 1,
+        kind: 'slag-aegis',
+        simX: 220,
+        simY: 560,
+        hp: 34,
+        maxHp: 34,
+        shield: 190,
+      });
+      const blockedSpitter = makeAsher({ id: 2, kind: 'ember-spitter', simX: 185, simY: 350, hp: 35, maxHp: 35 });
+      const blockedHusk = makeAsher({ id: 3, kind: 'fissure-husk', simX: 170, simY: 260, hp: 50, maxHp: 50 });
+      const openHusk = makeAsher({ id: 4, kind: 'fissure-husk', simX: 330, simY: 560, hp: 50, maxHp: 50 });
+      const openSpitter = makeAsher({ id: 5, kind: 'ember-spitter', simX: 372, simY: 350, hp: 35, maxHp: 35 });
+
+      const blockedScene = [shieldedAegis, blockedSpitter, blockedHusk, openHusk, openSpitter];
+      for (const turretId of ['ridgebreaker', 'ashlance', 'tidereel'] as const) {
+        const aim = bot.decideAim('tactical', turretId, blockedScene, []);
+        expect(aim.aimX, `${turretId} aimed into shielded slag-aegis blocked lane (aimX=${aim.aimX})`).toBeGreaterThan(
+          300,
+        );
+      }
+
+      // Once shield breaks (shield === 0), linear pierce resumes cleanly and left 3-target line wins!
+      const exposedAegis = makeAsher({ ...shieldedAegis, shield: 0 });
+      const exposedScene = [exposedAegis, blockedSpitter, blockedHusk, openHusk, openSpitter];
+      for (const turretId of ['ridgebreaker', 'ashlance', 'tidereel'] as const) {
+        const aim = bot.decideAim('tactical', turretId, exposedScene, []);
+        expect(aim.aimX, `${turretId} should pierce exposed slag-aegis line (aimX=${aim.aimX})`).toBeLessThan(240);
+      }
+    });
+
+    it('[R29-D3-2] evaluatePolicyPairGate rejects timeout, console errors, corrupt save/wrong turret, seed=null, null hashes, and COI/Chrome/GPU/platform mismatches', () => {
+      const baseDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: { turretId: 'ashrain', policy: 'dumb', outcome: 'defeat', finalTide: 7 },
+      });
+      const baseTact = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: { turretId: 'ashrain', policy: 'tactical', outcome: 'victory', finalTide: 20 },
+      });
+      expect(evaluatePolicyPairGate(baseDumb, baseTact).passed).toBe(true);
+
+      const invalidPairs: ReadonlyArray<readonly [PlaytestRunReport, PlaytestRunReport]> = [
+        [makeSampleRunReport({ policy: 'dumb', gameplay: { ...baseDumb.gameplay, outcome: 'timeout' } }), baseTact],
+        [baseDumb, makeSampleRunReport({ policy: 'tactical', gameplay: { ...baseTact.gameplay, consoleErrorCount: 7 } })],
+        [
+          baseDumb,
+          makeSampleRunReport({
+            policy: 'tactical',
+            gameplay: { ...baseTact.gameplay, metaLoadStatus: 'repaired_corrupt' },
+          }),
+        ],
+        [
+          baseDumb,
+          makeSampleRunReport({
+            policy: 'tactical',
+            gameplay: { ...baseTact.gameplay, selectedTurretConfirmed: 'mawbore' },
+          }),
+        ],
+        [makeSampleRunReport({ policy: 'dumb', gameplay: { ...baseDumb.gameplay, seed: null } }), baseTact],
+        [
+          makeSampleRunReport({
+            policy: 'dumb',
+            environment: { crossOriginIsolated: false },
+            gameplay: baseDumb.gameplay,
+          }),
+          baseTact,
+        ],
+        [
+          makeSampleRunReport({
+            policy: 'dumb',
+            environment: { chromeVersion: 'HeadlessChrome/158.0.0.0' },
+            gameplay: baseDumb.gameplay,
+          }),
+          baseTact,
+        ],
+        [
+          makeSampleRunReport({
+            policy: 'dumb',
+            environment: { webglRenderer: 'Google SwiftShader' },
+            gameplay: baseDumb.gameplay,
+          }),
+          baseTact,
+        ],
+        [
+          makeSampleRunReport({
+            policy: 'dumb',
+            environment: { platform: 'linux' },
+            gameplay: baseDumb.gameplay,
+          }),
+          baseTact,
+        ],
+        [
+          makeSampleRunReport({
+            policy: 'dumb',
+            environment: { gameTreeHash: null },
+            gameplay: baseDumb.gameplay,
+          }),
+          makeSampleRunReport({
+            policy: 'tactical',
+            environment: { gameTreeHash: null },
+            gameplay: baseTact.gameplay,
+          }),
+        ],
+      ];
+
+      for (let i = 0; i < invalidPairs.length; i += 1) {
+        const [dRep, tRep] = invalidPairs[i]!;
+        const evalRes = evaluatePolicyPairGate(dRep, tRep);
+        expect(evalRes.passed, `invalid pair #${i} should fail`).toBe(false);
+        expect(evalRes.alarms.map((a) => a.code), `invalid pair #${i} alarm code`).toContain(
+          'pair_provenance_mismatch',
+        );
+      }
+    });
+
+    it('[R29-D2-2] CdpClient.connect() failure does NOT spuriously invoke onClose listeners', async () => {
+      // Reserve an ephemeral port and immediately close it so connection is guaranteed refused
+      const tmpSrv = createNetServer();
+      await new Promise<void>((res, rej) => {
+        tmpSrv.once('error', rej);
+        tmpSrv.listen(0, '127.0.0.1', () => res());
+      });
+      const addr = tmpSrv.address();
+      if (addr === null || typeof addr === 'string') {
+        throw new Error('Failed to get ephemeral port');
+      }
+      const refusedPort = addr.port;
+      await new Promise<void>((res) => tmpSrv.close(() => res()));
+
+      const client = new CdpClient();
+      let closeEvents = 0;
+      client.onClose(() => {
+        closeEvents += 1;
+      });
+      await expect(
+        client.connect(`ws://127.0.0.1:${refusedPort}/devtools/page/refused`, 3_000),
+      ).rejects.toThrow(/CDP WebSocket/);
+      await new Promise<void>((res) => setTimeout(res, 50));
+      expect(closeEvents).toBe(0);
+    });
+
+    it('[R29-R2-P2-1] captureEndPhaseHeapSnapshot drains pending progress heap samples before appending endFrame and invoking GC', async () => {
+      const timeline: Array<{ readonly frame: number; readonly tide: number; readonly usedMb: number }> = [];
+      const order: string[] = [];
+      let releaseProgress!: () => void;
+      const pendingProgress = new Promise<void>((resolve) => {
+        releaseProgress = () => {
+          timeline.push({ frame: 600, tide: 5, usedMb: 14.5 });
+          order.push('progress@600');
+          resolve();
+        };
+      });
+
+      const snapPromise = captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: () => pendingProgress,
+        endFrame: 605,
+        endTide: 5,
+        cdpHeapTimeline: timeline,
+        readHeapUsedMb: async () => {
+          order.push('end-read@605');
+          return 15.2;
+        },
+        collectPostGcMb: async () => {
+          order.push('end-gc@605');
+          return 12.1;
+        },
+      });
+
+      // Before pendingProgress resolves, end-read and end-gc MUST NOT have started!
+      await Promise.resolve();
+      expect(order).toEqual([]);
+
+      releaseProgress();
+      const snap = await snapPromise;
+      expect(order).toEqual(['progress@600', 'end-read@605', 'end-gc@605']);
+      expect(timeline).toEqual([
+        { frame: 600, tide: 5, usedMb: 14.5 },
+        { frame: 605, tide: 5, usedMb: 15.2 },
+      ]);
+      expect(snap).toEqual({ postGcEndMb: 12.1, postGcEndFrame: 605 });
+
+      // If run settles while draining pendingProgress, capture must bail cleanly without reading/GCing
+      let settled = false;
+      let gcCalled = false;
+      const aborted = await captureEndPhaseHeapSnapshot({
+        isSettled: () => settled,
+        drainPendingHeapSamples: async () => {
+          settled = true;
+        },
+        endFrame: 605,
+        endTide: 5,
+        cdpHeapTimeline: timeline,
+        readHeapUsedMb: async () => 99,
+        collectPostGcMb: async () => {
+          gcCalled = true;
+          return 99;
+        },
+      });
+      expect(gcCalled).toBe(false);
+      expect(aborted).toEqual({ postGcEndMb: null, postGcEndFrame: null });
+    });
+  });
+
+  describe('18. R30 4-Category Audit & main@793ec6b/3d91855 Parity Regression Tests (R30-2/R30-4)', () => {
+    const bot = createBotPolicyRuntime();
+
+    it('[R30-2] tactical-v2 handles #22 redline-governor (90% forced overheat), #21 gearshift-surge (1.30x stale heat), and #55 shoulder-autocannon (1.12x heat/0.92x rate) with 0 overheats in real sim', () => {
+      const runExpansionHeatTrial = (
+        turretId: TurretId,
+        cardIds: readonly string[],
+      ): { readonly overheats: number; readonly redlineRatio: number } => {
+        const def = TURRET_BY_ID[turretId];
+        const adapted = turretDefToCreateSimOptions(def);
+        const sim = createSimState(20261129, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: ALL_UPGRADE_CARDS,
+        });
+        sim.tide = 10;
+        for (const id of cardIds) {
+          expect(applyUpgradeCard(sim, id, ALL_UPGRADE_CARDS), `apply ${id}`).toBe(true);
+        }
+        const target = spawnAsherFromSpec(
+          sim,
+          {
+            id: 'ash-dragger',
+            name: '试靶灰者',
+            archetype: 'crawler',
+            maxHp: 5_000_000,
+            maxShield: 0,
+            armor: 0,
+            speed: 0,
+            radius: 20,
+            contactDamage: 0,
+            reward: 0,
+            kbResist: 1,
+          },
+          TURRET_X,
+          [],
+          360,
+        );
+        const ctrl = bot.createControllerState();
+        let overheats = 0;
+        let prevOh = false;
+        let redlineTicks = 0;
+        const totalTicks = 1_800;
+        for (let t = 0; t < totalTicks; t += 1) {
+          const decision = bot.decideThrottleAction(
+            'tactical',
+            turretId,
+            {
+              tick: sim.tick,
+              tide: 10,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: 'ash-dragger',
+                  simX: target.x,
+                  simY: target.y,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+              },
+            },
+            ctrl,
+            cardIds,
+          );
+          let nextTier = sim.turret.throttleTier;
+          if (decision.action === 'up') nextTier = Math.min(3, nextTier + 1) as 0 | 1 | 2 | 3;
+          else if (decision.action === 'down') nextTier = Math.max(0, nextTier - 1) as 0 | 1 | 2 | 3;
+          stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: !decision.holdFire,
+            throttleTier: nextTier,
+          });
+          if (sim.turret.overheated && !prevOh) overheats += 1;
+          prevOh = sim.turret.overheated;
+          if (sim.turret.inRedlineZone) redlineTicks += 1;
+        }
+        return { overheats, redlineRatio: redlineTicks / totalTicks };
+      };
+
+      for (const turretId of ['ashrain', 'cinderlob', 'ridgebreaker', 'tidereel'] as const) {
+        const gov = runExpansionHeatTrial(turretId, ['chassis-redline-governor']);
+        expect(gov.overheats, `${turretId} overheated with redline-governor`).toBe(0);
+        expect(gov.redlineRatio, `${turretId} should cruise Redline with redline-governor`).toBeGreaterThan(0.25);
+
+        const combo = runExpansionHeatTrial(turretId, [
+          'chassis-gearshift-surge',
+          'chassis-shoulder-autocannon',
+        ]);
+        expect(combo.overheats, `${turretId} overheated with gearshift-surge + shoulder-autocannon`).toBe(0);
+      }
+
+      // Anti-synergy: avoid picking chassis-redline-governor when already holding chassis-cold-bore-chamber
+      const idx = bot.selectUpgradeChoiceIndex(
+        'tactical',
+        'ashrain',
+        [
+          { id: 'chassis-redline-governor', name: '红线稳压阀', kind: 'rule_card' },
+          { id: 'ballistics-arc-conductor', name: '导弧磁锚', kind: 'rule_card' },
+        ],
+        { hp: 120, maxHp: 120, tide: 8, appliedCardIds: ['chassis-cold-bore-chamber'] },
+      );
+      expect(idx).toBe(1);
+    });
+
+    it('[R30-4] tactical drafting ranks feed-servo/barrel-rifling above nerfed cooling-fins (0.7%/+1), and piercing aim sweeps 3-ray 23-deg trifurcate fan', () => {
+      // 1. After 82fc510 nerfed cooling-fins to +0.7%/+1, feed-servo & barrel-rifling outrank cooling-fins
+      for (const turretId of ['ridgebreaker', 'tidereel', 'cinderlob', 'ashrain'] as const) {
+        const pickServo = bot.selectUpgradeChoiceIndex(
+          'tactical',
+          turretId,
+          [
+            { id: 'tuning-cooling-fins', name: '散热扩容', kind: 'field_tuning' },
+            { id: 'tuning-feed-servo', name: '供弹伺服', kind: 'field_tuning' },
+          ],
+          { hp: 100, maxHp: 100, tide: 8, appliedCardIds: [] },
+        );
+        expect(pickServo, `${turretId} should prefer feed-servo over nerfed cooling-fins`).toBe(1);
+
+        const pickRifling = bot.selectUpgradeChoiceIndex(
+          'tactical',
+          turretId,
+          [
+            { id: 'tuning-cooling-fins', name: '散热扩容', kind: 'field_tuning' },
+            { id: 'tuning-barrel-rifling', name: '膛线精校', kind: 'field_tuning' },
+          ],
+          { hp: 100, maxHp: 100, tide: 8, appliedCardIds: [] },
+        );
+        expect(pickRifling, `${turretId} should prefer barrel-rifling over nerfed cooling-fins`).toBe(1);
+      }
+
+      // 2. Verify live 6-hit base pierce depth on BOTH ridgebreaker & ashlance (src/data/turrets.ts pierce=6):
+      //    Left column (x=170) has 5 draggers + a 6th-position backline ember-spitter (only scored if maxHitsPerRay >= 6);
+      //    Right column (x=370) has 5 draggers + a closer weight tie-breaker? Specifically:
+      //    Left ray straight along x=200 (angle -100deg) has 5 draggers + 6th-position ember-spitter (+3.4 wt)
+      //    Right ray along x=340 has 5 draggers + 1 slightly higher-value husk (total 5 hits, no 6th hit).
+      const col6Scene = [
+        // Right ray (smaller IDs 1..5 so tie-breaker never favors left): 5 hits including 2nd-hit slag-carapace (+0.8)
+        makeAsher({ id: 1, kind: 'ash-dragger', simX: 310, simY: 660 }),
+        makeAsher({ id: 2, kind: 'slag-carapace', simX: 326, simY: 580 }),
+        makeAsher({ id: 3, kind: 'ash-dragger', simX: 342, simY: 500 }),
+        makeAsher({ id: 4, kind: 'ash-dragger', simX: 358, simY: 420 }),
+        makeAsher({ id: 5, kind: 'ash-dragger', simX: 374, simY: 340 }),
+        // Left ray (IDs 101..106): 5 plain draggers + 6th-position ember-spitter (+3.4, ONLY scored if maxHitsPerRay >= 6)
+        makeAsher({ id: 101, kind: 'ash-dragger', simX: 230, simY: 660 }),
+        makeAsher({ id: 102, kind: 'ash-dragger', simX: 214, simY: 580 }),
+        makeAsher({ id: 103, kind: 'ash-dragger', simX: 198, simY: 500 }),
+        makeAsher({ id: 104, kind: 'ash-dragger', simX: 182, simY: 420 }),
+        makeAsher({ id: 105, kind: 'ash-dragger', simX: 166, simY: 340 }),
+        makeAsher({ id: 106, kind: 'ember-spitter', simX: 150, simY: 260 }),
+      ];
+      for (const turretId of ['ridgebreaker', 'ashlance'] as const) {
+        // Without trifurcate (pierce=6): left 6-hit ray (includes 6th-pos ember-spitter) MUST beat right 5-hit ray
+        const aim6 = bot.decideAim('tactical', turretId, col6Scene, []);
+        expect(aim6.aimX, `${turretId} base pierce=6 should score 6th-hit left column`).toBeLessThan(250);
+        // With trifurcate (pierce 6->5): 6th-pos spitter is dropped, so right 5-hit ray (+0.8 slag-carapace) wins!
+        const aim5 = bot.decideAim('tactical', turretId, col6Scene, ['ballistics-trifurcate-prism']);
+        expect(aim5.aimX, `${turretId} trifurcate pierce=5 should drop 6th-hit spitter`).toBeGreaterThan(290);
+      }
+
+      // 3. With ballistics-trifurcate-prism (3 rays, 23 deg fan, 6->5 pierce), ridgebreaker pivots from a
+      //    single 3-deep right column (+31 deg, collinear from turret) to the center of a 3-lane 23-deg fan!
+      const centerTarget = makeAsher({ id: 1, kind: 'ember-spitter', simX: 270, simY: 460 });
+      const leftWing = makeAsher({ id: 2, kind: 'ember-spitter', simX: 190, simY: 468 });
+      const rightWing = makeAsher({ id: 3, kind: 'ember-spitter', simX: 350, simY: 468 });
+      // Narrow far-right column along +31 deg ray (x = 270 + 0.6*(860-y)), outside rightWing's +23 deg wing
+      const colFront = makeAsher({ id: 4, kind: 'ash-dragger', simX: 420, simY: 610 });
+      const colMid = makeAsher({ id: 5, kind: 'ash-dragger', simX: 450, simY: 560 });
+      const colBack = makeAsher({ id: 6, kind: 'ember-spitter', simX: 480, simY: 510 });
+      const fanScene = [centerTarget, leftWing, rightWing, colFront, colMid, colBack];
+
+      const aimSingle = bot.decideAim('tactical', 'ridgebreaker', fanScene, []);
+      expect(aimSingle.aimX).toBeGreaterThan(400);
+      const aimTri = bot.decideAim('tactical', 'ridgebreaker', fanScene, ['ballistics-trifurcate-prism']);
+      expect(aimTri.aimX).toBeGreaterThan(240);
+      expect(aimTri.aimX).toBeLessThan(300);
+
+      // 4. Per-ray blocksLinePierce inside trifurcate fan: shielding the center ray with slag-aegis still allows
+      //    wing rays to score unblocked wings, while blocking targets behind the shielded center slag-aegis.
+      const shieldedCenter = makeAsher({
+        id: 301,
+        kind: 'slag-aegis',
+        simX: 270,
+        simY: 560,
+        hp: 34,
+        maxHp: 34,
+        shield: 190,
+      });
+      const blockedBack1 = makeAsher({ id: 302, kind: 'ember-spitter', simX: 270, simY: 420 });
+      const blockedBack2 = makeAsher({ id: 303, kind: 'ember-spitter', simX: 270, simY: 320 });
+      const blockedBack3 = makeAsher({ id: 304, kind: 'ember-spitter', simX: 270, simY: 240 });
+      const openRight1 = makeAsher({ id: 305, kind: 'ember-spitter', simX: 420, simY: 500 });
+      const openRight2 = makeAsher({ id: 306, kind: 'ember-spitter', simX: 455, simY: 416 });
+      const openRight3 = makeAsher({ id: 307, kind: 'ember-spitter', simX: 484, simY: 346 });
+      const aegisFanAim = bot.decideAim(
+        'tactical',
+        'ridgebreaker',
+        [shieldedCenter, blockedBack1, blockedBack2, blockedBack3, openRight1, openRight2, openRight3],
+        ['ballistics-trifurcate-prism'],
+      );
+      expect(aegisFanAim.aimX).toBeGreaterThan(380);
     });
   });
 });

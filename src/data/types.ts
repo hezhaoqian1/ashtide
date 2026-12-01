@@ -596,6 +596,7 @@ export const TIDEBRINGER_IDS = [
   'tidebringer-ironspine',
   'tidebringer-veilcaster',
   'tidebringer-breachfang',
+  'tidebringer-ashencrown',
 ] as const;
 export type TidebringerId = (typeof TIDEBRINGER_IDS)[number];
 

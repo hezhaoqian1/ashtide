@@ -13,6 +13,8 @@ const SATURATED_WINDOW_MS = 250;
 const SATURATED_MAX_EMIT = 3;
 const BUSY_MAX_EMIT = 4;
 const COLD_START_CRIT_THROTTLE_ACTIVE = 6;
+const CRIT_SURGE_WINDOW_MS = 155;
+const CRIT_LOAD_DECAY_MS = 180;
 const MAX_CRIT_SLOTS_WHEN_BUSY = 2;
 const EMPTY_AGGREGATED_OUTPUT: readonly AggregatedDamageSpawn[] = Object.freeze([]);
 
@@ -563,6 +565,8 @@ export class DenseDamageAggregator {
   private pendingHitCount = 0;
   private pendingOrderSeq = 0;
   private pendingClustered = false;
+  private pendingHasCrit = false;
+  private recentCritLoad = 0;
   private elapsedWindowMs = 0;
 
   constructor(config?: Partial<DamageAggregatorConfig>) {
@@ -611,6 +615,8 @@ export class DenseDamageAggregator {
     this.pendingHitCount = 0;
     this.pendingOrderSeq = 0;
     this.pendingClustered = false;
+    this.pendingHasCrit = false;
+    this.recentCritLoad = 0;
     this.elapsedWindowMs = 0;
     this.outputView.length = 0;
   }
@@ -740,6 +746,9 @@ export class DenseDamageAggregator {
           raw.revealDelayMs = revealDelayMs;
           this.pendingRawCount = nextCount;
           this.pendingHitCount += 1;
+          if (isCrit) {
+            this.pendingHasCrit = true;
+          }
           return true;
         }
       }
@@ -767,28 +776,44 @@ export class DenseDamageAggregator {
     );
     this.pendingOrderSeq += 1;
     this.pendingHitCount += 1;
+    if (isCrit) {
+      this.pendingHasCrit = true;
+    }
     return true;
   }
 
   flush(dtMs: number, activePopupCount = 0): readonly AggregatedDamageSpawn[] {
+    const dt = sanitizeDtMs(dtMs);
+    const safeActive = sanitizeActiveCount(activePopupCount);
+    if (safeActive === 0) {
+      this.recentCritLoad = 0;
+    } else if (dt > 0 && this.recentCritLoad > 0) {
+      this.recentCritLoad = Math.min(
+        safeActive,
+        Math.max(0, this.recentCritLoad - dt / CRIT_LOAD_DECAY_MS),
+      );
+    }
+
     if (this.pendingHitCount === 0) {
       this.elapsedWindowMs = 0;
       return EMPTY_AGGREGATED_OUTPUT;
     }
 
-    const dt = sanitizeDtMs(dtMs);
-    const safeActive = sanitizeActiveCount(activePopupCount);
     const denseActive = safeActive >= this.currentConfig.denseActiveThreshold;
 
     const bpThreshold = this.currentConfig.backpressureThreshold ?? SATURATED_ACTIVE_THRESHOLD;
     const bpWindowMs = this.currentConfig.backpressureWindowMs ?? SATURATED_WINDOW_MS;
     const burstActive =
       this.pendingHitCount >= this.currentConfig.burstThreshold && safeActive > 0;
+    const critColdStartActive =
+      this.pendingHasCrit && (safeActive >= 4 || (safeActive >= 3 && this.recentCritLoad >= 2.5));
 
-    if ((denseActive || burstActive) && this.currentConfig.windowMs > 0) {
+    if ((denseActive || burstActive || critColdStartActive) && this.currentConfig.windowMs > 0) {
       const saturatedWindow =
         safeActive >= bpThreshold ||
         (safeActive >= COLD_START_CRIT_THROTTLE_ACTIVE && this.pendingHitCount >= MAX_BUCKETS);
+      const critSurgeWindow =
+        this.pendingHasCrit && this.recentCritLoad >= 2.5 && safeActive >= 3;
       const effectiveWindowMs = saturatedWindow
         ? Math.max(
             this.currentConfig.windowMs,
@@ -798,7 +823,9 @@ export class DenseDamageAggregator {
               ? SATURATED_WINDOW_MS
               : 0,
           )
-        : this.currentConfig.windowMs;
+        : critSurgeWindow
+          ? Math.max(this.currentConfig.windowMs, Math.min(bpWindowMs, CRIT_SURGE_WINDOW_MS))
+          : this.currentConfig.windowMs;
       this.elapsedWindowMs += dt;
       if (this.elapsedWindowMs < effectiveWindowMs) {
         return EMPTY_AGGREGATED_OUTPUT;
@@ -824,12 +851,16 @@ export class DenseDamageAggregator {
   private emitPending(denseActive: boolean, safeActive: number): readonly AggregatedDamageSpawn[] {
     const out = this.outputView;
     const bufferedMs = this.elapsedWindowMs;
+    const critColdStartActive =
+      this.pendingHasCrit && (safeActive >= 4 || (safeActive >= 3 && this.recentCritLoad >= 2.5));
     const isDense =
       denseActive ||
       this.pendingClustered ||
-      this.pendingHitCount >= this.currentConfig.burstThreshold;
+      this.pendingHitCount >= this.currentConfig.burstThreshold ||
+      critColdStartActive;
 
     if (!isDense && !this.pendingClustered) {
+      let emittedCrits = 0;
       for (let i = 0; i < this.pendingRawCount; i += 1) {
         const raw = this.pendingRaw[i];
         if (!raw) {
@@ -837,15 +868,22 @@ export class DenseDamageAggregator {
         }
         const slot = this.acquireOutputSlot(i);
         copyRawHitToOutput(raw, slot);
+        if (slot.isCrit) {
+          emittedCrits += 1;
+        }
         if (bufferedMs > 0 && slot.revealDelayMs !== undefined) {
           slot.revealDelayMs = Math.max(0, slot.revealDelayMs - bufferedMs);
         }
         out.push(slot);
         clearRawHit(raw);
       }
+      if (emittedCrits > 0) {
+        this.recentCritLoad += emittedCrits;
+      }
       this.pendingRawCount = 0;
       this.pendingHitCount = 0;
       this.pendingOrderSeq = 0;
+      this.pendingHasCrit = false;
       this.elapsedWindowMs = 0;
       return out;
     }
@@ -860,13 +898,20 @@ export class DenseDamageAggregator {
       safeActive,
       this.pendingHitCount >= this.currentConfig.burstThreshold,
     );
-    if (bufferedMs > 0) {
-      for (let i = 0; i < out.length; i += 1) {
-        const slot = this.outputPool[i];
-        if (slot && slot.revealDelayMs !== undefined) {
+    let emittedCrits = 0;
+    for (let i = 0; i < out.length; i += 1) {
+      const slot = this.outputPool[i];
+      if (slot) {
+        if (slot.isCrit) {
+          emittedCrits += 1;
+        }
+        if (bufferedMs > 0 && slot.revealDelayMs !== undefined) {
           slot.revealDelayMs = Math.max(0, slot.revealDelayMs - bufferedMs);
         }
       }
+    }
+    if (emittedCrits > 0) {
+      this.recentCritLoad += emittedCrits;
     }
 
     for (let i = 0; i < this.pendingBucketCount; i += 1) {
@@ -880,6 +925,7 @@ export class DenseDamageAggregator {
     this.pendingHitCount = 0;
     this.pendingOrderSeq = 0;
     this.pendingClustered = false;
+    this.pendingHasCrit = false;
     this.elapsedWindowMs = 0;
 
     return out;
@@ -1138,7 +1184,9 @@ export class DenseDamageAggregator {
           ? Math.min(baseCap, BUSY_MAX_EMIT)
           : baseCap;
     const critSlotLimit =
-      safeActive >= 4 || safeActive >= bpThreshold
+      safeActive >= 4 ||
+      safeActive >= bpThreshold ||
+      (safeActive >= 3 && this.recentCritLoad >= 2.5)
         ? 1
         : isBurst
           ? Math.min(cap, MAX_CRIT_SLOTS_WHEN_BUSY)

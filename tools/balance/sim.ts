@@ -330,7 +330,7 @@ interface ActiveEnemy {
   snareTimer: number;
   snareSpeedMult: number;
   readonly isOffspring: boolean;
-  readonly summonerBossId?: number;
+  summonerBossId?: number;
   alive: boolean;
   readonly tidebringer?: TidebringerDef;
   tbPhaseIdx: number;
@@ -341,6 +341,7 @@ interface ActiveEnemy {
   tbPressureTimer: number;
   tbTelegraphTimer: number;
   tbTelegraphDamage: number;
+  tbTelegraphShieldDamage: number;
   tbSurgeTimer: number;
   shieldDamageReduction: number;
   knockbackResist: number;
@@ -2526,6 +2527,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         ? makeFallbackWardenDef(tide.tideNumber, tide.hpScale)
         : undefined);
     let tidebringerSpawned = false;
+    let activeTidebringer: ActiveEnemy | undefined;
+    let climaxBanished = false;
 
     const effectiveSpawnYLimit = SPAWN_Y_LIMIT * mods.spawnWidthMult;
 
@@ -2560,6 +2563,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbPressureTimer: 0,
         tbTelegraphTimer: 0,
         tbTelegraphDamage: 0,
+        tbTelegraphShieldDamage: 0,
         tbSurgeTimer: 0,
         shieldDamageReduction: def.shieldDamageReduction,
         knockbackResist: def.knockbackResist,
@@ -2591,7 +2595,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         threatWeight: tb.threatWeight,
       };
       const pressureInterval =
-        p0.pressure !== undefined && 'intervalSec' in p0.pressure ? p0.pressure.intervalSec : 0;
+        p0.pressure !== undefined && 'intervalSec' in p0.pressure
+          ? p0.pressure.intervalSec *
+            (tb.id === 'tidebringer-breachfang' || tb.id === 'tidebringer-ashencrown' ? 0.35 : 1)
+          : 0;
       const bossEnemy: ActiveEnemy = {
         id: nextEnemyId++,
         def: synthDef,
@@ -2614,6 +2621,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         tbPressureTimer: pressureInterval,
         tbTelegraphTimer: 0,
         tbTelegraphDamage: 0,
+        tbTelegraphShieldDamage: 0,
         tbSurgeTimer: 0,
         shieldDamageReduction: p0.shieldDamageReduction,
         knockbackResist: p0.knockbackResist,
@@ -2621,10 +2629,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         stopRange: p0.stopRange,
       };
       enemies.push(bossEnemy);
+      activeTidebringer = bossEnemy;
       if (p0.summon !== undefined && p0.summon.onEnterCount > 0) {
         const escortDef = ashlingById.get(p0.summon.ashlingId);
         if (escortDef !== undefined) {
           const toSpawn = Math.min(p0.summon.onEnterCount, p0.summon.maxTotalSummons);
+          const maxLinks = p0.shieldTether?.maxLinks ?? 0;
+          let liveLinks = 0;
           for (let s = 0; s < toSpawn; s++) {
             const side = s % 2 === 0 ? -1 : 1;
             const sy = clamp(
@@ -2632,7 +2643,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               -effectiveSpawnYLimit,
               effectiveSpawnYLimit,
             );
-            spawnEnemy(escortDef, ROAD_LENGTH, sy, false, bossEnemy.id);
+            const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? bossEnemy.id : undefined) : bossEnemy.id;
+            if (bindId !== undefined && maxLinks > 0) {
+              liveLinks += 1;
+            }
+            spawnEnemy(escortDef, ROAD_LENGTH, sy, false, bindId);
           }
           bossEnemy.tbSummonsUsed += toSpawn;
         }
@@ -2665,19 +2680,40 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       target.tbSummonsUsed = 0;
       target.tbSummonTimer = nextPhase.summon !== undefined ? nextPhase.summon.intervalSec : 0;
       target.tbPressureTimer =
-        nextPhase.pressure?.kind === 'ranged_barrage'
+        nextPhase.pressure?.kind === 'ranged_barrage' ||
+        ((tb.id === 'tidebringer-breachfang' || tb.id === 'tidebringer-ashencrown') &&
+          (nextPhase.pressure?.kind === 'heat_flare' ||
+            nextPhase.pressure?.kind === 'lunge_surge'))
           ? nextPhase.pressure.intervalSec * 0.35
           : nextPhase.pressure !== undefined && 'intervalSec' in nextPhase.pressure
             ? nextPhase.pressure.intervalSec
             : 0;
       target.tbTelegraphTimer = 0;
       target.tbTelegraphDamage = 0;
+      target.tbTelegraphShieldDamage = 0;
       target.tbSurgeTimer = 0;
+      // Mirror src/sim/tidebringer.ts:583-588 — unbind previous-phase escorts on phase switch
+      for (let b = 0; b < enemies.length; b++) {
+        const esc = enemies[b];
+        if (esc !== undefined && esc.summonerBossId === target.id) {
+          esc.summonerBossId = undefined;
+        }
+      }
 
       if (nextPhase.summon !== undefined && nextPhase.summon.onEnterCount > 0) {
         const escortDef = ashlingById.get(nextPhase.summon.ashlingId);
         if (escortDef !== undefined) {
           const toSpawn = Math.min(nextPhase.summon.onEnterCount, nextPhase.summon.maxTotalSummons);
+          const maxLinks = nextPhase.shieldTether?.maxLinks ?? 0;
+          let liveLinks = 0;
+          if (maxLinks > 0) {
+            for (let b = 0; b < enemies.length; b++) {
+              const esc = enemies[b];
+              if (esc !== undefined && esc.alive && esc.summonerBossId === target.id) {
+                liveLinks += 1;
+              }
+            }
+          }
           for (let s = 0; s < toSpawn; s++) {
             const side = s % 2 === 0 ? -1 : 1;
             const sy = clamp(
@@ -2685,7 +2721,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               -effectiveSpawnYLimit,
               effectiveSpawnYLimit,
             );
-            spawnEnemy(escortDef, target.x, sy, false, target.id);
+            const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? target.id : undefined) : target.id;
+            if (bindId !== undefined && maxLinks > 0) {
+              liveLinks += 1;
+            }
+            spawnEnemy(escortDef, target.x, sy, false, bindId);
           }
           target.tbSummonsUsed += toSpawn;
         }
@@ -2724,21 +2764,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
       }
-      // Tidebringer escort_bulwark aura mitigates damage dealt to nearby non-Tidebringer Ashlings
-      if (target.tidebringer === undefined && tidebringerSpawned) {
+      // Tidebringer escort_bulwark aura & swarm_tempo_surge global ruleOverride (non-stacking max DR for non-bosses)
+      if (target.tidebringer === undefined && activeTidebringer !== undefined && activeTidebringer.alive) {
+        const boss = activeTidebringer;
+        const phase = boss.tidebringer?.phases[boss.tbPhaseIdx];
         let bestBulwarkDr = 0;
-        for (let b = 0; b < enemies.length; b++) {
-          const boss = enemies[b];
-          if (boss === undefined || !boss.alive || boss.tidebringer === undefined) {
-            continue;
+        if (phase?.pressure?.kind === 'escort_bulwark') {
+          if (Math.hypot(target.x - boss.x, target.y - boss.y) <= phase.pressure.auraRadius) {
+            bestBulwarkDr = phase.pressure.escortDamageReduction;
           }
-          const phase = boss.tidebringer.phases[boss.tbPhaseIdx];
-          if (phase?.pressure?.kind === 'escort_bulwark') {
-            if (Math.hypot(target.x - boss.x, target.y - boss.y) <= phase.pressure.auraRadius) {
-              if (phase.pressure.escortDamageReduction > bestBulwarkDr) {
-                bestBulwarkDr = phase.pressure.escortDamageReduction;
-              }
-            }
+        }
+        if (phase?.ruleOverride?.kind === 'swarm_tempo_surge') {
+          const rawLawDr = phase.ruleOverride.escortDamageReduction;
+          const safeLawDr = Number.isFinite(rawLawDr) ? clamp(rawLawDr, 0, 0.5) : 0;
+          if (safeLawDr > bestBulwarkDr) {
+            bestBulwarkDr = safeLawDr;
           }
         }
         if (bestBulwarkDr > 0) {
@@ -2802,21 +2842,32 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         const ci = tbPhase?.chargeInterrupt;
         if (
           tbPhase !== undefined &&
-          ci !== undefined &&
           pr !== undefined &&
           (pr.kind === 'lunge_surge' || pr.kind === 'ranged_barrage')
         ) {
           target.tbTelegraphDamage += dealt;
+          const shieldDealt =
+            prevShield > 0 ? Math.max(0, prevShield - Math.max(0, target.shield)) : 0;
+          target.tbTelegraphShieldDamage += shieldDealt;
+          const thresholdRatio =
+            ci !== undefined ? clamp(ci.damageThresholdRatio, 0, 0.35) : 0.1;
+          const damageThreshold =
+            ci !== undefined
+              ? Math.max(1, Math.ceil(target.maxHp * thresholdRatio - 1e-9))
+              : Math.max(1, Math.round(target.maxHp * thresholdRatio));
           const shieldShattered = prevShield > 0 && target.shield <= 0;
-          if (
-            shieldShattered ||
-            target.tbTelegraphDamage >= target.maxHp * ci.damageThresholdRatio
-          ) {
+          const minMeaningfulShield = Math.max(10, damageThreshold * 0.2);
+          const meaningfulShieldBreak =
+            shieldShattered && target.tbTelegraphShieldDamage >= minMeaningfulShield;
+          if (meaningfulShieldBreak || target.tbTelegraphDamage >= damageThreshold) {
             target.tbTelegraphTimer = 0;
             target.tbTelegraphDamage = 0;
+            target.tbTelegraphShieldDamage = 0;
             target.tbSurgeTimer = 0;
-            target.tbInterruptStaggerTimer = ci.staggerSec;
-            target.x = Math.min(ROAD_LENGTH, target.x + ci.pushbackRoadUnits);
+            if (ci !== undefined) {
+              target.tbInterruptStaggerTimer = ci.staggerSec;
+              target.x = Math.min(ROAD_LENGTH, target.x + ci.pushbackRoadUnits);
+            }
             target.tbPressureTimer = pr.intervalSec;
             target.knockbackResist = tbPhase.knockbackResist;
           }
@@ -2860,6 +2911,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         target.alive = false;
         anyEnemyDiedThisTick = true;
         telemetry.totalKills += 1;
+
+        // Mirror src/sim/engine.ts climax kill banishment: when Tide 20 Climax Tidebringer falls,
+        // remaining non-boss ashers recede and pending spawns clear cleanly.
+        if (target.tidebringer?.deathTier === 'climax' && hp > 0) {
+          climaxBanished = true;
+          nextSpawnIdx = spawnQueue.length;
+          for (let k = 0; k < enemies.length; k++) {
+            const other = enemies[k];
+            if (other !== undefined && other.alive && other.id !== target.id && other.tidebringer === undefined) {
+              other.alive = false;
+              other.hp = 0;
+              other.shield = 0;
+            }
+          }
+        }
 
         if (mods.hasKillHeatVent) {
           if (overheatLockTimer > 0) {
@@ -2912,8 +2978,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
-        // Splitter offspring
+        // Splitter offspring (suppressed if Climax Kill Banishment resolved earlier in this call stack)
         if (
+          !climaxBanished &&
           target.def.splitIntoId !== undefined &&
           target.def.splitCount !== undefined &&
           target.def.splitCount > 0
@@ -3319,6 +3386,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
 
       // 2. Enemy movement, Tidebringer phase mechanics & hull attacks
+      const movePhaseRo =
+        activeTidebringer !== undefined && activeTidebringer.alive
+          ? activeTidebringer.tidebringer?.phases[activeTidebringer.tbPhaseIdx]?.ruleOverride
+          : undefined;
+      const tickLawNonBossSpeedMult =
+        movePhaseRo?.kind === 'swarm_tempo_surge' &&
+        Number.isFinite(movePhaseRo.enemySpeedMultiplier)
+          ? clamp(movePhaseRo.enemySpeedMultiplier, 1, 2.5)
+          : 1;
       const enemyCountMove = enemies.length;
       for (let i = 0; i < enemyCountMove; i++) {
         const e = enemies[i];
@@ -3354,6 +3430,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     tbPhase.summon.periodicCount,
                     tbPhase.summon.maxTotalSummons - e.tbSummonsUsed,
                   );
+                  const maxLinks = tbPhase.shieldTether?.maxLinks ?? 0;
+                  let liveLinks = 0;
+                  if (maxLinks > 0) {
+                    for (let b = 0; b < enemies.length; b++) {
+                      const esc = enemies[b];
+                      if (esc !== undefined && esc.alive && esc.summonerBossId === e.id) {
+                        liveLinks += 1;
+                      }
+                    }
+                  }
                   for (let s = 0; s < batch; s++) {
                     const side = (e.tbSummonsUsed + s) % 2 === 0 ? -1 : 1;
                     const sy = clamp(
@@ -3361,7 +3447,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       -effectiveSpawnYLimit,
                       effectiveSpawnYLimit,
                     );
-                    spawnEnemy(escortDef, e.x, sy, false, e.id);
+                    const bindId = maxLinks > 0 ? (liveLinks < maxLinks ? e.id : undefined) : e.id;
+                    if (bindId !== undefined && maxLinks > 0) {
+                      liveLinks += 1;
+                    }
+                    spawnEnemy(escortDef, e.x, sy, false, bindId);
                   }
                   e.tbSummonsUsed += batch;
                 }
@@ -3382,6 +3472,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 if (e.tbTelegraphTimer <= 1e-9) {
                   e.tbTelegraphTimer = 0;
                   e.tbTelegraphDamage = 0;
+                  e.tbTelegraphShieldDamage = 0;
                   if (pr.kind === 'heat_flare') {
                     e.tbPressureTimer = pr.intervalSec;
                     if (overheatLockTimer <= 0) {
@@ -3400,8 +3491,16 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     // Mirror src/sim/tidebringer.ts:1002,1041 — wall-parked Boss stops firing ranged_barrage (melee only)
                     if (e.x > 2 / 0.75 && e.x <= pr.range + 1e-6) {
                       e.tbPressureTimer = pr.intervalSec;
-                      for (let bolt = 0; bolt < pr.projectileCount && hp > 0 && e.alive; bolt++) {
-                        applyEnemyIncomingAttack(e, pr.damagePerHit);
+                      const safeBolts = Math.max(1, Math.trunc(pr.projectileCount));
+                      if (pr.damagePerHit > 0 && hp > 0 && e.alive) {
+                        if (safeBolts > 1 && aegisReady) {
+                          aegisReady = false;
+                          timeSinceHullDamaged = 0;
+                          telemetry.aegisBlocks += 1;
+                          applyEnemyIncomingAttack(e, (safeBolts - 1) * pr.damagePerHit);
+                        } else {
+                          applyEnemyIncomingAttack(e, safeBolts * pr.damagePerHit);
+                        }
                       }
                       if (hp <= 0) {
                         break;
@@ -3427,6 +3526,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       e.tbPressureTimer = 0;
                       e.tbTelegraphTimer = pr.telegraphSec;
                       e.tbTelegraphDamage = 0;
+                      e.tbTelegraphShieldDamage = 0;
                     }
                   } else if (pr.kind === 'lunge_surge') {
                     // Mirror src/sim/tidebringer.ts:967 — wall-parked Boss never initiates lunge_surge
@@ -3438,11 +3538,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       e.tbPressureTimer += Math.max(0, pr.intervalSec - activeSpan);
                       e.tbTelegraphTimer = pr.telegraphSec;
                       e.tbTelegraphDamage = 0;
+                      e.tbTelegraphShieldDamage = 0;
                     }
                   } else {
                     e.tbPressureTimer = 0;
                     e.tbTelegraphTimer = pr.telegraphSec;
                     e.tbTelegraphDamage = 0;
+                    e.tbTelegraphShieldDamage = 0;
                   }
                 }
               }
@@ -3456,7 +3558,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         if (!e.alive) {
           continue;
         }
-        let moveSpeed = getLiveEnemySpeed(e) * mods.enemySpeedMult;
+        const lawNonBossSpeedMult = e.tidebringer === undefined ? tickLawNonBossSpeedMult : 1;
+        let moveSpeed = getLiveEnemySpeed(e) * mods.enemySpeedMult * lawNonBossSpeedMult;
         if (e.snareTimer > 0) {
           moveSpeed *= getEffectiveSnareMult(e);
           e.snareTimer = Math.max(0, e.snareTimer - DT);
@@ -3680,6 +3783,22 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         telemetry.overdriveActiveTicks += 1;
       }
 
+      // Resolve active Tidebringer global rule override for turret thermal & AI pre-fire lookahead (O(1))
+      let lawCoolMult = 1;
+      let lawHeatPerShotMult = 1;
+      if (activeTidebringer !== undefined && activeTidebringer.alive) {
+        const ro = activeTidebringer.tidebringer?.phases[activeTidebringer.tbPhaseIdx]?.ruleOverride;
+        if (ro?.kind === 'thermal_suppression') {
+          lawCoolMult = Number.isFinite(ro.coolRateMultiplier)
+            ? clamp(ro.coolRateMultiplier, 0.05, 1)
+            : 1;
+        } else if (ro?.kind === 'redline_brinkmanship') {
+          lawHeatPerShotMult = Number.isFinite(ro.heatPerShotMultiplier)
+            ? clamp(ro.heatPerShotMultiplier, 1, 2.5)
+            : 1;
+        }
+      }
+
       // 6. Turret heat & firing
       if (overheatLockTimer > 0) {
         nonFiringNonOverheatSec = 0;
@@ -3692,7 +3811,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       } else {
         heat = Math.max(
           0,
-          heat - turret.stats.coolPerSec * tuningMods.coolRateMult * mods.passiveCoolMult * DT,
+          heat -
+            turret.stats.coolPerSec *
+              tuningMods.coolRateMult *
+              mods.passiveCoolMult *
+              lawCoolMult *
+              DT,
         );
         if (Number.isFinite(mods.killHeatRefundMaxPerSec)) {
           killVentBudget = Math.min(
@@ -3776,6 +3900,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             ((turret.stats.heatPerShot *
               tuningMods.heatPerShotMult *
               heatPerShotScale *
+              lawHeatPerShotMult *
               mods.chargeHeatPerShotMult *
               mods.overheatHeatPerShotMult) /
               effectiveHeatMax) *
@@ -3799,6 +3924,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             ((turret.stats.heatPerShot *
               tuningMods.heatPerShotMult *
               heatPerShotScale *
+              lawHeatPerShotMult *
               mods.chargeHeatPerShotMult *
               mods.overheatHeatPerShotMult) /
               effectiveHeatMax) *
@@ -4028,10 +4154,38 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               telemetry.splitProjectilesFired += projCount - turret.stats.projectileCount;
             }
 
+            // Re-resolve live Law 3 per shot inside multi-shot ticks so mid-tick Boss death or P2->P3 swap takes effect immediately (O(1))
+            let shotLawHeatPerShotMult = 1;
+            let shotLawRedlineThresholdRatio = 1;
+            let shotLawHotDamageBonus = 0;
+            if (activeTidebringer !== undefined && activeTidebringer.alive) {
+              const shotRo =
+                activeTidebringer.tidebringer?.phases[activeTidebringer.tbPhaseIdx]?.ruleOverride;
+              if (shotRo?.kind === 'redline_brinkmanship') {
+                shotLawHeatPerShotMult = Number.isFinite(shotRo.heatPerShotMultiplier)
+                  ? clamp(shotRo.heatPerShotMultiplier, 1, 2.5)
+                  : 1;
+                shotLawRedlineThresholdRatio = Number.isFinite(shotRo.heatThresholdRatio)
+                  ? clamp(shotRo.heatThresholdRatio, 0, 1)
+                  : 1;
+                shotLawHotDamageBonus = Number.isFinite(shotRo.hotDamageBonusRatio)
+                  ? clamp(shotRo.hotDamageBonusRatio, 0, 1.5)
+                  : 0;
+              }
+            }
+
+            const lawHotDamageMult =
+              shotLawHotDamageBonus > 0 &&
+              overheatLockTimer <= 0 &&
+              effectiveHeatMax > 0 &&
+              heat / effectiveHeatMax >= shotLawRedlineThresholdRatio - 1e-9
+                ? 1 + shotLawHotDamageBonus
+                : 1;
             const baseShotDamageMult =
               tuningMods.damageMult *
               mods.splitDamageMult *
               mods.chargeDamageMult *
+              lawHotDamageMult *
               (1 + activeOverclockDamageBonus);
             let shotDamageMult = baseShotDamageMult;
             let shotArmorShred = baseArmorShred;
@@ -4075,6 +4229,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               turret.stats.heatPerShot *
               tuningMods.heatPerShotMult *
               heatPerShotScale *
+              shotLawHeatPerShotMult *
               mods.chargeHeatPerShotMult *
               mods.overheatHeatPerShotMult;
             const postShotPeakHeat = heat;

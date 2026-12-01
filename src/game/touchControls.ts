@@ -92,6 +92,12 @@ export interface TouchInputTrackerOptions {
   readonly aimOffsetY?: number;
 }
 
+export interface TouchDeviceProbeEnv {
+  readonly matchMedia?: ((query: string) => { readonly matches: boolean } | null | undefined) | undefined;
+  readonly maxTouchPoints?: number | undefined;
+  readonly innerWidth?: number | undefined;
+}
+
 /**
  * Right bunker flank hold-to-cool ("按住散热") pad in logical 540x960 coordinates.
  * Clears turretTagLabel (x=318..382) by 38px on the left, DEFENSE_LINE_Y (820) by 26px above,
@@ -122,14 +128,16 @@ export const TOUCH_PILL_SLOP_X = 2;
 
 /**
  * Expanded touch hit rect for ARMORY_PILL ({ x: 14, y: 852, w: 94, h: 28 }) in logical 540x960 coords.
- * Expands gently to 108x42 logical px (~78x30.3 CSS px on 390x844) while clearing DEFENSE_LINE_Y (820),
- * BOTTOM_BAR_TOP_Y (906), turret center (x=270), and TOUCH_COOL_PAD_RECT.
+ * Shifts cleanly below rawY = 850 (TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y = 808 - (-42)) so Lane-1
+ * defense-line touch aiming (rawY <= 850) never misfires the Armory pill, while expanding downward
+ * to 104x49 logical px (~75x35.4 CSS px on 390x844, bottom y=900 clearing BOTTOM_BAR_TOP_Y = 906,
+ * DEFENSE_LINE_Y = 820, turret center x=270, and TOUCH_COOL_PAD_RECT).
  */
 export const TOUCH_ARMORY_PILL_HIT_RECT: TouchRect = Object.freeze({
   x: 8,
-  y: 842,
-  w: 108,
-  h: 42,
+  y: 851,
+  w: 104,
+  h: 49,
 });
 
 /** Vertical touch slop expanding bottom-bar pills from 32 to 48 logical px (~34.7 CSS px on 390x844). */
@@ -137,6 +145,9 @@ export const TOUCH_BOTTOM_BAR_PILL_SLOP_Y = 8;
 
 /** Quiet interval (ms) after last touch activity before sustained genuine mouse input exits touchMode. */
 export const TOUCH_MODE_MOUSE_EXIT_QUIET_MS = 500;
+
+/** Strict FIFO cap on modal-suppressed pointer IDs so dropped pointerup events never leak memory. */
+export const MAX_SUPPRESSED_POINTERS = 16;
 
 /** Max pointer travel distance (logical px) to treat a touch gesture as a card tap rather than a swipe. */
 export const TOUCH_UPGRADE_TAP_MAX_MOVE_PX = 28;
@@ -152,6 +163,7 @@ export const TOUCH_BOTTOM_BAR_TOP_Y = 906;
 const DEFAULT_TOUCH_AIM_X = TURRET_X;
 const DEFAULT_TOUCH_AIM_Y = 420;
 const TOUCH_BOTTOM_BAR_PILL_MAX_INNER_SLOP_X = 4;
+const TOUCH_FALLBACK_MAX_WIDTH = 900;
 const EMPTY_RECT: TouchRect = { x: 0, y: 0, w: 0, h: 0 };
 
 function clamp(value: number, min: number, max: number): number {
@@ -187,6 +199,46 @@ function pointInRect(px: number, py: number, rect: TouchRect): boolean {
     return false;
   }
   return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
+}
+
+/**
+ * Detects whether the runtime environment should boot directly into touch mode.
+ * Primary coarse-only pointers return true; fine pointers (including hybrid coarse+fine
+ * touchscreen laptops) stay in desktop mode. Falls back to narrow touch viewport detection
+ * only when matchMedia is absent, throws, or yields an inconclusive result.
+ */
+export function detectInitialTouchMode(env?: TouchDeviceProbeEnv | null): boolean {
+  if (!env) {
+    return false;
+  }
+
+  if (typeof env.matchMedia === 'function') {
+    let coarse: boolean | undefined;
+    let fine: boolean | undefined;
+    try {
+      coarse = env.matchMedia('(pointer: coarse)')?.matches === true;
+      fine = env.matchMedia('(pointer: fine)')?.matches === true;
+    } catch {
+      coarse = undefined;
+      fine = undefined;
+    }
+
+    if (coarse === true && fine !== true) {
+      return true;
+    }
+    if (fine === true) {
+      return false;
+    }
+  }
+
+  const maxTouch =
+    typeof env.maxTouchPoints === 'number' && Number.isFinite(env.maxTouchPoints)
+      ? env.maxTouchPoints
+      : 0;
+  const width =
+    typeof env.innerWidth === 'number' && Number.isFinite(env.innerWidth) ? env.innerWidth : 0;
+
+  return maxTouch > 0 && width > 0 && width <= TOUCH_FALLBACK_MAX_WIDTH;
 }
 
 /**
@@ -500,7 +552,7 @@ export class TouchInputTracker {
   private readonly secondaryAimPointers: SecondaryAimPointerState[] = [];
   private readonly coolPointerIds = new Set<number>();
   private readonly uiCapturedPointerIds = new Set<number>();
-  private readonly suppressedPointerIds = new Set<number>();
+  private readonly suppressedPointerIds = new Map<number, boolean>();
   private readonly activeTouchPointerIds = new Set<number>();
 
   private lastTouchActivityMs: number | null = null;
@@ -513,6 +565,7 @@ export class TouchInputTracker {
 
   constructor(options?: TouchInputTrackerOptions) {
     this.touchMode = Boolean(options?.initialTouchMode);
+    this.touchSeenWithoutTimestamp = this.touchMode;
     this.aimOffsetY =
       options?.aimOffsetY !== undefined && Number.isFinite(options.aimOffsetY)
         ? options.aimOffsetY
@@ -551,7 +604,7 @@ export class TouchInputTracker {
     if (!this.touchMode || !isValidTimestampMs(nowMs) || !Number.isFinite(minQuietMs)) {
       return false;
     }
-    if (this.hasActiveTouchPointer()) {
+    if (this.hasActiveTouchPointer() || this.isCoolPadHeld() || this.isAimTouchActive()) {
       return false;
     }
     const normalizedNow = normalizeZero(nowMs);
@@ -569,6 +622,7 @@ export class TouchInputTracker {
     }
 
     this.touchMode = false;
+    this.suppressedPointerIds.clear();
     return true;
   }
 
@@ -640,7 +694,14 @@ export class TouchInputTracker {
         this.touchSeenWithoutTimestamp = true;
       }
     } else {
-      this.activeTouchPointerIds.delete(pointerId);
+      const wasActiveTouch = this.activeTouchPointerIds.delete(pointerId);
+      if (wasActiveTouch) {
+        if (isValidTimestampMs(ev.nowMs)) {
+          this.recordTouchActivity(ev.nowMs);
+        } else {
+          this.touchSeenWithoutTimestamp = true;
+        }
+      }
       if (this.touchMode && isValidTimestampMs(ev.nowMs)) {
         this.exitTouchModeOnMouse(ev.nowMs);
       }
@@ -757,7 +818,15 @@ export class TouchInputTracker {
 
     if (this.suppressedPointerIds.has(pointerId)) {
       if (!ev.isDown) {
+        const wasSuppressedTouch = this.suppressedPointerIds.get(pointerId) === true;
         this.suppressedPointerIds.delete(pointerId);
+        if (wasSuppressedTouch && !ev.wasTouch) {
+          if (isValidTimestampMs(ev.nowMs)) {
+            this.recordTouchActivity(ev.nowMs);
+          } else {
+            this.touchSeenWithoutTimestamp = true;
+          }
+        }
       }
       return this.writeMoveResult(false, out);
     }
@@ -811,14 +880,15 @@ export class TouchInputTracker {
     }
     const normalizedId = normalizeZero(pointerId);
     const wasActiveTouch = this.activeTouchPointerIds.delete(normalizedId);
-    if (wasActiveTouch) {
+    const wasSuppressedTouch = this.suppressedPointerIds.get(normalizedId) === true;
+    this.suppressedPointerIds.delete(normalizedId);
+    if (wasActiveTouch || wasSuppressedTouch) {
       if (isValidTimestampMs(nowMs)) {
         this.recordTouchActivity(nowMs);
       } else {
         this.touchSeenWithoutTimestamp = true;
       }
     }
-    this.suppressedPointerIds.delete(normalizedId);
     this.removeSecondaryAim(normalizedId);
     this.uiCapturedPointerIds.delete(normalizedId);
     this.coolPointerIds.delete(normalizedId);
@@ -835,20 +905,34 @@ export class TouchInputTracker {
   /**
    * Transitions cleanly into a modal phase (upgrade / armory / settlement):
    * any pointer already held down from combat is marked suppressed until lifted and
-   * newly pressed, preventing accidental card/CTA triggers. Preserves `isTouchModeActive()`.
+   * newly pressed, preventing accidental card/CTA triggers. Removes moved pointers from
+   * `activeTouchPointerIds` and enforces a strict FIFO cap (`MAX_SUPPRESSED_POINTERS`)
+   * so dropped `pointerup` events never leak or lock out mouse exit. Preserves `isTouchModeActive()`.
    */
-  beginModalSession(): void {
+  beginModalSession(nowMs?: number): void {
+    let suppressedTouch = this.activeTouchPointerIds.size > 0;
     if (this.activeAimPointerId !== null) {
-      this.suppressedPointerIds.add(this.activeAimPointerId);
+      const aimWasTouch =
+        this.aimPointerWasTouch || this.activeTouchPointerIds.has(this.activeAimPointerId);
+      if (aimWasTouch) {
+        suppressedTouch = true;
+      }
+      this.suppressPointer(this.activeAimPointerId, aimWasTouch);
     }
     for (let i = 0; i < this.secondaryAimPointers.length; i += 1) {
-      this.suppressedPointerIds.add(this.secondaryAimPointers[i]!.pointerId);
+      const secondary = this.secondaryAimPointers[i]!;
+      const secondaryWasTouch =
+        secondary.wasTouch || this.activeTouchPointerIds.has(secondary.pointerId);
+      if (secondaryWasTouch) {
+        suppressedTouch = true;
+      }
+      this.suppressPointer(secondary.pointerId, secondaryWasTouch);
     }
     for (const id of this.coolPointerIds) {
-      this.suppressedPointerIds.add(id);
+      this.suppressPointer(id, this.activeTouchPointerIds.has(id));
     }
     for (const id of this.uiCapturedPointerIds) {
-      this.suppressedPointerIds.add(id);
+      this.suppressPointer(id, this.activeTouchPointerIds.has(id));
     }
     this.activeAimPointerId = null;
     this.aimPointerWasTouch = false;
@@ -856,6 +940,14 @@ export class TouchInputTracker {
     this.secondaryAimPointers.length = 0;
     this.coolPointerIds.clear();
     this.uiCapturedPointerIds.clear();
+    this.activeTouchPointerIds.clear();
+    if (suppressedTouch) {
+      if (isValidTimestampMs(nowMs)) {
+        this.recordTouchActivity(nowMs);
+      } else {
+        this.touchSeenWithoutTimestamp = true;
+      }
+    }
   }
 
   /**
@@ -873,12 +965,27 @@ export class TouchInputTracker {
     this.activeTouchPointerIds.clear();
   }
 
+  private suppressPointer(pointerId: number, wasTouch: boolean): void {
+    this.activeTouchPointerIds.delete(pointerId);
+    if (this.suppressedPointerIds.has(pointerId)) {
+      this.suppressedPointerIds.delete(pointerId);
+    } else {
+      while (this.suppressedPointerIds.size >= MAX_SUPPRESSED_POINTERS) {
+        const oldest = this.suppressedPointerIds.keys().next();
+        if (oldest.done) {
+          break;
+        }
+        this.suppressedPointerIds.delete(oldest.value);
+      }
+    }
+    this.suppressedPointerIds.set(pointerId, wasTouch);
+  }
+
   private isTrackedPointer(pointerId: number): boolean {
     return (
       this.activeAimPointerId === pointerId ||
       this.coolPointerIds.has(pointerId) ||
       this.uiCapturedPointerIds.has(pointerId) ||
-      this.suppressedPointerIds.has(pointerId) ||
       this.findSecondaryAimIndex(pointerId) !== -1
     );
   }

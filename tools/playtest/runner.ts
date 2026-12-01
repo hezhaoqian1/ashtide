@@ -67,6 +67,14 @@ interface BridgeWarmupCompleteMessage {
   readonly phase: string;
 }
 
+interface BridgeEndPhaseEnterMessage {
+  readonly type: 'end-phase-enter';
+  readonly frame: number;
+  readonly tick: number;
+  readonly tide: number;
+  readonly phase: string;
+}
+
 interface BridgeDoneMessage {
   readonly type: 'done';
   readonly outcome: string;
@@ -89,6 +97,7 @@ type BridgeMessage =
   | BridgeBootedMessage
   | BridgeScreenshotMessage
   | BridgeWarmupCompleteMessage
+  | BridgeEndPhaseEnterMessage
   | BridgeDoneMessage
   | BridgeProgressMessage;
 
@@ -122,6 +131,16 @@ interface RuntimeRemoteArg {
   readonly type?: string;
 }
 
+export function computeHitstopFrozenFrameRatio(
+  hitstopFrozenFrames: number,
+  combatFrames: number,
+): number {
+  if (!Number.isFinite(hitstopFrozenFrames) || !Number.isFinite(combatFrames) || combatFrames <= 0) {
+    return 0;
+  }
+  return roundMetric(Math.max(0, hitstopFrozenFrames) / combatFrames, 4);
+}
+
 export function getProjectRoot(): string {
   const currentFile = fileURLToPath(import.meta.url);
   return resolve(dirname(currentFile), '..', '..');
@@ -132,6 +151,7 @@ export function buildPlaytestUrl(
   mode: PlaytestMode,
   seed: number,
   noHitstop: boolean,
+  startTide: number | null = null,
 ): string {
   const params = new URLSearchParams();
   if (mode === 'stress') {
@@ -141,6 +161,15 @@ export function buildPlaytestUrl(
     }
   }
   params.set('seed', String(seed >>> 0));
+  if (
+    mode === 'normal' &&
+    typeof startTide === 'number' &&
+    Number.isInteger(startTide) &&
+    startTide >= 2 &&
+    startTide <= 20
+  ) {
+    params.set('tide', String(startTide));
+  }
   return `${baseUrl}/?${params.toString()}`;
 }
 
@@ -155,8 +184,16 @@ export interface GitProvenanceMetadata {
 
 function runGitCapture(projectRoot: string, args: readonly string[]): string | null {
   try {
+    // [R26-2.1] Strip ambient git-hook env vars so running inside pre-commit/pre-push hooks
+    // never redirects provenance probes away from projectRoot.
+    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete cleanEnv['GIT_DIR'];
+    delete cleanEnv['GIT_WORK_TREE'];
+    delete cleanEnv['GIT_INDEX_FILE'];
+    delete cleanEnv['GIT_COMMON_DIR'];
     const res = spawnSync('git', args, {
       cwd: projectRoot,
+      env: cleanEnv,
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5_000,
@@ -355,6 +392,15 @@ function parseBridgeMessage(rawPayload: unknown): BridgeMessage | null {
         phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
       };
     }
+    if (parsed['type'] === 'end-phase-enter') {
+      return {
+        type: 'end-phase-enter',
+        frame: typeof parsed['frame'] === 'number' ? parsed['frame'] : 0,
+        tick: typeof parsed['tick'] === 'number' ? parsed['tick'] : 0,
+        tide: typeof parsed['tide'] === 'number' ? parsed['tide'] : 0,
+        phase: typeof parsed['phase'] === 'string' ? parsed['phase'] : 'unknown',
+      };
+    }
     if (parsed['type'] === 'done') {
       return {
         type: 'done',
@@ -451,6 +497,87 @@ function createAbortError(signal: AbortSignal): Error {
   return new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'Playtest aborted');
 }
 
+export interface EndPhaseHeapSnapshotParams {
+  readonly isSettled: () => boolean;
+  readonly drainPendingHeapSamples: () => Promise<void>;
+  readonly endFrame: number;
+  readonly endTide: number;
+  readonly cdpHeapTimeline: CdpHeapTimelineSample[];
+  readonly readHeapUsedMb: () => Promise<number | null>;
+  readonly collectPostGcMb: () => Promise<number | null>;
+}
+
+export async function captureEndPhaseHeapSnapshot(
+  params: EndPhaseHeapSnapshotParams,
+): Promise<{ readonly postGcEndMb: number | null; readonly postGcEndFrame: number | null }> {
+  if (params.isSettled()) {
+    return { postGcEndMb: null, postGcEndFrame: null };
+  }
+  await params.drainPendingHeapSamples();
+  if (params.isSettled()) {
+    return { postGcEndMb: null, postGcEndFrame: null };
+  }
+  const usedMb = await params.readHeapUsedMb();
+  if (params.isSettled()) {
+    return { postGcEndMb: null, postGcEndFrame: null };
+  }
+  if (usedMb !== null) {
+    const lastSample = params.cdpHeapTimeline[params.cdpHeapTimeline.length - 1];
+    if (!lastSample || lastSample.frame !== params.endFrame) {
+      params.cdpHeapTimeline.push({
+        frame: params.endFrame,
+        tide: params.endTide,
+        usedMb,
+      });
+    }
+  }
+  const capturedEndMb = await params.collectPostGcMb();
+  if (capturedEndMb !== null) {
+    return { postGcEndMb: capturedEndMb, postGcEndFrame: params.endFrame };
+  }
+  return { postGcEndMb: null, postGcEndFrame: null };
+}
+
+export interface BootTimeoutProbe {
+  readonly hasTelemetry: boolean;
+  readonly frames: number;
+  readonly href?: string;
+  readonly readyState?: string;
+  readonly bindingSilent?: boolean;
+}
+
+export interface BootNetworkFailure {
+  readonly url: string;
+  readonly errorText: string;
+  readonly type?: string;
+}
+
+export function formatBootTimeoutMessage(
+  timeoutMs: number,
+  probe: BootTimeoutProbe | null,
+  consoleErrorCount: number,
+  networkFailures: readonly BootNetworkFailure[],
+): string {
+  const parts = [
+    `hasTelemetry=${String(probe?.hasTelemetry)}`,
+    `frames=${String(probe?.frames)}`,
+    `readyState=${String(probe?.readyState ?? 'unknown')}`,
+    `href=${String(probe?.href ?? 'unknown')}`,
+    `errors=${consoleErrorCount}`,
+  ];
+  if (probe?.bindingSilent === true) {
+    parts.push('bindingSilent=true');
+  }
+  if (networkFailures.length > 0) {
+    const sample = networkFailures
+      .slice(0, 3)
+      .map((f) => `${f.type ? `${f.type}:` : ''}${f.url}(${f.errorText})`)
+      .join('; ');
+    parts.push(`networkFailed=${networkFailures.length}[${sample}]`);
+  }
+  return `Game failed to boot or render within ${timeoutMs}ms (${parts.join(', ')})`;
+}
+
 async function executeIsolatedChromeRun(
   options: PlaytestRunOptions,
   baseUrl: string,
@@ -461,7 +588,14 @@ async function executeIsolatedChromeRun(
     throw createAbortError(abortSignal);
   }
   const chromePath = resolveChromePath(options.chromePath);
-  const url = buildPlaytestUrl(baseUrl, options.mode, options.seed, options.noHitstop);
+  const requestedStartTide = options.startTide ?? null;
+  const url = buildPlaytestUrl(
+    baseUrl,
+    options.mode,
+    options.seed,
+    options.noHitstop,
+    requestedStartTide,
+  );
   const metaSeed = buildPlaytestMetaStoragePayload(options.turret, {
     ...(options.unlockAllCards !== undefined ? { unlockAllCards: options.unlockAllCards } : {}),
   });
@@ -518,6 +652,7 @@ async function executeIsolatedChromeRun(
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
     await cdp.send('Log.enable');
+    await cdp.send('Network.enable');
     await cdp.send('Performance.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: options.viewportWidth,
@@ -544,11 +679,79 @@ async function executeIsolatedChromeRun(
     let screenshotQueue: Promise<void> = Promise.resolve();
     let heapSampleQueue: Promise<void> = Promise.resolve();
     let cdpPostGcStartMb: number | null = null;
+    let cdpPostGcStartFrame: number | null = null;
+    let cdpPostGcEndMb: number | null = null;
+    let cdpPostGcEndFrame: number | null = null;
     const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
 
     const runFinished = new Promise<void>((resolveRun, rejectRun) => {
       let settled = false;
       let receivedAnyActivity = false;
+      let bootNetworkStopped = false;
+      const bootRequestUrls = new Map<string, string>();
+      const bootNetworkFailures: BootNetworkFailure[] = [];
+
+      const onRequestWillBeSent = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity) {
+          return;
+        }
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const req = params['request'] as Record<string, unknown> | undefined;
+        const reqUrl = req && typeof req['url'] === 'string' ? req['url'] : '';
+        if (reqId.length > 0 && reqUrl.length > 0 && bootRequestUrls.size < 256) {
+          bootRequestUrls.set(reqId, reqUrl);
+        }
+      };
+
+      const onLoadingFailed = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity || bootNetworkFailures.length >= 10) {
+          return;
+        }
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const errorText =
+          typeof params['errorText'] === 'string' ? params['errorText'] : 'loadingFailed';
+        const type = typeof params['type'] === 'string' ? params['type'] : undefined;
+        const failedUrl = bootRequestUrls.get(reqId) ?? reqId;
+        bootNetworkFailures.push({
+          url: failedUrl,
+          errorText,
+          ...(type !== undefined ? { type } : {}),
+        });
+      };
+
+      const onResponseReceived = (params: Record<string, unknown>): void => {
+        if (settled || receivedAnyActivity || bootNetworkFailures.length >= 10) {
+          return;
+        }
+        const resp = params['response'] as Record<string, unknown> | undefined;
+        const status = resp && typeof resp['status'] === 'number' ? resp['status'] : 0;
+        if (status < 400) {
+          return;
+        }
+        const respUrl = resp && typeof resp['url'] === 'string' ? resp['url'] : '';
+        const statusText = resp && typeof resp['statusText'] === 'string' ? resp['statusText'] : '';
+        const reqId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        const type = typeof params['type'] === 'string' ? params['type'] : undefined;
+        bootNetworkFailures.push({
+          url: respUrl || bootRequestUrls.get(reqId) || reqId || 'unknown',
+          errorText: `HTTP ${status}${statusText.length > 0 ? ` ${statusText}` : ''}`,
+          ...(type !== undefined ? { type } : {}),
+        });
+      };
+
+      const stopBootNetworkListeners = (): void => {
+        if (bootNetworkStopped) {
+          return;
+        }
+        bootNetworkStopped = true;
+        cdp.off('Network.requestWillBeSent', onRequestWillBeSent);
+        cdp.off('Network.loadingFailed', onLoadingFailed);
+        cdp.off('Network.responseReceived', onResponseReceived);
+        bootRequestUrls.clear();
+        void cdp.send('Network.disable').catch(() => {
+          // Ignore if CDP socket is already closing
+        });
+      };
 
       const finishOk = (): void => {
         if (settled) {
@@ -579,17 +782,21 @@ async function executeIsolatedChromeRun(
       const bootTimer = setTimeout(() => {
         if (!receivedAnyActivity && !settled) {
           void cdp
-            .evaluate<{ readonly hasTelemetry: boolean; readonly frames: number }>(
-              '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0 })',
+            .evaluate<BootTimeoutProbe>(
+              '({ hasTelemetry: typeof window.__ashtideTelemetry === "function", frames: window.__playtestGetResult ? window.__playtestGetResult().renderedFrames : 0, href: String(window.location && window.location.href ? window.location.href : ""), readyState: String(document && document.readyState ? document.readyState : "") })',
             )
             .then((probe) => {
-              if (!probe || !probe.hasTelemetry || probe.frames === 0) {
-                finishErr(
-                  new Error(
-                    `Game failed to boot or render within ${DEFAULT_BOOT_TIMEOUT_MS}ms (hasTelemetry=${String(probe?.hasTelemetry)}, frames=${String(probe?.frames)}, errors=${consoleErrors.length})`,
+              const bindingSilent = Boolean(probe && probe.hasTelemetry && probe.frames > 0);
+              finishErr(
+                new Error(
+                  formatBootTimeoutMessage(
+                    DEFAULT_BOOT_TIMEOUT_MS,
+                    probe ? { ...probe, ...(bindingSilent ? { bindingSilent: true } : {}) } : null,
+                    consoleErrors.length,
+                    bootNetworkFailures,
                   ),
-                );
-              }
+                ),
+              );
             })
             .catch((err) => {
               finishErr(err instanceof Error ? err : new Error(String(err)));
@@ -608,6 +815,7 @@ async function executeIsolatedChromeRun(
         if (!receivedAnyActivity) {
           receivedAnyActivity = true;
           clearTimeout(bootTimer);
+          stopBootNetworkListeners();
         }
 
         if (msg.type === 'booted') {
@@ -617,11 +825,48 @@ async function executeIsolatedChromeRun(
         if (msg.type === 'warmup-complete') {
           // [R25-3.1] Collect deterministic post-warmup post-GC retained heap while rAF is paused,
           // guaranteeing zero GC bleed into measured frames and reproducible gcStart baselines.
+          const startFrame = msg.frame;
           screenshotQueue = screenshotQueue.then(async () => {
             if (settled) {
               return;
             }
+            await heapSampleQueue;
+            if (settled) {
+              return;
+            }
             cdpPostGcStartMb = await collectPostGcHeapMb(cdp);
+            if (cdpPostGcStartMb !== null) {
+              cdpPostGcStartFrame = startFrame;
+            }
+            if (!settled) {
+              await cdp.evaluate('window.__playtestResume()');
+            }
+          });
+          screenshotQueue.catch((err) => {
+            finishErr(err instanceof Error ? err : new Error(String(err)));
+          });
+          return;
+        }
+
+        if (msg.type === 'end-phase-enter') {
+          // [R29-D3-1/R29-R2-P2-1] Drain pending progress heap samples before recording endFrame
+          // and invoking pre-settlement GC so cdpHeapTimeline stays strictly ordered and race-free.
+          const endFrame = msg.frame;
+          const endTide = msg.tide;
+          screenshotQueue = screenshotQueue.then(async () => {
+            const snap = await captureEndPhaseHeapSnapshot({
+              isSettled: () => settled,
+              drainPendingHeapSamples: () => heapSampleQueue,
+              endFrame,
+              endTide,
+              cdpHeapTimeline,
+              readHeapUsedMb: async () => (await readCdpHeapMetricsMb(cdp)).usedMb,
+              collectPostGcMb: () => collectPostGcHeapMb(cdp),
+            });
+            if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
+              cdpPostGcEndMb = snap.postGcEndMb;
+              cdpPostGcEndFrame = snap.postGcEndFrame;
+            }
             if (!settled) {
               await cdp.evaluate('window.__playtestResume()');
             }
@@ -700,6 +945,9 @@ async function executeIsolatedChromeRun(
         finishErr(err);
       };
 
+      cdp.on('Network.requestWillBeSent', onRequestWillBeSent);
+      cdp.on('Network.loadingFailed', onLoadingFailed);
+      cdp.on('Network.responseReceived', onResponseReceived);
       cdp.on('Runtime.bindingCalled', onBindingCalled);
       const offCdpClose = cdp.onClose((err) => {
         finishErr(new Error(`CDP connection closed unexpectedly during playtest: ${err.message}`));
@@ -716,6 +964,7 @@ async function executeIsolatedChromeRun(
       cleanupRunWatchers = (): void => {
         clearTimeout(overallTimer);
         clearTimeout(bootTimer);
+        stopBootNetworkListeners();
         cdp.off('Runtime.bindingCalled', onBindingCalled);
         offCdpClose();
         offChromeExit();
@@ -740,7 +989,7 @@ async function executeIsolatedChromeRun(
       throw new Error('Browser harness did not return a valid result payload');
     }
     const cdpHeap = await readCdpHeapMetricsMb(cdp);
-    if (cdpHeap.usedMb !== null) {
+    if (cdpHeap.usedMb !== null && cdpPostGcEndFrame === null) {
       const lastSample = cdpHeapTimeline[cdpHeapTimeline.length - 1];
       if (!lastSample || lastSample.frame !== rawResult.renderedFrames) {
         cdpHeapTimeline.push({
@@ -750,7 +999,12 @@ async function executeIsolatedChromeRun(
         });
       }
     }
-    const cdpPostGcEndMb = await collectPostGcHeapMb(cdp);
+    if (cdpPostGcEndMb === null) {
+      cdpPostGcEndMb = await collectPostGcHeapMb(cdp);
+      if (cdpPostGcEndMb !== null) {
+        cdpPostGcEndFrame = rawResult.renderedFrames;
+      }
+    }
     const cdpRetainedDeltaMb =
       cdpPostGcStartMb !== null && cdpPostGcEndMb !== null
         ? roundMetric(cdpPostGcEndMb - cdpPostGcStartMb, 2)
@@ -760,20 +1014,27 @@ async function executeIsolatedChromeRun(
     const workStats = computePercentiles(rawResult.frameWorkMs);
     const combatRafStats = computePercentiles(rawResult.combatRafDtMs ?? []);
     const combatWorkStats = computePercentiles(rawResult.combatFrameWorkMs ?? []);
+    const simActiveCombatWorkStats = computePercentiles(
+      rawResult.simActiveCombatFrameWorkMs ?? rawResult.combatFrameWorkMs ?? [],
+    );
 
     const perfByTide: Record<string, TidePerfSlice> = {};
     const tideKeys = Array.from(
       new Set([
         ...Object.keys(rawResult.combatFrameWorkByTide ?? {}),
+        ...Object.keys(rawResult.simActiveCombatFrameWorkByTide ?? {}),
         ...Object.keys(rawResult.peakConcurrentByTide ?? {}),
       ]),
     ).sort((a, b) => Number(a) - Number(b));
     for (let i = 0; i < tideKeys.length; i += 1) {
       const key = tideKeys[i]!;
       const samples = rawResult.combatFrameWorkByTide?.[key] ?? [];
+      const activeSamples = rawResult.simActiveCombatFrameWorkByTide?.[key] ?? samples;
       perfByTide[key] = {
         combatFrames: samples.length,
         frameWorkMs: computePercentiles(samples),
+        simActiveCombatFrames: activeSamples.length,
+        simActiveFrameWorkMs: computePercentiles(activeSamples),
         peakConcurrent: rawResult.peakConcurrentByTide[key] ?? 0,
       };
     }
@@ -782,12 +1043,14 @@ async function executeIsolatedChromeRun(
     const combatWallDurationMs = roundMetric(rawResult.combatWallDurationMs ?? rawResult.wallDurationMs, 2);
     const screenshotPauseMs = roundMetric(rawResult.screenshotPauseMs ?? 0, 2);
     const measuredFrames = rawResult.measuredFrames ?? rawResult.renderedFrames;
+    const combatFrames = rawResult.combatFrames ?? 0;
     const hitstopFrozenFrames = rawResult.hitstopFrozenFrames ?? 0;
-    const hitstopFrozenFrameRatio =
-      measuredFrames > 0 ? roundMetric(hitstopFrozenFrames / measuredFrames, 4) : 0;
+    const hitstopFrozenFrameRatio = computeHitstopFrozenFrameRatio(
+      hitstopFrozenFrames,
+      combatFrames,
+    );
     const effectiveFps =
       wallDurationMs > 0 ? roundMetric((measuredFrames * 1000) / wallDurationMs, 2) : 0;
-    const combatFrames = rawResult.combatFrames ?? 0;
     const combatEffectiveFps =
       combatWallDurationMs > 0
         ? roundMetric(((combatFrames > 0 ? combatFrames : measuredFrames) * 1000) / combatWallDurationMs, 2)
@@ -801,15 +1064,20 @@ async function executeIsolatedChromeRun(
       }
     }
 
-    // [C3-2] Only use cdpHeapTimeline for regression summary when it has >= 5 samples;
-    // otherwise fall back to synchronous 60-frame performance.memory samples (still gated by >=5 & >=2000f).
+    const heapTimeline = rawResult.heapTimeline ?? [];
+    // [R26-3.3] Prefer synchronous frame-stamped performance.memory timeline consistently across
+    // both stress and normal runs (zero async frame-stamp drift, consistent with heapPeakMb),
+    // while preserving explicit cdpHeapSummary alongside heapSummarySource provenance.
+    const heapSummarySource =
+      heapTimeline.length > 0
+        ? ('performance_memory' as const)
+        : cdpHeapTimeline.length > 0
+          ? ('cdp_timeline' as const)
+          : ('none' as const);
     const heapSummary = computeHeapSummary(
-      cdpHeapTimeline.length >= 5
-        ? cdpHeapTimeline
-        : rawResult.heapSamplesMb.length > 0
-          ? rawResult.heapSamplesMb
-          : cdpHeapTimeline,
+      heapSummarySource === 'performance_memory' ? heapTimeline : cdpHeapTimeline,
     );
+    const cdpHeapSummary = computeHeapSummary(cdpHeapTimeline);
 
     const redlineFrames = rawResult.redlineFrames ?? 0;
     const overheatedFrames = rawResult.overheatedFrames ?? 0;
@@ -826,6 +1094,8 @@ async function executeIsolatedChromeRun(
       policy: options.policy,
       requestedSeed: options.seed,
       seed: rawResult.reportedSeed,
+      requestedStartTide,
+      startTide: rawResult.reportedStartTide ?? null,
       finalTide: rawResult.finalTide,
       finalTick: rawResult.finalTick,
       renderedFrames: rawResult.renderedFrames,
@@ -847,6 +1117,12 @@ async function executeIsolatedChromeRun(
       throttleTierFrames: rawResult.throttleTierFrames ?? [0, 0, 0, 0],
       upgradesPickedCount: rawResult.upgradesPicked.length,
       upgradesPicked: rawResult.upgradesPicked,
+      appliedUpgrades: rawResult.appliedUpgrades ?? [],
+      preAppliedUpgrades: rawResult.preAppliedUpgrades ?? [],
+      seenAshlingKinds: rawResult.seenAshlingKinds ?? {},
+      offeredCardIds: rawResult.offeredCardIds ?? {},
+      unrecognizedAshlingKinds: rawResult.unrecognizedAshlingKinds ?? [],
+      unrecognizedOfferedCardIds: rawResult.unrecognizedOfferedCardIds ?? [],
       peakConcurrentByTide: rawResult.peakConcurrentByTide,
       tideTimeline: rawResult.tideTimeline ?? [],
       bossEncountered: rawResult.bossEncountered,
@@ -857,6 +1133,7 @@ async function executeIsolatedChromeRun(
       consoleErrorCount: consoleErrors.length,
       metaLoadStatus: rawResult.metaLoadStatus,
       selectedTurretConfirmed: rawResult.selectedTurretConfirmed,
+      unlockedCardCount: rawResult.unlockedCardCount ?? null,
     };
 
     const report: PlaytestRunReport = {
@@ -874,6 +1151,8 @@ async function executeIsolatedChromeRun(
         gameDirty: gitMeta.gameDirty,
         qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
         qaHarnessDirty: gitMeta.qaHarnessDirty,
+        unlockAllCards: Boolean(options.unlockAllCards) || requestedStartTide !== null,
+        startTide: requestedStartTide,
         screenshotsEnabled: screenshotDir !== undefined,
         pace: options.pace,
         policy: options.policy,
@@ -912,6 +1191,7 @@ async function executeIsolatedChromeRun(
         frameWorkMs: workStats,
         combatRafDtMs: combatRafStats,
         combatFrameWorkMs: combatWorkStats,
+        simActiveCombatFrameWorkMs: simActiveCombatWorkStats,
         perfByTide,
         longTaskCount: rawResult.longTaskCount,
         maxLongTaskMs: roundMetric(rawResult.maxLongTaskMs, 2),
@@ -921,14 +1201,19 @@ async function executeIsolatedChromeRun(
         combatMaxLongTaskMs: roundMetric(rawResult.combatMaxLongTaskMs ?? 0, 2),
         combatLongTasks: rawResult.combatLongTasks ?? [],
         heapSamplesMb: rawResult.heapSamplesMb,
+        heapTimeline,
         heapPeakMb,
         cdpJsHeapUsedMb: cdpHeap.usedMb,
         cdpJsHeapTotalMb: cdpHeap.totalMb,
         cdpPostGcStartMb,
+        cdpPostGcStartFrame,
         cdpPostGcEndMb,
+        cdpPostGcEndFrame,
         cdpRetainedDeltaMb,
         cdpHeapTimeline,
+        heapSummarySource,
         heapSummary,
+        cdpHeapSummary,
       },
       screenshots,
       consoleErrors,
@@ -999,6 +1284,24 @@ export function normalizeRunOptions(
     partial.dpr <= 4
       ? partial.dpr
       : 1;
+  let startTide: number | null = null;
+  if (partial.startTide !== undefined && partial.startTide !== null) {
+    if (mode === 'stress') {
+      throw new Error('startTide cannot be combined with mode="stress"');
+    }
+    if (!Number.isInteger(partial.startTide) || partial.startTide < 2 || partial.startTide > 20) {
+      throw new Error(
+        `Invalid startTide=${String(partial.startTide)}: expected integer in [2, 20]`,
+      );
+    }
+    startTide = partial.startTide;
+  }
+  if (mode === 'normal' && partial.noHitstop === true) {
+    throw new Error(
+      'noHitstop=true is only supported in mode="stress" (AshtideScene ignores ?nohitstop in normal mode)',
+    );
+  }
+  const effectiveUnlockAllCards = startTide !== null ? true : partial.unlockAllCards;
 
   return {
     turret: partial.turret ?? 'ashrain',
@@ -1008,7 +1311,8 @@ export function normalizeRunOptions(
     // [C3-3] Default stress runs to noHitstop=true so measured stress frames are 100% active sim load
     // instead of ~12% zero-sim hitstop-frozen frames. Allow explicit noHitstop=false override.
     noHitstop: partial.noHitstop ?? mode === 'stress',
-    ...(partial.unlockAllCards !== undefined ? { unlockAllCards: partial.unlockAllCards } : {}),
+    ...(effectiveUnlockAllCards !== undefined ? { unlockAllCards: effectiveUnlockAllCards } : {}),
+    startTide,
     maxFrames:
       partial.maxFrames !== undefined &&
       Number.isInteger(partial.maxFrames) &&

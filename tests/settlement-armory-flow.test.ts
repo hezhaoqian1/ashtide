@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
-import type { RunAshSettlement, StorageLike } from '../src/meta/index.ts';
+import type { MetaUnlockMilestones, RunAshSettlement, StorageLike } from '../src/meta/index.ts';
 import {
   ARMORY_PREVIEW_BTN,
   SETTLEMENT_MILESTONE_BAR,
@@ -10,6 +10,8 @@ import {
   SETTLEMENT_ROLL_DURATION_MS,
   buildRunSettlementViewState,
   computeSettlementRollDisplay,
+  estimateCjk12PxWidth,
+  formatArmoryPostPurchaseNotice,
 } from '../src/game/settlementFlow.ts';
 import {
   SHOWCASE_CLOSE_BTN,
@@ -438,7 +440,11 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  SETTLEMENT_CTA_BTN,
+  SETTLEMENT_QUICK_RESTART_BTN,
+} from '../src/game/AshtideScene.ts';
 
 function srgbToLinear(c: number): number {
   const s = c / 255;
@@ -492,6 +498,11 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
   bannerTimerMs: number;
   settlementRollMs: number;
   endCooldownMs: number;
+  aimX: number;
+  aimY: number;
+  pointerDownLeft: boolean;
+  leftClickBuffered: boolean;
+  pillPointerCaptured: boolean;
   suppressLeftFireUntilRelease: boolean;
   soundEngine: {
     playThrottleChange: (tier: number, prevTier?: number) => boolean;
@@ -527,13 +538,29 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
   }>;
   armoryPreviewBtnLabel: { text: string; visible: boolean };
   armoryResumeLabel: { text: string; visible: boolean };
-  overlayTitle: { text: string; visible: boolean; setTextCalls: number };
-  overlayStats: { text: string; visible: boolean; setTextCalls: number };
-  settlementBreakdownLabel: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
+  overlayTitle: { text: string; y: number; fontSizePx: number; visible: boolean; setTextCalls: number };
+  settlementClimaxSubtitleLabel: {
+    text: string;
+    y: number;
+    fontSizePx: number;
+    visible: boolean;
+    setTextCalls: number;
+    style: { color: string };
+  };
+  overlayStats: { text: string; y: number; visible: boolean; setTextCalls: number };
+  settlementBreakdownLabel: { text: string; y: number; visible: boolean; setTextCalls: number; style: { color: string } };
   settlementNewBestLabel: { text: string; visible: boolean; setTextCalls: number };
   settlementMilestoneLabel: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
-  settlementCtaLabel: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
-  overlayHint: { text: string; visible: boolean; setTextCalls: number; style: { color: string } };
+  settlementCtaLabel: { text: string; y: number; visible: boolean; setTextCalls: number; style: { color: string } };
+  settlementQuickRestartLabel: {
+    text: string;
+    y: number;
+    fontSizePx: number;
+    visible: boolean;
+    setTextCalls: number;
+    style: { color: string };
+  };
+  overlayHint: { text: string; y: number; visible: boolean; setTextCalls: number; style: { color: string } };
   armoryLaunchLabel: { text: string; visible: boolean; x: number; style: { color: string } };
   showcaseBadgeLabel: { text: string; visible: boolean };
   showcaseTitleLabel: { text: string; visible: boolean };
@@ -690,9 +717,404 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       elapsedMs: 900,
     });
     expect(view.titleText).toBe('二十潮全清');
+    expect(view.isClimaxVictory).toBe(false);
+    expect(view.climaxSubtitleText).toBeNull();
     expect(view.primaryCtaLabel).toBe('前往军械库');
     expect(view.secondaryHintText).toContain('[H] 军械库');
     expect(view.roll.complete).toBe(true);
+  });
+
+  it('supports T20 climax victory presentation contract with compact badge-clearing title and full dramatic subtitle while preserving roll, breakdown, milestone, and touch/desktop copy', () => {
+    const victorySettlement: RunAshSettlement = {
+      outcome: 'victory',
+      finalTide: 20,
+      kills: 240,
+      tideAsh: 100,
+      killAsh: 9,
+      victoryBonusAsh: 75,
+      salvageLevel: 1,
+      salvageMultiplier: 1.1,
+      totalAshEarned: 202,
+      previousAsh: 40,
+      newAshBalance: 242,
+      isNewBestTide: true,
+      prevBestTide: 16,
+      newBestTide: 20,
+    };
+
+    const milestones: MetaUnlockMilestones = {
+      affordableCount: 2,
+      newlyAffordableCount: 2,
+      affordableTurretNames: ['断脊'],
+      nextLockedTurret: null,
+      nextCheapestUnlock: null,
+      unlockedTurretCount: 2,
+      totalTurretCount: 6,
+      unlockedCardCount: 1,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 1,
+      bonusLevelsTotal: 20,
+    };
+
+    for (const elapsedMs of [0, 450, SETTLEMENT_ROLL_DURATION_MS] as const) {
+      const baseVictory = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'victory',
+        tideReached: 20,
+        kills: 240,
+        scrap: 1200,
+        score: 8800,
+        runDurationMs: 240_000,
+        settlement: victorySettlement,
+        milestones,
+        elapsedMs,
+        isTouchMode: false,
+      });
+
+      const climaxDesktop = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'victory',
+        tideReached: 20,
+        kills: 240,
+        scrap: 1200,
+        score: 8800,
+        runDurationMs: 240_000,
+        settlement: victorySettlement,
+        milestones,
+        elapsedMs,
+        isTouchMode: false,
+        isClimaxVictory: true,
+      });
+
+      expect(climaxDesktop.isClimaxVictory).toBe(true);
+      expect(climaxDesktop.titleText).toBe('终烬崩落');
+      expect(climaxDesktop.climaxSubtitleText).toBe('三律灰冠已覆灭 · 二十潮全清');
+
+      // Quantitative layout clearance: overlayTitle is centered at x=270 (34px bold + 6px stroke)
+      // inside SETTLEMENT_PANEL (x=46..494, w=448), clearing SETTLEMENT_NEW_BEST_BADGE (x=374..470)
+      expect(climaxDesktop.titleText.length).toBeLessThanOrEqual(5);
+      const estimatedTitleWidthPx = climaxDesktop.titleText.length * 34 + 6;
+      const titleRightEdgePx = 270 + estimatedTitleWidthPx * 0.5;
+      expect(titleRightEdgePx).toBeLessThan(SETTLEMENT_NEW_BEST_BADGE.x);
+      expect(SETTLEMENT_NEW_BEST_BADGE.x - titleRightEdgePx).toBeGreaterThanOrEqual(20);
+
+      // Subtitle centered below title must comfortably fit inside 412px inner panel width at 14px CJK sizing
+      const subtitle = climaxDesktop.climaxSubtitleText!;
+      let estimatedSubtitleWidthPx = 0;
+      for (let i = 0; i < subtitle.length; i += 1) {
+        estimatedSubtitleWidthPx += subtitle.charCodeAt(i) > 0xff ? 14 : 8;
+      }
+      expect(estimatedSubtitleWidthPx).toBeLessThanOrEqual(412);
+
+      // Rolling counters, breakdown, new-best badge, milestone teaser, CTA, and desktop hint are preserved identically
+      expect(climaxDesktop.roll).toEqual(baseVictory.roll);
+      expect(climaxDesktop.ashBreakdownText).toBe('潮次 +100 · 击杀 +9 · 通关 +75 · 收集器 ×1.1');
+      expect(climaxDesktop.newBestBadgeText).toBe('新纪录！');
+      expect(climaxDesktop.hasAffordableUnlock).toBe(true);
+      expect(climaxDesktop.unlockTeaserText).toBe('可解锁新炮「断脊」等 2 项');
+      expect(climaxDesktop.unlockProgressRatio).toBe(1);
+      expect(climaxDesktop.primaryCtaLabel).toBe('前往军械库');
+      expect(climaxDesktop.secondaryHintText).toBe(
+        '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+      );
+    }
+
+    const climaxTouch = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 240,
+      scrap: 1200,
+      score: 8800,
+      runDurationMs: 240_000,
+      settlement: victorySettlement,
+      milestones,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isTouchMode: true,
+      isClimaxVictory: true,
+    });
+    expect(climaxTouch.isClimaxVictory).toBe(true);
+    expect(climaxTouch.titleText).toBe('终烬崩落');
+    expect(climaxTouch.climaxSubtitleText).toBe('三律灰冠已覆灭 · 二十潮全清');
+    expect(climaxTouch.primaryCtaLabel).toBe('前往军械库');
+    expect(climaxTouch.secondaryHintText).toBe('轻点上方「前往军械库」或「再来一局」');
+  });
+
+  it('clamps isClimaxVictory strictly to false on defeat, mismatched outcomes, stress mode, null settlement, or omitted/false flag', () => {
+    const victorySettlement: RunAshSettlement = {
+      ...sampleSettlement,
+      outcome: 'victory',
+      finalTide: 20,
+      kills: 200,
+      victoryBonusAsh: 75,
+    };
+
+    // 1. Defeat with isClimaxVictory: true -> safely clamped to false
+    const defeatClamped = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 8,
+      kills: 120,
+      scrap: 400,
+      score: 1800,
+      runDurationMs: 80_000,
+      settlement: sampleSettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(defeatClamped.isClimaxVictory).toBe(false);
+    expect(defeatClamped.titleText).toBe('防线失守');
+    expect(defeatClamped.climaxSubtitleText).toBeNull();
+
+    // 2. Defeat with stale/mismatched victory settlement and isClimaxVictory: true -> clamped to false
+    const defeatMismatchedSettlement = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 20,
+      kills: 200,
+      scrap: 400,
+      score: 1800,
+      runDurationMs: 80_000,
+      settlement: victorySettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(defeatMismatchedSettlement.isClimaxVictory).toBe(false);
+    expect(defeatMismatchedSettlement.titleText).toBe('防线失守');
+    expect(defeatMismatchedSettlement.climaxSubtitleText).toBeNull();
+
+    // 3. Victory with mismatched defeat settlement and isClimaxVictory: true -> clamped to false
+    const victoryMismatchedSettlement = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: sampleSettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(victoryMismatchedSettlement.isClimaxVictory).toBe(false);
+    expect(victoryMismatchedSettlement.titleText).toBe('二十潮全清');
+    expect(victoryMismatchedSettlement.climaxSubtitleText).toBeNull();
+
+    // 4. Null settlement with isClimaxVictory: true -> clamped to false
+    const nullSettlementView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: null,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(nullSettlementView.isClimaxVictory).toBe(false);
+    expect(nullSettlementView.titleText).toBe('二十潮全清');
+    expect(nullSettlementView.climaxSubtitleText).toBeNull();
+
+    // 5. Stress mode with isClimaxVictory: true -> clamped to false
+    const stressVictoryView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: true,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: victorySettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: true,
+    });
+    expect(stressVictoryView.isClimaxVictory).toBe(false);
+    expect(stressVictoryView.titleText).toBe('二十潮全清');
+    expect(stressVictoryView.climaxSubtitleText).toBeNull();
+
+    // 6. Omitted vs explicit false on victory preserves existing titleText byte-for-byte
+    const omittedVictory = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: victorySettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+    });
+    const explicitFalseVictory = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'victory',
+      tideReached: 20,
+      kills: 200,
+      scrap: 900,
+      score: 4200,
+      runDurationMs: 120_000,
+      settlement: victorySettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isClimaxVictory: false,
+    });
+    expect(omittedVictory.isClimaxVictory).toBe(false);
+    expect(omittedVictory.titleText).toBe('二十潮全清');
+    expect(omittedVictory.climaxSubtitleText).toBeNull();
+    expect(explicitFalseVictory).toEqual(omittedVictory);
+  });
+
+  it('populates quickRestartCtaLabel cleanly for desktop, touch, and stress modes without altering primaryCtaLabel or secondaryHintText', () => {
+    const desktopView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 3,
+      kills: 24,
+      scrap: 120,
+      score: 480,
+      runDurationMs: 42_000,
+      settlement: sampleSettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isTouchMode: false,
+    });
+    expect(desktopView.quickRestartCtaLabel).toBe('[R] 再来一局');
+    expect(desktopView.primaryCtaLabel).toBe('前往军械库');
+    expect(desktopView.secondaryHintText).toBe(
+      '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+    );
+
+    const touchView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 3,
+      kills: 24,
+      scrap: 120,
+      score: 480,
+      runDurationMs: 42_000,
+      settlement: sampleSettlement,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isTouchMode: true,
+    });
+    expect(touchView.quickRestartCtaLabel).toBe('再来一局');
+    expect(touchView.primaryCtaLabel).toBe('前往军械库');
+    expect(touchView.secondaryHintText).toBe('轻点上方「前往军械库」或「再来一局」');
+    expect(estimateCjk12PxWidth(touchView.secondaryHintText) * (13 / 12)).toBeLessThanOrEqual(428);
+
+    const stressView = buildRunSettlementViewState({
+      active: true,
+      isStressMode: true,
+      outcome: 'defeat',
+      tideReached: 1,
+      kills: 10,
+      scrap: 0,
+      score: 100,
+      runDurationMs: 5_000,
+      settlement: null,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+      isTouchMode: true,
+    });
+    expect(stressView.quickRestartCtaLabel).toBe('');
+    expect(stressView.primaryCtaLabel).toBe('立即重开');
+    expect(stressView.secondaryHintText).toBe('轻点屏幕任意处重新开局');
+  });
+
+  it('formats post-purchase Armory guidance via formatArmoryPostPurchaseNotice with strict 12px CJK width guard', () => {
+    const milestonesAffordable: MetaUnlockMilestones = {
+      affordableCount: 3,
+      newlyAffordableCount: 1,
+      affordableTurretNames: ['断脊'],
+      nextLockedTurret: null,
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        cost: 40,
+        missingAsh: 0,
+        progressRatio: 1,
+      },
+      unlockedTurretCount: 2,
+      totalTurretCount: 6,
+      unlockedCardCount: 1,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 1,
+      bonusLevelsTotal: 19,
+    };
+    const milestonesEmptyWallet: MetaUnlockMilestones = {
+      ...milestonesAffordable,
+      affordableCount: 0,
+      newlyAffordableCount: 0,
+      affordableTurretNames: [],
+      nextCheapestUnlock: {
+        kind: 'bonus',
+        id: 'hull_reinforce',
+        name: '壁垒补强',
+        cost: 40,
+        missingAsh: 13,
+        progressRatio: 27 / 40,
+      },
+    };
+    const milestonesMaxed: MetaUnlockMilestones = {
+      ...milestonesEmptyWallet,
+      nextCheapestUnlock: null,
+    };
+
+    const base = '已强化 壁垒补强 至 Lv.1（-40 灰烬）';
+
+    // 1. Still affordable -> appends " · 还可解锁 N 项" within default 448px
+    const stillAffordable = formatArmoryPostPurchaseNotice(base, milestonesAffordable);
+    expect(stillAffordable).toBe(`${base} · 还可解锁 3 项`);
+    expect(estimateCjk12PxWidth(stillAffordable)).toBeLessThanOrEqual(448);
+
+    // 2. Affordable count === 0 with remaining unlocks -> desktop vs touch "出击" nudge
+    const launchDesktop = formatArmoryPostPurchaseNotice(base, milestonesEmptyWallet, {
+      isTouchMode: false,
+    });
+    expect(launchDesktop).toBe(`${base} · 点「出击」开战`);
+    expect(estimateCjk12PxWidth(launchDesktop)).toBeLessThanOrEqual(448);
+
+    const launchTouch = formatArmoryPostPurchaseNotice(base, milestonesEmptyWallet, {
+      isTouchMode: true,
+    });
+    expect(launchTouch).toBe(`${base} · 轻点「出击」开战`);
+    expect(estimateCjk12PxWidth(launchTouch)).toBeLessThanOrEqual(448);
+
+    // 3. 100% maxed Armory (affordableCount === 0 && nextCheapestUnlock === null) -> untouched baseText
+    expect(formatArmoryPostPurchaseNotice(base, milestonesMaxed)).toBe(base);
+
+    // 4. Mid-run or null/undefined milestones -> untouched baseText
+    expect(
+      formatArmoryPostPurchaseNotice(base, milestonesAffordable, { isMidRun: true }),
+    ).toBe(base);
+    expect(formatArmoryPostPurchaseNotice(base, null)).toBe(base);
+    expect(formatArmoryPostPurchaseNotice(base, undefined)).toBe(base);
+
+    // 5. Width overflow guard -> keeps baseText cleanly untouched (zero overflow, zero truncation)
+    const tight = formatArmoryPostPurchaseNotice(base, milestonesAffordable, { maxWidthPx: 250 });
+    expect(tight).toBe(base);
+    const overlongBase = '这是一段已经非常接近四百四十八像素宽度上限的军械库购买成功提示文案测试用';
+    expect(formatArmoryPostPurchaseNotice(overlongBase, milestonesAffordable)).toBe(overlongBase);
+    expect(formatArmoryPostPurchaseNotice(overlongBase, milestonesEmptyWallet)).toBe(overlongBase);
+
+    // 6. Empty/whitespace baseText stays untouched; NaN affordableCount safely clamps to 0
+    expect(formatArmoryPostPurchaseNotice('   ', milestonesAffordable)).toBe('   ');
+    expect(
+      formatArmoryPostPurchaseNotice(base, {
+        ...milestonesEmptyWallet,
+        affordableCount: Number.NaN,
+      }),
+    ).toBe(`${base} · 点「出击」开战`);
   });
 });
 
@@ -1463,9 +1885,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s2.events.emit('shutdown');
   });
 
-  it('9. [C5-2 Touch & Armory Pill Guard] Touch tap outside Settlement CTA snaps roll without skipping Settlement, and ARMORY_PILL on Settlement enforces endCooldownMs + 240ms lock', () => {
+  it('9. [C5-2 + QA P2 Settlement Pill Guard] Hides bottom-left [H] Armory pill on ALL Settlement screens (Desktop & Touch, defeat & victory), preserves 300ms cooldown & stray-tap snap, and mid-roll CTA / canvas click / [H] enforces 240ms lock & stops rolling audio', () => {
     const touchTap = (s: SceneTestAccess, x: number, y: number): void => {
       s.input.emit('pointerdown', {
+        id: 1,
         x,
         y,
         button: 0,
@@ -1474,8 +1897,24 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         leftButtonDown: () => true,
         rightButtonDown: () => false,
       });
+      s.input.emit('pointerup', {
+        id: 1,
+        x,
+        y,
+        button: 0,
+        wasTouch: true,
+        isDown: false,
+        leftButtonDown: () => false,
+        rightButtonDown: () => false,
+      });
     };
+    const hasArmoryPillRect = (
+      gfx: { fillRects: Array<{ x: number; y: number; w: number; h: number; color: number }> },
+    ): boolean =>
+      gfx.fillRects.some((r) => r.x === 14 && r.y === 852 && r.w === 94);
 
+    // 9a. Defeat Settlement (Desktop first -> then Touch): pill hidden & 0 ARMORY_PILL gold rect painted,
+    // 300ms cooldown enforced, touch stray tap mid-roll snaps roll without bypassing Settlement, CTA opens with 240ms lock
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({ ash: 100 });
     scene.create();
@@ -1486,22 +1925,31 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       { type: 'run_end', tick: 400, outcome: 'defeat', finalTide: 6, kills: 75, score: 1400 },
     ]);
     expect(s.endCooldownMs).toBe(300);
+    // Desktop defeat Settlement hides bottom-left [H] pill & paints 0 ARMORY_PILL rect on overlayGfx/hudGfx
+    advanceMs(scene, 50, 50);
+    expect(s.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s.overlayGfx)).toBe(false);
+    expect(hasArmoryPillRect(s.hudGfx)).toBe(false);
 
-    // Tapping ARMORY_PILL (60, 866) during endCooldownMs > 0 must NOT bypass Settlement
+    // Tapping old ARMORY_PILL coords (60, 866) during endCooldownMs > 0 must NOT bypass Settlement
     touchTap(s, 60, 866);
     expect(s.armoryOpen).toBe(false);
 
-    // Advance past 300ms cooldown (450ms total -> still mid-roll)
-    advanceMs(scene, 450, 50);
+    // Advance past 300ms cooldown (450ms total -> still mid-roll) in touch mode
+    advanceMs(scene, 400, 50);
     expect(s.endCooldownMs).toBe(0);
     expect(s.settlementRollMs).toBe(450);
+    expect(s.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s.overlayGfx)).toBe(false);
+    expect(hasArmoryPillRect(s.hudGfx)).toBe(false);
 
     // Touch tap outside SETTLEMENT_CTA_BTN mid-roll snaps roll to 900ms WITHOUT dismissing Settlement
     touchTap(s, 270, 180);
     expect(s.settlementRollMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
     expect(s.armoryOpen).toBe(false);
 
-    // Subsequent stray touch tap outside CTA stays on Settlement
+    // Subsequent stray touch taps outside CTA (including old pill coords 60, 866) stay on Settlement
+    touchTap(s, 60, 866);
     touchTap(s, 270, 180);
     expect(s.armoryOpen).toBe(false);
 
@@ -1511,7 +1959,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryInputLockMs).toBe(240);
     s.events.emit('shutdown');
 
-    // Separate run verifying ARMORY_PILL tap mid-roll enters Armory with 240ms lock AND stops rolling audio immediately
+    // 9b. Victory Settlement (Desktop & Touch): pill hidden & 0 ARMORY_PILL gold rect painted,
+    // and tapping SETTLEMENT_CTA_BTN mid-roll enters Armory with 240ms lock AND stops rolling audio immediately
     const scene2 = new AshtideScene();
     scene2.create();
     const s2 = scene2 as unknown as SceneTestAccess;
@@ -1523,10 +1972,14 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     ]);
     advanceMs(scene2, 350, 50);
     expect(s2.endCooldownMs).toBe(0);
+    expect(s2.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s2.overlayGfx)).toBe(false);
+    expect(hasArmoryPillRect(s2.hudGfx)).toBe(false);
     expect(rollTickSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(rollChimeSpy).toHaveBeenCalledTimes(0);
 
-    touchTap(s2, 60, 866);
+    // Touch tap directly on SETTLEMENT_CTA_BTN mid-roll opens Armory with 240ms lock & stops rolling audio immediately
+    touchTap(s2, 270, 580);
     expect(s2.armoryOpen).toBe(true);
     expect(s2.armoryInputLockMs).toBe(240);
     expect(s2.settlementRollMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
@@ -1537,6 +1990,60 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(rollTickSpy.mock.calls.length).toBe(ticksOnArmoryEntry);
     expect(rollChimeSpy.mock.calls.length).toBe(chimesOnArmoryEntry);
     s2.events.emit('shutdown');
+
+    // 9c. Desktop victory Settlement mid-roll via canvas click: 0 ARMORY_PILL painted, 240ms lock & stops rolling audio
+    const scene3 = new AshtideScene();
+    scene3.create();
+    const s3 = scene3 as unknown as SceneTestAccess;
+    const rollTickSpy3 = vi.spyOn(s3.soundEngine, 'playThrottleChange');
+    const rollChimeSpy3 = vi.spyOn(s3.soundEngine, 'playTideChime');
+    s3.sim.phase = 'victory';
+    s3.consumeSimEvents([
+      { type: 'run_end', tick: 900, outcome: 'victory', finalTide: 20, kills: 180, score: 3800 },
+    ]);
+    advanceMs(scene3, 350, 50);
+    expect(s3.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s3.overlayGfx)).toBe(false);
+    expect(rollTickSpy3.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(rollChimeSpy3).toHaveBeenCalledTimes(0);
+
+    leftClick(s3, 270, 300);
+    expect(s3.armoryOpen).toBe(true);
+    expect(s3.armoryInputLockMs).toBe(240);
+    expect(s3.settlementRollMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
+    const ticks3 = rollTickSpy3.mock.calls.length;
+    const chimes3 = rollChimeSpy3.mock.calls.length;
+    advanceMs(scene3, 700, 50);
+    expect(rollTickSpy3.mock.calls.length).toBe(ticks3);
+    expect(rollChimeSpy3.mock.calls.length).toBe(chimes3);
+    s3.events.emit('shutdown');
+
+    // 9d. Desktop defeat Settlement mid-roll via [H] shortcut: 0 ARMORY_PILL painted, 240ms lock & stops rolling audio
+    const scene4 = new AshtideScene();
+    scene4.create();
+    const s4 = scene4 as unknown as SceneTestAccess;
+    const rollTickSpy4 = vi.spyOn(s4.soundEngine, 'playThrottleChange');
+    const rollChimeSpy4 = vi.spyOn(s4.soundEngine, 'playTideChime');
+    s4.sim.phase = 'defeat';
+    s4.consumeSimEvents([
+      { type: 'run_end', tick: 500, outcome: 'defeat', finalTide: 8, kills: 90, score: 1900 },
+    ]);
+    advanceMs(scene4, 350, 50);
+    expect(s4.armoryPillLabel.visible).toBe(false);
+    expect(hasArmoryPillRect(s4.overlayGfx)).toBe(false);
+    expect(rollTickSpy4.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(rollChimeSpy4).toHaveBeenCalledTimes(0);
+
+    s4.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+    expect(s4.armoryOpen).toBe(true);
+    expect(s4.armoryInputLockMs).toBe(240);
+    expect(s4.settlementRollMs).toBe(SETTLEMENT_ROLL_DURATION_MS);
+    const ticks4 = rollTickSpy4.mock.calls.length;
+    const chimes4 = rollChimeSpy4.mock.calls.length;
+    advanceMs(scene4, 700, 50);
+    expect(rollTickSpy4.mock.calls.length).toBe(ticks4);
+    expect(rollChimeSpy4.mock.calls.length).toBe(chimes4);
+    s4.events.emit('shutdown');
   });
 
   it('10. [C1-1 + R21 P2-1/P2-2] Surfaces QuotaExceededError save failure in Armory, decrements a11yToastMs while Armory is open, and makes 0 store.getState() calls on idle Armory frames', () => {
@@ -1990,7 +2497,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     // D. P2-4: 薄壳死斗 (tide-glass-bounty, card slot index 3) surfaces 断脊 exclusion before & after unlock
     const glassSlot = s.armoryCardSlots[3]!;
     expect(glassSlot.titleText.text).toBe('薄壳死斗');
-    expect(glassSlot.subText.text).toContain('95灰烬');
+    expect(glassSlot.subText.text).toContain('95灰');
     expect(glassSlot.subText.text).toContain('不适断脊');
 
     // Click 薄壳死斗 with insufficient Ash -> notice includes （不适断脊）, clean · separator, no trailing space before …, and fits 1 line
@@ -2102,7 +2609,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     scene.getMetaStore().resetForTesting({ ash: 40 });
     const snapSpy = vi.spyOn(scene.getMetaStore(), 'getCatalogSnapshot').mockReturnValueOnce(multiExclSnap);
     s.renderOverlays();
-    expect(glassSlot.subText.text).toBe('95灰烬 · 不适断脊/裂口/余烬');
+    expect(glassSlot.subText.text).toBe('95灰 · 不适断脊/裂口/余烬');
     expect(measure11px(glassSlot.subText.text)).toBeLessThanOrEqual(214);
     snapSpy.mockRestore();
 
@@ -2221,8 +2728,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryMidRunRestartArmed).toBe(false);
     expect(s.sim).toBe(midRunSim);
 
-    // 1st click on ARMORY_MIDRUN_LAUNCH_BTN arms confirmation without wiping
+    // 1st click on ARMORY_MIDRUN_LAUNCH_BTN arms confirmation + 180ms input lock without wiping
     leftClick(s, 350, 812);
+    expect(s.armoryInputLockMs).toBe(180);
     scene.update(520, 16.67);
     expect(s.armoryOpen).toBe(true);
     expect(s.sim).toBe(midRunSim);
@@ -2231,7 +2739,9 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryNoticeLabel.text).toBe('再点一次确认结束本局并重开（当前进度不结算）');
     expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
 
-    // Clicking another Armory button (turret slot [2] / preview) disarms confirmation cleanly
+    // After 180ms arming lock expires, pressing another Armory button (turret slot [2]) disarms confirmation cleanly
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
     s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
     scene.update(540, 16.67);
     expect(s.armoryMidRunRestartArmed).toBe(false);
@@ -2317,7 +2827,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
     expect(s.overlayGfx.fillPathCalls).toBe(0);
 
-    // Closing Showcase clears armed state so returning to Armory does NOT stay armed
+    // Closing Showcase after 180ms arm lock clears armed state so returning to Armory does NOT stay armed
+    advanceMs(scene, 200, 50);
     leftClick(
       s,
       SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
@@ -2327,10 +2838,15 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.armoryMidRunRestartArmed).toBe(false);
     expect(s.armoryLaunchLabel.text).toBe('放弃重开');
 
-    // 2-tap confirmation on Armory launch button (1st click arms, 2nd click confirms) launches fresh run with ridgebreaker
+    // 2-tap confirmation on Armory launch button (1st click arms + 180ms lock blocks rapid double-tap; 2nd click after lock confirms) launches fresh run with ridgebreaker
     leftClick(s, 350, 812);
     expect(s.sim).toBe(midRunSim);
     expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
+    leftClick(s, 350, 812); // blocked by 180ms arm lock
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(midRunSim);
+    advanceMs(scene, 200, 50);
     leftClick(s, 350, 812);
     expect(s.armoryOpen).toBe(false);
     expect(s.armoryMidRunRestartArmed).toBe(false);
@@ -2338,7 +2854,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.sim.turret.spec.id).toBe('ridgebreaker');
     expect(s.suppressLeftFireUntilRelease).toBe(true);
 
-    // C. Verify 2nd click inside Showcase also launches cleanly once armed
+    // C. Verify 2nd click inside Showcase also launches cleanly once armed & lock expires
     s.sim.tide = 2;
     s.sim.kills = 10;
     const midRunSim2 = s.sim;
@@ -2354,6 +2870,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
     );
     expect(s.sim).toBe(midRunSim2);
+    expect(s.armoryInputLockMs).toBe(180);
+    advanceMs(scene, 200, 50);
     leftClick(
       s,
       SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
@@ -2364,7 +2882,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     expect(s.sim).not.toBe(midRunSim2);
     expect(s.suppressLeftFireUntilRelease).toBe(true);
 
-    // D. Verify [Enter] during active mid-run also requires 2-tap confirmation, while Settlement Showcase [Space] launches in 1 tap
+    // D. Verify [Enter] during active mid-run requires 2-tap confirmation + 180ms lock, while Settlement Showcase ignores [Space] and launches on [Enter] in 1 tap
     s.sim.tide = 2;
     s.sim.kills = 5;
     const midRunSim3 = s.sim;
@@ -2372,12 +2890,14 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
     expect(s.armoryOpen).toBe(true);
     expect(s.armoryMidRunRestartArmed).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
     expect(s.sim).toBe(midRunSim3);
+    advanceMs(scene, 200, 50);
     s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
     expect(s.armoryOpen).toBe(false);
     expect(s.sim).not.toBe(midRunSim3);
 
-    // Settlement Showcase: [Space] launches immediately in 1 tap and [H] returns to Armory without wiping
+    // Settlement Showcase: [Space] is safely ignored, [H] returns to Armory, and [Enter] launches immediately in 1 tap
     const simBeforeDefeat = s.sim;
     s.sim.phase = 'defeat';
     s.consumeSimEvents([
@@ -2403,7 +2923,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
       ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
     );
-    s.keysByCode.get(32)?.emit('down', {}, { repeat: false }); // [Space] from Settlement Showcase launches in 1 tap
+    s.keysByCode.get(32)?.emit('down', {}, { repeat: false }); // [Space] is ignored inside Showcase
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.sim).toBe(simBeforeDefeat);
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false }); // [Enter] from Settlement Showcase launches in 1 tap
     expect(s.armoryOpen).toBe(false);
     expect(scene.getTurretShowcaseState().open).toBe(false);
     expect(s.sim).not.toBe(simBeforeDefeat);
@@ -2687,6 +3210,493 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       scene.update(2020 + f * 16.67, 16.67);
     }
     expect(s.overlayGfx.clearCalls).toBe(clearsAfterPulseDone);
+
+    s.events.emit('shutdown');
+  });
+
+  it('20. [Settlement 1-Tap Quick Restart + Defect #1 Visual Hierarchy] Primary amber follows hasAffordableUnlock (Run-1 amber Quick Restart + slate Armory CTA; affordable amber Armory CTA + slate Quick Restart; WCAG >= 3.0:1 / >= 4.5:1, 0 earcut, 0 post-roll redraws), enforces endCooldownMs, restarts cleanly on desktop click, and hides in stress/dev-jump modes', () => {
+    // 20a. Run 1 defeat (+27 Ash -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 10 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      // tide 4 defeat: tideAsh = 3*4 + 4 = 16; kills 25 -> killAsh = 1; total = 17 -> bal = 27 (< 40 cheapest)
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 25, score: 500 },
+    ]);
+    expect(scene.getMetaStore().getState().ash).toBe(27);
+    expect(s.endCooldownMs).toBe(300);
+
+    // Geometry & visual check on Run 1 defeat (hasAffordableUnlock === false)
+    s.renderOverlays();
+    const viewRun1 = scene.getRunSettlementViewState()!;
+    expect(viewRun1.hasAffordableUnlock).toBe(false);
+    expect(viewRun1.quickRestartCtaLabel).toBe('[R] 再来一局');
+
+    const cardRect = s.overlayGfx.fillRects.find(
+      (r) => r.x === 46 && r.y === 288 && r.w === 448 && r.color === 0x161922,
+    );
+    expect(cardRect).toBeDefined();
+    expect(cardRect!.h).toBe(430); // y = 288..718, clearing BOTTOM_BAR_TOP_Y=906 by 188px
+    expect(906 - (cardRect!.y + cardRect!.h)).toBe(188);
+
+    // Geometry stays 100% unchanged
+    expect(SETTLEMENT_QUICK_RESTART_BTN).toEqual({ x: 100, y: 614, w: 340, h: 44 });
+    expect(SETTLEMENT_QUICK_RESTART_BTN.y - (556 + 48)).toBe(10); // exact 10px gap below SETTLEMENT_CTA_BTN
+    expect(s.overlayHint.y).toBe(688);
+    expect(s.overlayHint.y - (SETTLEMENT_QUICK_RESTART_BTN.y + SETTLEMENT_QUICK_RESTART_BTN.h)).toBe(30);
+    expect(cardRect!.y + cardRect!.h - s.overlayHint.y).toBe(30);
+
+    // hasAffordableUnlock === false: Quick Restart is PRIMARY solid amber (0xf59e0b + 2px 0xfef3c7 trim + #0b0e14 text)
+    const restartAmberFill = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+        r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+        r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+        r.h === SETTLEMENT_QUICK_RESTART_BTN.h &&
+        r.color === 0xf59e0b,
+    );
+    const restartAmberBorder = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+        r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+        r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+        r.h === 2 &&
+        r.color === 0xfef3c7,
+    );
+    expect(restartAmberFill).toBeDefined();
+    expect(restartAmberBorder).toBeDefined();
+    expect(s.settlementQuickRestartLabel.visible).toBe(true);
+    expect(s.settlementQuickRestartLabel.text).toBe('[R] 再来一局');
+    expect(s.settlementQuickRestartLabel.style.color).toBe('#0b0e14');
+    expect(contrastRatioHex(restartAmberFill!.color, restartAmberFill!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(restartAmberBorder!.color, restartAmberBorder!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatioHex(cssHexToInt(s.settlementQuickRestartLabel.style.color), 1, restartAmberFill!.color),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // hasAffordableUnlock === false: Armory CTA is SECONDARY calm slate (0x1a202c + 2px 0x94a3b8 trim + #f1f5f9 text)
+    const ctaSlateFill = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === SETTLEMENT_CTA_BTN.h &&
+        r.color === 0x1a202c,
+    );
+    const ctaSlateBorder = s.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === 2 &&
+        r.color === 0x94a3b8,
+    );
+    expect(ctaSlateFill).toBeDefined();
+    expect(ctaSlateBorder).toBeDefined();
+    expect(s.settlementCtaLabel.visible).toBe(true);
+    expect(s.settlementCtaLabel.style.color).toBe('#f1f5f9');
+    expect(contrastRatioHex(ctaSlateBorder!.color, ctaSlateBorder!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(ctaSlateBorder!.color, ctaSlateBorder!.alpha, ctaSlateFill!.color)).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatioHex(cssHexToInt(s.settlementCtaLabel.style.color), 1, ctaSlateFill!.color),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+    expect(s.overlayGfx.fillPathCalls).toBe(0);
+    expect(s.overlayGfx.strokePathCalls).toBe(0);
+    expect(s.overlayGfx.fillCircleCalls).toBe(0);
+    expect(s.overlayGfx.arcCalls).toBe(0);
+
+    // Desktop click inside SETTLEMENT_QUICK_RESTART_BTN during endCooldownMs > 0 MUST NOT restart
+    const simBeforeCooldownClick = s.sim;
+    leftClick(s, 270, 636);
+    expect(s.sim).toBe(simBeforeCooldownClick);
+    expect(s.sim.phase).toBe('defeat');
+    expect(s.armoryOpen).toBe(false);
+
+    // Complete 900ms roll -> steady state emits ZERO redraws & ZERO setTextCalls
+    advanceMs(scene, 950, 50);
+    expect(s.endCooldownMs).toBe(0);
+    const steadyClears = s.overlayGfx.clearCalls;
+    const steadyFillRects = s.overlayGfx.totalFillRectCalls;
+    const steadyQuickCalls = s.settlementQuickRestartLabel.setTextCalls;
+    advanceMs(scene, 600, 50);
+    expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+    expect(s.overlayGfx.totalFillRectCalls).toBe(steadyFillRects);
+    expect(s.settlementQuickRestartLabel.setTextCalls).toBe(steadyQuickCalls);
+
+    // Desktop click on SETTLEMENT_QUICK_RESTART_BTN after cooldown starts fresh combat run cleanly with centered aim & pre-release jitter guard
+    s.aimX = 40;
+    s.aimY = 760;
+    leftClick(s, 270, 636);
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simBeforeCooldownClick);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(300);
+    expect(s.suppressLeftFireUntilRelease).toBe(true);
+    expect(s.pillPointerCaptured).toBe(true);
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.leftClickBuffered).toBe(false);
+    expect(s.settlementQuickRestartLabel.visible).toBe(false);
+
+    // Pre-release mouse jitter must not snap aim to (272, 634) or fire
+    s.input.emit('pointermove', {
+      x: 272,
+      y: 634,
+      wasTouch: false,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(300);
+    expect(s.pointerDownLeft).toBe(false);
+    s.input.emit('pointerup', {
+      x: 272,
+      y: 634,
+      wasTouch: false,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    s.events.emit('shutdown');
+
+    // 20b. When hasAffordableUnlock === true -> PRIMARY solid amber SETTLEMENT_CTA_BTN + calm slate secondary SETTLEMENT_QUICK_RESTART_BTN & canvas click still opens Armory
+    const scene2 = new AshtideScene();
+    scene2.getMetaStore().resetForTesting({ ash: 100 });
+    scene2.create();
+    const s2 = scene2 as unknown as SceneTestAccess;
+
+    s2.sim.phase = 'defeat';
+    s2.consumeSimEvents([
+      { type: 'run_end', tick: 400, outcome: 'defeat', finalTide: 5, kills: 50, score: 1100 },
+    ]);
+    advanceMs(scene2, 950, 50);
+    expect(scene2.getRunSettlementViewState()!.hasAffordableUnlock).toBe(true);
+
+    const ctaAmberFill = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === SETTLEMENT_CTA_BTN.h &&
+        r.color === 0xf59e0b,
+    );
+    const ctaAmberBorder = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_CTA_BTN.x &&
+        r.y === SETTLEMENT_CTA_BTN.y &&
+        r.w === SETTLEMENT_CTA_BTN.w &&
+        r.h === 2 &&
+        r.color === 0xfef3c7,
+    );
+    expect(ctaAmberFill).toBeDefined();
+    expect(ctaAmberBorder).toBeDefined();
+    expect(s2.settlementCtaLabel.style.color).toBe('#0b0e14');
+    expect(contrastRatioHex(ctaAmberFill!.color, ctaAmberFill!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(ctaAmberBorder!.color, ctaAmberBorder!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatioHex(cssHexToInt(s2.settlementCtaLabel.style.color), 1, ctaAmberFill!.color),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const slateFill = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+        r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+        r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+        r.h === SETTLEMENT_QUICK_RESTART_BTN.h &&
+        r.color === 0x1a202c,
+    );
+    const slateBorder = s2.overlayGfx.fillRects.find(
+      (r) =>
+        r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+        r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+        r.w === SETTLEMENT_QUICK_RESTART_BTN.w &&
+        r.h === 2 &&
+        r.color === 0x94a3b8,
+    );
+    expect(slateFill).toBeDefined();
+    expect(slateBorder).toBeDefined();
+    expect(s2.settlementQuickRestartLabel.style.color).toBe('#e2e8f0');
+    expect(contrastRatioHex(slateBorder!.color, slateBorder!.alpha, 0x161922)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatioHex(slateBorder!.color, slateBorder!.alpha, slateFill!.color)).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatioHex(cssHexToInt(s2.settlementQuickRestartLabel.style.color), 1, slateFill!.color),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // Clicking outside SETTLEMENT_QUICK_RESTART_BTN (e.g. gap y=609 or SETTLEMENT_CTA_BTN) opens Armory
+    leftClick(s2, 270, 609);
+    expect(s2.armoryOpen).toBe(true);
+    expect(s2.settlementQuickRestartLabel.visible).toBe(false);
+    s2.events.emit('shutdown');
+
+    // 20c. Stress mode (?stress=50) & dev jump mode (?tide=5) hide SETTLEMENT_QUICK_RESTART_BTN cleanly
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+    };
+    for (const query of ['?stress=50', '?tide=5'] as const) {
+      win.location.search = query;
+      const isoScene = new AshtideScene();
+      isoScene.create();
+      const is = isoScene as unknown as SceneTestAccess;
+      is.sim.phase = 'defeat';
+      is.consumeSimEvents([
+        { type: 'run_end', tick: 200, outcome: 'defeat', finalTide: 1, kills: 10, score: 100 },
+      ]);
+      is.endCooldownMs = 0;
+      is.renderOverlays();
+      expect(is.settlementQuickRestartLabel.visible, `${query}: hides quick restart label`).toBe(false);
+      expect(
+        is.overlayGfx.fillRects.some(
+          (r) =>
+            r.x === SETTLEMENT_QUICK_RESTART_BTN.x &&
+            r.y === SETTLEMENT_QUICK_RESTART_BTN.y &&
+            r.w === SETTLEMENT_QUICK_RESTART_BTN.w,
+        ),
+        `${query}: paints 0 quick restart rects`,
+      ).toBe(false);
+      is.events.emit('shutdown');
+    }
+  });
+
+  it('21. [Live Tide 20 Climax Victory Wiring] Renders 终烬崩落 + 三律灰冠已覆灭 · 二十潮全清 with zero overlap against badge/breakdown/stats, 0 post-roll churn, and hides cleanly on non-climax victory/defeat/Armory', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 40 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Live Tide 20 victory: sim.phase === 'victory' && sim.tide >= 20
+    s.sim.tide = 20;
+    s.sim.phase = 'victory';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 1800, outcome: 'victory', finalTide: 20, kills: 260, score: 9200 },
+    ]);
+    advanceMs(scene, 950, 50);
+
+    const climaxView = scene.getRunSettlementViewState()!;
+    expect(climaxView.isClimaxVictory).toBe(true);
+    expect(climaxView.titleText).toBe('终烬崩落');
+    expect(climaxView.climaxSubtitleText).toBe('三律灰冠已覆灭 · 二十潮全清');
+
+    expect(s.overlayTitle.visible).toBe(true);
+    expect(s.overlayTitle.text).toBe('终烬崩落');
+    expect(s.overlayTitle.y).toBe(322);
+    expect(s.settlementClimaxSubtitleLabel.visible).toBe(true);
+    expect(s.settlementClimaxSubtitleLabel.text).toBe('三律灰冠已覆灭 · 二十潮全清');
+    expect(s.settlementClimaxSubtitleLabel.y).toBe(355);
+    expect(s.settlementClimaxSubtitleLabel.style.color).toBe('#fde68a');
+    expect(
+      contrastRatioHex(cssHexToInt(s.settlementClimaxSubtitleLabel.style.color), 1, 0x161922),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // Quantitative zero-overlap checks across card top (290), badge (x=374..470, y=312..336), breakdown (y=374), stats (y=390..522)
+    const titleHalfH = (s.overlayTitle.fontSizePx + 6) * 0.5; // 20px
+    const titleTop = s.overlayTitle.y - titleHalfH; // 302
+    const titleBottom = s.overlayTitle.y + titleHalfH; // 342
+    const titleRightEdge = 270 + (s.overlayTitle.text.length * 34 + 6) * 0.5; // 341
+    const subtitleHalfH = Math.ceil(s.settlementClimaxSubtitleLabel.fontSizePx * 0.5) + 1; // 7px
+    const subtitleTop = s.settlementClimaxSubtitleLabel.y - subtitleHalfH; // 348
+    const subtitleBottom = s.settlementClimaxSubtitleLabel.y + subtitleHalfH; // 362
+    const breakdownTop = s.settlementBreakdownLabel.y - 6; // 368
+
+    expect(titleTop).toBeGreaterThan(290);
+    expect(titleRightEdge).toBeLessThan(SETTLEMENT_NEW_BEST_BADGE.x - 20);
+    expect(subtitleTop).toBeGreaterThan(titleBottom);
+    expect(subtitleTop).toBeGreaterThan(SETTLEMENT_NEW_BEST_BADGE.y + SETTLEMENT_NEW_BEST_BADGE.h);
+    expect(breakdownTop).toBeGreaterThan(subtitleBottom);
+    expect(s.settlementBreakdownLabel.visible).toBe(true);
+    expect(s.settlementNewBestLabel.visible).toBe(true);
+
+    // Post-roll steady frames emit 0 setTextCalls & 0 overlayGfx redraws
+    const steadyClears = s.overlayGfx.clearCalls;
+    const steadySubCalls = s.settlementClimaxSubtitleLabel.setTextCalls;
+    advanceMs(scene, 600, 50);
+    expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+    expect(s.settlementClimaxSubtitleLabel.setTextCalls).toBe(steadySubCalls);
+
+    // Entering Armory cleanly hides climax subtitle & quick restart label
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    scene.update(2000, 16.67);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.settlementClimaxSubtitleLabel.visible).toBe(false);
+    expect(s.settlementQuickRestartLabel.visible).toBe(false);
+
+    // Relaunch -> defeat resets overlayTitle.y back to 338 and hides climax subtitle
+    advanceMs(scene, 250, 50);
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    expect(s.armoryOpen).toBe(false);
+    s.sim.tide = 20;
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 2100, outcome: 'defeat', finalTide: 20, kills: 190, score: 5000 },
+    ]);
+    advanceMs(scene, 950, 50);
+    expect(scene.getRunSettlementViewState()!.isClimaxVictory).toBe(false);
+    expect(s.overlayTitle.text).toBe('防线失守');
+    expect(s.overlayTitle.y).toBe(338);
+    expect(s.settlementClimaxSubtitleLabel.visible).toBe(false);
+
+    // Stress mode victory on tide 20 must NEVER show climax subtitle
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+    };
+    win.location.search = '?stress=50';
+    const stressScene = new AshtideScene();
+    stressScene.create();
+    const ss = stressScene as unknown as SceneTestAccess;
+    ss.sim.tide = 20;
+    ss.sim.phase = 'victory';
+    ss.consumeSimEvents([
+      { type: 'run_end', tick: 500, outcome: 'victory', finalTide: 20, kills: 50, score: 1000 },
+    ]);
+    ss.renderOverlays();
+    expect(stressScene.getRunSettlementViewState()!.isClimaxVictory).toBe(false);
+    expect(ss.overlayTitle.text).toBe('二十潮全清');
+    expect(ss.overlayTitle.y).toBe(338);
+    expect(ss.settlementClimaxSubtitleLabel.visible).toBe(false);
+
+    ss.events.emit('shutdown');
+    s.events.emit('shutdown');
+  });
+
+  it('22. [Armory Post-Purchase Guided Notice] Live turret, card, and bonus purchases append 还可解锁 N 项 vs 出击 nudge strictly <= 450px (desktop & touch) while keeping mid-run & save-fail behavior intact', () => {
+    const measure12px = (str: string): number => {
+      let w = 0;
+      for (let i = 0; i < str.length; i += 1) {
+        w += str.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return w;
+    };
+    const fakeTextObj = {
+      context: {
+        measureText: (str: string) => ({ width: measure12px(str) }),
+      },
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 200 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const noticeWrap = s.armoryNoticeLabel.style.wordWrap!;
+
+    // End run -> open post-settlement Armory -> wait past 240ms lock
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 2, kills: 10, score: 300 },
+    ]);
+    advanceMs(scene, 350, 50);
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+    advanceMs(scene, 250, 50);
+
+    // 1. Keyboard turret unlock (ridgebreaker cost 80, leaving >= 120 Ash -> still affordable!)
+    scene.getMetaStore().resetForTesting({ ash: 200 });
+    s.keysByCode.get(50)?.emit('down', {}, { repeat: false });
+    s.renderOverlays();
+    const afterTurretAffordable = scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount;
+    expect(afterTurretAffordable).toBeGreaterThan(0);
+    expect(s.armoryNoticeLabel.text).toContain(` · 还可解锁 ${afterTurretAffordable} 项`);
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+
+    // 2. Pointer turret unlock (mawbore cost 120 with 160 Ash -> 40 Ash left, still affordable!)
+    scene.getMetaStore().resetForTesting({
+      ash: 160,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+    });
+    leftClick(s, 147, 290); // slot index 2 (col=0, row=1 -> x=30..264, y=266..334)
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close Unlock Showcase back to Armory
+    s.renderOverlays();
+    const afterPointerTurretAffordable =
+      scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount;
+    expect(afterPointerTurretAffordable).toBeGreaterThan(0);
+    expect(s.armoryNoticeLabel.text).toContain(` · 还可解锁 ${afterPointerTurretAffordable} 项`);
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+
+    // 3. Rule card unlock leaving 0 affordable (card 0 costs 65; grant 80 Ash -> 15 Ash left < 40) -> desktop 点「出击」开战
+    scene.getMetaStore().resetForTesting({
+      ash: 80,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+    });
+    leftClick(s, 147, 464); // card slot 0 (cost 65 -> 15 Ash left)
+    s.renderOverlays();
+    expect(scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount).toBe(0);
+    expect(s.armoryNoticeLabel.text).toContain('已解锁规则卡');
+    expect(s.armoryNoticeLabel.text).toContain(' · 点「出击」开战');
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+
+    // 4. Bonus tuning upgrade leaving 0 affordable in touch mode -> touch 轻点「出击」开战
+    scene.getMetaStore().resetForTesting({ ash: 50 });
+    s.input.emit('pointerdown', {
+      x: 120,
+      y: 640,
+      button: 0,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      x: 120,
+      y: 640,
+      button: 0,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    s.renderOverlays();
+    expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(s.armoryNoticeLabel.text).toContain('已强化 壁垒补强 至 Lv.1');
+    expect(s.armoryNoticeLabel.text).toContain(' · 轻点「出击」开战');
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+
+    // 5. Bonus tuning upgrade with leftover affordable Ash -> appends 还可解锁 N 项
+    scene.getMetaStore().resetForTesting({ ash: 100 });
+    s.input.emit('pointerdown', {
+      x: 120,
+      y: 640,
+      button: 0,
+      wasTouch: true,
+      isDown: true,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      x: 120,
+      y: 640,
+      button: 0,
+      wasTouch: true,
+      isDown: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    s.renderOverlays();
+    const bonusAffordableAfter = scene.getMetaStore().getCatalogSnapshot().milestones.affordableCount;
+    expect(bonusAffordableAfter).toBeGreaterThan(0);
+    expect(s.armoryNoticeLabel.text).toContain(` · 还可解锁 ${bonusAffordableAfter} 项`);
+    expect(measure12px(s.armoryNoticeLabel.text)).toBeLessThanOrEqual(450);
+    expect(noticeWrap.callback!(s.armoryNoticeLabel.text, fakeTextObj)).not.toContain('\n');
+
+    // 6. Mid-run purchase must NOT append 还可解锁 or 出击 nudge
+    s.keysByCode.get(13)?.emit('down', {}, { repeat: false }); // launch combat
+    expect(s.sim.phase).toBe('combat');
+    s.keysByCode.get(72)?.emit('down', {}, { repeat: false }); // open mid-run Armory
+    scene.getMetaStore().resetForTesting({ ash: 200 });
+    s.keysByCode.get(50)?.emit('down', {}, { repeat: false }); // unlock ridgebreaker mid-run
+    s.renderOverlays();
+    expect(s.armoryNoticeLabel.text).toContain('下局生效');
+    expect(s.armoryNoticeLabel.text).not.toContain('还可解锁');
+    expect(s.armoryNoticeLabel.text).not.toContain('开战');
 
     s.events.emit('shutdown');
   });

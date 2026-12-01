@@ -134,8 +134,8 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
       expect(bounceHits, `mawbore kbResist=${kbResist} bounceHits`).toBe(bounceSpawned);
     }
 
-    // 1B: ridgebreaker + ballistics-trifurcate-prism + ballistics-ricochet-edge (critChance=0), A(270,560), B(310,560)
-    // Verify BOTH canonical ash-dragger (kbResist=0.2, aimMid misses 2/2) and kbResist=0 (aimA misses 2/2 = 100% whiff)
+    // 1B: ridgebreaker + ballistics-trifurcate-prism + ballistics-ricochet-edge (critChance=0), A(270,700), B(310,700)
+    // Placed at close-mid y=700 matching trifurcate-prism's canonical 23.5deg fan so >=2 beams directly strike & knockback A/B on the same tick
     for (const tc of [
       { label: 'kbResist=0.2 aimMid', kbResist: 0.2, aimX: 290 },
       { label: 'kbResist=0 aimA', kbResist: 0, aimX: 270 },
@@ -153,14 +153,14 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
       expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism')).toBe(true);
       expect(applyUpgradeCard(state, 'ballistics-ricochet-edge')).toBe(true);
 
-      const draggerA = makeAsherFromDataId('ash-dragger', 201, 270, 560, {
+      const draggerA = makeAsherFromDataId('ash-dragger', 201, 270, 700, {
         hp: 2000,
         maxHp: 2000,
         kbResist: tc.kbResist,
         speed: 0,
         vy: 0,
       });
-      const draggerB = makeAsherFromDataId('ash-dragger', 202, 310, 560, {
+      const draggerB = makeAsherFromDataId('ash-dragger', 202, 310, 700, {
         hp: 2000,
         maxHp: 2000,
         kbResist: tc.kbResist,
@@ -171,14 +171,14 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
       state.tideState.totalToSpawn = 2;
       state.tideState.spawnedCount = 2;
 
-      const splitBaseDmg = state.turret.spec.damage; // 98 * 0.47 = 46.06
+      const splitBaseDmg = state.turret.spec.damage; // 98 * 0.41 = 40.18
       const directThreshold = splitBaseDmg * 0.85;
       const bounceProjIds = new Set<number>();
       let directHits = 0;
       let bounceHits = 0;
 
       for (let t = 0; t < 45; t += 1) {
-        const evs = stepSim(state, { aimX: tc.aimX, aimY: 560, holdFire: t === 0 });
+        const evs = stepSim(state, { aimX: tc.aimX, aimY: 700, holdFire: t === 0 });
         for (const p of state.projectiles) {
           if (p.bouncedCount > 0) {
             bounceProjIds.add(p.id);
@@ -503,15 +503,16 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
     expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
     expect(state.hp).toBe(60);
 
-    // 3C: dist = 250 <= optimalRangeMax(270) + r, STILL shotsFired = 0 -> MUST heal!
-    dragger.y = TURRET_Y - 250;
+    // 3C: dist = 200 (inside mawbore optimalRangeMax=220), STILL shotsFired = 0 & breachedInTide = 0 -> opener idle guard blocks AFK healing!
+    dragger.y = TURRET_Y - 200;
     for (let t = 0; t < holdDelayTicks + TICK_RATE; t += 1) {
-      stepSim(state, { aimX: TURRET_X, aimY: 610, holdFire: false });
+      stepSim(state, { aimX: TURRET_X, aimY: 660, holdFire: false });
     }
     expect(state.turret.shotsFired).toBe(0);
-    expect(state.hp).toBeCloseTo(60 + repairPerSec, 4);
+    expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
+    expect(state.hp).toBe(60);
 
-    // 3D: Move back to dist = 500 (still shotsFired = 0) -> stops healing; fire 1 shot (aiming aside so dragger lives) -> now hasFiredInTide=true -> heals!
+    // 3D: Move back to dist = 500 (still shotsFired = 0) -> stays 0; fire 1 shot (aiming aside so dragger lives) -> now hasFiredInTide=true -> heals!
     state.hp = 60;
     state.cardMods.fieldRepairHoldTicks = 0;
     dragger.y = TURRET_Y - 500;
@@ -581,7 +582,8 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
       let cooldownAtUnlock = -1;
       let firstFireAfterUnlockTick = -1;
 
-      for (let t = 0; t < 360; t += 1) {
+      // Allow enough ticks for cinderlob's canonical 9.4s overheat lock (~564 ticks) + entry ticks
+      for (let t = 0; t < 840; t += 1) {
         const tier = enteredOhTick === -1 ? 3 : 0;
         const evs = stepSim(state, {
           aimX: TURRET_X,
@@ -661,7 +663,7 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
       let cooldownAtUnlock = -1;
       let firstFireAfterUnlockTick = -1;
 
-      for (let t = 0; t < 240; t += 1) {
+      for (let t = 0; t < 840; t += 1) {
         const evs = stepSim(state, {
           aimX: TURRET_X,
           aimY: 400,
@@ -670,7 +672,8 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
         });
         // In kill_vent mode, lower heat right after entry so turret stays overheated passively until the kill itself unlocks it
         if (mode === 'kill_vent' && enteredOhTick !== -1 && state.tick === enteredOhTick + 1) {
-          state.turret.heat = 35;
+          const unlockThreshold = state.turret.spec.maxHeat * state.turret.spec.overheatUnlockRatio;
+          state.turret.heat = unlockThreshold + state.turret.spec.overheatCoolRate * 0.18;
         }
         for (const ev of evs) {
           if (ev.type === 'kill' && killTick === -1) {

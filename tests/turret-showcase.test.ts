@@ -274,7 +274,7 @@ describe('turretShowcase geometry, purity & stat bars', () => {
     const byId = Object.fromEntries(
       TURRETS.map((t) => [t.id, computeTurretStatBars(t)]),
     );
-    // Mawbore tops single-volley impact; Ashrain tops fire rate; Cinderlob tops coverage; Ashrain tops thermal control
+    // Mawbore tops single-volley impact; Ashrain tops fire rate; Cinderlob tops coverage; Tidereel (1.5s lock) tops thermal control
     expect(byId['mawbore']![0]!.ratio).toBe(1.0);
     expect(byId['mawbore']![0]!.ratio).toBeGreaterThan(byId['ashrain']![0]!.ratio);
     expect(byId['ridgebreaker']![0]!.ratio).toBeGreaterThan(byId['ashrain']![0]!.ratio);
@@ -283,8 +283,9 @@ describe('turretShowcase geometry, purity & stat bars', () => {
     expect(byId['cinderlob']![2]!.ratio).toBe(1.0);
     expect(byId['cinderlob']![2]!.ratio).toBeGreaterThan(byId['ashrain']![2]!.ratio);
     expect(byId['ridgebreaker']![2]!.ratio).toBeGreaterThan(byId['ashrain']![2]!.ratio);
-    expect(byId['ashrain']![3]!.ratio).toBe(1.0);
-    expect(byId['ashrain']![3]!.ratio).toBeGreaterThan(byId['ridgebreaker']![3]!.ratio);
+    expect(byId['tidereel']![3]!.ratio).toBe(1.0);
+    expect(byId['tidereel']![3]!.ratio).toBeGreaterThan(byId['ashrain']![3]!.ratio);
+    expect(byId['ashrain']![3]!.ratio).toBeGreaterThan(byId['mawbore']![3]!.ratio);
     expect(Object.isFrozen(byId['ashrain'])).toBe(true);
     expect(Object.isFrozen(byId['ashrain']![0])).toBe(true);
   });
@@ -646,6 +647,253 @@ describe('delivery-specific mechanics verification', () => {
     expect(hoverDurationMs).toBeGreaterThanOrEqual(400);
     expect(outboundHitDamage).toBeGreaterThan(0);
     expect(returnHitDamage).toBeGreaterThan(outboundHitDamage * 1.3);
+  });
+
+  it('R27 parity regression: tidereel (returning_blade) keeps hitIds/piercedCount across outbound -> hover and resets once on hover -> return (2 hits on apex dummy, not 3, while still sweeping un-hit dummies during hover)', () => {
+    const safeAwayX = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w - 10;
+    const safeAwayY = SHOWCASE_TURRET_Y - 50;
+    const baseDamage = TURRET_BY_ID.tidereel.stats.damage;
+    const expectedReturnDamage = baseDamage * TURRET_BY_ID.tidereel.stats.returnDamageMult;
+
+    // 1. Isolated apex dummy (dummies[2] at (216, 348)): exactly 1 outbound + 0 hover + 1 return = 2 hits
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('tidereel', 'preview');
+      const target = ctrl.getRenderState().dummies[2]!;
+      const targetId = target.id;
+      ctrl.setManualAim(target.x, target.y);
+
+      let shot1Fired = false;
+      let shot1Phase: 'outbound' | 'hover' | 'return' | 'done' = 'outbound';
+      let hoverTransitions = 0;
+      let returnTransitions = 0;
+      let piercedOnHoverEntry = -1;
+      let piercedOnReturnEntry = -1;
+      let ringsOnHoverEntry = 0;
+      let outboundHits = 0;
+      let hoverHits = 0;
+      let returnHits = 0;
+      let outboundCueDamage = 0;
+      let returnCueDamage = 0;
+      let prevHpRatio = target.hpRatio;
+
+      for (let tick = 0; tick < 120; tick += 1) {
+        if (!shot1Fired) {
+          ctrl.setManualAim(target.x, target.y);
+        } else {
+          ctrl.setManualAim(safeAwayX, safeAwayY);
+        }
+
+        const phaseBeforeTick = shot1Phase;
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        assertAllFiniteRenderState(state);
+
+        const curTarget = state.dummies.find((d) => d.id === targetId)!;
+        const hpDropped = curTarget.hpRatio < prevHpRatio - 1e-9;
+        prevHpRatio = curTarget.hpRatio;
+
+        if (!shot1Fired && cues.some((c) => c.kind === 'fire')) {
+          shot1Fired = true;
+        }
+
+        if (shot1Fired && shot1Phase !== 'done') {
+          if (hpDropped) {
+            const hitCues = cues.filter(
+              (c): c is Extract<ShowcaseAudioCue, { readonly kind: 'hit' }> => c.kind === 'hit',
+            );
+            expect(hitCues.length).toBe(1);
+            if (phaseBeforeTick === 'outbound') {
+              outboundHits += 1;
+              outboundCueDamage = hitCues[0]!.damage;
+              expect(hitCues[0]!.isCrit).toBe(false);
+            } else if (phaseBeforeTick === 'hover') {
+              hoverHits += 1;
+            } else if (phaseBeforeTick === 'return') {
+              returnHits += 1;
+              returnCueDamage = hitCues[0]!.damage;
+              expect(hitCues[0]!.isCrit).toBe(true);
+            }
+          }
+
+          if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'hover') && hoverTransitions === 0) {
+            hoverTransitions += 1;
+            shot1Phase = 'hover';
+            const shot1 = state.projectiles[0]!;
+            expect(shot1.bladePhase).toBe('hover');
+            piercedOnHoverEntry = shot1.piercedCount ?? -1;
+            ringsOnHoverEntry = state.rings.length;
+          } else if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'return') && returnTransitions === 0) {
+            returnTransitions += 1;
+            shot1Phase = 'return';
+            const shot1 = state.projectiles[0]!;
+            expect(shot1.bladePhase).toBe('return');
+            piercedOnReturnEntry = shot1.piercedCount ?? -1;
+          } else if (shot1Phase === 'return') {
+            const shot1 = state.projectiles[0];
+            if (!shot1 || shot1.bladePhase !== 'return') {
+              shot1Phase = 'done';
+            }
+          }
+        }
+      }
+
+      expect(shot1Fired).toBe(true);
+      expect(hoverTransitions).toBe(1);
+      expect(returnTransitions).toBe(1);
+      expect(ringsOnHoverEntry).toBeGreaterThanOrEqual(1);
+      // hitIds & piercedCount stay intact across outbound -> hover, then reset once on hover -> return
+      expect(outboundHits).toBe(1);
+      expect(hoverHits).toBe(0);
+      expect(returnHits).toBe(1);
+      expect(outboundHits + hoverHits + returnHits).toBe(2);
+      expect(piercedOnHoverEntry).toBe(1);
+      expect(piercedOnReturnEntry).toBe(0);
+      expect(outboundCueDamage).toBeCloseTo(baseDamage, 4);
+      expect(returnCueDamage).toBeCloseTo(expectedReturnDamage, 4);
+      // 2 hits (baseDamage + expectedReturnDamage) leave the dummy alive (>0.15) whereas an erroneous 3rd hover hit would kill it
+      expect(prevHpRatio).toBeGreaterThan(0.15);
+    }
+
+    // 2. Center-column apex dummy (dummies[1] at (270, 304) behind dummies[0]): piercedCount === 2 preserved into hover
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('tidereel', 'preview');
+      const apexDummy = ctrl.getRenderState().dummies[1]!;
+      const apexDummyId = apexDummy.id;
+      ctrl.setManualAim(apexDummy.x, apexDummy.y);
+
+      let shot1Fired = false;
+      let shot1Phase: 'outbound' | 'hover' | 'return' | 'done' = 'outbound';
+      let piercedOnHoverEntry = -1;
+      let piercedOnReturnEntry = -1;
+      let apexOutboundHits = 0;
+      let apexHoverHits = 0;
+      let apexReturnHits = 0;
+      let prevApexHp = apexDummy.hpRatio;
+
+      for (let tick = 0; tick < 120; tick += 1) {
+        if (!shot1Fired) ctrl.setManualAim(apexDummy.x, apexDummy.y);
+        else ctrl.setManualAim(safeAwayX, safeAwayY);
+
+        const phaseBeforeTick = shot1Phase;
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        const curApex = state.dummies.find((d) => d.id === apexDummyId)!;
+        const hpDropped = curApex.hpRatio < prevApexHp - 1e-9;
+        prevApexHp = curApex.hpRatio;
+
+        if (!shot1Fired && cues.some((c) => c.kind === 'fire')) shot1Fired = true;
+
+        if (shot1Fired && shot1Phase !== 'done') {
+          if (hpDropped) {
+            if (phaseBeforeTick === 'outbound') apexOutboundHits += 1;
+            else if (phaseBeforeTick === 'hover') apexHoverHits += 1;
+            else if (phaseBeforeTick === 'return') apexReturnHits += 1;
+          }
+          if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'hover') && piercedOnHoverEntry < 0) {
+            shot1Phase = 'hover';
+            piercedOnHoverEntry = state.projectiles[0]!.piercedCount ?? -1;
+          } else if (cues.some((c) => c.kind === 'blade_phase' && c.phase === 'return') && piercedOnReturnEntry < 0) {
+            shot1Phase = 'return';
+            piercedOnReturnEntry = state.projectiles[0]!.piercedCount ?? -1;
+          } else if (shot1Phase === 'return') {
+            const shot1 = state.projectiles[0];
+            if (!shot1 || shot1.bladePhase !== 'return') shot1Phase = 'done';
+          }
+        }
+      }
+
+      expect(piercedOnHoverEntry).toBe(2);
+      expect(piercedOnReturnEntry).toBe(0);
+      expect(apexOutboundHits).toBe(1);
+      expect(apexHoverHits).toBe(0);
+      expect(apexReturnHits).toBe(1);
+    }
+
+    // 3. Un-hit dummy sweeping during hover: dummy killed before Shot 4 outbound respawns under Shot 4 while hovering -> hit ONCE during hover, then once on return
+    {
+      const ctrl = new TurretShowcaseController();
+      ctrl.open('tidereel', 'preview');
+      const target = ctrl.getRenderState().dummies[2]!;
+      const targetId = target.id;
+
+      let fireCount = 0;
+      let sawDeadDuringProbeHover = false;
+      let respawnedDuringProbeHover = false;
+      let subsequentHoverTicksAfterRespawn = 0;
+      let hoverHitsAfterRespawn = 0;
+      let returnHitsAfterRespawn = 0;
+      let hoverHitDamage = 0;
+      let returnHitDamage = 0;
+      let probeHovered = false;
+      let probeReturned = false;
+      let prevAlive = target.alive;
+      let prevHpRatio = target.hpRatio;
+      let hoverCueCount = 0;
+      let returnCueCount = 0;
+
+      for (let tick = 0; tick < 240; tick += 1) {
+        if (fireCount < 4) ctrl.setManualAim(target.x, target.y);
+        else ctrl.setManualAim(safeAwayX, safeAwayY);
+
+        const wasProbeHovering = probeHovered && !probeReturned;
+        const alreadyRespawnedBeforeTick = respawnedDuringProbeHover;
+        const cues = ctrl.step(16);
+        const state = ctrl.getRenderState();
+        const cur = state.dummies.find((d) => d.id === targetId)!;
+
+        for (const cue of cues) {
+          if (cue.kind === 'fire') fireCount += 1;
+          else if (cue.kind === 'blade_phase' && cue.phase === 'hover') {
+            hoverCueCount += 1;
+            if (hoverCueCount === 4) probeHovered = true;
+          } else if (cue.kind === 'blade_phase' && cue.phase === 'return') {
+            returnCueCount += 1;
+            if (returnCueCount === 4) probeReturned = true;
+          }
+        }
+
+        const respawnedThisTick = !prevAlive && cur.alive;
+        if (wasProbeHovering && !cur.alive) {
+          sawDeadDuringProbeHover = true;
+        }
+        if (wasProbeHovering && respawnedThisTick) {
+          respawnedDuringProbeHover = true;
+        } else if (wasProbeHovering && alreadyRespawnedBeforeTick) {
+          subsequentHoverTicksAfterRespawn += 1;
+        }
+
+        // Note: stepDummies respawns dummy at hpRatio = 1 before stepProjectiles runs on the same tick.
+        const baselineHp = respawnedThisTick ? 1 : prevHpRatio;
+        if (respawnedDuringProbeHover && cur.alive && cur.hpRatio < baselineHp - 1e-9) {
+          const hitCues = cues.filter(
+            (c): c is Extract<ShowcaseAudioCue, { readonly kind: 'hit' }> => c.kind === 'hit',
+          );
+          expect(hitCues.length).toBe(1);
+          if (wasProbeHovering) {
+            hoverHitsAfterRespawn += 1;
+            hoverHitDamage = hitCues[0]!.damage;
+            expect(hitCues[0]!.isCrit).toBe(false);
+          } else if (probeReturned) {
+            returnHitsAfterRespawn += 1;
+            returnHitDamage = hitCues[0]!.damage;
+            expect(hitCues[0]!.isCrit).toBe(true);
+          }
+        }
+
+        prevAlive = cur.alive;
+        prevHpRatio = cur.hpRatio;
+      }
+
+      expect(sawDeadDuringProbeHover).toBe(true);
+      expect(respawnedDuringProbeHover).toBe(true);
+      expect(subsequentHoverTicksAfterRespawn).toBeGreaterThanOrEqual(2);
+      expect(hoverHitsAfterRespawn).toBe(1);
+      expect(returnHitsAfterRespawn).toBe(1);
+      expect(hoverHitDamage).toBeCloseTo(baseDamage, 4);
+      expect(returnHitDamage).toBeCloseTo(expectedReturnDamage, 4);
+    }
   });
 
   it('ashrain (rapid_stream) sustains high cadence with light recoil and sweeps across staggered dummies', () => {
@@ -1600,8 +1848,8 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
 
     const fireTimestampsMs: number[] = [];
     const cues: ShowcaseAudioCue[] = [];
-    // Run 3400ms at 10ms resolution (stays below peak venting threshold so firing is uninterrupted)
-    for (let tick = 0; tick < 340; tick += 1) {
+    // Run 2800ms at 10ms resolution (stays strictly below Showcase vent pause at ~3.0s under dev-sys@10eb863 heatPerShot=3.36)
+    for (let tick = 0; tick < 280; tick += 1) {
       ctrl.stepInto(10, cues);
       const state = ctrl.getRenderState();
       for (const cue of cues) {
@@ -1611,17 +1859,17 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
       }
     }
 
-    expect(fireTimestampsMs.length).toBeGreaterThanOrEqual(29);
+    expect(fireTimestampsMs.length).toBeGreaterThanOrEqual(24);
     const burstDurationSec = (fireTimestampsMs[fireTimestampsMs.length - 1]! - fireTimestampsMs[0]!) * 0.001;
     const measuredFireRate = (fireTimestampsMs.length - 1) / burstDurationSec;
     const canonicalFireRate = TURRET_BY_ID.ashrain.stats.fireRate; // 8.9/s
 
-    // Under the old 8.5/s cap, measuredFireRate was ~8.50/s and 3s burst could not exceed 26 shots
+    // Under the old 8.5/s cap, measuredFireRate was ~8.50/s and 2.5s burst could not exceed 22 shots
     expect(measuredFireRate).toBeGreaterThan(8.75);
     expect(measuredFireRate).toBeCloseTo(canonicalFireRate, 1);
 
-    const shotsWithin3sOfFirst = fireTimestampsMs.filter((t) => t - fireTimestampsMs[0]! <= 3000.001).length;
-    expect(shotsWithin3sOfFirst).toBeGreaterThanOrEqual(27);
+    const shotsWithin2500MsOfFirst = fireTimestampsMs.filter((t) => t - fireTimestampsMs[0]! <= 2500.001).length;
+    expect(shotsWithin2500MsOfFirst).toBeGreaterThanOrEqual(23);
   });
 
   it('P2-6 regression: setManualAim near bottom of SHOWCASE_LANE_RECT stays smoothly aimed upward without 151° barrel flip across x = 270', () => {

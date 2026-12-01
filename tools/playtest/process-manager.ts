@@ -195,7 +195,9 @@ export function killProcessTree(pid: number | undefined): void {
 export async function waitForPortClosed(port: number, timeoutMs = 5_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const listening = await isPortListening(port, '127.0.0.1', 400);
+    // Use >= 1_000ms socket timeout so transient event-loop pauses under parallel worker load
+    // never misclassify a still-listening localhost socket as closed (connect/ECONNREFUSED still <1ms).
+    const listening = await isPortListening(port, '127.0.0.1', 1_000);
     if (!listening) {
       return true;
     }

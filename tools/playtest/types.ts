@@ -27,6 +27,7 @@ export interface PlaytestRunOptions {
   readonly policy: BotPolicyName;
   readonly noHitstop: boolean;
   readonly unlockAllCards?: boolean;
+  readonly startTide?: number | null;
   readonly maxFrames: number;
   readonly warmupFrames: number;
   readonly ticksPerFrame: number;
@@ -139,7 +140,11 @@ export interface TelemetrySnapshot {
   readonly seed?: number;
   readonly hp?: number;
   readonly maxHp?: number;
+  readonly devStartTide?: number | null;
+  readonly appliedUpgrades?: readonly string[];
   readonly upgradeChoices?: readonly TelemetryUpgradeChoice[];
+  readonly climaxOutroAct?: 'idle' | 'detonation' | 'tide_recede' | 'settlement';
+  readonly climaxOutroHoldingSettlement?: boolean;
 }
 
 export interface UpgradePickRecord {
@@ -176,6 +181,13 @@ export interface CdpHeapTimelineSample {
   readonly usedMb: number;
 }
 
+export interface PerfMemoryHeapSample {
+  readonly frame: number;
+  readonly usedMb: number;
+}
+
+export type HeapSummarySource = 'performance_memory' | 'cdp_timeline' | 'none';
+
 export interface HeapSummary {
   readonly startMb: number | null;
   readonly peakMb: number | null;
@@ -186,6 +198,8 @@ export interface HeapSummary {
 export interface TidePerfSlice {
   readonly combatFrames: number;
   readonly frameWorkMs: PercentileStats;
+  readonly simActiveCombatFrames: number;
+  readonly simActiveFrameWorkMs: PercentileStats;
   readonly peakConcurrent: number;
 }
 
@@ -246,6 +260,8 @@ export interface PlaytestEnvironmentInfo {
   readonly gameDirty: boolean | null;
   readonly qaHarnessTreeHash: string | null;
   readonly qaHarnessDirty: boolean | null;
+  readonly unlockAllCards: boolean;
+  readonly startTide: number | null;
   readonly screenshotsEnabled: boolean;
   readonly pace: ChromeFramePace;
   readonly policy: BotPolicyName;
@@ -285,6 +301,8 @@ export interface PlaytestGameplayMetrics {
   readonly policy: BotPolicyName;
   readonly requestedSeed: number;
   readonly seed: number | null;
+  readonly requestedStartTide: number | null;
+  readonly startTide: number | null;
   readonly finalTide: number;
   readonly finalTick: number;
   readonly renderedFrames: number;
@@ -306,6 +324,12 @@ export interface PlaytestGameplayMetrics {
   readonly throttleTierFrames: readonly [number, number, number, number];
   readonly upgradesPickedCount: number;
   readonly upgradesPicked: readonly UpgradePickRecord[];
+  readonly appliedUpgrades: readonly string[];
+  readonly preAppliedUpgrades: readonly string[];
+  readonly seenAshlingKinds: Readonly<Record<string, number>>;
+  readonly offeredCardIds: Readonly<Record<string, number>>;
+  readonly unrecognizedAshlingKinds: readonly string[];
+  readonly unrecognizedOfferedCardIds: readonly string[];
   readonly peakConcurrentByTide: Readonly<Record<string, number>>;
   readonly tideTimeline: readonly TideTimelineEntry[];
   readonly bossEncountered: boolean;
@@ -316,6 +340,7 @@ export interface PlaytestGameplayMetrics {
   readonly consoleErrorCount: number;
   readonly metaLoadStatus: string | null;
   readonly selectedTurretConfirmed: string | null;
+  readonly unlockedCardCount: number | null;
 }
 
 export interface PlaytestPerfMetrics {
@@ -332,6 +357,7 @@ export interface PlaytestPerfMetrics {
   readonly frameWorkMs: PercentileStats;
   readonly combatRafDtMs: PercentileStats;
   readonly combatFrameWorkMs: PercentileStats;
+  readonly simActiveCombatFrameWorkMs: PercentileStats;
   readonly perfByTide: Readonly<Record<string, TidePerfSlice>>;
   readonly longTaskCount: number;
   readonly maxLongTaskMs: number;
@@ -341,14 +367,19 @@ export interface PlaytestPerfMetrics {
   readonly combatMaxLongTaskMs: number;
   readonly combatLongTasks: readonly LongTaskEntry[];
   readonly heapSamplesMb: readonly number[];
+  readonly heapTimeline: readonly PerfMemoryHeapSample[];
   readonly heapPeakMb: number | null;
   readonly cdpJsHeapUsedMb: number | null;
   readonly cdpJsHeapTotalMb: number | null;
   readonly cdpPostGcStartMb: number | null;
+  readonly cdpPostGcStartFrame: number | null;
   readonly cdpPostGcEndMb: number | null;
+  readonly cdpPostGcEndFrame: number | null;
   readonly cdpRetainedDeltaMb: number | null;
   readonly cdpHeapTimeline: readonly CdpHeapTimelineSample[];
+  readonly heapSummarySource: HeapSummarySource;
   readonly heapSummary: HeapSummary;
+  readonly cdpHeapSummary: HeapSummary;
 }
 
 export interface PlaytestScreenshotRecord {
@@ -364,7 +395,9 @@ export interface PlaytestScreenshotRecord {
 export type DifficultyGateAlarmCode =
   | 'dumb_no_damage_past_t10'
   | 'dumb_zero_damage_t1_t9'
+  | 'dumb_low_pressure_t1_t9'
   | 'dumb_low_pressure_t1_t10'
+  | 'dumb_cleared_t15'
   | 'dumb_cleared_t20'
   | 'tactical_died_before_t8';
 
@@ -383,7 +416,11 @@ export interface DifficultyGateEvaluation {
   readonly hpByTide: Readonly<Record<string, number | null>>;
 }
 
-export type PolicyPairGateAlarmCode = 'tactical_underperformed_dumb' | 'bot_tier0_starvation';
+export type PolicyPairGateAlarmCode =
+  | 'pair_provenance_mismatch'
+  | 'tactical_underperformed_dumb'
+  | 'bot_tier0_starvation'
+  | 'bot_tactical_overheated';
 
 export interface PolicyPairGateAlarm {
   readonly code: PolicyPairGateAlarmCode;
@@ -438,6 +475,7 @@ export interface HarnessResultPayload {
   readonly warmupFrames: number;
   readonly measuredFrames: number;
   readonly reportedSeed: number | null;
+  readonly reportedStartTide: number | null;
   readonly finalTide: number;
   readonly finalTick: number;
   readonly kills: number;
@@ -453,6 +491,12 @@ export interface HarnessResultPayload {
   readonly overheatedFrames: number;
   readonly throttleTierFrames: readonly [number, number, number, number];
   readonly upgradesPicked: readonly UpgradePickRecord[];
+  readonly appliedUpgrades: readonly string[];
+  readonly preAppliedUpgrades: readonly string[];
+  readonly seenAshlingKinds: Readonly<Record<string, number>>;
+  readonly offeredCardIds: Readonly<Record<string, number>>;
+  readonly unrecognizedAshlingKinds: readonly string[];
+  readonly unrecognizedOfferedCardIds: readonly string[];
   readonly peakConcurrentByTide: Readonly<Record<string, number>>;
   readonly tideTimeline: readonly TideTimelineEntry[];
   readonly bossEncountered: boolean;
@@ -462,11 +506,14 @@ export interface HarnessResultPayload {
   readonly damageOverlapsPeak: number;
   readonly metaLoadStatus: string | null;
   readonly selectedTurretConfirmed: string | null;
+  readonly unlockedCardCount: number | null;
   readonly rafDtMs: readonly number[];
   readonly frameWorkMs: readonly number[];
   readonly combatRafDtMs: readonly number[];
   readonly combatFrameWorkMs: readonly number[];
+  readonly simActiveCombatFrameWorkMs: readonly number[];
   readonly combatFrameWorkByTide: Readonly<Record<string, readonly number[]>>;
+  readonly simActiveCombatFrameWorkByTide: Readonly<Record<string, readonly number[]>>;
   readonly longTaskCount: number;
   readonly maxLongTaskMs: number;
   readonly bootLongTaskCount: number;
@@ -475,6 +522,7 @@ export interface HarnessResultPayload {
   readonly combatMaxLongTaskMs: number;
   readonly combatLongTasks: readonly LongTaskEntry[];
   readonly heapSamplesMb: readonly number[];
+  readonly heapTimeline: readonly PerfMemoryHeapSample[];
   readonly hitstopFrozenFrames: number;
   readonly wallDurationMs: number;
   readonly combatWallDurationMs: number;

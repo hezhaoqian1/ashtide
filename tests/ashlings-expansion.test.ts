@@ -1,0 +1,5271 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  ASHLING_DEBUT_BY_TIDE,
+  EXPANSION_ASHLINGS,
+  EXPANSION_ASHLING_BY_ID,
+  EXPANSION_ASHLING_IDS,
+  EXPANSION_TIDE_REPLACEMENTS,
+} from '../src/data/ashlingsExpansion.ts';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
+import { TIDES } from '../src/data/tides.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
+import {
+  ASHLING_DEBUT_CLEAR_Y,
+  ASHLING_DEBUT_FADE_IN_MS,
+  ASHLING_DEBUT_HOLD_MS,
+  ASHLING_DEBUT_PLATE_BASE_Y,
+  ASHLING_DEBUT_PLATE_HEIGHT,
+  ASHLING_DEBUT_TOTAL_MS,
+  ASHLING_VISUALS_ASPHALT_HEX,
+  AshlingDebutBannerController,
+  AshlingShieldShatterPool,
+  DEFAULT_DEFENSE_LINE_Y,
+  HitFlashController,
+  MAX_SHIELD_SHATTER_BURSTS,
+  SCORCH_HEXER_FLASH_CORE_HEX,
+  SCORCH_HEXER_FLASH_OUTER_HEX,
+  SCORCH_HEXER_IDLE_PULSE_HZ,
+  SCORCH_HEXER_STEADY_HEX,
+  SHIELD_SHATTER_LIFE_MS,
+  SHIELD_SHATTER_RING_LIFE_MS,
+  SLAG_AEGIS_CORE_PULSE_HZ,
+  classifyHordeEntityLod,
+  drawAshlingDebutBannerPlate,
+  drawScorchHexerDetailOverlay,
+  drawSlagAegisDetailOverlay,
+  drawSlagAegisShieldHitFlash,
+  fillStarPolyFast,
+  getEliteVisualMarker,
+  shouldDrawEntityHealthBar,
+  writeExpansionAshlingHullVerts,
+  type AccessibilitySettings,
+  type AshlingVisualGraphicsLike,
+} from '../src/render/index.ts';
+import {
+  DEFAULT_TURRET_SPEC,
+  DEFENSE_LINE_Y,
+  FIXED_DT_MS,
+  HIGHWAY_LANES,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  ROAD_TO_WORLD_SCALE,
+  SCORCH_HEXER_CHARGE_SEC,
+  SCORCH_HEXER_CHARGE_TICKS,
+  SCORCH_HEXER_TELEGRAPH_TICKS,
+  TOP_ENGAGE_Y,
+  TURRET_X,
+  clampRangedReentryCooldown,
+  computeAshlingEffectiveHardness,
+  computeHardness,
+  computeScorchHexerChargeRatio,
+  createSimState,
+  getDefaultTideConfig,
+  hashSimState,
+  makeAsherSpecFromDef,
+  makeDataAsherSpec,
+  makeWardenSpec,
+  resolveAshlingDebutForTide,
+  resolveAshlingDefById,
+  resolveExpansionTideSpawnGroups,
+  resolveShieldBlocksPierce,
+  resolveUnshieldedHardness,
+  shouldShieldBlockPierce,
+  stepSim,
+  turretDefToCreateSimOptions,
+  type Asher,
+  type BossAbilityEvent,
+  type HitEvent,
+  type SimAshlingDef,
+  type SimState,
+  type TideConfig,
+  type TurretHitEvent,
+  type TurretSpec,
+} from '../src/sim/index.ts';
+
+// ---------------------------------------------------------------------------
+// WCAG 1.4.11 Contrast & Relative Luminance Helpers
+// ---------------------------------------------------------------------------
+
+const ASPHALT_HEX = ASHLING_VISUALS_ASPHALT_HEX;
+
+function srgbToLinear(c8: number): number {
+  const s = c8 / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function hexRelLum(hex: number): number {
+  const r = (hex >>> 16) & 0xff;
+  const g = (hex >>> 8) & 0xff;
+  const b = hex & 0xff;
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+}
+
+function blendOverBg(fgHex: number, alpha: number, bgHex: number): number {
+  const a = Math.max(0, Math.min(1, alpha));
+  const r = Math.round(((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a));
+  const g = Math.round(((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a));
+  const b = Math.round((fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a));
+  return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+function contrastRatioHex(fgHex: number, alpha: number, bgHex: number): number {
+  const blended = alpha < 1 ? blendOverBg(fgHex, alpha, bgHex) : fgHex;
+  const l1 = hexRelLum(blended);
+  const l2 = hexRelLum(bgHex);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+// ---------------------------------------------------------------------------
+// Recording WebGL-Fast Graphics Spy (fillTriangle present => 0 strokePath)
+// ---------------------------------------------------------------------------
+
+interface RecordedTri {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+interface RecordedRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
+class RecordingWebGLGraphics implements AshlingVisualGraphicsLike {
+  public triangles: RecordedTri[] = [];
+  public rects: RecordedRect[] = [];
+  public strokePathCount = 0;
+  public fillStyleCallCount = 0;
+  private fillColor = 0xffffff;
+  private fillAlpha = 1;
+
+  public clear(): this {
+    this.triangles = [];
+    this.rects = [];
+    this.strokePathCount = 0;
+    this.fillStyleCallCount = 0;
+    return this;
+  }
+
+  public fillStyle(color: number, alpha = 1): this {
+    this.fillColor = color;
+    this.fillAlpha = alpha;
+    this.fillStyleCallCount += 1;
+    return this;
+  }
+
+  public lineStyle(): this {
+    return this;
+  }
+
+  public fillRect(x: number, y: number, w: number, h: number): this {
+    this.rects.push({ x, y, w, h, color: this.fillColor, alpha: this.fillAlpha });
+    return this;
+  }
+
+  public fillTriangle(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): this {
+    this.triangles.push({
+      x0,
+      y0,
+      x1,
+      y1,
+      x2,
+      y2,
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+    });
+    return this;
+  }
+
+  public beginPath(): this {
+    return this;
+  }
+  public moveTo(): this {
+    return this;
+  }
+  public lineTo(): this {
+    return this;
+  }
+  public closePath(): this {
+    return this;
+  }
+  public fillPath(): this {
+    return this;
+  }
+  public strokePath(): this {
+    this.strokePathCount += 1;
+    return this;
+  }
+  public strokeRect(): this {
+    return this;
+  }
+  public setDepth(): this {
+    return this;
+  }
+  public setScrollFactor(): this {
+    return this;
+  }
+  public setScale(): this {
+    return this;
+  }
+  public generateTexture(): this {
+    return this;
+  }
+  public destroy(): void {}
+}
+
+// ---------------------------------------------------------------------------
+// Strictly-Typed Mock Phaser Scene Base (for ?tide=6 debut & shatter integration)
+// ---------------------------------------------------------------------------
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubText {
+    public text: string;
+    public visible = true;
+    public alpha = 1;
+    public depth = 0;
+    public width = 60;
+    public height = 16;
+    public x: number;
+    public y: number;
+    public style: Record<string, unknown>;
+    public constructor(x: number, y: number, text: string, style: Record<string, unknown> = {}) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { ...style };
+    }
+    public setOrigin(): this {
+      return this;
+    }
+    public setDepth(d: number): this {
+      this.depth = d;
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public setVisible(v: boolean): this {
+      this.visible = v;
+      return this;
+    }
+    public setPosition(x: number, y: number): this {
+      this.x = x;
+      this.y = y;
+      return this;
+    }
+    public setText(t: string): this {
+      this.text = t;
+      return this;
+    }
+    public setColor(c: string): this {
+      this.style.color = c;
+      return this;
+    }
+    public setAlpha(a: number): this {
+      this.alpha = a;
+      return this;
+    }
+    public setScale(): this {
+      return this;
+    }
+    public setRotation(): this {
+      return this;
+    }
+    public setResolution(): this {
+      return this;
+    }
+    public setStyle(s: Record<string, unknown>): this {
+      this.style = { ...this.style, ...s };
+      return this;
+    }
+    public setWordWrapWidth(): this {
+      return this;
+    }
+    public setLineSpacing(): this {
+      return this;
+    }
+    public setFontSize(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this {
+      return this;
+    }
+    public setDepth(): this {
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public setVisible(): this {
+      return this;
+    }
+    public setPosition(): this {
+      return this;
+    }
+    public setAlpha(): this {
+      return this;
+    }
+    public setScale(): this {
+      return this;
+    }
+    public setTexture(): this {
+      return this;
+    }
+    public setDisplaySize(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class StubGraphics {
+    public setDepth(): this {
+      return this;
+    }
+    public setScrollFactor(): this {
+      return this;
+    }
+    public clear(): this {
+      return this;
+    }
+    public fillStyle(): this {
+      return this;
+    }
+    public lineStyle(): this {
+      return this;
+    }
+    public fillRect(): this {
+      return this;
+    }
+    public strokeRect(): this {
+      return this;
+    }
+    public fillTriangle(): this {
+      return this;
+    }
+    public beginPath(): this {
+      return this;
+    }
+    public moveTo(): this {
+      return this;
+    }
+    public lineTo(): this {
+      return this;
+    }
+    public closePath(): this {
+      return this;
+    }
+    public strokePath(): this {
+      return this;
+    }
+    public fillPath(): this {
+      return this;
+    }
+    public generateTexture(): this {
+      return this;
+    }
+    public destroy(): void {}
+  }
+
+  class MockSceneBase {
+    public readonly events = new Emitter();
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly scale = { width: 540, height: 960, on: () => {}, off: () => {} };
+    public readonly cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        setScroll: function (x: number, y: number) {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+        setRotation: () => {},
+      },
+    };
+    public readonly textures = { exists: () => false, addCanvas: () => null, remove: () => {} };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: Record<string, unknown>) =>
+        new StubText(x, y, text, style),
+      image: () => new StubImage(),
+    };
+    public readonly input = {
+      activePointer: { x: 270, y: 400, leftButtonDown: () => false, rightButtonDown: () => false },
+      mouse: { disableContextMenu: () => {} },
+      on: () => {},
+      off: () => {},
+      keyboard: {
+        addKey: (code: number) => {
+          let k = this.keysByCode.get(code);
+          if (!k) {
+            k = new StubKey();
+            this.keysByCode.set(code, k);
+          }
+          return k;
+        },
+      },
+    };
+  }
+
+  return { MockSceneBase };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          ONE: 49,
+          TWO: 50,
+          THREE: 51,
+          FOUR: 52,
+          FIVE: 53,
+          SIX: 54,
+          NUMPAD_ONE: 97,
+          NUMPAD_TWO: 98,
+          NUMPAD_THREE: 99,
+          NUMPAD_FOUR: 100,
+          R: 82,
+          M: 77,
+          V: 86,
+          B: 66,
+          SPACE: 32,
+          Q: 81,
+          E: 69,
+          H: 72,
+          ESC: 27,
+          ENTER: 13,
+        },
+      },
+    },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene, computeAsherBarLayout } from '../src/game/AshtideScene.ts';
+import {
+  DEFAULT_ONBOARDING_PROGRESS,
+  OnboardingFlowController,
+} from '../src/game/onboardingFlow.ts';
+
+interface StubTextView {
+  text: string;
+  visible: boolean;
+  alpha: number;
+  x: number;
+  y: number;
+  setVisible: (v: boolean) => unknown;
+  destroy: () => void;
+}
+
+interface SceneProbe {
+  sim: SimState;
+  accessibility: AccessibilitySettings;
+  worldGfx: RecordingWebGLGraphics;
+  fxGfx: RecordingWebGLGraphics;
+  hudGfx: RecordingWebGLGraphics;
+  aimX: number;
+  aimY: number;
+  pointerDownLeft: boolean;
+  damageNumberTopBound: number;
+  bannerLabel: StubTextView;
+  ashlingDebutTitleLabel: StubTextView;
+  ashlingDebutCueLabel: StubTextView;
+  onboardingStepTagLabel: StubTextView;
+  onboardingPromptLabel: StubTextView;
+  ashlingDebutBanner: AshlingDebutBannerController;
+  ashlingShatterPool: AshlingShieldShatterPool;
+  preShieldedAegisIds: Int32Array;
+  preShieldedAegisCount: number;
+  recordPreShieldedAegisId: (id: number) => void;
+  hasPreShieldedAegisId: (id: number) => boolean;
+  consumePreShieldedAegisId: (id: number) => boolean;
+  breachFlashMs: number;
+  defenseHpTrailHoldMs: number;
+  idStringCache: Map<number, string>;
+  hpTrailMap: Map<number, unknown>;
+  soundEngine: {
+    playTurretHit: () => void;
+    playVolatileDetonate: () => void;
+    playHeatHexBolt: () => void;
+  };
+  hordeSpecialFx: {
+    getActiveSpitsView: () => readonly unknown[];
+    getActiveVolatileDetonationsView: () => readonly { readonly hasHeatSpike: boolean }[];
+    reset: () => void;
+  };
+  hitFlashController: {
+    trigger: (targetId: string, hardness: number, isHardHit: boolean) => number;
+    clearTarget: (targetId: string) => void;
+  };
+  getEntityIdKey: (id: number) => string;
+  bossBarBoundsApplied: boolean;
+  bossWarningPlateBottomY: number;
+  bannerTimerMs: number;
+  renderHud: () => void;
+  renderWorld: (alpha: number) => void;
+  drawAsher: (
+    g: RecordingWebGLGraphics,
+    asher: SimState['ashers'][number],
+    renderX?: number,
+    renderY?: number,
+    activeCount?: number,
+    lodTier?: 'elite' | 'standard' | 'swarm_lod',
+  ) => void;
+  drawBossGroundLayer: (
+    g: RecordingWebGLGraphics,
+    asher: SimState['ashers'][number],
+    renderX: number,
+    renderY: number,
+    flashVisible: boolean,
+  ) => void;
+  capturePreStepAsherSnapshots: () => void;
+  checkAshlingDebutEmergence: () => void;
+  enterUpgradePhase: () => void;
+  startNewRun: (seed: number) => void;
+  consumeSimEvents: (events: readonly unknown[]) => boolean;
+  events: { emit: (ev: string, ...args: unknown[]) => void };
+}
+
+function makePrecisionTurret(overrides: Partial<TurretSpec> = {}): TurretSpec {
+  return {
+    ...DEFAULT_TURRET_SPEC,
+    spreadRad: 0,
+    critChance: 0,
+    projectileSpeed: 6000,
+    fireRate: 12,
+    heatPerShot: 0,
+    maxHeat: 100,
+    coolRate: 0,
+    ...overrides,
+  };
+}
+
+function makeSoloTide(groups: TideConfig['groups'], tide = 6): (t: number) => TideConfig {
+  return () => ({
+    tide,
+    name: `Expansion Test Tide ${tide}`,
+    isBossTide: false,
+    intermissionTicks: 0,
+    groups,
+  });
+}
+
+describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner', () => {
+  beforeEach(() => {
+    (globalThis as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      location: { search: '' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as Record<string, unknown>).document = {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('1. Data contract: #7 slag-aegis stats, originality terms, T6 replacement, and T1-T5 zero mutation', () => {
+    expect(EXPANSION_ASHLING_IDS).toEqual(['slag-aegis', 'scorch-hexer']);
+    expect(EXPANSION_ASHLINGS).toHaveLength(2);
+
+    const aegis = EXPANSION_ASHLING_BY_ID['slag-aegis'];
+    expect(aegis).toBeDefined();
+    expect(aegis).toMatchObject({
+      id: 'slag-aegis',
+      name: '炉盾前卫',
+      archetype: 'armored',
+      hp: 42,
+      shield: 155,
+      shieldDamageReduction: 0.78,
+      speed: 44,
+      contactDamage: 11,
+      attackRange: 0,
+      attackCooldownSec: 1.5,
+      armorHardness: 0.95,
+      unshieldedHardness: 0.15,
+      shieldBlocksPierce: true,
+      knockbackResist: 0.45,
+      threatWeight: 2.3,
+      visualRadius: 20,
+      debutTide: 6,
+      debutCue: '阻穿厚盾78%减伤 · 破盾后42血一击即溃',
+      debutAccentHex: 0x67e8f9,
+      debutSteadyAccentHex: 0x5ea3cc,
+    });
+    expect(aegis!.debutCue.length).toBeLessThanOrEqual(24);
+    expect(aegis!.unshieldedHardness!).toBeLessThan(aegis!.armorHardness);
+
+    // Originality check across all expansion text fields
+    const forbidden = /僵尸|丧尸|波次|(?<![a-z])(?:zombies?|plants?|zergs?|waves?|boss(?:es)?)(?![a-z])/iu;
+    for (const def of EXPANSION_ASHLINGS) {
+      for (const txt of [def.id, def.name, def.debutTitle, def.debutCue]) {
+        expect(forbidden.test(txt), `forbidden term in "${txt}"`).toBe(false);
+      }
+    }
+
+    // Tides 1..5 are 100% untouched
+    for (let t = 1; t <= 5; t += 1) {
+      const baseTide = TIDES.find((entry) => entry.tideNumber === t)!;
+      expect(resolveExpansionTideSpawnGroups(t, baseTide.groups)).toBe(baseTide.groups);
+      expect(resolveAshlingDebutForTide(t)).toBeNull();
+    }
+
+    // Tide 6 smoothly swaps 1 slag-carapace + 2 ash-dragger into 2 slag-aegis (resolved total <= baseline)
+    expect(EXPANSION_TIDE_REPLACEMENTS[6]).toBeDefined();
+    const t6Base = TIDES.find((entry) => entry.tideNumber === 6)!;
+    const t6Resolved = resolveExpansionTideSpawnGroups(6, t6Base.groups);
+    expect(t6Resolved).not.toBe(t6Base.groups);
+    const sumByKind = (groups: typeof t6Base.groups, id: string): number =>
+      groups.filter((g) => g.ashlingId === id).reduce((acc, g) => acc + g.count, 0);
+    const baseCarapace = sumByKind(t6Base.groups, 'slag-carapace');
+    const baseDragger = sumByKind(t6Base.groups, 'ash-dragger');
+    expect(baseCarapace).toBeGreaterThanOrEqual(2);
+    expect(baseDragger).toBeGreaterThanOrEqual(2);
+    expect(sumByKind(t6Resolved, 'slag-carapace')).toBe(baseCarapace - 1);
+    expect(sumByKind(t6Resolved, 'ash-dragger')).toBe(baseDragger - 2);
+    const t6BaseSum = t6Base.groups.reduce((acc, g) => acc + g.count, 0);
+    const t6ResolvedSum = t6Resolved.reduce((acc, g) => acc + g.count, 0);
+    expect(t6ResolvedSum).toBeLessThanOrEqual(t6BaseSum);
+    const aegisGroup = t6Resolved.find((g) => g.ashlingId === 'slag-aegis');
+    expect(aegisGroup).toEqual({
+      ashlingId: 'slag-aegis',
+      count: 2,
+      startDelaySec: 0.4,
+      intervalSec: 4.5,
+    });
+
+    expect(ASHLING_DEBUT_BY_TIDE[6]?.ashlingId).toBe('slag-aegis');
+    expect(resolveAshlingDebutForTide(6)?.title).toBe('新灰者登场 · 炉盾前卫');
+  });
+
+  it('2. Yield-to-SSOT: skips replacement without duplicate spawns when baseGroups already include slag-aegis', () => {
+    const alreadyMerged = [
+      { ashlingId: 'slag-carapace', count: 1, startDelaySec: 0.5, intervalSec: 5.5 },
+      { ashlingId: 'slag-aegis', count: 3, startDelaySec: 1.0, intervalSec: 4.0 },
+      { ashlingId: 'ash-dragger', count: 40, startDelaySec: 0, intervalSec: 0.11 },
+    ] as const;
+
+    const resolved = resolveExpansionTideSpawnGroups(6, alreadyMerged);
+    expect(resolved).toBe(alreadyMerged);
+    expect(resolved.filter((g) => g.ashlingId === 'slag-aegis')).toHaveLength(1);
+    expect(resolved.find((g) => g.ashlingId === 'slag-aegis')?.count).toBe(3);
+
+    // Resolver prefers tide-sys base ashling defs, falls back to expansion defs, and guards prototype keys
+    expect(resolveAshlingDefById('slag-carapace')?.name).toBe('熔甲重灰');
+    expect(resolveAshlingDefById('slag-aegis')?.name).toBe('炉盾前卫');
+    expect(resolveAshlingDefById('unknown-ashling')).toBeUndefined();
+    expect(resolveAshlingDefById('toString')).toBeUndefined();
+    expect(resolveAshlingDefById('constructor')).toBeUndefined();
+
+    // Multi-group symmetric reduction: twin ash-dragger groups split reductions evenly (23+23 -> 22+22)
+    const twinGroups = [
+      { ashlingId: 'slag-carapace', count: 2, startDelaySec: 0, intervalSec: 4 },
+      { ashlingId: 'ash-dragger', count: 23, startDelaySec: 0, intervalSec: 0.2 },
+      { ashlingId: 'ash-dragger', count: 23, startDelaySec: 0.1, intervalSec: 0.2 },
+    ] as const;
+    const twinResolved = resolveExpansionTideSpawnGroups(6, twinGroups);
+    const draggerCounts = twinResolved
+      .filter((g) => g.ashlingId === 'ash-dragger')
+      .map((g) => g.count);
+    expect(draggerCounts).toEqual([22, 22]);
+  });
+
+  it('3. Combat feel shift & armorShred contrast: slag-aegis 42 HP / 155 shield @ 78% DR + 0.95->0.15 hardness + 6-turret matchup contrast', () => {
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+    const carapaceSpec = makeDataAsherSpec('slag-carapace', 1);
+    expect(aegisSpec.maxHp).toBe(42);
+    expect(aegisSpec.maxShield).toBe(155);
+    expect(aegisSpec.hardness).toBe(0.95);
+    expect(aegisSpec.unshieldedHardness).toBe(0.15);
+
+    // A. Low-shred turret vs high-shred turret shield-break shot count comparison (40 dmg guarantees distinct post-break hit)
+    const runBreakTest = (baseArmorShred: number) => {
+      const state = createSimState(9101, {
+        totalTides: 1,
+        enableUpgrades: false,
+        baseArmorShred,
+        turretSpec: makePrecisionTurret({ damage: 40 }),
+        tideProvider: makeSoloTide([
+          {
+            spec: aegisSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ]),
+      });
+
+      stepSim(state, { aimX: TURRET_X, aimY: 320, holdFire: false });
+      const aegis = state.ashers[0]!;
+      aegis.y = 320;
+      aegis.vy = 0;
+      aegis.speed = 0;
+
+      const hits: HitEvent[] = [];
+      let shieldBreakHitIdx = -1;
+      let shotsToBreak = 0;
+      let killed = false;
+
+      for (let shot = 0; shot < 30 && !killed; shot += 1) {
+        const shieldBefore = aegis.shield;
+        state.turret.fireCooldown = 0;
+        for (let t = 0; t < 10; t += 1) {
+          const evs = stepSim(state, { aimX: aegis.x, aimY: aegis.y, holdFire: t === 0 });
+          const hit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === aegis.id);
+          if (hit) {
+            hits.push(hit);
+            if (shieldBefore > 0) {
+              shotsToBreak += 1;
+              if (aegis.shield <= 0 && shieldBreakHitIdx === -1) {
+                shieldBreakHitIdx = hits.length - 1;
+              }
+            }
+          }
+          if (evs.some((e) => e.type === 'kill' && e.targetId === aegis.id)) {
+            killed = true;
+            break;
+          }
+          if (hit) {
+            break;
+          }
+        }
+      }
+
+      return { hits, shieldBreakHitIdx, shotsToBreak, killed, aegis };
+    };
+
+    const lowShred = runBreakTest(0);
+    const highShred = runBreakTest(0.65);
+
+    expect(lowShred.killed).toBe(true);
+    expect(highShred.killed).toBe(true);
+    // Low shred: 40 * (1 - 0.78) = 8.8 shield dmg/shot => 18 shots to crack 155 shield (zero HP lock!)
+    // High shred (0.65): effective DR = 0.78 * 0.35 = 0.273 => 29.08 dmg/shot => 6 shots to crack
+    expect(lowShred.hits[0]!.shieldDamage).toBeCloseTo(8.8, 4);
+    expect(highShred.hits[0]!.shieldDamage).toBeCloseTo(29.08, 4);
+    expect(highShred.shotsToBreak).toBeLessThan(lowShred.shotsToBreak);
+
+    // Shielded hit vs post-shield-break hit hardness & flash feel jump
+    const shieldedHit = lowShred.hits[0]!;
+    expect(shieldedHit.hardness).toBeCloseTo(0.95, 5);
+    expect(shieldedHit.flashMs).toBeLessThanOrEqual(40);
+
+    // Post-shield-break hit (shot 18 leaves 26.55 HP -> shot 19 strikes exposed core!)
+    const postBreakHit = lowShred.hits[lowShred.shieldBreakHitIdx + 1]!;
+    expect(postBreakHit).toBeDefined();
+    expect(postBreakHit.hardness).toBeCloseTo(0.15, 5);
+    expect(postBreakHit.flashMs).toBe(73);
+    expect(postBreakHit.flashMs).toBeGreaterThan(shieldedHit.flashMs + 25);
+
+    // HitFlashController duration jumps cleanly from ~35ms (shielded hard) to 90ms (unshielded soft)
+    const flashCtrl = new HitFlashController();
+    const shieldedFlashMs = flashCtrl.trigger('aegis-1', shieldedHit.hardness, shieldedHit.armorMitigated > 0);
+    const unshieldedFlashMs = flashCtrl.trigger('aegis-2', postBreakHit.hardness, postBreakHit.armorMitigated > 0);
+    expect(shieldedFlashMs).toBeLessThanOrEqual(36);
+    expect(unshieldedFlashMs).toBe(90);
+
+    // B. @tide-sys [10:50] 42/155@78% turret matchup verification:
+    //    (1) ashrain (38% shred) vs ridgebreaker (68% shred) break contrast (zero HP lock)
+    const runTurretKillsTarget = (
+      turretId: 'ashrain' | 'ridgebreaker' | 'cinderlob',
+      targetSpec: typeof aegisSpec,
+      targetY = 380,
+    ) => {
+      const opts = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+      const state = createSimState(9105, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        baseArmorShred: opts.baseArmorShred,
+        turretSpec: {
+          ...opts.turretSpec,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          heatPerShot: 0,
+        },
+        tideProvider: makeSoloTide([
+          { spec: targetSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        ]),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: targetY, holdFire: false });
+      const target = state.ashers[0]!;
+      target.x = TURRET_X;
+      target.y = targetY;
+      target.vx = 0;
+      target.vy = 0;
+      target.speed = 0;
+      let shotsFired = 0;
+      let hitsToBreak = 0;
+      let totalHits = 0;
+      let killed = false;
+      for (let t = 0; t < 360 && !killed; t += 1) {
+        const shieldBefore = target.shield;
+        const evs = stepSim(state, { aimX: target.x, aimY: target.y, holdFire: true });
+        for (let i = 0; i < evs.length; i += 1) {
+          const ev = evs[i]!;
+          if (ev.type === 'fire') {
+            shotsFired += 1;
+          } else if (ev.type === 'hit' && ev.targetId === target.id) {
+            totalHits += 1;
+          }
+        }
+        if (shieldBefore > 0 && target.shield <= 0 && hitsToBreak === 0) {
+          hitsToBreak = totalHits;
+        }
+        if (evs.some((e) => e.type === 'kill' && e.targetId === target.id)) {
+          killed = true;
+        }
+      }
+      return { shotsFired, hitsToBreak, killed };
+    };
+
+    const ashrainVsAegis = runTurretKillsTarget('ashrain', aegisSpec);
+    const ridgeVsAegis = runTurretKillsTarget('ridgebreaker', aegisSpec);
+    expect(ashrainVsAegis.killed).toBe(true);
+    expect(ridgeVsAegis.killed).toBe(true);
+    expect(ridgeVsAegis.hitsToBreak).toBe(3);
+    expect(ashrainVsAegis.hitsToBreak).toBeGreaterThan(ridgeVsAegis.hitsToBreak * 4);
+
+    //    (2) cinderlob kills slag-aegis in 3 shots (direct + burn) vs slag-carapace requiring >= 4 shots
+    const cinderVsAegis = runTurretKillsTarget('cinderlob', aegisSpec);
+    const cinderVsCarapace = runTurretKillsTarget('cinderlob', carapaceSpec);
+    expect(cinderVsAegis.killed).toBe(true);
+    expect(cinderVsCarapace.killed).toBe(true);
+    expect(cinderVsAegis.shotsFired).toBe(3);
+    expect(cinderVsCarapace.shotsFired).toBeGreaterThanOrEqual(4);
+
+    //    (3) mawbore close-range (within 220 road units) 5-pellet burst breaks 155 shield in 1 shot leaving exposed core!
+    const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+    const mawState = createSimState(9106, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: mawOpts.baseArmorShred,
+      turretSpec: {
+        ...mawOpts.turretSpec,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+      },
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    stepSim(mawState, { aimX: TURRET_X, aimY: 700, holdFire: false });
+    const closeAegis = mawState.ashers[0]!;
+    closeAegis.x = TURRET_X;
+    closeAegis.y = 700; // 160px from TURRET_Y (860) = 213.3 road units < 220 optimalRangeMax
+    closeAegis.vx = 0;
+    closeAegis.vy = 0;
+    closeAegis.speed = 0;
+    stepSim(mawState, { aimX: TURRET_X, aimY: 700, holdFire: true });
+    for (let t = 0; t < 25 && mawState.projectiles.length > 0; t += 1) {
+      stepSim(mawState, { aimX: TURRET_X, aimY: 700, holdFire: false });
+    }
+    expect(closeAegis.shield).toBe(0);
+    expect(closeAegis.hp).toBeGreaterThan(0);
+    expect(closeAegis.hp).toBeLessThan(closeAegis.maxHp);
+    expect(closeAegis.hardness).toBeCloseTo(0.15, 5);
+
+    // Regression guard: slag-carapace without unshieldedHardness retains 0.9 * 0.75 = 0.675 after break
+    const carapaceHardness = computeAshlingEffectiveHardness(
+      {
+        kind: 'slag-carapace',
+        tidebringerId: undefined,
+        hardness: 0.9,
+        baseHardness: 0.9,
+        unshieldedHardness: undefined,
+        armor: 0,
+        shield: 0,
+        maxShield: 155,
+      },
+      computeHardness,
+    );
+    expect(carapaceHardness).toBeCloseTo(0.675, 5);
+  });
+
+  it('4. ?tide=6 deterministic replay: spawns slag-aegis cleanly, bit-identical twin hashes, JSON round-trip, unshieldedHardness hash sensitivity', () => {
+    const t6Config = getDefaultTideConfig(6);
+    expect(t6Config.groups.some((g) => g.spec.id === 'slag-aegis' && g.count === 2)).toBe(true);
+
+    const runTide6 = (seed: number) => {
+      const state = createSimState(seed, { startTide: 6, enableUpgrades: true });
+      const hashes: string[] = [hashSimState(state)];
+      let sawSlagAegis = false;
+
+      for (let t = 0; t < 240; t += 1) {
+        const target = state.ashers
+          .filter((a) => a.hp > 0)
+          .sort((a, b) => b.y - a.y)[0];
+        stepSim(state, {
+          aimX: target?.x ?? TURRET_X,
+          aimY: target?.y ?? 260,
+          holdFire: target !== undefined && t % 5 !== 0,
+        });
+        if (state.ashers.some((a) => a.kind === 'slag-aegis')) {
+          sawSlagAegis = true;
+        }
+        hashes.push(hashSimState(state));
+      }
+
+      const roundTripped = JSON.parse(JSON.stringify(state)) as SimState;
+      expect(hashSimState(roundTripped)).toBe(hashSimState(state));
+      return { state, hashes, sawSlagAegis };
+    };
+
+    const runA = runTide6(20261130);
+    const runB = runTide6(20261130);
+    expect(runA.sawSlagAegis).toBe(true);
+    expect(runA.hashes).toEqual(runB.hashes);
+
+    // Mutating unshieldedHardness on a live asher MUST change hashSimState
+    const liveAegis = runA.state.ashers.find((a) => a.kind === 'slag-aegis');
+    expect(liveAegis).toBeDefined();
+    const baseHash = hashSimState(runA.state);
+    const prevUh = liveAegis!.unshieldedHardness;
+    liveAegis!.unshieldedHardness = 0.42;
+    expect(hashSimState(runA.state)).not.toBe(baseHash);
+    liveAegis!.unshieldedHardness = prevUh;
+    expect(hashSimState(runA.state)).toBe(baseHash);
+
+    // Mutating unshieldedHardness on a pendingSpawn spec MUST change hashSimState
+    const freshT6 = createSimState(20261130, { startTide: 6, enableUpgrades: false });
+    const pendingIdx = freshT6.tideState.pendingSpawns.findIndex((p) => p.spec.id === 'slag-aegis');
+    expect(pendingIdx).toBeGreaterThanOrEqual(0);
+    const baseFreshHash = hashSimState(freshT6);
+    const origEntry = freshT6.tideState.pendingSpawns[pendingIdx]!;
+    freshT6.tideState.pendingSpawns[pendingIdx] = {
+      ...origEntry,
+      spec: { ...origEntry.spec, unshieldedHardness: 0.77 },
+    };
+    expect(hashSimState(freshT6)).not.toBe(baseFreshHash);
+  });
+
+  it('5. Slag-Aegis visuals & shield-shatter FX: flat-chamfered 2.72r+ barricade <=38 tris, hull contraction, zero 0x67e8f9 when broken, NaN guard, batched shatter, WCAG >= 3.0:1, monotonic 0/25/50/100%', () => {
+    const r = 20;
+    const shieldedVerts = new Float64Array(24);
+    const brokenVerts = new Float64Array(24);
+
+    const shieldedCount = writeExpansionAshlingHullVerts(
+      { kind: 'slag-aegis', shield: 155, maxShield: 155 },
+      270,
+      360,
+      r,
+      0,
+      shieldedVerts,
+    );
+    const brokenCount = writeExpansionAshlingHullVerts(
+      { kind: 'slag-aegis', shield: 0, maxShield: 155 },
+      270,
+      360,
+      r,
+      0,
+      brokenVerts,
+    );
+    expect(shieldedCount).toBe(6);
+    expect(brokenCount).toBe(8);
+    expect(
+      writeExpansionAshlingHullVerts(
+        { kind: 'slag-carapace', shield: 155, maxShield: 155 },
+        270,
+        360,
+        r,
+        0,
+        brokenVerts,
+      ),
+    ).toBe(0);
+
+    const measureSpanX = (verts: Float64Array, count: number): number => {
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < count; i += 1) {
+        const x = verts[i * 2]!;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+      return maxX - minX;
+    };
+    const shieldedWidth = measureSpanX(shieldedVerts, shieldedCount);
+    const brokenWidth = measureSpanX(brokenVerts, brokenCount);
+    expect(shieldedWidth).toBeCloseTo(r * 2.4, 3);
+    expect(brokenWidth).toBeCloseTo(r * 1.44, 3);
+    expect(brokenWidth).toBeLessThanOrEqual(shieldedWidth * 0.64); // >= 36% narrower on break
+
+    // Shielded overlay draws broad flat-chamfered barricade (>= 2.6r wide, <= 38 overlay tris)
+    // with >= 12 dark-steel & >= 12 cyan triangles below cy + 0.5r and 0 strokePath
+    const g = new RecordingWebGLGraphics();
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 155, maxShield: 155 },
+      270,
+      360,
+      r,
+      0,
+      true,
+      1,
+      200,
+    );
+    expect(g.strokePathCount).toBe(0);
+    expect(g.triangles.length).toBeLessThanOrEqual(38);
+    expect(g.triangles.length).toBe(30); // 12 dark-steel + 12 cyan bevel + 6 gold barricade bolts
+    const darkWallTris = g.triangles.filter(
+      (t) => t.color === 0x1e293b && (t.y0 + t.y1 + t.y2) / 3 > 360 + r * 0.5,
+    );
+    const cyanWallTris = g.triangles.filter(
+      (t) => t.color === 0x67e8f9 && (t.y0 + t.y1 + t.y2) / 3 > 360 + r * 0.5,
+    );
+    expect(darkWallTris.length).toBeGreaterThanOrEqual(12);
+    expect(cyanWallTris.length).toBeGreaterThanOrEqual(12);
+    let minWallX = Number.POSITIVE_INFINITY;
+    let maxWallX = Number.NEGATIVE_INFINITY;
+    for (const tri of cyanWallTris) {
+      for (const x of [tri.x0, tri.x1, tri.x2]) {
+        if (x < minWallX) minWallX = x;
+        if (x > maxWallX) maxWallX = x;
+      }
+    }
+    expect(maxWallX - minWallX).toBeGreaterThanOrEqual(r * 2.6);
+
+    // NaN radius guard emits 0 triangles cleanly
+    g.clear();
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+      270,
+      360,
+      Number.NaN,
+      0,
+      true,
+      1,
+      200,
+    );
+    expect(g.triangles).toHaveLength(0);
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 0, maxShield: 190 },
+      270,
+      360,
+      Number.NaN,
+      0,
+      true,
+      1,
+      200,
+    );
+    expect(g.triangles).toHaveLength(0);
+
+    // Shielded barricade cyan bevel & gold bolts honor Flash-OFF steady (#5ea3cc / #d99226)
+    // and strict 0/25/50/100% WCAG & independent monotonic luminance curves
+    const cyanRimLums: number[] = [];
+    const goldStudLums: number[] = [];
+    for (const [fOn, fInt] of [
+      [false, 0],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 1.0],
+    ] as const) {
+      g.clear();
+      drawSlagAegisDetailOverlay(
+        g,
+        { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+        270,
+        360,
+        r,
+        0,
+        fOn,
+        fInt,
+        200,
+      );
+      expect(g.strokePathCount).toBe(0);
+      expect(g.triangles.length).toBeLessThanOrEqual(38);
+      const shieldHighlights = g.triangles.filter(
+        (t) =>
+          t.color !== 0x1e293b &&
+          t.color !== 0x475569 &&
+          t.color !== 0x94a3b8 &&
+          (t.y0 + t.y1 + t.y2) / 3 > 360 + r * 0.5,
+      );
+      // Separate cool cyan barricade bevel (b > r) from warm gold diamond bolts (r > b)
+      const cyanRimTris = shieldHighlights.filter((t) => (t.color & 0xff) > ((t.color >>> 16) & 0xff));
+      const goldStudTris = shieldHighlights.filter((t) => ((t.color >>> 16) & 0xff) > (t.color & 0xff));
+      expect(cyanRimTris.length).toBe(12);
+      expect(goldStudTris.length).toBe(6);
+      if (!fOn) {
+        expect(cyanRimTris.every((t) => t.color === 0x5ea3cc)).toBe(true);
+        expect(goldStudTris.every((t) => t.color === 0xd99226)).toBe(true);
+      } else if (fInt === 1) {
+        expect(cyanRimTris.every((t) => t.color === 0x67e8f9)).toBe(true);
+        expect(goldStudTris.every((t) => t.color === 0xfde68a)).toBe(true);
+      }
+      for (const t of shieldHighlights) {
+        expect(contrastRatioHex(t.color, t.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+      cyanRimLums.push(
+        Math.max(...cyanRimTris.map((t) => hexRelLum(blendOverBg(t.color, t.alpha, ASPHALT_HEX)))),
+      );
+      goldStudLums.push(
+        Math.max(...goldStudTris.map((t) => hexRelLum(blendOverBg(t.color, t.alpha, ASPHALT_HEX)))),
+      );
+    }
+    for (let i = 1; i < cyanRimLums.length; i += 1) {
+      expect(cyanRimLums[i]!).toBeGreaterThanOrEqual(cyanRimLums[i - 1]! - 1e-6);
+      expect(goldStudLums[i]!).toBeGreaterThanOrEqual(goldStudLums[i - 1]! - 1e-6);
+    }
+
+    // Unshielded overlay: pulse < 2.0 Hz, zero 0x67e8f9, steady Flash-OFF, WCAG >= 3.0:1, monotonic 0/25/50/100%
+    expect(SLAG_AEGIS_CORE_PULSE_HZ).toBeLessThan(2.0);
+    const gOffT0 = new RecordingWebGLGraphics();
+    const gOffT1 = new RecordingWebGLGraphics();
+    drawSlagAegisDetailOverlay(gOffT0, { kind: 'slag-aegis', shield: 0, maxShield: 190 }, 270, 360, r, 0, false, 0, 0);
+    drawSlagAegisDetailOverlay(gOffT1, { kind: 'slag-aegis', shield: 0, maxShield: 190 }, 270, 360, r, 0, false, 0, 333);
+    expect(gOffT0.strokePathCount).toBe(0);
+    expect(gOffT0.triangles.filter((t) => t.color === 0x67e8f9)).toHaveLength(0);
+    expect(gOffT0.triangles).toEqual(gOffT1.triangles); // strictly steady Flash-OFF
+
+    const coreLums: number[] = [];
+    for (const [fOn, fInt] of [
+      [false, 0],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 1.0],
+    ] as const) {
+      g.clear();
+      drawSlagAegisDetailOverlay(
+        g,
+        { kind: 'slag-aegis', shield: 0, maxShield: 190 },
+        270,
+        360,
+        r,
+        0,
+        fOn,
+        fInt,
+        166, // near peak of 1.5 Hz pulse
+      );
+      expect(g.strokePathCount).toBe(0);
+      expect(g.triangles.filter((t) => t.color === 0x67e8f9)).toHaveLength(0);
+      const warmCoreTris = g.triangles.filter((t) => t.color !== 0x1b1412);
+      expect(warmCoreTris.length).toBeGreaterThan(8);
+      for (const t of warmCoreTris) {
+        expect(contrastRatioHex(t.color, t.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+      coreLums.push(
+        Math.max(...warmCoreTris.map((t) => hexRelLum(blendOverBg(t.color, t.alpha, ASPHALT_HEX)))),
+      );
+    }
+    for (let i = 1; i < coreLums.length; i += 1) {
+      expect(coreLums[i]!).toBeGreaterThanOrEqual(coreLums[i - 1]! - 1e-6);
+    }
+
+    // AshlingShieldShatterPool lifecycle, bounded capacity, WCAG >= 3.0:1, monotonicity, zero strokePath
+    const pool = new AshlingShieldShatterPool();
+    for (let k = 0; k < MAX_SHIELD_SHATTER_BURSTS + 3; k += 1) {
+      pool.triggerShieldShatter(200 + k * 10, 320, 20);
+    }
+    expect(pool.getActiveCount()).toBe(MAX_SHIELD_SHATTER_BURSTS);
+    pool.reset();
+    expect(pool.getActiveCount()).toBe(0);
+
+    pool.triggerShieldShatter(270, 360, 20);
+    expect(pool.getActiveCount()).toBe(1);
+
+    const shatterLums: number[] = [];
+    for (const [fOn, fInt] of [
+      [false, 0],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 1.0],
+    ] as const) {
+      g.clear();
+      pool.draw(g, fOn, fInt);
+      expect(g.strokePathCount).toBe(0);
+      expect(g.triangles.length).toBeGreaterThanOrEqual(32 + 4 * 6); // 16-seg ring + 4 shards
+      const highlightTris = g.triangles.filter(
+        (t) => t.color !== 0x1e293b && t.color !== 0x475569,
+      );
+      expect(highlightTris.length).toBeGreaterThanOrEqual(32);
+      for (const t of highlightTris) {
+        expect(contrastRatioHex(t.color, t.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+      shatterLums.push(
+        Math.max(...highlightTris.map((t) => hexRelLum(blendOverBg(t.color, t.alpha, ASPHALT_HEX)))),
+      );
+    }
+    for (let i = 1; i < shatterLums.length; i += 1) {
+      expect(shatterLums[i]!).toBeGreaterThanOrEqual(shatterLums[i - 1]! - 1e-6);
+    }
+
+    // Ring expires cleanly at SHIELD_SHATTER_RING_LIFE_MS while shards continue until SHIELD_SHATTER_LIFE_MS
+    // Batched color passes: 3 fillStyle switches for 4 shards (down from 12)
+    pool.update(SHIELD_SHATTER_RING_LIFE_MS);
+    expect(pool.getActiveCount()).toBe(1);
+    g.clear();
+    pool.draw(g, true, 1);
+    expect(g.triangles.length).toBe(4 * 6); // 4 shards x 3 quads x 2 tris, ring gone!
+    expect(g.fillStyleCallCount).toBe(3); // 3 batched color passes across all 4 shards
+    pool.update(SHIELD_SHATTER_LIFE_MS - SHIELD_SHATTER_RING_LIFE_MS + 1);
+    expect(pool.getActiveCount()).toBe(0);
+
+    // Guardrail + top/bottom/corner clipping: NEVER bleeds outside [ROAD_LEFT, ROAD_RIGHT] x [74, 820]
+    const clipBounds = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: 74, maxY: 820 };
+    pool.triggerShieldShatter(ROAD_LEFT + 12, 84, 20);
+    pool.triggerShieldShatter(ROAD_RIGHT - 12, 84, 20);
+    pool.triggerShieldShatter(ROAD_LEFT + 12, 810, 20);
+    pool.triggerShieldShatter(ROAD_RIGHT - 12, 810, 20);
+    pool.update(120);
+    g.clear();
+    pool.draw(g, true, 1, clipBounds);
+    expect(g.strokePathCount).toBe(0);
+    expect(g.triangles.length).toBeGreaterThan(20);
+    for (const tri of g.triangles) {
+      for (const x of [tri.x0, tri.x1, tri.x2]) {
+        expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+      }
+      for (const y of [tri.y0, tri.y1, tri.y2]) {
+        expect(y).toBeGreaterThanOrEqual(74 - 1e-6);
+        expect(y).toBeLessThanOrEqual(820 + 1e-6);
+      }
+    }
+
+    // Degenerate / NaN / +Infinity radius & stride safety in drawSlagAegisDetailOverlay
+    g.clear();
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+      270,
+      360,
+      Number.NaN,
+      0,
+      true,
+      1,
+      200,
+    );
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+      270,
+      360,
+      Number.POSITIVE_INFINITY,
+      0,
+      true,
+      1,
+      200,
+    );
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 0, maxShield: 190 },
+      270,
+      360,
+      Number.POSITIVE_INFINITY,
+      0,
+      true,
+      1,
+      200,
+    );
+    expect(g.triangles).toHaveLength(0);
+    expect(g.rects).toHaveLength(0);
+
+    // Non-finite stride is sanitized to 0 (all emitted rects/triangles stay finite)
+    g.clear();
+    drawSlagAegisDetailOverlay(
+      g,
+      { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+      270,
+      360,
+      r,
+      Number.NaN,
+      true,
+      1,
+      200,
+    );
+    expect(g.triangles.length).toBeGreaterThan(0);
+    expect(g.rects.length).toBeGreaterThan(0);
+    for (const rect of g.rects) {
+      expect(Number.isFinite(rect.x) && Number.isFinite(rect.y)).toBe(true);
+    }
+
+    // Degenerate / NaN clipBounds safely skips all triangles
+    g.clear();
+    pool.draw(g, true, 1, { minX: 490, maxX: 50, minY: 74, maxY: 820 });
+    pool.draw(g, true, 1, { minX: Number.NaN, maxX: 490, minY: 74, maxY: 820 });
+    expect(g.triangles).toHaveLength(0);
+    pool.reset();
+  });
+
+  it('6. Debut banner arrival-synced trigger (onSpeciesEmerged), compact h=46 plate WCAG/monotonicity, and AshtideScene ?tide=6 lifecycle', () => {
+    expect(ASHLING_DEBUT_PLATE_HEIGHT).toBe(46);
+    expect(ASHLING_DEBUT_CLEAR_Y).toBe(ASHLING_DEBUT_PLATE_BASE_Y + ASHLING_DEBUT_PLATE_HEIGHT + 4);
+    expect(ASHLING_DEBUT_CLEAR_Y).toBe(124);
+
+    const ctrl = new AshlingDebutBannerController();
+    const ref0 = ctrl.getViewState();
+    expect(ref0.active).toBe(false);
+
+    // onSpeciesEmerged does NOT fire on empty highway, offscreen or banner-occluded asher (y - r < ASHLING_DEBUT_CLEAR_Y),
+    // non-finite / negative radius, dead asher, non-debut tide, or stress mode
+    expect(ctrl.onSpeciesEmerged(6, [], ASHLING_DEBUT_CLEAR_Y, false)).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: -20, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: TOP_ENGAGE_Y - 19, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: ASHLING_DEBUT_CLEAR_Y + 19.9, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: Number.NaN, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: 180, radius: -5 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 0, y: 160, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        1,
+        [{ kind: 'slag-aegis', hp: 34, y: 160, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: 160, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        true,
+      ),
+    ).toBe(false);
+    expect(ctrl.getViewState().active).toBe(false);
+
+    // Fires on the exact tick a live slag-aegis clears below the banner (y - r >= ASHLING_DEBUT_CLEAR_Y => y >= 144 for r=20);
+    // second call in same run is ignored; zero-GC reused scratch
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [
+          { kind: 'ash-dragger', hp: 30, y: 200, radius: 12 },
+          { kind: 'slag-aegis', hp: 34, y: ASHLING_DEBUT_CLEAR_Y + 20, radius: 20 },
+        ],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: 180, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(false);
+    const ref1 = ctrl.getViewState();
+    expect(ref1).toBe(ref0);
+    expect(ref1.active).toBe(true);
+    expect(ref1.ashlingId).toBe('slag-aegis');
+    expect(ref1.title).toBe('新灰者登场 · 炉盾前卫');
+    expect(ref1.plateHeight).toBe(46);
+
+    // Never overlaps top HUD bar (y=0..67) across ENTIRE lifecycle (t=0, fade-in, hold, fade-out)
+    expect(ref1.plateY).toBeGreaterThanOrEqual(68);
+    for (const stepMs of [10, 30, 40, ASHLING_DEBUT_FADE_IN_MS - 80]) {
+      ctrl.update(stepMs);
+      expect(ctrl.getViewState().plateY).toBeGreaterThanOrEqual(68);
+    }
+    expect(ctrl.getViewState().alpha).toBeCloseTo(1, 5);
+    expect(ctrl.getViewState().plateY).toBe(ASHLING_DEBUT_PLATE_BASE_Y);
+
+    // Plate rendering across 0/25/50/100%: zero strokePath, WCAG >= 3.0:1, monotonic luminance
+    const g = new RecordingWebGLGraphics();
+    const plateAccentLums: number[] = [];
+    for (const [fOn, fInt] of [
+      [false, 0],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 1.0],
+    ] as const) {
+      g.clear();
+      drawAshlingDebutBannerPlate(g, ctrl.getViewState(), 540, fOn, fInt);
+      expect(g.strokePathCount).toBe(0);
+      expect(g.rects.length).toBeGreaterThanOrEqual(5);
+      const accentRects = g.rects.filter((r) => r.color !== 0x0c0f15);
+      expect(accentRects.length).toBeGreaterThanOrEqual(4);
+      for (const rect of accentRects) {
+        expect(contrastRatioHex(rect.color, rect.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+      plateAccentLums.push(
+        Math.max(...accentRects.map((r) => hexRelLum(blendOverBg(r.color, r.alpha, ASPHALT_HEX)))),
+      );
+    }
+    for (let i = 1; i < plateAccentLums.length; i += 1) {
+      expect(plateAccentLums[i]!).toBeGreaterThanOrEqual(plateAccentLums[i - 1]! - 1e-6);
+    }
+
+    // Advances cleanly through hold & fade-out (plateY >= 68 throughout) and expires at ASHLING_DEBUT_TOTAL_MS
+    ctrl.update(ASHLING_DEBUT_HOLD_MS + 100);
+    expect(ctrl.getViewState().active).toBe(true);
+    expect(ctrl.getViewState().alpha).toBeLessThan(1);
+    expect(ctrl.getViewState().plateY).toBeGreaterThanOrEqual(68);
+    ctrl.update(260);
+    expect(ctrl.getViewState().plateY).toBeGreaterThanOrEqual(68);
+    ctrl.update(ASHLING_DEBUT_TOTAL_MS);
+    expect(ctrl.getViewState().active).toBe(false);
+
+    // Reset allows triggering again on a new run
+    ctrl.reset();
+    expect(
+      ctrl.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: ASHLING_DEBUT_CLEAR_Y + 20, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(true);
+
+    // Real AshtideScene integration with ?tide=6: does NOT fire on empty t=0 highway or while behind banner (y=74..120);
+    // triggers on the exact tick slag-aegis clears below ASHLING_DEBUT_CLEAR_Y (y - r >= 124) unobstructed!
+    (globalThis as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      location: { search: '?tide=6&seed=777' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    s.worldGfx = new RecordingWebGLGraphics();
+    s.fxGfx = new RecordingWebGLGraphics();
+    s.hudGfx = new RecordingWebGLGraphics();
+
+    expect(s.sim.tide).toBe(6);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+
+    // Advance Tide 6 until first slag-aegis fully clears below ASHLING_DEBUT_CLEAR_Y (124)
+    let emergedAtTick = -1;
+    let firstAegisYOnTrigger = Number.NEGATIVE_INFINITY;
+    for (let tick = 1; tick <= 600; tick += 1) {
+      scene.update(tick * 17, FIXED_DT_MS);
+      const aegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis');
+      const bannerActive = s.ashlingDebutBanner.getViewState().active;
+      if (aegis === undefined || aegis.y - aegis.radius < ASHLING_DEBUT_CLEAR_Y) {
+        expect(bannerActive).toBe(false);
+      } else {
+        expect(bannerActive).toBe(true);
+        emergedAtTick = tick;
+        firstAegisYOnTrigger = aegis.y;
+        break;
+      }
+    }
+    expect(emergedAtTick).toBeGreaterThan(120); // startDelaySec=0.4 + march until top edge clears y=124
+    expect(firstAegisYOnTrigger - 20).toBeGreaterThanOrEqual(ASHLING_DEBUT_CLEAR_Y);
+    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(128); // 120 + 8
+
+    // Banner remains active while slag-aegis advances unobstructed below the banner plate
+    for (let step = 1; step <= 120; step += 1) {
+      scene.update((emergedAtTick + step) * 17, FIXED_DT_MS);
+    }
+    const advancingAegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis');
+    expect(advancingAegis).toBeDefined();
+    expect(advancingAegis!.y).toBeGreaterThan(160);
+    expect(advancingAegis!.y).toBeLessThan(320);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+
+    // Routine toast suppression while debut banner is active (prove real active routine banner gets suppressed)
+    const onboardingProbe = s as unknown as {
+      bannerTimerMs: number;
+      onboardingFlow: OnboardingFlowController;
+      isDevJumpMode: () => boolean;
+      showBanner: (message: string, durationMs: number) => void;
+    };
+    const origBannerTimerMs = onboardingProbe.bannerTimerMs;
+    const origOnboardingFlow = onboardingProbe.onboardingFlow;
+    onboardingProbe.showBanner('第 6 潮 来袭', 800);
+    expect(s.bannerLabel.visible).toBe(true);
+    s.hudGfx.clear();
+    s.renderHud();
+    expect(s.hudGfx.strokePathCount).toBe(0);
+    expect(s.ashlingDebutTitleLabel.visible).toBe(true);
+    expect(s.ashlingDebutCueLabel.visible).toBe(true);
+    expect(s.bannerLabel.visible).toBe(false); // suppressed while debut banner owns y=[74..120]
+    expect(s.hudGfx.rects.filter((rect) => rect.color === 0x0c0e13)).toHaveLength(0); // zero routine banner plate drawn
+    expect(s.onboardingStepTagLabel.visible).toBe(false); // onboarding HUD suppressed during Debut
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+
+    // True positive + negative guard: with routine banner expired (bannerTimerMs=0) and a real enabled
+    // OnboardingFlowController on a non-dev-jump run, Debut Banner suppresses onboarding HUD while active,
+    // and dismissing Debut immediately reveals the onboarding banner (proving no false-positive masking).
+    const devJumpSpy = vi.spyOn(onboardingProbe, 'isDevJumpMode').mockReturnValue(false);
+    onboardingProbe.bannerTimerMs = 0;
+    onboardingProbe.onboardingFlow = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+      disabled: false,
+    });
+    s.renderHud();
+    expect(s.ashlingDebutTitleLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+
+    // Reverse check: dismissing Debut immediately exposes the real onboarding banner
+    s.ashlingDebutBanner.dismiss();
+    s.renderHud();
+    expect(s.ashlingDebutTitleLabel.visible).toBe(false);
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // Restore scene state & re-arm Tide 6 debut banner for subsequent Boss HUD mutual-exclusion check
+    devJumpSpy.mockRestore();
+    onboardingProbe.bannerTimerMs = origBannerTimerMs;
+    onboardingProbe.onboardingFlow = origOnboardingFlow;
+    s.ashlingDebutBanner.reset();
+    expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+
+    // When Boss HUD (bossWarning or bossBar) activates, debut labels hide with zero overlap
+    s.bossBarBoundsApplied = true;
+    s.bossWarningPlateBottomY = 284;
+    const bossPres = (
+      s as unknown as {
+        bossPresentation: {
+          getState: () => {
+            warning: { warningActive: boolean; bannerAlpha: number };
+            bar: { visible: boolean; alpha: number };
+          };
+        };
+      }
+    ).bossPresentation;
+    const origGetState = bossPres.getState.bind(bossPres);
+    vi.spyOn(bossPres, 'getState').mockReturnValue({
+      ...origGetState(),
+      bar: { ...origGetState().bar, visible: true, alpha: 1 },
+    } as ReturnType<typeof origGetState>);
+    s.renderHud();
+    expect(s.ashlingDebutTitleLabel.visible).toBe(false);
+    expect(s.ashlingDebutCueLabel.visible).toBe(false);
+    vi.restoreAllMocks();
+    s.bossBarBoundsApplied = false;
+    s.bossWarningPlateBottomY = 0;
+
+    // Breaking a slag-aegis shield in real AshtideScene.update triggers ashlingShatterPool cleanly (non-lethal break leaves core alive)
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+    s.sim = createSimState(8801, {
+      totalTides: 1,
+      enableUpgrades: false,
+      baseArmorShred: 1,
+      turretSpec: makePrecisionTurret({ damage: 170 }),
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 2, spawnIntervalTicks: 120, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    // Advance past any prior hitstop window so the solo slag-aegis spawns deterministically
+    for (let w = 0; w < 6 && s.sim.ashers.length === 0; w += 1) {
+      scene.update(16 + w * 20, FIXED_DT_MS);
+    }
+    const liveAegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis')!;
+    expect(liveAegis).toBeDefined();
+    liveAegis.y = 320;
+    s.aimX = liveAegis.x;
+    s.aimY = liveAegis.y;
+    s.pointerDownLeft = true;
+
+    let shattered = false;
+    for (let step = 0; step < 12; step += 1) {
+      scene.update(50 + step * 17, FIXED_DT_MS);
+      if (s.ashlingShatterPool.getActiveCount() > 0) {
+        shattered = true;
+        break;
+      }
+    }
+    expect(shattered).toBe(true);
+    expect(s.fxGfx.strokePathCount).toBe(0);
+
+    // One-shot shield-break kill (damage=300, shred=1) AND DoT kill-only event BOTH trigger shatter cleanly
+    s.ashlingShatterPool.reset();
+    s.pointerDownLeft = false;
+    s.sim = createSimState(8802, {
+      totalTides: 1,
+      enableUpgrades: false,
+      baseArmorShred: 1,
+      turretSpec: makePrecisionTurret({ damage: 300 }),
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 2, spawnIntervalTicks: 120, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    // Advance past any prior hitstop window so the solo slag-aegis spawns deterministically
+    for (let w = 0; w < 6 && s.sim.ashers.length === 0; w += 1) {
+      scene.update(400 + w * 20, FIXED_DT_MS);
+    }
+    const oneShotAegis = s.sim.ashers.find((a) => a.kind === 'slag-aegis')!;
+    expect(oneShotAegis).toBeDefined();
+    oneShotAegis.y = 320;
+    s.aimX = oneShotAegis.x;
+    s.aimY = oneShotAegis.y;
+    s.pointerDownLeft = true;
+    let oneShotShattered = false;
+    for (let step = 0; step < 12; step += 1) {
+      scene.update(550 + step * 20, FIXED_DT_MS);
+      if (s.ashlingShatterPool.getActiveCount() > 0 && s.sim.ashers.length === 0) {
+        oneShotShattered = true;
+        break;
+      }
+    }
+    expect(oneShotShattered).toBe(true);
+
+    // DoT kill-only event (no hit event emitted) on a tracked shielded slag-aegis triggers shatter via case 'kill'
+    s.ashlingShatterPool.reset();
+    s.recordPreShieldedAegisId(9991);
+    s.consumeSimEvents([
+      {
+        type: 'kill',
+        targetId: 9991,
+        kind: 'slag-aegis',
+        x: 270,
+        y: 340,
+        radius: 20,
+        angle: 0,
+        overkillDamage: 5,
+        isCrit: false,
+        isBoss: false,
+        isSplit: false,
+        reward: 28,
+      },
+    ]);
+    expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
+    expect(s.hasPreShieldedAegisId(9991)).toBe(false);
+
+    // Upgrade phase hides debut banner & clears shatter pool / shield snapshot buffer
+    s.enterUpgradePhase();
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+    expect(s.ashlingDebutTitleLabel.visible).toBe(false);
+    expect(s.ashlingShatterPool.getActiveCount()).toBe(0);
+    expect(s.preShieldedAegisCount).toBe(0);
+
+    // Restarting run resets shown set cleanly (inactive at empty t=0, re-triggers when slag-aegis clears banner)
+    s.startNewRun(778);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+    expect(
+      s.ashlingDebutBanner.onSpeciesEmerged(
+        6,
+        [{ kind: 'slag-aegis', hp: 34, y: ASHLING_DEBUT_CLEAR_Y + 20, radius: 20 }],
+        ASHLING_DEBUT_CLEAR_Y,
+        false,
+      ),
+    ).toBe(true);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+
+    // Shutdown resets cleanly
+    s.events.emit('shutdown');
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+    expect(s.ashlingShatterPool.getActiveCount()).toBe(0);
+    expect(s.preShieldedAegisCount).toBe(0);
+  });
+
+  it('7. 150-asher mixed horde including slag-aegis: deterministic 180-tick smoke with zero NaN or out-of-bounds', () => {
+    const makeMixed150Provider = (): ((tide: number) => TideConfig) => () => ({
+      tide: 6,
+      name: '150 混合灰潮冒烟',
+      isBossTide: false,
+      intermissionTicks: 0,
+      groups: [
+        { spec: makeDataAsherSpec('slag-aegis', 1.04), count: 16, spawnIntervalTicks: 2, startDelayTicks: 0 },
+        { spec: makeDataAsherSpec('ash-dragger', 1.04), count: 80, spawnIntervalTicks: 1, startDelayTicks: 0 },
+        { spec: makeDataAsherSpec('cinder-dart', 1.04), count: 24, spawnIntervalTicks: 2, startDelayTicks: 2 },
+        { spec: makeDataAsherSpec('fissure-husk', 1.04), count: 14, spawnIntervalTicks: 3, startDelayTicks: 4 },
+        { spec: makeDataAsherSpec('ember-spitter', 1.04), count: 10, spawnIntervalTicks: 4, startDelayTicks: 6 },
+        { spec: makeDataAsherSpec('slag-carapace', 1.04), count: 6, spawnIntervalTicks: 5, startDelayTicks: 8 },
+      ],
+    });
+
+    const runSmoke = (seed: number): { readonly state: SimState; readonly finalHash: string } => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        baseArmorShred: 0.35,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 38,
+          fireRate: 10,
+          pierce: 2,
+        },
+        tideProvider: makeMixed150Provider(),
+      });
+      expect(state.tideState.totalToSpawn).toBe(150);
+
+      for (let t = 0; t < 180 && state.phase === 'combat'; t += 1) {
+        const laneX = HIGHWAY_LANES[t % HIGHWAY_LANES.length]!;
+        stepSim(state, {
+          aimX: laneX,
+          aimY: 240 + (t % 5) * 40,
+          holdFire: true,
+        });
+      }
+
+      for (const a of state.ashers) {
+        expect(Number.isFinite(a.x)).toBe(true);
+        expect(Number.isFinite(a.y)).toBe(true);
+        expect(Number.isFinite(a.hp)).toBe(true);
+        expect(Number.isFinite(a.shield)).toBe(true);
+        expect(Number.isFinite(a.hardness)).toBe(true);
+        expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1);
+        expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT + 1);
+      }
+      expect(Number.isFinite(state.hp)).toBe(true);
+      expect(Number.isFinite(state.turret.heat)).toBe(true);
+
+      return { state, finalHash: hashSimState(state) };
+    };
+
+    const smokeA = runSmoke(20261130);
+    const smokeB = runSmoke(20261130);
+    expect(smokeA.finalHash).toBe(smokeB.finalHash);
+    expect(smokeA.state.tideState.spawnedCount).toBeGreaterThanOrEqual(120);
+    expect(smokeA.state.ashers.some((a) => a.kind === 'slag-aegis')).toBe(true);
+  });
+
+  it('8. Tide 6 crowd-separation invariant (tide-core contract): 0 crushed pairs (< 0.55 sumR) and 0 >=3s stalls', () => {
+    const state = createSimState(20261129, {
+      startTide: 6,
+      totalTides: 6,
+      enableUpgrades: false,
+      maxHp: 5000,
+    });
+
+    const engagedSinceTick = new Map<number, number>();
+    const lastProgressY = new Map<number, { y: number; tick: number }>();
+    let crushedCount = 0;
+    let stalledCount = 0;
+    let sawSlagAegisOnHighway = false;
+
+    for (let tick = 1; tick <= 900 && state.phase === 'combat'; tick += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 260, holdFire: false });
+
+      const active = state.ashers.filter((a) => a.hp > 0 && a.y > 104 && a.y < 820 - a.radius - 6);
+      for (const a of active) {
+        if (a.kind === 'slag-aegis') {
+          sawSlagAegisOnHighway = true;
+        }
+        // Only moving ashers should be tracked for traffic stalls (ranged ember-spitters stop intentionally at stopRange with vy === 0)
+        if (a.vy <= 0) {
+          continue;
+        }
+        if (!engagedSinceTick.has(a.id)) {
+          engagedSinceTick.set(a.id, tick);
+          lastProgressY.set(a.id, { y: a.y, tick });
+        } else {
+          const prev = lastProgressY.get(a.id)!;
+          if (a.y - prev.y >= 1.0) {
+            lastProgressY.set(a.id, { y: a.y, tick });
+          } else if (tick - prev.tick >= 180) {
+            stalledCount += 1;
+          }
+        }
+      }
+
+      // Check separation on pairs that have both been moving on the highway for >= 15 ticks
+      for (let i = 0; i < active.length; i += 1) {
+        const a = active[i]!;
+        if (tick - (engagedSinceTick.get(a.id) ?? tick) < 15) continue;
+        for (let j = i + 1; j < active.length; j += 1) {
+          const b = active[j]!;
+          if (tick - (engagedSinceTick.get(b.id) ?? tick) < 15) continue;
+          const dist = Math.hypot(a.x - b.x, a.y - b.y);
+          const minAllowed = 0.55 * (a.radius + b.radius);
+          if (dist < minAllowed) {
+            crushedCount += 1;
+          }
+        }
+      }
+    }
+
+    expect(sawSlagAegisOnHighway).toBe(true);
+    expect(crushedCount).toBe(0);
+    expect(stalledCount).toBe(0);
+  });
+
+  it('9. R1.5 Visual & LOD hardening (C2-1, C2-3, C3-2): kiln-ram & flare-skitter elite LOD + 50% enrage notch, scorch-hexer thermal marker/hull, slag-aegis <=72 total tris + proportional bars + swarm_lod Flash-OFF', () => {
+    // A. C2-1: kiln-ram & flare-skitter promote to 'elite' even at activeCount = 80 and y = 200 / 700
+    const kilnRamSnap = {
+      kind: 'kiln-ram',
+      archetype: 'crawler' as const,
+      y: 200,
+      radius: 18,
+      hp: 260,
+      maxHp: 260,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      isBoss: false,
+      enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+      enraged: false,
+    };
+    const flareSkitterSnap = {
+      kind: 'flare-skitter',
+      archetype: 'sprinter' as const,
+      y: 200,
+      radius: 11,
+      hp: 26,
+      maxHp: 26,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      isBoss: false,
+      selfDestructOnAttack: true,
+    };
+    const routineDraggerSnap = {
+      kind: 'ash-dragger',
+      archetype: 'crawler' as const,
+      y: 200,
+      radius: 12,
+      hp: 30,
+      maxHp: 30,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      isBoss: false,
+    };
+
+    for (const yPos of [200, 700]) {
+      const kilnLod = classifyHordeEntityLod({ ...kilnRamSnap, y: yPos }, 80, DEFAULT_DEFENSE_LINE_Y);
+      const flareLod = classifyHordeEntityLod({ ...flareSkitterSnap, y: yPos }, 80, DEFAULT_DEFENSE_LINE_Y);
+      expect(kilnLod).toBe('elite');
+      expect(flareLod).toBe('elite');
+      expect(shouldDrawEntityHealthBar({ ...kilnRamSnap, y: yPos }, kilnLod, 80)).toBe(true);
+      expect(shouldDrawEntityHealthBar({ ...flareSkitterSnap, y: yPos }, flareLod, 80)).toBe(true);
+    }
+    // Routine crawler still enters swarm_lod at activeCount = 80, y = 200
+    expect(classifyHordeEntityLod(routineDraggerSnap, 80, DEFAULT_DEFENSE_LINE_Y)).toBe('swarm_lod');
+
+    // Also verify flag-only / kind-only promotion variants
+    expect(
+      classifyHordeEntityLod(
+        { ...routineDraggerSnap, kind: 'custom-enrager', enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2 } },
+        80,
+      ),
+    ).toBe('elite');
+    expect(
+      classifyHordeEntityLod({ ...routineDraggerSnap, kind: 'custom-enrager', enraged: true }, 80),
+    ).toBe('elite');
+    expect(
+      classifyHordeEntityLod({ ...routineDraggerSnap, kind: 'kiln-ram' }, 80),
+    ).toBe('elite');
+    expect(
+      classifyHordeEntityLod(
+        { ...routineDraggerSnap, archetype: 'sprinter', kind: 'custom-bomber', selfDestructOnAttack: true },
+        80,
+      ),
+    ).toBe('elite');
+    expect(
+      classifyHordeEntityLod({ ...routineDraggerSnap, archetype: 'sprinter', kind: 'flare-skitter' }, 80),
+    ).toBe('elite');
+
+    // B. getEliteVisualMarker thermal-orange colors for #8 scorch-hexer vs acid-lime for ember-spitter
+    const scorchMarker = getEliteVisualMarker('spitter', false, 300, DEFAULT_DEFENSE_LINE_Y, undefined, 'scorch-hexer');
+    const acidMarker = getEliteVisualMarker('spitter', false, 300, DEFAULT_DEFENSE_LINE_Y);
+    expect(scorchMarker).not.toBeNull();
+    expect(acidMarker).not.toBeNull();
+    expect(scorchMarker!.rimColor).toBe(0xfb923c);
+    expect(scorchMarker!.accentColor).toBe(0xfef08a);
+    expect(scorchMarker!.rimColor).not.toBe(0xa3e635);
+    expect(acidMarker!.rimColor).toBe(0xa3e635);
+    expect(acidMarker!.accentColor).toBe(0xd9f99d);
+    expect(contrastRatioHex(scorchMarker!.rimColor, 1, ASPHALT_HEX)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatioHex(scorchMarker!.accentColor, 1, ASPHALT_HEX)).toBeGreaterThanOrEqual(4.5);
+
+    // C. Real AshtideScene rendering checks:
+    //    1) kiln-ram draws 50% enrage threshold notch on HP bar in renderWorld
+    //    2) shielded slag-aegis uses obsidian-iron hull (0x262c36), steel rim (0x94a3b8), <=72 total GPU tris,
+    //       and proportional shield/HP bars (shield wider 1.22x, HP narrower 0.60x)
+    //    3) slag-aegis swarm_lod Flash-OFF uses steady 0x5ea3cc instead of 0x67e8f9
+    //    4) scorch-hexer uses charred furnace brown hull (0x3b231e), orange rim (0xf97316), and thermal marker (0xfb923c)
+    (globalThis as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      location: { search: '?tide=1&seed=901' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    s.worldGfx = new RecordingWebGLGraphics();
+    s.fxGfx = new RecordingWebGLGraphics();
+    s.hudGfx = new RecordingWebGLGraphics();
+
+    const kilnRamDef: SimAshlingDef = {
+      id: 'kiln-ram',
+      name: '焦炉撞角',
+      archetype: 'crawler',
+      hp: 260,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 26,
+      contactDamage: 24,
+      attackRange: 0,
+      attackCooldownSec: 2.1,
+      enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+      armorHardness: 0.8,
+      knockbackResist: 0.92,
+      threatWeight: 3.1,
+    };
+    const kilnSpec = makeAsherSpecFromDef(kilnRamDef);
+    s.sim.ashers = [
+      {
+        id: 7001,
+        kind: 'kiln-ram',
+        name: kilnSpec.name,
+        archetype: 'crawler',
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: 19.5,
+        radius: kilnSpec.radius,
+        hp: 260,
+        maxHp: 260,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.8,
+        speed: 19.5,
+        contactDamage: 24,
+        reward: 37,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+        enraged: false,
+      },
+    ];
+    s.worldGfx.clear();
+    s.renderWorld(1);
+    expect(s.worldGfx.strokePathCount).toBe(0);
+    // 50% enrage threshold notch: crisp 1.5px dark rect (0x06080c @ 0.92, height 6px) centered on renderX=270
+    const enrageNotches = s.worldGfx.rects.filter(
+      (rect) =>
+        rect.color === 0x06080c &&
+        Math.abs(rect.alpha - 0.92) < 0.02 &&
+        Math.abs(rect.w - 1.5) < 0.05 &&
+        Math.abs(rect.h - 6) < 0.05 &&
+        Math.abs(rect.x + rect.w * 0.5 - 270) < 1.5,
+    );
+    expect(enrageNotches.length).toBe(1);
+
+    // Shielded slag-aegis full render: obsidian-iron hull, <= 72 total GPU tris, wider shield bar & narrower HP bar
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+    const aegisAsher: SimState['ashers'][number] = {
+      id: 7002,
+      kind: 'slag-aegis',
+      name: aegisSpec.name,
+      archetype: 'armored',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 33,
+      radius: 20,
+      hp: 42,
+      maxHp: 42,
+      shield: 155,
+      maxShield: 155,
+      armor: 0,
+      hardness: 0.95,
+      baseHardness: 0.95,
+      unshieldedHardness: 0.15,
+      speed: 33,
+      contactDamage: 11,
+      reward: 28,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, aegisAsher, 270, 360, 1, 'elite');
+    expect(s.worldGfx.strokePathCount).toBe(0);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x262c36)).toBe(true); // forged obsidian-iron hull
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x94a3b8)).toBe(true); // steel rim
+    const totalGpuTris = s.worldGfx.triangles.length + s.worldGfx.rects.length * 2;
+    expect(totalGpuTris).toBeLessThanOrEqual(72);
+
+    // Shield bar (0x38bdf8 fill) wider than standard barW=45 (~55px), HP fill (0xf43f5e) visibly narrower (~27px)
+    const shFillRect = s.worldGfx.rects.find((rect) => rect.color === 0x38bdf8);
+    const hpFillRect = s.worldGfx.rects.find((rect) => rect.color === 0xf43f5e);
+    expect(shFillRect).toBeDefined();
+    expect(hpFillRect).toBeDefined();
+    expect(shFillRect!.w).toBeCloseTo(Math.round(45 * 1.22), 1);
+    expect(hpFillRect!.w).toBeCloseTo(Math.round(45 * 0.6), 1);
+    expect(shFillRect!.w).toBeGreaterThan(hpFillRect!.w * 1.8);
+
+    // swarm_lod slag-aegis under Flash-OFF uses steady 0x5ea3cc (zero 0x67e8f9)
+    s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, aegisAsher, 270, 200, 120, 'swarm_lod');
+    expect(s.worldGfx.strokePathCount).toBe(0);
+    expect(s.worldGfx.rects.some((rect) => rect.color === 0x5ea3cc)).toBe(true);
+    expect(s.worldGfx.rects.some((rect) => rect.color === 0x67e8f9)).toBe(false);
+
+    // #8 scorch-hexer uses charred obsidian-iron hull (0x291714), furnace backplate (0x3b231e), thermal orange rim/outer (0xfb923c), core (0xfef08a), ZERO acid green (0x45594c / 0xa3e635)
+    const scorchAsher: SimState['ashers'][number] = {
+      id: 7003,
+      kind: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 0,
+      radius: 14,
+      hp: 42,
+      maxHp: 42,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.18,
+      speed: 43.5,
+      contactDamage: 3,
+      reward: 21,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      turretHeatOnHit: 9,
+      stopRange: 405,
+    };
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, scorchAsher, 270, 360, 1, 'elite');
+    expect(s.worldGfx.strokePathCount).toBe(0);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x291714)).toBe(true);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x3b231e)).toBe(true);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0xfb923c)).toBe(true);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0xfef08a)).toBe(true);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0x45594c)).toBe(false);
+    expect(s.worldGfx.triangles.some((t) => t.color === 0xa3e635)).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('10. R1.5 Ranged knockback telegraph preservation (C4-2): scorch-hexer clamps rangedCooldownTicks >= 39 on reentry without mutating ember-spitter', () => {
+    expect(SCORCH_HEXER_TELEGRAPH_TICKS).toBe(39);
+    expect(clampRangedReentryCooldown(5, 159)).toBe(39);
+    expect(clampRangedReentryCooldown(80, 159)).toBe(80);
+    expect(clampRangedReentryCooldown(5, 20)).toBe(20);
+    expect(clampRangedReentryCooldown(-10, 159)).toBe(39);
+    expect(clampRangedReentryCooldown(Number.NaN, 159)).toBe(39);
+
+    const scorchDef: SimAshlingDef = {
+      id: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      hp: 42,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 58,
+      contactDamage: 3,
+      attackRange: 540,
+      attackCooldownSec: 2.65,
+      turretHeatOnHit: 9,
+      armorHardness: 0.18,
+      knockbackResist: 0.15,
+      threatWeight: 1.75,
+    };
+    const scorchSpec = makeAsherSpecFromDef(scorchDef);
+    const state = createSimState(9201, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ maxHeat: 100, coolRate: 0 }),
+      tideProvider: makeSoloTide(
+        [{ spec: scorchSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] }],
+        7,
+      ),
+    });
+
+    // Spawn scorch-hexer, simulate knockback above stopY = 415 while rangedCooldownTicks = 5
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const hexer = state.ashers[0]!;
+    const stopY = state.world.defenseLineY - hexer.stopRange!;
+    expect(stopY).toBeCloseTo(415, 3);
+    hexer.y = stopY - 12;
+    hexer.vy = hexer.speed;
+    hexer.rangedCooldownTicks = 5;
+
+    // March back into stopY without firing turret
+    let reachedStop = false;
+    for (let t = 0; t < 60; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(evs.some((e) => e.type === 'turret_hit')).toBe(false);
+      if (hexer.y >= stopY) {
+        reachedStop = true;
+        break;
+      }
+    }
+    expect(reachedStop).toBe(true);
+    expect(hexer.rangedCooldownTicks).toBeGreaterThanOrEqual(SCORCH_HEXER_TELEGRAPH_TICKS);
+
+    // Must NOT ambush-fire during the next 38 ticks (full 0.65s telegraph preserved); fires on tick 39!
+    let firedAtTick = -1;
+    for (let t = 1; t <= 45; t += 1) {
+      const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (evs.some((e) => e.type === 'turret_hit')) {
+        firedAtTick = t;
+        break;
+      }
+    }
+    expect(firedAtTick).toBe(SCORCH_HEXER_TELEGRAPH_TICKS);
+
+    // Regression guard: ember-spitter (no turretHeatOnHit) keeps exact historical reentry cooldown
+    const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+    const spitterState = createSimState(9202, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      tideProvider: makeSoloTide(
+        [{ spec: spitterSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] }],
+        4,
+      ),
+    });
+    stepSim(spitterState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const spitter = spitterState.ashers[0]!;
+    const spitterStopY = spitterState.world.defenseLineY - spitter.stopRange!;
+    spitter.y = spitterStopY - 1;
+    spitter.vy = spitter.speed;
+    spitter.rangedCooldownTicks = 5;
+    for (let t = 0; t < 5 && spitter.y < spitterStopY; t += 1) {
+      stepSim(spitterState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(spitter.y).toBeGreaterThanOrEqual(spitterStopY);
+    expect(spitter.rangedCooldownTicks).toBe(5);
+  });
+
+  it('11. #7 slag-aegis tower-shield pierce intercept (shieldBlocksPierce): stops linear pierce & outbound sawblade while shielded, preserves ricochet deflection, restores pierce post-break, and hashes deterministically', () => {
+    // 1. Pure unit edge cases for shouldShieldBlockPierce & resolveShieldBlocksPierce
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, 155)).toBe(true);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, 0.001)).toBe(true);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, 0)).toBe(false);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, -1)).toBe(false);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, Number.NaN)).toBe(false);
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: true }, Number.POSITIVE_INFINITY)).toBe(
+      false,
+    );
+    expect(shouldShieldBlockPierce({ shieldBlocksPierce: false }, 155)).toBe(false);
+    expect(shouldShieldBlockPierce({}, 155)).toBe(false);
+
+    expect(resolveShieldBlocksPierce({ id: 'slag-aegis' })).toBe(true);
+    expect(resolveShieldBlocksPierce({ id: 'slag-aegis', shieldBlocksPierce: false })).toBeUndefined();
+    expect(resolveShieldBlocksPierce({ id: 'slag-carapace' })).toBeUndefined();
+    expect(resolveShieldBlocksPierce({ id: 'toString' })).toBeUndefined();
+
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+    const carapaceSpec = makeDataAsherSpec('slag-carapace', 1);
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+    expect(aegisSpec.shieldBlocksPierce).toBe(true);
+    expect(carapaceSpec.shieldBlocksPierce).toBeUndefined();
+
+    const ridgeBaseOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+    const ridgeDeterministicSpec: TurretSpec = {
+      ...ridgeBaseOpts.turretSpec,
+      critChance: 0,
+      spreadRad: 0,
+      heatSpreadRad: 0,
+    };
+
+    const runLineShot = (
+      frontSpec: typeof aegisSpec,
+      frontShieldOverride?: number,
+    ): {
+      readonly front: SimState['ashers'][number];
+      readonly behind: SimState['ashers'][number];
+      readonly state: SimState;
+    } => {
+      const state = createSimState(9301, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        baseArmorShred: ridgeBaseOpts.baseArmorShred,
+        turretSpec: ridgeDeterministicSpec,
+        tideProvider: makeSoloTide([
+          { spec: frontSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+          { spec: draggerSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        ]),
+      });
+
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const front = state.ashers.find((a) => a.kind === frontSpec.id)!;
+      const behind = state.ashers.find((a) => a.kind === 'ash-dragger')!;
+      expect(front).toBeDefined();
+      expect(behind).toBeDefined();
+      front.x = TURRET_X;
+      front.y = 420;
+      front.vx = 0;
+      front.vy = 0;
+      front.speed = 0;
+      if (frontShieldOverride !== undefined) {
+        front.shield = frontShieldOverride;
+      }
+      behind.x = TURRET_X;
+      behind.y = 330;
+      behind.vx = 0;
+      behind.vy = 0;
+      behind.speed = 0;
+
+      // Fire 1 straight-up ridgebreaker slug (aimAngle = -Math.PI / 2) and resolve full flight
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+      for (let t = 0; t < 45 && state.projectiles.length > 0; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      return { front, behind, state };
+    };
+
+    // 2. Shielded slag-aegis blocks linear pierce (ridgebreaker pierce=6); slag-carapace lets it pierce through!
+    const shieldedAegisRun = runLineShot(aegisSpec);
+    expect(shieldedAegisRun.front.shieldBlocksPierce).toBe(true);
+    expect(shieldedAegisRun.front.shield).toBeLessThan(shieldedAegisRun.front.maxShield);
+    expect(shieldedAegisRun.front.shield).toBeGreaterThan(0);
+    expect(shieldedAegisRun.behind.hp).toBe(shieldedAegisRun.behind.maxHp);
+
+    const shieldedCarapaceRun = runLineShot(carapaceSpec);
+    expect(shieldedCarapaceRun.front.shieldBlocksPierce).toBeUndefined();
+    expect(shieldedCarapaceRun.front.shield).toBeLessThan(shieldedCarapaceRun.front.maxShield);
+    expect(shieldedCarapaceRun.behind.hp).toBeLessThan(shieldedCarapaceRun.behind.maxHp);
+
+    // 3. Shield-breaking shot (shieldBeforeHit = 5 > 0) STILL blocks pierce; post-break (shield = 0) punches through!
+    const breakingRun = runLineShot(aegisSpec, 5);
+    expect(breakingRun.front.shield).toBe(0);
+    expect(breakingRun.behind.hp).toBe(breakingRun.behind.maxHp);
+
+    const unshieldedRun = runLineShot(aegisSpec, 0);
+    expect(unshieldedRun.behind.hp).toBeLessThan(unshieldedRun.behind.maxHp);
+
+    // 4. Ricochet (bouncesLeft > 0) still deflects sideways around shielded slag-aegis without piercing behind
+    const ricochetState = createSimState(9302, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: ridgeBaseOpts.baseArmorShred,
+      turretSpec: ridgeDeterministicSpec,
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        { spec: draggerSpec, count: 2, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    ricochetState.cardMods.ricochetBounces = 1;
+    ricochetState.cardMods.ricochetSearchRadius = 150;
+    stepSim(ricochetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(ricochetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+    const ricAegis = ricochetState.ashers.find((a) => a.kind === 'slag-aegis')!;
+    const draggers = ricochetState.ashers.filter((a) => a.kind === 'ash-dragger');
+    expect(draggers).toHaveLength(2);
+    const ricBehind = draggers[0]!;
+    const ricFlank = draggers[1]!;
+
+    ricAegis.x = TURRET_X;
+    ricAegis.y = 420;
+    ricAegis.vx = 0;
+    ricAegis.vy = 0;
+    ricAegis.speed = 0;
+
+    ricBehind.x = TURRET_X;
+    ricBehind.y = 330;
+    ricBehind.vx = 0;
+    ricBehind.vy = 0;
+    ricBehind.speed = 0;
+
+    ricFlank.x = 340;
+    ricFlank.y = 420;
+    ricFlank.vx = 0;
+    ricFlank.vy = 0;
+    ricFlank.speed = 0;
+
+    stepSim(ricochetState, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    for (let t = 0; t < 60 && ricochetState.projectiles.length > 0; t += 1) {
+      stepSim(ricochetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(ricAegis.shield).toBeLessThan(ricAegis.maxShield);
+    expect(ricBehind.hp).toBe(ricBehind.maxHp);
+    expect(ricFlank.hp).toBeLessThan(ricFlank.maxHp);
+
+    // 5. returning_blade (tidereel):
+    //    (a) outbound stops piercing behind shielded slag-aegis (yet preserves ricochet deflection without leaking reservedPierceIds);
+    //    (b) hover completes cleanly;
+    //    (c) curved return restores pierceLeft and slices bladeBehind -> shielded bladeAegis -> bladeReturnAfter without shieldBlocksPierce blocking return!
+    const bladeOpts = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+    const bladeDeterministicSpec: TurretSpec = {
+      ...bladeOpts.turretSpec,
+      critChance: 0,
+      spreadRad: 0,
+      heatSpreadRad: 0,
+    };
+    const bladeState = createSimState(9303, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: bladeOpts.baseArmorShred,
+      turretSpec: bladeDeterministicSpec,
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        { spec: draggerSpec, count: 2, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X, TURRET_X - 28] },
+      ]),
+    });
+    stepSim(bladeState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    stepSim(bladeState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    const bladeAegis = bladeState.ashers.find((a) => a.kind === 'slag-aegis')!;
+    const bladeDraggers = bladeState.ashers.filter((a) => a.kind === 'ash-dragger');
+    expect(bladeDraggers).toHaveLength(2);
+    const bladeBehind = bladeDraggers[0]!;
+    const bladeReturnAfter = bladeDraggers[1]!;
+    bladeAegis.x = TURRET_X;
+    bladeAegis.y = 440;
+    bladeAegis.vx = 0;
+    bladeAegis.vy = 0;
+    bladeAegis.speed = 0;
+    bladeBehind.x = TURRET_X;
+    bladeBehind.y = 350;
+    bladeBehind.vx = 0;
+    bladeBehind.vy = 0;
+    bladeBehind.speed = 0;
+    // Place bladeReturnAfter off the straight outbound path (TURRET_X - 28) right on the return flank arc (progress ~ 0.54, peakArc = -24px)
+    bladeReturnAfter.x = TURRET_X - 28;
+    bladeReturnAfter.y = 600;
+    bladeReturnAfter.vx = 0;
+    bladeReturnAfter.vy = 0;
+    bladeReturnAfter.speed = 0;
+
+    stepSim(bladeState, { aimX: TURRET_X, aimY: 300, holdFire: true });
+    let hitAegisOnOutbound = false;
+    let hitBehindOnOutbound = false;
+    let hitReturnAfterOnOutbound = false;
+    let hitBehindOnReturn = false;
+    let hitAegisOnReturn = false;
+    let hitReturnAfterOnReturn = false;
+    let aegisStillShieldedOnReturnHit = false;
+    let sawHoverPhase = false;
+    let sawReturnPhase = false;
+
+    for (let t = 0; t < 240 && bladeState.projectiles.length > 0; t += 1) {
+      const bladeBefore = bladeState.projectiles[0]!;
+      const phaseBefore = bladeBefore.bladePhase ?? 'outbound';
+      const aegisShieldBeforeTick = bladeAegis.shield;
+      const evs = stepSim(bladeState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          if (phaseBefore === 'outbound') {
+            if (ev.targetId === bladeAegis.id) {
+              hitAegisOnOutbound = true;
+            }
+            if (ev.targetId === bladeBehind.id) {
+              hitBehindOnOutbound = true;
+            }
+            if (ev.targetId === bladeReturnAfter.id) {
+              hitReturnAfterOnOutbound = true;
+            }
+          } else if (phaseBefore === 'return') {
+            if (ev.targetId === bladeBehind.id) {
+              hitBehindOnReturn = true;
+            }
+            if (ev.targetId === bladeAegis.id) {
+              hitAegisOnReturn = true;
+              aegisStillShieldedOnReturnHit = aegisShieldBeforeTick > 0;
+            }
+            if (ev.targetId === bladeReturnAfter.id) {
+              hitReturnAfterOnReturn = true;
+            }
+          }
+        }
+      }
+      const bladeAfter = bladeState.projectiles[0];
+      if (bladeAfter?.bladePhase === 'hover') {
+        sawHoverPhase = true;
+        expect(bladeBehind.hp).toBe(bladeBehind.maxHp);
+      } else if (bladeAfter?.bladePhase === 'return') {
+        sawReturnPhase = true;
+      }
+    }
+
+    expect(hitAegisOnOutbound).toBe(true);
+    expect(hitBehindOnOutbound).toBe(false);
+    expect(hitReturnAfterOnOutbound).toBe(false);
+    expect(bladeAegis.shield).toBeLessThan(bladeAegis.maxShield);
+    expect(sawHoverPhase).toBe(true);
+    expect(sawReturnPhase).toBe(true);
+    expect(hitBehindOnReturn).toBe(true);
+    expect(bladeBehind.hp).toBeLessThan(bladeBehind.maxHp);
+    expect(hitAegisOnReturn).toBe(true);
+    expect(aegisStillShieldedOnReturnHit).toBe(true);
+    expect(hitReturnAfterOnReturn).toBe(true);
+    expect(bladeReturnAfter.hp).toBeLessThan(bladeReturnAfter.maxHp);
+    expect(bladeState.projectiles).toHaveLength(0);
+
+    // 5b. returning_blade outbound with ricochetBounces=1 still deflects sideways off shielded slag-aegis (no stale reservedPierceIds)
+    const bladeRicState = createSimState(9304, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: bladeOpts.baseArmorShred,
+      turretSpec: bladeDeterministicSpec,
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        { spec: draggerSpec, count: 2, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X, TURRET_X + 70] },
+      ]),
+    });
+    bladeRicState.cardMods.ricochetBounces = 1;
+    bladeRicState.cardMods.ricochetSearchRadius = 150;
+    stepSim(bladeRicState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    stepSim(bladeRicState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    const bladeRicAegis = bladeRicState.ashers.find((a) => a.kind === 'slag-aegis')!;
+    const bladeRicDraggers = bladeRicState.ashers.filter((a) => a.kind === 'ash-dragger');
+    expect(bladeRicDraggers).toHaveLength(2);
+    const bladeRicBehind = bladeRicDraggers[0]!;
+    const bladeRicFlank = bladeRicDraggers[1]!;
+    bladeRicAegis.x = TURRET_X;
+    bladeRicAegis.y = 440;
+    bladeRicAegis.vx = 0;
+    bladeRicAegis.vy = 0;
+    bladeRicAegis.speed = 0;
+    bladeRicBehind.x = TURRET_X;
+    bladeRicBehind.y = 350;
+    bladeRicBehind.vx = 0;
+    bladeRicBehind.vy = 0;
+    bladeRicBehind.speed = 0;
+    bladeRicFlank.x = TURRET_X + 70;
+    bladeRicFlank.y = 440;
+    bladeRicFlank.vx = 0;
+    bladeRicFlank.vy = 0;
+    bladeRicFlank.speed = 0;
+
+    stepSim(bladeRicState, { aimX: TURRET_X, aimY: 300, holdFire: true });
+    let bladeRicBehindHitBeforeReturn = false;
+    let bladeRicFlankHit = false;
+    let sawRicochetChildWithoutReservedBehind = false;
+    for (let t = 0; t < 120 && bladeRicState.projectiles.length > 0; t += 1) {
+      const mainBlade = bladeRicState.projectiles.find((p) => p.delivery === 'returning_blade');
+      const mainPhase = mainBlade?.bladePhase ?? 'outbound';
+      const evs = stepSim(bladeRicState, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      const ricChild = bladeRicState.projectiles.find((p) => p.bouncedCount > 0);
+      if (ricChild !== undefined && !ricChild.hitIds.includes(bladeRicBehind.id)) {
+        sawRicochetChildWithoutReservedBehind = true;
+      }
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          if (ev.targetId === bladeRicBehind.id && mainPhase === 'outbound') {
+            bladeRicBehindHitBeforeReturn = true;
+          }
+          if (ev.targetId === bladeRicFlank.id) {
+            bladeRicFlankHit = true;
+          }
+        }
+      }
+      const hasActiveRicChild = bladeRicState.projectiles.some((p) => p.bouncedCount > 0);
+      if (mainPhase === 'hover' && !hasActiveRicChild) {
+        break;
+      }
+    }
+    expect(bladeRicAegis.shield).toBeLessThan(bladeRicAegis.maxShield);
+    expect(bladeRicBehindHitBeforeReturn).toBe(false);
+    expect(sawRicochetChildWithoutReservedBehind).toBe(true);
+    expect(bladeRicFlankHit).toBe(true);
+    expect(bladeRicFlank.hp).toBeLessThan(bladeRicFlank.maxHp);
+
+    // 6. hashSimState sensitivity (live asher + pendingSpawn) & 240-tick Tide 6 ridgebreaker determinism
+    const freshT6 = createSimState(20261201, {
+      startTide: 6,
+      enableUpgrades: false,
+      baseArmorShred: ridgeBaseOpts.baseArmorShred,
+      turretSpec: ridgeBaseOpts.turretSpec,
+    });
+    const pendingIdx = freshT6.tideState.pendingSpawns.findIndex((p) => p.spec.id === 'slag-aegis');
+    expect(pendingIdx).toBeGreaterThanOrEqual(0);
+    const pendingBaseHash = hashSimState(freshT6);
+    const origPending = freshT6.tideState.pendingSpawns[pendingIdx]!;
+    freshT6.tideState.pendingSpawns[pendingIdx] = {
+      ...origPending,
+      spec: { ...origPending.spec, shieldBlocksPierce: false },
+    };
+    expect(hashSimState(freshT6)).not.toBe(pendingBaseHash);
+    freshT6.tideState.pendingSpawns[pendingIdx] = origPending;
+    expect(hashSimState(freshT6)).toBe(pendingBaseHash);
+
+    const runRidgeTide6 = (seed: number) => {
+      const state = createSimState(seed, {
+        startTide: 6,
+        enableUpgrades: false,
+        baseArmorShred: ridgeBaseOpts.baseArmorShred,
+        turretSpec: ridgeBaseOpts.turretSpec,
+      });
+      const hashes: string[] = [hashSimState(state)];
+      let sawLiveAegis = false;
+
+      for (let t = 0; t < 240; t += 1) {
+        const aegis = state.ashers.find((a) => a.kind === 'slag-aegis' && a.hp > 0);
+        const fallback = state.ashers
+          .filter((a) => a.hp > 0)
+          .sort((a, b) => b.y - a.y)[0];
+        const aimTarget = aegis ?? fallback;
+        if (aegis !== undefined) {
+          sawLiveAegis = true;
+        }
+        stepSim(state, {
+          aimX: aimTarget?.x ?? TURRET_X,
+          aimY: aimTarget?.y ?? 260,
+          holdFire: aimTarget !== undefined,
+        });
+        hashes.push(hashSimState(state));
+      }
+      return { state, hashes, sawLiveAegis };
+    };
+
+    const detA = runRidgeTide6(20261201);
+    const detB = runRidgeTide6(20261201);
+    expect(detA.sawLiveAegis).toBe(true);
+    expect(detA.hashes).toEqual(detB.hashes);
+
+    const liveAegis = detA.state.ashers.find((a) => a.kind === 'slag-aegis');
+    expect(liveAegis).toBeDefined();
+    const liveHashBefore = hashSimState(detA.state);
+    const prevFlag = liveAegis!.shieldBlocksPierce;
+    liveAegis!.shieldBlocksPierce = false;
+    expect(hashSimState(detA.state)).not.toBe(liveHashBefore);
+    liveAegis!.shieldBlocksPierce = prevFlag;
+    expect(hashSimState(detA.state)).toBe(liveHashBefore);
+  });
+
+  it('12. 5-Class Audit & R29 hardening (C1-1, C1-2, C1-3, C2-1, C2-2, C4-1/R29-D6, R29-D4, R29-D7)', () => {
+    const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+    const huskSpec = makeDataAsherSpec('fissure-husk', 1);
+
+    // -----------------------------------------------------------------------
+    // 1. C1-1: Same-tick split offspring protection (mawbore burst + corpseShrapnel + ricochet)
+    // -----------------------------------------------------------------------
+    const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+    const mawDeterministicSpec: TurretSpec = {
+      ...mawOpts.turretSpec,
+      critChance: 0,
+      spreadRad: 0.04,
+      heatSpreadRad: 0,
+    };
+    const mawState = createSimState(9401, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: mawOpts.baseArmorShred,
+      turretSpec: mawDeterministicSpec,
+      tideProvider: makeSoloTide([
+        { spec: huskSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    stepSim(mawState, { aimX: TURRET_X, aimY: 660, holdFire: false });
+    const husk = mawState.ashers[0]!;
+    expect(husk.kind).toBe('fissure-husk');
+    husk.x = TURRET_X;
+    husk.y = 660;
+    husk.hp = 5;
+    husk.vx = 0;
+    husk.vy = 0;
+    husk.speed = 0;
+
+    // Fire full 5-pellet mawbore burst; track exact tick husk dies
+    stepSim(mawState, { aimX: TURRET_X, aimY: 660, holdFire: true });
+    let huskKilledOnTick = false;
+    for (let t = 0; t < 30; t += 1) {
+      const evs = stepSim(mawState, { aimX: TURRET_X, aimY: 660, holdFire: false });
+      if (evs.some((e) => e.type === 'kill' && e.targetId === husk.id)) {
+        huskKilledOnTick = true;
+        const offspring = mawState.ashers.filter((a) => a.isOffspring === true);
+        expect(offspring).toHaveLength(husk.splitCount ?? 2);
+        for (const child of offspring) {
+          expect(child.hp).toBe(child.maxHp);
+          expect(evs.some((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === child.id)).toBe(
+            false,
+          );
+        }
+        break;
+      }
+    }
+    expect(huskKilledOnTick).toBe(true);
+
+    // On tick >= 1, offspring are immediately damageable as normal
+    const targetChild = mawState.ashers.find((a) => a.isOffspring === true)!;
+    expect(targetChild).toBeDefined();
+    targetChild.vx = 0;
+    targetChild.vy = 0;
+    targetChild.speed = 0;
+    mawState.turret.fireCooldown = 0;
+    mawState.turret.heat = 0;
+    let childHitOnLaterTick = false;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(mawState, {
+        aimX: targetChild.x,
+        aimY: targetChild.y,
+        holdFire: t === 0,
+      });
+      if (evs.some((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === targetChild.id)) {
+        childHitOnLaterTick = true;
+        break;
+      }
+    }
+    expect(childHitOnLaterTick).toBe(true);
+
+    // C1-1b: same-tick corpseShrapnel from adjacent kill does NOT vaporize tick-0 split offspring
+    const shrapState = createSimState(9402, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 60, pierce: 2 }),
+      tideProvider: makeSoloTide([
+        { spec: huskSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        { spec: draggerSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    shrapState.cardMods.corpseShrapnelMaxHpRatio = 2.0;
+    shrapState.cardMods.corpseShrapnelRadius = 180;
+    stepSim(shrapState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const shrapHusk = shrapState.ashers.find((a) => a.kind === 'fissure-husk')!;
+    const shrapDragger = shrapState.ashers.find((a) => a.kind === 'ash-dragger')!;
+    shrapHusk.x = TURRET_X;
+    shrapHusk.y = 430;
+    shrapHusk.hp = 5;
+    shrapHusk.maxHp = 200;
+    shrapHusk.vx = 0;
+    shrapHusk.vy = 0;
+    shrapHusk.speed = 0;
+    shrapDragger.x = TURRET_X;
+    shrapDragger.y = 400;
+    shrapDragger.hp = 5;
+    shrapDragger.maxHp = 200;
+    shrapDragger.vx = 0;
+    shrapDragger.vy = 0;
+    shrapDragger.speed = 0;
+
+    stepSim(shrapState, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    let bothKilledSameTick = false;
+    for (let t = 0; t < 15; t += 1) {
+      const evs = stepSim(shrapState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const killedHusk = evs.some((e) => e.type === 'kill' && e.targetId === shrapHusk.id);
+      const killedDragger = evs.some((e) => e.type === 'kill' && e.targetId === shrapDragger.id);
+      if (killedHusk && killedDragger) {
+        bothKilledSameTick = true;
+        const offspring = shrapState.ashers.filter((a) => a.isOffspring === true);
+        expect(offspring).toHaveLength(shrapHusk.splitCount ?? 2);
+        for (const child of offspring) {
+          expect(child.hp).toBe(child.maxHp);
+          expect(evs.some((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === child.id)).toBe(
+            false,
+          );
+        }
+        break;
+      }
+    }
+    expect(bothKilledSameTick).toBe(true);
+
+    // C1-1c: ricochet off a killed fissure-husk must NOT bounce onto its own tick-0 split offspring
+    const ricSplitState = createSimState(9408, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 60, pierce: 0 }),
+      tideProvider: makeSoloTide([
+        { spec: huskSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    ricSplitState.cardMods.ricochetBounces = 1;
+    ricSplitState.cardMods.ricochetSearchRadius = 200;
+    stepSim(ricSplitState, { aimX: TURRET_X, aimY: 420, holdFire: false });
+    const ricHusk = ricSplitState.ashers[0]!;
+    ricHusk.x = TURRET_X;
+    ricHusk.y = 420;
+    ricHusk.hp = 5;
+    ricHusk.vx = 0;
+    ricHusk.vy = 0;
+    ricHusk.speed = 0;
+    stepSim(ricSplitState, { aimX: TURRET_X, aimY: 420, holdFire: true });
+    let ricHuskKilled = false;
+    for (let t = 0; t < 15; t += 1) {
+      const evs = stepSim(ricSplitState, { aimX: TURRET_X, aimY: 420, holdFire: false });
+      if (evs.some((e) => e.type === 'kill' && e.targetId === ricHusk.id)) {
+        ricHuskKilled = true;
+        const offspring = ricSplitState.ashers.filter((a) => a.isOffspring === true);
+        expect(offspring).toHaveLength(ricHusk.splitCount ?? 2);
+        expect(ricSplitState.projectiles.some((p) => p.bouncedCount > 0)).toBe(false);
+        for (const child of offspring) {
+          expect(child.hp).toBe(child.maxHp);
+        }
+        break;
+      }
+    }
+    expect(ricHuskKilled).toBe(true);
+
+    // -----------------------------------------------------------------------
+    // 2. C1-2: ventBarrierHp zero-phantom-heat emit + blockedByAegis self-destruct vs regular invariant
+    // -----------------------------------------------------------------------
+    const scorchDef: SimAshlingDef = {
+      id: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      hp: 42,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 58,
+      contactDamage: 3,
+      attackRange: 540,
+      attackCooldownSec: 2.65,
+      turretHeatOnHit: 9,
+      armorHardness: 0.18,
+      knockbackResist: 0.15,
+      threatWeight: 1.75,
+    };
+    const scorchState = createSimState(9403, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 100,
+      turretSpec: makePrecisionTurret({ maxHeat: 100, coolRate: 0 }),
+      tideProvider: makeSoloTide([
+        {
+          spec: makeAsherSpecFromDef(scorchDef),
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X],
+        },
+      ]),
+    });
+    stepSim(scorchState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const hexer = scorchState.ashers[0]!;
+    hexer.y = scorchState.world.defenseLineY - hexer.stopRange!;
+    hexer.vy = 0;
+    hexer.rangedCooldownTicks = 1;
+    scorchState.cardMods.ventBarrierHp = 10;
+    scorchState.cardMods.counterSalvoShots = 1;
+    scorchState.cardMods.counterSalvoDamageMult = 1;
+    scorchState.cardMods.counterSalvoCooldownTicks = 0;
+    scorchState.turret.heat = 20;
+
+    const scorchEvs = stepSim(scorchState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(scorchState.hp).toBe(100);
+    expect(scorchState.cardMods.ventBarrierHp).toBeCloseTo(7, 5);
+    expect(scorchState.turret.heat).toBeCloseTo(29, 5); // +9 heat applied
+    const scorchHitEv = scorchEvs.find(
+      (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === hexer.id,
+    );
+    expect(scorchHitEv).toBeDefined();
+    expect(scorchHitEv!.damage).toBe(0);
+    expect(scorchHitEv!.attackKind).toBe('spit');
+    // hullDamaged is false => Counter-Salvo must NOT wrongly trigger
+    expect(scorchEvs.some((e) => e.type === 'hit' && e.targetId === hexer.id)).toBe(false);
+
+    // flare-skitter (selfDestructOnAttack=true) vs aegisReady emits turret_hit (damage=0) for cleanup/VFX;
+    // regular ash-dragger blocked by aegisReady still emits ZERO turret_hit events!
+    const skitterDef: SimAshlingDef = {
+      id: 'flare-skitter',
+      name: '爆燃窜灰',
+      archetype: 'sprinter',
+      hp: 26,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 132,
+      contactDamage: 18,
+      attackRange: 0,
+      attackCooldownSec: 1.0,
+      selfDestructOnAttack: true,
+      turretHeatOnHit: 16,
+      armorHardness: 0.1,
+      knockbackResist: 0,
+      threatWeight: 1.9,
+    };
+    const aegisBlockState = createSimState(9404, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 100,
+      tideProvider: makeSoloTide([
+        {
+          spec: makeAsherSpecFromDef(skitterDef),
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X],
+        },
+        {
+          spec: draggerSpec,
+          count: 1,
+          spawnIntervalTicks: 1,
+          startDelayTicks: 0,
+          laneX: [TURRET_X + 60],
+        },
+      ]),
+    });
+    aegisBlockState.cardMods.aegisRechargeSec = 10;
+    aegisBlockState.cardMods.aegisReady = true;
+    aegisBlockState.cardMods.aegisCooldownTicks = 0;
+    stepSim(aegisBlockState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const skitter = aegisBlockState.ashers.find((a) => a.kind === 'flare-skitter')!;
+    const regDragger = aegisBlockState.ashers.find((a) => a.kind === 'ash-dragger')!;
+    skitter.y = DEFENSE_LINE_Y - 0.5;
+    regDragger.y = 300;
+    regDragger.vy = 0;
+    regDragger.speed = 0;
+
+    const skitterEvs = stepSim(aegisBlockState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(aegisBlockState.hp).toBe(100);
+    expect(aegisBlockState.cardMods.aegisReady).toBe(false);
+    expect(aegisBlockState.ashers.some((a) => a.id === skitter.id)).toBe(false);
+    const skitterHitEv = skitterEvs.find(
+      (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === skitter.id,
+    );
+    expect(skitterHitEv).toBeDefined();
+    expect(skitterHitEv!.damage).toBe(0);
+
+    // Re-arm aegisReady for regular ash-dragger breach: MUST emit 0 turret_hit events
+    aegisBlockState.cardMods.aegisReady = true;
+    aegisBlockState.cardMods.aegisCooldownTicks = 0;
+    regDragger.y = DEFENSE_LINE_Y - 0.5;
+    regDragger.speed = 60;
+    regDragger.vy = 60;
+    const draggerEvs = stepSim(aegisBlockState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(aegisBlockState.hp).toBe(100);
+    expect(aegisBlockState.cardMods.aegisReady).toBe(false);
+    expect(draggerEvs.some((e) => e.type === 'turret_hit')).toBe(false);
+
+    // -----------------------------------------------------------------------
+    // 3. C1-3: Inline ricochet off shielded slag-aegis resets proj.piercedCount = 0
+    // -----------------------------------------------------------------------
+    const lanceOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+    const lanceDeterministicSpec: TurretSpec = {
+      ...lanceOpts.turretSpec,
+      critChance: 0,
+      spreadRad: 0,
+      heatSpreadRad: 0,
+    };
+    const lanceState = createSimState(9405, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      baseArmorShred: lanceOpts.baseArmorShred,
+      turretSpec: lanceDeterministicSpec,
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        { spec: draggerSpec, count: 3, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    lanceState.cardMods.ricochetBounces = 1;
+    lanceState.cardMods.ricochetSearchRadius = 150;
+    lanceState.cardMods.ricochetBouncedDamageMult = 1;
+
+    for (let w = 0; w < 4; w += 1) {
+      stepSim(lanceState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    const lanceAegis = lanceState.ashers.find((a) => a.kind === 'slag-aegis')!;
+    const lanceDraggers = lanceState.ashers.filter((a) => a.kind === 'ash-dragger');
+    expect(lanceDraggers).toHaveLength(3);
+    const front1 = lanceDraggers[0]!;
+    const front2 = lanceDraggers[1]!;
+    const flank = lanceDraggers[2]!;
+    for (const a of [front1, front2, lanceAegis, flank]) {
+      a.vx = 0;
+      a.vy = 0;
+      a.speed = 0;
+      a.armor = 0;
+    }
+    front1.x = TURRET_X;
+    front1.y = 560;
+    front1.hp = 200;
+    front1.maxHp = 200;
+    front2.x = TURRET_X;
+    front2.y = 500;
+    front2.hp = 200;
+    front2.maxHp = 200;
+    lanceAegis.x = TURRET_X;
+    lanceAegis.y = 420;
+    flank.x = TURRET_X + 65;
+    flank.y = 420;
+    flank.hp = 200;
+    flank.maxHp = 200;
+
+    stepSim(lanceState, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    let flankHit: HitEvent | undefined;
+    let front2Hit: HitEvent | undefined;
+    for (let t = 0; t < 45 && lanceState.projectiles.length > 0; t += 1) {
+      const evs = stepSim(lanceState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      for (const ev of evs) {
+        if (ev.type === 'hit') {
+          if (ev.targetId === front2.id) {
+            front2Hit = ev;
+          }
+          if (ev.targetId === flank.id) {
+            flankHit = ev;
+          }
+        }
+      }
+    }
+    expect(front2Hit).toBeDefined();
+    expect(front2Hit!.piercedCount).toBe(1);
+    expect(front2Hit!.damage).toBeCloseTo(37.5 * 1.21, 3);
+    expect(flankHit).toBeDefined();
+    expect(flankHit!.piercedCount).toBe(0);
+    // Must equal base bounced damage 37.5, NOT 37.5 * (1 + 2 * 0.21) = 53.25!
+    expect(flankHit!.damage).toBeCloseTo(37.5, 3);
+
+    // -----------------------------------------------------------------------
+    // 4. C2-1 + C2-2: ASHLING_DEBUT_CLEAR_Y === 124 & flipped-below shield bar clearance
+    // -----------------------------------------------------------------------
+    expect(ASHLING_DEBUT_CLEAR_Y).toBe(124);
+    const aegisFlippedLayout = computeAsherBarLayout(80, 20, false, true, undefined, 13);
+    expect(aegisFlippedLayout.visible).toBe(true);
+    expect(aegisFlippedLayout.flippedBelow).toBe(true);
+    expect(aegisFlippedLayout.shY).toBe(113); // 80 + 20 + 13
+    expect(aegisFlippedLayout.topEdge).toBe(112);
+    expect(aegisFlippedLayout.topEdge).toBeGreaterThan(80 + 27.6); // clears cyan barricade bevel (107.6)
+    // Non-finite / negative belowOffsetPx falls back safely to default 8
+    expect(computeAsherBarLayout(80, 20, false, true, undefined, Number.NaN).shY).toBe(108);
+    expect(computeAsherBarLayout(80, 20, false, true, undefined, -4).shY).toBe(108);
+
+    // -----------------------------------------------------------------------
+    // 5. C4-1 / R29-D6: drawSlagAegisDetailOverlay highway & defense-line clipping
+    // -----------------------------------------------------------------------
+    const highwayClip = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    };
+    const clipG = new RecordingWebGLGraphics();
+    const edgeCases: readonly { readonly x: number; readonly y: number; readonly shield: number }[] = [
+      { x: ROAD_LEFT + 20, y: 400, shield: 190 },
+      { x: ROAD_RIGHT - 20, y: 400, shield: 190 },
+      { x: 270, y: 819, shield: 190 },
+      { x: 270, y: 800, shield: 190 },
+      { x: ROAD_LEFT + 20, y: TOP_ENGAGE_Y + 6, shield: 190 },
+      { x: ROAD_LEFT + 20, y: 400, shield: 0 },
+      { x: ROAD_RIGHT - 20, y: 400, shield: 0 },
+      { x: 270, y: 819, shield: 0 },
+    ];
+    for (const c of edgeCases) {
+      clipG.clear();
+      drawSlagAegisDetailOverlay(
+        clipG,
+        { kind: 'slag-aegis', shield: c.shield, maxShield: 190 },
+        c.x,
+        c.y,
+        20,
+        0,
+        true,
+        1,
+        200,
+        highwayClip,
+      );
+      expect(clipG.strokePathCount).toBe(0);
+      expect(clipG.triangles.length + clipG.rects.length).toBeGreaterThan(0);
+      for (const tri of clipG.triangles) {
+        for (const x of [tri.x0, tri.x1, tri.x2]) {
+          expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+          expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        }
+        for (const y of [tri.y0, tri.y1, tri.y2]) {
+          expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+          expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+        }
+      }
+      for (const rect of clipG.rects) {
+        expect(rect.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(rect.x + rect.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        expect(rect.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+        expect(rect.y + rect.h).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+      }
+    }
+
+    // Degenerate / NaN / Infinity clipBounds emit ZERO primitives
+    for (const badClip of [
+      { minX: 490, maxX: 50, minY: 74, maxY: 820 },
+      { minX: Number.NaN, maxX: 490, minY: 74, maxY: 820 },
+      { minX: 50, maxX: Number.POSITIVE_INFINITY, minY: 74, maxY: 820 },
+    ]) {
+      clipG.clear();
+      drawSlagAegisDetailOverlay(
+        clipG,
+        { kind: 'slag-aegis', shield: 190, maxShield: 190 },
+        270,
+        400,
+        20,
+        0,
+        true,
+        1,
+        200,
+        badClip,
+      );
+      drawSlagAegisDetailOverlay(
+        clipG,
+        { kind: 'slag-aegis', shield: 0, maxShield: 190 },
+        270,
+        400,
+        20,
+        0,
+        true,
+        1,
+        200,
+        badClip,
+      );
+      expect(clipG.triangles).toHaveLength(0);
+      expect(clipG.rects).toHaveLength(0);
+    }
+
+    // -----------------------------------------------------------------------
+    // 6. R29-D4 + R29-D7: NaN fallback in resolveUnshieldedHardness / computeAshlingEffectiveHardness,
+    //    zero-GC Int32Array preShieldedAegisIds in AshtideScene, and cleanup label ordering
+    // -----------------------------------------------------------------------
+    expect(resolveUnshieldedHardness({ id: 'slag-aegis', unshieldedHardness: Number.NaN })).toBe(0.15);
+    expect(
+      resolveUnshieldedHardness({ id: 'slag-aegis', unshieldedHardness: Number.POSITIVE_INFINITY }),
+    ).toBe(0.15);
+    expect(
+      computeAshlingEffectiveHardness(
+        {
+          kind: 'slag-aegis',
+          tidebringerId: undefined,
+          hardness: 0.95,
+          baseHardness: 0.95,
+          unshieldedHardness: Number.NaN,
+          armor: 0,
+          shield: 0,
+          maxShield: 190,
+        },
+        computeHardness,
+      ),
+    ).toBe(0.15);
+
+    (globalThis as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      location: { search: '?tide=6&seed=9406' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    s.worldGfx = new RecordingWebGLGraphics();
+    s.fxGfx = new RecordingWebGLGraphics();
+    s.hudGfx = new RecordingWebGLGraphics();
+
+    expect(s.preShieldedAegisIds).toBeInstanceOf(Int32Array);
+    const backingBufferRef = s.preShieldedAegisIds;
+
+    // Verify AshtideScene.drawAsher draws flipped-below slag-aegis shield bar >= 113 at y=80, r=20
+    const highAegis: SimState['ashers'][number] = {
+      id: 9410,
+      kind: 'slag-aegis',
+      name: aegisSpec.name,
+      archetype: 'armored',
+      x: 270,
+      y: 80,
+      vx: 0,
+      vy: 33,
+      radius: 20,
+      hp: 42,
+      maxHp: 42,
+      shield: 155,
+      maxShield: 155,
+      armor: 0,
+      hardness: 0.95,
+      baseHardness: 0.95,
+      unshieldedHardness: 0.15,
+      speed: 33,
+      contactDamage: 11,
+      reward: 28,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+    s.worldGfx.clear();
+    s.drawAsher(s.worldGfx, highAegis, 270, 80, 1, 'elite');
+    const flippedShieldRect = s.worldGfx.rects.find((r) => r.color === 0x38bdf8);
+    expect(flippedShieldRect).toBeDefined();
+    expect(flippedShieldRect!.y).toBeGreaterThanOrEqual(113);
+
+    // R29-D6 / C4-1 full scene render clipping: slag-aegis hull (fillConvexPolyFan), active white hit-flash hull (0xfffdf7),
+    // and detail overlay stay strictly inside [50, 490] x [74, 820] across left/right/top/bottom boundaries
+    const origAccessibility = s.accessibility;
+    s.accessibility = { ...origAccessibility, flashEnabled: true, flashIntensity: 1 };
+    const highAegisKey = s.getEntityIdKey(highAegis.id);
+    for (const [edgeX, edgeY, minTris, withHitFlash] of [
+      [ROAD_LEFT + 20, 400, 20, false],
+      [ROAD_LEFT + 20, 400, 20, true],
+      [ROAD_RIGHT - 20, 400, 20, true],
+      [270, TOP_ENGAGE_Y + 6, 8, true],
+      [270, 800, 20, true],
+      [270, 819, 8, true],
+    ] as const) {
+      if (withHitFlash) {
+        s.hitFlashController.trigger(highAegisKey, 0.95, true);
+      } else {
+        s.hitFlashController.clearTarget(highAegisKey);
+      }
+      s.worldGfx.clear();
+      const edgeAegis = { ...highAegis, x: edgeX, y: edgeY };
+      s.drawAsher(s.worldGfx, edgeAegis, edgeX, edgeY, 1, 'elite');
+      expect(s.worldGfx.strokePathCount).toBe(0);
+      expect(s.worldGfx.triangles.length).toBeGreaterThanOrEqual(minTris);
+      if (withHitFlash) {
+        const whiteFlashTris = s.worldGfx.triangles.filter((t) => t.color === 0xfffdf7);
+        expect(whiteFlashTris.length).toBeGreaterThan(0);
+      }
+      for (const tri of s.worldGfx.triangles) {
+        for (const x of [tri.x0, tri.x1, tri.x2]) {
+          expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+          expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        }
+        for (const y of [tri.y0, tri.y1, tri.y2]) {
+          expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+          expect(y).toBeLessThanOrEqual(820 + 1e-6);
+        }
+      }
+    }
+    s.hitFlashController.clearTarget(highAegisKey);
+    s.accessibility = origAccessibility;
+
+    // R29-D4 idempotency guard: duplicate recordPreShieldedAegisId calls store ID only once
+    s.preShieldedAegisCount = 0;
+    s.recordPreShieldedAegisId(4242);
+    s.recordPreShieldedAegisId(4242);
+    expect(s.preShieldedAegisCount).toBe(1);
+    expect(s.consumePreShieldedAegisId(4242)).toBe(true);
+    expect(s.hasPreShieldedAegisId(4242)).toBe(false);
+    expect(s.consumePreShieldedAegisId(4242)).toBe(false);
+
+    // C1-1 Counter-Salvo + ricochetBounces=2 killing fissure-husk protects tick-0 split offspring
+    const csState = createSimState(9415, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ damage: 500, critChance: 0 }),
+      tideProvider: makeSoloTide([
+        { spec: makeDataAsherSpec('ash-dragger', 1), count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X - 60] },
+        { spec: makeDataAsherSpec('fissure-husk', 1), count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    csState.cardMods.counterSalvoShots = 1;
+    csState.cardMods.counterSalvoDamageMult = 1;
+    csState.cardMods.ricochetBounces = 2;
+    csState.cardMods.ricochetSearchRadius = 200;
+    stepSim(csState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(csState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const csBreacher = csState.ashers.find((a) => a.kind === 'ash-dragger')!;
+    const csHusk = csState.ashers.find((a) => a.kind === 'fissure-husk')!;
+    csBreacher.x = TURRET_X - 60;
+    csBreacher.y = csState.world.defenseLineY - 1;
+    csBreacher.vy = 120;
+    csHusk.x = TURRET_X;
+    csHusk.y = 420;
+    csHusk.vx = 0;
+    csHusk.vy = 0;
+    csHusk.speed = 0;
+    csHusk.hp = 10;
+    const csEvs = stepSim(csState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(csEvs.some((e) => e.type === 'kill' && e.targetId === csHusk.id)).toBe(true);
+    const csOffspring = csState.ashers.filter((a) => a.isOffspring === true);
+    expect(csOffspring.length).toBeGreaterThanOrEqual(3);
+    for (const child of csOffspring) {
+      expect(child.hp).toBe(child.maxHp);
+      expect(csEvs.some((e) => e.type === 'hit' && e.targetId === child.id)).toBe(false);
+    }
+
+    // C1-2 AshtideScene end-to-end: damage=0 turret_hit (flare-skitter on aegisReady & scorch-hexer on ventBarrierHp)
+    // plays dedicated FX/SFX and cleans entity caches WITHOUT firing breachFlashMs / defenseHpTrailHoldMs / playTurretHit()
+    const playTurretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
+    const playVolatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+    const playHeatHexSpy = vi.spyOn(s.soundEngine, 'playHeatHexBolt');
+
+    // (a) flare-skitter vs aegisReady
+    const flareE2eSpec = makeAsherSpecFromDef({
+      id: 'flare-skitter',
+      name: '燃爆疾虫',
+      archetype: 'sprinter',
+      hp: 26,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 112,
+      contactDamage: 14,
+      attackRange: 0,
+      attackCooldownSec: 0.6,
+      turretHeatOnHit: 10,
+      selfDestructOnAttack: true,
+      armorHardness: 0.12,
+      knockbackResist: 0.1,
+      threatWeight: 1.55,
+      visualRadius: 11,
+    });
+    s.pointerDownLeft = false;
+    s.breachFlashMs = 0;
+    s.defenseHpTrailHoldMs = 0;
+    s.sim = createSimState(9416, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret(),
+      tideProvider: makeSoloTide([
+        { spec: flareE2eSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    s.sim.cardMods.aegisRechargeSec = 8.5;
+    s.sim.cardMods.aegisReady = true;
+    scene.update(100, FIXED_DT_MS);
+    const liveFlare = s.sim.ashers.find((a) => a.kind === 'flare-skitter')!;
+    expect(liveFlare).toBeDefined();
+    liveFlare.y = s.sim.world.defenseLineY - 0.5;
+    liveFlare.vy = 120;
+    playTurretHitSpy.mockClear();
+    playVolatileSpy.mockClear();
+    s.breachFlashMs = 0;
+    s.defenseHpTrailHoldMs = 0;
+    scene.update(120, FIXED_DT_MS);
+    expect(s.sim.cardMods.aegisReady).toBe(false);
+    expect(s.breachFlashMs).toBe(0);
+    expect(s.defenseHpTrailHoldMs).toBe(0);
+    expect(playVolatileSpy).toHaveBeenCalledTimes(1);
+    expect(playTurretHitSpy).not.toHaveBeenCalled();
+    expect(s.hpTrailMap.has(liveFlare.id)).toBe(false);
+    expect(s.idStringCache.has(liveFlare.id)).toBe(false);
+
+    // (b) scorch-hexer vs ventBarrierHp
+    const hexE2eSpec = makeAsherSpecFromDef({
+      id: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      hp: 42,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 58,
+      contactDamage: 3,
+      attackRange: 540,
+      attackCooldownSec: 2.65,
+      turretHeatOnHit: 9,
+      armorHardness: 0.18,
+      knockbackResist: 0.15,
+      threatWeight: 1.75,
+      visualRadius: 14,
+    });
+    s.sim = createSimState(9417, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ maxHeat: 100, coolRate: 0 }),
+      tideProvider: makeSoloTide([
+        { spec: hexE2eSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    s.sim.cardMods.ventBarrierHp = 12;
+    scene.update(200, FIXED_DT_MS);
+    const liveHex = s.sim.ashers.find((a) => a.kind === 'scorch-hexer')!;
+    expect(liveHex).toBeDefined();
+    liveHex.y = s.sim.world.defenseLineY - liveHex.stopRange!;
+    liveHex.vy = 0;
+    liveHex.rangedCooldownTicks = 1;
+    playTurretHitSpy.mockClear();
+    playHeatHexSpy.mockClear();
+    s.breachFlashMs = 0;
+    s.defenseHpTrailHoldMs = 0;
+    scene.update(220, FIXED_DT_MS);
+    expect(s.sim.cardMods.ventBarrierHp).toBe(9);
+    expect(s.sim.turret.heat).toBeGreaterThanOrEqual(9);
+    expect(s.breachFlashMs).toBe(0);
+    expect(s.defenseHpTrailHoldMs).toBe(0);
+    expect(playHeatHexSpy).toHaveBeenCalledTimes(1);
+    expect(playTurretHitSpy).not.toHaveBeenCalled();
+    expect(s.hordeSpecialFx.getActiveSpitsView().length).toBeGreaterThan(0);
+
+    playTurretHitSpy.mockRestore();
+    playVolatileSpy.mockRestore();
+    playHeatHexSpy.mockRestore();
+
+    // Shield break + one-shot kill cycles keep the exact same Int32Array backing reference (zero GC reallocation)
+    s.sim = createSimState(9407, {
+      totalTides: 1,
+      enableUpgrades: false,
+      baseArmorShred: 1,
+      turretSpec: makePrecisionTurret({ damage: 170 }),
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 2, spawnIntervalTicks: 120, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    scene.update(16, FIXED_DT_MS);
+    const breakTarget = s.sim.ashers.find((a) => a.kind === 'slag-aegis')!;
+    breakTarget.y = 320;
+    s.aimX = breakTarget.x;
+    s.aimY = breakTarget.y;
+    s.pointerDownLeft = true;
+    for (let step = 0; step < 10 && s.ashlingShatterPool.getActiveCount() === 0; step += 1) {
+      scene.update(40 + step * 17, FIXED_DT_MS);
+    }
+    expect(s.ashlingShatterPool.getActiveCount()).toBeGreaterThan(0);
+    expect(s.preShieldedAegisIds).toBe(backingBufferRef);
+
+    // One-shot kill (damage=300, shred=1) also triggers shield-shatter cleanly with the exact same Int32Array buffer
+    s.ashlingShatterPool.reset();
+    s.pointerDownLeft = false;
+    s.sim = createSimState(9409, {
+      totalTides: 1,
+      enableUpgrades: false,
+      baseArmorShred: 1,
+      turretSpec: makePrecisionTurret({ damage: 300 }),
+      tideProvider: makeSoloTide([
+        { spec: aegisSpec, count: 2, spawnIntervalTicks: 120, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    for (let w = 0; w < 6 && s.sim.ashers.length === 0; w += 1) {
+      scene.update(400 + w * 20, FIXED_DT_MS);
+    }
+    const oneShotTarget = s.sim.ashers.find((a) => a.kind === 'slag-aegis')!;
+    expect(oneShotTarget).toBeDefined();
+    oneShotTarget.y = 320;
+    s.aimX = oneShotTarget.x;
+    s.aimY = oneShotTarget.y;
+    s.pointerDownLeft = true;
+    let oneShotTriggered = false;
+    for (let step = 0; step < 12; step += 1) {
+      scene.update(550 + step * 20, FIXED_DT_MS);
+      if (s.ashlingShatterPool.getActiveCount() > 0 && s.sim.ashers.length === 0) {
+        oneShotTriggered = true;
+        break;
+      }
+    }
+    expect(oneShotTriggered).toBe(true);
+    expect(s.preShieldedAegisIds).toBe(backingBufferRef);
+
+    // Verify shutdown calls hideAshlingDebutLabels() BEFORE destroySceneDisplayObjects() destroys the label
+    const callOrder: string[] = [];
+    const origSetVisible = s.ashlingDebutTitleLabel.setVisible.bind(s.ashlingDebutTitleLabel);
+    const origDestroy = s.ashlingDebutTitleLabel.destroy.bind(s.ashlingDebutTitleLabel);
+    vi.spyOn(s.ashlingDebutTitleLabel, 'setVisible').mockImplementation((v: boolean) => {
+      callOrder.push(`setVisible:${String(v)}`);
+      return origSetVisible(v);
+    });
+    vi.spyOn(s.ashlingDebutTitleLabel, 'destroy').mockImplementation(() => {
+      callOrder.push('destroy');
+      origDestroy();
+    });
+    s.events.emit('shutdown');
+    const hideIdx = callOrder.indexOf('setVisible:false');
+    const destroyIdx = callOrder.indexOf('destroy');
+    expect(hideIdx).toBeGreaterThanOrEqual(0);
+    expect(destroyIdx).toBeGreaterThan(hideIdx);
+    // Never calls setVisible AFTER destroy!
+    expect(callOrder.slice(destroyIdx + 1).some((entry) => entry.startsWith('setVisible'))).toBe(false);
+    expect(s.preShieldedAegisCount).toBe(0);
+    expect(s.preShieldedAegisIds).toBe(backingBufferRef);
+  });
+
+  it('13. Slice 2 (#8 scorch-hexer T7 + R30-3 + R30-4 + tide-qa [11:22]): data, charge ratio, knockback-separation guard, heat feel, clipped 11-vert star hull & overlay, smooth heavy-shield lerp, debut deferral, and T7 replay/separation/scene lifecycle', () => {
+    // -----------------------------------------------------------------------
+    // 1. Data contract & T7 replacement + Yield-to-SSOT
+    // -----------------------------------------------------------------------
+    const hexerDef = EXPANSION_ASHLING_BY_ID['scorch-hexer'];
+    expect(hexerDef).toBeDefined();
+    expect(hexerDef).toMatchObject({
+      id: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      hp: 42,
+      shield: 0,
+      shieldDamageReduction: 0,
+      speed: 58,
+      contactDamage: 3,
+      attackRange: 540,
+      attackCooldownSec: 2.65,
+      turretHeatOnHit: 9,
+      armorHardness: 0.18,
+      knockbackResist: 0.15,
+      threatWeight: 1.75,
+      visualRadius: 14,
+      debutTide: 7,
+      debutTitle: '新灰者登场 · 炙喉热蚀',
+      debutCue: '远距蓄力喷吐热蚀弹+9炮热 · 抢杀止热',
+      debutAccentHex: 0xfb923c,
+      debutSteadyAccentHex: 0xd99226,
+    });
+    expect(hexerDef!.debutCue.length).toBeLessThanOrEqual(24);
+    expect(resolveAshlingDefById('scorch-hexer')?.name).toBe('炙喉热蚀');
+    expect(ASHLING_DEBUT_BY_TIDE[7]?.ashlingId).toBe('scorch-hexer');
+    expect(resolveAshlingDebutForTide(7)?.title).toBe('新灰者登场 · 炙喉热蚀');
+
+    expect(EXPANSION_TIDE_REPLACEMENTS[7]).toBeDefined();
+    const t7Base = TIDES.find((entry) => entry.tideNumber === 7)!;
+    const t7Resolved = resolveExpansionTideSpawnGroups(7, t7Base.groups);
+    expect(t7Resolved).not.toBe(t7Base.groups);
+    const sumByKind = (groups: typeof t7Base.groups, id: string): number =>
+      groups.filter((g) => g.ashlingId === id).reduce((acc, g) => acc + g.count, 0);
+    expect(sumByKind(t7Resolved, 'ember-spitter')).toBe(sumByKind(t7Base.groups, 'ember-spitter') - 3);
+    expect(sumByKind(t7Resolved, 'ash-dragger')).toBe(sumByKind(t7Base.groups, 'ash-dragger'));
+    expect(t7Resolved.reduce((acc, g) => acc + g.count, 0)).toBe(
+      t7Base.groups.reduce((acc, g) => acc + g.count, 0),
+    );
+    expect(t7Resolved.find((g) => g.ashlingId === 'scorch-hexer')).toEqual({
+      ashlingId: 'scorch-hexer',
+      count: 3,
+      startDelaySec: 1.0,
+      intervalSec: 1.15,
+    });
+
+    // Yield-to-SSOT guard on Tide 7
+    const t7AlreadyMerged = [
+      { ashlingId: 'ember-spitter', count: 2, startDelaySec: 1.0, intervalSec: 2.0 },
+      { ashlingId: 'scorch-hexer', count: 4, startDelaySec: 1.2, intervalSec: 1.5 },
+      { ashlingId: 'ash-dragger', count: 40, startDelaySec: 0, intervalSec: 0.1 },
+    ] as const;
+    expect(resolveExpansionTideSpawnGroups(7, t7AlreadyMerged)).toBe(t7AlreadyMerged);
+
+    const t7Config = getDefaultTideConfig(7);
+    expect(t7Config.groups.some((g) => g.spec.id === 'scorch-hexer' && g.count === 3)).toBe(true);
+
+    // -----------------------------------------------------------------------
+    // 2. computeScorchHexerChargeRatio unit & edge-case coverage
+    // -----------------------------------------------------------------------
+    expect(SCORCH_HEXER_CHARGE_SEC).toBe(0.65);
+    expect(SCORCH_HEXER_CHARGE_TICKS).toBe(39);
+
+    const baseChargeSnap = {
+      kind: 'scorch-hexer',
+      archetype: 'spitter' as const,
+      hp: 42,
+      y: 415, // exact stopY = 820 - 405
+      stopRange: 405,
+      rangedCooldownTicks: 39,
+      rangedAttackIntervalTicks: 159,
+      turretHeatOnHit: 9,
+      isBoss: false,
+    };
+    // Marching above stopY - 2 => 0; within 2px tolerance => active
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, y: 412.9 })).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, y: 413 })).toBeGreaterThan(0);
+    // Outside 39-tick window or <= 0 => 0
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, rangedCooldownTicks: 40 })).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, rangedCooldownTicks: 80 })).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, rangedCooldownTicks: 0 })).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, rangedCooldownTicks: -5 })).toBe(0);
+
+    // Strictly monotonic climb across all 39 ticks (cd = 39 -> 1) from 1/39 to 1.0
+    let prevRatio = 0;
+    for (let cd = SCORCH_HEXER_CHARGE_TICKS; cd >= 1; cd -= 1) {
+      const ratio = computeScorchHexerChargeRatio({ ...baseChargeSnap, rangedCooldownTicks: cd });
+      expect(ratio).toBeGreaterThan(prevRatio);
+      expect(ratio).toBeLessThanOrEqual(1);
+      prevRatio = ratio;
+    }
+    expect(prevRatio).toBeCloseTo(1, 6);
+
+    // Non-heat ember-spitter, Boss, dead, and NaN inputs all return 0
+    expect(
+      computeScorchHexerChargeRatio({
+        ...baseChargeSnap,
+        kind: 'ember-spitter',
+        turretHeatOnHit: undefined,
+      }),
+    ).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, isBoss: true })).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, hp: 0 })).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, hp: Number.NaN })).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, y: Number.NaN })).toBe(0);
+    expect(computeScorchHexerChargeRatio({ ...baseChargeSnap, stopRange: Number.NaN })).toBe(0);
+    expect(
+      computeScorchHexerChargeRatio({ ...baseChargeSnap, rangedCooldownTicks: Number.NaN }),
+    ).toBe(0);
+    expect(computeScorchHexerChargeRatio(baseChargeSnap, Number.NaN)).toBe(0);
+
+    // -----------------------------------------------------------------------
+    // 3. R30-3 knockback + separation bypass guard:
+    //    scorch-hexer knocked to stopY - 2.5 with rangedCooldownTicks = 1 MUST clamp >= 39
+    //    unconditionally on the y < stopY branch even if separateMovingAshers pushes it back
+    //    past stopY on the exact same tick (ZERO 16.7ms ambush fire!)
+    // -----------------------------------------------------------------------
+    const hexerSpec = makeDataAsherSpec('scorch-hexer', 1);
+    const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+    expect(hexerSpec.turretHeatOnHit).toBe(9);
+    expect(hexerSpec.radius).toBe(14);
+    expect(hexerSpec.stopRange).toBeCloseTo(405, 3);
+
+    const r303State = createSimState(9501, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      turretSpec: makePrecisionTurret({ maxHeat: 100, coolRate: 0 }),
+      tideProvider: makeSoloTide(
+        [
+          { spec: hexerSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+          { spec: draggerSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+        ],
+        7,
+      ),
+    });
+    stepSim(r303State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const r303Hexer = r303State.ashers.find((a) => a.kind === 'scorch-hexer')!;
+    const r303Crowder = r303State.ashers.find((a) => a.kind === 'ash-dragger')!;
+    const hexStopY = r303State.world.defenseLineY - r303Hexer.stopRange!;
+    expect(hexStopY).toBeCloseTo(415, 3);
+
+    // Place scorch-hexer at stopY - 1.0 (414.0) with cd = 1 (normal movement reaches 414.725 < 415),
+    // and overlap a dragger directly behind it so separateMovingAshers vaults scorch-hexer onto stopY (415) on tick 0!
+    r303Hexer.x = TURRET_X;
+    r303Hexer.y = hexStopY - 1.0;
+    r303Hexer.vy = r303Hexer.speed;
+    r303Hexer.rangedCooldownTicks = 1;
+    r303Crowder.x = TURRET_X;
+    r303Crowder.y = hexStopY - 10;
+    r303Crowder.vy = r303Crowder.speed;
+
+    const tick0Evs = stepSim(r303State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(tick0Evs.some((e) => e.type === 'turret_hit')).toBe(false);
+    // Verify separation ACTUALLY catapulted scorch-hexer to stopY on tick 0 (bypassing movement-arrival clamp!)
+    expect(r303Hexer.y).toBeGreaterThanOrEqual(hexStopY);
+    // Clamped unconditionally on y < stopY branch BEFORE separation vaulted it to stopY!
+    expect(r303Hexer.rangedCooldownTicks).toBeGreaterThanOrEqual(SCORCH_HEXER_CHARGE_TICKS);
+
+    // Move crowder away and advance: MUST NOT ambush-fire on t=1 (must wait full >= 39 ticks)!
+    r303Crowder.x = ROAD_LEFT + 30;
+    r303Crowder.y = 200;
+    r303Crowder.vy = 0;
+    r303Crowder.speed = 0;
+    let r303FiredAt = -1;
+    for (let t = 1; t <= 45; t += 1) {
+      const evs = stepSim(r303State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      if (evs.some((e) => e.type === 'turret_hit' && e.targetId === r303Hexer.id)) {
+        r303FiredAt = t;
+        break;
+      }
+    }
+    expect(r303FiredAt).toBeGreaterThanOrEqual(SCORCH_HEXER_CHARGE_TICKS);
+
+    // Non-regression: non-heat ember-spitter at y < stopY with cd = 1 is NOT clamped by R30-3
+    const spitterR303Spec = makeDataAsherSpec('ember-spitter', 1);
+    const spitterR303State = createSimState(95012, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 500,
+      tideProvider: makeSoloTide([
+        { spec: spitterR303Spec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [TURRET_X] },
+      ]),
+    });
+    stepSim(spitterR303State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const spitterR303 = spitterR303State.ashers[0]!;
+    const spitterStopY = spitterR303State.world.defenseLineY - spitterR303.stopRange!;
+    spitterR303.x = TURRET_X;
+    spitterR303.y = spitterStopY - 10;
+    spitterR303.vy = spitterR303.speed;
+    spitterR303.rangedCooldownTicks = 1;
+    stepSim(spitterR303State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(spitterR303.rangedCooldownTicks).toBe(1);
+
+    // -----------------------------------------------------------------------
+    // 4. +9 turretHeatOnHit gameplay feel shift vs untouched ember-spitter
+    // -----------------------------------------------------------------------
+    const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+    expect(spitterSpec.turretHeatOnHit).toBeUndefined();
+
+    const runHeatPressureDuel = (enemySpec: typeof hexerSpec) => {
+      const state = createSimState(9502, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        turretSpec: makePrecisionTurret({
+          damage: 1,
+          fireRate: 5,
+          heatPerShot: 4.2,
+          coolRate: 21, // steady-state net heat ~0 without external heat pressure
+          maxHeat: 100,
+        }),
+        tideProvider: makeSoloTide(
+          [
+            {
+              spec: enemySpec,
+              count: 2,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X - 40, TURRET_X + 40],
+            },
+          ],
+          7,
+        ),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: false });
+      stepSim(state, { aimX: TURRET_X, aimY: 120, holdFire: false });
+      expect(state.ashers).toHaveLength(2);
+      for (let i = 0; i < state.ashers.length; i += 1) {
+        const a = state.ashers[i]!;
+        a.y = state.world.defenseLineY - (a.stopRange ?? 0);
+        a.vy = 0;
+        a.rangedCooldownTicks = 10 + i * 25;
+      }
+      state.turret.heat = 58; // active sustained firing baseline
+      let peakHeat = state.turret.heat;
+      let overheatedAtTick = -1;
+      let enteredRedlineAtTick = -1;
+      for (let t = 1; t <= 420; t += 1) {
+        // Aim off-lane so enemies survive and fire steadily while turret fires continuously
+        const evs = stepSim(state, { aimX: ROAD_LEFT + 10, aimY: 120, holdFire: true });
+        if (state.turret.heat > peakHeat) {
+          peakHeat = state.turret.heat;
+        }
+        if (enteredRedlineAtTick === -1 && state.turret.inRedlineZone) {
+          enteredRedlineAtTick = t;
+        }
+        if (overheatedAtTick === -1 && evs.some((e) => e.type === 'overheat' && e.entered)) {
+          overheatedAtTick = t;
+          break;
+        }
+      }
+      return { peakHeat, overheatedAtTick, enteredRedlineAtTick };
+    };
+
+    const hexerPressure = runHeatPressureDuel(hexerSpec);
+    const spitterPressure = runHeatPressureDuel(spitterSpec);
+    expect(hexerPressure.overheatedAtTick).toBeGreaterThan(0);
+    expect(hexerPressure.enteredRedlineAtTick).toBeGreaterThan(0);
+    expect(spitterPressure.overheatedAtTick).toBe(-1);
+    expect(hexerPressure.peakHeat).toBeGreaterThan(spitterPressure.peakHeat + 25);
+
+    // -----------------------------------------------------------------------
+    // 5. 11-vert tuning-fork hull (writeExpansionAshlingHullVerts + fillStarPolyFast)
+    //    & drawScorchHexerDetailOverlay (21 idle / 33 <= 34 charging, WCAG >= 3.0:1, monotonic, clipped)
+    // -----------------------------------------------------------------------
+    const r = 14;
+    const hexVerts = new Float64Array(24);
+    const hexCount = writeExpansionAshlingHullVerts(
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      270,
+      360,
+      r,
+      0,
+      hexVerts,
+    );
+    expect(hexCount).toBe(11);
+
+    // Verify exact 1.44r x 2.16r bounding box, concave notches, and strictly positive CW star winding around (cx, cy)
+    let hMinX = Number.POSITIVE_INFINITY;
+    let hMaxX = Number.NEGATIVE_INFINITY;
+    let hMinY = Number.POSITIVE_INFINITY;
+    let hMaxY = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < hexCount; i += 1) {
+      const vx = hexVerts[i * 2]!;
+      const vy = hexVerts[i * 2 + 1]!;
+      if (vx < hMinX) hMinX = vx;
+      if (vx > hMaxX) hMaxX = vx;
+      if (vy < hMinY) hMinY = vy;
+      if (vy > hMaxY) hMaxY = vy;
+      const nextIdx = (i + 1) % hexCount;
+      const nx = hexVerts[nextIdx * 2]!;
+      const ny = hexVerts[nextIdx * 2 + 1]!;
+      // Strictly positive CW cross product around (270, 360) guarantees non-overlapping star triangles
+      const cross = (vx - 270) * (ny - 360) - (vy - 360) * (nx - 270);
+      expect(cross).toBeGreaterThan(0);
+    }
+    expect(hMaxX - hMinX).toBeCloseTo(r * 1.44, 3);
+    expect(hMaxY - hMinY).toBeCloseTo(r * 2.16, 3);
+    // Concavity check: inner prong notches (verts 5 & 7) sit well above flanking tips (verts 4, 6, 8)
+    expect(hexVerts[5 * 2 + 1]!).toBeLessThan(hexVerts[4 * 2 + 1]! - r * 0.3);
+    expect(hexVerts[7 * 2 + 1]!).toBeLessThan(hexVerts[8 * 2 + 1]! - r * 0.3);
+
+    const g = new RecordingWebGLGraphics();
+    g.fillStyle(0x291714, 1);
+    fillStarPolyFast(g, 270, 360, hexVerts, hexCount);
+    expect(g.strokePathCount).toBe(0);
+    expect(g.triangles).toHaveLength(11);
+    // Every unclipped triangle fans strictly from (cx, cy) = (270, 360)
+    for (const tri of g.triangles) {
+      expect(tri.x0).toBe(270);
+      expect(tri.y0).toBe(360);
+    }
+
+    // Clipped fillStarPolyFast stays strictly inside WORLD_HIGHWAY_CLIP_BOUNDS at all 4 boundaries
+    const highwayClip = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    };
+    for (const [bx, by] of [
+      [ROAD_LEFT + 4, 360],
+      [ROAD_RIGHT - 4, 360],
+      [270, TOP_ENGAGE_Y + 4],
+      [270, DEFENSE_LINE_Y - 4],
+    ] as const) {
+      writeExpansionAshlingHullVerts(
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+        bx,
+        by,
+        r,
+        0,
+        hexVerts,
+      );
+      g.clear();
+      g.fillStyle(0x291714, 1);
+      fillStarPolyFast(g, bx, by, hexVerts, 11, highwayClip);
+      expect(g.strokePathCount).toBe(0);
+      expect(g.triangles.length).toBeGreaterThan(0);
+      for (const tri of g.triangles) {
+        for (const x of [tri.x0, tri.x1, tri.x2]) {
+          expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+          expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        }
+        for (const y of [tri.y0, tri.y1, tri.y2]) {
+          expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+          expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+        }
+      }
+    }
+
+    // Degenerate / NaN / non-integer guards on fillStarPolyFast
+    g.clear();
+    fillStarPolyFast(g, Number.NaN, 360, hexVerts, 11, highwayClip);
+    fillStarPolyFast(g, 270, 360, hexVerts, Number.NaN, highwayClip);
+    fillStarPolyFast(g, 270, 360, new Float64Array(7), 3.5, highwayClip);
+    fillStarPolyFast(g, 270, 360, hexVerts, 2, highwayClip);
+    fillStarPolyFast(g, 270, 360, new Float64Array(10), 11, highwayClip);
+    fillStarPolyFast(g, 270, 360, hexVerts, 11, { minX: 490, maxX: 50, minY: 74, maxY: 820 });
+    expect(g.triangles).toHaveLength(0);
+
+    // drawScorchHexerDetailOverlay: 21 tris idle / 33 <= 34 tris charging, < 2.0Hz pulse, steady Flash-OFF, WCAG >= 3.0:1, monotonic 0/25/50/100%, clipped
+    expect(SCORCH_HEXER_IDLE_PULSE_HZ).toBeLessThan(2.0);
+    g.clear();
+    drawScorchHexerDetailOverlay(
+      g,
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      270,
+      360,
+      r,
+      0,
+      0,
+      true,
+      1,
+      200,
+      highwayClip,
+    );
+    expect(g.strokePathCount).toBe(0);
+    expect(g.triangles).toHaveLength(21);
+
+    g.clear();
+    drawScorchHexerDetailOverlay(
+      g,
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      270,
+      360,
+      r,
+      0,
+      0.85,
+      true,
+      1,
+      200,
+      highwayClip,
+    );
+    expect(g.strokePathCount).toBe(0);
+    expect(g.triangles).toHaveLength(33);
+    expect(g.triangles.length).toBeLessThanOrEqual(34);
+
+    // Strictly time-invariant at Flash-OFF idle
+    const gOffA = new RecordingWebGLGraphics();
+    const gOffB = new RecordingWebGLGraphics();
+    drawScorchHexerDetailOverlay(
+      gOffA,
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      270,
+      360,
+      r,
+      0,
+      0,
+      false,
+      0,
+      0,
+      highwayClip,
+    );
+    drawScorchHexerDetailOverlay(
+      gOffB,
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      270,
+      360,
+      r,
+      0,
+      0,
+      false,
+      0,
+      357,
+      highwayClip,
+    );
+    expect(gOffA.triangles).toEqual(gOffB.triangles);
+    expect(gOffA.rects).toEqual(gOffB.rects);
+
+    // WCAG >= 3.0:1 and monotonic luminance across 0% <= 25% <= 50% <= 100% while charging
+    const outerLums: number[] = [];
+    const coreLums: number[] = [];
+    for (const [fOn, fInt] of [
+      [false, 0],
+      [true, 0.25],
+      [true, 0.5],
+      [true, 1.0],
+    ] as const) {
+      g.clear();
+      drawScorchHexerDetailOverlay(
+        g,
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+        270,
+        360,
+        r,
+        0,
+        0.75,
+        fOn,
+        fInt,
+        180,
+        highwayClip,
+      );
+      expect(g.strokePathCount).toBe(0);
+      const emissiveTris = g.triangles.filter((t) => t.color !== 0x3b231e);
+      expect(emissiveTris).toHaveLength(30); // 6 conduits + 12 sac + 12 charging ring
+      for (const t of emissiveTris) {
+        expect(contrastRatioHex(t.color, t.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+      const emissiveRects = g.rects.filter((rc) => rc.color !== 0x1e1412 && rc.color !== 0x3b231e);
+      for (const rc of emissiveRects) {
+        expect(contrastRatioHex(rc.color, rc.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+      if (!fOn) {
+        expect(emissiveTris.every((t) => t.color === SCORCH_HEXER_STEADY_HEX)).toBe(true);
+      } else if (fInt === 1) {
+        expect(emissiveTris.some((t) => t.color === SCORCH_HEXER_FLASH_OUTER_HEX)).toBe(true);
+        expect(emissiveTris.some((t) => t.color === SCORCH_HEXER_FLASH_CORE_HEX)).toBe(true);
+      }
+      // Track min (ring/outer) and max (core) emissive luminance independently
+      const lums = emissiveTris.map((t) => hexRelLum(blendOverBg(t.color, t.alpha, ASPHALT_HEX)));
+      outerLums.push(Math.min(...lums));
+      coreLums.push(Math.max(...lums));
+    }
+    for (let i = 1; i < outerLums.length; i += 1) {
+      expect(outerLums[i]!).toBeGreaterThan(outerLums[i - 1]!);
+      expect(coreLums[i]!).toBeGreaterThan(coreLums[i - 1]!);
+    }
+
+    // Boundary clipping for drawScorchHexerDetailOverlay (both tris & rects) + NaN/degenerate clip safety
+    for (const [bx, by] of [
+      [ROAD_LEFT + 6, 360],
+      [ROAD_RIGHT - 6, 360],
+      [270, TOP_ENGAGE_Y + 6],
+      [270, DEFENSE_LINE_Y - 6],
+    ] as const) {
+      g.clear();
+      drawScorchHexerDetailOverlay(
+        g,
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+        bx,
+        by,
+        r,
+        0,
+        0.9,
+        true,
+        1,
+        180,
+        highwayClip,
+      );
+      expect(g.strokePathCount).toBe(0);
+      expect(g.triangles.length + g.rects.length).toBeGreaterThan(0);
+      for (const tri of g.triangles) {
+        for (const x of [tri.x0, tri.x1, tri.x2]) {
+          expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+          expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        }
+        for (const y of [tri.y0, tri.y1, tri.y2]) {
+          expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+          expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+        }
+      }
+      for (const rect of g.rects) {
+        expect(rect.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(rect.x + rect.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        expect(rect.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+        expect(rect.y + rect.h).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+      }
+    }
+    g.clear();
+    drawScorchHexerDetailOverlay(
+      g,
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      270,
+      360,
+      Number.NaN,
+      0,
+      0.5,
+      true,
+      1,
+      100,
+      highwayClip,
+    );
+    drawScorchHexerDetailOverlay(
+      g,
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      270,
+      360,
+      r,
+      0,
+      0.5,
+      true,
+      1,
+      100,
+      { minX: 490, maxX: 50, minY: 74, maxY: 820 },
+    );
+    expect(g.triangles).toHaveLength(0);
+    expect(g.rects).toHaveLength(0);
+
+    // -----------------------------------------------------------------------
+    // 6. Scene checks: scorch-hexer clipped hull + white hit-flash, R30-4 smooth heavy-shield
+    //    interpolation (swarm_lod & generic isHeavyFrontShield), and tide-qa [11:22] debut deferral
+    // -----------------------------------------------------------------------
+    (globalThis as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      location: { search: '?tide=6&seed=9506' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneProbe;
+    s.worldGfx = new RecordingWebGLGraphics();
+    s.fxGfx = new RecordingWebGLGraphics();
+    s.hudGfx = new RecordingWebGLGraphics();
+
+    // 6a. Full AshtideScene.drawAsher clipping for scorch-hexer (hull + charging overlay + white hit-flash 0xfffdf7)
+    const hexAsher: SimState['ashers'][number] = {
+      id: 9510,
+      kind: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      x: 270,
+      y: 415,
+      vx: 0,
+      vy: 0,
+      radius: 14,
+      hp: 42,
+      maxHp: 42,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.18,
+      speed: 43.5,
+      contactDamage: 3,
+      reward: 21,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      turretHeatOnHit: 9,
+      stopRange: 405,
+      rangedCooldownTicks: 10,
+      rangedAttackIntervalTicks: 159,
+    };
+    s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+    const hexKey = s.getEntityIdKey(hexAsher.id);
+    for (const [edgeX, edgeY, withHitFlash] of [
+      [ROAD_LEFT + 6, 415, false],
+      [ROAD_LEFT + 6, 415, true],
+      [ROAD_RIGHT - 6, 415, true],
+      [270, TOP_ENGAGE_Y + 6, true],
+      [270, DEFENSE_LINE_Y - 6, true],
+    ] as const) {
+      if (withHitFlash) {
+        s.hitFlashController.trigger(hexKey, 0.18, false);
+      } else {
+        s.hitFlashController.clearTarget(hexKey);
+      }
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, { ...hexAsher, x: edgeX, y: edgeY }, edgeX, edgeY, 1, 'elite');
+      expect(s.worldGfx.strokePathCount).toBe(0);
+      expect(s.worldGfx.triangles.length).toBeGreaterThan(15);
+      if (withHitFlash) {
+        expect(s.worldGfx.triangles.some((t) => t.color === 0xfffdf7)).toBe(true);
+      }
+      for (const tri of s.worldGfx.triangles) {
+        for (const x of [tri.x0, tri.x1, tri.x2]) {
+          expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+          expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        }
+        for (const y of [tri.y0, tri.y1, tri.y2]) {
+          expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+          expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+        }
+      }
+    }
+    s.hitFlashController.clearTarget(hexKey);
+
+    // 6b. R30-4 smooth interpolation at 0% / 5% / 50% / 100% for:
+    //     (i) swarm_lod heavy shield bar (slag-aegis)
+    const lodAegis: SimState['ashers'][number] = {
+      id: 9511,
+      kind: 'slag-aegis',
+      name: '炉盾前卫',
+      archetype: 'armored',
+      x: 270,
+      y: 220,
+      vx: 0,
+      vy: 33,
+      radius: 20,
+      hp: 42,
+      maxHp: 42,
+      shield: 155,
+      maxShield: 155,
+      armor: 0,
+      hardness: 0.95,
+      speed: 33,
+      contactDamage: 11,
+      reward: 28,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+    const lodBarSamples: Array<{ color: number; alpha: number; lum: number }> = [];
+    for (const [fOn, fInt] of [
+      [false, 0],
+      [true, 0.05],
+      [true, 0.5],
+      [true, 1.0],
+    ] as const) {
+      s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, lodAegis, 270, 220, 120, 'swarm_lod');
+      expect(s.worldGfx.strokePathCount).toBe(0);
+      const edgeRect = s.worldGfx.rects.find(
+        (rc) => Math.abs(rc.h - 2) < 0.05 && Math.abs(rc.w - lodAegis.radius * 1.28) < 0.5,
+      );
+      expect(edgeRect).toBeDefined();
+      expect(contrastRatioHex(edgeRect!.color, edgeRect!.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(
+        3.0,
+      );
+      lodBarSamples.push({
+        color: edgeRect!.color,
+        alpha: edgeRect!.alpha,
+        lum: hexRelLum(blendOverBg(edgeRect!.color, edgeRect!.alpha, ASPHALT_HEX)),
+      });
+    }
+    expect(lodBarSamples[0]!.color).toBe(0x5ea3cc);
+    expect(lodBarSamples[1]!.color).not.toBe(0x67e8f9); // ZERO 5% step jump to full cyan!
+    expect(lodBarSamples[3]!.color).toBe(0x67e8f9);
+    for (let i = 1; i < lodBarSamples.length; i += 1) {
+      expect(lodBarSamples[i]!.lum).toBeGreaterThan(lodBarSamples[i - 1]!.lum);
+      expect(lodBarSamples[i]!.alpha).toBeGreaterThan(lodBarSamples[i - 1]!.alpha);
+    }
+
+    //     (ii) generic isHeavyFrontShield branch (non-slag-aegis armored with maxShield >= 3 * maxHp)
+    const genericHeavy: SimState['ashers'][number] = {
+      ...lodAegis,
+      id: 9512,
+      kind: 'custom-bastion',
+      hp: 40,
+      maxHp: 40,
+      shield: 160,
+      maxShield: 160,
+      y: 360,
+    };
+    const genericEdgeSamples: Array<{ color: number; alpha: number; lum: number }> = [];
+    const genericStudSamples: Array<{ color: number; alpha: number; lum: number }> = [];
+    for (const [fOn, fInt] of [
+      [false, 0],
+      [true, 0.05],
+      [true, 0.5],
+      [true, 1.0],
+    ] as const) {
+      s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, genericHeavy, 270, 360, 1, 'standard');
+      expect(s.worldGfx.strokePathCount).toBe(0);
+      const slabTris = s.worldGfx.triangles.filter(
+        (t) =>
+          (t.y0 + t.y1 + t.y2) / 3 > 360 + genericHeavy.radius * 0.5 &&
+          t.color !== 0x1e293b &&
+          t.color !== 0x475569 &&
+          t.color !== 0x8b95a3 &&
+          t.color !== 0x334155 &&
+          t.color !== 0x94a3b8 &&
+          t.color !== 0x38bdf8,
+      );
+      const cyanEdgeTris = slabTris.filter((t) => (t.color & 0xff) > ((t.color >>> 16) & 0xff));
+      const goldStudTris = slabTris.filter((t) => ((t.color >>> 16) & 0xff) > (t.color & 0xff));
+      expect(cyanEdgeTris.length).toBeGreaterThanOrEqual(12);
+      expect(goldStudTris.length).toBe(2);
+      for (const t of [...cyanEdgeTris, ...goldStudTris]) {
+        expect(contrastRatioHex(t.color, t.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+      }
+      genericEdgeSamples.push({
+        color: cyanEdgeTris[0]!.color,
+        alpha: cyanEdgeTris[0]!.alpha,
+        lum: hexRelLum(blendOverBg(cyanEdgeTris[0]!.color, cyanEdgeTris[0]!.alpha, ASPHALT_HEX)),
+      });
+      genericStudSamples.push({
+        color: goldStudTris[0]!.color,
+        alpha: goldStudTris[0]!.alpha,
+        lum: hexRelLum(blendOverBg(goldStudTris[0]!.color, goldStudTris[0]!.alpha, ASPHALT_HEX)),
+      });
+    }
+    expect(genericEdgeSamples[0]!.color).toBe(0x5ea3cc); // ZERO 0x67e8f9 @ 0.95 at Flash 0%!
+    expect(genericEdgeSamples[1]!.color).not.toBe(0x67e8f9);
+    expect(genericEdgeSamples[3]!.color).toBe(0x67e8f9);
+    expect(genericStudSamples[0]!.color).toBe(0xd99226);
+    expect(genericStudSamples[3]!.color).toBe(0xfde68a);
+    for (let i = 1; i < genericEdgeSamples.length; i += 1) {
+      expect(genericEdgeSamples[i]!.lum).toBeGreaterThan(genericEdgeSamples[i - 1]!.lum);
+      expect(genericEdgeSamples[i]!.alpha).toBeGreaterThan(genericEdgeSamples[i - 1]!.alpha);
+      expect(genericStudSamples[i]!.lum).toBeGreaterThan(genericStudSamples[i - 1]!.lum);
+    }
+
+    // 6c. tide-qa [11:22]: debut banner deferral while bannerTimerMs > 0 (never clobbers equipped-card banner!)
+    const bannerProbe = s as unknown as {
+      bannerTimerMs: number;
+      showBanner: (message: string, durationMs: number) => void;
+    };
+    s.ashlingDebutBanner.reset();
+    s.sim.tide = 6;
+    s.sim.phase = 'combat';
+    s.sim.ashers = [{ ...lodAegis, y: 220 }];
+    bannerProbe.showBanner('已装配 · 破甲熔炉 · 第 6 潮', 400);
+    expect(bannerProbe.bannerTimerMs).toBe(400);
+
+    // Step 10 frames (166.7ms < 400ms): equipped-card banner stays visible, debut is cleanly deferred!
+    for (let f = 1; f <= 10; f += 1) {
+      s.hudGfx.clear();
+      scene.update(1000 + f * 17, FIXED_DT_MS);
+    }
+    expect(bannerProbe.bannerTimerMs).toBeGreaterThan(0);
+    expect(s.bannerLabel.visible).toBe(true);
+    expect(s.bannerLabel.text).toBe('已装配 · 破甲熔炉 · 第 6 潮');
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+    expect(s.ashlingDebutTitleLabel.visible).toBe(false);
+    expect(s.hudGfx.rects.some((rc) => rc.color === 0x0c0e13)).toBe(true);
+    expect(s.hudGfx.rects.some((rc) => rc.color === 0x0c0f15)).toBe(false);
+
+    // Advance past remaining bannerTimerMs (~250ms): routine banner finishes and Debut Banner triggers cleanly!
+    for (let f = 11; f <= 30; f += 1) {
+      s.hudGfx.clear();
+      scene.update(1000 + f * 17, FIXED_DT_MS);
+    }
+    expect(bannerProbe.bannerTimerMs).toBe(0);
+    expect(s.bannerLabel.visible).toBe(false);
+    expect(s.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(s.ashlingDebutTitleLabel.visible).toBe(true);
+    expect(s.ashlingDebutTitleLabel.text).toBe('新灰者登场 · 炉盾前卫');
+    expect(s.ashlingDebutCueLabel.visible).toBe(true);
+    expect(s.hudGfx.rects.some((rc) => rc.color === 0x0c0f15)).toBe(true);
+    s.events.emit('shutdown');
+
+    // -----------------------------------------------------------------------
+    // 7. ?tide=7 deterministic twin-hash replay + T7 crowd-separation invariant
+    //    + T7 AshtideScene debut lifecycle
+    // -----------------------------------------------------------------------
+    const runTide7Replay = (seed: number) => {
+      const state = createSimState(seed, { startTide: 7, enableUpgrades: true });
+      const hashes: string[] = [hashSimState(state)];
+      let sawScorchHexer = false;
+      for (let t = 0; t < 420; t += 1) {
+        const target = state.ashers
+          .filter((a) => a.hp > 0)
+          .sort((a, b) => b.y - a.y)[0];
+        stepSim(state, {
+          aimX: target?.x ?? TURRET_X,
+          aimY: target?.y ?? 260,
+          holdFire: target !== undefined && t % 6 !== 0,
+        });
+        for (const a of state.ashers) {
+          if (a.kind === 'scorch-hexer') {
+            sawScorchHexer = true;
+          }
+        }
+        hashes.push(hashSimState(state));
+      }
+      const roundTripped = JSON.parse(JSON.stringify(state)) as SimState;
+      expect(hashSimState(roundTripped)).toBe(hashSimState(state));
+      return { state, hashes, sawScorchHexer };
+    };
+
+    const t7RunA = runTide7Replay(20261201);
+    const t7RunB = runTide7Replay(20261201);
+    expect(t7RunA.sawScorchHexer).toBe(true);
+    expect(t7RunA.hashes).toEqual(t7RunB.hashes);
+
+    // T7 crowd-separation invariant (0 crushed pairs < 0.55 sumR, 0 stalls >= 3s)
+    const sepState = createSimState(20261201, {
+      startTide: 7,
+      totalTides: 7,
+      enableUpgrades: false,
+      maxHp: 5000,
+    });
+    const engagedSinceTick = new Map<number, number>();
+    const lastProgressY = new Map<number, { y: number; tick: number }>();
+    let crushedCount = 0;
+    let stalledCount = 0;
+    let sawScorchOnHighway = false;
+    let sawScorchChargingOnHighway = false;
+
+    for (let tick = 1; tick <= 900 && sepState.phase === 'combat'; tick += 1) {
+      stepSim(sepState, { aimX: TURRET_X, aimY: 260, holdFire: false });
+      const active = sepState.ashers.filter((a) => a.hp > 0 && a.y > 104 && a.y < 820 - a.radius - 6);
+      for (const a of active) {
+        if (a.kind === 'scorch-hexer') {
+          sawScorchOnHighway = true;
+          if (computeScorchHexerChargeRatio(a, sepState.world.defenseLineY) > 0) {
+            sawScorchChargingOnHighway = true;
+          }
+        }
+        if (a.vy <= 0) {
+          continue;
+        }
+        if (!engagedSinceTick.has(a.id)) {
+          engagedSinceTick.set(a.id, tick);
+          lastProgressY.set(a.id, { y: a.y, tick });
+        } else {
+          const prev = lastProgressY.get(a.id)!;
+          if (a.y - prev.y >= 1.0) {
+            lastProgressY.set(a.id, { y: a.y, tick });
+          } else if (tick - prev.tick >= 180) {
+            stalledCount += 1;
+          }
+        }
+      }
+      for (let i = 0; i < active.length; i += 1) {
+        const a = active[i]!;
+        if (tick - (engagedSinceTick.get(a.id) ?? tick) < 15) continue;
+        for (let j = i + 1; j < active.length; j += 1) {
+          const b = active[j]!;
+          if (tick - (engagedSinceTick.get(b.id) ?? tick) < 15) continue;
+          if (Math.hypot(a.x - b.x, a.y - b.y) < 0.55 * (a.radius + b.radius)) {
+            crushedCount += 1;
+          }
+        }
+      }
+    }
+    expect(sawScorchOnHighway).toBe(true);
+    expect(sawScorchChargingOnHighway).toBe(true);
+    expect(crushedCount).toBe(0);
+    expect(stalledCount).toBe(0);
+
+    // T7 AshtideScene debut lifecycle (?tide=7&seed=20261201)
+    (globalThis as Record<string, unknown>).window = {
+      devicePixelRatio: 1,
+      location: { search: '?tide=7&seed=20261201' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const t7Scene = new AshtideScene();
+    t7Scene.create();
+    const s7 = t7Scene as unknown as SceneProbe & { bannerTimerMs: number };
+    s7.worldGfx = new RecordingWebGLGraphics();
+    s7.fxGfx = new RecordingWebGLGraphics();
+    s7.hudGfx = new RecordingWebGLGraphics();
+
+    expect(s7.sim.tide).toBe(7);
+    expect(s7.ashlingDebutBanner.getViewState().active).toBe(false);
+
+    let t7EmergedTick = -1;
+    let firstHexerY = Number.NEGATIVE_INFINITY;
+    for (let tick = 1; tick <= 600; tick += 1) {
+      t7Scene.update(tick * 17, FIXED_DT_MS);
+      const hexer = s7.sim.ashers.find((a) => a.kind === 'scorch-hexer');
+      const active = s7.ashlingDebutBanner.getViewState().active;
+      if (
+        hexer === undefined ||
+        hexer.y - hexer.radius < ASHLING_DEBUT_CLEAR_Y ||
+        s7.bannerTimerMs > 0
+      ) {
+        expect(active).toBe(false);
+      } else {
+        expect(active).toBe(true);
+        t7EmergedTick = tick;
+        firstHexerY = hexer.y;
+        break;
+      }
+    }
+    expect(t7EmergedTick).toBeGreaterThan(120);
+    expect(firstHexerY - 14).toBeGreaterThanOrEqual(ASHLING_DEBUT_CLEAR_Y);
+    expect(s7.ashlingDebutTitleLabel.visible).toBe(true);
+    expect(s7.ashlingDebutTitleLabel.text).toBe('新灰者登场 · 炙喉热蚀');
+    expect(s7.ashlingDebutCueLabel.visible).toBe(true);
+    expect(s7.ashlingDebutCueLabel.text).toBe('远距蓄力喷吐热蚀弹+9炮热 · 抢杀止热');
+    expect(s7.hudGfx.strokePathCount).toBe(0);
+    expect(s7.worldGfx.strokePathCount).toBe(0);
+    s7.events.emit('shutdown');
+  });
+
+  // =========================================================================
+  // 14. Commit 7 5-Class Audit Hardening (8 verified P1/P2 defects)
+  // =========================================================================
+  describe('14. Commit 7 5-Class Audit Hardening (8 verified P1/P2 defects)', () => {
+    it('14.1 [P1 Cat 1] tidereel hover phase blocks pierce on shielded slag-aegis while keeping return phase unblocked', () => {
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const reelOpts = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+      const state = createSimState(7001, {
+        ...reelOpts,
+        totalTides: 1,
+        enableUpgrades: false,
+        turretSpec: {
+          ...reelOpts.turretSpec,
+          spreadRad: 0,
+          critChance: 0,
+          knockback: 0,
+          heatPerShot: 0,
+        },
+        tideProvider: makeSoloTide([
+          {
+            spec: aegisSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+          {
+            spec: draggerSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ]),
+      });
+
+      stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      const aegis = state.ashers.find((a) => a.kind === 'slag-aegis')!;
+      const bystander = state.ashers.find((a) => a.kind === 'ash-dragger')!;
+      expect(aegis).toBeDefined();
+      expect(bystander).toBeDefined();
+      // Ensure slag-aegis has smaller ID so hoverTargetsScratch visits it first
+      expect(aegis.id).toBeLessThan(bystander.id);
+      aegis.x = TURRET_X;
+      aegis.y = 400;
+      aegis.vy = 0;
+      aegis.speed = 0;
+      aegis.shield = 155;
+      aegis.maxShield = 155;
+      bystander.x = TURRET_X;
+      bystander.y = 392;
+      bystander.vy = 0;
+      bystander.speed = 0;
+      const bystanderInitialHp = bystander.hp;
+
+      // Inject a tidereel sawblade directly entering hover phase at (TURRET_X, 400) with pierceLeft = 4
+      state.projectiles.push({
+        id: state.nextEntityId++,
+        weaponId: 'tidereel',
+        x: TURRET_X,
+        y: 400,
+        prevX: TURRET_X,
+        prevY: 410,
+        vx: 0,
+        vy: 0,
+        damage: 38.6,
+        baseDamage: 38.6,
+        radius: 26,
+        pierceLeft: 4,
+        piercedCount: 0,
+        isCrit: false,
+        hitIds: [],
+        lifeTicks: 10,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        delivery: 'returning_blade',
+        bladePhase: 'hover',
+        hoverTicksLeft: 4,
+        bladeMaxPierce: 4,
+        returnDamageMult: 1.4,
+        knockback: 0,
+      });
+
+      const hoverEvents = stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      const aegisHoverHit = hoverEvents.find((e) => e.type === 'hit' && e.targetId === aegis.id);
+      const bystanderHoverHit = hoverEvents.find(
+        (e) => e.type === 'hit' && e.targetId === bystander.id,
+      );
+      expect(aegisHoverHit).toBeDefined();
+      expect(aegis.shield).toBeLessThan(155);
+      // Shielded slag-aegis MUST block hover pierce so bystander behind it is untouched during hover
+      expect(bystanderHoverHit).toBeUndefined();
+      expect(bystander.hp).toBe(bystanderInitialHp);
+      expect(state.projectiles[0]!.pierceLeft).toBe(-1);
+
+      // Advance remaining hover ticks -> still zero bystander damage until return phase begins
+      for (let t = 0; t < 3; t += 1) {
+        stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      }
+      expect(bystander.hp).toBe(bystanderInitialHp);
+      expect(state.projectiles[0]?.bladePhase).toBe('return');
+
+      // Return phase remains intentionally unblocked (curved back-slice can hit both!)
+      // Place bystander slightly toward turret along return trajectory
+      bystander.y = 430;
+      let bystanderReturnHit = false;
+      for (let t = 0; t < 25 && state.projectiles.length > 0; t += 1) {
+        const evs = stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === bystander.id)) {
+          bystanderReturnHit = true;
+          break;
+        }
+      }
+      expect(bystanderReturnHit).toBe(true);
+    });
+
+    it('14.2 [P1 Cat 1/2] blockedByAegis suppresses false volatile yellow heat-spike ring while ventBarrierHp preserves heat + ring', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.fxGfx = new RecordingWebGLGraphics();
+      s.hudGfx = new RecordingWebGLGraphics();
+
+      const makeFlareSkitter = (id: number): Asher => ({
+        id,
+        kind: 'flare-skitter',
+        name: '燃爆疾虫',
+        archetype: 'sprinter',
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y - 0.5,
+        vx: 0,
+        vy: 120,
+        speed: 120,
+        radius: 11,
+        hp: 26,
+        maxHp: 26,
+        armor: 0,
+        shield: 0,
+        maxShield: 0,
+        shieldDamageReduction: 0,
+        hardness: 0.12,
+        baseHardness: 0.12,
+        kbResist: 0.1,
+        contactDamage: 14,
+        turretHeatOnHit: 10,
+        selfDestructOnAttack: true,
+        reward: 19,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      });
+
+      // A. Aegis blocks flare-skitter breach: emits turret_hit with blockedByAegis: true, heat=0, detonation hasHeatSpike=false
+      s.sim.ashers = [makeFlareSkitter(9701)];
+      s.sim.tideState.pendingSpawns = [
+        { spawnAtTick: 999_999, laneX: TURRET_X, spec: makeDataAsherSpec('ash-dragger', 1) },
+      ];
+      s.sim.tideState.totalToSpawn = 10;
+      s.sim.tideState.spawnedCount = 1;
+      s.sim.cardMods.aegisRechargeSec = 8.5;
+      s.sim.cardMods.aegisReady = true;
+      s.sim.cardMods.aegisCooldownTicks = 0;
+      s.sim.cardMods.ventBarrierHp = 0;
+      s.sim.turret.heat = 0;
+      s.sim.turret.overheated = false;
+      s.sim.turret.fireCooldown = 10;
+      s.hordeSpecialFx.reset();
+
+      scene.update(100, FIXED_DT_MS);
+      const aegisHitEv = s.sim.lastEvents.find(
+        (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === 9701,
+      );
+      expect(aegisHitEv).toBeDefined();
+      expect(aegisHitEv!.damage).toBe(0);
+      expect(aegisHitEv!.blockedByAegis).toBe(true);
+      expect(s.sim.turret.heat).toBe(0);
+      const aegisDets = s.hordeSpecialFx.getActiveVolatileDetonationsView();
+      expect(aegisDets.length).toBe(1);
+      expect(aegisDets[0]!.hasHeatSpike).toBe(false);
+
+      // B. ventBarrierHp absorbs flare-skitter breach: blockedByAegis is undefined, heat IS applied (+10), detonation hasHeatSpike=true
+      s.sim.ashers = [makeFlareSkitter(9702)];
+      s.sim.cardMods.aegisReady = false;
+      s.sim.cardMods.aegisCooldownTicks = 300;
+      s.sim.cardMods.ventBarrierHp = 50;
+      s.sim.turret.heat = 0;
+      s.sim.turret.overheated = false;
+      s.sim.turret.fireCooldown = 10;
+      s.hordeSpecialFx.reset();
+
+      scene.update(117, FIXED_DT_MS);
+      const barrierHitEv = s.sim.lastEvents.find(
+        (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === 9702,
+      );
+      expect(barrierHitEv).toBeDefined();
+      expect(barrierHitEv!.damage).toBe(0);
+      expect(barrierHitEv!.blockedByAegis).toBeUndefined();
+      expect(s.sim.turret.heat).toBeCloseTo(10, 4);
+      const barrierDets = s.hordeSpecialFx.getActiveVolatileDetonationsView();
+      expect(barrierDets.length).toBe(1);
+      expect(barrierDets[0]!.hasHeatSpike).toBe(true);
+
+      s.events.emit('shutdown');
+    });
+
+    it('14.3 [P1 Cat 2] slag-aegis white hit-flash (0xfffdf7) illuminates protruding 2.72r front tower shield and clips strictly inside highway', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+
+      const shieldedAegis: Asher = {
+        id: 9703,
+        kind: 'slag-aegis',
+        name: '炉盾前卫',
+        archetype: 'armored',
+        x: 270,
+        y: 400,
+        vx: 0,
+        vy: 33,
+        speed: 33,
+        radius: 20,
+        hp: 42,
+        maxHp: 42,
+        armor: 0,
+        shield: 155,
+        maxShield: 155,
+        shieldDamageReduction: 0.78,
+        hardness: 0.95,
+        baseHardness: 0.95,
+        unshieldedHardness: 0.15,
+        shieldBlocksPierce: true,
+        kbResist: 0.45,
+        contactDamage: 11,
+        reward: 28,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      };
+      const key = s.getEntityIdKey(shieldedAegis.id);
+      s.hitFlashController.trigger(key, 0.95, true);
+
+      // Direct unit coverage of drawSlagAegisShieldHitFlash (zero-GC, guards, highway clip)
+      const directGfx = new RecordingWebGLGraphics();
+      const clip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+      drawSlagAegisShieldHitFlash(directGfx, Number.NaN, 400, 20, 0.9, clip);
+      drawSlagAegisShieldHitFlash(directGfx, 270, 400, 0, 0.9, clip);
+      drawSlagAegisShieldHitFlash(directGfx, 270, 400, 20, 0.01, clip);
+      drawSlagAegisShieldHitFlash(directGfx, 270, 400, 20, 0.9, { minX: 100, maxX: 50, minY: 74, maxY: 820 });
+      expect(directGfx.triangles.length).toBe(0);
+      drawSlagAegisShieldHitFlash(directGfx, 270, 400, 20, 0.9, clip);
+      expect(directGfx.strokePathCount).toBe(0);
+      expect(directGfx.triangles.length).toBe(12);
+      expect(directGfx.triangles.every((t) => t.color === 0xfffdf7)).toBe(true);
+
+      // Center draw: white 0xfffdf7 triangles MUST include 4 chassis + 12 protruding 2.72r tower-shield tris
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, shieldedAegis, 270, 400, 1, 'elite');
+      expect(s.worldGfx.strokePathCount).toBe(0);
+      const whiteTris = s.worldGfx.triangles.filter((t) => t.color === 0xfffdf7);
+      expect(whiteTris.length).toBe(16);
+      const prowWhiteTris = whiteTris.filter(
+        (t) => Math.max(t.y0, t.y1, t.y2) > 400 + 20 * 0.82 + 0.5,
+      );
+      expect(prowWhiteTris.length).toBeGreaterThanOrEqual(10);
+      const maxWhiteAbsX = Math.max(
+        ...whiteTris.flatMap((t) => [Math.abs(t.x0 - 270), Math.abs(t.x1 - 270), Math.abs(t.x2 - 270)]),
+      );
+      expect(maxWhiteAbsX).toBeGreaterThan(20 * 1.25);
+
+      // Left & right road edges: all 0xfffdf7 tower-shield flash triangles stay strictly clipped inside [ROAD_LEFT, ROAD_RIGHT]
+      for (const edgeX of [ROAD_LEFT + 20, ROAD_RIGHT - 20]) {
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, { ...shieldedAegis, x: edgeX }, edgeX, 400, 1, 'elite');
+        const edgeWhite = s.worldGfx.triangles.filter((t) => t.color === 0xfffdf7);
+        expect(edgeWhite.length).toBeGreaterThan(4);
+        for (const tri of edgeWhite) {
+          for (const x of [tri.x0, tri.x1, tri.x2]) {
+            expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+            expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+          }
+          for (const y of [tri.y0, tri.y1, tri.y2]) {
+            expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+            expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          }
+        }
+      }
+
+      // Unshielded slag-aegis (shield === 0) must NOT draw tower-shield prow hit-flash triangles
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, { ...shieldedAegis, shield: 0 }, 270, 400, 1, 'elite');
+      const brokenWhite = s.worldGfx.triangles.filter((t) => t.color === 0xfffdf7);
+      const brokenMaxY = Math.max(...brokenWhite.flatMap((t) => [t.y0, t.y1, t.y2]));
+      expect(brokenMaxY).toBeLessThanOrEqual(400 + 20 * 0.92 + 1e-3);
+
+      s.hitFlashController.clearTarget(key);
+      s.events.emit('shutdown');
+    });
+
+    it('14.4 [P1 Cat 2] wide slag-aegis shield bar clamps X inside [50, 490] and ground shadow clips >= TOP_ENGAGE_Y (74)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+
+      const aegis: Asher = {
+        id: 9704,
+        kind: 'slag-aegis',
+        name: '炉盾前卫',
+        archetype: 'armored',
+        x: 70,
+        y: 400,
+        vx: 0,
+        vy: 33,
+        speed: 33,
+        radius: 20,
+        hp: 42,
+        maxHp: 42,
+        armor: 0,
+        shield: 155,
+        maxShield: 155,
+        shieldDamageReduction: 0.78,
+        hardness: 0.95,
+        baseHardness: 0.95,
+        unshieldedHardness: 0.15,
+        shieldBlocksPierce: true,
+        kbResist: 0.45,
+        contactDamage: 11,
+        reward: 28,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      };
+
+      // A. Wide 1.22x shield bar (rim + trough + fill) at left edge x=70 and right edge x=470 stays strictly inside [50, 490]
+      for (const edgeX of [70, 470]) {
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, { ...aegis, x: edgeX }, edgeX, 400, 1, 'elite');
+        const shieldBarRects = s.worldGfx.rects.filter(
+          (rc) =>
+            (rc.color === 0x5ea3cc || rc.color === 0x0c1f2e || rc.color === 0x38bdf8) &&
+            rc.h <= 6.5 &&
+            rc.w >= 40,
+        );
+        expect(shieldBarRects.length).toBe(3);
+        for (const rc of shieldBarRects) {
+          expect(rc.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+          expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+        }
+      }
+
+      // B. Grunt ground shadow at emerging y=65 clips strictly >= TOP_ENGAGE_Y (74)
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, { ...aegis, x: 270, y: 65 }, 270, 65, 1, 'elite');
+      const shadowRects = s.worldGfx.rects.filter(
+        (rc) => rc.color === 0x080a0e && Math.abs(rc.alpha - 0.46) < 1e-3,
+      );
+      expect(shadowRects.length).toBeGreaterThan(0);
+      for (const sr of shadowRects) {
+        expect(sr.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+        expect(sr.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+        expect(sr.x + sr.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+      }
+
+      s.events.emit('shutdown');
+    });
+
+    it('14.5 [P1 Cat 2] Debut Banner early-kill fallback triggers when T6 slag-aegis is killed at y=100 before clearing y-r>=124 (still respecting bannerTimerMs)', () => {
+      // Pure controller unit coverage for onSpeciesEngaged (guards + dedup + onSpeciesEmerged untouched)
+      const ctrl = new AshlingDebutBannerController();
+      expect(ctrl.onSpeciesEngaged(6, 'slag-aegis', true)).toBe(false); // stress mode suppressed
+      expect(ctrl.onSpeciesEngaged(Number.NaN, 'slag-aegis', false)).toBe(false);
+      expect(ctrl.onSpeciesEngaged(6, '', false)).toBe(false);
+      expect(ctrl.onSpeciesEngaged(6, 'ash-dragger', false)).toBe(false);
+      expect(ctrl.onSpeciesEngaged(6, 'scorch-hexer', false)).toBe(false);
+      expect(
+        ctrl.onSpeciesEmerged(6, [{ kind: 'slag-aegis', hp: 42, y: 100, radius: 20 }], ASHLING_DEBUT_CLEAR_Y, false),
+      ).toBe(false);
+      expect(ctrl.onSpeciesEngaged(6, 'slag-aegis', false)).toBe(true);
+      expect(ctrl.getViewState().active).toBe(true);
+      expect(ctrl.getViewState().ashlingId).toBe('slag-aegis');
+      expect(ctrl.onSpeciesEngaged(6, 'slag-aegis', false)).toBe(false); // deduplicated
+
+      (globalThis as Record<string, unknown>).window = {
+        devicePixelRatio: 1,
+        location: { search: '?tide=6&seed=20261201' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.fxGfx = new RecordingWebGLGraphics();
+      s.hudGfx = new RecordingWebGLGraphics();
+
+      expect(s.sim.tide).toBe(6);
+      expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+
+      // Early kill in the upper emergence dead zone (y=100, y - r = 80 < 124) while routine bannerTimerMs=300 is still active
+      s.bannerTimerMs = 300;
+      s.sim.ashers = [];
+      s.sim.tideState.pendingSpawns = [];
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 40,
+          targetId: 9705,
+          kind: 'slag-aegis',
+          x: 270,
+          y: 100,
+          radius: 20,
+          bounty: 28,
+          isBoss: false,
+          overkillDamage: 20,
+          angle: -Math.PI / 2,
+          isCrit: false,
+        },
+      ]);
+      // While bannerTimerMs > 0, equipped-card / tide banner MUST NOT be clobbered
+      s.checkAshlingDebutEmergence();
+      expect(s.ashlingDebutBanner.getViewState().active).toBe(false);
+
+      // As soon as bannerTimerMs expires, fallback triggers debut banner cleanly via onSpeciesEngaged
+      s.bannerTimerMs = 0;
+      s.checkAshlingDebutEmergence();
+      const view = s.ashlingDebutBanner.getViewState();
+      expect(view.active).toBe(true);
+      expect(view.ashlingId).toBe('slag-aegis');
+      expect(view.title).toBe('新灰者登场 · 炉盾前卫');
+
+      s.events.emit('shutdown');
+    });
+
+    it('14.6 [P1 Cat 3] Zero-GC refactoring in stepBurnZones, triggerOverheatBlast, triggerHitCounterSalvo, and computeSplitProjectileMods preserves bit-identical determinism', () => {
+      // A. Static source verification against hot-path allocations in src/sim/engine.ts
+      const engineSrc = readFileSync(resolve(process.cwd(), 'src/sim/engine.ts'), 'utf8');
+      const sliceFn = (startSig: string, nextSig: string): string => {
+        const start = engineSrc.indexOf(startSig);
+        const end = engineSrc.indexOf(nextSig, start + 1);
+        expect(start, `missing ${startSig}`).toBeGreaterThan(-1);
+        expect(end, `missing ${nextSig}`).toBeGreaterThan(start);
+        return engineSrc.slice(start, end);
+      };
+
+      const splitModsBody = sliceFn(
+        'function computeSplitProjectileMods(',
+        'export function getEffectiveTurretBlastRadius(',
+      );
+      expect(splitModsBody).toContain('splitProjModsScratch');
+      expect(splitModsBody).not.toMatch(/return\s*\{\s*damageMult/);
+
+      const overheatBody = sliceFn(
+        'function triggerOverheatBlast(',
+        'function syncTurretThrottleDerived(',
+      );
+      expect(overheatBody).toContain('overheatBlastTargetsScratch');
+      expect(overheatBody).toContain('compareAshersById');
+      expect(overheatBody).toContain('damageAppScratch[0]');
+      expect(overheatBody).not.toContain('(a, b) => a.id - b.id');
+      expect(overheatBody).not.toContain('state.ashers.filter(');
+
+      const burnZonesBody = sliceFn(
+        'function stepBurnZones(',
+        'function applyProjectileHitDamage(',
+      );
+      expect(burnZonesBody).toContain('compareAshersById');
+      expect(burnZonesBody).toContain('damageAppScratch[0]');
+      expect(burnZonesBody).not.toContain('(a, b) => a.id - b.id');
+
+      const counterSalvoBody = sliceFn(
+        'function triggerHitCounterSalvo(',
+        'function resolveEnemyAttackOnTurret(',
+      );
+      expect(counterSalvoBody).not.toContain('const isTargetInRange =');
+      expect(counterSalvoBody).not.toContain('const applyCounterImpact =');
+      expect(counterSalvoBody).not.toContain('counterSalvoKbScratch.push({');
+      expect(counterSalvoBody).toContain('isCounterSalvoTargetInRange(');
+      expect(counterSalvoBody).toContain('applyCounterSalvoImpact(');
+
+      // B. Twin-run bit-identical determinism GENUINELY executing burnZones + triggerHitCounterSalvo
+      //    (direct + ricochet + counterSalvoKbScratch) + triggerOverheatBlast (overheatBlastKbPool)
+      //    + smaller-batch pool reuse verifying applySafeKnockbackBatch(..., count) never reads nulled slots
+      const runCombined = () => {
+        const st = createSimState(7006, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret({
+            damage: 25,
+            knockback: 50,
+            heatPerShot: 60,
+            maxHeat: 100,
+            range: 900,
+          }),
+          tideProvider: makeSoloTide([
+            {
+              spec: makeDataAsherSpec('ash-dragger', 1),
+              count: 6,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [180, 230, 280, 330, 380, 270],
+            },
+          ]),
+        });
+        st.cardMods.overheatBlastDamage = 30;
+        st.cardMods.overheatBlastRadius = 500;
+        st.cardMods.overheatBlastKnockback = 80;
+        st.cardMods.counterSalvoShots = 2;
+        st.cardMods.ricochetBounces = 2;
+        st.cardMods.ricochetSearchRadius = 240;
+        st.cardMods.counterSalvoHeatRefund = 5;
+
+        for (let t = 0; t < 8; t += 1) {
+          stepSim(st, { aimX: TURRET_X, aimY: 500, holdFire: false });
+        }
+        expect(st.ashers.length).toBe(6);
+        // idx 0..2: durable targets inside burnZone + overheatBlast + counterSalvo ricochet range (hp=180 so they survive & get knocked back!)
+        // idx 3: fragile burn victim (hp=2) to verify burn-zone kill compaction
+        // idx 4: t=0 breacher (triggers counterSalvo + ricochet + counterSalvoKbScratch while holdFire=false!)
+        // idx 5: t=5 breacher (smaller-batch second counterSalvo verifying pool reuse!)
+        st.ashers.forEach((a, idx) => {
+          a.vx = 0;
+          if (idx <= 2) {
+            a.x = 210 + idx * 50;
+            a.y = 540;
+            a.vy = 20;
+            a.hp = 180;
+            a.maxHp = 180;
+          } else if (idx === 3) {
+            a.x = 260;
+            a.y = 520;
+            a.vy = 0;
+            a.hp = 1.5;
+            a.maxHp = 30;
+          } else if (idx === 4) {
+            a.x = 260;
+            a.y = DEFENSE_LINE_Y - 0.5;
+            a.vy = 120;
+            a.hp = 30;
+            a.maxHp = 30;
+          } else {
+            a.x = 300;
+            a.y = DEFENSE_LINE_Y - 10;
+            a.vy = 120;
+            a.hp = 30;
+            a.maxHp = 30;
+          }
+        });
+        const durableIds = new Set([st.ashers[0]!.id, st.ashers[1]!.id, st.ashers[2]!.id]);
+        const burnVictimId = st.ashers[3]!.id;
+        st.burnZones.push({
+          id: 901,
+          x: 260,
+          y: 540,
+          radius: 150,
+          dps: 120, // 2.0 dmg/tick -> kills burnVictim (hp=1.5) and damages durables
+          remainingTicks: 10,
+          maxTicks: 10,
+        });
+        st.turret.heat = 55;
+        st.turret.fireCooldown = 0;
+
+        let burnVictimKilled = false;
+        let counterSalvoHitEventsT0 = 0;
+        let counterSalvoKbApplied = false;
+        let overheatBlastCount = 0;
+        let overheatBlastKbApplied = false;
+        const hashes: string[] = [];
+
+        for (let t = 0; t < 12; t += 1) {
+          // Prepare a smaller-batch 2nd overheat blast at t=6 (leaving only 1 durable alive in range)
+          if (t === 6) {
+            st.turret.overheated = false;
+            st.turret.heat = 60;
+            st.turret.fireCooldown = 0;
+            for (const a of st.ashers) {
+              if (durableIds.has(a.id) && a.id !== st.ashers[0]?.id) {
+                a.y = 140; // outside overheat blast radius so 2nd blast has smaller kbCount!
+              }
+            }
+          }
+          const preDurableMinY = Math.min(
+            ...st.ashers.filter((a) => durableIds.has(a.id)).map((a) => a.y),
+          );
+          const evs = stepSim(st, { aimX: 260, aimY: 540, holdFire: t === 1 || t === 6 });
+          const postDurableMinY = Math.min(
+            ...st.ashers.filter((a) => durableIds.has(a.id)).map((a) => a.y),
+          );
+          if (evs.some((e) => e.type === 'kill' && e.targetId === burnVictimId)) {
+            burnVictimKilled = true;
+          }
+          if (t === 0) {
+            // holdFire=false & 0 projectiles -> non-DoT hit events on durables come strictly from triggerHitCounterSalvo (direct + ricochet)!
+            const csHits = evs.filter(
+              (e) => e.type === 'hit' && durableIds.has(e.targetId) && e.damage >= 5,
+            );
+            counterSalvoHitEventsT0 = csHits.length;
+            if (postDurableMinY < preDurableMinY - 5) {
+              counterSalvoKbApplied = true;
+            }
+          }
+          if (evs.some((e) => e.type === 'overheat_blast')) {
+            overheatBlastCount += 1;
+            if (postDurableMinY < preDurableMinY - 10) {
+              overheatBlastKbApplied = true;
+            }
+          }
+          hashes.push(hashSimState(st));
+        }
+        return {
+          hashes,
+          kills: st.kills,
+          hp: st.hp,
+          burnVictimKilled,
+          counterSalvoHitEventsT0,
+          counterSalvoKbApplied,
+          overheatBlastCount,
+          overheatBlastKbApplied,
+        };
+      };
+
+      const runA = runCombined();
+      const runB = runCombined();
+      expect(runA.hashes).toEqual(runB.hashes);
+      expect(runA.kills).toBe(runB.kills);
+      expect(runA.burnVictimKilled).toBe(true);
+      expect(runA.hp).toBeLessThan(500);
+      expect(runA.counterSalvoHitEventsT0).toBeGreaterThanOrEqual(2);
+      expect(runA.counterSalvoKbApplied).toBe(true);
+      expect(runA.overheatBlastCount).toBe(2);
+      expect(runA.overheatBlastKbApplied).toBe(true);
+    });
+
+    it('14.7 [P1/P2 Cat 4] resolveChargeInterruptPushbackClearance clamps scorch-hexer <= stopY & cd >= 39, and dual-row ranged formations never collapse into a 1D wall', () => {
+      // A. resolveChargeInterruptPushbackClearance ranged clamp + immediate reentry cooldown clamp
+      const bossSpec = makeWardenSpec(15);
+      const hexerSpec = makeDataAsherSpec('scorch-hexer', 1);
+      const dartSpec = makeDataAsherSpec('cinder-dart', 1);
+      const stateA = createSimState(7007, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        turretSpec: makePrecisionTurret({ damage: 60, knockback: 0, range: 980 }),
+        tideProvider: makeSoloTide([
+          {
+            spec: hexerSpec,
+            count: 9,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: bossSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [270],
+          },
+          {
+            spec: dartSpec,
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [120],
+          },
+        ]),
+      });
+      stateA.cardMods.counterSalvoShots = 1;
+      stateA.cardMods.counterSalvoCooldownSec = 0;
+      for (let t = 0; t < 12; t += 1) {
+        stepSim(stateA, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      }
+      const hexers = stateA.ashers.filter((a) => a.kind === 'scorch-hexer');
+      const boss = stateA.ashers.find((a) => a.isBoss)!;
+      const breacher = stateA.ashers.find((a) => a.kind === 'cinder-dart')!;
+      expect(hexers.length).toBe(9);
+      expect(boss).toBeDefined();
+      expect(breacher).toBeDefined();
+
+      // Target scorch-hexer at center (270, 415) with low rangedCooldownTicks=5; flankers pack y=415 so baseY has no free lateral X
+      const targetHexer = hexers[0]!;
+      const stopY = DEFENSE_LINE_Y - targetHexer.stopRange!; // 415
+      targetHexer.x = 270;
+      targetHexer.y = stopY;
+      targetHexer.vy = 0;
+      targetHexer.rangedCooldownTicks = 5;
+      const flankXs = [75, 120, 165, 210, 330, 375, 420, 465];
+      for (let i = 0; i < flankXs.length; i += 1) {
+        const f = hexers[i + 1]!;
+        f.x = flankXs[i]!;
+        f.y = stopY;
+        f.vy = 0;
+        f.rangedCooldownTicks = 120;
+      }
+
+      // Breachfang at y = stopY + pushbackWorld in lunge_surge telegraph so charge_interrupt pushes Boss right onto (270, 415)
+      const breachfangInterrupt = TIDEBRINGER_BY_ID['tidebringer-breachfang']!.phases[0]!.chargeInterrupt!;
+      const interruptPushWorld = breachfangInterrupt.pushbackRoadUnits * ROAD_TO_WORLD_SCALE;
+      boss.entranceComplete = true;
+      boss.x = 270;
+      boss.y = stopY + interruptPushWorld;
+      boss.vy = 0;
+      boss.shield = 0;
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 30;
+      boss.telegraphTotalTicks = 60;
+      boss.telegraphDamageTaken = Math.max(
+        0,
+        Math.ceil(boss.maxHp * breachfangInterrupt.damageThresholdRatio) - 25,
+      );
+
+      // Order ashers so targetHexer steps BEFORE breacher triggers counterSalvo -> Boss charge_interrupt
+      breacher.x = 120;
+      breacher.y = DEFENSE_LINE_Y - 0.5;
+      breacher.vy = 120;
+      stateA.ashers = [targetHexer, ...hexers.slice(1), boss, breacher];
+
+      const intrEvs = stepSim(stateA, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      const intrEv = intrEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === boss.id,
+      );
+      expect(intrEv).toBeDefined();
+      expect(boss.y).toBeCloseTo(stopY, 2);
+      // targetHexer MUST stay <= stopY (never dumped below stopY into 482) AND clamp cd >= 39 when displaced above stopY
+      expect(targetHexer.y).toBeLessThanOrEqual(stopY + 1e-6);
+      expect(targetHexer.y).toBeLessThan(stopY - 1);
+      expect(targetHexer.rangedCooldownTicks!).toBeGreaterThanOrEqual(SCORCH_HEXER_TELEGRAPH_TICKS);
+
+      // B. precomputeStationaryClusters dual-row vertical guard:
+      // ember-spitter row (y=325, left half) + stationary bridge (y=370) + scorch-hexer row (y=415, right half)
+      // must NOT transitively collapse into one 1D wall that stalls a passing slag-aegis!
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+      const aegisSpec = makeDataAsherSpec('slag-aegis', 1);
+      const stateB = createSimState(7008, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        tideProvider: makeSoloTide([
+          { spec: spitterSpec, count: 5, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [270] },
+          { spec: hexerSpec, count: 4, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [270] },
+          { spec: aegisSpec, count: 1, spawnIntervalTicks: 1, startDelayTicks: 0, laneX: [270] },
+        ]),
+      });
+      for (let t = 0; t < 12; t += 1) {
+        stepSim(stateB, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      }
+      const spitters = stateB.ashers.filter((a) => a.kind === 'ember-spitter');
+      const hexersB = stateB.ashers.filter((a) => a.kind === 'scorch-hexer');
+      const runner = stateB.ashers.find((a) => a.kind === 'slag-aegis')!;
+      const leftXs = [80, 140, 200, 260];
+      for (let i = 0; i < 4; i += 1) {
+        spitters[i]!.x = leftXs[i]!;
+        spitters[i]!.y = 325;
+        spitters[i]!.vy = 0;
+        spitters[i]!.rangedCooldownTicks = 9999;
+      }
+      // Stationary bridge spitter at y=370 (>= stopY=325 so vy=0) sitting between the two staggered rows
+      spitters[4]!.x = 270;
+      spitters[4]!.y = 370;
+      spitters[4]!.vy = 0;
+      spitters[4]!.rangedCooldownTicks = 9999;
+
+      const rightXs = [280, 340, 400, 460];
+      for (let i = 0; i < 4; i += 1) {
+        hexersB[i]!.x = rightXs[i]!;
+        hexersB[i]!.y = 415;
+        hexersB[i]!.vy = 0;
+        hexersB[i]!.rangedCooldownTicks = 9999;
+      }
+
+      runner.x = 270;
+      runner.y = 260;
+      runner.vy = runner.speed;
+      for (let t = 0; t < 480; t += 1) {
+        stepSim(stateB, { aimX: TURRET_X, aimY: 300, holdFire: false });
+        if (!stateB.ashers.includes(runner) || runner.y >= 470) {
+          break;
+        }
+      }
+      const passedBothRows = !stateB.ashers.includes(runner) || runner.y >= 470;
+      expect(passedBothRows).toBe(true);
+    });
+
+    it('14.8 [P2 Cat 5 + 10eb863 Parity] Boss escort_bulwark aura clips inside [50, 490] x [74, 820] and T6/T7 spawn timing locks exact parity', () => {
+      // A. Boss escort_bulwark ground aura highway clip
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+
+      const bossAura: Asher = {
+        id: 9708,
+        kind: 'tidebringer-ironspine',
+        name: '执潮者·铁脊',
+        archetype: 'warden',
+        tidebringerId: 'tidebringer-ironspine',
+        formIndex: 1,
+        hitFlashMs: 0,
+        entranceComplete: true,
+        escortAuraRadius: 105,
+        x: 80,
+        y: 260,
+        vx: 0,
+        vy: 14,
+        speed: 14,
+        radius: 44,
+        hp: 560,
+        maxHp: 560,
+        armor: 0,
+        shield: 240,
+        maxShield: 240,
+        shieldDamageReduction: 0.55,
+        hardness: 0.88,
+        baseHardness: 0.88,
+        kbResist: 0.9,
+        contactDamage: 24,
+        reward: 180,
+        isBoss: true,
+      };
+
+      for (const [bx, by] of [
+        [80, 260],
+        [460, 260],
+        [270, 110],
+      ] as const) {
+        s.worldGfx.clear();
+        s.drawBossGroundLayer(s.worldGfx, { ...bossAura, x: bx, y: by }, bx, by, true);
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        expect(s.worldGfx.triangles.length).toBeGreaterThan(0);
+        for (const tri of s.worldGfx.triangles) {
+          for (const x of [tri.x0, tri.x1, tri.x2]) {
+            expect(x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+            expect(x).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+          }
+          for (const y of [tri.y0, tri.y1, tri.y2]) {
+            expect(y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+            expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          }
+        }
+        for (const rc of s.worldGfx.rects) {
+          expect(rc.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+          expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+          expect(rc.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+          expect(rc.y + rc.h).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+        }
+      }
+      s.events.emit('shutdown');
+
+      // B. T6 vanguard timing (0.4s / 4.5s) & T7 10eb863 ranged/total parity (reduceCounts: { 'ember-spitter': 3 }, 9 ranged, 91 total, startDelaySec: 1.0)
+      const t6Rule = EXPANSION_TIDE_REPLACEMENTS[6]!;
+      expect(t6Rule.addGroups[0]).toEqual({
+        ashlingId: 'slag-aegis',
+        count: 2,
+        startDelaySec: 0.4,
+        intervalSec: 4.5,
+      });
+
+      const t7Rule = EXPANSION_TIDE_REPLACEMENTS[7]!;
+      expect(t7Rule.reduceCounts).toEqual({ 'ember-spitter': 3 });
+      expect(t7Rule.addGroups[0]).toEqual({
+        ashlingId: 'scorch-hexer',
+        count: 3,
+        startDelaySec: 1.0,
+        intervalSec: 1.15,
+      });
+
+      const t7Base = TIDES.find((entry) => entry.tideNumber === 7)!;
+      const t7Resolved = resolveExpansionTideSpawnGroups(7, t7Base.groups);
+      const countById = (groups: typeof t7Base.groups, id: string) =>
+        groups.filter((g) => g.ashlingId === id).reduce((acc, g) => acc + g.count, 0);
+      expect(countById(t7Resolved, 'ember-spitter')).toBe(6);
+      expect(countById(t7Resolved, 'scorch-hexer')).toBe(3);
+      expect(countById(t7Resolved, 'ember-spitter') + countById(t7Resolved, 'scorch-hexer')).toBe(
+        countById(t7Base.groups, 'ember-spitter'),
+      );
+      expect(t7Resolved.reduce((acc, g) => acc + g.count, 0)).toBe(91);
+      expect(t7Base.groups.reduce((acc, g) => acc + g.count, 0)).toBe(91);
+    });
+  });
+});

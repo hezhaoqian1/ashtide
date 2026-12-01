@@ -1,4 +1,11 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
+import {
+  EXPANSION_CARD_BY_ID,
+  EXPANSION_UPGRADE_CARDS,
+  getCardVisualMeta,
+  type AnyUpgradeCardDef,
+  type ExpansionUpgradeCardDef,
+} from '../data/cardsExpansion.ts';
 import { generateFieldTuningOffer, getTideDraftKind } from '../data/draft.ts';
 import { FIELD_TUNINGS } from '../data/tunings.ts';
 import type {
@@ -8,6 +15,11 @@ import type {
   TideDraftKind,
   UpgradeCardDef,
 } from '../data/types.ts';
+import {
+  applyExpansionCardEffect,
+  getOrCreateExpansionMods,
+  isImplementedExpansionEffect,
+} from './cardsExpansion.ts';
 import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
 import { nextFloat } from './rng.ts';
 import type {
@@ -18,6 +30,17 @@ import type {
 } from './types.ts';
 
 export { UPGRADE_CARDS } from '../data/cards.ts';
+export {
+  ALL_CARD_BY_ID,
+  ALL_UPGRADE_CARDS,
+  BASE_CARD_VISUAL_META_BY_ID,
+  CARD_ARCHETYPES,
+  CARD_VISUAL_META_BY_ID,
+  EXPANSION_CARD_BY_ID,
+  EXPANSION_UPGRADE_CARDS,
+  getActiveSynergyPartners,
+  getCardVisualMeta,
+} from '../data/cardsExpansion.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 export { RULE_CARD_DRAFT_TIDES } from '../data/types.ts';
 export { getTideDraftKind } from '../data/draft.ts';
@@ -58,17 +81,20 @@ const IMPLEMENTED_CARD_EFFECT_KINDS: ReadonlySet<string> = new Set(
   IMPLEMENTED_CARD_EFFECT_KIND_LIST,
 );
 
-function isImplementedCardEffect(effect: CardEffect): effect is ImplementedCardEffect {
+function isImplementedCardEffect(
+  effect: { readonly kind: string },
+): effect is ImplementedCardEffect {
   return IMPLEMENTED_CARD_EFFECT_KINDS.has(effect.kind);
 }
 
-export function isCardImplemented(card: UpgradeCardDef): boolean {
+export function isCardImplemented(card: AnyUpgradeCardDef): boolean {
   const effects = card.ruleHook.effects;
   if (effects.length === 0) {
     return false;
   }
   for (let i = 0; i < effects.length; i += 1) {
-    if (!isImplementedCardEffect(effects[i]!)) {
+    const eff = effects[i]!;
+    if (!isImplementedCardEffect(eff) && !isImplementedExpansionEffect(eff)) {
       return false;
     }
   }
@@ -81,7 +107,21 @@ export const IMPLEMENTED_UPGRADE_CARDS: readonly UpgradeCardDef[] =
 export const IMPLEMENTED_UPGRADE_CARD_IDS: readonly string[] =
   IMPLEMENTED_UPGRADE_CARDS.map((card) => card.id);
 
-const upgradeCardsRegistry = new WeakMap<SimState, readonly UpgradeCardDef[]>();
+export const EXPANSION_IMPLEMENTED_CARDS: readonly ExpansionUpgradeCardDef[] =
+  EXPANSION_UPGRADE_CARDS.filter(isCardImplemented);
+
+export const EXPANSION_IMPLEMENTED_CARD_IDS: readonly string[] =
+  EXPANSION_IMPLEMENTED_CARDS.map((card) => card.id);
+
+export const ALL_IMPLEMENTED_UPGRADE_CARDS: readonly AnyUpgradeCardDef[] = [
+  ...IMPLEMENTED_UPGRADE_CARDS,
+  ...EXPANSION_IMPLEMENTED_CARDS,
+];
+
+export const ALL_IMPLEMENTED_UPGRADE_CARD_IDS: readonly string[] =
+  ALL_IMPLEMENTED_UPGRADE_CARDS.map((card) => card.id);
+
+const upgradeCardsRegistry = new WeakMap<SimState, readonly AnyUpgradeCardDef[]>();
 const fieldTuningsRegistry = new WeakMap<SimState, readonly FieldTuningDef[]>();
 
 function clamp(value: number, min: number, max: number): number {
@@ -109,6 +149,17 @@ function sanitizeFinite(
 function round2(value: number): number {
   const rounded = Number(value.toFixed(2));
   return rounded === 0 ? 0 : rounded;
+}
+
+export function normalizeHp(hp: number, maxHp: number): number {
+  const safeMax = sanitizeFinite(maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+  const clamped = clamp(sanitizeFinite(hp, 0, 0, safeMax), 0, safeMax);
+  const rounded = Math.round(clamped * 100) / 100;
+  const guarded = clamped > 1e-9 && rounded === 0 ? 0.01 : rounded;
+  if (guarded <= 0) {
+    return 0;
+  }
+  return guarded > safeMax ? Math.floor(safeMax * 100) / 100 : guarded;
 }
 
 function round4(value: number): number {
@@ -161,6 +212,8 @@ export function createDefaultCardModifiers(): CardModifiers {
     fieldRepairHoldDelaySec: 0,
     fieldRepairPerSec: 0,
     fieldRepairHoldTicks: 0,
+    fieldRepairMaxPerTide: 0,
+    fieldRepairUsedInTide: 0,
     enemyHpMultiplier: 1,
     incomingDamageMultiplier: 1,
     hasAlternatingPolarity: false,
@@ -198,6 +251,8 @@ export function createDefaultCardModifiers(): CardModifiers {
     ventBarrierOverheatSelfDamage: 0,
     ventBarrierHp: 0,
     ventBarrierArmed: false,
+    ventBarrierMaxGrantsPerTide: 0,
+    ventBarrierGrantsInTide: 0,
     salvageExtraArmoredPerTide: 0,
     salvageMinExtraTide: 0,
     salvagePulseRadius: 0,
@@ -215,7 +270,7 @@ export function createDefaultCardModifiers(): CardModifiers {
 
 export function registerUpgradeCards(
   state: SimState,
-  cards: readonly UpgradeCardDef[],
+  cards: readonly AnyUpgradeCardDef[],
 ): void {
   upgradeCardsRegistry.set(state, cards);
 }
@@ -229,8 +284,8 @@ export function registerFieldTunings(
 
 function resolveCardPool(
   state: SimState,
-  cardPool?: readonly UpgradeCardDef[],
-): readonly UpgradeCardDef[] {
+  cardPool?: readonly AnyUpgradeCardDef[],
+): readonly AnyUpgradeCardDef[] {
   return cardPool ?? upgradeCardsRegistry.get(state) ?? UPGRADE_CARDS;
 }
 
@@ -274,8 +329,8 @@ export function getOwnedTuningCount(state: SimState, tuningId: string): number {
 
 function isCardEligible(
   state: SimState,
-  card: UpgradeCardDef,
-  pool: readonly UpgradeCardDef[],
+  card: AnyUpgradeCardDef,
+  pool: readonly AnyUpgradeCardDef[],
 ): boolean {
   if (!isCardImplemented(card)) {
     return false;
@@ -318,7 +373,7 @@ function isCardEligible(
 
 export function countEligibleUpgrades(
   state: SimState,
-  cardPool?: readonly UpgradeCardDef[],
+  cardPool?: readonly AnyUpgradeCardDef[],
 ): number {
   const pool = resolveCardPool(state, cardPool);
   let count = 0;
@@ -330,10 +385,61 @@ export function countEligibleUpgrades(
   return count;
 }
 
+function isExpansionCardId(cardId: string): boolean {
+  return Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId);
+}
+
+function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
+  for (let i = 0; i < pool.length; i += 1) {
+    if (isExpansionCardId(pool[i]!.id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shuffleDeterministic(state: SimState, items: AnyUpgradeCardDef[]): void {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextFloat(state) * (i + 1));
+    const tmp = items[i]!;
+    items[i] = items[j]!;
+    items[j] = tmp;
+  }
+}
+
+export function recordOfferedRuleCards(
+  state: SimState,
+  choices: readonly UpgradeChoiceView[],
+  cardPool?: readonly AnyUpgradeCardDef[],
+): void {
+  if (choices.length === 0) {
+    return;
+  }
+  const pool = resolveCardPool(state, cardPool);
+  if (!poolHasExpansionCards(pool)) {
+    return;
+  }
+  const em = getOrCreateExpansionMods(state);
+  const offeredIds: string[] = [];
+  let offeredExpansion = false;
+  for (let i = 0; i < choices.length; i += 1) {
+    const id = choices[i]!.id;
+    offeredIds.push(id);
+    if (isExpansionCardId(id)) {
+      offeredExpansion = true;
+    }
+  }
+  em.lastOfferedRuleCardIds = offeredIds;
+  const prevDry = Number.isFinite(em.consecutiveNoExpansionDrafts)
+    ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
+    : 0;
+  em.consecutiveNoExpansionDrafts = offeredExpansion ? 0 : Math.min(1_000, prevDry + 1);
+}
+
 export function rollUpgradeChoices(
   state: SimState,
   count = 3,
-  cardPool?: readonly UpgradeCardDef[],
+  cardPool?: readonly AnyUpgradeCardDef[],
 ): UpgradeChoiceView[] {
   const targetCount = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 3;
   if (targetCount === 0) {
@@ -341,7 +447,7 @@ export function rollUpgradeChoices(
   }
 
   const pool = resolveCardPool(state, cardPool);
-  const eligible: UpgradeCardDef[] = [];
+  const eligible: AnyUpgradeCardDef[] = [];
   for (let i = 0; i < pool.length; i += 1) {
     const card = pool[i]!;
     if (isCardEligible(state, card, pool)) {
@@ -353,23 +459,78 @@ export function rollUpgradeChoices(
     return [];
   }
 
-  for (let i = eligible.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(nextFloat(state) * (i + 1));
-    const tmp = eligible[i]!;
-    eligible[i] = eligible[j]!;
-    eligible[j] = tmp;
+  const take = Math.min(targetCount, eligible.length);
+  let ordered: AnyUpgradeCardDef[];
+
+  if (take < eligible.length && poolHasExpansionCards(pool)) {
+    const em = state.expansionMods;
+    const recentIds =
+      em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
+        ? em.lastOfferedRuleCardIds
+        : [];
+    const fresh: AnyUpgradeCardDef[] = [];
+    const recent: AnyUpgradeCardDef[] = [];
+    for (let i = 0; i < eligible.length; i += 1) {
+      const card = eligible[i]!;
+      if (recentIds.includes(card.id)) {
+        recent.push(card);
+      } else {
+        fresh.push(card);
+      }
+    }
+    shuffleDeterministic(state, fresh);
+    shuffleDeterministic(state, recent);
+    ordered = fresh.concat(recent);
+
+    const dryStreak =
+      em !== undefined && Number.isFinite(em.consecutiveNoExpansionDrafts)
+        ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
+        : 0;
+    if (dryStreak >= 1) {
+      let hasExpInTake = false;
+      for (let i = 0; i < take; i += 1) {
+        if (isExpansionCardId(ordered[i]!.id)) {
+          hasExpInTake = true;
+          break;
+        }
+      }
+      if (!hasExpInTake) {
+        for (let k = take; k < ordered.length; k += 1) {
+          if (isExpansionCardId(ordered[k]!.id)) {
+            const tmp = ordered[take - 1]!;
+            ordered[take - 1] = ordered[k]!;
+            ordered[k] = tmp;
+            break;
+          }
+        }
+      }
+    }
+  } else {
+    shuffleDeterministic(state, eligible);
+    ordered = eligible;
   }
 
-  const take = Math.min(targetCount, eligible.length);
   const choices: UpgradeChoiceView[] = [];
   for (let i = 0; i < take; i += 1) {
-    const card = eligible[i]!;
+    const card = ordered[i]!;
+    const visualMeta = getCardVisualMeta(card.id);
     choices.push({
       id: card.id,
       name: card.name,
       category: mapCardCategory(card.category),
       summary: card.ruleHook.ruleChangeSummary,
       kind: 'rule_card',
+      ...(visualMeta !== undefined
+        ? {
+            archetype: visualMeta.archetype,
+            rarity: visualMeta.rarity,
+            oneLiner: visualMeta.oneLiner,
+          }
+        : {
+            rarity: card.rarity,
+            ...('archetype' in card ? { archetype: card.archetype } : {}),
+            ...('oneLiner' in card ? { oneLiner: card.oneLiner } : {}),
+          }),
     });
   }
   return choices;
@@ -461,7 +622,7 @@ export function rollFieldTuningChoices(
 
 export function resolveDraftOfferKind(
   state: SimState,
-  cardPool?: readonly UpgradeCardDef[],
+  cardPool?: readonly AnyUpgradeCardDef[],
   tuningPool?: readonly FieldTuningDef[],
 ): TideDraftKind | null {
   const scheduled = getTideDraftKind(state.tide);
@@ -807,6 +968,13 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       cm.tideRepairMultiplier = round4(
         baseRepairMult * sanitizeFinite(effect.tideRepairMultiplier, 1, 0, 100),
       );
+      if (effect.maxRepairPerTide !== undefined) {
+        const cap = sanitizeFinite(effect.maxRepairPerTide, 0, 0, 1_000_000);
+        if (cap > 0) {
+          const prevCap = sanitizeFinite(cm.fieldRepairMaxPerTide ?? 0, 0, 0, 1_000_000);
+          cm.fieldRepairMaxPerTide = round2(prevCap + cap);
+        }
+      }
       break;
     }
 
@@ -1005,16 +1173,12 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       const nextMaxHp = Math.max(1, Math.round(prevMaxHp * hpMult));
       state.maxHp = nextMaxHp;
       if (state.hp > nextMaxHp) {
-        state.hp = nextMaxHp;
+        state.hp = normalizeHp(nextMaxHp, nextMaxHp);
       }
       break;
     }
 
     case 'hit_triggered_counter_salvo': {
-      const ext = effect as typeof effect & {
-        readonly counterDamageMultiplier?: number;
-        readonly counterCooldownSec?: number;
-      };
       const prevShots = Math.trunc(sanitizeFinite(cm.counterSalvoShots, 0, 0, 20));
       cm.counterSalvoShots = Math.min(
         20,
@@ -1028,15 +1192,15 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         sanitizeFinite(cm.counterSalvoFireStaggerSec, 0, 0, 60) +
           sanitizeFinite(effect.fireStaggerSec, 0, 0, 60),
       );
-      if (ext.counterDamageMultiplier !== undefined) {
-        const nextMult = sanitizeFinite(ext.counterDamageMultiplier, 1, 0, 100);
+      if (effect.counterDamageMultiplier !== undefined) {
+        const nextMult = sanitizeFinite(effect.counterDamageMultiplier, 1, 0, 100);
         cm.counterSalvoDamageMult = round4(
           sanitizeFinite(cm.counterSalvoDamageMult, 1, 0, 100) * nextMult,
         );
       }
-      if (ext.counterCooldownSec !== undefined) {
+      if (effect.counterCooldownSec !== undefined) {
         const prevCdSec = sanitizeFinite(cm.counterSalvoCooldownSec, 0, 0, 600);
-        const nextCdSec = sanitizeFinite(ext.counterCooldownSec, 0, 0, 600);
+        const nextCdSec = sanitizeFinite(effect.counterCooldownSec, 0, 0, 600);
         cm.counterSalvoCooldownSec = round4(
           prevCdSec > 0 && nextCdSec > 0
             ? Math.min(prevCdSec, nextCdSec)
@@ -1066,13 +1230,24 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
           sanitizeFinite(effect.barrierGrant, 0, 0, 1_000_000),
       );
       cm.ventBarrierMax = round2(
-        sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000) +
+        Math.max(
+          sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000),
           sanitizeFinite(effect.maxBarrier, 0, 0, 1_000_000),
+        ),
       );
       cm.ventBarrierOverheatSelfDamage = round2(
         sanitizeFinite(cm.ventBarrierOverheatSelfDamage, 0, 0, 1_000_000) +
           sanitizeFinite(effect.overheatSelfDamage, 0, 0, 1_000_000),
       );
+      if (effect.maxGrantsPerTide !== undefined) {
+        const cap = Math.trunc(sanitizeFinite(effect.maxGrantsPerTide, 0, 0, 1_000));
+        if (cap > 0) {
+          const prevCap = Math.trunc(
+            sanitizeFinite(cm.ventBarrierMaxGrantsPerTide ?? 0, 0, 0, 1_000),
+          );
+          cm.ventBarrierMaxGrantsPerTide = Math.min(1_000, prevCap + cap);
+        }
+      }
       break;
     }
 
@@ -1151,10 +1326,10 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
 export function applyUpgradeCard(
   state: SimState,
   cardId: string,
-  cardPool?: readonly UpgradeCardDef[],
+  cardPool?: readonly AnyUpgradeCardDef[],
 ): boolean {
   const pool = resolveCardPool(state, cardPool);
-  let card: UpgradeCardDef | undefined;
+  let card: AnyUpgradeCardDef | undefined;
   for (let i = 0; i < pool.length; i += 1) {
     if (pool[i]!.id === cardId) {
       card = pool[i]!;
@@ -1169,6 +1344,8 @@ export function applyUpgradeCard(
     const effect = card.ruleHook.effects[i]!;
     if (isImplementedCardEffect(effect)) {
       applyCardEffect(state, effect);
+    } else if (isImplementedExpansionEffect(effect)) {
+      applyExpansionCardEffect(state, effect);
     }
   }
   state.appliedUpgrades.push(card.id);
@@ -1246,9 +1423,21 @@ export function applyFieldTuning(
         1_000_000,
       );
       const capBonus = sanitizeFinite(effect.heatCapacityBonus, 0, 0, 100_000);
+      const nextMaxHeat = round2(baseMaxHeat + capBonus);
+      const baseOverheatCoolRate = sanitizeFinite(
+        spec.overheatCoolRate,
+        DEFAULT_TURRET_SPEC.overheatCoolRate,
+        0,
+        1_000_000,
+      );
+      const nextOverheatCoolRate =
+        baseMaxHeat > 0 && capBonus > 0
+          ? round4(Math.min(1_000_000, baseOverheatCoolRate * (nextMaxHeat / baseMaxHeat)))
+          : baseOverheatCoolRate;
       state.turret.spec = {
         ...spec,
-        maxHeat: round2(baseMaxHeat + capBonus),
+        maxHeat: nextMaxHeat,
+        overheatCoolRate: nextOverheatCoolRate,
       };
       break;
     }
@@ -1257,7 +1446,7 @@ export function applyFieldTuning(
       const repair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
       if (state.hp > 0 && repair > 0) {
         const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-        state.hp = Math.min(safeMaxHp, round2(state.hp + repair));
+        state.hp = normalizeHp(state.hp + repair, safeMaxHp);
       }
       break;
     }
@@ -1273,7 +1462,7 @@ export function applyFieldTuning(
       const realizedGain = Math.max(0, state.maxHp - prevMaxHp);
       const healAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
       if (state.hp > 0 && healAmount > 0) {
-        state.hp = Math.min(state.maxHp, round2(state.hp + healAmount));
+        state.hp = normalizeHp(state.hp + healAmount, state.maxHp);
       }
       break;
     }
