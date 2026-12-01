@@ -709,13 +709,43 @@ export function evaluatePolicyPairGate(
   if (t.policy !== 'tactical' || tacticalReport.policy !== 'tactical') {
     provenanceIssues.push(`tacticalReport.policy=${t.policy}`);
   }
+  if (d.outcome === 'timeout' || t.outcome === 'timeout') {
+    provenanceIssues.push(`outcome=(${d.outcome}, ${t.outcome})`);
+  }
+  if (d.metaLoadStatus !== 'ok' || t.metaLoadStatus !== 'ok') {
+    provenanceIssues.push(
+      `metaLoadStatus=(${String(d.metaLoadStatus)}, ${String(t.metaLoadStatus)})`,
+    );
+  }
+  if (d.selectedTurretConfirmed !== d.turretId || t.selectedTurretConfirmed !== t.turretId) {
+    provenanceIssues.push(
+      `confirmedTurret=(${String(d.selectedTurretConfirmed)}/${d.turretId}, ${String(t.selectedTurretConfirmed)}/${t.turretId})`,
+    );
+  }
+  if (
+    d.consoleErrorCount > 0 ||
+    dumbReport.consoleErrors.length > 0 ||
+    t.consoleErrorCount > 0 ||
+    tacticalReport.consoleErrors.length > 0
+  ) {
+    provenanceIssues.push(
+      `consoleErrors=(${Math.max(d.consoleErrorCount, dumbReport.consoleErrors.length)}, ${Math.max(t.consoleErrorCount, tacticalReport.consoleErrors.length)})`,
+    );
+  }
   if (d.turretId !== t.turretId) {
     provenanceIssues.push(`turret=(${d.turretId}, ${t.turretId})`);
   }
-  const dumbSeed = d.seed ?? d.requestedSeed;
-  const tactSeed = t.seed ?? t.requestedSeed;
-  if (dumbSeed !== tactSeed || d.requestedSeed !== t.requestedSeed) {
-    provenanceIssues.push(`seed=(${String(dumbSeed)}, ${String(tactSeed)})`);
+  if (
+    d.seed === null ||
+    t.seed === null ||
+    d.seed !== d.requestedSeed ||
+    t.seed !== t.requestedSeed ||
+    d.seed !== t.seed ||
+    d.requestedSeed !== t.requestedSeed
+  ) {
+    provenanceIssues.push(
+      `seed=(${String(d.seed)}/${d.requestedSeed}, ${String(t.seed)}/${t.requestedSeed})`,
+    );
   }
   if (dumbReport.noHitstop !== tacticalReport.noHitstop) {
     provenanceIssues.push(`noHitstop=(${String(dumbReport.noHitstop)}, ${String(tacticalReport.noHitstop)})`);
@@ -743,7 +773,11 @@ export function evaluatePolicyPairGate(
       `cardPool=(${String(Boolean(dumbReport.environment.unlockAllCards))}/${String(d.unlockedCardCount ?? null)}, ${String(Boolean(tacticalReport.environment.unlockAllCards))}/${String(t.unlockedCardCount ?? null)})`,
     );
   }
-  if (dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash) {
+  if (
+    dumbReport.environment.gameTreeHash === null ||
+    tacticalReport.environment.gameTreeHash === null ||
+    dumbReport.environment.gameTreeHash !== tacticalReport.environment.gameTreeHash
+  ) {
     provenanceIssues.push(
       `gameTreeHash=(${String(dumbReport.environment.gameTreeHash)}, ${String(tacticalReport.environment.gameTreeHash)})`,
     );
@@ -757,7 +791,11 @@ export function evaluatePolicyPairGate(
       `gameDirty=(${String(dumbReport.environment.gameDirty)}, ${String(tacticalReport.environment.gameDirty)})`,
     );
   }
-  if (dumbReport.environment.qaHarnessTreeHash !== tacticalReport.environment.qaHarnessTreeHash) {
+  if (
+    dumbReport.environment.qaHarnessTreeHash === null ||
+    tacticalReport.environment.qaHarnessTreeHash === null ||
+    dumbReport.environment.qaHarnessTreeHash !== tacticalReport.environment.qaHarnessTreeHash
+  ) {
     provenanceIssues.push(
       `qaHarnessTreeHash=(${String(dumbReport.environment.qaHarnessTreeHash)}, ${String(tacticalReport.environment.qaHarnessTreeHash)})`,
     );
@@ -800,6 +838,26 @@ export function evaluatePolicyPairGate(
   if (dumbReport.environment.rendererType !== tacticalReport.environment.rendererType) {
     provenanceIssues.push(
       `rendererType=(${dumbReport.environment.rendererType}, ${tacticalReport.environment.rendererType})`,
+    );
+  }
+  if (dumbReport.environment.crossOriginIsolated !== tacticalReport.environment.crossOriginIsolated) {
+    provenanceIssues.push(
+      `crossOriginIsolated=(${String(dumbReport.environment.crossOriginIsolated)}, ${String(tacticalReport.environment.crossOriginIsolated)})`,
+    );
+  }
+  if (dumbReport.environment.chromeVersion !== tacticalReport.environment.chromeVersion) {
+    provenanceIssues.push(
+      `chromeVersion=(${String(dumbReport.environment.chromeVersion)}, ${String(tacticalReport.environment.chromeVersion)})`,
+    );
+  }
+  if (dumbReport.environment.webglRenderer !== tacticalReport.environment.webglRenderer) {
+    provenanceIssues.push(
+      `webglRenderer=(${String(dumbReport.environment.webglRenderer)}, ${String(tacticalReport.environment.webglRenderer)})`,
+    );
+  }
+  if (dumbReport.environment.platform !== tacticalReport.environment.platform) {
+    provenanceIssues.push(
+      `platform=(${dumbReport.environment.platform}, ${tacticalReport.environment.platform})`,
     );
   }
   if (dumbReport.environment.screenshotsEnabled !== tacticalReport.environment.screenshotsEnabled) {

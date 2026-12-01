@@ -14,6 +14,8 @@ export interface BotControllerState {
   hadHeatFlarePrevTick: boolean;
   ventBarrierCycleActive: boolean;
   lastVentBarrierTick: number;
+  ventBarrierGrantedTide: number;
+  lastVentTide: number;
 }
 
 export interface BotAimDecision {
@@ -26,6 +28,7 @@ export interface BotAimDecision {
 
 export interface BotThrottleInput {
   readonly tick: number;
+  readonly tide?: number;
   readonly hitstopMs: number;
   readonly hp: number | null | undefined;
   readonly maxHp: number | null | undefined;
@@ -240,6 +243,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       hadHeatFlarePrevTick: false,
       ventBarrierCycleActive: false,
       lastVentBarrierTick: -1000,
+      ventBarrierGrantedTide: -1,
+      lastVentTide: -1,
     };
   }
 
@@ -263,6 +268,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
 
   function isExposedSlagAegis(a: TelemetryAsherSnapshot): boolean {
     return a.kind === 'slag-aegis' && !(a.shield > 0);
+  }
+
+  function blocksLinePierce(a: TelemetryAsherSnapshot): boolean {
+    return a.kind === 'slag-aegis' && a.shield > 0;
   }
 
   function detectActiveAshencrownForm(ashers: readonly TelemetryAsherSnapshot[]): number {
@@ -344,7 +353,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         }
       }
       if (ashencrownForm === 2) {
-        speed *= 1.05;
+        speed *= 1.15;
       }
     }
     if (
@@ -428,9 +437,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           : 0;
       heatPerShot *= 1 + 0.58 * missingHpRatio;
     }
-    // [R28-D1.2] Ashencrown Phase 3 (redline_brinkmanship) multiplies shot & surcharge heat by 1.12x
+    // [R28-D1.2 / R29-D1-2] Ashencrown Phase 3 (redline_brinkmanship) multiplies shot & surcharge heat by 1.18x
     if (ashencrownForm === 3) {
-      heatPerShot *= 1.12;
+      heatPerShot *= 1.18;
     }
     return heatPerShot;
   }
@@ -474,7 +483,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       typeof flareMarginOverride === 'number' && Number.isFinite(flareMarginOverride)
         ? flareMarginOverride
         : hasHeatFlareTelegraph
-          ? 0.16
+          ? ashencrownForm === 1
+            ? 0.1
+            : 0.18
           : 0;
     const baseCeiling = Math.min(0.89, 0.985 - nextShot);
     return clamp(baseCeiling - flareMargin, 0.25, 0.89);
@@ -850,7 +861,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       aligned.sort((x, y) => x.along - y.along);
 
       let score = 0;
-      let maxAlong = len;
+      let maxAlong = 0;
       const maxHits = Math.min(4, aligned.length);
       for (let k = 0; k < maxHits; k += 1) {
         const item = aligned[k]!;
@@ -884,6 +895,13 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         if (item.along > maxAlong) {
           maxAlong = item.along;
         }
+        // [R29-D1-3] Shielded slag-aegis (shieldBlocksPierce) intercepts returning_blade outbound pierce
+        if (blocksLinePierce(b)) {
+          break;
+        }
+      }
+      if (maxAlong <= 0) {
+        maxAlong = len;
       }
 
       if (
@@ -976,6 +994,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
           w += 0.8;
         }
         score += w;
+        // [R29-D1-3] Shielded slag-aegis (shieldBlocksPierce) intercepts linear piercing rays
+        if (blocksLinePierce(b)) {
+          break;
+        }
       }
 
       if (
@@ -1286,8 +1308,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     controller.lastHeatRatio = heatRatio;
     controller.lastObservedTier = currentTier;
     controller.hadHeatFlarePrevTick = hasHeatFlareTelegraph;
-    // Ashencrown Phase 1 heat_flare is +6 (0.08 margin); Ironspine/Breachfang heat_flare is +14 (0.16 margin)
-    const flareMargin = hasHeatFlareTelegraph ? (hasHeavyHeatFlareTelegraph ? 0.16 : 0.08) : 0;
+    // [R29-D1-2] Ashencrown Phase 1 heat_flare is +8 (0.10 margin); Ironspine (+16) / Breachfang (+16) use 0.18 margin
+    const flareMargin = hasHeatFlareTelegraph ? (hasHeavyHeatFlareTelegraph ? 0.18 : 0.1) : 0;
     const safeCeiling = computeSafeCeiling(
       turretId,
       currentTier,
@@ -1339,6 +1361,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
 
     if (turret.overheated) {
       controller.pendingTargetTier = null;
+      controller.ventBarrierCycleActive = false;
       return { action: 'none', holdFire: false, safeCeiling };
     }
 
@@ -1426,9 +1449,21 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       return heatRatio + nextShotAfterDown + flareMargin >= 0.97;
     };
 
-    // [R25-1.3 / R26-1.1] Active manual_vent_barrier (survival-emergency-purge-shield): vent 56% -> <=47%
+    // [R25-1.3 / R26-1.1 / R29-D1-1] Active manual_vent_barrier (survival-emergency-purge-shield):
+    // vent 56% -> <=47% (+20 barrier, maxGrantsPerTide: 1, cap 36 retained across tides).
     // Evaluated BEFORE cold-bore so cold-bore never dead-codes emergency-purge-shield when external heat pushes >=56%.
     if (hasCard(appliedCardIds, 'survival-emergency-purge-shield')) {
+      const currentTide =
+        typeof snapshot.tide === 'number' && Number.isFinite(snapshot.tide)
+          ? Math.trunc(snapshot.tide)
+          : null;
+      if (currentTide !== null && controller.lastVentTide !== currentTide) {
+        controller.lastVentTide = currentTide;
+        controller.ventBarrierCycleActive = false;
+      }
+      const grantAlreadyUsedThisTide =
+        currentTide !== null && controller.ventBarrierGrantedTide === currentTide;
+
       let maxAsherSimY = 0;
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
         const a = snapshot.ashers[i];
@@ -1448,6 +1483,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         hpRatioNow < 0.8 && maxAsherSimY < 560 && tick - controller.lastVentBarrierTick >= 540;
       const quietVentWindow = maxAsherSimY < 380 && tick - controller.lastVentBarrierTick >= 600;
       if (
+        !grantAlreadyUsedThisTide &&
         !controller.ventBarrierCycleActive &&
         (hurtVentWindow || quietVentWindow) &&
         heatRatio >= 0.56 &&
@@ -1463,6 +1499,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         } else if (heatRatio <= 0.47) {
           controller.ventBarrierCycleActive = false;
           controller.lastVentBarrierTick = tick;
+          if (currentTide !== null) {
+            controller.ventBarrierGrantedTide = currentTide;
+          }
         } else {
           if (currentTier > 1 && canEmitShift) {
             controller.lastThrottleTick = tick;
@@ -1542,10 +1581,10 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       );
     };
 
-    // [C1-1 / R28-D1.2] While a heavy cannon (reloadTicks >= 16) is mid-reload after a verified Tier-1 shot,
-    // cool passively in Tier 1 instead of dropping to Tier 0 on tick +1; tighten under Ashencrown Law 1 (0.88x cooling).
-    const midReloadFrac = ashencrownForm === 1 ? 0.72 : 0.82;
-    const midReloadMarginTicks = ashencrownForm === 1 ? 7 : 6;
+    // [C1-1 / R28-D1.2 / R29-D1-2] While a heavy cannon (reloadTicks >= 16) is mid-reload after a verified Tier-1 shot,
+    // cool passively in Tier 1 instead of dropping to Tier 0 on tick +1; tighten under Ashencrown Law 1 (0.82x cooling).
+    const midReloadFrac = ashencrownForm === 1 ? 0.68 : 0.82;
+    const midReloadMarginTicks = ashencrownForm === 1 ? 8 : 6;
     const safeMidReloadWindow = Math.min(
       Math.floor(reloadTicks * midReloadFrac),
       reloadTicks - midReloadMarginTicks,
@@ -1797,8 +1836,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       case 'survival-ablative-plates':
         return hpRatio < 0.7 ? 84 : 70;
       case 'survival-emergency-purge-shield':
-        // [R25-1.3] Manual vent barrier (45% -> <=35% grants +62 barrier); prioritize when hurt (<70% HP),
-        // otherwise keep below core DPS synergies so Redline uptime is preserved.
+        // [R25-1.3 / R29-D1-1] Manual vent barrier (56% -> <=47% grants +20 barrier, max 1/tide, cap 36 retained);
+        // prioritize when hurt (<70% HP), otherwise keep below core DPS synergies so Redline uptime is preserved.
         return hpRatio < 0.7 ? 62 : 30;
       case 'tide-narrow-choke':
         // [R25-1.3] Avoid inflating Boss/heavy HP (+15%) on low single-target DPS mortar (cinderlob)

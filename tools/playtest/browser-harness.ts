@@ -233,6 +233,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let endPhaseSettleFrames = 0;
   let pausedForScreenshot = null;
   let warmupPausedDone = false;
+  let endPhaseHeapPausedDone = false;
+  let endPhaseFrozenFrame = 0;
 
   let lastPhase = 'combat';
   let lastTide = 1;
@@ -547,6 +549,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       cfg.turretId,
       {
         tick: t.tick,
+        tide: t.tide,
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
@@ -586,6 +589,23 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
+  function readHeapUsedMb() {
+    const mem = window.performance && window.performance.memory;
+    if (mem && Number.isFinite(mem.usedJSHeapSize)) {
+      return Math.round((mem.usedJSHeapSize / (1024 * 1024)) * 100) / 100;
+    }
+    return null;
+  }
+
+  function recordHeapSampleAt(frameStamp, mb) {
+    if (mb === null || lastHeapSampleFrame === frameStamp) {
+      return;
+    }
+    heapSamplesMb.push(mb);
+    heapTimeline.push({ frame: frameStamp, usedMb: mb });
+    lastHeapSampleFrame = frameStamp;
+  }
+
   function sampleHeapIfDue(force) {
     if (!force && renderedFrames % 60 !== 0) {
       return;
@@ -593,12 +613,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (lastHeapSampleFrame === renderedFrames) {
       return;
     }
-    const mem = window.performance && window.performance.memory;
-    if (mem && Number.isFinite(mem.usedJSHeapSize)) {
-      const mb = Math.round((mem.usedJSHeapSize / (1024 * 1024)) * 100) / 100;
-      heapSamplesMb.push(mb);
-      heapTimeline.push({ frame: renderedFrames, usedMb: mb });
-      lastHeapSampleFrame = renderedFrames;
+    const mb = readHeapUsedMb();
+    if (mb !== null) {
+      recordHeapSampleAt(renderedFrames, mb);
     }
   }
 
@@ -978,7 +995,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (!isWarmupFrame) {
+    if (!isWarmupFrame && !inEndPhase) {
       sampleHeapIfDue(false);
     }
 
@@ -1011,7 +1028,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     if (reachedEnd) {
       finishedWallMs = realPerfNow();
-      sampleHeapIfDue(true);
+      if (!inEndPhase) {
+        sampleHeapIfDue(true);
+      }
       const { canvas } = getCachedCanvasAndRect();
       releaseRightMouse(canvas);
       if (cachedCanvasResizeObserver) {
@@ -1040,7 +1059,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     // [R25-3.1] Deterministic warmup->measured boundary pause so host can collect post-warmup
     // post-GC retained heap cleanly while rAF is paused (zero GC bleed into measured frames).
-    if (cfg.warmupFrames > 0 && !warmupPausedDone && renderedFrames === cfg.warmupFrames) {
+    if (
+      !inEndPhase &&
+      cfg.warmupFrames > 0 &&
+      !warmupPausedDone &&
+      renderedFrames === cfg.warmupFrames
+    ) {
       warmupPausedDone = true;
       pausedForScreenshot = 'warmup-complete';
       const pauseNow = realPerfNow();
@@ -1056,8 +1080,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
-    // Mid-run screenshot moments (skip during warmup)
-    if (!isWarmupFrame && cfg.screenshotsEnabled && pausedForScreenshot === null) {
+    // Mid-run screenshot moments (skip during warmup and post-end-phase settlement)
+    if (!isWarmupFrame && !inEndPhase && cfg.screenshotsEnabled && pausedForScreenshot === null) {
       const hasMidRoadCombat =
         Array.isArray(t.ashers) &&
         t.ashers.some((asher) => Boolean(asher && asher.hp > 0 && asher.simY >= 240));
@@ -1133,6 +1157,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         }
         if (
           !capturedScreenshots.boss &&
+          t.phase === 'combat' &&
           t.boss &&
           t.boss.barVisible &&
           ((!t.boss.warningActive && t.boss.fullyInFrame && bossBarVisibleFrames >= 90) ||
@@ -1145,7 +1170,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (renderedFrames % 600 === 0) {
+    if (!inEndPhase && renderedFrames % 600 === 0) {
       notifyHost({
         type: 'progress',
         frame: renderedFrames,
@@ -1269,6 +1294,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       applyBotPolicy(lastTelemetry);
     }
 
+    const preFrameHeapMb = !inEndPhase ? readHeapUsedMb() : null;
     const tWorkStart = realPerfNow();
     stepIndex += 1;
     virtualNowMs = 1000 + stepIndex * (VIRTUAL_STEP_MS + 1e-6);
@@ -1292,6 +1318,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         } else {
           endPhaseEnteredWallMs = tBefore;
         }
+      }
+      // [R29-D3-1/R29-R2-P1-2] Snapshot pre-settlement combat heap once at the frozen pre-end frame
+      // (clamped to <= renderedFrames even if defeat occurs before warmupFrames completes).
+      endPhaseFrozenFrame =
+        Math.min(Math.max(0, renderedFrames - 1), cfg.warmupFrames) + measuredFrames;
+      if (preFrameHeapMb !== null) {
+        recordHeapSampleAt(endPhaseFrozenFrame, preFrameHeapMb);
       }
     }
 
@@ -1357,6 +1390,23 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     recordPostFrameMetrics(telemetryAfter, isWarmupFrame);
+
+    // [R29-D3-1/R29-R2-P1-1] Pause once right on end-phase entry (before settlement roll & final PNG)
+    // so host collects pre-settlement post-GC retained heap cleanly without polluting wallDurationMs.
+    // Latch endPhaseHeapPausedDone only when actually emitted so no concurrent pause can drop it.
+    if (inEndPhase && !endPhaseHeapPausedDone && !finished && pausedForScreenshot === null) {
+      endPhaseHeapPausedDone = true;
+      pausedForScreenshot = 'end-phase-enter';
+      const pauseNow = realPerfNow();
+      screenshotPauseWindows.push({ start: pauseNow, end: null });
+      notifyHost({
+        type: 'end-phase-enter',
+        frame: endPhaseFrozenFrame,
+        tick: telemetryAfter.tick,
+        tide: telemetryAfter.tide,
+        phase: telemetryAfter.phase,
+      });
+    }
   }
 
   window.requestAnimationFrame = function patchedRequestAnimationFrame(callback) {
