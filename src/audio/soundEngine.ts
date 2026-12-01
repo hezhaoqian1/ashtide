@@ -95,6 +95,9 @@ const HIT_CRIT_THROTTLE_MS = 45;
 const MAX_PIERCE_ESCALATION_COUNT = 6;
 const PIERCE_PITCH_STEP = 0.06;
 const KILL_THROTTLE_MS = 45;
+export const MULTI_KILL_SWEEP_THROTTLE_MS = 65;
+export const MULTI_KILL_COLLAPSE_THROTTLE_MS = 90;
+export const WARDER_COLLAPSE_THROTTLE_MS = 75;
 const TURRET_HIT_THROTTLE_MS = 120;
 const BOSS_WARNING_THROTTLE_MS = 1000;
 const BOSS_PHASE_CHANGE_THROTTLE_MS = 120;
@@ -707,6 +710,10 @@ export class ProceduralSoundEngine {
     let piercedHitCount = 0;
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
+    let normalKillCount = 0;
+    let firstNormalKillKind: string | undefined = undefined;
+    let hasCritNormalKill = false;
+    let hasWarderKill = false;
 
     for (let i = 0; i < events.length; i += 1) {
       const event = events[i];
@@ -758,7 +765,20 @@ export class ProceduralSoundEngine {
           break;
         }
         case 'kill':
-          this.playKill(event.isBoss, event.kind);
+          if (event.isBoss) {
+            this.playKill(true, event.kind);
+          } else {
+            normalKillCount += 1;
+            if (normalKillCount === 1) {
+              firstNormalKillKind = event.kind;
+            }
+            if (event.isCrit) {
+              hasCritNormalKill = true;
+            }
+            if (event.kind === 'ash-warder') {
+              hasWarderKill = true;
+            }
+          }
           break;
         case 'overheat':
           this.playOverheat(event.entered);
@@ -889,6 +909,15 @@ export class ProceduralSoundEngine {
     }
     if (hasEmberDetonate) {
       this.playEmberDetonate(maxEmberCharges);
+    }
+    if (normalKillCount > 0 && this.canSynthesize()) {
+      if (normalKillCount >= 3) {
+        this.playMultiKillSweep(normalKillCount, hasCritNormalKill, hasWarderKill);
+      } else if (hasWarderKill) {
+        this.playWarderBarrierCollapse();
+      } else {
+        this.playKill(false, firstNormalKillKind);
+      }
     }
     if (hasOverkillBlast) {
       this.playOverkillBlast(maxOverkillRadius);
@@ -1605,6 +1634,171 @@ export class ProceduralSoundEngine {
       1.1,
     );
     return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+  }
+
+  playMultiKillSweep(killCount: number, hasCrit = false, hasWarder = false): boolean {
+    if (!this.canSynthesize() || !Number.isFinite(killCount)) {
+      return false;
+    }
+
+    const count = Math.floor(killCount);
+    if (count < 3) {
+      return false;
+    }
+
+    if (count >= 7) {
+      const slot = this.prepareVoiceSlot('kill:collapse', MULTI_KILL_COLLAPSE_THROTTLE_MS, 3);
+      if (!slot) {
+        return false;
+      }
+
+      const pitch = this.nextPitchFactor();
+      const intensityBoost = 1 + Math.min(5, count - 7) * 0.016;
+      const base = Math.min(dbToGain(-4.5), dbToGain(-5.2) * intensityBoost);
+
+      // Deep sub-impact chest thump
+      this.setScratchTone(0, 'sine', 94 * pitch, 32 * pitch, 0.26, 0.002, base * 0.68);
+      // Structural crunch body
+      this.setScratchTone(1, 'sawtooth', 285 * pitch, 105 * pitch, 0.16, 0.003, base * 0.26);
+      this.setScratchToneFilter(1, 'lowpass', 840 * pitch, 220 * pitch, 1.3);
+      // Staggered industrial fifth confirmation
+      this.setScratchTone(
+        2,
+        'triangle',
+        660 * pitch,
+        990 * pitch,
+        0.14,
+        0.003,
+        base * (hasCrit ? 0.3 : 0.22),
+        0.032,
+      );
+      this.setScratchToneFilter(2, 'bandpass', 880 * pitch, undefined, 2.6);
+      if (hasWarder) {
+        // Descending warder barrier-shatter ring
+        this.setScratchTone(
+          3,
+          'sine',
+          1360 * pitch,
+          420 * pitch,
+          0.17,
+          0.002,
+          base * 0.28,
+          0.018,
+        );
+        this.setScratchToneFilter(3, 'bandpass', 980 * pitch, undefined, 3.4);
+      }
+      // Wide ash-collapse tail
+      this.setScratchNoise(
+        0,
+        'white',
+        0.26,
+        0.003,
+        base * 0.58,
+        'bandpass',
+        1800 * pitch,
+        340 * pitch,
+        0.9,
+      );
+      return this.renderVoice(
+        hasWarder ? this.tonesViews[4] : this.tonesViews[3],
+        this.noisesViews[1],
+        slot,
+      );
+    }
+
+    const slot = this.prepareVoiceSlot('kill:sweep', MULTI_KILL_SWEEP_THROTTLE_MS, 2);
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const intensityBoost = 1 + Math.min(3, count - 3) * 0.025;
+    const base = Math.min(dbToGain(-4.5), dbToGain(-6) * intensityBoost);
+
+    // Weighty punch
+    this.setScratchTone(0, 'sine', 135 * pitch, 44 * pitch, 0.19, 0.002, base * 0.66);
+    // Crisp ceramic/ash shatter harmonic
+    this.setScratchTone(1, 'triangle', 520 * pitch, 220 * pitch, 0.11, 0.002, base * 0.26);
+    this.setScratchToneFilter(1, 'bandpass', 480 * pitch, 240 * pitch, 2.2);
+    let toneCount: 2 | 3 | 4 = 2;
+    if (hasWarder) {
+      // Descending barrier-shatter chime
+      this.setScratchTone(
+        toneCount,
+        'sine',
+        1320 * pitch,
+        420 * pitch,
+        0.15,
+        0.002,
+        base * 0.28,
+        0.012,
+      );
+      this.setScratchToneFilter(toneCount, 'bandpass', 960 * pitch, undefined, 3.2);
+      toneCount = 3;
+    }
+    if (hasCrit) {
+      // Crisp high brass glint
+      this.setScratchTone(
+        toneCount,
+        'triangle',
+        1480 * pitch,
+        2120 * pitch,
+        0.095,
+        0.001,
+        base * 0.24,
+        0.01,
+      );
+      toneCount = toneCount === 3 ? 4 : 3;
+    }
+    // Fuller ash-sweep wash
+    this.setScratchNoise(
+      0,
+      'white',
+      0.2,
+      0.002,
+      base * 0.62,
+      'bandpass',
+      1550 * pitch,
+      400 * pitch,
+      1.0,
+    );
+    return this.renderVoice(this.tonesViews[toneCount], this.noisesViews[1], slot);
+  }
+
+  playWarderBarrierCollapse(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot('kill:warder', WARDER_COLLAPSE_THROTTLE_MS, 2);
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const base = dbToGain(-5.8);
+
+    // Solid body drop
+    this.setScratchTone(0, 'sine', 132 * pitch, 46 * pitch, 0.18, 0.002, base * 0.62);
+    // Crisp teal-glass barrier collapse descent
+    this.setScratchTone(1, 'sine', 1340 * pitch, 410 * pitch, 0.17, 0.002, base * 0.34);
+    this.setScratchToneFilter(1, 'bandpass', 1020 * pitch, 460 * pitch, 3.2);
+    // Subtle brittle crack transient
+    this.setScratchTone(2, 'triangle', 2180 * pitch, 1240 * pitch, 0.065, 0.001, base * 0.18);
+    this.setScratchToneFilter(2, 'highpass', 1200 * pitch, undefined, 1.6);
+    // Crystalline shatter hiss
+    this.setScratchNoise(
+      0,
+      'white',
+      0.15,
+      0.001,
+      base * 0.46,
+      'bandpass',
+      2400 * pitch,
+      850 * pitch,
+      1.8,
+    );
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
   }
 
   playBossDeathExplosion(): boolean {
