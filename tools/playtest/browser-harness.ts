@@ -1,4 +1,5 @@
 import { UPGRADE_CARDS } from '../../src/data/cards.ts';
+import { EXPANSION_CARD_BY_ID } from '../../src/data/cardsExpansion.ts';
 import type { TurretId } from '../../src/data/types.ts';
 import { ROAD_TO_WORLD_SCALE } from '../../src/sim/constants.ts';
 import { createBotPolicyRuntime, type BotCardConstants } from './bot-policy.ts';
@@ -6,8 +7,8 @@ import type { SeededMetaStoragePayload } from './meta-seed.ts';
 import type { BotPolicyName, PlaytestMode } from './types.ts';
 
 /**
- * [R34-1A] Reads live SSOT card constants from `src/data/cards.ts` so browser-harness injection
- * and regression tests never drift across balance updates (e.g. main vs dev-sys@c7fc2cd).
+ * [R34-1A] Reads live SSOT card constants from `src/data/cards.ts` and `src/data/cardsExpansion.ts`
+ * so browser-harness injection and regression tests never drift across balance updates.
  */
 export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const adr = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')?.ruleHook.effects.find(
@@ -22,21 +23,35 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')?.ruleHook.effects.find(
     (e) => e.kind === 'long_range_acceleration',
   );
+  const quench = EXPANSION_CARD_BY_ID['chassis-quench-discharge']?.ruleHook.effects.find(
+    (e) => e.kind === 'quench_discharge_cone',
+  );
+  const fuelAir = EXPANSION_CARD_BY_ID['ballistics-scorch-fuel-air']?.ruleHook.effects.find(
+    (e) => e.kind === 'scorch_fuel_air_blast',
+  );
   return {
     adrenalineFireRatePer10PctMissing:
-      adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.16,
+      adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
     adrenalineHeatPer10PctMissing:
-      adr?.kind === 'missing_hp_overdrive' ? adr.heatPerShotPer10PctMissing : 0.032,
+      adr?.kind === 'missing_hp_overdrive' ? adr.heatPerShotPer10PctMissing : 0.08,
     chargeCapacitorFireRateMult:
       cap?.kind === 'charge_release_cadence' ? cap.fireRateMultiplier : 0.62,
     chargeCapacitorHeatMult:
-      cap?.kind === 'charge_release_cadence' ? cap.heatPerShotMultiplier : 1.58,
+      cap?.kind === 'charge_release_cadence' ? cap.heatPerShotMultiplier : 1.66,
     glassBountySpeedMult:
-      glass?.kind === 'mutual_fragility_pact' ? glass.enemySpeedMultiplier : 1.08,
+      glass?.kind === 'mutual_fragility_pact' ? glass.enemySpeedMultiplier : 1.1,
     sniperFarWorldPx:
       sniper?.kind === 'long_range_acceleration'
         ? sniper.farThreshold * ROAD_TO_WORLD_SCALE
-        : 590 * ROAD_TO_WORLD_SCALE,
+        : 650 * ROAD_TO_WORLD_SCALE,
+    quenchCoolFireRateMult:
+      quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.55,
+    quenchRecoveryTicks:
+      quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
+    fuelAirHeatMult:
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
+    fuelAirBlastRadiusMult:
+      fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.mortarBlastRadiusMultiplier : 0.94,
   };
 }
 
@@ -479,11 +494,22 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         break;
       }
       const overlap = Math.max(0, Math.min(endTime, e) - Math.max(startTime, s));
-      const minPreRafStart =
-        warmupResumeWallMs !== null ? Math.max(s - 16, warmupResumeWallMs) : s - 16;
+      // [R35-5B] Allow enclosing pre-rAF Blink LongTasks of arbitrary >16ms pre-rAF duration,
+      // clamped strictly at the latest non-combat boundary (warmup resume / prior screenshot pause / boot)
+      // so warmup or pause stalls can never bleed into combat attribution.
+      let minEnclosingStart = firstTelemetryWallMs !== null ? firstTelemetryWallMs : 0;
+      if (warmupResumeWallMs !== null && warmupResumeWallMs > minEnclosingStart) {
+        minEnclosingStart = warmupResumeWallMs;
+      }
+      for (let p = 0; p < screenshotPauseWindows.length; p += 1) {
+        const win = screenshotPauseWindows[p];
+        if (win.end !== null && win.end <= s && win.end > minEnclosingStart) {
+          minEnclosingStart = win.end;
+        }
+      }
       if (
         overlap >= 10 ||
-        (startTime >= minPreRafStart && startTime <= s && endTime >= e && e > s) ||
+        (startTime >= minEnclosingStart && startTime <= s && endTime >= e && e > s) ||
         (startTime >= s - 2 && startTime <= e && endTime >= s)
       ) {
         if (overlap > bestOverlap) {
@@ -747,6 +773,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
         hasEngageable: aimDecision.hasEngageable,
+        aimX: aimDecision.aimX,
+        aimY: aimDecision.aimY,
         ashers: Array.isArray(t.ashers) ? t.ashers : [],
         turret: t.turret ?? null,
       },
@@ -1552,9 +1580,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    // [R31-4 / R34-3B] Record measured combat wall-clock spans AND combatFrameWorkMs/perfByTide
-    // on the exact same wasCombatFrame definition (including combat->upgrade and combat->victory/defeat
-    // transition frames) so LongTasks and combatFrameWorkMs never diverge on Tide-Clear/Boss-Kill spikes.
+    // [R31-4 / R35-5A] LongTask attribution windows (combatWinStart..End) include combat->upgrade
+    // and combat->victory/defeat transition frames so >=50ms Tide-Clear/Boss-Kill stalls are always
+    // captured in combatLongTasks, while combatFrameWorkMs/perfByTide/combatWallDurationMs strictly
+    // measure active phase==='combat' frames (preserving 1:1 subset, per-tide count & FPS invariants).
     const wasCombatFrame =
       !isWarmupFrame && !wasInEndPhase && (lastPhase === 'combat' || telemetryAfter.phase === 'combat');
     const combatFrameTide =
@@ -1603,9 +1632,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         rafDtMs.push(rafDt);
       }
       frameWorkMs.push(workMs);
-    }
 
-    if (wasCombatFrame) {
       if (telemetryAfter.phase === 'combat') {
         if (lastPhase === 'combat' && rafDt !== null) {
           combatRafDtMs.push(rafDt);
@@ -1613,23 +1640,23 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         } else {
           combatWallDurationMs += workMs;
         }
-      }
-      combatFrameWorkMs.push(workMs);
-      const tideKey = String(combatFrameTide);
-      let arr = combatFrameWorkByTide[tideKey];
-      if (!arr) {
-        arr = [];
-        combatFrameWorkByTide[tideKey] = arr;
-      }
-      arr.push(workMs);
-      if (!isCombatSimFrozen) {
-        simActiveCombatFrameWorkMs.push(workMs);
-        let activeArr = simActiveCombatFrameWorkByTide[tideKey];
-        if (!activeArr) {
-          activeArr = [];
-          simActiveCombatFrameWorkByTide[tideKey] = activeArr;
+        combatFrameWorkMs.push(workMs);
+        const tideKey = String(telemetryAfter.tide);
+        let arr = combatFrameWorkByTide[tideKey];
+        if (!arr) {
+          arr = [];
+          combatFrameWorkByTide[tideKey] = arr;
         }
-        activeArr.push(workMs);
+        arr.push(workMs);
+        if (!isCombatSimFrozen) {
+          simActiveCombatFrameWorkMs.push(workMs);
+          let activeArr = simActiveCombatFrameWorkByTide[tideKey];
+          if (!activeArr) {
+            activeArr = [];
+            simActiveCombatFrameWorkByTide[tideKey] = activeArr;
+          }
+          activeArr.push(workMs);
+        }
       }
     }
 
