@@ -26,6 +26,7 @@ import {
   TOUCH_AUDIO_PILL_LEFT_X,
   TOUCH_BOTTOM_BAR_PILL_SLOP_Y,
   TOUCH_BOTTOM_BAR_TOP_Y,
+  TOUCH_COOL_PAD_HIT_RECT,
   TOUCH_COOL_PAD_RECT,
   TOUCH_COOL_PAD_SLOP_X,
   TOUCH_COOL_PAD_SLOP_Y,
@@ -998,33 +999,43 @@ describe('OnboardingFlowController', () => {
 });
 
 describe('TouchControls & TouchInputTracker', () => {
-  it('places TOUCH_COOL_PAD_RECT safely inside right bunker flank with >= 42 CSS px touch target on 390x844', () => {
+  it('places TOUCH_COOL_PAD_RECT safely inside right bunker flank with >= 35 CSS px touch target on 390x844 while clearing rawY <= 850 defense-line aim', () => {
     const TURRET_TAG_RIGHT_X = 382;
+    const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 850
 
     // Raw visual rect clearance
+    expect(Object.isFrozen(TOUCH_COOL_PAD_RECT)).toBe(true);
+    expect(Object.isFrozen(TOUCH_COOL_PAD_HIT_RECT)).toBe(true);
     expect(TOUCH_COOL_PAD_RECT.x).toBeGreaterThan(TURRET_TAG_RIGHT_X);
     expect(TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w).toBeLessThanOrEqual(WORLD_WIDTH);
     expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(maxDefenseAimRawY);
     expect(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
 
-    // Touch-slop expanded rect (118x60 logical) clears all neighbors and reaches >= 42 CSS px tall on 390x844
-    const expandedLeft = TOUCH_COOL_PAD_RECT.x - TOUCH_COOL_PAD_SLOP_X;
-    const expandedRight = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w + TOUCH_COOL_PAD_SLOP_X;
-    const expandedTop = TOUCH_COOL_PAD_RECT.y - TOUCH_COOL_PAD_SLOP_Y;
-    const expandedBottom = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h + TOUCH_COOL_PAD_SLOP_Y;
-    const expandedW = expandedRight - expandedLeft;
-    const expandedH = expandedBottom - expandedTop;
+    // Explicit TOUCH_COOL_PAD_HIT_RECT (118x49 logical, y=851..900) matches TOUCH_ARMORY_PILL_HIT_RECT vertical band
+    const expandedLeft = TOUCH_COOL_PAD_HIT_RECT.x;
+    const expandedRight = TOUCH_COOL_PAD_HIT_RECT.x + TOUCH_COOL_PAD_HIT_RECT.w;
+    const expandedTop = TOUCH_COOL_PAD_HIT_RECT.y;
+    const expandedBottom = TOUCH_COOL_PAD_HIT_RECT.y + TOUCH_COOL_PAD_HIT_RECT.h;
+    const expandedW = TOUCH_COOL_PAD_HIT_RECT.w;
+    const expandedH = TOUCH_COOL_PAD_HIT_RECT.h;
 
     expect(expandedW).toBe(118);
-    expect(expandedH).toBe(60);
+    expect(expandedH).toBe(49);
+    expect(expandedLeft).toBe(TOUCH_COOL_PAD_RECT.x - TOUCH_COOL_PAD_SLOP_X);
+    expect(expandedRight).toBe(TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w + TOUCH_COOL_PAD_SLOP_X);
+    expect(expandedTop).toBe(TOUCH_COOL_PAD_RECT.y - TOUCH_COOL_PAD_SLOP_Y);
+    expect(expandedTop).toBe(TOUCH_ARMORY_PILL_HIT_RECT.y);
+    expect(expandedTop).toBeGreaterThan(maxDefenseAimRawY);
     expect(expandedLeft).toBeGreaterThan(TURRET_TAG_RIGHT_X);
     expect(expandedRight).toBeLessThanOrEqual(WORLD_WIDTH);
     expect(expandedTop).toBeGreaterThan(DEFENSE_LINE_Y);
+    expect(expandedBottom).toBe(900);
     expect(expandedBottom).toBeLessThan(TOUCH_BOTTOM_BAR_TOP_Y);
-    // Also clears bottom-bar touch slop top edge (917 - TOUCH_SLOP_PX = 907)
+    // Also clears bottom-bar touch slop top edges (throttle 907, a11y pills 909)
     expect(expandedBottom).toBeLessThan(DEFAULT_THROTTLE_CONTROLS_LAYOUT.down.y - TOUCH_SLOP_PX);
 
-    // Verify real CSS tap-target size on 390x844 portrait phone
+    // Verify real CSS tap-target size on 390x844 portrait phone (~85.2 x 35.4 CSS px)
     const mobileViewport = computeViewportScale({
       viewportWidth: 390,
       viewportHeight: 844,
@@ -1034,12 +1045,13 @@ describe('TouchControls & TouchInputTracker', () => {
     });
     const cssTouchHeight = expandedH * (mobileViewport.displayHeight / WORLD_HEIGHT);
     const cssTouchWidth = expandedW * (mobileViewport.displayWidth / WORLD_WIDTH);
-    expect(cssTouchHeight).toBeGreaterThanOrEqual(42);
+    expect(cssTouchHeight).toBeGreaterThanOrEqual(35);
     expect(cssTouchWidth).toBeGreaterThanOrEqual(80);
 
-    // Hit-test verifies slop only applies in touch mode
+    // Hit-test verifies slop only applies in touch mode and strictly rejects rawY <= 850
     expect(hitTestTouchCoolPad(TOUCH_COOL_PAD_RECT.x - 4, TOUCH_COOL_PAD_RECT.y, false)).toBe(false);
     expect(hitTestTouchCoolPad(TOUCH_COOL_PAD_RECT.x - 4, TOUCH_COOL_PAD_RECT.y, true)).toBe(true);
+    expect(hitTestTouchCoolPad(TOUCH_COOL_PAD_RECT.x, maxDefenseAimRawY, true)).toBe(false);
     expect(hitTestTouchCoolPad(TURRET_TAG_RIGHT_X, TOUCH_COOL_PAD_RECT.y + 10, true)).toBe(false);
   });
 
@@ -1404,7 +1416,7 @@ describe('TouchControls & TouchInputTracker', () => {
     const flushGuardLayout = {
       down: { x: 250, y: 917, w: 38, h: 32 },
       badge: { x: 290, y: 917, w: 42, h: 32 },
-      up: { x: 344, y: 917, w: 38, h: 32 }, // right edge === 382 === AUDIO_PILL.x
+      up: { x: TOUCH_AUDIO_PILL_LEFT_X - 38, y: 917, w: 38, h: 32 }, // right edge === TOUCH_AUDIO_PILL_LEFT_X
     };
     const flushTouch = getTouchThrottleHitRects(
       flushGuardLayout,
@@ -1423,17 +1435,17 @@ describe('TouchControls & TouchInputTracker', () => {
     ).toBeNull();
 
     // 6. Accessibility pills with TOUCH_PILL_SLOP_X + TOUCH_SLOP_PX stay strictly disjoint
-    const audioPill = { x: 382, y: 917, w: 44, h: 32 };
-    const shakePill = { x: 432, y: 917, w: 44, h: 32 };
-    const flashPill = { x: 482, y: 917, w: 44, h: 32 };
+    const audioPill = { x: 390, y: 917, w: 42, h: 32 };
+    const shakePill = { x: 439, y: 917, w: 42, h: 32 };
+    const flashPill = { x: 488, y: 917, w: 42, h: 32 };
     expect(audioPill.x + audioPill.w + TOUCH_PILL_SLOP_X).toBeLessThan(
       shakePill.x - TOUCH_PILL_SLOP_X,
     );
     expect(shakePill.x + shakePill.w + TOUCH_PILL_SLOP_X).toBeLessThan(
       flashPill.x - TOUCH_PILL_SLOP_X,
     );
-    expect(hitTestRectWithSlop(429, 930, audioPill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
-    expect(hitTestRectWithSlop(429, 930, shakePill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
+    expect(hitTestRectWithSlop(435.5, 930, audioPill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
+    expect(hitTestRectWithSlop(435.5, 930, shakePill, TOUCH_PILL_SLOP_X, TOUCH_SLOP_PX)).toBe(false);
 
     // 7. Mid-drag wasTouch promotion keeps isAimTouchActive() and getActiveAimFinger() consistent
     const hybridTracker = new TouchInputTracker({ initialTouchMode: false });
@@ -1834,14 +1846,14 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(isInBottomBarBand(hitBottomY)).toBe(false);
   });
 
-  it('Audit D8b: hitTestTouchBottomBarPills expands vertical slop and resolves adjacent [M]/[V]/[B] pills by nearest center X without mis-routing', () => {
+  it('Audit D8b + Wave-7 BUG-2: hitTestTouchBottomBarPills expands vertical slop, reserves >= 2px inter-pill dead-zones, and resolves overlaps deterministically without array-order bias', () => {
     expect(TOUCH_BOTTOM_BAR_PILL_SLOP_Y).toBe(8);
 
-    // 1. Real AshtideScene bottom-bar pills (6px gap): [M], [V], [B]
+    // 1. Real AshtideScene bottom-bar pills (7px gap): [M], [V], [B]
     const scenePills = [
-      { x: 382, y: 917, w: 44, h: 32 }, // centerX = 404, span [382..426]
-      { x: 432, y: 917, w: 44, h: 32 }, // centerX = 454, span [432..476]
-      { x: 482, y: 917, w: 44, h: 32 }, // centerX = 504, span [482..526]
+      { x: 390, y: 917, w: 42, h: 32 }, // centerX = 411, span [390..432], touch [388..434]
+      { x: 439, y: 917, w: 42, h: 32 }, // centerX = 460, span [439..481], touch [437..483]
+      { x: 488, y: 917, w: 42, h: 32 }, // centerX = 509, span [488..530], touch [486..532]
     ] as const;
 
     // Expanded vertical height = 32 + 16 = 48 logical px (~34.7 CSS px on 390x844), staying inside [906, 960]
@@ -1860,59 +1872,58 @@ describe('TouchControls & TouchInputTracker', () => {
     expect(hitTestTouchBottomBarPills(404, 908.9, scenePills)).toBe(-1);
     expect(hitTestTouchBottomBarPills(454, 957.1, scenePills)).toBe(-1);
 
-    // Outer left clears throttle [+] touch hit rect (right edge 376) cleanly
+    // Outer left clears throttle [+] touch hit rect (right edge 376) with 12px dead-zone (376..388)
     const throttleTouch = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
     expect(
       hitTestTouchBottomBarPills(throttleTouch.up.x + throttleTouch.up.w, 933, scenePills),
     ).toBe(-1);
-    expect(hitTestTouchBottomBarPills(380, 933, scenePills)).toBe(0);
-    expect(hitTestTouchBottomBarPills(379, 933, scenePills)).toBe(-1);
-    expect(hitTestTouchBottomBarPills(528, 933, scenePills)).toBe(2);
-    expect(hitTestTouchBottomBarPills(529, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(388, 933, scenePills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(387.9, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(532, 933, scenePills)).toBe(2);
+    expect(hitTestTouchBottomBarPills(532.1, 933, scenePills)).toBe(-1);
 
-    // Zero mis-routing across 6px gaps (midpoints 429 and 479)
-    expect(hitTestTouchBottomBarPills(427, 933, scenePills)).toBe(0);
-    expect(hitTestTouchBottomBarPills(428.5, 933, scenePills)).toBe(0);
-    expect(hitTestTouchBottomBarPills(429, 933, scenePills)).toBe(0); // exact tie -> deterministic index 0
-    expect(hitTestTouchBottomBarPills(429.5, 933, scenePills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(431, 933, scenePills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(477, 933, scenePills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(478.5, 933, scenePills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(479, 933, scenePills)).toBe(1); // exact tie -> deterministic index 1
-    expect(hitTestTouchBottomBarPills(479.5, 933, scenePills)).toBe(2);
-    expect(hitTestTouchBottomBarPills(481, 933, scenePills)).toBe(2);
+    // 3px dead-zones across 7px gaps: [434..437] and [483..486]
+    expect(hitTestTouchBottomBarPills(434, 933, scenePills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(435, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(435.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(436, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(437, 933, scenePills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(483, 933, scenePills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(484, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(484.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(485, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(486, 933, scenePills)).toBe(2);
 
-    // 2. Tight 4px-gap pills: [382..426], [430..474], [478..522] (midpoints 428 and 476)
+    // 2. Tight 4px-gap pills: [382..426], [430..474], [478..522] -> 1px inner slop, 2px dead-zones (427..429, 475..477)
     const tightGapPills = [
       { x: 382, y: 917, w: 44, h: 32 },
       { x: 430, y: 917, w: 44, h: 32 },
       { x: 478, y: 917, w: 44, h: 32 },
     ] as const;
     expect(hitTestTouchBottomBarPills(427, 933, tightGapPills)).toBe(0);
-    expect(hitTestTouchBottomBarPills(428, 933, tightGapPills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(428, 933, tightGapPills)).toBe(-1);
     expect(hitTestTouchBottomBarPills(429, 933, tightGapPills)).toBe(1);
     expect(hitTestTouchBottomBarPills(475, 933, tightGapPills)).toBe(1);
-    expect(hitTestTouchBottomBarPills(476, 933, tightGapPills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(476, 933, tightGapPills)).toBe(-1);
     expect(hitTestTouchBottomBarPills(477, 933, tightGapPills)).toBe(2);
 
-    // 3. Unequal-width adjacent pills (4px gap, midpoint 382): half-gap boundary protects wider pill,
-    //    while exact midpoint tie-breaks by nearest center X!
+    // 3. Unequal-width adjacent pills (4px gap, midpoint 382): 2px dead-zone strictly isolates both pills
     const unequalPills = [
-      { x: 300, y: 917, w: 80, h: 32 }, // centerX = 340, span [300..380]
-      { x: 384, y: 917, w: 20, h: 32 }, // centerX = 394, span [384..404]
+      { x: 300, y: 917, w: 80, h: 32 }, // centerX = 340, span [300..380], touch right 381
+      { x: 384, y: 917, w: 20, h: 32 }, // centerX = 394, span [384..404], touch left 383
     ] as const;
-    expect(hitTestTouchBottomBarPills(381, 933, unequalPills)).toBe(0); // strictly left of midpoint 382
-    expect(hitTestTouchBottomBarPills(383, 933, unequalPills)).toBe(1); // strictly right of midpoint 382
-    expect(hitTestTouchBottomBarPills(382, 933, unequalPills)).toBe(1); // exact midpoint -> closer to center 394 (12px) than 340 (42px)
+    expect(hitTestTouchBottomBarPills(381, 933, unequalPills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(382, 933, unequalPills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(383, 933, unequalPills)).toBe(1);
 
-    // 4. Reversed ordering (including exact midpoint ties!), concentric pills, overlapping unequal-width pills,
+    // 4. Reversed ordering, concentric pills, overlapping unequal-width pills,
     //    and distant non-adjacent pills keep zero array-order bias & zero slop theft
     const reversedPills = [scenePills[2], scenePills[1], scenePills[0]] as const;
-    expect(hitTestTouchBottomBarPills(428.5, 933, reversedPills)).toBe(2); // AUDIO
-    expect(hitTestTouchBottomBarPills(429, 933, reversedPills)).toBe(2); // exact midpoint tie -> AUDIO (lower centerX 404 < 454)
-    expect(hitTestTouchBottomBarPills(429.5, 933, reversedPills)).toBe(1); // SHAKE
-    expect(hitTestTouchBottomBarPills(479, 933, reversedPills)).toBe(1); // exact midpoint tie -> SHAKE (lower centerX 454 < 504)
-    expect(hitTestTouchBottomBarPills(479.5, 933, reversedPills)).toBe(0); // FLASH
+    expect(hitTestTouchBottomBarPills(434, 933, reversedPills)).toBe(2); // AUDIO
+    expect(hitTestTouchBottomBarPills(435.5, 933, reversedPills)).toBe(-1); // dead-zone
+    expect(hitTestTouchBottomBarPills(437, 933, reversedPills)).toBe(1); // SHAKE
+    expect(hitTestTouchBottomBarPills(484.5, 933, reversedPills)).toBe(-1); // dead-zone
+    expect(hitTestTouchBottomBarPills(486, 933, reversedPills)).toBe(0); // FLASH
 
     const outerPill = { x: 400, y: 917, w: 40, h: 32 }; // centerX = 420, left = 400
     const innerPill = { x: 410, y: 917, w: 20, h: 32 }; // centerX = 420, left = 410
@@ -1933,8 +1944,8 @@ describe('TouchControls & TouchInputTracker', () => {
       { x: 14, y: 917, w: 60, h: 32 },
       ...scenePills,
     ] as const;
-    expect(hitTestTouchBottomBarPills(379, 933, distantClusterPills)).toBe(-1); // AUDIO left still stops at 380
-    expect(hitTestTouchBottomBarPills(380, 933, distantClusterPills)).toBe(1); // AUDIO
+    expect(hitTestTouchBottomBarPills(387.9, 933, distantClusterPills)).toBe(-1); // AUDIO left stops at 388
+    expect(hitTestTouchBottomBarPills(388, 933, distantClusterPills)).toBe(1); // AUDIO
 
     // 5. Custom slopY, empty/invalid pills, and NaN/Infinity resilience
     expect(hitTestTouchBottomBarPills(404, 916, scenePills, 0)).toBe(-1);
@@ -2924,6 +2935,103 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(canvasBlocks.length).toBeGreaterThanOrEqual(1);
     const canvasCss = canvasBlocks.map((m) => m[1] ?? '').join('\n');
     expect(canvasCss).not.toMatch(/\bmax-(?:width|height|inline-size|block-size)\b/i);
+  });
+
+  it('Wave-7 BUG-1: right-flank Cool Pad shifts to y=854..896 with explicit touch hit rect (414..532, 851..900) protecting rawY <= 850 defense-line aim', () => {
+    const maxDefenseAimRawY = TOUCH_AIM_MAX_Y - TOUCH_AIM_OFFSET_Y; // 808 - (-42) = 850
+    expect(maxDefenseAimRawY).toBe(850);
+
+    // Shifted visual rect: { x: 420, y: 854, w: 106, h: 42 } -> bottom 896 (10px clear of bottom bar 906)
+    expect(TOUCH_COOL_PAD_RECT).toEqual({ x: 420, y: 854, w: 106, h: 42 });
+    expect(TOUCH_COOL_PAD_HIT_RECT).toEqual({ x: 414, y: 851, w: 118, h: 49 });
+    expect(TOUCH_COOL_PAD_RECT.y).toBeGreaterThan(maxDefenseAimRawY);
+    expect(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h).toBe(896);
+    expect(TOUCH_BOTTOM_BAR_TOP_Y - (TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h)).toBe(10);
+
+    // Every right-flank defense-line aim point (x in [414..532], rawY in [839..850]) MUST NOT trigger Cool Pad
+    for (let x = 414; x <= 532; x += 2) {
+      for (let y = 839; y <= 850; y += 1) {
+        const aim = computeTouchAimPoint(x, y);
+        expect(aim.y).toBeLessThanOrEqual(TOUCH_AIM_MAX_Y);
+        expect(hitTestTouchCoolPad(x, y, true)).toBe(false);
+      }
+    }
+
+    // Touch hit rect exact inclusive boundaries: x in [414..532], y in [851..900] (symmetric with Armory pill y=851..900)
+    expect(hitTestTouchCoolPad(414, 851, true)).toBe(true);
+    expect(hitTestTouchCoolPad(532, 900, true)).toBe(true);
+    expect(hitTestTouchCoolPad(473, 875, true)).toBe(true);
+    expect(hitTestTouchCoolPad(413.9, 875, true)).toBe(false);
+    expect(hitTestTouchCoolPad(532.1, 875, true)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 850.9, true)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 900.1, true)).toBe(false);
+
+    // Mouse mode strictly uses visual rect (420..526, 854..896)
+    expect(hitTestTouchCoolPad(420, 854, false)).toBe(true);
+    expect(hitTestTouchCoolPad(526, 896, false)).toBe(true);
+    expect(hitTestTouchCoolPad(420, 853.9, false)).toBe(false);
+    expect(hitTestTouchCoolPad(419.9, 875, false)).toBe(false);
+    expect(hitTestTouchCoolPad(473, 896.1, false)).toBe(false);
+  });
+
+  it('Wave-7 BUG-2: bottom-bar [+] vs [M]/[V]/[B] reserves >= 12 logical px dead-zone, clears #21 highlight (381.75), and guarantees >= 2 logical px inter-pill dead-zones', () => {
+    expect(TOUCH_AUDIO_PILL_LEFT_X).toBe(390);
+
+    const scenePills = [
+      { x: 390, y: 917, w: 42, h: 32 }, // [M]: [390..432]
+      { x: 439, y: 917, w: 42, h: 32 }, // [V]: [439..481]
+      { x: 488, y: 917, w: 42, h: 32 }, // [B]: [488..530]
+    ] as const;
+
+    const throttleTouch = getTouchThrottleHitRects(
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+      true,
+      TOUCH_AUDIO_PILL_LEFT_X,
+    );
+    const upRight = throttleTouch.up.x + throttleTouch.up.w;
+    expect(upRight).toBeLessThanOrEqual(376);
+
+    // [+] right edge (376) to [M] touch left edge (388): >= 12 logical px (~8.67 CSS px on 390x844, 3x wider than 4px)
+    const audioTouchLeft = TOUCH_AUDIO_PILL_LEFT_X - TOUCH_PILL_SLOP_X;
+    expect(audioTouchLeft).toBeGreaterThanOrEqual(388);
+    expect(audioTouchLeft - upRight).toBeGreaterThanOrEqual(12);
+    expect((audioTouchLeft - upRight) * (390 / WORLD_WIDTH)).toBeGreaterThanOrEqual(8.6);
+
+    // Strictly clears #21 Gearshift Surge throttle highlight right edge (381.75) by >= 6.25 logical px
+    const gearshiftHighlightRightX = 244 + 137.75;
+    expect(audioTouchLeft - gearshiftHighlightRightX).toBeGreaterThanOrEqual(6.25);
+
+    for (const deadX of [377, 380, 381.75, 382, 385, 387.9]) {
+      expect(hitTestTouchThrottleControl(deadX, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+      expect(hitTestTouchBottomBarPills(deadX, 933, scenePills)).toBe(-1);
+    }
+
+    // Legacy center coordinates (404, 454, 504) stay strictly inside raw pills [0], [1], [2]
+    expect(hitTestTouchBottomBarPills(404, 933, scenePills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(454, 933, scenePills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(504, 933, scenePills)).toBe(2);
+
+    // Inter-pill dead-zones: [M] right=434, [V] left=437 (3px dead-zone); [V] right=483, [B] left=486 (3px dead-zone)
+    expect(hitTestTouchBottomBarPills(434, 933, scenePills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(434.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(435.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(436.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(437, 933, scenePills)).toBe(1);
+
+    expect(hitTestTouchBottomBarPills(483, 933, scenePills)).toBe(1);
+    expect(hitTestTouchBottomBarPills(483.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(484.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(485.5, 933, scenePills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(486, 933, scenePills)).toBe(2);
+
+    // 4px-gap pills also reserve >= 2px dead-zone (midpoint returns -1)
+    const gap4Pills = [
+      { x: 390, y: 917, w: 42, h: 32 }, // [390..432] -> touch right 433
+      { x: 436, y: 917, w: 42, h: 32 }, // [436..478] -> touch left 435
+    ] as const;
+    expect(hitTestTouchBottomBarPills(433, 933, gap4Pills)).toBe(0);
+    expect(hitTestTouchBottomBarPills(434, 933, gap4Pills)).toBe(-1);
+    expect(hitTestTouchBottomBarPills(435, 933, gap4Pills)).toBe(1);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {
