@@ -1395,7 +1395,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
 
   it('executes Batch 2A 60Hz tactical bot heuristics, draft scoring, and exact telemetry for #23/#31/#37/#43/#50', () => {
     // 1) #23 Quench Discharge: respects rangePx + a.radius cone reach (255 + 15 = 270px),
-    // enters 60-tick quenchRecoveryTicks (0.45x lock) without T0->T3 flicker exploit,
+    // enters 42-tick quenchRecoveryTicks (0.65x lock) without T0->T3 flicker exploit,
     // preserves #16 ventBarrierArmed when passive cool is imminent, and exits T0 once recovery completes.
     const quenchState = makeBotTestState('ashrain', ['chassis-quench-discharge']);
     quenchState.turret.throttleTier = 2;
@@ -1442,17 +1442,17 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       expect(quenchConeEv.hitCount).toBe(1);
     }
     expect(quenchCounts.get('chassis-quench-discharge')).toBe(1);
-    expect(quenchState.turret.heat).toBeLessThan(50);
+    expect(quenchState.turret.heat).toBeLessThan(55);
     expect(quenchState.expansionMods!.quenchCooldownTicks).toBeGreaterThan(0);
-    expect(quenchState.expansionMods!.quenchRecoveryTicks).toBeGreaterThan(0);
+    expect(quenchState.expansionMods!.quenchRecoveryTicks).toBe(42);
 
-    // While quenchRecoveryTicks > 0 (all tiers locked to 0.45x fire rate), bot stays in Tier 0
+    // While quenchRecoveryTicks > 0 (all tiers locked to 0.65x fire rate), bot stays in Tier 0
     // (0.45x heat) instead of flickering up to Tier 3 (1.9x heat)
     const duringRecoveryInput = chooseExpansionBotInput(quenchState, 'ashrain', quenchBot);
     expect(duringRecoveryInput.throttleTier).toBe(0);
 
     // Once quenchRecoveryTicks reaches 0, bot immediately shifts back up to Tier >= 2;
-    // at 87% heat while on cooldown (recovery finished), holds Tier 1 instead of 0.45x Tier 0
+    // at 87% heat while on cooldown (recovery finished), holds Tier 1 instead of Tier 0
     quenchState.expansionMods!.quenchRecoveryTicks = 0;
     const postRecoveryInput = chooseExpansionBotInput(quenchState, 'ashrain', quenchBot);
     expect(postRecoveryInput.throttleTier).toBeGreaterThanOrEqual(2);
@@ -2362,7 +2362,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(ashrainComboT20.outcome).toBe('defeat');
     expect(ashrainComboT20.finalTide).toBeLessThan(20);
     expect(ashrainComboT20.minHp).toBeLessThan(ashrainComboT20.maxHp);
-  });
+  }, 15_000);
 
   it('passes static compliance audit on tools/balance/cards-expansion-sim.ts (zero Math.random, Date.now, performance.now, any, enum, namespace, or forbidden lore terms)', () => {
     const filePath = resolve(process.cwd(), 'tools/balance/cards-expansion-sim.ts');

@@ -45,7 +45,7 @@ const KILL_VENT: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '每击杀 1 名灰者立刻排出 4.0 点热量（击杀排热速率上限 10.0 点/秒），并在过热锁死期间通过非过热震爆击杀削减 0.15 秒锁死时长（单次过热累计缩锁上限为原始锁死时长的 50%），但被动散热速度永久降至 66%。',
+      '每击杀 1 名灰者立刻排出 4.4 点热量（击杀排热速率上限 10.0 点/秒），并在过热锁死期间通过非过热震爆击杀削减 0.14 秒锁死时长（单次过热累计缩锁上限为原始锁死时长的 50%），但被动散热速度永久降至 66%。',
     playstyleShift:
       '将「停火等冷却」翻转为「以杀代冷」：玩家需要刻意穿插收割密集残血杂兵与裂灰幼体作为散热电池，保持火力节奏同时警惕每秒排热与单次缩锁上限。',
     tradeoffSummary:
@@ -53,9 +53,9 @@ const KILL_VENT: UpgradeCardDef = {
     effects: [
       {
         kind: 'kill_heat_vent',
-        heatRefund: 4.0,
+        heatRefund: 4.4,
         maxHeatRefundPerSec: 10.0,
-        overheatLockCutSec: 0.15,
+        overheatLockCutSec: 0.14,
         maxLockCutRatio: 0.5,
         passiveCoolMultiplier: 0.66,
       },
@@ -78,16 +78,16 @@ const REDLINE_ADRENALINE: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '炮体每损失 10% 耐久，射速提高 16%，但每发射击产热同步增加 3.2%，且潮间自动修复量降至 50%（不适用于近距顶线换血的裂口霰炮）。',
+      '炮体每损失 10% 耐久，射速提高 13%，但每发射击产热同步增加 8%，且潮间自动修复量降至 50%（不适用于近距顶线换血的裂口霰炮）。',
     playstyleShift:
       '把耐久条从纯容错槽变成可主动控血的爆发燃料，鼓励老手精准卖血卡在半血以下换取高射速爆发，同时严控加速攀升的热槽。',
     tradeoffSummary:
-      '高速倾泻叠加每发 +3.2% 增热会令每秒产热迅速冲顶，加上潮间修复永久减半，任何一次贪枪过热或远吐补刀都可能直接终结整局。',
+      '高速倾泻叠加每发 +8% 增热会令每秒产热迅速冲顶（同步封堵 0 档省热红线零过热白嫖，同时确保残血不倒挂低于白板），加上潮间修复永久降至 50%，任何一次贪枪过热或远吐补刀都可能直接终结整局。',
     effects: [
       {
         kind: 'missing_hp_overdrive',
-        fireRatePer10PctMissing: 0.16,
-        heatPerShotPer10PctMissing: 0.032,
+        fireRatePer10PctMissing: 0.13,
+        heatPerShotPer10PctMissing: 0.08,
         tideRepairMultiplier: 0.5,
       },
     ],
@@ -110,19 +110,19 @@ const OVERHEAT_BLAST: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_overheat',
     ruleChangeSummary:
-      '触发过热时向炮壁前 260 单位（约 1/4 路程）释放热浪震爆（220 伤害、165 击退、65% 破甲），但常规单发产热提高 4% 且过热锁死时间额外延长 0.35 秒（不适用于超长过热锁死的余烬迫炮与裂口霰炮；与紧急泄压罩互斥）。',
+      '触发过热时向炮壁前 270 单位（约 1/4 路程）释放热浪震爆（230 伤害、175 击退、65% 破甲），但常规单发产热提高 4% 且过热锁死时间额外延长 0.55 秒（不适用于超长过热锁死的余烬迫炮与裂口霰炮；与紧急泄压罩互斥）。',
     playstyleShift:
       '将「绝对避免过热」改写为「把热量攒到临界点、等前排压线后主动引爆破盾清场」的周期性近防爆破打法。',
     tradeoffSummary:
-      '单发产热常驻提高 4% 压缩可控连射窗口，且额外 0.35 秒锁死延长哑火真空，260 单位外的烬喉远吐与后续疾冲会趁机倾泻伤害。',
+      '单发产热常驻提高 4% 压缩可控连射窗口，且额外 0.55 秒锁死延长哑火真空，270 单位外的烬喉远吐与后续疾冲会趁机倾泻伤害。',
     effects: [
       {
         kind: 'overheat_blast',
-        damage: 220,
-        radius: 260,
-        knockback: 165,
+        damage: 230,
+        radius: 270,
+        knockback: 175,
         armorShred: 0.65,
-        extraLockSec: 0.35,
+        extraLockSec: 0.55,
         heatPerShotMultiplier: 1.04,
       },
     ],
@@ -179,20 +179,20 @@ const BLOOD_SURGE: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_clear',
     ruleChangeSummary:
-      '压缩敌潮刷怪节奏（1.08x）、令灰者移速提升 4% 且受击破防伤害放大至 1.25x；若本潮总掉血不超过炮体最大耐久的 8%（严苛控损守线），下潮获得 +22% 破甲、+28% 伤害超频并多 1 个选卡/整备槽位。',
+      '压缩敌潮刷怪节奏（1.15x）、令灰者移速提升 4% 且受击破防伤害放大至 1.50x；若本潮总掉血不超过炮体最大耐久的 8%（受 1.50x 破防放大，实际仅容忍约 5.3% 原始微擦），下潮获得 +16% 破甲、+20% 伤害超频并多 1 个选卡/整备槽位。',
     playstyleShift:
-      '彻底改写潮汐经济与防守标准：从「硬扛换血」转为高精度控损守线（至多容许少量擦伤，严禁漏防），连续兑现超频奖励滚起构筑雪球。',
+      '彻底改写潮汐经济与防守标准：从「硬扛换血」转为高压快潮下的纪律控损守线（单潮受 1.50x 破防放大的总失血不超 8%），连续兑现超频奖励滚起构筑雪球。',
     tradeoffSummary:
-      '一旦漏防导致单潮掉血超过 8% 耐久线，不仅立刻断掉全部超频与额外选牌奖励，还要硬吃 1.25 倍破防重创与全程提速高压敌潮。',
+      '一旦漏防导致单潮掉血超过 8% 耐久线（在 1.50x 破防放大下单次普怪漏防即可击穿），不仅立刻断掉全部超频与额外选牌奖励，还要硬吃 1.50 倍破防重创与全程提速高压敌潮。',
     effects: [
       {
         kind: 'tide_rush_wager',
-        spawnRateMultiplier: 1.08,
+        spawnRateMultiplier: 1.15,
         enemySpeedMultiplier: 1.04,
-        breachDamageTakenMultiplier: 1.25,
+        breachDamageTakenMultiplier: 1.5,
         cleanClearMaxHullLossRatio: 0.08,
-        cleanClearNextTideArmorShredBonus: 0.22,
-        cleanClearNextTideDamageBonus: 0.28,
+        cleanClearNextTideArmorShredBonus: 0.16,
+        cleanClearNextTideDamageBonus: 0.2,
         cleanClearExtraDraftChoices: 1,
       },
     ],
@@ -214,20 +214,20 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '热量低于 25% 时开火伤害提升至 151% 并额外获得 +30% 破甲；但被动散热速率降至 97%，且热量高于 52% 时开火伤害跌至 73%（冷膛/高热伤害倍率同步作用于燃雷焦区，焦区不继承额外破甲）。',
+      '热量低于 25% 时开火伤害提升至 146% 并额外获得 +24% 破甲；但被动散热速率降至 90%，且热量高于 52% 时开火伤害跌至 73%（冷膛/高热伤害倍率同步作用于燃雷焦区，焦区不继承额外破甲）。',
     playstyleShift:
-      '把按住不放的持续倾泻与红线巡航改写为严苛的「冷膛点射循环」：只在 25% 冰冷热量线以下打出超越红线的高穿重击，并承担更慢的回冷停火空窗，盲目连发净收益低于基线。',
+      '把按住不放的持续倾泻与红线巡航改写为严苛的「冷膛点射循环」：在 25% 冰冷热量线以下换取高破甲、低散布与充裕抗热涌余量，同时以更慢回冷作为代价。',
     tradeoffSummary:
-      '被动散热永久降为 97% 且高热区间位于 52% 以上（输出骤降至 73%），一旦贪枪滑入红线或盲目扫射则全程均伤低于未拿此卡，必须严格控温点射。',
+      '被动散热永久降为 90% 且 52% 以上即坠入 73% 高热衰减（持续压制略低于红线，且与第 20 潮终烬三律高温红线存在天然冲突），一旦贪枪滑入高热或盲目连射则全程均伤低于白板。',
     effects: [
       {
         kind: 'cold_bore_burst',
         coldThreshold: 25,
-        coldDamageMultiplier: 1.51,
-        coldArmorShredBonus: 0.3,
+        coldDamageMultiplier: 1.46,
+        coldArmorShredBonus: 0.24,
         hotThreshold: 52,
         hotDamageMultiplier: 0.73,
-        passiveCoolMultiplier: 0.97,
+        passiveCoolMultiplier: 0.9,
       },
     ],
   },
@@ -248,19 +248,19 @@ const CHARGE_CAPACITOR: UpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '射速降至 62%，将每次击发蓄压为 158% 伤害、贯穿 +1、击退 160% 的重型贯穿荷载，但单发产热同步升至 158%（仅适用于骤雨机炮与裂口霰炮）。',
+      '射速降至 62%，将每次击发蓄压为 155% 伤害、贯穿 +1、击退 155% 的重型贯穿荷载，但单发产热同步升至 166%（仅适用于骤雨机炮与裂口霰炮）。',
     playstyleShift:
       '把高频倾泻或近距多弹片炮台重塑为沉稳的蓄压穿线重炮：放弃高频容错，耐心等灰者排成纵列后用额外贯穿与重击退一发砸退整条战线。',
     tradeoffSummary:
-      '单目标裸 DPS 净降至 98.0% 且单发产热飙升至 158%、开火空窗明显拉长，面对分散高速疾足与裂灰幼体时一旦偏枪或仅命中 1 人将落后基线并易被贴脸突破。',
+      '单目标裸 DPS 净降至 96.1% 且单发热效降至 93.4%（单发产热 166%）、开火空窗明显拉长，面对分散高速疾足与裂灰幼体时一旦偏枪或仅命中 1 人将落后基线并易被贴脸突破。',
     effects: [
       {
         kind: 'charge_release_cadence',
         fireRateMultiplier: 0.62,
-        damageMultiplier: 1.58,
+        damageMultiplier: 1.55,
         pierceBonus: 1,
-        knockbackMultiplier: 1.6,
-        heatPerShotMultiplier: 1.58,
+        knockbackMultiplier: 1.55,
+        heatPerShotMultiplier: 1.66,
       },
     ],
   },
@@ -317,19 +317,19 @@ const SHRAPNEL_DEATHBURST: UpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '击杀灰者时在其 29 单位（约 1/6 路宽）内引爆碎壳弹片，造成被击杀者最大生命 8.5% 的范围伤害（25% 破甲，触发初爆与至多 1 次连锁二次引爆，合计 2 层）；但直击血量高于 60% 的目标时伤害降至 80%（不含跳弹；不适用于余烬燃雷迫炮）。',
+      '击杀灰者时在其 48 单位（约 1/4 路宽）内引爆碎壳弹片，造成被击杀者最大生命 14.5% 的范围伤害（45% 破甲，触发初爆与至多 1 次连锁二次引爆，合计 2 层）；但直击血量高于 72% 的目标（含护盾未破前的满血目标）时伤害降至 84%（不含跳弹；不适用于余烬燃雷迫炮）。',
     playstyleShift:
-      '反转常规单点顺序：优先压低并处决挤在敌群中的高血量熔甲重灰或密集前排集群，借其最大生命引爆近身碎壳连锁收割贴身残血灰潮。',
+      '反转常规单点顺序：优先压低并处决挤在敌群中的高血量熔甲重灰或密集前排集群，借其最大生命引爆大范围碎壳连锁收割贴身残血灰潮。',
     tradeoffSummary:
-      '面对血量高于 60% 的健康目标时直击固定衰减至 80%，遭遇孤立满血熔甲重灰或独自站桩的烬喉远吐时开局破血明显迟钝。',
+      '面对血量高于 72% 的健康目标（含护盾尚未击破时的满血重甲、盾卫与执潮者）时直击固定衰减至 84%，遭遇孤立满血硬目标或独自站桩的烬喉远吐时开局破血明显迟钝。',
     effects: [
       {
         kind: 'corpse_shrapnel_burst',
-        radius: 29,
-        maxHpDamageRatio: 0.085,
-        armorShred: 0.25,
-        healthyTargetThreshold: 0.6,
-        healthyTargetDamageMultiplier: 0.8,
+        radius: 48,
+        maxHpDamageRatio: 0.145,
+        armorShred: 0.45,
+        healthyTargetThreshold: 0.72,
+        healthyTargetDamageMultiplier: 0.84,
       },
     ],
   },
@@ -383,19 +383,19 @@ const SNIPER_HORIZON: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '命中距炮台 590 单位以外的灰者时伤害提升至 130% 且暴击率 +10%；但命中 310 单位以内的近身目标时伤害降至 72%（不适用于近距霰炮裂口，不影响燃雷留地焦区）。',
+      '命中距炮台 650 单位以外的灰者时伤害提升至 120% 且暴击率 +14%；但命中 370 单位以内的近身目标时伤害降至 66%（不适用于近距霰炮裂口，不影响燃雷留地焦区）。',
     playstyleShift:
-      '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 590 路距外激进抢先截杀每一批灰者，严防任何单位跨过 310 近距衰减死线。',
+      '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 650 路距外激进抢先截杀每一批灰者，严防任何单位跨过 370 近距衰减死线。',
     tradeoffSummary:
-      '一旦漏防让掠灰疾足或裂灰幼体冲进 310 单位近廊，输出骤跌至 72% 导致越近越打不动，极易被贴脸滚雪球破防。',
+      '一旦漏防让掠灰疾足或裂灰幼体冲进 370 单位近廊，输出骤跌至 66% 导致越近越打不动，极易被贴脸滚雪球破防。',
     effects: [
       {
         kind: 'long_range_acceleration',
-        farThreshold: 590,
-        farDamageMultiplier: 1.3,
-        farCritChanceBonus: 0.1,
-        nearThreshold: 310,
-        nearDamageMultiplier: 0.72,
+        farThreshold: 650,
+        farDamageMultiplier: 1.2,
+        farCritChanceBonus: 0.14,
+        nearThreshold: 370,
+        nearDamageMultiplier: 0.66,
       },
     ],
   },
@@ -447,17 +447,17 @@ const RECOIL_BULWARK: UpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '射程内存在灰者、本潮已开火或已受击且非过热状态下，主动连续停火满 0.70 秒后启动野战焊修，每秒回复 6.8 炮体耐久（单潮焊修上限 18 点，开火或反制击发均会重置计时）；但潮间自动修复大幅削减至 45%。',
+      '射程内存在灰者、本潮已开火或已受击且非过热状态下，主动连续停火满 0.70 秒后启动野战焊修，每秒回复 6.8 炮体耐久（单潮焊修上限 18 点，开火或反制击发均会重置计时）；但潮间自动修复大幅削减至 40%。',
     playstyleShift:
       '大幅削减过关保底回血，把「交战后的主动停火静默」变成主要焊枪：在潮末或间隙刻意留住射程内慢速灰者、主动停火焊修后再收尾清潮（单潮上限 18 点，防止远距无限拖怪白嫖满血）。',
     tradeoffSummary:
-      '潮间免费修复永久折损 55%，且单潮焊修上限 18 点、未开火也未受击前的开潮空等、过热锁死或无怪空窗均无法触发自修；高潮期一旦被迫全程连射或失手过热，血线将迅速告急。',
+      '潮间免费修复永久折损 60%，且单潮焊修上限 18 点、未开火也未受击前的开潮空等、过热锁死或无怪空窗均无法触发自修；高潮期一旦被迫全程连射或失手过热，血线将迅速告急。',
     effects: [
       {
         kind: 'hold_fire_field_repair',
         holdDelaySec: 0.7,
         repairPerSec: 6.8,
-        tideRepairMultiplier: 0.45,
+        tideRepairMultiplier: 0.4,
         maxRepairPerTide: 18,
       },
     ],
@@ -613,9 +613,9 @@ const SPLIT_HARVEST: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '第 3 潮解禁（常规自第 3 潮清潮起可抽取），裂腔母灰死亡时额外多裂出 1 只裂灰幼体（四分裂）且持有时自第 3 潮起每潮增派 2 只裂腔母灰；本潮内每击杀 1 只裂生幼体叠加 +2.0% 暴击率与 +4.0% 暴击倍率（每潮上限 12 层，换潮重置；不适用于断脊重轨炮与裂口霰炮）。',
+      '第 3 潮解禁（常规自第 3 潮清潮起可抽取），裂腔母灰死亡时额外多裂出 1 只裂灰幼体（四分裂）且持有时自第 3 潮起每潮增派 2 只裂腔母灰；本潮内每击杀 1 只裂生幼体叠加 +1.5% 暴击率与 +2.5% 暴击倍率（每潮上限 12 层，换潮重置；不适用于断脊重轨炮与裂口霰炮）。',
     playstyleShift:
-      '把凶险的四分裂幼潮变成「前期养暴击的赏金牧场」：刻意在每潮前半段优先清群收割裂灰幼体叠满 12 层（+24% 暴率 / +48% 暴伤），再拿满配暴击碾碎潮末重甲。',
+      '把凶险的四分裂幼潮变成「前期养暴击的赏金牧场」：刻意在每潮前半段优先清群收割裂灰幼体叠满 12 层（+18% 暴率 / +30% 暴伤），再拿满配暴击碾碎潮末重甲。',
     tradeoffSummary:
       '每只裂腔母灰四分裂且每潮额外增刷 2 只母体，若清群射速或火区衔接断档，成倍涌出的高速裂灰幼体将在叠满层数前率先啃穿炮壁。',
     effects: [
@@ -624,8 +624,8 @@ const SPLIT_HARVEST: UpgradeCardDef = {
         extraOffspringPerSplit: 1,
         extraSplittersPerTide: 2,
         minExtraTide: 3,
-        critChancePerOffspringKill: 0.02,
-        critMultPerOffspringKill: 0.04,
+        critChancePerOffspringKill: 0.015,
+        critMultPerOffspringKill: 0.025,
         maxStacksPerTide: 12,
       },
     ],
@@ -648,17 +648,17 @@ const GLASS_BOUNTY: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '全局灰者生命与护盾降至 77%，但灰者移速提至 108% 且炮体承受的全部伤害（含过热自灼）放大至 135%（不适用于高单发溢出断脊重轨炮）。',
+      '全局灰者生命与护盾降至 82%，但灰者移速提至 110% 且炮体承受的全部伤害（含过热自灼）放大至 140%（不适用于高单发溢出断脊重轨炮）。',
     playstyleShift:
-      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.35 倍剧痛瞬间惩罚。',
+      '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.40 倍剧痛瞬间惩罚。',
     tradeoffSummary:
-      '敌潮提速 8% 令留给反应与散热的窗口缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.35 倍痛击结算，高压终潮容错大幅收紧。',
+      '敌潮提速 10% 令留给反应与散热的窗口缩水，且任何破防撕咬、远吐酸弹或过热自灼均以 1.40 倍痛击结算，高压终潮容错大幅收紧。',
     effects: [
       {
         kind: 'mutual_fragility_pact',
-        enemyHpMultiplier: 0.77,
-        incomingDamageMultiplier: 1.35,
-        enemySpeedMultiplier: 1.08,
+        enemyHpMultiplier: 0.82,
+        incomingDamageMultiplier: 1.4,
+        enemySpeedMultiplier: 1.1,
       },
     ],
   },

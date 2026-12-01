@@ -1,5 +1,6 @@
 /// <reference path="./node-env.d.ts" />
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createBotPolicyRuntime } from './bot-policy.ts';
@@ -219,14 +220,27 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
   const srcTree = runGitCapture(projectRoot, ['rev-parse', '--short=12', 'HEAD:src']);
   const idxBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:index.html']);
   const pkgBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:package.json']);
+  const lockBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:package-lock.json']);
   const viteBlob = runGitCapture(projectRoot, ['rev-parse', '--short=8', 'HEAD:vite.config.ts']);
-  const gameHashParts = [srcTree, idxBlob, pkgBlob, viteBlob].filter(
+  const gameHashParts = [srcTree, idxBlob, pkgBlob, lockBlob, viteBlob].filter(
     (part): part is string => part !== null && part.length > 0,
   );
   const gameTreeHash = gameHashParts.length > 0 ? gameHashParts.join('-') : null;
 
-  const qaTree = runGitCapture(projectRoot, ['rev-parse', '--short=12', 'HEAD:tools/playtest']);
-  const qaHarnessTreeHash = qaTree !== null && qaTree.length > 0 ? qaTree : null;
+  // [R34-3D] Exclude curated docs screenshots under tools/playtest/screens from QA harness provenance
+  // so refreshing PNG captures never invalidates --compare-pair or flips qaHarnessDirty.
+  const qaLsTreeRaw = runGitCapture(projectRoot, ['ls-tree', '-r', 'HEAD', '--', 'tools/playtest']);
+  const qaLsTreeFiltered =
+    qaLsTreeRaw !== null
+      ? qaLsTreeRaw
+          .split(/\r?\n/)
+          .filter((line) => line.length > 0 && !line.includes('\ttools/playtest/screens/'))
+          .join('\n')
+      : '';
+  const qaHarnessTreeHash =
+    qaLsTreeFiltered.length > 0
+      ? createHash('sha256').update(qaLsTreeFiltered, 'utf8').digest('hex').slice(0, 12)
+      : null;
 
   const gameStatus = runGitCapture(projectRoot, [
     'status',
@@ -235,6 +249,7 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
     'src/',
     'index.html',
     'package.json',
+    'package-lock.json',
     'vite.config.ts',
   ]);
   const gameDirty = gameStatus !== null ? gameStatus.length > 0 : null;
@@ -244,6 +259,7 @@ export function readGitMetadata(projectRoot: string): GitProvenanceMetadata {
     '--porcelain',
     '--',
     'tools/playtest/',
+    ':(exclude)tools/playtest/screens',
   ]);
   const qaHarnessDirty = qaStatus !== null ? qaStatus.length > 0 : null;
 
@@ -504,22 +520,31 @@ export interface EndPhaseHeapSnapshotParams {
   readonly endTide: number;
   readonly cdpHeapTimeline: CdpHeapTimelineSample[];
   readonly readHeapUsedMb: () => Promise<number | null>;
+  readonly readHeapMetricsMb?: () => Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }>;
   readonly collectPostGcMb: () => Promise<number | null>;
 }
 
 export async function captureEndPhaseHeapSnapshot(
   params: EndPhaseHeapSnapshotParams,
-): Promise<{ readonly postGcEndMb: number | null; readonly postGcEndFrame: number | null }> {
+): Promise<{
+  readonly preGcUsedMb: number | null;
+  readonly preGcTotalMb: number | null;
+  readonly postGcEndMb: number | null;
+  readonly postGcEndFrame: number | null;
+}> {
   if (params.isSettled()) {
-    return { postGcEndMb: null, postGcEndFrame: null };
+    return { preGcUsedMb: null, preGcTotalMb: null, postGcEndMb: null, postGcEndFrame: null };
   }
   await params.drainPendingHeapSamples();
   if (params.isSettled()) {
-    return { postGcEndMb: null, postGcEndFrame: null };
+    return { preGcUsedMb: null, preGcTotalMb: null, postGcEndMb: null, postGcEndFrame: null };
   }
-  const usedMb = await params.readHeapUsedMb();
+  const preMetrics = params.readHeapMetricsMb
+    ? await params.readHeapMetricsMb()
+    : { usedMb: await params.readHeapUsedMb(), totalMb: null };
+  const usedMb = preMetrics.usedMb;
   if (params.isSettled()) {
-    return { postGcEndMb: null, postGcEndFrame: null };
+    return { preGcUsedMb: null, preGcTotalMb: null, postGcEndMb: null, postGcEndFrame: null };
   }
   if (usedMb !== null) {
     const lastSample = params.cdpHeapTimeline[params.cdpHeapTimeline.length - 1];
@@ -533,9 +558,19 @@ export async function captureEndPhaseHeapSnapshot(
   }
   const capturedEndMb = await params.collectPostGcMb();
   if (capturedEndMb !== null) {
-    return { postGcEndMb: capturedEndMb, postGcEndFrame: params.endFrame };
+    return {
+      preGcUsedMb: usedMb,
+      preGcTotalMb: preMetrics.totalMb,
+      postGcEndMb: capturedEndMb,
+      postGcEndFrame: params.endFrame,
+    };
   }
-  return { postGcEndMb: null, postGcEndFrame: null };
+  return {
+    preGcUsedMb: usedMb,
+    preGcTotalMb: preMetrics.totalMb,
+    postGcEndMb: null,
+    postGcEndFrame: null,
+  };
 }
 
 export interface BootTimeoutProbe {
@@ -680,6 +715,8 @@ async function executeIsolatedChromeRun(
     let heapSampleQueue: Promise<void> = Promise.resolve();
     let cdpPostGcStartMb: number | null = null;
     let cdpPostGcStartFrame: number | null = null;
+    let cdpPreGcEndUsedMb: number | null = null;
+    let cdpPreGcEndTotalMb: number | null = null;
     let cdpPostGcEndMb: number | null = null;
     let cdpPostGcEndFrame: number | null = null;
     const runTimeoutMs = options.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS;
@@ -861,8 +898,13 @@ async function executeIsolatedChromeRun(
               endTide,
               cdpHeapTimeline,
               readHeapUsedMb: async () => (await readCdpHeapMetricsMb(cdp)).usedMb,
+              readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
               collectPostGcMb: () => collectPostGcHeapMb(cdp),
             });
+            if (snap.preGcUsedMb !== null) {
+              cdpPreGcEndUsedMb = snap.preGcUsedMb;
+              cdpPreGcEndTotalMb = snap.preGcTotalMb;
+            }
             if (snap.postGcEndMb !== null && snap.postGcEndFrame !== null) {
               cdpPostGcEndMb = snap.postGcEndMb;
               cdpPostGcEndFrame = snap.postGcEndFrame;
@@ -1203,8 +1245,8 @@ async function executeIsolatedChromeRun(
         heapSamplesMb: rawResult.heapSamplesMb,
         heapTimeline,
         heapPeakMb,
-        cdpJsHeapUsedMb: cdpHeap.usedMb,
-        cdpJsHeapTotalMb: cdpHeap.totalMb,
+        cdpJsHeapUsedMb: cdpPreGcEndUsedMb ?? cdpHeap.usedMb,
+        cdpJsHeapTotalMb: cdpPreGcEndTotalMb ?? cdpHeap.totalMb,
         cdpPostGcStartMb,
         cdpPostGcStartFrame,
         cdpPostGcEndMb,

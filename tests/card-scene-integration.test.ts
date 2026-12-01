@@ -3634,7 +3634,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.fxGfx.triangles.length).toBe(baseFxTris);
     });
 
-    it('computeEffectiveNetHeatPerSec() accurately models #23 (T0 0.45x fire rate), #37 (+10% without double-counting), and #43 (+12% only while painShackles active) in exact sim parity', () => {
+    it('computeEffectiveNetHeatPerSec() accurately models #23 (T0 0.55x fire rate), #37 (+8% without double-counting), and #43 (+12% only while painShackles active) in exact sim parity', () => {
       const scene = mountScene('?cards=all');
       const s = asInternals(scene);
       s.sim.phase = 'combat';
@@ -3663,35 +3663,35 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         5,
       );
 
-      // 1. #23 Quench Discharge: Tier 0 fire rate drops from 0.65x to 0.45x; Tier 2 unchanged normally,
-      //    AND held at 0.45x while quenchRecoveryTicks > 0 (P0-2 cryo-purge recovery parity)!
+      // 1. #23 Quench Discharge: Tier 0 fire rate drops to 0.55x; Tier 2 unchanged normally,
+      //    AND held at 0.55x while quenchRecoveryTicks > 0 (0.70s / 42-tick cryo-purge recovery parity)!
       expect(applyUpgradeCard(s.sim, 'chassis-quench-discharge')).toBe(true);
       s.sim.turret.throttleTier = 0;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * origHeatPerShot * t0Spec.heatPerShotMult - baseCool,
+        origFireRate * 0.55 * origHeatPerShot * t0Spec.heatPerShotMult - baseCool,
         5,
       );
       s.sim.turret.throttleTier = 2;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen - baseCool, 5);
-      s.sim.expansionMods!.quenchRecoveryTicks = 45;
+      s.sim.expansionMods!.quenchRecoveryTicks = 42;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * origHeatPerShot * t2Spec.heatPerShotMult - baseCool,
+        origFireRate * 0.55 * origHeatPerShot * t2Spec.heatPerShotMult - baseCool,
         5,
       );
       s.sim.expansionMods!.quenchRecoveryTicks = 0;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen - baseCool, 5);
 
-      // 2. #37 Scorch Fuel-Air (unlocked on ashrain via #36 burn source): permanently applies +10% to turret.spec.heatPerShot (must NOT double-count to 1.21x!)
+      // 2. #37 Scorch Fuel-Air (unlocked on ashrain via #36 burn source): permanently applies +8% to turret.spec.heatPerShot (must NOT double-count!)
       expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator')).toBe(true);
       expect(applyUpgradeCard(s.sim, 'ballistics-scorch-fuel-air')).toBe(true);
-      expect(s.sim.turret.spec.heatPerShot).toBeCloseTo(origHeatPerShot * 1.1, 4);
+      expect(s.sim.turret.spec.heatPerShot).toBeCloseTo(origHeatPerShot * 1.08, 4);
       s.sim.turret.throttleTier = 2;
-      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.1 - baseCool, 4);
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.08 - baseCool, 4);
 
       // 3. #43 Pain Shackle: +12% heatPerShot ONLY while painShackles.length > 0
       expect(applyUpgradeCard(s.sim, 'ballistics-pain-shackle')).toBe(true);
       s.sim.painShackles = [];
-      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.1 - baseCool, 4);
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.08 - baseCool, 4);
 
       const liveA = makeTestAsher({ id: 5101, x: 220, y: 360 });
       const liveB = makeTestAsher({ id: 5102, x: 300, y: 360 });
@@ -3699,12 +3699,12 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.sim.painShackles = [
         { id: 1, aId: liveA.id, bId: liveB.id, remainingTicks: 240, maxTicks: 300 },
       ];
-      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.1 * 1.12 - baseCool, 4);
+      expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.08 * 1.12 - baseCool, 4);
 
-      // Combined stacking at Tier 0 (#23 0.45x fire rate * #37 1.10x * #43 1.12x)
+      // Combined stacking at Tier 0 (#23 0.55x fire rate * #37 1.08x * #43 1.12x)
       s.sim.turret.throttleTier = 0;
       const stackedT0ExpectedGen =
-        origFireRate * 0.45 * (origHeatPerShot * 1.1) * t0Spec.heatPerShotMult * 1.12;
+        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult * 1.12;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(stackedT0ExpectedGen - baseCool, 4);
 
       // Exact live sim parity check: step 1 real shot with #23 + #37 + active #43 at Tier 0 and compare per-shot heat & cooldown
@@ -3720,9 +3720,218 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       // Clearing painShackles immediately removes the +12% heat surcharge
       s.sim.painShackles = [];
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * (origHeatPerShot * 1.1) * t0Spec.heatPerShotMult,
+        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult,
         4,
       );
+    });
+  });
+
+  describe('[R39-D3] Scene lifecycle & pre-create MetaProgressionStore readOnly isolation', () => {
+    const makeV1Raw = (ash: number): string => {
+      const payload = {
+        ...migrateAndSanitizeMetaSave({ ash, totalAshEarned: ash }),
+        schemaVersion: 1,
+      };
+      const checksum = computeMetaChecksum(payload);
+      return JSON.stringify({ v: 1, checksum, payload });
+    };
+
+    const readOnlyQueries = [
+      '?cards=all',
+      '?cards=expansion',
+      '?stress=200',
+      '?tide=20',
+      '?turret=ashlance',
+    ] as const;
+
+    it('Case 1: SHUTDOWN -> create() transitioning OUT of read-only query to normal URL creates writable MetaStore and persists normal-run mutations', () => {
+      for (const query of readOnlyQueries) {
+        const storageMap = new Map<string, string>();
+        const win = createMockWindow(query, storageMap);
+        const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+        const removeItemSpy = vi.spyOn(win.localStorage, 'removeItem');
+        (globalThis as unknown as { window: MockWindowEnv }).window = win;
+
+        const scene = new AshtideScene();
+        scene.create();
+        activeScenes.push(scene);
+
+        const readOnlyStore = scene.getMetaStore();
+        expect(readOnlyStore.isReadOnly(), `${query}: initial store must be readOnly`).toBe(true);
+        expect(setItemSpy, `${query}: 0 setItem writes in read-only mode`).not.toHaveBeenCalled();
+        expect(removeItemSpy, `${query}: 0 removeItem writes in read-only mode`).not.toHaveBeenCalled();
+
+        // Transition SHUTDOWN -> normal URL -> create() on the SAME scene instance
+        scene.events.emit('shutdown');
+        win.location.search = '';
+        scene.create();
+
+        const normalStore = scene.getMetaStore();
+        expect(normalStore, `${query} -> normal: must replace stale readOnly store instance`).not.toBe(
+          readOnlyStore,
+        );
+        expect(normalStore.isReadOnly(), `${query} -> normal: store must be writable`).toBe(false);
+
+        // Normal-run settleRun & purchaseBonus MUST persist to localStorage
+        const settlement = normalStore.settleRun({
+          outcome: 'victory',
+          finalTide: 12,
+          kills: 240,
+        });
+        expect(settlement.totalAshEarned).toBeGreaterThanOrEqual(20);
+        const purchase = normalStore.purchaseBonus('hull_reinforce');
+        expect(purchase.ok, `${query} -> normal: purchaseBonus succeeds`).toBe(true);
+        expect(setItemSpy.mock.calls.length, `${query} -> normal: writes persisted to localStorage`).toBeGreaterThan(
+          0,
+        );
+        expect(storageMap.has(META_SAVE_KEY), `${query} -> normal: primary save key written`).toBe(
+          true,
+        );
+
+        // Verify persisted data actually round-trips cleanly from storage
+        const rawSaved = storageMap.get(META_SAVE_KEY)!;
+        const parsed = JSON.parse(rawSaved) as { payload: { ash: number; bonusLevels: { hull_reinforce: number }; stats: { runsCompleted: number } } };
+        expect(parsed.payload.bonusLevels.hull_reinforce).toBe(1);
+        expect(parsed.payload.stats.runsCompleted).toBe(1);
+        expect(parsed.payload.ash).toBe(normalStore.getState().ash);
+      }
+    });
+
+    it('Case 2: SHUTDOWN -> create() transitioning FROM normal URL INTO read-only query creates readOnly MetaStore with 0 localStorage writes', () => {
+      for (const query of readOnlyQueries) {
+        const storageMap = new Map<string, string>();
+        const win = createMockWindow('', storageMap);
+        const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+        const removeItemSpy = vi.spyOn(win.localStorage, 'removeItem');
+        (globalThis as unknown as { window: MockWindowEnv }).window = win;
+
+        const scene = new AshtideScene();
+        scene.create();
+        activeScenes.push(scene);
+
+        const normalStore = scene.getMetaStore();
+        expect(normalStore.isReadOnly(), `normal -> ${query}: initial store must be writable`).toBe(
+          false,
+        );
+        normalStore.settleRun({
+          outcome: 'defeat',
+          finalTide: 4,
+          kills: 60,
+        });
+        expect(setItemSpy).toHaveBeenCalled();
+
+        // Transition SHUTDOWN -> read-only URL (with legacy v1 save on disk to also catch migration writes!)
+        scene.events.emit('shutdown');
+        storageMap.clear();
+        storageMap.set(META_SAVE_KEY, makeV1Raw(160));
+        const snapshotBefore = new Map(storageMap);
+        setItemSpy.mockClear();
+        removeItemSpy.mockClear();
+
+        win.location.search = query;
+        scene.create();
+
+        const readOnlyStore = scene.getMetaStore();
+        expect(readOnlyStore, `normal -> ${query}: must replace stale writable store instance`).not.toBe(
+          normalStore,
+        );
+        expect(readOnlyStore.isReadOnly(), `normal -> ${query}: store must be readOnly`).toBe(true);
+        expect(readOnlyStore.getState().ash, `normal -> ${query}: loads v1 ash read-only`).toBe(160);
+        expect(setItemSpy, `normal -> ${query}: 0 localStorage.setItem writes`).not.toHaveBeenCalled();
+        expect(removeItemSpy, `normal -> ${query}: 0 localStorage.removeItem writes`).not.toHaveBeenCalled();
+        expect(Array.from(storageMap.entries())).toEqual(Array.from(snapshotBefore.entries()));
+      }
+    });
+
+    it('Case 3: calling getMetaStore() BEFORE create() under read-only queries with v1 legacy save constructs readOnly store with 0 writes before & during create()', () => {
+      for (const query of readOnlyQueries) {
+        const storageMap = new Map<string, string>([[META_SAVE_KEY, makeV1Raw(160)]]);
+        const snapshotBefore = new Map(storageMap);
+        const win = createMockWindow(query, storageMap);
+        const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+        const removeItemSpy = vi.spyOn(win.localStorage, 'removeItem');
+        (globalThis as unknown as { window: MockWindowEnv }).window = win;
+
+        const scene = new AshtideScene();
+        const preStore = scene.getMetaStore();
+
+        expect(preStore.isReadOnly(), `${query}: pre-create getMetaStore() must be readOnly`).toBe(
+          true,
+        );
+        expect(preStore.getState().ash, `${query}: pre-create store loads v1 ash`).toBe(160);
+        expect(setItemSpy, `${query}: 0 setItem writes before create()`).not.toHaveBeenCalled();
+        expect(removeItemSpy, `${query}: 0 removeItem writes before create()`).not.toHaveBeenCalled();
+        expect(Array.from(storageMap.entries())).toEqual(Array.from(snapshotBefore.entries()));
+
+        scene.create();
+        activeScenes.push(scene);
+
+        expect(scene.getMetaStore(), `${query}: create() reuses matching pre-create store`).toBe(
+          preStore,
+        );
+        expect(scene.getMetaStore().isReadOnly()).toBe(true);
+        expect(setItemSpy, `${query}: 0 setItem writes during create()`).not.toHaveBeenCalled();
+        expect(removeItemSpy, `${query}: 0 removeItem writes during create()`).not.toHaveBeenCalled();
+        expect(Array.from(storageMap.entries())).toEqual(Array.from(snapshotBefore.entries()));
+      }
+    });
+
+    it('Case 4: post-shutdown & pre-create URL flips before create() re-read query config, reset runSeed, and replace mismatched MetaStore cleanly', () => {
+      // 4A. Post-shutdown getMetaStore() after switching ?seed=42&cards=all -> normal URL constructs writable store & resets sim.seed to 20261129
+      const storageMapA = new Map<string, string>();
+      const winA = createMockWindow('?seed=42&cards=all', storageMapA);
+      (globalThis as unknown as { window: MockWindowEnv }).window = winA;
+      const sceneA = new AshtideScene();
+      sceneA.create();
+      activeScenes.push(sceneA);
+      expect(sceneA.getMetaStore().isReadOnly()).toBe(true);
+      expect((sceneA as unknown as { sim: { seed: number } }).sim.seed).toBe(42);
+
+      sceneA.events.emit('shutdown');
+      winA.location.search = '';
+      const postShutdownStoreA = sceneA.getMetaStore();
+      expect(postShutdownStoreA.isReadOnly()).toBe(false);
+      sceneA.create();
+      expect(sceneA.getMetaStore()).toBe(postShutdownStoreA);
+      expect(sceneA.getMetaStore().isReadOnly()).toBe(false);
+      expect((sceneA as unknown as { sim: { seed: number } }).sim.seed).toBe(20261129);
+
+      // 4B. Pre-create getMetaStore() under ?seed=42&cards=all followed by URL flip -> '' before create() replaces stale readOnly store & resets sim.seed to 20261129
+      const storageMapB = new Map<string, string>();
+      const winB = createMockWindow('?seed=42&cards=all', storageMapB);
+      (globalThis as unknown as { window: MockWindowEnv }).window = winB;
+      const sceneB = new AshtideScene();
+      const preStoreB = sceneB.getMetaStore();
+      expect(preStoreB.isReadOnly()).toBe(true);
+      winB.location.search = '';
+      sceneB.create();
+      activeScenes.push(sceneB);
+      expect(sceneB.getMetaStore()).not.toBe(preStoreB);
+      expect(sceneB.getMetaStore().isReadOnly()).toBe(false);
+      expect((sceneB as unknown as { sim: { seed: number } }).sim.seed).toBe(20261129);
+
+      // 4C. Reverse pre-create flip: '' -> ?cards=all with v1 legacy save present before create() replaces stale writable store with readOnly store & 0 writes during create()
+      const storageMapC = new Map<string, string>();
+      const winC = createMockWindow('', storageMapC);
+      (globalThis as unknown as { window: MockWindowEnv }).window = winC;
+      const sceneC = new AshtideScene();
+      const preStoreC = sceneC.getMetaStore();
+      expect(preStoreC.isReadOnly()).toBe(false);
+
+      storageMapC.set(META_SAVE_KEY, makeV1Raw(160));
+      const snapshotBeforeC = new Map(storageMapC);
+      const setItemSpyC = vi.spyOn(winC.localStorage, 'setItem');
+      const removeItemSpyC = vi.spyOn(winC.localStorage, 'removeItem');
+      winC.location.search = '?cards=all';
+      sceneC.create();
+      activeScenes.push(sceneC);
+
+      expect(sceneC.getMetaStore()).not.toBe(preStoreC);
+      expect(sceneC.getMetaStore().isReadOnly()).toBe(true);
+      expect(sceneC.getMetaStore().getState().ash).toBe(160);
+      expect(setItemSpyC).not.toHaveBeenCalled();
+      expect(removeItemSpyC).not.toHaveBeenCalled();
+      expect(Array.from(storageMapC.entries())).toEqual(Array.from(snapshotBeforeC.entries()));
     });
   });
 });

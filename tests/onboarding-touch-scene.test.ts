@@ -990,9 +990,9 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.hudGfx.fillRoundedRectCalls).toBe(0);
     expect(s.hudGfx.fillCircleCalls).toBe(0);
 
-    // Finger #2 presses right-bunker Cool Pad inside touch slop (416, 842) -> computeHoldFire() becomes false!
+    // Finger #2 presses right-bunker Cool Pad inside touch slop (416, 851) -> computeHoldFire() becomes false!
     nowClockMs += 40;
-    s.input.emit('pointerdown', makePointer(2, TOUCH_COOL_PAD_RECT.x - 4, TOUCH_COOL_PAD_RECT.y - 4, true, true));
+    s.input.emit('pointerdown', makePointer(2, TOUCH_COOL_PAD_RECT.x - 4, TOUCH_COOL_PAD_RECT.y - 3, true, true));
     expect(s.touchTracker.isCoolPadHeld()).toBe(true);
     expect(s.computeHoldFire()).toBe(false);
     expect(s.touchTracker.getAimPointerId()).toBe(1);
@@ -5322,7 +5322,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       w: 5,
       h: layout.up.h,
     };
-    const audioPill = { x: 382, y: 917, w: 44, h: 32 };
+    const audioPill = { x: 390, y: 917, w: 42, h: 32 };
 
     // 1. Without #21 Gearshift Surge -> uses DEFAULT_THROTTLE_HIGHLIGHT_RECT
     s.renderHud();
@@ -6080,6 +6080,281 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     } finally {
       perfSpy.mockRestore();
     }
+
+    s.events.emit('shutdown');
+  });
+
+  it('36. [Wave-7 BUG-1] Right-flank defense-line touch aiming (rawY <= 850) never hijacks Cool Pad, while TOUCH_COOL_PAD_HIT_RECT (414..532, 851..900) cools cleanly with vertically centered coolPadLabel', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Enter touch mode
+    s.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 500, true, false));
+    s.renderHud();
+
+    // coolPadLabel centered vertically inside shifted TOUCH_COOL_PAD_RECT (854 + 42/2 = 875)
+    expect(s.coolPadLabel.y).toBe(TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5);
+    expect(s.coolPadLabel.y).toBe(875);
+
+    // Right-flank defense-line touch aiming at rawY in [839..850] MUST aim and fire (NEVER activate Cool Pad)
+    for (const [pid, rawX, rawY] of [
+      [11, 414, 839],
+      [12, 420, 846],
+      [13, 473, 850],
+      [14, 485, 848],
+    ] as const) {
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(pid, rawX, rawY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.getAimPointerId()).toBe(pid);
+      expect(s.aimY).toBe(rawY - 42);
+      expect(s.computeHoldFire()).toBe(true);
+      s.input.emit('pointerup', makePointer(pid, rawX, rawY, true, false));
+    }
+
+    // Multi-touch: Finger #1 aims at right-flank defense line (473, 850) while Finger #2 holds Cool Pad at (414, 851) and (532, 900)
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(21, 473, 850, true, true));
+    expect(s.touchTracker.getAimPointerId()).toBe(21);
+    expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+    expect(s.computeHoldFire()).toBe(true);
+
+    s.input.emit('pointerdown', makePointer(22, 414, 851, true, true));
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    expect(s.touchTracker.getAimPointerId()).toBe(21);
+    expect(s.computeHoldFire()).toBe(false);
+    s.input.emit('pointerup', makePointer(22, 414, 851, true, false));
+    expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+    expect(s.computeHoldFire()).toBe(true);
+
+    s.input.emit('pointerdown', makePointer(23, 532, 900, true, true));
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    s.input.emit('pointerup', makePointer(23, 532, 900, true, false));
+    expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+    s.input.emit('pointerup', makePointer(21, 473, 850, true, false));
+
+    s.events.emit('shutdown');
+  });
+
+  it('37. [Wave-7 BUG-2] Bottom-bar [M]/[V]/[B] touch taps confirm on pointerup (never on pointerdown), cancel on drag-off/cancel/modal/reset, protect dead-zones, and keep desktop clicks immediate', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Desktop mode: mouse click on [M]/[V]/[B] stays immediate on pointerdown
+    expect(s.audioMuted).toBe(false);
+    s.input.emit('pointerdown', makePointer(0, 404, 933, false, true));
+    expect(s.audioMuted).toBe(true);
+    s.input.emit('pointerup', makePointer(0, 404, 933, false, false));
+
+    const initShake = s.accessibility.shakeIntensity;
+    s.input.emit('pointerdown', makePointer(0, 454, 933, false, true));
+    expect(s.accessibility.shakeIntensity).not.toBe(initShake);
+    s.input.emit('pointerup', makePointer(0, 454, 933, false, false));
+
+    const initFlash = s.accessibility.flashIntensity;
+    s.input.emit('pointerdown', makePointer(0, 504, 933, false, true));
+    expect(s.accessibility.flashIntensity).not.toBe(initFlash);
+    s.input.emit('pointerup', makePointer(0, 504, 933, false, false));
+
+    // 2. Touch mode: pointerdown on [M] does NOT toggle yet; pointerup inside [M] confirms!
+    const mutedBefore = s.audioMuted;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 404, 933, true, true));
+    expect(s.audioMuted).toBe(mutedBefore);
+    s.input.emit('pointerup', makePointer(1, 408, 935, true, false));
+    expect(s.audioMuted).toBe(!mutedBefore);
+
+    // 3. Touch drag-off from [M] to dead-zone (384, 933) or [V] (454, 933) and back to [M] cancels on pointermove -> NO toggle!
+    const mutedBeforeDrag = s.audioMuted;
+    const shakeBeforeDrag = s.accessibility.shakeIntensity;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 410, 933, true, true));
+    expect(s.audioMuted).toBe(mutedBeforeDrag);
+    s.input.emit('pointermove', makePointer(2, 454, 933, true, true));
+    s.input.emit('pointermove', makePointer(2, 410, 933, true, true));
+    s.input.emit('pointerup', makePointer(2, 410, 933, true, false));
+    expect(s.audioMuted).toBe(mutedBeforeDrag);
+    expect(s.accessibility.shakeIntensity).toBe(shakeBeforeDrag);
+
+    // 4. Touch dead-zones: [+]..[M] (377..387, including #21 highlight edge 381.75) and [M]..[V] (435.5) and [V]..[B] (484.5) trigger NOTHING and never snap aim
+    const aimBeforeDead = { x: s.aimX, y: s.aimY };
+    const mutedDead = s.audioMuted;
+    const shakeDead = s.accessibility.shakeIntensity;
+    const flashDead = s.accessibility.flashIntensity;
+    for (const [pid, dx] of [
+      [3, 378],
+      [4, 381.75],
+      [5, 386],
+      [6, 435.5],
+      [7, 484.5],
+    ] as const) {
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(pid, dx, 933, true, true));
+      s.input.emit('pointerup', makePointer(pid, dx, 933, true, false));
+    }
+    expect(s.audioMuted).toBe(mutedDead);
+    expect(s.accessibility.shakeIntensity).toBe(shakeDead);
+    expect(s.accessibility.flashIntensity).toBe(flashDead);
+    expect(s.aimX).toBe(aimBeforeDead.x);
+    expect(s.aimY).toBe(aimBeforeDead.y);
+
+    // 5. pointercancel, pointerupoutside, window touchcancel, window pointercancel, blur (resetHeldInputs), and modal transition cancel pending [V] tap cleanly
+    const shakeBeforeCancel = s.accessibility.shakeIntensity;
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(8, 460, 933, true, true));
+    s.input.emit('pointercancel', makePointer(8, 460, 933, true, false));
+    s.input.emit('pointerup', makePointer(8, 460, 933, true, false));
+    expect(s.accessibility.shakeIntensity).toBe(shakeBeforeCancel);
+
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(9, 460, 933, true, true));
+    s.input.emit('pointerupoutside', makePointer(9, 460, 933, true, false));
+    expect(s.accessibility.shakeIntensity).toBe(shakeBeforeCancel);
+
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(10, 460, 933, true, true, 77, false, 55));
+    emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 55 }] });
+    s.input.emit('pointerup', makePointer(10, 460, 933, true, false, 77, false, 55));
+    expect(s.accessibility.shakeIntensity).toBe(shakeBeforeCancel);
+
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(10, 460, 933, true, true, 78));
+    emitWindowEvent('pointercancel', { pointerId: 78, pointerType: 'pen' });
+    s.input.emit('pointerup', makePointer(10, 460, 933, true, false, 78));
+    expect(s.accessibility.shakeIntensity).toBe(shakeBeforeCancel);
+
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(10, 460, 933, true, true));
+    emitWindowEvent('blur');
+    s.input.emit('pointerup', makePointer(10, 460, 933, true, false));
+    expect(s.accessibility.shakeIntensity).toBe(shakeBeforeCancel);
+
+    // Colliding hybrid mouse pointermove (same event.pointerId, wasTouch: false) MUST NOT corrupt held [V] touch tap
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(10, 460, 933, true, true, 79));
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+    s.input.emit('pointermove', makePointer(0, 10, 10, false, false, 79));
+    expect(s.accessibility.shakeIntensity).toBe(shakeBeforeCancel);
+    s.input.emit('pointerup', makePointer(10, 460, 933, true, false, 79));
+    expect(s.accessibility.shakeIntensity).not.toBe(shakeBeforeCancel);
+
+    // 6. Active multi-touch aim (Finger #1) + single-finger pill lock (Finger #2 holds [M], Finger #3 brushes [B])
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(11, 270, 500, true, true));
+    expect(s.touchTracker.getAimPointerId()).toBe(11);
+    const mutedMulti = s.audioMuted;
+    const flashMulti = s.accessibility.flashIntensity;
+    s.input.emit('pointerdown', makePointer(12, 410, 933, true, true));
+    s.input.emit('pointerdown', makePointer(13, 508, 933, true, true));
+    expect(s.audioMuted).toBe(mutedMulti);
+    expect(s.accessibility.flashIntensity).toBe(flashMulti);
+    s.input.emit('pointerup', makePointer(13, 508, 933, true, false));
+    expect(s.accessibility.flashIntensity).toBe(flashMulti); // blocked by single-finger lock
+    s.input.emit('pointerup', makePointer(12, 410, 933, true, false));
+    expect(s.audioMuted).toBe(!mutedMulti); // Finger #2 confirms [M]
+    expect(s.touchTracker.getAimPointerId()).toBe(11); // Finger #1 aim uninterrupted!
+    s.input.emit('pointerup', makePointer(11, 270, 500, true, false));
+
+    // 7. Mid-press modal transition (entering upgrade phase) cancels pending [M] tap cleanly; upgrade overlay still supports drag-off cancel & clean pointerup confirm
+    const mutedModal = s.audioMuted;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(14, 410, 933, true, true));
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    s.input.emit('pointerup', makePointer(14, 410, 933, true, false));
+    expect(s.audioMuted).toBe(mutedModal);
+
+    const flashUpgrade = s.accessibility.flashIntensity;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(14, 508, 933, true, true));
+    expect(s.accessibility.flashIntensity).toBe(flashUpgrade);
+    s.input.emit('pointermove', makePointer(14, 460, 933, true, true));
+    s.input.emit('pointermove', makePointer(14, 508, 933, true, true));
+    s.input.emit('pointerup', makePointer(14, 508, 933, true, false));
+    expect(s.accessibility.flashIntensity).toBe(flashUpgrade);
+
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(15, 508, 933, true, true));
+    expect(s.accessibility.flashIntensity).toBe(flashUpgrade);
+    s.input.emit('pointerup', makePointer(15, 508, 933, true, false));
+    expect(s.accessibility.flashIntensity).not.toBe(flashUpgrade);
+
+    // 8. Armory overlay & defeat settlement overlay: drag-off cancels on pointermove, clean tap confirms on pointerup
+    s.sim.phase = 'combat';
+    s.openArmory();
+    const mutedArmory = s.audioMuted;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(16, 410, 933, true, true));
+    s.input.emit('pointermove', makePointer(16, 380, 933, true, true));
+    s.input.emit('pointermove', makePointer(16, 410, 933, true, true));
+    s.input.emit('pointerup', makePointer(16, 410, 933, true, false));
+    expect(s.audioMuted).toBe(mutedArmory);
+
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(17, 410, 933, true, true));
+    expect(s.audioMuted).toBe(mutedArmory);
+    s.input.emit('pointerup', makePointer(17, 410, 933, true, false));
+    expect(s.audioMuted).toBe(!mutedArmory);
+
+    s.armoryOpen = false;
+    s.sim.phase = 'defeat';
+    const mutedDefeat = s.audioMuted;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(18, 410, 933, true, true));
+    s.input.emit('pointermove', makePointer(18, 460, 933, true, true));
+    s.input.emit('pointermove', makePointer(18, 410, 933, true, true));
+    s.input.emit('pointerup', makePointer(18, 410, 933, true, false));
+    expect(s.audioMuted).toBe(mutedDefeat);
+
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(19, 410, 933, true, true));
+    expect(s.audioMuted).toBe(mutedDefeat);
+    s.input.emit('pointerup', makePointer(19, 410, 933, true, false));
+    expect(s.audioMuted).toBe(!mutedDefeat);
+
+    // 9. [R1 Multi-Touch Lockout Guard] Holding Finger #1 on [M] while Finger #2 closes Turret Showcase
+    // or resumes combat from Armory clears pending a11y pill lock so Finger #3 can tap [M]/[V]/[B] immediately
+    // and Finger #1 lifting later never spuriously toggles [M].
+    s.sim.phase = 'combat';
+    s.openArmory();
+    s.armoryInputLockMs = 0;
+    (s as unknown as { openTurretShowcase: (id: string, mode: 'preview' | 'unlock') => void }).openTurretShowcase(
+      'ashrain',
+      'preview',
+    );
+    s.armoryInputLockMs = 0;
+    const mutedBeforeShowcaseClose = s.audioMuted;
+    nowClockMs += 40;
+    // Finger #1 holds [M]
+    s.input.emit('pointerdown', makePointer(21, 410, 933, true, true));
+    // Finger #2 closes Turret Showcase via closeTurretShowcase()
+    (s as unknown as { closeTurretShowcase: () => void }).closeTurretShowcase();
+    // Finger #3 taps [M] while Finger #1 is still held -> MUST NOT be locked out!
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(23, 410, 933, true, true));
+    s.input.emit('pointerup', makePointer(23, 410, 933, true, false));
+    expect(s.audioMuted).toBe(!mutedBeforeShowcaseClose);
+    // Finger #1 lifts later -> suppressed & cleared, MUST NOT toggle [M] again
+    s.input.emit('pointerup', makePointer(21, 410, 933, true, false));
+    expect(s.audioMuted).toBe(!mutedBeforeShowcaseClose);
+
+    // Same guard for closeArmoryResumeRun(true): Finger #1 holds [M] -> Finger #2 resumes combat -> Finger #3 toggles [V]
+    const mutedBeforeResume = s.audioMuted;
+    const shakeBeforeResume = s.accessibility.shakeIntensity;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(24, 410, 933, true, true));
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(true);
+    expect(s.armoryOpen).toBe(false);
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(25, 460, 933, true, true));
+    s.input.emit('pointerup', makePointer(25, 460, 933, true, false));
+    expect(s.accessibility.shakeIntensity).not.toBe(shakeBeforeResume);
+    // Finger #1 lifts later -> MUST NOT toggle [M]
+    s.input.emit('pointerup', makePointer(24, 410, 933, true, false));
+    expect(s.audioMuted).toBe(mutedBeforeResume);
 
     s.events.emit('shutdown');
   });

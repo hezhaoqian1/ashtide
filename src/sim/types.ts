@@ -301,6 +301,8 @@ export interface Asher {
   quenchSlowTicksLeft?: number;
   quenchSlowSpeedMult?: number;
   lastFuelAirHitTick?: number;
+  lastPainShackleTransferTick?: number;
+  lastPainShackleSourceTick?: number;
 }
 
 export interface Projectile {
@@ -317,6 +319,7 @@ export interface Projectile {
   baseDamage: number;
   isCrit: boolean;
   inRedline?: boolean;
+  inLaw3Hot?: boolean;
   pierceLeft: number;
   piercedCount: number;
   bouncesLeft: number;
@@ -643,6 +646,7 @@ export interface ExpansionCardModifiers {
   quenchMinHeatRatio: number;
   quenchCooldownResetTicks: number;
   quenchCooldownTicks: number;
+  quenchMinVentHeat: number;
   quenchMaxVentHeat: number;
   quenchRangeRoadUnits: number;
   quenchConeHalfAngleDeg: number;
@@ -735,6 +739,7 @@ export interface FireEvent {
   readonly angle: number;
   readonly heatRatio: number;
   readonly inRedline?: boolean;
+  readonly inLaw3Hot?: boolean;
   readonly delivery?: TurretDelivery;
 }
 

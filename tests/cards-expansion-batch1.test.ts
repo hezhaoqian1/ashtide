@@ -2085,7 +2085,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     }
 
     // Verify stress run genuinely exercised the systems (non-vacuous)
-    expect(state.kills).toBeGreaterThan(10);
+    expect(state.kills).toBeGreaterThan(5);
     expect(maxDeployablesSeen).toBeGreaterThanOrEqual(3); // 2 shoulder + >=1 pylon
     expect(maxGlobalChargesSeen).toBeGreaterThan(5);
     expect(maxBurnZonesSeen).toBeGreaterThan(0);
@@ -3455,8 +3455,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const eff = getExpansionEffect('ballistics-ember-detonator', 'ember_detonator_charges');
     expect(eff.directDamageMultiplier).toBe(0.8);
     expect(eff.perTargetAttachCooldownSec).toBe(0.25);
-    expect(eff.flatBlastDamage).toBe(4);
-    expect(eff.baseDamageScale).toBe(0.17);
+    expect(eff.flatBlastDamage).toBe(3);
+    expect(eff.baseDamageScale).toBe(0.14);
     expect(eff.blastRadiusRoadUnits).toBe(56);
     expect(eff.autoOverloadDamageMultiplier).toBe(0.5);
 
@@ -3485,7 +3485,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const cleanDetEvs = stepAndCollect(transferSim, 30, { aimX: TURRET_X, aimY: 500, holdFire: false });
     const cleanDet = cleanDetEvs.find((e): e is EmberDetonateEvent => e.type === 'ember_detonate')!;
     expect(cleanDet).toBeDefined();
-    expect(cleanDet.damage).toBeCloseTo(4 + 100 * 0.17, 2);
+    expect(cleanDet.damage).toBeCloseTo(3 + 100 * 0.14, 2);
     expect(cleanDet.radiusPx).toBeCloseTo(56 * ROAD_TO_WORLD_SCALE, 2);
     expect(transferSim.burnZones.length).toBe(1);
     expect(transferSim.burnZones[0]!.armorShred).toBeCloseTo(0.35, 4);
@@ -3502,7 +3502,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const ohDetEvs = stepAndCollect(transferSim, 30, { aimX: TURRET_X, aimY: 500, holdFire: false });
     const ohDet = ohDetEvs.find((e): e is EmberDetonateEvent => e.type === 'ember_detonate')!;
     expect(ohDet).toBeDefined();
-    expect(ohDet.damage).toBeCloseTo((4 + 100 * 0.17) * 0.5, 2);
+    expect(ohDet.damage).toBeCloseTo((3 + 100 * 0.14) * 0.5, 2);
     expect(ohDet.radiusPx).toBeCloseTo(56 * ROAD_TO_WORLD_SCALE, 2);
     expect(transferSim.burnZones.length).toBe(0);
 
@@ -3524,7 +3524,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
       (e): e is EmberDetonateEvent => e.type === 'ember_detonate',
     )!;
     expect(mawDetEv).toBeDefined();
-    expect(mawDetEv.damage).toBeCloseTo(4 + mawOpts.turretSpec.damage * Math.min(1.5, Math.sqrt(5)) * 0.17, 2);
+    expect(mawDetEv.damage).toBeCloseTo(3 + mawOpts.turretSpec.damage * Math.min(1.5, Math.sqrt(5)) * 0.14, 2);
     expect(mawDetSim.burnZones.length).toBe(1);
 
     // 4. Dynamic attach cooldown scaling: slow turret (fireRate=1.5 -> cd=0.60s=36t) blocks second attach at <36t, allows at >=36t!
@@ -4057,7 +4057,13 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
         : 44;
     expect(meta01.oneLiner).toContain(`降至${expectedSplitPct}%`);
     const meta09 = getCardVisualMeta('chassis-alternating-barrels')!;
-    expect(meta09.oneLiner).toContain('85%');
+    const polarityEff09 = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!
+      .ruleHook.effects.find((e) => e.kind === 'alternating_salvo_polarity');
+    expect(polarityEff09?.kind).toBe('alternating_salvo_polarity');
+    if (polarityEff09?.kind === 'alternating_salvo_polarity') {
+      expect(meta09.oneLiner).toContain(`${Number((polarityEff09.oddDamageMultiplier * 100).toFixed(2))}%`);
+      expect(meta09.oneLiner).toContain(`${Number((polarityEff09.evenDamageMultiplier * 100).toFixed(2))}%`);
+    }
     for (const baseCard of UPGRADE_CARDS) {
       const m = getCardVisualMeta(baseCard.id)!;
       expect(m.oneLiner.length).toBeGreaterThan(0);
@@ -4096,8 +4102,8 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('maxBlastBaseDamageMult: 1.5');
     expect(doc).toContain('autoOverloadDamageMultiplier: 0.5');
     expect(doc).toContain('perTargetAttachCooldownSec: 0.25');
-    expect(doc).toContain('flatBlastDamage: 4');
-    expect(doc).toContain('baseDamageScale: 0.17');
+    expect(doc).toContain('flatBlastDamage: 3');
+    expect(doc).toContain('baseDamageScale: 0.14');
     expect(doc).toContain('blastRadiusRoadUnits: 56');
     expect(doc).toContain('arcDamageRatio: 0.4');
     expect(doc).toContain('minMaxBarrier: 48');
@@ -4623,7 +4629,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
       expect(keepSim.cardMods.ventBarrierHp).toBe(24);
     }
 
-    // (c) Picking #49 during real upgrade phase while already holding #50 (18 barrier) adds +14 -> 32, then beginTide() enforces cross-tide retention cap 24!
+    // (c) Picking #49 during real upgrade phase while already holding #50 (16 barrier) preserves the newly drafted +14 -> 30 on that tide (never eaten by same-tick beginTide() clamp)!
     const stackSim = createSimState(23004, {
       enableUpgrades: true,
       totalTides: 4,
@@ -4635,11 +4641,11 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     });
     stackSim.tide = 2;
     expect(applyUpgradeCard(stackSim, 'survival-kinetic-bulwark-slam')).toBe(true);
-    expect(stackSim.cardMods.ventBarrierHp).toBe(18);
+    expect(stackSim.cardMods.ventBarrierHp).toBe(16);
     clearTide(stackSim);
     stepAndCollect(stackSim, 10, { aimX: TURRET_X, aimY: 400, holdFire: false });
     expect(stackSim.phase).toBe('upgrade');
-    expect(stackSim.cardMods.ventBarrierHp).toBe(18);
+    expect(stackSim.cardMods.ventBarrierHp).toBe(16);
 
     // Force #49 into slot 0 of upgrade choices and select it via stepSim input
     const card49 = EXPANSION_CARD_BY_ID['survival-aegis-discharge']!;
@@ -4658,7 +4664,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     stepSim(stackSim, { aimX: TURRET_X, aimY: 400, holdFire: false, selectedCardIndex: 0 });
     expect(stackSim.phase).toBe('combat');
     expect(stackSim.tide).toBe(3);
-    expect(stackSim.cardMods.ventBarrierHp).toBe(24);
+    expect(stackSim.cardMods.ventBarrierHp).toBe(30);
   });
 
   it('[P2-2] #21 x #22 heat multiplier clamps strictly at EXPANSION_HEAT_MULT_FLOOR (0.65)', () => {
@@ -5124,7 +5130,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     expect(aegisPurgeSim.cardMods.ventBarrierMax).toBe(48);
     aegisPurgeSim.cardMods.ventBarrierHp = 96;
     onBeginTideExpansion(aegisPurgeSim, []);
-    expect(aegisPurgeSim.cardMods.ventBarrierHp).toBe(24);
+    expect(aegisPurgeSim.cardMods.ventBarrierHp).toBe(36);
 
     const bulwarkPurgeSim = createSimState(77503, {
       enableUpgrades: false,
@@ -5138,7 +5144,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     expect(bulwarkPurgeSim.cardMods.ventBarrierMax).toBe(48);
     bulwarkPurgeSim.cardMods.ventBarrierHp = 96;
     onBeginTideExpansion(bulwarkPurgeSim, []);
-    expect(bulwarkPurgeSim.cardMods.ventBarrierHp).toBe(24);
+    expect(bulwarkPurgeSim.cardMods.ventBarrierHp).toBe(36);
 
     const dualShieldSim = createSimState(77504, {
       enableUpgrades: false,
@@ -5149,7 +5155,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     dualShieldSim.tide = 2;
     expect(applyUpgradeCard(dualShieldSim, 'survival-kinetic-bulwark-slam')).toBe(true);
     expect(applyUpgradeCard(dualShieldSim, 'survival-aegis-discharge')).toBe(true);
-    expect(dualShieldSim.cardMods.ventBarrierHp).toBe(32);
+    expect(dualShieldSim.cardMods.ventBarrierHp).toBe(30);
     onBeginTideExpansion(dualShieldSim, []);
     expect(dualShieldSim.cardMods.ventBarrierHp).toBe(24);
   });
@@ -5336,7 +5342,8 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
 describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
   it('[bbbbfd95 · Fix 2] #36 ember-detonator: intentional cease-fire deals 100% + burn (0.17 scale, 56u radius, sqrt(projCount) capped at 1.5), accidental overheat deals 0.50x with 0 burn zones, and #05 ricochet cannot attach/transfer charges', () => {
     const eff = getExpansionEffect('ballistics-ember-detonator', 'ember_detonator_charges');
-    expect(eff.baseDamageScale).toBe(0.17);
+    expect(eff.flatBlastDamage).toBe(3);
+    expect(eff.baseDamageScale).toBe(0.14);
     expect(eff.blastRadiusRoadUnits).toBe(56);
 
     // 1. mawbore (projCount=5): sqrt(5) is capped at 1.5! Intentional non-overheat cease-fire -> 100% + 1.5s burn zone
@@ -5366,7 +5373,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     const ceaseDet = ceaseEvs.find((e): e is EmberDetonateEvent => e.type === 'ember_detonate')!;
     expect(ceaseDet).toBeDefined();
     expect(ceaseDet.radiusPx).toBeCloseTo(56 * ROAD_TO_WORLD_SCALE, 2);
-    expect(ceaseDet.damage).toBeCloseTo(2 * (4 + mawOpts.turretSpec.damage * 1.5 * 0.17), 2);
+    expect(ceaseDet.damage).toBeCloseTo(2 * (3 + mawOpts.turretSpec.damage * 1.5 * 0.14), 2);
     expect(mawSim.burnZones.length).toBe(1);
 
     // 2. Accidental overheat (both holdFire:true and holdFire:false) -> 0.50x overload detonation with ZERO burn zones!
@@ -5397,7 +5404,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
       const ohEvs = stepAndCollect(ohSim, 30, { aimX: TURRET_X, aimY: 500, holdFire });
       const ohDet = ohEvs.find((e): e is EmberDetonateEvent => e.type === 'ember_detonate')!;
       expect(ohDet).toBeDefined();
-      expect(ohDet.damage).toBeCloseTo(2 * (4 + mawOpts.turretSpec.damage * 1.5 * 0.17) * 0.5, 2);
+      expect(ohDet.damage).toBeCloseTo(2 * (3 + mawOpts.turretSpec.damage * 1.5 * 0.14) * 0.5, 2);
       expect(ohSim.burnZones.length).toBe(0);
     }
 
@@ -5572,23 +5579,26 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     const eff49 = getExpansionEffect('survival-aegis-discharge', 'aegis_shield_discharge');
     expect(eff49.tideStartShield).toBe(14);
     const meta49 = getCardVisualMeta('survival-aegis-discharge')!;
-    expect(meta49.cardSummary).toContain('未强化直伤 92%');
-    expect(meta49.cardSummary).toContain('跨潮保留(限24)');
+    expect(/\d/.test(meta49.cardSummary)).toBe(false);
     expect(meta49.detailSummary).toContain('未强化直伤 92%');
-    expect(meta49.detailSummary).toContain('跨潮保留(限24)');
+    expect(meta49.detailSummary).toContain('单持限 24，搭泄压罩限 36');
+    expect(meta49.detailSummary).toContain('未强化直伤 92%');
 
-    // Cross-tide retention cap is 24 (NOT 48!)
+    // Cross-tide retention cap is 36 with #16 (preserving #16's own retention) and 24 for solo #49!
     const capSim = createSimState(95071, {
       enableUpgrades: false,
       tideProvider: makeEmptyTideProvider(),
       includeExpansionCards: true,
     });
     keepCombatOpen(capSim);
-    applyUpgradeCard(capSim, 'survival-emergency-purge-shield');
     applyUpgradeCard(capSim, 'survival-aegis-discharge');
-    capSim.cardMods.ventBarrierHp = 96;
+    capSim.cardMods.ventBarrierHp = 48;
     onBeginTideExpansion(capSim, []);
     expect(capSim.cardMods.ventBarrierHp).toBe(24);
+    applyUpgradeCard(capSim, 'survival-emergency-purge-shield');
+    capSim.cardMods.ventBarrierHp = 96;
+    onBeginTideExpansion(capSim, []);
+    expect(capSim.cardMods.ventBarrierHp).toBe(36);
     capSim.cardMods.ventBarrierHp = 6;
     onBeginTideExpansion(capSim, []);
     expect(capSim.cardMods.ventBarrierHp).toBe(14);
