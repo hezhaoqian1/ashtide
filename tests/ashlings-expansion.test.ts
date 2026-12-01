@@ -7,6 +7,7 @@ import {
   EXPANSION_ASHLING_BY_ID,
   EXPANSION_ASHLING_IDS,
   EXPANSION_TIDE_REPLACEMENTS,
+  type AshlingTideReplacementRule,
 } from '../src/data/ashlingsExpansion.ts';
 import { TIDES } from '../src/data/tides.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
@@ -507,7 +508,12 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene, computeAsherBarLayout } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  computeAsherBarLayout,
+  drawPrecomputedArcFast,
+  fillTriangleFan,
+} from '../src/game/AshtideScene.ts';
 import {
   DEFAULT_ONBOARDING_PROGRESS,
   OnboardingFlowController,
@@ -569,7 +575,7 @@ interface SceneProbe {
       readonly impactAlpha: number;
       readonly variant: 'acid' | 'heat';
     }[];
-    getActiveSplitsView: () => readonly unknown[];
+    getActiveSplitsView: () => readonly { readonly splitCount: number }[];
     getActiveVolatileDetonationsView: () => readonly { readonly hasHeatSpike: boolean }[];
     getActiveEnrageIgnitionsView: () => readonly unknown[];
     reset: () => void;
@@ -6126,7 +6132,13 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             expect(y).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
           }
         }
-        const diamondColorExpected = flashVisible ? 0xfef08a : 0xeab34c;
+        const effFlash = flashVisible ? Math.max(0, Math.min(1, fInt)) : 0;
+        const diamondColorExpected =
+          effFlash > 0
+            ? (Math.round(0xea + (0xfe - 0xea) * effFlash) << 16) |
+              (Math.round(0xb3 + (0xf0 - 0xb3) * effFlash) << 8) |
+              Math.round(0x4c + (0x8a - 0x4c) * effFlash)
+            : 0xeab34c;
         const diamondTris = s.fxGfx.triangles.filter((t) => {
           const cx = (t.x0 + t.x1 + t.x2) / 3;
           const cy = (t.y0 + t.y1 + t.y2) / 3;
@@ -6524,6 +6536,711 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       expect(hordeA.ricochetChildrenSeen).toBeGreaterThan(0);
       expect(hordeA.hitCount).toBeGreaterThan(30);
       expect(hordeA.kills).toBe(hordeB.kills);
+    });
+  });
+
+  describe('Commit 9: Quality Hardening & Pre-Slice-3 Audit Fixes (#16.1–#16.4)', () => {
+    it('16.1 [P1 Cat 2] scorch-hexer heat inner thermal diamond is strictly monotonic in alpha & blended luminance across {0%, 1%, 5%, 25%, 50%, 100%} at peak and mid/late decay (+60ms, +110ms) with peak CR >= 3.0:1', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.fxGfx = new RecordingWebGLGraphics();
+      s.hudGfx = new RecordingWebGLGraphics();
+
+      const flashLevels: ReadonlyArray<readonly [boolean, number, string]> = [
+        [false, 0, '0%'],
+        [true, 0.01, '1%'],
+        [true, 0.05, '5%'],
+        [true, 0.25, '25%'],
+        [true, 0.5, '50%'],
+        [true, 1.0, '100%'],
+      ];
+      // Peak impact (175ms, right after 171ms impact onset), mid-decay (+35ms=210ms, +60ms=235ms), late-decay (+110ms=285ms)
+      const sampleTimesMs = [175, 210, 235, 285] as const;
+
+      for (const dtMs of sampleTimesMs) {
+        const alphas: number[] = [];
+        const lums: number[] = [];
+
+        for (const [fOn, fInt, label] of flashLevels) {
+          const a11y: AccessibilitySettings = {
+            ...s.accessibility,
+            flashEnabled: fOn,
+            flashIntensity: fInt,
+          };
+          s.accessibility = a11y;
+          const flashVisible = fOn && fInt > 0;
+
+          s.hordeSpecialFx.reset();
+          s.hordeSpecialFx.triggerSpitterAttack(270, 415, 270, 760, a11y, 'heat');
+          s.hordeSpecialFx.update(dtMs, a11y);
+          expect(
+            s.hordeSpecialFx.getActiveSpitsView()[0]!.impactAlpha,
+            `heat bolt active at dt=${dtMs}ms (${label})`,
+          ).toBeGreaterThan(0.01);
+
+          s.fxGfx.clear();
+          s.drawHordeSpecialFx(s.fxGfx, flashVisible);
+          expect(s.fxGfx.strokePathCount).toBe(0);
+          // 12-seg outer impact ring (24 tris) + 4-edge inner thermal diamond (last 8 tris)
+          expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(32);
+
+          const diamondTris = s.fxGfx.triangles.slice(-8);
+          const firstColor = diamondTris[0]!.color;
+          const firstAlpha = diamondTris[0]!.alpha;
+          expect(firstColor).not.toBe(0xfb923c);
+          expect(firstColor).not.toBe(0xd99226);
+
+          for (const tri of diamondTris) {
+            expect(tri.color).toBe(firstColor);
+            expect(tri.alpha).toBeCloseTo(firstAlpha, 6);
+            const tcx = (tri.x0 + tri.x1 + tri.x2) / 3;
+            const tcy = (tri.y0 + tri.y1 + tri.y2) / 3;
+            expect(Math.hypot(tcx - 270, tcy - 760)).toBeLessThan(32);
+          }
+
+          if (dtMs === 175) {
+            const peakCr = contrastRatioHex(firstColor, firstAlpha, ASPHALT_HEX);
+            expect(
+              peakCr,
+              `heat thermal diamond peak CR at ${label} (color=0x${firstColor.toString(16)}, alpha=${firstAlpha.toFixed(4)}) >= 3.0`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+
+          alphas.push(firstAlpha);
+          lums.push(hexRelLum(blendOverBg(firstColor, firstAlpha, ASPHALT_HEX)));
+        }
+
+        for (let i = 1; i < flashLevels.length; i += 1) {
+          const prevLabel = flashLevels[i - 1]![2];
+          const currLabel = flashLevels[i]![2];
+          expect(
+            alphas[i]!,
+            `dt=${dtMs}ms alpha monotonic: ${prevLabel} (${alphas[i - 1]!.toFixed(5)}) <= ${currLabel} (${alphas[i]!.toFixed(5)})`,
+          ).toBeGreaterThanOrEqual(alphas[i - 1]! - 1e-6);
+          expect(
+            lums[i]!,
+            `dt=${dtMs}ms blended lum monotonic: ${prevLabel} (${lums[i - 1]!.toFixed(5)}) <= ${currLabel} (${lums[i]!.toFixed(5)})`,
+          ).toBeGreaterThanOrEqual(lums[i - 1]! - 1e-6);
+        }
+      }
+
+      s.events.emit('shutdown');
+    });
+
+    it('16.2 [P1 Cat 2] Edge-positioned ash-warder, cinder-brood, Bulwark-protected ally, and enraged kiln-ram stay strictly inside [50, 490] x [74, 820] (guardrails & defense line)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.fxGfx = new RecordingWebGLGraphics();
+      s.hudGfx = new RecordingWebGLGraphics();
+      s.sim.phase = 'combat';
+      s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+      const makeEdgeAsher = (
+        id: number,
+        overrides: Partial<Asher> & Pick<Asher, 'kind' | 'name' | 'archetype' | 'radius'>,
+      ): Asher => ({
+        id,
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: 24,
+        speed: 24,
+        hp: 100,
+        maxHp: 100,
+        armor: 0,
+        shield: 0,
+        maxShield: 0,
+        hardness: 0.5,
+        contactDamage: 10,
+        reward: 20,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        ...overrides,
+      });
+
+      const assertStrictlyInsideHighway = (label: string, gfx: RecordingWebGLGraphics): void => {
+        expect(gfx.strokePathCount, `${label}: zero WebGL strokePath`).toBe(0);
+        expect(gfx.triangles.length, `${label}: emits visible triangles`).toBeGreaterThan(0);
+        for (const tri of gfx.triangles) {
+          for (const x of [tri.x0, tri.x1, tri.x2]) {
+            expect(x, `${label}: tri x=${x} >= ${ROAD_LEFT}`).toBeGreaterThanOrEqual(
+              ROAD_LEFT - 1e-6,
+            );
+            expect(x, `${label}: tri x=${x} <= ${ROAD_RIGHT}`).toBeLessThanOrEqual(
+              ROAD_RIGHT + 1e-6,
+            );
+          }
+          for (const y of [tri.y0, tri.y1, tri.y2]) {
+            expect(y, `${label}: tri y=${y} >= ${TOP_ENGAGE_Y}`).toBeGreaterThanOrEqual(
+              TOP_ENGAGE_Y - 1e-6,
+            );
+            expect(y, `${label}: tri y=${y} <= ${DEFENSE_LINE_Y}`).toBeLessThanOrEqual(
+              DEFENSE_LINE_Y + 1e-6,
+            );
+          }
+        }
+        for (const rc of gfx.rects) {
+          expect(rc.x, `${label}: rect x=${rc.x} >= ${ROAD_LEFT}`).toBeGreaterThanOrEqual(
+            ROAD_LEFT - 1e-6,
+          );
+          expect(
+            rc.x + rc.w,
+            `${label}: rect right=${rc.x + rc.w} <= ${ROAD_RIGHT}`,
+          ).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+          expect(rc.y, `${label}: rect y=${rc.y} >= ${TOP_ENGAGE_Y}`).toBeGreaterThanOrEqual(
+            TOP_ENGAGE_Y - 1e-6,
+          );
+          expect(
+            rc.y + rc.h,
+            `${label}: rect bottom=${rc.y + rc.h} <= ${DEFENSE_LINE_Y}`,
+          ).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+        }
+      };
+
+      const templates: ReadonlyArray<{
+        readonly label: string;
+        readonly asher: Asher;
+        readonly needsBulwarkEmitter?: boolean;
+      }> = [
+        {
+          label: '#9 ash-warder',
+          asher: makeEdgeAsher(9601, {
+            kind: 'ash-warder',
+            name: '灰幕护卫',
+            archetype: 'armored',
+            radius: 20,
+            hp: 72,
+            maxHp: 72,
+            shield: 48,
+            maxShield: 48,
+            bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+          }),
+        },
+        {
+          label: '#11 cinder-brood',
+          asher: makeEdgeAsher(9602, {
+            kind: 'cinder-brood',
+            name: '灰巢重母',
+            archetype: 'splitter',
+            radius: 16,
+            hp: 76,
+            maxHp: 76,
+            shield: 55,
+            maxShield: 55,
+            splitIntoId: 'cinder-dart',
+            splitCount: 2,
+          }),
+        },
+        {
+          label: 'Bulwark-protected ally',
+          asher: makeEdgeAsher(9603, {
+            kind: 'ash-dragger',
+            name: '拖行灰者',
+            archetype: 'crawler',
+            radius: 12,
+            hp: 40,
+            maxHp: 40,
+          }),
+          needsBulwarkEmitter: true,
+        },
+        {
+          label: 'enraged #12 kiln-ram',
+          asher: makeEdgeAsher(9604, {
+            kind: 'kiln-ram',
+            name: '焦炉撞角',
+            archetype: 'crawler',
+            radius: 18,
+            hp: 100,
+            maxHp: 260,
+            enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 },
+            enraged: true,
+          }),
+        },
+      ];
+
+      for (const tc of templates) {
+        const r = tc.asher.radius;
+        const positions: ReadonlyArray<readonly [string, number, number]> = [
+          ['left-edge', ROAD_LEFT + r, 360],
+          ['right-edge', ROAD_RIGHT - r, 360],
+          ['extreme-left', ROAD_LEFT + 1, 360],
+          ['extreme-right', ROAD_RIGHT - 1, 360],
+          ['top-edge', 270, TOP_ENGAGE_Y + 1],
+          ['top-left-corner', ROAD_LEFT + 1, TOP_ENGAGE_Y + 1],
+          ['top-right-corner', ROAD_RIGHT - 1, TOP_ENGAGE_Y + 1],
+          ['defense-line', 270, DEFENSE_LINE_Y - 2],
+          ['bottom-left-corner', ROAD_LEFT + r, DEFENSE_LINE_Y - 2],
+          ['bottom-right-corner', ROAD_RIGHT - r, DEFENSE_LINE_Y - 2],
+        ];
+
+        for (const lodTier of ['elite', 'swarm_lod'] as const) {
+          for (const [posLabel, px, py] of positions) {
+            const positioned: Asher = { ...tc.asher, x: px, y: py };
+            if (tc.needsBulwarkEmitter) {
+              const nearbyWarder = makeEdgeAsher(9699, {
+                kind: 'ash-warder',
+                name: '灰幕护卫',
+                archetype: 'armored',
+                radius: 20,
+                x: Math.max(ROAD_LEFT + 20, Math.min(ROAD_RIGHT - 20, px + (px < 270 ? 28 : -28))),
+                y: Math.max(TOP_ENGAGE_Y + 24, Math.min(DEFENSE_LINE_Y - 24, py - 18)),
+                bulwarkAura: { radius: 120, damageReduction: 0.32 },
+              });
+              s.sim.ashers = [nearbyWarder, positioned];
+              // Populate bulwarkEmitterPool & bulwarkToneScratch via real renderWorld pass
+              s.worldGfx.clear();
+              s.renderWorld(1);
+            } else {
+              s.sim.ashers = [positioned];
+            }
+
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, positioned, px, py, 1, lodTier);
+            assertStrictlyInsideHighway(`${tc.label} [${lodTier}] @ ${posLabel}`, s.worldGfx);
+          }
+        }
+      }
+
+      // Boss (isWarden === true) non-regression: tidebringer-ironspine near defense line MUST keep
+      // unclipped elite brackets & front shield arc extending past y = DEFENSE_LINE_Y (820), matching its unclipped hull
+      const bossY = DEFENSE_LINE_Y - 44;
+      const ironspineBoss = makeEdgeAsher(9650, {
+        kind: 'tidebringer-ironspine',
+        name: '铁脊潮主',
+        archetype: 'warden',
+        radius: 44,
+        x: 270,
+        y: bossY,
+        hp: 1600,
+        maxHp: 2400,
+        shield: 360,
+        maxShield: 360,
+        isBoss: true,
+        tidebringerId: 'tidebringer-ironspine',
+        formIndex: 1,
+      });
+      s.sim.ashers = [ironspineBoss];
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, ironspineBoss, ironspineBoss.x, ironspineBoss.y, 1, 'elite');
+      expect(s.worldGfx.strokePathCount).toBe(0);
+      const maxTriY = (tris: readonly RecordedTri[]): number =>
+        tris.reduce((acc, t) => Math.max(acc, t.y0, t.y1, t.y2), Number.NEGATIVE_INFINITY);
+      const bossHullTris = s.worldGfx.triangles.filter((t) => t.color === 0x3b4a5e);
+      const bossBracketTris = s.worldGfx.triangles.filter((t) => t.color === 0xe6e8ec);
+      const bossShieldGlowTris = s.worldGfx.triangles.filter((t) => t.color === 0x38bdf8);
+      expect(bossHullTris.length).toBeGreaterThan(0);
+      expect(bossBracketTris.length).toBeGreaterThan(0);
+      expect(bossShieldGlowTris.length).toBeGreaterThan(0);
+      expect(maxTriY(bossHullTris)).toBeGreaterThan(DEFENSE_LINE_Y + 1);
+      expect(
+        maxTriY(bossBracketTris),
+        'Boss elite brackets must remain unclipped past DEFENSE_LINE_Y (820)',
+      ).toBeGreaterThan(DEFENSE_LINE_Y + 2);
+      expect(
+        maxTriY(bossShieldGlowTris),
+        'Boss front shield arc must remain unclipped past DEFENSE_LINE_Y (820)',
+      ).toBeGreaterThan(DEFENSE_LINE_Y + 2);
+
+      // Direct geometry helper safety: fillTriangleFan & drawPrecomputedArcFast emit 0 geometry on
+      // NaN coords/vertices, negative/zero width, non-finite/zero alpha, fractional count, or invalid clipBounds
+      // across BOTH WebGL and Canvas2D fallback!
+      type SceneGfxParam = Parameters<typeof fillTriangleFan>[0];
+      const webglSpy = new RecordingWebGLGraphics();
+      const canvasSpy = {
+        pathCalls: 0,
+        strokeCalls: 0,
+        fillCalls: 0,
+        lineStyle(): void {},
+        fillStyle(): void {},
+        beginPath(): void {
+          this.pathCalls += 1;
+        },
+        moveTo(): void {},
+        lineTo(): void {},
+        closePath(): void {},
+        fillPath(): void {
+          this.fillCalls += 1;
+        },
+        strokePath(): void {
+          this.strokeCalls += 1;
+        },
+      };
+      const validVerts = new Float64Array([260, 350, 280, 350, 270, 375]);
+      const nanVerts = new Float64Array([260, 350, 280, 350, Number.NaN, 375]);
+      const arcTable = new Float32Array([1, 0, 0, 1, -1, 0]);
+      const validBounds = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+      const invertedBounds = { minX: ROAD_RIGHT, maxX: ROAD_LEFT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+      const nanBounds = { minX: Number.NaN, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+
+      for (const spy of [webglSpy, canvasSpy] as const) {
+        const gArg = spy as unknown as SceneGfxParam;
+        fillTriangleFan(gArg, Number.NaN, 360, validVerts, 3, validBounds);
+        fillTriangleFan(gArg, 270, Number.NaN, validVerts, 3);
+        fillTriangleFan(gArg, 270, 360, nanVerts, 3, validBounds);
+        fillTriangleFan(gArg, 270, 360, nanVerts, 3);
+        fillTriangleFan(gArg, 270, 360, validVerts, 3.5, validBounds);
+        fillTriangleFan(gArg, 270, 360, validVerts, 4, validBounds);
+        fillTriangleFan(gArg, 270, 360, validVerts, 3, invertedBounds);
+        fillTriangleFan(gArg, 270, 360, validVerts, 3, nanBounds);
+
+        drawPrecomputedArcFast(gArg, Number.NaN, 360, 20, arcTable, 2.4, 0x38bdf8, 0.9, validBounds);
+        drawPrecomputedArcFast(gArg, 270, Number.NaN, 20, arcTable, 2.4, 0x38bdf8, 0.9);
+        drawPrecomputedArcFast(gArg, 270, 360, Number.NaN, arcTable, 2.4, 0x38bdf8, 0.9, validBounds);
+        drawPrecomputedArcFast(gArg, 270, 360, 20, arcTable, -4, 0x38bdf8, 0.9, validBounds);
+        drawPrecomputedArcFast(gArg, 270, 360, 20, arcTable, 0, 0x38bdf8, 0.9);
+        drawPrecomputedArcFast(gArg, 270, 360, 20, arcTable, Number.NaN, 0x38bdf8, 0.9);
+        drawPrecomputedArcFast(gArg, 270, 360, 20, arcTable, 2.4, 0x38bdf8, 0, validBounds);
+        drawPrecomputedArcFast(gArg, 270, 360, 20, arcTable, 2.4, 0x38bdf8, Number.NaN);
+        drawPrecomputedArcFast(gArg, 270, 360, 20, arcTable, 2.4, 0x38bdf8, 0.9, invertedBounds);
+        drawPrecomputedArcFast(gArg, 270, 360, 20, arcTable, 2.4, 0x38bdf8, 0.9, nanBounds);
+      }
+      expect(webglSpy.triangles, 'WebGL spy must emit 0 triangles for invalid fan/arc inputs').toHaveLength(0);
+      expect(webglSpy.strokePathCount).toBe(0);
+      expect(canvasSpy.pathCalls, 'Canvas2D spy must emit 0 paths for invalid fan/arc inputs').toBe(0);
+      expect(canvasSpy.fillCalls).toBe(0);
+      expect(canvasSpy.strokeCalls).toBe(0);
+
+      s.events.emit('shutdown');
+    });
+
+    it('16.3 [P1 Cat 2] #11 cinder-brood rupture FX & dorsal pod count stay in parity with tide-split-harvest (splitterExtraOffspring = 0 -> 2-way/2 pods, 1 -> 3-way/3 pods)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.fxGfx = new RecordingWebGLGraphics();
+      s.hudGfx = new RecordingWebGLGraphics();
+      s.sim.phase = 'combat';
+
+      const brood: Asher = {
+        id: 9701,
+        kind: 'cinder-brood',
+        name: '灰巢重母',
+        archetype: 'splitter',
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: 27,
+        speed: 27,
+        radius: 16,
+        hp: 76,
+        maxHp: 76,
+        armor: 0,
+        shield: 55,
+        maxShield: 55,
+        hardness: 0.72,
+        contactDamage: 12,
+        reward: 31,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        splitIntoId: 'cinder-dart',
+        splitCount: 2,
+      };
+      const killEv = {
+        type: 'kill',
+        tick: 42,
+        targetId: brood.id,
+        kind: 'cinder-brood',
+        x: brood.x,
+        y: brood.y,
+        radius: brood.radius,
+        angle: -Math.PI / 2,
+        overkillDamage: 8,
+        isCrit: false,
+        isBoss: false,
+        isSplit: true,
+        reward: 31,
+      };
+
+      // Case A: default splitterExtraOffspring = 0 -> exact 2 dorsal pods (8 tris of 0xe879f9 @ 0.95) & 2-way rupture
+      s.sim.cardMods.splitterExtraOffspring = 0;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, brood, brood.x, brood.y, 1, 'standard');
+      const podsZero = s.worldGfx.triangles.filter(
+        (t) => t.color === 0xe879f9 && Math.abs(t.alpha - 0.95) < 1e-4,
+      );
+      expect(podsZero.length).toBe(8); // 2 pods x 4 tris per 6-seg disk
+
+      s.hordeSpecialFx.reset();
+      s.sim.ashers = [brood];
+      s.capturePreStepAsherSnapshots();
+      s.consumeSimEvents([killEv]);
+      expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(1);
+      expect(s.hordeSpecialFx.getActiveSplitsView()[0]!.splitCount).toBe(2);
+      s.fxGfx.clear();
+      s.drawHordeSpecialFx(s.fxGfx, true);
+      expect(s.fxGfx.strokePathCount).toBe(0);
+      const twoWayTriCount = s.fxGfx.triangles.length;
+      expect(twoWayTriCount).toBeGreaterThan(10);
+
+      // Case B: tide-split-harvest active (splitterExtraOffspring = 1) -> exact 3 dorsal pods (12 tris) & 3-way rupture (+2 center filament tris)
+      s.sim.cardMods.splitterExtraOffspring = 1;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, brood, brood.x, brood.y, 1, 'standard');
+      const podsHarvest = s.worldGfx.triangles.filter(
+        (t) => t.color === 0xe879f9 && Math.abs(t.alpha - 0.95) < 1e-4,
+      );
+      expect(podsHarvest.length).toBe(12); // 3 pods x 4 tris per 6-seg disk
+
+      s.hordeSpecialFx.reset();
+      s.sim.ashers = [brood];
+      s.capturePreStepAsherSnapshots();
+      s.consumeSimEvents([killEv]);
+      expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(1);
+      expect(s.hordeSpecialFx.getActiveSplitsView()[0]!.splitCount).toBe(3);
+      s.fxGfx.clear();
+      s.drawHordeSpecialFx(s.fxGfx, true);
+      expect(s.fxGfx.strokePathCount).toBe(0);
+      expect(s.fxGfx.triangles.length).toBe(twoWayTriCount + 2);
+
+      // Case C: fractional splitCount: 2.4 with splitterExtraOffspring = 0 -> Math.trunc parity => 2 pods & 2-way rupture
+      const fractionalBrood: Asher = { ...brood, id: 9703, splitCount: 2.4 };
+      const fractionalKillEv = { ...killEv, targetId: fractionalBrood.id };
+      s.sim.cardMods.splitterExtraOffspring = 0;
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, fractionalBrood, fractionalBrood.x, fractionalBrood.y, 1, 'standard');
+      const podsFractional = s.worldGfx.triangles.filter(
+        (t) => t.color === 0xe879f9 && Math.abs(t.alpha - 0.95) < 1e-4,
+      );
+      expect(podsFractional.length).toBe(8); // 2 pods matching Math.trunc(2.4) === 2
+      s.hordeSpecialFx.reset();
+      s.sim.ashers = [fractionalBrood];
+      s.capturePreStepAsherSnapshots();
+      s.consumeSimEvents([fractionalKillEv]);
+      expect(s.hordeSpecialFx.getActiveSplitsView()).toHaveLength(1);
+      expect(s.hordeSpecialFx.getActiveSplitsView()[0]!.splitCount).toBe(2);
+
+      // Sim parity confirmation: real stepSim killing cinder-brood with splitterExtraOffspring = 1 spawns exact 3 cinder-darts
+      const simHarvest = createSimState(9702, {
+        totalTides: 1,
+        enableUpgrades: false,
+        turretSpec: makePrecisionTurret({ damage: 500 }),
+        tideProvider: makeSoloTide([
+          {
+            spec: {
+              ...makeDataAsherSpec('fissure-husk', 1),
+              id: 'cinder-brood',
+              name: '灰巢重母',
+              maxHp: 76,
+              maxShield: 0,
+              splitIntoId: 'cinder-dart',
+              splitCount: 2,
+            },
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ]),
+      });
+      simHarvest.cardMods.splitterExtraOffspring = 1;
+      stepSim(simHarvest, { aimX: TURRET_X, aimY: 320, holdFire: false });
+      const liveBrood = simHarvest.ashers[0]!;
+      liveBrood.y = 320;
+      for (let t = 0; t < 15; t += 1) {
+        stepSim(simHarvest, { aimX: liveBrood.x, aimY: liveBrood.y, holdFire: t === 0 });
+        if (simHarvest.ashers.some((a) => a.kind === 'cinder-dart')) {
+          break;
+        }
+      }
+      expect(simHarvest.ashers.filter((a) => a.kind === 'cinder-dart')).toHaveLength(3);
+
+      s.events.emit('shutdown');
+    });
+
+    it('16.4 [P2 Cat 1] resolveExpansionTideSpawnGroups per-species Yield-to-SSOT guard supports partial multi-species merge without duplication and full merge returns baseGroups untouched', () => {
+      const syntheticTide = 99;
+      const multiSpeciesRule: AshlingTideReplacementRule = {
+        tideNumber: syntheticTide,
+        introducedIds: ['slag-aegis', 'scorch-hexer'],
+        reduceCounts: { 'slag-carapace': 2, 'ember-spitter': 3, 'ash-dragger': 5 },
+        addGroups: [
+          { ashlingId: 'slag-aegis', count: 2, startDelaySec: 0.4, intervalSec: 4.5 },
+          { ashlingId: 'scorch-hexer', count: 3, startDelaySec: 1.0, intervalSec: 1.15 },
+        ],
+      };
+
+      Reflect.set(EXPANSION_TIDE_REPLACEMENTS, syntheticTide, multiSpeciesRule);
+      try {
+        // A. Unmerged baseGroups -> adds both slag-aegis (2) and scorch-hexer (3) with full reductions
+        const unmergedBase = [
+          { ashlingId: 'slag-carapace', count: 4, startDelaySec: 0.5, intervalSec: 4.0 },
+          { ashlingId: 'ember-spitter', count: 6, startDelaySec: 1.0, intervalSec: 2.0 },
+          { ashlingId: 'ash-dragger', count: 20, startDelaySec: 0, intervalSec: 0.2 },
+        ] as const;
+        const resolvedAll = resolveExpansionTideSpawnGroups(syntheticTide, unmergedBase);
+        expect(resolvedAll).not.toBe(unmergedBase);
+        expect(resolvedAll.filter((g) => g.ashlingId === 'slag-aegis').map((g) => g.count)).toEqual(
+          [2],
+        );
+        expect(
+          resolvedAll.filter((g) => g.ashlingId === 'scorch-hexer').map((g) => g.count),
+        ).toEqual([3]);
+        expect(resolvedAll.find((g) => g.ashlingId === 'slag-carapace')?.count).toBe(2);
+        expect(resolvedAll.find((g) => g.ashlingId === 'ember-spitter')?.count).toBe(3);
+        expect(resolvedAll.find((g) => g.ashlingId === 'ash-dragger')?.count).toBe(15);
+
+        // B. Partial SSOT merge: slag-aegis already present in baseGroups, scorch-hexer NOT yet present
+        //    Must NOT duplicate slag-aegis AND must still introduce scorch-hexer with safe non-negative counts
+        const partialMerged = [
+          { ashlingId: 'slag-carapace', count: 3, startDelaySec: 0.5, intervalSec: 4.0 },
+          { ashlingId: 'slag-aegis', count: 4, startDelaySec: 0.6, intervalSec: 4.2 },
+          { ashlingId: 'ember-spitter', count: 5, startDelaySec: 1.0, intervalSec: 2.0 },
+          { ashlingId: 'ash-dragger', count: 16, startDelaySec: 0, intervalSec: 0.2 },
+        ] as const;
+        const resolvedPartial = resolveExpansionTideSpawnGroups(syntheticTide, partialMerged);
+        expect(resolvedPartial).not.toBe(partialMerged);
+        const aegisGroups = resolvedPartial.filter((g) => g.ashlingId === 'slag-aegis');
+        const hexerGroups = resolvedPartial.filter((g) => g.ashlingId === 'scorch-hexer');
+        expect(aegisGroups).toHaveLength(1);
+        expect(aegisGroups[0]!.count).toBe(4);
+        expect(hexerGroups).toHaveLength(1);
+        expect(hexerGroups[0]!.count).toBe(3);
+        // Safe proportional reduction (not full unmerged deduction; all counts strictly positive)
+        for (const g of resolvedPartial) {
+          expect(g.count).toBeGreaterThan(0);
+        }
+        const totalReducedPartial =
+          3 -
+          (resolvedPartial.find((g) => g.ashlingId === 'slag-carapace')?.count ?? 0) +
+          (5 - (resolvedPartial.find((g) => g.ashlingId === 'ember-spitter')?.count ?? 0)) +
+          (16 - (resolvedPartial.find((g) => g.ashlingId === 'ash-dragger')?.count ?? 0));
+        expect(totalReducedPartial).toBeLessThan(2 + 3 + 5);
+        expect(totalReducedPartial).toBeGreaterThan(0);
+
+        // C. Full SSOT merge: BOTH slag-aegis and scorch-hexer already in baseGroups -> returns exact reference untouched
+        const fullMerged = [
+          { ashlingId: 'slag-aegis', count: 4, startDelaySec: 0.6, intervalSec: 4.2 },
+          { ashlingId: 'scorch-hexer', count: 5, startDelaySec: 1.2, intervalSec: 1.5 },
+          { ashlingId: 'ash-dragger', count: 16, startDelaySec: 0, intervalSec: 0.2 },
+        ] as const;
+        const resolvedFull = resolveExpansionTideSpawnGroups(syntheticTide, fullMerged);
+        expect(resolvedFull).toBe(fullMerged);
+
+        // D. T8-style multi-species rule: introducedIds only lists newly debuting 'ash-warder' while
+        //    addGroups carries carryover species ('slag-aegis', 'scorch-hexer') + 'ash-warder'
+        const syntheticTide8 = 98;
+        const t8StyleRule: AshlingTideReplacementRule = {
+          tideNumber: syntheticTide8,
+          introducedIds: ['ash-warder'],
+          reduceCounts: { 'slag-carapace': 2, 'ember-spitter': 3, 'ash-dragger': 4 },
+          addGroups: [
+            { ashlingId: 'slag-aegis', count: 2, startDelaySec: 0.4, intervalSec: 4.5 },
+            { ashlingId: 'scorch-hexer', count: 3, startDelaySec: 1.0, intervalSec: 1.15 },
+            { ashlingId: 'ash-warder', count: 2, startDelaySec: 1.5, intervalSec: 5.0 },
+          ],
+        };
+        const syntheticEmptyIntroTide = 97;
+        const emptyIntroRule: AshlingTideReplacementRule = {
+          tideNumber: syntheticEmptyIntroTide,
+          introducedIds: [],
+          reduceCounts: { 'slag-aegis': 2, 'ash-dragger': 4 },
+          addGroups: [
+            { ashlingId: 'slag-aegis', count: 2, startDelaySec: 0.4, intervalSec: 4.5 },
+            { ashlingId: 'ash-warder', count: 2, startDelaySec: 1.5, intervalSec: 5.0 },
+          ],
+        };
+        Reflect.set(EXPANSION_TIDE_REPLACEMENTS, syntheticTide8, t8StyleRule);
+        Reflect.set(EXPANSION_TIDE_REPLACEMENTS, syntheticEmptyIntroTide, emptyIntroRule);
+        try {
+          // Case A: baseGroups already has slag-aegis + scorch-hexer (no ash-warder)
+          //   -> adds ONLY ash-warder(2), scales reductions proportionally (2/7 instead of 100%), zero duplication
+          const t8CaseABase = [
+            { ashlingId: 'slag-carapace', count: 4, startDelaySec: 0.5, intervalSec: 4.0 },
+            { ashlingId: 'ember-spitter', count: 6, startDelaySec: 1.0, intervalSec: 2.0 },
+            { ashlingId: 'ash-dragger', count: 20, startDelaySec: 0, intervalSec: 0.2 },
+            { ashlingId: 'slag-aegis', count: 2, startDelaySec: 0.4, intervalSec: 4.5 },
+            { ashlingId: 'scorch-hexer', count: 3, startDelaySec: 1.0, intervalSec: 1.15 },
+          ] as const;
+          const t8CaseAResolved = resolveExpansionTideSpawnGroups(syntheticTide8, t8CaseABase);
+          expect(t8CaseAResolved).not.toBe(t8CaseABase);
+          expect(t8CaseAResolved.filter((g) => g.ashlingId === 'slag-aegis')).toHaveLength(1);
+          expect(t8CaseAResolved.filter((g) => g.ashlingId === 'scorch-hexer')).toHaveLength(1);
+          expect(t8CaseAResolved.filter((g) => g.ashlingId === 'ash-warder').map((g) => g.count)).toEqual([2]);
+          // 2/7 scaling: round(2*2/7)=1, round(3*2/7)=1, round(4*2/7)=1 => total reduced = 3 (NOT 9)
+          expect(t8CaseAResolved.find((g) => g.ashlingId === 'slag-carapace')?.count).toBe(3);
+          expect(t8CaseAResolved.find((g) => g.ashlingId === 'ember-spitter')?.count).toBe(5);
+          expect(t8CaseAResolved.find((g) => g.ashlingId === 'ash-dragger')?.count).toBe(19);
+
+          // Case B: baseGroups already has ash-warder (no slag-aegis / scorch-hexer)
+          //   -> MUST NOT early-return; adds slag-aegis(2) + scorch-hexer(3), scales reductions (5/7), zero duplication
+          const t8CaseBBase = [
+            { ashlingId: 'slag-carapace', count: 4, startDelaySec: 0.5, intervalSec: 4.0 },
+            { ashlingId: 'ember-spitter', count: 6, startDelaySec: 1.0, intervalSec: 2.0 },
+            { ashlingId: 'ash-dragger', count: 20, startDelaySec: 0, intervalSec: 0.2 },
+            { ashlingId: 'ash-warder', count: 2, startDelaySec: 1.5, intervalSec: 5.0 },
+          ] as const;
+          const t8CaseBResolved = resolveExpansionTideSpawnGroups(syntheticTide8, t8CaseBBase);
+          expect(t8CaseBResolved).not.toBe(t8CaseBBase);
+          expect(t8CaseBResolved.filter((g) => g.ashlingId === 'ash-warder')).toHaveLength(1);
+          expect(t8CaseBResolved.filter((g) => g.ashlingId === 'slag-aegis').map((g) => g.count)).toEqual([2]);
+          expect(t8CaseBResolved.filter((g) => g.ashlingId === 'scorch-hexer').map((g) => g.count)).toEqual([3]);
+          // 5/7 scaling: round(2*5/7)=1, round(3*5/7)=2, round(4*5/7)=3 => total reduced = 6 (NOT 9, NOT 0)
+          expect(t8CaseBResolved.find((g) => g.ashlingId === 'slag-carapace')?.count).toBe(3);
+          expect(t8CaseBResolved.find((g) => g.ashlingId === 'ember-spitter')?.count).toBe(4);
+          expect(t8CaseBResolved.find((g) => g.ashlingId === 'ash-dragger')?.count).toBe(17);
+
+          // Case C: baseGroups has all 3 -> yields baseGroups by exact reference identity (===)
+          const t8CaseCBase = [
+            { ashlingId: 'slag-aegis', count: 2, startDelaySec: 0.4, intervalSec: 4.5 },
+            { ashlingId: 'scorch-hexer', count: 3, startDelaySec: 1.0, intervalSec: 1.15 },
+            { ashlingId: 'ash-warder', count: 2, startDelaySec: 1.5, intervalSec: 5.0 },
+            { ashlingId: 'ash-dragger', count: 16, startDelaySec: 0, intervalSec: 0.2 },
+          ] as const;
+          expect(resolveExpansionTideSpawnGroups(syntheticTide8, t8CaseCBase)).toBe(t8CaseCBase);
+
+          // E. introducedIds: [] case -> partial merge shields already-present expansion species & scales reductions;
+          //    full merge yields exact reference identity
+          const emptyIntroPartialBase = [
+            { ashlingId: 'slag-aegis', count: 3, startDelaySec: 0.4, intervalSec: 4.5 },
+            { ashlingId: 'ash-dragger', count: 12, startDelaySec: 0, intervalSec: 0.2 },
+          ] as const;
+          const emptyIntroPartialResolved = resolveExpansionTideSpawnGroups(
+            syntheticEmptyIntroTide,
+            emptyIntroPartialBase,
+          );
+          expect(emptyIntroPartialResolved).not.toBe(emptyIntroPartialBase);
+          expect(emptyIntroPartialResolved.find((g) => g.ashlingId === 'slag-aegis')?.count).toBe(3);
+          expect(emptyIntroPartialResolved.filter((g) => g.ashlingId === 'ash-warder').map((g) => g.count)).toEqual([2]);
+          expect(emptyIntroPartialResolved.find((g) => g.ashlingId === 'ash-dragger')?.count).toBe(10); // 2/4 * 4 = 2 reduced
+          const emptyIntroFullBase = [
+            { ashlingId: 'slag-aegis', count: 3, startDelaySec: 0.4, intervalSec: 4.5 },
+            { ashlingId: 'ash-warder', count: 2, startDelaySec: 1.5, intervalSec: 5.0 },
+            { ashlingId: 'ash-dragger', count: 10, startDelaySec: 0, intervalSec: 0.2 },
+          ] as const;
+          expect(resolveExpansionTideSpawnGroups(syntheticEmptyIntroTide, emptyIntroFullBase)).toBe(
+            emptyIntroFullBase,
+          );
+
+          // F. Zero-count & non-finite stub groups MUST NOT block injection of real ash-warder and MUST NOT be emitted
+          const stubBase = [
+            { ashlingId: 'slag-carapace', count: 4, startDelaySec: 0.5, intervalSec: 4.0 },
+            { ashlingId: 'ember-spitter', count: 6, startDelaySec: 1.0, intervalSec: 2.0 },
+            { ashlingId: 'ash-dragger', count: 20, startDelaySec: 0, intervalSec: 0.2 },
+            { ashlingId: 'ash-warder', count: 0, startDelaySec: 1.5, intervalSec: 5.0 },
+            { ashlingId: 'slag-aegis', count: Number.NaN, startDelaySec: 0.4, intervalSec: 4.5 },
+          ] as const;
+          const stubResolved = resolveExpansionTideSpawnGroups(syntheticTide8, stubBase);
+          expect(stubResolved).not.toBe(stubBase);
+          expect(stubResolved.filter((g) => g.ashlingId === 'ash-warder').map((g) => g.count)).toEqual([2]);
+          expect(stubResolved.filter((g) => g.ashlingId === 'slag-aegis').map((g) => g.count)).toEqual([2]);
+          expect(stubResolved.filter((g) => g.ashlingId === 'scorch-hexer').map((g) => g.count)).toEqual([3]);
+          for (const g of stubResolved) {
+            expect(Number.isFinite(g.count) && g.count > 0).toBe(true);
+          }
+        } finally {
+          Reflect.deleteProperty(EXPANSION_TIDE_REPLACEMENTS, syntheticTide8);
+          Reflect.deleteProperty(EXPANSION_TIDE_REPLACEMENTS, syntheticEmptyIntroTide);
+        }
+      } finally {
+        Reflect.deleteProperty(EXPANSION_TIDE_REPLACEMENTS, syntheticTide);
+      }
     });
   });
 });

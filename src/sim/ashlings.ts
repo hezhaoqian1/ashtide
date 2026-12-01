@@ -136,8 +136,15 @@ export function computeAshlingEffectiveHardness(
 
 /**
  * Applies expansion tide spawn-group replacements deterministically (pure function).
- * Yield-to-SSOT guard: if baseGroups already contains any introducedIds, returns baseGroups unchanged
- * so future tide-sys roster merges never double-spawn.
+ * Per-species Yield-to-SSOT guard:
+ * - Only positive finite `count` entries in `baseGroups` mark a species as already present (zero-count
+ *   or non-finite stubs never block injection and are omitted from resolved output).
+ * - If every valid group in `rule.addGroups` is already present in `baseGroups`, returns `baseGroups`
+ *   untouched by exact reference identity.
+ * - If only SOME expansion species in `rule.addGroups` / `rule.introducedIds` are already present
+ *   (incremental multi-species SSOT merge on T8–T20), adds ONLY unmerged groups (zero duplication),
+ *   shields already-present expansion species from deduction, and scales `reduceCounts` proportionally
+ *   to the remaining unmerged spawn volume with strict positive-integer count guarantees.
  */
 export function resolveExpansionTideSpawnGroups(
   tideNumber: number,
@@ -151,14 +158,62 @@ export function resolveExpansionTideSpawnGroups(
     return baseGroups;
   }
 
+  const presentIds: Record<string, true> = {};
   for (let i = 0; i < baseGroups.length; i += 1) {
-    const group = baseGroups[i]!;
-    for (let j = 0; j < rule.introducedIds.length; j += 1) {
-      if (group.ashlingId === rule.introducedIds[j]) {
-        return baseGroups;
+    const grp = baseGroups[i]!;
+    const safeCount = Number.isFinite(grp.count) && grp.count > 0 ? Math.trunc(grp.count) : 0;
+    if (safeCount > 0) {
+      presentIds[grp.ashlingId] = true;
+    }
+  }
+
+  let alreadyPresentIntroduced = 0;
+  const seenIntroduced: Record<string, true> = {};
+  for (let j = 0; j < rule.introducedIds.length; j += 1) {
+    const id = rule.introducedIds[j]!;
+    if (!hasOwn.call(seenIntroduced, id)) {
+      seenIntroduced[id] = true;
+      if (hasOwn.call(presentIds, id)) {
+        alreadyPresentIntroduced += 1;
       }
     }
   }
+
+  const filteredAddGroups: DataTideSpawnGroup[] = [];
+  const seenAddIds: Record<string, true> = {};
+  let totalRuleAddCount = 0;
+  let filteredAddCount = 0;
+  for (let i = 0; i < rule.addGroups.length; i += 1) {
+    const added = rule.addGroups[i]!;
+    if (!Number.isFinite(added.count) || added.count <= 0) {
+      continue;
+    }
+    const addCount = Math.trunc(added.count);
+    if (addCount <= 0) {
+      continue;
+    }
+    seenAddIds[added.ashlingId] = true;
+    totalRuleAddCount += addCount;
+    if (!hasOwn.call(presentIds, added.ashlingId)) {
+      filteredAddGroups.push(
+        addCount === added.count
+          ? added
+          : {
+              ...added,
+              count: addCount,
+            },
+      );
+      filteredAddCount += addCount;
+    }
+  }
+
+  if (filteredAddGroups.length === 0) {
+    return baseGroups;
+  }
+
+  const isPartialMerge = alreadyPresentIntroduced > 0 || filteredAddCount < totalRuleAddCount;
+  const reduceRatio =
+    isPartialMerge && totalRuleAddCount > 0 ? clampUnit(filteredAddCount / totalRuleAddCount) : 1;
 
   const remainingReduce: Record<string, number> = {};
   const matchingGroupCounts: Record<string, number> = {};
@@ -166,16 +221,30 @@ export function resolveExpansionTideSpawnGroups(
     const reduceKeys = Object.keys(rule.reduceCounts);
     for (let i = 0; i < reduceKeys.length; i += 1) {
       const key = reduceKeys[i]!;
-      const amount = rule.reduceCounts[key];
-      if (amount !== undefined && Number.isFinite(amount) && amount > 0) {
-        remainingReduce[key] = Math.trunc(amount);
-        matchingGroupCounts[key] = 0;
+      // Never deduct an already-merged expansion species during SSOT merge
+      if (
+        (hasOwn.call(seenIntroduced, key) || hasOwn.call(seenAddIds, key)) &&
+        hasOwn.call(presentIds, key)
+      ) {
+        continue;
+      }
+      const rawAmount = rule.reduceCounts[key];
+      if (rawAmount !== undefined && Number.isFinite(rawAmount) && rawAmount > 0) {
+        const baseInt = Math.trunc(rawAmount);
+        const effectiveAmount = isPartialMerge
+          ? Math.min(baseInt, Math.max(0, Math.round(baseInt * reduceRatio)))
+          : baseInt;
+        if (effectiveAmount > 0) {
+          remainingReduce[key] = effectiveAmount;
+          matchingGroupCounts[key] = 0;
+        }
       }
     }
     for (let i = 0; i < baseGroups.length; i += 1) {
-      const id = baseGroups[i]!.ashlingId;
-      if (hasOwn.call(matchingGroupCounts, id)) {
-        matchingGroupCounts[id] = (matchingGroupCounts[id] ?? 0) + 1;
+      const grp = baseGroups[i]!;
+      const safeCount = Number.isFinite(grp.count) && grp.count > 0 ? Math.trunc(grp.count) : 0;
+      if (safeCount > 0 && hasOwn.call(matchingGroupCounts, grp.ashlingId)) {
+        matchingGroupCounts[grp.ashlingId] = (matchingGroupCounts[grp.ashlingId] ?? 0) + 1;
       }
     }
   }
@@ -183,16 +252,21 @@ export function resolveExpansionTideSpawnGroups(
   const resolved: DataTideSpawnGroup[] = [];
   for (let i = 0; i < baseGroups.length; i += 1) {
     const group = baseGroups[i]!;
+    const safeCount =
+      Number.isFinite(group.count) && group.count > 0 ? Math.trunc(group.count) : 0;
+    if (safeCount <= 0) {
+      continue;
+    }
     const id = group.ashlingId;
     const toReduce = hasOwn.call(remainingReduce, id) ? remainingReduce[id]! : 0;
     if (toReduce > 0) {
       const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
       // Distribute deductions evenly across twin symmetric spawn groups (e.g. T15-T20 twin ash-dragger)
       const fairShare = Math.ceil(toReduce / remainingMatches);
-      const deducted = Math.min(group.count, fairShare);
+      const deducted = Math.min(safeCount, fairShare);
       remainingReduce[id] = toReduce - deducted;
       matchingGroupCounts[id] = remainingMatches - 1;
-      const nextCount = group.count - deducted;
+      const nextCount = safeCount - deducted;
       if (nextCount > 0) {
         resolved.push({
           ...group,
@@ -200,15 +274,19 @@ export function resolveExpansionTideSpawnGroups(
         });
       }
     } else {
-      resolved.push(group);
+      resolved.push(
+        safeCount === group.count
+          ? group
+          : {
+              ...group,
+              count: safeCount,
+            },
+      );
     }
   }
 
-  for (let i = 0; i < rule.addGroups.length; i += 1) {
-    const added = rule.addGroups[i]!;
-    if (added.count > 0) {
-      resolved.push(added);
-    }
+  for (let i = 0; i < filteredAddGroups.length; i += 1) {
+    resolved.push(filteredAddGroups[i]!);
   }
 
   return resolved;

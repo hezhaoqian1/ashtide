@@ -951,21 +951,75 @@ function drawAshencrownSpire(
   fillThickLineFast(g, bxR, byR, tx, ty, 2.0, rimColor, 0.92);
 }
 
-function fillTriangleFan(
+export function fillTriangleFan(
   g: Phaser.GameObjects.Graphics,
   cx: number,
   cy: number,
   verts: Float64Array,
   count: number,
+  clipBounds?: TurretClipBounds,
 ): void {
-  if (count < 3) {
+  if (
+    !Number.isInteger(count) ||
+    count < 3 ||
+    verts.length < count * 2 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy)
+  ) {
     return;
+  }
+  let hasClip = false;
+  let useClip = false;
+  let minX = 0;
+  let maxX = 0;
+  let minY = 0;
+  let maxY = 0;
+  if (clipBounds !== undefined) {
+    minX = clipBounds.minX;
+    maxX = clipBounds.maxX;
+    minY = clipBounds.minY;
+    maxY = clipBounds.maxY;
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxY) ||
+      !(minX < maxX) ||
+      !(minY < maxY)
+    ) {
+      return;
+    }
+    hasClip = true;
+    if (cx < minX || cx > maxX || cy < minY || cy > maxY) {
+      useClip = true;
+    }
+  }
+  for (let i = 0; i < count; i += 1) {
+    const vx = verts[i * 2]!;
+    const vy = verts[i * 2 + 1]!;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      return;
+    }
+    if (hasClip && !useClip && (vx < minX || vx > maxX || vy < minY || vy > maxY)) {
+      useClip = true;
+    }
   }
   if (typeof g.fillTriangle === 'function') {
     let px = verts[0]!;
     let py = verts[1]!;
     const firstX = px;
     const firstY = py;
+    if (useClip) {
+      for (let i = 1; i < count; i += 1) {
+        const nx = verts[i * 2]!;
+        const ny = verts[i * 2 + 1]!;
+        fillClippedTriangle(g, cx, cy, px, py, nx, ny, minX, maxX, minY, maxY);
+        px = nx;
+        py = ny;
+      }
+      fillClippedTriangle(g, cx, cy, px, py, firstX, firstY, minX, maxX, minY, maxY);
+      return;
+    }
     for (let i = 1; i < count; i += 1) {
       const nx = verts[i * 2]!;
       const ny = verts[i * 2 + 1]!;
@@ -1102,7 +1156,7 @@ function fillThickLineFast(
   g.strokePath();
 }
 
-function drawPrecomputedArcFast(
+export function drawPrecomputedArcFast(
   g: Phaser.GameObjects.Graphics,
   cx: number,
   cy: number,
@@ -1111,20 +1165,79 @@ function drawPrecomputedArcFast(
   width: number,
   color: number,
   alpha: number,
+  clipBounds?: TurretClipBounds,
 ): void {
   const pts = table.length >> 1;
-  if (pts < 2 || r <= 0) {
+  if (
+    pts < 2 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
     return;
+  }
+  const halfW = width * 0.5;
+  const innerR = Math.max(0.5, r - halfW);
+  const outerR = r + halfW;
+  const boundR = Math.max(innerR, outerR);
+  let useClip = false;
+  let minX = 0;
+  let maxX = 0;
+  let minY = 0;
+  let maxY = 0;
+  if (clipBounds !== undefined) {
+    minX = clipBounds.minX;
+    maxX = clipBounds.maxX;
+    minY = clipBounds.minY;
+    maxY = clipBounds.maxY;
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxY) ||
+      !(minX < maxX) ||
+      !(minY < maxY) ||
+      cx + boundR <= minX ||
+      cx - boundR >= maxX ||
+      cy + boundR <= minY ||
+      cy - boundR >= maxY
+    ) {
+      return;
+    }
+    useClip =
+      cx - boundR < minX ||
+      cx + boundR > maxX ||
+      cy - boundR < minY ||
+      cy + boundR > maxY;
   }
   if (typeof g.fillTriangle === 'function') {
     g.fillStyle(color, alpha);
-    const halfW = width * 0.5;
-    const innerR = Math.max(0.5, r - halfW);
-    const outerR = r + halfW;
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
     let prevOutX = cx + table[0]! * outerR;
     let prevOutY = cy + table[1]! * outerR;
+    if (useClip) {
+      for (let i = 1; i < pts; i += 1) {
+        const ux = table[i * 2]!;
+        const uy = table[i * 2 + 1]!;
+        const inX = cx + ux * innerR;
+        const inY = cy + uy * innerR;
+        const outX = cx + ux * outerR;
+        const outY = cy + uy * outerR;
+        fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
+        fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
+        prevInX = inX;
+        prevInY = inY;
+        prevOutX = outX;
+        prevOutY = outY;
+      }
+      return;
+    }
     for (let i = 1; i < pts; i += 1) {
       const ux = table[i * 2]!;
       const uy = table[i * 2 + 1]!;
@@ -6768,21 +6881,30 @@ export class AshtideScene extends Phaser.Scene {
             this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.accessibility);
           } else {
             const preSnap = this.preStepAsherById.get(ev.targetId);
+            const preSnapSplitCount =
+              preSnap !== undefined &&
+              Number.isFinite(preSnap.splitCount) &&
+              preSnap.splitCount > 0
+                ? Math.trunc(preSnap.splitCount)
+                : 0;
             const isSplitterKill =
               ev.kind === 'fissure-husk' ||
               ev.kind === 'cinder-brood' ||
               (preSnap !== undefined &&
                 preSnap.splitIntoId !== undefined &&
-                preSnap.splitCount > 0);
+                preSnapSplitCount > 0);
             if (isSplitterKill) {
-              const splitCount =
-                preSnap !== undefined && preSnap.splitCount > 0
-                  ? preSnap.splitCount <= 2
-                    ? 2
-                    : 3
+              const rawExtraOffspring = this.sim.cardMods.splitterExtraOffspring;
+              const extraOffspring = Number.isFinite(rawExtraOffspring)
+                ? Math.max(0, Math.trunc(rawExtraOffspring))
+                : 0;
+              const baseSplit =
+                preSnapSplitCount > 0
+                  ? preSnapSplitCount
                   : ev.kind === 'cinder-brood'
                     ? 2
                     : 3;
+              const splitCount: 2 | 3 = baseSplit + extraOffspring <= 2 ? 2 : 3;
               this.hordeSpecialFx.triggerSplitterRupture(
                 ev.x,
                 ev.y,
@@ -11524,7 +11646,7 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH[8] = cx - ro * 0.96;
         HULL_VERTS_SCRATCH[9] = cy + ro * 0.14;
         g.fillStyle(hullStroke, 1);
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
         HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
         HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
@@ -11537,7 +11659,7 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
         HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
         g.fillStyle(hullFill, 1);
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5);
+        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
         g.fillStyle(hullFill, 1);
         g.lineStyle(1.8, hullStroke, 1);
@@ -11565,7 +11687,7 @@ export class AshtideScene extends Phaser.Scene {
       const spineW = Math.max(3, r * 0.42);
       const spineH = Math.max(4, r * 0.68);
       g.fillStyle(lodStyle.spineColor, 0.92);
-      g.fillRect(cx - spineW * 0.5, cy - r * 0.54, spineW, spineH);
+      fillClippedRectFast(g, cx - spineW * 0.5, cy - r * 0.54, spineW, spineH, WORLD_HIGHWAY_CLIP_BOUNDS);
       if (
         lodStyle.isSpitter ||
         lodStyle.isSplitter ||
@@ -11576,7 +11698,7 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         const sacSize = Math.max(3, r * 0.34);
         g.fillStyle(lodStyle.accentColor, 0.95);
-        g.fillRect(cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize);
+        fillClippedRectFast(g, cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
       if (lodStyle.isHeavyShield && asher.shield > 0) {
         const heavyShieldEdgeColor =
@@ -11585,22 +11707,22 @@ export class AshtideScene extends Phaser.Scene {
             : 0x5ea3cc;
         const heavyShieldEdgeAlpha = 0.88 + 0.07 * asherFlashIntensity;
         g.fillStyle(0x1e293b, 0.96);
-        g.fillRect(cx - r * 0.68, cy + r * 0.84, r * 1.36, 4);
+        fillClippedRectFast(g, cx - r * 0.68, cy + r * 0.84, r * 1.36, 4, WORLD_HIGHWAY_CLIP_BOUNDS);
         g.fillStyle(heavyShieldEdgeColor, heavyShieldEdgeAlpha);
-        g.fillRect(cx - r * 0.64, cy + r * 0.96, r * 1.28, 2);
+        fillClippedRectFast(g, cx - r * 0.64, cy + r * 0.96, r * 1.28, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
       const lodEyeSize = Math.max(2.2, r * 0.24);
       const lodEyeSpan = Math.max(2.6, r * 0.34);
       g.fillStyle(lodStyle.eyeColor, 1);
-      g.fillRect(cx - lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize);
-      g.fillRect(cx + lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize);
+      fillClippedRectFast(g, cx - lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, WORLD_HIGHWAY_CLIP_BOUNDS);
       if (this.isProtectedByBulwarkEmitter(asher)) {
         const bTone = this.bulwarkToneScratch;
         const chevW = r * 0.58;
         const chevY = cy - (r + 1.8) * 0.82 - 5.5;
         const chevAlpha = Math.max(0.64, bTone.memberRimAlpha);
-        fillThickLineFast(g, cx - chevW, chevY + 3, cx, chevY - 3, 1.8, bTone.memberRimColor, chevAlpha);
-        fillThickLineFast(g, cx, chevY - 3, cx + chevW, chevY + 3, 1.8, bTone.memberRimColor, chevAlpha);
+        fillThickLineFast(g, cx - chevW, chevY + 3, cx, chevY - 3, 1.8, bTone.memberRimColor, chevAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillThickLineFast(g, cx, chevY - 3, cx + chevW, chevY + 3, 1.8, bTone.memberRimColor, chevAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
 
       if (this.hitFlashController.activeCount > 0) {
@@ -11614,7 +11736,7 @@ export class AshtideScene extends Phaser.Scene {
           if (whiteAlpha > 0.01) {
             g.fillStyle(0xfffdf7, whiteAlpha);
             if (hasFastTri) {
-              fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5);
+              fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
             } else {
               g.fillPath();
             }
@@ -11744,6 +11866,7 @@ export class AshtideScene extends Phaser.Scene {
           wThick,
           eTone.wakeColor,
           eTone.wakeAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
         );
         fillThickLineFast(
           g,
@@ -11754,6 +11877,7 @@ export class AshtideScene extends Phaser.Scene {
           wThick,
           eTone.wakeColor,
           eTone.wakeAlpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
     }
@@ -11798,16 +11922,17 @@ export class AshtideScene extends Phaser.Scene {
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
         if (hasFastTri) {
-          fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketW, marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketW, marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketW, marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketW, marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketW, marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketW, marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketW, marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketW, marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92);
-          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92);
+          const eliteClipBounds = !isWarden ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined;
+          fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
+          fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
+          fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
+          fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
+          fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
+          fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
+          fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
+          fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketW, marker.rimColor, bracketAlpha, eliteClipBounds);
+          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92, eliteClipBounds);
+          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92, eliteClipBounds);
         } else {
           g.lineStyle(bracketW, marker.rimColor, bracketAlpha);
           g.beginPath();
@@ -11847,17 +11972,14 @@ export class AshtideScene extends Phaser.Scene {
         stride,
         HULL_VERTS_SCRATCH,
       );
-      const hullClipBounds =
-        asher.kind === 'slag-aegis' || asher.kind === 'scorch-hexer'
-          ? WORLD_HIGHWAY_CLIP_BOUNDS
-          : undefined;
+      const hullClipBounds = !isWarden ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined;
       g.fillStyle(hullStroke, 1);
       if (isArmored) {
         fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else if (asher.kind === 'scorch-hexer') {
         fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else {
-        fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
+        fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       }
       // Keep inner hull vertices cached in HULL_VERTS_SCRATCH for optional hit-flash overlay below
       vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
@@ -11867,7 +11989,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (asher.kind === 'scorch-hexer') {
         fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       } else {
-        fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
+        fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
       }
     } else {
       vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
@@ -12832,24 +12954,25 @@ export class AshtideScene extends Phaser.Scene {
         cy + r * 0.94,
         cx - r * 0.42,
         cy + r * 0.08,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
 
       // Rear notched thruster ember exhaust
       g.fillStyle(0xf97316, 0.9);
-      g.fillRect(cx - r * 0.22, cy - r * 0.78, r * 0.44, r * 0.2);
+      fillClippedRectFast(g, cx - r * 0.22, cy - r * 0.78, r * 0.44, r * 0.2, WORLD_HIGHWAY_CLIP_BOUNDS);
       g.fillStyle(0xfef08a, 0.95);
-      g.fillRect(cx - r * 0.1, cy - r * 0.74, r * 0.2, r * 0.12);
+      fillClippedRectFast(g, cx - r * 0.1, cy - r * 0.74, r * 0.2, r * 0.12, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       // Bright yellow twin forward headlight eyes (crisp rects, zero earcut)
       const eyeR = Math.max(2, r * 0.15);
       const eyeD = eyeR * 2;
       const hiD = Math.max(1.6, eyeR * 0.9);
       g.fillStyle(0xfef08a, 1);
-      g.fillRect(cx - r * 0.22 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD);
-      g.fillRect(cx + r * 0.22 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD);
+      fillClippedRectFast(g, cx - r * 0.22 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + r * 0.22 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
       g.fillStyle(0xffffff, 1);
-      g.fillRect(cx - r * 0.22 - hiD * 0.5, cy + r * 0.38 - hiD * 0.5, hiD, hiD);
-      g.fillRect(cx + r * 0.22 - hiD * 0.5, cy + r * 0.38 - hiD * 0.5, hiD, hiD);
+      fillClippedRectFast(g, cx - r * 0.22 - hiD * 0.5, cy + r * 0.38 - hiD * 0.5, hiD, hiD, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + r * 0.22 - hiD * 0.5, cy + r * 0.38 - hiD * 0.5, hiD, hiD, WORLD_HIGHWAY_CLIP_BOUNDS);
     } else if (asher.kind === 'slag-aegis') {
       drawSlagAegisDetailOverlay(
         g,
@@ -12864,7 +12987,7 @@ export class AshtideScene extends Phaser.Scene {
         WORLD_HIGHWAY_CLIP_BOUNDS,
       );
     } else if (isArmored) {
-      // Steel-blue heavy shoulder armor plates (nested fillRects, zero strokeRect/batchLine)
+      // Steel-blue heavy shoulder armor plates (nested highway-clipped fillRects, zero strokeRect/batchLine)
       const leftPadX = cx - r * 1.08;
       const leftPadY = cy - r * 0.38 - stride * 0.3;
       const rightPadX = cx + r * 0.8;
@@ -12872,11 +12995,11 @@ export class AshtideScene extends Phaser.Scene {
       const padW = r * 0.28;
       const padH = r * 0.84;
       g.fillStyle(0x1e293b, 1);
-      g.fillRect(leftPadX - 1.2, leftPadY - 1.2, padW + 2.4, padH + 2.4);
-      g.fillRect(rightPadX - 1.2, rightPadY - 1.2, padW + 2.4, padH + 2.4);
+      fillClippedRectFast(g, leftPadX - 1.2, leftPadY - 1.2, padW + 2.4, padH + 2.4, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, rightPadX - 1.2, rightPadY - 1.2, padW + 2.4, padH + 2.4, WORLD_HIGHWAY_CLIP_BOUNDS);
       g.fillStyle(0x94a3b8, 0.95);
-      g.fillRect(leftPadX, leftPadY, padW, padH);
-      g.fillRect(rightPadX, rightPadY, padW, padH);
+      fillClippedRectFast(g, leftPadX, leftPadY, padW, padH, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, rightPadX, rightPadY, padW, padH, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       // Central reinforced downward-chevron carapace
       CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.56;
@@ -12890,11 +13013,11 @@ export class AshtideScene extends Phaser.Scene {
       CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.56;
       CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.24;
       g.fillStyle(0x334155, 1);
-      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
+      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       // Downward-pointing dorsal armor chevron line (WCAG 1.4.11: 3.66:1 vs #334155 carapace)
-      fillThickLineFast(g, cx - r * 0.42, cy - r * 0.22, cx, cy + r * 0.14, 2, 0x94a3b8, 0.92);
-      fillThickLineFast(g, cx, cy + r * 0.14, cx + r * 0.42, cy - r * 0.22, 2, 0x94a3b8, 0.92);
+      fillThickLineFast(g, cx - r * 0.42, cy - r * 0.22, cx, cy + r * 0.14, 2, 0x94a3b8, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillThickLineFast(g, cx, cy + r * 0.14, cx + r * 0.42, cy - r * 0.22, 2, 0x94a3b8, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       const isBulwarkWarder =
         asher.kind === 'ash-warder' ||
@@ -12915,6 +13038,7 @@ export class AshtideScene extends Phaser.Scene {
           cy - r * 0.14 + emitR + 1.5,
           cx - emitR - 1.5,
           cy - r * 0.14,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
         );
         g.fillStyle(0x67e8f9, 0.95);
         fillQuadFast(
@@ -12927,21 +13051,22 @@ export class AshtideScene extends Phaser.Scene {
           cy - r * 0.14 + emitR,
           cx - emitR,
           cy - r * 0.14,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
         );
         g.fillStyle(0x67e8f9, 1);
-        g.fillRect(cx - r * 0.46, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18));
-        g.fillRect(cx + r * 0.12, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18));
+        fillClippedRectFast(g, cx - r * 0.46, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18), WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillClippedRectFast(g, cx + r * 0.12, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18), WORLD_HIGHWAY_CLIP_BOUNDS);
         g.fillStyle(0xecfeff, 0.95);
-        g.fillRect(cx - r * 0.36, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
-        g.fillRect(cx + r * 0.22, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
+        fillClippedRectFast(g, cx - r * 0.36, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08), WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillClippedRectFast(g, cx + r * 0.22, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08), WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
         // Twin glowing coral-red ocular visors (WCAG 1.4.11: 3.99:1 vs #475569 hull, 5.46:1 vs #334155 carapace)
         g.fillStyle(0xfca5a5, 1);
-        g.fillRect(cx - r * 0.46, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18));
-        g.fillRect(cx + r * 0.12, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18));
+        fillClippedRectFast(g, cx - r * 0.46, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18), WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillClippedRectFast(g, cx + r * 0.12, cy + r * 0.32, r * 0.34, Math.max(3.5, r * 0.18), WORLD_HIGHWAY_CLIP_BOUNDS);
         g.fillStyle(0xfecaca, 0.95);
-        g.fillRect(cx - r * 0.36, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
-        g.fillRect(cx + r * 0.22, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08));
+        fillClippedRectFast(g, cx - r * 0.36, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08), WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillClippedRectFast(g, cx + r * 0.22, cy + r * 0.36, r * 0.14, Math.max(1.8, r * 0.08), WORLD_HIGHWAY_CLIP_BOUNDS);
       }
     } else if (asher.kind === 'scorch-hexer') {
       drawScorchHexerDetailOverlay(
@@ -12971,36 +13096,36 @@ export class AshtideScene extends Phaser.Scene {
       CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.58;
       CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.14;
       g.fillStyle(isHeatHexer ? 0x3b231e : 0x263329, 1);
-      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
+      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       if (isHeatHexer) {
         g.fillStyle(
           flashVisible ? lerpColor(0xd99226, 0xfb923c, asherFlashIntensity) : 0xd99226,
           0.92,
         );
-        fillPolyDisk(g, cx, cy - r * 0.16, Math.max(4, r * 0.38), 8);
+        fillPolyDisk(g, cx, cy - r * 0.16, Math.max(4, r * 0.38), 8, WORLD_HIGHWAY_CLIP_BOUNDS);
         g.fillStyle(
           flashVisible ? lerpColor(0xd99226, 0xfef08a, asherFlashIntensity) : 0xd99226,
           0.95,
         );
-        fillPolyDisk(g, cx, cy - r * 0.18, Math.max(2.2, r * 0.2), 6);
+        fillPolyDisk(g, cx, cy - r * 0.18, Math.max(2.2, r * 0.2), 6, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
         // Translucent pulsing acid-lime venom sac (WCAG >= 4.5:1 vs dark carapace)
         g.fillStyle(0x84cc16, 0.92);
-        fillPolyDisk(g, cx, cy - r * 0.16, Math.max(4, r * 0.38), 8);
+        fillPolyDisk(g, cx, cy - r * 0.16, Math.max(4, r * 0.38), 8, WORLD_HIGHWAY_CLIP_BOUNDS);
         g.fillStyle(flashVisible ? 0xd9f99d : 0xa3e635, 0.95);
-        fillPolyDisk(g, cx, cy - r * 0.18, Math.max(2.2, r * 0.2), 6);
+        fillPolyDisk(g, cx, cy - r * 0.18, Math.max(2.2, r * 0.2), 6, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
 
       // Forward glowing eyes
       const eyeR = Math.max(2.2, r * 0.15);
       const eyeD = eyeR * 2;
       g.fillStyle(isHeatHexer ? 0xfb923c : 0xa3e635, 1);
-      g.fillRect(cx - r * 0.34 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD);
-      g.fillRect(cx + r * 0.34 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD);
+      fillClippedRectFast(g, cx - r * 0.34 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + r * 0.34 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
       g.fillStyle(isHeatHexer ? 0xffedd5 : 0xecfccb, 1);
-      g.fillRect(cx - r * 0.34 - 1, cy + r * 0.34 - 1, 2, 2);
-      g.fillRect(cx + r * 0.34 - 1, cy + r * 0.34 - 1, 2, 2);
+      fillClippedRectFast(g, cx - r * 0.34 - 1, cy + r * 0.34 - 1, 2, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + r * 0.34 - 1, cy + r * 0.34 - 1, 2, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
     } else if (asher.archetype === 'splitter' || asher.kind === 'fissure-husk') {
       // Fissure-husk (3-way) / cinder-brood (2-way): cracked obsidian-violet carapace + pod blisters
       CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.56;
@@ -13014,28 +13139,40 @@ export class AshtideScene extends Phaser.Scene {
       CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.62;
       CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.12;
       g.fillStyle(0x32263d, 1);
-      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
+      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
-      // Glowing dorsal fissure lines + 2 or 3 pod blisters foreshadowing exact split count
-      fillThickLineFast(g, cx - r * 0.44, cy - r * 0.34, cx, cy + r * 0.04, 1.8, 0xc084fc, 0.92);
-      fillThickLineFast(g, cx, cy + r * 0.04, cx + r * 0.44, cy - r * 0.34, 1.8, 0xc084fc, 0.92);
+      // Glowing dorsal fissure lines + 2 or 3 pod blisters foreshadowing exact split count (including tide-split-harvest)
+      fillThickLineFast(g, cx - r * 0.44, cy - r * 0.34, cx, cy + r * 0.04, 1.8, 0xc084fc, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillThickLineFast(g, cx, cy + r * 0.04, cx + r * 0.44, cy - r * 0.34, 1.8, 0xc084fc, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS);
       const podR = Math.max(2.4, r * 0.16);
+      const rawExtraOffspring = this.sim?.cardMods?.splitterExtraOffspring;
+      const extraOffspring =
+        typeof rawExtraOffspring === 'number' && Number.isFinite(rawExtraOffspring)
+          ? Math.max(0, Math.trunc(rawExtraOffspring))
+          : 0;
+      const baseSplitCount =
+        asher.splitCount !== undefined && Number.isFinite(asher.splitCount) && asher.splitCount > 0
+          ? Math.trunc(asher.splitCount)
+          : asher.kind === 'cinder-brood'
+            ? 2
+            : 3;
+      const effectiveSplitCount = baseSplitCount + extraOffspring;
       g.fillStyle(0xe879f9, 0.95);
-      if (asher.splitCount === 2) {
-        fillPolyDisk(g, cx - r * 0.34, cy - r * 0.16, podR * 1.15, 6);
-        fillPolyDisk(g, cx + r * 0.34, cy - r * 0.16, podR * 1.15, 6);
+      if (effectiveSplitCount <= 2) {
+        fillPolyDisk(g, cx - r * 0.34, cy - r * 0.16, podR * 1.15, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillPolyDisk(g, cx + r * 0.34, cy - r * 0.16, podR * 1.15, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
-        fillPolyDisk(g, cx - r * 0.34, cy - r * 0.24, podR, 6);
-        fillPolyDisk(g, cx + r * 0.34, cy - r * 0.24, podR, 6);
-        fillPolyDisk(g, cx, cy + r * 0.02, podR * 1.1, 6);
+        fillPolyDisk(g, cx - r * 0.34, cy - r * 0.24, podR, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillPolyDisk(g, cx + r * 0.34, cy - r * 0.24, podR, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillPolyDisk(g, cx, cy + r * 0.02, podR * 1.1, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
 
       // Forward violet-magenta eyes
       const eyeR = Math.max(2.1, r * 0.15);
       const eyeD = eyeR * 2;
       g.fillStyle(0xe879f9, 1);
-      g.fillRect(cx - r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD);
-      g.fillRect(cx + r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD);
+      fillClippedRectFast(g, cx - r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + r * 0.3 - eyeR, cy + r * 0.34 - eyeR, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
     } else if (isMite) {
       // Ash-mite: agile compact insectoid core + twin bright gold skittering eyes
       g.fillStyle(0x292524, 1);
@@ -13049,11 +13186,12 @@ export class AshtideScene extends Phaser.Scene {
         cy + r * 0.72,
         cx - r * 0.56,
         cy,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
       const eyeD = Math.max(3.2, r * 0.36);
       g.fillStyle(0xfde047, 1);
-      g.fillRect(cx - r * 0.32 - eyeD * 0.5, cy + r * 0.22 - eyeD * 0.5, eyeD, eyeD);
-      g.fillRect(cx + r * 0.32 - eyeD * 0.5, cy + r * 0.22 - eyeD * 0.5, eyeD, eyeD);
+      fillClippedRectFast(g, cx - r * 0.32 - eyeD * 0.5, cy + r * 0.22 - eyeD * 0.5, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + r * 0.32 - eyeD * 0.5, cy + r * 0.22 - eyeD * 0.5, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
     } else {
       // Crawler / default: dorsal carapace ridge + downward eyes with white highlights
       CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.54;
@@ -13067,27 +13205,27 @@ export class AshtideScene extends Phaser.Scene {
       CARAPACE_VERTS_SCRATCH[8] = cx - r * 0.62;
       CARAPACE_VERTS_SCRATCH[9] = cy + r * 0.06;
       g.fillStyle(0x333842, 1);
-      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5);
+      fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       // Dorsal carapace chevron ridge pointing downward (WCAG 1.4.11: 3.92:1 vs #333842 carapace)
-      fillThickLineFast(g, cx - r * 0.4, cy - r * 0.32, cx, cy - r * 0.04, 1.5, 0x9ca3af, 0.88);
-      fillThickLineFast(g, cx, cy - r * 0.04, cx + r * 0.4, cy - r * 0.32, 1.5, 0x9ca3af, 0.88);
+      fillThickLineFast(g, cx - r * 0.4, cy - r * 0.32, cx, cy - r * 0.04, 1.5, 0x9ca3af, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillThickLineFast(g, cx, cy - r * 0.04, cx + r * 0.4, cy - r * 0.32, 1.5, 0x9ca3af, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       // Forward-gazing bright amber-orange eyes (WCAG 1.4.11: 3.36:1 vs #4e5460 hull) with crisp white highlight dots
       const eyeR = Math.max(2.3, r * 0.16);
       const eyeD = eyeR * 2;
       const hiD = Math.max(1.6, eyeR * 0.88);
       g.fillStyle(0xfb923c, 1);
-      g.fillRect(cx - r * 0.32 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD);
-      g.fillRect(cx + r * 0.32 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD);
+      fillClippedRectFast(g, cx - r * 0.32 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + r * 0.32 - eyeR, cy + r * 0.32 - eyeR, eyeD, eyeD, WORLD_HIGHWAY_CLIP_BOUNDS);
       g.fillStyle(0xffffff, 1);
-      g.fillRect(cx - r * 0.32 - hiD * 0.5, cy + r * 0.36 - hiD * 0.5, hiD, hiD);
-      g.fillRect(cx + r * 0.32 - hiD * 0.5, cy + r * 0.36 - hiD * 0.5, hiD, hiD);
+      fillClippedRectFast(g, cx - r * 0.32 - hiD * 0.5, cy + r * 0.36 - hiD * 0.5, hiD, hiD, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + r * 0.32 - hiD * 0.5, cy + r * 0.36 - hiD * 0.5, hiD, hiD, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       if (asher.armor > 0) {
         g.fillStyle(0x94a3b8, 0.9);
-        g.fillRect(cx - r * 1.02, cy - r * 0.36, 3.5, r * 0.72);
-        g.fillRect(cx + r * 1.02 - 3.5, cy - r * 0.36, 3.5, r * 0.72);
+        fillClippedRectFast(g, cx - r * 1.02, cy - r * 0.36, 3.5, r * 0.72, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillClippedRectFast(g, cx + r * 1.02 - 3.5, cy - r * 0.36, 3.5, r * 0.72, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
     }
 
@@ -13101,11 +13239,11 @@ export class AshtideScene extends Phaser.Scene {
       );
       const coreBaseR = Math.max(3.6, r * 0.36) * vTone.pulseScale;
       g.fillStyle(0x1b1412, 0.94);
-      fillPolyDisk(g, cx, cy - r * 0.08, coreBaseR + 1.8, 8);
+      fillPolyDisk(g, cx, cy - r * 0.08, coreBaseR + 1.8, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
       g.fillStyle(vTone.outerColor, vTone.outerAlpha);
-      fillPolyDisk(g, cx, cy - r * 0.08, coreBaseR, 8);
+      fillPolyDisk(g, cx, cy - r * 0.08, coreBaseR, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
       g.fillStyle(vTone.coreColor, vTone.coreAlpha);
-      fillPolyDisk(g, cx, cy - r * 0.08, coreBaseR * 0.54, 6);
+      fillPolyDisk(g, cx, cy - r * 0.08, coreBaseR * 0.54, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
       drawPrecomputedRingFast(
         g,
         cx,
@@ -13115,6 +13253,7 @@ export class AshtideScene extends Phaser.Scene {
         1.5,
         vTone.outerColor,
         vTone.outerAlpha,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
     }
 
@@ -13130,6 +13269,7 @@ export class AshtideScene extends Phaser.Scene {
         4.4,
         0x1c1412,
         0.94,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
       fillThickLineFast(
         g,
@@ -13140,6 +13280,7 @@ export class AshtideScene extends Phaser.Scene {
         4.4,
         0x1c1412,
         0.94,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
       fillThickLineFast(
         g,
@@ -13150,6 +13291,7 @@ export class AshtideScene extends Phaser.Scene {
         2.4,
         eTone.rimColor,
         eTone.rimAlpha,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
       fillThickLineFast(
         g,
@@ -13160,17 +13302,18 @@ export class AshtideScene extends Phaser.Scene {
         2.4,
         eTone.rimColor,
         eTone.rimAlpha,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
       const ventW = Math.max(3.6, r * 0.24);
       const ventH = Math.max(5.2, r * 0.36);
       const ventOffX = r * 0.42;
       const ventY = cy - r * 0.36;
       g.fillStyle(0x1c1412, 0.95);
-      g.fillRect(cx - ventOffX - ventW * 0.5 - 1.2, ventY - 1.2, ventW + 2.4, ventH + 2.4);
-      g.fillRect(cx + ventOffX - ventW * 0.5 - 1.2, ventY - 1.2, ventW + 2.4, ventH + 2.4);
+      fillClippedRectFast(g, cx - ventOffX - ventW * 0.5 - 1.2, ventY - 1.2, ventW + 2.4, ventH + 2.4, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + ventOffX - ventW * 0.5 - 1.2, ventY - 1.2, ventW + 2.4, ventH + 2.4, WORLD_HIGHWAY_CLIP_BOUNDS);
       g.fillStyle(eTone.ventColor, eTone.ventAlpha);
-      g.fillRect(cx - ventOffX - ventW * 0.5, ventY, ventW, ventH);
-      g.fillRect(cx + ventOffX - ventW * 0.5, ventY, ventW, ventH);
+      fillClippedRectFast(g, cx - ventOffX - ventW * 0.5, ventY, ventW, ventH, WORLD_HIGHWAY_CLIP_BOUNDS);
+      fillClippedRectFast(g, cx + ventOffX - ventW * 0.5, ventY, ventW, ventH, WORLD_HIGHWAY_CLIP_BOUNDS);
     }
 
     // Front energy shield arc OR heavy curved dark-steel + cyan-edged front tower-shield slab (zero strokePath)
@@ -13190,20 +13333,21 @@ export class AshtideScene extends Phaser.Scene {
             ? lerpColor(0xd99226, 0xfde68a, asherFlashIntensity)
             : 0xd99226;
         const heavyStudAlpha = 0.9 + 0.06 * asherFlashIntensity;
-        drawPrecomputedArcFast(g, cx, slabCy, slabR, TOWER_SHIELD_ARC_UNIT_8, 7.2, 0x1e293b, 0.96);
-        drawPrecomputedArcFast(g, cx, slabCy, slabR - 0.5, TOWER_SHIELD_ARC_UNIT_8, 3.6, 0x475569, 0.95);
-        drawPrecomputedArcFast(g, cx, slabCy, slabR + 2.7, TOWER_SHIELD_ARC_UNIT_8, 2.4, heavyEdgeColor, heavyEdgeAlpha);
+        drawPrecomputedArcFast(g, cx, slabCy, slabR, TOWER_SHIELD_ARC_UNIT_8, 7.2, 0x1e293b, 0.96, WORLD_HIGHWAY_CLIP_BOUNDS);
+        drawPrecomputedArcFast(g, cx, slabCy, slabR - 0.5, TOWER_SHIELD_ARC_UNIT_8, 3.6, 0x475569, 0.95, WORLD_HIGHWAY_CLIP_BOUNDS);
+        drawPrecomputedArcFast(g, cx, slabCy, slabR + 2.7, TOWER_SHIELD_ARC_UNIT_8, 2.4, heavyEdgeColor, heavyEdgeAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
         const studY = slabCy + slabR;
         g.fillStyle(heavyStudColor, heavyStudAlpha);
-        fillQuadFast(g, cx, studY - 3.2, cx + 3.2, studY, cx, studY + 3.2, cx - 3.2, studY);
+        fillQuadFast(g, cx, studY - 3.2, cx + 3.2, studY, cx, studY + 3.2, cx - 3.2, studY, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
         const shieldRadius = r + (isWarden ? 7 : 5);
         const shieldCy = cy + r * 0.08;
         const arcTable = isWarden ? SHIELD_ARC_UNIT_10 : SHIELD_ARC_UNIT_6;
         const shieldRimColor = isWarden && !flashVisible ? 0x5ea3cc : 0x7dd3fc;
         const shieldRimAlpha = isWarden && !flashVisible ? 0.92 : 0.96;
-        drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius + 0.5, arcTable, 5.2, 0x38bdf8, isWarden && !flashVisible ? 0.22 : 0.3);
-        drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius, arcTable, 2.4, shieldRimColor, shieldRimAlpha);
+        const shieldClipBounds = !isWarden ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined;
+        drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius + 0.5, arcTable, 5.2, 0x38bdf8, isWarden && !flashVisible ? 0.22 : 0.3, shieldClipBounds);
+        drawPrecomputedArcFast(g, cx, shieldCy, shieldRadius, arcTable, 2.4, shieldRimColor, shieldRimAlpha, shieldClipBounds);
       }
     }
 
@@ -13219,6 +13363,7 @@ export class AshtideScene extends Phaser.Scene {
         2.2,
         bTone.memberRimColor,
         bTone.memberRimAlpha,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
       const apexY = cy - r - 8.5;
       fillThickLineFast(
@@ -13230,6 +13375,7 @@ export class AshtideScene extends Phaser.Scene {
         2.0,
         bTone.memberRimColor,
         bTone.memberRimAlpha,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
       fillThickLineFast(
         g,
@@ -13240,6 +13386,7 @@ export class AshtideScene extends Phaser.Scene {
         2.0,
         bTone.memberRimColor,
         bTone.memberRimAlpha,
+        WORLD_HIGHWAY_CLIP_BOUNDS,
       );
     }
 
@@ -13264,7 +13411,14 @@ export class AshtideScene extends Phaser.Scene {
           } else if (asher.kind === 'scorch-hexer') {
             fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, WORLD_HIGHWAY_CLIP_BOUNDS);
           } else {
-            fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount);
+            fillTriangleFan(
+              g,
+              cx,
+              cy,
+              HULL_VERTS_SCRATCH,
+              vCount,
+              !isWarden ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+            );
           }
         }
         if (controlledFlash.nonFlashCueAlpha > 0.01) {
@@ -14780,10 +14934,10 @@ export class AshtideScene extends Phaser.Scene {
         );
         if (bolt.variant === 'heat') {
           const diamondR = Math.max(5, bolt.impactRadius * 0.62);
-          const diamondColor = flashVisible ? bolt.coreColor : 0xeab34c;
-          const diamondAlpha = flashVisible
-            ? bolt.impactAlpha
-            : Math.min(0.76, bolt.impactAlpha * 1.12);
+          const effFlash = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+          const diamondColor =
+            effFlash > 0 ? lerpColor(0xeab34c, bolt.coreColor, effFlash) : 0xeab34c;
+          const diamondAlpha = bolt.impactAlpha;
           const tx = bolt.targetX;
           const ty = bolt.targetY;
           fillThickLineFast(
