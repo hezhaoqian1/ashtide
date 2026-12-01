@@ -797,7 +797,10 @@ function findCasingBypassAlignedTarget(state: SimState): Asher | null {
         continue;
       }
       const b = ashers[j]!;
-      if (!isAsherEngageable(state, b) || (b.shield <= 0 && b.armor <= 0)) {
+      if (
+        !isAsherEngageable(state, b) ||
+        (b.shield <= 0 && b.armor <= 0 && !b.isBoss && b.archetype !== 'armored')
+      ) {
         continue;
       }
       const bx = b.x - tx;
@@ -1124,7 +1127,7 @@ function selectPrimaryTarget(
   let closestThreat: Asher | null = null;
 
   const isProtected = (a: Asher | null): boolean =>
-    a !== null && (a.shield > 0 || a.armor > 0);
+    a !== null && (a.shield > 0 || a.armor > 0 || a.isBoss || a.archetype === 'armored');
 
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -1413,6 +1416,7 @@ export function chooseExpansionBotInput(
 
   const hasRedlineGov = em?.hasRedlineGovernor === true;
   const hasGearshift = em?.hasGearshiftSurge === true;
+  const hasEmber = em?.hasEmberDetonator === true;
   const hasAegis = em?.hasAegisDischarge === true;
   const hasShoulder = em?.hasShoulderAutocannon === true;
   const hasQuench = em?.hasQuenchDischarge === true;
@@ -1545,26 +1549,12 @@ export function chooseExpansionBotInput(
   // because dropping into Tier 0 would fire Quench and disarm #16's ventBarrierArmed.
   const passiveCoolTierForVent: ThrottleTier = quenchReady ? turret.throttleTier : 0;
 
-  // #36 Ember Detonator: actively hold fire for 32 ticks when >= 8 charges are live,
-  // and keep holding holdFire: false during overheat when live charges exist so overheat
-  // ticks count toward the 30-tick mass detonation.
-  if (em !== undefined && em.hasEmberDetonator === true) {
+  // #36 Ember Detonator: voluntarily release fire (holdFire: false) while NOT overheated
+  // when >= 8 charges are live, #16 vent synergy is armed, or heat approaches overheat with >= 4 charges.
+  // Never rely on overheat ticks to detonate #36 (overheat only triggers 0.50x overload with 0 burn zones).
+  if (hasEmber && em !== undefined) {
     const liveCharges = em.globalEmberChargeCount ?? 0;
     if (turret.overheated) {
-      if (liveCharges > 0) {
-        if (botState !== null && botState.emberDetonateHoldTicksLeft > 0) {
-          botState.emberDetonateHoldTicksLeft = Math.max(
-            0,
-            botState.emberDetonateHoldTicksLeft - 1,
-          );
-        }
-        return {
-          aimX,
-          aimY,
-          holdFire: false,
-          throttleTier: 0,
-        };
-      }
       if (botState !== null) {
         botState.emberDetonateHoldTicksLeft = 0;
       }
@@ -1581,6 +1571,7 @@ export function chooseExpansionBotInput(
         hasShieldRoom &&
         heatRatio >= ventArmPct / 100 &&
         liveCharges >= 4;
+      const preOverheatDetonate = heatRatio >= 0.88 && liveCharges >= 4 && !hasUrgent;
 
       if (holdActive) {
         const keepHoldingForVent =
@@ -1607,7 +1598,11 @@ export function chooseExpansionBotInput(
             throttleTier: keepHoldingForVent ? passiveCoolTierForVent : 0,
           };
         }
-      } else if (liveCharges >= EMBER_MASS_DETONATE_THRESHOLD || synergyVentReady) {
+      } else if (
+        liveCharges >= EMBER_MASS_DETONATE_THRESHOLD ||
+        synergyVentReady ||
+        preOverheatDetonate
+      ) {
         if (botState !== null) {
           botState.emberDetonateHoldTicksLeft = EMBER_HOLD_FIRE_TICKS - 1;
           if (synergyVentReady) {
@@ -1881,8 +1876,11 @@ export function chooseExpansionBotInput(
     if (hasRedlineGov && effectiveHeat + predicted >= hardLimitHeat) {
       holdFire = false;
       tier = 0;
-    } else if (hasShoulder && effectiveHeat + predicted >= maxHeat * 0.98) {
-      // #55 stops unloading during overheat: hold fire briefly before crossing 100% heat
+    } else if (
+      (hasShoulder || (hasEmber && (em?.globalEmberChargeCount ?? 0) > 0)) &&
+      effectiveHeat + predicted >= maxHeat * 0.98
+    ) {
+      // #55 stops unloading and #36 only triggers weak 0.50x no-burn overload during overheat: release fire before crossing 100% heat
       holdFire = false;
       tier = 0;
     } else if (bossHeatFlare && hasRedlineGov && heatRatio >= 0.74 && !willTriggerQuench) {
@@ -1989,8 +1987,8 @@ function scoreRuleCardTurretAffinity(
       affinity += stats.critMultiplier >= 1.7 ? 0.35 : stats.critMultiplier <= 1.6 ? -0.25 : 0;
       break;
     case 'chassis-redline-governor':
-      affinity +=
-        stats.pierce >= 4 || turretDef.delivery === 'delayed_mortar' ? 0.2 : -0.4;
+      // Zero-centered across 5 eligible turrets (excludedTurrets: cinderlob; 3 pierce >= 4 vs 2 < 4)
+      affinity += stats.pierce >= 4 ? 0.2 : -0.3;
       if (state.cardMods.coldBoreColdThreshold > 0 || state.cardMods.overheatBlastDamage > 0) {
         affinity -= 1.5;
       }
@@ -2026,8 +2024,8 @@ function scoreRuleCardTurretAffinity(
       affinity += heatPerSec >= 24 ? 0.35 : -0.35;
       break;
     case 'ballistics-casing-bypass':
-      // Zero-centered across all 6 turrets: favors lower armor-shred turrets (3 < 0.40 vs 3 >= 0.40)
-      affinity += stats.armorShred < 0.4 ? 0.35 : -0.35;
+      // Zero-centered across 5 eligible turrets (excludedTurrets: cinderlob; 2 armorShred < 0.40 vs 3 >= 0.40)
+      affinity += stats.armorShred < 0.4 ? 0.36 : -0.24;
       if (
         state.cardMods.salvageHullHealOnBreak > 0 ||
         state.cardMods.salvageNearbyShieldStripRatio > 0
@@ -2036,18 +2034,18 @@ function scoreRuleCardTurretAffinity(
       }
       break;
     case 'ballistics-scorch-fuel-air':
-      // Zero-centered base fit (cinderlob +0.75 vs 5 others -0.15 => 0.00 mean); bonus when #36 provides BurnZones
+      // Balanced turret fit (+0.35 on cinderlob, +0.20 on other turrets with #36) to avoid AUTO_PICK inflation
       if (stats.burnDps > 0) {
-        affinity += 0.75;
-      } else if (state.expansionMods?.hasEmberDetonator === true) {
         affinity += 0.35;
+      } else if (state.expansionMods?.hasEmberDetonator === true) {
+        affinity += 0.2;
       } else {
         affinity -= 0.15;
       }
       break;
     case 'ballistics-pain-shackle':
-      // Zero-centered across 5 eligible turrets (3 <= 0.41 armorShred at +0.24 vs 2 > 0.41 at -0.36 => 0.00 mean)
-      affinity += stats.armorShred <= 0.41 ? 0.24 : -0.36;
+      // Zero-centered across 4 eligible turrets (excludedTurrets: cinderlob, ridgebreaker; 2 < 0.40 vs 2 >= 0.40)
+      affinity += stats.armorShred < 0.4 ? 0.25 : -0.25;
       break;
     case 'survival-kinetic-bulwark-slam':
       // Zero-centered across all 6 turrets: favors low-knockback turrets (3 <= 10 vs 3 > 10)
@@ -2132,7 +2130,9 @@ export function chooseDraftCardIndex(
         }
         effectivePartnerCount += 1;
       }
-      const synergyBonus = effectivePartnerCount * 2.5;
+      const synergyBonusPerPartner =
+        choice.id === 'ballistics-scorch-fuel-air' ? 1.1 : 2.5;
+      const synergyBonus = effectivePartnerCount * synergyBonusPerPartner;
 
       // Mild archetype cohesion bonus
       const choiceMeta = getCardVisualMeta(choice.id);

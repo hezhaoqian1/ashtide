@@ -369,6 +369,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, link.bId);
     h = hashInt32(h, link.remainingTicks);
     h = hashInt32(h, link.maxTicks);
+    h = hashInt32(h, link.cooldownTicksLeft ?? 0);
   }
 
   h = hashBool(h, state.enableUpgrades);
@@ -544,6 +545,7 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.arcArmorShred ?? 0);
   h = hashInt32(h, em?.arcDischargeCooldownDurationTicks ?? 0);
   h = hashInt32(h, em?.arcDischargeCooldownTicks ?? 0);
+  h = hashInt32(h, em?.lastArcDischargeTick ?? -1);
   h = hashBool(h, em?.hasAegisDischarge === true);
   h = hashFloat64(h, em?.aegisTideStartShield ?? 0);
   h = hashFloat64(h, em?.aegisMinMaxBarrier ?? 0);
