@@ -107,15 +107,24 @@ function validateCardEffect(
       if (!isFiniteNum(effect.countMultiplier) || effect.countMultiplier < 2) {
         errors.push(`${cardContext}[split_projectile]: countMultiplier must be >= 2`);
       }
-      if (!isFiniteNum(effect.spreadAddDeg) || effect.spreadAddDeg < 0) {
-        errors.push(`${cardContext}[split_projectile]: spreadAddDeg must be >= 0`);
+      if (!isFiniteNum(effect.spreadAddDeg) || effect.spreadAddDeg < 10) {
+        errors.push(`${cardContext}[split_projectile]: spreadAddDeg must be >= 10`);
       }
       const hasDownside = isFiniteNum(effect.damageMultiplier) && effect.damageMultiplier < 1;
       if (!isFiniteNum(effect.damageMultiplier) || effect.damageMultiplier <= 0 || effect.damageMultiplier >= 1) {
         errors.push(`${cardContext}[split_projectile]: damageMultiplier must be in (0, 1) to enforce trade-off`);
       }
-      if (!isFiniteNum(effect.pierceDelta)) {
-        errors.push(`${cardContext}[split_projectile]: pierceDelta must be finite`);
+      if (
+        isFiniteNum(effect.countMultiplier) &&
+        isFiniteNum(effect.damageMultiplier) &&
+        effect.countMultiplier * effect.damageMultiplier > 1.5 + 1e-9
+      ) {
+        errors.push(
+          `${cardContext}[split_projectile]: countMultiplier * damageMultiplier (${(effect.countMultiplier * effect.damageMultiplier).toFixed(3)}) must be <= 1.50 to prevent pure DPS stat-sticks`,
+        );
+      }
+      if (!isFiniteNum(effect.pierceDelta) || effect.pierceDelta > 0) {
+        errors.push(`${cardContext}[split_projectile]: pierceDelta must be finite and <= 0`);
       }
       if (!isFiniteNum(effect.blastRadiusMultiplier) || effect.blastRadiusMultiplier <= 0) {
         errors.push(`${cardContext}[split_projectile]: blastRadiusMultiplier must be > 0`);
@@ -159,32 +168,42 @@ function validateCardEffect(
     }
 
     case 'missing_hp_overdrive': {
-      if (!isFiniteNum(effect.fireRatePer10PctMissing) || effect.fireRatePer10PctMissing <= 0) {
-        errors.push(`${cardContext}[missing_hp_overdrive]: fireRatePer10PctMissing must be > 0`);
+      if (
+        !isFiniteNum(effect.fireRatePer10PctMissing) ||
+        effect.fireRatePer10PctMissing <= 0 ||
+        effect.fireRatePer10PctMissing > 0.25 + 1e-9
+      ) {
+        errors.push(`${cardContext}[missing_hp_overdrive]: fireRatePer10PctMissing must be in (0, 0.25]`);
       }
-      if (!isFiniteNum(effect.heatPerShotPer10PctMissing) || effect.heatPerShotPer10PctMissing < 0) {
-        errors.push(`${cardContext}[missing_hp_overdrive]: heatPerShotPer10PctMissing must be >= 0`);
+      if (!isFiniteNum(effect.heatPerShotPer10PctMissing) || effect.heatPerShotPer10PctMissing < 0.005 - 1e-9) {
+        errors.push(`${cardContext}[missing_hp_overdrive]: heatPerShotPer10PctMissing must be >= 0.005`);
       }
-      if (!isFiniteNum(effect.tideRepairMultiplier) || effect.tideRepairMultiplier < 0) {
-        errors.push(`${cardContext}[missing_hp_overdrive]: tideRepairMultiplier must be >= 0`);
+      if (
+        !isFiniteNum(effect.tideRepairMultiplier) ||
+        effect.tideRepairMultiplier < 0 ||
+        effect.tideRepairMultiplier > 0.65 + 1e-9
+      ) {
+        errors.push(`${cardContext}[missing_hp_overdrive]: tideRepairMultiplier must be in [0, 0.65]`);
       }
       const hasDownside =
-        (isFiniteNum(effect.heatPerShotPer10PctMissing) && effect.heatPerShotPer10PctMissing > 0) ||
-        (isFiniteNum(effect.tideRepairMultiplier) && effect.tideRepairMultiplier < 1);
+        isFiniteNum(effect.heatPerShotPer10PctMissing) &&
+        effect.heatPerShotPer10PctMissing >= 0.005 - 1e-9 &&
+        isFiniteNum(effect.tideRepairMultiplier) &&
+        effect.tideRepairMultiplier <= 0.65 + 1e-9;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[missing_hp_overdrive]: must impose heatPerShotPer10PctMissing > 0 or tideRepairMultiplier < 1`,
+          `${cardContext}[missing_hp_overdrive]: must impose both heatPerShotPer10PctMissing >= 0.005 and tideRepairMultiplier <= 0.65`,
         );
       }
       return { hasDownside };
     }
 
     case 'overheat_blast': {
-      if (!isFiniteNum(effect.damage) || effect.damage <= 0) {
-        errors.push(`${cardContext}[overheat_blast]: damage must be > 0`);
+      if (!isFiniteNum(effect.damage) || effect.damage <= 0 || effect.damage > 300) {
+        errors.push(`${cardContext}[overheat_blast]: damage must be in (0, 300]`);
       }
-      if (!isFiniteNum(effect.radius) || effect.radius <= 0 || effect.radius > ROAD_LENGTH) {
-        errors.push(`${cardContext}[overheat_blast]: radius must be in (0, ${ROAD_LENGTH}]`);
+      if (!isFiniteNum(effect.radius) || effect.radius <= 0 || effect.radius > 300) {
+        errors.push(`${cardContext}[overheat_blast]: radius must be in (0, 300]`);
       }
       if (!isFiniteNum(effect.knockback) || effect.knockback < 0) {
         errors.push(`${cardContext}[overheat_blast]: knockback must be >= 0`);
@@ -193,14 +212,15 @@ function validateCardEffect(
         errors.push(`${cardContext}[overheat_blast]: armorShred must be in [0, 1]`);
       }
       if (
-        effect.heatPerShotMultiplier !== undefined &&
-        (!isFiniteNum(effect.heatPerShotMultiplier) || effect.heatPerShotMultiplier <= 1)
+        effect.heatPerShotMultiplier === undefined ||
+        !isFiniteNum(effect.heatPerShotMultiplier) ||
+        effect.heatPerShotMultiplier < 1.03 - 1e-9
       ) {
-        errors.push(`${cardContext}[overheat_blast]: optional heatPerShotMultiplier must be > 1`);
+        errors.push(`${cardContext}[overheat_blast]: heatPerShotMultiplier is required and must be >= 1.03`);
       }
-      const hasDownside = isFiniteNum(effect.extraLockSec) && effect.extraLockSec > 0;
+      const hasDownside = isFiniteNum(effect.extraLockSec) && effect.extraLockSec >= 0.25 - 1e-9;
       if (!hasDownside) {
-        errors.push(`${cardContext}[overheat_blast]: extraLockSec must be > 0 to enforce trade-off`);
+        errors.push(`${cardContext}[overheat_blast]: extraLockSec must be >= 0.25 to enforce trade-off`);
       }
       return { hasDownside };
     }
@@ -209,11 +229,8 @@ function validateCardEffect(
       if (!isFiniteNum(effect.bounces) || !Number.isInteger(effect.bounces) || effect.bounces < 1) {
         errors.push(`${cardContext}[ricochet_on_hit]: bounces must be an integer >= 1`);
       }
-      if (!isFiniteNum(effect.searchRadius) || effect.searchRadius <= 0) {
-        errors.push(`${cardContext}[ricochet_on_hit]: searchRadius must be > 0`);
-      }
-      if (!isFiniteNum(effect.bouncedDamageMultiplier) || effect.bouncedDamageMultiplier <= 1) {
-        errors.push(`${cardContext}[ricochet_on_hit]: bouncedDamageMultiplier must be > 1`);
+      if (!isFiniteNum(effect.searchRadius) || effect.searchRadius <= 0 || effect.searchRadius > 120) {
+        errors.push(`${cardContext}[ricochet_on_hit]: searchRadius must be in (0, 120]`);
       }
       const hasDownside =
         isFiniteNum(effect.directDamageMultiplier) && effect.directDamageMultiplier < 1;
@@ -227,15 +244,25 @@ function validateCardEffect(
         );
       }
       if (
+        !isFiniteNum(effect.bouncedDamageMultiplier) ||
+        effect.bouncedDamageMultiplier <= 0 ||
+        (isFiniteNum(effect.directDamageMultiplier) &&
+          effect.bouncedDamageMultiplier <= effect.directDamageMultiplier + 1e-9)
+      ) {
+        errors.push(
+          `${cardContext}[ricochet_on_hit]: bouncedDamageMultiplier must strictly exceed directDamageMultiplier`,
+        );
+      }
+      if (
         isFiniteNum(effect.directDamageMultiplier) &&
         isFiniteNum(effect.bounces) &&
         isFiniteNum(effect.bouncedDamageMultiplier)
       ) {
         const totalRicochetMult =
           effect.directDamageMultiplier + effect.bounces * effect.bouncedDamageMultiplier;
-        if (totalRicochetMult > 1.7 + 1e-9) {
+        if (totalRicochetMult > 1.62 + 1e-9) {
           errors.push(
-            `${cardContext}[ricochet_on_hit]: combined direct + bounced multiplier (${totalRicochetMult.toFixed(3)}) must be <= 1.70 to avoid must-pick horde DPS domination`,
+            `${cardContext}[ricochet_on_hit]: combined direct + bounced multiplier (${totalRicochetMult.toFixed(3)}) must be <= 1.62 to avoid must-pick horde DPS domination`,
           );
         }
       }
@@ -467,15 +494,15 @@ function validateCardEffect(
     }
 
     case 'corpse_shrapnel_burst': {
-      if (!isFiniteNum(effect.radius) || effect.radius <= 0 || effect.radius > ROAD_LENGTH) {
-        errors.push(`${cardContext}[corpse_shrapnel_burst]: radius must be in (0, ${ROAD_LENGTH}]`);
+      if (!isFiniteNum(effect.radius) || effect.radius <= 0 || effect.radius > 60) {
+        errors.push(`${cardContext}[corpse_shrapnel_burst]: radius must be in (0, 60]`);
       }
       if (
         !isFiniteNum(effect.maxHpDamageRatio) ||
         effect.maxHpDamageRatio <= 0 ||
-        effect.maxHpDamageRatio > 1
+        effect.maxHpDamageRatio > 0.15 + 1e-9
       ) {
-        errors.push(`${cardContext}[corpse_shrapnel_burst]: maxHpDamageRatio must be in (0, 1]`);
+        errors.push(`${cardContext}[corpse_shrapnel_burst]: maxHpDamageRatio must be in (0, 0.15]`);
       }
       if (!isFiniteNum(effect.armorShred) || effect.armorShred < 0 || effect.armorShred > 1) {
         errors.push(`${cardContext}[corpse_shrapnel_burst]: armorShred must be in [0, 1]`);
@@ -490,10 +517,10 @@ function validateCardEffect(
       const hasDownside =
         isFiniteNum(effect.healthyTargetDamageMultiplier) &&
         effect.healthyTargetDamageMultiplier > 0 &&
-        effect.healthyTargetDamageMultiplier < 1;
+        effect.healthyTargetDamageMultiplier <= 0.85 + 1e-9;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[corpse_shrapnel_burst]: healthyTargetDamageMultiplier must be in (0, 1) to enforce trade-off`,
+          `${cardContext}[corpse_shrapnel_burst]: healthyTargetDamageMultiplier must be in (0, 0.85] to enforce trade-off`,
         );
       }
       return { hasDownside };
@@ -502,13 +529,13 @@ function validateCardEffect(
     case 'impact_snare_anchor': {
       if (
         !isFiniteNum(effect.slowSpeedMultiplier) ||
-        effect.slowSpeedMultiplier <= 0 ||
+        effect.slowSpeedMultiplier < 0.35 - 1e-9 ||
         effect.slowSpeedMultiplier >= 1
       ) {
-        errors.push(`${cardContext}[impact_snare_anchor]: slowSpeedMultiplier must be in (0, 1)`);
+        errors.push(`${cardContext}[impact_snare_anchor]: slowSpeedMultiplier must be in [0.35, 1)`);
       }
-      if (!isFiniteNum(effect.durationSec) || effect.durationSec <= 0) {
-        errors.push(`${cardContext}[impact_snare_anchor]: durationSec must be > 0`);
+      if (!isFiniteNum(effect.durationSec) || effect.durationSec <= 0 || effect.durationSec > 5.0 + 1e-9) {
+        errors.push(`${cardContext}[impact_snare_anchor]: durationSec must be in (0, 5.0]`);
       }
       const hasKnockbackDownside =
         isFiniteNum(effect.knockbackMultiplier) &&
@@ -522,10 +549,10 @@ function validateCardEffect(
       const hasDirectDamageDownside =
         isFiniteNum(effect.directDamageMultiplier) &&
         effect.directDamageMultiplier > 0 &&
-        effect.directDamageMultiplier < 1;
+        effect.directDamageMultiplier <= 0.96 + 1e-9;
       if (!hasDirectDamageDownside) {
         errors.push(
-          `${cardContext}[impact_snare_anchor]: directDamageMultiplier must be in (0, 1) to enforce trade-off`,
+          `${cardContext}[impact_snare_anchor]: directDamageMultiplier must be in (0, 0.96] to enforce trade-off`,
         );
       }
       return { hasDownside: hasKnockbackDownside && hasDirectDamageDownside };
@@ -534,11 +561,11 @@ function validateCardEffect(
     case 'long_range_acceleration': {
       const validNear =
         isFiniteNum(effect.nearThreshold) &&
-        effect.nearThreshold > 0 &&
+        effect.nearThreshold >= 200 &&
         effect.nearThreshold < ROAD_LENGTH;
       if (!validNear) {
         errors.push(
-          `${cardContext}[long_range_acceleration]: nearThreshold must be in (0, ${ROAD_LENGTH})`,
+          `${cardContext}[long_range_acceleration]: nearThreshold must be in [200, ${ROAD_LENGTH})`,
         );
       }
       const validFar =
@@ -555,23 +582,27 @@ function validateCardEffect(
           `${cardContext}[long_range_acceleration]: nearThreshold (${effect.nearThreshold}) must be < farThreshold (${effect.farThreshold})`,
         );
       }
-      if (!isFiniteNum(effect.farDamageMultiplier) || effect.farDamageMultiplier <= 1) {
-        errors.push(`${cardContext}[long_range_acceleration]: farDamageMultiplier must be > 1`);
+      if (
+        !isFiniteNum(effect.farDamageMultiplier) ||
+        effect.farDamageMultiplier <= 1 ||
+        effect.farDamageMultiplier > 1.4 + 1e-9
+      ) {
+        errors.push(`${cardContext}[long_range_acceleration]: farDamageMultiplier must be in (1, 1.40]`);
       }
       if (
         !isFiniteNum(effect.farCritChanceBonus) ||
         effect.farCritChanceBonus < 0 ||
-        effect.farCritChanceBonus > 1
+        effect.farCritChanceBonus > 0.2 + 1e-9
       ) {
-        errors.push(`${cardContext}[long_range_acceleration]: farCritChanceBonus must be in [0, 1]`);
+        errors.push(`${cardContext}[long_range_acceleration]: farCritChanceBonus must be in [0, 0.20]`);
       }
       const hasDownside =
         isFiniteNum(effect.nearDamageMultiplier) &&
         effect.nearDamageMultiplier > 0 &&
-        effect.nearDamageMultiplier < 1;
+        effect.nearDamageMultiplier <= 0.85 + 1e-9;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[long_range_acceleration]: nearDamageMultiplier must be in (0, 1) to enforce trade-off`,
+          `${cardContext}[long_range_acceleration]: nearDamageMultiplier must be in (0, 0.85] to enforce trade-off`,
         );
       }
       return { hasDownside };
@@ -584,10 +615,10 @@ function validateCardEffect(
       const hasDownside =
         isFiniteNum(effect.maxHpMultiplier) &&
         effect.maxHpMultiplier > 0 &&
-        effect.maxHpMultiplier < 1;
+        effect.maxHpMultiplier <= 0.92 + 1e-9;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[regenerating_aegis_plate]: maxHpMultiplier must be in (0, 1) to enforce trade-off`,
+          `${cardContext}[regenerating_aegis_plate]: maxHpMultiplier must be in (0, 0.92] to enforce trade-off`,
         );
       }
       return { hasDownside };
@@ -619,9 +650,10 @@ function validateCardEffect(
       if (
         !isFiniteNum(effect.counterShots) ||
         !Number.isInteger(effect.counterShots) ||
-        effect.counterShots < 1
+        effect.counterShots < 1 ||
+        effect.counterShots > 2
       ) {
-        errors.push(`${cardContext}[hit_triggered_counter_salvo]: counterShots must be an integer >= 1`);
+        errors.push(`${cardContext}[hit_triggered_counter_salvo]: counterShots must be an integer in [1, 2]`);
       }
       if (
         !isFiniteNum(effect.heatRefundOnHit) ||
@@ -632,18 +664,18 @@ function validateCardEffect(
           `${cardContext}[hit_triggered_counter_salvo]: heatRefundOnHit must be in [0, ${HEAT_MAX}]`,
         );
       }
-      const hasDownside = isFiniteNum(effect.fireStaggerSec) && effect.fireStaggerSec > 0;
+      const hasDownside = isFiniteNum(effect.fireStaggerSec) && effect.fireStaggerSec >= 0.3 - 1e-9;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[hit_triggered_counter_salvo]: fireStaggerSec must be > 0 to enforce trade-off`,
+          `${cardContext}[hit_triggered_counter_salvo]: fireStaggerSec must be >= 0.30 to enforce trade-off`,
         );
       }
       if (
         !isFiniteNum(effect.counterCooldownSec) ||
-        effect.counterCooldownSec <= 0
+        effect.counterCooldownSec < 0.5 - 1e-9
       ) {
         errors.push(
-          `${cardContext}[hit_triggered_counter_salvo]: counterCooldownSec must be a finite number > 0`,
+          `${cardContext}[hit_triggered_counter_salvo]: counterCooldownSec must be a finite number >= 0.50`,
         );
       } else if (hasDownside && effect.fireStaggerSec >= effect.counterCooldownSec) {
         errors.push(
@@ -683,21 +715,22 @@ function validateCardEffect(
           `${cardContext}[manual_vent_barrier]: coolTargetHeat (${effect.coolTargetHeat}) must be < minPeakHeat (${effect.minPeakHeat})`,
         );
       }
-      if (!isFiniteNum(effect.barrierGrant) || effect.barrierGrant <= 0) {
-        errors.push(`${cardContext}[manual_vent_barrier]: barrierGrant must be > 0`);
+      if (!isFiniteNum(effect.barrierGrant) || effect.barrierGrant <= 0 || effect.barrierGrant > 30) {
+        errors.push(`${cardContext}[manual_vent_barrier]: barrierGrant must be in (0, 30]`);
       }
       if (
         !isFiniteNum(effect.maxBarrier) ||
         effect.maxBarrier <= 0 ||
+        effect.maxBarrier > 45 ||
         (isFiniteNum(effect.barrierGrant) && effect.maxBarrier < effect.barrierGrant)
       ) {
-        errors.push(`${cardContext}[manual_vent_barrier]: maxBarrier must be >= barrierGrant`);
+        errors.push(`${cardContext}[manual_vent_barrier]: maxBarrier must be in [barrierGrant, 45]`);
       }
       const hasDownside =
-        isFiniteNum(effect.overheatSelfDamage) && effect.overheatSelfDamage > 0;
+        isFiniteNum(effect.overheatSelfDamage) && effect.overheatSelfDamage >= 4;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[manual_vent_barrier]: overheatSelfDamage must be > 0 to enforce trade-off`,
+          `${cardContext}[manual_vent_barrier]: overheatSelfDamage must be >= 4 to enforce trade-off`,
         );
       }
       if (
@@ -727,23 +760,23 @@ function validateCardEffect(
       if (
         !isFiniteNum(effect.pulseRadius) ||
         effect.pulseRadius <= 0 ||
-        effect.pulseRadius > ROAD_LENGTH
+        effect.pulseRadius > 220
       ) {
         errors.push(
-          `${cardContext}[armor_break_salvage_surge]: pulseRadius must be in (0, ${ROAD_LENGTH}]`,
+          `${cardContext}[armor_break_salvage_surge]: pulseRadius must be in (0, 220]`,
         );
       }
       if (
         !isFiniteNum(effect.nearbyShieldStripRatio) ||
         effect.nearbyShieldStripRatio <= 0 ||
-        effect.nearbyShieldStripRatio > 1
+        effect.nearbyShieldStripRatio > 0.65 + 1e-9
       ) {
         errors.push(
-          `${cardContext}[armor_break_salvage_surge]: nearbyShieldStripRatio must be in (0, 1]`,
+          `${cardContext}[armor_break_salvage_surge]: nearbyShieldStripRatio must be in (0, 0.65]`,
         );
       }
-      if (!isFiniteNum(effect.hullHealOnBreak) || effect.hullHealOnBreak < 0) {
-        errors.push(`${cardContext}[armor_break_salvage_surge]: hullHealOnBreak must be >= 0`);
+      if (!isFiniteNum(effect.hullHealOnBreak) || effect.hullHealOnBreak < 0 || effect.hullHealOnBreak > 10) {
+        errors.push(`${cardContext}[armor_break_salvage_surge]: hullHealOnBreak must be in [0, 10]`);
       }
       const hasDownside =
         isFiniteNum(effect.extraArmoredPerTide) &&
@@ -760,17 +793,17 @@ function validateCardEffect(
     case 'corridor_chokepoint_compression': {
       if (
         !isFiniteNum(effect.spawnWidthMultiplier) ||
-        effect.spawnWidthMultiplier <= 0 ||
+        effect.spawnWidthMultiplier < 0.5 - 1e-9 ||
         effect.spawnWidthMultiplier >= 1
       ) {
         errors.push(
-          `${cardContext}[corridor_chokepoint_compression]: spawnWidthMultiplier must be in (0, 1)`,
+          `${cardContext}[corridor_chokepoint_compression]: spawnWidthMultiplier must be in [0.50, 1)`,
         );
       }
-      const hasDownside = isFiniteNum(effect.enemyHpMultiplier) && effect.enemyHpMultiplier > 1;
+      const hasDownside = isFiniteNum(effect.enemyHpMultiplier) && effect.enemyHpMultiplier >= 1.1 - 1e-9;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[corridor_chokepoint_compression]: enemyHpMultiplier must be > 1 to enforce trade-off`,
+          `${cardContext}[corridor_chokepoint_compression]: enemyHpMultiplier must be >= 1.10 to enforce trade-off`,
         );
       }
       return { hasDownside };
@@ -818,6 +851,24 @@ function validateCardEffect(
           `${cardContext}[splitter_frenzy_harvest]: maxStacksPerTide must be an integer >= 1`,
         );
       }
+      if (
+        isFiniteNum(effect.maxStacksPerTide) &&
+        isFiniteNum(effect.critChancePerOffspringKill) &&
+        effect.maxStacksPerTide * effect.critChancePerOffspringKill > 0.3 + 1e-9
+      ) {
+        errors.push(
+          `${cardContext}[splitter_frenzy_harvest]: max stacked critChance bonus (${(effect.maxStacksPerTide * effect.critChancePerOffspringKill).toFixed(3)}) must be <= 0.30`,
+        );
+      }
+      if (
+        isFiniteNum(effect.maxStacksPerTide) &&
+        isFiniteNum(effect.critMultPerOffspringKill) &&
+        effect.maxStacksPerTide * effect.critMultPerOffspringKill > 0.6 + 1e-9
+      ) {
+        errors.push(
+          `${cardContext}[splitter_frenzy_harvest]: max stacked critMult bonus (${(effect.maxStacksPerTide * effect.critMultPerOffspringKill).toFixed(3)}) must be <= 0.60`,
+        );
+      }
       const hasExtraOffspringDownside =
         isFiniteNum(effect.extraOffspringPerSplit) &&
         Number.isInteger(effect.extraOffspringPerSplit) &&
@@ -842,23 +893,23 @@ function validateCardEffect(
     case 'mutual_fragility_pact': {
       if (
         !isFiniteNum(effect.enemyHpMultiplier) ||
-        effect.enemyHpMultiplier <= 0 ||
+        effect.enemyHpMultiplier < 0.65 - 1e-9 ||
         effect.enemyHpMultiplier >= 1
       ) {
-        errors.push(`${cardContext}[mutual_fragility_pact]: enemyHpMultiplier must be in (0, 1)`);
+        errors.push(`${cardContext}[mutual_fragility_pact]: enemyHpMultiplier must be in [0.65, 1)`);
       }
       const hasIncomingDownside =
-        isFiniteNum(effect.incomingDamageMultiplier) && effect.incomingDamageMultiplier > 1;
+        isFiniteNum(effect.incomingDamageMultiplier) && effect.incomingDamageMultiplier >= 1.25 - 1e-9;
       if (!hasIncomingDownside) {
         errors.push(
-          `${cardContext}[mutual_fragility_pact]: incomingDamageMultiplier must be > 1 to enforce trade-off`,
+          `${cardContext}[mutual_fragility_pact]: incomingDamageMultiplier must be >= 1.25 to survive integer rounding`,
         );
       }
       const hasSpeedDownside =
-        isFiniteNum(effect.enemySpeedMultiplier) && effect.enemySpeedMultiplier > 1;
+        isFiniteNum(effect.enemySpeedMultiplier) && effect.enemySpeedMultiplier >= 1.04 - 1e-9;
       if (!hasSpeedDownside) {
         errors.push(
-          `${cardContext}[mutual_fragility_pact]: enemySpeedMultiplier must be > 1 to enforce trade-off`,
+          `${cardContext}[mutual_fragility_pact]: enemySpeedMultiplier must be >= 1.04 to enforce trade-off`,
         );
       }
       return { hasDownside: hasIncomingDownside && hasSpeedDownside };
@@ -1593,6 +1644,40 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
       if (
+        eff.kind === 'long_range_acceleration' &&
+        isFiniteNum(eff.nearThreshold) &&
+        isFiniteNum(eff.farThreshold) &&
+        isFiniteNum(eff.nearDamageMultiplier) &&
+        isFiniteNum(eff.farDamageMultiplier) &&
+        isFiniteNum(eff.farCritChanceBonus)
+      ) {
+        for (const t of eligibleTurrets) {
+          if (
+            !isFiniteNum(t.stats.range) ||
+            t.stats.range <= 0 ||
+            !isFiniteNum(t.stats.critChance) ||
+            !isFiniteNum(t.stats.critMultiplier)
+          ) {
+            continue;
+          }
+          const nearLen = Math.min(t.stats.range, Math.max(0, eff.nearThreshold));
+          const farStart = Math.min(t.stats.range, Math.max(nearLen, eff.farThreshold));
+          const midLen = Math.max(0, farStart - nearLen);
+          const farLen = Math.max(0, t.stats.range - farStart);
+          const baseCritEv = 1 + t.stats.critChance * (t.stats.critMultiplier - 1);
+          const farCritChance = Math.min(1, t.stats.critChance + eff.farCritChanceBonus);
+          const farCritEv = 1 + farCritChance * (t.stats.critMultiplier - 1);
+          const farEffMult = eff.farDamageMultiplier * (farCritEv / baseCritEv);
+          const uniformRoadEv =
+            (nearLen * eff.nearDamageMultiplier + midLen * 1 + farLen * farEffMult) / t.stats.range;
+          if (uniformRoadEv > 1.08 + 1e-9) {
+            errors.push(
+              `card[${card.id}][long_range_acceleration]: turret[${t.id}] uniform-road DPS EV (${uniformRoadEv.toFixed(4)}) must be <= 1.08 to prevent hidden stat-stick dominance`,
+            );
+          }
+        }
+      }
+      if (
         eff.kind === 'kill_heat_vent' &&
         isFiniteNum(eff.maxHeatRefundPerSec) &&
         isFiniteNum(eff.passiveCoolMultiplier)
@@ -2010,6 +2095,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
           break;
         case 'hull_repair':
+          if (isFiniteNum(eff.instantRepair) && eff.instantRepair > 12 + 1e-9) {
+            errors.push(
+              `tuning[${tuning.id}][hull_repair]: instantRepair (${eff.instantRepair}) must be <= 12 to prevent unbounded sustain inflation`,
+            );
+          }
           break;
       }
     }

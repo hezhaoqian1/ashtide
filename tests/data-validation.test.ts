@@ -2577,8 +2577,8 @@ describe('Ashtide game data validation', () => {
       ),
     };
     expect(
-      validateGameData(bloatedRico).errors.some((e) => e.includes('ricochet_on_hit') && e.includes('1.70')),
-      'validator must reject ricochet_on_hit total bounce multiplier > 1.70',
+      validateGameData(bloatedRico).errors.some((e) => e.includes('ricochet_on_hit') && e.includes('1.62')),
+      'validator must reject ricochet_on_hit total bounce multiplier > 1.62',
     ).toBe(true);
 
     // 6. [P1-4a] regenerating_aegis_plate must exceed ranged_barrage intervalSec + telegraphSec (5.2 + 0.95 = 6.15s)
@@ -2600,5 +2600,191 @@ describe('Ashtide game data validation', () => {
       validateGameData(telegraphLoophole).errors.some((e) => e.includes('infinite invincibility')),
       'validator must include ranged_barrage telegraphSec (5.2 + 0.95 = 6.15s) and reject 5.5s aegis',
     ).toBe(true);
+  });
+
+  it('[R11-Audit] closes all 12+ anti-stat-stick validator blind spots, hull_repair cap, sniper-horizon uniform-road EV ceiling, and ricochet <= 1.62', () => {
+    const withMutatedCard = (cardId: string, mutate: (c: UpgradeCardDef) => UpgradeCardDef) => ({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) => (c.id === cardId ? mutate(c) : c)),
+    });
+
+    // 1. [C1-2] 14 live anti-stat-stick bypass payloads MUST all fail validateGameData
+    const statStickCases: ReadonlyArray<{ label: string; bundle: ReturnType<typeof cloneBundle> }> = [
+      {
+        label: 'mutual_fragility_pact 1.01 rounding bypass & 0.01 hp floor',
+        bundle: withMutatedCard('tide-glass-bounty', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'mutual_fragility_pact', enemyHpMultiplier: 0.01, incomingDamageMultiplier: 1.01, enemySpeedMultiplier: 1.01 }],
+          },
+        })),
+      },
+      {
+        label: 'split_projectile 3x * 0.99 = 2.97x pure DPS + 0 deg + +10 pierce',
+        bundle: withMutatedCard('ballistics-trifurcate-prism', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'split_projectile', countMultiplier: 3, spreadAddDeg: 0, damageMultiplier: 0.99, pierceDelta: 10, blastRadiusMultiplier: 1 }],
+          },
+        })),
+      },
+      {
+        label: 'long_range_acceleration near=10/0.99 far=20/5.0 stat-stick',
+        bundle: withMutatedCard('ballistics-sniper-horizon', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'long_range_acceleration', nearThreshold: 10, nearDamageMultiplier: 0.99, farThreshold: 20, farDamageMultiplier: 5.0, farCritChanceBonus: 1.0 }],
+          },
+        })),
+      },
+      {
+        label: 'long_range_acceleration old 1.16x uniform-road EV stat-stick',
+        bundle: withMutatedCard('ballistics-sniper-horizon', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'long_range_acceleration', nearThreshold: 260, nearDamageMultiplier: 0.8, farThreshold: 560, farDamageMultiplier: 1.36, farCritChanceBonus: 0.14 }],
+          },
+        })),
+      },
+      {
+        label: 'overheat_blast 99999 dmg / 0.001s lock / no heat tax',
+        bundle: withMutatedCard('chassis-overheat-blast', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'overheat_blast', damage: 99999, radius: 1000, knockback: 140, armorShred: 0.65, extraLockSec: 0.001 }],
+          },
+        })),
+      },
+      {
+        label: 'missing_hp_overdrive 5.0 fireRate / 0 heat / 0.999 repair',
+        bundle: withMutatedCard('survival-redline-adrenaline', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'missing_hp_overdrive', fireRatePer10PctMissing: 5.0, heatPerShotPer10PctMissing: 0, tideRepairMultiplier: 0.999 }],
+          },
+        })),
+      },
+      {
+        label: 'armor_break_salvage_surge 9999 heal / 1.0 strip / 999 radius',
+        bundle: withMutatedCard('tide-armor-salvage-bounty', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'armor_break_salvage_surge', extraArmoredPerTide: 1, minExtraTide: 5, pulseRadius: 999, nearbyShieldStripRatio: 1.0, hullHealOnBreak: 9999 }],
+          },
+        })),
+      },
+      {
+        label: 'corpse_shrapnel_burst 1.0 maxHp / 1000 radius / 0.999 healthy mult',
+        bundle: withMutatedCard('ballistics-shrapnel-deathburst', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'corpse_shrapnel_burst', radius: 1000, maxHpDamageRatio: 1.0, armorShred: 0.25, healthyTargetThreshold: 0.6, healthyTargetDamageMultiplier: 0.999 }],
+          },
+        })),
+      },
+      {
+        label: 'impact_snare_anchor 0.01 slow / 999s / 0.999 direct mult',
+        bundle: withMutatedCard('ballistics-gravity-tether', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'impact_snare_anchor', slowSpeedMultiplier: 0.01, durationSec: 999, knockbackMultiplier: 0, directDamageMultiplier: 0.999 }],
+          },
+        })),
+      },
+      {
+        label: 'manual_vent_barrier 9999 grant / 0.001 self-dmg',
+        bundle: withMutatedCard('survival-emergency-purge-shield', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'manual_vent_barrier', minPeakHeat: 55, coolTargetHeat: 48, barrierGrant: 9999, maxBarrier: 9999, maxGrantsPerTide: 1, overheatSelfDamage: 0.001 }],
+          },
+        })),
+      },
+      {
+        label: 'regenerating_aegis_plate 0.9999 maxHpMultiplier (trivial downside)',
+        bundle: withMutatedCard('survival-ablative-plates', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'regenerating_aegis_plate', rechargeSec: 8.5, maxHpMultiplier: 0.9999 }],
+          },
+        })),
+      },
+      {
+        label: 'corridor_chokepoint_compression 0.25 width / 1.0001 hp',
+        bundle: withMutatedCard('tide-narrow-choke', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'corridor_chokepoint_compression', spawnWidthMultiplier: 0.25, enemyHpMultiplier: 1.0001 }],
+          },
+        })),
+      },
+      {
+        label: 'splitter_frenzy_harvest 1.0 critChance / 50 critMult per stack',
+        bundle: withMutatedCard('tide-split-harvest', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'splitter_frenzy_harvest', extraOffspringPerSplit: 1, extraSplittersPerTide: 2, minExtraTide: 3, critChancePerOffspringKill: 1.0, critMultPerOffspringKill: 50, maxStacksPerTide: 12 }],
+          },
+        })),
+      },
+      {
+        label: 'hit_triggered_counter_salvo 20 shots / 0.01s cd / 0.001s stagger',
+        bundle: withMutatedCard('survival-reactive-counterbarrage', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'hit_triggered_counter_salvo', counterShots: 20, heatRefundOnHit: 2, fireStaggerSec: 0.001, counterCooldownSec: 0.01, counterDamageMultiplier: 0.68 }],
+          },
+        })),
+      },
+      {
+        label: 'ricochet_on_hit 10000 searchRadius & old 1.70 combined multiplier > 1.62',
+        bundle: withMutatedCard('ballistics-ricochet-edge', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [{ kind: 'ricochet_on_hit', bounces: 1, searchRadius: 10000, directDamageMultiplier: 0.68, bouncedDamageMultiplier: 1.02 }],
+          },
+        })),
+      },
+    ];
+    for (const sc of statStickCases) {
+      expect(validateGameData(sc.bundle).ok, `validator must reject stat-stick bypass: ${sc.label}`).toBe(false);
+    }
+
+    // 2. [C1-3] hull_repair tuning must enforce instantRepair <= 12 cap
+    const bloatedHullRepair = {
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.effect.kind === 'hull_repair'
+          ? { ...t, effect: { kind: 'hull_repair' as const, instantRepair: 15 } }
+          : t,
+      ),
+    };
+    expect(
+      validateGameData(bloatedHullRepair).errors.some((e) => e.includes('hull_repair') && e.includes('12')),
+      'validator must reject bloated hull_repair instantRepair > 12',
+    ).toBe(true);
+
+    // 3. [C2-1 / C3-3 / C3-4] Canonical R11 rebalance invariants
+    const ricoEff = UPGRADE_CARDS.find((c) => c.id === 'ballistics-ricochet-edge')!.ruleHook.effects[0] as Extract<CardEffect, { kind: 'ricochet_on_hit' }>;
+    expect(ricoEff.directDamageMultiplier + ricoEff.bouncedDamageMultiplier).toBeLessThanOrEqual(1.62 + 1e-9);
+    const redlineEff = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!.ruleHook.effects[0] as Extract<CardEffect, { kind: 'missing_hp_overdrive' }>;
+    expect(redlineEff.heatPerShotPer10PctMissing).toBeLessThanOrEqual(0.035);
+    const splitCard = UPGRADE_CARDS.find((c) => c.id === 'tide-split-harvest')!;
+    expect(splitCard.draftPolicy.excludedTurrets).toContain('mawbore');
   });
 });

@@ -862,7 +862,7 @@ function scoreCardForAi(
             score += 0.2;
             break;
           case 'pierce_slug':
-            score += 0.22;
+            score += 0.3;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -898,6 +898,9 @@ function scoreCardForAi(
             void _exhaustive;
           }
         }
+        if (turret.delivery === 'delayed_mortar' && ownedKinds.has('cold_bore_burst')) {
+          score -= 0.08;
+        }
         break;
       case 'missing_hp_overdrive':
         switch (turret.delivery) {
@@ -908,9 +911,11 @@ function scoreCardForAi(
             score += 0.33;
             break;
           case 'pierce_slug':
-          case 'delayed_mortar':
           case 'escalating_lance':
             score += 0.34;
+            break;
+          case 'delayed_mortar':
+            score += 0.27;
             break;
           case 'returning_blade':
             score += 0.25;
@@ -979,7 +984,7 @@ function scoreCardForAi(
             score += 0.31;
             break;
           case 'returning_blade':
-            score += 0.28;
+            score += 0.21;
             break;
           case 'breach_scatter':
             score += 0.3;
@@ -1126,7 +1131,7 @@ function scoreCardForAi(
             score += 0.3;
             break;
           case 'returning_blade':
-            score += 0.27;
+            score += 0.21;
             break;
           case 'rapid_stream':
             score += 0.33;
@@ -1195,7 +1200,7 @@ function scoreCardForAi(
             score += 0.36;
             break;
           case 'breach_scatter':
-            score += 0.36;
+            score += 0.31;
             break;
           case 'delayed_mortar':
             score += 0.27;
@@ -1227,7 +1232,7 @@ function scoreCardForAi(
             score += 0.34;
             break;
           case 'delayed_mortar':
-            score += 0.28;
+            score += 0.3;
             break;
           case 'returning_blade':
             score += 0.27;
@@ -1265,7 +1270,7 @@ function scoreCardForAi(
             score += 0.27;
             break;
           case 'delayed_mortar':
-            score += 0.34;
+            score += 0.28;
             break;
           case 'rapid_stream':
             score += 0.33;
@@ -1489,6 +1494,7 @@ function enemyThreatScore(
   mods?: CompiledCardMods,
   nextShotIsOdd: boolean | null = null,
   activeTetherBossId = -1,
+  isAoECluster = false,
 ): number {
   const proximity = (ROAD_LENGTH - enemy.x) / ROAD_LENGTH;
   let score = proximity * 2.5 + enemy.def.threatWeight * 0.25;
@@ -1528,11 +1534,16 @@ function enemyThreatScore(
   }
   if (mods !== undefined && profile !== 'novice') {
     const liveSpeed = getLiveEnemySpeed(enemy);
-    const closeHorizon = liveSpeed >= 100 ? 480 : 340;
+    const closeHorizon = mods.hasLongRangeAccel
+      ? Math.max(liveSpeed >= 100 ? 480 : 380, mods.longRangeNearThreshold + 70)
+      : liveSpeed >= 100
+        ? 480
+        : 340;
     const urgentCloseThreat = attackingHull || isEnemyImminentMelee(enemy, closeHorizon);
     if (urgentCloseThreat && !attackingHull) {
       // Imminent breachers inside closeHorizon must never be deprioritized by sniper/polarity bonuses
-      score += (closeHorizon - enemy.x) / 100;
+      // (skip flat boost inside AoE cluster sums where frontUrgency & hasImminentMelee already weight proximity)
+      score += (mods.hasLongRangeAccel && !isAoECluster ? 1.2 : 0) + (closeHorizon - enemy.x) / 100;
     }
     if (nextShotIsOdd === true) {
       // Odd polarity shot: armor-piercing, 0 knockback -> prefer shielded targets
@@ -1552,7 +1563,7 @@ function enemyThreatScore(
     if (mods.hasLongRangeAccel && !urgentCloseThreat) {
       const dist = Math.hypot(enemy.x, enemy.y);
       if (dist > mods.longRangeFarThreshold) {
-        score += profile === 'ace' ? 1.0 : 0.65;
+        score += profile === 'ace' ? 0.45 : 0.3;
       } else if (dist < mods.longRangeNearThreshold) {
         score -= 0.25;
       }
@@ -2000,7 +2011,7 @@ function selectTargetForTurret(
           const otherSpeed = getLiveEnemySpeed(other) * speedMult * otherSnare;
           const ox = predictEnemyX(other, speedMult, discreteFuseSec);
           const dist = Math.hypot(ox - predX, other.y - predY);
-          const rawThreat = enemyThreatScore(other, 'ace', mods, nextShotIsOdd, activeTetherBossId);
+          const rawThreat = enemyThreatScore(other, 'ace', mods, nextShotIsOdd, activeTetherBossId, true);
           const threat =
             other.def.archetype === 'spitter' && isEnemyAttackingHull(other, 24)
               ? rawThreat * 3.5
@@ -3187,10 +3198,40 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             if (wasNotOverheated) {
               heat = Math.max(0, heat - mods.counterSalvoHeatRefund);
             }
-            if (isWithinTurretRange(attacker, turret.stats.range)) {
+            // Match src/sim/engine.ts:7135-7162: resolve counter target ONCE before the salvo loop
+            // (fallback to nearest living enemy in range only when attacker is already dead; never retarget mid-salvo).
+            let counterTarget: ActiveEnemy | undefined;
+            if (attacker.alive) {
+              if (isWithinTurretRange(attacker, turret.stats.range)) {
+                counterTarget = attacker;
+              }
+            } else {
+              let bestDistSq = Number.POSITIVE_INFINITY;
+              const rangeSq = turret.stats.range * turret.stats.range;
+              for (const candidate of enemies) {
+                if (!candidate.alive || candidate.id === attacker.id) {
+                  continue;
+                }
+                const distSq = candidate.x * candidate.x + candidate.y * candidate.y;
+                if (
+                  distSq <= rangeSq &&
+                  (distSq < bestDistSq ||
+                    (distSq === bestDistSq &&
+                      counterTarget !== undefined &&
+                      candidate.id < counterTarget.id))
+                ) {
+                  bestDistSq = distSq;
+                  counterTarget = candidate;
+                }
+              }
+            }
+            if (counterTarget !== undefined) {
               const counterDistMult =
                 turret.delivery === 'breach_scatter'
-                  ? computeDistanceDamageMult(Math.hypot(attacker.x, attacker.y), turret.stats)
+                  ? computeDistanceDamageMult(
+                      Math.hypot(counterTarget.x, counterTarget.y),
+                      turret.stats,
+                    )
                   : 1;
               const counterBaseDmg =
                 turret.stats.damage *
@@ -3206,17 +3247,17 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 mods.chargeKnockbackMult *
                 mods.snareKnockbackMult;
               for (let cs = 0; cs < mods.counterSalvoShots; cs++) {
-                if (!attacker.alive) {
+                if (!counterTarget.alive) {
                   break;
                 }
                 firedCounterSalvoThisTick = true;
                 telemetry.counterSalvoHits += 1;
-                const impactX = attacker.x;
-                const impactY = attacker.y;
-                applyDirectWeaponHit(attacker, counterBaseDmg, baseArmorShred, counterKb);
+                const impactX = counterTarget.x;
+                const impactY = counterTarget.y;
+                applyDirectWeaponHit(counterTarget, counterBaseDmg, baseArmorShred, counterKb);
                 if (mods.hasRicochet) {
                   triggerRicochet(
-                    attacker,
+                    counterTarget,
                     impactX,
                     impactY,
                     counterBaseDmg,
@@ -3769,7 +3810,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             mods.hasOverheatShockwave &&
             !mods.hasManualVentBarrier &&
             (longLockTurret
-              ? enemiesInShockwave >= 5 && nearestX <= 165
+              ? enemiesInShockwave >= 9 && nearestX <= 90
               : enemiesInShockwave >= 2 ||
                 (enemiesInShockwave >= 1 &&
                   (nearestX <= mods.shockwaveRadius * 0.78 || curHeatPct >= 74)));
