@@ -4265,9 +4265,10 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(nanNear.hp).toBeCloseTo(300 - expectedShrapnelDmg, 4);
   });
 
-  it('[Audit Defect 4] enforces kill_heat_vent maxHeatRefundPerSec leaky bucket while overheated (both direct heat cut and extra-lock cut)', () => {
+  it('[Audit Defect 4 / C4-2] caps kill_heat_vent overheated lock-cut strictly at maxLockCutRatio (50%) decoupled from killHeatRefundBudget (preserving budget & sub-threshold heat)', () => {
     const ventEff = getCardEffect('chassis-kill-vent', 'kill_heat_vent');
-    const maxCap = ventEff.maxHeatRefundPerSec ?? 14;
+    const maxCap = ventEff.maxHeatRefundPerSec ?? 10;
+    const maxCutRatio = ventEff.maxLockCutRatio ?? 0.5;
     const provider = makeCustomTideProvider(DEFAULT_ASHER_SPEC, {
       count: 1,
       startDelayTicks: 999_999,
@@ -4351,7 +4352,8 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     };
 
     // Case A: budget = 0, overheated = true, heat = 100, overheatExtraLockTicks = 0
-    // 12 kills in 1 tick must vent ONLY the 1-tick bucket refill (14/60 = 0.233), NOT 66+ uncapped heat!
+    // [C4-2]: Overheat lock-cut is decoupled from killHeatRefundBudget and strictly capped at maxLockCutRatio (50% = 37.5 heat),
+    // never unlocking in 1 tick and never draining the normal killHeatRefundBudget refill!
     const zeroBudgetState = createSimState(9860, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4373,13 +4375,20 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(zeroBudgetState.kills).toBe(12);
     const oneTickPassiveOverheatCool = 46 / TICK_RATE;
     const oneTickBucketRefill = maxCap / TICK_RATE;
+    const expectedBaseHalfCutHeat = 75 * maxCutRatio; // 37.5
     expect(zeroBudgetState.turret.overheated).toBe(true);
-    expect(zeroBudgetState.turret.heat).toBeGreaterThanOrEqual(
-      100 - oneTickPassiveOverheatCool - oneTickBucketRefill - 0.05,
+    expect(zeroBudgetState.turret.heat).toBeCloseTo(
+      100 - oneTickPassiveOverheatCool - expectedBaseHalfCutHeat,
+      3,
     );
+    expect(zeroBudgetState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
+      (75 / 46) * maxCutRatio,
+      4,
+    );
+    expect(zeroBudgetState.cardMods.killHeatRefundBudget).toBeCloseTo(oneTickBucketRefill, 4);
 
-    // Case B: full budget = 14, overheated = true, heat = 100, overheatExtraLockTicks = 0
-    // 12 kills in 1 tick must vent AT MOST 14 heat total from kill-vent (not 66+!)
+    // Case B: full budget = maxCap, overheated = true, heat = 100, overheatExtraLockTicks = 0
+    // 12 kills in 1 tick STILL cap strictly at 50% (37.5 heat) and preserve full killHeatRefundBudget for post-unlock venting!
     const fullBudgetState = createSimState(9861, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4400,13 +4409,14 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     stepSim(fullBudgetState, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(fullBudgetState.kills).toBe(12);
     expect(fullBudgetState.turret.overheated).toBe(true);
-    expect(fullBudgetState.turret.heat).toBeGreaterThanOrEqual(
-      100 - maxCap - oneTickPassiveOverheatCool - 0.05,
+    expect(fullBudgetState.turret.heat).toBeCloseTo(
+      100 - oneTickPassiveOverheatCool - expectedBaseHalfCutHeat,
+      3,
     );
-    expect(fullBudgetState.cardMods.killHeatRefundBudget).toBeLessThanOrEqual(0.05);
+    expect(fullBudgetState.cardMods.killHeatRefundBudget).toBeCloseTo(maxCap, 4);
 
     // Case C: budget = 0, overheated = true, heat = 100, overheatExtraLockTicks = 39
-    // 12 kills in 1 tick must NOT shave extraLockTicks down to 0!
+    // 12 kills in 1 tick shave extraLockTicks + heat up to strict 50% of (75/46 + 39/60) without instant unlock!
     const extraLockState = createSimState(9862, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4427,10 +4437,12 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     stepSim(extraLockState, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(extraLockState.kills).toBe(12);
     expect(extraLockState.turret.overheated).toBe(true);
-    expect(extraLockState.turret.overheatExtraLockTicks).toBeGreaterThanOrEqual(37);
+    const expectedExtraCapSec = (75 / 46 + 38 / TICK_RATE) * maxCutRatio; // 1 tick passive decrement before kills latch
+    expect(extraLockState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(expectedExtraCapSec, 3);
+    expect(extraLockState.turret.heat).toBeGreaterThan(25);
 
     // [Audit Finding 2.1 P2] While overheated with extraLockTicks > 0 and heat already at unlockThreshold (25),
-    // kill_heat_vent must NOT waste leaky-bucket or overheat-cycle lock-cut budget venting sub-threshold heat!
+    // kill_heat_vent must NOT waste overheat-cycle lock-cut budget venting sub-threshold heat!
     const subThresholdState = createSimState(9863, {
       turretSpec: {
         ...DEFAULT_TURRET_SPEC,
@@ -4494,8 +4506,8 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     spawnSweepingBolt(subThresholdState);
     subThresholdState.turret.overheated = true;
     subThresholdState.turret.heat = 25; // already at unlockThreshold!
-    subThresholdState.turret.overheatExtraLockTicks = 39;
-    subThresholdState.turret.overheatCycleInitialLockSec = 75 / 46 + 39 / TICK_RATE;
+    subThresholdState.turret.overheatExtraLockTicks = 60;
+    subThresholdState.turret.overheatCycleInitialLockSec = 75 / 46 + 60 / TICK_RATE;
     subThresholdState.turret.overheatCycleLockCutUsedSec = 0;
     subThresholdState.cardMods.killHeatRefundBudget = maxCap;
 
@@ -4504,9 +4516,9 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(subThresholdState.turret.overheated).toBe(true);
     // Heat must NOT have been vented below unlockThreshold = 25
     expect(subThresholdState.turret.heat).toBe(25);
-    // 1 tick passive decrement (39 -> 38) + ~14 ticks shaved from budget=11 (38 -> <= 25, whereas buggy code left 30!)
-    expect(subThresholdState.turret.overheatExtraLockTicks).toBeLessThanOrEqual(25);
-    const shavedByKills = 38 - subThresholdState.turret.overheatExtraLockTicks;
+    // 1 tick passive decrement (60 -> 59) + 6 kills * round(0.14*60)=8 ticks = 48 shaved (59 -> 11)
+    const shavedByKills = 59 - subThresholdState.turret.overheatExtraLockTicks;
+    expect(shavedByKills).toBeGreaterThanOrEqual(48);
     expect(subThresholdState.turret.overheatCycleLockCutUsedSec).toBeCloseTo(
       shavedByKills / TICK_RATE,
       4,

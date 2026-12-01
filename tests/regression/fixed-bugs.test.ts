@@ -656,7 +656,9 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     const baseCoolSec =
       (subThreshSim.turret.spec.maxHeat - unlockThreshold) /
       subThreshSim.turret.spec.overheatCoolRate;
-    const initialExtraLockTicks = 60;
+    // [C4-2] Unthrottled 6 kills * round(0.14*60)=8 ticks shave 48 ticks + ~16 passive ticks = 64 ticks,
+    // so start at 80 extraLockTicks to keep turret overheated after all 6 kills and verify sub-threshold heat preservation.
+    const initialExtraLockTicks = 80;
     subThreshSim.turret.overheated = true;
     subThreshSim.turret.heat = unlockThreshold;
     subThreshSim.turret.overheatExtraLockTicks = initialExtraLockTicks;
@@ -724,8 +726,8 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     }
     expect(killedAtZeroHeat).toBe(true);
 
-    // Part B: Rapid high-heat kills cap refunded heat at killHeatRefundMaxPerSec (11/s), never uncapped 15 * 2.6 = 39,
-    // and subsequent kills 0.5s later only get the leaky-bucket refill (~5.5 heat), not another full 11.
+    // Part B: Rapid high-heat kills cap refunded heat at killHeatRefundMaxPerSec (10.0/s), never uncapped 15 * 4.4 = 66,
+    // and subsequent kills 0.5s later only get the leaky-bucket refill (~5.0 heat), not another full 10.0.
     const capSim = createSimState(506, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob),
       enableUpgrades: false,

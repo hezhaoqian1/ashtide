@@ -432,6 +432,7 @@ interface R32SceneAccess {
   muzzleFlash: { remainingMs: number };
   particles: ParticleSlot[];
   impactRings: ImpactRingSlot[];
+  onboardingFlow: { syncExternalProgress(progress: { completed: boolean }): boolean };
   renderInterp: { snap: (sim: SimState) => void };
   showBanner(message: string, durationMs: number): void;
   drawBannerPlate(g: R32MockGraphics): void;
@@ -1008,6 +1009,7 @@ describe('Batch R32-Q Quality Audit Closure (AUDIT-02..05 + R32-D3)', () => {
 
   it('[@tide-core R32-D3 · Perf] batches aim sightline dashes into 2 fillStyle switches/frame (42 -> 2) with all backing dashes drawn strictly before foreground dashes', () => {
     const { s, worldGfx } = createHarness();
+    s.onboardingFlow.syncExternalProgress({ completed: true });
     s.sim.turret.overheated = false;
     s.sim.turret.heat = 0;
     s.pointerDownLeft = false;

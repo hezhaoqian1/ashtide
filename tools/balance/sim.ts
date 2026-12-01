@@ -2863,7 +2863,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           prevBossShield > 0 ? Math.max(0, prevBossShield - Math.max(0, boss.shield)) : 0;
         boss.tbTelegraphShieldDamage += shieldDealt;
         const thresholdRatio =
-          ci !== undefined ? clamp(ci.damageThresholdRatio, 0, 0.35) : 0.1;
+          ci !== undefined
+            ? clamp(ci.damageThresholdRatio, 0, 0.35)
+            : pr.kind === 'ranged_barrage' && tbPhase.ruleOverride !== undefined
+              ? 0.05
+              : 0.1;
         const damageThreshold =
           ci !== undefined
             ? Math.max(1, Math.ceil(boss.maxHp * thresholdRatio - 1e-9))
@@ -2877,6 +2881,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           boss.tbTelegraphDamage = 0;
           boss.tbTelegraphShieldDamage = 0;
           boss.tbSurgeTimer = 0;
+          if (pr.kind === 'ranged_barrage' && boss.shield > 0 && tbPhase.shieldGrantRatio > 0) {
+            const phaseMaxShield = Math.round(boss.maxHp * tbPhase.shieldGrantRatio);
+            const backfireShield = Math.round(phaseMaxShield * 0.3);
+            if (backfireShield > 0) {
+              boss.shield = Math.max(0, boss.shield - backfireShield);
+            }
+          }
           if (ci !== undefined) {
             boss.tbInterruptStaggerTimer = ci.staggerSec;
             boss.x = Math.min(ROAD_LENGTH, boss.x + ci.pushbackRoadUnits);

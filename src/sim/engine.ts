@@ -1285,10 +1285,11 @@ function applyKillHeatVent(
     1_000_000,
   );
   const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
-  const maxPerSec = sanitizeFinite(state.cardMods.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
-  let budget = maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
 
   if (!turret.overheated) {
+    const maxPerSec = sanitizeFinite(state.cardMods.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
+    let budget =
+      maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
     const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
     const vented = Math.min(currentHeat, cappedRefund);
     turret.heat = Math.max(0, currentHeat - vented);
@@ -1353,14 +1354,10 @@ function applyKillHeatVent(
     }
   }
 
-  // While overheated, kill_heat_vent applies ONLY overheatLockCutSec (never double-deducts rawKillRefund).
+  // [C4-2] While overheated, kill_heat_vent applies ONLY overheatLockCutSec (never double-deducts rawKillRefund),
+  // bounded strictly by maxLockCutRatio (50% of original overheat lock duration) and decoupled from killHeatRefundBudget.
   if (cutSec > 0 && remCycleCutSec > 1e-9) {
-    const lockHeatRate = Math.max(1, overheatCoolRate);
-    let effectiveCutSec =
-      maxPerSec > 0 ? Math.min(cutSec, budget / lockHeatRate) : cutSec;
-    if (hasCycleLockCap) {
-      effectiveCutSec = Math.min(effectiveCutSec, remCycleCutSec);
-    }
+    const effectiveCutSec = hasCycleLockCap ? Math.min(cutSec, remCycleCutSec) : cutSec;
     if (effectiveCutSec > 0) {
       const cutTicks = effectiveCutSec * TICK_RATE;
       if (extraLockTicks > 0) {
@@ -1368,21 +1365,15 @@ function applyKillHeatVent(
         const wouldExceedCycleCap =
           hasCycleLockCap && Math.round(consumedTicks) / TICK_RATE > remCycleCutSec + 1e-9;
         const nextExtraLockTicks =
-          ((maxPerSec > 0 || hasCycleLockCap) && effectiveCutSec < cutSec) || wouldExceedCycleCap
+          (hasCycleLockCap && effectiveCutSec < cutSec) || wouldExceedCycleCap
             ? Math.max(0, extraLockTicks - Math.floor(consumedTicks + 1e-9))
             : Math.max(0, Math.round(extraLockTicks - consumedTicks));
         const shavedTicks = Math.max(0, extraLockTicks - nextExtraLockTicks);
         extraLockTicks = nextExtraLockTicks;
-        if (shavedTicks > 0) {
+        if (shavedTicks > 0 && hasCycleLockCap) {
           const shavedSec = shavedTicks / TICK_RATE;
-          if (maxPerSec > 0) {
-            budget = Math.max(0, budget - shavedSec * lockHeatRate);
-            state.cardMods.killHeatRefundBudget = budget;
-          }
-          if (hasCycleLockCap) {
-            usedCycleCutSec += shavedSec;
-            remCycleCutSec = Math.max(0, remCycleCutSec - shavedSec);
-          }
+          usedCycleCutSec += shavedSec;
+          remCycleCutSec = Math.max(0, remCycleCutSec - shavedSec);
         }
         const remSec = Math.min(
           remCycleCutSec,
@@ -1390,17 +1381,12 @@ function applyKillHeatVent(
         );
         if (remSec > 0 && overheatCoolRate > 0) {
           const rawHeatCut = overheatCoolRate * remSec;
-          const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
           const remAboveUnlock = Math.max(0, currentHeat - unlockThreshold);
-          const actualHeatCut = Math.min(remAboveUnlock, allowedHeatCut);
+          const actualHeatCut = Math.min(remAboveUnlock, rawHeatCut);
           turret.heat =
             actualHeatCut >= remAboveUnlock && remAboveUnlock > 0
               ? Math.min(currentHeat, unlockThreshold)
               : Math.max(0, currentHeat - actualHeatCut);
-          if (maxPerSec > 0 && actualHeatCut > 0) {
-            budget = Math.max(0, budget - actualHeatCut);
-            state.cardMods.killHeatRefundBudget = budget;
-          }
           if (hasCycleLockCap && actualHeatCut > 0) {
             const cutHeatSec = actualHeatCut / overheatCoolRate;
             usedCycleCutSec += cutHeatSec;
@@ -1409,17 +1395,12 @@ function applyKillHeatVent(
         }
       } else if (overheatCoolRate > 0) {
         const rawHeatCut = overheatCoolRate * effectiveCutSec;
-        const allowedHeatCut = maxPerSec > 0 ? Math.min(rawHeatCut, budget) : rawHeatCut;
         const remAboveUnlock = Math.max(0, currentHeat - unlockThreshold);
-        const actualHeatCut = Math.min(remAboveUnlock, allowedHeatCut);
+        const actualHeatCut = Math.min(remAboveUnlock, rawHeatCut);
         turret.heat =
           actualHeatCut >= remAboveUnlock && remAboveUnlock > 0
             ? Math.min(currentHeat, unlockThreshold)
             : Math.max(0, currentHeat - actualHeatCut);
-        if (maxPerSec > 0 && actualHeatCut > 0) {
-          budget = Math.max(0, budget - actualHeatCut);
-          state.cardMods.killHeatRefundBudget = budget;
-        }
         if (hasCycleLockCap && actualHeatCut > 0) {
           const cutHeatSec = actualHeatCut / overheatCoolRate;
           usedCycleCutSec += cutHeatSec;
@@ -9330,6 +9311,7 @@ function triggerHitCounterSalvo(
     syncTurretThrottleDerived(turret);
   }
 
+  let firedCounterShot = false;
   if (counterShots > 0) {
     const specRange = sanitizeFinite(spec.range ?? 0, 0, 0, 100_000);
 
@@ -9447,6 +9429,7 @@ function triggerHitCounterSalvo(
           if (target.hp <= 0 || isAsherProtectedFromDamage(target, state.tick)) {
             break;
           }
+          firedCounterShot = true;
           // Counter shot counts as firing and resets hold-fire field repair timer
           state.tideState.hasFiredInTide = true;
           cm.fieldRepairHoldTicks = 0;
@@ -9536,7 +9519,7 @@ function triggerHitCounterSalvo(
     }
   }
 
-  if (wasNotOverheated && fireStaggerSec > 0) {
+  if (wasNotOverheated && fireStaggerSec > 0 && (firedCounterShot || counterShots <= 0)) {
     const tierSpec = getThrottleTierSpec(turret.throttleTier);
     const baseFireRate = sanitizeFinite(
       spec.fireRate,
@@ -10312,11 +10295,26 @@ export function stepSim(
     const chosen = state.upgradeChoices[choiceIndex]!;
     const chosenKind: TideDraftKind = chosen.kind ?? state.activeDraftKind ?? 'rule_card';
     const wasOverheated = state.turret.overheated;
+    const upgradeMaxHeat = sanitizeFinite(
+      state.turret.spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
     const hadPendingVentBarrier =
       !wasOverheated &&
+      upgradeMaxHeat > 0 &&
       state.cardMods.hasManualVentBarrier &&
       state.cardMods.ventBarrierArmed &&
       canGrantManualVentBarrierInTide(state.cardMods);
+    const prevVentBarrierHp = state.cardMods.ventBarrierHp;
+    const prevVentBarrierArmed = state.cardMods.ventBarrierArmed;
+    const prevVentBarrierGrantsInTide = state.cardMods.ventBarrierGrantsInTide;
+    // Resolve cleared tide's post-clear cool-down under cleared tide's ventBarrierMax BEFORE applying
+    // the next tide's upgrade so cap-raising/barrier upgrades (#49/#50) cannot leak past cleared-tide cap.
+    if (hadPendingVentBarrier) {
+      awardManualVentBarrierIfAllowed(state.cardMods);
+    }
     const prePickBarrierHp = sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000);
     const hadAegisBeforePick = state.expansionMods?.hasAegisDischarge === true;
     const hadBulwarkBeforePick = state.expansionMods?.hasBulwarkSlam === true;
@@ -10325,6 +10323,15 @@ export function stepSim(
         ? applyFieldTuning(state, chosen.id, tuningPoolOverride)
         : applyUpgradeCard(state, chosen.id, cardPoolOverride);
     if (!applied) {
+      if (hadPendingVentBarrier) {
+        state.cardMods.ventBarrierHp = prevVentBarrierHp;
+        state.cardMods.ventBarrierArmed = prevVentBarrierArmed;
+        if (prevVentBarrierGrantsInTide === undefined) {
+          delete (state.cardMods as { ventBarrierGrantsInTide?: number }).ventBarrierGrantsInTide;
+        } else {
+          state.cardMods.ventBarrierGrantsInTide = prevVentBarrierGrantsInTide;
+        }
+      }
       state.lastEvents = [];
       return state.lastEvents;
     }
@@ -10346,9 +10353,6 @@ export function stepSim(
     const events: SimEvent[] = [];
     const clearedTide = state.tide;
 
-    if (hadPendingVentBarrier) {
-      awardManualVentBarrierIfAllowed(state.cardMods);
-    }
     const carriedBarrierBeforeBeginTide =
       newlyDraftedBarrierBonus > 0
         ? Math.min(
