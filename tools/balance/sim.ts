@@ -876,7 +876,7 @@ function scoreCardForAi(
       case 'kill_heat_vent':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += 0.33;
+            score += 0.27;
             break;
           case 'rapid_stream':
             score += 0.34;
@@ -922,41 +922,22 @@ function scoreCardForAi(
         }
         break;
       case 'overheat_blast':
-        switch (turret.delivery) {
-          case 'rapid_stream':
-            score += 0.27;
-            break;
-          case 'breach_scatter':
-            score += 0.24;
-            break;
-          case 'returning_blade':
-            score += 0.29;
-            break;
-          case 'delayed_mortar':
-            score += 0.23;
-            break;
-          case 'pierce_slug':
-            score += 0.34;
-            break;
-          case 'escalating_lance':
-            score += 0.26;
-            break;
-          default: {
-            const _exhaustive: never = turret.delivery;
-            void _exhaustive;
-          }
+        if (turret.stats.overheatLockSec >= 4.0) {
+          score += 0.21;
+        } else {
+          score += 0.29;
         }
         break;
       case 'ricochet_on_hit':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.4;
+            score += 0.33;
             break;
           case 'rapid_stream':
-            score += 0.32;
+            score += 0.27;
             break;
           case 'pierce_slug':
-            score += 0.38;
+            score += 0.34;
             break;
           case 'escalating_lance':
             score += 0.28;
@@ -979,12 +960,14 @@ function scoreCardForAi(
       case 'tide_rush_wager':
         if (turret.delivery === 'returning_blade') {
           score += 0.25;
+        } else if (turret.delivery === 'rapid_stream') {
+          score += 0.25;
         } else if (turret.delivery === 'delayed_mortar') {
-          score += 0.32;
+          score += 0.3;
         } else if (profile === 'ace') {
-          score += 0.32;
+          score += 0.31;
         } else {
-          score += 0.32;
+          score += 0.31;
         }
         break;
       case 'cold_bore_burst':
@@ -1137,16 +1120,16 @@ function scoreCardForAi(
         switch (turret.delivery) {
           case 'pierce_slug':
           case 'escalating_lance':
-            score += 0.39;
+            score += 0.35;
             break;
           case 'delayed_mortar':
-            score += 0.31;
+            score += 0.3;
             break;
           case 'returning_blade':
             score += 0.27;
             break;
           case 'rapid_stream':
-            score += 0.38;
+            score += 0.33;
             break;
           case 'breach_scatter':
             score += 0.2;
@@ -1177,14 +1160,16 @@ function scoreCardForAi(
       case 'hold_fire_field_repair':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.39;
+            score += 0.3;
             break;
           case 'pierce_slug':
             score += 0.39;
             break;
           case 'delayed_mortar':
+            score += 0.27;
+            break;
           case 'escalating_lance':
-            score += 0.38;
+            score += 0.36;
             break;
           case 'returning_blade':
             score += 0.31;
@@ -1236,22 +1221,22 @@ function scoreCardForAi(
       case 'manual_vent_barrier':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += 0.36;
+            score += 0.34;
             break;
           case 'pierce_slug':
-            score += 0.36;
+            score += 0.34;
             break;
           case 'delayed_mortar':
-            score += 0.31;
+            score += 0.28;
             break;
           case 'returning_blade':
-            score += 0.29;
+            score += 0.27;
             break;
           case 'escalating_lance':
-            score += 0.36;
+            score += 0.33;
             break;
           case 'rapid_stream':
-            score += 0.35;
+            score += 0.27;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1297,13 +1282,13 @@ function scoreCardForAi(
       case 'corridor_chokepoint_compression':
         switch (turret.delivery) {
           case 'escalating_lance':
-            score += 0.34;
+            score += 0.29;
             break;
           case 'pierce_slug':
-            score += 0.27;
+            score += 0.25;
             break;
           case 'delayed_mortar':
-            score += 0.36;
+            score += 0.31;
             break;
           case 'returning_blade':
             score += 0.27;
@@ -1329,8 +1314,10 @@ function scoreCardForAi(
             score += 0.3;
             break;
           case 'delayed_mortar':
+            score += 0.27;
+            break;
           case 'breach_scatter':
-            score += 0.32;
+            score += 0.31;
             break;
           case 'returning_blade':
             score += 0.25;
@@ -1997,7 +1984,11 @@ function selectTargetForTurret(
           }
         }
 
-        const frontUrgency = 1 / (0.45 + predX / ROAD_LENGTH);
+        const rawFrontUrgency = 1 / (0.45 + predX / ROAD_LENGTH);
+        const frontUrgency =
+          cand.def.archetype === 'spitter' && isEnemyAttackingHull(cand, 20)
+            ? Math.max(rawFrontUrgency, 1.55)
+            : rawFrontUrgency;
         let directScore = 0;
         let burnPathScore = 0;
         for (let j = 0; j < enemies.length; j++) {
@@ -2009,7 +2000,11 @@ function selectTargetForTurret(
           const otherSpeed = getLiveEnemySpeed(other) * speedMult * otherSnare;
           const ox = predictEnemyX(other, speedMult, discreteFuseSec);
           const dist = Math.hypot(ox - predX, other.y - predY);
-          const threat = enemyThreatScore(other, 'ace', mods, nextShotIsOdd, activeTetherBossId);
+          const rawThreat = enemyThreatScore(other, 'ace', mods, nextShotIsOdd, activeTetherBossId);
+          const threat =
+            other.def.archetype === 'spitter' && isEnemyAttackingHull(other, 24)
+              ? rawThreat * 3.5
+              : rawThreat;
           if (dist <= blastCheckR) {
             directScore += threat;
           } else if (
@@ -3111,13 +3106,17 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         mods.hasManualVentBarrier &&
         ventArmed &&
         overheatLockTimer <= 0 &&
-        ventBarriersThisTide < mods.ventBarrierMaxGrantsPerTide &&
         toHeatPct(heat) <= mods.ventBarrierCoolTargetHeat
       ) {
         ventArmed = false;
-        ventBarriersThisTide += 1;
-        barrier = Math.min(mods.ventBarrierMax, barrier + mods.ventBarrierGrant);
-        telemetry.ventBarriersEarned += 1;
+        if (
+          ventBarriersThisTide < mods.ventBarrierMaxGrantsPerTide &&
+          barrier < mods.ventBarrierMax - 1e-9
+        ) {
+          ventBarriersThisTide += 1;
+          barrier = Math.min(mods.ventBarrierMax, barrier + mods.ventBarrierGrant);
+          telemetry.ventBarriersEarned += 1;
+        }
       }
     };
 
@@ -3175,7 +3174,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           : 4.8
         : profile === 'tactical'
           ? turret.delivery === 'delayed_mortar'
-            ? 2.8
+            ? 3.6
             : turret.delivery === 'returning_blade'
               ? 2.68
               : turret.delivery === 'pierce_slug'
@@ -3432,7 +3431,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     e.tbSurgeTimer = pr.durationSec;
                     e.knockbackResist = pr.surgeKnockbackResist;
                   } else if (pr.kind === 'ranged_barrage') {
-                    if (e.x <= pr.range + 1e-6) {
+                    // Mirror src/sim/tidebringer.ts:1002,1041 — wall-parked Boss stops firing ranged_barrage (melee only)
+                    if (e.x > 2 / 0.75 && e.x <= pr.range + 1e-6) {
                       e.tbPressureTimer = pr.intervalSec;
                       for (let bolt = 0; bolt < pr.projectileCount && hp > 0 && e.alive; bolt++) {
                         applyEnemyIncomingAttack(e, pr.damagePerHit);
@@ -3440,6 +3440,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       if (hp <= 0) {
                         break;
                       }
+                    } else if (e.x <= 2 / 0.75) {
+                      e.tbPressureTimer = 0;
                     } else {
                       e.tbPressureTimer = pr.telegraphSec;
                     }
@@ -3453,7 +3455,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 e.tbPressureTimer -= DT;
                 if (e.tbPressureTimer <= 1e-9) {
                   if (pr.kind === 'ranged_barrage') {
-                    if (e.x > pr.range + 1e-6) {
+                    if (e.x <= 2 / 0.75 || e.x > pr.range + 1e-6) {
                       e.tbPressureTimer = 0;
                     } else {
                       e.tbPressureTimer = 0;
@@ -3866,7 +3868,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             mods.hasOverheatShockwave &&
             !mods.hasManualVentBarrier &&
             (longLockTurret
-              ? enemiesInShockwave >= 8 && nearestX <= 120
+              ? enemiesInShockwave >= 5 && nearestX <= 165
               : enemiesInShockwave >= 2 ||
                 (enemiesInShockwave >= 1 &&
                   (nearestX <= mods.shockwaveRadius * 0.78 || curHeatPct >= 74)));
@@ -3887,12 +3889,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 : Math.min(88, Math.max(64, HEAT_MAX - estShotHeatPct - flareBuffer - 1));
           // Passive cooling is constant at any heat > 0: cycling a cooler band on high-heatSpreadDeg guns gives ace
           // identical sustained fire rate with significantly tighter accuracy and a deeper heat_flare/emergency buffer!
-          // For tactical under cold_bore_burst (without manual_vent_barrier), staying below hotThreshold when not under
-          // immediate ranged/close threat avoids the hot-barrel damage penalty at zero sustained-fire-rate cost.
+          // For tactical and ace under cold_bore_burst (without manual_vent_barrier), staying below hotThreshold avoids
+          // the hot-barrel damage penalty at zero sustained-fire-rate cost!
           const coldCap =
-            profile === 'tactical' &&
-            mods.hasColdBore &&
-            !mods.hasManualVentBarrier
+            mods.hasColdBore && !mods.hasManualVentBarrier
               ? Math.max(36, mods.coldBoreHotThreshold - 2)
               : HEAT_MAX;
           const highHeatThreshold = Math.min(
@@ -4625,17 +4625,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
     // Between-tide cooling, repair & draft (except after final tide)
     if (tideIdx < data.tides.length - 1) {
-      // Barrel passively cools to 0 during post-clear pause: award armed manual_vent_barrier if not overheated
+      // Barrel passively cools to 0 during post-clear pause: always disarm ventArmed, and award barrier if below cap
       if (
         mods.hasManualVentBarrier &&
         ventArmed &&
-        overheatLockTimer <= 0 &&
-        ventBarriersThisTide < mods.ventBarrierMaxGrantsPerTide
+        overheatLockTimer <= 0
       ) {
         ventArmed = false;
-        ventBarriersThisTide += 1;
-        barrier = Math.min(mods.ventBarrierMax, barrier + mods.ventBarrierGrant);
-        telemetry.ventBarriersEarned += 1;
+        if (
+          ventBarriersThisTide < mods.ventBarrierMaxGrantsPerTide &&
+          barrier < mods.ventBarrierMax - 1e-9
+        ) {
+          ventBarriersThisTide += 1;
+          barrier = Math.min(mods.ventBarrierMax, barrier + mods.ventBarrierGrant);
+          telemetry.ventBarriersEarned += 1;
+        }
       }
 
       const repairAmount = turret.hull.tideClearRepair * mods.tideRepairMult;

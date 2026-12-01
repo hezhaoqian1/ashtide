@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CARD_BY_ID } from '../src/data/cards.ts';
 import { ASHLING_BY_ID } from '../src/data/enemies.ts';
 import { EXPANSION_ASHLING_BY_ID } from '../src/data/ashlingsExpansion.ts';
@@ -6,6 +6,8 @@ import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { FIELD_TUNING_BY_ID } from '../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, UpgradeCardDef } from '../src/data/types.ts';
+import { SHAKE_IMPULSE_PRESETS } from '../src/game/cameraShake.ts';
+import type { HitFlashController } from '../src/render/hitFlash.ts';
 import {
   ARMOR_MITIGATION_SCALE,
   DEFAULT_ASHER_SPEC,
@@ -32,11 +34,192 @@ import {
   type KillEvent,
   type OverheatBlastEvent,
   type SimAshlingDef,
+  type SimEvent,
   type SimInput,
   type SimState,
   type TideConfig,
   type TurretHitEvent,
 } from '../src/sim/index.ts';
+
+const { MockSceneBase } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubText {
+    public text: string;
+    public visible = true;
+    public depth = 0;
+    public width = 60;
+    public height = 16;
+    public x: number;
+    public y: number;
+    public alpha = 1;
+    public style: Record<string, unknown>;
+    public constructor(x: number, y: number, text: string, style: Record<string, unknown> = {}) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { ...style };
+    }
+    public setOrigin(): this { return this; }
+    public setDepth(d: number): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setText(t: string): this { this.text = t; return this; }
+    public setColor(): this { return this; }
+    public setAlpha(a = 1): this { this.alpha = a; return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setResolution(): this { return this; }
+    public setStyle(s: Record<string, unknown>): this { this.style = { ...this.style, ...s }; return this; }
+    public setWordWrapWidth(): this { return this; }
+    public setLineSpacing(): this { return this; }
+    public setFontSize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(): this { return this; }
+    public setPosition(): this { return this; }
+    public setAlpha(): this { return this; }
+    public setScale(): this { return this; }
+    public setTexture(): this { return this; }
+    public setDisplaySize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubGraphics {
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public clear(): this { return this; }
+    public fillStyle(): this { return this; }
+    public lineStyle(): this { return this; }
+    public fillRect(): this { return this; }
+    public strokeRect(): this { return this; }
+    public fillTriangle(): this { return this; }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public closePath(): this { return this; }
+    public strokePath(): this { return this; }
+    public fillPath(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class MockSceneBase {
+    public readonly events = new Emitter();
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly scale = {
+      width: 540,
+      height: 960,
+      on: () => {},
+      off: () => {},
+    };
+    public readonly cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        setScroll: function (x: number, y: number) {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+        setRotation: () => {},
+      },
+    };
+    public readonly textures = {
+      exists: () => false,
+      addCanvas: () => null,
+      remove: () => {},
+    };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: Record<string, unknown>) =>
+        new StubText(x, y, text, style),
+      image: () => new StubImage(),
+    };
+    public readonly input = {
+      activePointer: { x: 270, y: 400, leftButtonDown: () => false, rightButtonDown: () => false },
+      mouse: { disableContextMenu: () => {} },
+      on: () => {},
+      off: () => {},
+      keyboard: {
+        addKey: (code: number) => {
+          let k = this.keysByCode.get(code);
+          if (!k) {
+            k = new StubKey();
+            this.keysByCode.set(code, k);
+          }
+          return k;
+        },
+      },
+    };
+  }
+
+  return { MockSceneBase };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBase,
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          ONE: 49, TWO: 50, THREE: 51, FOUR: 52, FIVE: 53, SIX: 54,
+          R: 82, M: 77, V: 86, B: 66, SPACE: 32, Q: 81, E: 69, H: 72,
+          ESC: 27, ENTER: 13,
+        },
+      },
+    },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
 
 function getCardEffect<K extends CardEffect['kind']>(
   cardId: string,
@@ -1027,8 +1210,9 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(state.turret.heat).toBeCloseTo(expectedHeatAfterOneTick, 3);
 
       // B. Overheat with extraLockTicks > 0: 1 kill shaves ONLY cutTicks off extraLockTicks and leaves heat untouched at 100!
+      const ashrainExtraOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
       const extraState = createSimState(5802, {
-        ...mawOpts,
+        ...ashrainExtraOpts,
         enableUpgrades: false,
         tideProvider: makeStaticTideProvider(
           { ...DEFAULT_ASHER_SPEC, maxHp: 5000, speed: 0 },
@@ -1649,6 +1833,609 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       expect(state.hp).toBe(0.01);
       expect(state.phase).toBe('combat');
+    });
+  });
+
+  describe('14. [R32-D2] Barrier-absorbed attack feedback, boss melee/barrage shake gate & silent-breach render cleanup', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    interface SceneR32Probe {
+      sim: SimState;
+      pointerDownLeft: boolean;
+      breachFlashMs: number;
+      breachFlashCooldownMs: number;
+      defenseHpTrailHoldMs: number;
+      tickPendingShakeMag: number;
+      tickPendingShakeDurationMs: number;
+      hitFlashController: HitFlashController;
+      idStringCache: Map<number, string>;
+      hpTrailMap: Map<number, { ratio: number; holdMs: number }>;
+      particles: Array<{ active: boolean; kind: string }>;
+      impactRings: Array<{ active: boolean }>;
+      soundEngine: {
+        playTurretHit: () => void;
+        canSynthesize: () => boolean;
+        consumeSimEvents: (events: readonly SimEvent[]) => void;
+      };
+      getEntityIdKey: (id: number) => string;
+      consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+    }
+
+    const createR32Scene = (search = '?seed=6405') => {
+      vi.stubGlobal('window', {
+        devicePixelRatio: 1,
+        location: { search },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+      vi.stubGlobal('document', {
+        hidden: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+      const scene = new AshtideScene();
+      scene.create();
+      return { scene, s: scene as unknown as SceneR32Probe };
+    };
+
+    it('emits turret_hit (damage: 0, attackKind: barrage) when ventBarrierHp fully absorbs Veilcaster 3x2 barrage', () => {
+      const veilSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-veilcaster']!, 1);
+      const veilState = createSimState(6401, {
+        totalTides: 1,
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0,
+          damage: 9999,
+          critChance: 0,
+          projectileSpeed: 2400,
+        },
+        tideProvider: () => ({
+          tide: 1,
+          name: 'R32-D2 Veilcaster Barrier Test',
+          isBossTide: true,
+          intermissionTicks: 60,
+          groups: [
+            {
+              spec: veilSpec,
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X],
+            },
+          ],
+        }),
+      });
+      stepSim(veilState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const veilBoss = veilState.ashers.find((a) => a.isBoss)!;
+      veilBoss.y = 450;
+      veilBoss.entranceComplete = true;
+      for (let t = 0; t < 15 && veilBoss.formIndex === 1; t += 1) {
+        stepSim(veilState, { aimX: veilBoss.x, aimY: veilBoss.y, holdFire: t === 0 });
+      }
+      expect(veilBoss.formIndex).toBe(2);
+      veilState.ashers = [veilBoss];
+      veilBoss.phaseTransitionTicks = 0;
+      veilBoss.y = DEFENSE_LINE_Y - (veilBoss.stopRange ?? 0);
+      veilBoss.vy = 0;
+      veilBoss.pressureCooldownTicks = 1;
+      veilState.cardMods.ventBarrierHp = 10;
+      veilState.cardMods.counterSalvoShots = 1;
+      veilState.cardMods.counterSalvoDamageMult = 1;
+      veilState.cardMods.counterSalvoCooldownTicks = 0;
+
+      let veilBarrierEv: TurretHitEvent | undefined;
+      let sawVeilBarrageTrigger = false;
+      let sawVeilCounterSalvo = false;
+      for (let t = 0; t < 80 && !sawVeilBarrageTrigger; t += 1) {
+        const evs = stepSim(veilState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (
+          evs.some(
+            (e) =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'ranged_barrage' &&
+              e.phase === 'trigger',
+          )
+        ) {
+          sawVeilBarrageTrigger = true;
+          veilBarrierEv = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === veilBoss.id,
+          );
+          sawVeilCounterSalvo = evs.some((e) => e.type === 'hit' && e.isCounterSalvo === true);
+        }
+        if (veilState.ashers.length > 1) {
+          veilState.ashers = veilState.ashers.filter((a) => a.isBoss);
+        }
+      }
+      expect(sawVeilBarrageTrigger).toBe(true);
+      expect(veilState.hp).toBe(500);
+      expect(veilState.cardMods.ventBarrierHp).toBe(4);
+      expect(veilState.tideState.breachedInTide).toBe(0);
+      expect(veilState.tideState.hullLossInTide ?? 0).toBe(0);
+      expect(sawVeilCounterSalvo).toBe(false);
+      expect(veilBarrierEv).toBeDefined();
+      expect(veilBarrierEv?.damage).toBe(0);
+      expect(veilBarrierEv?.attackKind).toBe('barrage');
+      expect(veilBarrierEv?.remainingHp).toBe(500);
+    });
+
+    it('emits turret_hit (damage: 0, attackKind: barrage) when Aegis blocks 1 bolt of Ashencrown 4x3 barrage and ventBarrierHp absorbs the remaining 3 bolts', () => {
+      const crownSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-ashencrown']!, 1);
+      const crownState = createSimState(6402, {
+        totalTides: 1,
+        maxHp: 500,
+        enableUpgrades: false,
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          spreadRad: 0,
+          damage: 99999,
+          critChance: 0,
+          projectileSpeed: 2400,
+        },
+        tideProvider: () => ({
+          tide: 20,
+          name: 'R32-D2 Ashencrown Aegis+Barrier Test',
+          isBossTide: true,
+          intermissionTicks: 60,
+          groups: [
+            {
+              spec: crownSpec,
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X],
+            },
+          ],
+        }),
+      });
+      stepSim(crownState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const crownBoss = crownState.ashers.find((a) => a.isBoss)!;
+      crownBoss.x = TURRET_X;
+      crownBoss.y = 320;
+      crownBoss.entranceComplete = true;
+      crownBoss.shield = 0;
+      for (let t = 0; t < 15 && crownBoss.formIndex < 2; t += 1) {
+        stepSim(crownState, { aimX: crownBoss.x, aimY: crownBoss.y, holdFire: t === 0 });
+      }
+      expect(crownBoss.formIndex).toBe(2);
+      crownState.ashers = [crownBoss];
+      crownBoss.phaseTransitionTicks = 0;
+      crownBoss.y = 500;
+      crownBoss.pressureCooldownTicks = 1;
+      crownState.cardMods.aegisRechargeSec = 8.5;
+      crownState.cardMods.aegisReady = true;
+      crownState.cardMods.aegisCooldownTicks = 0;
+      crownState.cardMods.ventBarrierHp = 12;
+      crownState.cardMods.counterSalvoShots = 1;
+      crownState.cardMods.counterSalvoDamageMult = 1;
+      crownState.cardMods.counterSalvoCooldownTicks = 0;
+
+      let crownBarrierEv: TurretHitEvent | undefined;
+      let sawCrownBarrageTrigger = false;
+      let sawCrownCounterSalvo = false;
+      for (let t = 0; t < 80 && !sawCrownBarrageTrigger; t += 1) {
+        const evs = stepSim(crownState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        if (
+          evs.some(
+            (e) =>
+              e.type === 'boss_ability' &&
+              e.abilityKind === 'ranged_barrage' &&
+              e.phase === 'trigger',
+          )
+        ) {
+          sawCrownBarrageTrigger = true;
+          crownBarrierEv = evs.find(
+            (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === crownBoss.id,
+          );
+          sawCrownCounterSalvo = evs.some((e) => e.type === 'hit' && e.isCounterSalvo === true);
+        }
+        if (crownState.ashers.length > 1) {
+          crownState.ashers = crownState.ashers.filter((a) => a.isBoss);
+        }
+      }
+      expect(sawCrownBarrageTrigger).toBe(true);
+      expect(crownState.hp).toBe(500);
+      expect(crownState.cardMods.aegisReady).toBe(false);
+      expect(crownState.cardMods.ventBarrierHp).toBe(3); // 12 - 9 absorbed after Aegis blocked 1 of 4 bolts
+      expect(crownState.tideState.breachedInTide).toBe(0);
+      expect(sawCrownCounterSalvo).toBe(false);
+      expect(crownBarrierEv).toBeDefined();
+      expect(crownBarrierEv?.damage).toBe(0);
+      expect(crownBarrierEv?.attackKind).toBe('barrage');
+      expect(crownBarrierEv?.remainingHp).toBe(500);
+    });
+
+    it('emits turret_hit (damage: 0, attackKind: melee) when ventBarrierHp fully absorbs Ironspine Boss melee strike', () => {
+      const ironSpec = makeTidebringerSpec(TIDEBRINGER_BY_ID['tidebringer-ironspine']!, 1);
+      const meleeState = createSimState(6403, {
+        totalTides: 1,
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: () => ({
+          tide: 5,
+          name: 'R32-D2 Ironspine Melee Barrier Test',
+          isBossTide: true,
+          intermissionTicks: 60,
+          groups: [
+            {
+              spec: ironSpec,
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [TURRET_X],
+            },
+          ],
+        }),
+      });
+      stepSim(meleeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const ironBoss = meleeState.ashers.find((a) => a.isBoss)!;
+      ironBoss.entranceComplete = true;
+      ironBoss.phaseTransitionTicks = 0;
+      ironBoss.stopRange = 0;
+      ironBoss.y = DEFENSE_LINE_Y;
+      ironBoss.vy = 0;
+      ironBoss.meleeAttackCooldownTicks = 1;
+      const meleeDmg = ironBoss.contactDamage;
+      expect(meleeDmg).toBeGreaterThan(0);
+      meleeState.cardMods.ventBarrierHp = meleeDmg + 10;
+      meleeState.cardMods.counterSalvoShots = 1;
+      meleeState.cardMods.counterSalvoDamageMult = 1;
+      meleeState.cardMods.counterSalvoCooldownTicks = 0;
+
+      const meleeEvs = stepSim(meleeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(meleeState.hp).toBe(500);
+      expect(meleeState.cardMods.ventBarrierHp).toBe(10);
+      expect(meleeState.tideState.breachedInTide).toBe(0);
+      expect(meleeEvs.some((e) => e.type === 'hit' && e.isCounterSalvo === true)).toBe(false);
+      const meleeHitEv = meleeEvs.find(
+        (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === ironBoss.id,
+      );
+      expect(meleeHitEv).toBeDefined();
+      expect(meleeHitEv?.damage).toBe(0);
+      expect(meleeHitEv?.attackKind).toBe('melee');
+    });
+
+    it('emits turret_hit (damage: 0, attackKind: breach) for ventBarrierHp-absorbed slag-aegis breach while strictly preserving Aegis zero-event contract', () => {
+      const aegisSpec = makeAsherSpecFromDef(EXPANSION_ASHLING_BY_ID['slag-aegis']!, 1);
+      const draggerSpec = makeAsherSpecFromDef(ASHLING_BY_ID['ash-dragger']!, 1);
+      const breachState = createSimState(6404, {
+        totalTides: 1,
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeStaticTideProvider(
+          { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+          { count: 0 },
+        ),
+      });
+      const anchor = makeTestAsher({ id: 6490, x: 90, y: 260, hp: 9999, maxHp: 9999 });
+      const slagAegis = makeTestAsher({
+        id: 6491,
+        kind: aegisSpec.id,
+        name: aegisSpec.name,
+        archetype: 'armored',
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y - 0.5,
+        radius: aegisSpec.radius,
+        speed: aegisSpec.speed,
+        vy: aegisSpec.speed,
+        hp: aegisSpec.maxHp,
+        maxHp: aegisSpec.maxHp,
+        shield: aegisSpec.maxShield ?? 0,
+        maxShield: aegisSpec.maxShield ?? 0,
+        contactDamage: aegisSpec.contactDamage,
+      });
+      breachState.ashers.push(anchor, slagAegis);
+      breachState.cardMods.ventBarrierHp = aegisSpec.contactDamage + 9;
+      breachState.cardMods.counterSalvoShots = 1;
+      breachState.cardMods.counterSalvoDamageMult = 1;
+      breachState.cardMods.counterSalvoCooldownTicks = 0;
+
+      const breachEvs = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(breachState.hp).toBe(500);
+      expect(breachState.cardMods.ventBarrierHp).toBe(9);
+      expect(breachState.tideState.breachedInTide).toBe(0);
+      expect(breachState.ashers.some((a) => a.id === slagAegis.id)).toBe(false);
+      expect(breachEvs.some((e) => e.type === 'hit' && e.isCounterSalvo === true)).toBe(false);
+      const breachHitEv = breachEvs.find(
+        (e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === slagAegis.id,
+      );
+      expect(breachHitEv).toBeDefined();
+      expect(breachHitEv?.damage).toBe(0);
+      expect(breachHitEv?.attackKind).toBe('breach');
+
+      // CRITICAL INVARIANT: Single-hit aegisReady blocking non-volatile ash-dragger
+      // MUST still emit ZERO turret_hit events and leave ventBarrierHp untouched!
+      breachState.cardMods.aegisRechargeSec = 10;
+      breachState.cardMods.aegisReady = true;
+      breachState.cardMods.aegisCooldownTicks = 0;
+      const blockedDragger = makeTestAsher({
+        id: 6492,
+        kind: draggerSpec.id,
+        name: draggerSpec.name,
+        x: TURRET_X + 30,
+        y: DEFENSE_LINE_Y - 0.5,
+        speed: draggerSpec.speed,
+        vy: draggerSpec.speed,
+        contactDamage: draggerSpec.contactDamage,
+      });
+      breachState.ashers.push(blockedDragger);
+      const aegisDraggerEvs = stepSim(breachState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(breachState.cardMods.aegisReady).toBe(false);
+      expect(breachState.cardMods.ventBarrierHp).toBe(9);
+      expect(breachState.ashers.some((a) => a.id === blockedDragger.id)).toBe(false);
+      expect(aegisDraggerEvs.some((e) => e.type === 'turret_hit')).toBe(false);
+    });
+
+    it('gates AshtideScene boss melee & barrage shake on dealtHullDamage while keeping impact rings/sparks and suppressing zero-damage hull klaxon', () => {
+      const { scene, s } = createR32Scene('?seed=6405');
+      const canSynthSpy = vi.spyOn(s.soundEngine, 'canSynthesize').mockReturnValue(true);
+      const playTurretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit').mockImplementation(() => {});
+      const audioEventsSpy = vi.spyOn(s.soundEngine, 'consumeSimEvents');
+
+      try {
+        const bossId = 7401;
+        s.sim.ashers = [
+          makeTestAsher({
+            id: bossId,
+            kind: 'tidebringer-ironspine',
+            name: '铁脊执潮者',
+            archetype: 'warden',
+            x: TURRET_X,
+            y: DEFENSE_LINE_Y,
+            radius: 44,
+            hp: 1000,
+            maxHp: 1000,
+            isBoss: true,
+            formIndex: 1,
+            tidebringerId: 'tidebringer-ironspine',
+          }),
+        ];
+        for (const p of s.particles) p.active = false;
+        for (const r of s.impactRings) r.active = false;
+        s.breachFlashMs = 0;
+        s.breachFlashCooldownMs = 0;
+        s.defenseHpTrailHoldMs = 0;
+        playTurretHitSpy.mockClear();
+        audioEventsSpy.mockClear();
+
+        // Boss melee (damage: 0 -> barrier absorbed): 2.1px / 130ms shake, rings + sparks, 0 hull klaxon, 0 red flash
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 10,
+            targetId: bossId,
+            damage: 0,
+            remainingHp: s.sim.hp,
+            sourceX: TURRET_X,
+            sourceY: DEFENSE_LINE_Y,
+            attackKind: 'melee',
+          },
+        ]);
+        expect(s.tickPendingShakeMag).toBeCloseTo(2.1, 5);
+        expect(s.tickPendingShakeMag).toBeLessThan(SHAKE_IMPULSE_PRESETS.turret_hit.magnitude);
+        expect(s.tickPendingShakeDurationMs).toBe(130);
+        expect(s.breachFlashMs).toBe(0);
+        expect(s.defenseHpTrailHoldMs).toBe(0);
+        expect(audioEventsSpy).toHaveBeenCalledWith([]);
+        expect(playTurretHitSpy).not.toHaveBeenCalled();
+        expect(s.impactRings.some((r) => r.active)).toBe(true);
+        expect(s.particles.filter((p) => p.active).length).toBeGreaterThanOrEqual(10);
+
+        // Boss melee (damage: 24 -> hull hit): full turret_hit preset (5.8px / 205ms), red flash & hull klaxon
+        playTurretHitSpy.mockClear();
+        audioEventsSpy.mockClear();
+        s.breachFlashMs = 0;
+        s.breachFlashCooldownMs = 0;
+        s.defenseHpTrailHoldMs = 0;
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 11,
+            targetId: bossId,
+            damage: 24,
+            remainingHp: Math.max(1, s.sim.hp - 24),
+            sourceX: TURRET_X,
+            sourceY: DEFENSE_LINE_Y,
+            attackKind: 'melee',
+          },
+        ]);
+        expect(s.tickPendingShakeMag).toBeCloseTo(SHAKE_IMPULSE_PRESETS.turret_hit.magnitude, 5);
+        expect(s.tickPendingShakeDurationMs).toBe(SHAKE_IMPULSE_PRESETS.turret_hit.durationMs);
+        expect(s.breachFlashMs).toBeGreaterThan(0);
+        expect(s.defenseHpTrailHoldMs).toBeGreaterThan(0);
+        expect(playTurretHitSpy).toHaveBeenCalledTimes(1);
+
+        // Boss barrage (damage: 0 -> barrier absorbed): lighter 1.8px / 130ms shake, 3-lane rings + sparks, 0 hull klaxon
+        for (const p of s.particles) p.active = false;
+        for (const r of s.impactRings) r.active = false;
+        s.breachFlashMs = 0;
+        s.breachFlashCooldownMs = 0;
+        s.defenseHpTrailHoldMs = 0;
+        playTurretHitSpy.mockClear();
+        audioEventsSpy.mockClear();
+
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 12,
+            targetId: bossId,
+            damage: 0,
+            remainingHp: s.sim.hp,
+            sourceX: TURRET_X,
+            sourceY: 420,
+            attackKind: 'barrage',
+          },
+        ]);
+        expect(s.tickPendingShakeMag).toBeCloseTo(1.8, 5);
+        expect(s.tickPendingShakeDurationMs).toBe(130);
+        expect(s.breachFlashMs).toBe(0);
+        expect(s.defenseHpTrailHoldMs).toBe(0);
+        expect(audioEventsSpy).toHaveBeenCalledWith([]);
+        expect(playTurretHitSpy).not.toHaveBeenCalled();
+        expect(s.impactRings.filter((r) => r.active).length).toBeGreaterThanOrEqual(3);
+        expect(s.particles.filter((p) => p.active).length).toBeGreaterThanOrEqual(12);
+
+        // Boss barrage (damage: 6 -> hull hit): 2.8px / 150ms shake, red flash & hull klaxon
+        playTurretHitSpy.mockClear();
+        audioEventsSpy.mockClear();
+        s.breachFlashMs = 0;
+        s.breachFlashCooldownMs = 0;
+        s.defenseHpTrailHoldMs = 0;
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 13,
+            targetId: bossId,
+            damage: 6,
+            remainingHp: Math.max(1, s.sim.hp - 6),
+            sourceX: TURRET_X,
+            sourceY: 420,
+            attackKind: 'barrage',
+          },
+        ]);
+        expect(s.tickPendingShakeMag).toBeCloseTo(2.8, 5);
+        expect(s.tickPendingShakeDurationMs).toBe(150);
+        expect(s.breachFlashMs).toBeGreaterThan(0);
+        expect(playTurretHitSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        canSynthSpy.mockRestore();
+        audioEventsSpy.mockRestore();
+        playTurretHitSpy.mockRestore();
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('shatters barrier-absorbed slag-aegis breach and cleans hitFlashController/idStringCache/hpTrailMap immediately', () => {
+      const { scene, s } = createR32Scene('?seed=6406');
+      const canSynthSpy = vi.spyOn(s.soundEngine, 'canSynthesize').mockReturnValue(true);
+      const playTurretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit').mockImplementation(() => {});
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      try {
+        const aegisSpec = makeAsherSpecFromDef(EXPANSION_ASHLING_BY_ID['slag-aegis']!, 1);
+        s.pointerDownLeft = false;
+        s.sim = createSimState(6406, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+            { count: 0 },
+          ),
+        });
+        const keepAliveAnchor = makeTestAsher({ id: 7490, x: 90, y: 260, hp: 9999, maxHp: 9999 });
+        const barrierBreacher = makeTestAsher({
+          id: 7491,
+          kind: aegisSpec.id,
+          name: aegisSpec.name,
+          archetype: 'armored',
+          x: TURRET_X,
+          y: DEFENSE_LINE_Y - 0.5,
+          radius: aegisSpec.radius,
+          speed: aegisSpec.speed,
+          vy: aegisSpec.speed,
+          hp: aegisSpec.maxHp,
+          maxHp: aegisSpec.maxHp,
+          shield: aegisSpec.maxShield ?? 0,
+          maxShield: aegisSpec.maxShield ?? 0,
+          contactDamage: aegisSpec.contactDamage,
+        });
+        s.sim.ashers.push(keepAliveAnchor, barrierBreacher);
+        s.sim.cardMods.ventBarrierHp = aegisSpec.contactDamage + 9;
+        s.idStringCache.clear();
+        s.hpTrailMap.clear();
+        s.hitFlashController.reset();
+        const barrierKey = s.getEntityIdKey(barrierBreacher.id);
+        s.hitFlashController.trigger(barrierKey, 0.95, true);
+        s.hpTrailMap.set(barrierBreacher.id, { ratio: 1, holdMs: 220 });
+        for (const p of s.particles) p.active = false;
+        s.breachFlashMs = 0;
+        s.breachFlashCooldownMs = 0;
+        s.defenseHpTrailHoldMs = 0;
+        playTurretHitSpy.mockClear();
+
+        scene.update(100, fixedDtMs);
+        expect(s.sim.hp).toBe(500);
+        expect(s.sim.cardMods.ventBarrierHp).toBe(9);
+        expect(s.sim.ashers.some((a) => a.id === barrierBreacher.id)).toBe(false);
+        expect(s.breachFlashMs).toBe(0);
+        expect(s.defenseHpTrailHoldMs).toBe(0);
+        expect(playTurretHitSpy).not.toHaveBeenCalled();
+        expect(s.particles.filter((p) => p.active && p.kind === 'shard').length).toBeGreaterThanOrEqual(
+          10,
+        );
+        expect(s.hitFlashController.getFlashState(barrierKey).active).toBe(false);
+        expect(s.idStringCache.has(barrierBreacher.id)).toBe(false);
+        expect(s.hpTrailMap.has(barrierBreacher.id)).toBe(false);
+      } finally {
+        canSynthSpy.mockRestore();
+        playTurretHitSpy.mockRestore();
+        scene.events.emit('shutdown');
+      }
+    });
+
+    it('immediately prunes hitFlashController/idStringCache/hpTrailMap on Aegis-blocked non-volatile ash-dragger breach without altering the Aegis zero-event sim contract', () => {
+      const { scene, s } = createR32Scene('?seed=6407');
+      const canSynthSpy = vi.spyOn(s.soundEngine, 'canSynthesize').mockReturnValue(true);
+      const playTurretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit').mockImplementation(() => {});
+      const fixedDtMs = 1000 / TICK_RATE;
+
+      try {
+        const draggerSpec = makeAsherSpecFromDef(ASHLING_BY_ID['ash-dragger']!, 1);
+        s.pointerDownLeft = false;
+        s.sim = createSimState(6407, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 9999, speed: 0 },
+            { count: 0 },
+          ),
+        });
+        const keepAliveAnchor = makeTestAsher({ id: 7490, x: 90, y: 260, hp: 9999, maxHp: 9999 });
+        const aegisBreacher = makeTestAsher({
+          id: 7492,
+          kind: draggerSpec.id,
+          name: draggerSpec.name,
+          x: TURRET_X + 20,
+          y: DEFENSE_LINE_Y - 0.5,
+          speed: draggerSpec.speed,
+          vy: draggerSpec.speed,
+          contactDamage: draggerSpec.contactDamage,
+        });
+        s.sim.ashers.push(keepAliveAnchor, aegisBreacher);
+        s.sim.cardMods.aegisRechargeSec = 10;
+        s.sim.cardMods.aegisReady = true;
+        s.sim.cardMods.aegisCooldownTicks = 0;
+        s.sim.cardMods.ventBarrierHp = 9;
+        // Keep anchor uncached in idStringCache so idStringCache.size (1) === liveAsherCount (1) after breach!
+        s.idStringCache.clear();
+        s.hpTrailMap.clear();
+        s.hitFlashController.reset();
+        const aegisDraggerKey = s.getEntityIdKey(aegisBreacher.id);
+        s.hitFlashController.trigger(aegisDraggerKey, 0.1, false);
+        s.hpTrailMap.set(aegisBreacher.id, { ratio: 0.8, holdMs: 200 });
+        playTurretHitSpy.mockClear();
+
+        scene.update(120, fixedDtMs);
+        expect(s.sim.hp).toBe(500);
+        expect(s.sim.cardMods.aegisReady).toBe(false);
+        expect(s.sim.cardMods.ventBarrierHp).toBe(9);
+        expect(s.sim.ashers.some((a) => a.id === aegisBreacher.id)).toBe(false);
+        expect(s.sim.lastEvents.some((e) => e.type === 'turret_hit')).toBe(false);
+        expect(playTurretHitSpy).not.toHaveBeenCalled();
+        expect(s.hpTrailMap.has(aegisBreacher.id)).toBe(false);
+        expect(s.idStringCache.has(aegisBreacher.id)).toBe(false);
+        expect(s.hitFlashController.getFlashState(aegisDraggerKey).active).toBe(false);
+      } finally {
+        canSynthSpy.mockRestore();
+        playTurretHitSpy.mockRestore();
+        scene.events.emit('shutdown');
+      }
     });
   });
 });

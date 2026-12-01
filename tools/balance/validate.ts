@@ -226,6 +226,19 @@ function validateCardEffect(
           `${cardContext}[ricochet_on_hit]: directDamageMultiplier must be in (0, 1) to enforce trade-off`,
         );
       }
+      if (
+        isFiniteNum(effect.directDamageMultiplier) &&
+        isFiniteNum(effect.bounces) &&
+        isFiniteNum(effect.bouncedDamageMultiplier)
+      ) {
+        const totalRicochetMult =
+          effect.directDamageMultiplier + effect.bounces * effect.bouncedDamageMultiplier;
+        if (totalRicochetMult > 1.7 + 1e-9) {
+          errors.push(
+            `${cardContext}[ricochet_on_hit]: combined direct + bounced multiplier (${totalRicochetMult.toFixed(3)}) must be <= 1.70 to avoid must-pick horde DPS domination`,
+          );
+        }
+      }
       return { hasDownside };
     }
 
@@ -245,9 +258,12 @@ function validateCardEffect(
         );
       }
       const hasBreachRisk =
-        isFiniteNum(effect.breachDamageTakenMultiplier) && effect.breachDamageTakenMultiplier > 1;
+        isFiniteNum(effect.breachDamageTakenMultiplier) &&
+        effect.breachDamageTakenMultiplier >= 1.25 - 1e-9;
       if (!hasBreachRisk) {
-        errors.push(`${cardContext}[tide_rush_wager]: breachDamageTakenMultiplier must be > 1`);
+        errors.push(
+          `${cardContext}[tide_rush_wager]: breachDamageTakenMultiplier must be >= 1.25 to enforce non-zero breach risk even on low-damage Ashlings`,
+        );
       }
       if (
         effect.cleanClearMaxHullLossRatio !== undefined &&
@@ -270,17 +286,21 @@ function validateCardEffect(
       }
       if (
         !isFiniteNum(effect.cleanClearNextTideDamageBonus) ||
-        effect.cleanClearNextTideDamageBonus < 0
+        effect.cleanClearNextTideDamageBonus < 0 ||
+        effect.cleanClearNextTideDamageBonus > 0.35 + 1e-9
       ) {
-        errors.push(`${cardContext}[tide_rush_wager]: cleanClearNextTideDamageBonus must be >= 0`);
+        errors.push(
+          `${cardContext}[tide_rush_wager]: cleanClearNextTideDamageBonus must be in [0, 0.35]`,
+        );
       }
       if (
         !isFiniteNum(effect.cleanClearExtraDraftChoices) ||
         !Number.isInteger(effect.cleanClearExtraDraftChoices) ||
-        effect.cleanClearExtraDraftChoices < 0
+        effect.cleanClearExtraDraftChoices < 0 ||
+        effect.cleanClearExtraDraftChoices > 2
       ) {
         errors.push(
-          `${cardContext}[tide_rush_wager]: cleanClearExtraDraftChoices must be an integer >= 0`,
+          `${cardContext}[tide_rush_wager]: cleanClearExtraDraftChoices must be an integer in [0, 2]`,
         );
       }
       const hasReward =
@@ -1418,10 +1438,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     for (const phase of tb.phases) {
       if (
         phase.pressure?.kind === 'ranged_barrage' &&
-        isFiniteNum(phase.pressure.intervalSec) &&
-        phase.pressure.intervalSec > maxEnemyAttackCooldown
+        isFiniteNum(phase.pressure.intervalSec)
       ) {
-        maxEnemyAttackCooldown = phase.pressure.intervalSec;
+        const barrageCycleSec =
+          phase.pressure.intervalSec +
+          (isFiniteNum(phase.pressure.telegraphSec) ? phase.pressure.telegraphSec : 0);
+        if (barrageCycleSec > maxEnemyAttackCooldown) {
+          maxEnemyAttackCooldown = barrageCycleSec;
+        }
       }
     }
   }
@@ -1441,30 +1465,110 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
-  // [R8-P1-4] Cross-entity card cap guards: hold_fire_field_repair & kill_heat_vent
+  // [R8-P1-4 / R10-Audit] Cross-entity card cap guards: hold_fire_field_repair, kill_heat_vent & overheat_blast
   const tuningTideCount = Math.max(0, EXPECTED_TIDE_COUNT - 1 - RULE_CARD_DRAFT_TIDES.length);
   const uncappedTuningStacks = Math.max(1, tuningTideCount);
+  const resolveTuningStacks = (tuning: FieldTuningDef): number =>
+    tuning.maxStacks === undefined
+      ? uncappedTuningStacks
+      : isFiniteNum(tuning.maxStacks) && Number.isInteger(tuning.maxStacks) && tuning.maxStacks >= 1
+        ? tuning.maxStacks
+        : uncappedTuningStacks;
   let maxCoolTuningBonus = 0;
+  const heatReducingFeeds: Array<{ rateBonus: number; heatMult: number; stacks: number }> = [];
   for (const tuning of bundle.tunings ?? []) {
+    const stacks = resolveTuningStacks(tuning);
     if (
       tuning.effect.kind === 'cooling_capacity' &&
       isFiniteNum(tuning.effect.coolRateBonusRatio) &&
       tuning.effect.coolRateBonusRatio > 0
     ) {
-      const stacks =
-        tuning.maxStacks === undefined
-          ? uncappedTuningStacks
-          : isFiniteNum(tuning.maxStacks) && Number.isInteger(tuning.maxStacks) && tuning.maxStacks >= 1
-            ? tuning.maxStacks
-            : uncappedTuningStacks;
       maxCoolTuningBonus += tuning.effect.coolRateBonusRatio * stacks;
+    } else if (
+      tuning.effect.kind === 'fire_cadence' &&
+      tuning.effect.heatPerShotMultiplier !== undefined &&
+      isFiniteNum(tuning.effect.heatPerShotMultiplier) &&
+      tuning.effect.heatPerShotMultiplier > 0 &&
+      tuning.effect.heatPerShotMultiplier < 1
+    ) {
+      const rateBonus =
+        isFiniteNum(tuning.effect.fireRateBonusRatio) && tuning.effect.fireRateBonusRatio > 0
+          ? tuning.effect.fireRateBonusRatio
+          : 0;
+      heatReducingFeeds.push({
+        rateBonus,
+        heatMult: tuning.effect.heatPerShotMultiplier,
+        stacks,
+      });
     }
   }
+  // Because ln((1 + sum r_i*s_i) * prod m_i^s_i) is concave in s_i and m_i >= 1 tunings can never reduce gross heat,
+  // the worst-case gross-heat multiplier over achievable stacks <= uncappedTuningStacks occurs at a vertex subset of m_i < 1 tunings.
+  let minGrossHeatFactor = 1;
+  const evalFeedSubset = (entries: ReadonlyArray<{ rateBonus: number; heatMult: number; stacks: number }>): number => {
+    const ordered = [...entries].sort((a, b) => a.heatMult - b.heatMult);
+    let remaining = uncappedTuningStacks;
+    let rateSum = 0;
+    let heatProd = 1;
+    for (const item of ordered) {
+      const take = Math.min(item.stacks, remaining);
+      if (take <= 0) break;
+      rateSum += item.rateBonus * take;
+      heatProd *= Math.pow(item.heatMult, take);
+      remaining -= take;
+    }
+    return (1 + rateSum) * heatProd;
+  };
+  if (heatReducingFeeds.length <= 12) {
+    const maskCount = 1 << heatReducingFeeds.length;
+    for (let mask = 1; mask < maskCount; mask += 1) {
+      const subset: Array<{ rateBonus: number; heatMult: number; stacks: number }> = [];
+      for (let bit = 0; bit < heatReducingFeeds.length; bit += 1) {
+        if ((mask & (1 << bit)) !== 0) {
+          subset.push(heatReducingFeeds[bit]!);
+        }
+      }
+      const factor = evalFeedSubset(subset);
+      if (factor < minGrossHeatFactor) {
+        minGrossHeatFactor = factor;
+      }
+    }
+  } else {
+    for (const item of heatReducingFeeds) {
+      const factor = evalFeedSubset([item]);
+      if (factor < minGrossHeatFactor) {
+        minGrossHeatFactor = factor;
+      }
+    }
+    const greedyFactor = evalFeedSubset(heatReducingFeeds);
+    if (greedyFactor < minGrossHeatFactor) {
+      minGrossHeatFactor = greedyFactor;
+    }
+  }
+  let maxSprinterSpeed = 0;
+  for (const ash of bundle.ashlings) {
+    if (ash.archetype === 'sprinter' && isFiniteNum(ash.speed) && ash.speed > maxSprinterSpeed) {
+      maxSprinterSpeed = ash.speed;
+    }
+  }
+  const sprinterTraverseSec =
+    maxSprinterSpeed > 0 ? ROAD_LENGTH / maxSprinterSpeed : Number.POSITIVE_INFINITY;
   for (const card of bundle.cards) {
     const excludedSet = new Set(card.draftPolicy.excludedTurrets ?? []);
     const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
     if (eligibleTurrets.length === 0) continue;
     for (const eff of card.ruleHook.effects) {
+      if (eff.kind === 'overheat_blast' && isFiniteNum(eff.extraLockSec) && Number.isFinite(sprinterTraverseSec)) {
+        for (const t of eligibleTurrets) {
+          if (!isFiniteNum(t.stats.overheatLockSec)) continue;
+          const totalSilenceSec = t.stats.overheatLockSec + eff.extraLockSec;
+          if (totalSilenceSec >= sprinterTraverseSec) {
+            errors.push(
+              `card[${card.id}][overheat_blast]: turret[${t.id}] total silence (${totalSilenceSec.toFixed(2)}s) must be < sprinter full-highway traversal (${sprinterTraverseSec.toFixed(2)}s); exclude long-lock turrets`,
+            );
+          }
+        }
+      }
       if (eff.kind === 'hold_fire_field_repair' && isFiniteNum(eff.maxRepairPerTide)) {
         let maxClearRepairLoss = 0;
         let minTurretMaxHp = Number.POSITIVE_INFINITY;
@@ -1501,7 +1605,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           ) {
             continue;
           }
-          const gross = t.stats.fireRate * t.stats.heatPerShot;
+          const gross = t.stats.fireRate * t.stats.heatPerShot * minGrossHeatFactor;
           const maxCoolWithTuning =
             t.stats.coolPerSec * (1 + maxCoolTuningBonus) * eff.passiveCoolMultiplier +
             eff.maxHeatRefundPerSec;
@@ -1511,9 +1615,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
           const baseMaxCool = t.stats.coolPerSec * eff.passiveCoolMultiplier + eff.maxHeatRefundPerSec;
-          if (baseMaxCool <= t.stats.coolPerSec) {
+          const maxTuningCool = t.stats.coolPerSec * (1 + maxCoolTuningBonus);
+          if (baseMaxCool <= maxTuningCool) {
             errors.push(
-              `card[${card.id}][kill_heat_vent]: turret[${t.id}] capped kill-vent cooling (${baseMaxCool.toFixed(2)}/s) must exceed baseline coolPerSec (${t.stats.coolPerSec.toFixed(2)}/s)`,
+              `card[${card.id}][kill_heat_vent]: turret[${t.id}] capped kill-vent cooling (${baseMaxCool.toFixed(2)}/s) must strictly exceed max-stacked cooling_capacity tuning (${maxTuningCool.toFixed(2)}/s)`,
             );
           }
         }
@@ -1849,6 +1954,99 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           `tuning[${hr.id}][hull_repair]: instantRepair (${hr.effect.instantRepair}) must be <= 1.5x min turret tideClearRepair (${(minTideClearRepairForTuning * 1.5).toFixed(2)})`,
         );
       }
+    }
+    // [R10-Audit P1-2] Pooled stacked field-tuning caps across all tuning kinds + armor_penetration earliest-tide guard
+    let pooledBarrelDmg = 0;
+    let pooledFeedRate = 0;
+    let pooledFeedHeatMult = 1;
+    let pooledCoolRate = 0;
+    let pooledHeatCap = 0;
+    let pooledHullPlatingHp = 0;
+    let pooledArmorPen = 0;
+    const earliestArmoredTide = earliestTideByArchetype.get('armored') ?? Number.POSITIVE_INFINITY;
+    for (const tuning of bundle.tunings) {
+      const stacks = resolveTuningStacks(tuning);
+      const eff = tuning.effect;
+      switch (eff.kind) {
+        case 'barrel_damage':
+          if (isFiniteNum(eff.damageBonusRatio) && eff.damageBonusRatio > 0) {
+            pooledBarrelDmg += eff.damageBonusRatio * stacks;
+          }
+          break;
+        case 'fire_cadence':
+          if (isFiniteNum(eff.fireRateBonusRatio) && eff.fireRateBonusRatio > 0) {
+            pooledFeedRate += eff.fireRateBonusRatio * stacks;
+          }
+          if (
+            eff.heatPerShotMultiplier !== undefined &&
+            isFiniteNum(eff.heatPerShotMultiplier) &&
+            eff.heatPerShotMultiplier > 0 &&
+            eff.heatPerShotMultiplier < 1
+          ) {
+            pooledFeedHeatMult *= Math.pow(eff.heatPerShotMultiplier, stacks);
+          }
+          break;
+        case 'cooling_capacity':
+          if (isFiniteNum(eff.coolRateBonusRatio) && eff.coolRateBonusRatio > 0) {
+            pooledCoolRate += eff.coolRateBonusRatio * stacks;
+          }
+          if (isFiniteNum(eff.heatCapacityBonus) && eff.heatCapacityBonus > 0) {
+            pooledHeatCap += eff.heatCapacityBonus * stacks;
+          }
+          break;
+        case 'hull_plating':
+          if (isFiniteNum(eff.maxHpBonus) && eff.maxHpBonus > 0) {
+            pooledHullPlatingHp += eff.maxHpBonus * stacks;
+          }
+          break;
+        case 'armor_penetration':
+          if (isFiniteNum(eff.armorShredBonus) && eff.armorShredBonus > 0) {
+            pooledArmorPen += eff.armorShredBonus * stacks;
+          }
+          if (Number.isFinite(earliestArmoredTide) && (tuning.minTide ?? 1) < earliestArmoredTide) {
+            errors.push(
+              `tuning[${tuning.id}][armor_penetration]: minTide (${tuning.minTide ?? 1}) is earlier than earliest armored tide (${earliestArmoredTide}), creating a dead early tuning slot`,
+            );
+          }
+          break;
+        case 'hull_repair':
+          break;
+      }
+    }
+    if (pooledBarrelDmg > 0.08 + 1e-9) {
+      errors.push(
+        `tunings[barrel_damage]: pooled max stacked damageBonusRatio (${pooledBarrelDmg.toFixed(4)}) must be <= 0.08`,
+      );
+    }
+    if (pooledFeedRate > 0.08 + 1e-9) {
+      errors.push(
+        `tunings[fire_cadence]: pooled max stacked fireRateBonusRatio (${pooledFeedRate.toFixed(4)}) must be <= 0.08`,
+      );
+    }
+    if (pooledFeedHeatMult < 0.94 - 1e-9) {
+      errors.push(
+        `tunings[fire_cadence]: pooled cumulative heatPerShotMultiplier (${pooledFeedHeatMult.toFixed(4)}) must be >= 0.94 to preserve net-positive fire heat`,
+      );
+    }
+    if (pooledCoolRate > 0.045 + 1e-9) {
+      errors.push(
+        `tunings[cooling_capacity]: pooled max stacked coolRateBonusRatio (${pooledCoolRate.toFixed(4)}) must be <= 0.045`,
+      );
+    }
+    if (pooledHeatCap > 6 + 1e-9) {
+      errors.push(
+        `tunings[cooling_capacity]: pooled max stacked heatCapacityBonus (${pooledHeatCap}) must be <= 6`,
+      );
+    }
+    if (Number.isFinite(minTurretHpForTuning) && pooledHullPlatingHp > minTurretHpForTuning * 0.45 + 1e-9) {
+      errors.push(
+        `tunings[hull_plating]: pooled max stacked maxHpBonus (${pooledHullPlatingHp}) must be <= 45% of min turret maxHp (${(minTurretHpForTuning * 0.45).toFixed(2)})`,
+      );
+    }
+    if (pooledArmorPen > 0.25 + 1e-9) {
+      errors.push(
+        `tunings[armor_penetration]: pooled max stacked armorShredBonus (${pooledArmorPen.toFixed(4)}) must be <= 0.25`,
+      );
     }
     if (unconditionalEarlyCapacities.length >= 3) {
       // Exact pigeonhole condition: sorting capacities c_1 <= ... <= c_k, worst-case greedy depletion
