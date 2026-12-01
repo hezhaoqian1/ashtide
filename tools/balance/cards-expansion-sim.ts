@@ -67,9 +67,24 @@ const EMBER_HOLD_FIRE_TICKS = 32;
 const PYLON_RELAY_SHOOT_COOLDOWN_TICKS = 28;
 const URGENT_NEAR_LINE_Y = 670;
 const CRITICAL_BREACH_Y = 740;
+const AEGIS_FORGE_DANGER_Y = 540;
+const PYLON_AIM_DANGER_Y = 600;
 const IDLE_AIM_Y = 260;
 const GUARDRAIL_MIN_SLOPE = 0.18;
 const MAX_TICKS_PER_TIDE = 180 * TICK_RATE;
+
+export const EXPANSION_BOT_FALLBACK_DEFAULTS = {
+  redlineGovHeatMult: 0.76,
+  aegisTideStartShield: 24,
+  aegisHitsPerShieldRefill: 2,
+  aegisShieldRefillAmount: 4,
+  aegisEmpoweredWindowSec: 0.4,
+  shoulderTurretDamage: 10,
+  shoulderHeatPerCharge: 10,
+  shoulderRangeRoadUnits: 360,
+  pylonHeatThreshold: 125,
+  pylonRelayMaxTargets: 3,
+} as const;
 
 export interface SynergyPresetDef {
   readonly id: string;
@@ -87,7 +102,7 @@ export const BATCH1_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
       'chassis-redline-governor',
       'ballistics-skewer-rupture',
     ],
-    turrets: ['ashlance', 'ridgebreaker', 'mawbore'],
+    turrets: ['ashlance', 'ridgebreaker'],
   },
   {
     id: 'high-voltage-pylon-grid',
@@ -117,7 +132,7 @@ export const BATCH1_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
       'ballistics-skewer-rupture',
       'ballistics-overkill-concussion',
     ],
-    turrets: ['ridgebreaker', 'ashlance', 'mawbore'],
+    turrets: ['ridgebreaker', 'ashlance'],
   },
 ];
 
@@ -414,7 +429,50 @@ function countEnemiesNearPoint(
   return count;
 }
 
-function findBestShootablePylon(state: SimState): DeployableEntity | null {
+function hasMawborePylonLineup(state: SimState, pylon: DeployableEntity): boolean {
+  const tx = state.turret.x;
+  const ty = state.turret.y;
+  const vx = pylon.x - tx;
+  const vy = pylon.y - ty;
+  const pylonDist = Math.hypot(vx, vy);
+  if (pylonDist < 1e-6) {
+    return false;
+  }
+  const ux = vx / pylonDist;
+  const uy = vy / pylonDist;
+  const specRange = state.turret.spec.range ?? 0;
+  // Mawbore 19-degree scatter cone => half-angle tan(9.5 deg) ~= 0.167
+  const coneSlope = 0.167;
+  const ashers = state.ashers;
+
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(state, a)) {
+      continue;
+    }
+    const ex = a.x - tx;
+    const ey = a.y - ty;
+    const proj = ex * ux + ey * uy;
+    if (proj < pylonDist - 48) {
+      continue;
+    }
+    if (specRange > 0 && proj > specRange + a.radius) {
+      continue;
+    }
+    const perp = Math.abs(ex * uy - ey * ux);
+    const maxPerp = Math.min(64, Math.max(24, proj * coneSlope)) + a.radius;
+    if (perp <= maxPerp) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findBestShootablePylon(
+  state: SimState,
+  turretId: TurretId,
+  maxEnemyY: number,
+): DeployableEntity | null {
   const deployables = state.deployables;
   if (!Array.isArray(deployables) || deployables.length === 0) {
     return null;
@@ -428,9 +486,14 @@ function findBestShootablePylon(state: SimState): DeployableEntity | null {
     return null;
   }
   const relayRadiusPx = (em.pylonRelayRadiusRoadUnits || 160) * ROAD_TO_WORLD_SCALE;
+  const relayMaxTargets = Math.max(
+    1,
+    Math.trunc(em.pylonRelayMaxTargets ?? EXPANSION_BOT_FALLBACK_DEFAULTS.pylonRelayMaxTargets),
+  );
   const specRange = state.turret.spec.range ?? 0;
 
   let best: DeployableEntity | null = null;
+  let bestCappedNearby = 0;
   let bestNearby = 0;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
@@ -443,8 +506,24 @@ function findBestShootablePylon(state: SimState): DeployableEntity | null {
         continue;
       }
     }
+    if (turretId === 'mawbore') {
+      // Mawbore has steep distance falloff: only aim through a pylon when enemies are near/behind it
+      // along the shotgun cone and not diverting away from a much closer front-line threat.
+      if (maxEnemyY >= 520 && d.y < maxEnemyY - 120) {
+        continue;
+      }
+      if (!hasMawborePylonLineup(state, d)) {
+        continue;
+      }
+    }
     const nearby = countEnemiesNearPoint(state, d.x, d.y, relayRadiusPx);
-    if (nearby > bestNearby || (nearby === bestNearby && best !== null && d.id < best.id)) {
+    const cappedNearby = Math.min(nearby, relayMaxTargets);
+    if (
+      cappedNearby > bestCappedNearby ||
+      (cappedNearby === bestCappedNearby &&
+        (nearby > bestNearby || (nearby === bestNearby && best !== null && d.id < best.id)))
+    ) {
+      bestCappedNearby = cappedNearby;
       bestNearby = nearby;
       best = d;
     }
@@ -744,6 +823,23 @@ function selectPrimaryTarget(
   return { target: closestThreat, hasUrgent: false };
 }
 
+function getVentBarrierArmPct(state: SimState): number {
+  const rawMinPeak = state.cardMods.ventBarrierMinPeakHeat;
+  if (Number.isFinite(rawMinPeak) && rawMinPeak > 0 && rawMinPeak < 100) {
+    return Math.min(95, rawMinPeak + 1);
+  }
+  const card = ALL_CARD_BY_ID['survival-emergency-purge-shield'];
+  if (card !== undefined) {
+    for (let i = 0; i < card.ruleHook.effects.length; i += 1) {
+      const eff = card.ruleHook.effects[i]!;
+      if (eff.kind === 'manual_vent_barrier' && Number.isFinite(eff.minPeakHeat)) {
+        return Math.min(95, eff.minPeakHeat + 1);
+      }
+    }
+  }
+  return 46;
+}
+
 function predictNextShotHeat(
   state: SimState,
   tier: ThrottleTier,
@@ -783,7 +879,7 @@ function predictNextShotHeat(
     heatRatio >= turret.redlineMinRatio - 1e-9 &&
     heatRatio < (em.redlineGovForcedOverheatRatio ?? 0.9) - 1e-9
   ) {
-    mult *= em.redlineGovHeatMult ?? 0.6;
+    mult *= em.redlineGovHeatMult ?? EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
   }
 
   return turret.spec.heatPerShot * mult;
@@ -822,6 +918,22 @@ export function chooseExpansionBotInput(
   const heat = turret.heat;
   const heatRatio = maxHeat > 0 ? heat / maxHeat : 0;
 
+  // Single-pass live battlefield scan for closest threat depth and boss heat_flare telegraph
+  let maxEnemyY = Number.NEGATIVE_INFINITY;
+  let bossHeatFlare = false;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (a.hp <= 0) {
+      continue;
+    }
+    if (a.isBoss && a.telegraphKind === 'heat_flare') {
+      bossHeatFlare = true;
+    }
+    if (isAsherEngageable(state, a) && a.y > maxEnemyY) {
+      maxEnemyY = a.y;
+    }
+  }
+
   // Target acquisition (recalculated every 5 ticks or immediately on empty/populated transition)
   const shouldRecalc =
     botState === null ||
@@ -841,10 +953,14 @@ export function chooseExpansionBotInput(
     hasUrgent = selection.hasUrgent;
     const primary = selection.target;
 
-    // #56 Arc Pylon: periodically shoot an active pylon with enemies nearby to trigger 2-arc relay
+    // #56 Arc Pylon: periodically shoot an active pylon with enemies nearby to trigger up to 3-arc relay,
+    // guarded against aiming away from imminent defense-line threats (maxEnemyY >= 600) or isolated mawbore pylons
     let aimedAtPylon = false;
     const lastPylonTick = botState !== null ? botState.lastPylonShotTick : -999;
-    const criticalBreach = primary !== null && primary.y >= CRITICAL_BREACH_Y;
+    const imminentThreat =
+      hasUrgent ||
+      maxEnemyY >= PYLON_AIM_DANGER_Y ||
+      (primary !== null && primary.y >= CRITICAL_BREACH_Y);
     const canFireAtPylonSoon =
       !turret.overheated &&
       turret.fireCooldown <= (BOT_RECALC_INTERVAL_TICKS - 1) / TICK_RATE;
@@ -852,10 +968,10 @@ export function chooseExpansionBotInput(
       em !== undefined &&
       em.hasArcPylon === true &&
       canFireAtPylonSoon &&
-      !criticalBreach &&
+      !imminentThreat &&
       state.tick - lastPylonTick >= PYLON_RELAY_SHOOT_COOLDOWN_TICKS
     ) {
-      const pylon = findBestShootablePylon(state);
+      const pylon = findBestShootablePylon(state, turretId, maxEnemyY);
       if (pylon !== null) {
         aimX = pylon.x;
         aimY = pylon.y;
@@ -938,11 +1054,12 @@ export function chooseExpansionBotInput(
           ? botState.emberDetonateHoldTicksLeft > 0
           : (em.emberHoldFireTicks ?? 0) > 0 && liveCharges > 0;
       const hasShieldRoom = cm.ventBarrierHp < cm.ventBarrierMax - 1;
+      const ventArmPct = cm.hasManualVentBarrier ? getVentBarrierArmPct(state) : 46;
       const synergyVentReady =
         cm.hasManualVentBarrier &&
         cm.ventBarrierArmed &&
         hasShieldRoom &&
-        heatRatio >= 0.46 &&
+        heatRatio >= ventArmPct / 100 &&
         liveCharges >= 4;
 
       if (holdActive) {
@@ -990,6 +1107,8 @@ export function chooseExpansionBotInput(
   // #16 Emergency Purge Shield synergy (especially paired with #49 Aegis Discharge)
   if (cm.hasManualVentBarrier && !turret.overheated && maxHeat > 0) {
     const heatPct = (heat / maxHeat) * 100;
+    const ventArmPct = getVentBarrierArmPct(state);
+    const ventMaxStartPct = Math.min(84, ventArmPct + 22);
     const needShield =
       cm.ventBarrierArmed &&
       (em?.hasAegisDischarge === true
@@ -1007,7 +1126,7 @@ export function chooseExpansionBotInput(
           throttleTier: 0,
         };
       }
-    } else if (needShield && !hasUrgent && heatPct >= 46 && heatPct <= 68) {
+    } else if (needShield && !hasUrgent && heatPct >= ventArmPct && heatPct <= ventMaxStartPct) {
       if (botState !== null) {
         botState.ventBarrierHoldActive = true;
       }
@@ -1020,34 +1139,40 @@ export function chooseExpansionBotInput(
     }
   }
 
-  // Detect boss heat_flare telegraph
-  let bossHeatFlare = false;
-  for (let i = 0; i < state.ashers.length; i += 1) {
-    const a = state.ashers[i]!;
-    if (a.isBoss && a.hp > 0 && a.telegraphKind === 'heat_flare') {
-      bossHeatFlare = true;
-      break;
-    }
-  }
-
   const hasRedlineGov = em?.hasRedlineGovernor === true;
   const hasGearshift = em?.hasGearshiftSurge === true;
   const hasAegis = em?.hasAegisDischarge === true;
   const hasShoulder = em?.hasShoulderAutocannon === true;
 
-  // #55 Shoulder Autocannon: Tier 1/2/3 charges magazine (heatPerCharge = 8); take short
-  // Tier 0 / holdFire:false cooling gaps at high heat to unload cover fire while shoulder guns stay supplied
-  if (hasShoulder && !turret.overheated) {
-    const pauseThreshold = hasRedlineGov ? 0.82 : 0.85;
-    const resumeThreshold = hasRedlineGov ? 0.74 : 0.72;
-    const ammoCharges = em?.shoulderAmmoCharges;
-    const shoulderHasSupply = ammoCharges === undefined || ammoCharges >= 2;
-
-    if (botState !== null && botState.shoulderPauseTicks > 0) {
-      if (heatRatio <= resumeThreshold || !shoulderHasSupply || hasUrgent) {
+  // #55 Shoulder Autocannon: Tier 1/2/3 charges magazine (heatPerCharge = 10); unloads strictly when
+  // !turret.overheated && (!holdFire || throttleTier === 0) — never rely on overheat unloading!
+  if (hasShoulder) {
+    if (turret.overheated) {
+      if (botState !== null) {
         botState.shoulderPauseTicks = 0;
-      } else {
-        botState.shoulderPauseTicks -= 1;
+      }
+    } else {
+      const pauseThreshold = hasRedlineGov ? 0.82 : 0.85;
+      const resumeThreshold = hasRedlineGov ? 0.74 : 0.72;
+      const ammoCharges = em?.shoulderAmmoCharges;
+      const shoulderHasSupply = ammoCharges === undefined || ammoCharges >= 2;
+
+      if (botState !== null && botState.shoulderPauseTicks > 0) {
+        if (heatRatio <= resumeThreshold || !shoulderHasSupply || hasUrgent) {
+          botState.shoulderPauseTicks = 0;
+        } else {
+          botState.shoulderPauseTicks -= 1;
+          return {
+            aimX,
+            aimY,
+            holdFire: false,
+            throttleTier: 0,
+          };
+        }
+      } else if (heatRatio >= pauseThreshold && shoulderHasSupply && !hasUrgent) {
+        if (botState !== null) {
+          botState.shoulderPauseTicks = 24;
+        }
         return {
           aimX,
           aimY,
@@ -1055,16 +1180,6 @@ export function chooseExpansionBotInput(
           throttleTier: 0,
         };
       }
-    } else if (heatRatio >= pauseThreshold && shoulderHasSupply && !hasUrgent) {
-      if (botState !== null) {
-        botState.shoulderPauseTicks = 24;
-      }
-      return {
-        aimX,
-        aimY,
-        holdFire: false,
-        throttleTier: 0,
-      };
     }
   }
 
@@ -1084,15 +1199,43 @@ export function chooseExpansionBotInput(
       tier = 0;
     }
   } else if (hasAegis) {
-    // High shield -> aggressive 2/3 tier discharge; low shield -> strictly Tier 0 forging
+    // High shield -> aggressive 2/3 tier discharge (0.40s empowered window);
+    // low shield -> dip to Tier 0 forging ONLY when battlefield threat is safely above danger zone (maxEnemyY < 540).
     const shieldCost = em?.aegisShieldCostPerTrigger ?? 6;
+    const tideStartShield =
+      em?.aegisTideStartShield ?? EXPANSION_BOT_FALLBACK_DEFAULTS.aegisTideStartShield;
+    const hitsPerRefill =
+      em?.aegisHitsPerRefill ?? EXPANSION_BOT_FALLBACK_DEFAULTS.aegisHitsPerShieldRefill;
+    const refillAmount =
+      em?.aegisShieldRefillAmount ?? EXPANSION_BOT_FALLBACK_DEFAULTS.aegisShieldRefillAmount;
+    const forgeFloorShield = Math.min(
+      tideStartShield,
+      Math.max(shieldCost * 2, shieldCost + refillAmount * (hitsPerRefill <= 2 ? 2 : 1)),
+    );
+    const urgentDefense = hasUrgent || maxEnemyY >= AEGIS_FORGE_DANGER_Y;
+    const hasActiveEmpowerSpan =
+      (em?.aegisEmpoweredRemainingTicks ?? 0) > 0 &&
+      (em?.aegisEmpoweredShotsLeft ?? 0) > 0;
     const hasShieldReserve =
-      cm.ventBarrierHp >= shieldCost * 2 || (hasUrgent && cm.ventBarrierHp >= shieldCost);
+      hasActiveEmpowerSpan ||
+      cm.ventBarrierHp >= forgeFloorShield ||
+      (urgentDefense && cm.ventBarrierHp >= shieldCost);
     if (hasShieldReserve) {
       if (heatRatio < 0.74) {
         tier = 3;
       } else if (heatRatio < 0.85) {
         tier = 2;
+      } else {
+        tier = 0;
+      }
+    } else if (urgentDefense) {
+      // Emergency defense guard: hold full redline-surfing DPS instead of locking into Tier 0
+      if (heatRatio < 0.7) {
+        tier = 3;
+      } else if (heatRatio < 0.78) {
+        tier = 2;
+      } else if (heatRatio < 0.86) {
+        tier = 1;
       } else {
         tier = 0;
       }
@@ -1137,12 +1280,14 @@ export function chooseExpansionBotInput(
     }
   }
 
-  // Single-shot overheat guard (especially strict 86%/90% guard for #22 Redline Governor)
+  // Single-shot overheat guard (strict 86%/90% guard for #22; proactive non-overheat guard for #55)
   let holdFire = true;
   if (maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
     const hardLimitRatio = hasRedlineGov
       ? Math.min(0.885, (em?.redlineGovForcedOverheatRatio ?? 0.9) - 0.015)
-      : 0.96;
+      : hasShoulder
+        ? 0.92
+        : 0.96;
     const hardLimitHeat = maxHeat * hardLimitRatio;
 
     let predicted = predictNextShotHeat(state, tier, willTriggerGearshiftSurge);
@@ -1158,6 +1303,10 @@ export function chooseExpansionBotInput(
     }
 
     if (hasRedlineGov && heat + predicted >= hardLimitHeat) {
+      holdFire = false;
+      tier = 0;
+    } else if (hasShoulder && heat + predicted >= maxHeat * 0.98) {
+      // #55 stops unloading during overheat: hold fire briefly before crossing 100% heat
       holdFire = false;
       tier = 0;
     } else if (bossHeatFlare && hasRedlineGov && heatRatio >= 0.74) {
@@ -1190,7 +1339,7 @@ function scoreFieldTuningChoice(
   let score = 10;
 
   switch (choice.id) {
-    case 'tuning-field-patch':
+    case 'tuning-hull-patch':
       score += hpRatio < 0.55 ? 4.2 : hpRatio < 0.75 ? 2.0 : -1.5;
       break;
     case 'tuning-bulkhead-brace':
@@ -1251,7 +1400,7 @@ function scoreRuleCardTurretAffinity(
       affinity += hpRatio < 0.75 ? 1.65 : 1.1;
       break;
     case 'summon':
-      affinity += heatPerSec >= 23.5 || heatLoad >= 1.35 ? 1.4 : 1.0;
+      affinity += heatPerSec >= 23.5 || heatLoad >= 1.35 ? 0.6 : 0.35;
       break;
     default:
       affinity += 1.2;
@@ -1289,11 +1438,12 @@ function scoreRuleCardTurretAffinity(
       affinity += stats.armorShred < 0.4 ? 0.35 : -0.35;
       break;
     case 'chassis-shoulder-autocannon':
-      // Heat-normalized charging in Tier 1/2/3 (heatPerCharge = 8): favors higher heat-output turrets
+      // Heat-normalized charging in Tier 1/2/3 (heatPerCharge = 10): favors higher heat-output turrets
       affinity += heatPerSec >= 27 ? 0.45 : heatPerSec >= 23 ? 0.05 : -0.45;
       break;
     case 'ballistics-arc-pylon-beacon':
-      affinity += heatPerSec >= 24 ? 0.3 : -0.3;
+      // Lowered pylon threshold (125) and 3-target relay give #56 healthy draft fit alongside summon calibration
+      affinity += heatPerSec >= 23.5 ? 0.9 : 0.45;
       break;
     case 'chassis-overheat-blast':
       if (state.expansionMods?.hasRedlineGovernor === true) {
@@ -1425,6 +1575,9 @@ function recordCardTriggerEvents(
   const hasShoulder = ownedSet.has('chassis-shoulder-autocannon');
   const hasPylon = ownedSet.has('ballistics-arc-pylon-beacon');
 
+  let pendingConductorPylonX: number | null = null;
+  let pendingConductorPylonY: number | null = null;
+
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i]!;
     switch (ev.type) {
@@ -1465,14 +1618,36 @@ function recordCardTriggerEvents(
           incrementMap(counts, 'ballistics-ember-detonator', 1);
         }
         break;
-      case 'arc_chain':
-        if (hasArc && (!ev.viaPylon || ev.damage === 0)) {
-          incrementMap(counts, 'ballistics-arc-conductor', 1);
-        }
-        if (hasPylon && ev.viaPylon && ev.damage > 0) {
-          incrementMap(counts, 'ballistics-arc-pylon-beacon', 1);
+      case 'arc_chain': {
+        if (!ev.viaPylon) {
+          pendingConductorPylonX = null;
+          pendingConductorPylonY = null;
+          if (hasArc) {
+            incrementMap(counts, 'ballistics-arc-conductor', 1);
+          }
+        } else if (ev.damage === 0) {
+          // #42 Asher -> Pylon conduit entry hop; arm pending match so the immediately paired
+          // Pylon -> Asher rebound hop (viaPylon: true, damage > 0) credits #42 rather than #56.
+          pendingConductorPylonX = ev.toX;
+          pendingConductorPylonY = ev.toY;
+        } else {
+          const isConductorPylonRebound =
+            pendingConductorPylonX !== null &&
+            pendingConductorPylonY !== null &&
+            Math.abs(ev.fromX - pendingConductorPylonX) <= 1e-6 &&
+            Math.abs(ev.fromY - pendingConductorPylonY) <= 1e-6;
+          pendingConductorPylonX = null;
+          pendingConductorPylonY = null;
+          if (isConductorPylonRebound) {
+            if (hasArc) {
+              incrementMap(counts, 'ballistics-arc-conductor', 1);
+            }
+          } else if (hasPylon) {
+            incrementMap(counts, 'ballistics-arc-pylon-beacon', 1);
+          }
         }
         break;
+      }
       case 'shield_discharge':
         if (hasAegis) {
           incrementMap(counts, 'survival-aegis-discharge', 1);
@@ -1526,6 +1701,12 @@ export function stepSimWithCardTelemetry(
   return events;
 }
 
+/**
+ * Deterministically equips starting cards at Tide 1 for paired solo/synergy ablation runs.
+ * Temporarily satisfies `card.draftPolicy.minTide` (e.g. Tide 3 for #22) during setup and
+ * restores `state.tide` so every card is benchmarked against the same Tide-1 bare baseline;
+ * natural draft mode strictly enforces `draftPolicy.minTide`.
+ */
 function applyStartingCards(
   state: SimState,
   cardIds: readonly string[],
