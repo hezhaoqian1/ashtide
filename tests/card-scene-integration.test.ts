@@ -569,6 +569,23 @@ interface SceneInternals {
   hudGfx: RecGfxInstance;
   overlayGfx: RecGfxInstance;
   upgradeCardSlots: UpgradeSlotAccess[];
+  upgradeDetailTitle: RecTextInstance;
+  upgradeDetailBody: RecTextInstance;
+  upgradeInputLockMs: number;
+  pendingCardIndex: number | null;
+  touchUpgradeDetailIndex: number;
+  armoryNotice: string;
+  handleArmoryCardAction: (
+    entry: {
+      readonly id: string;
+      readonly name: string;
+      readonly summary: string;
+      readonly cost: number;
+      readonly unlocked: boolean;
+      readonly def: { readonly draftPolicy: { readonly excludedTurrets?: readonly string[] } };
+    },
+    slotIndex: number,
+  ) => void;
   managedTexts: RecTextInstance[];
   onboardingHintLabel: RecTextInstance;
   armoryOpen: boolean;
@@ -1098,24 +1115,165 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(slot0.rarityText.x).toBeGreaterThan(360);
       expect(slot0.synergyText.visible).toBe(false);
       expect(slot0.titleText.text).toBe('红线稳压阀');
-      expect(slot0.oneLinerText.visible).toBe(true);
-      expect(slot0.oneLinerText.text).toBe(EXPANSION_CARD_BY_ID['chassis-redline-governor']!.oneLiner);
+      expect(slot0.oneLinerText.visible).toBe(false);
       expect(slot0.summaryText.visible).toBe(true);
-      expect(slot0.summaryText.y).toBeGreaterThan(slot0.oneLinerText.y);
+      expect(slot0.summaryText.text).toBe(getCardVisualMeta('chassis-redline-governor')!.cardSummary);
+      expect(slot0.summaryText.y).toBeGreaterThan(slot0.titleText.y);
 
       // Slot 1: Rare chain expansion card
       const slot1 = s.upgradeCardSlots[1]!;
       expect(slot1.categoryText.text).toBe(getArchetypeVisualStyle('chain').label);
       expect(slot1.rarityText.text).toBe(getRarityVisualStyle('rare').pipLabel);
-      expect(slot1.oneLinerText.visible).toBe(true);
-      expect(slot1.oneLinerText.text.length).toBeLessThanOrEqual(28);
+      expect(slot1.oneLinerText.visible).toBe(false);
+      expect(slot1.summaryText.text).toBe(getCardVisualMeta('ballistics-arc-conductor')!.cardSummary);
 
       // Slot 2: Common thermal baseline card
       const slot2 = s.upgradeCardSlots[2]!;
       expect(slot2.categoryText.text).toBe(getArchetypeVisualStyle('thermal').label);
       expect(slot2.rarityText.text).toBe(getRarityVisualStyle('common').pipLabel);
-      expect(slot2.oneLinerText.visible).toBe(true);
-      expect(slot2.oneLinerText.text).toBe(getCardVisualMeta('chassis-kill-vent')!.oneLiner);
+      expect(slot2.oneLinerText.visible).toBe(false);
+      expect(slot2.summaryText.text).toBe(getCardVisualMeta('chassis-kill-vent')!.cardSummary);
+
+      // Hovering slot 0 reveals exact numeric detail panel below cards without overlapping
+      s.upgradeInputLockMs = 0;
+      s.aimX = 270;
+      s.aimY = 260;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+      expect(s.upgradeDetailTitle.text).toContain('红线稳压阀');
+      expect(s.upgradeDetailBody.visible).toBe(true);
+      expect(s.upgradeDetailBody.text).toBe(getCardVisualMeta('chassis-redline-governor')!.detailSummary);
+      expect(s.upgradeDetailTitle.y).toBeGreaterThan(744);
+      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThan(906);
+      expect(s.overlayGfx.arcCalls).toBe(0);
+      expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.overlayGfx.fillPathCalls).toBe(0);
+
+      // Moving cursor off cards hides detail panel
+      s.aimX = 10;
+      s.aimY = 10;
+      s.renderOverlays();
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+      expect(s.upgradeDetailBody.visible).toBe(false);
+
+      // Touch long-press (>= 320ms) reveals detail panel without picking card; short tap (< 320ms) picks card
+      let fakeNow = 1000;
+      const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+      try {
+        const makeTouchPtr = (x: number, y: number, id = 11) => ({
+          x,
+          y,
+          id,
+          wasTouch: true,
+          button: 0,
+          wasCanceled: false,
+          isDown: true,
+          leftButtonDown: () => true,
+          rightButtonDown: () => false,
+        });
+        s.pendingCardIndex = null;
+        const inputEmitter = scene.input as unknown as {
+          emit: (event: string, ...args: unknown[]) => void;
+        };
+        // Long press slot 1 (y ~ 440 in 3-choice layout)
+        inputEmitter.emit('pointerdown', makeTouchPtr(270, 440, 11));
+        fakeNow = 1360; // 360ms >= 320ms long-press threshold
+        s.renderOverlays();
+        expect(s.upgradeDetailTitle.visible).toBe(true);
+        expect(s.upgradeDetailTitle.text).toContain('导弧磁锚');
+        expect(s.upgradeDetailBody.text).toBe(getCardVisualMeta('ballistics-arc-conductor')!.detailSummary);
+        // Releasing after long press keeps detail panel visible and MUST NOT pick card
+        inputEmitter.emit('pointerup', makeTouchPtr(270, 440, 11));
+        expect(s.pendingCardIndex).toBeNull();
+        s.renderOverlays();
+        expect(s.upgradeDetailTitle.visible).toBe(true);
+
+        // Detail panel stays hidden during upgradeInputLockMs > 0 even if touchUpgradeDetailIndex is set
+        s.upgradeInputLockMs = 120;
+        s.renderOverlays();
+        expect(s.upgradeDetailTitle.visible).toBe(false);
+        expect(s.upgradeDetailBody.visible).toBe(false);
+        s.upgradeInputLockMs = 0;
+        s.renderOverlays();
+        expect(s.upgradeDetailTitle.visible).toBe(true);
+
+        // Tapping blank space outside cards clears touchUpgradeDetailIndex
+        fakeNow = 1420;
+        inputEmitter.emit('pointerdown', makeTouchPtr(10, 10, 13));
+        inputEmitter.emit('pointerup', makeTouchPtr(10, 10, 13));
+        s.renderOverlays();
+        expect(s.upgradeDetailTitle.visible).toBe(false);
+        expect(s.touchUpgradeDetailIndex).toBe(-1);
+
+        // Sliding finger outside touch threshold cancels pending long-press cleanly
+        fakeNow = 1440;
+        inputEmitter.emit('pointerdown', makeTouchPtr(270, 440, 14));
+        inputEmitter.emit('pointermove', makeTouchPtr(340, 440, 14));
+        fakeNow = 1900;
+        s.renderOverlays();
+        expect(s.upgradeDetailTitle.visible).toBe(false);
+        inputEmitter.emit('pointerup', makeTouchPtr(340, 440, 14));
+        expect(s.pendingCardIndex).toBeNull();
+
+        // pointercancel cancels pending long-press cleanly
+        fakeNow = 1920;
+        inputEmitter.emit('pointerdown', makeTouchPtr(270, 440, 15));
+        inputEmitter.emit('pointercancel', makeTouchPtr(270, 440, 15));
+        fakeNow = 2400;
+        s.renderOverlays();
+        expect(s.upgradeDetailTitle.visible).toBe(false);
+
+        // Phase exit / re-entry clears touchUpgradeDetailIndex even before an overlay redraw
+        fakeNow = 2450;
+        inputEmitter.emit('pointerdown', makeTouchPtr(270, 440, 16));
+        fakeNow = 2850;
+        inputEmitter.emit('pointerup', makeTouchPtr(270, 440, 16));
+        expect(s.touchUpgradeDetailIndex).toBe(1);
+        s.enterUpgradePhase();
+        expect(s.touchUpgradeDetailIndex).toBe(-1);
+        s.upgradeInputLockMs = 0;
+
+        // Short tap (< 320ms) on slot 2 (y ~ 620) clears detail panel and queues card 2
+        fakeNow = 2900;
+        inputEmitter.emit('pointerdown', makeTouchPtr(270, 620, 12));
+        fakeNow = 3020; // 120ms < 320ms
+        inputEmitter.emit('pointerup', makeTouchPtr(270, 620, 12));
+        expect(s.pendingCardIndex).toBe(2);
+        s.pendingCardIndex = null;
+        // Restore mouse mode cleanly for subsequent assertions
+        fakeNow = 3200;
+        inputEmitter.emit('pointerdown', {
+          x: 10,
+          y: 10,
+          id: 1,
+          wasTouch: false,
+          button: 0,
+          wasCanceled: false,
+          isDown: true,
+          leftButtonDown: () => true,
+          rightButtonDown: () => false,
+        });
+      } finally {
+        perfSpy.mockRestore();
+      }
+
+      // Armory card click notice uses plain cardSummary (never leaks raw "30 单位" from src/data/cards.ts)
+      const shrapnelCard = ALL_IMPLEMENTED_UPGRADE_CARDS.find(
+        (c) => c.id === 'ballistics-shrapnel-deathburst',
+      )!;
+      s.handleArmoryCardAction(
+        {
+          id: shrapnelCard.id,
+          name: shrapnelCard.name,
+          summary: shrapnelCard.ruleHook.ruleChangeSummary,
+          cost: 85,
+          unlocked: true,
+          def: { draftPolicy: { excludedTurrets: shrapnelCard.draftPolicy.excludedTurrets } },
+        },
+        0,
+      );
+      expect(s.armoryNotice).not.toMatch(/单位|路宽|x\s*[∈=]|y\s*[∈=]/);
+      expect(s.armoryNotice).toContain('击杀灰者立刻炸出范围碎壳');
 
       // Unused Slot 3 must have ALL 7 managed text objects hidden
       const slot3 = s.upgradeCardSlots[3]!;
@@ -1156,8 +1314,37 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(Object.isFrozen(stdLayoutA)).toBe(true);
       expect(Object.isFrozen(cmpLayoutA)).toBe(true);
 
-      // Verify ALL 30 cards (20 base + 10 expansion) in BOTH 3-choice (h=164) and 4-choice (h=144) layouts
+      // Verify ALL 30 cards (20 base + 10 expansion) in BOTH 3-choice (h=164) and 4-choice (h=144) layouts:
+      // every card face renders <= 2 lines at crisp 14px (3-choice) / 13px (4-choice) with ZERO coordinates or internal formulas
+      const forbiddenDevCopyRe =
+        /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|单位|路宽|路距|距内|距近邻|距击退|距震爆|max\(|√|1\/0\.5\/0\.25|\bO\(/i;
       expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(30);
+      for (const card of ALL_IMPLEMENTED_UPGRADE_CARDS) {
+        const meta = getCardVisualMeta(card.id);
+        expect(meta, `${card.id} must have CardVisualMeta`).toBeDefined();
+        expect(meta!.cardSummary.length, `${card.id} cardSummary non-empty`).toBeGreaterThan(8);
+        expect(meta!.cardSummary.length, `${card.id} cardSummary concise`).toBeLessThanOrEqual(42);
+        expect(meta!.detailSummary.length, `${card.id} detailSummary non-empty`).toBeGreaterThan(8);
+        expect(
+          forbiddenDevCopyRe.test(meta!.cardSummary),
+          `${card.id} cardSummary must not expose dev coords/params: "${meta!.cardSummary}"`,
+        ).toBe(false);
+        expect(
+          forbiddenDevCopyRe.test(meta!.detailSummary),
+          `${card.id} detailSummary must not expose dev coords/params: "${meta!.detailSummary}"`,
+        ).toBe(false);
+        expect(
+          forbiddenDevCopyRe.test(meta!.oneLiner),
+          `${card.id} oneLiner must not expose dev coords/params: "${meta!.oneLiner}"`,
+        ).toBe(false);
+        if (card.id in EXPANSION_CARD_BY_ID) {
+          expect(
+            forbiddenDevCopyRe.test(card.ruleHook.ruleChangeSummary),
+            `${card.id} ruleChangeSummary must not expose dev coords/formulas`,
+          ).toBe(false);
+        }
+      }
+
       for (const modeCount of [3, 4] as const) {
         const layout = s.getUpgradeCardLayout(modeCount);
         const headerH = layout.cardH <= 148 ? Math.round(layout.cardH * 0.195) : Math.round(layout.cardH * 0.213);
@@ -1192,40 +1379,68 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
             const cardY = layout.startY + i * (layout.cardH + layout.gap);
             const cardBottomY = cardY + layout.cardH;
             expect(slot.titleText.visible).toBe(true);
-            expect(slot.oneLinerText.visible).toBe(true);
+            expect(slot.oneLinerText.visible).toBe(false);
             expect(slot.summaryText.visible).toBe(true);
             expect(slot.rarityText.visible).toBe(true);
 
+            // Crisp harmonious font sizes (never shrunk below 14px in 3-choice / 13px in 4-choice) & strictly <= 2 lines
+            const expectedSummaryFs = modeCount === 3 ? 14 : 13;
+            expect(
+              slot.summaryText.fontSize,
+              `mode=${modeCount} card=${cardId} must keep readable ${expectedSummaryFs}px font`,
+            ).toBe(expectedSummaryFs);
+            const lineHeight = slot.summaryText.fontSize * 1.32;
+            const maxTwoLineH = lineHeight * 2 + slot.summaryText.lineSpacing + 1e-4;
+            expect(
+              slot.summaryText.height,
+              `mode=${modeCount} card=${cardId} must stay <= 2 lines (h=${slot.summaryText.height.toFixed(1)} vs max2=${maxTwoLineH.toFixed(1)})`,
+            ).toBeLessThanOrEqual(maxTwoLineH);
+
             // Real geometric non-overlap checks at 1.32x CJK glyph box height:
-            // header divider -> titleText -> oneLinerText -> summaryText -> card bottom
+            // header divider -> titleText -> summaryText -> card bottom
             const dividerY = cardY + headerH;
             const titleHalfH = (slot.titleText.fontSize * 1.32) * 0.5;
-            const oneLinerHalfH = (slot.oneLinerText.fontSize * 1.32) * 0.5;
             const titleTop = slot.titleText.y - titleHalfH;
             const titleBottom = slot.titleText.y + titleHalfH;
-            const oneLinerTop = slot.oneLinerText.y - oneLinerHalfH;
-            const oneLinerBottom = slot.oneLinerText.y + oneLinerHalfH;
 
             expect(
               titleTop - dividerY,
               `mode=${modeCount} card=${cardId}: title must clear header divider by >= 2px`,
             ).toBeGreaterThanOrEqual(2);
             expect(
-              oneLinerTop - titleBottom,
-              `mode=${modeCount} card=${cardId}: title & oneLiner must have >= 2px gap at 1.32x CJK height`,
-            ).toBeGreaterThanOrEqual(2);
-            expect(
-              slot.summaryText.y - oneLinerBottom,
-              `mode=${modeCount} card=${cardId}: oneLiner & summary must have >= 2px gap`,
-            ).toBeGreaterThanOrEqual(2);
+              slot.summaryText.y - titleBottom,
+              `mode=${modeCount} card=${cardId}: title & summary must have >= 4px gap at 1.32x CJK height`,
+            ).toBeGreaterThanOrEqual(4);
 
-            // Real CJK-wrapped rendered height (1.32x fontSize per line + lineSpacing) stays strictly inside card bottom
+            // Real CJK-wrapped rendered height stays strictly inside card bottom
             const summaryBottom = slot.summaryText.y + slot.summaryText.height;
             expect(
               summaryBottom,
               `mode=${modeCount} card=${cardId} fs=${slot.summaryText.fontSize} ls=${slot.summaryText.lineSpacing} h=${slot.summaryText.height.toFixed(1)} must fit inside cardBottom=${cardBottomY - layout.safeBottomInset}`,
             ).toBeLessThanOrEqual(cardBottomY - layout.safeBottomInset + 1e-4);
+
+            // Hovering every card shows its exact numeric detail panel strictly below lastCardBottom & above bottom bar (y=906)
+            s.upgradeInputLockMs = 0;
+            s.aimX = 270;
+            s.aimY = cardY + layout.cardH * 0.5;
+            s.renderOverlays();
+            const expectedPanelTop = layout.compact ? 820 : 754;
+            const expectedPanelBottom = expectedPanelTop + (layout.compact ? 82 : 118);
+            expect(
+              expectedPanelTop,
+              `mode=${modeCount} detail panel top (${expectedPanelTop}) must clear lastCardBottom (${lastCardBottom}) by >= 4px`,
+            ).toBeGreaterThanOrEqual(lastCardBottom + 4);
+            expect(expectedPanelBottom).toBeLessThan(906);
+            expect(s.upgradeDetailTitle.visible, `mode=${modeCount} card=${cardId} detail title visible`).toBe(true);
+            expect(s.upgradeDetailBody.visible, `mode=${modeCount} card=${cardId} detail body visible`).toBe(true);
+            expect(s.upgradeDetailTitle.y).toBeGreaterThan(expectedPanelTop);
+            expect(
+              s.upgradeDetailBody.y + s.upgradeDetailBody.height,
+              `mode=${modeCount} card=${cardId} detail body fits inside panel (${expectedPanelBottom})`,
+            ).toBeLessThanOrEqual(expectedPanelBottom - 4 + 1e-4);
           }
+          s.aimX = 10;
+          s.aimY = 10;
         }
       }
 
@@ -1234,6 +1449,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       const slot0 = s.upgradeCardSlots[0]!;
       const longSyntheticChoice = {
         ...makeChoiceViewFromCardId('ballistics-arc-pylon-beacon'),
+        id: 'synthetic-overflow-guard-test',
         summary:
           '主炮每累计消耗一百五十点等效热量，便在瞄准位置竖起一座存在十秒的高压导电塔，最多同时部署两座并周期向附近最近单个灰者自动脉冲造成十点伤害；当非哨炮弹体主动射穿导电塔或迫炮在塔身起爆时，会立刻向周围两名灰者折射暴击前强弧并消耗一层贯穿；同时测试超宽中文字体在紧凑四选一卡片里的真实画布高度回落保护机制，确保极端长规则描述与所有代价条款完整留在卡片底栏安全边距以内且绝不发生截断与重叠。',
       };

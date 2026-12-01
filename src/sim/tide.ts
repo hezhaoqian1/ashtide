@@ -38,6 +38,7 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
   normalizeHp,
+  recordOfferedRuleCards,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
@@ -1205,6 +1206,9 @@ export function fastForwardSimToTide(
             ? rollFieldTuningChoices(state, draftCount, tuningPool)
             : [];
       if (draftKind !== null && choices.length > 0) {
+        if (draftKind === 'rule_card') {
+          recordOfferedRuleCards(state, choices, cardPool);
+        }
         let candidateChoices = choices;
         if (draftKind === 'rule_card' && choices.length > 1) {
           let minPenalty = Number.POSITIVE_INFINITY;
@@ -1341,6 +1345,9 @@ export function stepTideSpawner(
               ? rollFieldTuningChoices(state, draftCount, tuningPoolOverride)
               : [];
         if (draftKind !== null && choices.length > 0) {
+          if (draftKind === 'rule_card') {
+            recordOfferedRuleCards(state, choices, cardPoolOverride);
+          }
           state.upgradeChoices = choices;
           state.activeDraftKind = draftKind;
           state.phase = 'upgrade';
@@ -1494,6 +1501,9 @@ export function stepTideSpawner(
             ? rollUpgradeChoices(state, draftCount, cardPoolOverride)
             : rollFieldTuningChoices(state, draftCount, tuningPoolOverride);
         if (choices.length > 0) {
+          if (draftKind === 'rule_card') {
+            recordOfferedRuleCards(state, choices, cardPoolOverride);
+          }
           state.upgradeChoices = choices;
           state.activeDraftKind = draftKind;
           state.phase = 'upgrade';

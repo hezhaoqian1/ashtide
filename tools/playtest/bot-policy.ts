@@ -150,6 +150,9 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
   const ROAD_RIGHT = 490;
   const TOP_ENGAGE_Y = 74;
   const BOSS_ENGAGE_Y = 148;
+  const LAW_BOSS_HUD_BOTTOM_Y = 130;
+  const ASHENCROWN_DEFAULT_RADIUS = 51;
+  const BOSS_RADIUS_MAX = 200;
   const MAX_AIM_Y = 844;
 
   const BASE_HEAT_PER_SHOT: Readonly<Record<string, number>> = {
@@ -279,6 +282,24 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     };
   }
 
+  function isAshencrownSnapshot(a: TelemetryAsherSnapshot): boolean {
+    return (
+      a.kind === 'tidebringer-ashencrown' ||
+      (typeof a.name === 'string' && a.name.indexOf('终烬') >= 0)
+    );
+  }
+
+  function resolveBossEngageY(a: TelemetryAsherSnapshot): number {
+    if (isAshencrownSnapshot(a)) {
+      const radius =
+        typeof a.radius === 'number' && Number.isFinite(a.radius) && a.radius > 0
+          ? Math.min(BOSS_RADIUS_MAX, a.radius)
+          : ASHENCROWN_DEFAULT_RADIUS;
+      return Math.max(BOSS_ENGAGE_Y, LAW_BOSS_HUD_BOTTOM_Y + radius);
+    }
+    return BOSS_ENGAGE_Y;
+  }
+
   function isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean {
     if (a == null || !(a.hp > 0)) {
       return false;
@@ -286,7 +307,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
     if (a.invulnerable === true) {
       return false;
     }
-    if (a.isBoss && a.simY < BOSS_ENGAGE_Y) {
+    if (a.isBoss && a.simY < resolveBossEngageY(a)) {
       return false;
     }
     const radius = typeof a.radius === 'number' && Number.isFinite(a.radius) ? a.radius : 0;
@@ -315,9 +336,8 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
         a &&
         a.isBoss &&
         a.hp > 0 &&
-        (a.simY >= BOSS_ENGAGE_Y || (Number.isFinite(a.formIndex) && a.formIndex >= 2)) &&
-        (a.kind === 'tidebringer-ashencrown' ||
-          (typeof a.name === 'string' && a.name.indexOf('终烬') >= 0))
+        isAshencrownSnapshot(a) &&
+        (a.simY >= resolveBossEngageY(a) || (Number.isFinite(a.formIndex) && a.formIndex >= 2))
       ) {
         return Number.isFinite(a.formIndex) && a.formIndex >= 1 ? Math.trunc(a.formIndex) : 1;
       }
@@ -457,7 +477,7 @@ export function createBotPolicyRuntime(): BotPolicyRuntime {
       heatPerShot *= 1.66;
     }
     if (hasCard(appliedCardIds, 'chassis-overheat-blast')) {
-      heatPerShot *= 1.08;
+      heatPerShot *= 1.04;
     }
     // [R30-2] #55 shoulder-autocannon applies 1.15x main turret heat per shot (1e36192)
     if (hasCard(appliedCardIds, 'chassis-shoulder-autocannon')) {

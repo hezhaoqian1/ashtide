@@ -532,8 +532,8 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
       turretSpec: {
         ...baseSpec.turretSpec,
         damage: 80,
-        pierce: 30,
-        projectileSpeed: 450,
+        pierce: 36,
+        projectileSpeed: 700,
         spreadRad: 0,
         heatSpreadRad: 0,
         maxHeat: 40,
@@ -549,16 +549,18 @@ describe('Guardian 2: kill_heat_vent + overheat_blast same-tick unlock exploit &
     expect(applyUpgradeCard(comboSim, 'chassis-overheat-blast')).toBe(true);
 
     const comboSetupEvents: SimEvent[] = [];
-    // Place 24 targets outside overheat_blast radius (y = 580 down to 120, spaced 20px apart) so the 450 px/s bolt
-    // hits y = 580 before extraLockTicks expires (shaving extraLockTicks) and keeps killing for ~61 ticks so
-    // leaky-bucket supply (> 22 heat) exceeds the 50% cap (1.825s = 18.25 heat).
-    for (let i = 0; i < 24; i += 1) {
+    // Place 30 targets strictly outside overheat_blast radius (firstY = turret.y - blastRadius - 18 ~= 602,
+    // spaced 18px apart down to ~80) so the 700 px/s bolt reaches the first target in ~0.31s (shaving
+    // extraLockTicks under both 0.55s and 0.35s extra-lock tunings) and keeps killing for ~0.78s so
+    // leaky-bucket supply (~18.2 heat) saturates the 50% lock-cut cap.
+    const comboFirstY = Math.floor(comboSim.turret.y - comboSim.cardMods.overheatBlastRadius - 18);
+    for (let i = 0; i < 30; i += 1) {
       spawnAsherFromSpec(
         comboSim,
         makeTargetSpec({ id: `combo_fodder_${i}`, maxHp: 5, radius: 10 }),
         270,
         comboSetupEvents,
-        580 - i * 20,
+        comboFirstY - i * 18,
       );
     }
 

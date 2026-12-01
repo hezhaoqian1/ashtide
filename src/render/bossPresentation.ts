@@ -676,6 +676,27 @@ function findIncomingBossPendingSpawn(
   return best;
 }
 
+function findUpcomingBossPendingSpawn(
+  pendingSpawns: readonly BossPendingSpawnInput[],
+  tideTick: number,
+): BossPendingSpawnInput | null {
+  let best: BossPendingSpawnInput | null = null;
+  let bestDelta = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < pendingSpawns.length; i += 1) {
+    const entry = pendingSpawns[i];
+    if (entry === undefined || entry.spec === undefined || entry.spec.isBoss !== true) {
+      continue;
+    }
+    const delta = entry.spawnAtTick - tideTick;
+    if (delta >= 0 && delta < bestDelta) {
+      best = entry;
+      bestDelta = delta;
+    }
+  }
+  return best;
+}
+
 function computePhaseCalloutAlpha(remainingMs: number): number {
   if (remainingMs <= 0) {
     return 0;
@@ -1150,7 +1171,18 @@ export class BossPresentationController {
     }
 
     // 3. Evaluate Dedicated Top Boss HP Bar, Delayed Damage Trail, and Phase-Switch Reaction.
-    this.updateBossBar(activeBoss, bossAlive, effectiveDtMs, flashEnabled, flashIntensity);
+    const upcomingBossPending =
+      !bossAlive && !this.hadAliveBoss && this.killDrainMsLeft <= 0
+        ? (incomingPending ?? findUpcomingBossPendingSpawn(input.pendingSpawns, safeTideTick))
+        : null;
+    this.updateBossBar(
+      activeBoss,
+      bossAlive,
+      effectiveDtMs,
+      flashEnabled,
+      flashIntensity,
+      upcomingBossPending,
+    );
 
     return this.state;
   }
@@ -1242,6 +1274,7 @@ export class BossPresentationController {
     dtMs: number,
     flashEnabled: boolean,
     flashIntensity: number,
+    upcomingBossPending: BossPendingSpawnInput | null = null,
   ): void {
     const bar = this.barState;
     const flashVisible = flashEnabled && flashIntensity > 0;
@@ -1433,6 +1466,17 @@ export class BossPresentationController {
     }
 
     this.resetBarOutputs();
+    if (upcomingBossPending !== null) {
+      const tbId = upcomingBossPending.spec.tidebringerId;
+      this.updateCachedIdentity(upcomingBossPending.spec.name, tbId);
+      bar.displayName = this.cachedDisplayName;
+      bar.formIndex = 1;
+      bar.formLabel = getBossFormLabel(1, tbId);
+      bar.profile = getBossFormVisualProfile(1, flashVisible, tbId);
+      bar.notches = getBossPhaseNotches(tbId);
+    } else {
+      bar.displayName = GENERIC_BOSS_TITLE;
+    }
   }
 
   private resetForNewTide(roadCenterX: number): void {

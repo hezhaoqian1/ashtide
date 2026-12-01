@@ -111,7 +111,6 @@ import {
   applyUpgradeCard,
   createDefaultCardModifiers,
   normalizeHp,
-  recordOfferedRuleCards,
   registerFieldTunings,
   registerUpgradeCards,
 } from './upgrades.ts';
@@ -207,6 +206,9 @@ function awardManualVentBarrierIfAllowed(cm: CardModifiers): void {
   const maxBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
   if (grant > 0 && maxBar > 0) {
     const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, maxBar);
+    if (curBar >= maxBar - 1e-9) {
+      return;
+    }
     cm.ventBarrierHp = Math.min(maxBar, round2(curBar + grant));
     const prevGrants = Math.trunc(
       sanitizeFinite(cm.ventBarrierGrantsInTide ?? 0, 0, 0, 1_000),
@@ -10195,17 +10197,8 @@ export function stepSim(
       stepAshersAndBreaches(state, events, cardPoolOverride);
     }
 
-    let ranTideSpawnerFromLive = false;
     if (!finalizedEarlyVictory && (state.phase === 'combat' || state.phase === 'intermission')) {
-      ranTideSpawnerFromLive = true;
       stepTideSpawner(state, events, provider, cardPoolOverride, tuningPoolOverride);
-    }
-    if (
-      ranTideSpawnerFromLive &&
-      (state.phase as SimState['phase']) === 'upgrade' &&
-      state.activeDraftKind === 'rule_card'
-    ) {
-      recordOfferedRuleCards(state, state.upgradeChoices, cardPoolOverride);
     }
 
     if (state.tide !== prevTide) {

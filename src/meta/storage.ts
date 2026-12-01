@@ -1,4 +1,4 @@
-import { CARD_BY_ID } from '../data/cards.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import type { TurretId } from '../data/types.ts';
 import {
   META_BONUS_BY_ID,
@@ -32,7 +32,7 @@ export const META_SAVE_FUTURE_BACKUP_KEY = 'ashtide.meta.save.future.bak';
 const FNV_OFFSET_BASIS = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
 const VALID_CARD_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
-const NON_META_CANONICAL_CARD_COUNT = Object.keys(CARD_BY_ID).filter(
+const NON_META_CANONICAL_CARD_COUNT = Object.keys(ALL_CARD_BY_ID).filter(
   (id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id),
 ).length;
 
@@ -133,7 +133,7 @@ function collectValidCards(
         if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, trimmed)) {
           knownCardSet.add(trimmed);
           anyKnownCard = true;
-        } else if (Object.prototype.hasOwnProperty.call(CARD_BY_ID, trimmed)) {
+        } else if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, trimmed)) {
           canonicalCardSet.add(trimmed);
           anyKnownCard = true;
         } else if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
