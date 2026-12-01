@@ -11136,7 +11136,7 @@ describe('Playtest Harness Regression Suite', () => {
       kbResist: 1,
     };
 
-    it('[R39-1] mirrors #21 sameTierFiringTicks without hasEngageable lag to prevent live-Chrome ridgebreaker T10 #21+#22 overheat', () => {
+    it('[R39-1] mirrors #21 sameTierFiringTicks without hasEngageable lag to prevent #21+#22 overheat on unengageable entry ticks', () => {
       const bot = createBotPolicyRuntime(readLiveBotCardConstants());
       const t10Cards = [
         'chassis-redline-governor',
@@ -11144,9 +11144,10 @@ describe('Playtest Harness Regression Suite', () => {
         'tuning-feed-servo',
         'tuning-feed-servo',
       ];
+      // [bcc469e] #22 redline-governor excludes ridgebreaker; use eligible heavy cannon tidereel for live sim
       for (const lat of [0, 1] as const) {
         const sim = createSimState(20261129, {
-          ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+          ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel),
           enableUpgrades: false,
           maxHp: 2000,
           upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
@@ -11171,7 +11172,7 @@ describe('Playtest Harness Regression Suite', () => {
           );
           const dec = bot.decideThrottleAction(
             'tactical',
-            'ridgebreaker',
+            'tidereel',
             {
               tick: sim.tick,
               tide: 10,
@@ -11205,7 +11206,7 @@ describe('Playtest Harness Regression Suite', () => {
           });
           if (!wasOh && sim.turret.overheated) overheats += 1;
         }
-        expect(overheats, `ridgebreaker #21+#22 (${lat}L) must not overheat when stale tax builds with hasEngageable=false`).toBe(0);
+        expect(overheats, `tidereel #21+#22 (${lat}L) must not overheat when stale tax builds with hasEngageable=false`).toBe(0);
       }
 
       // Direct unit check: after 135 unengageable auto-fire ticks cooling toward 68.5% heat, bot MUST recognize
