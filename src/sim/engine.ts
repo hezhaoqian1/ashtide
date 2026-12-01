@@ -6674,7 +6674,7 @@ function isEscapeSideClear(
     const u = stationaryScratch[si]!;
     const uMinDist = (mover.radius + u.radius) * ASHER_SEPARATION_RATIO;
     if (
-      Math.abs(mover.y - u.y) < uMinDist * 0.58 &&
+      Math.abs(mover.y - u.y) < uMinDist * 0.67 &&
       (u.x - mover.x) * escapeDir > -2 &&
       Math.abs(u.x - mover.x) < uMinDist + 4
     ) {
@@ -6732,7 +6732,7 @@ function partPocketPinchedSpitters(moving: readonly Asher[], stationary: readonl
     }
     if (leftIdx < 0 || rightIdx < 0) continue;
     const leftU = stationary[leftIdx]!, rightU = stationary[rightIdx]!;
-    const deficit = 0.665 * (a.radius * 2 + leftU.radius + rightU.radius) - (rightU.x - leftU.x);
+    const deficit = 0.705 * (a.radius * 2 + leftU.radius + rightU.radius) - (rightU.x - leftU.x);
     const canL = canStationaryLateralSeparate(leftU), canR = canStationaryLateralSeparate(rightU);
     if (deficit <= 1e-3 || (!canL && !canR)) continue;
     const prevLX = leftU.x;
@@ -7059,8 +7059,8 @@ function separateMovingAshers(
             if (clusterMemberLenScratch[cIdx] === 1) {
               const s = stationaryScratch[clusterMembersScratch[clusterMemberOffsetScratch[cIdx]!]!]!;
               const sR = a.radius + s.radius, sMin = sR * ASHER_SEPARATION_RATIO, sDx = a.x - s.x, sDy = a.y - s.y;
-              const effL = canL || (sDx < -1e-3 && sDy > -sMin * 0.65 && s.x - minRX >= sR * 0.72);
-              const effR = canR || (sDx > 1e-3 && sDy > -sMin * 0.65 && maxRX - s.x >= sR * 0.72);
+              const effL = canL || (sDx < -1e-3 && (sDy > 0 || (sDy > -sMin * 0.65 && s.x - minRX >= sR * 0.72)));
+              const effR = canR || (sDx > 1e-3 && (sDy > 0 || (sDy > -sMin * 0.65 && maxRX - s.x >= sR * 0.72)));
               if (sDx * sDx + sDy * sDy < sMin * sMin || (a.y >= s.y - sMin - 24 && a.y <= s.y && ((!effR && effL && a.x > s.x - sMin) || (!effL && effR && a.x < s.x + sMin)))) intent = resolveBypassDirX(a.id, sDx, s.x, s.id, effL, effR, midX, 1e-3);
             } else if (canL || canR) {
               const cL = clusterLeftScratch[cIdx]!, cR = clusterRightScratch[cIdx]!, cMid = (cL + cR) * 0.5;
@@ -7140,13 +7140,13 @@ function separateMovingAshers(
               : seedMinDist;
             let dirX: number;
             let neededDx: number;
-            if (!effectiveCanPassLeft && effectiveCanPassRight) {
+            if (!effectiveCanPassLeft && effectiveCanPassRight && !(seedDy > 0 && seedDx < -1e-3)) {
               dirX = 1;
               neededDx = Math.max(
                 0,
                 (a.y <= seed.y ? seedMinDist : targetAbsDx) - seedDx,
               );
-            } else if (effectiveCanPassLeft && !effectiveCanPassRight) {
+            } else if (effectiveCanPassLeft && !effectiveCanPassRight && !(seedDy > 0 && seedDx > 1e-3)) {
               dirX = -1;
               neededDx = Math.max(
                 0,
@@ -7381,7 +7381,7 @@ function separateMovingAshers(
               }
 
               const obstacleToCross = dirX < 0 ? leftU : rightU;
-              if (sepPass === 0 && obstacleToCross !== null && localMinRatio >= 0.65) {
+              if (sepPass === 0 && obstacleToCross !== null && localMinRatio >= 0.70) {
                 const crossRatio =
                   Math.abs(a.y - obstacleToCross.y) / (a.radius + obstacleToCross.radius);
                 if (localMinRatio > crossRatio + 0.02) {
@@ -7442,7 +7442,7 @@ function separateMovingAshers(
                     tookLocalGap = true;
                     tookLocalGapClusterScratch[i] = cIdx;
                     tookLocalGapXScratch[i] = localGapX;
-                    statBrakeExemptScratch[i] = 1;
+                    statBrakeExemptScratch[i] = 2;
                     if (hasDirectOverlap && Math.abs(dxGap) > 1e-3) {
                       const gapDirX = dxGap > 0 ? 1 : -1;
                       const prevDir = statPushDirScratch[i]!;
@@ -7455,7 +7455,7 @@ function separateMovingAshers(
                   }
                 }
               }
-              if (!tookLocalGap && leftU !== null && rightU !== null && localMinRatio < 0.65 && a.y < leftU.y && a.y < rightU.y) {
+              if (!tookLocalGap && leftU !== null && rightU !== null && localMinRatio < 0.70 && a.y < leftU.y && a.y < rightU.y) {
                 const pocketMinDist = Math.max(a.radius + leftU.radius, a.radius + rightU.radius) * ASHER_SEPARATION_RATIO;
                 const pocketTopFloorY = Math.min(leftU.y, rightU.y) - 0.666 * pocketMinDist;
                 if (a.y > pocketTopFloorY) {
@@ -8354,7 +8354,7 @@ function separateMovingAshers(
                         const u = stationaryScratch[si]!;
                         const uMinDist = (b.radius + u.radius) * ASHER_SEPARATION_RATIO;
                         if (
-                          Math.abs(b.y - u.y) < uMinDist * 0.58 &&
+                          Math.abs(b.y - u.y) < uMinDist * 0.67 &&
                           (u.x - b.x) * bEscapeDir > -2 &&
                           Math.abs(u.x - b.x) < uMinDist + 4
                         ) {

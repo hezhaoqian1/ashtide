@@ -14866,6 +14866,205 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
       // B. Front-led (dy = -2 < -0.5) with front.id < back.id (also unreachable in R1!)
       runOpposeCase('front-led-lower-id', expectedStopY - 16, expectedStopY - 18);
     });
+
+    it('21.4 [P0 Spitter Tunneling Audit A2] ZERO <0.65 sumR spitter penetrations, zero backward Y, and zero deadlocks across audited 4.3A/4.3B/4.3C seeds and below-equator rail-side unit cases', () => {
+      const failures: string[] = [];
+
+      // Part 1: Focused unit test for 4.3B below-equator rail-side clearance (left & right rails)
+      const spitterSpec = makeDataAsherSpec('ember-spitter', 1);
+      const draggerSpec = makeDataAsherSpec('ash-dragger', 1);
+      const expectedStopY = DEFENSE_LINE_Y - (spitterSpec.stopRange ?? 0);
+      const unitSumR = spitterSpec.radius + draggerSpec.radius;
+
+      for (const side of ['left', 'right'] as const) {
+        const minRoadX = ROAD_LEFT + draggerSpec.radius;
+        const maxRoadX = ROAD_RIGHT - draggerSpec.radius;
+        const spitterX =
+          side === 'left' ? minRoadX + unitSumR * 0.69 : maxRoadX - unitSumR * 0.69;
+        const moverStartX = side === 'left' ? minRoadX : maxRoadX;
+        const tideProvider = (tide: number): TideConfig => ({
+          tide,
+          name: `a2-below-rail-${side}`,
+          isBossTide: false,
+          intermissionTicks: 60,
+          groups: [
+            {
+              spec: { ...spitterSpec, maxHp: 5000 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [spitterX],
+            },
+            {
+              spec: { ...draggerSpec, maxHp: 5000 },
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [moverStartX],
+            },
+          ],
+        });
+        const st = createSimState(side === 'left' ? 21401 : 21402, {
+          totalTides: 1,
+          maxHp: 100_000,
+          enableUpgrades: false,
+          tideProvider,
+        });
+        stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+        const spitter = st.ashers.find((a) => a.archetype === 'spitter')!;
+        const mover = st.ashers.find((a) => a.archetype !== 'spitter')!;
+        expect(spitter).toBeDefined();
+        expect(mover).toBeDefined();
+        spitter.x = spitterX;
+        spitter.y = expectedStopY;
+        spitter.vy = 0;
+        mover.x = moverStartX;
+        mover.y = expectedStopY + 6;
+
+        let minRatio = 1;
+        let crossedUnderSpitter = false;
+        let ticksObserved = 0;
+        for (let t = 1; t <= 120 && st.ashers.includes(mover); t += 1) {
+          const prevY = mover.y;
+          stepSim(st, { aimX: TURRET_X, aimY: 200, holdFire: false });
+          ticksObserved += 1;
+          if (st.ashers.includes(mover)) {
+            if (mover.y < prevY - 1e-9) {
+              failures.push(`unit-${side}-rail t=${t}: backward Y (${prevY.toFixed(2)}->${mover.y.toFixed(2)})`);
+            }
+            const ratio = Math.hypot(mover.x - spitter.x, mover.y - spitter.y) / unitSumR;
+            if (ratio < minRatio) minRatio = ratio;
+            if (
+              mover.y < spitter.y + unitSumR * 0.9 &&
+              (side === 'left' ? mover.x > moverStartX + 1 : mover.x < moverStartX - 1)
+            ) {
+              crossedUnderSpitter = true;
+            }
+          }
+        }
+        expect(ticksObserved).toBeGreaterThan(20);
+        if (crossedUnderSpitter) {
+          failures.push(`unit-${side}-rail: mover cross-dragged under spitter (minRatio=${minRatio.toFixed(4)})`);
+        }
+        if (minRatio < 0.65) {
+          failures.push(`unit-${side}-rail: spitter-pen minRatio=${minRatio.toFixed(4)} < 0.65`);
+        }
+        if (st.ashers.includes(mover) && mover.y <= expectedStopY + 60) {
+          failures.push(`unit-${side}-rail: failed to clear downward (y=${mover.y.toFixed(1)})`);
+        }
+      }
+
+      // Part 2: Audited tunneling seeds (4.3A / 4.3B / 4.3C + wall-merge upper-arc), holdFire=false, maxHp=999999, 1200 ticks
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly tide: number;
+        readonly seed: number;
+        readonly enableUpgrades?: boolean;
+      }> = [
+        { label: '4.3B T7 seed=13', tide: 7, seed: 13 },
+        { label: '4.3C T8 seed=8', tide: 8, seed: 8 },
+        { label: '4.3A T20 seed=19', tide: 20, seed: 19 },
+        { label: '4.3B T20 seed=4', tide: 20, seed: 4 },
+        { label: '4.3B T20 seed=2', tide: 20, seed: 2 },
+        { label: '4.3C T6 seed=15', tide: 6, seed: 15 },
+        { label: '4.3C noUpg T11 seed=18', tide: 11, seed: 18, enableUpgrades: false },
+        { label: '4.3A-wall T8 seed=16', tide: 8, seed: 16 },
+      ];
+
+      for (const tc of cases) {
+        const st = createSimState(
+          tc.seed,
+          tc.enableUpgrades === undefined
+            ? { startTide: tc.tide, maxHp: 999999 }
+            : { startTide: tc.tide, enableUpgrades: tc.enableUpgrades, maxHp: 999999 },
+        );
+        const lastProgress = new Map<number, { y: number; tick: number }>();
+        const stalled300 = new Map<number, { kind: string; y: number; stalledTicks: number }>();
+        const prevY = new Map<number, number>();
+        let worstSpitterPen: {
+          tick: number;
+          mover: string;
+          spitter: string;
+          ratio: number;
+        } | null = null;
+        let ticksRun = 0;
+
+        for (let tick = 1; tick <= 1200 && st.phase === 'combat' && st.tide === tc.tide; tick += 1) {
+          prevY.clear();
+          for (const a of st.ashers) {
+            if (a.hp > 0) prevY.set(a.id, a.y);
+          }
+          stepSim(st, { aimX: TURRET_X, aimY: 260, holdFire: false });
+          ticksRun = tick;
+
+          const haltedRanged = st.ashers.filter(
+            (s) => s.hp > 0 && s.vy === 0 && (s.stopRange ?? 0) > 0 && s.y + s.radius > TOP_ENGAGE_Y,
+          );
+
+          for (const a of st.ashers) {
+            if (a.hp <= 0) continue;
+            const py = prevY.get(a.id);
+            if (py !== undefined && a.y < py - 1e-9) {
+              failures.push(
+                `${tc.label} t=${tick}: ${a.kind}#${a.id} moved backward (${py.toFixed(2)}->${a.y.toFixed(2)})`,
+              );
+            }
+            if (a.vy <= 0 || a.isBoss) continue;
+
+            const highwayCeil = DEFENSE_LINE_Y - a.radius - 6;
+            if (a.y > 0 && a.y < highwayCeil) {
+              const prev = lastProgress.get(a.id);
+              if (prev === undefined || a.y - prev.y >= 1.0) {
+                lastProgress.set(a.id, { y: a.y, tick });
+              } else {
+                const stalledTicks = tick - prev.tick;
+                if (stalledTicks >= 300) {
+                  const existing = stalled300.get(a.id);
+                  if (existing === undefined || stalledTicks > existing.stalledTicks) {
+                    stalled300.set(a.id, { kind: a.kind, y: a.y, stalledTicks });
+                  }
+                }
+              }
+            }
+
+            if (a.y + a.radius > TOP_ENGAGE_Y) {
+              for (const s of haltedRanged) {
+                const ratio = Math.hypot(a.x - s.x, a.y - s.y) / (a.radius + s.radius);
+                if (ratio < 0.65 && (worstSpitterPen === null || ratio < worstSpitterPen.ratio)) {
+                  worstSpitterPen = {
+                    tick,
+                    mover: `${a.kind}#${a.id}`,
+                    spitter: `${s.kind}#${s.id}`,
+                    ratio,
+                  };
+                }
+              }
+            }
+          }
+        }
+
+        expect(ticksRun, `${tc.label} must run 1200 ticks`).toBe(1200);
+        expect(lastProgress.size, `${tc.label} must track moving ashers`).toBeGreaterThan(0);
+
+        if (worstSpitterPen !== null) {
+          failures.push(
+            `${tc.label} t=${worstSpitterPen.tick} spitter-pen: ${worstSpitterPen.mover} vs ${worstSpitterPen.spitter} ratio=${worstSpitterPen.ratio.toFixed(4)}`,
+          );
+        }
+        for (const [id, info] of stalled300.entries()) {
+          failures.push(
+            `${tc.label} stall>=300: ${info.kind}#${id} at y=${info.y.toFixed(1)} (${info.stalledTicks} ticks)`,
+          );
+        }
+      }
+
+      expect(
+        failures,
+        'All audited A2 tunneling seeds must have ZERO <0.65 spitter penetrations, backward Y, or stalls',
+      ).toEqual([]);
+    });
   });
 
   describe('25. Slice 5: #11 cinder-brood (T12)', () => {
