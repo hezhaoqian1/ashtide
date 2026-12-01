@@ -2968,6 +2968,7 @@ export class AshtideScene extends Phaser.Scene {
           this.leftClickBuffered = false;
           const triggeredHitstop = this.consumeSimEvents(events);
           this.detectAshlingShieldShatters();
+          this.checkAshlingDebutEmergence();
           this.seedHpTrails();
           const phaseAfterTick = this.getSimPhase();
 
@@ -5504,9 +5505,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryPillLabel.setVisible(!isStressMode && !this.isDevJumpMode());
     }
     this.consumeSimEvents(this.sim.lastEvents);
-    if (this.ashlingDebutBanner.onTideEntered(this.sim.tide, isStressMode)) {
-      this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
-    }
+    this.checkAshlingDebutEmergence();
   }
 
   private createParticlePool(): void {
@@ -6680,9 +6679,6 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (this.sim.tick > 0 && !hasUpgradePicked) {
             this.showBanner(`第 ${ev.tide} 潮 来袭`, 1400);
-          }
-          if (this.ashlingDebutBanner.onTideEntered(ev.tide, this.stressTargetCount > 0)) {
-            this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
           }
           break;
         }
@@ -11046,13 +11042,17 @@ export class AshtideScene extends Phaser.Scene {
                 : 0x7f1d1d
       : isSprinter || isMite
         ? 0x2c313c
-        : isArmored
-          ? 0x475569
-          : asher.archetype === 'splitter'
-            ? 0x574c66
-            : asher.archetype === 'spitter'
-              ? 0x45594c
-              : 0x4e5460;
+        : asher.kind === 'slag-aegis'
+          ? 0x262c36
+          : isArmored
+            ? 0x475569
+            : asher.archetype === 'splitter'
+              ? 0x574c66
+              : asher.kind === 'scorch-hexer'
+                ? 0x3b231e
+                : asher.archetype === 'spitter'
+                  ? 0x45594c
+                  : 0x4e5460;
     // High-contrast archetype rims aligned with PALETTE.enemies.*.rim (>= 4.5:1 vs #25282f asphalt)
     const hullStroke = isWarden
       ? isVeilcaster
@@ -11102,9 +11102,13 @@ export class AshtideScene extends Phaser.Scene {
                   : 0xe6e8ec
       : isSprinter || isMite
         ? 0xf59e0b
-        : isArmored || asher.archetype === 'spitter'
-          ? 0x8b95a3
-          : 0xa9aeb5;
+        : asher.kind === 'slag-aegis'
+          ? 0x94a3b8
+          : asher.kind === 'scorch-hexer'
+            ? 0xf97316
+            : isArmored || asher.archetype === 'spitter'
+              ? 0x8b95a3
+              : 0xa9aeb5;
     const hullStrokeWidth = isWarden ? 2.5 : 2;
 
     // 200-entity O(1) swarm LOD fast path: compact directional wedge for distant routine grunts
@@ -11181,7 +11185,7 @@ export class AshtideScene extends Phaser.Scene {
       if (lodStyle.isHeavyShield && asher.shield > 0) {
         g.fillStyle(0x1e293b, 0.96);
         g.fillRect(cx - r * 0.68, cy + r * 0.84, r * 1.36, 4);
-        g.fillStyle(0x67e8f9, 0.95);
+        g.fillStyle(flashVisible ? 0x67e8f9 : 0x5ea3cc, 0.95);
         g.fillRect(cx - r * 0.64, cy + r * 0.96, r * 1.28, 2);
       }
       const lodEyeSize = Math.max(2.2, r * 0.24);
@@ -11362,14 +11366,21 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Near-field elite tactical identification halo/brackets (WCAG >= 4.5:1 vs #25282f, zero-GC)
-    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang & Ashencrown so custom wings/fangs/crown remain unobstructed
-    if (lodTier === 'elite' && !isVeilcaster && !isBreachfang && !isAshencrown) {
+    // Skip generic square brackets & hardcoded amber chevron on Veilcaster, Breachfang, Ashencrown & Slag-Aegis so custom wings/fangs/crown/barricade remain unobstructed
+    if (
+      lodTier === 'elite' &&
+      !isVeilcaster &&
+      !isBreachfang &&
+      !isAshencrown &&
+      asher.kind !== 'slag-aegis'
+    ) {
       const marker = getEliteVisualMarker(
         asher.archetype,
         asher.isBoss,
         cy,
         this.sim.world.defenseLineY,
         this.eliteMarkerScratch,
+        asher.kind,
       );
       if (marker !== null) {
         const ringR = r * marker.ringRadiusScale;
@@ -12848,19 +12859,22 @@ export class AshtideScene extends Phaser.Scene {
 
     const barW = Math.max(36, r * 2.25);
     const barH = asher.isBoss ? 8 : 6;
-    const barX = renderX - barW / 2;
+    const isGlassCoreHeavyShield =
+      !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
+    const hpW = isGlassCoreHeavyShield ? Math.round(barW * 0.6) : barW;
+    const hpX = renderX - hpW * 0.5;
     const barY = barLayout.barY;
 
     // Outer WCAG 1.4.11 (>= 3.0:1) light-slate rim + dark trough (zero strokeRect on WebGL fast path)
     if (hasFastTri) {
       g.fillStyle(0x94a3b8, 0.85);
-      g.fillRect(barX - 1.5, barY - 1.5, barW + 3, barH + 3);
+      g.fillRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
     } else {
       g.fillStyle(0x06080c, 0.92);
-      g.fillRect(barX - 1.5, barY - 1.5, barW + 3, barH + 3);
+      g.fillRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
     }
     g.fillStyle(0x0c0e13, 1);
-    g.fillRect(barX, barY, barW, barH);
+    g.fillRect(hpX, barY, hpW, barH);
 
     // Delayed white damage trail
     const hpRatio = asher.maxHp > 0 ? clamp(asher.hp / asher.maxHp, 0, 1) : 0;
@@ -12868,17 +12882,17 @@ export class AshtideScene extends Phaser.Scene {
     const trailRatio = trail !== undefined ? clamp(trail.ratio, hpRatio, 1) : hpRatio;
     if (trailRatio > hpRatio + 0.002) {
       g.fillStyle(0xffffff, 0.9);
-      g.fillRect(barX, barY, barW * trailRatio, barH);
+      g.fillRect(hpX, barY, hpW * trailRatio, barH);
     }
 
     // Current HP fill (bright crimson >50%, vivid orange 25-50%, bright yellow <25%)
     const hpFillColor = hpRatio > 0.5 ? 0xf43f5e : hpRatio >= 0.25 ? 0xf97316 : 0xfacc15;
     if (hpRatio > 0) {
       g.fillStyle(hpFillColor, 1);
-      g.fillRect(barX, barY, barW * hpRatio, barH);
+      g.fillRect(hpX, barY, hpW * hpRatio, barH);
     }
 
-    // Phase-gate threshold notch markers on Tidebringer HP bar (data-driven)
+    // Phase-gate threshold notch markers on Tidebringer HP bar (data-driven) & Enrage threshold notch on kiln-ram
     if (asher.tidebringerId !== undefined) {
       const tbDef = TIDEBRINGER_BY_ID[asher.tidebringerId];
       if (tbDef !== undefined) {
@@ -12886,28 +12900,36 @@ export class AshtideScene extends Phaser.Scene {
         for (let pIdx = 1; pIdx < tbDef.phases.length; pIdx += 1) {
           const ratio = tbDef.phases[pIdx]!.hpThresholdRatio;
           if (ratio > 0 && ratio < 1) {
-            g.fillRect(barX + barW * ratio - 0.75, barY, 1.5, barH);
+            g.fillRect(hpX + hpW * ratio - 0.75, barY, 1.5, barH);
           }
         }
+      }
+    } else if (asher.enrage !== undefined && Number.isFinite(asher.enrage.hpThresholdRatio)) {
+      const enrageRatio = clamp(asher.enrage.hpThresholdRatio, 0, 1);
+      if (enrageRatio > 0 && enrageRatio < 1) {
+        g.fillStyle(0x06080c, 0.92);
+        g.fillRect(hpX + hpW * enrageRatio - 0.75, barY, 1.5, barH);
       }
     }
 
     if (!hasFastTri) {
       // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt)
       g.lineStyle(1.5, 0x94a3b8, 0.85);
-      g.strokeRect(barX - 1.5, barY - 1.5, barW + 3, barH + 3);
+      g.strokeRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
     }
-    // Flush 4px bright cyan shield bar directly above HP bar (pixel-flush with HP backing top)
+    // Flush 4px bright cyan shield bar directly above HP bar (wider 1.22x proportion cue for glass-core heavy-shield enemies)
     if (hasShield && barLayout.shY !== null) {
       const shRatio = clamp(asher.shield / asher.maxShield, 0, 1);
+      const shW = isGlassCoreHeavyShield ? Math.round(barW * 1.22) : barW;
+      const shX = renderX - shW * 0.5;
       const shH = 4;
       const shY = barLayout.shY;
       g.fillStyle(0x5ea3cc, 0.85);
-      g.fillRect(barX - 1.5, shY - 1, barW + 3, shH + 2);
+      g.fillRect(shX - 1.5, shY - 1, shW + 3, shH + 2);
       g.fillStyle(0x0c1f2e, 1);
-      g.fillRect(barX, shY, barW, shH);
+      g.fillRect(shX, shY, shW, shH);
       g.fillStyle(0x38bdf8, 1);
-      g.fillRect(barX, shY, barW * shRatio, shH);
+      g.fillRect(shX, shY, shW * shRatio, shH);
     }
   }
 
@@ -14786,6 +14808,20 @@ export class AshtideScene extends Phaser.Scene {
     return rect.y + rect.h;
   }
 
+  private checkAshlingDebutEmergence(): void {
+    if (
+      this.sim.phase === 'combat' &&
+      this.ashlingDebutBanner.onSpeciesEmerged(
+        this.sim.tide,
+        this.sim.ashers,
+        TOP_ENGAGE_Y,
+        this.stressTargetCount > 0,
+      )
+    ) {
+      this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+    }
+  }
+
   private getAshlingDebutPlateBottomY(): number {
     const phase = this.sim?.phase;
     if (
@@ -14803,7 +14839,7 @@ export class AshtideScene extends Phaser.Scene {
     if (!view.active || view.alpha <= 0.01) {
       return 0;
     }
-    return Math.max(124, Math.ceil(view.plateY + view.plateHeight));
+    return Math.max(120, Math.ceil(view.plateY + view.plateHeight));
   }
 
   private hideAshlingDebutLabels(): void {
@@ -14835,7 +14871,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
-    // Suppress routine tide toast while the dedicated Ashling debut banner owns y=[74..124]
+    // Suppress routine tide toast while the dedicated Ashling debut banner owns y=[74..120]
     if (this.bannerTimerMs > 0 && this.bannerLabel?.visible) {
       this.bannerLabel.setVisible(false);
     }
@@ -14848,8 +14884,8 @@ export class AshtideScene extends Phaser.Scene {
     if (this.ashlingDebutTitleLabel && this.ashlingDebutCueLabel) {
       this.setTextIfChanged(this.ashlingDebutTitleLabel, view.title);
       this.setTextIfChanged(this.ashlingDebutCueLabel, view.cue);
-      this.ashlingDebutTitleLabel.setPosition(70, view.plateY + 16);
-      this.ashlingDebutCueLabel.setPosition(70, view.plateY + 36);
+      this.ashlingDebutTitleLabel.setPosition(70, view.plateY + 14);
+      this.ashlingDebutCueLabel.setPosition(70, view.plateY + 33);
       this.ashlingDebutTitleLabel.setAlpha(view.alpha);
       this.ashlingDebutCueLabel.setAlpha(view.alpha);
       this.ashlingDebutTitleLabel.setVisible(true);

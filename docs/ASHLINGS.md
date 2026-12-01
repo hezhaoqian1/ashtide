@@ -162,9 +162,9 @@
 
 #### 程序化几何剪影、动画与色板
 - **外轮廓构造（`radius = 20px`）**：
-  - **持盾态**：前方挂载一道**明显宽于本体**的弧形重铸攻城塔盾（半径 `slabR = r + 5.5px`，圆心 `cy + 0.1r`，张角 `0.14π..0.86π` 约 `~130°`），由深铁铸底 `#1E293B`（厚 `7.2px`）、冷钢铆接中层 `#475569`（`3.6px`）、冰青能量切边 `#67E8F9`（`10.18:1` vs 沥青，Flash-OFF 稳态 `#5EA3CC` `4.98:1`，严格 `0%<=25%<=50%<=100%` 单调）及中央与双侧菱形暖金铆钉 `#FDE68A`（稳态 `#D99226`）四层叠加；本体藏于盾后，双肩加宽至 `2.28r`，暖金护目 `#FDE68A` 清晰可读。
-  - **破盾质变瞬间**：塔盾整块消失并由零 GC 专属池 `AshlingShieldShatterPool`（8 槽 × 4 块碎板，严格裁切至公路护栏内）炸出 4 块宽幅深钢+冰青边大碎板与 `<= 240ms` 破盾冲击环，**本体轮廓视觉上骤然收窄约 `37%`**（`2.28r → 1.44r`），露出内部纤细骨架与以 `1.5 Hz < 2.0 Hz` 呼吸跳动的暖金裸核 `#FDE68A` / `#FFFBEB`（Flash-OFF 稳态 `#D99226` / `#EAB34C`）——玩家一眼即可确认“盾掉了，一碰就碎”！
-  - **`swarm_lod` 降级**：保留标志性前方加宽弧盾条 + 暖金双目点（`SWARM_STYLE_SLAG_AEGIS`），确保百怪混战中一眼区分它与珊瑚红目 `slag-carapace`。
+  - **持盾态**：采用宽肩平首**六边形暗锻铁堡垒底盘**（黑曜铁壳 `#262C36` + 冷钢轮廓 `#94A3B8`，肩宽 `2.40r`）、双侧锻铁夹板与双竖条暖金堡垒徽纹（`#FDE68A` / 稳态 `#D99226`），前方挂载一道**宽幅平切倒角 6 段攻城防壁**（中轴宽 `2.72r`、外斜切 `> 3.0r`：左斜翼 → 平直宽幅前撞面 → 右斜翼，7 预计算顶点 = 6 段），由深铁铸底 `#1E293B`（厚 `8.0px`，12 三角形）、冰青能量切边 `#67E8F9`（`2.8px`，12 三角形，`10.18:1` vs 沥青，Flash-OFF 稳态 `#5EA3CC` `4.98:1`，严格 `0%<=25%<=50%<=100%` 单调）及前撞面 3 枚菱形暖金铆栓（6 三角形）构成；叠加层仅 **30 三角形**（`<= 36`），全实体 GPU 总三角形压缩至 **68**（`<= 72`）；顶置血/盾条采用**比例暗示**（青盾条加宽至 `1.22×`、血条收窄至 `0.60×`），破盾前即直白传达“巨盾脆核”。
+  - **破盾质变瞬间**：防壁整块消失并由零 GC 专属池 `AshlingShieldShatterPool`（8 槽 × 4 块碎板，按色批处理 3 次 `fillStyle` 切换，严格裁切至公路护栏内）炸出 4 块宽幅深钢+冰青边大碎板与 `<= 240ms` 破盾冲击环，**本体轮廓视觉上骤然收窄 `40%`**（`2.40r → 1.44r`），露出内部纤细骨架与以 `1.5 Hz < 2.0 Hz` 呼吸跳动的暖金裸核 `#FDE68A` / `#FFFBEB`（Flash-OFF 稳态 `#D99226` / `#EAB34C`）——玩家一眼即可确认“盾掉了，一碰就碎”！
+  - **`swarm_lod` 降级**：保留标志性前方加宽防壁条（Flash-OFF 严格回落稳态 `#5EA3CC`）+ 暖金双目点（`SWARM_STYLE_SLAG_AEGIS`），确保百怪混战中一眼区分它与珊瑚红目 `slag-carapace`。
 - **受击与死亡反馈**：
   - **持盾受击**：短促 `32–35ms` 闪白（Flash-OFF 为 `#9FD4E8` 硬甲外框 + 收缩环）+ `30ms` 覆甲顿帧 + 冷灰 `//` 偏折小字 + `2` 条切向青灰弹开火花 + `playHit(armorMitigated: true)` 沉闷铁板弹响。
   - **破盾瞬间**：触发清脆金属碎裂反馈（塔盾 4 块宽盾板沿前盾弧向外前侧 `0.2π..0.8π` 飞散 + `240ms` 碎盾环，全量护栏裁切零越界）+ 护盾条清零，下一发命中瞬间转为 **`90ms` 饱满长白闪** + `32ms` 肉感顿帧 + 骨白大字。
@@ -188,7 +188,7 @@
 
 #### 行为状态机与边界不变量
 1. **三态行为流（`marching` → `charging` → `firing`）**：
-   - `marching`：`y < 415px` 时以 `43.5 px/s` 推进；到达 `stopY = 415px` 后 `vy = 0` 进入驻停；入场首次攻击冷却为 `round(2.65 × 60 × 0.5) = 80 ticks`（`1.33s`，遵循 `src/sim/tide.ts L885`），避免抵达当帧无预警秒射。
+   - `marching`：`y < 415px` 时以 `43.5 px/s` 推进；到达 `stopY = 415px` 后 `vy = 0` 进入驻停；入场首次攻击冷却为 `round(2.65 × 60 × 0.5) = 80 ticks`（`1.33s`，遵循 `src/sim/tide.ts L885`），避免抵达当帧无预警秒射；若被击退至 `y < stopY` 后重新步入 `stopY`，由 `clampRangedReentryCooldown` 将 `rangedCooldownTicks` 保底钳位至 `>= 39 ticks`（`0.65s`），确保每次重新就位均保留完整蓄力前摇、杜绝偷袭秒射。
    - `charging`（最后 `0.65s` 蓄力前摇）：当 `y >= stopY` 且 `0 < rangedCooldownTicks <= 39` 时，渲染层通过纯只读函数 `computeScorchHexerChargeRatio(asher)`（`src/sim/ashlings.ts`）读取 `[0, 1]` 蓄力进度，驱动音叉角与热炉囊膨胀收束预警。**若玩家在 `0.65s` 内击杀它，本次灌热弹完全取消**。
    - `firing`：`rangedCooldownTicks` 归零瞬间发射热蚀弹（`attackKind: 'spit'`），对防线造成 `3 × effectiveBreachMult` 伤害并累加 `pendingHeatOnHit += 9`；若当前炮台 `heat + 9 >= maxHeat` 且未处于过热，则当帧拉入标准过热锁死（发 `overheat(entered: true)`）。若炮台已处于过热锁死中，热量仍钳位至 `maxHeat`、不重复重置锁死计时器（防止无限锁死软锁）。
 2. **确定性与规则卡交互**：
@@ -414,7 +414,7 @@
   - **常态 vs 狂暴剧烈形变（`asher.enraged === true`）**：
     - **爆燃跃迁瞬间**：触发 `HordeSpecialFxController.triggerEnrageIgnition`（`340ms` 灼红爆燃环 `#F87171` `5.33:1` 扩至 `2.55R` + 4 股喷射炽金火花 `#FDE047` `11.19:1`；稳态 `#E87171` `4.94:1` / `#EBCE42` `9.44:1`）+ `soundEngine.playAsherEnrage()`（`88→168Hz` 升频熔炉锯齿咆哮 + `72→118Hz` 低压隆响 + `450→1350Hz` 粉噪鼓风，优先级 `2`，节流 `220ms`）。
     - **持续狂暴态**：背部双炉盖掀开露出**炽黄双排气炉口**（`#FDE047` / 稳态 `#EBCE42`），两侧斜边点亮**灼红加粗滚烫轮廓线**（`#F87171` / 稳态 `#E87171`），双目切至白炽金黄（`SWARM_STYLE_ENRAGED`），尾部持续拖出**双道灼橙高速尾流箭**（`#FB923C` / 稳态 `#D99226`），整体以 **`ENRAGED_PULSE_HZ = 1.75 Hz < 2.0 Hz`** 安全脉动（Flash-OFF 完全静稳无闪烁）。
-  - **`swarm_lod` 降级**：`kiln-ram` 虽属 `crawler` 原型，但在 `ashlingVisuals.ts` 与 `classifyHordeEntityLod` 中因高威胁（`radius >= 18` 或 `enrage !== undefined`）**始终保持 `elite` 渲染与血条可见**，确保玩家永不错过其 `50%` 狂暴血线预警（血条中点 `50%` 处可选绘 `1.5px` 暗刻标提示狂暴线）。
+  - **`swarm_lod` 降级**：`kiln-ram` 与 `flare-skitter` 虽分属 `crawler`/`sprinter` 原型，但在 `classifyHordeEntityLod` 中因高威胁（`enrage !== undefined` / `enraged` / `selfDestructOnAttack`）**始终提权为 `elite` 级渲染与血条可见**，确保玩家永不错过 `kiln-ram` 的 `50%` 狂暴血线预警（血条中点 `50%` 处强制绘制 `1.5px` 暗刻标提示狂暴线）及 `flare-skitter` 的脉动自爆核。
 - **受击与死亡反馈**：
   - **受击**：`46ms` 沉稳厚重闪白（传达厚铁砧手感）+ `32ms` 顿帧 + `3` 条火花线；首次跨过 `50%` 血线当帧叠加爆燃环 + 咆哮音。
   - **死亡**：当帧清空本体 + `1` 个偏大 `ash_ring` + `6` 块灼炭/铁砧大碎壳（与精英高价值体格匹配，服从场景粒子池配额）+ `playKill(false)`。
@@ -438,7 +438,7 @@
 | **第 13 潮** | `kiln-ram` 焦炉撞角 | `endgame` 开篇 | 终局阶段首个纯血狂暴巨锤，完成全 12 物种集结 | 非执潮者潮（零冲突） |
 
 ### 4.2 触发时机、去重与状态机（`src/render/ashlingDebut.ts`）
-1. **入潮首显触发（零双横幅闪烁）**：在首次进入某新物种的首登场潮次（`onTideEntered(tideNumber, isStressMode)`，含 `?tide=N` 跳潮调试；压测模式自动关闭）时立即滑入 `AshlingDebutBannerController`，并自然压制常规 `第 N 潮 来袭` 提示条，避免“进潮弹一条、1 秒后再弹一条”的视觉打架；由于首只新灰者于入潮 `0.8–1.4s` 内即步入公路顶部，玩家可在读完一句话对策的同时抬眼锁定剪影。
+1. **露头同步触发（`onSpeciesEmerged`，零空路提前退场）**：进潮 `t = 0` 先由常规 `第 N 潮 来袭` 横幅干净收尾；待当潮首只新灰者实际跨入公路交战顶界（`hp > 0 && y + radius > TOP_ENGAGE_Y = 74`）当帧，由零分配 `onSpeciesEmerged(tideNumber, ashers, topEngageY, isStressMode)` 精确触发滑入 `AshlingDebutBannerController`（并若常规横幅尚在则自然压制；压测模式自动关闭），确保玩家**边看剪影、边射击、边读一句话对策**。
 2. **单局严格去重**：控制器维护 `shownAshlingIds: Set<string>`（仅在 `startNewRun` / `reset` 时清空）。每局游戏内每个新物种最多展示 **1 次**；同潮后续同类或高潮次再遇绝不重复弹窗干扰操作。
 3. **阶段清理与互斥**：进入 `upgrade`、`victory`、`defeat`、军械库或执潮者 HUD（`bossWarning` / `bossBar`）激活时立刻退场隐藏，绝不与首领血条/卡面/结算弹窗重叠。
 4. **生命周期时序（总计 `3600ms`，按 `rawDtMs` 步进防顿帧拖长）**：
@@ -448,9 +448,9 @@
 
 ### 4.3 空间几何、层级与零冲突避让
 - **图层深度**：置于战斗顶层 HUD（`depth = 51`）且低于升级/结算弹窗，进入潮间三选一、军械库或胜负结算界面时自动隐藏。
-- **常规安全区**：逻辑世界 `540 × 960` 下，提示卡锁定于 **`x = 56, y = 74, w = 428, h = 50`**（`y ∈ [74, 124]`，左右距画布各留 `56px` 居中于公路中轴 `x = 270`，紧贴 `66px` 顶栏正下方 `8px` 间隙），不遮挡路面 `y >= 124` 绝大部分视野与底部炮台区。
+- **常规安全区**：逻辑世界 `540 × 960` 下，提示卡锁定于紧凑型 **`x = 56, y = 74, w = 428, h = 46`**（`y ∈ [74, 120]`，左右距画布各留 `56px` 居中于公路中轴 `x = 270`，紧贴 `66px` 顶栏正下方 `8px` 间隙），不遮挡路面 `y >= 120` 绝大部分视野与高速入场单位视距。
 - **执潮者 HUD 严格避让**：当执潮者预警横幅或执潮者血条激活时，Debut 提示条立即隐去让位，实现物理级零重叠。
-- **伤害数字 / 连杀喊话 / 过热准星顶界联动**：`getBannerPlateBottomY()` 与 `syncDamageNumberTopBound` 统一取常规横幅与 Debut 横幅底界最大值（`>= 124px`），将伤害数字顶界下推至 `132px`（`124 + 8`）、连杀喊话与过热倒计时标签同步下移避让，确保零文字叠压。
+- **伤害数字 / 连杀喊话 / 过热准星顶界联动**：`getBannerPlateBottomY()` 与 `syncDamageNumberTopBound` 统一取常规横幅与 Debut 横幅底界最大值（`>= 120px`），将伤害数字顶界下推至 `>= 128px`（`120 + 8`）、连杀喊话与过热倒计时标签同步下移避让，确保零文字叠压。
 
 ### 4.4 六只新灰者 Debut 文案与视觉/无障碍规范表
 
@@ -519,9 +519,9 @@
 | 模块路径 | 层级 | 核心职责与导出契约 | 依赖与隔离硬规 |
 |---|---|---|---|
 | `src/data/ashlingsExpansion.ts` | 纯数据 | 导出 `EXPANSION_ASHLING_IDS`、`EXPANSION_ASHLINGS`、`EXPANSION_ASHLING_BY_ID`、`ASHLING_DEBUT_BY_TIDE`、`EXPANSION_TIDE_REPLACEMENTS`（随各切片增量注册至全 6 只扩展灰者与 T6–T20 置换表） | 纯可擦除 TypeScript，零外部依赖，通过 `--erasableSyntaxOnly` 与原创词校验 |
-| `src/sim/ashlings.ts` | 纯模拟 | 1) `resolveAshlingDefById(id)`（优先 `ASHLING_BY_ID`，回退 `EXPANSION_ASHLING_BY_ID`）；<br>2) `resolveExpansionTideSpawnGroups(tideNumber, baseGroups)`（Yield-to-SSOT 确定性置换层）；<br>3) `resolveUnshieldedHardness(def)` 与 `computeAshlingEffectiveHardness(target, computeBaseHardness)`（`slag-aegis` 破盾骤降至 `0.15`）；<br>4) `resolveAshlingDebutForTide(tideNumber)`；<br>5) 后续切片依次补齐 `computeScorchHexerChargeRatio(asher)` 与 150 只全 12 物种混合压测状态生成器 | 严守 `tests/architecture.test.ts`：零 `phaser`/`window`/`document`/`Canvas`/`Math.random`/`Date.now`/`performance.now`；全状态可 JSON 序列化与 `hashSimState` 位一致 |
-| `src/render/ashlingVisuals.ts` | 纯表现 | 1) `writeExpansionAshlingHullVerts(...)` 与 6 种新灰者专属程序化矢量叠加绘制例程（如 `drawSlagAegisDetailOverlay`）；<br>2) `AshlingShieldShatterPool`（8 槽 × 4 碎板零 GC 碎盾池，支持 `TurretClipBounds` 护栏裁切）；<br>3) 零分配预计算几何常量表与无障碍单调色彩工具 | WebGL **`strokePath === 0`**；零每帧 `new` 分配；不修改任何模拟状态；严守既有 `horde-6to12-presentation.test.ts` 全部断言 |
-| `src/render/ashlingDebut.ts` | 纯表现 | `AshlingDebutBannerController`（零 GC 状态机：`onTideEntered` / `update(rawDtMs)` / `dismiss` / `reset` / `getViewState`）与 `drawAshlingDebutBannerPlate`（纯 `fillRect`、`strokePath === 0`、单调亮度） | 仅消费只读潮次与无障碍设置；无障碍 Flash-OFF 稳态零闪烁 |
+| `src/sim/ashlings.ts` | 纯模拟 | 1) `resolveAshlingDefById(id)`（优先 `ASHLING_BY_ID`，回退 `EXPANSION_ASHLING_BY_ID`）；<br>2) `resolveExpansionTideSpawnGroups(tideNumber, baseGroups)`（Yield-to-SSOT 确定性置换层）；<br>3) `resolveUnshieldedHardness(def)` 与 `computeAshlingEffectiveHardness(target, computeBaseHardness)`（`slag-aegis` 破盾骤降至 `0.15`）；<br>4) `resolveAshlingDebutForTide(tideNumber)` 与 `clampRangedReentryCooldown(...)`（`>= 39 ticks` 蓄力保底）；<br>5) 后续切片依次补齐 `computeScorchHexerChargeRatio(asher)` 与 150 只全 12 物种混合压测状态生成器 | 严守 `tests/architecture.test.ts`：零 `phaser`/`window`/`document`/`Canvas`/`Math.random`/`Date.now`/`performance.now`；全状态可 JSON 序列化与 `hashSimState` 位一致 |
+| `src/render/ashlingVisuals.ts` | 纯表现 | 1) `writeExpansionAshlingHullVerts(...)` 与 6 种新灰者专属程序化矢量叠加绘制例程（如 `drawSlagAegisDetailOverlay` 平切倒角 `2.72r` 防壁 `30` 三角形）；<br>2) `AshlingShieldShatterPool`（8 槽 × 4 碎板零 GC 按色批处理碎盾池，支持 `TurretClipBounds` 护栏裁切）；<br>3) 零分配预计算几何常量表与无障碍单调色彩工具 | WebGL **`strokePath === 0`**；零每帧 `new` 分配；不修改任何模拟状态；严守既有 `horde-6to12-presentation.test.ts` 全部断言 |
+| `src/render/ashlingDebut.ts` | 纯表现 | `AshlingDebutBannerController`（零 GC 状态机：`onSpeciesEmerged` / `onTideEntered` / `update(rawDtMs)` / `dismiss` / `reset` / `getViewState`）与 `drawAshlingDebutBannerPlate`（紧凑 `h=46` 纯 `fillRect`、`strokePath === 0`、单调亮度） | 仅消费只读潮次与无障碍设置；无障碍 Flash-OFF 稳态零闪烁 |
 | `src/sim/tide.ts` / `engine.ts` / `AshtideScene.ts` | 最小钩子 | 仅做最小委托调用（数据查表委托、破盾硬度一行挂钩、渲染分发与 Debut 绘制调用），绝不把新灰者大块业务塞回巨型文件 | 保持既有 86 套 1,078 项基线单测 100% 全绿 |
 
 ### 6.2 150 只混合 12 灰者同屏性能预算（`p99 <= 17.0ms` 门禁）

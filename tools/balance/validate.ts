@@ -342,6 +342,24 @@ function validateCardEffect(
           `${cardContext}[cold_bore_burst]: passiveCoolMultiplier must be in (0, 1) to prevent zero-cost cold-tap stat sticks`,
         );
       }
+      if (
+        validCold &&
+        validHot &&
+        effect.coldThreshold < effect.hotThreshold &&
+        isFiniteNum(effect.coldDamageMultiplier) &&
+        isFiniteNum(effect.hotDamageMultiplier)
+      ) {
+        const uniformBlindEv =
+          (effect.coldThreshold * effect.coldDamageMultiplier +
+            (effect.hotThreshold - effect.coldThreshold) * 1.0 +
+            (HEAT_MAX - effect.hotThreshold) * effect.hotDamageMultiplier) /
+          HEAT_MAX;
+        if (uniformBlindEv > 1 + 1e-9) {
+          errors.push(
+            `${cardContext}[cold_bore_burst]: uniform blind-fire EV (${uniformBlindEv.toFixed(4)}) must be <= 1.0 so holding LMB is never a disguised stat-stick`,
+          );
+        }
+      }
       return { hasDownside: hasHotDownside && hasCoolDownside };
     }
 
@@ -573,6 +591,12 @@ function validateCardEffect(
           `${cardContext}[hold_fire_field_repair]: tideRepairMultiplier must be in [0, 1) to enforce trade-off`,
         );
       }
+      if (
+        effect.maxRepairPerTide !== undefined &&
+        (!isFiniteNum(effect.maxRepairPerTide) || effect.maxRepairPerTide <= 0)
+      ) {
+        errors.push(`${cardContext}[hold_fire_field_repair]: maxRepairPerTide must be > 0 when specified`);
+      }
       return { hasDownside };
     }
 
@@ -597,6 +621,24 @@ function validateCardEffect(
       if (!hasDownside) {
         errors.push(
           `${cardContext}[hit_triggered_counter_salvo]: fireStaggerSec must be > 0 to enforce trade-off`,
+        );
+      }
+      if (
+        !isFiniteNum(effect.counterCooldownSec) ||
+        effect.counterCooldownSec <= 0
+      ) {
+        errors.push(
+          `${cardContext}[hit_triggered_counter_salvo]: counterCooldownSec must be a finite number > 0`,
+        );
+      }
+      if (
+        effect.counterDamageMultiplier !== undefined &&
+        (!isFiniteNum(effect.counterDamageMultiplier) ||
+          effect.counterDamageMultiplier <= 0 ||
+          effect.counterDamageMultiplier > 1)
+      ) {
+        errors.push(
+          `${cardContext}[hit_triggered_counter_salvo]: counterDamageMultiplier must be in (0, 1] when specified`,
         );
       }
       return { hasDownside };
@@ -637,6 +679,16 @@ function validateCardEffect(
       if (!hasDownside) {
         errors.push(
           `${cardContext}[manual_vent_barrier]: overheatSelfDamage must be > 0 to enforce trade-off`,
+        );
+      }
+      if (
+        effect.maxGrantsPerTide !== undefined &&
+        (!isFiniteNum(effect.maxGrantsPerTide) ||
+          !Number.isInteger(effect.maxGrantsPerTide) ||
+          effect.maxGrantsPerTide < 1)
+      ) {
+        errors.push(
+          `${cardContext}[manual_vent_barrier]: maxGrantsPerTide must be an integer >= 1 when specified`,
         );
       }
       return { hasDownside };
@@ -1172,10 +1224,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       errors.push(`${ctx}: draftPolicy.powerBudget must be in [1, 10]`);
     }
     if (policy.excludedTurrets !== undefined) {
+      const seenExcluded = new Set<string>();
       for (const excludedId of policy.excludedTurrets) {
         if (!turretIds.has(excludedId)) {
           errors.push(`${ctx}: draftPolicy.excludedTurrets references unknown turret "${String(excludedId)}"`);
+        } else if (seenExcluded.has(excludedId)) {
+          errors.push(`${ctx}: draftPolicy.excludedTurrets contains duplicate turret "${excludedId}"`);
+        } else {
+          seenExcluded.add(excludedId);
         }
+      }
+      if (turretIds.size > 0 && seenExcluded.size >= turretIds.size) {
+        errors.push(`${ctx}: draftPolicy.excludedTurrets must leave at least 1 eligible turret`);
       }
     }
     if (policy.exclusiveGroup !== undefined) {
@@ -1338,6 +1398,44 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         errors.push(
           `turret[${turret.id}]: stats.range (${turret.stats.range}) is shorter than 2D worst-case reach ${minReachableRange} for ashling[${farthestAshlingId}].attackRange (${maxAshlingAttackRange}, lane half-width ${LANE_HALF_WIDTH}), causing an unwinnable soft-lock`,
         );
+      }
+    }
+  }
+
+  // [C2] Cross-entity Aegis anti-invincibility check: rechargeSec must strictly exceed max enemy/Tidebringer attackCooldownSec
+  let maxEnemyAttackCooldown = 0;
+  for (const ash of bundle.ashlings) {
+    if (isFiniteNum(ash.attackCooldownSec) && ash.attackCooldownSec > maxEnemyAttackCooldown) {
+      maxEnemyAttackCooldown = ash.attackCooldownSec;
+    }
+  }
+  for (const tb of bundle.tidebringers ?? []) {
+    if (isFiniteNum(tb.attackCooldownSec) && tb.attackCooldownSec > maxEnemyAttackCooldown) {
+      maxEnemyAttackCooldown = tb.attackCooldownSec;
+    }
+    for (const phase of tb.phases) {
+      if (
+        phase.pressure?.kind === 'ranged_barrage' &&
+        phase.pressure.projectileCount === 1 &&
+        isFiniteNum(phase.pressure.intervalSec) &&
+        phase.pressure.intervalSec > maxEnemyAttackCooldown
+      ) {
+        maxEnemyAttackCooldown = phase.pressure.intervalSec;
+      }
+    }
+  }
+  if (maxEnemyAttackCooldown > 0) {
+    for (const card of bundle.cards) {
+      for (const eff of card.ruleHook.effects) {
+        if (
+          eff.kind === 'regenerating_aegis_plate' &&
+          isFiniteNum(eff.rechargeSec) &&
+          eff.rechargeSec <= maxEnemyAttackCooldown
+        ) {
+          errors.push(
+            `card[${card.id}][regenerating_aegis_plate]: rechargeSec (${eff.rechargeSec}s) must exceed max enemy/Tidebringer attackCooldownSec (${maxEnemyAttackCooldown}s) to prevent infinite invincibility`,
+          );
+        }
       }
     }
   }
