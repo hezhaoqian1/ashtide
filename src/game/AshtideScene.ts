@@ -1032,6 +1032,7 @@ interface PreStepAsherSnap {
   enraged: boolean;
   summonerBossId: number | undefined;
   activeTetherCount: number;
+  shield: number;
 }
 
 const MAX_BANISHED_ASHER_PHANTOMS = 48;
@@ -4467,6 +4468,7 @@ export class AshtideScene extends Phaser.Scene {
             enraged: false,
             summonerBossId: undefined,
             activeTetherCount: a.activeTetherCount ?? 0,
+            shield: Number.isFinite(a.shield) ? a.shield : 0,
           };
           this.preStepAsherPool.push(bossSnap);
         } else {
@@ -4486,6 +4488,7 @@ export class AshtideScene extends Phaser.Scene {
           bossSnap.enraged = false;
           bossSnap.summonerBossId = undefined;
           bossSnap.activeTetherCount = a.activeTetherCount ?? 0;
+          bossSnap.shield = Number.isFinite(a.shield) ? a.shield : 0;
         }
         this.preStepAsherById.set(a.id, bossSnap);
         poolIdx += 1;
@@ -4534,6 +4537,7 @@ export class AshtideScene extends Phaser.Scene {
           enraged: a.enraged === true,
           summonerBossId: a.summonerBossId,
           activeTetherCount: 0,
+          shield: Number.isFinite(a.shield) ? a.shield : 0,
         };
         this.preStepAsherPool.push(snap);
       } else {
@@ -4553,6 +4557,7 @@ export class AshtideScene extends Phaser.Scene {
         snap.enraged = a.enraged === true;
         snap.summonerBossId = a.summonerBossId;
         snap.activeTetherCount = 0;
+        snap.shield = Number.isFinite(a.shield) ? a.shield : 0;
       }
       if (isSpecialAsher) {
         this.preStepAsherById.set(a.id, snap);
@@ -9846,14 +9851,46 @@ export class AshtideScene extends Phaser.Scene {
                 flashVisible ? 0xf97316 : 0xb8864b,
                 220,
               );
-              this.spawnImpactRing(
-                this.sim.turret.x,
-                this.sim.turret.y,
-                16,
-                58,
-                flashVisible ? 0xef4444 : 0xb8864b,
-                200,
-              );
+              if (this.sim.turret.overheated) {
+                this.spawnImpactRing(
+                  this.sim.turret.x,
+                  this.sim.turret.y,
+                  16,
+                  58,
+                  flashVisible ? 0xef4444 : 0xb8864b,
+                  200,
+                );
+              } else {
+                // Disciplined cooling payoff: absorbed heat_flare without overheating -> cool-cyan relief ring, 6 upward relief-vent sparks, and cool vent SFX
+                const reliefCyan = flashVisible ? 0x7dd3fc : 0x5ea3cc;
+                this.spawnImpactRing(
+                  this.sim.turret.x,
+                  this.sim.turret.y,
+                  14,
+                  54,
+                  reliefCyan,
+                  210,
+                  0.84,
+                );
+                for (let s = 0; s < 6; s += 1) {
+                  const ang =
+                    -Math.PI * 0.82 +
+                    (s / 5) * (Math.PI * 0.64) +
+                    (this.nextVisualRand() - 0.5) * 0.12;
+                  const spd = 75 + this.nextVisualRand() * 75;
+                  this.spawnParticle(
+                    this.sim.turret.x,
+                    this.sim.turret.y - 10,
+                    Math.cos(ang) * spd,
+                    Math.sin(ang) * spd,
+                    2.2 + this.nextVisualRand() * 1.2,
+                    reliefCyan,
+                    180 + this.nextVisualRand() * 80,
+                    'spark',
+                  );
+                }
+                this.soundEngine.playHeatVent(false);
+              }
               // Full-highway downward thermal pressure sweep from Boss to defense line ([R11-6])
               const sweepStartY = clamp(
                 ev.y,
@@ -10047,6 +10084,40 @@ export class AshtideScene extends Phaser.Scene {
                 preStep !== undefined && preStep.telegraphKind !== null
                   ? preStep.telegraphKind === 'ranged_barrage'
                   : bossPhaseDef?.pressure?.kind === 'ranged_barrage';
+              const shieldDrop =
+                preStep !== undefined && livingBoss !== null && preStep.shield > 0
+                  ? Math.max(0, preStep.shield - Math.max(0, livingBoss.shield))
+                  : 0;
+              const shieldBackfired = isBarrageInterrupt && shieldDrop > 0;
+              if (shieldBackfired && livingBoss !== null) {
+                // Ranged-barrage 30% shield backfire payoff: shield-shatter outer ring + 8 radial cyan-gold shards + metallic clang SFX
+                this.soundEngine.playShieldBlockClang();
+                const bossVisR = computeBossVisualRadius(livingBoss.radius);
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  bossVisR * 0.85,
+                  Math.max(116, bossVisR * 2.55),
+                  cyanSparkColor,
+                  280,
+                  0.88,
+                );
+                for (let s = 0; s < 8; s += 1) {
+                  const ang = (s / 8) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.22;
+                  const spd = 135 + this.nextVisualRand() * 130;
+                  this.spawnParticle(
+                    ev.x,
+                    ev.y,
+                    Math.cos(ang) * spd,
+                    Math.sin(ang) * spd,
+                    3.4 + this.nextVisualRand() * 1.8,
+                    s % 2 === 0 ? cyanSparkColor : amberSparkColor,
+                    210 + this.nextVisualRand() * 100,
+                    'shard',
+                    true,
+                  );
+                }
+              }
               const pushbackPx =
                 preStep !== undefined
                   ? Math.max(0, preStep.y - ev.y)
@@ -10081,7 +10152,7 @@ export class AshtideScene extends Phaser.Scene {
                 }
               }
               this.showBossCounterplayCallout(
-                isBarrageInterrupt ? '齐射打断!' : '冲锋打断!',
+                shieldBackfired ? '齐射反噬!' : isBarrageInterrupt ? '齐射打断!' : '冲锋打断!',
                 ev.x,
                 ev.y,
                 flashVisible ? '#fde047' : '#e0c98a',
