@@ -1475,6 +1475,36 @@ const DEFAULT_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
   applyImmediateKnockback: applyImmediateExpansionKnockback,
 };
 
+let projExpStateScratch: SimState | null = null;
+let projExpEventsScratch: SimEvent[] | null = null;
+let projExpAnyAsherKilled = false;
+let projExpPendingCandidateRevalidate = false;
+
+const PROJ_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
+  applyDamage(state, asher, params, events): void {
+    applyDamageToAsher(state, asher, params, events);
+  },
+  queueKnockback(asher, rawKnockbackPx): void {
+    const state = projExpStateScratch;
+    if (state !== null) {
+      queueProjectileKnockback(asher, rawKnockbackPx, state.tick);
+    }
+  },
+  applyImmediateKnockback: applyImmediateExpansionKnockback,
+  markAsherKilled(): void {
+    projExpAnyAsherKilled = true;
+  },
+  syncGridAdditions(): void {
+    const state = projExpStateScratch;
+    const events = projExpEventsScratch;
+    if (state !== null && events !== null) {
+      if (syncProjectileGridAdditions(state.ashers, events, state.tick)) {
+        projExpPendingCandidateRevalidate = true;
+      }
+    }
+  },
+};
+
 const auraEmittersScratch: Asher[] = [];
 const activeRuleBossesScratch: Asher[] = [];
 let auraEmittersPrepared = false;
@@ -5182,10 +5212,24 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   const ashers = state.ashers;
   const asherLen = ashers.length;
   const acquiredAuras = asherLen > 0 ? collectActiveAuraEmitters(state) : false;
+  const prevProjExpState = projExpStateScratch;
+  const prevProjExpEvents = projExpEventsScratch;
+  const prevProjExpAnyAsherKilled = projExpAnyAsherKilled;
+  const prevProjExpPendingCandidateRevalidate = projExpPendingCandidateRevalidate;
+  const prevActiveProjExpansionCallbacks = activeProjExpansionCallbacks;
+  projExpStateScratch = state;
+  projExpEventsScratch = events;
+  projExpAnyAsherKilled = false;
+  projExpPendingCandidateRevalidate = false;
+  activeProjExpansionCallbacks = PROJ_EXPANSION_CALLBACKS;
   try {
     return stepProjectilesAndDamageBody(state, events);
   } finally {
-    activeProjExpansionCallbacks = null;
+    projExpStateScratch = prevProjExpState;
+    projExpEventsScratch = prevProjExpEvents;
+    projExpAnyAsherKilled = prevProjExpAnyAsherKilled;
+    projExpPendingCandidateRevalidate = prevProjExpPendingCandidateRevalidate;
+    activeProjExpansionCallbacks = prevActiveProjExpansionCallbacks;
     ricochetVelScratch.target = null;
     for (let i = 0; i < pendingRicochetCount; i += 1) {
       pendingRicochetProjsScratch[i] = null as unknown as Projectile;
@@ -5251,30 +5295,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
   spawnedRicochetCount = 0;
   pendingRicochetCount = 0;
   let survivingWrite = 0;
-  let anyAsherKilled = false;
-  let pendingCandidateRevalidate = false;
-  const projExpansionCallbacks: ExpansionDamageCallbacks = {
-    applyDamage(s, a, params, evs): void {
-      applyDamageToAsher(s, a, params, evs);
-    },
-    queueKnockback(a, rawKnockbackPx): void {
-      queueProjectileKnockback(a, rawKnockbackPx, state.tick);
-    },
-    applyImmediateKnockback: applyImmediateExpansionKnockback,
-    markAsherKilled(): void {
-      anyAsherKilled = true;
-    },
-    syncGridAdditions(): void {
-      if (syncProjectileGridAdditions(ashers, events, state.tick)) {
-        pendingCandidateRevalidate = true;
-      }
-    },
-  };
-  activeProjExpansionCallbacks = projExpansionCallbacks;
 
   for (let i = 0; i < projLen; i += 1) {
     const proj = projectiles[i]!;
-    pendingCandidateRevalidate = false;
+    projExpPendingCandidateRevalidate = false;
 
     // 1. Delayed mortar shell: flies over ashers without mid-flight collision, detonates on fuse expiry
     if (proj.delivery === 'delayed_mortar') {
@@ -5406,7 +5430,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           0,
           false,
           events,
-          projExpansionCallbacks,
+          PROJ_EXPANSION_CALLBACKS,
           emberChargesBeforeHit,
           proj.isAegisForgeShot === true,
           projHitOutcomeScratch.isCrit,
@@ -5415,13 +5439,13 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
         if (asher.hp <= 0) {
-          anyAsherKilled = true;
+          projExpAnyAsherKilled = true;
         } else if (detKnockback > 0) {
           const lateralScatter = dist > 1e-6 ? (dx / dist) * (detKnockback * 0.45) : 0;
           queueProjectileKnockback(asher, detKnockback, state.tick, lateralScatter);
         }
         syncProjectileGridAdditions(ashers, events, state.tick);
-        pendingCandidateRevalidate = false;
+        projExpPendingCandidateRevalidate = false;
       }
       blastTargetsScratch.length = 0;
 
@@ -5432,7 +5456,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         blastR,
         detDamage,
         events,
-        projExpansionCallbacks,
+        PROJ_EXPANSION_CALLBACKS,
         proj.isCrit,
       );
 
@@ -5583,15 +5607,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 state,
                 proj,
                 events,
-                projExpansionCallbacks,
+                PROJ_EXPANSION_CALLBACKS,
                 undefined,
                 candidate.tHit,
               );
               if (outboundPylonRes === 'consumed') {
                 break;
               }
-              if (pendingCandidateRevalidate) {
-                pendingCandidateRevalidate = false;
+              if (projExpPendingCandidateRevalidate) {
+                projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
                 if (k >= candCount) {
                   break;
@@ -5634,21 +5658,21 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 piercedSoFar,
                 true,
                 events,
-                projExpansionCallbacks,
+                PROJ_EXPANSION_CALLBACKS,
                 emberChargesBeforeHit,
                 proj.isAegisForgeShot === true,
                 projHitOutcomeScratch.isCrit,
                 proj.isRicochetShot === true || proj.bouncedCount > 0,
               );
               if (asher.hp <= 0) {
-                anyAsherKilled = true;
+                projExpAnyAsherKilled = true;
               } else if (proj.knockback !== undefined && proj.knockback > 0) {
                 queueProjectileKnockback(asher, proj.knockback, state.tick);
               }
               const displaced =
                 syncProjectileGridAdditions(ashers, events, state.tick) ||
-                pendingCandidateRevalidate;
-              pendingCandidateRevalidate = false;
+                projExpPendingCandidateRevalidate;
+              projExpPendingCandidateRevalidate = false;
               if (displaced) {
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
@@ -5726,7 +5750,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           }
         }
 
-        checkProjectilePylonRelayExpansion(state, proj, events, projExpansionCallbacks);
+        checkProjectilePylonRelayExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS);
 
         if (reachedApex) {
           proj.bladePhase = 'hover';
@@ -5832,7 +5856,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               piercedSoFar,
               true,
               events,
-              projExpansionCallbacks,
+              PROJ_EXPANSION_CALLBACKS,
               emberChargesBeforeHit,
               proj.isAegisForgeShot === true,
               projHitOutcomeScratch.isCrit,
@@ -5840,12 +5864,12 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
-              anyAsherKilled = true;
+              projExpAnyAsherKilled = true;
             } else if (proj.knockback !== undefined && proj.knockback > 0) {
               queueProjectileKnockback(asher, proj.knockback, state.tick);
             }
             syncProjectileGridAdditions(ashers, events, state.tick);
-            pendingCandidateRevalidate = false;
+            projExpPendingCandidateRevalidate = false;
             if (shouldShieldBlockPierce(asher, shieldBeforeHit)) {
               proj.pierceLeft = 0;
             }
@@ -5863,7 +5887,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           state,
           proj,
           events,
-          projExpansionCallbacks,
+          PROJ_EXPANSION_CALLBACKS,
           hoverRadius,
         );
 
@@ -5951,15 +5975,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 state,
                 proj,
                 events,
-                projExpansionCallbacks,
+                PROJ_EXPANSION_CALLBACKS,
                 undefined,
                 candidate.tHit,
               );
               if (outboundPylonRes === 'consumed') {
                 break;
               }
-              if (pendingCandidateRevalidate) {
-                pendingCandidateRevalidate = false;
+              if (projExpPendingCandidateRevalidate) {
+                projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
                 if (k >= candCount) {
                   break;
@@ -6001,21 +6025,21 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 piercedSoFar,
                 true,
                 events,
-                projExpansionCallbacks,
+                PROJ_EXPANSION_CALLBACKS,
                 emberChargesBeforeHit,
                 proj.isAegisForgeShot === true,
                 projHitOutcomeScratch.isCrit,
                 proj.isRicochetShot === true || proj.bouncedCount > 0,
               );
               if (asher.hp <= 0) {
-                anyAsherKilled = true;
+                projExpAnyAsherKilled = true;
               } else if (proj.knockback !== undefined && proj.knockback > 0) {
                 queueProjectileKnockback(asher, proj.knockback, state.tick);
               }
               const displaced =
                 syncProjectileGridAdditions(ashers, events, state.tick) ||
-                pendingCandidateRevalidate;
-              pendingCandidateRevalidate = false;
+                projExpPendingCandidateRevalidate;
+              projExpPendingCandidateRevalidate = false;
               if (displaced) {
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
@@ -6086,7 +6110,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           }
         }
 
-        checkProjectilePylonRelayExpansion(state, proj, events, projExpansionCallbacks);
+        checkProjectilePylonRelayExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS);
 
         if (nextProgress >= 1 - 1e-9) {
           consumed = true;
@@ -6190,7 +6214,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             state,
             proj,
             events,
-            projExpansionCallbacks,
+            PROJ_EXPANSION_CALLBACKS,
             undefined,
             candidate.tHit,
           );
@@ -6202,8 +6226,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           if (pylonRes === 'relayed') {
             pylonChecked = true;
           }
-          if (pendingCandidateRevalidate) {
-            pendingCandidateRevalidate = false;
+          if (projExpPendingCandidateRevalidate) {
+            projExpPendingCandidateRevalidate = false;
             candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
             if (k >= candCount) {
               break;
@@ -6284,7 +6308,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             piercedSoFar,
             true,
             events,
-            projExpansionCallbacks,
+            PROJ_EXPANSION_CALLBACKS,
             emberChargesBeforeHit,
             proj.isAegisForgeShot === true,
             projHitOutcomeScratch.isCrit,
@@ -6292,13 +6316,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           );
         }
         if (asher.hp <= 0) {
-          anyAsherKilled = true;
+          projExpAnyAsherKilled = true;
         } else if (proj.knockback !== undefined && proj.knockback > 0) {
           queueProjectileKnockback(asher, proj.knockback, state.tick);
         }
         const displaced =
-          syncProjectileGridAdditions(ashers, events, state.tick) || pendingCandidateRevalidate;
-        pendingCandidateRevalidate = false;
+          syncProjectileGridAdditions(ashers, events, state.tick) ||
+          projExpPendingCandidateRevalidate;
+        projExpPendingCandidateRevalidate = false;
         if (displaced) {
           candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
         }
@@ -6462,7 +6487,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         state,
         proj,
         events,
-        projExpansionCallbacks,
+        PROJ_EXPANSION_CALLBACKS,
       );
       if (postPylonRes === 'consumed') {
         consumed = true;
@@ -6509,7 +6534,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     }
   }
 
-  if (anyAsherKilled) {
+  if (projExpAnyAsherKilled) {
     let asherWrite = 0;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i]!;
