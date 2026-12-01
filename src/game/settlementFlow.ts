@@ -132,6 +132,31 @@ export interface ArmoryPostPurchaseNoticeOptions {
   readonly maxWidthPx?: number;
 }
 
+export interface ArmoryGuidanceInput {
+  readonly affordableTurrets: number;
+  readonly affordableCards: number;
+  readonly affordableBonuses: number;
+  readonly isTouchMode: boolean;
+  readonly isFromEndScreen: boolean;
+  readonly midRunChanged: boolean;
+  readonly activeMidRunProgress: boolean;
+  readonly saveFailed: boolean;
+  readonly devCardsReadOnly: boolean;
+}
+
+export interface ArmoryGuidanceView {
+  readonly hasActionableGuidance: boolean;
+  readonly affordableTotal: number;
+  readonly defaultNotice: string;
+  readonly noticeIsHighlighted: boolean;
+  readonly turretsHeaderText: string;
+  readonly turretsHeaderColor: string;
+  readonly cardsHeaderText: string;
+  readonly cardsHeaderColor: string;
+  readonly bonusesHeaderText: string;
+  readonly bonusesHeaderColor: string;
+}
+
 function hasOwn(obj: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
@@ -630,5 +655,124 @@ export function buildRunSettlementViewState(
     hasAffordableUnlock,
     unlockTeaserText,
     unlockProgressRatio,
+  };
+}
+
+function sanitizeFloorNonNegInt(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+const ARMORY_DEFAULT_TURRETS_HEADER_COLOR = '#93c5fd';
+const ARMORY_DEFAULT_CARDS_HEADER_COLOR = '#7cc7e8';
+const ARMORY_DEFAULT_BONUSES_HEADER_COLOR = '#8fb88a';
+const ARMORY_ACTIONABLE_HEADER_COLOR = '#fbbf24';
+
+/**
+ * Pure presentation view-model for Armory top guidance copy and section header highlights.
+ * Guides first-unlock players directly toward affordable gold tiles (especially Run-1 Lv.1 bonuses
+ * tucked below 10 locked turrets/cards on 390x844 portrait screens) while preserving calm default
+ * headers when Ash cannot afford anything or when spending is suppressed.
+ */
+export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGuidanceView {
+  const canSpend = !input.devCardsReadOnly;
+  const effTurrets = canSpend ? sanitizeFloorNonNegInt(input.affordableTurrets) : 0;
+  const effCards = canSpend ? sanitizeFloorNonNegInt(input.affordableCards) : 0;
+  const effBonuses = canSpend ? sanitizeFloorNonNegInt(input.affordableBonuses) : 0;
+  const affordableTotal = effTurrets + effCards + effBonuses;
+
+  const defaultTurretsHeaderText = input.isTouchMode
+    ? '炮型装配 / 解锁（轻点切换或解锁）'
+    : '炮型装配 / 解锁（数字键 1-6 或点击）';
+  const defaultCardsHeaderText = '进阶规则卡（解锁后加入局内三选一卡池）';
+  const defaultBonusesHeaderText = '永久改装（等级上限封顶）';
+
+  if (input.saveFailed || input.midRunChanged || affordableTotal === 0) {
+    const defaultNotice = input.saveFailed
+      ? '存档写入失败（可能处于无痕模式或空间不足）'
+      : input.isTouchMode
+        ? input.midRunChanged
+          ? '新装备/改装将于下局生效 · 轻点返回战斗'
+          : '轻点炮型装配或试射 · 轻点解锁规则卡与改装'
+        : input.isFromEndScreen
+          ? '1-6/点击装炮 · 点击解锁规则卡与改装 · [Enter / Space / H] 出击'
+          : input.midRunChanged
+            ? '新装备/改装将于下局生效 · [Esc] / [H] 返回战斗'
+            : input.activeMidRunProgress
+              ? '点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗'
+              : '1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回';
+
+    return {
+      hasActionableGuidance: false,
+      affordableTotal,
+      defaultNotice,
+      noticeIsHighlighted: false,
+      turretsHeaderText: defaultTurretsHeaderText,
+      turretsHeaderColor: ARMORY_DEFAULT_TURRETS_HEADER_COLOR,
+      cardsHeaderText: defaultCardsHeaderText,
+      cardsHeaderColor: ARMORY_DEFAULT_CARDS_HEADER_COLOR,
+      bonusesHeaderText: defaultBonusesHeaderText,
+      bonusesHeaderColor: ARMORY_DEFAULT_BONUSES_HEADER_COLOR,
+    };
+  }
+
+  let defaultNotice: string;
+  if (effTurrets === 0 && effCards === 0 && effBonuses > 0) {
+    defaultNotice = input.isTouchMode
+      ? `▼ 下方永久改装可解锁 ${effBonuses} 项 · 轻点金框强化`
+      : input.isFromEndScreen
+        ? `▼ 下方永久改装可解锁 ${effBonuses} 项 · [Enter / Space / H] 出击`
+        : `▼ 下方永久改装可解锁 ${effBonuses} 项 · [Esc] / [H] 返回`;
+  } else if (effTurrets === 0 && effCards > 0) {
+    defaultNotice = input.isTouchMode
+      ? effBonuses > 0
+        ? `▼ 下方规则卡 ${effCards} 项 · 改装 ${effBonuses} 项可解锁 · 轻点金框`
+        : `▼ 下方规则卡可解锁 ${effCards} 项 · 轻点金框解锁`
+      : input.isFromEndScreen
+        ? `▼ 规则卡/改装可解锁 ${affordableTotal} 项 · [Enter / Space / H] 出击`
+        : `▼ 规则卡/改装可解锁 ${affordableTotal} 项 · [Esc] / [H] 返回`;
+  } else {
+    defaultNotice = input.isTouchMode
+      ? `★ 可解锁 ${affordableTotal} 项新武装（含 ${effTurrets} 门新炮）· 轻点金框`
+      : input.isFromEndScreen
+        ? `★ 可解锁 ${affordableTotal} 项新武装 · [Enter / Space / H] 出击`
+        : `★ 可解锁 ${affordableTotal} 项新武装 · [Esc] / [H] 返回`;
+  }
+
+  const turretsHeaderText =
+    effTurrets > 0
+      ? input.isTouchMode
+        ? `★ 炮型装配 · 可解锁 ${effTurrets} 门`
+        : `★ 炮型装配（1-6 · 可解锁 ${effTurrets} 门）`
+      : defaultTurretsHeaderText;
+  const turretsHeaderColor =
+    effTurrets > 0 ? ARMORY_ACTIONABLE_HEADER_COLOR : ARMORY_DEFAULT_TURRETS_HEADER_COLOR;
+
+  const cardsHeaderText =
+    effCards > 0
+      ? `★ 进阶规则卡 · 可解锁 ${effCards} 项（入局内卡池）`
+      : defaultCardsHeaderText;
+  const cardsHeaderColor =
+    effCards > 0 ? ARMORY_ACTIONABLE_HEADER_COLOR : ARMORY_DEFAULT_CARDS_HEADER_COLOR;
+
+  const bonusesHeaderText =
+    effBonuses > 0
+      ? input.isTouchMode
+        ? `▼ 永久改装 · 可解锁 ${effBonuses} 项（轻点金框）`
+        : `▼ 永久改装 · 可解锁 ${effBonuses} 项（点击金框）`
+      : defaultBonusesHeaderText;
+  const bonusesHeaderColor =
+    effBonuses > 0 ? ARMORY_ACTIONABLE_HEADER_COLOR : ARMORY_DEFAULT_BONUSES_HEADER_COLOR;
+
+  return {
+    hasActionableGuidance: true,
+    affordableTotal,
+    defaultNotice,
+    noticeIsHighlighted: true,
+    turretsHeaderText,
+    turretsHeaderColor,
+    cardsHeaderText,
+    cardsHeaderColor,
+    bonusesHeaderText,
+    bonusesHeaderColor,
   };
 }
