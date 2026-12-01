@@ -1202,6 +1202,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     // Close Showcase via Escape; verify bottom edge of TOUCH_ARMORY_PREVIEW_HIT_RECT (y=180) opens Preview
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
     expect(scene.getTurretShowcaseState().open).toBe(false);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
     s.input.emit('pointerdown', makePointer(4, ARMORY_PREVIEW_BTN.x + 20, 180, true, true));
     s.input.emit('pointerup', makePointer(4, ARMORY_PREVIEW_BTN.x + 20, 180, true, false));
     expect(scene.getTurretShowcaseState().open).toBe(true);
@@ -1211,6 +1212,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     // Close Showcase via Escape; verify a slightly low thumb tap in the 10px dead zone (y=185, between TOUCH_ARMORY_PREVIEW_HIT_RECT bottom 180 and Slot [2] top 190) NEVER opens Preview OR buys Slot [2]!
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
     expect(scene.getTurretShowcaseState().open).toBe(false);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
     s.input.emit('pointerdown', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 185, true, true));
     s.input.emit('pointerup', makePointer(5, ARMORY_PREVIEW_BTN.x + 20, 185, true, false));
     expect(scene.getTurretShowcaseState().open).toBe(false);
@@ -1267,7 +1269,9 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
 
     // [B.4] Closing Armory via pointer click ([返回战斗] at 100, 812) suppresses pre-release jitter so turret aim NEVER snaps to (100, 812)!
+    advanceMs(scene, 200, 50); // clear 180ms Unlock Showcase entry lock
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false }); // close showcase back to Armory
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
     s.aimX = 270;
     s.aimY = 300;
     nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
@@ -1876,6 +1880,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
     expect(scene.getTurretShowcaseState().open).toBe(false);
     expect(s.showcaseHitPopupLabels.every((l) => !l.visible)).toBe(true);
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
 
     // [B.4 / DEFECT-7] Mid-run requestArmoryLaunch() arms restart AND sets 180ms armoryInputLockMs blocking rapid double-tap!
     s.input.emit('pointerdown', makePointer(0, 350, 812, false, true)); // 1st click arms
@@ -4811,6 +4816,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(3, 390, 215, true, false));
     expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
     expect(scene.getTurretShowcaseState().open).toBe(true);
+    advanceMs(scene, 200, 50); // clear 180ms Unlock Showcase entry lock
 
     // 4. Inside Showcase, Finger #4 rests on blank Showcase background (24, 120) -> does NOT occupy touchArmoryDownPointerId; Finger #5 taps Close cleanly!
     nowClockMs += 40;
@@ -4823,6 +4829,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     s.input.emit('pointerup', makePointer(5, closeCx, closeCy, true, false));
     expect(scene.getTurretShowcaseState().open).toBe(false);
     s.input.emit('pointerup', makePointer(4, 24, 120, true, false));
+    advanceMs(scene, 200, 50); // clear 180ms Showcase close lock
 
     // 5. While Finger #1 STILL rests on (24, 120), Finger #6 taps Launch (270, 812) -> launches fresh run cleanly & suppresses resting Finger #1!
     const simBeforeLaunch = s.sim;
@@ -5043,5 +5050,116 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     } finally {
       win.location.search = prevSearch;
     }
+  });
+
+  it('28. [BUG-3] Arms 180ms armoryInputLockMs on Showcase unlock open & closeTurretShowcase (plus beginModalSession) so double-tapping SHOWCASE_CLOSE_BTN/ARMORY_LAUNCH_BTN overlap (360, 800) never misfires Launch', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Verify overlap point (360, 800) sits inside SHOWCASE_CLOSE_BTN (278..488, 766..814) AND ARMORY_LAUNCH_BTN (90..450, 788..836)
+    const overlapX = 360;
+    const overlapY = 800;
+    expect(overlapX).toBeGreaterThanOrEqual(SHOWCASE_CLOSE_BTN.x);
+    expect(overlapX).toBeLessThanOrEqual(SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w);
+    expect(overlapY).toBeGreaterThanOrEqual(SHOWCASE_CLOSE_BTN.y);
+    expect(overlapY).toBeLessThanOrEqual(SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h);
+
+    // Enter touch mode & open Armory cleanly (opening screen: tide=1, kills=0 -> 1-tap Launch underneath!)
+    s.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    const simBefore = s.sim;
+
+    // 1. Touch unlock of Slot [2] (ridgebreaker) opens Unlock Showcase AND arms 180ms armoryInputLockMs
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 390, 215, true, true));
+    s.input.emit('pointerup', makePointer(2, 390, 215, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+    expect(s.armoryInputLockMs).toBe(180);
+
+    // Immediate double-tap on overlap (360, 800) during unlock lock must NOT close Showcase or Launch
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(3, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(3, overlapX, overlapY, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBefore);
+
+    // 2. Expire unlock lock; place resting Finger #4 on blank space while Finger #5 taps Close at overlap (360, 800)
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, 24, 120, true, true));
+    s.input.emit('pointerdown', makePointer(5, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(5, overlapX, overlapY, true, false));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
+    expect(s.touchTracker.isPointerSuppressed(4)).toBe(true);
+    expect(s.sim).toBe(simBefore);
+
+    // Immediate double-tap on exact overlap point (360, 800) at 0ms and 100ms MUST BE BLOCKED from firing Launch underneath!
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(6, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(6, overlapX, overlapY, true, false));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBefore);
+
+    advanceMs(scene, 100, 50);
+    expect(s.armoryInputLockMs).toBe(80);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(7, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(7, overlapX, overlapY, true, false));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simBefore);
+
+    // Release resting Finger #4 cleanly, wait past remaining 80ms lock -> fresh Finger #8 tap on (360, 800) launches cleanly!
+    s.input.emit('pointerup', makePointer(4, 24, 120, true, false));
+    advanceMs(scene, 100, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(8, overlapX, overlapY, true, true));
+    s.input.emit('pointerup', makePointer(8, overlapX, overlapY, true, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simBefore);
+    expect(s.sim.phase).toBe('combat');
+
+    // 3. Desktop mouse double-click at overlap (360, 800): 1st click closes Showcase + arms 180ms lock, 2nd immediate click does NOT launch; click after 200ms works cleanly!
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+    const simDesktop = s.sim;
+    s.openArmory(0);
+    s.openTurretShowcase('ridgebreaker', 'preview');
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    s.input.emit('pointerdown', makePointer(0, overlapX, overlapY, false, true));
+    s.input.emit('pointerup', makePointer(0, overlapX, overlapY, false, false));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.armoryInputLockMs).toBe(180);
+    expect(s.sim).toBe(simDesktop);
+
+    // Immediate desktop 2nd click at (360, 800) is blocked!
+    s.input.emit('pointerdown', makePointer(0, overlapX, overlapY, false, true));
+    s.input.emit('pointerup', makePointer(0, overlapX, overlapY, false, false));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.sim).toBe(simDesktop);
+
+    // After 200ms, desktop click on (360, 800) launches cleanly without suppression artifacts!
+    advanceMs(scene, 200, 50);
+    expect(s.armoryInputLockMs).toBe(0);
+    s.input.emit('pointerdown', makePointer(0, overlapX, overlapY, false, true));
+    s.input.emit('pointerup', makePointer(0, overlapX, overlapY, false, false));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.sim).not.toBe(simDesktop);
+
+    s.events.emit('shutdown');
   });
 });
