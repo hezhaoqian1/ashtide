@@ -3798,6 +3798,7 @@ describe('Ashtide game data validation', () => {
               ...c.ruleHook.effects[0]!,
               kind: 'quench_discharge_cone',
               minHeatRatio: 0.6,
+              minVentHeat: 25,
               maxVentHeat: 25,
               damagePerVentedHeat: 1.4,
             } as (typeof c.ruleHook.effects)[number],
@@ -3806,8 +3807,8 @@ describe('Ashtide game data validation', () => {
       })),
     );
     expect(
-      warnQuenchRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('maxVentHeat')),
-      'must warn when quench_discharge_cone maxVentHeat <= minHeatRatio * HEAT_MAX constant-folds damage',
+      warnQuenchRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('constant-folds')),
+      'must warn when quench_discharge_cone minVentHeat >= maxVentHeat constant-folds damage',
     ).toBe(true);
     const warnBypassRes = validateGameData({
       ...withMutatedExpansion('ballistics-casing-bypass', (c) => ({
@@ -4525,11 +4526,11 @@ describe('Ashtide game data validation', () => {
     const liveBlood = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!;
     expect(liveBlood.ruleHook.tradeoffSummary).not.toContain('单次普怪漏防即可击穿');
 
-    // [R15-03] chassis-kill-vent & tidereel copy honestly disclose lock-cut shares 10.0/s refund budget
+    // [R15-03 / C4-2] chassis-kill-vent & tidereel copy synced with main@0beb904 decoupled 50% overheat lock-cut
     const liveKillVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
-    expect(liveKillVent.ruleHook.ruleChangeSummary).toContain('共用');
+    expect(liveKillVent.ruleHook.ruleChangeSummary).toContain('独立削减');
     const codexText = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codexText).toContain('共用');
+    expect(codexText).toContain('独立缩锁');
 
     // [R15-04] survival-reactive-counterbarrage rescues 78.6% stagger self-stun (<=0.35s stagger, >=5 heat refund; preserves 0.68x contract)
     const liveCounter = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
@@ -4628,5 +4629,74 @@ describe('Ashtide game data validation', () => {
     const maw = TURRETS.find((t) => t.id === 'mawbore')!;
     expect(cinder.weaknesses.join(' ')).not.toContain('逼近 70 单位爆心边缘');
     expect(maw.personality).not.toContain('220 路距死区');
+  });
+
+  it('[R41-D1/D3 & C4-2 Sync] guards extreme fireRate=1e15 overheat_blast loop cap, validates quench_discharge_cone.minVentHeat & dynamic fold warning, and syncs #02 kill-vent decoupled lock-cut copy', () => {
+    const withMutatedExpansion = (
+      cardId: string,
+      mutate: (c: (typeof EXPANSION_UPGRADE_CARDS)[number]) => (typeof EXPANSION_UPGRADE_CARDS)[number],
+    ): GameDataBundle => ({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => (c.id === cardId ? mutate(c) : c)),
+    });
+
+    // 1. [R41-D1] Extreme fireRate = 1e15 must terminate instantly (shotsInTick < 8 cap) without hanging
+    const extremeRateBundle: GameDataBundle = {
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'tidereel' ? { ...t, stats: { ...t.stats, fireRate: 1e15, heatPerShot: 0.0001 } } : t,
+      ),
+    };
+    const t0 = Date.now();
+    const extremeRes = validateGameData(extremeRateBundle);
+    expect(Date.now() - t0, '[R41-D1] extreme fireRate=1e15 must terminate in < 1000ms').toBeLessThan(1000);
+    expect(extremeRes.ok).toBe(false);
+
+    // 2. [R41-D3] quench_discharge_cone.minVentHeat validation (rejects NaN, <0, >maxVentHeat) & eliminates false constant-fold warning on live 10..28 curve
+    for (const badMinVent of [Number.NaN, -5, 40]) {
+      const badRes = validateGameData(
+        withMutatedExpansion('chassis-quench-discharge', (c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: [
+              {
+                ...c.ruleHook.effects[0]!,
+                kind: 'quench_discharge_cone',
+                minVentHeat: badMinVent,
+                maxVentHeat: 28,
+              } as (typeof c.ruleHook.effects)[number],
+            ],
+          },
+        })),
+      );
+      expect(badRes.ok, `[R41-D3] must reject minVentHeat=${badMinVent}`).toBe(false);
+      expect(
+        badRes.errors.some((e) => e.includes('quench_discharge_cone') && e.includes('minVentHeat')),
+        `[R41-D3] error must cite minVentHeat for ${badMinVent}`,
+      ).toBe(true);
+    }
+    const liveFullRes = validateGameData({
+      ...cloneBundle(),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+    });
+    expect(liveFullRes.errors).toEqual([]);
+    expect(
+      liveFullRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('constant-folds')),
+      '[R41-D3] live 10..28 dynamic quench curve must NOT false-positive constant-fold warning',
+    ).toBe(false);
+
+    // 3. [C4-2] #02 kill-vent copy synced to main@0beb904 decoupled 50% overheat lock-cut (no longer falsely claiming shared 10.0/s budget)
+    const liveKillVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    expect(liveKillVent.ruleHook.ruleChangeSummary).not.toContain('共用');
+    expect(liveKillVent.ruleHook.tradeoffSummary).not.toContain('共用');
+    const tidereel = TURRETS.find((t) => t.id === 'tidereel')!;
+    expect(tidereel.strengths.join(' ')).not.toContain('共用');
+    const codexText = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexText).not.toContain('与排热共用');
   });
 });
