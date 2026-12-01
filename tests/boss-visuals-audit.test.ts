@@ -4325,6 +4325,23 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(s.overlayGfx.strokePathCount).toBe(0);
       expect(s.overlayGfx.strokeRectCount).toBe(0);
 
+      // Step cleanly onto the exact natural Act 2 -> Act 3 boundary (elapsedMs = 3500ms, fadeAlpha = 0):
+      // (a) natural transition MUST arm a >= 150ms input cooldown to prevent late skip-click click-through;
+      // (b) milestone extras (green bar / new-best badge) MUST NOT float naked while card fadeAlpha < 0.35!
+      while (s.climaxVictoryOutro.getSnapshot().elapsedMs < CLIMAX_OUTRO_TOTAL_MS) {
+        const rem = CLIMAX_OUTRO_TOTAL_MS - s.climaxVictoryOutro.getSnapshot().elapsedMs;
+        const stepDt = Math.min(50, rem);
+        s.update(tMs, stepDt);
+        tMs += stepDt;
+      }
+      expect(s.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+      expect(s.climaxVictoryOutro.getSnapshot().settlementBackdropAlpha).toBeCloseTo(0, 6);
+      expect((s as unknown as { endCooldownMs: number }).endCooldownMs).toBeGreaterThanOrEqual(150);
+      const orphanMilestoneOps = s.overlayGfx.ops.filter(
+        (o) => o.op === 'rect' && o.y !== undefined && o.y >= 525 && o.y <= 555,
+      );
+      expect(orphanMilestoneOps.length).toBe(0);
+
       // Advance past 3500ms -> Act 3 (settlement) unlocks with crest, molten-gold double border, title & subtitle
       while (s.climaxVictoryOutro.getSnapshot().elapsedMs < CLIMAX_OUTRO_TOTAL_MS + 300) {
         s.update(tMs, 50);

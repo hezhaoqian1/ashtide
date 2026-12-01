@@ -5560,6 +5560,7 @@ export class AshtideScene extends Phaser.Scene {
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
+    this.endCooldownMs = Math.max(this.endCooldownMs, 200);
     this.resetSettlementOverlayCache();
   }
 
@@ -17398,15 +17399,17 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(WORLD_WIDTH - 54, SETTLEMENT_CARD_Y + SETTLEMENT_CARD_H - 8, 8, 8);
     }
 
-    drawSettlementMilestoneExtras(g, {
-      hasNewBest: !isMetaDisabled && view.newBestBadgeText.length > 0,
-      hasAffordableUnlock: !isMetaDisabled && view.hasAffordableUnlock,
-      unlockProgressRatio: !isMetaDisabled ? view.unlockProgressRatio : 0,
-      showMilestoneBar: !isMetaDisabled && view.unlockTeaserText.length > 0,
-      flashEnabled: this.accessibility.flashEnabled,
-      flashIntensity: this.accessibility.flashIntensity,
-      visualTimeMs: roll.complete ? 0 : this.settlementRollMs,
-    });
+    if (fadeAlpha >= 0.35) {
+      drawSettlementMilestoneExtras(g, {
+        hasNewBest: !isMetaDisabled && view.newBestBadgeText.length > 0,
+        hasAffordableUnlock: !isMetaDisabled && view.hasAffordableUnlock,
+        unlockProgressRatio: !isMetaDisabled ? view.unlockProgressRatio : 0,
+        showMilestoneBar: !isMetaDisabled && view.unlockTeaserText.length > 0,
+        flashEnabled: this.accessibility.flashEnabled,
+        flashIntensity: this.accessibility.flashIntensity,
+        visualTimeMs: roll.complete ? 0 : this.settlementRollMs,
+      });
+    }
 
     if (!isMetaDisabled) {
       g.fillStyle(0xf59e0b, 0.98 * fadeAlpha);
