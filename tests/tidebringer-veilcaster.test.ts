@@ -681,7 +681,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(state.tideState.breachedInTide).toBe(1);
     expect(state.tideState.hullLossInTide).toBe(6);
 
-    // Verify breach/incoming damage multiplier scales ranged_barrage cleanly (tide-blood-surge 1.4x -> round(6*1.4)=8)
+    // Verify breach/incoming damage multiplier scales ranged_barrage cleanly with 2dp precision (6 * 1.12 = 6.72)
     expect(applyUpgradeCard(state, 'tide-blood-surge')).toBe(true);
     boss.pressureCooldownTicks = 1;
     let scaledHit: TurretHitEvent | undefined;
@@ -692,7 +692,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
         state.ashers = state.ashers.filter((a) => a.isBoss);
       }
     }
-    expect(scaledHit?.damage).toBe(Math.round(6 * state.cardMods.breachDamageMultiplier));
+    expect(scaledHit?.damage).toBe(Number((6 * state.cardMods.breachDamageMultiplier).toFixed(2)));
   });
 
   it('5. executes P3 孤幕崩压: marches forward (stopRange=0) while firing 3x3=9 ranged_barrage on 4.2s cadence and accounts entry cinder-darts in totalToSpawn', () => {

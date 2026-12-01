@@ -111,6 +111,17 @@ function round2(value: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+export function normalizeHp(hp: number, maxHp: number): number {
+  const safeMax = sanitizeFinite(maxHp, DEFAULT_MAX_HP, 0, 1_000_000_000);
+  const clamped = clamp(sanitizeFinite(hp, 0, 0, safeMax), 0, safeMax);
+  const rounded = Math.round(clamped * 100) / 100;
+  const guarded = clamped > 1e-9 && rounded === 0 ? 0.01 : rounded;
+  if (guarded <= 0) {
+    return 0;
+  }
+  return guarded > safeMax ? Math.floor(safeMax * 100) / 100 : guarded;
+}
+
 function round4(value: number): number {
   const rounded = Number(value.toFixed(4));
   return rounded === 0 ? 0 : rounded;
@@ -161,6 +172,8 @@ export function createDefaultCardModifiers(): CardModifiers {
     fieldRepairHoldDelaySec: 0,
     fieldRepairPerSec: 0,
     fieldRepairHoldTicks: 0,
+    fieldRepairMaxPerTide: 0,
+    fieldRepairUsedInTide: 0,
     enemyHpMultiplier: 1,
     incomingDamageMultiplier: 1,
     hasAlternatingPolarity: false,
@@ -198,6 +211,8 @@ export function createDefaultCardModifiers(): CardModifiers {
     ventBarrierOverheatSelfDamage: 0,
     ventBarrierHp: 0,
     ventBarrierArmed: false,
+    ventBarrierMaxGrantsPerTide: 0,
+    ventBarrierGrantsInTide: 0,
     salvageExtraArmoredPerTide: 0,
     salvageMinExtraTide: 0,
     salvagePulseRadius: 0,
@@ -807,6 +822,13 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       cm.tideRepairMultiplier = round4(
         baseRepairMult * sanitizeFinite(effect.tideRepairMultiplier, 1, 0, 100),
       );
+      if (effect.maxRepairPerTide !== undefined) {
+        const cap = sanitizeFinite(effect.maxRepairPerTide, 0, 0, 1_000_000);
+        if (cap > 0) {
+          const prevCap = sanitizeFinite(cm.fieldRepairMaxPerTide ?? 0, 0, 0, 1_000_000);
+          cm.fieldRepairMaxPerTide = round2(prevCap + cap);
+        }
+      }
       break;
     }
 
@@ -1005,16 +1027,12 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       const nextMaxHp = Math.max(1, Math.round(prevMaxHp * hpMult));
       state.maxHp = nextMaxHp;
       if (state.hp > nextMaxHp) {
-        state.hp = nextMaxHp;
+        state.hp = normalizeHp(nextMaxHp, nextMaxHp);
       }
       break;
     }
 
     case 'hit_triggered_counter_salvo': {
-      const ext = effect as typeof effect & {
-        readonly counterDamageMultiplier?: number;
-        readonly counterCooldownSec?: number;
-      };
       const prevShots = Math.trunc(sanitizeFinite(cm.counterSalvoShots, 0, 0, 20));
       cm.counterSalvoShots = Math.min(
         20,
@@ -1028,15 +1046,15 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         sanitizeFinite(cm.counterSalvoFireStaggerSec, 0, 0, 60) +
           sanitizeFinite(effect.fireStaggerSec, 0, 0, 60),
       );
-      if (ext.counterDamageMultiplier !== undefined) {
-        const nextMult = sanitizeFinite(ext.counterDamageMultiplier, 1, 0, 100);
+      if (effect.counterDamageMultiplier !== undefined) {
+        const nextMult = sanitizeFinite(effect.counterDamageMultiplier, 1, 0, 100);
         cm.counterSalvoDamageMult = round4(
           sanitizeFinite(cm.counterSalvoDamageMult, 1, 0, 100) * nextMult,
         );
       }
-      if (ext.counterCooldownSec !== undefined) {
+      if (effect.counterCooldownSec !== undefined) {
         const prevCdSec = sanitizeFinite(cm.counterSalvoCooldownSec, 0, 0, 600);
-        const nextCdSec = sanitizeFinite(ext.counterCooldownSec, 0, 0, 600);
+        const nextCdSec = sanitizeFinite(effect.counterCooldownSec, 0, 0, 600);
         cm.counterSalvoCooldownSec = round4(
           prevCdSec > 0 && nextCdSec > 0
             ? Math.min(prevCdSec, nextCdSec)
@@ -1066,13 +1084,24 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
           sanitizeFinite(effect.barrierGrant, 0, 0, 1_000_000),
       );
       cm.ventBarrierMax = round2(
-        sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000) +
+        Math.max(
+          sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000),
           sanitizeFinite(effect.maxBarrier, 0, 0, 1_000_000),
+        ),
       );
       cm.ventBarrierOverheatSelfDamage = round2(
         sanitizeFinite(cm.ventBarrierOverheatSelfDamage, 0, 0, 1_000_000) +
           sanitizeFinite(effect.overheatSelfDamage, 0, 0, 1_000_000),
       );
+      if (effect.maxGrantsPerTide !== undefined) {
+        const cap = Math.trunc(sanitizeFinite(effect.maxGrantsPerTide, 0, 0, 1_000));
+        if (cap > 0) {
+          const prevCap = Math.trunc(
+            sanitizeFinite(cm.ventBarrierMaxGrantsPerTide ?? 0, 0, 0, 1_000),
+          );
+          cm.ventBarrierMaxGrantsPerTide = Math.min(1_000, prevCap + cap);
+        }
+      }
       break;
     }
 
@@ -1246,9 +1275,21 @@ export function applyFieldTuning(
         1_000_000,
       );
       const capBonus = sanitizeFinite(effect.heatCapacityBonus, 0, 0, 100_000);
+      const nextMaxHeat = round2(baseMaxHeat + capBonus);
+      const baseOverheatCoolRate = sanitizeFinite(
+        spec.overheatCoolRate,
+        DEFAULT_TURRET_SPEC.overheatCoolRate,
+        0,
+        1_000_000,
+      );
+      const nextOverheatCoolRate =
+        baseMaxHeat > 0 && capBonus > 0
+          ? round4(Math.min(1_000_000, baseOverheatCoolRate * (nextMaxHeat / baseMaxHeat)))
+          : baseOverheatCoolRate;
       state.turret.spec = {
         ...spec,
-        maxHeat: round2(baseMaxHeat + capBonus),
+        maxHeat: nextMaxHeat,
+        overheatCoolRate: nextOverheatCoolRate,
       };
       break;
     }
@@ -1257,7 +1298,7 @@ export function applyFieldTuning(
       const repair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
       if (state.hp > 0 && repair > 0) {
         const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-        state.hp = Math.min(safeMaxHp, round2(state.hp + repair));
+        state.hp = normalizeHp(state.hp + repair, safeMaxHp);
       }
       break;
     }
@@ -1273,7 +1314,7 @@ export function applyFieldTuning(
       const realizedGain = Math.max(0, state.maxHp - prevMaxHp);
       const healAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
       if (state.hp > 0 && healAmount > 0) {
-        state.hp = Math.min(state.maxHp, round2(state.hp + healAmount));
+        state.hp = normalizeHp(state.hp + healAmount, state.maxHp);
       }
       break;
     }

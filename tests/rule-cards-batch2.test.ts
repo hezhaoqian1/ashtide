@@ -537,10 +537,23 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     expect(state.cardMods.ventBarrierArmed).toBe(false);
     expect(state.cardMods.ventBarrierHp).toBe(eff.barrierGrant);
 
-    // 3. Second vent cycle caps strictly at maxBarrier
+    // 3. Second vent attempt in the SAME tide is capped by maxGrantsPerTide = 1;
+    //    advancing to Tide 2 preserves barrierHp across tides & resets quota so Tide 2 caps strictly at maxBarrier
     state.turret.heat = eff.minPeakHeat - 20;
     state.turret.fireCooldown = 0;
-    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true }); // peak >= minPeakHeat -> armed
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    expect(state.cardMods.ventBarrierArmed).toBe(false);
+    for (let t = 0; t < 20; t += 1) {
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    }
+    expect(state.cardMods.ventBarrierHp).toBe(eff.barrierGrant); // capped at 1 grant in Tide 1
+
+    beginTide(state, 2, []);
+    expect(state.cardMods.ventBarrierHp).toBe(eff.barrierGrant); // persists across tides!
+    expect(state.cardMods.ventBarrierArmed).toBe(false);
+    state.turret.heat = eff.minPeakHeat - 20;
+    state.turret.fireCooldown = 0;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: true }); // peak >= minPeakHeat -> armed in Tide 2
     expect(state.cardMods.ventBarrierArmed).toBe(true);
     for (let t = 0; t < 20; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
@@ -574,11 +587,11 @@ describe('Batch 2 canonical rule-rewriting cards (final 5 cards -> 20/20 live)',
     expect(state.tideState.breachedInTide).toBe(1);
     expect(state.tideState.hullLossInTide).toBe(4);
 
-    // 5. Tide change resets barrier & armed state to 0 / false
+    // 5. Tide change preserves barrier (clamped to ventBarrierMax) and resets armed state to false
     state.cardMods.ventBarrierHp = 55;
     state.cardMods.ventBarrierArmed = true;
-    beginTide(state, 2, []);
-    expect(state.cardMods.ventBarrierHp).toBe(0);
+    beginTide(state, 3, []);
+    expect(state.cardMods.ventBarrierHp).toBe(eff.maxBarrier);
     expect(state.cardMods.ventBarrierArmed).toBe(false);
 
     // 6. Overheat wipes existing barrier + deals 5 * 1.32 = 6.6 true damage with mutual_fragility_pact

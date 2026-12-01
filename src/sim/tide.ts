@@ -3,6 +3,7 @@ import { TIDES } from '../data/tides.ts';
 import {
   resolveAshlingDefById,
   resolveExpansionTideSpawnGroups,
+  resolveShieldBlocksPierce,
   resolveUnshieldedHardness,
 } from './ashlings.ts';
 import type {
@@ -35,6 +36,7 @@ import { nextFloat, nextRange } from './rng.ts';
 import {
   applyFieldTuning,
   applyUpgradeCard,
+  normalizeHp,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
@@ -273,6 +275,7 @@ export interface SimAshlingDef extends AshlingDef {
   readonly bulwarkAura?: BulwarkAuraSpec;
   readonly enrage?: EnrageSpec;
   readonly unshieldedHardness?: number;
+  readonly shieldBlocksPierce?: boolean;
   readonly visualRadius?: number;
 }
 
@@ -347,6 +350,7 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
       : undefined;
 
   const unshieldedHardness = resolveUnshieldedHardness(def);
+  const shieldBlocksPierce = resolveShieldBlocksPierce(def);
 
   return {
     id: def.id,
@@ -361,6 +365,7 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
     reward,
     hardness: def.armorHardness,
     ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
+    ...(shieldBlocksPierce ? { shieldBlocksPierce: true } : {}),
     shieldDamageReduction: def.shieldDamageReduction,
     kbResist: def.knockbackResist,
     stopRange,
@@ -847,6 +852,9 @@ export function spawnAsherFromSpec(
     if (spec.unshieldedHardness !== undefined && Number.isFinite(spec.unshieldedHardness)) {
       asher.unshieldedHardness = clamp(spec.unshieldedHardness, 0, 1);
     }
+    if (spec.shieldBlocksPierce === true) {
+      asher.shieldBlocksPierce = true;
+    }
     if (spec.stopRange !== undefined && spec.stopRange > 0) {
       asher.stopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
     }
@@ -973,8 +981,14 @@ export function beginTide(
   cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
-  cm.ventBarrierHp = 0;
+  const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
+  cm.ventBarrierHp =
+    cm.hasManualVentBarrier && maxVentBar > 0
+      ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))
+      : 0;
   cm.ventBarrierArmed = false;
+  cm.ventBarrierGrantsInTide = 0;
+  cm.fieldRepairUsedInTide = 0;
   cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
     cm.killHeatRefundMaxPerSec,
@@ -1199,7 +1213,7 @@ export function fastForwardSimToTide(
     }
 
     cm.pendingDraftChoicesCount = 3;
-    state.hp = state.maxHp;
+    state.hp = normalizeHp(state.maxHp, state.maxHp);
     state.turret.heat = 0;
     state.turret.overheated = false;
     state.turret.overheatExtraLockTicks = 0;
@@ -1390,7 +1404,7 @@ export function stepTideSpawner(
       const repairMult = sanitizeFinite(state.cardMods.tideRepairMultiplier, 1, 0, 100);
       const totalRepair = Math.round((DEFAULT_TIDE_CLEAR_REPAIR + clearHeal) * repairMult);
       if (totalRepair > 0 && state.hp > 0) {
-        state.hp = Math.min(state.maxHp, state.hp + totalRepair);
+        state.hp = normalizeHp(state.hp + totalRepair, state.maxHp);
       }
 
       const cm = state.cardMods;

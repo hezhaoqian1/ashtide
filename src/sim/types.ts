@@ -137,6 +137,7 @@ export interface AsherSpec {
   readonly tidebringerId?: TidebringerId;
   readonly hardness?: number;
   readonly unshieldedHardness?: number;
+  readonly shieldBlocksPierce?: boolean;
   readonly shieldDamageReduction?: number;
   readonly kbResist?: number;
   readonly stopRange?: number;
@@ -236,6 +237,7 @@ export interface Asher {
   hardness: number;
   baseHardness?: number;
   unshieldedHardness?: number;
+  shieldBlocksPierce?: boolean;
   speed: number;
   contactDamage: number;
   reward: number;
@@ -280,6 +282,7 @@ export interface Asher {
   snareTicksLeft?: number;
   snareSpeedMult?: number;
   isOffspring?: boolean;
+  offspringSpawnTick?: number;
 }
 
 export interface Projectile {
@@ -391,6 +394,8 @@ export interface CardModifiers {
   fieldRepairHoldDelaySec: number;
   fieldRepairPerSec: number;
   fieldRepairHoldTicks: number;
+  fieldRepairMaxPerTide: number;
+  fieldRepairUsedInTide: number;
   enemyHpMultiplier: number;
   incomingDamageMultiplier: number;
   hasAlternatingPolarity: boolean;
@@ -428,6 +433,8 @@ export interface CardModifiers {
   ventBarrierOverheatSelfDamage: number;
   ventBarrierHp: number;
   ventBarrierArmed: boolean;
+  ventBarrierMaxGrantsPerTide: number;
+  ventBarrierGrantsInTide: number;
   salvageExtraArmoredPerTide: number;
   salvageMinExtraTide: number;
   salvagePulseRadius: number;
